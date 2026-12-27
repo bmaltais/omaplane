@@ -3,6 +3,8 @@
 - **Plane**: the endless surface on which apps are laid out. Whether there is one plane or several layers is undecided.
 - **Camera**: the viewpoint onto the plane. It pans, zooms and tilts; the window shows what it sees.
 - **Resting view**: the still, straight-on view in which work is done.
+- **View profile**: a named set of view settings (tilt, travel, dock, how an app is opened). It changes how the plane is seen, never where apps are.
+- **Dock**: the row of apps fixed to the bottom of the screen, not part of the plane; choosing one goes to that app.
 - **Element**: one interface part (a button, dial, well) described by its shape, height, material and state.
 - **Material set**: a coherent look, such as neumorphism, that decides what elements are made of.
 - **Slab**: the solid body on the plane that carries a hosted app's picture.
