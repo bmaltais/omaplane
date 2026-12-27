@@ -3,6 +3,7 @@ mod live;
 mod offscreen;
 mod render;
 mod scene;
+mod simple;
 
 pub const DUMP: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/out/dump");
 pub const OUT: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/out");
@@ -18,7 +19,7 @@ fn main() {
     let mode = std::env::args().nth(1).unwrap_or_else(|| "live".into());
     match mode.as_str() {
         "live" => live::run(),
-        "stills" | "video" | "bench" | "check" => offscreen::run(mode),
+        "stills" | "video" | "bench" | "check" | "quick" | "simple" => offscreen::run(mode),
         _ => eprintln!("usage: look live|stills|video|bench|check"),
     }
 }

@@ -112,7 +112,7 @@ fn v4(v: Vec3, w: f32) -> [f32; 4] { [v.x, v.y, v.z, w] }
 fn depth_extent(m: Mat4) -> f32 { 1.0 / m.row(2).truncate().length() }
 
 /// Reverse-depth perspective (depth = near / distance). `jitter` in pixels, `lens` = offset of the eye on the aperture.
-fn view_proj(c: &Cam, w: f32, h: f32, jitter: (f32, f32), lens: (f32, f32)) -> Mat4 {
+pub fn view_proj(c: &Cam, w: f32, h: f32, jitter: (f32, f32), lens: (f32, f32)) -> Mat4 {
     let sx = 2.0 * c.lens / 36.0;
     let sy = sx * w / h;
     let proj = Mat4::from_cols(

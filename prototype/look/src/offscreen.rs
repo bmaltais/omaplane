@@ -1,6 +1,7 @@
 //! Evidence without a window: Bevy makes the device, the job runs once, the process exits.
 use crate::render::{Params, Renderer, LEVELS, MARKS, SETTLE_SAMPLES};
 use crate::scene::Scene;
+use crate::simple::{Simple, EVERYDAY, NAMES};
 use crate::{arg, DUMP, OUT, VIDEO_AT};
 use bevy::app::ScheduleRunnerPlugin;
 use bevy::prelude::*;
@@ -35,6 +36,8 @@ fn job(job: Res<Job>, device: Res<RenderDevice>, queue: Res<RenderQueue>) {
         "stills" => stills(device, queue, &scene, size),
         "video" => video(device, queue, &scene, size),
         "bench" => bench(device, queue, &scene, size),
+        "quick" => quick(device, queue, &scene, size),
+        "simple" => simple_stills(device, queue, &scene, size),
         _ => check(device, queue, &scene, size),
     }
     std::process::exit(0);
@@ -61,20 +64,90 @@ fn picture(device: &Device, queue: &Queue, r: &mut Renderer, scene: &Scene, p: &
     }
 }
 
-pub fn read(device: &Device, queue: &Queue, r: &Renderer) -> Vec<u8> {
-    let row = (r.w * 4).div_ceil(256) * 256;
-    let buf = device.create_buffer(&wgpu::BufferDescriptor { label: None, size: (row * r.h) as u64, usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
+fn simple_picture(device: &Device, queue: &Queue, s: &mut Simple, q: &wgpu::QuerySet, scene: &Scene, p: &Params, partial: bool) -> u32 {
+    let mut e = device.create_command_encoder(&Default::default());
+    let n = s.render(&mut e, q, scene, p, partial);
+    wait(device, queue.submit([e.finish()]));
+    n
+}
+fn queries(device: &Device) -> wgpu::QuerySet { device.create_query_set(&wgpu::QuerySetDescriptor { label: None, ty: wgpu::QueryType::Timestamp, count: MARKS.len() as u32 + 1 }) }
+fn new_simple(device: &Device, queue: &Queue, scene: &Scene, (w, h): (u32, u32)) -> Simple { Simple::new(device, queue, scene, w, h, TextureFormat::Bgra8UnormSrgb) }
+
+/// Every shot and the resting view at the three simple levels, day and night, without depth of field.
+fn simple_stills(device: &Device, queue: &Queue, scene: &Scene, size: (u32, u32)) {
+    let mut s = new_simple(device, queue, scene, size);
+    let q = queries(device);
+    for (k, name) in NAMES.iter().enumerate() {
+        for night in [false, true] {
+            for view in ["mixer", "climate", "calc", "habitat", "comms", "rest"] {
+                let p = params(scene, view, EVERYDAY + k as u32, night);
+                simple_picture(device, queue, &mut s, &q, scene, &p, false);
+                let file = format!("{OUT}/rt/{view}-{}-{name}{}.png", if night { "night" } else { "day" }, if view == "rest" { "" } else { "-nodof" });
+                save(&file, size.0, size.1, &read_texture(device, queue, &s.ldr, size));
+            }
+        }
+    }
+    println!("simple stills done");
+}
+
+/// `quick DIR VIEW,.. LEVEL,.. day|night [--pitch DEG]`: stills of the simple levels for looking at (and tilted).
+/// Also checks that a partial redraw of a turned dial gives the same picture as a whole one.
+fn quick(device: &Device, queue: &Queue, scene: &Scene, size: (u32, u32)) {
+    let a: Vec<String> = std::env::args().collect();
+    let mut s = new_simple(device, queue, scene, size);
+    let q = queries(device);
+    let night = a[5] == "night";
+    for view in a[3].split(',') {
+        for level in a[4].split(',') {
+            let k = NAMES.iter().position(|n| *n == level).unwrap() as u32;
+            let mut p = params(scene, view, EVERYDAY + k, night);
+            if let Some(deg) = arg("--pitch") {
+                let c = p.cam;
+                let target = c.eye + c.fwd * c.focus;
+                let (pitch, yaw) = (deg.parse::<f32>().unwrap().to_radians(), 0.35f32);
+                let fwd = bevy::math::Vec3::new(pitch.cos() * yaw.sin(), pitch.cos() * yaw.cos(), -pitch.sin());
+                let right = bevy::math::Vec3::new(yaw.cos(), -yaw.sin(), 0.0);
+                p.cam = crate::scene::Cam { eye: target - fwd * c.focus, fwd, right, up: right.cross(fwd), ..c };
+            }
+            if let Some(f) = arg("--frame") { p.frame = f.parse().unwrap(); }
+            simple_picture(device, queue, &mut s, &q, scene, &p, false);
+            let tag = arg("--pitch").map(|d| format!("-tilt{d}")).unwrap_or_default();
+            save(&format!("{}/{view}-{level}-{}{tag}.png", a[2], a[5]), size.0, size.1, &read_texture(device, queue, &s.ldr, size));
+        }
+    }
+    if a.iter().any(|x| x == "--damage") {
+        for k in 0..3 {
+            let base = params(scene, "climate", EVERYDAY + k, night);
+            simple_picture(device, queue, &mut s, &q, scene, &Params { dial: Some(210.0), ..base }, false);
+            let n = simple_picture(device, queue, &mut s, &q, scene, &Params { dial: Some(262.0), ..base }, true);
+            let part = read_texture(device, queue, &s.ldr, size);
+            simple_picture(device, queue, &mut s, &q, scene, &Params { dial: Some(262.0), ..base }, false);
+            let whole = read_texture(device, queue, &s.ldr, size);
+            let diff: Vec<u8> = part.iter().zip(&whole).map(|(a, b)| a.abs_diff(*b)).collect();
+            let at: Vec<(u32, u32)> = diff.chunks(4).enumerate().filter(|(_, p)| p.iter().any(|d| *d > 2)).map(|(i, _)| (i as u32 % size.0, i as u32 / size.0)).collect();
+            let span = at.iter().fold((size.0, size.1, 0, 0), |b, p| (b.0.min(p.0), b.1.min(p.1), b.2.max(p.0), b.3.max(p.1)));
+            println!("damage {}: {:.1} % of pixels redrawn, max difference {}, pixels differing {} within {:?}", NAMES[k as usize],
+                n as f32 * 100.0 / (size.0 * size.1) as f32, diff.iter().max().unwrap(), at.len(), span);
+        }
+    }
+}
+
+pub fn read(device: &Device, queue: &Queue, r: &Renderer) -> Vec<u8> { read_texture(device, queue, &r.ldr.tex, (r.w, r.h)) }
+
+fn read_texture(device: &Device, queue: &Queue, tex: &wgpu::Texture, (w, h): (u32, u32)) -> Vec<u8> {
+    let row = (w * 4).div_ceil(256) * 256;
+    let buf = device.create_buffer(&wgpu::BufferDescriptor { label: None, size: (row * h) as u64, usage: wgpu::BufferUsages::MAP_READ | wgpu::BufferUsages::COPY_DST, mapped_at_creation: false });
     let mut e = device.create_command_encoder(&Default::default());
     e.copy_texture_to_buffer(
-        r.ldr.tex.as_image_copy(),
+        tex.as_image_copy(),
         wgpu::TexelCopyBufferInfo { buffer: &buf, layout: wgpu::TexelCopyBufferLayout { offset: 0, bytes_per_row: Some(row), rows_per_image: None } },
-        wgpu::Extent3d { width: r.w, height: r.h, depth_or_array_layers: 1 },
+        wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 },
     );
     queue.submit([e.finish()]);
     buf.slice(..).map_async(wgpu::MapMode::Read, |x| x.unwrap());
     device.poll(PollType::wait_indefinitely()).unwrap();
     let data = buf.slice(..).get_mapped_range().unwrap();
-    data.chunks(row as usize).flat_map(|l| l[..r.w as usize * 4].iter().copied()).collect()
+    data.chunks(row as usize).flat_map(|l| l[..w as usize * 4].iter().copied()).collect()
 }
 
 fn save(path: &str, w: u32, h: u32, rgba: &[u8]) {
@@ -164,13 +237,18 @@ fn video(device: &Device, queue: &Queue, scene: &Scene, size: (u32, u32)) {
 /// `bench --level B --what shot:climate|dial|video|settle|rest [--fps 60] [--secs 10] [--res WxH] [--night]`
 /// Prints "begin" and "end" around the measured stretch (tools/bench.py samples nvidia-smi between them), then one JSON line.
 fn bench(device: &Device, queue: &Queue, scene: &Scene, size: (u32, u32)) {
-    let level = LEVELS.iter().position(|l| Some((*l).to_string()) == arg("--level")).unwrap_or(1) as u32;
+    let name = arg("--level").unwrap_or_else(|| "B".into());
+    let simple_level = NAMES.iter().position(|n| *n == name).map(|i| EVERYDAY + i as u32);
+    let level = simple_level.or_else(|| LEVELS.iter().position(|l| *l == name).map(|i| i as u32)).expect("unknown level");
+    let partial = std::env::args().any(|a| a == "--partial");
     let what = arg("--what").unwrap_or_else(|| "shot:climate".into());
     let fps: f32 = arg("--fps").map(|s| s.parse().unwrap()).unwrap_or(0.0);
     let secs: f32 = arg("--secs").map(|s| s.parse().unwrap()).unwrap_or(10.0);
     let night = std::env::args().any(|a| a == "--night");
     let cache = std::env::args().any(|a| a == "--cache");
-    let mut r = renderer(device, queue, scene, size, level);
+    // the simple levels have their own renderer; the other one then only lends its query set
+    let mut simple = simple_level.map(|_| new_simple(device, queue, scene, size));
+    let mut r = renderer(device, queue, scene, size, if simple.is_some() { 0 } else { level });
     let period = queue.get_timestamp_period() as f64 * 1e-6; // ms per tick
 
     // the frame to draw at time t (seconds)
@@ -201,7 +279,11 @@ fn bench(device: &Device, queue: &Queue, scene: &Scene, size: (u32, u32)) {
     let mut in_flight: std::collections::VecDeque<wgpu::SubmissionIndex> = Default::default();
     let mut frame = |r: &mut Renderer, p: &Params, video_only: bool, slot: u64| {
         let mut e = device.create_command_encoder(&Default::default());
-        if video_only { r.video_frame(&mut e, scene, p); } else { r.render(&mut e, scene, p); }
+        match &mut simple {
+            Some(s) => { s.render(&mut e, &r.queries, scene, p, partial); }
+            None if video_only => r.video_frame(&mut e, scene, p),
+            None => r.render(&mut e, scene, p),
+        }
         e.resolve_query_set(&r.queries, 0..marks, &resolve, slot * 256);
         e.copy_buffer_to_buffer(&resolve, slot * 256, &readback, slot * 256, marks as u64 * 8);
         in_flight.push_back(queue.submit([e.finish()]));
@@ -269,7 +351,7 @@ fn bench(device: &Device, queue: &Queue, scene: &Scene, size: (u32, u32)) {
     let mean = if total.is_empty() { 0.0 } else { total.iter().sum::<f64>() / total.len() as f64 };
     let breakdown: serde_json::Map<String, serde_json::Value> = MARKS.iter().enumerate().map(|(i, n)| ((*n).to_string(), serde_json::json!((pct(&mut passes[i], 0.5) * 1000.0).round() / 1000.0))).collect();
     println!("{}", serde_json::json!({
-        "level": LEVELS[level as usize], "what": what, "night": night, "res": format!("{}x{}", size.0, size.1), "fps_cap": fps, "cache": cache,
+        "level": name, "partial": partial, "what": what, "night": night, "res": format!("{}x{}", size.0, size.1), "fps_cap": fps, "cache": cache,
         "frames": drawn, "secs": elapsed, "fps": drawn as f32 / elapsed,
         "gpu_ms_median": pct(&mut total, 0.5), "gpu_ms_p95": pct(&mut total, 0.95), "gpu_ms_mean": mean,
         "passes_ms": breakdown, "settle_ms": settle_ms,

@@ -40,7 +40,9 @@ xs=np.arange(X0,X1+STEP/2,STEP); ys=np.arange(Y0,Y1+STEP/2,STEP); H=np.zeros((le
 def sdf(X,Y,w,h,r): qx=np.abs(X)-w/2+r; qy=np.abs(Y)-h/2+r; return np.hypot(np.maximum(qx,0),np.maximum(qy,0))+np.minimum(np.maximum(qx,qy),0)-r
 def win(cx,cy,w,h,p=.5):
     i0,i1=np.searchsorted(xs,[cx-w/2-p,cx+w/2+p]); j0,j1=np.searchsorted(ys,[cy-h/2-p,cy+h/2+p]); return slice(j0,j1),slice(i0,i1)
+EL=[]  # element list for the everyday and flat levels: kind, footprint, radius, heights (and the object that moves it)
 def mould(cx,cy,w,h,r,amt,fil=.08):
+    base=round(float(H[np.searchsorted(ys,cy),np.searchsorted(xs,cx)]),3); EL.append(dict(k='card' if amt>0 else 'well',x=cx,y=cy,w=w,h=h,r=min(r,w/2,h/2),z0=base+min(amt,0),z1=base+max(amt,0)))
     J,I=win(cx,cy,w,h); X,Y=np.meshgrid(xs[I]-cx,ys[J]-cy); u=np.clip(.5-sdf(X,Y,w,h,min(r,w/2,h/2))/fil,0,1); H[J,I]+=amt*(u*u*(3-2*u))
 def ztop(card): return .24 if card else 0
 # ---------------------------------------------------------------- parts
@@ -66,7 +68,9 @@ def loft(name,w,h,r,z0,z1,bev,m,loc,dome=0,parent=None,dish=0):
     F.append(tuple((len(prof)-1)*L+b for b in range(L)))
     me=bpy.data.meshes.new(name); me.from_pydata(V,[],F)
     import bmesh; bm=bmesh.new(); bm.from_mesh(me); bmesh.ops.remove_doubles(bm,verts=bm.verts,dist=1e-5); bm.to_mesh(me); bm.free(); F=me.polygons
-    me.polygons.foreach_set('use_smooth',[True]*len(F)); return obj(name,me,m,loc,parent)
+    me.polygons.foreach_set('use_smooth',[True]*len(F)); o=obj(name,me,m,loc,parent)
+    if not parent and m in (KEY,ORANGE): EL.append(dict(k='solid' if m==KEY else 'fill',o=o,x=0,y=0,w=w,h=h,r=min(r,w/2,h/2),z0=z0,z1=z1+dome-dish))
+    return o
 FONT=bpy.data.fonts.load(D+'/Michroma.ttf')
 def text(s,x,y,z,size,m=INK,al='CENTER',parent=None,sp=1.0):
     c=bpy.data.curves.new('t','FONT'); c.body=s; c.font=FONT; c.size=size; c.align_x=al; c.align_y='CENTER'; c.extrude=.004; c.space_character=sp; return obj('t_'+s,c,m,(x,y,z+.004),parent)
@@ -84,10 +88,10 @@ T=.24
 def card(t,cx,cy,w,h):
     mould(cx,cy,w,h,.62,T,.2); text(t,cx-w/2+.5,cy+h/2-.52,T,.27,INK,'LEFT',sp=1.12)
     for k in range(3):
-        x=cx+w/2-.5-k*.42; mould(x,cy+h/2-.52,.32,.32,.16,-.06,.04); o=loft('wb',.25,.25,.125,-.05,.045,.04,KEY,(x,cy+h/2-.52,T),dome=.02)
+        x=cx+w/2-.5-k*.42; mould(x,cy+h/2-.52,.32,.32,.16,-.06,.04); EL[-1]['k']='slot'; o=loft('wb',.25,.25,.125,-.05,.045,.04,KEY,(x,cy+h/2-.52,T),dome=.02)
         if k==0: o.color=(*OR[:3],1)
 def key(cx,cy,w,h,r,label='',press=(),orange=False,size=.24,z=T,travel=.11,m=INK):
-    mould(cx,cy,w+.09,h+.09,r+.045,-.16,.05); o=loft('key',w,h,r,-.14,.13,.075,KEY,(cx,cy,z),dish=.01)
+    mould(cx,cy,w+.09,h+.09,r+.045,-.16,.05); EL[-1]['k']='slot'; o=loft('key',w,h,r,-.14,.13,.075,KEY,(cx,cy,z),dish=.01)
     if orange: o.color=(*OR[:3],1)
     if label: text(label,0,0,.126,size,m,parent=o)
     if press:
@@ -96,7 +100,7 @@ def key(cx,cy,w,h,r,label='',press=(),orange=False,size=.24,z=T,travel=.11,m=INK
     return o
 def well(cx,cy,w,h,r,d=.1,fil=.09): mould(cx,cy,w,h,r,-d,fil)
 def toggle(cx,cy,flips,on):
-    well(cx,cy,1.36,.7,.35,.12); o=loft('thumb',.54,.54,.27,-.1,.1,.08,KEY,(cx,cy,T),dome=.03)
+    well(cx,cy,1.36,.7,.35,.12); g=EL[-1]; o=loft('thumb',.54,.54,.27,-.1,.1,.08,KEY,(cx,cy,T),dome=.03); g.update(k='groove',o=o)
     def u(f):
         s=1.0 if on else 0.0
         for p in flips: s+=(1-2*round(s))*ramp(f,p,p+7) if f>=p+7 or f<p else (1-2*round(s))*ramp(f,p,p+7)
@@ -159,6 +163,7 @@ def ring(cx,cy,w,h,r,t,m,z,n=18):
 def field(x,y,label,typed,focus=False):
     w,h,r=4.5,.74,.2; well(x,y,w,h,r,.1,.06); text(label,x-w/2+.05,y+.57,T,.17,INK,'LEFT')
     ring(x,y,w+.07,h+.07,r+.035,.012,OUTLINE,T+.004)
+    if focus: EL.append(dict(k='ring',x=x,y=y,w=w+.21,h=h+.21,r=r+.105,z0=T,z1=T))
     t=text(typed,x-w/2+.24,y,T-.1,.22,INK,'LEFT')
     if focus:
         ring(x,y,w+.21,h+.21,r+.105,.036,ORANGE,T+.004)
@@ -169,6 +174,7 @@ text('SHOWN TO DECK 3',cx-4.7,cy-1.62,T,.15,MUTE,'LEFT')
 SW,SH_,TILT=3.9,3.9*9/16,radians(38)
 hinge=obj('hinge',None,None,(cx+.1,cy-.2,T+.2)); hinge.rotation_euler[1]=-TILT
 loft('slabbody',SW+.3,SH_+.3,.24,-.14,.04,.05,SLAB,((SW+.3)/2,0,0),parent=hinge)
+EL.append(dict(k='slab',x=hinge.location.x,y=hinge.location.y,z0=hinge.location.z,z1=.04,w=SW+.3,h=SH_+.3,r=.24,tilt=TILT))
 SCREEN=bpy.data.materials.new('screen'); SCREEN.use_nodes=True
 pts=rr(SW,SH_,.1,0,10); me=bpy.data.meshes.new('screen'); me.from_pydata(pts,[],[tuple(range(len(pts)))])
 uv=me.uv_layers.new()
@@ -353,6 +359,8 @@ def dump(f0=120,f1=455):
         cams[n]=dict(a=a,b=b,still=STILL[n] if n!='rest' else a,lens=c.data.lens,fstop=c.data.dof.aperture_fstop if n!='rest' else 0,frames=fr)
     json.dump(dict(f0=f0,f1=f1,anim=anim_off,materials=mats,objects=out,cameras=cams,rest_frame=STILL['rest']),open(OUT+'/dump/scene.json','w'))
     open(OUT+'/dump/scene.bin','wb').write(blob)
+    json.dump([{**e,'o':e['o'].name} if 'o' in e else e for e in EL],open(OUT+'/dump/elements.json','w'),default=float)
+    print('elements: %d'%len(EL))
     print('dump: %d objects, %d vertices, %d triangles, %.1f MB'%(len(objs),tv,tt,len(blob)/1e6))
 # ---------------------------------------------------------------- command line
 # blender -b -P scene.py -- export
