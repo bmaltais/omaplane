@@ -109,7 +109,12 @@ receives no video light at all.
 - Lettering drop shadows a little weaker; day label contrast is higher than the film's.
 - No shadows from the video light in real time, no ambient occlusion under the slab, no video-light bounce in C.
 - Depth of field is a half-resolution gather; strong blur is less smooth.
-- Mean absolute difference to Cycles, day, no depth of field (0–255): B 1.8–5.3, C 2.1–4.2; night B 2.9–8.8.
+- **Level C around the tilted screen is worse than B** (visible in `comms` and the resting view, day): the ground
+  under the slab and the slab's lower side face are clearly darker than the film, with a small wedge-shaped
+  shading break at its lower corner. Likely the slab blocks sky light through the shadow map while its white
+  underside gives nothing back (the height map cannot hold overhangs); the cause was not isolated.
+- Mean absolute difference to Cycles, no depth of field (0–255), six views: day A 2.5–6.5, B 1.8–5.2,
+  C 2.1–4.5; night A 3.4–10.3, B 2.3–6.7, C 1.1–5.2. This number barely separates A from B: judge by eye.
   A few constants (bounce gain 1.35, environment specular 1.15, under-overhang light 0.55) were tuned
   against these references, so the same scene flatters the result somewhat.
 
