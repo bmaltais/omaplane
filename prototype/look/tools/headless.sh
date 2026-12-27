@@ -4,7 +4,7 @@
 set -euo pipefail
 dir=$(mktemp -d "${TMPDIR:-/tmp}/look-sway.XXXXXX")
 chmod 700 "$dir"
-printf 'xwayland disable\ndefault_border none\noutput * resolution 1920x1080\n' >"$dir/config"
+printf 'xwayland disable\ndefault_border none\noutput * resolution %s\n' "${LOOK_OUTPUT:-1920x1080}" >"$dir/config"
 unset DISPLAY WAYLAND_DISPLAY XAUTHORITY SWAYSOCK HYPRLAND_INSTANCE_SIGNATURE
 export XDG_RUNTIME_DIR="$dir"
 WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 sway --unsupported-gpu -c "$dir/config" >"$dir/sway.log" 2>&1 &

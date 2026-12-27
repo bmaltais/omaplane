@@ -126,7 +126,8 @@ fn check(device: &Device, queue: &Queue, scene: &Scene, size: (u32, u32)) {
     save(&arg("--out").unwrap_or_else(|| format!("{OUT}/check.png")), size.0, size.1, &read(device, queue, &r));
 }
 
-/// Frames for the videos: a moving shot at B (day, night) and the video light playing at rest (B and settled C).
+/// Frames for the videos: a moving shot at B (day, night) and the video light playing at rest (B and settled C),
+/// day and night.
 fn video(device: &Device, queue: &Queue, scene: &Scene, size: (u32, u32)) {
     let mut r = renderer(device, queue, scene, size, 1);
     for (shot, night) in [("climate", false), ("climate", true)] {
@@ -137,21 +138,25 @@ fn video(device: &Device, queue: &Queue, scene: &Scene, size: (u32, u32)) {
             save(&format!("{OUT}/frames/rt-{shot}-{}/{:04}.png", if night { "night" } else { "day" }, f - s.a), size.0, size.1, &read(device, queue, &r));
         }
     }
-    for k in 0..144 {
-        let p = Params { video_t: VIDEO_AT + k as f32 / 24.0, ..params(scene, "comms", 1, true) };
-        picture(device, queue, &mut r, scene, &Params { dof: false, ..p }, 1);
-        save(&format!("{OUT}/frames/video-B/{k:04}.png"), size.0, size.1, &read(device, queue, &r));
+    for (night, tag) in [(false, "day"), (true, "night")] {
+        for k in 0..144 {
+            let p = Params { video_t: VIDEO_AT + k as f32 / 24.0, ..params(scene, "rest", 1, night) };
+            picture(device, queue, &mut r, scene, &p, 1);
+            save(&format!("{OUT}/frames/video-B-{tag}/{k:04}.png"), size.0, size.1, &read(device, queue, &r));
+        }
     }
     // settled: accumulate once without the video, then add it per frame in one pass
     let mut r = renderer(device, queue, scene, size, 2);
-    let base = Params { dof: false, split_video: true, ..params(scene, "comms", 2, true) };
-    picture(device, queue, &mut r, scene, &base, SETTLE_SAMPLES);
-    for k in 0..144 {
-        let p = Params { video_t: VIDEO_AT + k as f32 / 24.0, ..base };
-        let mut e = device.create_command_encoder(&Default::default());
-        r.video_frame(&mut e, scene, &p);
-        wait(device, queue.submit([e.finish()]));
-        save(&format!("{OUT}/frames/video-C/{k:04}.png"), size.0, size.1, &read(device, queue, &r));
+    for (night, tag) in [(false, "day"), (true, "night")] {
+        let base = Params { split_video: true, ..params(scene, "rest", 2, night) };
+        picture(device, queue, &mut r, scene, &base, SETTLE_SAMPLES);
+        for k in 0..144 {
+            let p = Params { video_t: VIDEO_AT + k as f32 / 24.0, ..base };
+            let mut e = device.create_command_encoder(&Default::default());
+            r.video_frame(&mut e, scene, &p);
+            wait(device, queue.submit([e.finish()]));
+            save(&format!("{OUT}/frames/video-C-{tag}/{k:04}.png"), size.0, size.1, &read(device, queue, &r));
+        }
     }
     println!("video frames done");
 }
@@ -176,10 +181,12 @@ fn bench(device: &Device, queue: &Queue, scene: &Scene, size: (u32, u32)) {
             let x = (t * 24.0) % (2.0 * len);
             let f = s.a as f32 + if x > len { 2.0 * len - x } else { x };
             Params { frame: f, cam: scene.cam(shot, f), video_t: VIDEO_AT + t, cache, ..params(scene, shot, level, night) }
+        } else if what == "dial" {
+            // the climate shot held still, only the dial turning
+            Params { cache, dial: Some(236.0 + 36.0 * (t * 2.0).sin()), ..params(scene, "climate", level, night) }
         } else {
             let p = Params { cache, ..params(scene, "rest", level, night) };
             match what.as_str() {
-                "dial" => Params { dial: Some(236.0 + 36.0 * (t * 2.0).sin()), ..p },
                 "video" => Params { video_t: VIDEO_AT + t, ..p },
                 _ => p,
             }
