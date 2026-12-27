@@ -72,7 +72,7 @@ pub fn run() {
         // a camera only so that Bevy acquires the window's swap chain; it has no passes of its own (no core pipeline)
         commands.spawn((Camera::default(), RenderTarget::default(), Projection::default(), CameraRenderGraph::new(NoPasses)));
     })
-    .add_systems(Update, (input, clock, pace).chain());
+    .add_systems(Update, (input, fly, clock, pace).chain());
     let render = app.sub_app_mut(RenderApp);
     render
         .insert_resource(settled)
@@ -106,7 +106,7 @@ fn frame_of(ui: &Ui, scene: &Scene) -> f32 {
     }
 }
 
-fn input(mut ui: ResMut<Ui>, keys: Res<ButtonInput<Key>>, mouse: Res<ButtonInput<MouseButton>>, motion: Res<AccumulatedMouseMotion>, wheel: Res<AccumulatedMouseScroll>, time: Res<Time>, mut exit: MessageWriter<AppExit>, mut scene: Local<Option<Scene>>) {
+fn input(mut ui: ResMut<Ui>, keys: Res<ButtonInput<Key>>, mut exit: MessageWriter<AppExit>) {
     // logical keys, so the letters are right on any keyboard layout
     let ch = |c: &str| Key::Character(c.into());
     if keys.just_pressed(Key::Escape) { exit.write(AppExit::Success); }
@@ -128,6 +128,11 @@ fn input(mut ui: ResMut<Ui>, keys: Res<ButtonInput<Key>>, mouse: Res<ButtonInput
         println!("shot {}", ui.view);
     }
     if keys.just_pressed(Key::Space) { ui.orbit = None; ui.shot_time = if ui.shot_time.is_some() { None } else { Some(0.0) }; }
+}
+
+/// Pan, orbit, tilt and zoom by keys and mouse.
+fn fly(mut ui: ResMut<Ui>, keys: Res<ButtonInput<Key>>, mouse: Res<ButtonInput<MouseButton>>, motion: Res<AccumulatedMouseMotion>, wheel: Res<AccumulatedMouseScroll>, time: Res<Time>, mut scene: Local<Option<Scene>>) {
+    let ch = |c: &str| Key::Character(c.into());
 
     let dt = time.delta_secs().min(0.05);
     let axis = |a: Key, b: Key| keys.pressed(b) as i32 as f32 - keys.pressed(a) as i32 as f32;

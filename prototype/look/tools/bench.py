@@ -65,8 +65,9 @@ def offscreen(args):
     for line in p.stdout:
         if line.startswith("begin"):
             s = Sampler().start()
+            time.sleep(0.4)
+            vram = vram_of_look()  # while it runs: after "end" the process is already letting go
         elif line.startswith("end"):
-            vram = vram_of_look()
             smi = s.stop()
         elif line.startswith("{"):
             result = json.loads(line)

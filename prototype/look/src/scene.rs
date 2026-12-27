@@ -44,7 +44,7 @@ impl Scene {
             r
         }).collect();
         let off = u(&j["anim"]);
-        let anim = bin[off..].chunks_exact(4).map(|c| f32::from_le_bytes(c.try_into().unwrap())).collect();
+        let anim = bin[off..].as_chunks::<4>().0.iter().map(|c| f32::from_le_bytes(*c)).collect();
         let shots = j["cameras"].as_object().unwrap().iter().map(|(n, c)| Shot {
             name: n.clone(), a: c["a"].as_i64().unwrap() as i32, b: c["b"].as_i64().unwrap() as i32, still: c["still"].as_i64().unwrap() as i32,
             frames: c["frames"].as_array().unwrap().iter().map(|k| Cam {

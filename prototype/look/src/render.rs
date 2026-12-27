@@ -231,9 +231,11 @@ pub struct Renderer {
     half_blur: Tex,
     dof_out: Tex,
     pub ldr: Tex2,
-    maps_key: Option<(u32, u32, bool, u32, [u32; 3], [u32; 3])>,
+    maps_key: Option<MapsKey>,
     pub queries: QuerySet,
 }
+/// What the shadow and height maps depend on: frame, dial, night, video time, camera eye and direction.
+type MapsKey = (u32, u32, bool, u32, [u32; 3], [u32; 3]);
 /// The finished picture (sRGB encoded).
 pub struct Tex2 { pub tex: Texture }
 
