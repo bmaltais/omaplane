@@ -59,8 +59,6 @@ impl Scene {
 
     pub fn shot(&self, name: &str) -> &Shot { self.shots.iter().find(|s| s.name == name).unwrap_or_else(|| panic!("no shot {name}")) }
 
-    pub fn triangles(&self) -> usize { self.indices.len() / 12 }
-
     /// Object states at a (fractional) film frame. `dial_frame` overrides the frame for the dial alone.
     pub fn objects_at(&self, frame: f32, dial_frame: Option<f32>) -> Vec<ObjData> {
         let n = self.objects.len();
