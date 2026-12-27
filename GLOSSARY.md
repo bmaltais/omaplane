@@ -1,0 +1,12 @@
+# Glossary
+
+- **Plane**: the endless surface on which apps are laid out. Whether there is one plane or several layers is undecided.
+- **Camera**: the viewpoint onto the plane. It pans, zooms and tilts; the window shows what it sees.
+- **Resting view**: the still, straight-on view in which work is done.
+- **Element**: one interface part (a button, dial, well) described by its shape, height, material and state.
+- **Material set**: a coherent look, such as neumorphism, that decides what elements are made of.
+- **Slab**: the solid body on the plane that carries a hosted app's picture.
+- **Hosted app**: an ordinary Linux app shown on the plane.
+- **Painted app**: a hosted app that sends only its picture, so its controls have no real depth.
+- **Relief app**: a hosted app that also describes the height and material of its parts. Whether this is feasible is undecided.
+- **Native app**: an app made for the engine, built entirely of elements.
