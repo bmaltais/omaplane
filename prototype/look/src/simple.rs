@@ -317,20 +317,13 @@ impl Simple {
         (out, grid)
     }
 
-    /// A round knob that has only turned about its own axis looks as before: the element list says which are round.
-    fn only_turned(&self, i: usize, a: &ObjData, b: &ObjData) -> bool {
-        let round = self.elements.iter().any(|e| e.obj == Some(i) && e.kind == 4 && e.w == e.h && e.r * 2.0 >= e.w - 1e-3);
-        let same = |x: &ObjData| (x.rows[0][3], x.rows[1][3], x.rows[2][3], x.rows[2][2], x.color, x.info);
-        round && same(a) == same(b)
-    }
-
     /// Where on screen a change of these objects can show: their boxes, and the boxes thrown along the sun to the sheet.
     fn damage(&self, vp: Mat4, flat: bool, was: &[ObjData], now: &[ObjData], video: bool, sun: Vec3) -> Option<[u32; 4]> {
         let mut r = None;
         for c in &self.chunks {
             let (a, b) = (&was[c.obj], &now[c.obj]);
             let changed = bytemuck::bytes_of(a) != bytemuck::bytes_of(b) || (video && c.obj == self.screen);
-            if !changed || self.only_turned(c.obj, a, b) { continue; }
+            if !changed { continue; }
             for o in [a, b] {
                 let pts: Vec<Vec3> = crate::scene::corners(c.lo, c.hi).into_iter().map(|p| world(o, p)).collect();
                 let spread = if video && c.obj == self.screen { 1.6 } else { 0.4 };
@@ -354,6 +347,12 @@ impl Simple {
         let night = pr.night;
         let mut objs = scene.objects_at(pr.frame, pr.dial);
         let pressed = self.states(scene, &mut objs);
+        for e in &self.elements {
+            if let Some(i) = e.obj && e.kind == 4 && e.w == e.h && e.r * 2.0 >= e.w - 1e-3 {
+                let o = &mut objs[i];
+                for k in 0..3 { let t = o.rows[k][3]; o.rows[k] = [0.0, 0.0, 0.0, t]; o.rows[k][k] = 1.0; }
+            }
+        }
         self.upload_video(pr.video_t);
         let vp = crate::render::view_proj(&pr.cam, self.w as f32, self.h as f32, (0.0, 0.0), (0.0, 0.0));
         let sun = Vec3::new(-1.0, 0.8, 0.78).normalize();

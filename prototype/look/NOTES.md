@@ -3,9 +3,90 @@
 Question: does the look of the path-traced film survive in real time, and at what GPU cost?
 Answer: yes at level B while moving and level C at rest; level A does not. Open `index.html`.
 
+Later the same day: the owner liked the look but wanted something between A and B, and found C's second of
+sharpening annoying. Level **everyday** (key 4) is the answer to the first; key 7 to the second.
+
+## Levels 4-7
+- **4 everyday**: the same 3D geometry in one 4x MSAA pass straight into sRGB. Soft sun shadow, inner shadow of wells and
+  contact occlusion are computed per pixel from the element shapes (grid of 1x1 cells saying which are near). No shadow
+  maps, height map, depth of field, bounce or blur. Night: painted glow around orange parts and the screen.
+  Penumbra is 1.5 times the 16 degree sun's; sky light raised 1.2 (day) / 1.08 (night) to sit level with the film.
+- **5 soft flat**: a flat sheet painted from the same list, standard 1.2 colours, the same shadow shape thrown shorter and
+  wider per element height. Lettering, ticks, rings and the screen are their own triangles laid flat.
+- **6 pure flat**: the same, solid fills, grey 1.4 px outlines (between the standard's soft outline and high contrast).
+- **7**: everyday on screen; 150 ms after the last change, level C accumulates **out of sight** (nothing is presented,
+  about 1 s at 1080p) and fades in over 250 ms. Any key or click goes straight back. Stays everyday while the dial turns,
+  a shot or the video plays. No depth of field.
+- **X** toggles partial redraw (levels 4-6): only the screen rectangle of the objects that changed, with their shadows, is
+  drawn into the kept target. Checked pixel-exact against a whole redraw after a dial turn (`look quick ... --damage`).
+  Round knobs are not rotated (they look the same), so a dial turn is its notch.
+- Code: `src/simple.rs`, `src/simple.wgsl`. **Element list**: `scene.py -- export` now also writes
+  `out/dump/elements.json` (127 entries: card, well, slot, groove, fill, solid, ring, slab; footprint, radius, z0, z1, object).
+  One list feeds 4, 5 and 6. What it cannot say: text, ticks, rings, the screen picture, reel holes and hubs (their meshes are
+  used); the painted stripes (constants in the shader) and the wordmark; domes, dishes and bevels (a shape is a prism);
+  more than one tilted slab; state (pressed is read from the key's height, on from the thumb's colour, which label
+  belongs to a pressed key from its position); colour and material.
+
+### Cost, RTX 3090 (`tools/bench_simple.py`, same method as bench.py; raw data `out/bench_simple.json`)
+GPU ms median (p95), two warm runs agree within 0.02 ms unless two values are given:
+
+| | everyday | soft flat | pure flat |
+|---|---|---|---|
+| mixer | 0.53 (0.54) | 0.25 (0.27) | 0.21 (0.22) |
+| climate | 0.39 (0.41) | 0.15 (0.16) | 0.22 / 0.15 (0.51) |
+| calc | 0.88-0.90 (0.95) | 0.36 (0.39) | 0.28 (0.36) |
+| habitat | 0.49 (0.51) | 0.16 (0.20) | 0.21 / 0.15 (0.30) |
+| dial turning, whole frame | 0.35 (0.57) | 0.15 (0.51) | 0.14 (0.14) |
+| dial turning, partial | 0.09 (0.11) | 0.04 (0.05) | 0.03 (0.04) |
+| 3840x2160, climate | 1.01 (1.26) | 0.51 (0.55) | 0.47 (0.49) |
+
+Live window, headless sway, 60 Hz, board W and GPU util %. **Every one of these ran while the other demo was open** on the
+card (desktop alone then read 38-70 W), so they are upper bounds. Compare A moving 169 W, B 335 W (recorded above).
+
+| | everyday | soft flat | pure flat |
+|---|---|---|---|
+| moving shot | 64 W, 28 % | 47 W, 30 % | 53 W, 25 % |
+| dial turning, partial / whole | 63 / 49 W | 49 / 52 W | 47 / 55 W |
+| at rest (0 frames) | 38 W | 38 W | 36 W |
+
+- Partial redraw saves 0.1-0.3 ms of GPU time a frame; in the window's watts the difference is lost in the noise.
+- Window VRAM (1104 MiB) includes level C's buffers, which the live window always makes. Offscreen: 814 MiB, 1.6 GiB at 4K.
+- The sheet was **not** simplified (1.29 M triangles, cut into tiles); it was not needed for the 2 ms target.
+- The window numbers were taken before the last small shader edits; the everyday GPU times after them.
+
+### Is it steady? (`look steady`, `out/steady.json`)
+Same frame twice: 0 bytes differ, all levels. Panned 1 px in 20 steps, share of pixels going back and forth by more
+than 16/255 (%):
+
+| view | A | B | everyday | soft flat | pure flat |
+|---|---|---|---|---|---|
+| rest | 0.016 | 0.046 | 0.036 | 0.003 | 0.003 |
+| calc | 0.106 | 0.259 | 0.177 | 0.003 | 0.003 |
+| climate | 0.080 | 0.144 | 0.038 | 0.002 | 0.002 |
+| mixer | 0.050 | 0.219 | 0.121 | 0.002 | 0.002 |
+
+Everyday's wobble (map: `look steady --map DIR`) is on geometry edges, lettering and the steep walls of key slots; the
+shadow areas are clean. Live, in headless sway: at key 4 two screenshots 3 s apart are identical and no frame is
+presented; at key 7, 0.3 s after letting go of an orbit key the screen is byte-identical to key 4's.
+
+### What is still wrong with 4-7
+- Everyday: no coloured reflections or bounce (B's orange on key sides and grooves), no drop shadow under lettering, the
+  area light casts no shadow, one height per shape. Steep slot walls turned to the sun show fine hatching and crawl a
+  little when panned. A pressed key's orange label is faint at night.
+- Soft flat: a fader knob's light halo pales the orange fill just above it. Tilted it reads as a printed sheet.
+- Pure flat: an off switch is told by knob position only.
+- Key 7's fade changes more than sharpness: a pressed key's orange label turns black (the film has none), the video's
+  pink spill appears, keys turn glossier. Mean brightness matches within 4/255 by day, 3 by night. The GPU works for a
+  second while nothing visibly happens.
+
+### Not verified for 4-7
+A real monitor and the owner's eyes; **any GPU but the 3090** (a per-pixel loop over elements is what to try on an
+integrated one); the 4K window; shimmer at night; mouse orbit; text contrast ratios for 4-6; `./evidence.sh` as one
+script. The videos in the page were copied from the sibling worktree.
+
 ## Commands
 - Live window (on your own desktop): `cargo run --release` in this folder. Keys are printed at start:
-  `1/2/3` level, `N` day/night, `V` video light, `P` play video, `O` dial, `F` depth of field, `R` resting view,
+  `1/2/3` level A/B/C, `4/5/6/7` see below, `X` partial redraw, `N` day/night, `V` video light, `P` play video, `O` dial, `F` depth of field, `R` resting view,
   `T` next shot, `Space` play shot, arrows pan, `A/D` orbit, `W/S` tilt, `Q/E` zoom.
   It needs the scene dump once: `blender -b -P scene.py -- export` (already there in this worktree).
   Run it inside the hidden compositor instead with `tools/headless.sh target/release/look live --seconds 10`.

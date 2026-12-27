@@ -38,6 +38,7 @@ fn job(job: Res<Job>, device: Res<RenderDevice>, queue: Res<RenderQueue>) {
         "bench" => bench(device, queue, &scene, size),
         "quick" => quick(device, queue, &scene, size),
         "simple" => simple_stills(device, queue, &scene, size),
+        "steady" => steady(device, queue, &scene, size),
         _ => check(device, queue, &scene, size),
     }
     std::process::exit(0);
@@ -99,20 +100,30 @@ fn quick(device: &Device, queue: &Queue, scene: &Scene, size: (u32, u32)) {
     let night = a[5] == "night";
     for view in a[3].split(',') {
         for level in a[4].split(',') {
-            let k = NAMES.iter().position(|n| *n == level).unwrap() as u32;
-            let mut p = params(scene, view, EVERYDAY + k, night);
+            let simple = NAMES.iter().position(|n| *n == level).map(|k| k as u32);
+            // A, B and C through the other renderer, all without depth of field
+            let other = LEVELS.iter().position(|n| *n == level).map(|k| k as u32);
+            let mut p = Params { dof: false, ..params(scene, view, simple.map(|k| EVERYDAY + k).or(other).unwrap(), night) };
             if let Some(deg) = arg("--pitch") {
                 let c = p.cam;
                 let target = c.eye + c.fwd * c.focus;
-                let (pitch, yaw) = (deg.parse::<f32>().unwrap().to_radians(), 0.35f32);
+                let pitch = deg.parse::<f32>().unwrap().to_radians();
+                let yaw = if pitch > 1.55 { 0.0 } else { 0.35f32 };
                 let fwd = bevy::math::Vec3::new(pitch.cos() * yaw.sin(), pitch.cos() * yaw.cos(), -pitch.sin());
                 let right = bevy::math::Vec3::new(yaw.cos(), -yaw.sin(), 0.0);
                 p.cam = crate::scene::Cam { eye: target - fwd * c.focus, fwd, right, up: right.cross(fwd), ..c };
             }
             if let Some(f) = arg("--frame") { p.frame = f.parse().unwrap(); }
-            simple_picture(device, queue, &mut s, &q, scene, &p, false);
+            let pixels = match other {
+                Some(l) => {
+                    let mut r = renderer(device, queue, scene, size, l);
+                    picture(device, queue, &mut r, scene, &p, SETTLE_SAMPLES);
+                    read(device, queue, &r)
+                }
+                None => { simple_picture(device, queue, &mut s, &q, scene, &p, false); read_texture(device, queue, &s.ldr, size) }
+            };
             let tag = arg("--pitch").map(|d| format!("-tilt{d}")).unwrap_or_default();
-            save(&format!("{}/{view}-{level}-{}{tag}.png", a[2], a[5]), size.0, size.1, &read_texture(device, queue, &s.ldr, size));
+            save(&format!("{}/{view}-{level}-{}{tag}.png", a[2], a[5]), size.0, size.1, &pixels);
         }
     }
     if a.iter().any(|x| x == "--damage") {
@@ -128,6 +139,57 @@ fn quick(device: &Device, queue: &Queue, scene: &Scene, size: (u32, u32)) {
             let span = at.iter().fold((size.0, size.1, 0, 0), |b, p| (b.0.min(p.0), b.1.min(p.1), b.2.max(p.0), b.3.max(p.1)));
             println!("damage {}: {:.1} % of pixels redrawn, max difference {}, pixels differing {} within {:?}", NAMES[k as usize],
                 n as f32 * 100.0 / (size.0 * size.1) as f32, diff.iter().max().unwrap(), at.len(), span);
+        }
+    }
+}
+
+/// Is the picture steady? (1) the same frame drawn twice must be the same bytes. (2) Panned 1 px in 20 steps of
+/// 0.05 px, a pixel should only creep one way: what it goes back and forth ("wobble") is shimmer.
+fn steady(device: &Device, queue: &Queue, scene: &Scene, size: (u32, u32)) {
+    let mut s = new_simple(device, queue, scene, size);
+    let q = queries(device);
+    let mut a = renderer(device, queue, scene, size, 0);
+    let mut b = renderer(device, queue, scene, size, 1);
+    for view in ["rest", "calc", "climate", "mixer"] {
+        for level in ["A", "B", "everyday", "softflat", "flat"] {
+            let base = Params { dof: false, cache: false, ..params(scene, view, 0, false) };
+            let mut draw = |p: &Params| -> Vec<u8> {
+                match level {
+                    "A" | "B" => {
+                        let l = (level == "B") as u32;
+                        let r = if l == 1 { &mut b } else { &mut a };
+                        picture(device, queue, r, scene, &Params { level: l, ..*p }, 1);
+                        read(device, queue, r)
+                    }
+                    _ => {
+                        let k = NAMES.iter().position(|n| *n == level).unwrap() as u32;
+                        simple_picture(device, queue, &mut s, &q, scene, &Params { level: EVERYDAY + k, ..*p }, false);
+                        read_texture(device, queue, &s.ldr, size)
+                    }
+                }
+            };
+            let (one, two) = (draw(&base), draw(&base));
+            let still = one.iter().zip(&two).filter(|(a, b)| a != b).count();
+            let c = base.cam;
+            let px = c.focus * 36.0 / c.lens / size.0 as f32;
+            let luma = |v: &[u8]| -> Vec<i32> { v.as_chunks::<4>().0.iter().map(|p| (p[0] as i32 * 3 + p[1] as i32 * 6 + p[2] as i32) / 10).collect() };
+            let first = luma(&one);
+            let (mut last, mut travel) = (first.clone(), vec![0i32; first.len()]);
+            for k in 1..=20 {
+                let cam = crate::scene::Cam { eye: c.eye + c.right * (px * 0.05 * k as f32), ..c };
+                let now = luma(&draw(&Params { cam, ..base }));
+                for i in 0..now.len() { travel[i] += (now[i] - last[i]).abs(); }
+                last = now;
+            }
+            let wobble: Vec<i32> = (0..first.len()).map(|i| travel[i] - (last[i] - first[i]).abs()).collect();
+            // --map DIR: where the wobble is, black on white, four times as strong
+            if let Some(dir) = arg("--map") {
+                let grey: Vec<u8> = wobble.iter().flat_map(|w| { let g = (255 - w * 8).clamp(0, 255) as u8; [g, g, g, 255] }).collect();
+                save(&format!("{dir}/wobble-{view}-{level}.png"), size.0, size.1, &grey);
+            }
+            let share = |t: i32| wobble.iter().filter(|w| **w > t).count() as f32 * 100.0 / wobble.len() as f32;
+            println!("{}", serde_json::json!({"view": view, "level": level, "still_bytes_differing": still,
+                "wobble_mean": wobble.iter().sum::<i32>() as f32 / wobble.len() as f32, "wobble_over_4_pct": share(4), "wobble_over_16_pct": share(16)}));
         }
     }
 }

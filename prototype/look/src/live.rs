@@ -1,6 +1,6 @@
 //! The window. Bevy gives the window, input and device; the passes in `render` draw into its swap chain.
 //! Nothing is drawn or presented while nothing changes.
-use crate::render::{Params, Renderer, SETTLE_SAMPLES};
+use crate::render::{Params, Renderer, LEVELS, SETTLE_SAMPLES};
 use crate::scene::{Cam, Scene};
 use crate::simple::{Simple, EVERYDAY};
 use crate::{arg, DUMP, VIDEO_AT};
@@ -21,9 +21,10 @@ use std::time::{Duration, Instant};
 
 const SHOTS: [&str; 5] = ["mixer", "climate", "calc", "habitat", "comms"];
 const SAMPLES_PER_PRESENT: u32 = 4;
-/// Key 7: everyday while anything moves, the film look (C) once still.
+/// Key 7: everyday on screen; once still, the film look (C) is accumulated out of sight and faded in.
+const FADE: Duration = Duration::from_millis(250);
 const MORPH: u32 = 6;
-const HELP: &str = "keys: 1/2/3 level A/B/C · 4 everyday · 5 soft flat · 6 pure flat · 7 everyday, settling to the film look when still
+const HELP: &str = "keys: 1/2/3 level A/B/C · 4 everyday · 5 soft flat · 6 pure flat · 7 everyday, then a fade to the film look when still
       X partial redraw · N day/night · V video light · P play video · O turn the dial · F depth of field
       R resting view · T next shot · Space play the shot · arrows pan · A/D orbit · W/S tilt · Q/E zoom (mouse: drag, wheel) · Esc";
 
@@ -38,6 +39,8 @@ struct Ui {
     partial: bool,
     view: String,
     shot_time: Option<f32>,
+    /// counts key and button presses, so that any of them ends the film picture of key 7
+    touch: u32,
     video_time: f32,
     dial_time: f32,
     /// pan target, yaw, pitch, distance, lens; `None` = the film's camera of `view`
@@ -55,9 +58,10 @@ pub fn run() {
     let flag = |f: &str| std::env::args().any(|a| a == f);
     let view = arg("--view").unwrap_or_else(|| "rest".into());
     let ui = Ui {
-        level: arg("--key").map(|k| k.parse::<u32>().unwrap() - 1).unwrap_or(EVERYDAY), partial: true,
+        level: arg("--key").map(|k| k.parse::<u32>().unwrap() - 1).or_else(|| LEVELS.iter().position(|l| Some((*l).to_string()) == arg("--level")).map(|i| i as u32)).unwrap_or(EVERYDAY),
+        partial: !flag("--whole"),
         night: flag("--night"), video_light: true, play_video: flag("--play-video"), turn_dial: flag("--turn-dial"), dof: view != "rest",
-        view, shot_time: flag("--play-shot").then_some(0.0), video_time: VIDEO_AT, dial_time: 0.0, orbit: None,
+        view, shot_time: flag("--play-shot").then_some(0.0), touch: 0, video_time: VIDEO_AT, dial_time: 0.0, orbit: None,
     };
     let (w, h) = arg("--res").map(|s| { let (a, b) = s.split_once('x').unwrap(); (a.parse().unwrap(), b.parse().unwrap()) }).unwrap_or((1920u32, 1080u32));
     let settled = Settled(Arc::new(AtomicBool::new(false)));
@@ -82,7 +86,7 @@ pub fn run() {
     render
         .insert_resource(settled)
         .add_systems(RenderStartup, |mut commands: Commands| {
-            commands.insert_resource(Live { scene: Scene::load(DUMP), renderer: None, simple: None, key: None, changed: Instant::now(), samples: 0, video: f32::NAN, frames: 0, printed: Instant::now(), since: Instant::now() });
+            commands.insert_resource(Live { fade: None, scene: Scene::load(DUMP), renderer: None, simple: None, key: None, changed: Instant::now(), samples: 0, video: f32::NAN, frames: 0, printed: Instant::now(), since: Instant::now() });
         })
         .add_systems(ExtractSchedule, |mut commands: Commands, ui: Extract<Res<Ui>>| commands.insert_resource(ui.clone()))
         .add_systems(RenderGraph, draw.in_set(RenderGraphSystems::Render));
@@ -111,7 +115,8 @@ fn frame_of(ui: &Ui, scene: &Scene) -> f32 {
     }
 }
 
-fn input(mut ui: ResMut<Ui>, keys: Res<ButtonInput<Key>>, mut exit: MessageWriter<AppExit>) {
+fn input(mut ui: ResMut<Ui>, keys: Res<ButtonInput<Key>>, mouse: Res<ButtonInput<MouseButton>>, mut exit: MessageWriter<AppExit>) {
+    if keys.get_just_pressed().next().is_some() || mouse.get_just_pressed().next().is_some() { ui.touch += 1; }
     // logical keys, so the letters are right on any keyboard layout
     let ch = |c: &str| Key::Character(c.into());
     if keys.just_pressed(Key::Escape) { exit.write(AppExit::Success); }
@@ -187,7 +192,7 @@ fn pace(ui: Res<Ui>, settled: Res<Settled>, mut winit: ResMut<WinitSettings>, ke
 }
 
 #[derive(Resource)]
-struct Live { scene: Scene, renderer: Option<Renderer>, simple: Option<Simple>, key: Option<Vec<u32>>, changed: Instant, samples: u32, video: f32, frames: u32, printed: Instant, since: Instant }
+struct Live { fade: Option<Instant>, scene: Scene, renderer: Option<Renderer>, simple: Option<Simple>, key: Option<Vec<u32>>, changed: Instant, samples: u32, video: f32, frames: u32, printed: Instant, since: Instant }
 
 fn draw(mut live: ResMut<Live>, ui: Res<Ui>, device: Res<RenderDevice>, queue: Res<RenderQueue>, settled: Res<Settled>, mut windows: Query<&mut ExtractedWindow>) {
     let Ok(mut window) = windows.single_mut() else { return };
@@ -214,15 +219,21 @@ fn draw(mut live: ResMut<Live>, ui: Res<Ui>, device: Res<RenderDevice>, queue: R
     if ui.view == "rest" && ui.dof { cam.fstop = 0.22; }
     let video_t = (ui.video_time * 30.0).floor() / 30.0; // the video runs at 30 frames a second
     let dial = ui.turn_dial.then(|| 236.0 + 36.0 * (ui.dial_time * 2.0).sin());
-    let film = ui.level == 2 || ui.level == MORPH; // settles when still
-    let split = film && ui.play_video;
-    let p = Params { cam, frame, dial, level: ui.level.min(EVERYDAY + 2), night: ui.night, video_light: ui.video_light, video_t, dof: ui.dof, sample: 0, split_video: split, settle_mix: 1.0, cache: true };
+    // key 7 settles out of sight; while something plays or turns it stays everyday
+    let morph = ui.level == MORPH && !ui.play_video && !ui.turn_dial && ui.shot_time.is_none();
+    let film = ui.level == 2 || morph;
+    let split = ui.level == 2 && ui.play_video;
+    if morph { cam.fstop = 0.0; } // no depth of field: everyday has none, and the fade must not blur
+    // while anything moves, key 7 is the everyday level
+    let level = if ui.level == MORPH { EVERYDAY } else { ui.level };
+    let p = Params { cam, frame, dial, level, night: ui.night, video_light: ui.video_light, video_t, dof: ui.dof, sample: 0, split_video: split, settle_mix: 1.0, cache: true };
 
     // everything that changes the accumulated picture
     let mut key: Vec<u32> = [cam.eye, cam.fwd, cam.right].iter().flat_map(|v| v.to_array()).chain([frame, dial.unwrap_or(-1.0), cam.focus]).map(f32::to_bits).collect();
-    key.extend([ui.level, ui.night as u32, ui.video_light as u32, ui.dof as u32, split as u32, if split { 0 } else { video_t.to_bits() }]);
+    key.extend([ui.level, ui.night as u32, ui.video_light as u32, ui.dof as u32, split as u32, if split { 0 } else { video_t.to_bits() }, ui.partial as u32, if ui.level == MORPH { ui.touch } else { 0 }]);
     let changed = live.key.as_ref() != Some(&key);
     let can_settle = film && live.samples < SETTLE_SAMPLES && !changed && live.changed.elapsed() > Duration::from_millis(150);
+    if changed { live.fade = None; }
 
     let mut e = device.create_command_encoder(&Default::default());
     let drew = if changed {
@@ -238,17 +249,23 @@ fn draw(mut live: ResMut<Live>, ui: Res<Ui>, device: Res<RenderDevice>, queue: R
         live.samples = 0;
         true
     } else if can_settle {
+        let mut last = None;
         for _ in 0..SAMPLES_PER_PRESENT {
             // one submission a sample: the uniforms are written per sample
             let mut one = device.create_command_encoder(&Default::default());
             let s = live.samples;
             let mix = ((s as f32 + 1.0) / 48.0).min(1.0);
-            // under key 7 the film picture is laid over the everyday one when presenting
-            let settle_mix = if ui.level == MORPH { 1.0 } else { mix * mix * (3.0 - 2.0 * mix) };
+            // key 7 keeps everyday on screen meanwhile, and lays the finished picture over it
+            let settle_mix = if morph { 1.0 } else { mix * mix * (3.0 - 2.0 * mix) };
             r.render(&mut one, scene, &Params { level: 2, sample: s, settle_mix, ..p });
-            queue.submit([one.finish()]);
+            last = Some(queue.submit([one.finish()]));
             live.samples += 1;
         }
+        // nothing is presented under key 7, so wait here: the queue must not run ahead of the input
+        if morph { device.poll(wgpu::PollType::Wait { submission_index: last, timeout: None }).unwrap(); }
+        !morph
+    } else if morph && live.samples >= SETTLE_SAMPLES && live.fade.is_none_or(|f| f.elapsed() < FADE + Duration::from_millis(100)) {
+        live.fade.get_or_insert_with(Instant::now);
         true
     } else if split && live.video != video_t && live.samples >= SETTLE_SAMPLES {
         r.video_frame(&mut e, scene, &Params { level: 2, ..p });
@@ -263,8 +280,8 @@ fn draw(mut live: ResMut<Live>, ui: Res<Ui>, device: Res<RenderDevice>, queue: R
         } else {
             let s = live.simple.as_ref().unwrap();
             s.present(&mut e, &view);
-            if ui.level == MORPH && live.samples > 0 {
-                let mix = (live.samples as f32 / 48.0).min(1.0);
+            if let Some(f) = live.fade {
+                let mix = (f.elapsed().as_secs_f32() / FADE.as_secs_f32()).min(1.0);
                 s.present_over(&mut e, &view, &r.ldr.tex, mix * mix * (3.0 - 2.0 * mix));
             }
         }
@@ -272,7 +289,8 @@ fn draw(mut live: ResMut<Live>, ui: Res<Ui>, device: Res<RenderDevice>, queue: R
         window.present(&queue);
         live.frames += 1;
     }
-    settled.0.store(!film || live.samples >= SETTLE_SAMPLES, Ordering::Relaxed);
+    let faded = !morph || live.fade.is_some_and(|f| f.elapsed() >= FADE + Duration::from_millis(100));
+    settled.0.store(!film || (live.samples >= SETTLE_SAMPLES && faded), Ordering::Relaxed);
     // --count: a line a second (scripted checks of what is drawn at rest)
     if live.printed.elapsed() > Duration::from_secs(1) && std::env::args().any(|a| a == "--count") {
         live.printed = Instant::now();

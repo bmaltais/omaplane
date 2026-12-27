@@ -120,7 +120,7 @@ fn occlude(p: vec3f, n: vec3f, self_obj: u32) -> Occ {
             let dz = z1 - p.z;
             if inside > 0.0 && dz > 0.012 {
                 o.sun *= 1.0 - inside * (1.0 - cov(sd(at + shift(dz), e.rect.zw, r), soft(dz)));
-                o.ao *= 1.0 - inside * 0.34 * exp(min(d, 0.0) / (dz * 1.4)) * saturate(dz / 0.12);
+                o.ao *= 1.0 - inside * select(0.34, 0.08, kind == 7u) * exp(min(d, 0.0) / (dz * 1.4)) * saturate(dz / 0.12);
             }
         } else {
             let dz = z1 - p.z;
@@ -131,7 +131,7 @@ fn occlude(p: vec3f, n: vec3f, self_obj: u32) -> Occ {
                 o.sun *= 1.0 - c * saturate(dz / 0.06);
                 // overlap of the footprint and nearness: the contact line
                 let near = exp(-max(d, 0.0) / (dz * 0.7));
-                o.ao *= 1.0 - 0.45 * near * fade(d) * saturate(dz / 0.15) * saturate((p.z - z0 + 0.25) / 0.25);
+                o.ao *= 1.0 - 0.34 * near * fade(d) * saturate(dz / 0.15) * saturate((p.z - z0 + 0.25) / 0.25);
             }
         }
     }
@@ -174,7 +174,7 @@ fn env_brdf(nv: f32, rough: f32) -> f32 {
     if (flags & 1u) != 0u { albedo = mix(albedo, f.vc.rgb, f.vc.a); }
     if (flags & 2u) != 0u { albedo = mix(albedo, o.color.rgb, o.color.a); e_k = o.color.a; }
     var emit = albedo * m.p.y * e_k;
-    if o.info.w == 1u { albedo = vec3f(0.62, 0.1, 0.0); emit = albedo * m.p.y * 1.1; } // label of a pressed key: accent
+    if o.info.w == 1u { albedo = vec3f(0.62, 0.1, 0.0); emit = albedo * 1.4 * g.sun_e.w; } // label of a pressed key: accent, lit at night
     let p = f.p; let n = normalize(f.n);
     let v = normalize(g.eye.xyz - p);
     let oc = occlude(p, n, f.obj);
@@ -184,9 +184,12 @@ fn env_brdf(nv: f32, rough: f32) -> f32 {
     let area = g.area_e.rgb * max(dot(n, g.area.xyz), 0.0) * mix(1.0, oc.ao, 0.6);
     // sky from above, and what the white sheet throws back onto sides
     let up = 0.5 + 0.5 * n.z;
-    let amb = g.sky.rgb * PI * (mix(0.62, 1.0, up)) * oc.ao;
+    let amb = g.sky.rgb * PI * (mix(0.62, 1.0, up)) * mix(1.2, 1.08, g.sun_e.w) * oc.ao;
     let nv = max(dot(n, v), 1e-3);
-    let rough = m.col.a; let coat = m.p.x;
+    // where the normal turns fast within a pixel (thin steep walls) widen the highlight, or it crawls when panned
+    let bend = min(dot(dpdx(n), dpdx(n)) + dot(dpdy(n), dpdy(n)), 0.3);
+    let rough = sqrt(m.col.a * m.col.a + bend); let coat = m.p.x;
+    let glint = sqrt(0.18 * 0.18 + bend); // the lacquer's roughness, likewise
     var c = albedo / PI * (sun + area + amb) * (1.0 - env_brdf(nv, rough));
     let refl = reflect(-v, n);
     let env = mix(g.sky.rgb * 0.45, g.sky.rgb * 1.05, smoothstep(-0.1, 0.5, refl.z)) * oc.ao;
@@ -195,8 +198,8 @@ fn env_brdf(nv: f32, rough: f32) -> f32 {
     spec += g.area_e.rgb * ggx(n, v, g.area.xyz, min(a + 0.25, 1.0)) * oc.ao;
     c += spec;
     if coat > 0.0 {
-        let cs = g.sun_e.rgb * oc.sun * ggx(n, v, g.sun.xyz, 0.1) + env * env_brdf(nv, 0.18) + g.area_e.rgb * ggx(n, v, g.area.xyz, 0.28) * oc.ao;
-        c = c * (1.0 - coat * env_brdf(nv, 0.18)) + coat * cs;
+        let cs = g.sun_e.rgb * oc.sun * ggx(n, v, g.sun.xyz, glint * glint + 0.07) + env * env_brdf(nv, glint) + g.area_e.rgb * ggx(n, v, g.area.xyz, glint * glint + 0.25) * oc.ao;
+        c = c * (1.0 - coat * env_brdf(nv, glint)) + coat * cs;
     }
     c += emit + oc.glow * albedo * 0.9;
     // night: the screen's colour painted onto what lies in front of its picture

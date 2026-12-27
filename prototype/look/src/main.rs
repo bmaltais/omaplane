@@ -19,7 +19,7 @@ fn main() {
     let mode = std::env::args().nth(1).unwrap_or_else(|| "live".into());
     match mode.as_str() {
         "live" => live::run(),
-        "stills" | "video" | "bench" | "check" | "quick" | "simple" => offscreen::run(mode),
+        "stills" | "video" | "bench" | "check" | "quick" | "simple" | "steady" => offscreen::run(mode),
         _ => eprintln!("usage: look live|stills|video|bench|check"),
     }
 }

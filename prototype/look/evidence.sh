@@ -21,4 +21,6 @@ for t in light dark; do
 done
 timeout 1500 python3 tools/bench.py
 python3 tools/contrast.py
+timeout 600 ./target/release/look simple
+# levels 4-6: tools/bench_simple.py shots|dial|4k|window|rest LEVEL (results in out/bench_simple.json)
 python3 tools/page.py
