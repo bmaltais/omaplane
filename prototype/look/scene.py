@@ -1,10 +1,10 @@
 # The omaneu film: six made-up apps in the look, moulded in one white sheet, and a camera that flies over them.
-# blender -b -P film/scene.py -- SHOT|all still|anim [percent of 1080p] [samples]    (SHOT: a name in SH below)
-# Writes to $OUT (default: film/out): still-SHOT-FRAME.png, or fr/FRAME.png. Existing frames are kept, so a stopped render goes on.
+# THROWAWAY (omaplane issue 8): the film's scene, with TRAJECTORY replaced by a text field and a video slab.
+# Command line: see the end of the file. Writes to $OUT (default: prototype/look/out).
 import bpy, numpy as np, math, sys, os
 from math import sin,cos,pi,radians
 from mathutils import Vector
-D=os.path.dirname(os.path.abspath(__file__)); OUT=os.path.abspath(os.environ.get('OUT',D+'/out')); os.makedirs(OUT+'/fr',exist_ok=True); A=sys.argv[sys.argv.index('--')+1:]
+D=os.path.dirname(os.path.abspath(__file__)); OUT=os.path.abspath(os.environ.get('OUT',D+'/out')); A=sys.argv[sys.argv.index('--')+1:]
 FPS=24; N=672
 bpy.ops.wm.read_factory_settings(use_empty=True); sc=bpy.context.scene
 def lin(h): c=[int(h[i:i+2],16)/255 for i in (1,3,5)]; return [x/12.92 if x<=.04045 else ((x+.055)/1.055)**2.4 for x in c]+[1]
@@ -151,17 +151,46 @@ for j,row in enumerate(rows):
     for i,ch in enumerate(row): key(cx-1.8+i*1.2,cy+.72-j*1.12,1.0,.92,.3,ch,(mt[ch],) if ch in mt else (),orange=ch=='=',size=.34)
 disp=['0','4','40','408','408 ×','2','816']; t=[0]+[f for _,f in seq]+[9999]
 for k,s in enumerate(disp): show(text(s,cx+2.1,cy+2.0,T-.12,.5,INK,'RIGHT'),t[k],t[k+1])
-# ---------------------------------------------------------------- TRAJECTORY
-cx,cy=-.55,-3.05; card('TRAJECTORY',cx,cy,10.6,4.9); well(cx,cy-.35,9.6,3.3,.5,.13,.12)
-for i in range(15):
-    for j in range(5): loft('dot',.05,.05,.025,0,.012,.003,MUTE,(cx-4.2+i*.6,cy-1.55+j*.6,T-.13))
-c=bpy.data.curves.new('path','CURVE'); c.dimensions='3D'; c.bevel_depth=.045; c.bevel_resolution=6; c.use_fill_caps=True; s=c.splines.new('POLY'); M=240; s.points.add(M-1)
-P=lambda u:(cx-4.3+8.4*u,cy-1.6+2.5*(1/(1+math.exp(-9*(u-.42))))+.12*sin(u*9),T-.08)
-for k in range(M): s.points[k].co=(*P(k/(M-1)),1)
-o=obj('path',c,ORANGE); U=lambda f:lerp(.12,.93,ramp(f,40,520)); c.bevel_factor_mapping_end='SPLINE'
-for f in range(0,N,2): c.bevel_factor_end=max(.01,U(f)); c.keyframe_insert('bevel_factor_end',frame=f)
-o=loft('ship',.34,.34,.17,-.05,.13,.08,KEY,(0,0,0),dome=.03); anim(o,'location',lambda f:P(U(f)),-1,st=2); loft('eye',.12,.12,.06,.1,.165,.02,ORANGE,(0,0,0),parent=o)
-text('ALT 408 KM',cx+4.4,cy-1.62,T-.13,.17,MUTE,'RIGHT')
+# ---------------------------------------------------------------- SIGNAL (replaces TRAJECTORY): text fields to the standard, and a video slab
+OUTLINE=mat('outline','#aab2be','#566072',rough=.6,coat=0); SLAB=mat('slab','#eff1f3','#30353e',rough=.3,coat=.4)
+def ring(cx,cy,w,h,r,t,m,z,n=18):
+    a=rr(w+t,h+t,r+t/2,0,n); b=rr(w-t,h-t,r-t/2,0,n); L=len(a); me=bpy.data.meshes.new('ring')
+    me.from_pydata(a+b,[],[(i,(i+1)%L,L+(i+1)%L,L+i) for i in range(L)]); return obj('ring',me,m,(cx,cy,z))
+def field(x,y,label,typed,focus=False):
+    w,h,r=4.5,.74,.2; well(x,y,w,h,r,.1,.06); text(label,x-w/2+.05,y+.57,T,.17,INK,'LEFT')
+    ring(x,y,w+.07,h+.07,r+.035,.012,OUTLINE,T+.004)
+    t=text(typed,x-w/2+.24,y,T-.1,.22,INK,'LEFT')
+    if focus:
+        ring(x,y,w+.21,h+.21,r+.105,.036,ORANGE,T+.004)
+        bpy.context.view_layer.update(); poly([(-.011,-.19),(.011,-.19),(.011,.19),(-.011,.19)],INK,(x-w/2+.24+t.dimensions.x+.07,y,T-.1))
+cx,cy=-.55,-3.05; card('SIGNAL',cx,cy,10.6,4.9)
+field(cx-2.5,cy+.38,'CALLSIGN','Midnight Drive'); field(cx-2.5,cy-.84,'MESSAGE','Holding at 408 km',True)
+text('SHOWN TO DECK 3',cx-4.7,cy-1.62,T,.15,MUTE,'LEFT')
+SW,SH_,TILT=3.9,3.9*9/16,radians(38)
+hinge=obj('hinge',None,None,(cx+.1,cy-.2,T+.2)); hinge.rotation_euler[1]=-TILT
+loft('slabbody',SW+.3,SH_+.3,.24,-.14,.04,.05,SLAB,((SW+.3)/2,0,0),parent=hinge)
+SCREEN=bpy.data.materials.new('screen'); SCREEN.use_nodes=True
+pts=rr(SW,SH_,.1,0,10); me=bpy.data.meshes.new('screen'); me.from_pydata(pts,[],[tuple(range(len(pts)))])
+uv=me.uv_layers.new()
+for li,l in enumerate(me.loops): p=pts[l.vertex_index]; uv.data[li].uv=(p[0]/SW+.5,p[1]/SH_+.5)
+scr=obj('screen',me,SCREEN,((SW+.3)/2,0,.043),hinge)
+text('NOW PLAYING',cx+1.8,cy-1.9,T,.15,MUTE)
+VIDEO=5.0  # seconds into the video for stills
+VS,VG=1.0,12.0  # picture brightness on screen; brightness of the light it casts (deliberately strong, so it can be judged)
+def picture(t,w=256,h=144):
+    u,v=np.meshgrid((np.arange(w)+.5)/w,(np.arange(h)+.5)/h); col=np.zeros((h,w,3))+(.1,.12,.3)
+    for c,(ax,ay,px,py) in (((1.0,.32,.04),(.9,1.3,0,1)),((.03,.7,.95),(1.4,.8,2,3)),((.85,.06,.55),(.6,1.1,4,5))):
+        x=.5+.34*sin(t*ax+px); y=.5+.3*cos(t*ay+py); g=np.exp(-(((u-x)*16/9)**2+(v-y)**2)/.2)[...,None]; col=col*(1-g)+np.array(c)*g
+    return col.astype(np.float32)
+img=bpy.data.images.new('video',256,144,float_buffer=True)
+def set_video(t):
+    a=np.ones((144,256,4),np.float32); a[...,:3]=picture(t); img.pixels.foreach_set(a.ravel()); img.update()
+set_video(VIDEO)
+nt=SCREEN.node_tree; nt.nodes.clear(); tx=nt.nodes.new('ShaderNodeTexImage'); tx.image=img; tx.extension='EXTEND'
+em=nt.nodes.new('ShaderNodeEmission'); lp_=nt.nodes.new('ShaderNodeLightPath'); mul=nt.nodes.new('ShaderNodeMath'); mul.operation='MULTIPLY'; add=nt.nodes.new('ShaderNodeMath'); add.operation='ADD'
+out_=nt.nodes.new('ShaderNodeOutputMaterial'); nt.links.new(tx.outputs['Color'],em.inputs['Color']); nt.links.new(lp_.outputs['Is Camera Ray'],mul.inputs[0]); nt.links.new(mul.outputs[0],add.inputs[0]); nt.links.new(add.outputs[0],em.inputs['Strength']); nt.links.new(em.outputs[0],out_.inputs[0])
+def video_light(on): g=VG if on else 0; mul.inputs[1].default_value=VS-g; add.inputs[1].default_value=g
+video_light(True)
 # ---------------------------------------------------------------- HABITAT
 cx,cy=9.3,-4.2; card('HABITAT',cx,cy,6.8,7.4)
 for j,(n,sub,fl,on) in enumerate((('LIGHTS','DECK 3',(NIGHT[0]-6,),True),('GRAVITY','0.8 G',(424,),False),('AIRLOCK','SEALED',(),False),('GARDEN','WATERING',(440,),False))):
@@ -175,10 +204,52 @@ for k,hx in enumerate(('#ff5210','#ff9a45','#b8420f')):
     y=.42-k*.2; R=1.4-k*.2; col=lin(hx); X,Y=np.meshgrid(xs,ys); xc=13.6; 
     d=np.where(X<xc,np.abs(Y-y),np.where(Y>y-R,np.abs(np.hypot(X-xc,Y-(y-R))-R),np.abs(X-xc-R))); a=np.clip((.075-d)/STEP+.5,0,1)[...,None]; C[...,:3]=C[...,:3]*(1-a)+np.array(col[:3])*a; C[...,3:]=np.maximum(C[...,3:],a); H-=.02*a[...,0]
 # ---------------------------------------------------------------- build the sheet
-ny,nx=H.shape; X,Y=np.meshgrid(xs,ys); co=np.stack([X,Y,H],-1).astype(np.float32).reshape(-1); idx=np.arange(ny*nx).reshape(ny,nx)
-q=np.stack([idx[:-1,:-1],idx[:-1,1:],idx[1:,1:],idx[1:,:-1]],-1).reshape(-1).astype(np.int32); me=bpy.data.meshes.new('sheet'); me.vertices.add(ny*nx); me.vertices.foreach_set('co',co)
-nf=len(q)//4; me.loops.add(len(q)); me.loops.foreach_set('vertex_index',q); me.polygons.add(nf); me.polygons.foreach_set('loop_start',np.arange(0,len(q),4,dtype=np.int32)); me.polygons.foreach_set('use_smooth',np.ones(nf,bool))
-at=me.color_attributes.new('ink','FLOAT_COLOR','POINT'); at.data.foreach_set('color',C.reshape(-1)); me.update(); obj('sheet',me,SHELL)
+# An error-bounded quadtree over the film's height grid (FULL=1 keeps the film's full grid, to check nothing is lost).
+def full_sheet():
+    ny,nx=H.shape; X,Y=np.meshgrid(xs,ys); co=np.stack([X,Y,H],-1).astype(np.float32).reshape(-1); idx=np.arange(ny*nx).reshape(ny,nx)
+    q=np.stack([idx[:-1,:-1],idx[:-1,1:],idx[1:,1:],idx[1:,:-1]],-1).reshape(-1).astype(np.int32); me=bpy.data.meshes.new('sheet'); me.vertices.add(ny*nx); me.vertices.foreach_set('co',co)
+    nf=len(q)//4; me.loops.add(len(q)); me.loops.foreach_set('vertex_index',q); me.polygons.add(nf); me.polygons.foreach_set('loop_start',np.arange(0,len(q),4,dtype=np.int32)); me.polygons.foreach_set('use_smooth',np.ones(nf,bool))
+    at=me.color_attributes.new('ink','FLOAT_COLOR','POINT'); at.data.foreach_set('color',C.reshape(-1)); me.update(); return me
+def adaptive_sheet(tol_h=4e-4,tol_n=.02,tol_c=.03,top=64):
+    ny,nx=H.shape; gy,gx=np.gradient(H.astype(np.float64),STEP); N_=np.stack([-gx,-gy,np.ones_like(gx)],-1); N_/=np.linalg.norm(N_,axis=-1,keepdims=True); N_=N_.astype(np.float32)
+    F=np.concatenate([H[...,None]/tol_h,N_/tol_n,C/tol_c],-1).astype(np.float32)  # everything that must survive interpolation, in units of its tolerance
+    ok={}; s=top
+    while s>1:
+        bj,bi=(ny-1)//s,(nx-1)//s; o=np.zeros((bj,bi),bool); w=np.linspace(0,1,s+1,dtype=np.float32); ii=(np.arange(bi)[:,None]*s+np.arange(s+1)[None,:])
+        for j in range(bj):
+            B_=F[j*s:j*s+s+1][:,ii]  # (s+1, bi, s+1, channels)
+            c00=B_[0,:,0]; c10=B_[0,:,s]; c01=B_[s,:,0]; c11=B_[s,:,s]
+            it=((1-w)[:,None,None,None]*((1-w)[None,None,:,None]*c00[None,:,None]+w[None,None,:,None]*c10[None,:,None])+w[:,None,None,None]*((1-w)[None,None,:,None]*c01[None,:,None]+w[None,None,:,None]*c11[None,:,None]))
+            o[j]=np.abs(B_-it).max(axis=(0,2,3))<=1
+        ok[s]=o; s//=2
+    leaves=[]; stack=[(j,i,top) for j in range(0,ny-1,top) for i in range(0,nx-1,top)]
+    while stack:
+        j,i,s=stack.pop()
+        if j>=ny-1 or i>=nx-1: continue
+        if s==1 or (j+s<=ny-1 and i+s<=nx-1 and ok[s][j//s,i//s]): leaves.append((j,i,s)); continue
+        h=s//2; stack+=[(j,i,h),(j,i+h,h),(j+h,i,h),(j+h,i+h,h)]
+    U=np.zeros((ny,nx),bool)
+    for j,i,s in leaves: U[j,i]=U[j+s,i]=U[j,i+s]=U[j+s,i+s]=True
+    T_=[]; 
+    for j,i,s in leaves:
+        a=j*nx+i; b=a+s; c=(j+s)*nx+i+s; d=c-s
+        if s>1:
+            bottom=np.nonzero(U[j,i:i+s])[0]+a; right=(j+np.nonzero(U[j:j+s,i+s])[0])*nx+i+s; topv=(j+s)*nx+i+s-np.nonzero(U[j+s,i+s:i:-1])[0]; left=(j+s-np.nonzero(U[j+s:j:-1,i])[0])*nx+i
+            ring_=np.concatenate([bottom,right,topv,left])
+        else: ring_=(a,b,c,d)
+        if len(ring_)==4: T_.append((a,b,c)); T_.append((a,c,d))
+        else:
+            m=(j+s//2)*nx+i+s//2; r_=ring_.tolist(); T_+=[(m,r_[k],r_[(k+1)%len(r_)]) for k in range(len(r_))]
+    T_=np.array(T_,np.int64); used,inv=np.unique(T_,return_inverse=True); tris=inv.reshape(-1,3).astype(np.int32)
+    jj,ii_=used//nx,used%nx; co=np.stack([xs[ii_],ys[jj],H[jj,ii_]],-1).astype(np.float32)
+    me=bpy.data.meshes.new('sheet'); me.vertices.add(len(used)); me.vertices.foreach_set('co',co.ravel()); me.loops.add(tris.size); me.loops.foreach_set('vertex_index',tris.ravel())
+    me.polygons.add(len(tris)); me.polygons.foreach_set('loop_start',np.arange(0,tris.size,3,dtype=np.int32)); me.polygons.foreach_set('use_smooth',np.ones(len(tris),bool))
+    at=me.color_attributes.new('ink','FLOAT_COLOR','POINT'); at.data.foreach_set('color',C[jj,ii_].ravel()); me.update()
+    me.normals_split_custom_set_from_vertices(N_[jj,ii_]); me.update()
+    print('sheet: full grid %d vertices %d triangles; adaptive %d vertices %d triangles'%(ny*nx,(ny-1)*(nx-1)*2,len(used),len(tris)))
+    return me
+FULL=os.environ.get('FULL')=='1'
+obj('sheet',full_sheet() if FULL else adaptive_sheet(),SHELL)
 B=60
 for x0,x1,y0,y1 in ((-B,X0,-B,B),(X1,B,-B,B),(X0,X1,-B,Y0),(X0,X1,Y1,B)):
     me=bpy.data.meshes.new('apron'); me.from_pydata([(x0,y0,0),(x1,y0,0),(x1,y1,0),(x0,y1,0)],[],[(0,1,2,3)]); at=me.color_attributes.new('ink','FLOAT_COLOR','POINT'); at.data.foreach_set('color',[0.0]*16); obj('apron',me,SHELL)
@@ -211,19 +282,102 @@ def setup(n):
         o.location=p; o.rotation_quaternion=(l-p).to_track_quat('-Z','Y'); c.dof.focus_distance=(l-p).length
         o.keyframe_insert('location',frame=f); o.keyframe_insert('rotation_quaternion',frame=f); c.dof.keyframe_insert('focus_distance',frame=f)
     return o,a,b
-r=sc.render; r.engine='CYCLES'; r.resolution_x,r.resolution_y=1920,1080; r.resolution_percentage=int(A[2]) if len(A)>2 else 50; r.fps=FPS; r.use_persistent_data=True; r.use_motion_blur=True; r.motion_blur_shutter=.45
-p=bpy.context.preferences.addons['cycles'].preferences; p.compute_device_type='OPTIX'; p.get_devices()
-for d in p.devices: d.use=d.type=='OPTIX'
-cy_=sc.cycles; cy_.device='GPU'; cy_.samples=int(A[3]) if len(A)>3 else 48; cy_.use_denoising=True; cy_.denoiser='OPTIX'; cy_.denoising_use_gpu=True; cy_.max_bounces=5; cy_.diffuse_bounces=3; cy_.use_adaptive_sampling=True; cy_.adaptive_threshold=.02
-vt=[i.identifier for i in sc.view_settings.bl_rna.properties['view_transform'].enum_items]; 
-for v in ('Khronos PBR Neutral','AgX'):
-    try: sc.view_settings.view_transform=v; break
-    except TypeError: pass
-print('view',sc.view_settings.view_transform)
-for n in (SH if A[0]=='all' else A[0].split(',')):
-    o,a,b=setup(n); sc.camera=o
-    if A[1]=='still':
-        for f in ([(a+b)//2] if n!='rise' else [500,b]):
-            sc.frame_set(f); r.filepath=f'{OUT}/still-{n}-{f}.png'; bpy.ops.render.render(write_still=True)
-    else:
-        sc.frame_start,sc.frame_end=a,b; r.filepath=f'{OUT}/fr/'; r.image_settings.file_format='PNG'; r.use_overwrite=False; bpy.ops.render.render(animation=True)
+# ---------------------------------------------------------------- views
+SH['comms']=(120,191,(-4.6,-10.8,7.2),(-2.8,-10.6,8.2),(-1.3,-3.1,.2),(-1.4,-3.0,.2),40,.24)
+STILL={'mixer':155,'climate':233,'calc':317,'habitat':431,'comms':155,'rest':300}
+REST=(-.55,-3.05,T+15.6); REST_LENS=50
+def camera(n):
+    if n!='rest': return setup(n)[0]
+    c=bpy.data.cameras.new(n); c.lens=REST_LENS; c.dof.use_dof=False; return obj(n,c,None,REST)
+MATS=[m for m in bpy.data.materials if m!=SCREEN]
+def set_mode(night):
+    for m in MATS:
+        m.node_tree.animation_data_clear()
+        for nd in m.node_tree.nodes:
+            if nd.type=='VALUE': nd.outputs[0].default_value=night
+    for o in sc.collection.objects:
+        if o.type!='LIGHT': continue
+        l=o.data; l.animation_data_clear()
+        if l.type=='SUN': l.energy,l.color=[(3.3,(1,.95,.88)),(2.3,(.66,.78,1))][night]
+        else: l.energy,l.color=[(1300,(.82,.9,1)),(900,(1,.55,.3))][night]
+    w.node_tree.animation_data_clear(); bg.inputs[1].default_value=(.5,.3)[night]
+def setup_cycles(samples,pct=100):
+    r=sc.render; r.engine='CYCLES'; r.resolution_x,r.resolution_y=1920,1080; r.resolution_percentage=pct; r.fps=FPS; r.use_persistent_data=True; r.use_motion_blur=False
+    p=bpy.context.preferences.addons['cycles'].preferences; p.compute_device_type='OPTIX'; p.get_devices()
+    for d in p.devices: d.use=d.type=='OPTIX'
+    cy_=sc.cycles; cy_.device='GPU'; cy_.samples=samples; cy_.use_denoising=True; cy_.denoiser='OPTIX'; cy_.denoising_use_gpu=True; cy_.max_bounces=5; cy_.diffuse_bounces=3; cy_.use_adaptive_sampling=True; cy_.adaptive_threshold=.01
+def view_transform():
+    for v in ('Khronos PBR Neutral','AgX'):
+        try: sc.view_settings.view_transform=v; return v
+        except TypeError: pass
+# ---------------------------------------------------------------- dump for the real-time renderer
+def dump(f0=120,f1=455):
+    import json
+    os.makedirs(OUT+'/dump',exist_ok=True); dg=bpy.context.evaluated_depsgraph_get(); sc.frame_set(f0)
+    objs=[o for o in sc.collection.objects if o.type in ('MESH','FONT','CURVE')]
+    mats=[]; names=[]
+    for o in objs:
+        m=o.data.materials[0]
+        if m.name not in names: names.append(m.name)
+    day_night={'shell':('#e9ebee','#282c34',.38,.25,0,1,0),'key':('#eff1f3','#30353e',.3,.4,.9,0,1),'ink':('#1f242b','#eceff4',.5,0,0,0,0),'mute':('#8a929e','#8f98a8',.6,0,0,0,0),'orange':('#ff5210','#ff7a3d',.3,.4,1.1,0,0),'outline':('#aab2be','#566072',.6,0,0,0,0),'slab':('#eff1f3','#30353e',.3,.4,0,0,0),'screen':('#000000','#000000',1,0,0,0,0)}
+    for n in names:
+        d,ni,rough,coat,glow,attr,ob=day_night[n]; mats.append(dict(name=n,day=lin(d)[:3],night=lin(ni)[:3],rough=rough,coat=coat,glow=glow,attr=attr,obj=ob))
+    blob=bytearray(); out=[]; tv=0; tt=0
+    for o in objs:
+        ev=o.evaluated_get(dg); me=ev.to_mesh(); me.calc_loop_triangles(); nl=len(me.loops); nv=len(me.vertices); nt_=len(me.loop_triangles)
+        co=np.empty(nv*3,np.float32); me.vertices.foreach_get('co',co); co=co.reshape(-1,3)
+        lv=np.empty(nl,np.int32); me.loops.foreach_get('vertex_index',lv)
+        cn=np.empty(nl*3,np.float32); me.corner_normals.foreach_get('vector',cn); cn=cn.reshape(-1,3)
+        tl=np.empty(nt_*3,np.int32); me.loop_triangles.foreach_get('loops',tl)
+        col=np.zeros((nv,4),np.float32)
+        if o.name in ('sheet',) or o.name.startswith('apron'):
+            me.color_attributes['ink'].data.foreach_get('color',col.ravel())
+        key=np.concatenate([lv[:,None],np.round(cn*2000).astype(np.int32)],1)
+        _,first,inv=np.unique(key,axis=0,return_index=True,return_inverse=True)
+        V=np.concatenate([co[lv[first]],cn[first],col[lv[first]]],1).astype(np.float32); I=inv.ravel()[tl].astype(np.uint32)
+        out.append(dict(name=o.name,mat=names.index(o.data.materials[0].name),voff=len(blob),nv=len(V))); blob+=V.tobytes(); out[-1].update(ioff=len(blob),ni=len(I)); blob+=I.tobytes(); tv+=len(V); tt+=len(I)//3
+        ev.to_mesh_clear()
+    A_=np.zeros((f1-f0+1,len(objs),20),np.float32)
+    for f in range(f0,f1+1):
+        sc.frame_set(f)
+        for k,o in enumerate(objs):
+            M_=o.matrix_world; A_[f-f0,k,:12]=[M_[i][j] for i in range(3) for j in range(4)]; A_[f-f0,k,12:16]=o.color; A_[f-f0,k,16]=0 if o.hide_render else 1
+    anim_off=len(blob); blob+=A_.tobytes()
+    cams={}
+    for n in ('mixer','climate','calc','habitat','comms','rest'):
+        c=camera(n); a,b=SH[n][:2] if n!='rest' else (f0,f0)
+        fr=[]
+        for f in range(a,b+1):
+            sc.frame_set(f); bpy.context.view_layer.update(); M_=c.matrix_world
+            fr.append(dict(eye=list(M_.translation),right=list(M_.col[0][:3]),up=list(M_.col[1][:3]),fwd=list(-Vector(M_.col[2][:3])),focus=c.data.dof.focus_distance))
+        cams[n]=dict(a=a,b=b,still=STILL[n] if n!='rest' else a,lens=c.data.lens,fstop=c.data.dof.aperture_fstop if n!='rest' else 0,frames=fr)
+    json.dump(dict(f0=f0,f1=f1,anim=anim_off,materials=mats,objects=out,cameras=cams,rest_frame=STILL['rest']),open(OUT+'/dump/scene.json','w'))
+    open(OUT+'/dump/scene.bin','wb').write(blob)
+    print('dump: %d objects, %d vertices, %d triangles, %.1f MB'%(len(objs),tv,tt,len(blob)/1e6))
+# ---------------------------------------------------------------- command line
+# blender -b -P scene.py -- export
+# blender -b -P scene.py -- stills [samples]           Cycles references into out/cycles
+# blender -b -P scene.py -- video SHOT MODE [samples]  Cycles frames of a shot into out/frames/cycles-SHOT-MODE
+# blender -b -P scene.py -- still NAME MODE DOF LIGHT SAMPLES FILE   one picture (checks)
+print('view',view_transform())
+if A[0]=='export': dump()
+def shoot(n,night,dof,light,path,frame=None):
+    set_mode(night); video_light(light); o=camera(n); sc.camera=o
+    if n!='rest': o.data.dof.use_dof=dof
+    sc.frame_set(STILL[n] if frame is None else frame); r=sc.render; r.filepath=path; bpy.ops.render.render(write_still=True)
+    bpy.data.objects.remove(o)
+if A[0]=='stills':
+    setup_cycles(int(A[1]) if len(A)>1 else 128); names=('day','night')
+    for night in (0,1):
+        for n in STILL:
+            for dof in ((0,) if n=='rest' else (1,0)):
+                for light in ((1,0) if n in ('rest','comms') else (1,)):
+                    shoot(n,night,dof,light,f'{OUT}/cycles/{n}-{names[night]}{"" if dof or n=="rest" else "-nodof"}{"" if light else "-nolight"}.png')
+if A[0]=='still':
+    setup_cycles(int(A[5])); shoot(A[1],['day','night'].index(A[2]),int(A[3]),int(A[4]),A[6])
+if A[0]=='video':
+    setup_cycles(int(A[3]) if len(A)>3 else 32); night=['day','night'].index(A[2]); set_mode(night); o=camera(A[1]); sc.camera=o; a,b=SH[A[1]][:2]
+    for f in range(a,b+1):
+        p=f'{OUT}/frames/cycles-{A[1]}-{A[2]}/{f-a:04d}.png'
+        if os.path.exists(p): continue
+        sc.frame_set(f); sc.render.filepath=p; bpy.ops.render.render(write_still=True)
