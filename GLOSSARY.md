@@ -8,5 +8,5 @@
 - **Slab**: the solid body on the plane that carries a hosted app's picture.
 - **Hosted app**: an ordinary Linux app shown on the plane.
 - **Painted app**: a hosted app that sends only its picture, so its controls have no real depth.
-- **Relief app**: a hosted app that also describes the height and material of its parts. Whether this is feasible is undecided.
+- **Relief app**: a hosted app adapted to also describe its parts (place, role, state), so that the engine can give them real height and material.
 - **Native app**: an app made for the engine, built entirely of elements.
