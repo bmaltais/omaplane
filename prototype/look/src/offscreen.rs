@@ -39,6 +39,7 @@ fn job(job: Res<Job>, device: Res<RenderDevice>, queue: Res<RenderQueue>) {
         "quick" => quick(device, queue, &scene, size),
         "simple" => simple_stills(device, queue, &scene, size),
         "steady" => steady(device, queue, &scene, size),
+        "identity" => identity(device, queue, &scene, size),
         _ => check(device, queue, &scene, size),
     }
     std::process::exit(0);
@@ -296,7 +297,56 @@ fn video(device: &Device, queue: &Queue, scene: &Scene, size: (u32, u32)) {
     println!("video frames done");
 }
 
-/// `bench --level B --what shot:climate|dial|video|settle|rest [--fps 60] [--secs 10] [--res WxH] [--night]`
+/// `identity DIR`: level B without depth of field. One renderer that keeps its maps (as the window does) is walked through
+/// dial turns, a shot and toggles; each picture is compared with one that rebuilt everything. The fresh ones are saved.
+fn identity(device: &Device, queue: &Queue, scene: &Scene, size: (u32, u32)) {
+    let dir = std::env::args().nth(2).unwrap();
+    let mut kept = renderer(device, queue, scene, size, 2);
+    let mut fresh = renderer(device, queue, scene, size, 1);
+    let (mut frames, mut bad) = (0, 0);
+    for view in ["mixer", "climate", "calc", "habitat"] {
+        for night in [false, true] {
+            let base = Params { dof: false, cache: true, ..params(scene, view, 1, night) };
+            let still = base.frame;
+            let at = |f: f32| Params { frame: f, cam: scene.cam(view, f), ..base };
+            let moved = |k: f32| Params { cam: crate::scene::Cam { eye: base.cam.eye + base.cam.right * (0.3 * k), ..base.cam }, ..base };
+            let mut steps: Vec<(String, Params)> = vec![("still".into(), base)];
+            for (k, d) in [200.0, 236.0, 262.0].into_iter().enumerate() { steps.push((format!("dial{k}"), Params { dial: Some(d), ..base })); }
+            steps.push(("stopped".into(), base));
+            for k in 1..=4 { steps.push((format!("pan{k}"), moved(k as f32))); }
+            for k in 1..=6 { steps.push((format!("play{k}"), at(still + k as f32 * 0.7))); }
+            // parts move while the camera stands, then jump far
+            steps.push(("jump".into(), Params { frame: scene.shot(view).a as f32, ..base }));
+            steps.push(("back".into(), base));
+            steps.push(("nolight".into(), Params { video_light: false, ..base }));
+            steps.push(("light".into(), base));
+            steps.push(("video".into(), Params { video_t: VIDEO_AT + 1.0, ..base }));
+            steps.push(("levelA".into(), Params { level: 0, frame: still - 5.0, ..base }));
+            steps.push(("fromA".into(), Params { frame: still - 5.0, ..base }));
+            steps.push(("levelC".into(), Params { level: 2, frame: still - 3.0, ..base }));
+            steps.push(("fromC".into(), Params { frame: still - 3.0, ..base }));
+            for (name, p) in steps {
+                wait(device, submit(device, queue, &mut kept, scene, &p));
+                if p.level != 1 { continue; }
+                let a = read(device, queue, &kept);
+                picture(device, queue, &mut fresh, scene, &p, 1);
+                let b = read(device, queue, &fresh);
+                let differ = a.chunks(4).zip(b.chunks(4)).filter(|(a, b)| a != b).count();
+                frames += 1;
+                if differ > 0 {
+                    bad += 1;
+                    println!("{view} {} {name}: {differ} pixels differ, max {}", if night { "night" } else { "day" }, a.iter().zip(&b).map(|(a, b)| a.abs_diff(*b)).max().unwrap());
+                }
+                if !name.starts_with("levelA") { save(&format!("{dir}/{view}-{}-{name}.png", if night { "night" } else { "day" }), size.0, size.1, &b); }
+            }
+        }
+    }
+    println!("identity: {bad} of {frames} kept-map pictures differ from fresh ones");
+}
+
+/// `bench --level B --what shot:climate|move:climate|play:climate|dial|video|settle|rest [--fps 60] [--secs 10] [--res WxH] [--night] [--cache] [--nodof]`
+/// `move`: the camera follows the shot, everything else stands. `play`: what Space does in the window (parts move too,
+/// the video stands). `shot`: `play` with the video running.
 /// Prints "begin" and "end" around the measured stretch (tools/bench.py samples nvidia-smi between them), then one JSON line.
 fn bench(device: &Device, queue: &Queue, scene: &Scene, size: (u32, u32)) {
     let name = arg("--level").unwrap_or_else(|| "B".into());
@@ -308,6 +358,7 @@ fn bench(device: &Device, queue: &Queue, scene: &Scene, size: (u32, u32)) {
     let secs: f32 = arg("--secs").map(|s| s.parse().unwrap()).unwrap_or(10.0);
     let night = std::env::args().any(|a| a == "--night");
     let cache = std::env::args().any(|a| a == "--cache");
+    let nodof = std::env::args().any(|a| a == "--nodof");
     // the simple levels have their own renderer; the other one then only lends its query set
     let mut simple = simple_level.map(|_| new_simple(device, queue, scene, size));
     let mut r = renderer(device, queue, scene, size, if simple.is_some() { 0 } else { level });
@@ -315,12 +366,17 @@ fn bench(device: &Device, queue: &Queue, scene: &Scene, size: (u32, u32)) {
 
     // the frame to draw at time t (seconds)
     let frame_at = |t: f32| -> Params {
-        if let Some(shot) = what.strip_prefix("shot:") {
+        if let Some((kind, shot)) = what.split_once(':') {
             let s = scene.shot(shot);
             let len = (s.b - s.a) as f32;
             let x = (t * 24.0) % (2.0 * len);
             let f = s.a as f32 + if x > len { 2.0 * len - x } else { x };
-            Params { frame: f, cam: scene.cam(shot, f), video_t: VIDEO_AT + t, cache, ..params(scene, shot, level, night) }
+            let p = Params { cache, ..params(scene, shot, level, night) };
+            match kind {
+                "move" => Params { cam: scene.cam(shot, f), ..p },
+                "play" => Params { frame: f, cam: scene.cam(shot, f), ..p },
+                _ => Params { frame: f, cam: scene.cam(shot, f), video_t: VIDEO_AT + t, ..p },
+            }
         } else if what == "dial" {
             // the climate shot held still, only the dial turning
             Params { cache, dial: Some(236.0 + 36.0 * (t * 2.0).sin()), ..params(scene, "climate", level, night) }
@@ -341,6 +397,7 @@ fn bench(device: &Device, queue: &Queue, scene: &Scene, size: (u32, u32)) {
     let mut in_flight: std::collections::VecDeque<wgpu::SubmissionIndex> = Default::default();
     let mut frame = |r: &mut Renderer, p: &Params, video_only: bool, slot: u64| {
         let mut e = device.create_command_encoder(&Default::default());
+        let p = &Params { dof: p.dof && !nodof, ..*p };
         match &mut simple {
             Some(s) => { s.render(&mut e, &r.queries, scene, p, partial); }
             None if video_only => r.video_frame(&mut e, scene, p),

@@ -350,7 +350,7 @@ impl Simple {
         for e in &self.elements {
             if let Some(i) = e.obj && e.kind == 4 && e.w == e.h && e.r * 2.0 >= e.w - 1e-3 {
                 let o = &mut objs[i];
-                for k in 0..3 { let t = o.rows[k][3]; o.rows[k] = [0.0, 0.0, 0.0, t]; o.rows[k][k] = 1.0; }
+                for (k, row) in o.rows.iter_mut().enumerate() { *row = [0.0, 0.0, 0.0, row[3]]; row[k] = 1.0; }
             }
         }
         self.upload_video(pr.video_t);

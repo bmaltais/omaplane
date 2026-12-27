@@ -84,9 +84,76 @@ A real monitor and the owner's eyes; **any GPU but the 3090** (a per-pixel loop 
 integrated one); the 4K window; shimmer at night; mouse orbit; text contrast ratios for 4-6; `./evidence.sh` as one
 script. The videos in the page were copied from the sibling worktree.
 
+## Two cheap savings in B (2026-12-27, later)
+1. **The height map is only redrawn where geometry changed.** It depended on the camera in one way: its light read the
+   sun shadow map, which is fitted to what the camera sees. It now reads its own 4096 px sun map over the whole board,
+   drawn only with it. A camera move redraws nothing. When parts move, the rectangles they and their sun shadows cover
+   are cleared and the geometry is drawn again; the depth test rejects everything outside them before it is shaded.
+   Night, the video light, a new video frame or a moved screen still redraw all of it.
+2. **Depth of field is off by default for B in the window** (key `F`, or `--dof`); its passes are skipped when off.
+   Levels A and C keep theirs, including C's moving preview, which is drawn as B.
+
+**How often a shot needs the map redrawn: every frame** (mixer, climate, calc, habitat). Faders, their fills and tape
+reels move all the way through, 34-39 objects a frame, in 3-5 rectangles covering 6-11 % of the map. Only a camera move
+with the parts standing (orbit, pan, zoom) needs none. With the video playing (`P`) every new video frame redraws all.
+
+RTX 3090, 1920x1080 unless said, `look bench --cache`, mean of two warm runs of 3 s; after = both savings. **All taken
+while the other demo and a model server were on the card.** Raw: `out/bench_b_savings.json`. `move:SHOT` is the camera
+alone, `play:SHOT` what Space does (parts move, the video stands).
+
+| GPU ms, median (p95) | before | after | of which height map |
+|---|---|---|---|
+| mixer, camera only | 15.7 (33) | 9.8 (17) | 3.7 → 0.0 |
+| climate, camera only | 13.5 (22) | 7.2 (12) | 3.7 → 0.0 |
+| calc, camera only | 17.9 (27) | 11.9 (20) | 3.6 → 0.0 |
+| habitat, camera only | 12.0 (20) | 5.9 (10) | 3.7 → 0.0 |
+| mixer, shot as filmed | 15.8 (24) | 10.5 (18) | 3.7 → 0.9 |
+| climate, shot as filmed | 13.5 (22) | 8.2 (13) | 3.7 → 1.0 |
+| calc, shot as filmed | 18.3 (27) | 13.0 (22) | 3.8 → 0.9 |
+| habitat, shot as filmed | 12.1 (20) | 6.8 (11) | 3.7 → 0.9 |
+| dial turning | 13.4 (22) | 7.6 (14) | 3.7 → 0.6 |
+| 4K climate, camera only | 35.7 (53) | 23.9 (38) | 3.9 → 0.0 |
+| 4K climate, as filmed | 36.7 (53) | 25.5 (27) | 3.9 → 1.1 |
+| 4K dial turning | 36.6 (52) | 24.8 (39) | 3.9 → 0.6 |
+
+Saving 1 alone (depth of field on): mixer 12.0, climate 9.8, calc 14.4, habitat 8.4 ms for the camera; dial 10.0.
+
+Live window, headless sway 1080p, climate shot playing (Space), 61 frames/s in every case, two runs:
+
+| | before | after | saving 1 alone (one run) |
+|---|---|---|---|
+| GPU util % | 82 | 51 | 64 |
+| board W | 331-337 | 283 | 315 |
+
+Idle between runs, demo open: about 40 W. The process holds 257 MiB more VRAM; the new map itself is 64 MiB (the rest is
+presumably the allocator taking a new block).
+
+### Checked
+- `look identity DIR`: one renderer keeping its maps, walked through dial turns, the stop after them, pans, shot frames,
+  a jump, video light off/on, a new video frame and switches from A and C; mixer, climate, calc, habitat, day and night,
+  no depth of field. **0 of 176 pictures differ** from ones that redrew everything.
+- Before against after (same harness on the old renderer): at most 11/255, under 0.3 % of pixels by more than 2/255,
+  mostly in glossy reflections of the sheet. With the old camera-fitted matrix put back into the new code the stills are
+  byte-identical to before, so the board-wide sun map is the whole difference.
+- A, C, everyday, soft flat and pure flat stills: byte-identical to before.
+- Live window (headless, `wtype`, `grim`): after the dial stops and after a shot stops the screen is byte-identical to
+  the start; `F` turns depth of field on and off again.
+- Found on the way and fixed: switching from A or C to B without moving reused that level's shadow maps (up to 218/255
+  off). One clippy warning in `simple.rs`.
+
+### Not verified
+The owner's eyes and a real monitor; a pure camera move in the live window (only in `bench`); any other GPU; night in the
+window; `tools/bench.py` as a whole (its B window runs now have no depth of field, its offscreen B runs still do).
+Still pictures of B in `out/rt` and `index.html` were not regenerated.
+
+### Bigger, not done
+Visibility and blur (3.4 ms) and shading (2.5 ms) are now most of B: lowering them changes the picture. While parts move,
+the height map still transforms the whole scene (1.57 M triangles, mostly the sheet) twice; cutting the sheet into tiles
+and drawing only those under the rectangles would take part of the remaining 0.6-1.0 ms.
+
 ## Commands
 - Live window (on your own desktop): `cargo run --release` in this folder. Keys are printed at start:
-  `1/2/3` level A/B/C, `4/5/6/7` see below, `X` partial redraw, `N` day/night, `V` video light, `P` play video, `O` dial, `F` depth of field, `R` resting view,
+  `1/2/3` level A/B/C, `4/5/6/7` see below, `X` partial redraw, `N` day/night, `V` video light, `P` play video, `O` dial, `F` depth of field (B: off until asked), `R` resting view,
   `T` next shot, `Space` play shot, arrows pan, `A/D` orbit, `W/S` tilt, `Q/E` zoom.
   It needs the scene dump once: `blender -b -P scene.py -- export` (already there in this worktree).
   Run it inside the hidden compositor instead with `tools/headless.sh target/release/look live --seconds 10`.
@@ -160,8 +227,7 @@ VRAM of the process: 784 MiB at 1080p (790 with video), 2.1 GiB at 4K.
 - A's first resting reading was 120 W: the card was still in P2 from the case before. Re-measured after 15 s.
 - "Video playing" B redraws the whole frame per video frame; "dial turning" redraws the whole frame too.
   There is **no damage tracking or partial redraw**; the dial numbers are the cost without it.
-- Offscreen `--what video` and `dial` are uncached worst cases. The height map (3.7 ms) is rebuilt every moving
-  frame although only a camera move would not need it: an easy saving, not done.
+- Offscreen `--what video` and `dial` are uncached worst cases. These B numbers are from before the savings below.
 
 ## Text contrast (WCAG ratio from pixels, resting view; `tools/contrast.py`)
 The video light raises the background by 1.6 % at most and moves no ratio by more than 0.5.

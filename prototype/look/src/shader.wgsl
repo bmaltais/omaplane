@@ -318,6 +318,11 @@ struct Pre { @location(0) normal: vec4f, @location(1) albedo: vec4f }
 }
 
 struct Top { @location(0) height: f32, @location(1) lit: vec4f }
+// Empties a part of the height map before it is drawn again (same values as the pass's clear).
+@vertex fn vs_clear(@builtin(vertex_index) i: u32) -> @builtin(position) vec4f {
+    return vec4f(vec2f(f32((i << 1u) & 2u), f32(i & 2u)) * 2.0 - 1.0, 1.0, 1.0);
+}
+@fragment fn fs_clear() -> Top { return Top(-0.3, vec4f(0.0, 0.0, 0.0, 1.0)); }
 @fragment fn fs_top(v: V) -> Top {
     var s = surface(v);
     let vis = pcf(sun_map, g.sun_vp, s.p + s.n * 0.012, s.n, g.sun_dir.xyz, 0.05, 8, 0.0, 2e-4);

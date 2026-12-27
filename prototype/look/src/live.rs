@@ -25,7 +25,7 @@ const SAMPLES_PER_PRESENT: u32 = 4;
 const FADE: Duration = Duration::from_millis(250);
 const MORPH: u32 = 6;
 const HELP: &str = "keys: 1/2/3 level A/B/C · 4 everyday · 5 soft flat · 6 pure flat · 7 everyday, then a fade to the film look when still
-      X partial redraw · N day/night · V video light · P play video · O turn the dial · F depth of field
+      X partial redraw · N day/night · V video light · P play video · O turn the dial · F depth of field (level B: off until asked)
       R resting view · T next shot · Space play the shot · arrows pan · A/D orbit · W/S tilt · Q/E zoom (mouse: drag, wheel) · Esc";
 
 #[derive(Resource, Clone)]
@@ -36,6 +36,8 @@ struct Ui {
     play_video: bool,
     turn_dial: bool,
     dof: bool,
+    /// Level B's own switch, off unless asked for: the blur costs 2.3 ms a frame.
+    dof_b: bool,
     partial: bool,
     view: String,
     shot_time: Option<f32>,
@@ -45,6 +47,10 @@ struct Ui {
     dial_time: f32,
     /// pan target, yaw, pitch, distance, lens; `None` = the film's camera of `view`
     orbit: Option<Orbit>,
+}
+impl Ui {
+    /// Depth of field of the level shown (key 3 keeps it while moving, though it moves as B).
+    fn dof_shown(&self) -> bool { if self.level == 1 { self.dof_b } else { self.dof } }
 }
 #[derive(Clone, Copy)]
 struct Orbit { target: Vec3, yaw: f32, pitch: f32, dist: f32, lens: f32 }
@@ -60,7 +66,7 @@ pub fn run() {
     let ui = Ui {
         level: arg("--key").map(|k| k.parse::<u32>().unwrap() - 1).or_else(|| LEVELS.iter().position(|l| Some((*l).to_string()) == arg("--level")).map(|i| i as u32)).unwrap_or(EVERYDAY),
         partial: !flag("--whole"),
-        night: flag("--night"), video_light: true, play_video: flag("--play-video"), turn_dial: flag("--turn-dial"), dof: view != "rest",
+        night: flag("--night"), video_light: true, play_video: flag("--play-video"), turn_dial: flag("--turn-dial"), dof: view != "rest", dof_b: flag("--dof"),
         view, shot_time: flag("--play-shot").then_some(0.0), touch: 0, video_time: VIDEO_AT, dial_time: 0.0, orbit: None,
     };
     let (w, h) = arg("--res").map(|s| { let (a, b) = s.split_once('x').unwrap(); (a.parse().unwrap(), b.parse().unwrap()) }).unwrap_or((1920u32, 1080u32));
@@ -128,8 +134,11 @@ fn input(mut ui: ResMut<Ui>, keys: Res<ButtonInput<Key>>, mouse: Res<ButtonInput
     if keys.just_pressed(ch("v")) { ui.video_light = !ui.video_light; }
     if keys.just_pressed(ch("p")) { ui.play_video = !ui.play_video; }
     if keys.just_pressed(ch("o")) { ui.turn_dial = !ui.turn_dial; }
-    if keys.just_pressed(ch("f")) { ui.dof = !ui.dof; }
-    if keys.just_pressed(ch("r")) { ui.view = "rest".into(); ui.orbit = None; ui.shot_time = None; ui.dof = false; }
+    if keys.just_pressed(ch("f")) {
+        if ui.level == 1 { ui.dof_b = !ui.dof_b; } else { ui.dof = !ui.dof; }
+        println!("depth of field {}", ui.dof_shown());
+    }
+    if keys.just_pressed(ch("r")) { ui.view = "rest".into(); ui.orbit = None; ui.shot_time = None; ui.dof = false; ui.dof_b = false; }
     if keys.just_pressed(ch("t")) {
         let i = SHOTS.iter().position(|s| *s == ui.view).map(|i| i + 1).unwrap_or(0);
         ui.view = SHOTS[i % SHOTS.len()].into();
@@ -216,7 +225,8 @@ fn draw(mut live: ResMut<Live>, ui: Res<Ui>, device: Res<RenderDevice>, queue: R
         Some(o) => cam_of(o, scene.cam(&ui.view, frame).fstop),
         None => scene.cam(&ui.view, frame),
     };
-    if ui.view == "rest" && ui.dof { cam.fstop = 0.22; }
+    let dof = ui.dof_shown();
+    if ui.view == "rest" && dof { cam.fstop = 0.22; }
     let video_t = (ui.video_time * 30.0).floor() / 30.0; // the video runs at 30 frames a second
     let dial = ui.turn_dial.then(|| 236.0 + 36.0 * (ui.dial_time * 2.0).sin());
     // key 7 settles out of sight; while something plays or turns it stays everyday
@@ -226,11 +236,11 @@ fn draw(mut live: ResMut<Live>, ui: Res<Ui>, device: Res<RenderDevice>, queue: R
     if morph { cam.fstop = 0.0; } // no depth of field: everyday has none, and the fade must not blur
     // while anything moves, key 7 is the everyday level
     let level = if ui.level == MORPH { EVERYDAY } else { ui.level };
-    let p = Params { cam, frame, dial, level, night: ui.night, video_light: ui.video_light, video_t, dof: ui.dof, sample: 0, split_video: split, settle_mix: 1.0, cache: true };
+    let p = Params { cam, frame, dial, level, night: ui.night, video_light: ui.video_light, video_t, dof, sample: 0, split_video: split, settle_mix: 1.0, cache: true };
 
     // everything that changes the accumulated picture
     let mut key: Vec<u32> = [cam.eye, cam.fwd, cam.right].iter().flat_map(|v| v.to_array()).chain([frame, dial.unwrap_or(-1.0), cam.focus]).map(f32::to_bits).collect();
-    key.extend([ui.level, ui.night as u32, ui.video_light as u32, ui.dof as u32, split as u32, if split { 0 } else { video_t.to_bits() }, ui.partial as u32, if ui.level == MORPH { ui.touch } else { 0 }]);
+    key.extend([ui.level, ui.night as u32, ui.video_light as u32, dof as u32, split as u32, if split { 0 } else { video_t.to_bits() }, ui.partial as u32, if ui.level == MORPH { ui.touch } else { 0 }]);
     let changed = live.key.as_ref() != Some(&key);
     let can_settle = film && live.samples < SETTLE_SAMPLES && !changed && live.changed.elapsed() > Duration::from_millis(150);
     if changed { live.fade = None; }

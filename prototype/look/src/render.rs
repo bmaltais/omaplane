@@ -172,6 +172,7 @@ struct Pipes {
     dof_up: RenderPipeline,
     tonemap: RenderPipeline,
     present: RenderPipeline,
+    clear: RenderPipeline,
     vis: ComputePipeline,
     blur_x: ComputePipeline,
     blur_y: ComputePipeline,
@@ -194,6 +195,8 @@ struct Binds {
     tone_c: BindGroup,
     tone_cv: BindGroup,
     present: BindGroup,
+    g_top: BindGroup,
+    sh_top: BindGroup,
 }
 
 pub struct Renderer {
@@ -212,6 +215,12 @@ pub struct Renderer {
     video: Tex,
     video_t: f32,
     sun: Tex,
+    /// The sun over the whole board, for the height map's light: that must not depend on the camera.
+    sun_top: Tex,
+    globals_top: Buffer,
+    /// Each object's box in its own space.
+    bounds: Vec<(Vec3, Vec3)>,
+    top: Option<Top>,
     area: Tex,
     sky: Tex,
     height: Tex,
@@ -234,8 +243,12 @@ pub struct Renderer {
     maps_key: Option<MapsKey>,
     pub queries: QuerySet,
 }
-/// What the shadow and height maps depend on: frame, dial, night, video time, camera eye and direction.
-type MapsKey = (u32, u32, bool, u32, [u32; 3], [u32; 3]);
+/// What the shadow maps depend on: level, frame, dial, night, video time, camera eye and direction.
+type MapsKey = (u32, u32, u32, bool, u32, [u32; 3], [u32; 3]);
+/// What the height map of level B holds. It does not depend on the camera.
+struct Top { night: bool, video: Option<u32>, objs: Vec<ObjData> }
+/// A rectangle of the height map in texels: x0, y0, x1, y1.
+type Rect = [u32; 4];
 /// The finished picture (sRGB encoded).
 pub struct Tex2 { pub tex: Texture }
 
@@ -277,7 +290,7 @@ impl Renderer {
         let ds = |compare, write, bias| Some(DepthStencilState { format: DEPTH, depth_write_enabled: Some(write), depth_compare: Some(compare), stencil: Default::default(), bias });
         let pipe = |layout: &PipelineLayout, vs: &str, fs: Option<&str>, targets: &[TextureFormat], depth: Option<DepthStencilState>, samples: u32, blend: Option<BlendState>| {
             let t: Vec<Option<ColorTargetState>> = targets.iter().map(|f| Some(ColorTargetState { format: *f, blend, write_mask: ColorWrites::ALL })).collect();
-            let full = vs == "vs_full";
+            let full = vs == "vs_full" || vs == "vs_clear";
             d.create_render_pipeline(&RenderPipelineDescriptor {
                 label: fs, layout: Some(layout),
                 vertex: VertexState { module: &module, entry_point: Some(vs), compilation_options: Default::default(), buffers: if full { &[] } else { &vlayout } },
@@ -311,6 +324,7 @@ impl Renderer {
             dof_up: full("fs_dof_up", HDR),
             tonemap: full("fs_tonemap", TextureFormat::Rgba8Unorm),
             present: full("fs_present", surface),
+            clear: pipe(&p_g, "vs_clear", Some("fs_clear"), &[TextureFormat::R32Float, HDR], ds(CompareFunction::Always, true, none), 1, None),
             vis: compute("cs_vis"),
             blur_x: compute("cs_blur_x"),
             blur_y: compute("cs_blur_y"),
@@ -326,6 +340,7 @@ impl Renderer {
         let c = level == 2;
         let video = tex(d, VIDEO_SIZE.0, VIDEO_SIZE.1, TextureFormat::Rgba32Float, U::TEXTURE_BINDING | U::COPY_DST, 1);
         let sun = tex(d, 4096, 4096, DEPTH, rt, 1);
+        let sun_top = mk(ge1, 4096, 4096, DEPTH, rt, 1);
         let area = mk(ge1, 2048, 2048, DEPTH, rt, 1);
         let sky = mk(c, 2048, 2048, DEPTH, rt, 1);
         let height = mk(ge1, HMAP.0, HMAP.1, TextureFormat::R32Float, rt, 1);
@@ -355,6 +370,7 @@ impl Renderer {
         let ibuf = d.create_buffer_init(&util::BufferInitDescriptor { label: None, contents: &scene.indices, usage: BufferUsages::INDEX });
         let buffer = |size: u64, usage| d.create_buffer(&BufferDescriptor { label: None, size, usage: usage | BufferUsages::COPY_DST, mapped_at_creation: false });
         let globals = buffer(std::mem::size_of::<Globals>() as u64, BufferUsages::UNIFORM);
+        let globals_top = buffer(std::mem::size_of::<Globals>() as u64, BufferUsages::UNIFORM);
         let objs = buffer((scene.objects.len() * std::mem::size_of::<ObjData>()) as u64, BufferUsages::STORAGE);
         let mats = buffer((scene.materials.len() * 32) as u64, BufferUsages::STORAGE);
         let lin = d.create_sampler(&SamplerDescriptor { mag_filter: FilterMode::Linear, min_filter: FilterMode::Linear, ..Default::default() });
@@ -385,12 +401,14 @@ impl Renderer {
             tone_c: ssf(&accum, &hdr),
             tone_cv: ssf(&with_video, &hdr),
             present: ssf(&ldr, &dummy),
+            g_top: group(&l_g, vec![globals_top.as_entire_binding(), objs.as_entire_binding(), mats.as_entire_binding(), t(&video), BindingResource::Sampler(&lin)]),
+            sh_top: group(&l_sh, vec![t(&sun_top), t(&area), t(&sky), BindingResource::Sampler(&cmp)]),
         };
         let queries = d.create_query_set(&QuerySetDescriptor { label: None, ty: QueryType::Timestamp, count: MARKS.len() as u32 + 1 });
         Renderer {
             w, h, level, device: d.clone(), queue: queue.clone(), p, b, vbuf, ibuf, globals, objs, mats, video, video_t: f32::NAN,
             sun, area, sky, height, lit, hdepth, gdepth, gnormal, galbedo, msaa, msaa_depth, hdr, c_rt, c_depth, accum, with_video,
-            half, half_blur, dof_out, ldr: Tex2 { tex: ldr.tex }, maps_key: None, queries,
+            half, half_blur, dof_out, ldr: Tex2 { tex: ldr.tex }, maps_key: None, queries, sun_top, globals_top, bounds: bounds(scene), top: None,
         }
     }
 
@@ -497,13 +515,13 @@ impl Renderer {
         }
     }
 
-    fn depth_pass(&self, e: &mut CommandEncoder, target: &Tex, pipe: &RenderPipeline, objs: &[ObjData], scene: &Scene) {
+    fn depth_pass(&self, e: &mut CommandEncoder, target: &Tex, pipe: &RenderPipeline, g: &BindGroup, objs: &[ObjData], scene: &Scene) {
         let mut pass = e.begin_render_pass(&RenderPassDescriptor {
             label: None, color_attachments: &[], depth_stencil_attachment: Some(attach_depth(&target.view, 1.0)),
             timestamp_writes: None, occlusion_query_set: None, multiview_mask: None,
         });
         pass.set_pipeline(pipe);
-        pass.set_bind_group(0, &self.b.g, &[]);
+        pass.set_bind_group(0, g, &[]);
         self.draw(&mut pass, objs, scene, &[]);
     }
 
@@ -540,7 +558,7 @@ impl Renderer {
         let radius = if pr.dof { lens_radius(&pr.cam) } else { 0.0 };
         let tan_sun = g.sun_dir[3];
 
-        let key = (pr.frame.to_bits(), pr.dial.unwrap_or(-1.0).to_bits(), pr.night, if pr.video_light { pr.video_t.to_bits() } else { 0 }, pr.cam.eye.to_array().map(f32::to_bits), pr.cam.fwd.to_array().map(f32::to_bits));
+        let key = (level, pr.frame.to_bits(), pr.dial.unwrap_or(-1.0).to_bits(), pr.night, if pr.video_light { pr.video_t.to_bits() } else { 0 }, pr.cam.eye.to_array().map(f32::to_bits), pr.cam.fwd.to_array().map(f32::to_bits));
         let fresh = !pr.cache || self.maps_key != Some(key);
         e.write_timestamp(&self.queries, 0);
         // The height map is lit with the unjittered sun, so it needs its own submission when the sun is jittered.
@@ -550,9 +568,10 @@ impl Renderer {
             self.queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&g));
             g.mats[0] = jittered;
             let mut first = self.device.create_command_encoder(&Default::default());
-            self.depth_pass(&mut first, &self.sun, &self.p.shadow[0], &objs, scene);
-            self.depth_pass(&mut first, &self.area, &self.p.shadow[1], &objs, scene);
-            self.top_pass(&mut first, &objs, scene);
+            self.depth_pass(&mut first, &self.sun, &self.p.shadow[0], &self.b.g, &objs, scene);
+            self.depth_pass(&mut first, &self.area, &self.p.shadow[1], &self.b.g, &objs, scene);
+            self.top_pass(&mut first, &self.b.g, &self.b.sh, None, &objs, scene);
+            self.top = None; // C lights the map with its own sun map
             if pr.split_video { self.prepass(&mut first, &objs, scene); }
             self.queue.submit([first.finish()]);
         }
@@ -568,16 +587,16 @@ impl Renderer {
 
         // 1. shadow maps
         if level == 2 {
-            self.depth_pass(e, &self.sun, &self.p.shadow[0], &objs, scene);
-            self.depth_pass(e, &self.area, &self.p.shadow[1], &objs, scene);
-            self.depth_pass(e, &self.sky, &self.p.shadow[2], &objs, scene);
+            self.depth_pass(e, &self.sun, &self.p.shadow[0], &self.b.g, &objs, scene);
+            self.depth_pass(e, &self.area, &self.p.shadow[1], &self.b.g, &objs, scene);
+            self.depth_pass(e, &self.sky, &self.p.shadow[2], &self.b.g, &objs, scene);
         } else if fresh {
-            self.depth_pass(e, &self.sun, &self.p.shadow[0], &objs, scene);
-            if level == 1 { self.depth_pass(e, &self.area, &self.p.shadow[1], &objs, scene); }
+            self.depth_pass(e, &self.sun, &self.p.shadow[0], &self.b.g, &objs, scene);
+            if level == 1 { self.depth_pass(e, &self.area, &self.p.shadow[1], &self.b.g, &objs, scene); }
         }
         e.write_timestamp(&self.queries, 1);
-        // 2. height map, lit
-        if level == 1 && fresh { self.top_pass(e, &objs, scene); }
+        // 2. height map, lit: only what moved since it was drawn, nothing if only the camera did
+        if level == 1 { self.update_top(e, scene, pr, &g, &objs); }
         self.maps_key = Some(key);
         e.write_timestamp(&self.queries, 2);
         // 3. depth and normals at 1x
@@ -667,16 +686,47 @@ impl Renderer {
         );
     }
 
-    fn top_pass(&self, e: &mut CommandEncoder, objs: &[ObjData], scene: &Scene) {
+    fn update_top(&mut self, e: &mut CommandEncoder, scene: &Scene, pr: &Params, g: &Globals, objs: &[ObjData]) {
+        let l = lights(pr.night);
+        let video = pr.video_light.then_some(pr.video_t.to_bits());
+        // the screen's place moves the video light over the whole map
+        let screen = scene.objects.iter().position(|o| o.name == "screen").unwrap();
+        let same = |a: &ObjData, b: &ObjData| bytemuck::bytes_of(a) == bytemuck::bytes_of(b);
+        let rects = self.top.as_ref()
+            .filter(|t| pr.cache && t.night == pr.night && t.video == video && same(&t.objs[screen], &objs[screen]))
+            .map(|t| dirty_rects(&self.bounds, &t.objs, objs, l.sun_l));
+        if rects.as_ref().is_some_and(|r| r.is_empty()) { return; }
+        let mut top = *g;
+        top.mats[2] = ortho_fit(l.sun_l, (LO, HI), (LO, HI)).to_cols_array_2d();
+        self.queue.write_buffer(&self.globals_top, 0, bytemuck::bytes_of(&top));
+        self.depth_pass(e, &self.sun_top, &self.p.shadow[0], &self.b.g_top, objs, scene);
+        self.top_pass(e, &self.b.g_top, &self.b.sh_top, rects.as_deref(), objs, scene);
+        self.top = Some(Top { night: pr.night, video, objs: objs.to_vec() });
+    }
+
+    /// Draws the height map, or with `rects` only those parts of it: they are cleared, and everywhere else the depth
+    /// test turns the unchanged geometry away before it is shaded.
+    fn top_pass(&self, e: &mut CommandEncoder, g: &BindGroup, sh: &BindGroup, rects: Option<&[Rect]>, objs: &[ObjData], scene: &Scene) {
+        let load = |clear: Color| if rects.is_some() { LoadOp::Load } else { LoadOp::Clear(clear) };
+        let mut depth = attach_depth(&self.hdepth.view, 1.0);
+        if rects.is_some() { depth.depth_ops = Some(Operations { load: LoadOp::Load, store: StoreOp::Store }); }
         let mut pass = e.begin_render_pass(&RenderPassDescriptor {
             label: None,
-            color_attachments: &[attach(&self.height.view, LoadOp::Clear(Color { r: -0.3, g: 0.0, b: 0.0, a: 0.0 })), attach(&self.lit.view, LoadOp::Clear(Color::BLACK))],
-            depth_stencil_attachment: Some(attach_depth(&self.hdepth.view, 1.0)),
+            color_attachments: &[attach(&self.height.view, load(Color { r: -0.3, g: 0.0, b: 0.0, a: 0.0 })), attach(&self.lit.view, load(Color::BLACK))],
+            depth_stencil_attachment: Some(depth),
             timestamp_writes: None, occlusion_query_set: None, multiview_mask: None,
         });
+        pass.set_bind_group(0, g, &[]);
+        if let Some(rects) = rects {
+            pass.set_pipeline(&self.p.clear);
+            for [x0, y0, x1, y1] in rects {
+                pass.set_scissor_rect(*x0, *y0, x1 - x0, y1 - y0);
+                pass.draw(0..3, 0..1);
+            }
+            pass.set_scissor_rect(0, 0, HMAP.0, HMAP.1);
+        }
         pass.set_pipeline(&self.p.top);
-        pass.set_bind_group(0, &self.b.g, &[]);
-        pass.set_bind_group(1, &self.b.sh, &[]);
+        pass.set_bind_group(1, sh, &[]);
         // the tilted slab overhangs, which a height map cannot say
         self.draw(&mut pass, objs, scene, &["slabbody", "screen"]);
     }
@@ -692,6 +742,50 @@ impl Renderer {
         pass.set_bind_group(0, &self.b.g, &[]);
         self.draw(&mut pass, objs, scene, &[]);
     }
+}
+
+fn bounds(scene: &Scene) -> Vec<(Vec3, Vec3)> {
+    let word = |b: &[u8], at: usize| <[u8; 4]>::try_from(&b[at..at + 4]).unwrap();
+    scene.objects.iter().map(|o| {
+        (0..o.index_count).fold((Vec3::splat(f32::MAX), Vec3::splat(f32::MIN)), |(lo, hi), k| {
+            let v = (u32::from_le_bytes(word(&scene.indices, (o.first_index + k) as usize * 4)) as i32 + o.base_vertex) as usize * 40;
+            let p = Vec3::from_array(std::array::from_fn(|c| f32::from_le_bytes(word(&scene.vertices, v + c * 4))));
+            (lo.min(p), hi.max(p))
+        })
+    }).collect()
+}
+
+/// The height-map texels a change from `old` to `new` can alter: where the changed objects are or were, and where
+/// their sun shadows can fall (down to below the deepest well). Overlapping rectangles are joined.
+fn dirty_rects(bounds: &[(Vec3, Vec3)], old: &[ObjData], new: &[ObjData], sun: Vec3) -> Vec<Rect> {
+    const FLOOR: f32 = -0.6;
+    const MARGIN: f32 = 0.25; // shadow filter radius on a slanted receiver, and then some
+    let slide = bevy::math::Vec2::new(sun.x, sun.y) / sun.z;
+    let mut rects: Vec<Rect> = Vec::new();
+    for ((a, b), bound) in old.iter().zip(new).zip(bounds) {
+        if bytemuck::bytes_of(a) == bytemuck::bytes_of(b) || (a.info[2] == 0 && b.info[2] == 0) { continue; }
+        let (mut lo, mut hi) = (bevy::math::Vec2::MAX, bevy::math::Vec2::MIN);
+        for o in [a, b].into_iter().filter(|o| o.info[2] != 0) {
+            for c in corners(bound.0, bound.1) {
+                let [x, y, z] = o.rows.map(|r| r[0] * c.x + r[1] * c.y + r[2] * c.z + r[3]);
+                let p = bevy::math::Vec2::new(x, y);
+                for q in [p, p - slide * (z - FLOOR).max(0.0)] {
+                    lo = lo.min(q);
+                    hi = hi.max(q);
+                }
+            }
+        }
+        let texel = |x: f32, y: f32| ((x - LO.x) / (HI.x - LO.x) * HMAP.0 as f32, (HI.y - y) / (HI.y - LO.y) * HMAP.1 as f32);
+        let ((x0, y0), (x1, y1)) = (texel(lo.x - MARGIN, hi.y + MARGIN), texel(hi.x + MARGIN, lo.y - MARGIN));
+        let mut r = [x0.floor().max(0.0) as u32, y0.floor().max(0.0) as u32, (x1.ceil().max(0.0) as u32).min(HMAP.0), (y1.ceil().max(0.0) as u32).min(HMAP.1)];
+        if r[0] >= r[2] || r[1] >= r[3] { continue; }
+        while let Some(i) = rects.iter().position(|q| q[0] < r[2] && r[0] < q[2] && q[1] < r[3] && r[1] < q[3]) {
+            let q = rects.swap_remove(i);
+            r = [r[0].min(q[0]), r[1].min(q[1]), r[2].max(q[2]), r[3].max(q[3])];
+        }
+        rects.push(r);
+    }
+    rects
 }
 
 /// How strongly light picked up from neighbours counts (stands in for the film's three bounces).
