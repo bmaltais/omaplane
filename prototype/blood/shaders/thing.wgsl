@@ -211,7 +211,8 @@ fn seen_on(ground: vec3f) -> Spot {
         let end = ray.at + half;
         let o = own_way(b, q - c);
         let d = own_way(b, way);
-        let pen = max(g.sun.w * 2.0, 0.14);
+        // sharper than a panel's shadow: a thing hangs high, and with that softness every shape throws the same oval
+        let pen = min(g.sun.w, 0.05);
         var best = 1.0;
         for (var i = 0; i < 32; i++) {
             let dist = shape_at(b, o + d * t);
