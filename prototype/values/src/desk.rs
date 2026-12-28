@@ -5,7 +5,7 @@ use crate::app::{App, View};
 use crate::board;
 use crate::page::*;
 use crate::scene::{Rect, Surface};
-use crate::sets::Material;
+use crate::sets::{Material, Set};
 
 const STRIPS: usize = 4;
 const NAMES: [&str; STRIPS] = ["Browser", "Music", "Speakers", "Microphone"];
@@ -31,6 +31,11 @@ fn place(app: &App) -> ((f32, f32), Surface) {
     ((x, y), Surface { origin: [x, y - BACK * c, BACK * s], angle })
 }
 
+/// The radius of the desk's outer corners: the panels', where the desk follows them.
+pub fn radius(set: &Set) -> f32 {
+    if set.v("panel", "desk") > 0.5 { set.corner("panel", "radius").min(FRONT).clamp(0.0, WIDTH * 0.5) } else { 0.0 }
+}
+
 /// One of the console's two panels seen from the crease out, `inset` inside its outline, its two outer corners
 /// `radius` round: points as (along the crease, away from it) and their outward directions, from the crease's
 /// left end to its right. A corner that the inset swallows is a mitre.
@@ -54,10 +59,10 @@ fn console(kit: &mut Kit, canvas: Face) -> (Face, (f32, f32), usize) {
     let body = 10;
     let at = kit.frame.sheets.len();
     let hp = -canvas.z;
-    let b = kit.set.round("panel", "edge").min(hp).clamp(0.01, 8.0);
+    // at least a pixel and a half: a thinner chamfer breaks into dashes along the slanted sides
+    let b = kit.set.round("panel", "edge").min(hp).clamp(1.5, 8.0);
     let (w, f, l) = (WIDTH, FRONT, BACK);
-    // the outer corners are the panels' corners, where the desk follows them
-    let radius = if kit.set.v("panel", "desk") > 0.5 { kit.set.corner("panel", "radius").min(f).min(w * 0.5).max(0.0) } else { 0.0 };
+    let radius = radius(&kit.set);
     let solid = (angle > 0.0).then_some([radius, canvas.z, f, 0.0]);
     kit.frame.sheets.push(Sheet { surface: back, elems: Vec::new(), body, wedge: solid, leaning: angle > 0.0 });
     let n = kit.frame.mesh.corners(radius);

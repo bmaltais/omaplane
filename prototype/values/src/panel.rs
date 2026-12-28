@@ -1084,8 +1084,9 @@ fn marks(kit: &mut Kit, cells: &[(&'static str, Rect)]) {
     for t in targets {
         match *t {
             "console" => {
+                let radius = (crate::desk::radius(&kit.set) - 2.0).max(4.0);
                 for (sheet, _, r) in crate::desk::faces(kit.app) {
-                    ring(kit, sheet, r.grow(-2.0), 4.0, 1.0);
+                    ring(kit, sheet, r.grow(-2.0), radius, 1.0);
                 }
             }
             "others" => ring(kit, 0, samples_at(kit.app).grow(-4.0), 12.0, 1.0),
