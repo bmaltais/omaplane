@@ -82,6 +82,10 @@ pub struct Keeper {
     tmux: str = ""
     me: i32 = 0
     made: u64 = 0
+    /// What a stand-in calls its one shell in place of the next number; "" for the workspace.
+    own: str = ""
+    /// What was last written for the stand-ins to read (`keeping`).
+    told: Option<bool> = .None
     /// Off keeps those there are and starts no more.
     on: bool = true
     shells: Vec<Shell> = []
@@ -152,8 +156,9 @@ const VALUED: [str; 26] = [
     "--toplevel-tag", "--directory", "--class", "--name", "--session", "--listen-on"
 ]
 
-/// Options that make the program something else than a window with a shell.
-const NO_WINDOW: [str; 8] = ["-s", "--server", "-v", "--version", "-h", "--help", "-C", "--check-config"]
+/// Options that make foot or kitty something else than a window with a shell; and `TELLS`, any of the others.
+const NO_WINDOW: [str; 9] = ["-s", "--server", "-v", "--version", "-h", "--help", "-C", "--check-config", "@"]
+const TELLS: [str; 4] = ["--version", "--help", "-h", "-V"]
 
 /// For a terminal's command line: where the command it is to run begins (the number of words when it names
 /// none), and how many words mark it (`-e`, `--`). None for what is no terminal we know.
@@ -170,7 +175,7 @@ pub fn command_at(words: [str]) -> Option<(u64, u64)> {
     while i < words.len() {
         let w: str = words[i].clone()
         if w == "-e" || w == "--" || w == "--command" { return .Some((i, 1u64)) }
-        if (positional && one_of(w, NO_WINDOW)) || w.starts_with("+") || (program == "alacritty" && (w == "msg" || w == "migrate")) { return .None }
+        if (positional && one_of(w, NO_WINDOW)) || one_of(w, TELLS) || w.starts_with("+") || (program == "alacritty" && (w == "msg" || w == "migrate")) { return .None }
         if (positional || listed) && !w.starts_with("-") { return .Some((i, 0u64)) }
         i += if positional && one_of(w, VALUED) { 2u64 } else { 1u64 }
     }
@@ -211,7 +216,7 @@ fn gone(path: str) -> bool needs { std.sys.Fs } {
 }
 
 /// The name of a process that runs.
-fn comm(pid: str) -> Option<str> needs { std.sys.Fs } {
+pub fn comm(pid: str) -> Option<str> needs { std.sys.Fs } {
     let name: str = std.sys.Fs.read_text("/proc/$pid/comm") catch { std.sys.IoError { .. } | std.Malformed { .. } => { return .None } }
     .Some(name)
 }
@@ -245,6 +250,10 @@ pub fn Launcher.keep_shells(mut l: Launcher) needs { Posix, std.sys.Fs } {
     l.keeper.me = Posix.getpid()
 }
 
+fn taken(path: str) -> bool needs { std.sys.Fs } {
+    std.sys.Fs.exists(path) catch { std.sys.IoError { .. } => { false } }
+}
+
 /// A terminal's command line with its command run by the keeper. `raw` words are a shell line's, quotes and all.
 /// Answers the new shell's name, "" when the line stays as it is, and notes the shell under `pid` later.
 fn Keeper.wrap(mut k: Keeper, move words: Vec<str>, raw: bool, shell: str) -> (Vec<str>, str, str) needs { std.sys.Fs } {
@@ -252,9 +261,15 @@ fn Keeper.wrap(mut k: Keeper, move words: Vec<str>, raw: bool, shell: str) -> (V
     if k.dir.is_empty() || !k.on { return (move words, none.clone(), none) }
     let said: Vec<str> = words.map { w => if raw { unquoted(w) } else { w.clone() } }
     let .Some(found) = command_at(said) else { return (move words, none.clone(), none) }
-    k.made += 1
-    while std.sys.Fs.exists(k.socket("${k.me}-${k.made}")) catch { std.sys.IoError { .. } => { false } } { k.made += 1 }
-    let name = "${k.me}-${k.made}"
+    let name: str = "${k.me}-${k.own}"
+    if k.own.is_empty() {
+        k.made += 1
+        while taken(k.socket("${k.me}-${k.made}")) { k.made += 1 }
+        name = "${k.me}-${k.made}"
+    } else {
+        // a process number that has come round again
+        while taken(k.socket(name)) { name.push("x") }
+    }
     let out: Vec<str> = []
     for i in 0..found.0 { out.push(words[i].clone()) }
     let terminal: str = std.text.join(out.map { w => if raw { w.clone() } else { quoted(w) } }, " ")
@@ -284,6 +299,43 @@ fn Launcher.noted(mut l: Launcher, name: str, pid: i32, move id: str, move title
     let shell = Shell { name: name.clone(), pid, id: move id, title: move title, terminal: move terminal }
     l.keeper.write(shell)
     l.keeper.shells.push(move shell)
+}
+
+/// Keeps the shells started from now on, or not, and tells the stand-ins so: they read the file, named for our
+/// display, which holds our process and its name.
+pub fn Launcher.keeping(mut l: Launcher, on: bool) needs { std.sys.Fs } {
+    l.keeper.on = on
+    if l.keeper.dir.is_empty() || l.s.wayland.is_empty() || l.keeper.told == .Some(on) { return }
+    l.keeper.told = .Some(on)
+    let file = "${l.s.runtime}/omaplane/${l.s.wayland}.desk"
+    if on {
+        let _ = written(file, "${l.keeper.me}\n${(comm("self") ?? "").trim()}\n")
+    } else {
+        let _ = gone(file)
+    }
+}
+
+/// Takes up the shells that stand-ins have started for us: their notes carry our number, and the terminal's
+/// process is in their name, `<ours>-p<theirs>`.
+pub fn Launcher.adopt(mut l: Launcher) needs { std.sys.Fs } {
+    if l.keeper.dir.is_empty() { return }
+    let entries = std.sys.Fs.list(l.keeper.dir) catch { std.sys.IoError { .. } => { return } }
+    for e in entries {
+        let parts = std.text.split(e.name, ".")
+        if parts.len() != 2 || parts[1] != "${l.keeper.me}" { continue }
+        let name: str = parts[0].clone()
+        let known = false
+        for s in l.keeper.shells { if s.name == name { known = true } }
+        let of = std.text.split(name, "-p")
+        if known || of.len() != 2 { continue }
+        let digits: str = of[1].clone()
+        while digits.ends_with("x") { digits = digits[0..digits.len() - 1].clone() }
+        let pid = std.num.parse_u64(digits) catch { std.Malformed { .. } | std.Overflow => { continue } }
+        let text: str = std.sys.Fs.read_text("${l.keeper.dir}/${e.name}") catch { std.sys.IoError { .. } | std.Malformed { .. } => { continue } }
+        let lines = std.text.split(text, "\n")
+        if lines.len() < 4 { continue }
+        l.keeper.shells.push(Shell { name, pid: pid.to_u32().to_i32(), id: lines[1].clone(), title: lines[2].clone(), terminal: lines[3].clone() })
+    }
 }
 
 /// The name of the shell the terminal `pid` shows; "" when it shows none of ours.

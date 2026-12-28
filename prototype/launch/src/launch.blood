@@ -27,6 +27,8 @@ pub struct Settings {
     env: Vec<str>
     /// Words put before every command started; the program they name runs the command in its own place (exec).
     prefix: Vec<str> = []
+    /// The folder of stand-ins (inside.blood), first in the apps' `PATH`; "" for none.
+    stand_ins: str = ""
 }
 
 /// Not passed on: they name our own display, or the start that started us.
@@ -129,6 +131,8 @@ pub struct Launcher {
     icons: Icons
     children: Vec<Child>
     keeper: Keeper
+    /// Starts so far, for their marks.
+    made: u64 = 0
 }
 
 /// An entry found, by its place in `apps`.
@@ -146,6 +150,8 @@ pub struct Started {
     pid: i32
     /// Readable when the program has ended: poll it, then call `reap`. -1 if not to be had.
     fd: i32
+    /// What its processes can be known by (inside.blood).
+    mark: str
     /// Why the start could not be remembered; "" when it was.
     forgotten: str
 }
@@ -262,9 +268,43 @@ pub fn Launcher.command(l: Launcher, i: u64, move targets: Vec<str>) -> Vec<str>
 /// program's name, the start of the option that says, and the option for a copy of its own.
 pub const OWN_COPY: [(str, str, str); 1] = [("ghostty", "--gtk-single-instance", "--gtk-single-instance=false")]
 
-/// Gives a program of `OWN_COPY` its option, right after its name (and takes away what says otherwise).
+/// `footclient` only asks a `foot` server for a window, and that server may be outside: it is run as `foot`,
+/// without what only the client takes.
+fn own_foot(mut argv: Vec<str>) {
+    let program: str = argv[0].clone()
+    if program != "footclient" && !program.ends_with("/footclient") { return }
+    let out: Vec<str> = [program[0..program.len() - 6].clone()]
+    let i: u64 = 1
+    while i < argv.len() {
+        let w: str = argv[i].clone()
+        if !w.starts_with("-") || w == "-e" || w == "--" { break }
+        if w == "-N" || w == "--no-wait" || w == "-E" || w == "--client-environment" || w.starts_with("--server-socket=") {
+            i += 1
+        } else if w == "-s" || w == "--server-socket" {
+            i += 2
+        } else {
+            out.push(w.clone())
+            if one_of(w, VALUED) && i + 1 < argv.len() {
+                i += 1
+                out.push(argv[i].clone())
+            }
+            i += 1
+        }
+    }
+    while i < argv.len() {
+        out.push(argv[i].clone())
+        i += 1
+    }
+    argv = move out
+}
+
+/// Gives a program of `OWN_COPY` its option, right after its name (and takes away what says otherwise), and
+/// runs `footclient` as `foot`.
 pub fn own_copy(mut argv: Vec<str>) {
     if argv.is_empty() { return }
+    own_foot(mut argv)
+    // `ghostty +list-fonts` and the like open no window
+    if argv.len() > 1 && argv[1].starts_with("+") { return }
     let program: str = argv[0].clone()
     for k in 0..OWN_COPY.len() {
         let (name, says, option) = OWN_COPY[k]
@@ -279,7 +319,11 @@ pub fn own_copy(mut argv: Vec<str>) {
 
 /// The environment started apps get.
 pub fn Launcher.environment(l: Launcher) -> Vec<str> {
-    let out: Vec<str> = l.s.env.clone()
+    let out: Vec<str> = []
+    for e in l.s.env {
+        let path = !l.s.stand_ins.is_empty() && e.starts_with("PATH=")
+        out.push(if path { first_in_path(l.s.stand_ins, e[5..e.len()].clone()) } else { e.clone() })
+    }
     if !l.s.wayland.is_empty() { out.push("WAYLAND_DISPLAY=${l.s.wayland}") }
     out
 }
@@ -319,7 +363,8 @@ pub fn Launcher.start(mut l: Launcher, i: u64, query: str, now: u64) -> Started 
         argv = move all
         program = which(argv[0], l.s.path)
     }
-    let pid = spawn(Run { program, argv: move argv, env: l.environment(), dir: move dir, output: l.s.output.clone() })?
+    let (env, mark) = l.marked_environment()
+    let pid = spawn(Run { program, argv: move argv, env: move env, dir: move dir, output: l.s.output.clone() })?
     let fd = Posix.pidfd(pid, 0u32)
     l.children.push(Child { pid, id: l.apps[i].id.clone(), fd, running: true })
     l.noted(shell, pid, l.apps[i].id.clone(), l.apps[i].name.clone(), move terminal)
@@ -328,7 +373,7 @@ pub fn Launcher.start(mut l: Launcher, i: u64, query: str, now: u64) -> Started 
     try { history_save(l.history, l.s.state_file)? } catch {
         std.os.Errno { code } => { forgotten = "${l.s.state_file}: errno $code" }
     }
-    Started { pid, fd, forgotten }
+    Started { pid, fd, mark, forgotten }
 }
 
 /// Remembers that `id` was chosen after typing `query`, and with `counted` that it was used once more (a start
@@ -363,11 +408,12 @@ pub fn Launcher.run_line(mut l: Launcher, line: str) -> Started needs { Posix, s
     let all: Vec<str> = l.s.prefix.clone()
     for w in words { all.push(w.clone()) }
     let script = "exec ${std.text.join(all, " ")}"
-    let pid = spawn(Run { program: "/bin/sh", argv: ["/bin/sh", "-c", script], env: l.environment(), dir: l.s.home.clone(), output: l.s.output.clone() })?
+    let (env, mark) = l.marked_environment()
+    let pid = spawn(Run { program: "/bin/sh", argv: ["/bin/sh", "-c", script], env: move env, dir: l.s.home.clone(), output: l.s.output.clone() })?
     let fd = Posix.pidfd(pid, 0u32)
     l.children.push(Child { pid, id: "", fd, running: true })
     l.noted(shell, pid, "", move title, move terminal)
-    Started { pid, fd, forgotten: "" }
+    Started { pid, fd, mark, forgotten: "" }
 }
 
 /// Collects the programs that have ended, so that none stays a zombie. Cheap: call it when a `Started.fd`
