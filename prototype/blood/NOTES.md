@@ -334,6 +334,23 @@ sending 53 ms. 500 shows: resident memory did not grow by a kB. 41 frames of cho
 drew the plane not once. A terminal's frame while the layer is up takes the card 590 us against 130 us without:
 the layer's pass clears the depth, so the plane's kept solid layer is drawn again each time. Before a dock that
 stays up, give the layer a depth image of its own (32 MiB at 1080p).
+## The search (2026-12-28, `prototype/blood-front`)
+
+One field over open apps, installed apps, settings and actions. Order (`search.blood`, tested): launch's fit
+classes, plus its use boost; an open app gets 2 points over its own entry; what was picked for the same letters
+first. Settings and actions are matched by name, group, what they do and search words; one letter only by name.
+
+Chosen: no list of its own in the search (actions carry a `title` and `words` in their table; `setting.step` and
+`search` were added there); use and picks go in launch's history file; `Terminal=true` starts in `foot` unless
+`LAUNCH_TERMINAL` names another; "runs outside" is a short list of programs (`SINGLE`) looked for in `/proc` when
+the search opens. Beyond the brief, for a right hand on the mouse: `Tab` moves, `Space` takes in an empty field.
+
+Measured here (RTX 3090, 126 app rows, 21 keystroke states of real queries and more): finding 0.2 to 2 ms, key to
+picture handed on under 3 ms; opening 6 to 10 ms (5 of them `/proc`), 24 ms once in the first run.
+
+Left: nothing is seen on the owner's screen yet; `Super+Space` needs a rule in their Hyprland settings; a title
+that changes while the search is up is not redrawn; settings' rows show a letter, not an icon.
+
 ## Shadows on apps (2026-12-28, `prototype/blood-shade`)
 
 - **The app's surface is a material:** its colour is the picture, and one number (`AppSurface.glow`) says how

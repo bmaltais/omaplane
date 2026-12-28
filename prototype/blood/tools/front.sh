@@ -164,9 +164,10 @@ desk)
   settle
   has front: "first 0 " || fail "wheel to the top: $(line front:)"
 
-  # beside it: the keys go to the plane, and its own pixels stay while the plane moves under it
-  click 120 900
-  has front: "keys false " || fail "a click beside it did not give the keys away: $(line front:)"
+  # Ctrl+Esc: the keys go to the plane, and its own pixels stay while the plane moves under it (a press beside
+  # it closes it: tools/search.sh)
+  press -M ctrl -k Escape -m ctrl
+  has front: "keys false " || fail "Ctrl+Esc did not give the keys away: $(line front:)"
   grim "$out/level.png"
   press -k space
   grim "$out/leaning.png"
@@ -228,13 +229,16 @@ term)
   grim "$out/both.png"
   click "$x" "$y"
   until_ "a click on the terminal gives it the keys" apps_has "keys $win "
-  has front: "keys false " || fail "the layer kept the keys: $(line front:)"
+  until_ "and the layer goes" has front: "shown false t 0.0 "
   press "echo hello >$out/hello.txt" -k Return
   until_ "the terminal is typed into" grep -qx hello "$out/hello.txt"
   grim "$out/typed.png"
   d=$(differ "$out/both.png" "$out/typed.png")
   [ "$d" -gt 50 ] || fail "the terminal's new text is not seen beside the layer ($d pixels)"
 
+  # Super+Space brings it back over the terminal
+  press -M logo -k space -m logo
+  has front: "keys true " || fail "Super+Space over the terminal: $(line front:)"
   click "$field_x" "$field_y"
   has front: "keys true " || fail "a click on the layer: $(line front:)"
   apps_has "keys 0 " || fail "the terminal kept the keys: $(line apps:)"
