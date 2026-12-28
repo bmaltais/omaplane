@@ -1,48 +1,33 @@
 /// The stand-in drawer: runs one command and flattens a window's layers into a PNG.
 namespace host.app
 
-/// Takes the state out of its box, calls into it, puts it back. Never held across `pump`.
-fn Run.apply(r: Run, c: host.api.Command) needs { host.wire.Wire } {
-    if std.hot.try_box_take<host.core.Host>(r.boxes.state) is .Some(h) {
-        h.apply_command(c)
-        let _ = std.hot.try_box_put(r.boxes.state, move h)
-    }
-}
-
-fn Run.settle_gone(r: Run) {
-    if std.hot.try_box_take<host.core.Host>(r.boxes.state) is .Some(h) {
-        h.settle_gone()
-        let _ = std.hot.try_box_put(r.boxes.state, move h)
-    }
-}
-
 /// Handles the apps for `ms`.
-fn Run.wait(r: Run, ms: u64) needs { host.wire.Server } {
+fn wait(apps: host.apps.Apps, ms: u64) needs { host.wire.Server } {
     let until = std.perf.now_ns() + ms * 1000000
     while true {
         let now = std.perf.now_ns()
         if now >= until { break }
-        let _ = host.wire.Server.pump(r.display, false, ((until - now) / 1000000 + 1).to_u32().to_i32())
-        r.settle_gone()
+        let _ = host.wire.Server.pump(apps.display, false, ((until - now) / 1000000 + 1).to_u32().to_i32())
+        apps.settle_gone()
     }
 }
 
-fn Run.commits(r: Run) -> u64 {
-    std.hot.with_box<host.core.Host, u64>(r.boxes.state, { (h: host.core.Host) -> u64 => h.commits })
+fn changes(apps: host.apps.Apps) -> u64 {
+    std.hot.with_box<host.core.Host, u64>(apps.boxes.state, { (h: host.core.Host) -> u64 => h.changes })
 }
 
-fn Run.mapped(r: Run) -> u64 {
-    std.hot.with_box<host.core.Host, u64>(r.boxes.state, { (h: host.core.Host) -> u64 => h.mapped_windows() })
+fn mapped(apps: host.apps.Apps) -> u64 {
+    std.hot.with_box<host.core.Host, u64>(apps.boxes.state, { (h: host.core.Host) -> u64 => h.mapped_windows() })
 }
 
 /// Takes the pictures of every window until the apps have nothing new to show: none for 150 ms, 3 s at most.
-fn Run.settle(r: Run) needs { host.wire.Server, host.wire.Wire } {
+fn settle(apps: host.apps.Apps) needs { host.wire.Server, host.wire.Wire } {
     for _turn in 0..20 {
-        let before = r.commits()
-        let wins = std.hot.with_box<host.core.Host, Vec<u32>>(r.boxes.state, { (h: host.core.Host) -> Vec<u32> => h.window_numbers() })
-        for win in wins { r.apply(.Taken { win }) }
-        r.wait(150u64)
-        if r.commits() == before { break }
+        let before = changes(apps)
+        let wins = std.hot.with_box<host.core.Host, Vec<u32>>(apps.boxes.state, { (h: host.core.Host) -> Vec<u32> => h.window_numbers() })
+        for win in wins { apps.command(.Taken { win }) }
+        wait(apps, 150u64)
+        if changes(apps) == before { break }
     }
 }
 
@@ -54,7 +39,7 @@ fn number(words: Vec<str>, i: u64) -> i64 {
     }
 }
 
-fn Run.command(r: Run, words: Vec<str>) -> str needs { std.sys.Fs, std.sys.Stdio, host.wire.Server, host.wire.Wire } {
+fn command(apps: host.apps.Apps, words: Vec<str>) -> str needs { std.sys.Fs, std.sys.Stdio, host.wire.Server, host.wire.Wire } {
     let what: str = words[0].clone()
     let a = std.num.clamp(number(words, 1), -100000i64, 100000i64)
     let b = std.num.clamp(number(words, 2), -100000i64, 100000i64)
@@ -63,20 +48,24 @@ fn Run.command(r: Run, words: Vec<str>) -> str needs { std.sys.Fs, std.sys.Stdio
     let down = words.len() > 2 && words[2] == "down"
     if what == "wait" {
         for _turn in 0..100 {
-            if r.mapped() >= win.to_u64() { break }
-            r.wait(50u64)
+            if mapped(apps) >= win.to_u64() { break }
+            wait(apps, 50u64)
         }
-        if r.mapped() < win.to_u64() { return "err no window" }
-        r.settle()
+        if mapped(apps) < win.to_u64() { return "err no window" }
+        settle(apps)
     } else if what == "settle" {
-        r.settle()
+        settle(apps)
     } else if what == "list" {
-        r.settle_gone()
-        return std.hot.with_box<host.core.Host, str>(r.boxes.state, { (h: host.core.Host) -> str => h.describe() })
+        apps.settle_gone()
+        return std.hot.with_box<host.core.Host, str>(apps.boxes.state, { (h: host.core.Host) -> str => h.describe() })
+    } else if what == "changed" {
+        // what the apps drew since the pictures were last taken: nothing is taken here
+        wait(apps, 150u64)
+        return std.hot.with_box<host.core.Host, str>(apps.boxes.state, { (h: host.core.Host) -> str => h.describe_changes(win) })
     } else if what == "shot" {
         if words.len() < 3 { return "err shot WIN FILE" }
-        r.settle()
-        let shot = std.hot.with_box<host.core.Host, Shot>(r.boxes.state, { (h: host.core.Host) -> Shot => flatten(h, win) })
+        settle(apps)
+        let shot = std.hot.with_box<host.core.Host, Shot>(apps.boxes.state, { (h: host.core.Host) -> Shot => flatten(h, win) })
         if shot.w == 0 { return "err no picture" }
         let w = shot.w
         let h = shot.h
@@ -93,24 +82,24 @@ fn Run.command(r: Run, words: Vec<str>) -> str needs { std.sys.Fs, std.sys.Stdio
             }
         }
     } else if what == "motion" {
-        r.apply(.Motion { win, x: b.to_f32(), y: c.to_f32() })
+        apps.command(.Motion { win, x: b.to_f32(), y: c.to_f32() })
     } else if what == "button" {
-        r.apply(.Button { code: win, down })
+        apps.command(.Button { code: win, down })
     } else if what == "wheel" {
-        r.apply(.Wheel { dx: a.to_i32(), dy: b.to_i32() })
+        apps.command(.Wheel { dx: a.to_i32(), dy: b.to_i32() })
     } else if what == "key" {
-        r.apply(.Key { code: win, down })
+        apps.command(.Key { code: win, down })
     } else if what == "focus" {
-        r.apply(.Focus { win })
+        apps.command(.Focus { win })
     } else if what == "resize" {
-        r.apply(.Resize { win, w: std.num.max(b, 0i64).to_u64().to_u32(), h: std.num.max(c, 0i64).to_u64().to_u32() })
+        apps.command(.Resize { win, w: std.num.max(b, 0i64).to_u64().to_u32(), h: std.num.max(c, 0i64).to_u64().to_u32() })
     } else if what == "close" {
-        r.apply(.Close { win })
+        apps.command(.Close { win })
     } else {
         return "err unknown command"
     }
-    // let the events go out, and whatever the apps answer at once come in
-    r.wait(10u64)
+    // whatever the apps answer at once comes in
+    wait(apps, 10u64)
     "ok"
 }
 

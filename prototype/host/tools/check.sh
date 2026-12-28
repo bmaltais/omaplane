@@ -36,6 +36,27 @@ shot 1 selected
 same "$shots/typed.png" "$shots/selected.png" && fail "selecting changed no pixel"
 echo "ok selection"
 
+type_text "seq 100"$'\n'
+shot 1 long
+cmd wheel 0 -3
+shot 1 scrolled
+same "$shots/long.png" "$shots/scrolled.png" && fail "the wheel scrolled nothing"
+echo "ok wheel"
+
+# one more key: the app is drawn again only where it changed, and that is what `changed` says
+# (the first key also scrolls back to the bottom, which changes everything)
+tap 45; cmd settle
+tap 45
+cmd changed 1
+read -r size part < <(echo "$reply" | grep -o '[0-9]*x[0-9]* changed=[0-9,x]*' | tail -1 | sed 's/changed=//')
+[[ -n ${part:-} ]] || fail "a key changed nothing: $reply"
+(($(tr 'x' '*' <<<"${part#*,*,}") * 4 < $(tr 'x' '*' <<<"$size"))) || fail "one key changed $part of $size"
+cmd settle
+cmd changed 1
+[[ $reply == ok ]] || fail "taking the picture left changes: $reply"
+echo "ok what changed: $part of $size"
+tap 14; tap 14; cmd settle
+
 cmd resize 1 700 500; cmd settle
 shot 1 resized
 [[ $(magick identify -format %wx%h "$shots/resized.png") == 700x500 ]] || fail "resize: $(magick identify "$shots/resized.png")"
@@ -72,6 +93,55 @@ shot 2 after-rogue
 same "$shots/second.png" "$shots/after-rogue.png" || fail "a rogue client changed another's picture"
 sed "s/^/   /" "$work/rogue.log"
 echo "ok rogue clients ended, foot untouched"
+
+# a GTK 4 window with a drop-down menu, which is a popup
+start_app menu.log env GDK_BACKEND=wayland GSK_RENDERER=cairo GTK_A11Y=none GDK_DEBUG=no-portals timeout 30 python3 tools/menu.py
+menu=$app
+cmd wait 2 || { cat "$work/menu.log"; fail "the GTK app did not draw"; }
+# the rogues had windows too: the newest is GTK's
+w=$(list | grep -o 'win=[0-9]*' | tail -1 | cut -d= -f2)
+cmd focus "$w"; cmd settle
+click() { cmd motion "$1" "$2" "$3"; cmd button 272 down; cmd button 272 up; cmd settle; }
+open_menu() { click "$w" 40 55; [[ $(list) == *" popups=1 "* ]] || fail "no menu"; }
+closed() {
+  [[ $(list) == *" popups=0 "* ]] || fail "$1 left the menu open"
+  list | grep -q "win=$w [^|]*focus=true" || fail "$1: the keyboard did not come back to the window"
+}
+chosen() { grep -c '^chose' "$work/menu.log" || true; }
+
+open_menu
+shot "$w" menu
+read -r px py pw ph < <(list | grep -o 'popup=[^ ]*' | cut -d= -f2 | tr ',x' '  ')
+read -r _ bx by bw bh < <(grep -m1 '^button' "$work/menu.log")
+# under the button (its arrow touching it) and centred on it, to the pixel GTK rounds by
+((py >= by + bh - 4 && py <= by + bh + 8)) || fail "the menu is at y $py, the button ends at $((by + bh))"
+off=$((2 * px + pw - 2 * bx - bw))
+((off >= -3 && off <= 3)) || fail "the menu is off centre under its button: ${px}+${pw} against ${bx}+${bw}"
+echo "ok menu opens under its button (button ${bx},${by} ${bw}x${bh}, menu ${px},${py} ${pw}x${ph})"
+
+# the middle of the menu is its middle item
+click "$w" $((px + pw / 2)) $((py + ph / 2))
+[[ $(grep '^chose' "$work/menu.log") == "chose save" ]] || fail "the click did not choose the item: $(cat "$work/menu.log")"
+closed "choosing"
+echo "ok a click chooses an item"
+
+open_menu
+tap 1; cmd settle
+closed "Escape"
+echo "ok Escape closes it"
+
+open_menu
+click "$w" 250 180
+closed "a click elsewhere in its window"
+open_menu
+click 2 100 200
+closed "a click on another app"
+[[ $(chosen) == 1 ]] || fail "a click outside chose an item"
+echo "ok a click outside closes it"
+
+cmd close "$w"
+gone "$menu" || fail "the GTK app did not close when asked"
+cmd focus 2
 
 cmd close 2
 gone "$two" || fail "foot did not close when asked"
