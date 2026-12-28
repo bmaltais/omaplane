@@ -90,6 +90,10 @@ Start an app with `WAYLAND_DISPLAY=omaplane-host` **and `DISPLAY` removed**, or 
 - After drawing a shown frame, `command(.Taken { win })` for each window shown: that clears `changed` and lets
   the app draw again. Not once per loop turn; a hidden slab sends none and its app rests.
 
+Added for the desk (2026-12-28): `.Mods` and `.Repeat` (the drawer's own, instead of the host's guesses),
+`.Focus { win: 0 }` for no window, `Apps.keymap(text)` (the drawer's layout), and `Apps.taken(wins)`, which
+says `Taken` for several windows at once without losing what a later one drew.
+
 **Input.**
 
 - `.Motion { win, x, y }`: from the window's corner (a point in the `scene` picture plus `scene.x y`). `win: 0`

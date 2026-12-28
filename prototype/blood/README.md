@@ -38,9 +38,10 @@ build/desk --shot desk.png [OPTIONS]                              # offscreen
 tools/validate.sh build/desk --shot desk.png                       # with the Vulkan validation layer
 tools/headless.sh build/desk                                       # the window, in a hidden sway only
 ~/.local/share/omaplane-blood/blood/blood test                     # the Wayland and Vulkan declarations against C
-tools/check.sh                                                     # everything, about 40 s (needs ../values built)
+tools/check.sh                                                     # everything, 40 to 80 s (needs ../values built)
 RUST=/path/to/values-proto tools/compare.sh                        # against the Rust pictures
 tools/alive.sh                                                     # the window, by injected keys and pointer
+tools/slab.sh                                                      # apps on slabs, the same way (needs foot)
 tools/speed.sh                                                     # Rust against Blood, about six minutes
 ```
 
@@ -64,6 +65,19 @@ leans (up and down), `O` `L` or `Ctrl` and the wheel zoom, drag bare canvas or `
 velvet, `F` full screen, `Q` close. With `--stats` each picture handed to the screen prints `frame N` and what
 changed.
 
+## Apps on slabs
+
+```sh
+./start.sh --app foot                  # any ordinary Wayland app; --app may be given several times
+```
+
+The first app's slab stands to the right of the desk (the view moves so that both are in it; `Ctrl+0` comes back
+there). Click a slab to give its app the keys: then every key is the app's, `Q`, `Esc`, `Tab` and `Ctrl+C`
+included. A click on the ground or the desk, or `Ctrl+Esc`, takes them back; `Tab` reaches a slab from the desk
+and `Enter` goes into it. Drag a slab's rim to move it, a corner to resize the app (no keys for these two yet).
+The wheel scrolls the app; `Ctrl` and the wheel, or `Ctrl` and a drag, move the view even over an app. `--times`
+prints what each app frame cost. Closing the window ends the apps.
+
 ## Layout
 
 | File | What |
@@ -75,7 +89,11 @@ changed.
 | `src/cli.blood` | those from the command line, until there is a panel |
 | `tools/settings.sh`, `settings-oracle.rs` | the settings held against the Rust's own source |
 | `src/anim.blood` | movement between states |
-| `src/input.blood`, `live.blood` | keys and pointer; the window's loop |
+| `src/input.blood`, `live.blood` | keys and pointer; the window's loop, which also waits for the apps |
+| `src/plane.blood` | the apps and their slabs: places, pictures to the card, what the camera sees of them |
+| `src/hands.blood` | this view's pointer and keys on the apps: focus, clicks, move, resize |
+| `src/slab.blood`, `spawn.blood` | the slab's solid and rings; starting and ending apps |
+| `src/gpu_apps.blood`, `shaders/app.wgsl` | app pictures on the card: texel for pixel at rest, mip levels else |
 | `src/colour.blood`, `palette.blood` | theme colours and accents (OKLCH); the uniform block |
 | `src/geom.blood`, `mesh.blood` | camera and sheets; rounded profiles swept into vertices |
 | `src/scene.blood` | the solid layer: mesh, elements, tiles, hit areas, and where ink goes |
