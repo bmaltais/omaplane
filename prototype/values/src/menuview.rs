@@ -71,13 +71,13 @@ fn drawn_at(kit: &mut Kit, z: f32) {
     }
 }
 
-/// Rings the thing the menu belongs to, on its own surface.
-fn tie(kit: &mut Kit, thing: Option<&str>) {
+/// Rings the thing the menu (or a click in settings mode) belongs to, on its own surface.
+pub fn tie(kit: &mut Kit, thing: Option<&str>) {
     let Some(hot) = thing.and_then(|id| kit.frame.hots.iter().find(|h| h.id == id)).cloned() else { return };
     let r = hot.rect.grow(4.0);
     let radius = if hot.round { r.half_least() } else { 10.0 };
     let width = kit.set.v("ink", "ring").max(2.5);
-    kit.ring(On { sheet: hot.sheet, z: hot.z + 0.8, obj: 0 }, r, radius, width, ACCENT_TEXT);
+    kit.ring(On { sheet: hot.sheet, z: hot.z.max(0.0) + 0.8, obj: 0 }, r, radius, width, ACCENT_TEXT);
 }
 
 /// Text under the menu is not read: it is left out of the contrast measure.
@@ -98,18 +98,11 @@ fn key_cap(kit: &mut Kit, on: On, key: &str, (right, mid): (f32, f32), size: f32
     kit.label(on, key, size, 600, r.centre(), colour);
 }
 
-/// The marks before a name: the one in use, or a loss that cannot be undone.
+/// The tick before the name of the one in use.
 fn mark(kit: &mut Kit, on: On, e: &Entry, (x, y): (f32, f32)) {
     if e.mark {
         kit.line(on, (x - 4.0, y), (x - 1.0, y + 3.5), 2.0, ACCENT_TEXT);
         kit.line(on, (x - 1.0, y + 3.5), (x + 5.0, y - 4.0), 2.0, ACCENT_TEXT);
-    } else if e.danger {
-        let colour = if e.on { INK } else { DISABLED };
-        for (a, b) in [((x, y - 6.0), (x - 6.0, y + 5.0)), ((x - 6.0, y + 5.0), (x + 6.0, y + 5.0)), ((x + 6.0, y + 5.0), (x, y - 6.0))] {
-            kit.line(on, a, b, 1.5, colour);
-        }
-        kit.line(on, (x, y - 2.0), (x, y + 1.0), 1.5, colour);
-        kit.rect(on, Rect::new(x - 0.75, y + 2.5, 1.5, 1.5), 0.5, colour);
     }
 }
 
@@ -145,7 +138,7 @@ fn row_at(entries: &[Entry], i: usize) -> f32 {
 /// A list's size: width and height.
 fn size(kit: &mut Kit, title: &str, entries: &[Entry]) -> (f32, f32) {
     let names = entries.iter().map(|e| {
-        let key = menu::key_of(e.verb);
+        let key = menu::cap(e.verb);
         kit.width(&e.name, TEXT, 700) + kit.width(key, TEXT, 600).max(10.0)
     }).fold(0.0, f32::max);
     let w = (names + 74.0).max(kit.width(title, TEXT, 700) + 40.0).max(190.0).ceil();
@@ -202,7 +195,7 @@ fn column(kit: &mut Kit, layer: &Layer, at: (f32, f32), slide: f32, title: &str,
         };
         mark(kit, face.on(), e, (row.x + 14.0, cy));
         kit.fit(face.on(), &e.name, (TEXT, if here { 700 } else { 500 }), w, (row.x + 26.0, cy + 4.5), colour);
-        let key = menu::key_of(e.verb);
+        let key = menu::cap(e.verb);
         if !e.sub.is_empty() {
             arrow(kit, face.on(), (row.x + row.w - 10.0, cy), colour);
         } else if !key.is_empty() {
@@ -264,7 +257,7 @@ const ARROW: f32 = 14.0;
 const LONGEST: f32 = 190.0;
 
 fn lead(e: &Entry) -> f32 {
-    if e.mark || e.danger { MARK } else { 0.0 }
+    if e.mark { MARK } else { 0.0 }
 }
 
 /// What the chosen entry would do, shown at the centre on the thing itself.
@@ -360,6 +353,7 @@ fn preview(kit: &mut Kit, face: Face, c: (f32, f32), thing: Option<&str>, e: &En
         Verb::Look => ("Its", "look"),
         Verb::Back => ("Back", ""),
         Verb::Undo => ("Undo", ""),
+        Verb::Shape => ("Settings", "mode"),
         Verb::Redo => ("Redo", ""),
         Verb::Search => ("Find", ""),
         Verb::Panel => ("Full", "list"),
@@ -377,7 +371,7 @@ fn preview(kit: &mut Kit, face: Face, c: (f32, f32), thing: Option<&str>, e: &En
 
 /// The room a ray's key takes beside its name, when it is level.
 fn cap_of(app: &mut App, e: &Entry) -> f32 {
-    match menu::key_of(e.verb) {
+    match menu::cap(e.verb) {
         "" => 0.0,
         key => (app.text.line(key, RAY.0, 600, 1e4).width + 12.0).max(RAY.0 + 9.0) + 8.0,
     }
@@ -568,7 +562,7 @@ fn sun(kit: &mut Kit, canvas: Face, entries: &[Entry], p: f32) -> Vec<Spot> {
             if !e.sub.is_empty() {
                 arrow(kit, flat, (rect[2] + ARROW - 4.0, c.1), colour);
             }
-            let key = menu::key_of(e.verb);
+            let key = menu::cap(e.verb);
             if ray.i == chosen && strong && !key.is_empty() && e.sub.is_empty() {
                 key_cap(kit, flat, key, (ray.r.x + ray.r.w - 5.0, c.1), RAY.0, if e.on { INK } else { DISABLED });
             }

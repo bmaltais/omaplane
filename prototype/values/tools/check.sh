@@ -5,12 +5,14 @@
 # folder. A part refuses to run outside one, because wtype would type into whatever has the focus. Presets go
 # to a scratch folder, never to presets/.
 #   tools/check.sh PART...   only these
-set -euo pipefail
+set -Eeuo pipefail
 cd "$(dirname "$0")/.."
 export CARGO_TARGET_DIR=$PWD/target
+# not through a cargo wrapper, which can turn target/ into a link shared with other worktrees
+if [ -x "$HOME/.cargo/bin/cargo" ]; then PATH=$HOME/.cargo/bin:$PATH; fi
 export LANG=${LANG:-en_US.UTF-8}
 bin=$CARGO_TARGET_DIR/release/values-proto
-PARTS=(keys ways presets things menus sun desk new-light new-parts)
+PARTS=(keys ways presets things menus mode mode-tap mode-done mode-ends sun desk new-light new-parts)
 
 shipped() {
   cat sets/*.toml | sha256sum
@@ -62,6 +64,8 @@ timeout 600 "$CARGO_TARGET_DIR/release/examples/pointer" <"$work/pointer" &
 pointer=$!
 exec 3>"$work/pointer"
 trap 'kill $app $keeper $pointer 2>/dev/null || true; wait 2>/dev/null || true; rm -rf "$work"' EXIT
+# say where a part stopped early: the machine is shared, so it may be only slowness
+trap 'echo "stopped at line $LINENO: $BASH_COMMAND"' ERR
 ok() { echo "ok    $1"; }
 bad() { echo "FAIL  $1"; }
 
@@ -69,7 +73,7 @@ start() { # options
   : >"$work/log"
   timeout 600 "$bin" --stats --presets "$dir" "$@" >"$work/log" 2>&1 &
   app=$!
-  for _ in $(seq 100); do
+  for _ in $(seq 300); do
     grep -q 'first frame' "$work/log" && break
     sleep 0.1
   done
@@ -448,8 +452,12 @@ key -M shift -k F10 -m shift; expect "so does Shift+F10" 'pop desk.dial.2 '
 named Down 2; named Return; expect "Reset, which is off, does nothing and stays" 'pop desk.dial.2 pick reset '
 named Escape
 drag desk.dial.2@60 desk.dial.2@70 desk.dial.2@80 --away
+local turned
+turned=$(state | grep -o 'volume \[[^]]*\]')
 mouse "to $("$bin" --presets "$dir" --away --where desk.dial.2)" right
 named Down 2; named Return; expect "Reset puts the dial back" 'volume [72, 45, 60, 30]'
+ctrl z; expect "and undo brings the turned value again" "$turned"
+key -M ctrl -M shift z -m shift -m ctrl; expect "redo resets it" 'volume [72, 45, 60, 30]'
 
 echo "== keys on the thing under the pointer, else the focused one"
 mouse "to $dial"
@@ -494,6 +502,162 @@ mouse "to 700 180" right; key 4; expect "a look's key works from the top" 'look 
 mouse "to 700 180" right; key /; expect "find" 'focus search '
 named Escape
 mouse "to 700 180" right; key p; expect "the full list" 'away 0 '
+
+stop
+}
+
+# holds S for so many milliseconds, meanwhile; `wait $holding` for the release
+hold_s() {
+  timeout 20 wtype -s 30 -P s -s "$1" -p s &
+  holding=$!
+}
+let_go() { wait "$holding"; sleep 0.3; }
+
+part_mode() {
+start
+key p
+expect "settings mode is not on at start" 'mode off '
+local dial mute still_at='volume [72, 45, 60, 30]' holding
+dial=$("$bin" --presets "$dir" --away --where desk.dial.1)
+mute=$("$bin" --presets "$dir" --away --where desk.mute.1)
+
+echo "== hold S"
+hold_s 5000; sleep 0.8
+expect "S held: the mode is on" 'mode held '
+still "the mode held"
+let_go; expect "a long hold, not used: off again" 'mode off '
+hold_s 2500; sleep 0.4
+mouse "to $dial" down up
+expect "held, a click picks the dial: its card" 'card dial '
+expect "and does not operate it" "$still_at"
+let_go; expect "let go: off at once" 'mode off '
+expect "the card stays" 'card dial '
+named Escape
+hold_s 450; sleep 0.05
+mouse "to $mute" down up
+let_go; expect "used while down, however short: it was a hold" 'mode off '
+expect "with the card picked" 'card key '
+expect "and nothing muted" 'mute [0, 0, 0, 1]'
+named Escape
+
+stop
+}
+
+# settings mode latched: by a tap, Done and the menu's entry
+part_mode_tap() {
+start
+key p
+local dial mute still_at='volume [72, 45, 60, 30]' holding
+dial=$("$bin" --presets "$dir" --away --where desk.dial.1)
+mute=$("$bin" --presets "$dir" --away --where desk.mute.1)
+
+echo "== tap S"
+key s; expect "a tap: stays on" 'mode on '
+still "the mode on"
+drag desk.dial.1@45 desk.dial.1@60 desk.dial.1@70 --away
+expect "a drag over a dial does not turn it" "$still_at"
+expect "it picks it" 'card dial '
+click desk.mute.1 --away
+expect "the next thing, in one click" 'card key '
+expect "not muted" 'mute [0, 0, 0, 1]'
+expect "still on" 'mode on '
+click thing.switch --away; expect "a switch is picked" 'card switch '
+expect "and not turned" 'switch 1 '
+mouse "to $dial" "wheel 1"; expect "the wheel turns no thing" "$still_at"
+named Escape; expect "Esc: first the card" 'card none '
+expect "the mode stays" 'mode on '
+named Escape; expect "Esc again: the mode" 'mode off '
+key s; tabto desk.dial.2
+named Right; expect "in the mode the arrows turn no dial" "$still_at"
+tabto desk.dial.2; named Return; expect "Enter picks the focused thing" 'card dial '
+named Escape
+key s; expect "another tap: off" 'mode off '
+key s; hold_s 1000; let_go; expect "a hold while on leaves it on" 'mode on '
+
+stop
+}
+
+part_mode_done() {
+start
+key p
+local dial
+dial=$("$bin" --presets "$dir" --away --where desk.dial.1)
+echo "== Done, and the menu"
+click desk.dial.1 --away
+click mode.done --away --mode on; expect "Done: off" 'mode off '
+expect "and the card away" 'card none '
+key s; tabto mode.done; named Return; expect "Done by the keys" 'mode off '
+mouse "to 700 180" right
+click m.5 --away --menu surface --from 700,180; expect "the menu's entry turns it on" 'mode on '
+mouse "to 700 180" right
+# the sun opens on the last choice, so the entry is at the right
+click m.5 --away --mode on --menu surface --from 700,180 --chosen 5; expect "and off" 'mode off '
+mouse "to 700 180" right; key s; expect "S in a menu is a tap too" 'mode on '
+expect "and closes it" 'pop none '
+named Escape
+
+stop
+}
+
+# settings mode left in the middle of something: a press, a drag, a text field, another window
+part_mode_ends() {
+start
+key p
+local dial mute still_at='volume [72, 45, 60, 30]' holding a ax ay
+dial=$("$bin" --presets "$dir" --away --where desk.dial.1)
+mute=$("$bin" --presets "$dir" --away --where desk.mute.1)
+
+echo "== letting go in the middle"
+hold_s 1200; sleep 0.4
+mouse "to $dial" down
+let_go; expect "S let go during a press: off" 'mode off '
+mouse up; expect "the press still picks" 'card dial '
+expect "and operates nothing" "$still_at"
+named Escape
+click desk.mute.1 --away; expect "after it a click operates again" 'mute [0, 1, 0, 1]'
+ctrl 0
+hold_s 2500; sleep 0.4
+mouse "to $mute" down up
+a=$("$bin" --presets "$dir" --away --card desk.mute.1 --from "${mute/ /,}" --where h.key.edge)
+read -r ax ay <<<"$a"
+mouse "to $ax $ay" down "to $((ax - 20)) $ay"
+let_go; expect "S let go during a drag: off" 'mode off '
+mouse "to $((ax - 40)) $ay" up
+expect "the drag goes on to its end" 'changes 1 [key.edge] '
+expect "and is over" 'pressed none '
+local was
+was=$(state | grep -o 'tuned [^ ]*')
+mouse "to $((ax + 40)) $ay"; expect "moving on changes nothing" "$was "
+ctrl z; expect "one step to undo" 'changes 0 [] '
+named Escape
+
+echo "== typing"
+key /; key sss; expect "s in the search field is a letter" 'query sss '
+expect "and no mode" 'mode off '
+hold_s 900; sleep 0.5; expect "nor held" 'mode off '
+let_go; expect "nor tapped" 'mode off '
+named Escape 2
+
+echo "== the window loses the focus"
+local sock
+sock=$(find "$XDG_RUNTIME_DIR" -maxdepth 1 -type s -name 'sway-ipc*' | head -1)
+focus() { SWAYSOCK=$sock timeout 5 swaymsg workspace "$1" >/dev/null; sleep 0.5; }
+hold_s 4000; sleep 0.4
+expect "held" 'mode held '
+focus 2; expect "focus lost while held: off" 'mode off '
+focus 1; expect "back with S still down: not on again" 'mode off '
+let_go; expect "nor by its release" 'mode off '
+hold_s 1000; sleep 0.3; focus 2; let_go; focus 1
+expect "let go elsewhere: off" 'mode off '
+key s; focus 2; focus 1; expect "a mode that was tapped on stays" 'mode on '
+named Escape
+mouse "to $dial" down "to ${dial% *} $((${dial#* } - 20))"
+focus 2; expect "focus lost in a drag ends it" 'pressed none '
+focus 1
+local turned
+turned=$(state | grep -o 'volume \[[^]]*\]')
+mouse "to ${dial% *} $((${dial#* } + 30))"; expect "and nothing is dragged after" "$turned"
+mouse up
 
 stop
 }

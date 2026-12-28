@@ -12,6 +12,30 @@ Throwaway code. Brief: `BRIEF-SETTINGS.md`.
 - **Drag the sun** on its dome: round for direction, towards the middle for height.
 - `/`: a result leads to the thing; a part with many answers is one line.
 
+## Settings mode (2026-12-28, points 1 and 2 of `BRIEF-SETTINGS-MODE.md`)
+**Hold `S`**, or **tap it** (or "Settings mode" in the bare surface's menu) to keep it on. While on, a click (or
+`Enter`) picks a thing and raises its card; it does not operate it, and the wheel and arrows turn nothing. The
+card, the panel, the bar and the sun work as always. `Esc` puts the card away, then the mode; `Done` does both.
+
+- Tap or hold: a press of `S` with a click, the wheel or another key while down was a hold. Unused, under 0.5 s
+  it was a tap (it switches the latched mode); longer, it was a look and changes nothing.
+- The sign: four corners on everything that can be shaped, a ring and "Click to shape: ..." at the one a click
+  would take, a frame round the window and a strip saying what is on, with `Done`. A cross for the pointer over
+  a thing. All still, all forms, nothing drawn while the mode is off.
+- Focus lost: a held mode ends and any drag is closed; a tapped one stays. In a text field `s` is a letter.
+- `Reset` is now one undo step of its own (undoing a setting never moves a dial), so no warning triangle.
+
+Actions besides the change itself (`c`):
+
+| | one thing | three things |
+|-|-|-|
+| hold | hold S, click, c, let go, Esc (card) | hold S, (click, c) x3, let go, Esc |
+| tap | S, click, c, Done | S, (click, c) x3, Done |
+| menu | right click, "Settings mode", click, c, Done | the same, (click, c) x3 |
+| no mode | point, E, c, Esc | (point, E, c) x3, Esc |
+
+With a hand on the keys `E` is as short as the mode; the mode's gain is that nothing can be operated by a slip.
+
 ## Menus (2026-12-28, `BRIEF-SETTINGS-MODE.md` part 1 and `BRIEF-SUN.md`)
 Right click a thing or the bare surface; `Menu` or `Shift+F10` for the focused thing. Two forms, one description
 (`src/menu.rs`): entries in order, a divider before some, a submenu under some ("Look" on the surface).

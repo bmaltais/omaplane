@@ -1,5 +1,5 @@
 //! What a menu is, apart from how it is drawn: the entries of a thing or of the bare surface in order (name,
-//! on or off, danger, what it does), and the one table of keys that feeds the menus, the hints on the page and
+//! on or off, what it does), and the one table of keys that feeds the menus, the hints on the page and
 //! the key handling. The forms are in `menuview.rs`; they only lay these entries out.
 use crate::app::{App, DESK_VOLUME, Live, View};
 use crate::body::Sector;
@@ -22,6 +22,8 @@ pub enum Verb {
     /// The submenu of looks, and the way back out of a submenu.
     Looks,
     Back,
+    /// Settings mode.
+    Shape,
     /// The nth preset, as `App::pick_nth` counts them.
     Preset(usize),
     Night,
@@ -60,6 +62,7 @@ pub const KEYS: &[Bind] = &[
     bind(Verb::Solo, "x", "X", "solo"),
     bind(Verb::Reset, "r", "R", "reset"),
     bind(Verb::Look, "e", "E", "look"),
+    bind(Verb::Shape, "s", "S", "settings mode (tap, or hold)"),
     bind(Verb::Preset(0), "1", "1", "first look"),
     bind(Verb::Preset(1), "2", "2", "second look"),
     bind(Verb::Preset(2), "3", "3", "third look"),
@@ -87,6 +90,10 @@ pub const KEYS: &[Bind] = &[
 pub fn key_of(verb: Verb) -> &'static str {
     KEYS.iter().find(|b| b.verb == verb).map_or("", |b| b.shown)
 }
+/// The key as a menu entry shows it: with the other way to use it, where there is one.
+pub fn cap(verb: Verb) -> &'static str {
+    if verb == Verb::Shape { "S, or hold" } else { key_of(verb) }
+}
 /// What `verb` does, in a few words.
 pub fn says(verb: Verb) -> &'static str {
     KEYS.iter().find(|b| b.verb == verb).map_or("", |b| b.says)
@@ -102,8 +109,6 @@ pub struct Entry {
     pub name: String,
     /// Can be chosen now.
     pub on: bool,
-    /// Loses something that cannot be undone: marked, and never taken without being pointed at.
-    pub danger: bool,
     /// The one in use.
     pub mark: bool,
     /// A new group begins with it.
@@ -116,7 +121,7 @@ fn after_line(e: Entry) -> Entry {
     Entry { divider: true, ..e }
 }
 fn entry(verb: Verb, name: impl Into<String>) -> Entry {
-    Entry { verb, name: name.into(), on: true, danger: false, mark: false, divider: false, sub: Vec::new() }
+    Entry { verb, name: name.into(), on: true, mark: false, divider: false, sub: Vec::new() }
 }
 
 /// A thing with a menu of its own; the rest of the page is the bare surface.
@@ -149,7 +154,7 @@ fn actions(app: &App, id: &str) -> Vec<Entry> {
     let mute = |i: usize| entry(Verb::Mute, if app.desk.mute[i] { "Unmute" } else { "Mute" });
     let reset = |out: &mut Vec<Entry>| {
         if let Some((v, start)) = value_and_start(app, id) {
-            out.push(Entry { on: v != start, danger: true, ..entry(Verb::Reset, format!("Reset to {start} %")) });
+            out.push(Entry { on: v != start, ..entry(Verb::Reset, format!("Reset to {start} %")) });
         }
     };
     let press = |name: &str| entry(Verb::Press, name);
@@ -188,18 +193,20 @@ fn surface(app: &App, at_least: usize) -> Vec<Entry> {
     let built = BUILT_IN.iter().enumerate().filter(|b| b.1.0 != OFF_SHELF).map(|(n, b)| (n, b.0.to_owned()));
     let mut looks: Vec<Entry> = built.chain(own.take(1)).map(|(n, name)| Entry { mark: name == app.look, ..entry(Verb::Preset(n), name) }).collect();
     looks.push(after_line(entry(Verb::Look, "Change all looks")));
+    let on = app.ui.mode.on();
     let mut out = vec![
         Entry { sub: looks, ..entry(Verb::Looks, "Look") },
         after_line(entry(Verb::Night, if app.night { "Day" } else { "Night" })),
         Entry { on: app.can_undo(), ..entry(Verb::Undo, "Undo") },
         after_line(entry(Verb::Search, "Find a setting")),
         entry(Verb::Panel, if app.ui.panel_away { "Full list" } else { "Put the list away" }),
+        Entry { mark: on, ..entry(Verb::Shape, if on { "Leave settings mode" } else { "Settings mode" }) },
     ];
     // more entries, to try a crowded menu (--menu-entries)
     let more = [Entry { on: app.can_redo(), ..after_line(entry(Verb::Redo, "Redo")) }, entry(Verb::Accent, "Next accent"), entry(Verb::Form, "Menus: list or sun"), entry(Verb::Motion, "Reduced motion"), entry(Verb::Glass, "Glass"), entry(Verb::Velvet, "Velvet")];
     out.extend(more);
-    // as many as were asked for, fewer or more; five where none were
-    out.truncate(if at_least == 0 { 5 } else { at_least });
+    // as many as were asked for, fewer or more; six where none were
+    out.truncate(if at_least == 0 { 6 } else { at_least });
     out
 }
 
@@ -276,19 +283,11 @@ pub fn act(app: &mut App, thing: Option<&str>, verb: Verb, at: (f32, f32)) {
             if let Some(id) = thing
                 && let Some((_, start)) = value_and_start(app, id)
             {
-                match id {
-                    "live.slider" => app.live.slider = start,
-                    "live.scroll" => app.live.scroll = start,
-                    "live.dial" => app.live.dial = start,
-                    _ => {
-                        if let Some(i) = strip(id) {
-                            app.desk.volume[i] = start;
-                        }
-                    }
-                }
+                app.reset_value(id, start);
             }
         }
         Verb::Look => things::open(app, thing, at),
+        Verb::Shape => app.ui.mode.toggle(),
         Verb::Preset(n) => _ = app.pick_nth(n),
         Verb::Night => flip(app, "app.night"),
         Verb::Motion => flip(app, "app.reduced"),
@@ -414,12 +413,6 @@ impl Menu {
     pub fn chosen(&self, n: usize) -> usize {
         self.turn.rem_euclid(n.max(1) as i32) as usize
     }
-    /// Goes to entry `i` the short way round.
-    pub fn choose(&mut self, i: usize, n: usize) {
-        let n = n.max(1) as i32;
-        let d = (i as i32 - self.turn).rem_euclid(n);
-        self.turn += if d > n / 2 { d - n } else { d };
-    }
 }
 
 /// The kind of thing a last choice is remembered for.
@@ -447,12 +440,12 @@ pub fn open(app: &mut App, thing: Option<&str>, at: Option<(f32, f32)>) {
     if let Some(id) = thing {
         app.focus = input::stop_of(id);
     }
-    // the sun opens with the last choice for this kind of thing at the right, but never on a dangerous one
+    // the sun opens with the last choice for this kind of thing at the right, unless that is off
     let list = entries(app, thing);
     let sun = menuview::suits(app, &list, app.form());
     let last = app.ui.last.iter().find(|l| l.0 == kind(thing)).map(|l| l.1);
     let is = |e: &Entry, v: Verb| e.verb == v || e.sub.iter().any(|s| s.verb == v);
-    let turn = if sun { last.and_then(|v| list.iter().position(|e| is(e, v) && e.on && !e.danger)).unwrap_or(0) as i32 } else { 0 };
+    let turn = if sun { last.and_then(|v| list.iter().position(|e| is(e, v) && e.on)).unwrap_or(0) as i32 } else { 0 };
     app.anim.forget("menu");
     app.anim.forget("mv.");
     app.ui.menu = Some(Menu { thing: thing.map(str::to_owned), at, seat, turn, sun, top_sun: sun, sub: None, spots: Vec::new(), z: 0.0 });
@@ -540,6 +533,17 @@ pub fn turn(app: &mut App, by: i32) {
     let ends = !menuview::fan_of(&list).wraps();
     if let Some(m) = app.ui.menu.as_mut() {
         m.turn = if m.sun && ends { (m.chosen(list.len()) as i32 + by).clamp(0, list.len() as i32 - 1) } else { m.turn + by };
+    }
+}
+
+/// Makes entry `i` the chosen one, the short way round where the level goes round.
+pub fn choose(app: &mut App, i: usize) {
+    let list = level(app);
+    let n = list.len().max(1) as i32;
+    let ends = !menuview::fan_of(&list).wraps();
+    if let Some(m) = app.ui.menu.as_mut() {
+        let d = (i as i32 - m.turn).rem_euclid(n);
+        m.turn = if m.sun && ends { i as i32 } else { m.turn + if d > n / 2 { d - n } else { d } };
     }
 }
 

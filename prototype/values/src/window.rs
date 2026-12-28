@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, MouseButton, StartCause, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
-use winit::window::{Fullscreen, Window, WindowId};
+use winit::window::{CursorIcon, Fullscreen, Window, WindowId};
 
 struct Gpu {
     window: Arc<Window>,
@@ -117,6 +117,11 @@ impl Page {
             return;
         }
         self.redraw();
+        // the pointer says it too: a cross where a click would take a thing to shape
+        let takes = self.app.ui.mode.on() && self.app.hover.as_deref().is_some_and(crate::mode::takes);
+        if let Some(g) = &self.gpu {
+            g.window.set_cursor(if takes { CursorIcon::Crosshair } else { CursorIcon::Default });
+        }
         // for the checks in headless sway: what the input did
         if self.args.stats {
             let state = self.app.line();
@@ -179,10 +184,10 @@ impl ApplicationHandler for Page {
                 self.pointer.mods = m.state();
                 false
             }
-            WindowEvent::KeyboardInput { event, is_synthetic: false, .. } if event.state == ElementState::Pressed => input::key(&mut self.app, &mut self.pointer, &input::Press::of(&event)),
-            WindowEvent::KeyboardInput { event, .. } => input::key_up(&mut self.app, &input::Press::of(&event)),
-            // a key let go elsewhere is not heard
-            WindowEvent::Focused(false) => std::mem::take(&mut self.app.compare),
+            WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Released => input::key_up(&mut self.app, &input::Press::of(&event)),
+            // a key already down when the window gets the focus is not a press
+            WindowEvent::KeyboardInput { event, is_synthetic: false, .. } => input::key(&mut self.app, &mut self.pointer, &input::Press::of(&event)),
+            WindowEvent::Focused(false) => input::unfocus(&mut self.app, &mut self.pointer),
             WindowEvent::CursorMoved { position, .. } => input::motion(&mut self.app, &mut self.pointer, (position.x as f32, position.y as f32)),
             WindowEvent::CursorLeft { .. } => input::leave(&mut self.app, &mut self.pointer),
             WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left, .. } => input::press(&mut self.app, &mut self.pointer),

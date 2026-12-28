@@ -128,6 +128,7 @@ fn pictures(app: &mut App, r: &mut Renderer, at: bool) -> String {
         contrast(app, r, &mut found);
     }
     menus(app, r, &mut found);
+    shaping(app, r, &mut found);
     (app.ui.panel_away, app.ui.card) = (false, None);
     app.work.put("key", "edge", edge);
     (app.ui.way, app.ui.open, app.ui.query) = (Way::Flat, Vec::new(), String::new());
@@ -165,10 +166,7 @@ fn menus(app: &mut App, r: &mut Renderer, into: &mut Vec<Found>) {
         if let Some(i) = below {
             crate::menu::take(app, i);
         }
-        let n = crate::menu::level(app).len();
-        if let Some(m) = app.ui.menu.as_mut() {
-            m.choose(chosen, n);
-        }
+        crate::menu::choose(app, chosen);
         app.anim.clear();
         r.shot(app);
         app.step(1.0);
@@ -213,6 +211,22 @@ fn line(found: &[Found], at: bool) -> String {
         .map(|f| format!("{} {:.1}{}", f.0, f.1, if at { format!(" @{}", f.2) } else { String::new() }))
         .collect::<Vec<_>>()
         .join("   ")
+}
+
+/// Settings mode on, stays and held: its sign, a thing pointed at, a card up, with the panel and without.
+fn shaping(app: &mut App, r: &mut Renderer, into: &mut Vec<Found>) {
+    for (away, held, card, hover) in [(true, false, false, "desk.dial.1"), (true, true, true, "desk.mute.1"), (false, false, false, "panel.samples")] {
+        (app.ui.panel_away, app.ui.card, app.hover) = (away, None, Some(hover.into()));
+        app.ui.mode.force(held);
+        if card {
+            crate::things::open(app, Some("desk.dial.1"), (450.0, 400.0));
+        }
+        app.focus = "mode.done".into();
+        app.anim.clear();
+        contrast(app, r, into);
+        app.ui.mode.leave();
+    }
+    (app.ui.panel_away, app.ui.card, app.hover) = (true, None, None);
 }
 
 /// The ends of the ranges of the glow, the shading, the lines, the sizes and the places of the accent.
