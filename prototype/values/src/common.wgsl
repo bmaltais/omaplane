@@ -87,9 +87,54 @@ fn bent(i: u32, q: vec2f) -> vec2f {
     return q - outward(at, c.rect.zw, max(c.k.x, c.k.y)) * c.k.z * t * t;
 }
 
-// glow: what is left dark of the style's glow (1 none, 0 all of it); line: the edge line's coverage
-struct Occ { sun: f32, ao: f32, glow: f32, line: f32 }
-const OPEN = Occ(1.0, 1.0, 1.0, 0.0);
+// glow: what is left dark of the style's glow (1 none, 0 all of it); line: the edge line's coverage;
+// words: the colour token of the lettering that lies here, how much it counts (0: none does), and whether a
+// wash (the pointer's tint, a glass cover's) may lie over it
+struct Occ { sun: f32, ao: f32, glow: f32, line: f32, words: vec3f }
+const OPEN = Occ(1.0, 1.0, 1.0, 0.0, vec3f(0.0));
+const LUMA = vec3f(0.2126, 0.7152, 0.0722);
+fn luma(c: vec3f) -> f32 { return dot(unsrgb(c), LUMA); }
+// The luminance that a ground must have for it to be `y` once the pointer's tint lies over it (mixed in
+// sRGB, as the tint is).
+fn unwashed(y: f32) -> f32 {
+    let t = token(4u);
+    let v = (srgb(vec3f(y)).x - t.a * dot(t.rgb, LUMA)) / (1.0 - t.a);
+    return unsrgb(vec3f(saturate(v))).x;
+}
+// How much lettering lies at q (px) of sheet s: 1 on it, 0 a few px away.
+fn words_at(s: u32, q: vec2f) -> f32 {
+    var w = 0.0;
+    let span = tile(s, q);
+    for (var k = span.x; k < span.x + span.y; k++) {
+        let e = elems[near[k]];
+        if e.id.x == 6u { w = max(w, 1.0 - smoothstep(0.0, 6.0, sd(q - e.rect.xy, e.rect.zw, e.rz.x))); }
+    }
+    return w;
+}
+// The ground under words may go towards their colour only as far as leaves them a contrast of 4.5, whatever
+// shades, lights or glows there. A level face in plain light shows its token and is never changed, and words
+// that have no 4.5 by design (a disabled control) get nothing.
+fn readable(c: vec3f, albedo: vec3f, words: vec3f) -> vec3f {
+    if words.y <= 0.0 { return c; }
+    let ink = luma(token(u32(words.x)).rgb);
+    let own = luma(albedo);
+    let has = (max(ink, own) + 0.05) / (min(ink, own) + 0.05);
+    if has < 4.5 { return c; }
+    let need = min(has, 4.65);
+    var lin = unsrgb(c);
+    let y = dot(lin, LUMA);
+    if ink > own {
+        var top = (ink + 0.05) / need - 0.05;
+        // under a wash the ground is held as much further back as the wash brings it on
+        if words.z > 0.0 { top = max(unwashed(top), own); }
+        if y > top { lin *= top / y; }
+    } else {
+        var bottom = need * (ink + 0.05) - 0.05;
+        if words.z > 0.0 { bottom = min(unwashed(bottom), own); }
+        if y < bottom { lin += (vec3f(1.0) - lin) * ((bottom - y) / max(1.0 - y, 1e-5)); }
+    }
+    return mix(c, srgb(lin), words.y);
+}
 // The bit of an object number that says it is a raised part: a recess's glow lies under it, not on it.
 const RAISED_BIT = 1048576u;
 // The style's glow and edge line at one element of this sheet (not light: a look). A raised thing's shape,
@@ -245,6 +290,14 @@ fn occlude(s: u32, p_px: vec3f, self_obj: u32, styled: bool) -> Occ {
             let at = p.xy - e.rect.xy / UNIT;
             let d = sd(at, half, r);
             let dz = z1 - p.z;
+            if kind == 6u {
+                // lettering: the face it lies on, not what covers it, and a few px round it
+                if styled && t == s && p.z * UNIT < e.rz.y + 6.0 {
+                    let w = 1.0 - smoothstep(0.0, 6.0 / UNIT, d);
+                    if w > o.words.y { o.words = vec3f(f32(e.id.z), w, f32(e.id.w)); }
+                }
+                continue;
+            }
             if glows && t == s {
                 let h = halo(e, at, d, p.z, self_obj, l.xy / max(length(l.xy), 1e-4));
                 if g.glow.y > 0.0 { o.glow *= 1.0 - h.x; }
@@ -322,5 +375,5 @@ fn lit(albedo: vec3f, n: vec3f, p: vec3f, self_obj: u32, s: u32, styled: bool) -
     let a = max(g.mat.x * g.mat.x, 0.02);
     let glint = g.sun_e.rgb * (o.sun * ggx(nr, v, g.sun.xyz, a) - ggx(up, v, g.sun.xyz, a));
     c += max(glint, vec3f(0.0)) * g.mat.y;
-    return style(srgb(clamp(c, vec3f(0.0), vec3f(1.0))), o);
+    return readable(style(srgb(clamp(c, vec3f(0.0), vec3f(1.0))), o), albedo, o.words);
 }

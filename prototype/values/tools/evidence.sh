@@ -2,6 +2,7 @@
 # Remakes evidence/. Offscreen: no window, no compositor. Build first: cargo build --release
 #   tools/evidence.sh            all pictures
 #   tools/evidence.sh settings   only those of the settings view
+#   tools/evidence.sh recessed   only Recessed beside its mock-up
 set -euo pipefail
 cd "$(dirname "$0")/.."
 unset DISPLAY WAYLAND_DISPLAY XAUTHORITY
@@ -13,6 +14,55 @@ bin=target/release/values-proto
 # never the owner's presets: the pictures are of the built-in ones and of two made here
 shot() { timeout 60 $bin --presets "$work/presets" --view board --shot "$@" >/dev/null; }
 label() { magick "$1" -gravity northwest -background '#c2185b' -splice 0x34 -fill white -pointsize 24 -annotate +12+4 "$2" "$3"; }
+
+# ---- Recessed beside its mock-up (left: the mock-up, right: ours) ----
+recessed() {
+  local mock=${OMAPLANE_MOCKUP:-$HOME/StartFS/github/workbench/omalook/mockups/recessed.html} browser night k name mx my ox oy w h
+  browser=$(find "$HOME/.cache/ms-playwright" -name chrome-headless-shell -type f | sort | tail -1)
+  if [ ! -f "$mock" ] || [ -z "$browser" ]; then
+    echo "skipped recessed-*: no mock-up or no chrome-headless-shell" >&2
+    return 0
+  fi
+  rm -f $out/recessed-*.png
+  cp "$mock" "$work/day.html"
+  sed 's/<html lang="en">/<html lang="en" data-theme="dark">/' "$mock" >"$work/night.html"
+  # name, the mock-up's place, ours, size: all in px of the 1x pictures
+  local places=(
+    "keys 46 878 100 74 330 150"
+    "switch 380 582 104 320 310 76"
+    "slider 52 600 100 660 300 110"
+    "field 425 882 852 164 330 60"
+    "strip 1165 878 92 578 330 60"
+    "edge 560 660 1780 840 140 110"
+  )
+  for night in day night; do
+    local opt=()
+    [ $night = night ] && opt=(--night)
+    for k in 1 3; do
+      timeout 90 "$browser" --hide-scrollbars --no-first-run --user-data-dir="$work/browser" --window-size=1540,1780 \
+        --force-device-scale-factor=$k --screenshot="$work/mock-$night-$k.png" "file://$work/$night.html" >/dev/null 2>&1
+    done
+    shot "$work/ours.png" --set 4 --no-tuner "${opt[@]}"
+    local rows=() close=()
+    for name in "${places[@]}"; do
+      read -r name mx my ox oy w h <<<"$name"
+      magick \( "$work/mock-$night-1.png" -crop "${w}x$h+$mx+$my" +repage \) \( "$work/ours.png" -crop "${w}x$h+$ox+$oy" +repage \) \
+        -background '#c2185b' -splice 6x0 +append "$work/r-$name.png"
+      rows+=("$work/r-$name.png")
+      # 3x for what is small: ours with the camera brought near
+      case $name in keys | switch | slider) ;; *) continue ;; esac
+      shot "$work/near.png" --set 4 --no-tuner --look "$((ox + w / 2)),$((oy + h / 2)),3" "${opt[@]}"
+      magick \( "$work/mock-$night-3.png" -crop "$((3 * w))x$((3 * h))+$((3 * mx))+$((3 * my))" +repage \) \
+        \( "$work/near.png" -gravity center -crop "$((3 * w))x$((3 * h))+0+0" +repage +gravity \) \
+        -background '#c2185b' -splice 6x0 +append "$work/c-$name.png"
+      close+=("$work/c-$name.png")
+    done
+    magick "${rows[@]}" -background '#c2185b' -splice 0x6 -append -strip $out/recessed-1x-$night.png
+    magick "${close[@]}" -background '#c2185b' -splice 0x6 -append -strip $out/recessed-3x-$night.png
+  done
+}
+if [ "${1:-}" != settings ]; then recessed; fi
+[ "${1:-}" = recessed ] && { ls $out/recessed-*; exit 0; }
 
 # ---- the settings view ----
 settings() { # file, options...
@@ -59,7 +109,7 @@ settings light-low-night --over light_height=20 --night --way spill --open mater
 settings light-high --over light_height=70
 
 # ---- settings on the things themselves ----
-mute=(--away --card desk.mute.0 --from 310,678)
+mute=(--away --card desk.mute.0 --from '310,678')
 for night in day night; do
   opt=()
   [ $night = night ] && opt=(--night)
@@ -95,8 +145,9 @@ for k in rise shut; do
   order=(0.15 0.5 0.85)
   # shutting reads from open to shut: the number is how much is still out
   [ $k = shut ] && order=(0.85 0.5 0.15)
-  magick $(printf "$out/settings-things-$k-%s.png " "${order[@]}") -crop $crop +repage -background '#c2185b' -splice 6x0 +append -resize 1920x -strip $out/settings-things-$k.png
-  rm $out/settings-things-$k-0.*.png
+  frames=("${order[@]/#/$out/settings-things-$k-}")
+  magick "${frames[@]/%/.png}" -crop $crop +repage -background '#c2185b' -splice 6x0 +append -resize 1920x -strip "$out/settings-things-$k.png"
+  rm "$out/settings-things-$k"-0.*.png
 done
 
 [ "${1:-}" = settings ] && { du -sh $out; ls $out/settings-*; exit 0; }

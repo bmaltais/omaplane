@@ -12,7 +12,8 @@ struct Ink {
     misc: vec4f,   // z, object, colour token, corner radius or line width
 }
 // kinds: 0 bitmap read texel for texel, 1 bitmap sampled, 2 curves, 3 both, 4 colour bitmap, 5 rect, 6 ring,
-// 7 arc (em: from, to, radius), 8 line (em: ends), 9 triangle (em, band: corners), 10 the glass cover itself.
+// 7 arc (em: from, to, radius), 8 line (em: ends), 9 triangle (em, band: corners), 10 the glass cover itself,
+// 11 a rect lit as letters are (the measure).
 // Any other kind with a cover lies under it and is seen bent.
 @group(0) @binding(2) var<storage, read> inks: array<Ink>;
 @group(0) @binding(5) var mask: texture_2d<f32>;
@@ -78,8 +79,10 @@ fn glass(i: u32, p: vec2f, z: f32, s: u32, px: f32) -> vec4f {
     shine += g.seat.y * under * pow(max(side, 0.0), 3.0) * lit_sun;
     // gathered light: inside the rim opposite the sun
     shine += g.edge.w * pow(max(-side, 0.0), 2.0) * 4.0 * t * (1.0 - t) * lit_sun;
-    let white = saturate(shine);
-    let dark = g.seat.x * smoothstep(0.8, 1.8, depth) * (1.0 - smoothstep(1.8, 3.6, depth));
+    // over words the cover's light and dark line stay faint enough to read through
+    let most = mix(1.0, select(0.25, 0.1, g.viewport.z > 0.5), words_at(s, bent(i, p)));
+    let white = min(saturate(shine), most);
+    let dark = min(g.seat.x * smoothstep(0.8, 1.8, depth) * (1.0 - smoothstep(1.8, 3.6, depth)), most);
     let tinted = saturate(g.edge.y * (1.0 + g.edge.z * t * t));
     let a = 1.0 - (1.0 - tinted) * (1.0 - dark) * (1.0 - white);
     if a <= 0.0 { return vec4f(0.0); }
@@ -162,7 +165,7 @@ struct I { @builtin(position) clip: vec4f, @location(0) p: vec2f, @location(1) @
         let half = (k.quad.zw - k.quad.xy) * 0.5;
         let centre = k.quad.xy + half;
         var d = 0.0;
-        if kind <= 6u {
+        if kind <= 6u || kind == 11u {
             d = sd(p - centre, half, k.misc.w);
             if kind == 6u { let h = 0.5 * k.em.x; d = abs(d + h) - h; } // a ring inside the edge, em.x wide
         } else if kind == 7u {
@@ -184,5 +187,8 @@ struct I { @builtin(position) clip: vec4f, @location(0) p: vec2f, @location(1) @
     let hi = saturate((k.clip.zw - p) / fw + 0.5);
     let a = alpha * c * lo.x * lo.y * hi.x * hi.y;
     if a <= 0.0 { discard; }
-    return vec4f(lit(rgb, vec3f(0.0, 0.0, 1.0), vec3f(p, k.misc.x), u32(k.misc.y), sheet, false) + dither(f.clip.xy), a);
+    var out = lit(rgb, vec3f(0.0, 0.0, 1.0), vec3f(p, k.misc.x), u32(k.misc.y), sheet, false);
+    // letters only ever gain contrast from the light: light ones are never darkened, dark ones never lifted
+    if kind <= 4u || kind == 11u { out = select(min(out, rgb), max(out, rgb), luma(rgb) > 0.18); }
+    return vec4f(out + dither(f.clip.xy), a);
 }

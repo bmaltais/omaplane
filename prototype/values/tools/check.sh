@@ -1,27 +1,57 @@
 #!/usr/bin/env bash
-# Builds, then drives the window with keys and a virtual pointer and reads back what it did. ONLY inside
-# tools/headless.sh:
-#   tools/headless.sh tools/check.sh
-# It refuses otherwise, because wtype would type into whatever has the focus. Presets go to a scratch
-# folder, never to presets/.
-if [ -z "${OMAPLANE_HEADLESS:-}" ] || [ "${XDG_RUNTIME_DIR:-}" != "${OMAPLANE_HEADLESS:-}" ]; then
-  echo "refusing: run as tools/headless.sh tools/check.sh" >&2
-  exit 1
-fi
+# Builds, then drives the window with keys and a virtual pointer and reads back what it did. One command:
+#   tools/check.sh
+# The parts run side by side, each in its own headless session (tools/headless.sh) with its own scratch
+# folder. A part refuses to run outside one, because wtype would type into whatever has the focus. Presets go
+# to a scratch folder, never to presets/.
+#   tools/check.sh PART...   only these
 set -euo pipefail
 cd "$(dirname "$0")/.."
 export CARGO_TARGET_DIR=$PWD/target
 export LANG=${LANG:-en_US.UTF-8}
-built=$(timeout 600 nice cargo build --release --all-targets 2>&1) || { echo "$built"; exit 1; }
-if grep -E '^(warning|error)' <<<"$built"; then exit 1; fi
 bin=$CARGO_TARGET_DIR/release/values-proto
-work=$(mktemp -d "$XDG_RUNTIME_DIR/check.XXXXXX")
-dir=$work/presets
+PARTS=(keys ways presets things desk new-light new-parts)
+
 shipped() {
   cat sets/*.toml | sha256sum
   if [ -d presets ]; then find presets -type f -exec sha256sum {} + | sort; fi
 }
-before=$(shipped)
+
+if [ "${1:-}" != --part ]; then
+  built=$(timeout 600 nice cargo build --release --all-targets 2>&1) || { echo "$built"; exit 1; }
+  if grep -E '^(warning|error)' <<<"$built"; then exit 1; fi
+  if [ $# -gt 0 ]; then PARTS=("$@"); fi
+  SECONDS=0
+  before=$(shipped)
+  logs=$(mktemp -d "${TMPDIR:-/tmp}/check.XXXXXX")
+  trap 'rm -rf "$logs"' EXIT
+  pids=()
+  for p in "${PARTS[@]}"; do
+    timeout 300 tools/headless.sh tools/check.sh --part "$p" >"$logs/$p" 2>&1 &
+    pids+=($!)
+  done
+  for i in "${!PARTS[@]}"; do
+    p=${PARTS[i]}
+    status=0
+    wait "${pids[i]}" || status=$?
+    # a part that stopped early has not said so itself
+    grep -q '^done in ' "$logs/$p" || echo "FAIL  part $p did not finish (exit $status)" >>"$logs/$p"
+    echo "=== $p"
+    cat "$logs/$p"
+  done
+  if [ "$(shipped)" = "$before" ]; then echo "ok    nothing in sets/ or presets/ was written"; else echo "FAIL  sets/ or presets/ changed"; fi | tee "$logs/shipped"
+  passed=$(cat "$logs"/* | grep -c '^ok ' || true)
+  fail=$(cat "$logs"/* | grep -c '^FAIL' || true)
+  echo "== $passed passed, $fail failed in ${SECONDS}s"
+  exit $((fail > 0))
+fi
+
+if [ -z "${OMAPLANE_HEADLESS:-}" ] || [ "${XDG_RUNTIME_DIR:-}" != "${OMAPLANE_HEADLESS:-}" ]; then
+  echo "refusing: run as tools/check.sh" >&2
+  exit 1
+fi
+work=$(mktemp -d "$XDG_RUNTIME_DIR/check.XXXXXX")
+dir=$work/presets
 
 app=
 # the headless seat has no keyboard and no pointer until one is made: hold one of each open
@@ -32,10 +62,8 @@ timeout 600 "$CARGO_TARGET_DIR/release/examples/pointer" <"$work/pointer" &
 pointer=$!
 exec 3>"$work/pointer"
 trap 'kill $app $keeper $pointer 2>/dev/null || true; wait 2>/dev/null || true; rm -rf "$work"' EXIT
-fail=0
-passed=0
-ok() { echo "ok    $1"; passed=$((passed + 1)); }
-bad() { echo "FAIL  $1"; fail=$((fail + 1)); }
+ok() { echo "ok    $1"; }
+bad() { echo "FAIL  $1"; }
 
 start() {
   : >"$work/log"
@@ -94,7 +122,66 @@ still() { # no frame between two reports
 holds() { # what, file, line
   if grep -qxF -- "$3" "$2" 2>/dev/null; then ok "$1"; else bad "$1: no line '$3' in $2: $(cat "$2" 2>&1)"; fi
 }
+holds_in() { # file, section, line
+  if grep -qxF -- "$3" <<<"$(awk -v s="[$2]" '/^\[/ { in_s = $0 == s } in_s' "$1" 2>/dev/null)"; then ok "the file has [$2] $3"; else bad "no [$2] $3 in $1: $(cat "$1" 2>&1)"; fi
+}
+# go to a named stop, however many steps away it is
+reach() { # key, ID
+  for _ in $(seq 60); do
+    [[ "$(state) " == *" focus $2 "* ]] && return 0
+    timeout 10 wtype -s 20 -k "$1"
+    sleep 0.2
+  done
+  bad "$1 never reaches $2: $(state)"
+}
+tabto() { reach Tab "$1"; }
+downto() { reach Down "$1"; }
 
+# Each new setting is found by an everyday word, changed, undone and redone; then all are saved in a preset,
+# which is loaded again and copied, so that the copy shows what was read.
+changed() { state | sed -n 's/.* changes [0-9]* \[\([^]]*\)\] .*/\1/p'; }
+is_changed() { [[ ",$(changed)," == *",$1,"* ]]; }
+new_settings() { # "section.key|words"...
+  local each id word value
+  declare -A set_to=()
+  start
+  for each in "$@"; do
+    id=${each%%|*} word=${each#*|}
+    # the field has the focus after the first, and there "/" is a letter
+    [[ "$(state) " == *" focus search "* ]] || key /
+    key "$word"
+    downto "go.$id"
+    named Right
+    is_changed "$id" || named Left
+    if is_changed "$id"; then ok "'$word' finds $id and it is changed"; else bad "$id is not changed: $(state)"; fi
+    value=$(state | sed -n "s/.* tuned ${id//./\\.}=\([^ ]*\) .*/\1/p")
+    set_to[$id]=$value
+    ctrl z
+    if is_changed "$id"; then bad "$id: undo left it changed"; else ok "$id is undone"; fi
+    key -M ctrl -M shift z -m shift -m ctrl
+    if is_changed "$id"; then ok "$id is done again"; else bad "$id: redo did nothing"; fi
+    named Escape 2
+  done
+  click preset.saveas
+  key 'All new'
+  named Return
+  expect "saved as a preset" 'mine 1 [All_new] '
+  for each in "$@"; do
+    id=${each%%|*}
+    holds_in "$dir/all-new.toml" "${id%%.*}" "${id#*.} = ${set_to[$id]}"
+  done
+  stop
+  start
+  click look.All_new; expect "the preset is loaded again" 'look All_new '
+  expect "without changes" 'changes 0 [] '
+  click preset.copy
+  if diff <(grep -v '^name' "$dir/all-new.toml") <(grep -v '^name' "$dir/all-new-copy.toml") >/dev/null; then
+    ok "every number of it was read back"
+  else bad "read back differently: $(diff "$dir/all-new.toml" "$dir/all-new-copy.toml")"; fi
+  stop
+}
+
+part_keys() {
 mkdir -p "$dir"
 printf 'name = Old\nbase = low\n\n[key]\nrest = 7\nglitter = 3\n' >"$dir/old.toml"
 start
@@ -104,11 +191,14 @@ if grep -q 'skipped unknown \[key\] glitter' "$work/log"; then ok "the unknown n
 still "settings at rest"
 
 echo "== keyboard, changed marks, undo"
-# from the first preset's tile: the next tile, save as new, copy, search, way, then the list
-named Tab 7
-expect "Tab reaches the first setting" 'focus s.app.accent '
-named Down 2
-expect "Down goes to the next" 'focus s.overall.light_direction '
+# Tab follows the page from top to bottom: the looks, their actions, search, the ways, then the settings
+tabto search
+tabto way.0
+named Tab
+expect "Tab goes from the ways of opening to the first setting" 'focus s.app.accent '
+named Down
+expect "Down goes to the next setting" 'focus s.app.night '
+downto s.overall.light_direction
 named Right
 expect "Right moves it" 'changes 1 [overall.light_direction] '
 expect "by one step" 'light_direction=312 '
@@ -132,7 +222,7 @@ ctrl z; expect "Ctrl+0 is undone" 'light_direction=318 '
 click home --over light_direction=318; expect "the Home key" 'changes 0 [] '
 
 echo "== the look shelf"
-click look.1; expect "a tile picks its preset" 'look Low '
+click look.Low; expect "a tile picks its preset" 'look Low '
 ctrl z; expect "and undo takes it back" 'look Moulded '
 
 echo "== hold C"
@@ -168,20 +258,25 @@ named Escape; expect "Esc leaves it" 'focus way.0 '
 key n; expect "and N is a page key again" 'night 1 '
 key n
 
+stop
+}
+
+part_ways() {
+start
 echo "== four ways, by keyboard"
 ctrl 0
 key o; expect "O: unfold" 'way unfold '
-named Tab 3; named Return
+tabto group.light; named Return
 expect "Enter opens a group" 'open light '
-named Tab 3; named Right
-expect "its other setting" 'focus s.overall.softness '
+tabto s.overall.softness; named Right
+expect "a setting of the group, not on its face" 'changes 1 [overall.softness] '
 named Escape; expect "Esc closes it" 'open none '
 expect "and the face has the focus" 'focus group.light '
 key o; expect "O: spill" 'way spill '
-named Tab 3; named Return; expect "spill opens" 'open light '
+tabto group.light; named Return; expect "spill opens" 'open light '
 named Escape; expect "and closes" 'open none '
 key o; expect "O: tray" 'way tray '
-named Tab 3; named Return; expect "a tray swings out" 'open light '
+tabto group.light; named Return; expect "a tray swings out" 'open light '
 sleep 0.4
 named Escape; expect "and back" 'open none '
 key o; expect "O: flat again" 'way flat '
@@ -214,9 +309,12 @@ ctrl z
 click trayx.parts --way tray --open parts,dial; expect "a tray's cross closes it and what is over it" 'open none '
 click way.0
 
-echo "== presets"
-rm "$dir/old.toml"
 stop
+}
+
+part_presets() {
+mkdir -p "$dir"
+echo "== presets"
 start
 drag s.overall.depth@0.5 s.overall.depth@0.6 s.overall.depth@0.75
 click preset.saveas --over depth=150; expect "save as new asks for a name" 'focus pname '
@@ -240,23 +338,32 @@ holds "with its file" "$dir/owl-copy.toml" 'name = Owl copy'
 stop
 start
 expect "presets are loaded again" 'mine 2 [Owl,Owl_copy] '
-click look.3; expect "one of my own is picked" 'look Owl_copy '
+click look.Owl_copy; expect "one of my own is picked" 'look Owl_copy '
 expect "with its number" 'depth=150 '
+stop
 
-echo "== the desk beside the panel"
-drag desk.dial.1@45 desk.dial.1@60 desk.dial.1@70
-v=$(state | sed -n 's/.* volume \[72, \([0-9]*\), .*/\1/p')
-if ((v >= 67 && v <= 73)); then ok "a desk dial is turned (45 to $v)"; else bad "a desk dial is turned: $(state)"; fi
-click desk.mute.0; expect "a mute key mutes" 'mute [1, 0, 0, 1]'
-click live.switch; expect "a sample below is live" 'switch 0 '
-click desk.key.1; expect "play" 'playing 1 '
-a=$(frames); sleep 2.1; b=$(frames)
-if ((b > a + 30)); then ok "the meters move ($a to $b frames)"; else bad "meters: $a to $b frames"; fi
-click desk.key.1; expect "pause" 'playing 0 '
-still "desk paused"
+echo "== a preset file from before the new settings"
+dir=$work/older
+mkdir -p "$dir"
+printf 'name = Older\nbase = moulded\n\n[overall]\nsoftness = 150\ndepth = 80\n\n[key]\nradius = 12\n' >"$dir/older.toml"
+start
+click look.Older; expect "it loads" 'look Older '
+expect "with its numbers" 'depth=80 '
+expect "and its softness" 'softness=150 '
+expect "without changes" 'changes 0 [] '
+if grep -qE 'skipped|left out' "$work/log"; then bad "something of it was not taken: $(grep -E 'skipped|left out' "$work/log")"; else ok "nothing of it is left out"; fi
+click preset.copy
+if diff <(grep '=' "$dir/older.toml" | grep -v '^name') <(grep '=' "$dir/older-copy.toml" | grep -v '^name') >/dev/null; then
+  ok "the new settings come from its built-in: the copy holds only the old numbers"
+else bad "the copy differs: $(cat "$dir/older-copy.toml")"; fi
 
+stop
+}
+
+part_things() {
+start
 echo "== the panel put away: the things themselves"
-click look.0
+click look.Moulded
 ctrl 0
 key p; expect "P puts the panel away" 'away 1 '
 still "panel away"
@@ -277,11 +384,11 @@ click more "${on[@]}"; click a.key.dome@0.9 "${on[@]}" --more
 expect "a number with no handle, in the card" 'changes 2 [key.pressed,key.dome] '
 click groupback.key "${on[@]}" --more --num key.dome=3; expect "put back from the card" 'changes 0 [] '
 named Escape; expect "Esc puts the card away" 'card none '
-named Tab 3; key e; expect "E raises the focused thing's copy" 'away 1 card key '
+tabto desk.mute.2; key e; expect "E raises the focused thing's copy" 'away 1 card key '
 named Escape
 mouse "to 700 150" right; expect "a right click on the bare surface" 'card surface '
 sleep 0.4
-bare=(--away --card surface --from 700,150)
+bare=(--away --card surface --from '700,150')
 click a.app.night.1 "${bare[@]}"; expect "night, on the surface card" 'night 1 '
 ctrl z
 mouse "to 500 1000" down up; expect "a press outside puts it away" 'card none '
@@ -300,9 +407,28 @@ expect "what has no thing is on the surface" 'card surface '
 named Escape
 key p; expect "P brings the panel back" 'away 0 '
 
+stop
+}
+
+part_desk() {
+start
+echo "== the desk beside the panel"
+drag desk.dial.1@45 desk.dial.1@60 desk.dial.1@70
+v=$(state | sed -n 's/.* volume \[72, \([0-9]*\), .*/\1/p')
+if ((v >= 67 && v <= 73)); then ok "a desk dial is turned (45 to $v)"; else bad "a desk dial is turned: $(state)"; fi
+click desk.mute.0; expect "a mute key mutes" 'mute [1, 0, 0, 1]'
+click live.switch; expect "a sample below is live" 'switch 0 '
+click desk.key.1; expect "play" 'playing 1 '
+a=$(frames); sleep 2.1; b=$(frames)
+if ((b > a + 30)); then ok "the meters move ($a to $b frames)"; else bad "meters: $a to $b frames"; fi
+click desk.key.1; expect "pause" 'playing 0 '
+still "desk paused"
+
 echo "== board and desk"
 key 1; key b; expect "B: the board" 'view board '
 key 2; expect "2: keycaps" 'look Keycaps '
+key 3; expect "3: low" 'look Low '
+key 4; expect "4: recessed" 'look Recessed '
 key 1; expect "1: moulded" 'look Moulded '
 click live.check --view board; expect "a checkbox toggles" 'check 0 '
 click name.key --view board
@@ -312,7 +438,19 @@ key b; expect "B: the desk" 'view desk '
 key b; expect "B: settings again" 'view settings '
 key q; sleep 0.5
 if kill -0 "$app" 2>/dev/null; then bad "Q did not close the window"; stop; else ok "Q closes the window"; wait "$app" 2>/dev/null || true; app=; fi
+}
 
-if [ "$(shipped)" = "$before" ]; then ok "nothing in sets/ or presets/ was written"; else bad "sets/ or presets/ changed"; fi
-echo "== $passed passed, $fail failed in ${SECONDS}s"
-exit $((fail > 0))
+part_new_light() {
+echo "== new settings: glow, shading, lines"
+new_settings 'glow.day|neumorphism pale' 'glow.night|neumorphism dark' 'glow.width|halo spread' 'glow.day_tint|halo warm day' \
+  'glow.night_tint|halo warm night' 'overall.softness|blur' 'overall.contact|crease' 'ink.edge_line|border ring' 'ink.recess_line|border wells'
+}
+
+part_new_parts() {
+echo "== new settings: accent, sizes, details"
+new_settings 'accent.switch|toggle orange' 'accent.slider|mark orange' 'accent.check|tick orange' 'size.knob_w|handle wide' \
+  'size.knob_h|handle tall' 'knob.line|stripe' 'size.track|thick bar' 'size.switch_w|toggle wide' 'size.switch_h|toggle tall' 'panel.desk|console'
+}
+
+"part_${2//-/_}"
+echo "done in ${SECONDS}s"
