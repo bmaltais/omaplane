@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # What the window checks share (tools/bar.sh, tools/pointer.sh): each part of a check runs in a hidden sway of
 # its own, the parts side by side. A check sources this, defines `part_NAME` functions and `entries` (the
 # desktop entries its apps are started by), and ends with:  checks NAME "$@" -- PART...

@@ -4,7 +4,9 @@
 # slab: the bar, its drag, the rim's sides and corners, a key, the ground and its drag, a control of the desk.
 # turned: the arrows follow the way a side runs on the screen; the hand while the view turns.
 # app: what an app asks for (tools/asker.py and foot): its own picture, a name, none; and off it again.
+# shellcheck disable=SC2329  # the parts and what they use are run by name, by window.sh's checks
 set -euo pipefail
+# shellcheck source=window.sh
 source "$(dirname "$0")/window.sh"
 
 entries() {

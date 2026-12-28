@@ -411,3 +411,23 @@ that changes while the search is up is not redrawn; settings' rows show a letter
   front pass clears the depth; about 0.6 ms instead of 0.13). An app's moving cursor is told it was shown every
   16 ms. An app's cursor over 256 px, or from the card (dmabuf), shows as the arrow. The theme is read once. The
   theme's-picture fallback for a compositor without cursor-shape is not run in a check.
+
+## Icons on the title bars (2026-12-28, `prototype/blood-actions`)
+
+- **One store, one sheet.** The search's loader and sheet (`front_icons.blood`, `gpu_front.blood`) serve the bars
+  too. An icon is a quad on the slab's top drawn by the apps' own pipelines (`app.wgsl`): depth, filtering over
+  the pixel's footprint and the slab's shadow come with them; no shader or pipeline is new. Drawn after the ink
+  and before the apps, so menus and the large app cover it; the lifted slab's own is drawn without the depth test.
+- 16 units in the bar, from the sheet's 32: at one unit a pixel each screen pixel is exactly four of the
+  picture's. It takes the shadow in full (printed: `glow` 0), whatever "Shadows on apps" says.
+- The sheet's slots have a clear edge now (34 px apart, 900 of them): a filtered icon would take in its
+  neighbour's.
+- The badges' state is the card's, not the front layer's: the plane is drawn under that layer while the layer is
+  taken out of the card, and the icons were missing whenever the view leant.
+- A missing icon gives the letter, not the theme's generic program picture (the search still shows that one).
+- Cost (RTX 3090, card shared): a frame with four icons against four letters, 10th percentile of the card's
+  time, three runs of about 370 frames each: 120, 128, 129 µs before, 121, 131, 131 µs after. Processor time
+  within the noise.
+- Proven by `tools/icons.sh`; validation silent over it, `bar.sh` and `search.sh`.
+- **Left:** not seen on a real screen. The sheet has no smaller levels: far zoomed out (under a half) an icon may
+  shimmer. The icon is looked up once at 32 px, so a theme's hand-drawn 16 px one is not used.
