@@ -313,4 +313,7 @@ Chosen:
 - Text is drawn from bitmaps: the layer's view is the board's (the far eye), at zoom 1.
 
 Measured here (RTX 3090): 154 installed apps, 128 icon files, none failed; finding 20 ms, decoding 55 ms,
-sending 53 ms. 500 shows: resident memory did not grow by a kB.
+sending 53 ms. 500 shows: resident memory did not grow by a kB. 41 frames of choosing and typing on the layer
+drew the plane not once. A terminal's frame while the layer is up takes the card 590 us against 130 us without:
+the layer's pass clears the depth, so the plane's kept solid layer is drawn again each time. Before a dock that
+stays up, give the layer a depth image of its own (32 MiB at 1080p).

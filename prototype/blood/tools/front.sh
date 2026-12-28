@@ -48,7 +48,8 @@ settle() {
 until_() {
   local what=$1
   shift
-  for _ in $(seq 50); do
+  # up to 20 s: the machine may be busy
+  for _ in $(seq 200); do
     "$@" 2>/dev/null && return 0
     sleep 0.1
   done
@@ -69,7 +70,22 @@ extra=()
 build/desk --stats --front-demo "${extra[@]}" >"$out/desk.log" 2>&1 &
 desk=$!
 pointer=
-trap 'kill "$desk" $pointer 2>/dev/null || true' EXIT
+# on every way out: the desk, the pointer and whatever the desk started, by process id
+tree() {
+  local p
+  for p in $(pgrep -P "$1"); do
+    echo "$p"
+    tree "$p"
+  done
+}
+cleanup() {
+  local all
+  all="$desk $pointer $(tree "$desk")"
+  kill $all 2>/dev/null || true
+  wait "$desk" $pointer 2>/dev/null || true
+  kill -KILL $all 2>/dev/null || true
+}
+trap cleanup EXIT
 mkfifo "$out/pointer.fifo"
 build/pointer <"$out/pointer.fifo" &
 pointer=$!
@@ -99,7 +115,7 @@ case $part in
 desk)
   point "to 100 1000"
   settle
-  build/desk --front-demo --shot "$out/offscreen.png" >/dev/null
+  timeout 60 build/desk --front-demo --shot "$out/offscreen.png" >/dev/null
   grim "$out/shown.png"
   d=$(differ "$out/shown.png" "$out/offscreen.png")
   [ "$d" = 0 ] || fail "$d pixels differ from the offscreen picture"
@@ -169,7 +185,7 @@ desk)
   until_ "and it goes" has front: "shown false t 0.0 "
   rest "hidden"
   grim "$out/hidden.png"
-  build/desk --shot "$out/bare.png" >/dev/null
+  timeout 60 build/desk --shot "$out/bare.png" >/dev/null
   d=$(differ "$out/hidden.png" "$out/bare.png")
   # the clicks left the plane's focus and view as they were
   [ "$d" = 0 ] || fail "gone, $d pixels differ from the plane alone"

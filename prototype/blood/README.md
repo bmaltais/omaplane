@@ -47,6 +47,7 @@ tools/check.sh                                                     # everything,
 RUST=/path/to/values-proto tools/compare.sh                        # against the Rust pictures
 tools/alive.sh                                                     # the window, by injected keys and pointer
 tools/slab.sh                                                      # apps on slabs, and where each key goes (needs foot)
+tools/front.sh                                                     # the front layer (needs foot)
 tools/speed.sh                                                     # Rust against Blood, about six minutes
 ```
 
