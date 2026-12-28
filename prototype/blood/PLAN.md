@@ -31,3 +31,13 @@ new C file where Blood can call the library itself (text: call HarfBuzz and Free
 the two files grow only by what a step needs. **Now, beside the text work (owner, 2026-12-28: "we need to try to get to pure blood code for our own code"),** in
 worktree `~/github/omaplane-blood-pure`, branch `prototype/blood-pure`: rewrite both in Blood (`extern service`, `@c_fn` for the
 callbacks), one at a time, same picture and same speed; keep C only where Blood cannot do it, and say what and why.
+
+**Graphics card: Vulkan straight from Blood, not wgpu** (agent's decision, 2026-12-28, about 75 %; cheap to undo, the wgpu
+file stays in git). Why: wgpu-native 29 cannot import another app's picture (dmabuf), so hosting apps would force the change
+later; rewriting the wgpu calls in Blood first would be thrown away; it also removes the largest library we ship and fits
+"pure Blood" and "as fast as Blood can be". Price: we own swapchain, memory and synchronisation (700 to 900 lines, estimate),
+and WGSL is turned into SPIR-V at build time (naga, the same compiler, so the picture should stay equal). WGSL stays the
+source, for a browser version. Same boundary as `c/gpu.h`. Starts when the window part is back.
+**Hosting apps** (research/blood-hosting.md on branch `research/blood-hosting`, about 60 % sure): a separate Rust process with
+Smithay passes the apps' pictures and input over a socket; Blood draws. Could later be replaced by our own server in Blood
+on libwayland-server (5,000 to 8,000 lines, estimate). Smallest try: one Chromium picture into a Blood program.

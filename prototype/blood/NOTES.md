@@ -13,7 +13,7 @@
 
 - Untouched: the four WGSL files and `moulded.toml`, read from `../values` at run time.
 - Rewritten in Blood (about 1540 lines): set file, colours, uniforms, camera, profiles and mesh, the desk,
-  ink, tiles, hit test, input. In C (about 690): wgpu calls, Wayland window.
+  ink, tiles, hit test, input. In C (about 690): wgpu calls, Wayland window (the window is Blood now, below).
 - Left out: movement between states (they change at once), lean and zoom,
   settings and board views, tuner, other accents (needs OKLCH), other looks (not tried; the file name is fixed in
   `main.blood`), keyboard control of the dials.
@@ -227,8 +227,52 @@ up the call chain, and no `needs` set can be named once; FreeType's fields are r
 - Input to the screen: only to the frame handed over. A hover or press rebuild was not timed.
 - The trial of the direction table in Rust was measured apart; its patch is not kept.
 - A person has not seen or used the window; only a hidden sway has. Nothing ran on Hyprland.
-- Resize to another size, scale other than 1, a lost or outdated surface.
+- Scale other than 1, a lost or outdated surface.
 - Text in the window on a real screen (only the hidden sway), and on a machine with other fonts or another
   FreeType than 2.15.
-- Toggling a Mute or Play key by click (written, not driven); leaving the window; Q.
+- Toggling a Mute or Play key by click (written, not driven); leaving the window.
 - Meters do not move while "playing": there is no clock yet.
+
+## The window in Blood (2026-12-28)
+
+`src/window.blood` replaces `c/window_wayland.c`, `c/window.h` and the `xdg-shell` files of `c/gen`. The C
+libraries (libwayland-client, libxkbcommon, libc) are called directly. Nothing above the boundary changed; only
+`main` provides `desk.ffi.Window` and `std.Unsafe`.
+
+**Lines** (no blanks or comments): 188 of C by hand (and 2 576 generated, 184 of them compiled) became 298 of
+Blood, and 75 of tests.
+
+**Protocol tables: written as data in Blood**, not generated. Three objects, 27 messages at version 1, no
+generator step and no C. libwayland's own tables are used by address. A test compares the lists with
+`wayland-scanner`'s. More of xdg-shell (popups, positioner for menus) means adding lines to the lists; a large
+protocol, or the compositor side, would want a generator that writes Blood.
+
+**How it is built**
+
+- One "dispatcher" (`wl_proxy_add_dispatcher`) takes every event of every object, instead of a listener table
+  of function pointers per object. One `@c_fn`, and no empty functions for events we ignore.
+- The window's state is a `std.hot` box; C carries its handle. The callback takes the value out, works on it,
+  puts it back (a closure inside `with_box_mut` may not call services).
+- `std.Unsafe` can only be provided at `main`, in a test or in a needs-free export. So the boundary is a
+  `service` with one `layer`, and no other file names `std.Unsafe` in a `needs` (`main` provides it).
+
+**Checked** (hidden sway, against the C window): the five pictures of `alive.sh` (start, turned, pointed, night,
+1280x720) are pixel for pixel the same; start to first frame 205 ms both (middle of 9); memory 139.5 MiB
+resident and 44.5 private both; program 18 kB larger; Q, close by the compositor, many sizes, no
+compositor and a compositor that goes away end as before; the same run under `blood build --asan` is silent.
+
+**Awkward**
+
+- No `offset_of`. The test fills memory with byte i = i, reads the struct, and takes each field's low byte as
+  its offset; clang then checks `_Static_assert`s against the real header.
+- A Blood value has no address to give C. Anything C keeps or follows by pointer goes into `calloc`ed memory
+  with `MutPtr.write`.
+- `[0u64]` does not pass as `mut [u64]` (a fixed array does not turn into a slice there); a `Vec` does.
+- A data symbol's address (`&wl_seat_interface`) is written as a function: `@c_symbol(..) fn seat() ->
+  std.ffi.CFn<u64>`. It works (same address as `dlsym`), but the type says function.
+
+## The graphics card: not moved yet
+
+`c/gpu_wgpu.c` is still C. Decided on 2026-12-28, after research (not checked here): wgpu-native 29 cannot
+take in other apps' pictures, which the plane needs, so this part is to be written in Blood straight on Vulkan
+rather than as the same wgpu calls.
