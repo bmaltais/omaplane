@@ -152,7 +152,7 @@ settle
 # another size: things stay where they are on the plane, only the view changes
 places() { plane | grep -o '| slab[^|]* size=[0-9x]*'; }
 was=$(places) mid=$(middle)
-swaymsg -q '[app_id=desk-blood]' fullscreen disable, floating enable, resize set 1280 720
+swaymsg -q '[app_id=omaplane]' fullscreen disable, floating enable, resize set 1280 720
 settle
 [ "$(places)" = "$was" ] || fail "a smaller window moved a slab: $(places), was $was"
 [ "$(middle)" = "$mid" ] || fail "a smaller window looks elsewhere: $(middle), was $mid"
@@ -166,7 +166,7 @@ grim "$out/full.png"
 
 # the wheel: over bare ground it zooms about the pointer, over an app it scrolls, over a dial it turns
 state() { grep '^state' "$out/desk.log" | tail -1; }
-swaymsg -q '[app_id=desk-blood]' fullscreen enable
+swaymsg -q '[app_id=omaplane]' fullscreen enable
 run --do 'app.start test-term'
 until_ "a terminal" "slab.1 running"
 settle

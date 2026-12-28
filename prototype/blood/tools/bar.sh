@@ -183,12 +183,12 @@ part_life() {
   one_terminal
   before=$(place slab.1) looked=$(view)
   fill
-  swaymsg -q '[app_id=desk-blood]' fullscreen disable, floating enable, resize set 1280 720
+  swaymsg -q '[app_id=omaplane]' fullscreen disable, floating enable, resize set 1280 720
   until_ "follows a smaller window" "size=1248x666 "
   settle
   grim "$dir/large-small.png"
   [[ "$(plane)" == *" large=slab.1 "* && "$(seen 1 0 0)" == "16 38" ]] || fail "in 1280x720 its corner is at $(seen 1 0 0): $(plane)"
-  swaymsg -q '[app_id=desk-blood]' fullscreen enable
+  swaymsg -q '[app_id=omaplane]' fullscreen enable
   until_ "follows the window back" "size=1888x1026 "
   settle
   sleep 0.5

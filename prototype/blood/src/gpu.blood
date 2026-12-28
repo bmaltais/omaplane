@@ -39,7 +39,7 @@ pub service Gpu {
     fn close(g: u64)
 }
 
-pub bundle Graphics = { Gpu.Vulkan, Shows.Vulkan, Vk, Mem, ShowMem }
+pub bundle Graphics = { Gpu.Vulkan, Shows.Vulkan, Front.Vulkan, Vk, Mem, ShowMem, FrontMem, Svg }
 
 pub layer Gpu.Vulkan: Gpu needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
     fn open(display: u64, wl_surface: u64, w: u32, h: u32, room: u32) -> u64 { open_card(display, wl_surface, w, h, room) }
@@ -212,7 +212,7 @@ struct Upload { which: u32, copy: BufferImageCopy }
 
 /// A rendering pass: where to, and what is loaded and kept.
 @derive(Copy)
-struct Pass { view: u64, resolve: u64, canvas: [f32; 4], load: u32, store: u32, depth_load: u32, depth_store: u32, solid: bool, ink: bool }
+struct Pass { view: u64, resolve: u64, canvas: [f32; 4], load: u32, store: u32, depth_load: u32, depth_store: u32, solid: bool, ink: bool, front: bool = false }
 
 struct Card {
     /// scratch for structures, reset by whoever starts to use it
@@ -275,6 +275,8 @@ struct Card {
     timing: bool
     /// The apps' pictures (gpu_apps.blood); none until there is one.
     apps: Option<AppLayer>
+    /// The front layer (gpu_front.blood); none until there is one.
+    front: Option<FrontLayer> = .None
 }
 
 // Scratch memory for what Vulkan reads and writes by pointer: the first word says how much is used.
@@ -600,47 +602,74 @@ fn Card.make_atlas(mut c: Card) needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
     c.submit(0, 0)
 }
 
-/// The 12 bindings of common.wgsl, ink.wgsl and slug.wgsl, written once.
-fn Card.make_bindings(mut c: Card) needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
-    c.idle()
-    reset(c.pad)
-    // by binding: a region of the buffer, or the mask (100), the colour atlas (101), the sampler (102)
-    let from: [u64; 12] = [GLOBALS, ELEMS, INKS, CURVES, BANDS, 100, 101, 102, SURFS, CELLS, NEAR, COVERS]
-    let entries = space(c.pad, 12 * std.mem.size_of<SetLayoutBinding>())
-    let entry: std.ffi.MutPtr<SetLayoutBinding> = std.ffi.MutPtr.from_raw(entries)
-    let kinds: [u32; 12] = [0u32, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
-    for i in 0..12u64 {
-        // uniform 6, storage 7, sampled image 2, sampler 0; seen by the vertex and fragment stages
-        kinds[i] = if from[i] == GLOBALS { 6 } else if from[i] == 102 { 0 } else if from[i] >= 100 { 2 } else { 7 }
-        entry.write_at(i, SetLayoutBinding { binding: i.to_u32(), descriptorType: kinds[i], descriptorCount: 1, stageFlags: 17, pImmutableSamplers: 0 })
-    }
-    let layout = keep(c.pad, SetLayoutCreateInfo { sType: 32, pNext: 0, flags: 0, bindingCount: 12, pBindings: entries })
-    check(Vk.create_set_layout(c.device, layout, 0, mut c.set_layout), "vkCreateDescriptorSetLayout")
+/// By binding: a region of the buffer, or the mask (100), the colour atlas (101), the sampler (102).
+const BINDINGS: [u64; 12] = [GLOBALS, ELEMS, INKS, CURVES, BANDS, 100, 101, 102, SURFS, CELLS, NEAR, COVERS]
+
+/// The kind of binding `i`: uniform 6, storage 7, sampled image 2, sampler 0.
+fn binding_kind(i: u64) -> u32 {
+    let from = BINDINGS[i]
+    if from == GLOBALS { 6 } else if from == 102 { 0 } else if from >= 100 { 2 } else { 7 }
+}
+
+/// A pool for one set of the two layers' bindings.
+fn Card.binding_pool(c: Card) -> u64 needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
     let sizes = keep(c.pad, [
         DescriptorPoolSize { r#type: 6, descriptorCount: 1 }, DescriptorPoolSize { r#type: 7, descriptorCount: 8 }
         DescriptorPoolSize { r#type: 2, descriptorCount: 2 }, DescriptorPoolSize { r#type: 0, descriptorCount: 1 }
     ])
     let pool = keep(c.pad, DescriptorPoolCreateInfo { sType: 33, pNext: 0, flags: 0, maxSets: 1, poolSizeCount: 4, pPoolSizes: sizes })
-    check(Vk.create_descriptor_pool(c.device, pool, 0, mut c.descriptors), "vkCreateDescriptorPool")
-    let layouts = keep(c.pad, [c.set_layout])
-    let allocate = keep(c.pad, SetAllocateInfo { sType: 34, pNext: 0, descriptorPool: c.descriptors, descriptorSetCount: 1, pSetLayouts: layouts })
-    check(Vk.allocate_sets(c.device, allocate, mut c.set), "vkAllocateDescriptorSets")
+    let out: u64 = 0
+    check(Vk.create_descriptor_pool(c.device, pool, 0, mut out), "vkCreateDescriptorPool")
+    out
+}
+
+/// Writes `set`: `parts` by binding the buffer, the place in it and the size; the atlases and the sampler are
+/// the same in every set.
+fn Card.point_bindings(c: Card, set: u64, parts: [(u64, u64, u64)]) needs { Vk, Mem, std.Unsafe } {
     for i in 0..12u64 {
+        reset(c.pad)
+        let from = BINDINGS[i]
         let buffer: u64 = 0
         let image: u64 = 0
-        if from[i] < 100 {
-            buffer = keep(c.pad, DescriptorBufferInfo { buffer: c.buffer, offset: c.at[from[i]], range: c.cap[from[i]] })
-        } else if from[i] == 102 {
+        if from < 100 {
+            buffer = keep(c.pad, DescriptorBufferInfo { buffer: parts[i].0, offset: parts[i].1, range: parts[i].2 })
+        } else if from == 102 {
             image = keep(c.pad, DescriptorImageInfo { sampler: c.sampler, imageView: 0, imageLayout: UNDEFINED })
         } else {
-            image = keep(c.pad, DescriptorImageInfo { sampler: 0, imageView: c.atlas[from[i] - 100].view, imageLayout: GENERAL })
+            image = keep(c.pad, DescriptorImageInfo { sampler: 0, imageView: c.atlas[from - 100].view, imageLayout: GENERAL })
         }
         let write = keep(c.pad, WriteDescriptorSet {
-            sType: 35, pNext: 0, dstSet: c.set, dstBinding: i.to_u32(), dstArrayElement: 0, descriptorCount: 1, descriptorType: kinds[i]
+            sType: 35, pNext: 0, dstSet: set, dstBinding: i.to_u32(), dstArrayElement: 0, descriptorCount: 1, descriptorType: binding_kind(i)
             pImageInfo: image, pBufferInfo: buffer, pTexelBufferView: 0
         })
         Vk.update_sets(c.device, 1, write, 0, 0)
     }
+}
+
+/// The 12 bindings of common.wgsl, ink.wgsl and slug.wgsl.
+fn Card.make_bindings(mut c: Card) needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
+    c.idle()
+    reset(c.pad)
+    let entries = space(c.pad, 12 * std.mem.size_of<SetLayoutBinding>())
+    let entry: std.ffi.MutPtr<SetLayoutBinding> = std.ffi.MutPtr.from_raw(entries)
+    for i in 0..12u64 {
+        // seen by the vertex and fragment stages
+        entry.write_at(i, SetLayoutBinding { binding: i.to_u32(), descriptorType: binding_kind(i), descriptorCount: 1, stageFlags: 17, pImmutableSamplers: 0 })
+    }
+    let layout = keep(c.pad, SetLayoutCreateInfo { sType: 32, pNext: 0, flags: 0, bindingCount: 12, pBindings: entries })
+    check(Vk.create_set_layout(c.device, layout, 0, mut c.set_layout), "vkCreateDescriptorSetLayout")
+    c.descriptors = c.binding_pool()
+    let layouts = keep(c.pad, [c.set_layout])
+    let allocate = keep(c.pad, SetAllocateInfo { sType: 34, pNext: 0, descriptorPool: c.descriptors, descriptorSetCount: 1, pSetLayouts: layouts })
+    check(Vk.allocate_sets(c.device, allocate, mut c.set), "vkAllocateDescriptorSets")
+    let parts: Vec<(u64, u64, u64)> = []
+    for i in 0..12u64 {
+        let which = BINDINGS[i]
+        parts.push(if which < 100 { (c.buffer, c.at[which], c.cap[which]) } else { (0u64, 0u64, 0u64) })
+    }
+    c.point_bindings(c.set, parts)
+    reset(c.pad)
+    let layouts = keep(c.pad, [c.set_layout])
     let whole = keep(c.pad, PipelineLayoutCreateInfo { sType: 30, pNext: 0, flags: 0, setLayoutCount: 1, pSetLayouts: layouts, pushConstantRangeCount: 0, pPushConstantRanges: 0 })
     check(Vk.create_pipeline_layout(c.device, whole, 0, mut c.layout), "vkCreatePipelineLayout")
 }
@@ -942,7 +971,36 @@ fn Card.pass(c: Card, how: Pass) needs { Vk, Mem, std.Unsafe } {
         // and over the ink, the apps
         c.draw_pictures()
     }
+    if how.front { c.draw_front() }
     Vk.end_rendering(c.cb)
+}
+
+/// The plane's two layers and the apps, resolved into `into` (in the colour target layout).
+fn Card.plane(mut c: Card, into: u64, canvas: [f32; 4]) needs { Vk, Mem, std.Unsafe } {
+    if c.solid_changed {
+        // one pass, both layers, nothing kept: as cheap as it gets when everything changes
+        c.still_ok = false
+        c.turn(c.msaa.image, COLOUR, UNDEFINED, COLOUR_TARGET)
+        c.turn(c.depth.image, DEPTH, UNDEFINED, DEPTH_TARGET)
+        c.pass(Pass { view: c.msaa.view, resolve: into, canvas, load: CLEAR, store: DISCARD, depth_load: CLEAR, depth_store: DISCARD, solid: true, ink: true })
+    } else {
+        // only the ink changed: the solid layer is drawn once into `still`, then copied under each new ink
+        if !c.still_ok {
+            c.turn(c.still.image, COLOUR, UNDEFINED, COLOUR_TARGET)
+            c.turn(c.depth.image, DEPTH, UNDEFINED, DEPTH_TARGET)
+            c.pass(Pass { view: c.still.view, resolve: 0, canvas, load: CLEAR, store: STORE, depth_load: CLEAR, depth_store: STORE, solid: true, ink: false })
+            c.turn(c.still.image, COLOUR, COLOUR_TARGET, COPY_FROM)
+        }
+        c.turn(c.msaa.image, COLOUR, UNDEFINED, COPY_TO)
+        let whole = keep(c.pad, ImageCopy { srcSubresource: [COLOUR, 0, 0, 1], srcOffset: [0, 0, 0], dstSubresource: [COLOUR, 0, 0, 1], dstOffset: [0, 0, 0], extent: [c.w, c.h, 1] })
+        Vk.copy_image(c.cb, c.still.image, COPY_FROM, c.msaa.image, COPY_TO, 1, whole)
+        c.turn(c.msaa.image, COLOUR, COPY_TO, COLOUR_TARGET)
+        c.turn(c.depth.image, DEPTH, DEPTH_TARGET, DEPTH_TARGET)
+        // the ink tests against the kept depth and writes none
+        c.pass(Pass { view: c.msaa.view, resolve: into, canvas, load: LOAD, store: DISCARD, depth_load: LOAD, depth_store: STORE_NONE, solid: false, ink: true })
+        c.still_ok = true
+    }
+    c.solid_changed = false
 }
 
 /// The picture's commands, into `target` (its view and, to copy or present it, its image).
@@ -958,30 +1016,11 @@ fn Card.record(mut c: Card, target: u64, view: u64, canvas: [f32; 4]) needs { Vk
         Vk.timestamp(c.cb, 1, c.queries, 0)
     }
     c.turn(target, COLOUR, UNDEFINED, COLOUR_TARGET)
-    if c.solid_changed {
-        // one pass, both layers, nothing kept: as cheap as it gets when everything changes
-        c.still_ok = false
-        c.turn(c.msaa.image, COLOUR, UNDEFINED, COLOUR_TARGET)
-        c.turn(c.depth.image, DEPTH, UNDEFINED, DEPTH_TARGET)
-        c.pass(Pass { view: c.msaa.view, resolve: view, canvas, load: CLEAR, store: DISCARD, depth_load: CLEAR, depth_store: DISCARD, solid: true, ink: true })
+    if c.front_shown() {
+        c.under_front(view, canvas)
     } else {
-        // only the ink changed: the solid layer is drawn once into `still`, then copied under each new ink
-        if !c.still_ok {
-            c.turn(c.still.image, COLOUR, UNDEFINED, COLOUR_TARGET)
-            c.turn(c.depth.image, DEPTH, UNDEFINED, DEPTH_TARGET)
-            c.pass(Pass { view: c.still.view, resolve: 0, canvas, load: CLEAR, store: STORE, depth_load: CLEAR, depth_store: STORE, solid: true, ink: false })
-            c.turn(c.still.image, COLOUR, COLOUR_TARGET, COPY_FROM)
-        }
-        c.turn(c.msaa.image, COLOUR, UNDEFINED, COPY_TO)
-        let whole = keep(c.pad, ImageCopy { srcSubresource: [COLOUR, 0, 0, 1], srcOffset: [0, 0, 0], dstSubresource: [COLOUR, 0, 0, 1], dstOffset: [0, 0, 0], extent: [c.w, c.h, 1] })
-        Vk.copy_image(c.cb, c.still.image, COPY_FROM, c.msaa.image, COPY_TO, 1, whole)
-        c.turn(c.msaa.image, COLOUR, COPY_TO, COLOUR_TARGET)
-        c.turn(c.depth.image, DEPTH, DEPTH_TARGET, DEPTH_TARGET)
-        // the ink tests against the kept depth and writes none
-        c.pass(Pass { view: c.msaa.view, resolve: view, canvas, load: LOAD, store: DISCARD, depth_load: LOAD, depth_store: STORE_NONE, solid: false, ink: true })
-        c.still_ok = true
+        c.plane(view, canvas)
     }
-    c.solid_changed = false
     if c.timing { Vk.timestamp(c.cb, ALL_COMMANDS, c.queries, 1) }
     if c.surface != 0 {
         c.turn(target, COLOUR, COLOUR_TARGET, PRESENT_SOURCE)
@@ -1058,6 +1097,7 @@ fn Card.draw(mut c: Card, canvas: [f32; 4]) -> bool needs { Vk, Mem, std.sys.Std
 fn Card.destroy(move c: Card) needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
     c.wait_all()
     c.drop_apps()
+    c.drop_front()
     let device = c.device
     c.drop_targets()
     let swapchain = c.swapchain

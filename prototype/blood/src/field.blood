@@ -140,12 +140,45 @@ pub fn Editor.paste(mut e: Editor) {
     if !what.is_empty() { e.insert(what) }
 }
 
-fn wide(mut ty: desk.text.Type, text: str) -> f32 needs { desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, std.Unsafe } {
+fn wide(mut ty: desk.text.Type, text: str, size: f32) -> f32 needs { desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, std.Unsafe } {
     let style = ty.style(400, false)
-    ty.run(style, text).width * 13.0
+    ty.run(style, text).width * size
+}
+
+/// What a key does to a field that has the keys: false if it is not one the field takes.
+pub fn Editor.key(mut e: Editor, key: u32, mods: u32, ch: u32) -> bool {
+    let shift = mods & desk.ffi.SHIFT != 0
+    if mods & desk.ffi.CTRL != 0 {
+        let c = if key >= 65 && key <= 90 { key + 32 } else { key }
+        if c == 97 {
+            e.select_all()
+        } else if c == 99 {
+            e.yank()
+        } else if c == 120 {
+            e.cut()
+        } else if c == 118 {
+            e.paste()
+        } else {
+            return false
+        }
+    } else if key == desk.ffi.XK_LEFT || key == desk.ffi.XK_RIGHT {
+        e.step(if key == desk.ffi.XK_LEFT { .Start } else { .End }, shift)
+    } else if key == desk.ffi.XK_HOME || key == desk.ffi.XK_UP {
+        e.go(0, shift)
+    } else if key == desk.ffi.XK_END || key == desk.ffi.XK_DOWN {
+        e.go(e.text.len(), shift)
+    } else if key == desk.ffi.XK_BACKSPACE || key == desk.ffi.XK_DELETE {
+        e.erase(key == desk.ffi.XK_DELETE)
+    } else {
+        let what = character(ch)
+        if what.is_empty() { return false }
+        e.insert(what)
+    }
+    true
 }
 
 /// The field: a held sample shows the Rust's picture of typing; the live one its text, selection and caret.
+/// A part may give its own placeholder (`other`), where its text starts (`at[0]`), its size and a glass.
 fn Scene.paint_field(mut sc: Scene, mut ty: desk.text.Type, look: desk.look.Look, p: Part, a: Anchor, st: u32, focused: bool, e: Editor) needs { desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, std.Unsafe } {
     let r = a.feet
     let on = a.under.on()
@@ -159,37 +192,42 @@ fn Scene.paint_field(mut sc: Scene, mut ty: desk.text.Type, look: desk.look.Look
         if typing { sc.rect(on, desk.geom.rect(box[2] + 2.0, y - 8.0, 1.5, 16.0), 0.0, desk.palette.ACCENT_TEXT) }
         return
     }
+    let size = p.size
+    let hint: str = if p.other.is_empty() { "Name" } else { p.other.clone() }
     // the text starts where the placeholder does and is shown from as far on as keeps the caret in the field
-    let left = std.f32.round(r.x + 22.0 - wide(mut ty, "Name") * 0.5)
+    let left = std.f32.round(if p.at[0] > 0.0 { r.x + p.at[0] } else { r.x + 22.0 - wide(mut ty, hint, size) * 0.5 })
     let room = r.x + r.w - 6.0 - left
+    if p.glyph == SEARCH { sc.glyph(SEARCH, false, on, r.x + std.f32.round(p.at[0] * 0.5), y, desk.palette.MUTE) }
     let first: u64 = 0
-    while first < e.caret && wide(mut ty, piece(e.text, first, e.caret)) > room { first = after(e.text, first) }
+    while first < e.caret && wide(mut ty, piece(e.text, first, e.caret), size) > room { first = after(e.text, first) }
     let last = e.text.len()
-    while last > e.caret && wide(mut ty, piece(e.text, first, last)) > room { last = before(e.text, last) }
+    while last > e.caret && wide(mut ty, piece(e.text, first, last), size) > room { last = before(e.text, last) }
+    // half the height of the caret
+    let tall = std.f32.round(size * 0.6)
     // every place the caret can be seen at, for the pointer
     sc.stops.clear()
     let at = first
     while true {
-        sc.stops.push(Stop { x: left + wide(mut ty, piece(e.text, first, at)), at })
+        sc.stops.push(Stop { x: left + wide(mut ty, piece(e.text, first, at), size), at })
         if at >= last { break }
         at = after(e.text, at)
     }
     let s = e.selection()
     if focused && s.0 != s.1 {
-        let from = left + wide(mut ty, piece(e.text, first, std.num.clamp(s.0, first, last)))
-        let to = left + wide(mut ty, piece(e.text, first, std.num.clamp(s.1, first, last)))
-        sc.rect(on, desk.geom.rect(from, y - 9.0, to - from, 18.0), 2.0, desk.palette.LINE)
+        let from = left + wide(mut ty, piece(e.text, first, std.num.clamp(s.0, first, last)), size)
+        let to = left + wide(mut ty, piece(e.text, first, std.num.clamp(s.1, first, last)), size)
+        sc.rect(on, desk.geom.rect(from, y - tall - 1.0, to - from, 2.0 * tall + 2.0), 2.0, desk.palette.LINE)
     }
-    let baseline = std.f32.round(y + ty.cap * 13.0 * 0.5)
+    let baseline = std.f32.round(y + ty.cap * size * 0.5)
     let disabled = st == desk.anim.DISABLED
     if e.text.is_empty() {
-        let _ = sc.text(mut ty, on, "Name", 13.0, 400, left, baseline, if disabled { desk.palette.DISABLED } else { desk.palette.MUTE })
+        let _ = sc.text(mut ty, on, hint, size, 400, left, baseline, if disabled { desk.palette.DISABLED } else { desk.palette.MUTE })
     } else {
-        let _ = sc.text(mut ty, on, piece(e.text, first, last), 13.0, 400, left, baseline, desk.palette.INK)
+        let _ = sc.text(mut ty, on, piece(e.text, first, last), size, 400, left, baseline, desk.palette.INK)
     }
     if focused {
-        let x = left + wide(mut ty, piece(e.text, first, e.caret))
-        sc.rect(on, desk.geom.rect(x - 0.75, y - 8.0, 1.5, 16.0), 0.0, desk.palette.ACCENT_TEXT)
+        let x = left + wide(mut ty, piece(e.text, first, e.caret), size)
+        sc.rect(on, desk.geom.rect(x - 0.75, y - tall, 1.5, 2.0 * tall), 0.0, desk.palette.ACCENT_TEXT)
     }
 }
 

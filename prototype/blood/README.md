@@ -47,8 +47,10 @@ tools/check.sh                                                     # everything,
 RUST=/path/to/values-proto tools/compare.sh                        # against the Rust pictures
 tools/alive.sh                                                     # the window, by injected keys and pointer
 tools/slab.sh                                                      # apps on slabs, and where each key goes (needs foot)
+tools/front.sh                                                     # the front layer (needs foot)
 tools/actions.sh                                                   # starting, going, back, closing, the wheel
 tools/bar.sh                                                       # title bars and the app that fills the view
+tools/search.sh                                                    # the search, with made-up apps (needs foot)
 tools/speed.sh                                                     # Rust against Blood, about six minutes
 ```
 
@@ -77,6 +79,7 @@ In the window:
 - **Apps:** `Ctrl+W` closes the focused app.
 - **Settings:** `1` to `4` look, `N` night, `A` accent, `M` reduced motion, `G` glass, `V` velvet. `Z` or `Ctrl+Z`
   undoes a change of these (or of `--change`), `Ctrl+Shift+Z` or `Ctrl+Y` does it again.
+- **Search:** `/` or `Super+Space` (see "The search").
 - **Window:** `B` board or desk (the other page starts straight), `F` full screen, `Q` close.
 - **The board's text field** takes every letter (none of the keys above); arrows, `Home`, `End` move (`Shift`
   selects), `Backspace`, `Delete`, `Ctrl` and `A C X V` (its own clipboard).
@@ -96,15 +99,8 @@ It answers `done`, or why not in words, `undoable` (only the settings' changes a
 made. What is on the plane is `Page.list()` (`src/listing.blood`): apps (name, app id, title, place, size,
 starting, running, silent or ended), the page's things with role, state and value, focus, who has the keys, view.
 
-For the **search field** (installed apps come from `../launch`; `p.plane.launchers[0]` has `find`, `icon`, `refresh`):
-
-```
-let a = p.act(desk.act.call("app.start").word("what", id_or_command))   // a.name: "slab.N"
-p.act(desk.act.call("app.go").word("app", a.name))                      // fly there, the keys with it
-p.act(desk.act.call("view.back"))                                       // and back
-```
-
-For the **dock:** `p.list().apps`, then per app `app.go`, `app.close`, `app.move`, `app.resize` with
+The search does everything through these (`search`, `app.start`, `app.go`, `setting.set`, `setting.step`, ...); an
+action with a `title` in the table is offered in it. For a **dock:** `p.list().apps`, then per app `app.go`, `app.close`, `app.move`, `app.resize` with
 `.word("app", row.name)`; `view.home`, `keys.take`. A name stays as long as its slab is there.
 
 ## Apps on slabs
@@ -138,6 +134,45 @@ The desk's shadow falls on an app's picture as it does on the slab under it. "Sh
 0 % a lit screen, which shows none, 100 % a printed sheet; 50 % to start with
 (`build/desk --change app.shadows=20 --app foot`; it is yours, not a look's, and no preset holds it). Nothing
 outside a shadow changes. In full shadow at 50 % the worst case of text at 4.5 to 1 falls to about 3.6.
+
+## The search
+
+Press `/` (or `Super+Space`, also while an app has the keys; the app is told nothing of it) and type. One field
+finds your open apps, the installed apps, the settings, and things the desk can do. Press it again, `Esc`, or click
+beside it to close.
+
+- **Open apps** say `Go to`: the view flies there and the app has the keys. `Shift+Enter` starts another copy.
+- **Installed apps** say `Start`: the slab is there at once, and the view moves only if you could not see it. Apps
+  that run in a terminal open in `foot`. A browser already running outside says so: it opens its window out there.
+- **Settings** show their value. `Enter` turns one that is on or off, and the search stays open; `←` `→` change a
+  number (`Shift`: five steps), seen at once. `Ctrl+Z` takes it back, `Ctrl+Shift+Z` does it again.
+- **Actions** (`Go home`, `Look: ...`, `Full screen`, `Quit`) say `Run`.
+
+With nothing typed you get your open apps, last used first, without the one you are in on top: so `Super+Space`,
+`Enter` goes to the other app, and again comes back. Then come the apps you start most. Typing finds the start of a
+word before the middle of one, forgives one slip, and remembers what you picked for the same letters (kept in
+`~/.local/state/omaplane/launch-history`).
+
+With one hand on the mouse: `Tab` and `Shift+Tab` move down and up, `Space` takes the chosen row while nothing is
+typed, a click takes a row, the wheel scrolls. `Ctrl+W` or `Ctrl+Backspace` empties the field.
+
+## The front layer
+
+What stays before the person while the plane leans, turns, zooms and moves: a second page of the same parts in
+window pixels, level and sharp, floating with a soft shadow. So far it holds the search (`src/front.blood` for the
+layer, its keys and pointer; `src/searching.blood` for what it finds and does; `src/search.blood` for the order).
+
+```sh
+build/desk --front-demo      # twelve made-up rows with this machine's icons
+build/desk --front-icons     # loads every installed app's icon and reports
+tools/front.sh               # the layer's window checks
+tools/search.sh              # the search's, with made-up apps
+```
+
+A dock is not built. It goes on the same page: its parts after the search's (`desk.scene.search_parts`), a second
+shadow quad (`front_send`) and its rectangle in `front_covers`. The rise (`dy`) and the fade are of the whole
+layer today, so a dock that stays while the search comes and goes needs them per panel: the offset on the search's
+own parts, and the fading quad cut to the search's rectangle.
 
 ## Layout
 
@@ -175,6 +210,10 @@ outside a shadow changes. In full shadow at 50 % the worst case of text at 4.5 t
 | `src/speed.blood`, `../values/src/bench.rs` | the speed test's frame loop, the same in both (`tools/speed.py` runs them) |
 | `src/gpu.blood`, `vk.blood` | the only way to the graphics card: the `Gpu` calls, straight on Vulkan |
 | `src/gpu_tests.blood` | the Vulkan structures against the headers |
+| `src/front.blood`, `front_parts.blood` | the front layer: its state, events and building; the search's parts |
+| `src/searching.blood`, `search.blood` | what the search finds and does; the order of its rows |
+| `src/gpu_front.blood`, `shaders/front.wgsl` | the front layer on the card: over a kept picture of the plane, shadow, icons |
+| `src/icon_load.blood`, `front_icons.blood` | PNG and SVG files to pictures, loaded by a thread; the store of them |
 | `tools/shaders.sh` | `../values`' WGSL to SPIR-V inside the program |
 | `src/window.blood` | xdg toplevel, pointer, keys, straight on libwayland-client and libxkbcommon |
 | `src/window_tests.blood` | its C structs and protocol lists against the headers and `wayland-scanner` |

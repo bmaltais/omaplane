@@ -331,6 +331,48 @@ MSAA sample). Blood at b76fc99 draws the same from a set file with those numbers
 - **Cost of an app frame** on this machine, typing in a terminal: processor about 0.2 ms, card under 1 ms;
   a whole new 700x480 picture about 2 ms and 4 ms.
 
+## The front layer (2026-12-28, `prototype/blood-front`)
+
+What stays level and sharp before the person while the plane moves: the search now, a dock later.
+
+Chosen:
+
+- **A second page of the same parts**, built by the same `Scene` with no canvas, drawn by the same two pipelines
+  from a second buffer and set of bindings. No new shader for solids or ink, and the shared WGSL is untouched.
+- **A kept picture of the plane.** While the layer is up the plane is resolved into `base`, only when it changed;
+  a frame is `base`, shadow, layer, icons. A frame where only the layer changed does not draw the plane. Nothing
+  is made until the layer is first shown. Cost: one window-sized image (8 MiB at 1920x1080) and 9 MiB of buffer.
+- **The shadow is one quad** with two rounded boxes in its fragment shader (broad and close), not the elements'
+  tiles: the layer floats well above, and it falls the same on apps' pictures.
+- **Rise and settle** move the layer by the viewport (no rebuild) and fade it by laying `base` over it again.
+- **A face under each panel.** A sample at a corner of a sunken row slipped between two triangles and showed
+  the plane: 2 pixels changed as the desk leaned.
+- **Icons** keep their colours: a sheet of their own (4 MiB, 1024 of 32 px), PNG by the image package, SVG by
+  librsvg and cairo, loaded by one thread. Omarchy's theme recolours its own icons, so many look warm.
+- Text is drawn from bitmaps: the layer's view is the board's (the far eye), at zoom 1.
+
+Measured here (RTX 3090): 154 installed apps, 128 icon files, none failed; finding 20 ms, decoding 55 ms,
+sending 53 ms. 500 shows: resident memory did not grow by a kB. 41 frames of choosing and typing on the layer
+drew the plane not once. A terminal's frame while the layer is up takes the card 590 us against 130 us without:
+the layer's pass clears the depth, so the plane's kept solid layer is drawn again each time. Before a dock that
+stays up, give the layer a depth image of its own (32 MiB at 1080p).
+## The search (2026-12-28, `prototype/blood-front`)
+
+One field over open apps, installed apps, settings and actions. Order (`search.blood`, tested): launch's fit
+classes, plus its use boost; an open app gets 2 points over its own entry; what was picked for the same letters
+first. Settings and actions are matched by name, group, what they do and search words; one letter only by name.
+
+Chosen: no list of its own in the search (actions carry a `title` and `words` in their table; `setting.step` and
+`search` were added there); use and picks go in launch's history file; `Terminal=true` starts in `foot` unless
+`LAUNCH_TERMINAL` names another; "runs outside" is a short list of programs (`SINGLE`) looked for in `/proc` when
+the search opens. Beyond the brief, for a right hand on the mouse: `Tab` moves, `Space` takes in an empty field.
+
+Measured here (RTX 3090, 126 app rows, 21 keystroke states of real queries and more): finding 0.2 to 2 ms, key to
+picture handed on under 3 ms; opening 6 to 10 ms (5 of them `/proc`), 24 ms once in the first run.
+
+Left: nothing is seen on the owner's screen yet; `Super+Space` needs a rule in their Hyprland settings; a title
+that changes while the search is up is not redrawn; settings' rows show a letter, not an icon.
+
 ## Shadows on apps (2026-12-28, `prototype/blood-shade`)
 
 - **The app's surface is a material:** its colour is the picture, and one number (`AppSurface.glow`) says how
