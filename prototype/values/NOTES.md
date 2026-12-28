@@ -1,64 +1,114 @@
-# Values prototype (issue 12)
+# Materials prototype (issue 20), on the values prototype (issue 12)
 
-Question: which numbers should the neumorphism material set give each role and state? The owner judges by eye
-and tunes by hand. Throwaway code, copied from `../lean`. The brief is `BRIEF.md`.
+Question: can one interface mix materials? Does a glass cover read as glass and a velvet lining as velvet, from
+straight above, without hurting reading? The owner judges by eye. Throwaway code. Briefs: `BRIEF-MATERIALS.md`,
+`BRIEF.md` (the values question).
 
 ## Run
     ./start.sh                        # builds, opens the board full screen
-    ./start.sh --set 2 --night --view desk
-Keys (also on the page): `1 2 3 4` set, `B` board/desk, `N` night, `A` accent, `T` tuner, `S` save, `X` reset,
-`M` reduced motion, `Space` lean, `Esc` straight down, `F` full screen, `Q` close, `Tab`, arrows, `Enter`, wheel.
-
-The sets are `sets/{moulded,keycaps,low}.toml`; `S` writes `sets/mine.toml` (set 4, not in git). The tuner is a
-panel along the bottom: eight overall sliders (depth, roundness, gloss, shadow softness, corners, light
-direction, light height, movement speed) over the numbers of the role last clicked on the board.
+    ./start.sh --view desk --velvet
+Keys (also on the page): `G` glass, `V` velvet, `1 2 3 4` set, `B` board/desk, `N` night, `A` accent, `T` tuner,
+`S` save, `X` reset, `M` reduced motion, `Space` lean, `Esc` straight down, `F` full screen, `Q` close.
 
     tools/evidence.sh                             # remakes evidence/
     target/release/values-proto --measure         # contrast
-    tools/headless.sh tools/check.sh              # 53 checks, about 50 s
+    target/release/values-proto --shimmer         # velvet against plastic in a camera move
+    target/release/values-proto --gpu             # desk with materials off and on, offscreen
+    tools/headless.sh tools/check.sh              # 62 checks, about 50 s
     tools/headless.sh target/release/values-proto --bench
 
+Look at `evidence/glass-3x.png`, `desk-materials.png` (1x), `velvet-3x.png`, `glass-lean-3x.png`,
+`glass-lights-3x.png`.
+
+## What it shows
+- **Glass** (on by default): meters and readouts sit in a shallow recess under a cover with a flat clear middle
+  and a curved rim. In the rim: the scene's light as a streak, a fainter second mirroring from the underside, a
+  bright edge with a dark line inside, light gathered on the far side, a faint tint. The content is pushed out
+  by up to 3 px at the rim. All but the flat tint stays in the rim, so no highlight reaches the figures at any
+  light direction or height. It is painted on the gauge's own face: the rim's bend moves the point at which
+  the ink and the recess are sampled, so there is no copy of the picture.
+- **Velvet** (off by default): a tray round the desk's dials, floor rounded up into the walls. No highlight, a
+  soft glow on the turned surfaces, a nap of about 2 px fixed to the surface.
+- A desk meter is now a gauge 58 px wide with a scale (it was a 12 px groove); the board's meter a 26 px window.
+- The tuner takes glass (dome, rim, tint, highlight, the recess) from a click on a gauge, and velvet (glow, nap,
+  the tray) from a click on the tray's floor. The other numbers are by hand, in `[glass]`, `[velvet]`,
+  `[gauge]`, `[tray]` of the set files.
+- Fixed: the dial's ring on its value, fields and scrollbars against their neighbours, two tuner labels against
+  their sliders, the test line on the desk.
+
 ## Figures (2026-12-28, RTX 3090 shared with other work, 1920x1080)
-GPU ms per frame, median (p95), tuner open:
+GPU ms per frame, desk, median of 400 frames, the three cases taking turns (p95 within 0.06 of it):
 
-| | moulded | keycaps | low |
+| | everything off | glass | glass and velvet |
 |---|---|---|---|
-| board | 0.71 (1.76) | 1.91 (3.09) | 0.69 (2.52) |
-| desk | 0.99 (2.19) | 0.99 (2.19) | 0.84 (1.79) |
+| moulded | 0.60 | 0.61 | 0.60 |
+| keycaps | 0.62 | 0.63 | 0.64 |
+| low | 0.56 | 0.57 | 0.57 |
 
-CPU ms per rebuilt frame: board 8 to 10, desk 1.3 to 1.9. Frames are drawn only while something moves.
+The window bench (`--bench`) gave 0.7 to 1.8 ms and followed the card's clocks, not the materials.
 
-Worst contrast, all sets, both themes, accent orange: label 7.5, caption 4.7, value 12.1, accent text 5.3,
-ink on accent 5.0. Over depth 0/200 and light height 20/70: nothing under 4.5. Over the eight accents
-(moulded): accent text 5.7 or more by day, 5.9 at night; ink on accent 4.8 or more. It is the text's own colour
-against the ground drawn under it (antialiasing not counted); disabled text is left out.
+Worst contrast over board and desk (with and without velvet), three sets, depth 0/200, light height 20/70,
+light direction 0/90/180/270, eight accents:
+
+| | day | night |
+|---|---|---|
+| under glass | 4.5 (keycaps, light height 70) | 11.7 |
+| on velvet (drawn pixels of the lettering) | 4.9 | 5.1 |
+| everything else | 4.5 or more, but for one below | 4.7 |
+
+The one below: accent text 3.6 at light direction 0 (keycaps, day). It is the pressed dial's value on the board
+lying in its dial's shadow, without any material; the old layout gave 2.8 to 3.1. That setting had not been
+measured before.
+
+Shimmer, largest change of a pixel (of 255) between neighbouring frames, bare tray floor, keycaps:
+
+| camera move | plastic | velvet |
+|---|---|---|
+| 0.05 degrees a frame, day and night | 1 | 1 |
+| 0.9 degrees a frame (lean speed), day / night | 1 / 1 | 9 / 6 |
+
+The second is the grain passing under fixed pixels; whether it is seen as crawling is for the eye.
+
+## Was "a part names a material, the material holds its numbers" enough?
+For what a surface is made of (plastic, velvet): yes. A section says `material = velvet` and the part is drawn so.
+It was not enough for the rest:
+- **Glass is not what a part is made of but what covers it.** It needs its own outline, its content marked as
+  lying under it, and paint order. It wants a second slot (`cover`), apart from the body's material. Here
+  `[gauge] material = glass` stands for that; a key that named glass would be drawn as plastic.
+- **A material brings its own colour and lettering.** The theme's inks assume one family of surfaces; velvet
+  needed a colour of its own, an ink chosen against it, and a focus ring that is not the text accent.
+- **A material asks for a shape.** A flat velvet face is only a dull colour; it needs walls that turn slowly
+  (`[tray] foot`). A cover needs a rim wide enough to hold a highlight, and figures kept inside it.
+- **Contrast rules changed with it:** on a gauge floor at a well's depth the caption colour fell to 3.6, with
+  glass off too, so the scale figures are in ink.
 
 ## Choices to overturn
-- Height is the rim of the top face; dome and dish move the middle. A segment's height is over the strip floor.
-- At 100 % a dome or dish is at most 0.8 of the part's height, so Depth 0 is flat.
-- Dials, radios, round keys and thumbs stay round whatever the corners are set to.
-- By day, captions on sunk floors and under floating things are darker than the standard's caption colour
-  (`SHADE_MUTE`), and accent lettering sunk deeper than 8 px too: the standard's colours fall to 2.9 there.
-- At Depth under 50 % a press also keeps the pointed tint.
-- The accent function aims text at 5.0:1, to keep 4.5 on shaded faces. Orange keeps the standard's values.
-- Roughness and gloss strength are one pair per set, not per role.
+- Glass is on at start, velvet off. The tray is sunk whether velvet is on or not, so `V` changes the material
+  alone.
+- Gauge faces have their own, shallow depth (`[gauge] floor`): at a well's depth their own walls darkened them.
+- The highlight is held to the rim by a mask, where real glass could mirror the light across the middle when
+  the camera leans far.
+- Velvet is a deep navy (in the set files), not taken from the accent.
 
 ## What looks wrong or weak
-- Keycaps' dial (edge 9.6, dish 4.2 on a 44 px dial) reads as a doughnut.
-- Keycaps and low: pressed primary differs from rest mostly by its lost shadow and a slightly darker fill.
-- A moulded key passing height 0 during a press is for an instant only its lettering.
-- Navy at night: the fill is 1.3:1 on its surface, so switch and slider fills barely show.
-- The page is laid out for 1920x1080: a smaller window cuts off the right and the bottom.
+- Glass is clearest on the board's readout and at night. **On the desk by day at 1x the difference is modest:**
+  a white streak against a near-white panel.
+- The board's meter is so narrow that it is nearly all rim: it reads as a glossy capsule, and its ticks lie
+  under the rim. At 3x the desk's ticks smear a little at the left edge.
+- The bend shows only on ticks; the figures are kept clear of it.
+- Velvet reads by its dark colour and grain as much as by the glow, and it changes the desk's whole balance.
+- Keycaps under glass at the highest light is at 4.5 with nothing to spare.
+- From the values prototype, still: keycaps' dial reads as a doughnut; navy at night barely shows its fill; the
+  page is laid out for 1920x1080.
 
 ## Look numbers still in the code
-Theme surfaces and inks (neumorphism-ui tokens), text size 13, control sizes and layout: out of the tuner's
-scope. `FOLLOW` 0.7 (how far the desk's light follows its lean, `render.rs`), lean angle and viewing distance
-(`camera.rs`, `app.rs`), the shade mixes above, and the shader's edge ramps and the share of an edge and dome
-that casts (`page.rs`): rendering constants rather than material values. Light, penumbra, contact and motion
-numbers are in the set files; the tuner scales them, finer changes are by hand.
+As before (theme surfaces and inks, sizes and layout, `FOLLOW`, lean angle and viewing distance). New, in the
+shaders: the shape of the rim line, seat and echo (their depths in px), the grain's stretch and second grid,
+how much the light's side weighs in the velvet's glow. Their strengths are in the set files.
 
 ## Not verified
-- The window on Hyprland, a real mouse, and how the movement feels: only headless sway and still pictures.
-- Display scale other than 1.
-- Contrast at other roundness, corner, gloss and light direction settings, or with hand-tuned role numbers.
-- Extreme role numbers in combination (the geometry is clamped, not swept).
+- The window on Hyprland, a real mouse, display scale other than 1, and how any of it looks in motion: only
+  headless sway, still pictures and frame differences.
+- Contrast with hand-tuned glass, velvet or role numbers, and at other roundness, corner or gloss settings.
+- A floating thing over a gauge (none lies over one on these pages).
+- A `mine.toml` saved by the values prototype lacks the new numbers: it is left out, with a message.
