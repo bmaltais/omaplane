@@ -12,7 +12,7 @@ export CARGO_TARGET_DIR=$PWD/target
 if [ -x "$HOME/.cargo/bin/cargo" ]; then PATH=$HOME/.cargo/bin:$PATH; fi
 export LANG=${LANG:-en_US.UTF-8}
 bin=$CARGO_TARGET_DIR/release/values-proto
-PARTS=(keys ways presets things menus mode mode-tap mode-done mode-ends sun desk new-light new-parts)
+PARTS=(keys ways presets things menus mode mode-tap mode-done mode-ends sun habit desk new-light new-parts)
 
 shipped() {
   cat sets/*.toml | sha256sum
@@ -488,8 +488,8 @@ click m.0 "${looks[@]}"; expect "Look opens beside the list" 'as list in look '
 click m.1 "${looks[@]}" --sub 0; expect "a look is picked" 'look Low '
 expect "and all of it closes" 'pop none '
 mouse "to 700 180" right
-# a look brings its own form of menu with it, which is automatic
-key w; expect "W: back to the list" 'as list '
+expect "another look leaves the menus lists" 'as list '
+expect "as they were chosen to be" 'habit 0,1,60,0 '
 click m.0 "${looks[@]}"; click m.p.0 "${looks[@]}" --sub 0; expect "its own entry closes the submenu again" 'pop surface pick looks as list in none '
 named Right; expect "Right opens it" 'as list in look '
 named Down; expect "and Down moves in it" 'pick preset(3) '
@@ -666,15 +666,16 @@ part_sun() {
 start
 local dial
 dial=$("$bin" --presets "$dir" --away --where desk.dial.1)
-echo "== the form is a setting: found, changed, undone, saved"
+echo "== the form is a setting: found, changed, undone"
 ctrl 0
 key /; key 'menus open'; downto go.menu.form; named Left
-expect "search finds how menus open" 'changes 1 [menu.form] '
-ctrl z; expect "undone" 'changes 0 [] '
-key -M ctrl -M shift z -m shift -m ctrl; expect "done again" 'menu.form=1 '
-named Escape 2
-click preset.saveas; key Sunny; named Return
-holds_in "$dir/sunny.toml" menu 'form = 1'
+expect "search finds how menus open" 'habit 1,1,60,0 '
+expect "it is no change to the look" 'changes 0 [] '
+ctrl z; expect "undone" 'habit 2,1,60,0 '
+key -M ctrl -M shift z -m shift -m ctrl; expect "done again" 'habit 1,1,60,0 '
+named Escape 3
+expect "the search is left" 'focus way.0 '
+ctrl z
 key p
 
 echo "== the sun"
@@ -705,13 +706,13 @@ named Down; named Return; expect "arrows and Enter" 'mute [1, 0, 1, 1]'
 mouse "to $dial" right
 key q; expect "a letter" 'mute [1, 1, 1, 1]'
 mouse "to $dial" right
-key t; expect "T turns the left-hand words" 'changes 1 [menu.upright] '
+key t; expect "T turns the left-hand words" 'habit 2,1,60,1 '
 expect "and the sun stays" 'pop desk.dial.1 '
 key w; expect "W: the list" 'menu.form=0 '
 expect "open as it was" 'pop desk.dial.1 '
 key w; expect "W again: a sun, which is what automatic shows" 'menu.form=2 '
 named Escape
-ctrl z; ctrl z; ctrl z; expect "all are undone" 'changes 0 [] '
+ctrl z; ctrl z; ctrl z; expect "all are undone" 'habit 2,1,60,0 '
 stop
 
 echo "== automatic: a sun while it stays readable, else a list"
@@ -748,9 +749,48 @@ for corner in "4 4" "1915 4" "4 1075" "1915 1075"; do
   named Escape 2
 done
 stop
+}
 
-dir=$work/presets-new
-new_settings "menu.disk|disk under" "menu.tint|group colours"
+# how menus are shown is the person's habit: found, changed and undone like a setting, and no look touches it
+part_habit() {
+mkdir -p "$dir"
+printf 'name = Before\nbase = low\n\n[overall]\ndepth = 80\n\n[menu]\nform = 0\ndisk = 0\ntint = 10\nupright = 1\n' >"$dir/before.toml"
+start
+echo "== an old preset that holds how menus are shown"
+if grep -qE 'skipped|left out' "$work/log"; then bad "something of it was reported: $(grep -E 'skipped|left out' "$work/log")"; else ok "it loads without a complaint"; fi
+click look.Before; expect "and is picked" 'look Before '
+expect "with its numbers" 'depth=80 '
+expect "but not its menus" 'habit 2,1,60,0 '
+expect "and no changes" 'changes 0 [] '
+ctrl z
+
+echo "== each is found, changed, undone and done again"
+local each id word was
+for each in "menu.form|menus open|habit 1,1,60,0" "menu.disk|disk under|habit 1,0,60,0" "menu.tint|group colours|habit 1,0,65,0" "menu.upright|words upside|habit 1,0,65,1"; do
+  IFS='|' read -r id word was <<<"$each"
+  [[ "$(state) " == *" focus search "* ]] || key /
+  key "$word"
+  downto "go.$id"
+  named Right
+  [[ "$(state) " == *"$was "* ]] || named Left
+  expect "'$word' finds $id and it is changed" "$was "
+  local now
+  now=$(state | grep -o 'habit [^ ]*')
+  ctrl z
+  if [[ "$(state) " == *"$now "* ]]; then bad "$id: undo left it changed"; else ok "$id is undone"; fi
+  key -M ctrl -M shift z -m shift -m ctrl; expect "$id is done again" "$now "
+  named Escape 2
+done
+expect "none of it is a change to the look" 'changes 0 [] '
+
+echo "== another look, a new preset, a restart"
+click look.Low; expect "another look is picked" 'look Low '
+expect "the menus stay as chosen" 'habit 1,0,65,1 '
+ctrl 0; expect "Ctrl+0 leaves them too" 'habit 1,0,65,1 '
+click preset.saveas; key Mine; named Return
+expect "saved as a preset" 'look Mine '
+if grep -q '^\[menu\]' "$dir/mine.toml"; then bad "the preset holds the menus: $(cat "$dir/mine.toml")"; else ok "the preset holds nothing of the menus"; fi
+stop
 }
 
 part_desk() {

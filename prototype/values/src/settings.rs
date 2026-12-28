@@ -35,9 +35,10 @@ impl Setting {
     pub fn id(&self) -> String {
         format!("{}.{}", self.section, self.key)
     }
-    /// Lives in the app, not in the look: no preset holds it.
+    /// Lives in the app, not in the look: no preset holds it. Day or night, accent, reduced motion, and how
+    /// menus are shown.
     pub fn outside_presets(&self) -> bool {
-        self.section == "app"
+        matches!(self.section, "app" | "menu")
     }
     pub fn shown(&self, v: f32) -> String {
         match self.kind {

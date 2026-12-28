@@ -442,7 +442,7 @@ pub fn open(app: &mut App, thing: Option<&str>, at: Option<(f32, f32)>) {
     }
     // the sun opens with the last choice for this kind of thing at the right, unless that is off
     let list = entries(app, thing);
-    let sun = menuview::suits(app, &list, app.form());
+    let sun = menuview::suits(app, &list, app.habit.form);
     let last = app.ui.last.iter().find(|l| l.0 == kind(thing)).map(|l| l.1);
     let is = |e: &Entry, v: Verb| e.verb == v || e.sub.iter().any(|s| s.verb == v);
     let turn = if sun { last.and_then(|v| list.iter().position(|e| is(e, v) && e.on)).unwrap_or(0) as i32 } else { 0 };
@@ -460,7 +460,7 @@ fn enter(app: &mut App, i: usize) {
     // it picks its own form, by the same rule; a list's child is a list beside it
     let sun = top_sun && {
         let list = under(e, true);
-        menuview::suits(app, &list, app.form())
+        menuview::suits(app, &list, app.habit.form)
     };
     if let Some(m) = app.ui.menu.as_mut() {
         (m.sub, m.sun) = (Some(i), sun);
@@ -491,7 +491,7 @@ pub fn leave(app: &mut App) -> bool {
 fn reshape(app: &mut App) {
     let Some(setting) = settings::find("menu.form") else { return };
     let Some(m) = app.ui.menu.as_ref() else {
-        app.set_value(setting, (app.form() + 1.0) % 3.0);
+        app.set_value(setting, (app.habit.form + 1.0) % 3.0);
         return;
     };
     let shown = m.sun;

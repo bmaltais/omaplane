@@ -283,7 +283,7 @@ impl Renderer {
                 v4(colour::glow(set.v("glow", &format!("{theme}_tint")) as usize, colour::accent(app.accent, night).fill), 0.0),
                 v4(line.0, line.1 * set.v("ink", "edge_line") / 100.0),
             ],
-            palette: palette(&set, app.accent, night),
+            palette: palette(&set, app.accent, night, app.habit.tint),
         };
         let view_proj = cam.matrix(w as f32, h as f32);
         let t = tiles(frame, &set, app.win);

@@ -126,7 +126,7 @@ fn groups(entries: &[Entry]) -> Vec<(usize, usize)> {
 }
 /// Whether a menu's groups are coloured.
 fn tinted(kit: &Kit, groups: &[(usize, usize)]) -> bool {
-    groups.len() > 1 && kit.set.v("menu", "tint") > 0.0
+    groups.len() > 1 && kit.app.habit.tint > 0.0
 }
 
 /// Where row `i` begins under the head of a list.
@@ -451,8 +451,8 @@ fn sun(kit: &mut Kit, canvas: Face, entries: &[Entry], p: f32) -> Vec<Spot> {
     let Some(m) = kit.app.ui.menu.as_ref() else { return Vec::new() };
     let (thing, at, turn, chosen, sub) = (m.thing.clone(), m.at, m.turn, m.chosen(entries.len()), m.sub);
     let fan = fan_of(entries);
-    let upright = kit.set.v("menu", "upright") > 0.5;
-    let on_disk = kit.set.v("menu", "disk") > 0.5;
+    let upright = kit.app.habit.upright > 0.5;
+    let on_disk = kit.app.habit.disk > 0.5;
     let layer = layer(kit, canvas);
     let seconds = kit.set.seconds("change");
     let turned = kit.app.anim.glide("menu.turn", turn as f32, turn as f32, seconds, &kit.set);

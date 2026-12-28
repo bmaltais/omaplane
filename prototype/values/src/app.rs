@@ -94,6 +94,24 @@ pub struct Ui {
     pub mode: crate::mode::Mode,
 }
 
+/// How menus are shown: the person's habit, so choosing another look leaves it alone, like day and night.
+#[derive(Clone, Copy, PartialEq)]
+pub struct Habit {
+    /// 0 a list, 1 a sun, 2 a sun while it stays readable.
+    pub form: f32,
+    /// A disk under the sun's words: 0 none, 1 under.
+    pub disk: f32,
+    /// The colours of a menu's groups, percent; 0 none.
+    pub tint: f32,
+    /// The sun's left-hand words: 0 as they turn, 1 upright.
+    pub upright: f32,
+}
+impl Default for Habit {
+    fn default() -> Habit {
+        Habit { form: 2.0, disk: 1.0, tint: 60.0, upright: 0.0 }
+    }
+}
+
 /// Everything a change can touch.
 #[derive(Clone, PartialEq)]
 struct Snap {
@@ -103,6 +121,7 @@ struct Snap {
     accent: usize,
     night: bool,
     reduced: bool,
+    habit: Habit,
 }
 
 /// One step of undo.
@@ -182,6 +201,7 @@ pub struct App {
     pub ui: Ui,
     pub view: View,
     pub night: bool,
+    pub habit: Habit,
     pub accent: usize,
     pub tuner: bool,
     /// The page is 1920 by 1080, so the window starts full screen: a tiled one would cut it off.
@@ -233,6 +253,7 @@ impl App {
             ui: Ui { way: Way::Flat, open: Vec::new(), scroll: 0, scroll_max: 0, query: String::new(), naming: None, reveal: false, panel_away: false, card: None, shutting: Vec::new(), progress: None, menu: None, last: Vec::new(), more_entries: 0, mode: Default::default() },
             view: View::Settings,
             night: false,
+            habit: Habit::default(),
             accent: 0,
             tuner: true,
             fullscreen: true,
@@ -260,11 +281,6 @@ impl App {
     pub fn velvet(&self) -> bool {
         self.set().v("use", "velvet") > 0.5
     }
-    /// What form menus open in: 0 a list, 1 a sun, 2 a sun while it stays readable.
-    pub fn form(&self) -> f32 {
-        self.set().v("menu", "form")
-    }
-
     /// The materials in use, for pictures and timings: no change of a setting, nothing to undo.
     pub fn force_materials(&mut self, glass: bool, velvet: bool) {
         for set in [&mut self.work, &mut self.kept] {
@@ -414,13 +430,13 @@ impl App {
     // ---- changes: every one goes through `edit` ----
 
     fn snap(&self) -> Snap {
-        Snap { look: self.look.clone(), work: self.work.clone(), user: self.user.clone(), accent: self.accent, night: self.night, reduced: self.anim.reduced }
+        Snap { look: self.look.clone(), work: self.work.clone(), user: self.user.clone(), accent: self.accent, night: self.night, reduced: self.anim.reduced, habit: self.habit }
     }
     fn restore(&mut self, s: Snap) {
         self.user = s.user;
         self.take(&s.look);
         self.work = s.work;
-        (self.accent, self.night, self.anim.reduced) = (s.accent, s.night, s.reduced);
+        (self.accent, self.night, self.anim.reduced, self.habit) = (s.accent, s.night, s.reduced, s.habit);
         self.sync();
     }
     fn sync(&mut self) {
@@ -535,6 +551,10 @@ impl App {
             ("app", "accent") => self.accent as f32,
             ("app", "night") => u8::from(self.night).into(),
             ("app", "reduced") => u8::from(self.anim.reduced).into(),
+            ("menu", "form") => self.habit.form,
+            ("menu", "disk") => self.habit.disk,
+            ("menu", "tint") => self.habit.tint,
+            ("menu", "upright") => self.habit.upright,
             _ => self.set().v(s.section, s.key),
         }
     }
@@ -544,6 +564,10 @@ impl App {
             ("app", "accent") => self.accent = v as usize % ACCENTS.len(),
             ("app", "night") => self.night = v > 0.5,
             ("app", "reduced") => self.anim.reduced = v > 0.5,
+            ("menu", "form") => self.habit.form = v,
+            ("menu", "disk") => self.habit.disk = v,
+            ("menu", "tint") => self.habit.tint = v,
+            ("menu", "upright") => self.habit.upright = v,
             _ => self.work.put(s.section, s.key, v),
         }
     }
@@ -692,7 +716,7 @@ impl App {
         let changed: Vec<String> = (0..ALL.len()).filter(|&i| self.changed(i)).map(|i| ALL[i].id()).collect();
         let user: Vec<String> = self.user.iter().map(|p| p.name.replace(' ', "_")).collect();
         format!(
-            "pop {} pick {} as {} in {} within {} away {} card {} look {} view {} way {} open {} scroll {} query {} naming {} compare {} changes {} [{}] mine {} [{}] undo {} redo {} night {} glass {} velvet {} accent {} tuner {} reduced {} role {} focus {} key {} icon {} switch {} check {} radio {} strip {} slider {} dial {} chip {} tab {} list {} table {} bar {} menu {} volume {:?} mute {:?} playing {} tilt {} hover {} pressed {} tuned {} {} mode {} note {}",
+            "pop {} pick {} as {} in {} within {} away {} card {} look {} view {} way {} open {} scroll {} query {} naming {} compare {} changes {} [{}] mine {} [{}] undo {} redo {} night {} glass {} velvet {} accent {} habit {},{},{},{} tuner {} reduced {} role {} focus {} key {} icon {} switch {} check {} radio {} strip {} slider {} dial {} chip {} tab {} list {} table {} bar {} menu {} volume {:?} mute {:?} playing {} tilt {} hover {} pressed {} tuned {} {} mode {} note {}",
             self.ui.menu.as_ref().map_or("none", |m| m.thing.as_deref().unwrap_or("surface")),
             self.ui.menu.as_ref().and_then(|m| {
                 let list = crate::menu::level(self);
@@ -725,6 +749,10 @@ impl App {
             b(self.glass()),
             b(self.velvet()),
             ACCENTS[self.accent].0,
+            self.habit.form,
+            self.habit.disk,
+            self.habit.tint,
+            self.habit.upright,
             b(self.tuner),
             b(self.anim.reduced),
             self.role,

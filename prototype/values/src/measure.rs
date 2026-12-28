@@ -1,6 +1,6 @@
 //! Numbers for the notes: contrast from pictures drawn offscreen, the derived colours of each accent, and
 //! where on the window a thing is seen.
-use crate::app::{App, Lettering, View, Way};
+use crate::app::{App, Habit, Lettering, View, Way};
 use crate::look::{BUILT_IN, OFF_SHELF};
 use crate::colour::{self, ACCENTS, contrast as ratio, to_hex};
 use crate::render::Renderer;
@@ -143,7 +143,7 @@ fn pictures(app: &mut App, r: &mut Renderer, at: bool) -> String {
 /// The open menus, as a list and as a sun: of a dial and a mute key, of the surface with many entries, and
 /// with its submenu open.
 fn menus(app: &mut App, r: &mut Renderer, into: &mut Vec<Found>) {
-    let was = ["form", "upright", "disk"].map(|k| (k, app.work.v("menu", k)));
+    let was = app.habit;
     app.ui.card = None;
     app.ui.query.clear();
     for (sun, thing, at, chosen, turned, disk, below) in [
@@ -159,9 +159,7 @@ fn menus(app: &mut App, r: &mut Renderer, into: &mut Vec<Found>) {
     ] {
         // many entries, but not in the submenu's sun, which the surface's own menu has to be one to open
         app.ui.more_entries = if below.is_some() { 0 } else { 12 };
-        app.work.put("menu", "form", sun);
-        app.work.put("menu", "upright", turned);
-        app.work.put("menu", "disk", disk);
+        app.habit = Habit { form: sun, upright: turned, disk, ..app.habit };
         crate::menu::open(app, thing, Some(at));
         if let Some(i) = below {
             crate::menu::take(app, i);
@@ -173,9 +171,7 @@ fn menus(app: &mut App, r: &mut Renderer, into: &mut Vec<Found>) {
         contrast(app, r, into);
     }
     (app.ui.menu, app.ui.more_entries) = (None, 0);
-    for (k, v) in was {
-        app.work.put("menu", k, v);
-    }
+    app.habit = was;
 }
 
 /// The menus and their group colours, at the setting's own strength and at its strongest, in the shelf's
@@ -189,14 +185,14 @@ pub fn menu_report(app: &mut App, r: &mut Renderer, at: bool) {
             for name in ["orange", "indigo", "grey"] {
                 app.night = night;
                 app.accent = ACCENTS.iter().position(|a| a.0 == name).unwrap_or(0);
-                let own = app.work.v("menu", "tint");
+                let own = app.habit.tint;
                 for tint in [own, 100.0] {
-                    app.work.put("menu", "tint", tint);
+                    app.habit.tint = tint;
                     let mut found = Vec::new();
                     menus(app, r, &mut found);
                     println!("  {:8} {:5}  {name:6}  colours {tint:>3}  {}", app.look, if night { "night" } else { "day" }, line(&found, at));
                 }
-                app.work.put("menu", "tint", own);
+                app.habit.tint = own;
             }
         }
     }

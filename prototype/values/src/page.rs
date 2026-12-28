@@ -43,7 +43,7 @@ pub const SECTION: u32 = 36;
 pub const PALETTE: usize = 39;
 
 /// The colours of a theme and accent, with their alpha.
-pub fn palette(set: &Set, accent: usize, night: bool) -> [[f32; 4]; PALETTE] {
+pub fn palette(set: &Set, accent: usize, night: bool, tint: f32) -> [[f32; 4]; PALETTE] {
     let t = colour::theme(night);
     let a = colour::accent(accent, night);
     let dim = set.v("ink", "dim");
@@ -85,7 +85,7 @@ pub fn palette(set: &Set, accent: usize, night: bool) -> [[f32; 4]; PALETTE] {
     }
     // from the accent, the neutral ink and the standard's second colour, all pale: none reads as on or chosen.
     // A grey accent has no hue to tell it from the ink, so the neutral one is then the bare face.
-    let strength = set.v("menu", "tint") / 100.0;
+    let strength = tint / 100.0;
     let grey = colour::oklch(a.fill)[1] < 0.04;
     let [first, second] = if grey { [(t.ink, 0.16), (t.ink, 0.0)] } else { [(a.fill, 0.30), (t.ink, 0.10)] };
     for (i, (towards, share)) in [first, second, (t.info, 0.22)].into_iter().enumerate() {
