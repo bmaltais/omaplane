@@ -125,7 +125,8 @@ pub service Server {
     fn open(boxes: Boxes, name: str) -> u64
     /// The keymap of the XKB_DEFAULT_* variables as text, and a state for it.
     fn keyboard() -> (u64, str)
-    fn close(display: u64)
+    /// Ends every app, then frees what `open` and `keyboard` took.
+    fn close(boxes: Boxes, display: u64, xkb: u64)
     /// Waits `timeout` ms (-1: for ever) for an app or for a byte on standard input (when `stdin`), handles
     /// the apps' requests, and says whether standard input has something.
     fn pump(display: u64, stdin: bool, timeout: i32) -> bool
@@ -142,11 +143,18 @@ pub layer Server.Libwayland: Server needs { Wls, Xkb, Sys, Tables, std.Unsafe } 
         let text = Xkb.keymap_text(keymap, 1i32)
         let out = from_c(text, 1048576)
         Sys.free(text)
-        (Xkb.state_new(keymap), out)
+        let state = Xkb.state_new(keymap)
+        // the state keeps the keymap, and the keymap the context
+        Xkb.keymap_unref(keymap)
+        Xkb.context_unref(context)
+        (state, out)
     }
-    fn close(display: u64) {
+    fn close(boxes: Boxes, display: u64, xkb: u64) {
         Wls.destroy_clients(display)
         Wls.destroy(display)
+        let owned = std.hot.with_box_mut<Gone, Vec<u64>>(boxes.gone, { (mut g: Gone) -> Vec<u64> => std.mem.take(mut g.owned) })
+        for at in owned { Sys.free(at) }
+        Xkb.state_unref(xkb)
     }
     fn pump(display: u64, stdin: bool, timeout: i32) -> bool {
         Wls.flush(display)
@@ -216,6 +224,9 @@ priv extern service Xkb {
     fn update_key(state: u64, code: u32, direction: i32) -> i32 = "xkb_state_update_key"
     fn mods(state: u64, which: u32) -> u32 = "xkb_state_serialize_mods"
     fn layout(state: u64, which: u32) -> u32 = "xkb_state_serialize_layout"
+    fn state_unref(state: u64) = "xkb_state_unref"
+    fn keymap_unref(keymap: u64) = "xkb_keymap_unref"
+    fn context_unref(context: u64) = "xkb_context_unref"
 }
 
 priv extern service Sys {
@@ -286,21 +297,22 @@ priv struct XdgTables { wm_base: u64, positioner: u64, surface: u64, toplevel: u
 
 /// The five xdg interfaces, in memory that lives as long as the program. Each is allocated before any is
 /// filled, since their messages name each other.
-priv fn xdg_tables() -> XdgTables needs { Sys, Tables, std.Unsafe } {
+priv fn xdg_tables(mut owned: Vec<u64>) -> XdgTables needs { Sys, Tables, std.Unsafe } {
     let size = std.mem.size_of<WlInterface>()
     let x = XdgTables {
         wm_base: Sys.calloc(1, size), positioner: Sys.calloc(1, size), surface: Sys.calloc(1, size)
         toplevel: Sys.calloc(1, size), popup: Sys.calloc(1, size)
     }
-    fill(x, x.wm_base, c"xdg_wm_base", WM_BASE_REQUESTS, WM_BASE_EVENTS)
-    fill(x, x.positioner, c"xdg_positioner", POSITIONER_REQUESTS, [])
-    fill(x, x.surface, c"xdg_surface", SURFACE_REQUESTS, SURFACE_EVENTS)
-    fill(x, x.toplevel, c"xdg_toplevel", TOPLEVEL_REQUESTS, TOPLEVEL_EVENTS)
-    fill(x, x.popup, c"xdg_popup", POPUP_REQUESTS, POPUP_EVENTS)
+    for at in [x.wm_base, x.positioner, x.surface, x.toplevel, x.popup] { owned.push(at) }
+    fill(x, x.wm_base, c"xdg_wm_base", WM_BASE_REQUESTS, WM_BASE_EVENTS, mut owned)
+    fill(x, x.positioner, c"xdg_positioner", POSITIONER_REQUESTS, [], mut owned)
+    fill(x, x.surface, c"xdg_surface", SURFACE_REQUESTS, SURFACE_EVENTS, mut owned)
+    fill(x, x.toplevel, c"xdg_toplevel", TOPLEVEL_REQUESTS, TOPLEVEL_EVENTS, mut owned)
+    fill(x, x.popup, c"xdg_popup", POPUP_REQUESTS, POPUP_EVENTS, mut owned)
     x
 }
 
-priv fn fill(x: XdgTables, at: u64, name: std.ffi.CStr, requests: [(std.ffi.CStr, std.ffi.CStr, str)], events: [(std.ffi.CStr, std.ffi.CStr, str)]) needs { Sys, Tables, std.Unsafe } {
+priv fn fill(x: XdgTables, at: u64, name: std.ffi.CStr, requests: [(std.ffi.CStr, std.ffi.CStr, str)], events: [(std.ffi.CStr, std.ffi.CStr, str)], mut owned: Vec<u64>) needs { Sys, Tables, std.Unsafe } {
     let n = requests.len() + events.len()
     let messages: std.ffi.MutPtr<WlMessage> = std.ffi.MutPtr.from_raw(Sys.calloc(n, std.mem.size_of<WlMessage>()))
     for i in 0..n {
@@ -321,8 +333,10 @@ priv fn fill(x: XdgTables, at: u64, name: std.ffi.CStr, requests: [(std.ffi.CStr
                 else { 0u64 }
             types.write_at(a, table)
         }
+        owned.push(types.raw())
         messages.write_at(i, WlMessage { name: m.0.as_ptr(), signature: m.1.as_ptr(), types: types.raw() })
     }
+    owned.push(messages.raw())
     let table: std.ffi.MutPtr<WlInterface> = std.ffi.MutPtr.from_raw(at)
     table.write(WlInterface {
         name: name.as_ptr(), version: XDG_VERSION
@@ -349,21 +363,24 @@ priv fn open_display(boxes: Boxes, name: str) -> u64 needs { Wls, Sys, Tables, s
     Sys.free(c)
     if failed { return 0 }
     let x: std.ffi.MutPtr<XdgTables> = std.ffi.MutPtr.from_raw(Sys.calloc(1, std.mem.size_of<XdgTables>()))
-    x.write(xdg_tables())
+    let owned: Vec<u64> = [x.raw()]
+    x.write(xdg_tables(mut owned))
     let xdg = x.raw()
-    global(display, boxes, xdg, COMPOSITOR, Tables.compositor().raw(), 4i32)
-    global(display, boxes, xdg, SUBCOMPOSITOR, Tables.subcompositor().raw(), 1i32)
-    global(display, boxes, xdg, OUTPUT, Tables.output().raw(), 3i32)
-    global(display, boxes, xdg, SEAT, Tables.seat().raw(), 5i32)
-    global(display, boxes, xdg, DATA_MANAGER, Tables.data_manager().raw(), 3i32)
-    global(display, boxes, xdg, WM_BASE, x.read().wm_base, XDG_VERSION)
+    owned.push(global(display, boxes, xdg, COMPOSITOR, Tables.compositor().raw(), 4i32))
+    owned.push(global(display, boxes, xdg, SUBCOMPOSITOR, Tables.subcompositor().raw(), 1i32))
+    owned.push(global(display, boxes, xdg, OUTPUT, Tables.output().raw(), 3i32))
+    owned.push(global(display, boxes, xdg, SEAT, Tables.seat().raw(), 5i32))
+    owned.push(global(display, boxes, xdg, DATA_MANAGER, Tables.data_manager().raw(), 3i32))
+    owned.push(global(display, boxes, xdg, WM_BASE, x.read().wm_base, XDG_VERSION))
+    std.hot.with_box_mut<Gone, ()>(boxes.gone, { (mut g: Gone) -> () => { g.owned = owned.clone() } })
     display
 }
 
-priv fn global(display: u64, boxes: Boxes, xdg: u64, kind: u32, interface: u64, version: i32) needs { Wls, Sys, Tables, std.Unsafe } {
+priv fn global(display: u64, boxes: Boxes, xdg: u64, kind: u32, interface: u64, version: i32) -> u64 needs { Wls, Sys, Tables, std.Unsafe } {
     let data: std.ffi.MutPtr<Global> = std.ffi.MutPtr.from_raw(Sys.calloc(1, std.mem.size_of<Global>()))
     data.write(Global { state: boxes.state, gone: boxes.gone, kind: kind.to_u64(), interface, xdg })
     let _ = Wls.global_create(display, interface, version, data.raw(), Tables.bound())
+    data.raw()
 }
 
 priv fn interface_of(xdg: u64, kind: u32) -> u64 needs { Tables, std.Unsafe } {
@@ -405,7 +422,7 @@ priv fn adopt(boxes: Boxes, res: u64, id: u64, xdg: u64) needs { Wls, Sys, Table
 }
 
 /// The numbers of objects libwayland has destroyed and the host has not yet forgotten.
-pub struct Gone { ids: Vec<u64>, xdg: u64 = 0 }
+pub struct Gone { ids: Vec<u64>, xdg: u64 = 0, owned: Vec<u64> = [] }
 
 // The callbacks.
 
@@ -499,14 +516,14 @@ priv fn read_args(signature: u64, args: u64) -> Vec<host.api.Arg> needs { Wls, S
     out
 }
 
-/// A C string of at most `max` bytes; "" for NULL or for bytes that are not UTF-8.
+/// A C string of at most `max` bytes; "" for NULL.
 priv fn from_c(at: u64, max: u64) -> str needs { Sys, std.Unsafe } {
     if at == 0 { return "" }
     let n = std.num.min(Sys.strlen(at), max)
     if n == 0 { return "" }
     let bytes = Vec.filled(n, 0u8)
     let _ = Sys.copy_in(mut bytes, at, n)
-    try { std.text.from_utf8(bytes)? } catch { std.Malformed { .. } => "" }
+    try { std.text.from_utf8(bytes)? } catch { std.Malformed { .. } => "(not UTF-8)" }
 }
 
 /// A copy as a C string; the caller frees it.

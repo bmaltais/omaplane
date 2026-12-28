@@ -81,5 +81,5 @@ echo "ok closed, nothing left"
 cmd quit
 for _ in $(seq 50); do kill -0 "$host_pid" 2>/dev/null || break; sleep 0.1; done
 kill -0 "$host_pid" 2>/dev/null && fail "the host did not quit"
-[[ ! -s $work/host.err ]] || { grep -q -i "sanitizer\|trap" "$work/host.err" && fail "errors on stderr"; }
+if grep -i -E "sanitizer|trap" "$work/host.err" >/dev/null; then fail "errors on stderr"; fi
 echo "PASS"
