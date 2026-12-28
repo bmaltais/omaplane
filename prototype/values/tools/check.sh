@@ -5,7 +5,7 @@
 # folder. A part refuses to run outside one, because wtype would type into whatever has the focus. Presets go
 # to a scratch folder, never to presets/.
 #   tools/check.sh PART...   only these
-set -euo pipefail
+set -Eeuo pipefail
 cd "$(dirname "$0")/.."
 export CARGO_TARGET_DIR=$PWD/target
 export LANG=${LANG:-en_US.UTF-8}
@@ -62,6 +62,8 @@ timeout 600 "$CARGO_TARGET_DIR/release/examples/pointer" <"$work/pointer" &
 pointer=$!
 exec 3>"$work/pointer"
 trap 'kill $app $keeper $pointer 2>/dev/null || true; wait 2>/dev/null || true; rm -rf "$work"' EXIT
+# say where a part stopped early: the machine is shared, so it may be only slowness
+trap 'echo "stopped at line $LINENO: $BASH_COMMAND"' ERR
 ok() { echo "ok    $1"; }
 bad() { echo "FAIL  $1"; }
 
@@ -69,7 +71,7 @@ start() {
   : >"$work/log"
   timeout 600 "$bin" --stats --presets "$dir" >"$work/log" 2>&1 &
   app=$!
-  for _ in $(seq 100); do
+  for _ in $(seq 300); do
     grep -q 'first frame' "$work/log" && break
     sleep 0.1
   done
