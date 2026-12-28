@@ -1,0 +1,45 @@
+/// Starting, collecting and telling whose a process is, with `sleep` as the program.
+namespace launch
+
+test "start, know the process, collect it, and remember" {
+    provide { std.sys.Host } {
+        provide { std.os.Libc } {
+            provide { Posix, Making } {
+                let dir = std.r#test.TempDir.with_prefix("launch-start")?
+                defer std.r#test.TempDir.close_quiet(move dir)
+                let root = std.r#test.TempDir.path(dir)
+                put(root, "d/applications/nap.desktop", "[Desktop Entry]\nType=Application\nName=Nap\nExec=sleep 0.2\n")?
+                put(root, "d/applications/lost.desktop", "[Desktop Entry]\nType=Application\nName=Lost\nExec=sleep 1\nPath=$root/none\n")?
+                put(root, "d/applications/odd.desktop", "[Desktop Entry]\nType=Application\nName=Odd\nExec=$root/odd\n")?
+                put(root, "odd", "no program\n")?
+                assert Making.chmod(zero_ended("$root/odd"), 493u32) == 0
+                let s = settings_from([("HOME", root.clone()), ("PATH", "/usr/bin"), ("XDG_STATE_HOME", "$root/state"), ("LAUNCH_HIDES", ""), ("XDG_DATA_DIRS", "$root/none")])
+                s.data_dirs = ["$root/d"]
+                let l = Launcher.open(move s)
+                let nap = l.place("nap") ?? 99
+                let started = l.start(nap, "na", 1000)?
+                assert started.forgotten == ""
+                assert started.fd >= 0
+                assert l.owner_of(started.pid) == "nap.desktop"
+                assert l.owner_of(1) == ""
+                assert l.reap().is_empty()
+                // the descriptor becomes readable when the program ends, so nothing has to guess a time
+                let one: u64 = started.fd.to_u64() | (1u64 << 32)
+                assert Making.poll(mut one, 1, 5000i32) == 1
+                let ended = l.reap()
+                assert ended.len() == 1
+                assert ended[0].code == 0 && ended[0].signal == 0 && ended[0].pid == started.pid
+                // gone from the process table: no zombie
+                assert !std.sys.Fs.exists("/proc/${started.pid}")?
+                assert l.owner_of(started.pid) == "nap.desktop"
+                assert history_load("$root/state/omaplane/launch-history").picked("na") == "nap.desktop"
+                let lost = try { l.start(l.place("lost") ?? 99, "", 1000)?
+                    "" } catch { e => e.why.clone() }
+                assert lost == "its working directory is missing: $root/none"
+                let odd = try { l.start(l.place("odd") ?? 99, "", 1000)?
+                    "" } catch { e => e.why.clone() }
+                assert odd == "$root/odd: not a program (no #! line?)"
+            }
+        }
+    }
+}
