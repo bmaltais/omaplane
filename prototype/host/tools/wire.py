@@ -22,7 +22,10 @@ def send(obj, op, *args, fd=None):
             body += struct.pack("I", a & 0xFFFFFFFF)
     data = struct.pack("II", obj, (8 + len(body)) << 16 | op) + body
     extra = [(socket.SOL_SOCKET, socket.SCM_RIGHTS, array.array("i", [fd]))] if fd is not None else []
-    s.sendmsg([data], extra)
+    try:
+        s.sendmsg([data], extra)
+    except BrokenPipeError:
+        pass  # the server ended us already: the next read says why
 
 
 pending = b""
@@ -41,7 +44,8 @@ def read():
                 break
             out.append((obj, word & 0xFFFF, pending[8:size]))
             if obj == 1 and word & 0xFFFF == 0:
-                raise ConnectionError(pending[20:size].split(b"\0")[0].decode())
+                code, n = struct.unpack_from("II", pending, 12)
+                raise Refused(code, pending[20 : 19 + n].decode())
             pending = pending[size:]
         if out:
             return out
@@ -57,13 +61,30 @@ def events():
     send(1, 0, done)
     out = []
     while True:
-        for event in read():
-            out.append(event)
-            if event[0] == done:
-                return out
+        batch = read()
+        out += batch
+        # with what came after the answer: it would be lost otherwise
+        if any(obj == done for obj, _, _ in batch):
+            return out
 
 
 registry = 0
+
+
+class Refused(ConnectionError):
+    """A protocol error from the server: its code and message."""
+
+    def __init__(self, code, why):
+        super().__init__(why)
+        self.code = code
+
+
+def reset():
+    """Forgets the connection, for the next one."""
+    global s, last, pending, registry
+    s.close()
+    s, last, pending, registry = socket.socket(socket.AF_UNIX), 1, b"", 0
+    globals_.clear()
 
 
 def connect(name):

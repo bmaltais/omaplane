@@ -48,16 +48,21 @@ Without it the dmabuf descriptor is polled for its write fence.
   signalled only after) and one whose point never comes, killed while waited for. The check fails when the wait is
   taken out. No validation message from the desk. `vkcube` sets both points every frame (233 in 4 s).
 - **Not tried:** the implicit-fence wait ever waiting (NVIDIA attaches no fence; no test uses it, `late.py plain`
-  is written and unused), subsurfaces on the card, the protocol errors of syncobj, the limits.
+  is written and unused), subsurfaces on the card, `create` with a buffer that can be made, bind 4 refusals,
+  `import_failed` other than through the four shown cases below.
+
+**A badly behaved or leaking app** (tried, `tools/rogue_card.py` in `card.sh`, parts `rules` and `churn`, vkcube
+drawing beside): 26 broken rules each end only that client with the protocol's code (sizes, planes, offsets,
+strides, modifier, format, no dmabuf, params used twice, every explicit sync error); `create` answers `failed`;
+buffers whose numbers pass but do not describe the memory (another layout or stride) are drawn as noise or
+refused by the card, never past the app's memory; no validation message, no Xid. One app may have us hold 256
+descriptors (unfinished params and buffers together; before, its params alone could use up our 1024 and starve
+the others). Four such apps together still could: the soft limit is not raised. libwayland closes a pool's
+descriptor, so shared memory pools hold none. 1000 pictures of a new `wl_buffer` each: descriptors 62 to 62, card
+memory 273 to 273 MiB; after a kill at rest and one mid-picture both are back where they were.
 
 **Left, in order** (brief: daily use of a browser and video):
 
-1. A rogue dmabuf client in the check (false size, plane, offset, stride, modifier, a descriptor that is no
-   dmabuf, a bad timeline, missing or clashing points): the refusals are written, **never exercised**. Also
-   `create` (not `create_immed`), bind below 4, a destroyed buffer still shown, `import_failed`, y_invert.
-   Uncapped descriptors to close: an app's `params` objects (4 planes each, up to 4096 objects) can use up our
-   1024 descriptors and starve other apps.
-2. Measure descriptors and card memory after 1000 card pictures and after a kill mid-picture.
 3. `wp_viewporter` (tables are there; the global must not be offered before it is handled: foot uses it at once),
    then only what mpv and Chromium ask for (single-pixel buffer, presentation time).
 4. Out of view, no frame callbacks (asked per view; a margin; in view for one is in view).

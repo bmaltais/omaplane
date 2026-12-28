@@ -3,12 +3,14 @@
 #   late    an app that finishes its drawing late: the last finished picture stays and the desk goes on drawing,
 #           then the new one shows and the old buffer is given back
 #   never   a point that never comes: only that app stands still
+#   rules   an app that breaks every rule of the protocol: refused, or only it ends; another goes on drawing
+#   churn   1000 pictures, then an app killed in the middle: no descriptor and no card memory stays
 #   OUT defaults to build/card.
 #   tools/card.sh [OUT]
 set -euo pipefail
 cd "$(dirname "$0")/.."
 here=$PWD
-parts=(late never)
+parts=(late never rules churn)
 
 if [ -z "${OMAPLANE_HEADLESS:-}" ]; then
   out=$(realpath -m "${1:-build/card}")
@@ -17,7 +19,7 @@ if [ -z "${OMAPLANE_HEADLESS:-}" ]; then
   [ -x build/desk ] || tools/build.sh
   start=$SECONDS
   for p in "${parts[@]}"; do
-    timeout 60 tools/headless.sh "$here/tools/card.sh" --part "$p" "$out" >"$out/$p.out" 2>&1 &
+    timeout 130 tools/headless.sh "$here/tools/card.sh" --part "$p" "$out" >"$out/$p.out" 2>&1 &
     pids+=("$!")
   done
   bad=0
@@ -55,6 +57,13 @@ colour() { grim -t ppm - | magick - -fill black +opaque "$1" -fill white -opaque
 blue() { colour '#0000ff'; }
 red() { colour '#ff0000'; }
 green() { colour '#00ff00'; }
+
+# the rogue client and the churn have their own start
+case $part in rules | churn)
+  source tools/card_rogue.sh
+  exit "$failed"
+  ;;
+esac
 
 build/desk --stats --app "python3 -I $here/../host/tools/late.py $part $out/app.log" >"$out/desk.log" 2>&1 &
 desk=$!

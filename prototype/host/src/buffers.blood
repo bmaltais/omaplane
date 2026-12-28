@@ -5,8 +5,9 @@
 /// https://gitlab.freedesktop.org/wayland/wayland-protocols/-/blob/main/stable/linux-dmabuf/linux-dmabuf-v1.xml
 namespace host.core
 
-/// Buffers one app may have at once.
-const MAX_BUFFERS: u64 = 256
+/// Descriptors one app may have us hold at once: the planes of its unfinished params and its buffers (also
+/// destroyed ones still shown). Without it one app uses up ours, and the others can hand over nothing.
+const MAX_HELD: u64 = 256
 
 // zwp_linux_buffer_params_v1's errors.
 const ALREADY_USED: u32 = 0
@@ -23,7 +24,7 @@ const INVALID_WL_BUFFER: u32 = 7
 pub struct Plane { fd: i32, offset: u32, stride: u32, modifier: u64 }
 
 /// The planes an app is putting together.
-pub struct Params { id: u64, planes: [Plane; 4], used: bool = false }
+pub struct Params { id: u64, client: u64, planes: [Plane; 4], used: bool = false }
 
 /// A buffer object of an app: `res` is 0 once the app has destroyed it (or died), and it goes when nothing of
 /// ours holds it any more. `uses` counts the commits of it we have not let go of.
@@ -152,7 +153,7 @@ fn Host.dmabuf_request(mut h: Host, kind: u32, r: host.api.Request) needs { host
         } else if op == 1 {
             let id = h.create(r.id, host.wire.PARAMS, r.uint(0), 0)
             let none = Plane { fd: -1i32, offset: 0, stride: 0, modifier: 0 }
-            if id != 0 { h.params.push(Params { id, planes: [none, none, none, none] }) }
+            if id != 0 { h.params.push(Params { id, client: h.object_client(id), planes: [none, none, none, none] }) }
         } else if op == 2 || op == 3 {
             // default feedback, or a surface's: the same for every surface
             let id = h.create(r.id, host.wire.FEEDBACK, r.uint(0), 0)
@@ -176,6 +177,8 @@ fn Host.add_plane(mut h: Host, r: host.api.Request) needs { host.wire.Wire } {
         h.fail_client(r.id, PLANE_IDX, "no such plane")
     } else if h.params[i].planes[plane].fd >= 0 {
         h.fail_client(r.id, PLANE_SET, "the plane was set")
+    } else if h.held(h.params[i].client) >= MAX_HELD {
+        h.fail_client(r.id, INVALID_WL_BUFFER, "too many descriptors held")
     } else if r.args.len() > 0 && r.args[0] is .File(sent) {
         let fd = host.wire.Wire.dup(sent)
         if fd < 0 {
@@ -239,11 +242,9 @@ fn Host.make_buffer(mut h: Host, r: host.api.Request, immediate: bool) needs { h
         h.fail_client(r.id, OUT_OF_BOUNDS, "the planes do not fit the buffer")
         return
     }
-    let client = h.params_client(r.id)
-    let own: u64 = 0u64
-    for b in h.buffers { if b.client == client && b.res != 0 { own += 1 } }
+    let client = h.params[i].client
     // interlaced pictures (2, 4) are not taken
-    if flags > 1 || !host.wire.Wire.is_dmabuf(plane.fd) || own >= MAX_BUFFERS {
+    if flags > 1 || !host.wire.Wire.is_dmabuf(plane.fd) {
         // create says `failed`; create_immed has no buffer to give
         if immediate { h.fail_client(r.id, INVALID_WL_BUFFER, "cannot make a buffer of this") } else { h.send(r.id, 1u32, []) }
         return
@@ -265,8 +266,16 @@ fn Host.make_buffer(mut h: Host, r: host.api.Request, immediate: bool) needs { h
     if !immediate { h.send(r.id, 0u32, [.Object(res)]) }
 }
 
-fn Host.params_client(h: Host, id: u64) -> u64 {
+fn Host.object_client(h: Host, id: u64) -> u64 {
     if h.object_index(id) is .Some(o) { h.objects[o].client } else { 0u64 }
+}
+
+/// The descriptors we hold for one app.
+fn Host.held(h: Host, client: u64) -> u64 {
+    let n: u64 = 0u64
+    for p in h.params { if p.client == client { for plane in p.planes { if plane.fd >= 0 { n += 1 } } } }
+    for b in h.buffers { if b.client == client { n += 1 } }
+    n
 }
 
 /// A commit's picture of buffer `i`: the app's own memory, held until the picture is replaced.
