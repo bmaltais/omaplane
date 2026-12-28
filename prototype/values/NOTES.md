@@ -32,8 +32,8 @@ The Music dial at 1920x1080: actions, and pointer travel in px after the pointer
 
 The sun opens on the last choice for that kind of thing, so a repeated action is 2 actions and 0 px whichever it
 is. **Crowding:** 4 entries are clear; 8 are still readable, but the long names reach far and half the words
-stand on end or on their heads; with 12 nothing overlaps (the centre grows 6 px an entry) but it covers some
-540 px across and finding a word takes turning. Past 8 the list is better.
+stand on end or on their heads; with 12 nothing overlaps (the centre grows 6 px an entry) but it needs up to some
+540 px of room across and finding a word takes turning. Past 8 the list is better.
 
 Not built: the brief's "after a choice, show its key beside the thing". Not tried: a real mouse on Hyprland.
 
