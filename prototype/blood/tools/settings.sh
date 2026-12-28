@@ -43,6 +43,13 @@ oracle() { "$tmp/the-oracle" "$PWD/../values" "$@"; }
 # the Blood program, with no presets folder unless one is named after
 desk() { timeout 60 build/desk --presets "$tmp/none" "$@"; }
 
+# Settings Blood has and the Rust does not, all of them here; their rows and finds are left out of what is
+# compared, and each must be in Blood's table and not in the Rust's.
+blood_only=(app.shadows)
+printf '%s\n' "${blood_only[@]}" >"$tmp/blood-only"
+# a list or a search without them
+shared() { awk -F'\t' 'NR == FNR { only[$1]; next } !($1 in only)' "$tmp/blood-only" -; }
+
 bad=0
 same() { # what, a, b
   if cmp -s "$2" "$3"; then
@@ -56,7 +63,14 @@ same() { # what, a, b
 
 # the table: every row, group, range and the four looks' values
 oracle list >"$tmp/rust.list"
-desk --list >"$tmp/blood.list"
+desk --list >"$tmp/blood.all"
+for id in "${blood_only[@]}"; do
+  if ! cut -f1 "$tmp/blood.all" | grep -qxF "$id" || cut -f1 "$tmp/rust.list" | grep -qxF "$id"; then
+    echo "DIFFERENT: $id is listed as Blood's alone, and is not"
+    bad=1
+  fi
+done
+shared <"$tmp/blood.all" >"$tmp/blood.list"
 same "the table and the defaults of the four looks" "$tmp/rust.list" "$tmp/blood.list"
 
 # set values: snapped to their steps and kept in their ranges, said and marked as changed
@@ -65,7 +79,7 @@ changed=(key.rest=10.3 overall.depth=137 overall.light_height=90 overall.light_d
 args=()
 for c in "${changed[@]}"; do args+=(--change "$c"); done
 oracle list "${changed[@]}" >"$tmp/rust.changed"
-desk "${args[@]}" --list >"$tmp/blood.changed" 2>"$tmp/blood.said"
+desk "${args[@]}" --list 2>"$tmp/blood.said" | shared >"$tmp/blood.changed"
 same "after ${#changed[@]} changes" "$tmp/rust.changed" "$tmp/blood.changed"
 
 words=(shadow softer blur dark "color switch" colour round corner hover press glass velvet menu sun height "deeper tray"
@@ -75,7 +89,7 @@ words=(shadow softer blur dark "color switch" colour round corner hover press gl
 found=0
 for w in "${words[@]}"; do
   { echo "== $w"; oracle find "$w"; } >>"$tmp/rust.find"
-  { echo "== $w"; desk --find "$w"; } >>"$tmp/blood.find"
+  { echo "== $w"; desk --find "$w" | shared; } >>"$tmp/blood.find"
   found=$((found + 1))
 done
 same "$found searches" "$tmp/rust.find" "$tmp/blood.find"

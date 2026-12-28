@@ -1,16 +1,19 @@
 #!/usr/bin/env bash
-# Apps on slabs, in hidden sways, driven by injected keys and pointer. Two parts side by side:
+# Apps on slabs, in hidden sways, driven by injected keys and pointer. Parts side by side:
 #   term      a terminal (foot): typing, keys back and forth, clicks and drags on the right cell straight,
 #             leaning, at two zooms and turned, right and Ctrl drags, the wheel, moving and resizing by the
 #             rim, the app ending, rest
 #   pictures  an app of random pixels and a menu past its edge (tools/pattern.py): each of its pixels on the
 #             screen, clients that break the rules, memory over 1000 of its frames, rest, the window closed
+#   shade-N   "Shadows on apps" at N %: the shadow on a white picture against the shadow on the slab's own top
+#             at the same pixels (tools/shade.py), and nothing changed outside it; at the default, 50, also
+#             leaning 20 degrees, turned 30 and at night
 # Pictures, logs and results go to OUT.
 #   tools/slab.sh [OUT]
 set -euo pipefail
 cd "$(dirname "$0")/.."
 here=$PWD
-parts=(term pictures)
+parts=(term pictures shade-50 shade-100 shade-0)
 
 if [ -z "${OMAPLANE_HEADLESS:-}" ]; then
   out=$(realpath -m "${1:-build/slab}")
@@ -90,11 +93,19 @@ rest() {
   [ $(($(awk '{ print $14 + $15 }' "/proc/$desk/stat") - t)) -le 2 ] || fail "processor time at rest"
 }
 
+options=()
 case $part in
+shade-*)
+  app="python3 -I $here/tools/flat.py 700 480 $out/flat"
+  [ "$part" = shade-50 ] || options=(--change "app.shadows=${part#shade-}")
+  ;;
 term) app="foot -o csd.preferred=none -o pad=0x0 -o resize-by-cells=no -o font=monospace:size=12 -o scrollback.multiplier=1 -W 60x20 bash --norc" ;;
-pictures) app="python3 -I $here/tools/pattern.py $out/pattern" ;;
+pictures)
+  app="python3 -I $here/tools/pattern.py $out/pattern"
+  options=(--change app.shadows=0)
+  ;;
 esac
-build/desk --stats --times --app "$app" >"$out/desk.log" 2>&1 &
+build/desk "${options[@]}" --stats --times --app "$app" >"$out/desk.log" 2>&1 &
 desk=$!
 pointer=
 trap 'kill "$desk" $pointer 2>/dev/null || true' EXIT
@@ -111,6 +122,40 @@ point "to 100 1000"
 settle
 
 case $part in
+shade-*)
+  flat_app=$(pgrep -P "$desk")
+  swap() {
+    local a
+    a=$(frames)
+    kill -USR1 "$flat_app"
+    until_ "the app's other picture" bash -c "[ \$(grep -c '^frame' '$out/desk.log') -gt $a ]"
+    settle
+  }
+  # name of the view, tolerance of 255
+  shade() {
+    grim "$out/$1-slab.png"
+    swap
+    grim "$out/$1-white.png"
+    say "$1: $(python3 -I "$here/tools/shade.py" "$(apps)" "$win" "$out/$1-slab.png" "$out/$1-white.png" "${part#shade-}" "$2" ||
+      echo ' WRONG')" | tee "$out/$1.said"
+    ! grep -q WRONG "$out/$1.said" || fail "$1: the app's shadow is not the slab's"
+    swap
+  }
+  shade straight 3
+  if [ "$part" = shade-50 ]; then
+    press iiii
+    line_has state " tilt 20.0 " || fail "not leaning: $(state)"
+    shade leaning 3
+    press -M ctrl 0 -m ctrl
+    press rr
+    line_has state " turn 30" || fail "not turned: $(state)"
+    shade turned 3
+    press -M ctrl 0 -m ctrl
+    press n
+    line_has state " night true " || fail "not night: $(state)"
+    shade night 4
+  fi
+  ;;
 term)
   grim "$out/appeared.png"
   read -r x y <<<"$(seen $((w / 2)) $((h / 2)))"
