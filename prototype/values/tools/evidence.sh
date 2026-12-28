@@ -17,7 +17,7 @@ bin=target/release/values-proto
 shot() { timeout 60 $bin --presets "$work/presets" --view board --shot "$@" >/dev/null; }
 label() { magick "$1" -gravity northwest -background '#c2185b' -splice 0x34 -fill white -pointsize 24 -annotate +12+4 "$2" "$3"; }
 
-# ---- the menus: the sun in its three disk versions, its lengths, its submenu and by a corner; the lists ----
+# ---- the menus: the sun in its three disk versions, its lengths, its submenu as a ring and in place; the lists ----
 menus() {
   local night dial key opt
   one() { # file, thing, x,y, options...
@@ -54,13 +54,27 @@ menus() {
     crop "$work/$night-3.png" 440x440+810+200 surface 900,420 --menu-entries 3 "${opt[@]}"
     crop "$work/$night-4.png" 440x440+310+200 desk.dial.1 $dial "${opt[@]}"
     crop "$work/$night-7.png" 440x440+810+200 surface 900,420 --menu-entries 7 --num menu.form=1 "${opt[@]}"
-    crop "$work/$night-sub.png" 440x440+810+200 surface 900,420 --sub 0 "${opt[@]}"
+    # the submenu as an outer ring round the disk beside the in-place form, in the middle and by a corner
+    crop "$work/ring.png" 640x480+820+220 surface 900,420 --sub 0 "${opt[@]}"
+    crop "$work/place.png" 640x480+820+220 surface 900,420 --sub 0 --in-place "${opt[@]}"
+    magick "$work/ring.png" "$work/place.png" -background '#c2185b' -splice 6x0 +append -chop 6x0 -strip $out/sun-ring-$night.png
+    crop "$work/ring.png" 640x480+1280+600 surface 1915,1075 --sub 0 "${opt[@]}"
+    crop "$work/place.png" 640x480+1280+600 surface 1915,1075 --sub 0 --in-place "${opt[@]}"
+    magick "$work/ring.png" "$work/place.png" -background '#c2185b' -splice 6x0 +append -chop 6x0 "$work/$night-ringedge.png"
+    # the ring's height and overlap in Moulded, Low and Recessed
+    local set
+    for set in 1 3 4; do
+      crop "$work/$night-set$set.png" 520x380+860+270 surface 900,420 --sub 0 --set $set "${opt[@]}"
+    done
+    magick "$work/$night-set1.png" "$work/$night-set3.png" "$work/$night-set4.png" -background '#c2185b' -splice 6x0 +append -chop 6x0 "$work/$night-sets.png"
     crop "$work/$night-list.png" 560x440+810+200 surface 900,420 --sub 0 --num menu.form=0 "${opt[@]}"
     crop "$work/$night-edge.png" 560x640+1360+440 surface 1915,1075 "${opt[@]}"
     crop "$work/$night-corner.png" 560x640+0+0 surface 4,4 "${opt[@]}"
   done
   local name
-  for name in 3 4 7 sub list; do
+  magick "$work/day-ringedge.png" "$work/night-ringedge.png" -background '#c2185b' -splice 0x6 -append -chop 0x6 -strip $out/sun-ring-edge.png
+  magick "$work/day-sets.png" "$work/night-sets.png" -background '#c2185b' -splice 0x6 -append -chop 0x6 -strip $out/sun-ring-looks.png
+  for name in 3 4 7 list; do
     magick "$work/day-$name.png" "$work/night-$name.png" +append -strip $out/sun-$name.png
   done
   magick "$work/day-edge.png" "$work/day-corner.png" "$work/night-edge.png" -background '#c2185b' -splice 6x0 +append -chop 6x0 -strip $out/sun-edge.png
@@ -99,7 +113,7 @@ mode() {
   # held, with the panel there; and the menu's entry, as a list and as a sun
   timeout 60 $bin --presets "$work/presets" --mode held --hover desk.mute.3 --shot $out/mode-held-panel.png >/dev/null
   for i in 0 1; do
-    timeout 60 $bin --presets "$work/presets" "${args[@]}" --num menu.form=$i --menu surface --from 900,420 --chosen 7 --shot "$work/menu$i.png" >/dev/null
+    timeout 60 $bin --presets "$work/presets" "${args[@]}" --num menu.form=$i --menu surface --from 900,420 --chosen 5 --shot "$work/menu$i.png" >/dev/null
     magick "$work/menu$i.png" -crop 900x620+500+100 +repage "$work/c$i.png"
   done
   magick "$work/c0.png" "$work/c1.png" -background '#808080' -splice 6x0 +append "$out/mode-menu.png"

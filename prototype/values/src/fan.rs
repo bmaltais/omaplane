@@ -5,9 +5,9 @@
 //! `2 atan(PITCH / 2 R0)` apart. With `R0` 96 that is 14.25 degrees: 7 entries stay within a quarter turn of
 //! the chosen one (6 with three dividers), 25 fit the circle. Words that began at 56 would hold 4 and 14, at 72
 //! 5 and 19, at 120 8 and 31; 96 holds the menus there are and reads most like a list without costing travel.
-//! The outer ring of a submenu starts its words just outside the first disk, so its rays lie only a few
-//! degrees apart, its words are almost level and many more stay readable (`limit`): at 280 the step is 4.9
-//! degrees and 19 entries stay within a quarter turn of any chosen one.
+//! The outer ring of a submenu starts its words just outside the first disk (at about 250 for the surface's
+//! menu), so its rays lie only some 5.5 degrees apart, its words are almost level and many more stay readable:
+//! 17 entries without dividers stay within a quarter turn of any chosen one.
 use std::f32::consts::{PI, TAU};
 
 /// The size of a dial.
