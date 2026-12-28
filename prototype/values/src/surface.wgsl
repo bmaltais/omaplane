@@ -20,7 +20,10 @@ fn velvet(albedo: vec3f, n: vec3f, p: vec3f, self_obj: u32, s: u32, px: f32) -> 
     let v = rot(g.eye.xyz, -me.p.x);
     let size = g.velvet.w;
     // the pile lies one way: grains a little longer than wide
-    let nap = (value_noise(p.xy / vec2f(size, size * 1.6)) - 0.5) * 2.0 * g.velvet.z * (1.0 - smoothstep(0.6, 1.1, px / size));
+    // two grids turned against one another, so that neither shows as one
+    let q = vec2f(p.x * 0.8 - p.y * 0.6, p.x * 0.6 + p.y * 0.8);
+    let pile = value_noise(q / vec2f(size, size * 1.7)) + value_noise(vec2f(q.y, -q.x) / vec2f(size * 1.3, size * 0.9) + 17.3) - 1.0;
+    let nap = pile * 1.6 * g.velvet.z * (1.0 - smoothstep(0.6, 1.1, px / size));
     let flat_light = light(vec3f(0.0, 0.0, 1.0), Occ(1.0, 1.0));
     var c = unsrgb(albedo) * light(nr, o) / flat_light * (1.0 + 2.0 * nap);
     let away = pow(saturate(1.0 - dot(nr, v)), g.velvet.y);

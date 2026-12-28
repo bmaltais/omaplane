@@ -68,7 +68,7 @@ pub fn role_of(id: &str) -> Option<&'static str> {
         _ => return None,
     };
     let role = if role == "tab" { "tabs" } else if role == "scroll" { "scrollbar" } else { role };
-    ROLES.iter().map(|r| r.0).chain(["panel", "floating"]).find(|&r| r == role)
+    ROLES.iter().map(|r| r.0).chain(["panel", "floating", "lining"]).find(|&r| r == role)
 }
 
 /// Where a role's cells are.

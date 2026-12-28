@@ -131,27 +131,28 @@ pub fn draw(kit: &mut Kit, canvas: Face) {
         }
     }
     // the dials stand in one shallow tray, the place a lining goes
-    let tray = Rect::new(SIDE + 6.0, 55.0, WIDTH - 2.0 * SIDE - 12.0, 112.0);
+    let tray = Rect::new(SIDE + 6.0, 50.0, WIDTH - 2.0 * SIDE - 12.0, 119.0);
     let lined = kit.app.velvet && kit.set.material("tray") == Material::Velvet;
     let (floor, lip, round) = (kit.set.h("tray", "floor"), kit.set.round("tray", "lip"), kit.set.corner("tray", "radius"));
-    let bed = kit.well(lean, (tray, round), floor, lip, true, if lined { VELVET } else { WELL });
+    let foot = kit.set.round("tray", "foot");
+    let bed = kit.dent(lean, (tray, round), floor, (lip, foot), true, if lined { VELVET } else { WELL });
     kit.hot((bed.sheet, bed.z), "lining", tray, false);
     let ink = if lined { VELVET_INK } else { INK };
 
     for i in 0..STRIPS {
         let (volume, muted, level) = (kit.app.desk.volume[i], kit.app.desk.mute[i], kit.app.level(i));
         let mid = strip_mid(i);
-        kit.label(lean.on(), NAMES[i], TEXT, 600, (mid, 34.0), INK);
+        kit.label(lean.on(), NAMES[i], TEXT, 600, (mid, 28.0), INK);
         let id = format!("desk.dial.{i}");
         let st = if muted { St::Disabled } else { kit.app.state(&id, false) };
-        let centre = (mid, 97.0);
+        let centre = (mid, 99.0);
         let d = board::dial(kit, &id, st, bed, centre, DIAL_R, volume);
         // a muted dial is dim but its value stays readable
-        kit.value(bed.on(), &format!("{volume} %"), (mid, 149.0), ink);
+        kit.value(bed.on(), &format!("{volume} %"), (mid, 150.0), ink);
         if kit.app.focus == id {
             // the text accent is too dark on velvet
             let ring = Rect::round(centre, d.arc + 1.5);
-            let colour = if lined { FILL } else { ACCENT_TEXT };
+            let colour = if lined { VELVET_INK } else { ACCENT_TEXT };
             let width = kit.set.v("ink", "ring");
             kit.ring(bed.on(), ring, d.arc + 1.5 + width, width, colour);
         }
@@ -161,7 +162,8 @@ pub fn draw(kit: &mut Kit, canvas: Face) {
             let bar = Rect::new(mid - 16.0, gauge.y + 11.0, 12.0, gauge.h - 22.0);
             board::scale(kit, inside, gauge.x - 4.0, bar, level, FILL);
             for (share, figure) in [(1.0, "100"), (0.5, "50"), (0.0, "0")] {
-                kit.label(inside.on(), figure, TEXT, 500, (mid + 12.0, bar.y + bar.h * (1.0 - share)), MUTE);
+                // in ink: a gauge floor is deep enough to take the caption colour below 4.5
+                kit.label(inside.on(), figure, TEXT, 500, (mid + 12.0, bar.y + bar.h * (1.0 - share)), INK);
             }
         });
         kit.hot((lean.sheet, lean.z), &format!("gauge.{i}"), gauge, false);

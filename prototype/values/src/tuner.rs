@@ -22,6 +22,7 @@ fn fields(role: &str) -> Vec<(&'static str, &'static str)> {
     let slot = ["gap", "slot", "lip"];
     let well = |shape: &'static str| vec![("well", "floor"), ("well", "lip"), ("shape", shape)];
     let glass = || part("glass", &["dome", "rim", "tint", "highlight"]);
+    let gauge = || vec![("gauge", "floor"), ("gauge", "lip"), ("shape", "readout")];
     let row = || [part("row", &["pointed", "pressed", "on", "edge", "fillet", "radius"]), part("divider", &["floor", "lip"])].concat();
     let mut f = match role {
         "key" => [part("key", &states), part("key", &body), part("key", &slot)].concat(),
@@ -33,16 +34,16 @@ fn fields(role: &str) -> Vec<(&'static str, &'static str)> {
         "strip" => [part("segment", &states), part("segment", &body), well("strip")].concat(),
         "slider" => [part("knob", &held), part("knob", &["edge", "dome", "radius"]), well("track"), part("fill", &["rest"])].concat(),
         "dial" => [part("dial", &held), part("dial", &["edge", "dome", "fillet"])].concat(),
-        "meter" => [glass(), well("readout"), part("fill", &["rest"])].concat(),
+        "meter" => [glass(), gauge(), part("fill", &["rest"])].concat(),
         "progress" => [well("track"), part("fill", &["rest"])].concat(),
-        "lining" => [part("velvet", &["glow", "nap"]), part("tray", &["floor", "lip", "radius"])].concat(),
+        "lining" => return [part("velvet", &["glow", "nap"]), part("tray", &["floor", "lip", "foot", "radius"])].concat(),
         "field" => well("field"),
         "badge" => [part("badge", &states), part("badge", &body), part("badge", &["gap", "slot"])].concat(),
         "alert" => part("alert", &["rest", "edge", "radius", "fillet"]),
         "tabs" | "list" | "table" => row(),
         "scrollbar" => [part("scroll_thumb", &held), part("scroll_thumb", &["edge", "dome"]), well("track")].concat(),
         "divider" => part("divider", &["floor", "lip"]),
-        "readout" => [glass(), well("readout")].concat(),
+        "readout" => [glass(), gauge()].concat(),
         "panel" => part("panel", &["rest", "edge", "radius"]),
         _ => part("floating", &["tooltip", "menu", "dialog", "thickness", "radius", "edge"]),
     };
@@ -63,7 +64,8 @@ fn range(section: &str, key: &str) -> (f32, f32, f32) {
         ("velvet", "glow") => (0.0, 1.5, 0.05),
         ("velvet", "nap") => (0.0, 0.3, 0.01),
         ("tray", "floor") => (-20.0, 0.0, 0.5),
-        ("tray", "lip") => (0.0, 16.0, 0.5),
+        ("gauge", "floor") => (-12.0, 0.0, 0.5),
+        ("tray", "lip" | "foot") => (0.0, 16.0, 0.5),
         ("tray", "radius") => (0.0, 32.0, 1.0),
         ("floating", "radius") | ("panel", "radius") => (0.0, 32.0, 1.0),
         ("floating", "edge") => (0.0, 12.0, 0.5),
@@ -156,12 +158,14 @@ pub fn draw(kit: &mut Kit, canvas: Face) {
         let id = format!("tune.{section}.{key}");
         let v = kit.set.v(section, key);
         let name = match (section, key) {
-            ("plastic", "gloss") => "gloss strength".to_owned(),
+            ("plastic", "gloss") => "plastic gloss".to_owned(),
+            ("plastic", _) => format!("plastic {key}"),
             ("glass", "highlight") => "glass highlight".to_owned(),
             ("glass", _) => format!("glass {key}"),
             ("velvet", _) => format!("velvet {key}"),
-            ("tray", "floor") => "recess floor".to_owned(),
-            ("tray", "lip") => "recess lip".to_owned(),
+            ("tray" | "gauge", "floor") => "recess floor".to_owned(),
+            ("tray" | "gauge", "lip") => "recess lip".to_owned(),
+            ("tray", "foot") => "floor rounding".to_owned(),
             ("tray", "radius") => "recess corner".to_owned(),
             ("well", "floor") => "well floor".to_owned(),
             ("well", "lip") => "well lip".to_owned(),

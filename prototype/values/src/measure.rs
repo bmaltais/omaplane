@@ -47,7 +47,9 @@ pub fn contrast(app: &App, frame: &Frame, rgb: &[u8], into: &mut Vec<(&'static s
         // lettering covers much of its own box, so the ground is read well over to the other side
         let ground = at(if darker { 0.75 } else { 0.25 });
         // the letters' own colour, as WCAG has it: thin 13 px stems have hardly a pixel fully covered
-        let core = colour::luminance([ink[0], ink[1], ink[2]]) as f64;
+        // Light lettering on velvet is itself shaded by the recess, so there its drawn pixels are read, not
+        // its token.
+        let core = if probe.what == "on velvet" { at(if darker { 0.03 } else { 0.97 }) } else { colour::luminance([ink[0], ink[1], ink[2]]) as f64 };
         let ratio = (ground.max(core) + 0.05) / (ground.min(core) + 0.05);
         let place = app.camera.project(probe.surface.world([x0, y0, probe.z]), w, h);
         match into.iter_mut().find(|f| f.0 == probe.what) {
@@ -60,15 +62,18 @@ pub fn contrast(app: &App, frame: &Frame, rgb: &[u8], into: &mut Vec<(&'static s
 
 const KINDS: [&str; 7] = ["label", "caption", "value", "accent text", "ink on accent", "under glass", "on velvet"];
 
-/// Board and desk of the current set and theme, drawn and measured.
+/// Board and desk of the current set and theme, drawn and measured, the desk also with its velvet lining.
 fn pictures(app: &mut App, r: &mut Renderer, at: bool) -> String {
     let mut found = Vec::new();
-    for view in [View::Board, View::Desk] {
+    let velvet = app.velvet;
+    for (view, lined) in [(View::Board, velvet), (View::Desk, velvet), (View::Desk, true)] {
+        app.velvet = lined;
         app.set_view(view);
         app.desk.playing = view == View::Desk;
         let (frame, rgb) = r.shot(app);
         contrast(app, &frame, &rgb, &mut found);
     }
+    app.velvet = velvet;
     KINDS
         .iter()
         .filter_map(|k| found.iter().find(|f| f.0 == *k))
@@ -78,7 +83,7 @@ fn pictures(app: &mut App, r: &mut Renderer, at: bool) -> String {
 }
 
 pub fn report(app: &mut App, r: &mut Renderer, at: bool) {
-    println!("Worst contrast in the pictures (the colour of the text against the ground drawn under it), board and desk, accent orange");
+    println!("Worst contrast in the pictures (the colour of the text against the ground drawn under it), board, desk and the desk lined with velvet, accent orange");
     for set in 0..app.sets.len() {
         app.pick_set(set);
         for night in [false, true] {
@@ -91,13 +96,14 @@ pub fn report(app: &mut App, r: &mut Renderer, at: bool) {
     let (depth, height) = (Over::Depth, Over::LightHeight);
     for set in 0..app.sets.len() {
         app.pick_set(set);
-        for (over, v) in [(depth, 0.0), (depth, 200.0), (height, 20.0), (height, 70.0)] {
+        let turn = Over::LightDirection;
+        for (over, v) in [(depth, 0.0), (depth, 200.0), (height, 20.0), (height, 70.0), (turn, 0.0), (turn, 90.0), (turn, 180.0), (turn, 270.0)] {
             for night in [false, true] {
                 app.night = night;
                 let was = app.set().over(over);
                 app.over(over, v);
                 let line = pictures(app, r, at);
-                println!("  {:8} {:5}  {:12} {v:>3}  {line}", app.set().name, if night { "night" } else { "day" }, over.key());
+                println!("  {:8} {:5}  {:15} {v:>3}  {line}", app.set().name, if night { "night" } else { "day" }, over.key());
                 app.over(over, was);
             }
         }

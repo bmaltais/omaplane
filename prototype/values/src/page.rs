@@ -221,11 +221,16 @@ impl Kit<'_> {
 
     /// A dent with a flat floor `floor` under the face: a slot, groove, strip or field. `outlined` draws the
     /// soft line round it. Returns the floor as a face.
-    pub fn well(&mut self, face: Face, (r, radius): Shape, floor: f32, lip: f32, outlined: bool, token: u32) -> Face {
+    pub fn well(&mut self, face: Face, shape: Shape, floor: f32, lip: f32, outlined: bool, token: u32) -> Face {
+        self.dent(face, shape, floor, (lip, 0.0), outlined, token)
+    }
+
+    /// A well whose floor also rounds up into its wall, by `foot`.
+    pub fn dent(&mut self, face: Face, (r, radius): Shape, floor: f32, (lip, foot): (f32, f32), outlined: bool, token: u32) -> Face {
         let floor = floor.min(0.0);
         let radius = radius.min(r.half_least()).max(0.0);
         let n = self.frame.mesh.steps();
-        let p = profile(floor, lip, 0.0, 0.0, r.half_least(), n);
+        let p = profile(floor, lip, foot, 0.0, r.half_least(), n);
         let line = if outlined { self.set.v("ink", "outline") } else { 0.0 };
         let hole = p.out() + line;
         self.frame.mesh.of(face.sheet, 0, face.token);
@@ -241,10 +246,10 @@ impl Kit<'_> {
         Face { sheet: face.sheet, level: face.z + floor, z: face.z + floor, token }
     }
 
-    /// A gauge: a recess whose content lies under a clear cover, where its material is glass and glass is
+    /// A gauge: a shallow recess whose content lies under a clear cover, where its material is glass and glass is
     /// on. The cover fills the recess's opening and is painted after the content.
     pub fn gauge(&mut self, face: Face, (r, radius): Shape, outlined: bool, content: impl FnOnce(&mut Kit, Face)) {
-        let (floor, lip) = (self.set.h("well", "floor"), self.set.round("well", "lip"));
+        let (floor, lip) = (self.set.h("gauge", "floor"), self.set.round("gauge", "lip"));
         if !self.app.glass || self.set.material("gauge") != Material::Glass {
             let inside = self.well(face, (r, radius), floor, lip, outlined, WELL);
             content(self, inside);
