@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# The glowing cube on and beside apps' windows, in two hidden sways one after the other:
+# The glowing cube on and beside apps' windows and on the console, in two hidden sways one after the other:
 #   day    beside a window its shadow falls across the picture; dragged onto it, it rises smoothly and stays with
 #          the grabbed point under the pointer; a moved window carries it, one Ctrl+Z each; a click beside it is
 #          the app's and one on it is not; it is moved by its ring; leaning and turned the same; closing the
-#          window lets it down
+#          window lets it down. Then dragged onto the console: up onto the level panel and on up the leaning
+#          one, its shadow on it, the dial and the key beside it working, and off again by its ring
 #   night  the shadow on a picture kept on the card; its light on the window under it, no more than x1.3; a film
 #          under it
 # Pictures and logs go to OUT.
@@ -195,7 +196,7 @@ if [ "$part" = day ]; then
   wtype -M shift -s 2500 -m shift &
   shift_=$!
   sleep 0.2
-  drag "$x" "$y" -300 0 15 2
+  drag "$x" "$y" -240 0 12 2
   wait "$shift_"
   is_ 2 lift 0 || fail "leaning, Shift-dragged off: $(last things)"
   [ "$offsets" -le 4 ] || fail "leaning: the grabbed point left the pointer by $offsets px (lifts$lifts)"
@@ -214,6 +215,63 @@ if [ "$part" = day ]; then
   until_ "it comes down" is_ 2 lift 0
   is_ 2 at "$on" || fail "it moved when the window closed: $(last things)"
   say "the window closed, it stands on the ground where it was"
+
+  # the console: it rises onto the level panel and higher up the leaning one, and the desk stays usable
+  kill "$desk" && wait "$desk" 2>/dev/null || true
+  grep -h 'VUID-\|SYNC-\|Validation \(Error\|Warning\)' "$log" && fail "validation messages"
+  log=$out/console.log
+  run --change cube.brightness=0 --change cube.paused=1 --do 'thing.start cube' --do 'app.move thing.1 1368 638'
+  until_ "a cube beside the console" is_ 1 at 1450,720 || exit 1
+  to 100 100
+  sleep 0.6
+  grim "$out/console-before.png"
+  IFS=, read -r x y <<<"$(of 1 seen)"
+  drag "$x" $((y + 68)) -490 0 20 1
+  is_ 1 lift 10 || fail "not up on the console's level panel: $(last things)"
+  [ "$(tr ' ' '\n' <<<"$lifts" | grep -c '^[1-9]$')" -ge 1 ] || fail "it rose onto the console in one jump: $lifts"
+  # a long drag: the middle, high over the held point, is seen farther out or in by perspective
+  [ "$offsets" -le 22 ] || fail "onto the console: the grabbed point left the pointer by $offsets px"
+  IFS=, read -r x y <<<"$(of 1 seen)"
+  drag "$x" $((y + 68)) 0 -170 17 1
+  high=$(of 1 lift)
+  [ "${high%.*}" -ge 40 ] || fail "not up on the leaning panel: $(last things)"
+  [ "$(tr ' ' '\n' <<<"$lifts" | sed '/^$/d' | sort -n -C && echo up)" = up ] || fail "up the leaning panel not rising all the way: $lifts"
+  say "onto the console: lift 10 on the level panel, $high up the leaning one"
+  IFS=, read -r x y <<<"$(of 1 seen)"
+  to 100 100
+  sleep 0.6
+  grim "$out/console-on.png"
+  # what on the console is darker than it was, outside the cube's own place
+  hide="rectangle $((x - 90)),$((y - 90)) $((x + 90)),$((y + 90))"
+  n=$(magick \( "$out/console-before.png" -draw "$hide" -crop 600x440+660+330 +repage \) \
+    \( "$out/console-on.png" -draw "$hide" -crop 600x440+660+330 +repage \) \
+    -fx 'u.intensity - v.intensity > 0.04 ? 1 : 0' -format '%[fx:round(mean*w*h)]' info:)
+  [ "$n" -gt 800 ] || fail "no shadow on the console: $n pixels"
+  say "its shadow lies on $n pixels of the console"
+
+  # the controls beside it are still the desk's
+  click 741 678
+  until_ "the mute key beside it" grep -q 'mute true,' <(last state)
+  to 734 409
+  point wheel -3
+  sleep 0.4
+  v=$(last state | sed 's/.* volume \([0-9]*\),.*/\1/')
+  to 734 409
+  point wheel -3
+  sleep 0.4
+  [ "$(last state | sed 's/.* volume \([0-9]*\),.*/\1/')" != "$v" ] || fail "the dial beside it does not turn: $(last state)"
+  is_ 1 lift "$high" || fail "the controls moved the cube: $(last things)"
+
+  # its ring shows there and moves it off again
+  IFS=, read -r x y <<<"$(of 1 seen)"
+  to "$x" "$y"
+  to $((x + 62)) "$y"
+  to $((x + 80)) $((y + 4))
+  until_ "the hand on its ring on the console" grep -q 'grab$' <(last pointer)
+  grim "$out/console-ring.png"
+  drag $((x + 80)) $((y + 4)) 460 230 20 1
+  is_ 1 lift 0 || fail "dragged off the console by its ring, not down: $(last things)"
+  say "moved off the console by its ring, down again"
 else
   # three windows: a picture on the card with a cube beside it, one under a cube, a film under a cube
   run --night --change cube.paused=1 --app "python3 -I $here/../host/tools/view.py card" --app "$asker" \

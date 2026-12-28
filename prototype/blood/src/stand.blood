@@ -6,8 +6,10 @@ namespace desk.app
 /// The ring round a thing, on what it stands on, in half sizes; and how far from the ring still takes hold of it.
 const RING: f32 = 1.62
 const RING_GRAB: f32 = 10.0
-/// How much farther than its body a thing comes down off an edge, in half sizes.
+/// How much farther than its body a thing comes down off an edge, in half sizes; and how far its body reaches
+/// from its middle: on the console's slope it stands as high as that reach needs.
 const STEP_DOWN: f32 = 0.5
+const BODY: f32 = 0.74
 
 /// How far `x y` lies from the rectangle `r`; 0 in it.
 fn away(r: desk.geom.Rect, x: f32, y: f32) -> f32 {
@@ -19,59 +21,75 @@ fn away(r: desk.geom.Rect, x: f32, y: f32) -> f32 {
 /// A slab's top over the ground.
 fn Page.rise(p: Page) -> f32 { desk.scene.TOP - p.scene.canvas.z }
 
-/// How high over the ground a thing of half size `half` with its middle over `x y` stands. It is up on a slab
-/// while its body is over it and comes down smoothly beyond the edge; with reduced motion, at once. While an app
-/// fills the view everything stands on the ground.
+/// How much of the way up onto `r` a thing of half size `half` at `x y` is: all of it while its body is over
+/// it, coming down smoothly beyond the edge; with reduced motion, at once.
+fn Page.on_it(p: Page, r: desk.geom.Rect, x: f32, y: f32, half: f32) -> f32 {
+    let beyond = away(r, x, y) - half
+    let t: f32 = if p.anim.reduced { if beyond > 0.0 { 1.0 } else { 0.0 } } else { std.f32.clamp(beyond / (STEP_DOWN * half), 0.0, 1.0) }
+    1.0 - t * t * (3.0 - 2.0 * t)
+}
+
+/// How high over the ground a thing of half size `half` with its middle over `x y` stands: on the highest of the
+/// ground, the windows and the console under its body. While an app fills the view everything stands on the
+/// ground.
 fn Page.support_at(p: Page, x: f32, y: f32, half: f32) -> f32 {
     if p.plane.lifted() is .Some(_) { return 0.0 }
     let most: f32 = 0.0
-    for s in p.plane.slabs {
-        let beyond = away(outline(s.x, s.y, s.w, s.h), x, y) - half
-        let t: f32 = if p.anim.reduced { if beyond > 0.0 { 1.0 } else { 0.0 } } else { std.f32.clamp(beyond / (STEP_DOWN * half), 0.0, 1.0) }
-        most = std.f32.max(most, 1.0 - t * t * (3.0 - 2.0 * t))
-    }
-    most * p.rise()
+    for s in p.plane.slabs { most = std.f32.max(most, p.on_it(outline(s.x, s.y, s.w, s.h), x, y, half) * p.rise()) }
+    let console = desk.scene.console_height(y - BODY * half) - p.scene.canvas.z
+    std.f32.max(most, p.on_it(desk.scene.desk_footprint(), x, y, half) * console)
 }
+
+/// No support is higher than this.
+fn Page.highest_support(p: Page) -> f32 { std.f32.max(p.rise(), desk.scene.console_height(-std.f32.MAX) - p.scene.canvas.z) }
 
 fn Page.support(p: Page, t: Thing) -> f32 { p.support_at(t.x, t.y, t.half) }
 
 /// The height of the middle of thing `t`: it floats over what it stands on.
 fn Page.thing_height(p: Page, t: Thing) -> f32 { p.scene.canvas.z + p.support(t) + LIFT + t.half }
 
-/// How far from the middle of thing `t`, along what is seen at `x y` (a slab's top, else the ground), that point is.
-fn Page.from_middle(p: Page, t: Thing, x: f32, y: f32) -> f32 {
-    let level = if p.under(x, y) is .Slab { .. } { desk.scene.TOP } else { p.scene.canvas.z }
-    if p.on_level(x, y, level) is .Some(at) { std.f32.hypot(at.0 - t.x, at.1 - t.y) } else { std.f32.MAX }
+/// The point of the plane under what is seen at `x y`: a window's top, else the console's, else the ground.
+fn Page.surface_point(p: Page, x: f32, y: f32) -> Option<(f32, f32)> {
+    if p.under(x, y) is .Slab { .. } { return p.on_level(x, y, desk.scene.TOP) }
+    if desk.scene.console_seen(x, y, p.v.w.to_f32(), p.v.h.to_f32(), p.v.camera.at) is .Some(at) { return .Some(at) }
+    p.on_level(x, y, p.scene.canvas.z)
 }
+
+/// How far from the middle of thing `t`, along what is seen at `x y`, that point is.
+fn Page.from_middle(p: Page, t: Thing, x: f32, y: f32) -> f32 {
+    if p.surface_point(x, y) is .Some(at) { std.f32.hypot(at.0 - t.x, at.1 - t.y) } else { std.f32.MAX }
+}
+
+/// Whether thing `t` stands on something: then only its body and its ring take the pointer.
+fn Page.raised(p: Page, t: Thing) -> bool { p.support(t) > 0.5 }
 
 /// Whether the pointer last seen at `x y` is inside the ring of thing `t`, the ring's own width counted in.
 fn Page.within_ring(p: Page, t: Thing, x: f32, y: f32) -> bool { p.from_middle(t, x, y) <= RING * t.half + RING_GRAB }
 
-/// Whether the ring of thing `t` is drawn: round the focused one, and on a window round the one pointed at, where
+/// Whether the ring of thing `t` is drawn: round the focused one, and round a raised one pointed at, where
 /// the ring and not the square round it is what takes hold. A thing moved from under a still pointer loses it.
 fn Page.ring_shown(p: Page, t: Thing) -> bool {
-    p.v.thing == t.id || (p.v.over_thing == t.id && p.support(t) > 0.0 && p.within_ring(t, p.v.at[0], p.v.at[1]))
+    p.v.thing == t.id || (p.v.over_thing == t.id && p.raised(t) && p.within_ring(t, p.v.at[0], p.v.at[1]))
 }
 
 /// Where the middle of thing `t` goes so that the point held, `off` from its middle and `below` under it, is seen
-/// at window `x y`: its height depends on where that puts it.
+/// at window `x y`: its height depends on where that puts it, so the height that fits is sought.
 fn Page.held_at(p: Page, t: Thing, x: f32, y: f32, off: [f32; 2], below: f32) -> Option<[f32; 2]> {
-    // the height that fits what is under it there: on the slab, else on the ground, else on the way down an edge
-    let low: f32 = 0.0
-    let high = p.rise()
     let z = p.scene.canvas.z + LIFT + t.half - below
-    let .Some(up) = p.on_level(x, y, z + high) else { return .None }
-    if p.support_at(up.0 - off[0], up.1 - off[1], t.half) >= high - 0.01 { return .Some([up.0 - off[0], up.1 - off[1]]) }
+    // on the ground, unless what is under it there is higher
+    let low: f32 = 0.0
+    let high = p.highest_support()
     let .Some(down) = p.on_level(x, y, z) else { return .None }
     let at: [f32; 2] = [down.0 - off[0], down.1 - off[1]]
     if p.support_at(at[0], at[1], t.half) <= 0.01 { return .Some(at) }
-    for _ in 0..12 {
+    for _ in 0..16 {
         let middle = 0.5 * (low + high)
         let .Some(here) = p.on_level(x, y, z + middle) else { return .None }
         at = [here.0 - off[0], here.1 - off[1]]
-        if p.support_at(at[0], at[1], t.half) > middle { low = middle } else { high = middle }
+        if p.support_at(at[0], at[1], t.half) >= middle - 0.01 { low = middle } else { high = middle }
     }
-    .Some(at)
+    let .Some(here) = p.on_level(x, y, z + low) else { return .None }
+    .Some([here.0 - off[0], here.1 - off[1]])
 }
 
 /// The slab thing `t` rides on: the nearest of those its body is over.
@@ -88,22 +106,22 @@ fn Plane.bearer(pl: Plane, t: Thing) -> Option<u64> {
     out
 }
 
-/// What a thing may not stand in: the desk and the other things. Windows it may.
-fn Plane.things_taken(pl: Plane, desk_at: desk.geom.Rect, but: u32) -> Vec<desk.geom.Rect> {
-    let out: Vec<desk.geom.Rect> = [desk_at]
+/// What a thing may not stand in: the other things. Windows and the console it may.
+fn Plane.things_taken(pl: Plane, but: u32) -> Vec<desk.geom.Rect> {
+    let out: Vec<desk.geom.Rect> = []
     for t in pl.things { if t.id != but { out.push(t.foot()) } }
     out
 }
 
 /// Puts slab `i` with its window's corner at `x y`; what stands on it goes with it. A rider whose place there is
 /// taken goes to the nearest free one.
-fn Plane.move_slab(mut pl: Plane, i: u64, x: i64, y: i64, desk_at: desk.geom.Rect) {
+fn Plane.move_slab(mut pl: Plane, i: u64, x: i64, y: i64) {
     let dx = (x - pl.slabs[i].x).to_f32()
     let dy = (y - pl.slabs[i].y).to_f32()
     let riders: Vec<(u64, bool)> = []
     for k in 0..pl.things.len() {
         let t = pl.things[k]
-        if pl.bearer(t) == .Some(i) { riders.push((k, desk.place.clear(pl.things_taken(desk_at, t.id), t.foot(), 0.0))) }
+        if pl.bearer(t) == .Some(i) { riders.push((k, desk.place.clear(pl.things_taken(t.id), t.foot(), 0.0))) }
     }
     pl.slabs[i].x = x
     pl.slabs[i].y = y
@@ -113,7 +131,7 @@ fn Plane.move_slab(mut pl: Plane, i: u64, x: i64, y: i64, desk_at: desk.geom.Rec
     }
     for rider in riders {
         let t = pl.things[rider.0]
-        let taken = pl.things_taken(desk_at, t.id)
+        let taken = pl.things_taken(t.id)
         if !rider.1 || desk.place.clear(taken, t.foot(), 0.0) { continue }
         let at = free_square(taken, t.half, [t.x, t.y], 1.0, 0.0)
         pl.things[rider.0].x = at[0]
