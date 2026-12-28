@@ -14,7 +14,7 @@ room() { # is there space on the card (or no way to tell)
 }
 slot=
 for _ in $(seq 1200); do
-  for n in $(seq "${OMAPLANE_SESSIONS:-12}"); do
+  for n in $(seq "${OMAPLANE_SESSIONS:-6}"); do
     exec {slot}>"$slots/$n"
     if flock -n "$slot"; then
       if room; then break 2; fi
