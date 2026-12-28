@@ -28,6 +28,10 @@ pub struct Profile {
 }
 
 impl Profile {
+    /// The highest point over the base.
+    pub fn highest(&self) -> f32 {
+        self.side.iter().chain(&self.top).map(|g| g.z).fold(f32::MIN, f32::max)
+    }
     /// How far outside the outline it starts: what has to be cut out of the face round it.
     pub fn out(&self) -> f32 {
         -self.side[0].s
@@ -45,9 +49,20 @@ pub fn profile(rise: f32, fillet: f32, edge: f32, dome: f32, half: f32, n: usize
     // neither the edge nor the fillet is larger than the part is high, or than half its width
     let e = edge.min(rise.abs()).min(half * 0.9).max(0.0);
     let f = fillet.min(rise.abs()).min(half).max(0.0);
-    // the slope at which the edge hands over to the dome
-    let phi = (2.0 * dome / (half - e * 0.7).max(2.0)).atan();
-    let turn = |a: f32| f * a.signum() * (1.0 - a.cos()) + e * (phi - a).signum() * (a.cos() - phi.cos());
+    // A dished top's rim is the crest of the edge, which the edge then runs down from: what it drops counts
+    // as part of the dish, so that the middle lies `dome` under the crest.
+    let dished = dome < 0.0 && rise > 0.0;
+    let span = (half - e * 0.7).max(2.0);
+    let (mut hollow, mut phi) = (dome, (2.0 * dome / span).atan());
+    if dished {
+        for _ in 0..3 {
+            hollow = (dome + e * (1.0 - phi.cos())).min(0.0);
+            phi = (2.0 * hollow / span).atan();
+        }
+    }
+    // the slope at which the edge hands over to the dome is `phi`; the rise is reached at the crest
+    let peak = if dished { 0.0 } else { phi };
+    let turn = |a: f32| f * a.signum() * (1.0 - a.cos()) + e * (peak - a).signum() * (a.cos() - peak.cos());
     // the wall's slope that reaches the rise; upright with a straight piece when the arcs are not enough
     let (a, straight) = if f + e < 1e-3 {
         (QUARTER.copysign(rise), rise.abs())
@@ -77,11 +92,11 @@ pub fn profile(rise: f32, fillet: f32, edge: f32, dome: f32, half: f32, n: usize
     }
     let join = side[side.len() - 1];
     let mut top = Vec::new();
-    if dome.abs() > 0.01 && half - join.s > 0.5 {
+    if hollow.abs() > 0.01 && half - join.s > 0.5 {
         let len = half - join.s;
         for k in 0..=n {
             let u = k as f32 / n as f32;
-            top.push(Ring { s: join.s + len * u, z: join.z + dome * (1.0 - (1.0 - u) * (1.0 - u)), a: (2.0 * dome * (1.0 - u) / len).atan() });
+            top.push(Ring { s: join.s + len * u, z: join.z + hollow * (1.0 - (1.0 - u) * (1.0 - u)), a: (2.0 * hollow * (1.0 - u) / len).atan() });
         }
     }
     Profile { side, top }

@@ -37,6 +37,13 @@ fn sd(p: vec2f, half: vec2f, r: f32) -> f32 {
     let q = abs(p) - half + r;
     return length(max(q, vec2f(0.0))) + min(max(q.x, q.y), 0.0) - r;
 }
+// the direction out of a rounded box at p
+fn outward(p: vec2f, half: vec2f, r: f32) -> vec2f {
+    let q = abs(p) - half + r;
+    var n = max(q, vec2f(0.0));
+    if max(q.x, q.y) <= 0.0 { n = vec2f(f32(q.x > q.y), f32(q.x <= q.y)); }
+    return normalize(n) * sign(p + vec2f(1e-6));
+}
 fn cov(d: f32, s: f32) -> f32 { return 1.0 - smoothstep(-s, s, d); }
 fn srgb(c: vec3f) -> vec3f { return select(1.055 * pow(c, vec3f(1.0 / 2.4)) - 0.055, c * 12.92, c <= vec3f(0.0031308)); }
 fn unsrgb(c: vec3f) -> vec3f { return select(pow((c + 0.055) / 1.055, vec3f(2.4)), c / 12.92, c <= vec3f(0.04045)); }
@@ -139,8 +146,14 @@ fn occlude(s: u32, p_px: vec3f, self_obj: u32) -> Occ {
                 // turned edge takes the shadow by degrees, so that a fillet meets the face without a line.
                 var w = saturate(dz / 0.06);
                 if p.z > z0 - 0.02 {
-                    let own = select(0.5, max(f32(e.id.z) / 16.0, 1.0), e.id.y == self_obj) / UNIT;
-                    w *= smoothstep(-own, 0.02, d);
+                    if e.id.y == self_obj {
+                        // its own side turned from the sun is shaded by degrees, its side turned to it not at all
+                        let turned = smoothstep(-0.3, 0.3, dot(outward(at, half, r), normalize(sl + vec2f(1e-5, 0.0))));
+                        let by = max(f32(e.id.z) / 16.0, 0.5) / UNIT;
+                        w *= (1.0 - turned) * smoothstep(-by, 0.5 / UNIT, d);
+                    } else {
+                        w *= smoothstep(-0.5 / UNIT, 0.5 / UNIT, d);
+                    }
                 }
                 if w <= 0.0 { continue; }
                 // swept footprint: the nearest point of the sweep, so that long shadows of small things stay whole

@@ -249,7 +249,9 @@ impl Kit<'_> {
             let well = self.object();
             self.elem(face.sheet, 1, well, r, radius, (stand + rise, stand), cut, 0.0);
         }
-        On { sheet: face.sheet, z: stand + rise + dome.max(0.0) + 0.05, obj }
+        // lettering lies over the highest point of a raised thing, on the floor of a dent
+        let over = if rise > 0.0 { p.highest() } else { rise + dome.max(0.0) };
+        On { sheet: face.sheet, z: stand + over + 0.05, obj }
     }
 
     /// A slab from `from` to `from + thick` over the face under it (the panel, a floating thing); returns its
