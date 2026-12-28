@@ -158,10 +158,12 @@ fn round_dial(app: &App, hot: &Hot, at: (f32, f32)) -> Option<f32> {
 pub fn press(app: &mut App, p: &mut Pointer) -> bool {
     app.ui.mode.used();
     let under = hit(app, p.at);
+    // nothing that was waited for comes under a button that is down
+    menu::hold(app);
     if let Some(m) = app.ui.menu.as_ref() {
         // in a sun, a click where it was asked for takes the chosen one, even where the edge has moved the
-        // centre away
-        if m.sun && (p.at.0 - m.at.0).hypot(p.at.1 - m.at.1) < 6.0 {
+        // centre away; once the pointer has left that spot, what is seen there is what is clicked
+        if m.sun && (p.at.0 - m.at.0).hypot(p.at.1 - m.at.1) < menu::SPOT && (!m.moved || under.is_none()) {
             activate(app, "m.c");
             return true;
         }
@@ -535,18 +537,14 @@ fn searching_focus(app: &App) -> bool {
 
 pub fn activate(app: &mut App, id: &str) {
     if let Some(entry) = id.strip_prefix("m.") {
-        if let Some(i) = entry.strip_prefix("p.").and_then(|n| n.parse().ok()) {
-            menu::take_parent(app, i);
+        if let Some(i) = entry.strip_prefix("s.").and_then(|n| n.parse().ok()) {
+            menu::take_sub(app, i);
         } else if let Ok(i) = entry.parse() {
             menu::take(app, i);
-        } else if entry == "b" {
-            menu::leave(app);
+        } else if entry == "b" || entry.starts_with("b.") {
+            menu::leave(app, false);
         } else if entry == "c" {
-            // the centre takes the chosen one
-            let n = menu::level(app).len();
-            if let Some(i) = app.ui.menu.as_ref().map(|m| m.chosen(n)) {
-                menu::take(app, i);
-            }
+            menu::take_chosen(app);
         }
         return;
     }
@@ -617,22 +615,20 @@ pub fn motion(app: &mut App, p: &mut Pointer, at: (f32, f32)) -> bool {
         None => {
             let shaping = app.ui.mode.on();
             let hover = hit(app, at).map(|h| h.id).filter(|i| interactive(i) || (shaping && mode::takes(i)));
-            if app.hover == hover {
-                return false;
+            // a menu hears every movement: it waits for the pointer to rest
+            let changed = app.ui.menu.is_some() && menu::point(app, at, hover.as_deref());
+            let fresh = app.hover != hover;
+            if fresh {
+                app.hover = hover;
             }
-            // in a list the pointer chooses; a sun keeps its chosen one at the right
-            let over = hover.as_deref().and_then(|h| h.strip_prefix("m.")?.parse::<usize>().ok());
-            if let Some(i) = over.filter(|_| app.ui.menu.as_ref().is_some_and(|m| !m.sun)) {
-                menu::choose(app, i);
-            }
-            app.hover = hover;
-            true
+            fresh || changed
         }
     }
 }
 
 pub fn leave(app: &mut App, p: &mut Pointer) -> bool {
     p.inside = false;
+    menu::hold(app);
     p.drag.is_none() && app.hover.take().is_some()
 }
 
@@ -650,7 +646,7 @@ pub fn wheel(app: &mut App, p: &mut Pointer, d: MouseScrollDelta) -> bool {
     app.ui.mode.used();
     // over a menu the wheel turns the menu and nothing else
     if app.ui.menu.is_some() {
-        menu::turn(app, -steps as i32);
+        menu::wheel(app, -steps as i32);
         return true;
     }
     let under = hit(app, p.at);
@@ -892,20 +888,23 @@ pub fn next_way(app: &mut App) {
 
 /// A key while a menu is open: it goes to the menu and nothing else.
 fn menu_key(app: &mut App, p: &Pointer, k: &Press) {
+    menu::keyboard(app);
     let Some(m) = app.ui.menu.as_ref() else { return };
     let list = menu::level(app);
-    let chosen = m.chosen(list.len());
-    let submenu = list.get(chosen).is_some_and(|e| !e.sub.is_empty());
+    let submenu = list.get(m.chosen(list.len())).is_some_and(|e| !e.sub.is_empty());
+    let entered = m.entered().is_some();
     match k.named {
-        Some(NamedKey::Escape) => _ = menu::leave(app) || menu::close(app),
-        Some(NamedKey::ArrowRight) if submenu => menu::take(app, chosen),
-        Some(NamedKey::ArrowLeft) if m.sub.is_some() => _ = menu::leave(app),
+        Some(NamedKey::Escape) => _ = menu::leave(app, true) || menu::close(app),
+        // into the submenu in sight, wherever the pointer brought it
+        Some(NamedKey::ArrowRight | NamedKey::Enter | NamedKey::Space) if menu::enter_shown(app) => {}
+        Some(NamedKey::ArrowRight) if submenu => menu::take_chosen(app),
+        Some(NamedKey::ArrowLeft) if entered => _ = menu::leave(app, true),
         Some(NamedKey::ContextMenu) => _ = menu::close(app),
         Some(NamedKey::F10) if p.mods.shift_key() => _ = menu::close(app),
         Some(NamedKey::ArrowUp | NamedKey::ArrowLeft) => menu::turn(app, -1),
         Some(NamedKey::ArrowDown | NamedKey::ArrowRight) => menu::turn(app, 1),
         Some(NamedKey::Tab) => menu::turn(app, if p.mods.shift_key() { -1 } else { 1 }),
-        Some(NamedKey::Enter | NamedKey::Space) => menu::take(app, chosen),
+        Some(NamedKey::Enter | NamedKey::Space) => menu::take_chosen(app),
         _ => {
             let Some(verb) = menu::verb_of(&k.ch) else { return };
             // how menus look can be changed while one is open

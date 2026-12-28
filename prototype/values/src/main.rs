@@ -38,7 +38,7 @@ pub struct Args {
 const USAGE: &str = "values-proto [--view settings|board|desk] [--presets DIR] [--set 1-5] [--night] [--accent NAME] [--reduced] [--no-glass] [--velvet]
     [--over NAME=V] [--num SECTION.KEY=V] [--win WxH] [--stats] [--bench]
     settings view: [--way flat|unfold|spill|tray] [--open GROUP,GROUP] [--search TEXT] [--focus ID] [--scroll N] [--compare] [--naming TEXT]
-        [--menu ID|surface] [--from X,Y] [--sub N] [--in-place] [--chosen N] [--menu-entries N] [--mode on|held]
+        [--menu ID|surface] [--from X,Y] [--sub N] [--in-place] [--chosen N] [--peek N] [--patience F] [--menu-entries N] [--mode on|held]
         [--away] [--card ID|surface] [--state N] [--more] [--from X,Y] [--shutting GROUP] [--progress 0..1]
     board: [--no-tuner] [--role ROLE]
     offscreen: --shot FILE.png [--look X,Y,ZOOM] [--tilt DEG] [--hover ID] [--press ID] | --measure [--at] | --measure-menus [--at] | --shimmer | --gpu
@@ -75,7 +75,7 @@ fn args() -> (Args, Rest, App) {
     let (mut glass, mut velvet) = (None, None);
     let mut it = list.into_iter();
     // a menu is opened on the page as it is, once all of it is known
-    let (mut pop, mut pop_at, mut pop_sub, mut pop_chosen) = (None, None, None, None);
+    let (mut pop, mut pop_at, mut pop_sub, mut pop_chosen, mut pop_peek) = (None, None, None, None, None);
     while let Some(k) = it.next() {
         let mut v = || it.next().unwrap_or_else(|| usage());
         let number = |s: &str| s.parse::<f32>().unwrap_or_else(|_| usage());
@@ -126,6 +126,8 @@ fn args() -> (Args, Rest, App) {
             "--sub" => pop_sub = Some(number(&v()) as usize),
             "--in-place" => app.ui.in_place = true,
             "--chosen" => pop_chosen = Some(number(&v()) as usize),
+            "--peek" => pop_peek = Some(number(&v()) as usize),
+            "--patience" => app.ui.patience = number(&v()),
             "--menu-entries" => app.ui.more_entries = number(&v()) as usize,
             "--shutting" => {
                 app.ui.shutting = v().split(',').map(|g| settings::GROUPS.iter().find(|x| x.id == g).unwrap_or_else(|| usage()).id).collect();
@@ -220,6 +222,11 @@ fn args() -> (Args, Rest, App) {
         }
         if let Some(i) = pop_chosen {
             menu::choose(&mut app, i);
+            menu::preview_level(&mut app);
+        }
+        // the submenu of an entry in sight, as resting on it shows it
+        if let Some(i) = pop_peek {
+            menu::show(&mut app, i);
         }
         // past its opening movement
         render::Renderer::frame(&mut app);

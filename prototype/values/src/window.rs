@@ -214,6 +214,10 @@ impl ApplicationHandler for Page {
     }
 
     fn new_events(&mut self, _: &ActiveEventLoop, cause: StartCause) {
+        // a menu's wait is over: its submenu comes or goes
+        if crate::menu::due(&mut self.app) {
+            self.redraw();
+        }
         // the meters' next step is one frame; other wake-ups draw nothing
         if matches!(cause, StartCause::ResumeTimeReached { .. }) && self.meters.is_some_and(|t| Instant::now() >= t) {
             self.meters = None;
@@ -228,7 +232,8 @@ impl ApplicationHandler for Page {
         } else if self.meters.is_none() {
             self.meters = Some(Instant::now() + Duration::from_secs_f32(1.0 / METER_HZ));
         }
-        let mut wake = self.meters;
+        // a menu that waits wakes the loop when it is over, and draws nothing meanwhile
+        let mut wake = self.meters.into_iter().chain(crate::menu::deadline(&self.app)).min();
         if self.args.stats {
             if self.stats.elapsed() >= Duration::from_secs(1) {
                 println!("frames {}", self.frames);

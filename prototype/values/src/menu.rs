@@ -11,6 +11,7 @@ use crate::menuview;
 use crate::scene::{Rect, Surface};
 use crate::settings;
 use crate::things;
+use std::time::{Duration, Instant};
 
 /// What an entry or a key does. The same verb is the same letter on every thing.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -224,16 +225,18 @@ pub fn entries(app: &App, thing: Option<&str>) -> Vec<Entry> {
     }
 }
 
-/// The entries of the level that is open: the menu's own, or those of its submenu. A submenu that takes a
-/// sun's place has a way back first; one that opens beside a list or on the ring round the disk needs none.
+/// The entries of the level the keys act on: the submenu that was gone into, else the menu's own.
 pub fn level(app: &App) -> Vec<Entry> {
     let Some(m) = app.ui.menu.as_ref() else { return Vec::new() };
-    let mut top = entries(app, m.thing.as_deref());
-    match m.sub {
-        None => top,
-        Some(i) if m.ring => top.swap_remove(i).sub,
-        Some(i) => under(top.swap_remove(i), m.sun || m.top_sun),
+    match m.entered() {
+        Some(_) => sub_list(app),
+        None => entries(app, m.thing.as_deref()),
     }
+}
+/// The entries of the submenu in sight; none without one.
+pub fn sub_list(app: &App) -> Vec<Entry> {
+    let Some((m, s)) = app.ui.menu.as_ref().and_then(|m| Some((m, m.sub.as_ref()?))) else { return Vec::new() };
+    under(entries(app, m.thing.as_deref()).swap_remove(s.of), matches!(s.form, Form::Place(_)))
 }
 /// The submenu of `e`, with the way back first where it takes the menu's place.
 fn under(e: Entry, back: bool) -> Vec<Entry> {
@@ -352,15 +355,19 @@ pub fn within_window(app: &App) -> bool {
 /// What a drawn part of the menu is.
 #[derive(Clone, Copy, PartialEq)]
 pub enum What {
-    /// An entry of the level that is open.
+    /// An entry of the menu's own disk or list, or of the submenu that took its place.
     Entry(usize),
-    /// An entry of a list that has its submenu open beside it.
-    Parent(usize),
+    /// An entry of the submenu in sight: on the ring round the disk, or beside the list.
+    Sub(usize),
+    /// An entry of the first disk behind a ring that was gone into: goes back to it.
+    Behind(usize),
     /// The centre of the sun.
     Centre,
     /// The disk under the words, between them: part of the menu, and takes nothing.
     Disk,
-    /// Anywhere on the first disk while the ring round it is open: goes back to it.
+    /// The same of the ring.
+    SubDisk,
+    /// The disk behind a ring that was gone into, between its words: goes back.
     First,
 }
 
@@ -379,9 +386,11 @@ impl Spot {
     pub fn id(&self) -> String {
         match self.what {
             What::Entry(i) => format!("m.{i}"),
-            What::Parent(i) => format!("m.p.{i}"),
+            What::Sub(i) => format!("m.s.{i}"),
+            What::Behind(i) => format!("m.b.{i}"),
             What::Centre => "m.c".into(),
             What::Disk => "m.d".into(),
+            What::SubDisk => "m.s".into(),
             What::First => "m.b".into(),
         }
     }
@@ -397,6 +406,48 @@ impl Spot {
     }
 }
 
+/// How long the pointer rests on an entry before its submenu comes, or another's goes.
+const POINT: f32 = 0.15;
+/// How long an entry stays level after a turn before its submenu comes: past the movement of the turn, so that
+/// turning on never flickers.
+const TURN: f32 = 0.3;
+/// The pointer rests while it stays this near where it stopped.
+const STILL: f32 = 3.0;
+/// This near to where a menu was asked for, the pointer that has not left it since means the centre.
+pub const SPOT: f32 = 6.0;
+
+/// Where a submenu lies.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Form {
+    /// On a ring round the menu's disk, which stands.
+    Ring,
+    /// Beside a list.
+    Beside,
+    /// In the menu's place, with "Back" first: a sun or a list. It cannot be in sight without being gone into.
+    Place(bool),
+}
+
+/// The submenu that is in sight.
+pub struct Sub {
+    /// The entry it belongs to.
+    pub of: usize,
+    /// Its own chosen entry, as `Menu::turn`.
+    pub turn: i32,
+    /// Gone into: the keys and the wheel act on it. Else it is only shown.
+    pub entered: bool,
+    /// Gone into, and the pointer is back on the menu's own disk or list, which has the wheel meanwhile.
+    pub back: bool,
+    pub form: Form,
+}
+
+/// What is to be in sight when a wait is over.
+struct Wait {
+    until: Instant,
+    /// The submenu of this entry, or none.
+    open: Option<usize>,
+    by_pointer: bool,
+}
+
 /// The open menu.
 pub struct Menu {
     pub thing: Option<String>,
@@ -404,24 +455,36 @@ pub struct Menu {
     pub at: (f32, f32),
     /// The thing's bounds on the window: left, top, right, bottom.
     pub seat: Option<Rect>,
-    /// The chosen entry is `turn` modulo the count; it runs on, so that the sun turns the short way.
+    /// The chosen entry of the menu's own disk or list is `turn` modulo the count; it runs on, so that the sun
+    /// turns the short way.
     pub turn: i32,
-    /// The level that is open is a sun; so is, or would be, the menu's own.
+    /// The menu's own form is a sun.
     pub sun: bool,
-    pub top_sun: bool,
-    /// The entry whose submenu is open.
-    pub sub: Option<usize>,
-    /// The submenu lies on a ring round the menu's disk, which stands still turned to its entry; else the
-    /// submenu takes the menu's place in a sun, or opens beside a list.
-    pub ring: bool,
-    /// Where the menu's own disk was turned to when the ring opened.
-    pub before: i32,
+    pub sub: Option<Sub>,
+    wait: Option<Wait>,
+    /// Where the pointer last stopped.
+    rest: (f32, f32),
+    /// The pointer has left the spot the menu was asked for.
+    pub moved: bool,
     /// What was drawn, for the pointer.
     pub spots: Vec<Spot>,
 }
 impl Menu {
+    /// The submenu, if it was gone into.
+    pub fn entered(&self) -> Option<&Sub> {
+        self.sub.as_ref().filter(|s| s.entered)
+    }
+    /// Which of the `n` entries of the level the keys act on is chosen.
     pub fn chosen(&self, n: usize) -> usize {
-        self.turn.rem_euclid(n.max(1) as i32) as usize
+        self.entered().map_or(self.turn, |s| s.turn).rem_euclid(n.max(1) as i32) as usize
+    }
+    /// The level the keys act on is a sun.
+    pub fn is_sun(&self) -> bool {
+        match self.entered().map(|s| s.form) {
+            None | Some(Form::Ring) => self.sun,
+            Some(Form::Beside) => false,
+            Some(Form::Place(sun)) => sun,
+        }
     }
 }
 
@@ -458,60 +521,133 @@ pub fn open(app: &mut App, thing: Option<&str>, at: Option<(f32, f32)>) {
     let turn = if sun { last.and_then(|v| list.iter().position(|e| is(e, v) && e.on)).unwrap_or(0) as i32 } else { 0 };
     app.anim.forget("menu");
     app.anim.forget("mv.");
-    app.ui.menu = Some(Menu { thing: thing.map(str::to_owned), at, seat, turn, sun, top_sun: sun, sub: None, ring: false, before: 0, spots: Vec::new() });
+    app.ui.menu = Some(Menu { thing: thing.map(str::to_owned), at, seat, turn, sun, sub: None, wait: None, rest: at, moved: false, spots: Vec::new() });
     (app.hover, app.pressed) = (None, None);
+    preview_level(app);
 }
+
+// ---- the submenu: shown, gone into, left ----
 
 /// The form of the submenu of entry `i`: on a ring round a sun where that fits, else its own form in the
-/// menu's place; beside a list a list. Returns whether it is a sun, and whether on the ring.
-fn below(app: &mut App, i: usize, top_sun: bool, form: f32) -> (bool, bool) {
-    let Some(m) = app.ui.menu.as_ref() else { return (false, false) };
-    if !top_sun {
-        return (false, false);
-    }
-    let first = entries(app, m.thing.as_deref());
-    let e = entries(app, m.thing.as_deref()).swap_remove(i);
-    if menuview::suits_ring(app, &first, i, &e.sub, form) {
-        return (true, true);
-    }
-    let list = under(e, true);
-    (menuview::suits(app, &list, form), false)
+/// menu's place; beside a list a list. None for an entry that has none, or is off.
+fn form_of(app: &mut App, i: usize, own_sun: bool, form: f32) -> Option<Form> {
+    let thing = app.ui.menu.as_ref()?.thing.clone();
+    let first = entries(app, thing.as_deref());
+    let e = entries(app, thing.as_deref()).into_iter().nth(i).filter(|e| e.on && !e.sub.is_empty())?;
+    Some(if !own_sun {
+        Form::Beside
+    } else if menuview::suits_ring(app, &first, &e.sub, form) {
+        Form::Ring
+    } else {
+        let list = under(e, true);
+        Form::Place(menuview::suits(app, &list, form))
+    })
 }
 
-/// Forgets how the dials were turned and what they showed: the next level starts where it is.
+/// Forgets how the submenu was turned and what it showed: the next one starts where it is.
 fn settle(app: &mut App) {
-    for id in ["menu.turn", "menu.first", "menu.ring", "mv."] {
+    for id in ["menu.sub", "menu.ring", "mv."] {
         app.anim.forget(id);
     }
-    (app.hover, app.pressed) = (None, None);
 }
 
-/// Opens the submenu of entry `i` of the menu's own level, on the one in use.
-fn enter(app: &mut App, i: usize) {
-    let Some(m) = app.ui.menu.as_ref() else { return };
-    let (top_sun, before) = (m.top_sun, m.turn);
-    if entries(app, m.thing.as_deref()).get(i).is_none_or(|e| e.sub.is_empty()) {
+/// The submenu of entry `i`, on the one in use, not yet gone into.
+fn sub_of(app: &mut App, i: usize) -> Option<Sub> {
+    let (sun, thing) = app.ui.menu.as_ref().map(|m| (m.sun, m.thing.clone()))?;
+    let form = form_of(app, i, sun, app.habit.form)?;
+    let list = under(entries(app, thing.as_deref()).swap_remove(i), matches!(form, Form::Place(_)));
+    let start = list.iter().position(|e| e.mark).or_else(|| list.iter().position(|e| e.verb != Verb::Back)).unwrap_or(0);
+    Some(Sub { of: i, turn: start as i32, entered: false, back: false, form })
+}
+
+/// Puts the submenu of entry `i` in sight, without going into it; none in sight for an entry that has none, or
+/// whose submenu would take the menu's place.
+pub fn show(app: &mut App, i: usize) {
+    if app.ui.menu.as_ref().is_some_and(|m| m.sub.as_ref().is_some_and(|s| s.of == i)) {
         return;
     }
-    let (sun, ring) = below(app, i, top_sun, app.habit.form);
+    let sub = sub_of(app, i).filter(|s| !matches!(s.form, Form::Place(_)));
+    hide(app);
     if let Some(m) = app.ui.menu.as_mut() {
-        (m.sub, m.sun, m.ring, m.before) = (Some(i), sun, ring, before);
+        m.sub = sub;
     }
-    let list = level(app);
-    let start = list.iter().position(|e| e.mark).or_else(|| list.iter().position(|e| e.verb != Verb::Back)).unwrap_or(0);
+}
+fn hide(app: &mut App) {
     if let Some(m) = app.ui.menu.as_mut() {
-        m.turn = start as i32;
+        m.sub = None;
     }
     settle(app);
 }
 
-/// Back from a submenu, its entry chosen again. False where none was open.
-pub fn leave(app: &mut App) -> bool {
-    let Some(m) = app.ui.menu.as_mut() else { return false };
-    let Some(i) = m.sub.take() else { return false };
-    (m.turn, m.sun, m.ring) = (i as i32, m.top_sun, false);
-    settle(app);
+/// In a sun, what is level shows its submenu at once. A list opens no submenu until it is asked to.
+pub fn preview_level(app: &mut App) {
+    let Some(m) = app.ui.menu.as_mut() else { return };
+    m.wait = None;
+    if !m.sun || m.entered().is_some() {
+        return;
+    }
+    let turn = m.turn;
+    let n = level(app).len();
+    show(app, turn.rem_euclid(n.max(1) as i32) as usize);
+}
+
+/// Goes into the submenu of entry `i`, which may be in sight already.
+fn enter(app: &mut App, i: usize) {
+    let shown = app.ui.menu.as_ref().is_some_and(|m| m.sub.as_ref().is_some_and(|s| s.of == i));
+    let sub = if shown { None } else { sub_of(app, i) };
+    if let Some(sub) = sub {
+        hide(app);
+        if let Some(m) = app.ui.menu.as_mut() {
+            m.sub = Some(sub);
+        }
+    } else if !shown {
+        return;
+    }
+    let Some(m) = app.ui.menu.as_mut() else { return };
+    m.wait = None;
+    if let Some(s) = m.sub.as_mut() {
+        (s.entered, s.back) = (true, false);
+        // another level in the same place: what was pointed at is gone
+        if matches!(s.form, Form::Place(_)) {
+            (app.hover, app.pressed) = (None, None);
+        }
+    }
+}
+
+/// Goes into the submenu that is only in sight. False where there is none.
+pub fn enter_shown(app: &mut App) -> bool {
+    let Some(i) = app.ui.menu.as_ref().and_then(|m| m.sub.as_ref().filter(|s| !s.entered).map(|s| s.of)) else { return false };
+    enter(app, i);
     true
+}
+
+/// Back from a submenu that was gone into. By the keys its entry is chosen again; a click turns nothing under
+/// the pointer. The submenu stays in sight where its entry is level. False where none was gone into.
+pub fn leave(app: &mut App, by_keys: bool) -> bool {
+    let Some(m) = app.ui.menu.as_mut() else { return false };
+    let Some(s) = m.sub.as_mut().filter(|s| s.entered) else { return false };
+    (s.entered, s.back) = (false, false);
+    let (of, place) = (s.of, matches!(s.form, Form::Place(_)));
+    m.wait = None;
+    if by_keys || place {
+        m.turn = of as i32;
+    }
+    let turn = m.turn;
+    let n = level(app).len();
+    if place || turn.rem_euclid(n.max(1) as i32) as usize != of {
+        hide(app);
+    }
+    if place {
+        (app.hover, app.pressed) = (None, None);
+    }
+    rename_hover(app);
+    true
+}
+/// The disk that was behind is the menu's own again, and so is what is pointed at on it.
+fn rename_hover(app: &mut App) {
+    if let Some(i) = app.hover.as_deref().and_then(|h| h.strip_prefix("m.b.")) {
+        app.hover = Some(format!("m.{i}"));
+    }
 }
 
 /// The form of an open menu changes under it: from a list to a sun or back. The setting returns to automatic
@@ -522,27 +658,36 @@ fn reshape(app: &mut App) {
         app.set_value(setting, (app.habit.form + 1.0) % 3.0);
         return;
     };
-    let (shown, sub, thing) = (m.sun, m.sub, m.thing.clone());
+    let (shown, entered, thing) = (m.is_sun(), m.entered().map(|s| s.of), m.thing.clone());
     let was = level(app);
     let chosen = was.get(m.chosen(was.len())).map(|e| e.verb);
-    // the forms of both levels under a setting of `form`
+    // the forms of the menu and of the level that is open under a setting of `form`
     let forms = |app: &mut App, form: f32| {
         let top = entries(app, thing.as_deref());
-        let top_sun = menuview::suits(app, &top, form);
-        let (sun, ring) = sub.map_or((top_sun, false), |i| below(app, i, top_sun, form));
-        (top_sun, sun, ring)
+        let own = menuview::suits(app, &top, form);
+        let sun = match entered.and_then(|i| form_of(app, i, own, form)) {
+            Some(Form::Beside) => false,
+            Some(Form::Place(sun)) => sun,
+            _ => own,
+        };
+        (own, sun)
     };
     let form = if forms(app, 2.0).1 != shown { 2.0 } else { f32::from(u8::from(!shown)) };
     app.set_value(setting, form);
-    let (top_sun, sun, ring) = forms(app, form);
+    let (own, _) = forms(app, form);
+    hide(app);
     if let Some(m) = app.ui.menu.as_mut() {
-        (m.sun, m.top_sun, m.ring) = (sun, top_sun, ring);
+        m.sun = own;
+        m.turn = entered.map_or(m.turn, |i| i as i32);
+    }
+    if let Some(i) = entered {
+        enter(app, i);
     }
     let now = level(app);
-    if let Some(m) = app.ui.menu.as_mut() {
-        (m.turn, m.before) = (now.iter().position(|e| Some(e.verb) == chosen).unwrap_or(0) as i32, sub.map_or(0, |i| i as i32));
-    }
-    settle(app);
+    let at = now.iter().position(|e| Some(e.verb) == chosen).unwrap_or(0);
+    choose(app, at);
+    preview_level(app);
+    (app.hover, app.pressed) = (None, None);
 }
 
 pub fn close(app: &mut App) -> bool {
@@ -553,70 +698,266 @@ pub fn close(app: &mut App) -> bool {
     open
 }
 
-/// Whether the open level's fan has a first and a last entry: one that fills the circle goes round.
+// ---- turning and choosing ----
+
+/// Whether the fan of the level the keys act on has a first and a last entry: one that fills the circle goes
+/// round.
 fn ends(app: &mut App, list: &[Entry]) -> bool {
-    let round = app.ui.menu.as_ref().filter(|m| m.ring).and_then(|m| m.sub.map(|i| (m.thing.clone(), i)));
+    let round = app.ui.menu.as_ref().filter(|m| m.entered().is_some_and(|s| s.form == Form::Ring)).map(|m| m.thing.clone());
     let size = match round {
-        Some((thing, i)) => {
+        Some(thing) => {
             let first = entries(app, thing.as_deref());
-            menuview::ring_size(app, &first, i)
+            menuview::ring_size(app, &first)
         }
         None => FIRST,
     };
     !menuview::fan_of(list, size).wraps()
 }
 
-/// The arrows and the wheel: `by` entries further, round and round.
+/// The arrows and Tab: `by` entries further on the level they act on. A submenu only in sight goes as soon as
+/// another entry is level, and that one's comes after a moment.
 pub fn turn(app: &mut App, by: i32) {
     let list = level(app);
+    let n = list.len().max(1) as i32;
     // a fan that does not fill the circle stops at its ends
     let ends = ends(app, &list);
-    if let Some(m) = app.ui.menu.as_mut() {
-        m.turn = if m.sun && ends { (m.chosen(list.len()) as i32 + by).clamp(0, list.len() as i32 - 1) } else { m.turn + by };
+    let Some(m) = app.ui.menu.as_mut() else { return };
+    let sun = m.is_sun();
+    let was = m.chosen(list.len());
+    let to = if sun && ends { (was as i32 + by).clamp(0, n - 1) } else { m.entered().map_or(m.turn, |s| s.turn) + by };
+    if let Some(s) = m.sub.as_mut().filter(|s| s.entered) {
+        (s.turn, s.back) = (to, false);
+        return;
+    }
+    m.turn = to;
+    let now = m.chosen(list.len());
+    if now == was {
+        return;
+    }
+    let open = (!list[now].sub.is_empty() && list[now].on).then_some(now);
+    m.wait = open.map(|_| Wait { until: wait_of(app.ui.patience, TURN), open, by_pointer: false });
+    if m.sub.is_some() {
+        hide(app);
+    }
+}
+fn wait_of(patience: f32, seconds: f32) -> Instant {
+    Instant::now() + Duration::from_secs_f32(seconds * patience)
+}
+
+/// The wheel turns the disk the pointer is on; elsewhere the one gone into last.
+pub fn wheel(app: &mut App, by: i32) {
+    if let Some(s) = app.ui.menu.as_mut().and_then(|m| m.sub.as_mut()).filter(|s| s.back) {
+        (s.entered, s.back) = (false, false);
+        rename_hover(app);
+    }
+    turn(app, by);
+}
+
+/// A key: it acts on what was gone into, wherever the pointer is, and nothing the pointer waited for comes.
+pub fn keyboard(app: &mut App) {
+    let Some(m) = app.ui.menu.as_mut() else { return };
+    m.wait.take_if(|w| w.by_pointer);
+    if let Some(s) = m.sub.as_mut() {
+        s.back = false;
     }
 }
 
-/// Makes entry `i` the chosen one, the short way round where the level goes round.
+/// Makes entry `i` of the level the keys act on the chosen one, the short way round where it goes round.
 pub fn choose(app: &mut App, i: usize) {
     let list = level(app);
     let n = list.len().max(1) as i32;
     let ends = ends(app, &list);
-    if let Some(m) = app.ui.menu.as_mut() {
-        let d = (i as i32 - m.turn).rem_euclid(n);
-        m.turn = if m.sun && ends { i as i32 } else { m.turn + if d > n / 2 { d - n } else { d } };
+    let Some(m) = app.ui.menu.as_mut() else { return };
+    let sun = m.is_sun();
+    let own = m.entered().is_none();
+    let was = m.entered().map_or(m.turn, |s| s.turn);
+    let d = (i as i32 - was).rem_euclid(n);
+    let to = if sun && ends { i as i32 } else { was + if d > n / 2 { d - n } else { d } };
+    match m.sub.as_mut().filter(|s| s.entered) {
+        Some(s) => s.turn = to,
+        None => m.turn = to,
+    }
+    if own && m.sub.as_ref().is_some_and(|s| s.of != i) {
+        hide(app);
     }
 }
 
-/// Chooses entry `i` of the level that is open. One that is off does nothing.
+// ---- the pointer and the waits ----
+
+/// The part of a menu under the pointer.
+enum Part {
+    /// The menu's own disk or list, and the entry there.
+    Own(Option<usize>),
+    /// The submenu in sight.
+    Sub(Option<usize>),
+    Centre,
+    /// None of the menu.
+    Beside,
+}
+fn part(id: Option<&str>) -> Part {
+    let number = |s: &str| s.parse::<usize>().ok();
+    let Some(rest) = id.and_then(|i| i.strip_prefix("m.")) else { return Part::Beside };
+    match rest.split_once('.') {
+        Some(("s", i)) => Part::Sub(number(i)),
+        Some((_, i)) => Part::Own(number(i)),
+        None if rest == "c" => Part::Centre,
+        None if rest == "s" => Part::Sub(None),
+        None => Part::Own(number(rest)),
+    }
+}
+
+/// The pointer is now at `at`, on the part `id`; `app.hover` still holds the part it was on. Moving onto a
+/// submenu goes into it; resting on an entry puts its submenu in sight, or takes another's away. True if the
+/// page must be drawn again.
+pub fn point(app: &mut App, at: (f32, f32), id: Option<&str>) -> bool {
+    // an entry is the same place with its disk behind a ring or not
+    let place_of = |id: &str| id.replacen("m.b.", "m.", 1);
+    let fresh = app.hover.as_deref() != id;
+    let came = app.hover.as_deref().map(place_of) != id.map(place_of);
+    let Some(m) = app.ui.menu.as_mut() else { return false };
+    let far = |a: (f32, f32), b: (f32, f32), d: f32| (a.0 - b.0).hypot(a.1 - b.1) > d;
+    if !m.moved {
+        if !far(at, m.at, SPOT) {
+            return false;
+        }
+        m.moved = true;
+    }
+    let stopped_here = !fresh && !far(at, m.rest, STILL);
+    if !stopped_here {
+        m.rest = at;
+    }
+    let (sun, place) = (m.is_sun(), matches!(m.entered().map(|s| s.form), Some(Form::Place(_))));
+    let by_pointer = |w: &Wait| w.by_pointer;
+    match part(id) {
+        // a submenu in the menu's place is the menu to the pointer
+        Part::Own(i) if place => {
+            if let (false, true, Some(i), Some(s)) = (sun, fresh, i, m.sub.as_mut()) {
+                s.turn = i as i32;
+                return true;
+            }
+        }
+        Part::Own(i) => {
+            let mut changed = false;
+            // only coming onto it gives it the wheel: going in by a click on an entry leaves the pointer there
+            if let Some(s) = m.sub.as_mut().filter(|s| s.entered && came) {
+                changed = !s.back;
+                s.back = true;
+            }
+            let Some(i) = i else {
+                m.wait.take_if(|w| by_pointer(w));
+                return changed;
+            };
+            // in a list the pointer chooses; a sun keeps its chosen one at the right
+            if !m.sun && fresh {
+                changed |= m.turn != i as i32;
+                m.turn = i as i32;
+            }
+            if stopped_here {
+                return changed;
+            }
+            let (own_sun, shown) = (m.sun, m.sub.as_ref().map(|s| s.of));
+            let opens = form_of(app, i, own_sun, app.habit.form).is_some_and(|f| !matches!(f, Form::Place(_)));
+            let open = opens.then_some(i);
+            let until = wait_of(app.ui.patience, POINT);
+            let Some(m) = app.ui.menu.as_mut() else { return changed };
+            if open == shown {
+                // nothing to do, and nothing that was on its way either, unless a turn asked for it
+                m.wait.take_if(|w| w.by_pointer || open.is_some());
+            } else {
+                m.wait = Some(Wait { until, open, by_pointer: true });
+            }
+            return changed;
+        }
+        Part::Sub(i) => {
+            let Some(s) = m.sub.as_mut() else { return false };
+            let mut changed = !s.entered || s.back;
+            (s.entered, s.back) = (true, false);
+            if let (false, Some(i)) = (m.sun, i) {
+                changed |= s.turn != i as i32;
+                s.turn = i as i32;
+            }
+            m.wait = None;
+            return changed;
+        }
+        // on neither disk: the wheel is with the one gone into last
+        Part::Centre | Part::Beside => {
+            m.wait.take_if(|w| by_pointer(w));
+            if let Some(s) = m.sub.as_mut() {
+                return std::mem::take(&mut s.back);
+            }
+        }
+    }
+    false
+}
+
+/// A button went down, or the pointer left the window: nothing on its way comes under it.
+pub fn hold(app: &mut App) {
+    if let Some(m) = app.ui.menu.as_mut() {
+        m.wait = None;
+    }
+}
+
+/// When the wait that is running ends.
+pub fn deadline(app: &App) -> Option<Instant> {
+    app.ui.menu.as_ref()?.wait.as_ref().map(|w| w.until)
+}
+
+/// Does what was waited for, once the wait is over. True if the page must be drawn again.
+pub fn due(app: &mut App) -> bool {
+    if deadline(app).is_none_or(|t| Instant::now() < t) {
+        return false;
+    }
+    let Some(wait) = app.ui.menu.as_mut().and_then(|m| m.wait.take()) else { return false };
+    match wait.open {
+        Some(i) => show(app, i),
+        None => hide(app),
+    }
+    rename_hover(app);
+    true
+}
+
+// ---- taking ----
+
+/// Chooses entry `i` of the menu's own disk or list, or of the submenu that took its place. One that is off does
+/// nothing.
 pub fn take(app: &mut App, i: usize) {
-    let Some(e) = level(app).into_iter().nth(i).filter(|e| e.on) else { return };
+    let Some(m) = app.ui.menu.as_ref() else { return };
+    let place = matches!(m.entered().map(|s| s.form), Some(Form::Place(_)));
+    let list = if place { sub_list(app) } else { entries(app, m.thing.as_deref()) };
+    let Some(e) = list.into_iter().nth(i).filter(|e| e.on) else { return };
     match e.verb {
-        Verb::Back => _ = leave(app),
+        Verb::Back => _ = leave(app, true),
         _ if !e.sub.is_empty() => enter(app, i),
         verb => finish(app, verb),
     }
 }
 
-/// An entry of a list whose submenu is open beside it.
-pub fn take_parent(app: &mut App, i: usize) {
-    let Some(m) = app.ui.menu.as_ref() else { return };
-    let sub = m.sub;
-    let Some(e) = entries(app, m.thing.as_deref()).into_iter().nth(i).filter(|e| e.on) else { return };
-    if e.sub.is_empty() {
+/// An entry of the submenu in sight is taken at once, gone into or not.
+pub fn take_sub(app: &mut App, i: usize) {
+    if let Some(e) = sub_list(app).into_iter().nth(i).filter(|e| e.on) {
         finish(app, e.verb);
-    } else {
-        // its own entry closes the submenu again
-        leave(app);
-        if sub != Some(i) {
-            enter(app, i);
-        }
+    }
+}
+
+/// The centre, or Enter: the chosen entry of the level the keys act on.
+pub fn take_chosen(app: &mut App) {
+    let n = level(app).len();
+    if let Some(i) = app.ui.menu.as_ref().map(|m| m.chosen(n)) {
+        take_level(app, i);
+    }
+}
+fn take_level(app: &mut App, i: usize) {
+    let Some(m) = app.ui.menu.as_ref() else { return };
+    match m.entered().map(|s| s.form) {
+        Some(Form::Ring | Form::Beside) => take_sub(app, i),
+        _ => take(app, i),
     }
 }
 
 /// The entry with this key, on the level that is open or anywhere in the menu. False if the menu has none.
 pub fn take_key(app: &mut App, verb: Verb) -> bool {
     if let Some(i) = level(app).iter().position(|e| e.verb == verb) {
-        take(app, i);
+        take_level(app, i);
         return true;
     }
     let Some(m) = app.ui.menu.as_ref() else { return false };

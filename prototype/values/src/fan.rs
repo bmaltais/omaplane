@@ -99,16 +99,16 @@ impl Fan {
         out
     }
     /// How far from the centre the fan reaches, whichever entry is chosen: left, top, right, bottom. `reach`:
-    /// the outer radius.
-    pub fn room(&self, reach: f32) -> [f32; 4] {
+    /// the outer radius; `axis`: the angle the chosen one lies at.
+    pub fn room(&self, reach: f32, axis: f32) -> [f32; 4] {
         let most = self.span() + END * self.step();
         let most = if self.wraps() { PI } else { most.min(PI) };
         let mut room = [-self.size.centre, -self.size.centre, self.size.centre, self.size.centre];
-        for a in [-most, most, -PI, -PI * 0.5, 0.0, PI * 0.5, PI] {
-            if a.abs() <= most {
-                let (s, c) = a.sin_cos();
-                room = [room[0].min(reach * c), room[1].min(reach * s), room[2].max(reach * c), room[3].max(reach * s)];
-            }
+        // the arc's two ends, and where it passes level or upright
+        let passed = [-PI, -PI * 0.5, 0.0, PI * 0.5].into_iter().filter(|a| ((a - axis + PI).rem_euclid(TAU) - PI).abs() <= most);
+        for a in passed.chain([axis - most, axis + most]) {
+            let (s, c) = a.sin_cos();
+            room = [room[0].min(reach * c), room[1].min(reach * s), room[2].max(reach * c), room[3].max(reach * s)];
         }
         room
     }
