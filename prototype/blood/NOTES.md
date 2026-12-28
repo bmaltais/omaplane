@@ -205,7 +205,9 @@ port's.
 **Cost of a dial turn** (500 frames, three runs each, other work on the machine): building 2.3-2.9 before, 8.3-8.4
 µs with text (318 quads against 75); all processor time 46-53 to 55-58 µs; card 95-104 to 100-101 µs. The ink
 layer is built whole, from kept glyphs: nothing is shaped, rasterised or sent to the atlas again. A frame
-allocates nothing once its strings have been seen; a value shown for the first time costs 2 to 5 allocations.
+allocates nothing once its strings have been seen; a value shown for the first time costs 2 to 5 allocations. In a window,
+one quick run of `speed.sh` (provisional): first frame 226 ms against the first port's 221, private memory 47
+against 44 MiB, no frame at rest.
 
 **Tried with one string each** (`--say "שלום עולם · こんにちは"`): Hebrew comes out right to left from Liberation
 Sans, Japanese from Noto CJK (CFF outlines on the leaning panel), both found by fontconfig.

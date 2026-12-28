@@ -25,7 +25,7 @@ for theme in day night; do
   magick "$tmp/diff.png" -evaluate multiply 32 -negate "$out/diff-$theme.png"
   # the title, a key's label (both pictures of glyphs) and a leaning panel's value (outlines)
   for who in rust blood; do
-    for piece in 200x24+22+8 72x28+1141+664 48x22+860+444; do
+    for piece in 216x24+22+8 72x28+1141+664 48x22+860+444; do
       magick "$out/$who-$theme.png" -crop "$piece" +repage -sample 600% "$tmp/$who-${piece%%x*}-${piece##*+}.png"
     done
     magick "$tmp/$who"-200-8.png "$tmp/$who"-72-664.png "$tmp/$who"-48-444.png -background magenta -splice 12x0 +append "$tmp/$who-row.png"
