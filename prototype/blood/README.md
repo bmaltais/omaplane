@@ -248,3 +248,9 @@ own parts, and the fading quad cut to the search's rectangle.
 | `src/window.blood` | xdg toplevel, pointer, keys, straight on libwayland-client and libxkbcommon |
 | `src/window_tests.blood` | its C structs and protocol lists against the headers and `wayland-scanner` |
 | `tools/pointer.c`, `c/gen` | the checks' virtual pointer (a test tool, still C, with `wayland-scanner` output) |
+
+## On another computer
+
+`tools/publish.sh` puts the built desk in `~/.local/share/omaplane-latest`, once the checks have passed. A copy of
+that folder on another x86-64 Omarchy computer runs with `start.sh`, which first fetches what is newer over ssh
+(`update.sh` alone does only that, `start.sh --no-update` skips it).
