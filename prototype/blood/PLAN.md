@@ -4,8 +4,8 @@ Owner: "don't over improve blood for speed, we can always do that later. Let's k
 current rust can do." Speed work stops after the first table; ideas are kept in `prototype/blood/NOTES.md`.
 
 Branch `prototype/blood`, one step per agent, each ending in something to run and a picture comparison with the Rust:
-1. **Text:** shaping, sharp small text, numbers that change; then the desk is complete.
-2. **The four looks, day and night, accents, materials** (glass, velvet), read from the same set files.
+1. **Text:** shaping, sharp small text, numbers that change; then the desk is complete. *Done.*
+2. **The four looks, day and night, accents, materials** (glass, velvet), read from the same set files. *Done.*
 3. **Movement:** presses, pointing, settling, reduced motion; keyboard control of the desk; lean and zoom.
 4. **The board and the other parts** (switch, slider, field...), so that every role exists.
 5. **Settings:** the one table, search, undo, presets, the panel, cards on the things, the sun of light.
