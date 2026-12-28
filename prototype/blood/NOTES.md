@@ -232,29 +232,20 @@ PROVISIONAL):
 - `@derive(abi.C)` writes a structure's C form with its offsets: the layout test is a few lines a structure.
 - No `include_str` or `include_bytes`: the SPIR-V is a generated `const` array (27 000 words build in 1 s).
 
-**Importing an app's picture (dmabuf with a modifier)** would still need:
-
-- device extensions `VK_KHR_external_memory_fd`, `VK_EXT_external_memory_dma_buf`,
-  `VK_EXT_image_drm_format_modifier`, `VK_EXT_queue_family_foreign`, and `VK_KHR_external_semaphore_fd` for
-  explicit sync (all listed by this driver);
-- asking which modifiers the card takes for each format (`vkGetPhysicalDeviceFormatProperties2`,
-  `vkGetPhysicalDeviceImageFormatProperties2`), to tell the apps (`linux-dmabuf`);
-- an image made from the app's planes (`VkImageDrmFormatModifierExplicitCreateInfoEXT`), its memory imported
-  from the file descriptor (`vkGetMemoryFdPropertiesKHR`, `VkImportMemoryFdInfoKHR`, dedicated), and a
-  barrier that takes it over from the foreign queue;
-- waiting for the app to have finished drawing (a sync file from the dmabuf, or `linux-drm-syncobj`) and
-  telling it when we are done;
-- DRM fourcc to `VkFormat`, and in the shader a binding and a quad kind that show such a picture, with a
-  descriptor for each window (today the set is written once).
-
 **Not verified:** Intel and AMD; a real outdated or lost surface (the code for it ran only when forced, a new
 surface before every picture); suspend; a window hidden for long; Hyprland, and no person has seen the window;
 the staging region filling up (`Card.flush` never ran); scale other than 1.
 
 ## Apps' pictures on the card (2026-12-28)
 
-`src/gpu_dmabuf.blood` imports them; a picture reaches the desk only once the app has drawn it (the host waits,
-`tools/card.sh`). How far it is and what is missing: `../host/NOTES.md`.
+`src/gpu_dmabuf.blood` imports them; a picture reaches the desk only once the app has drawn it (the host waits).
+`tools/card.sh`, parts side by side in hidden sways, about 30 s: a late and a never finished drawing, a client
+that breaks every rule, 1000 pictures and a kill (no descriptor or card memory stays), a cropped and stretched
+picture. Under `tools/validate.sh` it takes about 70 s under load and says nothing. How far it is and what is
+missing: `../host/NOTES.md`. mpv and Chromium on the card are **not tried yet**.
+
+`tools/headless.sh` ends everything started in its session on every way out (sway has a capability, so it is
+ended by its number). On a shared machine run the checks with `JOBS=3` (the pictures' jobs on the card).
 
 ## Settings without their display (2026-12-28, `prototype/blood-settings`, against the Rust at ff3a81a)
 
