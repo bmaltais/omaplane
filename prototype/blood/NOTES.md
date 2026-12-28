@@ -263,3 +263,24 @@ MSAA sample). Blood at b76fc99 draws the same from a set file with those numbers
   killing the desk (not closing it) leaves the socket file, which the next start takes over.
 - **Cost of an app frame** on this machine, typing in a terminal: processor about 0.2 ms, card under 1 ms;
   a whole new 700x480 picture about 2 ms and 4 ms.
+
+## Shadows on apps (2026-12-28, `prototype/blood-shade`)
+
+- **The app's surface is a material:** its colour is the picture, and one number (`AppSurface.glow`) says how
+  much of it is its own light; "Shadows on apps" (`app.shadows`, only in Blood) is that from the other side.
+  Roughness, a sheen or a glass cover would join that struct (pushed to the shader, so no caller changes).
+- **The same shadow as the slab's top** because it is the same code: `fs_app_lit` calls common.wgsl's `occlude`
+  at the slab top's height (cast and contact shadow), and dims the colour in linear light by what that leaves
+  of a level face's light. No glint, no dither, no change where nothing is in the way. Shared WGSL untouched.
+- **Cost:** `Scene.casts` says where the desk can throw a shadow (footprint swept away from the sun); only that
+  part of a picture uses the shadow shader, the rest is the quad and shader of before. Anything new that stands
+  higher than a slab must be added there. Card time, 300 app frames, fast-clock 10th percentile, middle of 6
+  runs, before and after: 700x480 beside the desk 125 and 129 µs; a full screen away from it 124 and 127 µs;
+  a full screen beside it 144 and 143 µs. All within the noise (the card was shared; medians swung to 850 µs).
+- **Readability:** full shadow leaves about 76 % of a screen's light at 50 % (73 % Recessed), 52 % (46 %) at
+  100 %. Black on a mid grey at 4.5 falls to 3.5 to 3.7 at 50 %; 5.8 and more stays at 4.5 or more. Any
+  darkening takes a pair that is just 4.5 below it, so 50 % stands as asked.
+- **Left:** an app's own menu casts no shadow (the host drops a popup's geometry, so a GTK menu would cast from
+  its invisible margin, over the shadow it draws itself). Slabs cast none on each other: they are one height.
+  The value is not kept between runs (no habit is). A person has not judged it on their screen.
+
