@@ -37,8 +37,10 @@ struct OmpGpu {
     WGPURenderPipeline solid, ink;
     WGPUBindGroup bind;
     WGPUBuffer buf[BUFFERS], readback;
-    WGPUTexture msaa, depth, off;
-    WGPUTextureView msaa_view, depth_view, off_view;
+    /* still: the solid layer kept as a finished picture, its depth in `depth`, for frames where only ink changed */
+    WGPUTexture msaa, depth, off, still;
+    WGPUTextureView msaa_view, depth_view, off_view, still_view;
+    int solid_changed, still_ok;
     WGPUTextureFormat format;
     uint32_t w, h, n_index, n_ink;
     WGPUQuerySet queries;
@@ -74,6 +76,7 @@ static void targets(OmpGpu *g) {
     if (g->msaa) {
         wgpuTextureViewRelease(g->msaa_view), wgpuTextureRelease(g->msaa);
         wgpuTextureViewRelease(g->depth_view), wgpuTextureRelease(g->depth);
+        wgpuTextureViewRelease(g->still_view), wgpuTextureRelease(g->still);
         if (g->off) {
             wgpuTextureViewRelease(g->off_view), wgpuTextureRelease(g->off);
             wgpuBufferRelease(g->readback);
@@ -84,8 +87,14 @@ static void targets(OmpGpu *g) {
     t.usage = WGPUTextureUsage_RenderAttachment;
     t.sampleCount = 4;
     t.format = g->format;
+    t.usage = WGPUTextureUsage_RenderAttachment | WGPUTextureUsage_CopyDst;
     g->msaa = wgpuDeviceCreateTexture(g->device, &t);
     g->msaa_view = wgpuTextureCreateView(g->msaa, NULL);
+    t.usage = WGPUTextureUsage_RenderAttachment | WGPUTextureUsage_CopySrc;
+    g->still = wgpuDeviceCreateTexture(g->device, &t);
+    g->still_view = wgpuTextureCreateView(g->still, NULL);
+    t.usage = WGPUTextureUsage_RenderAttachment;
+    g->still_ok = 0;
     t.format = WGPUTextureFormat_Depth32Float;
     g->depth = wgpuDeviceCreateTexture(g->device, &t);
     g->depth_view = wgpuTextureCreateView(g->depth, NULL);
@@ -306,6 +315,7 @@ static void put(OmpGpu *g, int which, const void *data, size_t bytes) {
         exit(3);
     }
     if (bytes) wgpuQueueWriteBuffer(g->queue, g->buf[which], 0, data, bytes);
+    if (which != INKS) g->solid_changed = 1;
 }
 
 void omp_gpu_resize(uint64_t h, uint32_t w, uint32_t hh) {
@@ -336,6 +346,70 @@ void omp_gpu_ink(uint64_t h, const void *inks, size_t n) {
     g->n_ink = (uint32_t)n;
 }
 
+enum { SOLID = 1, INK = 2, KEEP = 4, OVER = 8 }; /* KEEP: store for later; OVER: onto what is there */
+enum { FIRST = 1, LAST = 2 };                  /* which of the frame's two timestamps the pass writes */
+struct Pass {
+    WGPUTextureView target, resolve;
+    WGPUColor canvas;
+    int what, stamp;
+};
+
+static void pass(OmpGpu *g, WGPUCommandEncoder e, struct Pass how) {
+    WGPURenderPassColorAttachment c = WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
+    c.view = how.target;
+    c.resolveTarget = how.resolve;
+    c.loadOp = how.what & OVER ? WGPULoadOp_Load : WGPULoadOp_Clear;
+    c.storeOp = how.what & KEEP ? WGPUStoreOp_Store : WGPUStoreOp_Discard;
+    c.clearValue = how.canvas;
+    WGPURenderPassDepthStencilAttachment d = WGPU_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
+    d.view = g->depth_view;
+    if (how.what & OVER) {
+        d.depthReadOnly = 1; /* the ink tests against the kept depth and writes none */
+    } else {
+        d.depthLoadOp = WGPULoadOp_Clear;
+        d.depthStoreOp = how.what & KEEP ? WGPUStoreOp_Store : WGPUStoreOp_Discard;
+        d.depthClearValue = 0.0f;
+    }
+    WGPURenderPassDescriptor pd = WGPU_RENDER_PASS_DESCRIPTOR_INIT;
+    pd.colorAttachmentCount = 1;
+    pd.colorAttachments = &c;
+    pd.depthStencilAttachment = &d;
+    WGPUPassTimestampWrites tw = WGPU_PASS_TIMESTAMP_WRITES_INIT;
+    if (g->timing) {
+        tw.querySet = g->queries;
+        tw.beginningOfPassWriteIndex = how.stamp & FIRST ? 0 : WGPU_QUERY_SET_INDEX_UNDEFINED;
+        tw.endOfPassWriteIndex = how.stamp & LAST ? 1 : WGPU_QUERY_SET_INDEX_UNDEFINED;
+        pd.timestampWrites = &tw;
+    }
+    WGPURenderPassEncoder p = wgpuCommandEncoderBeginRenderPass(e, &pd);
+    wgpuRenderPassEncoderSetBindGroup(p, 0, g->bind, 0, NULL);
+    if (how.what & SOLID) {
+        wgpuRenderPassEncoderSetPipeline(p, g->solid);
+        wgpuRenderPassEncoderSetVertexBuffer(p, 0, g->buf[VERTS], 0, CAP[VERTS]);
+        wgpuRenderPassEncoderSetIndexBuffer(p, g->buf[INDEX], WGPUIndexFormat_Uint32, 0, CAP[INDEX]);
+        wgpuRenderPassEncoderDrawIndexed(p, g->n_index, 1, 0, 0, 0);
+    }
+    if (how.what & INK) {
+        wgpuRenderPassEncoderSetPipeline(p, g->ink);
+        wgpuRenderPassEncoderDraw(p, 6, g->n_ink, 0, 0);
+    }
+    wgpuRenderPassEncoderEnd(p);
+    wgpuRenderPassEncoderRelease(p);
+}
+
+/* the frame's first timestamp when no pass of ours comes first: an empty compute pass carries it */
+static void stamp(OmpGpu *g, WGPUCommandEncoder e) {
+    WGPUPassTimestampWrites tw = WGPU_PASS_TIMESTAMP_WRITES_INIT;
+    tw.querySet = g->queries;
+    tw.beginningOfPassWriteIndex = 0;
+    tw.endOfPassWriteIndex = WGPU_QUERY_SET_INDEX_UNDEFINED;
+    WGPUComputePassDescriptor d = WGPU_COMPUTE_PASS_DESCRIPTOR_INIT;
+    d.timestampWrites = &tw;
+    WGPUComputePassEncoder p = wgpuCommandEncoderBeginComputePass(e, &d);
+    wgpuComputePassEncoderEnd(p);
+    wgpuComputePassEncoderRelease(p);
+}
+
 uint32_t omp_gpu_draw(uint64_t h, float r, float gr, float b) {
     OmpGpu *g = G(h);
     WGPUTextureView view = g->off_view;
@@ -351,38 +425,24 @@ uint32_t omp_gpu_draw(uint64_t h, float r, float gr, float b) {
         view = wgpuTextureCreateView(st.texture, NULL);
     }
     WGPUCommandEncoder e = wgpuDeviceCreateCommandEncoder(g->device, NULL);
-    WGPURenderPassColorAttachment c = WGPU_RENDER_PASS_COLOR_ATTACHMENT_INIT;
-    c.view = g->msaa_view;
-    c.resolveTarget = view;
-    c.loadOp = WGPULoadOp_Clear;
-    c.storeOp = WGPUStoreOp_Discard;
-    c.clearValue = (WGPUColor){r, gr, b, 1.0};
-    WGPURenderPassDepthStencilAttachment d = WGPU_RENDER_PASS_DEPTH_STENCIL_ATTACHMENT_INIT;
-    d.view = g->depth_view;
-    d.depthLoadOp = WGPULoadOp_Clear;
-    d.depthStoreOp = WGPUStoreOp_Discard;
-    d.depthClearValue = 0.0f;
-    WGPURenderPassDescriptor pd = WGPU_RENDER_PASS_DESCRIPTOR_INIT;
-    pd.colorAttachmentCount = 1;
-    pd.colorAttachments = &c;
-    pd.depthStencilAttachment = &d;
-    WGPUPassTimestampWrites tw = WGPU_PASS_TIMESTAMP_WRITES_INIT;
-    if (g->timing) {
-        tw.querySet = g->queries;
-        tw.beginningOfPassWriteIndex = 0;
-        tw.endOfPassWriteIndex = 1;
-        pd.timestampWrites = &tw;
+    WGPUColor canvas = {r, gr, b, 1.0};
+    if (g->solid_changed) {
+        /* one pass, both layers, nothing kept: as cheap as it gets when everything changes */
+        g->still_ok = 0;
+        pass(g, e, (struct Pass){g->msaa_view, view, canvas, SOLID | INK, FIRST | LAST});
+    } else {
+        /* only the ink changed: the solid layer is drawn once into `still`, then copied under each new ink */
+        if (!g->still_ok) pass(g, e, (struct Pass){g->still_view, NULL, canvas, SOLID | KEEP, FIRST});
+        else if (g->timing) stamp(g, e);
+        WGPUTexelCopyTextureInfo from = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT, to = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
+        from.texture = g->still;
+        to.texture = g->msaa;
+        WGPUExtent3D size = {g->w, g->h, 1};
+        wgpuCommandEncoderCopyTextureToTexture(e, &from, &to, &size);
+        pass(g, e, (struct Pass){g->msaa_view, view, canvas, INK | OVER, LAST});
+        g->still_ok = 1;
     }
-    WGPURenderPassEncoder p = wgpuCommandEncoderBeginRenderPass(e, &pd);
-    wgpuRenderPassEncoderSetBindGroup(p, 0, g->bind, 0, NULL);
-    wgpuRenderPassEncoderSetPipeline(p, g->solid);
-    wgpuRenderPassEncoderSetVertexBuffer(p, 0, g->buf[VERTS], 0, CAP[VERTS]);
-    wgpuRenderPassEncoderSetIndexBuffer(p, g->buf[INDEX], WGPUIndexFormat_Uint32, 0, CAP[INDEX]);
-    wgpuRenderPassEncoderDrawIndexed(p, g->n_index, 1, 0, 0, 0);
-    wgpuRenderPassEncoderSetPipeline(p, g->ink);
-    wgpuRenderPassEncoderDraw(p, 6, g->n_ink, 0, 0);
-    wgpuRenderPassEncoderEnd(p);
-    wgpuRenderPassEncoderRelease(p);
+    g->solid_changed = 0;
     if (g->timing) {
         wgpuCommandEncoderResolveQuerySet(e, g->queries, 0, 2, g->resolve, 0);
         wgpuCommandEncoderCopyBufferToBuffer(e, g->resolve, 0, g->times, 0, 16);
