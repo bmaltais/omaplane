@@ -449,6 +449,8 @@ that changes while the search is up is not redrawn; settings' rows show a letter
   makes `Ctrl+Z` the app's; an app's own maximize is a step only just after input to an app.
 - **Not proven:** a real keyboard, Hyprland, a person's judgement of the glide; an app that takes other sizes and
   refuses just its old one is in no check.
-- `tools/undo.sh` (four parts side by side, about 40 s). Under a load above 10 the window checks' 8 s waits fail
-  now and then, this one's and others'; alone they pass.
+- **Redo is not exact** for a flung cube (it is put where it was let go, spin stopped) and may not be for an app
+  sized from its left that rounds its size (not checked).
+- `tools/undo.sh` (four parts side by side, about 40 s). With other checks running on the machine (load
+  above 10) some window checks fail to start an app in their 8 s; on a quiet machine `tools/check.sh` passes.
 
