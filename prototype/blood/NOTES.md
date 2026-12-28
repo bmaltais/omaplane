@@ -443,10 +443,25 @@ that changes while the search is up is not redrawn; settings' rows show a letter
   is gone). Without a lamp the plain set draws: the same pictures, no cost. Colour that goes round changes in
   1/600 steps, so the solid layer is redrawn about 15 times a second, not 60.
 - Cast shadows from the desk and slabs only; things and parts throw none from a lamp.
-- App pictures take the lamp at no more than x1.3 at night, so 4.5:1 grey on white stays 4.5:1.
+- App pictures take a lamp at no more than x1.3 (lamp_app.wgsl). White clips and grey does not, so a lit white
+  page loses some contrast: 4.5:1 grey falls to about 3.9:1 under a green lamp at full strength.
 - Card, offscreen full redraw of the desk at 1080p: 0 / 1 / 4 lamps 0.33 / 0.45 / 0.59 ms. Live beside two
   terminals: a cube frame 0.6 to 0.8 ms median, under 3 ms p90; processor 1.5 % of a core (1 cube), 2.3 % (4).
 - Not done: a thing as a lamp on the board page; app.maximize.
+
+Standing on windows (2026-12-28, `prototype/blood-stand`; src/stand.blood, `tools/stand.sh`):
+
+- How high a thing stands is not stored: it is computed from where it and the slabs are, so undo needs nothing
+  new and nothing moves by itself. Full height while the body is over a slab's outline, then down over half a
+  half-size more; reduced motion: a step.
+- A moved window carries the things on it, as part of the same undo step. A window keeps off only the things it
+  does not already touch. A closed or shrunk window lets them down where they are, at once.
+- The shadow is one pass: per pixel it finds what the eye sees (ground, slab top, desk, out of the lamps' list of
+  solids) and takes that surface's height. On a window's picture it is as strong as "Shadows on apps".
+- On a window only the body and a ring that shows take the pointer; the ring shows while pointed at or focused.
+- While an app fills the view everything is on the ground, as before.
+- Not surfaces: the desk's raised parts (no shadow on their tops), menus that reach past their slab. A thing
+  stands on slabs, never on the desk.
 
 ## The pointer (2026-12-28, `prototype/blood-actions`)
 

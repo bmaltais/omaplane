@@ -50,6 +50,7 @@ tools/alive.sh                                                     # the window,
 tools/slab.sh                                                      # apps on slabs, and where each key goes (needs foot)
 tools/front.sh                                                     # the front layer (needs foot)
 tools/card.sh                                                      # pictures on the card, against test clients
+tools/stand.sh                                                     # the glowing cube on and beside apps' windows
 tools/settings.sh                                                  # settings against the Rust
 tools/actions.sh                                                   # starting, going, back, closing, the wheel
 tools/undo.sh                                                      # undo of everything done to the plane (needs foot)
@@ -223,6 +224,8 @@ to ring and back, and lights what is around it. Start it from the search (`/`, "
 `build/desk --do 'thing.start cube'`.
 
 - drag its body to spin it (it swings on when you let go); drag the ground beside it, or Shift-drag, to move it;
+- moved onto an app's window it rises onto it, casts its shadow and light on it, and goes where the window goes;
+  there only the cube and the ring round it take the pointer (drag the ring to move it), the rest is the app's;
 - wheel over it: size; click: next shape; `p` while pointing at it: pause;
 - `app.go`, `app.move`, `app.resize`, `app.close` work on it by its name (`thing.2`);
 - settings ("Glowing cube", in the search, with undo): colour, brightness, reach, speed, shape, pause;
@@ -290,6 +293,9 @@ own parts, and the fading quad cut to the search's rectangle.
 | `src/sight.blood` | which apps the camera can see, and so which are asked to draw |
 | `src/gpu_dmabuf.blood` | apps' pictures straight from the graphics card: import and drop |
 | `tools/card.sh`, `daily.sh` | card pictures against test clients; real programs, what lies over them, out of view |
+| `src/things.blood`, `things_hands.blood` | solid things on the plane and their actions; the pointer on them |
+| `src/stand.blood`, `tools/stand.sh` | what a thing stands on, and what follows from its height; the check of it |
+| `src/thing_light.blood`, `gpu_things.blood`, `shaders/thing.wgsl` | things and lamps to the card; how a thing and its shadow are drawn |
 | `src/slab.blood`, `spawn.blood` | the slab's solid and rings; starting and ending apps |
 | `src/gpu_apps.blood`, `shaders/app.wgsl` | app pictures on the card: texel for pixel at rest, mip levels else; the shadow on them |
 | `tools/flat.py`, `shade.py` | the check's plain app, and its shadow held against the slab's own |

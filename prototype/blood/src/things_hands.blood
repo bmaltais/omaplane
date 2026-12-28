@@ -1,6 +1,7 @@
 /// What the pointer and the `p` key do to things. Drag a thing's body to turn it, with a little swing after
-/// letting go; drag from the ground beside it, or with Shift, to move it; the wheel over it sizes it; a click
-/// takes the next shape. All of it through the actions.
+/// letting go; drag from the ground beside it, from its ring, or with Shift, to move it, onto a window too; the
+/// wheel over it sizes it; a click takes the next shape. All of it through the actions. On a window only the body
+/// and a ring that shows take the pointer: the rest is the app's.
 namespace desk.app
 
 /// A press that has gone this far is a drag.
@@ -18,13 +19,14 @@ enum Grip {
     Press { id: u32, x: f32, y: f32 }
     /// The body dragged: where the pointer was and when (ns), and its speed (px a second).
     Turn { id: u32, x: f32, y: f32, at: u64, right: f32, down: f32 }
-    /// Taken by the ground: the point of the plane held, from the thing's middle.
-    Move { id: u32, dx: f32, dy: f32 }
+    /// Taken to be moved: the point held, from the thing's middle and how far under it.
+    Move { id: u32, dx: f32, dy: f32, below: f32 }
 }
 
-/// Which part of a thing is at a point of the window.
+/// Which part of a thing is at a point of the window: its body, or a handle it is moved by (the ground round it,
+/// on a window its ring).
 @derive(Copy)
-enum Touch { None, Body(u32), Ground(u32) }
+enum Touch { None, Body(u32), Handle(u32) }
 
 /// Where the pointer is on the level plane at height `z`.
 fn Page.on_level(p: Page, x: f32, y: f32, z: f32) -> Option<(f32, f32)> {
@@ -34,7 +36,8 @@ fn Page.on_level(p: Page, x: f32, y: f32, z: f32) -> Option<(f32, f32)> {
     }
 }
 
-/// What of a thing lies under the pointer: its body, else the ground round it where nothing else is.
+/// What of a thing lies under the pointer: its body; on a window its ring, when that shows; else the ground round
+/// it where nothing else is.
 fn Page.touch(p: Page, x: f32, y: f32) -> Touch {
     if p.v.board || p.plane.large is .Some(_) { return .None }
     // the newest is drawn over the others where they meet
@@ -45,14 +48,30 @@ fn Page.touch(p: Page, x: f32, y: f32) -> Touch {
             if std.f32.hypot(at.0 - t.x, at.1 - t.y) < 1.1 * t.half { return .Body(t.id) }
         }
     }
+    if p.under(x, y) is .Slab { .. } {
+        for k in 0..n {
+            let t = p.plane.things[n - 1 - k]
+            if p.ring_shown(t) && std.f32.abs(p.from_middle(t, x, y) - RING * t.half) <= RING_GRAB { return .Handle(t.id) }
+        }
+        return .None
+    }
     if p.hit(x, y) != 0 { return .None }
     if p.on_level(x, y, p.scene.canvas.z) is .Some(at) {
         for k in 0..n {
             let t = p.plane.things[n - 1 - k]
-            if t.foot().has(at.0, at.1) { return .Ground(t.id) }
+            if t.foot().has(at.0, at.1) { return .Handle(t.id) }
         }
     }
     .None
+}
+
+/// The thing pointed at (0: none). On a window it stays so while the pointer is inside its ring, so that the ring,
+/// which shows then, can be reached.
+fn Page.pointed_thing(p: Page, x: f32, y: f32) -> u32 {
+    if p.touch(x, y) is .Body(id) { return id }
+    let .Some(i) = p.plane.thing_index(p.v.over_thing) else { return 0 }
+    let t = p.plane.things[i]
+    if p.support(t) > 0.0 && p.within_ring(t, x, y) { t.id } else { 0 }
 }
 
 /// A thing is taken hold of: it is focused, and the keys are the desk's.
@@ -78,12 +97,12 @@ fn Page.thing_event(mut p: Page, ev: desk.ffi.Event) -> bool needs { host.wire.W
         match p.touch(ev.x, ev.y) {
             .Body(id) => {
                 p.hold_thing(id)
-                if shift { p.take_ground(id, ev.x, ev.y) } else { p.v.grip = .Press { id, x: ev.x, y: ev.y } }
+                if shift { p.take_to_move(id, ev.x, ev.y, false) } else { p.v.grip = .Press { id, x: ev.x, y: ev.y } }
                 return true
             }
-            .Ground(id) => {
+            .Handle(id) => {
                 p.hold_thing(id)
-                p.take_ground(id, ev.x, ev.y)
+                p.take_to_move(id, ev.x, ev.y, true)
                 return true
             }
             .None => {
@@ -99,7 +118,7 @@ fn Page.thing_event(mut p: Page, ev: desk.ffi.Event) -> bool needs { host.wire.W
     if kind == desk.ffi.MOTION {
         p.v.at = [ev.x, ev.y]
         if p.v.grip is .Nothing {
-            let over: u32 = if p.v.drag is .Free && p.touch(ev.x, ev.y) is .Body(id) { id } else { 0 }
+            let over: u32 = if p.v.drag is .Free { p.pointed_thing(ev.x, ev.y) } else { 0 }
             if over != p.v.over_thing {
                 p.v.over_thing = over
                 p.things_old = true
@@ -132,7 +151,7 @@ fn Page.thing_event(mut p: Page, ev: desk.ffi.Event) -> bool needs { host.wire.W
         if ev.mods & desk.ffi.CTRL != 0 { return false }
         // the wheel's `y` is its notches; the pointer is where it was last seen
         let at: u32 = match p.touch(p.v.at[0], p.v.at[1]) {
-            .Body(id) | .Ground(id) => id
+            .Body(id) | .Handle(id) => id
             .None => 0u32
         }
         let .Some(i) = p.plane.thing_index(at) else { return false }
@@ -154,10 +173,14 @@ fn Page.thing_event(mut p: Page, ev: desk.ffi.Event) -> bool needs { host.wire.W
     false
 }
 
-fn Page.take_ground(mut p: Page, id: u32, x: f32, y: f32) {
+/// Takes thing `id` to move it: by the point of its body under the pointer, or with `by_handle` by the point of
+/// what it stands on.
+fn Page.take_to_move(mut p: Page, id: u32, x: f32, y: f32, by_handle: bool) {
     let .Some(i) = p.plane.thing_index(id) else { return }
-    if p.on_level(x, y, p.scene.canvas.z) is .Some(at) {
-        p.v.grip = .Move { id, dx: at.0 - p.plane.things[i].x, dy: at.1 - p.plane.things[i].y }
+    let t = p.plane.things[i]
+    let below: f32 = if by_handle { LIFT + t.half } else { 0.0 }
+    if p.on_level(x, y, p.thing_height(t) - below) is .Some(at) {
+        p.v.grip = .Move { id, dx: at.0 - t.x, dy: at.1 - t.y, below }
     }
 }
 
@@ -177,11 +200,11 @@ fn Page.drag_thing(mut p: Page, x: f32, y: f32) needs { host.wire.Wire, host.wir
             p.act_thing("thing.turn", id, x - was_x, y - was_y)
         }
         // it follows the hand; where it may stay is asked when it is let go
-        .Move { id, dx, dy } => {
+        .Move { id, dx, dy, below } => {
             if p.plane.thing_index(id) is .Some(i) {
-                if p.on_level(x, y, p.scene.canvas.z) is .Some(at) {
-                    p.plane.things[i].x = std.f32.round(std.f32.clamp(at.0 - dx, -FAR.to_f32(), FAR.to_f32()))
-                    p.plane.things[i].y = std.f32.round(std.f32.clamp(at.1 - dy, -FAR.to_f32(), FAR.to_f32()))
+                if p.held_at(p.plane.things[i], x, y, [dx, dy], below) is .Some(at) {
+                    p.plane.things[i].x = std.f32.round(std.f32.clamp(at[0], -FAR.to_f32(), FAR.to_f32()))
+                    p.plane.things[i].y = std.f32.round(std.f32.clamp(at[1], -FAR.to_f32(), FAR.to_f32()))
                     p.things_old = true
                 }
             }

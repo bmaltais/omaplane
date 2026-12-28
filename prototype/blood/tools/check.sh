@@ -2,8 +2,9 @@
 # Everything: build, then the parts below side by side, but only so many at once (AT_ONCE, 5): with all of them
 # together keys, clicks and apps' starts come too late in the hidden sessions. Logs and pictures in build/.
 # own: tests, type check, lint. compare: the pictures against the Rust. The rest is tools/PART.sh: the window
-# (alive), apps on slabs, the front layer, the actions, the search, things, the right-click menu (menus), undo, the pointer's shape, the lying
-# pointer, the icons on the title bars, apps that draw on the card, the kept shells (keeper).
+# (alive), apps on slabs, the front layer, the actions, the search, things, things on windows (stand), the
+# right-click menu (menus), undo, the pointer's shape, the lying pointer, the icons on the title bars, apps that draw
+# on the card, the kept shells (keeper).
 # For a wide change before a release. While working, run only the tools/PART.sh a change touches.
 #   [RUST=.../values-proto] [AT_ONCE=n] tools/check.sh
 set -euo pipefail
@@ -16,7 +17,7 @@ mkdir -p build
 timeout 300 tools/build.sh >build/build.log 2>&1 || { cat build/build.log; exit 1; }
 own() { nice timeout 120 "$blood" test && nice timeout 120 "$blood" check && nice timeout 120 "$blood" lint; }
 # the long ones first, so that none is left alone at the end
-parts=(alive undo actions search slab front compare keeper icons things menus own lying card pointing)
+parts=(alive undo actions search slab front compare keeper icons things stand menus own lying card pointing)
 run() { # part
   if [ "$1" = own ]; then own; else timeout 300 nice "tools/$1.sh"; fi >"build/$1.log" 2>&1
 }
