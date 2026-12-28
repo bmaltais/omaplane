@@ -124,10 +124,12 @@ pub struct Scene {
     beds: Vec<On>
     dial_tops: Vec<On>
     gauges: Vec<Gauge>
-    /// How many desks (1; more for the speed test), where they stand, and the zoom that shows them all.
+    /// How many desks (1; more for the speed test) and where they stand.
     desks: u64
     places: Vec<Place>
-    zoom: f32
+    /// The view, and the share of outlines in level text (0 at rest), as the layers are built now.
+    view: desk.geom.View
+    mix: f32
     /// The window, px, as the solid layer was last built for it.
     w: f32
     h: f32
@@ -143,7 +145,7 @@ pub fn Scene.new() -> Scene {
     Scene {
         mesh: desk.mesh.Mesh.new(), sheets: [], covers: [], hots: [], elems: [], cells: [], near: [], surfs: []
         boxes: [], inks: Vec.with_capacity(1024), words: [], shaded: [], tinted: [], canvas: On { sheet: 0, z: 0.0, obj: 0 }, key_tops: []
-        beds: [], dial_tops: [], gauges: [], desks: 1, places: [], zoom: 1.0, w: 0.0, h: 0.0, say: "", lettering: true, obj: 100, under: 0
+        beds: [], dial_tops: [], gauges: [], desks: 1, places: [], view: desk.geom.HOME, mix: 0.0, w: 0.0, h: 0.0, say: "", lettering: true, obj: 100, under: 0
     }
 }
 
@@ -193,7 +195,7 @@ fn Scene.skirt(mut sc: Scene, r: desk.geom.Rect, radius: f32, z: f32, out: f32) 
 fn Scene.dent(mut sc: Scene, look: desk.look.Look, face: Face, r: desk.geom.Rect, radius_in: f32, floor_in: f32, lip: f32, foot: f32, outlined: bool, token: u32) -> Face {
     let floor = std.f32.min(floor_in, 0.0)
     let radius = std.f32.max(std.f32.min(radius_in, r.half_least()), 0.0)
-    let p = desk.mesh.profile(floor, lip, foot, 0.0, r.half_least(), desk.mesh.STEPS)
+    let p = desk.mesh.profile(floor, lip, foot, 0.0, r.half_least(), sc.mesh.steps())
     let line: f32 = if outlined && look.lines.recess_line > 0.0 { look.lines.outline } else { 0.0 }
     let hole = p.out() + line
     sc.mesh.of(face.sheet, 0, face.token)
@@ -236,7 +238,7 @@ fn Scene.part(mut sc: Scene, look: desk.look.Look, part: desk.look.Part, h: f32,
     if std.f32.abs(rise) < 0.05 {
         return On { sheet: face.sheet, z: stand + 0.05, obj: 0 }
     }
-    let p = desk.mesh.profile(rise, fillet, part.edge, part.dome, r.half_least(), desk.mesh.STEPS)
+    let p = desk.mesh.profile(rise, fillet, part.edge, part.dome, r.half_least(), sc.mesh.steps())
     let obj = sc.object()
     if rise > 0.0 { obj |= RAISED_BIT }
     // part of the face itself: the face is cut away where it sits
@@ -309,7 +311,7 @@ fn Scene.console(mut sc: Scene, look: desk.look.Look, cz: f32, at: Place, first:
     // one solid under a leaning sheet: copies that share a sheet have none
     let solid = sc.desks <= 1
     if first { sc.sheets.push(Sheet { surface: back, elems: [], body, wedge: if solid { .Some(wedge) } else { .None } }) }
-    let n = desk.mesh.corners_for(radius)
+    let n = sc.mesh.corners_for(radius)
     let up: [f32; 3] = [0.0, 0.0, 1.0]
     for panel in 0..2u32 {
         let length = if panel == 0 { FRONT } else { BACK }
@@ -382,6 +384,7 @@ fn Scene.hot(mut sc: Scene, id: u32, top: On, rect: desk.geom.Rect, round: bool)
 /// The solid layer, and the sheets as the shader reads them.
 pub fn Scene.solid(mut sc: Scene, look: desk.look.Look, heights: [f32; 11], w: f32, h: f32) {
     sc.mesh.clear()
+    sc.mesh.detail = std.f32.max(sc.view.zoom, 1.0)
     sc.sheets.clear()
     sc.covers.clear()
     sc.hots.clear()
@@ -400,7 +403,6 @@ pub fn Scene.solid(mut sc: Scene, look: desk.look.Look, heights: [f32; 11], w: f
     sc.canvas = canvas.on()
     let cols = columns(sc.desks)
     let rows = (std.num.max(sc.desks, 1) + cols - 1) / cols
-    sc.zoom = std.f32.min(std.f32.min(w / (cols.to_f32() * PITCH_X), h / (rows.to_f32() * PITCH_Y)), 1.0)
     let seen = sc.seen(600.0, w, h)
     sc.mesh.of(0, 0, desk.palette.CANVAS)
     sc.mesh.face(desk.geom.rect(seen[0], seen[1], seen[2] - seen[0], seen[3] - seen[1]), 0.0, -below)
@@ -423,12 +425,19 @@ pub fn Scene.solid(mut sc: Scene, look: desk.look.Look, heights: [f32; 11], w: f
 
 fn columns(desks: u64) -> u64 { if desks <= 1 { 1 } else if desks <= 10 { 4 } else { 12 } }
 
+/// The zoom that shows all copies of the desk (the speed test).
+pub fn fit(desks: u64, w: f32, h: f32) -> f32 {
+    let cols = columns(desks)
+    let rows = (std.num.max(desks, 1) + cols - 1) / cols
+    std.f32.min(std.f32.min(w / (cols.to_f32() * PITCH_X), h / (rows.to_f32() * PITCH_Y)), 1.0)
+}
+
 /// The part of the plane in the window, with `margin` px round it: left, top, right, bottom.
 fn Scene.seen(sc: Scene, margin: f32, w: f32, h: f32) -> [f32; 4] {
     if sc.desks <= 1 { return [-margin, -margin, w + margin, h + margin] }
     let cx = std.f32.floor(w * 0.5)
     let cy = std.f32.floor(h * 0.5)
-    let k = sc.zoom
+    let k = sc.view.zoom
     [cx - (cx + margin) / k, cy - (cy + margin) / k, cx + (w - cx + margin) / k, cy + (h - cy + margin) / k]
 }
 
@@ -476,7 +485,7 @@ fn Scene.gauge(mut sc: Scene, look: desk.look.Look, face: Face, r: desk.geom.Rec
         sc.gauges.push(Gauge { inside, cover: 0, glass: r })
         return
     }
-    let out = desk.mesh.profile(std.f32.min(floor, 0.0), lip, 0.0, 0.0, r.half_least(), desk.mesh.STEPS).out()
+    let out = desk.mesh.profile(std.f32.min(floor, 0.0), lip, 0.0, 0.0, r.half_least(), sc.mesh.steps()).out()
     let glass = r.grow(out)
     let corner = std.f32.max(std.f32.min(radius + out, glass.half_least()), 0.0)
     let band = std.f32.min(look.glass_numbers.band, glass.half_least() * 0.45)
@@ -523,7 +532,7 @@ pub fn Scene.shade(mut sc: Scene, look: desk.look.Look, w: f32, h: f32) {
     sc.cells.clear()
     sc.near.clear()
     sc.surfs.clear()
-    let view = desk.geom.view(w, h, sc.zoom)
+    let view = desk.geom.view(w, h, sc.view)
     let seen = sc.seen(700.0, w, h)
     for si in 0..sc.sheets.len() {
         let first = sc.elems.len()
@@ -612,11 +621,11 @@ pub fn Scene.shade(mut sc: Scene, look: desk.look.Look, w: f32, h: f32) {
 }
 
 /// The thing under the pointer: the one whose face the ray meets first.
-pub fn Scene.hit(sc: Scene, x: f32, y: f32, w: f32, h: f32) -> u32 {
+pub fn Scene.hit(sc: Scene, x: f32, y: f32, w: f32, h: f32, v: desk.geom.View) -> u32 {
     let best: f32 = std.f32.MAX
     let id = NONE
     for hot in sc.hots {
-        if desk.geom.meet(sc.sheets[hot.sheet.to_u64()].surface, hot.z, x, y, w, h, sc.zoom) is .Some(p) {
+        if desk.geom.meet(sc.sheets[hot.sheet.to_u64()].surface, hot.z, x, y, w, h, v) is .Some(p) {
             let on = if hot.round { std.f32.hypot(p.1 - hot.rect.cx(), p.2 - hot.rect.cy()) <= hot.rect.w * 0.5 } else { hot.rect.has(p.1, p.2) }
             if on && p.0 < best {
                 best = p.0
@@ -628,21 +637,21 @@ pub fn Scene.hit(sc: Scene, x: f32, y: f32, w: f32, h: f32) -> u32 {
 }
 
 /// Where on the window the point `r` from a dial's middle at angle `a` is, on the plane of its top.
-pub fn Scene.dial_point(sc: Scene, id: u32, a: f32, r: f32, w: f32, h: f32) -> Option<(f32, f32)> {
+pub fn Scene.dial_point(sc: Scene, id: u32, a: f32, r: f32, w: f32, h: f32, v: desk.geom.View) -> Option<(f32, f32)> {
     for hot in sc.hots {
         if hot.id == id {
             let at: [f32; 3] = [hot.rect.cx() + r * std.f32.cos(a), hot.rect.cy() + r * std.f32.sin(a), hot.z]
-            return .Some(desk.geom.project(sc.sheets[hot.sheet.to_u64()].surface.world(at), w, h, sc.zoom))
+            return .Some(desk.geom.project(sc.sheets[hot.sheet.to_u64()].surface.world(at), w, h, v))
         }
     }
     .None
 }
 
 /// The pointer's angle round a dial, on the plane of its top.
-pub fn Scene.round_dial(sc: Scene, id: u32, x: f32, y: f32, w: f32, h: f32) -> Option<f32> {
+pub fn Scene.round_dial(sc: Scene, id: u32, x: f32, y: f32, w: f32, h: f32, v: desk.geom.View) -> Option<f32> {
     for hot in sc.hots {
         if hot.id == id {
-            if desk.geom.meet(sc.sheets[hot.sheet.to_u64()].surface, hot.z, x, y, w, h, sc.zoom) is .Some(p) {
+            if desk.geom.meet(sc.sheets[hot.sheet.to_u64()].surface, hot.z, x, y, w, h, v) is .Some(p) {
                 return .Some(std.f32.atan2(p.2 - hot.rect.cy(), p.1 - hot.rect.cx()))
             }
         }
