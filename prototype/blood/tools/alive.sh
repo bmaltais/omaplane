@@ -138,7 +138,7 @@ looks)
   pressed=
   for k in 4 g v 2 3 a n; do
     press "$k"
-    pressed+=$k
+    pressed+="$k"
     same "keys-$pressed" --keys "$pressed"
   done
   press 1aaaaaaan
@@ -240,7 +240,7 @@ pointer)
   grim "$out/resized.png"
   swaymsg -q '[app_id=desk-blood]' kill
   status=0
-  timeout 10 tail --pid="$desk" -f /dev/null || status=timeout
+  timeout 10 tail --pid="$desk" -f /dev/null || status="timeout"
   [ "$status" = timeout ] || { wait "$desk" || status=$?; }
   say "closed by the compositor: exit $status"
   [ "$status" = 0 ] || fail "close"
@@ -313,8 +313,9 @@ view)
   press o
   has "zoom 1.0"
   same zoom-home
-  point "to 960 540"
+  # at the window's middle: what is under the pointer stays put
   point "to 961 540"
+  point "to 960 540"
   wtype -s 100 -M ctrl -s 600 -m ctrl &
   held=$!
   sleep 0.3

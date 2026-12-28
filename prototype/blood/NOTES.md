@@ -251,6 +251,23 @@ PROVISIONAL):
 surface before every picture); suspend; a window hidden for long; Hyprland, and no person has seen the window;
 the staging region filling up (`Card.flush` never ran); scale other than 1.
 
+## Actions (2026-12-28, `prototype/blood-actions`)
+
+- **One door.** A key, a click or a drag makes a `desk.act.Call`; `Page.act` checks it against the table and does
+  it. Typing into the board's text field and into apps is input, not an action.
+- **The plane is fixed.** It is laid out as in a 1920x1080 window: the desk's place no longer follows the window's
+  size, and a window of another size only looks from another place (`desk.scene.home_pan`). The title and key lines
+  stay at the window's corner while it looks at home.
+- **A slab is named by its own number** (`slab.N`), not the window's: it is there before the window is.
+- **Back** remembers a view before `app.go` and `view.home`, not before pans, zooms or turns.
+- **Own copy:** `ghostty` is started with `--gtk-single-instance=false` (`launch.OWN_COPY`, a data list). A running
+  browser takes a start over and opens its window outside: the slab says it ended. So can apps started over D-Bus.
+- **Undo** is the settings' only: not `app.move` or `app.resize`.
+- **Left:** `app.maximize` with a double click on a title bar or rim (also `xdg_toplevel` set/unset_maximized in
+  the host); no key for `view.back`; the card holds 64 app surfaces (`gpu_apps.blood` `SLOTS`), which apps of
+  several surfaces reach before 64 slabs do; the empty slab is 720x480 whatever the app will be; asked in one go
+  (`--do`), `view.back` returns to the framing of a slab still empty.
+
 ## Settings without their display (2026-12-28, `prototype/blood-settings`, against the Rust at ff3a81a)
 
 The first half of step 5 of `PLAN.md`: the table, the look files, `edit` and undo, presets, search. The panel,
@@ -275,15 +292,15 @@ MSAA sample). Blood at b76fc99 draws the same from a set file with those numbers
 
 ## Apps on slabs (2026-12-28, `prototype/blood-apps`, joined on `prototype/blood-parts`)
 
-- The desk takes `../host` as a package (a workspace, `../workspace.blood`). Without `--app` nothing is opened.
+- The desk takes `../host` and `../launch` as packages (a workspace, `../workspace.blood`). The window always
+  opens its socket (`omaplane-N`).
 - `hands.blood` is what one view's pointer and keys do to the apps. Pointer places come only from the camera's
   own unproject, so lean, zoom and turn need no code.
 - **Pictures** go through a staging buffer into one image a surface, the changed rectangle only, with up to five
   mip levels. A dmabuf later replaces `Shows.picture` and nothing else. A quad is read texel for texel only when
   its corners land on whole pixels at one texel each; else filtered from the levels.
-- Slab places are whole units, so the app stays sharp after a move. At most 8 slabs and 4096 px an app side.
-- **Left:** move and resize from the keyboard; the second app's slab may start off the screen (pan to it); a
-  window resized after a slab is placed moves the desk (it is centred) and not the slab, which can then lie on it;
+- Slab places are whole units, so the app stays sharp after a move. At most 64 slabs and 4096 px an app side.
+- **Left:** move and resize from the keyboard; a new app's slab may start off the screen (`app.go` it);
   with the view panned to desk and slab the title at the top left is off the screen; an app without server
   decorations draws its own title bar (foot does); clipboard and IME (the host has none); popups are not depth
   tested (they lie over everything); a window bigger than the screen is not limited by a configure; `Ctrl` with a
@@ -317,3 +334,23 @@ sending 53 ms. 500 shows: resident memory did not grow by a kB. 41 frames of cho
 drew the plane not once. A terminal's frame while the layer is up takes the card 590 us against 130 us without:
 the layer's pass clears the depth, so the plane's kept solid layer is drawn again each time. Before a dock that
 stays up, give the layer a depth image of its own (32 MiB at 1080p).
+## Shadows on apps (2026-12-28, `prototype/blood-shade`)
+
+- **The app's surface is a material:** its colour is the picture, and one number (`AppSurface.glow`) says how
+  much of it is its own light; "Shadows on apps" (`app.shadows`, only in Blood) is that from the other side.
+  Roughness, a sheen or a glass cover would join that struct (pushed to the shader, so no caller changes).
+- **The same shadow as the slab's top** because it is the same code: `fs_app_lit` calls common.wgsl's `occlude`
+  at the slab top's height (cast and contact shadow), and dims the colour in linear light by what that leaves
+  of a level face's light. No glint, no dither, no change where nothing is in the way. Shared WGSL untouched.
+- **Cost:** `Scene.casts` says where the desk can throw a shadow (footprint swept away from the sun); only that
+  part of a picture uses the shadow shader, the rest is the quad and shader of before. Anything new that stands
+  higher than a slab must be added there. Card time, 300 app frames, fast-clock 10th percentile, middle of 6
+  runs, before and after: 700x480 beside the desk 125 and 129 µs; a full screen away from it 124 and 127 µs;
+  a full screen beside it 144 and 143 µs. All within the noise (the card was shared; medians swung to 850 µs).
+- **Readability:** full shadow leaves about 76 % of a screen's light at 50 % (73 % Recessed), 52 % (46 %) at
+  100 %. Black on a mid grey at 4.5 falls to 3.5 to 3.7 at 50 %; 5.8 and more stays at 4.5 or more. Any
+  darkening takes a pair that is just 4.5 below it, so 50 % stands as asked.
+- **Left:** an app's own menu casts no shadow (the host drops a popup's geometry, so a GTK menu would cast from
+  its invisible margin, over the shadow it draws itself). Slabs cast none on each other: they are one height.
+  The value is not kept between runs (no habit is). A person has not judged it on their screen.
+

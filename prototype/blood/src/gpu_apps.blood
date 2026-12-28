@@ -7,9 +7,15 @@ namespace desk.ffi
 @repr(C) @derive(Copy)
 pub struct ShowVertex { clip: [f32; 4], at: [f32; 2], how: [f32; 2] }
 
-/// Six vertices from `first` that show the picture `key`; `over` everything else when it is a menu.
+/// Six vertices from `first` that show the picture `key`; `over` everything else when it is a menu; `lit` where
+/// a shadow can reach, the only part that pays for looking for one.
 @derive(Copy)
-pub struct Show { key: u64, first: u32, over: bool }
+pub struct Show { key: u64, first: u32, over: bool, lit: bool }
+
+/// An app's surface as a material, its colour being its picture: app.wgsl's AppSurface. `glow`: how much of
+/// the colour is its own light, 1 a lit screen on which no shadow shows, 0 a printed sheet.
+@repr(C) @derive(Copy)
+pub struct AppSurface { glow: f32 }
 
 pub service Shows {
     /// Sends the rectangle `x y w h` of `pixels` (the whole picture, `width` by `height`, `b g r a` with alpha
@@ -18,8 +24,8 @@ pub service Shows {
     fn picture(g: u64, key: u64, width: u32, height: u32, pixels: [u8], x: u32, y: u32, w: u32, h: u32) -> bool
     /// Frees the pictures not named.
     fn keep_only(g: u64, keys: [u64])
-    /// What is drawn from now on, bottom first.
-    fn quads(g: u64, shows: [Show], vertices: [ShowVertex])
+    /// What is drawn from now on, bottom first, and what the apps' surfaces are made of.
+    fn quads(g: u64, shows: [Show], vertices: [ShowVertex], surface: AppSurface)
 }
 
 pub layer Shows.Vulkan: Shows needs { Vk, Mem, ShowMem, std.sys.Stdio, std.Unsafe } {
@@ -44,12 +50,13 @@ pub layer Shows.Vulkan: Shows needs { Vk, Mem, ShowMem, std.sys.Stdio, std.Unsaf
         c.apps = .Some(move a)
         let _ = std.hot.try_box_put(g, move c)
     }
-    fn quads(g: u64, shows: [Show], vertices: [ShowVertex]) {
+    fn quads(g: u64, shows: [Show], vertices: [ShowVertex], surface: AppSurface) {
         let .Some(c) = std.hot.try_box_take<Card>(g) else { return }
         let a = c.app_layer()
         c.idle()
         let n = std.num.min(vertices.len(), QUADS * 6)
         let _ = ShowMem.vertices(a.verts_at, vertices, n * 32)
+        a.surface = surface
         a.shows.clear()
         for s in shows { if s.first.to_u64() + 6 <= n { a.shows.push(s) } }
         c.apps = .Some(move a)
@@ -64,7 +71,7 @@ extern service ShowMem {
 
 /// Pictures at once, quads at once, bytes on their way to the card at once, levels of a picture.
 const SLOTS: u64 = 64
-const QUADS: u64 = 512
+const QUADS: u64 = 2048
 const STAGE: u64 = 33554432
 const LEVELS: u32 = 5
 /// b8g8r8a8 unorm: the app's bytes as they are, which the shader writes out unchanged.
@@ -82,9 +89,12 @@ struct AppLayer {
     set_layout: u64
     pool: u64
     layout: u64
-    /// Draws where nothing nearer is; draws over everything.
+    /// Draw where nothing nearer is, and over everything; each without a look for shadows and with one.
     under: u64
     over: u64
+    under_lit: u64
+    over_lit: u64
+    surface: AppSurface
     stage: u64
     stage_memory: u64
     stage_at: u64
@@ -113,8 +123,10 @@ fn Card.app_layer(mut c: Card) -> AppLayer needs { Vk, Mem, std.sys.Stdio, std.U
     let pooled = keep(c.pad, DescriptorPoolCreateInfo { sType: 33, pNext: 0, flags: 0, maxSets: 64, poolSizeCount: 2, pPoolSizes: sizes })
     let pool: u64 = 0
     check(Vk.create_descriptor_pool(c.device, pooled, 0, mut pool), "vkCreateDescriptorPool")
-    let layouts = keep(c.pad, [set_layout])
-    let whole = keep(c.pad, PipelineLayoutCreateInfo { sType: 30, pNext: 0, flags: 0, setLayoutCount: 1, pSetLayouts: layouts, pushConstantRangeCount: 0, pPushConstantRanges: 0 })
+    // the desk's own bindings, which the shadow reads, and a picture's; the surface's numbers are pushed
+    let layouts = keep(c.pad, [c.set_layout, set_layout])
+    let pushed = keep(c.pad, PushConstantRange { stageFlags: 16, offset: 0, size: std.mem.size_of<AppSurface>().to_u32() })
+    let whole = keep(c.pad, PipelineLayoutCreateInfo { sType: 30, pNext: 0, flags: 0, setLayoutCount: 2, pSetLayouts: layouts, pushConstantRangeCount: 1, pPushConstantRanges: pushed })
     let layout: u64 = 0
     check(Vk.create_pipeline_layout(c.device, whole, 0, mut layout), "vkCreatePipelineLayout")
     let module = c.shader(APP_SPV)
@@ -128,6 +140,9 @@ fn Card.app_layer(mut c: Card) -> AppLayer needs { Vk, Mem, std.sys.Stdio, std.U
     let shape = Shape { module, vs: c"vs_app".as_ptr(), fs: c"fs_app".as_ptr(), layout, n: 3, attributes, blend: 1, write_depth: false, compare: 6, cover: false }
     let under = c.pipeline(shape)
     let over = c.pipeline(Shape { compare: 7, ..shape })
+    let lit = Shape { vs: c"vs_app_lit".as_ptr(), fs: c"fs_app_lit".as_ptr(), ..shape }
+    let under_lit = c.pipeline(lit)
+    let over_lit = c.pipeline(Shape { compare: 7, ..lit })
     Vk.destroy_shader(c.device, module, 0)
     reset(c.pad)
     // copied from (1); mappable and coherent (6)
@@ -136,7 +151,7 @@ fn Card.app_layer(mut c: Card) -> AppLayer needs { Vk, Mem, std.sys.Stdio, std.U
     // vertices (128)
     let verts = c.mapped_buffer(QUADS * 6 * 32, 128, 7, 6)
     AppLayer {
-        set_layout, pool, layout, under, over, stage: stage.0, stage_memory: stage.1, stage_at: stage.2, staged: 0
+        set_layout, pool, layout, under, over, under_lit, over_lit, surface: AppSurface { glow: 1.0 }, stage: stage.0, stage_memory: stage.1, stage_at: stage.2, staged: 0
         verts: verts.0, verts_memory: verts.1, verts_at: verts.2, slots: [], copies: [], shows: []
     }
 }
@@ -319,14 +334,18 @@ fn Card.draw_pictures(c: Card) needs { Vk, Mem, std.Unsafe } {
         let buffers = keep(c.pad, [a.verts])
         let offsets = keep(c.pad, [0u64])
         Vk.bind_vertices(c.cb, 0, 1, buffers, offsets)
+        let desk = keep(c.pad, [c.set])
+        Vk.bind_sets(c.cb, 0, a.layout, 0, 1, desk, 0, 0)
+        let surface = keep(c.pad, a.surface)
+        Vk.push_constants(c.cb, a.layout, 16, 0, std.mem.size_of<AppSurface>().to_u32(), surface)
         for over in [false, true] {
-            Vk.bind_pipeline(c.cb, 0, if over { a.over } else { a.under })
             for s in a.shows {
                 if s.over != over { continue }
                 for slot in a.slots {
                     if slot.key != s.key || slot.fresh { continue }
+                    Vk.bind_pipeline(c.cb, 0, if over { if s.lit { a.over_lit } else { a.over } } else if s.lit { a.under_lit } else { a.under })
                     let sets = keep(c.pad, [slot.set])
-                    Vk.bind_sets(c.cb, 0, a.layout, 0, 1, sets, 0, 0)
+                    Vk.bind_sets(c.cb, 0, a.layout, 1, 1, sets, 0, 0)
                     Vk.draw_instances(c.cb, 6, 1, s.first, 0)
                 }
             }
@@ -340,6 +359,8 @@ fn Card.drop_apps(mut c: Card) needs { Vk, Mem, std.Unsafe } {
         for slot in a.slots { c.drop_picture(slot.picture) }
         Vk.destroy_pipeline(c.device, a.under, 0)
         Vk.destroy_pipeline(c.device, a.over, 0)
+        Vk.destroy_pipeline(c.device, a.under_lit, 0)
+        Vk.destroy_pipeline(c.device, a.over_lit, 0)
         Vk.destroy_pipeline_layout(c.device, a.layout, 0)
         Vk.destroy_descriptor_pool(c.device, a.pool, 0)
         Vk.destroy_set_layout(c.device, a.set_layout, 0)

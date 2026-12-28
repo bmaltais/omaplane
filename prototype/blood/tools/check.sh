@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Everything, in about a minute: build, then side by side the tests, type check and lint, the pictures against
-# the Rust (tools/compare.sh), the window in hidden sways (tools/alive.sh) and apps on slabs in three more
-# (tools/slab.sh), and the front layer (tools/front.sh). Logs and pictures in build/.
+# the Rust (tools/compare.sh), the window in hidden sways (tools/alive.sh), apps on slabs in more of them
+# (tools/slab.sh), the front layer (tools/front.sh) and the actions (tools/actions.sh). Logs and pictures in build/.
 #   [RUST=.../values-proto] tools/check.sh
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -12,20 +12,23 @@ start=$SECONDS
 mkdir -p build
 timeout 300 tools/build.sh >build/build.log 2>&1 || { cat build/build.log; exit 1; }
 own() { nice timeout 120 "$blood" test && nice timeout 120 "$blood" check && nice timeout 120 "$blood" lint; }
+declare -A job
 own >build/own.log 2>&1 &
-own=$!
+job[own]=$!
 nice timeout 200 tools/compare.sh >build/compare.log 2>&1 &
-compare=$!
+job[compare]=$!
 timeout 200 tools/alive.sh >build/alive.log 2>&1 &
-alive=$!
+job[alive]=$!
 timeout 200 tools/slab.sh >build/slab.log 2>&1 &
-slab=$!
+job[slab]=$!
 timeout 300 tools/front.sh >build/front.log 2>&1 &
-front=$!
+job[front]=$!
+timeout 300 tools/actions.sh >build/actions.log 2>&1 &
+job[actions]=$!
 bad=0
-for part in own compare alive slab front; do
+for part in own compare alive slab front actions; do
   status=0
-  wait "${!part}" || status=$?
+  wait "${job[$part]}" || status=$?
   echo "== $part"
   cat "build/$part.log"
   [ "$status" = 0 ] || { echo "FAILED: $part (exit $status)"; bad=1; }

@@ -48,12 +48,13 @@ RUST=/path/to/values-proto tools/compare.sh                        # against the
 tools/alive.sh                                                     # the window, by injected keys and pointer
 tools/slab.sh                                                      # apps on slabs, and where each key goes (needs foot)
 tools/front.sh                                                     # the front layer (needs foot)
+tools/actions.sh                                                   # starting, going, back, closing, the wheel
 tools/speed.sh                                                     # Rust against Blood, about six minutes
 ```
 
 Options, for the window and offscreen: `--view desk|board`, `--set 1-4` (the look), `--night`, `--accent NAME|#rrggbb`, `--no-glass`,
 `--velvet`, `--reduced`, `--keys KEYS` (presses them first), `--no-text`, `--say TEXT`, `--stats`, `--app COMMAND`
-(any number of times) and `--times`; as `../values`:
+(any number of times), `--do 'ACTION VALUES'` (any number of times), `--app-wait SECONDS` and `--times`; as `../values`:
 `--tilt DEG`, `--look X,Y,ZOOM`, `--turn DEG`, `--hover ID`, `--press ID`, `--focus ID`; and `--where ID`.
 
 The settings have no panel yet; these try them (`src/cli.blood` lists them all), taken in the order written:
@@ -70,8 +71,10 @@ In the window:
 - **Parts:** drag a dial or a slider or turn the wheel on it, click the rest; `Tab`, `Shift+Tab`, arrows (`Shift`: 5
   steps), `Enter`.
 - **View:** `Space` lean, `I` `K` tilt, `E` `R` turn 15° (`Shift`: 5°), right drag or `Ctrl` and left drag turns
-  (across) and leans (up and down), `O` `L` or `Ctrl` and the wheel zoom, drag bare canvas or `Ctrl` and arrows to
-  pan, `Esc` straight down, `Ctrl+0` home.
+  (across) and leans (up and down), `O` `L` zoom, drag bare canvas or `Ctrl` and arrows to pan, `Esc` straight down,
+  `Ctrl+0` home. The wheel over anything but a dial, a slider or an app (and `Ctrl` and the wheel over anything)
+  zooms about the pointer.
+- **Apps:** `Ctrl+W` closes the focused app.
 - **Settings:** `1` to `4` look, `N` night, `A` accent, `M` reduced motion, `G` glass, `V` velvet. `Z` or `Ctrl+Z`
   undoes a change of these (or of `--change`), `Ctrl+Shift+Z` or `Ctrl+Y` does it again.
 - **Window:** `B` board or desk (the other page starts straight), `F` full screen, `Q` close.
@@ -80,20 +83,50 @@ In the window:
 
 With `--stats` each picture handed to the screen prints `frame N` and what changed.
 
+## Actions
+
+Everything that can be done is an action: a name, one line, typed values (`src/act.blood`, the table), done by one
+function, `Page.act` (`src/doing.blood`). Keys and clicks call it; `--do` types one:
+
+```sh
+./start.sh --do 'app.start firefox' --do 'app.go slab.1'
+```
+
+It answers `done`, or why not in words, `undoable` (only the settings' changes are), and the `name` of what was
+made. What is on the plane is `Page.list()` (`src/listing.blood`): apps (name, app id, title, place, size,
+starting, running, silent or ended), the page's things with role, state and value, focus, who has the keys, view.
+
+For the **search field** (installed apps come from `../launch`; `p.plane.launchers[0]` has `find`, `icon`, `refresh`):
+
+```
+let a = p.act(desk.act.call("app.start").word("what", id_or_command))   // a.name: "slab.N"
+p.act(desk.act.call("app.go").word("app", a.name))                      // fly there, the keys with it
+p.act(desk.act.call("view.back"))                                       // and back
+```
+
+For the **dock:** `p.list().apps`, then per app `app.go`, `app.close`, `app.move`, `app.resize` with
+`.word("app", row.name)`; `view.home`, `keys.take`. A name stays as long as its slab is there.
+
 ## Apps on slabs
 
 ```sh
-./start.sh --app foot                  # any ordinary Wayland app; --app may be given several times
+./start.sh --app foot                  # a command line or a desktop id; may be given several times
 ```
 
-The first app's slab stands to the right of the desk (the view moves so that both are in it; `Ctrl+0` comes back
-there). Click a slab to give its app the keys: then every key is the app's, `Q`, `Esc`, `Tab` and `Ctrl+C`
+A new app gets an empty slab at once, in the free place nearest to what is looked at (beside before below); it
+says so if no window comes in 20 s, or if the program ends without one. The first app's slab stands to the right of
+the desk (the view moves so that both are in it; `Ctrl+0` comes back there). Click a slab to give its app the keys: then every key is the app's, `Q`, `Esc`, `Tab` and `Ctrl+C`
 included. A click on the ground or the desk, or `Ctrl+Esc`, takes them back; `Tab` reaches a slab from the desk
 and `Enter` goes into it. A key goes to one place: the app that has the keys, else the focused text field, else
 the page's keys. A slab is a part like the others, named `slab.N` (its window's number), pointed at and focused
 as they are. The board's page does not show the slabs; their apps go on and are there again on the desk. Drag a slab's rim to move it, a corner to resize the app (no keys for these two yet).
 The wheel scrolls the app; `Ctrl` and the wheel, or `Ctrl` and a drag, move the view even over an app. `--times`
 prints what each app frame cost. Closing the window ends the apps.
+
+The desk's shadow falls on an app's picture as it does on the slab under it. "Shadows on apps" says how much:
+0 % a lit screen, which shows none, 100 % a printed sheet; 50 % to start with
+(`build/desk --change app.shadows=20 --app foot`; it is yours, not a look's, and no preset holds it). Nothing
+outside a shadow changes. In full shadow at 50 % the worst case of text at 4.5 to 1 falls to about 3.6.
 
 ## The front layer
 
@@ -136,11 +169,15 @@ own parts, and the fading quad cut to the search's rectangle.
 | `src/cli.blood` | those from the command line, until there is a panel |
 | `tools/settings.sh`, `settings-oracle.rs` | the settings held against the Rust's own source |
 | `src/anim.blood` | movement between states |
+| `src/act.blood`, `doing.blood` | the table of actions; the one function that does them |
+| `src/starts.blood`, `place.blood`, `trail.blood` | starting apps and their slabs; free space; the way back |
+| `src/listing.blood`, `note.blood` | what is on the plane, as data; the words on an empty slab |
 | `src/input.blood`, `live.blood` | keys and pointer; the window's loop, which also waits for the apps |
 | `src/plane.blood` | the apps and their slabs: places, pictures to the card, what the camera sees of them |
 | `src/hands.blood` | this view's pointer and keys on the apps: focus, clicks, move, resize |
 | `src/slab.blood`, `spawn.blood` | the slab's solid and rings; starting and ending apps |
-| `src/gpu_apps.blood`, `shaders/app.wgsl` | app pictures on the card: texel for pixel at rest, mip levels else |
+| `src/gpu_apps.blood`, `shaders/app.wgsl` | app pictures on the card: texel for pixel at rest, mip levels else; the shadow on them |
+| `tools/flat.py`, `shade.py` | the check's plain app, and its shadow held against the slab's own |
 | `src/colour.blood`, `palette.blood` | theme colours and accents (OKLCH); the uniform block |
 | `src/geom.blood`, `mesh.blood` | camera and sheets; rounded profiles swept into vertices |
 | `src/scene.blood` | the solid layer's tools: mesh, elements, tiles, hit areas |
