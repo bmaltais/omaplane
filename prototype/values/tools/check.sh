@@ -255,8 +255,8 @@ expect "choosing it closes the search" 'query none '
 expect "and focuses the setting" 'focus s.overall.gloss '
 key /; key glit; named Escape; expect "Esc empties the field" 'query none '
 named Escape; expect "Esc leaves it" 'focus way.0 '
-key n; expect "and N is a page key again" 'night 1 '
-key n
+key d; expect "and D is a page key again" 'night 1 '
+key d
 
 stop
 }
@@ -450,6 +450,25 @@ drag desk.dial.2@60 desk.dial.2@70 desk.dial.2@80 --away
 mouse "to $("$bin" --presets "$dir" --away --where desk.dial.2)" right
 named Down 2; named Return; expect "Reset puts the dial back" 'volume [72, 45, 60, 30]'
 
+echo "== keys on the thing under the pointer, else the focused one"
+mouse "to $dial"
+key q; expect "Q mutes the dial under the pointer, not the focused one" 'mute [1, 0, 1, 1]'
+key x; expect "X on the one that is alone: all back on" 'mute [0, 0, 0, 0]'
+key x; expect "X: only this one" 'mute [1, 0, 1, 1]'
+key x
+key e; expect "E raises its look" 'card dial '
+key e; expect "and E puts it away" 'card none '
+mouse "to 700 180"
+tabto desk.dial.3
+key q; expect "with the pointer on none, the focused one" 'mute [0, 0, 0, 1]'
+mouse "to $("$bin" --presets "$dir" --away --where desk.key.1)"
+key f; expect "F presses the key under the pointer" 'playing 1 '
+key f; expect "and again" 'playing 0 '
+key /; key qrfxe; expect "typing in search goes to the field" 'query qrfxe '
+expect "and triggers nothing" 'mute [0, 0, 0, 1] playing 0'
+expect "no card either" 'card none '
+named Escape 2
+
 echo "== the bare surface"
 mouse "to 700 180" right; expect "the surface's menu" 'pop surface '
 key d; expect "D: night" 'night 1 '
@@ -486,11 +505,11 @@ key 1; expect "1: moulded" 'look Moulded '
 click live.check --view board; expect "a checkbox toggles" 'check 0 '
 click name.key --view board
 drag tune.key.rest@0.44 tune.key.rest@0.5 tune.key.rest@0.625 --view board; expect "the tuner's change is a change" 'changes 1 [key.rest] '
-key x; expect "X puts it back" 'changes 0 [] '
+key r; expect "R puts it back" 'changes 0 [] '
 key b; expect "B: the desk" 'view desk '
 key b; expect "B: settings again" 'view settings '
-key q; sleep 0.5
-if kill -0 "$app" 2>/dev/null; then bad "Q did not close the window"; stop; else ok "Q closes the window"; wait "$app" 2>/dev/null || true; app=; fi
+ctrl q; sleep 0.5
+if kill -0 "$app" 2>/dev/null; then bad "Ctrl+Q did not close the window"; stop; else ok "Ctrl+Q closes the window"; wait "$app" 2>/dev/null || true; app=; fi
 }
 
 part_new_light() {

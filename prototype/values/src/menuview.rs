@@ -98,6 +98,20 @@ fn mark(kit: &mut Kit, on: On, e: &Entry, (x, y): (f32, f32)) {
     }
 }
 
+/// A small tag over everything, its middle at `at` on the window, kept inside it.
+pub fn tag(kit: &mut Kit, canvas: Face, (x, y): (f32, f32), text: &str) {
+    let w = (kit.width(text, TEXT, 600) + 24.0).round();
+    let (ww, wh) = kit.app.win;
+    let (x, y) = ((x - w * 0.5).clamp(EDGE, ww - w - EDGE), y.min(wh - 30.0));
+    let layer = layer(kit, canvas);
+    let near = plane(kit.app, (x, y), layer.top);
+    let r = Rect::new(near.0.round(), near.1.round(), w, 26.0);
+    cover(kit, |q| Rect::new(x, y, w, 26.0).grow(2.0).has(q));
+    let face = slab(kit, &layer, r, 13.0);
+    kit.ring(face.on(), r, 13.0, 1.5, OUTLINE);
+    kit.label(face.on(), text, TEXT, 600, r.centre(), INK);
+}
+
 /// The plain list, beside the thing and as near the pointer as that allows.
 fn list(kit: &mut Kit, canvas: Face, entries: &[Entry], p: f32) -> Vec<Spot> {
     let Some(m) = kit.app.ui.menu.as_ref() else { return Vec::new() };

@@ -52,9 +52,9 @@ const fn bind(verb: Verb, ch: &'static str, shown: &'static str, says: &'static 
 pub const KEYS: &[Bind] = &[
     bind(Verb::Press, "f", "F", "press"),
     bind(Verb::Mute, "q", "Q", "mute"),
-    bind(Verb::Solo, "x", "X", "only this one"),
+    bind(Verb::Solo, "x", "X", "solo"),
     bind(Verb::Reset, "r", "R", "reset"),
-    bind(Verb::Look, "e", "E", "change the look"),
+    bind(Verb::Look, "e", "E", "look"),
     bind(Verb::Preset(0), "1", "1", "first look"),
     bind(Verb::Preset(1), "2", "2", "second look"),
     bind(Verb::Preset(2), "3", "3", "third look"),
@@ -81,6 +81,10 @@ pub const KEYS: &[Bind] = &[
 /// The key that does `verb`, as shown.
 pub fn key_of(verb: Verb) -> &'static str {
     KEYS.iter().find(|b| b.verb == verb).map_or("", |b| b.shown)
+}
+/// What `verb` does, in a few words.
+pub fn says(verb: Verb) -> &'static str {
+    KEYS.iter().find(|b| b.verb == verb).map_or("", |b| b.says)
 }
 /// What the character `ch` does.
 pub fn verb_of(ch: &str) -> Option<Verb> {
@@ -338,7 +342,7 @@ fn kind(thing: Option<&str>) -> &'static str {
 }
 
 /// The bounds on the window of the thing with this id in the last frame.
-fn seat(app: &App, id: &str) -> Option<Rect> {
+pub fn seat(app: &App, id: &str) -> Option<Rect> {
     let h = app.hots.iter().find(|h| h.id == id)?;
     let r = h.rect;
     let corners = [(r.x, r.y), (r.x + r.w, r.y), (r.x + r.w, r.y + r.h), (r.x, r.y + r.h)].map(|(u, v)| app.camera.project(h.surface.world([u, v, h.z]), app.win.0, app.win.1));

@@ -894,6 +894,10 @@ fn settings_key(app: &mut App, p: &mut Pointer, k: &Press) -> bool {
             "z" => app.undo(),
             "y" => app.redo(),
             "0" => app.home(),
+            "q" => {
+                app.quit = true;
+                true
+            }
             _ => false,
         };
     }
@@ -905,6 +909,10 @@ fn settings_key(app: &mut App, p: &mut Pointer, k: &Press) -> bool {
             return true;
         }
         Some(NamedKey::Tab) => return walk(app, if shift { -1 } else { 1 }, false),
+        Some(NamedKey::F11) => {
+            app.fullscreen ^= true;
+            return true;
+        }
         Some(NamedKey::ContextMenu) => {
             context_of_focus(app);
             return true;
@@ -964,44 +972,43 @@ fn settings_key(app: &mut App, p: &mut Pointer, k: &Press) -> bool {
         }
         _ => {}
     }
-    let flip = |app: &mut App, id: &str| settings::find(id).is_some_and(|i| app.set_value(i, 1.0 - app.value(i).round()));
-    match k.ch.as_str() {
-        "/" => {
-            app.ui.card = None;
-            app.focus = "search".into();
-            app.ui.scroll = 0;
-        }
-        "o" => {
-            let n = Way::ALL.iter().position(|&w| w == app.ui.way).unwrap_or(0);
-            set_way(app, Way::ALL[(n + 1) % 4]);
-            app.focus = format!("way.{}", (n + 1) % 4);
-        }
-        "c" => app.compare = true,
-        "p" => return panel_activate(app, "putaway"),
-        "e" => {
-            if things::is_open(app) {
+    let Some(verb) = menu::verb_of(&k.ch) else { return false };
+    letter(app, p, verb)
+}
+
+/// The thing a key acts on: the one under the pointer, else the focused one.
+fn pointed_or_focused(app: &App, p: &Pointer) -> Option<String> {
+    let pointed = p.inside.then(|| hit(app, p.at)).flatten().map(|h| h.id).filter(|i| menu::is_thing(i));
+    pointed.or_else(|| Some(app.focus.clone()).filter(|f| menu::is_thing(f)))
+}
+
+/// A letter on the settings view: what its verb does to the thing, or to everything.
+fn letter(app: &mut App, p: &mut Pointer, verb: Verb) -> bool {
+    let thing = pointed_or_focused(app, p);
+    match verb {
+        Verb::Press | Verb::Mute | Verb::Solo | Verb::Reset | Verb::Look => {
+            let at = thing.as_deref().and_then(|t| menu::seat(app, t)).map_or((300.0, 300.0), |r| r.centre());
+            // E on what has its card up, or beside every thing with a card up, puts it away
+            if verb == Verb::Look && things::is_open(app) && thing.as_deref().is_none_or(|t| app.ui.card.as_ref().is_some_and(|c| c.thing == t)) {
                 return things::close(app);
             }
-            let thing = Some(app.focus.clone()).filter(|f| things::role_of(f).is_some());
-            let from = thing.as_ref().and_then(|t| app.hots.iter().find(|h| h.id == *t)).map_or((300.0, 300.0), |h| {
-                let (u, v) = h.rect.centre();
-                app.camera.project(h.surface.world([u, v, h.z]), app.win.0, app.win.1)
-            });
-            things::open(app, thing.as_deref(), from);
+            let can = thing.as_deref().is_some_and(|t| menu::entries(app, Some(t)).iter().any(|e| e.verb == verb && e.on));
+            if can {
+                menu::act(app, thing.as_deref(), verb, at);
+            } else if verb == Verb::Look {
+                menu::act(app, None, verb, at);
+            } else {
+                return false;
+            }
         }
-        "n" => return flip(app, "app.night"),
-        "m" => return flip(app, "app.reduced"),
-        "g" => return flip(app, "use.glass"),
-        "v" => return flip(app, "use.velvet"),
-        "a" => return settings::find("app.accent").is_some_and(|i| app.step_value(i, 1)),
-        "1" | "2" | "3" | "4" | "5" => return app.pick_nth(k.ch.parse::<usize>().unwrap_or(1) - 1),
-        "b" => {
+        // the dials' own arrows turn them; the sun's words only matter to a menu
+        Verb::Upright | Verb::Form => menu::act(app, None, verb, (0.0, 0.0)),
+        Verb::Redo | Verb::Full | Verb::Quit => return false,
+        Verb::Board => {
             p.drag = None;
-            app.set_view(View::Board);
+            menu::act(app, None, verb, (0.0, 0.0));
         }
-        "f" => app.fullscreen = !app.fullscreen,
-        "q" => app.quit = true,
-        _ => return false,
+        _ => menu::act(app, None, verb, (0.0, 0.0)),
     }
     true
 }
@@ -1016,10 +1023,15 @@ pub fn key(app: &mut App, p: &mut Pointer, k: &Press) -> bool {
             "z" if p.mods.shift_key() => app.redo(),
             "z" => app.undo(),
             "0" => app.home(),
+            "q" => {
+                app.quit = true;
+                true
+            }
             _ => false,
         };
     }
     match k.named {
+        Some(NamedKey::F11) => app.fullscreen ^= true,
         Some(NamedKey::Space) => app.lean_camera(),
         Some(NamedKey::Escape) => {
             // lets go of what is held and looks straight down again
@@ -1050,15 +1062,13 @@ pub fn key(app: &mut App, p: &mut Pointer, k: &Press) -> bool {
                     _ => View::Settings,
                 });
             }
-            "n" => return app.tune("app", "night", if app.night { 0.0 } else { 1.0 }),
+            "d" => return app.tune("app", "night", if app.night { 0.0 } else { 1.0 }),
             "g" => return app.tune("use", "glass", if app.glass() { 0.0 } else { 1.0 }),
             "v" => return app.tune("use", "velvet", if app.velvet() { 0.0 } else { 1.0 }),
             "a" => return app.tune("app", "accent", ((app.accent + 1) % ACCENTS.len()) as f32),
             "t" => app.tuner = !app.tuner,
-            "x" => _ = app.reset(),
+            "r" => _ = app.reset(),
             "m" => return app.tune("app", "reduced", if app.anim.reduced { 0.0 } else { 1.0 }),
-            "f" => app.fullscreen = !app.fullscreen,
-            "q" => app.quit = true,
             _ => return false,
         },
     }
