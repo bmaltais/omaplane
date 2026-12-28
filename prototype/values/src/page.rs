@@ -2,7 +2,7 @@
 //! The primitives every role is made of are here; the roles are in `board.rs`, `desk.rs`, `tuner.rs` and
 //! `panel.rs` (the settings app).
 use crate::anim::St;
-use crate::app::{App, View};
+use crate::app::{App, View, Lettering};
 use crate::body::{Mesh, Ring, profile};
 use crate::colour::{self, Rgb};
 use crate::scene::{Rect, Surface};
@@ -90,7 +90,7 @@ pub fn palette(set: &Set, accent: usize, night: bool) -> [[f32; 4]; PALETTE] {
 /// An outline: a rectangle and its corner radius.
 pub type Shape = (Rect, f32);
 
-/// kind: 1 well, 4 solid, 5 crease. See `common.wgsl`.
+/// kind: 1 well, 4 solid, 5 crease, 6 lettering. See `common.wgsl`.
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct Elem {
@@ -139,13 +139,10 @@ pub struct Sheet {
 
 /// Where a piece of text is and what it is, so that its contrast can be measured in a picture.
 pub struct Probe {
-    /// Seen through glass.
-    pub glass: bool,
     pub surface: Surface,
     pub rect: [f32; 4],
     pub z: f32,
     pub what: &'static str,
-    pub colour: u32,
 }
 
 /// Something the pointer can be on: a rectangle (or disc) at height `z` over a sheet.
@@ -208,6 +205,8 @@ pub struct Kit<'a> {
     under: u32,
     /// What is drawn now is on a floating card, where things round it throw shade: captions are darker.
     pub shade: bool,
+    /// Where the pointer's tint has been laid: sheet and place.
+    tinted: Vec<(usize, Rect)>,
 }
 
 impl Kit<'_> {
@@ -215,7 +214,7 @@ impl Kit<'_> {
         let set = app.set().clone();
         let mesh = Mesh { detail: app.camera.zoom.max(1.0), ..Mesh::default() };
         let level = Sheet { surface: Surface::LEVEL, elems: Vec::new(), body: 0, wedge: false, leaning: false };
-        Kit { app, set, frame: Frame { mesh, inks: Vec::new(), sheets: vec![level], probes: Vec::new(), hots: Vec::new(), covers: Vec::new() }, obj: 100, under: 0, shade: false }
+        Kit { app, set, frame: Frame { mesh, inks: Vec::new(), sheets: vec![level], probes: Vec::new(), hots: Vec::new(), covers: Vec::new() }, obj: 100, under: 0, shade: false, tinted: Vec::new() }
     }
     fn object(&mut self) -> u32 {
         self.obj += 1;
@@ -394,9 +393,8 @@ impl Kit<'_> {
     pub fn probe(&mut self, on: On, rect: [f32; 4], what: &'static str, colour: u32) {
         let colour = self.shaded(on, colour);
         let surface = self.frame.sheets[on.sheet].surface;
-        let glass = self.under != 0;
-        let what = if glass { "under glass" } else if colour == VELVET_INK { "on velvet" } else { what };
-        self.frame.probes.push(Probe { glass, surface, rect, z: on.z, what, colour });
+        let what = if self.under != 0 { "under glass" } else if colour == VELVET_INK { "on velvet" } else { what };
+        self.frame.probes.push(Probe { surface, rect, z: on.z, what });
     }
 
     // ---- ink ----
@@ -405,7 +403,14 @@ impl Kit<'_> {
     fn push(&mut self, on: On, kind: u32, quad: [f32; 4], (colour, extra): (u32, f32), (em, band): ([f32; 4], [f32; 4])) {
         self.frame.inks.push(Ink { quad, em, band, ids: [0, 0, 0, kind | (on.sheet as u32) << 8 | self.under << 16], clip: NO_CLIP, misc: [on.z, on.obj as f32, colour as f32, extra], ..Ink::default() });
     }
+    /// Whether a wash lies over text there: the pointer's tint, or the glass cover it is under.
+    fn washed(&self, sheet: usize, [x0, y0, x1, y1]: [f32; 4]) -> bool {
+        self.under != 0 || self.tinted.iter().any(|(s, r)| *s == sheet && r.x < x1 && x0 < r.x + r.w && r.y < y1 && y0 < r.y + r.h)
+    }
     pub fn rect(&mut self, on: On, r: Rect, radius: f32, colour: u32) {
+        if colour == TINT {
+            self.tinted.push((on.sheet, r));
+        }
         self.push(on, 5, r.corners(), (colour, radius.min(r.half_least()).max(0.0)), ([0.0; 4], [0.0; 4]));
     }
     /// A ring inside the edge of `r`, `width` wide.
@@ -430,6 +435,7 @@ impl Kit<'_> {
     /// while level text changes over. Returns the ink's bounds.
     fn glyphs(&mut self, on: On, s: &Shaped, size: f32, x: f32, baseline: f32, colour: u32) -> [f32; 4] {
         let colour = self.shaded(on, colour);
+        let drawn = self.frame.inks.len();
         let leaning = self.frame.sheets[on.sheet].leaning;
         let app = &mut *self.app;
         let rest = app.camera.at_rest();
@@ -489,6 +495,25 @@ impl Kit<'_> {
             ink.quad = quad;
             join(&mut all, quad);
             self.frame.inks.push(ink);
+        }
+        // the ground under them is held where they can be read (`readable` in common.wgsl)
+        if all[0] < all[2] {
+            let (w, h) = (all[2] - all[0], all[3] - all[1]);
+            let washed = u32::from(self.washed(on.sheet, all));
+            self.frame.sheets[on.sheet].elems.push(Elem {
+                rect: [all[0] + w * 0.5, all[1] + h * 0.5, w * 0.5 + 1.0, h * 0.5 + 1.0],
+                rz: [4.0, on.z, on.z, NO_HOLE],
+                id: [6, on.obj, colour, washed],
+            });
+        }
+        // for the measure: nothing, or the letters' box filled with their colour, lit as they are
+        if self.app.lettering != Lettering::Letters && all[0] < all[2] {
+            self.frame.inks.truncate(drawn);
+            if self.app.lettering == Lettering::Boxes {
+                // wider than the text on every side: the box's own edge is soft
+                let boxed = Rect::new(all[0], all[1], all[2] - all[0], all[3] - all[1]).grow(2.0);
+                self.push(on, 11, boxed.corners(), (colour, 0.0), ([0.0; 4], [0.0; 4]));
+            }
         }
         all
     }

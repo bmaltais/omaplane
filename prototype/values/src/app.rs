@@ -128,6 +128,13 @@ pub struct Desk {
     pub angle: f32,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+pub enum Lettering {
+    Letters,
+    Boxes,
+    Hidden,
+}
+
 pub struct App {
     pub text: Text,
     pub atlas: Atlas,
@@ -146,6 +153,8 @@ pub struct App {
     pub work: Set,
     /// The preset is shown without the changes, while C is held.
     pub compare: bool,
+    /// How text is drawn: as letters, or for the measure as boxes of its colour or not at all.
+    pub lettering: Lettering,
     undo: Vec<Snap>,
     redo: Vec<Snap>,
     /// As things stood when a drag began: the whole drag is one step.
@@ -198,6 +207,7 @@ impl App {
             work: kept.clone(),
             kept,
             compare: false,
+            lettering: Lettering::Letters,
             undo: Vec::new(),
             redo: Vec::new(),
             gesture: None,
