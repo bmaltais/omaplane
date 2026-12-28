@@ -1,0 +1,193 @@
+/// What the pointer and the keys do to the desk, as ../values' input.rs does it.
+namespace desk.app
+
+const PI: f32 = std.f32.PI
+/// Notches of a dial's sweep for one of its hundred steps.
+const PER_STEP: f32 = 1.5 * PI / 100.0
+
+/// A dial held: which, the pointer's last angle round it, how far it has been turned since, the value then.
+@derive(Copy)
+struct Turn { dial: u64, last: f32, turned: f32, from: i32 }
+
+/// What the held button is doing.
+@derive(Copy)
+enum Drag { Free, Turn(Turn), Press(u32) }
+
+fn is_dial(id: u32) -> bool { id >= desk.scene.DIAL && id < desk.scene.LINING }
+
+/// The keys and dials, in the order Tab goes through them: ids 1 to 11.
+const STOPS: u32 = 11
+
+/// A thing by ../values' name for it.
+fn id_of(name: str) -> u32 {
+    for id in desk.scene.MUTE..=desk.scene.GAUGE + 3 {
+        if name_of(id) == name { return id }
+    }
+    desk.scene.NONE
+}
+
+fn name_of(id: u32) -> str {
+    if id == desk.scene.NONE {
+        "none"
+    } else if id < desk.scene.KEY {
+        "desk.mute.${id - desk.scene.MUTE}"
+    } else if id < desk.scene.DIAL {
+        "desk.key.${id - desk.scene.KEY}"
+    } else if id < desk.scene.LINING {
+        "desk.dial.${id - desk.scene.DIAL}"
+    } else if id < desk.scene.GAUGE {
+        "lining"
+    } else {
+        "gauge.${id - desk.scene.GAUGE}"
+    }
+}
+
+fn Page.hit(p: Page, x: f32, y: f32) -> u32 { p.scene.hit(x, y, p.w.to_f32(), p.h.to_f32()) }
+
+fn Page.press(mut p: Page, x: f32, y: f32) {
+    let id = p.hit(x, y)
+    if id == desk.scene.NONE { return }
+    if id <= STOPS { p.state.focus = id }
+    p.state.pressed = id
+    p.drag = .Press(id)
+    if is_dial(id) {
+        let dial = (id - desk.scene.DIAL).to_u64()
+        if p.scene.round_dial(id, x, y, p.w.to_f32(), p.h.to_f32()) is .Some(a) {
+            p.drag = .Turn(Turn { dial, last: a, turned: 0.0, from: p.state.volume[dial] })
+        }
+    }
+}
+
+fn Page.moved(mut p: Page, x: f32, y: f32) {
+    p.at = [x, y]
+    match p.drag {
+        .Turn(t) => {
+            let id = desk.scene.DIAL + t.dial.to_u32()
+            if p.scene.round_dial(id, x, y, p.w.to_f32(), p.h.to_f32()) is .Some(now) {
+                let step = std.f32.rem_euclid(now - t.last + PI, std.f32.TAU) - PI
+                // never more than the dial's ends, so that turning back answers at once
+                let turned = std.f32.clamp(t.turned + step, -t.from.to_f32() * PER_STEP, (100 - t.from).to_f32() * PER_STEP)
+                p.state.volume[t.dial] = t.from + std.f32.round(turned / PER_STEP).to_i32()
+                p.drag = .Turn(Turn { dial: t.dial, last: now, turned, from: t.from })
+            }
+        }
+        // a key is down only while the pointer is on it
+        .Press(id) => { p.state.pressed = if p.hit(x, y) == id { id } else { desk.scene.NONE } }
+        .Free => { p.state.hover = p.hit(x, y) }
+    }
+}
+
+fn Page.release(mut p: Page, x: f32, y: f32) {
+    let drag = p.drag
+    p.drag = .Free
+    p.state.pressed = desk.scene.NONE
+    match drag {
+        .Turn(_) => { p.state.hover = p.hit(x, y) }
+        // a key acts when let go over it
+        .Press(id) => { if p.hit(x, y) == id { p.activate(id) } }
+        .Free => {}
+    }
+}
+
+fn Page.leave(mut p: Page) {
+    if p.drag is .Free { p.state.hover = desk.scene.NONE }
+}
+
+fn Page.activate(mut p: Page, id: u32) {
+    if id >= desk.scene.MUTE && id < desk.scene.KEY {
+        let i = (id - desk.scene.MUTE).to_u64()
+        p.state.mute[i] = !p.state.mute[i]
+    } else if id == desk.scene.KEY + 1 {
+        p.state.playing = !p.state.playing
+    }
+}
+
+/// Turns the dial with id `id` by `steps` of a hundred.
+fn Page.nudge(mut p: Page, id: u32, steps: i32) {
+    if !is_dial(id) { return }
+    let i = (id - desk.scene.DIAL).to_u64()
+    p.state.volume[i] = std.num.clamp(p.state.volume[i] + steps, 0, 100)
+}
+
+/// The wheel over a dial turns it a step a notch.
+fn Page.wheel(mut p: Page, notches: f32) {
+    p.wheel_part += notches
+    let steps = std.f32.trunc(p.wheel_part)
+    p.wheel_part -= steps
+    p.nudge(p.hit(p.at[0], p.at[1]), steps.to_i32())
+}
+
+// keysyms past the characters
+const TAB: u32 = 65289
+const LEFT_TAB: u32 = 65056
+const ENTER: u32 = 65293
+const KEYPAD_ENTER: u32 = 65421
+const ESCAPE: u32 = 65307
+const LEFT: u32 = 65361
+const UP: u32 = 65362
+const RIGHT: u32 = 65363
+const DOWN: u32 = 65364
+
+/// A key: its keysym (the character, for the keys with one) and what is held with it.
+fn Page.key(mut p: Page, key: u32, mods: u32) {
+    let c = if key >= 65 && key <= 90 { key + 32 } else { key }
+    let shift = mods & desk.ffi.SHIFT != 0
+    // held, only movement along goes on: a press or a switch happens once
+    let again = mods & desk.ffi.REPEAT != 0
+    if key == TAB || key == LEFT_TAB {
+        let back = shift || key == LEFT_TAB
+        let at = p.state.focus
+        p.state.focus = if at == desk.scene.NONE || at > STOPS {
+            if back { STOPS } else { 1 }
+        } else if back {
+            if at == 1 { STOPS } else { at - 1 }
+        } else {
+            at % STOPS + 1
+        }
+    } else if key == LEFT || key == DOWN || key == RIGHT || key == UP {
+        let by: i32 = if key == LEFT || key == DOWN { -1 } else { 1 }
+        p.nudge(p.state.focus, if shift { 5 * by } else { by })
+    } else if again {
+        return
+    } else if key == ENTER || key == KEYPAD_ENTER {
+        p.activate(p.state.focus)
+    } else if key == ESCAPE {
+        // lets go of what is held
+        p.drag = .Free
+        p.state.pressed = desk.scene.NONE
+    } else if c >= 49 && c <= 52 {
+        p.pick((c - 49).to_u64())
+    } else if c == 110 {
+        p.night = !p.night
+        p.globals_old = true
+        p.ink_old = true
+    } else if c == 97 {
+        p.accent = if p.accent + 1 < desk.colour.ACCENTS { p.accent + 1 } else { 0 }
+        p.globals_old = true
+        p.ink_old = true
+    } else if c == 109 {
+        p.anim.reduced = !p.anim.reduced
+        p.ink_old = true
+    } else if c == 103 {
+        p.look.glass = !p.look.glass
+        p.solid_old = true
+    } else if c == 118 {
+        p.look.velvet = !p.look.velvet
+        p.solid_old = true
+        p.ink_old = true
+    } else if c == 102 {
+        p.fullscreen = !p.fullscreen
+    } else if c == 113 {
+        p.quit = true
+    }
+}
+
+/// Marks the layers that `was` no longer describes. True if any.
+fn Page.changed(mut p: Page, was: desk.scene.State) -> bool {
+    let now = p.state
+    let heights = now.hover != was.hover || now.pressed != was.pressed || now.playing != was.playing || now.mute != was.mute
+    let values = now.focus != was.focus || now.volume != was.volume
+    if heights { p.solid_old = true }
+    if values { p.ink_old = true }
+    heights || values
+}
