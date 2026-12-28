@@ -34,7 +34,8 @@ stand-in drawer 190, a test 44. Tools (bash, Python) 340.
 - Clipboard and drag and drop (the objects exist, nothing is offered), primary selection.
 - Set the pointer's picture (ignored), type through an input method, touch.
 - Scale other than 1 (no `wp_viewporter`, no fractional scale), buffer transforms (ignored).
-- Ask who draws its title bar (no `xdg-decoration`: foot and GTK draw their own).
+- Make an app draw no title bar of its own: `xdg-decoration` answers server side, which a client may ignore or
+  never ask (GTK 4 is not known to ask; not tried here). Also not done: `set_minimized`, `resize`, the window menu.
 - Have a popup kept on screen or moved (xdg-shell version 2; constraints ignored).
 - Get the user's keyboard layout: the host reads `XKB_DEFAULT_*`, not the compositor's keymap.
 - X11 apps.

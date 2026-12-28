@@ -118,7 +118,12 @@ the desk (the view moves so that both are in it; `Ctrl+0` comes back there). Cli
 included. A click on the ground or the desk, or `Ctrl+Esc`, takes them back; `Tab` reaches a slab from the desk
 and `Enter` goes into it. A key goes to one place: the app that has the keys, else the focused text field, else
 the page's keys. A slab is a part like the others, named `slab.N` (its window's number), pointed at and focused
-as they are. The board's page does not show the slabs; their apps go on and are there again on the desk. Drag a slab's rim to move it, a corner to resize the app (no keys for these two yet).
+as they are. The board's page does not show the slabs; their apps go on and are there again on the desk.
+
+Every slab has a title bar: icon (for now the name's first letter), name, window title, a maximize key and a close
+key. Drag the bar or the rim to move the app, a corner to resize it (no keys for these two yet). A double click
+on the bar, the maximize key or `app.maximize` makes the app as large as the window and flies straight onto it;
+the same again puts app and view back. `Backspace` is `view.back` when no app has the keys and no field takes it.
 The wheel scrolls the app; `Ctrl` and the wheel, or `Ctrl` and a drag, move the view even over an app. `--times`
 prints what each app frame cost. Closing the window ends the apps.
 
