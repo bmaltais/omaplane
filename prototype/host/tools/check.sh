@@ -110,6 +110,8 @@ closed() {
 chosen() { grep -c '^chose' "$work/menu.log" || true; }
 
 open_menu
+# the picture grows to hold the menu (it starts 4 px left of the button), the window stays its size
+list | grep -q "win=$w [^|]*size=324x200 window=320x200 " || fail "sizes with a menu open: $reply"
 shot "$w" menu
 read -r px py pw ph < <(list | grep -o 'popup=[^ ]*' | cut -d= -f2 | tr ',x' '  ')
 read -r _ bx by bw bh < <(grep -m1 '^button' "$work/menu.log")
