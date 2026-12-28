@@ -4,6 +4,7 @@
 # own: tests, type check, lint. compare: the pictures against the Rust. The rest is tools/PART.sh: the window
 # (alive), apps on slabs, the front layer, the actions, the search, things, undo, the pointer's shape, the lying
 # pointer, the icons on the title bars, apps that draw on the card.
+# For a wide change before a release. While working, run only the tools/PART.sh a change touches.
 #   [RUST=.../values-proto] [AT_ONCE=n] tools/check.sh
 set -euo pipefail
 cd "$(dirname "$0")/.."
