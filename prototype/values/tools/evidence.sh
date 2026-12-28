@@ -44,8 +44,8 @@ menus() {
     local n=0 version
     for version in "--num menu.disk=0" "--num menu.tint=0" ""; do
       n=$((n + 1))
-      crop "$work/a.png" 440x440+810+220 surface 900,420 $version "${opt[@]}"
-      crop "$work/b.png" 440x440+310+220 desk.dial.1 $dial $version "${opt[@]}"
+      crop "$work/a.png" 440x480+810+220 surface 900,420 $version "${opt[@]}"
+      crop "$work/b.png" 440x480+310+220 desk.dial.1 $dial $version "${opt[@]}"
       magick "$work/a.png" "$work/b.png" -append "$work/v$n.png"
     done
     magick "$work/v1.png" "$work/v2.png" "$work/v3.png" -background '#c2185b' -splice 6x0 +append -chop 6x0 -strip $out/sun-slices-$night.png
