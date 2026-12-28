@@ -9,6 +9,7 @@ Branch `prototype/blood`, one step per agent, each ending in something to run an
 3. **Movement:** presses, pointing, settling, reduced motion; keyboard control of the desk; lean and zoom. *Done.*
 4. **The board and the other parts** (switch, slider, field...), so that every role exists.
 5. **Settings:** the one table, search, undo, presets, the panel, cards on the things, the sun of light.
+   *Done: the table, search, undo, presets (`prototype/blood-settings`).*
 6. **Menus and settings mode,** in their final form.
 7. **The same checks:** check.sh and --measure against both programs, so that "the same" is proven and not claimed.
 

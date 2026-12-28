@@ -61,7 +61,7 @@ night 5 300 (61), Low 4 500 (19), along the desk's lower edge and sides. When th
   from. The numbers of parts the desk lacks (switch, slider, menu...) and of movement are read and not kept.
 - Picking a look sets its own materials again, as in the Rust; after G or V the title says `(changed)`.
   `--no-glass` and `--velvet` are not changes, as there.
-- Left out: settings and board views, the tuner, your own presets (key 5), undo, X (put back).
+- Left out: settings and board views, the tuner, the keys for your own presets (5), undo and X (put back).
 - Only the parts that move are tweened (`src/anim.blood`); the solid layer is rebuilt each frame of a movement,
   a lean rebuilds tiles and globals, a zoom past 100 % also the meshes (finer curves).
 - Design, not translation (these would help the Rust too): two layers, so a drag rebuilds and sends only
@@ -225,3 +225,25 @@ PROVISIONAL):
 **Not verified:** Intel and AMD; a real outdated or lost surface (the code for it ran only when forced, a new
 surface before every picture); suspend; a window hidden for long; Hyprland, and no person has seen the window;
 the staging region filling up (`Card.flush` never ran); scale other than 1.
+
+## Settings without their display (2026-12-28, `prototype/blood-settings`, against the Rust at ff3a81a)
+
+The first half of step 5 of `PLAN.md`: the table, the look files, `edit` and undo, presets, search. The panel,
+the cards on things and the menus only show and call `desk.editor.Editor`; a setting is its place in the table.
+`tools/settings.sh` builds the Rust's own `settings.rs` and `look.rs` into a small program and holds Blood against
+it: 162 settings and 28 groups (words, ranges, defaults of the four looks), 27 searches, preset files byte for
+byte and loaded both ways, pictures after changes.
+
+Differences from the Rust, all on purpose or small:
+
+- A set file that is wrong is said with path and line (a missing number by name); the Rust stops with a panic on
+  a missing one and takes `nan`, which is refused here.
+- A preset file is written beside the old one and renamed over it; a new one is readable by you alone (0600).
+- A line break in a preset's name becomes a space.
+- Not carried over: undo of a dial's reset (the Rust's undo list also holds things' values; the display step
+  knows those), and the lists of what a thing's card shows (`things.rs`), which belong to the cards.
+- `--no-glass` and `--velvet` still set every built-in, as the desk did before.
+
+A picture with `tray.lip=4`, velvet and Low is 2 pixels, 4 of 255, from the Rust's (the tray's far edge; one
+MSAA sample). Blood at b76fc99 draws the same from a set file with those numbers, so it is in the drawing.
+

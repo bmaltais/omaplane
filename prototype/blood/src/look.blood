@@ -1,7 +1,6 @@
-/// A look: the numbers of a set file of ../values/sets that the desk is drawn from, resolved once, when it is
-/// loaded: the overall percentages applied and every range kept, as the Rust's sets.rs does. The rest of a
-/// set file belongs to parts the desk does not have. The files are not quite TOML (`material = glass` is
-/// bare), so they are read by hand, as the Rust does.
+/// A look: the numbers of a set (`sets.blood`) that the desk is drawn from, resolved when it is loaded or
+/// changed: the overall percentages applied and every range kept, as the Rust's sets.rs does. The rest of a
+/// set belongs to parts the desk does not have.
 namespace desk.look
 
 /// The built-in looks, in the order of keys 1 to 4: name and set file.
@@ -121,63 +120,45 @@ pub struct Look {
     velvet: bool
 }
 
-/// A set file as written.
+/// A set being read into a look, and what it was asked for and lacks.
 struct Numbers {
-    nums: Map<str, f32>
-    mats: Map<str, str>
+    set: desk.sets.Set
+    missing: Vec<str>
 }
 
-fn read(text: str) -> Numbers fails { std.Malformed } {
-    let n = Numbers { nums: Map.new(), mats: Map.new() }
-    let section: str = ""
-    for raw in text.lines() {
-        let code: str = raw.split("#")[0].trim()
-        if code.is_empty() { continue }
-        if code.starts_with("[") && code.ends_with("]") {
-            section = code[1..code.len() - 1].clone()
-            continue
-        }
-        let kv = code.split("=")
-        if kv.len() != 2 { continue }
-        let key = "$section.${kv[0].trim()}"
-        let value: str = kv[1].trim().clone()
-        if kv[0].trim() == "material" {
-            n.mats.insert(key, value)
-        } else {
-            n.nums.insert(key, std.num.parse_f32(value)?)
-        }
-    }
-    n
-}
-
-/// A number as it stands in the file. A missing one is a mistake in the file.
-fn Numbers.v(n: Numbers, key: str) -> f32 {
-    match n.nums.lookup(key.clone()) {
+/// A number as it stands in the file. A missing one is a mistake in the file, said once the look is read.
+fn Numbers.v(mut n: Numbers, key: str) -> f32 {
+    match n.set.get(key) {
         .Some(v) => v
         .None => {
-            assert false
+            n.missing.push(key.clone())
             0.0
         }
     }
 }
 
 fn Numbers.is_made_of(n: Numbers, section: str, material: str) -> bool {
-    match n.mats.lookup("$section.material") {
+    match n.set.materials.lookup(section.clone()) {
         .Some(m) => m == material
         .None => false
     }
 }
 
+/// An overall number, kept inside the range the table of settings gives it.
+fn Numbers.over(mut n: Numbers, key: str) -> f32 {
+    let r = desk.settings.range("overall", key)
+    std.f32.clamp(n.v("overall.$key"), r.lo, r.hi)
+}
 /// An overall percentage as a share.
-fn Numbers.share(n: Numbers, key: str, hi: f32) -> f32 { std.f32.clamp(n.v("overall.$key"), 0.0, hi) / 100.0 }
+fn Numbers.share(mut n: Numbers, key: str) -> f32 { n.over(key) / 100.0 }
 /// A height, travel or depth, scaled by Depth.
-fn Numbers.h(n: Numbers, key: str) -> f32 { n.v(key) * n.share("depth", 200.0) }
+fn Numbers.h(mut n: Numbers, key: str) -> f32 { n.v(key) * n.share("depth") }
 /// An edge rounding, fillet, dome or lip, scaled by Roundness.
-fn Numbers.round(n: Numbers, key: str) -> f32 { n.v(key) * n.share("roundness", 200.0) }
+fn Numbers.round(mut n: Numbers, key: str) -> f32 { n.v(key) * n.share("roundness") }
 /// An outline's corner radius, scaled by Corners.
-fn Numbers.corner(n: Numbers, key: str) -> f32 { n.v(key) * n.share("corners", 200.0) }
+fn Numbers.corner(mut n: Numbers, key: str) -> f32 { n.v(key) * n.share("corners") }
 
-fn Numbers.part(n: Numbers, s: str) -> Part {
+fn Numbers.part(mut n: Numbers, s: str) -> Part {
     Part {
         rest: n.h("$s.rest"), pointed: n.h("$s.pointed"), pressed: n.h("$s.pressed"), on: n.h("$s.on")
         disabled: n.h("$s.disabled"), radius: n.v("$s.radius"), corner: n.corner("$s.radius"), edge: n.round("$s.edge")
@@ -186,10 +167,10 @@ fn Numbers.part(n: Numbers, s: str) -> Part {
     }
 }
 
-fn Numbers.lamps(n: Numbers, theme: str) -> Lamps {
+fn Numbers.lamps(mut n: Numbers, theme: str) -> Lamps {
     Lamps { sun: n.lamp(theme, "sun"), fill: n.lamp(theme, "fill"), sky: n.lamp(theme, "sky"), ambient: n.v("$theme.ambient") }
 }
-fn Numbers.lamp(n: Numbers, theme: str, lamp: str) -> [f32; 3] {
+fn Numbers.lamp(mut n: Numbers, theme: str, lamp: str) -> [f32; 3] {
     let k = n.v("$theme.$lamp")
     [n.v("$theme.${lamp}_r") * k, n.v("$theme.${lamp}_g") * k, n.v("$theme.${lamp}_b") * k]
 }
@@ -208,14 +189,14 @@ fn towards(direction: f32, height: f32) -> [f32; 3] {
 pub const WIDTH: f32 = 600.0
 pub const FRONT: f32 = 124.0
 
-/// The look a set file's text describes.
-pub fn Look.parse(text: str) -> Look fails { std.Malformed } {
-    let n = read(text)?
-    let direction = std.f32.clamp(n.v("overall.light_direction"), 0.0, 360.0)
-    let softness = n.share("softness", 400.0)
-    let gloss = n.share("gloss", 200.0)
+/// The look a set's numbers make: the overall percentages applied and every range kept.
+pub fn Look.of(set: desk.sets.Set) -> Look fails { desk.sets.Bad } {
+    let n = Numbers { set: set.clone(), missing: Vec.new() }
+    let direction = n.over("light_direction")
+    let softness = n.share("softness")
+    let gloss = n.share("gloss")
     let corner: f32 = if n.v("panel.desk") > 0.5 { std.f32.clamp(std.f32.min(n.corner("panel.radius"), FRONT), 0.0, WIDTH * 0.5) } else { 0.0 }
-    Look {
+    let look = Look {
         key: n.part("key")
         dial: n.part("dial")
         panel: Panel { rest: std.f32.max(n.h("panel.rest"), 0.02), edge: n.round("panel.edge"), corner }
@@ -235,14 +216,14 @@ pub fn Look.parse(text: str) -> Look fails { std.Malformed } {
             rim: n.v("ink.rim"), tint: n.v("ink.tint"), dim: n.v("ink.dim"), ring: n.v("ink.ring"), ring_gap: n.v("ink.ring_gap")
         }
         light: Light {
-            sun: towards(direction, std.f32.clamp(n.v("overall.light_height"), 20.0, 70.0))
+            sun: towards(direction, n.over("light_height"))
             fill_from: towards(direction + n.v("light.fill_direction"), n.v("light.fill_height"))
             penumbra: n.v("light.penumbra") * softness
             soft: softness * n.v("light.penumbra")
             ambient_low: n.v("light.ambient_low")
             roughness: n.v("plastic.roughness")
             glint: n.v("light.glint") * (n.v("plastic.gloss") * gloss)
-            contact: n.v("light.contact") * n.share("contact", 200.0)
+            contact: n.v("light.contact") * n.share("contact")
             contact_reach: n.v("light.contact_reach")
             fill_contact: n.v("light.fill_contact")
             f0: n.v("light.f0")
@@ -269,10 +250,12 @@ pub fn Look.parse(text: str) -> Look fails { std.Malformed } {
         }
         motion: desk.anim.Motion {
             press: n.v("motion.press"), release: n.v("motion.release"), pointed: n.v("motion.pointed"), change: n.v("motion.change")
-            speed: n.share("speed", 200.0), curve: [n.v("motion.x1"), n.v("motion.y1"), n.v("motion.x2"), n.v("motion.y2")]
+            speed: n.share("speed"), curve: [n.v("motion.x1"), n.v("motion.y1"), n.v("motion.x2"), n.v("motion.y2")]
         }
-        low: n.share("depth", 200.0) < 0.5
+        low: n.share("depth") < 0.5
         glass: n.v("use.glass") > 0.5
         velvet: n.v("use.velvet") > 0.5
     }
+    if !n.missing.is_empty() { fail desk.sets.Bad { what: "the set has no ${n.missing[0]}" } }
+    look
 }
