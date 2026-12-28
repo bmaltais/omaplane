@@ -3,6 +3,28 @@
 # session bus. From ../values/tools/headless.sh, with a marker that tools which inject input insist on.
 #   tools/headless.sh COMMAND...
 set -euo pipefail
+# Only so many of these at once on the whole machine, whichever worktree they come from: a desk takes about 290 MB of
+# the card, and with some dozens of them it was full: desks quit, and the person's own programs share that card.
+slots=${XDG_CACHE_HOME:-$HOME/.cache}/omaplane-headless
+mkdir -p "$slots"
+room() { # is there space on the card (or no way to tell)
+  local free
+  free=$(nvidia-smi --query-gpu=memory.free --format=csv,noheader,nounits 2>/dev/null | head -1) || return 0
+  [ "${free:-9999}" -ge 3000 ]
+}
+slot=
+for _ in $(seq 1200); do
+  for n in $(seq "${OMAPLANE_SESSIONS:-12}"); do
+    exec {slot}>"$slots/$n"
+    if flock -n "$slot"; then
+      if room; then break 2; fi
+    fi
+    exec {slot}>&-
+    slot=
+  done
+  sleep 0.2
+done
+[ -n "$slot" ] || { echo "headless: no free session for minutes, or the card is full"; exit 1; }
 dir=$(mktemp -d "${TMPDIR:-/tmp}/desk-sway.XXXXXX")
 chmod 700 "$dir"
 printf 'xwayland disable\ndefault_border none\noutput * resolution %s\n' "${LOOK_OUTPUT:-1920x1080}" >"$dir/config"
