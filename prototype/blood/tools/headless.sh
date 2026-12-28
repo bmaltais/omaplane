@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# Runs a command inside its own headless sway, so that nothing can reach the real screen, pointer or
+# session bus. From ../values/tools/headless.sh, with a marker that tools which inject input insist on.
+#   tools/headless.sh COMMAND...
+set -euo pipefail
+dir=$(mktemp -d "${TMPDIR:-/tmp}/desk-sway.XXXXXX")
+chmod 700 "$dir"
+printf 'xwayland disable\ndefault_border none\noutput * resolution %s\n' "${LOOK_OUTPUT:-1920x1080}" >"$dir/config"
+unset DISPLAY WAYLAND_DISPLAY XAUTHORITY SWAYSOCK HYPRLAND_INSTANCE_SIGNATURE
+export XDG_RUNTIME_DIR="$dir" DBUS_SESSION_BUS_ADDRESS=disabled:
+WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 sway --unsupported-gpu -c "$dir/config" >"$dir/sway.log" 2>&1 &
+sway=$!
+trap 'kill "$sway" 2>/dev/null || true; wait "$sway" 2>/dev/null || true; rm -rf "$dir"' EXIT
+for _ in $(seq 50); do
+  sock=$(find "$dir" -maxdepth 1 -type s -name 'wayland-*' | head -1)
+  [ -n "$sock" ] && break
+  sleep 0.1
+done
+[ -n "${sock:-}" ] || { cat "$dir/sway.log"; exit 1; }
+OMAPLANE_HEADLESS=$dir WAYLAND_DISPLAY=$(basename "$sock") "$@"

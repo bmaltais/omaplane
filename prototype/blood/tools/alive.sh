@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+# The window in a hidden sway: a dial dragged, a key pointed at, night on N, and no frame at rest. Pictures
+# and the program's log go to OUT. With RUST=.../values-proto the night window is compared with its picture.
+#   tools/alive.sh [OUT]
+set -euo pipefail
+cd "$(dirname "$0")/.."
+here=$PWD
+out=$(realpath -m "${1:-build/alive}")
+mkdir -p "$out"
+if [ -z "${OMAPLANE_HEADLESS:-}" ]; then
+  [ -x build/desk ] || tools/build.sh
+  clang -O1 -I c/gen tools/pointer.c c/gen/wlr-virtual-pointer-protocol.c -lwayland-client -o build/pointer
+  exec timeout 90 tools/headless.sh "$here/tools/alive.sh" "$out"
+fi
+
+build/desk >"$out/desk.log" 2>&1 &
+desk=$!
+trap 'kill "$desk" 2>/dev/null || true' EXIT
+for _ in $(seq 100); do grep -q '^frame' "$out/desk.log" && break; sleep 0.1; done
+frames() { grep -c '^frame' "$out/desk.log" || true; }
+ticks() { awk '{ print $14 + $15 }' "/proc/$desk/stat"; }
+say() { echo "$*" | tee -a "$out/result.txt"; }
+: >"$out/result.txt"
+
+{
+  sleep 1.5
+  say "frames after start: $(frames)" >&2
+  grim "$out/1-start.png"
+  # the second dial (Music, 45 %): take it at the top, carry it a quarter turn clockwise
+  printf 'to 884 384\ndown\nto 898 390\nto 904 404\nup\nto 1500 900\nsleep 500\n'
+  sleep 2.0
+  say "frames after the drag: $(frames)" >&2
+  grim "$out/2-turned.png"
+  a=$(frames) t=$(ticks)
+  sleep 5
+  say "at rest for 5 s: frames $a -> $(frames), CPU ticks $t -> $(ticks)" >&2
+  # pointed: the first Mute key rises, once
+  printf 'to 740 678\nsleep 300\nto 742 679\nto 744 678\n'
+  sleep 1.5
+  say "frames after pointing at a key and moving on it: $(frames)" >&2
+  grim "$out/3-pointed.png"
+  printf 'to 1500 900\n'
+  sleep 1
+  b=$(frames)
+  wtype -s 700 n
+  sleep 1.5
+  say "night: frames $b -> $(frames)" >&2
+  grim "$out/4-night.png"
+  printf 'to 1500 900\nto 1520 900\nto 1540 900\n'
+  sleep 1
+  say "frames after moving over bare canvas: $(frames)" >&2
+} | build/pointer
+
+if [ -n "${RUST:-}" ]; then
+  timeout 60 "$RUST" --presets "$out/none" --view desk --set 1 --no-tuner --night --shot "$out/rust-night.png" >/dev/null
+  say "see $out/rust-night.png beside $out/4-night.png (text, the dial and the focus ring differ)"
+fi
