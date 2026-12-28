@@ -273,7 +273,7 @@ def windows(out):
     sides = {
         "rust": rust_args(tmp) + ["--no-text", "--stats"],
         "rust_with_text": rust_args(tmp) + ["--stats"],
-        "blood": [BLOOD, "--values", VALUES],
+        "blood": [BLOOD, "--values", VALUES, "--stats"],
     }
     got = {k: [] for k in sides}
     try:
