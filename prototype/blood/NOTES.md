@@ -460,8 +460,8 @@ that changes while the search is up is not redrawn; settings' rows show a letter
   history. The terminal then shows an arrow for a pointer, so OSC 22 asks for the beam.
 - **Speed** (foot alone in a hidden sway, two warm runs, bare -> kept): key to foot's next picture 0.70 -> 0.83 ms
   middle, 0.8 -> 1.0 ms at 90 %; `seq 200000` 0.38 -> 0.15 s; `cat` of 40 MB 1.0-1.2 -> 1.3-2.7 s.
-- Checked once by hand, the same as bare: keys (but Ctrl+Enter in a program that asked for the kitty protocol,
-  and `Home`, which is what `tmux-256color` says), mouse reports, focus, bracketed paste, wide text and emoji.
+- Checked once by hand, the same as bare: 22 keys (but `Home`, as `tmux-256color` has it; a program that asks
+  for the kitty protocol gets the old codes), mouse reports, focus, bracketed paste, wide text and emoji.
   Not tried: `Shift+PageUp`, ghostty, Alacritty, kitty, a real ssh from another computer, a person at it.
 - **A keeper of our own** would lose none of the above: it holds the pty and passes bytes unchanged over a socket.
   To come back it must replay the screen: the last N bytes (simple, a wrong picture after a resize until the
