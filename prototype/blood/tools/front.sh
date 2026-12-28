@@ -24,7 +24,7 @@ fi
 
 part=$2 out=$3/$2
 mkdir -p "$out"
-rm -f "$out"/*
+rm -f "${out:?}"/*
 failed=0
 say() { echo "$part: $*"; }
 fail() { say "FAILED: $*"; failed=1; }
@@ -71,6 +71,7 @@ build/desk --stats --front-demo "${extra[@]}" >"$out/desk.log" 2>&1 &
 desk=$!
 pointer=
 # on every way out: the desk, the pointer and whatever the desk started, by process id
+# shellcheck disable=SC2329  # through cleanup, by the trap
 tree() {
   local p
   for p in $(pgrep -P "$1"); do
@@ -78,11 +79,15 @@ tree() {
     tree "$p"
   done
 }
+# shellcheck disable=SC2329  # by the trap
 cleanup() {
   local all
   all="$desk $pointer $(tree "$desk")"
+  # shellcheck disable=SC2086  # the ids are words
   kill $all 2>/dev/null || true
+  # shellcheck disable=SC2086
   wait "$desk" $pointer 2>/dev/null || true
+  # shellcheck disable=SC2086
   kill -KILL $all 2>/dev/null || true
 }
 trap cleanup EXIT
@@ -201,7 +206,7 @@ desk)
   settle
 
   # 500 shows, after some to fill what is filled once
-  cycle() { local keys=() i; for i in $(seq "$1"); do keys+=(-s "$2" / -s "$2" -k Escape); done; wtype -s 100 "${keys[@]}"; settle; }
+  cycle() { local keys=(); for _ in $(seq "$1"); do keys+=(-s "$2" / -s "$2" -k Escape); done; wtype -s 100 "${keys[@]}"; settle; }
   rss() { awk '/^VmRSS/ { print $2 }' "/proc/$desk/status"; }
   cycle 30 40
   m0=$(rss) f0=$(frames)
