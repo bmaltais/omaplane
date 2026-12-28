@@ -624,7 +624,9 @@ impl App {
         let changed: Vec<String> = (0..ALL.len()).filter(|&i| self.changed(i)).map(|i| ALL[i].id()).collect();
         let user: Vec<String> = self.user.iter().map(|p| p.name.replace(' ', "_")).collect();
         format!(
-            "look {} view {} way {} open {} scroll {} query {} naming {} compare {} changes {} [{}] mine {} [{}] undo {} redo {} night {} glass {} velvet {} accent {} tuner {} reduced {} role {} focus {} key {} icon {} switch {} check {} radio {} strip {} slider {} dial {} chip {} tab {} list {} table {} bar {} menu {} volume {:?} mute {:?} playing {} tilt {} hover {} pressed {} tuned {} {} note {}",
+            "away {} card {} look {} view {} way {} open {} scroll {} query {} naming {} compare {} changes {} [{}] mine {} [{}] undo {} redo {} night {} glass {} velvet {} accent {} tuner {} reduced {} role {} focus {} key {} icon {} switch {} check {} radio {} strip {} slider {} dial {} chip {} tab {} list {} table {} bar {} menu {} volume {:?} mute {:?} playing {} tilt {} hover {} pressed {} tuned {} {} note {}",
+            u8::from(self.ui.panel_away),
+            self.ui.card.as_ref().filter(|c| c.open).map_or("none", |c| c.role.unwrap_or("surface")),
             self.look.replace(' ', "_"),
             match self.view {
                 View::Settings => "settings",

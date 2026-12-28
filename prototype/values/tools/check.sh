@@ -39,7 +39,7 @@ bad() { echo "FAIL  $1"; fail=$((fail + 1)); }
 
 start() {
   : >"$work/log"
-  timeout 300 "$bin" --stats --presets "$dir" >"$work/log" 2>&1 &
+  timeout 600 "$bin" --stats --presets "$dir" >"$work/log" 2>&1 &
   app=$!
   for _ in $(seq 100); do
     grep -q 'first frame' "$work/log" && break
@@ -254,6 +254,51 @@ a=$(frames); sleep 2.1; b=$(frames)
 if ((b > a + 30)); then ok "the meters move ($a to $b frames)"; else bad "meters: $a to $b frames"; fi
 click desk.key.1; expect "pause" 'playing 0 '
 still "desk paused"
+
+echo "== the panel put away: the things themselves"
+click look.0
+ctrl 0
+key p; expect "P puts the panel away" 'away 1 '
+still "panel away"
+mute=$("$bin" --presets "$dir" --away --where desk.mute.0)
+on=(--away --card desk.mute.0 --from "${mute/ /,}")
+mouse "to $mute" right; expect "a right click raises the copy of a key" 'card key '
+sleep 0.4
+still "the copy raised"
+a=$("$bin" --presets "$dir" "${on[@]}" --where h.key.edge)
+read -r ax ay <<<"$a"
+mouse "to $ax $ay" down "to $((ax - 40)) $ay" up
+expect "a handle is dragged and every key changes" 'changes 1 [key.edge] '
+named Right; expect "and the arrows move it" 'focus h.key.edge '
+ctrl z; ctrl z; expect "one drag and one step, two undos" 'changes 0 [] '
+click state.2 "${on[@]}"; click h.key.pressed "${on[@]}" --state 2; named Down
+expect "the pressed height is set on its state" 'changes 1 [key.pressed] '
+click more "${on[@]}"; click a.key.dome@0.9 "${on[@]}" --more
+expect "a number with no handle, in the card" 'changes 2 [key.pressed,key.dome] '
+click groupback.key "${on[@]}" --more --num key.dome=3; expect "put back from the card" 'changes 0 [] '
+named Escape; expect "Esc puts the card away" 'card none '
+named Tab 3; key e; expect "E raises the focused thing's copy" 'away 1 card key '
+named Escape
+mouse "to 700 150" right; expect "a right click on the bare surface" 'card surface '
+sleep 0.4
+bare=(--away --card surface --from 700,150)
+click a.app.night.1 "${bare[@]}"; expect "night, on the surface card" 'night 1 '
+ctrl z
+mouse "to 500 1000" down up; expect "a press outside puts it away" 'card none '
+read -r sx sy <<<"$("$bin" --presets "$dir" --away --where sun)"
+mouse "to $((sx - 40)) $((sy - 40))" down "to $((sx + 20)) $sy" up
+expect "the sun is dragged: direction" 'light_direction=90 '
+ctrl z; expect "and height, in one step" 'changes 0 [] '
+named Right; expect "the arrows turn it" 'light_direction=312 '
+ctrl z
+key /; key button; named Down
+expect "button: parts, one line each" 'focus goto.key '
+named Return; expect "a result leads to the thing" 'card key '
+named Escape
+key /; key softness; named Return
+expect "what has no thing is on the surface" 'card surface '
+named Escape
+key p; expect "P brings the panel back" 'away 0 '
 
 echo "== board and desk"
 key 1; key b; expect "B: the board" 'view board '

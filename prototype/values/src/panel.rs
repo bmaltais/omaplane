@@ -126,6 +126,15 @@ fn grouped(found: Vec<usize>) -> Vec<Item> {
     out
 }
 
+/// The first result of a search: its id on the list, and the setting it stands for.
+pub fn first_result(app: &App) -> Option<(String, usize)> {
+    items(app).iter().find_map(|i| match i {
+        Item::Found(i) => Some((format!("go.{}", ALL[*i].id()), *i)),
+        Item::FoundPart(g, _) => Some((format!("goto.{g}"), settings::own(g).next()?)),
+        _ => None,
+    })
+}
+
 /// The list as the panel holds it now.
 pub fn items(app: &App) -> Vec<Item> {
     if searching(app) {
@@ -272,18 +281,18 @@ pub fn stops(app: &App) -> Vec<String> {
         return card;
     }
     let left = |out: &mut Vec<String>| {
-        for h in app.hots.iter().filter(|h| h.id == "sun" || h.id.starts_with("desk.") || h.id.starts_with("live.") || h.id.starts_with("thing.")) {
+        for h in app.hots.iter().filter(|h| matches!(h.id.as_str(), "sun" | "lining" | "gauge.0") || h.id.starts_with("desk.") || h.id.starts_with("live.") || h.id.starts_with("thing.")) {
             if !out.contains(&h.id) {
                 out.push(h.id.clone());
             }
         }
     };
     if app.ui.panel_away {
-        let mut out: Vec<String> = ["panel", "surface", "search.open", "undo", "redo"].map(String::from).to_vec();
+        let mut out: Vec<String> = ["putaway", "surface", "search.open", "undo", "redo"].map(String::from).to_vec();
         left(&mut out);
         return out;
     }
-    let mut out: Vec<String> = ["panel", "undo", "redo", "compare", "home"].map(String::from).to_vec();
+    let mut out: Vec<String> = ["putaway", "undo", "redo", "compare", "home"].map(String::from).to_vec();
     out.extend((0..app.shelf().len()).map(|i| format!("look.{i}")));
     if app.ui.naming.is_some() {
         out.extend(["pname", "preset.ok", "preset.cancel"].map(String::from));
@@ -500,7 +509,7 @@ fn found_part(kit: &mut Kit, face: Face, group: &str, n: usize, (x, y, w): (f32,
     let g = settings::group(group);
     words(kit, face, (x + 14.0, y + 21.0), g.name, 700, INK, 160.0);
     words(kit, face, (x + 14.0, y + 38.0), &format!("{n} settings"), 400, MUTE, 120.0);
-    let names: Vec<&str> = settings::own(g.id).map(|i| ALL[i].name).take(3).collect();
+    let names: Vec<&str> = settings::own(g.id).map(|i| ALL[i].name).filter(|n| !n.starts_with("Height ")).take(3).collect();
     words(kit, face, (x + 180.0, y + 29.0), &format!("{}\u{2026}", names.join(", ")), 400, MUTE, w - 216.0);
     chevron(kit, face.on(), (x + w - 18.0, y + 23.0), 0, MUTE);
     kit.rect(face.on(), Rect::new(x + 8.0, y + 45.0, w - 16.0, 1.0), 0.0, TINT);
@@ -850,7 +859,7 @@ fn title(kit: &mut Kit, face: Face) {
     kit.fit(face.on(), "Settings", (19.0, 700), 140.0, (X + 2.0, 46.0), INK);
     let mut x = X + W;
     let (undo, redo, compare) = (!kit.app.can_undo(), !kit.app.can_redo(), kit.app.compare);
-    for (id, text, width, off, chosen) in [("home", "Home  Ctrl+0", 116.0, false, false), ("compare", "Compare  C", 100.0, false, compare), ("redo", "Redo", 66.0, redo, false), ("undo", "Undo", 66.0, undo, false), ("panel", "Away  P", 84.0, false, false)] {
+    for (id, text, width, off, chosen) in [("home", "Home  Ctrl+0", 116.0, false, false), ("compare", "Compare  C", 100.0, false, compare), ("redo", "Redo", 66.0, redo, false), ("undo", "Undo", 66.0, undo, false), ("putaway", "Away  P", 84.0, false, false)] {
         x -= width;
         button(kit, face, id, Rect::new(x, 26.0, width, 28.0), text, chosen, off);
         x -= 8.0;

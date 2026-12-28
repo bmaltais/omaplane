@@ -101,6 +101,27 @@ fn pictures(app: &mut App, r: &mut Renderer, at: bool) -> String {
         let (frame, rgb) = r.shot(app);
         contrast(app, &frame, &rgb, &mut found);
     }
+    // with the panel away: the cards of a thing and of the surface, and the search card
+    app.ui.panel_away = true;
+    app.ui.open.clear();
+    for (thing, more, query) in [(Some(Some("desk.mute.0")), true, ""), (Some(None), false, ""), (None, false, "button")] {
+        app.ui.card = None;
+        app.ui.query.clear();
+        app.ui.reveal = false;
+        match thing {
+            Some(t) => {
+                crate::things::open(app, t, (320.0, 670.0));
+                if let Some(c) = app.ui.card.as_mut() {
+                    c.more = more;
+                }
+            }
+            None => (app.ui.query, app.focus) = (query.into(), "search".into()),
+        }
+        app.anim.clear();
+        let (frame, rgb) = r.shot(app);
+        contrast(app, &frame, &rgb, &mut found);
+    }
+    (app.ui.panel_away, app.ui.card) = (false, None);
     app.work.put("key", "edge", edge);
     (app.ui.way, app.ui.open, app.ui.query) = (Way::Flat, Vec::new(), String::new());
     KINDS

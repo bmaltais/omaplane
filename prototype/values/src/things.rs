@@ -338,6 +338,10 @@ fn copy(kit: &mut Kit, name: &'static str, st: St, (x, y, z): (f32, f32, f32), (
             let token = if section == "tray" && kit.set.v("use", "velvet") > 0.5 { VELVET } else { WELL };
             let (floor, lip) = (kit.set.h(section, "floor"), kit.set.round(section, "lip"));
             let inside = kit.dent(plate, (r, corner), floor, (lip, foot), true, token);
+            if name == "meter" {
+                let z = board::fill_z(kit, inside);
+                kit.rect(z, Rect::new(r.x + r.w * 0.35, r.y + r.h * 0.4, r.w * 0.3, r.h * 0.52), 6.0, FILL);
+            }
             if name == "progress" {
                 let z = board::fill_z(kit, inside);
                 kit.rect(z, Rect::new(r.x + 4.0, r.y + 6.0, r.w * 0.5, r.h - 12.0), corner, FILL);
@@ -566,7 +570,7 @@ pub fn sun_at(c: (f32, f32), radius: f32, at: (f32, f32)) -> (f32, f32) {
 /// What stays in sight with the panel away.
 fn bar(kit: &mut Kit, canvas: Face) {
     let mut x = 24.0;
-    for (id, text, w, off) in [("panel", "Settings panel  P", 144.0, false), ("surface", "Everything  E", 122.0, false), ("search.open", "Find  /", 80.0, false), ("undo", "Undo", 66.0, !kit.app.can_undo()), ("redo", "Redo", 66.0, !kit.app.can_redo())] {
+    for (id, text, w, off) in [("putaway", "Settings panel  P", 144.0, false), ("surface", "Everything  E", 122.0, false), ("search.open", "Find  /", 80.0, false), ("undo", "Undo", 66.0, !kit.app.can_undo()), ("redo", "Redo", 66.0, !kit.app.can_redo())] {
         panel::button(kit, canvas, id, Rect::new(x, 84.0, w, 28.0), text, false, off);
         x += w + 10.0;
     }
@@ -585,6 +589,10 @@ fn finder(kit: &mut Kit, canvas: Face) {
     let face = card_face(kit, canvas, r);
     let query = kit.app.ui.query.clone();
     panel::field(kit, face, "search", Rect::new(r.x + 12.0, r.y + 12.0, r.w - 24.0, 30.0), &query, "Find a setting", false);
+    let at = (r.x + 28.0, r.y + 26.0);
+    let on = On { sheet: face.sheet, z: face.z + 0.1, obj: 0 };
+    kit.arc(on, at, 5.0, 1.8, (0.0, std::f32::consts::TAU), MUTE);
+    kit.line(on, (at.0 + 3.5, at.1 + 3.5), (at.0 + 7.5, at.1 + 7.5), 2.0, MUTE);
     let mut y = r.y + 50.0;
     for what in shown {
         panel::item(kit, face, what, (r.x + 8.0, y, r.w - 16.0));

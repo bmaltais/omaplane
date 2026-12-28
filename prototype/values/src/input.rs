@@ -73,7 +73,7 @@ pub fn hit(app: &App, at: (f32, f32)) -> Option<Hot> {
 /// Takes part in pointing and pressing (the rest only picks a role for the tuner, or lies behind).
 pub fn interactive(id: &str) -> bool {
     const KINDS: [&str; 26] = ["thing.", "h.", "a.", "goto.", "state.", "live.", "desk.", "menu.", "dialog.", "tune.", "over.", "s.", "f.", "r.", "go.", "back.", "group.", "groupback.", "look.", "preset.", "search", "pname", "way.", "path.", "scroll.", "trayx."];
-    KINDS.iter().any(|p| id.starts_with(p)) || matches!(id, "undo" | "redo" | "home" | "compare" | "panel" | "surface" | "sun" | "more" | "cardx" | "lining") || id.starts_with("gauge.")
+    KINDS.iter().any(|p| id.starts_with(p)) || matches!(id, "undo" | "redo" | "home" | "compare" | "putaway" | "surface" | "sun" | "more" | "cardx" | "lining") || id.starts_with("gauge.")
 }
 /// A setting's own slider on the panel.
 fn knob(id: &str) -> Option<usize> {
@@ -382,11 +382,11 @@ fn panel_activate(app: &mut App, id: &str) -> bool {
         return true;
     }
     match id {
-        "panel" => {
+        "putaway" => {
             app.ui.panel_away ^= true;
             app.ui.query.clear();
             app.ui.card = None;
-            app.focus = if app.ui.panel_away { "panel".into() } else { "look.0".into() };
+            app.focus = if app.ui.panel_away { "putaway".into() } else { "look.0".into() };
         }
         "surface" => things::open(app, None, (300.0, 200.0)),
         "cardx" => _ = things::close(app),
@@ -739,15 +739,19 @@ fn typed(app: &mut App, k: &Press) -> bool {
         Some(NamedKey::Enter) => {
             if naming {
                 confirm_name(app);
-            } else if let Some(&first) = settings::search(&app.ui.query).first() {
-                choose(app, first);
+            } else if let Some((id, first)) = panel::first_result(app) {
+                if id.starts_with("goto.") {
+                    panel_activate(app, &id);
+                } else {
+                    choose(app, first);
+                }
             }
         }
         Some(NamedKey::ArrowDown) => {
             // from the search field straight into the results
-            match settings::search(&app.ui.query).first() {
-                Some(&first) if !naming => {
-                    app.focus = format!("go.{}", ALL[first].id());
+            match panel::first_result(app) {
+                Some((id, _)) if !naming => {
+                    app.focus = id;
                     app.ui.reveal = true;
                 }
                 _ => return walk(app, 1, true),
@@ -875,7 +879,7 @@ fn settings_key(app: &mut App, p: &mut Pointer, k: &Press) -> bool {
             app.focus = format!("way.{}", (n + 1) % 4);
         }
         "c" => app.compare = true,
-        "p" => return panel_activate(app, "panel"),
+        "p" => return panel_activate(app, "putaway"),
         "e" => {
             if things::is_open(app) {
                 return things::close(app);
