@@ -1,0 +1,138 @@
+/// A command line to try the launcher:
+///
+///     launch --find TEXT            what typing TEXT would show, best first
+///     launch --list                 every entry: ID, tab, name
+///     launch --show ID              arguments, environment and icon (--size PIXELS, default 48)
+///     launch --start ID             start it (--query TEXT: remember the letters typed; --stay MS: stay and
+///                                   collect it)
+///     launch --skipped              the files left out, and why
+///     launch --time                 how long reading, searching and finding icons take
+///
+/// --wayland NAME sets the display started apps get.
+namespace launch.cli
+
+fn say(line: str) needs { std.sys.Stdio } {
+    try { std.sys.Stdio.write_out(std.bytes.of_str("$line\n").view_of())? } catch { e => std.sys.Stdio.eprintln("launch: $e") }
+}
+
+fn wrong(line: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("launch: $line")
+    2u8
+}
+
+fn now() -> u64 needs { std.sys.Clock } { (std.sys.Clock.wall().ns / 1000000000i64).to_u64() }
+
+fn after(args: [str], name: str) -> Option<str> {
+    for i in 0..args.len() {
+        if args[i] == name && i + 1 < args.len() { return .Some(args[i + 1].clone()) }
+    }
+    .None
+}
+
+fn number(s: str, other: u64) -> u64 {
+    let n = std.num.parse_u64(s) catch { std.Malformed { .. } | std.Overflow => { return other } }
+    n
+}
+
+fn entry(l: launch.Launcher, id: str) -> Option<u64> needs { std.sys.Stdio } {
+    let at = l.place(id)
+    if at is .None {
+        std.sys.Stdio.eprintln("launch: no entry $id")
+        for s in l.skipped {
+            if s.file.ends_with("/$id") || s.file.ends_with("/$id.desktop") { std.sys.Stdio.eprintln("  ${s.file}: ${s.why}") }
+        }
+    }
+    at
+}
+
+fn show(mut l: launch.Launcher, i: u64, size: u64) -> u8 needs { std.sys.Fs, std.sys.Stdio } {
+    say("id\t${l.apps[i].id}")
+    say("name\t${l.apps[i].name}")
+    say("file\t${l.apps[i].file}")
+    try {
+        for w in l.command(i, [])? { say("arg\t$w") }
+    } catch {
+        e => return wrong(e.why)
+    }
+    say("dir\t${if l.apps[i].dir.is_empty() { l.s.home.clone() } else { l.apps[i].dir.clone() }}")
+    say("env\tWAYLAND_DISPLAY=${l.s.wayland}")
+    say("env\tremoved: DISPLAY WAYLAND_SOCKET XDG_ACTIVATION_TOKEN DESKTOP_STARTUP_ID; the rest as ours")
+    say("icon\t${l.icon(i, size, 1)}")
+    0u8
+}
+
+fn start(mut l: launch.Launcher, i: u64, query: str, stay: u64) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.os.Libc, launch.Posix } {
+    try {
+        let s = l.start(i, query, now())?
+        say("started\t${s.pid}\t${l.owner_of(s.pid)}")
+        if !s.forgotten.is_empty() { std.sys.Stdio.eprintln("launch: not remembered: ${s.forgotten}") }
+    } catch {
+        e => return wrong(e.why)
+    }
+    let until = std.perf.now_ns() + stay * 1000000
+    while std.perf.now_ns() < until {
+        for e in l.reap() { say("ended\t${e.pid}\tcode ${e.code}\tsignal ${e.signal}") }
+        std.sys.Clock.sleep(std.time.millis(10))
+    }
+    0u8
+}
+
+fn timed(move s: launch.Settings) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    let began = std.perf.now_ns()
+    let l = launch.Launcher.open(move s)
+    let read = std.perf.now_ns()
+    let letters = ["f", "fi", "chr", "vsc", "chorme", "video ed", "writer"]
+    let found: u64 = 0
+    for q in letters { found += l.find(q, 20, now()).len() }
+    let searched = std.perf.now_ns()
+    let stale = l.refresh()
+    let checked = std.perf.now_ns()
+    let icons: u64 = 0
+    for i in 0..l.apps.len() {
+        if !l.icon(i, 48, 1).is_empty() { icons += 1 }
+    }
+    let drawn = std.perf.now_ns()
+    say("read ${l.apps.len()} entries (${l.skipped.len()} left out): ${(read - began) / 1000} us")
+    say("search: ${(searched - read) / letters.len() / 1000} us a keystroke ($found hits for ${letters.len()} queries)")
+    say("folders unchanged: ${(checked - searched) / 1000} us${if stale { " (they had changed)" } else { "" }}")
+    say("icons: $icons of ${l.apps.len()} in ${(drawn - checked) / 1000} us, the first with the themes' folders")
+    0u8
+}
+
+fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.os.Libc, launch.Posix } {
+    let args = std.os.args()
+    let s = launch.settings_from(std.sys.Env.vars())
+    if after(args, "--wayland") is .Some(w) { s.wayland = w.clone() }
+    if args.contains("--time") { return timed(move s) }
+    let l = launch.Launcher.open(move s)
+    if after(args, "--find") is .Some(q) {
+        for h in l.find(q, number(after(args, "--max") ?? "", 10), now()) {
+            say("${h.score}\t${l.apps[h.app].id}\t${full_name(l, h.app)}")
+        }
+        0u8
+    } else if args.contains("--list") {
+        for a in l.apps { say("${a.id}\t${a.name}") }
+        0u8
+    } else if args.contains("--skipped") {
+        for s in l.skipped { say("${s.file}\t${s.why}") }
+        0u8
+    } else if after(args, "--show") is .Some(id) {
+        if entry(l, id) is .Some(i) { show(mut l, i, number(after(args, "--size") ?? "", 48)) } else { 1u8 }
+    } else if after(args, "--start") is .Some(id) {
+        if l.s.wayland.is_empty() { return wrong("no WAYLAND_DISPLAY: give --wayland NAME") }
+        if entry(l, id) is .Some(i) { start(mut l, i, after(args, "--query") ?? "", number(after(args, "--stay") ?? "", 0)) } else { 1u8 }
+    } else {
+        wrong("--find TEXT | --list | --show ID | --start ID | --skipped | --time")
+    }
+}
+
+/// An action's name after its application's.
+fn full_name(l: launch.Launcher, i: u64) -> str {
+    if l.apps[i].app_name.is_empty() { l.apps[i].name.clone() } else { "${l.apps[i].app_name}: ${l.apps[i].name}" }
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    provide { std.os.Libc } {
+        provide { launch.Posix } { run() }
+    }
+}

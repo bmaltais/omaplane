@@ -1,0 +1,162 @@
+/// The key file format of desktop entries (Desktop Entry Specification, "Basic format of the file"),
+/// which icon themes' index.theme files use too. Values are kept as written; `unescape` and `list` read them.
+namespace launch
+
+pub struct Entry { key: str, value: str }
+
+pub struct Group { name: str, entries: Vec<Entry> }
+
+pub struct KeyFile {
+    groups: Vec<Group>
+    /// Why the file is damaged; "" when it is not.
+    bad: str
+}
+
+fn damaged(why: str) -> KeyFile { KeyFile { groups: [], bad: why.clone() } }
+
+/// Reads a whole file. A line that is no comment, group header or `key=value`, or a key before the first
+/// group, makes the file damaged (GLib refuses it too).
+pub fn parse(text: str) -> KeyFile {
+    let groups: Vec<Group> = []
+    let n: u64 = 0
+    for raw in text.lines() {
+        n += 1
+        let line: str = raw.trim().clone()
+        if line.is_empty() || line.starts_with("#") { continue }
+        if line.starts_with("[") {
+            if !line.ends_with("]") || line.len() < 3 { return damaged("line $n: bad group header") }
+            let name: str = line[1..(line.len() - 1)].clone()
+            groups.push(Group { name, entries: [] })
+            continue
+        }
+        let at = line.find("=") catch { std.NotFound => { return damaged("line $n: no '='") } }
+        if groups.is_empty() { return damaged("line $n: a key before the first group") }
+        let key: str = line[0..at].trim().clone()
+        if key.is_empty() { return damaged("line $n: empty key") }
+        let value: str = line[(at + 1)..line.len()].trim().clone()
+        groups[groups.len() - 1].entries.push(Entry { key, value })
+    }
+    KeyFile { groups, bad: "" }
+}
+
+/// The group's place in the file; the first of that name.
+pub fn KeyFile.group(f: KeyFile, name: str) -> Option<u64> {
+    for i in 0..f.groups.len() {
+        if f.groups[i].name == name { return .Some(i) }
+    }
+    .None
+}
+
+/// The raw value of a key; the last one if it is written twice, as GLib reads it.
+pub fn Group.raw(g: Group, key: str) -> Option<str> {
+    let i: u64 = g.entries.len()
+    while i > 0 {
+        i -= 1
+        if g.entries[i].key == key { return .Some(g.entries[i].value.clone()) }
+    }
+    .None
+}
+
+/// A string value with its escapes undone; "" when the key is not there.
+pub fn Group.text(g: Group, key: str) -> str {
+    if g.raw(key) is .Some(v) { unescape(v) } else { "" }
+}
+
+/// `true` is the only true value.
+pub fn Group.flag(g: Group, key: str) -> bool { g.text(key) == "true" }
+
+/// The localised raw value: the first of `key[locale]` for the given locales, else `key`; "" if none.
+pub fn Group.local_raw(g: Group, key: str, locales: [str]) -> str {
+    for l in locales {
+        if g.raw("$key[${l}]") is .Some(v) { return v.clone() }
+    }
+    g.raw(key) ?? ""
+}
+
+pub fn Group.local(g: Group, key: str, locales: [str]) -> str { unescape(g.local_raw(key, locales)) }
+
+pub fn Group.local_items(g: Group, key: str, locales: [str]) -> Vec<str> { list(g.local_raw(key, locales)) }
+
+/// `\s \n \t \r \\` become what they mean; an escape the specification does not name stays as written.
+pub fn unescape(v: str) -> str {
+    let out: str = ""
+    let escaped = false
+    for c in v.chars() {
+        if escaped {
+            escaped = false
+            if c == 's' { out.push(" ") }
+            else if c == 'n' { out.push("\n") }
+            else if c == 't' { out.push("\t") }
+            else if c == 'r' { out.push("\r") }
+            else if c == '\\' { out.push("\\") }
+            else {
+                out.push("\\")
+                std.text.push_char(mut out, c)
+            }
+        } else if c == '\\' {
+            escaped = true
+        } else {
+            std.text.push_char(mut out, c)
+        }
+    }
+    if escaped { out.push("\\") }
+    out
+}
+
+/// A list value: parted by `;`, `\;` being a semicolon, the last one optional.
+pub fn list(v: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let item: str = ""
+    let escaped = false
+    for c in v.chars() {
+        if escaped {
+            escaped = false
+            if c != ';' { item.push("\\") }
+            std.text.push_char(mut item, c)
+        } else if c == '\\' {
+            escaped = true
+        } else if c == ';' {
+            out.push(unescape(item))
+            item = ""
+        } else {
+            std.text.push_char(mut item, c)
+        }
+    }
+    if escaped { item.push("\\") }
+    if !item.is_empty() { out.push(unescape(item)) }
+    out
+}
+
+pub fn Group.items(g: Group, key: str) -> Vec<str> {
+    if g.raw(key) is .Some(v) { list(v) } else { [] }
+}
+
+/// The locales a localised key is looked up with, in order ("Localized values for keys"), from a
+/// `lang_COUNTRY.ENCODING@MODIFIER` value.
+pub fn locales(value: str) -> Vec<str> {
+    let base: str = value.clone()
+    let modifier: str = ""
+    if try_find(base, "@") is .Some(at) {
+        modifier = base[(at + 1)..base.len()].clone()
+        base = base[0..at].clone()
+    }
+    if try_find(base, ".") is .Some(at) { base = base[0..at].clone() }
+    let lang: str = base.clone()
+    let country: str = ""
+    if try_find(base, "_") is .Some(at) {
+        lang = base[0..at].clone()
+        country = base[(at + 1)..base.len()].clone()
+    }
+    let out: Vec<str> = []
+    if lang.is_empty() || lang == "C" || lang == "POSIX" { return out }
+    if !country.is_empty() && !modifier.is_empty() { out.push("${lang}_$country@$modifier") }
+    if !country.is_empty() { out.push("${lang}_$country") }
+    if !modifier.is_empty() { out.push("$lang@$modifier") }
+    out.push(move lang)
+    out
+}
+
+pub fn try_find(s: str, part: str) -> Option<u64> {
+    let at = s.find(part) catch { std.NotFound => { return .None } }
+    .Some(at)
+}

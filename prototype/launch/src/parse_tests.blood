@@ -1,0 +1,148 @@
+/// The key file format, the localised keys and the Exec line, with the Desktop Entry Specification's own
+/// examples.
+namespace launch
+
+fn argv(line: str) -> Vec<str> { exec_parse(line).expand(Fields { name: "Foo Viewer", icon: "fooview", file: "/a/foo.desktop" }) }
+
+/// The line as a desktop file writes it, through the string escapes and then the quoting.
+fn from_file(value: str) -> Vec<str> {
+    let kf = parse("[Desktop Entry]\nExec=$value\n")
+    assert kf.bad == ""
+    argv(kf.groups[0].text("Exec"))
+}
+
+fn with_targets(line: str, move targets: Vec<str>) -> Vec<str> { exec_parse(line).expand(Fields { targets: move targets }) }
+
+test "groups, comments and spaces round the equals sign" {
+    let kf = parse("# a comment\n\n[Desktop Entry]\nName = Foo \n#Name=Bar\nExec=a=b\r\n[Other]\nName=x\n")
+    assert kf.bad == ""
+    assert kf.groups.len() == 2
+    assert kf.groups[0].name == "Desktop Entry"
+    assert kf.groups[0].text("Name") == "Foo"
+    assert kf.groups[0].text("Exec") == "a=b"
+    assert kf.groups[1].text("Name") == "x"
+    assert kf.groups[0].text("Missing") == ""
+    assert kf.group("Other") is .Some(1)
+}
+
+test "a damaged file says why" {
+    assert parse("Name=Foo\n").bad == "line 1: a key before the first group"
+    assert parse("[Desktop Entry]\nrubbish\n").bad == "line 2: no '='"
+    assert parse("[Desktop Entry\n").bad == "line 1: bad group header"
+    assert parse("[Desktop Entry]\n=x\n").bad == "line 2: empty key"
+    assert parse("").bad == ""
+}
+
+test "string escapes and lists" {
+    assert unescape("a\\sb\\nc\\td\\re\\\\f") == "a b\nc\td\re\\f"
+    assert unescape("odd \\q and a last \\") == "odd \\q and a last \\"
+    let l = list("a;b\\;c;;d;")
+    assert l.len() == 4
+    assert l[0] == "a" && l[1] == "b;c" && l[2] == "" && l[3] == "d"
+    assert list("x").len() == 1
+    assert list("").len() == 0
+}
+
+test "the locales a key is looked up with, as the specification's table" {
+    let all = locales("sr_YU.UTF-8@Latn")
+    assert all.len() == 4
+    assert all[0] == "sr_YU@Latn" && all[1] == "sr_YU" && all[2] == "sr@Latn" && all[3] == "sr"
+    assert locales("lang_COUNTRY").len() == 2
+    let m = locales("lang@MOD")
+    assert m.len() == 2 && m[0] == "lang@MOD" && m[1] == "lang"
+    assert locales("fr").len() == 1
+    assert locales("C.UTF-8").is_empty()
+    assert locales("").is_empty()
+}
+
+test "the specification's example: sr_YU@Latn takes Name[sr_YU]" {
+    let kf = parse("[Desktop Entry]\nName=Foo\nName[sr_YU]=a\nName[sr@Latn]=b\nName[sr]=c\n")
+    let g = kf.groups[0].clone()
+    assert g.local("Name", locales("sr_YU@Latn")) == "a"
+    assert g.local("Name", locales("sr@Latn")) == "b"
+    assert g.local("Name", locales("sr_RS")) == "c"
+    assert g.local("Name", locales("de_DE")) == "Foo"
+    // no country in LC_MESSAGES: no key with a country matches
+    assert g.local("Name", locales("sr")) == "c"
+}
+
+test "quoting: the specification's backslash and dollar" {
+    // four backslashes in the file are one in a quoted argument, "\\$" a dollar
+    let a = from_file("foo \"\\\\\\\\\" \"\\\\$$HOME\"")
+    assert a.len() == 3
+    assert a[1] == "\\"
+    assert a[2] == "$$HOME"
+}
+
+test "quoted arguments keep spaces and reserved characters" {
+    let a = argv("\"/opt/My App/bin\" \"a \\\" b \\` c\" \"\" x\"y z\"")
+    assert a.len() == 4
+    assert a[0] == "/opt/My App/bin"
+    assert a[1] == "a \" b ` c"
+    assert a[2] == ""
+    assert a[3] == "xy z"
+}
+
+test "files in the wild: single quotes, unquoted reserved characters, a backslash" {
+    let a = argv("sh -c 'echo \"$$1\" | cat' https://x.test/?a=1&b=2#c it's a\\ b")
+    assert a.len() == 6
+    assert a[2] == "echo \"$$1\" | cat"
+    assert a[3] == "https://x.test/?a=1&b=2#c"
+    assert a[4] == "it's"
+    assert a[5] == "a b"
+}
+
+test "field codes without files are removed, the deprecated ones too" {
+    for code in ["%f", "%F", "%u", "%U", "%d", "%D", "%n", "%N", "%v", "%m"] {
+        let a = argv("app $code end")
+        assert a.len() == 2
+        assert a[1] == "end"
+    }
+    let a = argv("app --file=%f")
+    assert a.len() == 2 && a[1] == "--file="
+}
+
+test "field codes: icon, name, file, percent" {
+    let a = argv("app %i %c %k 100%% --title=%c")
+    assert a.len() == 7
+    assert a[1] == "--icon" && a[2] == "fooview"
+    assert a[3] == "Foo Viewer"
+    assert a[4] == "/a/foo.desktop"
+    assert a[5] == "100%"
+    assert a[6] == "--title=Foo Viewer"
+    // no icon: %i is nothing
+    assert exec_parse("app %i").expand(Fields {}).len() == 1
+}
+
+test "files: %f takes one, %F all, spaces stay in one argument" {
+    let one = with_targets("app %f", ["a b", "c"])
+    assert one.len() == 2 && one[1] == "a b"
+    let many = with_targets("app %U -x", ["a b", "c"])
+    assert many.len() == 4 && many[1] == "a b" && many[2] == "c"
+    // what is put in is not looked at again
+    let once = with_targets("app %u", ["%c"])
+    assert once[1] == "%c"
+}
+
+test "a percent inside quotes is a percent; a lone quoted code is a code" {
+    let a = argv("app \"date +%H\" \"%f\" \"a%%b\" \"%s\"")
+    assert a.len() == 4
+    assert a[1] == "date +%H"
+    assert a[2] == "a%b"
+    assert a[3] == "%s"
+}
+
+test "command lines that must not be run" {
+    assert exec_parse("app %x").bad == "unknown field code %x"
+    assert exec_parse("app a%x").bad == "unknown field code %x"
+    assert exec_parse("app %").bad == "a lone % at the end of an argument"
+    assert exec_parse("app --x=%F").bad == "%F must be an argument on its own"
+    assert exec_parse("app a%i").bad == "%i must be an argument on its own"
+    assert exec_parse("app %f %U").bad == "more than one of %f %F %u %U"
+    assert exec_parse("FOO=1 app").bad == "the program's name has a '='"
+    assert exec_parse("app \"open").bad == "a quote is not closed"
+    assert exec_parse("").bad == "the command line is empty"
+    assert exec_parse("\"\"").bad == "no program"
+    assert exec_parse("%f").bad == "the program is a field code"
+    assert exec_parse("env FOO=1 app %F").bad == ""
+}
