@@ -87,7 +87,7 @@ for c in "${cases[@]}"; do
   printf '%-24s' "$name"
   for id in "$name-notext" "$name"; do
     [ -s "$tmp/n2-$id" ] || { echo " no picture"; exit 1; }
-    printf '  %3s apart, >1 %5s, >2 %4s' $(<"$tmp/n-$id") $(<"$tmp/n1-$id") $(<"$tmp/n2-$id")
+    printf '  %3s apart, >1 %5s, >2 %4s' "$(<"$tmp/n-$id")" "$(<"$tmp/n1-$id")" "$(<"$tmp/n2-$id")"
   done
   echo
   # equal to 1 of 255; at 300 % a pixel or two on a curve may be further

@@ -117,7 +117,7 @@ looks)
   pressed=
   for k in 4 g v 2 3 a n; do
     press "$k"
-    pressed+=$k
+    pressed+="$k"
     same "keys-$pressed" --keys "$pressed"
   done
   press 1aaaaaaan
@@ -219,7 +219,7 @@ pointer)
   grim "$out/resized.png"
   swaymsg -q '[app_id=desk-blood]' kill
   status=0
-  timeout 10 tail --pid="$desk" -f /dev/null || status=timeout
+  timeout 10 tail --pid="$desk" -f /dev/null || status="timeout"
   [ "$status" = timeout ] || { wait "$desk" || status=$?; }
   say "closed by the compositor: exit $status"
   [ "$status" = 0 ] || fail "close"

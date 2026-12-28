@@ -65,7 +65,7 @@ same() { # what, a, b
 oracle list >"$tmp/rust.list"
 desk --list >"$tmp/blood.all"
 for id in "${blood_only[@]}"; do
-  if ! cut -f1 "$tmp/blood.all" | grep -qxF "$id" || cut -f1 "$tmp/rust.list" | grep -qxF "$id"; then
+  if ! grep -qxF "$id" <(cut -f1 "$tmp/blood.all") || grep -qxF "$id" <(cut -f1 "$tmp/rust.list"); then
     echo "DIFFERENT: $id is listed as Blood's alone, and is not"
     bad=1
   fi
@@ -100,11 +100,17 @@ args=()
 for c in "${five[@]}"; do args+=(--change "$c"); done
 for base in moulded:1 keycaps:2; do
   name="Mine Café ${base%:*}"
-  timeout 60 build/desk --presets "$tmp/by-blood" --set "${base#*:}" "${args[@]}" --save "$name" 2>>"$tmp/blood.said"
+  # a setting of Blood's own is changed too: it is the person's, so no preset file holds it
+  timeout 60 build/desk --presets "$tmp/by-blood" --set "${base#*:}" "${args[@]}" --change app.shadows=20 --save "$name" 2>>"$tmp/blood.said"
   oracle save "$tmp/by-rust" "$name" "${base%:*}" "${five[@]}" >>"$tmp/rust.said"
 done
-diff -r "$tmp/by-blood" "$tmp/by-rust" >/dev/null && echo "same: preset files written by each ($(find "$tmp/by-blood" -type f | wc -l))" \
-  || { echo "DIFFERENT: preset files"; diff -r "$tmp/by-blood" "$tmp/by-rust" | head; bad=1; }
+if diff -r "$tmp/by-blood" "$tmp/by-rust" >/dev/null; then
+  echo "same: preset files written by each ($(find "$tmp/by-blood" -type f | wc -l))"
+else
+  echo "DIFFERENT: preset files"
+  diff -r "$tmp/by-blood" "$tmp/by-rust" | head
+  bad=1
+fi
 for name in "Mine Café moulded" "Mine Café keycaps"; do
   for by in blood rust; do
     oracle load "$tmp/by-$by" "$name" >"$tmp/rust.numbers"
