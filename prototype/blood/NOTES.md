@@ -6,8 +6,9 @@
   slabs beside the desk (`./start.sh --app foot`). `../launch` is in the workspace, not used yet.
 - Steps 1 (text), 2 (looks) and 3 (movement, keyboard, lean and zoom) of `PLAN.md` are done; settings (step 5)
   without their panel.
-- `tools/check.sh`: tests, check, lint, `compare.sh`, `alive.sh`, `slab.sh` and `card.sh`, about 60 s. `tools/settings.sh`:
-  about 20 s. `../host/tools/check.sh` and `../launch/tools/check.sh` are apart.
+- `tools/check.sh`: tests, check, lint, `compare.sh`, `alive.sh`, `slab.sh`, `front.sh`, `actions.sh`, `search.sh`,
+  then `card.sh`, two to five minutes by the machine's load. Apart: `bar.sh`, `settings.sh`, `daily.sh`,
+  `../host/tools/check.sh` and `../launch/tools/check.sh`.
 - `tools/compare.sh` (26 desk and 18 board cases against the Rust at 1920x1080): without lettering at most 1 of 255
   apart (2 at 300 %), but for one edge sample on a rounded corner of the board (3 to 11 of 255; Keycaps and velvet).
   With lettering what differs is in the letters: at rest the dot of "i" (desk: under 30 pixels more than 2 apart;
@@ -270,7 +271,7 @@ decoding goes on). The film goes on, and mpv counts frames it could not show as 
 bear it, so nobody gets a callback a second. `vkcube` blocks in the driver's present and so cannot hear a close:
 a close or a resize sends callbacks for 500 ms.
 
-Left: resize out of view is not driven (no key for it yet); the program on a real screen under Hyprland, and hours
+Left: the program on a real screen under Hyprland, and hours
 of use, are untried.
 
 `tools/headless.sh` ends everything started in its session on every way out (sway has a capability, so it is
@@ -417,4 +418,23 @@ that changes while the search is up is not redrawn; settings' rows show a letter
 - **Left:** an app's own menu casts no shadow (the host drops a popup's geometry, so a GTK menu would cast from
   its invisible margin, over the shadow it draws itself). Slabs cast none on each other: they are one height.
   The value is not kept between runs (no habit is). A person has not judged it on their screen.
+
+## Search and title bars over apps' own pictures (2026-12-28, `prototype/blood-front` joined into `-dmabuf`)
+
+- **Lending:** an app's picture is taken from it and given back only in a picture that draws the plane
+  (`Card.plane`). Under the front layer with nothing of the plane new, the kept picture is used and no app's
+  memory is read. A new picture marks the plane changed, so it shows under the search.
+- **The answer to large or put back** is the first commit that carries the acknowledgement (`Pending.acked`): a
+  commit set aside for the card and applied after it is not. Before, the slab could be taken as answered while
+  still large and moved off its neighbours. **No check drives that order yet.**
+- **Out of view** also: wholly under the large app's window. A slab whose bar alone is in view counts as in view
+  (`outline` has the bar). `Large`, like `Close` and `Resize`, gives an app out of view 500 ms of callbacks.
+- **Object kinds** of `host.wire` are numbered by hand in two files; both lines had taken 21 and 22, which merged
+  cleanly and crashed on the first app. A test holds them apart.
+- `daily.sh` types `aaaaaand quick brown fox` itself: six `a`s are its six key latency samples, then
+  `nd quick brown fox`.
+- `check.sh` once lost `alive.sh`'s first injected keys while other checks loaded the machine; alone it passes.
+- **Not checked between the two:** the search over a playing video, a video in the large app with the view
+  leaning, going by the search to an app out of view, closing by the title bar with a card picture, maximize of
+  vkcube, mpv and Chromium, closing while out of view or covered, the covered rule itself.
 

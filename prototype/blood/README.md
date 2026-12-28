@@ -49,6 +49,8 @@ RUST=/path/to/values-proto tools/compare.sh                        # against the
 tools/alive.sh                                                     # the window, by injected keys and pointer
 tools/slab.sh                                                      # apps on slabs, and where each key goes (needs foot)
 tools/front.sh                                                     # the front layer (needs foot)
+tools/card.sh                                                      # pictures on the card, against test clients
+tools/settings.sh                                                  # settings against the Rust
 tools/actions.sh                                                   # starting, going, back, closing, the wheel
 tools/bar.sh                                                       # title bars and the app that fills the view
 tools/search.sh                                                    # the search, with made-up apps (needs foot)
@@ -167,6 +169,15 @@ word before the middle of one, forgives one slip, and remembers what you picked 
 
 With one hand on the mouse: `Tab` and `Shift+Tab` move down and up, `Space` takes the chosen row while nothing is
 typed, a click takes a row, the wheel scrolls. `Ctrl+W` or `Ctrl+Backspace` empties the field.
+
+**A browser and a video player:** press `Super+Space`, type `chromium` or `mpv`, `Enter`. mpv opens its empty
+player window (its desktop entry asks for one); to play a file, start it with the desk:
+`./start.sh --app 'mpv FILE'`. A Chromium that already runs on your desktop takes the start over and opens out
+there (the row says so); for one of its own on a slab:
+`./start.sh --app 'chromium --user-data-dir=$HOME/.local/state/omaplane/chromium'`.
+
+An app wholly outside the window, or wholly under an app that fills it, gets no frame callbacks: it goes on
+running (a film plays on) but draws nothing until it is seen again.
 
 ## The front layer
 

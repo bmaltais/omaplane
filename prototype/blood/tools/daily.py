@@ -286,6 +286,7 @@ def web():
     time.sleep(0.5)
     # wtype waits 150 ms for its keyboard to be taken in, which is not ours
     latency("key", lambda i: keys("-k", "a"), lead=0.15)
+    # the title ends with "aaaaaand": six a's are the latency samples above, then what is typed here
     # not starting with a space: wtype numbers its keys as they come, and the first is Escape's number
     keys("-d", "20", "nd quick brown fox")
     wait("the typed text", lambda: title() == "typed=aaaaaand_quick_brown_fox", 10)
