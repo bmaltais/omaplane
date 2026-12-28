@@ -160,7 +160,13 @@ fn round_dial(app: &App, hot: &Hot, at: (f32, f32)) -> Option<f32> {
 
 pub fn press(app: &mut App, p: &mut Pointer) -> bool {
     let under = hit(app, p.at);
-    if app.ui.menu.is_some() {
+    if let Some(m) = app.ui.menu.as_ref() {
+        // in a sun, a click where it was asked for takes the chosen one, even where the edge has moved the
+        // centre away
+        if app.sun_menus() && (p.at.0 - m.at.0).hypot(p.at.1 - m.at.1) < 6.0 {
+            activate(app, "m.c");
+            return true;
+        }
         match under {
             Some(hot) => {
                 app.pressed = Some(hot.id.clone());

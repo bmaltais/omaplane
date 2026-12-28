@@ -1,10 +1,13 @@
-//! How a menu is drawn and pointed at: the plain list. What is in it is `menu.rs`. A form lays the entries
-//! out, says where each was put (for the pointer) and draws them on a level surface over everything.
+//! How a menu is drawn and pointed at: the plain list, or the sun. What is in it is `menu.rs`. A form lays the
+//! entries out, says where each was put (for the pointer) and draws them on a level surface over everything.
+use crate::anim::St;
 use crate::app::{App, View};
-use crate::menu::{self, Entry, Spot};
+use crate::board;
+use crate::menu::{self, Entry, Spot, Verb};
 use crate::page::*;
 use crate::scene::{Rect, Surface};
 use crate::sets::Over;
+use std::f32::consts::{PI, TAU};
 
 const ROW: f32 = 28.0;
 const HEAD: f32 = 34.0;
@@ -169,6 +172,251 @@ fn list(kit: &mut Kit, canvas: Face, entries: &[Entry], p: f32) -> Vec<Spot> {
     spots
 }
 
+// ---- the sun ----
+
+/// Text sizes of a ray: at rest, and level at the right.
+const RAY: (f32, f32) = (TEXT, 17.0);
+const PAD: f32 = 12.0;
+/// Room for the mark before a name.
+const MARK: f32 = 16.0;
+
+/// Where the rays begin, from the centre: far enough that their inner ends do not crowd.
+fn start(n: usize) -> f32 {
+    (n as f32 * 6.0).max(56.0)
+}
+
+fn lead(e: &Entry) -> f32 {
+    if e.mark || e.danger { MARK } else { 0.0 }
+}
+
+/// What the chosen entry would do, shown at the centre on the thing itself.
+fn preview(kit: &mut Kit, face: Face, c: (f32, f32), thing: Option<&str>, e: &Entry) {
+    let on = face.on();
+    let say = |kit: &mut Kit, text: &str, y: f32| {
+        let w = kit.width(text, TEXT, 600).min(88.0);
+        kit.fit(face.on(), text, (TEXT, 600), 88.0, (c.0 - w * 0.5, y), INK);
+    };
+    let dial = |kit: &mut Kit, volume: i32, muted: bool| {
+        let st = if muted { St::Disabled } else { St::Rest };
+        board::dial(kit, "mv.preview", st, face, (c.0, c.1 - 8.0), 17.0, volume);
+    };
+    let key = |kit: &mut Kit, text: &str, down: bool| {
+        let r = Rect::mid((c.0, c.1 - 2.0), 72.0, 30.0);
+        let st = if down { St::On } else { St::Rest };
+        let top = kit.part("mv.key", "key", st, r, (face, face.z), RAISED);
+        kit.label(top, text, TEXT, 600, r.centre(), board::lettering(st));
+    };
+    if let Some(i) = thing.and_then(menu::strip) {
+        let (mut volume, mut muted) = (kit.app.desk.volume[i], kit.app.desk.mute[i]);
+        let solo = !menu::alone(kit.app, i);
+        match e.verb {
+            Verb::Mute => muted = !muted,
+            Verb::Solo => muted = false,
+            Verb::Reset => volume = crate::app::DESK_VOLUME[i],
+            _ => {}
+        }
+        if thing.is_some_and(|t| t.starts_with("desk.mute.")) {
+            key(kit, if muted { "Muted" } else { "Mute" }, muted);
+            return;
+        }
+        dial(kit, volume, muted);
+        let text = match e.verb {
+            Verb::Solo if solo => "Others off".into(),
+            Verb::Solo => "All on".into(),
+            Verb::Look => "Look".into(),
+            _ if muted => "Muted".into(),
+            _ => format!("{volume} %"),
+        };
+        say(kit, &text, c.1 + 33.0);
+        return;
+    }
+    let word = match e.verb {
+        Verb::Preset(n) => {
+            // a key and a dial with that look's own numbers
+            let name = e.name.clone();
+            if let Some(p) = kit.app.preset(&name) {
+                let now = std::mem::replace(&mut kit.set, kit.app.store.numbers(&p));
+                let k = Rect::new(c.0 - 36.0, c.1 - 22.0, 34.0, 24.0);
+                let top = kit.part(&format!("mv.{n}.key"), "key", St::Rest, k, (face, face.z), RAISED);
+                kit.label(top, "Aa", TEXT, 500, k.centre(), INK);
+                let d = Rect::round((c.0 + 20.0, c.1 - 10.0), 13.0);
+                let top = kit.part(&format!("mv.{n}.dial"), "dial", St::Rest, d, (face, face.z), RAISED);
+                board::knob_ring(kit, top, d, 13.0);
+                kit.line(top, (c.0 + 23.0, c.1 - 13.0), (c.0 + 27.0, c.1 - 17.0), 3.0, ACCENT_TEXT);
+                kit.set = now;
+            }
+            say(kit, &name, c.1 + 25.0);
+            return;
+        }
+        Verb::Night => {
+            let at = (c.0, c.1 - 10.0);
+            let night = !kit.app.night;
+            kit.rect(on, Rect::round(at, 13.0), 13.0, if night { INK } else { FILL });
+            if night {
+                kit.rect(on, Rect::round((at.0 + 7.0, at.1 - 5.0), 11.0), 11.0, RAISED);
+            }
+            say(kit, &e.name, c.1 + 25.0);
+            return;
+        }
+        Verb::Press if thing.is_some_and(|t| t.starts_with("desk.key.") || t == "live.key" || t == "live.icon" || t == "live.badge" || t == "live.primary") => {
+            let down = thing == Some("live.key") && !kit.app.live.key;
+            key(kit, &e.name, down);
+            return;
+        }
+        Verb::Press if thing == Some("live.switch") => {
+            let to = !kit.app.live.switch;
+            let (w, h) = board::switch_size(&kit.set);
+            board::toggle(kit, "mv.switch", to, if to { St::On } else { St::Rest }, Rect::mid((c.0, c.1 - 6.0), w, h), face);
+            say(kit, if to { "On" } else { "Off" }, c.1 + 25.0);
+            return;
+        }
+        Verb::Press => return say(kit, &e.name, c.1 + 4.5),
+        Verb::Reset => {
+            let to = thing.and_then(|t| menu::value_and_start(kit.app, t)).map_or(0, |v| v.1);
+            say(kit, "Back to", c.1 - 8.0);
+            say(kit, &format!("{to} %"), c.1 + 14.0);
+            return;
+        }
+        Verb::Look if thing.is_none() => ("All the", "looks"),
+        Verb::Look => ("Its", "look"),
+        Verb::Undo => ("Undo", ""),
+        Verb::Redo => ("Redo", ""),
+        Verb::Search => ("Find", ""),
+        Verb::Panel => ("Full", "list"),
+        _ => ("", ""),
+    };
+    match word {
+        ("", _) => say(kit, menu::says(e.verb), c.1 + 4.5),
+        (a, "") => say(kit, a, c.1 + 4.5),
+        (a, b) => {
+            say(kit, a, c.1 - 4.0);
+            say(kit, b, c.1 + 14.0);
+        }
+    }
+}
+
+/// Every entry a ray round a centre, its word along it from the inside out; the chosen one level at the right.
+/// The whole turns as one piece. The centre shows what the chosen one would do, and takes it.
+fn sun(kit: &mut Kit, canvas: Face, entries: &[Entry], p: f32) -> Vec<Spot> {
+    let Some(m) = kit.app.ui.menu.as_ref() else { return Vec::new() };
+    let (thing, at, turn, chosen) = (m.thing.clone(), m.at, m.turn, m.chosen(entries.len()));
+    let n = entries.len().max(1);
+    let step = TAU / n as f32;
+    let r0 = start(n);
+    let upright = kit.set.v("menu", "upright") > 0.5;
+    let layer = layer(kit, canvas);
+    let seconds = kit.set.seconds("change");
+    let turned = kit.app.anim.glide("menu.turn", turn as f32, turn as f32, seconds, &kit.set);
+    // room round the centre, so that no ray leaves the window however it is turned
+    // the room a ray's key takes beside its name, when it is level
+    let cap_of = |kit: &mut Kit, e: &Entry| match menu::key_of(e.verb) {
+        "" => 0.0,
+        key => (kit.width(key, RAY.1 - 2.0, 600) + 12.0).max(RAY.1 + 7.0) + 8.0,
+    };
+    let round = (r0 + entries.iter().map(|e| kit.width(&e.name, RAY.0, 700) + lead(e)).fold(0.0, f32::max) + 2.0 * PAD + 6.0).ceil();
+    let right = (r0 + entries.iter().map(|e| kit.width(&e.name, RAY.1, 700) + lead(e) + cap_of(kit, e)).fold(0.0, f32::max) + 2.0 * PAD).ceil();
+    let (ww, wh) = kit.app.win;
+    let x = at.0.clamp(round + EDGE, (ww - right - EDGE).max(round + EDGE));
+    let y = at.1.clamp(round + EDGE, (wh - round - EDGE).max(round + EDGE));
+    let near = plane(kit.app, (x, y), layer.top);
+    let c = (near.0.round(), near.1.round());
+    let r = r0 - 12.0 * (1.0 - p);
+
+    // lay out every ray before any is drawn: the chosen one lies on top
+    struct Ray {
+        i: usize,
+        angle: f32,
+        level: f32,
+        size: f32,
+        r: Rect,
+    }
+    let mut rays: Vec<Ray> = Vec::new();
+    for (i, e) in entries.iter().enumerate() {
+        let angle = ((i as f32 - turned) * step + PI).rem_euclid(TAU) - PI;
+        let level = (1.0 - angle.abs() / step).clamp(0.0, 1.0);
+        let size = RAY.0 + (RAY.1 - RAY.0) * level;
+        let text = kit.width(&e.name, size, if level > 0.5 { 700 } else { 500 });
+        let cap = if i == chosen { cap_of(kit, e) * level } else { 0.0 };
+        let h = 26.0 + 8.0 * level;
+        rays.push(Ray { i, angle, level, size, r: Rect::new(c.0 + r, c.1 - h * 0.5, PAD + lead(e) + text + cap + PAD, h) });
+    }
+    rays.sort_by(|a, b| a.level.total_cmp(&b.level));
+
+    let centre = |u: f32, v: f32, a: f32| (c.0 + (u - c.0) * a.cos() - (v - c.1) * a.sin(), c.1 + (u - c.0) * a.sin() + (v - c.1) * a.cos());
+    let mut spots = Vec::new();
+    for ray in &rays {
+        let mid = centre(ray.r.x + ray.r.w * 0.5, c.1, ray.angle);
+        spots.push(Spot { at: Some(ray.i), mid, half: (ray.r.w * 0.5, ray.r.h * 0.5), turn: ray.angle });
+    }
+    let rc = r0 - 8.0;
+    spots.push(Spot { at: None, mid: c, half: (rc, rc), turn: 0.0 });
+    let seen: Vec<((f32, f32), f32)> = spots.iter().flat_map(|s| {
+        // circles along each ray, as a cover for the measure
+        let along = if s.at.is_none() { 0 } else { (s.half.0 / s.half.1).ceil() as i32 };
+        let (sin, cos) = s.turn.sin_cos();
+        (-along..=along).map(move |k| {
+            let t = if along == 0 { 0.0 } else { k as f32 / along as f32 * (s.half.0 - s.half.1) };
+            ((s.mid.0 + cos * t, s.mid.1 + sin * t), if s.at.is_none() { s.half.0 } else { s.half.1 + 2.0 })
+        })
+    }).collect();
+    cover(kit, |q| seen.iter().any(|&(m, r)| (q.0 - m.0).hypot(q.1 - m.1) < r));
+
+    let disc = Rect::round(c, rc);
+    let face = slab(kit, &layer, disc, rc);
+    kit.ring(face.on(), disc, rc, 1.5, OUTLINE);
+    let flat = On { sheet: face.sheet, z: face.z + 0.05, obj: 0 };
+    let cap_height = kit.app.text.metrics().cap;
+    for ray in &rays {
+        let e = &entries[ray.i];
+        let id = format!("m.{}", ray.i);
+        let strong = ray.level > 0.5;
+        let h = ray.r.h;
+        let pointed = kit.app.hover.as_deref() == Some(id.as_str());
+        kit.turned(ray.angle, c, |kit| {
+            kit.rect(flat, ray.r.grow(2.0), h * 0.5 + 2.0, TINT);
+            kit.rect(flat, ray.r, h * 0.5, RAISED);
+            if pointed {
+                kit.rect(flat, ray.r, h * 0.5, TINT);
+            }
+            let (width, colour) = if ray.i == chosen { (2.0, ACCENT_TEXT) } else { (1.0, OUTLINE) };
+            kit.ring(flat, ray.r, h * 0.5, width, colour);
+        });
+        let colour = match (e.on, strong) {
+            (false, _) => DISABLED,
+            (true, true) => ACCENT_TEXT,
+            _ => INK,
+        };
+        // on the left half the words may be turned to read upright: they then begin at the far end
+        let flip = upright && ray.angle.cos() < -1e-3;
+        let (angle, from) = if flip { (ray.angle + PI, c.0 - (ray.r.x + ray.r.w - c.0) + PAD) } else { (ray.angle, ray.r.x + PAD) };
+        kit.turned(angle, c, |kit| {
+            let baseline = (c.1 + cap_height * ray.size * 0.5).round();
+            mark(kit, flat, e, (from + 5.0, c.1));
+            let weight = if strong { 700 } else { 500 };
+            let rect = kit.text(flat, &e.name, ray.size, weight, (from + lead(e), baseline), colour);
+            let what = match colour {
+                INK => "label",
+                ACCENT_TEXT => "accent text",
+                _ => "",
+            };
+            if !what.is_empty() {
+                kit.probe(flat, rect, what, colour);
+            }
+            let key = menu::key_of(e.verb);
+            if ray.i == chosen && strong && !key.is_empty() {
+                key_cap(kit, flat, key, (ray.r.x + ray.r.w - 8.0, c.1), ray.size - 2.0, if e.on { INK } else { DISABLED });
+            }
+        });
+        kit.hot((face.sheet, face.z), &id, Rect::mid(spots.iter().find(|s| s.at == Some(ray.i)).map_or(c, |s| s.mid), 8.0, 8.0), false);
+    }
+    preview(kit, face, c, thing.as_deref(), &entries[chosen]);
+    kit.hot((face.sheet, face.z), "m.c", Rect::mid(c, 8.0, 8.0), false);
+    if let Some(m) = kit.app.ui.menu.as_mut() {
+        m.z = face.z;
+    }
+    spots
+}
+
 /// The open menu, over the page.
 pub fn draw(kit: &mut Kit, canvas: Face) {
     let Some(m) = kit.app.ui.menu.as_ref() else { return };
@@ -183,7 +431,7 @@ pub fn draw(kit: &mut Kit, canvas: Face) {
     if let Some(forced) = kit.app.ui.progress {
         p = forced;
     }
-    let spots = list(kit, canvas, &entries, p);
+    let spots = if kit.app.sun_menus() { sun(kit, canvas, &entries, p) } else { list(kit, canvas, &entries, p) };
     if let Some(m) = kit.app.ui.menu.as_mut() {
         m.spots = spots;
     }

@@ -10,7 +10,7 @@ cd "$(dirname "$0")/.."
 export CARGO_TARGET_DIR=$PWD/target
 export LANG=${LANG:-en_US.UTF-8}
 bin=$CARGO_TARGET_DIR/release/values-proto
-PARTS=(keys ways presets things menus desk new-light new-parts)
+PARTS=(keys ways presets things menus sun desk new-light new-parts)
 
 shipped() {
   cat sets/*.toml | sha256sum
@@ -478,6 +478,54 @@ click m.1 --away --menu surface --from 700,180; expect "a look is picked" 'look 
 mouse "to 700 180" right; key /; expect "find" 'focus search '
 named Escape
 mouse "to 700 180" right; key p; expect "the full list" 'away 0 '
+
+stop
+}
+
+part_sun() {
+start
+local dial
+dial=$("$bin" --presets "$dir" --away --where desk.dial.1)
+echo "== the form is a setting: found, changed, undone, saved"
+ctrl 0
+key /; key 'menus open'; downto go.menu.form; named Right
+expect "search finds how menus open" 'changes 1 [menu.form] '
+ctrl z; expect "undone" 'changes 0 [] '
+key -M ctrl -M shift z -m shift -m ctrl; expect "done again" 'menu.form=1 '
+named Escape 2
+click preset.saveas; key Sunny; named Return
+holds_in "$dir/sunny.toml" menu 'form = 1'
+key p
+
+echo "== the sun"
+local sun
+dial=$("$bin" --presets "$dir" --away --where desk.dial.1)
+sun=(--away --num menu.form=1 --menu desk.dial.1 --from "${dial/ /,}")
+mouse "to 700 180"
+mouse "to $dial" right; expect "a right click opens a sun" 'pop desk.dial.1 '
+named Escape
+expect "Esc closes it" 'pop none '
+key d; key d
+mouse "to $dial" right
+mouse "wheel 1"; mouse "wheel 1"; expect "the wheel turns it, a notch an entry" 'pick reset '
+expect "and leaves the dial under it alone" 'volume [72, 45, 60, 30]'
+mouse "wheel -1"; expect "and back" 'pick solo '
+still "the sun turned"
+mouse down up; expect "a click at the centre takes the chosen one" 'mute [1, 0, 1, 1]'
+expect "and closes" 'pop none '
+mouse "to 700 180"; mouse "to $dial" right; expect "it opens with the last choice" 'pick solo '
+click m.0 "${sun[@]}" --chosen 1; expect "a ray is clicked" 'mute [1, 1, 1, 1]'
+mouse "to $dial" right
+named Down; named Return; expect "arrows and Enter" 'mute [1, 0, 1, 1]'
+mouse "to $dial" right
+key q; expect "a letter" 'mute [1, 1, 1, 1]'
+mouse "to $dial" right
+key t; expect "T turns the left-hand words" 'changes 1 [menu.upright] '
+expect "and the sun stays" 'pop desk.dial.1 '
+key w; expect "W: the list" 'menu.form=0 '
+expect "open as it was" 'pop desk.dial.1 '
+named Escape
+ctrl z; ctrl z; expect "both are undone" 'changes 0 [] '
 
 stop
 }

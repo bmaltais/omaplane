@@ -8,7 +8,7 @@ struct Ink {
     em: vec4f,     // pen x, baseline y, px per em (x, y)
     band: vec4f,
     ids: vec4u,    // band start, horizontal bands, vertical bands, kind + surface * 256 + glass cover * 65536
-    clip: vec4f,
+    turn: vec4f,   // cosine and sine of the angle it is turned by on its surface, and the point it turns about
     misc: vec4f,   // z, object, colour token, corner radius or line width
 }
 // kinds: 0 bitmap read texel for texel, 1 bitmap sampled, 2 curves, 3 both, 4 colour bitmap, 5 rect, 6 ring,
@@ -90,6 +90,12 @@ fn glass(i: u32, p: vec2f, z: f32, s: u32, px: f32) -> vec4f {
     return vec4f(rgb, a * inside);
 }
 struct I { @builtin(position) clip: vec4f, @location(0) p: vec2f, @location(1) @interpolate(flat) i: u32 }
+// Where a point of an ink's own, unturned surface lies on it.
+fn turned(t: vec4f, p: vec2f) -> vec2f {
+    let d = p - t.zw;
+    if t.x == 1.0 && t.y == 0.0 { return p; }
+    return t.zw + vec2f(t.x * d.x - t.y * d.y, t.y * d.x + t.x * d.y);
+}
 @vertex fn vs_ink(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> I {
     let k = inks[i];
     var corner = array<vec2f, 6>(vec2f(0.0, 0.0), vec2f(1.0, 0.0), vec2f(0.0, 1.0), vec2f(0.0, 1.0), vec2f(1.0, 0.0), vec2f(1.0, 1.0));
@@ -104,8 +110,10 @@ struct I { @builtin(position) clip: vec4f, @location(0) p: vec2f, @location(1) @
     let m0 = vec4f(m[0].x, m[1].x, m[2].x, m[2].x * z + m[3].x);
     let m1 = vec4f(m[0].y, m[1].y, m[2].y, m[2].y * z + m[3].y);
     let m3 = vec4f(m[0].w, m[1].w, m[2].w, m[2].w * z + m[3].w);
-    let p = slug_dilate(pos, c * 2.0 - 1.0, m0, m1, m3, g.viewport.xy);
-    return I(lift(m * vec4f(p, z, 1.0), (k.ids.w >> 8u) & 255u), p, i);
+    // turned ink: a px of margin instead, which its place on the surface does not need to be exact about
+    var p = pos + (c * 2.0 - 1.0);
+    if k.turn.x == 1.0 && k.turn.y == 0.0 { p = slug_dilate(pos, c * 2.0 - 1.0, m0, m1, m3, g.viewport.xy); }
+    return I(lift(m * vec4f(turned(k.turn, p), z, 1.0), (k.ids.w >> 8u) & 255u), p, i);
 }
 @fragment fn fs_ink(f: I) -> @location(0) vec4f {
     let k = inks[f.i];
@@ -116,7 +124,9 @@ struct I { @builtin(position) clip: vec4f, @location(0) p: vec2f, @location(1) @
     if kind != 10u { p = bent(cover, f.p); }
     // derivatives first: they must be taken in uniform control flow
     let dx = dpdx(p); let dy = dpdy(p);
-    let fw = max(abs(dx) + abs(dy), vec2f(1e-4));
+    var fw = max(abs(dx) + abs(dy), vec2f(1e-4));
+    // turned ink: a pixel's size along its own axes, not the box round a turned pixel
+    if k.turn.y != 0.0 { fw = max(sqrt(dx * dx + dy * dy), vec2f(1e-4)); }
     if kind == 10u {
         let gl = glass(cover, p, k.misc.x, sheet, 0.5 * (fw.x + fw.y));
         if gl.a <= 0.0 { discard; }
@@ -183,11 +193,9 @@ struct I { @builtin(position) clip: vec4f, @location(0) p: vec2f, @location(1) @
         }
         c = saturate(0.5 - d / (0.5 * (fw.x + fw.y)));
     }
-    let lo = saturate((p - k.clip.xy) / fw + 0.5);
-    let hi = saturate((k.clip.zw - p) / fw + 0.5);
-    let a = alpha * c * lo.x * lo.y * hi.x * hi.y;
+    let a = alpha * c;
     if a <= 0.0 { discard; }
-    var out = lit(rgb, vec3f(0.0, 0.0, 1.0), vec3f(p, k.misc.x), u32(k.misc.y), sheet, false);
+    var out = lit(rgb, vec3f(0.0, 0.0, 1.0), vec3f(turned(k.turn, p), k.misc.x), u32(k.misc.y), sheet, false);
     // letters only ever gain contrast from the light: light ones are never darkened, dark ones never lifted
     if kind <= 4u || kind == 11u { out = select(min(out, rgb), max(out, rgb), luma(rgb) > 0.18); }
     return vec4f(out + dither(f.clip.xy), a);

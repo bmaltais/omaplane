@@ -366,6 +366,7 @@ pub fn open(app: &mut App, thing: Option<&str>, at: Option<(f32, f32)>) {
     let last = app.ui.last.iter().find(|l| l.0 == kind(thing)).map(|l| l.1);
     let turn = if app.sun_menus() { last.and_then(|v| list.iter().position(|e| e.verb == v && e.on && !e.danger)).unwrap_or(0) as i32 } else { 0 };
     app.anim.forget("menu");
+    app.anim.forget("mv.");
     app.ui.menu = Some(Menu { thing: thing.map(str::to_owned), at, seat, turn, spots: Vec::new(), z: 0.0 });
     (app.hover, app.pressed) = (None, None);
 }
