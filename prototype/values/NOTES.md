@@ -71,6 +71,10 @@ Not built: the brief's "after a choice, show its key beside the thing". Not trie
     tools/evidence.sh [settings|recessed|menus|mode]  # remakes evidence/ (only those pictures, with a word)
     target/release/values-proto --measure [--at]  # contrast, about 2.5 min; --at: page and pixel of the worst
 
+The build cache on this machine (mbx, behind `cargo`) had made `target/` one folder for the worktrees
+`omaplane-mode`, `-menus` and `-sun`: a build in one replaced the binary of the others. Here `target/` is a real
+folder again; put `PATH=$HOME/.cargo/bin:$PATH` before a command to keep mbx out.
+
 Keys, also on the page: `/` search, `O` way of opening, `Tab` and `Up Down` move, `Left Right` adjust
 (`Shift` x5), `Enter` choose, `Esc` one level, `Del` put back, `PgUp PgDn` next group, `Ctrl+Z`,
 `Ctrl+Shift+Z`, hold `C` compare, `Ctrl+0` home, `D` night, `A` accent, `B` settings/board/desk, `F11` full
