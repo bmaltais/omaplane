@@ -30,7 +30,7 @@
   their numbers, a slab is found again by its window.
 - **A key goes to one place:** the app that has the keys (all but `Ctrl+Esc`), else the focused text field, else
   the page's keys.
-- The board's page does not list or draw the slabs; their apps go on and their pictures still reach the card.
+- The board's page does not list or draw the slabs; their apps run on but get no frame callbacks there.
 
 Still tied to one view, to change before a second window: the desk is centred in the window (so are the slabs'
 first places), `parts` holds only the page shown, and `Plane.sync` answers one view's redraw.
@@ -244,7 +244,34 @@ that breaks every rule, 1000 pictures and a kill (no descriptor or card memory s
 cropped and stretched picture, also in the desk's shadow, straight and leaning (a card picture gets shadows like
 any other). `check.sh` runs it after the other parts: beside all of them, injected keys got lost. Each app is
 started through `setpriv` (it ends with us) and `prlimit` (it gets the open file limit we had). Under `tools/validate.sh` it takes about 70 s under load and says nothing. How far it is and what is
-missing: `../host/NOTES.md`. mpv and Chromium on the card are **not tried yet**.
+missing: `../host/NOTES.md`.
+
+## A video player and a browser (2026-12-28)
+
+`tools/daily.sh`, hidden sways side by side, about 30 s: mpv 0.41 (1080p60 H.264, `--vo=gpu-next
+--gpu-context=waylandvk`, nvdec) beside foot, Chromium 159 on an offline page, and test windows for out of view.
+Every picture comes from the card (0 bytes copied). Its bounds are wide (shared machine): read the figures.
+
+| | new pictures/s | processor desk / apps | our card time, a frame | lost |
+|---|---|---|---|---|
+| mpv straight, leaning | 60 | 2-3 % / 5-9 % | 105-130 µs | none (mpv's counts) |
+| mpv, view moving | 60 | 4-5 % / 4-8 % | 190-200 µs | none |
+| Chromium, video in a page | 57-60 | 2-3 % / 45-60 % | 120 µs (to 800 in some runs) | 3-5 frames/s by Chromium; about 3 without us |
+| Chromium, scrolling | 56-61 | 2 % / 8-18 % | 120 µs (to 900) | |
+
+From an input to the next picture handed to the screen (not to the glass): wheel 3-7 ms in the middle (24 worst),
+key 9-16 ms (33 worst). Typing, a `select` menu and a context menu work. Chromium reports everything
+accelerated; its log skips VA-API on NVIDIA, so video is probably decoded by the processor. Neither program asked
+for a protocol we lack. mpv's first start makes its Vulkan device in about 3 s and may lose a few frames.
+
+**Out of view** (`src/sight.blood`, asked per view): no frame callbacks, and the desk draws nothing for it. With
+the film out of view: 60 to 0 pictures/s, desk 2 to 0 %, mpv 5-7 to 2-4 %, card 13 to 4-6 % (whole machine;
+decoding goes on). The film goes on, and mpv counts frames it could not show as dropped. foot, mpv and Chromium
+bear it, so nobody gets a callback a second. `vkcube` blocks in the driver's present and so cannot hear a close:
+a close or a resize sends callbacks for 500 ms.
+
+Left: resize out of view is not driven (no key for it yet); the program on a real screen under Hyprland, and hours
+of use, are untried.
 
 `tools/headless.sh` ends everything started in its session on every way out (sway has a capability, so it is
 ended by its number). On a shared machine run the checks with `JOBS=3` (the pictures' jobs on the card).

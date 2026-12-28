@@ -2,6 +2,8 @@
 # Everything, by one command: build, then side by side the tests with type check and lint, the start of the
 # probe (tools/start_check.py), and on this machine's apps, read only, the comparison with GLib
 # (tools/compare.py) and the written searches (tools/searches.py). Logs in build/.
+# the four jobs' numbers are read by name, ${!part}
+# shellcheck disable=SC2034
 set -euo pipefail
 cd "$(dirname "$0")/.."
 blood=${OMAPLANE_BLOOD:-$HOME/.local/share/omaplane-blood}/blood/blood

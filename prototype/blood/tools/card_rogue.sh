@@ -1,6 +1,6 @@
 # Sourced by card.sh, parts `rules`, `churn` and `greedy` (../host/tools/rogue_card.py): beside each, vkcube
 # draws on the card all along and must go on drawing. The desk starts with the usual limit of 1024 open files.
-# shellcheck shell=bash
+# shellcheck shell=bash disable=SC2154  # out, here, part and failed are card.sh's
 # without the validation layer (tools/validate.sh): its messages are not ours to fix
 prlimit --nofile=1024: build/desk --stats --app "env -u VK_INSTANCE_LAYERS vkcube --wsi wayland" >"$out/desk.log" 2>&1 &
 desk=$!
@@ -72,7 +72,7 @@ greedy)
   held=$(fds)
   [ "$held" -ge 2000 ] || fail "only $held descriptors held"
   start_rogue good good.log
-  heard done good.log 30
+  heard 'done' good.log 30
   stop_rogue
   draws "the greedy ones"
   cube=$(pgrep -P "$desk" -x vkcube | head -1)
@@ -86,7 +86,7 @@ greedy)
   ;;
 rules)
   start_rogue rules rules.log
-  heard done rules.log 30
+  heard 'done' rules.log 30
   cat "$out/rules.log"
   stop_rogue
   sleep 0.5

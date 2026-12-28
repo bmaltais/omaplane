@@ -8,9 +8,8 @@ A Wayland server in Blood with no C of ours. **Tried** = run here; **read** = fr
 - In `check.sh`: foot (keys, shift, selection, wheel, resize, close, what changed), two apps with one killed, seven
   badly behaved clients, a GTK 4 menu (under its button, a click chooses, Esc and a click outside close it),
   nothing left afterwards, no CPU tick at rest. It passes with `--asan` too.
-- Tried once, by hand, not in the checks: **Chromium 159** draws a page, takes a click and typed text, resizes and
-  closes; the same with `--disable-gpu` and without (the GPU process fails and the processor draws). GTK 4 with its
-  default renderer draws its window.
+- In `../blood/tools/daily.sh`: mpv and **Chromium 159** drawing on the card (figures in `../blood/NOTES.md`).
+  GTK 4 with its default renderer draws its window (tried once, by hand).
 - The server and a window of our own in one program, one `poll` for both: libwayland-client and -server link
   together, a second package takes `host` as a `.Path` dependency, foot drew 9 layers while the window was open in a
   hidden sway. The try was in a scratch folder and is not kept; the loop is below.
@@ -70,12 +69,13 @@ second copy. A cropped part that is filtered is taken half a texel in at its cut
 sends each SIGTERM when the desk is killed or crashes (vkcube went on for ever, a core each). Not their own
 children's: those end with their parents as a rule.
 
-**Left, in order** (brief: daily use of a browser and video):
+**Frame callbacks** are the drawer's to send (`apps.taken`): the desk sends them only to windows in view
+(`../blood/NOTES.md`). A new title or app id counts as a change, so a drawer hears of it though nothing is drawn.
 
-4. Out of view, no frame callbacks (asked per view; a margin; in view for one is in view).
-5. Chromium on the card, a video in it, mpv (only `--vo=gpu-next --gpu-context=waylandvk` or
-   `--vo=dmabuf-wayland`, `--ao=null`, our socket answering: else it takes the real screen).
-6. Figures for both paths (shared memory, card).
+**mpv in a test:** only `--vo=gpu-next --gpu-context=waylandvk` (or `--vo=dmabuf-wayland`), `--ao=null`, our
+socket answering (`../blood/tools/ours.sh`): else it takes the real screen.
+
+**Left:** the same figures with shared memory, to compare; `--vo=dmabuf-wayland` (NV12) is untried.
 
 Intel and AMD (read, not tried): they give implicit fences, so the polling path would carry clients without
 syncobj; their modifiers may have several planes (compression), which are not offered. Card pictures have no mip
@@ -85,7 +85,7 @@ levels: soft only down to about half size.
 
 - Clipboard and drag and drop (the objects exist, nothing is offered), primary selection.
 - Set the pointer's picture (ignored), type through an input method, touch.
-- Scale other than 1 (no `wp_viewporter`, no fractional scale), buffer transforms (ignored).
+- Scale other than 1 (no fractional scale), buffer transforms (ignored).
 - Ask who draws its title bar (no `xdg-decoration`: foot and GTK draw their own).
 - Have a popup kept on screen or moved (xdg-shell version 2; constraints ignored).
 - Get the user's keyboard layout: the host reads `XKB_DEFAULT_*`, not the compositor's keymap.
@@ -93,17 +93,11 @@ levels: soft only down to about half size.
 
 ## How practical the rest looks
 
-- **Pictures from the card (dmabuf):** import and waiting work (above); safety is untried.
-- **Chrome: works today, slowly** (tried, above): drawn by the processor and copied here. Its own card drawing
-  waits for dmabuf. Not tried: its menus, video in it, hours of use. It needed no protocol we lack.
-- **Video: needs `wp_viewporter` first** (tried: `mpv --vo=wlshm` refuses without it; it is small). Then software
-  video works in principle, with a copy of every frame by the processor. Smooth large video wants dmabuf, NV12
-  and frame timing (read). Without `--gpu-context=wayland`, mpv falls back to the real screen (`drm`) when it
-  cannot use ours: never run it here without that.
+- **Browser and video:** work from the card (above). Not tried: hours of use, DRM video, sound under load.
 - **X11 apps: practical and late.** Read: `xwayland-satellite` (a separate program, not installed here) needs only
   `xdg_wm_base` and `wp_viewporter`, so no X window manager of ours. Not tried.
-- Overall: the protocol part is plain work that Blood does without trouble; the unknowns are dmabuf and the
-  behaviour of one app after another.
+- Overall: the protocol part is plain work that Blood does without trouble; the unknown is the behaviour of one
+  app after another.
 
 ## The calls for the next step (a terminal on a slab)
 

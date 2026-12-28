@@ -9,6 +9,7 @@ export XDG_CONFIG_HOME="$work/home/.config" XDG_CACHE_HOME="$work/home/.cache" X
 apps=()
 
 # shellcheck source=sweep.sh
+# shellcheck source=sweep.sh
 source "$(dirname "${BASH_SOURCE[0]}")/sweep.sh"
 
 cleanup() {
@@ -21,6 +22,7 @@ trap cleanup EXIT
 
 start_host() { # binary
   coproc HOST { exec "$1" 2>"$work/host.err"; }
+  # shellcheck disable=SC2153  # the coprocess HOST's number, set by bash
   host_pid=$HOST_PID
   exec {to_host}>&"${HOST[1]}" {from_host}<&"${HOST[0]}"
   read -r -t 10 reply <&"$from_host" && [[ $reply == ready* ]] || { echo "host did not start: ${reply:-}"; cat "$work/host.err"; exit 1; }

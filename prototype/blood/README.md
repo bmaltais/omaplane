@@ -43,7 +43,8 @@ build/desk --shot desk.png [OPTIONS]                              # offscreen
 tools/validate.sh build/desk --shot desk.png                       # with the Vulkan validation layer
 tools/headless.sh build/desk                                       # the window, in a hidden sway only
 ~/.local/share/omaplane-blood/blood/blood test                     # the Wayland and Vulkan declarations against C
-tools/check.sh                                                     # everything, about a minute (needs ../values built)
+tools/check.sh                                                     # everything, about two minutes (needs ../values built)
+tools/daily.sh                                                     # a video player, a browser, apps out of view
 RUST=/path/to/values-proto tools/compare.sh                        # against the Rust pictures
 tools/alive.sh                                                     # the window, by injected keys and pointer
 tools/slab.sh                                                      # apps on slabs, and where each key goes (needs foot)
@@ -110,7 +111,18 @@ For the **dock:** `p.list().apps`, then per app `app.go`, `app.close`, `app.move
 
 ```sh
 ./start.sh --app foot                  # a command line or a desktop id; may be given several times
+# a video player (full paths: start.sh runs in this folder)
+./start.sh --app 'mpv --gpu-context=waylandvk --loop-file=inf /path/to/film.mp4'
+# a browser, with a profile of its own
+./start.sh --app 'chromium --ozone-platform=wayland --user-data-dir=$HOME/.local/state/omaplane/chromium'
 ```
+
+**Give the browser its own `--user-data-dir`:** with your usual profile, a Chromium that already runs takes the
+request and opens the window on your screen, not on a slab. `--gpu-context=waylandvk` keeps mpv from taking the
+screen itself when it cannot use the desk. No path or value may hold a space.
+
+A slab wholly out of the window (its menus too), or behind the board, gets no frame callbacks: its app stops
+drawing but runs on and takes keys, and its last picture is there when you look back.
 
 A new app gets an empty slab at once, in the free place nearest to what is looked at (beside before below); it
 says so if no window comes in 20 s, or if the program ends without one. The first app's slab stands to the right of
@@ -118,7 +130,7 @@ the desk (the view moves so that both are in it; `Ctrl+0` comes back there). Cli
 included. A click on the ground or the desk, or `Ctrl+Esc`, takes them back; `Tab` reaches a slab from the desk
 and `Enter` goes into it. A key goes to one place: the app that has the keys, else the focused text field, else
 the page's keys. A slab is a part like the others, named `slab.N` (its window's number), pointed at and focused
-as they are. The board's page does not show the slabs; their apps go on and are there again on the desk. Drag a slab's rim to move it, a corner to resize the app (no keys for these two yet).
+as they are. The board's page does not show the slabs; their apps run on and are there again on the desk. Drag a slab's rim to move it, a corner to resize the app (no keys for these two yet).
 The wheel scrolls the app; `Ctrl` and the wheel, or `Ctrl` and a drag, move the view even over an app. `--times`
 prints what each app frame cost. Closing the window ends the apps.
 
@@ -144,6 +156,9 @@ outside a shadow changes. In full shadow at 50 % the worst case of text at 4.5 t
 | `src/input.blood`, `live.blood` | keys and pointer; the window's loop, which also waits for the apps |
 | `src/plane.blood` | the apps and their slabs: places, pictures to the card, what the camera sees of them |
 | `src/hands.blood` | this view's pointer and keys on the apps: focus, clicks, move, resize |
+| `src/sight.blood` | which apps the camera can see, and so which are asked to draw |
+| `src/gpu_dmabuf.blood` | apps' pictures straight from the graphics card: import and drop |
+| `tools/card.sh`, `daily.sh` | card pictures against test clients; real programs, and out of view |
 | `src/slab.blood`, `spawn.blood` | the slab's solid and rings; starting and ending apps |
 | `src/gpu_apps.blood`, `shaders/app.wgsl` | app pictures on the card: texel for pixel at rest, mip levels else; the shadow on them |
 | `tools/flat.py`, `shade.py` | the check's plain app, and its shadow held against the slab's own |

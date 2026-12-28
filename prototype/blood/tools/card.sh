@@ -69,18 +69,22 @@ green() { colour '#00ff00'; }
 # the rogue client and the churn have their own start
 case $part in rules | churn | greedy)
   source tools/card_rogue.sh
+  # shellcheck disable=SC2317  # reached: card_rogue.sh returns
   exit "$failed"
   ;;
 esac
 
 if [ "$part" = view ]; then
   export PYTHONDONTWRITEBYTECODE=1
+  # shellcheck disable=SC2329 # these are called through soon and gone
+  {
   # pixels of the screen in one pure colour
   count() { grim -t ppm - | magick - -fill black +opaque "$1" -fill white -opaque "$1" -format '%[fx:round(mean*w*h)]' info:; }
   is() { [ "$(count '#00ff00')" = "$1" ] && [ "$(count '#0000ff')" = "$2" ]; }
   is_tinted() { [ "$(tint | cut -d' ' -f1)" = "$1" ]; }
   still() { is_tinted 20000 && sleep 0.4 && is_tinted 20000; }
   leans() { ! is_tinted 20000; }
+  }
   # one run: the desk with the app's picture; prints nothing, leaves the desk running
   show() {
     build/desk --stats --change "app.shadows=$2" --app "python3 $here/../host/tools/view.py $1" >"$out/$1-$2.log" 2>&1 &
@@ -160,7 +164,7 @@ say "waiting: last picture stays, $(($(frames) - before)) frames of the desk's o
 case $part in
 late)
   touch "$out/app.log.go"
-  until_ "the app did not finish" said done
+  until_ "the app did not finish" said 'done'
   sleep 0.3
   grim "$out/done.png"
   [ "$(green)" -gt 10 ] || fail "the finished picture is not shown"
