@@ -58,5 +58,75 @@ shot $out/depth-200.png --over depth=200
 shot $out/light-top-right.png --over light_direction=51
 shot $out/light-lowest.png --over light_height=20
 
+# materials: the desk's and the board's gauges at 3x, glass off beside glass on, by day and at night
+pair() { # file, crop, options...: the same picture with glass off and on
+  local out=$1 crop=$2
+  shift 2
+  shot "$work/off.png" "$@" --no-glass
+  shot "$work/on.png" "$@"
+  magick \( "$work/off.png" -crop "$crop" +repage \) \( "$work/on.png" -crop "$crop" +repage \) -background '#c2185b' -splice 6x0 +append "$out"
+}
+rows=()
+for night in day night; do
+  opt=()
+  [ $night = night ] && opt=(--night)
+  pair "$work/desk.png" 720x520+600+280 --set 2 --view desk --no-tuner --look 960,561,3 "${opt[@]}"
+  pair "$work/readout.png" 360x180+780+450 --set 2 --look 899,860,3 "${opt[@]}"
+  pair "$work/meter.png" 360x260+780+410 --set 2 --look 149,860,3 "${opt[@]}"
+  magick "$work/readout.png" "$work/meter.png" -background '#808080' -gravity center -append "$work/board.png"
+  magick "$work/desk.png" "$work/board.png" -background '#808080' -gravity north +append "$work/row.png"
+  label "$work/row.png" "$night, 3x: desk gauges, then a board readout and meter; glass off | on" "$work/$night.png"
+  rows+=("$work/$night.png")
+done
+magick "${rows[@]}" -background '#808080' -append $out/glass-3x.png
+
+# the velvet lining off and on, by day and at night
+rows=()
+for night in day night; do
+  opt=()
+  [ $night = night ] && opt=(--night)
+  shot "$work/off.png" --set 2 --view desk --no-tuner --look 886,400,3 "${opt[@]}"
+  shot "$work/on.png" --set 2 --view desk --no-tuner --look 886,400,3 --velvet "${opt[@]}"
+  magick \( "$work/off.png" -crop 940x500+490+290 +repage \) \( "$work/on.png" -crop 940x500+490+290 +repage \) -background '#c2185b' -splice 6x0 +append "$work/row.png"
+  label "$work/row.png" "$night, 3x: velvet off | on" "$work/$night.png"
+  rows+=("$work/$night.png")
+done
+magick "${rows[@]}" -background '#808080' -append $out/velvet-3x.png
+
+# the desk as a whole at its own size: nothing, glass, glass and velvet
+parts=()
+for night in day night; do
+  opt=()
+  [ $night = night ] && opt=(--night)
+  i=0
+  for m in "--no-glass" "" "--velvet"; do
+    shot "$work/w.png" --set 2 --view desk --no-tuner $m "${opt[@]}"
+    magick "$work/w.png" -crop 660x560+630+230 +repage "$work/w$i-$night.png"
+    i=$((i + 1))
+  done
+  magick "$work/w0-$night.png" "$work/w1-$night.png" "$work/w2-$night.png" +append "$work/$night.png"
+  parts+=("$work/$night.png")
+done
+magick "${parts[@]}" -append "$work/all.png"
+label "$work/all.png" "1x, day and night: no materials | glass | glass and velvet" $out/desk-materials.png
+
+# the camera leaning with glass on, and the light going round
+parts=()
+for t in 0 16 32 -25; do
+  shot "$work/t.png" --set 2 --view desk --no-tuner --look 960,561,3 --tilt $t
+  magick "$work/t.png" -crop 560x640+620+220 +repage "$work/c.png"
+  label "$work/c.png" "camera $t degrees" "$work/t$t.png"
+  parts+=("$work/t$t.png")
+done
+magick "${parts[@]}" -background '#c2185b' -splice 6x0 +append $out/glass-lean-3x.png
+parts=()
+for a in light_direction=0 light_direction=90 light_direction=180 light_direction=270 light_height=20 light_height=70; do
+  shot "$work/l.png" --set 2 --view desk --no-tuner --look 886,561,3 --over $a
+  magick "$work/l.png" -crop 300x520+810+280 +repage "$work/c.png"
+  label "$work/c.png" "${a#light_}" "$work/l-$a.png"
+  parts+=("$work/l-$a.png")
+done
+magick "${parts[@]}" -background '#c2185b' -splice 4x0 +append $out/glass-lights-3x.png
+
 du -sh $out
 ls $out

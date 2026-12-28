@@ -120,6 +120,101 @@ pub fn report(app: &mut App, r: &mut Renderer, at: bool) {
     accents();
 }
 
+/// GPU time of the desk with the materials off and on, offscreen. The cases take turns frame by frame, so
+/// that all of them see the same clocks of a card that is shared and changes them.
+pub fn gpu(app: &mut App, r: &mut Renderer) {
+    const FRAMES: usize = 400;
+    const CASES: [(&str, bool, bool); 3] = [("everything off", false, false), ("glass", true, false), ("glass and velvet", true, true)];
+    let device = r.device.clone();
+    if !device.features().contains(wgpu::Features::TIMESTAMP_QUERY) {
+        println!("this card gives no timestamps");
+        return;
+    }
+    let (w, h) = (app.win.0 as u32, app.win.1 as u32);
+    let size = wgpu::Extent3d { width: w, height: h, depth_or_array_layers: 1 };
+    let target = device.create_texture(&wgpu::TextureDescriptor { label: None, size, mip_level_count: 1, sample_count: 1, dimension: wgpu::TextureDimension::D2, format: wgpu::TextureFormat::Rgba8Unorm, usage: wgpu::TextureUsages::RENDER_ATTACHMENT, view_formats: &[] });
+    let view = target.create_view(&Default::default());
+    let set = device.create_query_set(&wgpu::QuerySetDescriptor { label: None, ty: wgpu::QueryType::Timestamp, count: 2 });
+    let buffer = |usage| device.create_buffer(&wgpu::BufferDescriptor { label: None, size: 16, usage, mapped_at_creation: false });
+    let resolve = buffer(wgpu::BufferUsages::QUERY_RESOLVE | wgpu::BufferUsages::COPY_SRC);
+    let read = buffer(wgpu::BufferUsages::COPY_DST | wgpu::BufferUsages::MAP_READ);
+    app.set_view(View::Desk);
+    app.desk.playing = true;
+    println!("GPU ms per frame, desk, {w}x{h}, median (p95) of {FRAMES} frames each, offscreen");
+    for i in 0..app.sets.len() {
+        app.pick_set(i);
+        let mut times = [Vec::new(), Vec::new(), Vec::new()];
+        for n in 0..FRAMES + 30 {
+            for (case, t) in CASES.iter().zip(&mut times) {
+                (app.glass, app.velvet) = (case.1, case.2);
+                let frame = Renderer::frame(app);
+                let mut e = device.create_command_encoder(&Default::default());
+                r.draw(app, &frame, &view, (w, h), &mut e, Some(&set));
+                e.resolve_query_set(&set, 0..2, &resolve, 0);
+                e.copy_buffer_to_buffer(&resolve, 0, &read, 0, 16);
+                r.queue.submit([e.finish()]);
+                read.slice(..).map_async(wgpu::MapMode::Read, |r| r.unwrap());
+                device.poll(wgpu::PollType::wait_indefinitely()).unwrap();
+                let ms = {
+                    let data = read.slice(..).get_mapped_range().unwrap();
+                    let at = |k: usize| u64::from_le_bytes(data[k * 8..k * 8 + 8].try_into().unwrap());
+                    at(1).saturating_sub(at(0)) as f64 * r.queue.get_timestamp_period() as f64 * 1e-6
+                };
+                read.unmap();
+                // the first frames are left out while the card settles
+                if n >= 30 {
+                    t.push(ms);
+                }
+            }
+        }
+        let line: Vec<String> = CASES.iter().zip(&mut times).map(|(case, t)| {
+            t.sort_by(f64::total_cmp);
+            let at = |q: f64| t[((t.len() - 1) as f64 * q).round() as usize];
+            format!("{}: {:.3} ({:.3})", case.0, at(0.5), at(0.95))
+        }).collect();
+        println!("  {:8} {}", app.set().name, line.join("   "));
+    }
+}
+
+/// How much the velvet crawls: the largest change of a pixel between neighbouring frames of a camera move,
+/// on a bare piece of the tray's floor, without and with the lining. The screen rectangle is the floor's in
+/// the earlier frame of each pair, so the nap passes under it as it would under an eye.
+pub fn shimmer(app: &mut App, r: &mut Renderer) {
+    app.set_view(View::Desk);
+    (app.tuner, app.mix) = (false, 1.0);
+    let (w, h) = app.win;
+    println!("Largest change of a pixel (of 255) between neighbouring frames of a camera move, bare tray floor, set {}", app.set().name);
+    for (night, theme) in [(false, "day"), (true, "night")] {
+        for (name, from, step) in [("slow, 0.05 degrees a frame", 8.0, 0.05), ("as the lean key moves, 0.9 degrees a frame", 0.0, 0.9)] {
+            for velvet in [false, true] {
+                (app.night, app.velvet) = (night, velvet);
+                let mut last: Option<(Vec<u8>, [usize; 4])> = None;
+                let (mut most, mut all, mut count) = (0u8, 0u64, 0u64);
+                for i in 0..=36 {
+                    app.camera.go(from + step * i as f32, 1.0, 0.0);
+                    let (_, rgb) = r.shot(app);
+                    if let Some((before, [x0, y0, x1, y1])) = &last {
+                        for y in *y0..*y1 {
+                            for k in (y * w as usize + x0) * 3..(y * w as usize + x1) * 3 {
+                                let d = rgb[k].abs_diff(before[k]);
+                                (most, all, count) = (most.max(d), all + d as u64, count + 1);
+                            }
+                        }
+                    }
+                    let (sheet, floor, z) = crate::desk::bare_floor(app);
+                    let at = |u: f32, v: f32| app.camera.project(sheet.world([u, v, z]), w, h);
+                    let [a, b] = [at(floor.x, floor.y), at(floor.x + floor.w, floor.y)];
+                    let [c, d] = [at(floor.x, floor.y + floor.h), at(floor.x + floor.w, floor.y + floor.h)];
+                    let rect = [a.0.max(c.0).ceil(), a.1.max(b.1).ceil(), b.0.min(d.0).floor(), c.1.min(d.1).floor()].map(|v| v.max(0.0) as usize);
+                    last = Some((rgb, rect));
+                }
+                println!("  {theme:5} {name:44} {}  largest {most:>3}  mean {:.2}", if velvet { "velvet " } else { "plastic" }, all as f64 / count.max(1) as f64);
+            }
+        }
+    }
+    app.camera.go(0.0, 1.0, 0.0);
+}
+
 /// The three colours of each accent with their contrasts, from the colour values.
 pub fn accents() {
     println!("Accents: fill, ink on it, text accent. text = worst on canvas, raised, well, faces and pointed tint");

@@ -29,7 +29,7 @@ pub struct Args {
 
 const USAGE: &str = "values-proto [--set 1-4] [--night] [--accent NAME] [--view board|desk] [--no-tuner] [--no-glass] [--velvet] [--role ROLE]
     [--over NAME=V] [--num SECTION.KEY=V] [--reduced] [--win WxH] [--mine FILE] [--stats] [--bench]
-    offscreen: --shot FILE.png [--look X,Y,ZOOM] [--tilt DEG] [--hover ID] [--press ID] | --measure [--at]
+    offscreen: --shot FILE.png [--look X,Y,ZOOM] [--tilt DEG] [--hover ID] [--press ID] | --measure [--at] | --shimmer | --gpu
              | --accents | --where ID[@X] (repeatable)";
 
 fn usage() -> ! {
@@ -41,6 +41,8 @@ fn usage() -> ! {
 struct Rest {
     shot: Option<String>,
     measure: bool,
+    shimmer: bool,
+    gpu: bool,
     at: bool,
     accents: bool,
     wanted: Vec<String>,
@@ -70,6 +72,8 @@ fn args() -> (Args, Rest, App) {
             "--no-glass" => app.glass = false,
             "--velvet" => app.velvet = true,
             "--measure" => r.measure = true,
+            "--shimmer" => r.shimmer = true,
+            "--gpu" => r.gpu = true,
             "--at" => r.at = true,
             "--accents" => r.accents = true,
             "--shot" => r.shot = Some(v()),
@@ -151,7 +155,7 @@ fn main() {
         }
         return;
     }
-    if rest.shot.is_none() && !rest.measure {
+    if rest.shot.is_none() && !rest.measure && !rest.shimmer && !rest.gpu {
         window::run(a, app, start);
         return;
     }
@@ -169,6 +173,14 @@ fn main() {
     let mut renderer = render::Renderer::new(device, queue, wgpu::TextureFormat::Rgba8Unorm);
     if rest.measure {
         measure::report(&mut app, &mut renderer, rest.at);
+        return;
+    }
+    if rest.gpu {
+        measure::gpu(&mut app, &mut renderer);
+        return;
+    }
+    if rest.shimmer {
+        measure::shimmer(&mut app, &mut renderer);
         return;
     }
     let path = rest.shot.unwrap_or_default();

@@ -103,6 +103,10 @@ key n; expect "N again" 'night 0 '
 key a; expect "A" 'accent indigo '
 for _ in 1 2 3 4 5 6 7; do key a; done
 expect "A goes round the eight accents" 'accent orange '
+key g; expect "G takes the glass off" 'glass 0 '
+key g; expect "G again" 'glass 1 '
+key v; expect "V lines the tray with velvet" 'velvet 1 '
+key v; expect "V again" 'velvet 0 '
 key t; expect "T hides the tuner" 'tuner 0 '
 key t; expect "T shows it" 'tuner 1 '
 key m; expect "M" 'reduced 1 '
@@ -130,6 +134,8 @@ still "after the controls have moved"
 
 echo "== tuner"
 click name.dial; expect "a click on the board picks the role" 'role dial '
+click sample.readout.0; expect "a click on a gauge picks its cover's numbers" 'role readout '
+drag tune.glass.rim@0.85 tune.glass.rim@0.5 --role readout; expect "a material's number is tuned" 'tuned glass.rim=0.5 '
 click name.key; expect "and another" 'role key '
 drag tune.key.rest@0.44 tune.key.rest@0.625; expect "a role's height is tuned" 'tuned key.rest=12 '
 drag over.depth@0.5 over.depth@0.25; expect "an overall slider moves" 'depth=50 '
@@ -153,6 +159,9 @@ drag tune.key.rest@0.625 tune.key.rest@0.5 --set 4; expect "and its height: the 
 echo "== the desk"
 key 1; expect "1" 'set moulded '
 key b; expect "B" 'view desk '
+click gauge.0 --view desk; expect "a desk gauge picks the meter's and the glass's numbers" 'role meter '
+click lining --view desk; expect "the tray's floor picks the lining's numbers" 'role lining '
+drag tune.velvet.glow@0.5667 tune.velvet.glow@0.3 --view desk --role lining; expect "and one is tuned" 'tuned velvet.glow=0.45 '
 click desk.mute.0 --view desk; expect "a mute key mutes" 'mute [1, 0, 0, 1]'
 drag desk.dial.1@45 desk.dial.1@70 --view desk; v=$(state | sed -n 's/.* volume \[72, \([0-9]*\), .*/\1/p')
 if ((v >= 69 && v <= 71)); then ok "a desk dial is turned (45 to $v)"; else bad "a desk dial is turned: $(state)"; fi

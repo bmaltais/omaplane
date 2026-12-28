@@ -30,7 +30,7 @@ fn velvet(albedo: vec3f, n: vec3f, p: vec3f, self_obj: u32, s: u32, px: f32) -> 
     // the glow takes the light's side a little, and dies in the corners where no light gets
     let side = 0.55 + 0.45 * saturate(dot(nr, g.sun.xyz)) * o.sun;
     let sheen = unsrgb(mix(albedo, vec3f(1.0), g.pile.x));
-    c += sheen * g.velvet.x * away * side * mix(0.4, 1.0, o.ao) * (1.0 + 3.0 * nap);
+    c += sheen * g.velvet.x * away * side * mix(0.4, 1.0, o.ao) * (1.0 + 1.2 * nap);
     return srgb(clamp(c, vec3f(0.0), vec3f(1.0)));
 }
 struct VIn { @location(0) pos: vec3f, @location(1) normal: vec3f, @location(2) tag: vec2u }

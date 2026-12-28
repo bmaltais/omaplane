@@ -85,6 +85,14 @@ fn console(kit: &mut Kit, canvas: Face) -> (Face, (f32, f32), usize) {
     (level, (x, y), at)
 }
 
+/// A piece of the tray's floor with nothing on it, between the first two dials: its sheet, rectangle and
+/// depth. For the shimmer figure.
+pub fn bare_floor(app: &App) -> (Surface, Rect, f32) {
+    let (_, back) = place(app);
+    let (left, right) = (strip_mid(0) + DIAL_R + 20.0, strip_mid(1) - DIAL_R - 20.0);
+    (back, Rect::new(left, 75.0, right - left, 70.0), app.set().h("tray", "floor"))
+}
+
 pub fn draw(kit: &mut Kit, canvas: Face) {
     let (front, (x, y), back) = console(kit, canvas);
     let lean = Face { sheet: back, level: 0.0, z: 0.0, token: RAISED };
@@ -150,11 +158,10 @@ pub fn draw(kit: &mut Kit, canvas: Face) {
         // a muted dial is dim but its value stays readable
         kit.value(bed.on(), &format!("{volume} %"), (mid, 150.0), ink);
         if kit.app.focus == id {
-            // the text accent is too dark on velvet
-            let ring = Rect::round(centre, d.arc + 1.5);
-            let colour = if lined { VELVET_INK } else { ACCENT_TEXT };
-            let width = kit.set.v("ink", "ring");
-            kit.ring(bed.on(), ring, d.arc + 1.5 + width, width, colour);
+            // just outside the value arc; the text accent is too dark on velvet
+            let (width, gap) = (kit.set.v("ink", "ring"), kit.set.v("ink", "ring_gap"));
+            let r = d.arc + gap + width;
+            kit.ring(bed.on(), Rect::round(centre, r), r, width, if lined { VELVET_INK } else { ACCENT_TEXT });
         }
         let gauge = Rect::new(mid - 29.0, 188.0, 58.0, 146.0);
         let round = kit.set.corner("shape", "readout");

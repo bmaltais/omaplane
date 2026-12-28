@@ -233,6 +233,9 @@ impl ApplicationHandler for Page {
 const WARM: usize = 40;
 const MEASURED: usize = 200;
 
+/// What is timed for each set: name, view, glass, velvet.
+const CASES: [(&str, View, bool, bool); 4] = [("board, glass", View::Board, true, false), ("desk, everything off", View::Desk, false, false), ("desk, glass", View::Desk, true, false), ("desk, glass, velvet", View::Desk, true, true)];
+
 /// Each set on the board and the desk, every frame drawn.
 struct Bench {
     at: usize,
@@ -248,13 +251,14 @@ impl Bench {
     /// True when everything has been measured.
     fn frame(&mut self, app: &mut App, gpu: f64, cpu: f64) -> bool {
         self.seen += 1;
-        let (set, view) = (self.at / 2, if self.at.is_multiple_of(2) { View::Board } else { View::Desk });
+        let (set, case) = (self.at / CASES.len(), CASES[self.at % CASES.len()]);
         if self.seen > WARM {
             self.gpu.push(gpu);
             self.cpu.push(cpu);
         } else if self.seen == 1 {
             app.pick_set(set);
-            app.set_view(view);
+            app.set_view(case.1);
+            (app.glass, app.velvet) = (case.2, case.3);
             app.desk.playing = true;
         }
         if self.gpu.len() < MEASURED {
@@ -266,11 +270,11 @@ impl Bench {
             (at(0.5), at(0.95))
         };
         let (g, c) = (stat(&mut self.gpu), stat(&mut self.cpu));
-        println!("set {:8} {:5}  GPU ms {:.3} (p95 {:.3})   CPU ms {:.3} (p95 {:.3})   {} frames", app.set().name, if view == View::Board { "board" } else { "desk" }, g.0, g.1, c.0, c.1, self.gpu.len());
+        println!("set {:8} {:20}  GPU ms {:.3} (p95 {:.3})   CPU ms {:.3} (p95 {:.3})   {} frames", app.set().name, case.0, g.0, g.1, c.0, c.1, self.gpu.len());
         self.gpu.clear();
         self.cpu.clear();
         self.seen = 0;
         self.at += 1;
-        self.at >= 6
+        self.at >= 3 * CASES.len()
     }
 }
