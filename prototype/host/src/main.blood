@@ -1,0 +1,67 @@
+/// host [--socket NAME]
+///
+/// The app host with a stand-in for the drawer: it opens a Wayland socket of its own in XDG_RUNTIME_DIR and
+/// takes commands on standard input, one a line, each answered by one line:
+///   wait N            until N windows have a picture          list
+///   shot WIN FILE     the window's picture into a PNG         settle
+///   changed WIN       what was drawn since the picture was last taken
+///   motion WIN X Y    button CODE down|up    wheel DX DY      key CODE down|up
+///   focus WIN         resize WIN W H         close WIN        quit
+/// Codes are evdev's (button 272 is the left one). With no command it sleeps, and so does every app that waits
+/// for its picture to be taken.
+namespace host.app
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    provide { std.Unsafe } {
+        provide { host.wire.Native } {
+            try { run()? } catch {
+                std.sys.IoError { .. } => {
+                    std.sys.Stdio.eprintln("host: could not read or write")
+                    1u8
+                }
+            }
+        }
+    }
+}
+
+fn run() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, host.wire.Server, host.wire.Wire } fails { std.sys.IoError } {
+    let socket: str = "omaplane-host"
+    if std.sys.Env.arg(1u64) is .Some(a) && a == "--socket" {
+        if std.sys.Env.arg(2u64) is .Some(name) { socket = name }
+    }
+    let apps = match host.apps.Apps.open(socket) {
+        .Ok(a) => a
+        .Err(why) => {
+            std.sys.Stdio.eprintln("host: $why")
+            return 1
+        }
+    }
+    std.sys.Stdio.write_out("ready $socket\n")?
+    let pending: Vec<u8> = []
+    let done = false
+    while !done {
+        if !host.wire.Server.pump(apps.display, true, -1i32) {
+            apps.settle_gone()
+            continue
+        }
+        let got = host.wire.Server.input()
+        if got.is_empty() { break }
+        for byte in got {
+            if byte != 10u8 {
+                if pending.len() < 1024 { pending.push(byte) }
+                continue
+            }
+            let line = try { std.text.from_utf8(std.mem.take(mut pending))? } catch { std.Malformed { .. } => "?" }
+            let words = line.split(" ")
+            if words[0] == "quit" {
+                done = true
+                std.sys.Stdio.write_out("ok\n")?
+                break
+            }
+            let reply = command(apps, words)
+            std.sys.Stdio.write_out("$reply\n")?
+        }
+    }
+    apps.close()
+    0
+}

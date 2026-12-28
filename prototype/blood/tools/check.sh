@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Everything, in under a minute: build, then side by side the tests, type check and lint, the pictures against
-# the Rust (tools/compare.sh) and the window in hidden sways (tools/alive.sh). Logs and pictures in build/.
+# Everything, in about a minute: build, then side by side the tests, type check and lint, the pictures against
+# the Rust (tools/compare.sh), the window in hidden sways (tools/alive.sh) and apps on slabs in two more
+# (tools/slab.sh). Logs and pictures in build/.
 #   [RUST=.../values-proto] tools/check.sh
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -17,8 +18,10 @@ nice timeout 200 tools/compare.sh >build/compare.log 2>&1 &
 compare=$!
 timeout 200 tools/alive.sh >build/alive.log 2>&1 &
 alive=$!
+timeout 200 tools/slab.sh >build/slab.log 2>&1 &
+slab=$!
 bad=0
-for part in own compare alive; do
+for part in own compare alive slab; do
   status=0
   wait "${!part}" || status=$?
   echo "== $part"

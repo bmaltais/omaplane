@@ -256,3 +256,19 @@ Differences from the Rust, all on purpose or small:
 A picture with `tray.lip=4`, velvet and Low is 2 pixels, 4 of 255, from the Rust's (the tray's far edge; one
 MSAA sample). Blood at b76fc99 draws the same from a set file with those numbers, so it is in the drawing.
 
+
+## Apps on slabs (2026-12-28, `prototype/blood-apps`)
+
+- The desk takes `../host` as a package (a workspace, `../workspace.blood`). Without `--app` nothing is opened.
+- **View and plane are apart**: `plane.blood` holds apps and slabs, `hands.blood` what one view's pointer and keys
+  do to them. Pointer places come only from the camera's own unproject, so lean, zoom and turn need no code.
+- **Pictures** go through a staging buffer into one image a surface, the changed rectangle only, with up to five
+  mip levels. A dmabuf later replaces `Shows.picture` and nothing else. A quad is read texel for texel only when
+  its corners land on whole pixels at one texel each; else filtered from the levels.
+- Slab places are whole units, so the app stays sharp after a move. At most 8 slabs and 4096 px an app side.
+- **Left:** move and resize from the keyboard; the second app's slab may start off the screen (pan to it);
+  clipboard and IME (the host has none); popups are not depth tested (they lie over everything); a window bigger
+  than the screen is not limited by a configure; `Ctrl` with a click never reaches an app (it is the view's);
+  killing the desk (not closing it) leaves the socket file, which the next start takes over.
+- **Cost of an app frame** on this machine, typing in a terminal: processor about 0.2 ms, card under 1 ms;
+  a whole new 700x480 picture about 2 ms and 4 ms.

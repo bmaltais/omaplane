@@ -1,0 +1,85 @@
+"""The few lines of raw Wayland that the test clients share. A test tool."""
+import array, mmap, os, socket, struct
+
+s = socket.socket(socket.AF_UNIX)
+globals_ = {}
+last = 1
+
+
+def new():
+    global last
+    last += 1
+    return last
+
+
+def send(obj, op, *args, fd=None):
+    body = b""
+    for a in args:
+        if isinstance(a, str):
+            t = a.encode() + b"\0"
+            body += struct.pack("I", len(t)) + t + b"\0" * (-len(t) % 4)
+        else:
+            body += struct.pack("i", a)
+    data = struct.pack("II", obj, (8 + len(body)) << 16 | op) + body
+    extra = [(socket.SOL_SOCKET, socket.SCM_RIGHTS, array.array("i", [fd]))] if fd is not None else []
+    s.sendmsg([data], extra)
+
+
+pending = b""
+
+
+def read():
+    """The next events (object, opcode, body), waiting for at least one; raises on a protocol error or a closed
+    connection, and socket.timeout when nothing comes."""
+    global pending
+    out = []
+    while True:
+        while len(pending) >= 8:
+            obj, word = struct.unpack_from("II", pending)
+            size = word >> 16
+            if len(pending) < size:
+                break
+            out.append((obj, word & 0xFFFF, pending[8:size]))
+            if obj == 1 and word & 0xFFFF == 0:
+                raise ConnectionError(pending[20:size].split(b"\0")[0].decode())
+            pending = pending[size:]
+        if out:
+            return out
+        more = s.recv(65536)
+        if not more:
+            raise ConnectionError("closed")
+        pending += more
+
+
+def events():
+    """Events up to the answer of a wl_display.sync."""
+    done = new()
+    send(1, 0, done)
+    out = []
+    while True:
+        for event in read():
+            out.append(event)
+            if event[0] == done:
+                return out
+
+
+registry = 0
+
+
+def connect(name):
+    """Connects to the socket `name` under XDG_RUNTIME_DIR and hears which globals there are."""
+    global registry
+    s.settimeout(3)
+    s.connect(os.path.join(os.environ["XDG_RUNTIME_DIR"], name))
+    registry = new()
+    send(1, 1, registry)
+    for obj, op, body in events():
+        if obj == registry:
+            name_, n = struct.unpack_from("II", body)
+            globals_[body[8 : 7 + n].decode()] = name_
+
+
+def bind(interface, version):
+    i = new()
+    send(registry, 0, globals_[interface], interface, version, i)
+    return i

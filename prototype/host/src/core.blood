@@ -1,0 +1,668 @@
+/// The host's state and what each request does to it. Safe code: it reaches the apps only through `Wire`.
+/// An app that breaks a rule gets a protocol error, which ends that app and no other.
+namespace host.core
+
+pub const NONE: u32 = 0
+pub const ROLE_TOPLEVEL: u32 = 1
+pub const ROLE_SUB: u32 = 2
+pub const ROLE_POPUP: u32 = 3
+pub const ROLE_CURSOR: u32 = 4
+
+/// Limits an app cannot pass: a side of a buffer, its objects, the bytes of its pictures.
+const MAX_SIDE: i64 = 8192
+const MAX_OBJECTS: u64 = 4096
+const MAX_BYTES: u64 = 536870912
+const MAX_DEPTH: u64 = 16
+
+/// The output the apps are told of. There is no screen: it only bounds what they make of themselves.
+pub const OUTPUT_W: i32 = 1920
+pub const OUTPUT_H: i32 = 1080
+
+/// One protocol object of one app. `target` is the number of the object it belongs to (a surface, mostly).
+@derive(Copy)
+pub struct Obj { id: u64, client: u64, wl: u32, res: u64, kind: u32, version: u32, target: u64 }
+
+@derive(Copy)
+pub struct Rect { x: i64, y: i64, w: i64, h: i64 }
+
+/// The rectangle that holds both; one with no width or height holds nothing.
+fn union(a: Rect, b: Rect) -> Rect {
+    if a.w <= 0 || a.h <= 0 { return b }
+    if b.w <= 0 || b.h <= 0 { return a }
+    let x = std.num.min(a.x, b.x)
+    let y = std.num.min(a.y, b.y)
+    Rect { x, y, w: std.num.max(a.x + a.w, b.x + b.w) - x, h: std.num.max(a.y + a.h, b.y + b.h) - y }
+}
+
+/// A step of a region: a rectangle added or taken away.
+@derive(Copy)
+pub struct Op { add: bool, r: Rect }
+
+pub struct Region { id: u64, ops: Vec<Op> }
+
+/// A surface's picture as we keep it: a copy, `b g r a` with alpha multiplied in, so the app gets its buffer
+/// back at once.
+pub struct Picture {
+    w: u64 = 0
+    h: u64 = 0
+    pixels: Vec<u8> = []
+    /// What the app drew since the picture was last taken, as one rectangle of these pixels; empty when `w` is 0.
+    changed: Rect = Rect { x: 0, y: 0, w: 0, h: 0 }
+}
+
+/// What the next commit will apply.
+pub struct Pending {
+    attached: bool = false
+    buffer: u32 = 0
+    damage: Vec<Rect> = []
+    buffer_damage: Vec<Rect> = []
+    frames: Vec<u64> = []
+    new_input: bool = false
+    input_all: bool = true
+    input: Vec<Op> = []
+    geometry: Option<Rect> = .None
+}
+
+pub struct Surface {
+    id: u64
+    client: u64
+    role: u32 = 0
+    /// The xdg_surface object, or 0.
+    xdg: u64 = 0
+    pending: Pending
+    picture: Picture
+    /// A synchronised subsurface's picture, waiting for its parent's commit.
+    held: Picture
+    waiting: bool = false
+    scale: i64 = 1
+    held_scale: i64 = 1
+    input_all: bool = true
+    input: Vec<Op> = []
+    geometry: Option<Rect> = .None
+    /// Frame callbacks to answer when the picture is next taken.
+    frames: Vec<u64> = []
+    /// Its subsurfaces, bottom first; 0 stands for the surface itself.
+    stack: Vec<u64>
+    order: Vec<u64>
+    parent: u64 = 0
+    x: i64 = 0
+    y: i64 = 0
+    next_x: i64 = 0
+    next_y: i64 = 0
+    sync: bool = true
+    entered: bool = false
+    /// The first configure was sent, and the app has answered one.
+    told: bool = false
+    acked: bool = false
+}
+
+pub struct Window {
+    win: u32
+    surface: u64
+    xdg: u64
+    toplevel: u64
+    title: str = ""
+    app_id: str = ""
+    pid: i32 = 0
+    configured: bool = false
+    mapped: bool = false
+    /// The size the drawer asked for; 0 lets the app choose.
+    want_w: u32 = 0
+    want_h: u32 = 0
+}
+
+@derive(Copy)
+pub struct Positioner {
+    id: u64
+    w: i64 = 0
+    h: i64 = 0
+    ax: i64 = 0
+    ay: i64 = 0
+    aw: i64 = 0
+    ah: i64 = 0
+    anchor: u32 = 0
+    gravity: u32 = 0
+    dx: i64 = 0
+    dy: i64 = 0
+}
+
+/// A menu or the like: `x y` from the parent's window geometry.
+@derive(Copy)
+pub struct Popup { surface: u64, object: u64, parent: u64, x: i64, y: i64, w: i64, h: i64, grabbed: bool, configured: bool }
+
+pub struct Host {
+    boxes: host.wire.Boxes
+    xkb: u64
+    keymap: str
+    objects: Vec<Obj> = []
+    surfaces: Vec<Surface> = []
+    regions: Vec<Region> = []
+    positioners: Vec<Positioner> = []
+    windows: Vec<Window> = []
+    popups: Vec<Popup> = []
+    next_id: u64 = 1
+    next_win: u32 = 1
+    serial: u32 = 1
+    start_ns: u64 = 0
+    /// Surfaces with keyboard and pointer focus, the pointer's place in its surface, and the buttons held.
+    keyboard_on: u64 = 0
+    pointer_on: u64 = 0
+    pointer_x: f32 = 0.0
+    pointer_y: f32 = 0.0
+    held: u32 = 0
+    keys: Vec<u32> = []
+    mods: host.wire.Mods
+    /// The drawer says what the modifiers are (`Command.Mods`).
+    mods_given: bool = false
+    rate: u32 = 25
+    delay: u32 = 600
+    /// Counts what the drawer has to act on: a picture, a place or a size that changed, a window or popup that
+    /// went, an app that waits to be told its picture was taken.
+    changes: u64 = 0
+}
+
+pub fn Host.new(boxes: host.wire.Boxes, xkb: u64, move keymap: str) -> Host {
+    Host { boxes, xkb, keymap, start_ns: std.perf.now_ns(), mods: host.wire.Mods { depressed: 0u32, latched: 0u32, locked: 0u32, group: 0u32 } }
+}
+
+// Objects.
+
+pub fn Host.object_index(h: Host, id: u64) -> Option<u64> {
+    for i in 0..h.objects.len() { if h.objects[i].id == id { return .Some(i) } }
+    .None
+}
+
+pub fn Host.surface_index(h: Host, id: u64) -> Option<u64> {
+    for i in 0..h.surfaces.len() { if h.surfaces[i].id == id { return .Some(i) } }
+    .None
+}
+
+/// An app's object by the number it gave it.
+fn Host.named(h: Host, client: u64, wl: u64, kind: u32) -> Option<u64> {
+    for i in 0..h.objects.len() {
+        if h.objects[i].client == client && h.objects[i].wl.to_u64() == wl && h.objects[i].kind == kind { return .Some(i) }
+    }
+    .None
+}
+
+/// The number of the surface the app calls `wl`, or 0.
+fn Host.surface_named(h: Host, client: u64, wl: u64) -> u64 {
+    if h.named(client, wl, host.wire.SURFACE) is .Some(i) { h.objects[i].id } else { 0u64 }
+}
+
+fn Host.res_of(h: Host, id: u64) -> u64 {
+    if h.object_index(id) is .Some(i) { h.objects[i].res } else { 0u64 }
+}
+
+pub fn Host.stamp(mut h: Host) -> u32 {
+    h.serial += 1
+    h.serial
+}
+
+pub fn Host.millis(h: Host) -> u32 { ((std.perf.now_ns() - h.start_ns) / 1000000).to_u32() }
+
+pub fn Host.send(h: Host, id: u64, opcode: u32, move args: Vec<host.api.Arg>) needs { host.wire.Wire } {
+    let res = h.res_of(id)
+    if res != 0 { host.wire.Wire.send(res, opcode, move args) }
+}
+
+fn Host.fail_client(h: Host, id: u64, code: u32, message: str) needs { host.wire.Wire } {
+    let res = h.res_of(id)
+    if res != 0 {
+        host.wire.Wire.error(res, code, message)
+    }
+}
+
+/// Makes the object an app asked for with request `from`, and returns our number for it (0: refused).
+fn Host.create(mut h: Host, from: u64, kind: u32, wl: u32, target: u64) -> u64 needs { host.wire.Wire } {
+    let .Some(f) = h.object_index(from) else { return 0 }
+    let client = h.objects[f].client
+    let version = h.objects[f].version
+    let own: u64 = 0u64
+    for o in h.objects { if o.client == client { own += 1 } }
+    if own >= MAX_OBJECTS {
+        h.fail_client(from, 2u32, "too many objects")
+        return 0
+    }
+    let v: u32 = if kind == host.wire.CALLBACK || kind == host.wire.REGION { 1u32 } else { version }
+    let id = h.next_id
+    let res = host.wire.Wire.create(h.boxes, client, kind, v, wl, id)
+    if res == 0 { return 0 }
+    h.next_id += 1
+    h.objects.push(Obj { id, client, wl, res, kind, version: v, target: if target == 0 { id } else { target } })
+    id
+}
+
+/// An app bound a global: its object, numbered.
+pub fn Host.bound(mut h: Host, kind: u32, client: u64, res: u64, wl: u32, version: u32) -> u64 {
+    let id = h.next_id
+    h.next_id += 1
+    h.objects.push(Obj { id, client, wl, res, kind, version, target: id })
+    id
+}
+
+/// What a global says on being bound.
+pub fn Host.welcome(mut h: Host, id: u64) needs { host.wire.Wire } {
+    let .Some(i) = h.object_index(id) else { return }
+    let kind = h.objects[i].kind
+    let version = h.objects[i].version
+    if kind == host.wire.SEAT {
+        // pointer and keyboard
+        h.send(id, 0u32, [.Uint(3u32)])
+        if version >= 2 { h.send(id, 1u32, [.Text("seat0")]) }
+    } else if kind == host.wire.OUTPUT {
+        h.send(id, 0u32, [.Int(0i32), .Int(0i32), .Int(0i32), .Int(0i32), .Int(0i32), .Text("omaplane"), .Text("slab"), .Int(0i32)])
+        h.send(id, 1u32, [.Uint(1u32), .Int(OUTPUT_W), .Int(OUTPUT_H), .Int(60000i32)])
+        if version >= 2 {
+            h.send(id, 3u32, [.Int(1i32)])
+            h.send(id, 2u32, [])
+        }
+    }
+}
+
+// Requests.
+
+pub fn Host.request(mut h: Host, r: host.api.Request) needs { host.wire.Wire } {
+    let .Some(i) = h.object_index(r.id) else { return }
+    let kind = h.objects[i].kind
+    let target = h.objects[i].target
+    let client = h.objects[i].client
+    let op = r.opcode
+    if kind == host.wire.COMPOSITOR {
+        if op == 0 {
+            let id = h.create(r.id, host.wire.SURFACE, r.uint(0), 0)
+            if id != 0 {
+                h.surfaces.push(Surface {
+                    id, client, pending: Pending {}, picture: Picture {}, held: Picture {}, stack: [0u64], order: [0u64]
+                })
+            }
+        } else if op == 1 {
+            let id = h.create(r.id, host.wire.REGION, r.uint(0), 0)
+            if id != 0 { h.regions.push(Region { id, ops: [] }) }
+        }
+    } else if kind == host.wire.SURFACE {
+        h.surface_request(target, r)
+    } else if kind == host.wire.REGION {
+        if op == 0 {
+            h.destroy(r.id)
+        } else {
+            for k in 0..h.regions.len() {
+                if h.regions[k].id == r.id && h.regions[k].ops.len() < 256 {
+                    h.regions[k].ops.push(Op { add: op == 1, r: Rect { x: r.int(0), y: r.int(1), w: r.int(2), h: r.int(3) } })
+                }
+            }
+        }
+    } else if kind == host.wire.SUBCOMPOSITOR {
+        if op == 0 { h.destroy(r.id) } else if op == 1 { h.subsurface(r) }
+    } else if kind == host.wire.SUBSURFACE {
+        h.subsurface_request(target, r)
+    } else if kind == host.wire.SEAT {
+        if op == 0 {
+            let id = h.create(r.id, host.wire.POINTER, r.uint(0), 0)
+            if id != 0 { h.entered_pointer(id) }
+        } else if op == 1 {
+            let id = h.create(r.id, host.wire.KEYBOARD, r.uint(0), 0)
+            if id != 0 { h.new_keyboard(id) }
+        } else if op == 2 {
+            let _ = h.create(r.id, host.wire.TOUCH, r.uint(0), 0)
+        } else {
+            h.destroy(r.id)
+        }
+    } else if kind == host.wire.POINTER {
+        // set_cursor(serial, surface, x, y): the picture is for a later step; the surface gets its role
+        if op == 0 {
+            let cursor = h.surface_named(client, r.object(1))
+            if h.surface_index(cursor) is .Some(s) && h.surfaces[s].role == NONE { h.surfaces[s].role = ROLE_CURSOR }
+        } else {
+            h.destroy(r.id)
+        }
+    } else if kind == host.wire.KEYBOARD || kind == host.wire.TOUCH || kind == host.wire.OUTPUT {
+        h.destroy(r.id)
+    } else if kind == host.wire.DATA_MANAGER {
+        // the clipboard is a later step: its objects exist and nothing is ever offered
+        if op == 0 {
+            let _ = h.create(r.id, host.wire.DATA_SOURCE, r.uint(0), 0)
+        } else {
+            let _ = h.create(r.id, host.wire.DATA_DEVICE, r.uint(0), 0)
+        }
+    } else if kind == host.wire.DATA_SOURCE {
+        if op == 1 { h.destroy(r.id) }
+    } else if kind == host.wire.DATA_DEVICE {
+        if op == 2 { h.destroy(r.id) }
+    } else {
+        h.xdg_request(r)
+    }
+}
+
+fn Host.surface_request(mut h: Host, id: u64, r: host.api.Request) needs { host.wire.Wire } {
+    let .Some(s) = h.surface_index(id) else { return }
+    let client = h.surfaces[s].client
+    let op = r.opcode
+    if op == 0 {
+        h.destroy(r.id)
+    } else if op == 1 {
+        h.surfaces[s].pending.attached = true
+        h.surfaces[s].pending.buffer = r.object(0).to_u32()
+    } else if op == 2 || op == 9 {
+        let rect = Rect { x: r.int(0), y: r.int(1), w: r.int(2), h: r.int(3) }
+        if op == 2 { damage(mut h.surfaces[s].pending.damage, rect) } else { damage(mut h.surfaces[s].pending.buffer_damage, rect) }
+    } else if op == 3 {
+        let callback = h.create(r.id, host.wire.CALLBACK, r.uint(0), id)
+        if callback != 0 { h.surfaces[s].pending.frames.push(callback) }
+    } else if op == 5 {
+        let ops: Vec<Op> = []
+        let from = if h.named(client, r.object(0), host.wire.REGION) is .Some(o) { h.objects[o].id } else { 0u64 }
+        for reg in h.regions { if reg.id == from { ops = reg.ops.clone() } }
+        h.surfaces[s].pending.new_input = true
+        h.surfaces[s].pending.input_all = from == 0
+        h.surfaces[s].pending.input = move ops
+    } else if op == 6 {
+        h.commit(id)
+    } else if op == 7 {
+        let t = r.int(0)
+        if t < 0 || t > 7 { h.fail_client(r.id, 1u32, "no such buffer transform") }
+    } else if op == 8 {
+        let scale = r.int(0)
+        if scale < 1 || scale > 8 { h.fail_client(r.id, 0u32, "buffer scale out of range") } else { h.surfaces[s].scale = scale }
+    }
+}
+
+/// A damaged rectangle more; past 32 they become one that covers all.
+fn damage(mut list: Vec<Rect>, r: Rect) {
+    if list.len() >= 32 {
+        list.clear()
+        list.push(Rect { x: 0, y: 0, w: MAX_SIDE, h: MAX_SIDE })
+    } else {
+        list.push(r)
+    }
+}
+
+/// Whether the surface's commits wait for its parent's: it or a surface above it is a synchronised subsurface.
+fn Host.synchronised(h: Host, id: u64) -> bool {
+    let at = id
+    for _step in 0..MAX_DEPTH {
+        let .Some(s) = h.surface_index(at) else { return false }
+        if h.surfaces[s].role != ROLE_SUB || h.surfaces[s].parent == 0 { return false }
+        if h.surfaces[s].sync { return true }
+        at = h.surfaces[s].parent
+    }
+    false
+}
+
+fn Host.commit(mut h: Host, id: u64) needs { host.wire.Wire } {
+    let .Some(s) = h.surface_index(id) else { return }
+    let wait = h.synchronised(id)
+    // it wants to be told when it may draw again, even if it drew nothing now
+    if !h.surfaces[s].pending.frames.is_empty() { h.changes += 1 }
+    if h.surfaces[s].pending.attached {
+        if !h.take_buffer(id, wait) { return }
+    }
+    if wait {
+        h.surfaces[s].waiting = true
+    } else {
+        h.apply(id, 0u64)
+    }
+    h.xdg_commit(id)
+}
+
+/// Copies the attached buffer and gives it back. False when the app was ended for it.
+fn Host.take_buffer(mut h: Host, id: u64, wait: bool) -> bool needs { host.wire.Wire } {
+    let .Some(s) = h.surface_index(id) else { return false }
+    h.surfaces[s].pending.attached = false
+    let wl = h.surfaces[s].pending.buffer.to_u64()
+    let client = h.surfaces[s].client
+    let damaged = std.mem.take(mut h.surfaces[s].pending.damage)
+    let in_buffer = std.mem.take(mut h.surfaces[s].pending.buffer_damage)
+    let scale = h.surfaces[s].scale
+    let res = if wl == 0 { 0u64 } else { host.wire.Wire.resource(client, wl) }
+    let b = host.wire.Wire.shm(res)
+    if wl == 0 || b.w == 0 {
+        // no buffer, or one destroyed before the commit: the surface shows nothing
+        if wait { h.surfaces[s].held = Picture {} } else { h.surfaces[s].picture = Picture {} }
+        h.changes += 1
+        return true
+    }
+    if b.w < 1 || b.h < 1 || b.w > MAX_SIDE || b.h > MAX_SIDE || b.stride < b.w * 4 || b.format > 1 {
+        h.fail_client(id, 0u32, "buffer of a size, stride or format we do not take")
+        return false
+    }
+    let xdg = h.surfaces[s].xdg
+    if xdg != 0 && !h.acked(xdg) {
+        h.fail_client(id, 3u32, "buffer attached before the first configure")
+        return false
+    }
+    let w = b.w.to_u64()
+    let hgt = b.h.to_u64()
+    let bytes = w * hgt * 4
+    let own: u64 = 0u64
+    for other in h.surfaces { if other.client == client && other.id != id { own += other.picture.pixels.len() + other.held.pixels.len() } }
+    if own + bytes > MAX_BYTES {
+        h.fail_client(id, 2u32, "too much surface memory")
+        return false
+    }
+    let target = if wait { std.mem.replace(mut h.surfaces[s].held, Picture {}) } else { std.mem.replace(mut h.surfaces[s].picture, Picture {}) }
+    let rects: Vec<Rect> = []
+    let fresh = wait || target.w != w || target.h != hgt
+    if fresh {
+        rects.push(Rect { x: 0, y: 0, w: b.w, h: b.h })
+    } else {
+        for d in damaged { rects.push(Rect { x: d.x * scale, y: d.y * scale, w: d.w * scale, h: d.h * scale }) }
+        for d in in_buffer { rects.push(d) }
+    }
+    if target.w != w || target.h != hgt { target = Picture { w, h: hgt, pixels: Vec.filled(bytes, 0u8) } }
+    for d in rects {
+        let x0 = std.num.clamp(d.x, 0i64, b.w)
+        let y0 = std.num.clamp(d.y, 0i64, b.h)
+        let x1 = std.num.clamp(d.x + d.w, x0, b.w)
+        let y1 = std.num.clamp(d.y + d.h, y0, b.h)
+        if x1 > x0 && y1 > y0 {
+            target.changed = union(target.changed, Rect { x: x0, y: y0, w: x1 - x0, h: y1 - y0 })
+            host.wire.Wire.copy(res, mut target.pixels, x0.to_u64(), y0.to_u64(), (x1 - x0).to_u64(), (y1 - y0).to_u64())
+            // XRGB: the fourth byte says nothing
+            if b.format == 1 {
+                for row in y0.to_u64()..y1.to_u64() {
+                    for col in x0.to_u64()..x1.to_u64() { target.pixels[(row * w + col) * 4 + 3] = 255u8 }
+                }
+            }
+        }
+    }
+    // wl_buffer.release
+    host.wire.Wire.send(res, 0u32, [])
+    if wait {
+        h.surfaces[s].held = move target
+        h.surfaces[s].held_scale = scale
+    } else {
+        h.surfaces[s].picture = move target
+    }
+    h.changes += 1
+    true
+}
+
+/// Makes a committed state the current one, then that of the synchronised subsurfaces waiting on it.
+fn Host.apply(mut h: Host, id: u64, depth: u64) needs { host.wire.Wire } {
+    if depth >= MAX_DEPTH { return }
+    let .Some(s) = h.surface_index(id) else { return }
+    let frames = std.mem.take(mut h.surfaces[s].pending.frames)
+    for f in move frames { h.surfaces[s].frames.push(f) }
+    if h.surfaces[s].pending.new_input {
+        h.surfaces[s].pending.new_input = false
+        h.surfaces[s].input_all = h.surfaces[s].pending.input_all
+        h.surfaces[s].input = std.mem.take(mut h.surfaces[s].pending.input)
+    }
+    if h.surfaces[s].pending.geometry is .Some(g) {
+        h.changes += 1
+        h.surfaces[s].geometry = .Some(g)
+        h.surfaces[s].pending.geometry = .None
+    }
+    if h.surfaces[s].stack.len() != h.surfaces[s].order.len() { h.changes += 1 }
+    for k in 0..std.num.min(h.surfaces[s].stack.len(), h.surfaces[s].order.len()) {
+        if h.surfaces[s].stack[k] != h.surfaces[s].order[k] { h.changes += 1 }
+    }
+    h.surfaces[s].stack = h.surfaces[s].order.clone()
+    if h.surfaces[s].picture.w != 0 && !h.surfaces[s].entered {
+        h.surfaces[s].entered = true
+        let client = h.surfaces[s].client
+        for o in h.objects {
+            if o.client == client && o.kind == host.wire.OUTPUT { h.send(id, 0u32, [.Object(o.res)]) }
+        }
+    }
+    let children = h.surfaces[s].stack.clone()
+    for c in children {
+        if c == 0 { continue }
+        let .Some(k) = h.surface_index(c) else { continue }
+        if h.surfaces[k].x != h.surfaces[k].next_x || h.surfaces[k].y != h.surfaces[k].next_y { h.changes += 1 }
+        h.surfaces[k].x = h.surfaces[k].next_x
+        h.surfaces[k].y = h.surfaces[k].next_y
+        if h.surfaces[k].waiting {
+            h.surfaces[k].waiting = false
+            h.surfaces[k].picture = std.mem.replace(mut h.surfaces[k].held, Picture {})
+            h.surfaces[k].scale = h.surfaces[k].held_scale
+            h.apply(c, depth + 1)
+        }
+    }
+}
+
+/// wl_subcompositor.get_subsurface(id, surface, parent)
+fn Host.subsurface(mut h: Host, r: host.api.Request) needs { host.wire.Wire } {
+    let .Some(i) = h.object_index(r.id) else { return }
+    let client = h.objects[i].client
+    let surface = h.surface_named(client, r.object(1))
+    let parent = h.surface_named(client, r.object(2))
+    let .Some(s) = h.surface_index(surface) else { return }
+    // the parent may not be the surface itself or anything below it: that would be a loop
+    let at = parent
+    let deep: u64 = 0u64
+    let loops = false
+    while at != 0 && deep < MAX_DEPTH {
+        if at == surface { loops = true }
+        at = if h.surface_index(at) is .Some(p) { h.surfaces[p].parent } else { 0u64 }
+        deep += 1
+    }
+    if loops || deep >= MAX_DEPTH || parent == 0 || h.surfaces[s].parent != 0 || (h.surfaces[s].role != NONE && h.surfaces[s].role != ROLE_SUB) {
+        h.fail_client(r.id, 0u32, "bad subsurface")
+        return
+    }
+    let id = h.create(r.id, host.wire.SUBSURFACE, r.uint(0), surface)
+    if id == 0 { return }
+    h.surfaces[s].role = ROLE_SUB
+    h.surfaces[s].parent = parent
+    h.surfaces[s].sync = true
+    h.surfaces[s].next_x = 0
+    h.surfaces[s].next_y = 0
+    if h.surface_index(parent) is .Some(p) { h.surfaces[p].order.push(surface) }
+}
+
+fn Host.subsurface_request(mut h: Host, surface: u64, r: host.api.Request) needs { host.wire.Wire } {
+    let op = r.opcode
+    if op == 0 {
+        h.destroy(r.id)
+        return
+    }
+    let .Some(s) = h.surface_index(surface) else { return }
+    if op == 1 {
+        h.surfaces[s].next_x = r.int(0)
+        h.surfaces[s].next_y = r.int(1)
+    } else if op == 2 || op == 3 {
+        let parent = h.surfaces[s].parent
+        let sibling = h.surface_named(h.surfaces[s].client, r.object(0))
+        let .Some(p) = h.surface_index(parent) else { return }
+        h.surfaces[p].order.retain { c => c != surface }
+        let mark = if sibling == parent { 0u64 } else { sibling }
+        let order: Vec<u64> = []
+        for c in h.surfaces[p].order {
+            if c == mark && op == 3 { order.push(surface) }
+            order.push(c)
+            if c == mark && op == 2 { order.push(surface) }
+        }
+        if !order.contains(surface) {
+            h.fail_client(r.id, 0u32, "the other surface is not a sibling or the parent")
+            order.push(surface)
+        }
+        h.surfaces[p].order = move order
+    } else if op == 4 {
+        h.surfaces[s].sync = true
+    } else if op == 5 {
+        h.surfaces[s].sync = false
+        if h.surfaces[s].waiting && !h.synchronised(surface) {
+            h.surfaces[s].waiting = false
+            h.surfaces[s].picture = std.mem.replace(mut h.surfaces[s].held, Picture {})
+            h.surfaces[s].scale = h.surfaces[s].held_scale
+            h.apply(surface, 0u64)
+        }
+    }
+}
+
+// Objects going.
+
+/// Destroys an object on the app's request.
+pub fn Host.destroy(mut h: Host, id: u64) needs { host.wire.Wire } {
+    let res = h.res_of(id)
+    if res == 0 { return }
+    host.wire.Wire.destroy(res)
+    h.forget(id)
+}
+
+/// Forgets what libwayland destroyed by itself: an app's objects when it goes.
+pub fn Host.settle_gone(mut h: Host) {
+    let ids = std.hot.with_box_mut<host.wire.Gone, Vec<u64>>(h.boxes.gone, { (mut g: host.wire.Gone) -> Vec<u64> => std.mem.take(mut g.ids) })
+    for id in ids { h.forget(id) }
+}
+
+fn Host.forget(mut h: Host, id: u64) {
+    let .Some(i) = h.object_index(id) else { return }
+    let kind = h.objects[i].kind
+    let target = h.objects[i].target
+    h.objects.retain { o => o.id != id }
+    if kind == host.wire.SURFACE {
+        h.drop_surface(id)
+    } else if kind == host.wire.REGION {
+        h.regions.retain { r => r.id != id }
+    } else if kind == host.wire.POSITIONER {
+        h.positioners.retain { p => p.id != id }
+    } else if kind == host.wire.CALLBACK {
+        if h.surface_index(target) is .Some(s) {
+            h.surfaces[s].frames.retain { f => f != id }
+            h.surfaces[s].pending.frames.retain { f => f != id }
+        }
+    } else if kind == host.wire.SUBSURFACE {
+        h.unparent(target)
+    } else if kind == host.wire.TOPLEVEL {
+        h.windows.retain { w => w.toplevel != id }
+        h.changes += 1
+    } else if kind == host.wire.POPUP {
+        h.popups.retain { p => p.object != id }
+        h.changes += 1
+    } else if kind == host.wire.XDG_SURFACE {
+        if h.surface_index(target) is .Some(s) { h.surfaces[s].xdg = 0 }
+        h.windows.retain { w => w.xdg != id }
+    }
+}
+
+fn Host.unparent(mut h: Host, surface: u64) {
+    let .Some(s) = h.surface_index(surface) else { return }
+    let parent = h.surfaces[s].parent
+    h.surfaces[s].parent = 0
+    h.surfaces[s].waiting = false
+    if h.surface_index(parent) is .Some(p) {
+        h.surfaces[p].order.retain { c => c != surface }
+        h.surfaces[p].stack.retain { c => c != surface }
+    }
+    h.changes += 1
+}
+
+fn Host.drop_surface(mut h: Host, id: u64) {
+    h.unparent(id)
+    let .Some(s) = h.surface_index(id) else { return }
+    let children = h.surfaces[s].order.clone()
+    for c in children {
+        if h.surface_index(c) is .Some(k) { h.surfaces[k].parent = 0 }
+    }
+    h.surfaces.retain { x => x.id != id }
+    h.windows.retain { w => w.surface != id }
+    h.popups.retain { p => p.surface != id }
+    if h.keyboard_on == id { h.keyboard_on = 0 }
+    if h.pointer_on == id {
+        h.pointer_on = 0
+        h.held = 0
+    }
+}

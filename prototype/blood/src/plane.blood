@@ -1,0 +1,329 @@
+/// The plane: its values and parts, and its apps and their slabs: which apps run, where each window's slab
+/// lies, and its picture's way to the card. Nothing here belongs to one view of the plane (that is hands.blood).
+namespace desk.app
+
+/// Room between slabs, and between a slab and the desk.
+const GAP: i64 = 48
+/// The least size a slab asks its app for.
+const LEAST_W: i64 = 80
+const LEAST_H: i64 = 48
+const MOST: i64 = 4096
+/// Windows that get a slab; more wait unseen. And how far from the desk a slab may be taken.
+const SLABS: u64 = 8
+const FAR: i64 = 6000
+
+/// A surface of a window as it was last sent: its place from the window's corner, its size, its picture's size.
+@derive(Copy)
+struct Layer { surface: u64, x: i64, y: i64, w: i64, h: i64, popup: bool, pw: u32, ph: u32 }
+
+/// A window on its slab. `x y`: where the window's corner is on the plane (whole units).
+struct Slab {
+    win: u32
+    x: i64
+    y: i64
+    w: i64
+    h: i64
+    layers: Vec<Layer>
+    /// While it is resized from its left or top edge: the right or bottom edge that stays.
+    right: Option<i64>
+    bottom: Option<i64>
+}
+
+struct Plane {
+    /// What the parts show and change.
+    model: desk.scene.Model
+    /// The parts of the page shown, then one for each slab (input.blood's `layout`).
+    parts: Vec<desk.scene.Part> = []
+    /// None without --app: then there is no socket and the window is as before.
+    apps: Option<host.apps.Apps> = .None
+    socket: str = ""
+    slabs: Vec<Slab> = []
+    /// The host's count of changes when it was last read.
+    seen: u64 = 0
+    /// Something of an app was sent to the card that no frame has shown yet.
+    pending: bool = false
+    /// Bytes of pictures sent to the card since the last app frame (--times).
+    sent: u64 = 0
+    /// Every app started (the groups to end) and those not yet reaped.
+    groups: Vec<i32> = []
+    running: Vec<i32> = []
+}
+
+/// What a change of the apps asks of the view.
+@derive(Copy)
+struct Changed {
+    /// Slabs came, went, moved or changed size: the solids are built again.
+    solid: bool = false
+    /// A picture or a place changed: the quads are.
+    quads: bool = false
+}
+
+/// Listens for apps on the first free `omaplane-N`.
+fn Plane.open(mut pl: Plane) -> bool needs { host.wire.Server, std.sys.Stdio } {
+    for n in 0..16u64 {
+        let socket = "omaplane-$n"
+        match host.apps.Apps.open(socket) {
+            .Ok(apps) => {
+                pl.apps = .Some(apps)
+                pl.socket = socket
+                return true
+            }
+            .Err(why) => { if n == 15 { std.sys.Stdio.eprintln("desk: $why") } }
+        }
+    }
+    false
+}
+
+/// Starts each command with our socket as its Wayland display and without any way to the screen's own.
+fn Plane.start(mut pl: Plane, commands: Vec<str>) needs { std.sys.Env, std.sys.Stdio, desk.ffi.Proc, std.Unsafe } {
+    let gone: Vec<str> = ["WAYLAND_DISPLAY", "WAYLAND_SOCKET", "DISPLAY", "XAUTHORITY", "SWAYSOCK", "HYPRLAND_INSTANCE_SIGNATURE", "XDG_SESSION_TYPE"]
+    let env: Vec<(str, str)> = []
+    for pair in std.sys.Env.vars() {
+        let drop = false
+        for name in gone { if pair.0 == name { drop = true } }
+        if !drop { env.push((pair.0.clone(), pair.1.clone())) }
+    }
+    env.push(("WAYLAND_DISPLAY", pl.socket.clone()))
+    env.push(("XDG_SESSION_TYPE", "wayland"))
+    for command in commands {
+        let pid = desk.ffi.spawn_app(command, env)
+        if pid == 0 {
+            std.sys.Stdio.eprintln("desk: could not start: $command")
+            continue
+        }
+        pl.groups.push(pid)
+        pl.running.push(pid)
+    }
+}
+
+fn Plane.reap(mut pl: Plane) needs { desk.ffi.Proc } {
+    let still: Vec<i32> = []
+    for pid in pl.running { if !desk.ffi.reap(pid) { still.push(pid) } }
+    pl.running = move still
+}
+
+/// Ends the apps and takes the socket away.
+fn Plane.close(mut pl: Plane) needs { host.wire.Server, desk.ffi.Proc } {
+    // closing the socket disconnects them; what is left after that is told to end
+    if pl.apps is .Some(apps) { apps.close() }
+    pl.apps = .None
+    let running = std.mem.take(mut pl.running)
+    desk.ffi.end_apps(pl.groups, mut running)
+    pl.groups.clear()
+}
+
+fn Plane.command(pl: Plane, c: host.api.Command) needs { host.wire.Wire, host.wire.Server } {
+    if pl.apps is .Some(apps) { apps.command(c) }
+}
+
+/// Whether the apps have something the card or the slabs have not heard of.
+fn Plane.stale(pl: Plane) -> bool {
+    let .Some(apps) = pl.apps else { return false }
+    let .Some(h) = apps.take() else { return false }
+    let changes = h.changes
+    apps.put(move h)
+    changes != pl.seen
+}
+
+fn Plane.slab_index(pl: Plane, win: u32) -> Option<u64> {
+    for i in 0..pl.slabs.len() { if pl.slabs[i].win == win { return .Some(i) } }
+    .None
+}
+
+/// The outline of a slab: the window and the rim round it.
+fn outline(x: i64, y: i64, w: i64, h: i64) -> desk.geom.Rect {
+    let rim = desk.scene.RIM
+    desk.geom.rect(x.to_f32() - rim, y.to_f32() - rim, w.to_f32() + 2.0 * rim, h.to_f32() + 2.0 * rim)
+}
+
+fn Plane.outlines(pl: Plane) -> Vec<desk.geom.Rect> { pl.slabs.map { s => outline(s.x, s.y, s.w, s.h) } }
+
+/// Reads the apps' windows: makes and drops slabs, sends what was drawn to the card. `wh`: the window's height,
+/// and `desk_at` the desk's footprint, for the place of a new slab.
+fn Plane.sync(mut pl: Plane, g: u64, wh: u32, desk_at: desk.geom.Rect) -> Changed needs { desk.ffi.Shows } {
+    let out = Changed {}
+    let .Some(apps) = pl.apps else { return out }
+    let .Some(h) = apps.take() else { return out }
+    if h.changes == pl.seen {
+        apps.put(move h)
+        return out
+    }
+    pl.seen = h.changes
+    pl.pending = true
+    out.quads = true
+    let wins = h.window_numbers()
+    let shown: Vec<u32> = []
+    let keys: Vec<u64> = []
+    for win in wins {
+        let scene = h.scene(win)
+        if scene.win_w == 0 || scene.win_h == 0 || (pl.slab_index(win).is_none() && pl.slabs.len() >= SLABS) { continue }
+        shown.push(win)
+        let w = std.num.min(scene.win_w, MOST.to_u64()).to_i64()
+        let height = std.num.min(scene.win_h, MOST.to_u64()).to_i64()
+        let at: u64 = 0
+        if pl.slab_index(win) is .Some(i) {
+            at = i
+        } else {
+            // to the right of everything there is
+            let right = desk_at.x + desk_at.w
+            for s in pl.slabs { right = std.f32.max(right, outline(s.x, s.y, s.w, s.h).x + outline(s.x, s.y, s.w, s.h).w) }
+            let rim = desk.scene.RIM.to_i64()
+            let x = std.num.min(right.to_i64() + GAP + rim, FAR)
+            let y = wh.to_i64() / 2 - height / 2
+            at = pl.slabs.len()
+            pl.slabs.push(Slab { win, x, y, w, h: height, layers: [], right: .None, bottom: .None })
+            out.solid = true
+        }
+        if pl.slabs[at].w != w || pl.slabs[at].h != height {
+            pl.slabs[at].w = w
+            pl.slabs[at].h = height
+            out.solid = true
+        }
+        if pl.slabs[at].right is .Some(right) && pl.slabs[at].x != right - w {
+            pl.slabs[at].x = right - w
+            out.solid = true
+        }
+        if pl.slabs[at].bottom is .Some(bottom) && pl.slabs[at].y != bottom - height {
+            pl.slabs[at].y = bottom - height
+            out.solid = true
+        }
+        let layers: Vec<Layer> = []
+        for l in scene.layers {
+            let .Some(k) = h.surface_index(l.surface) else { continue }
+            let pw = h.surfaces[k].picture.w.to_u32()
+            let ph = h.surfaces[k].picture.h.to_u32()
+            let c = h.surfaces[k].picture.changed
+            let part: [u32; 4] = [c.x.to_u32(), c.y.to_u32(), c.w.to_u32(), c.h.to_u32()]
+            let px: [u8] = h.surfaces[k].picture.pixels
+            if !desk.ffi.Shows.picture(g, l.surface, pw, ph, px, part[0], part[1], part[2], part[3]) { continue }
+            pl.sent += part[2].to_u64() * part[3].to_u64() * 4
+            keys.push(l.surface)
+            layers.push(Layer { surface: l.surface, x: l.x, y: l.y, w: l.w.to_i64(), h: l.h.to_i64(), popup: l.popup, pw, ph })
+        }
+        pl.slabs[at].layers = move layers
+    }
+    apps.put(move h)
+    let kept: Vec<Slab> = []
+    let before = pl.slabs.len()
+    for s in std.mem.take(mut pl.slabs) { if shown.contains(s.win) { kept.push(s.clone()) } }
+    if kept.len() != before { out.solid = true }
+    pl.slabs = move kept
+    desk.ffi.Shows.keep_only(g, keys)
+    out
+}
+
+/// The frame with the apps' latest pictures is on its way: their apps may draw the next.
+fn Plane.shown(mut pl: Plane) needs { host.wire.Wire, host.wire.Server } {
+    if !pl.pending { return }
+    pl.pending = false
+    if pl.apps is .Some(apps) {
+        let wins = pl.slabs.map { s => s.win }
+        apps.taken(wins)
+    }
+}
+
+/// A point of the plane z = 0 where the camera sees it, and how far it is from the plane of the screen (1 on it).
+fn seen_at(m: [f32; 16], x: f32, y: f32, w: f32, h: f32) -> ([f32; 4], f32, f32) {
+    let clip: [f32; 4] = [0.0; 4]
+    for r in 0..4u64 { clip[r] = m[r] * x + m[4 + r] * y + m[12 + r] }
+    (clip, (clip[0] / clip[3] * 0.5 + 0.5) * w, (0.5 - clip[1] / clip[3] * 0.5) * h)
+}
+
+fn whole(v: f32) -> bool { std.f32.abs(v - std.f32.round(v)) < 0.01 }
+
+/// The quads of every picture as this view sees them. A picture whose corners land on screen pixels at its own
+/// size is read texel for texel, so that a pixel of the app is one of the screen.
+fn Plane.quads(pl: Plane, g: u64, m: [f32; 16], w: f32, h: f32) needs { desk.ffi.Shows } {
+    let shows: Vec<desk.ffi.Show> = []
+    let verts: Vec<desk.ffi.ShowVertex> = []
+    for slab in pl.slabs {
+        for l in slab.layers {
+            if l.w <= 0 || l.h <= 0 { continue }
+            // what reaches past the window is cut off, unless it is a menu's
+            let x0 = if l.popup { l.x } else { std.num.max(l.x, 0i64) }
+            let y0 = if l.popup { l.y } else { std.num.max(l.y, 0i64) }
+            let x1 = if l.popup { l.x + l.w } else { std.num.min(l.x + l.w, slab.w) }
+            let y1 = if l.popup { l.y + l.h } else { std.num.min(l.y + l.h, slab.h) }
+            if x1 <= x0 || y1 <= y0 { continue }
+            let kx = l.pw.to_f32() / l.w.to_f32()
+            let ky = l.ph.to_f32() / l.h.to_f32()
+            let cx: [i64; 4] = [x0, x1, x1, x0]
+            let cy: [i64; 4] = [y0, y0, y1, y1]
+            let clip: [[f32; 4]; 4] = [[0.0; 4]; 4]
+            let at: [[f32; 2]; 4] = [[0.0; 2]; 4]
+            let sx: [f32; 4] = [0.0; 4]
+            let sy: [f32; 4] = [0.0; 4]
+            let exact = true
+            for i in 0..4u64 {
+                let p = seen_at(m, (slab.x + cx[i]).to_f32(), (slab.y + cy[i]).to_f32(), w, h)
+                clip[i] = p.0
+                sx[i] = p.1
+                sy[i] = p.2
+                at[i] = [(cx[i] - l.x).to_f32() * kx, (cy[i] - l.y).to_f32() * ky]
+                if std.f32.abs(clip[i][3] - 1.0) > 0.0001 || !whole(sx[i]) || !whole(sy[i]) { exact = false }
+            }
+            // and one texel to a pixel, not turned
+            let wide = std.f32.abs(sx[1] - sx[0] - (at[1][0] - at[0][0])) < 0.01 && std.f32.abs(sy[1] - sy[0]) < 0.01
+            let tall = std.f32.abs(sy[3] - sy[0] - (at[3][1] - at[0][1])) < 0.01 && std.f32.abs(sx[3] - sx[0]) < 0.01
+            let how: [f32; 2] = [if exact && wide && tall { 1.0 } else { 0.0 }, 0.0]
+            let first = verts.len().to_u32()
+            for i in [0u64, 1, 2, 0, 2, 3] { verts.push(desk.ffi.ShowVertex { clip: clip[i], at: at[i], how }) }
+            shows.push(desk.ffi.Show { key: l.surface, first, over: l.popup })
+        }
+    }
+    desk.ffi.Shows.quads(g, shows, verts)
+}
+
+/// A slab's outline kept off the desk and the other slabs: the nearest place where it overlaps none.
+fn Plane.clear_of(pl: Plane, win: u32, x: i64, y: i64, w: i64, h: i64, desk_at: desk.geom.Rect) -> (i64, i64) {
+    let obstacles: Vec<desk.geom.Rect> = [desk_at]
+    for s in pl.slabs { if s.win != win { obstacles.push(outline(s.x, s.y, s.w, s.h)) } }
+    let atx = x
+    let aty = y
+    // twice: being pushed off one may push onto another
+    for _ in 0..2 {
+        for o in obstacles {
+            let r = outline(atx, aty, w, h)
+            let left = r.x + r.w - o.x
+            let right = o.x + o.w - r.x
+            let up = r.y + r.h - o.y
+            let down = o.y + o.h - r.y
+            if left <= 0.0 || right <= 0.0 || up <= 0.0 || down <= 0.0 { continue }
+            // out by the shortest way
+            let least = std.f32.min(std.f32.min(left, right), std.f32.min(up, down))
+            if least == left {
+                atx -= std.f32.ceil(left).to_i64()
+            } else if least == right {
+                atx += std.f32.ceil(right).to_i64()
+            } else if least == up {
+                aty -= std.f32.ceil(up).to_i64()
+            } else {
+                aty += std.f32.ceil(down).to_i64()
+            }
+        }
+    }
+    (atx, aty)
+}
+
+/// Whether a slab of this window at this place would lie on the desk or another slab.
+fn Plane.overlaps(pl: Plane, win: u32, x: i64, y: i64, w: i64, h: i64, desk_at: desk.geom.Rect) -> bool {
+    pl.clear_of(win, x, y, w, h, desk_at) != (x, y)
+}
+
+/// What the program holds of the apps, on one line, for the checks: each window's size, its place on the plane,
+/// where the view sees its four corners, and how many of its layers are menus.
+fn Plane.line(pl: Plane, m: [f32; 16], w: f32, h: f32) -> str {
+    let out: str = ""
+    for s in pl.slabs {
+        let menus: u64 = 0
+        for l in s.layers { if l.popup { menus += 1 } }
+        out.push(" | ${s.win} ${s.w}x${s.h} at ${s.x},${s.y} menus $menus seen")
+        let cx: [i64; 4] = [0, s.w, s.w, 0]
+        let cy: [i64; 4] = [0, 0, s.h, s.h]
+        for i in 0..4u64 {
+            let p = seen_at(m, (s.x + cx[i]).to_f32(), (s.y + cy[i]).to_f32(), w, h)
+            out.push(" ${std.f32.round(p.1 * 100.0) / 100.0},${std.f32.round(p.2 * 100.0) / 100.0}")
+        }
+    }
+    out
+}

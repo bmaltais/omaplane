@@ -21,11 +21,10 @@ enum Drag { Free, Turn(Turn), Slide(Slide), Select(u32), Press(u32), Pan(Pan), O
 @derive(Copy)
 struct Pan { x: f32, y: f32, pan_x: f32, pan_y: f32 }
 
-/// One view of the program: which page it shows, its parts, where its pointer and keys are, its camera and
-/// window. Several could look at one model.
+/// One view of the plane: which page it shows, where its pointer and keys are, its camera and window. Several
+/// could look at one plane.
 struct Viewer {
     board: bool
-    parts: Vec<desk.scene.Part>
     /// The parts have to be laid out again: another page or window size.
     parts_old: bool
     seat: desk.scene.Seat
@@ -33,6 +32,10 @@ struct Viewer {
     camera: desk.geom.Camera
     /// The share of outlines in level text: 0 at rest, 1 while the view is away from it, fading back.
     mix: f32
+    /// Its pointer and keys on the apps.
+    hands: Hands
+    /// The view has been moved to show the first slab.
+    framed: bool
     /// Where the pointer was last, and the part of a wheel notch not yet used.
     at: [f32; 2]
     wheel_part: f32
@@ -70,30 +73,41 @@ const LEAN_ZOOM: f32 = 0.92
 
 /// A part by ../values' name for it: its number, from 1 (0: none).
 fn Page.id_of(p: Page, name: str) -> u32 {
-    for i in 0..p.v.parts.len() {
-        if p.v.parts[i].name == name { return (i + 1).to_u32() }
+    for i in 0..p.plane.parts.len() {
+        if p.plane.parts[i].name == name { return (i + 1).to_u32() }
     }
     0
 }
 
 fn Page.name_of(p: Page, id: u32) -> str {
-    if id == 0 || id.to_u64() > p.v.parts.len() { "none" } else { p.v.parts[id.to_u64() - 1].name.clone() }
+    if id == 0 || id.to_u64() > p.plane.parts.len() { "none" } else { p.plane.parts[id.to_u64() - 1].name.clone() }
 }
 
 /// What part `id` does.
 fn Page.does(p: Page, id: u32) -> u32 {
-    if id == 0 { desk.scene.NOTHING } else { desk.scene.does(p.v.parts[id.to_u64() - 1].kind) }
+    if id == 0 { desk.scene.NOTHING } else { desk.scene.does(p.plane.parts[id.to_u64() - 1].kind) }
 }
 
 /// The pointed part, if it takes part in pointing: the rest only lies behind.
 fn Page.pointed(p: Page, x: f32, y: f32) -> u32 {
     let id = p.hit(x, y)
-    if id == 0 || p.v.parts[id.to_u64() - 1].rank != 0 { 0 } else { id }
+    if id == 0 || p.plane.parts[id.to_u64() - 1].rank != 0 { 0 } else { id }
 }
 
-/// Lays the page's parts out for the window as it is.
+/// Lays the page's parts out for the window as it is, and on the desk's page a part for each slab after them.
+/// The page's numbers stay as they are; a slab that is pointed at or focused is found again by its window.
 fn Page.layout(mut p: Page) {
-    p.v.parts = if p.v.board { desk.scene.board_parts() } else { p.scene.desk_parts(p.v.w.to_f32(), p.v.h.to_f32()) }
+    let focus = p.window_of(p.v.seat.focus)
+    let hover = p.window_of(p.v.seat.hover)
+    p.plane.parts = if p.v.board { desk.scene.board_parts() } else { p.scene.desk_parts(p.v.w.to_f32(), p.v.h.to_f32()) }
+    p.scene.slabs = if p.v.board { [] } else { p.plane.outlines() }
+    for i in 0..p.scene.slabs.len() {
+        let win = p.plane.slabs[i].win
+        let slab = desk.scene.part(desk.scene.APP, "slab.$win", p.scene.slabs[i], 0)
+        p.plane.parts.push(desk.scene.Part { item: win, ..slab })
+    }
+    if focus != 0 { p.v.seat.focus = p.id_of("slab.$focus") }
+    if hover != 0 { p.v.seat.hover = p.id_of("slab.$hover") }
     p.v.parts_old = false
     p.solid_old = true
     p.ink_old = true
@@ -103,21 +117,26 @@ fn Page.layout(mut p: Page) {
 fn Page.show(mut p: Page, board: bool) {
     p.v.board = board
     p.v.camera = desk.geom.camera()
-    p.v.camera.go(home(board), 0.0)
+    p.v.camera.go(p.home(), 0.0)
     p.v.mix = 0.0
     p.v.drag = .Free
     p.layout()
     let reduced = p.anim.reduced
     let now = p.anim.now
-    p.anim = desk.anim.Anim.new(p.v.parts.len() * 2)
+    p.anim = desk.anim.Anim.new(p.plane.parts.len() * 2)
     p.anim.reduced = reduced
     p.anim.now = now
     p.v.seat = desk.scene.Seat { hover: 0, pressed: 0, focus: p.id_of(if board { "live.slider" } else { "desk.dial.1" }), role: p.v.seat.role }
     p.view_old = true
+    p.apps_old = true
     p.globals_old = true
 }
 
-fn Page.hit(p: Page, x: f32, y: f32) -> u32 { p.scene.hit(x, y, p.v.w.to_f32(), p.v.h.to_f32(), p.v.camera.at) }
+fn Page.hit(p: Page, x: f32, y: f32) -> u32 {
+    let id = p.scene.hit(x, y, p.v.w.to_f32(), p.v.h.to_f32(), p.v.camera.at)
+    // what was drawn last may still hold a slab that is gone
+    if id.to_u64() > p.plane.parts.len() { 0 } else { id }
+}
 
 /// Where a window position is on the plane of the desk's level face.
 fn Page.on_plane(p: Page, x: f32, y: f32, v: desk.geom.View) -> (f32, f32) {
@@ -208,7 +227,7 @@ fn Page.across(p: Page, id: u32, x: f32, y: f32) -> Option<(f32, f32)> {
 
 /// The pointer's place along a slider's travel, 0 to 1, when its knob was taken `grab` beside its middle.
 fn Page.along(p: Page, id: u32, x: f32, y: f32, grab: f32) -> Option<f32> {
-    let part = p.v.parts[id.to_u64() - 1]
+    let part = p.plane.parts[id.to_u64() - 1]
     let knob = desk.scene.knob_width(p.look, part.kind)
     let rect = p.scene.hot_rect(id)
     let travel = desk.scene.travel(rect, knob)
@@ -220,7 +239,7 @@ fn Page.along(p: Page, id: u32, x: f32, y: f32, grab: f32) -> Option<f32> {
 
 fn Page.slide(mut p: Page, s: Slide, x: f32, y: f32) {
     if p.along(s.id, x, y, s.grab) is .Some(share) {
-        p.v.parts[s.id.to_u64() - 1].set(mut p.model, std.f32.round(share * 100.0))
+        p.plane.parts[s.id.to_u64() - 1].set(mut p.plane.model, std.f32.round(share * 100.0))
     }
 }
 
@@ -232,7 +251,7 @@ fn Page.press(mut p: Page, x: f32, y: f32, mods: u32) {
         p.v.drag = .Pan(Pan { x, y, pan_x: p.v.camera.at.pan_x, pan_y: p.v.camera.at.pan_y })
         return
     }
-    let role = p.v.parts[id.to_u64() - 1].role
+    let role = p.plane.parts[id.to_u64() - 1].role
     if role != desk.scene.NO_ROLE { p.v.seat.role = role }
     let what = p.does(id)
     if what == desk.scene.NOTHING { return }
@@ -241,10 +260,10 @@ fn Page.press(mut p: Page, x: f32, y: f32, mods: u32) {
     p.v.drag = .Press(id)
     if what == desk.scene.SLIDE {
         // on the knob: it is held where it is. Else it comes to the pointer
-        let part = p.v.parts[id.to_u64() - 1]
+        let part = p.plane.parts[id.to_u64() - 1]
         let knob = desk.scene.knob_width(p.look, part.kind)
         let travel = desk.scene.travel(p.scene.hot_rect(id), knob)
-        let middle = travel.0 + travel.1 * part.value(p.model) / 100.0
+        let middle = travel.0 + travel.1 * part.value(p.plane.model) / 100.0
         let grab: f32 = 0.0
         if p.across(id, x, y) is .Some(at) {
             if std.f32.abs(at.0 - middle) < std.f32.max(knob * 0.5, 10.0) { grab = at.0 - middle }
@@ -254,7 +273,7 @@ fn Page.press(mut p: Page, x: f32, y: f32, mods: u32) {
         p.v.drag = .Slide(s)
     } else if what == desk.scene.TURN {
         if p.scene.round_dial(id, x, y, p.v.w.to_f32(), p.v.h.to_f32(), p.v.camera.at) is .Some(a) {
-            p.v.drag = .Turn(Turn { id, last: a, turned: 0.0, from: p.v.parts[id.to_u64() - 1].value(p.model) })
+            p.v.drag = .Turn(Turn { id, last: a, turned: 0.0, from: p.plane.parts[id.to_u64() - 1].value(p.plane.model) })
         }
     } else if what == desk.scene.TYPE {
         if p.across(id, x, y) is .Some(at) {
@@ -273,7 +292,7 @@ fn Page.moved(mut p: Page, x: f32, y: f32) {
                 let step = std.f32.rem_euclid(now - t.last + PI, std.f32.TAU) - PI
                 // never more than the dial's ends, so that turning back answers at once
                 let turned = std.f32.clamp(t.turned + step, -t.from * PER_STEP, (100.0 - t.from) * PER_STEP)
-                p.v.parts[t.id.to_u64() - 1].set(mut p.model, t.from + std.f32.round(turned / PER_STEP))
+                p.plane.parts[t.id.to_u64() - 1].set(mut p.plane.model, t.from + std.f32.round(turned / PER_STEP))
                 p.v.drag = .Turn(Turn { id: t.id, last: now, turned, from: t.from })
             }
         }
@@ -333,12 +352,12 @@ fn Page.leave(mut p: Page) {
 }
 
 fn Page.activate(mut p: Page, id: u32) {
-    if id != 0 { let _ = p.v.parts[id.to_u64() - 1].activate(mut p.model) }
+    if id != 0 { let _ = p.plane.parts[id.to_u64() - 1].activate(mut p.plane.model) }
 }
 
 /// Turns the dial or moves the slider `id` by `steps`.
 fn Page.nudge(mut p: Page, id: u32, steps: i32) {
-    if id != 0 { p.v.parts[id.to_u64() - 1].nudge(mut p.model, steps) }
+    if id != 0 { p.plane.parts[id.to_u64() - 1].nudge(mut p.plane.model, steps) }
 }
 
 /// The wheel over a dial or slider moves it a step a notch; with Ctrl it zooms.
@@ -382,8 +401,8 @@ fn Page.undo(mut p: Page, again: bool) needs { std.sys.Fs } {
 /// Tab: the next (or the one before) of the parts that do something, in the page's order.
 fn Page.walk(mut p: Page, back: bool) {
     let stops: Vec<u32> = []
-    for i in 0..p.v.parts.len() {
-        if !p.v.parts[i].name.is_empty() && desk.scene.does(p.v.parts[i].kind) != desk.scene.NOTHING { stops.push((i + 1).to_u32()) }
+    for i in 0..p.plane.parts.len() {
+        if !p.plane.parts[i].name.is_empty() && desk.scene.does(p.plane.parts[i].kind) != desk.scene.NOTHING { stops.push((i + 1).to_u32()) }
     }
     if stops.is_empty() { return }
     let n = stops.len()
@@ -455,9 +474,10 @@ fn Page.key(mut p: Page, key: u32, mods: u32, character: u32) needs { std.sys.Fs
         } else if key == DOWN {
             p.pan(0.0, -far)
         } else if c == 48 && !again {
-            // home: straight down on the page, and the first look as it is
+            // home: straight down on the page (on the desk, with the first slab in view), and the first look
+            // as it is
             if p.settings.home() { p.follow() }
-            p.go(home(p.v.board), 0.4)
+            p.go(p.home(), 0.4)
         } else if (c == 122 || c == 121) && !again {
             // Ctrl+Z back; Ctrl+Shift+Z and Ctrl+Y forward again
             p.undo(c == 121 || shift)
@@ -544,7 +564,7 @@ fn Page.changed(mut p: Page, was: desk.scene.Model, seat: desk.scene.Seat) -> bo
     let solid = now.hover != seat.hover || now.pressed != seat.pressed
     let ink = now.focus != seat.focus || now.role != seat.role
     for i in 0..desk.scene.SLOTS {
-        if p.model.v[i] != was.v[i] {
+        if p.plane.model.v[i] != was.v[i] {
             ink = true
             if desk.scene.moves(i.to_u32()) { solid = true }
         }
