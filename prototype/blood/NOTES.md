@@ -2,13 +2,12 @@
 
 ## Where it stands
 
-- Steps 1 (text), 2 (looks) and 3 (movement, keyboard, lean and zoom) of `PLAN.md` are done.
-- The board (`B`, `--view board`) is drawn with every part and state, and its live parts work by pointer and keys.
-  A page is a list of `Part`s; the desk uses the same ones. The values are the program's (`Model`); hover, press,
-  focus, camera and size are one view's (`Seat`, `Viewer`), so several windows could show one scene.
-- Settings (step 5 without its panel) and turning the view are in. The window keeps the settings' editor, so looks,
-  night, accent, motion, glass and velvet are undone and done again (keys as the Rust's).
-- `tools/check.sh`: tests, check, lint, `compare.sh` and `alive.sh`, about 50 s. `tools/settings.sh`: about 25 s.
+- One program with everything: the desk and the board of parts, looks and undo, turning, and ordinary apps on
+  slabs beside the desk (`./start.sh --app foot`). `../launch` is in the workspace, not used yet.
+- Steps 1 (text), 2 (looks) and 3 (movement, keyboard, lean and zoom) of `PLAN.md` are done; settings (step 5)
+  without their panel.
+- `tools/check.sh`: tests, check, lint, `compare.sh`, `alive.sh` and `slab.sh`, about 60 s. `tools/settings.sh`:
+  about 20 s. `../host/tools/check.sh` and `../launch/tools/check.sh` are apart.
 - `tools/compare.sh` (26 desk and 18 board cases against the Rust at 1920x1080): without lettering at most 1 of 255
   apart (2 at 300 %), but for one edge sample on a rounded corner of the board (3 to 11 of 255; Keycaps and velvet).
   With lettering what differs is in the letters: at rest the dot of "i" (desk: under 30 pixels more than 2 apart;
@@ -20,6 +19,22 @@
 - Movement cannot be compared as pictures (the Rust cannot be stopped at a time): the curve, the times and an
   interrupted movement are tested against the Rust's numbers (`src/anim_tests.blood`).
 
+## The shape (what the next step builds on)
+
+- **The plane** (`Plane`, `plane.blood`): the values (`Model`), the parts, the apps and their slabs.
+  `Plane.start(commands)` starts an app on our socket; its window gets a slab by itself.
+- **A view** (`Viewer`, `p.v`): page, camera, window size, pointer, focus, drag, which app has the keys
+  (`p.v.hands`). Several windows may later look at one plane.
+- **A slab is a part** (`APP`, name `slab.N`, `item` the window's number), after the page's own parts, so it is
+  pointed at, focused, walked to and named as every part is. `layout` (input.blood) lists them; page parts keep
+  their numbers, a slab is found again by its window.
+- **A key goes to one place:** the app that has the keys (all but `Ctrl+Esc`), else the focused text field, else
+  the page's keys.
+- The board's page does not list or draw the slabs; their apps go on and their pictures still reach the card.
+
+Still tied to one view, to change before a second window: the desk is centred in the window (so are the slabs'
+first places), `parts` holds only the page shown, and `Plane.sync` answers one view's redraw.
+
 ## Where it feels different from the Rust
 
 - Keys as the Rust's desk view: Space leans, Enter presses. Held Space or Enter do not repeat (the Rust's do).
@@ -28,7 +43,8 @@
 - Shift with an arrow turns a dial 5 steps (the Rust's desk view: 1).
 - Zoom and pan come from `../lean` (`../values` has only the lean key): O and L, I and K, dragging bare canvas.
   New here: Ctrl and the wheel, Ctrl and the arrows; a drag keeps the taken point under the pointer.
-- Ctrl+0 picks Moulded as the Rust's and also brings the view straight. Esc looks straight down and keeps the pan.
+- Ctrl+0 picks Moulded as the Rust's and also brings the view home: straight down, with a slab beside the desk
+  both in the window. Esc looks straight down and keeps the pan.
 - As in the Rust: text goes to outlines at once when the view leaves rest and fades back over 180 ms. The two
   renderings at 100 % differ by up to 131 of 255 on glyph edges (about 4500 pixels by more than 8): the atlas is
   hinted, the outlines are not. Leaving rest it is covered by the movement; not judged by a person.
@@ -257,18 +273,21 @@ A picture with `tray.lip=4`, velvet and Low is 2 pixels, 4 of 255, from the Rust
 MSAA sample). Blood at b76fc99 draws the same from a set file with those numbers, so it is in the drawing.
 
 
-## Apps on slabs (2026-12-28, `prototype/blood-apps`)
+## Apps on slabs (2026-12-28, `prototype/blood-apps`, joined on `prototype/blood-parts`)
 
 - The desk takes `../host` as a package (a workspace, `../workspace.blood`). Without `--app` nothing is opened.
-- **View and plane are apart**: `plane.blood` holds apps and slabs, `hands.blood` what one view's pointer and keys
-  do to them. Pointer places come only from the camera's own unproject, so lean, zoom and turn need no code.
+- `hands.blood` is what one view's pointer and keys do to the apps. Pointer places come only from the camera's
+  own unproject, so lean, zoom and turn need no code.
 - **Pictures** go through a staging buffer into one image a surface, the changed rectangle only, with up to five
   mip levels. A dmabuf later replaces `Shows.picture` and nothing else. A quad is read texel for texel only when
   its corners land on whole pixels at one texel each; else filtered from the levels.
 - Slab places are whole units, so the app stays sharp after a move. At most 8 slabs and 4096 px an app side.
-- **Left:** move and resize from the keyboard; the second app's slab may start off the screen (pan to it);
-  clipboard and IME (the host has none); popups are not depth tested (they lie over everything); a window bigger
-  than the screen is not limited by a configure; `Ctrl` with a click never reaches an app (it is the view's);
-  killing the desk (not closing it) leaves the socket file, which the next start takes over.
+- **Left:** move and resize from the keyboard; the second app's slab may start off the screen (pan to it); a
+  window resized after a slab is placed moves the desk (it is centred) and not the slab, which can then lie on it;
+  with the view panned to desk and slab the title at the top left is off the screen; an app without server
+  decorations draws its own title bar (foot does); clipboard and IME (the host has none); popups are not depth
+  tested (they lie over everything); a window bigger than the screen is not limited by a configure; `Ctrl` with a
+  click never reaches an app (it is the view's); killing the desk (not closing it) leaves the socket file, which
+  the next start takes over.
 - **Cost of an app frame** on this machine, typing in a terminal: processor about 0.2 ms, card under 1 ms;
   a whole new 700x480 picture about 2 ms and 4 ms.
