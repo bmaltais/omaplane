@@ -123,7 +123,7 @@ part_quit() {
   first=$!
   logged "the second desk" "$dir/second.log" '^plane'
   sleep 1
-  grep '^plane' "$dir/second.log" | tail -1 | grep -q 'slab\.' && fail "a second desk took a shell that is shown"
+  grep -q 'slab\.' < <(grep '^plane' "$dir/second.log" | tail -1) && fail "a second desk took a shell that is shown"
   kill "$first"
   wait "$first" 2>/dev/null || true
 

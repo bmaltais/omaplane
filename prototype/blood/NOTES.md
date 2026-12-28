@@ -578,3 +578,25 @@ why of the sun, the ring and the list. Decisions of this port:
   menu's own place when no ring fits (the whole menu is a list then); the `menu.disk` and `menu.upright`
   settings; the disk's own 12 px slide (the layer's rise stands for it).
 - A menu at rest draws nothing; with none open the loop only asks it for a deadline.
+
+## Started inside, opens inside (2026-12-28, `prototype/blood-inside`)
+
+`/`, `Terminal`, Enter opened a ghostty outside: the entry runs `omarchy-launch-terminal`, which ends at
+`ghostty` by name, and the ghostty already running took the window. Links went out another way:
+`omarchy-launch-browser` uses `systemd-run --user`, which drops our environment.
+
+- **Stand-ins at the two ways out**, not for Omarchy's scripts: all of them end at a terminal or at `systemd-run`,
+  so a new script needs nothing. `OMARCHY_PATH` stays: the one full-path call (`omarchy-launch-tui`) lands in a
+  script that calls by name again. The stand-ins are the desk's binary under other names (about 6 ms a call).
+- A stand-in looks past its folder and never runs itself (by inode), and refuses after 32 passes. The started
+  program keeps the folder in its `PATH`: without it, what it starts would leave.
+- **`systemd-run` is given our variables, not bypassed:** units and timers stay what they were. Not
+  `WAYLAND_SOCKET`: libwayland reads even a blank one as a descriptor.
+- **No private session bus:** it would cost the keyring, notifications, portals and saved settings.
+- **Whose window:** `setsid` and services leave the start's session, so each start carries `OMAPLANE_START`.
+  Chrome writes its title over its environment, so a window that matches nothing, or a browser already inside,
+  takes the oldest slab whose program has just ended well (within the 20 s a window is waited for).
+- A program that ends well without a window now says so after 5 s (less with `--app-wait`), not at once.
+- Stand-in shells are noted as the desk's own (`NAME` is `<desk>-p<terminal>`), and the desk takes them up when the
+  window comes. The stand-ins learn whether to keep from `$XDG_RUNTIME_DIR/omaplane/<display>.desk`.
+
