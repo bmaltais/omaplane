@@ -41,22 +41,37 @@ stays in sight whenever a setting is being changed.
 8. **One way home**: Ctrl+0, and a key always in the panel, returns to Moulded with no changes. Undoable.
 9. Every setting works by keyboard alone: Tab, arrows, Enter, Esc.
 
-## Stage 2: setting the thing on the thing
-1. **Adjust**: right click (or `E` when focused) on a control on the desk. A copy about 3 times larger rises beside
-   it on a surface leaning enough that its side is seen, with handles for height, edge rounding and corner (and
-   gap where it has one), each showing its number. Dragging one changes the role's number everywhere, live. Next
-   to it, a one-of-several strip for the state (rest, pointed, pressed, on) whose height is being set. Esc or a
-   click outside puts it away. The handles are reachable by keyboard.
-2. **The light**: in the Light group a small dome with a sun on it; dragging the sun sets direction and height
-   together and all shadows follow. The two plain sliders stay.
+## Stage 2: settings that live on the things themselves
+**The question** (owner, 2026-12-28: rethink how a 3D interface works from first principles, for the user's benefit):
+is a settings app needed at all, or can settings live on the things themselves? The panel of stage 1 is the familiar
+form, and the one to beat. So stage 2 must be usable with the panel closed. The points below are a starting guess,
+not a drawing to copy: if light, height or real objects offer a plainly better way to the same goal, build that and
+say why. Must hold: seen from above, height shows only through light and shadow; depth makes no room, what
+uncovers must move sideways; nothing is reachable by a hidden gesture alone; everything also works by keyboard.
 
-Both are shortcuts to the same settings as the panel: same undo, changed marks and presets, no second copy of a value.
+1. **The panel can be put away** (`P`, and a key on it). The things then take its place; what stays visible is small.
+2. **A control**: right click (or `E` when focused), with a visible hint when pointed at. A copy about 3 times larger
+   rises beside it on a surface leaning enough that its side is seen, with handles for height, edge rounding and
+   corner (and gap where it has one), each showing its number. Dragging one changes the role's number everywhere,
+   live. Next to it a one-of-several strip for the state (rest, pointed, pressed, on) whose height is being set, and a
+   way to the role's remaining numbers. Esc or a click outside puts it away.
+3. **The light**: a small sun on a dome, on the plane itself; dragging it sets direction and height together and all
+   shadows follow. Also in the panel's Light group, beside the two sliders.
+4. **The bare surface**: the same gesture on an empty place gives what belongs to everything: the shelf of looks,
+   accent, day or night, depth, corners.
+5. **What has no place**: movement speed, finding a setting, saving a look. Search (`/`) works without the panel, and
+   its result leads to the thing itself where there is one. Find the smallest honest answer for the rest.
+6. **Repairs to stage 1:** closing a group is animated like opening; a setting is not shown twice within one open
+   group; search puts settings that act on everything first and groups the rest by role, so that "button" gives a
+   short list; at depth 0 keys still read as keys (an edge line, not depth).
+
+All of it goes through the same table and `App::edit`: same undo, changed marks and presets, no second copy of a value.
 
 ## Rules
 - Measured contrast stays 4.5:1 or more in the settings view, at depth 0 and 200, light height 20 and 70, day and
   night, as in `--measure` today. Nothing clipped, overlapping or cut mid-word.
 - `sets/mine.toml` in `~/github/omaplane-materials` is the owner's; do not touch that worktree or any other.
-- Work only in `~/github/omaplane-settings`. Commit small, do not push. No `git stash`.
+- Work only in `~/github/omaplane-settings-things`; the owner is trying stage 1 in `~/github/omaplane-settings`. Commit small, do not push. No `git stash`.
 - No window outside `tools/headless.sh`. `timeout` on every run, `nice` on builds. No background job left running.
 
 ## Done when (each stage, for its part)
