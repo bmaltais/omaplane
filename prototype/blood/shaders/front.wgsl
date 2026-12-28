@@ -38,3 +38,31 @@ fn dither(px: vec2f) -> f32 { return (fract(52.9829189 * fract(dot(px, vec2f(0.0
 @fragment fn fs_icon(f: V) -> @location(0) vec4f {
     return textureLoad(icons, vec2i(floor(f.p)), 0);
 }
+
+// The pointer lying on the surface (src/pointing.blood): a: clip x y over w, and the picture's own pixel;
+// b: the clip w, the picture's size, and 1 for its shadow. The picture lies in the sheet from row 1024.
+@vertex fn vs_point(v: VIn) -> V { return V(vec4f(v.a.xy * v.b.x, 0.0, v.b.x), v.a.zw, v.b); }
+
+fn texel(at: vec2i, size: vec2i) -> vec4f {
+    if (any(at < vec2i(0)) || any(at >= size)) { return vec4f(0.0); }
+    return textureLoad(icons, at + vec2i(0, 1024), 0);
+}
+fn picked(p: vec2f, size: vec2i) -> vec4f {
+    let q = p - 0.5;
+    let i = vec2i(floor(q));
+    let t = q - floor(q);
+    let top = mix(texel(i, size), texel(i + vec2i(1, 0), size), t.x);
+    let low = mix(texel(i + vec2i(0, 1), size), texel(i + vec2i(1, 1), size), t.x);
+    return mix(top, low, t.y);
+}
+// four samples over the pixel: the picture is drawn at about half its size, and leaning
+@fragment fn fs_point(f: V) -> @location(0) vec4f {
+    let size = vec2i(f.b.yz);
+    let dx = dpdx(f.p) * 0.25;
+    let dy = dpdy(f.p) * 0.25;
+    let wide = select(1.0, 3.0, f.b.w > 0.5);
+    let c = 0.25 * (picked(f.p - (dx + dy) * wide, size) + picked(f.p + (dx + dy) * wide, size)
+        + picked(f.p + (dx - dy) * wide, size) + picked(f.p - (dx - dy) * wide, size));
+    if (f.b.w > 0.5) { return vec4f(0.0, 0.0, 0.0, c.a * 0.32); }
+    return c;
+}

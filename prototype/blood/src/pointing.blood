@@ -44,10 +44,26 @@ struct Pointing {
     /// When it is told (std.perf ns; 0: not due).
     due: u64 = 0
     /// What the compositor was last told: the look, the pointer's entry, the app's saying.
-    told: Option<(Look, u32, u64)> = .None
+    told: Option<(Look, u32, u64, bool)> = .None
+    /// The pointer lies on the surface now (drawn by us, the compositor's hidden), where it was last put, the
+    /// picture it has, which of them that is, and the one the card has.
+    lies: bool = false
+    at: [f32; 2] = [0.0, 0.0]
+    face: desk.ffi.Art = desk.ffi.Art {}
+    faces: u64 = 0
+    given: u64 = 0
+    /// The card's pictures have it.
+    sent: bool = false
+    /// The first move not yet drawn, and the one in the picture on its way (std.perf ns), and what drawing it
+    /// cost the processor: for --times.
+    moved: u64 = 0
+    newest: u64 = 0
+    drawn: u64 = 0
+    drawn_first: u64 = 0
+    cost: u64 = 0
     /// The theme, read when a picture is first needed, and its pictures by shape.
     theme: Option<desk.ffi.Theme> = .None
-    drawn: Map<u32, desk.ffi.Art> = Map.new()
+    pictures: Map<u32, desk.ffi.Art> = Map.new()
     /// What was last printed for the checks.
     line: str = ""
 }
@@ -92,6 +108,11 @@ fn on_screen(m: [f32; 16], w: f32, h: f32, x: f32, y: f32) -> (f32, f32) {
     ((cx / cw + 1.0) * w * 0.5, (1.0 - cy / cw) * h * 0.5)
 }
 
+/// The view leans or is turned, and the pointer is to lie on what it points at.
+fn Page.leans(p: Page) -> bool {
+    p.settings.habit.lies && !(p.v.camera.at.tilt == 0.0 && p.v.camera.at.turn == 0.0)
+}
+
 /// The double arrow for edges `dx dy`, as that way of the plane runs on the screen at `x y`.
 fn Page.resize_shape(p: Page, x: f32, y: f32, dx: i64, dy: i64) -> u32 {
     let v = p.v.camera.at
@@ -101,7 +122,9 @@ fn Page.resize_shape(p: Page, x: f32, y: f32, dx: i64, dy: i64) -> u32 {
     let m = desk.geom.view(w, h, v)
     let a = on_screen(m, w, h, at.0, at.1)
     let b = on_screen(m, w, h, at.0 + 20.0 * dx.to_f32(), at.1 + 20.0 * dy.to_f32())
-    let degrees = std.f32.atan2(b.1 - a.1, b.0 - a.0) * 180.0 / std.f32.PI
+    // a lying pointer is turned with the plane itself
+    let way: (f32, f32) = if p.leans() { (dx.to_f32(), dy.to_f32()) } else { (b.0 - a.0, b.1 - a.1) }
+    let degrees = std.f32.atan2(way.1, way.0) * 180.0 / std.f32.PI
     let eighth = std.f32.round(std.f32.rem_euclid(degrees, 180.0) / 45.0).to_i64() % 4
     if eighth == 0 { EW } else if eighth == 1 { NWSE } else if eighth == 2 { NS } else { NESW }
 }
@@ -149,7 +172,8 @@ fn Page.look_at(p: Page, x: f32, y: f32) -> Look {
 
 /// The picture of shape `code` in the cursor theme, at the theme's size or the next above `want`.
 fn Page.theme_art(mut p: Page, code: u32, want: u32) -> desk.ffi.Art needs { std.sys.Env, std.sys.Fs } {
-    if p.v.pointing.drawn.lookup(code) is .Some(art) { return art.clone() }
+    let key = code + 64 * want
+    if p.v.pointing.pictures.lookup(key) is .Some(art) { return art.clone() }
     if p.v.pointing.theme.is_none() { p.v.pointing.theme = .Some(desk.ffi.cursor_theme()) }
     let .Some(theme) = p.v.pointing.theme else { return desk.ffi.Art {} }
     let size = if want == 0 { theme.size } else { want }
@@ -157,7 +181,7 @@ fn Page.theme_art(mut p: Page, code: u32, want: u32) -> desk.ffi.Art needs { std
         .Some(a) => a
         .None => desk.ffi.Art {}
     }
-    p.v.pointing.drawn.insert(code, art.clone())
+    p.v.pointing.pictures.insert(key, art.clone())
     art
 }
 
@@ -183,27 +207,114 @@ fn Page.point_shape(mut p: Page, win: u64, stats: bool) needs { desk.ffi.Pointer
     let serial = desk.ffi.Pointer.entered(win)
     if serial == 0 {
         p.v.pointing.told = .None
+        p.lay_down(false)
         return
     }
-    let look = p.look_at(p.v.front.at[0], p.v.front.at[1])
+    let x = p.v.front.at[0]
+    let y = p.v.front.at[1]
+    let look = p.look_at(x, y)
+    // over the front layer it is the compositor's: the layer is level
+    let lies = p.leans() && !(p.v.front.there() && p.front_covers(x, y))
     let said = if look == .AppPicture { p.v.pointing.said } else { 0u64 }
-    if p.v.pointing.told is .Some(t) && t.0 == look && t.1 == serial && t.2 == said { return }
-    p.v.pointing.told = .Some((look, serial, said))
-    match look {
-        .Shape(code) | .AppShape(code) => {
-            // without wp_cursor_shape_v1 the theme's picture is ours to show
-            if !desk.ffi.Pointer.shape(win, code) { desk.ffi.Pointer.picture(win, p.theme_art(code, 0u32)) }
+    if lies && (p.v.pointing.at[0] != x || p.v.pointing.at[1] != y) {
+        p.v.pointing.at = [x, y]
+        p.v.front.moved = true
+        if p.v.pointing.moved == 0 { p.v.pointing.moved = now }
+        p.v.pointing.newest = now
+    }
+    if p.v.pointing.told is .Some(t) && t.0 == look && t.1 == serial && t.2 == said && t.3 == lies { return }
+    p.v.pointing.told = .Some((look, serial, said, lies))
+    p.lay_down(lies)
+    if look == .AppPicture && p.v.pointing.waits && p.v.pointing.due == 0 { p.v.pointing.due = now + CURSOR_NS }
+    if lies {
+        desk.ffi.Pointer.hide(win)
+        p.v.pointing.face = match look {
+            // twice the size: drawn down to it, it stays sharp when it leans and grows
+            .Shape(code) | .AppShape(code) => p.theme_art(code, 2 * p.theme_size())
+            .AppPicture => p.v.pointing.art.clone()
+            .AppHidden => desk.ffi.Art {}
         }
-        .AppPicture => {
-            desk.ffi.Pointer.picture(win, p.v.pointing.art)
-            if p.v.pointing.waits && p.v.pointing.due == 0 { p.v.pointing.due = now + CURSOR_NS }
+        p.v.pointing.faces += 1
+    } else {
+        match look {
+            .Shape(code) | .AppShape(code) => {
+                // without wp_cursor_shape_v1 the theme's picture is ours to show
+                if !desk.ffi.Pointer.shape(win, code) { desk.ffi.Pointer.picture(win, p.theme_art(code, p.theme_size())) }
+            }
+            .AppPicture => desk.ffi.Pointer.picture(win, p.v.pointing.art.clone())
+            .AppHidden => desk.ffi.Pointer.hide(win)
         }
-        .AppHidden => desk.ffi.Pointer.hide(win)
     }
     if !stats { return }
-    let line = p.look_line(look)
+    let line = "${if lies { "lying " } else { "" }}${p.look_line(look)}"
     if line != p.v.pointing.line {
         p.v.pointing.line = line.clone()
         std.sys.Stdio.write_out("pointer: $line\n")?
     }
+}
+
+/// The lying pointer is put down or taken up: either way the picture has to show it.
+fn Page.lay_down(mut p: Page, lies: bool) {
+    if lies || p.v.pointing.lies { p.v.front.moved = true }
+    p.v.pointing.lies = lies
+    if !lies { p.v.pointing.moved = 0 }
+}
+
+fn Page.theme_size(mut p: Page) -> u32 needs { std.sys.Env } {
+    if p.v.pointing.theme.is_none() { p.v.pointing.theme = .Some(desk.ffi.cursor_theme()) }
+    if p.v.pointing.theme is .Some(t) { t.size } else { 24u32 }
+}
+
+/// The lying pointer's quads, its shadow and then itself, into the front layer's; how many there are. Its
+/// pixels are laid on the plane round the point under the pointer, so it leans and turns as the surface does,
+/// with that point exactly under its hot spot. It is shown at the theme's size across, the zoom counted up to
+/// half again: never smaller than at rest.
+fn Page.point_quads(mut p: Page, g: u64, mut out: Vec<desk.ffi.FrontVertex>) -> u32 needs { desk.ffi.Front } {
+    if !p.v.pointing.lies || p.v.pointing.face.w == 0 || !p.leans() { return 0 }
+    if p.v.pointing.given != p.v.pointing.faces {
+        p.v.pointing.given = p.v.pointing.faces
+        desk.ffi.Front.point(g, p.v.pointing.face.w, p.v.pointing.face.h, p.v.pointing.face.pixels)
+    }
+    let v = p.v.camera.at
+    let w = p.v.w.to_f32()
+    let h = p.v.h.to_f32()
+    let m = desk.geom.view(w, h, v)
+    let at = p.on_plane(p.v.pointing.at[0], p.v.pointing.at[1], v)
+    let tip = on_screen(m, w, h, at.0, at.1)
+    let across = on_screen(m, w, h, at.0 + 1.0, at.1)
+    let down = on_screen(m, w, h, at.0, at.1 + 1.0)
+    // the most a unit of the plane is stretched there: what leaning does not shorten
+    let a = across.0 - tip.0
+    let b = down.0 - tip.0
+    let c = across.1 - tip.1
+    let d = down.1 - tip.1
+    let sum = a * a + b * b + c * c + d * d
+    let det = a * d - b * c
+    let most = std.f32.sqrt((sum + std.f32.sqrt(std.f32.max(sum * sum - 4.0 * det * det, 0.0))) * 0.5)
+    let larger = std.f32.clamp(v.zoom, 1.0, 1.5)
+    let own = if p.v.pointing.face.size == 0 { 1.0 } else {
+        let size = if p.v.pointing.theme is .Some(t) { t.size } else { 24u32 }
+        size.to_f32() / p.v.pointing.face.size.to_f32()
+    }
+    let unit = own * larger / std.f32.max(most, 0.01)
+    let fw = p.v.pointing.face.w.to_f32()
+    let fh = p.v.pointing.face.h.to_f32()
+    let hot_x = p.v.pointing.face.hot_x.to_f32()
+    let hot_y = p.v.pointing.face.hot_y.to_f32()
+    for shade in [1.0f32, 0.0f32] {
+        // the shadow falls down and right on the screen, the sun standing upper left
+        let off: (f32, f32) = if shade > 0.5 { (2.5 * larger, 3.5 * larger) } else { (0.0, 0.0) }
+        for corner in [(0u64, 0u64), (1u64, 0u64), (1u64, 1u64), (0u64, 0u64), (1u64, 1u64), (0u64, 1u64)] {
+            let i = if corner.0 == 0 { -2.0 } else { fw + 2.0 }
+            let j = if corner.1 == 0 { -2.0 } else { fh + 2.0 }
+            let px = at.0 + (i - hot_x) * unit
+            let py = at.1 + (j - hot_y) * unit
+            let cw = m[3] * px + m[7] * py + m[15]
+            let s = on_screen(m, w, h, px, py)
+            let x = (s.0 + off.0) / w * 2.0 - 1.0
+            let y = 1.0 - (s.1 + off.1) / h * 2.0
+            out.push(desk.ffi.FrontVertex { a: [x, y, i, j], b: [cw, fw, fh, shade] })
+        }
+    }
+    2
 }

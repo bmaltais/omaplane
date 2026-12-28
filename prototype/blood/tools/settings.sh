@@ -47,7 +47,7 @@ desk() { timeout 60 build/desk --presets "$tmp/none" "$@"; }
 
 # Settings Blood has and the Rust does not, all of them here; their rows and finds are left out of what is
 # compared, and each must be in Blood's table and not in the Rust's.
-blood_only=(app.shadows)
+blood_only=(app.shadows pointer.lies)
 printf '%s\n' "${blood_only[@]}" >"$tmp/blood-only"
 # a list or a search without them
 shared() { awk -F'\t' 'NR == FNR { only[$1]; next } !($1 in only)' "$tmp/blood-only" -; }

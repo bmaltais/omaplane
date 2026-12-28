@@ -6,7 +6,7 @@
   slabs beside the desk (`./start.sh --app foot`). `../launch` is in the workspace, not used yet.
 - Steps 1 (text), 2 (looks) and 3 (movement, keyboard, lean and zoom) of `PLAN.md` are done; settings (step 5)
   without their panel.
-- `tools/check.sh`: tests, check, lint, `compare.sh`, `alive.sh` and `slab.sh`, about 60 s. `tools/settings.sh`:
+- `tools/check.sh`: tests, check, lint, `compare.sh`, `alive.sh` and `slab.sh` and the other window checks, about 90 s. `tools/settings.sh`:
   about 20 s. `../host/tools/check.sh` and `../launch/tools/check.sh` are apart.
 - `tools/compare.sh` (26 desk and 18 board cases against the Rust at 1920x1080): without lettering at most 1 of 255
   apart (2 at 300 %), but for one edge sample on a rounded corner of the board (3 to 11 of 255; Keycaps and velvet).
@@ -393,3 +393,21 @@ that changes while the search is up is not redrawn; settings' rows show a letter
   its invisible margin, over the shadow it draws itself). Slabs cast none on each other: they are one height.
   The value is not kept between runs (no habit is). A person has not judged it on their screen.
 
+
+## The pointer (2026-12-28, `prototype/blood-actions`)
+
+- **One answer:** `Page.look_at` (`pointing.blood`) from `Page.under`, `grab_at`, what is held, and what the app
+  asked. The host keeps only what the app under the pointer says (`host/src/cursor.blood`).
+- **Ours when the view leans or turns:** the compositor's is hidden and two quads are drawn by the front layer's
+  pipeline over its kept picture of the plane, so a move builds nothing and draws the plane no more. Pixels of the
+  theme's picture at twice the size are laid on the plane round the point hit, at the theme's size across (zoom
+  counted up to 1.5). The arrows of a resize turn with the plane, so there they are the plane's own.
+- **Lag** (hidden sway at 60 Hz, RTX 3090): the newest move in a picture is shown 18 ms later (middle), so at most
+  a frame behind the compositor's pointer, which is why it is on by default. From rest it is shown at once. A move
+  costs the processor 0.15 ms and the card 0.06 ms. No frames at rest. Not measured on a real screen or Hyprland.
+- The front layer is now made after the first frame: made at the first lean it stopped that movement (60 ms here,
+  several hundred with the machine loaded).
+- **Left:** while the pointer is ours, a change of the plane (an app's frame) redraws the kept solid layer (the
+  front pass clears the depth; about 0.6 ms instead of 0.13). An app's moving cursor is told it was shown every
+  16 ms. An app's cursor over 256 px, or from the card (dmabuf), shows as the arrow. The theme is read once. The
+  theme's-picture fallback for a compositor without cursor-shape is not run in a check.

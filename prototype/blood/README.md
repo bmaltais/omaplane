@@ -51,6 +51,8 @@ tools/front.sh                                                     # the front l
 tools/actions.sh                                                   # starting, going, back, closing, the wheel
 tools/bar.sh                                                       # title bars and the app that fills the view
 tools/search.sh                                                    # the search, with made-up apps (needs foot)
+tools/pointing.sh                                  # the pointer's shape, ours and an app's (needs foot)
+tools/lying.sh                                     # the pointer lying on the surface, its lag and cost
 tools/speed.sh                                                     # Rust against Blood, about six minutes
 ```
 
@@ -85,6 +87,17 @@ In the window:
   selects), `Backspace`, `Delete`, `Ctrl` and `A C X V` (its own clipboard).
 
 With `--stats` each picture handed to the screen prints `frame N` and what changed.
+
+## The pointer
+
+It says what it would do: an open hand on a title bar, closed while it drags; double arrows on the rim, the way
+that side runs; a hand on keys and controls; a closed hand while the ground is dragged, four arrows while the view
+turns. Over an app it is what the app asks for (a shape by name, its own picture, or none).
+
+Seen straight from above and unturned it is your desktop's own pointer. When the view leans or turns it is drawn
+by us, lying on what it points at, with its tip on the point; over the search it is the desktop's again. "Pointer
+lies on the surface" turns that off (`build/desk --change pointer.lies=0`; on to start with). Its pictures come
+from your cursor theme.
 
 ## Actions
 
@@ -215,6 +228,9 @@ own parts, and the fading quad cut to the search's rectangle.
 | `src/gpu_front.blood`, `shaders/front.wgsl` | the front layer on the card: over a kept picture of the plane, shadow, icons |
 | `src/icon_load.blood`, `front_icons.blood` | PNG and SVG files to pictures, loaded by a thread; the store of them |
 | `tools/shaders.sh` | `../values`' WGSL to SPIR-V inside the program |
+| `src/pointing.blood` | the pointer's shape, and the one lying on the surface |
+| `src/outer_pointer.blood`, `xcursor.blood` | the shape told to the outer compositor; the cursor theme's files |
+| `../host/src/cursor.blood` | what an app asks its pointer to be (`set_cursor`, cursor-shape) |
 | `src/window.blood` | xdg toplevel, pointer, keys, straight on libwayland-client and libxkbcommon |
 | `src/window_tests.blood` | its C structs and protocol lists against the headers and `wayland-scanner` |
 | `tools/pointer.c`, `c/gen` | the checks' virtual pointer (a test tool, still C, with `wayland-scanner` output) |
