@@ -59,7 +59,7 @@ settings light-low-night --over light_height=20 --night --way spill --open mater
 settings light-high --over light_height=70
 
 # ---- settings on the things themselves ----
-mute=(--away --card desk.mute.0 --from 310,678)
+mute=(--away --card desk.mute.0 --from '310,678')
 for night in day night; do
   opt=()
   [ $night = night ] && opt=(--night)
@@ -95,8 +95,9 @@ for k in rise shut; do
   order=(0.15 0.5 0.85)
   # shutting reads from open to shut: the number is how much is still out
   [ $k = shut ] && order=(0.85 0.5 0.15)
-  magick $(printf "$out/settings-things-$k-%s.png " "${order[@]}") -crop $crop +repage -background '#c2185b' -splice 6x0 +append -resize 1920x -strip $out/settings-things-$k.png
-  rm $out/settings-things-$k-0.*.png
+  frames=("${order[@]/#/$out/settings-things-$k-}")
+  magick "${frames[@]/%/.png}" -crop $crop +repage -background '#c2185b' -splice 6x0 +append -resize 1920x -strip "$out/settings-things-$k.png"
+  rm "$out/settings-things-$k"-0.*.png
 done
 
 [ "${1:-}" = settings ] && { du -sh $out; ls $out/settings-*; exit 0; }

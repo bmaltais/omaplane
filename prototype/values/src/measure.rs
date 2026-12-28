@@ -332,12 +332,14 @@ pub fn accents() {
 }
 
 /// Where on the window a thing is seen: `ID`, or `ID@X` for a slider's knob at share X of its travel or a
-/// dial's pointer at value X.
+/// dial's pointer at value X. A tile of the shelf may be named: `look.NAME`, with `_` for a space.
 pub fn seen(app: &App, what: &str) -> Option<(f32, f32)> {
     let (id, at) = match what.split_once('@') {
         Some((id, v)) => (id, Some(v.parse::<f32>().ok()?)),
         None => (what, None),
     };
+    let tile = id.strip_prefix("look.").and_then(|name| app.shelf().iter().position(|p| p.name.replace(' ', "_") == name));
+    let id = tile.map_or_else(|| id.to_owned(), |n| format!("look.{n}"));
     let hot = app.hots.iter().find(|h| h.id == id)?;
     let (mut u, mut v) = hot.rect.centre();
     if let Some(x) = at {
@@ -347,7 +349,7 @@ pub fn seen(app: &App, what: &str) -> Option<(f32, f32)> {
             let r = hot.rect.w * 0.35;
             (u, v) = (u + r * a.cos(), v + r * a.sin());
         } else {
-            let (from, len) = crate::board::travel(hot.rect, crate::board::knob_of(app.set(), id));
+            let (from, len) = crate::board::travel(hot.rect, crate::board::knob_of(app.set(), &id));
             u = from + len * x;
         }
     }
