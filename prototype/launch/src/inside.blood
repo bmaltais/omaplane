@@ -1,0 +1,236 @@
+/// Whatever is started from inside opens inside. A start leaves us at one of two kinds of program, so a folder of
+/// ours stands first in started apps' `PATH` with this program under their names:
+///   a terminal: a copy that runs outside takes the window over, and its shell is to be kept (keep.blood);
+///   `systemd-run --user`: a service gets the manager's environment, not ours.
+/// Omarchy's launchers, xdg-terminal-exec and xdg-open all end at one of the two. Each start also carries a mark in
+/// its environment, by which its processes are known after `setsid` or a service has taken them out of its session.
+namespace launch
+
+/// The names this program answers to. A terminal's stand-in is made only where there is that terminal.
+const STAND_INS: [str; 6] = ["ghostty", "foot", "footclient", "alacritty", "kitty", "systemd-run"]
+/// `<workspace's process>.<number of the start>`
+pub const MARK: str = "OMAPLANE_START"
+/// The stand-ins a start has passed through, so that none goes round for ever.
+pub const VIA: str = "OMAPLANE_VIA"
+const MOST_VIA: u64 = 32
+/// Where the stand-ins are, under `XDG_RUNTIME_DIR`; such a folder is never looked in for the real program.
+const FOLDER: str = "omaplane/bin"
+/// Ways to the manager's own screen: blank for a service when we have no such thing. Not `WAYLAND_SOCKET`, which
+/// libwayland reads as a descriptor even when blank.
+const SCREEN: [str; 4] = ["DISPLAY", "XAUTHORITY", "HYPRLAND_INSTANCE_SIGNATURE", "SWAYSOCK"]
+
+/// Makes the folder of stand-ins, each a link to this program, and puts it before the apps' `PATH`.
+pub fn Launcher.stand_ins(mut l: Launcher) needs { std.sys.Fs } {
+    let runtime: str = l.s.runtime.clone()
+    if !runtime.starts_with("/") { return }
+    let folder = "$runtime/$FOLDER"
+    let path: Vec<str> = []
+    // a workspace started inside another: the outer one's stand-ins are not ours to start
+    for dir in l.s.path {
+        if !dir.ends_with("/$FOLDER") { path.push(dir.clone()) }
+    }
+    l.s.path = move path
+    try {
+        let me = std.sys.Fs.read_link("/proc/self/exe")?
+        std.sys.Fs.make_dir_all(folder)?
+        for name in STAND_INS {
+            let file = "$folder/$name"
+            let _ = gone(file)
+            let real: str = if name == "footclient" { "foot" } else { name.clone() }
+            if which(real, l.s.path).starts_with("/") { std.sys.Fs.symlink(me, file)? }
+        }
+    } catch {
+        std.sys.IoError { .. } => { return }
+    }
+    l.s.stand_ins = folder
+}
+
+/// `PATH` with the stand-ins first.
+fn first_in_path(folder: str, value: str) -> str {
+    let out: Vec<str> = [folder.clone()]
+    for dir in colons(value) {
+        if !dir.ends_with("/$FOLDER") { out.push(dir.clone()) }
+    }
+    "PATH=${std.text.join(out, ":")}"
+}
+
+/// The environment of a new start, and its mark.
+fn Launcher.marked_environment(mut l: Launcher) -> (Vec<str>, str) needs { Posix } {
+    l.made += 1
+    let mark = "${Posix.getpid()}.${l.made}"
+    let env = l.environment()
+    env.push("$MARK=$mark")
+    (env, mark)
+}
+
+/// The mark a process carries; "" for none, or one we may not read.
+pub fn mark_of(pid: i32) -> str needs { std.sys.Fs } {
+    let raw = std.sys.Fs.read("/proc/$pid/environ") catch { std.sys.IoError { .. } => { return "" } }
+    let start = "$MARK="
+    let at: u64 = 0
+    for i in 0..raw.len() {
+        if raw[i] != 0u8 { continue }
+        let word = std.text.from_utf8_lossy(raw[at..i])
+        if word.starts_with(start) { return word[start.len()..word.len()].clone() }
+        at = i + 1
+    }
+    ""
+}
+
+fn processes() -> Vec<i32> needs { std.sys.Fs } {
+    let out: Vec<i32> = []
+    let entries = std.sys.Fs.list("/proc") catch { std.sys.IoError { .. } => { return out } }
+    for e in entries {
+        let pid = std.num.parse_u64(e.name) catch { std.Malformed { .. } | std.Overflow => { continue } }
+        if pid <= 2147483647u64 { out.push(pid.to_i32()) }
+    }
+    out
+}
+
+/// Whether a process of the start `mark` still runs.
+pub fn marked(mark: str) -> bool needs { std.sys.Fs } {
+    if mark.is_empty() { return false }
+    for pid in processes() {
+        if mark_of(pid) == mark { return true }
+    }
+    false
+}
+
+/// Whether a program called one of `names` runs that the workspace `desk` (its process) did not start. One that
+/// writes its title over its environment (Chrome) cannot be told: ask of no such name.
+pub fn outside_copy(names: Set<str>, desk: i32) -> bool needs { std.sys.Fs } {
+    for pid in processes() {
+        let .Some(name) = comm("$pid") else { continue }
+        if names.contains(name.trim().clone()) && !mark_of(pid).starts_with("$desk.") { return true }
+    }
+    false
+}
+
+/// Whether `systemd` takes this as a variable's name.
+fn named(name: str) -> bool {
+    if name.is_empty() || (name.byte(0) >= '0' && name.byte(0) <= '9') { return false }
+    for c in name.chars() {
+        let n: u32 = c | 0u32
+        if !((n >= 'a' && n <= 'z') || (n >= 'A' && n <= 'Z') || (n >= '0' && n <= '9') || c == '_') { return false }
+    }
+    true
+}
+
+/// And this as its value: it refuses control characters.
+fn sayable(value: str) -> bool {
+    for c in value.chars() {
+        let n: u32 = c | 0u32
+        if (n < 32u32 && c != '\t' && c != '\n') || n == 127u32 { return false }
+    }
+    true
+}
+
+/// A `systemd-run --user` line with our variables given to the service it starts, by name, so that no value is on
+/// a command line. A scope has them already.
+pub fn with_environment(move argv: Vec<str>, vars: [(str, str)]) -> Vec<str> {
+    let user = false
+    let scope = false
+    for a in argv {
+        if a == "--user" { user = true }
+        if a == "--scope" { scope = true }
+    }
+    if !user || scope || !var(vars, "WAYLAND_DISPLAY").starts_with("omaplane-") { return move argv }
+    let out: Vec<str> = [argv[0].clone()]
+    for v in vars {
+        if named(v.0) && sayable(v.1) { out.push("--setenv=${v.0}") }
+    }
+    for name in SCREEN {
+        let ours = false
+        for v in vars { if v.0 == name { ours = true } }
+        if !ours { out.push("--setenv=$name=") }
+    }
+    for i in 1..argv.len() { out.push(argv[i].clone()) }
+    out
+}
+
+/// The terminal's command line with its shell kept as a direct start's is, noted for the workspace that serves our
+/// display; as it is when that one keeps none, or the shell is kept already.
+fn kept_for(move argv: Vec<str>, vars: [(str, str)]) -> Vec<str> needs { Posix, std.sys.Fs } {
+    let runtime = var(vars, "XDG_RUNTIME_DIR")
+    let display = var(vars, "WAYLAND_DISPLAY")
+    if !runtime.starts_with("/") || display.is_empty() { return move argv }
+    let dir = "$runtime/omaplane/shells"
+    for a in argv { if a.contains("$dir/") { return move argv } }
+    let text: str = std.sys.Fs.read_text("$runtime/omaplane/$display.desk") catch {
+        std.sys.IoError { .. } | std.Malformed { .. } => { return move argv }
+    }
+    let lines = std.text.split(text, "\n")
+    if lines.len() < 2 || !(comm(lines[0].clone()) is .Some(name) && name.trim() == lines[1]) { return move argv }
+    let desk = std.num.parse_u64(lines[0]) catch { std.Malformed { .. } | std.Overflow => { return move argv } }
+    let tmux = which("tmux", colons(var(vars, "PATH")))
+    if !tmux.starts_with("/") { return move argv }
+    let k = Keeper { dir, conf: "$runtime/omaplane/tmux.conf", tmux, me: desk.to_u32().to_i32(), own: "p${Posix.getpid()}" }
+    let shell = var(vars, "SHELL")
+    let title = basename(argv[0])
+    let (out, name, terminal) = k.wrap(move argv, false, if shell.is_empty() { "/bin/sh" } else { shell })
+    if !name.is_empty() { k.write(Shell { name, pid: Posix.getpid(), id: "", title: move title, terminal: move terminal }) }
+    out
+}
+
+fn basename(path: str) -> str {
+    let parts = std.text.split(path, "/")
+    parts[parts.len() - 1].clone()
+}
+
+/// The program of that name which `PATH` gives after us: never a stand-in, and never this program by any link.
+fn real(name: str, path: [str]) -> str needs { std.sys.Fs } {
+    let me = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str("/proc/self/exe")) catch { std.sys.IoError { .. } => { return "" } }
+    for folder in path {
+        if folder.ends_with("/$FOLDER") { continue }
+        let file = "$folder/$name"
+        let seen: Map<str, bool> = Map.new()
+        if !program_found(file, path, mut seen) { continue }
+        let it = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(file)) catch { std.sys.IoError { .. } => { continue } }
+        if it.inode != me.inode || it.dev != me.dev { return file }
+    }
+    ""
+}
+
+/// Replaces this process; comes back only when it cannot.
+fn become(program: str, argv: [str], env: [str]) needs { Posix } {
+    let args = c_array(argv)
+    let envp = c_array(env)
+    let _ = Posix.execve(c_bytes(program), args, envp)
+    release(args)
+    release(envp)
+}
+
+/// What this program does when it is called by a name of `STAND_INS`: the exit code when the real one cannot be
+/// run (else it does not come back), and None under any other name.
+pub fn stand_in() -> Option<u8> needs { Posix, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let .Some(raw) = std.os.argv0_bytes() else { return .None }
+    let name = basename(std.text.from_utf8_lossy(raw))
+    if !one_of(name, STAND_INS) { return .None }
+    let vars = std.sys.Env.vars()
+    let via = var(vars, VIA)
+    let times: u64 = 0
+    for word in std.text.split(via, " ") { if word == name { times += 1 } }
+    if times >= MOST_VIA {
+        std.sys.Stdio.eprintln("omaplane: $name keeps calling itself")
+        return .Some(126u8)
+    }
+    let argv: Vec<str> = [name.clone()]
+    for a in std.os.args() { argv.push(a.clone()) }
+    if name == "systemd-run" {
+        argv = with_environment(move argv, vars)
+    } else {
+        own_copy(mut argv)
+        argv = kept_for(move argv, vars)
+    }
+    let program = real(basename(argv[0]), colons(var(vars, "PATH")))
+    if program.is_empty() {
+        std.sys.Stdio.eprintln("omaplane: ${argv[0]}: no such program")
+        return .Some(127u8)
+    }
+    let env: Vec<str> = []
+    for v in vars { if v.0 != VIA { env.push("${v.0}=${v.1}") } }
+    env.push("$VIA=${if via.is_empty() { name.clone() } else { "$via $name" }}")
+    become(program, argv, env)
+    std.sys.Stdio.eprintln("omaplane: $program: cannot be run")
+    .Some(126u8)
+}

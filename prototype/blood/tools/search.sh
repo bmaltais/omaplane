@@ -23,8 +23,8 @@ if [ -z "${OMAPLANE_HEADLESS:-}" ]; then
   entry test-bravo 'Bravo Notes' "$term bash --norc" '#c63'
   entry test-gamma 'Gamma Tool' 'bash --norc' '#36c' $'Terminal=true\n'
   # a program that hands its window to a copy that runs already (a sleep under that name stands for it)
-  cp /usr/bin/sleep "$out/bin/chromium"
-  entry test-web 'Web Stand-in' "$out/bin/chromium 60" '#999'
+  cp /usr/bin/sleep "$out/bin/firefox"
+  entry test-web 'Web Stand-in' "$out/bin/firefox 60" '#999'
   start=$SECONDS
   status=0
   timeout 150 tools/headless.sh "$here/tools/search.sh" --in "$out" || status=$?
@@ -39,6 +39,8 @@ VK_DRIVER_FILES=$(printf '%s:' /usr/share/vulkan/icd.d/*.json)
 export VK_DRIVER_FILES
 export HOME=$out/home XDG_CONFIG_HOME=$out/home/.config XDG_CACHE_HOME=$out/cache XDG_DATA_HOME=$out/data XDG_DATA_DIRS=$out/share
 export XDG_STATE_HOME=$out/state
+# with no data folder but the made-up one there is no default terminal to ask for
+export LAUNCH_TERMINAL='foot -e'
 failed=0
 say() { echo "search: $*"; }
 fail() { say "FAILED: $*"; failed=1; }
@@ -66,7 +68,7 @@ mkfifo "$out/pointer.fifo"
 pointer=$!
 exec 3>"$out/pointer.fifo"
 rm "$out/pointer.fifo"
-"$out/bin/chromium" 120 &
+"$out/bin/firefox" 120 &
 outside=$!
 
 point() { echo "$*" >&3; sleep 0.07; }
