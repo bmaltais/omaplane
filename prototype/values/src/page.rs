@@ -63,6 +63,9 @@ pub fn palette(set: &Set, accent: usize, night: bool) -> [[f32; 4]; PALETTE] {
     p
 }
 
+/// An outline: a rectangle and its corner radius.
+pub type Shape = (Rect, f32);
+
 /// kind: 1 well, 4 solid, 5 crease. See `common.wgsl`.
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
@@ -173,7 +176,8 @@ impl Kit<'_> {
         self.obj
     }
 
-    pub fn elem(&mut self, sheet: usize, kind: u32, obj: u32, r: Rect, radius: f32, (z0, z1): (f32, f32), hole: Option<(f32, f32)>, fade: f32) {
+    /// An element the shader shades by: on which sheet, its kind and object; its outline; its two heights.
+    pub fn elem(&mut self, (sheet, kind, obj): (usize, u32, u32), (r, radius): Shape, (z0, z1): (f32, f32), hole: Option<(f32, f32)>, fade: f32) {
         let (cx, cy) = r.centre();
         let (hole, level) = hole.unwrap_or((NO_HOLE, 0.0));
         let radius = radius.min(r.half_least()).max(0.0);
@@ -191,7 +195,7 @@ impl Kit<'_> {
 
     /// A dent with a flat floor `floor` under the face: a slot, groove, strip or field. `outlined` draws the
     /// soft line round it. Returns the floor as a face.
-    pub fn well(&mut self, face: Face, r: Rect, radius: f32, floor: f32, lip: f32, outlined: bool, token: u32) -> Face {
+    pub fn well(&mut self, face: Face, (r, radius): Shape, floor: f32, lip: f32, outlined: bool, token: u32) -> Face {
         let floor = floor.min(0.0);
         let radius = radius.min(r.half_least()).max(0.0);
         let n = self.frame.mesh.steps();
@@ -205,13 +209,13 @@ impl Kit<'_> {
         }
         self.frame.mesh.of(face.sheet, 0, token).body(r, radius, face.z, &p);
         let obj = self.object();
-        self.elem(face.sheet, 1, obj, r, radius, (face.z + floor, face.z), Some((hole - 0.4, face.z)), 0.0);
+        self.elem((face.sheet, 1, obj), (r, radius), (face.z + floor, face.z), Some((hole - 0.4, face.z)), 0.0);
         Face { sheet: face.sheet, level: face.z + floor, z: face.z + floor, token }
     }
 
     /// A part whose numbers are in `section`: its height follows its state, and it may sit in its own recess.
-    /// `from`: what its height is measured from; `face`: what it stands on. Returns its top.
-    pub fn part(&mut self, id: &str, section: &str, st: St, r: Rect, face: Face, from: f32, token: u32) -> On {
+    /// `face`: what it stands on; `from`: what its height is measured from. Returns its top.
+    pub fn part(&mut self, id: &str, section: &str, st: St, r: Rect, (face, from): (Face, f32), token: u32) -> On {
         let set = &self.set;
         let target = set.h(section, st.key());
         let h = self.app.anim.value(id, target, st, set);
@@ -226,7 +230,7 @@ impl Kit<'_> {
         let mut own = face;
         if gap > 0.0 && open {
             // the part has its own recess: it stands on that floor, without a fillet
-            own = self.well(face, r.grow(gap), radius + gap, -slot, lip, false, WELL);
+            own = self.well(face, (r.grow(gap), radius + gap), -slot, lip, false, WELL);
             stand = own.z;
             fillet = 0.0;
         }
@@ -256,10 +260,10 @@ impl Kit<'_> {
         let e = edge.min(rise.abs());
         if rise > 0.0 {
             let top = stand + rise - 0.3 * e + 0.5 * dome.max(0.0);
-            self.elem(face.sheet, 4, obj, r, radius, (stand, top), cut, p.inward().max(1.0));
+            self.elem((face.sheet, 4, obj), (r, radius), (stand, top), cut, p.inward().max(1.0));
         } else {
             let well = self.object();
-            self.elem(face.sheet, 1, well, r, radius, (stand + rise, stand), cut, 0.0);
+            self.elem((face.sheet, 1, well), (r, radius), (stand + rise, stand), cut, 0.0);
         }
         // lettering lies over the highest point of a raised thing, on the floor of a dent
         let over = if rise > 0.0 { p.highest() } else { rise + dome.max(0.0) };
@@ -268,7 +272,7 @@ impl Kit<'_> {
 
     /// A slab from `from` to `from + thick` over the face under it (the panel, a floating thing); returns its
     /// top face, which can be cut.
-    pub fn slab(&mut self, under: Face, r: Rect, radius: f32, from: f32, thick: f32, edge: f32, token: u32) -> Face {
+    pub fn slab(&mut self, under: Face, (r, radius): Shape, from: f32, thick: f32, edge: f32, token: u32) -> Face {
         let radius = radius.min(r.half_least()).max(0.0);
         let n = self.frame.mesh.steps();
         let mut p = profile(thick, 0.0, edge, 0.0, r.half_least(), n);
@@ -283,7 +287,7 @@ impl Kit<'_> {
         let top = base + thick;
         let (inner, rad) = crate::body::contour(r, radius, p.inward());
         self.frame.mesh.of(under.sheet, obj, token).cut().face(inner, rad, top);
-        self.elem(under.sheet, 4, obj, r, radius, (base, top - 0.3 * edge.min(thick)), None, p.inward().max(1.0));
+        self.elem((under.sheet, 4, obj), (r, radius), (base, top - 0.3 * edge.min(thick)), None, p.inward().max(1.0));
         Face { sheet: under.sheet, level: top, z: top, token }
     }
 

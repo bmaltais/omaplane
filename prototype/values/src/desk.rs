@@ -37,7 +37,7 @@ fn console(kit: &mut Kit, canvas: Face) -> (Face, (f32, f32), usize) {
     let at = kit.frame.sheets.len();
     kit.frame.sheets.push(Sheet { surface: back, elems: Vec::new(), body, wedge: angle > 0.0, leaning: angle > 0.0 });
     let hp = -canvas.z;
-    let b = kit.set.round("panel", "edge").min(hp).min(8.0).max(0.01);
+    let b = kit.set.round("panel", "edge").min(hp).clamp(0.01, 8.0);
     let (w, f, l) = (WIDTH, FRONT, BACK);
     let up = [0.0, 0.0, 1.0];
     let (left, right, towards, away) = ([-1.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, -1.0, 0.0]);
@@ -70,10 +70,10 @@ fn console(kit: &mut Kit, canvas: Face) -> (Face, (f32, f32), usize) {
     m.quad([p, q, down(q), down(p)], towards, towards);
 
     let (sin, cos) = angle.sin_cos();
-    kit.elem(0, 4, body, Rect::new(x, y - l * cos, w, l * cos + f), 0.0, (canvas.z, 0.0), None, 0.0);
+    kit.elem((0, 4, body), (Rect::new(x, y - l * cos, w, l * cos + f), 0.0), (canvas.z, 0.0), None, 0.0);
     // the crease where the two panels meet, darkened on both
-    kit.elem(0, 5, body, Rect::new(x, y, w, 0.0), 0.0, (0.0, 0.0), None, 0.0);
-    kit.elem(at, 5, body, Rect::new(0.0, l, w, 0.0), 0.0, (0.0, 0.0), None, 0.0);
+    kit.elem((0, 5, body), (Rect::new(x, y, w, 0.0), 0.0), (0.0, 0.0), None, 0.0);
+    kit.elem((at, 5, body), (Rect::new(0.0, l, w, 0.0), 0.0), (0.0, 0.0), None, 0.0);
     // the crease's strength goes where a solid's hole would
     for s in [0, at] {
         if let Some(e) = kit.frame.sheets[s].elems.iter_mut().rfind(|e| e.id[0] == 5) {
@@ -91,7 +91,7 @@ pub fn draw(kit: &mut Kit, canvas: Face) {
     // a key of the level panel; on is sunk, with accent lettering
     let key = |kit: &mut Kit, id: &str, r: Rect, on: bool| {
         let st = kit.app.state(id, on);
-        let top = kit.part(id, "key", st, r, front, front.z, RAISED);
+        let top = kit.part(id, "key", st, r, (front, front.z), RAISED);
         board::tint(kit, top, r.grow(-2.0), (radius - 2.0).max(0.0), st);
         kit.hot((top.sheet, top.z), id, r, false);
         if kit.app.focus == id {
@@ -148,7 +148,7 @@ pub fn draw(kit: &mut Kit, canvas: Face) {
         let meter = Rect::new(mid - 6.0, 176.0, 12.0, 160.0);
         let (floor, lip) = (kit.set.h("well", "floor"), kit.set.round("well", "lip"));
         let radius = kit.set.corner("shape", "track").min(5.0);
-        let inside = kit.well(lean, meter, radius, floor, lip, true, WELL);
+        let inside = kit.well(lean, (meter, radius), floor, lip, true, WELL);
         let h = ((meter.h - 4.0) * level).round();
         if h > 0.0 {
             let z = fill_z(kit, inside);

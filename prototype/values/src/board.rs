@@ -146,7 +146,7 @@ pub fn knob_ring(kit: &mut Kit, on: On, r: Rect, radius: f32) {
 
 /// A part of `section` standing in the open face of its cell.
 fn raised(kit: &mut Kit, id: &str, section: &str, st: St, r: Rect, face: Face, token: u32) -> On {
-    kit.part(id, section, st, r, face, face.z, token)
+    kit.part(id, section, st, r, (face, face.z), token)
 }
 
 /// The focus ring round a footprint.
@@ -209,13 +209,13 @@ fn switch(kit: &mut Kit, c: &Cell) -> Feet {
         _ => WELL,
     };
     let (floor, lip) = (kit.set.h("well", "floor"), kit.set.round("well", "lip"));
-    let groove = kit.well(c.face, r, radius, floor, lip, true, floor_colour);
+    let groove = kit.well(c.face, (r, radius), floor, lip, true, floor_colour);
     tint(kit, groove.on(), r, radius, st);
     // the thumb slides: its place moves as a height does
     let place = kit.app.anim.value(&format!("{id}.x"), if on { r.x + r.w - 21.0 } else { r.x + 3.0 }, if on { St::On } else { St::Rest }, &kit.set);
     let thumb = Rect::new(place, r.y + 3.0, 18.0, 18.0);
     let trad = kit.set.corner("thumb", "radius").min(9.0);
-    let top = kit.part(&id, "thumb", st, thumb, groove, c.face.z, RAISED);
+    let top = kit.part(&id, "thumb", st, thumb, (groove, c.face.z), RAISED);
     knob_ring(kit, top, thumb, trad);
     kit.hot((top.sheet, top.z), &id, r, false);
     Feet { rect: r, radius, clear: 1.5 }
@@ -234,7 +234,7 @@ fn checkbox(kit: &mut Kit, c: &Cell) -> Feet {
         _ => WELL,
     };
     let (floor, lip) = (kit.set.h("well", "floor"), kit.set.round("well", "lip"));
-    let inside = kit.well(c.face, r, radius, floor, lip, true, colour);
+    let inside = kit.well(c.face, (r, radius), floor, lip, true, colour);
     tint(kit, inside.on(), r, radius, st);
     if st == St::Pressed {
         kit.rect(inside.on(), r, radius, TINT);
@@ -266,7 +266,7 @@ fn radio(kit: &mut Kit, c: &Cell) -> Feet {
             (true, _) => FILL,
             _ => WELL,
         };
-        let inside = kit.well(c.face, r, 11.0, floor, lip, true, colour);
+        let inside = kit.well(c.face, (r, 11.0), floor, lip, true, colour);
         tint(kit, inside.on(), r, 11.0, st);
         if st == St::Pressed {
             kit.rect(inside.on(), r, 11.0, TINT);
@@ -274,7 +274,7 @@ fn radio(kit: &mut Kit, c: &Cell) -> Feet {
         if on {
             let dot = r.grow(-6.0);
             let token = if st == St::Disabled { DISABLED } else { ON_FILL };
-            kit.part(&format!("{id}.dot"), "thumb", st, dot, inside, c.face.z, token);
+            kit.part(&format!("{id}.dot"), "thumb", st, dot, (inside, c.face.z), token);
         }
         kit.hot((inside.sheet, inside.z), &id, r, true);
         if live && kit.app.focus == id {
@@ -289,7 +289,7 @@ fn strip(kit: &mut Kit, c: &Cell) -> Feet {
     let r = Rect::mid(c.at, 86.0, 30.0);
     let radius = kit.set.corner("shape", "strip");
     let (floor, lip) = (kit.set.h("well", "floor"), kit.set.round("well", "lip"));
-    let groove = kit.well(c.face, r, radius, floor, lip, false, WELL);
+    let groove = kit.well(c.face, (r, radius), floor, lip, false, WELL);
     let chosen = if live { kit.app.live.strip } else if c.col == Some(3) { 1 } else { 0 };
     let radius_of = kit.set.corner("segment", "radius");
     let mut feet = r;
@@ -304,7 +304,7 @@ fn strip(kit: &mut Kit, c: &Cell) -> Feet {
         let item = Rect::new(r.x + 3.0 + 27.0 * i as f32, r.y + 3.0, 26.0, 24.0);
         // a disabled strip keeps its chosen item
         let body = if st == St::Disabled && !on { St::Rest } else { st };
-        let top = kit.part(&id, "segment", body, item, groove, groove.z, RAISED);
+        let top = kit.part(&id, "segment", body, item, (groove, groove.z), RAISED);
         tint(kit, top, item.grow(-1.0), (radius_of - 1.0).max(0.0), st);
         let colour = match st {
             St::Disabled => DISABLED,
@@ -328,14 +328,14 @@ pub fn slider(kit: &mut Kit, id: &str, st: St, face: Face, hit: Rect, share: f32
     let groove = Rect::new(from - 6.0, mid - 4.0, len + 12.0, 8.0);
     let radius = kit.set.corner("shape", "track").min(4.0);
     let (floor, lip) = (kit.set.h("well", "floor"), kit.set.round("well", "lip"));
-    let inside = kit.well(face, groove, radius, floor, lip, true, WELL);
+    let inside = kit.well(face, (groove, radius), floor, lip, true, WELL);
     let x = from + len * share.clamp(0.0, 1.0);
     let filled = Rect::new(groove.x + 2.0, groove.y + 2.0, (x - groove.x - 2.0).max(0.0), groove.h - 4.0);
     let z = fill_z(kit, inside);
     kit.rect(z, filled, radius, if st == St::Disabled { DIM_FILL } else { FILL });
     let knob = Rect::new(x - 8.0, mid - 12.0, 16.0, 24.0);
     let knob_radius = kit.set.corner("knob", "radius");
-    let top = kit.part(id, "knob", st, knob, inside, face.z, RAISED);
+    let top = kit.part(id, "knob", st, knob, (inside, face.z), RAISED);
     tint(kit, top, knob.grow(-2.0), knob_radius, st);
     knob_ring(kit, top, knob, knob_radius);
     kit.rect(top, Rect::new(x - 1.0, mid - 7.0, 2.0, 14.0), 1.0, match st {
@@ -367,7 +367,7 @@ pub fn dial(kit: &mut Kit, id: &str, st: St, face: Face, centre: (f32, f32), rad
     if value > 0 {
         kit.arc(face.on(), centre, arc, 4.0, (DIAL_SWEEP.0, angle), fill);
     }
-    let top = kit.part(id, "dial", st, r, face, face.z, RAISED);
+    let top = kit.part(id, "dial", st, r, (face, face.z), RAISED);
     tint(kit, top, r.grow(-3.0), radius, st);
     knob_ring(kit, top, r, radius);
     let at = |d: f32| (centre.0 + d * angle.cos(), centre.1 + d * angle.sin());
@@ -400,7 +400,7 @@ fn meter(kit: &mut Kit, c: &Cell) -> Feet {
     let value = if c.col.is_none() { kit.app.live.slider } else { 65 };
     let radius = kit.set.corner("shape", "track").min(5.0);
     let (floor, lip) = (kit.set.h("well", "floor"), kit.set.round("well", "lip"));
-    let inside = kit.well(c.face, r, radius, floor, lip, true, WELL);
+    let inside = kit.well(c.face, (r, radius), floor, lip, true, WELL);
     let h = ((r.h - 4.0) * value as f32 / 100.0).round();
     let z = fill_z(kit, inside);
     kit.rect(z, Rect::new(r.x + 2.0, r.y + r.h - 2.0 - h, r.w - 4.0, h), radius, if st == St::Disabled { DIM_FILL } else { FILL });
@@ -414,7 +414,7 @@ fn progress(kit: &mut Kit, c: &Cell) -> Feet {
     let value = if c.col.is_none() { kit.app.live.slider } else { 40 };
     let radius = kit.set.corner("shape", "track").min(5.0);
     let (floor, lip) = (kit.set.h("well", "floor"), kit.set.round("well", "lip"));
-    let inside = kit.well(c.face, r, radius, floor, lip, true, WELL);
+    let inside = kit.well(c.face, (r, radius), floor, lip, true, WELL);
     let w = ((r.w - 4.0) * value as f32 / 100.0).round();
     let z = fill_z(kit, inside);
     kit.rect(z, Rect::new(r.x + 2.0, r.y + 2.0, w, r.h - 4.0), radius, if st == St::Disabled { DIM_FILL } else { FILL });
@@ -428,7 +428,7 @@ fn field(kit: &mut Kit, c: &Cell) -> Feet {
     let r = Rect::mid(c.at, 84.0, 30.0);
     let radius = kit.set.corner("shape", "field");
     let (floor, lip) = (kit.set.h("well", "floor"), kit.set.round("well", "lip"));
-    let inside = kit.well(c.face, r, radius, floor, lip, true, WELL);
+    let inside = kit.well(c.face, (r, radius), floor, lip, true, WELL);
     tint(kit, inside.on(), r, radius, st);
     let typing = c.col == Some(4) || (c.col.is_none() && kit.app.focus == id);
     let (text, colour) = match st {
@@ -473,7 +473,7 @@ fn alert(kit: &mut Kit, c: &Cell) -> Feet {
 /// An item of a row of tabs, a list or a table: sunk and in accent when it is the current one.
 pub fn row_item(kit: &mut Kit, id: &str, st: St, on: bool, r: Rect, face: Face) -> (On, u32, f32) {
     let radius = kit.set.corner("row", "radius");
-    let top = kit.part(id, "row", st, r, face, face.z, face.token);
+    let top = kit.part(id, "row", st, r, (face, face.z), face.token);
     if st == St::Pointed && !on {
         kit.rect(top, r, radius, TINT);
     }
@@ -490,7 +490,7 @@ pub fn row_item(kit: &mut Kit, id: &str, st: St, on: bool, r: Rect, face: Face) 
 pub fn seam(kit: &mut Kit, face: Face, x: f32, y: f32, w: f32) {
     let (floor, lip) = (kit.set.h("divider", "floor"), kit.set.round("divider", "lip"));
     let r = Rect::new(x, y - 1.0, w, 2.0);
-    kit.well(face, r, 1.0, floor, lip, false, WELL);
+    kit.well(face, (r, 1.0), floor, lip, false, WELL);
     // at no depth the line is still drawn
     if floor == 0.0 {
         kit.rect(face.on(), r, 1.0, LINE);
@@ -579,7 +579,7 @@ fn scrollbar(kit: &mut Kit, c: &Cell) -> Feet {
     let r = Rect::mid(c.at, 84.0, 12.0);
     let radius = kit.set.corner("shape", "track").min(6.0);
     let (floor, lip) = (kit.set.h("well", "floor"), kit.set.round("well", "lip"));
-    let inside = kit.well(c.face, r, radius, floor, lip, true, WELL);
+    let inside = kit.well(c.face, (r, radius), floor, lip, true, WELL);
     // the thumb is 30 wide in an 84 track; the hit rectangle's travel is the thumb's middle
     let hit = Rect::new(r.x + 7.0, r.y - 8.0, r.w - 14.0, 28.0);
     let (from, len) = travel(hit);
@@ -590,7 +590,7 @@ fn scrollbar(kit: &mut Kit, c: &Cell) -> Feet {
         St::Disabled => LINE,
         _ => THUMB,
     };
-    kit.part(&id, "scroll_thumb", st, thumb, inside, inside.z, token);
+    kit.part(&id, "scroll_thumb", st, thumb, (inside, inside.z), token);
     kit.hot((inside.sheet, inside.z + kit.set.h("scroll_thumb", "rest")), &id, hit, false);
     Feet { rect: r, radius, clear: 1.5 }
 }
@@ -607,7 +607,7 @@ fn readout(kit: &mut Kit, c: &Cell) -> Feet {
     let r = Rect::mid(c.at, 78.0, 34.0);
     let radius = kit.set.corner("shape", "readout");
     let (floor, lip) = (kit.set.h("well", "floor"), kit.set.round("well", "lip"));
-    let inside = kit.well(c.face, r, radius, floor, lip, false, WELL);
+    let inside = kit.well(c.face, (r, radius), floor, lip, false, WELL);
     let colour = if st == St::Disabled { DISABLED } else { INK };
     kit.label(inside.on(), &format!("{value:.1}"), 17.0, 600, r.centre(), colour);
     Feet { rect: r, radius, clear: 0.0 }
@@ -670,7 +670,7 @@ fn floating(kit: &mut Kit, panel: Face) {
     let slab = |kit: &mut Kit, id: &str, r: Rect, from: &str| {
         let radius = set.corner("floating", "radius");
         // at least a hair above the panel, so that it hides what is written under it
-        let face = kit.slab(panel, r, radius, set.h("floating", from).max(0.3), set.h("floating", "thickness").max(0.05), set.round("floating", "edge"), RAISED);
+        let face = kit.slab(panel, (r, radius), set.h("floating", from).max(0.3), set.h("floating", "thickness").max(0.05), set.round("floating", "edge"), RAISED);
         kit.hot((face.sheet, face.z), id, r, false);
         // at no depth the slab is told from what is under it by its outline
         if set.over(crate::sets::Over::Depth) < 50.0 {
@@ -712,7 +712,7 @@ fn floating(kit: &mut Kit, panel: Face) {
         let key = Rect::new(r.x + r.w - 204.0 + 98.0 * i as f32, r.y + r.h - 52.0, 82.0, 32.0);
         let st = kit.app.state(&id, false);
         let token = if section == "key" { RAISED } else if st == St::Pressed { PRESS_FILL } else { FILL };
-        let top = kit.part(&id, section, st, key, dialog, dialog.z, token);
+        let top = kit.part(&id, section, st, key, (dialog, dialog.z), token);
         let radius = kit.set.corner(section, "radius");
         tint(kit, top, key.grow(-2.0), radius, st);
         let colour = if section == "key" { lettering(st) } else { ON_FILL };
@@ -727,7 +727,7 @@ fn floating(kit: &mut Kit, panel: Face) {
 
 pub fn draw(kit: &mut Kit, canvas: Face) {
     let set = kit.set.clone();
-    let panel = kit.slab(canvas, PANEL, set.corner("panel", "radius"), 0.0, -canvas.z, set.round("panel", "edge"), RAISED);
+    let panel = kit.slab(canvas, (PANEL, set.corner("panel", "radius")), 0.0, -canvas.z, set.round("panel", "edge"), RAISED);
     kit.hot((0, panel.z - 0.01), "panel", PANEL, false);
     for (b, &bx) in BLOCK_X.iter().enumerate() {
         for (i, name) in COLS.iter().enumerate() {
@@ -737,7 +737,7 @@ pub fn draw(kit: &mut Kit, canvas: Face) {
         // between the two blocks
         if b == 1 {
             let (floor, lip) = (set.h("divider", "floor"), set.round("divider", "lip"));
-            kit.well(panel, Rect::new(bx - 11.0, 46.0, 2.0, 852.0), 1.0, floor, lip, false, WELL);
+            kit.well(panel, (Rect::new(bx - 11.0, 46.0, 2.0, 852.0), 1.0), floor, lip, false, WELL);
         }
     }
     kit.label(panel.on(), "tooltip, menu, dialog", TEXT, 600, (1709.0, 50.0), MUTE);

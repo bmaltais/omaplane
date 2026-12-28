@@ -116,7 +116,7 @@ fn one(kit: &mut Kit, face: Face, cell: usize, id: &str, name: &str, shown: &str
 
 pub fn draw(kit: &mut Kit, canvas: Face) {
     let (radius, edge) = (kit.set.corner("panel", "radius"), kit.set.round("panel", "edge"));
-    let face = kit.slab(canvas, PANEL, radius, 0.0, -canvas.z, edge, RAISED);
+    let face = kit.slab(canvas, (PANEL, radius), 0.0, -canvas.z, edge, RAISED);
     kit.hot((0, face.z - 0.01), "tuner", PANEL, false);
     let t = kit.text(face.on(), "All", TEXT, 700, (28.0, ROW_Y + 4.5), INK);
     kit.probe(face.on(), t, "label", INK);

@@ -1,74 +1,62 @@
 #!/usr/bin/env bash
-# Remakes evidence/ and prints the contrast and size figures. Offscreen: no window, no compositor.
-# Build first: cargo build --release
+# Remakes evidence/. Offscreen: no window, no compositor. Build first: cargo build --release
 set -euo pipefail
 cd "$(dirname "$0")/.."
 unset DISPLAY WAYLAND_DISPLAY XAUTHORITY
 out=evidence
 mkdir -p $out
-work=$(mktemp -d "${TMPDIR:-/tmp}/lean-evidence.XXXXXX")
+work=$(mktemp -d "${TMPDIR:-/tmp}/values-evidence.XXXXXX")
 trap 'rm -rf "$work"' EXIT
-bin=target/release/lean-proto
-shot() { timeout 60 $bin --frozen --shot "$@" >/dev/null; }
+bin=target/release/values-proto
+# never the saved set: the pictures are of the shipped ones
+shot() { timeout 60 $bin --mine "$work/none.toml" --shot "$@" >/dev/null; }
+label() { magick "$1" -gravity northwest -background '#c2185b' -splice 0x34 -fill white -pointsize 24 -annotate +12+4 "$2" "$3"; }
+sets=(moulded keycaps low)
 
-# the angles
-for a in 0 15 20 30 40; do shot "$out/angle-$a.png" --angle "$a"; done
-# the three light treatments at 30 ("between day" is angle-30.png)
-for l in true evened between; do
-  [ $l = between ] || shot "$out/light-$l-day.png" --light $l
-  shot "$out/light-$l-night.png" --light $l --night
+# the board and the desk of each set, by day and at night
+for i in 1 2 3; do
+  name=${sets[i - 1]}
+  shot "$out/board-$name-day.png" --set $i
+  shot "$out/board-$name-night.png" --set $i --night
+  shot "$out/desk-$name-day.png" --set $i --view desk --no-tuner
+  shot "$out/desk-$name-night.png" --set $i --view desk --no-tuner --night
 done
-# at the sides, at 30
-shot $out/pos-left.png --pos left
-shot $out/pos-right.png --pos right
-# the light strip
-for l in true between; do
-  shot "$out/neon-white-$l-day.png" --light $l --neon white
-  shot "$out/neon-white-$l-night.png" --light $l --neon white --night
-done
-shot $out/neon-accent-true-night.png --light true --neon accent --night
-# cost picture and the trials as they look
-shot $out/consoles-6.png --consoles 6
-shot $out/trial-set.png --trial set
-shot $out/trial-read.png --trial read
 
-# labels on the lean against level text, 3x: 0 degrees, then 30 in each light
+# key and dial states of the three sets under one another, 3x
+for night in day night; do
+  opt=()
+  [ $night = night ] && opt=(--night)
+  parts=()
+  for i in 1 2 3; do
+    name=${sets[i - 1]}
+    shot "$work/k.png" --set $i --look 404,188,3 "${opt[@]}"
+    shot "$work/d.png" --set $i --look 404,734,3 "${opt[@]}"
+    magick \( "$work/k.png" -crop 1650x780+40+150 +repage \) \( "$work/d.png" -crop 1650x590+40+220 +repage \) -append "$work/s.png"
+    label "$work/s.png" "$name (3x): rest, pointed, pressed, on, focused, disabled" "$work/p$i.png"
+    parts+=("$work/p$i.png")
+  done
+  magick "${parts[@]}" -background '#808080' -splice 8x0 +append -define png:compression-level=9 "$out/states-3x-$night.png"
+done
+
+# every accent: primary key, icon key, switch, checkbox, radio, strip and slider
 parts=()
-label() { magick "$1" -gravity northwest -background '#ff00ff' -splice 0x18 -fill white -pointsize 13 -annotate +4+2 "$2" "$3"; }
-for set in "0:between:0 degrees (level)" "30:true:30 true" "30:evened:30 evened" "30:between:30 between"; do
-  IFS=: read -r a l name <<<"$set"
-  shot "$work/s.png" --angle "$a" --light "$l"
-  top=$([ "$a" = 0 ] && echo 318 || echo 352)
-  val=$([ "$a" = 0 ] && echo 439 || echo 461)
-  magick \( "$work/s.png" -crop 420x30+670+$top +repage \) \( "$work/s.png" -crop 420x30+670+$val +repage \) \( "$work/s.png" -crop 420x24+674+744 +repage -background '#808080' -extent 420x30 \) -append -scale 300% "$work/c.png"
-  label "$work/c.png" "$name: label, value, level line (3x)" "$work/p${#parts[@]}.png"
-  parts+=("$work/p${#parts[@]}.png")
-done
-magick "${parts[@]}" -append $out/labels-3x.png
-
-# the crease and the shadows round it, 3x
-parts=()
-for set in "true:off" "between:off" "true:white"; do
-  IFS=: read -r l n <<<"$set"
-  shot "$work/s.png" --light "$l" --neon "$n"
-  magick "$work/s.png" -crop 260x110+1100+600 +repage -scale 300% "$work/c.png"
-  label "$work/c.png" "crease, $l, neon $n (3x)" "$work/q${#parts[@]}.png"
-  parts+=("$work/q${#parts[@]}.png")
-done
-magick "${parts[@]}" +append $out/crease-3x.png
-
-echo "== contrast"
-for theme in day night; do
-  night=()
-  [ $theme = night ] && night=(--night)
-  for set in "30 true" "30 evened" "30 between" "20 between" "15 between"; do
-    read -r a l <<<"$set"
-    for n in off white accent; do
-      { [ "$a" != 30 ] && [ $n != off ]; } && continue
-      timeout 60 $bin --shot "$work/m.png" --angle "$a" --light "$l" --neon $n --probe-bottom --measure "${night[@]}" | grep contrast
-    done
+for night in day night; do
+  for a in orange indigo emerald amber yellow navy pink grey; do
+    opt=()
+    [ $night = night ] && opt=(--night)
+    shot "$work/a.png" --accent $a "${opt[@]}"
+    magick "$work/a.png" -crop 752x592+16+146 +repage "$work/c.png"
+    label "$work/c.png" "$a, $night" "$work/a-$a-$night.png"
+    parts+=("$work/a-$a-$night.png")
   done
 done
-echo "== sizes"
-timeout 60 $bin --sizes
+magick montage "${parts[@]}" -tile 4x -geometry +4+4 -background '#808080' "$out/accents.png"
+
+# the ends of the overall sliders
+shot $out/depth-0.png --over depth=0
+shot $out/depth-200.png --over depth=200
+shot $out/light-top-right.png --over light_direction=51
+shot $out/light-lowest.png --over light_height=20
+
+du -sh $out
 ls $out
