@@ -2,7 +2,8 @@
 # Everything, in about a minute: build, then side by side the tests, type check and lint, the pictures against
 # the Rust (tools/compare.sh), the window in hidden sways (tools/alive.sh), apps on slabs in more of them
 # (tools/slab.sh), the front layer (tools/front.sh), the actions (tools/actions.sh), the search
-# (tools/search.sh) and the things (tools/things.sh). Logs and pictures in build/.
+# (tools/search.sh), the things (tools/things.sh), the pointer's shape (tools/pointing.sh) and the lying
+# pointer (tools/lying.sh). Logs and pictures in build/.
 #   [RUST=.../values-proto] tools/check.sh
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -30,8 +31,12 @@ timeout 300 tools/search.sh >build/search.log 2>&1 &
 job[search]=$!
 timeout 300 tools/things.sh >build/things.log 2>&1 &
 job[things]=$!
+timeout 200 tools/pointing.sh >build/pointing.log 2>&1 &
+job[pointing]=$!
+timeout 200 tools/lying.sh >build/lying.log 2>&1 &
+job[lying]=$!
 bad=0
-for part in own compare alive slab front actions search things; do
+for part in own compare alive slab front actions search things pointing lying; do
   status=0
   wait "${job[$part]}" || status=$?
   echo "== $part"

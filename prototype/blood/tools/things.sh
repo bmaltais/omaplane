@@ -98,9 +98,11 @@ key p
 until_ "p pauses" plane "thing.1 still"
 rests "paused"
 
-# a drag of its body turns it
+# a drag of its body turns it; the pointer is an open hand over it and a closed one while it is held
+until_ "the hand over it" pointer grab
 was=$(of turned)
 drag "$x" "$y" 70 20
+grep -q '^pointer: grabbing' "$out/desk.log" || fail "the hand did not close: $(last pointer)"
 until_ "drag turns" things "seen"
 [ "$was" != "$(of turned)" ] || fail "a drag of the body did not turn it: $(last things)"
 rests "after a drag, paused"
@@ -170,6 +172,20 @@ runs "back from the board"
 for _ in 1 2; do drag 1700 900 -1500 -800; done
 rests "out of view" 1.2
 grim "$out/5-away.png"
+
+# the view leans and the pointer lies on the plane: the cube goes on turning beside it
+run --do 'thing.start cube'
+until_ "starts again" things "thing.1 at"
+key " "
+sleep 0.8
+read -r x y <<<"$(seen)"
+point "to $x $y"
+until_ "the lying hand" pointer "lying grab"
+runs "turning under the lying pointer"
+grim "$out/7-lying.png"
+sleep 0.4
+grim "$out/7-lying-later.png"
+cmp -s "$out/7-lying.png" "$out/7-lying-later.png" && fail "the picture stood still under the lying pointer"
 
 # app.go brings it back, app.move places it, app.close ends it
 run --do 'thing.start cube' --do 'app.move thing.1 2600 300' --do 'app.go thing.1'

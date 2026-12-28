@@ -6,7 +6,7 @@
   slabs beside the desk (`./start.sh --app foot`). `../launch` is in the workspace, not used yet.
 - Steps 1 (text), 2 (looks) and 3 (movement, keyboard, lean and zoom) of `PLAN.md` are done; settings (step 5)
   without their panel.
-- `tools/check.sh`: tests, check, lint, `compare.sh`, `alive.sh` and `slab.sh`, about 60 s. `tools/settings.sh`:
+- `tools/check.sh`: tests, check, lint, `compare.sh`, `alive.sh` and `slab.sh` and the other window checks, about 90 s. `tools/settings.sh`:
   about 20 s. `../host/tools/check.sh` and `../launch/tools/check.sh` are apart.
 - `tools/compare.sh` (26 desk and 18 board cases against the Rust at 1920x1080): without lettering at most 1 of 255
   apart (2 at 300 %), but for one edge sample on a rounded corner of the board (3 to 11 of 255; Keycaps and velvet).
@@ -270,11 +270,25 @@ the staging region filling up (`Card.flush` never ran); scale other than 1.
 ## The title bar and the large app (2026-12-28, `prototype/blood-actions`)
 
 - `bar.blood`: the bar, its keys as one list (`BAR_KEYS`; the third place is kept for minimize) and
-  `slab_spot`, what lies under a point of a slab. `Page.under` is the one hit answer (pointer shapes will ask it).
+  `slab_spot`, what lies under a point of a slab. `Page.under` is the one hit answer, `Page.grab_at` what a press
+  takes hold of there; pointer shapes ask these two.
+- The bar was first filled with the accent; over a whole screen, all day, that was too loud. Now the accent is on
+  the icon tile and a 2 px line, and a slab with the keys has no ring (a focused one without them keeps it).
+- The rim's sides and corners resize (it moved the slab before there was a bar). A slab without a window has no
+  size to change, so its rim moves it; the large one is neither moved nor resized.
 - `large.blood`: `app.maximize`, also the answer to `xdg_toplevel` maximize and fullscreen. The large slab has a
   level sheet of its own that lies over everything; neighbours keep off its old place. A new window, or keys to a
   covered app, puts it back.
-- A drag that would overlap goes to the nearest free place (as `app.move` always has).
+- A drag that would overlap goes to the nearest free place (as `app.move` always has), so a drag into a
+  neighbour ends elsewhere than the pointer.
+- Proven by `tools/bar.sh` (four parts side by side, about 25 s). Seen once by hand, not in the checks
+  (Chromium 159, Papers, a bare GTK 4.24 window): Chromium asks `xdg-decoration` for client side and draws its
+  close key although answered server side; with `custom_chrome_frame` false in a scratch profile it asks for
+  server side and draws none. GTK 4 never asks. It knows `org_kde_kwin_server_decoration_manager` (read in the
+  library, not tried): a host that offered it with mode "server" should take the bar off plain GTK 4 windows;
+  libadwaita header bars stay in any case.
+- `tools/check.sh` once failed here with "Out of Memory" on the card (another program held 9 GB of it) and
+  passed on the next run.
 
 ## Settings without their display (2026-12-28, `prototype/blood-settings`, against the Rust at ff3a81a)
 
@@ -309,8 +323,8 @@ MSAA sample). Blood at b76fc99 draws the same from a set file with those numbers
   its corners land on whole pixels at one texel each; else filtered from the levels.
 - Slab places are whole units, so the app stays sharp after a move. At most 64 slabs and 4096 px an app side.
 - **Left:** move and resize from the keyboard; a new app's slab may start off the screen (`app.go` it);
-  with the view panned to desk and slab the title at the top left is off the screen; an app that ignores
-  `xdg-decoration` shows its own title bar under ours; clipboard and IME (the host has none); popups are not depth
+  with the view panned to desk and slab the title at the top left is off the screen; an app that does not take
+  `xdg-decoration` shows its own title bar under ours (above); clipboard and IME (the host has none); popups are not depth
   tested (they lie over everything); a window bigger than the screen is not limited by a configure; `Ctrl` with a
   click never reaches an app (it is the view's); killing the desk (not closing it) leaves the socket file, which
   the next start takes over.
@@ -395,3 +409,21 @@ that changes while the search is up is not redrawn; settings' rows show a letter
 - Card, offscreen full redraw of the desk at 1080p: 0 / 1 / 4 lamps 0.33 / 0.45 / 0.59 ms. Live beside two
   terminals: a cube frame 0.6 to 0.8 ms median, under 3 ms p90; processor 1.5 % of a core (1 cube), 2.3 % (4).
 - Not done: a thing as a lamp on the board page; app.maximize; undo of a move or size (settings only).
+
+## The pointer (2026-12-28, `prototype/blood-actions`)
+
+- **One answer:** `Page.look_at` (`pointing.blood`) from `Page.under`, `grab_at`, what is held, and what the app
+  asked. The host keeps only what the app under the pointer says (`host/src/cursor.blood`).
+- **Ours when the view leans or turns:** the compositor's is hidden and two quads are drawn by the front layer's
+  pipeline over its kept picture of the plane, so a move builds nothing and draws the plane no more. Pixels of the
+  theme's picture at twice the size are laid on the plane round the point hit, at the theme's size across (zoom
+  counted up to 1.5). The arrows of a resize turn with the plane, so there they are the plane's own.
+- **Lag** (hidden sway at 60 Hz, RTX 3090): the newest move in a picture is shown 18 ms later (middle), so at most
+  a frame behind the compositor's pointer, which is why it is on by default. From rest it is shown at once. A move
+  costs the processor 0.15 ms and the card 0.06 ms. No frames at rest. Not measured on a real screen or Hyprland.
+- The front layer is now made after the first frame: made at the first lean it stopped that movement (60 ms here,
+  several hundred with the machine loaded).
+- **Left:** while the pointer is ours, a change of the plane (an app's frame) redraws the kept solid layer (the
+  front pass clears the depth; about 0.6 ms instead of 0.13). An app's moving cursor is told it was shown every
+  16 ms. An app's cursor over 256 px, or from the card (dmabuf), shows as the arrow. The theme is read once. The
+  theme's-picture fallback for a compositor without cursor-shape is not run in a check.

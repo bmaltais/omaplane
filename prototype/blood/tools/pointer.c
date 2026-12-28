@@ -41,13 +41,27 @@ int main(void) {
     wl_display_roundtrip(display);
     char line[128];
     while (fgets(line, sizeof line, stdin)) {
-        int x, y;
+        int x, y, n;
         if (sscanf(line, "to %d %d", &x, &y) == 2)
             zwlr_virtual_pointer_v1_motion_absolute(p, now(), x, y, 1920, 1080);
         else if (!strncmp(line, "down", 4))
             zwlr_virtual_pointer_v1_button(p, now(), 0x110, WL_POINTER_BUTTON_STATE_PRESSED);
         else if (!strncmp(line, "up", 2))
             zwlr_virtual_pointer_v1_button(p, now(), 0x110, WL_POINTER_BUTTON_STATE_RELEASED);
+        else if (!strncmp(line, "rdown", 5))
+            zwlr_virtual_pointer_v1_button(p, now(), 0x111, WL_POINTER_BUTTON_STATE_PRESSED);
+        else if (!strncmp(line, "rup", 3))
+            zwlr_virtual_pointer_v1_button(p, now(), 0x111, WL_POINTER_BUTTON_STATE_RELEASED);
+        else if (sscanf(line, "sweep %d %d %d", &x, &y, &n) == 3) {
+            /* n motions rightwards, 4 ms apart, as a mouse sends them */
+            for (int i = 1; i <= n; i++) {
+                zwlr_virtual_pointer_v1_motion_absolute(p, now(), x + i, y, 1920, 1080);
+                zwlr_virtual_pointer_v1_frame(p);
+                wl_display_roundtrip(display);
+                usleep(4000);
+            }
+            continue;
+        }
         else if (sscanf(line, "wheel %d", &x) == 1)
             zwlr_virtual_pointer_v1_axis(p, now(), WL_POINTER_AXIS_VERTICAL_SCROLL, wl_fixed_from_int(-15 * x));
         else if (sscanf(line, "sleep %d", &x) == 1)

@@ -63,7 +63,7 @@ fn Page.event(mut p: Page, win: u64, ev: desk.ffi.Event) needs { desk.ffi.Win, h
 const THING_PERIOD: u64 = 16000000
 
 /// The loop, with the thread that loads the front layer's icons beside it.
-fn live_front(mut p: Page, o: Opts) needs { std.tasks.Tasks, std.sys.Env, desk.ffi.Things, desk.ffi.Front, desk.ffi.Svg, desk.ffi.Shows, desk.ffi.Proc, host.wire.Wire, host.wire.Server, desk.ffi.Gpu, desk.ffi.Win, desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, std.Unsafe, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.os.Libc, launch.Posix } {
+fn live_front(mut p: Page, o: Opts) needs { desk.ffi.Things, desk.ffi.Pointer, std.tasks.Tasks, std.sys.Env, desk.ffi.Front, desk.ffi.Svg, desk.ffi.Shows, desk.ffi.Proc, host.wire.Wire, host.wire.Server, desk.ffi.Gpu, desk.ffi.Win, desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, std.Unsafe, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.os.Libc, launch.Posix } {
     let jobs: std.sync.Channel<str> = std.sync.Channel.new(0)
     let done: std.sync.Channel<Loaded> = std.sync.Channel.new(0)
     scope {
@@ -76,7 +76,7 @@ fn live_front(mut p: Page, o: Opts) needs { std.tasks.Tasks, std.sys.Env, desk.f
     std.sync.Channel.release(move done)
 }
 
-fn live(mut p: Page, o: Opts, jobs: std.sync.Channel<str>, done: std.sync.Channel<Loaded>) needs { std.sys.Env, desk.ffi.Things, desk.ffi.Front, desk.ffi.Shows, desk.ffi.Proc, host.wire.Wire, host.wire.Server, desk.ffi.Gpu, desk.ffi.Win, desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, std.Unsafe, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.os.Libc, launch.Posix } fails { std.sys.IoError } {
+fn live(mut p: Page, o: Opts, jobs: std.sync.Channel<str>, done: std.sync.Channel<Loaded>) needs { desk.ffi.Things, desk.ffi.Pointer, std.sys.Env, desk.ffi.Front, desk.ffi.Shows, desk.ffi.Proc, host.wire.Wire, host.wire.Server, desk.ffi.Gpu, desk.ffi.Win, desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, std.Unsafe, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.os.Libc, launch.Posix } fails { std.sys.IoError } {
     let win = desk.ffi.Win.open(p.v.w, p.v.h)
     if win == 0 {
         std.sys.Stdio.eprintln("no Wayland compositor")
@@ -119,6 +119,8 @@ fn live(mut p: Page, o: Opts, jobs: std.sync.Channel<str>, done: std.sync.Channe
     while true {
         if tick == 0 { tick = p.plane.due() }
         let next = if meters == 0 || (tick != 0 && tick < meters) { tick } else { meters }
+        let due = p.v.pointing.due
+        let next = if next == 0 || (due != 0 && due < next) { due } else { next }
         let next = if next == 0 || (turning != 0 && turning < next) { turning } else { next }
         // while icons are being loaded the loop comes round soon to take them
         let ms = wait_ms(next)
@@ -164,6 +166,12 @@ fn live(mut p: Page, o: Opts, jobs: std.sync.Channel<str>, done: std.sync.Channe
             dirty = true
         } else if kind == desk.ffi.FRAME {
             waiting = false
+            if times && p.v.pointing.drawn != 0 {
+                let lag = (std.perf.now_ns() - p.v.pointing.drawn) / 1000
+                let first = (std.perf.now_ns() - p.v.pointing.drawn_first) / 1000
+                std.sys.Stdio.write_out("pointer frame: shown $lag us after the newest move it holds, $first us after the first, processor ${p.v.pointing.cost} us, card ${desk.ffi.Gpu.time(g) / 1000} us\n")?
+                p.v.pointing.drawn = 0
+            }
         } else {
             let t0 = std.perf.now_ns()
             if !p.front_event(ev) { p.event(win, ev) }
@@ -181,6 +189,7 @@ fn live(mut p: Page, o: Opts, jobs: std.sync.Channel<str>, done: std.sync.Channe
             p.sync_apps(g)
             spent += std.perf.now_ns() - t0
         }
+        p.point_shape(win, stats)?
         p.v.front.icons.pump(jobs, done)
         if p.changed(was, seat) || p.stale() || p.apps_old { dirty = true }
         // the desk's meters move only while it plays
@@ -253,6 +262,12 @@ fn live(mut p: Page, o: Opts, jobs: std.sync.Channel<str>, done: std.sync.Channe
                     std.sys.Stdio.write_out("thing frame: processor $cpu us, card $card us\n")?
                 }
                 turned = false
+                if p.v.pointing.moved != 0 {
+                    p.v.pointing.drawn = p.v.pointing.newest
+                    p.v.pointing.drawn_first = p.v.pointing.moved
+                    p.v.pointing.cost = (std.perf.now_ns() - now) / 1000
+                    p.v.pointing.moved = 0
+                }
                 if times && p.search.asked != 0 {
                     let all = (std.perf.now_ns() - p.search.asked) / 1000
                     std.sys.Stdio.write_out("search: ${p.v.front.entries.len()} rows for [${p.v.front.query.text}], found in ${p.search.found_in / 1000} us, on screen's way after $all us\n")?
@@ -270,6 +285,8 @@ fn live(mut p: Page, o: Opts, jobs: std.sync.Channel<str>, done: std.sync.Channe
                 if !started {
                     started = true
                     if p.plane.apps.is_some() && stats { std.sys.Stdio.write_out("socket ${p.plane.socket}\n")? }
+                    // the front layer is made while nothing moves yet
+                    desk.ffi.Front.ready(g)
                     for line in o.todo { p.run_line(line, stats) }
                     p.front_done()?
                     // what they changed is drawn next

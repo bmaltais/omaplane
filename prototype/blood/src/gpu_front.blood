@@ -14,11 +14,15 @@ pub struct FrontVertex { a: [f32; 4], b: [f32; 4] }
 /// layer. `dy`: how far below its place the layer is, whole px; `seen`: how much of it, 0 to 1. The quads are
 /// `shadows` shadows and then `icons` icons.
 @derive(Copy)
-pub struct FrontFrame { shown: bool, plane_changed: bool, dy: f32, seen: f32, shadows: u32, icons: u32 }
+pub struct FrontFrame { shown: bool, plane_changed: bool, dy: f32, seen: f32, shadows: u32, icons: u32, layer: bool, points: u32 }
 
 pub service Front {
     /// The picture of icon slot `slot`: `ICON_PX` square, `r g b a`, alpha multiplied in.
     fn icon(g: u64, slot: u32, pixels: [u8])
+    /// Makes the layer now, which takes tens of ms: not in the middle of a movement.
+    fn ready(g: u64)
+    /// The lying pointer's picture: `w` by `h` of `b g r a`, alpha multiplied in.
+    fn point(g: u64, w: u32, h: u32, pixels: [u8])
     fn globals(g: u64, v: [f32])
     fn mesh(g: u64, verts: [desk.mesh.Vertex], index: [u32])
     fn shade(g: u64, elems: [desk.scene.Elem], surfs: [desk.scene.Surf], cells: [u32], near: [u32], covers: [desk.scene.Cover])
@@ -40,6 +44,35 @@ pub layer Front.Vulkan: Front needs { Vk, Mem, FrontMem, std.sys.Stdio, std.Unsa
         f.copies.push(BufferImageCopy {
             bufferOffset: f.at[F_STAGING] + f.staged, bufferRowLength: 0, bufferImageHeight: 0
             imageSubresource: [COLOUR, 0, 0, 1], imageOffset: [slot % across * ICON_PX, slot / across * ICON_PX, 0], imageExtent: [ICON_PX, ICON_PX, 1]
+        })
+        f.staged += n
+        c.front = .Some(move f)
+        let _ = std.hot.try_box_put(g, move c)
+    }
+    fn ready(g: u64) {
+        let .Some(c) = std.hot.try_box_take<Card>(g) else { return }
+        let f = c.front_layer()
+        c.front = .Some(move f)
+        let _ = std.hot.try_box_put(g, move c)
+    }
+    fn point(g: u64, w: u32, h: u32, pixels: [u8]) {
+        let n = (w * h * 4).to_u64()
+        if w == 0 || h == 0 || w > POINT_SIDE || h > POINT_SIDE || pixels.len() != n { return }
+        let swapped: Vec<u8> = Vec.with_capacity(n)
+        for i in 0..n / 4 {
+            swapped.push(pixels[i * 4 + 2])
+            swapped.push(pixels[i * 4 + 1])
+            swapped.push(pixels[i * 4])
+            swapped.push(pixels[i * 4 + 3])
+        }
+        let .Some(c) = std.hot.try_box_take<Card>(g) else { return }
+        let f = c.front_layer()
+        if f.staged + n > F_CAP_STAGING { c.flush_icons(mut f) }
+        c.idle()
+        let _ = Mem.from_bytes(f.mapped + f.at[F_STAGING] + f.staged, swapped, n)
+        f.copies.push(BufferImageCopy {
+            bufferOffset: f.at[F_STAGING] + f.staged, bufferRowLength: 0, bufferImageHeight: 0
+            imageSubresource: [COLOUR, 0, 0, 1], imageOffset: [0, ICON_SHEET, 0], imageExtent: [w, h, 1]
         })
         f.staged += n
         c.front = .Some(move f)
@@ -99,6 +132,8 @@ extern service FrontMem {
 /// Icons at once, and the sheet they lie on.
 pub const ICON_SLOTS: u32 = 1024
 const ICON_SHEET: u32 = 1024
+/// The most a side of the lying pointer's picture has; it is kept below the icons.
+pub const POINT_SIDE: u32 = 256
 
 // The regions of the layer's buffer.
 const F_GLOBALS: u64 = 0
@@ -132,6 +167,7 @@ struct FrontLayer {
     under: u64
     shadow: u64
     icon: u64
+    point: u64
     icons: Picture
     /// the icons' sheet has no layout yet
     fresh: bool
@@ -211,15 +247,16 @@ fn Card.front_layer(mut c: Card) -> FrontLayer needs { Vk, Mem, std.sys.Stdio, s
     let under = c.pipeline(Shape { module, vs: c"vs_under".as_ptr(), fs: c"fs_under".as_ptr(), layout, n: 0, attributes, blend: 6, write_depth: false, compare: 7, cover: false })
     let shadow = c.pipeline(Shape { module, vs: c"vs_quad".as_ptr(), fs: c"fs_shadow".as_ptr(), layout, n: 2, attributes, blend: 6, write_depth: false, compare: 7, cover: false })
     let icon = c.pipeline(Shape { module, vs: c"vs_quad".as_ptr(), fs: c"fs_icon".as_ptr(), layout, n: 2, attributes, blend: 1, write_depth: false, compare: 7, cover: false })
+    let point = c.pipeline(Shape { module, vs: c"vs_point".as_ptr(), fs: c"fs_point".as_ptr(), layout, n: 2, attributes, blend: 1, write_depth: false, compare: 7, cover: false })
     Vk.destroy_shader(c.device, module, 0)
     // copied to (2), sampled (4)
-    let icons = c.picture(RGBA8, ICON_SHEET, ICON_SHEET, 1, 1, 6, COLOUR)
+    let icons = c.picture(RGBA8, ICON_SHEET, ICON_SHEET + POINT_SIDE, 1, 1, 6, COLOUR)
     c.point_image(own_set, 1, icons.view)
     FrontLayer {
         buffer: made.0, memory: made.1, mapped: made.2, at, cap, pool, set, own_layout, own_pool, own_set, layout
-        under, shadow, icon, icons, fresh: true, copies: [], staged: 0, base: Picture { image: 0, memory: 0, view: 0 }, base_size: [0, 0]
+        under, shadow, icon, point, icons, fresh: true, copies: [], staged: 0, base: Picture { image: 0, memory: 0, view: 0 }, base_size: [0, 0]
         base_ok: false, n_index: 0, n_ink: 0
-        how: FrontFrame { shown: false, plane_changed: false, dy: 0.0, seen: 0.0, shadows: 0, icons: 0 }
+        how: FrontFrame { shown: false, plane_changed: false, dy: 0.0, seen: 0.0, shadows: 0, icons: 0, layer: false, points: 0 }
     }
 }
 
@@ -311,38 +348,53 @@ fn Card.draw_front(c: Card) needs { Vk, Mem, std.Unsafe } {
         Vk.draw_instances(c.cb, 3, 1, 0, 255)
         let buffers = keep(c.pad, [f.buffer])
         let quads = keep(c.pad, [f.at[F_QUADS]])
-        if f.how.shadows > 0 {
-            Vk.bind_pipeline(c.cb, 0, f.shadow)
-            Vk.bind_vertices(c.cb, 0, 1, buffers, quads)
-            Vk.draw_instances(c.cb, 6 * f.how.shadows, 1, 0, 0)
-        }
-        // the layer's solids and ink, `dy` px lower than their place
-        let lowered = keep(c.pad, Viewport { x: 0.0, y: c.h.to_f32() + f.how.dy, width: c.w.to_f32(), height: -c.h.to_f32(), minDepth: 0.0, maxDepth: 1.0 })
-        Vk.set_viewport(c.cb, 0, 1, lowered)
-        let both = keep(c.pad, [f.set])
-        Vk.bind_sets(c.cb, 0, c.layout, 0, 1, both, 0, 0)
-        Vk.bind_pipeline(c.cb, 0, c.solid)
-        let offsets = keep(c.pad, [f.at[F_VERTS]])
-        Vk.bind_vertices(c.cb, 0, 1, buffers, offsets)
-        Vk.bind_index(c.cb, f.buffer, f.at[F_INDEX], 1)
-        Vk.draw_indexed(c.cb, f.n_index, 1, 0, 0, 0)
-        Vk.bind_pipeline(c.cb, 0, c.ink)
-        Vk.draw_instances(c.cb, 6, f.n_ink, 0, 0)
-        let whole = keep(c.pad, Viewport { x: 0.0, y: c.h.to_f32(), width: c.w.to_f32(), height: -c.h.to_f32(), minDepth: 0.0, maxDepth: 1.0 })
-        Vk.set_viewport(c.cb, 0, 1, whole)
+        if f.how.layer { c.draw_layer(f.buffer, f.set, f.how.dy, f.n_index, f.n_ink) }
         Vk.bind_sets(c.cb, 0, f.layout, 0, 1, sets, 0, 0)
-        if f.how.icons > 0 {
-            Vk.bind_pipeline(c.cb, 0, f.icon)
-            Vk.bind_vertices(c.cb, 0, 1, buffers, quads)
-            Vk.draw_instances(c.cb, 6 * f.how.icons, 1, 6 * f.how.shadows, 0)
+        if f.how.layer {
+            if f.how.icons > 0 {
+                Vk.bind_pipeline(c.cb, 0, f.icon)
+                Vk.bind_vertices(c.cb, 0, 1, buffers, quads)
+                Vk.draw_instances(c.cb, 6 * f.how.icons, 1, 6 * f.how.shadows, 0)
+            }
+            // rising or settling: the plane over all of it again, as much as the layer is not there yet
+            if f.how.seen < 1.0 {
+                Vk.bind_pipeline(c.cb, 0, f.under)
+                let rest = std.f32.round((1.0 - std.f32.clamp(f.how.seen, 0.0, 1.0)) * 255.0).to_u32()
+                Vk.draw_instances(c.cb, 3, 1, 0, rest)
+            }
         }
-        // rising or settling: the plane over all of it again, as much as the layer is not there yet
-        if f.how.seen < 1.0 {
-            Vk.bind_pipeline(c.cb, 0, f.under)
-            let rest = std.f32.round((1.0 - std.f32.clamp(f.how.seen, 0.0, 1.0)) * 255.0).to_u32()
-            Vk.draw_instances(c.cb, 3, 1, 0, rest)
+        if f.how.points > 0 {
+            Vk.bind_pipeline(c.cb, 0, f.point)
+            Vk.bind_vertices(c.cb, 0, 1, buffers, quads)
+            Vk.draw_instances(c.cb, 6 * f.how.points, 1, 6 * (f.how.shadows + f.how.icons), 0)
         }
     }
+}
+
+/// The layer's shadow, solids and ink, inside the pass.
+fn Card.draw_layer(c: Card, buffer: u64, set: u64, dy: f32, n_index: u32, n_ink: u32) needs { Vk, Mem, std.Unsafe } {
+    let .Some(f) = c.front else { return }
+    let buffers = keep(c.pad, [buffer])
+    let quads = keep(c.pad, [f.at[F_QUADS]])
+    if f.how.shadows > 0 {
+        Vk.bind_pipeline(c.cb, 0, f.shadow)
+        Vk.bind_vertices(c.cb, 0, 1, buffers, quads)
+        Vk.draw_instances(c.cb, 6 * f.how.shadows, 1, 0, 0)
+    }
+    // the layer's solids and ink, `dy` px lower than their place
+    let lowered = keep(c.pad, Viewport { x: 0.0, y: c.h.to_f32() + dy, width: c.w.to_f32(), height: -c.h.to_f32(), minDepth: 0.0, maxDepth: 1.0 })
+    Vk.set_viewport(c.cb, 0, 1, lowered)
+    let both = keep(c.pad, [set])
+    Vk.bind_sets(c.cb, 0, c.layout, 0, 1, both, 0, 0)
+    Vk.bind_pipeline(c.cb, 0, c.solid)
+    let offsets = keep(c.pad, [f.at[F_VERTS]])
+    Vk.bind_vertices(c.cb, 0, 1, buffers, offsets)
+    Vk.bind_index(c.cb, buffer, f.at[F_INDEX], 1)
+    Vk.draw_indexed(c.cb, n_index, 1, 0, 0, 0)
+    Vk.bind_pipeline(c.cb, 0, c.ink)
+    Vk.draw_instances(c.cb, 6, n_ink, 0, 0)
+    let whole = keep(c.pad, Viewport { x: 0.0, y: c.h.to_f32(), width: c.w.to_f32(), height: -c.h.to_f32(), minDepth: 0.0, maxDepth: 1.0 })
+    Vk.set_viewport(c.cb, 0, 1, whole)
 }
 
 fn Card.drop_front(mut c: Card) needs { Vk, Mem, std.Unsafe } {
@@ -353,6 +405,7 @@ fn Card.drop_front(mut c: Card) needs { Vk, Mem, std.Unsafe } {
         Vk.destroy_pipeline(c.device, f.under, 0)
         Vk.destroy_pipeline(c.device, f.shadow, 0)
         Vk.destroy_pipeline(c.device, f.icon, 0)
+        Vk.destroy_pipeline(c.device, f.point, 0)
         Vk.destroy_pipeline_layout(c.device, f.layout, 0)
         Vk.destroy_descriptor_pool(c.device, f.pool, 0)
         Vk.destroy_descriptor_pool(c.device, f.own_pool, 0)

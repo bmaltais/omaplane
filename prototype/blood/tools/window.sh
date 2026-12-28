@@ -1,0 +1,136 @@
+# What the window checks share (tools/bar.sh, tools/pointer.sh): each part of a check runs in a hidden sway of
+# its own, the parts side by side. A check sources this, defines `part_NAME` functions and `entries` (the
+# desktop entries its apps are started by), and ends with:  checks NAME "$@" -- PART...
+# Sourced, not run.
+cd "$(dirname "${BASH_SOURCE[0]}")/.." || exit 1
+here=$PWD
+failed=0
+desk=
+pointer=
+
+say() { echo "$check: $*"; }
+fail() { say "FAILED ($part): $*"; failed=1; }
+entry() { # id, name, command line
+  printf '[Desktop Entry]\nType=Application\nName=%s\nExec=%s\n' "$2" "$3" >"$out/data/applications/$1.desktop"
+}
+
+checks() {
+  check=$1
+  shift
+  if [ -n "${OMAPLANE_HEADLESS:-}" ]; then
+    in_session "$2" "$3"
+    exit "$failed"
+  fi
+  local given=()
+  while [ "$1" != -- ]; do given+=("$1") && shift; done
+  shift
+  out=$(realpath -m "${given[0]:-build/$check}")
+  rm -rf "$out"
+  mkdir -p "$out/data/applications"
+  [ -x build/desk ] || tools/build.sh
+  clang -O1 -I c/gen tools/pointer.c c/gen/wlr-virtual-pointer-protocol.c -lwayland-client -o "$out/pointer"
+  entries
+  local p start=$SECONDS status=0
+  declare -A job
+  for p in "$@"; do
+    mkdir -p "$out/$p/home"
+    nice timeout 100 tools/headless.sh "$here/tools/$check.sh" --in "$out" "$p" >"$out/$p.log" 2>&1 &
+    job[$p]=$!
+  done
+  for p in "$@"; do
+    local s=0
+    wait "${job[$p]}" || s=$?
+    cat "$out/$p.log"
+    [ "$s" = 0 ] || { echo "$check: part $p failed (exit $s)" && status=1; }
+  done
+  echo "$check: in $((SECONDS - start)) s, pictures in $out"
+  [ "$status" = 0 ] && echo "$check: ok"
+  exit "$status"
+}
+
+# ends the program and every app it started, each the leader of a group of its own: a program that is killed
+# does not end them itself
+stop() {
+  [ -n "$desk" ] || return 0
+  local kids k
+  kids=$(pgrep -P "$desk" || true)
+  kill "$desk" 2>/dev/null || true
+  wait "$desk" 2>/dev/null || true
+  for k in $kids; do kill -- "-$k" 2>/dev/null || true; done
+  desk=
+}
+
+in_session() { # out, part
+  out=$1 part=$2 dir=$1/$2
+  export HOME=$dir/home XDG_CONFIG_HOME=$dir/home/.config XDG_CACHE_HOME=$dir/cache XDG_DATA_HOME=$out/data
+  SWAYSOCK=$(find "$OMAPLANE_HEADLESS" -maxdepth 1 -type s -name 'sway-ipc.*' | head -1)
+  export SWAYSOCK
+  trap 'stop; kill $pointer 2>/dev/null || true' EXIT
+  trap 'exit 1' TERM INT
+  mkfifo "$dir/pointer.fifo"
+  "$out/pointer" <"$dir/pointer.fifo" &
+  pointer=$!
+  exec 3>"$dir/pointer.fifo"
+  rm "$dir/pointer.fifo"
+  local s=$SECONDS
+  "part_$part"
+  [ "$failed" = 0 ] && say "ok $part ($((SECONDS - s)) s)"
+  return 0
+}
+
+point() { echo "$*" >&3; sleep 0.07; }
+click() { point "to $1 $2"; point down; point up; }
+double() { click "$1" "$2"; point down; point up; }
+log() { echo "$dir/desk.log"; }
+plane() { grep '^plane' "$dir/desk.log" | tail -1; }
+state() { grep '^state' "$dir/desk.log" | tail -1; }
+frames() { grep -c '^frame' "$dir/desk.log" || true; }
+# waits until no frame has been drawn for 0.3 s, and at least one has been
+settle() {
+  local a b
+  sleep 0.15
+  a=$(frames)
+  for _ in $(seq 33); do
+    sleep 0.3
+    b=$(frames)
+    [ "$a" != "$b" ] || [ "$a" = 0 ] || return 0
+    a=$b
+  done
+  fail "never settled"
+}
+until_() { # what, text the plane line has
+  for _ in $(seq 80); do
+    [[ "$(plane) " == *"$2"* ]] && return 0
+    sleep 0.1
+  done
+  fail "$1: $(plane)"
+}
+logged() { # what, file, extended regular expression
+  for _ in $(seq 80); do
+    grep -qE -- "$3" "$2" 2>/dev/null && return 0
+    sleep 0.1
+  done
+  fail "$1: no '$3' in $(tail -5 "$2" 2>/dev/null | tr '\n' ';')"
+}
+run() {
+  stop
+  : >"$dir/desk.log"
+  build/desk --stats --app-wait 2 "$@" >"$dir/desk.log" 2>&1 &
+  desk=$!
+}
+# field 1..4 (x, y, width, height) of slab $1
+of() { plane | sed "s/.*| $1 [a-z]* at=\(-*[0-9]*\),\(-*[0-9]*\) size=\([0-9]*\)x\([0-9]*\) .*/\\$2/"; }
+# x,y wxh of slab $1
+place() { echo "$(of "$1" 1),$(of "$1" 2) $(of "$1" 3)x$(of "$1" 4)"; }
+middle() { plane | sed 's/.* middle=\([^ ]*\) .*/\1/'; }
+view() { plane | sed 's/.* \(middle=[^ ]* tilt=[^ ]* turn=[^ ]* zoom=[^ ]*\).*/\1/'; }
+# a point of the screen for a point of the plane, straight at zoom 1
+at() {
+  local m
+  m=$(middle)
+  echo "$(($1 - ${m%,*} + 960)) $(($2 - ${m#*,} + 540))"
+}
+# where the view sees the point U V of window number N (from its corner, in its pixels; the bar is above, V < 0)
+seen() { python3 tools/seen.py "$(grep '^apps' "$dir/desk.log" | tail -1)" "$1" "$2" "$3"; }
+# the screen point of U V of slab.1's window, straight at zoom 1
+on1() { at $(($(of slab.1 1) + $1)) $(($(of slab.1 2) + $2)); }

@@ -49,7 +49,10 @@ tools/alive.sh                                                     # the window,
 tools/slab.sh                                                      # apps on slabs, and where each key goes (needs foot)
 tools/front.sh                                                     # the front layer (needs foot)
 tools/actions.sh                                                   # starting, going, back, closing, the wheel
+tools/bar.sh                                                       # title bars and the app that fills the view
 tools/search.sh                                                    # the search, with made-up apps (needs foot)
+tools/pointing.sh                                  # the pointer's shape, ours and an app's (needs foot)
+tools/lying.sh                                     # the pointer lying on the surface, its lag and cost
 tools/speed.sh                                                     # Rust against Blood, about six minutes
 ```
 
@@ -85,6 +88,17 @@ In the window:
 
 With `--stats` each picture handed to the screen prints `frame N` and what changed.
 
+## The pointer
+
+It says what it would do: an open hand on a title bar, closed while it drags; double arrows on the rim, the way
+that side runs; a hand on keys and controls; a closed hand while the ground is dragged, four arrows while the view
+turns. Over an app it is what the app asks for (a shape by name, its own picture, or none).
+
+Seen straight from above and unturned it is your desktop's own pointer. When the view leans or turns it is drawn
+by us, lying on what it points at, with its tip on the point; over the search it is the desktop's again. "Pointer
+lies on the surface" turns that off (`build/desk --change pointer.lies=0`; on to start with). Its pictures come
+from your cursor theme.
+
 ## Actions
 
 Everything that can be done is an action: a name, one line, typed values (`src/act.blood`, the table), done by one
@@ -116,12 +130,18 @@ and `Enter` goes into it. A key goes to one place: the app that has the keys, el
 the page's keys. A slab is a part like the others, named `slab.N` (its window's number), pointed at and focused
 as they are. The board's page does not show the slabs; their apps go on and are there again on the desk.
 
-Every slab has a title bar: icon (for now the name's first letter), name, window title, a maximize key and a close
-key. Drag the bar or the rim to move the app, a corner to resize it (no keys for these two yet). A double click
-on the bar, the maximize key or `app.maximize` makes the app as large as the window and flies straight onto it;
-the same again puts app and view back. `Backspace` is `view.back` when no app has the keys and no field takes it.
-The wheel scrolls the app; `Ctrl` and the wheel, or `Ctrl` and a drag, move the view even over an app. `--times`
-prints what each app frame cost. Closing the window ends the apps.
+Every slab has a title bar: icon (for now the name's first letter), name, window title, a maximize key (once it
+has a window) and a close key. The bar is the slab's own material; the app that has the keys is told by the accent
+on its icon tile and on a line under the bar. Drag the bar to move the app, a side or a corner of the rim to resize
+it (no keys for these two yet). A double click on the bar, the maximize key or `app.maximize` makes the app as
+large as the window and flies straight onto it; the same again puts app and view back. An app can ask for
+maximize, full screen, a move or a resize itself. `Backspace` is `view.back` when no app has the keys and no field
+takes it. The wheel scrolls the app; `Ctrl` and the wheel, or `Ctrl` and a drag, move the view even over an app.
+`--times` prints what each app frame cost. Closing the window ends the apps.
+
+Some apps draw window controls of their own as well (none of this changes your settings): Chromium a close key at
+the end of its tab strip, until "Use system title bar and borders" is on; libadwaita apps their header bar, which is
+part of them; plain GTK 4 windows a title bar, since GTK 4 does not speak `xdg-decoration`.
 
 The desk's shadow falls on an app's picture as it does on the slab under it. "Shadows on apps" says how much:
 0 % a lit screen, which shows none, 100 % a printed sheet; 50 % to start with
@@ -201,6 +221,8 @@ own parts, and the fading quad cut to the search's rectangle.
 | `src/slab.blood`, `spawn.blood` | the slab's solid and rings; starting and ending apps |
 | `src/gpu_apps.blood`, `shaders/app.wgsl` | app pictures on the card: texel for pixel at rest, mip levels else; the shadow on them |
 | `tools/flat.py`, `shade.py` | the check's plain app, and its shadow held against the slab's own |
+| `src/bar.blood`, `large.blood` | the title bar and what lies under a point of a slab; the app that fills the view |
+| `tools/window.sh`, `bar.sh`, `asker.py` | window checks in parts side by side; the bars'; an app that asks by itself |
 | `src/colour.blood`, `palette.blood` | theme colours and accents (OKLCH); the uniform block |
 | `src/geom.blood`, `mesh.blood` | camera and sheets; rounded profiles swept into vertices |
 | `src/scene.blood` | the solid layer's tools: mesh, elements, tiles, hit areas |
@@ -220,6 +242,9 @@ own parts, and the fading quad cut to the search's rectangle.
 | `src/gpu_front.blood`, `shaders/front.wgsl` | the front layer on the card: over a kept picture of the plane, shadow, icons |
 | `src/icon_load.blood`, `front_icons.blood` | PNG and SVG files to pictures, loaded by a thread; the store of them |
 | `tools/shaders.sh` | `../values`' WGSL to SPIR-V inside the program |
+| `src/pointing.blood` | the pointer's shape, and the one lying on the surface |
+| `src/outer_pointer.blood`, `xcursor.blood` | the shape told to the outer compositor; the cursor theme's files |
+| `../host/src/cursor.blood` | what an app asks its pointer to be (`set_cursor`, cursor-shape) |
 | `src/window.blood` | xdg toplevel, pointer, keys, straight on libwayland-client and libxkbcommon |
 | `src/window_tests.blood` | its C structs and protocol lists against the headers and `wayland-scanner` |
 | `tools/pointer.c`, `c/gen` | the checks' virtual pointer (a test tool, still C, with `wayland-scanner` output) |
