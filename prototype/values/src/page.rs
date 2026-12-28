@@ -212,7 +212,9 @@ impl Kit<'_> {
         let h = self.app.anim.value(id, target, st, set);
         let (mut fillet, edge, dome) = (set.round(section, "fillet"), set.round(section, "edge"), set.round(section, "dome"));
         let gap = set.v(section, "gap");
-        let radius = set.corner(section, "radius").min(r.half_least()).max(0.0);
+        // a circle stays one whatever the corners are set to: dials, radios, round keys and thumbs
+        let circle = r.w == r.h && set.v(section, "radius") >= r.half_least();
+        let radius = if circle { r.half_least() } else { set.corner(section, "radius").min(r.half_least()).max(0.0) };
         let (slot, lip) = (set.h(section, "slot"), set.round(section, "lip"));
         let open = (face.z - face.level).abs() < 0.01 && face.token != WELL;
         let mut stand = face.z;
@@ -227,8 +229,13 @@ impl Kit<'_> {
         if gap > 0.0 && open {
             rise = rise.max(0.3);
         }
-        if rise.abs() < 0.05 && dome.abs() < 0.05 {
-            return On { sheet: face.sheet, z: stand + 0.05, obj: 0 };
+        if rise.abs() < 0.05 {
+            // no body: a part with a colour of its own is still painted
+            let on = On { sheet: face.sheet, z: stand + 0.05, obj: 0 };
+            if token != face.token {
+                self.rect(on, r, radius, token);
+            }
+            return on;
         }
         let n = self.frame.mesh.steps();
         let p = profile(rise, fillet, edge, dome, r.half_least(), n);

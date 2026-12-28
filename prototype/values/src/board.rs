@@ -128,9 +128,15 @@ pub fn lettering(st: St) -> u32 {
     }
 }
 
-/// The tint under the pointer, so that pointed is not shown by depth alone.
+/// The tint under the pointer, so that pointed is not shown by depth alone. At low depth a press, which is
+/// else a movement, darkens it too.
 pub fn tint(kit: &mut Kit, on: On, r: Rect, radius: f32, st: St) {
-    if st == St::Pointed {
+    let times = match st {
+        St::Pointed => 1,
+        St::Pressed if kit.set.over(crate::sets::Over::Depth) < 50.0 => 2,
+        _ => 0,
+    };
+    for _ in 0..times {
         kit.rect(on, r, radius, TINT);
     }
 }
@@ -664,7 +670,8 @@ fn floating(kit: &mut Kit, panel: Face) {
     let set = kit.set.clone();
     let slab = |kit: &mut Kit, id: &str, r: Rect, from: &str| {
         let radius = set.corner("floating", "radius");
-        let face = kit.slab(panel, r, radius, set.h("floating", from), set.h("floating", "thickness").max(0.05), set.round("floating", "edge"), RAISED);
+        // at least a hair above the panel, so that it hides what is written under it
+        let face = kit.slab(panel, r, radius, set.h("floating", from).max(0.3), set.h("floating", "thickness").max(0.05), set.round("floating", "edge"), RAISED);
         kit.hot((face.sheet, face.z), id, r, false);
         // at no depth the slab is told from what is under it by its outline
         if set.over(crate::sets::Over::Depth) < 50.0 {

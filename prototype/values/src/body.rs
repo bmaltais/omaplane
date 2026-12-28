@@ -49,6 +49,8 @@ pub fn profile(rise: f32, fillet: f32, edge: f32, dome: f32, half: f32, n: usize
     // neither the edge nor the fillet is larger than the part is high, or than half its width
     let e = edge.min(rise.abs()).min(half * 0.9).max(0.0);
     let f = fillet.min(rise.abs()).min(half).max(0.0);
+    // a dome or dish is never more than the part is high, so it goes flat as the heights do
+    let dome = dome.clamp(-rise.abs() * 0.8, rise.abs() * 0.8);
     // A dished top's rim is the crest of the edge, which the edge then runs down from: what it drops counts
     // as part of the dish, so that the middle lies `dome` under the crest.
     let dished = dome < 0.0 && rise > 0.0;
