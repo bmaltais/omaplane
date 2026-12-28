@@ -8,8 +8,9 @@ namespace desk.ffi
 
 @derive(Copy)
 /// `key`: a keysym (the character, for Latin letters and digits). `mods`: what is held. `x`, `y`: the pointer;
-/// for `WHEEL`, `y` is the notches turned, upwards positive; for `SIZE` the new size.
-pub struct Event { kind: u32, key: u32, mods: u32, x: f32, y: f32 }
+/// for `WHEEL`, `y` is the notches turned, upwards positive; for `SIZE` the new size. `code`: the evdev code of
+/// a key or a button, for what hands input on to another program.
+pub struct Event { kind: u32, key: u32, code: u32, mods: u32, x: f32, y: f32 }
 
 pub const MOTION: u32 = 1
 pub const DOWN: u32 = 2
@@ -23,6 +24,26 @@ pub const LEAVE: u32 = 8
 /// The time asked for is up.
 pub const TIMER: u32 = 9
 pub const WHEEL: u32 = 10
+/// A key let go, by its `code`.
+pub const KEY_UP: u32 = 11
+/// A button other than the left one (`DOWN` and `UP`), by its `code`.
+pub const BUTTON_DOWN: u32 = 12
+pub const BUTTON_UP: u32 = 13
+/// The wheel sideways: `y` notches, rightwards positive.
+pub const HWHEEL: u32 = 14
+/// The keyboard layout changed: `Win.keymap` has it.
+pub const KEYMAP: u32 = 15
+/// The modifiers: `key` held down, `code` latched, `x` locked, `y` the layout.
+pub const MODS: u32 = 16
+/// How held keys repeat: `key` a second, `code` ms before the first.
+pub const REPEATS: u32 = 17
+/// The window no longer has the keyboard.
+pub const KEYS_GONE: u32 = 18
+/// The file given to `Win.watch` has something to read.
+pub const WATCHED: u32 = 19
+
+/// The evdev code of the left button.
+pub const LEFT_BUTTON: u32 = 272
 
 pub const SHIFT: u32 = 1
 pub const CTRL: u32 = 2
@@ -39,6 +60,10 @@ pub service Win {
     /// Asks for a `FRAME` event; the request goes out with the next present.
     fn frame(win: u64)
     fn fullscreen(win: u64, on: bool)
+    /// `next` also wakes, with `WATCHED`, when `fd` is readable (-1: none). Whoever watches must read it.
+    fn watch(win: u64, fd: i32)
+    /// The compositor's keyboard layout as xkb's text; "" before it has said.
+    fn keymap(win: u64) -> str
 }
 
 pub bundle Window = { Win.Wayland, Wl, Xkb, Sys, WlTables }
@@ -49,6 +74,10 @@ pub layer Win.Wayland: Win needs { Wl, Xkb, Sys, WlTables, std.Unsafe } {
         let toplevel = peek(win).toplevel
         let _ = if on { request(toplevel, 11, 0, [0u64]) } else { request(toplevel, 12, 0, []) }
     }
+    fn watch(win: u64, fd: i32) {
+        std.hot.with_box_mut<Wayland, ()>(win, { (mut w: Wayland) -> () => { w.watch = fd } })
+    }
+    fn keymap(win: u64) -> str { keymap_text(win) }
     fn open(w: u32, h: u32) -> u64 { open_window(w, h) }
     fn display(win: u64) -> u64 { peek(win).display }
     fn surface(win: u64) -> u64 { peek(win).surface }
@@ -96,6 +125,7 @@ priv extern service Sys {
     fn mmap(addr: u64, len: u64, prot: i32, flags: i32, fd: i32, offset: i64) -> u64 = "mmap"
     fn munmap(addr: u64, len: u64) -> i32 = "munmap"
     fn close(fd: i32) -> i32 = "close"
+    fn copy_in(@ptr mut to: [u8], from: u64, n: u64) -> u64 = "memcpy"
     fn poll(@ptr mut fds: [u64], n: u64, ms: i32) -> i32 = "poll"
 }
 
@@ -193,6 +223,9 @@ priv struct Wayland {
     /// The key held that repeats (its xkb code, 0: none) and when it does next, ns.
     held: u32
     again: u64
+    /// The layout as text, and another file to wake for (-1: none).
+    text: str
+    watch: i32
     queue: std.VecDeque<Event>
 }
 
@@ -236,7 +269,7 @@ priv fn open_window(width: u32, height: u32) -> u64 needs { Wl, Xkb, Sys, WlTabl
     let win = std.hot.box_new(Wayland {
         display, compositor: 0, surface: 0, wm_base: 0, seat: 0, pointer: 0, keyboard: 0
         xkb: Xkb.context_new(0), keymap: 0, keys: 0, xdg: xdg_tables()
-        w: width, h: height, configured: false, x: 0.0, y: 0.0, toplevel: 0, mods: 0, rate: 25, delay: 600, held: 0, again: 0, queue: std.VecDeque.new()
+        w: width, h: height, configured: false, x: 0.0, y: 0.0, toplevel: 0, mods: 0, rate: 25, delay: 600, held: 0, again: 0, text: "", watch: -1, queue: std.VecDeque.new()
     })
     // wl_display.get_registry
     let registry = request(display, 1, WlTables.registry().raw(), [0u64])
@@ -267,7 +300,7 @@ priv fn open_window(width: u32, height: u32) -> u64 needs { Wl, Xkb, Sys, WlTabl
 }
 
 priv fn next_event(win: u64, ms: i32) -> Event needs { Wl, Xkb, Sys } {
-    let closed = Event { kind: CLOSE, key: 0, mods: 0, x: 0.0, y: 0.0 }
+    let closed = bare(CLOSE)
     while true {
         let waiting = std.hot.with_box_mut<Wayland, Option<Event>>(win, { (mut w: Wayland) -> Option<Event> => w.queue.pop_front() })
         if waiting is .Some(event) { return event }
@@ -278,15 +311,18 @@ priv fn next_event(win: u64, ms: i32) -> Event needs { Wl, Xkb, Sys } {
             continue
         }
         let _ = Wl.flush(display)
-        // one struct pollfd: the file, then POLLIN
+        // struct pollfd: the file, then POLLIN; the compositor's and, when there is one, the watched one
         let fds: Vec<u64> = [Wl.fd(display).to_u64() | (1u64 << 32)]
+        let other = std.hot.with_box<Wayland, i32>(win, { (w: Wayland) -> i32 => w.watch })
+        if other >= 0 { fds.push(other.to_u32().to_u64() | (1u64 << 32)) }
         let again = repeat_due(win)
         let wait = if again == 0 { ms } else {
             let now = std.perf.now_ns()
             let left = if now >= again { 0i32 } else { ((again - now + 999999) / 1000000).to_i32() }
             if ms < 0 { left } else { std.num.min(ms, left) }
         }
-        let ready = Sys.poll(mut fds, 1, wait)
+        let count = fds.len()
+        let ready = Sys.poll(mut fds, count, wait)
         if ready <= 0 {
             Wl.cancel_read(display)
             if ready < 0 { continue }
@@ -295,11 +331,25 @@ priv fn next_event(win: u64, ms: i32) -> Event needs { Wl, Xkb, Sys } {
                 repeat(win)
                 continue
             }
-            return Event { kind: TIMER, key: 0, mods: 0, x: 0.0, y: 0.0 }
+            return bare(TIMER)
         }
-        if Wl.read_events(display) < 0 || Wl.dispatch_pending(display) < 0 { break }
+        if fds[0] >> 48 == 0 {
+            Wl.cancel_read(display)
+        } else if Wl.read_events(display) < 0 || Wl.dispatch_pending(display) < 0 {
+            break
+        }
+        if fds.len() > 1 && fds[1] >> 48 != 0 {
+            std.hot.with_box_mut<Wayland, ()>(win, { (mut w: Wayland) -> () => { w.push(WATCHED, 0, 0.0, 0.0) } })
+        }
     }
     closed
+}
+
+priv fn keymap_text(win: u64) -> str {
+    let .Some(w) = std.hot.try_box_take<Wayland>(win) else { return "" }
+    let text = w.text.clone()
+    let _ = std.hot.try_box_put(win, move w)
+    text
 }
 
 priv fn repeat_due(win: u64) -> u64 {
@@ -309,7 +359,7 @@ priv fn repeat_due(win: u64) -> u64 {
 priv fn repeat(win: u64) needs { Xkb } {
     let .Some(w) = std.hot.try_box_take<Wayland>(win) else { return }
     let sym = Xkb.key_sym(w.keys, w.held)
-    w.queue.push_back(Event { kind: KEY, key: sym, mods: w.mods | REPEAT, x: w.x, y: w.y })
+    w.queue.push_back(Event { kind: KEY, key: sym, code: w.held - 8, mods: w.mods | REPEAT, x: w.x, y: w.y })
     // a late one does not bring a burst after it
     let step = 1000000000u64 / w.rate.to_u64()
     w.again = std.num.max(w.again + step, std.perf.now_ns() + step / 2)
@@ -321,8 +371,15 @@ fn Wayland.push(mut w: Wayland, kind: u32, key: u32, x: f32, y: f32) {
     if kind == MOTION && w.queue.back() is .Some(last) && last.kind == MOTION {
         let _ = w.queue.pop_back()
     }
-    if w.queue.len() < 256 { w.queue.push_back(Event { kind, key, mods: w.mods, x, y }) }
+    w.push_code(kind, key, 0u32, x, y)
 }
+
+fn Wayland.push_code(mut w: Wayland, kind: u32, key: u32, code: u32, x: f32, y: f32) {
+    // long enough that no release is lost while a picture is drawn
+    if w.queue.len() < 1024 { w.queue.push_back(Event { kind, key, code, mods: w.mods, x, y }) }
+}
+
+fn bare(kind: u32) -> Event { Event { kind, key: 0, code: 0, mods: 0, x: 0.0, y: 0.0 } }
 
 // Events.
 
@@ -377,28 +434,34 @@ fn Wayland.event(mut w: Wayland, win: u64, kind: u64, proxy: u64, opcode: u32, a
             w.push(MOTION, 0, w.x, w.y)
         } else if opcode == 1 {
             w.push(LEAVE, 0, 0.0, 0.0)
-        } else if opcode == 3 && uint(args, 2) == 0x110 {
-            // the left button
-            w.push(if uint(args, 3) != 0 { DOWN } else { UP }, 0, w.x, w.y)
+        } else if opcode == 3 {
+            let button = uint(args, 2)
+            let down = uint(args, 3) != 0
+            let kind = if button == LEFT_BUTTON { if down { DOWN } else { UP } } else { if down { BUTTON_DOWN } else { BUTTON_UP } }
+            w.push_code(kind, 0, button, w.x, w.y)
         } else if opcode == 4 && uint(args, 1) == 0 {
             // the wheel: 15 to a notch, downwards positive
             w.push(WHEEL, 0, w.x, -fixed(args, 2) / 15.0)
+        } else if opcode == 4 && uint(args, 1) == 1 {
+            w.push(HWHEEL, 0, w.x, fixed(args, 2) / 15.0)
         }
     } else if kind == KEYBOARD {
         if opcode == 0 {
             w.load_keymap(uint(args, 0), int(args, 1), uint(args, 2))
         } else if opcode == 2 {
             w.held = 0
+            w.push(KEYS_GONE, 0, 0.0, 0.0)
         } else if opcode == 3 && w.keys != 0 {
             let code = uint(args, 2) + 8
             if uint(args, 3) != 0 {
-                w.push(KEY, Xkb.key_sym(w.keys, code), w.x, w.y)
+                w.push_code(KEY, Xkb.key_sym(w.keys, code), code - 8, w.x, w.y)
                 if Xkb.key_repeats(w.keymap, code) != 0 {
                     w.held = code
                     w.again = std.perf.now_ns() + w.delay.to_u64() * 1000000
                 }
-            } else if w.held == code {
-                w.held = 0
+            } else {
+                if w.held == code { w.held = 0 }
+                w.push_code(KEY_UP, 0, code - 8, w.x, w.y)
             }
         } else if opcode == 4 && w.keys != 0 {
             let _ = Xkb.update_mask(w.keys, uint(args, 1), uint(args, 2), uint(args, 3), 0, 0, uint(args, 4))
@@ -406,9 +469,12 @@ fn Wayland.event(mut w: Wayland, win: u64, kind: u64, proxy: u64, opcode: u32, a
             let shift = Xkb.mod_active(w.keys, c"Shift", 8) > 0
             let ctrl = Xkb.mod_active(w.keys, c"Control", 8) > 0
             w.mods = (if shift { SHIFT } else { 0 }) | (if ctrl { CTRL } else { 0 })
+            // the masks are small, so a float holds them
+            w.push_code(MODS, uint(args, 1), uint(args, 2), uint(args, 3).to_f32(), uint(args, 4).to_f32())
         } else if opcode == 5 {
             w.rate = uint(args, 0)
             w.delay = uint(args, 1)
+            w.push_code(REPEATS, w.rate, w.delay, 0.0, 0.0)
         }
     } else if kind == CALLBACK {
         Wl.destroy(proxy)
@@ -461,6 +527,15 @@ fn Wayland.load_keymap(mut w: Wayland, format: u32, fd: i32, size: u32) needs { 
         w.keys = 0
     }
     w.keymap = Xkb.keymap_new(w.xkb, map, 1, 0)
+    // the text without its NUL
+    let bytes: Vec<u8> = Vec.filled(if size > 1 { size.to_u64() - 1 } else { 0u64 }, 0u8)
+    let count = bytes.len()
+    let _ = Sys.copy_in(mut bytes, map, count)
     let _ = Sys.munmap(map, size.to_u64())
+    let text: str = try { std.text.from_utf8(bytes)? } catch { std.Malformed { .. } => "" }
+    if text != w.text {
+        w.text = text
+        w.push(KEYMAP, 0, 0.0, 0.0)
+    }
     if w.keymap != 0 { w.keys = Xkb.state_new(w.keymap) }
 }
