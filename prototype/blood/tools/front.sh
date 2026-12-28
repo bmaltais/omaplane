@@ -257,5 +257,6 @@ term)
 esac
 grep -i 'error\|panic' "$out/desk.log" | head -5 || true
 kill -0 "$desk" 2>/dev/null || fail "the program ended: $(tail -5 "$out/desk.log")"
+grep 'VUID-\|SYNC-\|Validation \(Error\|Warning\)' "$out/desk.log" && fail "validation messages"
 [ "$failed" = 0 ] && say "ok"
 exit "$failed"

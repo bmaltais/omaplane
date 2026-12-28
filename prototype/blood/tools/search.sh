@@ -55,6 +55,8 @@ stop() {
   wait "$desk" 2>/dev/null || true
   for k in $kids; do kill -- "-$k" 2>/dev/null || true; done
   desk=
+  grep 'VUID-\|SYNC-\|Validation \(Error\|Warning\)' "$out/desk.log" && fail "validation messages"
+  return 0
 }
 # shellcheck disable=SC2086  # the ids are words
 trap 'stop; kill $pointer $outside 2>/dev/null || true' EXIT
@@ -286,5 +288,6 @@ has search "4 rows, chosen 0 [Gamma Tool] Start | Gamma Tool (Start) | Bravo Not
 
 grep -i 'panic\|cannot\|not kept' "$out/desk.log" | head -3 || true
 kill -0 "$desk" 2>/dev/null || fail "the program ended: $(tail -5 "$out/desk.log")"
+stop
 [ "$failed" = 0 ] && say "ok"
 exit "$failed"

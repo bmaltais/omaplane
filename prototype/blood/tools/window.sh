@@ -59,6 +59,8 @@ stop() {
   wait "$desk" 2>/dev/null || true
   for k in $kids; do kill -- "-$k" 2>/dev/null || true; done
   desk=
+  grep 'VUID-\|SYNC-\|Validation \(Error\|Warning\)' "$dir/desk.log" && fail "validation messages"
+  return 0
 }
 
 in_session() { # out, part
@@ -75,6 +77,7 @@ in_session() { # out, part
   rm "$dir/pointer.fifo"
   local s=$SECONDS
   "part_$part"
+  stop
   [ "$failed" = 0 ] && say "ok $part ($((SECONDS - s)) s)"
   return 0
 }
