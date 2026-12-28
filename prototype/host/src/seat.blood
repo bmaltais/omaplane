@@ -84,8 +84,14 @@ pub fn Host.apply_command(mut h: Host, c: host.api.Command) needs { host.wire.Wi
         .Button { code, down } => h.button(code, down)
         .Wheel { dx, dy } => h.wheel(dx, dy)
         .Key { code, down } => h.key(code, down)
+        .Mods { depressed, latched, locked, group } => h.given_mods(host.wire.Mods { depressed, latched, locked, group })
+        .Repeat { rate, delay } => h.repeat_as(rate, delay)
         .Focus { win } => {
-            if h.window(win) is .Some(w) { h.keyboard(h.windows[w].surface) }
+            if win == 0 {
+                h.keyboard(0u64)
+            } else if h.window(win) is .Some(w) {
+                h.keyboard(h.windows[w].surface)
+            }
         }
         .Resize { win, w, h: height } => {
             if h.window(win) is .Some(i) {
@@ -261,7 +267,7 @@ fn Host.modifiers(mut h: Host, k: u64) needs { host.wire.Wire } {
 fn Host.new_keyboard(mut h: Host, k: u64) needs { host.wire.Wire } {
     let res = h.res_of(k)
     host.wire.Wire.keymap(res, 0u32, h.keymap)
-    if h.version_of(k) >= 4 { h.send(k, 5u32, [.Int(25i32), .Int(600i32)]) }
+    if h.version_of(k) >= 4 { h.send(k, 5u32, [.Int(h.rate.to_i32()), .Int(h.delay.to_i32())]) }
     if h.devices(h.keyboard_on, host.wire.KEYBOARD).contains(k) { h.keyboard_enter(k) }
 }
 
@@ -286,15 +292,50 @@ fn Host.keyboard(mut h: Host, surface: u64) needs { host.wire.Wire } {
 fn Host.key(mut h: Host, code: u32, down: bool) needs { host.wire.Wire } {
     if code > 767 || h.keys.contains(code) == down { return }
     if down { h.keys.push(code) } else { h.keys.retain { k => k != code } }
-    let mods = host.wire.Wire.key(h.xkb, code, down)
-    let changed = mods != h.mods
-    h.mods = mods
+    let changed = false
+    if !h.mods_given {
+        let mods = host.wire.Wire.key(h.xkb, code, down)
+        changed = mods != h.mods
+        h.mods = mods
+    }
     let now = h.millis()
     let serial = h.stamp()
     for k in h.devices(h.keyboard_on, host.wire.KEYBOARD) {
         h.send(k, 3u32, [.Uint(serial), .Uint(now), .Uint(code), .Uint(if down { 1u32 } else { 0u32 })])
         if changed { h.modifiers(k) }
     }
+}
+
+/// The modifiers from the drawer's compositor: the app with the keys hears of a change.
+fn Host.given_mods(mut h: Host, mods: host.wire.Mods) needs { host.wire.Wire } {
+    let changed = mods != h.mods
+    h.mods = mods
+    h.mods_given = true
+    if !changed { return }
+    for k in h.devices(h.keyboard_on, host.wire.KEYBOARD) { h.modifiers(k) }
+}
+
+fn Host.repeat_as(mut h: Host, rate: u32, delay: u32) needs { host.wire.Wire } {
+    if h.rate == rate && h.delay == delay { return }
+    h.rate = std.num.min(rate, 1000u32)
+    h.delay = std.num.min(delay, 60000u32)
+    for o in h.every(host.wire.KEYBOARD) {
+        if h.version_of(o) >= 4 { h.send(o, 5u32, [.Int(h.rate.to_i32()), .Int(h.delay.to_i32())]) }
+    }
+}
+
+/// All objects of one kind, of every app.
+fn Host.every(h: Host, kind: u32) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for o in h.objects { if o.kind == kind { out.push(o.id) } }
+    out
+}
+
+/// The drawer's own keyboard layout, as xkb's text: every keyboard of every app gets it, and those made later.
+pub fn Host.set_keymap(mut h: Host, text: str) needs { host.wire.Wire } {
+    if text.is_empty() || text == h.keymap { return }
+    h.keymap = text.clone()
+    for k in h.every(host.wire.KEYBOARD) { host.wire.Wire.keymap(h.res_of(k), 0u32, h.keymap) }
 }
 
 // What the drawer asks about windows.

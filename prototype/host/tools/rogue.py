@@ -5,7 +5,7 @@ import array, mmap, os, socket, struct, sys
 
 s = socket.socket(socket.AF_UNIX)
 s.settimeout(3)
-s.connect(os.path.join(os.environ["XDG_RUNTIME_DIR"], "omaplane-host"))
+s.connect(os.path.join(os.environ["XDG_RUNTIME_DIR"], os.environ.get("OMAPLANE_SOCKET", "omaplane-host")))
 last = 1
 
 
