@@ -3,7 +3,8 @@
 ///
 /// While the layer is shown the plane is drawn into `base` (one sample a pixel) and only when it changed; each
 /// picture is then `base`, the shadow, the layer's solids and ink, its icons, and while it rises or settles
-/// `base` once more, over all of it, fading out. Nothing here exists until the first call.
+/// `base` once more, over all of it, fading out. The layer is made with the card; `base` when first shown, and
+/// without room for it the plane is drawn straight into the picture and the layer over it, with no fade.
 namespace desk.ffi
 
 /// A corner of a quad of front.wgsl: `a`: clip x, y and a place in it; `b`: what the quad's kind needs.
@@ -19,8 +20,6 @@ pub struct FrontFrame { shown: bool, plane_changed: bool, dy: f32, seen: f32, sh
 pub service Front {
     /// The picture of icon slot `slot`: `ICON_PX` square, `r g b a`, alpha multiplied in.
     fn icon(g: u64, slot: u32, pixels: [u8])
-    /// Makes the layer now, which takes tens of ms: not in the middle of a movement.
-    fn ready(g: u64)
     /// The lying pointer's picture: `w` by `h` of `b g r a`, alpha multiplied in.
     fn point(g: u64, w: u32, h: u32, pixels: [u8])
     fn globals(g: u64, v: [f32])
@@ -57,12 +56,6 @@ pub layer Front.Vulkan: Front needs { Vk, Mem, FrontMem, ShowMem, std.sys.Stdio,
             imageSubresource: [COLOUR, 0, 0, 1], imageOffset: [at[0] - 1, at[1] - 1, 0], imageExtent: [ICON_PITCH, ICON_PITCH, 1]
         })
         f.staged += bytes
-        c.front = .Some(move f)
-        let _ = std.hot.try_box_put(g, move c)
-    }
-    fn ready(g: u64) {
-        let .Some(c) = std.hot.try_box_take<Card>(g) else { return }
-        let f = c.front_layer()
         c.front = .Some(move f)
         let _ = std.hot.try_box_put(g, move c)
     }
@@ -228,7 +221,7 @@ fn Card.front_layer(mut c: Card) -> FrontLayer needs { Vk, Mem, std.sys.Stdio, s
         at.push(size)
         size += (n + 255) / 256 * 256
     }
-    let made = c.mapped_buffer(size, 241, 7, 6)
+    let made = c.mapped_buffer(size, 241, 7, 6) ?? c.full_at_start((0u64, 0u64, 0u64))
 
     let pool = c.binding_pool()
     let set = c.new_set(pool, c.set_layout)
@@ -272,8 +265,9 @@ fn Card.front_layer(mut c: Card) -> FrontLayer needs { Vk, Mem, std.sys.Stdio, s
     let icon = c.pipeline(Shape { module, vs: c"vs_quad".as_ptr(), fs: c"fs_icon".as_ptr(), layout, n: 2, attributes, blend: 1, write_depth: false, compare: 7, cover: false })
     let point = c.pipeline(Shape { module, vs: c"vs_point".as_ptr(), fs: c"fs_point".as_ptr(), layout, n: 2, attributes, blend: 1, write_depth: false, compare: 7, cover: false })
     Vk.destroy_shader(c.device, module, 0)
+    if under == 0 || shadow == 0 || icon == 0 || point == 0 { c.full_at_start(()) }
     // copied to (2), sampled (4)
-    let icons = c.picture(RGBA8, ICON_SHEET, ICON_SHEET + POINT_SIDE, 1, 1, 6, COLOUR)
+    let icons = c.picture(RGBA8, ICON_SHEET, ICON_SHEET + POINT_SIDE, 1, 1, 6, COLOUR) ?? c.full_at_start(Picture { image: 0, memory: 0, view: 0 })
     c.point_image(own_set, 1, icons.view)
     FrontLayer {
         buffer: made.0, memory: made.1, mapped: made.2, at, cap, pool, set, own_layout, own_pool, own_set, layout
@@ -323,7 +317,7 @@ fn Card.flush_icons(mut c: Card, mut f: FrontLayer) needs { Vk, Mem, std.sys.Std
     reset(c.pad)
     c.start()
     c.record_icons(mut f)
-    c.submit(0, 0)
+    let _ = c.submit(0, 0)
     c.idle()
 }
 
@@ -333,30 +327,46 @@ fn Card.front_shown(c: Card) -> bool {
 }
 
 /// The picture with the front layer over the plane: the plane into `base` if it is not there as it is, then
-/// one pass of `base` and the layer into `view`.
+/// one pass of `base` and the layer into `view`. With no room for `base`: the plane into `view`, its samples
+/// kept, and the layer over those.
 fn Card.under_front(mut c: Card, view: u64, canvas: [f32; 4]) needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
     let f = c.front_layer()
     c.record_icons(mut f)
     if f.base_size[0] != c.w || f.base_size[1] != c.h {
         // the card is idle: a picture is drawn only then
         c.drop_picture(f.base)
-        // drawn into (16), sampled (4)
-        f.base = c.picture(c.format, c.w, c.h, 1, 1, 20, COLOUR)
-        f.base_size = [c.w, c.h]
+        f.base = Picture { image: 0, memory: 0, view: 0 }
+        f.base_size = [0, 0]
         f.base_ok = false
-        c.point_image(f.own_set, 0, f.base.view)
+        if c.may(BASE, c.w, c.h) {
+            // drawn into (16), sampled (4)
+            if c.picture(c.format, c.w, c.h, 1, 1, 20, COLOUR) is .Some(base) {
+                f.base = base
+                f.base_size = [c.w, c.h]
+                c.point_image(f.own_set, 0, base.view)
+            } else {
+                c.refuse(BASE, c.w, c.h, "the picture kept under the search (the plane is drawn each time)")
+            }
+        }
     }
-    if !f.base_ok || c.solid_changed {
+    let kept = f.base.image != 0
+    if kept && (!f.base_ok || c.solid_changed) {
         reset(c.pad)
         c.turn(f.base.image, COLOUR, UNDEFINED, COLOUR_TARGET)
-        c.plane(f.base.view, canvas)
+        c.plane(f.base.view, canvas, false)
         c.turn(f.base.image, COLOUR, COLOUR_TARGET, GENERAL)
         f.base_ok = true
     }
     c.front = .Some(move f)
-    c.turn(c.msaa.image, COLOUR, UNDEFINED, COLOUR_TARGET)
+    if kept {
+        c.turn(c.msaa.image, COLOUR, UNDEFINED, COLOUR_TARGET)
+    } else {
+        c.plane(view, canvas, true)
+        // the layer's pass goes on from the plane's samples and writes `view` again
+        c.after_all()
+    }
     c.turn(c.depth.image, DEPTH, UNDEFINED, DEPTH_TARGET)
-    c.pass(Pass { view: c.msaa.view, resolve: view, canvas, load: CLEAR, store: DISCARD, depth_load: CLEAR, depth_store: DISCARD, solid: false, ink: false, front: true })
+    c.pass(Pass { view: c.msaa.view, resolve: view, canvas, load: if kept { CLEAR } else { LOAD }, store: DISCARD, depth_load: CLEAR, depth_store: DISCARD, solid: false, ink: false, front: true })
     // the depth of the kept solid layer is gone
     c.still_ok = false
 }
@@ -366,9 +376,12 @@ fn Card.draw_front(c: Card) needs { Vk, Mem, std.Unsafe } {
     if c.front is .Some(f) {
         let sets = keep(c.pad, [f.own_set])
         Vk.bind_sets(c.cb, 0, f.layout, 0, 1, sets, 0, 0)
-        // the plane, all of it: the instance says how strongly, in 255ths
-        Vk.bind_pipeline(c.cb, 0, f.under)
-        Vk.draw_instances(c.cb, 3, 1, 0, 255)
+        // the plane, all of it, unless its samples are there already: the instance says how strongly, in 255ths
+        let kept = f.base.image != 0
+        if kept {
+            Vk.bind_pipeline(c.cb, 0, f.under)
+            Vk.draw_instances(c.cb, 3, 1, 0, 255)
+        }
         let buffers = keep(c.pad, [f.buffer])
         let quads = keep(c.pad, [f.at[F_QUADS]])
         if f.how.layer { c.draw_layer(f.buffer, f.set, f.how.dy, f.n_index, f.n_ink) }
@@ -380,7 +393,7 @@ fn Card.draw_front(c: Card) needs { Vk, Mem, std.Unsafe } {
                 Vk.draw_instances(c.cb, 6 * f.how.icons, 1, 6 * f.how.shadows, 0)
             }
             // rising or settling: the plane over all of it again, as much as the layer is not there yet
-            if f.how.seen < 1.0 {
+            if kept && f.how.seen < 1.0 {
                 Vk.bind_pipeline(c.cb, 0, f.under)
                 let rest = std.f32.round((1.0 - std.f32.clamp(f.how.seen, 0.0, 1.0)) * 255.0).to_u32()
                 Vk.draw_instances(c.cb, 3, 1, 0, rest)
