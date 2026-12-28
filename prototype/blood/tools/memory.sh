@@ -4,7 +4,7 @@
 # hidden sways side by side:
 #   apps  the start (ends with a plain sentence); then with vkcube drawing on the card all along: apps that start
 #         while it is full (a picture from memory, one from the card) and one asked for a larger picture
-#   desk  the search, the first lean, a window resize, a glowing cube; at rest only the slow retry
+#   desk  the search, the first lean, a window resize, its swapchain, a glowing cube; at rest only the slow retry
 # Pictures and logs go to OUT (build/memory). Under tools/validate.sh the layer's messages are shown at the end.
 #   tools/memory.sh [OUT]
 set -euo pipefail
@@ -216,6 +216,20 @@ else
   until_ "the new size once there is room" bash -c "[ \$(grim -g '20,20 1x1' -t ppm - | magick - -format '%[hex:p{0,0}]' info:) != $before ]"
   grim "$out/resize-room.png"
   say "resize: corner $before with the old size, $(pixel 20 20) with the new"
+
+  # the three targets pass and the window's swapchain is refused, which takes the old one with it
+  full 3
+  swaymsg -q output HEADLESS-1 resolution 1920x1080
+  sleep 1
+  alive "a refused swapchain"
+  resting 3 "without a swapchain"
+  said "the window's pictures"
+  a=$(frames)
+  room
+  until_ "a picture once there is room for the swapchain" bash -c "[ \$(grep -c '^frame' '$out/desk.log') -gt $a ]"
+  sleep 0.5
+  [ "$(pixel 20 20)" != 000000 ] || fail "the screen is black after the swapchain came back"
+  say "swapchain: refused, then made"
 
   # a glowing cube, its pipelines refused from the third on: nothing half made stays, the desk draws as before
   press /
