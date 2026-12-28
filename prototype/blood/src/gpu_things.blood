@@ -1,6 +1,7 @@
 /// Lamps and things on the card: what they are sent (shaders/lamp.wgsl's Room, shaders/thing.wgsl's Bodies), the
 /// second set of pipelines that draws while a lamp is on, and the things themselves, over the two layers and the
-/// apps. Nothing of this exists until a lamp or a thing does, and without a lamp the first pipelines draw.
+/// apps. Nothing of this exists until a lamp or a thing does, and without a lamp the first pipelines draw; so
+/// they do when there is no room for these, and the things are not seen.
 namespace desk.ffi
 
 /// The bytes of the two blocks (thing_light.blood packs them).
@@ -32,33 +33,46 @@ pub layer Things.Vulkan: Things needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
 @derive(Copy)
 struct LampPipes { solid: u64 = 0, ink: u64 = 0, body: u64 = 0, shadow: u64 = 0, apps: AppPipes = AppPipes {} }
 
-/// Makes what this picture needs and does not have.
+/// Whether the lamps' pipelines draw.
+fn Card.lit(c: Card) -> bool { c.lamps && c.lamp.solid != 0 }
+
+/// Makes what this picture needs and does not have: all of it or, when there is no room, none.
 fn Card.ready_lamps(mut c: Card) needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
-    if !c.lamps && c.n_things == 0 { return }
-    if c.lamp.solid == 0 {
-        let layers = c.layer_pipelines(SOLID_LAMP_SPV, INK_LAMP_SPV)
-        c.lamp.solid = layers.0
-        c.lamp.ink = layers.1
-        reset(c.pad)
-        let module = c.shader(THING_SPV)
-        // over what is there, tested against the solid layer's depth, which they leave as it is
-        let shape = Shape { module, vs: c"vs_thing".as_ptr(), fs: c"fs_thing".as_ptr(), layout: c.layout, n: 0, attributes: solid_attributes(), blend: 6, write_depth: false, compare: 6, cover: false }
-        c.lamp.body = c.pipeline(shape)
-        c.lamp.shadow = c.pipeline(Shape { vs: c"vs_shadow".as_ptr(), fs: c"fs_shadow".as_ptr(), ..shape })
-        Vk.destroy_shader(c.device, module, 0)
-    }
-    if c.lamp.apps.under == 0 {
-        if c.apps is .Some(a) {
-            let layout = a.layout
-            let lit = c"vs_app_lit".as_ptr()
-            c.lamp.apps = c.app_pipelines(APP_LAMP_SPV, layout, [lit, c"fs_app_lamp".as_ptr(), lit, c"fs_app_lit_lamp".as_ptr()])
+    if (!c.lamps && c.n_things == 0) || c.lamp.solid != 0 || !c.may(LAMPS, 0, 0) { return }
+    let .Some(a) = c.apps else { return }
+    let layout = a.layout
+    let layers = c.layer_pipelines(SOLID_LAMP_SPV, INK_LAMP_SPV)
+    reset(c.pad)
+    let module = c.shader(THING_SPV)
+    // over what is there, tested against the solid layer's depth, which they leave as it is
+    let shape = Shape { module, vs: c"vs_thing".as_ptr(), fs: c"fs_thing".as_ptr(), layout: c.layout, n: 0, attributes: solid_attributes(), blend: 6, write_depth: false, compare: 6, cover: false }
+    let body = c.pipeline(shape)
+    let shadow = c.pipeline(Shape { vs: c"vs_shadow".as_ptr(), fs: c"fs_shadow".as_ptr(), ..shape })
+    Vk.destroy_shader(c.device, module, 0)
+    let lit = c"vs_app_lit".as_ptr()
+    let apps = c.app_pipelines(APP_LAMP_SPV, layout, [lit, c"fs_app_lamp".as_ptr(), lit, c"fs_app_lit_lamp".as_ptr()])
+    let made = LampPipes { solid: layers.0, ink: layers.1, body, shadow, apps }
+    for pipeline in made.all() {
+        if pipeline == 0 {
+            c.destroy_pipes(made)
+            c.refuse(LAMPS, 0, 0, "the lamps and the things")
+            return
         }
+    }
+    c.lamp = made
+}
+
+fn LampPipes.all(p: LampPipes) -> [u64; 8] { [p.solid, p.ink, p.body, p.shadow, p.apps.under, p.apps.over, p.apps.under_lit, p.apps.over_lit] }
+
+fn Card.destroy_pipes(c: Card, p: LampPipes) needs { Vk } {
+    for pipeline in p.all() {
+        if pipeline != 0 { Vk.destroy_pipeline(c.device, pipeline, 0) }
     }
 }
 
 /// The things that are seen: their shadows on the ground, then their bodies, the farthest first.
 fn Card.draw_things(c: Card) needs { Vk, Mem, std.Unsafe } {
-    if c.n_things == 0 { return }
+    if c.n_things == 0 || c.lamp.body == 0 { return }
     let desk = keep(c.pad, [c.set])
     Vk.bind_sets(c.cb, 0, c.layout, 0, 1, desk, 0, 0)
     Vk.bind_pipeline(c.cb, 0, c.lamp.shadow)
@@ -68,9 +82,6 @@ fn Card.draw_things(c: Card) needs { Vk, Mem, std.Unsafe } {
 }
 
 fn Card.drop_lamps(mut c: Card) needs { Vk } {
-    let p = c.lamp
-    for pipeline in [p.solid, p.ink, p.body, p.shadow, p.apps.under, p.apps.over, p.apps.under_lit, p.apps.over_lit] {
-        if pipeline != 0 { Vk.destroy_pipeline(c.device, pipeline, 0) }
-    }
+    c.destroy_pipes(c.lamp)
     c.lamp = LampPipes {}
 }

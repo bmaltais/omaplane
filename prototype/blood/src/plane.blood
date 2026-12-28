@@ -63,6 +63,8 @@ struct Slab {
     phase: Phase
     /// When it was started (std.perf time, ns).
     since: u64
+    /// Its picture found no room on the card: the last one stays, and it says so.
+    full: bool = false
 }
 
 struct Plane {
@@ -92,6 +94,8 @@ struct Plane {
     seen: u64 = 0
     /// Something of an app was sent to the card that no frame has shown yet.
     pending: bool = false
+    /// A picture of some app found no room on the card.
+    waiting: bool = false
     /// The windows that were in sight when a frame was last shown (sight.blood).
     sighted: Vec<u32> = []
     /// The windows out of sight that get callbacks for a moment, and until when (std.perf time, ns).
@@ -208,6 +212,7 @@ fn Plane.sync(mut pl: Plane, g: u64, near: [f32; 2], aspect: f32, desk_at: desk.
     let sizes: Vec<(u32, i64, i64)> = []
     let keys: Vec<u64> = []
     let refused: Vec<u64> = []
+    let waiting = false
     for n in 0..wins.len() {
         let win = wins[n]
         let scene = h.scene(win)
@@ -288,6 +293,7 @@ fn Plane.sync(mut pl: Plane, g: u64, near: [f32; 2], aspect: f32, desk_at: desk.
             out.solid = true
         }
         let layers: Vec<Layer> = []
+        let full = false
         for l in scene.layers {
             let .Some(k) = h.surface_index(l.surface) else { continue }
             let pw = h.surfaces[k].picture.w.to_u32()
@@ -295,17 +301,26 @@ fn Plane.sync(mut pl: Plane, g: u64, near: [f32; 2], aspect: f32, desk_at: desk.
             let c = h.surfaces[k].picture.changed
             let part: [u32; 4] = [c.x.to_u32(), c.y.to_u32(), c.w.to_u32(), c.h.to_u32()]
             let flipped = false
+            let sent: desk.ffi.Sent = .Yes
             if h.surfaces[k].picture.hold is .Some(hold) {
                 // on the card: the app's own memory is shown, nothing is sent
                 let .Some(buffer) = h.buffer(hold.buffer) else { continue }
                 flipped = h.flipped(hold.buffer)
-                if !desk.ffi.Imports.show(g, l.surface, buffer) {
-                    refused.push(hold.buffer)
-                    continue
-                }
+                sent = desk.ffi.Imports.show(g, l.surface, buffer)
+                if sent == .No { refused.push(hold.buffer) }
             } else {
                 let px: [u8] = h.surfaces[k].picture.pixels
-                if !desk.ffi.Shows.picture(g, l.surface, pw, ph, px, part[0], part[1], part[2], part[3]) { continue }
+                sent = desk.ffi.Shows.picture(g, l.surface, pw, ph, px, part[0], part[1], part[2], part[3])
+            }
+            if sent == .No { continue }
+            if sent == .Full {
+                // no room for it: the last picture stays as it was, and this is tried again (`retry`)
+                full = true
+                keys.push(l.surface)
+                for old in pl.slabs[at].layers { if old.surface == l.surface { layers.push(old) } }
+                continue
+            }
+            if h.surfaces[k].picture.hold.is_none() {
                 pl.sent += part[2].to_u64() * part[3].to_u64() * 4
                 // it is on the card: not sent again while its app, out of sight, is not told so
                 h.surfaces[k].picture.changed = host.core.Rect { x: 0, y: 0, w: 0, h: 0 }
@@ -314,6 +329,11 @@ fn Plane.sync(mut pl: Plane, g: u64, near: [f32; 2], aspect: f32, desk_at: desk.
             layers.push(Layer { surface: l.surface, x: l.x, y: l.y, w: l.w.to_i64(), h: l.h.to_i64(), popup: l.popup, pw, ph, src: l.src, flipped })
         }
         pl.slabs[at].layers = move layers
+        if pl.slabs[at].full != full {
+            pl.slabs[at].full = full
+            out.words = true
+        }
+        waiting = waiting || full
         if pl.is_large(id) { pl.place_large() }
     }
     for buffer in refused { h.import_failed(buffer) }
@@ -325,6 +345,7 @@ fn Plane.sync(mut pl: Plane, g: u64, near: [f32; 2], aspect: f32, desk_at: desk.
     if !gone.is_empty() { desk.ffi.Imports.forget(g, gone) }
     // what releasing changed needs no new picture
     pl.seen = h.changes
+    pl.waiting = waiting
     apps.put(move h)
     for s in sizes { pl.command(.Resize { win: s.0, w: s.1.to_u64().to_u32(), h: s.2.to_u64().to_u32() }) }
     apps.flush()
@@ -341,6 +362,11 @@ fn Plane.sync(mut pl: Plane, g: u64, near: [f32; 2], aspect: f32, desk_at: desk.
     if kept.len() != before { out.solid = true }
     pl.slabs = move kept
     out
+}
+
+/// The pictures there was no room for are asked for again by the next `sync`.
+fn Plane.retry(mut pl: Plane) {
+    if pl.waiting { pl.seen = std.u64.MAX }
 }
 
 /// A frame with the apps' latest pictures is on its way: the apps in sight may draw the next. One that has just

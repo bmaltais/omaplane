@@ -61,6 +61,8 @@ fn Page.event(mut p: Page, win: u64, ev: desk.ffi.Event) needs { desk.ffi.Win, h
 
 /// Between two pictures of a moving thing, ns.
 const THING_PERIOD: u64 = 16000000
+/// Between two tries at what the card had no room for, ns.
+const RETRY_PERIOD: u64 = 2000000000
 
 /// The loop, with the thread that loads the front layer's icons beside it.
 fn live_front(mut p: Page, o: Opts) needs { desk.ffi.Things, desk.ffi.Pointer, std.tasks.Tasks, std.sys.Env, desk.ffi.Front, desk.ffi.Svg, desk.ffi.Shows, desk.ffi.Imports, desk.ffi.Proc, host.wire.Wire, host.wire.Server, desk.ffi.Gpu, desk.ffi.Win, desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, std.Unsafe, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.os.Libc, launch.Posix } {
@@ -113,6 +115,9 @@ fn live(mut p: Page, o: Opts, jobs: std.sync.Channel<str>, done: std.sync.Channe
     let meters: u64 = 0
     // when a slab without a window is next looked at (0: there is none)
     let tick: u64 = 0
+    // when what the card had no room for is next asked for (0: nothing), and the window's size when that is it
+    let again: u64 = 0
+    let want: Option<(u32, u32)> = .None
     // processor time spent on the apps' pictures since the last frame that showed one, ns
     let spent: u64 = 0
     let ev = desk.ffi.Event { kind: 0, key: 0, ch: 0, code: 0, mods: 0, x: 0.0, y: 0.0 }
@@ -122,6 +127,7 @@ fn live(mut p: Page, o: Opts, jobs: std.sync.Channel<str>, done: std.sync.Channe
         let due = p.v.pointing.due
         let next = if next == 0 || (due != 0 && due < next) { due } else { next }
         let next = if next == 0 || (turning != 0 && turning < next) { turning } else { next }
+        let next = if next == 0 || (again != 0 && again < next) { again } else { next }
         // while icons are being loaded the loop comes round soon to take them
         let ms = wait_ms(next)
         let ms = if p.v.front.icons.waiting == 0 { ms } else if ms < 0 { ICON_WAIT } else { std.num.min(ms, ICON_WAIT) }
@@ -143,16 +149,23 @@ fn live(mut p: Page, o: Opts, jobs: std.sync.Channel<str>, done: std.sync.Channe
             turning = 0
             turned = true
         }
+        if again != 0 && std.perf.now_ns() >= again {
+            again = 0
+            desk.ffi.Gpu.again(g)
+            p.plane.retry()
+            if want is .Some(size) && p.window_size(g, size.0, size.1) { want = .None }
+            dirty = true
+        }
         let was = p.plane.model
         let seat = p.v.seat
         let kind = ev.kind
         if kind == desk.ffi.CLOSE {
             break
         } else if kind == desk.ffi.SIZE {
-            p.resized(ev.x.to_u32(), ev.y.to_u32())
-            p.v.parts_old = true
-            p.v.front.old = true
+            let w = ev.x.to_u32()
+            let h = ev.y.to_u32()
             if g == 0 {
+                let _ = p.window_size(0, w, h)
                 g = desk.ffi.Gpu.open(desk.ffi.Win.display(win), desk.ffi.Win.surface(win), p.v.w, p.v.h, 0)
                 if g == 0 {
                     std.sys.Stdio.eprintln("no graphics device")
@@ -162,9 +175,8 @@ fn live(mut p: Page, o: Opts, jobs: std.sync.Channel<str>, done: std.sync.Channe
                 // apps may keep their pictures on this card; said before any app is started
                 if p.plane.apps is .Some(apps) && desk.ffi.Imports.card(g) is .Some(card) { apps.card(move card) }
             }
-            desk.ffi.Gpu.resize(g, p.v.w, p.v.h)
-            p.solid_old = true
-            p.globals_old = true
+            // with no room for the new size the old one is shown until there is
+            want = if p.window_size(g, w, h) { .None } else { .Some((w, h)) }
             dirty = true
         } else if kind == desk.ffi.FRAME {
             waiting = false
@@ -292,20 +304,33 @@ fn live(mut p: Page, o: Opts, jobs: std.sync.Channel<str>, done: std.sync.Channe
                 if !started {
                     started = true
                     if p.plane.apps.is_some() && stats { std.sys.Stdio.write_out("socket ${p.plane.socket}\n")? }
-                    // the front layer is made while nothing moves yet
-                    desk.ffi.Front.ready(g)
                     p.bring_back()
                     for line in o.todo { p.run_line(line, stats) }
                     p.front_done()?
                     // what they changed is drawn next
                     if p.stale() || p.apps_old { dirty = true }
                 }
+            } else if desk.ffi.Gpu.short(g) {
+                // nothing could be drawn for want of room: not before the next try
+                dirty = false
             }
         }
+        if again == 0 && g != 0 && desk.ffi.Gpu.short(g) { again = std.perf.now_ns() + RETRY_PERIOD }
         p.plane.note_places()
     }
     p.plane.close()
     if g != 0 { desk.ffi.Gpu.close(g) }
+}
+
+/// The window's size, taken when the card has room for pictures of it (`g` 0: the card is not open yet).
+fn Page.window_size(mut p: Page, g: u64, w: u32, h: u32) -> bool needs { desk.ffi.Gpu, host.wire.Wire, host.wire.Server } {
+    if g != 0 && !desk.ffi.Gpu.resize(g, w, h) { return false }
+    p.resized(w, h)
+    p.v.parts_old = true
+    p.v.front.old = true
+    p.solid_old = true
+    p.globals_old = true
+    true
 }
 
 /// The window has another size: the view goes on looking at the same point of the plane.
