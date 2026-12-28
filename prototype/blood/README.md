@@ -144,7 +144,7 @@ takes it. The wheel scrolls the app; `Ctrl` and the wheel, or `Ctrl` and a drag,
 
 Some apps draw window controls of their own as well (none of this changes your settings): Chromium a close key at
 the end of its tab strip, until "Use system title bar and borders" is on; libadwaita apps their header bar, which is
-part of them; plain GTK 4 windows a title bar, since GTK 4 does not speak `xdg-decoration`.
+part of them. A plain GTK 3 or 4 window draws none, so the bar on its slab is the only one.
 
 The desk's shadow falls on an app's picture as it does on the slab under it. "Shadows on apps" says how much:
 0 % a lit screen, which shows none, 100 % a printed sheet; 50 % to start with

@@ -6,7 +6,9 @@ cd "$(dirname "$0")/.."
 bin=$(realpath "${1:-build/host}")
 shots=$(realpath -m "${2:-build/shots}")
 mkdir -p "$shots"
+# shellcheck source=env.sh
 source tools/env.sh
+# shellcheck source=type.sh
 source tools/type.sh
 
 fail() { echo "FAIL: $*"; cat "$work/host.err"; exit 1; }
@@ -102,16 +104,17 @@ cmd wait 2 || { cat "$work/menu.log"; fail "the GTK app did not draw"; }
 w=$(list | grep -o 'win=[0-9]*' | tail -1 | cut -d= -f2)
 cmd focus "$w"; cmd settle
 click() { cmd motion "$1" "$2" "$3"; cmd button 272 down; cmd button 272 up; cmd settle; }
-open_menu() { click "$w" 40 55; [[ $(list) == *" popups=1 "* ]] || fail "no menu"; }
+# the button is at the very top: the window has no bar of its own (tools/bars.sh)
+open_menu() { click "$w" 40 17; [[ $(list) == *" popups=1 "* ]] || fail "no menu"; }
 closed() {
   [[ $(list) == *" popups=0 "* ]] || fail "$1 left the menu open"
-  list | grep -q "win=$w [^|]*focus=true" || fail "$1: the keyboard did not come back to the window"
+  cmd list; grep -q "win=$w [^|]*focus=true" <<<"$reply" || fail "$1: the keyboard did not come back to the window"
 }
 chosen() { grep -c '^chose' "$work/menu.log" || true; }
 
 open_menu
 # the picture grows to hold the menu (it starts 4 px left of the button), the window stays its size
-list | grep -q "win=$w [^|]*size=324x200 window=320x200 " || fail "sizes with a menu open: $reply"
+cmd list; grep -q "win=$w [^|]*size=324x200 window=320x200 " <<<"$reply" || fail "sizes with a menu open: $reply"
 shot "$w" menu
 read -r px py pw ph < <(list | grep -o 'popup=[^ ]*' | cut -d= -f2 | tr ',x' '  ')
 read -r _ bx by bw bh < <(grep -m1 '^button' "$work/menu.log")
@@ -154,4 +157,6 @@ cmd quit
 for _ in $(seq 50); do kill -0 "$host_pid" 2>/dev/null || break; sleep 0.1; done
 kill -0 "$host_pid" 2>/dev/null && fail "the host did not quit"
 if grep -i -E "sanitizer|trap" "$work/host.err" >/dev/null; then fail "errors on stderr"; fi
+# who draws a window's title bar
+tools/bars.sh "$bin" "$shots"
 echo "PASS"

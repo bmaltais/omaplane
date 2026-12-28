@@ -284,9 +284,8 @@ the staging region filling up (`Card.flush` never ran); scale other than 1.
 - Proven by `tools/bar.sh` (four parts side by side, about 25 s). Seen once by hand, not in the checks
   (Chromium 159, Papers, a bare GTK 4.24 window): Chromium asks `xdg-decoration` for client side and draws its
   close key although answered server side; with `custom_chrome_frame` false in a scratch profile it asks for
-  server side and draws none. GTK 4 never asks. It knows `org_kde_kwin_server_decoration_manager` (read in the
-  library, not tried): a host that offered it with mode "server" should take the bar off plain GTK 4 windows;
-  libadwaita header bars stay in any case.
+  server side and draws none. GTK 4 never asks `xdg-decoration`; it asks KDE's older protocol, which the host
+  offers since (`../host/NOTES.md`), so plain GTK 4 windows draw no bar. libadwaita header bars stay.
 - `tools/check.sh` once failed here with "Out of Memory" on the card (another program held 9 GB of it) and
   passed on the next run.
 
@@ -323,8 +322,8 @@ MSAA sample). Blood at b76fc99 draws the same from a set file with those numbers
   its corners land on whole pixels at one texel each; else filtered from the levels.
 - Slab places are whole units, so the app stays sharp after a move. At most 64 slabs and 4096 px an app side.
 - **Left:** move and resize from the keyboard; a new app's slab may start off the screen (`app.go` it);
-  with the view panned to desk and slab the title at the top left is off the screen; an app that does not take
-  `xdg-decoration` shows its own title bar under ours (above); clipboard and IME (the host has none); popups are not depth
+  with the view panned to desk and slab the title at the top left is off the screen; an app that insists on its own
+  title bar shows it under ours (above); clipboard and IME (the host has none); popups are not depth
   tested (they lie over everything); a window bigger than the screen is not limited by a configure; `Ctrl` with a
   click never reaches an app (it is the view's); killing the desk (not closing it) leaves the socket file, which
   the next start takes over.
