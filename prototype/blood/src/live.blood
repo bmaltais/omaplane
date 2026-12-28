@@ -12,7 +12,7 @@ fn wait_ms(until: u64) -> i32 {
 }
 
 /// What one event of the window does: to the apps when it is theirs, else to the page.
-fn Page.event(mut p: Page, win: u64, ev: desk.ffi.Event) needs { desk.ffi.Win, desk.ffi.Proc, host.wire.Wire, host.wire.Server, std.sys.Fs } {
+fn Page.event(mut p: Page, win: u64, ev: desk.ffi.Event) needs { desk.ffi.Win, host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
     let kind = ev.kind
     if kind == desk.ffi.MOTION {
         if !p.app_motion(ev.x, ev.y) { p.moved(ev.x, ev.y) }
@@ -57,7 +57,7 @@ fn Page.event(mut p: Page, win: u64, ev: desk.ffi.Event) needs { desk.ffi.Win, d
     }
 }
 
-fn live(mut p: Page, o: Opts) needs { std.sys.Env, desk.ffi.Shows, desk.ffi.Proc, host.wire.Wire, host.wire.Server, desk.ffi.Gpu, desk.ffi.Win, desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, std.Unsafe, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError } {
+fn live(mut p: Page, o: Opts) needs { std.sys.Env, desk.ffi.Shows, desk.ffi.Gpu, desk.ffi.Win, desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, std.Unsafe, std.sys.Stdio, std.sys.Clock, host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } fails { std.sys.IoError } {
     let win = desk.ffi.Win.open(p.v.w, p.v.h)
     if win == 0 {
         std.sys.Stdio.eprintln("no Wayland compositor")
@@ -65,14 +65,18 @@ fn live(mut p: Page, o: Opts) needs { std.sys.Env, desk.ffi.Shows, desk.ffi.Proc
     }
     let stats = o.stats
     let times = o.times
-    if !o.apps.is_empty() && p.plane.open() {
+    // apps can be started at any time: our socket, and the installed apps
+    if p.plane.open() {
         if p.plane.apps is .Some(apps) { desk.ffi.Win.watch(win, apps.fd()) }
+        p.plane.equip()
     }
+    if o.app_wait != 0 { p.plane.wait_ns = o.app_wait * 1000000000 }
     let started = false
     let g: u64 = 0
     // what the program holds differs from what was drawn last (--stats says what, for the checks)
     let said: str = ""
     let said_apps: str = ""
+    let said_list: str = ""
     let fullscreen = true
     let dirty = false
     let waiting = false
@@ -80,11 +84,19 @@ fn live(mut p: Page, o: Opts) needs { std.sys.Env, desk.ffi.Shows, desk.ffi.Proc
     // when the last picture of a movement was drawn (0: at rest), and when the meters next move
     let last: u64 = 0
     let meters: u64 = 0
+    // when a slab without a window is next looked at (0: there is none)
+    let tick: u64 = 0
     // processor time spent on the apps' pictures since the last frame that showed one, ns
     let spent: u64 = 0
     let ev = desk.ffi.Event { kind: 0, key: 0, ch: 0, code: 0, mods: 0, x: 0.0, y: 0.0 }
     while true {
-        desk.ffi.Win.next(win, wait_ms(meters), mut ev)
+        if tick == 0 { tick = p.plane.due() }
+        let next = if meters == 0 || (tick != 0 && tick < meters) { tick } else { meters }
+        desk.ffi.Win.next(win, wait_ms(next), mut ev)
+        if tick != 0 && std.perf.now_ns() >= tick {
+            tick = 0
+            p.tick_apps()
+        }
         if meters != 0 && std.perf.now_ns() >= meters {
             p.plane.model.clock += 1.0 / METER_HZ
             p.ink_old = true
@@ -97,8 +109,7 @@ fn live(mut p: Page, o: Opts) needs { std.sys.Env, desk.ffi.Shows, desk.ffi.Proc
         if kind == desk.ffi.CLOSE {
             break
         } else if kind == desk.ffi.SIZE {
-            p.v.w = ev.x.to_u32()
-            p.v.h = ev.y.to_u32()
+            p.resized(ev.x.to_u32(), ev.y.to_u32())
             p.v.parts_old = true
             if g == 0 {
                 g = desk.ffi.Gpu.open(desk.ffi.Win.display(win), desk.ffi.Win.surface(win), p.v.w, p.v.h, 0)
@@ -158,6 +169,11 @@ fn live(mut p: Page, o: Opts) needs { std.sys.Env, desk.ffi.Shows, desk.ffi.Proc
                         said_apps = now_apps
                         std.sys.Stdio.write_out("apps: $said_apps\n")?
                     }
+                    let now_list = p.list().apps_text()
+                    if now_list != said_list {
+                        said_list = now_list
+                        std.sys.Stdio.write_out("plane: $said_list\n")?
+                    }
                 }
                 if p.plane.pending {
                     if times {
@@ -179,16 +195,29 @@ fn live(mut p: Page, o: Opts) needs { std.sys.Env, desk.ffi.Shows, desk.ffi.Proc
                 // apps start once there is a desk to stand beside
                 if !started {
                     started = true
-                    if p.plane.apps.is_some() {
-                        if stats { std.sys.Stdio.write_out("socket ${p.plane.socket}\n")? }
-                        p.plane.start(o.apps)
-                    }
+                    if p.plane.apps.is_some() && stats { std.sys.Stdio.write_out("socket ${p.plane.socket}\n")? }
+                    for line in o.todo { p.run_line(line, stats) }
+                    // what they changed is drawn next
+                    if p.stale() || p.apps_old { dirty = true }
                 }
             }
         }
     }
     p.plane.close()
     if g != 0 { desk.ffi.Gpu.close(g) }
+}
+
+/// The window has another size: the view goes on looking at the same point of the plane.
+fn Page.resized(mut p: Page, w: u32, h: u32) {
+    if !p.v.board {
+        let was = desk.scene.home_pan(p.v.w.to_f32(), p.v.h.to_f32())
+        let is = desk.scene.home_pan(w.to_f32(), h.to_f32())
+        p.v.camera.shift(is[0] - was[0], is[1] - was[1])
+        p.aimed.pan_x += is[0] - was[0]
+        p.aimed.pan_y += is[1] - was[1]
+    }
+    p.v.w = w
+    p.v.h = h
 }
 
 /// What the program holds, on one line, for the checks.

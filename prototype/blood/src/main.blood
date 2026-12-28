@@ -1,5 +1,8 @@
-/// desk [--app COMMAND]... [--times] [--values DIR] [--view desk|board] [--set 1-4] [--night] [--accent NAME|#rrggbb] [--no-glass] [--velvet] [--reduced]
+/// desk [--app COMMAND]... [--do 'ACTION VALUES']... [--app-wait SECONDS] [--times] [--values DIR] [--view desk|board] [--set 1-4] [--night] [--accent NAME|#rrggbb] [--no-glass] [--velvet] [--reduced]
 ///      [--tilt DEG] [--look X,Y,ZOOM] [--turn DEG] [--hover ID] [--press ID] [--where ID] [--focus ID] [--keys KEYS] [--shot FILE.png] [--stats] [--say TEXT] [--no-text], and the settings' options (cli.blood)
+///
+/// Every key and click does one of the actions of act.blood; --do asks for one by name, in the order given (and
+/// --app COMMAND is --do 'app.start COMMAND'), once the window is up.
 ///
 /// With --shot the desk is drawn offscreen into a PNG. Without it a window opens: drag or wheel a dial, or
 /// Tab to it and use the arrows (Shift: five steps); Enter presses a key; Space leans the view, O and L zoom (or
@@ -15,8 +18,10 @@
 namespace desk.app
 
 struct Opts {
-    /// Commands of the apps to start on slabs, and whether to print what their frames cost.
-    apps: Vec<str>
+    /// Actions to do at the start, as typed, and whether to print what app frames cost.
+    todo: Vec<str>
+    /// Seconds an app has to show a window before its slab says it shows none (0: as built).
+    app_wait: u64
     times: bool
     values: str
     board: bool
@@ -67,7 +72,7 @@ fn accent_of(text: str) -> Option<(u32, u32)> {
 fn options(args: [str]) -> Opts {
     let o = Opts {
         values: "../values", board: false, set: 0, night: false, accent: 0, own: 0, no_glass: false, velvet: false, reduced: false, keys: "", no_text: false, shot: "", stats: false
-        speed: "", say: "", text: false, tilt: "", look: "", turn: "", where_is: "", hover: "", press: "", focus: "", ops: Vec.new(), bad: "", apps: [], times: false
+        speed: "", say: "", text: false, tilt: "", look: "", turn: "", where_is: "", hover: "", press: "", focus: "", ops: Vec.new(), bad: "", todo: [], app_wait: 0, times: false
     }
     loop (i: u64 = 0) {
         if i >= args.len() { break }
@@ -101,7 +106,12 @@ fn options(args: [str]) -> Opts {
             o.times = true
             continue(i + 1)
         } else if a == "--app" {
-            if next.is_empty() { o.bad = "--app takes a command" } else { o.apps.push(next) }
+            if next.is_empty() { o.bad = "--app takes a command" } else { o.todo.push("app.start $next") }
+        } else if a == "--do" {
+            if next.is_empty() { o.bad = "--do takes an action" } else { o.todo.push(next) }
+        } else if a == "--app-wait" {
+            let seconds = std.num.parse_u64_radix(next, 10) catch { std.Malformed { .. } | std.Overflow => { 0 } }
+            if seconds == 0 { o.bad = "--app-wait takes whole seconds" } else { o.app_wait = seconds }
         } else if a == "--values" {
             o.values = next
         } else if a == "--view" {
@@ -162,6 +172,11 @@ struct Page {
     own: u32
     night: bool
     plane: Plane
+    /// The table of actions (act.blood), the way back, and what the view is still to look at properly.
+    actions: Vec<desk.act.Spec>
+    trail: desk.trail.Trail
+    aim: Aim
+    aimed: desk.geom.View
     edit: desk.scene.Editor
     v: Viewer
     scene: desk.scene.Scene
@@ -200,7 +215,8 @@ fn Page.follow(mut p: Page) {
 
 fn Page.head(p: Page) -> desk.scene.Header {
     let accent = if p.accent < desk.colour.ACCENTS { desk.colour.accent_name(p.accent) } else { "#${hex6(p.own)}" }
-    desk.scene.Header { look: p.named.clone(), changed: p.edited, accent, reduced: p.anim.reduced, turn: desk.geom.short(p.v.camera.at.turn) }
+    let at: [f32; 2] = if p.v.board { [0.0, 0.0] } else { desk.scene.home_pan(p.v.w.to_f32(), p.v.h.to_f32()) }
+    desk.scene.Header { look: p.named.clone(), changed: p.edited, accent, reduced: p.anim.reduced, turn: desk.geom.short(p.v.camera.at.turn), at }
 }
 
 fn hex6(v: u32) -> str {
@@ -216,6 +232,29 @@ fn hex6(v: u32) -> str {
 fn Page.paint(mut p: Page) needs { desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, std.Unsafe } {
     let head = p.head()
     p.scene.ink(mut p.text, p.look, p.plane.parts, p.plane.model, p.v.seat, p.edit, p.night, head)
+    // the board's page has no slabs among its parts
+    for i in 0..p.plane.parts.len() {
+        let part = p.plane.parts[i]
+        if part.kind != desk.scene.APP { continue }
+        let .Some(k) = p.plane.slab_index(part.item) else { continue }
+        if p.plane.slabs[k].win != 0 { continue }
+        let ph = p.plane.slabs[k].phase
+        let how: str = if ph == .Starting { "" } else { "Click it and press Ctrl+W to close it" }
+        p.scene.slab_words(mut p.text, part.r, p.plane.slabs[k].title, said(ph), how)
+    }
+}
+
+/// Does a typed action (--do), and says why not when it cannot.
+fn Page.run_line(mut p: Page, line: str, tell: bool) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc, std.sys.Stdio } {
+    let answer = match desk.act.parse(p.actions, line) {
+        .Ok(call) => p.act(call)
+        .Err(why) => desk.act.no(why)
+    }
+    if !answer.done {
+        std.sys.Stdio.eprintln("desk: $line: ${answer.why}")
+    } else if tell {
+        std.sys.Stdio.eprintln("desk: $line: done ${answer.name} ${answer.note}")
+    }
 }
 
 /// Builds what is out of date.
@@ -289,7 +328,7 @@ fn Page.set_view(mut p: Page, tilt: str, look: str, turn: str) fails { std.Malfo
     if !as_rust && turn.is_empty() { return }
     let degrees: f32 = if tilt.is_empty() { 0.0 } else { std.num.parse_f32(tilt)? }
     let turned: f32 = if turn.is_empty() { 0.0 } else { std.num.parse_f32(turn)? }
-    let to = desk.geom.View { tilt: degrees, zoom: if as_rust { LEAN_ZOOM } else { 1.0 }, turn: turned, ..home(p.v.board) }
+    let to = desk.geom.View { tilt: degrees, zoom: if as_rust { LEAN_ZOOM } else { 1.0 }, turn: turned, ..p.base_view() }
     if !look.is_empty() {
         let parts = look.split(",")
         assert parts.len() == 3
@@ -325,6 +364,8 @@ pub fn main() -> u8 needs { std.sys.Host } {
     // `std.Unsafe` is for the files that read and write the C libraries' memory (the window, the text)
     provide { std.Unsafe } {
         provide { desk.ffi.Graphics, desk.ffi.Window, desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, desk.ffi.Proc, host.wire.Native } {
+            provide { std.os.Libc } {
+            provide { launch.Posix } {
             run() catch {
                 std.sys.IoError { .. } | std.Malformed { .. } => {
                     std.sys.Stdio.eprintln("desk: could not read or write a file")
@@ -339,12 +380,14 @@ pub fn main() -> u8 needs { std.sys.Host } {
                     return 1
                 }
             }
+            }
+            }
             0
         }
     }
 }
 
-fn run() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, host.wire.Server, host.wire.Wire, desk.ffi.Proc, desk.ffi.Shows, desk.ffi.Gpu, desk.ffi.Win, desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, std.Unsafe } fails { std.sys.IoError, std.Malformed, std.Overflow, image.Error, desk.sets.Bad } {
+fn run() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.os.Libc, launch.Posix, host.wire.Server, host.wire.Wire, desk.ffi.Proc, desk.ffi.Shows, desk.ffi.Gpu, desk.ffi.Win, desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, std.Unsafe } fails { std.sys.IoError, std.Malformed, std.Overflow, image.Error, desk.sets.Bad } {
     let o = options(std.os.args())
     if !o.bad.is_empty() {
         std.sys.Stdio.eprintln("desk: ${o.bad}")
@@ -358,7 +401,7 @@ fn run() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, host.wire.Server, host.
     }
     let p = Page {
         settings: chosen, look, set: 0, named: "", edited: false, accent: 0, own: o.own, night: false
-        plane: Plane { model: desk.scene.Model.new() }, edit: desk.scene.Editor.new(), v: view
+        plane: Plane { model: desk.scene.Model.new() }, actions: desk.act.actions(), trail: desk.trail.Trail {}, aim: .Nothing, aimed: desk.geom.HOME, edit: desk.scene.Editor.new(), v: view
         scene: desk.scene.Scene.new(), text: desk.text.Type.new(), globals: Vec.with_capacity(desk.palette.WORDS), anim: desk.anim.Anim.new(1)
         view_old: false, quit: false, apps_old: false, solid_old: true, ink_old: true, globals_old: true
     }
@@ -374,6 +417,10 @@ fn run() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, host.wire.Server, host.
     if !o.press.is_empty() { p.v.seat.pressed = p.id_of(o.press) }
     if !o.focus.is_empty() { p.v.seat.focus = p.id_of(o.focus) }
     p.set_view(o.tilt, o.look, o.turn)?
+    // without a window the actions are done at once
+    if !o.shot.is_empty() || !o.where_is.is_empty() {
+        for line in o.todo { p.run_line(line, false) }
+    }
     if !o.where_is.is_empty() {
         let _ = p.build()
         match p.scene.middle(p.id_of(o.where_is), p.v.w.to_f32(), p.v.h.to_f32(), p.v.camera.at) {
