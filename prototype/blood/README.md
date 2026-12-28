@@ -38,7 +38,7 @@ build/desk --shot desk.png [OPTIONS]                              # offscreen
 tools/validate.sh build/desk --shot desk.png                       # with the Vulkan validation layer
 tools/headless.sh build/desk                                       # the window, in a hidden sway only
 ~/.local/share/omaplane-blood/blood/blood test                     # the Wayland and Vulkan declarations against C
-tools/check.sh                                                     # everything, about 35 s (needs ../values built)
+tools/check.sh                                                     # everything, about 40 s (needs ../values built)
 RUST=/path/to/values-proto tools/compare.sh                        # against the Rust pictures
 tools/alive.sh                                                     # the window, by injected keys and pointer
 tools/speed.sh                                                     # Rust against Blood, about six minutes
@@ -46,10 +46,20 @@ tools/speed.sh                                                     # Rust agains
 
 Options, for the window and offscreen: `--set 1-4` (the look), `--night`, `--accent NAME|#rrggbb`, `--no-glass`,
 `--velvet`, `--reduced`, `--keys KEYS` (presses them first), `--no-text`, `--say TEXT`, `--stats`; as `../values`:
-`--tilt DEG`, `--look X,Y,ZOOM`, `--hover ID`, `--press ID`, `--focus ID`; and `--where ID`.
+`--tilt DEG`, `--look X,Y,ZOOM`, `--turn DEG`, `--hover ID`, `--press ID`, `--focus ID`; and `--where ID`.
+
+The settings have no panel yet; these try them (`src/cli.blood` lists them all), taken in the order written:
+
+```sh
+build/desk --find "softer shadow"                        # ids, best first
+build/desk --change key.rest=10 --state --save "Mine"    # in VALUES/presets, the Rust's folder (--presets DIR)
+build/desk --preset Mine --shot desk.png
+RUST=/path/to/values-proto tools/settings.sh             # all of it against the Rust, about 15 s
+```
 
 In the window: drag a dial or turn the wheel on it; `Tab`, `Shift+Tab`, arrows (`Shift`: 5 steps), `Enter`;
-`Space` lean, `I` `K` tilt, `O` `L` or `Ctrl` and the wheel zoom, drag bare canvas or `Ctrl` and arrows to pan,
+`Space` lean, `I` `K` tilt, `E` `R` turn 15° (`Shift`: 5°), right drag or `Ctrl` and left drag turns (across) and
+leans (up and down), `O` `L` or `Ctrl` and the wheel zoom, drag bare canvas or `Ctrl` and arrows to pan,
 `Ctrl+0` home, `Esc` straight down; `1` to `4` look, `N` night, `A` accent, `M` reduced motion, `G` glass, `V`
 velvet, `F` full screen, `Q` close. With `--stats` each picture handed to the screen prints `frame N` and what
 changed.
@@ -58,7 +68,12 @@ changed.
 
 | File | What |
 |---|---|
-| `src/look.blood` | a set file into one struct of resolved numbers |
+| `src/settings.blood` | the one table of settings: ids, words, ranges, groups; search |
+| `src/sets.blood`, `look.blood` | a set file into its numbers; those into one struct of resolved numbers |
+| `src/presets.blood` | your presets' files: a built-in and what differs, the same as the Rust's |
+| `src/editor.blood` | the settings as you have them: `edit`, drags, undo, put back, compare, habits |
+| `src/cli.blood` | those from the command line, until there is a panel |
+| `tools/settings.sh`, `settings-oracle.rs` | the settings held against the Rust's own source |
 | `src/anim.blood` | movement between states |
 | `src/input.blood`, `live.blood` | keys and pointer; the window's loop |
 | `src/colour.blood`, `palette.blood` | theme colours and accents (OKLCH); the uniform block |

@@ -1,5 +1,6 @@
 /// Rectangles on sheets, sheets in the world, and the camera: ../values' camera.rs. At rest the plane z = 0 is
-/// at one unit per pixel; lean, zoom and pan move the plane.
+/// at one unit per pixel; turn, lean, zoom and pan move the plane. The plane turns about the point seen at the
+/// window's middle, then leans away from the viewer, so leaning is away from the viewer at every turn.
 namespace desk.geom
 
 @derive(Copy)
@@ -37,49 +38,71 @@ pub fn Surface.local(f: Surface, p: [f32; 3]) -> [f32; 3] {
 /// How far the viewer is from the plane z = 0, px.
 pub const EYE: f32 = 2500.0
 
-/// Where the view is, or goes: degrees the far edge is raised away, the zoom, and how far the point of the
-/// plane seen at the window's middle is from that middle.
+/// Where the view is, or goes: degrees the far edge is raised away, the zoom, how far the point of the plane
+/// seen at the window's middle is from that middle, and degrees the plane is turned about that point
+/// (clockwise as seen).
 @derive(Copy)
-pub struct View { tilt: f32, zoom: f32, pan_x: f32, pan_y: f32 }
+pub struct View { tilt: f32, zoom: f32, pan_x: f32, pan_y: f32, turn: f32 }
 
-/// The view straight down, at one unit a pixel.
-pub const HOME: View = View { tilt: 0.0, zoom: 1.0, pan_x: 0.0, pan_y: 0.0 }
+/// The view straight down, at one unit a pixel, not turned.
+pub const HOME: View = View { tilt: 0.0, zoom: 1.0, pan_x: 0.0, pan_y: 0.0, turn: 0.0 }
 
-/// The view now, and the movement it is on.
+/// The view now, and the movement it is on: eased, or at an even speed (`even`, for a key held). `beat`: when
+/// a held key last stepped with reduced motion, ns.
 @derive(Copy)
-pub struct Camera { at: View, from: View, to: View, t: f32, dur: f32 }
+pub struct Camera { at: View, from: View, to: View, t: f32, dur: f32, even: bool, beat: u64 }
 
-pub fn camera() -> Camera { Camera { at: HOME, from: HOME, to: HOME, t: 1.0, dur: 1.0 } }
+pub fn camera() -> Camera { Camera { at: HOME, from: HOME, to: HOME, t: 1.0, dur: 1.0, even: false, beat: 0 } }
 pub fn Camera.moving(c: Camera) -> bool { c.t < c.dur }
-/// Straight down at one unit a pixel, wherever it looks: level text is then a picture on the pixel grid.
-pub fn Camera.at_rest(c: Camera) -> bool { c.at.tilt == 0.0 && c.at.zoom == 1.0 }
+/// Straight down at one unit a pixel and not turned, wherever it looks: level text is then a picture on the
+/// pixel grid.
+pub fn Camera.at_rest(c: Camera) -> bool { c.at.tilt == 0.0 && c.at.zoom == 1.0 && c.at.turn == 0.0 }
 
-/// Goes to `to` in `seconds`, or is there at once. Tilt and zoom are kept in their ranges.
+/// The same turn as `degrees`, in (-180, 180]: of a difference of two turns, the short way round.
+pub fn short(degrees: f32) -> f32 {
+    if degrees > -180.0 && degrees <= 180.0 { return degrees }
+    let r = std.f32.rem_euclid(degrees, 360.0)
+    if r > 180.0 { r - 360.0 } else { r }
+}
+
+/// There, with the turn counted from nought again.
+fn Camera.land(mut c: Camera) {
+    let turn = short(c.to.turn)
+    // what is left of a way there and back is nought: rest must be exact
+    c.to.turn = if std.f32.abs(turn) < 0.01 { 0.0 } else { turn }
+    c.at = c.to
+}
+
+/// Goes to `to` in `seconds`, or is there at once; the turn goes the short way. Tilt and zoom are kept in
+/// their ranges.
 pub fn Camera.go(mut c: Camera, to: View, seconds: f32) {
     let zoom = std.f32.clamp(to.zoom, 0.25, 4.0)
     // a step that lands near a whole number is that number: rest must be exact
     if std.f32.abs(zoom - 1.0) < 0.03 { zoom = 1.0 }
+    let turn = c.at.turn + short(to.turn - c.at.turn)
     c.from = c.at
-    c.to = View { tilt: std.f32.clamp(to.tilt, -50.0, 50.0), zoom, ..to }
+    c.to = View { tilt: std.f32.clamp(to.tilt, -50.0, 50.0), zoom, turn, ..to }
     c.t = 0.0
     c.dur = seconds
+    c.even = false
     // no time to move in: be there
-    if seconds <= 0.0 { c.at = c.to }
+    if seconds <= 0.0 { c.land() }
 }
 pub fn Camera.step(mut c: Camera, dt: f32) {
     if !c.moving() { return }
     c.t = std.f32.min(c.t + dt, c.dur)
     if c.t >= c.dur {
-        c.at = c.to
+        c.land()
         return
     }
     let x = c.t / c.dur
-    let e = x * x * (3.0 - 2.0 * x)
+    let e = if c.even { x } else { x * x * (3.0 - 2.0 * x) }
     c.at = View {
         tilt: c.from.tilt + (c.to.tilt - c.from.tilt) * e
         zoom: c.from.zoom * std.f32.pow(c.to.zoom / c.from.zoom, e)
         pan_x: c.from.pan_x + (c.to.pan_x - c.from.pan_x) * e
         pan_y: c.from.pan_y + (c.to.pan_y - c.from.pan_y) * e
+        turn: c.from.turn + (c.to.turn - c.from.turn) * e
     }
 }
 
@@ -87,10 +110,21 @@ fn tilted(v: View) -> (f32, f32) {
     let a = v.tilt * std.f32.PI / 180.0
     (std.f32.sin(a), std.f32.cos(a))
 }
+/// `p` turned about the axis that stands on the plane, clockwise as seen from above.
+fn spin(p: [f32; 3], degrees: f32) -> [f32; 3] {
+    let a = degrees * std.f32.PI / 180.0
+    let s = std.f32.sin(a)
+    let c = std.f32.cos(a)
+    [c * p[0] - s * p[1], s * p[0] + c * p[1], p[2]]
+}
+/// A direction that is fixed for the viewer (a light, the way to the eye, a way across the window), as it is
+/// in the world while the plane is turned.
+pub fn into_plane(v: View, d: [f32; 3]) -> [f32; 3] { spin(d, -v.turn) }
+
 /// Direction to the viewer, in the world.
 pub fn view_dir(v: View) -> [f32; 3] {
     let a = tilted(v)
-    [0.0, a.0, a.1]
+    into_plane(v, [0.0, a.0, a.1])
 }
 
 /// World (x right, y down, z to the viewer; px) to clip space, column major. Depth: larger is nearer.
@@ -105,11 +139,14 @@ pub fn view(w: f32, h: f32, v: View) -> [f32; 16] {
     let cy = std.f32.floor(h * 0.5)
     let px = cx + v.pan_x
     let py = cy + v.pan_y
+    // where the plane's two axes point once turned
+    let ax = spin([1.0, 0.0, 0.0], v.turn)
+    let ay = spin([0.0, 1.0, 0.0], v.turn)
     // rows acting on (x - px, y - py, z, 1)
-    let vx: [f32; 4] = [z, 0.0, 0.0, 0.0]
-    let vy: [f32; 4] = [0.0, z * c, -z * s, 0.0]
-    let vz: [f32; 4] = [0.0, z * s, z * c, 0.0]
-    let ww: [f32; 4] = [0.0, -p * vz[1], -p * vz[2], 1.0]
+    let vx: [f32; 4] = [z * ax[0], z * ay[0], 0.0, 0.0]
+    let vy: [f32; 4] = [z * c * ax[1], z * c * ay[1], -z * s, 0.0]
+    let vz: [f32; 4] = [z * s * ax[1], z * s * ay[1], z * c, 0.0]
+    let ww: [f32; 4] = [-p * vz[0], -p * vz[1], -p * vz[2], 1.0]
     let kz = (1.0 - p * depth) / (2.0 * depth)
     let ox = 2.0 * cx / w - 1.0
     let oy = 2.0 * cy / h - 1.0
@@ -153,8 +190,9 @@ pub fn meet(f: Surface, z: f32, at_x: f32, at_y: f32, w: f32, h: f32, v: View) -
     // from the viewer's frame back to the world's
     let dx = at_x - cx
     let dy = at_y - cy
-    let eye: [f32; 3] = [cx + v.pan_x, s * EYE / k + cy + v.pan_y, c * EYE / k]
-    let ray: [f32; 3] = [dx / k, (c * dy - s * EYE) / k, (-c * EYE - s * dy) / k]
+    let from = into_plane(v, [0.0, s * EYE / k, c * EYE / k])
+    let eye: [f32; 3] = [cx + v.pan_x + from[0], cy + v.pan_y + from[1], from[2]]
+    let ray = into_plane(v, [dx / k, (c * dy - s * EYE) / k, (-c * EYE - s * dy) / k])
     let o = f.local(eye)
     let d = turn(ray, -f.angle)
     let t = (z - o[2]) / d[2]

@@ -11,11 +11,28 @@ struct Turn { dial: u64, last: f32, turned: f32, from: i32 }
 
 /// What the held button is doing.
 @derive(Copy)
-enum Drag { Free, Turn(Turn), Press(u32), Pan(Pan) }
+enum Drag { Free, Turn(Turn), Press(u32), Pan(Pan), Orbit(Orbit) }
 
 /// The canvas held: where the pointer took it and how the view stood then.
 @derive(Copy)
 struct Pan { x: f32, y: f32, pan_x: f32, pan_y: f32 }
+
+/// The view held to turn and lean it: where the pointer took it, how it stood then, by which button, and
+/// whether the pointer has gone far enough for it to be a drag and not a click.
+@derive(Copy)
+struct Orbit { x: f32, y: f32, turn: f32, tilt: f32, right: bool, going: bool }
+
+/// Degrees turned and leaned for a px dragged across and up; px that a click may stray; degrees from a
+/// quarter turn, and from straight down, within which letting go settles on it.
+const TURN_PER_PX: f32 = 0.4
+const LEAN_PER_PX: f32 = 0.25
+const SLOP: f32 = 4.0
+const SETTLE_TURN: f32 = 4.0
+const SETTLE_TILT: f32 = 2.0
+/// The E and R keys: degrees a press (Shift: the second), and how many of these a second a key held goes.
+const TURN_STEP: f32 = 15.0
+const TURN_FINE: f32 = 5.0
+const HELD_STEPS: f32 = 6.0
 
 /// The leaned view the lean key goes to: degrees, zoom.
 const LEAN: f32 = 32.0
@@ -43,6 +60,8 @@ fn name_of(id: u32) -> str {
         "desk.key.${id - desk.scene.KEY}"
     } else if id < desk.scene.LINING {
         "desk.dial.${id - desk.scene.DIAL}"
+    } else if id > SLAB {
+        "slab.${id - SLAB}"
     } else if id < desk.scene.GAUGE {
         "lining"
     } else {
@@ -74,13 +93,69 @@ fn Page.zoom(mut p: Page, by: i32) {
     p.go(desk.geom.View { zoom: to.zoom * step, ..to }, 0.2)
 }
 
-/// Moves what is seen by (dx, dy) on the plane, at once.
+/// Moves where the view looks by (dx, dy) as seen on the screen, at once; whole units on the plane.
 fn Page.pan(mut p: Page, dx: f32, dy: f32) {
     let to = p.camera.to
-    p.go(desk.geom.View { pan_x: to.pan_x + dx, pan_y: to.pan_y + dy, ..to }, 0.0)
+    let d = desk.geom.into_plane(to, [dx, dy, 0.0])
+    p.go(desk.geom.View { pan_x: to.pan_x + std.f32.round(d[0]), pan_y: to.pan_y + std.f32.round(d[1]), ..to }, 0.0)
+}
+
+/// Turns by `step` degrees from where the view is going. A key held goes on at an even speed, and never runs
+/// more than two steps ahead of what is seen.
+fn Page.turn_by(mut p: Page, step: f32, held: bool) {
+    let to = p.camera.to
+    let next = desk.geom.View { turn: to.turn + step, ..to }
+    if !held {
+        p.go(next, 0.2)
+        return
+    }
+    // with reduced motion there is nothing to run ahead of: the same pace, by the clock
+    if p.anim.reduced {
+        let now = std.perf.now_ns()
+        if now - p.camera.beat >= (1000000000.0 / HELD_STEPS).to_u64() {
+            p.camera.beat = now
+            p.go(next, 0.0)
+        }
+        return
+    }
+    let size = std.f32.abs(step)
+    let left = desk.geom.short(to.turn - p.camera.at.turn) * std.f32.signum(step)
+    if left < size {
+        p.go(next, (left + size) / (HELD_STEPS * size))
+        p.camera.even = true
+    }
+}
+
+/// The right button, or Ctrl and the left, went down.
+fn Page.orbit(mut p: Page, x: f32, y: f32, right: bool) {
+    if !(p.drag is .Free) { return }
+    let at = p.camera.at
+    p.drag = .Orbit(Orbit { x, y, turn: at.turn, tilt: at.tilt, right, going: false })
+}
+
+/// The view let go: near a quarter turn it settles on it, and near straight down it looks straight down.
+fn Page.settle(mut p: Page, o: Orbit, x: f32, y: f32) {
+    if !o.going { return }
+    let to = p.camera.to
+    let quarter = std.f32.round(to.turn / 90.0) * 90.0
+    let turn = if std.f32.abs(to.turn - quarter) <= SETTLE_TURN { quarter } else { to.turn }
+    let tilt = if std.f32.abs(to.tilt) <= SETTLE_TILT { 0.0 } else { to.tilt }
+    if turn != to.turn || tilt != to.tilt { p.go(desk.geom.View { turn, tilt, ..to }, 0.2) }
+    p.state.hover = p.hit(x, y)
+}
+
+fn Page.release_right(mut p: Page, x: f32, y: f32) {
+    if p.drag is .Orbit(o) {
+        if o.right {
+            p.drag = .Free
+            p.settle(o, x, y)
+        }
+    }
 }
 
 fn Page.press(mut p: Page, x: f32, y: f32) {
+    // the other button has the view
+    if p.drag is .Orbit(_) { return }
     let id = p.hit(x, y)
     if id == desk.scene.NONE {
         p.drag = .Pan(Pan { x, y, pan_x: p.camera.at.pan_x, pan_y: p.camera.at.pan_y })
@@ -113,6 +188,15 @@ fn Page.moved(mut p: Page, x: f32, y: f32) {
         // a key is down only while the pointer is on it
         .Press(id) => { p.state.pressed = if p.hit(x, y) == id { id } else { desk.scene.NONE } }
         .Free => { p.state.hover = p.hit(x, y) }
+        // the hand moves the near side of the plane: right turns it against the clock, up leans it away
+        .Orbit(o) => {
+            let dx = x - o.x
+            let dy = y - o.y
+            if o.going || std.f32.hypot(dx, dy) > SLOP {
+                p.drag = .Orbit(Orbit { going: true, ..o })
+                p.go(desk.geom.View { turn: o.turn - dx * TURN_PER_PX, tilt: o.tilt - dy * LEAN_PER_PX, ..p.camera.to }, 0.0)
+            }
+        }
         // the point of the plane taken stays under the pointer; whole units, so that text stays on pixels
         .Pan(from) => {
             let v = desk.geom.View { pan_x: from.pan_x, pan_y: from.pan_y, ..p.camera.at }
@@ -127,14 +211,19 @@ fn Page.moved(mut p: Page, x: f32, y: f32) {
     }
 }
 
+/// The left button went up.
 fn Page.release(mut p: Page, x: f32, y: f32) {
     let drag = p.drag
+    if drag is .Orbit(o) {
+        if o.right { return }
+    }
     p.drag = .Free
     p.state.pressed = desk.scene.NONE
     match drag {
         .Turn(_) => { p.state.hover = p.hit(x, y) }
         // a key acts when let go over it
         .Press(id) => { if p.hit(x, y) == id { p.activate(id) } }
+        .Orbit(o) => p.settle(o, x, y)
         .Free | .Pan(_) => {}
     }
 }
@@ -211,7 +300,7 @@ fn Page.key(mut p: Page, key: u32, mods: u32) {
         } else if c == 48 && !again {
             // home: straight down on the desk, and the first look as it is
             p.pick(0)
-            p.go(desk.geom.HOME, 0.4)
+            p.go(p.home(), 0.4)
         }
     } else if key == LEFT || key == DOWN || key == RIGHT || key == UP {
         let by: i32 = if key == LEFT || key == DOWN { -1 } else { 1 }
@@ -223,6 +312,10 @@ fn Page.key(mut p: Page, key: u32, mods: u32) {
         // I and K
         let to = p.camera.to
         p.go(desk.geom.View { tilt: to.tilt + if c == 105 { 5.0 } else { -5.0 }, ..to }, 0.2)
+    } else if c == 101 || c == 114 {
+        // E and R: left and right
+        let step = if shift { TURN_FINE } else { TURN_STEP }
+        p.turn_by(if c == 101 { -step } else { step }, again)
     } else if again {
         return
     } else if key == ENTER || key == KEYPAD_ENTER {

@@ -1,5 +1,5 @@
-/// The window: sleeps until something happens, redraws only what an event changed, and goes on drawing only
-/// while something moves.
+/// The window: sleeps until something happens (to the window or to an app), redraws only what changed, and goes
+/// on drawing only while something moves.
 namespace desk.app
 
 /// Meters of the desk move at this rate while it plays.
@@ -11,15 +11,68 @@ fn wait_ms(until: u64) -> i32 {
     if now >= until { 0 } else { ((until - now + 999999) / 1000000).to_i32() }
 }
 
-fn live(mut p: Page, stats: bool) needs { desk.ffi.Gpu, desk.ffi.Win, desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, std.Unsafe, std.sys.Stdio } fails { std.sys.IoError } {
+/// What one event of the window does: to the apps when it is theirs, else to the desk.
+fn Page.event(mut p: Page, win: u64, ev: desk.ffi.Event) needs { desk.ffi.Win, desk.ffi.Proc, host.wire.Wire, host.wire.Server } {
+    let kind = ev.kind
+    if kind == desk.ffi.MOTION {
+        if !p.app_motion(ev.x, ev.y) { p.moved(ev.x, ev.y) }
+    } else if kind == desk.ffi.DOWN {
+        if !p.app_press(ev.x, ev.y, desk.ffi.LEFT_BUTTON, ev.mods) {
+            // with Ctrl the left button does the right one's work, for touchpads
+            if ev.mods & desk.ffi.CTRL != 0 { p.orbit(ev.x, ev.y, false) } else { p.press(ev.x, ev.y) }
+        }
+    } else if kind == desk.ffi.UP {
+        if !p.app_release(ev.x, ev.y, desk.ffi.LEFT_BUTTON) { p.release(ev.x, ev.y) }
+    } else if kind == desk.ffi.RIGHT_DOWN {
+        if !p.app_press(ev.x, ev.y, desk.ffi.RIGHT_BUTTON, ev.mods) { p.orbit(ev.x, ev.y, true) }
+    } else if kind == desk.ffi.RIGHT_UP {
+        if !p.app_release(ev.x, ev.y, desk.ffi.RIGHT_BUTTON) { p.release_right(ev.x, ev.y) }
+    } else if kind == desk.ffi.BUTTON_DOWN {
+        let _ = p.app_press(ev.x, ev.y, ev.code, ev.mods)
+    } else if kind == desk.ffi.BUTTON_UP {
+        let _ = p.app_release(ev.x, ev.y, ev.code)
+    } else if kind == desk.ffi.LEAVE {
+        p.app_leave()
+        p.leave()
+    } else if kind == desk.ffi.WHEEL {
+        // `y` is the notches; the pointer is where it was last seen
+        if !p.app_wheel(0.0, -ev.y, ev.mods) { p.wheel(ev.y, ev.mods) }
+    } else if kind == desk.ffi.HWHEEL {
+        let _ = p.app_wheel(ev.y, 0.0, ev.mods)
+    } else if kind == desk.ffi.KEY {
+        if !p.app_key(ev.key, ev.code, ev.mods) { p.desk_key(ev.key, ev.mods) }
+    } else if kind == desk.ffi.KEY_UP {
+        p.app_key_up(ev.code)
+    } else if kind == desk.ffi.KEYMAP {
+        if p.plane.apps is .Some(apps) { apps.keymap(desk.ffi.Win.keymap(win)) }
+    } else if kind == desk.ffi.MODS {
+        p.plane.command(.Mods { depressed: ev.key, latched: ev.code, locked: ev.x.to_u32(), group: ev.y.to_u32() })
+    } else if kind == desk.ffi.REPEATS {
+        p.plane.command(.Repeat { rate: ev.key, delay: ev.code })
+    } else if kind == desk.ffi.KEYS_GONE {
+        p.release_keys()
+    } else if kind == desk.ffi.WATCHED {
+        if p.plane.apps is .Some(apps) { apps.serve() }
+        p.plane.reap()
+    }
+}
+
+fn live(mut p: Page, o: Opts) needs { std.sys.Env, desk.ffi.Shows, desk.ffi.Proc, host.wire.Wire, host.wire.Server, desk.ffi.Gpu, desk.ffi.Win, desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, std.Unsafe, std.sys.Stdio } fails { std.sys.IoError } {
     let win = desk.ffi.Win.open(p.w, p.h)
     if win == 0 {
         std.sys.Stdio.eprintln("no Wayland compositor")
         return
     }
+    let stats = o.stats
+    let times = o.times
+    if !o.apps.is_empty() && p.plane.open() {
+        if p.plane.apps is .Some(apps) { desk.ffi.Win.watch(win, apps.fd()) }
+    }
+    let started = false
     let g: u64 = 0
     // what the program holds differs from what was drawn last (--stats says what, for the checks)
     let said: str = ""
+    let said_apps: str = ""
     let fullscreen = true
     let dirty = false
     let waiting = false
@@ -27,6 +80,8 @@ fn live(mut p: Page, stats: bool) needs { desk.ffi.Gpu, desk.ffi.Win, desk.ffi.H
     // when the last picture of a movement was drawn (0: at rest), and when the meters next move
     let last: u64 = 0
     let meters: u64 = 0
+    // processor time spent on the apps' pictures since the last frame that showed one, ns
+    let spent: u64 = 0
     let ev = desk.ffi.Event { kind: 0, key: 0, code: 0, mods: 0, x: 0.0, y: 0.0 }
     while true {
         desk.ffi.Win.next(win, wait_ms(meters), mut ev)
@@ -49,6 +104,7 @@ fn live(mut p: Page, stats: bool) needs { desk.ffi.Gpu, desk.ffi.Win, desk.ffi.H
                     std.sys.Stdio.eprintln("no graphics device")
                     break
                 }
+                if times { desk.ffi.Gpu.timing(g, 1) }
             }
             desk.ffi.Gpu.resize(g, p.w, p.h)
             p.solid_old = true
@@ -56,25 +112,23 @@ fn live(mut p: Page, stats: bool) needs { desk.ffi.Gpu, desk.ffi.Win, desk.ffi.H
             dirty = true
         } else if kind == desk.ffi.FRAME {
             waiting = false
-        } else if kind == desk.ffi.MOTION {
-            p.moved(ev.x, ev.y)
-        } else if kind == desk.ffi.DOWN {
-            p.press(ev.x, ev.y)
-        } else if kind == desk.ffi.UP {
-            p.release(ev.x, ev.y)
-        } else if kind == desk.ffi.LEAVE {
-            p.leave()
-        } else if kind == desk.ffi.WHEEL {
-            p.wheel(ev.y, ev.mods)
-        } else if kind == desk.ffi.KEY {
-            p.key(ev.key, ev.mods)
+        } else {
+            let t0 = std.perf.now_ns()
+            p.event(win, ev)
+            if kind == desk.ffi.WATCHED { spent += std.perf.now_ns() - t0 }
             if p.quit { break }
         }
         if p.fullscreen != fullscreen {
             fullscreen = p.fullscreen
             desk.ffi.Win.fullscreen(win, fullscreen)
         }
-        if p.changed(was) || p.stale() { dirty = true }
+        // after anything that may have read from the apps: their pictures go to the card before a frame
+        if g != 0 && !p.scene.places.is_empty() && p.plane.stale() {
+            let t0 = std.perf.now_ns()
+            p.sync_apps(g)
+            spent += std.perf.now_ns() - t0
+        }
+        if p.changed(was) || p.stale() || p.apps_old { dirty = true }
         // the meters move only while it plays
         if !p.state.playing {
             meters = 0
@@ -97,14 +151,41 @@ fn live(mut p: Page, stats: bool) needs { desk.ffi.Gpu, desk.ffi.Win, desk.ffi.H
                         said = now_said
                         std.sys.Stdio.write_out("state: $said\n")?
                     }
+                    let now_apps = p.apps_line()
+                    if now_apps != said_apps {
+                        said_apps = now_apps
+                        std.sys.Stdio.write_out("apps: $said_apps\n")?
+                    }
+                }
+                if p.plane.pending {
+                    if times {
+                        let cpu = (spent + std.perf.now_ns() - now) / 1000
+                        let card = desk.ffi.Gpu.time(g) / 1000
+                        std.sys.Stdio.write_out("app frame: processor $cpu us, card $card us, ${p.plane.sent} bytes sent\n")?
+                    }
+                    spent = 0
+                    p.plane.sent = 0
                 }
                 // while something moves the next picture is due, built anew; else nothing more is drawn
                 dirty = p.moving()
                 if p.anim.moving() { p.solid_old = true }
                 last = if dirty { now } else { 0 }
+                // the apps may draw again; what they had sent meanwhile is next
+                p.plane.shown()
+                if p.plane.stale() { p.sync_apps(g) }
+                if p.stale() || p.apps_old { dirty = true }
+                // apps start once there is a desk to stand beside
+                if !started {
+                    started = true
+                    if p.plane.apps.is_some() {
+                        if stats { std.sys.Stdio.write_out("socket ${p.plane.socket}\n")? }
+                        p.plane.start(o.apps)
+                    }
+                }
             }
         }
     }
+    p.plane.close()
     if g != 0 { desk.ffi.Gpu.close(g) }
 }
 
@@ -113,5 +194,13 @@ fn Page.line(p: Page) -> str {
     let s = p.state
     let v = s.volume
     let m = s.mute
-    "focus ${name_of(s.focus)} hover ${name_of(s.hover)} pressed ${name_of(s.pressed)} volume ${v[0]},${v[1]},${v[2]},${v[3]} mute ${m[0]},${m[1]},${m[2]},${m[3]} playing ${s.playing} reduced ${p.anim.reduced} look ${desk.look.name(p.set)} night ${p.night} fullscreen ${p.fullscreen} tilt ${p.camera.to.tilt} zoom ${p.camera.to.zoom} pan ${p.camera.to.pan_x},${p.camera.to.pan_y}"
+    "focus ${name_of(s.focus)} hover ${name_of(s.hover)} pressed ${name_of(s.pressed)} volume ${v[0]},${v[1]},${v[2]},${v[3]} mute ${m[0]},${m[1]},${m[2]},${m[3]} playing ${s.playing} reduced ${p.anim.reduced} look ${desk.look.name(p.set)} night ${p.night} fullscreen ${p.fullscreen} tilt ${p.camera.to.tilt} zoom ${p.camera.to.zoom} pan ${p.camera.to.pan_x},${p.camera.to.pan_y} turn ${desk.geom.short(p.camera.to.turn)}"
+}
+
+/// The apps on one line, for the checks: who has the keys and each window where it is seen.
+fn Page.apps_line(p: Page) -> str {
+    if p.plane.apps.is_none() { return "" }
+    let w = p.w.to_f32()
+    let h = p.h.to_f32()
+    "keys ${p.hands.keys}${p.plane.line(desk.geom.view(w, h, p.camera.at), w, h)}"
 }
