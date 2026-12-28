@@ -1,0 +1,201 @@
+/// The mixing desk (../values' desk.rs): where its parts are. It is made of the board's parts; only the console
+/// they stand on is its own.
+namespace desk.scene
+
+const FRONT: f32 = desk.look.FRONT
+const SIDE: f32 = 10.0
+const STRIP_W: f32 = 145.0
+const DIAL_R: f32 = 28.0
+const ANGLE: f32 = 20.0
+
+pub fn strip_mid(i: u64) -> f32 { std.f32.floor(SIDE + STRIP_W * i.to_f32() + STRIP_W * 0.5) }
+fn key_rect(x: f32, y: f32, k: u64) -> desk.geom.Rect {
+    if k < 4 { desk.geom.rect(x + strip_mid(k) - 36.0, y + 14.0, 72.0, 28.0) } else { desk.geom.rect(x + 20.0 + 48.0 * (k - 4).to_f32(), y + 56.0, 40.0, 28.0) }
+}
+
+/// The desk's parts, for a window `w` by `h`, and where its copies stand (more than one in the speed test).
+pub fn Scene.desk_parts(mut sc: Scene, w: f32, h: f32) -> Vec<Part> {
+    let out: Vec<Part> = []
+    sc.places.clear()
+    let cols = columns(sc.desks)
+    let rows = (std.num.max(sc.desks, 1) + cols - 1) / cols
+    for d in 0..sc.desks {
+        let col = d % cols
+        let row = d / cols
+        let dx = (col.to_f32() - (cols.to_f32() - 1.0) * 0.5) * PITCH_X
+        let dy = (row.to_f32() - (rows.to_f32() - 1.0) * 0.5) * PITCH_Y
+        sc.places.push(Place {
+            x: std.f32.floor((w - WIDTH) * 0.5) + if sc.desks > 1 { dx } else { 0.0 }
+            y: std.f32.floor(h * 0.5) + 110.0 + if sc.desks > 1 { dy } else { 0.0 }
+            u0: col.to_f32() * PITCH_X, lean: 1
+        })
+        sc.desk_one(mut out, d)
+    }
+    out
+}
+
+fn Scene.desk_one(sc: Scene, mut out: Vec<Part>, d: u64) {
+    let at = sc.places[d]
+    // the faces this desk makes: its two panels, then the tray's floor
+    let front = (1 + 3 * d).to_u32()
+    let lean = front + 1
+    let bed = front + 2
+    out.push(Part { item: d.to_u32(), ..part(CONSOLE, "", desk.geom.rect(0.0, 0.0, 0.0, 0.0), 0) })
+    for k in 0..7u64 {
+        let muting = k < 4
+        let name = if muting { "desk.mute.$k" } else { "desk.key.${k - 4}" }
+        let key = part(KEY, name, key_rect(at.x, at.y, k), front)
+        out.push(Part {
+            text: if muting { "Mute" } else { "" }, other: if muting { "Muted" } else { "" }
+            glyph: if muting { 0 } else if k == 4 { PREVIOUS } else if k == 5 { PLAY } else { NEXT }
+            slot: if muting { MUTED + k.to_u32() } else if k == 5 { PLAYING } else { NO_SLOT }
+            ..key
+        })
+    }
+    let tray = desk.geom.rect(at.u0 + SIDE + 6.0, 50.0, WIDTH - 2.0 * SIDE - 12.0, 119.0)
+    out.push(Part { rank: 0, ..part(TRAY, "lining", tray, lean) })
+    let names: [str; 4] = ["Browser", "Music", "Speakers", "Microphone"]
+    for i in 0..4u64 {
+        let mid = at.u0 + strip_mid(i)
+        let name = if i == 0 && !sc.say.is_empty() { sc.say.clone() } else { names[i].clone() }
+        out.push(Part { text: name, weight: 600, at: [mid, 28.0], ..part(TEXT, "", desk.geom.rect(0.0, 0.0, 0.0, 0.0), lean) })
+        let dial = part(DIAL, "desk.dial.$i", desk.geom.round(mid, 99.0, DIAL_R), bed)
+        out.push(Part { slot: VOLUME + i.to_u32(), dim: MUTED + i.to_u32(), at: [mid, 150.0], text: " %", colour: desk.palette.INK, ..dial })
+        let gauge = desk.geom.rect(mid - 29.0, 188.0, 58.0, 146.0)
+        let meter = part(METER, "", gauge, lean)
+        out.push(Part { slot: LEVEL + i.to_u32(), bar: desk.geom.rect(mid - 16.0, 199.0, 12.0, 124.0), extra: gauge.x - 4.0, other: "100", ..meter })
+        out.push(Part { rank: 0, ..part(SPOT, "gauge.$i", gauge, lean) })
+    }
+}
+
+/// How far the desk's meter `i` stands, 0 to 1.
+pub fn meter_level(m: Model, i: u64) -> f32 {
+    if m.v[MUTED.to_u64() + i] != 0.0 { return 0.0 }
+    let t = m.clock
+    let k = i.to_f32()
+    let wave = 0.62 + 0.24 * std.f32.sin(t * 7.1 + k * 2.1) * std.f32.cos(t * 1.3 + k) + 0.14 * std.f32.sin(t * 17.3 + k * 4.0)
+    std.f32.clamp(m.v[VOLUME.to_u64() + i] / 100.0 * wave, 0.0, 1.0)
+}
+
+/// One of the console's two panels seen from the crease out, `inset` inside its outline, its two outer corners
+/// `radius` round: (along the crease, away from it, outward x, outward y).
+fn rim(length: f32, radius: f32, inset: f32, n: u64) -> Vec<[f32; 4]> {
+    let r = std.f32.max(radius - inset, 0.0)
+    let out: Vec<[f32; 4]> = Vec.with_capacity(2 * n + 4)
+    out.push([inset, 0.0, -1.0, 0.0])
+    for c in 0..2u64 {
+        let cx = if c == 0 { inset + r } else { WIDTH - inset - r }
+        let from: f32 = if c == 0 { 180.0 } else { 90.0 }
+        for k in 0..=n {
+            let a = (from - k.to_f32() * 90.0 / n.to_f32()) * std.f32.PI / 180.0
+            let sin = std.f32.sin(a)
+            let cos = std.f32.cos(a)
+            out.push([cx + r * cos, length - inset - r + r * sin, cos, sin])
+        }
+    }
+    out.push([WIDTH - inset, 0.0, 1.0, 0.0])
+    out
+}
+
+fn spot(fx: f32, fy: f32, to: f32, p: [f32; 4], z: f32) -> [f32; 3] { [fx + p[0], fy + to * p[1], z] }
+
+/// Outward in the world: a length along the leaning panel is shorter seen from above.
+fn side_normal(p: [f32; 4], along: f32) -> [f32; 3] {
+    let v = p[3] * along
+    let h = std.f32.hypot(p[2], v)
+    [p[2] / h, v / h, 0.0]
+}
+
+/// The console: the level panel, the leaning one, their sides, down to the canvas.
+fn Scene.console(mut sc: Scene, look: desk.look.Look, d: u64) {
+    // the first desk of a row makes the leaning sheet
+    let first = d % columns(sc.desks) == 0
+    if first { sc.lean = sc.sheets.len().to_u32() }
+    sc.places[d].lean = sc.lean
+    let cz = sc.faces[0].z
+    let at = sc.places[d]
+    let x = at.x
+    let y = at.y
+    let u0 = at.u0
+    let lean_sheet = at.lean
+    let angle = ANGLE * std.f32.PI / 180.0
+    let s = std.f32.sin(angle)
+    let c = std.f32.cos(angle)
+    let back = desk.geom.Surface { origin: [x, y - BACK * c, BACK * s], angle }
+    let body: u32 = 10
+    let hp = -cz
+    // at least a pixel and a half: a thinner chamfer breaks into dashes along the slanted sides
+    let b = std.f32.clamp(std.f32.min(look.panel.edge, hp), 1.5, 8.0)
+    let radius = look.panel.corner
+    let wedge: [f32; 4] = [radius, cz, FRONT, 0.0]
+    // one solid under a leaning sheet: copies that share a sheet have none
+    let solid = sc.desks <= 1
+    if first { sc.sheets.push(Sheet { surface: back, elems: [], body, wedge: if solid { .Some(wedge) } else { .None } }) }
+    let n = sc.mesh.corners_for(radius)
+    let up: [f32; 3] = [0.0, 0.0, 1.0]
+    for panel in 0..2u32 {
+        let length = if panel == 0 { FRONT } else { BACK }
+        let fx = if panel == 0 { x } else { u0 }
+        let fy = if panel == 0 { y } else { BACK }
+        let sheet = if panel == 0 { 0u32 } else { lean_sheet }
+        let to: f32 = if panel == 0 { 1.0 } else { -1.0 }
+        let outer = rim(length, radius, 0.0, n)
+        let inner = rim(length, radius, b, n)
+        sc.mesh.of(sheet, body, desk.palette.RAISED)
+        sc.mesh.cut()
+        for i in 1..inner.len() - 1 {
+            let t0 = sc.mesh.push(spot(fx, fy, to, inner[0], 0.0), up)
+            sc.mesh.push(spot(fx, fy, to, inner[i], 0.0), up)
+            sc.mesh.push(spot(fx, fy, to, inner[i + 1], 0.0), up)
+            sc.mesh.tri_index(t0, t0 + 1, t0 + 2)
+        }
+        sc.mesh.of(sheet, body, desk.palette.RAISED)
+        for k in 0..outer.len() - 1 {
+            // the mirrored panel is wound the other way round, so that each flat piece has the same diagonal
+            let i = if to > 0.0 { k } else { k + 1 }
+            let j = if to > 0.0 { k + 1 } else { k }
+            let ni: [f32; 3] = [outer[i][2], to * outer[i][3], 0.0]
+            let nj: [f32; 3] = [outer[j][2], to * outer[j][3], 0.0]
+            sc.mesh.quad(
+                [spot(fx, fy, to, inner[i], 0.0), spot(fx, fy, to, inner[j], 0.0), spot(fx, fy, to, outer[j], -b), spot(fx, fy, to, outer[i], -b)],
+                [up, up, nj, ni],
+            )
+        }
+    }
+    // the sides of the whole console, down to the canvas; the leaning panel's first, which wins where they meet
+    sc.mesh.of(0, body, desk.palette.RAISED)
+    for order in 0..2u32 {
+        let lean = order == 0
+        let length = if lean { BACK } else { FRONT }
+        let fx = if lean { u0 } else { x }
+        let fy = if lean { BACK } else { y }
+        let to: f32 = if lean { -1.0 } else { 1.0 }
+        let surface = if lean { back } else { desk.geom.level() }
+        let outer = rim(length, radius, 0.0, n)
+        let along = if lean { -1.0 / c } else { 1.0 }
+        for i in 0..outer.len() - 1 {
+            let p = surface.world(spot(fx, fy, to, outer[i], -b))
+            let q = surface.world(spot(fx, fy, to, outer[i + 1], -b))
+            sc.mesh.quad([p, q, [q[0], q[1], cz], [p[0], p[1], cz]], [side_normal(outer[i], along), side_normal(outer[i + 1], along), side_normal(outer[i + 1], along), side_normal(outer[i], along)])
+        }
+    }
+    // the slivers at each end of the crease, closed
+    for end in 0..2u32 {
+        let u = if end == 0 { 0.0 } else { WIDTH }
+        let inset = if end == 0 { b } else { WIDTH - b }
+        let out: f32 = if end == 0 { -1.0 } else { 1.0 }
+        let nv: [f32; 3] = [out, 0.0, 0.0]
+        let top: [f32; 3] = [x + inset, y, 0.0]
+        let front: [f32; 3] = [x + u, y, -b]
+        let lean = back.world([u0 + u, BACK, -b])
+        sc.mesh.quad([top, top, front, lean], [up, up, nv, nv])
+        sc.mesh.quad([lean, front, [front[0], front[1], cz], [lean[0], lean[1], cz]], [nv, nv, nv, nv])
+    }
+    sc.elem(0, if solid { DESK_SOLID } else { 4 }, body, desk.geom.rect(x, y - BACK * c, WIDTH, BACK * c + FRONT), radius, cz, 0.0, NO_HOLE, 0.0, 0.0)
+    // the crease where the two panels meet, darkened on both; its strength goes where a solid's hole would
+    sc.elem(0, 5, body, desk.geom.rect(x, y, WIDTH, 0.0), 0.0, 0.0, 0.0, 0.5 * s, 0.0, 0.0)
+    sc.elem(lean_sheet, 5, body, desk.geom.rect(u0, BACK, WIDTH, 0.0), 0.0, 0.0, 0.0, 0.5 * s, 0.0, 0.0)
+    // the two faces the desk's parts stand on
+    sc.faces.push(Face { sheet: 0, level: 0.0, z: 0.0, token: desk.palette.RAISED })
+    sc.faces.push(Face { sheet: at.lean, level: 0.0, z: 0.0, token: desk.palette.RAISED })
+}

@@ -1,4 +1,4 @@
-/// The desk as flat lists, in two layers that change for different reasons:
+/// A page as flat lists, in two layers that change for different reasons:
 ///   solid: mesh, elements, tiles, covers, hit areas. Changes with a part's height (hover, mute) or the look.
 ///   ink:   painted shapes and text. Changes with a value (a dial turned, a meter).
 /// `solid` records where the ink goes; `ink` only reads that, so turning a dial rebuilds a hundred quads.
@@ -6,11 +6,6 @@ namespace desk.scene
 
 pub const WIDTH: f32 = desk.look.WIDTH
 pub const BACK: f32 = 352.0
-const FRONT: f32 = desk.look.FRONT
-const SIDE: f32 = 10.0
-const STRIP_W: f32 = 145.0
-const DIAL_R: f32 = 28.0
-const ANGLE: f32 = 20.0
 const NO_HOLE: f32 = -10000.0
 const RAISED_BIT: u32 = 1048576
 /// common.wgsl's element kinds: 1 well, 4 solid, 5 crease, 6 the leaning desk's solid, 8 lettering.
@@ -23,30 +18,6 @@ const TILE: f32 = 80.0
 /// The room a copy of the desk takes in the speed test.
 const PITCH_X: f32 = 640.0
 const PITCH_Y: f32 = 500.0
-
-// what the pointer can be on
-pub const NONE: u32 = 0
-pub const MUTE: u32 = 1
-pub const KEY: u32 = 5
-pub const DIAL: u32 = 8
-pub const LINING: u32 = 12
-pub const GAUGE: u32 = 13
-
-@derive(Copy)
-pub struct State {
-    hover: u32
-    pressed: u32
-    focus: u32
-    volume: [i32; 4]
-    mute: [bool; 4]
-    playing: bool
-    /// Seconds of meter movement.
-    clock: f32
-}
-
-pub fn State.new() -> State {
-    State { hover: NONE, pressed: NONE, focus: DIAL + 1, volume: [72i32, 45, 60, 30], mute: [false, false, false, true], playing: false, clock: 1.3 }
-}
 
 @repr(C) @derive(Copy)
 pub struct Elem { rect: [f32; 4], rz: [f32; 4], id: [u32; 4] }
@@ -83,7 +54,7 @@ pub struct Face { sheet: u32, level: f32, z: f32, token: u32 }
 pub fn Face.on(f: Face) -> On { On { sheet: f.sheet, z: f.z + 0.05, obj: 0 } }
 
 @derive(Copy)
-pub struct Hot { id: u32, sheet: u32, rect: desk.geom.Rect, z: f32, round: bool }
+pub struct Hot { id: u32, sheet: u32, rect: desk.geom.Rect, z: f32, round: bool, rank: u32 }
 
 pub struct Sheet {
     surface: desk.geom.Surface
@@ -118,12 +89,15 @@ pub struct Scene {
     shaded: Vec<Word>
     /// Where the pointer's tint has been laid: sheet and place.
     tinted: Vec<(u32, desk.geom.Rect)>
-    // anchors for the ink
     canvas: On
-    key_tops: Vec<On>
-    beds: Vec<On>
-    dial_tops: Vec<On>
-    gauges: Vec<Gauge>
+    /// The faces parts stand on, in the order they are made (0: the canvas), and what each part left for
+    /// painting it.
+    faces: Vec<Face>
+    anchors: Vec<Anchor>
+    /// Where the caret can stand in the live text field.
+    stops: Vec<Stop>
+    /// The sheet of the row of desks being built that leans.
+    lean: u32
     /// How many desks (1; more for the speed test) and where they stand.
     desks: u64
     places: Vec<Place>
@@ -144,28 +118,9 @@ pub struct Scene {
 pub fn Scene.new() -> Scene {
     Scene {
         mesh: desk.mesh.Mesh.new(), sheets: [], covers: [], hots: [], elems: [], cells: [], near: [], surfs: []
-        boxes: [], inks: Vec.with_capacity(1024), words: [], shaded: [], tinted: [], canvas: On { sheet: 0, z: 0.0, obj: 0 }, key_tops: []
-        beds: [], dial_tops: [], gauges: [], desks: 1, places: [], view: desk.geom.HOME, mix: 0.0, w: 0.0, h: 0.0, say: "", lettering: true, obj: 100, under: 0
+        boxes: [], inks: Vec.with_capacity(1024), words: [], shaded: [], tinted: [], canvas: On { sheet: 0, z: 0.0, obj: 0 }, faces: []
+        anchors: [], stops: [], lean: 1, desks: 1, places: [], view: desk.geom.HOME, mix: 0.0, w: 0.0, h: 0.0, say: "", lettering: true, obj: 100, under: 0
     }
-}
-
-pub fn strip_mid(i: u64) -> f32 { std.f32.floor(SIDE + STRIP_W * i.to_f32() + STRIP_W * 0.5) }
-fn key_rect(x: f32, y: f32, k: u64) -> desk.geom.Rect {
-    if k < 4 { desk.geom.rect(x + strip_mid(k) - 36.0, y + 14.0, 72.0, 28.0) } else { desk.geom.rect(x + 20.0 + 48.0 * (k - 4).to_f32(), y + 56.0, 40.0, 28.0) }
-}
-fn key_on(s: State, k: u64) -> bool { if k < 4 { s.mute[k] } else { k == 5 && s.playing } }
-
-fn state_of(s: State, id: u32, on: bool) -> u32 {
-    if s.pressed == id { desk.anim.PRESSED } else if on { desk.anim.ON } else if s.hover == id { desk.anim.POINTED } else { desk.anim.REST }
-}
-
-/// The parts that move: the seven keys, then the four dials.
-pub const PARTS: u64 = 11
-
-pub fn part_state(s: State, i: u64) -> u32 {
-    if i < 7 { return state_of(s, MUTE + i.to_u32(), key_on(s, i)) }
-    let d = i - 7
-    if s.mute[d] { desk.anim.DISABLED } else { state_of(s, DIAL + d.to_u32(), false) }
 }
 
 fn Scene.object(mut sc: Scene) -> u32 {
@@ -218,8 +173,9 @@ pub fn desk.look.Part.radius_on(part: desk.look.Part, r: desk.geom.Rect) -> f32 
     if r.w == r.h && part.radius >= r.half_least() { r.half_least() } else { std.f32.max(std.f32.min(part.corner, r.half_least()), 0.0) }
 }
 
-/// A part standing on (or sunk into) `face` at height `h`. Returns its top.
-fn Scene.part(mut sc: Scene, look: desk.look.Look, part: desk.look.Part, h: f32, r: desk.geom.Rect, face: Face, token_in: u32) -> On {
+/// A moving piece: a body of `part`'s shape standing on (or sunk into) `face`, at height `h` over `from`.
+/// Returns its top and the colour it has.
+fn Scene.body(mut sc: Scene, look: desk.look.Look, part: desk.look.Part, h: f32, r: desk.geom.Rect, face: Face, from: f32, token_in: u32) -> (On, u32) {
     let fillet = part.fillet
     let token = if look.velvet && part.velvet { desk.palette.VELVET } else { token_in }
     // nothing blends into a velvet lining
@@ -233,10 +189,10 @@ fn Scene.part(mut sc: Scene, look: desk.look.Look, part: desk.look.Part, h: f32,
         stand = own.z
         fillet = 0.0
     }
-    let rise = face.z + h - stand
+    let rise = from + h - stand
     if part.gap > 0.0 && open { rise = std.f32.max(rise, 0.3) }
     if std.f32.abs(rise) < 0.05 {
-        return On { sheet: face.sheet, z: stand + 0.05, obj: 0 }
+        return (On { sheet: face.sheet, z: stand + 0.05, obj: 0 }, token)
     }
     let p = desk.mesh.profile(rise, fillet, part.edge, part.dome, r.half_least(), sc.mesh.steps())
     let obj = sc.object()
@@ -259,168 +215,57 @@ fn Scene.part(mut sc: Scene, look: desk.look.Look, part: desk.look.Part, h: f32,
         sc.elem(face.sheet, 1, well, r, radius, stand + rise, stand, hole, level, 0.0)
     }
     let over = if rise > 0.0 { p.highest() } else { rise + std.f32.max(part.dome, 0.0) }
-    On { sheet: face.sheet, z: stand + over + 0.05, obj }
+    (On { sheet: face.sheet, z: stand + over + 0.05, obj }, token)
 }
 
-/// One of the console's two panels seen from the crease out, `inset` inside its outline, its two outer corners
-/// `radius` round: (along the crease, away from it, outward x, outward y).
-fn rim(length: f32, radius: f32, inset: f32, n: u64) -> Vec<[f32; 4]> {
-    let r = std.f32.max(radius - inset, 0.0)
-    let out: Vec<[f32; 4]> = Vec.with_capacity(2 * n + 4)
-    out.push([inset, 0.0, -1.0, 0.0])
-    for c in 0..2u64 {
-        let cx = if c == 0 { inset + r } else { WIDTH - inset - r }
-        let from: f32 = if c == 0 { 180.0 } else { 90.0 }
-        for k in 0..=n {
-            let a = (from - k.to_f32() * 90.0 / n.to_f32()) * std.f32.PI / 180.0
-            let sin = std.f32.sin(a)
-            let cos = std.f32.cos(a)
-            out.push([cx + r * cos, length - inset - r + r * sin, cos, sin])
-        }
-    }
-    out.push([WIDTH - inset, 0.0, 1.0, 0.0])
-    out
+/// A plate from `from` to `from + thick` over the face under it (the board's panel, a floating thing);
+/// returns its top face, which can be cut.
+fn Scene.slab(mut sc: Scene, under: Face, r: desk.geom.Rect, radius_in: f32, from: f32, thick: f32, edge: f32, token: u32) -> Face {
+    let radius = std.f32.max(std.f32.min(radius_in, r.half_least()), 0.0)
+    let p = desk.mesh.profile(thick, 0.0, edge, 0.0, r.half_least(), sc.mesh.steps())
+    // the outline is the outside of the slab
+    let shift = p.side[0].s
+    for g in mut p.side { g.s -= shift }
+    let obj = sc.object()
+    let base = under.z + from
+    sc.mesh.of(under.sheet, obj, token)
+    sc.mesh.sweep(r, radius, base, p.side.view_of())
+    let top = base + thick
+    let inner = desk.mesh.contour(r, radius, p.inward())
+    sc.mesh.of(under.sheet, obj, token)
+    sc.mesh.cut()
+    sc.mesh.face(inner.0, inner.1, top)
+    sc.elem(under.sheet, 4, obj, r, radius, base, top - 0.3 * std.f32.min(edge, thick), NO_HOLE, 0.0, std.f32.max(p.inward(), 1.0))
+    Face { sheet: under.sheet, level: top, z: top, token }
 }
 
-fn spot(fx: f32, fy: f32, to: f32, p: [f32; 4], z: f32) -> [f32; 3] { [fx + p[0], fy + to * p[1], z] }
-
-/// Outward in the world: a length along the leaning panel is shorter seen from above.
-fn side_normal(p: [f32; 4], along: f32) -> [f32; 3] {
-    let v = p[3] * along
-    let h = std.f32.hypot(p[2], v)
-    [p[2] / h, v / h, 0.0]
+fn Scene.hot(mut sc: Scene, id: u32, top: On, rect: desk.geom.Rect, round: bool, rank: u32) {
+    sc.hots.push(Hot { id, sheet: top.sheet, rect, z: top.z, round, rank })
 }
 
-/// The console: the level panel, the leaning one, their sides, down to the canvas at `cz`. The first desk of a
-/// row makes the leaning sheet.
-fn Scene.console(mut sc: Scene, look: desk.look.Look, cz: f32, at: Place, first: bool) {
-    let x = at.x
-    let y = at.y
-    let u0 = at.u0
-    let lean_sheet = at.lean
-    let angle = ANGLE * std.f32.PI / 180.0
-    let s = std.f32.sin(angle)
-    let c = std.f32.cos(angle)
-    let back = desk.geom.Surface { origin: [x, y - BACK * c, BACK * s], angle }
-    let body: u32 = 10
-    let hp = -cz
-    // at least a pixel and a half: a thinner chamfer breaks into dashes along the slanted sides
-    let b = std.f32.clamp(std.f32.min(look.panel.edge, hp), 1.5, 8.0)
-    let radius = look.panel.corner
-    let wedge: [f32; 4] = [radius, cz, FRONT, 0.0]
-    // one solid under a leaning sheet: copies that share a sheet have none
-    let solid = sc.desks <= 1
-    if first { sc.sheets.push(Sheet { surface: back, elems: [], body, wedge: if solid { .Some(wedge) } else { .None } }) }
-    let n = sc.mesh.corners_for(radius)
-    let up: [f32; 3] = [0.0, 0.0, 1.0]
-    for panel in 0..2u32 {
-        let length = if panel == 0 { FRONT } else { BACK }
-        let fx = if panel == 0 { x } else { u0 }
-        let fy = if panel == 0 { y } else { BACK }
-        let sheet = if panel == 0 { 0u32 } else { lean_sheet }
-        let to: f32 = if panel == 0 { 1.0 } else { -1.0 }
-        let outer = rim(length, radius, 0.0, n)
-        let inner = rim(length, radius, b, n)
-        sc.mesh.of(sheet, body, desk.palette.RAISED)
-        sc.mesh.cut()
-        for i in 1..inner.len() - 1 {
-            let t0 = sc.mesh.push(spot(fx, fy, to, inner[0], 0.0), up)
-            sc.mesh.push(spot(fx, fy, to, inner[i], 0.0), up)
-            sc.mesh.push(spot(fx, fy, to, inner[i + 1], 0.0), up)
-            sc.mesh.tri_index(t0, t0 + 1, t0 + 2)
-        }
-        sc.mesh.of(sheet, body, desk.palette.RAISED)
-        for k in 0..outer.len() - 1 {
-            // the mirrored panel is wound the other way round, so that each flat piece has the same diagonal
-            let i = if to > 0.0 { k } else { k + 1 }
-            let j = if to > 0.0 { k + 1 } else { k }
-            let ni: [f32; 3] = [outer[i][2], to * outer[i][3], 0.0]
-            let nj: [f32; 3] = [outer[j][2], to * outer[j][3], 0.0]
-            sc.mesh.quad(
-                [spot(fx, fy, to, inner[i], 0.0), spot(fx, fy, to, inner[j], 0.0), spot(fx, fy, to, outer[j], -b), spot(fx, fy, to, outer[i], -b)],
-                [up, up, nj, ni],
-            )
-        }
-    }
-    // the sides of the whole console, down to the canvas; the leaning panel's first, which wins where they meet
-    sc.mesh.of(0, body, desk.palette.RAISED)
-    for order in 0..2u32 {
-        let lean = order == 0
-        let length = if lean { BACK } else { FRONT }
-        let fx = if lean { u0 } else { x }
-        let fy = if lean { BACK } else { y }
-        let to: f32 = if lean { -1.0 } else { 1.0 }
-        let surface = if lean { back } else { desk.geom.level() }
-        let outer = rim(length, radius, 0.0, n)
-        let along = if lean { -1.0 / c } else { 1.0 }
-        for i in 0..outer.len() - 1 {
-            let p = surface.world(spot(fx, fy, to, outer[i], -b))
-            let q = surface.world(spot(fx, fy, to, outer[i + 1], -b))
-            sc.mesh.quad([p, q, [q[0], q[1], cz], [p[0], p[1], cz]], [side_normal(outer[i], along), side_normal(outer[i + 1], along), side_normal(outer[i + 1], along), side_normal(outer[i], along)])
-        }
-    }
-    // the slivers at each end of the crease, closed
-    for end in 0..2u32 {
-        let u = if end == 0 { 0.0 } else { WIDTH }
-        let inset = if end == 0 { b } else { WIDTH - b }
-        let out: f32 = if end == 0 { -1.0 } else { 1.0 }
-        let nv: [f32; 3] = [out, 0.0, 0.0]
-        let top: [f32; 3] = [x + inset, y, 0.0]
-        let front: [f32; 3] = [x + u, y, -b]
-        let lean = back.world([u0 + u, BACK, -b])
-        sc.mesh.quad([top, top, front, lean], [up, up, nv, nv])
-        sc.mesh.quad([lean, front, [front[0], front[1], cz], [lean[0], lean[1], cz]], [nv, nv, nv, nv])
-    }
-    sc.elem(0, if solid { DESK_SOLID } else { 4 }, body, desk.geom.rect(x, y - BACK * c, WIDTH, BACK * c + FRONT), radius, cz, 0.0, NO_HOLE, 0.0, 0.0)
-    // the crease where the two panels meet, darkened on both; its strength goes where a solid's hole would
-    sc.elem(0, 5, body, desk.geom.rect(x, y, WIDTH, 0.0), 0.0, 0.0, 0.0, 0.5 * s, 0.0, 0.0)
-    sc.elem(lean_sheet, 5, body, desk.geom.rect(u0, BACK, WIDTH, 0.0), 0.0, 0.0, 0.0, 0.5 * s, 0.0, 0.0)
-}
-
-fn Scene.hot(mut sc: Scene, id: u32, top: On, rect: desk.geom.Rect, round: bool) {
-    sc.hots.push(Hot { id, sheet: top.sheet, rect, z: top.z, round })
-}
-
-/// The solid layer, and the sheets as the shader reads them.
-pub fn Scene.solid(mut sc: Scene, look: desk.look.Look, heights: [f32; 11], w: f32, h: f32) {
+/// The solid layer of a page's parts.
+pub fn Scene.solid(mut sc: Scene, look: desk.look.Look, parts: [Part], m: Model, seat: Seat, mut anim: desk.anim.Anim, w: f32, h: f32) {
     sc.mesh.clear()
     sc.mesh.detail = std.f32.max(sc.view.zoom, 1.0)
     sc.sheets.clear()
     sc.covers.clear()
     sc.hots.clear()
-    sc.key_tops.clear()
-    sc.beds.clear()
-    sc.places.clear()
-    sc.dial_tops.clear()
-    sc.gauges.clear()
+    sc.faces.clear()
+    sc.anchors.clear()
     sc.obj = 100
     sc.under = 0
+    sc.lean = 1
     sc.w = w
     sc.h = h
     sc.sheets.push(Sheet { surface: desk.geom.level(), elems: [], body: 0, wedge: .None })
     let below = look.panel.rest
     let canvas = Face { sheet: 0, level: -below, z: -below, token: desk.palette.CANVAS }
     sc.canvas = canvas.on()
-    let cols = columns(sc.desks)
-    let rows = (std.num.max(sc.desks, 1) + cols - 1) / cols
+    sc.faces.push(canvas)
     let seen = sc.seen(600.0, w, h)
     sc.mesh.of(0, 0, desk.palette.CANVAS)
     sc.mesh.face(desk.geom.rect(seen[0], seen[1], seen[2] - seen[0], seen[3] - seen[1]), 0.0, -below)
-    let lean_sheet: u32 = 1
-    for d in 0..sc.desks {
-        let col = d % cols
-        let row = d / cols
-        let dx = (col.to_f32() - (cols.to_f32() - 1.0) * 0.5) * PITCH_X
-        let dy = (row.to_f32() - (rows.to_f32() - 1.0) * 0.5) * PITCH_Y
-        if col == 0 { lean_sheet = sc.sheets.len().to_u32() }
-        let at = Place {
-            x: std.f32.floor((w - WIDTH) * 0.5) + if sc.desks > 1 { dx } else { 0.0 }
-            y: std.f32.floor(h * 0.5) + 110.0 + if sc.desks > 1 { dy } else { 0.0 }
-            u0: col.to_f32() * PITCH_X, lean: lean_sheet
-        }
-        sc.places.push(at)
-        sc.one(look, heights, canvas, at, col == 0)
-    }
+    for i in 0..parts.len() { sc.build_part(look, parts[i], (i + 1).to_u32(), m, seat, mut anim) }
 }
 
 fn columns(desks: u64) -> u64 { if desks <= 1 { 1 } else if desks <= 10 { 4 } else { 12 } }
@@ -441,49 +286,14 @@ fn Scene.seen(sc: Scene, margin: f32, w: f32, h: f32) -> [f32; 4] {
     [cx - (cx + margin) / k, cy - (cy + margin) / k, cx + (w - cx + margin) / k, cy + (h - cy + margin) / k]
 }
 
-/// One desk.
-fn Scene.one(mut sc: Scene, look: desk.look.Look, heights: [f32; 11], canvas: Face, at: Place, first: bool) {
-    sc.console(look, canvas.z, at, first)
-    let x = at.x
-    let y = at.y
-    let u0 = at.u0
-    let front = Face { sheet: 0, level: 0.0, z: 0.0, token: desk.palette.RAISED }
-    let lean = Face { sheet: at.lean, level: 0.0, z: 0.0, token: desk.palette.RAISED }
-    for k in 0..7u64 {
-        let id = MUTE + k.to_u32()
-        let r = key_rect(x, y, k)
-        let top = sc.part(look, look.key, heights[k], r, front, desk.palette.RAISED)
-        sc.key_tops.push(top)
-        sc.hot(id, top, r, false)
-    }
-    let tray = desk.geom.rect(u0 + SIDE + 6.0, 50.0, WIDTH - 2.0 * SIDE - 12.0, 119.0)
-    let token = if look.velvet && look.tray.velvet { desk.palette.VELVET } else { desk.palette.WELL }
-    let bed = sc.dent(look, lean, tray, look.tray.corner, look.tray.floor, look.tray.lip, look.tray.foot, true, token)
-    sc.beds.push(bed.on())
-    sc.hot(LINING, On { sheet: bed.sheet, z: bed.z, obj: 0 }, tray, false)
-
-    for i in 0..4u64 {
-        let id = DIAL + i.to_u32()
-        let mid = u0 + strip_mid(i)
-        let r = desk.geom.round(mid, 99.0, DIAL_R)
-        let top = sc.part(look, look.dial, heights[7 + i], r, bed, desk.palette.RAISED)
-        sc.dial_tops.push(top)
-        sc.hot(id, top, r, true)
-        let gauge = desk.geom.rect(mid - 29.0, 188.0, 58.0, 146.0)
-        sc.gauge(look, lean, gauge, look.readout)
-        sc.hot(GAUGE + i.to_u32(), On { sheet: lean.sheet, z: lean.z, obj: 0 }, gauge, false)
-    }
-}
-
 /// A shallow recess whose content lies under a clear cover, where its material is glass and glass is on.
-fn Scene.gauge(mut sc: Scene, look: desk.look.Look, face: Face, r: desk.geom.Rect, radius: f32) {
+fn Scene.gauge(mut sc: Scene, look: desk.look.Look, face: Face, r: desk.geom.Rect, radius: f32, outlined: bool) -> Gauge {
     let floor = look.gauge.floor
     let lip = look.gauge.lip
     // a cover's number is a byte in the shader: past that, a plain recess (many desks only)
     if !look.glass || !look.gauge.glass || sc.covers.len() >= 255 {
-        let inside = sc.dent(look, face, r, radius, floor, lip, 0.0, true, desk.palette.WELL)
-        sc.gauges.push(Gauge { inside, cover: 0, glass: r })
-        return
+        let inside = sc.dent(look, face, r, radius, floor, lip, 0.0, outlined, desk.palette.WELL)
+        return Gauge { inside, cover: 0, glass: r }
     }
     let out = desk.mesh.profile(std.f32.min(floor, 0.0), lip, 0.0, 0.0, r.half_least(), sc.mesh.steps()).out()
     let glass = r.grow(out)
@@ -493,10 +303,10 @@ fn Scene.gauge(mut sc: Scene, look: desk.look.Look, face: Face, r: desk.geom.Rec
     let cover = sc.covers.len().to_u32()
     sc.under = cover
     sc.mesh.under = cover
-    let inside = sc.dent(look, face, r, radius, floor, lip, 0.0, true, desk.palette.WELL)
-    sc.gauges.push(Gauge { inside, cover, glass })
+    let inside = sc.dent(look, face, r, radius, floor, lip, 0.0, outlined, desk.palette.WELL)
     sc.under = 0
     sc.mesh.under = 0
+    Gauge { inside, cover, glass }
 }
 
 fn tile_at(v: f32, o: f32, n: u64) -> u64 { std.num.min(std.f32.max(std.f32.floor((v - o) / TILE), 0.0).to_u64(), n - 1) }
@@ -620,20 +430,41 @@ pub fn Scene.shade(mut sc: Scene, look: desk.look.Look, w: f32, h: f32) {
     }
 }
 
-/// The thing under the pointer: the one whose face the ray meets first.
+/// The thing under the pointer: a control before what it lies on, and among equals the one whose face the ray
+/// meets first. A sunk control lies below the face round it and is still the one meant.
 pub fn Scene.hit(sc: Scene, x: f32, y: f32, w: f32, h: f32, v: desk.geom.View) -> u32 {
     let best: f32 = std.f32.MAX
-    let id = NONE
+    let rank: u32 = 9
+    let id: u32 = 0
     for hot in sc.hots {
         if desk.geom.meet(sc.sheets[hot.sheet.to_u64()].surface, hot.z, x, y, w, h, v) is .Some(p) {
             let on = if hot.round { std.f32.hypot(p.1 - hot.rect.cx(), p.2 - hot.rect.cy()) <= hot.rect.w * 0.5 } else { hot.rect.has(p.1, p.2) }
-            if on && p.0 < best {
+            if on && (hot.rank < rank || (hot.rank == rank && p.0 < best)) {
                 best = p.0
+                rank = hot.rank
                 id = hot.id
             }
         }
     }
     id
+}
+
+/// Where a window position is on the plane part `id` is hit on.
+pub fn Scene.local(sc: Scene, id: u32, x: f32, y: f32, w: f32, h: f32, v: desk.geom.View) -> Option<(f32, f32)> {
+    for hot in sc.hots {
+        if hot.id == id {
+            if desk.geom.meet(sc.sheets[hot.sheet.to_u64()].surface, hot.z, x, y, w, h, v) is .Some(p) { return .Some((p.1, p.2)) }
+        }
+    }
+    .None
+}
+
+/// The rectangle part `id` is hit in.
+pub fn Scene.hot_rect(sc: Scene, id: u32) -> desk.geom.Rect {
+    for hot in sc.hots {
+        if hot.id == id { return hot.rect }
+    }
+    desk.geom.rect(0.0, 0.0, 1.0, 1.0)
 }
 
 /// Where on the window the point `r` from a dial's middle at angle `a` is, on the plane of its top.

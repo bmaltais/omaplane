@@ -1,17 +1,19 @@
-/// desk [--values DIR] [--set 1-4] [--night] [--accent NAME|#rrggbb] [--no-glass] [--velvet] [--reduced]
+/// desk [--values DIR] [--view desk|board] [--set 1-4] [--night] [--accent NAME|#rrggbb] [--no-glass] [--velvet] [--reduced]
 ///      [--tilt DEG] [--look X,Y,ZOOM] [--hover ID] [--press ID] [--where ID] [--focus ID] [--keys KEYS] [--shot FILE.png] [--stats] [--say TEXT] [--no-text]
 ///
 /// With --shot the desk is drawn offscreen into a PNG. Without it a window opens: drag or wheel a dial, or
 /// Tab to it and use the arrows (Shift: five steps); Enter presses a key; Space leans the view, O and L zoom (or
 /// Ctrl and the wheel), I and K lean by 5 degrees, dragging bare canvas or Ctrl and the arrows pans, Ctrl+0 is
 /// home, Esc looks straight down; 1 to 4 pick a look, N night, A the next accent, M motion, G glass, V velvet,
-/// F full screen, Q close. Every picture handed to the screen prints
+/// F full screen, Q close. B shows the board of every part (--view board) and the desk again; in its text field
+/// letters type, Left, Right, Home, End (Shift selects), Backspace, Delete and Ctrl with A, C, X, V edit. Every picture handed to the screen prints
 /// "frame N", and with --stats a line of what changed. --no-glass and --velvet set the materials of every look, as in the Rust; --keys presses keys
 /// before anything is drawn. --say draws TEXT too, to try the lettering; --no-text draws none.
 namespace desk.app
 
 struct Opts {
     values: str
+    board: bool
     set: u64
     night: bool
     accent: u32
@@ -54,7 +56,7 @@ fn accent_of(text: str) -> Option<(u32, u32)> {
 
 fn options(args: [str]) -> Opts {
     let o = Opts {
-        values: "../values", set: 0, night: false, accent: 0, own: 0, no_glass: false, velvet: false, reduced: false, keys: "", no_text: false, shot: "", stats: false
+        values: "../values", board: false, set: 0, night: false, accent: 0, own: 0, no_glass: false, velvet: false, reduced: false, keys: "", no_text: false, shot: "", stats: false
         speed: "", say: "", text: false, tilt: "", look: "", where_is: "", hover: "", press: "", focus: "", bad: ""
     }
     loop (i: u64 = 0) {
@@ -84,6 +86,8 @@ fn options(args: [str]) -> Opts {
             continue(i + 1)
         } else if a == "--values" {
             o.values = next
+        } else if a == "--view" {
+            if next == "board" { o.board = true } else if next == "desk" { o.board = false } else { o.bad = "--view takes desk or board" }
         } else if a == "--set" {
             if next == "1" { o.set = 0 } else if next == "2" { o.set = 1 } else if next == "3" { o.set = 2 } else if next == "4" { o.set = 3 } else { o.bad = "--set takes 1 to 4" }
         } else if a == "--accent" {
@@ -122,7 +126,7 @@ fn options(args: [str]) -> Opts {
     o
 }
 
-/// The layers and what each needs sent again.
+/// The program: the looks, the model, one view of it, and the layers and what each needs sent again.
 struct Page {
     /// The four looks as their files have them, and the one shown: a copy, whose materials G and V change.
     looks: Vec<desk.look.Look>
@@ -131,25 +135,17 @@ struct Page {
     /// The accent: its number in the list, or past it the colour `own`.
     accent: u32
     own: u32
+    night: bool
+    model: desk.scene.Model
+    edit: desk.scene.Editor
+    v: Viewer
     scene: desk.scene.Scene
     text: desk.text.Type
     globals: Vec<f32>
-    state: desk.scene.State
     anim: desk.anim.Anim
-    night: bool
-    drag: Drag
-    camera: desk.geom.Camera
-    /// The share of outlines in level text: 0 at rest, 1 while the view is away from it, fading back.
-    mix: f32
     /// The view or the mix changed: what depends on them has to be built.
     view_old: bool
-    /// Where the pointer was last, and the part of a wheel notch not yet used.
-    at: [f32; 2]
-    wheel_part: f32
-    fullscreen: bool
     quit: bool
-    w: u32
-    h: u32
     solid_old: bool
     ink_old: bool
     globals_old: bool
@@ -188,39 +184,34 @@ fn hex6(v: u32) -> str {
     out
 }
 
-/// Where every moving part is now.
-fn Page.heights(mut p: Page) -> [f32; 11] {
-    let out: [f32; 11] = [0.0; 11]
-    for i in 0..desk.scene.PARTS {
-        let state = desk.scene.part_state(p.state, i)
-        let part = if i < 7 { p.look.key } else { p.look.dial }
-        out[i] = p.anim.value(i, part.height(state), state, p.look.motion)
-    }
-    out
+fn Page.paint(mut p: Page) needs { desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, std.Unsafe } {
+    let head = p.head()
+    p.scene.ink(mut p.text, p.look, p.v.parts, p.model, p.v.seat, p.edit, p.night, head)
 }
 
 /// Builds what is out of date.
 fn Page.build(mut p: Page) -> Built needs { desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, std.Unsafe } {
-    let w = p.w.to_f32()
-    let h = p.h.to_f32()
-    p.scene.view = p.camera.at
-    p.scene.mix = p.mix
+    if p.v.parts_old { p.layout() }
+    let w = p.v.w.to_f32()
+    let h = p.v.h.to_f32()
+    p.scene.view = p.v.camera.at
+    p.scene.mix = p.v.mix
     // curves are cut finer when zoomed in, so the meshes are built again
-    if p.view_old && std.f32.max(p.camera.at.zoom, 1.0) != p.scene.mesh.detail { p.solid_old = true }
+    if p.view_old && std.f32.max(p.v.camera.at.zoom, 1.0) != p.scene.mesh.detail { p.solid_old = true }
     let built = Built { solid: p.solid_old, shade: p.solid_old || p.view_old, ink: p.solid_old || p.ink_old || p.view_old, globals: p.globals_old || p.view_old }
-    if built.solid {
-        let heights = p.heights()
-        p.scene.solid(p.look, heights, w, h)
-    }
+    if built.solid { p.scene.solid(p.look, p.v.parts, p.model, p.v.seat, mut p.anim, w, h) }
     if built.ink {
-        p.scene.ink(mut p.text, p.look, p.state, p.night, p.head())
+        if !p.v.board {
+            for i in 0..4u64 { p.model.v[desk.scene.LEVEL.to_u64() + i] = desk.scene.meter_level(p.model, i) * 100.0 }
+        }
+        p.paint()
         // the atlas ran full and was emptied while this was built: once more, onto the empty one
-        if p.text.refilled() { p.scene.ink(mut p.text, p.look, p.state, p.night, p.head()) }
+        if p.text.refilled() { p.paint() }
         // the ground is held under the words, so the tiles follow where they stand
         if p.scene.words_moved() { built.shade = true }
     }
     if built.shade { p.scene.shade(p.look, w, h) }
-    if built.globals { desk.palette.globals(mut p.globals, p.look, p.night, desk.colour.accent(p.accent, p.own, p.night), w, h, desk.geom.view_dir(p.camera.at), p.scene.sheets.len()) }
+    if built.globals { desk.palette.globals(mut p.globals, p.look, p.night, desk.colour.accent(p.accent, p.own, p.night), w, h, desk.geom.view_dir(p.v.camera.at), p.scene.sheets.len()) }
     p.solid_old = false
     p.ink_old = false
     p.globals_old = false
@@ -253,30 +244,30 @@ fn Page.draw(mut p: Page, g: u64) -> bool needs { desk.ffi.Gpu, desk.ffi.Hb, des
 fn Page.set_view(mut p: Page, tilt: str, look: str) fails { std.Malformed } {
     if tilt.is_empty() && look.is_empty() { return }
     let degrees: f32 = if tilt.is_empty() { 0.0 } else { std.num.parse_f32(tilt)? }
-    let to = desk.geom.View { tilt: degrees, zoom: LEAN_ZOOM, pan_x: 0.0, pan_y: 0.0 }
+    let to = desk.geom.View { tilt: degrees, zoom: LEAN_ZOOM, ..home(p.v.board) }
     if !look.is_empty() {
         let parts = look.split(",")
         assert parts.len() == 3
-        to.pan_x = std.num.parse_f32(parts[0])? - (p.w / 2).to_f32()
-        to.pan_y = std.num.parse_f32(parts[1])? - (p.h / 2).to_f32()
+        to.pan_x = std.num.parse_f32(parts[0])? - (p.v.w / 2).to_f32()
+        to.pan_y = std.num.parse_f32(parts[1])? - (p.v.h / 2).to_f32()
         to.zoom = std.num.parse_f32(parts[2])?
     }
-    p.camera.go(to, 0.0)
-    p.mix = 1.0
+    p.v.camera.go(to, 0.0)
+    p.v.mix = 1.0
 }
 
 fn shot(mut p: Page, o: Opts) needs { desk.ffi.Gpu, desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, std.Unsafe, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError, image.Error } {
-    let g = desk.ffi.Gpu.open(0, 0, p.w, p.h, 0)
+    let g = desk.ffi.Gpu.open(0, 0, p.v.w, p.v.h, 0)
     if g == 0 {
         std.sys.Stdio.eprintln("no graphics device")
         return
     }
     let t0 = std.perf.now_ns()
     p.draw(g)
-    let rgba: Vec<u8> = Vec.filled(p.w.to_u64() * p.h.to_u64() * 4, 0u8)
+    let rgba: Vec<u8> = Vec.filled(p.v.w.to_u64() * p.v.h.to_u64() * 4, 0u8)
     desk.ffi.Gpu.read(g, mut rgba)
     let t1 = std.perf.now_ns()
-    let picture = image.Image { w: p.w, h: p.h, pixels: rgba }
+    let picture = image.Image { w: p.v.w, h: p.v.h, pixels: rgba }
     std.sys.Fs.write(o.shot, image.png.encode(picture)?)?
     let ms = (t1 - t0) / 1000000
     let line = "${o.shot}: ${p.scene.inks.len()} quads, ${p.scene.mesh.verts.len()} vertices, ${p.scene.elems.len()} elements\n"
@@ -321,21 +312,30 @@ fn run() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, desk.ffi.Gpu, desk.ffi.
         looks.push(look)
     }
     let look = looks[o.set].clone()
+    let view = Viewer {
+        board: o.board, parts: [], parts_old: true, seat: desk.scene.Seat { hover: 0, pressed: 0, focus: 0, role: 0 }, drag: .Free
+        camera: desk.geom.camera(), mix: 0.0, at: [0.0, 0.0], wheel_part: 0.0, fullscreen: true, w: 1920, h: 1080
+    }
     let p = Page {
-        looks, look, set: o.set, accent: o.accent, own: o.own, scene: desk.scene.Scene.new(), text: desk.text.Type.new(), globals: Vec.with_capacity(desk.palette.WORDS), state: desk.scene.State.new()
-        anim: desk.anim.Anim.new(desk.scene.PARTS), night: o.night, drag: .Free, camera: desk.geom.camera(), mix: 0.0, view_old: false, at: [0.0, 0.0], wheel_part: 0.0, fullscreen: true, quit: false, w: 1920, h: 1080, solid_old: true, ink_old: true, globals_old: true
+        looks, look, set: o.set, accent: o.accent, own: o.own, night: o.night, model: desk.scene.Model.new(), edit: desk.scene.Editor.new(), v: view
+        scene: desk.scene.Scene.new(), text: desk.text.Type.new(), globals: Vec.with_capacity(desk.palette.WORDS), anim: desk.anim.Anim.new(1)
+        view_old: false, quit: false, solid_old: true, ink_old: true, globals_old: true
     }
     p.anim.reduced = o.reduced
     p.scene.say = o.say.clone()
     p.scene.lettering = !o.no_text
-    for i in 0..o.keys.len() { p.key(o.keys.byte(i).to_u32(), 0) }
-    if !o.hover.is_empty() { p.state.hover = id_of(o.hover) }
-    if !o.press.is_empty() { p.state.pressed = id_of(o.press) }
-    if !o.focus.is_empty() { p.state.focus = id_of(o.focus) }
+    p.show(o.board)
+    for i in 0..o.keys.len() {
+        let key = o.keys.byte(i).to_u32()
+        p.key(key, 0, key)
+    }
+    if !o.hover.is_empty() { p.v.seat.hover = p.id_of(o.hover) }
+    if !o.press.is_empty() { p.v.seat.pressed = p.id_of(o.press) }
+    if !o.focus.is_empty() { p.v.seat.focus = p.id_of(o.focus) }
     p.set_view(o.tilt, o.look)?
     if !o.where_is.is_empty() {
         let _ = p.build()
-        match p.scene.middle(id_of(o.where_is), p.w.to_f32(), p.h.to_f32(), p.camera.at) {
+        match p.scene.middle(p.id_of(o.where_is), p.v.w.to_f32(), p.v.h.to_f32(), p.v.camera.at) {
             .Some(at) => { std.sys.Stdio.write_out("${std.f32.round(at.0).to_i32()} ${std.f32.round(at.1).to_i32()}\n")? }
             .None => { std.sys.Stdio.eprintln("desk: no such thing") }
         }

@@ -12,7 +12,7 @@ fn wait_ms(until: u64) -> i32 {
 }
 
 fn live(mut p: Page, stats: bool) needs { desk.ffi.Gpu, desk.ffi.Win, desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, std.Unsafe, std.sys.Stdio } fails { std.sys.IoError } {
-    let win = desk.ffi.Win.open(p.w, p.h)
+    let win = desk.ffi.Win.open(p.v.w, p.v.h)
     if win == 0 {
         std.sys.Stdio.eprintln("no Wayland compositor")
         return
@@ -27,30 +27,32 @@ fn live(mut p: Page, stats: bool) needs { desk.ffi.Gpu, desk.ffi.Win, desk.ffi.H
     // when the last picture of a movement was drawn (0: at rest), and when the meters next move
     let last: u64 = 0
     let meters: u64 = 0
-    let ev = desk.ffi.Event { kind: 0, key: 0, mods: 0, x: 0.0, y: 0.0 }
+    let ev = desk.ffi.Event { kind: 0, key: 0, ch: 0, mods: 0, x: 0.0, y: 0.0 }
     while true {
         desk.ffi.Win.next(win, wait_ms(meters), mut ev)
         if meters != 0 && std.perf.now_ns() >= meters {
-            p.state.clock += 1.0 / METER_HZ
+            p.model.clock += 1.0 / METER_HZ
             p.ink_old = true
             dirty = true
             meters = 0
         }
-        let was = p.state
+        let was = p.model
+        let seat = p.v.seat
         let kind = ev.kind
         if kind == desk.ffi.CLOSE {
             break
         } else if kind == desk.ffi.SIZE {
-            p.w = ev.x.to_u32()
-            p.h = ev.y.to_u32()
+            p.v.w = ev.x.to_u32()
+            p.v.h = ev.y.to_u32()
+            p.v.parts_old = true
             if g == 0 {
-                g = desk.ffi.Gpu.open(desk.ffi.Win.display(win), desk.ffi.Win.surface(win), p.w, p.h, 0)
+                g = desk.ffi.Gpu.open(desk.ffi.Win.display(win), desk.ffi.Win.surface(win), p.v.w, p.v.h, 0)
                 if g == 0 {
                     std.sys.Stdio.eprintln("no graphics device")
                     break
                 }
             }
-            desk.ffi.Gpu.resize(g, p.w, p.h)
+            desk.ffi.Gpu.resize(g, p.v.w, p.v.h)
             p.solid_old = true
             p.globals_old = true
             dirty = true
@@ -59,7 +61,7 @@ fn live(mut p: Page, stats: bool) needs { desk.ffi.Gpu, desk.ffi.Win, desk.ffi.H
         } else if kind == desk.ffi.MOTION {
             p.moved(ev.x, ev.y)
         } else if kind == desk.ffi.DOWN {
-            p.press(ev.x, ev.y)
+            p.press(ev.x, ev.y, ev.mods)
         } else if kind == desk.ffi.UP {
             p.release(ev.x, ev.y)
         } else if kind == desk.ffi.LEAVE {
@@ -67,16 +69,16 @@ fn live(mut p: Page, stats: bool) needs { desk.ffi.Gpu, desk.ffi.Win, desk.ffi.H
         } else if kind == desk.ffi.WHEEL {
             p.wheel(ev.y, ev.mods)
         } else if kind == desk.ffi.KEY {
-            p.key(ev.key, ev.mods)
+            p.key(ev.key, ev.mods, ev.ch)
             if p.quit { break }
         }
-        if p.fullscreen != fullscreen {
-            fullscreen = p.fullscreen
+        if p.v.fullscreen != fullscreen {
+            fullscreen = p.v.fullscreen
             desk.ffi.Win.fullscreen(win, fullscreen)
         }
-        if p.changed(was) || p.stale() { dirty = true }
-        // the meters move only while it plays
-        if !p.state.playing {
+        if p.changed(was, seat) || p.stale() { dirty = true }
+        // the desk's meters move only while it plays
+        if p.v.board || p.model.v[desk.scene.PLAYING.to_u64()] == 0.0 {
             meters = 0
         } else if meters == 0 {
             meters = std.perf.now_ns() + (1000000000.0 / METER_HZ).to_u64()
@@ -110,8 +112,17 @@ fn live(mut p: Page, stats: bool) needs { desk.ffi.Gpu, desk.ffi.Win, desk.ffi.H
 
 /// What the program holds, on one line, for the checks.
 fn Page.line(p: Page) -> str {
-    let s = p.state
-    let v = s.volume
-    let m = s.mute
-    "focus ${name_of(s.focus)} hover ${name_of(s.hover)} pressed ${name_of(s.pressed)} volume ${v[0]},${v[1]},${v[2]},${v[3]} mute ${m[0]},${m[1]},${m[2]},${m[3]} playing ${s.playing} reduced ${p.anim.reduced} look ${desk.look.name(p.set)} night ${p.night} fullscreen ${p.fullscreen} tilt ${p.camera.to.tilt} zoom ${p.camera.to.zoom} pan ${p.camera.to.pan_x},${p.camera.to.pan_y}"
+    let s = p.v.seat
+    let v = p.model.v
+    let at = desk.scene.VOLUME.to_u64()
+    let m = desk.scene.MUTED.to_u64()
+    let volume = "${v[at].to_i32()},${v[at + 1].to_i32()},${v[at + 2].to_i32()},${v[at + 3].to_i32()}"
+    let mute = "${v[m] != 0.0},${v[m + 1] != 0.0},${v[m + 2] != 0.0},${v[m + 3] != 0.0}"
+    let playing = v[desk.scene.PLAYING.to_u64()] != 0.0
+    let t = p.v.camera.to
+    let page = if p.v.board { "board" } else { "desk" }
+    let live: str = ""
+    let names: [str; 14] = ["key", "icon", "switch", "check", "radio", "strip", "slider", "dial", "chip", "tab", "list", "table", "scroll", "menu"]
+    for i in 0..14u64 { live.push(" ${names[i]} ${v[i].to_i32()}") }
+    "focus ${p.name_of(s.focus)} hover ${p.name_of(s.hover)} pressed ${p.name_of(s.pressed)} volume $volume mute $mute playing $playing reduced ${p.anim.reduced} look ${desk.look.name(p.set)} night ${p.night} fullscreen ${p.v.fullscreen} tilt ${t.tilt} zoom ${t.zoom} pan ${t.pan_x},${t.pan_y} view $page role ${s.role}$live field [${p.edit.text}] caret ${p.edit.caret} anchor ${p.edit.anchor}"
 }
