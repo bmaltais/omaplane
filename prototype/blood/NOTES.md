@@ -62,7 +62,7 @@ Gaps and surprises met (none needed more than a small way round; nothing reporte
 ## Ideas for speed (none measured)
 
 1. Split GPU from CPU time first (timestamp queries, not in `gpu.h` yet). Likely the card is nearly all of it:
-   every pixel runs the shadow loop four samples deep, and the CPU side of a drag is 75 quads.
+   every covered pixel runs the shadow loop over the elements near it, and the CPU side of a drag is 75 quads.
 2. Keep the still picture and redraw a scissor round what changed (needs the 4x target and depth stored).
 3. A hover or press rebuilds and sends all 17514 vertices. Keep each part's vertex range and redo that one;
    a pressed dial stands as high as a resting one, so that rebuild can be skipped outright.
