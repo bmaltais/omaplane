@@ -1,9 +1,10 @@
 /// desk [--values DIR] [--set 1-4] [--night] [--accent NAME|#rrggbb] [--no-glass] [--velvet] [--reduced]
-///      [--tilt DEG] [--look X,Y,ZOOM] [--hover ID] [--press ID] [--where ID] [--focus ID] [--keys KEYS] [--shot FILE.png] [--stats] [--say TEXT] [--no-text]
+///      [--tilt DEG] [--look X,Y,ZOOM] [--turn DEG] [--hover ID] [--press ID] [--where ID] [--focus ID] [--keys KEYS] [--shot FILE.png] [--stats] [--say TEXT] [--no-text]
 ///
 /// With --shot the desk is drawn offscreen into a PNG. Without it a window opens: drag or wheel a dial, or
 /// Tab to it and use the arrows (Shift: five steps); Enter presses a key; Space leans the view, O and L zoom (or
-/// Ctrl and the wheel), I and K lean by 5 degrees, dragging bare canvas or Ctrl and the arrows pans, Ctrl+0 is
+/// Ctrl and the wheel), I and K lean by 5 degrees, E and R turn by 15 (Shift: 5), dragging with the right
+/// button (or Ctrl and the left) turns and leans, dragging bare canvas or Ctrl and the arrows pans, Ctrl+0 is
 /// home, Esc looks straight down; 1 to 4 pick a look, N night, A the next accent, M motion, G glass, V velvet,
 /// F full screen, Q close. Every picture handed to the screen prints
 /// "frame N", and with --stats a line of what changed. --no-glass and --velvet set the materials of every look, as in the Rust; --keys presses keys
@@ -30,6 +31,8 @@ struct Opts {
     /// Degrees of lean, and the point of the plane at the window's middle with the zoom ("X,Y,ZOOM").
     tilt: str
     look: str
+    /// Degrees the plane is turned.
+    turn: str
     /// Say where on the window this thing's middle is, and draw nothing.
     where_is: str
     hover: str
@@ -55,7 +58,7 @@ fn accent_of(text: str) -> Option<(u32, u32)> {
 fn options(args: [str]) -> Opts {
     let o = Opts {
         values: "../values", set: 0, night: false, accent: 0, own: 0, no_glass: false, velvet: false, reduced: false, keys: "", no_text: false, shot: "", stats: false
-        speed: "", say: "", text: false, tilt: "", look: "", where_is: "", hover: "", press: "", focus: "", bad: ""
+        speed: "", say: "", text: false, tilt: "", look: "", turn: "", where_is: "", hover: "", press: "", focus: "", bad: ""
     }
     loop (i: u64 = 0) {
         if i >= args.len() { break }
@@ -98,6 +101,8 @@ fn options(args: [str]) -> Opts {
             o.tilt = next
         } else if a == "--look" {
             o.look = next
+        } else if a == "--turn" {
+            o.turn = next
         } else if a == "--where" {
             o.where_is = next
         } else if a == "--hover" {
@@ -175,7 +180,7 @@ fn Page.changed_materials(p: Page) -> bool {
 
 fn Page.head(p: Page) -> desk.scene.Header {
     let accent = if p.accent < desk.colour.ACCENTS { desk.colour.accent_name(p.accent) } else { "#${hex6(p.own)}" }
-    desk.scene.Header { look: desk.look.name(p.set), changed: p.changed_materials(), accent, reduced: p.anim.reduced }
+    desk.scene.Header { look: desk.look.name(p.set), changed: p.changed_materials(), accent, reduced: p.anim.reduced, turn: desk.geom.short(p.camera.at.turn) }
 }
 
 fn hex6(v: u32) -> str {
@@ -220,7 +225,7 @@ fn Page.build(mut p: Page) -> Built needs { desk.ffi.Hb, desk.ffi.Ft, desk.ffi.F
         if p.scene.words_moved() { built.shade = true }
     }
     if built.shade { p.scene.shade(p.look, w, h) }
-    if built.globals { desk.palette.globals(mut p.globals, p.look, p.night, desk.colour.accent(p.accent, p.own, p.night), w, h, desk.geom.view_dir(p.camera.at), p.scene.sheets.len()) }
+    if built.globals { desk.palette.globals(mut p.globals, p.look, p.night, desk.colour.accent(p.accent, p.own, p.night), w, h, p.camera.at, p.scene.sheets.len()) }
     p.solid_old = false
     p.ink_old = false
     p.globals_old = false
@@ -249,11 +254,14 @@ fn Page.draw(mut p: Page, g: u64) -> bool needs { desk.ffi.Gpu, desk.ffi.Hb, des
     desk.ffi.Gpu.draw(g, c[0], c[1], c[2]) == 1
 }
 
-/// The view --tilt and --look ask for, taken at once and drawn from outlines, as ../values does.
-fn Page.set_view(mut p: Page, tilt: str, look: str) fails { std.Malformed } {
-    if tilt.is_empty() && look.is_empty() { return }
+/// The view --tilt, --look and --turn ask for, taken at once; with --tilt or --look drawn from outlines, as
+/// ../values does, and so is a turned one.
+fn Page.set_view(mut p: Page, tilt: str, look: str, turn: str) fails { std.Malformed } {
+    let as_rust = !tilt.is_empty() || !look.is_empty()
+    if !as_rust && turn.is_empty() { return }
     let degrees: f32 = if tilt.is_empty() { 0.0 } else { std.num.parse_f32(tilt)? }
-    let to = desk.geom.View { tilt: degrees, zoom: LEAN_ZOOM, pan_x: 0.0, pan_y: 0.0 }
+    let turned: f32 = if turn.is_empty() { 0.0 } else { std.num.parse_f32(turn)? }
+    let to = desk.geom.View { tilt: degrees, zoom: if as_rust { LEAN_ZOOM } else { 1.0 }, pan_x: 0.0, pan_y: 0.0, turn: turned }
     if !look.is_empty() {
         let parts = look.split(",")
         assert parts.len() == 3
@@ -262,7 +270,7 @@ fn Page.set_view(mut p: Page, tilt: str, look: str) fails { std.Malformed } {
         to.zoom = std.num.parse_f32(parts[2])?
     }
     p.camera.go(to, 0.0)
-    p.mix = 1.0
+    p.mix = if as_rust { 1.0 } else { p.mix_target() }
 }
 
 fn shot(mut p: Page, o: Opts) needs { desk.ffi.Gpu, desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, std.Unsafe, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError, image.Error } {
@@ -332,7 +340,7 @@ fn run() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, desk.ffi.Gpu, desk.ffi.
     if !o.hover.is_empty() { p.state.hover = id_of(o.hover) }
     if !o.press.is_empty() { p.state.pressed = id_of(o.press) }
     if !o.focus.is_empty() { p.state.focus = id_of(o.focus) }
-    p.set_view(o.tilt, o.look)?
+    p.set_view(o.tilt, o.look, o.turn)?
     if !o.where_is.is_empty() {
         let _ = p.build()
         match p.scene.middle(id_of(o.where_is), p.w.to_f32(), p.h.to_f32(), p.camera.at) {
