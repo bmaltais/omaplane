@@ -105,13 +105,13 @@ click() { cmd motion "$1" "$2" "$3"; cmd button 272 down; cmd button 272 up; cmd
 open_menu() { click "$w" 40 55; [[ $(list) == *" popups=1 "* ]] || fail "no menu"; }
 closed() {
   [[ $(list) == *" popups=0 "* ]] || fail "$1 left the menu open"
-  list | grep -q "win=$w [^|]*focus=true" || fail "$1: the keyboard did not come back to the window"
+  grep -q "win=$w [^|]*focus=true" <<<"$(list)" || fail "$1: the keyboard did not come back to the window"
 }
 chosen() { grep -c '^chose' "$work/menu.log" || true; }
 
 open_menu
 # the picture grows to hold the menu (it starts 4 px left of the button), the window stays its size
-list | grep -q "win=$w [^|]*size=324x200 window=320x200 " || fail "sizes with a menu open: $reply"
+grep -q "win=$w [^|]*size=324x200 window=320x200 " <<<"$(list)" || fail "sizes with a menu open: $reply"
 shot "$w" menu
 read -r px py pw ph < <(list | grep -o 'popup=[^ ]*' | cut -d= -f2 | tr ',x' '  ')
 read -r _ bx by bw bh < <(grep -m1 '^button' "$work/menu.log")

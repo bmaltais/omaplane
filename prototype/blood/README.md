@@ -49,6 +49,7 @@ tools/alive.sh                                                     # the window,
 tools/slab.sh                                                      # apps on slabs, and where each key goes (needs foot)
 tools/front.sh                                                     # the front layer (needs foot)
 tools/actions.sh                                                   # starting, going, back, closing, the wheel
+tools/undo.sh                                                      # undo of everything done to the plane (needs foot)
 tools/bar.sh                                                       # title bars and the app that fills the view
 tools/search.sh                                                    # the search, with made-up apps (needs foot)
 tools/pointing.sh                                  # the pointer's shape, ours and an app's (needs foot)
@@ -79,14 +80,30 @@ In the window:
   `Ctrl+0` home. The wheel over anything but a dial, a slider or an app (and `Ctrl` and the wheel over anything)
   zooms about the pointer.
 - **Apps:** `Ctrl+W` closes the focused app.
-- **Settings:** `1` to `4` look, `N` night, `A` accent, `M` reduced motion, `G` glass, `V` velvet. `Z` or `Ctrl+Z`
-  undoes a change of these (or of `--change`), `Ctrl+Shift+Z` or `Ctrl+Y` does it again.
+- **Settings:** `1` to `4` look, `N` night, `A` accent, `M` reduced motion, `G` glass, `V` velvet.
+- **Undo:** `Ctrl+Z` (or `Z`) back, `Ctrl+Shift+Z` (or `Ctrl+Y`) forward again; see "Undo".
 - **Search:** `/` or `Super+Space` (see "The search").
 - **Window:** `B` board or desk (the other page starts straight), `F` full screen, `Q` close.
 - **The board's text field** takes every letter (none of the keys above); arrows, `Home`, `End` move (`Shift`
   selects), `Backspace`, `Delete`, `Ctrl` and `A C X V` (its own clipboard).
 
 With `--stats` each picture handed to the screen prints `frame N` and what changed.
+
+## Undo
+
+One history of everything done to the plane, in the order it was done: an app or a thing moved or sized, an app
+filling the view and put back, a thing turned or given its next shape, the view panned, zoomed, turned, leaned or
+taken to an app, the desk and the board, a setting or a look (also those given with `--change`). Starting and
+closing apps are not undone; a step about an app that is gone is passed over.
+
+- One gesture is one step: a whole drag, wheel notches close together, a run of one key (within 0.8 s). What ends
+  where it began is no step.
+- What is put back out of view is gone to; that is no step. It glides back, or with reduced motion is there at once.
+- While an app has the keys, `Ctrl+Z` is the app's. Except over bare ground, when the last thing done was done to
+  the plane: typing or clicking in an app makes it the app's again. `Z` alone is then always typing.
+- The board's text field keeps `Ctrl+Z` to itself. In the search it takes back the last step, as on the desk.
+- A script asks with `--do undo` and `--do redo`, and what an action did is a step as what a hand did.
+- The last 200 steps are kept, for as long as the program runs.
 
 ## The pointer
 
@@ -108,8 +125,8 @@ function, `Page.act` (`src/doing.blood`). Keys and clicks call it; `--do` types 
 ./start.sh --do 'app.start firefox' --do 'app.go slab.1'
 ```
 
-It answers `done`, or why not in words, `undoable` (only the settings' changes are), and the `name` of what was
-made. What is on the plane is `Page.list()` (`src/listing.blood`): apps (name, app id, title, place, size,
+It answers `done`, or why not in words, `undoable` (whether it made a step `undo` takes back), and the `name` of
+what was made. What is on the plane is `Page.list()` (`src/listing.blood`): apps (name, app id, title, place, size,
 starting, running, silent or ended), the page's things with role, state and value, focus, who has the keys, view.
 
 The search does everything through these (`search`, `app.start`, `app.go`, `setting.set`, `setting.step`, ...); an
@@ -136,7 +153,8 @@ on its icon tile and on a line under the bar. Drag the bar to move the app, a si
 it (no keys for these two yet). A double click on the bar, the maximize key or `app.maximize` makes the app as
 large as the window and flies straight onto it; the same again puts app and view back. An app can ask for
 maximize, full screen, a move or a resize itself. `Backspace` is `view.back` when no app has the keys and no field
-takes it. The wheel scrolls the app; `Ctrl` and the wheel, or `Ctrl` and a drag, move the view even over an app.
+takes it: it returns to the view before the last jump (`app.go`, `view.home`) and gives the keys back, leaving
+what was done since; `Ctrl+Z` takes things back in order, and takes back a `Backspace` too. The wheel scrolls the app; `Ctrl` and the wheel, or `Ctrl` and a drag, move the view even over an app.
 `--times` prints what each app frame cost. Closing the window ends the apps.
 
 Some apps draw window controls of their own as well (none of this changes your settings): Chromium a close key at
@@ -212,6 +230,7 @@ own parts, and the fading quad cut to the search's rectangle.
 | `src/cli.blood` | those from the command line, until there is a panel |
 | `tools/settings.sh`, `settings-oracle.rs` | the settings held against the Rust's own source |
 | `src/anim.blood` | movement between states |
+| `src/history.blood`, `undo.blood` | the one history: what a step is; reading the plane into it, putting it back |
 | `src/act.blood`, `doing.blood` | the table of actions; the one function that does them |
 | `src/starts.blood`, `place.blood`, `trail.blood` | starting apps and their slabs; free space; the way back |
 | `src/listing.blood`, `note.blood` | what is on the plane, as data; the words on an empty slab |

@@ -262,7 +262,7 @@ the staging region filling up (`Card.flush` never ran); scale other than 1.
 - **Back** remembers a view before `app.go` and `view.home`, not before pans, zooms or turns.
 - **Own copy:** `ghostty` is started with `--gtk-single-instance=false` (`launch.OWN_COPY`, a data list). A running
   browser takes a start over and opens its window outside: the slab says it ended. So can apps started over D-Bus.
-- **Undo** is the settings' only: not `app.move` or `app.resize`.
+- **Undo** takes back everything done to the plane ("Undo", below).
 - **Left:** the card holds 64 app surfaces (`gpu_apps.blood` `SLOTS`), which apps of
   several surfaces reach before 64 slabs do; the empty slab is 720x480 whatever the app will be; asked in one go
   (`--do`), `view.back` returns to the framing of a slab still empty.
@@ -408,7 +408,7 @@ that changes while the search is up is not redrawn; settings' rows show a letter
 - App pictures take the lamp at no more than x1.3 at night, so 4.5:1 grey on white stays 4.5:1.
 - Card, offscreen full redraw of the desk at 1080p: 0 / 1 / 4 lamps 0.33 / 0.45 / 0.59 ms. Live beside two
   terminals: a cube frame 0.6 to 0.8 ms median, under 3 ms p90; processor 1.5 % of a core (1 cube), 2.3 % (4).
-- Not done: a thing as a lamp on the board page; app.maximize; undo of a move or size (settings only).
+- Not done: a thing as a lamp on the board page; app.maximize.
 
 ## The pointer (2026-12-28, `prototype/blood-actions`)
 
@@ -427,3 +427,28 @@ that changes while the search is up is not redrawn; settings' rows show a letter
   front pass clears the depth; about 0.6 ms instead of 0.13). An app's moving cursor is told it was shown every
   16 ms. An app's cursor over 256 px, or from the card (dmabuf), shows as the arrow. The theme is read once. The
   theme's-picture fallback for a compositor without cursor-shape is not run in a check.
+
+## Undo (2026-12-28, `prototype/blood-undo`; rules in issue 23)
+
+- **Two places make a step:** round an action (`Page.act`) and round a held button (the window's loop). Each reads
+  the plane before and after (`Page.shot`: view, the large app, each app's and thing's place) and keeps what
+  differs. So a new action or drag is undone with no code of its own, and what moves by itself (the view going to a
+  new app, `sync`) or is only pointed at is never a step. New state a step should cover goes into `shot` and
+  `put_back`.
+- **Settings** keep their old values in the editor, which has its own steps in the same order (`settings.rs` is its
+  counterpart); a step of the plane says how many belong to it.
+- **A step is absolute,** not an inverse action: it sets places and sizes as they were. A thing's turn and shape
+  change by themselves too, so only a hand's counts (`turns`, `picks`).
+- **A size is asked, not set.** For 1 s the asked size counts as the app's; after that what it has does. An app that
+  refuses or rounds (a terminal's cells) is asked once, and a step with nothing left to do is passed over.
+- **`view.back` stays** beside it: it leaves a jump (`app.go`, `view.home`) without taking back what was done there.
+- **The odd second `Ctrl+Z` in `tools/things.sh`** was the cube, not undo: clicks on a paused cube did not start its
+  shape's time again, so on resume it changed at once and pausing finished the change.
+- **Choices to revisit:** the desk's dials, sliders and switches and `lamp.set` are not steps (not in the agreed
+  list; a model value would go into `shot`); the board page switch is one; a click in an app, not only typing,
+  makes `Ctrl+Z` the app's; an app's own maximize is a step only just after input to an app.
+- **Not proven:** a real keyboard, Hyprland, a person's judgement of the glide; an app that takes other sizes and
+  refuses just its old one is in no check.
+- `tools/undo.sh` (four parts side by side, about 40 s). Under a load above 10 the window checks' 8 s waits fail
+  now and then, this one's and others'; alone they pass.
+

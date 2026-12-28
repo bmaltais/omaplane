@@ -6,6 +6,8 @@
 # rules: actions by name, what is no step, apps started and closed, what is put back out of view.
 # motion: the way back animated or not, an app that will not take a size, shapes chosen while the cube is paused.
 # keys:  whose Ctrl+Z it is while an app has the keys; a text field keeps its own (needs foot).
+# shellcheck disable=SC2329  # parts and their helpers are called through checks (window.sh)
+# shellcheck disable=SC2086  # a point is kept as two words, x y
 set -euo pipefail
 source "$(dirname "$0")/window.sh"
 
@@ -13,6 +15,7 @@ entries() {
   entry test-term Terminal 'foot -o csd.preferred=none -o pad=0x0 -W 60x20 bash --norc'
   entry test-silent Silent 'sleep 60'
   entry test-log Logger "foot -o csd.preferred=none -o pad=0x0 -W 60x20 python3 -I $here/tools/termlog.py $out/keys/term.log"
+  entry test-asker Asker "python3 -I $here/tools/asker.py $out/keys/asker.log"
   entry test-flat Flat "python3 -I $here/tools/flat.py 400 300 $out/rules/flat"
 }
 
@@ -93,7 +96,8 @@ part_walk() {
   until_ "large" "size=1888x1026 "
   step_done "filling the view"
   double 200 18
-  until_ "put back" "middle=$(echo "${S[-2]}" | sed 's/middle=\([^ ]*\) .*/\1/') "
+  local before=${S[-2]#*middle=}
+  until_ "put back" "middle=${before%% *} "
   step_done "putting it back"
   keys_back
 
@@ -273,6 +277,25 @@ part_motion() {
   [[ "$(view)" == *"zoom=1.0"* ]] || fail "view not back: $(view)"
   (($(frames) - n >= 8)) || fail "the view went back in $(($(frames) - n)) frames"
 
+  # in the middle of a drag, what it did so far is taken back
+  run --reduced --do 'thing.start cube' --do 'thing.size thing.1 120'
+  started "a cube" "thing.1 still"
+  settle
+  read -r x y <<<"$(seen_thing)"
+  was=$(of_thing at)
+  point "to $x $((y + $(of_thing edge) * 3 / 4))"
+  point down
+  point "to $((x + 200)) $((y + 150))"
+  settle
+  [ "$(of_thing at)" != "$was" ] || fail "the cube was not dragged: $(things)"
+  press -M ctrl -k z -m ctrl
+  settle
+  [ "$(of_thing at)" = "$was" ] || fail "Ctrl+Z in a drag: $(things), was at $was"
+  point up
+  settle
+  z
+  [ "$(of_thing edge)" = 96 ] || fail "the step under the drag: $(things)"
+
   # an app that takes no other size: nothing hangs or loops
   run --reduced --do 'app.start test-flat' --do 'app.go slab.1'
   started "a fixed app" "slab.1 running"
@@ -402,6 +425,19 @@ part_keys() {
   settle
   z
   [[ "$(state)" == *" night true "* && "$(state)" == *"view board"* ]] || fail "Ctrl+Z in the text field undid: $(state)"
+
+  # an app's own maximize key, just pressed, is a step too
+  run --reduced --do 'app.start test-asker' --do 'app.go slab.1'
+  started "an app that asks for itself" "slab.1 running"
+  settle
+  was=$(place slab.1)
+  press m
+  until_ "large by its own asking" "large=slab.1 "
+  until_ "and drawn so" "size=1888x1026 "
+  settle
+  keys_back
+  z
+  [[ "$(plane)" != *"large="* && "$(place slab.1)" == "$was" ]] || fail "the app's own maximize was not undone: $(plane)"
 }
 
 checks undo "$@" -- walk rules motion keys
