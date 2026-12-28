@@ -30,10 +30,14 @@ const LINE: f32 = 2.0
 pub const NO_SIGN: u32 = 0
 pub const CLOSE_SIGN: u32 = 1
 pub const FILL_SIGN: u32 = 2
+pub const FIT_SIGN: u32 = 3
 
-/// The bar's keys from its right end leftwards: the sign, and the action a click asks of its app. The third is
+/// The bar's keys from its right end leftwards: the sign, and the action a click asks of its app. The last is
 /// kept free for minimize, which comes with the dock.
-pub const BAR_KEYS: [(u32, str); 3] = [(CLOSE_SIGN, "app.close"), (FILL_SIGN, "app.maximize"), (NO_SIGN, "")]
+pub const BAR_KEYS: [(u32, str); 4] = [(CLOSE_SIGN, "app.close"), (FILL_SIGN, "app.maximize"), (FIT_SIGN, "app.fit"), (NO_SIGN, "")]
+
+/// Whether a bar has the key `sign`; `fills`: its slab has a window.
+fn has_key(sign: u32, fills: bool) -> bool { sign == CLOSE_SIGN || (sign != NO_SIGN && fills) }
 
 /// A side of the rim.
 @derive(Copy, std.Eq)
@@ -58,7 +62,7 @@ pub fn bar_key_rect(i: u64, w: f32) -> Option<desk.geom.Rect> {
 }
 
 /// What lies at `ax ay` of the slab of a `w` by `h` window, the point being on the slab.
-/// `fills`: it has a window, so its key to fill the view is there.
+/// `fills`: it has a window, so its keys to fill the view and to fit it are there.
 pub fn slab_spot(ax: f32, ay: f32, w: f32, h: f32, fills: bool) -> Spot {
     if ax >= 0.0 && ay >= 0.0 && ax < w && ay < h { return .Window }
     let left = ax < CORNER - RIM
@@ -71,8 +75,8 @@ pub fn slab_spot(ax: f32, ay: f32, w: f32, h: f32, fills: bool) -> Spot {
     if ay >= h { return .Rim(.Bottom) }
     if ax < 0.0 { return .Rim(.Left) }
     if ax >= w { return .Rim(.Right) }
-    for i in 0..3u64 {
-        if BAR_KEYS[i].0 == NO_SIGN || (BAR_KEYS[i].0 == FILL_SIGN && !fills) { continue }
+    for i in 0..4u64 {
+        if !has_key(BAR_KEYS[i].0, fills) { continue }
         if bar_key_rect(i, w) is .Some(r) && r.has(ax, ay) { return .Key(i) }
     }
     .Bar
@@ -94,8 +98,10 @@ pub struct Bar {
     keys: bool
     /// It fills the view: the second key puts it back.
     large: bool
-    /// It has a window that can fill the view: the second key is there.
+    /// It has a window that can fill the view: the second and third keys are there.
     fills: bool
+    /// The view's width over its height.
+    view: f32
     /// The key the pointer is on, and whether it is held down (places in `BAR_KEYS`).
     pointed: Option<u64>
     held: bool
@@ -104,7 +110,7 @@ pub struct Bar {
 /// How many keys' places a bar of a window `w` wide has; the words end before them.
 fn key_places(w: f32) -> f32 {
     let n: f32 = 0.0
-    for i in 0..3u64 {
+    for i in 0..4u64 {
         if bar_key_rect(i, w) is .Some(_) { n += 1.0 }
     }
     n
@@ -184,6 +190,24 @@ fn Scene.sign(mut sc: Scene, on: On, sign: u32, r: desk.geom.Rect, large: bool, 
     }
 }
 
+/// The sign of the key that zooms to fit: the slab in its own shape, between the two edges of the view it is
+/// going to touch. `shape`: the slab's width over its height.
+fn Scene.fit_sign(mut sc: Scene, on: On, r: desk.geom.Rect, shape: f32, view: f32, colour: u32) {
+    let cx = r.cx()
+    let cy = r.cy()
+    let tall = shape < view
+    let w: f32 = if tall { std.f32.clamp(8.0 * shape, 4.5, 11.0) } else { 8.0 }
+    let h: f32 = if tall { 8.0 } else { std.f32.clamp(8.0 / shape, 4.5, 11.0) }
+    sc.ring(on, desk.geom.rect(cx - 0.5 * w, cy - 0.5 * h, w, h), 1.5, 1.5, colour)
+    for side in [-6.5f32, 6.5] {
+        if tall {
+            sc.line(on, cx - 6.0, cy + side, cx + 6.0, cy + side, 1.5, colour)
+        } else {
+            sc.line(on, cx + side, cy - 6.0, cx + side, cy + 6.0, 1.5, colour)
+        }
+    }
+}
+
 /// The bar of the slab whose window is `window`. It stays the slab's own material; the app in use is told by
 /// a line of the accent where the bar meets the window, by its darker words, and where it has no icon by the
 /// accent on its letter's tile.
@@ -212,9 +236,9 @@ pub fn Scene.slab_bar(mut sc: Scene, mut ty: desk.text.Type, on: On, window: des
             if !title.is_empty() { let _ = sc.text(mut ty, on, title, WORDS, 400, window.x + from, baseline, desk.palette.MUTE) }
         }
     }
-    for i in 0..3u64 {
+    for i in 0..4u64 {
         let sign = BAR_KEYS[i].0
-        if sign == NO_SIGN || (sign == FILL_SIGN && !bar.fills) { continue }
+        if !has_key(sign, bar.fills) { continue }
         let .Some(k) = bar_key_rect(i, w) else { continue }
         let r = desk.geom.rect(window.x + k.x, window.y + k.y, k.w, k.h)
         // the key that fills the view stays down while it does
@@ -225,6 +249,10 @@ pub fn Scene.slab_bar(mut sc: Scene, mut ty: desk.text.Type, on: On, window: des
             sc.rect(on, r, 6.0, desk.palette.TINT)
             if bar.held { sc.rect(on, r, 6.0, desk.palette.TINT) }
         }
-        sc.sign(on, sign, r, bar.large, ink, under)
+        if sign == FIT_SIGN {
+            sc.fit_sign(on, r, (w + 2.0 * RIM) / (window.h + BAR + RIM), bar.view, ink)
+        } else {
+            sc.sign(on, sign, r, bar.large, ink, under)
+        }
     }
 }

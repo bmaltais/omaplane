@@ -180,7 +180,9 @@ the bar. Where the desktop entry names no icon that can be had (and until it is 
 letter on a tile. The app that has the keys is told by the accent on a line under the bar, by its darker words,
 and on the letter's tile. Drag the bar to move the app, a side or a corner of the rim to resize
 it (no keys for these two yet). A double click on the bar, the maximize key or `app.maximize` makes the app as
-large as the window and flies straight onto it; the same again puts app and view back. An app can ask for
+large as the window and flies straight onto it; the same again puts app and view back. The fit key (the app's
+shape between two edges), a middle click on the bar or `app.fit` changes only the view: as close as shows the whole
+app, its size and shape kept; the same again goes back. An app can ask for
 maximize, full screen, a move or a resize itself. `Backspace` is `view.back` when no app has the keys and no field
 takes it: it returns to the view before the last jump (`app.go`, `view.home`) and gives the keys back, leaving
 what was done since; `Ctrl+Z` takes things back in order, and takes back a `Backspace` too. The wheel scrolls the app; `Ctrl` and the wheel, or `Ctrl` and a drag, move the view even over an app.
