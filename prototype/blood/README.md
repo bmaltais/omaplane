@@ -1,13 +1,15 @@
 # The mixing desk in Blood
 
 A first try at [Blood](https://github.com/anomalyco/blood) 0.0.25 (see `BRIEF.md`; findings in `NOTES.md`).
-It draws the mixing desk of `../values`, Moulded look, with that folder's WGSL (built in) and set file (read at run time).
+It draws the mixing desk of `../values` in its four looks, with that folder's WGSL (built in) and set files (read
+at run time).
 
 ## Repeat
 
-Needs on the machine already: Clang 16+, the Wayland client and xkbcommon libraries, a Vulkan 1.3 driver and
-loader, `cargo`, `curl`, `bsdtar`; for the checks also `sway`, `grim`, `wtype`, ImageMagick, and for `blood test`
-also `wayland-scanner`, the `xdg-shell.xml` of wayland-protocols and the Vulkan headers. No sudo.
+Needs on the machine already: Clang 16+, the Wayland client, xkbcommon, HarfBuzz, FreeType and fontconfig
+libraries, Adwaita Sans, a Vulkan 1.3 driver and loader, `cargo`, `curl`, `bsdtar`; for the checks also `sway`,
+`grim`, `wtype`, ImageMagick, and for `blood test` also `wayland-scanner`, the `xdg-shell.xml` of wayland-protocols
+and the Vulkan headers. No sudo.
 
 ```sh
 cd prototype/blood
@@ -32,25 +34,32 @@ $blood new /tmp/hello && cd /tmp/hello && $blood build hello.main -o hello && ./
 Run from `prototype/blood` (or say `--values DIR`).
 
 ```sh
-build/desk --shot desk.png [--night] [--mask text.txt] [--stats]   # offscreen
+build/desk --shot desk.png [OPTIONS]                              # offscreen
 tools/validate.sh build/desk --shot desk.png                       # with the Vulkan validation layer
 tools/headless.sh build/desk                                       # the window, in a hidden sway only
 ~/.local/share/omaplane-blood/blood/blood test                     # the Wayland and Vulkan declarations against C
 RUST=/path/to/values-proto tools/compare.sh                        # against the Rust pictures
-RUST=/path/to/values-proto tools/alive.sh                          # drag, night, redraw at rest, resize, close
+RUST=/path/to/values-proto tools/alive.sh                          # switching, memory, drag, rest, resize, close
 tools/speed.sh                                                     # Rust against Blood, about six minutes
 ```
 
-In the window: drag a dial, `N` night, `Q` close. Each picture handed to the screen prints `frame N`.
+Options, for the window and offscreen: `--set 1-4` (the look), `--night`, `--accent NAME|#rrggbb`, `--no-glass`,
+`--velvet`, `--keys KEYS` (presses them first), `--no-text`, `--say TEXT`, `--stats`.
+
+In the window: drag a dial; `1` moulded, `2` keycaps, `3` low, `4` recessed, `N` night, `A` the next accent, `G`
+glass, `V` velvet, `Q` close. Each picture handed to the screen prints `frame N`.
 
 ## Layout
 
 | File | What |
 |---|---|
-| `src/look.blood`, `palette.blood` | the set file; colours and the uniform block |
+| `src/look.blood` | a set file into one struct of resolved numbers |
+| `src/colour.blood`, `palette.blood` | theme colours and accents (OKLCH); the uniform block |
 | `src/geom.blood`, `mesh.blood` | camera and sheets; rounded profiles swept into vertices |
 | `src/scene.blood` | the solid layer: mesh, elements, tiles, hit areas, and where ink goes |
-| `src/ink.blood` | the ink layer: painted shapes; text placed, not drawn |
+| `src/ink.blood` | the ink layer: painted shapes and text |
+| `src/font.blood`, `atlas.blood`, `curves.blood` | faces and shaping; small level text as bitmaps; leaning text as outlines |
+| `src/clib.blood` | HarfBuzz, FreeType and fontconfig, called directly |
 | `src/main.blood`, `live.blood` | pictures; the window and its input |
 | `src/speed.blood`, `../values/src/bench.rs` | the speed test's frame loop, the same in both (`tools/speed.py` runs them) |
 | `src/gpu.blood`, `vk.blood` | the only way to the graphics card: the `Gpu` calls, straight on Vulkan |

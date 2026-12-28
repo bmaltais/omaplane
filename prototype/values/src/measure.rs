@@ -1,9 +1,8 @@
 //! Numbers for the notes: contrast from pictures drawn offscreen, the derived colours of each accent, and
 //! where on the window a thing is seen.
-use crate::app::{App, View, Way};
+use crate::app::{App, Lettering, View, Way};
 use crate::look::{BUILT_IN, OFF_SHELF};
 use crate::colour::{self, ACCENTS, contrast as ratio, to_hex};
-use crate::page::{Frame, palette};
 use crate::render::Renderer;
 use crate::sets::Over;
 
@@ -11,11 +10,22 @@ fn luminance(p: &[u8]) -> f64 {
     colour::luminance([0, 1, 2].map(|i| p[i] as f32 / 255.0)) as f64
 }
 
-/// The worst contrast of each kind of text in a picture: the colour it is written in against the ground
-/// as drawn under it (the quartile of its box away from the ink, with every shade and tint).
-pub fn contrast(app: &App, frame: &Frame, rgb: &[u8], into: &mut Vec<(&'static str, f64, (f32, f32))>) {
+/// A kind of text, its worst contrast and where that was: on which page and at which pixel.
+type Found = (&'static str, f64, String);
+
+/// The worst contrast of each kind of text on the page. Three pictures: as it is; without text, which is the
+/// ground; and with each piece of text a box of its colour, which is that colour as it is lit and shaded
+/// there. Where the letters are (the first differs from the second), the colour is compared with the ground,
+/// pixel by pixel; the figure is a tenth of the way up from the worst, so that a shadow or glow over part of
+/// a line counts.
+pub fn contrast(app: &mut App, r: &mut Renderer, into: &mut Vec<Found>) {
+    let (_, seen) = r.shot(app);
+    app.lettering = Lettering::Hidden;
+    let (frame, ground) = r.shot(app);
+    app.lettering = Lettering::Boxes;
+    let (_, inked) = r.shot(app);
+    app.lettering = Lettering::Letters;
     let (w, h) = app.win;
-    let inks = palette(app.set(), app.accent, app.night);
     for probe in &frame.probes {
         let [x0, y0, x1, y1] = probe.rect;
         // what a floating thing covers is not read
@@ -23,36 +33,34 @@ pub fn contrast(app: &App, frame: &Frame, rgb: &[u8], into: &mut Vec<(&'static s
         if frame.hots.iter().any(under) {
             continue;
         }
-        let corners = [[x0, y0], [x1, y0], [x1, y1], [x0, y1]].map(|[u, v]| app.camera.project(probe.surface.world([u, v, probe.z]), w, h));
-        let lo = |f: fn(&(f32, f32)) -> f32| corners.iter().map(f).fold(f32::MAX, f32::min).floor().max(0.0) as usize;
-        let hi = |f: fn(&(f32, f32)) -> f32, max: f32| corners.iter().map(f).fold(0.0, f32::max).ceil().clamp(0.0, max) as usize;
-        let mut l: Vec<f64> = Vec::new();
-        for y in lo(|c| c.1)..hi(|c| c.1, h) {
-            for x in lo(|c| c.0)..hi(|c| c.0, w) {
-                l.push(luminance(&rgb[(y * w as usize + x) * 3..]));
+        let [a, b, c, d] = [[x0, y0], [x1, y0], [x1, y1], [x0, y1]].map(|[u, v]| app.camera.project(probe.surface.world([u, v, probe.z]), w, h));
+        let px = |v: f32, max: f32| v.clamp(0.0, max) as usize;
+        let (left, right) = (px(a.0.max(d.0).ceil(), w), px(b.0.min(c.0).floor(), w));
+        let (top, bottom) = (px(a.1.max(b.1).ceil(), h), px(c.1.min(d.1).floor(), h));
+        let mut ratios: Vec<f64> = Vec::new();
+        for y in top..bottom {
+            for x in left..right {
+                let at = (y * w as usize + x) * 3..(y * w as usize + x) * 3 + 3;
+                // no letter here, or something covers it
+                if ground[at.clone()] == seen[at.clone()] {
+                    continue;
+                }
+                let (g, i) = (luminance(&ground[at.clone()]), luminance(&inked[at]));
+                ratios.push((g.max(i) + 0.05) / (g.min(i) + 0.05));
             }
         }
-        if l.len() < 20 {
+        if ratios.len() < 20 {
             continue;
         }
-        l.sort_by(f64::total_cmp);
-        let at = |q: f64| l[((l.len() - 1) as f64 * q) as usize];
-        let mut ink = inks[probe.colour as usize];
-        if probe.glass {
-            // the letters are under the cover's flat tint as the ground is
-            let g = |k: &str| app.set().v("glass", k);
-            let tinted = colour::mix([ink[0], ink[1], ink[2]], [g("tint_r"), g("tint_g"), g("tint_b")], g("tint"));
-            ink = [tinted[0], tinted[1], tinted[2], ink[3]];
-        }
-        let darker = (colour::luminance([ink[0], ink[1], ink[2]]) as f64) < at(0.5);
-        // lettering covers much of its own box, so the ground is read well over to the other side
-        let ground = at(if darker { 0.75 } else { 0.25 });
-        // the letters' own colour, as WCAG has it: thin 13 px stems have hardly a pixel fully covered
-        // Light lettering on velvet is itself shaded by the recess, so there its drawn pixels are read, not
-        // its token.
-        let core = if probe.what == "on velvet" { at(if darker { 0.03 } else { 0.97 }) } else { colour::luminance([ink[0], ink[1], ink[2]]) as f64 };
-        let ratio = (ground.max(core) + 0.05) / (ground.min(core) + 0.05);
-        let place = app.camera.project(probe.surface.world([x0, y0, probe.z]), w, h);
+        ratios.sort_by(f64::total_cmp);
+        let ratio = ratios[ratios.len() / 10];
+        let page = match app.view {
+            View::Board => "board",
+            View::Desk => "desk",
+            View::Settings if app.ui.panel_away => "cards",
+            View::Settings => app.ui.way.name(),
+        };
+        let place = format!("{page}:{:.0},{:.0}", a.0, a.1);
         match into.iter_mut().find(|f| f.0 == probe.what) {
             Some(f) if f.1 > ratio => (f.1, f.2) = (ratio, place),
             Some(_) => {}
@@ -82,8 +90,7 @@ fn pictures(app: &mut App, r: &mut Renderer, at: bool) -> String {
         app.force_materials(glass, lined);
         app.set_view(view);
         app.desk.playing = view == View::Desk;
-        let (frame, rgb) = r.shot(app);
-        contrast(app, &frame, &rgb, &mut found);
+        contrast(app, r, &mut found);
     }
     app.force_materials(glass, velvet);
     app.set_view(View::Settings);
@@ -99,8 +106,7 @@ fn pictures(app: &mut App, r: &mut Renderer, at: bool) -> String {
         app.ui.scroll = 0;
         app.ui.reveal = true;
         app.anim.clear();
-        let (frame, rgb) = r.shot(app);
-        contrast(app, &frame, &rgb, &mut found);
+        contrast(app, r, &mut found);
     }
     // with the panel away: the cards of a thing and of the surface, and the search card
     app.ui.panel_away = true;
@@ -119,8 +125,7 @@ fn pictures(app: &mut App, r: &mut Renderer, at: bool) -> String {
             None => (app.ui.query, app.focus) = (query.into(), "search".into()),
         }
         app.anim.clear();
-        let (frame, rgb) = r.shot(app);
-        contrast(app, &frame, &rgb, &mut found);
+        contrast(app, r, &mut found);
     }
     (app.ui.panel_away, app.ui.card) = (false, None);
     app.work.put("key", "edge", edge);
@@ -128,16 +133,17 @@ fn pictures(app: &mut App, r: &mut Renderer, at: bool) -> String {
     KINDS
         .iter()
         .filter_map(|k| found.iter().find(|f| f.0 == *k))
-        .map(|f| format!("{} {:.1}{}", f.0, f.1, if at { format!(" @{:.0},{:.0}", f.2.0, f.2.1) } else { String::new() }))
+        .map(|f| format!("{} {:.1}{}", f.0, f.1, if at { format!(" @{}", f.2) } else { String::new() }))
         .collect::<Vec<_>>()
         .join("   ")
 }
 
 /// The ends of the ranges of the glow, the shading, the lines, the sizes and the places of the accent.
 type End = (&'static str, &'static [(&'static str, &'static str, f32)]);
-const ENDS: [End; 11] = [
+const ENDS: [End; 12] = [
     ("glow 0", &[("glow", "day", 0.0), ("glow", "night", 0.0)]),
     ("glow 100", &[("glow", "day", 100.0), ("glow", "night", 100.0), ("glow", "width", 32.0)]),
+    ("glow accent", &[("glow", "day", 100.0), ("glow", "night", 100.0), ("glow", "day_tint", 3.0), ("glow", "night_tint", 3.0)]),
     ("softness 400", &[("overall", "softness", 400.0)]),
     ("contact 0", &[("overall", "contact", 0.0)]),
     ("contact 200", &[("overall", "contact", 200.0)]),
@@ -332,12 +338,14 @@ pub fn accents() {
 }
 
 /// Where on the window a thing is seen: `ID`, or `ID@X` for a slider's knob at share X of its travel or a
-/// dial's pointer at value X.
+/// dial's pointer at value X. A tile of the shelf may be named: `look.NAME`, with `_` for a space.
 pub fn seen(app: &App, what: &str) -> Option<(f32, f32)> {
     let (id, at) = match what.split_once('@') {
         Some((id, v)) => (id, Some(v.parse::<f32>().ok()?)),
         None => (what, None),
     };
+    let tile = id.strip_prefix("look.").and_then(|name| app.shelf().iter().position(|p| p.name.replace(' ', "_") == name));
+    let id = tile.map_or_else(|| id.to_owned(), |n| format!("look.{n}"));
     let hot = app.hots.iter().find(|h| h.id == id)?;
     let (mut u, mut v) = hot.rect.centre();
     if let Some(x) = at {
@@ -347,7 +355,7 @@ pub fn seen(app: &App, what: &str) -> Option<(f32, f32)> {
             let r = hot.rect.w * 0.35;
             (u, v) = (u + r * a.cos(), v + r * a.sin());
         } else {
-            let (from, len) = crate::board::travel(hot.rect, crate::board::knob_of(app.set(), id));
+            let (from, len) = crate::board::travel(hot.rect, crate::board::knob_of(app.set(), &id));
             u = from + len * x;
         }
     }

@@ -4,15 +4,19 @@
 /// `solid` records where the ink goes; `ink` only reads that, so turning a dial rebuilds a hundred quads.
 namespace desk.scene
 
-pub const WIDTH: f32 = 600.0
+pub const WIDTH: f32 = desk.look.WIDTH
 pub const BACK: f32 = 352.0
-const FRONT: f32 = 124.0
+const FRONT: f32 = desk.look.FRONT
 const SIDE: f32 = 10.0
 const STRIP_W: f32 = 145.0
 const DIAL_R: f32 = 28.0
 const ANGLE: f32 = 20.0
 const NO_HOLE: f32 = -10000.0
 const RAISED_BIT: u32 = 1048576
+/// common.wgsl's element kinds. The Rust gives the desk's own solid the number of the lettering too (two
+/// branches merged), so the shader passes that solid by; the reference is followed until it is changed there.
+const LETTERING: u32 = 6
+const DESK_SOLID: u32 = 6
 const GLASS: u32 = 10
 const SWEEP_FROM: f32 = 2.3561945
 const SWEEP_TO: f32 = 7.0685835
@@ -65,6 +69,11 @@ pub struct Ink {
     misc: [f32; 4]
 }
 
+/// The box of a piece of text: the shaders hold the ground under it where it can be read. The ink layer finds
+/// these, and the tiles take them in.
+@derive(Copy)
+pub struct Word { sheet: u32, e: Elem }
+
 /// What ink lies on.
 @derive(Copy)
 pub struct On { sheet: u32, z: f32, obj: u32 }
@@ -75,11 +84,6 @@ pub fn Face.on(f: Face) -> On { On { sheet: f.sheet, z: f.z + 0.05, obj: 0 } }
 
 @derive(Copy)
 pub struct Hot { id: u32, sheet: u32, rect: desk.geom.Rect, z: f32, round: bool }
-
-/// A piece of text, placed but not yet drawn. The text work starts from these: `centred`, (x, y) is the middle
-/// of its capitals, else its baseline's left end; round both after placing. Values want figures of one width.
-/// Still to port from page.rs: MUTE below a face turns SHADE_MUTE, ACCENT_TEXT in a deep one SHADE_ACCENT.
-pub struct TextRun { text: str, size: f32, weight: u32, on: On, x: f32, y: f32, centred: bool, colour: u32 }
 
 pub struct Sheet {
     surface: desk.geom.Surface
@@ -109,7 +113,11 @@ pub struct Scene {
     surfs: Vec<Surf>
     boxes: Vec<[f32; 4]>
     inks: Vec<Ink>
-    texts: Vec<TextRun>
+    words: Vec<Word>
+    /// The words as the tiles were last built with them.
+    shaded: Vec<Word>
+    /// Where the pointer's tint has been laid: sheet and place.
+    tinted: Vec<(u32, desk.geom.Rect)>
     // anchors for the ink
     canvas: On
     key_tops: Vec<On>
@@ -120,6 +128,13 @@ pub struct Scene {
     desks: u64
     places: Vec<Place>
     zoom: f32
+    /// The window, px, as the solid layer was last built for it.
+    w: f32
+    h: f32
+    /// Text to try the lettering with, drawn above the desk and as the first strip's name.
+    say: str
+    /// Off in the speed test, as in the Rust's: its figures are without lettering.
+    lettering: bool
     obj: u32
     under: u32
 }
@@ -127,8 +142,8 @@ pub struct Scene {
 pub fn Scene.new() -> Scene {
     Scene {
         mesh: desk.mesh.Mesh.new(), sheets: [], covers: [], hots: [], elems: [], cells: [], near: [], surfs: []
-        boxes: [], inks: Vec.with_capacity(512), texts: [], canvas: On { sheet: 0, z: 0.0, obj: 0 }, key_tops: []
-        beds: [], dial_tops: [], gauges: [], desks: 1, places: [], zoom: 1.0, obj: 100, under: 0
+        boxes: [], inks: Vec.with_capacity(1024), words: [], shaded: [], tinted: [], canvas: On { sheet: 0, z: 0.0, obj: 0 }, key_tops: []
+        beds: [], dial_tops: [], gauges: [], desks: 1, places: [], zoom: 1.0, w: 0.0, h: 0.0, say: "", lettering: true, obj: 100, under: 0
     }
 }
 
@@ -176,7 +191,7 @@ fn Scene.dent(mut sc: Scene, look: desk.look.Look, face: Face, r: desk.geom.Rect
     let floor = std.f32.min(floor_in, 0.0)
     let radius = std.f32.max(std.f32.min(radius_in, r.half_least()), 0.0)
     let p = desk.mesh.profile(floor, lip, foot, 0.0, r.half_least(), desk.mesh.STEPS)
-    let line: f32 = if outlined && look.v("ink.recess_line") > 0.0 { look.v("ink.outline") } else { 0.0 }
+    let line: f32 = if outlined && look.lines.recess_line > 0.0 { look.lines.outline } else { 0.0 }
     let hole = p.out() + line
     sc.mesh.of(face.sheet, 0, face.token)
     sc.skirt(r, radius, face.z, hole)
@@ -193,14 +208,19 @@ fn Scene.dent(mut sc: Scene, look: desk.look.Look, face: Face, r: desk.geom.Rect
     Face { sheet: face.sheet, level: face.z + floor, z: face.z + floor, token }
 }
 
+/// The corner radius of a part's outline: a circle stays one whatever the corners are set to.
+pub fn desk.look.Part.radius_on(part: desk.look.Part, r: desk.geom.Rect) -> f32 {
+    if r.w == r.h && part.radius >= r.half_least() { r.half_least() } else { std.f32.max(std.f32.min(part.corner, r.half_least()), 0.0) }
+}
+
 /// A part standing on (or sunk into) `face`, its height by its state. Returns its top.
 fn Scene.part(mut sc: Scene, look: desk.look.Look, part: desk.look.Part, st: u32, r: desk.geom.Rect, face: Face, token_in: u32) -> On {
     let h = if st == ST_POINTED { part.pointed } else if st == ST_PRESSED { part.pressed } else if st == ST_ON { part.on } else if st == ST_DISABLED { part.disabled } else { part.rest }
     let fillet = part.fillet
-    let token = if part.velvet { desk.palette.VELVET } else { token_in }
+    let token = if look.velvet && part.velvet { desk.palette.VELVET } else { token_in }
+    // nothing blends into a velvet lining
     if face.token == desk.palette.VELVET { fillet = 0.0 }
-    let circle = r.w == r.h && part.radius >= r.half_least()
-    let radius = if circle { r.half_least() } else { std.f32.max(std.f32.min(part.radius * look.corners(), r.half_least()), 0.0) }
+    let radius = part.radius_on(r)
     let open = std.f32.abs(face.z - face.level) < 0.01 && face.token != desk.palette.WELL
     let stand = face.z
     let own = face
@@ -280,8 +300,9 @@ fn Scene.console(mut sc: Scene, look: desk.look.Look, cz: f32, at: Place, first:
     let back = desk.geom.Surface { origin: [x, y - BACK * c, BACK * s], angle }
     let body: u32 = 10
     let hp = -cz
-    let b = std.f32.clamp(std.f32.min(look.round("panel.edge"), hp), 1.5, 8.0)
-    let radius = if look.v("panel.desk") > 0.5 { std.f32.clamp(std.f32.min(look.corner("panel.radius"), FRONT), 0.0, WIDTH * 0.5) } else { 0.0 }
+    // at least a pixel and a half: a thinner chamfer breaks into dashes along the slanted sides
+    let b = std.f32.clamp(std.f32.min(look.panel.edge, hp), 1.5, 8.0)
+    let radius = look.panel.corner
     let wedge: [f32; 4] = [radius, cz, FRONT, 0.0]
     // one solid under a leaning sheet: copies that share a sheet have none
     let solid = sc.desks <= 1
@@ -346,7 +367,7 @@ fn Scene.console(mut sc: Scene, look: desk.look.Look, cz: f32, at: Place, first:
         sc.mesh.quad([top, top, front, lean], [up, up, nv, nv])
         sc.mesh.quad([lean, front, [front[0], front[1], cz], [lean[0], lean[1], cz]], [nv, nv, nv, nv])
     }
-    sc.elem(0, if solid { 6 } else { 4 }, body, desk.geom.rect(x, y - BACK * c, WIDTH, BACK * c + FRONT), radius, cz, 0.0, NO_HOLE, 0.0, 0.0)
+    sc.elem(0, if solid { DESK_SOLID } else { 4 }, body, desk.geom.rect(x, y - BACK * c, WIDTH, BACK * c + FRONT), radius, cz, 0.0, NO_HOLE, 0.0, 0.0)
     // the crease where the two panels meet, darkened on both; its strength goes where a solid's hole would
     sc.elem(0, 5, body, desk.geom.rect(x, y, WIDTH, 0.0), 0.0, 0.0, 0.0, 0.5 * s, 0.0, 0.0)
     sc.elem(lean_sheet, 5, body, desk.geom.rect(u0, BACK, WIDTH, 0.0), 0.0, 0.0, 0.0, 0.5 * s, 0.0, 0.0)
@@ -369,8 +390,10 @@ pub fn Scene.solid(mut sc: Scene, look: desk.look.Look, st: State, w: f32, h: f3
     sc.gauges.clear()
     sc.obj = 100
     sc.under = 0
+    sc.w = w
+    sc.h = h
     sc.sheets.push(Sheet { surface: desk.geom.level(), elems: [], body: 0, wedge: .None })
-    let below = std.f32.max(look.h("panel.rest"), 0.02)
+    let below = look.panel.rest
     let canvas = Face { sheet: 0, level: -below, z: -below, token: desk.palette.CANVAS }
     sc.canvas = canvas.on()
     let cols = columns(sc.desks)
@@ -394,7 +417,6 @@ pub fn Scene.solid(mut sc: Scene, look: desk.look.Look, st: State, w: f32, h: f3
         sc.places.push(at)
         sc.one(look, st, canvas, at, col == 0)
     }
-    sc.shade(look, w, h)
 }
 
 fn columns(desks: u64) -> u64 { if desks <= 1 { 1 } else if desks <= 10 { 4 } else { 12 } }
@@ -416,42 +438,39 @@ fn Scene.one(mut sc: Scene, look: desk.look.Look, st: State, canvas: Face, at: P
     let u0 = at.u0
     let front = Face { sheet: 0, level: 0.0, z: 0.0, token: desk.palette.RAISED }
     let lean = Face { sheet: at.lean, level: 0.0, z: 0.0, token: desk.palette.RAISED }
-    let key = look.part("key")
     for k in 0..7u64 {
         let id = MUTE + k.to_u32()
         let r = key_rect(x, y, k)
-        let top = sc.part(look, key, state_of(st, id, key_on(st, k)), r, front, desk.palette.RAISED)
+        let top = sc.part(look, look.key, state_of(st, id, key_on(st, k)), r, front, desk.palette.RAISED)
         sc.key_tops.push(top)
         sc.hot(id, top, r, false)
     }
     let tray = desk.geom.rect(u0 + SIDE + 6.0, 50.0, WIDTH - 2.0 * SIDE - 12.0, 119.0)
-    let lined = look.v("use.velvet") > 0.5 && look.material("tray") == "velvet"
-    let token = if lined { desk.palette.VELVET } else { desk.palette.WELL }
-    let bed = sc.dent(look, lean, tray, look.corner("tray.radius"), look.h("tray.floor"), look.round("tray.lip"), look.round("tray.foot"), true, token)
+    let token = if look.velvet && look.tray.velvet { desk.palette.VELVET } else { desk.palette.WELL }
+    let bed = sc.dent(look, lean, tray, look.tray.corner, look.tray.floor, look.tray.lip, look.tray.foot, true, token)
     sc.beds.push(bed.on())
     sc.hot(LINING, On { sheet: bed.sheet, z: bed.z, obj: 0 }, tray, false)
 
-    let dial = look.part("dial")
     for i in 0..4u64 {
         let id = DIAL + i.to_u32()
         let dst = if st.mute[i] { ST_DISABLED } else { state_of(st, id, false) }
         let mid = u0 + strip_mid(i)
         let r = desk.geom.round(mid, 99.0, DIAL_R)
-        let top = sc.part(look, dial, dst, r, bed, desk.palette.RAISED)
+        let top = sc.part(look, look.dial, dst, r, bed, desk.palette.RAISED)
         sc.dial_tops.push(top)
         sc.hot(id, top, r, true)
         let gauge = desk.geom.rect(mid - 29.0, 188.0, 58.0, 146.0)
-        sc.gauge(look, lean, gauge, look.corner("shape.readout"))
+        sc.gauge(look, lean, gauge, look.readout)
         sc.hot(GAUGE + i.to_u32(), On { sheet: lean.sheet, z: lean.z, obj: 0 }, gauge, false)
     }
 }
 
 /// A shallow recess whose content lies under a clear cover, where its material is glass and glass is on.
 fn Scene.gauge(mut sc: Scene, look: desk.look.Look, face: Face, r: desk.geom.Rect, radius: f32) {
-    let floor = look.h("gauge.floor")
-    let lip = look.round("gauge.lip")
+    let floor = look.gauge.floor
+    let lip = look.gauge.lip
     // a cover's number is a byte in the shader: past that, a plain recess (many desks only)
-    if look.v("use.glass") < 0.5 || look.material("gauge") != "glass" || sc.covers.len() >= 255 {
+    if !look.glass || !look.gauge.glass || sc.covers.len() >= 255 {
         let inside = sc.dent(look, face, r, radius, floor, lip, 0.0, true, desk.palette.WELL)
         sc.gauges.push(Gauge { inside, cover: 0, glass: r })
         return
@@ -459,8 +478,8 @@ fn Scene.gauge(mut sc: Scene, look: desk.look.Look, face: Face, r: desk.geom.Rec
     let out = desk.mesh.profile(std.f32.min(floor, 0.0), lip, 0.0, 0.0, r.half_least(), desk.mesh.STEPS).out()
     let glass = r.grow(out)
     let corner = std.f32.max(std.f32.min(radius + out, glass.half_least()), 0.0)
-    let band = std.f32.min(look.v("glass.band"), glass.half_least() * 0.45)
-    sc.covers.push(Cover { rect: [glass.cx(), glass.cy(), glass.w * 0.5, glass.h * 0.5], k: [corner, band, look.v("glass.bend"), look.round("glass.dome")] })
+    let band = std.f32.min(look.glass_numbers.band, glass.half_least() * 0.45)
+    sc.covers.push(Cover { rect: [glass.cx(), glass.cy(), glass.w * 0.5, glass.h * 0.5], k: [corner, band, look.glass_numbers.bend, look.glass_numbers.dome] })
     let cover = sc.covers.len().to_u32()
     sc.under = cover
     sc.mesh.under = cover
@@ -472,18 +491,33 @@ fn Scene.gauge(mut sc: Scene, look: desk.look.Look, face: Face, r: desk.geom.Rec
 
 fn tile_at(v: f32, o: f32, n: u64) -> u64 { std.num.min(std.f32.max(std.f32.floor((v - o) / TILE), 0.0).to_u64(), n - 1) }
 
+fn same(a: Elem, b: Elem) -> bool { a.rect == b.rect && a.rz == b.rz && a.id == b.id }
+
+/// Whether the text now stands elsewhere than where the tiles have it.
+pub fn Scene.words_moved(sc: Scene) -> bool {
+    if sc.words.len() != sc.shaded.len() { return true }
+    for i in 0..sc.words.len() {
+        if sc.words[i].sheet != sc.shaded[i].sheet || !same(sc.words[i].e, sc.shaded[i].e) { return true }
+    }
+    false
+}
+
 /// Elements of all sheets in one list, and for each sheet a grid of tiles naming the elements near each tile:
-/// those whose shadow, contact or cut can reach it. Two passes, count then fill, no list per tile.
-fn Scene.shade(mut sc: Scene, look: desk.look.Look, w: f32, h: f32) {
-    let l = look.sun()
+/// those whose shadow, contact or cut can reach it. Two passes, count then fill, no list per tile. A sheet's
+/// elements are those of its parts and then those of its lettering.
+pub fn Scene.shade(mut sc: Scene, look: desk.look.Look, w: f32, h: f32) {
+    let l = look.light.sun
     let slant = std.f32.hypot(l[0], l[1]) / std.f32.max(l[2], 0.05)
     if sc.sheets.len() > 1 { slant *= 1.5 }
     let lowest: f32 = 0.0
     for sheet in sc.sheets {
         for e in sheet.elems { lowest = std.f32.min(lowest, e.rz[1]) }
     }
-    let per_height = slant + 1.0 + look.softness() * look.v("light.penumbra") * 2.0
-    let contact = 48.0 * std.f32.max(look.v("light.contact_reach"), 1.0) + 16.0
+    for word in sc.words { lowest = std.f32.min(lowest, word.e.rz[1]) }
+    sc.shaded.clear()
+    for word in sc.words { sc.shaded.push(word) }
+    let per_height = slant + 1.0 + look.light.soft * 2.0
+    let contact = 48.0 * std.f32.max(look.light.contact_reach, 1.0) + 16.0
     sc.elems.clear()
     sc.cells.clear()
     sc.near.clear()
@@ -500,8 +534,14 @@ fn Scene.shade(mut sc: Scene, look: desk.look.Look, w: f32, h: f32) {
         let by0: f32 = std.f32.MAX
         let bx1: f32 = -std.f32.MAX
         let by1: f32 = -std.f32.MAX
-        for e in sc.sheets[si].elems {
-            let reach = if e.id[0] == 1 {
+        let parts = sc.sheets[si].elems.len()
+        let texts = sc.shaded.len()
+        for i in 0..parts + texts {
+            if i >= parts && sc.shaded[i - parts].sheet.to_u64() != si { continue }
+            let e = if i < parts { sc.sheets[si].elems[i] } else { sc.shaded[i - parts].e }
+            let reach = if e.id[0] == LETTERING {
+                8.0
+            } else if e.id[0] == 1 {
                 std.f32.max(e.rz[3], 0.0) + 2.0
             } else if e.id[0] == 5 {
                 80.0
