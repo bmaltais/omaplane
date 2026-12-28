@@ -236,9 +236,25 @@ fn seen_at(m: [f32; 16], x: f32, y: f32, w: f32, h: f32) -> ([f32; 4], f32, f32)
 
 fn whole(v: f32) -> bool { std.f32.abs(v - std.f32.round(v)) < 0.01 }
 
+/// Of the rectangle `r` (left, top, right, bottom in whole px from `ox,oy`), the part round all that `casts`
+/// reaches of it; empty at its left top corner when nothing does.
+fn reached(casts: Vec<desk.geom.Rect>, r: [i64; 4], ox: i64, oy: i64) -> [i64; 4] {
+    let out: [i64; 4] = [r[2], r[3], r[0], r[1]]
+    for cast in casts {
+        let x0 = std.num.max(std.f32.floor(cast.x).to_i64() - ox, r[0])
+        let y0 = std.num.max(std.f32.floor(cast.y).to_i64() - oy, r[1])
+        let x1 = std.num.min(std.f32.ceil(cast.x + cast.w).to_i64() - ox, r[2])
+        let y1 = std.num.min(std.f32.ceil(cast.y + cast.h).to_i64() - oy, r[3])
+        if x1 <= x0 || y1 <= y0 { continue }
+        out = [std.num.min(out[0], x0), std.num.min(out[1], y0), std.num.max(out[2], x1), std.num.max(out[3], y1)]
+    }
+    if out[2] <= out[0] { [r[0], r[1], r[0], r[1]] } else { out }
+}
+
 /// The quads of every picture as this view sees them. A picture whose corners land on screen pixels at its own
-/// size is read texel for texel, so that a pixel of the app is one of the screen.
-fn Plane.quads(pl: Plane, g: u64, m: [f32; 16], w: f32, h: f32) needs { desk.ffi.Shows } {
+/// size is read texel for texel, so that a pixel of the app is one of the screen. One that reaches into `casts`
+/// is cut into the part that looks for a shadow and up to eight round it that do not, all sharing corners.
+fn Plane.quads(pl: Plane, g: u64, m: [f32; 16], w: f32, h: f32, casts: Vec<desk.geom.Rect>, surface: desk.ffi.AppSurface) needs { desk.ffi.Shows } {
     let shows: Vec<desk.ffi.Show> = []
     let verts: Vec<desk.ffi.ShowVertex> = []
     for slab in pl.slabs {
@@ -254,29 +270,40 @@ fn Plane.quads(pl: Plane, g: u64, m: [f32; 16], w: f32, h: f32) needs { desk.ffi
             let ky = l.ph.to_f32() / l.h.to_f32()
             let cx: [i64; 4] = [x0, x1, x1, x0]
             let cy: [i64; 4] = [y0, y0, y1, y1]
-            let clip: [[f32; 4]; 4] = [[0.0; 4]; 4]
             let at: [[f32; 2]; 4] = [[0.0; 2]; 4]
             let sx: [f32; 4] = [0.0; 4]
             let sy: [f32; 4] = [0.0; 4]
             let exact = true
             for i in 0..4u64 {
                 let p = seen_at(m, (slab.x + cx[i]).to_f32(), (slab.y + cy[i]).to_f32(), w, h)
-                clip[i] = p.0
                 sx[i] = p.1
                 sy[i] = p.2
                 at[i] = [(cx[i] - l.x).to_f32() * kx, (cy[i] - l.y).to_f32() * ky]
-                if std.f32.abs(clip[i][3] - 1.0) > 0.0001 || !whole(sx[i]) || !whole(sy[i]) { exact = false }
+                if std.f32.abs(p.0[3] - 1.0) > 0.0001 || !whole(sx[i]) || !whole(sy[i]) { exact = false }
             }
             // and one texel to a pixel, not turned
             let wide = std.f32.abs(sx[1] - sx[0] - (at[1][0] - at[0][0])) < 0.01 && std.f32.abs(sy[1] - sy[0]) < 0.01
             let tall = std.f32.abs(sy[3] - sy[0] - (at[3][1] - at[0][1])) < 0.01 && std.f32.abs(sx[3] - sx[0]) < 0.01
-            let how: [f32; 2] = [if exact && wide && tall { 1.0 } else { 0.0 }, 0.0]
-            let first = verts.len().to_u32()
-            for i in [0u64, 1, 2, 0, 2, 3] { verts.push(desk.ffi.ShowVertex { clip: clip[i], at: at[i], how }) }
-            shows.push(desk.ffi.Show { key: l.surface, first, over: l.popup })
+            let how: [f32; 2] = [if exact && wide && tall { 1.0 } else { 0.0 }, desk.scene.TOP]
+            let lit = reached(casts, [x0, y0, x1, y1], slab.x, slab.y)
+            let xs: [i64; 4] = [x0, lit[0], lit[2], x1]
+            let ys: [i64; 4] = [y0, lit[1], lit[3], y1]
+            for row in 0..3u64 {
+                for col in 0..3u64 {
+                    if xs[col + 1] <= xs[col] || ys[row + 1] <= ys[row] { continue }
+                    let px: [i64; 4] = [xs[col], xs[col + 1], xs[col + 1], xs[col]]
+                    let py: [i64; 4] = [ys[row], ys[row], ys[row + 1], ys[row + 1]]
+                    let first = verts.len().to_u32()
+                    for i in [0u64, 1, 2, 0, 2, 3] {
+                        let p = seen_at(m, (slab.x + px[i]).to_f32(), (slab.y + py[i]).to_f32(), w, h)
+                        verts.push(desk.ffi.ShowVertex { clip: p.0, at: [(px[i] - l.x).to_f32() * kx, (py[i] - l.y).to_f32() * ky], how })
+                    }
+                    shows.push(desk.ffi.Show { key: l.surface, first, over: l.popup, lit: col == 1 && row == 1 })
+                }
+            }
         }
     }
-    desk.ffi.Shows.quads(g, shows, verts)
+    desk.ffi.Shows.quads(g, shows, verts, surface)
 }
 
 /// A slab's outline kept off the desk and the other slabs: the nearest place where it overlaps none.
