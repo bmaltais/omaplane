@@ -9,8 +9,8 @@ Our `WAYLAND_DISPLAY` reaches the process we start. Its window can still open on
   Omarchy's web app scripts hand a URL to a running browser.
 - **systemd user services** (`systemd-run --user` without `--scope`, `uwsm-app`) get the manager's
   environment, not ours; `omarchy-launch-browser` does this.
-- To try: a D-Bus session of our own for what we start; `LAUNCH_TERMINAL="ghostty
-  --gtk-single-instance=false -e"`.
+- The first two are met for terminals, browsers and services (`src/inside.blood`, blood's README "Started inside,
+  opens inside"). A D-Bus session of our own would cost the keyring, notifications and portals: not done.
 
 ## xdg-activation (a later step)
 

@@ -60,6 +60,7 @@ tools/bar.sh                                                       # title bars 
 tools/icons.sh                                                     # the apps' icons on the bars, about half a minute
 tools/search.sh                                                    # the search, with made-up apps (needs foot)
 tools/keeper.sh                                                    # shells that stay (needs foot and tmux)
+tools/inside.sh                                     # what is started inside opens inside (Omarchy, ghostty, Chrome)
 tools/pointing.sh                                  # the pointer's shape, ours and an app's (needs foot)
 tools/lying.sh                                     # the pointer lying on the surface, its lag and cost
 tools/speed.sh                                                     # Rust against Blood, about six minutes
@@ -159,9 +160,8 @@ action with a `title` in the table is offered in it. For a **dock:** `p.list().a
 ./start.sh --app 'chromium --ozone-platform=wayland --user-data-dir=$HOME/.local/state/omaplane/chromium'
 ```
 
-**Give the browser its own `--user-data-dir`:** with your usual profile, a Chromium that already runs takes the
-request and opens the window on your screen, not on a slab. `--gpu-context=waylandvk` keeps mpv from taking the
-screen itself when it cannot use the desk. No path or value may hold a space.
+A browser gets a profile of the desk's own by itself ("Browsers", below). `--gpu-context=waylandvk` keeps mpv from
+taking the screen itself when it cannot use the desk. No path or value may hold a space.
 
 A slab wholly out of the window (its menus too), or behind the board, gets no frame callbacks: its app stops
 drawing but runs on and takes keys, and its last picture is there when you look back.
@@ -205,7 +205,8 @@ beside it to close.
 
 - **Open apps** say `Go to`: the view flies there and the app has the keys. `Shift+Enter` starts another copy.
 - **Installed apps** say `Start`: the slab is there at once, and the view moves only if you could not see it. Apps
-  that run in a terminal open in `foot`. A browser already running outside says so: it opens its window out there.
+  that run in a terminal open in your default one (`xdg-terminal-exec`; without it, `foot`). A program that would
+  open in a copy running outside says so.
 - **Settings** show their value. `Enter` turns one that is on or off, and the search stays open; `←` `→` change a
   number (`Shift`: five steps), seen at once. `Ctrl+Z` takes it back, `Ctrl+Shift+Z` does it again.
 - **Actions** (`Go home`, `Look: ...`, `Full screen`, `Quit`) say `Run`.
@@ -217,10 +218,6 @@ word before the middle of one, forgives one slip, and remembers what you picked 
 
 With one hand on the mouse: `Tab` and `Shift+Tab` move down and up, `Space` takes the chosen row while nothing is
 typed, a click takes a row, the wheel scrolls. `Ctrl+W` or `Ctrl+Backspace` empties the field.
-
-**A browser:** press `Super+Space`, type `chromium`, `Enter`. A Chromium that already runs on your desktop takes
-the start over and opens out there (the row says so); for one of its own on a slab:
-`./start.sh --app 'chromium --user-data-dir=$HOME/.local/state/omaplane/chromium'`.
 
 **A video:** start the player with the desk: `./start.sh --app 'mpv FILE'`. The search has no row for mpv on
 Omarchy, whose launcher hides it.
@@ -356,7 +353,8 @@ Every terminal started here (foot, ghostty, Alacritty, kitty, and `Terminal=true
 server of its own, with the program's settings, never yours. Closing its slab (close key, `Ctrl+W`) ends the
 shell; closing or killing the desk leaves it, and the next desk brings it back at its place and size. Without tmux,
 or with "Shells outlive the desk" off (`--change app.shells=0`), a terminal is as before. A second desk takes only
-shells whose desk is gone. Omarchy's `omarchy-launch-*` scripts are not covered.
+shells whose desk is gone. A terminal started by something inside (a script, an app, Omarchy's launchers) is kept
+too.
 
 From another computer:
 
@@ -377,6 +375,31 @@ Unlike a bare terminal (measured with foot; `NOTES.md`):
   sixel pictures do. Shell marks (OSC 133) are not the terminal's.
 - `TERM` is `tmux-256color`. The shell is `$SHELL`, not one set in the terminal's own settings.
 - A shell brought back still has the `WAYLAND_DISPLAY` of the desk it started under (usually the same name).
+
+## Started inside, opens inside
+
+What you start from the desk, or from an app on it, opens on the desk. Every start gets the desk's screen, and
+first in its `PATH` a folder of stand-ins (`$XDG_RUNTIME_DIR/omaplane/bin`, the desk's own program under other
+names), for the two places a start leaves by (`../launch/src/inside.blood`):
+
+- `ghostty`, `foot`, `footclient`, `alacritty`, `kitty`: the terminal runs as its own copy (ghostty would else hand
+  the window to one already open), `footclient` as `foot`, the shell kept.
+- `systemd-run --user`: a service gets the desk's variables; the manager's would put it on your screen.
+
+So Omarchy's launchers, `xdg-terminal-exec`, `xdg-open` and `$BROWSER` need nothing of their own. `tools/inside.sh`
+proves it, with copies running outside.
+
+**Still opens outside** (or not at all). The empty slab says so when it can tell:
+
+- A program of one copy a person, when that copy runs outside: it takes the start over, and has no switch against it
+  that would keep your settings. GTK and GNOME apps (nemo, Papers, Disks, LocalSend), LibreOffice, Telegram, and
+  Electron apps (VS Code, Obsidian, Discord, Antigravity, the agents' desktop apps). Close it outside, then start it
+  here. The other way round too: started here first, it also takes a start made outside.
+- What the session bus or a portal starts, which has the manager's environment: D-Bus activation (`gtk-launch` of a
+  `DBusActivatable` entry, "show in file manager") and **portal file dialogs** (Chrome, GTK 4).
+- A program named by its full path that a stand-in should have had (`/usr/bin/ghostty` in a script), terminals
+  with a server (gnome-terminal, WezTerm), and `uwsm-app`.
+- `hyprctl dispatch` inside does nothing: the desk is not Hyprland.
 
 ## Browsers
 

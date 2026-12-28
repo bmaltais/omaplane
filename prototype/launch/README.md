@@ -32,6 +32,8 @@ Needs at `main`: `provide { std.os.Libc } { provide { launch.Posix } { .. } }` u
 | `l.start(i, text, now) -> Started` | Enter. `fails NotStarted { why }`; `forgotten` says why the history was not written |
 | `l.chose(id, text, counted, now) -> str` | what else was picked for the letters (`setting:...`, an open app); `counted`: a use of it |
 | `plain_key(names, generic, words)`, `fit` | to match what is no application the same way |
+| `stand_in()` | first in `main`, of a program that calls `l.stand_ins()`: run under a stand-in's name it is that |
+| `l.stand_ins()`, `l.keeping(on)`, `l.adopt()`, `mark_of(pid)`, `marked(mark)` | starts that stay inside (`src/inside.blood`) |
 | `l.keep_shells()`, `l.bring_back(n)`, `l.placed(pid, x y w h)`, `l.end_shell(pid)`, `l.tidy(pid)` | terminals keep their shells in tmux (`src/keep.blood`); not called: they do not |
 | `l.reap() -> Vec<Ended>` | when a `Started.fd` polls readable (or any turn): no zombie, and the exit code |
 | `l.owner_of(pid) -> str` | a new window's client PID to the entry ID; `""`: compare `wm_class` |

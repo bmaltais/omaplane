@@ -7,6 +7,9 @@ const BLANK_W: i64 = 720
 const BLANK_H: i64 = 480
 /// How long an app has to show a window before its slab says it shows none (--app-wait).
 const WAIT_NS: u64 = 20000000000
+/// How long a program that has ended well is still waited for: what it started may be a service, or a browser,
+/// which cannot be known by its environment.
+const HANDED_NS: u64 = 5000000000
 
 /// What an app was started as; windows that come later are known by it.
 pub struct Start {
@@ -16,6 +19,9 @@ pub struct Start {
     id: str
     class: str
     title: str
+    /// The mark its processes carry, and what was run ("" for a shell brought back).
+    mark: str = ""
+    program: str = ""
     /// Where its windows should be, when it has no slab to be beside.
     near: [f32; 2]
     /// The size to ask of its window when it comes (a shell brought back).
@@ -33,6 +39,8 @@ pub enum Phase {
     Silent
     /// It ended without a window: the exit code, or the signal that ended it.
     Ended { code: i32, signal: i32 }
+    /// It ended without a window, and a copy of it that runs outside is there to have taken it.
+    Outside
     Running
 }
 
@@ -52,22 +60,27 @@ pub fn said(ph: Phase) -> str {
                 "ended with code $code, without a window"
             }
         }
+        .Outside => "a copy already running on your desktop took it: close that one, then start it here"
         .Running => ""
     }
 }
+
+/// Whether it has ended without a window.
+pub fn over(ph: Phase) -> bool { ph is .Ended { .. } || ph is .Outside }
 
 pub fn phase_name(ph: Phase) -> str {
     match ph {
         .Starting => "starting"
         .Silent => "silent"
         .Ended { .. } => "ended"
+        .Outside => "outside"
         .Running => "running"
     }
 }
 
 /// The environment apps get: ours without any way to the screen's own session (launch adds our socket).
 fn app_environment() -> Vec<(str, str)> needs { std.sys.Env } {
-    let gone: Vec<str> = ["WAYLAND_DISPLAY", "WAYLAND_SOCKET", "DISPLAY", "XAUTHORITY", "SWAYSOCK", "HYPRLAND_INSTANCE_SIGNATURE", "XDG_SESSION_TYPE", "TMUX", "TMUX_PANE"]
+    let gone: Vec<str> = ["WAYLAND_DISPLAY", "WAYLAND_SOCKET", "DISPLAY", "XAUTHORITY", "SWAYSOCK", "HYPRLAND_INSTANCE_SIGNATURE", "XDG_SESSION_TYPE", "TMUX", "TMUX_PANE", launch.MARK, launch.VIA]
     let env: Vec<(str, str)> = []
     for pair in std.sys.Env.vars() {
         let drop = false
@@ -107,9 +120,10 @@ fn Plane.equip(mut pl: Plane) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, st
     // An app hears SIGTERM when we die without ending it (killed, crashed): some go on for ever without their
     // server, on a whole core (vkcube). And it gets the limit we had, not the raised one.
     settings.prefix = ["setpriv", "--pdeathsig", "TERM", "--", "prlimit", "--nofile=${files.0}:", "--"]
-    // apps that run in a terminal get one known to work here, unless one was named
+    // apps that run in a terminal get the person's default one; where there is none to ask, foot
     let seen: Map<str, bool> = Map.new()
-    if std.sys.Env.var("LAUNCH_TERMINAL") is .None && launch.program_found("foot", settings.path, mut seen) { settings.terminal = ["foot", "-e"] }
+    let asked = std.sys.Env.var("LAUNCH_TERMINAL") is .Some(_) || (!settings.terminal.is_empty() && settings.terminal[0] == "xdg-terminal-exec")
+    if !asked && launch.program_found("foot", settings.path, mut seen) { settings.terminal = ["foot", "-e"] }
     let log: str = settings.state_file.clone()
     // beside the launcher's own history
     let folder: str = if log.ends_with("/launch-history") { log[0..log.len() - 15].clone() } else { "" }
@@ -127,6 +141,8 @@ fn Plane.equip(mut pl: Plane) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, st
     pl.born = std.perf.now_ns()
     pl.launchers = [launch.Launcher.open(move settings)]
     pl.launchers[0].keep_shells()
+    pl.launchers[0].keeping(pl.keeps)
+    pl.launchers[0].stand_ins()
 }
 
 /// Whether a command line's first word is a program there is, as far as it can be told without a shell.
@@ -151,21 +167,25 @@ fn Plane.launch_app(mut pl: Plane, what: str, near: [f32; 2], desk_at: desk.geom
     if pl.slabs.len() >= SLABS { return desk.act.no("there are $SLABS apps on the plane; close one first") }
     let line: str = what.trim().clone()
     let _ = pl.launchers[0].refresh()
-    pl.launchers[0].keeper.on = pl.keeps
+    pl.launchers[0].keeping(pl.keeps)
     let title: str = line.clone()
     let id: str = ""
     let class: str = ""
     let pid: i32 = 0
+    let mark: str = ""
+    let program: str = ""
     match pl.launchers[0].place(line) {
         .Some(i) => {
             title = pl.launchers[0].apps[i].name.clone()
             id = pl.launchers[0].apps[i].id.clone()
             class = pl.launchers[0].apps[i].wm_class.clone()
+            program = launch.command_of(pl.launchers[0].apps[i].exec)
             let now = pl.epoch + (std.perf.now_ns() - pl.born) / 1000000000
             let started = pl.launchers[0].start(i, "", now) catch {
                 launch.NotStarted { why } => { return desk.act.no("could not start $title: $why") }
             }
             pid = started.pid
+            mark = started.mark.clone()
         }
         .None => {
             if line.ends_with(".desktop") || !runnable(line, pl.launchers[0].s.path) {
@@ -173,13 +193,16 @@ fn Plane.launch_app(mut pl: Plane, what: str, near: [f32; 2], desk_at: desk.geom
             }
             let words = std.text.split(line, " ")
             title = words[0].clone()
+            let parts = std.text.split(title, "/")
+            program = parts[parts.len() - 1].clone()
             let started = pl.launchers[0].run_line(line) catch {
                 launch.NotStarted { why } => { return desk.act.no("could not start '$line': $why") }
             }
             pid = started.pid
+            mark = started.mark.clone()
         }
     }
-    pl.starts.push(Start { pid, id: id.clone(), class, title: title.clone(), near })
+    pl.starts.push(Start { pid, id: id.clone(), class, title: title.clone(), mark, program, near })
     pl.groups.push(pid)
     let slab = pl.add_slab(0u32, BLANK_W, BLANK_H, near, desk_at, aspect)
     let named = pl.name_of(pid, id, title)
@@ -214,11 +237,15 @@ fn Plane.add_slab(mut pl: Plane, win: u32, w: i64, h: i64, near: [f32; 2], desk_
     pl.slabs.len() - 1
 }
 
-/// The start a new window comes from: by its process, or, for one that left the start's session, by the class
-/// its entry names, while that start still waits.
-fn Plane.start_of(pl: Plane, pid: i32, app_id: str) -> i32 needs { launch.Posix } {
+/// The start a new window comes from: by its process, or, for one that left the start's session, by the mark it
+/// carries, else by the class its entry names, while that start still waits.
+fn Plane.start_of(pl: Plane, pid: i32, app_id: str) -> i32 needs { std.sys.Fs, launch.Posix } {
     for s in pl.starts {
         if launch.of_start(pid, s.pid) { return s.pid }
+    }
+    let mark = launch.mark_of(pid)
+    if !mark.is_empty() {
+        for s in pl.starts { if s.mark == mark { return s.pid } }
     }
     if app_id.is_empty() { return 0 }
     for slab in pl.slabs {
@@ -229,19 +256,48 @@ fn Plane.start_of(pl: Plane, pid: i32, app_id: str) -> i32 needs { launch.Posix 
     0
 }
 
+/// The empty slab a window is for whose process is not of that slab's start: the oldest whose program has just
+/// ended well, having handed its window to a copy that runs here already (a browser) or to a service. A window of
+/// another start (`start`) only when that program hands over to one of its name.
+fn Plane.handed(mut pl: Plane, start: i32, pid: i32) -> Option<u64> needs { std.sys.Fs, launch.Posix } {
+    pl.reap()
+    let name: str = (launch.comm("$pid") ?? "").trim().clone()
+    let now = std.perf.now_ns()
+    for i in 0..pl.slabs.len() {
+        if pl.slabs[i].win != 0 || now >= pl.slabs[i].since + pl.wait_ns { continue }
+        let .Some(k) = pl.start_index(pl.slabs[i].start) else { continue }
+        if !(pl.starts[k].ended is .Some(how) && how.0 == 0 && how.1 == 0) { continue }
+        if start == 0 || desk.find.copies(pl.starts[k].program).contains(name) { return .Some(i) }
+    }
+    .None
+}
+
+/// Whether a window of the plane is of a program that takes over starts of `program`.
+fn Plane.has_copy(pl: Plane, program: str) -> bool needs { std.sys.Fs } {
+    let names = desk.find.copies(program)
+    for s in pl.slabs {
+        if s.win != 0 && names.contains((launch.comm("${s.pid}") ?? "").trim().clone()) { return true }
+    }
+    false
+}
+
 /// The slab for a window that has none: the one waiting for its start, else a new one, beside its app's other
 /// windows, else where its start was asked for, else near what is looked at (`near`). None when there is no
 /// room.
-fn Plane.slab_for(mut pl: Plane, win: u32, pid: i32, app_id: str, w: i64, h: i64, near: [f32; 2], desk_at: desk.geom.Rect, aspect: f32) -> Option<u64> needs { launch.Posix } {
+fn Plane.slab_for(mut pl: Plane, win: u32, pid: i32, app_id: str, w: i64, h: i64, near: [f32; 2], desk_at: desk.geom.Rect, aspect: f32) -> Option<u64> needs { std.sys.Fs, launch.Posix } {
     let start = pl.start_of(pid, app_id)
+    let found: Option<u64> = .None
     if start != 0 {
         for i in 0..pl.slabs.len() {
-            if pl.slabs[i].win != 0 || pl.slabs[i].start != start { continue }
-            pl.slabs[i].win = win
-            pl.slabs[i].pid = pid
-            pl.slabs[i].phase = .Running
-            return .Some(i)
+            if found.is_none() && pl.slabs[i].win == 0 && pl.slabs[i].start == start { found = .Some(i) }
         }
+    }
+    if found.is_none() { found = pl.handed(start, pid) }
+    if found is .Some(i) {
+        pl.slabs[i].win = win
+        pl.slabs[i].pid = pid
+        pl.slabs[i].phase = .Running
+        return .Some(i)
     }
     if pl.slabs.len() >= SLABS { return .None }
     let by: [f32; 2] = near
@@ -279,24 +335,44 @@ fn Plane.reap(mut pl: Plane) needs { launch.Posix } {
     }
 }
 
-/// What slabs without a window have to say now. True when one says something else.
-fn Plane.tick(mut pl: Plane) -> bool needs { desk.ffi.Proc, launch.Posix } {
+/// What slabs without a window have to say now. True when one says something else, or has gone.
+fn Plane.tick(mut pl: Plane) -> bool needs { desk.ffi.Proc, std.sys.Fs, launch.Posix } {
     pl.reap()
     let now = std.perf.now_ns()
     let changed = false
+    // slabs of starts that a copy of ours took over, without a window of their own
+    let handed: Vec<u32> = []
     for i in 0..pl.slabs.len() {
-        if pl.slabs[i].win != 0 { continue }
+        if pl.slabs[i].win != 0 || over(pl.slabs[i].phase) { continue }
         let was = pl.slabs[i].phase
         let is = was
         if was == .Starting && now >= pl.slabs[i].since + pl.wait_ns { is = .Silent }
-        // the program may have left a child that goes on: it has ended when its session has
+        // the program may have left a child that goes on, in its session or out of it
         if pl.start_index(pl.slabs[i].start) is .Some(k) && pl.starts[k].ended is .Some(how) && desk.ffi.Proc.kill(-pl.slabs[i].start, 0) != 0 {
-            is = .Ended { code: how.0, signal: how.1 }
+            let well = how.0 == 0 && how.1 == 0
+            if !well {
+                is = .Ended { code: how.0, signal: how.1 }
+            } else if now >= pl.slabs[i].since + std.num.min(pl.wait_ns, HANDED_NS) && !launch.marked(pl.starts[k].mark) {
+                is = .Ended { code: 0, signal: 0 }
+                let program: str = pl.starts[k].program.clone()
+                if !program.is_empty() {
+                    let names: Set<str> = Set.new()
+                    for name in desk.find.apart(program) { names.insert(name.clone()) }
+                    if pl.has_copy(program) {
+                        handed.push(pl.slabs[i].id)
+                    } else if launch.outside_copy(names, launch.Posix.getpid()) {
+                        is = .Outside
+                    }
+                }
+            }
         }
         if is != was {
             pl.slabs[i].phase = is
             changed = true
         }
+    }
+    for id in handed {
+        if pl.slab_index(id) is .Some(i) { pl.drop_blank(i) }
     }
     changed
 }
