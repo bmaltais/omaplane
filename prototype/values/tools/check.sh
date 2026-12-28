@@ -12,7 +12,7 @@ export CARGO_TARGET_DIR=$PWD/target
 if [ -x "$HOME/.cargo/bin/cargo" ]; then PATH=$HOME/.cargo/bin:$PATH; fi
 export LANG=${LANG:-en_US.UTF-8}
 bin=$CARGO_TARGET_DIR/release/values-proto
-PARTS=(keys ways presets things menus mode mode-tap mode-done mode-ends sun ring habit desk new-light new-parts)
+PARTS=(keys ways presets things menus mode mode-tap mode-done mode-ends sun ring open-turn open-point open-list habit desk new-light new-parts)
 
 shipped() {
   cat sets/*.toml | sha256sum
@@ -113,6 +113,30 @@ drag() { # from over to, then options
 state() { grep '^state:' "$work/log" | tail -1; }
 expect() { # what, text that the state must hold
   if grep -qF -- "$2" <<<"$(state) "; then ok "$1 ($2)"; else bad "$1: wanted '$2', got: $(state)"; fi
+}
+until_state() { # what, text: waits for the state to hold the text, then says so as `expect`
+  for _ in $(seq 150); do
+    grep -qF -- "$2" <<<"$(state) " && break
+    sleep 0.1
+  done
+  expect "$1" "$2"
+}
+mark() { marked=$(wc -l <"$work/log"); }
+never() { # what, text that no state since `mark` may have held
+  if tail -n +$((marked + 1)) "$work/log" | grep '^state:' | grep -qF -- "$2"; then bad "$1: '$2' since the mark"; else ok "$1"; fi
+}
+same() { # what, parts, then two lists of options: each part is seen in the same place on both pages
+  local what=$1 parts=$2 part a b
+  local -a one=() two=()
+  shift 2
+  while [ "$1" != -- ]; do one+=("$1"); shift; done
+  shift
+  two=("$@")
+  for part in $parts; do
+    a=$("$bin" --presets "$dir" "${one[@]}" --where "$part") b=$("$bin" --presets "$dir" "${two[@]}" --where "$part")
+    [ "$a" = "$b" ] || { bad "$what: $part at $a, then at $b"; return; }
+  done
+  ok "$what"
 }
 frames() { grep '^frames' "$work/log" | tail -1 | awk '{ print $2 }'; }
 still() { # no frame between two reports
@@ -485,12 +509,13 @@ mouse "to 700 180" right; key z; expect "Z: undo" 'night 0 '
 mouse "to 700 180" right
 local looks=(--away --num menu.form=0 --menu surface --from 700,180)
 click m.0 "${looks[@]}"; expect "Look opens beside the list" 'as list in look '
-click m.1 "${looks[@]}" --sub 0; expect "a look is picked" 'look Low '
+click m.s.1 "${looks[@]}" --sub 0; expect "a look is picked" 'look Low '
 expect "and all of it closes" 'pop none '
 mouse "to 700 180" right
 expect "another look leaves the menus lists" 'as list '
 expect "as they were chosen to be" 'habit 0,1,60,0 '
-click m.0 "${looks[@]}"; click m.p.0 "${looks[@]}" --sub 0; expect "its own entry closes the submenu again" 'pop surface pick looks as list in none '
+click m.0 "${looks[@]}"; click m.0 "${looks[@]}" --sub 0; expect "its own entry, clicked again, stays in" 'as list in look '
+named Left; expect "Left leaves the submenu in sight" 'pick looks as list in none within 1 ring 0 moving 0 shown list '
 named Right; expect "Right opens it" 'as list in look '
 named Down; expect "and Down moves in it" 'pick preset(3) '
 named Left; expect "Left goes back" 'pick looks as list in none '
@@ -739,7 +764,7 @@ named Escape
 echo "== the ring, the hand still"
 mouse "to 700 180" right; expect "the surface is a sun" 'pick looks as sun in none '
 mouse down up; expect "a click at the centre opens the ring, on the look in use" 'pick preset(0) as sun in look within 1 ring 1 '
-if grep -qF 'ring 1 moving 1 ' "$work/log"; then ok "it slides out into place"; else bad "the ring did not move"; fi
+if grep -qF 'moving 1 shown ring ' "$work/log"; then ok "it slides out into place"; else bad "the ring did not move"; fi
 expect "and comes to rest" 'moving 0 '
 still "the ring open"
 mouse "wheel -1"; expect "it has no Back ray: its first entry is its first" 'pick preset(0) '
@@ -770,10 +795,11 @@ named Escape 2
 
 echo "== the ring by the mouse"
 mouse "to 700 180" right; mouse down up
-mouse "$(to m.b "${look[@]}")"; expect "pointing at the disk leaves the ring open" 'ring 1 '
-mouse down up; expect "a click on the disk goes back" 'pop surface pick looks as sun in none within 1 ring 0 '
+mouse "$(to m.b "${look[@]}")"; until_state "resting on another entry of the disk takes the ring away" 'in none within 1 ring 0 moving 0 shown none '
+mouse "to 700 180"; mouse down up; expect "and the centre goes in again" 'ring 1 '
+mouse "$(to m.o "${look[@]}")" down up; expect "a click on the disk goes back, the ring still in sight" 'pick looks as sun in none within 1 ring 0 moving 0 shown ring '
 mouse "to 700 180"; mouse down up
-click m.1 "${look[@]}"; expect "an item of the ring is clicked" 'look Low '
+click m.s.1 "${look[@]}"; expect "an item of the ring is clicked" 'look Low '
 ctrl z
 mouse "to 700 180" right; mouse down up
 mouse "to 1500 900" down up; expect "a press beside both closes them" 'pop none '
@@ -783,7 +809,7 @@ echo "== the level item is in line with the centre"
 local i centre item
 for i in 0 3; do
   centre=$("$bin" --presets "$dir" "${look[@]}" --chosen "$i" --where m.c)
-  item=$("$bin" --presets "$dir" "${look[@]}" --chosen "$i" --where "m.$i")
+  item=$("$bin" --presets "$dir" "${look[@]}" --chosen "$i" --where "m.s.$i")
   if ((${item#* } - ${centre#* } <= 2 && ${centre#* } - ${item#* } <= 2 && ${item% *} > ${centre% *} + 200)); then
     ok "entry $i of the ring is level with the centre, outside the disk"
   else bad "entry $i of the ring at $item, the centre at $centre"; fi
@@ -791,8 +817,8 @@ done
 
 echo "== the ring reaches over the rim, never over the open entry"
 local flat deep
-flat=$("$bin" --presets "$dir" "${look[@]}" --num menu.overlap=0 --where m.0)
-deep=$("$bin" --presets "$dir" "${look[@]}" --num menu.overlap=32 --where m.0)
+flat=$("$bin" --presets "$dir" "${look[@]}" --num menu.overlap=0 --where m.s.0)
+deep=$("$bin" --presets "$dir" "${look[@]}" --num menu.overlap=32 --where m.s.0)
 if ((${flat% *} - ${deep% *} >= 16)); then ok "a greater overlap brings the ring further in"; else bad "overlap 0 at $flat, 32 at $deep"; fi
 stop
 start --away --num menu.overlap=32 --num menu.lift=40
@@ -806,7 +832,7 @@ start --away
 echo "== by the edges"
 local corner
 for corner in "4 4" "1915 4" "4 1075" "1915 1075" "1900 500"; do
-  mouse "to $corner" right; expect "a sun at $corner is inside the window" 'as sun in none within 1 '
+  mouse "to $corner" right; expect "a sun at $corner is inside the window, its ring in sight" 'as sun in none within 1 ring 0 moving 0 shown ring '
   named Right; expect "and with its ring" 'as sun in look within 1 ring 1 '
   named Escape 2
 done
@@ -831,6 +857,153 @@ mouse down up; expect "and its ring" 'ring 1 '
 mouse "wheel 1"; expect "which turns" 'pick preset(2) as sun in look within 1 ring 1 '
 named Escape; expect "and goes" 'ring 0 '
 if grep -qF 'moving 1 ' "$work/log"; then bad "something moved: $(grep -m1 -F 'moving 1 ' "$work/log")"; else ok "all of it at once: nothing moved"; fi
+stop
+}
+
+# an entry with a submenu brings its ring into sight by itself: by turning
+part_open_turn() {
+local at=(--away --menu surface --from 700,180)
+start --away
+echo "== by turning"
+mouse "to 700 180" right; expect "a menu whose level entry has a submenu shows it at once" 'pick looks as sun in none within 1 ring 0 moving 0 shown ring '
+still "a ring in sight"
+mouse "wheel 1"; expect "the wheel still turns the disk, and the ring is gone as soon as another is level" 'pick night as sun in none within 1 ring 0 moving 0 shown none '
+mouse "wheel -1"; until_state "back on it, the ring comes again after a moment" 'pick looks as sun in none within 1 ring 0 moving 0 shown ring '
+named Down; expect "the arrows close it too" 'shown none '
+named Up; until_state "and open it too" 'shown ring '
+echo "== going in"
+named Right; expect "Right goes in" 'as sun in look within 1 ring 1 '
+named Escape; expect "Esc goes out, the ring still in sight" 'in none within 1 ring 0 moving 0 shown ring '
+named Return; expect "Enter goes in" 'in look within 1 ring 1 '
+named Left; expect "Left goes out" 'pick looks as sun in none within 1 ring 0 moving 0 shown ring '
+named Escape; expect "and the next Esc closes the menu" 'pop none '
+echo "== repeating the last choice costs what it did"
+mouse "to 700 180" right; mouse down up; mouse down up
+expect "a look, by right click, click, click" 'pop none '
+mouse "to 700 180" right; expect "the menu remembers it, its ring in sight" 'pick looks as sun in none within 1 ring 0 moving 0 shown ring '
+mouse down up; expect "a click goes in, on the look in use" 'pick preset(0) as sun in look '
+mouse down up; expect "a click takes it" 'pop none '
+mouse "to 700 180" right; mouse "wheel 1"; mouse down up; expect "night" 'night 1 '
+mouse "to 700 180" right; expect "which is remembered" 'pick night as sun in none within 1 ring 0 moving 0 shown none '
+mouse down up; expect "right click, click repeats it" 'night 0 '
+stop
+
+echo "== the wait: nothing is drawn in it, and turning past does not flicker"
+start --away --patience 30
+mouse "to 700 180" right; named Down; expect "another is level" 'shown none '
+mark
+timeout 10 wtype -s 5 -k Up -k Down; sleep 0.5
+expect "turned onto it and on" 'pick night as sun in none within 1 ring 0 moving 0 shown none '
+never "no ring on the way" 'shown ring '
+named Up; expect "it rests there: not at once" 'pick looks as sun in none within 1 ring 0 moving 0 shown none '
+still "waiting"
+expect "still waiting" 'shown none '
+until_state "then the ring" 'shown ring '
+stop
+
+echo "== reduced motion: the same waiting, no movement"
+start --away --reduced --patience 10
+mouse "to 700 180" right; expect "in sight at once" 'shown ring '
+named Down; named Up; expect "not at once after a turn" 'shown none '
+until_state "then it is" 'shown ring '
+if grep -qF 'moving 1 ' "$work/log"; then bad "something moved: $(grep -m1 -F 'moving 1 ' "$work/log")"; else ok "nothing moved"; fi
+stop
+
+echo "== nothing jumps"
+# not the level item: it gains its key when gone into, and its box is the wider for it
+same "the ring lies the same in sight and gone into" "m.c m.s.1 m.s.2 m.s.3" "${at[@]}" -- "${at[@]}" --sub 0
+same "a ring comes to a menu at the right edge without moving it" "m.c m.2 m.3" --away --menu surface --from 1915,500 --chosen 1 -- --away --menu surface --from 1915,500 --chosen 1 --peek 0
+}
+
+# by pointing
+part_open_point() {
+local at=(--away --menu surface --from 700,180) night=(--away --menu surface --from 700,180 --chosen 1)
+local shown=("${night[@]}" --peek 0) entry other item centre x y
+entry=$(to m.0 "${night[@]}")
+start --away --patience 10
+echo "== resting on an entry that is not level"
+mouse "to 700 180" right; named Down; expect "night is level" 'pick night as sun in none within 1 ring 0 moving 0 shown none '
+mouse "$entry"; expect "pointing at Look does nothing at once" 'shown none '
+until_state "resting on it shows its ring, the disk unturned" 'pick night as sun in none within 1 ring 0 moving 0 shown ring '
+still "a ring in sight by pointing"
+centre=$("$bin" --presets "$dir" "${shown[@]}" --where m.c) item=$("$bin" --presets "$dir" "${shown[@]}" --where m.s.0)
+if ((${item#* } < ${centre#* } - 40)); then ok "beside its entry, at its ray"; else bad "the ring's first at $item, the centre at $centre"; fi
+echo "== from the entry to the ring, across a neighbour"
+other=$(to m.1 "${shown[@]}")
+mark
+mouse "$other" "$(to m.s.3 "${shown[@]}")"
+expect "onto the ring goes into it" 'pick preset(0) as sun in look within 1 ring 1 '
+never "it never closed" 'shown none '
+echo "== the wheel turns the disk the pointer is on"
+mouse "wheel 1"; expect "on the ring, the ring" 'pick preset(2) as sun in look '
+mouse "to 700 180"; mouse "wheel 1"; expect "at the centre, the one gone into last" 'pick preset(3) as sun in look '
+mouse "$other"; mouse "wheel -1"; expect "back on the disk, the disk" 'pick looks as sun in none within 1 ring 0 '
+stop
+
+start --away
+echo "== resting on another entry"
+mouse "to 700 180" right; named Down; mouse "$entry"; until_state "the ring by resting" 'shown ring '
+mouse "$other"; until_state "resting on another takes it away" 'pick night as sun in none within 1 ring 0 moving 0 shown none '
+mouse "$entry"; until_state "and back" 'shown ring '
+mouse "$(to m.s.1 "${shown[@]}")"; expect "onto the ring" 'in look within 1 ring 1 '
+mouse "$other"; until_state "back on another entry and resting there: gone" 'in none within 1 ring 0 moving 0 shown none '
+echo "== clicks"
+mouse "$entry" down up; expect "a click on the entry goes in" 'in look within 1 ring 1 '
+read -r x y <<<"${entry#to }"
+mouse "to $((x + 2)) $((y + 1))" "wheel 1"; expect "the hand not quite still on it, the wheel is the ring's" 'pick preset(2) as sun in look '
+mouse "$(to m.0 "${shown[@]}")" down up; expect "a click on the disk goes out, nothing taken" 'pick night as sun in none within 1 ring 0 '
+expect "nothing taken" 'night 0 '
+mouse "to 700 180"; mouse "$entry"; until_state "the ring once more" 'shown ring '
+click m.s.1 "${shown[@]}"; expect "an item of the ring is taken at once" 'look Low '
+expect "and the menu closes" 'pop none '
+ctrl z
+mouse "to 700 180" right; named Down; mouse "$entry"; until_state "the ring again" 'shown ring '
+mouse "to 700 180" down up; expect "the centre takes the level one, not the ring's" 'night 1 '
+ctrl z
+echo "== by a corner the ring is turned into the window"
+local corner from
+for corner in "4 4" "1915 4" "4 1075"; do
+  from=${corner/ /,}
+  mouse "to $corner" right; named Up 6; named Down
+  mouse "$(to m.0 --away --menu surface --from "$from" --chosen 1)"
+  until_state "a ring by pointing at $corner is inside the window" 'as sun in none within 1 ring 0 moving 0 shown ring '
+  named Escape
+done
+stop
+}
+
+# the same for a list
+part_open_list() {
+local at=(--away --num menu.form=0 --menu surface --from 700,180)
+local row child other
+row=$(to m.0 "${at[@]}") other=$(to m.1 "${at[@]}") child=$(to m.s.1 "${at[@]}" --sub 0)
+start --away --num menu.form=0 --patience 10
+echo "== a list: by pointing"
+mouse "to 700 180" right; expect "a list opens none by itself" 'pick looks as list in none within 1 ring 0 moving 0 shown none '
+mouse "$row"; expect "not at once" 'shown none '
+until_state "resting on the entry opens it beside" 'as list in none within 1 ring 0 moving 0 shown list '
+still "a list and its submenu in sight"
+mark
+mouse "$other" "$child"; expect "across a neighbour onto it: gone into" 'pick preset(2) as list in look '
+never "it never closed" 'shown none '
+mouse "wheel 1"; expect "the wheel turns the one under the pointer" 'pick preset(3) as list in look '
+mouse "$other"; mouse "wheel 1"; expect "back on the first, the first" 'pick undo as list in none '
+echo "== by the arrows"
+named Up 2; expect "not at once" 'pick looks as list in none within 1 ring 0 moving 0 shown none '
+until_state "coming to it opens it" 'shown list '
+named Down; expect "and going on closes it" 'shown none '
+named Up; until_state "open again" 'shown list '
+named Right; expect "Right goes in" 'as list in look '
+named Left; expect "Left goes out" 'pick looks as list in none within 1 ring 0 moving 0 shown list '
+named Return; expect "Enter goes in" 'as list in look '
+named Escape; expect "Esc goes out" 'in none within 1 ring 0 moving 0 shown list '
+stop
+
+start --away --num menu.form=0
+mouse "to 700 180" right; mouse "$row"; until_state "resting opens it" 'shown list '
+mouse "$other"; until_state "resting on another takes it away" 'shown none '
+mouse "$row" down up; expect "a click on the entry goes in" 'as list in look '
+click m.s.1 "${at[@]}" --sub 0; expect "a click on its item takes it" 'look Low '
 stop
 }
 
