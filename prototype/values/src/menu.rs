@@ -5,6 +5,7 @@ use crate::app::{App, DESK_VOLUME, Live, View};
 use crate::desk::NAMES;
 use crate::input;
 use crate::look::{BUILT_IN, OFF_SHELF};
+use crate::menuview;
 use crate::scene::Rect;
 use crate::settings;
 use crate::things;
@@ -381,8 +382,12 @@ pub fn close(app: &mut App) -> bool {
 
 /// The arrows and the wheel: `by` entries further, round and round.
 pub fn turn(app: &mut App, by: i32) {
+    let Some(m) = app.ui.menu.as_ref() else { return };
+    let list = entries(app, m.thing.as_deref());
+    // a fan that does not fill the circle has a first and a last entry, and stops there
+    let ends = app.sun_menus() && !menuview::fan_of(&list).wraps();
     if let Some(m) = app.ui.menu.as_mut() {
-        m.turn += by;
+        m.turn = if ends { (m.chosen(list.len()) as i32 + by).clamp(0, list.len() as i32 - 1) } else { m.turn + by };
     }
 }
 

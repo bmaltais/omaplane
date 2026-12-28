@@ -3,11 +3,12 @@
 use crate::anim::St;
 use crate::app::{App, View};
 use crate::board;
+use crate::fan::{self, Fan, R0};
 use crate::menu::{self, Entry, Spot, Verb};
 use crate::page::*;
 use crate::scene::{Rect, Surface};
 use crate::sets::Over;
-use std::f32::consts::{PI, TAU};
+use std::f32::consts::PI;
 
 const ROW: f32 = 28.0;
 const HEAD: f32 = 34.0;
@@ -175,15 +176,12 @@ fn list(kit: &mut Kit, canvas: Face, entries: &[Entry], p: f32) -> Vec<Spot> {
 // ---- the sun ----
 
 /// Text sizes of a ray: at rest, and level at the right.
-const RAY: (f32, f32) = (TEXT, 17.0);
-const PAD: f32 = 12.0;
+const RAY: (f32, f32) = (TEXT, 15.0);
+/// The heights of a ray's box, at rest and level: half of each makes the fan's pitch.
+const BOX: (f32, f32) = (22.0, 26.0);
+const PAD: f32 = 10.0;
 /// Room for the mark before a name.
 const MARK: f32 = 16.0;
-
-/// Where the rays begin, from the centre: far enough that their inner ends do not crowd.
-fn start(n: usize) -> f32 {
-    (n as f32 * 6.0).max(56.0)
-}
 
 fn lead(e: &Entry) -> f32 {
     if e.mark || e.danger { MARK } else { 0.0 }
@@ -295,32 +293,44 @@ fn preview(kit: &mut Kit, face: Face, c: (f32, f32), thing: Option<&str>, e: &En
     }
 }
 
-/// Every entry a ray round a centre, its word along it from the inside out; the chosen one level at the right.
-/// The whole turns as one piece. The centre shows what the chosen one would do, and takes it.
+/// The room a ray's key takes beside its name, when it is level.
+fn cap_of(app: &mut App, e: &Entry) -> f32 {
+    match menu::key_of(e.verb) {
+        "" => 0.0,
+        key => (app.text.line(key, RAY.0, 600, 1e4).width + 12.0).max(RAY.0 + 9.0) + 8.0,
+    }
+}
+
+/// How long each ray is from where the words begin, when level.
+fn lengths(app: &mut App, entries: &[Entry]) -> Vec<f32> {
+    entries.iter().map(|e| app.text.line(&e.name, RAY.1, 700, 1e4).width + lead(e) + cap_of(app, e) + 2.0 * PAD).collect()
+}
+
+/// The fan these entries make.
+pub fn fan_of(entries: &[Entry]) -> Fan {
+    Fan::new(entries.iter().map(|_| false))
+}
+
+/// Every entry a ray round a centre, its word along it from the inside out, close above and below one
+/// another; the chosen one level at the right. The whole turns as one piece. The centre shows what the chosen
+/// one would do, and takes it.
 fn sun(kit: &mut Kit, canvas: Face, entries: &[Entry], p: f32) -> Vec<Spot> {
     let Some(m) = kit.app.ui.menu.as_ref() else { return Vec::new() };
     let (thing, at, turn, chosen) = (m.thing.clone(), m.at, m.turn, m.chosen(entries.len()));
-    let n = entries.len().max(1);
-    let step = TAU / n as f32;
-    let r0 = start(n);
+    let fan = fan_of(entries);
     let upright = kit.set.v("menu", "upright") > 0.5;
     let layer = layer(kit, canvas);
     let seconds = kit.set.seconds("change");
     let turned = kit.app.anim.glide("menu.turn", turn as f32, turn as f32, seconds, &kit.set);
-    // room round the centre, so that no ray leaves the window however it is turned
-    // the room a ray's key takes beside its name, when it is level
-    let cap_of = |kit: &mut Kit, e: &Entry| match menu::key_of(e.verb) {
-        "" => 0.0,
-        key => (kit.width(key, RAY.1 - 2.0, 600) + 12.0).max(RAY.1 + 7.0) + 8.0,
-    };
-    let round = (r0 + entries.iter().map(|e| kit.width(&e.name, RAY.0, 700) + lead(e)).fold(0.0, f32::max) + 2.0 * PAD + 6.0).ceil();
-    let right = (r0 + entries.iter().map(|e| kit.width(&e.name, RAY.1, 700) + lead(e) + cap_of(kit, e)).fold(0.0, f32::max) + 2.0 * PAD).ceil();
+    // the centre where it was asked for, moved as far as keeps the fan in the window however it is turned
+    let long = lengths(kit.app, entries);
+    let [left, top, right, bottom] = fan.room(&long);
     let (ww, wh) = kit.app.win;
-    let x = at.0.clamp(round + EDGE, (ww - right - EDGE).max(round + EDGE));
-    let y = at.1.clamp(round + EDGE, (wh - round - EDGE).max(round + EDGE));
+    let x = at.0.min(ww - EDGE - right).max(EDGE - left);
+    let y = at.1.min(wh - EDGE - bottom).max(EDGE - top);
     let near = plane(kit.app, (x, y), layer.top);
     let c = (near.0.round(), near.1.round());
-    let r = r0 - 12.0 * (1.0 - p);
+    let r = R0 - 12.0 * (1.0 - p);
 
     // lay out every ray before any is drawn: the chosen one lies on top
     struct Ray {
@@ -332,12 +342,12 @@ fn sun(kit: &mut Kit, canvas: Face, entries: &[Entry], p: f32) -> Vec<Spot> {
     }
     let mut rays: Vec<Ray> = Vec::new();
     for (i, e) in entries.iter().enumerate() {
-        let angle = ((i as f32 - turned) * step + PI).rem_euclid(TAU) - PI;
-        let level = (1.0 - angle.abs() / step).clamp(0.0, 1.0);
+        let angle = fan.angle(i, turned);
+        let level = (1.0 - angle.abs() / fan::step()).clamp(0.0, 1.0);
         let size = RAY.0 + (RAY.1 - RAY.0) * level;
         let text = kit.width(&e.name, size, if level > 0.5 { 700 } else { 500 });
-        let cap = if i == chosen { cap_of(kit, e) * level } else { 0.0 };
-        let h = 26.0 + 8.0 * level;
+        let cap = if i == chosen { cap_of(kit.app, e) * level } else { 0.0 };
+        let h = BOX.0 + (BOX.1 - BOX.0) * level;
         rays.push(Ray { i, angle, level, size, r: Rect::new(c.0 + r, c.1 - h * 0.5, PAD + lead(e) + text + cap + PAD, h) });
     }
     rays.sort_by(|a, b| a.level.total_cmp(&b.level));
@@ -348,7 +358,7 @@ fn sun(kit: &mut Kit, canvas: Face, entries: &[Entry], p: f32) -> Vec<Spot> {
         let mid = centre(ray.r.x + ray.r.w * 0.5, c.1, ray.angle);
         spots.push(Spot { at: Some(ray.i), mid, half: (ray.r.w * 0.5, ray.r.h * 0.5), turn: ray.angle });
     }
-    let rc = r0 - 8.0;
+    let rc = fan::CENTRE;
     spots.push(Spot { at: None, mid: c, half: (rc, rc), turn: 0.0 });
     let seen: Vec<((f32, f32), f32)> = spots.iter().flat_map(|s| {
         // circles along each ray, as a cover for the measure
@@ -373,7 +383,6 @@ fn sun(kit: &mut Kit, canvas: Face, entries: &[Entry], p: f32) -> Vec<Spot> {
         let h = ray.r.h;
         let pointed = kit.app.hover.as_deref() == Some(id.as_str());
         kit.turned(ray.angle, c, |kit| {
-            kit.rect(flat, ray.r.grow(2.0), h * 0.5 + 2.0, TINT);
             kit.rect(flat, ray.r, h * 0.5, RAISED);
             if pointed {
                 kit.rect(flat, ray.r, h * 0.5, TINT);
@@ -404,7 +413,7 @@ fn sun(kit: &mut Kit, canvas: Face, entries: &[Entry], p: f32) -> Vec<Spot> {
             }
             let key = menu::key_of(e.verb);
             if ray.i == chosen && strong && !key.is_empty() {
-                key_cap(kit, flat, key, (ray.r.x + ray.r.w - 8.0, c.1), ray.size - 2.0, if e.on { INK } else { DISABLED });
+                key_cap(kit, flat, key, (ray.r.x + ray.r.w - 5.0, c.1), RAY.0, if e.on { INK } else { DISABLED });
             }
         });
         kit.hot((face.sheet, face.z), &id, Rect::mid(spots.iter().find(|s| s.at == Some(ray.i)).map_or(c, |s| s.mid), 8.0, 8.0), false);

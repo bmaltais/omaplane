@@ -7,6 +7,7 @@ mod camera;
 mod colour;
 mod curves;
 mod desk;
+mod fan;
 mod input;
 mod look;
 mod measure;
