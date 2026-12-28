@@ -1,5 +1,5 @@
 /* The whole of what Blood knows about the graphics card. Another backend (Vulkan with SPIR-V built from the
- * WGSL) implements these nine functions and nothing else changes. Slices arrive as (pointer, count). */
+ * WGSL) implements these functions and nothing else changes. Slices arrive as (pointer, count). */
 #include <stddef.h>
 #include <stdint.h>
 
@@ -18,6 +18,13 @@ void omp_gpu_shade(uint64_t g, const void *elems, size_t ne, const void *surfs, 
                    size_t nc, const uint32_t *near, size_t nn, const void *covers, size_t ncov);
 /* 32 words a quad */
 void omp_gpu_ink(uint64_t g, const void *inks, size_t n);
+/* text's uploads. A rectangle of the atlas the ink shader reads: which 0 is coverage (1 byte a texel, 2048
+ * square), 1 colour (4 bytes, 1024 square); levels 0 to 2; rows packed. */
+void omp_gpu_atlas(uint64_t g, uint32_t which, uint32_t level, uint32_t x, uint32_t y, uint32_t w, uint32_t h,
+                   const uint8_t *pixels, size_t n);
+/* glyph outlines: n words written from word `at` of the curve or band buffer (16 MiB each) */
+void omp_gpu_curves(uint64_t g, uint32_t at, const float *data, size_t n);
+void omp_gpu_bands(uint64_t g, uint32_t at, const uint32_t *data, size_t n);
 /* 1 drawn (and presented, with a window), 0 nothing could be drawn now */
 uint32_t omp_gpu_draw(uint64_t g, float r, float gr, float b);
 /* offscreen only: the last picture, 4 bytes a pixel, rows packed */
