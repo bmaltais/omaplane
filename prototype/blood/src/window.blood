@@ -17,13 +17,16 @@ pub const SIZE: u32 = 5
 pub const FRAME: u32 = 6
 pub const CLOSE: u32 = 7
 pub const LEAVE: u32 = 8
+/// The time asked for is up.
+pub const TIMER: u32 = 9
 
 pub service Win {
     /// 0 when there is no compositor to open a window on.
     fn open(w: u32, h: u32) -> u64
     fn display(win: u64) -> u64
     fn surface(win: u64) -> u64
-    fn next(win: u64, mut ev: Event)
+    /// The next event, or `TIMER` after `ms` without one (-1: no limit).
+    fn next(win: u64, ms: i32, mut ev: Event)
     /// Asks for a `FRAME` event; the request goes out with the next present.
     fn frame(win: u64)
 }
@@ -34,7 +37,7 @@ pub layer Win.Wayland: Win needs { Wl, Xkb, Sys, WlTables, std.Unsafe } {
     fn open(w: u32, h: u32) -> u64 { open_window(w, h) }
     fn display(win: u64) -> u64 { peek(win).display }
     fn surface(win: u64) -> u64 { peek(win).surface }
-    fn next(win: u64, mut ev: Event) { ev = next_event(win) }
+    fn next(win: u64, ms: i32, mut ev: Event) { ev = next_event(win, ms) }
     fn frame(win: u64) {
         let callback = request(peek(win).surface, 3, WlTables.callback().raw(), [0u64])
         listen(callback, CALLBACK, win)
@@ -47,6 +50,12 @@ priv extern service Wl {
     fn connect(name: u64) -> u64 = "wl_display_connect"
     fn roundtrip(display: u64) -> i32 = "wl_display_roundtrip"
     fn dispatch(display: u64) -> i32 = "wl_display_dispatch"
+    fn dispatch_pending(display: u64) -> i32 = "wl_display_dispatch_pending"
+    fn prepare_read(display: u64) -> i32 = "wl_display_prepare_read"
+    fn read_events(display: u64) -> i32 = "wl_display_read_events"
+    fn cancel_read(display: u64) = "wl_display_cancel_read"
+    fn flush(display: u64) -> i32 = "wl_display_flush"
+    fn fd(display: u64) -> i32 = "wl_display_get_fd"
     fn marshal(proxy: u64, opcode: u32, interface: u64, version: u32, flags: u32, @ptr mut args: [u64]) -> u64 = "wl_proxy_marshal_array_flags"
     fn add_dispatcher(proxy: u64, dispatcher: std.ffi.CFn<u64>, kind: u64, data: u64) -> i32 = "wl_proxy_add_dispatcher"
     fn user_data(proxy: u64) -> u64 = "wl_proxy_get_user_data"
@@ -70,6 +79,7 @@ priv extern service Sys {
     fn mmap(addr: u64, len: u64, prot: i32, flags: i32, fd: i32, offset: i64) -> u64 = "mmap"
     fn munmap(addr: u64, len: u64) -> i32 = "munmap"
     fn close(fd: i32) -> i32 = "close"
+    fn poll(@ptr mut fds: [u64], n: u64, ms: i32) -> i32 = "poll"
 }
 
 /// Addresses of libwayland's own interface tables, and of our dispatcher.
@@ -230,12 +240,27 @@ priv fn open_window(width: u32, height: u32) -> u64 needs { Wl, Xkb, Sys, WlTabl
     win
 }
 
-priv fn next_event(win: u64) -> Event needs { Wl } {
+priv fn next_event(win: u64, ms: i32) -> Event needs { Wl, Sys } {
     let closed = Event { kind: CLOSE, key: 0, x: 0.0, y: 0.0 }
     while true {
         let waiting = std.hot.with_box_mut<Wayland, Option<Event>>(win, { (mut w: Wayland) -> Option<Event> => w.queue.pop_front() })
         if waiting is .Some(event) { return event }
-        if Wl.dispatch(peek(win).display) < 0 { break }
+        let display = peek(win).display
+        // wl_display_dispatch with a time limit: read only after poll, as libwayland asks
+        if Wl.prepare_read(display) != 0 {
+            if Wl.dispatch_pending(display) < 0 { break }
+            continue
+        }
+        let _ = Wl.flush(display)
+        // one struct pollfd: the file, then POLLIN
+        let fds: Vec<u64> = [Wl.fd(display).to_u64() | (1u64 << 32)]
+        let ready = Sys.poll(mut fds, 1, ms)
+        if ready <= 0 {
+            Wl.cancel_read(display)
+            if ready == 0 { return Event { kind: TIMER, key: 0, x: 0.0, y: 0.0 } }
+            continue
+        }
+        if Wl.read_events(display) < 0 || Wl.dispatch_pending(display) < 0 { break }
     }
     closed
 }
