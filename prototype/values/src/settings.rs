@@ -220,7 +220,9 @@ fn table() -> Vec<Setting> {
     put("movement", "overall", "speed", "Movement speed", "Speed", Percent, "faster slower quick snappy animation", pct);
     put("movement", "app", "reduced", "Reduced motion", "Motion", Switch(["Off", "On"]), "animation still calm accessibility stop", bit);
 
-    put("menus", "menu", "form", "Menus open as", "Form", Choice(&["List", "Sun"]), "menu menus right click context sun ring rays list", bit);
+    put("menus", "menu", "form", "Menus open as", "Form", Choice(&["List", "Sun", "Auto"]), "menu menus right click context sun ring rays list automatic", (0.0, 2.0, 1.0));
+    put("menus", "menu", "disk", "Disk under the words", "Disk", Switch(["None", "Under"]), "menu menus sun disc plate arc under words groups", bit);
+    put("menus", "menu", "tint", "Group colours", "Colours", Percent, "menu menus sun disk sections colour tint strength groups dividers", (0.0, 100.0, 5.0));
     put("menus", "menu", "upright", "Sun words", "Words", Switch(["As turned", "Upright"]), "menu menus sun words readable upside down turned", bit);
 
     put("glass", "use", "glass", "Glass covers", "Glass", Switch(["Off", "On"]), "cover lens shiny meter gauge", bit);

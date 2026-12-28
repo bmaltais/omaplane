@@ -2,6 +2,7 @@
 //! on or off, danger, what it does), and the one table of keys that feeds the menus, the hints on the page and
 //! the key handling. The forms are in `menuview.rs`; they only lay these entries out.
 use crate::app::{App, DESK_VOLUME, Live, View};
+use crate::body::Sector;
 use crate::desk::NAMES;
 use crate::input;
 use crate::look::{BUILT_IN, OFF_SHELF};
@@ -18,6 +19,9 @@ pub enum Verb {
     Solo,
     Reset,
     Look,
+    /// The submenu of looks, and the way back out of a submenu.
+    Looks,
+    Back,
     /// The nth preset, as `App::pick_nth` counts them.
     Preset(usize),
     Night,
@@ -102,9 +106,17 @@ pub struct Entry {
     pub danger: bool,
     /// The one in use.
     pub mark: bool,
+    /// A new group begins with it.
+    pub divider: bool,
+    /// The submenu it opens; empty for an entry that does something.
+    pub sub: Vec<Entry>,
+}
+/// `e` as the first of a new group.
+fn after_line(e: Entry) -> Entry {
+    Entry { divider: true, ..e }
 }
 fn entry(verb: Verb, name: impl Into<String>) -> Entry {
-    Entry { verb, name: name.into(), on: true, danger: false, mark: false }
+    Entry { verb, name: name.into(), on: true, danger: false, mark: false, divider: false, sub: Vec::new() }
 }
 
 /// A thing with a menu of its own; the rest of the page is the bare surface.
@@ -170,23 +182,23 @@ fn actions(app: &App, id: &str) -> Vec<Entry> {
     out
 }
 
-/// The looks of the shelf that have a key, then what else belongs to everything.
+/// The looks of the shelf that have a key, in their submenu, then what else belongs to everything.
 fn surface(app: &App, at_least: usize) -> Vec<Entry> {
     let own = (0..).map(|n| BUILT_IN.len() + n).zip(app.user.iter().map(|p| p.name.clone()));
     let built = BUILT_IN.iter().enumerate().filter(|b| b.1.0 != OFF_SHELF).map(|(n, b)| (n, b.0.to_owned()));
-    let mut out: Vec<Entry> = built.chain(own.take(1)).map(|(n, name)| Entry { mark: name == app.look, ..entry(Verb::Preset(n), name) }).collect();
-    out.push(entry(Verb::Night, if app.night { "Day" } else { "Night" }));
-    out.push(Entry { on: app.can_undo(), ..entry(Verb::Undo, "Undo") });
-    out.push(entry(Verb::Search, "Find a setting"));
-    out.push(entry(Verb::Panel, if app.ui.panel_away { "Full list" } else { "Put the list away" }));
-    out.push(entry(Verb::Look, "Change the look of everything"));
+    let mut looks: Vec<Entry> = built.chain(own.take(1)).map(|(n, name)| Entry { mark: name == app.look, ..entry(Verb::Preset(n), name) }).collect();
+    looks.push(after_line(entry(Verb::Look, "Change all looks")));
+    let mut out = vec![
+        Entry { sub: looks, ..entry(Verb::Looks, "Look") },
+        after_line(entry(Verb::Night, if app.night { "Day" } else { "Night" })),
+        Entry { on: app.can_undo(), ..entry(Verb::Undo, "Undo") },
+        after_line(entry(Verb::Search, "Find a setting")),
+        entry(Verb::Panel, if app.ui.panel_away { "Full list" } else { "Put the list away" }),
+    ];
     // more entries, to try a crowded menu (--menu-entries)
-    let form = if app.sun_menus() { "Menus as a list" } else { "Menus as a sun" };
-    let more = [Entry { on: app.can_redo(), ..entry(Verb::Redo, "Redo") }, entry(Verb::Accent, "Next accent"), entry(Verb::Form, form), entry(Verb::Motion, "Reduced motion"), entry(Verb::Glass, "Glass"), entry(Verb::Velvet, "Velvet")];
+    let more = [Entry { on: app.can_redo(), ..after_line(entry(Verb::Redo, "Redo")) }, entry(Verb::Accent, "Next accent"), entry(Verb::Form, "Menus: list or sun"), entry(Verb::Motion, "Reduced motion"), entry(Verb::Glass, "Glass"), entry(Verb::Velvet, "Velvet")];
     let spare = at_least.saturating_sub(out.len());
-    let last = out.pop();
     out.extend(more.into_iter().take(spare));
-    out.extend(last);
     out
 }
 
@@ -195,11 +207,32 @@ pub fn entries(app: &App, thing: Option<&str>) -> Vec<Entry> {
     match thing {
         Some(id) => {
             let mut out = actions(app, id);
-            out.push(entry(Verb::Look, "Change its look"));
+            let look = entry(Verb::Look, "Change its look");
+            out.push(if out.is_empty() { look } else { after_line(look) });
             out
         }
         None => surface(app, app.ui.more_entries),
     }
+}
+
+/// The entries of the level that is open: the menu's own, or those of its submenu. A submenu that takes the
+/// menu's place has a way back first; one that opens beside a list needs none.
+pub fn level(app: &App) -> Vec<Entry> {
+    let Some(m) = app.ui.menu.as_ref() else { return Vec::new() };
+    let mut top = entries(app, m.thing.as_deref());
+    match m.sub {
+        None => top,
+        Some(i) => under(top.swap_remove(i), m.sun || m.top_sun),
+    }
+}
+/// The submenu of `e`, with the way back first where it takes the menu's place.
+fn under(e: Entry, back: bool) -> Vec<Entry> {
+    let mut out = e.sub;
+    if back && let Some(first) = out.first_mut() {
+        first.divider = true;
+        out.insert(0, entry(Verb::Back, "Back"));
+    }
+    out
 }
 
 /// What the menu belongs to, in words.
@@ -260,7 +293,9 @@ pub fn act(app: &mut App, thing: Option<&str>, verb: Verb, at: (f32, f32)) {
         Verb::Motion => flip(app, "app.reduced"),
         Verb::Glass => flip(app, "use.glass"),
         Verb::Velvet => flip(app, "use.velvet"),
-        Verb::Form => flip(app, "menu.form"),
+        Verb::Form => reshape(app),
+        // these open and close levels, which `take` does
+        Verb::Looks | Verb::Back => {}
         Verb::Upright => flip(app, "menu.upright"),
         Verb::Undo => _ = app.undo(),
         Verb::Redo => _ = app.redo(),
@@ -290,25 +325,47 @@ fn flip(app: &mut App, id: &str) {
 
 // ---- the open menu ----
 
-/// Where an entry (or the centre) was drawn: its middle, half its size, and the turn about its middle, on the
-/// menu's level surface at height `z`.
+/// What a drawn part of the menu is.
+#[derive(Clone, Copy, PartialEq)]
+pub enum What {
+    /// An entry of the level that is open.
+    Entry(usize),
+    /// An entry of a list that has its submenu open beside it.
+    Parent(usize),
+    /// The centre of the sun.
+    Centre,
+    /// The disk under the words, between them: part of the menu, and takes nothing.
+    Disk,
+}
+
+/// Where a part was drawn: its middle, half its size, and the turn about its middle, on the menu's level
+/// surface at height `z`.
 pub struct Spot {
-    /// The entry; none for the centre of the sun.
-    pub at: Option<usize>,
+    pub what: What,
     pub mid: (f32, f32),
     pub half: (f32, f32),
     pub turn: f32,
+    /// The disk is no box.
+    pub sector: Option<Sector>,
 }
 impl Spot {
     pub fn id(&self) -> String {
-        self.at.map_or_else(|| "m.c".into(), |i| format!("m.{i}"))
+        match self.what {
+            What::Entry(i) => format!("m.{i}"),
+            What::Parent(i) => format!("m.p.{i}"),
+            What::Centre => "m.c".into(),
+            What::Disk => "m.d".into(),
+        }
     }
     /// Whether a point of the surface is on it.
     pub fn has(&self, p: (f32, f32)) -> bool {
+        if let Some(s) = self.sector {
+            return s.has(p);
+        }
         let (dx, dy) = (p.0 - self.mid.0, p.1 - self.mid.1);
         let (s, c) = self.turn.sin_cos();
         let (u, v) = (dx * c + dy * s, dy * c - dx * s);
-        if self.at.is_none() { u.hypot(v) <= self.half.0 } else { u.abs() <= self.half.0 && v.abs() <= self.half.1 }
+        if self.what == What::Centre { u.hypot(v) <= self.half.0 } else { u.abs() <= self.half.0 && v.abs() <= self.half.1 }
     }
 }
 
@@ -321,6 +378,11 @@ pub struct Menu {
     pub seat: Option<Rect>,
     /// The chosen entry is `turn` modulo the count; it runs on, so that the sun turns the short way.
     pub turn: i32,
+    /// The level that is open is a sun; so is, or would be, the menu's own.
+    pub sun: bool,
+    pub top_sun: bool,
+    /// The entry whose submenu is open.
+    pub sub: Option<usize>,
     /// What was drawn, for the pointer, and the height it was drawn at.
     pub spots: Vec<Spot>,
     pub z: f32,
@@ -364,12 +426,80 @@ pub fn open(app: &mut App, thing: Option<&str>, at: Option<(f32, f32)>) {
     }
     // the sun opens with the last choice for this kind of thing at the right, but never on a dangerous one
     let list = entries(app, thing);
+    let sun = menuview::suits(app, &list, app.form());
     let last = app.ui.last.iter().find(|l| l.0 == kind(thing)).map(|l| l.1);
-    let turn = if app.sun_menus() { last.and_then(|v| list.iter().position(|e| e.verb == v && e.on && !e.danger)).unwrap_or(0) as i32 } else { 0 };
+    let is = |e: &Entry, v: Verb| e.verb == v || e.sub.iter().any(|s| s.verb == v);
+    let turn = if sun { last.and_then(|v| list.iter().position(|e| is(e, v) && e.on && !e.danger)).unwrap_or(0) as i32 } else { 0 };
     app.anim.forget("menu");
     app.anim.forget("mv.");
-    app.ui.menu = Some(Menu { thing: thing.map(str::to_owned), at, seat, turn, spots: Vec::new(), z: 0.0 });
+    app.ui.menu = Some(Menu { thing: thing.map(str::to_owned), at, seat, turn, sun, top_sun: sun, sub: None, spots: Vec::new(), z: 0.0 });
     (app.hover, app.pressed) = (None, None);
+}
+
+/// Opens the submenu of entry `i` of the menu's own level, on the one in use.
+fn enter(app: &mut App, i: usize) {
+    let Some(m) = app.ui.menu.as_ref() else { return };
+    let top_sun = m.top_sun;
+    let Some(e) = entries(app, m.thing.as_deref()).into_iter().nth(i).filter(|e| !e.sub.is_empty()) else { return };
+    // it picks its own form, by the same rule; a list's child is a list beside it
+    let sun = top_sun && {
+        let list = under(e, true);
+        menuview::suits(app, &list, app.form())
+    };
+    if let Some(m) = app.ui.menu.as_mut() {
+        (m.sub, m.sun) = (Some(i), sun);
+    }
+    let list = level(app);
+    let start = list.iter().position(|e| e.mark).or_else(|| list.iter().position(|e| e.verb != Verb::Back)).unwrap_or(0);
+    if let Some(m) = app.ui.menu.as_mut() {
+        m.turn = start as i32;
+    }
+    app.anim.forget("menu.turn");
+    app.anim.forget("mv.");
+    (app.hover, app.pressed) = (None, None);
+}
+
+/// Back from a submenu, its entry chosen again. False where none was open.
+pub fn leave(app: &mut App) -> bool {
+    let Some(m) = app.ui.menu.as_mut() else { return false };
+    let Some(i) = m.sub.take() else { return false };
+    (m.turn, m.sun) = (i as i32, m.top_sun);
+    app.anim.forget("menu.turn");
+    app.anim.forget("mv.");
+    (app.hover, app.pressed) = (None, None);
+    true
+}
+
+/// The form of an open menu changes under it: from a list to a sun or back. The setting returns to automatic
+/// where that is what automatic would show. With none open, the setting goes to its next value.
+fn reshape(app: &mut App) {
+    let Some(setting) = settings::find("menu.form") else { return };
+    let Some(m) = app.ui.menu.as_ref() else {
+        app.set_value(setting, (app.form() + 1.0) % 3.0);
+        return;
+    };
+    let shown = m.sun;
+    let was = level(app);
+    let chosen = was.get(m.chosen(was.len())).map(|e| e.verb);
+    let form = if menuview::suits(app, &was, 2.0) != shown { 2.0 } else { f32::from(u8::from(!shown)) };
+    app.set_value(setting, form);
+    let Some(m) = app.ui.menu.as_ref() else { return };
+    let (sub, mut list) = (m.sub, entries(app, m.thing.as_deref()));
+    let top_sun = menuview::suits(app, &list, form);
+    let sun = match sub {
+        None => top_sun,
+        Some(i) => top_sun && {
+            let below = under(list.swap_remove(i), true);
+            menuview::suits(app, &below, form)
+        },
+    };
+    if let Some(m) = app.ui.menu.as_mut() {
+        (m.sun, m.top_sun) = (sun, top_sun);
+    }
+    let now = level(app);
+    if let Some(m) = app.ui.menu.as_mut() {
+        m.turn = now.iter().position(|e| Some(e.verb) == chosen).unwrap_or(0) as i32;
+    }
 }
 
 pub fn close(app: &mut App) -> bool {
@@ -382,26 +512,65 @@ pub fn close(app: &mut App) -> bool {
 
 /// The arrows and the wheel: `by` entries further, round and round.
 pub fn turn(app: &mut App, by: i32) {
-    let Some(m) = app.ui.menu.as_ref() else { return };
-    let list = entries(app, m.thing.as_deref());
+    let list = level(app);
     // a fan that does not fill the circle has a first and a last entry, and stops there
-    let ends = app.sun_menus() && !menuview::fan_of(&list).wraps();
+    let ends = !menuview::fan_of(&list).wraps();
     if let Some(m) = app.ui.menu.as_mut() {
-        m.turn = if ends { (m.chosen(list.len()) as i32 + by).clamp(0, list.len() as i32 - 1) } else { m.turn + by };
+        m.turn = if m.sun && ends { (m.chosen(list.len()) as i32 + by).clamp(0, list.len() as i32 - 1) } else { m.turn + by };
     }
 }
 
-/// Chooses entry `i` of the open menu. One that is off does nothing.
+/// Chooses entry `i` of the level that is open. One that is off does nothing.
 pub fn take(app: &mut App, i: usize) {
+    let Some(e) = level(app).into_iter().nth(i).filter(|e| e.on) else { return };
+    match e.verb {
+        Verb::Back => _ = leave(app),
+        _ if !e.sub.is_empty() => enter(app, i),
+        verb => finish(app, verb),
+    }
+}
+
+/// An entry of a list whose submenu is open beside it.
+pub fn take_parent(app: &mut App, i: usize) {
+    let Some(m) = app.ui.menu.as_ref() else { return };
+    let sub = m.sub;
+    let Some(e) = entries(app, m.thing.as_deref()).into_iter().nth(i).filter(|e| e.on) else { return };
+    if e.sub.is_empty() {
+        finish(app, e.verb);
+    } else {
+        // its own entry closes the submenu again
+        leave(app);
+        if sub != Some(i) {
+            enter(app, i);
+        }
+    }
+}
+
+/// The entry with this key, on the level that is open or anywhere in the menu. False if the menu has none.
+pub fn take_key(app: &mut App, verb: Verb) -> bool {
+    if let Some(i) = level(app).iter().position(|e| e.verb == verb) {
+        take(app, i);
+        return true;
+    }
+    let Some(m) = app.ui.menu.as_ref() else { return false };
+    let all = entries(app, m.thing.as_deref());
+    let found = all.iter().chain(all.iter().flat_map(|e| &e.sub)).find(|e| e.verb == verb);
+    if found.is_some_and(|e| e.on) {
+        finish(app, verb);
+    }
+    found.is_some()
+}
+
+/// Does what was chosen, and puts the menu away.
+fn finish(app: &mut App, verb: Verb) {
     let Some(m) = app.ui.menu.as_ref() else { return };
     let (thing, at) = (m.thing.clone(), m.at);
-    let Some(e) = entries(app, thing.as_deref()).into_iter().nth(i).filter(|e| e.on) else { return };
     // how the menus look can be changed from one, which stays open
-    if !matches!(e.verb, Verb::Form | Verb::Upright) {
+    if !matches!(verb, Verb::Form | Verb::Upright) {
         let kind = kind(thing.as_deref());
         app.ui.last.retain(|l| l.0 != kind);
-        app.ui.last.push((kind, e.verb));
+        app.ui.last.push((kind, verb));
         close(app);
     }
-    act(app, thing.as_deref(), e.verb, at);
+    act(app, thing.as_deref(), verb, at);
 }

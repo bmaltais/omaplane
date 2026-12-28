@@ -205,7 +205,7 @@ fn args() -> (Args, Rest, App) {
         render::Renderer::frame(&mut app);
         menu::open(&mut app, Some(id.as_str()).filter(|&id| id != "surface"), pop_at);
         if let Some(i) = pop_chosen {
-            let n = app.ui.menu.as_ref().map_or(0, |m| menu::entries(&app, m.thing.as_deref()).len());
+            let n = menu::level(&app).len();
             if let Some(m) = app.ui.menu.as_mut() {
                 m.choose(i, n);
             }

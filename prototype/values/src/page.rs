@@ -3,7 +3,7 @@
 //! `panel.rs` (the settings app).
 use crate::anim::St;
 use crate::app::{App, View, Lettering};
-use crate::body::{Mesh, Ring, profile};
+use crate::body::{Mesh, Ring, Sector, profile};
 use crate::colour::{self, Rgb};
 use crate::scene::{Rect, Surface};
 use crate::sets::{Material, Set};
@@ -38,7 +38,9 @@ pub const VELVET_INK: u32 = 21;
 pub const SWATCH: u32 = 22;
 /// One per glow colour, for its swatches: four from here.
 pub const GLOW_SWATCH: u32 = 32;
-pub const PALETTE: usize = 36;
+/// The colours of a menu's groups, three, taken in turn.
+pub const SECTION: u32 = 36;
+pub const PALETTE: usize = 39;
 
 /// The colours of a theme and accent, with their alpha.
 pub fn palette(set: &Set, accent: usize, night: bool) -> [[f32; 4]; PALETTE] {
@@ -80,6 +82,14 @@ pub fn palette(set: &Set, accent: usize, night: bool) -> [[f32; 4]; PALETTE] {
     }
     for i in 0..4 {
         put(GLOW_SWATCH + i as u32, colour::glow(i, a.fill), 1.0);
+    }
+    // from the accent, the neutral ink and the standard's second colour, all pale: none reads as on or chosen.
+    // A grey accent has no hue to tell it from the ink, so the neutral one is then the bare face.
+    let strength = set.v("menu", "tint") / 100.0;
+    let grey = colour::oklch(a.fill)[1] < 0.04;
+    let [first, second] = if grey { [(t.ink, 0.16), (t.ink, 0.0)] } else { [(a.fill, 0.30), (t.ink, 0.10)] };
+    for (i, (towards, share)) in [first, second, (t.info, 0.22)].into_iter().enumerate() {
+        put(SECTION + i as u32, colour::mix(t.raised, towards, share * strength), 1.0);
     }
     // the theme's dark or light ink, whichever reads better on the lining as tuned
     let [dark, light] = [colour::theme(false).ink, colour::theme(true).ink];
@@ -399,6 +409,28 @@ impl Kit<'_> {
         let (inner, rad) = crate::body::contour(r, radius, p.inward());
         self.frame.mesh.of(under.sheet, obj, token).cut().face(inner, rad, top);
         self.elem((under.sheet, 4, obj), (r, radius), (base, top - 0.3 * edge.min(thick)), None, p.inward().max(1.0));
+        Face { sheet: under.sheet, level: top, z: top, token }
+    }
+
+    /// A slab that is part of a ring (`sector`), from `from` to `from + thick` over the face under it, its
+    /// outer and inner corners rounded; returns its top face.
+    pub fn disk(&mut self, under: Face, sector: Sector, from: f32, thick: f32, edge: f32, token: u32) -> Face {
+        let n = self.frame.mesh.steps();
+        let mut p = profile(thick, 0.0, edge, 0.0, sector.half_width(), n);
+        let shift = p.side[0].s;
+        for g in p.side.iter_mut() {
+            g.s -= shift;
+        }
+        let obj = self.object();
+        let base = under.z + from;
+        self.frame.mesh.of(under.sheet, obj, token).ring_body(sector, base, &p);
+        let (mid, half) = (((sector.from + sector.to) * 0.5).rem_euclid(std::f32::consts::TAU), (sector.to - sector.from) * 0.5);
+        let top = base + thick;
+        self.frame.sheets[under.sheet].elems.push(Elem {
+            rect: [sector.c.0, sector.c.1, sector.outer, sector.outer],
+            rz: [sector.inner, base, top - 0.3 * edge.min(thick), NO_HOLE],
+            id: [7, obj, (mid * 1e4) as u32, (half * 1e4) as u32],
+        });
         Face { sheet: under.sheet, level: top, z: top, token }
     }
 

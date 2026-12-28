@@ -250,9 +250,9 @@ impl App {
     pub fn velvet(&self) -> bool {
         self.set().v("use", "velvet") > 0.5
     }
-    /// Menus open as a sun, not as a list.
-    pub fn sun_menus(&self) -> bool {
-        self.set().has("menu", "form") && self.set().v("menu", "form") > 0.5
+    /// What form menus open in: 0 a list, 1 a sun, 2 a sun while it stays readable.
+    pub fn form(&self) -> f32 {
+        self.set().v("menu", "form")
     }
 
     /// The materials in use, for pictures and timings: no change of a setting, nothing to undo.
@@ -647,12 +647,14 @@ impl App {
         let changed: Vec<String> = (0..ALL.len()).filter(|&i| self.changed(i)).map(|i| ALL[i].id()).collect();
         let user: Vec<String> = self.user.iter().map(|p| p.name.replace(' ', "_")).collect();
         format!(
-            "pop {} pick {} away {} card {} look {} view {} way {} open {} scroll {} query {} naming {} compare {} changes {} [{}] mine {} [{}] undo {} redo {} night {} glass {} velvet {} accent {} tuner {} reduced {} role {} focus {} key {} icon {} switch {} check {} radio {} strip {} slider {} dial {} chip {} tab {} list {} table {} bar {} menu {} volume {:?} mute {:?} playing {} tilt {} hover {} pressed {} tuned {} {} note {}",
+            "pop {} pick {} as {} in {} away {} card {} look {} view {} way {} open {} scroll {} query {} naming {} compare {} changes {} [{}] mine {} [{}] undo {} redo {} night {} glass {} velvet {} accent {} tuner {} reduced {} role {} focus {} key {} icon {} switch {} check {} radio {} strip {} slider {} dial {} chip {} tab {} list {} table {} bar {} menu {} volume {:?} mute {:?} playing {} tilt {} hover {} pressed {} tuned {} {} note {}",
             self.ui.menu.as_ref().map_or("none", |m| m.thing.as_deref().unwrap_or("surface")),
             self.ui.menu.as_ref().and_then(|m| {
-                let list = crate::menu::entries(self, m.thing.as_deref());
+                let list = crate::menu::level(self);
                 list.get(m.chosen(list.len())).map(|e| format!("{:?}", e.verb).to_lowercase())
             }).unwrap_or_else(|| "none".into()),
+            self.ui.menu.as_ref().map_or("none", |m| if m.sun { "sun" } else { "list" }),
+            self.ui.menu.as_ref().and_then(|m| m.sub.map(|_| "look")).unwrap_or("none"),
             u8::from(self.ui.panel_away),
             self.ui.card.as_ref().filter(|c| c.open).map_or("none", |c| c.role.unwrap_or("surface")),
             self.look.replace(' ', "_"),

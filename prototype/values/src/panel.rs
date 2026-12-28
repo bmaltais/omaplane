@@ -404,7 +404,7 @@ pub fn control(kit: &mut Kit, face: Face, i: usize, prefix: &str, r: Rect, value
         }
         Kind::Choice(names) => {
             let items: Vec<(String, &str)> = names.iter().enumerate().map(|(n, name)| (format!("{id}.{n}"), *name)).collect();
-            segments(kit, face, Rect::new(r.x + 4.0, mid - 13.0, 128.0, 26.0), &items, usize::from(v > 0.5));
+            segments(kit, face, Rect::new(r.x + 4.0, mid - 13.0, 128.0, 26.0), &items, (v.round() as usize).min(names.len() - 1));
             shown = None;
         }
         Kind::Switch(_) => {

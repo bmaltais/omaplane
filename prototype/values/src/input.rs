@@ -163,7 +163,7 @@ pub fn press(app: &mut App, p: &mut Pointer) -> bool {
     if let Some(m) = app.ui.menu.as_ref() {
         // in a sun, a click where it was asked for takes the chosen one, even where the edge has moved the
         // centre away
-        if app.sun_menus() && (p.at.0 - m.at.0).hypot(p.at.1 - m.at.1) < 6.0 {
+        if m.sun && (p.at.0 - m.at.0).hypot(p.at.1 - m.at.1) < 6.0 {
             activate(app, "m.c");
             return true;
         }
@@ -521,10 +521,16 @@ fn searching_focus(app: &App) -> bool {
 
 pub fn activate(app: &mut App, id: &str) {
     if let Some(entry) = id.strip_prefix("m.") {
-        // the centre takes the chosen one
-        let chosen = app.ui.menu.as_ref().map(|m| m.chosen(menu::entries(app, m.thing.as_deref()).len()));
-        if let Some(i) = entry.parse().ok().or(chosen) {
+        if let Some(i) = entry.strip_prefix("p.").and_then(|n| n.parse().ok()) {
+            menu::take_parent(app, i);
+        } else if let Ok(i) = entry.parse() {
             menu::take(app, i);
+        } else if entry == "c" {
+            // the centre takes the chosen one
+            let n = menu::level(app).len();
+            if let Some(i) = app.ui.menu.as_ref().map(|m| m.chosen(n)) {
+                menu::take(app, i);
+            }
         }
         return;
     }
@@ -598,8 +604,8 @@ pub fn motion(app: &mut App, p: &mut Pointer, at: (f32, f32)) -> bool {
             }
             // in a list the pointer chooses; a sun keeps its chosen one at the right
             let over = hover.as_deref().and_then(|h| h.strip_prefix("m.")?.parse::<usize>().ok());
-            if let Some(i) = over.filter(|_| !app.sun_menus()) {
-                let n = app.ui.menu.as_ref().map_or(0, |m| menu::entries(app, m.thing.as_deref()).len());
+            if let Some(i) = over.filter(|_| app.ui.menu.as_ref().is_some_and(|m| !m.sun)) {
+                let n = menu::level(app).len();
                 if let Some(m) = app.ui.menu.as_mut() {
                     m.choose(i, n);
                 }
@@ -863,10 +869,14 @@ pub fn next_way(app: &mut App) {
 /// A key while a menu is open: it goes to the menu and nothing else.
 fn menu_key(app: &mut App, p: &Pointer, k: &Press) {
     let Some(m) = app.ui.menu.as_ref() else { return };
-    let list = menu::entries(app, m.thing.as_deref());
+    let list = menu::level(app);
     let chosen = m.chosen(list.len());
+    let submenu = list.get(chosen).is_some_and(|e| !e.sub.is_empty());
     match k.named {
-        Some(NamedKey::Escape | NamedKey::ContextMenu) => _ = menu::close(app),
+        Some(NamedKey::Escape) => _ = menu::leave(app) || menu::close(app),
+        Some(NamedKey::ArrowRight) if submenu => menu::take(app, chosen),
+        Some(NamedKey::ArrowLeft) if m.sub.is_some() => _ = menu::leave(app),
+        Some(NamedKey::ContextMenu) => _ = menu::close(app),
         Some(NamedKey::F10) if p.mods.shift_key() => _ = menu::close(app),
         Some(NamedKey::ArrowUp | NamedKey::ArrowLeft) => menu::turn(app, -1),
         Some(NamedKey::ArrowDown | NamedKey::ArrowRight) => menu::turn(app, 1),
@@ -874,11 +884,9 @@ fn menu_key(app: &mut App, p: &Pointer, k: &Press) {
         Some(NamedKey::Enter | NamedKey::Space) => menu::take(app, chosen),
         _ => {
             let Some(verb) = menu::verb_of(&k.ch) else { return };
-            match list.iter().position(|e| e.verb == verb) {
-                Some(i) => menu::take(app, i),
-                // how menus look can be changed while one is open
-                None if matches!(verb, Verb::Form | Verb::Upright) => menu::act(app, None, verb, (0.0, 0.0)),
-                None => {}
+            // how menus look can be changed while one is open
+            if !menu::take_key(app, verb) && matches!(verb, Verb::Form | Verb::Upright) {
+                menu::act(app, None, verb, (0.0, 0.0));
             }
         }
     }
