@@ -3,12 +3,12 @@
 /// at one unit a pixel, with its own pointer, focus and keys; what it does not cover goes to the plane. It rises
 /// and settles in the look's time for a change, and costs nothing while it stands still (gpu_front.blood).
 ///
-/// The search is its first page. What a search logic calls:
+/// The search is its first page. Its logic is searching.blood's, which calls:
 ///
 ///     p.search_show() / p.search_hide()
 ///     p.v.front.set_results(entries)         the results, best first; the first is chosen
 ///     p.v.front.take_query() -> Option<str>  the field's text, when it has changed
-///     p.v.front.take_activated() -> Option<u64>   the result Enter or a click took
+///     p.v.front.take_ask() -> Option<Ask>    what a key or a click on it asks for
 namespace desk.app
 
 /// How far under its place the layer starts, px.
@@ -29,6 +29,19 @@ enum FrontDrag {
     Select
     /// The scrollbar's thumb, held `grab` px under its top.
     Thumb(f32)
+}
+
+/// What a key or a click on the layer asks of the search. A result by its place in the list.
+@derive(Copy, Eq)
+pub enum Ask {
+    /// '/' or Super+Space: the search comes, or goes.
+    Toggle
+    /// Enter or a click; `true` with Shift.
+    Take(u64, bool)
+    /// Left or Right on a result that has values to move along.
+    Step(u64, i32)
+    /// Ctrl+Z, or `true`: again.
+    Undo(bool)
 }
 
 struct Front {
@@ -62,7 +75,11 @@ struct Front {
     /// It has been shown, so the card has to hear of every picture.
     used: bool = false
     asked_query: bool = false
-    activated: Option<u64> = .None
+    asked: Option<Ask> = .None
+    /// It has just come.
+    opened: bool = false
+    /// Said under the rows in place of the keys; "" for none.
+    note: str = ""
     /// The window that had the keys before it came (0: none).
     back: u32 = 0
     icons: Icons = Icons {}
@@ -82,6 +99,23 @@ fn Front.set_results(mut f: Front, move entries: Vec<desk.scene.Entry>) {
     f.entries = move entries
     f.chosen = 0
     f.first = 0
+    f.note = ""
+    f.old = true
+}
+
+/// The same search's results again, `chosen` still chosen, the rows where they were if it is among them.
+fn Front.renew_results(mut f: Front, move entries: Vec<desk.scene.Entry>, chosen: u64) {
+    f.entries = move entries
+    f.chosen = std.num.min(chosen, std.num.max(f.entries.len(), 1u64) - 1)
+    let seen = std.num.max(f.layout.seen, 1u64)
+    if f.chosen < f.first { f.first = f.chosen }
+    if f.chosen >= f.first + seen { f.first = f.chosen + 1 - seen }
+    f.note = ""
+    f.old = true
+}
+
+fn Front.say(mut f: Front, what: str) {
+    f.note = what.clone()
     f.old = true
 }
 
@@ -91,7 +125,9 @@ fn Front.take_query(mut f: Front) -> Option<str> {
     .Some(f.query.text.clone())
 }
 
-fn Front.take_activated(mut f: Front) -> Option<u64> { std.mem.replace(mut f.activated, .None) }
+fn Front.take_ask(mut f: Front) -> Option<Ask> { std.mem.replace(mut f.asked, .None) }
+
+fn Front.take_opened(mut f: Front) -> bool { std.mem.replace(mut f.opened, false) }
 
 /// Whether it is on the screen at all.
 fn Front.there(f: Front) -> bool { f.shown || f.t > 0.0 }
@@ -123,6 +159,12 @@ fn Page.search_show(mut p: Page) needs { host.wire.Wire, host.wire.Server } {
     p.take_keys()
     p.v.front.keys = true
     p.v.front.old = true
+    // each time with an empty field (the demonstration keeps its rows as they are)
+    p.v.front.query = desk.scene.Editor.new()
+    p.v.front.asked_query = false
+    p.v.front.chosen = 0
+    p.v.front.first = 0
+    p.v.front.opened = true
 }
 
 /// Goes, and gives the keys back to the app that had them.
@@ -253,11 +295,10 @@ fn Page.front_motion(mut p: Page, x: f32, y: f32) -> bool needs { host.wire.Wire
 fn Page.front_press(mut p: Page, x: f32, y: f32, mods: u32) -> bool needs { host.wire.Wire, host.wire.Server } {
     if p.plane_holds() { return false }
     if !p.front_covers(x, y) {
-        // what is pressed beside it has the keys from now on, also when the layer goes
-        p.v.front.back = 0
-        if p.v.front.shown && p.v.front.keys {
-            p.v.front.keys = false
-            p.v.front.old = true
+        if p.v.front.shown {
+            // what is pressed beside it has the keys from now on; a view held with Ctrl leaves them
+            if mods & desk.ffi.CTRL == 0 { p.v.front.back = 0 }
+            p.search_hide()
         }
         return false
     }
@@ -303,7 +344,7 @@ fn Page.front_release(mut p: Page, x: f32, y: f32) -> bool {
     p.v.front.pressed = 0
     p.v.front.old = true
     if drag is .Press(id) {
-        if p.front_hit(x, y) == id { p.v.front.activated = .Some(p.v.front.parts[id.to_u64() - 1].item.to_u64()) }
+        if p.front_hit(x, y) == id { p.v.front.asked = .Some(.Take(p.v.front.parts[id.to_u64() - 1].item.to_u64(), false)) }
     }
     true
 }
@@ -321,19 +362,30 @@ fn Page.front_wheel(mut p: Page, notches: f32) -> bool {
 
 /// A key: true when it is the layer's.
 fn Page.front_key(mut p: Page, key: u32, mods: u32, character: u32) -> bool needs { host.wire.Wire, host.wire.Server } {
+    let ctrl = mods & desk.ffi.CTRL != 0
+    let again = mods & desk.ffi.REPEAT != 0
+    // Super+Space comes before the app that has the keys, which sees neither the press nor the release
+    if mods & desk.ffi.SUPER != 0 && key == 32 {
+        if !again { p.v.front.asked = .Some(.Toggle) }
+        return true
+    }
     if !p.v.front.shown {
         // '/' brings the search, where no text is being typed
-        if key == 47 && mods & desk.ffi.CTRL == 0 && !p.v.front.entries.is_empty() && p.v.hands.keys == 0 && p.does(p.v.seat.focus) != desk.scene.TYPE {
-            p.search_show()
+        if key == 47 && !ctrl && p.v.hands.keys == 0 && p.does(p.v.seat.focus) != desk.scene.TYPE {
+            if !again { p.v.front.asked = .Some(.Toggle) }
             return true
         }
         return false
     }
     if !p.v.front.keys { return false }
-    let ctrl = mods & desk.ffi.CTRL != 0
-    let again = mods & desk.ffi.REPEAT != 0
+    // the logo key's other combinations are the desktop's, not text
+    if mods & desk.ffi.SUPER != 0 { return true }
+    let shift = mods & desk.ffi.SHIFT != 0
     let chosen = p.v.front.chosen
+    let count = p.v.front.entries.len()
     let page = std.num.max(p.v.front.layout.seen, 1u64)
+    let steps = chosen < count && p.v.front.entries[chosen].steps
+    let c = if key >= 65 && key <= 90 { key + 32 } else { key }
     if key == desk.ffi.XK_ESCAPE {
         if ctrl {
             // as with an app: the keys go back to the plane
@@ -344,6 +396,17 @@ fn Page.front_key(mut p: Page, key: u32, mods: u32, character: u32) -> bool need
         }
     } else if ctrl && (key == desk.ffi.XK_LEFT || key == desk.ffi.XK_RIGHT || key == desk.ffi.XK_UP || key == desk.ffi.XK_DOWN) {
         return false
+    } else if ctrl && (c == 122 || c == 121) {
+        // Ctrl+Z back; Ctrl+Shift+Z and Ctrl+Y forward again
+        if !again { p.v.front.asked = .Some(.Undo(c == 121 || shift)) }
+    } else if ctrl && (c == 119 || key == desk.ffi.XK_BACKSPACE) {
+        // the whole field; Ctrl+W does not close an app behind the search
+        p.v.front.query.select_all()
+        p.typed_in(desk.ffi.XK_BACKSPACE, 0, 0)
+    } else if key == desk.ffi.XK_TAB || key == desk.ffi.XK_LEFT_TAB {
+        // down and up with the left hand
+        let back = shift || key == desk.ffi.XK_LEFT_TAB
+        p.front_choose(if !back { chosen + 1 } else if chosen > 0 { chosen - 1 } else { 0 })
     } else if key == desk.ffi.XK_UP {
         p.front_choose(if chosen > 0 { chosen - 1 } else { 0 })
     } else if key == desk.ffi.XK_DOWN {
@@ -352,16 +415,27 @@ fn Page.front_key(mut p: Page, key: u32, mods: u32, character: u32) -> bool need
         p.front_choose(if chosen > page { chosen - page } else { 0 })
     } else if key == desk.ffi.XK_PAGE_DOWN {
         p.front_choose(chosen + page)
-    } else if key == desk.ffi.XK_ENTER || key == desk.ffi.XK_KEYPAD_ENTER {
-        if !again && !p.v.front.entries.is_empty() { p.v.front.activated = .Some(chosen) }
-    } else if key == desk.ffi.XK_TAB || key == desk.ffi.XK_LEFT_TAB {
-        // nothing else to go to
+    } else if key == desk.ffi.XK_ENTER || key == desk.ffi.XK_KEYPAD_ENTER || (key == 32 && p.v.front.query.text.is_empty()) {
+        // Space in the empty field takes too: the right hand may be on the mouse
+        if !again && count > 0 { p.v.front.asked = .Some(.Take(chosen, shift)) }
+    } else if steps && !ctrl && (key == desk.ffi.XK_LEFT || key == desk.ffi.XK_RIGHT) {
+        let by: i32 = if shift { 5 } else { 1 }
+        p.v.front.asked = .Some(.Step(chosen, if key == desk.ffi.XK_LEFT { -by } else { by }))
     } else {
-        let before: str = p.v.front.query.text.clone()
-        if !p.v.front.query.key(key, mods, character) { return !ctrl }
-        if p.v.front.query.text != before { p.v.front.asked_query = true }
-        p.v.front.old = true
+        if !p.typed_in(key, mods, character) { return !ctrl }
     }
+    true
+}
+
+/// A key for the field: false when it takes it not.
+fn Page.typed_in(mut p: Page, key: u32, mods: u32, character: u32) -> bool {
+    let before: str = p.v.front.query.text.clone()
+    if !p.v.front.query.key(key, mods, character) { return false }
+    if p.v.front.query.text != before {
+        p.v.front.asked_query = true
+        p.v.front.note = ""
+    }
+    p.v.front.old = true
     true
 }
 
@@ -379,7 +453,10 @@ fn Page.front_event(mut p: Page, ev: desk.ffi.Event) -> bool needs { host.wire.W
     } else if kind == desk.ffi.UP {
         p.front_release(ev.x, ev.y)
     } else if kind == desk.ffi.RIGHT_DOWN || kind == desk.ffi.BUTTON_DOWN || kind == desk.ffi.HWHEEL || kind == desk.ffi.RIGHT_UP || kind == desk.ffi.BUTTON_UP {
-        !p.plane_holds() && p.front_covers(p.v.front.at[0], p.v.front.at[1])
+        let on = !p.plane_holds() && p.front_covers(p.v.front.at[0], p.v.front.at[1])
+        // a press beside it closes it, and does there what it would have done
+        if !on && !p.plane_holds() && p.v.front.shown && (kind == desk.ffi.RIGHT_DOWN || kind == desk.ffi.BUTTON_DOWN) { p.search_hide() }
+        on
     } else if kind == desk.ffi.WHEEL {
         p.front_wheel(ev.y)
     } else if kind == desk.ffi.LEAVE {
@@ -428,7 +505,7 @@ fn Page.front_build(mut p: Page) needs { desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, 
         let path: str = p.v.front.entries[p.v.front.first + i].icon.clone()
         icons.push(p.v.front.icons.get(path))
     }
-    p.v.front.parts = desk.scene.search_parts(layout, p.v.front.entries, icons, p.v.front.first, p.v.front.chosen)
+    p.v.front.parts = desk.scene.search_parts(layout, p.v.front.entries, icons, p.v.front.first, p.v.front.chosen, p.v.front.note)
     let count = p.v.front.parts.len()
     if count != p.v.front.anim_parts {
         let now = p.v.front.anim.now
@@ -517,14 +594,4 @@ fn Page.front_line(p: Page) -> str {
     let f = p.v.front.layout.panel
     let hover = if p.v.front.hover == 0 || p.v.front.hover.to_u64() > p.v.front.parts.len() { "none" } else { p.v.front.parts[p.v.front.hover.to_u64() - 1].name.clone() }
     "shown ${p.v.front.shown} t ${p.v.front.t} keys ${p.v.front.keys} chosen ${p.v.front.chosen} first ${p.v.front.first} hover $hover panel ${f.x.to_i32()},${f.y.to_i32()},${f.w.to_i32()},${f.h.to_i32()} seen ${p.v.front.layout.seen} icons ${p.v.front.icons.on_card} failed ${p.v.front.icons.failed} builds ${p.v.front.built} query [${p.v.front.query.text}]"
-}
-
-/// What a press or a key left to do. Until there is a search, a result taken is only said, and the layer goes.
-fn Page.front_done(mut p: Page) needs { host.wire.Wire, host.wire.Server, std.sys.Stdio } fails { std.sys.IoError } {
-    let _ = p.v.front.take_query()
-    if p.v.front.take_activated() is .Some(i) {
-        let name: str = p.v.front.entries[i].name.clone()
-        std.sys.Stdio.write_out("front: activated $i $name\n")?
-        p.search_hide()
-    }
 }
