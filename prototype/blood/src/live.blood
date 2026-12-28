@@ -1,0 +1,127 @@
+/// The window: sleeps until something happens, redraws only what an event changed.
+namespace desk.app
+
+/// A dial held: which, the pointer's last angle round it, how far it has been turned since, the value then.
+@derive(Copy)
+struct Turn { dial: u64, last: f32, turned: f32, from: i32 }
+
+fn Page.press(mut p: Page, x: f32, y: f32, mut turn: Option<Turn>) {
+    let id = p.scene.hit(x, y, p.w.to_f32(), p.h.to_f32())
+    if id == desk.scene.NONE { return }
+    p.state.focus = id
+    p.state.pressed = id
+    if id >= desk.scene.DIAL && id < desk.scene.LINING {
+        let dial = (id - desk.scene.DIAL).to_u64()
+        if p.scene.round_dial(id, x, y, p.w.to_f32(), p.h.to_f32()) is .Some(a) {
+            turn = .Some(Turn { dial, last: a, turned: 0.0, from: p.state.volume[dial] })
+        }
+    }
+}
+
+fn Page.moved(mut p: Page, x: f32, y: f32, mut turn: Option<Turn>) {
+    let w = p.w.to_f32()
+    let h = p.h.to_f32()
+    if turn is .Some(t) {
+        let id = desk.scene.DIAL + t.dial.to_u32()
+        if p.scene.round_dial(id, x, y, w, h) is .Some(now) {
+            let pi = std.f32.PI
+            let step = std.f32.rem_euclid(now - t.last + pi, std.f32.TAU) - pi
+            let per = 1.5 * pi / 100.0
+            // never more than the dial's ends, so that turning back answers at once
+            let turned = std.f32.clamp(t.turned + step, -t.from.to_f32() * per, (100 - t.from).to_f32() * per)
+            p.state.volume[t.dial] = t.from + std.f32.round(turned / per).to_i32()
+            turn = .Some(Turn { dial: t.dial, last: now, turned, from: t.from })
+        }
+    } else {
+        p.state.hover = p.scene.hit(x, y, w, h)
+    }
+}
+
+fn Page.release(mut p: Page, x: f32, y: f32, mut turn: Option<Turn>) {
+    let id = p.state.pressed
+    let held = turn.is_some()
+    turn = .None
+    p.state.pressed = desk.scene.NONE
+    if held || id == desk.scene.NONE || p.scene.hit(x, y, p.w.to_f32(), p.h.to_f32()) != id { return }
+    if id >= desk.scene.MUTE && id < desk.scene.KEY {
+        let i = (id - desk.scene.MUTE).to_u64()
+        p.state.mute[i] = !p.state.mute[i]
+    } else if id == desk.scene.KEY + 1 {
+        p.state.playing = !p.state.playing
+    }
+}
+
+/// Marks the layers that `was` no longer describes.
+fn Page.changed(mut p: Page, was: desk.scene.State) -> bool {
+    let now = p.state
+    let heights = now.hover != was.hover || now.pressed != was.pressed || now.playing != was.playing || now.mute != was.mute
+    let values = now.focus != was.focus || now.volume != was.volume
+    if heights { p.solid_old = true }
+    if values { p.ink_old = true }
+    heights || values
+}
+
+fn live(mut p: Page, common: [u8], surface: [u8], slug: [u8], ink: [u8]) needs { desk.ffi.Gpu, desk.ffi.Win, std.sys.Stdio } fails { std.sys.IoError } {
+    let win = desk.ffi.Win.open(p.w, p.h)
+    if win == 0 {
+        std.sys.Stdio.eprintln("no Wayland compositor")
+        return
+    }
+    let g: u64 = 0
+    let turn: Option<Turn> = .None
+    let dirty = false
+    let waiting = false
+    let frames: u64 = 0
+    let ev = desk.ffi.Event { kind: 0, key: 0, x: 0.0, y: 0.0 }
+    while true {
+        desk.ffi.Win.next(win, mut ev)
+        let was = p.state
+        let kind = ev.kind
+        if kind == desk.ffi.CLOSE {
+            break
+        } else if kind == desk.ffi.SIZE {
+            p.w = ev.x.to_u32()
+            p.h = ev.y.to_u32()
+            if g == 0 {
+                g = desk.ffi.Gpu.open(common, surface, slug, ink, desk.ffi.Win.display(win), desk.ffi.Win.surface(win), p.w, p.h)
+                if g == 0 {
+                    std.sys.Stdio.eprintln("no graphics device")
+                    break
+                }
+            }
+            desk.ffi.Gpu.resize(g, p.w, p.h)
+            p.solid_old = true
+            p.globals_old = true
+            dirty = true
+        } else if kind == desk.ffi.FRAME {
+            waiting = false
+        } else if kind == desk.ffi.MOTION {
+            p.moved(ev.x, ev.y, mut turn)
+        } else if kind == desk.ffi.DOWN {
+            p.press(ev.x, ev.y, mut turn)
+        } else if kind == desk.ffi.UP {
+            p.release(ev.x, ev.y, mut turn)
+        } else if kind == desk.ffi.LEAVE {
+            p.state.hover = desk.scene.NONE
+        } else if kind == desk.ffi.KEY {
+            if ev.key == 110 {
+                p.night = !p.night
+                p.globals_old = true
+                dirty = true
+            } else if ev.key == 113 {
+                break
+            }
+        }
+        if p.changed(was) { dirty = true }
+        if dirty && !waiting && g != 0 {
+            desk.ffi.Win.frame(win)
+            if p.draw(g) {
+                frames += 1
+                std.sys.Stdio.write_out("frame $frames\n")?
+                dirty = false
+                waiting = true
+            }
+        }
+    }
+    if g != 0 { desk.ffi.Gpu.close(g) }
+}
