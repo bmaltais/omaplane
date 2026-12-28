@@ -468,7 +468,7 @@ fn header(kit: &mut Kit, canvas: Face) {
         crate::colour::ACCENTS[app.accent].0,
         if app.anim.reduced { "   reduced motion" } else { "" },
     );
-    let keys = format!("{sets}    B board/desk    N night    A accent    T tuner    S save    X reset    M reduced motion    Space lean    Esc back    {}", app.note);
+    let keys = format!("{sets}    B board/desk    N night    A accent    T tuner    S save    X reset    M reduced motion    Space lean    Esc back   F full screen   Q close    {}", app.note);
     let on = canvas.on();
     let t = kit.text(on, &status, TEXT, 700, (24.0, 22.0), INK);
     kit.probe(on, t, "label", INK);

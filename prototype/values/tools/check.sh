@@ -164,7 +164,12 @@ b=$(frames)
 if ((b > a + 30)); then ok "the meters move ($a to $b frames)"; else bad "meters: $a to $b frames"; fi
 click desk.key.1 --view desk; expect "pause" 'playing 0 '
 still "desk, paused again"
+key f; sleep 0.3; key f; sleep 0.3
+if kill -0 "$app" 2>/dev/null; then ok "F leaves full screen and takes it again"; else bad "F closed the window"; fi
 stop
+start
+key q; sleep 0.5
+if kill -0 "$app" 2>/dev/null; then bad "Q did not close the window"; stop; else ok "Q closes the window"; wait "$app" 2>/dev/null || true; app=; fi
 
 if [ "$(shipped)" = "$before" ]; then ok "nothing in sets/ was written"; else bad "sets/ changed"; fi
 echo "== $passed passed, $fail failed in ${SECONDS}s"

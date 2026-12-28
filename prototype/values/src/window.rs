@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, MouseButton, StartCause, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
-use winit::window::{Window, WindowId};
+use winit::window::{Fullscreen, Window, WindowId};
 
 struct Gpu {
     window: Arc<Window>,
@@ -46,6 +46,7 @@ const KEYS: &str = "keys
   1 2 3 4   set: moulded, keycaps, low, mine      B  board or desk      N  night      A  next accent
   T         tuner                                  S  save to sets/mine.toml (set 4)  X  the set as loaded
   M         reduced motion                         Space  lean the camera and back    Esc  straight down again
+  F         full screen or a window                Q  close
   Tab       focus      arrows  one step            Enter  press         wheel  one step on a slider or dial
   click a role on the board to tune its numbers";
 
@@ -135,6 +136,7 @@ impl ApplicationHandler for Page {
             return;
         }
         let attrs = Window::default_attributes().with_title("omaplane values prototype").with_inner_size(winit::dpi::PhysicalSize::new(self.args.win.0, self.args.win.1));
+        let attrs = attrs.with_fullscreen(self.app.fullscreen.then_some(Fullscreen::Borderless(None)));
         let window = Arc::new(event_loop.create_window(attrs).expect("no window"));
         let instance = render::instance(Some(Box::new(event_loop.owned_display_handle())));
         let surface = instance.create_surface(window.clone()).expect("no surface");
@@ -188,6 +190,14 @@ impl ApplicationHandler for Page {
             _ => false,
         };
         self.after_input(changed);
+        if let Some(g) = &self.gpu
+            && g.window.fullscreen().is_some() != self.app.fullscreen
+        {
+            g.window.set_fullscreen(self.app.fullscreen.then_some(Fullscreen::Borderless(None)));
+        }
+        if self.app.quit {
+            event_loop.exit();
+        }
     }
 
     fn new_events(&mut self, _: &ActiveEventLoop, cause: StartCause) {

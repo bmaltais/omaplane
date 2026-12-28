@@ -121,6 +121,7 @@ fn args() -> (Args, Rest, App) {
                 let (w, h) = s.split_once('x').unwrap_or_else(|| usage());
                 a.win = (w.parse().unwrap_or_else(|_| usage()), h.parse().unwrap_or_else(|_| usage()));
                 app.win = (a.win.0 as f32, a.win.1 as f32);
+                app.fullscreen = false;
             }
             _ => usage(),
         }

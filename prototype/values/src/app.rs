@@ -75,6 +75,9 @@ pub struct App {
     pub night: bool,
     pub accent: usize,
     pub tuner: bool,
+    /// The page is 1920 by 1080, so the window starts full screen: a tiled one would cut it off.
+    pub fullscreen: bool,
+    pub quit: bool,
     /// The role whose numbers the tuner shows.
     pub role: &'static str,
     pub anim: Anim,
@@ -109,6 +112,8 @@ impl App {
             night: false,
             accent: 0,
             tuner: true,
+            fullscreen: true,
+            quit: false,
             role: "key",
             anim: Anim::default(),
             live: Live::default(),

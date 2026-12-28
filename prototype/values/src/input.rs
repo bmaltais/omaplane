@@ -311,6 +311,8 @@ pub fn key(app: &mut App, p: &mut Pointer, ev: &KeyEvent) -> bool {
             "s" => app.save(),
             "x" => app.reset(),
             "m" => app.anim.reduced = !app.anim.reduced,
+            "f" => app.fullscreen = !app.fullscreen,
+            "q" => app.quit = true,
             _ => return false,
         },
     }
