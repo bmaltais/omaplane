@@ -12,13 +12,38 @@ Throwaway code. Brief: `BRIEF-SETTINGS.md`.
 - **Drag the sun** on its dome: round for direction, towards the middle for height.
 - `/`: a result leads to the thing; a part with many answers is one line.
 
+## Settings mode (2026-12-28, points 1 and 2 of `BRIEF-SETTINGS-MODE.md`)
+**Hold `S`**, or **tap it** (or "Settings mode" in the bare surface's menu) to keep it on. While on, a click (or
+`Enter`) picks a thing and raises its card; it does not operate it, and the wheel and arrows turn nothing. The
+card, the panel, the bar and the sun work as always. `Esc` puts the card away, then the mode; `Done` does both.
+
+- Tap or hold: a press of `S` with a click, the wheel or another key while down was a hold. Unused, under 0.5 s
+  it was a tap (it switches the latched mode); longer, it was a look and changes nothing.
+- The sign: four corners on everything that can be shaped, a ring and "Click to shape: ..." at the one a click
+  would take, a frame round the window and a strip saying what is on, with `Done`. A cross for the pointer over
+  a thing. All still, all forms, nothing drawn while the mode is off.
+- Focus lost: a held mode ends and any drag is closed; a tapped one stays. In a text field `s` is a letter.
+- `Reset` is now one undo step of its own (undoing a setting never moves a dial), so no warning triangle.
+
+Actions besides the change itself (`c`):
+
+| | one thing | three things |
+|-|-|-|
+| hold | hold S, click, c, let go, Esc (card) | hold S, (click, c) x3, let go, Esc |
+| tap | S, click, c, Done | S, (click, c) x3, Done |
+| menu | right click, "Settings mode", click, c, Done | the same, (click, c) x3 |
+| no mode | point, E, c, Esc | (point, E, c) x3, Esc |
+
+With a hand on the keys `E` is as short as the mode; the mode's gain is that nothing can be operated by a slip.
+
 ## Menus (2026-12-28, the first part of `BRIEF-SETTINGS-MODE.md`)
 Right click a thing or the bare surface; `Menu` or `Shift+F10` for the focused thing. `W` changes the form while
 one is open (or search "menus open"): a plain list, or the sun. In the sun the wheel or arrows turn it, a click
 in the centre or `Enter` takes the level one, `T` turns the left-hand words upright.
 
 One table of keys (`KEYS` in `src/menu.rs`) feeds the menus, the hints and the key handling. On the thing under
-the pointer, else the focused one: `Q` mute, `X` only this one, `R` reset, `F` press, `E` look. On the page:
+the pointer, else the focused one: `Q` mute, `X` only this one, `R` reset, `F` press, `E` look, `S` settings
+mode. On the page:
 `1` to `5` looks, `D` day or night, `Z` undo, `/` search, `P` full list, `A` accent. **Moved:** close was `Q`,
 now `Ctrl+Q`; full screen was `F`, now `F11`; night was `N`, now `D`; the board's "put back" was `X`, now `R`.
 
@@ -35,12 +60,15 @@ is. **Crowding:** 4 entries are clear; 8 are still readable, but the long names 
 stand on end or on their heads; with 12 nothing overlaps (the centre grows 6 px an entry) but it needs up to some
 540 px of room across and finding a word takes turning. Past 8 the list is better.
 
+Settings mode, not tried: a real keyboard and mouse on Hyprland (the cross pointer is not in any picture), a
+keyboard layout where the key that types `s` moves, and whether 0.5 s suits a slow tap.
+
 Not built: the brief's "after a choice, show its key beside the thing". Not tried: a real mouse on Hyprland.
 
 ## Run
     ./start.sh                                    # opens the settings view
-    tools/check.sh [PART]                         # 274 checks side by side, about 30 s after the build
-    tools/evidence.sh [settings|recessed|menus]   # remakes evidence/ (only those pictures, with a word)
+    tools/check.sh [PART]                         # 332 checks side by side, about 40 s after the build
+    tools/evidence.sh [settings|recessed|menus|mode]  # remakes evidence/ (only those pictures, with a word)
     target/release/values-proto --measure [--at]  # contrast, about 2.5 min; --at: page and pixel of the worst
 
 Keys, also on the page: `/` search, `O` way of opening, `Tab` and `Up Down` move, `Left Right` adjust
