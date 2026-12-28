@@ -36,7 +36,13 @@ pub fn contrast(app: &App, frame: &Frame, rgb: &[u8], into: &mut Vec<(&'static s
         }
         l.sort_by(f64::total_cmp);
         let at = |q: f64| l[((l.len() - 1) as f64 * q) as usize];
-        let ink = inks[probe.colour as usize];
+        let mut ink = inks[probe.colour as usize];
+        if probe.glass {
+            // the letters are under the cover's flat tint as the ground is
+            let g = |k: &str| app.set().v("glass", k);
+            let tinted = colour::mix([ink[0], ink[1], ink[2]], [g("tint_r"), g("tint_g"), g("tint_b")], g("tint"));
+            ink = [tinted[0], tinted[1], tinted[2], ink[3]];
+        }
         let darker = (colour::luminance([ink[0], ink[1], ink[2]]) as f64) < at(0.5);
         // lettering covers much of its own box, so the ground is read well over to the other side
         let ground = at(if darker { 0.75 } else { 0.25 });
@@ -52,7 +58,7 @@ pub fn contrast(app: &App, frame: &Frame, rgb: &[u8], into: &mut Vec<(&'static s
     }
 }
 
-const KINDS: [&str; 5] = ["label", "caption", "value", "accent text", "ink on accent"];
+const KINDS: [&str; 7] = ["label", "caption", "value", "accent text", "ink on accent", "under glass", "on velvet"];
 
 /// Board and desk of the current set and theme, drawn and measured.
 fn pictures(app: &mut App, r: &mut Renderer, at: bool) -> String {

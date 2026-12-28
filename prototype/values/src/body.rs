@@ -8,7 +8,8 @@ use crate::scene::Rect;
 pub struct Vertex {
     pub pos: [f32; 3],
     pub normal: [f32; 3],
-    /// Object (for self-shadowing), colour token + 64 if cut away where things sit + sheet * 256.
+    /// Object (for self-shadowing), colour token + 64 if cut away where things sit + sheet * 256 + glass
+    /// cover * 65536 + surface material * 2^24.
     pub tag: [u32; 2],
 }
 
@@ -132,6 +133,9 @@ pub struct Mesh {
     pub verts: Vec<Vertex>,
     pub index: Vec<u32>,
     pub tag: [u32; 2],
+    /// The glass cover what is built now lies under, and what it is made of: 0 plastic, 1 velvet.
+    pub under: u32,
+    pub mat: u32,
     /// Screen pixels per unit, for how finely curves are cut.
     pub detail: f32,
 }
@@ -153,7 +157,8 @@ impl Mesh {
         (6.0 * self.detail.sqrt()).clamp(6.0, 14.0) as usize
     }
     fn push(&mut self, pos: [f32; 3], normal: [f32; 3]) -> u32 {
-        self.verts.push(Vertex { pos, normal, tag: self.tag });
+        let tag = [self.tag[0], self.tag[1] | self.under << 16 | self.mat << 24];
+        self.verts.push(Vertex { pos, normal, tag });
         self.verts.len() as u32 - 1
     }
     /// A flat four-cornered piece; `na` for the first two corners, `nb` for the other two.

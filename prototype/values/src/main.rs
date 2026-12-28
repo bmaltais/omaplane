@@ -27,7 +27,7 @@ pub struct Args {
     pub win: (u32, u32),
 }
 
-const USAGE: &str = "values-proto [--set 1-4] [--night] [--accent NAME] [--view board|desk] [--no-tuner] [--role ROLE]
+const USAGE: &str = "values-proto [--set 1-4] [--night] [--accent NAME] [--view board|desk] [--no-tuner] [--no-glass] [--velvet] [--role ROLE]
     [--over NAME=V] [--num SECTION.KEY=V] [--reduced] [--win WxH] [--mine FILE] [--stats] [--bench]
     offscreen: --shot FILE.png [--look X,Y,ZOOM] [--tilt DEG] [--hover ID] [--press ID] | --measure [--at]
              | --accents | --where ID[@X] (repeatable)";
@@ -67,6 +67,8 @@ fn args() -> (Args, Rest, App) {
             "--night" => app.night = true,
             "--reduced" => app.anim.reduced = true,
             "--no-tuner" => app.tuner = false,
+            "--no-glass" => app.glass = false,
+            "--velvet" => app.velvet = true,
             "--measure" => r.measure = true,
             "--at" => r.at = true,
             "--accents" => r.accents = true,

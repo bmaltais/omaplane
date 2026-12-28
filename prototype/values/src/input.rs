@@ -306,6 +306,8 @@ pub fn key(app: &mut App, p: &mut Pointer, ev: &KeyEvent) -> bool {
                 app.set_view(if app.view == View::Board { View::Desk } else { View::Board });
             }
             "n" => app.night = !app.night,
+            "g" => app.glass = !app.glass,
+            "v" => app.velvet = !app.velvet,
             "a" => app.accent = (app.accent + 1) % ACCENTS.len(),
             "t" => app.tuner = !app.tuner,
             "s" => app.save(),

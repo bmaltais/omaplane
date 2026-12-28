@@ -45,6 +45,7 @@ pub fn run(args: Args, app: App, start: Instant) {
 const KEYS: &str = "keys
   1 2 3 4   set: moulded, keycaps, low, mine      B  board or desk      N  night      A  next accent
   T         tuner                                  S  save to sets/mine.toml (set 4)  X  the set as loaded
+  G         glass off or on                        V  velvet off or on
   M         reduced motion                         Space  lean the camera and back    Esc  straight down again
   F         full screen or a window                Q  close
   Tab       focus      arrows  one step            Enter  press         wheel  one step on a slider or dial

@@ -2,9 +2,10 @@
 //! panel that leans, with meters and dials. Its sizes come from the set.
 use crate::anim::St;
 use crate::app::App;
-use crate::board::{self, fill_z};
+use crate::board;
 use crate::page::*;
 use crate::scene::{Rect, Surface};
+use crate::sets::Material;
 
 const STRIPS: usize = 4;
 const NAMES: [&str; STRIPS] = ["Browser", "Music", "Speakers", "Microphone"];
@@ -129,8 +130,13 @@ pub fn draw(kit: &mut Kit, canvas: Face) {
             }
         }
     }
-    let t = kit.text(front.on(), "Level text, 13 px: Browser Music Speakers Microphone 0123456789 %", TEXT, 400, (x + 20.0, y + 108.0), INK);
-    kit.probe(front.on(), t, "label", INK);
+    // the dials stand in one shallow tray, the place a lining goes
+    let tray = Rect::new(SIDE + 6.0, 55.0, WIDTH - 2.0 * SIDE - 12.0, 112.0);
+    let lined = kit.app.velvet && kit.set.material("tray") == Material::Velvet;
+    let (floor, lip, round) = (kit.set.h("tray", "floor"), kit.set.round("tray", "lip"), kit.set.corner("tray", "radius"));
+    let bed = kit.well(lean, (tray, round), floor, lip, true, if lined { VELVET } else { WELL });
+    kit.hot((bed.sheet, bed.z), "lining", tray, false);
+    let ink = if lined { VELVET_INK } else { INK };
 
     for i in 0..STRIPS {
         let (volume, muted, level) = (kit.app.desk.volume[i], kit.app.desk.mute[i], kit.app.level(i));
@@ -138,21 +144,26 @@ pub fn draw(kit: &mut Kit, canvas: Face) {
         kit.label(lean.on(), NAMES[i], TEXT, 600, (mid, 34.0), INK);
         let id = format!("desk.dial.{i}");
         let st = if muted { St::Disabled } else { kit.app.state(&id, false) };
-        let centre = (mid, 94.0);
-        let d = board::dial(kit, &id, st, lean, centre, DIAL_R, volume);
+        let centre = (mid, 97.0);
+        let d = board::dial(kit, &id, st, bed, centre, DIAL_R, volume);
         // a muted dial is dim but its value stays readable
-        kit.value(lean.on(), &format!("{volume} %"), (mid, 150.0), INK);
+        kit.value(bed.on(), &format!("{volume} %"), (mid, 149.0), ink);
         if kit.app.focus == id {
-            board::focus_ring(kit, lean, Rect::round(centre, d.arc), d.arc, -2.0);
+            // the text accent is too dark on velvet
+            let ring = Rect::round(centre, d.arc + 1.5);
+            let colour = if lined { FILL } else { ACCENT_TEXT };
+            let width = kit.set.v("ink", "ring");
+            kit.ring(bed.on(), ring, d.arc + 1.5 + width, width, colour);
         }
-        let meter = Rect::new(mid - 6.0, 176.0, 12.0, 160.0);
-        let (floor, lip) = (kit.set.h("well", "floor"), kit.set.round("well", "lip"));
-        let radius = kit.set.corner("shape", "track").min(5.0);
-        let inside = kit.well(lean, (meter, radius), floor, lip, true, WELL);
-        let h = ((meter.h - 4.0) * level).round();
-        if h > 0.0 {
-            let z = fill_z(kit, inside);
-            kit.rect(z, Rect::new(meter.x + 2.0, meter.y + meter.h - 2.0 - h, meter.w - 4.0, h), radius, FILL);
-        }
+        let gauge = Rect::new(mid - 29.0, 188.0, 58.0, 146.0);
+        let round = kit.set.corner("shape", "readout");
+        kit.gauge(lean, (gauge, round), true, |kit, inside| {
+            let bar = Rect::new(mid - 16.0, gauge.y + 11.0, 12.0, gauge.h - 22.0);
+            board::scale(kit, inside, gauge.x - 4.0, bar, level, FILL);
+            for (share, figure) in [(1.0, "100"), (0.5, "50"), (0.0, "0")] {
+                kit.label(inside.on(), figure, TEXT, 500, (mid + 12.0, bar.y + bar.h * (1.0 - share)), MUTE);
+            }
+        });
+        kit.hot((lean.sheet, lean.z), &format!("gauge.{i}"), gauge, false);
     }
 }

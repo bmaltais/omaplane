@@ -75,6 +75,9 @@ pub struct App {
     pub night: bool,
     pub accent: usize,
     pub tuner: bool,
+    /// Glass covers on the gauges; velvet where a part names it.
+    pub glass: bool,
+    pub velvet: bool,
     /// The page is 1920 by 1080, so the window starts full screen: a tiled one would cut it off.
     pub fullscreen: bool,
     pub quit: bool,
@@ -112,6 +115,8 @@ impl App {
             night: false,
             accent: 0,
             tuner: true,
+            glass: true,
+            velvet: false,
             fullscreen: true,
             quit: false,
             role: "key",
@@ -237,11 +242,13 @@ impl App {
         let b = u8::from;
         let over: Vec<String> = Over::ALL.iter().map(|&o| format!("{}={}", o.key(), self.set().over(o))).collect();
         format!(
-            "set {} sets {} view {} night {} accent {} tuner {} reduced {} role {} focus {} key {} icon {} switch {} check {} radio {} strip {} slider {} dial {} chip {} tab {} list {} table {} scroll {} menu {} volume {:?} mute {:?} playing {} tilt {} hover {} pressed {} tuned {} {}",
+            "set {} sets {} view {} night {} glass {} velvet {} accent {} tuner {} reduced {} role {} focus {} key {} icon {} switch {} check {} radio {} strip {} slider {} dial {} chip {} tab {} list {} table {} scroll {} menu {} volume {:?} mute {:?} playing {} tilt {} hover {} pressed {} tuned {} {}",
             self.set().name,
             self.sets.len(),
             if self.view == View::Board { "board" } else { "desk" },
             b(self.night),
+            b(self.glass),
+            b(self.velvet),
             ACCENTS[self.accent].0,
             b(self.tuner),
             b(self.anim.reduced),

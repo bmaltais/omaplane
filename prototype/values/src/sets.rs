@@ -1,5 +1,6 @@
-//! A value set: every number of the look, read from a TOML file in `sets/` (only `[section]` and
-//! `name = number` lines). Nothing here or in the shaders holds a role's number.
+//! A value set: every number of the look, read from a TOML file in `sets/` (only `[section]`,
+//! `name = number` and `material = name` lines). Nothing here or in the shaders holds a role's number.
+//! A material is a section of its own that holds its numbers; a part's section names it.
 use std::path::{Path, PathBuf};
 
 /// The overall controls: the sliders that move the whole loaded set.
@@ -37,11 +38,35 @@ impl Over {
     }
 }
 
+/// What a part's `material` may name. Plastic and velvet are what a surface is made of; glass is a cover
+/// over one.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Material {
+    Plastic,
+    Glass,
+    Velvet,
+}
+impl Material {
+    pub const ALL: [Material; 3] = [Material::Plastic, Material::Glass, Material::Velvet];
+    pub fn name(self) -> &'static str {
+        match self {
+            Material::Plastic => "plastic",
+            Material::Glass => "glass",
+            Material::Velvet => "velvet",
+        }
+    }
+    pub fn named(name: &str) -> Option<Material> {
+        Material::ALL.into_iter().find(|m| m.name() == name)
+    }
+}
+
 #[derive(Clone, Default)]
 pub struct Set {
     pub name: String,
     head: Vec<String>,
     sections: Vec<(String, Vec<(String, f32)>)>,
+    /// (section, the material it names).
+    materials: Vec<(String, Material)>,
 }
 
 impl Set {
@@ -62,8 +87,13 @@ impl Set {
                 set.sections.push((s.to_owned(), Vec::new()));
             } else {
                 let (k, v) = code.split_once('=').ok_or_else(bad)?;
-                let v: f32 = v.trim().parse().map_err(|_| bad())?;
-                set.sections.last_mut().ok_or_else(bad)?.1.push((k.trim().to_owned(), v));
+                let section = set.sections.last_mut().ok_or_else(bad)?;
+                if k.trim() == "material" {
+                    let m = Material::named(v.trim()).ok_or_else(|| format!("{}:{}: no such material: {line}", path.display(), n + 1))?;
+                    set.materials.push((section.0.clone(), m));
+                } else {
+                    section.1.push((k.trim().to_owned(), v.trim().parse().map_err(|_| bad())?));
+                }
             }
         }
         Ok(set)
@@ -73,6 +103,9 @@ impl Set {
         let mut out = String::from("# saved from the values prototype\n");
         for (s, keys) in &self.sections {
             out.push_str(&format!("\n[{s}]\n"));
+            for (_, m) in self.materials.iter().filter(|m| m.0 == *s) {
+                out.push_str(&format!("material = {}\n", m.name()));
+            }
             for (k, v) in keys {
                 out.push_str(&format!("{k} = {}\n", (v * 1000.0).round() / 1000.0));
             }
@@ -87,6 +120,10 @@ impl Set {
     pub fn v(&self, section: &str, key: &str) -> f32 {
         self.find(section, key).unwrap_or_else(|| panic!("set {}: no [{section}] {key}", self.name))
     }
+    /// The material a part's section names.
+    pub fn material(&self, section: &str) -> Material {
+        self.materials.iter().find(|m| m.0 == section).unwrap_or_else(|| panic!("set {}: no [{section}] material", self.name)).1
+    }
     pub fn put(&mut self, section: &str, key: &str, v: f32) {
         if let Some(k) = self.sections.iter_mut().find(|s| s.0 == section).and_then(|s| s.1.iter_mut().find(|k| k.0 == key)) {
             k.1 = v;
@@ -94,7 +131,10 @@ impl Set {
     }
     /// Names every number that `like` has and this set lacks, or the other way round.
     pub fn differs(&self, like: &Set) -> Vec<String> {
-        let names = |s: &Set| s.sections.iter().flat_map(|(n, k)| k.iter().map(move |k| format!("[{n}] {}", k.0))).collect::<Vec<_>>();
+        let names = |s: &Set| {
+            let numbers = s.sections.iter().flat_map(|(n, k)| k.iter().map(move |k| format!("[{n}] {}", k.0)));
+            numbers.chain(s.materials.iter().map(|m| format!("[{}] material", m.0))).collect::<Vec<_>>()
+        };
         let (a, b) = (names(self), names(like));
         a.iter().filter(|x| !b.contains(x)).chain(b.iter().filter(|x| !a.contains(x))).cloned().collect()
     }
@@ -104,7 +144,7 @@ impl Set {
         self.v("overall", o.key()).clamp(lo, hi)
     }
     /// A share of an overall percentage.
-    fn share(&self, o: Over) -> f32 {
+    pub fn share(&self, o: Over) -> f32 {
         self.over(o) / 100.0
     }
     /// A height, travel or depth, scaled by Depth.
@@ -120,7 +160,7 @@ impl Set {
         self.v(section, key) * self.share(Over::Corners)
     }
     pub fn gloss(&self) -> f32 {
-        self.v("material", "gloss") * self.share(Over::Gloss)
+        self.v("plastic", "gloss") * self.share(Over::Gloss)
     }
     pub fn softness(&self) -> f32 {
         self.share(Over::Softness)

@@ -5,7 +5,7 @@ use crate::app::{App, View};
 use crate::body::{Mesh, Ring, profile};
 use crate::colour::{self, Rgb};
 use crate::scene::{Rect, Surface};
-use crate::sets::Set;
+use crate::sets::{Material, Set};
 use crate::text::Shaped;
 
 // colours, as indices into the palette
@@ -30,6 +30,9 @@ pub const SCRIM: u32 = 17;
 /// Captions and accent lettering where a surface is in shade: darker by day, the same at night.
 pub const SHADE_MUTE: u32 = 18;
 pub const SHADE_ACCENT: u32 = 19;
+/// The velvet lining and the lettering on it.
+pub const VELVET: u32 = 20;
+pub const VELVET_INK: u32 = 21;
 pub const PALETTE: usize = 24;
 
 /// The colours of a theme and accent, with their alpha.
@@ -60,6 +63,12 @@ pub fn palette(set: &Set, accent: usize, night: bool) -> [[f32; 4]; PALETTE] {
     put(PRESS_FILL, a.fill.map(|v| v * k), 1.0);
     put(OUTLINE, t.outline, 1.0);
     put(SCRIM, t.ink, 0.0);
+    let theme = if night { "night" } else { "day" };
+    let velvet = ["r", "g", "b"].map(|c| set.v("velvet", &format!("{theme}_{c}")));
+    put(VELVET, velvet, 1.0);
+    // the theme's dark or light ink, whichever reads better on the lining as tuned
+    let [dark, light] = [colour::theme(false).ink, colour::theme(true).ink];
+    put(VELVET_INK, if colour::contrast(dark, velvet) > colour::contrast(light, velvet) { dark } else { light }, 1.0);
     p
 }
 
@@ -75,6 +84,16 @@ pub struct Elem {
     pub id: [u32; 4],
 }
 const NO_HOLE: f32 = -1e4;
+
+/// A glass cover, for what is seen through it. See `common.wgsl`.
+#[repr(C)]
+#[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
+pub struct Cover {
+    /// Centre, half size.
+    pub rect: [f32; 4],
+    /// Corner radius, width of the curved rim, bend at the rim, height of the dome.
+    pub k: [f32; 4],
+}
 
 /// See `ink.wgsl`.
 #[repr(C)]
@@ -103,6 +122,8 @@ pub struct Sheet {
 
 /// Where a piece of text is and what it is, so that its contrast can be measured in a picture.
 pub struct Probe {
+    /// Seen through glass.
+    pub glass: bool,
     pub surface: Surface,
     pub rect: [f32; 4],
     pub z: f32,
@@ -126,6 +147,7 @@ pub struct Frame {
     pub sheets: Vec<Sheet>,
     pub probes: Vec<Probe>,
     pub hots: Vec<Hot>,
+    pub covers: Vec<Cover>,
 }
 
 /// What ink lies on.
@@ -152,6 +174,8 @@ impl Face {
 }
 
 const NO_CLIP: [f32; 4] = [-1e5, -1e5, 1e5, 1e5];
+/// Ink kind of a glass cover itself.
+const GLASS: u32 = 10;
 /// Raster sizes used when the camera is away from rest, as multiples of the text size.
 const BUCKETS: [f32; 7] = [1.0, 1.25, 1.5, 2.0, 2.5, 3.0, 4.0];
 pub const TEXT: f32 = 13.0;
@@ -162,6 +186,8 @@ pub struct Kit<'a> {
     pub frame: Frame,
     /// The last object number given out.
     obj: u32,
+    /// The number of the glass cover that what is drawn now lies under; 0 for none.
+    under: u32,
 }
 
 impl Kit<'_> {
@@ -169,7 +195,7 @@ impl Kit<'_> {
         let set = app.set().clone();
         let mesh = Mesh { detail: app.camera.zoom.max(1.0), ..Mesh::default() };
         let level = Sheet { surface: Surface::LEVEL, elems: Vec::new(), body: 0, wedge: false, leaning: false };
-        Kit { app, set, frame: Frame { mesh, inks: Vec::new(), sheets: vec![level], probes: Vec::new(), hots: Vec::new() }, obj: 100 }
+        Kit { app, set, frame: Frame { mesh, inks: Vec::new(), sheets: vec![level], probes: Vec::new(), hots: Vec::new(), covers: Vec::new() }, obj: 100, under: 0 }
     }
     fn object(&mut self) -> u32 {
         self.obj += 1;
@@ -207,10 +233,37 @@ impl Kit<'_> {
         if line > 0.0 {
             self.frame.mesh.of(face.sheet, 0, RIM).band(r, radius, face.z + 0.01, hole, p.out());
         }
+        self.frame.mesh.mat = u32::from(token == VELVET);
         self.frame.mesh.of(face.sheet, 0, token).body(r, radius, face.z, &p);
+        self.frame.mesh.mat = 0;
         let obj = self.object();
         self.elem((face.sheet, 1, obj), (r, radius), (face.z + floor, face.z), Some((hole - 0.4, face.z)), 0.0);
         Face { sheet: face.sheet, level: face.z + floor, z: face.z + floor, token }
+    }
+
+    /// A gauge: a recess whose content lies under a clear cover, where its material is glass and glass is
+    /// on. The cover fills the recess's opening and is painted after the content.
+    pub fn gauge(&mut self, face: Face, (r, radius): Shape, outlined: bool, content: impl FnOnce(&mut Kit, Face)) {
+        let (floor, lip) = (self.set.h("well", "floor"), self.set.round("well", "lip"));
+        if !self.app.glass || self.set.material("gauge") != Material::Glass {
+            let inside = self.well(face, (r, radius), floor, lip, outlined, WELL);
+            content(self, inside);
+            return;
+        }
+        let out = profile(floor.min(0.0), lip, 0.0, 0.0, r.half_least(), self.frame.mesh.steps()).out();
+        let glass = r.grow(out);
+        let corner = (radius + out).min(glass.half_least()).max(0.0);
+        let band = self.set.v("glass", "band").min(glass.half_least() * 0.45);
+        let (cx, cy) = glass.centre();
+        let cover = Cover { rect: [cx, cy, glass.w * 0.5, glass.h * 0.5], k: [corner, band, self.set.v("glass", "bend"), self.set.round("glass", "dome")] };
+        self.frame.covers.push(cover);
+        let under = self.frame.covers.len() as u32;
+        (self.under, self.frame.mesh.under) = (under, under);
+        let inside = self.well(face, (r, radius), floor, lip, outlined, WELL);
+        content(self, inside);
+        // the cover itself: its own number goes where the content's went
+        self.push(On { sheet: face.sheet, z: face.z + 0.1, obj: 0 }, GLASS, glass.corners(), (INK, 0.0), ([0.0; 4], [0.0; 4]));
+        (self.under, self.frame.mesh.under) = (0, 0);
     }
 
     /// A part whose numbers are in `section`: its height follows its state, and it may sit in its own recess.
@@ -221,6 +274,11 @@ impl Kit<'_> {
         let h = self.app.anim.value(id, target, st, set);
         let (mut fillet, edge, dome) = (set.round(section, "fillet"), set.round(section, "edge"), set.round(section, "dome"));
         let gap = set.v(section, "gap");
+        let token = if self.app.velvet && set.material(section) == Material::Velvet { VELVET } else { token };
+        // nothing blends into a velvet lining
+        if face.token == VELVET {
+            fillet = 0.0;
+        }
         // a circle stays one whatever the corners are set to: dials, radios, round keys and thumbs
         let circle = r.w == r.h && set.v(section, "radius") >= r.half_least();
         let radius = if circle { r.half_least() } else { set.corner(section, "radius").min(r.half_least()).max(0.0) };
@@ -255,7 +313,9 @@ impl Kit<'_> {
         if flush {
             self.skirt(r, radius, stand, p.out());
         }
+        self.frame.mesh.mat = u32::from(token == VELVET);
         self.frame.mesh.body(r, radius, stand, &p);
+        self.frame.mesh.mat = 0;
         let cut = flush.then(|| (p.out() - 0.4, stand));
         let e = edge.min(rise.abs());
         if rise > 0.0 {
@@ -298,14 +358,16 @@ impl Kit<'_> {
     pub fn probe(&mut self, on: On, rect: [f32; 4], what: &'static str, colour: u32) {
         let colour = Self::shaded(on, colour);
         let surface = self.frame.sheets[on.sheet].surface;
-        self.frame.probes.push(Probe { surface, rect, z: on.z, what, colour });
+        let glass = self.under != 0;
+        let what = if glass { "under glass" } else if colour == VELVET_INK { "on velvet" } else { what };
+        self.frame.probes.push(Probe { glass, surface, rect, z: on.z, what, colour });
     }
 
     // ---- ink ----
 
     /// `em` and `band` are the shape's own numbers, by kind (see `ink.wgsl`).
     fn push(&mut self, on: On, kind: u32, quad: [f32; 4], (colour, extra): (u32, f32), (em, band): ([f32; 4], [f32; 4])) {
-        self.frame.inks.push(Ink { quad, em, band, ids: [0, 0, 0, kind | (on.sheet as u32) << 8], clip: NO_CLIP, misc: [on.z, on.obj as f32, colour as f32, extra], ..Ink::default() });
+        self.frame.inks.push(Ink { quad, em, band, ids: [0, 0, 0, kind | (on.sheet as u32) << 8 | self.under << 16], clip: NO_CLIP, misc: [on.z, on.obj as f32, colour as f32, extra], ..Ink::default() });
     }
     pub fn rect(&mut self, on: On, r: Rect, radius: f32, colour: u32) {
         self.push(on, 5, r.corners(), (colour, radius.min(r.half_least()).max(0.0)), ([0.0; 4], [0.0; 4]));
@@ -387,7 +449,7 @@ impl Kit<'_> {
             if quad[0] > quad[2] {
                 continue;
             }
-            ink.ids[3] = kind | (on.sheet as u32) << 8;
+            ink.ids[3] = kind | (on.sheet as u32) << 8 | self.under << 16;
             ink.quad = quad;
             join(&mut all, quad);
             self.frame.inks.push(ink);
@@ -431,7 +493,7 @@ impl Kit<'_> {
         let cap = self.app.text.metrics().cap * TEXT;
         let rect = self.glyphs(on, &s, TEXT, (at.0 - s.width * 0.5).round(), (at.1 + cap * 0.5).round(), colour);
         match colour {
-            INK => self.probe(on, rect, "value", colour),
+            INK | VELVET_INK => self.probe(on, rect, "value", colour),
             ACCENT_TEXT => self.probe(on, rect, "accent text", colour),
             _ => {}
         }
@@ -468,7 +530,7 @@ fn header(kit: &mut Kit, canvas: Face) {
         crate::colour::ACCENTS[app.accent].0,
         if app.anim.reduced { "   reduced motion" } else { "" },
     );
-    let keys = format!("{sets}    B board/desk    N night    A accent    T tuner    S save    X reset    M reduced motion    Space lean    Esc back    F full screen    Q close    {}", app.note);
+    let keys = format!("{sets}    B board/desk    N night    A accent    T tuner    S save    X reset    M reduced motion    G glass    V velvet    Space lean    Esc back    F full screen    Q close    {}", app.note);
     let on = canvas.on();
     let t = kit.text(on, &status, TEXT, 700, (24.0, 22.0), INK);
     kit.probe(on, t, "label", INK);

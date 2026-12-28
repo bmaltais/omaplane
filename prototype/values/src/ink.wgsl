@@ -7,12 +7,13 @@ struct Ink {
     size: vec4f,   // bitmap width, height (texels), texels per px, mixed mode's share of curves
     em: vec4f,     // pen x, baseline y, px per em (x, y)
     band: vec4f,
-    ids: vec4u,    // band start, horizontal bands, vertical bands, kind + surface * 256
+    ids: vec4u,    // band start, horizontal bands, vertical bands, kind + surface * 256 + glass cover * 65536
     clip: vec4f,
     misc: vec4f,   // z, object, colour token, corner radius or line width
 }
 // kinds: 0 bitmap read texel for texel, 1 bitmap sampled, 2 curves, 3 both, 4 colour bitmap, 5 rect, 6 ring,
-// 7 arc (em: from, to, radius), 8 line (em: ends), 9 triangle (em, band: corners)
+// 7 arc (em: from, to, radius), 8 line (em: ends), 9 triangle (em, band: corners), 10 the glass cover itself.
+// Any other kind with a cover lies under it and is seen bent.
 @group(0) @binding(2) var<storage, read> inks: array<Ink>;
 @group(0) @binding(5) var mask: texture_2d<f32>;
 @group(0) @binding(6) var colour: texture_2d<f32>;
@@ -28,13 +29,74 @@ fn triangle(p: vec2f, a: vec2f, b: vec2f, c: vec2f) -> f32 {
     let d = min(min(vec2f(dot(p0, p0), o * (v0.x * e0.y - v0.y * e0.x)), vec2f(dot(p1, p1), o * (v1.x * e1.y - v1.y * e1.x))), vec2f(dot(p2, p2), o * (v2.x * e2.y - v2.y * e2.x)));
     return -sqrt(d.x) * sign(d.y);
 }
+// The angle between two directions, measured as a tilt from straight up and a turn about it, the turn
+// divided by `stretch`.
+fn off(a: vec3f, b: vec3f, stretch: f32) -> f32 {
+    let tilt = acos(clamp(a.z, -1.0, 1.0)) - acos(clamp(b.z, -1.0, 1.0));
+    let turn = atan2(a.x * b.y - a.y * b.x, dot(a.xy, b.xy) + 1e-6) * length(b.xy) / stretch;
+    return length(vec2f(tilt, turn));
+}
+// A glass cover: a flat clear middle and a rim that curves down to the edge. The one light is mirrored in the
+// rim where its slope allows, sharp with a soft halo, and faintly again on the far side; the edge itself is a
+// bright line with a dark one inside; the far side gathers light on what is under it; the glass tints, more
+// where it curves. All of it but the flat tint keeps to the rim, so that no light ever lies on the figures.
+// Returns a colour and how much of it covers what is under.
+fn glass(i: u32, p: vec2f, z: f32, s: u32, px: f32) -> vec4f {
+    let c = covers[i - 1u];
+    let at = p - c.rect.xy;
+    let d = sd(at, c.rect.zw, c.k.x);
+    let inside = saturate(0.5 - d / px);
+    if inside <= 0.0 { return vec4f(0.0); }
+    let depth = max(-d, 0.0);
+    let band = c.k.y;
+    let t = 1.0 - saturate(depth / band);
+    let way = outward(at, c.rect.zw, max(c.k.x, band));
+    let me = surfs[s];
+    let n = rot(normalize(vec3f(way * (2.0 * c.k.w / band * t), 1.0)), me.origin.w - me.p.x);
+    let v = rot(g.eye.xyz, -me.p.x);
+    let mirrored = 2.0 * dot(n, v) * n - v;
+    let l = g.sun.xyz;
+    let size = g.gloss.y;
+    // how far what is mirrored here is from the light: across the rim as it is, along it shortened, so that
+    // the highlight is a streak and not a dot
+    let near_sun = off(mirrored, l, g.seat.z);
+    let near_far = off(mirrored, vec3f(-l.xy, l.z), g.seat.z);
+    let core = 1.0 - smoothstep(0.25 * size, 1.1 * size, near_sun);
+    let halo = g.gloss.z * exp(-near_sun * near_sun / (4.0 * size * size));
+    let second = g.gloss.w * (1.0 - smoothstep(0.4 * size, 1.5 * size, near_far));
+    let lit_sun = 0.3 + 0.7 * occlude(s, vec3f(p, z), 0u).sun;
+    let keep = smoothstep(0.0, 0.3, t);
+    var shine = g.gloss.x * (core + halo + second) * keep * lit_sun;
+    // the underside of the cover mirrors the light once more, fainter and a little further in: a second, fine
+    // arc beside the first, which is what tells a pane from a polished solid
+    // the light's direction in the plane, seen from this sheet
+    let flat_sun = rot(l, me.p.x - me.origin.w).xy;
+    let side = dot(way, flat_sun / max(length(flat_sun), 1e-3));
+    let line = 1.0 - smoothstep(0.7, 1.7, depth);
+    shine += g.edge.x * line * (0.3 + 0.7 * max(side, 0.0) + 0.45 * max(-side, 0.0)) * lit_sun;
+    let under = smoothstep(3.6, 4.4, depth) * (1.0 - smoothstep(5.0, 5.8, depth));
+    shine += g.seat.y * under * pow(max(side, 0.0), 3.0) * lit_sun;
+    // gathered light: inside the rim opposite the sun
+    shine += g.edge.w * pow(max(-side, 0.0), 2.0) * 4.0 * t * (1.0 - t) * lit_sun;
+    let white = saturate(shine);
+    let dark = g.seat.x * smoothstep(0.8, 1.8, depth) * (1.0 - smoothstep(1.8, 3.6, depth));
+    let tinted = saturate(g.edge.y * (1.0 + g.edge.z * t * t));
+    let a = 1.0 - (1.0 - tinted) * (1.0 - dark) * (1.0 - white);
+    if a <= 0.0 { return vec4f(0.0); }
+    let rgb = (g.tint.rgb * tinted * (1.0 - dark) * (1.0 - white) + vec3f(white)) / a;
+    return vec4f(rgb, a * inside);
+}
 struct I { @builtin(position) clip: vec4f, @location(0) p: vec2f, @location(1) @interpolate(flat) i: u32 }
 @vertex fn vs_ink(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> I {
     let k = inks[i];
     var corner = array<vec2f, 6>(vec2f(0.0, 0.0), vec2f(1.0, 0.0), vec2f(0.0, 1.0), vec2f(0.0, 1.0), vec2f(1.0, 0.0), vec2f(1.0, 1.0));
     let c = corner[v];
-    let pos = mix(k.quad.xy, k.quad.zw, c);
-    let m = surfs[k.ids.w >> 8u].m;
+    // what lies under glass is seen pushed outwards, so its quad needs that much more room
+    let cover = k.ids.w >> 16u;
+    var grow = 0.0;
+    if cover != 0u && (k.ids.w & 255u) != 10u { grow = covers[cover - 1u].k.z; }
+    let pos = mix(k.quad.xy - grow, k.quad.zw + grow, c);
+    let m = surfs[(k.ids.w >> 8u) & 255u].m;
     let z = k.misc.x;
     let m0 = vec4f(m[0].x, m[1].x, m[2].x, m[2].x * z + m[3].x);
     let m1 = vec4f(m[0].y, m[1].y, m[2].y, m[2].y * z + m[3].y);
@@ -44,11 +106,19 @@ struct I { @builtin(position) clip: vec4f, @location(0) p: vec2f, @location(1) @
 }
 @fragment fn fs_ink(f: I) -> @location(0) vec4f {
     let k = inks[f.i];
-    let p = f.p;
+    let kind = k.ids.w & 255u;
+    let sheet = (k.ids.w >> 8u) & 255u;
+    let cover = k.ids.w >> 16u;
+    var p = f.p;
+    if kind != 10u { p = bent(cover, f.p); }
     // derivatives first: they must be taken in uniform control flow
     let dx = dpdx(p); let dy = dpdy(p);
     let fw = max(abs(dx) + abs(dy), vec2f(1e-4));
-    let kind = k.ids.w & 255u;
+    if kind == 10u {
+        let gl = glass(cover, p, k.misc.x, sheet, 0.5 * (fw.x + fw.y));
+        if gl.a <= 0.0 { discard; }
+        return vec4f(gl.rgb + dither(f.clip.xy), gl.a);
+    }
     var c = 0.0;
     var rgb = token(u32(k.misc.z)).rgb;
     var alpha = token(u32(k.misc.z)).a;
@@ -114,5 +184,5 @@ struct I { @builtin(position) clip: vec4f, @location(0) p: vec2f, @location(1) @
     let hi = saturate((k.clip.zw - p) / fw + 0.5);
     let a = alpha * c * lo.x * lo.y * hi.x * hi.y;
     if a <= 0.0 { discard; }
-    return vec4f(lit(rgb, vec3f(0.0, 0.0, 1.0), vec3f(p, k.misc.x), u32(k.misc.y), k.ids.w >> 8u) + dither(f.clip.xy), a);
+    return vec4f(lit(rgb, vec3f(0.0, 0.0, 1.0), vec3f(p, k.misc.x), u32(k.misc.y), sheet) + dither(f.clip.xy), a);
 }

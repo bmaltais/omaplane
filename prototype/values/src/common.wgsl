@@ -14,6 +14,12 @@ struct G {
     sky: vec4f,      // w: sky light on a face turned away
     mat: vec4f,      // roughness, highlight gain, contact strength, contact reach
     amb: vec4f,      // sky gain, contact share on the fill light, F0
+    gloss: vec4f,    // glass: highlight, its angular radius, halo, share on the far side
+    edge: vec4f,     // glass: rim, tint, how much more at the rim, caustic
+    seat: vec4f,     // glass: the dark line inside the rim, the second mirroring, the highlight's stretch
+    tint: vec4f,     // glass: its colour
+    velvet: vec4f,   // glow, falloff, nap, px per grain
+    pile: vec4f,     // velvet: how far its glow is towards white
     palette: array<vec4f, 24>,
 }
 // rect: centre, half size. rz: corner radius, z0, z1, how far round it its face is cut away (< -1000: not).
@@ -31,6 +37,9 @@ struct Surf {
 @group(0) @binding(8) var<storage, read> surfs: array<Surf>;
 @group(0) @binding(9) var<storage, read> cells: array<vec2u>;
 @group(0) @binding(10) var<storage, read> near: array<u32>;
+// a glass cover. rect: centre, half size. k: corner radius, width of the curved rim, bend at the rim, dome
+struct Cover { rect: vec4f, k: vec4f }
+@group(0) @binding(11) var<storage, read> covers: array<Cover>;
 
 fn token(i: u32) -> vec4f { return g.palette[i]; }
 fn sd(p: vec2f, half: vec2f, r: f32) -> f32 {
@@ -59,6 +68,19 @@ fn tile(t: u32, q: vec2f) -> vec2u {
     let c = floor((q - sf.grid.xy) / sf.grid.z);
     if any(c < vec2f(0.0)) || c.x >= sf.grid.w || c.y >= f32(sf.ids.x) { return vec2u(0u); }
     return cells[sf.ids.y + u32(c.y) * u32(sf.grid.w) + u32(c.x)];
+}
+
+// Where the eye really looks when it looks at q through cover number i (0: none): a convex rim magnifies, so
+// further in. Zero outside the cover and in its flat middle.
+fn bent(i: u32, q: vec2f) -> vec2f {
+    if i == 0u { return q; }
+    let c = covers[i - 1u];
+    let at = q - c.rect.xy;
+    let s = -sd(at, c.rect.zw, c.k.x);
+    if s <= 0.0 || s >= c.k.y { return q; }
+    let t = 1.0 - s / c.k.y;
+    // the direction out turns evenly round corners at least as wide as the rim, so nothing creases
+    return q - outward(at, c.rect.zw, max(c.k.x, c.k.y)) * c.k.z * t * t;
 }
 
 struct Occ { sun: f32, ao: f32 }

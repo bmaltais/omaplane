@@ -3,7 +3,7 @@ use crate::app::App;
 use crate::atlas::{COLOUR_SIZE, MASK_SIZE, MIPS};
 use crate::body::Vertex;
 use crate::colour;
-use crate::page::{Elem, Frame, Ink, PALETTE, palette};
+use crate::page::{Cover, Elem, Frame, Ink, PALETTE, palette};
 use crate::sets::{Over, Set};
 use std::borrow::Cow;
 use wgpu::*;
@@ -11,7 +11,7 @@ use wgpu::*;
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct Globals {
-    v: [[f32; 4]; 9], // viewport, eye, sun, sun_e, fill, fill_e, sky, mat, amb
+    v: [[f32; 4]; 15], // viewport, eye, sun, sun_e, fill, fill_e, sky, mat, amb, glass 3, tint, velvet 2
     palette: [[f32; 4]; PALETTE],
 }
 /// See `common.wgsl`.
@@ -103,6 +103,7 @@ const VERTS: u64 = 1 << 20;
 const INDICES: u64 = 1 << 23;
 const ELEMS: u64 = 2048;
 const SURFS: u64 = 8;
+const COVERS: u64 = 255;
 const CELLS: u64 = 1 << 14;
 const NEAR: u64 = 1 << 18;
 
@@ -119,6 +120,7 @@ pub struct Renderer {
     cells: Buffer,
     near: Buffer,
     inks: Buffer,
+    covers: Buffer,
     verts: Buffer,
     index: Buffer,
     curves: Buffer,
@@ -157,7 +159,7 @@ impl Renderer {
         let float = BindingType::Texture { sample_type: TextureSampleType::Float { filterable: true }, view_dimension: TextureViewDimension::D2, multisampled: false };
         let layout = d.create_bind_group_layout(&BindGroupLayoutDescriptor { label: None, entries: &[
             entry(0, buf(BufferBindingType::Uniform)), entry(1, store), entry(2, store), entry(3, store), entry(4, store),
-            entry(5, float), entry(6, float), entry(7, BindingType::Sampler(SamplerBindingType::Filtering)), entry(8, store), entry(9, store), entry(10, store),
+            entry(5, float), entry(6, float), entry(7, BindingType::Sampler(SamplerBindingType::Filtering)), entry(8, store), entry(9, store), entry(10, store), entry(11, store),
         ] });
         let pipeline_layout = d.create_pipeline_layout(&PipelineLayoutDescriptor { label: None, bind_group_layouts: &[Some(&layout)], immediate_size: 0 });
         let attrs = vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Uint32x2];
@@ -184,6 +186,7 @@ impl Renderer {
         let near = buffer(NEAR * 4, BufferUsages::STORAGE);
         let index = buffer(INDICES * 4, BufferUsages::INDEX);
         let inks = buffer(INKS * std::mem::size_of::<Ink>() as u64, BufferUsages::STORAGE);
+        let covers = buffer(COVERS * std::mem::size_of::<Cover>() as u64, BufferUsages::STORAGE);
         let curves = buffer(16 << 20, BufferUsages::STORAGE);
         let bands = buffer(16 << 20, BufferUsages::STORAGE);
         let verts = buffer(VERTS * std::mem::size_of::<Vertex>() as u64, BufferUsages::VERTEX);
@@ -198,9 +201,9 @@ impl Renderer {
         let bind = d.create_bind_group(&BindGroupDescriptor { label: None, layout: &layout, entries: &[
             globals.as_entire_binding(), elems.as_entire_binding(), inks.as_entire_binding(), curves.as_entire_binding(), bands.as_entire_binding(),
             BindingResource::TextureView(&mv), BindingResource::TextureView(&cv), BindingResource::Sampler(&sampler), surfs.as_entire_binding(),
-            cells.as_entire_binding(), near.as_entire_binding(),
+            cells.as_entire_binding(), near.as_entire_binding(), covers.as_entire_binding(),
         ].into_iter().enumerate().map(|(i, resource)| BindGroupEntry { binding: i as u32, resource }).collect::<Vec<_>>() });
-        Renderer { device, queue, format, surface, ink, bind, globals, elems, surfs, cells, near, inks, verts, index, curves, bands, mask, colour, targets: None, sent: (0, 0) }
+        Renderer { device, queue, format, surface, ink, bind, globals, elems, surfs, cells, near, inks, covers, verts, index, curves, bands, mask, colour, targets: None, sent: (0, 0) }
     }
 
     fn upload(&mut self, app: &mut App) {
@@ -250,6 +253,10 @@ impl Renderer {
         let mut sky = lamp("sky");
         sky[3] = set.v("light", "ambient_low");
         let cam = app.camera;
+        // how much of a cover's light is seen: the theme's share of the highlight, rim and caustic
+        let shine = if night { set.v("glass", "night") } else { 1.0 };
+        let glass = |name: &str| set.v("glass", name);
+        let velvet = |name: &str| set.v("velvet", name);
         let g = Globals {
             v: [
                 [w as f32, h as f32, night as u32 as f32, app.gamma[night as usize]],
@@ -259,8 +266,14 @@ impl Renderer {
                 v4(fill_from, 0.0),
                 lamp("fill"),
                 sky,
-                [set.v("material", "roughness"), set.v("light", "glint") * set.gloss(), set.v("light", "contact"), set.v("light", "contact_reach").max(0.05)],
+                [set.v("plastic", "roughness"), set.v("light", "glint") * set.gloss(), set.v("light", "contact"), set.v("light", "contact_reach").max(0.05)],
                 [set.v(theme, "ambient"), set.v("light", "fill_contact"), set.v("light", "f0"), 0.0],
+                [glass("highlight") * set.share(Over::Gloss) * shine, (6.0 + 40.0 * glass("roughness")).to_radians(), glass("halo"), glass("back")],
+                [glass("rim") * shine, glass("tint"), glass("edge_tint"), glass("caustic") * shine],
+                [glass("seat"), glass("echo"), glass("stretch").max(0.1), 0.0],
+                [glass("tint_r"), glass("tint_g"), glass("tint_b"), 0.0],
+                [velvet("glow"), velvet("falloff"), velvet("nap"), velvet("nap_size").max(1.0)],
+                [velvet("white"), 0.0, 0.0, 0.0],
             ],
             palette: palette(&set, app.accent, night),
         };
@@ -281,7 +294,7 @@ impl Renderer {
         }
         let fits = surfs.len() as u64 <= SURFS && t.elems.len() as u64 <= ELEMS && t.cells.len() as u64 <= CELLS && t.near.len() as u64 <= NEAR;
         let mesh = &frame.mesh;
-        assert!(fits && mesh.verts.len() as u64 <= VERTS && mesh.index.len() as u64 <= INDICES, "the page does not fit the buffers: {} elements, {} near, {} vertices", t.elems.len(), t.near.len(), mesh.verts.len());
+        assert!(fits && frame.covers.len() as u64 <= COVERS && mesh.verts.len() as u64 <= VERTS && mesh.index.len() as u64 <= INDICES, "the page does not fit the buffers: {} elements, {} near, {} vertices", t.elems.len(), t.near.len(), mesh.verts.len());
         let inks = &frame.inks[..frame.inks.len().min(INKS as usize)];
         self.queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&g));
         self.queue.write_buffer(&self.elems, 0, bytemuck::cast_slice(&t.elems));
@@ -289,6 +302,7 @@ impl Renderer {
         self.queue.write_buffer(&self.cells, 0, bytemuck::cast_slice(&t.cells));
         self.queue.write_buffer(&self.near, 0, bytemuck::cast_slice(&t.near));
         self.queue.write_buffer(&self.inks, 0, bytemuck::cast_slice(inks));
+        self.queue.write_buffer(&self.covers, 0, bytemuck::cast_slice(&frame.covers));
         self.queue.write_buffer(&self.verts, 0, bytemuck::cast_slice(&mesh.verts));
         self.queue.write_buffer(&self.index, 0, bytemuck::cast_slice(&mesh.index));
         // the canvas colour, for what lies beyond the canvas face

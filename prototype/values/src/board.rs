@@ -59,6 +59,9 @@ pub fn travel(hit: Rect) -> (f32, f32) {
 pub fn role_of(id: &str) -> Option<&'static str> {
     let mut words = id.split('.');
     let role = match words.next()? {
+        // on the desk
+        "gauge" => return Some("meter"),
+        "lining" => return Some("lining"),
         "sample" | "live" | "name" => words.next()?,
         "panel" => "panel",
         "float" | "menu" | "dialog" => "floating",
@@ -387,24 +390,40 @@ fn dial_cell(kit: &mut Kit, c: &Cell) -> Feet {
     let id = c.id(None);
     let st = c.st(kit.app, None, false);
     let value = if c.col.is_none() { kit.app.live.dial } else { 65 };
-    let centre = (c.at.0, c.at.1 - 4.0);
+    let centre = (c.at.0, c.at.1 - 7.0);
     let d = dial(kit, &id, st, c.face, centre, DIAL_R, value);
-    kit.value(c.face.on(), &value.to_string(), (c.at.0, c.at.1 + 32.0), lettering(st));
+    kit.value(c.face.on(), &value.to_string(), (c.at.0, c.at.1 + 35.0), lettering(st));
     // the ring goes round the arc, which belongs to the dial
     Feet { rect: Rect::round(centre, d.arc), radius: d.arc, clear: -2.0 }
 }
 
+/// The scale and bar of a meter on the floor of a gauge: ticks from `ticks` to the bar, then the bar from
+/// `bar.y` (all) to its foot (nothing).
+pub fn scale(kit: &mut Kit, face: Face, ticks: f32, bar: Rect, share: f32, fill: u32) {
+    for i in 0..=10 {
+        let y = (bar.y + bar.h - bar.h * i as f32 / 10.0).round();
+        let from = if i % 5 == 0 { ticks } else { ticks + 3.0 };
+        kit.rect(face.on(), Rect::new(from, y - 0.5, bar.x - 3.0 - from, 1.0), 0.0, INK);
+    }
+    let radius = kit.set.corner("shape", "track").min(bar.w * 0.5);
+    kit.rect(face.on(), bar, radius, LINE);
+    let h = (bar.h * share.clamp(0.0, 1.0)).round();
+    let z = fill_z(kit, face);
+    if h > 0.0 {
+        kit.rect(z, Rect::new(bar.x, bar.y + bar.h - h, bar.w, h), radius, fill);
+    }
+}
+
 fn meter(kit: &mut Kit, c: &Cell) -> Feet {
-    let r = Rect::mid((c.at.0 - 12.0, c.at.1), 10.0, 60.0);
+    let r = Rect::mid((c.at.0 - 14.0, c.at.1), 26.0, 62.0);
     let st = c.st(kit.app, None, false);
     let value = if c.col.is_none() { kit.app.live.slider } else { 65 };
-    let radius = kit.set.corner("shape", "track").min(5.0);
-    let (floor, lip) = (kit.set.h("well", "floor"), kit.set.round("well", "lip"));
-    let inside = kit.well(c.face, (r, radius), floor, lip, true, WELL);
-    let h = ((r.h - 4.0) * value as f32 / 100.0).round();
-    let z = fill_z(kit, inside);
-    kit.rect(z, Rect::new(r.x + 2.0, r.y + r.h - 2.0 - h, r.w - 4.0, h), radius, if st == St::Disabled { DIM_FILL } else { FILL });
-    kit.value(c.face.on(), &value.to_string(), (c.at.0 + 12.0, c.at.1), lettering(st));
+    let radius = kit.set.corner("shape", "readout");
+    let fill = if st == St::Disabled { DIM_FILL } else { FILL };
+    kit.gauge(c.face, (r, radius), true, |kit, inside| {
+        scale(kit, inside, r.x, Rect::new(r.x + 12.0, r.y + 7.0, 8.0, r.h - 14.0), value as f32 / 100.0, fill);
+    });
+    kit.value(c.face.on(), &value.to_string(), (c.at.0 + 20.0, c.at.1), lettering(st));
     Feet { rect: r, radius, clear: 1.5 }
 }
 
@@ -425,7 +444,7 @@ fn progress(kit: &mut Kit, c: &Cell) -> Feet {
 fn field(kit: &mut Kit, c: &Cell) -> Feet {
     let id = c.id(None);
     let st = c.st(kit.app, None, false);
-    let r = Rect::mid(c.at, 84.0, 30.0);
+    let r = Rect::mid(c.at, 72.0, 30.0);
     let radius = kit.set.corner("shape", "field");
     let (floor, lip) = (kit.set.h("well", "floor"), kit.set.round("well", "lip"));
     let inside = kit.well(c.face, (r, radius), floor, lip, true, WELL);
@@ -436,7 +455,7 @@ fn field(kit: &mut Kit, c: &Cell) -> Feet {
         _ if typing => ("Ada", INK),
         _ => ("Name", MUTE),
     };
-    let rect = kit.label(inside.on(), text, TEXT, 400, (r.x + 24.0, c.at.1), colour);
+    let rect = kit.label(inside.on(), text, TEXT, 400, (r.x + 22.0, c.at.1), colour);
     if typing {
         kit.rect(inside.on(), Rect::new(rect[2] + 2.0, c.at.1 - 8.0, 1.5, 16.0), 0.0, ACCENT_TEXT);
     }
@@ -576,11 +595,11 @@ fn scrollbar(kit: &mut Kit, c: &Cell) -> Feet {
     let id = c.id(None);
     let st = c.st(kit.app, None, false);
     let value = if c.col.is_none() { kit.app.live.scroll } else { 30 };
-    let r = Rect::mid(c.at, 84.0, 12.0);
+    let r = Rect::mid(c.at, 72.0, 12.0);
     let radius = kit.set.corner("shape", "track").min(6.0);
     let (floor, lip) = (kit.set.h("well", "floor"), kit.set.round("well", "lip"));
     let inside = kit.well(c.face, (r, radius), floor, lip, true, WELL);
-    // the thumb is 30 wide in an 84 track; the hit rectangle's travel is the thumb's middle
+    // the thumb is 30 wide in a 72 track; the hit rectangle's travel is the thumb's middle
     let hit = Rect::new(r.x + 7.0, r.y - 8.0, r.w - 14.0, 28.0);
     let (from, len) = travel(hit);
     let x = from + len * value as f32 / 100.0;
@@ -604,12 +623,12 @@ fn divider(kit: &mut Kit, c: &Cell) -> Feet {
 fn readout(kit: &mut Kit, c: &Cell) -> Feet {
     let st = c.st(kit.app, None, false);
     let value = if c.col.is_none() { kit.app.live.slider as f32 * 1.8 } else { 72.4 };
-    let r = Rect::mid(c.at, 78.0, 34.0);
+    let r = Rect::mid(c.at, 74.0, 34.0);
     let radius = kit.set.corner("shape", "readout");
-    let (floor, lip) = (kit.set.h("well", "floor"), kit.set.round("well", "lip"));
-    let inside = kit.well(c.face, (r, radius), floor, lip, false, WELL);
     let colour = if st == St::Disabled { DISABLED } else { INK };
-    kit.label(inside.on(), &format!("{value:.1}"), 17.0, 600, r.centre(), colour);
+    kit.gauge(c.face, (r, radius), false, |kit, inside| {
+        kit.label(inside.on(), &format!("{value:.1}"), 17.0, 600, r.centre(), colour);
+    });
     Feet { rect: r, radius, clear: 0.0 }
 }
 
