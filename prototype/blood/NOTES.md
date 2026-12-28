@@ -291,3 +291,26 @@ MSAA sample). Blood at b76fc99 draws the same from a set file with those numbers
   the next start takes over.
 - **Cost of an app frame** on this machine, typing in a terminal: processor about 0.2 ms, card under 1 ms;
   a whole new 700x480 picture about 2 ms and 4 ms.
+
+## The front layer (2026-12-28, `prototype/blood-front`)
+
+What stays level and sharp before the person while the plane moves: the search now, a dock later.
+
+Chosen:
+
+- **A second page of the same parts**, built by the same `Scene` with no canvas, drawn by the same two pipelines
+  from a second buffer and set of bindings. No new shader for solids or ink, and the shared WGSL is untouched.
+- **A kept picture of the plane.** While the layer is up the plane is resolved into `base`, only when it changed;
+  a frame is `base`, shadow, layer, icons. A frame where only the layer changed does not draw the plane. Nothing
+  is made until the layer is first shown. Cost: one window-sized image (8 MiB at 1920x1080) and 9 MiB of buffer.
+- **The shadow is one quad** with two rounded boxes in its fragment shader (broad and close), not the elements'
+  tiles: the layer floats well above, and it falls the same on apps' pictures.
+- **Rise and settle** move the layer by the viewport (no rebuild) and fade it by laying `base` over it again.
+- **A face under each panel.** A sample at a corner of a sunken row slipped between two triangles and showed
+  the plane: 2 pixels changed as the desk leaned.
+- **Icons** keep their colours: a sheet of their own (4 MiB, 1024 of 32 px), PNG by the image package, SVG by
+  librsvg and cairo, loaded by one thread. Omarchy's theme recolours its own icons, so many look warm.
+- Text is drawn from bitmaps: the layer's view is the board's (the far eye), at zoom 1.
+
+Measured here (RTX 3090): 154 installed apps, 128 icon files, none failed; finding 20 ms, decoding 55 ms,
+sending 53 ms. 500 shows: resident memory did not grow by a kB.

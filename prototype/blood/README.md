@@ -94,6 +94,36 @@ as they are. The board's page does not show the slabs; their apps go on and are 
 The wheel scrolls the app; `Ctrl` and the wheel, or `Ctrl` and a drag, move the view even over an app. `--times`
 prints what each app frame cost. Closing the window ends the apps.
 
+## The front layer
+
+What stays before the person while the plane leans, turns, zooms and moves: a second page of the same parts in
+window pixels, level and sharp, floating with a soft shadow. So far it holds the search (no search logic yet).
+
+```sh
+build/desk --front-demo      # twelve made-up apps with this machine's icons
+build/desk --front-icons     # loads every installed app's icon and reports
+tools/front.sh               # its window checks
+```
+
+The pointer and the keys are its own where it is; a press beside it gives them to the plane or an app. Up, Down,
+Page Up and Page Down choose, Enter takes, Esc closes, Ctrl+Esc keeps it up and gives the keys away. `/` brings it
+back where nothing is being typed.
+
+Calls for a search, all in `src/front.blood`:
+
+```
+p.search_show()  p.search_hide()                    rise and settle, keys taken and given back
+p.v.front.set_results(Vec<desk.scene.Entry>)        name, second, hint, icon path; the first is chosen
+p.v.front.take_query()      -> Option<str>          the field's text, when it changed
+p.v.front.take_activated()  -> Option<u64>          the result Enter or a click took
+p.front_done()                                      the one place to put the search: it takes both
+```
+
+A dock is not built. It goes on the same page: its parts after the search's (`desk.scene.search_parts`), a second
+shadow quad (`front_send`) and its rectangle in `front_covers`. The rise (`dy`) and the fade are of the whole
+layer today, so a dock that stays while the search comes and goes needs them per panel: the offset on the search's
+own parts, and the fading quad cut to the search's rectangle.
+
 ## Layout
 
 | File | What |
@@ -124,6 +154,9 @@ prints what each app frame cost. Closing the window ends the apps.
 | `src/speed.blood`, `../values/src/bench.rs` | the speed test's frame loop, the same in both (`tools/speed.py` runs them) |
 | `src/gpu.blood`, `vk.blood` | the only way to the graphics card: the `Gpu` calls, straight on Vulkan |
 | `src/gpu_tests.blood` | the Vulkan structures against the headers |
+| `src/front.blood`, `front_parts.blood` | the front layer: its state, events and building; the search's parts |
+| `src/gpu_front.blood`, `shaders/front.wgsl` | the front layer on the card: over a kept picture of the plane, shadow, icons |
+| `src/icon_load.blood`, `front_icons.blood` | PNG and SVG files to pictures, loaded by a thread; the store of them |
 | `tools/shaders.sh` | `../values`' WGSL to SPIR-V inside the program |
 | `src/window.blood` | xdg toplevel, pointer, keys, straight on libwayland-client and libxkbcommon |
 | `src/window_tests.blood` | its C structs and protocol lists against the headers and `wayland-scanner` |
