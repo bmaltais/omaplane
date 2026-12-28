@@ -19,21 +19,18 @@ HERE = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 VALUES = os.path.join(HERE, "..", "values")
 RUST = os.path.join(VALUES, "target", "release", "values-proto")
 BLOOD = os.path.join(HERE, "build", "desk")
-FIRST = os.environ["SPEED_FIRST"]
 TICK = os.sysconf("SC_CLK_TCK")
 QUICK = os.environ.get("SPEED_QUICK") == "1"
 ROUNDS = 1 if QUICK else int(os.environ.get("SPEED_ROUNDS", "2"))
 # scene: frames measured a round, warm-up
 SCENES = {"one": (500, 60), "desks10": (500, 30), "desks100": (60, 5)}
 # in the order run: (side, case as the program takes it, scene, row in the table)
-# blood-first: the first port (like for like); blood: as it is now
 RUNS = [
-    ("rust", "dial", "one", "dial"), ("blood-first", "dial", "one", "dial"), ("blood", "dial", "one", "dial"),
-    ("blood-first", "all", "one", "all"), ("blood", "all", "one", "all"),
-    ("rust", "desks10", "desks10", "all10"), ("blood-first", "desks10", "desks10", "all10"), ("blood", "desks10", "desks10", "all10"),
-    ("rust-kept", "desks10", "desks10", "all10"), ("blood-first", "dials10", "desks10", "dial10"), ("blood", "dials10", "desks10", "dial10"),
-    ("rust", "desks100", "desks100", "all100"), ("blood-first", "desks100", "desks100", "all100"), ("blood", "desks100", "desks100", "all100"),
-    ("rust-kept", "desks100", "desks100", "all100"), ("blood-first", "dials100", "desks100", "dial100"), ("blood", "dials100", "desks100", "dial100"),
+    ("rust", "dial", "one", "dial"), ("blood", "dial", "one", "dial"), ("blood", "all", "one", "all"),
+    ("rust", "desks10", "desks10", "all10"), ("blood", "desks10", "desks10", "all10"),
+    ("rust-kept", "desks10", "desks10", "all10"), ("blood", "dials10", "desks10", "dial10"),
+    ("rust", "desks100", "desks100", "all100"), ("blood", "desks100", "desks100", "all100"),
+    ("rust-kept", "desks100", "desks100", "all100"), ("blood", "dials100", "desks100", "dial100"),
 ]
 # the Rust has one way only (it rebuilds the page), so its dial run is also the like-for-like "all"
 RUST_AS = {"dial": "dial", "all": "dial", "all10": "all10", "dial10": "all10", "all100": "all100", "dial100": "all100"}
@@ -50,7 +47,7 @@ def command(side, case, frames, warm, times, shot, tmp):
     spec = f"{case},{frames},{warm},{times}"
     if side.startswith("rust"):
         return rust_args(tmp) + ["--speed", spec] + (["--shot", shot] if shot else [])
-    return [FIRST if side == "blood-first" else BLOOD, "--values", VALUES, "--speed", spec] + (["--shot", shot] if shot else [])
+    return [BLOOD, "--values", VALUES, "--speed", spec] + (["--shot", shot] if shot else [])
 
 
 def cpu_busy():
@@ -174,8 +171,8 @@ def table(frames, say):
     say(f"{'case':8} {'side':11} {'frames':>6} {'input':>12} {'building':>17} {'handing over':>17} {'processor':>17} {'card':>15}")
     rows = {}
     for row in ["dial", "all", "dial10", "all10", "dial100", "all100"]:
-        for side in ["rust", "rust-kept", "blood-first", "blood"]:
-            key = (side, row if side.startswith("blood") else RUST_AS[row])
+        for side in ["rust", "rust-kept", "blood"]:
+            key = (side, row if side == "blood" else RUST_AS[row])
             if key not in frames:
                 continue
             got = frames[key]
@@ -187,14 +184,13 @@ def table(frames, say):
     say("  all: the same turn with everything rebuilt and sent in both (the Rust row is the same run). 10, 100: desks on screen.")
     say("  input to frame handed over = the processor column (the input is the handler, from a pointer position).")
     say("  rust-kept: the same Rust with glibc told to keep its heap between frames (two environment variables).")
-    say("  blood-first: the first port, a translation (commit f6e8365); blood: as it is now.")
     say("\nRust / Blood, processor and card (middle values; over 1 means Blood is quicker); then each round's processor middle, to show the spread:")
     for row in ["dial", "all", "dial10", "all10", "dial100", "all100"]:
         a = rows[(row, "rust")]
         spread = []
-        for side, key in [("rust", RUST_AS[row]), ("blood-first", row), ("blood", row)]:
+        for side, key in [("rust", RUST_AS[row]), ("blood", row)]:
             spread.append(side + " " + " ".join(f"{stats(frames[(side, key, r)])['cpu'][0]:.0f}" for r in range(ROUNDS)))
-        ratios = [f"{side}: {a['cpu'][0] / rows[(row, side)]['cpu'][0]:6.2f}x, card {a['card'][0] / rows[(row, side)]['card'][0]:5.2f}x" for side in ["blood-first", "blood"]]
+        ratios = [f"{side}: {a['cpu'][0] / rows[(row, side)]['cpu'][0]:6.2f}x, card {a['card'][0] / rows[(row, side)]['card'][0]:5.2f}x" for side in ["blood"]]
         say(f"  {row:8} {'   '.join(ratios)}   ({'; '.join(spread)})")
     return rows
 
@@ -277,7 +273,6 @@ def windows(out):
     sides = {
         "rust": rust_args(tmp) + ["--no-text", "--stats"],
         "rust_with_text": rust_args(tmp) + ["--stats"],
-        "blood-first": [FIRST, "--values", VALUES],
         "blood": [BLOOD, "--values", VALUES],
     }
     got = {k: [] for k in sides}
@@ -320,11 +315,11 @@ def main():
     try:
         clock, driver, name = smi("clocks.gr,driver_version,name")
         say(f"{time.strftime('%Y-%m-%d %H:%M')}  {name}, driver {driver}; load {os.getloadavg()[0]:.1f}; "
-            f"Rust with wgpu 30, Blood with wgpu-native 29; 1920x1080, 4x MSAA, Moulded by day, no lettering")
+            f"Rust with wgpu 30, Blood on Vulkan; 1920x1080, 4x MSAA, Moulded by day, no lettering")
         say("Runs, alternating:")
         frames, loads, shots, disturbed = measure(out, tmp, say)
         rows = table(frames, say)
-        clocks = {side: {s: statistics.median(x["card_clock"] for x in loads if x["side"] == side and x["case"].endswith(s)) for s in ["desks10", "desks100"]} for side in ["rust", "blood-first", "blood"]}
+        clocks = {side: {s: statistics.median(x["card_clock"] for x in loads if x["side"] == side and x["case"].endswith(s)) for s in ["desks10", "desks100"]} for side in ["rust", "blood"]}
         say("Card clock during the runs, MHz (the card slows in the gaps a slow processor leaves, and then draws slower): "
             + "; ".join(f"{side} " + ", ".join(f"{k} {v:.0f}" for k, v in c.items()) for side, c in clocks.items()))
         pictures(shots, say)

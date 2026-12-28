@@ -2,6 +2,6 @@
 # Builds and opens the desk drawn by Blood. The window is real: run it yourself, not from a script.
 set -euo pipefail
 cd "$(dirname "$0")"
-[ -d vendor ] || tools/setup.sh
+[ -x "${OMAPLANE_BLOOD:-$HOME/.local/share/omaplane-blood}/blood/blood" ] || tools/setup.sh
 tools/build.sh
 exec build/desk "$@"
