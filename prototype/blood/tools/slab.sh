@@ -422,7 +422,7 @@ pictures)
   [ $((m1 - m0)) -lt 2048 ] || fail "memory grows with app frames"
   rest 5
 
-  swaymsg -q '[app_id=desk-blood]' kill
+  swaymsg -q '[app_id=omaplane]' kill
   until_ "closing the window ends the program" bash -c "! kill -0 $desk 2>/dev/null"
   sleep 0.2
   kill -0 "$pattern" 2>/dev/null && fail "the app outlived the window"

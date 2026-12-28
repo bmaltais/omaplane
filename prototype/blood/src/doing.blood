@@ -51,6 +51,7 @@ fn Page.find_app(p: Page, name: str) -> Option<u64> {
 /// The view straight down on slab `i`: at one unit a pixel if it fits the window, else so that it fits.
 fn Page.view_on(p: Page, i: u64) -> desk.geom.View {
     let s = p.plane.slabs[i]
+    if p.plane.is_large(s.id) { return p.large_view() }
     let o = outline(s.x, s.y, s.w, s.h)
     let w = p.v.w.to_f32()
     let h = p.v.h.to_f32()
@@ -61,7 +62,7 @@ fn Page.view_on(p: Page, i: u64) -> desk.geom.View {
     }
     // whole units, so that the app is read texel for texel
     let pan_x = (s.x + s.w / 2 - (p.v.w / 2).to_i64()).to_f32()
-    let pan_y = (s.y + s.h / 2 - (p.v.h / 2).to_i64()).to_f32()
+    let pan_y = (o.y.to_i64() + o.h.to_i64() / 2 - (p.v.h / 2).to_i64()).to_f32()
     desk.geom.View { pan_x, pan_y, zoom, ..home(false) }
 }
 
@@ -197,6 +198,10 @@ fn Page.perform(mut p: Page, verb: desk.act.Verb, c: desk.act.Call) -> desk.act.
         }
         .AppClose => match p.meant(c) {
             .Ok(i) => p.close_app(i)
+            .Err(why) => desk.act.no(why)
+        }
+        .AppMaximize => match p.meant(c) {
+            .Ok(i) => p.maximize_app(i, c.is_on("on"))
             .Err(why) => desk.act.no(why)
         }
         .AppMove => match p.meant(c) {
@@ -382,7 +387,26 @@ fn Page.take_look(mut p: Page, which: str) -> desk.act.Answer needs { std.sys.Fs
     undoable()
 }
 
-fn Page.start_app(mut p: Page, what: str) -> desk.act.Answer needs { std.sys.Fs, std.os.Libc, launch.Posix } {
+fn Page.maximize_app(mut p: Page, i: u64, on: Option<bool>) -> desk.act.Answer needs { host.wire.Wire, host.wire.Server } {
+    let id = p.plane.slabs[i].id
+    let large = p.plane.is_large(id)
+    if (on ?? !large) == large { return named(id) }
+    if large {
+        let _ = p.restore_large(true)
+    } else if p.plane.slabs[i].win == 0 {
+        return desk.act.no("${p.plane.slabs[i].name} shows no window yet")
+    } else if p.plane.slabs[i].phase is .Ended { .. } {
+        return desk.act.no("${p.plane.slabs[i].name} has ended")
+    } else {
+        p.enlarge(i, Filled { maximized: true, fullscreen: false })
+        p.give_keys(id)
+    }
+    named(id)
+}
+
+fn Page.start_app(mut p: Page, what: str) -> desk.act.Answer needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix } {
+    // a new app is not to open unseen under the large one
+    let _ = p.restore_large(true)
     let answer = p.plane.launch_app(what, p.middle(), p.footprint(), p.aspect())
     if answer.done {
         p.slabs_moved()
@@ -403,12 +427,17 @@ fn Page.go_to(mut p: Page, i: u64) -> desk.act.Answer needs { host.wire.Wire, ho
     named(id)
 }
 
+/// The camera a stop was, in this window.
+fn Page.view_of(p: Page, stop: desk.trail.Stop) -> desk.geom.View {
+    let pan_x = stop.x - (p.v.w / 2).to_f32()
+    let pan_y = stop.y - (p.v.h / 2).to_f32()
+    desk.geom.View { tilt: stop.tilt, zoom: stop.zoom, turn: stop.turn, pan_x, pan_y, eye: eye_of(stop.board) }
+}
+
 fn Page.go_back(mut p: Page) -> desk.act.Answer needs { host.wire.Wire, host.wire.Server } {
     let .Some(stop) = p.trail.pop() else { return desk.act.no("there is nothing to go back to") }
     if stop.board != p.v.board { p.show(stop.board) }
-    let pan_x = stop.x - (p.v.w / 2).to_f32()
-    let pan_y = stop.y - (p.v.h / 2).to_f32()
-    p.fly(desk.geom.View { tilt: stop.tilt, zoom: stop.zoom, turn: stop.turn, pan_x, pan_y, eye: eye_of(stop.board) }, .Nothing)
+    p.fly(p.view_of(stop), .Nothing)
     if p.plane.slab_index(stop.keys).is_some() && !stop.board { p.give_keys(stop.keys) } else { p.take_keys() }
     desk.act.done()
 }
@@ -425,6 +454,7 @@ fn Page.close_app(mut p: Page, i: u64) -> desk.act.Answer needs { host.wire.Wire
         p.plane.drop_blank(i)
         p.slabs_moved()
         p.settle_hands()
+        p.settle_large()
     }
     answer
 }
@@ -432,6 +462,7 @@ fn Page.close_app(mut p: Page, i: u64) -> desk.act.Answer needs { host.wire.Wire
 /// Puts a slab with its window's corner at `x y`, or at the free place nearest to that.
 fn Page.place_app(mut p: Page, i: u64, x: i64, y: i64) -> desk.act.Answer {
     let s = p.plane.slabs[i].clone()
+    if p.plane.is_large(s.id) { return desk.act.no("it fills the view: put it back first (app.maximize)") }
     let desk_at = p.footprint()
     let to: (i64, i64) = (x, y)
     if p.plane.overlaps(s.id, x, y, s.w, s.h, desk_at) {
@@ -455,6 +486,7 @@ fn Page.place_app(mut p: Page, i: u64, x: i64, y: i64) -> desk.act.Answer {
 priv fn Page.size_app(mut p: Page, i: u64, w: i64, h: i64, from_left: bool, from_top: bool) -> desk.act.Answer needs { host.wire.Wire, host.wire.Server } {
     let s = p.plane.slabs[i].clone()
     if s.win == 0 { return desk.act.no("it has no window yet") }
+    if p.plane.is_large(s.id) { return desk.act.no("it fills the view: put it back first (app.maximize)") }
     let right = s.right ?? s.x + s.w
     let bottom = s.bottom ?? s.y + s.h
     if p.plane.overlaps(s.id, if from_left { right - w } else { s.x }, if from_top { bottom - h } else { s.y }, w, h, p.footprint()) {

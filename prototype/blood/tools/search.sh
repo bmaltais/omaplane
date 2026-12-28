@@ -166,10 +166,11 @@ press "brav"
 has search "chosen 0 [Bravo Notes] Go to | Bravo Notes (Go to) | Bravo Notes (Start)" "open before installed"
 press -k Return
 keys slab.2 "gone to it"
+# the bar over the window is part of what is looked at: half its 22 px
 middle() { last plane | sed 's/.* middle=\([^ ]*\) .*/\1/'; }
 of() { last plane | sed "s/.*| $1 [a-z]* at=\(-*[0-9]*\),\(-*[0-9]*\) size=\([0-9]*\)x\([0-9]*\) .*/\\$2/"; }
 settle
-[ "$(middle)" = "$(($(of slab.2 1) + $(of slab.2 3) / 2)),$(($(of slab.2 2) + $(of slab.2 4) / 2))" ] || fail "going there looks at $(middle)"
+[ "$(middle)" = "$(($(of slab.2 1) + $(of slab.2 3) / 2)),$(($(of slab.2 2) + $(of slab.2 4) / 2 - 11))" ] || fail "going there looks at $(middle)"
 press "echo there >$out/there.txt" -k Return
 grep -qx there "$out/there.txt" 2>/dev/null || fail "the app gone to did not get the keys"
 super_space
@@ -269,7 +270,7 @@ keys slab.6 "started while zoomed in"
 until_ "it runs" plane "slab.6 running"
 settle
 [[ "$(last plane)" == *" zoom=1.0 "* ]] || fail "a start out of sight did not fly there: $(last plane)"
-[ "$(middle)" = "$(($(of slab.6 1) + $(of slab.6 3) / 2)),$(($(of slab.6 2) + $(of slab.6 4) / 2))" ] || fail "flew to $(middle)"
+[ "$(middle)" = "$(($(of slab.6 1) + $(of slab.6 3) / 2)),$(($(of slab.6 2) + $(of slab.6 4) / 2 - 11))" ] || fail "flew to $(middle)"
 
 # what is remembered, and nothing half written beside it
 history=$XDG_STATE_HOME/omaplane/launch-history
