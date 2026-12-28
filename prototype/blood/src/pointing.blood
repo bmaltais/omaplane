@@ -1,0 +1,209 @@
+/// The pointer's shape: what it says of what lies under it (an open hand on a bar, closed while it drags, arrows
+/// on the rim turned the way that side runs, a hand on what can be pressed), and over an app what the app asks
+/// for. One answer, `look_at`, given to whoever draws the pointer.
+namespace desk.app
+
+/// What the pointer looks like. The numbers are wp_cursor_shape_device_v1's.
+@derive(Copy, std.Eq)
+pub enum Look {
+    /// The desk's choice.
+    Shape(u32)
+    /// The app's: a shape by name, its own picture, or none.
+    AppShape(u32)
+    AppPicture
+    AppHidden
+}
+
+const ARROW: u32 = 1
+const HAND: u32 = 4
+const IBEAM: u32 = 9
+const GRAB: u32 = 16
+const GRABBING: u32 = 17
+const EW: u32 = 26
+const NS: u32 = 27
+const NESW: u32 = 28
+const NWSE: u32 = 29
+const ALL_SCROLL: u32 = 32
+
+/// How often a moving cursor of an app is told it was shown, ns.
+const CURSOR_NS: u64 = 16000000
+
+/// The names of the shapes, by number: in themes, and in what `--stats` says.
+const NAMES: [str; 37] = ["default", "default", "context-menu", "help", "pointer", "progress", "wait", "cell", "crosshair", "text", "vertical-text", "alias", "copy", "move", "no-drop", "not-allowed", "grab", "grabbing", "e-resize", "n-resize", "ne-resize", "nw-resize", "s-resize", "se-resize", "sw-resize", "w-resize", "ew-resize", "ns-resize", "nesw-resize", "nwse-resize", "col-resize", "row-resize", "all-scroll", "zoom-in", "zoom-out", "dnd-ask", "all-resize"]
+
+fn shape_name(code: u32) -> str { NAMES[if code < 37 { code.to_u64() } else { 0u64 }].clone() }
+
+struct Pointing {
+    /// What the pointed app asked for (host.core.Cursor), as last read, and its own picture.
+    kind: u32 = 0
+    shape: u32 = 0
+    said: u64 = 0
+    art: desk.ffi.Art = desk.ffi.Art {}
+    /// Its cursor surface waits to be told it was shown.
+    waits: bool = false
+    /// When it is told (std.perf ns; 0: not due).
+    due: u64 = 0
+    /// What the compositor was last told: the look, the pointer's entry, the app's saying.
+    told: Option<(Look, u32, u64)> = .None
+    /// The theme, read when a picture is first needed, and its pictures by shape.
+    theme: Option<desk.ffi.Theme> = .None
+    drawn: Map<u32, desk.ffi.Art> = Map.new()
+    /// What was last printed for the checks.
+    line: str = ""
+}
+
+/// Takes in what the app under the pointer has asked for.
+fn Page.read_cursor(mut p: Page) {
+    let .Some(apps) = p.plane.apps else { return }
+    let .Some(h) = apps.take() else { return }
+    p.v.pointing.waits = h.cursor_waits()
+    if h.cursor.said != p.v.pointing.said {
+        p.v.pointing.said = h.cursor.said
+        p.v.pointing.kind = h.cursor.kind
+        p.v.pointing.shape = h.cursor.shape
+        p.v.pointing.art = desk.ffi.Art {}
+        if h.cursor.kind == host.core.CURSOR_PICTURE && h.surface_index(h.cursor.surface) is .Some(s) {
+            let w = h.surfaces[s].picture.w
+            let hgt = h.surfaces[s].picture.h
+            if w > 0 && hgt > 0 && w <= desk.ffi.MOST_ART.to_u64() && hgt <= desk.ffi.MOST_ART.to_u64() {
+                p.v.pointing.art = desk.ffi.Art {
+                    w: w.to_u32(), h: hgt.to_u32(), hot_x: h.cursor.hot_x, hot_y: h.cursor.hot_y, pixels: h.surfaces[s].picture.pixels.clone()
+                }
+            }
+        }
+    }
+    apps.put(move h)
+}
+
+/// What the app under the pointer asks for; the arrow until it has said.
+fn Page.app_look(p: Page) -> Look {
+    let kind = p.v.pointing.kind
+    if kind == host.core.CURSOR_SHAPE { .AppShape(p.v.pointing.shape) }
+    else if kind == host.core.CURSOR_HIDDEN { .AppHidden }
+    else if kind == host.core.CURSOR_PICTURE && p.v.pointing.art.w > 0 { .AppPicture }
+    else { .Shape(ARROW) }
+}
+
+/// The window position of a point of the plane.
+fn on_screen(m: [f32; 16], w: f32, h: f32, x: f32, y: f32) -> (f32, f32) {
+    let cx = m[0] * x + m[4] * y + m[12]
+    let cy = m[1] * x + m[5] * y + m[13]
+    let cw = m[3] * x + m[7] * y + m[15]
+    ((cx / cw + 1.0) * w * 0.5, (1.0 - cy / cw) * h * 0.5)
+}
+
+/// The double arrow for edges `dx dy`, as that way of the plane runs on the screen at `x y`.
+fn Page.resize_shape(p: Page, x: f32, y: f32, dx: i64, dy: i64) -> u32 {
+    let v = p.v.camera.at
+    let w = p.v.w.to_f32()
+    let h = p.v.h.to_f32()
+    let at = p.on_plane(x, y, v)
+    let m = desk.geom.view(w, h, v)
+    let a = on_screen(m, w, h, at.0, at.1)
+    let b = on_screen(m, w, h, at.0 + 20.0 * dx.to_f32(), at.1 + 20.0 * dy.to_f32())
+    let degrees = std.f32.atan2(b.1 - a.1, b.0 - a.0) * 180.0 / std.f32.PI
+    let eighth = std.f32.round(std.f32.rem_euclid(degrees, 180.0) / 45.0).to_i64() % 4
+    if eighth == 0 { EW } else if eighth == 1 { NWSE } else if eighth == 2 { NS } else { NESW }
+}
+
+/// What lies at window position `x y`, or what a held button is doing, as a pointer.
+fn Page.look_at(p: Page, x: f32, y: f32) -> Look {
+    if p.v.front.there() && !p.plane_holds() && p.front_covers(x, y) {
+        let id = p.front_pointed(x, y)
+        if id == 0 { return .Shape(ARROW) }
+        let kind = p.v.front.parts[id.to_u64() - 1].kind
+        return .Shape(if kind == desk.scene.FIELD { IBEAM } else if kind == desk.scene.ROW { HAND } else { ARROW })
+    }
+    match p.v.hands.hold {
+        .App { .. } => { return p.app_look() }
+        .Bar { win, .. } => { return .Shape(if p.plane.is_large(win) { ARROW } else { GRABBING }) }
+        .Move { .. } => { return .Shape(GRABBING) }
+        .Size { dx, dy, .. } => { return .Shape(p.resize_shape(x, y, dx, dy)) }
+        .Key { .. } => { return .Shape(HAND) }
+        .Spent => { return .Shape(ARROW) }
+        .Nothing => {}
+    }
+    match p.v.drag {
+        .Pan(_) => { return .Shape(GRABBING) }
+        .Turn(_) | .Slide(_) => { return .Shape(GRABBING) }
+        .Select(_) => { return .Shape(IBEAM) }
+        .Press(_) => { return .Shape(HAND) }
+        .Orbit(o) => { if o.going { return .Shape(ALL_SCROLL) } }
+        .Free => {}
+    }
+    match p.under(x, y) {
+        .Slab { win, spot } => match p.grab_at(win, spot) {
+            // a slab still without its window has no app to ask
+            .App => if p.plane.win_of(win) == 0 { .Shape(ARROW) } else { p.app_look() }
+            .Move => .Shape(GRAB)
+            .Size { dx, dy } => .Shape(p.resize_shape(x, y, dx, dy))
+            .Key(_) => .Shape(HAND)
+            .Nothing => .Shape(ARROW)
+        }
+        .Ground => {
+            let what = p.does(p.pointed(x, y))
+            .Shape(if what == desk.scene.TYPE { IBEAM } else if what == desk.scene.NOTHING { ARROW } else { HAND })
+        }
+    }
+}
+
+/// The picture of shape `code` in the cursor theme, at the theme's size or the next above `want`.
+fn Page.theme_art(mut p: Page, code: u32, want: u32) -> desk.ffi.Art needs { std.sys.Env, std.sys.Fs } {
+    if p.v.pointing.drawn.lookup(code) is .Some(art) { return art.clone() }
+    if p.v.pointing.theme.is_none() { p.v.pointing.theme = .Some(desk.ffi.cursor_theme()) }
+    let .Some(theme) = p.v.pointing.theme else { return desk.ffi.Art {} }
+    let size = if want == 0 { theme.size } else { want }
+    let art = match theme.art(shape_name(code), size) {
+        .Some(a) => a
+        .None => desk.ffi.Art {}
+    }
+    p.v.pointing.drawn.insert(code, art.clone())
+    art
+}
+
+/// The look in words, for the checks.
+fn Page.look_line(p: Page, look: Look) -> str {
+    match look {
+        .Shape(code) => shape_name(code)
+        .AppShape(code) => "app ${shape_name(code)}"
+        .AppPicture => "app picture ${p.v.pointing.art.w}x${p.v.pointing.art.h} hot ${p.v.pointing.art.hot_x},${p.v.pointing.art.hot_y}"
+        .AppHidden => "app hidden"
+    }
+}
+
+/// Tells the compositor the shape the pointer is to have, when that is another one than it has. Called after
+/// whatever may have changed it.
+fn Page.point_shape(mut p: Page, win: u64, stats: bool) needs { desk.ffi.Pointer, host.wire.Wire, host.wire.Server, std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let now = std.perf.now_ns()
+    if p.v.pointing.due != 0 && now >= p.v.pointing.due {
+        p.v.pointing.due = 0
+        p.plane.command(.CursorShown)
+    }
+    p.read_cursor()
+    let serial = desk.ffi.Pointer.entered(win)
+    if serial == 0 {
+        p.v.pointing.told = .None
+        return
+    }
+    let look = p.look_at(p.v.front.at[0], p.v.front.at[1])
+    let said = if look == .AppPicture { p.v.pointing.said } else { 0u64 }
+    if p.v.pointing.told is .Some(t) && t.0 == look && t.1 == serial && t.2 == said { return }
+    p.v.pointing.told = .Some((look, serial, said))
+    match look {
+        .Shape(code) | .AppShape(code) => {
+            // without wp_cursor_shape_v1 the theme's picture is ours to show
+            if !desk.ffi.Pointer.shape(win, code) { desk.ffi.Pointer.picture(win, p.theme_art(code, 0u32)) }
+        }
+        .AppPicture => {
+            desk.ffi.Pointer.picture(win, p.v.pointing.art)
+            if p.v.pointing.waits && p.v.pointing.due == 0 { p.v.pointing.due = now + CURSOR_NS }
+        }
+        .AppHidden => desk.ffi.Pointer.hide(win)
+    }
+    if !stats { return }
+    let line = p.look_line(look)
+    if line != p.v.pointing.line {
+        p.v.pointing.line = line.clone()
+        std.sys.Stdio.write_out("pointer: $line\n")?
+    }
+}

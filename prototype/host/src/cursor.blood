@@ -1,0 +1,105 @@
+/// What the app under the pointer wants the pointer to look like: a shape by name (wp_cursor_shape_v1), a
+/// picture of its own (wl_pointer.set_cursor), or nothing. Only the app the pointer is over is heard, and what
+/// it said is forgotten when the pointer goes to another app.
+namespace host.core
+
+pub const CURSOR_UNSAID: u32 = 0
+pub const CURSOR_SHAPE: u32 = 1
+pub const CURSOR_PICTURE: u32 = 2
+pub const CURSOR_HIDDEN: u32 = 3
+
+/// `shape`: wp_cursor_shape_device_v1's number. `surface`: the app's own picture, its `hot_x hot_y` on the point
+/// that is pointed at. `said` goes up with every change of any of these, the picture's pixels included.
+@derive(Copy)
+pub struct Cursor {
+    kind: u32 = 0
+    shape: u32 = 0
+    surface: u64 = 0
+    hot_x: i64 = 0
+    hot_y: i64 = 0
+    said: u64 = 0
+}
+
+fn Host.cursor_news(mut h: Host) {
+    h.cursor.said += 1
+    h.changes += 1
+}
+
+/// Whether `client` is the app the pointer is over.
+fn Host.pointed_at(h: Host, client: u64) -> bool {
+    if h.surface_index(h.pointer_on) is .Some(s) { h.surfaces[s].client == client } else { false }
+}
+
+/// The pointer has gone from one app's surfaces to another's, or to none.
+fn Host.forget_cursor(mut h: Host) {
+    h.cursor = Cursor { said: h.cursor.said, ..Cursor {} }
+    h.cursor_news()
+}
+
+/// wl_pointer.set_cursor(serial, surface, hotspot_x, hotspot_y). No surface hides the pointer.
+fn Host.set_cursor(mut h: Host, client: u64, r: host.api.Request) needs { host.wire.Wire } {
+    let surface = h.surface_named(client, r.object(1))
+    if h.surface_index(surface) is .Some(s) {
+        if h.surfaces[s].role != NONE && h.surfaces[s].role != ROLE_CURSOR {
+            h.fail_client(surface, 0u32, "a surface with another role cannot be a cursor")
+            return
+        }
+        h.surfaces[s].role = ROLE_CURSOR
+    }
+    if !h.pointed_at(client) { return }
+    h.cursor.kind = if surface == 0 { CURSOR_HIDDEN } else { CURSOR_PICTURE }
+    h.cursor.surface = surface
+    h.cursor.hot_x = r.int(2)
+    h.cursor.hot_y = r.int(3)
+    h.cursor_news()
+}
+
+/// wp_cursor_shape_manager_v1: destroy, get_pointer, get_tablet_tool_v2.
+fn Host.shape_manager_request(mut h: Host, r: host.api.Request) needs { host.wire.Wire } {
+    if r.opcode == 0 {
+        h.destroy(r.id)
+    } else {
+        let _ = h.create(r.id, host.wire.SHAPE_DEVICE, r.uint(0), 0)
+    }
+}
+
+/// wp_cursor_shape_device_v1: destroy, set_shape(serial, shape).
+fn Host.shape_request(mut h: Host, client: u64, r: host.api.Request) needs { host.wire.Wire } {
+    if r.opcode == 0 {
+        h.destroy(r.id)
+        return
+    }
+    if !h.pointed_at(client) { return }
+    let shape = r.uint(1)
+    if h.cursor.kind == CURSOR_SHAPE && h.cursor.shape == shape { return }
+    h.cursor.kind = CURSOR_SHAPE
+    h.cursor.shape = shape
+    h.cursor.surface = 0
+    h.cursor_news()
+}
+
+/// A commit of the surface that is the cursor: a new picture, or its hotspot moved by the buffer's offset.
+fn Host.cursor_commit(mut h: Host, id: u64, dx: i64, dy: i64) {
+    if h.cursor.kind != CURSOR_PICTURE || h.cursor.surface != id { return }
+    h.cursor.hot_x -= dx
+    h.cursor.hot_y -= dy
+    h.cursor_news()
+}
+
+/// The cursor's picture was shown: the app may draw the next one of a moving cursor.
+fn Host.cursor_shown(mut h: Host) needs { host.wire.Wire } {
+    let .Some(s) = h.surface_index(h.cursor.surface) else { return }
+    let now = h.millis()
+    let frames = std.mem.take(mut h.surfaces[s].frames)
+    for f in move frames {
+        // wl_callback.done, and the callback is used up
+        h.send(f, 0u32, [.Uint(now)])
+        h.destroy(f)
+    }
+}
+
+/// Whether the cursor's surface waits to be told it was shown.
+pub fn Host.cursor_waits(h: Host) -> bool {
+    if h.cursor.kind != CURSOR_PICTURE { return false }
+    if h.surface_index(h.cursor.surface) is .Some(s) { !h.surfaces[s].frames.is_empty() } else { false }
+}

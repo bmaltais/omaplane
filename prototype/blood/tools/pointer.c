@@ -48,6 +48,10 @@ int main(void) {
             zwlr_virtual_pointer_v1_button(p, now(), 0x110, WL_POINTER_BUTTON_STATE_PRESSED);
         else if (!strncmp(line, "up", 2))
             zwlr_virtual_pointer_v1_button(p, now(), 0x110, WL_POINTER_BUTTON_STATE_RELEASED);
+        else if (!strncmp(line, "rdown", 5))
+            zwlr_virtual_pointer_v1_button(p, now(), 0x111, WL_POINTER_BUTTON_STATE_PRESSED);
+        else if (!strncmp(line, "rup", 3))
+            zwlr_virtual_pointer_v1_button(p, now(), 0x111, WL_POINTER_BUTTON_STATE_RELEASED);
         else if (sscanf(line, "wheel %d", &x) == 1)
             zwlr_virtual_pointer_v1_axis(p, now(), WL_POINTER_AXIS_VERTICAL_SCROLL, wl_fixed_from_int(-15 * x));
         else if (sscanf(line, "sleep %d", &x) == 1)
