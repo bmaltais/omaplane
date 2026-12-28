@@ -24,10 +24,20 @@ shaders, no ninth storage buffer in a stage, and window, input, files and text b
 glue does not carry over. The native apps and the plane could run there; hosting Linux apps could not, except as a
 video stream from a computer. A small try (the desk in a page) fits after text and looks.
 
-**C code** (owner asked why, 2026-12-28; they want everything in Blood in the end). **The window is Blood now** (NOTES.md). Left:
-`gpu_wgpu.c` (525 lines, wgpu-native; to be written straight on Vulkan) and the test tool `tools/pointer.c` with its protocol files. It was the quick way, as in Blood's own
+**C code** (owner asked why, 2026-12-28; they want everything in Blood in the end). Today about 760 lines by hand: `gpu_wgpu.c` (525,
+wgpu-native) and `window_wayland.c` (196, libwayland), plus generated protocol files. It was the quick way, as in Blood's own
 `ui`; both libraries have C interfaces full of nested structures and callbacks. Rules from now on: no logic of ours in C, no
 new C file where Blood can call the library itself (text: call HarfBuzz and FreeType, or whatever is chosen, from Blood),
 the two files grow only by what a step needs. **Now, beside the text work (owner, 2026-12-28: "we need to try to get to pure blood code for our own code"),** in
 worktree `~/github/omaplane-blood-pure`, branch `prototype/blood-pure`: rewrite both in Blood (`extern service`, `@c_fn` for the
 callbacks), one at a time, same picture and same speed; keep C only where Blood cannot do it, and say what and why.
+
+**Graphics card: Vulkan straight from Blood, not wgpu** (agent's decision, 2026-12-28, about 75 %; cheap to undo, the wgpu
+file stays in git). Why: wgpu-native 29 cannot import another app's picture (dmabuf), so hosting apps would force the change
+later; rewriting the wgpu calls in Blood first would be thrown away; it also removes the largest library we ship and fits
+"pure Blood" and "as fast as Blood can be". Price: we own swapchain, memory and synchronisation (700 to 900 lines, estimate),
+and WGSL is turned into SPIR-V at build time (naga, the same compiler, so the picture should stay equal). WGSL stays the
+source, for a browser version. Same boundary as `c/gpu.h`. Starts when the window part is back.
+**Hosting apps** (research/blood-hosting.md on branch `research/blood-hosting`, about 60 % sure): a separate Rust process with
+Smithay passes the apps' pictures and input over a socket; Blood draws. Could later be replaced by our own server in Blood
+on libwayland-server (5,000 to 8,000 lines, estimate). Smallest try: one Chromium picture into a Blood program.
