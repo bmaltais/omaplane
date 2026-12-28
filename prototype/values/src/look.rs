@@ -4,8 +4,8 @@ use crate::sets::Set;
 use crate::settings;
 use std::path::PathBuf;
 
-/// Name and set file of each built-in, in the order of the board's keys 1 to 3.
-pub const BUILT_IN: [(&str, &str); 3] = [("Moulded", "moulded"), ("Keycaps", "keycaps"), ("Low", "low")];
+/// Name and set file of each built-in, in the order of the board's keys 1 to 4.
+pub const BUILT_IN: [(&str, &str); 4] = [("Moulded", "moulded"), ("Keycaps", "keycaps"), ("Low", "low"), ("Recessed", "recessed")];
 /// The built-in the shelf leaves out.
 pub const OFF_SHELF: &str = "Keycaps";
 pub const NAME_MAX: usize = 28;
@@ -27,7 +27,7 @@ impl Preset {
     }
 }
 
-/// The three built-in sets and the user's files.
+/// The built-in sets and the user's files.
 pub struct Store {
     pub dir: PathBuf,
     bases: Vec<(&'static str, Set)>,

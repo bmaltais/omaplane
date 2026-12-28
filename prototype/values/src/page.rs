@@ -593,7 +593,7 @@ fn header(kit: &mut Kit, canvas: Face) {
         crate::colour::ACCENTS[app.accent].0,
         if app.anim.reduced { "   reduced motion" } else { "" },
     );
-    let keys = format!("1 moulded 2 keycaps 3 low 4 yours    B settings/board/desk    N night    A accent    T tuner    X put back    Ctrl+Z undo    M motion    G glass    V velvet    Space lean    F full screen    Q close    {}", app.note);
+    let keys = format!("1 moulded 2 keycaps 3 low 4 recessed 5 yours    B settings/board/desk    N night    A accent    T tuner    X put back    Ctrl+Z undo    M motion    G glass    V velvet    Space lean    F full screen    Q close    {}", app.note);
     let on = canvas.on();
     let t = kit.text(on, &status, TEXT, 700, (24.0, 22.0), INK);
     kit.probe(on, t, "label", INK);

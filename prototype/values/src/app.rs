@@ -272,7 +272,7 @@ impl App {
         }
         changed
     }
-    /// The nth built-in (Keycaps too), then the user's first: the board's keys 1 to 4.
+    /// The nth built-in (Keycaps too), then the user's first: the board's keys 1 to 5.
     pub fn pick_nth(&mut self, i: usize) -> bool {
         let name = BUILT_IN.get(i).map(|b| b.0.to_owned()).or_else(|| self.user.get(i - BUILT_IN.len()).map(|p| p.name.clone()));
         match name {

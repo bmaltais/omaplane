@@ -63,7 +63,7 @@ pub fn knob_of(set: &Set, id: &str) -> f32 {
 /// The groove of a slider, progress bar or switch: its thickness and how far a fill keeps from its walls.
 fn track(set: &Set) -> (f32, f32) {
     let t = set.v("size", "track");
-    (t, (t * 0.19).round().clamp(2.0, (t * 0.5 - 1.0).max(1.0)))
+    (t, (t * 0.19).round().max(2.0).min((t * 0.5 - 1.0).max(1.0)))
 }
 /// The size of a switch.
 pub fn switch_size(set: &Set) -> (f32, f32) {

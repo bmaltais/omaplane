@@ -1,6 +1,7 @@
 //! Numbers for the notes: contrast from pictures drawn offscreen, the derived colours of each accent, and
 //! where on the window a thing is seen.
 use crate::app::{App, View, Way};
+use crate::look::{BUILT_IN, OFF_SHELF};
 use crate::colour::{self, ACCENTS, contrast as ratio, to_hex};
 use crate::page::{Frame, palette};
 use crate::render::Renderer;
@@ -132,9 +133,25 @@ fn pictures(app: &mut App, r: &mut Renderer, at: bool) -> String {
         .join("   ")
 }
 
+/// The ends of the ranges of the glow, the shading, the lines, the sizes and the places of the accent.
+type End = (&'static str, &'static [(&'static str, &'static str, f32)]);
+const ENDS: [End; 11] = [
+    ("glow 0", &[("glow", "day", 0.0), ("glow", "night", 0.0)]),
+    ("glow 100", &[("glow", "day", 100.0), ("glow", "night", 100.0), ("glow", "width", 32.0)]),
+    ("softness 400", &[("overall", "softness", 400.0)]),
+    ("contact 0", &[("overall", "contact", 0.0)]),
+    ("contact 200", &[("overall", "contact", 200.0)]),
+    ("lines 0", &[("ink", "recess_line", 0.0), ("ink", "edge_line", 0.0)]),
+    ("lines 200", &[("ink", "recess_line", 200.0), ("ink", "edge_line", 200.0)]),
+    ("sizes small", &[("size", "knob_w", 12.0), ("size", "knob_h", 14.0), ("size", "track", 4.0), ("size", "switch_w", 44.0), ("size", "switch_h", 18.0)]),
+    ("sizes large", &[("size", "knob_w", 32.0), ("size", "knob_h", 30.0), ("size", "track", 20.0), ("size", "switch_w", 64.0), ("size", "switch_h", 30.0)]),
+    ("accent A", &[("accent", "switch", 0.0), ("accent", "slider", 2.0), ("accent", "check", 0.0), ("knob", "line", 1.0)]),
+    ("accent B", &[("accent", "switch", 1.0), ("accent", "slider", 1.0), ("accent", "check", 1.0), ("knob", "line", 0.0)]),
+];
+
 pub fn report(app: &mut App, r: &mut Renderer, at: bool) {
     println!("Worst contrast in the pictures (the colour of the text against the ground drawn under it): board, desk, desk lined with velvet and the settings view, accent orange");
-    for set in 0..3 {
+    for set in 0..BUILT_IN.len() {
         app.pick_nth(set);
         for night in [false, true] {
             app.night = night;
@@ -144,7 +161,7 @@ pub fn report(app: &mut App, r: &mut Renderer, at: bool) {
     }
     println!("The same at the ends of the overall sliders");
     let (depth, height) = (Over::Depth, Over::LightHeight);
-    for set in 0..3 {
+    for set in 0..BUILT_IN.len() {
         app.pick_nth(set);
         let turn = Over::LightDirection;
         for (over, v) in [(depth, 0.0), (depth, 200.0), (height, 20.0), (height, 70.0), (turn, 0.0), (turn, 90.0), (turn, 180.0), (turn, 270.0)] {
@@ -155,6 +172,24 @@ pub fn report(app: &mut App, r: &mut Renderer, at: bool) {
                 let line = pictures(app, r, at);
                 println!("  {:8} {:5}  {:15} {v:>3}  {line}", app.look, if night { "night" } else { "day" }, over.key());
                 app.work.put("overall", over.key(), was);
+            }
+        }
+    }
+    println!("The same at the ends of the new ranges, the shelf's looks");
+    for set in (0..BUILT_IN.len()).filter(|&i| BUILT_IN[i].0 != OFF_SHELF) {
+        app.pick_nth(set);
+        for (name, numbers) in ENDS {
+            for night in [false, true] {
+                app.night = night;
+                let was: Vec<f32> = numbers.iter().map(|n| app.set().v(n.0, n.1)).collect();
+                for n in numbers {
+                    app.work.put(n.0, n.1, n.2);
+                }
+                let line = pictures(app, r, at);
+                println!("  {:8} {:5}  {name:14}  {line}", app.look, if night { "night" } else { "day" });
+                for (n, was) in numbers.iter().zip(was) {
+                    app.work.put(n.0, n.1, was);
+                }
             }
         }
     }
@@ -174,7 +209,8 @@ pub fn report(app: &mut App, r: &mut Renderer, at: bool) {
 /// that all of them see the same clocks of a card that is shared and changes them.
 pub fn gpu(app: &mut App, r: &mut Renderer) {
     const FRAMES: usize = 400;
-    const CASES: [(&str, bool, bool); 3] = [("everything off", false, false), ("glass", true, false), ("glass and velvet", true, true)];
+    // glow: none, the given strength, or the look's own
+    const CASES: [(&str, bool, bool, Option<f32>); 4] = [("glow off", false, false, Some(0.0)), ("glow on", false, false, Some(95.0)), ("glass", true, false, None), ("glass and velvet", true, true, None)];
     let device = r.device.clone();
     if !device.features().contains(wgpu::Features::TIMESTAMP_QUERY) {
         println!("this card gives no timestamps");
@@ -191,12 +227,14 @@ pub fn gpu(app: &mut App, r: &mut Renderer) {
     app.set_view(View::Desk);
     app.desk.playing = true;
     println!("GPU ms per frame, desk, {w}x{h}, median (p95) of {FRAMES} frames each, offscreen");
-    for i in 0..3 {
+    for i in 0..BUILT_IN.len() {
         app.pick_nth(i);
-        let mut times = [Vec::new(), Vec::new(), Vec::new()];
+        let own = app.set().v("glow", "day");
+        let mut times = [Vec::new(), Vec::new(), Vec::new(), Vec::new()];
         for n in 0..FRAMES + 30 {
             for (case, t) in CASES.iter().zip(&mut times) {
                 app.force_materials(case.1, case.2);
+                app.work.put("glow", "day", case.3.unwrap_or(own));
                 let frame = Renderer::frame(app);
                 let mut e = device.create_command_encoder(&Default::default());
                 r.draw(app, &frame, &view, (w, h), &mut e, Some(&set));

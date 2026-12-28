@@ -658,7 +658,7 @@ pub fn item(kit: &mut Kit, face: Face, what: &Item, at: (f32, f32, f32)) {
 
 /// How far an open group has come out, 0 to 1.
 fn come(kit: &mut Kit, group: &str) -> f32 {
-    let shut = kit.app.ui.shutting.iter().any(|g| *g == group);
+    let shut = kit.app.ui.shutting.contains(&group);
     let open = kit.app.ui.open.contains(&group);
     let st = if open { St::On } else { St::Rest };
     let p = kit.app.anim.value(&format!("open.{group}"), f32::from(u8::from(open)), st, &kit.set);

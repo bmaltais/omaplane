@@ -898,7 +898,7 @@ fn settings_key(app: &mut App, p: &mut Pointer, k: &Press) -> bool {
         "g" => return flip(app, "use.glass"),
         "v" => return flip(app, "use.velvet"),
         "a" => return settings::find("app.accent").is_some_and(|i| app.step_value(i, 1)),
-        "1" | "2" | "3" | "4" => return app.pick_nth(k.ch.parse::<usize>().unwrap_or(1) - 1),
+        "1" | "2" | "3" | "4" | "5" => return app.pick_nth(k.ch.parse::<usize>().unwrap_or(1) - 1),
         "b" => {
             p.drag = None;
             app.set_view(View::Board);
@@ -946,7 +946,7 @@ pub fn key(app: &mut App, p: &mut Pointer, k: &Press) -> bool {
             return nudge(app, &id, 1);
         }
         _ => match k.ch.as_str() {
-            "1" | "2" | "3" | "4" => return app.pick_nth(k.ch.parse::<usize>().unwrap_or(1) - 1),
+            "1" | "2" | "3" | "4" | "5" => return app.pick_nth(k.ch.parse::<usize>().unwrap_or(1) - 1),
             "b" => {
                 p.drag = None;
                 app.set_view(match app.view {

@@ -31,7 +31,7 @@ pub struct Args {
     pub win: (u32, u32),
 }
 
-const USAGE: &str = "values-proto [--view settings|board|desk] [--presets DIR] [--set 1-4] [--night] [--accent NAME] [--reduced] [--no-glass] [--velvet]
+const USAGE: &str = "values-proto [--view settings|board|desk] [--presets DIR] [--set 1-5] [--night] [--accent NAME] [--reduced] [--no-glass] [--velvet]
     [--over NAME=V] [--num SECTION.KEY=V] [--win WxH] [--stats] [--bench]
     settings view: [--way flat|unfold|spill|tray] [--open GROUP,GROUP] [--search TEXT] [--focus ID] [--scroll N] [--compare] [--naming TEXT]
         [--away] [--card ID|surface] [--state N] [--more] [--from X,Y] [--shutting GROUP] [--progress 0..1]
