@@ -507,11 +507,14 @@ fn stops(app: &App) -> Vec<String> {
     seen
 }
 
-/// Moves the focus `by` places; with `rows`, only to the main control of each row.
+/// Moves the focus `by` places; with `rows`, only to the main thing of each row: a setting's control, or a
+/// result's name.
 fn walk(app: &mut App, by: i32, rows: bool) -> bool {
     let mut all = stops(app);
     if rows {
-        all.retain(|id| *id == app.focus || !(id.starts_with("back.") || id.starts_with("go.")));
+        // with results below, Up from the first goes back to the field
+        let found = !app.ui.query.is_empty();
+        all.retain(|id| *id == app.focus || !(id.starts_with("back.") || id.starts_with("r.") || id == "search.clear" || (found && id.starts_with("way."))));
     }
     if all.is_empty() {
         return false;
@@ -547,7 +550,7 @@ fn leap(app: &mut App, by: i32) -> bool {
 fn adjust(app: &mut App, by: i32, big: bool) -> bool {
     let id = app.focus.clone();
     if let Some((i, _)) = setting_of(&id) {
-        if id.starts_with("go.") || id.starts_with("back.") {
+        if id.starts_with("back.") {
             return walk(app, by, false);
         }
         return match ALL[i].kind {
@@ -627,7 +630,16 @@ fn typed(app: &mut App, k: &Press) -> bool {
                 choose(app, first);
             }
         }
-        Some(NamedKey::ArrowDown) => return walk(app, 1, true),
+        Some(NamedKey::ArrowDown) => {
+            // from the search field straight into the results
+            match settings::search(&app.ui.query).first() {
+                Some(&first) if !naming => {
+                    app.focus = format!("go.{}", ALL[first].id());
+                    app.ui.reveal = true;
+                }
+                _ => return walk(app, 1, true),
+            }
+        }
         Some(NamedKey::ArrowUp) => return walk(app, -1, true),
         Some(NamedKey::Backspace | NamedKey::Delete) => {
             if naming {

@@ -4,9 +4,10 @@ use crate::sets::Set;
 use crate::settings;
 use std::path::PathBuf;
 
-/// Name and set file of each built-in. Keycaps is not on the shelf.
-pub const BUILT_IN: [(&str, &str); 3] = [("Moulded", "moulded"), ("Low", "low"), ("Keycaps", "keycaps")];
-pub const ON_SHELF: usize = 2;
+/// Name and set file of each built-in, in the order of the board's keys 1 to 3.
+pub const BUILT_IN: [(&str, &str); 3] = [("Moulded", "moulded"), ("Keycaps", "keycaps"), ("Low", "low")];
+/// The built-in the shelf leaves out.
+pub const OFF_SHELF: &str = "Keycaps";
 pub const NAME_MAX: usize = 28;
 
 #[derive(Clone, PartialEq)]

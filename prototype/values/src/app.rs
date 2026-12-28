@@ -4,7 +4,7 @@ use crate::atlas::Atlas;
 use crate::camera::{Camera, LEAN};
 use crate::colour::ACCENTS;
 use crate::curves::Curves;
-use crate::look::{self, BUILT_IN, ON_SHELF, Preset, Store};
+use crate::look::{self, BUILT_IN, OFF_SHELF, Preset, Store};
 use crate::page::Hot;
 use crate::sets::{Over, Set};
 use crate::settings::{self, ALL};
@@ -245,7 +245,7 @@ impl App {
     }
     /// What the shelf shows.
     pub fn shelf(&self) -> Vec<Preset> {
-        BUILT_IN[..ON_SHELF].iter().filter_map(|b| self.preset(b.0)).chain(self.user.iter().cloned()).collect()
+        BUILT_IN.iter().filter(|b| b.0 != OFF_SHELF).filter_map(|b| self.preset(b.0)).chain(self.user.iter().cloned()).collect()
     }
     /// The preset in use and its numbers follow `name`; the changes are dropped.
     fn take(&mut self, name: &str) {
