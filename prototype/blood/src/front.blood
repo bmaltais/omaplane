@@ -85,6 +85,15 @@ struct Front {
     icons: Icons = Icons {}
     /// Times the page was built (for the checks).
     built: u64 = 0
+    /// The right-click menu (menu.blood): the page is its, not the search's; it stays while it fades.
+    menu: Menu = Menu {}
+    /// The row last taken, by what the menu was of.
+    menu_last: Vec<(str, str)> = []
+    /// The release of a press that closed the menu is still to come.
+    eats_up: bool = false
+    eats_right_up: bool = false
+    /// Notches of the wheel not yet a row.
+    wheel: f32 = 0.0
 }
 
 fn Front.new() -> Front {
@@ -134,7 +143,7 @@ fn Front.there(f: Front) -> bool { f.shown || f.t > 0.0 }
 
 fn Front.goal(f: Front) -> f32 { if f.shown { 1.0 } else { 0.0 } }
 
-fn Front.moving(f: Front) -> bool { f.t != f.goal() || (f.there() && f.anim.moving()) }
+fn Front.moving(f: Front) -> bool { f.t != f.goal() || (f.there() && f.anim.moving()) || (f.shown && f.menu.up && f.menu.gliding()) }
 
 /// Something of it was changed that the screen does not show yet.
 fn Front.stale(f: Front) -> bool { f.moved || !f.icons.came.is_empty() || (f.there() && f.old) }
@@ -152,7 +161,8 @@ fn Page.front_place(p: Page) -> (f32, f32) {
 // What shows and hides it.
 
 fn Page.search_show(mut p: Page) needs { host.wire.Wire, host.wire.Server } {
-    if p.v.front.shown { return }
+    if p.v.front.shown && !p.v.front.menu.up { return }
+    p.v.front.menu = Menu {}
     p.v.front.shown = true
     p.v.front.used = true
     p.v.front.back = p.v.hands.keys
@@ -475,6 +485,8 @@ fn Page.front_step(mut p: Page, dt: f32) {
     if p.v.front.moving() {
         p.v.front.anim.now += dt
         if p.v.front.anim.moving() { p.v.front.old = true }
+        let seconds = if p.anim.reduced { 0.0 } else { p.look.motion.seconds(desk.anim.REST, desk.anim.ON) }
+        if p.v.front.shown && p.v.front.menu.up && p.v.front.menu.glide(dt, seconds) { p.v.front.old = true }
     }
     let goal = p.v.front.goal()
     let t = p.v.front.t
@@ -489,12 +501,20 @@ fn Page.front_step(mut p: Page, dt: f32) {
         std.f32.max(t - dt / seconds, goal)
     }
     p.v.front.moved = true
+    if p.v.front.t == 0.0 { p.v.front.menu = Menu {} }
 }
 
 /// Builds the page: solids, ink, tiles and the shaders' numbers.
 fn Page.front_build(mut p: Page) needs { desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, std.Unsafe } {
     let w = p.v.w.to_f32()
     let h = p.v.h.to_f32()
+    if p.v.front.menu.up {
+        let panel = p.menu_build(w, h)
+        p.v.front.parts.clear()
+        p.v.front.layout = desk.scene.SearchLayout { panel, field: panel, list: panel, seen: 0, count: 0 }
+        p.front_numbers(w, h)
+        return
+    }
     let layout = desk.scene.search_layout(w, h, p.v.front.entries.len())
     p.v.front.layout = layout
     // a window made smaller may see fewer rows
@@ -528,7 +548,14 @@ fn Page.front_build(mut p: Page) needs { desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, 
         p.v.front.scene.front_ink(mut p.text, look, p.v.front.parts, p.plane.model, seat, p.v.front.query)
     }
     p.v.front.scene.shade(look, w, h)
-    desk.palette.globals(mut p.v.front.globals, look, p.night, desk.colour.accent(p.accent, p.own, p.night), w, h, view, p.v.front.scene.sheets.len())
+    p.front_numbers(w, h)
+}
+
+/// The shaders' numbers of a page just built.
+fn Page.front_numbers(mut p: Page, w: f32, h: f32) {
+    let accent = desk.colour.accent(p.accent, p.own, p.night)
+    desk.palette.globals(mut p.v.front.globals, p.look, p.night, accent, w, h, front_view(), p.v.front.scene.sheets.len())
+    desk.palette.sections(mut p.v.front.globals, p.night, accent, p.settings.habit.tint / 100.0)
     p.v.front.old = false
     p.v.front.unsent = true
     p.v.front.built += 1
@@ -543,6 +570,21 @@ fn quad(mut out: Vec<desk.ffi.FrontVertex>, w: f32, h: f32, r: desk.geom.Rect, a
         let y = ys[corner.1]
         out.push(desk.ffi.FrontVertex { a: [x / w * 2.0 - 1.0, 1.0 - y / h * 2.0, at[corner.0 * 2], at[corner.1 * 2 + 1]], b })
     }
+}
+
+/// The quad of one soft shadow under `r`: a rounded box, or a slice of a ring (front.wgsl tells them apart by
+/// the sign of the first number, and reads the slice's strength out of the second's fraction).
+fn shadow_quad(mut out: Vec<desk.ffi.FrontVertex>, w: f32, h: f32, r: desk.geom.Rect, radius: f32, slice: Option<desk.scene.Sector>, strength: f32) {
+    let over = r.grow(70.0)
+    let hw = over.w * 0.5
+    let hh = over.h * 0.5
+    let b: [f32; 4] = if slice is .Some(s) {
+        let half = (s.to - s.from) * 0.5
+        [-s.outer, std.f32.floor(s.inner) + strength, desk.scene.about(s.from + half), half]
+    } else {
+        [r.w * 0.5, r.h * 0.5, radius, strength]
+    }
+    quad(mut out, w, h, over, [-hw, -hh, hw, hh], b)
 }
 
 /// The layer's page and its place go to the card. `plane_changed`: the plane is being sent anew too.
@@ -565,16 +607,24 @@ fn Page.front_send(mut p: Page, g: u64, plane_changed: bool) needs { desk.ffi.Fr
     let shown = p.v.front.t > 0.0
     let quads: Vec<desk.ffi.FrontVertex> = []
     let icons: u32 = 0
+    let shadows: u32 = 0
     if shown {
         let w = p.v.w.to_f32()
         let h = p.v.h.to_f32()
-        let panel = p.v.front.layout.panel
-        let below = desk.geom.rect(panel.x, panel.y + place.1, panel.w, panel.h)
-        let radius = std.f32.max(std.f32.min(p.look.parts.panel_radius, below.half_least()), 0.0)
-        let over = below.grow(70.0)
-        let hw = over.w * 0.5
-        let hh = over.h * 0.5
-        quad(mut quads, w, h, over, [-hw, -hh, hw, hh], [below.w * 0.5, below.h * 0.5, radius, if p.night { SHADOW_NIGHT } else { SHADOW_DAY }])
+        let strength = if p.night { SHADOW_NIGHT } else { SHADOW_DAY }
+        if p.v.front.menu.up {
+            for piece in p.v.front.menu.drawn.shades {
+                let r = desk.geom.rect(piece.r.x, piece.r.y + place.1, piece.r.w, piece.r.h)
+                shadow_quad(mut quads, w, h, r, piece.radius, piece.slice, strength)
+                shadows += 1
+            }
+        } else {
+            let panel = p.v.front.layout.panel
+            let below = desk.geom.rect(panel.x, panel.y + place.1, panel.w, panel.h)
+            let radius = std.f32.max(std.f32.min(p.look.parts.panel_radius, below.half_least()), 0.0)
+            shadow_quad(mut quads, w, h, below, radius, .None, strength)
+            shadows = 1
+        }
         let side = desk.ffi.ICON_PX.to_f32()
         for part in p.v.front.parts {
             if part.kind != desk.scene.ROW || part.icon == 0 { continue }
@@ -589,7 +639,7 @@ fn Page.front_send(mut p: Page, g: u64, plane_changed: bool) needs { desk.ffi.Fr
     }
     let points = p.point_quads(g, mut quads)
     p.v.pointing.sent = points > 0
-    desk.ffi.Front.frame(g, desk.ffi.FrontFrame { shown: shown || points > 0, plane_changed, dy: place.1, seen: place.0, shadows: if shown { 1 } else { 0 }, icons, layer: shown, points }, quads)
+    desk.ffi.Front.frame(g, desk.ffi.FrontFrame { shown: shown || points > 0, plane_changed, dy: place.1, seen: place.0, shadows, icons, layer: shown, points }, quads)
     p.v.front.moved = false
 }
 
