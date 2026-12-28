@@ -45,8 +45,8 @@ impl Item {
         match self {
             Item::Head(_, false) => 36.0,
             Item::Head(_, true) => 28.0,
-            Item::Face(_, false) => 72.0,
-            Item::Face(_, true) => 46.0,
+            Item::Face(g, low) if is_low(g, *low) => 46.0,
+            Item::Face(..) => 72.0,
             Item::Row(..) => 32.0,
             Item::Crumbs(_) => 34.0,
             Item::Found(_) => 54.0,
@@ -56,6 +56,10 @@ impl Item {
     }
 }
 
+/// Whether a group's face is the low one: of a group within a group, with room for its one control.
+fn is_low(group: &str, within: bool) -> bool {
+    within && face_of(group, within).len() < 2
+}
 /// The controls a group's face carries: a group inside an open one leaves out what that one's face shows.
 fn face_of(group: &str, low: bool) -> Vec<&'static str> {
     let g = settings::group(group);
@@ -540,7 +544,7 @@ fn head(kit: &mut Kit, face: Face, group: &str, sub: bool, (x, y, w): (f32, f32,
 /// A group's face: a low card with its name and its one or two most used controls.
 fn card(kit: &mut Kit, under: Face, group: &'static str, low: bool, (x, y, w): (f32, f32, f32)) {
     let g = settings::group(group);
-    let h = if low { 42.0 } else { 66.0 };
+    let h = if is_low(group, low) { 42.0 } else { 66.0 };
     let r = Rect::new(x, y + 2.0, w, h);
     let flat = kit.app.ui.way == Way::Flat;
     let open = !flat && kit.app.ui.open.contains(&group);
