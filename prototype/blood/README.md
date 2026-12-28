@@ -31,14 +31,18 @@ $blood new /tmp/hello && cd /tmp/hello && $blood build hello.main -o hello && ./
 
 ## Run
 
-Run from `prototype/blood` (or say `--values DIR`).
+```sh
+prototype/blood/start.sh            # builds and opens the desk; B shows the board (start.sh --view board)
+```
+
+The rest from `prototype/blood` (or say `--values DIR`).
 
 ```sh
 build/desk --shot desk.png [OPTIONS]                              # offscreen
 tools/validate.sh build/desk --shot desk.png                       # with the Vulkan validation layer
 tools/headless.sh build/desk                                       # the window, in a hidden sway only
 ~/.local/share/omaplane-blood/blood/blood test                     # the Wayland and Vulkan declarations against C
-tools/check.sh                                                     # everything, about a minute (needs ../values built)
+tools/check.sh                                                     # everything, under a minute (needs ../values built)
 RUST=/path/to/values-proto tools/compare.sh                        # against the Rust pictures
 tools/alive.sh                                                     # the window, by injected keys and pointer
 tools/speed.sh                                                     # Rust against Blood, about six minutes
@@ -54,25 +58,32 @@ The settings have no panel yet; these try them (`src/cli.blood` lists them all),
 build/desk --find "softer shadow"                        # ids, best first
 build/desk --change key.rest=10 --state --save "Mine"    # in VALUES/presets, the Rust's folder (--presets DIR)
 build/desk --preset Mine --shot desk.png
-RUST=/path/to/values-proto tools/settings.sh             # all of it against the Rust, about 15 s
+tools/settings.sh                                        # all of it against the Rust, about 25 s
 ```
 
-In the window: drag a dial or turn the wheel on it; `Tab`, `Shift+Tab`, arrows (`Shift`: 5 steps), `Enter`;
-`Space` lean, `I` `K` tilt, `E` `R` turn 15° (`Shift`: 5°), right drag or `Ctrl` and left drag turns (across) and
-leans (up and down), `O` `L` or `Ctrl` and the wheel zoom, drag bare canvas or `Ctrl` and arrows to pan,
-`Ctrl+0` home, `Esc` straight down; `1` to `4` look, `N` night, `A` accent, `M` reduced motion, `G` glass, `V`
-velvet, `B` board or desk, `F` full screen, `Q` close. In the board's text field letters type; arrows, `Home`, `End`
-move (`Shift` selects), `Backspace`, `Delete`, `Ctrl` and `A C X V` (its own clipboard). With `--stats` each picture
-handed to the screen prints `frame N` and what changed.
+In the window:
+
+- **Parts:** drag a dial or a slider or turn the wheel on it, click the rest; `Tab`, `Shift+Tab`, arrows (`Shift`: 5
+  steps), `Enter`.
+- **View:** `Space` lean, `I` `K` tilt, `E` `R` turn 15° (`Shift`: 5°), right drag or `Ctrl` and left drag turns
+  (across) and leans (up and down), `O` `L` or `Ctrl` and the wheel zoom, drag bare canvas or `Ctrl` and arrows to
+  pan, `Esc` straight down, `Ctrl+0` home.
+- **Settings:** `1` to `4` look, `N` night, `A` accent, `M` reduced motion, `G` glass, `V` velvet. `Z` or `Ctrl+Z`
+  undoes a change of these (or of `--change`), `Ctrl+Shift+Z` or `Ctrl+Y` does it again.
+- **Window:** `B` board or desk (the other page starts straight), `F` full screen, `Q` close.
+- **The board's text field** takes every letter (none of the keys above); arrows, `Home`, `End` move (`Shift`
+  selects), `Backspace`, `Delete`, `Ctrl` and `A C X V` (its own clipboard).
+
+With `--stats` each picture handed to the screen prints `frame N` and what changed.
 
 ## Layout
 
 | File | What |
 |---|---|
 | `src/settings.blood` | the one table of settings: ids, words, ranges, groups; search |
-| `src/sets.blood`, `look.blood` | a set file into its numbers; those into one struct of resolved numbers |
+| `src/sets.blood`, `look.blood`, `look_parts.blood` | a set file into its numbers; those into one struct of resolved numbers |
 | `src/presets.blood` | your presets' files: a built-in and what differs, the same as the Rust's |
-| `src/editor.blood` | the settings as you have them: `edit`, drags, undo, put back, compare, habits |
+| `src/editor.blood` | the settings as you have them: `edit`, drags, undo, put back, compare, habits; the page keeps it |
 | `src/cli.blood` | those from the command line, until there is a panel |
 | `tools/settings.sh`, `settings-oracle.rs` | the settings held against the Rust's own source |
 | `src/anim.blood` | movement between states |

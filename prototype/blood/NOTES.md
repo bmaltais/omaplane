@@ -6,17 +6,17 @@
 - The board (`B`, `--view board`) is drawn with every part and state, and its live parts work by pointer and keys.
   A page is a list of `Part`s; the desk uses the same ones. The values are the program's (`Model`); hover, press,
   focus, camera and size are one view's (`Seat`, `Viewer`), so several windows could show one scene.
-- `tools/check.sh`: everything by one command, about a minute: tests, check, lint, `compare.sh` and `alive.sh`.
-- `tools/compare.sh`, board (18 cases): without lettering at most 1 of 255 (one pixel 3 to 11 apart in the velvet
-  and Keycaps cases). With lettering, at rest, labels differ as on the desk (a few hundred pixels more than 1 apart).
-  The sample "focused" tab's ring is masked: the Rust's stays where an unlifted tab would be.
-- `tools/compare.sh` (26 desk cases against the Rust at 1920x1080: looks, accents, materials, pointed, pressed, focused,
-  leaning 32° and -20°, zoom 50, 150 and 300 %): without lettering at most 1 of 255 apart (2 at 300 %). With
-  lettering the lean and zoom pictures are 1 to 2 apart (all outlines); at rest up to 32 pixels are more than 2
-  apart, in the dot of "i" and the title line. The line of keys is left out: the programs name different keys.
-- `tools/alive.sh` (injected keys and pointer, seven hidden sways side by side): every key, hits and drags at rest,
-  leaning, zoomed and panned, window pictures equal to the offscreen ones, no frame and no CPU tick once settled,
-  memory steady, another size, close; on the board each kind of part by pointer and by keys, and text editing.
+- Settings (step 5 without its panel) and turning the view are in. The window keeps the settings' editor, so looks,
+  night, accent, motion, glass and velvet are undone and done again (keys as the Rust's).
+- `tools/check.sh`: tests, check, lint, `compare.sh` and `alive.sh`, about 50 s. `tools/settings.sh`: about 25 s.
+- `tools/compare.sh` (26 desk and 18 board cases against the Rust at 1920x1080): without lettering at most 1 of 255
+  apart (2 at 300 %), but for one edge sample on a rounded corner of the board (3 to 11 of 255; Keycaps and velvet).
+  With lettering what differs is in the letters: at rest the dot of "i" (desk: under 30 pixels more than 2 apart;
+  board: about 350); leaning and zoomed 1 to 2 apart. Left out: the line of keys (the programs name different keys)
+  and the ring of the board's sample "focused" tab (the Rust's stays where an unlifted tab would be).
+- `tools/alive.sh` (injected keys and pointer, eleven hidden sways side by side): every key, hits and drags at rest,
+  leaning, zoomed, panned and turned, on desk and board, text editing, undo, window pictures equal to the offscreen
+  ones, no frame and no CPU tick once settled, memory steady, another size, close.
 - Movement cannot be compared as pictures (the Rust cannot be stopped at a time): the curve, the times and an
   interrupted movement are tested against the Rust's numbers (`src/anim_tests.blood`).
 
@@ -53,8 +53,9 @@ they stay put for the viewer and shadows fall to the lower right at every turn.
 - `E` `R`: 15° (`Shift` 5°); held, six such steps a second, never more than two ahead (reduced motion: the same, in jumps). `Ctrl+0` undoes the turn
   the short way; `Esc` and `Space` keep it.
 - Not at turn 0, all text is outlines. Turn 0 is pixel for pixel as before, but for the line of keys.
+- A held arrow of a slider or dial repeats; a held `Z` or `Ctrl+Z` does not.
 - The title and keys are part of the plane and turn away with it. A line fixed to the window is a later
-  decision.
+  decision. `B` shows the other page straight, not turned.
 - Not judged by a person: the drag's direction and speed, held keys, text at 45° (Slug's coverage width grows
   by up to 1.4 there, so edges are a little softer). No touchpad, and not on Hyprland.
 
@@ -66,9 +67,10 @@ they stay put for the viewer and shadows fall to the lower right at every turn.
   after a change of a setting.
 - Picking a look sets its own materials again, as in the Rust; after G or V the title says `(changed)`.
   `--no-glass` and `--velvet` are not changes, as there.
-- Left out: the settings' panel, the tuner, your own presets' key (5), X (put back). On the board: the cards and menus
-  only as drawn (a press chooses a menu item; nothing opens or closes); the system clipboard, input methods and
-  dead keys in the field; a held key repeats, double click and `Ctrl` with arrows by words are not there.
+- Left out: the settings' panel, the tuner, your own presets' key (5), X (put back), the editor's messages in the
+  window. On the board: the cards and menus only as drawn (a
+  press chooses a menu item; nothing opens or closes); the system clipboard, input methods and dead keys in the
+  field, double click and `Ctrl` with arrows by words.
 - Only the parts that move are tweened (`src/anim.blood`); the solid layer is rebuilt each frame of a movement,
   a lean rebuilds tiles and globals, a zoom past 100 % also the meshes (finer curves).
 - Design, not translation (these would help the Rust too): two layers, so a drag rebuilds and sends only
@@ -163,8 +165,8 @@ Gaps and surprises met (none needed more than a small way round; nothing reporte
 
 ## Not verified
 
-- A person has not used the window: not the feel, the key repeat on their keyboard, a real wheel or touchpad.
-  Nothing ran on Hyprland; full screen off and on was only seen in sway.
+- A person has not used this version's window: not the feel, the key repeat on their keyboard, a real wheel or
+  touchpad. Nothing ran on Hyprland; full screen off and on was only seen in sway.
 - The speed figures: provisional, from before movement and lean (no speed work was done).
 - Scale other than 1, a lost or outdated surface; text on a real screen or with other fonts or FreeType.
 
