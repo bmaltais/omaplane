@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# the parts are run by name (window.sh); BAR_AT and its like are two words, x and y
+# shellcheck disable=SC2329,SC2086
 # The title bar and the app that fills the view, in hidden sways. Pictures and logs go to OUT.
 #   tools/bar.sh [OUT]
 # drag: by the bar (straight and leaning, turned), double click and the key there and back, the neighbour.
@@ -6,6 +8,7 @@
 # ends: an app that fills the view exits, is closed by its key, or is killed.
 # asks: an app that asks by itself (tools/asker.py), and where Backspace goes.
 set -euo pipefail
+# shellcheck source=window.sh
 source "$(dirname "$0")/window.sh"
 
 entries() {

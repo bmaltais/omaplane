@@ -68,6 +68,7 @@ green() { colour '#00ff00'; }
 
 # the rogue client and the churn have their own start
 case $part in rules | churn | greedy)
+  # shellcheck source=card_rogue.sh
   source tools/card_rogue.sh
   # shellcheck disable=SC2317  # reached: card_rogue.sh returns
   exit "$failed"
