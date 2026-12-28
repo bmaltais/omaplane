@@ -9,7 +9,7 @@
 
 enum { GLOBALS, ELEMS, INKS, CURVES, BANDS, SURFS, CELLS, NEAR, COVERS, VERTS, INDEX, BUFFERS };
 static uint64_t CAP[BUFFERS] = {
-    54 * 16, 2048 * 48, 32768 * 128, 16, 16, 8 * 144, (1 << 14) * 8, (1 << 18) * 4, 255 * 32,
+    54 * 16, 2048 * 48, 32768 * 128, 16 << 20, 16 << 20, 8 * 144, (1 << 14) * 8, (1 << 18) * 4, 255 * 32,
     (1 << 20) * 32, (1 << 23) * 4,
 };
 
@@ -37,6 +37,7 @@ struct OmpGpu {
     WGPURenderPipeline solid, ink;
     WGPUBindGroup bind;
     WGPUBuffer buf[BUFFERS], readback;
+    WGPUTexture atlas[2]; /* coverage, colour */
     /* still: the solid layer kept as a finished picture, its depth in `depth`, for frames where only ink changed */
     WGPUTexture msaa, depth, off, still;
     WGPUTextureView msaa_view, depth_view, off_view, still_view;
@@ -252,14 +253,16 @@ uint64_t omp_gpu_open(const uint8_t *common, size_t common_n, const uint8_t *sur
         g->buf[i] = wgpuDeviceCreateBuffer(g->device, &b);
     }
 
-    /* text is not ported yet: the atlas textures the ink shader binds are empty */
     WGPUTextureDescriptor t = WGPU_TEXTURE_DESCRIPTOR_INIT;
-    t.size = (WGPUExtent3D){4, 4, 1};
     t.usage = WGPUTextureUsage_TextureBinding | WGPUTextureUsage_CopyDst;
-    t.format = WGPUTextureFormat_R8Unorm;
-    WGPUTextureView mask = wgpuTextureCreateView(wgpuDeviceCreateTexture(g->device, &t), NULL);
-    t.format = WGPUTextureFormat_RGBA8Unorm;
-    WGPUTextureView colour = wgpuTextureCreateView(wgpuDeviceCreateTexture(g->device, &t), NULL);
+    t.mipLevelCount = 3;
+    WGPUTextureView atlas[2];
+    for (int i = 0; i < 2; i++) {
+        t.size = (WGPUExtent3D){i ? 1024 : 2048, i ? 1024 : 2048, 1};
+        t.format = i ? WGPUTextureFormat_RGBA8Unorm : WGPUTextureFormat_R8Unorm;
+        g->atlas[i] = wgpuDeviceCreateTexture(g->device, &t);
+        atlas[i] = wgpuTextureCreateView(g->atlas[i], NULL);
+    }
     WGPUSamplerDescriptor sd = WGPU_SAMPLER_DESCRIPTOR_INIT;
     sd.magFilter = sd.minFilter = WGPUFilterMode_Linear;
     sd.mipmapFilter = WGPUMipmapFilterMode_Linear;
@@ -285,7 +288,7 @@ uint64_t omp_gpu_open(const uint8_t *common, size_t common_n, const uint8_t *sur
         } else {
             le[i].texture.sampleType = WGPUTextureSampleType_Float;
             le[i].texture.viewDimension = WGPUTextureViewDimension_2D;
-            be[i].textureView = AT[i] == -1 ? mask : colour;
+            be[i].textureView = atlas[AT[i] == -1 ? 0 : 1];
         }
     }
     WGPUBindGroupLayoutDescriptor bld = WGPU_BIND_GROUP_LAYOUT_DESCRIPTOR_INIT;
@@ -345,6 +348,28 @@ void omp_gpu_ink(uint64_t h, const void *inks, size_t n) {
     put(g, INKS, inks, n * 128);
     g->n_ink = (uint32_t)n;
 }
+
+void omp_gpu_atlas(uint64_t h, uint32_t which, uint32_t level, uint32_t x, uint32_t y, uint32_t w, uint32_t hh,
+                   const uint8_t *pixels, size_t n) {
+    OmpGpu *g = G(h);
+    WGPUTexelCopyTextureInfo to = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
+    to.texture = g->atlas[which != 0];
+    to.mipLevel = level;
+    to.origin = (WGPUOrigin3D){x, y, 0};
+    WGPUTexelCopyBufferLayout rows = {.offset = 0, .bytesPerRow = w * (which ? 4 : 1), .rowsPerImage = hh};
+    WGPUExtent3D size = {w, hh, 1};
+    wgpuQueueWriteTexture(g->queue, &to, pixels, n, &rows, &size);
+}
+/* text's outlines only feed the ink: not put(), which would draw the solid layer again */
+static void append(OmpGpu *g, int which, uint32_t at, const void *data, size_t n) {
+    if (((uint64_t)at + n) * 4 > CAP[which]) {
+        fprintf(stderr, "the outlines do not fit buffer %d\n", which);
+        exit(3);
+    }
+    if (n) wgpuQueueWriteBuffer(g->queue, g->buf[which], (uint64_t)at * 4, data, n * 4);
+}
+void omp_gpu_curves(uint64_t g, uint32_t at, const float *data, size_t n) { append(G(g), CURVES, at, data, n); }
+void omp_gpu_bands(uint64_t g, uint32_t at, const uint32_t *data, size_t n) { append(G(g), BANDS, at, data, n); }
 
 enum { SOLID = 1, INK = 2, KEEP = 4, OVER = 8 }; /* KEEP: store for later; OVER: onto what is there */
 enum { FIRST = 1, LAST = 2 };                  /* which of the frame's two timestamps the pass writes */
