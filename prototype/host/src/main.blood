@@ -1,0 +1,81 @@
+/// host [--socket NAME]
+///
+/// The app host with a stand-in for the drawer: it opens a Wayland socket of its own in XDG_RUNTIME_DIR and
+/// takes commands on standard input, one a line, each answered by one line:
+///   wait N            until N windows have a picture          list
+///   shot WIN FILE     the window's picture into a PNG         settle
+///   motion WIN X Y    button CODE down|up    wheel DX DY      key CODE down|up
+///   focus WIN         resize WIN W H         close WIN        quit
+/// Codes are evdev's (button 272 is the left one). With no command it sleeps, and so does every app that waits
+/// for its picture to be taken.
+namespace host.app
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    provide { std.Unsafe } {
+        provide { host.wire.Native } {
+            try { run()? } catch {
+                std.sys.IoError { .. } => {
+                    std.sys.Stdio.eprintln("host: could not read or write")
+                    1u8
+                }
+            }
+        }
+    }
+}
+
+/// The server's handles; its state is in a box that libwayland's callbacks take it from.
+@derive(Copy)
+struct Run { display: u64, boxes: host.wire.Boxes }
+
+fn run() -> u8 needs { std.sys.Env, std.sys.Stdio, std.sys.Fs, host.wire.Server, host.wire.Wire } fails { std.sys.IoError } {
+    let socket: str = "omaplane-host"
+    if std.sys.Env.arg(1u64) is .Some(a) && a == "--socket" {
+        if std.sys.Env.arg(2u64) is .Some(name) { socket = name }
+    }
+    let keyboard = host.wire.Server.keyboard()
+    if keyboard.0 == 0 {
+        std.sys.Stdio.eprintln("host: no keymap")
+        return 1
+    }
+    let gone = std.hot.box_new(host.wire.Gone { ids: [] })
+    let xkb = keyboard.0
+    let text: str = keyboard.1.clone()
+    let state = std.hot.box_new(host.core.Host.new(host.wire.Boxes { state: 0u64, gone }, xkb, move text))
+    let boxes = host.wire.Boxes { state, gone }
+    // the state makes objects, so it has to know its own box
+    std.hot.with_box_mut<host.core.Host, ()>(state, { (mut h: host.core.Host) -> () => { h.boxes = boxes } })
+    let display = host.wire.Server.open(boxes, socket)
+    if display == 0 {
+        std.sys.Stdio.eprintln("host: cannot listen on $socket in XDG_RUNTIME_DIR")
+        return 1
+    }
+    std.sys.Stdio.write_out("ready $socket\n")?
+    let run = Run { display, boxes }
+    let pending: Vec<u8> = []
+    let done = false
+    while !done {
+        if !host.wire.Server.pump(display, true, -1i32) {
+            run.settle_gone()
+            continue
+        }
+        let got = host.wire.Server.input()
+        if got.is_empty() { break }
+        for byte in got {
+            if byte != 10u8 {
+                if pending.len() < 1024 { pending.push(byte) }
+                continue
+            }
+            let line = try { std.text.from_utf8(std.mem.take(mut pending))? } catch { std.Malformed { .. } => "?" }
+            let words = line.split(" ")
+            if words[0] == "quit" {
+                done = true
+                std.sys.Stdio.write_out("ok\n")?
+                break
+            }
+            let reply = run.command(words)
+            std.sys.Stdio.write_out("$reply\n")?
+        }
+    }
+    host.wire.Server.close(display)
+    0
+}

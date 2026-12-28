@@ -1,0 +1,157 @@
+/// The stand-in drawer: runs one command and flattens a window's layers into a PNG.
+namespace host.app
+
+/// Takes the state out of its box, calls into it, puts it back. Never held across `pump`.
+fn Run.apply(r: Run, c: host.api.Command) needs { host.wire.Wire } {
+    if std.hot.try_box_take<host.core.Host>(r.boxes.state) is .Some(h) {
+        h.apply_command(c)
+        let _ = std.hot.try_box_put(r.boxes.state, move h)
+    }
+}
+
+fn Run.settle_gone(r: Run) needs { host.wire.Wire } {
+    if std.hot.try_box_take<host.core.Host>(r.boxes.state) is .Some(h) {
+        h.settle_gone()
+        let _ = std.hot.try_box_put(r.boxes.state, move h)
+    }
+}
+
+/// Handles the apps for `ms`.
+fn Run.wait(r: Run, ms: u64) needs { host.wire.Server, host.wire.Wire } {
+    let until = std.perf.now_ns() + ms * 1000000
+    while true {
+        let now = std.perf.now_ns()
+        if now >= until { break }
+        let _ = host.wire.Server.pump(r.display, false, ((until - now) / 1000000 + 1).to_u32().to_i32())
+        r.settle_gone()
+    }
+}
+
+fn Run.commits(r: Run) -> u64 {
+    std.hot.with_box<host.core.Host, u64>(r.boxes.state, { (h: host.core.Host) -> u64 => h.commits })
+}
+
+fn Run.mapped(r: Run) -> u64 {
+    std.hot.with_box<host.core.Host, u64>(r.boxes.state, { (h: host.core.Host) -> u64 => h.mapped_windows() })
+}
+
+/// Takes the pictures of every window until the apps have nothing new to show: none for 150 ms, 3 s at most.
+fn Run.settle(r: Run) needs { host.wire.Server, host.wire.Wire } {
+    for _turn in 0..20 {
+        let before = r.commits()
+        let wins = std.hot.with_box<host.core.Host, Vec<u32>>(r.boxes.state, { (h: host.core.Host) -> Vec<u32> => h.window_numbers() })
+        for win in wins { r.apply(.Taken { win }) }
+        r.wait(150u64)
+        if r.commits() == before { break }
+    }
+}
+
+fn number(words: Vec<str>, i: u64) -> i64 {
+    if i >= words.len() { return 0 }
+    try { std.num.parse_i64(words[i])? } catch {
+        std.Malformed { .. } => 0i64
+        std.Overflow { .. } => 0i64
+    }
+}
+
+fn Run.command(r: Run, words: Vec<str>) -> str needs { std.sys.Fs, host.wire.Server, host.wire.Wire } {
+    let what: str = words[0].clone()
+    let a = std.num.clamp(number(words, 1), -100000i64, 100000i64)
+    let b = std.num.clamp(number(words, 2), -100000i64, 100000i64)
+    let c = std.num.clamp(number(words, 3), -100000i64, 100000i64)
+    let win = std.num.max(a, 0i64).to_u64().to_u32()
+    let down = words.len() > 2 && words[2] == "down"
+    if what == "wait" {
+        for _turn in 0..100 {
+            if r.mapped() >= win.to_u64() { break }
+            r.wait(50u64)
+        }
+        if r.mapped() < win.to_u64() { return "err no window" }
+        r.settle()
+    } else if what == "settle" {
+        r.settle()
+    } else if what == "list" {
+        r.settle_gone()
+        return std.hot.with_box<host.core.Host, str>(r.boxes.state, { (h: host.core.Host) -> str => h.describe() })
+    } else if what == "shot" {
+        if words.len() < 3 { return "err shot WIN FILE" }
+        r.settle()
+        let shot = std.hot.with_box<host.core.Host, Shot>(r.boxes.state, { (h: host.core.Host) -> Shot => flatten(h, win) })
+        if shot.w == 0 { return "err no picture" }
+        let w = shot.w
+        let h = shot.h
+        let layers = shot.layers
+        let picture = image.Image { w: w.to_u32(), h: h.to_u32(), pixels: shot.rgba.clone() }
+        let written = try {
+            std.sys.Fs.write(words[2].clone(), image.png.encode(picture)?)?
+            true
+        } catch {
+            _ => false
+        }
+        if !written { return "err cannot write" }
+        return "ok ${w}x${h} layers=$layers"
+    } else if what == "motion" {
+        r.apply(.Motion { win, x: b.to_f32(), y: c.to_f32() })
+    } else if what == "button" {
+        r.apply(.Button { code: win, down })
+    } else if what == "wheel" {
+        r.apply(.Wheel { dx: a.to_i32(), dy: b.to_i32() })
+    } else if what == "key" {
+        r.apply(.Key { code: win, down })
+    } else if what == "focus" {
+        r.apply(.Focus { win })
+    } else if what == "resize" {
+        r.apply(.Resize { win, w: std.num.max(b, 0i64).to_u64().to_u32(), h: std.num.max(c, 0i64).to_u64().to_u32() })
+    } else if what == "close" {
+        r.apply(.Close { win })
+    } else {
+        return "err unknown command"
+    }
+    // let the events go out, and whatever the apps answer at once come in
+    r.wait(10u64)
+    "ok"
+}
+
+struct Shot { w: u64 = 0, h: u64 = 0, layers: u64 = 0, rgba: Vec<u8> = [] }
+
+/// The window's layers drawn over each other: `b g r a` premultiplied in, straight `r g b a` out.
+fn flatten(h: host.core.Host, win: u32) -> Shot {
+    let scene = h.scene(win)
+    let w = scene.w
+    let hgt = scene.h
+    if w == 0 || hgt == 0 { return Shot {} }
+    let out: Vec<u8> = Vec.filled(w * hgt * 4, 0u8)
+    for layer in scene.layers {
+        let .Some(s) = h.surface_index(layer.surface) else { continue }
+        let scale = h.surfaces[s].scale.to_u64()
+        let pw = h.surfaces[s].picture.w
+        let px: [u8] = h.surfaces[s].picture.pixels
+        let left = layer.x - scene.x
+        let top = layer.y - scene.y
+        for row in 0..layer.h {
+            let y = top + row.to_i64()
+            if y < 0 || y >= hgt.to_i64() { continue }
+            for col in 0..layer.w {
+                let x = left + col.to_i64()
+                if x < 0 || x >= w.to_i64() { continue }
+                let from = (row * scale * pw + col * scale) * 4
+                let to = (y.to_u64() * w + x.to_u64()) * 4
+                let keep = 255 - px[from + 3].to_u32()
+                for k in 0..4u64 {
+                    // blue and red change places
+                    let at = if k == 0 { 2u64 } else if k == 2 { 0u64 } else { k }
+                    let v = px[from + at].to_u32() + out[to + k].to_u32() * keep / 255
+                    out[to + k] = std.num.min(v, 255u32).to_u8()
+                }
+            }
+        }
+    }
+    // the PNG wants colour not multiplied by alpha
+    for i in 0..w * hgt {
+        let alpha = out[i * 4 + 3].to_u32()
+        if alpha != 0 && alpha != 255 {
+            for k in 0..3u64 { out[i * 4 + k] = std.num.min(out[i * 4 + k].to_u32() * 255 / alpha, 255u32).to_u8() }
+        }
+    }
+    Shot { w, h: hgt, layers: scene.layers.len(), rgba: out }
+}

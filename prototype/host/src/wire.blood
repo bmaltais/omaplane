@@ -1,0 +1,552 @@
+/// Everything unsafe: libwayland-server, libxkbcommon and libc, called directly. The rest of the host sees the
+/// `Wire` service (plain numbers and `host.api` values) and gets requests as `host.api.Request`.
+///
+/// libwayland calls `request` for every request of every object (the object's "dispatcher"), `bound` when an
+/// app binds a global, and `destroyed` when an object goes (also when its app dies). `destroyed` only notes the
+/// object's number in a second box, since it can run while the host's state is taken out of the first.
+namespace host.wire
+
+// What an object is.
+pub const COMPOSITOR: u32 = 1
+pub const SURFACE: u32 = 2
+pub const REGION: u32 = 3
+pub const SUBCOMPOSITOR: u32 = 4
+pub const SUBSURFACE: u32 = 5
+pub const SEAT: u32 = 6
+pub const POINTER: u32 = 7
+pub const KEYBOARD: u32 = 8
+pub const TOUCH: u32 = 9
+pub const OUTPUT: u32 = 10
+pub const DATA_MANAGER: u32 = 11
+pub const DATA_SOURCE: u32 = 12
+pub const DATA_DEVICE: u32 = 13
+pub const CALLBACK: u32 = 14
+pub const WM_BASE: u32 = 15
+pub const POSITIONER: u32 = 16
+pub const XDG_SURFACE: u32 = 17
+pub const TOPLEVEL: u32 = 18
+pub const POPUP: u32 = 19
+pub const BUFFER: u32 = 20
+
+/// The two `std.hot` boxes a resource's callbacks reach: the host's state and the list of objects gone.
+@derive(Copy)
+pub struct Boxes { state: u64, gone: u64 }
+
+/// A shared-memory buffer as the app declares it; all 0 when the object is none.
+@derive(Copy)
+pub struct Shm { w: i64, h: i64, stride: i64, format: u32 }
+
+/// The modifiers after a key.
+@derive(Copy, Eq)
+pub struct Mods { depressed: u32, latched: u32, locked: u32, group: u32 }
+
+pub service Wire {
+    /// Makes the app's object `wl`; `id` is our number for it. 0 when libwayland refuses.
+    fn create(boxes: Boxes, client: u64, kind: u32, version: u32, wl: u32, id: u64) -> u64
+    fn destroy(res: u64)
+    fn send(res: u64, opcode: u32, move args: Vec<host.api.Arg>)
+    /// A protocol error: libwayland tells the app and ends it.
+    fn error(res: u64, code: u32, message: str)
+    /// The address of an app's object, or 0.
+    fn resource(client: u64, wl: u64) -> u64
+    fn pid(client: u64) -> i32
+    fn shm(res: u64) -> Shm
+    /// Copies the rectangle of a buffer into `dst`, which is `4 * w` bytes by `h` rows of the whole buffer. The
+    /// rectangle lies in the buffer and `dst` is that large.
+    fn copy(res: u64, mut dst: Vec<u8>, x: u64, y: u64, w: u64, h: u64)
+    fn keymap(res: u64, opcode: u32, text: str)
+    fn key(xkb: u64, code: u32, down: bool) -> Mods
+}
+
+pub layer Wire.Libwayland: Wire needs { Wls, Xkb, Sys, Tables, std.Unsafe } {
+    fn create(boxes: Boxes, client: u64, kind: u32, version: u32, wl: u32, id: u64) -> u64 {
+        make(boxes, client, kind, version, wl, id)
+    }
+    fn destroy(res: u64) { Wls.resource_destroy(res) }
+    fn send(res: u64, opcode: u32, move args: Vec<host.api.Arg>) { post(res, opcode, move args) }
+    fn error(res: u64, code: u32, message: str) {
+        let text = to_c(message)
+        Wls.post_error(res, code, c"%s", text)
+        Sys.free(text)
+    }
+    fn resource(client: u64, wl: u64) -> u64 { Wls.client_object(client, wl.to_u32()) }
+    fn pid(client: u64) -> i32 {
+        let pid: i32 = 0i32
+        let uid: u32 = 0u32
+        let gid: u32 = 0u32
+        Wls.credentials(client, mut pid, mut uid, mut gid)
+        pid
+    }
+    fn shm(res: u64) -> Shm {
+        let buffer = if res == 0 { 0u64 } else { Wls.shm_get(res) }
+        if buffer == 0 { return Shm { w: 0i64, h: 0i64, stride: 0i64, format: 0u32 } }
+        Shm {
+            w: Wls.shm_width(buffer).to_i64(), h: Wls.shm_height(buffer).to_i64()
+            stride: Wls.shm_stride(buffer).to_i64(), format: Wls.shm_format(buffer)
+        }
+    }
+    fn copy(res: u64, mut dst: Vec<u8>, x: u64, y: u64, w: u64, h: u64) {
+        let buffer = if res == 0 { 0u64 } else { Wls.shm_get(res) }
+        if buffer == 0 { return }
+        let stride = Wls.shm_stride(buffer).to_u64()
+        let line = Wls.shm_width(buffer).to_u64() * 4
+        // begin and end: a pool the app has made shorter reads as zeros instead of killing us (SIGBUS)
+        Wls.shm_begin(buffer)
+        let data = Wls.shm_data(buffer)
+        for row in y..y + h {
+            let at = row * line + x * 4
+            let _ = Sys.copy_in(mut dst.slice_mut(at, at + w * 4), data + row * stride + x * 4, w * 4)
+        }
+        Wls.shm_end(buffer)
+    }
+    fn keymap(res: u64, opcode: u32, text: str) {
+        // one file per keyboard, so that no app can write into another's keymap
+        let fd = Sys.memfd_create(c"host-keymap", 1u32)
+        if fd < 0 { return }
+        let at = to_c(text)
+        let size = text.len() + 1
+        if Sys.write(fd, at, size) == size.to_i64() {
+            post(res, opcode, [.Uint(1u32), .File(fd), .Uint(size.to_u32())])
+        }
+        Sys.free(at)
+        let _ = Sys.close(fd)
+    }
+    fn key(xkb: u64, code: u32, down: bool) -> Mods {
+        let _ = Xkb.update_key(xkb, code + 8, if down { 1i32 } else { 0i32 })
+        // XKB_STATE_MODS_DEPRESSED, LATCHED, LOCKED and XKB_STATE_LAYOUT_EFFECTIVE
+        Mods { depressed: Xkb.mods(xkb, 1u32), latched: Xkb.mods(xkb, 2u32), locked: Xkb.mods(xkb, 4u32), group: Xkb.layout(xkb, 128u32) }
+    }
+}
+
+// The server itself, for `main`.
+
+pub service Server {
+    /// The display, listening on `name` in XDG_RUNTIME_DIR, with the globals; 0 when it cannot.
+    fn open(boxes: Boxes, name: str) -> u64
+    /// The keymap of the XKB_DEFAULT_* variables as text, and a state for it.
+    fn keyboard() -> (u64, str)
+    fn close(display: u64)
+    /// Waits `timeout` ms (-1: for ever) for an app or for a byte on standard input (when `stdin`), handles
+    /// the apps' requests, and says whether standard input has something.
+    fn pump(display: u64, stdin: bool, timeout: i32) -> bool
+    /// What standard input has, at most 4096 bytes; empty at its end.
+    fn input() -> Vec<u8>
+}
+
+pub layer Server.Libwayland: Server needs { Wls, Xkb, Sys, Tables, std.Unsafe } {
+    fn open(boxes: Boxes, name: str) -> u64 { open_display(boxes, name) }
+    fn keyboard() -> (u64, str) {
+        let context = Xkb.context_new(0i32)
+        let keymap = Xkb.keymap_new(context, 0, 0i32)
+        if keymap == 0 { return (0u64, "") }
+        let text = Xkb.keymap_text(keymap, 1i32)
+        let out = from_c(text, 1048576)
+        Sys.free(text)
+        (Xkb.state_new(keymap), out)
+    }
+    fn close(display: u64) {
+        Wls.destroy_clients(display)
+        Wls.destroy(display)
+    }
+    fn pump(display: u64, stdin: bool, timeout: i32) -> bool {
+        Wls.flush(display)
+        let events = Wls.event_loop(display)
+        // two `struct pollfd` { int fd; short events; short revents }, POLLIN = 1
+        let fds: Vec<u64> = [Wls.loop_fd(events).to_u32().to_u64() + (1u64 << 32), 1u64 << 32]
+        if Sys.poll(mut fds, if stdin { 2u64 } else { 1u64 }, timeout) <= 0 { return false }
+        if fds[0] >> 48 != 0 {
+            let _ = Wls.dispatch(events, 0i32)
+            Wls.flush(display)
+        }
+        fds[1] >> 48 != 0
+    }
+    fn input() -> Vec<u8> {
+        let at = Sys.calloc(1, 4096)
+        let n = Sys.read(0i32, at, 4096)
+        let out: Vec<u8> = []
+        if n > 0 {
+            out = Vec.filled(n.to_u64(), 0u8)
+            let _ = Sys.copy_in(mut out, at, n.to_u64())
+        }
+        Sys.free(at)
+        out
+    }
+}
+
+pub bundle Native = { Wire.Libwayland, Server.Libwayland, Wls, Xkb, Sys, Tables }
+
+// The C libraries.
+
+priv extern service Wls {
+    fn display_create() -> u64 = "wl_display_create"
+    fn add_socket(display: u64, name: u64) -> i32 = "wl_display_add_socket"
+    fn event_loop(display: u64) -> u64 = "wl_display_get_event_loop"
+    fn flush(display: u64) = "wl_display_flush_clients"
+    fn destroy_clients(display: u64) = "wl_display_destroy_clients"
+    fn destroy(display: u64) = "wl_display_destroy"
+    fn init_shm(display: u64) -> i32 = "wl_display_init_shm"
+    fn loop_fd(events: u64) -> i32 = "wl_event_loop_get_fd"
+    fn dispatch(events: u64, timeout: i32) -> i32 = "wl_event_loop_dispatch"
+    fn global_create(display: u64, interface: u64, version: i32, data: u64, bind: std.ffi.CFn<u64>) -> u64 = "wl_global_create"
+    fn resource_create(client: u64, interface: u64, version: i32, id: u32) -> u64 = "wl_resource_create"
+    fn set_dispatcher(res: u64, dispatcher: std.ffi.CFn<u64>, implementation: u64, data: u64, destroy: std.ffi.CFn<u64>) = "wl_resource_set_dispatcher"
+    fn resource_destroy(res: u64) = "wl_resource_destroy"
+    fn user_data(res: u64) -> u64 = "wl_resource_get_user_data"
+    fn resource_id(res: u64) -> u32 = "wl_resource_get_id"
+    fn post_event(res: u64, opcode: u32, @ptr mut args: [u64]) = "wl_resource_post_event_array"
+    fn post_error(res: u64, code: u32, format: std.ffi.CStr, ...text: u64) = "wl_resource_post_error"
+    fn client_object(client: u64, id: u32) -> u64 = "wl_client_get_object"
+    fn client_no_memory(client: u64) = "wl_client_post_no_memory"
+    fn credentials(client: u64, mut pid: i32, mut uid: u32, mut gid: u32) = "wl_client_get_credentials"
+    fn shm_get(res: u64) -> u64 = "wl_shm_buffer_get"
+    fn shm_begin(buffer: u64) = "wl_shm_buffer_begin_access"
+    fn shm_end(buffer: u64) = "wl_shm_buffer_end_access"
+    fn shm_data(buffer: u64) -> u64 = "wl_shm_buffer_get_data"
+    fn shm_stride(buffer: u64) -> i32 = "wl_shm_buffer_get_stride"
+    fn shm_width(buffer: u64) -> i32 = "wl_shm_buffer_get_width"
+    fn shm_height(buffer: u64) -> i32 = "wl_shm_buffer_get_height"
+    fn shm_format(buffer: u64) -> u32 = "wl_shm_buffer_get_format"
+}
+
+priv extern service Xkb {
+    fn context_new(flags: i32) -> u64 = "xkb_context_new"
+    fn keymap_new(context: u64, names: u64, flags: i32) -> u64 = "xkb_keymap_new_from_names"
+    fn keymap_text(keymap: u64, format: i32) -> u64 = "xkb_keymap_get_as_string"
+    fn state_new(keymap: u64) -> u64 = "xkb_state_new"
+    fn update_key(state: u64, code: u32, direction: i32) -> i32 = "xkb_state_update_key"
+    fn mods(state: u64, which: u32) -> u32 = "xkb_state_serialize_mods"
+    fn layout(state: u64, which: u32) -> u32 = "xkb_state_serialize_layout"
+}
+
+priv extern service Sys {
+    fn calloc(n: u64, size: u64) -> u64 = "calloc"
+    fn free(at: u64) = "free"
+    fn strlen(at: u64) -> u64 = "strlen"
+    fn copy_in(@ptr mut to: [u8], from: u64, n: u64) -> u64 = "memcpy"
+    fn copy_out(to: u64, @ptr from: [u8], n: u64) -> u64 = "memmove"
+    fn poll(@ptr mut fds: [u64], n: u64, timeout: i32) -> i32 = "poll"
+    fn read(fd: i32, at: u64, n: u64) -> i64 = "read"
+    fn write(fd: i32, at: u64, n: u64) -> i64 = "write"
+    fn close(fd: i32) -> i32 = "close"
+    fn memfd_create(name: std.ffi.CStr, flags: u32) -> i32 = "memfd_create"
+}
+
+/// Addresses of libwayland's interface tables, and of our callbacks.
+priv extern service Tables {
+    @c_symbol("wl_compositor_interface") fn compositor() -> std.ffi.CFn<u64>
+    @c_symbol("wl_surface_interface") fn surface() -> std.ffi.CFn<u64>
+    @c_symbol("wl_region_interface") fn r#region() -> std.ffi.CFn<u64>
+    @c_symbol("wl_subcompositor_interface") fn subcompositor() -> std.ffi.CFn<u64>
+    @c_symbol("wl_subsurface_interface") fn subsurface() -> std.ffi.CFn<u64>
+    @c_symbol("wl_seat_interface") fn seat() -> std.ffi.CFn<u64>
+    @c_symbol("wl_pointer_interface") fn pointer() -> std.ffi.CFn<u64>
+    @c_symbol("wl_keyboard_interface") fn keyboard() -> std.ffi.CFn<u64>
+    @c_symbol("wl_touch_interface") fn touch() -> std.ffi.CFn<u64>
+    @c_symbol("wl_output_interface") fn output() -> std.ffi.CFn<u64>
+    @c_symbol("wl_data_device_manager_interface") fn data_manager() -> std.ffi.CFn<u64>
+    @c_symbol("wl_data_source_interface") fn data_source() -> std.ffi.CFn<u64>
+    @c_symbol("wl_data_device_interface") fn data_device() -> std.ffi.CFn<u64>
+    @c_symbol("wl_callback_interface") fn callback() -> std.ffi.CFn<u64>
+    @c_symbol("host_wl_request") fn request() -> std.ffi.CFn<u64>
+    @c_symbol("host_wl_destroyed") fn destroyed() -> std.ffi.CFn<u64>
+    @c_symbol("host_wl_bound") fn bound() -> std.ffi.CFn<u64>
+}
+
+// xdg-shell, which libwayland does not carry: what `wayland-scanner` would generate, as data, up to version 2.
+// A message is its name, its signature and, one letter per argument, which object it is: `s` wl_surface, `e`
+// wl_seat, `o` wl_output, `x` xdg_surface, `t` xdg_toplevel, `u` xdg_popup, `p` xdg_positioner, `-` none.
+// libwayland refuses an app that passes an object of another kind, so these letters are part of the checking.
+// src/wire_tests.blood compares the lists with the scanner's.
+// https://gitlab.freedesktop.org/wayland/wayland-protocols/-/blob/main/stable/xdg-shell/xdg-shell.xml
+priv const WM_BASE_REQUESTS: [(std.ffi.CStr, std.ffi.CStr, str); 4] = [(c"destroy", c"", ""), (c"create_positioner", c"n", "p"), (c"get_xdg_surface", c"no", "xs"), (c"pong", c"u", "-")]
+priv const WM_BASE_EVENTS: [(std.ffi.CStr, std.ffi.CStr, str); 1] = [(c"ping", c"u", "-")]
+priv const POSITIONER_REQUESTS: [(std.ffi.CStr, std.ffi.CStr, str); 7] = [(c"destroy", c"", ""), (c"set_size", c"ii", "--"), (c"set_anchor_rect", c"iiii", "----"), (c"set_anchor", c"u", "-"), (c"set_gravity", c"u", "-"), (c"set_constraint_adjustment", c"u", "-"), (c"set_offset", c"ii", "--")]
+priv const SURFACE_REQUESTS: [(std.ffi.CStr, std.ffi.CStr, str); 5] = [(c"destroy", c"", ""), (c"get_toplevel", c"n", "t"), (c"get_popup", c"n?oo", "uxp"), (c"set_window_geometry", c"iiii", "----"), (c"ack_configure", c"u", "-")]
+priv const SURFACE_EVENTS: [(std.ffi.CStr, std.ffi.CStr, str); 1] = [(c"configure", c"u", "-")]
+priv const TOPLEVEL_REQUESTS: [(std.ffi.CStr, std.ffi.CStr, str); 14] = [
+    (c"destroy", c"", ""), (c"set_parent", c"?o", "t"), (c"set_title", c"s", "-"), (c"set_app_id", c"s", "-")
+    (c"show_window_menu", c"ouii", "e---"), (c"move", c"ou", "e-"), (c"resize", c"ouu", "e--"), (c"set_max_size", c"ii", "--")
+    (c"set_min_size", c"ii", "--"), (c"set_maximized", c"", ""), (c"unset_maximized", c"", ""), (c"set_fullscreen", c"?o", "o")
+    (c"unset_fullscreen", c"", ""), (c"set_minimized", c"", "")
+]
+priv const TOPLEVEL_EVENTS: [(std.ffi.CStr, std.ffi.CStr, str); 2] = [(c"configure", c"iia", "---"), (c"close", c"", "")]
+priv const POPUP_REQUESTS: [(std.ffi.CStr, std.ffi.CStr, str); 2] = [(c"destroy", c"", ""), (c"grab", c"ou", "e-")]
+priv const POPUP_EVENTS: [(std.ffi.CStr, std.ffi.CStr, str); 2] = [(c"configure", c"iiii", "----"), (c"popup_done", c"", "")]
+priv const XDG_VERSION: i32 = 2
+
+/// `struct wl_message` and `struct wl_interface` of wayland-util.h.
+@repr(C) @derive(Copy)
+priv struct WlMessage { name: u64, signature: u64, types: u64 }
+
+@repr(C) @derive(Copy)
+priv struct WlInterface { name: u64, version: i32, method_count: i32, methods: u64, event_count: i32, events: u64 }
+
+@derive(Copy)
+priv struct XdgTables { wm_base: u64, positioner: u64, surface: u64, toplevel: u64, popup: u64 }
+
+/// The five xdg interfaces, in memory that lives as long as the program. Each is allocated before any is
+/// filled, since their messages name each other.
+priv fn xdg_tables() -> XdgTables needs { Sys, Tables, std.Unsafe } {
+    let size = std.mem.size_of<WlInterface>()
+    let x = XdgTables {
+        wm_base: Sys.calloc(1, size), positioner: Sys.calloc(1, size), surface: Sys.calloc(1, size)
+        toplevel: Sys.calloc(1, size), popup: Sys.calloc(1, size)
+    }
+    fill(x, x.wm_base, c"xdg_wm_base", WM_BASE_REQUESTS, WM_BASE_EVENTS)
+    fill(x, x.positioner, c"xdg_positioner", POSITIONER_REQUESTS, [])
+    fill(x, x.surface, c"xdg_surface", SURFACE_REQUESTS, SURFACE_EVENTS)
+    fill(x, x.toplevel, c"xdg_toplevel", TOPLEVEL_REQUESTS, TOPLEVEL_EVENTS)
+    fill(x, x.popup, c"xdg_popup", POPUP_REQUESTS, POPUP_EVENTS)
+    x
+}
+
+priv fn fill(x: XdgTables, at: u64, name: std.ffi.CStr, requests: [(std.ffi.CStr, std.ffi.CStr, str)], events: [(std.ffi.CStr, std.ffi.CStr, str)]) needs { Sys, Tables, std.Unsafe } {
+    let n = requests.len() + events.len()
+    let messages: std.ffi.MutPtr<WlMessage> = std.ffi.MutPtr.from_raw(Sys.calloc(n, std.mem.size_of<WlMessage>()))
+    for i in 0..n {
+        let m = if i < requests.len() { (requests[i].0, requests[i].1, requests[i].2.clone()) } else {
+            let e = i - requests.len()
+            (events[e].0, events[e].1, events[e].2.clone())
+        }
+        let types: std.ffi.MutPtr<u64> = std.ffi.MutPtr.from_raw(Sys.calloc(8, 8))
+        for a in 0..m.2.len() {
+            let letter = m.2.byte(a)
+            let table: u64 = if letter == 115u8 { Tables.surface().raw() }
+                else if letter == 101u8 { Tables.seat().raw() }
+                else if letter == 111u8 { Tables.output().raw() }
+                else if letter == 120u8 { x.surface }
+                else if letter == 116u8 { x.toplevel }
+                else if letter == 117u8 { x.popup }
+                else if letter == 112u8 { x.positioner }
+                else { 0u64 }
+            types.write_at(a, table)
+        }
+        messages.write_at(i, WlMessage { name: m.0.as_ptr(), signature: m.1.as_ptr(), types: types.raw() })
+    }
+    let table: std.ffi.MutPtr<WlInterface> = std.ffi.MutPtr.from_raw(at)
+    table.write(WlInterface {
+        name: name.as_ptr(), version: XDG_VERSION
+        method_count: requests.len().to_i32(), methods: messages.raw()
+        event_count: events.len().to_i32(), events: messages.add(requests.len()).raw()
+    })
+}
+
+// Opening, and the globals.
+
+/// What a global's bind gets: the boxes, the object kind, and the interface to make.
+@derive(Copy)
+priv struct Global { state: u64, gone: u64, kind: u64, interface: u64, xdg: u64 }
+
+/// Behind every object of ours: what `request` and `destroyed` need of it.
+@derive(Copy)
+priv struct Record { gone: u64, id: u64, xdg: u64 }
+
+priv fn open_display(boxes: Boxes, name: str) -> u64 needs { Wls, Sys, Tables, std.Unsafe } {
+    let display = Wls.display_create()
+    if display == 0 { return 0 }
+    let c = to_c(name)
+    let failed = Wls.add_socket(display, c) != 0 || Wls.init_shm(display) != 0
+    Sys.free(c)
+    if failed { return 0 }
+    let x: std.ffi.MutPtr<XdgTables> = std.ffi.MutPtr.from_raw(Sys.calloc(1, std.mem.size_of<XdgTables>()))
+    x.write(xdg_tables())
+    let xdg = x.raw()
+    global(display, boxes, xdg, COMPOSITOR, Tables.compositor().raw(), 4i32)
+    global(display, boxes, xdg, SUBCOMPOSITOR, Tables.subcompositor().raw(), 1i32)
+    global(display, boxes, xdg, OUTPUT, Tables.output().raw(), 3i32)
+    global(display, boxes, xdg, SEAT, Tables.seat().raw(), 5i32)
+    global(display, boxes, xdg, DATA_MANAGER, Tables.data_manager().raw(), 3i32)
+    global(display, boxes, xdg, WM_BASE, x.read().wm_base, XDG_VERSION)
+    display
+}
+
+priv fn global(display: u64, boxes: Boxes, xdg: u64, kind: u32, interface: u64, version: i32) needs { Wls, Sys, Tables, std.Unsafe } {
+    let data: std.ffi.MutPtr<Global> = std.ffi.MutPtr.from_raw(Sys.calloc(1, std.mem.size_of<Global>()))
+    data.write(Global { state: boxes.state, gone: boxes.gone, kind: kind.to_u64(), interface, xdg })
+    let _ = Wls.global_create(display, interface, version, data.raw(), Tables.bound())
+}
+
+priv fn interface_of(xdg: u64, kind: u32) -> u64 needs { Tables, std.Unsafe } {
+    let x: std.ffi.Ptr<XdgTables> = std.ffi.Ptr.from_raw(xdg)
+    if kind == SURFACE { Tables.surface().raw() }
+    else if kind == REGION { Tables.r#region().raw() }
+    else if kind == SUBSURFACE { Tables.subsurface().raw() }
+    else if kind == POINTER { Tables.pointer().raw() }
+    else if kind == KEYBOARD { Tables.keyboard().raw() }
+    else if kind == TOUCH { Tables.touch().raw() }
+    else if kind == DATA_SOURCE { Tables.data_source().raw() }
+    else if kind == DATA_DEVICE { Tables.data_device().raw() }
+    else if kind == CALLBACK { Tables.callback().raw() }
+    else if kind == POSITIONER { x.read().positioner }
+    else if kind == XDG_SURFACE { x.read().surface }
+    else if kind == TOPLEVEL { x.read().toplevel }
+    else if kind == POPUP { x.read().popup }
+    else { 0u64 }
+}
+
+/// The xdg tables' address is found through any object of the same app: it is kept in every record.
+priv fn make(boxes: Boxes, client: u64, kind: u32, version: u32, wl: u32, id: u64) -> u64 needs { Wls, Sys, Tables, std.Unsafe } {
+    let xdg = std.hot.with_box<Gone, u64>(boxes.gone, { (g: Gone) -> u64 => g.xdg })
+    let interface = interface_of(xdg, kind)
+    if interface == 0 { return 0 }
+    let res = Wls.resource_create(client, interface, version.to_i32(), wl)
+    if res == 0 {
+        Wls.client_no_memory(client)
+        return 0
+    }
+    adopt(boxes, res, id, xdg)
+    res
+}
+
+priv fn adopt(boxes: Boxes, res: u64, id: u64, xdg: u64) needs { Wls, Sys, Tables, std.Unsafe } {
+    let record: std.ffi.MutPtr<Record> = std.ffi.MutPtr.from_raw(Sys.calloc(1, std.mem.size_of<Record>()))
+    record.write(Record { gone: boxes.gone, id, xdg })
+    Wls.set_dispatcher(res, Tables.request(), boxes.state, record.raw(), Tables.destroyed())
+}
+
+/// The numbers of objects libwayland has destroyed and the host has not yet forgotten.
+pub struct Gone { ids: Vec<u64>, xdg: u64 = 0 }
+
+// The callbacks.
+
+@c_fn("host_wl_bound")
+priv fn bound(client: u64, data: u64, version: u32, wl: u32) {
+    provide { std.Unsafe } {
+        provide { Wls, Xkb, Sys, Tables } {
+            provide { Wire.Libwayland } {
+                let d: std.ffi.Ptr<Global> = std.ffi.Ptr.from_raw(data)
+                let g = d.read()
+                let res = Wls.resource_create(client, g.interface, version.to_i32(), wl)
+                if res == 0 {
+                    Wls.client_no_memory(client)
+                } else {
+                    std.hot.with_box_mut<Gone, ()>(g.gone, { (mut list: Gone) -> () => { list.xdg = g.xdg } })
+                    if std.hot.try_box_take<host.core.Host>(g.state) is .Some(h) {
+                        h.settle_gone()
+                        let id = h.bound(g.kind.to_u32(), client, res, wl, version)
+                        adopt(Boxes { state: g.state, gone: g.gone }, res, id, g.xdg)
+                        h.welcome(id)
+                        let _ = std.hot.try_box_put(g.state, move h)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@c_fn("host_wl_destroyed")
+priv fn destroyed(res: u64) {
+    provide { std.Unsafe } {
+        provide { Wls, Sys } {
+            let record: std.ffi.Ptr<Record> = std.ffi.Ptr.from_raw(Wls.user_data(res))
+            let r = record.read()
+            std.hot.with_box_mut<Gone, ()>(r.gone, { (mut g: Gone) -> () => { g.ids.push(r.id) } })
+            Sys.free(record.raw())
+        }
+    }
+}
+
+@c_fn("host_wl_request")
+priv fn request(state: u64, res: u64, opcode: u32, message: u64, args: u64) -> i32 {
+    provide { std.Unsafe } {
+        provide { Wls, Xkb, Sys, Tables } {
+            provide { Wire.Libwayland } {
+                let record: std.ffi.Ptr<Record> = std.ffi.Ptr.from_raw(Wls.user_data(res))
+                let id = record.read().id
+                let m: std.ffi.Ptr<WlMessage> = std.ffi.Ptr.from_raw(message)
+                let r = host.api.Request { id, opcode, args: read_args(m.read().signature, args) }
+                if std.hot.try_box_take<host.core.Host>(state) is .Some(h) {
+                    h.settle_gone()
+                    h.request(r)
+                    let _ = std.hot.try_box_put(state, move h)
+                }
+            }
+        }
+    }
+    0
+}
+
+/// A request's arguments by its signature, which libwayland has already held the message to.
+priv fn read_args(signature: u64, args: u64) -> Vec<host.api.Arg> needs { Wls, Sys, std.Unsafe } {
+    let out: Vec<host.api.Arg> = []
+    let words: std.ffi.Ptr<u64> = std.ffi.Ptr.from_raw(args)
+    let letters = from_c(signature, 32)
+    let i: u64 = 0u64
+    for k in 0..letters.len() {
+        let c = letters.byte(k)
+        // '?' and the version digits are not arguments
+        if c == 63u8 || (c >= 48u8 && c <= 57u8) { continue }
+        let word = words.read_at(i)
+        i += 1
+        if c == 117u8 || c == 110u8 {
+            out.push(.Uint(word.to_u32()))
+        } else if c == 105u8 {
+            out.push(.Int(word.to_u32().to_i32()))
+        } else if c == 102u8 {
+            out.push(.Fixed(word.to_u32().to_i32().to_f32() / 256.0))
+        } else if c == 111u8 {
+            out.push(.Object(if word == 0 { 0u64 } else { Wls.resource_id(word).to_u64() }))
+        } else if c == 115u8 {
+            out.push(.Text(from_c(word, 512)))
+        } else if c == 104u8 {
+            // no request of ours keeps a file
+            let _ = Sys.close(word.to_u32().to_i32())
+            out.push(.File(-1i32))
+        } else {
+            out.push(.Uint(0u32))
+        }
+    }
+    out
+}
+
+/// A C string of at most `max` bytes; "" for NULL or for bytes that are not UTF-8.
+priv fn from_c(at: u64, max: u64) -> str needs { Sys, std.Unsafe } {
+    if at == 0 { return "" }
+    let n = std.num.min(Sys.strlen(at), max)
+    if n == 0 { return "" }
+    let bytes = Vec.filled(n, 0u8)
+    let _ = Sys.copy_in(mut bytes, at, n)
+    try { std.text.from_utf8(bytes)? } catch { std.Malformed { .. } => "" }
+}
+
+/// A copy as a C string; the caller frees it.
+priv fn to_c(text: str) -> u64 needs { Sys, std.Unsafe } {
+    let at = Sys.calloc(1, text.len() + 1)
+    let bytes: [u8] = text
+    let _ = Sys.copy_out(at, bytes, bytes.len())
+    at
+}
+
+/// Sends an event: the arguments as libwayland's `union wl_argument`, what they point to freed after.
+priv fn post(res: u64, opcode: u32, move args: Vec<host.api.Arg>) needs { Wls, Sys, std.Unsafe } {
+    let words: Vec<u64> = []
+    let owned: Vec<u64> = []
+    for a in args {
+        match a {
+            .Uint(v) => words.push(v.to_u64())
+            .Int(v) => words.push(v.to_u32().to_u64())
+            .Fixed(v) => words.push((v * 256.0).to_i32().to_u32().to_u64())
+            .Object(v) => words.push(v)
+            .File(v) => words.push(v.to_u32().to_u64())
+            .Text(v) => {
+                let at = to_c(v)
+                owned.push(at)
+                words.push(at)
+            }
+            .Array(v) => {
+                // `struct wl_array` { size_t size, alloc; void *data } and its data, in one block
+                let block: std.ffi.MutPtr<u64> = std.ffi.MutPtr.from_raw(Sys.calloc(1, 24 + v.len() * 4))
+                let data: std.ffi.MutPtr<u32> = std.ffi.MutPtr.from_raw(block.raw() + 24)
+                for k in 0..v.len() { data.write_at(k, v[k]) }
+                block.write_at(0, v.len() * 4)
+                block.write_at(1, v.len() * 4)
+                block.write_at(2, data.raw())
+                owned.push(block.raw())
+                words.push(block.raw())
+            }
+        }
+    }
+    words.push(0)
+    Wls.post_event(res, opcode, mut words)
+    for at in owned { Sys.free(at) }
+}
