@@ -132,7 +132,7 @@ fn occlude(s: u32, p_px: vec3f, self_obj: u32) -> Occ {
     for (var t = 0u; t < count; t++) {
         let sf = surfs[t];
         let q_px = rot(world - sf.origin.xyz, -sf.origin.w);
-        if (sf.ids.w & 1u) != 0u && self_obj != sf.ids.z { o.sun *= 1.0 - wedge(q_px, rot(g.sun.xyz, me.p.x - sf.origin.w), sf); }
+        if t != s && (sf.ids.w & 1u) != 0u && self_obj != sf.ids.z { o.sun *= 1.0 - wedge(q_px, rot(g.sun.xyz, me.p.x - sf.origin.w), sf); }
         let span = tile(t, q_px.xy);
         if span.y == 0u { continue; }
         // an element's shadow has the sun of the sheet it stands on, wherever it falls, so that one

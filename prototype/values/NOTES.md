@@ -46,6 +46,9 @@ Stage 2:
 - A click outside a card puts it away and also does what it does.
 - Search: results that act on everything first; over five part results, one line per part.
 
+- Fixed after stage 1: the leaning desk shaded its own recesses, so its tray and gauges were far too dark (since the
+  leaning desk was first drawn). The pictures in `evidence/` made before that still show it.
+
 ## Weak
 - With the panel away the desk and parts move at once; the panel does not slide out.
 - The sun in the panel is small (radius 30) and is beside the sliders in the flat list only.
