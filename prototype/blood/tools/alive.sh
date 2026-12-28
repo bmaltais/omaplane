@@ -53,5 +53,5 @@ say() { echo "$*" | tee -a "$out/result.txt"; }
 
 if [ -n "${RUST:-}" ]; then
   timeout 60 "$RUST" --presets "$out/none" --view desk --set 1 --no-tuner --night --shot "$out/rust-night.png" >/dev/null
-  say "see $out/rust-night.png beside $out/4-night.png (text, the dial and the focus ring differ)"
+  say "see $out/rust-night.png beside $out/4-night.png (the dial and the focus ring differ)"
 fi

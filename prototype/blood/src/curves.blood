@@ -1,0 +1,222 @@
+/// Text on a leaning sheet: each glyph's outline as quadratic Béziers sorted into bands, in the two lists the
+/// Slug shader reads (../values/src/curves.rs, slug.wgsl). A glyph is built once and serves every size.
+namespace desk.text
+
+/// FreeType: FT_LOAD_NO_SCALE | FT_LOAD_NO_HINTING | FT_LOAD_NO_BITMAP | FT_LOAD_IGNORE_TRANSFORM
+const DESIGN: i32 = 2059
+// Offsets in FreeType's structs, 64-bit Linux: the slot's outline, and in it the counts and the three lists.
+const SLOT_OUTLINE: u64 = 200
+const OUT_POINTS: u64 = 8
+const OUT_TAGS: u64 = 16
+const OUT_ENDS: u64 = 24
+
+/// min x, min y, max x, max y in ems, y up; the scale and offset that find a band; where its bands start and
+/// how many there are each way (0: nothing to see).
+@derive(Copy)
+pub struct Outline { bbox: [f32; 4], band: [f32; 4], start: u32, bands: u32 }
+
+@derive(Copy)
+struct Quad { a: [f32; 2], b: [f32; 2], c: [f32; 2] }
+
+pub struct Curves {
+    /// Eight numbers a curve, and the band lists; `sent_*`: how much of each the card has.
+    curves: Vec<f32>
+    bands: Vec<u32>
+    sent_curves: u64
+    sent_bands: u64
+    map: Map<u64, Outline>
+    /// The glyph being built.
+    quads: Vec<Quad>
+}
+
+pub fn Curves.new() -> Curves { Curves { curves: [], bands: [], sent_curves: 0, sent_bands: 0, map: Map.new(), quads: [] } }
+
+pub fn Type.outline(mut t: Type, face: u32, id: u32) -> Outline needs { desk.ffi.Ft, std.Unsafe } {
+    let key = (face.to_u64() << 32) | id.to_u64()
+    if t.curves.map.get_view(key) is .Some(g) { return g.to_owned() }
+    t.read(face, id)
+    let g = t.curves.sort()
+    t.curves.map.insert(key, g)
+    g
+}
+
+fn mid(a: [f32; 2], b: [f32; 2]) -> [f32; 2] { [(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5] }
+
+fn Curves.quad(mut c: Curves, a: [f32; 2], b: [f32; 2], to: [f32; 2]) { c.quads.push(Quad { a, b, c: to }) }
+
+fn Curves.line(mut c: Curves, a: [f32; 2], to: [f32; 2]) {
+    if a[0] != to[0] || a[1] != to[1] { c.quad(a, mid(a, to), to) }
+}
+
+/// A cubic (CFF fonts, the CJK ones) as four quadratics.
+fn Curves.cubic(mut c: Curves, p0: [f32; 2], p1: [f32; 2], p2: [f32; 2], p3: [f32; 2]) {
+    let from = p0
+    for k in 0..4u32 {
+        let a = k.to_f32() * 0.25
+        let b = (k + 1).to_f32() * 0.25
+        let to: [f32; 2] = [0.0, 0.0]
+        let by: [f32; 2] = [0.0, 0.0]
+        for i in 0..2u64 {
+            let pa = bezier(p0[i], p1[i], p2[i], p3[i], a)
+            let pb = bezier(p0[i], p1[i], p2[i], p3[i], b)
+            let c1 = pa + slope(p0[i], p1[i], p2[i], p3[i], a) / 12.0
+            let c2 = pb - slope(p0[i], p1[i], p2[i], p3[i], b) / 12.0
+            by[i] = (3.0 * (c1 + c2) - pa - pb) * 0.25
+            to[i] = pb
+        }
+        c.quad(from, by, to)
+        from = to
+    }
+}
+fn bezier(p0: f32, p1: f32, p2: f32, p3: f32, t: f32) -> f32 {
+    let u = 1.0 - t
+    u * u * u * p0 + 3.0 * u * u * t * p1 + 3.0 * u * t * t * p2 + t * t * t * p3
+}
+fn slope(p0: f32, p1: f32, p2: f32, p3: f32, t: f32) -> f32 {
+    let u = 1.0 - t
+    3.0 * (u * u * (p1 - p0) + 2.0 * u * t * (p2 - p1) + t * t * (p3 - p2))
+}
+
+fn point(points: u64, i: u64, upem: f32) -> [f32; 2] needs { std.Unsafe } {
+    let v: desk.ffi.FtVector = desk.ffi.peek(points + i * 16)
+    [v.x.to_f32() / upem, v.y.to_f32() / upem]
+}
+
+/// FreeType's tag of point `i`: 1 on the curve, 0 a quadratic's control, 2 a cubic's.
+fn tag(tags: u64, i: u64) -> u8 needs { std.Unsafe } {
+    let t: u8 = desk.ffi.peek(tags + i)
+    if t & 1 != 0 { 1 } else { t & 2 }
+}
+
+/// The glyph's outline in design units into `curves.quads`, contour by contour (as FT_Outline_Decompose).
+fn Type.read(mut t: Type, face: u32, id: u32) needs { desk.ffi.Ft, std.Unsafe } {
+    t.curves.quads.clear()
+    let ft = t.faces[face.to_u64()].ft
+    let upem = t.faces[face.to_u64()].upem
+    if desk.ffi.Ft.load(ft, id, DESIGN) != 0 { return }
+    let slot: u64 = desk.ffi.peek(ft + FACE_GLYPH)
+    let outline = slot + SLOT_OUTLINE
+    let contours: u16 = desk.ffi.peek(outline)
+    let points: u64 = desk.ffi.peek(outline + OUT_POINTS)
+    let tags: u64 = desk.ffi.peek(outline + OUT_TAGS)
+    let ends: u64 = desk.ffi.peek(outline + OUT_ENDS)
+    let first: u64 = 0
+    for n in 0..contours.to_u64() {
+        let end: u16 = desk.ffi.peek(ends + n * 2)
+        let last = end.to_u64()
+        t.curves.contour(points, tags, first, last, upem)
+        first = last + 1
+    }
+}
+
+fn Curves.contour(mut c: Curves, points: u64, tags: u64, first: u64, last_in: u64, upem: f32) needs { std.Unsafe } {
+    // a contour may begin off the curve: then it starts at its last point, or between the two
+    let last = last_in
+    let start = point(points, first, upem)
+    let i = first + 1
+    if tag(tags, first) != 1 {
+        let end = point(points, last, upem)
+        if tag(tags, last) == 1 {
+            start = end
+            last -= 1
+        } else {
+            start = mid(start, end)
+        }
+        i = first
+    }
+    let at = start
+    while i <= last {
+        let p = point(points, i, upem)
+        let kind = tag(tags, i)
+        i += 1
+        if kind == 1 {
+            c.line(at, p)
+            at = p
+        } else if kind == 2 {
+            let q = point(points, i, upem)
+            let to = if i + 1 <= last { point(points, i + 1, upem) } else { start }
+            i += 2
+            c.cubic(at, p, q, to)
+            at = to
+        } else {
+            let by = p
+            let to = start
+            while i <= last {
+                let next = point(points, i, upem)
+                let on = tag(tags, i) == 1
+                i += 1
+                if on {
+                    to = next
+                    break
+                }
+                let half = mid(by, next)
+                c.quad(at, by, half)
+                at = half
+                by = next
+            }
+            c.quad(at, by, to)
+            at = to
+        }
+    }
+    c.line(at, start)
+}
+
+fn lo(q: Quad, i: u64) -> f32 { std.f32.min(std.f32.min(q.a[i], q.b[i]), q.c[i]) }
+fn hi(q: Quad, i: u64) -> f32 { std.f32.max(std.f32.max(q.a[i], q.b[i]), q.c[i]) }
+
+/// Appends the glyph in `quads` and its bands: first the horizontal ones (slices of y, sorted by x), then the
+/// vertical ones.
+fn Curves.sort(mut c: Curves) -> Outline {
+    let count = c.quads.len()
+    if count == 0 { return Outline { bbox: [0.0, 0.0, 0.0, 0.0], band: [0.0, 0.0, 0.0, 0.0], start: 0, bands: 0 } }
+    let bbox: [f32; 4] = [std.f32.MAX, std.f32.MAX, -std.f32.MAX, -std.f32.MAX]
+    for q in c.quads {
+        for i in 0..2u64 {
+            bbox[i] = std.f32.min(bbox[i], lo(q, i))
+            bbox[i + 2] = std.f32.max(bbox[i + 2], hi(q, i))
+        }
+    }
+    let number = (c.curves.len() / 8).to_u32()
+    for q in c.quads {
+        c.curves.push(q.a[0])
+        c.curves.push(q.a[1])
+        c.curves.push(q.b[0])
+        c.curves.push(q.b[1])
+        c.curves.push(q.c[0])
+        c.curves.push(q.c[1])
+        c.curves.push(0.0f32)
+        c.curves.push(0.0f32)
+    }
+    let n = std.num.clamp(count / 2, 1, 16)
+    let start = c.bands.len()
+    for _ in 0..4 * n { c.bands.push(0u32) }
+    let in_band: Vec<u32> = []
+    for dir in 0..2u64 {
+        let axis = 1 - dir
+        let other = dir
+        let size = std.f32.max(bbox[axis + 2] - bbox[axis], 0.0001) / n.to_f32()
+        for b in 0..n {
+            let from = bbox[axis] + size * b.to_f32() - 0.001
+            let to = bbox[axis] + size * (b + 1).to_f32() + 0.001
+            in_band.clear()
+            for k in 0..count {
+                let q = c.quads[k]
+                // a curve parallel to the ray never counts
+                let flat = q.a[axis] == q.b[axis] && q.b[axis] == q.c[axis]
+                if !flat && hi(q, axis) >= from && lo(q, axis) <= to { in_band.push(k.to_u32()) }
+            }
+            in_band.sort_by { x, y =>
+                let p = hi(c.quads[x.to_u64()], other)
+                let q = hi(c.quads[y.to_u64()], other)
+                if q < p { std.Ordering.Less } else if q > p { std.Ordering.Greater } else { std.Ordering.Equal }
+            }
+            let header = start + (dir * n + b) * 2
+            c.bands[header] = in_band.len().to_u32()
+            c.bands[header + 1] = (c.bands.len() - start).to_u32()
+            for k in in_band { c.bands.push(number + k) }
+        }
+    }
+    let sx = n.to_f32() / std.f32.max(bbox[2] - bbox[0], 0.0001)
+    let sy = n.to_f32() / std.f32.max(bbox[3] - bbox[1], 0.0001)
+    Outline { bbox, band: [sx, sy, -bbox[0] * sx, -bbox[1] * sy], start: start.to_u32(), bands: n.to_u32() }
+}

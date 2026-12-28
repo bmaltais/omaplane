@@ -5,7 +5,8 @@ It draws the mixing desk of `../values`, Moulded look, with that folder's WGSL a
 
 ## Repeat
 
-Needs on the machine already: Clang 16+, the Wayland client and xkbcommon libraries, a Vulkan driver,
+Needs on the machine already: Clang 16+, the Wayland client, xkbcommon, HarfBuzz, FreeType and fontconfig
+libraries, Adwaita Sans, a Vulkan driver,
 `curl`, `unzip`; for the checks also `sway`, `grim`, `wtype`, ImageMagick. No sudo.
 
 ```sh
@@ -32,7 +33,7 @@ $blood new /tmp/hello && cd /tmp/hello && $blood build hello.main -o hello && ./
 Run from `prototype/blood` (or say `--values DIR`).
 
 ```sh
-build/desk --shot desk.png [--night] [--mask text.txt] [--stats]   # offscreen
+build/desk --shot desk.png [--night] [--say TEXT] [--stats]        # offscreen
 tools/headless.sh build/desk                                       # the window, in a hidden sway only
 RUST=/path/to/values-proto tools/compare.sh                        # against the Rust pictures
 RUST=/path/to/values-proto tools/alive.sh                          # drag, night, redraw at rest
@@ -48,7 +49,9 @@ In the window: drag a dial, `N` night, `Q` close. Each picture handed to the scr
 | `src/look.blood`, `palette.blood` | the set file; colours and the uniform block |
 | `src/geom.blood`, `mesh.blood` | camera and sheets; rounded profiles swept into vertices |
 | `src/scene.blood` | the solid layer: mesh, elements, tiles, hit areas, and where ink goes |
-| `src/ink.blood` | the ink layer: painted shapes; text placed, not drawn |
+| `src/ink.blood` | the ink layer: painted shapes and text |
+| `src/font.blood`, `atlas.blood`, `curves.blood` | faces and shaping; small level text as bitmaps; leaning text as outlines |
+| `src/clib.blood` | HarfBuzz, FreeType and fontconfig, called directly |
 | `src/main.blood`, `live.blood` | pictures; the window and its input |
 | `src/speed.blood`, `../values/src/bench.rs` | the speed test's frame loop, the same in both (`tools/speed.py` runs them) |
 | `src/gpu.blood` → `c/gpu.h` | the only way to the graphics card (`c/gpu_wgpu.c`) |

@@ -1,14 +1,13 @@
-/// desk [--values DIR] [--night] [--shot FILE.png [--mask FILE.txt]] [--stats]
+/// desk [--values DIR] [--night] [--shot FILE.png] [--stats] [--say TEXT]
 ///
-/// With --shot the desk is drawn offscreen into a PNG (--mask also writes where text will go, as polygons for
-/// ImageMagick). Without it a window opens: drag a dial, N night, Q close. Every picture handed to the screen
-/// prints "frame N".
+/// With --shot the desk is drawn offscreen into a PNG. Without it a window opens: drag a dial, N night, Q
+/// close. Every picture handed to the screen prints "frame N". --say draws TEXT too, to try the lettering.
 namespace desk.app
 
-struct Opts { values: str, night: bool, shot: str, mask: str, stats: bool, speed: str }
+struct Opts { values: str, night: bool, shot: str, stats: bool, speed: str, say: str }
 
 fn options(args: [str]) -> Opts {
-    let o = Opts { values: "../values", night: false, shot: "", mask: "", stats: false, speed: "" }
+    let o = Opts { values: "../values", night: false, shot: "", stats: false, speed: "", say: "" }
     loop (i: u64 = 0) {
         if i >= args.len() { break }
         let a: str = args[i]
@@ -23,8 +22,8 @@ fn options(args: [str]) -> Opts {
             o.values = next
         } else if a == "--shot" {
             o.shot = next
-        } else if a == "--mask" {
-            o.mask = next
+        } else if a == "--say" {
+            o.say = next
         } else if a == "--speed" {
             o.speed = next
         }
@@ -37,6 +36,7 @@ fn options(args: [str]) -> Opts {
 struct Page {
     look: desk.look.Look
     scene: desk.scene.Scene
+    text: desk.text.Type
     globals: Vec<f32>
     state: desk.scene.State
     night: bool
@@ -52,12 +52,16 @@ struct Page {
 struct Built { solid: bool, ink: bool, globals: bool }
 
 /// Builds what is out of date.
-fn Page.build(mut p: Page) -> Built {
+fn Page.build(mut p: Page) -> Built needs { desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, std.Unsafe } {
     let w = p.w.to_f32()
     let h = p.h.to_f32()
     let built = Built { solid: p.solid_old, ink: p.solid_old || p.ink_old, globals: p.globals_old }
     if built.solid { p.scene.solid(p.look, p.state, w, h) }
-    if built.ink { p.scene.ink(p.look, p.state, p.night) }
+    if built.ink {
+        p.scene.ink(mut p.text, p.look, p.state, p.night)
+        // the atlas ran full and was emptied while this was built: once more, onto the empty one
+        if p.text.refilled() { p.scene.ink(mut p.text, p.look, p.state, p.night) }
+    }
     if built.globals { desk.palette.globals(mut p.globals, p.look, p.night, w, h, p.scene.sheets.len()) }
     p.solid_old = false
     p.ink_old = false
@@ -65,7 +69,8 @@ fn Page.build(mut p: Page) -> Built {
     built
 }
 
-fn Page.upload(p: Page, g: u64, built: Built) needs { desk.ffi.Gpu } {
+fn Page.upload(mut p: Page, g: u64, built: Built) needs { desk.ffi.Gpu } {
+    p.text.upload(g)
     if built.solid {
         desk.ffi.Gpu.mesh(g, p.scene.mesh.verts, p.scene.mesh.index)
         desk.ffi.Gpu.shade(g, p.scene.elems, p.scene.surfs, p.scene.cells, p.scene.near, p.scene.covers)
@@ -74,42 +79,18 @@ fn Page.upload(p: Page, g: u64, built: Built) needs { desk.ffi.Gpu } {
     if built.globals { desk.ffi.Gpu.globals(g, p.globals) }
 }
 
-fn Page.send(mut p: Page, g: u64) needs { desk.ffi.Gpu } {
+fn Page.send(mut p: Page, g: u64) needs { desk.ffi.Gpu, desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, std.Unsafe } {
     let built = p.build()
     p.upload(g, built)
 }
 
-fn Page.draw(mut p: Page, g: u64) -> bool needs { desk.ffi.Gpu } {
+fn Page.draw(mut p: Page, g: u64) -> bool needs { desk.ffi.Gpu, desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, std.Unsafe } {
     p.send(g)
     let c = desk.palette.canvas(p.night)
     desk.ffi.Gpu.draw(g, c[0], c[1], c[2]) == 1
 }
 
-/// Where the text goes on the screen, as `-draw` polygons: a generous box round each run.
-fn mask(p: Page) -> str {
-    let out: str = ""
-    let w = p.w.to_f32()
-    let h = p.h.to_f32()
-    for t in p.scene.texts {
-        let wide = t.text.len().to_f32() * t.size * 0.56 + 6.0
-        let x0 = if t.centred { t.x - wide * 0.5 } else { t.x - 3.0 }
-        let y0 = if t.centred { t.y - t.size * 0.5 - 4.0 } else { t.y - t.size - 2.0 }
-        let y1 = y0 + t.size + 8.0
-        let surface = p.scene.sheets[t.on.sheet.to_u64()].surface
-        let corners: [(f32, f32); 4] = [(x0, y0), (x0 + wide, y0), (x0 + wide, y1), (x0, y1)]
-        out.push("polygon")
-        for c in corners {
-            let q = desk.geom.project(surface.world([c.0, c.1, t.on.z]), w, h, 1.0)
-            let px = q.0.to_i64()
-            let py = q.1.to_i64()
-            out.push(" $px,$py")
-        }
-        out.push("\n")
-    }
-    out
-}
-
-fn shot(mut p: Page, o: Opts, common: [u8], surface: [u8], slug: [u8], ink: [u8]) needs { desk.ffi.Gpu, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError, image.Error } {
+fn shot(mut p: Page, o: Opts, common: [u8], surface: [u8], slug: [u8], ink: [u8]) needs { desk.ffi.Gpu, desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, std.Unsafe, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError, image.Error } {
     let g = desk.ffi.Gpu.open(common, surface, slug, ink, 0, 0, p.w, p.h, 0)
     if g == 0 {
         std.sys.Stdio.eprintln("no graphics device")
@@ -122,7 +103,6 @@ fn shot(mut p: Page, o: Opts, common: [u8], surface: [u8], slug: [u8], ink: [u8]
     let t1 = std.perf.now_ns()
     let picture = image.Image { w: p.w, h: p.h, pixels: rgba }
     std.sys.Fs.write(o.shot, image.png.encode(picture)?)?
-    if !o.mask.is_empty() { std.sys.write_text(o.mask, mask(p))? }
     let ms = (t1 - t0) / 1000000
     let line = "${o.shot}: ${p.scene.inks.len()} quads, ${p.scene.mesh.verts.len()} vertices, ${p.scene.elems.len()} elements\n"
     std.sys.Stdio.write_out(line)?
@@ -131,7 +111,8 @@ fn shot(mut p: Page, o: Opts, common: [u8], surface: [u8], slug: [u8], ink: [u8]
 }
 
 pub fn main() -> u8 needs { std.sys.Host } {
-    provide { desk.ffi.Gpu, desk.ffi.Win } {
+    provide { std.Unsafe } {
+    provide { desk.ffi.Gpu, desk.ffi.Win, desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc } {
         run() catch {
             std.sys.IoError { .. } | std.Malformed { .. } => {
                 std.sys.Stdio.eprintln("desk: could not read or write a file")
@@ -144,9 +125,10 @@ pub fn main() -> u8 needs { std.sys.Host } {
         }
         0
     }
+    }
 }
 
-fn run() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, desk.ffi.Gpu, desk.ffi.Win } fails { std.sys.IoError, std.Malformed, std.Overflow, image.Error } {
+fn run() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, desk.ffi.Gpu, desk.ffi.Win, desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, std.Unsafe } fails { std.sys.IoError, std.Malformed, std.Overflow, image.Error } {
     let o = options(std.os.args())
     let values = o.values
     let common = std.sys.Fs.read("$values/src/common.wgsl")?
@@ -155,9 +137,10 @@ fn run() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, desk.ffi.Gpu, desk.ffi.
     let ink = std.sys.Fs.read("$values/src/ink.wgsl")?
     let look = desk.look.Look.parse(std.sys.Fs.read_text("$values/sets/moulded.toml")?)?
     let p = Page {
-        look, scene: desk.scene.Scene.new(), globals: Vec.with_capacity(desk.palette.WORDS), state: desk.scene.State.new()
+        look, scene: desk.scene.Scene.new(), text: desk.text.Type.new(), globals: Vec.with_capacity(desk.palette.WORDS), state: desk.scene.State.new()
         night: o.night, w: 1920, h: 1080, solid_old: true, ink_old: true, globals_old: true
     }
+    p.scene.say = o.say.clone()
     if !o.speed.is_empty() {
         speed(mut p, o, common.view_of(), surface.view_of(), slug.view_of(), ink.view_of())?
     } else if o.shot.is_empty() {

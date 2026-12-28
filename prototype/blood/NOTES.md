@@ -2,10 +2,9 @@
 
 ## Where it stands
 
-- Tools, the same picture, alive, the speed test, a first verdict: done. Text is open.
-- Against the Rust `--view desk --set 1 --no-tuner`, day and night, 1920x1080, text masked (2.7 % of the
-  pixels): largest difference 1 of 255 in any channel, mean about 0.000002, no pixel more than 2 apart. Without
-  the mask the differing pixels are glyphs only. 17514 vertices and 19 elements on both sides.
+- Tools, the same picture, alive, the speed test, a first verdict, text: done. The desk is complete at rest.
+- Against the Rust `--view desk --set 1 --no-tuner`, day and night, 1920x1080: only a few pixels of lettering
+  differ (below). 17514 vertices and 19 elements on both sides.
 - The window's first frame equals the offscreen picture exactly (largest difference 0).
 - `tools/alive.sh`: a drag turns the second dial and its meter follows; a key under the pointer rises; N gives
   night; 5 s at rest: no frame, no CPU tick.
@@ -15,7 +14,7 @@
 - Untouched: the four WGSL files and `moulded.toml`, read from `../values` at run time.
 - Rewritten in Blood (about 1540 lines): set file, colours, uniforms, camera, profiles and mesh, the desk,
   ink, tiles, hit test, input. In C (about 690): wgpu calls, Wayland window.
-- Left out: text (atlas, curves, shaping), movement between states (they change at once), lean and zoom,
+- Left out: movement between states (they change at once), lean and zoom,
   settings and board views, tuner, other accents (needs OKLCH), other looks (not tried; the file name is fixed in
   `main.blood`), keyboard control of the dials.
 - Design, not translation (these would help the Rust too): two layers, so a drag rebuilds and sends only
@@ -115,7 +114,7 @@ Shipped, MB:
 | Of it window handling (named symbols) | 1.4 (winit and co) | 196 lines of C |
 | System libraries | fontconfig, freetype, expat, zlib, bz2, png, brotli, m, gcc_s; Wayland, xkbcommon, Vulkan loaded at run time | wayland-client, xkbcommon, ffi, m, gcc_s; Vulkan loaded at run time |
 
-The sizes do not compare yet: Blood has no text.
+The table is from before text. Blood now links the system's HarfBuzz, FreeType and fontconfig.
 
 Lines of code for the same functions (no shaders, blanks, comments or tests; Rust counted item by item):
 
@@ -141,7 +140,7 @@ Build time, seconds (other work on the machine; both without downloading):
 
 ## Verdict
 
-**Go on** as far as text. Nothing found stops the port: the same picture, a quick start, half the memory, very
+**Go on** as far as text (done since; see below). The figures below are without lettering. Nothing found stops the port: the same picture, a quick start, half the memory, very
 short builds. Do not expect speed or shorter code from the language: the speed came from design that the Rust can
 take over, and the code is a quarter longer.
 
@@ -180,12 +179,45 @@ Gaps and surprises met (none needed more than a small way round; nothing reporte
 - `std`'s `sin` and `cos` are Blood's own software versions and slow in a hot loop.
 - There is no `blood fmt`.
 
-## For the text work
+## Text (2026-12-28)
 
-`Scene.texts` holds every run of the view (place, size, weight, colour, sheet). `ink.wgsl` already draws
-glyph quads (kinds 0 to 4); `gpu.h` needs calls for the two atlas textures (now 4x4 and empty) and the curve and
-band buffers (now 16 bytes; the Rust has 16 MiB each). The palette has the muted and shaded entries.
-`--mask` in `main.blood` estimates text widths only to mask them; it is not layout.
+**What the interface needs:** short labels in a few weights, numbers that change every frame, later a search
+field (cursor, selection, input method), names in any language, right to left, emoji.
+
+**The choice.** *HarfBuzz, FreeType and fontconfig, all installed, called from Blood* (`extern service`, no C of
+ours): shaping of every script with the Rust's features, slight hinting that is the same method as swash's, and a
+font for any character; bidi (FriBidi), emoji and a field are additions on top, nothing to replace. *Blood
+packages:* none found that gives glyphs; `pkg/ui` does its text in C (`text_linux.c`) and draws it itself, not
+into our quads; `pkg/pdf` and `pkg/math` read font files but do not rasterise. *Our own in Blood:* reading
+`glyf`/`gvar` is small, but shaping (GPOS, GSUB, per script) and the hinting are months, for a worse result.
+Written in Blood: finding the face, the cache, the atlas, outlines into bands (`curves.rs` ported), placing.
+
+**The two ways are the Rust's:** level text is one hinted bitmap a glyph in the atlas (title, key hints, Mute
+keys); all text on the leaning panel (names, values, meter figures) is drawn from outlines by `slug.wgsl`.
+
+**How close** (`tools/compare.sh`, no mask, 1920x1080): day 15 pixels more than 2 of 255 apart (largest 54),
+night 25 (largest 84). Positions are equal. What differs is the dot of "i" in a few places of the hinted text,
+which FreeType's auto-hinter puts a row higher than swash's (skrifa's) does, and a few single pixels; FreeType's
+LIGHT and LCD targets give the same. At 13 px the two cannot be told apart at six times enlargement. The text on
+the leaning panel is soft in both (outlines, one sample a pixel, not hinted); that is the Rust's look, not the
+port's.
+
+**Cost of a dial turn** (500 frames, three runs each, other work on the machine): building 2.3-2.9 before, 8.3-8.4
+µs with text (318 quads against 75); all processor time 46-53 to 55-58 µs; card 95-104 to 100-101 µs. The ink
+layer is built whole, from kept glyphs: nothing is shaped, rasterised or sent to the atlas again. A frame
+allocates nothing once its strings have been seen; a value shown for the first time costs 2 to 5 allocations.
+
+**Tried with one string each** (`--say "שלום עולם · こんにちは"`): Hebrew comes out right to left from Liberation
+Sans, Japanese from Noto CJK (CFF outlines on the leaning panel), both found by fontconfig.
+
+**Not done:** mixed directions in one string (FriBidi; the space and dot between the Hebrew and the Japanese above
+sit on the wrong side), emoji (colour atlas), fake bold and italic, ellipsis and wrapping, a text field, the
+atlas's smaller levels and the Rust's cross-fade for a zoomed or moving view (there is none yet in Blood).
+
+**Blood, met on the way:** C's structs are read through `std.ffi.Ptr`, which needs `std.Unsafe` in every function
+up the call chain, and no `needs` set can be named once; FreeType's fields are read by offsets (64-bit Linux).
+`Map.get` raises `NotFound` where an `Option` was expected (`get_view(..)` then `.to_owned()`); no
+`f32.total_cmp`.
 
 ## Not verified
 
@@ -194,5 +226,7 @@ band buffers (now 16 bytes; the Rust has 16 MiB each). The palette has the muted
 - The trial of the direction table in Rust was measured apart; its patch is not kept.
 - A person has not seen or used the window; only a hidden sway has. Nothing ran on Hyprland.
 - Resize to another size, scale other than 1, a lost or outdated surface.
+- Text in the window on a real screen (only the hidden sway), and on a machine with other fonts or another
+  FreeType than 2.15.
 - Toggling a Mute or Play key by click (written, not driven); leaving the window; Q.
 - Meters do not move while "playing": there is no clock yet.
