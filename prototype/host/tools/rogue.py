@@ -3,6 +3,7 @@
 for the cases that are allowed, goes on answering it). A test tool: the host is Blood."""
 import os, socket, struct, sys
 
+sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from wire import bind, connect, events, new, s, send
 
@@ -65,7 +66,9 @@ try:
         send(compositor, 1, region)
         send(wm, 2, new(), region)
     elif case == "garbage":
-        s.sendall(os.urandom(256))
+        # a message that says it is longer than any may be; all random bytes would now and then only begin one
+        # the host then rightly waits for
+        s.sendall(struct.pack("II", 1, 0xFFFF0000) + os.urandom(248))
     elif case == "destroyed-buffer":
         sf = window()
         buf, _ = buffer(64, 64, 256)

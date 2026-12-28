@@ -4,6 +4,7 @@ window's right edge. Writes its pixels to OUT.window and OUT.menu (rgb, one byte
 1000 frames, a small square each, one per frame callback, and then writes "done" to OUT.frames."""
 import mmap, os, random, signal, socket, struct, sys
 
+sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "../../host/tools"))
 from wire import bind, connect, events, new, read, s, send
 
