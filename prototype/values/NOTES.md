@@ -22,6 +22,15 @@ the pointer, else the focused one: `Q` mute, `X` only this one, `R` reset, `F` p
 `1` to `5` looks, `D` day or night, `Z` undo, `/` search, `P` full list, `A` accent. **Moved:** close was `Q`,
 now `Ctrl+Q`; full screen was `F`, now `F11`; night was `N`, now `D`; the board's "put back" was `X`, now `R`.
 
+**The sun is now a tight fan** (issue 21, `src/fan.rs`): words start 96 px from the centre, rows 24 px apart, so
+rays are 14.25 degrees apart; level at the right is the chosen one, the others close above and below in the list's
+order; the wheel and Up, Down stop at the first and last unless the circle is full. Entries readable (no word past
+upright, whichever is chosen) and fitting the circle, by the centre's inner radius: 56: 4 and 14; 72: 5 and 19;
+**96 (chosen): 7 and 25** (6 readable with three dividers at 0.4 of a step); 120: 8 and 31. 96 holds the menus there
+are and reads most like a list. The window: the centre moves only as far as keeps the fan inside, however turned.
+Not built yet: automatic form, dividers, submenus, the disk under the words. The 4/8/12 text and the table
+below are of the first, evenly spread sun.
+
 The Music dial at 1920x1080: actions, and pointer travel in px after the pointer is on the dial.
 
 | | key | list | sun | before |

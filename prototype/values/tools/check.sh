@@ -503,6 +503,11 @@ dial=$("$bin" --presets "$dir" --away --where desk.dial.1)
 sun=(--away --num menu.form=1 --menu desk.dial.1 --from "${dial/ /,}")
 mouse "to 700 180"
 mouse "to $dial" right; expect "a right click opens a sun" 'pop desk.dial.1 '
+mouse "wheel -1" "wheel -1"; expect "a fan has a first entry and stops there" 'pick mute '
+named Down; expect "in the list's order: second" 'pick solo '
+named Down; expect "third" 'pick reset '
+named Down 2; expect "fourth, the last, and stops there" 'pick look '
+named Up 3; expect "and back to the first" 'pick mute '
 named Escape
 expect "Esc closes it" 'pop none '
 key d; key d
