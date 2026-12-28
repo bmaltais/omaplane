@@ -67,7 +67,7 @@ fn tiles(frame: &Frame, set: &Set, seen: [f32; 4]) -> Tiles {
                 let reach = match e.id[0] {
                     1 => e.rz[3].max(0.0) + 2.0,
                     5 => 80.0,
-                    6 => 8.0,
+                    8 => 8.0,
                     _ => (e.rz[2] - lowest + up).max(0.0) * per_height + contact,
                 };
                 // nothing outside the window and a margin needs a tile
@@ -304,7 +304,7 @@ impl Renderer {
                 v4(colour::glow(set.v("glow", &format!("{theme}_tint")) as usize, colour::accent(app.accent, night).fill), 0.0),
                 v4(line.0, line.1 * set.v("ink", "edge_line") / 100.0),
             ],
-            palette: palette(&set, app.accent, night),
+            palette: palette(&set, app.accent, night, app.habit.tint),
         };
         let view_proj = cam.matrix(w as f32, h as f32);
         let t = tiles(frame, &set, crate::desk::seen(app, 700.0));
@@ -316,7 +316,7 @@ impl Renderer {
                 let a = s.surface.angle;
                 // a leaning desk's solid also needs its width and length
                 let (width, length) = if s.wedge.is_some() { (crate::desk::WIDTH, crate::desk::BACK) } else { (0.0, 0.0) };
-                Surf { m: times(view_proj, s.surface.matrix()), origin: v4(s.surface.origin, a), p: [FOLLOW * a, 0.0, width, length], grid, ids: [down, first, s.body, s.wedge.is_some() as u32], desk: s.wedge.unwrap_or_default() }
+                Surf { m: times(view_proj, s.surface.matrix()), origin: v4(s.surface.origin, a), p: [FOLLOW * a, f32::from(u8::from(s.over)), width, length], grid, ids: [down, first, s.body, s.wedge.is_some() as u32], desk: s.wedge.unwrap_or_default() }
             })
             .collect();
         let fits = surfs.len() as u64 <= self.room.surfs && t.elems.len() as u64 <= self.room.elems && t.cells.len() as u64 <= self.room.cells && t.near.len() as u64 <= self.room.near;

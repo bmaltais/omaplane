@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
-# Everything, in under a minute: build, then side by side the tests, type check and lint, the pictures against
-# the Rust (tools/compare.sh), the window in hidden sways (tools/alive.sh) and apps on slabs in two more
-# (tools/slab.sh), apps that draw on the card
-# (tools/card.sh). Logs and pictures in build/.
+# Everything, in about a minute: build, then side by side the tests, type check and lint, the pictures against
+# the Rust (tools/compare.sh), the window in hidden sways (tools/alive.sh), apps on slabs in three more
+# (tools/slab.sh) and apps that draw on the card (tools/card.sh). Logs and pictures in build/.
 #   [RUST=.../values-proto] tools/check.sh
 set -euo pipefail
 cd "$(dirname "$0")/.."

@@ -40,7 +40,10 @@ struct V {
     @location(2) @interpolate(flat) tag: vec2u, // object, colour token (+64: cut away where things sit) + sheet * 256
     // + glass cover over it * 65536 + material * 2^24
 }
-@vertex fn vs_surface(v: VIn) -> V { return V(surfs[(v.tag.y >> 8u) & 255u].m * vec4f(v.pos, 1.0), v.pos, v.normal, v.tag); }
+@vertex fn vs_surface(v: VIn) -> V {
+    let s = (v.tag.y >> 8u) & 255u;
+    return V(lift(surfs[s].m * vec4f(v.pos, 1.0), s), v.pos, v.normal, v.tag);
+}
 @fragment fn fs_surface(f: V) -> @location(0) vec4f {
     let s = (f.tag.y >> 8u) & 255u;
     var alpha = 1.0;

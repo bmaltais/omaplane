@@ -4,6 +4,7 @@
 use crate::anim::St;
 use crate::app::{App, Naming, Way};
 use crate::board;
+use crate::menu::{self, Verb};
 use crate::page::*;
 use crate::scene::Rect;
 use crate::settings::{self, ALL, GROUPS, Kind};
@@ -281,7 +282,9 @@ fn actions(app: &App) -> Vec<(&'static str, &'static str, f32, bool)> {
 
 /// Everything Tab goes through, in order.
 pub fn stops(app: &App) -> Vec<String> {
-    if let Some(card) = things::card_stops(app) {
+    let done = app.ui.mode.on().then(|| "mode.done".to_owned());
+    if let Some(mut card) = things::card_stops(app) {
+        card.extend(done);
         return card;
     }
     let left = |out: &mut Vec<String>| {
@@ -294,6 +297,7 @@ pub fn stops(app: &App) -> Vec<String> {
     if app.ui.panel_away {
         let mut out: Vec<String> = ["putaway", "surface", "search.open", "undo", "redo"].map(String::from).to_vec();
         left(&mut out);
+        out.extend(done);
         return out;
     }
     let mut out: Vec<String> = ["putaway", "undo", "redo", "compare", "home"].map(String::from).to_vec();
@@ -311,6 +315,7 @@ pub fn stops(app: &App) -> Vec<String> {
     out.extend(list_stops(app).into_iter().map(|s| s.0));
     // then what is on the left
     left(&mut out);
+    out.extend(done);
     out
 }
 
@@ -403,7 +408,7 @@ pub fn control(kit: &mut Kit, face: Face, i: usize, prefix: &str, r: Rect, value
         }
         Kind::Choice(names) => {
             let items: Vec<(String, &str)> = names.iter().enumerate().map(|(n, name)| (format!("{id}.{n}"), *name)).collect();
-            segments(kit, face, Rect::new(r.x + 4.0, mid - 13.0, 128.0, 26.0), &items, usize::from(v > 0.5));
+            segments(kit, face, Rect::new(r.x + 4.0, mid - 13.0, 128.0, 26.0), &items, (v.round() as usize).min(names.len() - 1));
             shown = None;
         }
         Kind::Switch(_) => {
@@ -1139,9 +1144,14 @@ fn head_lines(kit: &mut Kit, canvas: Face) {
     };
     let compare = app.compare.then(|| format!("Showing {} without your changes", app.look));
     let away = app.ui.panel_away;
+    // the keys, from the one table
+    let keys = |verbs: &[Verb]| verbs.iter().map(|&v| format!("{} {}", menu::key_of(v), menu::says(v))).collect::<Vec<_>>().join("    ");
+    let on_things = keys(&[Verb::Mute, Verb::Solo, Verb::Reset, Verb::Press, Verb::Look]);
+    let over_all = keys(&[Verb::Search, Verb::Panel, Verb::Night, Verb::Undo, Verb::Form, Verb::Ways, Verb::Accent, Verb::Board, Verb::Full, Verb::Quit]);
+    let mode = format!("{}, or hold it: settings mode.  ", menu::key_of(Verb::Shape));
     if away {
         kit.fit(canvas.on(), &status, (16.0, 700), 700.0, (24.0, 30.0), INK);
-        words(kit, canvas, (24.0, 58.0), "Right click a thing (or E) to shape it, the bare surface for looks and colour.  Drag the sun for the light.", 400, MUTE, 1000.0);
+        words(kit, canvas, (24.0, 58.0), &format!("{mode}Right click a thing for its menu, the bare surface for looks.  On what the pointer is on:    {on_things}"), 400, MUTE, 1500.0);
         words(kit, canvas, (24.0, 138.0), &note, 700, INK, 740.0);
         if let Some(c) = compare {
             kit.fit(canvas.on(), &c, (19.0, 700), 600.0, (120.0, 250.0), ACCENT_TEXT);
@@ -1149,8 +1159,9 @@ fn head_lines(kit: &mut Kit, canvas: Face) {
         return;
     }
     kit.fit(canvas.on(), &status, (16.0, 700), 700.0, (24.0, 30.0), INK);
-    words(kit, canvas, (24.0, 58.0), "/  search      O  way of opening      Tab  \u{2191}\u{2193}  move      \u{2190}\u{2192}  adjust      Enter  choose      Esc  close a level      Del  put back      E  shape a thing      P  panel away", 400, MUTE, 1220.0);
-    words(kit, canvas, (24.0, 80.0), "Ctrl+Z  undo      Ctrl+Shift+Z  redo      hold C  compare      Ctrl+0  home      N  night      A  accent      B  board and desk      F  full screen      Q  close", 400, MUTE, 1220.0);
+    words(kit, canvas, (24.0, 58.0), &format!("{mode}Right click or Menu key: a menu.  On the thing pointed at or focused:    {on_things}"), 400, MUTE, 1220.0);
+    words(kit, canvas, (24.0, 80.0), &over_all, 400, MUTE, 1220.0);
+    words(kit, canvas, (24.0, 132.0), "Tab \u{2191}\u{2193} move    \u{2190}\u{2192} adjust    Enter choose    Esc close a level    Del put back    Ctrl+Shift+Z redo    hold C compare    Ctrl+0 home", 400, MUTE, 1220.0);
     words(kit, canvas, (24.0, 108.0), &note, 700, INK, 740.0);
     if let Some(c) = compare {
         kit.fit(canvas.on(), &c, (19.0, 700), 600.0, (120.0, 250.0), ACCENT_TEXT);
@@ -1166,6 +1177,8 @@ pub fn draw(kit: &mut Kit, canvas: Face) {
     }
     marks(kit, &cells);
     things::draw(kit, canvas);
+    crate::mode::draw(kit, canvas);
+    crate::menuview::draw(kit, canvas);
 }
 
 fn settings_panel(kit: &mut Kit, canvas: Face) {

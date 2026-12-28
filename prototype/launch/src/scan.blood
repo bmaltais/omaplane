@@ -1,0 +1,99 @@
+/// Every desktop file in the `applications` folders, by precedence ("Desktop File ID"; Base Directory
+/// Specification), and the folder times that tell whether to read again.
+namespace launch
+
+/// A folder or file and when it last changed, in nanoseconds; -1 for one that is not there.
+pub struct Stamp { path: str, at: i64 }
+
+pub struct Catalog {
+    apps: Vec<App>
+    skipped: Vec<Skip>
+    stamps: Vec<Stamp>
+}
+
+/// A desktop file larger than this is not one.
+const LARGEST: u64 = 1048576
+/// Folders below `applications` further down than this are a loop of links.
+const DEEPEST: u64 = 8
+
+pub fn changed_at(file: str) -> i64 needs { std.sys.Fs } {
+    let st = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(file)) catch { std.sys.IoError { .. } => { return -1i64 } }
+    st.modified.ns
+}
+
+pub fn stale(stamps: [Stamp]) -> bool needs { std.sys.Fs } {
+    for s in stamps {
+        if changed_at(s.path) != s.at { return true }
+    }
+    false
+}
+
+/// `<dir>/applications` for each data folder, the user's own first; relative paths are ignored.
+pub fn app_dirs(data_dirs: [str]) -> Vec<str> {
+    let out: Vec<str> = []
+    for d in data_dirs {
+        if !d.starts_with("/") { continue }
+        let base: str = d.clone()
+        while base.len() > 1 && base.ends_with("/") { base = base[0..(base.len() - 1)].clone() }
+        let dir = "$base/applications"
+        if !out.contains(dir) { out.push(move dir) }
+    }
+    out
+}
+
+/// Reads them all. `hides` names IDs (without `.desktop`) to leave out, on top of the files' own rules.
+pub fn scan(data_dirs: [str], r: Reading, hides: Set<str>) -> Catalog needs { std.sys.Fs } {
+    let out = Catalog { apps: [], skipped: [], stamps: [] }
+    let claimed: Set<str> = Set.new()
+    let seen: Map<str, bool> = Map.new()
+    for dir in app_dirs(data_dirs) {
+        walk(dir, "", 0, r, hides, mut out, mut claimed, mut seen)
+    }
+    out
+}
+
+fn walk(dir: str, prefix: str, depth: u64, r: Reading, hides: Set<str>, mut out: Catalog, mut claimed: Set<str>, mut seen: Map<str, bool>) needs { std.sys.Fs } {
+    out.stamps.push(Stamp { path: dir.clone(), at: changed_at(dir) })
+    let entries = std.sys.Fs.list(dir) catch { std.sys.IoError { .. } => { return } }
+    for e in entries {
+        let file = "$dir/${e.name}"
+        let st = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(file)) catch {
+            std.sys.IoError { .. } => {
+                if e.name.ends_with(".desktop") { out.skipped.push(Skip { file: move file, why: "cannot be read" }) }
+                continue
+            }
+        }
+        if st.kind == .Dir {
+            if depth < DEEPEST { walk(file, "$prefix${e.name}-", depth + 1, r, hides, mut out, mut claimed, mut seen) }
+            continue
+        }
+        if !e.name.ends_with(".desktop") { continue }
+        let id = "$prefix${e.name}"
+        // the first of an ID claims it, whatever it says
+        if claimed.contains(id) { continue }
+        claimed.insert(id.clone())
+        out.stamps.push(Stamp { path: file.clone(), at: st.modified.ns })
+        if st.kind != .File || st.len > LARGEST {
+            out.skipped.push(Skip { file: move file, why: "damaged: not a file of a sensible size" })
+            continue
+        }
+        if hides.contains(id[0..(id.len() - 8)]) {
+            out.skipped.push(Skip { file: move file, why: "in the hide list" })
+            continue
+        }
+        let text: str = std.sys.Fs.read_text(file) catch {
+            std.sys.IoError { .. } => {
+                out.skipped.push(Skip { file: move file, why: "cannot be read" })
+                continue
+            }
+            std.Malformed { .. } => {
+                out.skipped.push(Skip { file: move file, why: "damaged: not UTF-8" })
+                continue
+            }
+        }
+        let found = read_entry(id, file, text, r, mut seen)
+        let Found { apps, skipped } = move found
+        for a in move apps { out.apps.push(move a) }
+        for s in move skipped { out.skipped.push(move s) }
+    }
+}

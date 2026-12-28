@@ -8,9 +8,9 @@ namespace desk.ffi
 
 @derive(Copy)
 /// `key`: a keysym (the character, for Latin letters and digits). `mods`: what is held. `x`, `y`: the pointer;
-/// for `WHEEL`, `y` is the notches turned, upwards positive; for `SIZE` the new size. `code`: the evdev code of
-/// a key or a button, for what hands input on to another program.
-pub struct Event { kind: u32, key: u32, code: u32, mods: u32, x: f32, y: f32 }
+/// for `WHEEL`, `y` is the notches turned, upwards positive; for `SIZE` the new size. `ch`: the character a key
+/// types; `code`: the evdev code of a key or a button, for what hands input on to another program.
+pub struct Event { kind: u32, key: u32, ch: u32, code: u32, mods: u32, x: f32, y: f32 }
 
 pub const MOTION: u32 = 1
 pub const DOWN: u32 = 2
@@ -117,6 +117,8 @@ priv extern service Xkb {
     fn state_new(keymap: u64) -> u64 = "xkb_state_new"
     fn state_unref(state: u64) = "xkb_state_unref"
     fn key_sym(state: u64, code: u32) -> u32 = "xkb_state_key_get_one_sym"
+    /// The character a keysym types (0: none).
+    fn utf32(sym: u32) -> u32 = "xkb_keysym_to_utf32"
     fn key_repeats(keymap: u64, code: u32) -> i32 = "xkb_keymap_key_repeats"
     fn mod_active(state: u64, name: std.ffi.CStr, kind: i32) -> i32 = "xkb_state_mod_name_is_active"
     fn update_mask(state: u64, down: u32, latched: u32, locked: u32, down_layout: u32, latched_layout: u32, locked_layout: u32) -> i32 = "xkb_state_update_mask"
@@ -306,7 +308,9 @@ priv fn next_event(win: u64, ms: i32) -> Event needs { Wl, Xkb, Sys } {
     let closed = bare(CLOSE)
     while true {
         let waiting = std.hot.with_box_mut<Wayland, Option<Event>>(win, { (mut w: Wayland) -> Option<Event> => w.queue.pop_front() })
-        if waiting is .Some(event) { return event }
+        if waiting is .Some(event) {
+            return if event.kind == KEY { Event { ch: Xkb.utf32(event.key), ..event } } else { event }
+        }
         let display = peek(win).display
         // wl_display_dispatch with a time limit: read only after poll, as libwayland asks
         if Wl.prepare_read(display) != 0 {
@@ -362,7 +366,7 @@ priv fn repeat_due(win: u64) -> u64 {
 priv fn repeat(win: u64) needs { Xkb } {
     let .Some(w) = std.hot.try_box_take<Wayland>(win) else { return }
     let sym = Xkb.key_sym(w.keys, w.held)
-    w.queue.push_back(Event { kind: KEY, key: sym, code: w.held - 8, mods: w.mods | REPEAT, x: w.x, y: w.y })
+    w.queue.push_back(Event { kind: KEY, key: sym, ch: 0, code: w.held - 8, mods: w.mods | REPEAT, x: w.x, y: w.y })
     // a late one does not bring a burst after it
     let step = 1000000000u64 / w.rate.to_u64()
     w.again = std.num.max(w.again + step, std.perf.now_ns() + step / 2)
@@ -379,10 +383,11 @@ fn Wayland.push(mut w: Wayland, kind: u32, key: u32, x: f32, y: f32) {
 
 fn Wayland.push_code(mut w: Wayland, kind: u32, key: u32, code: u32, x: f32, y: f32) {
     // long enough that no release is lost while a picture is drawn
-    if w.queue.len() < 1024 { w.queue.push_back(Event { kind, key, code, mods: w.mods, x, y }) }
+    // the character a key types is found as the event is handed out
+    if w.queue.len() < 1024 { w.queue.push_back(Event { kind, key, ch: 0, code, mods: w.mods, x, y }) }
 }
 
-fn bare(kind: u32) -> Event { Event { kind, key: 0, code: 0, mods: 0, x: 0.0, y: 0.0 } }
+fn bare(kind: u32) -> Event { Event { kind, key: 0, ch: 0, code: 0, mods: 0, x: 0.0, y: 0.0 } }
 
 // Events.
 

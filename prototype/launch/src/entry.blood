@@ -1,0 +1,148 @@
+/// One desktop entry file to what the launcher offers: the application and each of its actions, or why not
+/// (Desktop Entry Specification, "Recognized desktop entry keys" and "Additional applications actions").
+namespace launch
+
+/// Something that can be started.
+pub struct App {
+    /// The desktop file ID, `foo-bar.desktop`; for an action `foo-bar.desktop:new-window`.
+    id: str
+    /// The localised name; for an action, the action's.
+    name: str
+    /// The name without a locale, when it differs.
+    plain_name: str
+    /// For an action, its application's localised name; else "".
+    app_name: str
+    generic: str
+    comment: str
+    keywords: Vec<str>
+    /// An icon name or an absolute path; "" for none.
+    icon: str
+    exec: Exec
+    /// The working directory asked for; "" for none.
+    dir: str
+    terminal: bool
+    /// `StartupWMClass`, another way to tell the app's windows.
+    wm_class: str
+    file: str
+}
+
+/// A file, or one action of a file, that is not offered, and why.
+pub struct Skip { file: str, why: str }
+
+pub struct Found { apps: Vec<App>, skipped: Vec<Skip> }
+
+/// What the rules look at beside the file.
+pub struct Reading {
+    /// `XDG_CURRENT_DESKTOP`, split.
+    desktops: Vec<str>
+    /// As `locales` gives them.
+    locales: Vec<str>
+    /// `PATH`, split.
+    path: Vec<str>
+}
+
+fn executable(file: str) -> bool needs { std.sys.Fs } {
+    let st = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(file)) catch { std.sys.IoError { .. } => { return false } }
+    st.kind == .File && (st.mode & 73u16) != 0u16
+}
+
+/// Is the program there to be run: a path to an executable file, or a name found in `PATH`? `seen` keeps
+/// the answers of one reading.
+pub fn program_found(name: str, path: [str], mut seen: Map<str, bool>) -> bool needs { std.sys.Fs } {
+    if seen.lookup(name) is .Some(known) { return known }
+    let found = false
+    if name.contains("/") {
+        found = executable(name)
+    } else {
+        for dir in path {
+            if executable("$dir/$name") {
+                found = true
+                break
+            }
+        }
+    }
+    seen.insert(name.clone(), found)
+    found
+}
+
+/// OnlyShowIn and NotShowIn against the current desktops, in their order.
+pub fn shown_in(only: [str], not: [str], has_only: bool, desktops: [str]) -> bool {
+    for d in desktops {
+        for o in only {
+            if o == d { return true }
+        }
+        for n in not {
+            if n == d { return false }
+        }
+    }
+    !has_only
+}
+
+fn none(file: str, why: str) -> Found { Found { apps: [], skipped: [Skip { file: file.clone(), why: why.clone() }] } }
+
+/// Why this command line cannot be started here; "" when it can.
+fn unusable(e: Exec, r: Reading, mut seen: Map<str, bool>) -> str needs { std.sys.Fs } {
+    if !e.bad.is_empty() { return "bad Exec: ${e.bad}" }
+    let program = e.program()
+    if !program_found(program, r.path, mut seen) { return "program not found: $program" }
+    ""
+}
+
+/// Reads the text of the desktop file `file` whose ID is `id`.
+pub fn read_entry(id: str, file: str, text: str, r: Reading, mut seen: Map<str, bool>) -> Found needs { std.sys.Fs } {
+    let kf = parse(text)
+    if !kf.bad.is_empty() { return none(file, "damaged: ${kf.bad}") }
+    if kf.groups.is_empty() || kf.groups[0].name != "Desktop Entry" { return none(file, "damaged: no [Desktop Entry] first") }
+    let g = kf.groups.get_view(0) ?? { return none(file, "damaged: empty") }
+    if g.flag("Hidden") { return none(file, "Hidden") }
+    if g.text("Type") != "Application" { return none(file, "Type is not Application") }
+    if g.flag("NoDisplay") { return none(file, "NoDisplay") }
+    if !shown_in(g.items("OnlyShowIn"), g.items("NotShowIn"), g.raw("OnlyShowIn") is .Some(_), r.desktops) {
+        return none(file, "not shown in this desktop")
+    }
+    let name = g.local("Name", r.locales)
+    if name.is_empty() { return none(file, "no Name") }
+    let try_exec = g.text("TryExec")
+    if !try_exec.is_empty() && !program_found(try_exec, r.path, mut seen) { return none(file, "TryExec not found: $try_exec") }
+    if g.raw("Exec") is .None {
+        return none(file, if g.flag("DBusActivatable") { "started only over D-Bus" } else { "no Exec" })
+    }
+    let exec = exec_parse(g.text("Exec"))
+    let why = unusable(exec, r, mut seen)
+    if !why.is_empty() { return none(file, why) }
+
+    let plain = g.text("Name")
+    let app = App {
+        id: id.clone(), name: name.clone(), plain_name: if plain == name { "" } else { plain }, app_name: ""
+        generic: g.local("GenericName", r.locales), comment: g.local("Comment", r.locales)
+        keywords: g.local_items("Keywords", r.locales), icon: g.local("Icon", r.locales), exec: move exec
+        dir: g.text("Path"), terminal: g.flag("Terminal"), wm_class: g.text("StartupWMClass"), file: file.clone()
+    }
+    let out = Found { apps: [], skipped: [] }
+    let actions: Vec<App> = []
+    for action in g.items("Actions") {
+        let .Some(at) = kf.group("Desktop Action $action") else {
+            out.skipped.push(Skip { file: file.clone(), why: "action $action: no group" })
+            continue
+        }
+        let a = kf.groups.get_view(at) ?? { continue }
+        let title = a.local("Name", r.locales)
+        let line = exec_parse(a.text("Exec"))
+        let bad = if title.is_empty() { "no Name" } else { unusable(line, r, mut seen) }
+        if !bad.is_empty() {
+            out.skipped.push(Skip { file: file.clone(), why: "action $action: $bad" })
+            continue
+        }
+        let plain_title = a.text("Name")
+        let own_icon = a.local("Icon", r.locales)
+        actions.push(App {
+            id: "$id:$action", name: title.clone(), plain_name: if plain_title == title { "" } else { plain_title }
+            app_name: name.clone(), generic: "", comment: "", keywords: []
+            icon: if own_icon.is_empty() { app.icon.clone() } else { own_icon }
+            exec: move line, dir: app.dir.clone(), terminal: app.terminal, wm_class: app.wm_class.clone(), file: file.clone()
+        })
+    }
+    out.apps.push(move app)
+    for a in move actions { out.apps.push(move a) }
+    out
+}
