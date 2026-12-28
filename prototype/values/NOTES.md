@@ -51,14 +51,15 @@ Stage 2:
 
 ## Weak
 - With the panel away the desk and parts move at once; the panel does not slide out.
+- A group in unfold opens and closes a row at a time, not as one sliding piece.
 - The sun in the panel is small (radius 30) and is beside the sliders in the flat list only.
 - Small things (switch thumb, slider knob) make a small copy with much empty plate. Corner handles are missing
   where a role has no corner number (dial, switch).
 - A card of the bare surface or with all numbers covers a good part of the other parts.
 - A card's shade darkens what is under it; captions on cards use the shade colour.
 - Everyday words still find a lot ("round" 58 settings), now grouped by part.
-- Contrast: 4.5 or more at depth 0 and 200 and light height 20 and 70. Light from 0, 90, 180 or 270 degrees
-  (not in the rule) goes down to 3.0 for a caption and 3.6 for accent text.
+- Contrast: 4.5 or more at depth 0 and 200 and light height 20 and 70, day and night. Light direction is not in
+  the rule: accent text goes down to 3.6 at 0 degrees (day) and 3.7 at 180 (night).
 - The page is laid out for 1920x1080.
 
 ## Not verified

@@ -92,7 +92,10 @@ done
 for k in rise shut; do
   crop=1300x640+150+160
   [ $k = shut ] && crop=650x800+1265+240
-  magick $out/settings-things-$k-{0.15,0.5,0.85}.png -crop $crop +repage -background '#c2185b' -splice 6x0 +append -resize 1920x -strip $out/settings-things-$k.png
+  order=(0.15 0.5 0.85)
+  # shutting reads from open to shut: the number is how much is still out
+  [ $k = shut ] && order=(0.85 0.5 0.15)
+  magick $(printf "$out/settings-things-$k-%s.png " "${order[@]}") -crop $crop +repage -background '#c2185b' -splice 6x0 +append -resize 1920x -strip $out/settings-things-$k.png
   rm $out/settings-things-$k-0.*.png
 done
 
