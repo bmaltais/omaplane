@@ -1,0 +1,289 @@
+/// Matching, ordering and the history, over made-up entries.
+namespace launch
+
+fn thing(name: str, generic: str, keywords: Vec<str>, exec: str) -> App {
+    App {
+        id: "${name.replace(" ", "-")}.desktop", name: name.clone(), plain_name: "", app_name: "", generic: generic.clone()
+        comment: "", keywords: keywords.clone(), icon: "", exec: exec_parse(exec), dir: "", terminal: false, wm_class: "", file: ""
+    }
+}
+
+fn action(name: str, of: str) -> App {
+    App { id: "${of.replace(" ", "-")}.desktop:$name", app_name: of.clone(), ..thing(name, "", [], "x") }
+}
+
+fn class(query: str, a: App) -> u32 { fit(query_words(query), key_of(a)) }
+
+fn some_apps() -> Vec<App> {
+    [
+        thing("Chromium", "Web Browser", [], "chromium %U")
+        thing("Google Chrome", "Web Browser", [], "/usr/bin/google-chrome-stable %U")
+        thing("Visual Studio Code", "Text Editor", ["vscode"], "code %F")
+        thing("LibreOffice Writer", "Word Processor", ["letter"], "libreoffice --writer")
+        thing("Files", "", [], "nautilus %U")
+        thing("Éditeur d'images", "", [], "gimp")
+        thing("Kdenlive", "Video Editor", [], "kdenlive")
+        thing("Blender", "3D modeler", ["video editing"], "blender")
+        action("New Private Window", "Chromium")
+    ]
+}
+
+/// The names the query shows, in order, with a history.
+fn shown(query: str, h: History) -> Vec<str> {
+    let apps = some_apps()
+    let keys: Vec<Key> = []
+    for a in apps { keys.push(key_of(a)) }
+    let l = Launcher {
+        s: settings_of([]), apps: move apps, keys: move keys, skipped: [], stamps: [], history: h.clone()
+        icons: Icons.new("", [], ""), children: []
+    }
+    let out: Vec<str> = []
+    for hit in l.find(query, 20, 1000000) { out.push(l.apps[hit.app].name.clone()) }
+    out
+}
+
+fn settings_of(move terminal: Vec<str>) -> Settings {
+    Settings {
+        home: "/home/me", data_dirs: [], desktops: [], locales: [], path: [], terminal: move terminal
+        icon_theme: "", hides: "", state_file: "", wayland: "plane-0", output: "", env: ["A=1"]
+    }
+}
+
+fn first(query: str) -> str {
+    let s = shown(query, History.new())
+    if s.is_empty() { "" } else { s[0].clone() }
+}
+
+test "the start of a word before the middle" {
+    let chrome = thing("Google Chrome", "Web Browser", [], "google-chrome-stable")
+    assert class("google chrome", chrome) == EXACT
+    assert class("google", chrome) == WHOLE_WORD
+    assert class("goo", chrome) == NAME_START
+    assert class("googlec", chrome) == NAME_START
+    assert class("chr", chrome) == WORD
+    assert class("brow", chrome) == GENERIC
+    assert class("stable", chrome) == OTHER
+    assert class("oog", chrome) == MIDDLE
+    assert class("rows", chrome) == OTHER_MIDDLE
+    assert class("x", chrome) == 0
+    // one letter only finds starts of words
+    assert class("o", chrome) == 0
+    assert class("g", chrome) == NAME_START
+}
+
+test "initials, of the words as written and as their capitals cut them" {
+    let code = thing("Visual Studio Code", "", [], "code")
+    assert class("vsc", code) == WORD
+    assert class("vscode", code) == WORD
+    assert class("vs co", code) >= WORD
+    assert class("libwr", thing("LibreOffice Writer", "", [], "x")) == WORD
+    assert class("gch", thing("Google Chrome", "", [], "x")) == WORD
+    // neither initials nor two letters of each word
+    assert class("vim", thing("Virtual Machine Manager", "", [], "x")) == 0
+    let writer = thing("LibreOffice Writer", "", [], "libreoffice --writer")
+    assert class("lw", writer) == WORD
+    assert class("low", writer) == WORD
+    assert class("writ", writer) == WORD
+    assert class("office", writer) == WORD
+    assert class("libreoffice", writer) == WHOLE_WORD
+    assert class("vsc", writer) == 0
+}
+
+test "one typing slip: swapped, wrong, missing, extra" {
+    assert one_slip(squash(query_words("chorme")), squash(query_words("chrome")))
+    assert !one_slip(squash(query_words("abc")), squash(query_words("abc")))
+    assert !one_slip(squash(query_words("abcd")), squash(query_words("abef")))
+    let chrome = thing("Google Chrome", "", [], "chrome")
+    assert class("chorme", chrome) == SLIP
+    assert class("gogle", chrome) == SLIP
+    assert class("chrime", chrome) == SLIP
+    assert class("chrrome", chrome) == SLIP
+    assert class("ogogle", chrome) == SLIP
+    assert class("zzrome", chrome) == 0
+    let fire = thing("Firefox", "", [], "firefox")
+    assert class("fri", fire) == SLIP
+    assert class("fox", thing("Foot", "", [], "foot")) == 0
+}
+
+test "accents and capitals are ignored" {
+    let a = thing("Éditeur d'images", "", [], "gimp")
+    assert class("editeur", a) == WHOLE_WORD
+    assert class("ÉDIT", a) == NAME_START
+    assert class("images", a) == WORD
+    assert class("gimp", a) == OTHER
+    assert class("uber", thing("Über", "", [], "u")) == EXACT
+    assert class("lodz", thing("Łódź", "", [], "u")) == EXACT
+    assert query_text("  Ça   VA ") == "ca va"
+}
+
+test "the unlocalised name and the command find an app too" {
+    let files = App { name: "Fichiers", plain_name: "Files", ..thing("x", "", [], "nautilus %U") }
+    assert class("file", files) == NAME_START
+    assert class("fich", files) == NAME_START
+    assert class("naut", files) == OTHER
+    assert command_of(exec_parse("env GDK=1 -u X /usr/bin/foo-bar --x")) == "foo-bar"
+}
+
+test "order: class, then the shorter name; actions under their app" {
+    assert first("chr") == "Chromium"
+    let chr = shown("chr", History.new())
+    assert chr[1] == "Google Chrome"
+    assert chr[2] == "New Private Window"
+    assert shown("priv", History.new())[0] == "New Private Window"
+    assert shown("chr priv", History.new()).len() == 1
+    assert first("vsc") == "Visual Studio Code"
+    // what the author calls it before what its keywords mention
+    assert first("video ed") == "Kdenlive"
+    assert first("writer") == "LibreOffice Writer"
+    assert shown("qqq", History.new()).is_empty()
+    // nothing typed: every app, no actions, by name
+    let all = shown("", History.new())
+    assert all.len() == 8
+    assert all[0] == "Blender"
+}
+
+test "of two entries of one name, the one installed under that name" {
+    let apps: Vec<App> = [
+        App { id: "lsw-app-1.desktop", ..thing("Microsoft Edge", "", [], "x") }
+        App { id: "microsoft-edge.desktop", ..thing("Microsoft Edge", "", [], "x") }
+        App { id: "org.gnome.zz.desktop", ..thing("Zz", "", [], "x") }
+        App { id: "aa.desktop", ..thing("Zz", "", [], "x") }
+    ]
+    let keys: Vec<Key> = []
+    for a in apps { keys.push(key_of(a)) }
+    let l = Launcher {
+        s: settings_of([]), apps: move apps, keys: move keys, skipped: [], stamps: [], history: History.new()
+        icons: Icons.new("", [], ""), children: []
+    }
+    let edge = l.find("edge", 5, 0)
+    assert l.apps[edge[0].app].id == "microsoft-edge.desktop"
+    let zz = l.find("zz", 5, 0)
+    assert l.apps[zz[0].app].id == "org.gnome.zz.desktop"
+}
+
+test "use lifts an app over a slightly better fit, never a middle match over a word" {
+    let h = History.new()
+    h.record("Google-Chrome.desktop", "", 1000000)
+    assert shown("chr", h)[0] == "Google Chrome"
+    assert shown("", h)[0] == "Google Chrome"
+    // used very often, it still comes after a word's start when only its middle fits
+    let often = History.new()
+    for _ in 0..50 { often.record("Blender.desktop", "", 1000000) }
+    // "de" is inside Blender and starts no word; "vi" starts its keywords and Visual's name
+    assert shown("vi", often)[0] == "Visual Studio Code"
+    assert shown("lend", often)[0] == "Blender"
+    // and among equals it wins
+    let g = History.new()
+    g.record("Google-Chrome.desktop", "", 1000000)
+    assert shown("web", g)[0] == "Google Chrome"
+}
+
+test "what was chosen for these letters goes first" {
+    let h = History.new()
+    for _ in 0..20 { h.record("Chromium.desktop", "", 1000000) }
+    h.record("Google-Chrome.desktop", query_text("Chr"), 1000000)
+    assert shown("chr", h)[0] == "Google Chrome"
+    assert shown("ch", h)[0] == "Chromium"
+    // only when it fits the letters at all
+    h.record("Files.desktop", "chro", 1000000)
+    assert shown("chro", h)[0] == "Files" == false
+}
+
+test "a start counts less as it ages, half after two weeks" {
+    let h = History.new()
+    assert h.boost("a", 0) == 0
+    h.record("a", "", 1000)
+    let new = h.boost("a", 1000)
+    assert new == 12500
+    assert h.boost("a", 1000 + 1209600) == 8333
+    assert h.boost("a", 1000 + 100 * 1209600) == 0
+    for _ in 0..100 { h.record("a", "", 1000) }
+    assert h.boost("a", 1000) > 24000 && h.boost("a", 1000) < 25000
+    // a clock set back does not add weight
+    assert h.boost("a", 0) == h.boost("a", 1000)
+}
+
+test "the file is read back as written, and damage is left out" {
+    let h = History.new()
+    h.record("a b.desktop", "a", 500)
+    h.record("c.desktop:new", "c n", 600)
+    h.record("tab\t.desktop", "t", 600)
+    let again = history_parse(h.render())
+    assert again.render() == h.render()
+    assert again.picked("a") == "a b.desktop"
+    assert again.picked("c n") == "c.desktop:new"
+    assert again.picked("t") == ""
+    let odd = history_parse("used\tx\t1\ta\nused\t5\t9\nrubbish\npick\t\tz\nused\t99999999999999999999\t1\tb\nused\t18000000000000000000\t1\tc\nused\t1000\t7\tok\n\u{0}")
+    assert odd.boost("ok", 7) == 12500
+    assert odd.boost("c", 1) < 25000
+    assert odd.picked("") == ""
+    for i in 0..400 { h.record("id", "q$i", 700) }
+    assert h.picks.len() == 300
+    assert h.picked("q399") == "id" && h.picked("q1") == ""
+}
+
+test "saved by a new file renamed over, and read again" {
+    provide { std.sys.Host } {
+        provide { std.os.Libc } {
+            let dir = std.r#test.TempDir.with_prefix("launch-state")?
+            defer std.r#test.TempDir.close_quiet(move dir)
+            let file = "${std.r#test.TempDir.path(dir)}/state/omaplane/launch-history"
+            assert history_load(file).render() == ""
+            let h = History.new()
+            h.record("a.desktop", "a", 5)
+            history_save(h, file)?
+            h.record("b.desktop", "b", 6)
+            history_save(h, file)?
+            assert history_load(file).render() == h.render()
+            assert std.sys.Fs.list("${std.r#test.TempDir.path(dir)}/state/omaplane")?.len() == 1
+        }
+    }
+}
+
+test "settings from the environment" {
+    provide { std.sys.Host } {
+        let s = settings_from([
+            ("HOME", "/home/me"), ("XDG_DATA_HOME", "relative"), ("XDG_DATA_DIRS", "/a::/b"), ("XDG_CURRENT_DESKTOP", "A:B")
+            ("LANG", "de_DE"), ("LC_MESSAGES", "fr_FR"), ("DISPLAY", ":0"), ("WAYLAND_DISPLAY", "wayland-1")
+            ("WAYLAND_SOCKET", "7"), ("XDG_ACTIVATION_TOKEN", "t"), ("DESKTOP_STARTUP_ID", "u"), ("PATH", "/nowhere")
+            ("LAUNCH_TERMINAL", "term -x"), ("LAUNCH_HIDES", ""), ("OMARCHY_PATH", "/o")
+        ])
+        assert s.data_dirs.len() == 3 && s.data_dirs[0] == "/home/me/.local/share" && s.data_dirs[2] == "/b"
+        assert s.desktops.len() == 2
+        assert s.locales[0] == "fr_FR"
+        assert s.state_file == "/home/me/.local/state/omaplane/launch-history"
+        assert s.terminal.len() == 2 && s.terminal[1] == "-x"
+        assert s.hides == ""
+        assert s.wayland == "wayland-1"
+        let kept: str = ""
+        for e in s.env {
+            if e.starts_with("DISPLAY") || e.starts_with("WAYLAND") || e.starts_with("XDG_ACTIVATION") || e.starts_with("DESKTOP_") { kept.push(e) }
+        }
+        assert kept == ""
+        let d = settings_from([("HOME", "/h"), ("PATH", "/nowhere"), ("TERMINAL", "nothing"), ("OMARCHY_PATH", "/o")])
+        assert d.data_dirs.len() == 3 && d.data_dirs[1] == "/usr/local/share" && d.data_dirs[2] == "/usr/share"
+        assert d.terminal.is_empty()
+        assert d.hides == "/o/default/omarchy/launcher.hides"
+        assert d.icon_theme == "Adwaita"
+    }
+}
+
+test "the command of an entry, in a terminal or not, and its environment" {
+    let apps: Vec<App> = [App { terminal: true, icon: "i", ..thing("Top", "", [], "top -d 1 %i %c") }]
+    let l = Launcher {
+        s: settings_of(["term", "-e"]), apps: move apps, keys: [], skipped: [], stamps: [], history: History.new()
+        icons: Icons.new("", [], ""), children: []
+    }
+    let c = l.command(0, [])?
+    assert c.len() == 8
+    assert c[0] == "term" && c[1] == "-e" && c[2] == "top" && c[5] == "--icon" && c[7] == "Top"
+    let env = l.environment()
+    assert env.len() == 2 && env[1] == "WAYLAND_DISPLAY=plane-0"
+    assert l.place("Top") is .Some(0)
+    assert l.place("Top.desktop") is .Some(0)
+    assert l.place("Bottom") is .None
+    l.s.terminal = []
+    let why = try { l.command(0, [])?
+        "" } catch { e => e.why.clone() }
+    assert why == "it runs in a terminal, and none is set"
+}

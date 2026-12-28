@@ -5,12 +5,14 @@
 # folder. A part refuses to run outside one, because wtype would type into whatever has the focus. Presets go
 # to a scratch folder, never to presets/.
 #   tools/check.sh PART...   only these
-set -euo pipefail
+set -Eeuo pipefail
 cd "$(dirname "$0")/.."
 export CARGO_TARGET_DIR=$PWD/target
+# not through a cargo wrapper, which can turn target/ into a link shared with other worktrees
+if [ -x "$HOME/.cargo/bin/cargo" ]; then PATH=$HOME/.cargo/bin:$PATH; fi
 export LANG=${LANG:-en_US.UTF-8}
 bin=$CARGO_TARGET_DIR/release/values-proto
-PARTS=(keys ways presets things desk new-light new-parts)
+PARTS=(keys ways presets things menus mode mode-tap mode-done mode-ends sun ring habit desk new-light new-parts)
 
 shipped() {
   cat sets/*.toml | sha256sum
@@ -62,14 +64,16 @@ timeout 600 "$CARGO_TARGET_DIR/release/examples/pointer" <"$work/pointer" &
 pointer=$!
 exec 3>"$work/pointer"
 trap 'kill $app $keeper $pointer 2>/dev/null || true; wait 2>/dev/null || true; rm -rf "$work"' EXIT
+# say where a part stopped early: the machine is shared, so it may be only slowness
+trap 'echo "stopped at line $LINENO: $BASH_COMMAND"' ERR
 ok() { echo "ok    $1"; }
 bad() { echo "FAIL  $1"; }
 
-start() {
+start() { # options
   : >"$work/log"
-  timeout 600 "$bin" --stats --presets "$dir" >"$work/log" 2>&1 &
+  timeout 600 "$bin" --stats --presets "$dir" "$@" >"$work/log" 2>&1 &
   app=$!
-  for _ in $(seq 100); do
+  for _ in $(seq 300); do
     grep -q 'first frame' "$work/log" && break
     sleep 0.1
   done
@@ -255,8 +259,8 @@ expect "choosing it closes the search" 'query none '
 expect "and focuses the setting" 'focus s.overall.gloss '
 key /; key glit; named Escape; expect "Esc empties the field" 'query none '
 named Escape; expect "Esc leaves it" 'focus way.0 '
-key n; expect "and N is a page key again" 'night 1 '
-key n
+key d; expect "and D is a page key again" 'night 1 '
+key d
 
 stop
 }
@@ -369,7 +373,8 @@ key p; expect "P puts the panel away" 'away 1 '
 still "panel away"
 mute=$("$bin" --presets "$dir" --away --where desk.mute.0)
 on=(--away --card desk.mute.0 --from "${mute/ /,}")
-mouse "to $mute" right; expect "a right click raises the copy of a key" 'card key '
+mouse "to $mute" right; expect "a right click opens a key's menu" 'pop desk.mute.0 '
+click m.1 --away --menu desk.mute.0 --from "${mute/ /,}"; expect "Change its look raises the copy of a key" 'card key '
 sleep 0.4
 still "the copy raised"
 a=$("$bin" --presets "$dir" "${on[@]}" --where h.key.edge)
@@ -386,7 +391,8 @@ click groupback.key "${on[@]}" --more --num key.dome=3; expect "put back from th
 named Escape; expect "Esc puts the card away" 'card none '
 tabto desk.mute.2; key e; expect "E raises the focused thing's copy" 'away 1 card key '
 named Escape
-mouse "to 700 150" right; expect "a right click on the bare surface" 'card surface '
+mouse "to 700 150" right; expect "a right click on the bare surface" 'pop surface '
+key e; expect "and E, its look of everything" 'card surface '
 sleep 0.4
 bare=(--away --card surface --from '700,150')
 click a.app.night.1 "${bare[@]}"; expect "night, on the surface card" 'night 1 '
@@ -407,6 +413,466 @@ expect "what has no thing is on the surface" 'card surface '
 named Escape
 key p; expect "P brings the panel back" 'away 0 '
 
+stop
+}
+
+# the lists, by the form that is always a list
+part_menus() {
+start --num menu.form=0
+key p
+local dial at open
+dial=$("$bin" --presets "$dir" --away --where desk.dial.1)
+open=(--away --num menu.form=0 --menu desk.dial.1 --from "${dial/ /,}")
+echo "== the menu of a thing: mouse"
+mouse "to $dial" right; expect "a right click opens a dial's menu" 'pop desk.dial.1 pick mute '
+still "a menu open"
+click m.0 "${open[@]}"; expect "an entry is chosen by a click" 'mute [0, 1, 0, 1]'
+expect "and the menu closes" 'pop none '
+mouse "to $dial" right
+mouse "wheel 1"; expect "the wheel goes through the entries" 'pick solo '
+expect "and does not turn the dial below" 'volume [72, 45, 60, 30]'
+named Return; expect "Enter takes the chosen one" 'mute [1, 0, 1, 1]'
+mouse "to $dial" right
+named Down; named Escape; expect "Esc changes nothing" 'mute [1, 0, 1, 1] playing 0'
+expect "and closes" 'pop none '
+mouse "to $dial" right; mouse "to $dial" right; expect "a right click closes it" 'pop none '
+mouse "to $dial" right; mouse "to 700 180" down up; expect "a press beside it closes it" 'pop none '
+expect "and nothing else" 'card none '
+mouse "to $dial" right
+key q; expect "a letter takes its entry" 'mute [1, 1, 1, 1]'
+mouse "to $dial" right
+key e; expect "E: change its look" 'card dial '
+named Escape
+
+echo "== by the keys"
+tabto desk.dial.2
+named Menu; expect "the menu key opens the focused thing's menu" 'pop desk.dial.2 '
+named Down; named Escape
+key -M shift -k F10 -m shift; expect "so does Shift+F10" 'pop desk.dial.2 '
+named Down 2; named Return; expect "Reset, which is off, does nothing and stays" 'pop desk.dial.2 pick reset '
+named Escape
+drag desk.dial.2@60 desk.dial.2@70 desk.dial.2@80 --away
+local turned
+turned=$(state | grep -o 'volume \[[^]]*\]')
+mouse "to $("$bin" --presets "$dir" --away --where desk.dial.2)" right
+named Down 2; named Return; expect "Reset puts the dial back" 'volume [72, 45, 60, 30]'
+ctrl z; expect "and undo brings the turned value again" "$turned"
+key -M ctrl -M shift z -m shift -m ctrl; expect "redo resets it" 'volume [72, 45, 60, 30]'
+
+echo "== keys on the thing under the pointer, else the focused one"
+mouse "to $dial"
+key q; expect "Q mutes the dial under the pointer, not the focused one" 'mute [1, 0, 1, 1]'
+key x; expect "X on the one that is alone: all back on" 'mute [0, 0, 0, 0]'
+key x; expect "X: only this one" 'mute [1, 0, 1, 1]'
+key x
+key e; expect "E raises its look" 'card dial '
+key e; expect "and E puts it away" 'card none '
+mouse "to 700 180"
+tabto desk.dial.3
+key q; expect "with the pointer on none, the focused one" 'mute [0, 0, 0, 1]'
+mouse "to $("$bin" --presets "$dir" --away --where desk.key.1)"
+key f; expect "F presses the key under the pointer" 'playing 1 '
+key f; expect "and again" 'playing 0 '
+key /; key qrfxe; expect "typing in search goes to the field" 'query qrfxe '
+expect "and triggers nothing" 'mute [0, 0, 0, 1] playing 0'
+expect "no card either" 'card none '
+named Escape 2
+
+echo "== the bare surface"
+mouse "to 700 180" right; expect "the surface's menu" 'pop surface '
+key d; expect "D: night" 'night 1 '
+mouse "to 700 180" right; key z; expect "Z: undo" 'night 0 '
+mouse "to 700 180" right
+local looks=(--away --num menu.form=0 --menu surface --from 700,180)
+click m.0 "${looks[@]}"; expect "Look opens beside the list" 'as list in look '
+click m.1 "${looks[@]}" --sub 0; expect "a look is picked" 'look Low '
+expect "and all of it closes" 'pop none '
+mouse "to 700 180" right
+expect "another look leaves the menus lists" 'as list '
+expect "as they were chosen to be" 'habit 0,1,60,0 '
+click m.0 "${looks[@]}"; click m.p.0 "${looks[@]}" --sub 0; expect "its own entry closes the submenu again" 'pop surface pick looks as list in none '
+named Right; expect "Right opens it" 'as list in look '
+named Down; expect "and Down moves in it" 'pick preset(3) '
+named Left; expect "Left goes back" 'pick looks as list in none '
+named Return; named Escape; expect "Esc goes back one level" 'pop surface pick looks as list in none '
+named Escape; expect "and then closes" 'pop none '
+mouse "to 1915 1075" right; named Right; expect "a list and its submenu by a corner stay inside the window" 'in look within 1 '
+named Escape 2
+mouse "to 700 180" right; key 4; expect "a look's key works from the top" 'look Recessed '
+mouse "to 700 180" right; key /; expect "find" 'focus search '
+named Escape
+mouse "to 700 180" right; key p; expect "the full list" 'away 0 '
+
+stop
+}
+
+# holds S for so many milliseconds, meanwhile; `wait $holding` for the release
+hold_s() {
+  timeout 20 wtype -s 30 -P s -s "$1" -p s &
+  holding=$!
+}
+let_go() { wait "$holding"; sleep 0.3; }
+
+part_mode() {
+start
+key p
+expect "settings mode is not on at start" 'mode off '
+local dial mute still_at='volume [72, 45, 60, 30]' holding
+dial=$("$bin" --presets "$dir" --away --where desk.dial.1)
+mute=$("$bin" --presets "$dir" --away --where desk.mute.1)
+
+echo "== hold S"
+hold_s 5000; sleep 0.8
+expect "S held: the mode is on" 'mode held '
+still "the mode held"
+let_go; expect "a long hold, not used: off again" 'mode off '
+hold_s 2500; sleep 0.4
+mouse "to $dial" down up
+expect "held, a click picks the dial: its card" 'card dial '
+expect "and does not operate it" "$still_at"
+let_go; expect "let go: off at once" 'mode off '
+expect "the card stays" 'card dial '
+named Escape
+hold_s 450; sleep 0.05
+mouse "to $mute" down up
+let_go; expect "used while down, however short: it was a hold" 'mode off '
+expect "with the card picked" 'card key '
+expect "and nothing muted" 'mute [0, 0, 0, 1]'
+named Escape
+
+stop
+}
+
+# settings mode latched: by a tap, Done and the menu's entry
+part_mode_tap() {
+start
+key p
+local dial mute still_at='volume [72, 45, 60, 30]' holding
+dial=$("$bin" --presets "$dir" --away --where desk.dial.1)
+mute=$("$bin" --presets "$dir" --away --where desk.mute.1)
+
+echo "== tap S"
+key s; expect "a tap: stays on" 'mode on '
+still "the mode on"
+drag desk.dial.1@45 desk.dial.1@60 desk.dial.1@70 --away
+expect "a drag over a dial does not turn it" "$still_at"
+expect "it picks it" 'card dial '
+click desk.mute.1 --away
+expect "the next thing, in one click" 'card key '
+expect "not muted" 'mute [0, 0, 0, 1]'
+expect "still on" 'mode on '
+click thing.switch --away; expect "a switch is picked" 'card switch '
+expect "and not turned" 'switch 1 '
+mouse "to $dial" "wheel 1"; expect "the wheel turns no thing" "$still_at"
+named Escape; expect "Esc: first the card" 'card none '
+expect "the mode stays" 'mode on '
+named Escape; expect "Esc again: the mode" 'mode off '
+key s; tabto desk.dial.2
+named Right; expect "in the mode the arrows turn no dial" "$still_at"
+tabto desk.dial.2; named Return; expect "Enter picks the focused thing" 'card dial '
+named Escape
+key s; expect "another tap: off" 'mode off '
+key s; hold_s 1000; let_go; expect "a hold while on leaves it on" 'mode on '
+
+stop
+}
+
+part_mode_done() {
+start
+key p
+local dial
+dial=$("$bin" --presets "$dir" --away --where desk.dial.1)
+echo "== Done, and the menu"
+click desk.dial.1 --away
+click mode.done --away --mode on; expect "Done: off" 'mode off '
+expect "and the card away" 'card none '
+key s; tabto mode.done; named Return; expect "Done by the keys" 'mode off '
+mouse "to 700 180" right
+click m.5 --away --menu surface --from 700,180; expect "the menu's entry turns it on" 'mode on '
+mouse "to 700 180" right
+# the sun opens on the last choice, so the entry is at the right
+click m.5 --away --mode on --menu surface --from 700,180 --chosen 5; expect "and off" 'mode off '
+mouse "to 700 180" right; key s; expect "S in a menu is a tap too" 'mode on '
+expect "and closes it" 'pop none '
+named Escape
+
+stop
+}
+
+# settings mode left in the middle of something: a press, a drag, a text field, another window
+part_mode_ends() {
+start
+key p
+local dial mute still_at='volume [72, 45, 60, 30]' holding a ax ay
+dial=$("$bin" --presets "$dir" --away --where desk.dial.1)
+mute=$("$bin" --presets "$dir" --away --where desk.mute.1)
+
+echo "== letting go in the middle"
+hold_s 1200; sleep 0.4
+mouse "to $dial" down
+let_go; expect "S let go during a press: off" 'mode off '
+mouse up; expect "the press still picks" 'card dial '
+expect "and operates nothing" "$still_at"
+named Escape
+click desk.mute.1 --away; expect "after it a click operates again" 'mute [0, 1, 0, 1]'
+ctrl 0
+hold_s 2500; sleep 0.4
+mouse "to $mute" down up
+a=$("$bin" --presets "$dir" --away --card desk.mute.1 --from "${mute/ /,}" --where h.key.edge)
+read -r ax ay <<<"$a"
+mouse "to $ax $ay" down "to $((ax - 20)) $ay"
+let_go; expect "S let go during a drag: off" 'mode off '
+mouse "to $((ax - 40)) $ay" up
+expect "the drag goes on to its end" 'changes 1 [key.edge] '
+expect "and is over" 'pressed none '
+local was
+was=$(state | grep -o 'tuned [^ ]*')
+mouse "to $((ax + 40)) $ay"; expect "moving on changes nothing" "$was "
+ctrl z; expect "one step to undo" 'changes 0 [] '
+named Escape
+
+echo "== typing"
+key /; key sss; expect "s in the search field is a letter" 'query sss '
+expect "and no mode" 'mode off '
+hold_s 900; sleep 0.5; expect "nor held" 'mode off '
+let_go; expect "nor tapped" 'mode off '
+named Escape 2
+
+echo "== the window loses the focus"
+local sock
+sock=$(find "$XDG_RUNTIME_DIR" -maxdepth 1 -type s -name 'sway-ipc*' | head -1)
+focus() { SWAYSOCK=$sock timeout 5 swaymsg workspace "$1" >/dev/null; sleep 0.5; }
+hold_s 4000; sleep 0.4
+expect "held" 'mode held '
+focus 2; expect "focus lost while held: off" 'mode off '
+focus 1; expect "back with S still down: not on again" 'mode off '
+let_go; expect "nor by its release" 'mode off '
+hold_s 1000; sleep 0.3; focus 2; let_go; focus 1
+expect "let go elsewhere: off" 'mode off '
+key s; focus 2; focus 1; expect "a mode that was tapped on stays" 'mode on '
+named Escape
+mouse "to $dial" down "to ${dial% *} $((${dial#* } - 20))"
+focus 2; expect "focus lost in a drag ends it" 'pressed none '
+focus 1
+local turned
+turned=$(state | grep -o 'volume \[[^]]*\]')
+mouse "to ${dial% *} $((${dial#* } + 30))"; expect "and nothing is dragged after" "$turned"
+mouse up
+
+stop
+}
+
+part_sun() {
+start
+local dial
+dial=$("$bin" --presets "$dir" --away --where desk.dial.1)
+echo "== the form is a setting: found, changed, undone"
+ctrl 0
+key /; key 'menus open'; downto go.menu.form; named Left
+expect "search finds how menus open" 'habit 1,1,60,0 '
+expect "it is no change to the look" 'changes 0 [] '
+ctrl z; expect "undone" 'habit 2,1,60,0 '
+key -M ctrl -M shift z -m shift -m ctrl; expect "done again" 'habit 1,1,60,0 '
+named Escape 3
+expect "the search is left" 'focus way.0 '
+ctrl z
+key p
+
+echo "== the sun"
+local sun
+dial=$("$bin" --presets "$dir" --away --where desk.dial.1)
+sun=(--away --num menu.form=1 --menu desk.dial.1 --from "${dial/ /,}")
+mouse "to 700 180"
+mouse "to $dial" right; expect "a right click opens a sun" 'pop desk.dial.1 '
+mouse "wheel -1" "wheel -1"; expect "a fan has a first entry and stops there" 'pick mute '
+named Down; expect "in the list's order: second" 'pick solo '
+named Down; expect "third" 'pick reset '
+named Down 2; expect "fourth, the last, and stops there" 'pick look '
+named Up 3; expect "and back to the first" 'pick mute '
+named Escape
+expect "Esc closes it" 'pop none '
+key d; key d
+mouse "to $dial" right
+mouse "wheel 1"; mouse "wheel 1"; expect "the wheel turns it, a notch an entry" 'pick reset '
+expect "and leaves the dial under it alone" 'volume [72, 45, 60, 30]'
+mouse "wheel -1"; expect "and back" 'pick solo '
+still "the sun turned"
+mouse down up; expect "a click at the centre takes the chosen one" 'mute [1, 0, 1, 1]'
+expect "and closes" 'pop none '
+mouse "to 700 180"; mouse "to $dial" right; expect "it opens with the last choice" 'pick solo '
+click m.0 "${sun[@]}" --chosen 1; expect "a ray is clicked" 'mute [1, 1, 1, 1]'
+mouse "to $dial" right
+named Down; named Return; expect "arrows and Enter" 'mute [1, 0, 1, 1]'
+mouse "to $dial" right
+key q; expect "a letter" 'mute [1, 1, 1, 1]'
+mouse "to $dial" right
+key t; expect "T turns the left-hand words" 'habit 2,1,60,1 '
+expect "and the sun stays" 'pop desk.dial.1 '
+key w; expect "W: the list" 'menu.form=0 '
+expect "open as it was" 'pop desk.dial.1 '
+key w; expect "W again: a sun, which is what automatic shows" 'menu.form=2 '
+named Escape
+ctrl z; ctrl z; ctrl z; expect "all are undone" 'habit 2,1,60,0 '
+stop
+
+echo "== automatic: a sun while it stays readable, else a list"
+start --away --menu-entries 6
+mouse "to 700 180" right; expect "six entries are a sun" 'pick looks as sun '
+stop
+start --away --menu-entries 7
+mouse "to 700 180" right; expect "seven with their dividers are a list" 'pick looks as list '
+key w; expect "W: a sun all the same, as it fits the circle" 'as sun '
+stop
+}
+
+# the submenu of looks: a ring round the disk, with the same centre
+part_ring() {
+start --away
+local dial holding
+dial=$("$bin" --presets "$dir" --away --where desk.dial.1)
+local look=(--away --menu surface --from 700,180 --sub 0)
+echo "== dividers"
+mouse "to $dial" right
+mouse "wheel 1" "wheel 1" "wheel 1"; expect "the wheel passes a divider" 'pick look as sun '
+named Escape
+
+echo "== the ring, the hand still"
+mouse "to 700 180" right; expect "the surface is a sun" 'pick looks as sun in none '
+mouse down up; expect "a click at the centre opens the ring, on the look in use" 'pick preset(0) as sun in look within 1 ring 1 '
+if grep -qF 'ring 1 moving 1 ' "$work/log"; then ok "it slides out into place"; else bad "the ring did not move"; fi
+expect "and comes to rest" 'moving 0 '
+still "the ring open"
+mouse "wheel -1"; expect "it has no Back ray: its first entry is its first" 'pick preset(0) '
+mouse "wheel 1"; expect "the wheel slides the ring" 'pick preset(2) '
+mouse "wheel 1" "wheel 1" "wheel 1"; expect "to its last and no further" 'pick look '
+mouse "wheel -1" "wheel -1"; expect "and back" 'pick preset(2) '
+mouse down up; expect "a click at the centre takes the ring's level item" 'look Low '
+expect "and closes both" 'pop none '
+ctrl z
+
+echo "== the ring by the keys"
+mouse "to 700 180" right; expect "it opens on Look" 'pick looks as sun '
+named Right; expect "Right opens the ring" 'as sun in look within 1 ring 1 '
+named Down; expect "Down turns it" 'pick preset(2) '
+named Left; expect "Left goes back" 'pick looks as sun in none within 1 ring 0 '
+mouse "wheel 1"; expect "where the wheel turns the disk again" 'pick night '
+mouse "wheel -1"
+named Return; expect "so does Enter open it" 'ring 1 '
+named Escape; expect "Esc goes back one level" 'pop surface pick looks as sun in none '
+named Return; named Down; named Return; expect "Enter takes the ring's level item" 'look Low '
+ctrl z
+mouse "to 700 180" right; named Right; key 4; expect "a look's key works in it" 'look Recessed '
+ctrl z
+mouse "to 700 180" right; named Right
+key w; expect "W: the list, its submenu beside" 'as list in look within 1 ring 0 '
+key w; expect "W again: the ring again" 'as sun in look within 1 ring 1 '
+named Escape 2
+
+echo "== the ring by the mouse"
+mouse "to 700 180" right; mouse down up
+mouse "$(to m.b "${look[@]}")"; expect "pointing at the disk leaves the ring open" 'ring 1 '
+mouse down up; expect "a click on the disk goes back" 'pop surface pick looks as sun in none within 1 ring 0 '
+mouse "to 700 180"; mouse down up
+click m.1 "${look[@]}"; expect "an item of the ring is clicked" 'look Low '
+ctrl z
+mouse "to 700 180" right; mouse down up
+mouse "to 1500 900" down up; expect "a press beside both closes them" 'pop none '
+still "after the ring"
+
+echo "== the level item is in line with the centre"
+local i centre item
+for i in 0 3; do
+  centre=$("$bin" --presets "$dir" "${look[@]}" --chosen "$i" --where m.c)
+  item=$("$bin" --presets "$dir" "${look[@]}" --chosen "$i" --where "m.$i")
+  if ((${item#* } - ${centre#* } <= 2 && ${centre#* } - ${item#* } <= 2 && ${item% *} > ${centre% *} + 200)); then
+    ok "entry $i of the ring is level with the centre, outside the disk"
+  else bad "entry $i of the ring at $item, the centre at $centre"; fi
+done
+
+echo "== the ring reaches over the rim, never over the open entry"
+local flat deep
+flat=$("$bin" --presets "$dir" "${look[@]}" --num menu.overlap=0 --where m.0)
+deep=$("$bin" --presets "$dir" "${look[@]}" --num menu.overlap=32 --where m.0)
+if ((${flat% *} - ${deep% *} >= 16)); then ok "a greater overlap brings the ring further in"; else bad "overlap 0 at $flat, 32 at $deep"; fi
+stop
+start --away --num menu.overlap=32 --num menu.lift=40
+mouse "to 700 180" right; mouse down up
+mouse "$(to m.o "${look[@]}" --num menu.overlap=32 --num menu.lift=40)" down up
+expect "at its highest and widest, the end of the open entry is still the disk's" 'pick looks as sun in none within 1 ring 0 '
+named Escape
+stop
+start --away
+
+echo "== by the edges"
+local corner
+for corner in "4 4" "1915 4" "4 1075" "1915 1075" "1900 500"; do
+  mouse "to $corner" right; expect "a sun at $corner is inside the window" 'as sun in none within 1 '
+  named Right; expect "and with its ring" 'as sun in look within 1 ring 1 '
+  named Escape 2
+done
+stop
+
+echo "== where a ring cannot fit, the submenu takes the menu's place"
+local narrow=(--away --win 420x1080 --menu surface --from 210,540 --sub 0)
+if "$bin" --presets "$dir" "${narrow[@]}" --where m.b >/dev/null 2>&1; then bad "a ring in a narrow window"; else ok "no ring in a narrow window"; fi
+if "$bin" --presets "$dir" "${narrow[@]}" --where m.0 >/dev/null 2>&1; then ok "but the submenu is there"; else bad "no submenu in a narrow window"; fi
+if "$bin" --presets "$dir" "${look[@]}" --where m.b >/dev/null 2>&1; then ok "in a wide one the ring"; else bad "no ring in a wide window"; fi
+start --away --in-place
+mouse "to 700 180" right; mouse down up; expect "in place: on the look in use" 'pick preset(0) as sun in look within 1 ring 0 '
+mouse "wheel -1"; expect "the way back is its first ray" 'pick back '
+mouse down up; expect "and leads back, the hand still" 'pick looks as sun in none '
+mouse down up; click m.0 --away --in-place --menu surface --from 700,180 --sub 0; expect "so does a click on it" 'in none '
+stop
+
+echo "== reduced motion"
+start --away --reduced
+mouse "to 700 180" right; expect "with reduced motion a menu opens" 'pick looks as sun '
+mouse down up; expect "and its ring" 'ring 1 '
+mouse "wheel 1"; expect "which turns" 'pick preset(2) as sun in look within 1 ring 1 '
+named Escape; expect "and goes" 'ring 0 '
+if grep -qF 'moving 1 ' "$work/log"; then bad "something moved: $(grep -m1 -F 'moving 1 ' "$work/log")"; else ok "all of it at once: nothing moved"; fi
+stop
+}
+
+# how menus are shown is the person's habit: found, changed and undone like a setting, and no look touches it
+part_habit() {
+mkdir -p "$dir"
+printf 'name = Before\nbase = low\n\n[overall]\ndepth = 80\n\n[menu]\nform = 0\ndisk = 0\ntint = 10\nupright = 1\nlift = 2\n' >"$dir/before.toml"
+start
+echo "== an old preset that holds how menus are shown"
+if grep -qE 'skipped|left out' "$work/log"; then bad "something of it was reported: $(grep -E 'skipped|left out' "$work/log")"; else ok "it loads without a complaint"; fi
+click look.Before; expect "and is picked" 'look Before '
+expect "with its numbers" 'depth=80 '
+expect "but not its menus" 'habit 2,1,60,0 rise 18,16 '
+expect "and no changes" 'changes 0 [] '
+ctrl z
+
+echo "== each is found, changed, undone and done again"
+local each id word was
+for each in "menu.form|menus open|habit 1,1,60,0" "menu.disk|disk under|habit 1,0,60,0" "menu.tint|group colours|habit 1,0,65,0" "menu.upright|words upside|habit 1,0,65,1" "menu.lift|ring height|rise 20,16" "menu.overlap|ring overlap|rise 20,18"; do
+  IFS='|' read -r id word was <<<"$each"
+  [[ "$(state) " == *" focus search "* ]] || key /
+  key "$word"
+  downto "go.$id"
+  named Right
+  [[ "$(state) " == *"$was "* ]] || named Left
+  expect "'$word' finds $id and it is changed" "$was "
+  local now
+  now=$(state | grep -o 'habit [^ ]* rise [^ ]*')
+  ctrl z
+  if [[ "$(state) " == *"$now "* ]]; then bad "$id: undo left it changed"; else ok "$id is undone"; fi
+  key -M ctrl -M shift z -m shift -m ctrl; expect "$id is done again" "$now "
+  named Escape 2
+done
+expect "none of it is a change to the look" 'changes 0 [] '
+
+echo "== another look, a new preset, a restart"
+click look.Low; expect "another look is picked" 'look Low '
+expect "the menus stay as chosen" 'habit 1,0,65,1 rise 20,18 '
+ctrl 0; expect "Ctrl+0 leaves them too" 'habit 1,0,65,1 rise 20,18 '
+click preset.saveas; key Mine; named Return
+expect "saved as a preset" 'look Mine '
+if grep -q '^\[menu\]' "$dir/mine.toml"; then bad "the preset holds the menus: $(cat "$dir/mine.toml")"; else ok "the preset holds nothing of the menus"; fi
 stop
 }
 
@@ -433,11 +899,11 @@ key 1; expect "1: moulded" 'look Moulded '
 click live.check --view board; expect "a checkbox toggles" 'check 0 '
 click name.key --view board
 drag tune.key.rest@0.44 tune.key.rest@0.5 tune.key.rest@0.625 --view board; expect "the tuner's change is a change" 'changes 1 [key.rest] '
-key x; expect "X puts it back" 'changes 0 [] '
+key r; expect "R puts it back" 'changes 0 [] '
 key b; expect "B: the desk" 'view desk '
 key b; expect "B: settings again" 'view settings '
-key q; sleep 0.5
-if kill -0 "$app" 2>/dev/null; then bad "Q did not close the window"; stop; else ok "Q closes the window"; wait "$app" 2>/dev/null || true; app=; fi
+ctrl q; sleep 0.5
+if kill -0 "$app" 2>/dev/null; then bad "Ctrl+Q did not close the window"; stop; else ok "Ctrl+Q closes the window"; wait "$app" 2>/dev/null || true; app=; fi
 }
 
 part_new_light() {

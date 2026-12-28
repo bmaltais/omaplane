@@ -77,6 +77,26 @@ impl Anim {
         }
         value(t)
     }
+    /// Where the number `id` is on its way to `target`: a new target is moved to in `seconds`, from where it
+    /// is (from `from`, the first time).
+    pub fn glide(&mut self, id: &str, from: f32, target: f32, seconds: f32, set: &Set) -> f32 {
+        let now = self.now;
+        let curve = ["x1", "y1", "x2", "y2"].map(|k| set.v("motion", k));
+        let value = |t: &Tween| {
+            if t.dur <= 0.0 || now >= t.at + t.dur { t.to } else { t.from + (t.to - t.from) * bezier((now - t.at) / t.dur, curve) }
+        };
+        let dur = |from: f32| if self.reduced || (from - target).abs() < 1e-3 { 0.0 } else { seconds };
+        let t = self.all.entry(id.to_owned()).or_insert_with(|| Tween { from, to: target, at: now, dur: dur(from), state: St::Rest });
+        if t.to != target {
+            let from = value(t);
+            *t = Tween { from, to: target, at: now, dur: dur(from), state: St::Rest };
+        }
+        value(t)
+    }
+    /// Drops what is remembered of the ids that begin so: what is shown next starts anew.
+    pub fn forget(&mut self, prefix: &str) {
+        self.all.retain(|id, _| !id.starts_with(prefix));
+    }
     pub fn moving(&self) -> bool {
         self.all.values().any(|t| t.dur > 0.0 && self.now < t.at + t.dur)
     }

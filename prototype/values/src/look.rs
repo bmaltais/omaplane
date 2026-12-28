@@ -85,6 +85,8 @@ impl Store {
             match (section.as_str(), k) {
                 ("", "name") => v.clone_into(&mut name),
                 ("", "base") => base = self.bases.iter().find(|b| b.0 == v).map(|b| b.0),
+                // presets from before held how menus are shown; that is the person's habit now, not a look's
+                ("menu", _) => {}
                 _ => numbers.push((section.clone(), k.to_owned(), v.to_owned())),
             }
         }

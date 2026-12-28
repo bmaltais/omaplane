@@ -128,6 +128,71 @@ fn outline(r: Rect, radius: f32, n: usize) -> Vec<([f32; 2], [f32; 2])> {
     out
 }
 
+/// Part of a ring round `c`: between two radii and two angles (clockwise from level at the right). Angles a
+/// whole turn apart make it the whole ring.
+#[derive(Clone, Copy)]
+pub struct Sector {
+    pub c: (f32, f32),
+    pub inner: f32,
+    pub outer: f32,
+    pub from: f32,
+    pub to: f32,
+}
+/// Points of a sector's outline with their outward directions: along the outer side and along the inner one,
+/// in step with each other.
+type Sides = [Vec<([f32; 2], [f32; 2])>; 2];
+/// How far a sector's corners are rounded.
+const CORNER: f32 = 9.0;
+
+impl Sector {
+    pub fn whole(&self) -> bool {
+        self.to - self.from >= std::f32::consts::TAU - 1e-3
+    }
+    pub fn half_width(&self) -> f32 {
+        (self.outer - self.inner) * 0.5
+    }
+    pub fn has(&self, p: (f32, f32)) -> bool {
+        let (dx, dy) = (p.0 - self.c.0, p.1 - self.c.1);
+        let r = dx.hypot(dy);
+        r >= self.inner && r <= self.outer && (self.whole() || (dy.atan2(dx) - self.from).rem_euclid(std::f32::consts::TAU) <= self.to - self.from)
+    }
+    /// The outline `s` inward, `n` steps round a corner and `m` along an arc.
+    fn sides(&self, s: f32, n: usize, m: usize) -> Sides {
+        use std::f32::consts::{FRAC_PI_2 as QUARTER, PI};
+        let (ri, ro) = (self.inner + s, (self.outer - s).max(self.inner + s));
+        let c = (CORNER - s).max(0.3).min((ro - ri) * 0.5);
+        let polar = |r: f32, a: f32| (self.c.0 + r * a.cos(), self.c.1 + r * a.sin());
+        let push = |out: &mut Vec<([f32; 2], [f32; 2])>, at: (f32, f32), r: f32, a: f32| out.push(([at.0 + r * a.cos(), at.1 + r * a.sin()], [a.cos(), a.sin()]));
+        let mut sides: Sides = [Vec::new(), Vec::new()];
+        for (side, out) in sides.iter_mut().enumerate() {
+            let (radius, towards) = if side == 0 { (ro, 0.0) } else { (ri, PI) };
+            if self.whole() {
+                for k in 0..=m + 2 * n + 2 {
+                    let a = self.from + std::f32::consts::TAU * k as f32 / (m + 2 * n + 2) as f32;
+                    push(out, polar(radius, a), 0.0, a + towards);
+                }
+                continue;
+            }
+            // the corner's centre, and the angle it takes from the end
+            let d = if side == 0 { ro - c } else { ri + c };
+            let t = ((s + c) / d).min(0.9).asin().min((self.to - self.from) * 0.5);
+            let (first, last) = (self.from + t, self.to - t);
+            let turn = if side == 0 { QUARTER + t } else { -(QUARTER - t) };
+            for k in 0..=n {
+                push(out, polar(d, first), c, first + towards - turn * (1.0 - k as f32 / n as f32));
+            }
+            for k in 0..=m {
+                let a = first + (last - first) * k as f32 / m as f32;
+                push(out, polar(radius, a), 0.0, a + towards);
+            }
+            for k in 0..=n {
+                push(out, polar(d, last), c, last + towards + turn * k as f32 / n as f32);
+            }
+        }
+        sides
+    }
+}
+
 #[derive(Default)]
 pub struct Mesh {
     pub verts: Vec<Vertex>,
@@ -206,6 +271,72 @@ impl Mesh {
             last = Some(first);
         }
     }
+    fn arc_steps(&self, s: &Sector) -> usize {
+        ((s.outer * (s.to - s.from) * self.detail / 5.0) as usize).clamp(8, 160)
+    }
+    /// The sides and flat top of a slab that is part of a ring.
+    pub fn ring_body(&mut self, sector: Sector, base: f32, p: &Profile) {
+        let (n, m) = (self.corners(CORNER), self.arc_steps(&sector));
+        let mut last: Option<[u32; 2]> = None;
+        for g in &p.side {
+            let sides = sector.sides(g.s, n, m);
+            let (sin, cos) = g.a.sin_cos();
+            let mut first = [0; 2];
+            for (k, side) in sides.iter().enumerate() {
+                first[k] = self.verts.len() as u32;
+                for (at, out) in side {
+                    self.push([at[0], at[1], base + g.z], [out[0] * sin, out[1] * sin, cos]);
+                }
+            }
+            if let Some(prev) = last {
+                let count = sides[0].len() as u32;
+                for i in 0..count - 1 {
+                    for k in 0..2 {
+                        let (a, b) = (prev[k] + i, first[k] + i);
+                        self.index.extend([a, a + 1, b, b, a + 1, b + 1]);
+                    }
+                }
+                // the straight ends
+                if !sector.whole() {
+                    for i in [0, count - 1] {
+                        self.index.extend([prev[0] + i, prev[1] + i, first[0] + i, first[0] + i, prev[1] + i, first[1] + i]);
+                    }
+                }
+            }
+            last = Some(first);
+        }
+        let end = p.side[p.side.len() - 1];
+        self.ring_face(sector, end.s, base + end.z);
+    }
+    /// A flat part of a ring, `s` inside its outline.
+    pub fn ring_face(&mut self, sector: Sector, s: f32, z: f32) {
+        let (n, m) = (self.corners(CORNER), self.arc_steps(&sector));
+        let [outer, inner] = sector.sides(s, n, m);
+        for i in 0..outer.len() - 1 {
+            let [a, b, c, d] = [outer[i].0, outer[i + 1].0, inner[i + 1].0, inner[i].0].map(|q| [q[0], q[1], z]);
+            self.quad([a, b, c, d], [[0.0, 0.0, 1.0]; 4]);
+        }
+    }
+
+    /// A level line round a part of a ring, from `s0` to `s1` inside its outline.
+    pub fn ring_line(&mut self, sector: Sector, (s0, s1): (f32, f32), z: f32) {
+        let (n, m) = (self.corners(CORNER), self.arc_steps(&sector));
+        let (from, to) = (sector.sides(s0, n, m), sector.sides(s1, n, m));
+        let at = |q: ([f32; 2], [f32; 2])| [q.0[0], q.0[1], z];
+        let up = [[0.0, 0.0, 1.0]; 4];
+        for k in 0..2 {
+            for i in 0..from[k].len() - 1 {
+                self.quad([at(from[k][i]), at(from[k][i + 1]), at(to[k][i + 1]), at(to[k][i])], up);
+            }
+        }
+        // the straight ends
+        if !sector.whole() {
+            for i in [0, from[0].len() - 1] {
+                self.quad([at(from[0][i]), at(from[1][i]), at(to[1][i]), at(to[0][i])], up);
+            }
+        }
+    }
+
     /// A level band from the outline grown by `out` to the outline grown by `inner`.
     pub fn band(&mut self, r: Rect, radius: f32, z: f32, out: f32, inner: f32) {
         self.sweep(r, radius, z, &[Ring { s: -out, z: 0.0, a: 0.0 }, Ring { s: -inner, z: 0.0, a: 0.0 }]);

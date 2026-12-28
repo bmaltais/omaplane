@@ -23,7 +23,7 @@ struct G {
     glow: vec4f,     // the glow style: strength, width in px for a part 6 px high
     glow_rgb: vec4f,
     line: vec4f,     // the edge line round raised parts, with its strength
-    palette: array<vec4f, 36>,
+    palette: array<vec4f, 39>,
 }
 // rect: centre, half size. rz: corner radius, z0, z1, how far round it its face is cut away (< -1000: not).
 // id: kind, object, own fade (1/16 px), level of the face it is cut in (1/16 px, signed)
@@ -31,7 +31,7 @@ struct Elem { rect: vec4f, rz: vec4f, id: vec4u }
 struct Surf {
     m: mat4x4f,      // local to clip
     origin: vec4f,   // of the sheet in the world; w: its angle
-    p: vec4f,        // angle by which the lights turn with it, 0, width and length of a leaning panel
+    p: vec4f,        // angle by which the lights turn with it, 1: over everything, width and length of a leaning panel
     grid: vec4f,     // x0, y0, tile size, tiles across
     ids: vec4u,      // tiles down, first tile, object of its console, 1: a wedge under it
     desk: vec4f,     // of that wedge's desk: corner radius, height of the canvas, depth of its level panel
@@ -46,6 +46,11 @@ struct Cover { rect: vec4f, k: vec4f }
 @group(0) @binding(11) var<storage, read> covers: array<Cover>;
 
 fn token(i: u32) -> vec4f { return g.palette[i]; }
+// A menu's surface lies over everything, whatever its height: its depths keep their order above all others.
+fn lift(c: vec4f, s: u32) -> vec4f {
+    if surfs[s].p.y < 0.5 { return c; }
+    return vec4f(c.xy, 0.9 * c.w + 0.1 * c.z, c.w);
+}
 fn sd(p: vec2f, half: vec2f, r: f32) -> f32 {
     let q = abs(p) - half + r;
     return length(max(q, vec2f(0.0))) + min(max(q.x, q.y), 0.0) - r;
@@ -56,6 +61,21 @@ fn outward(p: vec2f, half: vec2f, r: f32) -> vec2f {
     var n = max(q, vec2f(0.0));
     if max(q.x, q.y) <= 0.0 { n = vec2f(f32(q.x > q.y), f32(q.x <= q.y)); }
     return normalize(n) * sign(p + vec2f(1e-6));
+}
+// the distance to element e's footprint, at `at` from its middle, in units: a rounded box, or (kind 7) part of
+// a ring: rect.z the outer radius, rz.x the inner one, id.zw its middle angle and half angle
+fn foot(e: Elem, at: vec2f) -> f32 {
+    if e.id.x != 7u { return sd(at, e.rect.zw / UNIT, e.rz.x / UNIT); }
+    let mid = f32(e.id.z) * 1e-4;
+    let half = f32(e.id.w) * 1e-4;
+    let len = length(at);
+    let radial = max(e.rz.x / UNIT - len, len - e.rect.z / UNIT);
+    if half > PI - 0.002 { return radial; }
+    let c = cos(mid); let s = sin(mid);
+    let q = vec2f(at.x * c + at.y * s, abs(at.y * c - at.x * s));
+    let edge = vec2f(cos(half), sin(half));
+    let off = length(q - edge * max(dot(q, edge), 0.0));
+    return max(radial, select(-off, off, atan2(q.y, q.x) > half));
 }
 fn cov(d: f32, s: f32) -> f32 { return 1.0 - smoothstep(-s, s, d); }
 fn srgb(c: vec3f) -> vec3f { return select(1.055 * pow(c, vec3f(1.0 / 2.4)) - 0.055, c * 12.92, c <= vec3f(0.0031308)); }
@@ -107,7 +127,7 @@ fn words_at(s: u32, q: vec2f) -> f32 {
     let span = tile(s, q);
     for (var k = span.x; k < span.x + span.y; k++) {
         let e = elems[near[k]];
-        if e.id.x == 6u { w = max(w, 1.0 - smoothstep(0.0, 6.0, sd(q - e.rect.xy, e.rect.zw, e.rz.x))); }
+        if e.id.x == 8u { w = max(w, 1.0 - smoothstep(0.0, 6.0, sd(q - e.rect.xy, e.rect.zw, e.rz.x))); }
     }
     return w;
 }
@@ -146,14 +166,14 @@ fn halo(e: Elem, at: vec2f, d: f32, z: f32, self_obj: u32, toward: vec2f) -> vec
     let r = e.rz.x / UNIT;
     let z0 = e.rz.y; let z1 = e.rz.z;
     let px = 1.0 / UNIT;
-    if e.id.x == 4u || e.id.x == 6u {
+    if e.id.x == 4u || e.id.x == 6u || e.id.x == 7u {
         // on what it stands on and lower, and a groove's depth above that
         let high = z1 - z0;
         let here = 1.0 - smoothstep(3.5, 4.5, z * UNIT - z0);
         let out = smoothstep(-0.5 * px, 0.5 * px, d);
         if high <= 0.5 || here * out <= 0.0 { return vec2f(0.0); }
         let reach = g.glow.y * clamp(high / 6.0, 0.4, 2.0) * px;
-        let c = cov(sd(at - toward * 0.45 * reach, half, r), 0.55 * reach + 0.5 * px);
+        let c = cov(foot(e, at - toward * 0.45 * reach), 0.55 * reach + 0.5 * px);
         let line = 1.0 - smoothstep(0.5 * px, 1.5 * px, d);
         return vec2f(c, line) * out * here * smoothstep(0.5, 2.0, high);
     }
@@ -270,6 +290,8 @@ fn occlude(s: u32, p_px: vec3f, self_obj: u32, styled: bool) -> Occ {
     let world = me.origin.xyz + rot(p_px, me.origin.w);
     let count = u32(g.eye.w);
     for (var t = 0u; t < count; t++) {
+        // nothing below shades what lies over everything
+        if me.p.y > 0.5 && t != s { continue; }
         let sf = surfs[t];
         let q_px = rot(world - sf.origin.xyz, -sf.origin.w);
         if t != s && (sf.ids.w & 1u) != 0u && self_obj != sf.ids.z { o.sun *= 1.0 - desk_shadow(world, sf); }
@@ -288,9 +310,9 @@ fn occlude(s: u32, p_px: vec3f, self_obj: u32, styled: bool) -> Occ {
             let half = e.rect.zw / UNIT;
             let r = e.rz.x / UNIT; let z0 = e.rz.y / UNIT; let z1 = e.rz.z / UNIT;
             let at = p.xy - e.rect.xy / UNIT;
-            let d = sd(at, half, r);
+            let d = foot(e, at);
             let dz = z1 - p.z;
-            if kind == 6u {
+            if kind == 8u {
                 // lettering: the face it lies on, not what covers it, and a few px round it
                 if styled && t == s && p.z * UNIT < e.rz.y + 6.0 {
                     let w = 1.0 - smoothstep(0.0, 6.0 / UNIT, d);
@@ -325,7 +347,9 @@ fn occlude(s: u32, p_px: vec3f, self_obj: u32, styled: bool) -> Occ {
                 if p.z > z0 - 0.02 {
                     if e.id.y == self_obj {
                         // its own side turned from the sun is shaded by degrees, its side turned to it not at all
-                        let turned = smoothstep(-0.3, 0.3, dot(outward(at, half, r), normalize(sl + vec2f(1e-5, 0.0))));
+                        var out = outward(at, half, r);
+                        if kind == 7u { out = normalize(at) * sign(length(at) - 0.5 * (half.x + r)); }
+                        let turned = smoothstep(-0.3, 0.3, dot(out, normalize(sl + vec2f(1e-5, 0.0))));
                         let by = max(f32(e.id.z) / 16.0, 0.5) / UNIT;
                         w *= (1.0 - turned) * smoothstep(-by, 0.5 / UNIT, d);
                     } else {
@@ -334,7 +358,18 @@ fn occlude(s: u32, p_px: vec3f, self_obj: u32, styled: bool) -> Occ {
                 }
                 if w <= 0.0 { continue; }
                 // the level panel of a leaning desk (kind 6) throws its shadow with the rest of the desk
-                if kind != 6u || e.id.y == self_obj {
+                if kind == 7u {
+                    // no nearest point to a ring as a whole: the sweep is taken in steps
+                    let low = max(z0 - p.z, 0.0);
+                    var c = 0.0;
+                    // one step a few px of sweep, so that a high one throws no saw-toothed edge
+                    let steps = clamp(i32(ceil(length(sl) * (dz - low) * UNIT / 3.0)), 3, 12);
+                    for (var i = 0; i <= steps; i++) {
+                        let h = mix(low, dz, f32(i) / f32(steps));
+                        c = max(c, cov(foot(e, at + sl * h), soft(h, l)));
+                    }
+                    o.sun *= 1.0 - c * w;
+                } else if kind != 6u || e.id.y == self_obj {
                     // swept footprint: the nearest point of the sweep, so that long shadows of small things stay whole
                     let h = clamp(-dot(at, sl) / max(dot(sl, sl), 1e-4), max(z0 - p.z, 0.0), dz);
                     var c = cov(sd(at + sl * h, half, r), soft(h, l));

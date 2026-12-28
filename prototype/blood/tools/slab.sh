@@ -3,6 +3,9 @@
 #   term      a terminal (foot): typing, keys back and forth, clicks and drags on the right cell straight,
 #             leaning, at two zooms and turned, right and Ctrl drags, the wheel, moving and resizing by the
 #             rim, the app ending, rest
+#   keys      a terminal beside the desk and the board: each letter goes to one place only (the terminal, the
+#             board's text field, the desk, the terminal again), undo of a look while a terminal is open, the
+#             board without the slab, coming back to desk and slab, a slab pointed at
 #   pictures  an app of random pixels and a menu past its edge (tools/pattern.py): each of its pixels on the
 #             screen, clients that break the rules, memory over 1000 of its frames, rest, the window closed
 #   shade-N   "Shadows on apps" at N %: the shadow on a white picture against the shadow on the slab's own top
@@ -13,7 +16,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 here=$PWD
-parts=(term pictures shade-50 shade-100 shade-0)
+parts=(term keys pictures shade-50 shade-100 shade-0)
 
 if [ -z "${OMAPLANE_HEADLESS:-}" ]; then
   out=$(realpath -m "${1:-build/slab}")
@@ -93,19 +96,32 @@ rest() {
   [ $(($(awk '{ print $14 + $15 }' "/proc/$desk/stat") - t)) -le 2 ] || fail "processor time at rest"
 }
 
+# what the terminal has been sent since the last call of expect or forget (tools/termlog.py), as printable text
+mark=0
+got() {
+  python3 -I -c 'import sys; print(repr(open(sys.argv[1], "rb").read()[int(sys.argv[2]):])[2:-1])' "$out/term.log" "$mark"
+}
+forget() { mark=$(stat -c %s "$out/term.log"); }
+expect() {
+  sleep 0.2
+  [ "$(got)" = "$1" ] || fail "$2: the terminal got '$(got)', expected '$1'"
+  forget
+}
+
 options=()
 case $part in
-shade-*)
-  app="python3 -I $here/tools/flat.py 700 480 $out/flat"
-  [ "$part" = shade-50 ] || options=(--change "app.shadows=${part#shade-}")
-  ;;
-term) app="foot -o csd.preferred=none -o pad=0x0 -o resize-by-cells=no -o font=monospace:size=12 -o scrollback.multiplier=1 -W 60x20 bash --norc" ;;
+keys) options=(--view board) ;;&
+term | keys) app="foot -o csd.preferred=none -o pad=0x0 -o resize-by-cells=no -o font=monospace:size=12 -o scrollback.multiplier=1 -W 60x20 bash --norc" ;;
 pictures)
   app="python3 -I $here/tools/pattern.py $out/pattern"
   options=(--change app.shadows=0)
   ;;
+shade-*)
+  app="python3 -I $here/tools/flat.py 700 480 $out/flat"
+  [ "$part" = shade-50 ] || options=(--change "app.shadows=${part#shade-}")
+  ;;
 esac
-build/desk "${options[@]}" --stats --times --app "$app" >"$out/desk.log" 2>&1 &
+build/desk --stats --times "${options[@]}" --app "$app" >"$out/desk.log" 2>&1 &
 desk=$!
 pointer=
 trap 'kill "$desk" $pointer 2>/dev/null || true' EXIT
@@ -167,17 +183,6 @@ term)
   press "clear; exec python3 -I $here/tools/termlog.py $out/term.log" -k Return
   until_ "the logger" test -f "$out/term.log"
   settle
-  mark=0
-  # what arrived since the last call, as printable text
-  got() {
-    python3 -I -c 'import sys; print(repr(open(sys.argv[1], "rb").read()[int(sys.argv[2]):])[2:-1])' "$out/term.log" "$mark"
-  }
-  forget() { mark=$(stat -c %s "$out/term.log"); }
-  expect() {
-    sleep 0.2
-    [ "$(got)" = "$1" ] || fail "$2: the terminal got '$(got)', expected '$1'"
-    forget
-  }
   press q -k Escape -k Tab -k space -M ctrl c -m ctrl
   expect 'q\x1b\t \x03' "every key, once each, to the app"
 
@@ -301,6 +306,84 @@ term)
   until_ "an app that ends takes its slab" line_has apps "keys 0 "
   settle
   line_has apps " | " && fail "the slab stayed: $(apps)"
+  ;;
+keys)
+  has() { line_has state " $1 " || fail "$2: $(state)"; }
+  pan() { state | sed 's/.* pan \([^ ]*\) .*/\1/'; }
+  has "view board" "not started on the board"
+  # the app got its slab while the desk was not shown, and it lies beside it
+  [ "$(apps | sed "s/.* at \(-*[0-9]*\),.*/\1/")" -gt 1200 ] || fail "the slab is on the desk: $(apps)"
+  press b
+  has "view desk" "B"
+  home=$(pan)
+  [ "$home" != "0.0,0.0" ] || fail "the desk's page does not look at the slab"
+  grim "$out/desk.png"
+  read -r x y <<<"$(seen $((w / 2)) $((h / 2)))"
+  point "to $x $y"
+  until_ "the slab is pointed at by its name" line_has state " hover slab.$win "
+  click_at "$x" "$y"
+  until_ "a click on the slab gives the keys" line_has apps "keys $win "
+  has "focus slab.$win" "the slab is not focused"
+  press "clear; exec python3 -I $here/tools/termlog.py $out/term.log" -k Return
+  until_ "the logger" test -f "$out/term.log"
+  settle
+  # letters that are keys of the desk too
+  press nbqg
+  expect nbqg "the terminal has the keys"
+  has "night false" "the desk heard the terminal's n"
+  has "view desk" "the desk heard the terminal's b"
+  press -M ctrl -k Escape -m ctrl
+  until_ "Ctrl+Esc takes the keys back" line_has apps "keys 0 "
+  point "to 100 1000"
+  press b
+  has "view board" "B with the keys back"
+  grim "$out/board.png"
+  "$here/build/desk" --view board --shot "$out/board-alone.png" >/dev/null
+  [ "$(apart "$out/board.png" "$out/board-alone.png")" = 0 ] || fail "the board's page is not as without apps"
+  read -r x y <<<"$("$here/build/desk" --view board --where live.field)"
+  click_at "$x" "$y"
+  has "focus live.field" "a click on the text field"
+  press -M ctrl a -m ctrl
+  press nbq
+  has "field [nbq]" "the field did not get its letters"
+  has "night false" "the board heard the field's n"
+  has "view board" "the board heard the field's b"
+  expect '' "letters of the field"
+  press -k Tab
+  press b
+  has "view desk" "B after the field"
+  has "focus desk.dial.1" "the desk's first focus"
+  [ "$(pan)" = "$home" ] || fail "back on the desk the slab is not in view: pan $(pan), was $home"
+  press n
+  has "night true" "the desk did not get its key"
+  has "field [nbq]" "the field heard the desk's n"
+  press n
+  look=$(state | sed 's/.* look \(.*\) night .*/\1/')
+  press 2
+  line_has state " look $look " && fail "no other look: $(state)"
+  press z
+  has "look $look" "Z with a terminal open"
+  press 3
+  press -M ctrl z -m ctrl
+  has "look $look" "Ctrl+Z with a terminal open"
+  expect '' "keys of the desk"
+  read -r x y <<<"$(seen $((w / 2)) $((h / 2)))"
+  click_at "$x" "$y"
+  until_ "the keys again" line_has apps "keys $win "
+  # the terminal was told of the click
+  forget
+  press nz -M ctrl z -m ctrl
+  expect 'nz\x1a' "typing after a visit to the board, Ctrl+Z included"
+  has "night false" "the desk heard the terminal's n again"
+  has "look $look" "the terminal's Ctrl+Z undid a look"
+  grim "$out/again.png"
+  press -M ctrl -k Escape -m ctrl
+  press -M ctrl -k Left -m ctrl
+  [ "$(pan)" != "$home" ] || fail "Ctrl+Left did not pan"
+  press -M ctrl 0 -m ctrl
+  [ "$(pan)" = "$home" ] || fail "Ctrl+0: pan $(pan), was $home"
+  point "to 100 1000"
+  rest 3
   ;;
 pictures)
   until_ "the menu" line_has apps " menus 1 "

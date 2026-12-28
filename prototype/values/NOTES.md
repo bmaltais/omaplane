@@ -1,115 +1,113 @@
-# Settings prototype: the panel (stage 1), and settings on the things themselves (stage 2)
+# Interface prototype (Rust, wgpu): the reference for the Blood port
 
-Question: does a 3D interface need a settings app, or can settings live on the things? The owner judges by hand.
-Throwaway code. Brief: `BRIEF-SETTINGS.md`.
+Throwaway code answering: does a 3D interface need a settings app, or can settings live on the things? The
+owner judges by hand. **It gets no more features**: the port to Blood is compared with it. Briefs: `BRIEF*.md`.
 
-## Try stage 2
-`./start.sh`, then `P` to put the panel away.
-- **Right click a thing** (a key, a dial, a meter, a switch, the dials' tray...), or focus it and press `E`: a
-  large copy rises with handles (drag them, or focus and use the arrows), a strip for the state whose height is
-  set, and "more numbers". `Esc` or a press outside puts it away.
-- **Right click the bare surface** (or "Everything"): looks, saving a look, accent, day or night, depth, movement.
-- **Drag the sun** on its dome: round for direction, towards the middle for height.
-- `/`: a result leads to the thing; a part with many answers is one line.
+## Keys and ways to do things
+Open: `./start.sh` (settings view, the panel away). "Thing": a dial, key, meter and the like; "surface": the
+bare page.
+
+| do | pointer | keys |
+|-|-|-|
+| a thing's menu | right click | focus it, `Menu` or `Shift+F10` |
+| the surface's menu | right click the surface | the same, nothing focused |
+| close a menu | right click, or press beside it | `Esc` (one level), `Menu`, `Shift+F10` |
+| turn a menu | wheel, one notch an entry | arrows, `Tab`, `Shift+Tab` |
+| take an entry | click it; in a sun also the centre, or where the menu was asked for | `Enter`, `Space` |
+| into a submenu | take its entry | `Right`, `Enter` |
+| back from it | click the first disk (ring), "Back" (in place) | `Left`, `Esc` |
+| a thing's card (large copy with handles) | menu, "Change its look"; settings mode, click | `E` |
+| put a card away | press outside it | `Esc`, `E` |
+| settings mode | menu, "Settings mode"; `Done` ends it | hold `S`; tap `S` to latch; `Esc` |
+| full list (panel) | menu, "Full list" | `P` |
+| find a setting | menu | `/`, `Down` into the results, `Enter` |
+| operate a thing | click, drag, wheel | `Tab` to it, arrows (dials), `Enter` |
+| move the light | drag the sun on its dome | focus it, arrows |
+
+**On the thing under the pointer, else the focused one:** `Q` mute, `X` only this one, `R` reset (one undo step),
+`F` press, `E` its card.
+**On the page:** `1` to `4` looks, `5` your first own; `D` day or night; `A` accent; `M` reduced motion; `G` glass;
+`V` velvet; `W` menus list or sun; `T` sun words upright; `O` way of opening groups; `C` held: compare with the
+preset; `Z`, `Ctrl+Z` undo; `Ctrl+Shift+Z`, `Ctrl+Y` redo; `Ctrl+0` home; `B` settings, board, desk; `F11` full
+screen; `Ctrl+Q` close. In a text field letters are letters. A menu open takes all keys (a shown key acts).
+**In the panel:** `Up Down` move, `Left Right` adjust (`Shift` x5), `PgUp PgDn` next group, `Del` put back.
+**Board and desk:** `Space` leans the camera, `T` the tuner, `Esc` looks straight down.
+
+`KEYS` in `src/menu.rs` is the one table of letters; `src/input.rs` has the rest.
+
+## Menus (`src/menu.rs`, `src/menuview.rs`, `src/fan.rs`)
+One description (entries in order, dividers, a submenu under some), two forms: list and sun.
+
+**Sun:** a tight fan, words from 96 px out, rows 24 px apart, the chosen one level at the right, a first and a
+last. The centre (radius 54) shows what taking it would do. Under the words one arc of a disk, a fine line
+between groups, each group tinted (accent, neutral, blue). **Automatic** (default): a sun while no word goes past
+upright whichever is chosen and it fits the window (6 entries in 4 groups, 7 in one), else a list. "Sun" keeps
+the sun while it fits the circle.
+
+**Submenu of a sun: an outer ring** (the owner's form). Same centre. The first disk stands still, quieter, the
+open entry marked; the submenu lies on an arc of a larger circle beside it, and the wheel slides it until the
+wanted item is level: centre, "Look", "Moulded" in one line. It lies clearly higher (18 px) and reaches over the
+disk's rim (16 px), only over empty disk: a long entry pushes it out. Both numbers are settings. It rises and
+slides out as it opens, usable at once, not with reduced motion. Its words lie some 5.5 degrees apart: 17 stay
+readable. Near an edge the whole menu moves in; where the ring cannot fit, or is not readable, the submenu takes
+the menu's place with "Back" as first ray (`--in-place` forces that, for pictures). Pointing at another main
+entry does nothing, to avoid accidents. A list opens its submenu beside its entry.
+
+Pictures: `evidence/sun-ring-*.png` (ring beside in place; day, night, edge; three looks), `sun-*.png`,
+`menu-list-*.png`, `sun-side-dial.png` (the dropped second dial).
+
+## Settings mode
+Nothing can be operated by a slip: a click or `Enter` picks a thing and raises its card, wheel and arrows turn
+nothing; card, panel, bar and sun work as always. `Esc` puts the card away, then the mode. A press of `S` with a
+click, wheel or key while down was a hold; unused and under 0.5 s a tap; longer, nothing. Focus lost ends a held
+mode, not a latched one. Its signs (corners on what can be shaped, a ring and text at what a click would take, a
+frame and a strip with `Done`, a cross pointer) are still, and nothing is drawn while it is off.
+
+## Looks and the person's habits
+A preset (a file in `presets/`, `--presets DIR`) holds how things look. **Not** part of it, so another look, a
+new preset or `Ctrl+0` leave them: day or night, accent, reduced motion, and the menus' form, disk, group colour
+strength, upright words, ring height and ring overlap. They are still found by search and undone. An old preset
+that holds them loads; they are ignored.
+
+## Contrast
+4.5 or more in everything `--measure` draws (all looks, day and night, accents, ends of the sliders): the ground
+under text goes towards the text's colour only as far as that allows (`readable` in `common.wgsl`); letters are
+never shaded. Menus, the ring's shadow included: 4.9 or more (`--measure-menus`).
 
 ## Run
-    ./start.sh                                    # opens the settings view
-    tools/check.sh [PART]                         # 216 checks side by side, about 30 s after the build
-    tools/evidence.sh [settings|recessed]         # remakes evidence/ (only those pictures, with a word)
-    target/release/values-proto --measure [--at]  # contrast, about 2.5 min; --at: page and pixel of the worst
+    ./start.sh
+    tools/check.sh [PART]                # 437 checks in a headless sway, under a minute after the build
+    tools/evidence.sh [menus|mode|settings|recessed]
+    target/release/values-proto --measure [--at]     # 3 to 5 min; --at: where the worst is
+    target/release/values-proto --measure-menus      # half a minute
 
-Keys, also on the page: `/` search, `O` way of opening, `Tab` and `Up Down` move, `Left Right` adjust
-(`Shift` x5), `Enter` choose, `Esc` one level, `Del` put back, `PgUp PgDn` next group, `Ctrl+Z`,
-`Ctrl+Shift+Z`, hold `C` compare, `Ctrl+0` home, `N` night, `A` accent, `B` settings/board/desk.
-Own presets are files in `presets/` (git-ignored), `--presets DIR` for another folder.
+`start.sh` and `check.sh` put `~/.cargo/bin` first: a cargo wrapper on this machine links `target/` to one shared
+with other worktrees.
 
 ## For whoever adds to it
-- Every setting is one row of `ALL` in `src/settings.rs`; groups and what their faces carry are `GROUPS`.
+- A setting is one row of `ALL` in `src/settings.rs`; groups and their faces are `GROUPS`.
 - Every change goes through `App::edit` (a drag is `begin`/`end`): undo, changed marks and presets hang on it.
+- Element kinds of the renderer: 1 well, 4 solid, 5 crease, 6 leaning desk, 7 part of a ring, 8 lettering.
 
 ## Choices to overturn
-- `Up Down` move and `Left Right` adjust; the wheel only scrolls, it never changes a value.
-- An open group shows what its face does not carry, so Movement does not open. A tray over a tray hides that
-  face, so it lists everything.
-- Tab follows the page from top to bottom (header keys, looks, their actions, search, ways of opening, then
-  settings): the order of what is seen, so it stays.
-- "Other parts, live" under the desk: the roles the desk lacks.
-- `Ctrl+0` leaves accent, day/night and reduced motion alone, and those three have no changed marks.
-- Choosing a preset drops unsaved changes (undo brings them back). Copy takes them along. Delete keeps the
-  page's look, as changes to the built-in.
-- Glass and velvet on/off are preset numbers (`[use]` in the set files). `S` and `mine.toml` are gone.
-
-Stage 2:
-- A change on a thing changes every thing of its role; there is no "just this one".
-- What has no thing (movement, looks, accent, depth, materials on/off) is on the bare surface's card. Glass
-  numbers are on a meter's card, velvet's on the tray's.
-- The copy leans like the desk (far edge raised). A card has a fixed place right of the desk, not strictly
-  beside its thing, so that it does not cover the desk.
-- A click outside a card puts it away and also does what it does.
-- Search: results that act on everything first; over five part results, one line per part.
-
-- Fixed after stage 1: the leaning desk shaded its own recesses, so its tray and gauges were far too dark (since the
-  leaning desk was first drawn). The pictures in `evidence/` made before that still show it.
+- The wheel only scrolls the panel, it never changes a value there.
+- An open group shows what its face does not carry; a tray over a tray lists everything.
+- `Tab` follows the page from top to bottom.
+- "Upright words" and the ring's two numbers are habits, like the other menu settings.
+- A change on a thing changes every thing of its role. What has no thing is on the surface's card.
+- A card has a fixed place right of the desk; a click outside puts it away and also does what it does.
+- Choosing a preset drops unsaved changes (undo brings them back).
 
 ## Weak
-- With the panel away the desk and parts move at once; the panel does not slide out.
-- A group in unfold opens and closes a row at a time, not as one sliding piece.
-- The sun in the panel is small (radius 30) and is beside the sliders in the flat list only.
-- Small things (switch thumb, slider knob) make a small copy with much empty plate. Corner handles are missing
-  where a role has no corner number (dial, switch).
-- A card of the bare surface or with all numbers covers a good part of the other parts.
-- A card's shade darkens what is under it; captions on cards use the shade colour.
-- Everyday words still find a lot ("round" 58 settings), now grouped by part.
-- The page is laid out for 1920x1080.
-
-## Recessed and contrast (issue 21)
-Recessed is the third look on the shelf; `evidence/recessed-*.png` has it right of the mock-up. About 95 %:
-the same softness by day and night, tuning stopped there on the owner's word. Differences left:
-- panel shadows are tighter than the mock-up's;
-- a switch thumb and a slider knob show a faint ring: real light on a raised thing, kept;
-- fields and strips show a double rim (outline plus edge line); the pressed primary key is darker.
-The night glow (8 %) matches the mock-up's 7.5 % white; most of the night softness is the dark shadow.
-
-Contrast is 4.5 or more in every case `--measure` draws (glow 100, every light direction, depth, accents):
-- the ground under each piece of text may go towards the text's colour only as far as 4.5 allows (`readable`
-  in `common.wgsl`); no slider is shortened. A level face in plain light is never changed;
-- letters are never shaded or lit towards their ground; a glass cover's light stays faint over them.
-At extremes (glow 100 at night) a soft darker patch shows behind words. Against the built-in looks before,
-only letters that lay in shade or on the leaning desk, and a few pixels of glass rim over meter figures, differ.
-
-GPU, desk 1920x1080, RTX 3090 (shared, about +-0.05 ms): 0.58 to 0.66 ms a frame with the glow off; on adds
-0.07 ms (Recessed computes it either way, for its edge line). Text clearings are within the noise.
+- With the panel away the desk and parts move at once; a group in unfold opens a row at a time.
+- The sun dial in the panel is small; small things make a copy with much empty plate; corner handles are missing
+  where a role has no corner number.
+- A card of the surface, or with all numbers, covers much of the other parts. The page is laid out for 1920x1080.
+- Recessed (`evidence/recessed-*.png`, about 95 %): tighter panel shadows than the mock-up, faint rings on thumb
+  and knob, double rims on fields; at glow 100 by night a soft dark patch behind words.
+- The leaning desk's shadow is one ratio along one ray: at softness 350 to 400 % a wide faint halo.
 
 ## Not verified
-The window on Hyprland, a real mouse (right click and handle drags are checked with a virtual pointer only, the
-corner, gap and height handles not dragged at all) and keyboard, the feel of the movements (only still pictures
-were looked at), display scale other than 1, GPU time of a raised card, contrast with hand-tuned numbers.
-
-## The leaning desk: round corners and its shadow (2026-12-28)
-`[panel] desk` was read by nothing but its own row. Now at 1 the desk's four outer corners have the Panels
-radius; the two at the crease stay square.
-
-The old shadow's bands and chevron, checked by taking each cause out in turn:
-- the wedge's distance was the greatest of six planes' (mitred at corners), and its penumbra was held to 24 px
-  where 350 % asks for up to 190;
-- the leaning panel's dials threw blurred shadows through the panel onto the canvas, cut off at tile edges;
-- the level slab's shadow was multiplied with the wedge's.
-
-Now `desk_shadow` in `common.wgsl`: the level slab as every panel's, the leaning part a golden section search for
-the least distance-to-penumbra ratio up the sun's ray (exact and continuous, any softness), the greater of the two.
-Things on the desk itself take none of it, as the panel under them takes none. Also closed: a sliver at each end
-of the crease through which the canvas under the desk showed. The chamfer is at least 1.5 px (Recessed's 0.8 broke
-into dashes on the slanted sides).
-
-`desk = 0` (Moulded, Low): same geometry, but the shadow changed, since it was wrong there too; the level panel's
-keys lost the wedge's faint shade (their 1 px highlights are brighter).
-
-GPU ms per frame, desk, 1920x1080, median, before and after: Moulded 0.595, 0.460; Low 0.559, 0.426; Recessed
-0.633, 0.538.
-
-Gives up: the penumbra is one ratio along one ray, as for every panel, not an integral over the sun, so at
-350 to 400 % the far edge has a wide faint halo, also on the side towards the light. The glow and edge line still
-follow the footprint on the canvas, not the raised outline.
-
-Pictures: `evidence/recessed-desk-*.png` (before and after, softness by light direction at heights 20 and 70,
-3x corners and crease, camera leaning, Moulded and Low).
+A real window on Hyprland, a real mouse and keyboard (checks use a virtual pointer; corner, gap and height
+handles never dragged), the feel of the movements (only still pictures were looked at), display scale other than
+1, GPU time of a raised card or the ring, contrast with hand-tuned numbers, Windows and macOS.

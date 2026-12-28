@@ -1,8 +1,8 @@
 # The mixing desk in Blood
 
 A first try at [Blood](https://github.com/anomalyco/blood) 0.0.25 (see `BRIEF.md`; findings in `NOTES.md`).
-It draws the mixing desk of `../values` in its four looks, with that folder's WGSL (built in) and set files (read
-at run time).
+It draws the mixing desk of `../values` and the board of every part in every state (`B`, or `--view board`) in the
+four looks, with that folder's WGSL (built in) and set files (read at run time).
 
 ## Repeat
 
@@ -31,22 +31,28 @@ $blood new /tmp/hello && cd /tmp/hello && $blood build hello.main -o hello && ./
 
 ## Run
 
-Run from `prototype/blood` (or say `--values DIR`).
+```sh
+prototype/blood/start.sh            # builds and opens the desk; B shows the board (start.sh --view board)
+prototype/blood/start.sh --app foot # the same with a terminal on a slab beside the desk
+```
+
+The rest from `prototype/blood` (or say `--values DIR`).
 
 ```sh
 build/desk --shot desk.png [OPTIONS]                              # offscreen
 tools/validate.sh build/desk --shot desk.png                       # with the Vulkan validation layer
 tools/headless.sh build/desk                                       # the window, in a hidden sway only
 ~/.local/share/omaplane-blood/blood/blood test                     # the Wayland and Vulkan declarations against C
-tools/check.sh                                                     # everything, 40 to 80 s (needs ../values built)
+tools/check.sh                                                     # everything, about a minute (needs ../values built)
 RUST=/path/to/values-proto tools/compare.sh                        # against the Rust pictures
 tools/alive.sh                                                     # the window, by injected keys and pointer
-tools/slab.sh                                                      # apps on slabs, the same way (needs foot)
+tools/slab.sh                                                      # apps on slabs, and where each key goes (needs foot)
 tools/speed.sh                                                     # Rust against Blood, about six minutes
 ```
 
-Options, for the window and offscreen: `--set 1-4` (the look), `--night`, `--accent NAME|#rrggbb`, `--no-glass`,
-`--velvet`, `--reduced`, `--keys KEYS` (presses them first), `--no-text`, `--say TEXT`, `--stats`; as `../values`:
+Options, for the window and offscreen: `--view desk|board`, `--set 1-4` (the look), `--night`, `--accent NAME|#rrggbb`, `--no-glass`,
+`--velvet`, `--reduced`, `--keys KEYS` (presses them first), `--no-text`, `--say TEXT`, `--stats`, `--app COMMAND`
+(any number of times) and `--times`; as `../values`:
 `--tilt DEG`, `--look X,Y,ZOOM`, `--turn DEG`, `--hover ID`, `--press ID`, `--focus ID`; and `--where ID`.
 
 The settings have no panel yet; these try them (`src/cli.blood` lists them all), taken in the order written:
@@ -55,15 +61,23 @@ The settings have no panel yet; these try them (`src/cli.blood` lists them all),
 build/desk --find "softer shadow"                        # ids, best first
 build/desk --change key.rest=10 --state --save "Mine"    # in VALUES/presets, the Rust's folder (--presets DIR)
 build/desk --preset Mine --shot desk.png
-RUST=/path/to/values-proto tools/settings.sh             # all of it against the Rust, about 15 s
+tools/settings.sh                                        # all of it against the Rust, about 15 s
 ```
 
-In the window: drag a dial or turn the wheel on it; `Tab`, `Shift+Tab`, arrows (`Shift`: 5 steps), `Enter`;
-`Space` lean, `I` `K` tilt, `E` `R` turn 15° (`Shift`: 5°), right drag or `Ctrl` and left drag turns (across) and
-leans (up and down), `O` `L` or `Ctrl` and the wheel zoom, drag bare canvas or `Ctrl` and arrows to pan,
-`Ctrl+0` home, `Esc` straight down; `1` to `4` look, `N` night, `A` accent, `M` reduced motion, `G` glass, `V`
-velvet, `F` full screen, `Q` close. With `--stats` each picture handed to the screen prints `frame N` and what
-changed.
+In the window:
+
+- **Parts:** drag a dial or a slider or turn the wheel on it, click the rest; `Tab`, `Shift+Tab`, arrows (`Shift`: 5
+  steps), `Enter`.
+- **View:** `Space` lean, `I` `K` tilt, `E` `R` turn 15° (`Shift`: 5°), right drag or `Ctrl` and left drag turns
+  (across) and leans (up and down), `O` `L` or `Ctrl` and the wheel zoom, drag bare canvas or `Ctrl` and arrows to
+  pan, `Esc` straight down, `Ctrl+0` home.
+- **Settings:** `1` to `4` look, `N` night, `A` accent, `M` reduced motion, `G` glass, `V` velvet. `Z` or `Ctrl+Z`
+  undoes a change of these (or of `--change`), `Ctrl+Shift+Z` or `Ctrl+Y` does it again.
+- **Window:** `B` board or desk (the other page starts straight), `F` full screen, `Q` close.
+- **The board's text field** takes every letter (none of the keys above); arrows, `Home`, `End` move (`Shift`
+  selects), `Backspace`, `Delete`, `Ctrl` and `A C X V` (its own clipboard).
+
+With `--stats` each picture handed to the screen prints `frame N` and what changed.
 
 ## Apps on slabs
 
@@ -74,7 +88,9 @@ changed.
 The first app's slab stands to the right of the desk (the view moves so that both are in it; `Ctrl+0` comes back
 there). Click a slab to give its app the keys: then every key is the app's, `Q`, `Esc`, `Tab` and `Ctrl+C`
 included. A click on the ground or the desk, or `Ctrl+Esc`, takes them back; `Tab` reaches a slab from the desk
-and `Enter` goes into it. Drag a slab's rim to move it, a corner to resize the app (no keys for these two yet).
+and `Enter` goes into it. A key goes to one place: the app that has the keys, else the focused text field, else
+the page's keys. A slab is a part like the others, named `slab.N` (its window's number), pointed at and focused
+as they are. The board's page does not show the slabs; their apps go on and are there again on the desk. Drag a slab's rim to move it, a corner to resize the app (no keys for these two yet).
 The wheel scrolls the app; `Ctrl` and the wheel, or `Ctrl` and a drag, move the view even over an app. `--times`
 prints what each app frame cost. Closing the window ends the apps.
 
@@ -88,9 +104,9 @@ outside a shadow changes. In full shadow at 50 % the worst case of text at 4.5 t
 | File | What |
 |---|---|
 | `src/settings.blood` | the one table of settings: ids, words, ranges, groups; search |
-| `src/sets.blood`, `look.blood` | a set file into its numbers; those into one struct of resolved numbers |
+| `src/sets.blood`, `look.blood`, `look_parts.blood` | a set file into its numbers; those into one struct of resolved numbers |
 | `src/presets.blood` | your presets' files: a built-in and what differs, the same as the Rust's |
-| `src/editor.blood` | the settings as you have them: `edit`, drags, undo, put back, compare, habits |
+| `src/editor.blood` | the settings as you have them: `edit`, drags, undo, put back, compare, habits; the page keeps it |
 | `src/cli.blood` | those from the command line, until there is a panel |
 | `tools/settings.sh`, `settings-oracle.rs` | the settings held against the Rust's own source |
 | `src/anim.blood` | movement between states |
@@ -102,8 +118,12 @@ outside a shadow changes. In full shadow at 50 % the worst case of text at 4.5 t
 | `tools/flat.py`, `shade.py` | the check's plain app, and its shadow held against the slab's own |
 | `src/colour.blood`, `palette.blood` | theme colours and accents (OKLCH); the uniform block |
 | `src/geom.blood`, `mesh.blood` | camera and sheets; rounded profiles swept into vertices |
-| `src/scene.blood` | the solid layer: mesh, elements, tiles, hit areas, and where ink goes |
-| `src/ink.blood` | the ink layer: painted shapes and text |
+| `src/scene.blood` | the solid layer's tools: mesh, elements, tiles, hit areas |
+| `src/part.blood` | what a part is: its kind, the values (`Model`), the pointer and focus (`Seat`), what pressing, sliding and nudging do |
+| `src/parts.blood` | each kind of part built (`build_part`: solid and hit area) and painted (`paint_part`: ink; `paint_ring`) |
+| `src/board.blood`, `desk.blood` | the two pages, as lists of parts |
+| `src/field.blood` | the text field: caret, selection, editing |
+| `src/ink.blood` | the ink layer's tools: painted shapes and text |
 | `src/font.blood`, `atlas.blood`, `curves.blood` | faces and shaping; small level text as bitmaps; leaning text as outlines |
 | `src/clib.blood` | HarfBuzz, FreeType and fontconfig, called directly |
 | `src/main.blood` | options, the layers and what each needs sent again; offscreen pictures |

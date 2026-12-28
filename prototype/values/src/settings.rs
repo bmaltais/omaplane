@@ -35,9 +35,10 @@ impl Setting {
     pub fn id(&self) -> String {
         format!("{}.{}", self.section, self.key)
     }
-    /// Lives in the app, not in the look: no preset holds it.
+    /// Lives in the app, not in the look: no preset holds it. Day or night, accent, reduced motion, and how
+    /// menus are shown.
     pub fn outside_presets(&self) -> bool {
-        self.section == "app"
+        matches!(self.section, "app" | "menu")
     }
     pub fn shown(&self, v: f32) -> String {
         match self.kind {
@@ -76,12 +77,13 @@ const fn sub(id: &'static str, name: &'static str, parent: &'static str, face: &
 }
 
 /// Everyday groups first; a group may hold groups.
-pub const GROUPS: [Group; 27] = [
+pub const GROUPS: [Group; 28] = [
     top("colour", "Colour", &["app.accent", "app.night"]),
     top("light", "Light", &["overall.light_direction", "overall.light_height"]),
     top("shape", "Shape", &["overall.depth", "overall.corners"]),
     top("movement", "Movement", &["overall.speed", "app.reduced"]),
     top("materials", "Materials", &["use.glass", "use.velvet"]),
+    top("menus", "Menus", &["menu.form"]),
     top("parts", "Parts", &["key.rest", "dial.rest"]),
     sub("glow", "Glow", "light", &["glow.day", "glow.night"]),
     sub("glass", "Glass", "materials", &["use.glass"]),
@@ -218,6 +220,13 @@ fn table() -> Vec<Setting> {
     put("shape", "ink", "edge_line", "Edge line", "Edge", Percent, "outline border ring rim round raised parts", pct);
     put("movement", "overall", "speed", "Movement speed", "Speed", Percent, "faster slower quick snappy animation", pct);
     put("movement", "app", "reduced", "Reduced motion", "Motion", Switch(["Off", "On"]), "animation still calm accessibility stop", bit);
+
+    put("menus", "menu", "form", "Menus open as", "Form", Choice(&["List", "Sun", "Auto"]), "menu menus right click context sun ring rays list automatic", (0.0, 2.0, 1.0));
+    put("menus", "menu", "disk", "Disk under the words", "Disk", Switch(["None", "Under"]), "menu menus sun disc plate arc under words groups", bit);
+    put("menus", "menu", "tint", "Group colours", "Colours", Percent, "menu menus sun disk sections colour tint strength groups dividers", (0.0, 100.0, 5.0));
+    put("menus", "menu", "upright", "Sun words", "Words", Switch(["As turned", "Upright"]), "menu menus sun words readable upside down turned", bit);
+    put("menus", "menu", "lift", "Outer ring height", "Rise", Number, "menu menus sun submenu ring slice higher raised depth shadow", (2.0, 40.0, 2.0));
+    put("menus", "menu", "overlap", "Outer ring overlap", "Overlap", Number, "menu menus sun submenu ring slice over the rim", (0.0, 32.0, 2.0));
 
     put("glass", "use", "glass", "Glass covers", "Glass", Switch(["Off", "On"]), "cover lens shiny meter gauge", bit);
     for (key, name, words) in [
@@ -362,6 +371,7 @@ pub fn marks(s: &Setting) -> &'static [&'static str] {
         ("shape", "field") => &["field"],
         ("floating", _) => &["tooltip"],
         ("panel", _) => &["console"],
+        ("menu", _) => &[],
         _ => EVERY,
     }
 }

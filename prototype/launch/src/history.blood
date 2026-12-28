@@ -1,0 +1,115 @@
+/// How often and how lately each entry was started, and what was chosen for the letters typed, in one small
+/// file under `XDG_STATE_HOME`.
+///
+///     used <weight x 1000> <last start, s since 1970> <ID>      (tabs between)
+///     pick <query> <ID>                                        (the newest last)
+namespace launch
+
+/// A start counts 1 and is worth half after two weeks.
+const HALF_LIFE: u64 = 1209600
+/// The most queries remembered.
+const PICKS: u64 = 300
+/// The most a used app gains.
+const BOOST: u64 = 25
+
+@derive(Copy)
+pub struct Use { weight: u64, last: u64 }
+
+pub struct Pick { query: str, id: str }
+
+pub struct History {
+    uses: Map<str, Use>
+    picks: Vec<Pick>
+}
+
+pub fn History.new() -> History { History { uses: Map.new(), picks: [] } }
+
+/// The weight of `u` as it is at `now`, in thousandths.
+fn weight_at(u: Use, now: u64) -> u64 {
+    let age: u64 = if now > u.last { now - u.last } else { 0 }
+    let left = std.f64.pow(0.5, age.to_f64() / HALF_LIFE.to_f64())
+    (u.weight.to_f64() * left).to_u64()
+}
+
+/// What use adds to an entry's class, in thousandths of a point: nothing when never started, 12 after one
+/// start, towards 25 for the daily ones.
+pub fn History.boost(h: History, id: str, now: u64) -> u64 {
+    let .Some(u) = h.uses.lookup(id) else { return 0 }
+    let w = weight_at(u, now)
+    BOOST * 1000 * w / (w + 1000)
+}
+
+/// What was started the last time exactly these letters (as `query_text` gives them) led to a start.
+pub fn History.picked(h: History, query: str) -> str {
+    for p in h.picks {
+        if p.query == query { return p.id.clone() }
+    }
+    ""
+}
+
+fn storable(s: str) -> bool { !s.contains("\t") && !s.contains("\n") }
+
+fn History.remember(mut h: History, query: str, id: str) {
+    h.picks.retain { p => p.query != query }
+    h.picks.push(Pick { query: query.clone(), id: id.clone() })
+    if h.picks.len() > PICKS {
+        let drop = h.picks.len() - PICKS
+        let at: u64 = 0
+        let kept: Vec<Pick> = []
+        for p in h.picks {
+            if at >= drop { kept.push(p.clone()) }
+            at += 1
+        }
+        h.picks = kept
+    }
+}
+
+/// One start of `id`, chosen after typing `query` (as `query_text` gives it; "" for none).
+pub fn History.record(mut h: History, id: str, query: str, now: u64) {
+    if !storable(id) { return }
+    let before = if h.uses.lookup(id) is .Some(u) { weight_at(u, now) } else { 0 }
+    h.uses.insert(id.clone(), Use { weight: before + 1000, last: now })
+    if !query.is_empty() && storable(query) { h.remember(query, id) }
+}
+
+pub fn History.render(h: History) -> str {
+    let out: str = ""
+    h.uses.for_each { id, u => out.push("used\t${u.weight}\t${u.last}\t${id}\n") }
+    for p in h.picks { out.push("pick\t${p.query}\t${p.id}\n") }
+    out
+}
+
+fn number(s: str) -> Option<u64> {
+    let n = std.num.parse_u64(s) catch { std.Malformed { .. } | std.Overflow => { return .None } }
+    .Some(n)
+}
+
+/// Lines it cannot read are left out.
+pub fn history_parse(text: str) -> History {
+    let h = History.new()
+    for line in text.lines() {
+        let f = std.text.split(line, "\t")
+        if f.len() == 4 && f[0] == "used" {
+            if number(f[1]) is .Some(weight) && number(f[2]) is .Some(last) && !f[3].is_empty() {
+                // a weight beyond any use is damage, and would overflow the sums
+                h.uses.insert(f[3].clone(), Use { weight: std.num.min(weight, 1000000000u64), last })
+            }
+        } else if f.len() == 3 && f[0] == "pick" && !f[1].is_empty() && !f[2].is_empty() {
+            h.remember(f[1], f[2])
+        }
+    }
+    h
+}
+
+pub fn history_load(file: str) -> History needs { std.sys.Fs } {
+    let text: str = std.sys.Fs.read_text(file) catch {
+        std.sys.IoError { .. } | std.Malformed { .. } => { return History.new() }
+    }
+    history_parse(text)
+}
+
+/// Writes a new file beside the old one and renames it over, so it is never half written.
+pub fn history_save(h: History, file: str) needs { std.os.Libc } fails { std.os.Errno } {
+    std.fs_ops.ensure_parent(file)?
+    std.fs_ops.write_atomic(file, std.bytes.of_str(h.render()).view_of())?
+}

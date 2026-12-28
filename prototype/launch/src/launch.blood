@@ -1,0 +1,330 @@
+/// What the display calls: read the applications, search them as the person types, start one, collect the
+/// ended ones, and find icons.
+namespace launch
+
+pub struct Settings {
+    home: str
+    /// Data folders, the user's own first.
+    data_dirs: Vec<str>
+    desktops: Vec<str>
+    /// The locales names are read in, best first.
+    locales: Vec<str>
+    path: Vec<str>
+    /// What stands before the command of a `Terminal=true` app; empty when there is no terminal.
+    terminal: Vec<str>
+    icon_theme: str
+    /// A file of IDs to leave out, one a line (Omarchy's launcher.hides); "" for none.
+    hides: str
+    state_file: str
+    /// The `WAYLAND_DISPLAY` started apps get.
+    wayland: str
+    /// Where their output goes; "" for nowhere.
+    output: str
+    /// `NAME=value` of our own environment, without what names a display or a start.
+    env: Vec<str>
+}
+
+/// Not passed on: they name our own display, or the start that started us.
+pub const REMOVED: [str; 5] = ["DISPLAY", "WAYLAND_DISPLAY", "WAYLAND_SOCKET", "XDG_ACTIVATION_TOKEN", "DESKTOP_STARTUP_ID"]
+
+fn removed(name: str) -> bool {
+    for r in REMOVED {
+        if r == name { return true }
+    }
+    false
+}
+
+fn var(vars: [(str, str)], name: str) -> str {
+    for v in vars {
+        if v.0 == name { return v.1.clone() }
+    }
+    ""
+}
+
+fn colons(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for part in std.text.split(s, ":") {
+        if !part.is_empty() { out.push(part.clone()) }
+    }
+    out
+}
+
+/// A folder from the environment counts only when it is absolute.
+fn folder(value: str, home: str, other: str) -> str {
+    if value.starts_with("/") { value.clone() } else { "$home/$other" }
+}
+
+fn theme_of_gtk(file: str) -> str needs { std.sys.Fs } {
+    let text: str = std.sys.Fs.read_text(file) catch { std.sys.IoError { .. } | std.Malformed { .. } => { return "" } }
+    let kf = parse(text)
+    let .Some(at) = kf.group("Settings") else { return "" }
+    let g = kf.groups.get_view(at) ?? { return "" }
+    g.text("gtk-icon-theme-name")
+}
+
+/// The settings an environment gives. Beside the XDG variables: `LAUNCH_TERMINAL` (words parted by spaces),
+/// `LAUNCH_ICON_THEME`, `LAUNCH_HIDES` (empty for none).
+pub fn settings_from(vars: [(str, str)]) -> Settings needs { std.sys.Fs } {
+    let home = var(vars, "HOME")
+    let data_dirs: Vec<str> = [folder(var(vars, "XDG_DATA_HOME"), home, ".local/share")]
+    let dirs = var(vars, "XDG_DATA_DIRS")
+    for d in colons(if dirs.is_empty() { "/usr/local/share:/usr/share" } else { dirs }) { data_dirs.push(d.clone()) }
+    let locale = var(vars, "LC_ALL")
+    if locale.is_empty() { locale = var(vars, "LC_MESSAGES") }
+    if locale.is_empty() { locale = var(vars, "LANG") }
+    let path = colons(var(vars, "PATH"))
+
+    let seen: Map<str, bool> = Map.new()
+    let terminal: Vec<str> = []
+    let chosen = var(vars, "LAUNCH_TERMINAL")
+    let own = var(vars, "TERMINAL")
+    if !chosen.is_empty() {
+        for w in std.text.split(chosen, " ") {
+            if !w.is_empty() { terminal.push(w.clone()) }
+        }
+    } else if program_found("xdg-terminal-exec", path, mut seen) {
+        terminal = ["xdg-terminal-exec", "-e"]
+    } else if !own.is_empty() && program_found(own, path, mut seen) {
+        terminal = [own.clone(), "-e"]
+    }
+
+    let theme = var(vars, "LAUNCH_ICON_THEME")
+    if theme.is_empty() {
+        theme = theme_of_gtk("${folder(var(vars, "XDG_CONFIG_HOME"), home, ".config")}/gtk-3.0/settings.ini")
+    }
+    if theme.is_empty() { theme = "Adwaita" }
+
+    let omarchy = var(vars, "OMARCHY_PATH")
+    let hides: str = if omarchy.is_empty() { "" } else { "$omarchy/default/omarchy/launcher.hides" }
+    for v in vars {
+        if v.0 == "LAUNCH_HIDES" { hides = v.1.clone() }
+    }
+
+    let env: Vec<str> = []
+    for v in vars {
+        if !removed(v.0) { env.push("${v.0}=${v.1}") }
+    }
+    Settings {
+        state_file: "${folder(var(vars, "XDG_STATE_HOME"), home, ".local/state")}/omaplane/launch-history"
+        home: move home, data_dirs: move data_dirs, desktops: colons(var(vars, "XDG_CURRENT_DESKTOP"))
+        locales: locales(locale), path: move path, terminal: move terminal, icon_theme: move theme, hides: move hides
+        wayland: var(vars, "WAYLAND_DISPLAY"), output: "", env: move env
+    }
+}
+
+pub struct Launcher {
+    s: Settings
+    apps: Vec<App>
+    keys: Vec<Key>
+    skipped: Vec<Skip>
+    stamps: Vec<Stamp>
+    history: History
+    icons: Icons
+    children: Vec<Child>
+}
+
+/// An entry found, by its place in `apps`.
+@derive(Copy)
+pub struct Hit {
+    app: u64
+    /// The fit's class x 1000, plus use.
+    score: u64
+    /// The length of its name, and whether its ID is not its name, for ties.
+    length: u64
+    other_id: bool
+}
+
+pub struct Started {
+    pid: i32
+    /// Readable when the program has ended: poll it, then call `reap`. -1 if not to be had.
+    fd: i32
+    /// Why the start could not be remembered; "" when it was.
+    forgotten: str
+}
+
+/// The records of ended programs kept, to know their windows by.
+const ENDED_KEPT: u64 = 64
+
+fn hidden(file: str) -> Set<str> needs { std.sys.Fs } {
+    let out: Set<str> = Set.new()
+    if file.is_empty() { return out }
+    let text: str = std.sys.Fs.read_text(file) catch { std.sys.IoError { .. } | std.Malformed { .. } => { return out } }
+    for line in text.lines() {
+        let id: str = line.trim().clone()
+        if id.ends_with(".desktop") { id = id[0..(id.len() - 8)].clone() }
+        if !id.is_empty() && !id.starts_with("#") { out.insert(move id) }
+    }
+    out
+}
+
+pub fn Launcher.open(move s: Settings) -> Launcher needs { std.sys.Fs } {
+    let history = history_load(s.state_file)
+    let icons = Icons.new(s.home, s.data_dirs, s.icon_theme)
+    let l = Launcher { s: move s, apps: [], keys: [], skipped: [], stamps: [], history: move history, icons: move icons, children: [] }
+    l.read()
+    l
+}
+
+/// Reads every desktop file again.
+pub fn Launcher.read(mut l: Launcher) needs { std.sys.Fs } {
+    let r = Reading { desktops: l.s.desktops.clone(), locales: l.s.locales.clone(), path: l.s.path.clone() }
+    let c = scan(l.s.data_dirs, r, hidden(l.s.hides))
+    let Catalog { apps, skipped, stamps } = move c
+    let keys: Vec<Key> = []
+    for a in apps { keys.push(key_of(a)) }
+    l.apps = move apps
+    l.keys = move keys
+    l.skipped = move skipped
+    l.stamps = move stamps
+}
+
+/// Call when the search is opened: reads again if an `applications` folder or a file in one has changed, and
+/// says whether it did. Places in `apps` then name other entries.
+pub fn Launcher.refresh(mut l: Launcher) -> bool needs { std.sys.Fs } {
+    if !stale(l.stamps) { return false }
+    l.read()
+    // new apps bring new icons
+    l.icons = Icons.new(l.s.home, l.s.data_dirs, l.s.icon_theme)
+    true
+}
+
+/// The entries the typed letters mean, the best first, at most `most`. Nothing typed: the applications,
+/// the most used first. `now` in seconds since 1970.
+pub fn Launcher.find(l: Launcher, query: str, most: u64, now: u64) -> Vec<Hit> {
+    let asked = query_words(query)
+    let text = query_text(query)
+    let last = l.history.picked(text)
+    let hits: Vec<Hit> = []
+    for i in 0..l.apps.len() {
+        let class: u32 = if asked.is_empty() {
+            if l.keys[i].action { 0u32 } else { 1u32 }
+        } else {
+            fit(asked, l.keys[i])
+        }
+        if class == 0u32 { continue }
+        let score: u64 = class.to_u64() * 1000 + l.history.boost(l.apps[i].id, now)
+        if !text.is_empty() && l.apps[i].id == last { score += 1000000 }
+        // nothing typed: by use, then the alphabet
+        let length: u64 = if asked.is_empty() { 0 } else { l.keys[i].names[0].all.len() }
+        hits.push(Hit { app: i, score, length, other_id: !l.keys[i].own_id })
+    }
+    hits.sort_by { a, b =>
+        if a.score != b.score { b.score.cmp(a.score) }
+        else if a.length != b.length { a.length.cmp(b.length) }
+        else {
+            let by = l.apps[a.app].name.cmp(l.apps[b.app].name)
+            if !(by is .Equal) { by }
+            else if a.other_id != b.other_id { if a.other_id { std.Ordering.Greater } else { std.Ordering.Less } }
+            else { l.apps[a.app].id.cmp(l.apps[b.app].id) }
+        }
+    }
+    if hits.len() > most { hits.truncate(most) }
+    hits
+}
+
+/// The place of the entry with this ID; `.desktop` may be left off.
+pub fn Launcher.place(l: Launcher, id: str) -> Option<u64> {
+    for i in 0..l.apps.len() {
+        if l.apps[i].id == id { return .Some(i) }
+    }
+    let full: str = if try_find(id, ":") is .Some(at) { "${id[0..at]}.desktop${id[at..id.len()]}" } else { "$id.desktop" }
+    for i in 0..l.apps.len() {
+        if l.apps[i].id == full { return .Some(i) }
+    }
+    .None
+}
+
+/// The arguments entry `i` is started with; `targets` are files or addresses to open with it.
+pub fn Launcher.command(l: Launcher, i: u64, move targets: Vec<str>) -> Vec<str> fails { NotStarted } {
+    let out: Vec<str> = []
+    if l.apps[i].terminal {
+        if l.s.terminal.is_empty() { fail NotStarted { why: "it runs in a terminal, and none is set" } }
+        for w in l.s.terminal { out.push(w.clone()) }
+    }
+    let f = Fields {
+        name: if l.apps[i].app_name.is_empty() { l.apps[i].name.clone() } else { l.apps[i].app_name.clone() }
+        icon: l.apps[i].icon.clone(), file: l.apps[i].file.clone(), targets: move targets
+    }
+    for w in l.apps[i].exec.expand(f) { out.push(w.clone()) }
+    out
+}
+
+/// The environment started apps get.
+pub fn Launcher.environment(l: Launcher) -> Vec<str> {
+    let out: Vec<str> = l.s.env.clone()
+    if !l.s.wayland.is_empty() { out.push("WAYLAND_DISPLAY=${l.s.wayland}") }
+    out
+}
+
+/// The path of a program named without a folder; the name itself if `PATH` has none.
+fn which(name: str, path: [str]) -> str needs { std.sys.Fs } {
+    if name.contains("/") { return name.clone() }
+    for dir in path {
+        let file = "$dir/$name"
+        let seen: Map<str, bool> = Map.new()
+        if program_found(file, path, mut seen) { return file }
+    }
+    name.clone()
+}
+
+/// Starts entry `i`, chosen after typing `query`, and remembers that.
+pub fn Launcher.start(mut l: Launcher, i: u64, query: str, now: u64) -> Started needs { Posix, std.sys.Fs, std.os.Libc } fails { NotStarted } {
+    let argv = l.command(i, [])?
+    let dir: str = l.apps[i].dir.clone()
+    if dir.is_empty() {
+        dir = l.s.home.clone()
+    } else {
+        let st = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(dir)) catch {
+            std.sys.IoError { .. } => { fail NotStarted { why: "its working directory is missing: $dir" } }
+        }
+        if st.kind != .Dir { fail NotStarted { why: "its working directory is no folder: $dir" } }
+    }
+    let program = which(argv[0], l.s.path)
+    let pid = spawn(Run { program, argv: move argv, env: l.environment(), dir: move dir, output: l.s.output.clone() })?
+    let fd = Posix.pidfd(pid, 0u32)
+    l.children.push(Child { pid, id: l.apps[i].id.clone(), fd, running: true })
+    l.history.record(l.apps[i].id, query_text(query), now)
+    let forgotten: str = ""
+    try { history_save(l.history, l.s.state_file)? } catch {
+        std.os.Errno { code } => { forgotten = "${l.s.state_file}: errno $code" }
+    }
+    Started { pid, fd, forgotten }
+}
+
+/// Collects the programs that have ended, so that none stays a zombie. Cheap: call it when a `Started.fd`
+/// is readable, or on any turn of the loop.
+pub fn Launcher.reap(mut l: Launcher) -> Vec<Ended> needs { Posix } {
+    let out: Vec<Ended> = []
+    let ended: u64 = 0
+    for c in mut l.children {
+        if collect(mut c) is .Some(e) { out.push(move e) }
+        if !c.running { ended += 1 }
+    }
+    while ended > ENDED_KEPT {
+        for i in 0..l.children.len() {
+            if !l.children[i].running {
+                let _ = l.children.remove(i) catch { std.NotFound { .. } => { break } }
+                break
+            }
+        }
+        ended -= 1
+    }
+    out
+}
+
+/// The ID of the entry whose start the process `pid` comes from: the program we started, or one in its
+/// session. "" when it is none of ours (a window of an app that was running already, say: try `wm_class`).
+pub fn Launcher.owner_of(l: Launcher, pid: i32) -> str needs { Posix } {
+    let session = Posix.session(pid)
+    for c in l.children {
+        if c.pid == pid || c.pid == session { return c.id.clone() }
+    }
+    ""
+}
+
+/// The icon file of entry `i` at `size` pixels and `scale`, or of a generic program; "" when there is none.
+pub fn Launcher.icon(mut l: Launcher, i: u64, size: u64, scale: u64) -> str needs { std.sys.Fs } {
+    let name: str = l.apps[i].icon.clone()
+    let found = l.icons.find(name, size, scale)
+    if found.is_empty() { l.icons.find("application-x-executable", size, scale) } else { found }
+}

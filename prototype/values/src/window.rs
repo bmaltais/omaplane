@@ -8,7 +8,7 @@ use std::time::{Duration, Instant};
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, MouseButton, StartCause, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
-use winit::window::{Fullscreen, Window, WindowId};
+use winit::window::{CursorIcon, Fullscreen, Window, WindowId};
 
 struct Gpu {
     window: Arc<Window>,
@@ -37,17 +37,16 @@ struct Page {
 pub fn run(args: Args, app: App, start: Instant) {
     let events = EventLoop::new().expect("no display");
     let bench = args.bench.then(Bench::new);
-    println!("{KEYS}");
+    println!("{}", keys());
     let mut page = Page { args, start, app, pointer: Pointer::default(), gpu: None, last: None, meters: None, frames: 0, stats: Instant::now(), logged: String::new(), bench };
     events.run_app(&mut page).expect("event loop");
 }
 
-const KEYS: &str = "keys, settings view
-  /  search    O  way of opening    Tab, up and down  move    left and right  adjust    Enter  choose
-  Esc  close a level    Del  put back    PgUp PgDn  next group    Ctrl+Z  undo    Ctrl+Shift+Z  redo
-  hold C  the preset without your changes    Ctrl+0  home    N night  A accent  M motion  G glass  V velvet
-  B  board and desk    F  full screen    Q  close
-  right click or E  shape a thing (on the bare surface: what belongs to everything)    P  panel away";
+/// What is said in the terminal at start: how to open a menu, and the table of keys.
+fn keys() -> String {
+    let table: Vec<String> = crate::menu::KEYS.iter().map(|b| format!("  {:13} {}", b.shown, b.says)).collect();
+    format!("right click, the menu key or Shift+F10: a menu\nTab, arrows, Enter, Esc: move, adjust, choose, close\nkeys, settings view\n{}", table.join("\n"))
+}
 
 impl Page {
     fn redraw(&self) {
@@ -111,14 +110,12 @@ impl Page {
         } else {
             self.last = None;
         }
+        // what only a frame settles: where a menu was drawn, what moves
+        self.log_state();
     }
 
-    fn after_input(&mut self, changed: bool) {
-        if !changed {
-            return;
-        }
-        self.redraw();
-        // for the checks in headless sway: what the input did
+    /// For the checks in headless sway: what the input did, said when it changes.
+    fn log_state(&mut self) {
         if self.args.stats {
             let state = self.app.line();
             if state != self.logged {
@@ -126,6 +123,19 @@ impl Page {
                 self.logged = state;
             }
         }
+    }
+
+    fn after_input(&mut self, changed: bool) {
+        if !changed {
+            return;
+        }
+        self.redraw();
+        // the pointer says it too: a cross where a click would take a thing to shape
+        let takes = self.app.ui.mode.on() && self.app.hover.as_deref().is_some_and(crate::mode::takes);
+        if let Some(g) = &self.gpu {
+            g.window.set_cursor(if takes { CursorIcon::Crosshair } else { CursorIcon::Default });
+        }
+        self.log_state();
     }
 }
 
@@ -180,10 +190,10 @@ impl ApplicationHandler for Page {
                 self.pointer.mods = m.state();
                 false
             }
-            WindowEvent::KeyboardInput { event, is_synthetic: false, .. } if event.state == ElementState::Pressed => input::key(&mut self.app, &mut self.pointer, &input::Press::of(&event)),
-            WindowEvent::KeyboardInput { event, .. } => input::key_up(&mut self.app, &input::Press::of(&event)),
-            // a key let go elsewhere is not heard
-            WindowEvent::Focused(false) => std::mem::take(&mut self.app.compare),
+            WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Released => input::key_up(&mut self.app, &input::Press::of(&event)),
+            // a key already down when the window gets the focus is not a press
+            WindowEvent::KeyboardInput { event, is_synthetic: false, .. } => input::key(&mut self.app, &mut self.pointer, &input::Press::of(&event)),
+            WindowEvent::Focused(false) => input::unfocus(&mut self.app, &mut self.pointer),
             WindowEvent::CursorMoved { position, .. } => input::motion(&mut self.app, &mut self.pointer, (position.x as f32, position.y as f32)),
             WindowEvent::CursorLeft { .. } => input::leave(&mut self.app, &mut self.pointer),
             WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left, .. } => input::press(&mut self.app, &mut self.pointer),

@@ -20,6 +20,8 @@ pub const METER_HZ: f32 = 30.0;
 /// as the leaning-surface prototype had it.
 pub const EYE_BOARD: f32 = 9000.0;
 pub const EYE_DESK: f32 = 2500.0;
+/// The desk's dials at start, and what a reset goes back to.
+pub const DESK_VOLUME: [i32; 4] = [72, 45, 60, 30];
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum View {
@@ -82,6 +84,37 @@ pub struct Ui {
     pub shutting: Vec<&'static str>,
     /// A movement held part of the way, for pictures.
     pub progress: Option<f32>,
+    /// The open menu.
+    pub menu: Option<crate::menu::Menu>,
+    /// The last choice for each kind of thing.
+    pub last: Vec<(&'static str, crate::menu::Verb)>,
+    /// The surface's menu has this many entries (0: its own), to try a short or a crowded one.
+    pub more_entries: usize,
+    /// Settings mode.
+    pub mode: crate::mode::Mode,
+    /// A sun's submenu takes its place even where an outer ring fits: for pictures of that form.
+    pub in_place: bool,
+}
+
+/// How menus are shown: the person's habit, so choosing another look leaves it alone, like day and night.
+#[derive(Clone, Copy, PartialEq)]
+pub struct Habit {
+    /// 0 a list, 1 a sun, 2 a sun while it stays readable.
+    pub form: f32,
+    /// A disk under the sun's words: 0 none, 1 under.
+    pub disk: f32,
+    /// The colours of a menu's groups, percent; 0 none.
+    pub tint: f32,
+    /// The sun's left-hand words: 0 as they turn, 1 upright.
+    pub upright: f32,
+    /// How much higher a submenu's outer ring lies than the disk, and how far it reaches over that disk's rim.
+    pub lift: f32,
+    pub overlap: f32,
+}
+impl Default for Habit {
+    fn default() -> Habit {
+        Habit { form: 2.0, disk: 1.0, tint: 60.0, upright: 0.0, lift: 18.0, overlap: 16.0 }
+    }
 }
 
 /// Everything a change can touch.
@@ -93,6 +126,15 @@ struct Snap {
     accent: usize,
     night: bool,
     reduced: bool,
+    habit: Habit,
+}
+
+/// One step of undo.
+enum Step {
+    /// The page's settings as they were.
+    Page(Snap),
+    /// A thing's own value as it was before a reset. Alone, so that undoing a setting does not move a dial.
+    Value(String, i32),
 }
 
 /// The values of the live copies on the board.
@@ -155,8 +197,8 @@ pub struct App {
     pub compare: bool,
     /// How text is drawn: as letters, or for the measure as boxes of its colour or not at all.
     pub lettering: Lettering,
-    undo: Vec<Snap>,
-    redo: Vec<Snap>,
+    undo: Vec<Step>,
+    redo: Vec<Step>,
     /// As things stood when a drag began: the whole drag is one step.
     gesture: Option<Snap>,
     /// The setting the keys last moved, and when: a run of steps is one step back.
@@ -164,6 +206,7 @@ pub struct App {
     pub ui: Ui,
     pub view: View,
     pub night: bool,
+    pub habit: Habit,
     pub accent: usize,
     pub tuner: bool,
     /// The page is 1920 by 1080, so the window starts full screen: a tiled one would cut it off.
@@ -215,9 +258,10 @@ impl App {
             redo: Vec::new(),
             gesture: None,
             nudged: None,
-            ui: Ui { way: Way::Flat, open: Vec::new(), scroll: 0, scroll_max: 0, query: String::new(), naming: None, reveal: false, panel_away: false, card: None, shutting: Vec::new(), progress: None },
+            ui: Ui { way: Way::Flat, open: Vec::new(), scroll: 0, scroll_max: 0, query: String::new(), naming: None, reveal: false, panel_away: false, card: None, shutting: Vec::new(), progress: None, menu: None, last: Vec::new(), more_entries: 0, mode: Default::default(), in_place: false },
             view: View::Settings,
             night: false,
+            habit: Habit::default(),
             accent: 0,
             tuner: true,
             fullscreen: true,
@@ -225,7 +269,7 @@ impl App {
             role: "key",
             anim: Anim::default(),
             live: Live::default(),
-            desk: Desk { volume: [72, 45, 60, 30], mute: [false, false, false, true], playing: false, clock: 1.3, angle: 20.0 },
+            desk: Desk { volume: DESK_VOLUME, mute: [false, false, false, true], playing: false, clock: 1.3, angle: 20.0 },
             focus: "look.0".into(),
             hover: None,
             pressed: None,
@@ -247,7 +291,6 @@ impl App {
     pub fn velvet(&self) -> bool {
         self.set().v("use", "velvet") > 0.5
     }
-
     /// The materials in use, for pictures and timings: no change of a setting, nothing to undo.
     pub fn force_materials(&mut self, glass: bool, velvet: bool) {
         for set in [&mut self.work, &mut self.kept] {
@@ -397,13 +440,13 @@ impl App {
     // ---- changes: every one goes through `edit` ----
 
     fn snap(&self) -> Snap {
-        Snap { look: self.look.clone(), work: self.work.clone(), user: self.user.clone(), accent: self.accent, night: self.night, reduced: self.anim.reduced }
+        Snap { look: self.look.clone(), work: self.work.clone(), user: self.user.clone(), accent: self.accent, night: self.night, reduced: self.anim.reduced, habit: self.habit }
     }
     fn restore(&mut self, s: Snap) {
         self.user = s.user;
         self.take(&s.look);
         self.work = s.work;
-        (self.accent, self.night, self.anim.reduced) = (s.accent, s.night, s.reduced);
+        (self.accent, self.night, self.anim.reduced, self.habit) = (s.accent, s.night, s.reduced, s.habit);
         self.sync();
     }
     fn sync(&mut self) {
@@ -425,14 +468,49 @@ impl App {
             return false;
         }
         if self.gesture.is_none() {
-            self.undo.push(before);
-            self.redo.clear();
-            if self.undo.len() > 500 {
-                self.undo.remove(0);
-            }
+            self.remember(Step::Page(before));
         }
         self.sync();
         true
+    }
+    fn remember(&mut self, step: Step) {
+        self.undo.push(step);
+        self.redo.clear();
+        if self.undo.len() > 500 {
+            self.undo.remove(0);
+        }
+    }
+    /// The value of a thing that holds one: a slider or a dial.
+    pub fn value_mut(&mut self, id: &str) -> Option<&mut i32> {
+        match id {
+            "live.slider" => Some(&mut self.live.slider),
+            "live.scroll" => Some(&mut self.live.scroll),
+            "live.dial" => Some(&mut self.live.dial),
+            _ => id.strip_prefix("desk.dial.").and_then(|i| i.parse::<usize>().ok()).and_then(|i| self.desk.volume.get_mut(i)),
+        }
+    }
+    /// Puts a thing's value back to `to`, so that undo can bring the old one again.
+    pub fn reset_value(&mut self, id: &str, to: i32) {
+        let Some(was) = self.value_mut(id).map(|v| std::mem::replace(v, to)) else { return };
+        if was != to {
+            self.note.clear();
+            self.nudged = None;
+            self.remember(Step::Value(id.to_owned(), was));
+        }
+    }
+    /// Takes a step; returns the one that takes it back.
+    fn apply(&mut self, step: Step) -> Step {
+        match step {
+            Step::Page(s) => {
+                let now = self.snap();
+                self.restore(s);
+                Step::Page(now)
+            }
+            Step::Value(id, v) => {
+                let now = self.value_mut(&id).map_or(v, |t| std::mem::replace(t, v));
+                Step::Value(id, now)
+            }
+        }
     }
     /// A drag begins: until `end`, its changes are one.
     pub fn begin(&mut self) {
@@ -443,8 +521,7 @@ impl App {
         if let Some(before) = self.gesture.take()
             && before != self.snap()
         {
-            self.undo.push(before);
-            self.redo.clear();
+            self.remember(Step::Page(before));
         }
     }
     pub fn undo(&mut self) -> bool {
@@ -453,10 +530,10 @@ impl App {
             self.note = "nothing to undo".into();
             return true;
         };
-        self.redo.push(self.snap());
         self.nudged = None;
         self.note = "undone".into();
-        self.restore(s);
+        let back = self.apply(s);
+        self.redo.push(back);
         true
     }
     pub fn redo(&mut self) -> bool {
@@ -464,10 +541,10 @@ impl App {
             self.note = "nothing to redo".into();
             return true;
         };
-        self.undo.push(self.snap());
         self.nudged = None;
         self.note = "done again".into();
-        self.restore(s);
+        let back = self.apply(s);
+        self.undo.push(back);
         true
     }
     pub fn can_undo(&self) -> bool {
@@ -484,6 +561,12 @@ impl App {
             ("app", "accent") => self.accent as f32,
             ("app", "night") => u8::from(self.night).into(),
             ("app", "reduced") => u8::from(self.anim.reduced).into(),
+            ("menu", "form") => self.habit.form,
+            ("menu", "disk") => self.habit.disk,
+            ("menu", "tint") => self.habit.tint,
+            ("menu", "upright") => self.habit.upright,
+            ("menu", "lift") => self.habit.lift,
+            ("menu", "overlap") => self.habit.overlap,
             _ => self.set().v(s.section, s.key),
         }
     }
@@ -493,6 +576,12 @@ impl App {
             ("app", "accent") => self.accent = v as usize % ACCENTS.len(),
             ("app", "night") => self.night = v > 0.5,
             ("app", "reduced") => self.anim.reduced = v > 0.5,
+            ("menu", "form") => self.habit.form = v,
+            ("menu", "disk") => self.habit.disk = v,
+            ("menu", "tint") => self.habit.tint = v,
+            ("menu", "upright") => self.habit.upright = v,
+            ("menu", "lift") => self.habit.lift = v,
+            ("menu", "overlap") => self.habit.overlap = v,
             _ => self.work.put(s.section, s.key, v),
         }
     }
@@ -588,6 +677,8 @@ impl App {
         self.anim.clear();
         (self.hover, self.pressed) = (None, None);
         self.ui.naming = None;
+        self.ui.menu = None;
+        self.ui.mode.leave();
         self.focus = match view {
             View::Settings => "look.0",
             View::Board => "live.slider",
@@ -639,7 +730,17 @@ impl App {
         let changed: Vec<String> = (0..ALL.len()).filter(|&i| self.changed(i)).map(|i| ALL[i].id()).collect();
         let user: Vec<String> = self.user.iter().map(|p| p.name.replace(' ', "_")).collect();
         format!(
-            "away {} card {} look {} view {} way {} open {} scroll {} query {} naming {} compare {} changes {} [{}] mine {} [{}] undo {} redo {} night {} glass {} velvet {} accent {} tuner {} reduced {} role {} focus {} key {} icon {} switch {} check {} radio {} strip {} slider {} dial {} chip {} tab {} list {} table {} bar {} menu {} volume {:?} mute {:?} playing {} tilt {} hover {} pressed {} tuned {} {} note {}",
+            "pop {} pick {} as {} in {} within {} ring {} moving {} away {} card {} look {} view {} way {} open {} scroll {} query {} naming {} compare {} changes {} [{}] mine {} [{}] undo {} redo {} night {} glass {} velvet {} accent {} habit {},{},{},{} rise {},{} tuner {} reduced {} role {} focus {} key {} icon {} switch {} check {} radio {} strip {} slider {} dial {} chip {} tab {} list {} table {} bar {} menu {} volume {:?} mute {:?} playing {} tilt {} hover {} pressed {} tuned {} {} mode {} note {}",
+            self.ui.menu.as_ref().map_or("none", |m| m.thing.as_deref().unwrap_or("surface")),
+            self.ui.menu.as_ref().and_then(|m| {
+                let list = crate::menu::level(self);
+                list.get(m.chosen(list.len())).map(|e| format!("{:?}", e.verb).to_lowercase())
+            }).unwrap_or_else(|| "none".into()),
+            self.ui.menu.as_ref().map_or("none", |m| if m.sun { "sun" } else { "list" }),
+            self.ui.menu.as_ref().and_then(|m| m.sub.map(|_| "look")).unwrap_or("none"),
+            u8::from(crate::menu::within_window(self)),
+            u8::from(self.ui.menu.as_ref().is_some_and(|m| m.ring)),
+            u8::from(self.anim.moving()),
             u8::from(self.ui.panel_away),
             self.ui.card.as_ref().filter(|c| c.open).map_or("none", |c| c.role.unwrap_or("surface")),
             self.look.replace(' ', "_"),
@@ -664,6 +765,12 @@ impl App {
             b(self.glass()),
             b(self.velvet()),
             ACCENTS[self.accent].0,
+            self.habit.form,
+            self.habit.disk,
+            self.habit.tint,
+            self.habit.upright,
+            self.habit.lift,
+            self.habit.overlap,
             b(self.tuner),
             b(self.anim.reduced),
             self.role,
@@ -690,6 +797,7 @@ impl App {
             self.pressed.as_deref().unwrap_or("none"),
             self.tuned,
             over.join(" "),
+            self.ui.mode.name(),
             self.note,
         )
     }

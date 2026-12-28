@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The window in hidden sways, driven by injected keys and pointer. Six parts, each in its own sway, side by
+# The window in hidden sways, driven by injected keys and pointer. Eleven parts, each in its own sway, side by
 # side:
 #   looks    switched by their keys, each picture equal to the one drawn offscreen with the same keys; the
 #            same switches repeated without the memory growing
@@ -8,13 +8,20 @@
 #   keys     Tab, Shift+Tab, arrows with and without Shift, a key held, Enter, Esc, M
 #   view     Space, I, K, O, L, Ctrl+wheel, Esc, Ctrl+0, F, each at rest equal to its offscreen picture
 #   hits     clicks, drags and pans with the view leaning and zoomed
-#   turn     the right button and Ctrl+drag, E and R, settling, pans, clicks and dials while turned
+#   board    B, then every kind of part of the board by pointer: click, drag, wheel, the text field
+#   typing   every kind of part by keys: Tab, Enter, arrows, typing and editing in the field, B back; and the
+#            memory steady over switching pages
+#   turn     the right button and Ctrl+drag, E and R, settling, pans
+#   turnhits clicks and dials while turned, leaning and zoomed; turning with reduced motion
+#   turned   the board turned 30 degrees and leaning: a switch and a slider by pointer; in the text field
+#            letters change nothing but the field
+#   undo     looks and G, V, N, A, M undone and done again by the Rust's keys; nothing of this from the field
 # Each part also checks that no frame is drawn once things have settled. Pictures, logs and results go to OUT.
 #   tools/alive.sh [OUT]
 set -euo pipefail
 cd "$(dirname "$0")/.."
 here=$PWD
-parts=(looks pointer keys view hits turn)
+parts=(looks pointer keys view hits board typing turn turnhits turned undo)
 
 if [ -z "${OMAPLANE_HEADLESS:-}" ]; then
   out=$(realpath -m "${1:-build/alive}")
@@ -67,17 +74,28 @@ click() { point "to $1 $2"; point down; point up; settle; }
 apart() {
   magick "$1" "$2" -alpha off -compose difference -composite -separate -evaluate-sequence max -threshold "${3:-0.5%}" -format '%[fx:round(mean*w*h)]' info:
 }
-# the window is the picture drawn offscreen with these options
+# the window is the picture drawn offscreen with these options; a frame may still be on its way on a busy
+# machine, so the window is read again for up to 5 s
 same() {
   local name=$1 d
   shift
-  grim "$out/$name.png"
   build/desk "$@" --shot "$out/$name-offscreen.png" >/dev/null
-  d=$(apart "$out/$name.png" "$out/$name-offscreen.png")
-  [ "$d" = 0 ] || fail "$name: $d pixels differ from offscreen $*"
+  for _ in $(seq 25); do
+    grim "$out/$name.png"
+    d=$(apart "$out/$name.png" "$out/$name-offscreen.png")
+    [ "$d" != 0 ] || return 0
+    sleep 0.2
+  done
+  fail "$name: $d pixels differ from offscreen $*"
 }
-# the state line holds this
-has() { [[ "$(state) " == *" $1 "* ]] || fail "expected '$1' in: $(state)"; }
+# the state line holds this (waited for, up to 5 s)
+has() {
+  for _ in $(seq 25); do
+    [[ "$(state) " != *" $1 "* ]] || return 0
+    sleep 0.2
+  done
+  fail "expected '$1' in: $(state)"
+}
 # nothing is drawn when nothing moves
 rest() {
   local a t
@@ -91,6 +109,9 @@ ticks() { awk '{ print $14 + $15 }' "/proc/$desk/stat"; }
 rss() { awk '/^VmRSS/ { print $2 }' "/proc/$desk/status"; }
 # where a thing is, with these view options
 at() { local id=$1; shift; build/desk "$@" --where "$id"; }
+# the pointer goes to a part of the board; or clicks it
+over() { read -r x y <<<"$(at "$1" --view board)"; point "to $x $y"; }
+tap() { over "$1"; point down; point up; settle; }
 # sway itself presses the right button (3) of the pointer: `right press` and `right release`
 right() { swaymsg -q seat seat0 cursor "$1" button3; sleep 0.07; }
 rdrag() { point "to $1 $2"; right press; point "to $3 $4"; right release; settle; }
@@ -377,6 +398,244 @@ hits)
   point "to 1500 900"
   rest
   ;;
+board)
+  press b
+  has "view board"
+  has "focus live.slider"
+  same board --view board
+  rest
+  press -k space
+  has "tilt 32.0 zoom 0.92"
+  same board-leaning --view board --tilt 32
+  press -k Escape
+  # a key pointed at rises, goes down and stays down when let go
+  a=$(frames)
+  over live.key
+  settle
+  [ $(($(frames) - a)) -ge 3 ] || fail "pointed key does not move"
+  has "hover live.key"
+  same board-pointed --view board --hover live.key
+  point down
+  settle
+  has "pressed live.key"
+  point up
+  settle
+  has "key 1"
+  has "focus live.key"
+  tap live.primary
+  has "focus live.primary"
+  tap live.icon
+  has "icon 1"
+  # the switch slides
+  over live.switch
+  settle
+  a=$(frames)
+  point down
+  point up
+  settle
+  say "the switch is thrown in $(($(frames) - a)) frames"
+  [ $(($(frames) - a)) -ge 5 ] || fail "the thumb does not slide"
+  has "switch 0"
+  tap live.check
+  has "check 0"
+  tap live.radio.1
+  has "radio 1"
+  tap live.strip.2
+  has "strip 2"
+  tap live.badge
+  has "chip 1"
+  tap live.tab.1
+  has "tab 1"
+  tap live.list.2
+  has "list 2"
+  tap live.table.2
+  has "table 2"
+  tap menu.3
+  has "menu 3"
+  tap dialog.0
+  has "focus dialog.0"
+  tap name.dial
+  has "role 8"
+  # the slider's knob comes to the pointer and follows it; the meter, progress and readout follow the slider
+  over live.slider
+  point down
+  point "to $((x + 20)) $y"
+  settle
+  has "pressed live.slider"
+  point "to $((x + 300)) $((y + 40))"
+  settle
+  has "slider 100"
+  # pressed beside the knob's middle, it keeps that distance
+  point "to $x $y"
+  point up
+  settle
+  has "slider 40"
+  point "wheel 3"
+  settle
+  has "slider 43"
+  over live.scroll
+  point down
+  point "to $((x + 60)) $y"
+  point up
+  has "scroll 100"
+  point "to $x $y"
+  point "wheel -1"
+  has "scroll 95"
+  # the dial: a quarter turn from its right
+  over live.dial
+  point "to $((x + 16)) $y"
+  point down
+  point "to $((x + 11)) $((y + 11))"
+  point "to $x $((y + 16))"
+  point up
+  settle
+  v=$(state | sed 's/.* dial \([0-9]*\) .*/\1/')
+  say "board dial dragged from 65 to $v"
+  [ "$v" -gt 90 ] || fail "dial: $v"
+  point "wheel -2"
+  settle
+  has "dial $((v - 2))"
+  # the field: a click puts the caret, a drag selects what it passes, and what is typed replaces it
+  tap live.field
+  has "focus live.field"
+  wtype -s 150 -d 30 "Grace H"
+  settle
+  has "field [Grace H] caret 7"
+  read -r x y <<<"$(at live.field --view board)"
+  point "to $((x - 34)) $y"
+  point down
+  point up
+  settle
+  has "caret 0 anchor 0"
+  point down
+  point "to $((x + 60)) $y"
+  point up
+  settle
+  s=$(state | sed 's/.* caret \([0-9]*\) anchor \([0-9]*\).*/\1 \2/')
+  say "dragged across the field: caret and anchor $s"
+  read -r caret anchor <<<"$s"
+  [ "$anchor" = 0 ] && [ "$caret" = 7 ] || fail "drag does not select: $s"
+  press x
+  has "field [x]"
+  has "caret 1 anchor 1"
+  point "to 1500 900"
+  rest 2
+  ;;
+typing)
+  press b
+  has "focus live.slider"
+  press -k Right
+  has "slider 41"
+  press -M shift -k Left -m shift
+  has "slider 36"
+  press -k Tab
+  has "focus live.dial"
+  press -k Right
+  press -k Up
+  press -k Down
+  has "dial 66"
+  press -k Tab
+  has "focus live.field"
+  # letters go to the field, the page's keys among them
+  wtype -s 150 -d 30 "bn q1"
+  settle
+  has "field [bn q1] caret 5 anchor 5"
+  has "view board"
+  press -k Left -k Left -k BackSpace
+  has "field [bnq1] caret 2 anchor 2"
+  press -k Delete
+  has "field [bn1] caret 2 anchor 2"
+  press -k Home -M shift -k Right -k Right -m shift
+  has "caret 2 anchor 0"
+  press -M ctrl -k x -m ctrl
+  has "field [1] caret 0 anchor 0"
+  press -k End
+  press -M ctrl -k v -m ctrl
+  press -M ctrl -k v -m ctrl
+  has "field [1bnbn] caret 5 anchor 5"
+  press -M ctrl -k a -m ctrl
+  press -M ctrl -k c -m ctrl
+  press "Ada é"
+  has "field [Ada é] caret 6 anchor 6"
+  press -k BackSpace -k BackSpace
+  has "field [Ada] caret 3 anchor 3"
+  # longer than the field shows, and than it takes
+  press "0123456789012345678901234567890123456789012345"
+  has "caret 40 anchor 40"
+  press -M ctrl -k a -m ctrl
+  press "Ada"
+  press -k Tab
+  has "focus live.badge"
+  press -k Return
+  has "chip 1"
+  press -k Tab -k Tab
+  has "focus live.tab.1"
+  press -k Return
+  has "tab 1"
+  press -k Tab
+  press -k Return
+  has "list 0"
+  press -k Tab -k Tab -k Tab -k Tab -k Tab
+  has "focus live.table.2"
+  press -k Return
+  has "table 2"
+  press -k Tab
+  has "focus live.scroll"
+  press -k Right
+  has "scroll 35"
+  press -k Tab
+  press -k Return
+  has "menu 0"
+  press -k Tab -k Tab -k Tab -k Tab -k Tab
+  has "focus dialog.1"
+  press -k Return
+  press -k Tab
+  has "focus live.key"
+  press -k Return
+  has "key 1"
+  press -k Tab
+  has "focus live.primary"
+  press -k Return
+  press -k Tab
+  press -k Return
+  has "icon 1"
+  press -k Tab
+  press -k Return
+  has "switch 0"
+  press -k Tab
+  press -k Return
+  has "check 0"
+  press -k Tab -k Tab
+  press -k Return
+  has "radio 1"
+  press -k Tab
+  press -k Return
+  has "strip 0"
+  press -M shift -k Tab -m shift
+  has "focus live.radio.1"
+  # the chosen survive a visit to the desk, where the keys are the desk's again
+  press b
+  has "view desk"
+  has "focus desk.dial.1"
+  same back-to-desk
+  press b
+  has "key 1"
+  has "field [Ada] caret 3 anchor 3"
+  # switching pages and looks on the board leaves nothing behind
+  cycle() {
+    for _ in 1 2 3 4; do wtype -s 150 -d 8 "bb1234ngvgvn1"; done
+  }
+  cycle
+  settle
+  m0=$(rss)
+  cycle
+  cycle
+  settle
+  m1=$(rss)
+  say "board switched: resident $m0 -> $m1 kB"
+  [ $((m1 - m0)) -lt 4096 ] || fail "memory grows on the board"
+  rest 2
+  ;;
 turn)
   export SWAYSOCK
   SWAYSOCK=$(find "$OMAPLANE_HEADLESS" -maxdepth 1 -type s -name 'sway-ipc.*' | head -1)
@@ -384,6 +643,7 @@ turn)
   read -r x y <<<"$(at desk.mute.0)"
   for spot in "300 500" "$x $y"; do
     point "to $spot"
+    [ "$spot" = "300 500" ] || has "hover desk.mute.0"
     settle
     a=$(frames)
     right press
@@ -469,6 +729,8 @@ turn)
   before=$(value mute)
   click $((x2 - 80)) $((y2 - 60))
   [ "$before" != "$(value mute)" ] || fail "turned, the dragged desk is not where the pointer took it"
+  ;;
+turnhits)
   # clicks, a dial dragged and wheeled, turned and leaning, and zoomed too
   for view in "30 0" "135 0" "135 3"; do
     read -r turn zooms <<<"$view"
@@ -519,6 +781,98 @@ turn)
   case $v in -165.0 | -150.0 | -135.0) ;; *) fail "reduced motion, held R: $v" ;; esac
   press q
   timeout 5 tail --pid="$desk" -f /dev/null || fail "Q does not close"
+  ;;
+turned)
+  seen=(--view board --tilt 32 --turn 30)
+  press b
+  press r
+  press r
+  press -k space
+  has "tilt 32.0 zoom 0.92 pan 0.0,0.0 turn 30.0 view board"
+  point "to 1500 900"
+  settle
+  same turned "${seen[@]}"
+  read -r x y <<<"$(at live.switch "${seen[@]}")"
+  click "$x" "$y"
+  has "focus live.switch"
+  has "switch 0"
+  # the slider now runs down to the right. 20 units past its middle is clear of the knob (at 40), which comes
+  # there (80) and then follows along
+  read -r x y <<<"$(at live.slider "${seen[@]}")"
+  click $((x + 16)) $((y + 8))
+  has "focus live.slider"
+  v=$(value slider)
+  say "board turned and leaning: a click beside the slider's middle sets $v"
+  [ "$v" -ge 75 ] && [ "$v" -le 87 ] || fail "turned slider: $v"
+  point down
+  point "to $((x + 260)) $((y + 126))"
+  point up
+  settle
+  has "slider 100"
+  point "to $((x + 16)) $((y + 8))"
+  point down
+  point "to $((x - 260)) $((y - 126))"
+  point up
+  settle
+  has "slider 0"
+  read -r x y <<<"$(at live.field "${seen[@]}")"
+  click "$x" "$y"
+  has "focus live.field"
+  before=$(state | sed 's/ field .*//')
+  press nera
+  has "field [nera] caret 4 anchor 4"
+  [ "$before" = "$(state | sed 's/ field .*//')" ] || fail "typing changed more than the field: $(state)"
+  rest
+  ;;
+undo)
+  grim "$out/start.png"
+  back() { [ "$(apart "$out/start.png" <(grim -))" = 0 ] || fail "$1 does not give the start back"; }
+  press 2
+  has "look Keycaps"
+  press -M ctrl -k z -m ctrl
+  has "look Moulded"
+  back "undoing a look"
+  press -M ctrl -M shift -k z -m shift -m ctrl
+  has "look Keycaps"
+  press -M ctrl -k z -m ctrl
+  press -M ctrl -k y -m ctrl
+  has "look Keycaps"
+  press z
+  has "look Moulded"
+  back "Z"
+  # one key, one step
+  press g
+  press v
+  press n
+  press a
+  press m
+  has "reduced true look Moulded night true accent 1 glass false velvet true changed true"
+  press zzzzz
+  has "reduced false look Moulded night false accent 0 glass true velvet false changed false"
+  back "undoing G, V, N, A and M"
+  # another look puts the changed materials away, and undo brings them back
+  press g
+  press 3
+  has "look Low night false accent 0 glass true velvet false changed false"
+  press z
+  has "look Moulded night false accent 0 glass false velvet false changed true"
+  press z
+  back "G under another look"
+  # a setting with no key of its own, changed by an option: undone in the window
+  same key-undone --change key.rest=10 --keys z
+  # in the text field letters are letters, and Ctrl+Z leaves the settings alone
+  press 2
+  press b
+  tap live.field
+  press -M ctrl -k z -m ctrl
+  press -M ctrl -k y -m ctrl
+  press z
+  has "field [z] caret 1 anchor 1"
+  has "look Keycaps"
+  press -k Tab
+  press -M ctrl -k z -m ctrl
+  has "look Moulded"
+  rest
   ;;
 esac
 [ "$failed" = 0 ]

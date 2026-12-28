@@ -8,7 +8,7 @@ use crate::scene::{Rect, Surface};
 use crate::sets::{Material, Set};
 
 const STRIPS: usize = 4;
-const NAMES: [&str; STRIPS] = ["Browser", "Music", "Speakers", "Microphone"];
+pub const NAMES: [&str; STRIPS] = ["Browser", "Music", "Speakers", "Microphone"];
 const STRIP_W: f32 = 145.0;
 const SIDE: f32 = 10.0;
 /// The console: width, length of the leaning panel along its slope, depth of the level panel.
@@ -86,7 +86,7 @@ fn console(kit: &mut Kit, canvas: Face, (x, y): (f32, f32), back: Surface, row: 
     // one solid under a leaning sheet: copies that share a sheet have none
     let solid = (angle > 0.0 && kit.app.desks <= 1).then_some([radius, canvas.z, f, 0.0]);
     if row.is_none() {
-        kit.frame.sheets.push(Sheet { surface: back, elems: Vec::new(), body, wedge: solid, leaning: angle > 0.0 });
+        kit.frame.sheets.push(Sheet { surface: back, elems: Vec::new(), body, wedge: solid, leaning: angle > 0.0, over: false });
     }
     let n = kit.frame.mesh.corners(radius);
     let (cos, sin) = (angle.cos(), angle.sin());

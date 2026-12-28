@@ -8,9 +8,13 @@ mod camera;
 mod colour;
 mod curves;
 mod desk;
+mod fan;
 mod input;
 mod look;
 mod measure;
+mod menu;
+mod menuview;
+mod mode;
 mod page;
 mod panel;
 mod render;
@@ -35,9 +39,10 @@ pub struct Args {
 const USAGE: &str = "values-proto [--view settings|board|desk] [--presets DIR] [--set 1-5] [--night] [--accent NAME] [--reduced] [--no-glass] [--velvet]
     [--over NAME=V] [--num SECTION.KEY=V] [--win WxH] [--stats] [--bench]
     settings view: [--way flat|unfold|spill|tray] [--open GROUP,GROUP] [--search TEXT] [--focus ID] [--scroll N] [--compare] [--naming TEXT]
+        [--menu ID|surface] [--from X,Y] [--sub N] [--in-place] [--chosen N] [--menu-entries N] [--mode on|held]
         [--away] [--card ID|surface] [--state N] [--more] [--from X,Y] [--shutting GROUP] [--progress 0..1]
     board: [--no-tuner] [--role ROLE]
-    offscreen: --shot FILE.png [--look X,Y,ZOOM] [--tilt DEG] [--hover ID] [--press ID] | --measure [--at] | --shimmer | --gpu
+    offscreen: --shot FILE.png [--look X,Y,ZOOM] [--tilt DEG] [--hover ID] [--press ID] | --measure [--at] | --measure-menus [--at] | --shimmer | --gpu
              | --accents | --where ID[@X] (repeatable)";
 
 fn usage() -> ! {
@@ -49,6 +54,7 @@ fn usage() -> ! {
 struct Rest {
     shot: Option<String>,
     measure: bool,
+    measure_menus: bool,
     shimmer: bool,
     gpu: bool,
     at: bool,
@@ -71,6 +77,8 @@ fn args() -> (Args, Rest, App) {
     });
     let (mut glass, mut velvet) = (None, None);
     let mut it = list.into_iter();
+    // a menu is opened on the page as it is, once all of it is known
+    let (mut pop, mut pop_at, mut pop_sub, mut pop_chosen) = (None, None, None, None);
     while let Some(k) = it.next() {
         let mut v = || it.next().unwrap_or_else(|| usage());
         let number = |s: &str| s.parse::<f32>().unwrap_or_else(|_| usage());
@@ -88,6 +96,11 @@ fn args() -> (Args, Rest, App) {
                 app.focus = "pname".into();
             }
             "--away" => app.ui.panel_away = true,
+            "--mode" => match v().as_str() {
+                "on" => app.ui.mode.force(false),
+                "held" => app.ui.mode.force(true),
+                _ => usage(),
+            },
             "--card" => {
                 let s = v();
                 let thing = if s == "surface" { None } else { Some(s.as_str()) };
@@ -107,10 +120,16 @@ fn args() -> (Args, Rest, App) {
             "--from" => {
                 let s = v();
                 let (x, y) = s.split_once(',').unwrap_or_else(|| usage());
+                pop_at = Some((number(x), number(y)));
                 if let Some(c) = app.ui.card.as_mut() {
                     c.from = (number(x), number(y));
                 }
             }
+            "--menu" => pop = Some(v()),
+            "--sub" => pop_sub = Some(number(&v()) as usize),
+            "--in-place" => app.ui.in_place = true,
+            "--chosen" => pop_chosen = Some(number(&v()) as usize),
+            "--menu-entries" => app.ui.more_entries = number(&v()) as usize,
             "--shutting" => {
                 app.ui.shutting = v().split(',').map(|g| settings::GROUPS.iter().find(|x| x.id == g).unwrap_or_else(|| usage()).id).collect();
             }
@@ -125,6 +144,7 @@ fn args() -> (Args, Rest, App) {
                 }
                 r.speed = Some((p[0].into(), number(p[1]) as usize, number(p[2]) as usize, p[3].into()));
             }
+            "--measure-menus" => r.measure_menus = true,
             "--shimmer" => r.shimmer = true,
             "--gpu" => r.gpu = true,
             "--at" => r.at = true,
@@ -202,6 +222,21 @@ fn args() -> (Args, Rest, App) {
     if glass.is_some() || velvet.is_some() {
         app.force_materials(glass.unwrap_or_else(|| app.glass()), velvet.unwrap_or_else(|| app.velvet()));
     }
+    if let Some(id) = pop {
+        // the thing's place is known from a frame
+        render::Renderer::frame(&mut app);
+        menu::open(&mut app, Some(id.as_str()).filter(|&id| id != "surface"), pop_at);
+        // the submenu of an entry of the menu's own level
+        if let Some(i) = pop_sub {
+            menu::take(&mut app, i);
+        }
+        if let Some(i) = pop_chosen {
+            menu::choose(&mut app, i);
+        }
+        // past its opening movement
+        render::Renderer::frame(&mut app);
+        app.step(1.0);
+    }
     (a, r, app)
 }
 
@@ -225,7 +260,7 @@ fn main() {
         }
         return;
     }
-    if rest.speed.is_none() && rest.shot.is_none() && !rest.measure && !rest.shimmer && !rest.gpu {
+    if rest.speed.is_none() && rest.shot.is_none() && !rest.measure && !rest.measure_menus && !rest.shimmer && !rest.gpu {
         window::run(a, app, start);
         return;
     }
@@ -245,6 +280,10 @@ fn main() {
     let instance = render::instance(None);
     let (_, device, queue) = render::device(&instance, None);
     let mut renderer = render::Renderer::new(device, queue, wgpu::TextureFormat::Rgba8Unorm);
+    if rest.measure_menus {
+        measure::menu_report(&mut app, &mut renderer, rest.at);
+        return;
+    }
     if rest.measure {
         measure::report(&mut app, &mut renderer, rest.at);
         return;
