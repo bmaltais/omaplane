@@ -1,0 +1,214 @@
+/// What the pointer and the `p` key do to things. Drag a thing's body to turn it, with a little swing after
+/// letting go; drag from the ground beside it, from its ring, or with Shift, to move it, onto a window too; the
+/// wheel over it sizes it; a click takes the next shape. All of it through the actions. On a window only the body
+/// and a ring that shows take the pointer: the rest is the app's.
+namespace desk.app
+
+/// A press that has gone this far is a drag.
+const THING_SLOP: f32 = 4.0
+/// A drag let go of this soon after its last move still swings, ns.
+const SWING_NS: u64 = 90000000
+/// The size a notch of the wheel changes, as a share.
+const NOTCH: f32 = 1.1
+
+/// What the held left button is doing to a thing.
+@derive(Copy)
+enum Grip {
+    Nothing
+    /// The body held at `x y`, not dragged yet.
+    Press { id: u32, x: f32, y: f32 }
+    /// The body dragged: where the pointer was and when (ns), and its speed (px a second).
+    Turn { id: u32, x: f32, y: f32, at: u64, right: f32, down: f32 }
+    /// Taken to be moved: the point held, from the thing's middle and how far under it.
+    Move { id: u32, dx: f32, dy: f32, below: f32 }
+}
+
+/// Which part of a thing is at a point of the window: its body, or a handle it is moved by (the ground round it,
+/// on a window its ring).
+@derive(Copy)
+enum Touch { None, Body(u32), Handle(u32) }
+
+/// Where the pointer is on the level plane at height `z`.
+fn Page.on_level(p: Page, x: f32, y: f32, z: f32) -> Option<(f32, f32)> {
+    match desk.geom.meet(desk.geom.level(), z, x, y, p.v.w.to_f32(), p.v.h.to_f32(), p.v.camera.at) {
+        .Some(at) => .Some((at.1, at.2))
+        .None => .None
+    }
+}
+
+/// What of a thing lies under the pointer: its body; on a window its ring, when that shows; else the ground round
+/// it where nothing else is.
+fn Page.touch(p: Page, x: f32, y: f32) -> Touch {
+    if p.v.board || p.plane.large is .Some(_) { return .None }
+    // the newest is drawn over the others where they meet
+    let n = p.plane.things.len()
+    for k in 0..n {
+        let t = p.plane.things[n - 1 - k]
+        if p.on_level(x, y, p.thing_height(t)) is .Some(at) {
+            if std.f32.hypot(at.0 - t.x, at.1 - t.y) < 1.1 * t.half { return .Body(t.id) }
+        }
+    }
+    if p.under(x, y) is .Slab { .. } {
+        for k in 0..n {
+            let t = p.plane.things[n - 1 - k]
+            if p.ring_shown(t) && std.f32.abs(p.from_middle(t, x, y) - RING * t.half) <= RING_GRAB { return .Handle(t.id) }
+        }
+        return .None
+    }
+    if p.hit(x, y) != 0 { return .None }
+    if p.on_level(x, y, p.scene.canvas.z) is .Some(at) {
+        for k in 0..n {
+            let t = p.plane.things[n - 1 - k]
+            if t.foot().has(at.0, at.1) { return .Handle(t.id) }
+        }
+    }
+    .None
+}
+
+/// The thing pointed at (0: none). On a window it stays so while the pointer is inside its ring, so that the ring,
+/// which shows then, can be reached.
+fn Page.pointed_thing(p: Page, x: f32, y: f32) -> u32 {
+    if p.touch(x, y) is .Body(id) { return id }
+    let .Some(i) = p.plane.thing_index(p.v.over_thing) else { return 0 }
+    let t = p.plane.things[i]
+    if p.support(t) > 0.0 && p.within_ring(t, x, y) { t.id } else { 0 }
+}
+
+/// A thing is taken hold of: it is focused, and the keys are the desk's.
+fn Page.hold_thing(mut p: Page, id: u32) needs { host.wire.Wire, host.wire.Server } {
+    p.take_keys()
+    p.v.seat.focus = 0
+    p.v.seat.hover = 0
+    p.v.thing = id
+    p.things_old = true
+}
+
+fn Page.act_thing(mut p: Page, action: str, id: u32, right: f32, down: f32) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    let _ = p.act(desk.act.call(action).word("thing", thing_name(id)).num("right", right).num("down", down))
+}
+
+/// An event of the window that is a thing's. False: it is not, and goes on to the apps and the page.
+fn Page.thing_event(mut p: Page, ev: desk.ffi.Event) -> bool needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    if p.plane.things.is_empty() { return false }
+    let kind = ev.kind
+    if kind == desk.ffi.DOWN {
+        if !(p.v.grip is .Nothing) || ev.mods & desk.ffi.CTRL != 0 || !(p.v.drag is .Free) { return false }
+        let shift = ev.mods & desk.ffi.SHIFT != 0
+        match p.touch(ev.x, ev.y) {
+            .Body(id) => {
+                p.hold_thing(id)
+                if shift { p.take_to_move(id, ev.x, ev.y, false) } else { p.v.grip = .Press { id, x: ev.x, y: ev.y } }
+                return true
+            }
+            .Handle(id) => {
+                p.hold_thing(id)
+                p.take_to_move(id, ev.x, ev.y, true)
+                return true
+            }
+            .None => {
+                // a press elsewhere lets go of the focused one
+                if p.v.thing != 0 {
+                    p.v.thing = 0
+                    p.things_old = true
+                }
+                return false
+            }
+        }
+    }
+    if kind == desk.ffi.MOTION {
+        p.v.at = [ev.x, ev.y]
+        if p.v.grip is .Nothing {
+            let over: u32 = if p.v.drag is .Free { p.pointed_thing(ev.x, ev.y) } else { 0 }
+            if over != p.v.over_thing {
+                p.v.over_thing = over
+                p.things_old = true
+            }
+            return false
+        }
+        p.drag_thing(ev.x, ev.y)
+        return true
+    }
+    if kind == desk.ffi.UP {
+        let grip = p.v.grip
+        p.v.grip = .Nothing
+        match grip {
+            .Nothing => { return false }
+            .Press { id, .. } => { let _ = p.act(desk.act.call("thing.next").word("thing", thing_name(id))) }
+            .Turn { id, at, right, down, .. } => {
+                if std.perf.now_ns() - at < SWING_NS { p.act_thing("thing.spin", id, right, down) }
+            }
+            // let go on something: to the free place beside it
+            .Move { id, .. } => {
+                if p.plane.thing_index(id) is .Some(i) {
+                    let f = p.plane.things[i].foot()
+                    let _ = p.act(desk.act.call("app.move").word("app", thing_name(id)).num("x", std.f32.round(f.x)).num("y", std.f32.round(f.y)))
+                }
+            }
+        }
+        return true
+    }
+    if kind == desk.ffi.WHEEL {
+        if ev.mods & desk.ffi.CTRL != 0 { return false }
+        // the wheel's `y` is its notches; the pointer is where it was last seen
+        let at: u32 = match p.touch(p.v.at[0], p.v.at[1]) {
+            .Body(id) | .Handle(id) => id
+            .None => 0u32
+        }
+        let .Some(i) = p.plane.thing_index(at) else { return false }
+        let edge = 2.0 * p.plane.things[i].half * std.f32.pow(NOTCH, ev.y)
+        let _ = p.act(desk.act.call("thing.size").word("thing", thing_name(at)).num("edge", std.f32.clamp(std.f32.round(edge), 2.0 * HALF_LEAST, 2.0 * HALF_MOST)))
+        return true
+    }
+    if kind == desk.ffi.KEY {
+        // p: pause, for the thing pointed at or focused; an app that has the keys keeps its letters
+        if (ev.key != 112 && ev.key != 80) || ev.mods & (desk.ffi.CTRL | desk.ffi.REPEAT) != 0 { return false }
+        if p.v.hands.keys != 0 || p.does(p.v.seat.focus) == desk.scene.TYPE || (p.v.thing == 0 && p.v.over_thing == 0) { return false }
+        let _ = p.act(desk.act.call("setting.set").word("id", "cube.paused").num("value", if p.settings.habit.cube_paused { 0.0 } else { 1.0 }))
+        return true
+    }
+    if kind == desk.ffi.LEAVE && p.v.over_thing != 0 {
+        p.v.over_thing = 0
+        p.things_old = true
+    }
+    false
+}
+
+/// Takes thing `id` to move it: by the point of its body under the pointer, or with `by_handle` by the point of
+/// what it stands on.
+fn Page.take_to_move(mut p: Page, id: u32, x: f32, y: f32, by_handle: bool) {
+    let .Some(i) = p.plane.thing_index(id) else { return }
+    let t = p.plane.things[i]
+    let below: f32 = if by_handle { LIFT + t.half } else { 0.0 }
+    if p.on_level(x, y, p.thing_height(t) - below) is .Some(at) {
+        p.v.grip = .Move { id, dx: at.0 - t.x, dy: at.1 - t.y, below }
+    }
+}
+
+fn Page.drag_thing(mut p: Page, x: f32, y: f32) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    let now = std.perf.now_ns()
+    match p.v.grip {
+        .Press { id, x: from_x, y: from_y } => {
+            if std.f32.hypot(x - from_x, y - from_y) > THING_SLOP {
+                p.v.grip = .Turn { id, x, y, at: now, right: 0.0, down: 0.0 }
+                p.act_thing("thing.turn", id, x - from_x, y - from_y)
+            }
+        }
+        .Turn { id, x: was_x, y: was_y, at, right, down } => {
+            let dt = std.f32.max((now - at).to_f32() / 1000000000.0, 0.008)
+            // the speed of the last few moves
+            p.v.grip = .Turn { id, x, y, at: now, right: 0.5 * right + 0.5 * (x - was_x) / dt, down: 0.5 * down + 0.5 * (y - was_y) / dt }
+            p.act_thing("thing.turn", id, x - was_x, y - was_y)
+        }
+        // it follows the hand; where it may stay is asked when it is let go
+        .Move { id, dx, dy, below } => {
+            if p.plane.thing_index(id) is .Some(i) {
+                if p.held_at(p.plane.things[i], x, y, [dx, dy], below) is .Some(at) {
+                    p.plane.things[i].x = std.f32.round(std.f32.clamp(at[0], -FAR.to_f32(), FAR.to_f32()))
+                    p.plane.things[i].y = std.f32.round(std.f32.clamp(at[1], -FAR.to_f32(), FAR.to_f32()))
+                    p.things_old = true
+                }
+            }
+        }
+        .Nothing => {}
+    }
+}

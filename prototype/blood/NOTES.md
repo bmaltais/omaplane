@@ -1,0 +1,595 @@
+# Notes: the desk in Blood (2026-12-28, Blood 0.0.25, Vulkan 1.3, sway 1.12, RTX 3090)
+
+## Where it stands
+
+- One program with everything: the desk and the board of parts, looks and undo, turning, and ordinary apps on
+  slabs beside the desk (`./start.sh --app foot`). `../launch` is in the workspace, not used yet.
+- Steps 1 (text), 2 (looks) and 3 (movement, keyboard, lean and zoom) of `PLAN.md` are done; settings (step 5)
+  without their panel.
+- `tools/check.sh`: tests, check, lint, `compare.sh`, `alive.sh`, `slab.sh`, `front.sh`, `actions.sh`, `search.sh`,
+  `things.sh`, `pointing.sh`, `lying.sh`, then `card.sh`, two to five minutes by the machine's load. Apart:
+  `bar.sh`, `settings.sh`, `daily.sh`, `../host/tools/check.sh` and `../launch/tools/check.sh`.
+- `tools/compare.sh` (26 desk and 18 board cases against the Rust at 1920x1080): without lettering at most 1 of 255
+  apart (2 at 300 %), but for one edge sample on a rounded corner of the board (3 to 11 of 255; Keycaps and velvet).
+  With lettering what differs is in the letters: at rest the dot of "i" (desk: under 30 pixels more than 2 apart;
+  board: about 350); leaning and zoomed 1 to 2 apart. Left out: the line of keys (the programs name different keys)
+  and the ring of the board's sample "focused" tab (the Rust's stays where an unlifted tab would be).
+- `tools/alive.sh` (injected keys and pointer, eleven hidden sways side by side): every key, hits and drags at rest,
+  leaning, zoomed, panned and turned, on desk and board, text editing, undo, window pictures equal to the offscreen
+  ones, no frame and no CPU tick once settled, memory steady, another size, close.
+- Movement cannot be compared as pictures (the Rust cannot be stopped at a time): the curve, the times and an
+  interrupted movement are tested against the Rust's numbers (`src/anim_tests.blood`).
+
+## The shape (what the next step builds on)
+
+- **The plane** (`Plane`, `plane.blood`): the values (`Model`), the parts, the apps and their slabs.
+  `Plane.start(commands)` starts an app on our socket; its window gets a slab by itself.
+- **A view** (`Viewer`, `p.v`): page, camera, window size, pointer, focus, drag, which app has the keys
+  (`p.v.hands`). Several windows may later look at one plane.
+- **A slab is a part** (`APP`, name `slab.N`, `item` the window's number), after the page's own parts, so it is
+  pointed at, focused, walked to and named as every part is. `layout` (input.blood) lists them; page parts keep
+  their numbers, a slab is found again by its window.
+- **A key goes to one place:** the app that has the keys (all but `Ctrl+Esc`), else the focused text field, else
+  the page's keys.
+- The board's page does not list or draw the slabs; their apps run on but get no frame callbacks there.
+
+Still tied to one view, to change before a second window: the desk is centred in the window (so are the slabs'
+first places), `parts` holds only the page shown, and `Plane.sync` answers one view's redraw.
+
+## Where it feels different from the Rust
+
+- Keys as the Rust's desk view: Space leans, Enter presses. Held Space or Enter do not repeat (the Rust's do).
+- Tab goes through the 7 keys and 4 dials; the Rust also stops on the lining and the meters, with no ring.
+  Pressing those does not move the focus here.
+- Shift with an arrow turns a dial 5 steps (the Rust's desk view: 1).
+- Zoom and pan come from `../lean` (`../values` has only the lean key): O and L, I and K, dragging bare canvas.
+  New here: Ctrl and the wheel, Ctrl and the arrows; a drag keeps the taken point under the pointer.
+- Ctrl+0 picks Moulded as the Rust's and also brings the view home: straight down, with a slab beside the desk
+  both in the window. Esc looks straight down and keeps the pan.
+- As in the Rust: text goes to outlines at once when the view leaves rest and fades back over 180 ms. The two
+  renderings at 100 % differ by up to 131 of 255 on glyph edges (about 4500 pixels by more than 8): the atlas is
+  hinted, the outlines are not. Leaving rest it is covered by the movement; not judged by a person.
+
+The Rust's element kind of lettering is 8 since 64b0520 (6 was both lettering and the leaning desk's solid);
+`src/scene.blood` follows.
+
+Board, beyond the Rust: menu items show a focus ring; the live field's text starts at the left, scrolls, and has a
+selection; `B` switches (the Rust's `b`), `N` stays night.
+
+## Turning (Blood only; the Rust has none)
+
+The view has a turn beside tilt, zoom and pan (`View.turn`, degrees clockwise): the plane turns about the point
+at the window's middle, then leans away from the viewer. No shader and no uniform layout changed: the sun, the
+fill light and the way to the eye are turned against the plane on the processor (`desk.geom.into_plane`), so
+they stay put for the viewer and shadows fall to the lower right at every turn.
+
+- Right drag, or `Ctrl` and left drag: 0.4° a px across, 0.25° a px up. The near side follows the hand (drag
+  right: against the clock; drag up: leans further), as MapLibre does. Under 4 px it is a click and does nothing.
+- Let go within 4° of a quarter turn, it settles there; within 2° of straight down it looks straight down
+  (added: `I` and `K` step by 5°, so a dragged lean could otherwise never be nought again).
+- `E` `R`: 15° (`Shift` 5°); held, six such steps a second, never more than two ahead (reduced motion: the same, in jumps). `Ctrl+0` undoes the turn
+  the short way; `Esc` and `Space` keep it.
+- Not at turn 0, all text is outlines. Turn 0 is pixel for pixel as before, but for the line of keys.
+- A held arrow of a slider or dial repeats; a held `Z` or `Ctrl+Z` does not.
+- The title and keys are part of the plane and turn away with it. A line fixed to the window is a later
+  decision. `B` shows the other page straight, not turned.
+- Not judged by a person: the drag's direction and speed, held keys, text at 45° (Slug's coverage width grows
+  by up to 1.4 there, so edges are a little softer). No touchpad, and not on Hyprland.
+
+## What is carried over, rewritten, left out
+
+- Untouched: the four WGSL files and the four set files, read from `../values` at run time.
+- Rewritten in Blood: everything else (about 3 800 lines with tests). No C of ours in the program.
+- A set's numbers become one struct in `src/look.blood` (the board's parts in `look_parts.blood`), at start and
+  after a change of a setting.
+- Picking a look sets its own materials again, as in the Rust; after G or V the title says `(changed)`.
+  `--no-glass` and `--velvet` are not changes, as there.
+- Left out: the settings' panel, the tuner, your own presets' key (5), X (put back), the editor's messages in the
+  window. On the board: the cards and menus only as drawn (a
+  press chooses a menu item; nothing opens or closes); the system clipboard, input methods and dead keys in the
+  field, double click and `Ctrl` with arrows by words.
+- Only the parts that move are tweened (`src/anim.blood`); the solid layer is rebuilt each frame of a movement,
+  a lean rebuilds tiles and globals, a zoom past 100 % also the meshes (finer curves).
+- Design, not translation (these would help the Rust too): two layers, so a drag rebuilds and sends only
+  about 75 quads plus text (and, when a value's box changes, the tiles), while the Rust rebuilds the whole page
+  each frame; tiles filled by count-then-fill, no list per tile; kept buffers.
+
+## Speed: Rust against Blood (first try; not measured since, git history has the long account)
+
+`tools/speed.sh`, 2026-12-28 12:47, **provisional** (other work on the machine). Moulded by day, 1920x1080, 4x MSAA,
+no lettering in either, same shaders; microseconds per frame, middle value (slowest 1 %). "Like for like" is the
+first port (f6e8365), a translation. The dial rows are not the same work: the Rust rebuilds the whole page.
+
+| Case | | Rust now | Blood like for like | Blood now |
+|---|---|---|---|---|
+| 1 desk, all rebuilt | processor | 506 (736) | 511 (744) | 254 (437) |
+| | of it building / handing | 356 / 148 | 370 / 139 | 114 / 138 |
+| | card | 301 | 303 | 278 |
+| 10 desks, all rebuilt | processor | 3808 (7812) | 4822 (6388) | 2265 (3976) |
+| | card | 1665 | 1664 | 1559 |
+| 100 desks, all rebuilt | processor | 70314 (82681) | 46603 (54034) | 21584 (24253) |
+| | of it building / handing | 59940 / 9444 | 37712 / 8816 | 12883 / 8509 |
+| | card | 4274 | 4263 | 3992 |
+| 1 dial turning, 1 desk | processor | 506 (736) | 49 (124) | 49 (143) |
+| | card | 301 | 284 | 103 (111) |
+| 1 dial turning, 10 desks | processor | 3808 | 74 (211) | 68 (195) |
+| | card | 1665 | 1649 | 214 (220) |
+| 1 dial turning, 100 desks | processor | 70314 | 272 (658) | 233 (521) |
+| | card | 4274 | 3945 | 359 (367) |
+| At rest, 3 s | | no frame, 0 ticks | no frame, 0 ticks | no frame, 0 to 1 ticks |
+| Start to first frame, ms (middle of 5) | | 231 (266 with text) | 214 | 211 |
+| Memory, MiB: resident / private | | 285 / 116 | 140 / 47 | 140 / 44 |
+| Card memory, MiB | | 485 | 495 | 495 |
+
+No gain is shown to be the language's: they came from design (two layers, the solid one kept as a finished
+picture; directions round outlines tabled) that the Rust can take over. Memory is half and a clean build 2 s
+against 50 s because wgpu comes built and there is no winit. Blood's program 7.8 MB against 11.0 (before text).
+
+Ideas not tried: redraw only a scissor round what changed; on hover or press rebuild only that part's vertices;
+keep the runs' strings and profile lists; write into mapped buffers; a cheaper shadow loop (helps the Rust too).
+Tried, no gain: `--lto thin`, `BLOOD_CPU=native`, `--pgo`, indices pushed as triples.
+
+## Before the project moves over
+
+The plane hosts ordinary Linux apps, so the program must be a Wayland compositor. Rust has Smithay; no counterpart
+was seen for Blood (wlroots or `libwayland-server` through C), and the apps' buffers must reach the card, which
+wgpu-native's C interface does not allow; hence Vulkan (below). A host in Blood is tried on `prototype/blood-host`.
+
+## Text
+
+HarfBuzz, FreeType and fontconfig, called from Blood (`extern service`, no C of ours): shaping of every script, the
+Rust's slight hinting, a font for any character. No Blood package gave glyphs. Level text is a hinted bitmap a
+glyph in the atlas, text on the leaning panel is drawn from outlines (`slug.wgsl`), as in the Rust. What differs
+from the Rust is the dot of "i" in a few places, which FreeType's auto-hinter puts a row higher than swash does
+(LIGHT and LCD targets the same); at 13 px it cannot be told apart at six times enlargement. A dial turn with text:
+building 8 µs against 2.5, card unchanged; a frame allocates nothing once its strings have been seen. Hebrew and
+Japanese come out (`--say`). Not done: mixed directions (FriBidi), emoji, fake bold and italic, ellipsis and
+wrapping, a text field, the atlas's smaller levels and the cross-fade for a moving view.
+
+## The window and the graphics card
+
+`src/window.blood` calls libwayland-client, libxkbcommon and libc directly (with key repeat, the wheel and a time
+limit on the wait, about 470 lines and 75 of tests); protocol tables are data in Blood, held against `wayland-scanner`
+by a test; one dispatcher takes every event. Awkward: no `offset_of`; a Blood value has no address to give C, so
+what C keeps is `calloc`ed; `std.Unsafe` can only be provided at `main`, in a test or a needs-free export.
+
+
+## Blood: how it went
+
+Good: C is called directly (`extern service`, `[T]` arrives as pointer and count), `@repr(C)` structs go
+straight to the card, errors name the fix, and the first picture that compiled was already right.
+
+Gaps and surprises met (none needed more than a small way round; nothing reported upstream):
+
+- A closure that captures cannot be kept in a local, so small local helpers become free functions:
+  `let k: u64 = 2` then `let twice = { (x: u64) -> u64 => x * k }` gives "unsupported closure".
+- `assert` takes no message (`assert 1 == 2, "which key"` is a syntax error), and `dbg` is stripped in release
+  builds, so `Look.v` cannot say which number a set file lacks. It traps.
+- A package may not contain a symbolic link ("a load reads only a package's own regular files").
+- Literal suffixes are written `4u64`; `4_u64` is a syntax error.
+- I saw no `include_str` in the guide: the shaders are turned into source at build time.
+- `std`'s `sin` and `cos` are Blood's own software versions and slow in a hot loop.
+- There is no `blood fmt`.
+- A `priv fn` in one file and a `pub fn` of the same name in another of the same namespace collide.
+- `@derive(Clone)` is refused (every non-linear type has `clone`); the lint wants no `Copy` over 64 bytes.
+- `catch` takes a block of arms only, and `str` has `byte(i)`, no `bytes()`.
+- `std.f32.pow`, `cbrt`, `atan2` gave the Rust's accent colours to the byte, all 48 of them.
+- C's structs are read through `std.ffi.Ptr`, which needs `std.Unsafe` in every function up the call chain, and no
+  `needs` set can be named once; FreeType's fields are read by offsets (64-bit Linux).
+- `Map.get` raises where an `Option` was expected (`lookup` gives one); no `f32.total_cmp`.
+- A struct update from a view (`Event { mods: 1, ..queue.back() }`) is refused; no `struct pollfd` needed:
+  one `u64` does.
+
+## Not verified
+
+- A person has not used this version's window: not the feel, the key repeat on their keyboard, a real wheel or
+  touchpad. Nothing ran on Hyprland; full screen off and on was only seen in sway.
+- The speed figures: provisional, from before movement and lean (no speed work was done).
+- Scale other than 1, a lost or outdated surface; text on a real screen or with other fonts or FreeType.
+
+## The graphics card: Vulkan straight from Blood (2026-12-28)
+
+`src/gpu.blood` (what it does) and `src/vk.blood` (functions and structures) replace `c/gpu_wgpu.c`, `c/gpu.h`
+and wgpu-native. No C of ours is left in the program (`tools/pointer.c` and `c/gen` are the checks' pointer).
+
+**Needs of the driver:** Vulkan 1.3 with `dynamicRendering`, `synchronization2` and `robustBufferAccess`, 8
+storage buffers a shader stage, and for a window `VK_KHR_wayland_surface` and `VK_KHR_swapchain`. No other
+extension, so Intel (ANV), AMD (RADV) and NVIDIA drivers of the last years should do; only an RTX 3090 with
+620.85.02 has run it.
+
+**How:** one buffer, always mapped, a region for each use; one frame on its way at a time (a write waits for the
+last submit); atlas rectangles go through a staging region into the next submit; barriers are the coarse kind.
+The shaders are `../values`' WGSL, made SPIR-V by naga 30.0.2 (the Rust's) at build time and put into the
+program (`tools/shaders.sh` writes `src/spv.blood`, so run it, or `tools/build.sh`, before `blood check`).
+
+**Checked:** offscreen pictures are pixel for pixel wgpu's by day and night (the Rust comparison is unchanged:
+largest difference 1 of 255, text masked); `tools/alive.sh` gives the same five pictures and frame counts. A
+trial merge with `prototype/blood` at 6512fdc (text, four looks) gave pixel for pixel its own wgpu build in 7
+settings, and passed its `alive.sh`: so the atlas, curve and band uploads work. `tools/validate.sh` (validation
+layer with synchronisation checks) reported nothing anywhere. A test holds the structures' sizes and offsets
+against `vulkan_core.h`.
+
+**Before and after** (one quick run each, `SPEED_QUICK=1 tools/speed.sh`, other jobs on the machine:
+PROVISIONAL):
+
+| | wgpu-native | Vulkan |
+|---|---|---|
+| Program | 7.84 MB | 0.77 MB (shaders inside now) |
+| Start to first frame | 210 ms | 199 ms |
+| Memory, resident / private, MiB | 140 / 47 | 132 / 40 |
+| Card memory, MiB | 495 | 270 |
+| Processor, one dial turning (1 desk), µs | 52 | 16 |
+| Processor, all rebuilt, 1 / 10 / 100 desks, µs | 254 / 2258 / 20790 | 211 / 2295 / 22892 |
+| Card time, all rebuilt, 1 / 10 / 100 desks, µs | 304 / 1667 / 3983 | 310 / 1676 / 3996 |
+
+**Lines** (no blanks or comments): 527 of C became 895 + 192 of Blood and 94 of test.
+
+**Blood on the way** (nothing needed C):
+
+- No pointer to a Blood value or slice. Structures that point at others are written into `calloc`ed memory
+  (`keep`), and slices are copied by `memcpy` declared once for each element type.
+- `MutPtr.write` wants `Copy`, so the large structures are `Copy` and `blood-lint.json` allows
+  `large_copy_struct`.
+- `@derive(abi.C)` writes a structure's C form with its offsets: the layout test is a few lines a structure.
+- No `include_str` or `include_bytes`: the SPIR-V is a generated `const` array (27 000 words build in 1 s).
+
+**Not verified:** Intel and AMD; a real outdated or lost surface (the code for it ran only when forced, a new
+surface before every picture); suspend; a window hidden for long; Hyprland, and no person has seen the window;
+the staging region filling up (`Card.flush` never ran); scale other than 1.
+
+## Apps' pictures on the card (2026-12-28)
+
+`src/gpu_dmabuf.blood` imports them; a picture reaches the desk only once the app has drawn it (the host waits).
+`tools/card.sh`, parts side by side in hidden sways, about 80 s: a late and a never finished drawing, a client
+that breaks every rule, 1000 pictures and a kill (no descriptor or card memory stays), eight greedy clients, a
+cropped and stretched picture, also in the desk's shadow, straight and leaning (a card picture gets shadows like
+any other). `check.sh` runs it after the other parts: beside all of them, injected keys got lost. Each app is
+started through `setpriv` (it ends with us) and `prlimit` (it gets the open file limit we had). Under `tools/validate.sh` it takes about 70 s under load and says nothing. How far it is and what is
+missing: `../host/NOTES.md`.
+
+## A video player and a browser (2026-12-28)
+
+`tools/daily.sh`, hidden sways side by side, about a minute: mpv 0.41 (1080p60 H.264, `--vo=gpu-next
+--gpu-context=waylandvk`, nvdec) beside foot, Chromium 159 on an offline page, and test windows for out of view.
+Every picture comes from the card (0 bytes copied). Its bounds are wide (shared machine): read the figures.
+
+| | new pictures/s | processor desk / apps | our card time, a frame | lost |
+|---|---|---|---|---|
+| mpv straight, leaning | 60 | 2-3 % / 5-9 % | 105-130 µs | none (mpv's counts) |
+| mpv, view moving | 60 | 4-5 % / 4-8 % | 190-200 µs | none |
+| Chromium, video in a page | 57-60 | 2-3 % / 45-60 % | 120 µs (to 800 in some runs) | 3-5 frames/s by Chromium; about 3 without us |
+| Chromium, scrolling | 56-61 | 2 % / 8-18 % | 120 µs (to 900) | |
+
+From an input to the next picture handed to the screen (not to the glass): wheel 3-7 ms in the middle (24 worst),
+key 9-16 ms (33 worst). Typing, a `select` menu and a context menu work. Chromium reports everything
+accelerated; its log skips VA-API on NVIDIA, so video is probably decoded by the processor. Neither program asked
+for a protocol we lack. mpv's first start makes its Vulkan device in about 3 s and may lose a few frames.
+
+**Out of view** (`src/sight.blood`, asked per view): no frame callbacks, and the desk draws nothing for it. With
+the film out of view: 60 to 0 pictures/s, desk 2 to 0 %, mpv 5-7 to 2-4 %, card 13 to 4-6 % (whole machine;
+decoding goes on). The film goes on, and mpv counts frames it could not show as dropped. foot, mpv and Chromium
+bear it, so nobody gets a callback a second. `vkcube` blocks in the driver's present and so cannot hear a close:
+a close or a resize sends callbacks for 500 ms.
+
+Left: the program on a real screen under Hyprland, and hours
+of use, are untried.
+
+`tools/headless.sh` ends everything started in its session on every way out (sway has a capability, so it is
+ended by its number). On a shared machine run the checks with `JOBS=3` (the pictures' jobs on the card).
+
+## Actions (2026-12-28, `prototype/blood-actions`)
+
+- **One door.** A key, a click or a drag makes a `desk.act.Call`; `Page.act` checks it against the table and does
+  it. Typing into the board's text field and into apps is input, not an action.
+- **The plane is fixed.** It is laid out as in a 1920x1080 window: the desk's place no longer follows the window's
+  size, and a window of another size only looks from another place (`desk.scene.home_pan`). The title and key lines
+  stay at the window's corner while it looks at home.
+- **A slab is named by its own number** (`slab.N`), not the window's: it is there before the window is.
+- **Back** remembers a view before `app.go` and `view.home`, not before pans, zooms or turns.
+- **Own copy:** `ghostty` is started with `--gtk-single-instance=false` (`launch.OWN_COPY`, a data list). A running
+  browser takes a start over and opens its window outside: the slab says it ended. So can apps started over D-Bus.
+- **Undo** takes back everything done to the plane ("Undo", below).
+- **Left:** the card holds 256 app surfaces sent from memory (`gpu_apps.blood` `SLOTS`; those on the card are not
+  counted); the empty slab is 720x480 whatever the app will be; asked in one go
+  (`--do`), `view.back` returns to the framing of a slab still empty.
+
+## The title bar and the large app (2026-12-28, `prototype/blood-actions`)
+
+- `bar.blood`: the bar, its keys as one list (`BAR_KEYS`; the third place is kept for minimize) and
+  `slab_spot`, what lies under a point of a slab. `Page.under` is the one hit answer, `Page.grab_at` what a press
+  takes hold of there; pointer shapes ask these two.
+- The bar was first filled with the accent; over a whole screen, all day, that was too loud. Now the accent is on
+  the icon tile and a 2 px line, and a slab with the keys has no ring (a focused one without them keeps it).
+- The rim's sides and corners resize (it moved the slab before there was a bar). A slab without a window has no
+  size to change, so its rim moves it; the large one is neither moved nor resized.
+- `large.blood`: `app.maximize`, also the answer to `xdg_toplevel` maximize and fullscreen. The large slab has a
+  level sheet of its own that lies over everything; neighbours keep off its old place. A new window, or keys to a
+  covered app, puts it back.
+- A drag that would overlap goes to the nearest free place (as `app.move` always has), so a drag into a
+  neighbour ends elsewhere than the pointer.
+- Proven by `tools/bar.sh` (four parts side by side, about 25 s). Seen once by hand, not in the checks
+  (Chromium 159, Papers, a bare GTK 4.24 window): Chromium asks `xdg-decoration` for client side and draws its
+  close key although answered server side; with `custom_chrome_frame` false in a scratch profile it asks for
+  server side and draws none. GTK 4 never asks `xdg-decoration`; it asks KDE's older protocol, which the host
+  offers since (`../host/NOTES.md`), so plain GTK 4 windows draw no bar. libadwaita header bars stay.
+- `tools/check.sh` once failed here with "Out of Memory" on the card (another program held 9 GB of it) and
+  passed on the next run.
+
+## Settings without their display (2026-12-28, `prototype/blood-settings`, against the Rust at ff3a81a)
+
+The first half of step 5 of `PLAN.md`: the table, the look files, `edit` and undo, presets, search. The panel,
+the cards on things and the menus only show and call `desk.editor.Editor`; a setting is its place in the table.
+`tools/settings.sh` builds the Rust's own `settings.rs` and `look.rs` into a small program and holds Blood against
+it: 162 settings and 28 groups (words, ranges, defaults of the four looks), 27 searches, preset files byte for
+byte and loaded both ways, pictures after changes.
+
+Differences from the Rust, all on purpose or small:
+
+- A set file that is wrong is said with path and line (a missing number by name); the Rust stops with a panic on
+  a missing one and takes `nan`, which is refused here.
+- A preset file is written beside the old one and renamed over it; a new one is readable by you alone (0600).
+- A line break in a preset's name becomes a space.
+- Not carried over: undo of a dial's reset (the Rust's undo list also holds things' values; the display step
+  knows those), and the lists of what a thing's card shows (`things.rs`), which belong to the cards.
+- `--no-glass` and `--velvet` still set every built-in, as the desk did before.
+
+A picture with `tray.lip=4`, velvet and Low is 2 pixels, 4 of 255, from the Rust's (the tray's far edge; one
+MSAA sample). Blood at b76fc99 draws the same from a set file with those numbers, so it is in the drawing.
+
+
+## Apps on slabs (2026-12-28, `prototype/blood-apps`, joined on `prototype/blood-parts`)
+
+- The desk takes `../host` and `../launch` as packages (a workspace, `../workspace.blood`). The window always
+  opens its socket (`omaplane-N`).
+- `hands.blood` is what one view's pointer and keys do to the apps. Pointer places come only from the camera's
+  own unproject, so lean, zoom and turn need no code.
+- **Pictures** go through a staging buffer into one image a surface, the changed rectangle only, with up to five
+  mip levels. A dmabuf later replaces `Shows.picture` and nothing else. A quad is read texel for texel only when
+  its corners land on whole pixels at one texel each; else filtered from the levels.
+- Slab places are whole units, so the app stays sharp after a move. At most 64 slabs and 4096 px an app side.
+- **Left:** move and resize from the keyboard; a new app's slab may start off the screen (`app.go` it);
+  with the view panned to desk and slab the title at the top left is off the screen; an app that insists on its own
+  title bar shows it under ours (above); clipboard and IME (the host has none); popups are not depth
+  tested (they lie over everything); a window bigger than the screen is not limited by a configure; `Ctrl` with a
+  click never reaches an app (it is the view's); killing the desk (not closing it) leaves the socket file, which
+  the next start takes over.
+- **Cost of an app frame** on this machine, typing in a terminal: processor about 0.2 ms, card under 1 ms;
+  a whole new 700x480 picture about 2 ms and 4 ms.
+
+## The front layer (2026-12-28, `prototype/blood-front`)
+
+What stays level and sharp before the person while the plane moves: the search now, a dock later.
+
+Chosen:
+
+- **A second page of the same parts**, built by the same `Scene` with no canvas, drawn by the same two pipelines
+  from a second buffer and set of bindings. No new shader for solids or ink, and the shared WGSL is untouched.
+- **A kept picture of the plane.** While the layer is up the plane is resolved into `base`, only when it changed;
+  a frame is `base`, shadow, layer, icons. A frame where only the layer changed does not draw the plane. Nothing
+  is made until the layer is first shown. Cost: one window-sized image (8 MiB at 1920x1080) and 9 MiB of buffer.
+- **The shadow is one quad** with two rounded boxes in its fragment shader (broad and close), not the elements'
+  tiles: the layer floats well above, and it falls the same on apps' pictures.
+- **Rise and settle** move the layer by the viewport (no rebuild) and fade it by laying `base` over it again.
+- **A face under each panel.** A sample at a corner of a sunken row slipped between two triangles and showed
+  the plane: 2 pixels changed as the desk leaned.
+- **Icons** keep their colours: a sheet of their own (4 MiB, 1024 of 32 px), PNG by the image package, SVG by
+  librsvg and cairo, loaded by one thread. Omarchy's theme recolours its own icons, so many look warm.
+- Text is drawn from bitmaps: the layer's view is the board's (the far eye), at zoom 1.
+
+Measured here (RTX 3090): 154 installed apps, 128 icon files, none failed; finding 20 ms, decoding 55 ms,
+sending 53 ms. 500 shows: resident memory did not grow by a kB. 41 frames of choosing and typing on the layer
+drew the plane not once. A terminal's frame while the layer is up takes the card 590 us against 130 us without:
+the layer's pass clears the depth, so the plane's kept solid layer is drawn again each time. Before a dock that
+stays up, give the layer a depth image of its own (32 MiB at 1080p).
+## The search (2026-12-28, `prototype/blood-front`)
+
+One field over open apps, installed apps, settings and actions. Order (`search.blood`, tested): launch's fit
+classes, plus its use boost; an open app gets 2 points over its own entry; what was picked for the same letters
+first. Settings and actions are matched by name, group, what they do and search words; one letter only by name.
+
+Chosen: no list of its own in the search (actions carry a `title` and `words` in their table; `setting.step` and
+`search` were added there); use and picks go in launch's history file; `Terminal=true` starts in `foot` unless
+`LAUNCH_TERMINAL` names another; "runs outside" is a short list of programs (`SINGLE`) looked for in `/proc` when
+the search opens. Beyond the brief, for a right hand on the mouse: `Tab` moves, `Space` takes in an empty field.
+
+Measured here (RTX 3090, 126 app rows, 21 keystroke states of real queries and more): finding 0.2 to 2 ms, key to
+picture handed on under 3 ms; opening 6 to 10 ms (5 of them `/proc`), 24 ms once in the first run.
+
+Left: nothing is seen on the owner's screen yet; `Super+Space` needs a rule in their Hyprland settings; a title
+that changes while the search is up is not redrawn; settings' rows show a letter, not an icon.
+
+## Shadows on apps (2026-12-28, `prototype/blood-shade`)
+
+- **The app's surface is a material:** its colour is the picture, and one number (`AppSurface.glow`) says how
+  much of it is its own light; "Shadows on apps" (`app.shadows`, only in Blood) is that from the other side.
+  Roughness, a sheen or a glass cover would join that struct (pushed to the shader, so no caller changes).
+- **The same shadow as the slab's top** because it is the same code: `fs_app_lit` calls common.wgsl's `occlude`
+  at the slab top's height (cast and contact shadow), and dims the colour in linear light by what that leaves
+  of a level face's light. No glint, no dither, no change where nothing is in the way. Shared WGSL untouched.
+- **Cost:** `Scene.casts` says where the desk can throw a shadow (footprint swept away from the sun); only that
+  part of a picture uses the shadow shader, the rest is the quad and shader of before. Anything new that stands
+  higher than a slab must be added there. Card time, 300 app frames, fast-clock 10th percentile, middle of 6
+  runs, before and after: 700x480 beside the desk 125 and 129 µs; a full screen away from it 124 and 127 µs;
+  a full screen beside it 144 and 143 µs. All within the noise (the card was shared; medians swung to 850 µs).
+- **Readability:** full shadow leaves about 76 % of a screen's light at 50 % (73 % Recessed), 52 % (46 %) at
+  100 %. Black on a mid grey at 4.5 falls to 3.5 to 3.7 at 50 %; 5.8 and more stays at 4.5 or more. Any
+  darkening takes a pair that is just 4.5 below it, so 50 % stands as asked.
+- **Left:** an app's own menu casts no shadow (the host drops a popup's geometry, so a GTK menu would cast from
+  its invisible margin, over the shadow it draws itself). Slabs cast none on each other: they are one height.
+  The value is not kept between runs (no habit is). A person has not judged it on their screen.
+
+## Search and title bars over apps' own pictures (2026-12-28, `prototype/blood-front` joined into `-dmabuf`)
+
+- **Lending:** an app's picture is taken from it and given back only in a picture that draws the plane
+  (`Card.plane`). Under the front layer with nothing of the plane new, the kept picture is used and no app's
+  memory is read. A new picture marks the plane changed, so it shows under the search.
+- **The answer to large or put back** is the first commit that carries the acknowledgement (`Pending.acked`): a
+  commit set aside for the card and applied after it is not. Before, the slab could be taken as answered while
+  still large and moved off its neighbours. `card.sh` part `putback` drives that order (it fails without this).
+- **Out of view** also: wholly under the large app's window. A slab whose bar alone is in view counts as in view
+  (`outline` has the bar). `Large`, like `Close` and `Resize`, gives an app out of view 500 ms of callbacks.
+- **Object kinds** of `host.wire` are numbered by hand in two files; both lines had taken 21 and 22, which merged
+  cleanly and crashed on the first app. A test holds them apart.
+- `daily.sh` types `aaaaaand quick brown fox` itself: six `a`s are its six key latency samples, then
+  `nd quick brown fox`.
+## Things and lamps (2026-12-28, `prototype/blood-cube`)
+
+- Things are their own list (`Plane.things`): things.blood (what one is, actions), things_hands.blood (pointer),
+  thing_light.blood (what the card gets), gpu_things.blood. A new kind of thing wants a shape in
+  shaders/thing.wgsl and a `Thing` field to say which.
+- A thing is marched in the fragment shader over a quad that holds its glow, drawn after the kept picture, so a
+  turning cube redraws nothing else. While things exist the plane is kept, even when the solid layer changes.
+- Lamps are a second set of shaders, patched from ../values' WGSL by tools/shaders.sh (it fails when the line
+  is gone). Without a lamp the plain set draws: the same pictures, no cost. Colour that goes round changes in
+  1/600 steps, so the solid layer is redrawn about 15 times a second, not 60.
+- Cast shadows from the desk and slabs only; things and parts throw none from a lamp.
+- App pictures take a lamp at no more than x1.3 (lamp_app.wgsl). White clips and grey does not, so a lit white
+  page loses some contrast: 4.5:1 grey falls to about 3.9:1 under a green lamp at full strength.
+- Card, offscreen full redraw of the desk at 1080p: 0 / 1 / 4 lamps 0.33 / 0.45 / 0.59 ms. Live beside two
+  terminals: a cube frame 0.6 to 0.8 ms median, under 3 ms p90; processor 1.5 % of a core (1 cube), 2.3 % (4).
+- Not done: a thing as a lamp on the board page; app.maximize.
+
+Standing on windows (2026-12-28, `prototype/blood-stand`; src/stand.blood, `tools/stand.sh`):
+
+- How high a thing stands is not stored: it is computed from where it and the slabs are, so undo needs nothing
+  new and nothing moves by itself. Full height while the body is over a slab's outline, then down over half a
+  half-size more; reduced motion: a step.
+- A moved window carries the things on it, as part of the same undo step. A window keeps off only the things it
+  does not already touch. A closed or shrunk window lets them down where they are, at once.
+- The shadow is one pass: per pixel it finds what the eye sees (ground, slab top, desk, out of the lamps' list of
+  solids) and takes that surface's height. On a window's picture it is as strong as "Shadows on apps".
+- On a window only the body and a ring that shows take the pointer; the ring shows while pointed at or focused.
+- While an app fills the view everything is on the ground, as before.
+- Not surfaces: the desk's raised parts (no shadow on their tops), menus that reach past their slab. A thing
+  stands on slabs, never on the desk.
+
+## The pointer (2026-12-28, `prototype/blood-actions`)
+
+- **One answer:** `Page.look_at` (`pointing.blood`) from `Page.under`, `grab_at`, what is held, and what the app
+  asked. The host keeps only what the app under the pointer says (`host/src/cursor.blood`).
+- **Ours when the view leans or turns:** the compositor's is hidden and two quads are drawn by the front layer's
+  pipeline over its kept picture of the plane, so a move builds nothing and draws the plane no more. Pixels of the
+  theme's picture at twice the size are laid on the plane round the point hit, at the theme's size across (zoom
+  counted up to 1.5). The arrows of a resize turn with the plane, so there they are the plane's own.
+- **Lag** (hidden sway at 60 Hz, RTX 3090): the newest move in a picture is shown 18 ms later (middle), so at most
+  a frame behind the compositor's pointer, which is why it is on by default. From rest it is shown at once. A move
+  costs the processor 0.15 ms and the card 0.06 ms. No frames at rest. Not measured on a real screen or Hyprland.
+- The front layer is now made after the first frame: made at the first lean it stopped that movement (60 ms here,
+  several hundred with the machine loaded).
+- **Left:** while the pointer is ours, a change of the plane (an app's frame) redraws the kept solid layer (the
+  front pass clears the depth; about 0.6 ms instead of 0.13). An app's moving cursor is told it was shown every
+  16 ms. An app's cursor over 256 px, or from the card (dmabuf), shows as the arrow. The theme is read once. The
+  theme's-picture fallback for a compositor without cursor-shape is not run in a check.
+
+## The cube and the lying pointer over apps' own pictures (2026-12-28, `prototype/blood-cube` joined into `-dmabuf`)
+
+- **Object kinds** again: cursor-shape had taken 23 and 24, the dmabuf line's feedback and sync manager, and
+  merged without a conflict there. Now 31 and 32; the test holds all 32 apart. The other numbered lists (bindings,
+  regions of the card's buffer, roles, message letters) did not meet.
+- **Lamps light a picture from the card** as one from memory: `tools/card.sh` holds the two, and an upside-down
+  card buffer, pixel for pixel equal under the cube, cropped and scaled (a new picture kind for `view.py`: `flip`).
+- **An app's cursor on the card** (dmabuf) has no bytes to hand on: the arrow shows. Before the join it would have
+  been sent an empty picture.
+- **`alive.sh` losing keys:** it typed and took its first screenshot as soon as the desk had handed a frame over,
+  before sway showed the window and gave it the keyboard (the screenshot was black). It now waits for the screen.
+
+## What fell between, now checked (2026-12-28, `tools/daily.sh` parts `cover`, `close`, `covered`, `readme`)
+
+All held in the program; figures from one run on this machine, other work beside it.
+
+- A film keeps 60 pictures/s under the search, beside the glowing cube (cube 60 frames/s; our card time 120 µs a
+  frame against 115 without it, desk processor 4 % against 3 %), and large in a leaning view under the lying pointer.
+- Filled and put back: mpv 640x360, vkcube 300x300 and Chromium 1248x858 get 1888x1026 and come back to their
+  places. A slab draws each layer at the size of its own commit, so the old picture stands at its old size until
+  the new one: nothing is stretched (read in the code, not seen frame by frame).
+- Under the large app an app draws nothing and wakes when uncovered. The search goes to an app out of view and
+  its picture is there (kept on the card). Closed by the title bar, out of view (search, "close this app") and by
+  ending while covered. The desk cannot itself close a covered app but with `app.close NAME`, which nothing on
+  screen offers.
+- **The README's way of starting:** Omarchy's `launcher.hides` lists mpv, so the search has no row for it: the
+  README now starts a film by command line. `start.sh` builds, so `readme` runs after the other parts.
+- Without `/usr/share` in `XDG_DATA_DIRS` Vulkan finds no driver ("no graphics device"): the `readme` part links
+  that folder's `vulkan` into its own.
+
+## Icons on the title bars (2026-12-28, `prototype/blood-actions`)
+
+- **One store, one sheet.** The search's loader and sheet (`front_icons.blood`, `gpu_front.blood`) serve the bars
+  too. An icon is a quad on the slab's top drawn by the apps' own pipelines (`app.wgsl`): depth, filtering over
+  the pixel's footprint and the slab's shadow come with them; no shader or pipeline is new. Drawn after the ink
+  and before the apps, so menus and the large app cover it; the lifted slab's own is drawn without the depth test.
+- 16 units in the bar, from the sheet's 32: at one unit a pixel each screen pixel is exactly four of the
+  picture's. It takes the shadow in full (printed: `glow` 0), whatever "Shadows on apps" says.
+- The sheet's slots have a clear edge now (34 px apart, 900 of them): a filtered icon would take in its
+  neighbour's.
+- The badges' state is the card's, not the front layer's: the plane is drawn under that layer while the layer is
+  taken out of the card, and the icons were missing whenever the view leant.
+- A missing icon gives the letter, not the theme's generic program picture (the search still shows that one).
+- Cost (RTX 3090, card shared): a frame with four icons against four letters, 10th percentile of the card's
+  time, three runs of about 370 frames each: 120, 128, 129 µs before, 121, 131, 131 µs after. Processor time
+  within the noise.
+- Proven by `tools/icons.sh`; validation silent over it, `bar.sh` and `search.sh`.
+- **Left:** not seen on a real screen. The sheet has no smaller levels: far zoomed out (under a half) an icon may
+  shimmer. The icon is looked up once at 32 px, so a theme's hand-drawn 16 px one is not used.
+
+## Undo (2026-12-28, `prototype/blood-undo`; rules in issue 23)
+
+- **Two places make a step:** round an action (`Page.act`) and round a held button (the window's loop). Each reads
+  the plane before and after (`Page.shot`: view, the large app, each app's and thing's place) and keeps what
+  differs. So a new action or drag is undone with no code of its own, and what moves by itself (the view going to a
+  new app, `sync`) or is only pointed at is never a step. New state a step should cover goes into `shot` and
+  `put_back`.
+- **Settings** keep their old values in the editor, which has its own steps in the same order (`settings.rs` is its
+  counterpart); a step of the plane says how many belong to it.
+- **A step is absolute,** not an inverse action: it sets places and sizes as they were. A thing's turn and shape
+  change by themselves too, so only a hand's counts (`turns`, `picks`).
+- **A size is asked, not set.** For 1 s the asked size counts as the app's; after that what it has does. An app that
+  refuses or rounds (a terminal's cells) is asked once, and a step with nothing left to do is passed over.
+- **`view.back` stays** beside it: it leaves a jump (`app.go`, `view.home`) without taking back what was done there.
+- **The odd second `Ctrl+Z` in `tools/things.sh`** was the cube, not undo: clicks on a paused cube did not start its
+  shape's time again, so on resume it changed at once and pausing finished the change.
+- **Choices to revisit:** the desk's dials, sliders and switches and `lamp.set` are not steps (not in the agreed
+  list; a model value would go into `shot`); the board page switch is one; a click in an app, not only typing,
+  makes `Ctrl+Z` the app's; an app's own maximize is a step only just after input to an app.
+- **Not proven:** a real keyboard, Hyprland, a person's judgement of the glide; an app that takes other sizes and
+  refuses just its old one is in no check.
+- **Redo is not exact** for a flung cube (it is put where it was let go, spin stopped) and may not be for an app
+  sized from its left that rounds its size (not checked).
+- `tools/undo.sh` (four parts side by side, about 40 s). With other checks running on the machine (load
+  above 10) some window checks fail to start an app in their 8 s; on a quiet machine `tools/check.sh` passes.
+
+## Shells that stay (2026-12-28, `prototype/blood-keeper`)
+
+- `../launch/src/keep.blood` changes only the terminal's command line: `foot -e tmux -S NAME.sock ... new-session`.
+  **A tmux server per terminal**, so a shell gets exactly the environment and folder its terminal was started with
+  (a shared server would give the first desk's), and nothing is shared between shells or desks. About 4 MB each.
+- **Whose shell:** a note `NAME.<desk's pid>` beside the socket (place, app, terminal). A desk takes only notes
+  whose process is gone, by removing them, so only one can. Terminal, not desk, keys do not end a shell
+  (ghostty's close key): it comes back at the next start.
+- **Why tmux has the mouse:** it does not send a burst of output to the terminal line by line, so the terminal's
+  own scrollback has holes (`seq 500` in foot: 159 lines of it). With the mouse, the wheel reads tmux's whole
+  history. The terminal then shows an arrow for a pointer, so OSC 22 asks for the beam.
+- **Speed** (foot alone in a hidden sway, two warm runs, bare -> kept): key to foot's next picture 0.70 -> 0.83 ms
+  middle, 0.8 -> 1.0 ms at 90 %; `seq 200000` 0.38 -> 0.15 s; `cat` of 40 MB 1.0-1.2 -> 1.3-2.7 s.
+- Checked once by hand, the same as bare: 22 keys (but `Home`, as `tmux-256color` has it; a program that asks
+  for the kitty protocol gets the old codes), mouse reports, focus, bracketed paste, wide text and emoji.
+  Not tried: `Shift+PageUp`, ghostty, Alacritty, kitty, a real ssh from another computer, a person at it.
+- **A keeper of our own** would lose none of the above: it holds the pty and passes bytes unchanged over a socket.
+  To come back it must replay the screen: the last N bytes (simple, a wrong picture after a resize until the
+  program redraws) or a terminal emulator of its own (the real work). Not built.
+
+## The right-click menu (2026-12-28, `prototype/blood-menus`)
+
+Ported from the Rust's (`../values/src/menu.rs`, `menuview.rs`, `fan.rs`, `body.rs`); NOTES "Menus" there has the
+why of the sun, the ring and the list. Decisions of this port:
+
+- **It lies on the front layer**, level and sharp, as the Rust's menu faces the camera over everything: it stays
+  readable while the plane leans or turns. The layer's rise and fade open and close it; the search and a menu are
+  never both there. The disk throws its own shadow on the plane (`front.wgsl`, a slice of a ring beside the boxes).
+- **Its rows are actions** (`menu_rows.blood`), tested against the action table. Each taking is one undo step.
+- Thing and app menus are suns; the ground's eight rows in four groups are too many to stay readable, so it is a
+  list under "sun while readable" (the Rust's rule).
+- Not ported: the centre's small drawing of the dial or key that would change (words, and a sun or moon for
+  night); "Only this one", "Change its look" and settings mode (no such action or panel here); a submenu in the
+  menu's own place when no ring fits (the whole menu is a list then); the `menu.disk` and `menu.upright`
+  settings; the disk's own 12 px slide (the layer's rise stands for it).
+- A menu at rest draws nothing; with none open the loop only asks it for a deadline.

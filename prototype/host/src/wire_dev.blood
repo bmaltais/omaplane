@@ -1,0 +1,119 @@
+/// Descriptors and the graphics card's sync objects, on libc and libdrm: what `Wire` does for buffers apps hand
+/// over from the card. Unsafe, like wire.blood.
+namespace host.wire
+
+extern service DevC {
+    fn fcntl(fd: i32, cmd: i32, ...arg: u64) -> i32 = "fcntl"
+    fn lseek(fd: i32, offset: i64, whence: i32) -> i64 = "lseek"
+    fn fstatfs(fd: i32, out: u64) -> i32 = "fstatfs"
+    fn eventfd(initial: u32, flags: i32) -> i32 = "eventfd"
+    fn open(path: u64, flags: i32, ...mode: u64) -> i32 = "open"
+    fn poll_one(@ptr mut fds: [u64], n: u64, timeout: i32) -> i32 = "poll"
+    fn memfd(name: std.ffi.CStr, flags: u32) -> i32 = "memfd_create"
+    fn put(fd: i32, @ptr from: [u8], n: u64) -> i64 = "write"
+    fn shut(fd: i32) -> i32 = "close"
+    fn alloc(n: u64, size: u64) -> u64 = "calloc"
+    fn release(at: u64) = "free"
+    fn copy_path(to: u64, @ptr from: [u8], n: u64) -> u64 = "memcpy"
+    fn watch(events: u64, fd: i32, mask: u32, callback: std.ffi.CFn<u64>, data: u64) -> u64 = "wl_event_loop_add_fd"
+    fn unwatch(source: u64) -> i32 = "wl_event_source_remove"
+    fn get_cap(drm: i32, capability: u64, mut value: u64) -> i32 = "drmGetCap"
+    fn fd_to_handle(drm: i32, fd: i32, mut handle: u32) -> i32 = "drmSyncobjFDToHandle"
+    fn syncobj_destroy(drm: i32, handle: u32) -> i32 = "drmSyncobjDestroy"
+    fn handle_to_fd(drm: i32, handle: u32, mut fd: i32) -> i32 = "drmSyncobjHandleToFD"
+    fn syncobj_signal(drm: i32, @ptr mut handles: [u32], @ptr mut points: [u64], n: u32) -> i32 = "drmSyncobjTimelineSignal"
+    fn syncobj_eventfd(drm: i32, handle: u32, point: u64, fd: i32, flags: u32) -> i32 = "drmSyncobjEventfd"
+    @c_symbol("host_wl_quiet") fn quiet() -> std.ffi.CFn<u64>
+}
+
+/// A watched descriptor wakes the loop and no more: `Apps.serve` then looks at which are ready.
+@c_fn("host_wl_quiet")
+priv fn quiet_callback(fd: i32, mask: u32, data: u64) -> i32 { 0i32 }
+
+/// A copy of a descriptor, ours to close (F_DUPFD_CLOEXEC, from 3); -1 when there is none.
+fn dev_dup(fd: i32) -> i32 needs { DevC } { DevC.fcntl(fd, 1030, 3u64) }
+
+/// The bytes behind a descriptor (lseek to the end), -1 when it has no end.
+fn dev_size(fd: i32) -> i64 needs { DevC } { DevC.lseek(fd, 0i64, 2) }
+
+/// Whether it is a buffer of the graphics stack: its file system's mark is DMA_BUF_MAGIC.
+fn dev_is_dmabuf(fd: i32) -> bool needs { DevC, std.Unsafe } {
+    // struct statfs is 120 bytes, f_type first
+    let out = DevC.alloc(1, 256)
+    let ok = DevC.fstatfs(fd, out) == 0
+    let p: std.ffi.Ptr<u64> = std.ffi.Ptr.from_raw(out)
+    let magic = p.read()
+    DevC.release(out)
+    ok && magic == 1145913666u64
+}
+
+/// A new file holding `data` that nobody can change any more; -1 when it cannot be made.
+fn dev_table(data: [u8]) -> i32 needs { DevC } {
+    // MFD_CLOEXEC | MFD_ALLOW_SEALING
+    let fd = DevC.memfd(c"host-table", 3u32)
+    if fd < 0 { return -1i32 }
+    if DevC.put(fd, data, data.len()) != data.len().to_i64() {
+        let _ = DevC.shut(fd)
+        return -1i32
+    }
+    // F_ADD_SEALS: no more seals, shrinking, growing or writing
+    let _ = DevC.fcntl(fd, 1033, 15u64)
+    fd
+}
+
+/// Whether reading would not wait now (POLLIN).
+fn dev_readable(fd: i32) -> bool needs { DevC } {
+    let fds: Vec<u64> = [fd.to_u32().to_u64() + (1u64 << 32)]
+    DevC.poll_one(mut fds, 1u64, 0) > 0 && fds[0] >> 48 != 0
+}
+
+/// The render node, when it takes timeline sync objects; -1 else.
+fn dev_drm_open(path: str) -> i32 needs { DevC, std.Unsafe } {
+    let bytes: [u8] = path
+    let c = DevC.alloc(bytes.len() + 1, 1)
+    let _ = DevC.copy_path(c, bytes, bytes.len())
+    // O_RDWR | O_CLOEXEC
+    let fd = DevC.open(c, 524290, 0u64)
+    DevC.release(c)
+    if fd < 0 { return -1i32 }
+    // DRM_CAP_SYNCOBJ_TIMELINE
+    let value: u64 = 0
+    if DevC.get_cap(fd, 20u64, mut value) != 0 || value == 0 {
+        let _ = DevC.shut(fd)
+        return -1i32
+    }
+    fd
+}
+
+/// Our handle of the sync object behind `fd`, 0 when it is none.
+fn dev_timeline(drm: i32, fd: i32) -> u32 needs { DevC } {
+    let handle: u32 = 0
+    if DevC.fd_to_handle(drm, fd, mut handle) != 0 { return 0u32 }
+    handle
+}
+
+fn dev_timeline_copy(drm: i32, handle: u32) -> u32 needs { DevC } {
+    let fd: i32 = -1i32
+    if DevC.handle_to_fd(drm, handle, mut fd) != 0 { return 0u32 }
+    let copy = dev_timeline(drm, fd)
+    let _ = DevC.shut(fd)
+    copy
+}
+
+fn dev_signal(drm: i32, handle: u32, point: u64) needs { DevC } {
+    let handles: Vec<u32> = [handle]
+    let points: Vec<u64> = [point]
+    let _ = DevC.syncobj_signal(drm, mut handles, mut points, 1u32)
+}
+
+/// A descriptor that becomes readable when the point is signalled; -1 when it cannot be had.
+fn dev_point_fd(drm: i32, handle: u32, point: u64) -> i32 needs { DevC } {
+    // EFD_CLOEXEC | EFD_NONBLOCK
+    let fd = DevC.eventfd(0u32, 526336)
+    if fd < 0 { return -1i32 }
+    if DevC.syncobj_eventfd(drm, handle, point, fd, 0u32) != 0 {
+        let _ = DevC.shut(fd)
+        return -1i32
+    }
+    fd
+}

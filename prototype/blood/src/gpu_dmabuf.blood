@@ -1,0 +1,423 @@
+/// Pictures apps keep on the card (dmabuf): what the card takes of them, their import without a copy as images
+/// with the app's own layout (DRM format modifier), and handing them back and forth between the app and us.
+/// Every frame that shows one takes it from the foreign queue and gives it back after, so that once the frame is
+/// done nothing of ours holds it. One plane, RGB: what `formats` offers.
+/// https://registry.khronos.org/vulkan/specs/latest/man/html/VkImageDrmFormatModifierExplicitCreateInfoEXT.html
+namespace desk.ffi
+
+pub service Imports {
+    /// What the card takes of apps' pictures, or none when it cannot take any.
+    fn card(g: u64) -> Option<host.api.Card>
+    /// Shows the app's buffer as picture `key`, imported when first seen. False when the card cannot.
+    fn show(g: u64, key: u64, buffer: host.api.Buffer) -> bool
+    /// Frees what was made of buffers that are gone.
+    fn forget(g: u64, ids: [u64])
+    /// Waits for the last frame: no replaced picture is read after this.
+    fn settle(g: u64)
+}
+
+pub layer Imports.Vulkan: Imports needs { Vk, VkDmabuf, Mem, std.sys.Stdio, std.Unsafe } {
+    fn card(g: u64) -> Option<host.api.Card> {
+        let .Some(c) = std.hot.try_box_take<Card>(g) else { return .None }
+        let out = c.dmabuf_card()
+        let _ = std.hot.try_box_put(g, move c)
+        out
+    }
+    fn show(g: u64, key: u64, buffer: host.api.Buffer) -> bool {
+        let .Some(c) = std.hot.try_box_take<Card>(g) else { return false }
+        let a = c.app_layer()
+        let ok = c.show_import(mut a, key, buffer)
+        c.apps = .Some(move a)
+        let _ = std.hot.try_box_put(g, move c)
+        ok
+    }
+    fn forget(g: u64, ids: [u64]) {
+        let .Some(c) = std.hot.try_box_take<Card>(g) else { return }
+        let a = c.app_layer()
+        c.idle()
+        for id in ids { c.drop_import(mut a, id) }
+        c.apps = .Some(move a)
+        let _ = std.hot.try_box_put(g, move c)
+    }
+    fn settle(g: u64) {
+        let .Some(c) = std.hot.try_box_take<Card>(g) else { return }
+        c.idle()
+        let _ = std.hot.try_box_put(g, move c)
+    }
+}
+
+extern service VkDmabuf {
+    fn extensions(physical: u64, layer: u64, mut count: u32, out: u64) -> i32 = "vkEnumerateDeviceExtensionProperties"
+    fn properties2(physical: u64, out: u64) = "vkGetPhysicalDeviceProperties2"
+    fn format_properties2(physical: u64, format: u32, out: u64) = "vkGetPhysicalDeviceFormatProperties2"
+    fn image_format_properties2(physical: u64, info: u64, out: u64) -> i32 = "vkGetPhysicalDeviceImageFormatProperties2"
+    fn device_proc(device: u64, name: std.ffi.CStr) -> u64 = "vkGetDeviceProcAddr"
+    @indirect fn fd_properties(function: u64, device: u64, handle_type: u32, fd: i32, out: u64) -> i32
+    fn fcntl(fd: i32, cmd: i32, ...arg: u64) -> i32 = "fcntl"
+    fn shut(fd: i32) -> i32 = "close"
+    fn same(a: u64, b: u64) -> i32 = "strcmp"
+}
+
+/// VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT and VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT.
+const DMA_BUF: u32 = 512
+const MODIFIER_TILING: u32 = 1000158000
+/// VK_QUEUE_FAMILY_FOREIGN_EXT.
+const FOREIGN: u32 = 4294967293
+
+/// The DRM formats offered: code, Vulkan format, whether the fourth channel is unused.
+/// include/uapi/drm/drm_fourcc.h
+const FORMATS: [(u32, u32, bool); 8] = [
+    // AR24 XR24 (b g r a), AB24 XB24 (r g b a), 10 bits: AR30 XR30 AB30 XB30
+    (875713089u32, 44u32, false), (875713112u32, 44u32, true), (875708993u32, 37u32, false), (875709016u32, 37u32, true)
+    (808669761u32, 58u32, false), (808669784u32, 58u32, true), (808665665u32, 64u32, false), (808665688u32, 64u32, true)
+]
+
+@derive(Copy)
+struct Import { id: u64, image: u64, memory: u64, view: u64, set: u64 }
+
+/// What the app layer holds of imports: the buffers imported, which picture shows which, and descriptor sets.
+struct Imported {
+    pool: u64 = 0
+    spare: Vec<u64> = []
+    all: Vec<Import> = []
+    /// (picture key, buffer)
+    shown: Vec<(u64, u64)> = []
+}
+
+/// Every buffer the host may hold for 64 apps (its MAX_HELD each).
+const IMPORT_SETS: u32 = 16384
+
+/// The device extensions to enable: the swapchain for a window, and those of dmabuf import when the card has
+/// them all. (the list's address in the pad, its length, whether dmabuf is in)
+fn device_extensions(pad: u64, physical: u64, windowed: bool) -> (u64, u32, bool) needs { VkDmabuf, Mem, std.Unsafe } {
+    let wanted: [std.ffi.CStr; 5] = [
+        c"VK_KHR_external_memory_fd", c"VK_EXT_external_memory_dma_buf", c"VK_EXT_image_drm_format_modifier"
+        c"VK_EXT_queue_family_foreign", c"VK_EXT_physical_device_drm"
+    ]
+    let count: u32 = 0
+    let _ = VkDmabuf.extensions(physical, 0, mut count, 0)
+    // VkExtensionProperties: 256 bytes of name and a version
+    let list = Mem.calloc(count.to_u64() + 1, 260)
+    let _ = VkDmabuf.extensions(physical, 0, mut count, list)
+    let all = true
+    for name in wanted {
+        let found = false
+        for i in 0..count.to_u64() { if VkDmabuf.same(list + i * 260, name.as_ptr()) == 0 { found = true } }
+        if !found { all = false }
+    }
+    Mem.free(list)
+    let names = space(pad, 6 * 8)
+    let entry: std.ffi.MutPtr<u64> = std.ffi.MutPtr.from_raw(names)
+    let n: u32 = 0
+    if windowed {
+        entry.write_at(0, c"VK_KHR_swapchain".as_ptr())
+        n = 1
+    }
+    if all {
+        for name in wanted {
+            entry.write_at(n.to_u64(), name.as_ptr())
+            n += 1
+        }
+    }
+    (names, n, all)
+}
+
+/// The card's device number, its render node and the format and modifier pairs it samples from a dmabuf.
+fn Card.dmabuf_card(c: Card) -> Option<host.api.Card> needs { Vk, VkDmabuf, Mem, std.Unsafe } {
+    if !c.dmabuf { return .None }
+    reset(c.pad)
+    let drm = keep(c.pad, DrmProperties { sType: 1000353000, pNext: 0, hasPrimary: 0, hasRender: 0, primaryMajor: 0, primaryMinor: 0, renderMajor: 0, renderMinor: 0 })
+    // VkPhysicalDeviceProperties2: sType, pNext, VkPhysicalDeviceProperties (824 bytes)
+    let properties = space(c.pad, 840)
+    write_u32(properties, 1000059001)
+    write_u64(properties + 8, drm)
+    VkDmabuf.properties2(c.physical, properties)
+    let p: std.ffi.Ptr<DrmProperties> = std.ffi.Ptr.from_raw(drm)
+    let found = p.read()
+    if found.hasRender == 0 { return .None }
+    let major = found.renderMajor.to_u64()
+    let minor = found.renderMinor.to_u64()
+    // glibc's makedev
+    let device = ((major & 4095) << 8) | ((major >> 12) << 44) | (minor & 255) | ((minor >> 8) << 20)
+    let formats: Vec<host.api.Format> = []
+    for f in FORMATS {
+        for m in c.modifiers(f.1) { formats.push(host.api.Format { fourcc: f.0, modifier: m, planes: 1 }) }
+    }
+    if formats.is_empty() { return .None }
+    .Some(host.api.Card { device, node: "/dev/dri/renderD$minor", formats })
+}
+
+/// The modifiers of one plane with which the card imports and samples a picture of `format`.
+fn Card.modifiers(c: Card, format: u32) -> Vec<u64> needs { VkDmabuf, Mem, std.Unsafe } {
+    let out: Vec<u64> = []
+    reset(c.pad)
+    let listed = keep(c.pad, ModifierList { sType: 1000158000, pNext: 0, drmFormatModifierCount: 0, pDrmFormatModifierProperties: 0 })
+    // VkFormatProperties2: sType, pNext, three flag words
+    let format2 = space(c.pad, 32)
+    write_u32(format2, 1000059002)
+    write_u64(format2 + 8, listed)
+    VkDmabuf.format_properties2(c.physical, format, format2)
+    let l: std.ffi.MutPtr<ModifierList> = std.ffi.MutPtr.from_raw(listed)
+    let list = l.read()
+    let count = std.num.min(list.drmFormatModifierCount, 256u32)
+    // VkDrmFormatModifierPropertiesEXT: the modifier, its planes, its features
+    let entries = Mem.calloc(count.to_u64() + 1, 16)
+    l.write(ModifierList { drmFormatModifierCount: count, pDrmFormatModifierProperties: entries, ..list })
+    VkDmabuf.format_properties2(c.physical, format, format2)
+    for i in 0..count.to_u64() {
+        let modifier = read_u64(entries + i * 16)
+        let planes = read_u32(entries + i * 16 + 8)
+        let features = read_u32(entries + i * 16 + 12)
+        // SAMPLED_IMAGE and SAMPLED_IMAGE_FILTER_LINEAR
+        if planes == 1 && features & 4097 == 4097 && c.importable(format, modifier) { out.push(modifier) }
+    }
+    Mem.free(entries)
+    out
+}
+
+/// Whether an image of this format and modifier can be made over imported memory.
+fn Card.importable(c: Card, format: u32, modifier: u64) -> bool needs { VkDmabuf, Mem, std.Unsafe } {
+    reset(c.pad)
+    let by_modifier = keep(c.pad, ModifierInfo { sType: 1000158002, pNext: 0, drmFormatModifier: modifier, sharingMode: 0, queueFamilyIndexCount: 0, pQueueFamilyIndices: 0 })
+    let external = keep(c.pad, ExternalFormatInfo { sType: 1000071000, pNext: by_modifier, handleType: DMA_BUF })
+    // a 2D image, sampled
+    let info = keep(c.pad, ImageFormatInfo { sType: 1000059004, pNext: external, format, r#type: 1, tiling: MODIFIER_TILING, usage: 4, flags: 0 })
+    let features = keep(c.pad, ExternalFormatProperties { sType: 1000071001, pNext: 0, externalMemoryFeatures: 0, exportFromImportedHandleTypes: 0, compatibleHandleTypes: 0 })
+    // VkImageFormatProperties2: sType, pNext, 32 bytes
+    let out = space(c.pad, 48)
+    write_u32(out, 1000059003)
+    write_u64(out + 8, features)
+    if VkDmabuf.image_format_properties2(c.physical, info, out) != 0 { return false }
+    // IMPORTABLE
+    read_u32(features + 16) & 4 != 0
+}
+
+fn vk_format(fourcc: u32) -> Option<(u32, bool)> {
+    for f in FORMATS { if f.0 == fourcc { return .Some((f.1, f.2)) } }
+    .None
+}
+
+fn Card.show_import(mut c: Card, mut a: AppLayer, key: u64, b: host.api.Buffer) -> bool needs { Vk, VkDmabuf, Mem, std.sys.Stdio, std.Unsafe } {
+    let have = false
+    for i in a.imported.all { if i.id == b.id { have = true } }
+    if !have && !c.import(mut a, b) { return false }
+    // a picture of our own under this key goes: the app's memory is shown now
+    for i in 0..a.slots.len() {
+        if a.slots[i].key == key {
+            c.idle()
+            c.free_slot(mut a, i)
+        }
+    }
+    for i in 0..a.imported.shown.len() {
+        if a.imported.shown[i].0 == key {
+            a.imported.shown[i] = (key, b.id)
+            return true
+        }
+    }
+    a.imported.shown.push((key, b.id))
+    true
+}
+
+/// The descriptor set that shows buffer `id`, or 0.
+fn AppLayer.import_set(a: AppLayer, key: u64) -> u64 {
+    for s in a.imported.shown {
+        if s.0 == key { for i in a.imported.all { if i.id == s.1 { return i.set } } }
+    }
+    0
+}
+
+/// An image over the app's memory, its view and descriptor set. Everything made is taken back when a step fails.
+fn Card.import(mut c: Card, mut a: AppLayer, b: host.api.Buffer) -> bool needs { Vk, VkDmabuf, Mem, std.sys.Stdio, std.Unsafe } {
+    let .Some(format) = vk_format(b.fourcc) else { return false }
+    reset(c.pad)
+    let plane = keep(c.pad, SubresourceLayout { offset: b.offset.to_u64(), size: 0, rowPitch: b.stride.to_u64(), arrayPitch: 0, depthPitch: 0 })
+    let layout = keep(c.pad, ModifierExplicit { sType: 1000158004, pNext: 0, drmFormatModifier: b.modifier, drmFormatModifierPlaneCount: 1, pPlaneLayouts: plane })
+    let external = keep(c.pad, ExternalImage { sType: 1000072001, pNext: layout, handleTypes: DMA_BUF })
+    // sampled (4), in the layout the modifier says
+    let info = keep(c.pad, ImageCreateInfo {
+        sType: 14, pNext: external, flags: 0, imageType: 1, format: format.0, extent: [b.w, b.h, 1], mipLevels: 1, arrayLayers: 1
+        samples: 1, tiling: MODIFIER_TILING, usage: 4, sharingMode: 0, queueFamilyIndexCount: 0, pQueueFamilyIndices: 0, initialLayout: UNDEFINED
+    })
+    let image: u64 = 0
+    if Vk.create_image(c.device, info, 0, mut image) != 0 { return false }
+    let out = space(c.pad, 24)
+    Vk.image_requirements(c.device, image, out)
+    let p: std.ffi.Ptr<MemoryRequirements> = std.ffi.Ptr.from_raw(out)
+    let needed = p.read()
+    // the image may not reach past the app's memory: the card would fault on it
+    let types: u32 = 0
+    if needed.size <= b.size {
+        let of_fd = keep(c.pad, FdProperties { sType: 1000074001, pNext: 0, memoryTypeBits: 0 })
+        let function = VkDmabuf.device_proc(c.device, c"vkGetMemoryFdPropertiesKHR")
+        if VkDmabuf.fd_properties(function, c.device, DMA_BUF, b.fd, of_fd) == 0 {
+            types = needed.memoryTypeBits & read_u32(of_fd + 16)
+        }
+    }
+    if types == 0 {
+        Vk.destroy_image(c.device, image, 0)
+        return false
+    }
+    let kind: u32 = 0
+    while (types >> kind) & 1 == 0 { kind += 1 }
+    // a copy of the descriptor, which the allocation takes (F_DUPFD_CLOEXEC)
+    let fd = VkDmabuf.fcntl(b.fd, 1030, 3u64)
+    if fd < 0 {
+        Vk.destroy_image(c.device, image, 0)
+        return false
+    }
+    let dedicated = keep(c.pad, DedicatedAllocate { sType: 1000127001, pNext: 0, image, buffer: 0 })
+    let import = keep(c.pad, ImportFd { sType: 1000074000, pNext: dedicated, handleType: DMA_BUF, fd })
+    let allocate = keep(c.pad, MemoryAllocateInfo { sType: 5, pNext: import, allocationSize: needed.size, memoryTypeIndex: kind })
+    let memory: u64 = 0
+    if Vk.allocate_memory(c.device, allocate, 0, mut memory) != 0 {
+        let _ = VkDmabuf.shut(fd)
+        Vk.destroy_image(c.device, image, 0)
+        return false
+    }
+    if Vk.bind_image_memory(c.device, image, memory, 0) != 0 {
+        Vk.destroy_image(c.device, image, 0)
+        Vk.free_memory(c.device, memory, 0)
+        return false
+    }
+    // an unused fourth channel reads as one (VK_COMPONENT_SWIZZLE_ONE)
+    let alpha: u32 = if format.1 { 2 } else { 0 }
+    let viewed = keep(c.pad, ImageViewCreateInfo {
+        sType: 15, pNext: 0, flags: 0, image, viewType: 1, format: format.0, components: [0, 0, 0, alpha]
+        subresourceRange: SubresourceRange { aspectMask: COLOUR, baseMipLevel: 0, levelCount: 1, baseArrayLayer: 0, layerCount: 1 }
+    })
+    let view: u64 = 0
+    check(Vk.create_view(c.device, viewed, 0, mut view), "vkCreateImageView")
+    let set = c.import_set_new(mut a)
+    if set == 0 {
+        Vk.destroy_view(c.device, view, 0)
+        Vk.destroy_image(c.device, image, 0)
+        Vk.free_memory(c.device, memory, 0)
+        return false
+    }
+    c.point_set(set, view)
+    a.imported.all.push(Import { id: b.id, image, memory, view, set })
+    true
+}
+
+/// Points a set at an imported view, in the layout it is shown in.
+fn Card.point_set(c: Card, set: u64, view: u64) needs { Vk, Mem, std.Unsafe } {
+    reset(c.pad)
+    let sampler = keep(c.pad, DescriptorImageInfo { sampler: c.sampler, imageView: 0, imageLayout: UNDEFINED })
+    let image = keep(c.pad, DescriptorImageInfo { sampler: 0, imageView: view, imageLayout: GENERAL })
+    let writes = keep(c.pad, [
+        WriteDescriptorSet { sType: 35, pNext: 0, dstSet: set, dstBinding: 0, dstArrayElement: 0, descriptorCount: 1, descriptorType: 2, pImageInfo: image, pBufferInfo: 0, pTexelBufferView: 0 }
+        WriteDescriptorSet { sType: 35, pNext: 0, dstSet: set, dstBinding: 1, dstArrayElement: 0, descriptorCount: 1, descriptorType: 0, pImageInfo: sampler, pBufferInfo: 0, pTexelBufferView: 0 }
+    ])
+    Vk.update_sets(c.device, 2, writes, 0, 0)
+}
+
+fn Card.import_set_new(c: Card, mut a: AppLayer) -> u64 needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
+    if a.imported.spare.len() > 0 {
+        let at = a.imported.spare.len() - 1
+        let set = a.imported.spare[at]
+        a.imported.spare.truncate(at)
+        return set
+    }
+    if a.imported.all.len() >= IMPORT_SETS.to_u64() { return 0 }
+    if a.imported.pool == 0 {
+        reset(c.pad)
+        let sizes = keep(c.pad, [DescriptorPoolSize { r#type: 2, descriptorCount: IMPORT_SETS }, DescriptorPoolSize { r#type: 0, descriptorCount: IMPORT_SETS }])
+        let pooled = keep(c.pad, DescriptorPoolCreateInfo { sType: 33, pNext: 0, flags: 0, maxSets: IMPORT_SETS, poolSizeCount: 2, pPoolSizes: sizes })
+        check(Vk.create_descriptor_pool(c.device, pooled, 0, mut a.imported.pool), "vkCreateDescriptorPool")
+    }
+    reset(c.pad)
+    let layouts = keep(c.pad, [a.set_layout])
+    let allocate = keep(c.pad, SetAllocateInfo { sType: 34, pNext: 0, descriptorPool: a.imported.pool, descriptorSetCount: 1, pSetLayouts: layouts })
+    let set: u64 = 0
+    check(Vk.allocate_sets(c.device, allocate, mut set), "vkAllocateDescriptorSets")
+    set
+}
+
+fn Card.drop_import(c: Card, mut a: AppLayer, id: u64) needs { Vk } {
+    for i in a.imported.all {
+        if i.id != id { continue }
+        Vk.destroy_view(c.device, i.view, 0)
+        Vk.destroy_image(c.device, i.image, 0)
+        Vk.free_memory(c.device, i.memory, 0)
+        a.imported.spare.push(i.set)
+    }
+    a.imported.all.retain { i => i.id != id }
+    a.imported.shown.retain { s => s.1 != id }
+}
+
+fn Card.drop_imports(c: Card, mut a: AppLayer) needs { Vk } {
+    let ids = a.imported.all.map { i => i.id }
+    for id in ids { c.drop_import(mut a, id) }
+    if a.imported.pool != 0 { Vk.destroy_descriptor_pool(c.device, a.imported.pool, 0) }
+}
+
+/// Takes every shown import from the app (`take`, before the pass) or gives it back (after).
+fn Card.lend_imports(c: Card, take: bool) needs { Vk, Mem, std.Unsafe } {
+    let .Some(a) = c.apps else { return }
+    let drawn: Vec<u64> = []
+    for held in a.imported.shown {
+        for s in a.shows {
+            if held.0 != s.key { continue }
+            if !drawn.contains(held.1) { drawn.push(held.1) }
+            break
+        }
+    }
+    for i in a.imported.all {
+        if !drawn.contains(i.id) { continue }
+        reset(c.pad)
+        // FRAGMENT_SHADER (128) and SHADER_SAMPLED_READ (1 << 32); the other side of a transfer is ignored. The
+        // app leaves and finds its picture in GENERAL
+        let barrier = keep(c.pad, ImageBarrier {
+            sType: 1000314002, pNext: 0
+            srcStageMask: if take { 0u64 } else { 128u64 }, srcAccessMask: 0
+            dstStageMask: if take { 128u64 } else { 0u64 }, dstAccessMask: if take { 4294967296u64 } else { 0u64 }
+            oldLayout: GENERAL, newLayout: GENERAL
+            srcQueueFamilyIndex: if take { FOREIGN } else { c.family }, dstQueueFamilyIndex: if take { c.family } else { FOREIGN }
+            image: i.image, subresourceRange: SubresourceRange { aspectMask: COLOUR, baseMipLevel: 0, levelCount: 1, baseArrayLayer: 0, layerCount: 1 }
+        })
+        c.dependency(0, 0, 1, barrier)
+    }
+}
+
+fn write_u32(at: u64, v: u32) needs { std.Unsafe } {
+    let p: std.ffi.MutPtr<u32> = std.ffi.MutPtr.from_raw(at)
+    p.write(v)
+}
+
+// Vulkan's structures, as vk.blood's.
+
+@repr(C) @derive(abi.C, Copy)
+struct DrmProperties { sType: u32, pNext: u64, hasPrimary: u32, hasRender: u32, primaryMajor: i64, primaryMinor: i64, renderMajor: i64, renderMinor: i64 }
+
+@repr(C) @derive(abi.C, Copy)
+struct ModifierList { sType: u32, pNext: u64, drmFormatModifierCount: u32, pDrmFormatModifierProperties: u64 }
+
+@repr(C) @derive(abi.C, Copy)
+struct ModifierInfo { sType: u32, pNext: u64, drmFormatModifier: u64, sharingMode: u32, queueFamilyIndexCount: u32, pQueueFamilyIndices: u64 }
+
+@repr(C) @derive(abi.C, Copy)
+struct ExternalFormatInfo { sType: u32, pNext: u64, handleType: u32 }
+
+@repr(C) @derive(abi.C, Copy)
+struct ExternalFormatProperties { sType: u32, pNext: u64, externalMemoryFeatures: u32, exportFromImportedHandleTypes: u32, compatibleHandleTypes: u32 }
+
+@repr(C) @derive(abi.C, Copy)
+struct ImageFormatInfo { sType: u32, pNext: u64, format: u32, r#type: u32, tiling: u32, usage: u32, flags: u32 }
+
+@repr(C) @derive(abi.C, Copy)
+struct ExternalImage { sType: u32, pNext: u64, handleTypes: u32 }
+
+@repr(C) @derive(abi.C, Copy)
+struct SubresourceLayout { offset: u64, size: u64, rowPitch: u64, arrayPitch: u64, depthPitch: u64 }
+
+@repr(C) @derive(abi.C, Copy)
+struct ModifierExplicit { sType: u32, pNext: u64, drmFormatModifier: u64, drmFormatModifierPlaneCount: u32, pPlaneLayouts: u64 }
+
+@repr(C) @derive(abi.C, Copy)
+struct FdProperties { sType: u32, pNext: u64, memoryTypeBits: u32 }
+
+@repr(C) @derive(abi.C, Copy)
+struct ImportFd { sType: u32, pNext: u64, handleType: u32, fd: i32 }
+
+@repr(C) @derive(abi.C, Copy)
+struct DedicatedAllocate { sType: u32, pNext: u64, image: u64, buffer: u64 }

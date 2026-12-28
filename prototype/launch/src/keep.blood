@@ -1,0 +1,404 @@
+/// The session keeper: every terminal we start runs its shell in a tmux server of its own, so that the shell
+/// outlives us and can be reached from elsewhere. This puts that into the terminal's command line, and keeps a
+/// note of each shell, `<name>.<pid of its owner>` beside its socket `<name>.sock`:
+///
+///     x y w h     where the desk last had it (w 0: nowhere yet)
+///     desktop id
+///     title
+///     the terminal, as a shell reads it
+namespace launch
+
+/// The settings the keeper's servers run with, never the person's own: no status line, no prefix, the wheel over
+/// the whole history, and what a program asks of a terminal passed on where tmux can.
+const CONF: [str; 42] = [
+    "set -g status off"
+    "set -g prefix None"
+    "set -g prefix2 None"
+    "unbind -a -T prefix"
+    "unbind -a -T copy-mode"
+    "unbind -n MouseDown2Pane"
+    "unbind -n MouseDown3Pane"
+    "unbind -n M-MouseDown3Pane"
+    "unbind -n M-MouseDrag1Pane"
+    "unbind -n C-MouseDrag1Pane"
+    "set -s escape-time 0"
+    "set -g mode-keys emacs"
+    "set -g default-terminal tmux-256color"
+    "set -as terminal-features \",*:RGB:hyperlinks:sixel:clipboard:title:usstyle:extkeys:focus:strikethrough:overline:cstyle:ccolour:progressbar:sync\""
+    // the mouse is tmux's, so a terminal would show an arrow over the text: it is asked for the beam
+    "set -as terminal-overrides ',*:smcup=\\E[?1049h\\E[22;0;0t\\E]22;text\\E\\\\'"
+    "set -g set-titles on"
+    "set -g set-titles-string \"#{?#{==:#{pane_title},#{host}},,#{pane_title}}\""
+    "set -g allow-passthrough on"
+    "set -g focus-events on"
+    "set -g window-size latest"
+    "set -s set-clipboard on"
+    // Shift+Enter and the like as a terminal sends them
+    "set -s extended-keys always"
+    "set -s extended-keys-format xterm"
+    "set -s user-keys[0] \"\\010\""
+    "bind -n User0 send-keys -H 08"
+    "bind -n S-Enter send-keys -l \"\\e[13;2u\""
+    "bind -n M-S-Enter send-keys -l \"\\e[13;4u\""
+    // the wheel and a drag: tmux has the whole history, the terminal only what was on its screen
+    "set -g mouse on"
+    "set -g history-limit 10000"
+    "set -g word-separators \",|`:\\\"'()[]{}<> \""
+    "bind -n WheelUpPane if -F \"#{||:#{pane_in_mode},#{mouse_any_flag}}\" { send -M } { if -F \"#{alternate_on}\" { send -N 3 Up } { copy-mode -eH ; send -X -N 5 scroll-up } }"
+    "bind -n WheelDownPane if -F \"#{||:#{pane_in_mode},#{mouse_any_flag}}\" { send -M } { if -F \"#{alternate_on}\" { send -N 3 Down } }"
+    "bind -n S-PPage if -F \"#{alternate_on}\" { send S-PPage } { copy-mode -eHu }"
+    "bind -T copy-mode WheelUpPane send -X -N 5 scroll-up"
+    "bind -T copy-mode WheelDownPane send -X -N 5 scroll-down"
+    "bind -T copy-mode S-PPage send -X halfpage-up; bind -T copy-mode S-NPage send -X halfpage-down"
+    "bind -T copy-mode MouseDown1Pane send -X clear-selection; bind -T copy-mode MouseUp1Pane if -F 0 \"\""
+    "bind -T copy-mode MouseDrag1Pane send -X begin-selection"
+    "bind -T copy-mode MouseDragEnd1Pane if -F \"#{scroll_position}\" { send -X copy-pipe-no-clear } { send -X copy-pipe-and-cancel }"
+    "bind -T copy-mode DoubleClick1Pane send -X select-word \\; send -X copy-pipe-no-clear"
+    "bind -T copy-mode TripleClick1Pane send -X select-line \\; send -X copy-pipe-no-clear"
+    // any other key: back to the shell, with that key
+    "bind -T copy-mode Any send -X cancel \\; send-keys"
+]
+
+/// The longest folder a tmux socket's path (107 bytes at most) is made in.
+const LONGEST: u64 = 80
+
+/// What the workspace knows of one kept shell.
+pub struct Shell {
+    name: str
+    /// The process of the terminal that shows it.
+    pid: i32
+    id: str
+    title: str
+    /// The terminal's command line up to the command it runs, as a shell reads it.
+    terminal: str
+    /// x, y, width, height; width 0 while not known.
+    place: [i64; 4] = [0; 4]
+}
+
+pub struct Keeper {
+    /// The sockets' folder; "" when shells are not kept.
+    dir: str = ""
+    conf: str = ""
+    tmux: str = ""
+    me: i32 = 0
+    made: u64 = 0
+    /// Off keeps those there are and starts no more.
+    on: bool = true
+    shells: Vec<Shell> = []
+}
+
+/// A word as a shell reads back: in single quotes unless it needs none.
+fn quoted(word: str) -> str {
+    let plain = !word.is_empty()
+    for c in word.chars() {
+        let n: u32 = c | 0u32
+        if !((n >= 'a' && n <= 'z') || (n >= 'A' && n <= 'Z') || (n >= '0' && n <= '9') || c == '-' || c == '_' || c == '.' || c == '/' || c == '=' || c == ':' || c == ',' || c == '+') { plain = false }
+    }
+    if plain { return word.clone() }
+    "'${std.text.join(std.text.split(word, "'").map { s => s.clone() }, "'\\''")}'"
+}
+
+/// What a raw shell word says, its quotes taken away.
+fn unquoted(word: str) -> str {
+    let out: str = ""
+    for c in word.chars() {
+        if c != '"' && c != '\'' && c != '\\' { std.text.push_char(mut out, c) }
+    }
+    out
+}
+
+/// The words of a shell line, quotes and all. None when it is more than one plain command, or a quote is open:
+/// then it is the shell's alone to read.
+pub fn shell_words(line: str) -> Option<Vec<str>> {
+    let out: Vec<str> = []
+    let word: str = ""
+    let quote: u32 = 0
+    let escaped = false
+    for ch in line.chars() {
+        let c: u32 = ch | 0u32
+        if escaped {
+            escaped = false
+        } else if c == '\\' && quote != '\'' {
+            escaped = true
+        } else if quote != 0 {
+            if c == quote { quote = 0 }
+        } else if c == '"' || c == '\'' {
+            quote = c
+        } else if c == ' ' || c == '\t' {
+            if !word.is_empty() { out.push(move word) }
+            word = ""
+            continue
+        } else if c == ';' || c == '|' || c == '&' || c == '<' || c == '>' || c == '(' || c == ')' || c == '`' || c == '\n' {
+            return .None
+        }
+        std.text.push_char(mut word, ch)
+    }
+    if quote != 0 || escaped { return .None }
+    if !word.is_empty() { out.push(move word) }
+    .Some(out)
+}
+
+fn one_of(word: str, list: [str]) -> bool {
+    for item in list {
+        if item == word { return true }
+    }
+    false
+}
+
+/// Options of foot and kitty whose value is the next word.
+const VALUED: [str; 26] = [
+    "-c", "--config", "-o", "--override", "-f", "--font", "-t", "--term", "-T", "--title", "-a", "--app-id"
+    "-w", "--window-size-pixels", "-W", "--window-size-chars", "-D", "--working-directory", "-d", "--log-level"
+    "--toplevel-tag", "--directory", "--class", "--name", "--session", "--listen-on"
+]
+
+/// Options that make the program something else than a window with a shell.
+const NO_WINDOW: [str; 8] = ["-s", "--server", "-v", "--version", "-h", "--help", "-C", "--check-config"]
+
+/// For a terminal's command line: where the command it is to run begins (the number of words when it names
+/// none), and how many words mark it (`-e`, `--`). None for what is no terminal we know.
+pub fn command_at(words: [str]) -> Option<(u64, u64)> {
+    if words.is_empty() { return .None }
+    let path: str = words[0].clone()
+    let parts = std.text.split(path, "/")
+    let program: str = parts[parts.len() - 1].clone()
+    // foot and kitty take the first word that is no option; the others only what follows -e
+    let positional = program == "foot" || program == "kitty"
+    let listed = program == "xdg-terminal-exec"
+    if !positional && !listed && program != "alacritty" && program != "ghostty" { return .None }
+    let i: u64 = 1
+    while i < words.len() {
+        let w: str = words[i].clone()
+        if w == "-e" || w == "--" || w == "--command" { return .Some((i, 1u64)) }
+        if (positional && one_of(w, NO_WINDOW)) || w.starts_with("+") || (program == "alacritty" && (w == "msg" || w == "migrate")) { return .None }
+        if (positional || listed) && !w.starts_with("-") { return .Some((i, 0u64)) }
+        i += if positional && one_of(w, VALUED) { 2u64 } else { 1u64 }
+    }
+    .Some((words.len(), 0u64))
+}
+
+/// tmux takes a `;` at the end of an argument for the end of a command, unless a `\` stands before it.
+fn no_end(word: str) -> str {
+    let n = word.len()
+    if n == 0 { return word.clone() }
+    // a quote of the shell's may close after it
+    let at = if (word.byte(n - 1) == '\'' || word.byte(n - 1) == '"') && n > 1 { n - 2 } else { n - 1 }
+    if word.byte(at) != ';' || (at > 0 && word.byte(at - 1) == '\\') { return word.clone() }
+    "${word[0..at]}\\${word[at..n]}"
+}
+
+fn Keeper.socket(k: Keeper, name: str) -> str { "${k.dir}/$name.sock" }
+
+fn Keeper.note_path(k: Keeper, name: str) -> str { "${k.dir}/$name.${k.me}" }
+
+fn Keeper.client(k: Keeper, name: str) -> Vec<str> { [k.tmux.clone(), "-S", k.socket(name), "-f", k.conf.clone()] }
+
+fn Keeper.write(k: Keeper, s: Shell) needs { std.sys.Fs } {
+    let text = "${s.place[0]} ${s.place[1]} ${s.place[2]} ${s.place[3]}\n${s.id}\n${s.title}\n${s.terminal}\n"
+    // unwritten: the shell goes on, and the next workspace does not know of it
+    let _ = written(k.note_path(s.name), text)
+}
+
+fn written(path: str, text: str) -> bool needs { std.sys.Fs } {
+    std.sys.Fs.write(path, std.bytes.of_str(text)) catch { std.sys.IoError { .. } => { return false } }
+    true
+}
+
+/// Removes a file; false when it was not there, or cannot be.
+fn gone(path: str) -> bool needs { std.sys.Fs } {
+    std.sys.Fs.remove(path) catch { std.sys.IoError { .. } => { return false } }
+    true
+}
+
+/// The name of a process that runs.
+fn comm(pid: str) -> Option<str> needs { std.sys.Fs } {
+    let name: str = std.sys.Fs.read_text("/proc/$pid/comm") catch { std.sys.IoError { .. } | std.Malformed { .. } => { return .None } }
+    .Some(name)
+}
+
+/// Whether the workspace that wrote a note with this process ID still runs.
+fn alive(pid: str) -> bool needs { std.sys.Fs } {
+    let .Some(theirs) = comm(pid) else { return false }
+    comm("self") is .Some(ours) && ours == theirs
+}
+
+/// Keeps the shells of terminals started from now on, if `runtime` is a folder for it and there is a tmux.
+pub fn Launcher.keep_shells(mut l: Launcher) needs { Posix, std.sys.Fs } {
+    let runtime: str = l.s.runtime.clone()
+    if !runtime.starts_with("/") { return }
+    let dir = "$runtime/omaplane/shells"
+    let seen: Map<str, bool> = Map.new()
+    let tmux = which("tmux", l.s.path)
+    if dir.len() > LONGEST || !tmux.starts_with("/") || !program_found(tmux, l.s.path, mut seen) { return }
+    let conf = "$runtime/omaplane/tmux.conf"
+    let lines: Vec<str> = []
+    for line in CONF { lines.push(line.clone()) }
+    try {
+        std.sys.Fs.make_dir_all(dir)?
+        std.sys.Fs.write(conf, std.bytes.of_str(std.text.join(lines, "\n")))?
+    } catch {
+        std.sys.IoError { .. } => { return }
+    }
+    l.keeper.dir = dir
+    l.keeper.conf = conf
+    l.keeper.tmux = tmux
+    l.keeper.me = Posix.getpid()
+}
+
+/// A terminal's command line with its command run by the keeper. `raw` words are a shell line's, quotes and all.
+/// Answers the new shell's name, "" when the line stays as it is, and notes the shell under `pid` later.
+fn Keeper.wrap(mut k: Keeper, move words: Vec<str>, raw: bool, shell: str) -> (Vec<str>, str, str) needs { std.sys.Fs } {
+    let none: str = ""
+    if k.dir.is_empty() || !k.on { return (move words, none.clone(), none) }
+    let said: Vec<str> = words.map { w => if raw { unquoted(w) } else { w.clone() } }
+    let .Some(found) = command_at(said) else { return (move words, none.clone(), none) }
+    k.made += 1
+    while std.sys.Fs.exists(k.socket("${k.me}-${k.made}")) catch { std.sys.IoError { .. } => { false } } { k.made += 1 }
+    let name = "${k.me}-${k.made}"
+    let out: Vec<str> = []
+    for i in 0..found.0 { out.push(words[i].clone()) }
+    let terminal: str = std.text.join(out.map { w => if raw { w.clone() } else { quoted(w) } }, " ")
+    let ours: Vec<str> = k.client(name)
+    // what tmux puts into a shell's environment is taken out again: a person's own tmux starts as anywhere
+    for w in ["new-session", "-s", "shell", "--", "env", "-u", "TMUX", "-u", "TMUX_PANE", "-u", "TERM_PROGRAM", "-u", "TERM_PROGRAM_VERSION"] { ours.push(w.clone()) }
+    out.push("-e")
+    for w in ours { out.push(if raw { quoted(w) } else { w.clone() }) }
+    let from = found.0 + found.1
+    if from >= words.len() {
+        out.push(if raw { quoted(shell) } else { shell.clone() })
+    }
+    for i in from..words.len() { out.push(no_end(words[i])) }
+    (out, name, terminal)
+}
+
+/// Runs a command and waits for it; true when it ends well.
+fn ran(move argv: Vec<str>, move env: Vec<str>) -> bool needs { Posix } {
+    let pid = spawn(Run { program: argv[0].clone(), argv: move argv, env: move env, dir: "", output: "" }) catch { NotStarted { .. } => { return false } }
+    let status: i32 = 0
+    Posix.wait(pid, mut status, 0i32) == pid && status == 0
+}
+
+/// A start whose shell is kept is written down at once.
+fn Launcher.noted(mut l: Launcher, name: str, pid: i32, move id: str, move title: str, move terminal: str) needs { std.sys.Fs } {
+    if name.is_empty() { return }
+    let shell = Shell { name: name.clone(), pid, id: move id, title: move title, terminal: move terminal }
+    l.keeper.write(shell)
+    l.keeper.shells.push(move shell)
+}
+
+/// The name of the shell the terminal `pid` shows; "" when it shows none of ours.
+pub fn Launcher.shell_of(l: Launcher, pid: i32) -> str {
+    for s in l.keeper.shells {
+        if s.pid == pid { return s.name.clone() }
+    }
+    ""
+}
+
+/// Ends the shell the terminal `pid` shows, and forgets it.
+pub fn Launcher.end_shell(mut l: Launcher, pid: i32) needs { Posix, std.sys.Fs } {
+    for i in 0..l.keeper.shells.len() {
+        if l.keeper.shells[i].pid != pid { continue }
+        let name: str = l.keeper.shells[i].name.clone()
+        let argv = l.keeper.client(name)
+        argv.push("kill-server")
+        let _ = ran(move argv, l.environment())
+        l.forget(i)
+        return
+    }
+}
+
+/// The terminal `pid` shows nothing any more: its shell's files go too, if the shell has ended.
+pub fn Launcher.tidy(mut l: Launcher, pid: i32) needs { Posix, std.sys.Fs } {
+    for i in 0..l.keeper.shells.len() {
+        if l.keeper.shells[i].pid != pid { continue }
+        let name: str = l.keeper.shells[i].name.clone()
+        let argv = l.keeper.client(name)
+        argv.push("has-session")
+        if !ran(move argv, l.environment()) { l.forget(i) }
+        return
+    }
+}
+
+fn Launcher.forget(mut l: Launcher, i: u64) needs { std.sys.Fs } {
+    let name: str = l.keeper.shells[i].name.clone()
+    let _ = gone(l.keeper.note_path(name))
+    let _ = gone(l.keeper.socket(name))
+    let _ = l.keeper.shells.remove(i) catch { std.NotFound { .. } => { return } }
+}
+
+/// Where the desk has the shell the terminal `pid` shows; written down when it is elsewhere than before.
+pub fn Launcher.placed(mut l: Launcher, pid: i32, place: [i64; 4]) needs { std.sys.Fs } {
+    for i in 0..l.keeper.shells.len() {
+        if l.keeper.shells[i].pid != pid { continue }
+        let was = l.keeper.shells[i].place
+        if was[0] == place[0] && was[1] == place[1] && was[2] == place[2] && was[3] == place[3] { return }
+        l.keeper.shells[i].place = place
+        l.keeper.write(l.keeper.shells[i])
+    }
+}
+
+/// The names and notes of shells whose workspace is gone. Each is taken by removing its note, which only one
+/// can do; a shell that has ended leaves nothing.
+fn Launcher.left(mut l: Launcher) -> Vec<(str, str)> needs { Posix, std.sys.Fs } {
+    let out: Vec<(str, str)> = []
+    if l.keeper.dir.is_empty() { return out }
+    let entries = std.sys.Fs.list(l.keeper.dir) catch { std.sys.IoError { .. } => { return out } }
+    for e in entries {
+        let parts = std.text.split(e.name, ".")
+        if parts.len() != 2 || parts[1] == "sock" || alive(parts[1].clone()) { continue }
+        let name: str = parts[0].clone()
+        let file = "${l.keeper.dir}/${e.name}"
+        let text: str = std.sys.Fs.read_text(file) catch { std.sys.IoError { .. } | std.Malformed { .. } => { continue } }
+        if !gone(file) { continue }
+        let argv = l.keeper.client(name)
+        argv.push("has-session")
+        if ran(move argv, l.environment()) {
+            out.push((name, text))
+        } else {
+            let _ = gone(l.keeper.socket(name))
+        }
+    }
+    out
+}
+
+/// A terminal started again on a shell that was left.
+pub struct Returned {
+    pid: i32
+    id: str
+    title: str
+    place: [i64; 4]
+}
+
+/// Opens a terminal on each shell a workspace that is gone left behind, as many as `most`.
+pub fn Launcher.bring_back(mut l: Launcher, most: u64) -> Vec<Returned> needs { Posix, std.sys.Fs } {
+    let out: Vec<Returned> = []
+    for found in l.left() {
+        let lines = std.text.split(found.1, "\n")
+        if lines.len() < 4 { continue }
+        let numbers = std.text.split(lines[0], " ")
+        let place: [i64; 4] = [0; 4]
+        if numbers.len() == 4 {
+            for i in 0..4u64 { place[i] = std.num.parse_i64(numbers[i]) catch { std.Malformed { .. } | std.Overflow { .. } => { 0i64 } } }
+        }
+        let shell = Shell { name: found.0.clone(), pid: 0, id: lines[1].clone(), title: lines[2].clone(), terminal: lines[3].clone(), place }
+        let attach: Vec<str> = l.keeper.client(shell.name)
+        attach.push("attach")
+        let line = "exec ${shell.terminal} -e ${std.text.join(attach.map { w => quoted(w) }, " ")}"
+        // one too many, or a terminal that does not start: noted again, for the next one
+        let pid: i32 = if out.len() >= most { 0i32 } else {
+            spawn(Run { program: "/bin/sh", argv: ["/bin/sh", "-c", line], env: l.environment(), dir: l.s.home.clone(), output: l.s.output.clone() }) catch {
+                NotStarted { .. } => { 0i32 }
+            }
+        }
+        shell.pid = pid
+        if pid == 0 {
+            let _ = written("${l.keeper.dir}/${shell.name}.0", found.1)
+            continue
+        }
+        l.keeper.write(shell)
+        l.children.push(Child { pid, id: shell.id.clone(), fd: Posix.pidfd(pid, 0u32), running: true })
+        out.push(Returned { pid, id: shell.id.clone(), title: shell.title.clone(), place })
+        l.keeper.shells.push(move shell)
+    }
+    out
+}

@@ -1,0 +1,115 @@
+/// What the drawer calls: the apps as one handle. It runs on the drawer's own thread, inside its own loop:
+/// `poll` on `fd()` beside the window's file, `serve()` when it has something (or at any time: it never waits),
+/// `take()` to read windows and pictures, `put()` them back, `command()` for input.
+namespace host.apps
+
+/// The server's handles; its state is in a box that libwayland's callbacks take it from.
+@derive(Copy)
+pub struct Apps { display: u64, boxes: host.wire.Boxes, xkb: u64 }
+
+/// Listens on `socket` in XDG_RUNTIME_DIR; apps find it by WAYLAND_DISPLAY. The reason when it cannot.
+pub fn Apps.open(socket: str) -> Result<Apps, str> needs { host.wire.Server } {
+    let keyboard = host.wire.Server.keyboard()
+    if keyboard.0 == 0 { return .Err("no keymap") }
+    let gone = std.hot.box_new(host.wire.Gone { ids: [] })
+    let xkb = keyboard.0
+    let text: str = keyboard.1.clone()
+    let state = std.hot.box_new(host.core.Host.new(host.wire.Boxes { state: 0u64, gone }, xkb, move text))
+    let boxes = host.wire.Boxes { state, gone }
+    // the state makes objects, so it has to know its own box
+    std.hot.with_box_mut<host.core.Host, ()>(state, { (mut h: host.core.Host) -> () => { h.boxes = boxes } })
+    let display = host.wire.Server.open(boxes, socket)
+    if display == 0 { return .Err("cannot listen on $socket in XDG_RUNTIME_DIR") }
+    .Ok(Apps { display, boxes, xkb })
+}
+
+/// Readable when an app has sent something.
+pub fn Apps.fd(a: Apps) -> i32 needs { host.wire.Server } { host.wire.Server.fd(a.display) }
+
+/// The drawer's card can show pictures the apps keep on it: they are told so (linux-dmabuf) and may hand them
+/// over. Call it before the apps are started.
+pub fn Apps.card(a: Apps, move card: host.api.Card) needs { host.wire.Wire, host.wire.Server } {
+    if a.take() is .Some(h) {
+        // explicit sync needs the card's sync objects
+        h.drm = host.wire.Wire.drm_open(card.node)
+        h.events = host.wire.Server.events(a.display)
+        let explicit = h.drm >= 0
+        h.card = .Some(move card)
+        a.put(move h)
+        host.wire.Server.offer(a.boxes, a.display, host.wire.DMABUF)
+        if explicit { host.wire.Server.offer(a.boxes, a.display, host.wire.SYNC_MANAGER) }
+    }
+    a.serve()
+}
+
+/// Handles what the apps have sent and sends them what waits. Never sleeps.
+pub fn Apps.serve(a: Apps) needs { host.wire.Server, host.wire.Wire } {
+    host.wire.Server.serve(a.display)
+    a.settle_gone()
+    // what was applied just now has events to send
+    host.wire.Server.flush(a.display)
+}
+
+/// The state, moved out to be read: `scene(win)`, `window_numbers()`, a surface's `picture`. It must be `put`
+/// back before the next call on `a`: while it is out, what an app sends is lost.
+pub fn Apps.take(a: Apps) -> Option<host.core.Host> { std.hot.try_box_take<host.core.Host>(a.boxes.state) }
+
+pub fn Apps.put(a: Apps, move h: host.core.Host) {
+    let _ = std.hot.try_box_put(a.boxes.state, move h)
+}
+
+/// How many descriptors the apps together may have us hold, by the drawer's own limit of open files.
+pub fn Apps.allow_held(a: Apps, n: u64) {
+    if a.take() is .Some(h) {
+        h.most_held = n
+        a.put(move h)
+    }
+}
+
+/// Input, focus, size, close, or "the picture was taken"; the apps hear of it before this returns.
+pub fn Apps.command(a: Apps, c: host.api.Command) needs { host.wire.Wire, host.wire.Server } {
+    if a.take() is .Some(h) {
+        h.apply_command(c)
+        a.put(move h)
+    }
+    a.serve()
+}
+
+/// The apps' keyboard layout from now on: xkb's text of a keymap (`wl_keyboard.keymap`).
+pub fn Apps.keymap(a: Apps, text: str) needs { host.wire.Wire, host.wire.Server } {
+    if a.take() is .Some(h) {
+        h.set_keymap(text)
+        a.put(move h)
+    }
+    a.serve()
+}
+
+/// The pictures of these windows were taken. All at once, with no request read in between: one read after
+/// another window's `Taken` would lose what that window drew meanwhile.
+pub fn Apps.taken(a: Apps, wins: [u32]) needs { host.wire.Wire, host.wire.Server } {
+    if a.take() is .Some(h) {
+        for win in wins { h.apply_command(.Taken { win }) }
+        a.put(move h)
+    }
+    a.serve()
+}
+
+/// Sends the apps what waits for them, reading nothing.
+pub fn Apps.flush(a: Apps) needs { host.wire.Server } { host.wire.Server.flush(a.display) }
+
+/// Forgets the objects libwayland has destroyed by itself, those of an app that died, and applies the commits
+/// whose pictures are drawn by now.
+pub fn Apps.settle_gone(a: Apps) needs { host.wire.Wire } {
+    if a.take() is .Some(h) {
+        h.settle_gone()
+        h.advance()
+        a.put(move h)
+    }
+}
+
+/// Ends every app and frees what `open` took.
+pub fn Apps.close(a: Apps) needs { host.wire.Server } {
+    host.wire.Server.close(a.boxes, a.display, a.xkb)
+    std.hot.box_drop<host.core.Host>(a.boxes.state)
+    std.hot.box_drop<host.wire.Gone>(a.boxes.gone)
+}

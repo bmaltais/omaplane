@@ -1,0 +1,176 @@
+/// An app that fills the view (`app.maximize`): its window is really made as large as the view takes, so that at
+/// one unit a pixel its text is sharp, and its slab is lifted over its neighbours, which stay where they are.
+/// Turning, leaning or zooming moves only the view. Putting it back gives the slab its place and size, and the
+/// view what it was.
+namespace desk.app
+
+/// What an app that fills the view is told it is; neither: it is put back.
+@derive(Copy)
+struct Filled { maximized: bool, fullscreen: bool }
+
+/// The app that fills the view.
+@derive(Copy)
+struct Large {
+    /// Its slab.
+    id: u32
+    /// The slab's place and size before, to go back to.
+    x: i64
+    y: i64
+    w: i64
+    h: i64
+    /// Where its window goes now, and how large it is asked to be.
+    tx: i64
+    ty: i64
+    tw: i64
+    th: i64
+    how: Filled
+    /// The view to go back to.
+    before: desk.trail.Stop
+}
+
+/// Whether slab `id` fills the view.
+fn Plane.is_large(pl: Plane, id: u32) -> bool { pl.large is .Some(l) && l.id == id }
+
+/// Whether slab `id` is drawn over the others: the large one, or one put back whose app has not answered yet.
+fn Plane.lifted(pl: Plane) -> Option<u64> {
+    if pl.large is .Some(l) { return pl.slab_index(l.id) }
+    if pl.leaving != 0 { return pl.slab_index(pl.leaving) }
+    .None
+}
+
+/// The outline slab `i` has for the others, which keep off it: that of its place before, while it is large.
+fn Plane.kept_off(pl: Plane, i: u64) -> desk.geom.Rect {
+    let s = pl.slabs[i]
+    if pl.large is .Some(l) && l.id == s.id { return outline(l.x, l.y, l.w, l.h) }
+    outline(s.x, s.y, s.w, s.h)
+}
+
+/// Tells the app of slab `i` the size it is to have (0 0: as it is) and what it now is.
+fn Plane.tell_large(mut pl: Plane, i: u64, w: i64, h: i64, how: Filled) needs { host.wire.Wire, host.wire.Server } {
+    let win = pl.slabs[i].win
+    if win != 0 { pl.command(.Large { win, w: w.to_u32(), h: h.to_u32(), maximized: how.maximized, fullscreen: how.fullscreen }) }
+}
+
+/// Whether the app of window `win` has answered what it was last told of its size.
+fn Plane.answered(pl: Plane, win: u32) -> bool {
+    let .Some(apps) = pl.apps else { return true }
+    let .Some(h) = apps.take() else { return true }
+    let out = if h.window(win) is .Some(i) { h.windows[i].large_serial == 0 } else { true }
+    apps.put(move h)
+    out
+}
+
+/// The window's size that, with its bar and rim, is `w` by `h` of the plane, round the middle of slab `i`.
+fn Page.large_frame(p: Page, i: u64) -> (i64, i64, i64, i64) {
+    let s = p.plane.slabs[i]
+    let rim = desk.scene.RIM.to_i64()
+    let tw = std.num.clamp(p.v.w.to_i64() - 2 * rim, LEAST_W, MOST)
+    let th = std.num.clamp(p.v.h.to_i64() - desk.scene.BAR.to_i64() - rim, LEAST_H, MOST)
+    (s.x + s.w / 2 - tw / 2, s.y + s.h / 2 - th / 2, tw, th)
+}
+
+/// Straight down on the large slab, one unit a pixel: its outline is the window.
+fn Page.large_view(p: Page) -> desk.geom.View {
+    let straight = home(false)
+    let .Some(l) = p.plane.large else { return straight }
+    desk.geom.View { pan_x: (l.tx - desk.scene.RIM.to_i64()).to_f32(), pan_y: (l.ty - desk.scene.BAR.to_i64()).to_f32(), ..straight }
+}
+
+/// The large slab stands where it is to be, at the size its app has come to.
+fn Plane.place_large(mut pl: Plane) {
+    let .Some(l) = pl.large else { return }
+    let .Some(i) = pl.slab_index(l.id) else { return }
+    pl.slabs[i].x = l.tx + (l.tw - pl.slabs[i].w) / 2
+    pl.slabs[i].y = l.ty
+    pl.slabs[i].right = .None
+    pl.slabs[i].bottom = .None
+}
+
+/// Makes app `i` fill the view and flies straight down on it; `view.back` is not needed to leave: the same
+/// action again does.
+fn Page.enlarge(mut p: Page, app: u64, how: Filled) needs { host.wire.Wire, host.wire.Server } {
+    let id = p.plane.slabs[app].id
+    let before = p.here()
+    if p.v.board { p.show(false) }
+    if !p.plane.is_large(id) { let _ = p.restore_large(false) }
+    let .Some(i) = p.plane.slab_index(id) else { return }
+    p.plane.leaving = 0
+    // a button held on it ends here
+    if p.v.hands.hold is .Move { .. } || p.v.hands.hold is .Size { .. } { p.v.hands.hold = .Nothing }
+    let s = p.plane.slabs[i].clone()
+    let f = p.large_frame(i)
+    p.plane.large = .Some(Large { id, x: s.x, y: s.y, w: s.w, h: s.h, tx: f.0, ty: f.1, tw: f.2, th: f.3, how, before })
+    p.plane.place_large()
+    p.plane.tell_large(i, f.2, f.3, how)
+    p.slabs_moved()
+    p.fly(p.large_view(), .Nothing)
+}
+
+/// Puts the large app back where and as it was; with `view`, the camera too. False when none was large.
+fn Page.restore_large(mut p: Page, view: bool) -> bool needs { host.wire.Wire, host.wire.Server } {
+    let .Some(l) = p.plane.large else { return false }
+    p.plane.large = .None
+    if p.plane.slab_index(l.id) is .Some(i) {
+        p.plane.slabs[i].x = l.x
+        p.plane.slabs[i].y = l.y
+        let win = p.plane.slabs[i].win
+        // it stays lifted until its app has its size again, so that it does not cut into its neighbours
+        let resized = p.plane.slabs[i].w != l.w || p.plane.slabs[i].h != l.h || !p.plane.answered(win)
+        p.plane.leaving = if win != 0 && resized { l.id } else { 0 }
+        p.plane.slabs[i].asked = .Some(Asked { w: l.w, h: l.h, at: std.perf.now_ns() })
+        p.plane.tell_large(i, l.w, l.h, Filled { maximized: false, fullscreen: false })
+    }
+    if view {
+        if l.before.board != p.v.board { p.show(l.before.board) }
+        p.fly(p.view_of(l.before), .Nothing)
+    }
+    p.slabs_moved()
+    true
+}
+
+/// Restores the view when the large app has ended or is gone.
+fn Page.settle_large(mut p: Page) needs { host.wire.Wire, host.wire.Server } {
+    let .Some(l) = p.plane.large else { return }
+    let gone = match p.plane.slab_index(l.id) {
+        .Some(i) => p.plane.slabs[i].phase is .Ended { .. }
+        .None => true
+    }
+    if gone { let _ = p.restore_large(true) }
+}
+
+/// The window changed size: the large app follows, and the view with it when it was on it.
+fn Page.resize_large(mut p: Page, was_on_it: bool) needs { host.wire.Wire, host.wire.Server } {
+    let .Some(l) = p.plane.large else { return }
+    let .Some(i) = p.plane.slab_index(l.id) else { return }
+    let rim = desk.scene.RIM.to_i64()
+    let tw = std.num.clamp(p.v.w.to_i64() - 2 * rim, LEAST_W, MOST)
+    let th = std.num.clamp(p.v.h.to_i64() - desk.scene.BAR.to_i64() - rim, LEAST_H, MOST)
+    p.plane.large = .Some(Large { tx: l.tx + l.tw / 2 - tw / 2, ty: l.ty + l.th / 2 - th / 2, tw, th, ..l })
+    p.plane.place_large()
+    p.plane.tell_large(i, tw, th, l.how)
+    p.slabs_moved()
+    if was_on_it { p.go(p.large_view(), 0.0) }
+}
+
+/// What the apps have asked of their windows: to be large or not (answered either way), or to be moved or
+/// resized by the pointer that is down on their own title bar or border.
+fn Page.app_requests(mut p: Page) needs { host.wire.Wire, host.wire.Server } {
+    for asked in std.mem.take(mut p.plane.asked) {
+        let .Some(i) = p.plane.slab_index(asked.0) else { continue }
+        let how = asked.1
+        let want = how.maximized || how.fullscreen
+        if p.plane.is_large(asked.0) {
+            if !want {
+                let _ = p.restore_large(true)
+            } else if p.plane.large is .Some(l) {
+                p.plane.large = .Some(Large { how, ..l })
+                p.plane.tell_large(i, l.tw, l.th, how)
+            }
+        } else if want {
+            p.enlarge(i, how)
+        } else {
+            p.plane.tell_large(i, 0, 0, how)
+        }
+    }
+    for asked in std.mem.take(mut p.plane.dragged) { p.drag_from_app(asked.0, asked.1) }
+}

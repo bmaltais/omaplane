@@ -1,0 +1,259 @@
+/// Windows and popups: xdg-shell.
+namespace host.core
+
+fn Host.acked(h: Host, xdg: u64) -> bool {
+    for s in h.surfaces { if s.xdg == xdg { return s.acked } }
+    false
+}
+
+fn Host.window_of(h: Host, surface: u64) -> Option<u64> {
+    for i in 0..h.windows.len() { if h.windows[i].surface == surface { return .Some(i) } }
+    .None
+}
+
+pub fn Host.window(h: Host, win: u32) -> Option<u64> {
+    for i in 0..h.windows.len() { if h.windows[i].win == win { return .Some(i) } }
+    .None
+}
+
+fn Host.popup_of(h: Host, surface: u64) -> Option<u64> {
+    for i in 0..h.popups.len() { if h.popups[i].surface == surface { return .Some(i) } }
+    .None
+}
+
+/// The toplevel surface a surface belongs to, through subsurfaces and popups; 0 for none.
+pub fn Host.root(h: Host, id: u64) -> u64 {
+    let at = id
+    for _step in 0..64 {
+        let .Some(s) = h.surface_index(at) else { return 0 }
+        if h.surfaces[s].role == ROLE_SUB {
+            at = h.surfaces[s].parent
+        } else if h.popup_of(at) is .Some(p) {
+            at = h.popups[p].parent
+        } else {
+            return at
+        }
+    }
+    0
+}
+
+fn Host.xdg_request(mut h: Host, r: host.api.Request) needs { host.wire.Wire } {
+    let .Some(i) = h.object_index(r.id) else { return }
+    let kind = h.objects[i].kind
+    let target = h.objects[i].target
+    let client = h.objects[i].client
+    let op = r.opcode
+    if kind == host.wire.WM_BASE {
+        if op == 0 {
+            h.destroy(r.id)
+        } else if op == 1 {
+            let id = h.create(r.id, host.wire.POSITIONER, r.uint(0), 0)
+            if id != 0 { h.positioners.push(Positioner { id }) }
+        } else if op == 2 {
+            let surface = h.surface_named(client, r.object(1))
+            let .Some(s) = h.surface_index(surface) else { return }
+            let role = h.surfaces[s].role
+            if role == ROLE_SUB || role == ROLE_CURSOR || h.surfaces[s].xdg != 0 || h.surfaces[s].picture.w != 0 {
+                h.fail_client(r.id, 0u32, "the surface already has a role or a buffer")
+                return
+            }
+            let id = h.create(r.id, host.wire.XDG_SURFACE, r.uint(0), surface)
+            if id != 0 {
+                h.surfaces[s].xdg = id
+                h.surfaces[s].told = false
+                h.surfaces[s].acked = false
+            }
+        }
+    } else if kind == host.wire.POSITIONER {
+        h.positioner_request(r)
+    } else if kind == host.wire.XDG_SURFACE {
+        if op == 0 {
+            h.destroy(r.id)
+            return
+        }
+        let .Some(s) = h.surface_index(target) else { return }
+        if op == 1 {
+            if h.surfaces[s].role == ROLE_POPUP || h.window_of(target) is .Some(_) {
+                h.fail_client(r.id, 2u32, "the surface already has a window or a popup")
+                return
+            }
+            let id = h.create(r.id, host.wire.TOPLEVEL, r.uint(0), target)
+            if id == 0 { return }
+            h.surfaces[s].role = ROLE_TOPLEVEL
+            h.windows.push(Window { win: h.next_win, surface: target, xdg: r.id, toplevel: id, pid: host.wire.Wire.pid(client) })
+            h.next_win += 1
+        } else if op == 2 {
+            h.popup(r, target)
+        } else if op == 3 {
+            if r.int(2) <= 0 || r.int(3) <= 0 {
+                h.fail_client(r.id, 4u32, "empty window geometry")
+            } else {
+                h.surfaces[s].pending.geometry = .Some(Rect { x: r.int(0), y: r.int(1), w: std.num.min(r.int(2), MAX_SIDE), h: std.num.min(r.int(3), MAX_SIDE) })
+            }
+        } else if op == 4 {
+            h.surfaces[s].acked = true
+            h.surfaces[s].pending.acked = r.uint(0)
+        }
+    } else if kind == host.wire.TOPLEVEL {
+        if op == 0 {
+            h.destroy(r.id)
+        } else {
+            let .Some(w) = h.window_of(target) else { return }
+            h.toplevel_request(w, r)
+        }
+    } else if kind == host.wire.POPUP {
+        if op == 0 {
+            let parent = if h.popup_of(target) is .Some(p) { h.popups[p].parent } else { 0u64 }
+            let held = h.keyboard_on == target
+            h.destroy(r.id)
+            if held { h.keyboard(parent) }
+        } else if op == 1 {
+            let .Some(p) = h.popup_of(target) else { return }
+            h.popups[p].grabbed = true
+            h.keyboard(target)
+        }
+    }
+}
+
+/// What an app says of its window: its names, and what it asks of the drawer (which answers a state asked for
+/// with `Command.Large`). Menus of its own and minimizing are not done.
+fn Host.toplevel_request(mut h: Host, w: u64, r: host.api.Request) {
+    let op = r.opcode
+    if op == 2 || op == 3 {
+        let text = r.text(0)
+        let was: str = if op == 2 { h.windows[w].title.clone() } else { h.windows[w].app_id.clone() }
+        if text == was { return }
+        if op == 2 { h.windows[w].title = text.clone() } else { h.windows[w].app_id = text.clone() }
+    } else if op == 5 || op == 6 {
+        // move(seat, serial) and resize(seat, serial, edges): only while a button is held on this window
+        if h.held == 0 || h.root(h.pointer_on) != h.windows[w].surface { return }
+        let edges = if op == 6 { r.uint(2) } else { 0u32 }
+        // an edge of resize_edge: not both of a pair, and not none
+        if op == 6 && (edges == 0 || edges > 10 || edges & 3 == 3 || edges & 12 == 12) { return }
+        h.windows[w].moves += 1
+        h.windows[w].move_edges = edges
+    } else if op >= 9 && op <= 12 {
+        // set_maximized, unset_maximized, set_fullscreen, unset_fullscreen
+        if op <= 10 { h.windows[w].wants_maximized = op == 9 } else { h.windows[w].wants_fullscreen = op == 11 }
+        h.windows[w].asks += 1
+    } else {
+        return
+    }
+    h.changes += 1
+}
+
+fn Host.positioner_request(mut h: Host, r: host.api.Request) needs { host.wire.Wire } {
+    if r.opcode == 0 {
+        h.destroy(r.id)
+        return
+    }
+    for i in 0..h.positioners.len() {
+        if h.positioners[i].id != r.id { continue }
+        let p = h.positioners[i]
+        if r.opcode == 1 {
+            p.w = std.num.clamp(r.int(0), 0i64, MAX_SIDE)
+            p.h = std.num.clamp(r.int(1), 0i64, MAX_SIDE)
+        } else if r.opcode == 2 {
+            p.ax = r.int(0)
+            p.ay = r.int(1)
+            p.aw = r.int(2)
+            p.ah = r.int(3)
+        } else if r.opcode == 3 {
+            p.anchor = r.uint(0)
+        } else if r.opcode == 4 {
+            p.gravity = r.uint(0)
+        } else if r.opcode == 6 {
+            p.dx = r.int(0)
+            p.dy = r.int(1)
+        }
+        h.positioners[i] = p
+    }
+}
+
+/// Which side of each axis an anchor or gravity names: -1, 0 or 1 for x and for y. The values are top,
+/// bottom, left, right, top left, bottom left, top right, bottom right (1 to 8).
+fn sides(v: u32) -> (i64, i64) {
+    let x: i64 = if v == 3 || v == 5 || v == 6 { -1i64 } else if v == 4 || v == 7 || v == 8 { 1i64 } else { 0i64 }
+    let y: i64 = if v == 1 || v == 5 || v == 7 { -1i64 } else if v == 2 || v == 6 || v == 8 { 1i64 } else { 0i64 }
+    (x, y)
+}
+
+/// xdg_surface.get_popup(id, parent, positioner). The popup is placed as asked; keeping it inside a screen is
+/// not done, since a slab has no edge.
+fn Host.popup(mut h: Host, r: host.api.Request, surface: u64) needs { host.wire.Wire } {
+    let .Some(i) = h.object_index(r.id) else { return }
+    let client = h.objects[i].client
+    let parent = if h.named(client, r.object(1), host.wire.XDG_SURFACE) is .Some(o) { h.objects[o].target } else { 0u64 }
+    let wanted = if h.named(client, r.object(2), host.wire.POSITIONER) is .Some(o) { h.objects[o].id } else { 0u64 }
+    let pos = Positioner { id: 0 }
+    for p in h.positioners { if p.id == wanted { pos = p } }
+    let .Some(s) = h.surface_index(surface) else { return }
+    // a parent that has its role already cannot lead back to this new popup
+    let parent_role = if h.surface_index(parent) is .Some(p) { h.surfaces[p].role } else { NONE }
+    let role = h.surfaces[s].role
+    if (parent_role != ROLE_TOPLEVEL && parent_role != ROLE_POPUP) || parent == surface || (role != NONE && role != ROLE_POPUP) || h.popup_of(surface) is .Some(_) || h.window_of(surface) is .Some(_) || pos.w <= 0 || pos.h <= 0 {
+        h.fail_client(r.id, 5u32, "a popup without a parent or a complete positioner")
+        return
+    }
+    let id = h.create(r.id, host.wire.POPUP, r.uint(0), surface)
+    if id == 0 { return }
+    let at = sides(pos.anchor)
+    let toward = sides(pos.gravity)
+    let x = pos.ax + (at.0 + 1) * pos.aw / 2 + (toward.0 - 1) * pos.w / 2 + pos.dx
+    let y = pos.ay + (at.1 + 1) * pos.ah / 2 + (toward.1 - 1) * pos.h / 2 + pos.dy
+    h.surfaces[s].role = ROLE_POPUP
+    h.popups.push(Popup { surface, object: id, parent, x, y, w: pos.w, h: pos.h, grabbed: false, configured: false })
+}
+
+/// What a commit of an xdg surface means: the first asks for a configure; a first picture maps the window.
+fn Host.xdg_commit(mut h: Host, id: u64) needs { host.wire.Wire } {
+    let .Some(s) = h.surface_index(id) else { return }
+    let xdg = h.surfaces[s].xdg
+    if xdg == 0 { return }
+    let has = h.surfaces[s].picture.w != 0
+    if h.window_of(id) is .Some(w) {
+        if h.windows[w].large_serial != 0 && h.surfaces[s].pending.acked >= h.windows[w].large_serial {
+            h.windows[w].large_serial = 0
+            h.changes += 1
+        }
+        h.surfaces[s].pending.acked = 0
+        if h.windows[w].mapped && !has {
+            // unmapped: it starts over
+            h.windows[w].mapped = false
+            h.surfaces[s].told = false
+            h.surfaces[s].acked = false
+        } else if has {
+            h.windows[w].mapped = true
+        }
+        if !h.surfaces[s].told && !has {
+            h.surfaces[s].told = true
+            h.configure(w)
+        }
+    } else if h.popup_of(id) is .Some(p) {
+        if !h.surfaces[s].told {
+            h.surfaces[s].told = true
+            let popup = h.popups[p]
+            h.popups[p].configured = true
+            h.send(popup.object, 0u32, [.Int(popup.x.to_i32()), .Int(popup.y.to_i32()), .Int(popup.w.to_i32()), .Int(popup.h.to_i32())])
+            h.send(xdg, 0u32, [.Uint(h.stamp())])
+        }
+    }
+}
+
+/// xdg_toplevel.configure and xdg_surface.configure: the size asked for, and whether it has the keyboard.
+pub fn Host.configure(mut h: Host, w: u64) needs { host.wire.Wire } {
+    let win = h.windows[w].surface
+    let toplevel = h.windows[w].toplevel
+    let states: Vec<u32> = []
+    // maximized, fullscreen
+    if h.windows[w].maximized { states.push(1u32) }
+    if h.windows[w].fullscreen { states.push(2u32) }
+    // activated, and from version 2 tiled on every side, so that the app takes the size as it is
+    if h.keyboard_on != 0 && h.root(h.keyboard_on) == win { states.push(4u32) }
+    if h.object_index(toplevel) is .Some(o) && h.objects[o].version >= 2 && h.windows[w].want_w != 0 {
+        for t in 5..9u32 { states.push(t) }
+    }
+    h.send(toplevel, 0u32, [.Int(h.windows[w].want_w.to_i32()), .Int(h.windows[w].want_h.to_i32()), .Array(move states)])
+    let xdg = h.windows[w].xdg
+    h.send(xdg, 0u32, [.Uint(h.stamp())])
+}

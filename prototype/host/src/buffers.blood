@@ -1,0 +1,363 @@
+/// Pictures apps keep on the graphics card (linux-dmabuf, version 4): the descriptors they hand over, the
+/// buffers made of them, and how long we hold each. The drawer imports a buffer into its card (`Host.buffer`)
+/// and reads the app's own memory, so a buffer is the app's again only when the drawer has stopped reading it
+/// (`Host.released`).
+/// https://gitlab.freedesktop.org/wayland/wayland-protocols/-/blob/main/stable/linux-dmabuf/linux-dmabuf-v1.xml
+namespace host.core
+
+/// Descriptors one app may have us hold at once: the planes of its unfinished params and its buffers (also
+/// destroyed ones still shown). Without it one app uses up ours, and the others can hand over nothing. All apps
+/// together hold at most `Host.most_held`, which the drawer sets by its own limit (`Apps.allow_held`).
+pub const MAX_HELD: u64 = 256
+
+// zwp_linux_buffer_params_v1's errors.
+const ALREADY_USED: u32 = 0
+const PLANE_IDX: u32 = 1
+const PLANE_SET: u32 = 2
+const INCOMPLETE: u32 = 3
+const INVALID_FORMAT: u32 = 4
+const INVALID_DIMENSIONS: u32 = 5
+const OUT_OF_BOUNDS: u32 = 6
+const INVALID_WL_BUFFER: u32 = 7
+
+/// One plane as the app gave it; `fd` is ours, -1 for none.
+@derive(Copy)
+pub struct Plane { fd: i32, offset: u32, stride: u32, modifier: u64 }
+
+/// The planes an app is putting together.
+pub struct Params { id: u64, client: u64, planes: [Plane; 4], used: bool = false }
+
+/// A buffer object of an app: `res` is 0 once the app has destroyed it (or died), and it goes when nothing of
+/// ours holds it any more. `uses` counts the commits of it we have not let go of.
+@derive(Copy)
+pub struct Buf {
+    id: u64
+    res: u64
+    client: u64
+    w: u32
+    h: u32
+    fourcc: u32
+    modifier: u64
+    fd: i32
+    /// The bytes behind `fd`.
+    size: u64
+    offset: u32
+    stride: u32
+    /// The first row is the bottom one (y_invert).
+    flipped: bool
+    uses: u64 = 0
+}
+
+/// One commit's hold of a buffer, and the point to signal when it ends (explicit sync).
+@derive(Copy)
+pub struct Hold { buffer: u64, release: Point }
+
+fn Host.buffer_index(h: Host, id: u64) -> Option<u64> {
+    for i in 0..h.buffers.len() { if h.buffers[i].id == id { return .Some(i) } }
+    .None
+}
+
+fn Host.params_index(h: Host, id: u64) -> Option<u64> {
+    for i in 0..h.params.len() { if h.params[i].id == id { return .Some(i) } }
+    .None
+}
+
+/// What the drawer imports: the buffer's description, its descriptor still ours.
+pub fn Host.buffer(h: Host, id: u64) -> Option<host.api.Buffer> {
+    let .Some(i) = h.buffer_index(id) else { return .None }
+    let b = h.buffers[i]
+    .Some(host.api.Buffer { id, fd: b.fd, size: b.size, w: b.w, h: b.h, fourcc: b.fourcc, modifier: b.modifier, offset: b.offset, stride: b.stride })
+}
+
+/// Whether the buffer behind a picture has its rows bottom first.
+pub fn Host.flipped(h: Host, id: u64) -> bool {
+    if h.buffer_index(id) is .Some(i) { h.buffers[i].flipped } else { false }
+}
+
+/// The buffers that are gone since this was last asked: the drawer frees what it made of them.
+pub fn Host.gone_buffers(mut h: Host) -> Vec<u64> { std.mem.take(mut h.dead) }
+
+/// The card could not take the buffer after all: its app ends.
+pub fn Host.import_failed(mut h: Host, id: u64) needs { host.wire.Wire } {
+    let .Some(i) = h.buffer_index(id) else { return }
+    let client = h.buffers[i].client
+    for s in 0..h.surfaces.len() {
+        if h.surfaces[s].picture.hold is .Some(hold) && hold.buffer == id {
+            let old = std.mem.replace(mut h.surfaces[s].picture, Picture {})
+            h.retire(old)
+        }
+    }
+    for o in h.objects {
+        if o.client == client {
+            host.wire.Wire.error(o.res, INVALID_WL_BUFFER, "the graphics card cannot take this buffer")
+            break
+        }
+    }
+    h.changes += 1
+}
+
+/// A picture that is shown no longer: what it holds waits for the drawer (`released`).
+fn Host.retire(mut h: Host, p: Picture) {
+    if p.hold is .Some(hold) {
+        h.retired.push(hold)
+        h.changes += 1
+    }
+}
+
+/// The drawer reads none of the pictures that were replaced any more: the apps get their buffers back.
+pub fn Host.released(mut h: Host) needs { host.wire.Wire } {
+    let held = std.mem.take(mut h.retired)
+    for hold in held {
+        if hold.release.handle != 0 {
+            host.wire.Wire.signal(h.drm, hold.release.handle, hold.release.value)
+            h.drop_point(hold.release)
+        }
+        let .Some(i) = h.buffer_index(hold.buffer) else { continue }
+        h.buffers[i].uses -= 1
+        if h.buffers[i].uses != 0 { continue }
+        if h.buffers[i].res == 0 {
+            h.drop_buffer(i)
+        } else {
+            // wl_buffer.release
+            host.wire.Wire.send(h.buffers[i].res, 0u32, [])
+        }
+    }
+}
+
+fn Host.drop_buffer(mut h: Host, i: u64) needs { host.wire.Wire } {
+    host.wire.Wire.close(h.buffers[i].fd)
+    let id = h.buffers[i].id
+    h.dead.push(id)
+    h.buffers.retain { b => b.id != id }
+    h.changes += 1
+}
+
+/// The object of a buffer is gone: so is the buffer, once nothing holds it.
+fn Host.forget_buffer(mut h: Host, id: u64) needs { host.wire.Wire } {
+    let .Some(i) = h.buffer_index(id) else { return }
+    h.buffers[i].res = 0
+    if h.buffers[i].uses == 0 { h.drop_buffer(i) }
+}
+
+fn Host.forget_params(mut h: Host, id: u64) needs { host.wire.Wire } {
+    let .Some(i) = h.params_index(id) else { return }
+    for plane in h.params[i].planes { if plane.fd >= 0 { host.wire.Wire.close(plane.fd) } }
+    h.params.retain { p => p.id != id }
+}
+
+/// Requests of zwp_linux_dmabuf_v1, its params and feedback, and of the buffers made of them.
+fn Host.dmabuf_request(mut h: Host, kind: u32, r: host.api.Request) needs { host.wire.Wire } {
+    let op = r.opcode
+    if kind == host.wire.DMABUF {
+        if op == 0 {
+            h.destroy(r.id)
+        } else if op == 1 {
+            let id = h.create(r.id, host.wire.PARAMS, r.uint(0), 0)
+            let none = Plane { fd: -1i32, offset: 0, stride: 0, modifier: 0 }
+            if id != 0 { h.params.push(Params { id, client: h.object_client(id), planes: [none, none, none, none] }) }
+        } else if op == 2 || op == 3 {
+            // default feedback, or a surface's: the same for every surface
+            let id = h.create(r.id, host.wire.FEEDBACK, r.uint(0), 0)
+            if id != 0 { h.feedback(id) }
+        }
+    } else if kind == host.wire.PARAMS {
+        if op == 0 { h.destroy(r.id) } else if op == 1 { h.add_plane(r) } else if op == 2 { h.make_buffer(r, false) } else if op == 3 { h.make_buffer(r, true) }
+    } else {
+        // FEEDBACK and BUFFER have nothing but destroy
+        h.destroy(r.id)
+    }
+}
+
+/// zwp_linux_buffer_params_v1.add(fd, plane_idx, offset, stride, modifier_hi, modifier_lo)
+fn Host.add_plane(mut h: Host, r: host.api.Request) needs { host.wire.Wire } {
+    let .Some(i) = h.params_index(r.id) else { return }
+    let plane = r.uint(1).to_u64()
+    if h.params[i].used {
+        h.fail_client(r.id, ALREADY_USED, "the params were used")
+    } else if plane >= 4 {
+        h.fail_client(r.id, PLANE_IDX, "no such plane")
+    } else if h.params[i].planes[plane].fd >= 0 {
+        h.fail_client(r.id, PLANE_SET, "the plane was set")
+    } else if h.held(h.params[i].client) >= MAX_HELD || h.held(0) >= h.most_held {
+        h.fail_client(r.id, INVALID_WL_BUFFER, "too many descriptors held")
+    } else if r.args.len() > 0 && r.args[0] is .File(sent) {
+        let fd = host.wire.Wire.dup(sent)
+        if fd < 0 {
+            h.fail_client(r.id, INVALID_WL_BUFFER, "no descriptor to spare")
+            return
+        }
+        h.params[i].planes[plane] = Plane { fd, offset: r.uint(2), stride: r.uint(3), modifier: (r.uint(4).to_u64() << 32) | r.uint(5).to_u64() }
+    }
+}
+
+/// zwp_linux_buffer_params_v1.create(width, height, format, flags) and create_immed(id, ...): every number is
+/// the app's word and is held against the card's list and the file behind the descriptor.
+fn Host.make_buffer(mut h: Host, r: host.api.Request, immediate: bool) needs { host.wire.Wire } {
+    let .Some(i) = h.params_index(r.id) else { return }
+    if h.params[i].used {
+        h.fail_client(r.id, ALREADY_USED, "the params were used")
+        return
+    }
+    h.params[i].used = true
+    let at: u64 = if immediate { 1u64 } else { 0u64 }
+    let w = r.int(at)
+    let height = r.int(at + 1)
+    let fourcc = r.uint(at + 2)
+    let flags = r.uint(at + 3)
+    let planes = h.params[i].planes
+    let count: u32 = 0
+    for k in 0..4u64 { if planes[k].fd >= 0 && count.to_u64() == k { count += 1 } }
+    let set: u32 = 0
+    for plane in planes { if plane.fd >= 0 { set += 1 } }
+    let modifier = planes[0].modifier
+    let wanted: u32 = 0
+    if h.card is .Some(card) {
+        for f in card.formats { if f.fourcc == fourcc && f.modifier == modifier { wanted = f.planes } }
+    }
+    if count == 0 || count != set {
+        h.fail_client(r.id, INCOMPLETE, "planes are missing")
+        return
+    }
+    if wanted == 0 {
+        h.fail_client(r.id, INVALID_FORMAT, "a format and modifier that were not offered")
+        return
+    }
+    if wanted != count {
+        h.fail_client(r.id, INCOMPLETE, "the wrong number of planes for the format")
+        return
+    }
+    for k in 1..count.to_u64() {
+        if planes[k].modifier != modifier {
+            h.fail_client(r.id, INVALID_FORMAT, "planes with different modifiers")
+            return
+        }
+    }
+    if w < 1 || height < 1 || w > MAX_SIDE || height > MAX_SIDE {
+        h.fail_client(r.id, INVALID_DIMENSIONS, "a size we do not take")
+        return
+    }
+    // one plane, four bytes a pixel: every format offered
+    let plane = planes[0]
+    let size = host.wire.Wire.size(plane.fd)
+    if plane.stride.to_u64() < w.to_u64() * 4 || plane.stride > 1048576 || size <= 0 || plane.offset.to_u64() + plane.stride.to_u64() * height.to_u64() > size.to_u64() {
+        h.fail_client(r.id, OUT_OF_BOUNDS, "the planes do not fit the buffer")
+        return
+    }
+    let client = h.params[i].client
+    // interlaced pictures (2, 4) are not taken
+    if flags > 1 || !host.wire.Wire.is_dmabuf(plane.fd) {
+        // create says `failed`; create_immed has no buffer to give
+        if immediate { h.fail_client(r.id, INVALID_WL_BUFFER, "cannot make a buffer of this") } else { h.send(r.id, 1u32, []) }
+        return
+    }
+    let wl: u32 = if immediate { r.uint(0) } else { 0u32 }
+    let id = h.create(r.id, host.wire.BUFFER, wl, 0)
+    if id == 0 { return }
+    let res = h.res_of(id)
+    if !immediate {
+        if h.object_index(id) is .Some(o) { h.objects[o].wl = host.wire.Wire.object_id(res) }
+    }
+    h.buffers.push(Buf {
+        id, res, client, w: w.to_u64().to_u32(), h: height.to_u64().to_u32(), fourcc, modifier
+        fd: plane.fd, size: size.to_u64(), offset: plane.offset, stride: plane.stride, flipped: flags & 1 != 0
+    })
+    // the descriptor is the buffer's now
+    h.params[i].planes[0].fd = -1i32
+    // zwp_linux_buffer_params_v1.created
+    if !immediate { h.send(r.id, 0u32, [.Object(res)]) }
+}
+
+fn Host.object_client(h: Host, id: u64) -> u64 {
+    if h.object_index(id) is .Some(o) { h.objects[o].client } else { 0u64 }
+}
+
+/// The descriptors we hold for one app; 0: for all of them.
+fn Host.held(h: Host, client: u64) -> u64 {
+    let n: u64 = 0u64
+    for p in h.params { if client == 0 || p.client == client { for plane in p.planes { if plane.fd >= 0 { n += 1 } } } }
+    for b in h.buffers { if client == 0 || b.client == client { n += 1 } }
+    n
+}
+
+/// A commit's picture of buffer `i`: the app's own memory, held until the picture is replaced.
+fn Host.card_picture(mut h: Host, i: u64, release: Point) -> Picture {
+    let w = h.buffers[i].w.to_u64()
+    let height = h.buffers[i].h.to_u64()
+    h.buffers[i].uses += 1
+    Picture {
+        w, h: height, hold: .Some(Hold { buffer: h.buffers[i].id, release })
+        changed: Rect { x: 0, y: 0, w: w.to_i64(), h: height.to_i64() }
+    }
+}
+
+/// Puts a picture on a surface, or with `wait` where it waits for the parent's commit.
+fn Host.show(mut h: Host, id: u64, wait: bool, move picture: Picture) {
+    let .Some(s) = h.surface_index(id) else { return }
+    let old = if wait {
+        h.surfaces[s].held_scale = h.surfaces[s].scale
+        h.surfaces[s].held_new = true
+        std.mem.replace(mut h.surfaces[s].held, move picture)
+    } else {
+        std.mem.replace(mut h.surfaces[s].picture, move picture)
+    }
+    h.retire(old)
+    h.changes += 1
+}
+
+/// The picture a synchronised subsurface committed becomes the current one.
+fn Host.take_held(mut h: Host, id: u64) {
+    let .Some(s) = h.surface_index(id) else { return }
+    if !h.surfaces[s].held_new { return }
+    h.surfaces[s].held_new = false
+    let new = std.mem.replace(mut h.surfaces[s].held, Picture {})
+    let old = std.mem.replace(mut h.surfaces[s].picture, move new)
+    h.surfaces[s].scale = h.surfaces[s].held_scale
+    h.retire(old)
+}
+
+// Feedback: the table of formats and modifiers, the card's device, and one tranche of everything.
+
+fn Host.feedback(h: Host, id: u64) needs { host.wire.Wire } {
+    let .Some(card) = h.card else { return }
+    let table: Vec<u8> = []
+    let indices: Vec<u8> = []
+    for k in 0..card.formats.len() {
+        let f = card.formats[k]
+        little(mut table, f.fourcc.to_u64(), 4)
+        little(mut table, 0u64, 4)
+        little(mut table, f.modifier, 8)
+        little(mut indices, k, 2)
+    }
+    let device: Vec<u8> = []
+    little(mut device, card.device, 8)
+    let fd = host.wire.Wire.table(table)
+    if fd < 0 { return }
+    // format_table, main_device, then the tranche: target_device, flags, formats, done; and done
+    h.send(id, 1u32, [.File(fd), .Uint(table.len().to_u32())])
+    h.send(id, 2u32, [.Bytes(device.clone())])
+    h.send(id, 4u32, [.Bytes(move device)])
+    h.send(id, 6u32, [.Uint(0u32)])
+    h.send(id, 5u32, [.Bytes(move indices)])
+    h.send(id, 3u32, [])
+    h.send(id, 0u32, [])
+    host.wire.Wire.close(fd)
+}
+
+/// The low `n` bytes of `v`, lowest first.
+fn little(mut out: Vec<u8>, v: u64, n: u64) {
+    for i in 0..n { out.push(((v >> (8 * i)) & 255).to_u8()) }
+}
+
+/// Before version 4 the formats come on binding.
+fn Host.dmabuf_welcome(h: Host, id: u64, version: u32) needs { host.wire.Wire } {
+    if version >= 4 { return }
+    let .Some(card) = h.card else { return }
+    for f in card.formats {
+        // modifier(format, hi, lo) since 3, format(format) before
+        if version >= 3 {
+            h.send(id, 1u32, [.Uint(f.fourcc), .Uint((f.modifier >> 32).to_u32()), .Uint(f.modifier.to_u32())])
+        } else {
+            h.send(id, 0u32, [.Uint(f.fourcc)])
+        }
+    }
+}

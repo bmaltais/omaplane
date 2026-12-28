@@ -1,0 +1,374 @@
+# The mixing desk in Blood
+
+A first try at [Blood](https://github.com/anomalyco/blood) 0.0.25 (see `BRIEF.md`; findings in `NOTES.md`).
+It draws the mixing desk of `../values` and the board of every part in every state (`B`, or `--view board`) in the
+four looks, with that folder's WGSL (built in) and set files (read at run time).
+
+## Repeat
+
+Needs on the machine already: Clang 16+, the Wayland client, xkbcommon, HarfBuzz, FreeType and fontconfig
+libraries, Adwaita Sans, a Vulkan 1.3 driver and loader, `cargo`, `curl`, `bsdtar`; for the checks also `sway`,
+`grim`, `wtype`, ImageMagick, GTK 4 with PyGObject (the icons' check), and for `blood test` also `wayland-scanner`, the `xdg-shell.xml` of wayland-protocols
+and the Vulkan headers. No sudo.
+
+```sh
+cd prototype/blood
+tools/setup.sh     # Blood, naga and the validation layer into ~/.local/share/omaplane-blood
+tools/build.sh     # build/desk; makes the shaders first (src/spv.blood, not in git)
+```
+
+`setup.sh` checks Blood against the release's `SHA256SUMS.txt` and the layer against Arch's digest, and runs no
+install script. `blood` keeps its caches in `~/.cache/blood`. The Blood
+packages used (`image` for PNG, `abi` for the layout test) are pinned in `package.lock` and fetched at the first build.
+
+The compiler is `~/.local/share/omaplane-blood/blood/blood`; from this folder `check`, `lint`, `test` and
+`pkg lock` work on the program. A hello program, to try the tools alone:
+
+```sh
+blood=~/.local/share/omaplane-blood/blood/blood
+$blood new /tmp/hello && cd /tmp/hello && $blood build hello.main -o hello && ./hello
+```
+
+## Run
+
+```sh
+prototype/blood/start.sh            # builds and opens the desk; B shows the board (start.sh --view board)
+prototype/blood/start.sh --app foot # the same with a terminal on a slab beside the desk
+```
+
+The rest from `prototype/blood` (or say `--values DIR`).
+
+```sh
+build/desk --shot desk.png [OPTIONS]                              # offscreen
+tools/validate.sh build/desk --shot desk.png                       # with the Vulkan validation layer
+tools/headless.sh build/desk                                       # the window, in a hidden sway only
+~/.local/share/omaplane-blood/blood/blood test                     # the Wayland and Vulkan declarations against C
+tools/check.sh                                                     # everything, about two minutes (needs ../values built)
+tools/daily.sh                                                     # real programs: video, browser, what lies over them, how the README starts them
+RUST=/path/to/values-proto tools/compare.sh                        # against the Rust pictures
+tools/alive.sh                                                     # the window, by injected keys and pointer
+tools/slab.sh                                                      # apps on slabs, and where each key goes (needs foot)
+tools/front.sh                                                     # the front layer (needs foot)
+tools/card.sh                                                      # pictures on the card, against test clients
+tools/stand.sh                                                     # the glowing cube on and beside apps' windows
+tools/settings.sh                                                  # settings against the Rust
+tools/actions.sh                                                   # starting, going, back, closing, the wheel
+tools/undo.sh                                                      # undo of everything done to the plane (needs foot)
+tools/menus.sh                                                     # the right-click menu (needs foot)
+tools/bar.sh                                                       # title bars and the app that fills the view
+tools/icons.sh                                                     # the apps' icons on the bars, about half a minute
+tools/search.sh                                                    # the search, with made-up apps (needs foot)
+tools/keeper.sh                                                    # shells that stay (needs foot and tmux)
+tools/pointing.sh                                  # the pointer's shape, ours and an app's (needs foot)
+tools/lying.sh                                     # the pointer lying on the surface, its lag and cost
+tools/speed.sh                                                     # Rust against Blood, about six minutes
+```
+
+Options, for the window and offscreen: `--view desk|board`, `--set 1-4` (the look), `--night`, `--accent NAME|#rrggbb`, `--no-glass`,
+`--velvet`, `--reduced`, `--keys KEYS` (presses them first), `--no-text`, `--say TEXT`, `--stats`, `--app COMMAND`
+(any number of times), `--do 'ACTION VALUES'` (any number of times), `--app-wait SECONDS` and `--times`; as `../values`:
+`--tilt DEG`, `--look X,Y,ZOOM`, `--turn DEG`, `--hover ID`, `--press ID`, `--focus ID`; and `--where ID`.
+
+The settings have no panel yet; these try them (`src/cli.blood` lists them all), taken in the order written:
+
+```sh
+build/desk --find "softer shadow"                        # ids, best first
+build/desk --change key.rest=10 --state --save "Mine"    # in VALUES/presets, the Rust's folder (--presets DIR)
+build/desk --preset Mine --shot desk.png
+tools/settings.sh                                        # all of it against the Rust, about 15 s
+```
+
+In the window:
+
+- **Parts:** drag a dial or a slider or turn the wheel on it, click the rest; `Tab`, `Shift+Tab`, arrows (`Shift`: 5
+  steps), `Enter`.
+- **View:** `Space` lean, `I` `K` tilt, `E` `R` turn 15° (`Shift`: 5°), right drag or `Ctrl` and left drag turns (a right click: [the menu](#the-right-click-menu)),
+  (across) and leans (up and down), `O` `L` zoom, drag bare canvas or `Ctrl` and arrows to pan, `Esc` straight down,
+  `Ctrl+0` home. The wheel over anything but a dial, a slider or an app (and `Ctrl` and the wheel over anything)
+  zooms about the pointer.
+- **Apps:** `Ctrl+W` closes the focused app.
+- **Settings:** `1` to `4` look, `N` night, `A` accent, `M` reduced motion, `G` glass, `V` velvet.
+- **Undo:** `Ctrl+Z` (or `Z`) back, `Ctrl+Shift+Z` (or `Ctrl+Y`) forward again; see "Undo".
+- **Search:** `/` or `Super+Space` (see "The search").
+- **Window:** `B` board or desk (the other page starts straight), `F` full screen, `Q` close.
+- **The board's text field** takes every letter (none of the keys above); arrows, `Home`, `End` move (`Shift`
+  selects), `Backspace`, `Delete`, `Ctrl` and `A C X V` (its own clipboard).
+
+With `--stats` each picture handed to the screen prints `frame N` and what changed.
+
+## Undo
+
+One history of everything done to the plane, in the order it was done: an app or a thing moved or sized, an app
+filling the view and put back, a thing turned or given its next shape, the view panned, zoomed, turned, leaned or
+taken to an app, the desk and the board, a setting or a look (also those given with `--change`). Starting and
+closing apps are not undone; a step about an app that is gone is passed over.
+
+- One gesture is one step: a whole drag, wheel notches close together, a run of one key (within 0.8 s). What ends
+  where it began is no step.
+- What is put back out of view is gone to; that is no step. It glides back, or with reduced motion is there at once.
+- While an app has the keys, `Ctrl+Z` is the app's. Except over bare ground, when the last thing done was done to
+  the plane: typing or clicking in an app makes it the app's again. `Z` alone is then always typing.
+- The board's text field keeps `Ctrl+Z` to itself. In the search it takes back the last step, as on the desk.
+- A script asks with `--do undo` and `--do redo`, and what an action did is a step as what a hand did.
+- The last 200 steps are kept, for as long as the program runs.
+
+## The pointer
+
+It says what it would do: an open hand on a title bar, closed while it drags; double arrows on the rim, the way
+that side runs; a hand on keys and controls; a closed hand while the ground is dragged, four arrows while the view
+turns. Over an app it is what the app asks for (a shape by name, its own picture, or none).
+
+Seen straight from above and unturned it is your desktop's own pointer. When the view leans or turns it is drawn
+by us, lying on what it points at, with its tip on the point; over the search it is the desktop's again. "Pointer
+lies on the surface" turns that off (`build/desk --change pointer.lies=0`; on to start with). Its pictures come
+from your cursor theme.
+
+## Actions
+
+Everything that can be done is an action: a name, one line, typed values (`src/act.blood`, the table), done by one
+function, `Page.act` (`src/doing.blood`). Keys and clicks call it; `--do` types one:
+
+```sh
+./start.sh --do 'app.start firefox' --do 'app.go slab.1'
+```
+
+It answers `done`, or why not in words, `undoable` (whether it made a step `undo` takes back), and the `name` of
+what was made. What is on the plane is `Page.list()` (`src/listing.blood`): apps (name, app id, title, place, size,
+starting, running, silent or ended), the page's things with role, state and value, focus, who has the keys, view.
+
+The search does everything through these (`search`, `app.start`, `app.go`, `setting.set`, `setting.step`, ...); an
+action with a `title` in the table is offered in it. For a **dock:** `p.list().apps`, then per app `app.go`, `app.close`, `app.move`, `app.resize` with
+`.word("app", row.name)`; `view.home`, `keys.take`. A name stays as long as its slab is there.
+
+## Apps on slabs
+
+```sh
+./start.sh --app foot                  # a command line or a desktop id; may be given several times
+# a video player (full paths: start.sh runs in this folder)
+./start.sh --app 'mpv --gpu-context=waylandvk --loop-file=inf /path/to/film.mp4'
+# a browser, with a profile of its own
+./start.sh --app 'chromium --ozone-platform=wayland --user-data-dir=$HOME/.local/state/omaplane/chromium'
+```
+
+**Give the browser its own `--user-data-dir`:** with your usual profile, a Chromium that already runs takes the
+request and opens the window on your screen, not on a slab. `--gpu-context=waylandvk` keeps mpv from taking the
+screen itself when it cannot use the desk. No path or value may hold a space.
+
+A slab wholly out of the window (its menus too), or behind the board, gets no frame callbacks: its app stops
+drawing but runs on and takes keys, and its last picture is there when you look back.
+
+A new app gets an empty slab at once, in the free place nearest to what is looked at (beside before below); it
+says so if no window comes in 20 s, or if the program ends without one. The first app's slab stands to the right of
+the desk (the view moves so that both are in it; `Ctrl+0` comes back there). Click a slab to give its app the keys: then every key is the app's, `Q`, `Esc`, `Tab` and `Ctrl+C`
+included. A click on the ground or the desk, or `Ctrl+Esc`, takes them back; `Tab` reaches a slab from the desk
+and `Enter` goes into it. A key goes to one place: the app that has the keys, else the focused text field, else
+the page's keys. A slab is a part like the others, named `slab.N` (its window's number), pointed at and focused
+as they are. The board's page does not show the slabs; their apps run on and are there again on the desk.
+
+Every slab has a title bar: the app's icon, name, window title, a maximize key (once it has a window) and a close
+key. The bar is the slab's own material, and the icon is printed on it: it leans, turns, zooms and is covered with
+the bar. Where the desktop entry names no icon that can be had (and until it is loaded) there is the name's first
+letter on a tile. The app that has the keys is told by the accent on a line under the bar, by its darker words,
+and on the letter's tile. Drag the bar to move the app, a side or a corner of the rim to resize
+it (no keys for these two yet). A double click on the bar, the maximize key or `app.maximize` makes the app as
+large as the window and flies straight onto it; the same again puts app and view back. An app can ask for
+maximize, full screen, a move or a resize itself. `Backspace` is `view.back` when no app has the keys and no field
+takes it: it returns to the view before the last jump (`app.go`, `view.home`) and gives the keys back, leaving
+what was done since; `Ctrl+Z` takes things back in order, and takes back a `Backspace` too. The wheel scrolls the app; `Ctrl` and the wheel, or `Ctrl` and a drag, move the view even over an app.
+`--times` prints what each app frame cost. Closing the window ends the apps.
+
+Some apps draw window controls of their own as well (none of this changes your settings): Chromium a close key at
+the end of its tab strip, until "Use system title bar and borders" is on; libadwaita apps their header bar, which is
+part of them. A plain GTK 3 or 4 window draws none, so the bar on its slab is the only one.
+
+The desk's shadow falls on an app's picture as it does on the slab under it. "Shadows on apps" says how much:
+0 % a lit screen, which shows none, 100 % a printed sheet; 50 % to start with
+(`build/desk --change app.shadows=20 --app foot`; it is yours, not a look's, and no preset holds it). Nothing
+outside a shadow changes. In full shadow at 50 % the worst case of text at 4.5 to 1 falls to about 3.6.
+
+## The search
+
+Press `/` (or `Super+Space`, also while an app has the keys; the app is told nothing of it) and type. One field
+finds your open apps, the installed apps, the settings, and things the desk can do. Press it again, `Esc`, or click
+beside it to close.
+
+- **Open apps** say `Go to`: the view flies there and the app has the keys. `Shift+Enter` starts another copy.
+- **Installed apps** say `Start`: the slab is there at once, and the view moves only if you could not see it. Apps
+  that run in a terminal open in `foot`. A browser already running outside says so: it opens its window out there.
+- **Settings** show their value. `Enter` turns one that is on or off, and the search stays open; `←` `→` change a
+  number (`Shift`: five steps), seen at once. `Ctrl+Z` takes it back, `Ctrl+Shift+Z` does it again.
+- **Actions** (`Go home`, `Look: ...`, `Full screen`, `Quit`) say `Run`.
+
+With nothing typed you get your open apps, last used first, without the one you are in on top: so `Super+Space`,
+`Enter` goes to the other app, and again comes back. Then come the apps you start most. Typing finds the start of a
+word before the middle of one, forgives one slip, and remembers what you picked for the same letters (kept in
+`~/.local/state/omaplane/launch-history`).
+
+With one hand on the mouse: `Tab` and `Shift+Tab` move down and up, `Space` takes the chosen row while nothing is
+typed, a click takes a row, the wheel scrolls. `Ctrl+W` or `Ctrl+Backspace` empties the field.
+
+**A browser:** press `Super+Space`, type `chromium`, `Enter`. A Chromium that already runs on your desktop takes
+the start over and opens out there (the row says so); for one of its own on a slab:
+`./start.sh --app 'chromium --user-data-dir=$HOME/.local/state/omaplane/chromium'`.
+
+**A video:** start the player with the desk: `./start.sh --app 'mpv FILE'`. The search has no row for mpv on
+Omarchy, whose launcher hides it.
+
+An app wholly outside the window, or wholly under an app that fills it, gets no frame callbacks: it goes on
+running (a film plays on) but draws nothing until it is seen again.
+
+## The glowing cube
+
+A thing is an app that is not a window: it stands on the plane, here a cube that turns, goes from cube to ball
+to ring and back, and lights what is around it. Start it from the search (`/`, "glowing cube", Enter) or with
+`build/desk --do 'thing.start cube'`.
+
+- drag its body to spin it (it swings on when you let go); drag the ground beside it, or Shift-drag, to move it;
+- moved onto an app's window it rises onto it, casts its shadow and light on it, and goes where the window goes;
+  there only the cube and the ring round it take the pointer (drag the ring to move it), the rest is the app's;
+- wheel over it: size; click: next shape; `p` while pointing at it: pause;
+- `app.go`, `app.move`, `app.resize`, `app.close` work on it by its name (`thing.2`);
+- settings ("Glowing cube", in the search, with undo): colour, brightness, reach, speed, shape, pause;
+- `lamp.set PART` gives a part of the page a lamp too (brightness 0 takes it away). Four lamps light at once.
+
+With reduced motion it stands still and its light stays.
+
+## The right-click menu
+
+Right click (pressed and let go without moving; a right drag still turns the view) on:
+
+- a thing: next shape, pause, colour, shape and glow as submenus, close;
+- an app's title bar or rim: fill the view or put it back, go to it, close;
+- a control of the desk: mute, press, choose, switch, reset to its start;
+- empty ground: look, night or day, undo, redo, search apps, home view, lean, full screen.
+
+A right click inside an app's window is the app's. The `Menu` key or `Shift+F10` opens one while no app has the
+keys. A short menu is a **sun**: rows as rays, the chosen one level at the right; wheel, arrows and `Tab` turn
+it, `Enter`, the centre or a second click where you asked takes it. A submenu is a ring slice lying over the
+rim: it comes when its row rests level or under the pointer; `Right` or a click goes in, `Left` or `Esc` out.
+A long one is a list with the submenu beside it (`menu.form`: list, sun, or sun while it stays readable).
+`Esc` or a press elsewhere closes it and does nothing else; its rows' shortcuts work while it is open. Every row
+is an action, so `Ctrl+Z` takes back what it did. A new action needs one row in `src/menu_rows.blood`.
+
+`tools/menus.sh` checks it (two hidden sessions, needs foot).
+
+## The front layer
+
+What stays before the person while the plane leans, turns, zooms and moves: a second page of the same parts in
+window pixels, level and sharp, floating with a soft shadow. So far it holds the search (`src/front.blood` for the
+layer, its keys and pointer; `src/searching.blood` for what it finds and does; `src/search.blood` for the order).
+
+```sh
+build/desk --front-demo      # twelve made-up rows with this machine's icons
+build/desk --front-icons     # loads every installed app's icon and reports
+tools/front.sh               # the layer's window checks
+tools/search.sh              # the search's, with made-up apps
+```
+
+A dock is not built. It goes on the same page: its parts after the search's (`desk.scene.search_parts`), a second
+shadow quad (`front_send`) and its rectangle in `front_covers`. The rise (`dy`) and the fade are of the whole
+layer today, so a dock that stays while the search comes and goes needs them per panel: the offset on the search's
+own parts, and the fading quad cut to the search's rectangle.
+
+## Layout
+
+| File | What |
+|---|---|
+| `src/settings.blood` | the one table of settings: ids, words, ranges, groups; search |
+| `src/sets.blood`, `look.blood`, `look_parts.blood` | a set file into its numbers; those into one struct of resolved numbers |
+| `src/presets.blood` | your presets' files: a built-in and what differs, the same as the Rust's |
+| `src/editor.blood` | the settings as you have them: `edit`, drags, undo, put back, compare, habits; the page keeps it |
+| `src/cli.blood` | those from the command line, until there is a panel |
+| `tools/settings.sh`, `settings-oracle.rs` | the settings held against the Rust's own source |
+| `src/anim.blood` | movement between states |
+| `src/history.blood`, `undo.blood` | the one history: what a step is; reading the plane into it, putting it back |
+| `src/act.blood`, `doing.blood` | the table of actions; the one function that does them |
+| `src/starts.blood`, `place.blood`, `trail.blood` | starting apps and their slabs; free space; the way back |
+| `src/kept.blood`, `../launch/src/keep.blood` | shells that stay: the slabs brought back; the tmux each one runs in |
+| `tools/keeper.sh`, `attach.py`, `end-shells.sh` | their window check; a terminal as over ssh; ending a check's shells |
+| `src/listing.blood`, `note.blood` | what is on the plane, as data; the words on an empty slab |
+| `src/input.blood`, `live.blood` | keys and pointer; the window's loop, which also waits for the apps |
+| `src/plane.blood` | the apps and their slabs: places, pictures to the card, what the camera sees of them |
+| `src/hands.blood` | this view's pointer and keys on the apps: focus, clicks, move, resize |
+| `src/sight.blood` | which apps the camera can see, and so which are asked to draw |
+| `src/gpu_dmabuf.blood` | apps' pictures straight from the graphics card: import and drop |
+| `tools/card.sh`, `daily.sh` | card pictures against test clients; real programs, what lies over them, out of view |
+| `src/things.blood`, `things_hands.blood` | solid things on the plane and their actions; the pointer on them |
+| `src/stand.blood`, `tools/stand.sh` | what a thing stands on, and what follows from its height; the check of it |
+| `src/thing_light.blood`, `gpu_things.blood`, `shaders/thing.wgsl` | things and lamps to the card; how a thing and its shadow are drawn |
+| `src/slab.blood`, `spawn.blood` | the slab's solid and rings; starting and ending apps |
+| `src/gpu_apps.blood`, `shaders/app.wgsl` | app pictures on the card: texel for pixel at rest, mip levels else; the shadow on them |
+| `tools/flat.py`, `shade.py` | the check's plain app, and its shadow held against the slab's own |
+| `src/bar.blood`, `large.blood` | the title bar and what lies under a point of a slab; the app that fills the view |
+| `src/badges.blood`, `gpu_badges.blood` | the apps' icons on the bars: their quads; drawn by the apps' pipelines from the front layer's sheet |
+| `tools/window.sh`, `bar.sh`, `asker.py` | window checks in parts side by side; the bars'; an app that asks by itself |
+| `tools/icons.sh`, `menu.py` | the icons on the bars, read off the pictures; a GTK 4 app whose menu lies over its bar |
+| `src/colour.blood`, `palette.blood` | theme colours and accents (OKLCH); the uniform block |
+| `src/geom.blood`, `mesh.blood` | camera and sheets; rounded profiles swept into vertices |
+| `src/scene.blood` | the solid layer's tools: mesh, elements, tiles, hit areas |
+| `src/part.blood` | what a part is: its kind, the values (`Model`), the pointer and focus (`Seat`), what pressing, sliding and nudging do |
+| `src/parts.blood` | each kind of part built (`build_part`: solid and hit area) and painted (`paint_part`: ink; `paint_ring`) |
+| `src/board.blood`, `desk.blood` | the two pages, as lists of parts |
+| `src/field.blood` | the text field: caret, selection, editing |
+| `src/ink.blood` | the ink layer's tools: painted shapes and text |
+| `src/font.blood`, `atlas.blood`, `curves.blood` | faces and shaping; small level text as bitmaps; leaning text as outlines |
+| `src/clib.blood` | HarfBuzz, FreeType and fontconfig, called directly |
+| `src/main.blood` | options, the layers and what each needs sent again; offscreen pictures |
+| `src/speed.blood`, `../values/src/bench.rs` | the speed test's frame loop, the same in both (`tools/speed.py` runs them) |
+| `src/gpu.blood`, `vk.blood` | the only way to the graphics card: the `Gpu` calls, straight on Vulkan |
+| `src/gpu_tests.blood` | the Vulkan structures against the headers |
+| `src/front.blood`, `front_parts.blood` | the front layer: its state, events and building; the search's parts |
+| `src/searching.blood`, `search.blood` | what the search finds and does; the order of its rows |
+| `src/menu.blood`, `menu_rows.blood` | the right-click menu: opening, pointer, wheel, keys; its rows, as data |
+| `src/menu_draw.blood`, `menu_fan.blood`, `menu_mesh.blood` | its sun, ring and list; the fan's geometry; the slices |
+| `src/gpu_front.blood`, `shaders/front.wgsl` | the front layer on the card: over a kept picture of the plane, shadow, icons |
+| `src/icon_load.blood`, `front_icons.blood` | PNG and SVG files to pictures, loaded by a thread; the store of them |
+| `tools/shaders.sh` | `../values`' WGSL to SPIR-V inside the program |
+| `src/pointing.blood` | the pointer's shape, and the one lying on the surface |
+| `src/outer_pointer.blood`, `xcursor.blood` | the shape told to the outer compositor; the cursor theme's files |
+| `../host/src/cursor.blood` | what an app asks its pointer to be (`set_cursor`, cursor-shape) |
+| `src/window.blood` | xdg toplevel, pointer, keys, straight on libwayland-client and libxkbcommon |
+| `src/window_tests.blood` | its C structs and protocol lists against the headers and `wayland-scanner` |
+| `tools/pointer.c`, `c/gen` | the checks' virtual pointer (a test tool, still C, with `wayland-scanner` output) |
+
+## On another computer
+
+`tools/publish.sh` puts the built desk in `~/.local/share/omaplane-latest`, once the checks have passed. A copy of
+that folder on another x86-64 Omarchy computer runs with `start.sh`, which first fetches what is newer over ssh
+(`update.sh` alone does only that, `start.sh --no-update` skips it).
+On the main computer the same `start.sh` starts the published version, whichever branch it came from.
+
+## Shells that stay
+
+Every terminal started here (foot, ghostty, Alacritty, kitty, and `Terminal=true` apps) runs its shell in a tmux
+server of its own, with the program's settings, never yours. Closing its slab (close key, `Ctrl+W`) ends the
+shell; closing or killing the desk leaves it, and the next desk brings it back at its place and size. Without tmux,
+or with "Shells outlive the desk" off (`--change app.shells=0`), a terminal is as before. A second desk takes only
+shells whose desk is gone. Omarchy's `omarchy-launch-*` scripts are not covered.
+
+From another computer:
+
+```sh
+ssh HOST 'for s in /run/user/$(id -u)/omaplane/shells/*.sock; do
+  echo "$s"; tmux -S "$s" ls -F "  #{pane_current_command}  #{pane_current_path}" 2>/dev/null; done'
+ssh -t HOST tmux -S /run/user/1000/omaplane/shells/NAME.sock attach   # leave with Enter ~ .
+```
+
+Attached twice, the one used last gives the size.
+
+Unlike a bare terminal (measured with foot; `NOTES.md`):
+
+- The wheel scrolls the keeper's history (10,000 lines), so the terminal's scrollback search does not see it. A
+  drag selects there and copies to the clipboard at once; `Shift` and drag is the terminal's own selection of what
+  is on the screen. The pointer stays a text beam also over a program that takes the mouse.
+- Desktop notifications (OSC 9 and 777), the kitty keyboard protocol and kitty pictures do not get through;
+  sixel pictures do. Shell marks (OSC 133) are not the terminal's.
+- `TERM` is `tmux-256color`. The shell is `$SHELL`, not one set in the terminal's own settings.
+- A shell brought back still has the `WAYLAND_DISPLAY` of the desk it started under (usually the same name).
+
+## Browsers
+
+Chrome, Chromium and their kin started from the desk keep profiles of their own, in
+`~/.local/share/omaplane/browsers` (`CHROME_CONFIG_HOME`; set it or `CHROME_USER_DATA_DIR` yourself to choose
+another). With the usual profile, a browser that already runs outside takes the start over and opens its window
+there, and Omarchy keeps one running without a window. So sign in once more inside. `tools/browser.sh` proves it.

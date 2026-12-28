@@ -1,0 +1,131 @@
+/// Small level text: FreeType pictures of glyphs with slight hinting (rows only, as ../values' swash does) at
+/// four horizontal places within a pixel, packed on shelves of the coverage atlas. What is new is kept here
+/// until it is sent to the card.
+///
+/// The two smaller levels of the texture are not made: pictures are only read at rest, texel for texel (or all
+/// but, as they fade back in), and a view that is away is drawn from outlines.
+namespace desk.text
+
+/// The atlas is this square.
+const ATLAS: u32 = 2048
+/// Empty texels round each picture, and the step of the cells.
+const PAD: u32 = 4
+/// FreeType: FT_LOAD_TARGET_LIGHT | FT_LOAD_NO_BITMAP | FT_LOAD_RENDER
+const LIGHT: i32 = 65548
+// Offsets in FreeType's structs, 64-bit Linux, FreeType 2: face.glyph, and in the slot the bitmap (rows,
+// width, pitch, buffer), bitmap_left and bitmap_top.
+const FACE_GLYPH: u64 = 152
+const SLOT_ROWS: u64 = 152
+const SLOT_WIDTH: u64 = 156
+const SLOT_PITCH: u64 = 160
+const SLOT_BUFFER: u64 = 168
+const SLOT_LEFT: u64 = 192
+const SLOT_TOP: u64 = 196
+
+/// A glyph's place: its picture with one empty texel round it (w 0: nothing to see), and from the pen to the
+/// picture's top left.
+@derive(Copy)
+pub struct Slot { x: u32, y: u32, w: u32, h: u32, left: i32, top: i32 }
+
+/// A cell to send: its place, and where its bytes start in `pixels`.
+@derive(Copy)
+pub struct Upload { x: u32, y: u32, w: u32, h: u32, at: u64 }
+
+pub struct Atlas {
+    slots: Map<u64, Slot>
+    x: u32
+    y: u32
+    row: u32
+    uploads: Vec<Upload>
+    pixels: Vec<u8>
+    /// It ran full and was emptied: quads made before point at stale places.
+    reset: bool
+}
+
+pub fn Atlas.new() -> Atlas { Atlas { slots: Map.new(), x: 0, y: 0, row: 0, uploads: [], pixels: [], reset: false } }
+
+/// Glyph `id` of a face at `size` px, shifted right by `bin` quarters of a pixel.
+pub fn Type.slot(mut t: Type, face: u32, id: u32, size: f32, bin: u32) -> Slot needs { desk.ffi.Ft, std.Unsafe } {
+    let key = (face.to_u64() << 40) | (id.to_u64() << 18) | ((size * 4.0).to_u64() << 2) | bin.to_u64()
+    if t.atlas.slots.get_view(key) is .Some(s) { return s.to_owned() }
+    let s = t.raster(face, id, size, bin)
+    t.atlas.slots.insert(key, s)
+    s
+}
+
+fn Type.raster(mut t: Type, face: u32, id: u32, size: f32, bin: u32) -> Slot needs { desk.ffi.Ft, std.Unsafe } {
+    let nothing = Slot { x: 0, y: 0, w: 0, h: 0, left: 0, top: 0 }
+    let ft = t.faces[face.to_u64()].ft
+    if t.faces[face.to_u64()].size != size {
+        let px = (size * 64.0).to_i64()
+        desk.ffi.Ft.set_size(ft, px, px, 72, 72)
+        t.faces[face.to_u64()].size = size
+    }
+    desk.ffi.Ft.set_transform(ft, 0, desk.ffi.FtVector { x: bin.to_i64() * 16, y: 0 })
+    if desk.ffi.Ft.load(ft, id, LIGHT) != 0 { return nothing }
+    let slot: u64 = desk.ffi.load(ft + FACE_GLYPH)
+    let rows: u32 = desk.ffi.load(slot + SLOT_ROWS)
+    let width: u32 = desk.ffi.load(slot + SLOT_WIDTH)
+    if rows == 0 || width == 0 { return nothing }
+    let cw = (width + 2 * PAD + PAD - 1) / PAD * PAD
+    let ch = (rows + 2 * PAD + PAD - 1) / PAD * PAD
+    if cw > ATLAS || ch > ATLAS { return nothing }
+    if t.atlas.x + cw > ATLAS {
+        t.atlas.x = 0
+        t.atlas.y += t.atlas.row
+        t.atlas.row = 0
+    }
+    if t.atlas.y + ch > ATLAS {
+        t.atlas.slots.clear()
+        t.atlas.x = 0
+        t.atlas.y = 0
+        t.atlas.row = 0
+        t.atlas.reset = true
+    }
+    let cx = t.atlas.x
+    let cy = t.atlas.y
+    t.atlas.x += cw
+    t.atlas.row = std.num.max(t.atlas.row, ch)
+
+    let pitch: i32 = desk.ffi.load(slot + SLOT_PITCH)
+    let buffer: u64 = desk.ffi.load(slot + SLOT_BUFFER)
+    let at = t.atlas.pixels.len()
+    for _ in 0..cw * ch { t.atlas.pixels.push(0u8) }
+    for y in 0..rows {
+        for x in 0..width {
+            let b: u8 = desk.ffi.load(buffer + (y * pitch.to_u32() + x).to_u64())
+            t.atlas.pixels[at + ((y + PAD) * cw + PAD + x).to_u64()] = b
+        }
+    }
+    t.atlas.uploads.push(Upload { x: cx, y: cy, w: cw, h: ch, at })
+    let left: i32 = desk.ffi.load(slot + SLOT_LEFT)
+    let top: i32 = desk.ffi.load(slot + SLOT_TOP)
+    Slot { x: cx + PAD - 1, y: cy + PAD - 1, w: width + 2, h: rows + 2, left: left - 1, top: top + 1 }
+}
+
+/// Whether the atlas was emptied since this was last asked.
+pub fn Type.refilled(mut t: Type) -> bool {
+    let was = t.atlas.reset
+    t.atlas.reset = false
+    was
+}
+
+/// Sends what text has made since the last time: atlas cells, outlines and their bands.
+pub fn Type.upload(mut t: Type, g: u64) needs { desk.ffi.Gpu } {
+    for u in t.atlas.uploads {
+        let from = u.at
+        desk.ffi.Gpu.atlas(g, 0, 0, u.x, u.y, u.w, u.h, t.atlas.pixels.view_of()[from..from + (u.w * u.h).to_u64()])
+    }
+    t.atlas.uploads.clear()
+    t.atlas.pixels.clear()
+    let c = t.curves.curves.len()
+    if c > t.curves.sent_curves {
+        desk.ffi.Gpu.curves(g, t.curves.sent_curves.to_u32(), t.curves.curves.view_of()[t.curves.sent_curves..c])
+        t.curves.sent_curves = c
+    }
+    let b = t.curves.bands.len()
+    if b > t.curves.sent_bands {
+        desk.ffi.Gpu.bands(g, t.curves.sent_bands.to_u32(), t.curves.bands.view_of()[t.curves.sent_bands..b])
+        t.curves.sent_bands = b
+    }
+}

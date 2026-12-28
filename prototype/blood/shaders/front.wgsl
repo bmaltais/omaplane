@@ -1,0 +1,84 @@
+// What the front layer needs besides the two layers' own shaders (src/gpu_front.blood): the finished picture
+// of the plane under it, the soft shadow it throws there, and its icons, which keep their own colours. All
+// three read texel for texel and test no depth.
+@group(0) @binding(0) var base: texture_2d<f32>;
+@group(0) @binding(1) var icons: texture_2d<f32>;
+
+struct Plane { @builtin(position) clip: vec4f, @location(0) @interpolate(flat) strength: f32 }
+// One triangle over the whole window; the instance number is the strength in 255ths.
+@vertex fn vs_under(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> Plane {
+    let at = vec2f(f32((v << 1u) & 2u), f32(v & 2u));
+    return Plane(vec4f(at * 2.0 - 1.0, 0.0, 1.0), f32(i) / 255.0);
+}
+@fragment fn fs_under(f: Plane) -> @location(0) vec4f {
+    return vec4f(textureLoad(base, vec2i(f.clip.xy), 0).rgb, f.strength);
+}
+
+// a: clip x y, and the point from the box's middle (shadow) or the texel (icon); b: the box's half size, its
+// corner radius and the shadow's strength.
+struct VIn { @location(0) a: vec4f, @location(1) b: vec4f }
+struct V { @builtin(position) clip: vec4f, @location(0) p: vec2f, @location(1) @interpolate(flat) b: vec4f }
+@vertex fn vs_quad(v: VIn) -> V { return V(vec4f(v.a.xy, 0.0, 1.0), v.a.zw, v.b); }
+
+fn sd(p: vec2f, half: vec2f, r: f32) -> f32 {
+    let q = abs(p) - half + r;
+    return length(max(q, vec2f(0.0))) + min(max(q.x, q.y), 0.0) - r;
+}
+fn dither(px: vec2f) -> f32 { return (fract(52.9829189 * fract(dot(px, vec2f(0.06711056, 0.00583715)))) - 0.5) / 255.0; }
+
+// The layer floats well above the plane and the sun stands to the upper left: a broad shadow a little down and
+// right, and a narrower one close under the edge that tells the edge from what lies under it.
+// A slice of a ring round the middle: b is -outer, inner (with the strength in its fraction), the middle angle
+// and half the angle it takes.
+fn slice(p: vec2f, b: vec4f) -> f32 {
+    let r = length(p);
+    let ring = max(floor(b.y) - r, r + b.x);
+    if (b.w >= 3.14) { return ring; }
+    let turned = atan2(p.y, p.x) - b.z;
+    let off = abs(turned - 6.2831853 * floor(turned / 6.2831853 + 0.5));
+    return max(ring, (off - b.w) * r);
+}
+fn away(p: vec2f, b: vec4f, grow: f32) -> f32 {
+    if (b.x < 0.0) { return slice(p, b); }
+    return sd(p, b.xy, b.z + grow);
+}
+
+@fragment fn fs_shadow(f: V) -> @location(0) vec4f {
+    let strength = select(f.b.w, fract(f.b.y), f.b.x < 0.0);
+    let broad = 1.0 - smoothstep(-34.0, 46.0, away(f.p - vec2f(6.0, 18.0), f.b, 12.0));
+    let close = 1.0 - smoothstep(-6.0, 12.0, away(f.p - vec2f(1.0, 4.0), f.b, 0.0));
+    let a = 1.0 - (1.0 - strength * broad) * (1.0 - 0.6 * strength * close);
+    return vec4f(vec3f(0.0), max(a + dither(f.clip.xy) * step(0.002, a), 0.0));
+}
+
+@fragment fn fs_icon(f: V) -> @location(0) vec4f {
+    return textureLoad(icons, vec2i(floor(f.p)), 0);
+}
+
+// The pointer lying on the surface (src/pointing.blood): a: clip x y over w, and the picture's own pixel;
+// b: the clip w, the picture's size, and 1 for its shadow. The picture lies in the sheet from row 1024.
+@vertex fn vs_point(v: VIn) -> V { return V(vec4f(v.a.xy * v.b.x, 0.0, v.b.x), v.a.zw, v.b); }
+
+fn texel(at: vec2i, size: vec2i) -> vec4f {
+    if (any(at < vec2i(0)) || any(at >= size)) { return vec4f(0.0); }
+    return textureLoad(icons, at + vec2i(0, 1024), 0);
+}
+fn picked(p: vec2f, size: vec2i) -> vec4f {
+    let q = p - 0.5;
+    let i = vec2i(floor(q));
+    let t = q - floor(q);
+    let top = mix(texel(i, size), texel(i + vec2i(1, 0), size), t.x);
+    let low = mix(texel(i + vec2i(0, 1), size), texel(i + vec2i(1, 1), size), t.x);
+    return mix(top, low, t.y);
+}
+// four samples over the pixel: the picture is drawn at about half its size, and leaning
+@fragment fn fs_point(f: V) -> @location(0) vec4f {
+    let size = vec2i(f.b.yz);
+    let dx = dpdx(f.p) * 0.25;
+    let dy = dpdy(f.p) * 0.25;
+    let wide = select(1.0, 3.0, f.b.w > 0.5);
+    let c = 0.25 * (picked(f.p - (dx + dy) * wide, size) + picked(f.p + (dx + dy) * wide, size)
+        + picked(f.p + (dx - dy) * wide, size) + picked(f.p - (dx - dy) * wide, size));
+    if (f.b.w > 0.5) { return vec4f(0.0, 0.0, 0.0, c.a * 0.32); }
+    return c;
+}

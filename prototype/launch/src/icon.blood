@@ -1,0 +1,220 @@
+/// The file of an icon for a wanted size (Icon Theme Specification, "Icon Lookup"). PNG and SVG only; a
+/// theme's folders are listed once, when the first icon of it is asked for.
+namespace launch
+
+pub const FIXED: u8 = 0
+pub const SCALABLE: u8 = 1
+pub const THRESHOLD: u8 = 2
+
+/// One folder of a theme, as its index.theme describes it.
+@derive(Copy)
+pub struct IconSize { size: u64, scale: u64, kind: u8, min: u64, max: u64, threshold: u64 }
+
+/// An icon file of a theme: which folder, which base folder, PNG or SVG.
+@derive(Copy)
+pub struct Candidate { dir: u32, base: u32, png: bool }
+
+pub struct Theme {
+    name: str
+    paths: Vec<str>
+    sizes: Vec<IconSize>
+    icons: Map<str, Vec<Candidate>>
+}
+
+pub struct Icons {
+    /// Folders that hold themes.
+    bases: Vec<str>
+    /// Folders of icons that are in no theme, after `bases`.
+    loose: Vec<str>
+    wanted: str
+    themes: Vec<Theme>
+    loaded: bool
+}
+
+pub fn Icons.new(home: str, data_dirs: [str], theme: str) -> Icons {
+    let bases: Vec<str> = []
+    let loose: Vec<str> = []
+    if !home.is_empty() { bases.push("$home/.icons") }
+    for d in data_dirs {
+        if !d.starts_with("/") { continue }
+        bases.push("$d/icons")
+        loose.push("$d/pixmaps")
+    }
+    Icons { bases: move bases, loose: move loose, wanted: theme.clone(), themes: [], loaded: false }
+}
+
+/// Does an icon in a folder of this description serve `size` at `scale` exactly?
+pub fn IconSize.matches(s: IconSize, size: u64, scale: u64) -> bool {
+    if s.scale != scale { return false }
+    if s.kind == FIXED { s.size == size }
+    else if s.kind == SCALABLE { s.min <= size && size <= s.max }
+    else { s.size <= size + s.threshold && size <= s.size + s.threshold }
+}
+
+/// How far, in pixels, the folder is from what is wanted.
+pub fn IconSize.distance(s: IconSize, size: u64, scale: u64) -> u64 {
+    let want = size * scale
+    let lo = if s.kind == FIXED { s.size } else if s.kind == SCALABLE { s.min } else { s.size - std.num.min(s.size, s.threshold) }
+    let hi = if s.kind == FIXED { s.size } else if s.kind == SCALABLE { s.max } else { s.size + s.threshold }
+    if want < lo * s.scale { lo * s.scale - want }
+    else if want > hi * s.scale { want - hi * s.scale }
+    else { 0 }
+}
+
+fn number_or(s: str, other: u64) -> u64 {
+    let n = std.num.parse_u64(s) catch { std.Malformed { .. } | std.Overflow => { return other } }
+    // no icon is larger; a damaged size must not overflow the sums
+    std.num.min(n, 65536u64)
+}
+
+fn commas(s: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for part in std.text.split(s, ",") {
+        let p: str = part.trim().clone()
+        if !p.is_empty() { out.push(move p) }
+    }
+    out
+}
+
+fn size_of(g: Group) -> IconSize {
+    let size = number_or(g.text("Size"), 0)
+    let kind = g.text("Type")
+    IconSize {
+        size, scale: number_or(g.text("Scale"), 1)
+        kind: if kind == "Fixed" { FIXED } else if kind == "Scalable" { SCALABLE } else { THRESHOLD }
+        min: number_or(g.text("MinSize"), size), max: number_or(g.text("MaxSize"), size)
+        threshold: number_or(g.text("Threshold"), 2)
+    }
+}
+
+fn top_of(path: str) -> str {
+    if try_find(path, "/") is .Some(at) { path[0..at].clone() } else { path.clone() }
+}
+
+/// One theme's folders and files; also answers the themes it inherits from. `None` if it has no index.theme.
+fn load_theme(bases: [str], name: str) -> Option<(Theme, Vec<str>)> needs { std.sys.Fs } {
+    let index: str = ""
+    for b in bases {
+        let text: str = std.sys.Fs.read_text("$b/$name/index.theme") catch {
+            std.sys.IoError { .. } | std.Malformed { .. } => { continue }
+        }
+        index = move text
+        break
+    }
+    if index.is_empty() { return .None }
+    let kf = parse(index)
+    let .Some(head) = kf.group("Icon Theme") else { return .None }
+    let top = kf.groups.get_view(head) ?? { return .None }
+    let theme = Theme { name: name.clone(), paths: [], sizes: [], icons: Map.new() }
+    let by_name: Map<str, u64> = Map.new()
+    for i in 0..kf.groups.len() { by_name.insert(kf.groups[i].name.clone(), i) }
+    let listed = commas(top.text("Directories"))
+    for s in commas(top.text("ScaledDirectories")) { listed.push(s.clone()) }
+    for path in listed {
+        let .Some(at) = by_name.lookup(path) else { continue }
+        let size = size_of(kf.groups[at])
+        if size.size == 0 { continue }
+        theme.paths.push(path.clone())
+        theme.sizes.push(size)
+    }
+    // Most listed folders are in none of the base folders: look at what is there first.
+    let tops: Vec<Set<str>> = []
+    for b in bases {
+        let here: Set<str> = Set.new()
+        let entries = std.sys.Fs.list("$b/$name") catch { std.sys.IoError { .. } => { Vec.new() } }
+        for e in entries { here.insert(e.name.clone()) }
+        tops.push(move here)
+    }
+    for d in 0..theme.paths.len() {
+        let path: str = theme.paths[d].clone()
+        let first = top_of(path)
+        for b in 0..bases.len() {
+            if !tops[b].contains(first) { continue }
+            let entries = std.sys.Fs.list("${bases[b]}/$name/$path") catch { std.sys.IoError { .. } => { continue } }
+            for e in entries {
+                let png = e.name.ends_with(".png")
+                if !png && !e.name.ends_with(".svg") { continue }
+                let icon: str = e.name[0..(e.name.len() - 4)].clone()
+                let found = Candidate { dir: d.to_u32(), base: b.to_u32(), png }
+                let before: Vec<Candidate> = theme.icons.remove(icon) ?? []
+                before.push(found)
+                theme.icons.insert(move icon, move before)
+            }
+        }
+    }
+    .Some((move theme, commas(top.text("Inherits"))))
+}
+
+/// A theme, then what it inherits from, depth first; `hicolor` is kept for the end.
+fn add_theme(mut icons: Icons, name: str, mut done: Set<str>) needs { std.sys.Fs } {
+    if done.contains(name) { return }
+    done.insert(name.clone())
+    let .Some(loaded) = load_theme(icons.bases, name) else { return }
+    let (theme, parents) = move loaded
+    icons.themes.push(move theme)
+    for p in parents {
+        if p != "hicolor" { add_theme(mut icons, p, mut done) }
+    }
+}
+
+fn Icons.load(mut icons: Icons) needs { std.sys.Fs } {
+    if icons.loaded { return }
+    icons.loaded = true
+    let done: Set<str> = Set.new()
+    let wanted: str = icons.wanted.clone()
+    if wanted != "hicolor" && !wanted.is_empty() { add_theme(mut icons, wanted, mut done) }
+    add_theme(mut icons, "hicolor", mut done)
+}
+
+fn in_theme(bases: [str], t: Theme, name: str, size: u64, scale: u64) -> str {
+    let .Some(all) = t.icons.get_view(name) else { return "" }
+    if all.is_empty() { return "" }
+    let best: u64 = 0
+    let least: u64 = std.u64.MAX
+    for i in 0..all.len() {
+        let s = t.sizes[all[i].dir.to_u64()]
+        if s.matches(size, scale) {
+            best = i
+            break
+        }
+        let far = s.distance(size, scale)
+        if far < least {
+            least = far
+            best = i
+        }
+    }
+    let c = all[best]
+    "${bases[c.base.to_u64()]}/${t.name}/${t.paths[c.dir.to_u64()]}/$name.${if c.png { "png" } else { "svg" }}"
+}
+
+fn there(file: str) -> bool needs { std.sys.Fs } {
+    let st = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(file)) catch { std.sys.IoError { .. } => { return false } }
+    st.kind == .File
+}
+
+/// The best file for the icon `name` (an `Icon` value) at `size` pixels and `scale`; "" when there is none.
+pub fn Icons.find(mut icons: Icons, name: str, size: u64, scale: u64) -> str needs { std.sys.Fs } {
+    if name.is_empty() { return "" }
+    if name.starts_with("/") {
+        return if (name.ends_with(".png") || name.ends_with(".svg")) && there(name) { name.clone() } else { "" }
+    }
+    let plain: str = name.clone()
+    // some entries write the file's extension, which the name must not have
+    if plain.ends_with(".png") || plain.ends_with(".svg") || plain.ends_with(".xpm") { plain = plain[0..(plain.len() - 4)].clone() }
+    if plain.contains("/") { return "" }
+    icons.load()
+    for t in icons.themes {
+        let found = in_theme(icons.bases, t, plain, size, scale)
+        if !found.is_empty() { return found }
+    }
+    for dirs in 0..2 {
+        let list: [str] = if dirs == 0 { icons.bases.view_of() } else { icons.loose.view_of() }
+        for d in list {
+            for ext in ["png", "svg"] {
+                let file = "$d/$plain.$ext"
+                if there(file) { return file }
+            }
+        }
+    }
+    ""
+}

@@ -1,0 +1,133 @@
+/// Pointer pictures from the cursor theme in use (XCURSOR_THEME, XCURSOR_SIZE), read from its Xcursor files:
+/// for a desktop without wp_cursor_shape_v1, and for the pointer that lies on the surface.
+namespace desk.ffi
+
+/// A pointer's picture: `b g r a` with alpha multiplied in, `hot_x hot_y` on the point that is pointed at.
+pub struct Art {
+    w: u32 = 0
+    h: u32 = 0
+    hot_x: i64 = 0
+    hot_y: i64 = 0
+    /// The theme's nominal size of it; 0 for an app's own, which is shown pixel for pixel.
+    size: u32 = 0
+    pixels: Vec<u8> = []
+}
+
+pub const MOST_ART: u32 = 256
+const MOST_FILE: u64 = 4194304
+const IMAGE: u32 = 4294770690
+
+fn word_at(bytes: [u8], at: u64) -> u32 {
+    if at + 4 > bytes.len() { return 0 }
+    bytes[at].to_u32() + (bytes[at + 1].to_u32() << 8) + (bytes[at + 2].to_u32() << 16) + (bytes[at + 3].to_u32() << 24)
+}
+
+/// The picture of an Xcursor file whose nominal size is the least that is `want` or more, else the largest.
+pub fn xcursor_art(bytes: [u8], want: u32) -> Option<Art> {
+    if word_at(bytes, 0) != 1920295768 { return .None }
+    let count = std.num.min(word_at(bytes, 12), 512u32)
+    let best: u64 = 0
+    let size: u32 = 0
+    for i in 0..count.to_u64() {
+        let toc = word_at(bytes, 4).to_u64() + i * 12
+        if word_at(bytes, toc) != IMAGE { continue }
+        let s = word_at(bytes, toc + 4)
+        let better = best == 0 || (size < want && s > size) || (size >= want && s >= want && s < size)
+        if better {
+            size = s
+            best = word_at(bytes, toc + 8).to_u64()
+        }
+    }
+    if best == 0 { return .None }
+    let w = word_at(bytes, best + 16)
+    let h = word_at(bytes, best + 20)
+    let from = best + 36
+    if w == 0 || h == 0 || w > MOST_ART || h > MOST_ART { return .None }
+    let n = w.to_u64() * h.to_u64() * 4
+    if from + n > bytes.len() { return .None }
+    let pixels: Vec<u8> = Vec.with_capacity(n)
+    for k in 0..n { pixels.push(bytes[from + k]) }
+    .Some(Art { w, h, size, hot_x: word_at(bytes, best + 24).to_i64(), hot_y: word_at(bytes, best + 28).to_i64(), pixels })
+}
+
+/// The cursor theme in use: where themes lie, its name and the size asked for.
+pub struct Theme {
+    folders: Vec<str> = []
+    name: str = "default"
+    size: u32 = 24
+}
+
+fn set(name: str) -> str needs { std.sys.Env } {
+    match std.sys.Env.var(name) {
+        .Some(v) => v
+        .None => ""
+    }
+}
+
+pub fn cursor_theme() -> Theme needs { std.sys.Env } {
+    let home = set("HOME")
+    let data = set("XDG_DATA_HOME")
+    let data = if data.is_empty() { "$home/.local/share" } else { data }
+    let folders: Vec<str> = ["$data/icons", "$home/.icons", "/usr/share/icons", "/usr/share/pixmaps"]
+    let name = set("XCURSOR_THEME")
+    let name = if name.is_empty() { "default" } else { name }
+    let size = std.num.parse_u32(set("XCURSOR_SIZE")) catch { std.Malformed { .. } | std.Overflow { .. } => 24u32 }
+    Theme { folders, name, size: std.num.clamp(size, 16u32, 96u32) }
+}
+
+fn file_bytes(path: str) -> Vec<u8> needs { std.sys.Fs } {
+    let st = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) catch { std.sys.IoError { .. } => { return [] } }
+    if st.kind != .File || st.len == 0 || st.len > MOST_FILE { return [] }
+    let bytes = std.sys.Fs.read(path) catch { std.sys.IoError { .. } => { return [] } }
+    bytes
+}
+
+/// The names a theme file may go by, the usual one first.
+fn also(name: str) -> [str; 3] {
+    if name == "default" { ["default", "left_ptr", "arrow"] }
+    else if name == "pointer" { ["pointer", "hand2", "hand1"] }
+    else if name == "text" { ["text", "xterm", "ibeam"] }
+    else if name == "grab" { ["grab", "openhand", "hand1"] }
+    else if name == "grabbing" { ["grabbing", "closedhand", "fleur"] }
+    else if name == "all-scroll" { ["all-scroll", "fleur", "move"] }
+    else if name == "ew-resize" { ["ew-resize", "sb_h_double_arrow", "size_hor"] }
+    else if name == "ns-resize" { ["ns-resize", "sb_v_double_arrow", "size_ver"] }
+    else if name == "nesw-resize" { ["nesw-resize", "fd_double_arrow", "size_bdiag"] }
+    else if name == "nwse-resize" { ["nwse-resize", "bd_double_arrow", "size_fdiag"] }
+    else { [name.clone(), "default", "left_ptr"] }
+}
+
+/// The picture of the theme's cursor `name` (a CSS name) at `want` pixels or the next size up, looked for in
+/// the theme and those it inherits.
+pub fn Theme.art(t: Theme, name: str, want: u32) -> Option<Art> needs { std.sys.Fs } {
+    let themes: Vec<str> = [t.name.clone()]
+    let i: u64 = 0
+    while i < themes.len() && i < 8 {
+        for folder in t.folders {
+            let root = "$folder/${themes[i]}"
+            for alias in also(name) {
+                let bytes = file_bytes("$root/cursors/$alias")
+                if !bytes.is_empty() && xcursor_art(bytes, want) is .Some(art) { return .Some(art) }
+            }
+            let index = file_bytes("$root/index.theme")
+            if index.is_empty() { continue }
+            let text: str = try { std.text.from_utf8(index)? } catch { std.Malformed { .. } => { continue } }
+            for line in text.split("\n") {
+                if !line.starts_with("Inherits") { continue }
+                let parts = line.split("=")
+                if parts.len() < 2 { continue }
+                for other in parts[1].split(",") {
+                    let other = other.trim()
+                    let mine: str = other.clone()
+                    if !other.is_empty() && !themes.contains(mine) { themes.push(mine) }
+                }
+            }
+        }
+        i += 1
+    }
+    // every desktop has this one
+    if !themes.contains("Adwaita") && t.name != "Adwaita" {
+        return Theme { folders: t.folders.clone(), name: "Adwaita", size: t.size }.art(name, want)
+    }
+    .None
+}

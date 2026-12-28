@@ -1,0 +1,283 @@
+/// Waiting for an app's drawing on the card. A commit whose picture is not drawn yet is set aside, whole, and
+/// applied when it is: the last finished picture stays meanwhile and nothing of ours waits. With explicit sync
+/// (linux-drm-syncobj) the app names a point to wait for and one for us to signal when its buffer is free;
+/// without it, the dmabuf's own write fence is waited for (NVIDIA attaches none).
+/// https://gitlab.freedesktop.org/wayland/wayland-protocols/-/blob/main/staging/linux-drm-syncobj/linux-drm-syncobj-v1.xml
+namespace host.core
+
+/// Commits of one app that may wait at once (each holds a buffer and a descriptor), and timelines it may have.
+const MAX_WAITING: u64 = 64
+const MAX_TIMELINES: u64 = 1024
+
+// wp_linux_drm_syncobj_manager_v1's and _surface_v1's errors.
+const SURFACE_EXISTS: u32 = 0
+const INVALID_TIMELINE: u32 = 1
+const NO_SURFACE: u32 = 1
+const UNSUPPORTED_BUFFER: u32 = 2
+const NO_BUFFER: u32 = 3
+const NO_ACQUIRE_POINT: u32 = 4
+const NO_RELEASE_POINT: u32 = 5
+const CONFLICTING_POINTS: u32 = 6
+
+/// A point on a timeline: `handle` is our own reference to the app's sync object (0: none), `timeline` the
+/// object it was named by.
+@derive(Copy)
+pub struct Point { handle: u32 = 0, timeline: u64 = 0, value: u64 = 0 }
+
+/// An app's timeline object.
+@derive(Copy)
+pub struct Timeline { id: u64, client: u64, handle: u32 }
+
+/// A commit set aside. `fence` is readable once the picture is drawn (-1: nothing to wait for), `watch` wakes
+/// the loop then, `picture` is the card buffer it attached.
+pub struct Delayed { seq: u64, pending: Pending, scale: i64, picture: Option<Picture>, fence: i32, watch: u64, acquire: u32 }
+
+fn Host.timeline_index(h: Host, id: u64) -> Option<u64> {
+    for i in 0..h.timelines.len() { if h.timelines[i].id == id { return .Some(i) } }
+    .None
+}
+
+fn Host.drop_point(h: Host, p: Point) needs { host.wire.Wire } {
+    if p.handle != 0 { host.wire.Wire.timeline_destroy(h.drm, p.handle) }
+}
+
+fn Host.forget_timeline(mut h: Host, id: u64) needs { host.wire.Wire } {
+    let .Some(i) = h.timeline_index(id) else { return }
+    host.wire.Wire.timeline_destroy(h.drm, h.timelines[i].handle)
+    h.timelines.retain { t => t.id != id }
+}
+
+/// The sync object of a surface is gone: so are the points not yet committed.
+fn Host.forget_sync_surface(mut h: Host, id: u64, surface: u64) needs { host.wire.Wire } {
+    let .Some(s) = h.surface_index(surface) else { return }
+    if h.surfaces[s].explicit != id { return }
+    h.surfaces[s].explicit = 0
+    h.drop_point(h.surfaces[s].pending.acquire)
+    h.drop_point(h.surfaces[s].pending.release)
+    h.surfaces[s].pending.acquire = Point {}
+    h.surfaces[s].pending.release = Point {}
+}
+
+fn Host.sync_request(mut h: Host, kind: u32, target: u64, r: host.api.Request) needs { host.wire.Wire } {
+    let .Some(i) = h.object_index(r.id) else { return }
+    let client = h.objects[i].client
+    let op = r.opcode
+    if kind == host.wire.SYNC_MANAGER {
+        if op == 0 {
+            h.destroy(r.id)
+        } else if op == 1 {
+            let surface = h.surface_named(client, r.object(1))
+            let .Some(s) = h.surface_index(surface) else { return }
+            if h.surfaces[s].explicit != 0 {
+                h.fail_client(r.id, SURFACE_EXISTS, "the surface has a sync object")
+                return
+            }
+            let id = h.create(r.id, host.wire.SYNC_SURFACE, r.uint(0), surface)
+            if id != 0 { h.surfaces[s].explicit = id }
+        } else if op == 2 {
+            h.import_timeline(client, r)
+        }
+    } else if kind == host.wire.TIMELINE {
+        h.destroy(r.id)
+    } else {
+        if op == 0 {
+            h.destroy(r.id)
+            return
+        }
+        let .Some(s) = h.surface_index(target) else {
+            h.fail_client(r.id, NO_SURFACE, "the surface is gone")
+            return
+        }
+        if h.named(client, r.object(0), host.wire.TIMELINE) is .Some(o) && h.timeline_index(h.objects[o].id) is .Some(t) {
+            let handle = host.wire.Wire.timeline_copy(h.drm, h.timelines[t].handle)
+            if handle == 0 {
+                h.fail_client(r.id, NO_BUFFER, "cannot keep the timeline")
+                return
+            }
+            let point = Point { handle, timeline: h.timelines[t].id, value: (r.uint(1).to_u64() << 32) | r.uint(2).to_u64() }
+            if op == 1 {
+                h.drop_point(h.surfaces[s].pending.acquire)
+                h.surfaces[s].pending.acquire = point
+            } else {
+                h.drop_point(h.surfaces[s].pending.release)
+                h.surfaces[s].pending.release = point
+            }
+        }
+    }
+}
+
+/// wp_linux_drm_syncobj_manager_v1.import_timeline(id, fd)
+fn Host.import_timeline(mut h: Host, client: u64, r: host.api.Request) needs { host.wire.Wire } {
+    let own: u64 = 0u64
+    for t in h.timelines { if t.client == client { own += 1 } }
+    let handle = if r.args.len() > 1 && r.args[1] is .File(fd) { host.wire.Wire.timeline(h.drm, fd) } else { 0u32 }
+    if handle == 0 || own >= MAX_TIMELINES {
+        if handle != 0 { host.wire.Wire.timeline_destroy(h.drm, handle) }
+        h.fail_client(r.id, INVALID_TIMELINE, "not a timeline we can take")
+        return
+    }
+    let id = h.create(r.id, host.wire.TIMELINE, r.uint(0), 0)
+    if id == 0 {
+        host.wire.Wire.timeline_destroy(h.drm, handle)
+    } else {
+        h.timelines.push(Timeline { id, client, handle })
+    }
+}
+
+/// The protocol's rules about what a commit of a surface with explicit sync must carry.
+fn Host.points_fit(mut h: Host, s: u64, card: bool) -> bool needs { host.wire.Wire } {
+    let object = h.surfaces[s].explicit
+    if object == 0 { return true }
+    let a = h.surfaces[s].pending.acquire
+    let r = h.surfaces[s].pending.release
+    let attached = h.surfaces[s].pending.attached && h.surfaces[s].pending.buffer != 0
+    let why: (u32, str) = if !attached && (a.handle != 0 || r.handle != 0) { (NO_BUFFER, "a point and no buffer") }
+        else if !attached { return true }
+        else if !card { (UNSUPPORTED_BUFFER, "explicit sync is only for buffers of the card") }
+        else if a.handle == 0 { (NO_ACQUIRE_POINT, "no acquire point") }
+        else if r.handle == 0 { (NO_RELEASE_POINT, "no release point") }
+        else if a.timeline == r.timeline && a.value >= r.value { (CONFLICTING_POINTS, "the release point does not follow the acquire point") }
+        else { return true }
+    h.fail_client(object, why.0, why.1)
+    false
+}
+
+/// Whether a synchronised subsurface below `id` has a commit set aside before `seq`: then `id`'s waits for it.
+fn Host.child_waiting(h: Host, id: u64, seq: u64) -> bool {
+    for k in 0..h.surfaces.len() {
+        if h.surfaces[k].queue.is_empty() || h.surfaces[k].queue[0].seq >= seq { continue }
+        let at = h.surfaces[k].id
+        for _step in 0..MAX_DEPTH {
+            let .Some(s) = h.surface_index(at) else { break }
+            if h.surfaces[s].role != ROLE_SUB || !h.surfaces[s].sync { break }
+            at = h.surfaces[s].parent
+            if at == id { return true }
+        }
+    }
+    false
+}
+
+/// wl_surface.commit: applied at once when its picture is drawn and nothing is ahead of it, else set aside.
+fn Host.commit(mut h: Host, id: u64) needs { host.wire.Wire } {
+    let .Some(s) = h.surface_index(id) else { return }
+    let client = h.surfaces[s].client
+    let wl = h.surfaces[s].pending.buffer.to_u64()
+    let buffer: u64 = 0
+    if h.surfaces[s].pending.attached && wl != 0 && h.named(client, wl, host.wire.BUFFER) is .Some(o) { buffer = h.objects[o].id }
+    if !h.points_fit(s, buffer != 0) { return }
+    let picture: Option<Picture> = .None
+    let fence: i32 = -1i32
+    let acquire: u32 = 0
+    if buffer != 0 && h.buffer_index(buffer) is .Some(b) {
+        let xdg = h.surfaces[s].xdg
+        if xdg != 0 && !h.acked(xdg) {
+            h.fail_client(id, 3u32, "buffer attached before the first configure")
+            return
+        }
+        let point = h.surfaces[s].pending.acquire
+        let release = h.surfaces[s].pending.release
+        h.surfaces[s].pending.acquire = Point {}
+        h.surfaces[s].pending.release = Point {}
+        h.surfaces[s].pending.attached = false
+        h.surfaces[s].pending.damage.clear()
+        h.surfaces[s].pending.buffer_damage.clear()
+        acquire = point.handle
+        if point.handle != 0 {
+            fence = host.wire.Wire.point_fd(h.drm, point.handle, point.value)
+            if fence < 0 {
+                h.drop_point(point)
+                h.drop_point(release)
+                h.fail_client(id, 2u32, "cannot wait for the acquire point")
+                return
+            }
+        } else if !host.wire.Wire.readable(h.buffers[b].fd) {
+            fence = host.wire.Wire.dup(h.buffers[b].fd)
+        }
+        picture = .Some(h.card_picture(b, release))
+    }
+    if fence >= 0 && host.wire.Wire.readable(fence) {
+        host.wire.Wire.close(fence)
+        fence = -1i32
+    }
+    if fence < 0 && h.surfaces[s].queue.is_empty() && !h.child_waiting(id, h.next_seq) {
+        if acquire != 0 { host.wire.Wire.timeline_destroy(h.drm, acquire) }
+        h.commit_now(id, move picture)
+        return
+    }
+    let waiting: u64 = 0
+    for other in h.surfaces { if other.client == client { waiting += other.queue.len() } }
+    let watch = if fence >= 0 { host.wire.Wire.watch(h.events, fence) } else { 0u64 }
+    let pending = std.mem.replace(mut h.surfaces[s].pending, Pending {})
+    let scale = h.surfaces[s].scale
+    let seq = h.next_seq
+    h.next_seq += 1
+    h.surfaces[s].queue.push(Delayed { seq, pending, scale, picture, fence, watch, acquire })
+    if waiting >= MAX_WAITING { h.fail_client(id, 2u32, "too many commits wait for their pictures") }
+}
+
+/// The wait of one commit is over.
+fn Host.done_waiting(mut h: Host, s: u64, k: u64) needs { host.wire.Wire } {
+    let fence = h.surfaces[s].queue[k].fence
+    let watch = h.surfaces[s].queue[k].watch
+    let acquire = h.surfaces[s].queue[k].acquire
+    if watch != 0 { host.wire.Wire.unwatch(watch) }
+    if fence >= 0 { host.wire.Wire.close(fence) }
+    if acquire != 0 { host.wire.Wire.timeline_destroy(h.drm, acquire) }
+    h.surfaces[s].queue[k].fence = -1i32
+    h.surfaces[s].queue[k].watch = 0
+    h.surfaces[s].queue[k].acquire = 0
+}
+
+/// Applies the first commit set aside of a surface, with what was asked since left as it is.
+fn Host.apply_waiting(mut h: Host, id: u64) needs { host.wire.Wire } {
+    let .Some(s) = h.surface_index(id) else { return }
+    let seq = h.surfaces[s].queue[0].seq
+    let pending = std.mem.replace(mut h.surfaces[s].queue[0].pending, Pending {})
+    let picture = std.mem.replace(mut h.surfaces[s].queue[0].picture, .None)
+    let scale = h.surfaces[s].queue[0].scale
+    h.surfaces[s].queue.retain { q => q.seq != seq }
+    let newer = std.mem.replace(mut h.surfaces[s].pending, move pending)
+    let newer_scale = h.surfaces[s].scale
+    h.surfaces[s].scale = scale
+    h.commit_now(id, move picture)
+    if h.surface_index(id) is .Some(k) {
+        h.surfaces[k].pending = move newer
+        h.surfaces[k].scale = newer_scale
+    }
+}
+
+/// Applies the commits whose pictures are drawn by now, each surface's in their order. Never waits.
+pub fn Host.advance(mut h: Host) needs { host.wire.Wire } {
+    for s in 0..h.surfaces.len() {
+        for k in 0..h.surfaces[s].queue.len() {
+            let fence = h.surfaces[s].queue[k].fence
+            if fence >= 0 && host.wire.Wire.readable(fence) { h.done_waiting(s, k) }
+        }
+    }
+    let again = true
+    while again {
+        again = false
+        for s in 0..h.surfaces.len() {
+            if h.surfaces[s].queue.is_empty() || h.surfaces[s].queue[0].fence >= 0 { continue }
+            let id = h.surfaces[s].id
+            if h.child_waiting(id, h.surfaces[s].queue[0].seq) { continue }
+            h.apply_waiting(id)
+            again = true
+            break
+        }
+    }
+}
+
+/// A surface goes: what it waited for is given up.
+fn Host.drop_waiting(mut h: Host, s: u64) needs { host.wire.Wire } {
+    for k in 0..h.surfaces[s].queue.len() {
+        h.done_waiting(s, k)
+        let picture = std.mem.replace(mut h.surfaces[s].queue[k].picture, .None)
+        if picture is .Some(p) { h.retire(p) }
+    }
+    h.surfaces[s].queue.clear()
+    h.drop_point(h.surfaces[s].pending.acquire)
+    h.drop_point(h.surfaces[s].pending.release)
+    h.surfaces[s].pending.acquire = Point {}
+    h.surfaces[s].pending.release = Point {}
+}

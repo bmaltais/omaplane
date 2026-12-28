@@ -1,6 +1,13 @@
 # omaplane
 
-Planning stage: decisions, not code. Issues live on GitHub (`gh`, repo `bmaltais/omaplane`).
+A plan (the map below) and a working prototype in daily use by the owner. Issues live on GitHub (`gh`, repo `bmaltais/omaplane`).
+
+## Code
+- `prototype/blood` (the program), `prototype/host`, `prototype/launch`: pure Blood; no C or Rust of ours. `prototype/values` is the frozen Rust reference. Read a folder's README.md and NOTES.md before changing it.
+- `main` holds what works. Branch off it, open a PR, merge once the checks a change touches pass.
+- Test little: run only the `tools/PART.sh` a change touches, once, on the final code. `tools/check.sh` is for a wide change before a release.
+- Windows in tests only through `prototype/blood/tools/headless.sh`, never on the real screen.
+- After a merge that the owner should have: `prototype/blood/tools/publish.sh` puts it where `start.sh` on their computers finds it.
 
 ## Wayfinding operations
 - Map: the open issue labelled `wayfinder:map`. Tickets are its sub-issues, labelled `wayfinder:research|prototype|grilling|task`.

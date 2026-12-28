@@ -1,0 +1,652 @@
+/// The front layer: what stays before the person while the plane under it leans, turns, zooms and moves. It
+/// belongs to a view. It is a page of the same parts (front_parts.blood) in window pixels, always straight and
+/// at one unit a pixel, with its own pointer, focus and keys; what it does not cover goes to the plane. It rises
+/// and settles in the look's time for a change, and costs nothing while it stands still (gpu_front.blood).
+///
+/// The search is its first page. Its logic is searching.blood's, which calls:
+///
+///     p.search_show() / p.search_hide()
+///     p.v.front.set_results(entries)         the results, best first; the first is chosen
+///     p.v.front.take_query() -> Option<str>  the field's text, when it has changed
+///     p.v.front.take_ask() -> Option<Ask>    what a key or a click on it asks for
+namespace desk.app
+
+/// How far under its place the layer starts, px.
+const RISE: f32 = 16.0
+/// How long a turn of the loop waits while icons are being loaded, ms.
+const ICON_WAIT: i32 = 4
+/// The layer's shadow, by day and by night.
+const SHADOW_DAY: f32 = 0.24
+const SHADOW_NIGHT: f32 = 0.5
+
+/// What the held left button is doing on the layer.
+@derive(Copy)
+enum FrontDrag {
+    Free
+    /// A press on a result.
+    Press(u32)
+    /// The field's text being selected.
+    Select
+    /// The scrollbar's thumb, held `grab` px under its top.
+    Thumb(f32)
+}
+
+/// What a key or a click on the layer asks of the search. A result by its place in the list.
+@derive(Copy, Eq)
+pub enum Ask {
+    /// '/' or Super+Space: the search comes, or goes.
+    Toggle
+    /// Enter or a click; `true` with Shift.
+    Take(u64, bool)
+    /// Left or Right on a result that has values to move along.
+    Step(u64, i32)
+    /// Ctrl+Z, or `true`: again.
+    Undo(bool)
+}
+
+struct Front {
+    entries: Vec<desk.scene.Entry> = []
+    /// Wanted on the screen, and how far it is there: 0 to 1.
+    shown: bool = false
+    t: f32 = 0.0
+    /// The keys go to it.
+    keys: bool = false
+    chosen: u64 = 0
+    /// The result in the first row seen.
+    first: u64 = 0
+    query: desk.scene.Editor
+    hover: u32 = 0
+    pressed: u32 = 0
+    drag: FrontDrag = .Free
+    /// The pointer is on it, and where it was last.
+    over: bool = false
+    at: [f32; 2] = [0.0, 0.0]
+    wheel_part: f32 = 0.0
+    scene: desk.scene.Scene
+    parts: Vec<desk.scene.Part> = []
+    anim: desk.anim.Anim
+    anim_parts: u64 = 0
+    layout: desk.scene.SearchLayout
+    globals: Vec<f32> = []
+    /// The page has to be built again; it has been built and not sent; only the layer's place has changed.
+    old: bool = false
+    unsent: bool = false
+    moved: bool = false
+    /// It has been shown, so the card has to hear of every picture.
+    used: bool = false
+    asked_query: bool = false
+    asked: Option<Ask> = .None
+    /// It has just come.
+    opened: bool = false
+    /// Said under the rows in place of the keys; "" for none.
+    note: str = ""
+    /// The window that had the keys before it came (0: none).
+    back: u32 = 0
+    icons: Icons = Icons {}
+    /// Times the page was built (for the checks).
+    built: u64 = 0
+    /// The right-click menu (menu.blood): the page is its, not the search's; it stays while it fades.
+    menu: Menu = Menu {}
+    /// The row last taken, by what the menu was of.
+    menu_last: Vec<(str, str)> = []
+    /// The release of a press that closed the menu is still to come.
+    eats_up: bool = false
+    eats_right_up: bool = false
+    /// Notches of the wheel not yet a row.
+    wheel: f32 = 0.0
+}
+
+fn Front.new() -> Front {
+    let scene = desk.scene.Scene.new()
+    scene.bare = true
+    let none = desk.scene.search_layout(0.0, 0.0, 0)
+    Front { query: desk.scene.Editor.new(), scene, anim: desk.anim.Anim.new(0), layout: none }
+}
+
+/// New results: the first is chosen.
+fn Front.set_results(mut f: Front, move entries: Vec<desk.scene.Entry>) {
+    f.entries = move entries
+    f.chosen = 0
+    f.first = 0
+    f.note = ""
+    f.old = true
+}
+
+/// The same search's results again, `chosen` still chosen, the rows where they were if it is among them.
+fn Front.renew_results(mut f: Front, move entries: Vec<desk.scene.Entry>, chosen: u64) {
+    f.entries = move entries
+    f.chosen = std.num.min(chosen, std.num.max(f.entries.len(), 1u64) - 1)
+    let seen = std.num.max(f.layout.seen, 1u64)
+    if f.chosen < f.first { f.first = f.chosen }
+    if f.chosen >= f.first + seen { f.first = f.chosen + 1 - seen }
+    f.note = ""
+    f.old = true
+}
+
+fn Front.say(mut f: Front, what: str) {
+    f.note = what.clone()
+    f.old = true
+}
+
+fn Front.take_query(mut f: Front) -> Option<str> {
+    if !f.asked_query { return .None }
+    f.asked_query = false
+    .Some(f.query.text.clone())
+}
+
+fn Front.take_ask(mut f: Front) -> Option<Ask> { std.mem.replace(mut f.asked, .None) }
+
+fn Front.take_opened(mut f: Front) -> bool { std.mem.replace(mut f.opened, false) }
+
+/// Whether it is on the screen at all.
+fn Front.there(f: Front) -> bool { f.shown || f.t > 0.0 }
+
+fn Front.goal(f: Front) -> f32 { if f.shown { 1.0 } else { 0.0 } }
+
+fn Front.moving(f: Front) -> bool { f.t != f.goal() || (f.there() && f.anim.moving()) || (f.shown && f.menu.up && f.menu.gliding()) }
+
+/// Something of it was changed that the screen does not show yet.
+fn Front.stale(f: Front) -> bool { f.moved || !f.icons.came.is_empty() || (f.there() && f.old) }
+
+/// The view the layer is drawn with: straight down, one unit a pixel, the viewer far off as over the board.
+fn front_view() -> desk.geom.View { desk.geom.View { eye: desk.geom.EYE_BOARD, ..desk.geom.HOME } }
+
+/// Where on its way it is, along the look's curve, and how far that puts it below its place, whole px.
+fn Page.front_place(p: Page) -> (f32, f32) {
+    let t = p.v.front.t
+    let eased = if t >= 1.0 { 1.0 } else if t <= 0.0 { 0.0 } else { desk.anim.bezier(t, p.look.motion.curve) }
+    (eased, std.f32.round((1.0 - eased) * RISE))
+}
+
+// What shows and hides it.
+
+fn Page.search_show(mut p: Page) needs { host.wire.Wire, host.wire.Server } {
+    if p.v.front.shown && !p.v.front.menu.up { return }
+    p.v.front.menu = Menu {}
+    p.v.front.shown = true
+    p.v.front.used = true
+    p.v.front.back = p.v.hands.keys
+    p.take_keys()
+    p.v.front.keys = true
+    p.v.front.old = true
+    // each time with an empty field (the demonstration keeps its rows as they are)
+    p.v.front.query = desk.scene.Editor.new()
+    p.v.front.asked_query = false
+    p.v.front.chosen = 0
+    p.v.front.first = 0
+    p.v.front.opened = true
+}
+
+/// Goes, and gives the keys back to the app that had them.
+fn Page.search_hide(mut p: Page) needs { host.wire.Wire, host.wire.Server } {
+    if !p.v.front.shown { return }
+    p.v.front.shown = false
+    p.v.front.keys = false
+    p.v.front.hover = 0
+    p.v.front.pressed = 0
+    p.v.front.drag = .Free
+    p.v.front.over = false
+    p.v.front.old = true
+    let back = p.v.front.back
+    p.v.front.back = 0
+    if back != 0 && p.plane.slab_index(back).is_some() { p.give_keys(back) }
+}
+
+/// For a picture drawn once: the layer in its place, its icons loaded here.
+fn Page.front_ready(mut p: Page) needs { std.sys.Fs, desk.ffi.Svg, desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, std.Unsafe } {
+    if !p.v.front.there() { return }
+    p.v.front.t = 1.0
+    p.front_build()
+    p.v.front.icons.load_now()
+}
+
+// Pointer and keys.
+
+/// Whether a window position is on the layer.
+fn Page.front_covers(p: Page, x: f32, y: f32) -> bool {
+    p.v.front.shown && p.v.front.t > 0.0 && p.v.front.layout.panel.has(x, y - p.front_place().1)
+}
+
+fn Page.front_hit(p: Page, x: f32, y: f32) -> u32 {
+    let id = p.v.front.scene.hit(x, y - p.front_place().1, p.v.w.to_f32(), p.v.h.to_f32(), front_view())
+    if id.to_u64() > p.v.front.parts.len() { 0 } else { id }
+}
+
+/// The pointed part, if it takes part in pointing.
+fn Page.front_pointed(p: Page, x: f32, y: f32) -> u32 {
+    let id = p.front_hit(x, y)
+    if id == 0 || p.v.front.parts[id.to_u64() - 1].rank != 0 { 0 } else { id }
+}
+
+/// Whether the plane or an app has the pointer while a button is held.
+fn Page.plane_holds(p: Page) -> bool { !(p.v.drag is .Free) || !(p.v.hands.hold is .Nothing) }
+
+fn Page.front_hover(mut p: Page, id: u32) {
+    if id == p.v.front.hover { return }
+    p.v.front.hover = id
+    p.v.front.old = true
+}
+
+/// The result `to` is chosen and seen.
+fn Page.front_choose(mut p: Page, to: u64) {
+    let count = p.v.front.entries.len()
+    if count == 0 { return }
+    let at = std.num.min(to, count - 1)
+    let seen = std.num.max(p.v.front.layout.seen, 1u64)
+    if at == p.v.front.chosen { return }
+    p.v.front.chosen = at
+    if at < p.v.front.first { p.v.front.first = at }
+    if at >= p.v.front.first + seen { p.v.front.first = at + 1 - seen }
+    p.v.front.old = true
+}
+
+/// The rows scroll so that `to` is the first seen.
+fn Page.front_scroll(mut p: Page, to: i64) {
+    let most = p.v.front.layout.count.to_i64() - p.v.front.layout.seen.to_i64()
+    let first = std.num.clamp(to, 0i64, std.num.max(most, 0i64)).to_u64()
+    if first == p.v.front.first { return }
+    p.v.front.first = first
+    p.v.front.old = true
+}
+
+/// The thumb's top follows the pointer.
+fn Page.front_thumb(mut p: Page, y: f32, grab: f32) {
+    let bar = p.v.front.layout.bar()
+    let tall = std.f32.round(std.f32.max(bar.h * p.v.front.layout.seen.to_f32() / std.num.max(p.v.front.layout.count, 1u64).to_f32(), 24.0))
+    let most = p.v.front.layout.count - p.v.front.layout.seen
+    if bar.h <= tall { return }
+    let share = std.f32.clamp((y - grab - bar.y) / (bar.h - tall), 0.0, 1.0)
+    p.front_scroll(std.f32.round(share * most.to_f32()).to_i64())
+}
+
+fn Page.front_motion(mut p: Page, x: f32, y: f32) -> bool needs { host.wire.Wire, host.wire.Server } {
+    let dy = p.front_place().1
+    match p.v.front.drag {
+        .Select => {
+            // the field is the page's second part
+            if p.v.front.scene.local(2, x, y - dy, p.v.w.to_f32(), p.v.h.to_f32(), front_view()) is .Some(at) {
+                p.v.front.query.go(p.v.front.scene.caret_at(at.0), true)
+                p.v.front.old = true
+            }
+            true
+        }
+        .Thumb(grab) => {
+            p.front_thumb(y - dy, grab)
+            true
+        }
+        .Press(id) => {
+            // a key is down only while the pointer is on it
+            let down = if p.front_hit(x, y) == id { id } else { 0 }
+            if down != p.v.front.pressed {
+                p.v.front.pressed = down
+                p.v.front.old = true
+            }
+            true
+        }
+        .Free => {
+            if !p.plane_holds() && p.front_covers(x, y) {
+                if !p.v.front.over {
+                    // the pointer is no longer on the plane or an app
+                    p.v.front.over = true
+                    p.leave()
+                    p.point_nowhere()
+                }
+                p.front_hover(p.front_pointed(x, y))
+                true
+            } else {
+                p.v.front.over = false
+                p.front_hover(0)
+                false
+            }
+        }
+    }
+}
+
+fn Page.front_press(mut p: Page, x: f32, y: f32, mods: u32) -> bool needs { host.wire.Wire, host.wire.Server } {
+    if p.plane_holds() { return false }
+    if !p.front_covers(x, y) {
+        if p.v.front.shown {
+            // what is pressed beside it has the keys from now on; a view held with Ctrl leaves them
+            if mods & desk.ffi.CTRL == 0 { p.v.front.back = 0 }
+            p.search_hide()
+        }
+        return false
+    }
+    if p.v.hands.keys != 0 { p.v.front.back = p.v.hands.keys }
+    p.take_keys()
+    if !p.v.front.keys {
+        p.v.front.keys = true
+        p.v.front.old = true
+    }
+    let id = p.front_hit(x, y)
+    if id == 0 { return true }
+    let kind = p.v.front.parts[id.to_u64() - 1].kind
+    let ly = y - p.front_place().1
+    if kind == desk.scene.FIELD {
+        if p.v.front.scene.local(id, x, ly, p.v.w.to_f32(), p.v.h.to_f32(), front_view()) is .Some(at) {
+            p.v.front.query.go(p.v.front.scene.caret_at(at.0), mods & desk.ffi.SHIFT != 0)
+        }
+        p.v.front.drag = .Select
+    } else if kind == desk.scene.ROW {
+        p.front_choose(p.v.front.parts[id.to_u64() - 1].item.to_u64())
+        p.v.front.pressed = id
+        p.v.front.drag = .Press(id)
+    } else if kind == desk.scene.VSCROLL {
+        let part = p.v.front.parts[id.to_u64() - 1]
+        let tall = std.f32.round(std.f32.max(part.r.h * part.extra, 24.0))
+        let top = part.r.y + std.f32.round((part.r.h - tall) * part.fixed)
+        if ly >= top && ly < top + tall {
+            p.v.front.drag = .Thumb(ly - top)
+        } else {
+            // a page towards the pointer
+            let page = p.v.front.layout.seen.to_i64()
+            p.front_scroll(p.v.front.first.to_i64() + if ly < top { -page } else { page })
+        }
+    }
+    p.v.front.old = true
+    true
+}
+
+fn Page.front_release(mut p: Page, x: f32, y: f32) -> bool {
+    let drag = p.v.front.drag
+    if drag is .Free { return false }
+    p.v.front.drag = .Free
+    p.v.front.pressed = 0
+    p.v.front.old = true
+    if drag is .Press(id) {
+        if p.front_hit(x, y) == id { p.v.front.asked = .Some(.Take(p.v.front.parts[id.to_u64() - 1].item.to_u64(), false)) }
+    }
+    true
+}
+
+fn Page.front_wheel(mut p: Page, notches: f32) -> bool {
+    let at = p.v.front.at
+    if p.plane_holds() || !p.front_covers(at[0], at[1]) { return false }
+    p.v.front.wheel_part += notches
+    let steps = std.f32.trunc(p.v.front.wheel_part)
+    p.v.front.wheel_part -= steps
+    // up the list with the wheel up
+    p.front_scroll(p.v.front.first.to_i64() - steps.to_i64())
+    true
+}
+
+/// A key: true when it is the layer's.
+fn Page.front_key(mut p: Page, key: u32, mods: u32, character: u32) -> bool needs { host.wire.Wire, host.wire.Server } {
+    let ctrl = mods & desk.ffi.CTRL != 0
+    let again = mods & desk.ffi.REPEAT != 0
+    // Super+Space comes before the app that has the keys, which sees neither the press nor the release
+    if mods & desk.ffi.SUPER != 0 && key == 32 {
+        if !again { p.v.front.asked = .Some(.Toggle) }
+        return true
+    }
+    if !p.v.front.shown {
+        // '/' brings the search, where no text is being typed
+        if key == 47 && !ctrl && p.v.hands.keys == 0 && p.does(p.v.seat.focus) != desk.scene.TYPE {
+            if !again { p.v.front.asked = .Some(.Toggle) }
+            return true
+        }
+        return false
+    }
+    if !p.v.front.keys { return false }
+    // the logo key's other combinations are the desktop's, not text
+    if mods & desk.ffi.SUPER != 0 { return true }
+    let shift = mods & desk.ffi.SHIFT != 0
+    let chosen = p.v.front.chosen
+    let count = p.v.front.entries.len()
+    let page = std.num.max(p.v.front.layout.seen, 1u64)
+    let steps = chosen < count && p.v.front.entries[chosen].steps
+    let c = if key >= 65 && key <= 90 { key + 32 } else { key }
+    if key == desk.ffi.XK_ESCAPE {
+        if ctrl {
+            // as with an app: the keys go back to the plane
+            p.v.front.keys = false
+            p.v.front.old = true
+        } else if !again {
+            p.search_hide()
+        }
+    } else if ctrl && (key == desk.ffi.XK_LEFT || key == desk.ffi.XK_RIGHT || key == desk.ffi.XK_UP || key == desk.ffi.XK_DOWN) {
+        return false
+    } else if ctrl && (c == 122 || c == 121) {
+        // Ctrl+Z back; Ctrl+Shift+Z and Ctrl+Y forward again
+        if !again { p.v.front.asked = .Some(.Undo(c == 121 || shift)) }
+    } else if ctrl && (c == 119 || key == desk.ffi.XK_BACKSPACE) {
+        // the whole field; Ctrl+W does not close an app behind the search
+        p.v.front.query.select_all()
+        p.typed_in(desk.ffi.XK_BACKSPACE, 0, 0)
+    } else if key == desk.ffi.XK_TAB || key == desk.ffi.XK_LEFT_TAB {
+        // down and up with the left hand
+        let back = shift || key == desk.ffi.XK_LEFT_TAB
+        p.front_choose(if !back { chosen + 1 } else if chosen > 0 { chosen - 1 } else { 0 })
+    } else if key == desk.ffi.XK_UP {
+        p.front_choose(if chosen > 0 { chosen - 1 } else { 0 })
+    } else if key == desk.ffi.XK_DOWN {
+        p.front_choose(chosen + 1)
+    } else if key == desk.ffi.XK_PAGE_UP {
+        p.front_choose(if chosen > page { chosen - page } else { 0 })
+    } else if key == desk.ffi.XK_PAGE_DOWN {
+        p.front_choose(chosen + page)
+    } else if key == desk.ffi.XK_ENTER || key == desk.ffi.XK_KEYPAD_ENTER || (key == 32 && p.v.front.query.text.is_empty()) {
+        // Space in the empty field takes too: the right hand may be on the mouse
+        if !again && count > 0 { p.v.front.asked = .Some(.Take(chosen, shift)) }
+    } else if steps && !ctrl && (key == desk.ffi.XK_LEFT || key == desk.ffi.XK_RIGHT) {
+        let by: i32 = if shift { 5 } else { 1 }
+        p.v.front.asked = .Some(.Step(chosen, if key == desk.ffi.XK_LEFT { -by } else { by }))
+    } else {
+        if !p.typed_in(key, mods, character) { return !ctrl }
+    }
+    true
+}
+
+/// A key for the field: false when it takes it not.
+fn Page.typed_in(mut p: Page, key: u32, mods: u32, character: u32) -> bool {
+    let before: str = p.v.front.query.text.clone()
+    if !p.v.front.query.key(key, mods, character) { return false }
+    if p.v.front.query.text != before {
+        p.v.front.asked_query = true
+        p.v.front.note = ""
+    }
+    p.v.front.old = true
+    true
+}
+
+/// An event of the window: true when it was the layer's and the plane should not have it.
+fn Page.front_event(mut p: Page, ev: desk.ffi.Event) -> bool needs { host.wire.Wire, host.wire.Server } {
+    let kind = ev.kind
+    if kind == desk.ffi.KEY { return p.front_key(ev.key, ev.mods, ev.ch) }
+    // where the pointer is, also for a wheel before it next moves
+    if kind == desk.ffi.MOTION { p.v.front.at = [ev.x, ev.y] }
+    if !p.v.front.there() { return false }
+    if kind == desk.ffi.MOTION {
+        p.front_motion(ev.x, ev.y)
+    } else if kind == desk.ffi.DOWN {
+        p.front_press(ev.x, ev.y, ev.mods)
+    } else if kind == desk.ffi.UP {
+        p.front_release(ev.x, ev.y)
+    } else if kind == desk.ffi.RIGHT_DOWN || kind == desk.ffi.BUTTON_DOWN || kind == desk.ffi.HWHEEL || kind == desk.ffi.RIGHT_UP || kind == desk.ffi.BUTTON_UP {
+        let on = !p.plane_holds() && p.front_covers(p.v.front.at[0], p.v.front.at[1])
+        // a press beside it closes it, and does there what it would have done
+        if !on && !p.plane_holds() && p.v.front.shown && (kind == desk.ffi.RIGHT_DOWN || kind == desk.ffi.BUTTON_DOWN) { p.search_hide() }
+        on
+    } else if kind == desk.ffi.WHEEL {
+        p.front_wheel(ev.y)
+    } else if kind == desk.ffi.LEAVE {
+        p.v.front.over = false
+        p.front_hover(0)
+        false
+    } else {
+        false
+    }
+}
+
+// Building and sending.
+
+/// Moves what moves on by `dt` seconds.
+fn Page.front_step(mut p: Page, dt: f32) {
+    if p.v.front.moving() {
+        p.v.front.anim.now += dt
+        if p.v.front.anim.moving() { p.v.front.old = true }
+        let seconds = if p.anim.reduced { 0.0 } else { p.look.motion.seconds(desk.anim.REST, desk.anim.ON) }
+        if p.v.front.shown && p.v.front.menu.up && p.v.front.menu.glide(dt, seconds) { p.v.front.old = true }
+    }
+    let goal = p.v.front.goal()
+    let t = p.v.front.t
+    if t == goal { return }
+    let motion = p.look.motion
+    let seconds = if p.anim.reduced { 0.0 } else { motion.seconds(desk.anim.REST, desk.anim.ON) }
+    p.v.front.t = if seconds <= 0.0 {
+        goal
+    } else if goal > t {
+        std.f32.min(t + dt / seconds, goal)
+    } else {
+        std.f32.max(t - dt / seconds, goal)
+    }
+    p.v.front.moved = true
+    if p.v.front.t == 0.0 { p.v.front.menu = Menu {} }
+}
+
+/// Builds the page: solids, ink, tiles and the shaders' numbers.
+fn Page.front_build(mut p: Page) needs { desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, std.Unsafe } {
+    let w = p.v.w.to_f32()
+    let h = p.v.h.to_f32()
+    if p.v.front.menu.up {
+        let panel = p.menu_build(w, h)
+        p.v.front.parts.clear()
+        p.v.front.layout = desk.scene.SearchLayout { panel, field: panel, list: panel, seen: 0, count: 0 }
+        p.front_numbers(w, h)
+        return
+    }
+    let layout = desk.scene.search_layout(w, h, p.v.front.entries.len())
+    p.v.front.layout = layout
+    // a window made smaller may see fewer rows
+    let most = layout.count - layout.seen
+    p.v.front.first = std.num.min(p.v.front.first, most)
+    let icons: Vec<u32> = []
+    for i in 0..layout.seen {
+        let path: str = p.v.front.entries[p.v.front.first + i].icon.clone()
+        icons.push(p.v.front.icons.get(path))
+    }
+    p.v.front.parts = desk.scene.search_parts(layout, p.v.front.entries, icons, p.v.front.first, p.v.front.chosen, p.v.front.note)
+    let count = p.v.front.parts.len()
+    if count != p.v.front.anim_parts {
+        let now = p.v.front.anim.now
+        p.v.front.anim = desk.anim.Anim.new(count * 2)
+        p.v.front.anim.now = now
+        p.v.front.anim_parts = count
+    }
+    p.v.front.anim.reduced = p.anim.reduced
+    let focus: u32 = if p.v.front.keys { 2 } else { 0 }
+    let seat = desk.scene.Seat { hover: p.v.front.hover, pressed: p.v.front.pressed, focus, role: 0 }
+    let look = p.look
+    let view = front_view()
+    p.v.front.scene.view = view
+    p.v.front.scene.lettering = p.scene.lettering
+    p.v.front.scene.solid(look, p.v.front.parts, p.plane.model, seat, mut p.v.front.anim, w, h)
+    p.v.front.scene.front_ink(mut p.text, look, p.v.front.parts, p.plane.model, seat, p.v.front.query)
+    // the atlas ran full and was emptied while this was built: once more, and the plane's text too
+    if p.text.refilled() {
+        p.ink_old = true
+        p.v.front.scene.front_ink(mut p.text, look, p.v.front.parts, p.plane.model, seat, p.v.front.query)
+    }
+    p.v.front.scene.shade(look, w, h)
+    p.front_numbers(w, h)
+}
+
+/// The shaders' numbers of a page just built.
+fn Page.front_numbers(mut p: Page, w: f32, h: f32) {
+    let accent = desk.colour.accent(p.accent, p.own, p.night)
+    desk.palette.globals(mut p.v.front.globals, p.look, p.night, accent, w, h, front_view(), p.v.front.scene.sheets.len())
+    desk.palette.sections(mut p.v.front.globals, p.night, accent, p.settings.habit.tint / 100.0)
+    p.v.front.old = false
+    p.v.front.unsent = true
+    p.v.front.built += 1
+}
+
+/// Six corners of a quad over `r`, window px: `q(x, y)` gives a corner's last two numbers.
+fn quad(mut out: Vec<desk.ffi.FrontVertex>, w: f32, h: f32, r: desk.geom.Rect, at: [f32; 4], b: [f32; 4]) {
+    let xs: [f32; 2] = [r.x, r.x + r.w]
+    let ys: [f32; 2] = [r.y, r.y + r.h]
+    for corner in [(0u64, 0u64), (1u64, 0u64), (1u64, 1u64), (0u64, 0u64), (1u64, 1u64), (0u64, 1u64)] {
+        let x = xs[corner.0]
+        let y = ys[corner.1]
+        out.push(desk.ffi.FrontVertex { a: [x / w * 2.0 - 1.0, 1.0 - y / h * 2.0, at[corner.0 * 2], at[corner.1 * 2 + 1]], b })
+    }
+}
+
+/// The quad of one soft shadow under `r`: a rounded box, or a slice of a ring (front.wgsl tells them apart by
+/// the sign of the first number, and reads the slice's strength out of the second's fraction).
+fn shadow_quad(mut out: Vec<desk.ffi.FrontVertex>, w: f32, h: f32, r: desk.geom.Rect, radius: f32, slice: Option<desk.scene.Sector>, strength: f32) {
+    let over = r.grow(70.0)
+    let hw = over.w * 0.5
+    let hh = over.h * 0.5
+    let b: [f32; 4] = if slice is .Some(s) {
+        let half = (s.to - s.from) * 0.5
+        [-s.outer, std.f32.floor(s.inner) + strength, desk.scene.about(s.from + half), half]
+    } else {
+        [r.w * 0.5, r.h * 0.5, radius, strength]
+    }
+    quad(mut out, w, h, over, [-hw, -hh, hw, hh], b)
+}
+
+/// The layer's page and its place go to the card. `plane_changed`: the plane is being sent anew too.
+fn Page.front_send(mut p: Page, g: u64, plane_changed: bool) needs { desk.ffi.Front, desk.ffi.Gpu, desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, std.Unsafe } {
+    let lies = p.v.pointing.lies
+    if !p.v.front.used && !lies && !p.v.pointing.sent {
+        p.v.front.moved = false
+        return
+    }
+    if p.v.front.there() && p.v.front.old { p.front_build() }
+    if p.v.front.unsent {
+        p.text.upload(g)
+        desk.ffi.Front.mesh(g, p.v.front.scene.mesh.verts, p.v.front.scene.mesh.index)
+        desk.ffi.Front.shade(g, p.v.front.scene.elems, p.v.front.scene.surfs, p.v.front.scene.cells, p.v.front.scene.near, p.v.front.scene.covers)
+        desk.ffi.Front.ink(g, p.v.front.scene.inks)
+        desk.ffi.Front.globals(g, p.v.front.globals)
+        p.v.front.unsent = false
+    }
+    let place = p.front_place()
+    let shown = p.v.front.t > 0.0
+    let quads: Vec<desk.ffi.FrontVertex> = []
+    let icons: u32 = 0
+    let shadows: u32 = 0
+    if shown {
+        let w = p.v.w.to_f32()
+        let h = p.v.h.to_f32()
+        let strength = if p.night { SHADOW_NIGHT } else { SHADOW_DAY }
+        if p.v.front.menu.up {
+            for piece in p.v.front.menu.drawn.shades {
+                let r = desk.geom.rect(piece.r.x, piece.r.y + place.1, piece.r.w, piece.r.h)
+                shadow_quad(mut quads, w, h, r, piece.radius, piece.slice, strength)
+                shadows += 1
+            }
+        } else {
+            let panel = p.v.front.layout.panel
+            let below = desk.geom.rect(panel.x, panel.y + place.1, panel.w, panel.h)
+            let radius = std.f32.max(std.f32.min(p.look.parts.panel_radius, below.half_least()), 0.0)
+            shadow_quad(mut quads, w, h, below, radius, .None, strength)
+            shadows = 1
+        }
+        let side = desk.ffi.ICON_PX.to_f32()
+        for part in p.v.front.parts {
+            if part.kind != desk.scene.ROW || part.icon == 0 { continue }
+            let slot = part.icon - 1
+            let at = desk.ffi.icon_place(slot)
+            let u = at[0].to_f32()
+            let v = at[1].to_f32()
+            let room = desk.scene.icon_rect(part.r)
+            quad(mut quads, w, h, desk.geom.rect(std.f32.round(room.x), room.y + place.1, side, side), [u, v, u + side, v + side], [0.0, 0.0, 0.0, 0.0])
+            icons += 1
+        }
+    }
+    let points = p.point_quads(g, mut quads)
+    p.v.pointing.sent = points > 0
+    desk.ffi.Front.frame(g, desk.ffi.FrontFrame { shown: shown || points > 0, plane_changed, dy: place.1, seen: place.0, shadows, icons, layer: shown, points }, quads)
+    p.v.front.moved = false
+}
+
+/// The layer on one line, for the checks.
+fn Page.front_line(p: Page) -> str {
+    if !p.v.front.used { return "" }
+    let f = p.v.front.layout.panel
+    let hover = if p.v.front.hover == 0 || p.v.front.hover.to_u64() > p.v.front.parts.len() { "none" } else { p.v.front.parts[p.v.front.hover.to_u64() - 1].name.clone() }
+    "shown ${p.v.front.shown} t ${p.v.front.t} keys ${p.v.front.keys} chosen ${p.v.front.chosen} first ${p.v.front.first} hover $hover panel ${f.x.to_i32()},${f.y.to_i32()},${f.w.to_i32()},${f.h.to_i32()} seen ${p.v.front.layout.seen} icons ${p.v.front.icons.on_card} failed ${p.v.front.icons.failed} builds ${p.v.front.built} query [${p.v.front.query.text}]"
+}

@@ -1,0 +1,208 @@
+/// The one history of what was done to the plane: moves and sizes of apps and things, the app that fills the
+/// view, turns and shapes of things, views and settings, in the order they were done. Here only its logic, on
+/// plain data: what a step is, what becomes one step, and what is left to put back. undo.blood reads the plane
+/// into `State`s and puts them back.
+///
+/// A step holds what changed and nothing else, so taking it back leaves the rest as it is. The settings' old
+/// values stay with the editor (editor.blood), which has its own steps in the same order; a step here says how
+/// many of those belong to it.
+namespace desk.history
+
+/// Steps kept.
+pub const KEPT: u64 = 200
+/// The same move again within this is part of the same step, ns.
+pub const RUN_NS: u64 = 800000000
+
+/// One thing about the plane that a step can change.
+@derive(Copy)
+pub enum State {
+    /// Where the view is and how it looks, and who has the keys.
+    View(desk.trail.Stop)
+    /// The app that fills the view (0: none), and the view that putting it back goes to.
+    Large { id: u32, back: desk.trail.Stop }
+    /// An app's window: its corner on the plane and its size.
+    Slab { id: u32, x: i64, y: i64, w: i64, h: i64 }
+    /// A thing's middle and half size.
+    Thing { id: u32, x: f32, y: f32, half: f32 }
+    /// How a thing is turned, and how often a hand has turned it (it also turns by itself).
+    Turned { id: u32, by_hand: u32, q: [f32; 4] }
+    /// A thing's shape, and how often a hand has chosen one (it also changes by itself).
+    Shape { id: u32, by_hand: u32, shape: u32 }
+}
+
+/// What a state is about: two states of the same are a before and an after.
+pub fn State.about(s: State) -> (u32, u32) {
+    match s {
+        .View(_) => (0u32, 0u32)
+        .Large { .. } => (1u32, 0u32)
+        .Slab { id, .. } => (2u32, id)
+        .Thing { id, .. } => (3u32, id)
+        .Turned { id, .. } => (4u32, id)
+        .Shape { id, .. } => (5u32, id)
+    }
+}
+
+fn near(a: f32, b: f32, by: f32) -> bool { std.f32.abs(a - b) <= by }
+
+/// Whether two states of the same subject look the same. Who has the keys does not count: that alone is not
+/// something done to the plane.
+pub fn State.same(a: State, b: State) -> bool {
+    match (a, b) {
+        (.View(p), .View(q)) => {
+            let turn = desk.geom.short(p.turn - q.turn)
+            p.board == q.board && near(p.x, q.x, 0.6) && near(p.y, q.y, 0.6) && near(p.tilt, q.tilt, 0.01) && near(p.zoom, q.zoom, 0.001) && near(turn, 0.0, 0.01)
+        }
+        (.Large { id: p, .. }, .Large { id: q, .. }) => p == q
+        (.Slab { x, y, w, h, .. }, .Slab { x: x2, y: y2, w: w2, h: h2, .. }) => x == x2 && y == y2 && w == w2 && h == h2
+        (.Thing { x, y, half, .. }, .Thing { x: x2, y: y2, half: h2, .. }) => near(x, x2, 0.5) && near(y, y2, 0.5) && near(half, h2, 0.5)
+        (.Turned { q: p, .. }, .Turned { q, .. }) => near(p[0], q[0], 0.001) && near(p[1], q[1], 0.001) && near(p[2], q[2], 0.001) && near(p[3], q[3], 0.001)
+        (.Shape { shape: p, .. }, .Shape { shape: q, .. }) => p == q
+        _ => false
+    }
+}
+
+/// Whether a hand was at it between the two: only for what also changes by itself.
+fn done_by_hand(a: State, b: State) -> bool {
+    match (a, b) {
+        (.Turned { by_hand: p, .. }, .Turned { by_hand: q, .. }) => p != q
+        (.Shape { by_hand: p, .. }, .Shape { by_hand: q, .. }) => p != q
+        _ => true
+    }
+}
+
+pub fn find(all: [State], about: (u32, u32)) -> Option<State> {
+    for s in all {
+        let a = s.about()
+        if a.0 == about.0 && a.1 == about.1 { return .Some(s) }
+    }
+    .None
+}
+
+@derive(Copy)
+pub struct Change { before: State, after: State }
+
+/// What differs between the plane before and after, of what was there both times: an app that was started or
+/// closed in between is no change.
+pub fn diff(before: [State], after: [State]) -> Vec<Change> {
+    let out: Vec<Change> = []
+    for b in before {
+        let .Some(a) = find(after, b.about()) else { continue }
+        if !b.same(a) && done_by_hand(b, a) { out.push(Change { before: b, after: a }) }
+    }
+    // an app that came to fill the view, or stopped, has its size from that and not from a resize
+    let filled: Vec<u32> = []
+    for c in out {
+        if c.before is .Large { id, .. } { filled.push(id) }
+        if c.after is .Large { id, .. } { filled.push(id) }
+    }
+    if !filled.is_empty() {
+        out.retain { c => if c.before is .Slab { id, .. } { !filled.contains(id) } else { true } }
+    }
+    out
+}
+
+/// One step: all that one gesture did.
+pub struct Step {
+    changes: Vec<Change> = []
+    /// The editor's steps that are part of it.
+    settings: u64 = 0
+    /// How long the way there took, s.
+    seconds: f32 = 0.0
+    /// What the next move has to be to join this one ("": nothing joins).
+    run: str = ""
+    at: u64 = 0
+}
+
+pub struct History { done: Vec<Step> = [], undone: Vec<Step> = [] }
+
+/// Whether a step of `run` made at `at` would be part of the last one.
+pub fn History.joins(h: History, run: str, at: u64) -> bool {
+    if run.is_empty() || h.done.is_empty() { return false }
+    let last = h.done.len() - 1
+    h.done[last].run == run && at >= h.done[last].at && at - h.done[last].at < RUN_NS
+}
+
+/// The editor's steps of the last step.
+pub fn History.last_settings(h: History) -> u64 { if h.done.is_empty() { 0u64 } else { h.done[h.done.len() - 1].settings } }
+
+/// Puts a step in, or into the last one when it goes on a run; `cancelled`: it took the last one's setting
+/// back to what it was. A run that ends where it began is no step. What was undone cannot be done again after
+/// this.
+pub fn History.add(mut h: History, move s: Step, cancelled: bool) {
+    let joins = h.joins(s.run, s.at)
+    if s.changes.is_empty() && s.settings == 0 && !(joins && cancelled) { return }
+    h.undone.clear()
+    if !joins {
+        h.done.push(move s)
+        if h.done.len() > KEPT {
+            let _ = h.done.remove(0) catch { std.NotFound { .. } => { return } }
+        }
+        return
+    }
+    let last = h.done.len() - 1
+    for c in s.changes {
+        let about = c.before.about()
+        let found = false
+        for i in 0..h.done[last].changes.len() {
+            let a = h.done[last].changes[i].before.about()
+            if a.0 == about.0 && a.1 == about.1 {
+                h.done[last].changes[i].after = c.after
+                found = true
+            }
+        }
+        if !found { h.done[last].changes.push(c) }
+    }
+    h.done[last].changes.retain { c => !c.before.same(c.after) }
+    h.done[last].settings = if cancelled { 0u64 } else { h.done[last].settings + s.settings }
+    h.done[last].seconds = std.f32.max(h.done[last].seconds, s.seconds)
+    h.done[last].at = s.at
+    if h.done[last].changes.is_empty() && h.done[last].settings == 0 {
+        let _ = h.done.pop() catch { std.NotFound { .. } => { return } }
+    }
+}
+
+/// The step to undo, or with `again` to do again; `keep` puts it on the other side.
+pub fn History.take(mut h: History, again: bool) -> Option<Step> {
+    let step = if again {
+        h.undone.pop() catch { std.NotFound { .. } => { return .None } }
+    } else {
+        h.done.pop() catch { std.NotFound { .. } => { return .None } }
+    }
+    // nothing joins what was there before an undo
+    if !h.done.is_empty() {
+        let last = h.done.len() - 1
+        h.done[last].run = ""
+    }
+    .Some(move step)
+}
+
+/// A step that was taken and put back: undone, or with `again` done.
+pub fn History.keep(mut h: History, again: bool, move s: Step) {
+    s.run = ""
+    if again { h.done.push(move s) } else { h.undone.push(move s) }
+}
+
+/// Whether there is a step to undo, or with `again` to do again.
+pub fn History.can(h: History, again: bool) -> bool { if again { !h.undone.is_empty() } else { !h.done.is_empty() } }
+
+pub fn History.is_empty(h: History) -> bool { h.done.is_empty() && h.undone.is_empty() }
+
+/// What has to be set, on the plane as it is `now`, to take these changes back (`again`: to do them again).
+/// Left out: what is about an app that is gone, and what is that way already. Empty: the step has nothing left
+/// to do.
+pub fn targets(changes: [Change], now: [State], again: bool) -> Vec<State> {
+    let out: Vec<State> = []
+    for c in changes {
+        let want = if again { c.after } else { c.before }
+        let .Some(is) = find(now, want.about()) else { continue }
+        // the keys go back only when the step moved them
+        if want is .View(w) && is is .View(n) && c.before is .View(b) && c.after is .View(a) && b.keys == a.keys {
+            want = .View(desk.trail.Stop { keys: n.keys, ..w })
+        }
+        // the app that is to fill the view is gone
+        if want is .Large { id, .. } && id != 0 && find(now, (2u32, id)).is_none() { continue }
+        if is.same(want) { continue }
+        out.push(want)
+    }
+    out
+}

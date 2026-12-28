@@ -1,0 +1,507 @@
+/// The one function that does an action, whoever asks: a key, a click, `--do`, and later a search field, a dock,
+/// menus, a command line or an agent. It answers done, or why not in words a person understands, and whether
+/// `undo` can take it back. The table of actions is act.blood.
+namespace desk.app
+
+/// Seconds the camera takes to fly to an app, or back.
+const FLIGHT: f32 = 0.45
+/// Round a slab that has to be zoomed out to fit, px.
+const MARGIN: f32 = 16.0
+
+/// What the view is still waiting to look at properly: an app whose window has not come has no size yet.
+@derive(Copy, Eq)
+pub enum Aim {
+    Nothing
+    /// The desk with the first slab beside it.
+    Home
+    App(u32)
+}
+
+fn slab_name(id: u32) -> str { "slab.$id" }
+
+fn same_view(a: desk.geom.View, b: desk.geom.View) -> bool {
+    a.tilt == b.tilt && a.zoom == b.zoom && a.pan_x == b.pan_x && a.pan_y == b.pan_y && a.turn == b.turn
+}
+
+/// The point of the plane the view is going to have at the window's middle.
+fn Page.middle(p: Page) -> [f32; 2] {
+    let to = p.v.camera.to
+    [to.pan_x + (p.v.w / 2).to_f32(), to.pan_y + (p.v.h / 2).to_f32()]
+}
+
+/// Window width over height: how much nearer beside is than below, for a new slab.
+fn Page.aspect(p: Page) -> f32 { p.v.w.to_f32() / std.f32.max(p.v.h.to_f32(), 1.0) }
+
+/// The app a name means: slab.N, else an app id, desktop id or title; of several, the newest.
+fn Page.find_app(p: Page, name: str) -> Option<u64> {
+    for i in 0..p.plane.slabs.len() {
+        if slab_name(p.plane.slabs[i].id) == name { return .Some(i) }
+    }
+    let n = p.plane.slabs.len()
+    for k in 0..n {
+        let i = n - 1 - k
+        if p.plane.slabs[i].app_id == name || p.plane.slabs[i].title == name { return .Some(i) }
+        if p.plane.start_index(p.plane.slabs[i].start) is .Some(s) {
+            if p.plane.starts[s].id == name || p.plane.starts[s].id == "$name.desktop" { return .Some(i) }
+        }
+    }
+    .None
+}
+
+/// The view straight down on slab `i`: at one unit a pixel if it fits the window, else so that it fits.
+fn Page.view_on(p: Page, i: u64) -> desk.geom.View {
+    let s = p.plane.slabs[i]
+    if p.plane.is_large(s.id) { return p.large_view() }
+    let o = outline(s.x, s.y, s.w, s.h)
+    let w = p.v.w.to_f32()
+    let h = p.v.h.to_f32()
+    let zoom: f32 = 1.0
+    if o.w > w || o.h > h {
+        // under 0.97, so that it is not taken for 1
+        zoom = std.f32.min(std.f32.min((w - 2.0 * MARGIN) / o.w, (h - 2.0 * MARGIN) / o.h), 0.96)
+    }
+    // whole units, so that the app is read texel for texel
+    let pan_x = (s.x + s.w / 2 - (p.v.w / 2).to_i64()).to_f32()
+    let pan_y = (o.y.to_i64() + o.h.to_i64() / 2 - (p.v.h / 2).to_i64()).to_f32()
+    desk.geom.View { pan_x, pan_y, zoom, ..home(false) }
+}
+
+fn Page.fly(mut p: Page, to: desk.geom.View, aim: Aim) {
+    p.go(to, FLIGHT)
+    p.aim = aim
+    p.aimed = p.v.camera.to
+}
+
+/// Slabs have come or changed size. Looks again at what the view went to before its size was known, unless the
+/// view has been moved since.
+fn Page.aim_again(mut p: Page) {
+    if p.aim == .Nothing { return }
+    if !same_view(p.v.camera.to, p.aimed) {
+        p.aim = .Nothing
+        return
+    }
+    match p.aim {
+        .Home => {
+            let to = p.home()
+            if !same_view(to, p.aimed) { p.fly(to, .Home) }
+            if p.plane.slabs.len() == 0 || p.plane.slabs[0].win != 0 { p.aim = .Nothing }
+        }
+        .App(id) => {
+            if p.plane.slab_index(id) is .Some(i) {
+                let to = p.view_on(i)
+                if !same_view(to, p.aimed) { p.fly(to, .App(id)) }
+                if p.plane.slabs[i].win != 0 { p.aim = .Nothing }
+            } else {
+                p.aim = .Nothing
+            }
+        }
+        .Nothing => {}
+    }
+}
+
+/// The first slab: look at it and the desk together, unless the view was moved already.
+fn Page.frame_first(mut p: Page) {
+    if p.v.framed || p.v.board || p.plane.slabs.is_empty() { return }
+    p.v.framed = true
+    if same_view(p.v.camera.to, p.base_view()) {
+        p.go(p.home(), 0.4)
+        p.aim = .Home
+        p.aimed = p.v.camera.to
+    }
+}
+
+/// Keeps where the view is, for `view.back`.
+fn Page.here(p: Page) -> desk.trail.Stop {
+    let at = p.middle()
+    let to = p.v.camera.to
+    desk.trail.Stop { board: p.v.board, x: at[0], y: at[1], tilt: to.tilt, zoom: to.zoom, turn: to.turn, keys: p.v.hands.keys }
+}
+
+/// The app an action is about: the one named, else the one with the keys, else the focused one.
+fn Page.meant(p: Page, c: desk.act.Call) -> Result<u64, str> {
+    if c.text("app") is .Some(name) {
+        return match p.find_app(name) {
+            .Some(i) => .Ok(i)
+            .None => .Err("there is no app called '$name' on the plane")
+        }
+    }
+    if p.plane.slab_index(p.v.hands.keys) is .Some(i) { return .Ok(i) }
+    if p.plane.slab_index(p.slab_of(p.v.seat.focus)) is .Some(i) { return .Ok(i) }
+    .Err("which app? none has the keys and none is focused")
+}
+
+/// The part named, else the focused one.
+fn Page.meant_part(p: Page, c: desk.act.Call) -> Result<u32, str> {
+    if c.text("part") is .Some(name) {
+        let id = p.id_of(name)
+        return if id == 0 { .Err("there is no thing called '$name' on this page") } else { .Ok(id) }
+    }
+    if p.v.seat.focus == 0 { .Err("which thing? none is focused") } else { .Ok(p.v.seat.focus) }
+}
+
+/// Gives a setting or habit a value: a step of undo.
+fn Page.set_to(mut p: Page, id: str, v: f32) -> desk.act.Answer needs { std.sys.Fs } {
+    let .Some(i) = p.settings.table.find(id) else { return desk.act.no("there is no setting called '$id'") }
+    p.settings.note = ""
+    if p.settings.set_value(i, v) {
+        p.follow()
+        return undoable()
+    }
+    // it has that value already, or the editor says why not
+    if p.settings.note.is_empty() { desk.act.done() } else { desk.act.no(p.settings.note) }
+}
+
+/// A switch: the value asked, else the other one.
+fn Page.turn_switch(mut p: Page, id: str, now: bool, asked: Option<bool>) -> desk.act.Answer needs { std.sys.Fs } {
+    let to = asked ?? !now
+    p.set_to(id, if to { 1.0 } else { 0.0 })
+}
+
+fn undoable() -> desk.act.Answer {
+    let a = desk.act.done()
+    a.undoable = true
+    a
+}
+
+fn named(id: u32) -> desk.act.Answer {
+    let a = desk.act.done()
+    a.name = slab_name(id)
+    a
+}
+
+/// Does what a call asks.
+fn Page.act(mut p: Page, asked: desk.act.Call) -> desk.act.Answer needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    let checked = desk.act.check(p.actions, asked)
+    match move checked {
+        .Ok(got) => p.recorded(got.0, got.1)
+        .Err(why) => desk.act.no(why)
+    }
+}
+
+/// A checked call.
+fn Page.perform(mut p: Page, verb: desk.act.Verb, c: desk.act.Call) -> desk.act.Answer needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    // an app that is a thing (things.blood)
+    if p.for_thing(verb, c) is .Some(answer) { return answer }
+    match verb {
+        .AppStart => p.start_app(c.text("what") ?? "")
+        .AppGo | .KeysGive => {
+            let .Some(i) = p.find_app(c.text("app") ?? "") else { return desk.act.no("there is no app called '${c.text("app") ?? ""}' on the plane") }
+            if verb == .AppGo {
+                p.go_to(i)
+            } else if p.v.board {
+                desk.act.no("the board is shown: apps are on the desk's page")
+            } else if p.plane.slabs[i].phase is .Ended { .. } {
+                desk.act.no("${p.plane.slabs[i].title} has ended")
+            } else {
+                let id = p.plane.slabs[i].id
+                p.give_keys(id)
+                named(id)
+            }
+        }
+        .AppClose => match p.meant(c) {
+            .Ok(i) => p.close_app(i)
+            .Err(why) => desk.act.no(why)
+        }
+        .AppMaximize => match p.meant(c) {
+            .Ok(i) => p.maximize_app(i, c.is_on("on"))
+            .Err(why) => desk.act.no(why)
+        }
+        .AppMove => match p.meant(c) {
+            .Ok(i) => p.place_app(i, (c.number("x") ?? 0.0).to_i64(), (c.number("y") ?? 0.0).to_i64())
+            .Err(why) => desk.act.no(why)
+        }
+        .AppResize => match p.meant(c) {
+            .Ok(i) => p.size_app(i, (c.number("width") ?? 0.0).to_i64(), (c.number("height") ?? 0.0).to_i64(), c.is_on("from_left") ?? false, c.is_on("from_top") ?? false)
+            .Err(why) => desk.act.no(why)
+        }
+        .KeysTake => {
+            p.take_keys()
+            desk.act.done()
+        }
+        .ViewBack => p.go_back()
+        .ViewHome => {
+            let to = p.home()
+            if !same_view(to, p.v.camera.to) || p.v.hands.keys != 0 { p.trail.push(p.here()) }
+            p.take_keys()
+            p.fly(to, .Nothing)
+            desk.act.done()
+        }
+        .ViewStraight => {
+            p.go(desk.geom.View { tilt: 0.0, zoom: 1.0, ..p.v.camera.to }, 0.0)
+            desk.act.done()
+        }
+        .ViewSet => {
+            let to = p.v.camera.to
+            if c.number("x") is .Some(x) { to.pan_x = x - (p.v.w / 2).to_f32() }
+            if c.number("y") is .Some(y) { to.pan_y = y - (p.v.h / 2).to_f32() }
+            to.tilt = c.number("tilt") ?? to.tilt
+            to.turn = c.number("turn") ?? to.turn
+            to.zoom = c.number("zoom") ?? to.zoom
+            p.go(to, c.number("seconds") ?? 0.0)
+            desk.act.done()
+        }
+        .ViewPan => {
+            p.pan(c.number("right") ?? 0.0, c.number("down") ?? 0.0)
+            desk.act.done()
+        }
+        .Lean => {
+            let to = p.v.camera.to
+            if c.number("by") is .Some(by) {
+                p.go(desk.geom.View { tilt: to.tilt + by, ..to }, 0.2)
+            } else {
+                let straight = to.tilt == 0.0 && to.zoom == 1.0
+                p.go(desk.geom.View { tilt: if straight { LEAN } else { 0.0 }, zoom: if straight { LEAN_ZOOM } else { 1.0 }, ..to }, 0.6)
+            }
+            desk.act.done()
+        }
+        .Turn => {
+            p.turn_by(c.number("by") ?? 0.0, c.is_on("held") ?? false)
+            desk.act.done()
+        }
+        .Zoom => {
+            let at: Option<[f32; 2]> = match (c.number("x"), c.number("y")) {
+                (.Some(x), .Some(y)) => .Some([x, y])
+                _ => .None
+            }
+            p.zoom(c.number("by") ?? 0.0, at)
+            desk.act.done()
+        }
+        .Look => p.take_look(c.text("which") ?? "")
+        .LookReset => {
+            let changed = p.settings.home()
+            if changed {
+                p.follow()
+                undoable()
+            } else {
+                desk.act.done()
+            }
+        }
+        .Night => p.turn_switch("app.night", p.night, c.is_on("on"))
+        .Accent => {
+            let to: u32 = if p.accent + 1 < desk.colour.ACCENTS { p.accent + 1 } else { 0 }
+            if c.text("name") is .Some(name) {
+                let found = false
+                for i in 0..desk.colour.ACCENTS {
+                    if desk.colour.accent_name(i) == name {
+                        to = i
+                        found = true
+                    }
+                }
+                if !found { return desk.act.no("there is no accent colour called '$name'") }
+            }
+            p.set_to("app.accent", to.to_f32())
+        }
+        .Motion => p.turn_switch("app.reduced", p.anim.reduced, c.is_on("reduced"))
+        .Glass => p.turn_switch("use.glass", p.look.glass, c.is_on("on"))
+        .Velvet => p.turn_switch("use.velvet", p.look.velvet, c.is_on("on"))
+        .SettingSet => p.set_to(c.text("id") ?? "", c.number("value") ?? 0.0)
+        .SettingStep => {
+            let id: str = c.text("id") ?? ""
+            let .Some(i) = p.settings.table.find(id) else { return desk.act.no("there is no setting called '$id'") }
+            p.settings.note = ""
+            if p.settings.step_value(i, (c.number("by") ?? 0.0).to_i32(), std.perf.now_ns()) {
+                p.follow()
+                undoable()
+            } else if p.settings.note.is_empty() {
+                desk.act.done()
+            } else {
+                desk.act.no(p.settings.note)
+            }
+        }
+        .Search => {
+            if c.is_on("on") ?? !p.v.front.shown { p.search_show() } else { p.search_hide() }
+            desk.act.done()
+        }
+        .Undo | .Redo => p.step_back(verb == .Redo)
+        .Page => {
+            let board = if c.text("which") is .Some(which) { which == "board" } else { !p.v.board }
+            if board != p.v.board { p.show(board) }
+            desk.act.done()
+        }
+        .Fullscreen => {
+            p.v.fullscreen = c.is_on("on") ?? !p.v.fullscreen
+            desk.act.done()
+        }
+        .FocusNext => {
+            p.walk(c.is_on("back") ?? false)
+            desk.act.done()
+        }
+        .FocusSet => match p.meant_part(c) {
+            .Ok(id) => {
+                if p.does(id) == desk.scene.NOTHING { return desk.act.no("'${p.name_of(id)}' does nothing, so it takes no focus") }
+                p.v.seat.focus = id
+                desk.act.done()
+            }
+            .Err(why) => desk.act.no(why)
+        }
+        .PartPress => match p.meant_part(c) {
+            .Ok(id) => {
+                let what = p.does(id)
+                if what == desk.scene.INTO {
+                    p.perform(.KeysGive, desk.act.call("keys.give").word("app", p.name_of(id)))
+                } else if what == desk.scene.PRESS || what == desk.scene.TOGGLE || what == desk.scene.CHOOSE {
+                    p.activate(id)
+                    desk.act.done()
+                } else {
+                    desk.act.no("there is nothing to press on '${p.name_of(id)}'")
+                }
+            }
+            .Err(why) => desk.act.no(why)
+        }
+        .PartStep | .PartSet => match p.meant_part(c) {
+            .Ok(id) => {
+                if p.does(id) != desk.scene.SLIDE && p.does(id) != desk.scene.TURN { return desk.act.no("'${p.name_of(id)}' is not a dial or a slider") }
+                if c.number("value") is .Some(v) {
+                    p.plane.parts[id.to_u64() - 1].set(mut p.plane.model, v)
+                } else {
+                    p.nudge(id, (c.number("by") ?? 0.0).to_i32())
+                }
+                desk.act.done()
+            }
+            .Err(why) => desk.act.no(why)
+        }
+        .Quit => {
+            p.quit = true
+            desk.act.done()
+        }
+        .ThingStart | .ThingTurn | .ThingSpin | .ThingSize | .ThingNext => p.thing_action(verb, c)
+        .LampSet => p.set_lamp(c)
+    }
+}
+
+fn Page.take_look(mut p: Page, which: str) -> desk.act.Answer needs { std.sys.Fs } {
+    p.settings.note = ""
+    let changed = false
+    if which == "1" || which == "2" || which == "3" || which == "4" || which == "5" {
+        let n = (which.byte(0).to_u32() - 49).to_u64()
+        changed = p.settings.pick_nth(n)
+    } else {
+        if p.settings.preset(which).is_none() { return desk.act.no("there is no look called '$which'") }
+        changed = p.settings.pick_look(which)
+    }
+    if !changed { return desk.act.done() }
+    p.follow()
+    undoable()
+}
+
+fn Page.maximize_app(mut p: Page, i: u64, on: Option<bool>) -> desk.act.Answer needs { host.wire.Wire, host.wire.Server } {
+    let id = p.plane.slabs[i].id
+    let large = p.plane.is_large(id)
+    if (on ?? !large) == large { return named(id) }
+    if large {
+        let _ = p.restore_large(true)
+    } else if p.plane.slabs[i].win == 0 {
+        return desk.act.no("${p.plane.slabs[i].name} shows no window yet")
+    } else if p.plane.slabs[i].phase is .Ended { .. } {
+        return desk.act.no("${p.plane.slabs[i].name} has ended")
+    } else {
+        p.enlarge(i, Filled { maximized: true, fullscreen: false })
+        p.give_keys(id)
+    }
+    named(id)
+}
+
+fn Page.start_app(mut p: Page, what: str) -> desk.act.Answer needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix } {
+    // a new app is not to open unseen under the large one
+    let _ = p.restore_large(true)
+    let answer = p.plane.launch_app(what, p.middle(), p.footprint(), p.aspect())
+    if answer.done {
+        p.slabs_moved()
+        p.frame_first()
+    }
+    answer
+}
+
+/// To the app: straight, unturned, the keys to it. `view.back` comes back.
+fn Page.go_to(mut p: Page, i: u64) -> desk.act.Answer needs { host.wire.Wire, host.wire.Server } {
+    let id = p.plane.slabs[i].id
+    let was = p.here()
+    if p.v.board { p.show(false) }
+    let to = p.view_on(i)
+    if was.board || !same_view(to, p.v.camera.to) || was.keys != id { p.trail.push(was) }
+    p.give_keys(id)
+    p.fly(to, .App(id))
+    named(id)
+}
+
+/// The camera a stop was, in this window.
+fn Page.view_of(p: Page, stop: desk.trail.Stop) -> desk.geom.View {
+    let pan_x = stop.x - (p.v.w / 2).to_f32()
+    let pan_y = stop.y - (p.v.h / 2).to_f32()
+    desk.geom.View { tilt: stop.tilt, zoom: stop.zoom, turn: stop.turn, pan_x, pan_y, eye: eye_of(stop.board) }
+}
+
+/// The view before the last jump, and who had the keys then. It is a move like any other, so `undo` takes it
+/// back.
+fn Page.go_back(mut p: Page) -> desk.act.Answer needs { host.wire.Wire, host.wire.Server } {
+    let here = p.here()
+    let stop = here
+    loop {
+        let .Some(last) = p.trail.pop() else { return desk.act.no("there is nothing to go back to") }
+        stop = last
+        // where an undo has brought the view already is not back
+        if last.keys != here.keys || !desk.history.State.View(last).same(.View(here)) { break }
+    }
+    if stop.board != p.v.board { p.show(stop.board) }
+    p.fly(p.view_of(stop), .Nothing)
+    if p.plane.slab_index(stop.keys).is_some() && !stop.board { p.give_keys(stop.keys) } else { p.take_keys() }
+    desk.act.done()
+}
+
+fn Page.close_app(mut p: Page, i: u64) -> desk.act.Answer needs { host.wire.Wire, host.wire.Server, desk.ffi.Proc, std.sys.Fs, launch.Posix } {
+    let id = p.plane.slabs[i].id
+    let win = p.plane.slabs[i].win
+    let answer = named(id)
+    p.plane.end_shell(p.plane.slabs[i].start)
+    if win != 0 {
+        p.plane.command(.Close { win })
+        answer.note = "asked to close"
+    } else {
+        if p.v.hands.keys == id { p.take_keys() }
+        p.plane.drop_blank(i)
+        p.slabs_moved()
+        p.settle_hands()
+        p.settle_large()
+    }
+    answer
+}
+
+/// Puts a slab with its window's corner at `x y`, or at the free place nearest to that. The things on it go along.
+fn Page.place_app(mut p: Page, i: u64, x: i64, y: i64) -> desk.act.Answer {
+    let s = p.plane.slabs[i].clone()
+    if p.plane.is_large(s.id) { return desk.act.no("it fills the view: put it back first (app.maximize)") }
+    let desk_at = p.footprint()
+    let to: (i64, i64) = (x, y)
+    if p.plane.overlaps(s.id, x, y, s.w, s.h, desk_at) {
+        let near: [f32; 2] = [(x + s.w / 2).to_f32(), (y + s.h / 2).to_f32()]
+        to = p.plane.free_for(s.id, s.w, s.h, near, desk_at, 1.0, 0)
+    }
+    let answer = named(s.id)
+    if to.0 != x || to.1 != y { answer.note = "something was in the way: at ${to.0},${to.1}" }
+    p.plane.slabs[i].near = .None
+    p.plane.slabs[i].right = .None
+    p.plane.slabs[i].bottom = .None
+    if to.0 != s.x || to.1 != s.y {
+        p.plane.move_slab(i, to.0, to.1, desk_at)
+        p.slabs_moved()
+        p.things_old = true
+    }
+    answer
+}
+
+/// Asks the app for another size; the edges not said to stay are the right and bottom ones.
+priv fn Page.size_app(mut p: Page, i: u64, w: i64, h: i64, from_left: bool, from_top: bool) -> desk.act.Answer needs { host.wire.Wire, host.wire.Server } {
+    let s = p.plane.slabs[i].clone()
+    if s.win == 0 { return desk.act.no("it has no window yet") }
+    if p.plane.is_large(s.id) { return desk.act.no("it fills the view: put it back first (app.maximize)") }
+    let right = s.right ?? s.x + s.w
+    let bottom = s.bottom ?? s.y + s.h
+    if p.plane.overlaps(s.id, if from_left { right - w } else { s.x }, if from_top { bottom - h } else { s.y }, w, h, p.footprint()) {
+        return desk.act.no("there is no room for that size: the desk or another app is in the way")
+    }
+    p.plane.slabs[i].right = if from_left { .Some(right) } else { .None }
+    p.plane.slabs[i].bottom = if from_top { .Some(bottom) } else { .None }
+    p.plane.slabs[i].asked = .Some(Asked { w, h, at: std.perf.now_ns() })
+    p.plane.command(.Resize { win: s.win, w: w.to_u64().to_u32(), h: h.to_u64().to_u32() })
+    named(s.id)
+}
