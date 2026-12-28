@@ -136,6 +136,8 @@ pub struct Sheet {
     pub wedge: Option<[f32; 4]>,
     /// Text on it is drawn from curves.
     pub leaning: bool,
+    /// It lies over everything, whatever its height: a menu's.
+    pub over: bool,
 }
 
 /// Where a piece of text is and what it is, so that its contrast can be measured in a picture.
@@ -214,7 +216,7 @@ impl Kit<'_> {
     pub fn new(app: &mut App) -> Kit<'_> {
         let set = app.set().clone();
         let mesh = Mesh { detail: app.camera.zoom.max(1.0), ..Mesh::default() };
-        let level = Sheet { surface: Surface::LEVEL, elems: Vec::new(), body: 0, wedge: None, leaning: false };
+        let level = Sheet { surface: Surface::LEVEL, elems: Vec::new(), body: 0, wedge: None, leaning: false, over: false };
         Kit { app, set, frame: Frame { mesh, inks: Vec::new(), sheets: vec![level], probes: Vec::new(), hots: Vec::new(), covers: Vec::new() }, obj: 100, under: 0, shade: false, tinted: Vec::new() }
     }
     fn object(&mut self) -> u32 {

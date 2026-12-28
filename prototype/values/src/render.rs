@@ -295,7 +295,7 @@ impl Renderer {
                 let a = s.surface.angle;
                 // a leaning desk's solid also needs its width and length
                 let (width, length) = if s.wedge.is_some() { (crate::desk::WIDTH, crate::desk::BACK) } else { (0.0, 0.0) };
-                Surf { m: times(view_proj, s.surface.matrix()), origin: v4(s.surface.origin, a), p: [FOLLOW * a, 0.0, width, length], grid, ids: [down, first, s.body, s.wedge.is_some() as u32], desk: s.wedge.unwrap_or_default() }
+                Surf { m: times(view_proj, s.surface.matrix()), origin: v4(s.surface.origin, a), p: [FOLLOW * a, f32::from(u8::from(s.over)), width, length], grid, ids: [down, first, s.body, s.wedge.is_some() as u32], desk: s.wedge.unwrap_or_default() }
             })
             .collect();
         let fits = surfs.len() as u64 <= SURFS && t.elems.len() as u64 <= ELEMS && t.cells.len() as u64 <= CELLS && t.near.len() as u64 <= NEAR;

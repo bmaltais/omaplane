@@ -31,7 +31,7 @@ struct Elem { rect: vec4f, rz: vec4f, id: vec4u }
 struct Surf {
     m: mat4x4f,      // local to clip
     origin: vec4f,   // of the sheet in the world; w: its angle
-    p: vec4f,        // angle by which the lights turn with it, 0, width and length of a leaning panel
+    p: vec4f,        // angle by which the lights turn with it, 1: over everything, width and length of a leaning panel
     grid: vec4f,     // x0, y0, tile size, tiles across
     ids: vec4u,      // tiles down, first tile, object of its console, 1: a wedge under it
     desk: vec4f,     // of that wedge's desk: corner radius, height of the canvas, depth of its level panel
@@ -46,6 +46,11 @@ struct Cover { rect: vec4f, k: vec4f }
 @group(0) @binding(11) var<storage, read> covers: array<Cover>;
 
 fn token(i: u32) -> vec4f { return g.palette[i]; }
+// A menu's surface lies over everything, whatever its height: its depths keep their order above all others.
+fn lift(c: vec4f, s: u32) -> vec4f {
+    if surfs[s].p.y < 0.5 { return c; }
+    return vec4f(c.xy, 0.9 * c.w + 0.1 * c.z, c.w);
+}
 fn sd(p: vec2f, half: vec2f, r: f32) -> f32 {
     let q = abs(p) - half + r;
     return length(max(q, vec2f(0.0))) + min(max(q.x, q.y), 0.0) - r;
@@ -270,6 +275,8 @@ fn occlude(s: u32, p_px: vec3f, self_obj: u32, styled: bool) -> Occ {
     let world = me.origin.xyz + rot(p_px, me.origin.w);
     let count = u32(g.eye.w);
     for (var t = 0u; t < count; t++) {
+        // nothing below shades what lies over everything
+        if me.p.y > 0.5 && t != s { continue; }
         let sf = surfs[t];
         let q_px = rot(world - sf.origin.xyz, -sf.origin.w);
         if t != s && (sf.ids.w & 1u) != 0u && self_obj != sf.ids.z { o.sun *= 1.0 - desk_shadow(world, sf); }

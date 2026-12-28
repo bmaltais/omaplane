@@ -105,7 +105,7 @@ struct I { @builtin(position) clip: vec4f, @location(0) p: vec2f, @location(1) @
     let m1 = vec4f(m[0].y, m[1].y, m[2].y, m[2].y * z + m[3].y);
     let m3 = vec4f(m[0].w, m[1].w, m[2].w, m[2].w * z + m[3].w);
     let p = slug_dilate(pos, c * 2.0 - 1.0, m0, m1, m3, g.viewport.xy);
-    return I(m * vec4f(p, z, 1.0), p, i);
+    return I(lift(m * vec4f(p, z, 1.0), (k.ids.w >> 8u) & 255u), p, i);
 }
 @fragment fn fs_ink(f: I) -> @location(0) vec4f {
     let k = inks[f.i];

@@ -10,7 +10,7 @@ cd "$(dirname "$0")/.."
 export CARGO_TARGET_DIR=$PWD/target
 export LANG=${LANG:-en_US.UTF-8}
 bin=$CARGO_TARGET_DIR/release/values-proto
-PARTS=(keys ways presets things desk new-light new-parts)
+PARTS=(keys ways presets things menus desk new-light new-parts)
 
 shipped() {
   cat sets/*.toml | sha256sum
@@ -369,7 +369,8 @@ key p; expect "P puts the panel away" 'away 1 '
 still "panel away"
 mute=$("$bin" --presets "$dir" --away --where desk.mute.0)
 on=(--away --card desk.mute.0 --from "${mute/ /,}")
-mouse "to $mute" right; expect "a right click raises the copy of a key" 'card key '
+mouse "to $mute" right; expect "a right click opens a key's menu" 'pop desk.mute.0 '
+click m.1 --away --menu desk.mute.0 --from "${mute/ /,}"; expect "Change its look raises the copy of a key" 'card key '
 sleep 0.4
 still "the copy raised"
 a=$("$bin" --presets "$dir" "${on[@]}" --where h.key.edge)
@@ -386,7 +387,8 @@ click groupback.key "${on[@]}" --more --num key.dome=3; expect "put back from th
 named Escape; expect "Esc puts the card away" 'card none '
 tabto desk.mute.2; key e; expect "E raises the focused thing's copy" 'away 1 card key '
 named Escape
-mouse "to 700 150" right; expect "a right click on the bare surface" 'card surface '
+mouse "to 700 150" right; expect "a right click on the bare surface" 'pop surface '
+key e; expect "and E, its look of everything" 'card surface '
 sleep 0.4
 bare=(--away --card surface --from '700,150')
 click a.app.night.1 "${bare[@]}"; expect "night, on the surface card" 'night 1 '
@@ -406,6 +408,57 @@ key /; key softness; named Return
 expect "what has no thing is on the surface" 'card surface '
 named Escape
 key p; expect "P brings the panel back" 'away 0 '
+
+stop
+}
+
+part_menus() {
+start
+key p
+local dial at open
+dial=$("$bin" --presets "$dir" --away --where desk.dial.1)
+open=(--away --menu desk.dial.1 --from "${dial/ /,}")
+echo "== the menu of a thing: mouse"
+mouse "to $dial" right; expect "a right click opens a dial's menu" 'pop desk.dial.1 pick mute '
+still "a menu open"
+click m.0 "${open[@]}"; expect "an entry is chosen by a click" 'mute [0, 1, 0, 1]'
+expect "and the menu closes" 'pop none '
+mouse "to $dial" right
+mouse "wheel 1"; expect "the wheel goes through the entries" 'pick solo '
+expect "and does not turn the dial below" 'volume [72, 45, 60, 30]'
+named Return; expect "Enter takes the chosen one" 'mute [1, 0, 1, 1]'
+mouse "to $dial" right
+named Down; named Escape; expect "Esc changes nothing" 'mute [1, 0, 1, 1] playing 0'
+expect "and closes" 'pop none '
+mouse "to $dial" right; mouse "to $dial" right; expect "a right click closes it" 'pop none '
+mouse "to $dial" right; mouse "to 700 180" down up; expect "a press beside it closes it" 'pop none '
+expect "and nothing else" 'card none '
+mouse "to $dial" right
+key q; expect "a letter takes its entry" 'mute [1, 1, 1, 1]'
+mouse "to $dial" right
+key e; expect "E: change its look" 'card dial '
+named Escape
+
+echo "== by the keys"
+tabto desk.dial.2
+named Menu; expect "the menu key opens the focused thing's menu" 'pop desk.dial.2 '
+named Down; named Escape
+key -M shift -k F10 -m shift; expect "so does Shift+F10" 'pop desk.dial.2 '
+named Down 2; named Return; expect "Reset, which is off, does nothing and stays" 'pop desk.dial.2 pick reset '
+named Escape
+drag desk.dial.2@60 desk.dial.2@70 desk.dial.2@80 --away
+mouse "to $("$bin" --presets "$dir" --away --where desk.dial.2)" right
+named Down 2; named Return; expect "Reset puts the dial back" 'volume [72, 45, 60, 30]'
+
+echo "== the bare surface"
+mouse "to 700 180" right; expect "the surface's menu" 'pop surface '
+key d; expect "D: night" 'night 1 '
+mouse "to 700 180" right; key z; expect "Z: undo" 'night 0 '
+mouse "to 700 180" right
+click m.1 --away --menu surface --from 700,180; expect "a look is picked" 'look Low '
+mouse "to 700 180" right; key /; expect "find" 'focus search '
+named Escape
+mouse "to 700 180" right; key p; expect "the full list" 'away 0 '
 
 stop
 }

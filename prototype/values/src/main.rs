@@ -10,6 +10,8 @@ mod desk;
 mod input;
 mod look;
 mod measure;
+mod menu;
+mod menuview;
 mod page;
 mod panel;
 mod render;
@@ -34,6 +36,7 @@ pub struct Args {
 const USAGE: &str = "values-proto [--view settings|board|desk] [--presets DIR] [--set 1-5] [--night] [--accent NAME] [--reduced] [--no-glass] [--velvet]
     [--over NAME=V] [--num SECTION.KEY=V] [--win WxH] [--stats] [--bench]
     settings view: [--way flat|unfold|spill|tray] [--open GROUP,GROUP] [--search TEXT] [--focus ID] [--scroll N] [--compare] [--naming TEXT]
+        [--menu ID|surface] [--from X,Y] [--chosen N] [--menu-entries N]
         [--away] [--card ID|surface] [--state N] [--more] [--from X,Y] [--shutting GROUP] [--progress 0..1]
     board: [--no-tuner] [--role ROLE]
     offscreen: --shot FILE.png [--look X,Y,ZOOM] [--tilt DEG] [--hover ID] [--press ID] | --measure [--at] | --shimmer | --gpu
@@ -68,6 +71,8 @@ fn args() -> (Args, Rest, App) {
     });
     let (mut glass, mut velvet) = (None, None);
     let mut it = list.into_iter();
+    // a menu is opened on the page as it is, once all of it is known
+    let (mut pop, mut pop_at, mut pop_chosen) = (None, None, None);
     while let Some(k) = it.next() {
         let mut v = || it.next().unwrap_or_else(|| usage());
         let number = |s: &str| s.parse::<f32>().unwrap_or_else(|_| usage());
@@ -104,10 +109,14 @@ fn args() -> (Args, Rest, App) {
             "--from" => {
                 let s = v();
                 let (x, y) = s.split_once(',').unwrap_or_else(|| usage());
+                pop_at = Some((number(x), number(y)));
                 if let Some(c) = app.ui.card.as_mut() {
                     c.from = (number(x), number(y));
                 }
             }
+            "--menu" => pop = Some(v()),
+            "--chosen" => pop_chosen = Some(number(&v()) as usize),
+            "--menu-entries" => app.ui.more_entries = number(&v()) as usize,
             "--shutting" => {
                 app.ui.shutting = v().split(',').map(|g| settings::GROUPS.iter().find(|x| x.id == g).unwrap_or_else(|| usage()).id).collect();
             }
@@ -189,6 +198,20 @@ fn args() -> (Args, Rest, App) {
     }
     if glass.is_some() || velvet.is_some() {
         app.force_materials(glass.unwrap_or_else(|| app.glass()), velvet.unwrap_or_else(|| app.velvet()));
+    }
+    if let Some(id) = pop {
+        // the thing's place is known from a frame
+        render::Renderer::frame(&mut app);
+        menu::open(&mut app, Some(id.as_str()).filter(|&id| id != "surface"), pop_at);
+        if let Some(i) = pop_chosen {
+            let n = app.ui.menu.as_ref().map_or(0, |m| menu::entries(&app, m.thing.as_deref()).len());
+            if let Some(m) = app.ui.menu.as_mut() {
+                m.choose(i, n);
+            }
+        }
+        // past its opening movement
+        render::Renderer::frame(&mut app);
+        app.step(1.0);
     }
     (a, r, app)
 }

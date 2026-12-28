@@ -20,6 +20,8 @@ pub const METER_HZ: f32 = 30.0;
 /// as the leaning-surface prototype had it.
 pub const EYE_BOARD: f32 = 9000.0;
 pub const EYE_DESK: f32 = 2500.0;
+/// The desk's dials at start, and what a reset goes back to.
+pub const DESK_VOLUME: [i32; 4] = [72, 45, 60, 30];
 
 #[derive(Clone, Copy, PartialEq)]
 pub enum View {
@@ -82,6 +84,12 @@ pub struct Ui {
     pub shutting: Vec<&'static str>,
     /// A movement held part of the way, for pictures.
     pub progress: Option<f32>,
+    /// The open menu.
+    pub menu: Option<crate::menu::Menu>,
+    /// The last choice for each kind of thing.
+    pub last: Vec<(&'static str, crate::menu::Verb)>,
+    /// The surface's menu is filled up to this many entries, to try a crowded one.
+    pub more_entries: usize,
 }
 
 /// Everything a change can touch.
@@ -212,7 +220,7 @@ impl App {
             redo: Vec::new(),
             gesture: None,
             nudged: None,
-            ui: Ui { way: Way::Flat, open: Vec::new(), scroll: 0, scroll_max: 0, query: String::new(), naming: None, reveal: false, panel_away: false, card: None, shutting: Vec::new(), progress: None },
+            ui: Ui { way: Way::Flat, open: Vec::new(), scroll: 0, scroll_max: 0, query: String::new(), naming: None, reveal: false, panel_away: false, card: None, shutting: Vec::new(), progress: None, menu: None, last: Vec::new(), more_entries: 0 },
             view: View::Settings,
             night: false,
             accent: 0,
@@ -222,7 +230,7 @@ impl App {
             role: "key",
             anim: Anim::default(),
             live: Live::default(),
-            desk: Desk { volume: [72, 45, 60, 30], mute: [false, false, false, true], playing: false, clock: 1.3, angle: 20.0 },
+            desk: Desk { volume: DESK_VOLUME, mute: [false, false, false, true], playing: false, clock: 1.3, angle: 20.0 },
             focus: "look.0".into(),
             hover: None,
             pressed: None,
@@ -241,6 +249,10 @@ impl App {
     }
     pub fn velvet(&self) -> bool {
         self.set().v("use", "velvet") > 0.5
+    }
+    /// Menus open as a sun, not as a list.
+    pub fn sun_menus(&self) -> bool {
+        self.set().has("menu", "form") && self.set().v("menu", "form") > 0.5
     }
 
     /// The materials in use, for pictures and timings: no change of a setting, nothing to undo.
@@ -583,6 +595,7 @@ impl App {
         self.anim.clear();
         (self.hover, self.pressed) = (None, None);
         self.ui.naming = None;
+        self.ui.menu = None;
         self.focus = match view {
             View::Settings => "look.0",
             View::Board => "live.slider",
@@ -634,7 +647,12 @@ impl App {
         let changed: Vec<String> = (0..ALL.len()).filter(|&i| self.changed(i)).map(|i| ALL[i].id()).collect();
         let user: Vec<String> = self.user.iter().map(|p| p.name.replace(' ', "_")).collect();
         format!(
-            "away {} card {} look {} view {} way {} open {} scroll {} query {} naming {} compare {} changes {} [{}] mine {} [{}] undo {} redo {} night {} glass {} velvet {} accent {} tuner {} reduced {} role {} focus {} key {} icon {} switch {} check {} radio {} strip {} slider {} dial {} chip {} tab {} list {} table {} bar {} menu {} volume {:?} mute {:?} playing {} tilt {} hover {} pressed {} tuned {} {} note {}",
+            "pop {} pick {} away {} card {} look {} view {} way {} open {} scroll {} query {} naming {} compare {} changes {} [{}] mine {} [{}] undo {} redo {} night {} glass {} velvet {} accent {} tuner {} reduced {} role {} focus {} key {} icon {} switch {} check {} radio {} strip {} slider {} dial {} chip {} tab {} list {} table {} bar {} menu {} volume {:?} mute {:?} playing {} tilt {} hover {} pressed {} tuned {} {} note {}",
+            self.ui.menu.as_ref().map_or("none", |m| m.thing.as_deref().unwrap_or("surface")),
+            self.ui.menu.as_ref().and_then(|m| {
+                let list = crate::menu::entries(self, m.thing.as_deref());
+                list.get(m.chosen(list.len())).map(|e| format!("{:?}", e.verb).to_lowercase())
+            }).unwrap_or_else(|| "none".into()),
             u8::from(self.ui.panel_away),
             self.ui.card.as_ref().filter(|c| c.open).map_or("none", |c| c.role.unwrap_or("surface")),
             self.look.replace(' ', "_"),

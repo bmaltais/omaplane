@@ -154,7 +154,7 @@ fn rest_of(name: &str, state: usize) -> Vec<usize> {
 }
 
 /// What belongs to everything, in the surface's card.
-const EVERYTHING: [&str; 20] = ["app.accent", "app.night", "overall.depth", "overall.corners", "overall.roundness", "overall.gloss", "overall.softness", "overall.contact", "glow.day", "glow.night", "glow.width", "glow.day_tint", "glow.night_tint", "ink.edge_line", "overall.speed", "app.reduced", "use.glass", "use.velvet", "plastic.gloss", "plastic.roughness"];
+const EVERYTHING: [&str; 22] = ["app.accent", "app.night", "overall.depth", "overall.corners", "overall.roundness", "overall.gloss", "overall.softness", "overall.contact", "glow.day", "glow.night", "glow.width", "glow.day_tint", "glow.night_tint", "ink.edge_line", "overall.speed", "app.reduced", "use.glass", "use.velvet", "plastic.gloss", "plastic.roughness", "menu.form", "menu.upright"];
 
 // ---- opening, closing, finding ----
 
@@ -327,7 +327,7 @@ fn copy(kit: &mut Kit, name: &'static str, st: St, (x, y, z): (f32, f32, f32), (
     let was = kit.set.clone();
     enlarge(kit, section, s);
     let sheet = kit.frame.sheets.len();
-    kit.frame.sheets.push(Sheet { surface: Surface { origin: [x, y, z + h * (LEAN * p).sin()], angle: LEAN * p }, elems: Vec::new(), body: 0, wedge: None, leaning: true });
+    kit.frame.sheets.push(Sheet { surface: Surface { origin: [x, y, z + h * (LEAN * p).sin()], angle: LEAN * p }, elems: Vec::new(), body: 0, wedge: None, leaning: true, over: false });
     let deep = if kit.set.has(section, "floor") { -kit.set.h(section, "floor") } else { 0.0 };
     let under = Face { sheet, level: 0.0, z: 0.0, token: RAISED };
     let plate = kit.slab(under, (Rect::new(0.0, 0.0, w, h), 14.0), 0.0, deep.max(6.0) + 4.0, 3.0, CANVAS);
@@ -647,7 +647,7 @@ pub fn draw(kit: &mut Kit, canvas: Face) {
     } else if away && panel::searching(kit.app) {
         kit.shade = true;
         finder(kit, canvas);
-    } else {
+    } else if kit.app.ui.menu.is_none() {
         hint(kit, canvas);
     }
     kit.shade = false;

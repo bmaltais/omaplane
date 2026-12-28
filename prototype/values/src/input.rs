@@ -4,6 +4,8 @@ use crate::app::{App, Name, Naming, View, Way};
 use crate::board::{self, DIAL_SWEEP};
 use crate::colour::ACCENTS;
 use crate::look::NAME_MAX;
+use crate::menu::{self, Verb};
+use crate::menuview;
 use crate::page::Hot;
 use crate::panel::{self, setting_of};
 use crate::settings::{self, ALL, Kind};
@@ -20,6 +22,8 @@ pub struct Pointer {
     drag: Option<Drag>,
     /// Part of a wheel step, from a touchpad.
     wheel: f32,
+    /// The pointer is in the window.
+    inside: bool,
 }
 enum Drag {
     /// A slider of any kind: what, and where the pointer is below the knob's middle (along its travel).
@@ -46,6 +50,10 @@ fn meet(app: &App, hot: &Hot, at: (f32, f32)) -> Option<(f32, (f32, f32))> {
 /// The thing under the pointer: a control before what it lies on (a group's face, a tray, a panel), and
 /// among equals the nearest. A sunk control lies below the face round it and is still the one meant.
 pub fn hit(app: &App, at: (f32, f32)) -> Option<Hot> {
+    // an open menu is all there is to point at
+    if app.ui.menu.is_some() {
+        return menuview::under(app, at);
+    }
     let rank = |id: &str| {
         if id.starts_with("group.") || id.starts_with("thing.") {
             1
@@ -72,7 +80,7 @@ pub fn hit(app: &App, at: (f32, f32)) -> Option<Hot> {
 
 /// Takes part in pointing and pressing (the rest only picks a role for the tuner, or lies behind).
 pub fn interactive(id: &str) -> bool {
-    const KINDS: [&str; 26] = ["thing.", "h.", "a.", "goto.", "state.", "live.", "desk.", "menu.", "dialog.", "tune.", "over.", "s.", "f.", "r.", "go.", "back.", "group.", "groupback.", "look.", "preset.", "search", "pname", "way.", "path.", "scroll.", "trayx."];
+    const KINDS: [&str; 27] = ["m.", "thing.", "h.", "a.", "goto.", "state.", "live.", "desk.", "menu.", "dialog.", "tune.", "over.", "s.", "f.", "r.", "go.", "back.", "group.", "groupback.", "look.", "preset.", "search", "pname", "way.", "path.", "scroll.", "trayx."];
     KINDS.iter().any(|p| id.starts_with(p)) || matches!(id, "undo" | "redo" | "home" | "compare" | "putaway" | "surface" | "sun" | "more" | "cardx" | "lining") || id.starts_with("gauge.")
 }
 /// A setting's own slider on the panel.
@@ -152,6 +160,17 @@ fn round_dial(app: &App, hot: &Hot, at: (f32, f32)) -> Option<f32> {
 
 pub fn press(app: &mut App, p: &mut Pointer) -> bool {
     let under = hit(app, p.at);
+    if app.ui.menu.is_some() {
+        match under {
+            Some(hot) => {
+                app.pressed = Some(hot.id.clone());
+                p.drag = Some(Drag::Press(hot.id));
+            }
+            // a press beside the menu only closes it
+            None => _ = menu::close(app),
+        }
+        return true;
+    }
     // a press outside the card puts it away, and does what it does
     let put_away = things::is_open(app) && !on_card(app, p.at) && things::close(app);
     let Some(hot) = under else { return put_away };
@@ -244,21 +263,30 @@ fn shine(app: &mut App, hot: &Hot, at: (f32, f32)) -> bool {
     app.over(crate::sets::Over::LightHeight, height) || a
 }
 
-/// A right click: the card of the thing there, or of the bare surface.
+/// A right click: the menu of the thing there, or of the bare surface; with a menu open, closes it.
 pub fn context(app: &mut App, p: &mut Pointer) -> bool {
     if app.view != View::Settings || p.drag.is_some() {
         return false;
+    }
+    if menu::close(app) {
+        return true;
     }
     let under = hit(app, p.at).map(|h| h.id);
     if things::is_open(app) && on_card(app, p.at) {
         return false;
     }
-    let thing = under.filter(|id| things::role_of(id).is_some() && id != "panel.settings" && id != "panel.samples");
+    let thing = under.filter(|id| menu::is_thing(id));
     if thing.is_none() && !app.ui.panel_away && p.at.0 >= panel::PANEL.x {
         return false;
     }
-    things::open(app, thing.as_deref(), p.at);
+    menu::open(app, thing.as_deref(), Some(p.at));
     true
+}
+
+/// The menu key and Shift+F10: the menu of the focused thing, else of the surface.
+fn context_of_focus(app: &mut App) {
+    let thing = Some(app.focus.clone()).filter(|f| menu::is_thing(f));
+    menu::open(app, thing.as_deref(), None);
 }
 
 fn scroll_to(app: &mut App, hot: &Hot, at: (f32, f32)) -> bool {
@@ -486,6 +514,14 @@ fn searching_focus(app: &App) -> bool {
 }
 
 pub fn activate(app: &mut App, id: &str) {
+    if let Some(entry) = id.strip_prefix("m.") {
+        // the centre takes the chosen one
+        let chosen = app.ui.menu.as_ref().map(|m| m.chosen(menu::entries(app, m.thing.as_deref()).len()));
+        if let Some(i) = entry.parse().ok().or(chosen) {
+            menu::take(app, i);
+        }
+        return;
+    }
     if app.view == View::Settings && panel_activate(app, id) {
         return;
     }
@@ -510,7 +546,7 @@ pub fn activate(app: &mut App, id: &str) {
 }
 
 pub fn motion(app: &mut App, p: &mut Pointer, at: (f32, f32)) -> bool {
-    p.at = at;
+    (p.at, p.inside) = (at, true);
     match &p.drag {
         Some(Drag::Slide(hot, grab)) => {
             let (hot, grab) = (hot.clone(), *grab);
@@ -554,6 +590,14 @@ pub fn motion(app: &mut App, p: &mut Pointer, at: (f32, f32)) -> bool {
             if app.hover == hover {
                 return false;
             }
+            // in a list the pointer chooses; a sun keeps its chosen one at the right
+            let over = hover.as_deref().and_then(|h| h.strip_prefix("m.")?.parse::<usize>().ok());
+            if let Some(i) = over.filter(|_| !app.sun_menus()) {
+                let n = app.ui.menu.as_ref().map_or(0, |m| menu::entries(app, m.thing.as_deref()).len());
+                if let Some(m) = app.ui.menu.as_mut() {
+                    m.choose(i, n);
+                }
+            }
             app.hover = hover;
             true
         }
@@ -561,6 +605,7 @@ pub fn motion(app: &mut App, p: &mut Pointer, at: (f32, f32)) -> bool {
 }
 
 pub fn leave(app: &mut App, p: &mut Pointer) -> bool {
+    p.inside = false;
     p.drag.is_none() && app.hover.take().is_some()
 }
 
@@ -574,6 +619,11 @@ pub fn wheel(app: &mut App, p: &mut Pointer, d: MouseScrollDelta) -> bool {
     p.wheel -= steps;
     if steps == 0.0 {
         return false;
+    }
+    // over a menu the wheel turns the menu and nothing else
+    if app.ui.menu.is_some() {
+        menu::turn(app, -steps as i32);
+        return true;
     }
     let under = hit(app, p.at);
     // over the settings app the wheel scrolls the list and never changes a setting by the way
@@ -797,9 +847,47 @@ fn typed(app: &mut App, k: &Press) -> bool {
     true
 }
 
+/// The next of the ways of opening a group.
+pub fn next_way(app: &mut App) {
+    let n = Way::ALL.iter().position(|&w| w == app.ui.way).unwrap_or(0);
+    set_way(app, Way::ALL[(n + 1) % 4]);
+    app.focus = format!("way.{}", (n + 1) % 4);
+}
+
+/// A key while a menu is open: it goes to the menu and nothing else.
+fn menu_key(app: &mut App, p: &Pointer, k: &Press) {
+    let Some(m) = app.ui.menu.as_ref() else { return };
+    let list = menu::entries(app, m.thing.as_deref());
+    let chosen = m.chosen(list.len());
+    match k.named {
+        Some(NamedKey::Escape | NamedKey::ContextMenu) => _ = menu::close(app),
+        Some(NamedKey::F10) if p.mods.shift_key() => _ = menu::close(app),
+        Some(NamedKey::ArrowUp | NamedKey::ArrowLeft) => menu::turn(app, -1),
+        Some(NamedKey::ArrowDown | NamedKey::ArrowRight) => menu::turn(app, 1),
+        Some(NamedKey::Tab) => menu::turn(app, if p.mods.shift_key() { -1 } else { 1 }),
+        Some(NamedKey::Enter | NamedKey::Space) => menu::take(app, chosen),
+        _ => {
+            let Some(verb) = menu::verb_of(&k.ch) else { return };
+            match list.iter().position(|e| e.verb == verb) {
+                Some(i) => menu::take(app, i),
+                // how menus look can be changed while one is open
+                None if matches!(verb, Verb::Form | Verb::Upright) => menu::act(app, None, verb, (0.0, 0.0)),
+                None => {}
+            }
+        }
+    }
+}
+
 /// A key on the settings view. True if the page must be drawn again.
 fn settings_key(app: &mut App, p: &mut Pointer, k: &Press) -> bool {
     let shift = p.mods.shift_key();
+    if app.ui.menu.is_some() {
+        if !p.mods.control_key() {
+            menu_key(app, p, k);
+            return true;
+        }
+        menu::close(app);
+    }
     if p.mods.control_key() {
         return match k.ch.as_str() {
             "z" if shift => app.redo(),
@@ -817,6 +905,14 @@ fn settings_key(app: &mut App, p: &mut Pointer, k: &Press) -> bool {
             return true;
         }
         Some(NamedKey::Tab) => return walk(app, if shift { -1 } else { 1 }, false),
+        Some(NamedKey::ContextMenu) => {
+            context_of_focus(app);
+            return true;
+        }
+        Some(NamedKey::F10) if shift => {
+            context_of_focus(app);
+            return true;
+        }
         _ => {}
     }
     // a name field that lost the focus keeps what was typed; only the fields take letters

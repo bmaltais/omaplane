@@ -76,12 +76,13 @@ const fn sub(id: &'static str, name: &'static str, parent: &'static str, face: &
 }
 
 /// Everyday groups first; a group may hold groups.
-pub const GROUPS: [Group; 27] = [
+pub const GROUPS: [Group; 28] = [
     top("colour", "Colour", &["app.accent", "app.night"]),
     top("light", "Light", &["overall.light_direction", "overall.light_height"]),
     top("shape", "Shape", &["overall.depth", "overall.corners"]),
     top("movement", "Movement", &["overall.speed", "app.reduced"]),
     top("materials", "Materials", &["use.glass", "use.velvet"]),
+    top("menus", "Menus", &["menu.form"]),
     top("parts", "Parts", &["key.rest", "dial.rest"]),
     sub("glow", "Glow", "light", &["glow.day", "glow.night"]),
     sub("glass", "Glass", "materials", &["use.glass"]),
@@ -218,6 +219,9 @@ fn table() -> Vec<Setting> {
     put("shape", "ink", "edge_line", "Edge line", "Edge", Percent, "outline border ring rim round raised parts", pct);
     put("movement", "overall", "speed", "Movement speed", "Speed", Percent, "faster slower quick snappy animation", pct);
     put("movement", "app", "reduced", "Reduced motion", "Motion", Switch(["Off", "On"]), "animation still calm accessibility stop", bit);
+
+    put("menus", "menu", "form", "Menus open as", "Form", Choice(&["List", "Sun"]), "menu menus right click context sun ring rays list", bit);
+    put("menus", "menu", "upright", "Sun words", "Words", Switch(["As turned", "Upright"]), "menu menus sun words readable upside down turned", bit);
 
     put("glass", "use", "glass", "Glass covers", "Glass", Switch(["Off", "On"]), "cover lens shiny meter gauge", bit);
     for (key, name, words) in [
@@ -362,6 +366,7 @@ pub fn marks(s: &Setting) -> &'static [&'static str] {
         ("shape", "field") => &["field"],
         ("floating", _) => &["tooltip"],
         ("panel", _) => &["console"],
+        ("menu", _) => &[],
         _ => EVERY,
     }
 }

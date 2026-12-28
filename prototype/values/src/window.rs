@@ -37,17 +37,16 @@ struct Page {
 pub fn run(args: Args, app: App, start: Instant) {
     let events = EventLoop::new().expect("no display");
     let bench = args.bench.then(Bench::new);
-    println!("{KEYS}");
+    println!("{}", keys());
     let mut page = Page { args, start, app, pointer: Pointer::default(), gpu: None, last: None, meters: None, frames: 0, stats: Instant::now(), logged: String::new(), bench };
     events.run_app(&mut page).expect("event loop");
 }
 
-const KEYS: &str = "keys, settings view
-  /  search    O  way of opening    Tab, up and down  move    left and right  adjust    Enter  choose
-  Esc  close a level    Del  put back    PgUp PgDn  next group    Ctrl+Z  undo    Ctrl+Shift+Z  redo
-  hold C  the preset without your changes    Ctrl+0  home    N night  A accent  M motion  G glass  V velvet
-  B  board and desk    F  full screen    Q  close
-  right click or E  shape a thing (on the bare surface: what belongs to everything)    P  panel away";
+/// What is said in the terminal at start: how to open a menu, and the table of keys.
+fn keys() -> String {
+    let table: Vec<String> = crate::menu::KEYS.iter().map(|b| format!("  {:13} {}", b.shown, b.says)).collect();
+    format!("right click, the menu key or Shift+F10: a menu\nTab, arrows, Enter, Esc: move, adjust, choose, close\nkeys, settings view\n{}", table.join("\n"))
+}
 
 impl Page {
     fn redraw(&self) {

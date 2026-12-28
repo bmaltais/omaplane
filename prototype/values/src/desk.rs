@@ -8,7 +8,7 @@ use crate::scene::{Rect, Surface};
 use crate::sets::{Material, Set};
 
 const STRIPS: usize = 4;
-const NAMES: [&str; STRIPS] = ["Browser", "Music", "Speakers", "Microphone"];
+pub const NAMES: [&str; STRIPS] = ["Browser", "Music", "Speakers", "Microphone"];
 const STRIP_W: f32 = 145.0;
 const SIDE: f32 = 10.0;
 /// The console: width, length of the leaning panel along its slope, depth of the level panel.
@@ -64,7 +64,7 @@ fn console(kit: &mut Kit, canvas: Face) -> (Face, (f32, f32), usize) {
     let (w, f, l) = (WIDTH, FRONT, BACK);
     let radius = radius(&kit.set);
     let solid = (angle > 0.0).then_some([radius, canvas.z, f, 0.0]);
-    kit.frame.sheets.push(Sheet { surface: back, elems: Vec::new(), body, wedge: solid, leaning: angle > 0.0 });
+    kit.frame.sheets.push(Sheet { surface: back, elems: Vec::new(), body, wedge: solid, leaning: angle > 0.0, over: false });
     let n = kit.frame.mesh.corners(radius);
     let (cos, sin) = (angle.cos(), angle.sin());
     // each panel: its sheet and surface, where its crease's left end lies in that sheet, and which way out is

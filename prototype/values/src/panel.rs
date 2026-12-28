@@ -1166,6 +1166,7 @@ pub fn draw(kit: &mut Kit, canvas: Face) {
     }
     marks(kit, &cells);
     things::draw(kit, canvas);
+    crate::menuview::draw(kit, canvas);
 }
 
 fn settings_panel(kit: &mut Kit, canvas: Face) {
