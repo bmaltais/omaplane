@@ -39,9 +39,9 @@ pub service Gpu {
     fn close(g: u64)
 }
 
-pub bundle Graphics = { Gpu.Vulkan, Shows.Vulkan, Vk, Mem, ShowMem }
+pub bundle Graphics = { Gpu.Vulkan, Shows.Vulkan, Imports.Vulkan, Vk, VkDmabuf, Mem, ShowMem }
 
-pub layer Gpu.Vulkan: Gpu needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
+pub layer Gpu.Vulkan: Gpu needs { Vk, VkDmabuf, Mem, std.sys.Stdio, std.Unsafe } {
     fn open(display: u64, wl_surface: u64, w: u32, h: u32, room: u32) -> u64 { open_card(display, wl_surface, w, h, room) }
     fn resize(g: u64, w: u32, h: u32) {
         let .Some(c) = std.hot.try_box_take<Card>(g) else { return }
@@ -275,6 +275,9 @@ struct Card {
     timing: bool
     /// The apps' pictures (gpu_apps.blood); none until there is one.
     apps: Option<AppLayer>
+    /// The queue's family, and whether apps' pictures can be imported (gpu_dmabuf.blood).
+    family: u32 = 0
+    dmabuf: bool = false
 }
 
 // Scratch memory for what Vulkan reads and writes by pointer: the first word says how much is used.
@@ -323,7 +326,7 @@ fn check(result: i32, what: str) needs { Mem, std.sys.Stdio } {
 
 // Opening.
 
-priv fn open_card(display: u64, wl_surface: u64, w: u32, h: u32, room: u32) -> u64 needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
+priv fn open_card(display: u64, wl_surface: u64, w: u32, h: u32, room: u32) -> u64 needs { Vk, VkDmabuf, Mem, std.sys.Stdio, std.Unsafe } {
     let pad = Mem.calloc(1, PAD)
     reset(pad)
     let windowed = wl_surface != 0
@@ -379,7 +382,7 @@ priv fn open_card(display: u64, wl_surface: u64, w: u32, h: u32, room: u32) -> u
     let queue_info = keep(pad, DeviceQueueCreateInfo { sType: 2, pNext: 0, flags: 0, queueFamilyIndex: family, queueCount: 1, pQueuePriorities: priority })
     let sync2 = keep(pad, FeatureInfo { sType: 1000314007, pNext: 0, dynamicRendering: 1 })
     let dynamic = keep(pad, FeatureInfo { sType: 1000044003, pNext: sync2, dynamicRendering: 1 })
-    let swapchain = keep(pad, [c"VK_KHR_swapchain".as_ptr()])
+    let extensions = device_extensions(pad, physical, windowed)
     // VkPhysicalDeviceFeatures, 55 flags: the first is robustBufferAccess, a guard against a bad index
     let features = space(pad, 220)
     let robust: std.ffi.MutPtr<u32> = std.ffi.MutPtr.from_raw(features)
@@ -387,7 +390,7 @@ priv fn open_card(display: u64, wl_surface: u64, w: u32, h: u32, room: u32) -> u
     let device_info = keep(pad, DeviceCreateInfo {
         sType: 3, pNext: dynamic, flags: 0, queueCreateInfoCount: 1, pQueueCreateInfos: queue_info
         enabledLayerCount: 0, ppEnabledLayerNames: 0
-        enabledExtensionCount: if windowed { 1 } else { 0 }, ppEnabledExtensionNames: swapchain, pEnabledFeatures: features
+        enabledExtensionCount: extensions.1, ppEnabledExtensionNames: extensions.0, pEnabledFeatures: features
     })
     let device: u64 = 0
     check(Vk.create_device(physical, device_info, 0, mut device), "vkCreateDevice")
@@ -401,7 +404,7 @@ priv fn open_card(display: u64, wl_surface: u64, w: u32, h: u32, room: u32) -> u
         queries: 0, period, format: RGBA8, display, wl_surface, surface, swapchain: 0, images: [], views: [], acquired: 0, finished: []
         stale: false, lost: false, w, h, msaa: none, still: none, depth: none, off: none
         readback: 0, readback_memory: 0, readback_at: 0, uploads: [], staged: 0, n_index: 0, n_ink: 0
-        solid_changed: false, still_ok: false, flight: false, timing: false, apps: .None
+        solid_changed: false, still_ok: false, flight: false, timing: false, apps: .None, family, dmabuf: extensions.2
     }
     if windowed { c.pick_format() }
     c.make_commands(family)
@@ -951,6 +954,7 @@ fn Card.record(mut c: Card, target: u64, view: u64, canvas: [f32; 4]) needs { Vk
     c.start()
     c.copy_uploads()
     c.copy_pictures()
+    c.lend_imports(true)
     reset(c.pad)
     if c.timing {
         Vk.reset_queries(c.cb, c.queries, 0, 2)
@@ -982,6 +986,7 @@ fn Card.record(mut c: Card, target: u64, view: u64, canvas: [f32; 4]) needs { Vk
         c.still_ok = true
     }
     c.solid_changed = false
+    c.lend_imports(false)
     if c.timing { Vk.timestamp(c.cb, ALL_COMMANDS, c.queries, 1) }
     if c.surface != 0 {
         c.turn(target, COLOUR, COLOUR_TARGET, PRESENT_SOURCE)

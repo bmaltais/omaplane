@@ -26,6 +26,7 @@ pub layer Shows.Vulkan: Shows needs { Vk, Mem, ShowMem, std.sys.Stdio, std.Unsaf
     fn picture(g: u64, key: u64, width: u32, height: u32, pixels: [u8], x: u32, y: u32, w: u32, h: u32) -> bool {
         let .Some(c) = std.hot.try_box_take<Card>(g) else { return false }
         let a = c.app_layer()
+        a.imported.shown.retain { s => s.0 != key }
         let ok = c.send_picture(mut a, key, width, height, pixels, [x, y, w, h])
         c.apps = .Some(move a)
         let _ = std.hot.try_box_put(g, move c)
@@ -41,6 +42,9 @@ pub layer Shows.Vulkan: Shows needs { Vk, Mem, ShowMem, std.sys.Stdio, std.Unsaf
             for key in keys { if key == held { named = true } }
             if held != 0 && !named { c.free_slot(mut a, i) }
         }
+        let still: Vec<(u64, u64)> = []
+        for s in a.imported.shown { for key in keys { if key == s.0 { still.push((s.0, s.1)) } } }
+        a.imported.shown = move still
         c.apps = .Some(move a)
         let _ = std.hot.try_box_put(g, move c)
     }
@@ -95,6 +99,8 @@ struct AppLayer {
     slots: Vec<Slot>
     copies: Vec<PictureCopy>
     shows: Vec<Show>
+    /// Apps' pictures shown from their own memory (gpu_dmabuf.blood).
+    imported: Imported = Imported {}
 }
 
 /// The apps' layer, taken out of the card; made the first time.
@@ -323,6 +329,13 @@ fn Card.draw_pictures(c: Card) needs { Vk, Mem, std.Unsafe } {
             Vk.bind_pipeline(c.cb, 0, if over { a.over } else { a.under })
             for s in a.shows {
                 if s.over != over { continue }
+                let imported = a.import_set(s.key)
+                if imported != 0 {
+                    let sets = keep(c.pad, [imported])
+                    Vk.bind_sets(c.cb, 0, a.layout, 0, 1, sets, 0, 0)
+                    Vk.draw_instances(c.cb, 6, 1, s.first, 0)
+                    continue
+                }
                 for slot in a.slots {
                     if slot.key != s.key || slot.fresh { continue }
                     let sets = keep(c.pad, [slot.set])
@@ -338,6 +351,7 @@ fn Card.drop_apps(mut c: Card) needs { Vk, Mem, std.Unsafe } {
     let taken = std.mem.replace(mut c.apps, .None)
     if taken is .Some(a) {
         for slot in a.slots { c.drop_picture(slot.picture) }
+        c.drop_imports(mut a)
         Vk.destroy_pipeline(c.device, a.under, 0)
         Vk.destroy_pipeline(c.device, a.over, 0)
         Vk.destroy_pipeline_layout(c.device, a.layout, 0)

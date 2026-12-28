@@ -14,7 +14,7 @@ const FAR: i64 = 6000
 
 /// A surface of a window as it was last sent: its place from the window's corner, its size, its picture's size.
 @derive(Copy)
-struct Layer { surface: u64, x: i64, y: i64, w: i64, h: i64, popup: bool, pw: u32, ph: u32 }
+struct Layer { surface: u64, x: i64, y: i64, w: i64, h: i64, popup: bool, pw: u32, ph: u32, flipped: bool = false }
 
 /// A window on its slab. `x y`: where the window's corner is on the plane (whole units).
 struct Slab {
@@ -139,7 +139,7 @@ fn Plane.outlines(pl: Plane) -> Vec<desk.geom.Rect> { pl.slabs.map { s => outlin
 
 /// Reads the apps' windows: makes and drops slabs, sends what was drawn to the card. `ww wh`: the window's size,
 /// and `desk_at` the desk's footprint, for the place of a new slab.
-fn Plane.sync(mut pl: Plane, g: u64, ww: u32, wh: u32, desk_at: desk.geom.Rect) -> Changed needs { desk.ffi.Shows } {
+fn Plane.sync(mut pl: Plane, g: u64, ww: u32, wh: u32, desk_at: desk.geom.Rect) -> Changed needs { desk.ffi.Shows, desk.ffi.Imports, host.wire.Wire, host.wire.Server } {
     let out = Changed {}
     let .Some(apps) = pl.apps else { return out }
     let .Some(h) = apps.take() else { return out }
@@ -153,6 +153,7 @@ fn Plane.sync(mut pl: Plane, g: u64, ww: u32, wh: u32, desk_at: desk.geom.Rect) 
     let wins = h.window_numbers()
     let shown: Vec<u32> = []
     let keys: Vec<u64> = []
+    let refused: Vec<u64> = []
     for win in wins {
         let scene = h.scene(win)
         if scene.win_w == 0 || scene.win_h == 0 || (pl.slab_index(win).is_none() && pl.slabs.len() >= SLABS) { continue }
@@ -193,21 +194,41 @@ fn Plane.sync(mut pl: Plane, g: u64, ww: u32, wh: u32, desk_at: desk.geom.Rect) 
             let ph = h.surfaces[k].picture.h.to_u32()
             let c = h.surfaces[k].picture.changed
             let part: [u32; 4] = [c.x.to_u32(), c.y.to_u32(), c.w.to_u32(), c.h.to_u32()]
-            let px: [u8] = h.surfaces[k].picture.pixels
-            if !desk.ffi.Shows.picture(g, l.surface, pw, ph, px, part[0], part[1], part[2], part[3]) { continue }
-            pl.sent += part[2].to_u64() * part[3].to_u64() * 4
+            let flipped = false
+            if h.surfaces[k].picture.hold is .Some(hold) {
+                // on the card: the app's own memory is shown, nothing is sent
+                let .Some(buffer) = h.buffer(hold.buffer) else { continue }
+                flipped = h.flipped(hold.buffer)
+                if !desk.ffi.Imports.show(g, l.surface, buffer) {
+                    refused.push(hold.buffer)
+                    continue
+                }
+            } else {
+                let px: [u8] = h.surfaces[k].picture.pixels
+                if !desk.ffi.Shows.picture(g, l.surface, pw, ph, px, part[0], part[1], part[2], part[3]) { continue }
+                pl.sent += part[2].to_u64() * part[3].to_u64() * 4
+            }
             keys.push(l.surface)
-            layers.push(Layer { surface: l.surface, x: l.x, y: l.y, w: l.w.to_i64(), h: l.h.to_i64(), popup: l.popup, pw, ph })
+            layers.push(Layer { surface: l.surface, x: l.x, y: l.y, w: l.w.to_i64(), h: l.h.to_i64(), popup: l.popup, pw, ph, flipped })
         }
         pl.slabs[at].layers = move layers
     }
+    for buffer in refused { h.import_failed(buffer) }
+    desk.ffi.Shows.keep_only(g, keys)
+    // what was replaced is read by no frame after this: the apps may have it back
+    desk.ffi.Imports.settle(g)
+    h.released()
+    let gone = h.gone_buffers()
+    if !gone.is_empty() { desk.ffi.Imports.forget(g, gone) }
+    // what releasing changed needs no new picture
+    pl.seen = h.changes
     apps.put(move h)
+    apps.flush()
     let kept: Vec<Slab> = []
     let before = pl.slabs.len()
     for s in std.mem.take(mut pl.slabs) { if shown.contains(s.win) { kept.push(s.clone()) } }
     if kept.len() != before { out.solid = true }
     pl.slabs = move kept
-    desk.ffi.Shows.keep_only(g, keys)
     // the first slab: the view moves so that desk and slab are both in it
     if !pl.framed && !pl.slabs.is_empty() {
         let first = outline(pl.slabs[0].x, pl.slabs[0].y, pl.slabs[0].w, pl.slabs[0].h)
@@ -264,7 +285,8 @@ fn Plane.quads(pl: Plane, g: u64, m: [f32; 16], w: f32, h: f32) needs { desk.ffi
                 clip[i] = p.0
                 sx[i] = p.1
                 sy[i] = p.2
-                at[i] = [(cx[i] - l.x).to_f32() * kx, (cy[i] - l.y).to_f32() * ky]
+                let down = (cy[i] - l.y).to_f32() * ky
+                at[i] = [(cx[i] - l.x).to_f32() * kx, if l.flipped { l.ph.to_f32() - down } else { down }]
                 if std.f32.abs(clip[i][3] - 1.0) > 0.0001 || !whole(sx[i]) || !whole(sy[i]) { exact = false }
             }
             // and one texel to a pixel, not turned
