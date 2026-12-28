@@ -269,7 +269,7 @@ Every terminal started here (foot, ghostty, Alacritty, kitty, and `Terminal=true
 server of its own, with the program's settings, never yours. Closing its slab (close key, `Ctrl+W`) ends the
 shell; closing or killing the desk leaves it, and the next desk brings it back at its place and size. Without tmux,
 or with "Shells outlive the desk" off (`--change app.shells=0`), a terminal is as before. A second desk takes only
-shells whose desk is gone. Omarchy's `omarchy-launch-*` terminals are not ours: they open on your own screen.
+shells whose desk is gone. Omarchy's `omarchy-launch-*` scripts are not covered.
 
 From another computer:
 
@@ -283,9 +283,9 @@ Attached twice, the one used last gives the size.
 
 Unlike a bare terminal (measured with foot; `NOTES.md`):
 
-- The wheel and `Shift+PageUp` scroll the keeper's history (10,000 lines), so the terminal's scrollback search
-  does not see it. A drag selects there and copies to the clipboard at once; `Shift` and drag is the terminal's
-  own selection of what is on the screen.
+- The wheel scrolls the keeper's history (10,000 lines), so the terminal's scrollback search does not see it. A
+  drag selects there and copies to the clipboard at once; `Shift` and drag is the terminal's own selection of what
+  is on the screen. The pointer stays a text beam also over a program that takes the mouse.
 - Desktop notifications (OSC 9 and 777), the kitty keyboard protocol and kitty pictures do not get through;
   sixel pictures do. Shell marks (OSC 133) are not the terminal's.
 - `TERM` is `tmux-256color`. The shell is `$SHELL`, not one set in the terminal's own settings.

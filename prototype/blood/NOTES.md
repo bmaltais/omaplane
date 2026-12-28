@@ -446,3 +446,24 @@ that changes while the search is up is not redrawn; settings' rows show a letter
 - Proven by `tools/icons.sh`; validation silent over it, `bar.sh` and `search.sh`.
 - **Left:** not seen on a real screen. The sheet has no smaller levels: far zoomed out (under a half) an icon may
   shimmer. The icon is looked up once at 32 px, so a theme's hand-drawn 16 px one is not used.
+
+## Shells that stay (2026-12-28, `prototype/blood-keeper`)
+
+- `../launch/src/keep.blood` changes only the terminal's command line: `foot -e tmux -S NAME.sock ... new-session`.
+  **A tmux server per terminal**, so a shell gets exactly the environment and folder its terminal was started with
+  (a shared server would give the first desk's), and nothing is shared between shells or desks. About 4 MB each.
+- **Whose shell:** a note `NAME.<desk's pid>` beside the socket (place, app, terminal). A desk takes only notes
+  whose process is gone, by removing them, so only one can. Terminal, not desk, keys do not end a shell
+  (ghostty's close key): it comes back at the next start.
+- **Why tmux has the mouse:** it does not send a burst of output to the terminal line by line, so the terminal's
+  own scrollback has holes (`seq 500` in foot: 159 lines of it). With the mouse, the wheel reads tmux's whole
+  history. The terminal then shows an arrow for a pointer, so OSC 22 asks for the beam.
+- **Speed** (foot alone in a hidden sway, two warm runs, bare -> kept): key to foot's next picture 0.70 -> 0.83 ms
+  middle, 0.8 -> 1.0 ms at 90 %; `seq 200000` 0.38 -> 0.15 s; `cat` of 40 MB 1.0-1.2 -> 1.3-2.7 s.
+- Checked once by hand, the same as bare: keys (but Ctrl+Enter in a program that asked for the kitty protocol,
+  and `Home`, which is what `tmux-256color` says), mouse reports, focus, bracketed paste, wide text and emoji.
+  Not tried: `Shift+PageUp`, ghostty, Alacritty, kitty, a real ssh from another computer, a person at it.
+- **A keeper of our own** would lose none of the above: it holds the pty and passes bytes unchanged over a socket.
+  To come back it must replay the screen: the last N bytes (simple, a wrong picture after a resize until the
+  program redraws) or a terminal emulator of its own (the real work). Not built.
+
