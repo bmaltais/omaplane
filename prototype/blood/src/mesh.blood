@@ -108,17 +108,10 @@ pub fn contour(r: desk.geom.Rect, radius_in: f32, s_in: f32) -> (desk.geom.Rect,
     (inner, std.f32.max(std.f32.min(at, inner.half_least()), 0.0))
 }
 
-/// Point `k` of `n` round corner `c` of a rounded rectangle, and its outward direction: (x, y, cos, sin).
+/// The centre of corner `c` of a rounded rectangle.
 @inline
-fn corner_point(r: desk.geom.Rect, radius: f32, n: u64, c: u64, k: u64) -> (f32, f32, f32, f32) {
-    let cx = if c < 2 { r.x + r.w - radius } else { r.x + radius }
-    let cy = if c == 1 || c == 2 { r.y + r.h - radius } else { r.y + radius }
-    let from = c.to_f32() * 90.0 - 90.0
-    let deg = from + k.to_f32() * 90.0 / n.to_f32()
-    let rad = deg * std.f32.PI / 180.0
-    let s = std.f32.sin(rad)
-    let co = std.f32.cos(rad)
-    (cx + radius * co, cy + radius * s, co, s)
+fn corner(r: desk.geom.Rect, radius: f32, c: u64) -> (f32, f32) {
+    (if c < 2 { r.x + r.w - radius } else { r.x + radius }, if c == 1 || c == 2 { r.y + r.h - radius } else { r.y + radius })
 }
 
 pub struct Mesh {
@@ -129,10 +122,26 @@ pub struct Mesh {
     /// The glass cover what is built now lies under, and what it is made of: 0 plastic, 1 velvet.
     under: u32
     mat: u32
+    /// The directions round an outline cut in `n` steps a corner, (cos, sin), four corners of n + 1; by n,
+    /// filled when first asked for and kept.
+    turns: Vec<Vec<[f32; 2]>>
 }
 
 pub fn Mesh.new() -> Mesh {
-    Mesh { verts: Vec.with_capacity(32768), index: Vec.with_capacity(131072), obj: 0, tag: 0, under: 0, mat: 0 }
+    let turns: Vec<Vec<[f32; 2]>> = []
+    for _ in 0..=MOST_STEPS { turns.push([]) }
+    Mesh { verts: Vec.with_capacity(32768), index: Vec.with_capacity(131072), obj: 0, tag: 0, under: 0, mat: 0, turns }
+}
+fn Mesh.table(mut m: Mesh, n: u64) {
+    if !m.turns[n].is_empty() { return }
+    for c in 0..4u64 {
+        for k in 0..=n {
+            let from = c.to_f32() * 90.0 - 90.0
+            let rad = (from + k.to_f32() * 90.0 / n.to_f32()) * std.f32.PI / 180.0
+            let at: [f32; 2] = [std.f32.cos(rad), std.f32.sin(rad)]
+            m.turns[n].push(at)
+        }
+    }
 }
 pub fn Mesh.clear(mut m: Mesh) {
     m.verts.clear()
@@ -148,7 +157,8 @@ pub fn Mesh.of(mut m: Mesh, sheet: u32, obj: u32, token: u32) {
 pub fn Mesh.cut(mut m: Mesh) { m.tag |= 64 }
 
 /// How finely a corner is cut (detail 1: one screen pixel a unit).
-pub fn corners_for(radius: f32) -> u64 { std.f32.clamp(std.f32.sqrt(radius) * 3.0, 6.0, 48.0).to_u64() }
+pub fn corners_for(radius: f32) -> u64 { std.f32.clamp(std.f32.sqrt(radius) * 3.0, 6.0, MOST_STEPS.to_f32()).to_u64() }
+const MOST_STEPS: u64 = 48
 pub const STEPS: u64 = 6
 
 pub fn Mesh.push(mut m: Mesh, pos: [f32; 3], normal: [f32; 3]) -> u32 {
@@ -173,13 +183,15 @@ pub fn Mesh.quad(mut m: Mesh, p: [[f32; 3]; 4], n: [[f32; 3]; 4]) {
 /// A flat face.
 pub fn Mesh.face(mut m: Mesh, r: desk.geom.Rect, radius: f32, z: f32) {
     let n = corners_for(radius)
+    m.table(n)
     let rad = std.f32.max(std.f32.min(radius, r.half_least()), 0.0)
     let mid = m.push([r.cx(), r.cy(), z], [0.0, 0.0, 1.0])
     let first = mid + 1
     for c in 0..4u64 {
+        let at = corner(r, rad, c)
         for k in 0..=n {
-            let p = corner_point(r, rad, n, c, k)
-            m.push([p.0, p.1, z], [0.0, 0.0, 1.0])
+            let t = m.turns[n][c * (n + 1) + k]
+            m.push([at.0 + rad * t[0], at.1 + rad * t[1], z], [0.0, 0.0, 1.0])
         }
     }
     let count = (4 * (n + 1)).to_u32()
@@ -189,6 +201,7 @@ pub fn Mesh.face(mut m: Mesh, r: desk.geom.Rect, radius: f32, z: f32) {
 pub fn Mesh.sweep(mut m: Mesh, r: desk.geom.Rect, radius: f32, base: f32, rings: [Ring]) {
     if rings.len() == 0 { return }
     let n = corners_for(radius + std.f32.max(-rings[0].s, 0.0))
+    m.table(n)
     let count = (4 * (n + 1)).to_u32()
     let prev: u32 = 0
     for at in 0..rings.len() {
@@ -198,9 +211,10 @@ pub fn Mesh.sweep(mut m: Mesh, r: desk.geom.Rect, radius: f32, base: f32, rings:
         let cos = std.f32.cos(g.a)
         let first = m.verts.len().to_u32()
         for c in 0..4u64 {
+            let mid = corner(ring.0, ring.1, c)
             for k in 0..=n {
-                let p = corner_point(ring.0, ring.1, n, c, k)
-                m.push([p.0, p.1, base + g.z], [p.2 * sin, p.3 * sin, cos])
+                let t = m.turns[n][c * (n + 1) + k]
+                m.push([mid.0 + ring.1 * t[0], mid.1 + ring.1 * t[1], base + g.z], [t[0] * sin, t[1] * sin, cos])
             }
         }
         if at > 0 {
