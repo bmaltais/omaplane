@@ -211,5 +211,6 @@ grim "$out/6-search.png"
 key -k Return
 until_ "started from the search" plane "title=Glowing cube"
 
+grep -h 'VUID-\|SYNC-\|Validation \(Error\|Warning\)' "$out/earlier.log" "$out/desk.log" && fail "validation messages"
 [ "$failed" = 0 ] && say "all passed"
 exit "$failed"

@@ -42,7 +42,7 @@ finished picture stays and nothing of ours blocks. With `linux-drm-syncobj` the 
 event loop (`drmSyncobjEventfd`) and the release point signalled once the drawer no longer reads the buffer.
 Without it the dmabuf descriptor is polled for its write fence.
 
-- Tried: `../blood/tools/card.sh` (4 s, in `check.sh`): a client that signals late on purpose (red while
+- Tried: `../blood/tools/card.sh` (in `check.sh`): a client that signals late on purpose (red while
   unfinished never shows, the old picture stays, the desk draws meanwhile, the old buffer's release point is
   signalled only after) and one whose point never comes, killed while waited for. The check fails when the wait is
   taken out. No validation message from the desk. `vkcube` sets both points every frame (233 in 4 s).
@@ -84,7 +84,8 @@ levels: soft only down to about half size.
 ## What an app still cannot do
 
 - Clipboard and drag and drop (the objects exist, nothing is offered), primary selection.
-- Set the pointer's picture (ignored), type through an input method, touch.
+- Show a pointer picture it keeps on the card (the arrow stands for it; shapes and shared memory pictures work),
+  type through an input method, touch.
 - Scale other than 1 (no fractional scale), buffer transforms (ignored).
 - Make an app draw no title bar of its own: `xdg-decoration` answers server side, which a client may ignore
   (Chromium with its own frame) or never ask (GTK 4; tried, see `../blood/NOTES.md`). Also not done:

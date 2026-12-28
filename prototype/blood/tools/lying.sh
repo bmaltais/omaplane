@@ -6,6 +6,7 @@
 # compositor's again; the setting off. No frame at rest.
 # app: the app's own picture lying, hidden when it hides it.
 # night: the same at night, for the pictures. lag: what a moving pointer costs and how late it is shown.
+# shellcheck disable=SC2329 # the parts are run by name, from window.sh
 set -euo pipefail
 source "$(dirname "$0")/window.sh"
 
