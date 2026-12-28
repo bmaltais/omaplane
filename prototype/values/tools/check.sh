@@ -209,6 +209,8 @@ sleep 0.4
 drag s.dial.edge@0.66 s.dial.edge@0.5 s.dial.edge@0.25 --way tray --open parts,dial
 expect "a part's number in a tray" 'changes 1 [dial.edge] '
 click groupback.parts --way tray --open parts --num dial.edge=3; expect "a closed group puts all back" 'changes 0 [] '
+click s.dial.rest@0.4 --way tray --open parts,dial; expect "a tray over a tray has its face's setting too" 'changes 1 [dial.rest] '
+ctrl z
 click trayx.parts --way tray --open parts,dial; expect "a tray's cross closes it and what is over it" 'open none '
 click way.0
 

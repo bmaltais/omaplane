@@ -168,7 +168,7 @@ fn called(key: &str) -> (&'static str, &'static str, &'static str) {
         "rest" => ("Height", "Height", "taller lower deeper raised stands out depth 3d"),
         "pointed" => ("Height pointed", "Pointed", "hover mouse over taller lift"),
         "pressed" => ("Height pressed", "Pressed", "click push down sink travel"),
-        "on" => ("Height when on", "On", "chosen selected toggled latched sunk"),
+        "on" => ("Height when on", "When on", "chosen selected toggled latched sunk"),
         "disabled" => ("Height disabled", "Disabled", "greyed inactive flat"),
         "edge" => ("Edge rounding", "Edge", "rounder softer sharper bevel smooth"),
         "dome" => ("Dome or dish", "Dome", "curved bulge hollow concave convex domed dished"),

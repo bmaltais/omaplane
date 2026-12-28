@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
 # Remakes evidence/. Offscreen: no window, no compositor. Build first: cargo build --release
+#   tools/evidence.sh            all pictures
+#   tools/evidence.sh settings   only those of the settings view
 set -euo pipefail
 cd "$(dirname "$0")/.."
 unset DISPLAY WAYLAND_DISPLAY XAUTHORITY
@@ -8,9 +10,56 @@ mkdir -p $out
 work=$(mktemp -d "${TMPDIR:-/tmp}/values-evidence.XXXXXX")
 trap 'rm -rf "$work"' EXIT
 bin=target/release/values-proto
-# never the saved set: the pictures are of the shipped ones
-shot() { timeout 60 $bin --mine "$work/none.toml" --shot "$@" >/dev/null; }
+# never the owner's presets: the pictures are of the built-in ones and of two made here
+shot() { timeout 60 $bin --presets "$work/presets" --view board --shot "$@" >/dev/null; }
 label() { magick "$1" -gravity northwest -background '#c2185b' -splice 0x34 -fill white -pointsize 24 -annotate +12+4 "$2" "$3"; }
+
+# ---- the settings view ----
+settings() { # file, options...
+  local file=$1
+  shift
+  timeout 60 $bin --presets "$work/presets" --shot "$out/settings-$file.png" "$@" >/dev/null
+  magick "$out/settings-$file.png" -strip -define png:compression-level=9 "$out/settings-$file.png"
+}
+rm -f $out/settings-*.png
+for night in day night; do
+  opt=()
+  [ $night = night ] && opt=(--night)
+  # each way of opening, closed and open; flat has nothing to open, so its start and further down
+  settings flat-$night "${opt[@]}"
+  settings flat-scrolled-$night --scroll 40 "${opt[@]}"
+  settings unfold-closed-$night --way unfold "${opt[@]}"
+  settings unfold-open-$night --way unfold --open light,materials,glass "${opt[@]}"
+  settings spill-closed-$night --way spill "${opt[@]}"
+  settings spill-open-$night --way spill --open parts,key --focus s.key.pressed "${opt[@]}"
+  settings tray-closed-$night --way tray "${opt[@]}"
+  settings tray-open-$night --way tray --open parts --focus group.dial "${opt[@]}"
+  settings tray-nested-$night --way tray --open parts,dial "${opt[@]}"
+  # search, with what the result changes ringed on the desk
+  settings search-$night --search shiny --focus go.overall.gloss "${opt[@]}"
+  settings search-part-$night --search button --focus go.key.rest "${opt[@]}"
+  # changed marks: rows, a face's controls and closed groups
+  changes=(--over light_height=50 --over depth=130 --num key.edge=8 --num dial.dome=-3)
+  settings changed-flat-$night "${changes[@]}" "${opt[@]}"
+  settings changed-unfold-$night --way unfold --open shape,parts "${changes[@]}" "${opt[@]}"
+done
+# C held: the preset without the changes above
+settings compare-day --compare --over light_height=50 --over depth=130 --num key.edge=8 --num dial.dome=-3
+# presets of one's own on the shelf, and the field for a name
+mkdir -p "$work/presets"
+printf 'name = Soft evening\nbase = moulded\n\n[overall]\nsoftness = 170\nlight_height = 24\n\n[key]\nedge = 9\nradius = 20\n' >"$work/presets/soft-evening.toml"
+printf 'name = Deep square\nbase = low\n\n[overall]\ndepth = 200\ncorners = 30\n\n[dial]\nrest = 16\ndome = -3\n' >"$work/presets/deep-square.toml"
+settings presets-day --set 4 --focus look.3
+settings naming-day --set 4 --naming "Deep square, evening"
+rm -rf "$work/presets"
+# the ends of depth and light height, which the contrast rule names
+settings depth-0 --over depth=0 --way unfold --open shape
+settings depth-200 --over depth=200 --way tray --open parts
+settings light-low-night --over light_height=20 --night --way spill --open materials
+settings light-high --over light_height=70
+
+[ "${1:-}" = settings ] && { du -sh $out; ls $out/settings-*; exit 0; }
+
 sets=(moulded keycaps low)
 
 # the board and the desk of each set, by day and at night

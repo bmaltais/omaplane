@@ -32,7 +32,7 @@ pub struct Args {
 
 const USAGE: &str = "values-proto [--view settings|board|desk] [--presets DIR] [--set 1-4] [--night] [--accent NAME] [--reduced] [--no-glass] [--velvet]
     [--over NAME=V] [--num SECTION.KEY=V] [--win WxH] [--stats] [--bench]
-    settings view: [--way flat|unfold|spill|tray] [--open GROUP,GROUP] [--search TEXT] [--focus ID] [--scroll N] [--compare]
+    settings view: [--way flat|unfold|spill|tray] [--open GROUP,GROUP] [--search TEXT] [--focus ID] [--scroll N] [--compare] [--naming TEXT]
     board: [--no-tuner] [--role ROLE]
     offscreen: --shot FILE.png [--look X,Y,ZOOM] [--tilt DEG] [--hover ID] [--press ID] | --measure [--at] | --shimmer | --gpu
              | --accents | --where ID[@X] (repeatable)";
@@ -78,6 +78,10 @@ fn args() -> (Args, Rest, App) {
             "--no-glass" => glass = Some(false),
             "--velvet" => velvet = Some(true),
             "--compare" => app.compare = true,
+            "--naming" => {
+                app.ui.naming = Some(app::Name { what: app::Naming::SaveAs, text: v(), marked: false });
+                app.focus = "pname".into();
+            }
             "--measure" => r.measure = true,
             "--shimmer" => r.shimmer = true,
             "--gpu" => r.gpu = true,

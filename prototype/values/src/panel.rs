@@ -65,6 +65,14 @@ fn inside(group: &'static str) -> Vec<Item> {
     rest(group).map(|i| Item::Row(i, false)).chain(settings::children(group).map(|c| Item::Face(c.id, true))).collect()
 }
 
+/// What a tray holds. A tray over a tray hides the face of its group, so it lists that face's settings too.
+fn in_tray(group: &'static str) -> Vec<Item> {
+    if settings::group(group).parent.is_none() {
+        return inside(group);
+    }
+    settings::own(group).map(|i| Item::Row(i, false)).chain(settings::children(group).map(|c| Item::Face(c.id, true))).collect()
+}
+
 /// Whether the results stand in place of the list.
 pub fn searching(app: &App) -> bool {
     app.focus == "search" || !app.ui.query.is_empty()
@@ -181,7 +189,7 @@ fn list_stops(app: &App) -> Vec<(String, usize)> {
             tray(app, level + 1, at, out);
             return;
         }
-        for item in inside(g) {
+        for item in in_tray(g) {
             let mut ids = Vec::new();
             stops_of(app, &item, &mut ids);
             out.extend(ids.into_iter().map(|i| (i, at)));
@@ -630,7 +638,8 @@ fn body(kit: &mut Kit, face: Face) -> Vec<(&'static str, f32)> {
     // what an unfolding face holds comes out below it: items past the edge are not there yet
     let mut edges: Vec<(usize, f32, f32)> = Vec::new();
     let mut faces = Vec::new();
-    let mut y = top;
+    // a heading at the top needs no line over it saying where it belongs
+    let mut y = if matches!(list.get(first), Some(Item::Head(..))) { BODY_TOP } else { top };
     for (n, what) in list.iter().enumerate() {
         while let Some(&(end, edge, _)) = edges.last()
             && n > end
@@ -693,7 +702,7 @@ fn trays(kit: &mut Kit, canvas: Face, faces: &[(&'static str, f32)]) {
     }
     for (level, &g) in open.iter().enumerate() {
         let p = come(kit, g);
-        let list = inside(g);
+        let list = in_tray(g);
         let mut h = 52.0 + list.iter().map(Item::height).sum::<f32>() + 8.0;
         let y = match last {
             // over its parent, whose title stays in sight
@@ -833,7 +842,7 @@ fn preset_row(kit: &mut Kit, face: Face) {
         x += width + 8.0;
     }
     if kit.app.current().built_in() {
-        words(kit, face, (x + 6.0, y + 18.5), "built in: stays as it is", 400, MUTE, X + W - x - 6.0);
+        words(kit, face, (x + 6.0, y + 18.5), "stays as is", 400, MUTE, X + W - x - 6.0);
     }
 }
 
