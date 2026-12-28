@@ -127,6 +127,7 @@ fn pictures(app: &mut App, r: &mut Renderer, at: bool) -> String {
         app.anim.clear();
         contrast(app, r, &mut found);
     }
+    menus(app, r, &mut found);
     (app.ui.panel_away, app.ui.card) = (false, None);
     app.work.put("key", "edge", edge);
     (app.ui.way, app.ui.open, app.ui.query) = (Way::Flat, Vec::new(), String::new());
@@ -136,6 +137,36 @@ fn pictures(app: &mut App, r: &mut Renderer, at: bool) -> String {
         .map(|f| format!("{} {:.1}{}", f.0, f.1, if at { format!(" @{}", f.2) } else { String::new() }))
         .collect::<Vec<_>>()
         .join("   ")
+}
+
+/// The open menus, as a list and as a sun: of a dial and a mute key, and of the surface with all it can hold.
+fn menus(app: &mut App, r: &mut Renderer, into: &mut Vec<Found>) {
+    let (form, upright) = (app.work.v("menu", "form"), app.work.v("menu", "upright"));
+    (app.ui.card, app.ui.more_entries) = (None, 12);
+    app.ui.query.clear();
+    for (sun, thing, at, chosen, turned) in [
+        (0.0, Some("desk.dial.1"), (450.0, 400.0), 0, 0.0),
+        (0.0, None, (900.0, 300.0), 0, 0.0),
+        (1.0, Some("desk.dial.1"), (450.0, 400.0), 0, 0.0),
+        (1.0, Some("desk.mute.0"), (330.0, 678.0), 0, 0.0),
+        (1.0, None, (900.0, 400.0), 0, 0.0),
+        (1.0, None, (900.0, 400.0), 3, 1.0),
+    ] {
+        app.work.put("menu", "form", sun);
+        app.work.put("menu", "upright", turned);
+        crate::menu::open(app, thing, Some(at));
+        let n = crate::menu::entries(app, thing).len();
+        if let Some(m) = app.ui.menu.as_mut() {
+            m.choose(chosen, n);
+        }
+        app.anim.clear();
+        r.shot(app);
+        app.step(1.0);
+        contrast(app, r, into);
+    }
+    (app.ui.menu, app.ui.more_entries) = (None, 0);
+    app.work.put("menu", "form", form);
+    app.work.put("menu", "upright", upright);
 }
 
 /// The ends of the ranges of the glow, the shading, the lines, the sizes and the places of the accent.

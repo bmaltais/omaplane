@@ -4,23 +4,49 @@ Question: does a 3D interface need a settings app, or can settings live on the t
 Throwaway code. Brief: `BRIEF-SETTINGS.md`.
 
 ## Try stage 2
-`./start.sh`, then `P` to put the panel away.
-- **Right click a thing** (a key, a dial, a meter, a switch, the dials' tray...), or focus it and press `E`: a
+`./start.sh`: the panel is away, `P` brings the full list.
+- **Right click a thing**: its menu (next section). Its last entry, "Change its look" (`E`), opens its card: a
   large copy rises with handles (drag them, or focus and use the arrows), a strip for the state whose height is
   set, and "more numbers". `Esc` or a press outside puts it away.
-- **Right click the bare surface** (or "Everything"): looks, saving a look, accent, day or night, depth, movement.
+- **"Everything"** (or "Change the look of everything" in the surface's menu): looks, saving a look, accent, day or night, depth, movement.
 - **Drag the sun** on its dome: round for direction, towards the middle for height.
 - `/`: a result leads to the thing; a part with many answers is one line.
 
+## Menus (2026-12-28, the first part of `BRIEF-SETTINGS-MODE.md`)
+Right click a thing or the bare surface; `Menu` or `Shift+F10` for the focused thing. `W` changes the form while
+one is open (or search "menus open"): a plain list, or the sun. In the sun the wheel or arrows turn it, a click
+in the centre or `Enter` takes the level one, `T` turns the left-hand words upright.
+
+One table of keys (`KEYS` in `src/menu.rs`) feeds the menus, the hints and the key handling. On the thing under
+the pointer, else the focused one: `Q` mute, `X` only this one, `R` reset, `F` press, `E` look. On the page:
+`1` to `5` looks, `D` day or night, `Z` undo, `/` search, `P` full list, `A` accent. **Moved:** close was `Q`,
+now `Ctrl+Q`; full screen was `F`, now `F11`; night was `N`, now `D`; the board's "put back" was `X`, now `R`.
+
+The Music dial at 1920x1080: actions, and pointer travel in px after the pointer is on the dial.
+
+| | key | list | sun | before |
+|-|-|-|-|-|
+| mute | 1, 0 | 2, 137 | 2, 0 | 1, 269 (its mute key) |
+| reset | 1, 0 | 2, 148 | 4, 0 (two notches), or 2, 119 (the ray) | none: drag back by eye |
+| change its look | 1, 0 | 2, 162 | 3, 0 (one notch back), or 2, 116 | 1, 0 (right click was the card) |
+
+The sun opens on the last choice for that kind of thing, so a repeated action is 2 actions and 0 px whichever it
+is. **Crowding:** 4 entries are clear; 8 are still readable, but the long names reach far and half the words
+stand on end or on their heads; with 12 nothing overlaps (the centre grows 6 px an entry) but it covers some
+540 px across and finding a word takes turning. Past 8 the list is better.
+
+Not built: the brief's "after a choice, show its key beside the thing". Not tried: a real mouse on Hyprland.
+
 ## Run
     ./start.sh                                    # opens the settings view
-    tools/check.sh [PART]                         # 216 checks side by side, about 30 s after the build
-    tools/evidence.sh [settings|recessed]         # remakes evidence/ (only those pictures, with a word)
+    tools/check.sh [PART]                         # 274 checks side by side, about 30 s after the build
+    tools/evidence.sh [settings|recessed|menus]   # remakes evidence/ (only those pictures, with a word)
     target/release/values-proto --measure [--at]  # contrast, about 2.5 min; --at: page and pixel of the worst
 
 Keys, also on the page: `/` search, `O` way of opening, `Tab` and `Up Down` move, `Left Right` adjust
 (`Shift` x5), `Enter` choose, `Esc` one level, `Del` put back, `PgUp PgDn` next group, `Ctrl+Z`,
-`Ctrl+Shift+Z`, hold `C` compare, `Ctrl+0` home, `N` night, `A` accent, `B` settings/board/desk.
+`Ctrl+Shift+Z`, hold `C` compare, `Ctrl+0` home, `D` night, `A` accent, `B` settings/board/desk, `F11` full
+screen, `Ctrl+Q` close.
 Own presets are files in `presets/` (git-ignored), `--presets DIR` for another folder.
 
 ## For whoever adds to it

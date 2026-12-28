@@ -3,6 +3,7 @@
 #   tools/evidence.sh            all pictures
 #   tools/evidence.sh settings   only those of the settings view
 #   tools/evidence.sh recessed   only Recessed beside its mock-up
+#   tools/evidence.sh menus      only the menus, both forms
 set -euo pipefail
 cd "$(dirname "$0")/.."
 unset DISPLAY WAYLAND_DISPLAY XAUTHORITY
@@ -14,6 +15,36 @@ bin=target/release/values-proto
 # never the owner's presets: the pictures are of the built-in ones and of two made here
 shot() { timeout 60 $bin --presets "$work/presets" --view board --shot "$@" >/dev/null; }
 label() { magick "$1" -gravity northwest -background '#c2185b' -splice 0x34 -fill white -pointsize 24 -annotate +12+4 "$2" "$3"; }
+
+# ---- the menus: on the leaning part of the desk (a dial), the level part (a mute key), and by a corner ----
+menus() { # form (0 list, 1 sun), name
+  local form=$1 name=$2 night dial key opt
+  one() { # file, thing, x,y, options...
+    local file=$1 thing=$2 from=$3
+    shift 3
+    timeout 60 $bin --presets "$work/presets" --away --num menu.form=$form --menu "$thing" --from "$from" --shot "$out/menu-$name-$file.png" "$@" >/dev/null
+  }
+  dial=$($bin --presets "$work/presets" --away --where desk.dial.1)
+  key=$($bin --presets "$work/presets" --away --where desk.mute.1)
+  for night in day night; do
+    opt=()
+    [ $night = night ] && opt=(--night)
+    one dial-$night desk.dial.1 ${dial/ /,} "${opt[@]}"
+    one key-$night desk.mute.1 ${key/ /,} "${opt[@]}"
+    one edge-$night surface 1900,1060 --menu-entries 12 "${opt[@]}"
+  done
+}
+if [ -z "${1:-}" ] || [ "$1" = menus ]; then
+  menus 0 list
+  menus 1 sun
+  for n in 4 8 12; do
+    thing=surface
+    [ $n = 4 ] && thing=desk.dial.1
+    timeout 60 $bin --presets "$work/presets" --away --num menu.form=1 --menu $thing --menu-entries $n --from 900,420 --shot $out/menu-sun-$n.png >/dev/null
+  done
+  timeout 60 $bin --presets "$work/presets" --away --num menu.form=1 --num menu.upright=1 --menu surface --menu-entries 12 --from 900,420 --shot $out/menu-sun-12-upright.png >/dev/null
+  if [ "${1:-}" = menus ]; then ls $out/menu-*; exit 0; fi
+fi
 
 # ---- Recessed beside its mock-up (left: the mock-up, right: ours) ----
 recessed() {
