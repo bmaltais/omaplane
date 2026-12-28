@@ -16,8 +16,8 @@ tools/build.sh     # build/desk; makes the shaders first (src/spv.blood, not in 
 ```
 
 `setup.sh` checks Blood against the release's `SHA256SUMS.txt` and the layer against Arch's digest, and runs no
-install script. `blood` keeps its caches in `~/.cache/blood`. The one Blood
-package used (`image`, for PNG) is pinned in `package.lock` and fetched at the first build.
+install script. `blood` keeps its caches in `~/.cache/blood`. The Blood
+packages used (`image` for PNG, `abi` for the layout test) are pinned in `package.lock` and fetched at the first build.
 
 The compiler is `~/.local/share/omaplane-blood/blood/blood`; from this folder `check`, `lint`, `test` and
 `pkg lock` work on the program. A hello program, to try the tools alone:
