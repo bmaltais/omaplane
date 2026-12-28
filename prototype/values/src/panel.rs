@@ -1029,7 +1029,7 @@ fn samples(kit: &mut Kit, canvas: Face) -> Vec<(&'static str, Rect)> {
     let area = samples_at(kit.app);
     let face = kit.slab(canvas, (area, radius), 0.0, thick, kit.set.round("panel", "edge"), RAISED);
     kit.hot((0, face.z - 0.02), "panel.samples", area, false);
-    words(kit, face, (area.x + 18.0, area.y + 24.0), "Other parts, live", 700, MUTE, 200.0);
+    words(kit, face, (area.x + 18.0, area.y + 24.0), "Other parts, live", 700, INK, 200.0);
     const ROLES: [[&str; 6]; 3] = [
         ["primary", "icon", "switch", "checkbox", "radio", "strip"],
         ["slider", "progress", "field", "badge", "readout", "divider"],

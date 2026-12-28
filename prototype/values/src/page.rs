@@ -195,6 +195,8 @@ pub struct Kit<'a> {
     obj: u32,
     /// The number of the glass cover that what is drawn now lies under; 0 for none.
     under: u32,
+    /// What is drawn now is on a floating card, where things round it throw shade: captions are darker.
+    pub shade: bool,
 }
 
 impl Kit<'_> {
@@ -202,7 +204,7 @@ impl Kit<'_> {
         let set = app.set().clone();
         let mesh = Mesh { detail: app.camera.zoom.max(1.0), ..Mesh::default() };
         let level = Sheet { surface: Surface::LEVEL, elems: Vec::new(), body: 0, wedge: false, leaning: false };
-        Kit { app, set, frame: Frame { mesh, inks: Vec::new(), sheets: vec![level], probes: Vec::new(), hots: Vec::new(), covers: Vec::new() }, obj: 100, under: 0 }
+        Kit { app, set, frame: Frame { mesh, inks: Vec::new(), sheets: vec![level], probes: Vec::new(), hots: Vec::new(), covers: Vec::new() }, obj: 100, under: 0, shade: false }
     }
     fn object(&mut self) -> u32 {
         self.obj += 1;
@@ -280,7 +282,18 @@ impl Kit<'_> {
 
     /// A part whose numbers are in `section`: its height follows its state, and it may sit in its own recess.
     /// `face`: what it stands on; `from`: what its height is measured from. Returns its top.
-    pub fn part(&mut self, id: &str, section: &str, st: St, r: Rect, (face, from): (Face, f32), token: u32) -> On {
+    pub fn part(&mut self, id: &str, section: &str, st: St, r: Rect, on: (Face, f32), token: u32) -> On {
+        let top = self.body_of(id, section, st, r, on, token);
+        // at low depth a key still reads as a key: by an edge line, not by depth
+        if self.set.over(crate::sets::Over::Depth) < 50.0 && matches!(section, "key" | "primary" | "icon_key" | "badge") {
+            let radius = self.set.corner(section, "radius").min(r.half_least()).max(0.0);
+            let width = self.set.v("ink", "outline");
+            self.ring(top, r, radius, width, OUTLINE);
+        }
+        top
+    }
+
+    fn body_of(&mut self, id: &str, section: &str, st: St, r: Rect, (face, from): (Face, f32), token: u32) -> On {
         let set = &self.set;
         let target = set.h(section, st.key());
         let h = self.app.anim.value(id, target, st, set);
@@ -368,7 +381,7 @@ impl Kit<'_> {
         self.frame.hots.push(Hot { id: id.to_owned(), sheet: face_z.0, surface, rect, z: face_z.1, round });
     }
     pub fn probe(&mut self, on: On, rect: [f32; 4], what: &'static str, colour: u32) {
-        let colour = Self::shaded(on, colour);
+        let colour = self.shaded(on, colour);
         let surface = self.frame.sheets[on.sheet].surface;
         let glass = self.under != 0;
         let what = if glass { "under glass" } else if colour == VELVET_INK { "on velvet" } else { what };
@@ -405,7 +418,7 @@ impl Kit<'_> {
     /// `x`, `baseline`: the pen. Each glyph becomes one quad that knows its bitmap or its outlines, or both
     /// while level text changes over. Returns the ink's bounds.
     fn glyphs(&mut self, on: On, s: &Shaped, size: f32, x: f32, baseline: f32, colour: u32) -> [f32; 4] {
-        let colour = Self::shaded(on, colour);
+        let colour = self.shaded(on, colour);
         let leaning = self.frame.sheets[on.sheet].leaning;
         let app = &mut *self.app;
         let rest = app.camera.at_rest();
@@ -470,9 +483,9 @@ impl Kit<'_> {
     }
 
     /// The token a text is written in: what lies under the panel's face is in the shade of its walls.
-    fn shaded(on: On, colour: u32) -> u32 {
+    fn shaded(&self, on: On, colour: u32) -> u32 {
         match colour {
-            MUTE if on.z < -0.5 => SHADE_MUTE,
+            MUTE if on.z < -0.5 || self.shade => SHADE_MUTE,
             ACCENT_TEXT if on.z < -8.0 => SHADE_ACCENT,
             _ => colour,
         }

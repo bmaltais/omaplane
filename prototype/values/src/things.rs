@@ -257,7 +257,7 @@ fn card_face(kit: &mut Kit, canvas: Face, r: Rect) -> Face {
     });
     let radius = kit.set.corner("floating", "radius").min(18.0);
     let thick = kit.set.h("floating", "thickness").max(panel::deepest(kit) + 2.0);
-    let face = kit.slab(canvas, (r, radius), -canvas.z + 2.0 + kit.set.h("floating", "menu") * 0.5, thick, kit.set.round("floating", "edge"), RAISED);
+    let face = kit.slab(canvas, (r, radius), -canvas.z + 2.0 + kit.set.h("floating", "menu") * 0.2, thick, kit.set.round("floating", "edge"), RAISED);
     kit.hot((face.sheet, face.z - 0.05), "float.card", r, false);
     if kit.set.over(crate::sets::Over::Depth) < 50.0 {
         kit.ring(face.on(), r, radius, kit.set.v("ink", "outline"), OUTLINE);
@@ -377,9 +377,6 @@ fn copy(kit: &mut Kit, name: &'static str, st: St, (x, y, z): (f32, f32, f32), (
             if name == "dial" {
                 let c = r.centre();
                 kit.line(top, (c.0 + r.w * 0.12, c.1 - r.w * 0.12), (c.0 + r.w * 0.3, c.1 - r.w * 0.3), 3.5 * s, ACCENT_TEXT);
-            }
-            if kit.set.over(crate::sets::Over::Depth) < 50.0 {
-                kit.ring(top, r, radius(kit, section, "radius"), 1.5, OUTLINE);
             }
         }
     }
@@ -501,7 +498,7 @@ fn card(kit: &mut Kit, canvas: Face, p: f32) {
             panel::button(kit, face, &format!("groupback.{group}"), Rect::new(x + 180.0, by + 46.0, 176.0, 28.0), &format!("Put back {changed} changed"), false, false);
         }
         if more {
-            rows(kit, face, &extra, (x + CARD_W - 4.0, full.y + 46.0));
+            rows(kit, face, &extra, (x + CARD_W + 8.0, full.y + 46.0));
         }
     } else {
         if !done {
@@ -520,7 +517,7 @@ fn card(kit: &mut Kit, canvas: Face, p: f32) {
         for (n, text) in [light, "A thing's own shape: right click it.", "/ finds any setting."].into_iter().enumerate() {
             panel::words(kit, face, (x + 18.0, by + 96.0 + 22.0 * n as f32), text, 400, MUTE, CARD_W - 36.0);
         }
-        rows(kit, face, &extra, (x + CARD_W - 4.0, full.y + 46.0));
+        rows(kit, face, &extra, (x + CARD_W + 8.0, full.y + 46.0));
     }
 }
 
@@ -635,10 +632,13 @@ pub fn draw(kit: &mut Kit, canvas: Face) {
         kit.app.ui.card = None;
     }
     if kit.app.ui.card.is_some() {
+        kit.shade = true;
         card(kit, canvas, p.max(0.0));
     } else if away && panel::searching(kit.app) {
+        kit.shade = true;
         finder(kit, canvas);
     } else {
         hint(kit, canvas);
     }
+    kit.shade = false;
 }

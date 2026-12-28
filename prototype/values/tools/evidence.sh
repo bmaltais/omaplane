@@ -58,6 +58,44 @@ settings depth-200 --over depth=200 --way tray --open parts
 settings light-low-night --over light_height=20 --night --way spill --open materials
 settings light-high --over light_height=70
 
+# ---- settings on the things themselves ----
+mute=(--away --card desk.mute.0 --from 310,678)
+for night in day night; do
+  opt=()
+  [ $night = night ] && opt=(--night)
+  settings things-away-$night --away "${opt[@]}"
+  # the raised copy: a key, with its hint of what a drag does
+  settings things-key-$night "${mute[@]}" "${opt[@]}"
+  # the bare surface
+  settings things-surface-$night --away --card surface --from 1000,400 "${opt[@]}"
+  # the sun on its dome, moved, with the keys' ring
+  settings things-sun-$night --away --focus sun --over light_direction=60 --over light_height=55 "${opt[@]}"
+  # search with the panel away: a part is one line
+  settings things-find-$night --away --search button --focus goto.key "${opt[@]}"
+done
+settings things-key-more-day "${mute[@]}" --state 2 --more --num key.edge=9
+settings things-dial-day --card desk.dial.1 --from 340,400
+settings things-meter-night --away --card gauge.1 --from 610,560 --night
+settings things-switch-day --away --card thing.switch --from 1400,702
+settings things-field-day --away --card thing.field --from 1400,776
+settings things-tray-day --away --card lining --from 500,400 --num use.velvet=1
+settings things-dial-depth-200 --away --card desk.dial.1 --from 470,400 --over depth=200
+settings things-hint-day --away --hover desk.mute.1
+settings things-find-panel-day --search button --focus goto.key
+settings things-find-both-day --search round --focus go.overall.roundness
+settings things-depth-0 --over depth=0
+# the copy on its way out of its key, and a group on its way shut
+for p in 0.15 0.5 0.85; do
+  settings things-rise-$p "${mute[@]}" --progress $p
+  settings things-shut-$p --way unfold --shutting materials --progress $p
+done
+for k in rise shut; do
+  crop=1300x640+150+160
+  [ $k = shut ] && crop=650x800+1265+240
+  magick $out/settings-things-$k-{0.15,0.5,0.85}.png -crop $crop +repage -background '#c2185b' -splice 6x0 +append -resize 1920x -strip $out/settings-things-$k.png
+  rm $out/settings-things-$k-0.*.png
+done
+
 [ "${1:-}" = settings ] && { du -sh $out; ls $out/settings-*; exit 0; }
 
 sets=(moulded keycaps low)

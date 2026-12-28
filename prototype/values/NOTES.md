@@ -1,12 +1,20 @@
-# Settings prototype, stage 1: the panel (on the values and materials prototype)
+# Settings prototype: the panel (stage 1), and settings on the things themselves (stage 2)
 
-Question: how should the settings app of a 3D interface work? The owner judges by hand. Throwaway code.
-Brief: `BRIEF-SETTINGS.md`. The earlier notes (materials, its figures and choices) are in this file's history
-(`git show 085ded2:prototype/values/NOTES.md`).
+Question: does a 3D interface need a settings app, or can settings live on the things? The owner judges by hand.
+Throwaway code. Brief: `BRIEF-SETTINGS.md`.
+
+## Try stage 2
+`./start.sh`, then `P` to put the panel away.
+- **Right click a thing** (a key, a dial, a meter, a switch, the dials' tray...), or focus it and press `E`: a
+  large copy rises with handles (drag them, or focus and use the arrows), a strip for the state whose height is
+  set, and "more numbers". `Esc` or a press outside puts it away.
+- **Right click the bare surface** (or "Everything"): looks, saving a look, accent, day or night, depth, movement.
+- **Drag the sun** on its dome: round for direction, towards the middle for height.
+- `/`: a result leads to the thing; a part with many answers is one line.
 
 ## Run
     ./start.sh                                    # opens the settings view
-    tools/headless.sh tools/check.sh              # 102 checks, about 60 s
+    tools/headless.sh tools/check.sh              # 124 checks, about 90 s
     tools/evidence.sh [settings]                  # remakes evidence/ (settings-*.png only, with the word)
     target/release/values-proto --measure [--at]  # contrast
 
@@ -29,16 +37,28 @@ Own presets are files in `presets/` (git-ignored), `--presets DIR` for another f
   page's look, as changes to the built-in.
 - Glass and velvet on/off are preset numbers (`[use]` in the set files). `S` and `mine.toml` are gone.
 
+Stage 2:
+- A change on a thing changes every thing of its role; there is no "just this one".
+- What has no thing (movement, looks, accent, depth, materials on/off) is on the bare surface's card. Glass
+  numbers are on a meter's card, velvet's on the tray's.
+- The copy leans like the desk (far edge raised). A card has a fixed place right of the desk, not strictly
+  beside its thing, so that it does not cover the desk.
+- A click outside a card puts it away and also does what it does.
+- Search: results that act on everything first; over five part results, one line per part.
+
 ## Weak
-- Everyday words find a lot: "button" 44 settings, "soft" over 30. Order helps (names first), no grouping.
-- The same setting shows twice on some faces (Parts and Keys/Dials height, Materials and Glass/Velvet).
-- Between desk and panel there is a wide empty strip, used only by the trays.
-- Opening is animated, closing is not.
-- At depth 0 the panel's keys have no edge and read as plain text.
-- On the board (not the settings view), keycaps by day with the light from 0 degrees: a pressed dial's value
-  is 3.6:1, in its dial's shadow. Known from the materials notes; the rest measures 4.5 or more.
+- With the panel away the desk and parts move at once; the panel does not slide out.
+- The sun in the panel is small (radius 30) and is beside the sliders in the flat list only.
+- Small things (switch thumb, slider knob) make a small copy with much empty plate. Corner handles are missing
+  where a role has no corner number (dial, switch).
+- A card of the bare surface or with all numbers covers a good part of the other parts.
+- A card's shade darkens what is under it; captions on cards use the shade colour.
+- Everyday words still find a lot ("round" 58 settings), now grouped by part.
+- Contrast: 4.5 or more at depth 0 and 200 and light height 20 and 70. Light from 0, 90, 180 or 270 degrees
+  (not in the rule) goes down to 3.0 for a caption and 3.6 for accent text.
 - The page is laid out for 1920x1080.
 
 ## Not verified
-The window on Hyprland, a real mouse and keyboard, the feel of the animations (only still pictures were
-looked at), display scale other than 1, contrast with hand-tuned numbers or many user presets.
+The window on Hyprland, a real mouse (right click and handle drags are checked with a virtual pointer only, the
+corner, gap and height handles not dragged at all) and keyboard, the feel of the movements (only still pictures
+were looked at), display scale other than 1, GPU time of a raised card, contrast with hand-tuned numbers.
