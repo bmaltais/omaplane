@@ -11,6 +11,8 @@ const MOST: i64 = 4096
 /// Windows that get a slab; more wait unseen. And how far from the desk a slab may be taken.
 const SLABS: u64 = 64
 const FAR: i64 = 6000
+/// How long a window out of sight gets frame callbacks after it was asked something.
+const WAKE_NS: u64 = 500000000
 
 /// A surface of a window as it was last sent: its place from the window's corner, its size, its picture's size,
 /// and `src`, the part of the picture stretched over it (`x y w h` in the picture's pixels).
@@ -77,6 +79,11 @@ struct Plane {
     seen: u64 = 0
     /// Something of an app was sent to the card that no frame has shown yet.
     pending: bool = false
+    /// The windows that were in sight when a frame was last shown (sight.blood).
+    sighted: Vec<u32> = []
+    /// The window out of sight that gets callbacks for a moment, and until when (std.perf time, ns).
+    woken: u32 = 0
+    woken_until: u64 = 0
     /// Bytes of pictures sent to the card since the last app frame (--times).
     sent: u64 = 0
     /// Every program started, each the leader of its group, to end them.
@@ -108,8 +115,22 @@ fn Plane.open(mut pl: Plane) -> bool needs { host.wire.Server, std.sys.Stdio } {
     false
 }
 
-fn Plane.command(pl: Plane, c: host.api.Command) needs { host.wire.Wire, host.wire.Server } {
+fn Plane.command(mut pl: Plane, c: host.api.Command) needs { host.wire.Wire, host.wire.Server } {
     if pl.apps is .Some(apps) { apps.command(c) }
+    match c {
+        .Close { win } => { pl.wake(win) }
+        .Resize { win, .. } => { pl.wake(win) }
+        _ => {}
+    }
+}
+
+/// A client that waits for the frame callback inside its own drawing (NVIDIA's Vulkan: vkcube) hears nothing
+/// until it has one: out of sight, one asked to close or resize gets them for a moment (two are needed).
+fn Plane.wake(mut pl: Plane, win: u32) needs { host.wire.Wire, host.wire.Server } {
+    if pl.sighted.contains(win) { return }
+    pl.woken = win
+    pl.woken_until = std.perf.now_ns() + WAKE_NS
+    if pl.apps is .Some(apps) { apps.taken([win]) }
 }
 
 /// Whether the apps have something the card or the slabs have not heard of.
@@ -227,6 +248,8 @@ fn Plane.sync(mut pl: Plane, g: u64, near: [f32; 2], aspect: f32, desk_at: desk.
                 let px: [u8] = h.surfaces[k].picture.pixels
                 if !desk.ffi.Shows.picture(g, l.surface, pw, ph, px, part[0], part[1], part[2], part[3]) { continue }
                 pl.sent += part[2].to_u64() * part[3].to_u64() * 4
+                // it is on the card: not sent again while its app, out of sight, is not told so
+                h.surfaces[k].picture.changed = host.core.Rect { x: 0, y: 0, w: 0, h: 0 }
             }
             keys.push(l.surface)
             layers.push(Layer { surface: l.surface, x: l.x, y: l.y, w: l.w.to_i64(), h: l.h.to_i64(), popup: l.popup, pw, ph, src: l.src, flipped })
@@ -254,15 +277,20 @@ fn Plane.sync(mut pl: Plane, g: u64, near: [f32; 2], aspect: f32, desk_at: desk.
     out
 }
 
-/// The frame with the apps' latest pictures is on its way: their apps may draw the next.
-fn Plane.shown(mut pl: Plane) needs { host.wire.Wire, host.wire.Server } {
-    if !pl.pending { return }
-    pl.pending = false
-    if pl.apps is .Some(apps) {
-        let wins: Vec<u32> = []
-        for s in pl.slabs { if s.win != 0 { wins.push(s.win) } }
-        apps.taken(wins)
+/// A frame with the apps' latest pictures is on its way: the apps in sight may draw the next. One that has just
+/// come into sight is told at once, whether it drew or not.
+fn Plane.shown(mut pl: Plane, move in_sight: Vec<u32>) needs { host.wire.Wire, host.wire.Server } {
+    let came = false
+    for win in in_sight { if !pl.sighted.contains(win) { came = true } }
+    if pl.pending || came {
+        pl.pending = false
+        if pl.apps is .Some(apps) {
+            let wins: Vec<u32> = in_sight.clone()
+            if std.perf.now_ns() < pl.woken_until && !wins.contains(pl.woken) { wins.push(pl.woken) }
+            apps.taken(wins)
+        }
     }
+    pl.sighted = move in_sight
 }
 
 /// A point of the plane z = 0 where the camera sees it, and how far it is from the plane of the screen (1 on it).
