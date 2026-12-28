@@ -1,12 +1,15 @@
 /// The window: one xdg toplevel, the pointer and the keyboard, on libwayland-client and libxkbcommon. Events
-/// come one at a time; with none waiting, `Win.next` sleeps, so a still page costs nothing.
+/// come one at a time; with none waiting, `Win.next` sleeps, so a still page costs nothing. A key held is
+/// repeated as the compositor's settings say.
 ///
 /// libwayland calls one function, `wl_event`, for every event of every object (its "dispatcher"); the object
 /// carries the window's handle, a `std.hot` box. Requests go out as an opcode and a list of words.
 namespace desk.ffi
 
 @derive(Copy)
-pub struct Event { kind: u32, key: u32, x: f32, y: f32 }
+/// `key`: a keysym (the character, for Latin letters and digits). `mods`: what is held. `x`, `y`: the pointer;
+/// for `WHEEL`, `y` is the notches turned, upwards positive; for `SIZE` the new size.
+pub struct Event { kind: u32, key: u32, mods: u32, x: f32, y: f32 }
 
 pub const MOTION: u32 = 1
 pub const DOWN: u32 = 2
@@ -17,24 +20,39 @@ pub const SIZE: u32 = 5
 pub const FRAME: u32 = 6
 pub const CLOSE: u32 = 7
 pub const LEAVE: u32 = 8
+/// The time asked for is up.
+pub const TIMER: u32 = 9
+pub const WHEEL: u32 = 10
+
+pub const SHIFT: u32 = 1
+pub const CTRL: u32 = 2
+/// The key is held and this is not its first time.
+pub const REPEAT: u32 = 4
 
 pub service Win {
     /// 0 when there is no compositor to open a window on.
     fn open(w: u32, h: u32) -> u64
     fn display(win: u64) -> u64
     fn surface(win: u64) -> u64
-    fn next(win: u64, mut ev: Event)
+    /// The next event, or `TIMER` after `ms` without one (-1: no limit).
+    fn next(win: u64, ms: i32, mut ev: Event)
     /// Asks for a `FRAME` event; the request goes out with the next present.
     fn frame(win: u64)
+    fn fullscreen(win: u64, on: bool)
 }
 
 pub bundle Window = { Win.Wayland, Wl, Xkb, Sys, WlTables }
 
 pub layer Win.Wayland: Win needs { Wl, Xkb, Sys, WlTables, std.Unsafe } {
+    fn fullscreen(win: u64, on: bool) {
+        // set_fullscreen (on whichever output) and unset_fullscreen
+        let toplevel = peek(win).toplevel
+        let _ = if on { request(toplevel, 11, 0, [0u64]) } else { request(toplevel, 12, 0, []) }
+    }
     fn open(w: u32, h: u32) -> u64 { open_window(w, h) }
     fn display(win: u64) -> u64 { peek(win).display }
     fn surface(win: u64) -> u64 { peek(win).surface }
-    fn next(win: u64, mut ev: Event) { ev = next_event(win) }
+    fn next(win: u64, ms: i32, mut ev: Event) { ev = next_event(win, ms) }
     fn frame(win: u64) {
         let callback = request(peek(win).surface, 3, WlTables.callback().raw(), [0u64])
         listen(callback, CALLBACK, win)
@@ -47,6 +65,12 @@ priv extern service Wl {
     fn connect(name: u64) -> u64 = "wl_display_connect"
     fn roundtrip(display: u64) -> i32 = "wl_display_roundtrip"
     fn dispatch(display: u64) -> i32 = "wl_display_dispatch"
+    fn dispatch_pending(display: u64) -> i32 = "wl_display_dispatch_pending"
+    fn prepare_read(display: u64) -> i32 = "wl_display_prepare_read"
+    fn read_events(display: u64) -> i32 = "wl_display_read_events"
+    fn cancel_read(display: u64) = "wl_display_cancel_read"
+    fn flush(display: u64) -> i32 = "wl_display_flush"
+    fn fd(display: u64) -> i32 = "wl_display_get_fd"
     fn marshal(proxy: u64, opcode: u32, interface: u64, version: u32, flags: u32, @ptr mut args: [u64]) -> u64 = "wl_proxy_marshal_array_flags"
     fn add_dispatcher(proxy: u64, dispatcher: std.ffi.CFn<u64>, kind: u64, data: u64) -> i32 = "wl_proxy_add_dispatcher"
     fn user_data(proxy: u64) -> u64 = "wl_proxy_get_user_data"
@@ -60,7 +84,9 @@ priv extern service Xkb {
     fn keymap_unref(keymap: u64) = "xkb_keymap_unref"
     fn state_new(keymap: u64) -> u64 = "xkb_state_new"
     fn state_unref(state: u64) = "xkb_state_unref"
-    fn key_utf32(state: u64, code: u32) -> u32 = "xkb_state_key_get_utf32"
+    fn key_sym(state: u64, code: u32) -> u32 = "xkb_state_key_get_one_sym"
+    fn key_repeats(keymap: u64, code: u32) -> i32 = "xkb_keymap_key_repeats"
+    fn mod_active(state: u64, name: std.ffi.CStr, kind: i32) -> i32 = "xkb_state_mod_name_is_active"
     fn update_mask(state: u64, down: u32, latched: u32, locked: u32, down_layout: u32, latched_layout: u32, locked_layout: u32) -> i32 = "xkb_state_update_mask"
 }
 
@@ -70,6 +96,7 @@ priv extern service Sys {
     fn mmap(addr: u64, len: u64, prot: i32, flags: i32, fd: i32, offset: i64) -> u64 = "mmap"
     fn munmap(addr: u64, len: u64) -> i32 = "munmap"
     fn close(fd: i32) -> i32 = "close"
+    fn poll(@ptr mut fds: [u64], n: u64, ms: i32) -> i32 = "poll"
 }
 
 /// Addresses of libwayland's own interface tables, and of our dispatcher.
@@ -158,6 +185,14 @@ priv struct Wayland {
     configured: bool
     x: f32
     y: f32
+    toplevel: u64
+    mods: u32
+    /// Repeats a second and ms before the first, as the compositor says (0: none).
+    rate: u32
+    delay: u32
+    /// The key held that repeats (its xkb code, 0: none) and when it does next, ns.
+    held: u32
+    again: u64
     queue: std.VecDeque<Event>
 }
 
@@ -189,10 +224,10 @@ priv fn listen(proxy: u64, kind: u64, win: u64) needs { Wl, WlTables } {
 
 /// What the callers read of a window.
 @derive(Copy)
-priv struct Peek { display: u64, surface: u64, configured: bool }
+priv struct Peek { display: u64, surface: u64, toplevel: u64, configured: bool }
 
 priv fn peek(win: u64) -> Peek {
-    std.hot.with_box<Wayland, Peek>(win, { (w: Wayland) -> Peek => Peek { display: w.display, surface: w.surface, configured: w.configured } })
+    std.hot.with_box<Wayland, Peek>(win, { (w: Wayland) -> Peek => Peek { display: w.display, surface: w.surface, toplevel: w.toplevel, configured: w.configured } })
 }
 
 priv fn open_window(width: u32, height: u32) -> u64 needs { Wl, Xkb, Sys, WlTables, std.Unsafe } {
@@ -201,7 +236,7 @@ priv fn open_window(width: u32, height: u32) -> u64 needs { Wl, Xkb, Sys, WlTabl
     let win = std.hot.box_new(Wayland {
         display, compositor: 0, surface: 0, wm_base: 0, seat: 0, pointer: 0, keyboard: 0
         xkb: Xkb.context_new(0), keymap: 0, keys: 0, xdg: xdg_tables()
-        w: width, h: height, configured: false, x: 0.0, y: 0.0, queue: std.VecDeque.new()
+        w: width, h: height, configured: false, x: 0.0, y: 0.0, toplevel: 0, mods: 0, rate: 25, delay: 600, held: 0, again: 0, queue: std.VecDeque.new()
     })
     // wl_display.get_registry
     let registry = request(display, 1, WlTables.registry().raw(), [0u64])
@@ -215,6 +250,7 @@ priv fn open_window(width: u32, height: u32) -> u64 needs { Wl, Xkb, Sys, WlTabl
         listen(xdg_surface, XDG_SURFACE, win)
         let toplevel = request(xdg_surface, 1, w.xdg.toplevel, [0u64])
         listen(toplevel, TOPLEVEL, win)
+        w.toplevel = toplevel
         let _ = request(toplevel, 2, 0, [c"desk (blood)".as_ptr()])
         let _ = request(toplevel, 3, 0, [c"desk-blood".as_ptr()])
         // set_fullscreen, on whichever output
@@ -230,14 +266,54 @@ priv fn open_window(width: u32, height: u32) -> u64 needs { Wl, Xkb, Sys, WlTabl
     win
 }
 
-priv fn next_event(win: u64) -> Event needs { Wl } {
-    let closed = Event { kind: CLOSE, key: 0, x: 0.0, y: 0.0 }
+priv fn next_event(win: u64, ms: i32) -> Event needs { Wl, Xkb, Sys } {
+    let closed = Event { kind: CLOSE, key: 0, mods: 0, x: 0.0, y: 0.0 }
     while true {
         let waiting = std.hot.with_box_mut<Wayland, Option<Event>>(win, { (mut w: Wayland) -> Option<Event> => w.queue.pop_front() })
         if waiting is .Some(event) { return event }
-        if Wl.dispatch(peek(win).display) < 0 { break }
+        let display = peek(win).display
+        // wl_display_dispatch with a time limit: read only after poll, as libwayland asks
+        if Wl.prepare_read(display) != 0 {
+            if Wl.dispatch_pending(display) < 0 { break }
+            continue
+        }
+        let _ = Wl.flush(display)
+        // one struct pollfd: the file, then POLLIN
+        let fds: Vec<u64> = [Wl.fd(display).to_u64() | (1u64 << 32)]
+        let again = repeat_due(win)
+        let wait = if again == 0 { ms } else {
+            let now = std.perf.now_ns()
+            let left = if now >= again { 0i32 } else { ((again - now + 999999) / 1000000).to_i32() }
+            if ms < 0 { left } else { std.num.min(ms, left) }
+        }
+        let ready = Sys.poll(mut fds, 1, wait)
+        if ready <= 0 {
+            Wl.cancel_read(display)
+            if ready < 0 { continue }
+            // what the compositor had to say (the key let go) has been heard first
+            if repeat_due(win) != 0 && std.perf.now_ns() >= repeat_due(win) {
+                repeat(win)
+                continue
+            }
+            return Event { kind: TIMER, key: 0, mods: 0, x: 0.0, y: 0.0 }
+        }
+        if Wl.read_events(display) < 0 || Wl.dispatch_pending(display) < 0 { break }
     }
     closed
+}
+
+priv fn repeat_due(win: u64) -> u64 {
+    std.hot.with_box<Wayland, u64>(win, { (w: Wayland) -> u64 => if w.held == 0 || w.rate == 0 { 0u64 } else { w.again } })
+}
+
+priv fn repeat(win: u64) needs { Xkb } {
+    let .Some(w) = std.hot.try_box_take<Wayland>(win) else { return }
+    let sym = Xkb.key_sym(w.keys, w.held)
+    w.queue.push_back(Event { kind: KEY, key: sym, mods: w.mods | REPEAT, x: w.x, y: w.y })
+    // a late one does not bring a burst after it
+    let step = 1000000000u64 / w.rate.to_u64()
+    w.again = std.num.max(w.again + step, std.perf.now_ns() + step / 2)
+    let _ = std.hot.try_box_put(win, move w)
 }
 
 fn Wayland.push(mut w: Wayland, kind: u32, key: u32, x: f32, y: f32) {
@@ -245,7 +321,7 @@ fn Wayland.push(mut w: Wayland, kind: u32, key: u32, x: f32, y: f32) {
     if kind == MOTION && w.queue.back() is .Some(last) && last.kind == MOTION {
         let _ = w.queue.pop_back()
     }
-    if w.queue.len() < 256 { w.queue.push_back(Event { kind, key, x, y }) }
+    if w.queue.len() < 256 { w.queue.push_back(Event { kind, key, mods: w.mods, x, y }) }
 }
 
 // Events.
@@ -274,7 +350,7 @@ priv fn fixed(args: std.ffi.Ptr<u64>, i: u64) -> f32 needs { std.Unsafe } { int(
 
 fn Wayland.event(mut w: Wayland, win: u64, kind: u64, proxy: u64, opcode: u32, args: std.ffi.Ptr<u64>) needs { Wl, Xkb, Sys, WlTables, std.Unsafe } {
     if kind == REGISTRY && opcode == 0 {
-        w.global(win, proxy, uint(args, 0), word(args, 1))
+        w.global(win, proxy, uint(args, 0), word(args, 1), uint(args, 2))
     } else if kind == WM_BASE && opcode == 0 {
         let _ = request(proxy, 3, 0, [word(args, 0)])
     } else if kind == XDG_SURFACE && opcode == 0 {
@@ -293,7 +369,7 @@ fn Wayland.event(mut w: Wayland, win: u64, kind: u64, proxy: u64, opcode: u32, a
     } else if kind == SEAT && opcode == 0 {
         w.capabilities(win, proxy, uint(args, 0))
     } else if kind == POINTER {
-        // enter, leave, motion, button
+        // enter, leave, motion, button, axis
         if opcode == 0 || opcode == 2 {
             let at: u64 = if opcode == 0 { 2 } else { 1 }
             w.x = fixed(args, at)
@@ -304,14 +380,35 @@ fn Wayland.event(mut w: Wayland, win: u64, kind: u64, proxy: u64, opcode: u32, a
         } else if opcode == 3 && uint(args, 2) == 0x110 {
             // the left button
             w.push(if uint(args, 3) != 0 { DOWN } else { UP }, 0, w.x, w.y)
+        } else if opcode == 4 && uint(args, 1) == 0 {
+            // the wheel: 15 to a notch, downwards positive
+            w.push(WHEEL, 0, w.x, -fixed(args, 2) / 15.0)
         }
     } else if kind == KEYBOARD {
         if opcode == 0 {
             w.load_keymap(uint(args, 0), int(args, 1), uint(args, 2))
-        } else if opcode == 3 && uint(args, 3) != 0 && w.keys != 0 {
-            w.push(KEY, Xkb.key_utf32(w.keys, uint(args, 2) + 8), w.x, w.y)
+        } else if opcode == 2 {
+            w.held = 0
+        } else if opcode == 3 && w.keys != 0 {
+            let code = uint(args, 2) + 8
+            if uint(args, 3) != 0 {
+                w.push(KEY, Xkb.key_sym(w.keys, code), w.x, w.y)
+                if Xkb.key_repeats(w.keymap, code) != 0 {
+                    w.held = code
+                    w.again = std.perf.now_ns() + w.delay.to_u64() * 1000000
+                }
+            } else if w.held == code {
+                w.held = 0
+            }
         } else if opcode == 4 && w.keys != 0 {
             let _ = Xkb.update_mask(w.keys, uint(args, 1), uint(args, 2), uint(args, 3), 0, 0, uint(args, 4))
+            // XKB_STATE_MODS_EFFECTIVE is 8
+            let shift = Xkb.mod_active(w.keys, c"Shift", 8) > 0
+            let ctrl = Xkb.mod_active(w.keys, c"Control", 8) > 0
+            w.mods = (if shift { SHIFT } else { 0 }) | (if ctrl { CTRL } else { 0 })
+        } else if opcode == 5 {
+            w.rate = uint(args, 0)
+            w.delay = uint(args, 1)
         }
     } else if kind == CALLBACK {
         Wl.destroy(proxy)
@@ -320,14 +417,15 @@ fn Wayland.event(mut w: Wayland, win: u64, kind: u64, proxy: u64, opcode: u32, a
 }
 
 /// wl_registry.global: binds the three globals used here.
-fn Wayland.global(mut w: Wayland, win: u64, registry: u64, name: u32, interface: u64) needs { Wl, Sys, WlTables } {
+fn Wayland.global(mut w: Wayland, win: u64, registry: u64, name: u32, interface: u64, version: u32) needs { Wl, Sys, WlTables } {
     if Sys.strcmp(interface, c"wl_compositor") == 0 {
         w.compositor = bind(registry, name, WlTables.compositor().raw(), c"wl_compositor", 4)
     } else if Sys.strcmp(interface, c"xdg_wm_base") == 0 {
         w.wm_base = bind(registry, name, w.xdg.wm_base, c"xdg_wm_base", 1)
         listen(w.wm_base, WM_BASE, win)
     } else if Sys.strcmp(interface, c"wl_seat") == 0 && w.seat == 0 {
-        w.seat = bind(registry, name, WlTables.seat().raw(), c"wl_seat", 1)
+        // 4 has the key repeat settings, and no event beyond the ones handled here
+        w.seat = bind(registry, name, WlTables.seat().raw(), c"wl_seat", std.num.min(version, 4))
         listen(w.seat, SEAT, win)
     }
 }

@@ -1,5 +1,5 @@
 /* A virtual pointer that stays for a whole check, one command a line on stdin: `to X Y`, `down`, `up`,
- * `sleep MS`. After tools/headless.sh's marker only, so that it can never move a real pointer. */
+ * `wheel NOTCHES` (up positive), `sleep MS`. After tools/headless.sh's marker only, so that it can never move a real pointer. */
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -48,6 +48,8 @@ int main(void) {
             zwlr_virtual_pointer_v1_button(p, now(), 0x110, WL_POINTER_BUTTON_STATE_PRESSED);
         else if (!strncmp(line, "up", 2))
             zwlr_virtual_pointer_v1_button(p, now(), 0x110, WL_POINTER_BUTTON_STATE_RELEASED);
+        else if (sscanf(line, "wheel %d", &x) == 1)
+            zwlr_virtual_pointer_v1_axis(p, now(), WL_POINTER_AXIS_VERTICAL_SCROLL, wl_fixed_from_int(-15 * x));
         else if (sscanf(line, "sleep %d", &x) == 1)
             usleep(x * 1000);
         else

@@ -1,9 +1,12 @@
-/// desk [--values DIR] [--set 1-4] [--night] [--accent NAME|#rrggbb] [--no-glass] [--velvet] [--keys KEYS]
-///      [--shot FILE.png] [--stats] [--say TEXT] [--no-text], and the settings' options (cli.blood)
+/// desk [--values DIR] [--set 1-4] [--night] [--accent NAME|#rrggbb] [--no-glass] [--velvet] [--reduced]
+///      [--tilt DEG] [--look X,Y,ZOOM] [--hover ID] [--press ID] [--where ID] [--focus ID] [--keys KEYS] [--shot FILE.png] [--stats] [--say TEXT] [--no-text], and the settings' options (cli.blood)
 ///
-/// With --shot the desk is drawn offscreen into a PNG. Without it a window opens: drag a dial; 1 to 4 pick a
-/// look, N night, A the next accent, G glass, V velvet, Q close. Every picture handed to the screen prints
-/// "frame N". --no-glass and --velvet set the materials of every look, as in the Rust; --keys presses keys
+/// With --shot the desk is drawn offscreen into a PNG. Without it a window opens: drag or wheel a dial, or
+/// Tab to it and use the arrows (Shift: five steps); Enter presses a key; Space leans the view, O and L zoom (or
+/// Ctrl and the wheel), I and K lean by 5 degrees, dragging bare canvas or Ctrl and the arrows pans, Ctrl+0 is
+/// home, Esc looks straight down; 1 to 4 pick a look, N night, A the next accent, M motion, G glass, V velvet,
+/// F full screen, Q close. With --stats every picture handed to the screen prints "frame N", and a line of what
+/// changed. --no-glass and --velvet set the materials of every look, as in the Rust; --keys presses keys
 /// before anything is drawn. --say draws TEXT too, to try the lettering; --no-text draws none.
 namespace desk.app
 
@@ -15,6 +18,7 @@ struct Opts {
     own: u32
     no_glass: bool
     velvet: bool
+    reduced: bool
     keys: str
     no_text: bool
     shot: str
@@ -24,6 +28,15 @@ struct Opts {
     text: bool
     /// The settings' options, in order.
     ops: Vec<Op>
+    /// What is pointed at, held down and focused, as ../values names them ("": as it is).
+    /// Degrees of lean, and the point of the plane at the window's middle with the zoom ("X,Y,ZOOM").
+    tilt: str
+    look: str
+    /// Say where on the window this thing's middle is, and draw nothing.
+    where_is: str
+    hover: str
+    press: str
+    focus: str
     /// What is wrong with the arguments, if anything.
     bad: str
 }
@@ -43,8 +56,8 @@ fn accent_of(text: str) -> Option<(u32, u32)> {
 
 fn options(args: [str]) -> Opts {
     let o = Opts {
-        values: "../values", set: 0, night: false, accent: 0, own: 0, no_glass: false, velvet: false, keys: "", no_text: false, shot: "", stats: false
-        speed: "", say: "", text: false, ops: Vec.new(), bad: ""
+        values: "../values", set: 0, night: false, accent: 0, own: 0, no_glass: false, velvet: false, reduced: false, keys: "", no_text: false, shot: "", stats: false
+        speed: "", say: "", text: false, tilt: "", look: "", where_is: "", hover: "", press: "", focus: "", ops: Vec.new(), bad: ""
     }
     loop (i: u64 = 0) {
         if i >= args.len() { break }
@@ -61,6 +74,9 @@ fn options(args: [str]) -> Opts {
             continue(i + 1)
         } else if a == "--velvet" {
             o.velvet = true
+            continue(i + 1)
+        } else if a == "--reduced" {
+            o.reduced = true
             continue(i + 1)
         } else if a == "--no-text" {
             o.no_text = true
@@ -83,6 +99,18 @@ fn options(args: [str]) -> Opts {
                 }
                 .None => { o.bad = "--accent takes a name of the list or #rrggbb" }
             }
+        } else if a == "--tilt" {
+            o.tilt = next
+        } else if a == "--look" {
+            o.look = next
+        } else if a == "--where" {
+            o.where_is = next
+        } else if a == "--hover" {
+            o.hover = next
+        } else if a == "--press" {
+            o.press = next
+        } else if a == "--focus" {
+            o.focus = next
         } else if a == "--keys" {
             o.keys = next
         } else if a == "--shot" {
@@ -116,7 +144,19 @@ struct Page {
     text: desk.text.Type
     globals: Vec<f32>
     state: desk.scene.State
+    anim: desk.anim.Anim
     night: bool
+    drag: Drag
+    camera: desk.geom.Camera
+    /// The share of outlines in level text: 0 at rest, 1 while the view is away from it, fading back.
+    mix: f32
+    /// The view or the mix changed: what depends on them has to be built.
+    view_old: bool
+    /// Where the pointer was last, and the part of a wheel notch not yet used.
+    at: [f32; 2]
+    wheel_part: f32
+    fullscreen: bool
+    quit: bool
     w: u32
     h: u32
     solid_old: bool
@@ -147,7 +187,7 @@ fn Page.changed_materials(p: Page) -> bool {
 
 fn Page.head(p: Page) -> desk.scene.Header {
     let accent = if p.accent < desk.colour.ACCENTS { desk.colour.accent_name(p.accent) } else { "#${hex6(p.own)}" }
-    desk.scene.Header { look: p.named.clone(), changed: p.edited || p.changed_materials(), accent }
+    desk.scene.Header { look: p.named.clone(), changed: p.edited || p.changed_materials(), accent, reduced: p.anim.reduced }
 }
 
 fn hex6(v: u32) -> str {
@@ -160,12 +200,30 @@ fn hex6(v: u32) -> str {
     out
 }
 
+/// Where every moving part is now.
+fn Page.heights(mut p: Page) -> [f32; 11] {
+    let out: [f32; 11] = [0.0; 11]
+    for i in 0..desk.scene.PARTS {
+        let state = desk.scene.part_state(p.state, i)
+        let part = if i < 7 { p.look.key } else { p.look.dial }
+        out[i] = p.anim.value(i, part.height(state), state, p.look.motion)
+    }
+    out
+}
+
 /// Builds what is out of date.
 fn Page.build(mut p: Page) -> Built needs { desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, std.Unsafe } {
     let w = p.w.to_f32()
     let h = p.h.to_f32()
-    let built = Built { solid: p.solid_old, shade: p.solid_old, ink: p.solid_old || p.ink_old, globals: p.globals_old }
-    if built.solid { p.scene.solid(p.look, p.state, w, h) }
+    p.scene.view = p.camera.at
+    p.scene.mix = p.mix
+    // curves are cut finer when zoomed in, so the meshes are built again
+    if p.view_old && std.f32.max(p.camera.at.zoom, 1.0) != p.scene.mesh.detail { p.solid_old = true }
+    let built = Built { solid: p.solid_old, shade: p.solid_old || p.view_old, ink: p.solid_old || p.ink_old || p.view_old, globals: p.globals_old || p.view_old }
+    if built.solid {
+        let heights = p.heights()
+        p.scene.solid(p.look, heights, w, h)
+    }
     if built.ink {
         p.scene.ink(mut p.text, p.look, p.state, p.night, p.head())
         // the atlas ran full and was emptied while this was built: once more, onto the empty one
@@ -174,10 +232,11 @@ fn Page.build(mut p: Page) -> Built needs { desk.ffi.Hb, desk.ffi.Ft, desk.ffi.F
         if p.scene.words_moved() { built.shade = true }
     }
     if built.shade { p.scene.shade(p.look, w, h) }
-    if built.globals { desk.palette.globals(mut p.globals, p.look, p.night, desk.colour.accent(p.accent, p.own, p.night), w, h, p.scene.sheets.len()) }
+    if built.globals { desk.palette.globals(mut p.globals, p.look, p.night, desk.colour.accent(p.accent, p.own, p.night), w, h, desk.geom.view_dir(p.camera.at), p.scene.sheets.len()) }
     p.solid_old = false
     p.ink_old = false
     p.globals_old = false
+    p.view_old = false
     built
 }
 
@@ -200,6 +259,22 @@ fn Page.draw(mut p: Page, g: u64) -> bool needs { desk.ffi.Gpu, desk.ffi.Hb, des
     p.send(g)
     let c = desk.colour.theme(p.night).canvas
     desk.ffi.Gpu.draw(g, c[0], c[1], c[2]) == 1
+}
+
+/// The view --tilt and --look ask for, taken at once and drawn from outlines, as ../values does.
+fn Page.set_view(mut p: Page, tilt: str, look: str) fails { std.Malformed } {
+    if tilt.is_empty() && look.is_empty() { return }
+    let degrees: f32 = if tilt.is_empty() { 0.0 } else { std.num.parse_f32(tilt)? }
+    let to = desk.geom.View { tilt: degrees, zoom: LEAN_ZOOM, pan_x: 0.0, pan_y: 0.0 }
+    if !look.is_empty() {
+        let parts = look.split(",")
+        assert parts.len() == 3
+        to.pan_x = std.num.parse_f32(parts[0])? - (p.w / 2).to_f32()
+        to.pan_y = std.num.parse_f32(parts[1])? - (p.h / 2).to_f32()
+        to.zoom = std.num.parse_f32(parts[2])?
+    }
+    p.camera.go(to, 0.0)
+    p.mix = 1.0
 }
 
 fn shot(mut p: Page, o: Opts) needs { desk.ffi.Gpu, desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, std.Unsafe, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError, image.Error } {
@@ -254,15 +329,26 @@ fn run() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, desk.ffi.Gpu, desk.ffi.
     let .Some(s) = settings(o)? else { return }
     let p = Page {
         looks: s.looks.clone(), look: s.look.clone(), set: s.set, kept: s.kept.clone(), named: s.named.clone(), edited: s.edited, accent: s.accent, own: o.own, scene: desk.scene.Scene.new(), text: desk.text.Type.new(), globals: Vec.with_capacity(desk.palette.WORDS), state: desk.scene.State.new()
-        night: s.night, w: 1920, h: 1080, solid_old: true, ink_old: true, globals_old: true
+        anim: desk.anim.Anim.new(desk.scene.PARTS), night: s.night, drag: .Free, camera: desk.geom.camera(), mix: 0.0, view_old: false, at: [0.0, 0.0], wheel_part: 0.0, fullscreen: true, quit: false, w: 1920, h: 1080, solid_old: true, ink_old: true, globals_old: true
     }
+    p.anim.reduced = s.reduced
     p.scene.say = o.say.clone()
     p.scene.lettering = !o.no_text
-    for i in 0..o.keys.len() { p.key(o.keys.byte(i).to_u32()) }
-    if !o.speed.is_empty() {
+    for i in 0..o.keys.len() { p.key(o.keys.byte(i).to_u32(), 0) }
+    if !o.hover.is_empty() { p.state.hover = id_of(o.hover) }
+    if !o.press.is_empty() { p.state.pressed = id_of(o.press) }
+    if !o.focus.is_empty() { p.state.focus = id_of(o.focus) }
+    p.set_view(o.tilt, o.look)?
+    if !o.where_is.is_empty() {
+        let _ = p.build()
+        match p.scene.middle(id_of(o.where_is), p.w.to_f32(), p.h.to_f32(), p.camera.at) {
+            .Some(at) => { std.sys.Stdio.write_out("${std.f32.round(at.0).to_i32()} ${std.f32.round(at.1).to_i32()}\n")? }
+            .None => { std.sys.Stdio.eprintln("desk: no such thing") }
+        }
+    } else if !o.speed.is_empty() {
         speed(mut p, o)?
     } else if o.shot.is_empty() {
-        live(mut p)?
+        live(mut p, o.stats)?
     } else {
         shot(mut p, o)?
     }

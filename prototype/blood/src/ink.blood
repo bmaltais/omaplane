@@ -1,6 +1,6 @@
 /// The ink layer: painted shapes and text over the solid layer's anchors. Text is placed as ../values'
-/// page.rs places it: level text is a hinted picture per glyph on whole screen pixels, text on a leaning
-/// sheet is drawn from its outlines.
+/// page.rs places it: level text at rest is a hinted picture per glyph on whole screen pixels; text on a
+/// leaning sheet, and all text while the view is leaning or zoomed, is drawn from its outlines.
 namespace desk.scene
 
 fn Scene.push_ink(mut sc: Scene, on: On, kind: u32, quad: [f32; 4], colour: u32, extra: f32, em: [f32; 4], band: [f32; 4]) {
@@ -84,11 +84,16 @@ fn Scene.word(mut sc: Scene, on: On, from: u64, colour: u32) {
 fn Scene.glyphs(mut sc: Scene, mut ty: desk.text.Type, on: On, run: desk.text.Run, x: f32, baseline: f32, colour_in: u32) needs { desk.ffi.Ft, std.Unsafe } {
     if !sc.lettering { return }
     let colour = shaded(on, colour_in)
-    let leaning = sc.sheets[on.sheet.to_u64()].surface.angle > 0.0
+    // text on a leaning sheet is drawn from its outlines; level text from its pictures at rest, and from
+    // outlines while the view is away, with both mixed as it comes back
+    let share = if sc.sheets[on.sheet.to_u64()].surface.angle > 0.0 { 1.0 } else { sc.mix }
     // how much larger than on the plane a thing at this height is seen from straight above
     let k = desk.geom.EYE / (desk.geom.EYE - on.z)
     let cx = std.f32.floor(sc.w * 0.5)
     let cy = std.f32.floor(sc.h * 0.5)
+    // the point of the plane at the window's middle
+    let lx = cx + sc.view.pan_x
+    let ly = cy + sc.view.pan_y
     let xh = ty.xheight * TEXT
     let sy = TEXT * (std.f32.round(xh) / xh)
     let from = sc.inks.len()
@@ -96,32 +101,42 @@ fn Scene.glyphs(mut sc: Scene, mut ty: desk.text.Type, on: On, run: desk.text.Ru
         let g = ty.glyphs[i.to_u64()]
         let px = x + g.x * TEXT
         let py = baseline + g.y * TEXT
-        if leaning {
-            let c = ty.outline(g.face, g.id)
-            if c.bands == 0 { continue }
-            sc.inks.push(Ink {
-                quad: [px + c.bbox[0] * TEXT, py - c.bbox[3] * sy, px + c.bbox[2] * TEXT, py - c.bbox[1] * sy]
-                atlas: [0.0, 0.0, 0.0, 0.0], size: [0.0, 0.0, 0.0, 1.0], em: [px, py, TEXT, sy], band: c.band
-                ids: [c.start, c.bands, c.bands, 2 | (on.sheet << 8) | (sc.under << 16)]
-                clip: [-100000.0, -100000.0, 100000.0, 100000.0], misc: [on.z, on.obj.to_f32(), colour.to_f32(), 0.0]
-            })
-        } else {
+        let ink = Ink {
+            quad: [std.f32.MAX, std.f32.MAX, -std.f32.MAX, -std.f32.MAX]
+            atlas: [0.0, 0.0, 0.0, 0.0], size: [0.0, 0.0, 0.0, 0.0], em: [0.0, 0.0, 0.0, 0.0], band: [0.0, 0.0, 0.0, 0.0]
+            ids: [0, 0, 0, 0], clip: [-100000.0, -100000.0, 100000.0, 100000.0], misc: [on.z, on.obj.to_f32(), colour.to_f32(), 0.0]
+        }
+        let kind: u32 = 1
+        if share < 1.0 {
             // the pen on a quarter of a screen pixel across and on a whole row, and back onto the plane
-            let q = std.f32.round((cx + (px - cx) * k) * 4.0) * 0.25
+            let q = std.f32.round((cx + (px - lx) * k) * 4.0) * 0.25
             let column = std.f32.floor(q)
             let a = ty.slot(g.face, g.id, TEXT, ((q - column) * 4.0).to_u32())
-            if a.w == 0 { continue }
-            let row = std.f32.round(cy + (py - cy) * k)
-            let x0 = cx + (column + a.left.to_f32() - cx) / k
-            let y0 = cy + (row - a.top.to_f32() - cy) / k
-            sc.inks.push(Ink {
-                quad: [x0, y0, x0 + a.w.to_f32() / k, y0 + a.h.to_f32() / k]
-                atlas: [x0, y0, a.x.to_f32(), a.y.to_f32()], size: [a.w.to_f32(), a.h.to_f32(), k, 0.0]
-                em: [0.0, 0.0, 0.0, 0.0], band: [0.0, 0.0, 0.0, 0.0]
-                ids: [0, 0, 0, (on.sheet << 8) | (sc.under << 16)]
-                clip: [-100000.0, -100000.0, 100000.0, 100000.0], misc: [on.z, on.obj.to_f32(), colour.to_f32(), 0.0]
-            })
+            if a.w != 0 {
+                let row = std.f32.round(cy + (py - ly) * k)
+                let x0 = lx + (column + a.left.to_f32() - cx) / k
+                let y0 = ly + (row - a.top.to_f32() - cy) / k
+                ink.quad = [x0, y0, x0 + a.w.to_f32() / k, y0 + a.h.to_f32() / k]
+                ink.atlas = [x0, y0, a.x.to_f32(), a.y.to_f32()]
+                ink.size = [a.w.to_f32(), a.h.to_f32(), k, share]
+                kind = 0
+            }
         }
+        if share > 0.0 {
+            let c = ty.outline(g.face, g.id)
+            if c.bands != 0 {
+                ink.em = [px, py, TEXT, sy]
+                ink.band = c.band
+                ink.ids = [c.start, c.bands, c.bands, 0]
+                ink.size[3] = share
+                kind = if kind == 0 { 3 } else { 2 }
+                let q: [f32; 4] = [px + c.bbox[0] * TEXT, py - c.bbox[3] * sy, px + c.bbox[2] * TEXT, py - c.bbox[1] * sy]
+                ink.quad = [std.f32.min(ink.quad[0], q[0]), std.f32.min(ink.quad[1], q[1]), std.f32.max(ink.quad[2], q[2]), std.f32.max(ink.quad[3], q[3])]
+            }
+        }
+        if ink.quad[0] > ink.quad[2] { continue }
+        ink.ids[3] = kind | (on.sheet << 8) | (sc.under << 16)
+        sc.inks.push(ink)
     }
     sc.word(on, from, colour)
 }
@@ -173,10 +188,10 @@ fn Scene.icon(mut sc: Scene, k: u64, playing: bool, top: On, x: f32, y: f32, col
 }
 
 /// What the title and the key line say besides the desk itself.
-pub struct Header { look: str, changed: bool, accent: str }
+pub struct Header { look: str, changed: bool, accent: str, reduced: bool }
 
 /// The keys the window answers to.
-const KEYS: str = "1 moulded 2 keycaps 3 low 4 recessed    N night    A accent    G glass    V velvet    Q close"
+const KEYS: str = "Tab focus   arrows turn (Shift x5)   Enter press   Space lean   I K tilt   O L zoom   drag or Ctrl+arrows pan   Ctrl+0 home   1-4 look   N night   A accent   M motion   G glass   V velvet   F full screen   Q close"
 
 pub fn Scene.ink(mut sc: Scene, mut ty: desk.text.Type, look: desk.look.Look, st: State, night: bool, head: Header) needs { desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, std.Unsafe } {
     sc.inks.clear()
@@ -185,7 +200,8 @@ pub fn Scene.ink(mut sc: Scene, mut ty: desk.text.Type, look: desk.look.Look, st
     sc.under = 0
     let changed = if head.changed { " (changed)" } else { "" }
     let theme = if night { "night" } else { "day" }
-    sc.text(mut ty, sc.canvas, "${head.look}$changed   $theme   accent ${head.accent}", 700, 24.0, 22.0, desk.palette.INK)
+    let reduced = if head.reduced { "   reduced motion" } else { "" }
+    sc.text(mut ty, sc.canvas, "${head.look}$changed   $theme   accent ${head.accent}$reduced", 700, 24.0, 22.0, desk.palette.INK)
     sc.text(mut ty, sc.canvas, KEYS, 400, 400.0, 22.0, desk.palette.MUTE)
     if !sc.say.is_empty() {
         let say = sc.say.clone()
@@ -210,15 +226,15 @@ fn Scene.desk_ink(mut sc: Scene, mut ty: desk.text.Type, look: desk.look.Look, s
         let id = MUTE + k.to_u32()
         let r = key_rect(x, y, k)
         let on = key_on(st, k)
-        let pointed = state_of(st, id, on)
+        let pointed = part_state(st, k)
         let top = sc.key_tops[d * 7 + k]
         // a key with no body left (flush with the face) but a material of its own is painted
         if top.obj == 0 && look.velvet && look.key.velvet { sc.rect(top, r, look.key.radius_on(r), desk.palette.VELVET) }
         if low { sc.ring(top, r, std.f32.max(std.f32.min(radius, r.half_least()), 0.0), outline, desk.palette.OUTLINE) }
-        if pointed == ST_POINTED || (pointed == ST_PRESSED && low) {
+        if pointed == desk.anim.POINTED || (pointed == desk.anim.PRESSED && low) {
             sc.rect(top, r.grow(-2.0), std.f32.max(radius - 2.0, 0.0), desk.palette.TINT)
         }
-        let colour = if on || pointed == ST_PRESSED { desk.palette.ACCENT_TEXT } else { desk.palette.INK }
+        let colour = if on || pointed == desk.anim.PRESSED { desk.palette.ACCENT_TEXT } else { desk.palette.INK }
         if st.focus == id {
             let clear = if look.key.gap > 0.0 { look.key.gap + look.key.lip } else { look.key.fillet * 0.5 }
             sc.focus_ring(look, On { sheet: 0, z: 0.1, obj: 0 }, r, radius, look.lines.ring + look.lines.ring_gap + clear)
@@ -236,8 +252,7 @@ fn Scene.desk_ink(mut sc: Scene, mut ty: desk.text.Type, look: desk.look.Look, s
         let id = DIAL + i.to_u32()
         let mid = u0 + strip_mid(i)
         let volume = st.volume[i]
-        let muted = st.mute[i]
-        let dst = if muted { ST_DISABLED } else { state_of(st, id, false) }
+        let dst = part_state(st, 7 + i)
         let cy: f32 = 99.0
         let r = desk.geom.round(mid, cy, DIAL_R)
         let arc = DIAL_R + 7.0
@@ -246,20 +261,20 @@ fn Scene.desk_ink(mut sc: Scene, mut ty: desk.text.Type, look: desk.look.Look, s
         sc.label(mut ty, lean, name, 600, false, mid, 28.0, desk.palette.INK)
         sc.arc(bed, mid, cy, arc, 4.0, SWEEP_FROM, SWEEP_TO, desk.palette.LINE)
         if volume > 0 {
-            sc.arc(bed, mid, cy, arc, 4.0, SWEEP_FROM, angle, if dst == ST_DISABLED { desk.palette.DIM_FILL } else { desk.palette.FILL })
+            sc.arc(bed, mid, cy, arc, 4.0, SWEEP_FROM, angle, if dst == desk.anim.DISABLED { desk.palette.DIM_FILL } else { desk.palette.FILL })
         }
         let top = sc.dial_tops[d * 4 + i]
         if top.obj == 0 {
             let token = if look.velvet && look.dial.velvet { desk.palette.VELVET } else { desk.palette.RAISED }
             if token != (if lined { desk.palette.VELVET } else { desk.palette.WELL }) { sc.rect(top, r, look.dial.radius_on(r), token) }
         }
-        if dst == ST_POINTED || (dst == ST_PRESSED && low) { sc.rect(top, r.grow(-3.0), DIAL_R, desk.palette.TINT) }
+        if dst == desk.anim.POINTED || (dst == desk.anim.PRESSED && low) { sc.rect(top, r.grow(-3.0), DIAL_R, desk.palette.TINT) }
         if low { sc.ring(top, r, DIAL_R, outline, desk.palette.OUTLINE) }
         let cos = std.f32.cos(angle)
         let sin = std.f32.sin(angle)
         let near = DIAL_R * 0.35
         let far = DIAL_R - 5.0
-        sc.line(top, mid + near * cos, cy + near * sin, mid + far * cos, cy + far * sin, 3.5, if dst == ST_DISABLED { desk.palette.DISABLED } else { desk.palette.ACCENT_TEXT })
+        sc.line(top, mid + near * cos, cy + near * sin, mid + far * cos, cy + far * sin, 3.5, if dst == desk.anim.DISABLED { desk.palette.DISABLED } else { desk.palette.ACCENT_TEXT })
         // a muted dial is dim but its value stays readable
         sc.label(mut ty, bed, "$volume %", 400, true, mid, 150.0, ink_token)
         if st.focus == id {

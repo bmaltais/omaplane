@@ -1,0 +1,85 @@
+/// Movement between states, as ../values' anim.rs: a part's height goes to its target over the set's time,
+/// along the set's curve. A movement that is interrupted goes on from where it is.
+namespace desk.anim
+
+/// What a part moves in: ms at speed 100 %, the speed as a share, and the curve's two control points.
+@derive(Copy)
+pub struct Motion { press: f32, release: f32, pointed: f32, change: f32, speed: f32, curve: [f32; 4] }
+
+pub const REST: u32 = 0
+pub const POINTED: u32 = 1
+pub const PRESSED: u32 = 2
+pub const ON: u32 = 3
+pub const DISABLED: u32 = 4
+/// Not yet seen.
+const NONE: u32 = 5
+
+/// Seconds the move from one state to another takes; 0 means at once.
+pub fn Motion.seconds(m: Motion, from: u32, to: u32) -> f32 {
+    let ms = if to == PRESSED {
+        m.press
+    } else if from == PRESSED {
+        m.release
+    } else if from <= POINTED && to <= POINTED {
+        m.pointed
+    } else {
+        m.change
+    }
+    if m.speed <= 0.0 { 0.0 } else { ms / 1000.0 / m.speed }
+}
+
+fn point(a: f32, b: f32, t: f32) -> f32 { 3.0 * a * t * (1.0 - t) * (1.0 - t) + 3.0 * b * t * t * (1.0 - t) + t * t * t }
+
+/// The value at time fraction `x` of the curve through (0, 0) and (1, 1) with control points (c0, c1), (c2, c3).
+pub fn bezier(x: f32, c: [f32; 4]) -> f32 {
+    let lo: f32 = 0.0
+    let hi: f32 = 1.0
+    for _ in 0..24 {
+        let mid = (lo + hi) * 0.5
+        if point(c[0], c[2], mid) < x { lo = mid } else { hi = mid }
+    }
+    point(c[1], c[3], (lo + hi) * 0.5)
+}
+
+@derive(Copy)
+struct Tween { from: f32, to: f32, at: f32, dur: f32, state: u32 }
+
+fn Tween.value(t: Tween, now: f32, curve: [f32; 4]) -> f32 {
+    if t.dur <= 0.0 || now >= t.at + t.dur { t.to } else { t.from + (t.to - t.from) * bezier((now - t.at) / t.dur, curve) }
+}
+
+/// Every part that can move, each on its own.
+pub struct Anim {
+    all: Vec<Tween>
+    /// Seconds of movement since the start: it stands still while nothing is drawn.
+    now: f32
+    reduced: bool
+}
+
+pub fn Anim.new(parts: u64) -> Anim {
+    let all: Vec<Tween> = Vec.with_capacity(parts)
+    for _ in 0..parts { all.push(Tween { from: 0.0, to: 0.0, at: 0.0, dur: 0.0, state: NONE }) }
+    Anim { all, now: 0.0, reduced: false }
+}
+
+/// Where part `i` is now, on its way to `target`. A new state moves there in that state's time; a new target in
+/// the same state (another look) is taken at once.
+pub fn Anim.value(mut a: Anim, i: u64, target: f32, state: u32, m: Motion) -> f32 {
+    let now = a.now
+    let t = a.all[i]
+    if t.state == NONE || (t.state == state && t.to != target) {
+        a.all[i] = Tween { from: target, to: target, at: now, dur: 0.0, state }
+    } else if t.state != state {
+        let from = t.value(now, m.curve)
+        let dur = if a.reduced || std.f32.abs(from - target) < 0.001 { 0.0 } else { m.seconds(t.state, state) }
+        a.all[i] = Tween { from, to: target, at: now, dur, state }
+    }
+    a.all[i].value(now, m.curve)
+}
+
+pub fn Anim.moving(a: Anim) -> bool {
+    for t in a.all {
+        if t.dur > 0.0 && a.now < t.at + t.dur { return true }
+    }
+    false
+}

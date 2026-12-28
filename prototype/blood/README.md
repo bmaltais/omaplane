@@ -38,13 +38,15 @@ build/desk --shot desk.png [OPTIONS]                              # offscreen
 tools/validate.sh build/desk --shot desk.png                       # with the Vulkan validation layer
 tools/headless.sh build/desk                                       # the window, in a hidden sway only
 ~/.local/share/omaplane-blood/blood/blood test                     # the Wayland and Vulkan declarations against C
+tools/check.sh                                                     # everything, about 35 s (needs ../values built)
 RUST=/path/to/values-proto tools/compare.sh                        # against the Rust pictures
-RUST=/path/to/values-proto tools/alive.sh                          # switching, memory, drag, rest, resize, close
+tools/alive.sh                                                     # the window, by injected keys and pointer
 tools/speed.sh                                                     # Rust against Blood, about six minutes
 ```
 
 Options, for the window and offscreen: `--set 1-4` (the look), `--night`, `--accent NAME|#rrggbb`, `--no-glass`,
-`--velvet`, `--keys KEYS` (presses them first), `--no-text`, `--say TEXT`, `--stats`.
+`--velvet`, `--reduced`, `--keys KEYS` (presses them first), `--no-text`, `--say TEXT`, `--stats`; as `../values`:
+`--tilt DEG`, `--look X,Y,ZOOM`, `--hover ID`, `--press ID`, `--focus ID`; and `--where ID`.
 
 The settings have no panel yet; these try them (`src/cli.blood` lists them all), taken in the order written:
 
@@ -55,8 +57,11 @@ build/desk --preset Mine --shot desk.png
 RUST=/path/to/values-proto tools/settings.sh             # all of it against the Rust, about 15 s
 ```
 
-In the window: drag a dial; `1` moulded, `2` keycaps, `3` low, `4` recessed, `N` night, `A` the next accent, `G`
-glass, `V` velvet, `Q` close. Each picture handed to the screen prints `frame N`.
+In the window: drag a dial or turn the wheel on it; `Tab`, `Shift+Tab`, arrows (`Shift`: 5 steps), `Enter`;
+`Space` lean, `I` `K` tilt, `O` `L` or `Ctrl` and the wheel zoom, drag bare canvas or `Ctrl` and arrows to pan,
+`Ctrl+0` home, `Esc` straight down; `1` to `4` look, `N` night, `A` accent, `M` reduced motion, `G` glass, `V`
+velvet, `F` full screen, `Q` close. With `--stats` each picture handed to the screen prints `frame N` and what
+changed.
 
 ## Layout
 
@@ -68,13 +73,15 @@ glass, `V` velvet, `Q` close. Each picture handed to the screen prints `frame N`
 | `src/editor.blood` | the settings as you have them: `edit`, drags, undo, put back, compare, habits |
 | `src/cli.blood` | those from the command line, until there is a panel |
 | `tools/settings.sh`, `settings-oracle.rs` | the settings held against the Rust's own source |
+| `src/anim.blood` | movement between states |
+| `src/input.blood`, `live.blood` | keys and pointer; the window's loop |
 | `src/colour.blood`, `palette.blood` | theme colours and accents (OKLCH); the uniform block |
 | `src/geom.blood`, `mesh.blood` | camera and sheets; rounded profiles swept into vertices |
 | `src/scene.blood` | the solid layer: mesh, elements, tiles, hit areas, and where ink goes |
 | `src/ink.blood` | the ink layer: painted shapes and text |
 | `src/font.blood`, `atlas.blood`, `curves.blood` | faces and shaping; small level text as bitmaps; leaning text as outlines |
 | `src/clib.blood` | HarfBuzz, FreeType and fontconfig, called directly |
-| `src/main.blood`, `live.blood` | pictures; the window and its input |
+| `src/main.blood` | options, the layers and what each needs sent again; offscreen pictures |
 | `src/speed.blood`, `../values/src/bench.rs` | the speed test's frame loop, the same in both (`tools/speed.py` runs them) |
 | `src/gpu.blood`, `vk.blood` | the only way to the graphics card: the `Gpu` calls, straight on Vulkan |
 | `src/gpu_tests.blood` | the Vulkan structures against the headers |

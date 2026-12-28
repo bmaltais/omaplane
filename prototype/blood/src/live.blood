@@ -1,107 +1,41 @@
-/// The window: sleeps until something happens, redraws only what an event changed.
+/// The window: sleeps until something happens, redraws only what an event changed, and goes on drawing only
+/// while something moves.
 namespace desk.app
 
-/// A dial held: which, the pointer's last angle round it, how far it has been turned since, the value then.
-@derive(Copy)
-struct Turn { dial: u64, last: f32, turned: f32, from: i32 }
+/// Meters of the desk move at this rate while it plays.
+const METER_HZ: f32 = 30.0
 
-fn Page.press(mut p: Page, x: f32, y: f32, mut turn: Option<Turn>) {
-    let id = p.scene.hit(x, y, p.w.to_f32(), p.h.to_f32())
-    if id == desk.scene.NONE { return }
-    p.state.focus = id
-    p.state.pressed = id
-    if id >= desk.scene.DIAL && id < desk.scene.LINING {
-        let dial = (id - desk.scene.DIAL).to_u64()
-        if p.scene.round_dial(id, x, y, p.w.to_f32(), p.h.to_f32()) is .Some(a) {
-            turn = .Some(Turn { dial, last: a, turned: 0.0, from: p.state.volume[dial] })
-        }
-    }
+fn wait_ms(until: u64) -> i32 {
+    if until == 0 { return -1 }
+    let now = std.perf.now_ns()
+    if now >= until { 0 } else { ((until - now + 999999) / 1000000).to_i32() }
 }
 
-fn Page.moved(mut p: Page, x: f32, y: f32, mut turn: Option<Turn>) {
-    let w = p.w.to_f32()
-    let h = p.h.to_f32()
-    if turn is .Some(t) {
-        let id = desk.scene.DIAL + t.dial.to_u32()
-        if p.scene.round_dial(id, x, y, w, h) is .Some(now) {
-            let pi = std.f32.PI
-            let step = std.f32.rem_euclid(now - t.last + pi, std.f32.TAU) - pi
-            let per = 1.5 * pi / 100.0
-            // never more than the dial's ends, so that turning back answers at once
-            let turned = std.f32.clamp(t.turned + step, -t.from.to_f32() * per, (100 - t.from).to_f32() * per)
-            p.state.volume[t.dial] = t.from + std.f32.round(turned / per).to_i32()
-            turn = .Some(Turn { dial: t.dial, last: now, turned, from: t.from })
-        }
-    } else {
-        p.state.hover = p.scene.hit(x, y, w, h)
-    }
-}
-
-fn Page.release(mut p: Page, x: f32, y: f32, mut turn: Option<Turn>) {
-    let id = p.state.pressed
-    let held = turn.is_some()
-    turn = .None
-    p.state.pressed = desk.scene.NONE
-    if held || id == desk.scene.NONE || p.scene.hit(x, y, p.w.to_f32(), p.h.to_f32()) != id { return }
-    if id >= desk.scene.MUTE && id < desk.scene.KEY {
-        let i = (id - desk.scene.MUTE).to_u64()
-        p.state.mute[i] = !p.state.mute[i]
-    } else if id == desk.scene.KEY + 1 {
-        p.state.playing = !p.state.playing
-    }
-}
-
-/// A key, as the character it types: 1 to 4 a look, N night, A the next accent, G glass, V velvet. True if
-/// the picture changes.
-fn Page.key(mut p: Page, key: u32) -> bool {
-    let c = if key >= 65 && key <= 90 { key + 32 } else { key }
-    if c >= 49 && c <= 52 {
-        p.pick((c - 49).to_u64())
-    } else if c == 110 {
-        p.night = !p.night
-        p.globals_old = true
-        p.ink_old = true
-    } else if c == 97 {
-        p.accent = if p.accent + 1 < desk.colour.ACCENTS { p.accent + 1 } else { 0 }
-        p.globals_old = true
-        p.ink_old = true
-    } else if c == 103 {
-        p.look.glass = !p.look.glass
-        p.solid_old = true
-    } else if c == 118 {
-        p.look.velvet = !p.look.velvet
-        p.solid_old = true
-        p.ink_old = true
-    } else {
-        return false
-    }
-    true
-}
-
-/// Marks the layers that `was` no longer describes.
-fn Page.changed(mut p: Page, was: desk.scene.State) -> bool {
-    let now = p.state
-    let heights = now.hover != was.hover || now.pressed != was.pressed || now.playing != was.playing || now.mute != was.mute
-    let values = now.focus != was.focus || now.volume != was.volume
-    if heights { p.solid_old = true }
-    if values { p.ink_old = true }
-    heights || values
-}
-
-fn live(mut p: Page) needs { desk.ffi.Gpu, desk.ffi.Win, desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, std.Unsafe, std.sys.Stdio } fails { std.sys.IoError } {
+fn live(mut p: Page, stats: bool) needs { desk.ffi.Gpu, desk.ffi.Win, desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, std.Unsafe, std.sys.Stdio } fails { std.sys.IoError } {
     let win = desk.ffi.Win.open(p.w, p.h)
     if win == 0 {
         std.sys.Stdio.eprintln("no Wayland compositor")
         return
     }
     let g: u64 = 0
-    let turn: Option<Turn> = .None
+    // what the program holds differs from what was drawn last (--stats says what, for the checks)
+    let said: str = ""
+    let fullscreen = true
     let dirty = false
     let waiting = false
     let frames: u64 = 0
-    let ev = desk.ffi.Event { kind: 0, key: 0, x: 0.0, y: 0.0 }
+    // when the last picture of a movement was drawn (0: at rest), and when the meters next move
+    let last: u64 = 0
+    let meters: u64 = 0
+    let ev = desk.ffi.Event { kind: 0, key: 0, mods: 0, x: 0.0, y: 0.0 }
     while true {
-        desk.ffi.Win.next(win, mut ev)
+        desk.ffi.Win.next(win, wait_ms(meters), mut ev)
+        if meters != 0 && std.perf.now_ns() >= meters {
+            p.state.clock += 1.0 / METER_HZ
+            p.ink_old = true
+            dirty = true
+            meters = 0
+        }
         let was = p.state
         let kind = ev.kind
         if kind == desk.ffi.CLOSE {
@@ -123,27 +57,61 @@ fn live(mut p: Page) needs { desk.ffi.Gpu, desk.ffi.Win, desk.ffi.Hb, desk.ffi.F
         } else if kind == desk.ffi.FRAME {
             waiting = false
         } else if kind == desk.ffi.MOTION {
-            p.moved(ev.x, ev.y, mut turn)
+            p.moved(ev.x, ev.y)
         } else if kind == desk.ffi.DOWN {
-            p.press(ev.x, ev.y, mut turn)
+            p.press(ev.x, ev.y)
         } else if kind == desk.ffi.UP {
-            p.release(ev.x, ev.y, mut turn)
+            p.release(ev.x, ev.y)
         } else if kind == desk.ffi.LEAVE {
-            p.state.hover = desk.scene.NONE
+            p.leave()
+        } else if kind == desk.ffi.WHEEL {
+            p.wheel(ev.y, ev.mods)
         } else if kind == desk.ffi.KEY {
-            if ev.key == 113 || ev.key == 81 { break }
-            if p.key(ev.key) { dirty = true }
+            p.key(ev.key, ev.mods)
+            if p.quit { break }
         }
-        if p.changed(was) { dirty = true }
+        if p.fullscreen != fullscreen {
+            fullscreen = p.fullscreen
+            desk.ffi.Win.fullscreen(win, fullscreen)
+        }
+        if p.changed(was) || p.stale() { dirty = true }
+        // the meters move only while it plays
+        if !p.state.playing {
+            meters = 0
+        } else if meters == 0 {
+            meters = std.perf.now_ns() + (1000000000.0 / METER_HZ).to_u64()
+        }
         if dirty && !waiting && g != 0 {
+            let now = std.perf.now_ns()
+            // the first picture of a movement counts as one screen frame, a late one as no more than 50 ms
+            let dt = if last == 0 { 1.0 / 60.0 } else { std.f32.min((now - last).to_f32() / 1000000000.0, 0.05) }
+            p.step(dt)
             desk.ffi.Win.frame(win)
             if p.draw(g) {
                 frames += 1
-                std.sys.Stdio.write_out("frame $frames\n")?
-                dirty = false
                 waiting = true
+                if stats {
+                    std.sys.Stdio.write_out("frame $frames\n")?
+                    let now_said = p.line()
+                    if now_said != said {
+                        said = now_said
+                        std.sys.Stdio.write_out("state: $said\n")?
+                    }
+                }
+                // while something moves the next picture is due, built anew; else nothing more is drawn
+                dirty = p.moving()
+                if p.anim.moving() { p.solid_old = true }
+                last = if dirty { now } else { 0 }
             }
         }
     }
     if g != 0 { desk.ffi.Gpu.close(g) }
+}
+
+/// What the program holds, on one line, for the checks.
+fn Page.line(p: Page) -> str {
+    let s = p.state
+    let v = s.volume
+    let m = s.mute
+    "focus ${name_of(s.focus)} hover ${name_of(s.hover)} pressed ${name_of(s.pressed)} volume ${v[0]},${v[1]},${v[2]},${v[3]} mute ${m[0]},${m[1]},${m[2]},${m[3]} playing ${s.playing} reduced ${p.anim.reduced} look ${desk.look.name(p.set)} night ${p.night} fullscreen ${p.fullscreen} tilt ${p.camera.to.tilt} zoom ${p.camera.to.zoom} pan ${p.camera.to.pan_x},${p.camera.to.pan_y}"
 }
