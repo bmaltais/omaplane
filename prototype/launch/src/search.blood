@@ -1,0 +1,182 @@
+/// Which app the typed letters mean. How well the text fits gives the class; how often and how lately the
+/// app was started adds to it; what was last chosen for the same letters goes first.
+namespace launch
+
+/// The classes, best first. A boost is under 35, so use can lift an app over a slightly better fit, never a
+/// middle or slip match over the start of a word.
+pub const EXACT: u32 = 100
+pub const WHOLE_WORD: u32 = 95
+pub const NAME_START: u32 = 90
+/// The start of a later word of the name, or initials.
+pub const WORD: u32 = 80
+/// The start of a word of the generic name, the keywords, the command or the ID.
+pub const OTHER: u32 = 60
+pub const MIDDLE: u32 = 40
+pub const OTHER_MIDDLE: u32 = 30
+pub const SLIP: u32 = 20
+pub const OTHER_SLIP: u32 = 10
+/// An action ranks just under its application for the same fit.
+const ACTION: u32 = 5
+
+/// One name of an app, ready to be matched.
+pub struct Name {
+    /// The words run together.
+    all: Vec<u32>
+    /// Where a word parted by space or punctuation ends in `all`.
+    ends: Vec<u64>
+    /// The words, capitals inside a word parting them too.
+    words: Vec<Vec<u32>>
+}
+
+pub struct Key {
+    names: Vec<Name>
+    /// An action's application.
+    context: Vec<Name>
+    /// Words and whole fields of generic name, keywords, command and ID.
+    others: Vec<Vec<u32>>
+    action: bool
+}
+
+fn name_of(s: str) -> Name {
+    let ends: Vec<u64> = []
+    let n: u64 = 0
+    for w in words(s, false) {
+        n += w.len()
+        ends.push(n)
+    }
+    let parted = words(s, true)
+    Name { all: squash(parted), ends: move ends, words: move parted }
+}
+
+fn add_field(mut others: Vec<Vec<u32>>, s: str) {
+    let parted = words(s, true)
+    if parted.len() > 1 { others.push(squash(parted)) }
+    for w in move parted { others.push(move w) }
+}
+
+/// The name of the program a command line runs, past `env` and its settings.
+pub fn command_of(e: Exec) -> str {
+    for a in e.args {
+        let s: str = ""
+        for seg in a.segs { s.push(seg.text) }
+        let parts = std.text.split(s, "/")
+        if parts.is_empty() { continue }
+        let base: str = parts[parts.len() - 1].clone()
+        if base == "env" || s.contains("=") || s.starts_with("-") { continue }
+        return base
+    }
+    ""
+}
+
+pub fn key_of(a: App) -> Key {
+    let names: Vec<Name> = [name_of(a.name)]
+    if !a.plain_name.is_empty() { names.push(name_of(a.plain_name)) }
+    let action = !a.app_name.is_empty()
+    let context: Vec<Name> = []
+    let others: Vec<Vec<u32>> = []
+    if action {
+        context.push(name_of(a.app_name))
+    } else {
+        add_field(mut others, a.generic)
+        for k in a.keywords { add_field(mut others, k) }
+        add_field(mut others, command_of(a.exec))
+        let parts = std.text.split(a.id, ".")
+        if parts.len() > 1 { add_field(mut others, parts[parts.len() - 2]) }
+    }
+    Key { names: move names, context: move context, others: move others, action }
+}
+
+/// Can `t` from `ti` on be cut into starts of the words from `wi` on, one after the other?
+fn initials(t: [u32], ti: u64, ws: [Vec<u32>], wi: u64) -> bool {
+    if wi >= ws.len() { return false }
+    let n: u64 = 0
+    while n < ws[wi].len() && ti + n < t.len() && ws[wi][n] == t[ti + n] {
+        n += 1
+        if ti + n == t.len() || initials(t, ti + n, ws, wi + 1) { return true }
+    }
+    false
+}
+
+/// One slip between `t` and the start of `text` at `at`. The first letter has to be right (or swapped with
+/// the second), and three letters allow only a swap.
+fn slips(t: [u32], text: [u32], at: u64) -> bool {
+    if t.len() < 3 || at >= text.len() { return false }
+    let left: u64 = text.len() - at
+    for n in (t.len() - 1)..=(t.len() + 1) {
+        if n > left { break }
+        let part = text[at..(at + n)]
+        let swapped = n == t.len() && part[0] == t[1] && part[1] == t[0]
+        if !swapped && part[0] != t[0] { continue }
+        if t.len() == 3 && !swapped && !(n == 3 && part[1] == t[2] && part[2] == t[1]) { continue }
+        if one_slip(t, part) { return true }
+    }
+    false
+}
+
+/// How well `t` fits one name; 0 for not at all.
+fn fit_name(t: [u32], n: Name) -> u32 {
+    if t.is_empty() || n.all.is_empty() { return 0u32 }
+    if at_is(n.all, 0, t) {
+        if t.len() == n.all.len() { return EXACT }
+        return if n.ends.contains(t.len()) { WHOLE_WORD } else { NAME_START }
+    }
+    let at: u64 = 0
+    for i in 0..n.words.len() {
+        if i > 0 && at_is(n.all, at, t) { return WORD }
+        if t.len() >= 2 && initials(t, 0, n.words, i) { return WORD }
+        at += n.words[i].len()
+    }
+    if t.len() >= 2 && contains(n.all, t) { return MIDDLE }
+    let from: u64 = 0
+    for w in n.words {
+        if slips(t, n.all, from) { return SLIP }
+        from += w.len()
+    }
+    0u32
+}
+
+fn fit_others(t: [u32], others: [Vec<u32>]) -> u32 {
+    let best: u32 = 0
+    for w in others {
+        if at_is(w, 0, t) { return OTHER }
+        if t.len() >= 3 && contains(w, t) { best = std.num.max(best, OTHER_MIDDLE) }
+        else if t.len() >= 4 && slips(t, w, 0) { best = std.num.max(best, OTHER_SLIP) }
+    }
+    best
+}
+
+fn fit_word(t: [u32], k: Key) -> u32 {
+    let best: u32 = 0
+    for n in k.names { best = std.num.max(best, fit_name(t, n)) }
+    if k.action && best > ACTION { best -= ACTION }
+    for n in k.context {
+        let c = std.num.min(fit_name(t, n), OTHER)
+        if c > ACTION { best = std.num.max(best, c - ACTION) }
+    }
+    std.num.max(best, fit_others(t, k.others))
+}
+
+/// The class of the query for an app: the whole of it against the name, or every word of it somewhere.
+pub fn fit(query: [Vec<u32>], k: Key) -> u32 {
+    if query.is_empty() { return 0u32 }
+    let whole = squash(query)
+    let best: u32 = 0
+    for n in k.names { best = std.num.max(best, fit_name(whole, n)) }
+    if k.action && best > ACTION { best -= ACTION }
+    if query.len() == 1 { return std.num.max(best, fit_word(whole, k)) }
+    let least: u32 = EXACT
+    for t in query { least = std.num.min(least, fit_word(t, k)) }
+    std.num.max(best, least)
+}
+
+/// The query as it is matched and remembered: folded words parted by one space.
+pub fn query_words(query: str) -> Vec<Vec<u32>> { words(query, false) }
+
+pub fn query_text(query: str) -> str {
+    let out: str = ""
+    for w in query_words(query) {
+        if !out.is_empty() { out.push(" ") }
+        for c in w { std.text.push_char(mut out, std.text.Char(c)) }
+    }
+    out
+}

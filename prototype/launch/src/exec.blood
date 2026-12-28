@@ -1,0 +1,218 @@
+/// The `Exec` key to a list of arguments (Desktop Entry Specification, "The Exec key"). No shell is ever
+/// involved. The value given here has had the string escapes undone already.
+///
+/// Where files in the wild break the specification, they are read as GLib reads them: a reserved character
+/// left unquoted stands for itself, quotes may open within an argument, a backslash outside quotes takes the
+/// next character as it is, and a `'...'` argument is taken whole.
+namespace launch
+
+/// A run of one argument, quoted or not: field codes count only outside quotes.
+pub struct Seg { text: str, quoted: bool }
+
+pub struct Arg { segs: Vec<Seg> }
+
+pub struct Exec {
+    args: Vec<Arg>
+    /// Why the command line must not be run; "" when it may.
+    bad: str
+}
+
+/// What the field codes stand for.
+pub struct Fields {
+    name: str = ""
+    icon: str = ""
+    /// The desktop file.
+    file: str = ""
+    /// Files or addresses to open.
+    targets: Vec<str> = []
+}
+
+fn refused(why: str) -> Exec { Exec { args: [], bad: why.clone() } }
+
+fn blank(c: u32) -> bool { c == ' ' || c == '\t' || c == '\n' }
+
+/// The closing quote of a `'...'` argument that starts at `from - 1`: one that ends the argument.
+fn single_end(cs: [u32], from: u64) -> Option<u64> {
+    for i in from..cs.len() {
+        if cs[i] == '\'' && (i + 1 == cs.len() || blank(cs[i + 1])) { return .Some(i) }
+    }
+    .None
+}
+
+fn flush(mut segs: Vec<Seg>, mut plain: str) {
+    if !plain.is_empty() {
+        segs.push(Seg { text: move plain, quoted: false })
+        plain = ""
+    }
+}
+
+/// Cuts the command line into arguments, and checks what the specification forbids.
+pub fn exec_parse(value: str) -> Exec {
+    let cs: Vec<u32> = []
+    for c in value.chars() { cs.push(c | 0u32) }
+    let args: Vec<Arg> = []
+    let segs: Vec<Seg> = []
+    let plain: str = ""
+    let i: u64 = 0
+    while i < cs.len() {
+        let c: u32 = cs[i]
+        if blank(c) {
+            flush(mut segs, mut plain)
+            if !segs.is_empty() {
+                args.push(Arg { segs: move segs })
+                segs = []
+            }
+        } else if c == '"' {
+            flush(mut segs, mut plain)
+            let q: str = ""
+            let closed = false
+            i += 1
+            while i < cs.len() {
+                if cs[i] == '"' {
+                    closed = true
+                    break
+                }
+                if cs[i] == '\\' && i + 1 < cs.len() && (cs[i + 1] == '"' || cs[i + 1] == '`' || cs[i + 1] == '$' || cs[i + 1] == '\\') {
+                    i += 1
+                }
+                std.text.push_char(mut q, std.text.Char(cs[i]))
+                i += 1
+            }
+            if !closed { return refused("a quote is not closed") }
+            segs.push(Seg { text: move q, quoted: true })
+        } else if c == '\'' && plain.is_empty() && segs.is_empty() && single_end(cs, i + 1) is .Some(end) {
+            let q: str = ""
+            for j in (i + 1)..end { std.text.push_char(mut q, std.text.Char(cs[j])) }
+            segs.push(Seg { text: move q, quoted: true })
+            i = end
+        } else if c == '\\' && i + 1 < cs.len() {
+            i += 1
+            std.text.push_char(mut plain, std.text.Char(cs[i]))
+        } else {
+            std.text.push_char(mut plain, std.text.Char(c))
+        }
+        i += 1
+    }
+    flush(mut segs, mut plain)
+    if !segs.is_empty() { args.push(Arg { segs: move segs }) }
+    checked(move args)
+}
+
+/// An argument that is one field code and nothing else, quoted or not.
+fn lone_code(a: Arg) -> Option<u8> {
+    if a.segs.len() != 1 { return .None }
+    let t: str = a.segs[0].text.clone()
+    if t.len() == 2 && t.byte(0) == '%' && t.byte(1) != '%' { .Some(t.byte(1)) } else { .None }
+}
+
+fn known(code: u8) -> bool {
+    code == 'f' || code == 'F' || code == 'u' || code == 'U' || code == 'i' || code == 'c' || code == 'k' || dropped(code)
+}
+
+/// The deprecated codes, removed and ignored.
+fn dropped(code: u8) -> bool { code == 'd' || code == 'D' || code == 'n' || code == 'N' || code == 'v' || code == 'm' }
+
+fn checked(move args: Vec<Arg>) -> Exec {
+    if args.is_empty() { return refused("the command line is empty") }
+    let files: u64 = 0
+    for a in args {
+        if lone_code(a) is .Some(code) {
+            if !known(code) { return refused("unknown field code %${code_text(code)}") }
+            if code == 'f' || code == 'F' || code == 'u' || code == 'U' { files += 1 }
+            continue
+        }
+        for s in a.segs {
+            if s.quoted { continue }
+            let j: u64 = 0
+            while j < s.text.len() {
+                if s.text.byte(j) == '%' {
+                    if j + 1 >= s.text.len() { return refused("a lone % at the end of an argument") }
+                    let code: u8 = s.text.byte(j + 1)
+                    if code != '%' {
+                        if !known(code) { return refused("unknown field code %${code_text(code)}") }
+                        if code == 'F' || code == 'U' || code == 'i' { return refused("%${code_text(code)} must be an argument on its own") }
+                        if code == 'f' || code == 'u' { files += 1 }
+                    }
+                    j += 1
+                }
+                j += 1
+            }
+        }
+    }
+    if files > 1 { return refused("more than one of %f %F %u %U") }
+    let program: str = ""
+    for s in args[0].segs { program.push(s.text) }
+    if program.is_empty() { return refused("no program") }
+    if program.contains("=") { return refused("the program's name has a '='") }
+    if lone_code(args[0]) is .Some(_) { return refused("the program is a field code") }
+    Exec { args: move args, bad: "" }
+}
+
+fn code_text(code: u8) -> str {
+    let s: str = ""
+    std.text.push_char(mut s, std.text.Char(code.to_u32()))
+    s
+}
+
+/// The program as written, before PATH is looked at.
+pub fn Exec.program(e: Exec) -> str {
+    let out: str = ""
+    if !e.args.is_empty() {
+        for s in e.args[0].segs { out.push(s.text) }
+    }
+    out
+}
+
+/// The arguments with the field codes expanded, once each.
+pub fn Exec.expand(e: Exec, f: Fields) -> Vec<str> {
+    let out: Vec<str> = []
+    for a in e.args {
+        if lone_code(a) is .Some(code) {
+            if code == 'i' {
+                if !f.icon.is_empty() {
+                    out.push("--icon")
+                    out.push(f.icon.clone())
+                }
+            } else if code == 'F' || code == 'U' {
+                for t in f.targets { out.push(t.clone()) }
+            } else if code == 'f' || code == 'u' {
+                if !f.targets.is_empty() { out.push(f.targets[0].clone()) }
+            } else if code == 'c' {
+                out.push(f.name.clone())
+            } else if code == 'k' {
+                if !f.file.is_empty() { out.push(f.file.clone()) }
+            }
+            continue
+        }
+        let word: str = ""
+        let coded = false
+        let literal = false
+        for s in a.segs {
+            if s.quoted { literal = true }
+            let j: u64 = 0
+            let run: u64 = 0
+            while j + 1 < s.text.len() {
+                if s.text.byte(j) != '%' || (s.quoted && s.text.byte(j + 1) != '%') {
+                    j += 1
+                    continue
+                }
+                word.push(s.text[run..j])
+                let code: u8 = s.text.byte(j + 1)
+                if code == '%' {
+                    word.push("%")
+                    literal = true
+                } else {
+                    coded = true
+                    if code == 'c' { word.push(f.name) }
+                    else if code == 'k' { word.push(f.file) }
+                    else if (code == 'f' || code == 'u') && !f.targets.is_empty() { word.push(f.targets[0]) }
+                }
+                j += 2
+                run = j
+            }
+            word.push(s.text[run..s.text.len()])
+        }
+        if !(word.is_empty() && coded && !literal) { out.push(move word) }
+    }
+    out
+}
