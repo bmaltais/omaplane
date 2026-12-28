@@ -3,14 +3,20 @@
 ## Where it stands
 
 - Steps 1 (text), 2 (looks) and 3 (movement, keyboard, lean and zoom) of `PLAN.md` are done.
-- `tools/check.sh`: everything by one command, about 35 s: tests, check, lint, `compare.sh` and `alive.sh`.
-- `tools/compare.sh` (26 cases against the Rust at 1920x1080: looks, accents, materials, pointed, pressed, focused,
+- The board (`B`, `--view board`) is drawn with every part and state, and its live parts work by pointer and keys.
+  A page is a list of `Part`s; the desk uses the same ones. The values are the program's (`Model`); hover, press,
+  focus, camera and size are one view's (`Seat`, `Viewer`), so several windows could show one scene.
+- `tools/check.sh`: everything by one command, about a minute: tests, check, lint, `compare.sh` and `alive.sh`.
+- `tools/compare.sh`, board (18 cases): without lettering at most 1 of 255 (one pixel 3 to 11 apart in the velvet
+  and Keycaps cases). With lettering, at rest, labels differ as on the desk (a few hundred pixels more than 1 apart).
+  The sample "focused" tab's ring is masked: the Rust's stays where an unlifted tab would be.
+- `tools/compare.sh` (26 desk cases against the Rust at 1920x1080: looks, accents, materials, pointed, pressed, focused,
   leaning 32° and -20°, zoom 50, 150 and 300 %): without lettering at most 1 of 255 apart (2 at 300 %). With
   lettering the lean and zoom pictures are 1 to 2 apart (all outlines); at rest up to 32 pixels are more than 2
   apart, in the dot of "i" and the title line. The line of keys is left out: the programs name different keys.
-- `tools/alive.sh` (injected keys and pointer, five hidden sways side by side): every key, hits and drags at rest,
+- `tools/alive.sh` (injected keys and pointer, seven hidden sways side by side): every key, hits and drags at rest,
   leaning, zoomed and panned, window pictures equal to the offscreen ones, no frame and no CPU tick once settled,
-  memory steady, another size, close.
+  memory steady, another size, close; on the board each kind of part by pointer and by keys, and text editing.
 - Movement cannot be compared as pictures (the Rust cannot be stopped at a time): the curve, the times and an
   interrupted movement are tested against the Rust's numbers (`src/anim_tests.blood`).
 
@@ -30,6 +36,9 @@
 The Rust's element kind of lettering is 8 since 64b0520 (6 was both lettering and the leaning desk's solid);
 `src/scene.blood` follows.
 
+Board, beyond the Rust: menu items show a focus ring; the live field's text starts at the left, scrolls, and has a
+selection; `B` switches (the Rust's `b`), `N` stays night.
+
 ## What is carried over, rewritten, left out
 
 - Untouched: the four WGSL files and the four set files, read from `../values` at run time.
@@ -38,7 +47,9 @@ The Rust's element kind of lettering is 8 since 64b0520 (6 was both lettering an
   from. The numbers of parts the desk lacks (switch, slider, menu...) and of movement are read and not kept.
 - Picking a look sets its own materials again, as in the Rust; after G or V the title says `(changed)`.
   `--no-glass` and `--velvet` are not changes, as there.
-- Left out: settings and board views, the tuner, your own presets (key 5), undo, X (put back).
+- Left out: settings, the tuner, your own presets (key 5), undo, X (put back). On the board: the cards and menus
+  only as drawn (a press chooses a menu item; nothing opens or closes); the system clipboard, input methods and
+  dead keys in the field; a held key repeats, double click and `Ctrl` with arrows by words are not there.
 - Only the parts that move are tweened (`src/anim.blood`); the solid layer is rebuilt each frame of a movement,
   a lean rebuilds tiles and globals, a zoom past 100 % also the meshes (finer curves).
 - Design, not translation (these would help the Rust too): two layers, so a drag rebuilds and sends only

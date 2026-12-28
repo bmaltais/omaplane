@@ -1,8 +1,8 @@
 # The mixing desk in Blood
 
 A first try at [Blood](https://github.com/anomalyco/blood) 0.0.25 (see `BRIEF.md`; findings in `NOTES.md`).
-It draws the mixing desk of `../values` in its four looks, with that folder's WGSL (built in) and set files (read
-at run time).
+It draws the mixing desk of `../values` and the board of every part in every state (`B`, or `--view board`) in the
+four looks, with that folder's WGSL (built in) and set files (read at run time).
 
 ## Repeat
 
@@ -38,20 +38,21 @@ build/desk --shot desk.png [OPTIONS]                              # offscreen
 tools/validate.sh build/desk --shot desk.png                       # with the Vulkan validation layer
 tools/headless.sh build/desk                                       # the window, in a hidden sway only
 ~/.local/share/omaplane-blood/blood/blood test                     # the Wayland and Vulkan declarations against C
-tools/check.sh                                                     # everything, about 35 s (needs ../values built)
+tools/check.sh                                                     # everything, about a minute (needs ../values built)
 RUST=/path/to/values-proto tools/compare.sh                        # against the Rust pictures
 tools/alive.sh                                                     # the window, by injected keys and pointer
 tools/speed.sh                                                     # Rust against Blood, about six minutes
 ```
 
-Options, for the window and offscreen: `--set 1-4` (the look), `--night`, `--accent NAME|#rrggbb`, `--no-glass`,
+Options, for the window and offscreen: `--view desk|board`, `--set 1-4` (the look), `--night`, `--accent NAME|#rrggbb`, `--no-glass`,
 `--velvet`, `--reduced`, `--keys KEYS` (presses them first), `--no-text`, `--say TEXT`, `--stats`; as `../values`:
 `--tilt DEG`, `--look X,Y,ZOOM`, `--hover ID`, `--press ID`, `--focus ID`; and `--where ID`.
 
 In the window: drag a dial or turn the wheel on it; `Tab`, `Shift+Tab`, arrows (`Shift`: 5 steps), `Enter`;
 `Space` lean, `I` `K` tilt, `O` `L` or `Ctrl` and the wheel zoom, drag bare canvas or `Ctrl` and arrows to pan,
 `Ctrl+0` home, `Esc` straight down; `1` to `4` look, `N` night, `A` accent, `M` reduced motion, `G` glass, `V`
-velvet, `F` full screen, `Q` close. Each picture handed to the screen prints `frame N` (with `--stats` also what
+velvet, `B` board or desk, `F` full screen, `Q` close. In the board's text field letters type; arrows, `Home`, `End`
+move (`Shift` selects), `Backspace`, `Delete`, `Ctrl` and `A C X V` (its own clipboard). Each picture handed to the screen prints `frame N` (with `--stats` also what
 changed).
 
 ## Layout
@@ -63,8 +64,12 @@ changed).
 | `src/input.blood`, `live.blood` | keys and pointer; the window's loop |
 | `src/colour.blood`, `palette.blood` | theme colours and accents (OKLCH); the uniform block |
 | `src/geom.blood`, `mesh.blood` | camera and sheets; rounded profiles swept into vertices |
-| `src/scene.blood` | the solid layer: mesh, elements, tiles, hit areas, and where ink goes |
-| `src/ink.blood` | the ink layer: painted shapes and text |
+| `src/scene.blood` | the solid layer's tools: mesh, elements, tiles, hit areas |
+| `src/part.blood` | what a part is: its kind, the values (`Model`), the pointer and focus (`Seat`), what pressing, sliding and nudging do |
+| `src/parts.blood` | each kind of part built (`build_part`: solid and hit area) and painted (`paint_part`: ink; `paint_ring`) |
+| `src/board.blood`, `desk.blood` | the two pages, as lists of parts |
+| `src/field.blood` | the text field: caret, selection, editing |
+| `src/ink.blood` | the ink layer's tools: painted shapes and text |
 | `src/font.blood`, `atlas.blood`, `curves.blood` | faces and shaping; small level text as bitmaps; leaning text as outlines |
 | `src/clib.blood` | HarfBuzz, FreeType and fontconfig, called directly |
 | `src/main.blood` | options, the layers and what each needs sent again; offscreen pictures |
