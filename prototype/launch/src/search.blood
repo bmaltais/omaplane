@@ -2,14 +2,16 @@
 /// app was started adds to it; what was last chosen for the same letters goes first.
 namespace launch
 
-/// The classes, best first. A boost is under 35, so use can lift an app over a slightly better fit, never a
-/// middle or slip match over the start of a word.
+/// The classes, best first. Use adds under 25 (`History.boost`): enough to lift an app over a slightly
+/// better fit, never a middle or slip match over the start of a word of a name.
 pub const EXACT: u32 = 100
 pub const WHOLE_WORD: u32 = 95
 pub const NAME_START: u32 = 90
 /// The start of a later word of the name, or initials.
 pub const WORD: u32 = 80
-/// The start of a word of the generic name, the keywords, the command or the ID.
+/// The start of a word of the generic name ("Web Browser"): what the app is, as its author says it.
+pub const GENERIC: u32 = 65
+/// The start of a word of the keywords, the command or the ID.
 pub const OTHER: u32 = 60
 pub const MIDDLE: u32 = 40
 pub const OTHER_MIDDLE: u32 = 30
@@ -22,7 +24,8 @@ const ACTION: u32 = 5
 pub struct Name {
     /// The words run together.
     all: Vec<u32>
-    /// Where a word parted by space or punctuation ends in `all`.
+    /// The words parted by space or punctuation only, as the name is written, and where each ends in `all`.
+    written: Vec<Vec<u32>>
     ends: Vec<u64>
     /// The words, capitals inside a word parting them too.
     words: Vec<Vec<u32>>
@@ -32,7 +35,9 @@ pub struct Key {
     names: Vec<Name>
     /// An action's application.
     context: Vec<Name>
-    /// Words and whole fields of generic name, keywords, command and ID.
+    /// Words and whole field of the generic name.
+    generic: Vec<Vec<u32>>
+    /// Words and whole fields of keywords, command and ID.
     others: Vec<Vec<u32>>
     action: bool
 }
@@ -40,12 +45,13 @@ pub struct Key {
 fn name_of(s: str) -> Name {
     let ends: Vec<u64> = []
     let n: u64 = 0
-    for w in words(s, false) {
+    let written = words(s, false)
+    for w in written {
         n += w.len()
         ends.push(n)
     }
     let parted = words(s, true)
-    Name { all: squash(parted), ends: move ends, words: move parted }
+    Name { all: squash(parted), written: move written, ends: move ends, words: move parted }
 }
 
 fn add_field(mut others: Vec<Vec<u32>>, s: str) {
@@ -56,12 +62,19 @@ fn add_field(mut others: Vec<Vec<u32>>, s: str) {
 
 /// The name of the program a command line runs, past `env` and its settings.
 pub fn command_of(e: Exec) -> str {
+    let unsets = false
     for a in e.args {
         let s: str = ""
         for seg in a.segs { s.push(seg.text) }
         let parts = std.text.split(s, "/")
         if parts.is_empty() { continue }
         let base: str = parts[parts.len() - 1].clone()
+        // `env -u NAME`: the name is not the program
+        if unsets {
+            unsets = false
+            continue
+        }
+        unsets = s == "-u"
         if base == "env" || s.contains("=") || s.starts_with("-") { continue }
         return base
     }
@@ -74,16 +87,17 @@ pub fn key_of(a: App) -> Key {
     let action = !a.app_name.is_empty()
     let context: Vec<Name> = []
     let others: Vec<Vec<u32>> = []
+    let generic: Vec<Vec<u32>> = []
     if action {
         context.push(name_of(a.app_name))
     } else {
-        add_field(mut others, a.generic)
+        add_field(mut generic, a.generic)
         for k in a.keywords { add_field(mut others, k) }
         add_field(mut others, command_of(a.exec))
         let parts = std.text.split(a.id, ".")
         if parts.len() > 1 { add_field(mut others, parts[parts.len() - 2]) }
     }
-    Key { names: move names, context: move context, others: move others, action }
+    Key { names: move names, context: move context, generic: move generic, others: move others, action }
 }
 
 /// Can `t` from `ti` on be cut into starts of the words from `wi` on, one after the other?
@@ -126,6 +140,10 @@ fn fit_name(t: [u32], n: Name) -> u32 {
         if t.len() >= 2 && initials(t, 0, n.words, i) { return WORD }
         at += n.words[i].len()
     }
+    // "lw" is LibreOffice Writer: the initials of the words as written count too
+    for i in 0..n.written.len() {
+        if t.len() >= 2 && initials(t, 0, n.written, i) { return WORD }
+    }
     if t.len() >= 2 && contains(n.all, t) { return MIDDLE }
     let from: u64 = 0
     for w in n.words {
@@ -153,7 +171,8 @@ fn fit_word(t: [u32], k: Key) -> u32 {
         let c = std.num.min(fit_name(t, n), OTHER)
         if c > ACTION { best = std.num.max(best, c - ACTION) }
     }
-    std.num.max(best, fit_others(t, k.others))
+    let generic = fit_others(t, k.generic)
+    std.num.max(best, std.num.max(if generic == OTHER { GENERIC } else { generic }, fit_others(t, k.others)))
 }
 
 /// The class of the query for an app: the whole of it against the name, or every word of it somewhere.

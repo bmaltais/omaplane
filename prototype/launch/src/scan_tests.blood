@@ -1,0 +1,282 @@
+/// The rules for which entries are offered, over made-up desktop files in a folder of the test's own.
+namespace launch
+
+pub extern service Making {
+    fn chmod(@ptr file: [u8], mode: u32) -> i32 = "chmod"
+    fn symlink(@ptr to: [u8], @ptr link: [u8]) -> i32 = "symlink"
+    fn mkfifo(@ptr file: [u8], mode: u32) -> i32 = "mkfifo"
+}
+
+pub fn zero_ended(s: str) -> Vec<u8> {
+    let out = std.bytes.of_str(s)
+    out.push(0u8)
+    out
+}
+
+pub fn put(root: str, rel: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError, std.NotFound } {
+    let file = "$root/$rel"
+    std.sys.Fs.make_dir_all(std.path.parent(file)?)?
+    std.sys.write_text(file, text)?
+}
+
+pub fn program(root: str, rel: str) needs { std.sys.Fs, Making } fails { std.sys.IoError, std.NotFound } {
+    put(root, rel, "#!/bin/true\n")?
+    assert Making.chmod(zero_ended("$root/$rel"), 493u32) == 0
+}
+
+pub fn entry_text(more: str) -> str { "[Desktop Entry]\nType=Application\nExec=prog\n$more" }
+
+/// A made-up system: the programs `prog` and `other` in `bin`, data folders `home` and `sys`.
+pub fn system(root: str) -> Reading needs { std.sys.Fs, Making } fails { std.sys.IoError, std.NotFound } {
+    program(root, "bin/prog")?
+    program(root, "bin/other")?
+    put(root, "bin/plain", "not executable")?
+    Reading { desktops: ["Hyprland", "GNOME"], locales: locales("fr_CA.UTF-8"), path: ["$root/bin"] }
+}
+
+fn ids(c: Catalog) -> str {
+    let out: str = ""
+    for a in c.apps { out.push("${a.id} ") }
+    out
+}
+
+fn app(c: Catalog, id: str) -> u64 {
+    for i in 0..c.apps.len() {
+        if c.apps[i].id == id { return i }
+    }
+    assert false
+    0
+}
+
+fn why(c: Catalog, file: str) -> str {
+    for s in c.skipped {
+        if s.file.ends_with("/$file") { return s.why.clone() }
+    }
+    ""
+}
+
+test "ids of nested folders, and the first folder wins: the specification's examples" {
+    provide { std.sys.Host } {
+        provide { Making } {
+            let dir = std.r#test.TempDir.with_prefix("launch-ids")?
+            defer std.r#test.TempDir.close_quiet(move dir)
+            let root = std.r#test.TempDir.path(dir)
+            let r = system(root)?
+            put(root, "local/applications/org.foo.bar.desktop", entry_text("Name=Local"))?
+            put(root, "share/applications/org.foo.bar.desktop", entry_text("Name=Share"))?
+            put(root, "share/applications/foo/bar.desktop", entry_text("Name=Nested"))?
+            put(root, "share/applications/a/b/c.desktop", entry_text("Name=Deep"))?
+            put(root, "share/applications/readme.txt", "not one")?
+            let c = scan(["$root/local", "$root/share", "relative/dir", "$root/share/"], r, Set.new())
+            assert c.apps.len() == 3
+            assert c.apps[app(c, "org.foo.bar.desktop")].name == "Local"
+            assert c.apps[app(c, "foo-bar.desktop")].name == "Nested"
+            assert c.apps[app(c, "a-b-c.desktop")].name == "Deep"
+            assert app_dirs(["relative/dir", "$root/share", "$root/share/"]).len() == 1
+        }
+    }
+}
+
+test "Hidden deletes, also the ones below; NoDisplay and other types are not offered" {
+    provide { std.sys.Host } {
+        provide { Making } {
+            let dir = std.r#test.TempDir.with_prefix("launch-hidden")?
+            defer std.r#test.TempDir.close_quiet(move dir)
+            let root = std.r#test.TempDir.path(dir)
+            let r = system(root)?
+            put(root, "home/applications/gone.desktop", entry_text("Name=Gone\nHidden=true"))?
+            put(root, "sys/applications/gone.desktop", entry_text("Name=Gone"))?
+            put(root, "sys/applications/quiet.desktop", entry_text("Name=Quiet\nNoDisplay=true"))?
+            put(root, "sys/applications/link.desktop", "[Desktop Entry]\nType=Link\nName=L\nURL=x\n")?
+            put(root, "sys/applications/listed.desktop", entry_text("Name=Listed"))?
+            put(root, "sys/applications/kept.desktop", entry_text("Name=Kept\nHidden=false\nNoDisplay=false"))?
+            let hides: Set<str> = Set.new()
+            hides.insert("listed")
+            let c = scan(["$root/home", "$root/sys"], r, hides)
+            assert ids(c) == "kept.desktop "
+            assert why(c, "gone.desktop") == "Hidden"
+            assert why(c, "quiet.desktop") == "NoDisplay"
+            assert why(c, "link.desktop") == "Type is not Application"
+            assert why(c, "listed.desktop") == "in the hide list"
+        }
+    }
+}
+
+test "OnlyShowIn and NotShowIn, the current desktops in their order" {
+    // no list matches: shown unless there is an OnlyShowIn
+    assert shown_in([], [], false, ["A"])
+    assert !shown_in(["B"], [], true, ["A"])
+    assert !shown_in([], [], true, ["A"])
+    assert shown_in(["A"], [], true, ["A"])
+    assert !shown_in([], ["A"], false, ["A"])
+    // the first desktop that is named decides
+    assert shown_in(["A"], ["B"], true, ["A", "B"])
+    assert !shown_in(["A"], ["B"], true, ["B", "A"])
+    assert shown_in(["GNOME"], [], true, ["Hyprland", "GNOME"])
+    assert shown_in([], ["KDE"], false, [])
+}
+
+test "TryExec, and a program that is not there" {
+    provide { std.sys.Host } {
+        provide { Making } {
+            let dir = std.r#test.TempDir.with_prefix("launch-try")?
+            defer std.r#test.TempDir.close_quiet(move dir)
+            let root = std.r#test.TempDir.path(dir)
+            let r = system(root)?
+            put(root, "d/applications/found.desktop", entry_text("Name=A\nTryExec=other"))?
+            put(root, "d/applications/full.desktop", entry_text("Name=B\nTryExec=$root/bin/other"))?
+            put(root, "d/applications/missing.desktop", entry_text("Name=C\nTryExec=nothing"))?
+            put(root, "d/applications/plain.desktop", entry_text("Name=D\nTryExec=plain"))?
+            put(root, "d/applications/dead.desktop", "[Desktop Entry]\nType=Application\nName=E\nExec=$root/gone/app\n")?
+            put(root, "d/applications/dbus.desktop", "[Desktop Entry]\nType=Application\nName=F\nDBusActivatable=true\n")?
+            put(root, "d/applications/noexec.desktop", "[Desktop Entry]\nType=Application\nName=G\n")?
+            put(root, "d/applications/badexec.desktop", "[Desktop Entry]\nType=Application\nName=H\nExec=prog %z\n")?
+            put(root, "d/applications/noname.desktop", entry_text(""))?
+            let c = scan(["$root/d"], r, Set.new())
+            assert ids(c) == "found.desktop full.desktop "
+            assert why(c, "missing.desktop") == "TryExec not found: nothing"
+            assert why(c, "plain.desktop") == "TryExec not found: plain"
+            assert why(c, "dead.desktop") == "program not found: $root/gone/app"
+            assert why(c, "dbus.desktop") == "started only over D-Bus"
+            assert why(c, "noexec.desktop") == "no Exec"
+            assert why(c, "badexec.desktop") == "bad Exec: unknown field code %z"
+            assert why(c, "noname.desktop") == "no Name"
+        }
+    }
+}
+
+test "localised name, generic name, comment and keywords" {
+    provide { std.sys.Host } {
+        provide { Making } {
+            let dir = std.r#test.TempDir.with_prefix("launch-local")?
+            defer std.r#test.TempDir.close_quiet(move dir)
+            let root = std.r#test.TempDir.path(dir)
+            let r = system(root)?
+            put(root, "d/applications/a.desktop", entry_text("Name=Files\nName[fr]=Fichiers\nGenericName=Manager\nGenericName[fr_CA]=Gestionnaire\nComment=Look\nComment[fr]=Voir\nKeywords=folder;\nKeywords[fr]=dossier;r\\;s;\nIcon=files\nPath=/tmp\nTerminal=true\nStartupWMClass=Files"))?
+            let c = scan(["$root/d"], r, Set.new())
+            assert c.apps.len() == 1
+            let a = c.apps.get_view(0) ?? return
+            assert a.name == "Fichiers" && a.plain_name == "Files"
+            assert a.generic == "Gestionnaire"
+            assert a.comment == "Voir"
+            assert a.keywords.len() == 2 && a.keywords[0] == "dossier" && a.keywords[1] == "r;s"
+            assert a.icon == "files" && a.dir == "/tmp" && a.terminal && a.wm_class == "Files"
+        }
+    }
+}
+
+test "the specification's example file, with its actions as entries of their own" {
+    provide { std.sys.Host } {
+        provide { Making } {
+            let dir = std.r#test.TempDir.with_prefix("launch-actions")?
+            defer std.r#test.TempDir.close_quiet(move dir)
+            let root = std.r#test.TempDir.path(dir)
+            let r = system(root)?
+            program(root, "bin/fooview")?
+            put(root, "d/applications/fooview.desktop", "[Desktop Entry]\nVersion=1.0\nType=Application\nName=Foo Viewer\nComment=The best viewer for Foo objects available!\nTryExec=fooview\nExec=fooview %F\nIcon=fooview\nMimeType=image/x-foo;\nActions=Gallery;Create;Missing;Nameless;\n\n[Desktop Action Gallery]\nExec=fooview --gallery\nName=Browse Gallery\n\n[Desktop Action Create]\nExec=fooview --create-new\nName=Create a new Foo!\nIcon=fooview-new\n\n[Desktop Action Nameless]\nExec=fooview\n\n[Desktop Action Unlisted]\nName=No\nExec=fooview\n")?
+            let c = scan(["$root/d"], r, Set.new())
+            assert ids(c) == "fooview.desktop fooview.desktop:Gallery fooview.desktop:Create "
+            let gallery = app(c, "fooview.desktop:Gallery")
+            assert c.apps[gallery].name == "Browse Gallery"
+            assert c.apps[gallery].app_name == "Foo Viewer"
+            assert c.apps[gallery].icon == "fooview"
+            assert c.apps[app(c, "fooview.desktop:Create")].icon == "fooview-new"
+            let run = c.apps[gallery].exec.expand(Fields {})
+            assert run.len() == 2 && run[1] == "--gallery"
+            assert c.skipped.len() == 2
+            assert c.skipped[0].why == "action Missing: no group"
+            assert c.skipped[1].why == "action Nameless: no Name"
+        }
+    }
+}
+
+test "damaged files are left out with a reason, never more" {
+    provide { std.sys.Host } {
+        provide { Making } {
+            let dir = std.r#test.TempDir.with_prefix("launch-damaged")?
+            defer std.r#test.TempDir.close_quiet(move dir)
+            let root = std.r#test.TempDir.path(dir)
+            let r = system(root)?
+            let apps = "$root/d/applications"
+            put(root, "d/applications/good.desktop", entry_text("Name=Good"))?
+            put(root, "d/applications/empty.desktop", "")?
+            put(root, "d/applications/rubbish.desktop", "\u{1}\u{2}PNG\nrubbish")?
+            put(root, "d/applications/other.desktop", "[KDE Desktop Entry]\nName=x\n")?
+            std.sys.Fs.write("$apps/latin1.desktop", [0x5Bu8, 0xE9u8, 0x5Du8])?
+            std.sys.Fs.make_dir_all("$apps/folder.desktop")?
+            assert Making.mkfifo(zero_ended("$apps/pipe.desktop"), 384u32) == 0
+            assert Making.symlink(zero_ended("$apps/nowhere"), zero_ended("$apps/dangling.desktop")) == 0
+            assert Making.symlink(zero_ended(apps), zero_ended("$apps/loop")) == 0
+            let c = scan(["$root/d"], r, Set.new())
+            // the loop of links is walked a few folders down and then left
+            assert c.apps.len() >= 1
+            assert c.apps[0].name == "Good"
+            assert why(c, "empty.desktop") == "damaged: no [Desktop Entry] first"
+            assert why(c, "rubbish.desktop") == "damaged: line 1: a key before the first group" || why(c, "rubbish.desktop") == "damaged: line 1: no '='"
+            assert why(c, "other.desktop") == "damaged: no [Desktop Entry] first"
+            assert why(c, "latin1.desktop") == "damaged: not UTF-8"
+            assert why(c, "pipe.desktop") == "damaged: not a file of a sensible size"
+            assert why(c, "dangling.desktop") == "cannot be read"
+        }
+    }
+}
+
+test "a linked file is read, as Flatpak and Nix install them" {
+    provide { std.sys.Host } {
+        provide { Making } {
+            let dir = std.r#test.TempDir.with_prefix("launch-link")?
+            defer std.r#test.TempDir.close_quiet(move dir)
+            let root = std.r#test.TempDir.path(dir)
+            let r = system(root)?
+            put(root, "store/x.desktop", entry_text("Name=Linked"))?
+            std.sys.Fs.make_dir_all("$root/d/applications")?
+            assert Making.symlink(zero_ended("$root/store/x.desktop"), zero_ended("$root/d/applications/x.desktop")) == 0
+            let c = scan(["$root/d"], r, Set.new())
+            assert ids(c) == "x.desktop "
+        }
+    }
+}
+
+/// Sets the folders and files long ago, so that any change from now shows, without waiting for the clock.
+fn aged(files: [str]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let then = std.sys.FileTime.At { value: std.time.Timestamp { ns: 1000000000000 } }
+    for f in files { std.sys.Fs.set_times(f, then, then)? }
+}
+
+fn read_aged(dirs: [str], r: Reading) -> Catalog needs { std.sys.Fs } fails { std.sys.IoError } {
+    let first = scan(dirs, r, Set.new())
+    for s in first.stamps {
+        if s.at >= 0 { aged([s.path.clone()])? }
+    }
+    let c = scan(dirs, r, Set.new())
+    assert !stale(c.stamps)
+    c
+}
+
+test "new, removed and changed files make the folders stale" {
+    provide { std.sys.Host } {
+        provide { Making } {
+            let dir = std.r#test.TempDir.with_prefix("launch-stale")?
+            defer std.r#test.TempDir.close_quiet(move dir)
+            let root = std.r#test.TempDir.path(dir)
+            let r = system(root)?
+            put(root, "d/applications/a.desktop", entry_text("Name=A"))?
+            // `e` has no applications folder yet
+            let dirs: Vec<str> = ["$root/d", "$root/e"]
+            let c = read_aged(dirs, r)?
+            put(root, "d/applications/b.desktop", entry_text("Name=B"))?
+            assert stale(c.stamps)
+            let c2 = read_aged(dirs, r)?
+            std.sys.Fs.remove("$root/d/applications/a.desktop")?
+            assert stale(c2.stamps)
+            // written in place: the folder's time stays, the file's does not
+            let c3 = read_aged(dirs, r)?
+            put(root, "d/applications/b.desktop", entry_text("Name=C"))?
+            assert stale(c3.stamps)
+            let c4 = read_aged(dirs, r)?
+            put(root, "e/applications/sub/n.desktop", entry_text("Name=N"))?
+            assert stale(c4.stamps)
+            assert ids(scan(dirs, r, Set.new())) == "b.desktop sub-n.desktop "
+        }
+    }
+}
