@@ -8,9 +8,13 @@ chmod 700 "$dir"
 printf 'xwayland disable\ndefault_border none\noutput * resolution %s\n' "${LOOK_OUTPUT:-1920x1080}" >"$dir/config"
 unset DISPLAY WAYLAND_DISPLAY XAUTHORITY SWAYSOCK HYPRLAND_INSTANCE_SIGNATURE
 export XDG_RUNTIME_DIR="$dir" DBUS_SESSION_BUS_ADDRESS=disabled:
+# shellcheck source=../../host/tools/sweep.sh
+source "$(dirname "$0")/../../host/tools/sweep.sh"
 WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 sway --unsupported-gpu -c "$dir/config" >"$dir/sway.log" 2>&1 &
 sway=$!
-trap 'kill "$sway" 2>/dev/null || true; wait "$sway" 2>/dev/null || true; rm -rf "$dir"' EXIT
+# whatever the command started ends with it, also the apps of a desk that was killed
+# (sway itself by its number: it has a capability, so what it was given cannot be read)
+trap 'sweep "$dir"; kill "$sway" 2>/dev/null || true; wait "$sway" 2>/dev/null || true; rm -rf "$dir"' EXIT
 for _ in $(seq 50); do
   sock=$(find "$dir" -maxdepth 1 -type s -name 'wayland-*' | head -1)
   [ -n "$sock" ] && break

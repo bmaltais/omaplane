@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # Sourced by the tools: a private runtime folder, a scratch home, no screen and no session bus, the host as a
 # coprocess and `cmd` to talk to it. Nothing here can reach the real session.
 unset WAYLAND_DISPLAY DISPLAY XAUTHORITY SWAYSOCK HYPRLAND_INSTANCE_SIGNATURE
@@ -7,8 +8,12 @@ export XDG_RUNTIME_DIR="$work/run" HOME="$work/home" DBUS_SESSION_BUS_ADDRESS=di
 export XDG_CONFIG_HOME="$work/home/.config" XDG_CACHE_HOME="$work/home/.cache" XDG_DATA_HOME="$work/home/.local/share"
 apps=()
 
+# shellcheck source=sweep.sh
+source "$(dirname "${BASH_SOURCE[0]}")/sweep.sh"
+
 cleanup() {
-  for pid in "${apps[@]}" ${host_pid:-}; do kill -9 "$pid" 2>/dev/null || true; done
+  for pid in "${apps[@]}" ${host_pid:-}; do kill "$pid" 2>/dev/null || true; done
+  sweep "$XDG_RUNTIME_DIR"
   wait 2>/dev/null || true
   rm -rf "$work"
 }
