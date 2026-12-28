@@ -23,8 +23,23 @@ enum Hold {
     Spent
     /// The slab taken at `u v` of the plane, when its place was `x y`.
     Move { win: u32, u: f32, v: f32, x: i64, y: i64 }
-    /// A corner taken at `u v`, when the window was `w h`.
-    Size { win: u32, left: bool, top: bool, u: f32, v: f32, w: i64, h: i64 }
+    /// Edges taken at `u v`, when the window was `w h`: `dx` -1 its left one, 1 its right one, 0 neither;
+    /// `dy` the top or the bottom one.
+    Size { win: u32, dx: i64, dy: i64, u: f32, v: f32, w: i64, h: i64 }
+}
+
+/// What a press of the left button takes hold of at a place of a slab: a press does it, and the pointer's
+/// shape says it.
+@derive(Copy, std.Eq)
+pub enum Grab {
+    Nothing
+    /// The app's own window.
+    App
+    /// The bar or the rim, to move the slab.
+    Move
+    /// A side or a corner of the rim, to resize the app.
+    Size { dx: i64, dy: i64 }
+    Key(u64)
 }
 
 /// What lies under the pointer: a part of the slab of app `win` (its window or a menu of it, its bar, a key of
@@ -86,6 +101,39 @@ fn Page.under(p: Page, x: f32, y: f32) -> Under {
     p.spot_of(i, at)
 }
 
+/// What a press takes hold of at `spot` of slab `id`. The large one is not moved or resized, and one without its
+/// window has no size to change: its rim moves it.
+fn Page.grab_at(p: Page, id: u32, spot: desk.scene.Spot) -> Grab {
+    let .Some(i) = p.plane.slab_index(id) else { return .Nothing }
+    let large = p.plane.is_large(id)
+    let edges: (i64, i64) = match spot {
+        .Window => { return .App }
+        .Key(key) => { return .Key(key) }
+        .Bar => { return if large { .Nothing } else { .Move } }
+        .Rim(side) => match side {
+            .Left => (-1i64, 0i64)
+            .Right => (1i64, 0i64)
+            .Top => (0i64, -1i64)
+            .Bottom => (0i64, 1i64)
+        }
+        .Corner { left, top } => (if left { -1i64 } else { 1i64 }, if top { -1i64 } else { 1i64 })
+    }
+    if large { return .Nothing }
+    if p.plane.slabs[i].win == 0 { .Move } else { .Size { dx: edges.0, dy: edges.1 } }
+}
+
+/// Takes hold of edges of slab `id` at the point `at` of the plane.
+fn Page.take_size(mut p: Page, id: u32, dx: i64, dy: i64, at: [f32; 2]) {
+    let .Some(i) = p.plane.slab_index(id) else { return }
+    let w = p.plane.slabs[i].w
+    let h = p.plane.slabs[i].h
+    // the edges not taken stay where they are
+    p.plane.slabs[i].right = if dx < 0 { .Some(p.plane.slabs[i].x + w) } else { .None }
+    p.plane.slabs[i].bottom = if dy < 0 { .Some(p.plane.slabs[i].y + h) } else { .None }
+    p.v.hands.asked = [w, h]
+    p.v.hands.hold = .Size { win: id, dx, dy, u: at[0], v: at[1], w, h }
+}
+
 fn Page.in_menu(p: Page, i: u64, at: (f32, f32)) -> bool {
     let ax = at.0 - p.plane.slabs[i].x.to_f32()
     let ay = at.1 - p.plane.slabs[i].y.to_f32()
@@ -97,7 +145,7 @@ fn Page.in_menu(p: Page, i: u64, at: (f32, f32)) -> bool {
 
 fn Page.spot_of(p: Page, i: u64, at: (f32, f32)) -> Under {
     let s = p.plane.slabs[i]
-    let spot = desk.scene.slab_spot(at.0 - s.x.to_f32(), at.1 - s.y.to_f32(), s.w.to_f32(), s.h.to_f32())
+    let spot = desk.scene.slab_spot(at.0 - s.x.to_f32(), at.1 - s.y.to_f32(), s.w.to_f32(), s.h.to_f32(), s.win != 0)
     .Slab { win: s.id, spot }
 }
 
@@ -180,7 +228,7 @@ fn Page.app_motion(mut p: Page, x: f32, y: f32) -> bool needs { host.wire.Wire, 
             }
         }
         .Move { win, u, v, x: from_x, y: from_y } => p.move_slab(win, x, y, [u, v], [from_x, from_y])
-        .Size { win, left, top, u, v, w, h } => p.size_slab(win, x, y, [u, v], [w, h], left, top)
+        .Size { win, dx, dy, u, v, w, h } => p.size_slab(win, x, y, [u, v], [w, h], dx, dy)
         // a key let go of elsewhere does nothing
         .Key { .. } => p.point_key(x, y)
         .Spent => {}
@@ -248,13 +296,21 @@ fn Page.press_bar(mut p: Page, win: u32, x: f32, y: f32) needs { host.wire.Wire,
     }
 }
 
-/// An app asked to be moved: its own title bar is being dragged. The button it holds becomes the drag of its slab.
-fn Page.drag_from_app(mut p: Page, id: u32) needs { host.wire.Wire, host.wire.Server } {
+/// An app asked to be moved or resized by the pointer: its own title bar or border is being dragged. The button
+/// it holds becomes the drag of its slab, or of the edges it named (`edges`, xdg_toplevel's: 1 top, 2 bottom,
+/// 4 left, 8 right; 0: a move).
+fn Page.drag_from_app(mut p: Page, id: u32, edges: u32) needs { host.wire.Wire, host.wire.Server } {
     if !(p.v.hands.hold is .App { win } && win == id) || p.plane.is_large(id) { return }
     let .Some(i) = p.plane.slab_index(id) else { return }
     for code in std.mem.take(mut p.v.hands.buttons) { p.plane.command(.Button { code, down: false }) }
     p.point_nowhere()
     let took = p.v.hands.pressed_at
+    if edges != 0 {
+        let dx: i64 = if edges & 4 != 0 { -1 } else if edges & 8 != 0 { 1 } else { 0 }
+        let dy: i64 = if edges & 1 != 0 { -1 } else if edges & 2 != 0 { 1 } else { 0 }
+        p.take_size(id, dx, dy, took)
+        return
+    }
     p.plane.slabs[i].right = .None
     p.plane.slabs[i].bottom = .None
     p.v.hands.hold = .Move { win: id, u: took[0], v: took[1], x: p.plane.slabs[i].x, y: p.plane.slabs[i].y }
@@ -294,36 +350,24 @@ fn Page.app_press(mut p: Page, x: f32, y: f32, code: u32, mods: u32) -> bool nee
         // the right button stays the view's everywhere round the window
         .Slab { win, spot } => {
             if !left_button { return code != desk.ffi.RIGHT_BUTTON }
-            match spot {
-                .Window => {}
-                .Bar => {
-                    p.pick(win)
-                    p.press_bar(win, x, y)
-                }
+            match p.grab_at(win, spot) {
                 // a key does its work when it is let go of, and takes no keys
                 .Key(key) => {
                     p.v.hands.hold = .Key { win, key }
                     p.v.hands.pointed = .Some((win, key))
                     p.ink_old = true
                 }
-                .Rim(_) => {
+                grab => {
                     p.pick(win)
-                    if p.plane.slab_index(win) is .Some(i) && !p.plane.is_large(win) {
+                    // the bar also of the large one: a double click puts it back
+                    if spot == .Bar {
+                        p.press_bar(win, x, y)
+                    } else if grab == .Move && p.plane.slab_index(win) is .Some(i) {
                         p.plane.slabs[i].right = .None
                         p.plane.slabs[i].bottom = .None
                         p.v.hands.hold = .Move { win, u: at.0, v: at.1, x: p.plane.slabs[i].x, y: p.plane.slabs[i].y }
-                    }
-                }
-                .Corner { left, top } => {
-                    p.pick(win)
-                    if p.plane.slab_index(win) is .Some(i) && !p.plane.is_large(win) {
-                        let w = p.plane.slabs[i].w
-                        let h = p.plane.slabs[i].h
-                        // the edges not taken stay where they are
-                        p.plane.slabs[i].right = if left { .Some(p.plane.slabs[i].x + w) } else { .None }
-                        p.plane.slabs[i].bottom = if top { .Some(p.plane.slabs[i].y + h) } else { .None }
-                        p.v.hands.asked = [w, h]
-                        p.v.hands.hold = .Size { win, left, top, u: at.0, v: at.1, w, h }
+                    } else if grab is .Size { dx, dy } {
+                        p.take_size(win, dx, dy, [at.0, at.1])
                     }
                 }
             }
@@ -453,16 +497,16 @@ fn Page.move_slab(mut p: Page, win: u32, x: f32, y: f32, took: [f32; 2], from: [
     p.do_(desk.act.call("app.move").word("app", slab_name(win)).num("x", nx.to_f32()).num("y", ny.to_f32()))
 }
 
-priv fn Page.size_slab(mut p: Page, win: u32, x: f32, y: f32, took: [f32; 2], from: [i64; 2], left: bool, top: bool) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+priv fn Page.size_slab(mut p: Page, win: u32, x: f32, y: f32, took: [f32; 2], from: [i64; 2], edge_x: i64, edge_y: i64) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
     let at = p.on_plane(x, y, p.v.camera.at)
     let dx = std.f32.round(at.0 - took[0]).to_i64()
     let dy = std.f32.round(at.1 - took[1]).to_i64()
-    let w = std.num.clamp(from[0] + if left { -dx } else { dx }, LEAST_W, MOST)
-    let h = std.num.clamp(from[1] + if top { -dy } else { dy }, LEAST_H, MOST)
+    let w = std.num.clamp(from[0] + edge_x * dx, LEAST_W, MOST)
+    let h = std.num.clamp(from[1] + edge_y * dy, LEAST_H, MOST)
     if w == p.v.hands.asked[0] && h == p.v.hands.asked[1] { return }
     // not onto the desk or another slab: the size last asked stays
     let call = desk.act.call("app.resize").word("app", slab_name(win)).num("width", w.to_f32()).num("height", h.to_f32())
-    if p.act(call.flag("from_left", left).flag("from_top", top)).done { p.v.hands.asked = [w, h] }
+    if p.act(call.flag("from_left", edge_x < 0).flag("from_top", edge_y < 0)).done { p.v.hands.asked = [w, h] }
 }
 
 fn Page.footprint(p: Page) -> desk.geom.Rect { desk.scene.desk_footprint() }
@@ -550,7 +594,7 @@ fn Page.slab_ink(mut p: Page) needs { desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, std
         let slab = p.plane.slabs[k]
         let bar = desk.scene.Bar {
             name: slab.name.clone(), title: slab.title.clone(), icon: slab.icon.clone()
-            keys, large: p.plane.is_large(part.item), pointed: pointed_now, held
+            keys, large: p.plane.is_large(part.item), fills: slab.win != 0, pointed: pointed_now, held
         }
         p.scene.slab_bar(mut p.text, level, window, bar)
         if slab.win == 0 {
