@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The window in hidden sways, driven by injected keys and pointer. Five parts, each in its own sway, side by
+# The window in hidden sways, driven by injected keys and pointer. Six parts, each in its own sway, side by
 # side:
 #   looks    switched by their keys, each picture equal to the one drawn offscreen with the same keys; the
 #            same switches repeated without the memory growing
@@ -8,12 +8,13 @@
 #   keys     Tab, Shift+Tab, arrows with and without Shift, a key held, Enter, Esc, M
 #   view     Space, I, K, O, L, Ctrl+wheel, Esc, Ctrl+0, F, each at rest equal to its offscreen picture
 #   hits     clicks, drags and pans with the view leaning and zoomed
+#   turn     the right button and Ctrl+drag, E and R, settling, pans, clicks and dials while turned
 # Each part also checks that no frame is drawn once things have settled. Pictures, logs and results go to OUT.
 #   tools/alive.sh [OUT]
 set -euo pipefail
 cd "$(dirname "$0")/.."
 here=$PWD
-parts=(looks pointer keys view hits)
+parts=(looks pointer keys view hits turn)
 
 if [ -z "${OMAPLANE_HEADLESS:-}" ]; then
   out=$(realpath -m "${1:-build/alive}")
@@ -90,6 +91,11 @@ ticks() { awk '{ print $14 + $15 }' "/proc/$desk/stat"; }
 rss() { awk '/^VmRSS/ { print $2 }' "/proc/$desk/status"; }
 # where a thing is, with these view options
 at() { local id=$1; shift; build/desk "$@" --where "$id"; }
+# sway itself presses the right button (3) of the pointer: `right press` and `right release`
+right() { swaymsg -q seat seat0 cursor "$1" button3; sleep 0.07; }
+rdrag() { point "to $1 $2"; right press; point "to $3 $4"; right release; settle; }
+# the number after this word in the state line
+value() { state | sed "s/.* $1 \([^ ]*\).*/\1/"; }
 
 build/desk --stats >"$out/desk.log" 2>&1 &
 desk=$!
@@ -279,8 +285,9 @@ view)
   same escaped
   press o
   same zoomed-in --look 960,540,1.1
-  press o o o
-  press l l l l l
+  # (one argument: wtype puts a space, which leans, between two)
+  press ooo
+  press lllll
   has "zoom 0.9090909"
   press o
   has "zoom 1.0"
@@ -369,6 +376,143 @@ hits)
   [ "$before" != "$after" ] || fail "no hit after panning"
   point "to 1500 900"
   rest
+  ;;
+turn)
+  export SWAYSOCK
+  SWAYSOCK=$(find "$OMAPLANE_HEADLESS" -maxdepth 1 -type s -name 'sway-ipc.*' | head -1)
+  # a right click is no drag: a few pixels do nothing, on the ground and on a key
+  read -r x y <<<"$(at desk.mute.0)"
+  for spot in "300 500" "$x $y"; do
+    point "to $spot"
+    settle
+    a=$(frames)
+    right press
+    point "to $((${spot% *} + 2)) $((${spot#* } + 1))"
+    right release
+    settle
+    [ "$a" = "$(frames)" ] || fail "a right click at $spot drew $(($(frames) - a)) frames"
+  done
+  point "to 1500 900"
+  settle
+  # sideways turns, up leans, both at once: 75 px left and 80 up are 30 degrees and 20
+  rdrag 300 500 225 420
+  has "tilt 20.0 zoom 1.0 pan 0.0,0.0 turn 30.0"
+  point "to 1500 900"
+  settle
+  same dragged --look 960,540,1 --tilt 20 --turn 30
+  # let go near a quarter turn it settles on it, further off it stays
+  rdrag 500 900 355 900
+  has "turn 90.0"
+  rdrag 500 900 485 900
+  has "turn 96.0"
+  rdrag 500 900 508 900
+  has "turn 90.0"
+  # and near straight down it looks straight down
+  rdrag 500 500 500 576
+  has "tilt 0.0"
+  point "to 1500 900"
+  rest
+  same quarter --turn 90
+  # Ctrl and the left button do the same, and press nothing
+  wtype -s 100 -M ctrl -s 1500 -m ctrl &
+  held=$!
+  sleep 0.3
+  read -r x y <<<"$(at desk.mute.0 --turn 90)"
+  click "$x" "$y"
+  point "to 300 500"
+  point down
+  point "to 375 500"
+  point up
+  wait "$held"
+  settle
+  has "turn 60.0"
+  has "mute false,false,false,true"
+  has "pan 0.0,0.0"
+  # E and R, 15 degrees or with Shift 5; there and back is the picture at rest
+  press -M ctrl -k 0 -m ctrl
+  has "turn 0.0"
+  press r
+  has "turn 15.0"
+  press -M shift -k r -m shift
+  has "turn 20.0"
+  press e
+  has "turn 5.0"
+  press -M shift -k e -m shift
+  has "turn 0.0"
+  point "to 1500 900"
+  settle
+  same there-and-back
+  a=$(frames)
+  press -P r -s 1100 -p r
+  v=$(value turn)
+  say "R held 1.1 s: turned to $v in $(($(frames) - a)) frames"
+  [ $((${v%.*} % 15)) = 0 ] && [ "${v%.*}" -ge 45 ] && [ "${v%.*}" -le 105 ] || fail "held R: $v"
+  rest
+  press -M ctrl -k 0 -m ctrl
+  press rrrrrr
+  has "turn 90.0"
+  # turned, Ctrl and the arrows still move as seen: Left takes the desk 20 px left
+  read -r x y <<<"$(at desk.mute.0 --turn 90)"
+  press -M ctrl -k Left -m ctrl
+  has "pan 0.0,-20.0"
+  read -r x2 y2 <<<"$(at desk.mute.0 --turn 90 --look 960,520,1)"
+  [ $((x - x2)) -ge 19 ] && [ $((x - x2)) -le 21 ] && [ $((y - y2)) -ge -1 ] && [ $((y - y2)) -le 1 ] || fail "Ctrl+Left turned: $x,$y -> $x2,$y2"
+  point "to 1500 900"
+  settle
+  same panned-turned --turn 90 --look 960,520,1
+  # and so does the ground dragged: the key goes with the pointer
+  point "to 300 500"
+  point down
+  point "to 220 440"
+  point up
+  settle
+  before=$(value mute)
+  click $((x2 - 80)) $((y2 - 60))
+  [ "$before" != "$(value mute)" ] || fail "turned, the dragged desk is not where the pointer took it"
+  # clicks, a dial dragged and wheeled, turned and leaning, and zoomed too
+  for view in "30 0" "135 0" "135 3"; do
+    read -r turn zooms <<<"$view"
+    press -M ctrl -k 0 -m ctrl
+    for _ in $(seq $((turn / 15))); do wtype -s 100 -k r; done
+    settle
+    press -k space
+    for _ in $(seq "$zooms"); do press o; done
+    has "turn $turn.0"
+    z=$(value zoom)
+    seen=(--look "960,540,$z" --tilt 32 --turn "$turn")
+    read -r x y <<<"$(at desk.mute.1 "${seen[@]}")"
+    before=$(value mute)
+    click "$x" "$y"
+    [ "$before" != "$(value mute)" ] || fail "turn $turn zoom $z: no hit on a key"
+    # not the dial the key above mutes: a muted one sits lower, and its middle is elsewhere
+    read -r x y <<<"$(at desk.dial.2 "${seen[@]}")"
+    before=$(value volume | cut -d, -f3)
+    point "to $((x + 16)) $y"
+    point down
+    point "to $((x + 11)) $((y + 11))"
+    point "to $x $((y + 16))"
+    point up
+    settle
+    v=$(value volume | cut -d, -f3)
+    point "wheel -4"
+    settle
+    w=$(value volume | cut -d, -f3)
+    say "turn $turn zoom $z: a dial dragged a quarter round from $before to $v, wheeled to $w"
+    [ $((v - before)) -ge 20 ] && [ $((v - before)) -le 45 ] || fail "turn $turn: drag $before -> $v"
+    [ $((v - w)) = 4 ] || fail "turn $turn: wheel $v -> $w"
+    # back down for the next turn
+    point "wheel -40"
+    point "to 1500 900"
+    rest
+  done
+  # reduced motion: there at once
+  press m
+  a=$(frames)
+  press r
+  [ $(($(frames) - a)) = 1 ] || fail "reduced motion: $(($(frames) - a)) frames to turn"
+  has "turn 150.0"
+  press q
+  timeout 5 tail --pid="$desk" -f /dev/null || fail "Q does not close"
   ;;
 esac
 [ "$failed" = 0 ]
