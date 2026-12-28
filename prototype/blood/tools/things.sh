@@ -101,6 +101,7 @@ rests "paused"
 # a drag of its body turns it; the pointer is an open hand over it and a closed one while it is held
 until_ "the hand over it" pointer grab
 was=$(of turned)
+unturned=$was
 drag "$x" "$y" 70 20
 grep -q '^pointer: grabbing' "$out/desk.log" || fail "the hand did not close: $(last pointer)"
 until_ "drag turns" things "seen"
@@ -125,6 +126,7 @@ for _ in $(seq 30); do [ "$(of edge)" != "$e" ] && break; sleep 0.1; done
 
 # Shift and a drag of the body moves it; so does a drag from the ground beside it
 was=$(at)
+place0=$was
 read -r x y <<<"$(seen)"
 point "to $x $y"
 wtype -M shift -s 900 -m shift &
@@ -135,22 +137,45 @@ wait "$shift_"
 sleep 0.3
 [ "$was" != "$(at)" ] || fail "Shift-drag did not move it: $(last things)"
 was=$(at)
+place1=$was
 read -r x y <<<"$(seen)"
 drag "$x" $((y + 68)) 60 -40
 sleep 0.3
 [ "$was" != "$(at)" ] || fail "a drag from the ground beside it did not move it: $(last things)"
 grim "$out/3-moved.png"
 
-# a setting of its own, and undo takes it back
-shape=$(of shape)
+# the shape chosen by hand stays when it goes on
 key p
 until_ "p resumes" plane "thing.1 running"
 runs "resumed"
-key -M ctrl z -m ctrl
+[ "$(of shape)" = "2>2" ] || fail "it left the chosen shape at once: $(last things)"
+
+# undo takes back what was done, the last first: the resume, both moves, the size, both shapes, the turn, the pause
+undo() { key -M ctrl z -m ctrl; }
+stands() { # what, place
+  for _ in $(seq 120); do
+    [ "$(at)" = "$2" ] && return 0
+    sleep 0.1
+  done
+  fail "$1: $(last things)"
+}
+undo
 until_ "undo pauses again" plane "thing.1 still"
-key -M ctrl z -m ctrl
-until_ "a second undo resumes it" plane "thing.1 running"
-say "shape before: $shape, after: $(of shape)"
+undo
+stands "the move by the ground undone" "$place1"
+undo
+stands "the move with Shift undone" "$place0"
+undo
+until_ "the size undone" things "edge $e "
+undo
+until_ "the second shape undone" things "shape 1>1"
+undo
+until_ "the first shape undone" things "shape 0>0"
+undo
+until_ "the turn undone" things "turned $unturned "
+undo
+until_ "the pause undone" plane "thing.1 running"
+runs "running again by undo"
 
 # reduced motion: it stands still, and no frames
 key m

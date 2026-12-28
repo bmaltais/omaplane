@@ -16,6 +16,15 @@ entries() {
   entry test-flat Flat "python3 -I $here/tools/flat.py 400 300 $out/rules/flat"
 }
 
+# every start of a part keeps what the one before it said, for tools/validate.sh
+run() {
+  stop
+  [ ! -f "$dir/desk.log" ] || cat "$dir/desk.log" >>"$dir/earlier.log"
+  : >"$dir/desk.log"
+  build/desk --stats --app-wait 2 "$@" >"$dir/desk.log" 2>&1 &
+  desk=$!
+}
+
 # bare ground at the window's lower left, also once the view has made room for a slab
 GROUND="80 1000"
 
@@ -43,6 +52,15 @@ same() { # what, expected
   [ "$(snap)" = "$2" ] || fail "$1: $(snap), expected $2"
 }
 
+# like until_, for a program that has just been started: on a loaded machine that alone can take longer
+started() { # what, text the plane line has
+  for _ in $(seq 200); do
+    [[ "$(plane) " == *"$2"* ]] && return 0
+    sleep 0.1
+  done
+  until_ "$1" "$2"
+}
+
 # the states after each step, the first before any
 S=()
 N=()
@@ -57,7 +75,7 @@ keys_back() { press -M ctrl -k Escape -m ctrl; settle; }
 part_walk() {
   local x y sx sy i
   run --reduced --do 'app.start test-term' --do 'app.go slab.1' --do 'thing.start cube' --do 'app.move thing.2 2200 800'
-  until_ "a terminal and a cube" "slab.1 running"
+  started "a terminal and a cube" "slab.1 running"
   until_ "the cube placed" "thing.2 still at=2200,800"
   settle
   keys_back
@@ -142,7 +160,13 @@ part_walk() {
 }
 
 # the last word of an answer to --do is in the log
-answered() { logged "$1" "$dir/desk.log" "^desk: $2"; }
+answered() {
+  for _ in $(seq 200); do
+    grep -q "^desk: $2" "$dir/desk.log" && return 0
+    sleep 0.1
+  done
+  logged "$1" "$dir/desk.log" "^desk: $2"
+}
 # x of slab 1, every value the program said since line $1
 xs_since() { tail -n +"$1" "$dir/desk.log" | grep '^plane' | grep -o 'slab.1 [a-z]* at=-*[0-9]*' | sed 's/.*at=//' | uniq; }
 lines() { wc -l <"$dir/desk.log"; }
@@ -154,16 +178,20 @@ part_rules() {
   run --reduced --do 'app.start test-silent' --do 'thing.start cube' --do 'app.move thing.2 2200 800' \
     --do 'app.move thing.2 2200 200' --do 'app.move slab.1 200 900' --do 'app.close slab.1' --do 'undo'
   answered "undo by name" "undo: done"
-  until_ "the cube's move is undone, the closed app's is passed over" "thing.2 still at=2200,800 "
+  started "the cube's move is undone, the closed app's is passed over" "thing.2 still at=2200,800 "
   [[ "$(plane)" != *slab.1* ]] || fail "undo started a closed app: $(plane)"
   run --reduced --do 'app.start test-silent' --do 'app.move slab.1 200 900' --do 'undo' --do 'undo' --do 'redo' --do 'redo'
   answered "starting is not undone" "undo: there is nothing to undo"
   answered "a second redo" "redo: there is nothing to do again"
-  until_ "redo by name" "slab.1 starting at=200,900 "
+  started "redo by name" "slab.1 starting at=200,900 "
+
+  # also a setting's run that came back
+  run --do 'setting.step app.shadows 2' --do 'setting.step app.shadows -2' --do 'undo'
+  answered "a run of a setting that came back" "undo: there is nothing to undo"
 
   # what ends where it began is no step, and two of a key apart are two
   run --reduced
-  until_ "up" "zoom="
+  started "up" "zoom="
   settle
   was=$(view)
   drag $GROUND 100 60
@@ -193,7 +221,7 @@ part_rules() {
 
   # a view that goes to a new app is not a step, nor is a pointer passing over
   run --do 'app.start test-term'
-  until_ "a terminal" "slab.1 running"
+  started "a terminal" "slab.1 running"
   settle
   was=$(view)
   [[ "$was" != *"middle=960,540 "* ]] || fail "the view did not move to the first app: $was"
@@ -204,7 +232,7 @@ part_rules() {
 
   # out of view: the view goes there, and that is no step
   run --reduced --do 'app.start test-silent' --do 'app.move slab.1 5000 0' --do 'app.move slab.1 5000 600'
-  until_ "moved away twice" "slab.1 silent at=5000,600"
+  started "moved away twice" "slab.1 silent at=5000,600"
   settle
   [ "$(middle)" = "960,540" ] || [[ "$(middle)" == *,540 ]] || fail "the view left home: $(view)"
   was=$(middle)
@@ -225,7 +253,7 @@ part_motion() {
   # the way back glides as the way there was seen; reduced motion jumps
   for a in "" --reduced; do
     run $a --do 'app.start test-silent' --do 'app.move slab.1 200 900' --do 'app.move slab.1 900 900'
-    until_ "moved" "at=900,900"
+    started "moved" "at=900,900"
     settle
     n=$(lines)
     z
@@ -238,7 +266,7 @@ part_motion() {
     fi
   done
   run --do 'view.set zoom=2 seconds=0.3'
-  until_ "zoomed" "zoom=2.0"
+  started "zoomed" "zoom=2.0"
   settle
   n=$(frames)
   z
@@ -247,7 +275,7 @@ part_motion() {
 
   # an app that takes no other size: nothing hangs or loops
   run --reduced --do 'app.start test-flat' --do 'app.go slab.1'
-  until_ "a fixed app" "slab.1 running"
+  started "a fixed app" "slab.1 running"
   settle
   keys_back
   was=$(place slab.1)
@@ -276,7 +304,7 @@ part_motion() {
 
   # shapes chosen while the cube is paused are steps, and stay when it goes on
   run --do 'thing.start cube'
-  until_ "a cube" "thing.1 running"
+  started "a cube" "thing.1 running"
   # most of the way through its first shape
   sleep 2.5
   read -r x y <<<"$(seen_thing)"
@@ -316,7 +344,7 @@ zoomed_out() { point "to $GROUND"; apart_; point "wheel -1"; settle; [[ "$(view)
 part_keys() {
   local sx sy was
   run --reduced --do 'app.start test-log' --do 'app.go slab.1'
-  until_ "a terminal that writes down what it gets" "slab.1 running"
+  started "a terminal that writes down what it gets" "slab.1 running"
   for _ in $(seq 50); do [ -f "$dir/term.log" ] && break; sleep 0.1; done
   settle
   press ab

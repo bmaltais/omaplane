@@ -872,6 +872,10 @@ undo)
   has "field [z] caret 1 anchor 1"
   has "look Keycaps"
   press -k Tab
+  # the last thing done to the plane was going to the board: that goes back first, then the look
+  press -M ctrl -k z -m ctrl
+  has "view desk"
+  has "look Keycaps"
   press -M ctrl -k z -m ctrl
   has "look Moulded"
   rest
