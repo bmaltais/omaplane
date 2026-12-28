@@ -173,6 +173,9 @@ pub struct App {
     pub note: String,
     /// From the last frame.
     pub hots: Vec<Hot>,
+    /// For the speed test (`bench.rs`): no lettering, and this many copies of the desk.
+    pub no_text: bool,
+    pub desks: usize,
 }
 
 impl App {
@@ -219,6 +222,8 @@ impl App {
             tuned: "none".into(),
             note: said.join("; "),
             hots: Vec::new(),
+            no_text: false,
+            desks: 1,
         })
     }
 

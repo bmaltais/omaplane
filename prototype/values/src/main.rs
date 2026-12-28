@@ -1,6 +1,7 @@
 mod anim;
 mod app;
 mod atlas;
+mod bench;
 mod board;
 mod body;
 mod camera;
@@ -55,6 +56,8 @@ struct Rest {
     wanted: Vec<String>,
     look: Option<(f32, f32, f32)>,
     tilt: f32,
+    /// The speed test: case, frames, warm-up, file for the times.
+    speed: Option<(String, usize, usize, String)>,
 }
 
 fn args() -> (Args, Rest, App) {
@@ -113,6 +116,15 @@ fn args() -> (Args, Rest, App) {
             }
             "--progress" => app.ui.progress = Some(number(&v())),
             "--measure" => r.measure = true,
+            "--no-text" => app.no_text = true,
+            "--speed" => {
+                let p = v();
+                let p: Vec<&str> = p.split(',').collect();
+                if p.len() != 4 {
+                    usage();
+                }
+                r.speed = Some((p[0].into(), number(p[1]) as usize, number(p[2]) as usize, p[3].into()));
+            }
             "--shimmer" => r.shimmer = true,
             "--gpu" => r.gpu = true,
             "--at" => r.at = true,
@@ -213,7 +225,7 @@ fn main() {
         }
         return;
     }
-    if rest.shot.is_none() && !rest.measure && !rest.shimmer && !rest.gpu {
+    if rest.speed.is_none() && rest.shot.is_none() && !rest.measure && !rest.shimmer && !rest.gpu {
         window::run(a, app, start);
         return;
     }
@@ -225,6 +237,10 @@ fn main() {
     } else if rest.tilt != 0.0 {
         app.camera.go(rest.tilt, camera::LEAN.1, 0.0);
         app.mix = 1.0;
+    }
+    if let Some((case, frames, warm, out)) = &rest.speed {
+        bench::run(&mut app, case, (*frames, *warm), out, rest.shot.as_deref());
+        return;
     }
     let instance = render::instance(None);
     let (_, device, queue) = render::device(&instance, None);

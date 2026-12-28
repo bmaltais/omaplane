@@ -31,6 +31,25 @@ fn place(app: &App) -> ((f32, f32), Surface) {
     ((x, y), Surface { origin: [x, y - BACK * c, BACK * s], angle })
 }
 
+/// Copies of the desk for the speed test: columns, rows and the zoom that shows them all.
+pub fn layout(desks: usize, win: (f32, f32)) -> (usize, usize, f32) {
+    let cols = if desks <= 1 { 1 } else if desks <= 10 { 4 } else { 12 };
+    let rows = desks.max(1).div_ceil(cols);
+    let zoom = (win.0 / (cols as f32 * PITCH.0)).min(win.1 / (rows as f32 * PITCH.1)).min(1.0);
+    (cols, rows, zoom)
+}
+const PITCH: (f32, f32) = (640.0, 500.0);
+
+/// The part of the plane in the window, with `margin` px round it: left, top, right, bottom.
+pub fn seen(app: &App, margin: f32) -> [f32; 4] {
+    let (w, h) = app.win;
+    if app.desks <= 1 {
+        return [-margin, -margin, w + margin, h + margin];
+    }
+    let (cx, cy, k) = ((w * 0.5).floor(), (h * 0.5).floor(), app.camera.zoom);
+    [cx - (cx + margin) / k, cy - (cy + margin) / k, cx + (w - cx + margin) / k, cy + (h - cy + margin) / k]
+}
+
 /// The radius of the desk's outer corners: the panels', where the desk follows them.
 pub fn radius(set: &Set) -> f32 {
     if set.v("panel", "desk") > 0.5 { set.corner("panel", "radius").min(FRONT).clamp(0.0, WIDTH * 0.5) } else { 0.0 }
@@ -53,22 +72,26 @@ fn rim(width: f32, length: f32, radius: f32, inset: f32, n: usize) -> Vec<([f32;
 }
 
 /// The panel and its world's sheet-0 footprint, its sides, and the leaning panel's sheet.
-fn console(kit: &mut Kit, canvas: Face) -> (Face, (f32, f32), usize) {
-    let ((x, y), back) = place(kit.app);
+/// `row`: the leaning sheet to share and this desk's left end on it, for a copy that is not the first of its row.
+fn console(kit: &mut Kit, canvas: Face, (x, y): (f32, f32), back: Surface, row: Option<(usize, f32)>) -> (Face, (f32, f32), usize) {
     let angle = back.angle;
     let body = 10;
-    let at = kit.frame.sheets.len();
+    let at = row.map_or(kit.frame.sheets.len(), |r| r.0);
+    let u0 = row.map_or(0.0, |r| r.1);
     let hp = -canvas.z;
     // at least a pixel and a half: a thinner chamfer breaks into dashes along the slanted sides
     let b = kit.set.round("panel", "edge").min(hp).clamp(1.5, 8.0);
     let (w, f, l) = (WIDTH, FRONT, BACK);
     let radius = radius(&kit.set);
-    let solid = (angle > 0.0).then_some([radius, canvas.z, f, 0.0]);
-    kit.frame.sheets.push(Sheet { surface: back, elems: Vec::new(), body, wedge: solid, leaning: angle > 0.0 });
+    // one solid under a leaning sheet: copies that share a sheet have none
+    let solid = (angle > 0.0 && kit.app.desks <= 1).then_some([radius, canvas.z, f, 0.0]);
+    if row.is_none() {
+        kit.frame.sheets.push(Sheet { surface: back, elems: Vec::new(), body, wedge: solid, leaning: angle > 0.0 });
+    }
     let n = kit.frame.mesh.corners(radius);
     let (cos, sin) = (angle.cos(), angle.sin());
     // each panel: its sheet and surface, where its crease's left end lies in that sheet, and which way out is
-    let panels = [(0, Surface::LEVEL, f, (x, y), 1.0f32), (at, back, l, (0.0, l), -1.0)];
+    let panels = [(0, Surface::LEVEL, f, (x, y), 1.0f32), (at, back, l, (u0, l), -1.0)];
     let spot = |from: (f32, f32), to: f32, p: [f32; 2], z: f32| [from.0 + p[0], from.1 + to * p[1], z];
     let up = [0.0, 0.0, 1.0];
     for (sheet, _, length, from, to) in panels {
@@ -108,7 +131,7 @@ fn console(kit: &mut Kit, canvas: Face) -> (Face, (f32, f32), usize) {
     // part by a sliver: closed, or what is under the desk shows through.
     for (u, inset, out) in [(0.0, b, -1.0), (w, w - b, 1.0)] {
         let n = [out, 0.0, 0.0];
-        let (top, front, lean) = ([x + inset, y, 0.0], [x + u, y, -b], back.world([u, l, -b]));
+        let (top, front, lean) = ([x + inset, y, 0.0], [x + u, y, -b], back.world([u0 + u, l, -b]));
         side.quad([top, top, front, lean], [up, up, n, n]);
         side.quad([lean, front, down(front), down(lean)], [n; 4]);
     }
@@ -117,7 +140,7 @@ fn console(kit: &mut Kit, canvas: Face) -> (Face, (f32, f32), usize) {
     kit.elem((0, kind, body), (Rect::new(x, y - l * cos, w, l * cos + f), radius), (canvas.z, 0.0), None, 0.0);
     // the crease where the two panels meet, darkened on both
     kit.elem((0, 5, body), (Rect::new(x, y, w, 0.0), 0.0), (0.0, 0.0), None, 0.0);
-    kit.elem((at, 5, body), (Rect::new(0.0, l, w, 0.0), 0.0), (0.0, 0.0), None, 0.0);
+    kit.elem((at, 5, body), (Rect::new(u0, l, w, 0.0), 0.0), (0.0, 0.0), None, 0.0);
     // the crease's strength goes where a solid's hole would
     for s in [0, at] {
         if let Some(e) = kit.frame.sheets[s].elems.iter_mut().rfind(|e| e.id[0] == 5) {
@@ -144,7 +167,30 @@ pub fn bare_floor(app: &App) -> (Surface, Rect, f32) {
 }
 
 pub fn draw(kit: &mut Kit, canvas: Face) {
-    let (front, (x, y), back) = console(kit, canvas);
+    let (at, back) = place(kit.app);
+    if kit.app.desks <= 1 {
+        desk(kit, canvas, at, back, None);
+        return;
+    }
+    let (cols, rows, _) = layout(kit.app.desks, kit.app.win);
+    let mut row = (0, 0.0);
+    for d in 0..kit.app.desks {
+        let (c, r) = ((d % cols) as f32, (d / cols) as f32);
+        let (dx, dy) = ((c - (cols as f32 - 1.0) * 0.5) * PITCH.0, (r - (rows as f32 - 1.0) * 0.5) * PITCH.1);
+        let spot = (at.0 + dx, at.1 + dy);
+        let surface = Surface { origin: [spot.0, back.origin[1] + dy, back.origin[2]], angle: back.angle };
+        let on = (d % cols != 0).then_some((row.0, c * PITCH.0));
+        let sheet = desk(kit, canvas, spot, surface, on);
+        if d % cols == 0 {
+            row = (sheet, 0.0);
+        }
+    }
+}
+
+/// One desk; returns its leaning sheet.
+fn desk(kit: &mut Kit, canvas: Face, spot: (f32, f32), surface: Surface, row: Option<(usize, f32)>) -> usize {
+    let u0 = row.map_or(0.0, |r| r.1);
+    let (front, (x, y), back) = console(kit, canvas, spot, surface, row);
     let lean = Face { sheet: back, level: 0.0, z: 0.0, token: RAISED };
     let radius = kit.set.corner("key", "radius");
     // a key of the level panel; on is sunk, with accent lettering
@@ -189,7 +235,7 @@ pub fn draw(kit: &mut Kit, canvas: Face) {
         }
     }
     // the dials stand in one shallow tray, the place a lining goes
-    let tray = Rect::new(SIDE + 6.0, 50.0, WIDTH - 2.0 * SIDE - 12.0, 119.0);
+    let tray = Rect::new(u0 + SIDE + 6.0, 50.0, WIDTH - 2.0 * SIDE - 12.0, 119.0);
     let lined = kit.set.v("use", "velvet") > 0.5 && kit.set.material("tray") == Material::Velvet;
     let (floor, lip, round) = (kit.set.h("tray", "floor"), kit.set.round("tray", "lip"), kit.set.corner("tray", "radius"));
     let foot = kit.set.round("tray", "foot");
@@ -199,7 +245,7 @@ pub fn draw(kit: &mut Kit, canvas: Face) {
 
     for i in 0..STRIPS {
         let (volume, muted, level) = (kit.app.desk.volume[i], kit.app.desk.mute[i], kit.app.level(i));
-        let mid = strip_mid(i);
+        let mid = u0 + strip_mid(i);
         kit.label(lean.on(), NAMES[i], TEXT, 600, (mid, 28.0), INK);
         let id = format!("desk.dial.{i}");
         let st = if muted { St::Disabled } else { kit.app.state(&id, false) };
@@ -225,4 +271,5 @@ pub fn draw(kit: &mut Kit, canvas: Face) {
         });
         kit.hot((lean.sheet, lean.z), &format!("gauge.{i}"), gauge, false);
     }
+    back
 }

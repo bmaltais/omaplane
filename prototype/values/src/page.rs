@@ -271,7 +271,8 @@ impl Kit<'_> {
     /// on. The cover fills the recess's opening and is painted after the content.
     pub fn gauge(&mut self, face: Face, (r, radius): Shape, outlined: bool, content: impl FnOnce(&mut Kit, Face)) {
         let (floor, lip) = (self.set.h("gauge", "floor"), self.set.round("gauge", "lip"));
-        if self.set.v("use", "glass") < 0.5 || self.set.material("gauge") != Material::Glass {
+        // a cover's number is a byte in the shader: past that, a plain recess (many desks only)
+        if self.set.v("use", "glass") < 0.5 || self.set.material("gauge") != Material::Glass || self.frame.covers.len() >= 255 {
             let inside = self.well(face, (r, radius), floor, lip, outlined, WELL);
             content(self, inside);
             return;
@@ -504,6 +505,9 @@ impl Kit<'_> {
     }
 
     pub fn text(&mut self, on: On, text: &str, size: f32, weight: u16, at: (f32, f32), colour: u32) -> [f32; 4] {
+        if self.app.no_text {
+            return [0.0; 4];
+        }
         let s = self.app.text.line(text, size, weight, 1e4);
         self.glyphs(on, &s, size, at.0.round(), at.1.round(), colour)
     }
@@ -527,6 +531,9 @@ impl Kit<'_> {
     }
     /// Centred on a point, both ways by the capitals' height, and probed as `what`.
     pub fn label(&mut self, on: On, text: &str, size: f32, weight: u16, at: (f32, f32), colour: u32) -> [f32; 4] {
+        if self.app.no_text {
+            return [0.0; 4];
+        }
         let s = self.app.text.line(text, size, weight, 1e4);
         let cap = self.app.text.metrics().cap * size;
         let rect = self.glyphs(on, &s, size, (at.0 - s.width * 0.5).round(), (at.1 + cap * 0.5).round(), colour);
@@ -544,6 +551,9 @@ impl Kit<'_> {
     }
     /// A value shown as text: figures of one width, centred.
     pub fn value(&mut self, on: On, text: &str, at: (f32, f32), colour: u32) {
+        if self.app.no_text {
+            return;
+        }
         let s = self.app.text.number(text, TEXT);
         let cap = self.app.text.metrics().cap * TEXT;
         let rect = self.glyphs(on, &s, TEXT, (at.0 - s.width * 0.5).round(), (at.1 + cap * 0.5).round(), colour);
@@ -558,7 +568,6 @@ impl Kit<'_> {
 /// The page as the app stands.
 pub fn build(app: &mut App) -> Frame {
     let mut kit = Kit::new(app);
-    let (w, h) = kit.app.win;
     // the panel's height is how far the canvas lies under the faces; the settings app has grooves in its
     // cards and panels at any height, which must stay above the canvas
     let mut below = kit.set.h("panel", "rest").max(0.02);
@@ -566,7 +575,8 @@ pub fn build(app: &mut App) -> Frame {
         below = below.max(crate::panel::deepest(&kit) + 1.0);
     }
     let canvas = Face { sheet: 0, level: -below, z: -below, token: CANVAS };
-    kit.frame.mesh.of(0, 0, CANVAS).face(Rect::new(-600.0, -600.0, w + 1200.0, h + 1200.0), 0.0, -below);
+    let [left, top, right, bottom] = crate::desk::seen(kit.app, 600.0);
+    kit.frame.mesh.of(0, 0, CANVAS).face(Rect::new(left, top, right - left, bottom - top), 0.0, -below);
     match kit.app.view {
         View::Settings => crate::panel::draw(&mut kit, canvas),
         View::Board => {

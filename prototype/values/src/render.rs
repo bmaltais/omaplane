@@ -45,7 +45,7 @@ struct Tiles {
     grids: Vec<([f32; 4], u32, u32)>,
 }
 
-fn tiles(frame: &Frame, set: &Set, win: (f32, f32)) -> Tiles {
+fn tiles(frame: &Frame, set: &Set, seen: [f32; 4]) -> Tiles {
     let l = set.sun();
     let mut slant = l[0].hypot(l[1]) / l[2].max(0.05);
     if frame.sheets.len() > 1 {
@@ -70,7 +70,7 @@ fn tiles(frame: &Frame, set: &Set, win: (f32, f32)) -> Tiles {
                     _ => (e.rz[2] - lowest + up).max(0.0) * per_height + contact,
                 };
                 // nothing outside the window and a margin needs a tile
-                [(cx - hx - reach).max(-700.0), (cy - hy - reach).max(-700.0), (cx + hx + reach).min(win.0 + 700.0), (cy + hy + reach).min(win.1 + 700.0)]
+                [(cx - hx - reach).max(seen[0]), (cy - hy - reach).max(seen[1]), (cx + hx + reach).min(seen[2]), (cy + hy + reach).min(seen[3])]
             })
             .collect();
         t.elems.extend_from_slice(&sheet.elems);
@@ -132,7 +132,23 @@ pub struct Renderer {
     colour: Texture,
     targets: Option<(u32, u32, TextureView, TextureView)>,
     sent: (usize, usize),
+    room: Room,
+    /// When the last draw had built its lists and began to hand them over (read by `bench.rs`).
+    pub built: std::time::Instant,
 }
+
+/// How much the buffers hold.
+struct Room {
+    elems: u64,
+    surfs: u64,
+    cells: u64,
+    near: u64,
+    verts: u64,
+    indices: u64,
+}
+const ROOM: Room = Room { elems: ELEMS, surfs: SURFS, cells: CELLS, near: NEAR, verts: VERTS, indices: INDICES };
+/// For the speed test's many desks.
+const MUCH_ROOM: Room = Room { elems: 4096, surfs: 32, cells: 1 << 18, near: 1 << 22, verts: 1 << 22, indices: 1 << 24 };
 
 pub fn instance(display: Option<Box<dyn wgpu::wgt::WgpuHasDisplayHandle>>) -> Instance {
     let mut d = InstanceDescriptor::new_without_display_handle();
@@ -150,6 +166,11 @@ pub fn device(instance: &Instance, surface: Option<&Surface>) -> (Adapter, Devic
 
 impl Renderer {
     pub fn new(device: Device, queue: Queue, format: TextureFormat) -> Renderer {
+        Renderer::sized(device, queue, format, false)
+    }
+
+    pub fn sized(device: Device, queue: Queue, format: TextureFormat, much: bool) -> Renderer {
+        let room = if much { MUCH_ROOM } else { ROOM };
         let d = &device;
         let module = |parts: &[&str]| d.create_shader_module(ShaderModuleDescriptor { label: None, source: ShaderSource::Wgsl(Cow::Owned(parts.concat())) });
         let common = include_str!("common.wgsl");
@@ -183,16 +204,16 @@ impl Renderer {
 
         let buffer = |size, usage| d.create_buffer(&BufferDescriptor { label: None, size, usage: usage | BufferUsages::COPY_DST, mapped_at_creation: false });
         let globals = buffer(std::mem::size_of::<Globals>() as u64, BufferUsages::UNIFORM);
-        let elems = buffer(ELEMS * std::mem::size_of::<Elem>() as u64, BufferUsages::STORAGE);
-        let surfs = buffer(SURFS * std::mem::size_of::<Surf>() as u64, BufferUsages::STORAGE);
-        let cells = buffer(CELLS * 8, BufferUsages::STORAGE);
-        let near = buffer(NEAR * 4, BufferUsages::STORAGE);
-        let index = buffer(INDICES * 4, BufferUsages::INDEX);
+        let elems = buffer(room.elems * std::mem::size_of::<Elem>() as u64, BufferUsages::STORAGE);
+        let surfs = buffer(room.surfs * std::mem::size_of::<Surf>() as u64, BufferUsages::STORAGE);
+        let cells = buffer(room.cells * 8, BufferUsages::STORAGE);
+        let near = buffer(room.near * 4, BufferUsages::STORAGE);
+        let index = buffer(room.indices * 4, BufferUsages::INDEX);
         let inks = buffer(INKS * std::mem::size_of::<Ink>() as u64, BufferUsages::STORAGE);
         let covers = buffer(COVERS * std::mem::size_of::<Cover>() as u64, BufferUsages::STORAGE);
         let curves = buffer(16 << 20, BufferUsages::STORAGE);
         let bands = buffer(16 << 20, BufferUsages::STORAGE);
-        let verts = buffer(VERTS * std::mem::size_of::<Vertex>() as u64, BufferUsages::VERTEX);
+        let verts = buffer(room.verts * std::mem::size_of::<Vertex>() as u64, BufferUsages::VERTEX);
         let texture = |size, format| d.create_texture(&TextureDescriptor {
             label: None, size: Extent3d { width: size, height: size, depth_or_array_layers: 1 }, mip_level_count: MIPS, sample_count: 1,
             dimension: TextureDimension::D2, format, usage: TextureUsages::TEXTURE_BINDING | TextureUsages::COPY_DST, view_formats: &[],
@@ -206,7 +227,7 @@ impl Renderer {
             BindingResource::TextureView(&mv), BindingResource::TextureView(&cv), BindingResource::Sampler(&sampler), surfs.as_entire_binding(),
             cells.as_entire_binding(), near.as_entire_binding(), covers.as_entire_binding(),
         ].into_iter().enumerate().map(|(i, resource)| BindGroupEntry { binding: i as u32, resource }).collect::<Vec<_>>() });
-        Renderer { device, queue, format, surface, ink, bind, globals, elems, surfs, cells, near, inks, covers, verts, index, curves, bands, mask, colour, targets: None, sent: (0, 0) }
+        Renderer { device, queue, format, surface, ink, bind, globals, elems, surfs, cells, near, inks, covers, verts, index, curves, bands, mask, colour, targets: None, sent: (0, 0), room, built: std::time::Instant::now() }
     }
 
     fn upload(&mut self, app: &mut App) {
@@ -285,7 +306,7 @@ impl Renderer {
             palette: palette(&set, app.accent, night),
         };
         let view_proj = cam.matrix(w as f32, h as f32);
-        let t = tiles(frame, &set, app.win);
+        let t = tiles(frame, &set, crate::desk::seen(app, 700.0));
         let surfs: Vec<Surf> = frame
             .sheets
             .iter()
@@ -297,10 +318,11 @@ impl Renderer {
                 Surf { m: times(view_proj, s.surface.matrix()), origin: v4(s.surface.origin, a), p: [FOLLOW * a, 0.0, width, length], grid, ids: [down, first, s.body, s.wedge.is_some() as u32], desk: s.wedge.unwrap_or_default() }
             })
             .collect();
-        let fits = surfs.len() as u64 <= SURFS && t.elems.len() as u64 <= ELEMS && t.cells.len() as u64 <= CELLS && t.near.len() as u64 <= NEAR;
+        let fits = surfs.len() as u64 <= self.room.surfs && t.elems.len() as u64 <= self.room.elems && t.cells.len() as u64 <= self.room.cells && t.near.len() as u64 <= self.room.near;
         let mesh = &frame.mesh;
-        assert!(fits && frame.covers.len() as u64 <= COVERS && mesh.verts.len() as u64 <= VERTS && mesh.index.len() as u64 <= INDICES, "the page does not fit the buffers: {} elements, {} near, {} vertices", t.elems.len(), t.near.len(), mesh.verts.len());
+        assert!(fits && frame.covers.len() as u64 <= COVERS && mesh.verts.len() as u64 <= self.room.verts && mesh.index.len() as u64 <= self.room.indices, "the page does not fit the buffers: {} elements, {} near, {} vertices", t.elems.len(), t.near.len(), mesh.verts.len());
         let inks = &frame.inks[..frame.inks.len().min(INKS as usize)];
+        self.built = std::time::Instant::now();
         self.queue.write_buffer(&self.globals, 0, bytemuck::bytes_of(&g));
         self.queue.write_buffer(&self.elems, 0, bytemuck::cast_slice(&t.elems));
         self.queue.write_buffer(&self.surfs, 0, bytemuck::cast_slice(&surfs));
