@@ -28,7 +28,7 @@ for theme in day night; do
     for piece in 216x24+22+8 72x28+1141+664 48x22+860+444; do
       magick "$out/$who-$theme.png" -crop "$piece" +repage -sample 600% "$tmp/$who-${piece%%x*}-${piece##*+}.png"
     done
-    magick "$tmp/$who"-200-8.png "$tmp/$who"-72-664.png "$tmp/$who"-48-444.png -background magenta -splice 12x0 +append "$tmp/$who-row.png"
+    magick "$tmp/$who"-216-8.png "$tmp/$who"-72-664.png "$tmp/$who"-48-444.png -background magenta -splice 12x0 +append "$tmp/$who-row.png"
   done
   magick "$tmp/rust-row.png" "$tmp/blood-row.png" -background magenta -splice 0x12 -append "$out/labels-$theme.png"
 done
