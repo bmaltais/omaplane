@@ -3,7 +3,8 @@
 ## Where it stands
 
 - Steps 1 (text), 2 (looks) and 3 (movement, keyboard, lean and zoom) of `PLAN.md` are done.
-- `tools/check.sh`: everything by one command, about 35 s: tests, check, lint, `compare.sh` and `alive.sh`.
+- `tools/check.sh`: everything by one command, about a minute (66 s with other jobs running): tests, check, lint,
+  `compare.sh`, `alive.sh`, `slab.sh` and `card.sh`.
 - `tools/compare.sh` (26 cases against the Rust at 1920x1080: looks, accents, materials, pointed, pressed, focused,
   leaning 32° and -20°, zoom 50, 150 and 300 %): without lettering at most 1 of 255 apart (2 at 300 %). With
   lettering the lean and zoom pictures are 1 to 2 apart (all outlines); at rest up to 32 pixels are more than 2
@@ -228,7 +229,8 @@ the staging region filling up (`Card.flush` never ran); scale other than 1.
 
 ## Apps' pictures on the card (2026-12-28)
 
-`src/gpu_dmabuf.blood` imports them; how far it is and what is missing: `../host/NOTES.md`.
+`src/gpu_dmabuf.blood` imports them; a picture reaches the desk only once the app has drawn it (the host waits,
+`tools/card.sh`). How far it is and what is missing: `../host/NOTES.md`.
 
 ## Settings without their display (2026-12-28, `prototype/blood-settings`, against the Rust at ff3a81a)
 

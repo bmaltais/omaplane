@@ -37,26 +37,40 @@ descriptors were gone (dmabufs 3 to 0) and card memory had not grown (267 MiB). 
 external_memory_fd, external_memory_dma_buf, image_drm_format_modifier, queue_family_foreign,
 physical_device_drm. All checks of both folders passed.
 
-**Not usable daily yet:** nothing waits for the app's drawing, so a half-drawn picture can show. Next, in order:
+**Waiting for the app's drawing** (`src/sync.blood`): a commit whose picture is not drawn yet is set aside whole
+and applied when it is (order kept per surface; a parent waits for its synchronised subsurfaces); the last
+finished picture stays and nothing of ours blocks. With `linux-drm-syncobj` the acquire point is watched in the
+event loop (`drmSyncobjEventfd`) and the release point signalled once the drawer no longer reads the buffer.
+Without it the dmabuf descriptor is polled for its write fence.
 
-1. `linux-drm-syncobj` (NVIDIA attaches no implicit fence; for others poll the dmabuf descriptor). Plan: the
-   waiting lives in the host (`drmSyncobjEventfd` in the Wayland event loop); a commit is held until its fence
-   has passed, the last finished picture stays, the release point is signalled in `Host.released`. The protocol
-   tables are in `src/wire_ext.blood`, the libdrm calls in `src/wire_dev.blood` (declared, not yet used).
-2. A rogue dmabuf client for the check (false size, plane, offset, stride, modifier): the refusals are written,
-   **never exercised**. The same for `create` (not `create_immed`), bind below version 4, a destroyed buffer
-   still shown, `import_failed`, y_invert, subsurfaces with card pictures.
-3. `wp_viewporter` (tables are there; the global must not be offered before it is handled: foot uses it at once).
-4. Out of view, no frame callbacks; presentation time and single-pixel buffers if an app uses them.
-5. Chromium, a video, mpv; figures for both paths; 1000-picture leak check; one check command for all of it.
+- Tried: `../blood/tools/card.sh` (4 s, in `check.sh`): a client that signals late on purpose (red while
+  unfinished never shows, the old picture stays, the desk draws meanwhile, the old buffer's release point is
+  signalled only after) and one whose point never comes, killed while waited for. The check fails when the wait is
+  taken out. No validation message from the desk. `vkcube` sets both points every frame (233 in 4 s).
+- **Not tried:** the implicit-fence wait ever waiting (NVIDIA attaches no fence; no test uses it, `late.py plain`
+  is written and unused), subsurfaces on the card, the protocol errors of syncobj, the limits.
 
-Intel and AMD (read, not tried): they give implicit fences, and their modifiers may have several planes
-(compression), which are not offered (one plane only). Card pictures have no mip levels: soft only down to
-about half size.
+**Left, in order** (brief: daily use of a browser and video):
+
+1. A rogue dmabuf client in the check (false size, plane, offset, stride, modifier, a descriptor that is no
+   dmabuf, a bad timeline, missing or clashing points): the refusals are written, **never exercised**. Also
+   `create` (not `create_immed`), bind below 4, a destroyed buffer still shown, `import_failed`, y_invert.
+   Uncapped descriptors to close: an app's `params` objects (4 planes each, up to 4096 objects) can use up our
+   1024 descriptors and starve other apps.
+2. Measure descriptors and card memory after 1000 card pictures and after a kill mid-picture.
+3. `wp_viewporter` (tables are there; the global must not be offered before it is handled: foot uses it at once),
+   then only what mpv and Chromium ask for (single-pixel buffer, presentation time).
+4. Out of view, no frame callbacks (asked per view; a margin; in view for one is in view).
+5. Chromium on the card, a video in it, mpv (only `--vo=gpu-next --gpu-context=waylandvk` or
+   `--vo=dmabuf-wayland`, `--ao=null`, our socket answering: else it takes the real screen).
+6. Figures for both paths (shared memory, card).
+
+Intel and AMD (read, not tried): they give implicit fences, so the polling path would carry clients without
+syncobj; their modifiers may have several planes (compression), which are not offered. Card pictures have no mip
+levels: soft only down to about half size.
 
 ## What an app still cannot do
 
-- Say when its drawing on the card is finished (`linux-drm-syncobj`), see below.
 - Clipboard and drag and drop (the objects exist, nothing is offered), primary selection.
 - Set the pointer's picture (ignored), type through an input method, touch.
 - Scale other than 1 (no `wp_viewporter`, no fractional scale), buffer transforms (ignored).
@@ -67,7 +81,7 @@ about half size.
 
 ## How practical the rest looks
 
-- **Pictures from the card (dmabuf): import works, waiting does not** (see the next section).
+- **Pictures from the card (dmabuf):** import and waiting work (above); safety is untried.
 - **Chrome: works today, slowly** (tried, above): drawn by the processor and copied here. Its own card drawing
   waits for dmabuf. Not tried: its menus, video in it, hours of use. It needed no protocol we lack.
 - **Video: needs `wp_viewporter` first** (tried: `mpv --vo=wlshm` refuses without it; it is small). Then software
