@@ -6,8 +6,8 @@
 #   rules   an app that breaks every rule of the protocol: refused, or only it ends; another goes on drawing
 #   churn   1000 pictures, then an app killed in the middle: no descriptor and no card memory stays
 #   greedy  eight apps that each hold nearly all one may: another still hands over its picture
-#   view    a cropped and stretched picture (viewporter), from shared memory and from the card: nothing of what
-#           was cut off shows
+#   view    a cropped and stretched picture (viewporter), from shared memory, from the card and from a card
+#           buffer upside down: nothing of what was cut off shows, also leaning, in shadow and under a lamp
 #   OUT defaults to build/card.
 #   tools/card.sh [OUT]
 set -euo pipefail
@@ -88,7 +88,9 @@ if [ "$part" = view ]; then
   }
   # one run: the desk with the app's picture; prints nothing, leaves the desk running
   show() {
-    build/desk --stats --change "app.shadows=$2" --app "python3 $here/../host/tools/view.py $1" >"$out/$1-$2.log" 2>&1 &
+    local mode=$1 shadows=$2 log=$out/$1-$2.log
+    shift 2
+    build/desk --stats --change "app.shadows=$shadows" "$@" --app "python3 $here/../host/tools/view.py $mode" >"$log" 2>&1 &
     desk=$!
     trap 'kill "$desk" 2>/dev/null || true' EXIT
   }
@@ -106,7 +108,7 @@ if [ "$part" = view ]; then
   }
   tint() { grim -t ppm - | python3 -I "$here/tools/tint.py"; }
   # nothing casts a shadow on it: pure colours, counted
-  for mode in crop card part; do
+  for mode in crop card flip part; do
     green=20000 blue=0
     [ "$mode" != part ] || green=0 blue=1024
     show "$mode" 0
@@ -115,9 +117,29 @@ if [ "$part" = view ]; then
     gone "$mode" 0
     [ "$failed" = 0 ] && say "$mode: only the part asked for, at its size"
   done
+  # under a lamp (the cube below the slab, standing still): the same pixels from shared memory, from the card
+  # and from a card buffer that is upside down, lit and with nothing cut off in them
+  slab() { grim -g '1184,501 200x100' "$1"; }
+  apart() { magick compare -metric AE "$1" "$2" null: 2>&1 | cut -d' ' -f1; }
+  for light in 0 100; do
+    for mode in crop card flip; do
+      show "$mode" 50 --reduced --do 'thing.start cube' --do 'app.move thing.1 1424 730' --change "cube.brightness=$light"
+      soon still || fail "$mode, lamp $light %: never showed: $(tint)"
+      sleep 0.3
+      slab "$out/lamp-$light-$mode.png"
+      [ "$mode" != flip ] || grim "$out/lamp-$light.png"
+      read -r g _ b <<<"$(tint)"
+      [ "$g" = 20000 ] && [ "$b" = 0 ] || fail "$mode, lamp $light %: $g green and $b blue pixels"
+      gone "$mode" 50
+      [ "$mode" = crop ] || [ "$(apart "$out/lamp-$light-crop.png" "$out/lamp-$light-$mode.png")" = 0 ] ||
+        fail "$mode, lamp $light %: not the pixels the picture from shared memory has"
+    done
+  done
+  [ "$(apart "$out/lamp-0-card.png" "$out/lamp-100-card.png")" != 0 ] || fail "the lamp does not light a picture from the card"
+  [ "$failed" = 0 ] && say "lamp: from memory, the card and upside down the same pixels, lit"
   # in the desk's shadow (its slab lies beside the desk), straight and leaning: the same pixels are the picture's,
   # some of them darker, and still nothing of what was cut off
-  for mode in crop card; do
+  for mode in crop card flip; do
     for shadows in 0 50; do
       show "$mode" "$shadows"
       # and stays: the view may still be on its way to the new slab

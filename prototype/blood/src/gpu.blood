@@ -39,7 +39,7 @@ pub service Gpu {
     fn close(g: u64)
 }
 
-pub bundle Graphics = { Gpu.Vulkan, Shows.Vulkan, Imports.Vulkan, Front.Vulkan, Vk, VkDmabuf, Mem, ShowMem, FrontMem, Svg }
+pub bundle Graphics = { Gpu.Vulkan, Shows.Vulkan, Imports.Vulkan, Front.Vulkan, Things.Vulkan, Vk, VkDmabuf, Mem, ShowMem, FrontMem, Svg }
 
 pub layer Gpu.Vulkan: Gpu needs { Vk, VkDmabuf, Mem, std.sys.Stdio, std.Unsafe } {
     fn open(display: u64, wl_surface: u64, w: u32, h: u32, room: u32) -> u64 { open_card(display, wl_surface, w, h, room) }
@@ -201,6 +201,9 @@ const COVERS: u64 = 8
 const VERTS: u64 = 9
 const INDEX: u64 = 10
 const STAGING: u64 = 11
+// the lamps and the things (gpu_things.blood)
+const ROOM: u64 = 12
+const BODIES: u64 = 13
 
 /// An image with its memory and its view.
 @derive(Copy)
@@ -280,6 +283,10 @@ struct Card {
     dmabuf: bool = false
     /// The front layer (gpu_front.blood); none until there is one.
     front: Option<FrontLayer> = .None
+    /// The lamps and things (gpu_things.blood): a lamp is on; how many things are drawn; their pipelines.
+    lamps: bool = false
+    n_things: u32 = 0
+    lamp: LampPipes = LampPipes {}
 }
 
 // Scratch memory for what Vulkan reads and writes by pointer: the first word says how much is used.
@@ -508,8 +515,9 @@ fn Card.mapped_buffer(c: Card, size: u64, usage: u32, first: u32, then: u32) -> 
 fn Card.make_buffer(mut c: Card, room: bool) needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
     reset(c.pad)
     let mib: u64 = 1048576
-    // globals, elements, inks, curves, bands, surfaces, cells, near list, covers, vertices, indices, staging
-    let cap: Vec<u64> = [57 * 16, 2048 * 48, 32768 * 128, 16 * mib, 16 * mib, 8 * 144, 16384 * 8, 262144 * 4, 255 * 32, 32 * mib, 32 * mib, 16 * mib]
+    // globals, elements, inks, curves, bands, surfaces, cells, near list, covers, vertices, indices, staging, the
+    // lamps, the things
+    let cap: Vec<u64> = [57 * 16, 2048 * 48, 32768 * 128, 16 * mib, 16 * mib, 8 * 144, 16384 * 8, 262144 * 4, 255 * 32, 32 * mib, 32 * mib, 16 * mib, ROOM_BYTES, BODIES_BYTES]
     if room {
         cap[ELEMS] = 4096 * 48
         cap[SURFS] = 32 * 144
@@ -606,18 +614,18 @@ fn Card.make_atlas(mut c: Card) needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
 }
 
 /// By binding: a region of the buffer, or the mask (100), the colour atlas (101), the sampler (102).
-const BINDINGS: [u64; 12] = [GLOBALS, ELEMS, INKS, CURVES, BANDS, 100, 101, 102, SURFS, CELLS, NEAR, COVERS]
+const BINDINGS: [u64; 14] = [GLOBALS, ELEMS, INKS, CURVES, BANDS, 100, 101, 102, SURFS, CELLS, NEAR, COVERS, ROOM, BODIES]
 
 /// The kind of binding `i`: uniform 6, storage 7, sampled image 2, sampler 0.
 fn binding_kind(i: u64) -> u32 {
     let from = BINDINGS[i]
-    if from == GLOBALS { 6 } else if from == 102 { 0 } else if from >= 100 { 2 } else { 7 }
+    if from == GLOBALS || from == ROOM || from == BODIES { 6 } else if from == 102 { 0 } else if from >= 100 { 2 } else { 7 }
 }
 
 /// A pool for one set of the two layers' bindings.
 fn Card.binding_pool(c: Card) -> u64 needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
     let sizes = keep(c.pad, [
-        DescriptorPoolSize { r#type: 6, descriptorCount: 1 }, DescriptorPoolSize { r#type: 7, descriptorCount: 8 }
+        DescriptorPoolSize { r#type: 6, descriptorCount: 3 }, DescriptorPoolSize { r#type: 7, descriptorCount: 8 }
         DescriptorPoolSize { r#type: 2, descriptorCount: 2 }, DescriptorPoolSize { r#type: 0, descriptorCount: 1 }
     ])
     let pool = keep(c.pad, DescriptorPoolCreateInfo { sType: 33, pNext: 0, flags: 0, maxSets: 1, poolSizeCount: 4, pPoolSizes: sizes })
@@ -627,9 +635,9 @@ fn Card.binding_pool(c: Card) -> u64 needs { Vk, Mem, std.sys.Stdio, std.Unsafe 
 }
 
 /// Writes `set`: `parts` by binding the buffer, the place in it and the size; the atlases and the sampler are
-/// the same in every set.
+/// the same in every set. A set with fewer parts leaves the last bindings unwritten: its shaders use none.
 fn Card.point_bindings(c: Card, set: u64, parts: [(u64, u64, u64)]) needs { Vk, Mem, std.Unsafe } {
-    for i in 0..12u64 {
+    for i in 0..parts.len() {
         reset(c.pad)
         let from = BINDINGS[i]
         let buffer: u64 = 0
@@ -649,24 +657,24 @@ fn Card.point_bindings(c: Card, set: u64, parts: [(u64, u64, u64)]) needs { Vk, 
     }
 }
 
-/// The 12 bindings of common.wgsl, ink.wgsl and slug.wgsl.
+/// The bindings of common.wgsl, ink.wgsl and slug.wgsl, then the lamps' and the things'.
 fn Card.make_bindings(mut c: Card) needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
     c.idle()
     reset(c.pad)
-    let entries = space(c.pad, 12 * std.mem.size_of<SetLayoutBinding>())
+    let entries = space(c.pad, 14 * std.mem.size_of<SetLayoutBinding>())
     let entry: std.ffi.MutPtr<SetLayoutBinding> = std.ffi.MutPtr.from_raw(entries)
-    for i in 0..12u64 {
+    for i in 0..14u64 {
         // seen by the vertex and fragment stages
         entry.write_at(i, SetLayoutBinding { binding: i.to_u32(), descriptorType: binding_kind(i), descriptorCount: 1, stageFlags: 17, pImmutableSamplers: 0 })
     }
-    let layout = keep(c.pad, SetLayoutCreateInfo { sType: 32, pNext: 0, flags: 0, bindingCount: 12, pBindings: entries })
+    let layout = keep(c.pad, SetLayoutCreateInfo { sType: 32, pNext: 0, flags: 0, bindingCount: 14, pBindings: entries })
     check(Vk.create_set_layout(c.device, layout, 0, mut c.set_layout), "vkCreateDescriptorSetLayout")
     c.descriptors = c.binding_pool()
     let layouts = keep(c.pad, [c.set_layout])
     let allocate = keep(c.pad, SetAllocateInfo { sType: 34, pNext: 0, descriptorPool: c.descriptors, descriptorSetCount: 1, pSetLayouts: layouts })
     check(Vk.allocate_sets(c.device, allocate, mut c.set), "vkAllocateDescriptorSets")
     let parts: Vec<(u64, u64, u64)> = []
-    for i in 0..12u64 {
+    for i in 0..14u64 {
         let which = BINDINGS[i]
         parts.push(if which < 100 { (c.buffer, c.at[which], c.cap[which]) } else { (0u64, 0u64, 0u64) })
     }
@@ -694,22 +702,34 @@ fn Card.shader(c: Card, code: [u32]) -> u64 needs { Vk, Mem, std.sys.Stdio, std.
 @derive(Copy)
 struct Shape { module: u64, vs: u64, fs: u64, layout: u64, n: u32, attributes: [VertexAttribute; 3], blend: u32, write_depth: bool, compare: u32, cover: bool }
 
-fn Card.make_pipelines(mut c: Card) needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
-    reset(c.pad)
-    let solid = c.shader(SOLID_SPV)
-    let ink = c.shader(INK_SPV)
-    // the solid things write depth and cover by their alpha (alpha to coverage); a vertex: position and normal
-    // (R32G32B32_SFLOAT), object and tag (R32G32_UINT)
-    let attributes: [VertexAttribute; 3] = [
+/// A vertex of the solid layer: position and normal (R32G32B32_SFLOAT), object and tag (R32G32_UINT).
+fn solid_attributes() -> [VertexAttribute; 3] {
+    [
         VertexAttribute { location: 0, binding: 0, format: 106, offset: 0 }
         VertexAttribute { location: 1, binding: 0, format: 106, offset: 12 }
         VertexAttribute { location: 2, binding: 0, format: 101, offset: 24 }
     ]
-    c.solid = c.pipeline(Shape { module: solid, vs: c"vs_surface".as_ptr(), fs: c"fs_surface".as_ptr(), layout: c.layout, n: 3, attributes, blend: 0, write_depth: true, compare: 6, cover: true })
+}
+
+/// The two layers' pipelines from their shaders: (solid, ink).
+fn Card.layer_pipelines(c: Card, solid_code: [u32], ink_code: [u32]) -> (u64, u64) needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
+    reset(c.pad)
+    let solid = c.shader(solid_code)
+    let ink = c.shader(ink_code)
+    let attributes = solid_attributes()
+    // the solid things write depth and cover by their alpha (alpha to coverage)
+    let solids = c.pipeline(Shape { module: solid, vs: c"vs_surface".as_ptr(), fs: c"fs_surface".as_ptr(), layout: c.layout, n: 3, attributes, blend: 0, write_depth: true, compare: 6, cover: true })
     // the ink tests depth, writes none, and blends (source alpha)
-    c.ink = c.pipeline(Shape { module: ink, vs: c"vs_ink".as_ptr(), fs: c"fs_ink".as_ptr(), layout: c.layout, n: 0, attributes, blend: 6, write_depth: false, compare: 6, cover: false })
+    let inks = c.pipeline(Shape { module: ink, vs: c"vs_ink".as_ptr(), fs: c"fs_ink".as_ptr(), layout: c.layout, n: 0, attributes, blend: 6, write_depth: false, compare: 6, cover: false })
     Vk.destroy_shader(c.device, solid, 0)
     Vk.destroy_shader(c.device, ink, 0)
+    (solids, inks)
+}
+
+fn Card.make_pipelines(mut c: Card) needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
+    let layers = c.layer_pipelines(SOLID_SPV, INK_SPV)
+    c.solid = layers.0
+    c.ink = layers.1
 }
 
 fn Card.pipeline(c: Card, how: Shape) -> u64 needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
@@ -960,7 +980,7 @@ fn Card.pass(c: Card, how: Pass) needs { Vk, Mem, std.Unsafe } {
     let sets = keep(c.pad, [c.set])
     Vk.bind_sets(c.cb, 0, c.layout, 0, 1, sets, 0, 0)
     if how.solid {
-        Vk.bind_pipeline(c.cb, 0, c.solid)
+        Vk.bind_pipeline(c.cb, 0, if c.lamps { c.lamp.solid } else { c.solid })
         let buffers = keep(c.pad, [c.buffer])
         let offsets = keep(c.pad, [c.at[VERTS]])
         Vk.bind_vertices(c.cb, 0, 1, buffers, offsets)
@@ -969,10 +989,11 @@ fn Card.pass(c: Card, how: Pass) needs { Vk, Mem, std.Unsafe } {
         Vk.draw_indexed(c.cb, c.n_index, 1, 0, 0, 0)
     }
     if how.ink {
-        Vk.bind_pipeline(c.cb, 0, c.ink)
+        Vk.bind_pipeline(c.cb, 0, if c.lamps { c.lamp.ink } else { c.ink })
         Vk.draw_instances(c.cb, 6, c.n_ink, 0, 0)
-        // and over the ink, the apps
+        // and over the ink, the apps, and over those the things
         c.draw_pictures()
+        c.draw_things()
     }
     if how.front { c.draw_front() }
     Vk.end_rendering(c.cb)
@@ -984,14 +1005,16 @@ fn Card.pass(c: Card, how: Pass) needs { Vk, Mem, std.Unsafe } {
 fn Card.plane(mut c: Card, into: u64, canvas: [f32; 4]) needs { Vk, Mem, std.Unsafe } {
     c.lend_imports(true)
     reset(c.pad)
-    if c.solid_changed {
+    if c.solid_changed && c.n_things == 0 {
         // one pass, both layers, nothing kept: as cheap as it gets when everything changes
         c.still_ok = false
         c.turn(c.msaa.image, COLOUR, UNDEFINED, COLOUR_TARGET)
         c.turn(c.depth.image, DEPTH, UNDEFINED, DEPTH_TARGET)
         c.pass(Pass { view: c.msaa.view, resolve: into, canvas, load: CLEAR, store: DISCARD, depth_load: CLEAR, depth_store: DISCARD, solid: true, ink: true })
     } else {
-        // only the ink changed: the solid layer is drawn once into `still`, then copied under each new ink
+        // only the ink changed: the solid layer is drawn once into `still`, then copied under each new ink. So it
+        // is while things are on the plane, which move over it
+        if c.solid_changed { c.still_ok = false }
         if !c.still_ok {
             c.turn(c.still.image, COLOUR, UNDEFINED, COLOUR_TARGET)
             c.turn(c.depth.image, DEPTH, UNDEFINED, DEPTH_TARGET)
@@ -1015,6 +1038,7 @@ fn Card.plane(mut c: Card, into: u64, canvas: [f32; 4]) needs { Vk, Mem, std.Uns
 fn Card.record(mut c: Card, target: u64, view: u64, canvas: [f32; 4]) needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
     reset(c.pad)
     c.start()
+    c.ready_lamps()
     c.copy_uploads()
     c.copy_pictures()
     reset(c.pad)
@@ -1106,6 +1130,7 @@ fn Card.destroy(move c: Card) needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
     c.wait_all()
     c.drop_apps()
     c.drop_front()
+    c.drop_lamps()
     let device = c.device
     c.drop_targets()
     let swapchain = c.swapchain

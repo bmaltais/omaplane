@@ -88,7 +88,7 @@ pub service Win {
     fn keymap(win: u64) -> str
 }
 
-pub bundle Window = { Win.Wayland, Wl, Xkb, Sys, WlTables }
+pub bundle Window = { Win.Wayland, Pointer.Wayland, Wl, Xkb, Sys, WlTables, Shared, ShmTables }
 
 pub layer Win.Wayland: Win needs { Wl, Xkb, Sys, WlTables, std.Unsafe } {
     fn fullscreen(win: u64, on: bool) {
@@ -112,7 +112,7 @@ pub layer Win.Wayland: Win needs { Wl, Xkb, Sys, WlTables, std.Unsafe } {
 
 // The C libraries.
 
-priv extern service Wl {
+extern service Wl {
     fn connect(name: u64) -> u64 = "wl_display_connect"
     fn roundtrip(display: u64) -> i32 = "wl_display_roundtrip"
     fn dispatch(display: u64) -> i32 = "wl_display_dispatch"
@@ -143,7 +143,7 @@ priv extern service Xkb {
     fn update_mask(state: u64, down: u32, latched: u32, locked: u32, down_layout: u32, latched_layout: u32, locked_layout: u32) -> i32 = "xkb_state_update_mask"
 }
 
-priv extern service Sys {
+extern service Sys {
     fn calloc(n: u64, size: u64) -> u64 = "calloc"
     fn strcmp(a: u64, b: std.ffi.CStr) -> i32 = "strcmp"
     fn mmap(addr: u64, len: u64, prot: i32, flags: i32, fd: i32, offset: i64) -> u64 = "mmap"
@@ -154,7 +154,7 @@ priv extern service Sys {
 }
 
 /// Addresses of libwayland's own interface tables, and of our dispatcher.
-priv extern service WlTables {
+extern service WlTables {
     @c_symbol("wl_registry_interface") fn registry() -> std.ffi.CFn<u64>
     @c_symbol("wl_compositor_interface") fn compositor() -> std.ffi.CFn<u64>
     @c_symbol("wl_surface_interface") fn surface() -> std.ffi.CFn<u64>
@@ -201,7 +201,7 @@ priv fn xdg_tables() -> XdgTables needs { Sys, std.Unsafe } {
 }
 
 /// One interface and its messages, in memory that lives as long as the program.
-priv fn interface(name: std.ffi.CStr, requests: [(std.ffi.CStr, std.ffi.CStr)], events: [(std.ffi.CStr, std.ffi.CStr)], types: u64) -> u64 needs { Sys, std.Unsafe } {
+fn interface(name: std.ffi.CStr, requests: [(std.ffi.CStr, std.ffi.CStr)], events: [(std.ffi.CStr, std.ffi.CStr)], types: u64) -> u64 needs { Sys, std.Unsafe } {
     let head = std.mem.size_of<WlInterface>()
     let at = Sys.calloc(1, head + (requests.len() + events.len()) * std.mem.size_of<WlMessage>())
     let messages: std.ffi.MutPtr<WlMessage> = std.ffi.MutPtr.from_raw(at + head)
@@ -222,7 +222,7 @@ priv fn interface(name: std.ffi.CStr, requests: [(std.ffi.CStr, std.ffi.CStr)], 
 
 // The window's state and its requests.
 
-priv struct Wayland {
+struct Wayland {
     display: u64
     compositor: u64
     surface: u64
@@ -251,6 +251,8 @@ priv struct Wayland {
     text: str
     watch: i32
     queue: std.VecDeque<Event>
+    /// The pointer's picture (outer_pointer.blood).
+    outer: Outer = Outer {}
 }
 
 // What an object is, for the dispatcher.
@@ -265,12 +267,12 @@ priv const CALLBACK: u64 = 8
 
 /// Sends request `opcode` of `proxy`. A request that makes an object names its `interface` and has a 0 where
 /// the new object goes; the object is returned.
-priv fn request(proxy: u64, opcode: u32, interface: u64, move args: Vec<u64>) -> u64 needs { Wl } {
+fn request(proxy: u64, opcode: u32, interface: u64, move args: Vec<u64>) -> u64 needs { Wl } {
     Wl.marshal(proxy, opcode, interface, Wl.version(proxy), 0, mut args)
 }
 
 /// wl_registry.bind: the one request whose object takes its version from the caller.
-priv fn bind(registry: u64, name: u32, table: u64, table_name: std.ffi.CStr, version: u32) -> u64 needs { Wl } {
+fn bind(registry: u64, name: u32, table: u64, table_name: std.ffi.CStr, version: u32) -> u64 needs { Wl } {
     let args: Vec<u64> = [name.to_u64(), table_name.as_ptr(), version.to_u64(), 0]
     Wl.marshal(registry, 0, table, version, 0, mut args)
 }
@@ -413,7 +415,7 @@ fn bare(kind: u32) -> Event { Event { kind, key: 0, ch: 0, code: 0, mods: 0, x: 
 @c_fn("desk_wl_event")
 priv fn wl_event(kind: u64, proxy: u64, opcode: u32, _message: u64, args: u64) -> i32 {
     provide { std.Unsafe } {
-        provide { Wl, Xkb, Sys, WlTables } {
+        provide { Wl, Xkb, Sys, WlTables, ShmTables } {
             let win = Wl.user_data(proxy)
             if std.hot.try_box_take<Wayland>(win) is .Some(w) {
                 let words: std.ffi.Ptr<u64> = std.ffi.Ptr.from_raw(args)
@@ -432,9 +434,9 @@ priv fn int(args: std.ffi.Ptr<u64>, i: u64) -> i32 needs { std.Unsafe } { args.r
 /// A `wl_fixed_t`: 24 bits and 8 bits of fraction.
 priv fn fixed(args: std.ffi.Ptr<u64>, i: u64) -> f32 needs { std.Unsafe } { int(args, i).to_f32() / 256.0 }
 
-fn Wayland.event(mut w: Wayland, win: u64, kind: u64, proxy: u64, opcode: u32, args: std.ffi.Ptr<u64>) needs { Wl, Xkb, Sys, WlTables, std.Unsafe } {
+fn Wayland.event(mut w: Wayland, win: u64, kind: u64, proxy: u64, opcode: u32, args: std.ffi.Ptr<u64>) needs { Wl, Xkb, Sys, WlTables, ShmTables, std.Unsafe } {
     if kind == REGISTRY && opcode == 0 {
-        w.global(win, proxy, uint(args, 0), word(args, 1), uint(args, 2))
+        if !w.pointer_global(proxy, uint(args, 0), word(args, 1)) { w.global(win, proxy, uint(args, 0), word(args, 1), uint(args, 2)) }
     } else if kind == WM_BASE && opcode == 0 {
         let _ = request(proxy, 3, 0, [word(args, 0)])
     } else if kind == XDG_SURFACE && opcode == 0 {
@@ -456,10 +458,12 @@ fn Wayland.event(mut w: Wayland, win: u64, kind: u64, proxy: u64, opcode: u32, a
         // enter, leave, motion, button, axis
         if opcode == 0 || opcode == 2 {
             let at: u64 = if opcode == 0 { 2 } else { 1 }
+            if opcode == 0 { w.outer.serial = uint(args, 0) }
             w.x = fixed(args, at)
             w.y = fixed(args, at + 1)
             w.push(MOTION, 0, w.x, w.y)
         } else if opcode == 1 {
+            w.outer.serial = 0
             w.push(LEAVE, 0, 0.0, 0.0)
         } else if opcode == 3 {
             let button = uint(args, 2)

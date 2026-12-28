@@ -4,7 +4,8 @@ sized by viewporter. A test tool.
   crop   the green quarter, stretched over 200x100
   part   the blue quarter at its own size
   grown  all of it over 128x128
-  card   as crop, from a picture on the card (needs a server that takes them)"""
+  card   as crop, from a picture on the card (needs a server that takes them)
+  flip   as card, the buffer's first row the bottom one (y_invert)"""
 import os, struct, sys, time
 
 sys.dont_write_bytecode = True
@@ -27,7 +28,7 @@ for obj, op, body in events():
 mode = sys.argv[1]
 
 
-def on_the_card():
+def on_the_card(flags):
     """The same four quarters in a buffer of the card."""
     import ctypes as C
     import card
@@ -42,7 +43,7 @@ def on_the_card():
     for x, y, colour in ((0, 0, (1, 0, 0)), (32, 0, (0, 1, 0)), (0, 32, (0, 0, 1)), (32, 32, (1, 1, 1))):
         scissor(x, y, 32, 32)
         b.fill(*colour)
-    return card.wl_buffer(dmabuf, b)
+    return card.wl_buffer(dmabuf, b, flags=flags)
 
 
 # b g r x
@@ -53,10 +54,10 @@ pool, buf = new(), new()
 send(shm, 0, pool, 64 * 64 * 4, fd=fd)
 send(pool, 0, buf, 0, 64, 64, 256, 1)
 
-if mode == "card":
-    buf = on_the_card()
+if mode in ("card", "flip"):
+    buf = on_the_card(int(mode == "flip"))
 if mode != "grown":
-    x, y = (0, 32) if mode == "part" else (32, 0)
+    x, y = {"part": (0, 32), "flip": (32, 32)}.get(mode, (32, 0))
     send(viewport, 1, x * 256, y * 256, 32 * 256, 32 * 256)
 if mode != "part":
     send(viewport, 2, *((128, 128) if mode == "grown" else (200, 100)))

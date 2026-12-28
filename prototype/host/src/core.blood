@@ -56,6 +56,9 @@ pub struct Picture {
 pub struct Pending {
     attached: bool = false
     buffer: u32 = 0
+    /// The attached buffer's offset (a cursor's hotspot moves against it).
+    dx: i64 = 0
+    dy: i64 = 0
     damage: Vec<Rect> = []
     buffer_damage: Vec<Rect> = []
     frames: Vec<u64> = []
@@ -206,6 +209,8 @@ pub struct Host {
     events: u64 = 0
     timelines: Vec<Timeline> = []
     next_seq: u64 = 1
+    /// What the pointed app wants the pointer to look like (cursor.blood).
+    cursor: Cursor = Cursor {}
 }
 
 pub fn Host.new(boxes: host.wire.Boxes, xkb: u64, move keymap: str) -> Host {
@@ -358,10 +363,8 @@ pub fn Host.request(mut h: Host, r: host.api.Request) needs { host.wire.Wire } {
             h.destroy(r.id)
         }
     } else if kind == host.wire.POINTER {
-        // set_cursor(serial, surface, x, y): the picture is for a later step; the surface gets its role
         if op == 0 {
-            let cursor = h.surface_named(client, r.object(1))
-            if h.surface_index(cursor) is .Some(s) && h.surfaces[s].role == NONE { h.surfaces[s].role = ROLE_CURSOR }
+            h.set_cursor(client, r)
         } else {
             h.destroy(r.id)
         }
@@ -386,6 +389,10 @@ pub fn Host.request(mut h: Host, r: host.api.Request) needs { host.wire.Wire } {
         h.viewport_request(kind, target, r)
     } else if kind == host.wire.DECORATION_MANAGER || kind == host.wire.DECORATION {
         h.decoration_request(r)
+    } else if kind == host.wire.SHAPE_MANAGER {
+        h.shape_manager_request(r)
+    } else if kind == host.wire.SHAPE_DEVICE {
+        h.shape_request(client, r)
     } else {
         h.xdg_request(r)
     }
@@ -400,6 +407,8 @@ fn Host.surface_request(mut h: Host, id: u64, r: host.api.Request) needs { host.
     } else if op == 1 {
         h.surfaces[s].pending.attached = true
         h.surfaces[s].pending.buffer = r.object(0).to_u32()
+        h.surfaces[s].pending.dx = r.int(1)
+        h.surfaces[s].pending.dy = r.int(2)
     } else if op == 2 || op == 9 {
         let rect = Rect { x: r.int(0), y: r.int(1), w: r.int(2), h: r.int(3) }
         if op == 2 { damage(mut h.surfaces[s].pending.damage, rect) } else { damage(mut h.surfaces[s].pending.buffer_damage, rect) }
@@ -453,9 +462,15 @@ fn Host.commit_now(mut h: Host, id: u64, move card: Option<Picture>) needs { hos
     // it wants to be told when it may draw again, even if it drew nothing now
     if !h.surfaces[s].pending.frames.is_empty() { h.changes += 1 }
     if card is .Some(picture) {
+        let dx = h.surfaces[s].pending.dx
+        let dy = h.surfaces[s].pending.dy
         h.show(id, wait, picture)
+        h.cursor_commit(id, dx, dy)
     } else if h.surfaces[s].pending.attached {
+        let dx = h.surfaces[s].pending.dx
+        let dy = h.surfaces[s].pending.dy
         if !h.take_buffer(id, wait) { return }
+        h.cursor_commit(id, dx, dy)
     }
     if wait {
         h.surfaces[s].waiting = true

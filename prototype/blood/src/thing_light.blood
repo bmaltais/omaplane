@@ -1,0 +1,186 @@
+/// What the card needs of the things and the lamps each frame, as the plain numbers of shaders/lamp.wgsl's `Room`
+/// and shaders/thing.wgsl's `Bodies`. A lamp: a place, a colour, a strength and a reach. A thing carries one; any
+/// part of the page may be given one (`lamp.set`). At most four light at once.
+namespace desk.app
+
+const MOST_LAMPS: u64 = 4
+const MOST_CASTERS: u64 = 16
+/// The strength of a lamp at 100 % brightness.
+const STRENGTH: f32 = 1.5
+/// How far over a part its lamp stands.
+const PART_LAMP_HEIGHT: f32 = 34.0
+
+/// A lamp as it lights: `colour` is linear with its largest part 1.
+@derive(Copy)
+struct Lamp { at: [f32; 3], colour: [f32; 3], strength: f32, reach: f32 }
+
+/// A lamp a part of the page has, by the part's name. `accent`: a colour of the list, or past it the one in use.
+struct PartLamp { part: str, accent: u32, brightness: f32, reach: f32 }
+
+/// The height of the middle of thing `t`: it floats over the ground.
+fn Page.thing_height(p: Page, t: Thing) -> f32 { p.scene.canvas.z + LIFT + t.half }
+
+/// The colour of thing `t`, sRGB: the accent's, or one that goes round, each thing from a place of its own.
+fn Page.thing_colour(p: Page, t: Thing) -> [f32; 3] {
+    if p.settings.habit.cube_colour < 0.5 { return desk.colour.accent(p.accent, p.own, p.night).fill }
+    let turns = t.age / 40.0 + (t.id % 8).to_f32() * 0.381966
+    // in steps, so that the lamp's light is not drawn again for a change that cannot be seen
+    desk.colour.hued(std.f32.floor((turns - std.f32.floor(turns)) * 600.0) / 600.0)
+}
+
+/// The lamps that are lit: the things', then the parts'. None on the board.
+fn Page.lamps(p: Page) -> Vec<Lamp> {
+    let out: Vec<Lamp> = []
+    if p.v.board { return out }
+    let brightness = p.settings.habit.cube_brightness / 100.0
+    for t in p.plane.things {
+        if out.len() == MOST_LAMPS { break }
+        if brightness <= 0.0 { break }
+        out.push(Lamp { at: [t.x, t.y, p.thing_height(t)], colour: desk.colour.light_of(p.thing_colour(t)), strength: STRENGTH * brightness, reach: p.settings.habit.cube_reach })
+    }
+    for l in p.plane.lamps {
+        if out.len() == MOST_LAMPS { break }
+        let id = p.id_of(l.part)
+        for hot in p.scene.hots {
+            if hot.id != id { continue }
+            let at = p.scene.sheets[hot.sheet.to_u64()].surface.world([hot.rect.cx(), hot.rect.cy(), hot.z + PART_LAMP_HEIGHT])
+            let accent = if l.accent < desk.colour.ACCENTS { l.accent } else { p.accent }
+            out.push(Lamp { at, colour: desk.colour.light_of(desk.colour.accent(accent, p.own, p.night).fill), strength: STRENGTH * l.brightness / 100.0, reach: l.reach })
+            break
+        }
+    }
+    out
+}
+
+fn Page.set_lamp(mut p: Page, c: desk.act.Call) -> desk.act.Answer {
+    let name: str = c.text("part") ?? ""
+    if p.id_of(name) == 0 { return desk.act.no("there is no thing called '$name' on this page") }
+    let accent = desk.colour.ACCENTS
+    if c.text("colour") is .Some(want) {
+        for i in 0..desk.colour.ACCENTS { if desk.colour.accent_name(i) == want { accent = i } }
+        if accent == desk.colour.ACCENTS { return desk.act.no("there is no accent colour called '$want'") }
+    }
+    let brightness = c.number("brightness") ?? 100.0
+    let kept: Vec<PartLamp> = []
+    for l in p.plane.lamps { if l.part != name { kept.push(PartLamp { part: l.part.clone(), accent: l.accent, brightness: l.brightness, reach: l.reach }) } }
+    if brightness > 0.0 {
+        if kept.len() == MOST_LAMPS { return desk.act.no("four parts have a lamp already") }
+        kept.push(PartLamp { part: name.clone(), accent, brightness, reach: c.number("reach") ?? 300.0 })
+    }
+    p.plane.lamps = move kept
+    p.things_old = true
+    desk.act.done()
+}
+
+fn reaches(lamps: Vec<Lamp>, r: desk.geom.Rect) -> bool {
+    for l in lamps {
+        let dx = std.f32.max(std.f32.max(r.x - l.at[0], l.at[0] - r.x - r.w), 0.0)
+        let dy = std.f32.max(std.f32.max(r.y - l.at[1], l.at[1] - r.y - r.h), 0.0)
+        if dx * dx + dy * dy < l.reach * l.reach { return true }
+    }
+    false
+}
+
+/// shaders/lamp.wgsl's Room: the lamps, and the large solids that can stand between one and what is behind it
+/// (the desk and the slabs within a lamp's reach).
+fn Page.room(p: Page, lamps: Vec<Lamp>) -> Vec<f32> {
+    let out: Vec<f32> = [lamps.len().to_f32(), 0.0, 0.0, 0.0]
+    for i in 0..MOST_LAMPS {
+        let l = if i < lamps.len() { lamps[i] } else { Lamp { at: [0.0, 0.0, 0.0], colour: [0.0, 0.0, 0.0], strength: 0.0, reach: 0.0 } }
+        for v in [l.at[0], l.at[1], l.at[2], l.reach, l.colour[0], l.colour[1], l.colour[2], l.strength] { out.push(v) }
+    }
+    let count: u64 = 0
+    if !lamps.is_empty() {
+        let radius = p.look.panel.corner
+        let angle = desk.scene.ANGLE * std.f32.PI / 180.0
+        let rise = std.f32.sin(angle) / std.f32.cos(angle)
+        for at in p.scene.places {
+            if count == MOST_CASTERS { break }
+            let f = desk.scene.desk_footprint()
+            for v in [f.cx(), f.cy(), f.w * 0.5, f.h * 0.5, radius, 0.0, rise, at.y] { out.push(v) }
+            count += 1
+        }
+        for r in p.scene.slabs {
+            if count == MOST_CASTERS { break }
+            if !reaches(lamps, r) { continue }
+            for v in [r.cx(), r.cy(), r.w * 0.5, r.h * 0.5, std.f32.min(radius, 30.0), desk.scene.TOP, 0.0, 0.0] { out.push(v) }
+            count += 1
+        }
+    }
+    for _ in count..MOST_CASTERS { for _ in 0..8 { out.push(0.0) } }
+    out[1] = count.to_f32()
+    out
+}
+
+/// shaders/thing.wgsl's Bodies: the things that are seen, the farthest first; and how many they are.
+fn Page.bodies(p: Page) -> (Vec<f32>, u32) {
+    let w = p.v.w.to_f32()
+    let h = p.v.h.to_f32()
+    let eye = desk.geom.eye_at(w, h, p.v.camera.at)
+    let out: Vec<f32> = [eye[0], eye[1], eye[2], p.scene.canvas.z]
+    let order: Vec<u64> = []
+    let far: Vec<f32> = []
+    for i in 0..p.plane.things.len() {
+        let t = p.plane.things[i]
+        if !p.thing_seen(t) { continue }
+        let dx = t.x - eye[0]
+        let dy = t.y - eye[1]
+        let dz = p.thing_height(t) - eye[2]
+        let d = dx * dx + dy * dy + dz * dz
+        let at: u64 = 0
+        while at < far.len() && far[at] >= d { at += 1 }
+        order.push(i)
+        far.push(d)
+        let k = order.len() - 1
+        while k > at {
+            order[k] = order[k - 1]
+            far[k] = far[k - 1]
+            k -= 1
+        }
+        order[at] = i
+        far[at] = d
+    }
+    for i in order {
+        let t = p.plane.things[i]
+        let q = t.turned
+        let x = q[0]
+        let y = q[1]
+        let z = q[2]
+        let s = q[3]
+        // the rows of the turn taken back: the thing's own axes as they lie in the world
+        for v in [1.0 - 2.0 * (y * y + z * z), 2.0 * (x * y + z * s), 2.0 * (x * z - y * s), 0.0] { out.push(v) }
+        for v in [2.0 * (x * y - z * s), 1.0 - 2.0 * (x * x + z * z), 2.0 * (y * z + x * s), 0.0] { out.push(v) }
+        for v in [2.0 * (x * z + y * s), 2.0 * (y * z - x * s), 1.0 - 2.0 * (x * x + y * y), 0.0] { out.push(v) }
+        for v in [t.x, t.y, p.thing_height(t), t.half] { out.push(v) }
+        for v in [t.from.to_f32(), t.to.to_f32(), t.morph, if p.v.over_thing == t.id { 1.0 } else { 0.0 }] { out.push(v) }
+        let c = desk.colour.light_of(p.thing_colour(t))
+        for v in [c[0], c[1], c[2], p.settings.habit.cube_brightness / 100.0] { out.push(v) }
+        let focused: f32 = if p.v.thing == t.id { 1.0 } else { 0.0 }
+        for v in [focused, 0.0, 0.0, 0.0] { out.push(v) }
+    }
+    let size = 4 + MOST_THINGS * 28
+    out.reserve(size - out.len())
+    while out.len() < size { out.push(0.0) }
+    (out, order.len().to_u32())
+}
+
+/// Sends the card what is new of the lamps and the things; true if the picture of the plane changes by it.
+fn Page.things_send(mut p: Page, g: u64) -> bool needs { desk.ffi.Things } {
+    p.things_old = false
+    // nothing has ever been lit or stood here: the card hears of nothing
+    if p.plane.things.is_empty() && p.plane.lamps.is_empty() && p.sent_room.is_empty() && p.sent_bodies.is_empty() { return false }
+    let changed = false
+    let room = p.room(p.lamps())
+    if room != p.sent_room {
+        desk.ffi.Things.room(g, room)
+        p.sent_room = room
+        changed = true
+    }
+    let bodies = p.bodies()
+    if bodies.0 != p.sent_bodies {
+        desk.ffi.Things.bodies(g, bodies.0, bodies.1)
+        p.sent_bodies = bodies.0
+        changed = true
+    }
+    changed
+}

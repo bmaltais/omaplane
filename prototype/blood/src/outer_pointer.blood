@@ -1,0 +1,126 @@
+/// The pointer's picture over our window, asked of the outer compositor: by name (wp_cursor_shape_v1), as a
+/// picture of our own, or none. It must be said again each time the pointer comes into the window.
+///
+/// https://gitlab.freedesktop.org/wayland/wayland-protocols/-/blob/main/staging/cursor-shape/cursor-shape-v1.xml
+namespace desk.ffi
+
+const SHAPE_MANAGER_REQUESTS: [(std.ffi.CStr, std.ffi.CStr); 3] = [(c"destroy", c""), (c"get_pointer", c"no"), (c"get_tablet_tool_v2", c"no")]
+const SHAPE_DEVICE_REQUESTS: [(std.ffi.CStr, std.ffi.CStr); 2] = [(c"destroy", c""), (c"set_shape", c"uu")]
+
+/// What the pointer's requests need: the globals, and what was made for them.
+@derive(Copy)
+struct Outer {
+    /// wp_cursor_shape_manager_v1 and its device for our pointer (0: the compositor has none).
+    manager: u64 = 0
+    device: u64 = 0
+    shm: u64 = 0
+    /// The surface our own picture is shown on, and its buffer.
+    face: u64 = 0
+    buffer: u64 = 0
+    /// The serial of the pointer's last entry; 0 while it is not over the window.
+    serial: u32 = 0
+}
+
+priv extern service Shared {
+    fn memfd(name: std.ffi.CStr, flags: u32) -> i32 = "memfd_create"
+    fn ftruncate(fd: i32, len: i64) -> i32 = "ftruncate"
+    fn write(fd: i32, @ptr from: [u8], n: u64) -> i64 = "write"
+    fn close(fd: i32) -> i32 = "close"
+}
+
+priv extern service ShmTables {
+    @c_symbol("wl_shm_interface") fn shm() -> std.ffi.CFn<u64>
+    @c_symbol("wl_shm_pool_interface") fn pool() -> std.ffi.CFn<u64>
+    @c_symbol("wl_buffer_interface") fn buffer() -> std.ffi.CFn<u64>
+}
+
+pub service Pointer {
+    /// The serial of the pointer's entry into the window; 0 while it is elsewhere.
+    fn entered(win: u64) -> u32
+    /// The shape of this number of wp_cursor_shape_device_v1; false when the compositor offers no shapes.
+    fn shape(win: u64, shape: u32) -> bool
+    fn picture(win: u64, art: Art)
+    fn hide(win: u64)
+}
+
+pub layer Pointer.Wayland: Pointer needs { Wl, Sys, Shared, ShmTables, WlTables, std.Unsafe } {
+    fn entered(win: u64) -> u32 { std.hot.with_box<Wayland, u32>(win, { (w: Wayland) -> u32 => w.outer.serial }) }
+    fn shape(win: u64, shape: u32) -> bool {
+        let .Some(w) = std.hot.try_box_take<Wayland>(win) else { return false }
+        let known = w.outer.manager != 0 && w.pointer != 0
+        if known && w.outer.serial != 0 {
+            if w.outer.device == 0 {
+                let types = Sys.calloc(8, 8)
+                let table = interface(c"wp_cursor_shape_device_v1", SHAPE_DEVICE_REQUESTS, [], types)
+                // get_pointer
+                w.outer.device = request(w.outer.manager, 1, table, [0u64, w.pointer])
+            }
+            let _ = request(w.outer.device, 1, 0, [w.outer.serial.to_u64(), shape.to_u64()])
+            let _ = Wl.flush(w.display)
+        }
+        let _ = std.hot.try_box_put(win, move w)
+        known
+    }
+    fn picture(win: u64, art: Art) {
+        let .Some(w) = std.hot.try_box_take<Wayland>(win) else { return }
+        if w.outer.serial != 0 && w.pointer != 0 && w.outer.shm != 0 && art.w > 0 { w.show_art(art) }
+        let _ = std.hot.try_box_put(win, move w)
+    }
+    fn hide(win: u64) {
+        let .Some(w) = std.hot.try_box_take<Wayland>(win) else { return }
+        if w.outer.serial != 0 && w.pointer != 0 {
+            // wl_pointer.set_cursor with no surface
+            let _ = request(w.pointer, 0, 0, [w.outer.serial.to_u64(), 0u64, 0u64, 0u64])
+            let _ = Wl.flush(w.display)
+        }
+        let _ = std.hot.try_box_put(win, move w)
+    }
+}
+
+fn Wayland.show_art(mut w: Wayland, art: Art) needs { Wl, Shared, ShmTables, WlTables } {
+    let stride = art.w.to_u64() * 4
+    let size = stride * art.h.to_u64()
+    if art.pixels.len() != size { return }
+    let fd = Shared.memfd(c"omaplane-pointer", 1u32)
+    if fd < 0 { return }
+    if Shared.ftruncate(fd, size.to_i64()) != 0 || Shared.write(fd, art.pixels, size) != size.to_i64() {
+        let _ = Shared.close(fd)
+        return
+    }
+    // wl_shm.create_pool, wl_shm_pool.create_buffer (ARGB8888 is 0), and the pool is done with
+    let pool = request(w.outer.shm, 0, ShmTables.pool().raw(), [0u64, fd.to_u32().to_u64(), size])
+    let buffer = request(pool, 0, ShmTables.buffer().raw(), [0u64, 0u64, art.w.to_u64(), art.h.to_u64(), stride, 0u64])
+    let _ = request(pool, 1, 0, [])
+    Wl.destroy(pool)
+    if w.outer.face == 0 { w.outer.face = request(w.compositor, 0, WlTables.surface().raw(), [0u64]) }
+    // attach, damage, commit
+    let _ = request(w.outer.face, 1, 0, [buffer, 0u64, 0u64])
+    let _ = request(w.outer.face, 2, 0, [0u64, 0u64, art.w.to_u64(), art.h.to_u64()])
+    let _ = request(w.outer.face, 6, 0, [])
+    let hot_x = art.hot_x.to_i32().to_u32().to_u64()
+    let hot_y = art.hot_y.to_i32().to_u32().to_u64()
+    let _ = request(w.pointer, 0, 0, [w.outer.serial.to_u64(), w.outer.face, hot_x, hot_y])
+    // the request has its own copy of the file descriptor until it is sent
+    let _ = Wl.flush(w.display)
+    let _ = Shared.close(fd)
+    if w.outer.buffer != 0 {
+        let _ = request(w.outer.buffer, 0, 0, [])
+        Wl.destroy(w.outer.buffer)
+    }
+    w.outer.buffer = buffer
+}
+
+/// The two globals the pointer's picture needs; true when `interface` named one of them.
+fn Wayland.pointer_global(mut w: Wayland, registry: u64, name: u32, named: u64) -> bool needs { Wl, Sys, ShmTables, std.Unsafe } {
+    if Sys.strcmp(named, c"wl_shm") == 0 {
+        w.outer.shm = bind(registry, name, ShmTables.shm().raw(), c"wl_shm", 1)
+        return true
+    }
+    if Sys.strcmp(named, c"wp_cursor_shape_manager_v1") == 0 {
+        let types = Sys.calloc(8, 8)
+        let table = interface(c"wp_cursor_shape_manager_v1", SHAPE_MANAGER_REQUESTS, [], types)
+        w.outer.manager = bind(registry, name, table, c"wp_cursor_shape_manager_v1", 1)
+        return true
+    }
+    false
+}

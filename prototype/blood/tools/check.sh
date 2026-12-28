@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Everything, in about two minutes: build, then side by side the tests, type check and lint, the pictures against
 # the Rust (tools/compare.sh), the window in hidden sways (tools/alive.sh), apps on slabs in more of them
-# (tools/slab.sh), the front layer (tools/front.sh), the actions (tools/actions.sh), the search (tools/search.sh)
-# and then apps that draw on the card (tools/card.sh). Logs and pictures in build/.
+# (tools/slab.sh), the front layer (tools/front.sh), the actions (tools/actions.sh), the search
+# (tools/search.sh), the things (tools/things.sh), the pointer's shape (tools/pointing.sh), the lying
+# pointer (tools/lying.sh) and then apps that draw on the card (tools/card.sh). Logs and pictures in build/.
 #   [RUST=.../values-proto] tools/check.sh
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -28,8 +29,14 @@ timeout 300 tools/actions.sh >build/actions.log 2>&1 &
 job[actions]=$!
 timeout 300 tools/search.sh >build/search.log 2>&1 &
 job[search]=$!
+timeout 300 tools/things.sh >build/things.log 2>&1 &
+job[things]=$!
+timeout 200 tools/pointing.sh >build/pointing.log 2>&1 &
+job[pointing]=$!
+timeout 200 tools/lying.sh >build/lying.log 2>&1 &
+job[lying]=$!
 bad=0
-for part in own compare alive slab front actions search card; do
+for part in own compare alive slab front actions search things pointing lying card; do
   status=0
   if [ "$part" = card ]; then
     # after the others: beside all of them, injected keys get lost in the busy sessions

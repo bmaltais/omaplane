@@ -47,10 +47,12 @@ desk() { timeout 60 build/desk --presets "$tmp/none" "$@"; }
 
 # Settings Blood has and the Rust does not, all of them here; their rows and finds are left out of what is
 # compared, and each must be in Blood's table and not in the Rust's.
-blood_only=(app.shadows)
-printf '%s\n' "${blood_only[@]}" >"$tmp/blood-only"
+blood_only=(app.shadows pointer.lies cube.colour cube.brightness cube.reach cube.speed cube.shape cube.paused)
+# and the groups that are Blood's alone
+blood_groups=(cube)
+printf '%s\n' "${blood_only[@]}" "${blood_groups[@]/#/group:}" >"$tmp/blood-only"
 # a list or a search without them
-shared() { awk -F'\t' 'NR == FNR { only[$1]; next } !($1 in only)' "$tmp/blood-only" -; }
+shared() { awk -F'\t' 'NR == FNR { only[$1]; next } !($1 in only) && !($1 == "group" && ("group:" $2) in only)' "$tmp/blood-only" -; }
 
 bad=0
 same() { # what, a, b

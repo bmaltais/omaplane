@@ -118,11 +118,15 @@ rdrag() { point "to $1 $2"; right press; point "to $3 $4"; right release; settle
 # the number after this word in the state line
 value() { state | sed "s/.* $1 \([^ ]*\).*/\1/"; }
 
-build/desk --stats >"$out/desk.log" 2>&1 &
+# the pictures are held against offscreen ones, which have no pointer (tools/lying.sh checks the lying one)
+build/desk --stats --change pointer.lies=0 >"$out/desk.log" 2>&1 &
 desk=$!
 pointer=
 trap 'kill "$desk" $pointer 2>/dev/null || true' EXIT
 for _ in $(seq 300); do grep -q '^frame' "$out/desk.log" && break; sleep 0.1; done
+# a frame handed over is not yet a window on the screen: until sway shows it, it has no keyboard either, and on a
+# busy machine the first keys went to nobody (and the first screenshot was black)
+for _ in $(seq 300); do [ "$(grim -t ppm - | magick - -format '%[fx:mean>0]' info:)" = 1 ] && break; sleep 0.1; done
 mkfifo "$out/pointer.fifo"
 build/pointer <"$out/pointer.fifo" &
 pointer=$!

@@ -7,8 +7,8 @@
 - Steps 1 (text), 2 (looks) and 3 (movement, keyboard, lean and zoom) of `PLAN.md` are done; settings (step 5)
   without their panel.
 - `tools/check.sh`: tests, check, lint, `compare.sh`, `alive.sh`, `slab.sh`, `front.sh`, `actions.sh`, `search.sh`,
-  then `card.sh`, two to five minutes by the machine's load. Apart: `bar.sh`, `settings.sh`, `daily.sh`,
-  `../host/tools/check.sh` and `../launch/tools/check.sh`.
+  `things.sh`, `pointing.sh`, `lying.sh`, then `card.sh`, two to five minutes by the machine's load. Apart:
+  `bar.sh`, `settings.sh`, `daily.sh`, `../host/tools/check.sh` and `../launch/tools/check.sh`.
 - `tools/compare.sh` (26 desk and 18 board cases against the Rust at 1920x1080): without lettering at most 1 of 255
   apart (2 at 300 %), but for one edge sample on a rounded corner of the board (3 to 11 of 255; Keycaps and velvet).
   With lettering what differs is in the letters: at rest the dot of "i" (desk: under 30 pixels more than 2 apart;
@@ -433,8 +433,53 @@ that changes while the search is up is not redrawn; settings' rows show a letter
   cleanly and crashed on the first app. A test holds them apart.
 - `daily.sh` types `aaaaaand quick brown fox` itself: six `a`s are its six key latency samples, then
   `nd quick brown fox`.
-- `check.sh` once lost `alive.sh`'s first injected keys while other checks loaded the machine; alone it passes.
 - **Not checked between the two:** the search over a playing video, a video in the large app with the view
   leaning, going by the search to an app out of view, closing by the title bar with a card picture, maximize of
   vkcube, mpv and Chromium, closing while out of view or covered, the covered rule itself.
 
+
+## Things and lamps (2026-12-28, `prototype/blood-cube`)
+
+- Things are their own list (`Plane.things`): things.blood (what one is, actions), things_hands.blood (pointer),
+  thing_light.blood (what the card gets), gpu_things.blood. A new kind of thing wants a shape in
+  shaders/thing.wgsl and a `Thing` field to say which.
+- A thing is marched in the fragment shader over a quad that holds its glow, drawn after the kept picture, so a
+  turning cube redraws nothing else. While things exist the plane is kept, even when the solid layer changes.
+- Lamps are a second set of shaders, patched from ../values' WGSL by tools/shaders.sh (it fails when the line
+  is gone). Without a lamp the plain set draws: the same pictures, no cost. Colour that goes round changes in
+  1/600 steps, so the solid layer is redrawn about 15 times a second, not 60.
+- Cast shadows from the desk and slabs only; things and parts throw none from a lamp.
+- App pictures take the lamp at no more than x1.3 at night, so 4.5:1 grey on white stays 4.5:1.
+- Card, offscreen full redraw of the desk at 1080p: 0 / 1 / 4 lamps 0.33 / 0.45 / 0.59 ms. Live beside two
+  terminals: a cube frame 0.6 to 0.8 ms median, under 3 ms p90; processor 1.5 % of a core (1 cube), 2.3 % (4).
+- Not done: a thing as a lamp on the board page; app.maximize; undo of a move or size (settings only).
+
+## The pointer (2026-12-28, `prototype/blood-actions`)
+
+- **One answer:** `Page.look_at` (`pointing.blood`) from `Page.under`, `grab_at`, what is held, and what the app
+  asked. The host keeps only what the app under the pointer says (`host/src/cursor.blood`).
+- **Ours when the view leans or turns:** the compositor's is hidden and two quads are drawn by the front layer's
+  pipeline over its kept picture of the plane, so a move builds nothing and draws the plane no more. Pixels of the
+  theme's picture at twice the size are laid on the plane round the point hit, at the theme's size across (zoom
+  counted up to 1.5). The arrows of a resize turn with the plane, so there they are the plane's own.
+- **Lag** (hidden sway at 60 Hz, RTX 3090): the newest move in a picture is shown 18 ms later (middle), so at most
+  a frame behind the compositor's pointer, which is why it is on by default. From rest it is shown at once. A move
+  costs the processor 0.15 ms and the card 0.06 ms. No frames at rest. Not measured on a real screen or Hyprland.
+- The front layer is now made after the first frame: made at the first lean it stopped that movement (60 ms here,
+  several hundred with the machine loaded).
+- **Left:** while the pointer is ours, a change of the plane (an app's frame) redraws the kept solid layer (the
+  front pass clears the depth; about 0.6 ms instead of 0.13). An app's moving cursor is told it was shown every
+  16 ms. An app's cursor over 256 px, or from the card (dmabuf), shows as the arrow. The theme is read once. The
+  theme's-picture fallback for a compositor without cursor-shape is not run in a check.
+
+## The cube and the lying pointer over apps' own pictures (2026-12-28, `prototype/blood-cube` joined into `-dmabuf`)
+
+- **Object kinds** again: cursor-shape had taken 23 and 24, the dmabuf line's feedback and sync manager, and
+  merged without a conflict there. Now 31 and 32; the test holds all 32 apart. The other numbered lists (bindings,
+  regions of the card's buffer, roles, message letters) did not meet.
+- **Lamps light a picture from the card** as one from memory: `tools/card.sh` holds the two, and an upside-down
+  card buffer, pixel for pixel equal under the cube, cropped and scaled (a new picture kind for `view.py`: `flip`).
+- **An app's cursor on the card** (dmabuf) has no bytes to hand on: the arrow shows. Before the join it would have
+  been sent an empty picture.
+- **`alive.sh` losing keys:** it typed and took its first screenshot as soon as the desk had handed a frame over,
+  before sway showed the window and gave it the keyboard (the screenshot was black). It now waits for the screen.

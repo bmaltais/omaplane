@@ -112,10 +112,10 @@ def params(dmabuf, b, fd=None, offset=0, stride=None, modifier=None, plane=0):
     return p
 
 
-def wl_buffer(dmabuf, b, **said):
-    """The wl_buffer of `b` (create_immed)."""
+def wl_buffer(dmabuf, b, flags=0, **said):
+    """The wl_buffer of `b` (create_immed); `flags` 1: its first row is the bottom one."""
     p, i = params(dmabuf, b, **said), new()
-    send(p, 3, i, b.w, b.h, XRGB8888, 0)
+    send(p, 3, i, b.w, b.h, XRGB8888, flags)
     send(p, 0)
     return i
 
