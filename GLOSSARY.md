@@ -5,8 +5,9 @@
 - **Resting view**: the still, straight-on view in which work is done.
 - **View profile**: a named set of view settings (tilt, travel, dock, how an app is opened). It changes how the plane is seen, never where apps are.
 - **Dock**: the row of apps fixed to the bottom of the screen, not part of the plane; choosing one goes to that app.
-- **Element**: one interface part (a button, dial, well) described by its shape, height, material and state.
-- **Material set**: a coherent look, such as neumorphism, that decides what elements are made of.
+- **Element**: one interface part, described by what it is: its role, place, size, state, value, label and what it sits on. It never says how it looks.
+- **Role**: what an element is for (key, dial, slider, field), whatever it is made of.
+- **Material set**: a coherent look, such as neumorphism, that gives every role and state its body: shape, height, material and movement.
 - **Slab**: the solid body on the plane that carries a hosted app's picture.
 - **Hosted app**: an ordinary Linux app shown on the plane.
 - **Painted app**: a hosted app that sends only its picture, so its controls have no real depth.
