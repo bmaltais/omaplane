@@ -1,0 +1,333 @@
+/// Input as plain calls, and the picture as plain data: what whoever draws the slabs uses.
+namespace host.core
+
+/// The surfaces of one tree, bottom first, `x y` being the surface's place.
+fn Host.tree(h: Host, id: u64, x: i64, y: i64, depth: u64, mut out: Vec<host.api.Layer>) {
+    if depth >= MAX_DEPTH || out.len() >= 512 { return }
+    let .Some(s) = h.surface_index(id) else { return }
+    // a surface without a picture hides its subsurfaces too
+    if h.surfaces[s].picture.w == 0 { return }
+    let scale = h.surfaces[s].scale.to_u64()
+    for c in h.surfaces[s].stack {
+        if c == 0 {
+            out.push(host.api.Layer { surface: id, x, y, w: h.surfaces[s].picture.w / scale, h: h.surfaces[s].picture.h / scale, popup: false })
+        } else if h.surface_index(c) is .Some(k) {
+            h.tree(c, x + h.surfaces[k].x, y + h.surfaces[k].y, depth + 1, mut out)
+        }
+    }
+}
+
+/// A window and what it is made of. Its own size is the window geometry (the surface's size without one), and
+/// `0 0` is the geometry's corner.
+pub fn Host.scene(h: Host, win: u32) -> host.api.Scene {
+    let layers: Vec<host.api.Layer> = []
+    let empty = host.api.Scene { x: 0, y: 0, w: 0, h: 0, win_w: 0, win_h: 0, layers: [] }
+    let .Some(w) = h.window(win) else { return empty }
+    let root = h.windows[w].surface
+    let .Some(s) = h.surface_index(root) else { return empty }
+    if h.surfaces[s].picture.w == 0 { return empty }
+    let scale = h.surfaces[s].scale.to_u64()
+    let g = h.surfaces[s].geometry ?? Rect { x: 0, y: 0, w: (h.surfaces[s].picture.w / scale).to_i64(), h: (h.surfaces[s].picture.h / scale).to_i64() }
+    h.tree(root, -g.x, -g.y, 0u64, mut layers)
+    let x0: i64 = 0
+    let y0: i64 = 0
+    let x1 = g.w
+    let y1 = g.h
+    // popups in the order they were made, so that a submenu lies on its menu
+    let places: Vec<(u64, i64, i64)> = [(root, 0i64, 0i64)]
+    for p in h.popups {
+        for at in 0..places.len() {
+            if places[at].0 != p.parent { continue }
+            let px = places[at].1 + p.x
+            let py = places[at].2 + p.y
+            if h.surface_index(p.surface) is .Some(k) && h.surfaces[k].picture.w != 0 {
+                let inner = h.surfaces[k].geometry ?? Rect { x: 0, y: 0, w: p.w, h: p.h }
+                places.push((p.surface, px, py))
+                let from = layers.len()
+                h.tree(p.surface, px - inner.x, py - inner.y, 0u64, mut layers)
+                for i in from..layers.len() { layers[i].popup = true }
+                x0 = std.num.min(x0, px)
+                y0 = std.num.min(y0, py)
+                x1 = std.num.max(x1, px + inner.w)
+                y1 = std.num.max(y1, py + inner.h)
+            }
+            break
+        }
+    }
+    let width = std.num.clamp(x1 - x0, 0i64, MAX_SIDE).to_u64()
+    let height = std.num.clamp(y1 - y0, 0i64, MAX_SIDE).to_u64()
+    let win_w = std.num.clamp(g.w, 0i64, MAX_SIDE).to_u64()
+    let win_h = std.num.clamp(g.h, 0i64, MAX_SIDE).to_u64()
+    host.api.Scene { x: x0, y: y0, w: width, h: height, win_w, win_h, layers }
+}
+
+/// The window's picture was taken: its apps are told they may draw the next one.
+fn Host.taken(mut h: Host, win: u32) needs { host.wire.Wire } {
+    let scene = h.scene(win)
+    let now = h.millis()
+    for layer in scene.layers {
+        let .Some(s) = h.surface_index(layer.surface) else { continue }
+        h.surfaces[s].picture.changed = Rect { x: 0, y: 0, w: 0, h: 0 }
+        let frames = std.mem.take(mut h.surfaces[s].frames)
+        for f in frames {
+            // wl_callback.done, and the callback is used up
+            h.send(f, 0u32, [.Uint(now)])
+            h.destroy(f)
+        }
+    }
+}
+
+pub fn Host.apply_command(mut h: Host, c: host.api.Command) needs { host.wire.Wire } {
+    h.settle_gone()
+    match c {
+        .Motion { win, x, y } => h.motion(win, x, y)
+        .Button { code, down } => h.button(code, down)
+        .Wheel { dx, dy } => h.wheel(dx, dy)
+        .Key { code, down } => h.key(code, down)
+        .Focus { win } => {
+            if h.window(win) is .Some(w) { h.keyboard(h.windows[w].surface) }
+        }
+        .Resize { win, w, h: height } => {
+            if h.window(win) is .Some(i) {
+                h.windows[i].want_w = std.num.min(w, 8192u32)
+                h.windows[i].want_h = std.num.min(height, 8192u32)
+                h.configure(i)
+            }
+        }
+        .Close { win } => {
+            // xdg_toplevel.close
+            if h.window(win) is .Some(w) { h.send(h.windows[w].toplevel, 1u32, []) }
+        }
+        .Taken { win } => h.taken(win)
+    }
+    h.settle_gone()
+}
+
+/// The pointer and keyboard objects of the app that owns a surface.
+fn Host.devices(h: Host, surface: u64, kind: u32) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let .Some(s) = h.surface_index(surface) else { return out }
+    let client = h.surfaces[s].client
+    for o in h.objects { if o.client == client && o.kind == kind { out.push(o.id) } }
+    out
+}
+
+fn Host.version_of(h: Host, id: u64) -> u32 {
+    if h.object_index(id) is .Some(i) { h.objects[i].version } else { 0u32 }
+}
+
+/// wl_pointer.frame: the events before it happened together.
+fn Host.pointer_frame(h: Host, p: u64) needs { host.wire.Wire } {
+    if h.version_of(p) >= 5 { h.send(p, 5u32, []) }
+}
+
+/// wl_pointer.enter for one pointer.
+fn Host.enter_one(mut h: Host, p: u64) needs { host.wire.Wire } {
+    let surface = h.res_of(h.pointer_on)
+    let serial = h.stamp()
+    h.send(p, 0u32, [.Uint(serial), .Object(surface), .Fixed(h.pointer_x), .Fixed(h.pointer_y)])
+    h.pointer_frame(p)
+}
+
+/// A new wl_pointer of the app the pointer is already over.
+fn Host.entered_pointer(mut h: Host, p: u64) needs { host.wire.Wire } {
+    if h.devices(h.pointer_on, host.wire.POINTER).contains(p) { h.enter_one(p) }
+}
+
+fn Host.pointer(mut h: Host, surface: u64) needs { host.wire.Wire } {
+    if h.pointer_on == surface { return }
+    let old = h.res_of(h.pointer_on)
+    for p in h.devices(h.pointer_on, host.wire.POINTER) {
+        h.send(p, 1u32, [.Uint(h.stamp()), .Object(old)])
+        h.pointer_frame(p)
+    }
+    h.pointer_on = surface
+    for p in h.devices(surface, host.wire.POINTER) { h.enter_one(p) }
+}
+
+fn accepts(s: Surface, x: f32, y: f32) -> bool {
+    if s.input_all { return true }
+    let inside = false
+    for op in s.input {
+        if x >= op.r.x.to_f32() && y >= op.r.y.to_f32() && x < (op.r.x + op.r.w).to_f32() && y < (op.r.y + op.r.h).to_f32() {
+            inside = op.add
+        }
+    }
+    inside
+}
+
+/// The pointer is at `x y` of window `win`'s picture. With a button held it stays on the surface it was
+/// pressed on.
+fn Host.motion(mut h: Host, win: u32, x: f32, y: f32) needs { host.wire.Wire } {
+    let scene = h.scene(win)
+    let target: u64 = 0
+    let lx: f32 = 0.0
+    let ly: f32 = 0.0
+    for l in scene.layers {
+        let px = x - l.x.to_f32()
+        let py = y - l.y.to_f32()
+        let over = if h.held != 0 {
+            l.surface == h.pointer_on
+        } else if h.surface_index(l.surface) is .Some(s) {
+            px >= 0.0 && py >= 0.0 && px < l.w.to_f32() && py < l.h.to_f32() && accepts(h.surfaces[s], px, py)
+        } else {
+            false
+        }
+        // bottom first: the last one that fits is the topmost
+        if over {
+            target = l.surface
+            lx = px
+            ly = py
+        }
+    }
+    if h.held != 0 && target == 0 { return }
+    h.pointer_x = std.f32.clamp(lx, -65536.0, 65536.0)
+    h.pointer_y = std.f32.clamp(ly, -65536.0, 65536.0)
+    if h.pointer_on != target {
+        h.pointer(target)
+        return
+    }
+    let now = h.millis()
+    for p in h.devices(target, host.wire.POINTER) {
+        h.send(p, 2u32, [.Uint(now), .Fixed(h.pointer_x), .Fixed(h.pointer_y)])
+        h.pointer_frame(p)
+    }
+}
+
+fn Host.button(mut h: Host, code: u32, down: bool) needs { host.wire.Wire } {
+    if down && h.held == 0 && h.dismiss() { return }
+    if down { h.held += 1 } else if h.held > 0 { h.held -= 1 } else { return }
+    let now = h.millis()
+    let serial = h.stamp()
+    for p in h.devices(h.pointer_on, host.wire.POINTER) {
+        h.send(p, 3u32, [.Uint(serial), .Uint(now), .Uint(code), .Uint(if down { 1u32 } else { 0u32 })])
+        h.pointer_frame(p)
+    }
+}
+
+fn Host.client_of(h: Host, surface: u64) -> u64 {
+    if h.surface_index(surface) is .Some(s) { h.surfaces[s].client } else { 0u64 }
+}
+
+/// A press outside the app that holds a popup grab closes its popups, the topmost first, and goes no further.
+fn Host.dismiss(mut h: Host) -> bool needs { host.wire.Wire } {
+    let grabbed: Vec<u64> = []
+    let owner: u64 = 0
+    for p in h.popups { if p.grabbed { owner = p.surface } }
+    if owner == 0 { return false }
+    if h.pointer_on != 0 && h.client_of(h.pointer_on) == h.client_of(owner) { return false }
+    for p in h.popups { if p.grabbed { grabbed.push(p.object) } }
+    std.Vec.reverse(mut grabbed)
+    // xdg_popup.popup_done
+    for object in grabbed { h.send(object, 1u32, []) }
+    true
+}
+
+/// One wheel notch is 1: down and right are positive.
+fn Host.wheel(mut h: Host, dx: i32, dy: i32) needs { host.wire.Wire } {
+    let now = h.millis()
+    let x = std.num.clamp(dx, -100i32, 100i32)
+    let y = std.num.clamp(dy, -100i32, 100i32)
+    for p in h.devices(h.pointer_on, host.wire.POINTER) {
+        let v5 = h.version_of(p) >= 5
+        // axis_source wheel; then axis 0 (vertical) and 1, each with its notches
+        if v5 { h.send(p, 6u32, [.Uint(0u32)]) }
+        if y != 0 {
+            if v5 { h.send(p, 8u32, [.Uint(0u32), .Int(y)]) }
+            h.send(p, 4u32, [.Uint(now), .Uint(0u32), .Fixed(y.to_f32() * 15.0)])
+        }
+        if x != 0 {
+            if v5 { h.send(p, 8u32, [.Uint(1u32), .Int(x)]) }
+            h.send(p, 4u32, [.Uint(now), .Uint(1u32), .Fixed(x.to_f32() * 15.0)])
+        }
+        h.pointer_frame(p)
+    }
+}
+
+/// wl_keyboard.enter with the keys held, then the modifiers.
+fn Host.keyboard_enter(mut h: Host, k: u64) needs { host.wire.Wire } {
+    let surface = h.res_of(h.keyboard_on)
+    let serial = h.stamp()
+    h.send(k, 1u32, [.Uint(serial), .Object(surface), .Array(h.keys.clone())])
+    h.modifiers(k)
+}
+
+fn Host.modifiers(mut h: Host, k: u64) needs { host.wire.Wire } {
+    let m = h.mods
+    h.send(k, 4u32, [.Uint(h.stamp()), .Uint(m.depressed), .Uint(m.latched), .Uint(m.locked), .Uint(m.group)])
+}
+
+/// A new wl_keyboard: its keymap, how keys repeat, and the focus if it is on this app.
+fn Host.new_keyboard(mut h: Host, k: u64) needs { host.wire.Wire } {
+    let res = h.res_of(k)
+    host.wire.Wire.keymap(res, 0u32, h.keymap)
+    if h.version_of(k) >= 4 { h.send(k, 5u32, [.Int(25i32), .Int(600i32)]) }
+    if h.devices(h.keyboard_on, host.wire.KEYBOARD).contains(k) { h.keyboard_enter(k) }
+}
+
+/// Moves the keyboard focus, and says on both windows which is active.
+fn Host.keyboard(mut h: Host, surface: u64) needs { host.wire.Wire } {
+    if h.keyboard_on == surface { return }
+    let before = h.keyboard_on
+    let old = h.res_of(before)
+    for k in h.devices(before, host.wire.KEYBOARD) { h.send(k, 2u32, [.Uint(h.stamp()), .Object(old)]) }
+    h.keyboard_on = surface
+    for k in h.devices(surface, host.wire.KEYBOARD) { h.keyboard_enter(k) }
+    let was = h.root(before)
+    let is_now = h.root(surface)
+    if was == is_now { return }
+    for w in 0..h.windows.len() {
+        let s = h.windows[w].surface
+        if (s == was || s == is_now) && h.windows[w].mapped { h.configure(w) }
+    }
+}
+
+/// An evdev key code. The app repeats held keys itself.
+fn Host.key(mut h: Host, code: u32, down: bool) needs { host.wire.Wire } {
+    if code > 767 || h.keys.contains(code) == down { return }
+    if down { h.keys.push(code) } else { h.keys.retain { k => k != code } }
+    let mods = host.wire.Wire.key(h.xkb, code, down)
+    let changed = mods != h.mods
+    h.mods = mods
+    let now = h.millis()
+    let serial = h.stamp()
+    for k in h.devices(h.keyboard_on, host.wire.KEYBOARD) {
+        h.send(k, 3u32, [.Uint(serial), .Uint(now), .Uint(code), .Uint(if down { 1u32 } else { 0u32 })])
+        if changed { h.modifiers(k) }
+    }
+}
+
+// What the drawer asks about windows.
+
+pub fn Host.window_numbers(h: Host) -> Vec<u32> { h.windows.map { w => w.win } }
+
+pub fn Host.mapped_windows(h: Host) -> u64 {
+    let n: u64 = 0
+    for w in h.windows { if w.mapped { n += 1 } }
+    n
+}
+
+/// One line: the windows, the popups (`x,y,wxh` from their parent's window geometry), and how much the host holds.
+pub fn Host.describe(h: Host) -> str {
+    let out: str = "ok objects=${h.objects.len()} surfaces=${h.surfaces.len()} popups=${h.popups.len()} changes=${h.changes}"
+    for p in h.popups { out.push(" | popup=${p.x},${p.y},${p.w}x${p.h}") }
+    for w in h.windows {
+        let scene = h.scene(w.win)
+        let focus = h.keyboard_on != 0 && h.root(h.keyboard_on) == w.surface
+        out.push(" | win=${w.win} pid=${w.pid} mapped=${w.mapped} focus=$focus size=${scene.w}x${scene.h} window=${scene.win_w}x${scene.win_h} layers=${scene.layers.len()} app=${w.app_id} title=${w.title}")
+    }
+    out
+}
+
+/// One line: for each surface of the window that was drawn since the last take, its size and the part drawn.
+pub fn Host.describe_changes(h: Host, win: u32) -> str {
+    let out: str = "ok"
+    for l in h.scene(win).layers {
+        let .Some(s) = h.surface_index(l.surface) else { continue }
+        let w = h.surfaces[s].picture.w
+        let hgt = h.surfaces[s].picture.h
+        let c = h.surfaces[s].picture.changed
+        if c.w > 0 { out.push(" | ${w}x${hgt} changed=${c.x},${c.y},${c.w}x${c.h}") }
+    }
+    out
+}
