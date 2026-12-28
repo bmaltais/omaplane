@@ -33,15 +33,18 @@ fn meet(app: &App, hot: &Hot, at: (f32, f32)) -> Option<(f32, (f32, f32))> {
     (t > 0.0).then(|| (t, (o[0] + d[0] * t, o[1] + d[1] * t)))
 }
 
-/// The nearest thing under the pointer.
+/// The thing under the pointer: a control before what only picks a role, the panel behind them all, and
+/// among equals the nearest. A sunk control lies below the face round it and is still the one meant.
 pub fn hit(app: &App, at: (f32, f32)) -> Option<Hot> {
-    let mut best: Option<(f32, &Hot)> = None;
+    let rank = |id: &str| if interactive(id) { 0 } else if id == "panel" { 2 } else { 1 };
+    let mut best: Option<((u8, f32), &Hot)> = None;
     for hot in &app.hots {
         let Some((t, p)) = meet(app, hot, at) else { continue };
         let (cx, cy) = hot.rect.centre();
         let on = if hot.round { (p.0 - cx).hypot(p.1 - cy) <= hot.rect.w * 0.5 } else { hot.rect.has(p) };
-        if on && best.is_none_or(|b| t < b.0) {
-            best = Some((t, hot));
+        let key = (rank(&hot.id), t);
+        if on && best.is_none_or(|b| key < b.0) {
+            best = Some((key, hot));
         }
     }
     best.map(|b| b.1.clone())
