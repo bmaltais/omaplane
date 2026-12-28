@@ -50,6 +50,7 @@ tools/alive.sh                                                     # the window,
 tools/slab.sh                                                      # apps on slabs, and where each key goes (needs foot)
 tools/front.sh                                                     # the front layer (needs foot)
 tools/card.sh                                                      # pictures on the card, against test clients
+tools/memory.sh                                                    # a full graphics card (never the real one filled)
 tools/settings.sh                                                  # settings against the Rust
 tools/actions.sh                                                   # starting, going, back, closing, the wheel
 tools/undo.sh                                                      # undo of everything done to the plane (needs foot)
@@ -93,6 +94,14 @@ In the window:
   selects), `Backspace`, `Delete`, `Ctrl` and `A C X V` (its own clipboard).
 
 With `--stats` each picture handed to the screen prints `frame N` and what changed.
+
+## A full graphics card
+
+The desk takes about 280 MB of the card at 1920x1080. When the card has no more to give (a model server filled
+it), the desk does not end: an app's slab keeps its last picture and says the card is full, a window of another
+size keeps the old one, the search draws the plane itself, a cube or lamp is left out; each is asked for again
+every 2 s. Only at the start does it end, saying how much it needs. To see it without filling the card:
+`OMAPLANE_CARD_FULL=/tmp/full build/desk`, then `touch /tmp/full`, and `rm` it again.
 
 ## Undo
 

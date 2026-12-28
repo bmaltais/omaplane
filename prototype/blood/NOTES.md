@@ -562,3 +562,47 @@ All held in the program; figures from one run on this machine, other work beside
   To come back it must replay the screen: the last N bytes (simple, a wrong picture after a resize until the
   program redraws) or a terminal emulator of its own (the real work). Not built.
 
+
+## A full graphics card (2026-12-28, `prototype/blood-memory`)
+
+Rule: after the first picture, a refused allocation costs only what it was for. A maker returns none, the caller
+keeps what it had or goes without and notes it (`Card.refuse`); it is not asked for again until `Card.again`,
+which the window's loop calls 2 s later (one picture then, none otherwise). The two layers (pipelines, buffers,
+icon sheet, the icons' buffer) are made with the card, so there is no half-made layer to go without.
+
+| asked for after the start | without it |
+|---|---|
+| an app's picture (image) and its descriptor set | the old picture stays at its size (the new one is made first); the slab says the card is full |
+| import of an app's picture on the card (image, memory, view, set, the sets' pool) | the same, and the app is not ended (it was, before: `import_failed` is now only for a picture the card cannot take). The kept one is the app's old buffer, which it has back and may draw into |
+| the kept picture under the search and the lying pointer (8 MB) | the plane drawn straight, its samples kept for the layer's pass; no fade as the layer rises |
+| targets for a new window size | the old size is shown until there is room (all are made before the old go) |
+| swapchain (after a resize, or lost) | nothing is shown until there is room; tried twice at once, the old one gone the second time |
+| lamp and thing pipelines | all or none: the plain ones draw, no cube is seen |
+| a command buffer's submit, acquire, present (the driver's own) | the picture is left out and drawn again later |
+
+At the start: `full_at_start`, a sentence with the need (an estimate from the window's size; 294 MB said at
+1080p, 277 measured). A lost device (`VK_ERROR_DEVICE_LOST`) is not handled: the desk ends with
+`vulkan: ... failed (-4)`, apps with it.
+
+`tools/memory.sh` (about 50 s): the test's full card is a file (`OMAPLANE_CARD_FULL`); while it is there, memory,
+descriptor pools, pipelines and swapchains are refused, after as many asks as the number in it. Under
+`tools/validate.sh`: nothing. Not reached by it: a refused submit, acquire or present (after a refused submit the
+glyphs or rows it carried are not sent again), a lost surface, a real full card (what NVIDIA refuses then, and
+whether the driver itself fails first, is unknown).
+
+**What the desk takes of the card**, 1920x1080, RTX 3090, `nvidia-smi` (MiB):
+
+| | |
+|---|---|
+| the one buffer: vertices 32, indices 32, glyph outlines 16, their bands 16, ink 4, near list 1, staging 4 | 105 |
+| MSAA target, kept solid layer, depth: 4 samples each, 32 apiece | 96 |
+| the window's 3 pictures | 24 |
+| front layer: its buffer 10, the icons' sheet 5 | 15 |
+| glyph atlases (coverage, colour) | 11 |
+| apps' quads | 2 |
+| the driver: device, pipelines, commands (the rest, by difference) | 24 |
+| **all** | **277** |
+
+Staging was 16 (now 4, the largest single upload): 289 to 277. The search adds 8, a terminal 2. Left, because
+running over a region ends the desk: vertices and indices (the board at zoom 4 uses 13 of the 32), outlines and
+bands. The atlases' two smaller levels are never written (3 MiB), left since removing them touches sampling.
