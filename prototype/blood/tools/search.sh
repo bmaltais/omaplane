@@ -54,6 +54,7 @@ stop() {
   kill "$desk" 2>/dev/null || true
   wait "$desk" 2>/dev/null || true
   for k in $kids; do kill -- "-$k" 2>/dev/null || true; done
+  tools/end-shells.sh || true
   desk=
   grep 'VUID-\|SYNC-\|Validation \(Error\|Warning\)' "$out/desk.log" && fail "validation messages"
   return 0

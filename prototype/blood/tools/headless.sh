@@ -49,5 +49,5 @@ done
 # lost its key (8 of 8 times). It only waits; its key is never pressed.
 WAYLAND_DISPLAY=$(basename "$sock") wtype -s 3600000 -k Shift_L &
 keyboard=$!
-trap 'kill "$keyboard" "$sway" 2>/dev/null || true; wait "$sway" 2>/dev/null || true; rm -rf "$dir"' EXIT
+trap 'sweep "$dir"; kill "$keyboard" "$sway" 2>/dev/null || true; wait "$sway" 2>/dev/null || true; rm -rf "$dir"' EXIT
 OMAPLANE_HEADLESS=$dir WAYLAND_DISPLAY=$(basename "$sock") "$@"

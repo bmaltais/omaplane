@@ -31,6 +31,7 @@ stop() {
   [ -n "$desk" ] || return 0
   kill "$desk" 2>/dev/null || true
   wait "$desk" 2>/dev/null || true
+  tools/end-shells.sh || true
   desk=
 }
 trap 'stop; kill $pointer 2>/dev/null || true' EXIT
