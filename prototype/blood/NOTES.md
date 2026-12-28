@@ -2,16 +2,30 @@
 
 ## Where it stands
 
-- Steps 1 (text) and 2 (looks) of `PLAN.md` are done: the desk at rest in Moulded, Keycaps, Low and Recessed, by
-  day and night, with the eight accents or any `#rrggbb`, glass and velvet on and off.
-- `tools/compare.sh` (15 cases, 26 to 33 s), against the Rust at 1920x1080: without lettering every picture is at
-  most 1 of 255 from the Rust's; with lettering 2 to 27 pixels are more than 2 apart, all in the title line (the
-  dot of "i", below). The line of keys is left out: the two programs answer to different keys.
-- `tools/alive.sh`: after each switching key the window equals the offscreen picture with the same keys; 445 more
-  switches: resident memory 155.5 to 155.6 MiB (a longer run: 4 kB per 5 rounds). A drag turns a dial, a key
-  under the pointer rises, no frame and no CPU tick at rest, another size, closed by the compositor.
-- The newer Rust (`prototype/recessed`) is merged: text now holds the ground under it (an element per piece of
-  text in the shadow tiles, so the tiles are built again when a word's box moves).
+- Steps 1 (text), 2 (looks) and 3 (movement, keyboard, lean and zoom) of `PLAN.md` are done.
+- `tools/check.sh`: everything by one command, about 35 s: tests, check, lint, `compare.sh` and `alive.sh`.
+- `tools/compare.sh` (26 cases against the Rust at 1920x1080: looks, accents, materials, pointed, pressed, focused,
+  leaning 32° and -20°, zoom 50, 150 and 300 %): without lettering at most 1 of 255 apart (2 at 300 %). With
+  lettering the lean and zoom pictures are 1 to 2 apart (all outlines); at rest up to 32 pixels are more than 2
+  apart, in the dot of "i" and the title line. The line of keys is left out: the programs name different keys.
+- `tools/alive.sh` (injected keys and pointer, five hidden sways side by side): every key, hits and drags at rest,
+  leaning, zoomed and panned, window pictures equal to the offscreen ones, no frame and no CPU tick once settled,
+  memory steady, another size, close.
+- Movement cannot be compared as pictures (the Rust cannot be stopped at a time): the curve, the times and an
+  interrupted movement are tested against the Rust's numbers (`src/anim_tests.blood`).
+
+## Where it feels different from the Rust
+
+- Keys as the Rust's desk view: Space leans, Enter presses. Held Space or Enter do not repeat (the Rust's do).
+- Tab goes through the 7 keys and 4 dials; the Rust also stops on the lining and the meters, with no ring.
+  Pressing those does not move the focus here.
+- Shift with an arrow turns a dial 5 steps (the Rust's desk view: 1).
+- Zoom and pan come from `../lean` (`../values` has only the lean key): O and L, I and K, dragging bare canvas.
+  New here: Ctrl and the wheel, Ctrl and the arrows; a drag keeps the taken point under the pointer.
+- Ctrl+0 picks Moulded as the Rust's and also brings the view straight. Esc looks straight down and keeps the pan.
+- As in the Rust: text goes to outlines at once when the view leaves rest and fades back over 180 ms. The two
+  renderings at 100 % differ by up to 131 of 255 on glyph edges (about 4500 pixels by more than 8): the atlas is
+  hinted, the outlines are not. Leaving rest it is covered by the movement; not judged by a person.
 
 **A bug in the Rust reference, followed here and to be fixed there.** The merge of `recessed-desk` and
 `recessed` gave element kind 6 to both the desk's own solid and the lettering (`desk.rs`, `page.rs`,
@@ -26,10 +40,11 @@ night 5 300 (61), Low 4 500 (19), along the desk's lower edge and sides. When th
 - Rewritten in Blood: everything else (about 3 800 lines with tests). C: `c/gpu_wgpu.c` only (wgpu calls).
 - A look is resolved once, at start, into one struct (`src/look.blood`): only the numbers the desk is drawn
   from. The numbers of parts the desk lacks (switch, slider, menu...) and of movement are read and not kept.
-- Keys: 1 to 4, N, A, G, V, Q. Picking a look sets its own materials again, as in the Rust; after G or V the
-  title says `(changed)`. `--no-glass` and `--velvet` are not changes, as there.
-- Left out: movement between states (they change at once), lean and zoom, settings and board views, the tuner,
-  your own presets (key 5), undo, keyboard control of the dials.
+- Picking a look sets its own materials again, as in the Rust; after G or V the title says `(changed)`.
+  `--no-glass` and `--velvet` are not changes, as there.
+- Left out: settings and board views, the tuner, your own presets (key 5), undo, X (put back).
+- Only the parts that move are tweened (`src/anim.blood`); the solid layer is rebuilt each frame of a movement,
+  a lean rebuilds tiles and globals, a zoom past 100 % also the meshes (finer curves).
 - Design, not translation (these would help the Rust too): two layers, so a drag rebuilds and sends only
   about 75 quads plus text (and, when a value's box changes, the tiles), while the Rust rebuilds the whole page
   each frame; tiles filled by count-then-fill, no list per tile; kept buffers.
@@ -88,8 +103,8 @@ wrapping, a text field, the atlas's smaller levels and the cross-fade for a movi
 
 ## The window and the graphics card
 
-`src/window.blood` calls libwayland-client, libxkbcommon and libc directly (298 lines and 75 of tests in place of
-188 of C and the generated xdg-shell files); protocol tables are data in Blood, held against `wayland-scanner`
+`src/window.blood` calls libwayland-client, libxkbcommon and libc directly (with key repeat, the wheel and a time
+limit on the wait, about 470 lines and 75 of tests); protocol tables are data in Blood, held against `wayland-scanner`
 by a test; one dispatcher takes every event. Awkward: no `offset_of`; a Blood value has no address to give C, so
 what C keeps is `calloc`ed; `std.Unsafe` can only be provided at `main`, in a test or a needs-free export.
 
@@ -122,13 +137,12 @@ Gaps and surprises met (none needed more than a small way round; nothing reporte
 - C's structs are read through `std.ffi.Ptr`, which needs `std.Unsafe` in every function up the call chain, and no
   `needs` set can be named once; FreeType's fields are read by offsets (64-bit Linux).
 - `Map.get` raises where an `Option` was expected (`lookup` gives one); no `f32.total_cmp`.
+- A struct update from a view (`Event { mods: 1, ..queue.back() }`) is refused; no `struct pollfd` needed:
+  one `u64` does.
 
 ## Not verified
 
-- The speed figures: provisional, and from before the looks (not run again; no speed work was done).
-- Looks other than Moulded in the speed test. Input to the screen: only to the frame handed over.
-- A person has not used the window; only a hidden sway has. Nothing ran on Hyprland.
+- A person has not used the window: not the feel, the key repeat on their keyboard, a real wheel or touchpad.
+  Nothing ran on Hyprland; full screen off and on was only seen in sway.
+- The speed figures: provisional, from before movement and lean (no speed work was done).
 - Scale other than 1, a lost or outdated surface; text on a real screen or with other fonts or FreeType.
-- Pictures with a key or dial pointed at or pressed are not compared with the Rust (the offscreen Blood has no
-  option for it); the pointer's tint and the ring of a low look under it are only read against the Rust's code.
-- Toggling a Mute or Play key by click (written, not driven).
