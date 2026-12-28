@@ -146,31 +146,42 @@ fn menus(app: &mut App, r: &mut Renderer, into: &mut Vec<Found>) {
     let was = app.habit;
     app.ui.card = None;
     app.ui.query.clear();
-    for (sun, thing, at, chosen, turned, disk, below) in [
-        (0.0, Some("desk.dial.1"), (450.0, 400.0), 0, 0.0, 1.0, None),
-        (0.0, None, (900.0, 300.0), 1, 0.0, 1.0, None),
-        (0.0, None, (900.0, 300.0), 0, 0.0, 1.0, Some(0)),
-        (1.0, Some("desk.dial.1"), (450.0, 400.0), 0, 0.0, 1.0, None),
-        (1.0, Some("desk.mute.0"), (330.0, 678.0), 0, 0.0, 1.0, None),
-        (1.0, None, (900.0, 400.0), 0, 0.0, 1.0, None),
-        (1.0, None, (900.0, 400.0), 3, 1.0, 1.0, None),
-        (1.0, None, (900.0, 400.0), 1, 0.0, 1.0, Some(0)),
-        (1.0, None, (900.0, 400.0), 0, 0.0, 0.0, None),
+    for (sun, thing, at, chosen, turned, disk, below, peek) in [
+        (0.0, Some("desk.dial.1"), (450.0, 400.0), 0, 0.0, 1.0, None, None),
+        (0.0, None, (900.0, 300.0), 1, 0.0, 1.0, None, None),
+        (0.0, None, (900.0, 300.0), 0, 0.0, 1.0, Some(0), None),
+        // a list with its submenu only in sight
+        (0.0, None, (900.0, 300.0), 1, 0.0, 1.0, None, Some(0)),
+        (1.0, Some("desk.dial.1"), (450.0, 400.0), 0, 0.0, 1.0, None, None),
+        (1.0, Some("desk.mute.0"), (330.0, 678.0), 0, 0.0, 1.0, None, None),
+        (1.0, None, (900.0, 400.0), 0, 0.0, 1.0, None, None),
+        (1.0, None, (900.0, 400.0), 3, 1.0, 1.0, None, None),
+        (1.0, None, (900.0, 400.0), 1, 0.0, 1.0, Some(0), None),
+        // the ring only in sight: by turning (the entry level), and by pointing (it is not)
+        (1.0, None, (900.0, 400.0), 0, 0.0, 1.0, None, Some(0)),
+        (1.0, None, (900.0, 400.0), 3, 0.0, 1.0, None, Some(0)),
+        (1.0, None, (900.0, 400.0), 0, 0.0, 0.0, None, None),
     ] {
         // many entries, but not in the submenu's sun, which the surface's own menu has to be one to open
-        app.ui.more_entries = if below.is_some() { 0 } else { 12 };
+        app.ui.more_entries = if below.is_some() || peek.is_some() { 0 } else { 12 };
         app.habit = Habit { form: sun, upright: turned, disk, ..app.habit };
         crate::menu::open(app, thing, Some(at));
         if let Some(i) = below {
             crate::menu::take(app, i);
         }
         crate::menu::choose(app, chosen);
+        // a submenu only in sight: the level entry's, or the pointed one's
+        crate::menu::preview_level(app);
+        if let Some(i) = peek {
+            crate::menu::show(app, i);
+            app.hover = Some(format!("m.{i}"));
+        }
         app.anim.clear();
         r.shot(app);
         app.step(1.0);
         contrast(app, r, into);
     }
-    (app.ui.menu, app.ui.more_entries) = (None, 0);
+    (app.ui.menu, app.ui.more_entries, app.hover) = (None, 0, None);
     app.habit = was;
 }
 
