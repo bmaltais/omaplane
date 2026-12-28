@@ -8,12 +8,14 @@
 #   greedy  eight apps that each hold nearly all one may: another still hands over its picture
 #   view    a cropped and stretched picture (viewporter), from shared memory, from the card and from a card
 #           buffer upside down: nothing of what was cut off shows, also leaning, in shadow and under a lamp
+#   putback an app put back from filling the view: a commit it made before, still being drawn then, is not its
+#           answer, so it keeps its place until the answer comes
 #   OUT defaults to build/card.
 #   tools/card.sh [OUT]
 set -euo pipefail
 cd "$(dirname "$0")/.."
 here=$PWD
-parts=(late never rules churn greedy view)
+parts=(late never rules churn greedy view putback)
 
 if [ -z "${OMAPLANE_HEADLESS:-}" ]; then
   out=$(realpath -m "${1:-build/card}")
@@ -166,6 +168,31 @@ if [ "$part" = view ]; then
     done
     [ "$failed" = 0 ] && say "$mode: cropped and scaled in the desk's shadow, straight ($straight) and leaning ($lean)"
   done
+  exit "$failed"
+fi
+
+if [ "$part" = putback ]; then
+  # its neighbour is in the way of the large size at its old place
+  build/desk --stats --app "python3 -I $here/../host/tools/putback.py $out/app.log" \
+    --app "python3 -I $here/../host/tools/view.py card" >"$out/desk.log" 2>&1 &
+  desk=$!
+  trap 'kill "$desk" 2>/dev/null || true' EXIT
+  # size and place of the first slab
+  slab() { apps | grep -o '| 1 [0-9]*x[0-9]* at [-0-9]*,[-0-9]*' | cut -d' ' -f3,5; }
+  # shellcheck disable=SC2329 # run by until_
+  is_slab() { [ "$(slab)" = "$1" ]; }
+  until_ "both apps" bash -c "grep '^apps' '$out/desk.log' | tail -1 | grep -q '| 1 320x200.*| 2 '"
+  was=$(slab)
+  until_ "it did not get as far as being put back" said applied
+  sleep 0.3
+  grim "$out/waiting.png"
+  [ "$(slab)" = "1888x1026 ${was#* }" ] || fail "moved by a commit made before the answer: $(slab), was $was"
+  touch "$out/app.log.go"
+  until_ "the app did not finish" said 'done'
+  until_ "back at its place: $(slab), was $was" is_slab "$was"
+  grep -q FAILED "$out/app.log" && fail "$(grep FAILED "$out/app.log")"
+  grep 'VUID-\|SYNC-\|Validation \(Error\|Warning\)' "$out/desk.log" && fail "validation messages"
+  [ "$failed" = 0 ] && say "a commit set aside is not the answer: it stays at $was until the answer"
   exit "$failed"
 fi
 

@@ -123,6 +123,7 @@ def wl_buffer(dmabuf, b, flags=0, **said):
 class Window:
     def __init__(self, compositor, wm):
         self.surface, xdg, top = new(), new(), new()
+        self.xdg, self.top = xdg, top
         send(compositor, 0, self.surface)
         send(wm, 2, xdg, self.surface)
         send(xdg, 1, top)

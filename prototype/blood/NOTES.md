@@ -240,7 +240,7 @@ the staging region filling up (`Card.flush` never ran); scale other than 1.
 ## Apps' pictures on the card (2026-12-28)
 
 `src/gpu_dmabuf.blood` imports them; a picture reaches the desk only once the app has drawn it (the host waits).
-`tools/card.sh`, parts side by side in hidden sways, about 30 s: a late and a never finished drawing, a client
+`tools/card.sh`, parts side by side in hidden sways, about 80 s: a late and a never finished drawing, a client
 that breaks every rule, 1000 pictures and a kill (no descriptor or card memory stays), eight greedy clients, a
 cropped and stretched picture, also in the desk's shadow, straight and leaning (a card picture gets shadows like
 any other). `check.sh` runs it after the other parts: beside all of them, injected keys got lost. Each app is
@@ -249,7 +249,7 @@ missing: `../host/NOTES.md`.
 
 ## A video player and a browser (2026-12-28)
 
-`tools/daily.sh`, hidden sways side by side, about 30 s: mpv 0.41 (1080p60 H.264, `--vo=gpu-next
+`tools/daily.sh`, hidden sways side by side, about a minute: mpv 0.41 (1080p60 H.264, `--vo=gpu-next
 --gpu-context=waylandvk`, nvdec) beside foot, Chromium 159 on an offline page, and test windows for out of view.
 Every picture comes from the card (0 bytes copied). Its bounds are wide (shared machine): read the figures.
 
@@ -426,18 +426,13 @@ that changes while the search is up is not redrawn; settings' rows show a letter
   memory is read. A new picture marks the plane changed, so it shows under the search.
 - **The answer to large or put back** is the first commit that carries the acknowledgement (`Pending.acked`): a
   commit set aside for the card and applied after it is not. Before, the slab could be taken as answered while
-  still large and moved off its neighbours. **No check drives that order yet.**
+  still large and moved off its neighbours. `card.sh` part `putback` drives that order (it fails without this).
 - **Out of view** also: wholly under the large app's window. A slab whose bar alone is in view counts as in view
   (`outline` has the bar). `Large`, like `Close` and `Resize`, gives an app out of view 500 ms of callbacks.
 - **Object kinds** of `host.wire` are numbered by hand in two files; both lines had taken 21 and 22, which merged
   cleanly and crashed on the first app. A test holds them apart.
 - `daily.sh` types `aaaaaand quick brown fox` itself: six `a`s are its six key latency samples, then
   `nd quick brown fox`.
-- **Not checked between the two:** the search over a playing video, a video in the large app with the view
-  leaning, going by the search to an app out of view, closing by the title bar with a card picture, maximize of
-  vkcube, mpv and Chromium, closing while out of view or covered, the covered rule itself.
-
-
 ## Things and lamps (2026-12-28, `prototype/blood-cube`)
 
 - Things are their own list (`Plane.things`): things.blood (what one is, actions), things_hands.blood (pointer),
@@ -483,3 +478,21 @@ that changes while the search is up is not redrawn; settings' rows show a letter
   been sent an empty picture.
 - **`alive.sh` losing keys:** it typed and took its first screenshot as soon as the desk had handed a frame over,
   before sway showed the window and gave it the keyboard (the screenshot was black). It now waits for the screen.
+
+## What fell between, now checked (2026-12-28, `tools/daily.sh` parts `cover`, `close`, `covered`, `readme`)
+
+All held in the program; figures from one run on this machine, other work beside it.
+
+- A film keeps 60 pictures/s under the search, beside the glowing cube (cube 60 frames/s; our card time 120 µs a
+  frame against 115 without it, desk processor 4 % against 3 %), and large in a leaning view under the lying pointer.
+- Filled and put back: mpv 640x360, vkcube 300x300 and Chromium 1248x858 get 1888x1026 and come back to their
+  places. A slab draws each layer at the size of its own commit, so the old picture stands at its old size until
+  the new one: nothing is stretched (read in the code, not seen frame by frame).
+- Under the large app an app draws nothing and wakes when uncovered. The search goes to an app out of view and
+  its picture is there (kept on the card). Closed by the title bar, out of view (search, "close this app") and by
+  ending while covered. The desk cannot itself close a covered app but with `app.close NAME`, which nothing on
+  screen offers.
+- **The README's way of starting:** Omarchy's `launcher.hides` lists mpv, so the search has no row for it: the
+  README now starts a film by command line. `start.sh` builds, so `readme` runs after the other parts.
+- Without `/usr/share` in `XDG_DATA_DIRS` Vulkan finds no driver ("no graphics device"): the `readme` part links
+  that folder's `vulkan` into its own.

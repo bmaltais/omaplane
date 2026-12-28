@@ -44,7 +44,7 @@ tools/validate.sh build/desk --shot desk.png                       # with the Vu
 tools/headless.sh build/desk                                       # the window, in a hidden sway only
 ~/.local/share/omaplane-blood/blood/blood test                     # the Wayland and Vulkan declarations against C
 tools/check.sh                                                     # everything, about two minutes (needs ../values built)
-tools/daily.sh                                                     # a video player, a browser, apps out of view
+tools/daily.sh                                                     # real programs: video, browser, what lies over them, how the README starts them
 RUST=/path/to/values-proto tools/compare.sh                        # against the Rust pictures
 tools/alive.sh                                                     # the window, by injected keys and pointer
 tools/slab.sh                                                      # apps on slabs, and where each key goes (needs foot)
@@ -183,11 +183,12 @@ word before the middle of one, forgives one slip, and remembers what you picked 
 With one hand on the mouse: `Tab` and `Shift+Tab` move down and up, `Space` takes the chosen row while nothing is
 typed, a click takes a row, the wheel scrolls. `Ctrl+W` or `Ctrl+Backspace` empties the field.
 
-**A browser and a video player:** press `Super+Space`, type `chromium` or `mpv`, `Enter`. mpv opens its empty
-player window (its desktop entry asks for one); to play a file, start it with the desk:
-`./start.sh --app 'mpv FILE'`. A Chromium that already runs on your desktop takes the start over and opens out
-there (the row says so); for one of its own on a slab:
+**A browser:** press `Super+Space`, type `chromium`, `Enter`. A Chromium that already runs on your desktop takes
+the start over and opens out there (the row says so); for one of its own on a slab:
 `./start.sh --app 'chromium --user-data-dir=$HOME/.local/state/omaplane/chromium'`.
+
+**A video:** start the player with the desk: `./start.sh --app 'mpv FILE'`. The search has no row for mpv on
+Omarchy, whose launcher hides it.
 
 An app wholly outside the window, or wholly under an app that fills it, gets no frame callbacks: it goes on
 running (a film plays on) but draws nothing until it is seen again.
@@ -243,7 +244,7 @@ own parts, and the fading quad cut to the search's rectangle.
 | `src/hands.blood` | this view's pointer and keys on the apps: focus, clicks, move, resize |
 | `src/sight.blood` | which apps the camera can see, and so which are asked to draw |
 | `src/gpu_dmabuf.blood` | apps' pictures straight from the graphics card: import and drop |
-| `tools/card.sh`, `daily.sh` | card pictures against test clients; real programs, and out of view |
+| `tools/card.sh`, `daily.sh` | card pictures against test clients; real programs, what lies over them, out of view |
 | `src/slab.blood`, `spawn.blood` | the slab's solid and rings; starting and ending apps |
 | `src/gpu_apps.blood`, `shaders/app.wgsl` | app pictures on the card: texel for pixel at rest, mip levels else; the shadow on them |
 | `tools/flat.py`, `shade.py` | the check's plain app, and its shadow held against the slab's own |
