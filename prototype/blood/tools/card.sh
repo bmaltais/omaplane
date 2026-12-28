@@ -5,12 +5,14 @@
 #   never   a point that never comes: only that app stands still
 #   rules   an app that breaks every rule of the protocol: refused, or only it ends; another goes on drawing
 #   churn   1000 pictures, then an app killed in the middle: no descriptor and no card memory stays
+#   view    a cropped and stretched picture (viewporter), from shared memory and from the card: nothing of what
+#           was cut off shows
 #   OUT defaults to build/card.
 #   tools/card.sh [OUT]
 set -euo pipefail
 cd "$(dirname "$0")/.."
 here=$PWD
-parts=(late never rules churn)
+parts=(late never rules churn view)
 
 if [ -z "${OMAPLANE_HEADLESS:-}" ]; then
   out=$(realpath -m "${1:-build/card}")
@@ -18,6 +20,9 @@ if [ -z "${OMAPLANE_HEADLESS:-}" ]; then
   mkdir -p "$out"
   [ -x build/desk ] || tools/build.sh
   start=$SECONDS
+  pids=()
+  # stopped from outside, the parts end too (each timeout passes the signal on, and headless.sh sweeps up)
+  trap 'kill "${pids[@]}" 2>/dev/null || true' EXIT
   for p in "${parts[@]}"; do
     timeout 130 tools/headless.sh "$here/tools/card.sh" --part "$p" "$out" >"$out/$p.out" 2>&1 &
     pids+=("$!")
@@ -44,13 +49,15 @@ apps() { grep '^apps' "$out/desk.log" | tail -1; }
 until_() {
   local what=$1
   shift
-  for _ in $(seq 80); do
+  # a start beside all the other checks takes a while
+  for _ in $(seq 200); do
     if "$@"; then return 0; fi
     sleep 0.1
   done
   fail "$what; $(apps); $(cat "$out/app.log" 2>/dev/null)"
   exit 1
 }
+# shellcheck disable=SC2329 # run by until_
 said() { grep -q "$1" "$out/app.log" 2>/dev/null; }
 # the share of the screen in one pure colour, in thousandths
 colour() { grim -t ppm - | magick - -fill black +opaque "$1" -fill white -opaque "$1" -format '%[fx:round(mean*1000)]' info:; }
@@ -64,6 +71,29 @@ case $part in rules | churn)
   exit "$failed"
   ;;
 esac
+
+if [ "$part" = view ]; then
+  export PYTHONDONTWRITEBYTECODE=1
+  # pixels of the screen in one pure colour
+  count() { grim -t ppm - | magick - -fill black +opaque "$1" -fill white -opaque "$1" -format '%[fx:round(mean*w*h)]' info:; }
+  is() { [ "$(count '#00ff00')" = "$1" ] && [ "$(count '#0000ff')" = "$2" ]; }
+  for mode in crop card part; do
+    green=20000 blue=0
+    [ "$mode" != part ] || green=0 blue=1024
+    build/desk --stats --app "python3 $here/../host/tools/view.py $mode" >"$out/$mode.log" 2>&1 &
+    desk=$!
+    trap 'kill "$desk" 2>/dev/null || true' EXIT
+    until=$((SECONDS + 10))
+    until is "$green" "$blue" || ((SECONDS >= until)); do sleep 0.1; done
+    grim "$out/$mode.png"
+    is "$green" "$blue" || fail "$mode: $(count '#00ff00') green and $(count '#0000ff') blue pixels, not $green and $blue"
+    grep 'VUID-\|SYNC-\|Validation \(Error\|Warning\)' "$out/$mode.log" && fail "validation messages"
+    kill "$desk"
+    wait "$desk" 2>/dev/null || true
+    [ "$failed" = 0 ] && say "$mode: only the part asked for, at its size"
+  done
+  exit "$failed"
+fi
 
 build/desk --stats --app "python3 -I $here/../host/tools/late.py $part $out/app.log" >"$out/desk.log" 2>&1 &
 desk=$!

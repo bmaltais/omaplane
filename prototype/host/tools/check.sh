@@ -85,7 +85,29 @@ cmd settle
 shot 2 second
 echo "ok one app killed, the other goes on (pid $two_pid)"
 
-for case in stride huge shrunk-pool loop wrong-object garbage destroyed-buffer; do
+# crop and size (viewporter): the shown size, and the colour at its corners and middle
+pixel() { magick "$1" -format "%[hex:p{$2,$3}]" info: | cut -c1-6; }
+viewed() { # mode, size, then points as x,y,colour
+  start_app "$1.log" timeout 20 python3 -I tools/view.py "$1"
+  cmd wait 2 || { cat "$work/$1.log"; fail "view $1 did not draw"; }
+  local w at x y colour file="$shots/view-$1.png"
+  w=$(list | grep -o 'win=[0-9]*' | tail -1 | cut -d= -f2)
+  cmd settle
+  shot "$w" "view-$1"
+  [[ $(magick identify -format %wx%h "$file") == "$2" ]] || fail "view $1 is $(magick identify -format %wx%h "$file"), not $2"
+  for at in "${@:3}"; do
+    IFS=, read -r x y colour <<<"$at"
+    [[ $(pixel "$file" "$x" "$y") == "$colour" ]] || fail "view $1 at $x,$y is $(pixel "$file" "$x" "$y"), not $colour"
+  done
+  { kill -9 "$app"; wait "$app"; } 2>/dev/null || true
+  cmd settle
+}
+viewed crop 200x100 0,0,00FF00 199,99,00FF00 100,50,00FF00
+viewed part 32x32 0,0,0000FF 31,31,0000FF
+viewed grown 128x128 0,0,FF0000 127,0,00FF00 0,127,0000FF 127,127,FFFFFF
+echo "ok crop and size"
+
+for case in stride huge shrunk-pool loop wrong-object garbage destroyed-buffer view-twice view-outside view-size view-negative view-gone; do
   timeout 8 python3 -I tools/rogue.py "$case" >>"$work/rogue.log" 2>&1 || { cat "$work/rogue.log"; fail "rogue $case"; }
 done
 cmd settle

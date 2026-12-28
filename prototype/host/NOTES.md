@@ -61,10 +61,16 @@ the others). Four such apps together still could: the soft limit is not raised. 
 descriptor, so shared memory pools hold none. 1000 pictures of a new `wl_buffer` each: descriptors 62 to 62, card
 memory 273 to 273 MiB; after a kill at rest and one mid-picture both are back where they were.
 
+**Crop and size (`wp_viewporter`, `src/viewport.blood`; tried, pictures in `check.sh` and `card.sh` part `view`):**
+the drawer gets each layer's source rectangle and stretches it in one sampling of the app's own picture; no
+second copy. A cropped part that is filtered is taken half a texel in at its cut edges, so nothing cut off shows.
+
+**Apps never outlive us** (tried): the desk ends their process groups when it closes, and `setpriv --pdeathsig`
+sends each SIGTERM when the desk is killed or crashes (vkcube went on for ever, a core each). Not their own
+children's: those end with their parents as a rule.
+
 **Left, in order** (brief: daily use of a browser and video):
 
-3. `wp_viewporter` (tables are there; the global must not be offered before it is handled: foot uses it at once),
-   then only what mpv and Chromium ask for (single-pixel buffer, presentation time).
 4. Out of view, no frame callbacks (asked per view; a margin; in view for one is in view).
 5. Chromium on the card, a video in it, mpv (only `--vo=gpu-next --gpu-context=waylandvk` or
    `--vo=dmabuf-wayland`, `--ao=null`, our socket answering: else it takes the real screen).

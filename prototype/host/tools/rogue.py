@@ -75,6 +75,25 @@ try:
         send(sf, 1, buf, 0, 0)
         send(buf, 0)
         send(sf, 6)
+    elif case.startswith("view-"):
+        viewporter = bind("wp_viewporter", 1)
+        sf = window()
+        view = new()
+        send(viewporter, 1, view, sf)
+        buf, _ = buffer(64, 64, 256)
+        send(sf, 1, buf, 0, 0)
+        if case == "view-twice":
+            send(viewporter, 1, new(), sf)
+        elif case == "view-outside":
+            send(view, 1, 0, 0, 65 * 256, 64 * 256)
+        elif case == "view-size":
+            send(view, 1, 0, 0, 10 * 256 + 128, 10 * 256)
+        elif case == "view-negative":
+            send(view, 2, -5, 10)
+        elif case == "view-gone":
+            send(sf, 0)
+            send(view, 2, 10, 10)
+        send(sf, 6)
     events()
     events()
 except (ConnectionError, BrokenPipeError, socket.timeout) as e:

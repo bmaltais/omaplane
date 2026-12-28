@@ -12,9 +12,22 @@ const MOST: i64 = 4096
 const SLABS: u64 = 8
 const FAR: i64 = 6000
 
-/// A surface of a window as it was last sent: its place from the window's corner, its size, its picture's size.
+/// A surface of a window as it was last sent: its place from the window's corner, its size, its picture's size,
+/// and `src`, the part of the picture stretched over it (`x y w h` in the picture's pixels).
 @derive(Copy)
-struct Layer { surface: u64, x: i64, y: i64, w: i64, h: i64, popup: bool, pw: u32, ph: u32, flipped: bool = false }
+struct Layer { surface: u64, x: i64, y: i64, w: i64, h: i64, popup: bool, pw: u32, ph: u32, src: [f32; 4], flipped: bool = false }
+
+/// The texel under the point `cx cy` (from the window's corner). `inset`: a cropped part is being filtered, so
+/// its edge is taken half a texel in and nothing from outside it shows.
+fn Layer.texel(l: Layer, cx: i64, cy: i64, inset: bool) -> [f32; 2] {
+    let fx = (cx - l.x).to_f32() / l.w.to_f32()
+    let fy = (cy - l.y).to_f32() / l.h.to_f32()
+    let in_x: f32 = if inset && (l.src[0] > 0.0 || l.src[2] < l.pw.to_f32()) { 0.5 } else { 0.0 }
+    let in_y: f32 = if inset && (l.src[1] > 0.0 || l.src[3] < l.ph.to_f32()) { 0.5 } else { 0.0 }
+    let x = l.src[0] + in_x + fx * (l.src[2] - 2.0 * in_x)
+    let y = l.src[1] + in_y + fy * (l.src[3] - 2.0 * in_y)
+    [x, if l.flipped { l.ph.to_f32() - y } else { y }]
+}
 
 /// A window on its slab. `x y`: where the window's corner is on the plane (whole units).
 struct Slab {
@@ -210,7 +223,7 @@ fn Plane.sync(mut pl: Plane, g: u64, wh: u32, desk_at: desk.geom.Rect) -> Change
                 pl.sent += part[2].to_u64() * part[3].to_u64() * 4
             }
             keys.push(l.surface)
-            layers.push(Layer { surface: l.surface, x: l.x, y: l.y, w: l.w.to_i64(), h: l.h.to_i64(), popup: l.popup, pw, ph, flipped })
+            layers.push(Layer { surface: l.surface, x: l.x, y: l.y, w: l.w.to_i64(), h: l.h.to_i64(), popup: l.popup, pw, ph, src: l.src, flipped })
         }
         pl.slabs[at].layers = move layers
     }
@@ -266,8 +279,6 @@ fn Plane.quads(pl: Plane, g: u64, m: [f32; 16], w: f32, h: f32) needs { desk.ffi
             let x1 = if l.popup { l.x + l.w } else { std.num.min(l.x + l.w, slab.w) }
             let y1 = if l.popup { l.y + l.h } else { std.num.min(l.y + l.h, slab.h) }
             if x1 <= x0 || y1 <= y0 { continue }
-            let kx = l.pw.to_f32() / l.w.to_f32()
-            let ky = l.ph.to_f32() / l.h.to_f32()
             let cx: [i64; 4] = [x0, x1, x1, x0]
             let cy: [i64; 4] = [y0, y0, y1, y1]
             let clip: [[f32; 4]; 4] = [[0.0; 4]; 4]
@@ -280,14 +291,15 @@ fn Plane.quads(pl: Plane, g: u64, m: [f32; 16], w: f32, h: f32) needs { desk.ffi
                 clip[i] = p.0
                 sx[i] = p.1
                 sy[i] = p.2
-                let down = (cy[i] - l.y).to_f32() * ky
-                at[i] = [(cx[i] - l.x).to_f32() * kx, if l.flipped { l.ph.to_f32() - down } else { down }]
-                if std.f32.abs(clip[i][3] - 1.0) > 0.0001 || !whole(sx[i]) || !whole(sy[i]) { exact = false }
+                at[i] = l.texel(cx[i], cy[i], false)
+                if std.f32.abs(clip[i][3] - 1.0) > 0.0001 || !whole(sx[i]) || !whole(sy[i]) || !whole(at[i][0]) || !whole(at[i][1]) { exact = false }
             }
             // and one texel to a pixel, not turned
             let wide = std.f32.abs(sx[1] - sx[0] - (at[1][0] - at[0][0])) < 0.01 && std.f32.abs(sy[1] - sy[0]) < 0.01
             let tall = std.f32.abs(sy[3] - sy[0] - (at[3][1] - at[0][1])) < 0.01 && std.f32.abs(sx[3] - sx[0]) < 0.01
-            let how: [f32; 2] = [if exact && wide && tall { 1.0 } else { 0.0 }, 0.0]
+            exact = exact && wide && tall
+            if !exact { for i in 0..4u64 { at[i] = l.texel(cx[i], cy[i], true) } }
+            let how: [f32; 2] = [if exact { 1.0 } else { 0.0 }, 0.0]
             let first = verts.len().to_u32()
             for i in [0u64, 1, 2, 0, 2, 3] { verts.push(desk.ffi.ShowVertex { clip: clip[i], at: at[i], how }) }
             shows.push(desk.ffi.Show { key: l.surface, first, over: l.popup })
