@@ -51,8 +51,8 @@ Options, for the window and offscreen: `--set 1-4` (the look), `--night`, `--acc
 In the window: drag a dial or turn the wheel on it; `Tab`, `Shift+Tab`, arrows (`Shift`: 5 steps), `Enter`;
 `Space` lean, `I` `K` tilt, `O` `L` or `Ctrl` and the wheel zoom, drag bare canvas or `Ctrl` and arrows to pan,
 `Ctrl+0` home, `Esc` straight down; `1` to `4` look, `N` night, `A` accent, `M` reduced motion, `G` glass, `V`
-velvet, `F` full screen, `Q` close. Each picture handed to the screen prints `frame N` (with `--stats` also what
-changed).
+velvet, `F` full screen, `Q` close. With `--stats` each picture handed to the screen prints `frame N` and what
+changed.
 
 ## Layout
 
