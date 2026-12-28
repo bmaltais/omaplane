@@ -301,7 +301,7 @@ fn segments(kit: &mut Kit, face: Face, r: Rect, items: &[(String, &str)], chosen
         let top = kit.part(id, "segment", st, item, (groove, groove.z), RAISED);
         board::tint(kit, top, item.grow(-1.0), 4.0, st);
         // the chosen one is told by colour and weight too, not by its height alone
-        let colour = if on { ACCENT_TEXT } else if st == St::Pointed { INK } else { MUTE };
+        let colour = if on { ACCENT_TEXT } else { INK };
         kit.label(top, name, TEXT, if on { 700 } else { 500 }, item.centre(), colour);
         kit.hot((top.sheet, top.z), id, item, false);
     }
@@ -837,7 +837,7 @@ fn preset_row(kit: &mut Kit, face: Face) {
     }
 }
 
-fn field(kit: &mut Kit, face: Face, id: &str, r: Rect, text: &str, placeholder: &str, marked: bool) {
+fn field(kit: &mut Kit, face: Face, id: &str, r: Rect, text: &str, placeholder: &str, marked: bool) -> Face {
     let (floor, lip) = (kit.set.h("well", "floor"), kit.set.round("well", "lip"));
     let radius = kit.set.corner("shape", "field").min(r.h * 0.5);
     let inside = kit.well(face, (r, radius), floor, lip, true, WELL);
@@ -860,18 +860,19 @@ fn field(kit: &mut Kit, face: Face, id: &str, r: Rect, text: &str, placeholder: 
         kit.rect(inside.on(), Rect::new(end + 2.0, r.centre().1 - 8.0, 1.5, 16.0), 0.0, ACCENT_TEXT);
     }
     focus(kit, face, id, r, radius);
+    inside
 }
 
 fn search_row(kit: &mut Kit, face: Face) {
     let r = Rect::new(X, 208.0, W, 30.0);
     let query = kit.app.ui.query.clone();
-    field(kit, face, "search", r, &query, "Search settings", false);
-    let on = On { sheet: face.sheet, z: face.z + 0.1, obj: 0 };
+    let on = field(kit, face, "search", r, &query, "Search settings", false).on();
     let (x, y) = (r.x + 16.0, r.centre().1 - 1.0);
     kit.arc(on, (x, y), 5.0, 1.8, (0.0, std::f32::consts::TAU), MUTE);
     kit.line(on, (x + 3.5, y + 3.5), (x + 7.5, y + 7.5), 2.0, MUTE);
     if query.is_empty() {
-        words(kit, Face { z: face.z + 0.1, ..face }, (r.x + r.w - 20.0, r.centre().1 + 4.5), "/", 700, MUTE, 12.0);
+        let t = kit.text(on, "/", TEXT, 700, (r.x + r.w - 20.0, r.centre().1 + 4.5), MUTE);
+        kit.probe(on, t, "caption", MUTE);
     } else {
         let br = Rect::new(r.x + r.w - 32.0, r.y + 4.0, 26.0, 22.0);
         kit.hot((face.sheet, face.z + 0.2), "search.clear", br, false);
@@ -926,13 +927,18 @@ fn samples(kit: &mut Kit, canvas: Face) -> Vec<(&'static str, Rect)> {
     cells
 }
 
+/// The search result that is pointed at or focused.
+fn ringed(app: &App) -> Option<usize> {
+    if !searching(app) {
+        return None;
+    }
+    let found = |id: &str| (id.starts_with("r.") || id.starts_with("go.")).then(|| setting_of(id).map(|s| s.0)).flatten();
+    app.hover.as_deref().and_then(found).or_else(|| found(&app.focus))
+}
+
 /// Rings what the pointed or focused search result changes.
 fn marks(kit: &mut Kit, cells: &[(&'static str, Rect)]) {
-    if !searching(kit.app) {
-        return;
-    }
-    let found = |id: &Option<&str>| id.filter(|i| i.starts_with("r.") || i.starts_with("go.")).and_then(|i| setting_of(i).map(|s| s.0));
-    let Some(i) = found(&kit.app.hover.as_deref()).or_else(|| found(&Some(kit.app.focus.as_str()))) else { return };
+    let Some(i) = ringed(kit.app) else { return };
     let targets = settings::marks(&ALL[i]);
     // over the highest thing it goes round
     let ring = |kit: &mut Kit, sheet: usize, r: Rect, radius: f32, z: f32| kit.ring(On { sheet, z, obj: 0 }, r, radius, 3.0, ACCENT_TEXT);
@@ -965,9 +971,6 @@ fn marks(kit: &mut Kit, cells: &[(&'static str, Rect)]) {
             }
         }
     }
-    let text = format!("Ringed: what \u{201c}{}\u{201d} changes", ALL[i].name);
-    let on = On { sheet: 0, z: 0.1 - kit.set.h("panel", "rest").max(1.0), obj: 0 };
-    kit.fit(on, &text, (15.0, 700), 600.0, (120.0, 280.0), ACCENT_TEXT);
 }
 
 /// What is said at the top left: the look in use, the keys, and the last thing that happened.
@@ -986,12 +989,15 @@ fn head_lines(kit: &mut Kit, canvas: Face) {
         crate::colour::ACCENTS[app.accent].0,
         if app.anim.reduced { "    reduced motion" } else { "" },
     );
-    let note = app.note.clone();
+    let note = match ringed(app) {
+        Some(i) => format!("Ringed: what \u{201c}{}\u{201d} changes", ALL[i].name),
+        None => app.note.clone(),
+    };
     let compare = app.compare.then(|| format!("Showing {} without your changes", app.look));
     kit.fit(canvas.on(), &status, (16.0, 700), 700.0, (24.0, 30.0), INK);
     words(kit, canvas, (24.0, 58.0), "/  search      O  way of opening      Tab  \u{2191}\u{2193}  move      \u{2190}\u{2192}  adjust      Enter  choose      Esc  close a level      Del  put back", 400, MUTE, 1220.0);
     words(kit, canvas, (24.0, 80.0), "Ctrl+Z  undo      Ctrl+Shift+Z  redo      hold C  compare      Ctrl+0  home      N  night      A  accent      B  board and desk      F  full screen      Q  close", 400, MUTE, 1220.0);
-    words(kit, canvas, (24.0, 108.0), &note, 700, ACCENT_TEXT, 740.0);
+    words(kit, canvas, (24.0, 108.0), &note, 700, INK, 740.0);
     if let Some(c) = compare {
         kit.fit(canvas.on(), &c, (19.0, 700), 600.0, (120.0, 250.0), ACCENT_TEXT);
     }
