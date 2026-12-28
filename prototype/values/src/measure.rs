@@ -1,6 +1,6 @@
 //! Numbers for the notes: contrast from pictures drawn offscreen, the derived colours of each accent, and
 //! where on the window a thing is seen.
-use crate::app::{App, Lettering, View, Way};
+use crate::app::{App, Habit, Lettering, View, Way};
 use crate::look::{BUILT_IN, OFF_SHELF};
 use crate::colour::{self, ACCENTS, contrast as ratio, to_hex};
 use crate::render::Renderer;
@@ -127,6 +127,8 @@ fn pictures(app: &mut App, r: &mut Renderer, at: bool) -> String {
         app.anim.clear();
         contrast(app, r, &mut found);
     }
+    menus(app, r, &mut found);
+    shaping(app, r, &mut found);
     (app.ui.panel_away, app.ui.card) = (false, None);
     app.work.put("key", "edge", edge);
     (app.ui.way, app.ui.open, app.ui.query) = (Way::Flat, Vec::new(), String::new());
@@ -136,6 +138,91 @@ fn pictures(app: &mut App, r: &mut Renderer, at: bool) -> String {
         .map(|f| format!("{} {:.1}{}", f.0, f.1, if at { format!(" @{}", f.2) } else { String::new() }))
         .collect::<Vec<_>>()
         .join("   ")
+}
+
+/// The open menus, as a list and as a sun: of a dial and a mute key, of the surface with many entries, and
+/// with its submenu open.
+fn menus(app: &mut App, r: &mut Renderer, into: &mut Vec<Found>) {
+    let was = app.habit;
+    app.ui.card = None;
+    app.ui.query.clear();
+    for (sun, thing, at, chosen, turned, disk, below) in [
+        (0.0, Some("desk.dial.1"), (450.0, 400.0), 0, 0.0, 1.0, None),
+        (0.0, None, (900.0, 300.0), 1, 0.0, 1.0, None),
+        (0.0, None, (900.0, 300.0), 0, 0.0, 1.0, Some(0)),
+        (1.0, Some("desk.dial.1"), (450.0, 400.0), 0, 0.0, 1.0, None),
+        (1.0, Some("desk.mute.0"), (330.0, 678.0), 0, 0.0, 1.0, None),
+        (1.0, None, (900.0, 400.0), 0, 0.0, 1.0, None),
+        (1.0, None, (900.0, 400.0), 3, 1.0, 1.0, None),
+        (1.0, None, (900.0, 400.0), 1, 0.0, 1.0, Some(0)),
+        (1.0, None, (900.0, 400.0), 0, 0.0, 0.0, None),
+    ] {
+        // many entries, but not in the submenu's sun, which the surface's own menu has to be one to open
+        app.ui.more_entries = if below.is_some() { 0 } else { 12 };
+        app.habit = Habit { form: sun, upright: turned, disk, ..app.habit };
+        crate::menu::open(app, thing, Some(at));
+        if let Some(i) = below {
+            crate::menu::take(app, i);
+        }
+        crate::menu::choose(app, chosen);
+        app.anim.clear();
+        r.shot(app);
+        app.step(1.0);
+        contrast(app, r, into);
+    }
+    (app.ui.menu, app.ui.more_entries) = (None, 0);
+    app.habit = was;
+}
+
+/// The menus and their group colours, at the setting's own strength and at its strongest, in the shelf's
+/// looks by day and at night, for the orange, a blue and the grey accent.
+pub fn menu_report(app: &mut App, r: &mut Renderer, at: bool) {
+    println!("Menus: worst contrast, by look, theme, accent and strength of the group colours");
+    (app.ui.panel_away, app.view) = (true, View::Settings);
+    for set in (0..BUILT_IN.len()).filter(|&i| BUILT_IN[i].0 != OFF_SHELF) {
+        app.pick_nth(set);
+        for night in [false, true] {
+            for name in ["orange", "indigo", "grey"] {
+                app.night = night;
+                app.accent = ACCENTS.iter().position(|a| a.0 == name).unwrap_or(0);
+                let own = app.habit.tint;
+                for tint in [own, 100.0] {
+                    app.habit.tint = tint;
+                    let mut found = Vec::new();
+                    menus(app, r, &mut found);
+                    println!("  {:8} {:5}  {name:6}  colours {tint:>3}  {}", app.look, if night { "night" } else { "day" }, line(&found, at));
+                }
+                app.habit.tint = own;
+            }
+        }
+    }
+    (app.ui.panel_away, app.accent, app.night) = (false, 0, false);
+}
+
+/// The worst of each kind of text, as printed.
+fn line(found: &[Found], at: bool) -> String {
+    KINDS
+        .iter()
+        .filter_map(|k| found.iter().find(|f| f.0 == *k))
+        .map(|f| format!("{} {:.1}{}", f.0, f.1, if at { format!(" @{}", f.2) } else { String::new() }))
+        .collect::<Vec<_>>()
+        .join("   ")
+}
+
+/// Settings mode on, stays and held: its sign, a thing pointed at, a card up, with the panel and without.
+fn shaping(app: &mut App, r: &mut Renderer, into: &mut Vec<Found>) {
+    for (away, held, card, hover) in [(true, false, false, "desk.dial.1"), (true, true, true, "desk.mute.1"), (false, false, false, "panel.samples")] {
+        (app.ui.panel_away, app.ui.card, app.hover) = (away, None, Some(hover.into()));
+        app.ui.mode.force(held);
+        if card {
+            crate::things::open(app, Some("desk.dial.1"), (450.0, 400.0));
+        }
+        app.focus = "mode.done".into();
+        app.anim.clear();
+        contrast(app, r, into);
+        app.ui.mode.leave();
+    }
+    (app.ui.panel_away, app.ui.card, app.hover) = (true, None, None);
 }
 
 /// The ends of the ranges of the glow, the shading, the lines, the sizes and the places of the accent.
@@ -208,6 +295,7 @@ pub fn report(app: &mut App, r: &mut Renderer, at: bool) {
             println!("  {name:8} {:5}  {}", if night { "night" } else { "day" }, pictures(app, r, at));
         }
     }
+    menu_report(app, r, at);
     accents();
 }
 

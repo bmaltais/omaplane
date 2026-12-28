@@ -3,7 +3,7 @@
 //! `panel.rs` (the settings app).
 use crate::anim::St;
 use crate::app::{App, View, Lettering};
-use crate::body::{Mesh, Ring, profile};
+use crate::body::{Mesh, Ring, Sector, profile};
 use crate::colour::{self, Rgb};
 use crate::scene::{Rect, Surface};
 use crate::sets::{Material, Set};
@@ -38,10 +38,12 @@ pub const VELVET_INK: u32 = 21;
 pub const SWATCH: u32 = 22;
 /// One per glow colour, for its swatches: four from here.
 pub const GLOW_SWATCH: u32 = 32;
-pub const PALETTE: usize = 36;
+/// The colours of a menu's groups, three, taken in turn.
+pub const SECTION: u32 = 36;
+pub const PALETTE: usize = 39;
 
 /// The colours of a theme and accent, with their alpha.
-pub fn palette(set: &Set, accent: usize, night: bool) -> [[f32; 4]; PALETTE] {
+pub fn palette(set: &Set, accent: usize, night: bool, tint: f32) -> [[f32; 4]; PALETTE] {
     let t = colour::theme(night);
     let a = colour::accent(accent, night);
     let dim = set.v("ink", "dim");
@@ -81,6 +83,14 @@ pub fn palette(set: &Set, accent: usize, night: bool) -> [[f32; 4]; PALETTE] {
     for i in 0..4 {
         put(GLOW_SWATCH + i as u32, colour::glow(i, a.fill), 1.0);
     }
+    // from the accent, the neutral ink and the standard's second colour, all pale: none reads as on or chosen.
+    // A grey accent has no hue to tell it from the ink, so the neutral one is then the bare face.
+    let strength = tint / 100.0;
+    let grey = colour::oklch(a.fill)[1] < 0.04;
+    let [first, second] = if grey { [(t.ink, 0.16), (t.ink, 0.0)] } else { [(a.fill, 0.30), (t.ink, 0.10)] };
+    for (i, (towards, share)) in [first, second, (t.info, 0.22)].into_iter().enumerate() {
+        put(SECTION + i as u32, colour::mix(t.raised, towards, share * strength), 1.0);
+    }
     // the theme's dark or light ink, whichever reads better on the lining as tuned
     let [dark, light] = [colour::theme(false).ink, colour::theme(true).ink];
     put(VELVET_INK, if colour::contrast(dark, velvet) > colour::contrast(light, velvet) { dark } else { light }, 1.0);
@@ -90,7 +100,7 @@ pub fn palette(set: &Set, accent: usize, night: bool) -> [[f32; 4]; PALETTE] {
 /// An outline: a rectangle and its corner radius.
 pub type Shape = (Rect, f32);
 
-/// kind: 1 well, 4 solid, 5 crease, 6 lettering. See `common.wgsl`.
+/// kind: 1 well, 4 solid, 5 crease, 6 the leaning desk's solid, 7 part of a ring, 8 lettering. See `common.wgsl`.
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct Elem {
@@ -122,7 +132,8 @@ pub struct Ink {
     em: [f32; 4],
     band: [f32; 4],
     ids: [u32; 4],
-    clip: [f32; 4],
+    /// Cosine and sine of the angle it is turned by in its surface, and the point it turns about.
+    turn: [f32; 4],
     misc: [f32; 4],
 }
 
@@ -136,6 +147,8 @@ pub struct Sheet {
     pub wedge: Option<[f32; 4]>,
     /// Text on it is drawn from curves.
     pub leaning: bool,
+    /// It lies over everything, whatever its height: a menu's.
+    pub over: bool,
 }
 
 /// Where a piece of text is and what it is, so that its contrast can be measured in a picture.
@@ -189,7 +202,7 @@ impl Face {
     }
 }
 
-const NO_CLIP: [f32; 4] = [-1e5, -1e5, 1e5, 1e5];
+pub const UNTURNED: [f32; 4] = [1.0, 0.0, 0.0, 0.0];
 /// Ink kind of a glass cover itself.
 const GLASS: u32 = 10;
 /// Raster sizes used when the camera is away from rest, as multiples of the text size.
@@ -206,6 +219,8 @@ pub struct Kit<'a> {
     under: u32,
     /// What is drawn now is on a floating card, where things round it throw shade: captions are darker.
     pub shade: bool,
+    /// Ink drawn now is turned: see `turned`.
+    turn: [f32; 4],
     /// Where the pointer's tint has been laid: sheet and place.
     tinted: Vec<(usize, Rect)>,
 }
@@ -214,8 +229,18 @@ impl Kit<'_> {
     pub fn new(app: &mut App) -> Kit<'_> {
         let set = app.set().clone();
         let mesh = Mesh { detail: app.camera.zoom.max(1.0), ..Mesh::default() };
-        let level = Sheet { surface: Surface::LEVEL, elems: Vec::new(), body: 0, wedge: None, leaning: false };
-        Kit { app, set, frame: Frame { mesh, inks: Vec::new(), sheets: vec![level], probes: Vec::new(), hots: Vec::new(), covers: Vec::new() }, obj: 100, under: 0, shade: false, tinted: Vec::new() }
+        let level = Sheet { surface: Surface::LEVEL, elems: Vec::new(), body: 0, wedge: None, leaning: false, over: false };
+        Kit { app, set, frame: Frame { mesh, inks: Vec::new(), sheets: vec![level], probes: Vec::new(), hots: Vec::new(), covers: Vec::new() }, obj: 100, under: 0, shade: false, turn: UNTURNED, tinted: Vec::new() }
+    }
+    /// Draws with `what` turned by `angle` (clockwise, seen from above) about `about`: ink only, for faces that
+    /// lie level in plain light.
+    pub fn turned(&mut self, angle: f32, about: (f32, f32), what: impl FnOnce(&mut Kit)) {
+        let was = self.turn;
+        // near enough level is level: its text is drawn from bitmaps
+        let angle = (angle + std::f32::consts::PI).rem_euclid(std::f32::consts::TAU) - std::f32::consts::PI;
+        self.turn = if angle.abs() < 0.001 { UNTURNED } else { [angle.cos(), angle.sin(), about.0, about.1] };
+        what(self);
+        self.turn = was;
     }
     fn object(&mut self) -> u32 {
         self.obj += 1;
@@ -388,6 +413,28 @@ impl Kit<'_> {
         Face { sheet: under.sheet, level: top, z: top, token }
     }
 
+    /// A slab that is part of a ring (`sector`), from `from` to `from + thick` over the face under it, its
+    /// outer and inner corners rounded; returns its top face.
+    pub fn disk(&mut self, under: Face, sector: Sector, from: f32, thick: f32, edge: f32, token: u32) -> Face {
+        let n = self.frame.mesh.steps();
+        let mut p = profile(thick, 0.0, edge, 0.0, sector.half_width(), n);
+        let shift = p.side[0].s;
+        for g in p.side.iter_mut() {
+            g.s -= shift;
+        }
+        let obj = self.object();
+        let base = under.z + from;
+        self.frame.mesh.of(under.sheet, obj, token).ring_body(sector, base, &p);
+        let (mid, half) = (((sector.from + sector.to) * 0.5).rem_euclid(std::f32::consts::TAU), (sector.to - sector.from) * 0.5);
+        let top = base + thick;
+        self.frame.sheets[under.sheet].elems.push(Elem {
+            rect: [sector.c.0, sector.c.1, sector.outer, sector.outer],
+            rz: [sector.inner, base, top - 0.3 * edge.min(thick), NO_HOLE],
+            id: [7, obj, (mid * 1e4) as u32, (half * 1e4) as u32],
+        });
+        Face { sheet: under.sheet, level: top, z: top, token }
+    }
+
     pub fn hot(&mut self, face_z: (usize, f32), id: &str, rect: Rect, round: bool) {
         let surface = self.frame.sheets[face_z.0].surface;
         self.frame.hots.push(Hot { id: id.to_owned(), sheet: face_z.0, surface, rect, z: face_z.1, round });
@@ -396,6 +443,17 @@ impl Kit<'_> {
         let colour = self.shaded(on, colour);
         let surface = self.frame.sheets[on.sheet].surface;
         let what = if self.under != 0 { "under glass" } else if colour == VELVET_INK { "on velvet" } else { what };
+        // turned text: the box round where it has gone
+        let rect = if self.turn == UNTURNED {
+            rect
+        } else {
+            let [c, s, px, py] = self.turn;
+            let [x0, y0, x1, y1] = rect;
+            let at = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)].map(|(x, y)| (px + (x - px) * c - (y - py) * s, py + (x - px) * s + (y - py) * c));
+            let least = |f: fn((f32, f32)) -> f32| at.iter().map(|&p| f(p)).fold(f32::MAX, f32::min);
+            let most = |f: fn((f32, f32)) -> f32| at.iter().map(|&p| f(p)).fold(f32::MIN, f32::max);
+            [least(|p| p.0), least(|p| p.1), most(|p| p.0), most(|p| p.1)]
+        };
         self.frame.probes.push(Probe { surface, rect, z: on.z, what });
     }
 
@@ -403,7 +461,7 @@ impl Kit<'_> {
 
     /// `em` and `band` are the shape's own numbers, by kind (see `ink.wgsl`).
     fn push(&mut self, on: On, kind: u32, quad: [f32; 4], (colour, extra): (u32, f32), (em, band): ([f32; 4], [f32; 4])) {
-        self.frame.inks.push(Ink { quad, em, band, ids: [0, 0, 0, kind | (on.sheet as u32) << 8 | self.under << 16], clip: NO_CLIP, misc: [on.z, on.obj as f32, colour as f32, extra], ..Ink::default() });
+        self.frame.inks.push(Ink { quad, em, band, ids: [0, 0, 0, kind | (on.sheet as u32) << 8 | self.under << 16], turn: self.turn, misc: [on.z, on.obj as f32, colour as f32, extra], ..Ink::default() });
     }
     /// Whether a wash lies over text there: the pointer's tint, or the glass cover it is under.
     fn washed(&self, sheet: usize, [x0, y0, x1, y1]: [f32; 4]) -> bool {
@@ -441,7 +499,9 @@ impl Kit<'_> {
         let leaning = self.frame.sheets[on.sheet].leaning;
         let app = &mut *self.app;
         let rest = app.camera.at_rest();
-        let curve_share = if leaning { 1.0 } else { app.mix };
+        // turned text is drawn from curves, as leaning text is, and is not hinted to rows it does not lie on
+        let turned = self.turn != UNTURNED;
+        let curve_share = if leaning || turned { 1.0 } else { app.mix };
         let x_height = app.text.metrics().x * size;
         // How much larger than on the plane a thing at this height is seen from straight above. At rest the
         // pen and the bitmap are placed so that texels still fall on screen pixels.
@@ -449,13 +509,13 @@ impl Kit<'_> {
         let centre = ((app.win.0 * 0.5).floor(), (app.win.1 * 0.5).floor());
         let seen = |v: f32, c: f32| c + (v - c) * k;
         let back = |v: f32, c: f32| c + (v - c) / k;
-        let stretch = x_height.round() / x_height;
+        let stretch = if turned { 1.0 } else { x_height.round() / x_height };
         let mut all = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
         let join = |a: &mut [f32; 4], q: [f32; 4]| *a = [a[0].min(q[0]), a[1].min(q[1]), a[2].max(q[2]), a[3].max(q[3])];
         for g in &s.glyphs {
             let (px, py) = (x + g.x, baseline + g.y);
             let colour_face = app.text.faces[g.face as usize].colour;
-            let mut ink = Ink { clip: NO_CLIP, misc: [on.z, on.obj as f32, colour as f32, 0.0], ..Ink::default() };
+            let mut ink = Ink { turn: self.turn, misc: [on.z, on.obj as f32, colour as f32, 0.0], ..Ink::default() };
             let mut quad = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
             let mut has_bitmap = false;
             let mut kind = 0;
@@ -499,13 +559,14 @@ impl Kit<'_> {
             self.frame.inks.push(ink);
         }
         // the ground under them is held where they can be read (`readable` in common.wgsl)
-        if all[0] < all[2] {
+        // (turned text lies on a level face in plain light: nothing to hold)
+        if all[0] < all[2] && !turned {
             let (w, h) = (all[2] - all[0], all[3] - all[1]);
             let washed = u32::from(self.washed(on.sheet, all));
             self.frame.sheets[on.sheet].elems.push(Elem {
                 rect: [all[0] + w * 0.5, all[1] + h * 0.5, w * 0.5 + 1.0, h * 0.5 + 1.0],
                 rz: [4.0, on.z, on.z, NO_HOLE],
-                id: [6, on.obj, colour, washed],
+                id: [8, on.obj, colour, washed],
             });
         }
         // for the measure: nothing, or the letters' box filled with their colour, lit as they are
@@ -629,7 +690,7 @@ fn header(kit: &mut Kit, canvas: Face) {
         crate::colour::ACCENTS[app.accent].0,
         if app.anim.reduced { "   reduced motion" } else { "" },
     );
-    let keys = format!("1 moulded 2 keycaps 3 low 4 recessed 5 yours    B settings/board/desk    N night    A accent    T tuner    X put back    Ctrl+Z undo    M motion    G glass    V velvet    Space lean    F full screen    Q close    {}", app.note);
+    let keys = format!("1 moulded 2 keycaps 3 low 4 recessed 5 yours    B settings/board/desk    D day or night    A accent    T tuner    R put back    Ctrl+Z undo    M motion    G glass    V velvet    Space lean    F11 full screen    Ctrl+Q close    {}", app.note);
     let on = canvas.on();
     let t = kit.text(on, &status, TEXT, 700, (24.0, 22.0), INK);
     kit.probe(on, t, "label", INK);

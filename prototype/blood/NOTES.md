@@ -27,12 +27,8 @@
   renderings at 100 % differ by up to 131 of 255 on glyph edges (about 4500 pixels by more than 8): the atlas is
   hinted, the outlines are not. Leaving rest it is covered by the movement; not judged by a person.
 
-**A bug in the Rust reference, followed here and to be fixed there.** The merge of `recessed-desk` and
-`recessed` gave element kind 6 to both the desk's own solid and the lettering (`desk.rs`, `page.rs`,
-`common.wgsl`). The shader takes the desk's solid for a word: it casts no contact shading on the canvas and its
-tile reach is 8 px. Tried with lettering renumbered to 7: Moulded by day changes 19 000 pixels (largest 28),
-night 5 300 (61), Low 4 500 (19), along the desk's lower edge and sides. When the Rust changes, change
-`LETTERING` or `DESK_SOLID` in `src/scene.blood` to match (the shaders come from `../values`).
+The Rust's element kind of lettering is 8 since 64b0520 (6 was both lettering and the leaning desk's solid);
+`src/scene.blood` follows.
 
 ## What is carried over, rewritten, left out
 

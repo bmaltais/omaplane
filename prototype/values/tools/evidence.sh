@@ -3,6 +3,8 @@
 #   tools/evidence.sh            all pictures
 #   tools/evidence.sh settings   only those of the settings view
 #   tools/evidence.sh recessed   only Recessed beside its mock-up
+#   tools/evidence.sh menus      only the menus, both forms
+#   tools/evidence.sh mode       only settings mode
 set -euo pipefail
 cd "$(dirname "$0")/.."
 unset DISPLAY WAYLAND_DISPLAY XAUTHORITY
@@ -14,6 +16,112 @@ bin=target/release/values-proto
 # never the owner's presets: the pictures are of the built-in ones and of two made here
 shot() { timeout 60 $bin --presets "$work/presets" --view board --shot "$@" >/dev/null; }
 label() { magick "$1" -gravity northwest -background '#c2185b' -splice 0x34 -fill white -pointsize 24 -annotate +12+4 "$2" "$3"; }
+
+# ---- the menus: the sun in its three disk versions, its lengths, its submenu as a ring and in place; the lists ----
+menus() {
+  local night dial key opt
+  one() { # file, thing, x,y, options...
+    local file=$1 thing=$2 from=$3
+    shift 3
+    timeout 60 $bin --presets "$work/presets" --away --menu "$thing" --from "$from" --shot "$file" "$@" >/dev/null
+  }
+  crop() { # file, geometry, thing, x,y, options...
+    local file=$1 geometry=$2
+    shift 2
+    one "$work/full.png" "$@"
+    magick "$work/full.png" -crop "$geometry" +repage -strip "$file"
+  }
+  dial=$($bin --presets "$work/presets" --away --where desk.dial.1)
+  dial=${dial/ /,}
+  key=$($bin --presets "$work/presets" --away --where desk.mute.1)
+  key=${key/ /,}
+  for night in day night; do
+    opt=()
+    [ $night = night ] && opt=(--night)
+    one $out/menu-list-dial-$night.png desk.dial.1 $dial --num menu.form=0 "${opt[@]}"
+    one $out/menu-list-key-$night.png desk.mute.1 $key --num menu.form=0 "${opt[@]}"
+    one $out/menu-list-edge-$night.png surface 1900,1060 --num menu.form=0 --menu-entries 12 "${opt[@]}"
+    # gap and line, a plain disk, a coloured disk: of the surface's menu above, of a dial's below
+    local n=0 version
+    for version in "--num menu.disk=0" "--num menu.tint=0" ""; do
+      n=$((n + 1))
+      crop "$work/a.png" 440x480+810+220 surface 900,420 $version "${opt[@]}"
+      crop "$work/b.png" 440x480+310+220 desk.dial.1 $dial $version "${opt[@]}"
+      magick "$work/a.png" "$work/b.png" -append "$work/v$n.png"
+    done
+    magick "$work/v1.png" "$work/v2.png" "$work/v3.png" -background '#c2185b' -splice 6x0 +append -chop 6x0 -strip $out/sun-slices-$night.png
+    # three, four and seven entries, the submenu and its list form, and by the corners, by night beside day
+    crop "$work/$night-3.png" 440x440+810+200 surface 900,420 --menu-entries 3 "${opt[@]}"
+    crop "$work/$night-4.png" 440x440+310+200 desk.dial.1 $dial "${opt[@]}"
+    crop "$work/$night-7.png" 440x440+810+200 surface 900,420 --menu-entries 7 --num menu.form=1 "${opt[@]}"
+    # the submenu as an outer ring round the disk beside the in-place form, in the middle and by a corner
+    crop "$work/ring.png" 640x480+820+220 surface 900,420 --sub 0 "${opt[@]}"
+    crop "$work/place.png" 640x480+820+220 surface 900,420 --sub 0 --in-place "${opt[@]}"
+    magick "$work/ring.png" "$work/place.png" -background '#c2185b' -splice 6x0 +append -chop 6x0 -strip $out/sun-ring-$night.png
+    crop "$work/ring.png" 640x480+1280+600 surface 1915,1075 --sub 0 "${opt[@]}"
+    crop "$work/place.png" 640x480+1280+600 surface 1915,1075 --sub 0 --in-place "${opt[@]}"
+    magick "$work/ring.png" "$work/place.png" -background '#c2185b' -splice 6x0 +append -chop 6x0 "$work/$night-ringedge.png"
+    # the ring's height and overlap in Moulded, Low and Recessed
+    local set
+    for set in 1 3 4; do
+      crop "$work/$night-set$set.png" 520x380+860+270 surface 900,420 --sub 0 --set $set "${opt[@]}"
+    done
+    magick "$work/$night-set1.png" "$work/$night-set3.png" "$work/$night-set4.png" -background '#c2185b' -splice 6x0 +append -chop 6x0 "$work/$night-sets.png"
+    crop "$work/$night-list.png" 560x440+810+200 surface 900,420 --sub 0 --num menu.form=0 "${opt[@]}"
+    crop "$work/$night-edge.png" 560x640+1360+440 surface 1915,1075 "${opt[@]}"
+    crop "$work/$night-corner.png" 560x640+0+0 surface 4,4 "${opt[@]}"
+  done
+  local name
+  magick "$work/day-ringedge.png" "$work/night-ringedge.png" -background '#c2185b' -splice 0x6 -append -chop 0x6 -strip $out/sun-ring-edge.png
+  magick "$work/day-sets.png" "$work/night-sets.png" -background '#c2185b' -splice 0x6 -append -chop 0x6 -strip $out/sun-ring-looks.png
+  for name in 3 4 7 list; do
+    magick "$work/day-$name.png" "$work/night-$name.png" +append -strip $out/sun-$name.png
+  done
+  magick "$work/day-edge.png" "$work/day-corner.png" "$work/night-edge.png" -background '#c2185b' -splice 6x0 +append -chop 6x0 -strip $out/sun-edge.png
+}
+if [ -z "${1:-}" ] || [ "$1" = menus ]; then
+  menus
+  if [ "${1:-}" = menus ]; then ls $out/menu-* $out/sun-*; exit 0; fi
+fi
+
+# ---- settings mode: off, on, a thing pointed at, a card open; a sheet per look, day above night, half size ----
+mode() {
+  local set name night dial i
+  local args=(--away)
+  dial=$($bin --presets "$work/presets" --away --where desk.dial.1)
+  for set in 1:moulded 3:low 4:recessed; do
+    name=${set#*:}
+    local rows=()
+    for night in day night; do
+      local opt=(--set "${set%:*}") parts=()
+      [ $night = night ] && opt+=(--night)
+      i=0
+      for what in "off" "on|--mode on" "pointed at|--mode on --hover desk.dial.1" "card open|--mode on --card desk.dial.1 --from ${dial/ /,}"; do
+        local more=()
+        [[ $what == *"|"* ]] && read -ra more <<<"${what#*|}"
+        timeout 60 $bin --presets "$work/presets" "${args[@]}" "${opt[@]}" "${more[@]}" --shot "$work/m.png" >/dev/null
+        magick "$work/m.png" -resize 50% "$work/h.png"
+        label "$work/h.png" "$name, $night: ${what%%|*}" "$work/m$i.png"
+        parts+=("$work/m$i.png")
+        i=$((i + 1))
+      done
+      magick "${parts[@]}" -background '#808080' -splice 6x0 +append "$work/row-$night.png"
+      rows+=("$work/row-$night.png")
+    done
+    magick "${rows[@]}" -background '#808080' -append -define png:compression-level=9 "$out/mode-$name.png"
+  done
+  # held, with the panel there; and the menu's entry, as a list and as a sun
+  timeout 60 $bin --presets "$work/presets" --mode held --hover desk.mute.3 --shot $out/mode-held-panel.png >/dev/null
+  for i in 0 1; do
+    timeout 60 $bin --presets "$work/presets" "${args[@]}" --num menu.form=$i --menu surface --from 900,420 --chosen 5 --shot "$work/menu$i.png" >/dev/null
+    magick "$work/menu$i.png" -crop 900x620+500+100 +repage "$work/c$i.png"
+  done
+  magick "$work/c0.png" "$work/c1.png" -background '#808080' -splice 6x0 +append "$out/mode-menu.png"
+}
+if [ -z "${1:-}" ] || [ "$1" = mode ]; then
+  mode
+  if [ "${1:-}" = mode ]; then ls $out/mode-*; exit 0; fi
+fi
 
 # ---- Recessed beside its mock-up (left: the mock-up, right: ours) ----
 recessed() {
