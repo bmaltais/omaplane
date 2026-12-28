@@ -19,7 +19,7 @@ def send(obj, op, *args, fd=None):
             t = a.encode() + b"\0"
             body += struct.pack("I", len(t)) + t + b"\0" * (-len(t) % 4)
         else:
-            body += struct.pack("i", a)
+            body += struct.pack("I", a & 0xFFFFFFFF)
     data = struct.pack("II", obj, (8 + len(body)) << 16 | op) + body
     extra = [(socket.SOL_SOCKET, socket.SCM_RIGHTS, array.array("i", [fd]))] if fd is not None else []
     s.sendmsg([data], extra)

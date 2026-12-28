@@ -1,0 +1,96 @@
+#!/usr/bin/env bash
+# Apps that draw on the card, on slabs, in hidden sways side by side:
+#   late    an app that finishes its drawing late: the last finished picture stays and the desk goes on drawing,
+#           then the new one shows and the old buffer is given back
+#   never   a point that never comes: only that app stands still
+#   OUT defaults to build/card.
+#   tools/card.sh [OUT]
+set -euo pipefail
+cd "$(dirname "$0")/.."
+here=$PWD
+parts=(late never)
+
+if [ -z "${OMAPLANE_HEADLESS:-}" ]; then
+  out=$(realpath -m "${1:-build/card}")
+  rm -rf "$out"
+  mkdir -p "$out"
+  [ -x build/desk ] || tools/build.sh
+  start=$SECONDS
+  for p in "${parts[@]}"; do
+    timeout 60 tools/headless.sh "$here/tools/card.sh" --part "$p" "$out" >"$out/$p.out" 2>&1 &
+    pids+=("$!")
+  done
+  bad=0
+  for i in "${!parts[@]}"; do
+    status=0
+    wait "${pids[$i]}" || status=$?
+    cat "$out/${parts[$i]}.out"
+    [ "$status" = 0 ] || { echo "FAILED: part ${parts[$i]} exit $status"; bad=1; }
+  done
+  echo "card: ${#parts[@]} parts in $((SECONDS - start)) s, pictures in $out"
+  exit "$bad"
+fi
+
+part=$2 out=$3/$2
+mkdir -p "$out/home"
+export HOME=$out/home XDG_CONFIG_HOME=$out/home/.config XDG_CACHE_HOME=$3/cache
+failed=0
+say() { echo "$part: $*"; }
+fail() { say "FAILED: $*"; failed=1; }
+frames() { grep -c '^frame' "$out/desk.log" || true; }
+apps() { grep '^apps' "$out/desk.log" | tail -1; }
+until_() {
+  local what=$1
+  shift
+  for _ in $(seq 80); do
+    if "$@"; then return 0; fi
+    sleep 0.1
+  done
+  fail "$what; $(apps); $(cat "$out/app.log" 2>/dev/null)"
+  exit 1
+}
+said() { grep -q "$1" "$out/app.log" 2>/dev/null; }
+# the share of the screen in one pure colour, in thousandths
+colour() { grim -t ppm - | magick - -fill black +opaque "$1" -fill white -opaque "$1" -format '%[fx:round(mean*1000)]' info:; }
+blue() { colour '#0000ff'; }
+red() { colour '#ff0000'; }
+green() { colour '#00ff00'; }
+
+build/desk --stats --app "python3 -I $here/../host/tools/late.py $part $out/app.log" >"$out/desk.log" 2>&1 &
+desk=$!
+trap 'kill "$desk" 2>/dev/null || true' EXIT
+until_ "the app did not get as far as waiting" said waiting
+sleep 0.3
+grim "$out/waiting.png"
+[ "$(blue)" -gt 10 ] || fail "the last finished picture is not shown"
+[ "$(red)" = 0 ] || fail "a half-drawn picture is shown"
+# the desk goes on drawing its own frames
+before=$(frames)
+wtype -s 120 n
+sleep 0.7
+[ "$(frames)" -gt "$before" ] || fail "no frame of the desk's own while an app is waited for"
+[ "$(red)" = 0 ] || fail "a half-drawn picture is shown after a frame"
+say "waiting: last picture stays, $(($(frames) - before)) frames of the desk's own"
+case $part in
+late)
+  touch "$out/app.log.go"
+  until_ "the app did not finish" said done
+  sleep 0.3
+  grim "$out/done.png"
+  [ "$(green)" -gt 10 ] || fail "the finished picture is not shown"
+  [ "$(blue)" = 0 ] || fail "the old picture is still shown"
+  say "the finished picture shows and the old buffer is given back"
+  ;;
+never)
+  # killed in the middle of its wait
+  app=$(pgrep -P "$desk" | head -1)
+  kill -9 "$app"
+  until_ "its slab stayed" bash -c "! grep '^apps' '$out/desk.log' | tail -1 | grep -q ' | '"
+  say "a point that never comes held only its app; killed, its slab is gone"
+  ;;
+esac
+grep -q 'FAILED' "$out/app.log" && fail "$(grep FAILED "$out/app.log")"
+kill -0 "$desk" 2>/dev/null || fail "the desk ended: $(tail -3 "$out/desk.log")"
+grep 'VUID-\|SYNC-\|Validation \(Error\|Warning\)' "$out/desk.log" && fail "validation messages"
+[ "$failed" = 0 ] && say ok
+exit "$failed"

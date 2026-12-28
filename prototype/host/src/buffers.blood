@@ -6,7 +6,7 @@
 namespace host.core
 
 /// Buffers one app may have at once.
-const MAX_BUFFERS: u64 = 64
+const MAX_BUFFERS: u64 = 256
 
 // zwp_linux_buffer_params_v1's errors.
 const ALREADY_USED: u32 = 0
@@ -46,9 +46,9 @@ pub struct Buf {
     uses: u64 = 0
 }
 
-/// One commit's hold of a buffer.
+/// One commit's hold of a buffer, and the point to signal when it ends (explicit sync).
 @derive(Copy)
-pub struct Hold { buffer: u64 }
+pub struct Hold { buffer: u64, release: Point }
 
 fn Host.buffer_index(h: Host, id: u64) -> Option<u64> {
     for i in 0..h.buffers.len() { if h.buffers[i].id == id { return .Some(i) } }
@@ -106,6 +106,10 @@ fn Host.retire(mut h: Host, p: Picture) {
 pub fn Host.released(mut h: Host) needs { host.wire.Wire } {
     let held = std.mem.take(mut h.retired)
     for hold in held {
+        if hold.release.handle != 0 {
+            host.wire.Wire.signal(h.drm, hold.release.handle, hold.release.value)
+            h.drop_point(hold.release)
+        }
         let .Some(i) = h.buffer_index(hold.buffer) else { continue }
         h.buffers[i].uses -= 1
         if h.buffers[i].uses != 0 { continue }
@@ -265,24 +269,15 @@ fn Host.params_client(h: Host, id: u64) -> u64 {
     if h.object_index(id) is .Some(o) { h.objects[o].client } else { 0u64 }
 }
 
-/// wl_surface.attach of one of these, committed: the picture is the app's own memory.
-fn Host.take_card_buffer(mut h: Host, id: u64, buffer: u64, wait: bool) -> bool needs { host.wire.Wire } {
-    let .Some(s) = h.surface_index(id) else { return false }
-    let .Some(i) = h.buffer_index(buffer) else { return true }
-    let xdg = h.surfaces[s].xdg
-    if xdg != 0 && !h.acked(xdg) {
-        h.fail_client(id, 3u32, "buffer attached before the first configure")
-        return false
-    }
+/// A commit's picture of buffer `i`: the app's own memory, held until the picture is replaced.
+fn Host.card_picture(mut h: Host, i: u64, release: Point) -> Picture {
     let w = h.buffers[i].w.to_u64()
     let height = h.buffers[i].h.to_u64()
     h.buffers[i].uses += 1
-    let picture = Picture {
-        w, h: height, hold: .Some(Hold { buffer })
+    Picture {
+        w, h: height, hold: .Some(Hold { buffer: h.buffers[i].id, release })
         changed: Rect { x: 0, y: 0, w: w.to_i64(), h: height.to_i64() }
     }
-    h.show(id, wait, move picture)
-    true
 }
 
 /// Puts a picture on a surface, or with `wait` where it waits for the parent's commit.
