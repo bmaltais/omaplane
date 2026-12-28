@@ -46,6 +46,15 @@ tools/speed.sh                                                     # Rust agains
 Options, for the window and offscreen: `--set 1-4` (the look), `--night`, `--accent NAME|#rrggbb`, `--no-glass`,
 `--velvet`, `--keys KEYS` (presses them first), `--no-text`, `--say TEXT`, `--stats`.
 
+The settings have no panel yet; these try them (`src/cli.blood` lists them all), taken in the order written:
+
+```sh
+build/desk --find "softer shadow"                        # ids, best first
+build/desk --change key.rest=10 --state --save "Mine"    # in VALUES/presets, the Rust's folder (--presets DIR)
+build/desk --preset Mine --shot desk.png
+RUST=/path/to/values-proto tools/settings.sh             # all of it against the Rust, about 15 s
+```
+
 In the window: drag a dial; `1` moulded, `2` keycaps, `3` low, `4` recessed, `N` night, `A` the next accent, `G`
 glass, `V` velvet, `Q` close. Each picture handed to the screen prints `frame N`.
 
@@ -53,7 +62,12 @@ glass, `V` velvet, `Q` close. Each picture handed to the screen prints `frame N`
 
 | File | What |
 |---|---|
-| `src/look.blood` | a set file into one struct of resolved numbers |
+| `src/settings.blood` | the one table of settings: ids, words, ranges, groups; search |
+| `src/sets.blood`, `look.blood` | a set file into its numbers; those into one struct of resolved numbers |
+| `src/presets.blood` | your presets' files: a built-in and what differs, the same as the Rust's |
+| `src/editor.blood` | the settings as you have them: `edit`, drags, undo, put back, compare, habits |
+| `src/cli.blood` | those from the command line, until there is a panel |
+| `tools/settings.sh`, `settings-oracle.rs` | the settings held against the Rust's own source |
 | `src/colour.blood`, `palette.blood` | theme colours and accents (OKLCH); the uniform block |
 | `src/geom.blood`, `mesh.blood` | camera and sheets; rounded profiles swept into vertices |
 | `src/scene.blood` | the solid layer: mesh, elements, tiles, hit areas, and where ink goes |
