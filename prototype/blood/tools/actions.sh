@@ -33,7 +33,18 @@ say() { echo "actions: $*"; }
 fail() { say "FAILED: $*"; failed=1; }
 desk=
 pointer=
-trap 'kill $desk $pointer 2>/dev/null || true' EXIT
+# ends the program and every app it started, each the leader of a group of its own: a program that is killed
+# does not end them itself
+stop() {
+  [ -n "$desk" ] || return 0
+  local kids k
+  kids=$(pgrep -P "$desk" || true)
+  kill "$desk" 2>/dev/null || true
+  wait "$desk" 2>/dev/null || true
+  for k in $kids; do kill -- "-$k" 2>/dev/null || true; done
+  desk=
+}
+trap 'stop; kill $pointer 2>/dev/null || true' EXIT
 mkfifo "$out/pointer.fifo"
 "$out/pointer" <"$out/pointer.fifo" &
 pointer=$!
@@ -63,7 +74,7 @@ until_() { # what, text the plane line has
   fail "$1: $(plane)"
 }
 run() {
-  [ -z "$desk" ] || { kill "$desk" 2>/dev/null || true; wait "$desk" 2>/dev/null || true; }
+  stop
   : >"$out/desk.log"
   build/desk --stats --app-wait 2 "$@" >"$out/desk.log" 2>&1 &
   desk=$!
@@ -190,8 +201,6 @@ settle
 [ "$(dials)" != "$vol" ] || fail "the wheel over a dial did not turn it: $(dials)"
 
 grep 'VUID-\|SYNC-\|Validation \(Error\|Warning\)' "$out/desk.log" && fail "validation messages"
-kill "$desk" 2>/dev/null || true
-wait "$desk" 2>/dev/null || true
-desk=
+stop
 [ "$failed" = 0 ] && say ok
 exit "$failed"
