@@ -211,6 +211,31 @@ impl App {
     /// One line about the state, for the headless checks.
     pub fn state(&self) -> String {
         let trial = self.trial.as_ref().map_or("none".to_string(), |t| t.state());
-        format!("volume {:?} mute {:?} playing {} focus {:?} angle {} light {} neon {} place {} count {} trial {}", self.volume, self.mute.map(u8::from), self.playing, self.focus, self.angle, self.light.name(), self.neon.name(), self.place_name(), self.count, trial)
+        let (tilt, zoom) = self.camera.target();
+        let controls = match self.controls {
+            Controls::Both => "both",
+            Controls::Dial => "dial",
+            Controls::Slider => "slider",
+        };
+        format!(
+            "volume {:?} mute {:?} playing {} focus {:?} angle {} light {} neon {} night {} place {} pan {} {} count {} controls {controls} updown {} eye {} frozen {} help {} tilt {tilt} zoom {zoom:.2} results {} trial {trial}",
+            self.volume,
+            self.mute.map(u8::from),
+            self.playing,
+            self.focus,
+            self.angle,
+            self.light.name(),
+            self.neon.name(),
+            u8::from(self.night),
+            self.place_name(),
+            self.pan.0,
+            self.pan.1,
+            self.count,
+            u8::from(self.updown),
+            self.camera.eye,
+            u8::from(self.frozen),
+            u8::from(self.help),
+            self.results.len(),
+        )
     }
 }

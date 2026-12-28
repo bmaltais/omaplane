@@ -94,6 +94,8 @@ impl Page {
         let cpu = t.elapsed().as_secs_f64() * 1e3;
         g.window.pre_present_notify();
         g.renderer.queue.present(surface);
+        // a trial's clock starts when its round is on the screen
+        self.app.shown();
         if self.frames == 0 {
             println!("first frame presented {:.0} ms after start", self.start.elapsed().as_secs_f64() * 1e3);
         }
@@ -186,7 +188,7 @@ impl ApplicationHandler for Page {
                 self.pointer.mods = m.state();
                 false
             }
-            WindowEvent::KeyboardInput { event, is_synthetic: false, .. } if event.state == ElementState::Pressed => input::key(&mut self.app, &self.pointer, &event),
+            WindowEvent::KeyboardInput { event, is_synthetic: false, .. } if event.state == ElementState::Pressed => input::key(&mut self.app, &mut self.pointer, &event),
             WindowEvent::CursorMoved { position, .. } => input::motion(&mut self.app, &mut self.pointer, (position.x as f32, position.y as f32)),
             WindowEvent::CursorLeft { .. } => self.app.hover.take().is_some(),
             WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left, .. } => input::press(&mut self.app, &mut self.pointer),

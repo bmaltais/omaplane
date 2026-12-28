@@ -17,8 +17,10 @@ struct Round {
     dial: bool,
     /// Set: the strip to set. Read: the loudest one.
     strip: usize,
-    /// Set: the value asked for and the one the strip starts at. Read: the four volumes.
+    /// Set: the value asked for, and how far from it the strip starts. Read: the loudest volume, and unused.
     target: i32,
+    far: i32,
+    /// Set: what the volumes are at the start. Read: the four volumes.
     values: [i32; STRIPS],
     ms: u128,
     /// Set: the value left. Read: the strip clicked.
@@ -36,7 +38,8 @@ pub struct Trial {
     pub kind: Kind,
     rounds: Vec<Round>,
     at: usize,
-    started: Instant,
+    /// None until the round has been on the screen.
+    started: Option<Instant>,
     saved: Saved,
 }
 
@@ -86,17 +89,33 @@ impl App {
         for i in (1..ROUNDS).rev() {
             dials.swap(i, dice.below(i as u64 + 1) as usize);
         }
+        // Set: how far the strips start from their targets. Both controls get the same distances.
+        let distances: Vec<i32> = (0..ROUNDS / 2)
+            .map(|_| loop {
+                let d = (dice.below(101) as i32 - dice.below(101) as i32).abs();
+                if d >= 20 {
+                    break d;
+                }
+            })
+            .collect();
+        let mut used = [0; 2];
         let rounds = dials
             .into_iter()
             .map(|dial| match kind {
                 Kind::Set => {
                     let strip = dice.below(STRIPS as u64) as usize;
-                    let target = dice.below(101) as i32;
-                    let mut start = [0; STRIPS].map(|_: i32| dice.below(101) as i32);
-                    while (start[strip] - target).abs() < 20 {
-                        start[strip] = dice.below(101) as i32;
-                    }
-                    Round { dial, strip, target, values: start, ms: 0, answer: 0 }
+                    let far = distances[used[dial as usize]];
+                    used[dial as usize] += 1;
+                    let (target, from) = loop {
+                        let target = dice.below(101) as i32;
+                        let from = if dice.below(2) == 0 { target - far } else { target + far };
+                        if (0..=100).contains(&from) {
+                            break (target, from);
+                        }
+                    };
+                    let mut values = [0; STRIPS].map(|_: i32| dice.below(101) as i32);
+                    values[strip] = from;
+                    Round { dial, strip, target, far, values, ms: 0, answer: 0 }
                 }
                 Kind::Read => {
                     let mut values = [0; STRIPS];
@@ -107,7 +126,7 @@ impl App {
                         }
                     }
                     let strip = (0..STRIPS).max_by_key(|&i| values[i]).unwrap_or(0);
-                    Round { dial, strip, target: values[strip], values, ms: 0, answer: -1 }
+                    Round { dial, strip, target: values[strip], far: 0, values, ms: 0, answer: -1 }
                 }
             })
             .collect();
@@ -117,7 +136,7 @@ impl App {
         self.results.clear();
         self.pressed = None;
         self.mute = [false; STRIPS];
-        self.trial = Some(Trial { kind, rounds, at: 0, started: Instant::now(), saved });
+        self.trial = Some(Trial { kind, rounds, at: 0, started: None, saved });
         self.begin_round();
     }
 
@@ -131,7 +150,14 @@ impl App {
             (Kind::Read, false) => Controls::Slider,
         };
         self.focus = Target::Panel;
-        t.started = Instant::now();
+        t.started = None;
+    }
+
+    /// The page is on the screen: the round's clock starts, if it has not.
+    pub fn shown(&mut self) {
+        if let Some(t) = &mut self.trial {
+            t.started.get_or_insert_with(Instant::now);
+        }
     }
 
     pub fn leave_trial(&mut self) {
@@ -143,13 +169,15 @@ impl App {
     /// Ends the round: Set on Space or Done, Read on a click on `strip`.
     pub fn answer(&mut self, strip: Option<usize>) {
         let Some(t) = &mut self.trial else { return };
+        // nothing answers a round that has not been seen
+        let Some(started) = t.started else { return };
         let r = &mut t.rounds[t.at];
         r.answer = match (t.kind, strip) {
             (Kind::Set, None) => self.volume[r.strip],
             (Kind::Read, Some(s)) => s as i32,
             _ => return,
         };
-        r.ms = t.started.elapsed().as_millis();
+        r.ms = started.elapsed().as_millis();
         if t.at + 1 < ROUNDS {
             t.at += 1;
             self.begin_round();
@@ -187,7 +215,7 @@ impl App {
             .map(|r| {
                 let control = if r.dial { "dial" } else { "slider" };
                 if set {
-                    format!("{{\"control\":\"{control}\",\"strip\":\"{}\",\"target\":{},\"set\":{},\"ms\":{}}}", NAMES[r.strip], r.target, r.answer, r.ms)
+                    format!("{{\"control\":\"{control}\",\"strip\":\"{}\",\"target\":{},\"distance\":{},\"set\":{},\"ms\":{}}}", NAMES[r.strip], r.target, r.far, r.answer, r.ms)
                 } else {
                     format!("{{\"control\":\"{control}\",\"volumes\":{:?},\"loudest\":{},\"clicked\":{},\"ms\":{}}}", r.values, r.strip, r.answer, r.ms)
                 }

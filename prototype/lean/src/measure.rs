@@ -1,7 +1,7 @@
 //! Numbers for the notes, from a picture drawn offscreen (contrast) and from the projection (sizes).
 use crate::app::{ANGLES, App};
 use crate::page::Frame;
-use crate::scene::{BACK, LABEL_V, WIDTH, strip_mid};
+use crate::scene::*;
 
 fn luminance(p: &[u8]) -> f64 {
     let lin = |v: u8| {
@@ -76,4 +76,30 @@ pub fn sizes(app: &mut App) {
         println!("{angle:>5}  {label:>11.2}  {control:>16.2}  {low:>16.2} | {}   y {far:.0}", off.join(" / "));
     }
     println!("console {WIDTH} wide; its hinge corners stand where the level panel is, at every position.");
+}
+
+/// Where on the window a thing of the first console is seen, for the headless checks: `mute I`, `key K`,
+/// `done`, `strip I` (its name), `knob I VALUE`, `dial I VALUE RADIUS` (a point of its top, round from the
+/// pointer of VALUE; beyond 0 to 100 is the gap and past it).
+pub fn seen(app: &App, what: &str) -> Option<(f32, f32)> {
+    let c = *app.consoles().first()?;
+    let mut words = what.split_whitespace();
+    let name = words.next()?;
+    let n: Vec<f32> = words.map(|w| w.parse().ok()).collect::<Option<_>>()?;
+    let i = |limit: usize| n.first().map(|&v| v as usize).filter(|&v| v < limit);
+    let on_key = |r: Rect| (c.front(), r.centre(), KEY_H);
+    let (surface, (u, v), h) = match (name, n.len()) {
+        ("mute", 1) => on_key(mute_key(i(STRIPS)?)),
+        ("key", 1) => on_key(transport_key(i(3)?)),
+        ("done", 0) => on_key(done_key()),
+        ("strip", 1) => (c.back(), (strip_mid(i(STRIPS)?), LABEL_V), 0.0),
+        ("knob", 2) => (c.back(), (strip_mid(i(STRIPS)?), knob_v(n[1] as i32)), KNOB_H),
+        ("dial", 3) => {
+            let centre = dial_centre(i(STRIPS)?);
+            let at = SWEEP.0 + (SWEEP.1 - SWEEP.0) * n[1] / 100.0;
+            (c.back(), (centre.0 + n[2] * at.cos(), centre.1 + n[2] * at.sin()), DIAL_H)
+        }
+        _ => return None,
+    };
+    Some(app.camera.project(surface.world([u, v, h]), app.win.0, app.win.1))
 }

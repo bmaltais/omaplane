@@ -111,9 +111,11 @@ fn occlude(s: u32, p_px: vec3f, self_obj: u32) -> Occ {
     for (var t = 0u; t < count; t++) {
         let sf = surfs[t];
         let q_px = rot(world - sf.origin.xyz, -sf.origin.w);
-        let l = rot(g.sun.xyz, me.p.x - sf.origin.w);
-        if (sf.ids.w & 1u) != 0u && self_obj != sf.ids.z { o.sun *= 1.0 - wedge(q_px, l, sf); }
+        if (sf.ids.w & 1u) != 0u && self_obj != sf.ids.z { o.sun *= 1.0 - wedge(q_px, rot(g.sun.xyz, me.p.x - sf.origin.w), sf); }
         if sf.ids.y == 0u { continue; }
+        // an element's shadow has the sun of the surface it stands on, wherever it falls, so that one
+        // crossing the crease goes on unbroken
+        let l = rot(g.sun.xyz, sf.p.x - sf.origin.w);
         // nothing of this surface reaches further than its highest element's shadow and contact
         let reach = max(sf.p.y - q_px.z, 0.0) * (length(slant(l)) + 0.6) + 48.0;
         if any(q_px.xy < sf.bounds.xy - reach) || any(q_px.xy > sf.bounds.zw + reach) { continue; }

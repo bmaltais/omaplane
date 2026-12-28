@@ -86,10 +86,15 @@ fn set(app: &mut App, i: usize, v: i32) -> bool {
     std::mem::replace(&mut app.volume[i], v) != v
 }
 
+/// Where the pointer is on the plane `h` above a console's leaning panel.
+fn on_back(app: &App, console: usize, h: f32, at: (f32, f32)) -> Option<(f32, f32)> {
+    let c = *app.consoles().get(console)?;
+    meet(&c.back(), app.camera.ray(at, app.win.0, app.win.1), h).map(|(_, p)| p)
+}
+
 /// The pointer's angle round a dial, on the plane of its top.
 fn round_dial(app: &App, console: usize, i: usize, at: (f32, f32)) -> Option<f32> {
-    let c = *app.consoles().get(console)?;
-    let (_, p) = meet(&c.back(), app.camera.ray(at, app.win.0, app.win.1), DIAL_H)?;
+    let p = on_back(app, console, DIAL_H, at)?;
     let centre = dial_centre(i);
     Some((p.1 - centre.1).atan2(p.0 - centre.0))
 }
@@ -106,7 +111,7 @@ pub fn press(app: &mut App, p: &mut Pointer) -> bool {
         return false;
     }
     let in_trial = app.trial.is_some();
-    let Some((target, console, at)) = found else {
+    let Some((target, console, _)) = found else {
         p.drag = (!in_trial).then_some(canvas);
         return false;
     };
@@ -120,7 +125,9 @@ pub fn press(app: &mut App, p: &mut Pointer) -> bool {
     app.focus = target;
     match target {
         Target::Slider(i) => {
-            // on the knob: hold it where it is. Else: the knob comes to the pointer.
+            // on the knob: hold it where it is. Else: the knob comes to the pointer. Both at the knob's
+            // height, as it is dragged, or a press in the groove leaves it off the pointer.
+            let Some(at) = on_back(app, console, KNOB_H, p.at) else { return false };
             let on_knob = knob(i, app.volume[i]).grow(2.0).has(at);
             let grab = if on_knob { at.1 - knob_v(app.volume[i]) } else { 0.0 };
             p.drag = Some(Drag::Slider(i, console, grab));
@@ -165,11 +172,7 @@ pub fn motion(app: &mut App, p: &mut Pointer, at: (f32, f32)) -> bool {
             let to = ((pan.0 + at.0 - from.0).round(), (pan.1 + at.1 - from.1).round());
             std::mem::replace(&mut app.pan, to) != to
         }
-        Some(Drag::Slider(i, console, grab)) => {
-            let Some(c) = app.consoles().get(console).copied() else { return false };
-            let ray = app.camera.ray(at, app.win.0, app.win.1);
-            meet(&c.back(), ray, KNOB_H).is_some_and(|(_, q)| set(app, i, value_at(q.1 - grab)))
-        }
+        Some(Drag::Slider(i, console, grab)) => on_back(app, console, KNOB_H, at).is_some_and(|q| set(app, i, value_at(q.1 - grab))),
         Some(Drag::Turn(i, console, last, turned, from)) => {
             let Some(now) = round_dial(app, console, i, at) else { return false };
             let step = (now - last + PI).rem_euclid(TAU) - PI;
@@ -185,7 +188,7 @@ pub fn motion(app: &mut App, p: &mut Pointer, at: (f32, f32)) -> bool {
             std::mem::replace(&mut app.pressed, down) != down
         }
         None => {
-            let hover = hit(app, at).map(|h| h.0).filter(|t| matches!(t, Target::Mute(_) | Target::Transport(_) | Target::Done));
+            let hover = hit(app, at).map(|h| h.0).filter(|&t| matches!(t, Target::Mute(_) | Target::Transport(_) | Target::Done) && usable(app, t));
             std::mem::replace(&mut app.hover, hover) != hover
         }
     }
@@ -242,7 +245,7 @@ fn tilt_by(app: &mut App, d: f32) {
     app.camera.go(tilt + d, zoom, 0.2);
 }
 /// True if the page must be drawn again.
-pub fn key(app: &mut App, p: &Pointer, ev: &KeyEvent) -> bool {
+pub fn key(app: &mut App, p: &mut Pointer, ev: &KeyEvent) -> bool {
     let named = match &ev.logical_key {
         Key::Named(n) => Some(*n),
         _ => None,
@@ -255,12 +258,18 @@ pub fn key(app: &mut App, p: &Pointer, ev: &KeyEvent) -> bool {
     // during a trial only these work, so that its record stays true
     match named {
         Some(NamedKey::Escape) => {
+            // what is held must not carry into the restored values, or into the next round
+            p.drag = None;
             app.leave_trial();
             app.results.clear();
             return true;
         }
         Some(NamedKey::Space) if app.trial.is_some() => {
-            app.answer(None);
+            // a key held down must not run through the rounds
+            if !ev.repeat {
+                p.drag = None;
+                app.answer(None);
+            }
             return true;
         }
         _ if app.trial.is_some() => return false,
@@ -299,8 +308,10 @@ pub fn key(app: &mut App, p: &Pointer, ev: &KeyEvent) -> bool {
             "o" => zoom_by(app, 1.1),
             "l" => zoom_by(app, 1.0 / 1.1),
             "0" => app.camera.go(0.0, 1.0, 0.4),
-            "r" => app.start_trial(Kind::Set),
-            "f" => app.start_trial(Kind::Read),
+            "r" | "f" => {
+                p.drag = None;
+                app.start_trial(if ch == "r" { Kind::Set } else { Kind::Read });
+            }
             "+" | "=" | "-" => {
                 let (Target::Dial(i) | Target::Slider(i)) = app.focus else { return false };
                 return set(app, i, app.volume[i] + if ch == "-" { -1 } else { 1 });

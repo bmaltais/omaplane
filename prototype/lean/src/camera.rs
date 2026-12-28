@@ -34,6 +34,10 @@ impl Camera {
         // a step that lands near a whole number is that number: rest must be exact
         let zoom = if (zoom - 1.0).abs() < 0.03 { 1.0 } else { zoom };
         (self.from, self.to, self.t, self.dur) = ((self.tilt, self.zoom), (tilt.clamp(-50.0, 50.0), zoom), 0.0, seconds);
+        // no time to move in: be there
+        if seconds <= 0.0 {
+            (self.tilt, self.zoom) = self.to;
+        }
     }
     pub fn step(&mut self, dt: f32) {
         if !self.moving() {

@@ -20,6 +20,8 @@ pub struct Args {
     shot: Option<String>,
     measure: bool,
     sizes: bool,
+    /// Things whose window position is wanted.
+    wanted: Vec<String>,
     angle: f32,
     light: Light,
     neon: Neon,
@@ -38,7 +40,8 @@ pub struct Args {
 
 const USAGE: &str = "lean-proto [--angle DEG] [--light between|true|evened] [--neon off|white|accent] [--night] [--pos left|middle|right]
            [--consoles 1|2|4|6] [--controls both|dial|slider] [--frozen] [--eye PX] [--win WxH] [--stats] [--bench]
-           offscreen: --shot FILE.png [--measure] [--probe-bottom] [--trial set|read] [--tilt DEG] [--zoom K] | --sizes";
+           offscreen: --shot FILE.png [--measure] [--probe-bottom] [--trial set|read] [--tilt DEG] [--zoom K] | --sizes
+           | --where \"mute I|key K|done|strip I|knob I VALUE|dial I VALUE RADIUS\" (repeatable)";
 
 fn usage() -> ! {
     eprintln!("{USAGE}");
@@ -46,7 +49,7 @@ fn usage() -> ! {
 }
 
 fn args() -> Args {
-    let mut a = Args { bench: false, stats: false, shot: None, measure: false, sizes: false, angle: 30.0, light: Light::Between, neon: Neon::Off, night: false, place: 0.0, count: 1, controls: Controls::Both, trial: None, frozen: false, probe_bottom: false, eye: 2500.0, tilt: 0.0, zoom: 1.0, win: (1920, 1080) };
+    let mut a = Args { bench: false, stats: false, shot: None, measure: false, sizes: false, wanted: Vec::new(), angle: 30.0, light: Light::Between, neon: Neon::Off, night: false, place: 0.0, count: 1, controls: Controls::Both, trial: None, frozen: false, probe_bottom: false, eye: 2500.0, tilt: 0.0, zoom: 1.0, win: (1920, 1080) };
     let mut it = std::env::args().skip(1);
     while let Some(k) = it.next() {
         let mut v = || it.next().unwrap_or_else(|| usage());
@@ -60,6 +63,7 @@ fn args() -> Args {
             "--sizes" => a.sizes = true,
             "--probe-bottom" => a.probe_bottom = true,
             "--shot" => a.shot = Some(v()),
+            "--where" => a.wanted.push(v()),
             "--angle" => a.angle = number(v()).clamp(0.0, 44.0),
             "--eye" => a.eye = number(v()).max(800.0),
             "--tilt" => a.tilt = number(v()),
@@ -123,6 +127,18 @@ fn main() {
     let a = args();
     if a.sizes {
         measure::sizes(&mut app(&a));
+        return;
+    }
+    if !a.wanted.is_empty() {
+        let mut app = app(&a);
+        app.camera.go(a.tilt, a.zoom, 0.0);
+        app.step(0.0);
+        for what in &a.wanted {
+            match measure::seen(&app, what) {
+                Some((x, y)) => println!("{} {}", x.round(), y.round()),
+                None => usage(),
+            }
+        }
         return;
     }
     let Some(path) = a.shot.clone() else {
