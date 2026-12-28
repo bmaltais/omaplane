@@ -1,11 +1,11 @@
 //! How a menu is drawn and pointed at: the plain list, or the sun. What is in it is `menu.rs`. A form lays the
 //! entries of the open level out, says where each was put (for the pointer) and draws them on a level surface
-//! over everything. A sun's submenu is a second, smaller dial beside the first.
+//! over everything. A sun's submenu lies on a second ring round the first disk, with the same centre.
 use crate::anim::St;
 use crate::app::{App, View};
 use crate::board;
 use crate::body::Sector;
-use crate::fan::{self, FIRST, Fan, SIDE, Size};
+use crate::fan::{self, FIRST, Fan, Size};
 use crate::menu::{self, Entry, Spot, Verb, What};
 use crate::page::*;
 use crate::scene::{Rect, Surface};
@@ -252,7 +252,12 @@ const MARK: f32 = 16.0;
 /// Room for the arrow of a submenu after it.
 const ARROW: f32 = 14.0;
 /// The longest a ray is from where the words begin; a longer name is cut.
-const LONGEST: f32 = 190.0;
+const LONGEST: f32 = 230.0;
+/// The outer ring of a submenu: the gap to the disk inside it, how much lower it lies, and how far it slides
+/// out from under that disk as it opens.
+const RING_GAP: f32 = 6.0;
+const RING_DROP: f32 = 3.0;
+const RING_SLIDE: f32 = 40.0;
 
 fn lead(e: &Entry) -> f32 {
     if e.mark { MARK } else { 0.0 }
@@ -369,7 +374,7 @@ fn preview(kit: &mut Kit, face: Face, c: (f32, f32), thing: Option<&str>, e: &En
 
 /// The room a ray's key takes beside its name, when it is level.
 fn cap_of(app: &mut App, e: &Entry) -> f32 {
-    match menu::cap(e.verb) {
+    match menu::key_of(e.verb) {
         "" => 0.0,
         key => (app.text.line(key, RAY.0, 600, 1e4).width + 12.0).max(RAY.0 + 9.0) + 8.0,
     }
@@ -392,15 +397,20 @@ pub fn fan_of(entries: &[Entry], size: Size) -> Fan {
     Fan::new(entries.iter().map(|e| e.divider), size)
 }
 
-/// How far a sun reaches from its centre, however it is turned: left, top, right, bottom. `side`: the entries
-/// of the dial beside it, whose centre lies on the first one's rim, level at the right.
-fn room(app: &mut App, first: &[Entry], side: Option<&[Entry]>) -> [f32; 4] {
+/// The size of the outer ring round the disk of `first`: its words begin just outside that disk.
+pub fn ring_size(app: &mut App, first: &[Entry]) -> Size {
+    Size { r0: reach(app, first, FIRST) + RING_GAP + 8.0, centre: FIRST.centre }
+}
+
+/// How far a sun reaches from its centre, however it is turned: left, top, right, bottom. `ring`: the entries
+/// of the ring round the disk.
+fn room(app: &mut App, first: &[Entry], ring: Option<&[Entry]>) -> [f32; 4] {
     let outer = reach(app, first, FIRST);
     let mut room = fan_of(first, FIRST).room(outer);
-    if let Some(side) = side {
-        let beside = reach(app, side, SIDE);
-        let [left, top, right, bottom] = fan_of(side, SIDE).room(beside);
-        room = [room[0].min(outer + left), room[1].min(top), room[2].max(outer + right), room[3].max(bottom)];
+    if let Some(ring) = ring {
+        let size = ring_size(app, first);
+        let [left, top, right, bottom] = fan_of(ring, size).room(reach(app, ring, size));
+        room = [room[0].min(left), room[1].min(top), room[2].max(right), room[3].max(bottom)];
     }
     room
 }
@@ -418,15 +428,16 @@ pub fn suits(app: &mut App, entries: &[Entry], form: f32) -> bool {
     form_takes(&fan_of(entries, FIRST), form) && in_window(app, room)
 }
 
-/// Whether the submenu `side` of the sun `first` can open as a dial beside it.
-pub fn suits_side(app: &mut App, first: &[Entry], side: &[Entry], form: f32) -> bool {
-    let room = room(app, first, Some(side));
-    !app.ui.in_place && form_takes(&fan_of(side, SIDE), form) && in_window(app, room)
+/// Whether the submenu `below` of the sun `first` can open as a ring round it.
+pub fn suits_ring(app: &mut App, first: &[Entry], below: &[Entry], form: f32) -> bool {
+    let size = ring_size(app, first);
+    let room = room(app, first, Some(below));
+    !app.ui.in_place && form_takes(&fan_of(below, size), form) && in_window(app, room)
 }
 
 /// The disk under the words, or the arc of it they need, with a fine line between groups; `colours`: each
 /// group tinted. Returns where it is.
-fn disk(kit: &mut Kit, layer: &Layer, c: (f32, f32), outer: f32, fan: &Fan, turned: f32, colours: bool) -> Sector {
+fn disk(kit: &mut Kit, layer: &Layer, c: (f32, f32), (inner, outer): (f32, f32), fan: &Fan, turned: f32, colours: bool) -> Sector {
     let (first, step) = (fan.first(turned), fan.step());
     let (from, to) = if fan.wraps() {
         let from = first - step * 0.5;
@@ -434,7 +445,7 @@ fn disk(kit: &mut Kit, layer: &Layer, c: (f32, f32), outer: f32, fan: &Fan, turn
     } else {
         (first - fan::END * step, first + fan.span() + fan::END * step)
     };
-    let sector = Sector { c, inner: fan.size.r0 - 8.0, outer, from, to };
+    let sector = Sector { c, inner, outer, from, to };
     let edge = kit.set.round("floating", "edge");
     let face = kit.disk(layer.under, sector, layer.base(), layer.thick, edge, RAISED);
     // inside the rounded edge
@@ -460,8 +471,9 @@ fn disk(kit: &mut Kit, layer: &Layer, c: (f32, f32), outer: f32, fan: &Fan, turn
     sector
 }
 
-/// One dial of a sun: every entry a ray round a centre, its word along it from the inside out, close above and
-/// below one another, the chosen one level at the right; under them the disk. The whole turns as one piece.
+/// One fan of a sun: every entry a ray round a centre, its word along it from the inside out, close above and
+/// below one another, the chosen one level at the right; under them the disk, or the arc of it they need. The
+/// whole turns as one piece.
 struct Dial<'a> {
     layer: &'a Layer,
     c: (f32, f32),
@@ -469,22 +481,26 @@ struct Dial<'a> {
     entries: &'a [Entry],
     turned: f32,
     chosen: usize,
-    /// The first dial with the side dial open: quieter, and a click on it goes back.
+    /// The first disk with the outer ring open: quieter, its chosen entry marked as the open one, and a click
+    /// on it goes back.
     behind: bool,
-    /// How far it has opened, 0 to 1.
-    p: f32,
+    /// The outer ring.
+    ring: bool,
+    /// How far in from its place it still is, as it opens.
+    slide: f32,
 }
 
-/// Draws a dial: disk, centre disc and words. Returns the centre disc's face, on which the caller puts what
-/// the centre shows.
-fn dial(kit: &mut Kit, d: &Dial, spots: &mut Vec<Spot>) -> Face {
-    let &Dial { layer, c, size, entries, turned, chosen, behind, p } = d;
+/// Draws a fan's disk and words, and says where they are.
+fn dial(kit: &mut Kit, d: &Dial, spots: &mut Vec<Spot>) {
+    let &Dial { layer, c, size, entries, turned, chosen, behind, ring, slide } = d;
     let fan = fan_of(entries, size);
     let step = fan.step();
     let upright = kit.app.habit.upright > 0.5;
     let on_disk = kit.app.habit.disk > 0.5;
-    let r = size.r0 - 12.0 * (1.0 - p);
-    let outer = reach(kit.app, entries, size) - 12.0 * (1.0 - p);
+    let r = size.r0 - slide;
+    let outer = reach(kit.app, entries, size) - slide;
+    // the ring's inner edge slides with its words, a disk's stays
+    let inner = if ring { r - 8.0 } else { size.r0 - 8.0 };
 
     // lay out every ray before any is drawn: the chosen one lies on top
     struct Ray {
@@ -502,18 +518,22 @@ fn dial(kit: &mut Kit, d: &Dial, spots: &mut Vec<Spot>) -> Face {
         let level = (1.0 - angle.abs() / step).clamp(0.0, 1.0);
         let text_size = RAY.0 + (RAY.1 - RAY.0) * level;
         let after = if !e.sub.is_empty() { ARROW } else if i == chosen && !behind { cap_of(kit.app, e) * level } else { 0.0 };
-        let room = outer - size.r0 - 8.0 - lead(e) - after - 2.0 * PAD;
+        let room = outer - r - 8.0 - lead(e) - after - 2.0 * PAD;
         let text = kit.app.text.line(&e.name, text_size, if level > 0.5 { 700 } else { 500 }, room).width;
         let h = BOX.0 + (BOX.1 - BOX.0) * level;
-        rays.push(Ray { i, angle, level, size: text_size, room, r: Rect::new(c.0 + r, c.1 - h * 0.5, PAD + lead(e) + text + after + PAD, h) });
+        // the open entry's shape reaches to the rim, towards the ring
+        let w = if behind && i == chosen { outer - r - 5.0 } else { PAD + lead(e) + text + after + PAD };
+        rays.push(Ray { i, angle, level, size: text_size, room, r: Rect::new(c.0 + r, c.1 - h * 0.5, w, h) });
     }
     rays.sort_by(|a, b| a.level.total_cmp(&b.level));
 
     // the menu under the words, to the pointer
     let z = layer.top;
-    let under = on_disk.then(|| disk(kit, layer, c, outer, &fan, turned, !behind));
+    let under = on_disk.then(|| disk(kit, layer, c, (inner, outer), &fan, turned, !behind));
     if let Some(sector) = under {
         let what = if behind { What::First } else { What::Disk };
+        // the gap to the disk inside is the ring's too, so that a click there closes nothing
+        let sector = Sector { inner: if ring { inner - RING_GAP } else { inner }, ..sector };
         spots.push(Spot { what, mid: c, half: (outer, outer), turn: 0.0, sector: Some(sector), z });
     }
     let mine = spots.len();
@@ -523,8 +543,7 @@ fn dial(kit: &mut Kit, d: &Dial, spots: &mut Vec<Spot>) -> Face {
         let what = if behind { What::First } else { What::Entry(ray.i) };
         spots.push(Spot { what, mid, half: (ray.r.w * 0.5, ray.r.h * 0.5), turn: ray.angle, sector: None, z });
     }
-    let rc = size.centre;
-    // what is under this dial is not read: circles along each ray, the centre, the disk
+    // what is under it is not read: circles along each ray, and the disk
     let seen: Vec<((f32, f32), f32)> = spots[mine..].iter().flat_map(|s| {
         let along = (s.half.0 / s.half.1).ceil() as i32;
         let (sin, cos) = s.turn.sin_cos();
@@ -532,13 +551,10 @@ fn dial(kit: &mut Kit, d: &Dial, spots: &mut Vec<Spot>) -> Face {
             let t = k as f32 / along as f32 * (s.half.0 - s.half.1);
             ((s.mid.0 + cos * t, s.mid.1 + sin * t), s.half.1 + 2.0)
         })
-    }).chain([(c, rc)]).collect();
+    }).collect();
     cover(kit, |q| seen.iter().any(|&(m, r)| (q.0 - m.0).hypot(q.1 - m.1) < r) || under.is_some_and(|s| s.has(q)));
 
-    let disc = Rect::round(c, rc);
-    let face = slab(kit, layer, disc, rc);
-    kit.ring(face.on(), disc, rc, 1.5, OUTLINE);
-    let flat = On { sheet: face.sheet, z: face.z + 0.05, obj: 0 };
+    let flat = On { sheet: layer.under.sheet, z: z + 0.05, obj: 0 };
     // without a disk a divider is a short line between the rays of two groups
     if !on_disk {
         for g in fan.groups().windows(2) {
@@ -560,7 +576,7 @@ fn dial(kit: &mut Kit, d: &Dial, spots: &mut Vec<Spot>) -> Face {
         if !on_disk || pointed || ray.i == chosen {
             kit.turned(ray.angle, c, |kit| {
                 kit.rect(flat, ray.r, h * 0.5, RAISED);
-                if pointed {
+                if pointed || behind && ray.i == chosen {
                     kit.rect(flat, ray.r, h * 0.5, TINT);
                 }
                 let (width, colour) = if ray.i == chosen { (2.0, ACCENT_TEXT) } else { (1.0, OUTLINE) };
@@ -582,36 +598,36 @@ fn dial(kit: &mut Kit, d: &Dial, spots: &mut Vec<Spot>) -> Face {
             let weight = if strong { 700 } else { 500 };
             let rect = kit.fit(flat, &e.name, (ray.size, weight), ray.room, (from + lead(e), baseline), colour);
             if !e.sub.is_empty() {
-                arrow(kit, flat, (rect[2] + ARROW - 4.0, c.1), colour);
+                let x = if behind && ray.i == chosen && !flip { ray.r.x + ray.r.w - PAD } else { rect[2] + ARROW - 4.0 };
+                arrow(kit, flat, (x, c.1), colour);
             }
-            let key = menu::cap(e.verb);
+            let key = menu::key_of(e.verb);
             if !behind && ray.i == chosen && strong && !key.is_empty() && e.sub.is_empty() {
                 key_cap(kit, flat, key, (ray.r.x + ray.r.w - 5.0, c.1), RAY.0, if e.on { INK } else { DISABLED });
             }
         });
         if !behind {
-            kit.hot((face.sheet, face.z), &id, Rect::mid(spots[spot].mid, 8.0, 8.0), false);
+            kit.hot((layer.under.sheet, z), &id, Rect::mid(spots[spot].mid, 8.0, 8.0), false);
         }
     }
-    // for pictures and checks: a place on the first dial that the side dial leaves in sight
+    // for pictures and checks: a place on the first disk that is not its open entry
     if behind && let Some(s) = rays.iter().zip(mine..).filter(|r| r.0.i != chosen).min_by_key(|r| r.0.i).map(|r| &spots[r.1]) {
-        kit.hot((face.sheet, face.z), "m.b", Rect::mid(s.mid, 8.0, 8.0), false);
+        kit.hot((layer.under.sheet, z), "m.b", Rect::mid(s.mid, 8.0, 8.0), false);
     }
-    face
 }
 
-/// The sun: the menu's dial, its centre showing what the chosen entry would do and taking it; with a submenu
-/// open beside it, a second dial round that entry, which the wheel and the centre then act on.
+/// The sun: the menu's disk, its centre showing what the chosen entry would do and taking it. With a submenu
+/// open, its entries lie on a ring round the disk, which the wheel and the centre then act on.
 fn sun(kit: &mut Kit, canvas: Face, entries: &[Entry], p: f32) -> Vec<Spot> {
     let Some(m) = kit.app.ui.menu.as_ref() else { return Vec::new() };
-    let (thing, at, turn, chosen, sub, side, before) = (m.thing.clone(), m.at, m.turn, m.chosen(entries.len()), m.sub, m.side, m.before);
+    let (thing, at, turn, chosen, sub, ring, before) = (m.thing.clone(), m.at, m.turn, m.chosen(entries.len()), m.sub, m.ring, m.before);
     let top = menu::entries(kit.app, thing.as_deref());
-    let (first, beside): (&[Entry], Option<&[Entry]>) = if side { (&top, Some(entries)) } else { (entries, None) };
+    let (first, around): (&[Entry], Option<&[Entry]>) = if ring { (&top, Some(entries)) } else { (entries, None) };
     let layer = layer(kit, canvas);
     let seconds = kit.set.seconds("change");
     // the centre where it was asked for, moved as far as keeps it all in the window; it slides there when a
-    // side dial needs the room
-    let [left, top_of, right, bottom] = room(kit.app, first, beside);
+    // ring needs the room
+    let [left, top_of, right, bottom] = room(kit.app, first, around);
     let (ww, wh) = kit.app.win;
     let x = at.0.min(ww - EDGE - right).max(EDGE - left);
     let y = at.1.min(wh - EDGE - bottom).max(EDGE - top_of);
@@ -619,41 +635,39 @@ fn sun(kit: &mut Kit, canvas: Face, entries: &[Entry], p: f32) -> Vec<Spot> {
     let y = kit.app.anim.glide("menu.y", y, y, seconds, &kit.set);
     let near = plane(kit.app, (x, y), layer.top);
     let c = (near.0.round(), near.1.round());
-    let mut spots = Vec::new();
-    let turned = match sub.filter(|_| side) {
+    let open = sub.filter(|_| ring);
+    // the disk turns to the open entry and then stands still
+    let turned = match open {
         Some(i) => kit.app.anim.glide("menu.first", before as f32, i as f32, seconds, &kit.set),
         None => kit.app.anim.glide("menu.turn", turn as f32, turn as f32, seconds, &kit.set),
     };
-    let own = Dial { layer: &layer, c, size: FIRST, entries: first, turned, chosen: sub.filter(|_| side).unwrap_or(chosen), behind: side, p };
-    let face = dial(kit, &own, &mut spots);
+    let mut spots = Vec::new();
+    // before the disk, so that where it is still under it the disk is what is pointed at
+    if open.is_some() {
+        let mut q = kit.app.anim.glide("menu.ring", 0.0, 1.0, seconds, &kit.set);
+        if let Some(forced) = kit.app.ui.progress {
+            q = forced;
+        }
+        let lower = Layer { under: layer.under, thick: layer.thick, top: layer.top - RING_DROP };
+        let size = ring_size(kit.app, first);
+        let turned = kit.app.anim.glide("menu.turn", turn as f32, turn as f32, seconds, &kit.set);
+        dial(kit, &Dial { layer: &lower, c, size, entries, turned, chosen, behind: false, ring: true, slide: RING_SLIDE * (1.0 - q) }, &mut spots);
+    }
+    let marked = open.unwrap_or(chosen);
+    dial(kit, &Dial { layer: &layer, c, size: FIRST, entries: first, turned, chosen: marked, behind: ring, ring: false, slide: 12.0 * (1.0 - p) }, &mut spots);
+
+    let rc = FIRST.centre;
+    cover(kit, |q| (q.0 - c.0).hypot(q.1 - c.1) < rc);
+    let disc = Rect::round(c, rc);
+    let face = slab(kit, &layer, disc, rc);
+    kit.ring(face.on(), disc, rc, 1.5, OUTLINE);
     // in a submenu that took the menu's place its name is over what the centre shows
-    if let Some(i) = sub.filter(|_| !side) {
+    if let Some(i) = sub.filter(|_| !ring) {
         kit.label(face.on(), &top[i].name, 11.0, 600, (c.0, c.1 - 37.0), MUTE);
     }
     preview(kit, face, c, thing.as_deref(), &entries[chosen]);
     kit.hot((face.sheet, face.z), "m.c", Rect::mid(c, 8.0, 8.0), false);
-    spots.push(Spot { what: What::Centre, mid: c, half: (FIRST.centre, FIRST.centre), turn: 0.0, sector: None, z: face.z });
-
-    if let Some(i) = sub.filter(|_| side) {
-        // higher than the first, on which it throws its shadow
-        let raised = Layer { under: layer.under, thick: layer.thick, top: layer.top + layer.thick };
-        let beside_c = (c.0 + reach(kit.app, first, FIRST), c.1);
-        let mut q = kit.app.anim.glide("menu.side", 0.0, 1.0, seconds, &kit.set);
-        if let Some(forced) = kit.app.ui.progress {
-            q = forced;
-        }
-        let turned = kit.app.anim.glide("menu.turn", turn as f32, turn as f32, seconds, &kit.set);
-        let new = Dial { layer: &raised, c: beside_c, size: SIDE, entries, turned, chosen, behind: false, p: q };
-        let hub = dial(kit, &new, &mut spots);
-        kit.label(hub.on(), &top[i].name, TEXT, 700, beside_c, MUTE);
-        // between its centre and its words it is still itself
-        let fan = fan_of(entries, SIDE);
-        let (start, step) = (fan.first(turned), fan.step());
-        let gap = Sector { c: beside_c, inner: SIDE.centre, outer: SIDE.r0 - 8.0, from: start - fan::END * step, to: start + fan.span() + fan::END * step };
-        spots.push(Spot { what: What::Disk, mid: beside_c, half: (gap.outer, gap.outer), turn: 0.0, sector: Some(gap), z: hub.z });
-        kit.hot((hub.sheet, hub.z), "m.h", Rect::mid(beside_c, 8.0, 8.0), false);
-        spots.push(Spot { what: What::Hub, mid: beside_c, half: (SIDE.centre, SIDE.centre), turn: 0.0, sector: None, z: hub.z });
-    }
+    spots.push(Spot { what: What::Centre, mid: c, half: (rc, rc), turn: 0.0, sector: None, z: face.z });
     spots
 }
 

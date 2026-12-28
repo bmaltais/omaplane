@@ -541,8 +541,8 @@ pub fn activate(app: &mut App, id: &str) {
             menu::take(app, i);
         } else if entry == "b" {
             menu::leave(app);
-        } else if entry == "c" || entry == "h" {
-            // a centre takes the chosen one
+        } else if entry == "c" {
+            // the centre takes the chosen one
             let n = menu::level(app).len();
             if let Some(i) = app.ui.menu.as_ref().map(|m| m.chosen(n)) {
                 menu::take(app, i);
