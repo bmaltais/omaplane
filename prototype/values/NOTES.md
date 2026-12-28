@@ -14,9 +14,9 @@ Throwaway code. Brief: `BRIEF-SETTINGS.md`.
 
 ## Run
     ./start.sh                                    # opens the settings view
-    tools/headless.sh tools/check.sh              # 124 checks, about 90 s
-    tools/evidence.sh [settings]                  # remakes evidence/ (settings-*.png only, with the word)
-    target/release/values-proto --measure [--at]  # contrast
+    tools/check.sh [PART]                         # 216 checks side by side, about 30 s after the build
+    tools/evidence.sh [settings|recessed]         # remakes evidence/ (only those pictures, with a word)
+    target/release/values-proto --measure [--at]  # contrast, about 2.5 min; --at: page and pixel of the worst
 
 Keys, also on the page: `/` search, `O` way of opening, `Tab` and `Up Down` move, `Left Right` adjust
 (`Shift` x5), `Enter` choose, `Esc` one level, `Del` put back, `PgUp PgDn` next group, `Ctrl+Z`,
@@ -29,8 +29,10 @@ Own presets are files in `presets/` (git-ignored), `--presets DIR` for another f
 
 ## Choices to overturn
 - `Up Down` move and `Left Right` adjust; the wheel only scrolls, it never changes a value.
-- An open group shows what its face does not carry, so Colour and Movement do not open. A tray over a tray
-  hides that face, so it lists everything.
+- An open group shows what its face does not carry, so Movement does not open. A tray over a tray hides that
+  face, so it lists everything.
+- Tab follows the page from top to bottom (header keys, looks, their actions, search, ways of opening, then
+  settings): the order of what is seen, so it stays.
 - "Other parts, live" under the desk: the roles the desk lacks.
 - `Ctrl+0` leaves accent, day/night and reduced motion alone, and those three have no changed marks.
 - Choosing a preset drops unsaved changes (undo brings them back). Copy takes them along. Delete keeps the
@@ -58,9 +60,25 @@ Stage 2:
 - A card of the bare surface or with all numbers covers a good part of the other parts.
 - A card's shade darkens what is under it; captions on cards use the shade colour.
 - Everyday words still find a lot ("round" 58 settings), now grouped by part.
-- Contrast: 4.5 or more at depth 0 and 200 and light height 20 and 70, day and night. Light direction is not in
-  the rule: accent text goes down to 3.6 at 0 degrees (day) and 3.7 at 180 (night).
 - The page is laid out for 1920x1080.
+
+## Recessed and contrast (issue 21)
+Recessed is the third look on the shelf; `evidence/recessed-*.png` has it right of the mock-up. About 95 %:
+the same softness by day and night, tuning stopped there on the owner's word. Differences left:
+- panel shadows are tighter than the mock-up's;
+- a switch thumb and a slider knob show a faint ring: real light on a raised thing, kept;
+- fields and strips show a double rim (outline plus edge line); the pressed primary key is darker.
+The night glow (8 %) matches the mock-up's 7.5 % white; most of the night softness is the dark shadow.
+
+Contrast is 4.5 or more in every case `--measure` draws (glow 100, every light direction, depth, accents):
+- the ground under each piece of text may go towards the text's colour only as far as 4.5 allows (`readable`
+  in `common.wgsl`); no slider is shortened. A level face in plain light is never changed;
+- letters are never shaded or lit towards their ground; a glass cover's light stays faint over them.
+At extremes (glow 100 at night) a soft darker patch shows behind words. Against the built-in looks before,
+only letters that lay in shade or on the leaning desk, and a few pixels of glass rim over meter figures, differ.
+
+GPU, desk 1920x1080, RTX 3090 (shared, about +-0.05 ms): 0.58 to 0.66 ms a frame with the glow off; on adds
+0.07 ms (Recessed computes it either way, for its edge line). Text clearings are within the noise.
 
 ## Not verified
 The window on Hyprland, a real mouse (right click and handle drags are checked with a virtual pointer only, the
