@@ -4,6 +4,7 @@
 #   tools/evidence.sh settings   only those of the settings view
 #   tools/evidence.sh recessed   only Recessed beside its mock-up
 #   tools/evidence.sh menus      only the menus, both forms
+#   tools/evidence.sh mode       only settings mode
 set -euo pipefail
 cd "$(dirname "$0")/.."
 unset DISPLAY WAYLAND_DISPLAY XAUTHORITY
@@ -44,6 +45,45 @@ if [ -z "${1:-}" ] || [ "$1" = menus ]; then
   done
   timeout 60 $bin --presets "$work/presets" --away --num menu.form=1 --num menu.upright=1 --menu surface --menu-entries 12 --from 900,420 --shot $out/menu-sun-12-upright.png >/dev/null
   if [ "${1:-}" = menus ]; then ls $out/menu-*; exit 0; fi
+fi
+
+# ---- settings mode: off, on, a thing pointed at, a card open; a sheet per look, day above night, half size ----
+mode() {
+  local set name night dial i
+  local args=(--away)
+  dial=$($bin --presets "$work/presets" --away --where desk.dial.1)
+  for set in 1:moulded 3:low 4:recessed; do
+    name=${set#*:}
+    local rows=()
+    for night in day night; do
+      local opt=(--set "${set%:*}") parts=()
+      [ $night = night ] && opt+=(--night)
+      i=0
+      for what in "off" "on|--mode on" "pointed at|--mode on --hover desk.dial.1" "card open|--mode on --card desk.dial.1 --from ${dial/ /,}"; do
+        local more=()
+        [[ $what == *"|"* ]] && read -ra more <<<"${what#*|}"
+        timeout 60 $bin --presets "$work/presets" "${args[@]}" "${opt[@]}" "${more[@]}" --shot "$work/m.png" >/dev/null
+        magick "$work/m.png" -resize 50% "$work/h.png"
+        label "$work/h.png" "$name, $night: ${what%%|*}" "$work/m$i.png"
+        parts+=("$work/m$i.png")
+        i=$((i + 1))
+      done
+      magick "${parts[@]}" -background '#808080' -splice 6x0 +append "$work/row-$night.png"
+      rows+=("$work/row-$night.png")
+    done
+    magick "${rows[@]}" -background '#808080' -append -define png:compression-level=9 "$out/mode-$name.png"
+  done
+  # held, with the panel there; and the menu's entry, as a list and as a sun
+  timeout 60 $bin --presets "$work/presets" --mode held --hover desk.mute.3 --shot $out/mode-held-panel.png >/dev/null
+  for i in 0 1; do
+    timeout 60 $bin --presets "$work/presets" "${args[@]}" --num menu.form=$i --menu surface --from 900,420 --chosen 7 --shot "$work/menu$i.png" >/dev/null
+    magick "$work/menu$i.png" -crop 900x620+500+100 +repage "$work/c$i.png"
+  done
+  magick "$work/c0.png" "$work/c1.png" -background '#808080' -splice 6x0 +append "$out/mode-menu.png"
+}
+if [ -z "${1:-}" ] || [ "$1" = mode ]; then
+  mode
+  if [ "${1:-}" = mode ]; then ls $out/mode-*; exit 0; fi
 fi
 
 # ---- Recessed beside its mock-up (left: the mock-up, right: ours) ----

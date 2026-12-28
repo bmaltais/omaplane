@@ -71,7 +71,8 @@ pub fn role_of(id: &str) -> Option<&'static str> {
     } else if id == "panel.settings" || id == "panel.samples" {
         "panel"
     } else if let Some(r) = id.strip_prefix("thing.") {
-        r.split('.').next()?
+        let r = r.split('.').next()?;
+        if r == "readout" { "meter" } else { r }
     } else if id.starts_with("live.") {
         let r = board::role_of(id).or_else(|| id.strip_prefix("live.check").map(|_| "checkbox"))?;
         if r == "readout" { "meter" } else { r }
@@ -526,7 +527,7 @@ fn card(kit: &mut Kit, canvas: Face, p: f32) {
             panel::control(kit, face, i, "a", Rect::new(x + 84.0, by + 38.0, 270.0, 28.0), x + 390.0);
         }
         let light = if away { "Light: drag the sun at the top right." } else { "Light: drag the sun in the panel." };
-        let own = format!("A thing's own shape: point at it and press {}.", menu::key_of(Verb::Look));
+        let own = format!("A thing's own shape: hold {} and click it, or point and press {}.", menu::key_of(Verb::Shape), menu::key_of(Verb::Look));
         let find = format!("{} finds any setting.", menu::key_of(Verb::Search));
         for (n, text) in [light, own.as_str(), find.as_str()].into_iter().enumerate() {
             panel::words(kit, face, (x + 18.0, by + 96.0 + 22.0 * n as f32), text, 400, MUTE, CARD_W - 36.0);
@@ -620,7 +621,7 @@ fn hint(kit: &mut Kit, canvas: Face) {
     let at = kit.app.camera.project(hot.surface.world([hot.rect.centre().0, hot.rect.y + hot.rect.h, hot.z]), kit.app.win.0, kit.app.win.1);
     // the thing's keys, from the one table, and how to open its menu
     let keys: Vec<String> = menu::entries(kit.app, Some(&id)).iter().map(|e| format!("{} {}", menu::key_of(e.verb), menu::says(e.verb))).collect();
-    let text = format!("{}    {}: menu", keys.join("    "), if by_key { "Menu key" } else { "Right click" });
+    let text = format!("{}    {}: menu    {}: settings mode", keys.join("    "), if by_key { "Menu key" } else { "Right click" }, menu::cap(Verb::Shape));
     // under a dial's number, not on it
     let down = if id.starts_with("desk.dial.") { 34.0 } else { 10.0 };
     menuview::tag(kit, canvas, (at.0, at.1 + down), &text);
@@ -649,7 +650,7 @@ pub fn draw(kit: &mut Kit, canvas: Face) {
     } else if away && panel::searching(kit.app) {
         kit.shade = true;
         finder(kit, canvas);
-    } else if kit.app.ui.menu.is_none() {
+    } else if kit.app.ui.menu.is_none() && !kit.app.ui.mode.on() {
         hint(kit, canvas);
     }
     kit.shade = false;

@@ -90,6 +90,8 @@ pub struct Ui {
     pub last: Vec<(&'static str, crate::menu::Verb)>,
     /// The surface's menu is filled up to this many entries, to try a crowded one.
     pub more_entries: usize,
+    /// Settings mode.
+    pub mode: crate::mode::Mode,
 }
 
 /// Everything a change can touch.
@@ -101,6 +103,14 @@ struct Snap {
     accent: usize,
     night: bool,
     reduced: bool,
+}
+
+/// One step of undo.
+enum Step {
+    /// The page's settings as they were.
+    Page(Snap),
+    /// A thing's own value as it was before a reset. Alone, so that undoing a setting does not move a dial.
+    Value(String, i32),
 }
 
 /// The values of the live copies on the board.
@@ -163,8 +173,8 @@ pub struct App {
     pub compare: bool,
     /// How text is drawn: as letters, or for the measure as boxes of its colour or not at all.
     pub lettering: Lettering,
-    undo: Vec<Snap>,
-    redo: Vec<Snap>,
+    undo: Vec<Step>,
+    redo: Vec<Step>,
     /// As things stood when a drag began: the whole drag is one step.
     gesture: Option<Snap>,
     /// The setting the keys last moved, and when: a run of steps is one step back.
@@ -220,7 +230,7 @@ impl App {
             redo: Vec::new(),
             gesture: None,
             nudged: None,
-            ui: Ui { way: Way::Flat, open: Vec::new(), scroll: 0, scroll_max: 0, query: String::new(), naming: None, reveal: false, panel_away: false, card: None, shutting: Vec::new(), progress: None, menu: None, last: Vec::new(), more_entries: 0 },
+            ui: Ui { way: Way::Flat, open: Vec::new(), scroll: 0, scroll_max: 0, query: String::new(), naming: None, reveal: false, panel_away: false, card: None, shutting: Vec::new(), progress: None, menu: None, last: Vec::new(), more_entries: 0, mode: Default::default() },
             view: View::Settings,
             night: false,
             accent: 0,
@@ -432,14 +442,49 @@ impl App {
             return false;
         }
         if self.gesture.is_none() {
-            self.undo.push(before);
-            self.redo.clear();
-            if self.undo.len() > 500 {
-                self.undo.remove(0);
-            }
+            self.remember(Step::Page(before));
         }
         self.sync();
         true
+    }
+    fn remember(&mut self, step: Step) {
+        self.undo.push(step);
+        self.redo.clear();
+        if self.undo.len() > 500 {
+            self.undo.remove(0);
+        }
+    }
+    /// The value of a thing that holds one: a slider or a dial.
+    pub fn value_mut(&mut self, id: &str) -> Option<&mut i32> {
+        match id {
+            "live.slider" => Some(&mut self.live.slider),
+            "live.scroll" => Some(&mut self.live.scroll),
+            "live.dial" => Some(&mut self.live.dial),
+            _ => id.strip_prefix("desk.dial.").and_then(|i| i.parse::<usize>().ok()).and_then(|i| self.desk.volume.get_mut(i)),
+        }
+    }
+    /// Puts a thing's value back to `to`, so that undo can bring the old one again.
+    pub fn reset_value(&mut self, id: &str, to: i32) {
+        let Some(was) = self.value_mut(id).map(|v| std::mem::replace(v, to)) else { return };
+        if was != to {
+            self.note.clear();
+            self.nudged = None;
+            self.remember(Step::Value(id.to_owned(), was));
+        }
+    }
+    /// Takes a step; returns the one that takes it back.
+    fn apply(&mut self, step: Step) -> Step {
+        match step {
+            Step::Page(s) => {
+                let now = self.snap();
+                self.restore(s);
+                Step::Page(now)
+            }
+            Step::Value(id, v) => {
+                let now = self.value_mut(&id).map_or(v, |t| std::mem::replace(t, v));
+                Step::Value(id, now)
+            }
+        }
     }
     /// A drag begins: until `end`, its changes are one.
     pub fn begin(&mut self) {
@@ -450,8 +495,7 @@ impl App {
         if let Some(before) = self.gesture.take()
             && before != self.snap()
         {
-            self.undo.push(before);
-            self.redo.clear();
+            self.remember(Step::Page(before));
         }
     }
     pub fn undo(&mut self) -> bool {
@@ -460,10 +504,10 @@ impl App {
             self.note = "nothing to undo".into();
             return true;
         };
-        self.redo.push(self.snap());
         self.nudged = None;
         self.note = "undone".into();
-        self.restore(s);
+        let back = self.apply(s);
+        self.redo.push(back);
         true
     }
     pub fn redo(&mut self) -> bool {
@@ -471,10 +515,10 @@ impl App {
             self.note = "nothing to redo".into();
             return true;
         };
-        self.undo.push(self.snap());
         self.nudged = None;
         self.note = "done again".into();
-        self.restore(s);
+        let back = self.apply(s);
+        self.undo.push(back);
         true
     }
     pub fn can_undo(&self) -> bool {
@@ -596,6 +640,7 @@ impl App {
         (self.hover, self.pressed) = (None, None);
         self.ui.naming = None;
         self.ui.menu = None;
+        self.ui.mode.leave();
         self.focus = match view {
             View::Settings => "look.0",
             View::Board => "live.slider",
@@ -647,7 +692,7 @@ impl App {
         let changed: Vec<String> = (0..ALL.len()).filter(|&i| self.changed(i)).map(|i| ALL[i].id()).collect();
         let user: Vec<String> = self.user.iter().map(|p| p.name.replace(' ', "_")).collect();
         format!(
-            "pop {} pick {} away {} card {} look {} view {} way {} open {} scroll {} query {} naming {} compare {} changes {} [{}] mine {} [{}] undo {} redo {} night {} glass {} velvet {} accent {} tuner {} reduced {} role {} focus {} key {} icon {} switch {} check {} radio {} strip {} slider {} dial {} chip {} tab {} list {} table {} bar {} menu {} volume {:?} mute {:?} playing {} tilt {} hover {} pressed {} tuned {} {} note {}",
+            "pop {} pick {} away {} card {} look {} view {} way {} open {} scroll {} query {} naming {} compare {} changes {} [{}] mine {} [{}] undo {} redo {} night {} glass {} velvet {} accent {} tuner {} reduced {} role {} focus {} key {} icon {} switch {} check {} radio {} strip {} slider {} dial {} chip {} tab {} list {} table {} bar {} menu {} volume {:?} mute {:?} playing {} tilt {} hover {} pressed {} tuned {} {} mode {} note {}",
             self.ui.menu.as_ref().map_or("none", |m| m.thing.as_deref().unwrap_or("surface")),
             self.ui.menu.as_ref().and_then(|m| {
                 let list = crate::menu::entries(self, m.thing.as_deref());
@@ -703,6 +748,7 @@ impl App {
             self.pressed.as_deref().unwrap_or("none"),
             self.tuned,
             over.join(" "),
+            self.ui.mode.name(),
             self.note,
         )
     }

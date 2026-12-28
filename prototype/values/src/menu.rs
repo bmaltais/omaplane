@@ -17,6 +17,8 @@ pub enum Verb {
     Solo,
     Reset,
     Look,
+    /// Settings mode.
+    Shape,
     /// The nth preset, as `App::pick_nth` counts them.
     Preset(usize),
     Night,
@@ -55,6 +57,7 @@ pub const KEYS: &[Bind] = &[
     bind(Verb::Solo, "x", "X", "solo"),
     bind(Verb::Reset, "r", "R", "reset"),
     bind(Verb::Look, "e", "E", "look"),
+    bind(Verb::Shape, "s", "S", "settings mode (tap, or hold)"),
     bind(Verb::Preset(0), "1", "1", "first look"),
     bind(Verb::Preset(1), "2", "2", "second look"),
     bind(Verb::Preset(2), "3", "3", "third look"),
@@ -81,6 +84,10 @@ pub const KEYS: &[Bind] = &[
 /// The key that does `verb`, as shown.
 pub fn key_of(verb: Verb) -> &'static str {
     KEYS.iter().find(|b| b.verb == verb).map_or("", |b| b.shown)
+}
+/// The key as a menu entry shows it: with the other way to use it, where there is one.
+pub fn cap(verb: Verb) -> &'static str {
+    if verb == Verb::Shape { "S, or hold" } else { key_of(verb) }
 }
 /// What `verb` does, in a few words.
 pub fn says(verb: Verb) -> &'static str {
@@ -136,7 +143,7 @@ fn actions(app: &App, id: &str) -> Vec<Entry> {
     let mute = |i: usize| entry(Verb::Mute, if app.desk.mute[i] { "Unmute" } else { "Mute" });
     let reset = |out: &mut Vec<Entry>| {
         if let Some((v, start)) = value_and_start(app, id) {
-            out.push(Entry { on: v != start, danger: true, ..entry(Verb::Reset, format!("Reset to {start} %")) });
+            out.push(Entry { on: v != start, ..entry(Verb::Reset, format!("Reset to {start} %")) });
         }
     };
     let press = |name: &str| entry(Verb::Press, name);
@@ -178,12 +185,14 @@ fn surface(app: &App, at_least: usize) -> Vec<Entry> {
     out.push(Entry { on: app.can_undo(), ..entry(Verb::Undo, "Undo") });
     out.push(entry(Verb::Search, "Find a setting"));
     out.push(entry(Verb::Panel, if app.ui.panel_away { "Full list" } else { "Put the list away" }));
+    let on = app.ui.mode.on();
+    out.push(Entry { mark: on, ..entry(Verb::Shape, if on { "Leave settings mode" } else { "Settings mode" }) });
     out.push(entry(Verb::Look, "Change the look of everything"));
     // more entries, to try a crowded menu (--menu-entries)
     let form = if app.sun_menus() { "Menus as a list" } else { "Menus as a sun" };
     let more = [Entry { on: app.can_redo(), ..entry(Verb::Redo, "Redo") }, entry(Verb::Accent, "Next accent"), entry(Verb::Form, form), entry(Verb::Motion, "Reduced motion"), entry(Verb::Glass, "Glass"), entry(Verb::Velvet, "Velvet")];
     let spare = at_least.saturating_sub(out.len());
-    let last = out.pop();
+    let last = out.split_off(out.len() - 2);
     out.extend(more.into_iter().take(spare));
     out.extend(last);
     out
@@ -241,19 +250,11 @@ pub fn act(app: &mut App, thing: Option<&str>, verb: Verb, at: (f32, f32)) {
             if let Some(id) = thing
                 && let Some((_, start)) = value_and_start(app, id)
             {
-                match id {
-                    "live.slider" => app.live.slider = start,
-                    "live.scroll" => app.live.scroll = start,
-                    "live.dial" => app.live.dial = start,
-                    _ => {
-                        if let Some(i) = strip(id) {
-                            app.desk.volume[i] = start;
-                        }
-                    }
-                }
+                app.reset_value(id, start);
             }
         }
         Verb::Look => things::open(app, thing, at),
+        Verb::Shape => app.ui.mode.toggle(),
         Verb::Preset(n) => _ = app.pick_nth(n),
         Verb::Night => flip(app, "app.night"),
         Verb::Motion => flip(app, "app.reduced"),

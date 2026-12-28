@@ -12,6 +12,7 @@ mod look;
 mod measure;
 mod menu;
 mod menuview;
+mod mode;
 mod page;
 mod panel;
 mod render;
@@ -36,7 +37,7 @@ pub struct Args {
 const USAGE: &str = "values-proto [--view settings|board|desk] [--presets DIR] [--set 1-5] [--night] [--accent NAME] [--reduced] [--no-glass] [--velvet]
     [--over NAME=V] [--num SECTION.KEY=V] [--win WxH] [--stats] [--bench]
     settings view: [--way flat|unfold|spill|tray] [--open GROUP,GROUP] [--search TEXT] [--focus ID] [--scroll N] [--compare] [--naming TEXT]
-        [--menu ID|surface] [--from X,Y] [--chosen N] [--menu-entries N]
+        [--menu ID|surface] [--from X,Y] [--chosen N] [--menu-entries N] [--mode on|held]
         [--away] [--card ID|surface] [--state N] [--more] [--from X,Y] [--shutting GROUP] [--progress 0..1]
     board: [--no-tuner] [--role ROLE]
     offscreen: --shot FILE.png [--look X,Y,ZOOM] [--tilt DEG] [--hover ID] [--press ID] | --measure [--at] | --shimmer | --gpu
@@ -90,6 +91,11 @@ fn args() -> (Args, Rest, App) {
                 app.focus = "pname".into();
             }
             "--away" => app.ui.panel_away = true,
+            "--mode" => match v().as_str() {
+                "on" => app.ui.mode.force(false),
+                "held" => app.ui.mode.force(true),
+                _ => usage(),
+            },
             "--card" => {
                 let s = v();
                 let thing = if s == "surface" { None } else { Some(s.as_str()) };

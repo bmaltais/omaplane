@@ -59,13 +59,13 @@ fn slab(kit: &mut Kit, layer: &Layer, r: Rect, radius: f32) -> Face {
     face
 }
 
-/// Rings the thing the menu belongs to, on its own surface.
-fn tie(kit: &mut Kit, thing: Option<&str>) {
+/// Rings the thing the menu (or a click in settings mode) belongs to, on its own surface.
+pub fn tie(kit: &mut Kit, thing: Option<&str>) {
     let Some(hot) = thing.and_then(|id| kit.frame.hots.iter().find(|h| h.id == id)).cloned() else { return };
     let r = hot.rect.grow(4.0);
     let radius = if hot.round { r.half_least() } else { 10.0 };
     let width = kit.set.v("ink", "ring").max(2.5);
-    kit.ring(On { sheet: hot.sheet, z: hot.z + 0.8, obj: 0 }, r, radius, width, ACCENT_TEXT);
+    kit.ring(On { sheet: hot.sheet, z: hot.z.max(0.0) + 0.8, obj: 0 }, r, radius, width, ACCENT_TEXT);
 }
 
 /// Text under the menu is not read: it is left out of the contrast measure.
@@ -122,7 +122,7 @@ fn list(kit: &mut Kit, canvas: Face, entries: &[Entry], p: f32) -> Vec<Spot> {
     let layer = layer(kit, canvas);
     let title = menu::title(thing.as_deref());
     let names = entries.iter().map(|e| {
-        let key = menu::key_of(e.verb);
+        let key = menu::cap(e.verb);
         kit.width(&e.name, TEXT, 700) + kit.width(key, TEXT, 600).max(10.0)
     }).fold(0.0, f32::max);
     let w = (names + 74.0).max(kit.width(&title, TEXT, 700) + 40.0).max(190.0).ceil();
@@ -159,7 +159,7 @@ fn list(kit: &mut Kit, canvas: Face, entries: &[Entry], p: f32) -> Vec<Spot> {
         };
         mark(kit, face.on(), e, (row.x + 14.0, cy));
         kit.fit(face.on(), &e.name, (TEXT, if here { 700 } else { 500 }), w, (row.x + 26.0, cy + 4.5), colour);
-        let key = menu::key_of(e.verb);
+        let key = menu::cap(e.verb);
         if !key.is_empty() {
             key_cap(kit, face.on(), key, (row.x + row.w - 6.0, cy), TEXT, if e.on { INK } else { DISABLED });
         }
@@ -280,6 +280,7 @@ fn preview(kit: &mut Kit, face: Face, c: (f32, f32), thing: Option<&str>, e: &En
         Verb::Look if thing.is_none() => ("All the", "looks"),
         Verb::Look => ("Its", "look"),
         Verb::Undo => ("Undo", ""),
+        Verb::Shape => ("Settings", "mode"),
         Verb::Redo => ("Redo", ""),
         Verb::Search => ("Find", ""),
         Verb::Panel => ("Full", "list"),
@@ -309,7 +310,7 @@ fn sun(kit: &mut Kit, canvas: Face, entries: &[Entry], p: f32) -> Vec<Spot> {
     let turned = kit.app.anim.glide("menu.turn", turn as f32, turn as f32, seconds, &kit.set);
     // room round the centre, so that no ray leaves the window however it is turned
     // the room a ray's key takes beside its name, when it is level
-    let cap_of = |kit: &mut Kit, e: &Entry| match menu::key_of(e.verb) {
+    let cap_of = |kit: &mut Kit, e: &Entry| match menu::cap(e.verb) {
         "" => 0.0,
         key => (kit.width(key, RAY.1 - 2.0, 600) + 12.0).max(RAY.1 + 7.0) + 8.0,
     };
@@ -402,7 +403,7 @@ fn sun(kit: &mut Kit, canvas: Face, entries: &[Entry], p: f32) -> Vec<Spot> {
             if !what.is_empty() {
                 kit.probe(flat, rect, what, colour);
             }
-            let key = menu::key_of(e.verb);
+            let key = menu::cap(e.verb);
             if ray.i == chosen && strong && !key.is_empty() {
                 key_cap(kit, flat, key, (ray.r.x + ray.r.w - 8.0, c.1), ray.size - 2.0, if e.on { INK } else { DISABLED });
             }
