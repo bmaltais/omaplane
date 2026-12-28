@@ -511,6 +511,12 @@ turn)
   press r
   [ $(($(frames) - a)) = 1 ] || fail "reduced motion: $(($(frames) - a)) frames to turn"
   has "turn 150.0"
+  # a key held keeps its pace: not a jump for every repeat
+  press -P r -s 1100 -p r
+  v=$(value turn)
+  say "reduced motion, R held 1.1 s from 150: turned to $v"
+  # 165 at once, then three or four steps of 15 in the half second of repeating; -150 is 210
+  case $v in -165.0 | -150.0 | -135.0) ;; *) fail "reduced motion, held R: $v" ;; esac
   press q
   timeout 5 tail --pid="$desk" -f /dev/null || fail "Q does not close"
   ;;
