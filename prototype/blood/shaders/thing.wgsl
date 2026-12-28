@@ -1,13 +1,15 @@
 // Things: solid apps that stand on the plane (behind common.wgsl and lamp.wgsl). Each is drawn by marching a
-// distance function inside its own bounds, over the kept picture of the plane: its shadow on the ground first,
-// then its body and the glow round it. The body writes its own depth, so the desk and slabs stand before it or
-// behind it as they do before one another.
+// distance function inside its own bounds, over the kept picture of the plane: its shadow first, on whatever of
+// the ground, slabs and desk is seen there, then its body and the glow round it. The body writes its own depth,
+// so the desk and slabs stand before it or behind it as they do before one another.
 
 // r0 r1 r2: the rows that take a world way into the thing's own. at: its middle, half its size. shape: from,
-// to, how far (0 to 1), pointed at. colour: linear, the largest part 1; w: how bright it glows. k: focused.
+// to, how far (0 to 1), pointed at. colour: linear, the largest part 1; w: how bright it glows. k: the radius of
+// its ring, 0 for none.
 struct Body { r0: vec4f, r1: vec4f, r2: vec4f, at: vec4f, shape: vec4f, colour: vec4f, k: vec4f }
-// eye: where the viewer is; w: the ground's height
-struct Bodies { eye: vec4f, b: array<Body, 8> }
+// eye: where the viewer is; w: the ground's height. slab: the rim of a slab round its window, its bar's height,
+// how much of a window's colour is its own light, and 1 when shadows fall on slabs and desk, not only the ground
+struct Bodies { eye: vec4f, slab: vec4f, b: array<Body, 8> }
 @group(0) @binding(13) var<uniform> things: Bodies;
 
 // the glow round a body ends this many half sizes from its middle, and the body itself lies within BOUND
@@ -142,7 +144,7 @@ struct Shot { @location(0) colour: vec4f, @builtin(frag_depth) depth: f32 }
     return Shot(vec4f(rgb + dither(f.clip.xy), alpha), clip.z / clip.w);
 }
 
-// ---- its shadow, on the ground ----
+// ---- its shadow, on the ground, the slabs' tops and the desk ----
 @vertex fn vs_shadow(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> T {
     let b = things.b[i];
     var corner = array<vec2f, 6>(vec2f(0.0, 0.0), vec2f(1.0, 0.0), vec2f(0.0, 1.0), vec2f(0.0, 1.0), vec2f(1.0, 0.0), vec2f(1.0, 1.0));
@@ -151,14 +153,51 @@ struct Shot { @location(0) colour: vec4f, @builtin(frag_depth) depth: f32 }
     let thrown = b.at.xy - g.sun.xy / low * (b.at.z - ground);
     // as far as a slant sun stretches the shadow of its bounds
     let most = (BOUND + 0.3) * b.at.w / low;
-    let lo = min(b.at.xy - b.at.w * 2.4, thrown - most);
-    let hi = max(b.at.xy + b.at.w * 2.4, thrown + most);
+    var lo = min(b.at.xy - b.at.w * 2.4, thrown - most);
+    var hi = max(b.at.xy + b.at.w * 2.4, thrown + most);
+    // the square lies on the ground: what of the shadow lies higher is seen farther from under the eye
+    let eye = things.eye.xyz;
+    let out = (eye.z - ground) / max(eye.z - b.at.z, 0.25 * eye.z);
+    lo = min(lo, eye.xy + (lo - eye.xy) * out);
+    hi = max(hi, eye.xy + (hi - eye.xy) * out);
     let world = vec3f(mix(lo, hi, corner[v]), ground + 0.05);
     return T(surfs[0].m * vec4f(world, 1.0), world, i);
 }
-@fragment fn fs_shadow(f: T) -> @location(0) vec4f {
+// The topmost surface the eye sees on its way to `ground`: that, or the top of a slab or of the desk (the lamps'
+// solids). at: just over it. window: it is on an app's picture.
+struct Spot { at: vec3f, window: bool }
+fn seen_on(ground: vec3f) -> Spot {
+    let eye = things.eye.xyz;
+    let way = normalize(ground - eye);
+    var best = length(ground - eye);
+    var window = false;
+    let count = min(i32(room.n.y), 16) * i32(things.slab.w);
+    for (var i = 0; i < count; i++) {
+        let c = room.casters[i];
+        let rise = c.k.z;
+        // its level top, and the part that rises towards -y past k.w (a desk's leaning panel)
+        var t = (c.k.y + 0.05 - eye.z) / way.z;
+        var p = eye + way * t;
+        if rise > 0.0 && p.y < c.k.w {
+            t = (c.k.y + 0.05 + rise * (c.k.w - eye.y) - eye.z) / (way.z + rise * way.y);
+            p = eye + way * t;
+            if p.y >= c.k.w { continue; }
+        }
+        if t <= 0.0 || t >= best || sd(p.xy - c.rect.xy, c.rect.zw, c.k.x) >= 0.0 { continue; }
+        best = t;
+        let q = p.xy - c.rect.xy;
+        let rim = things.slab.x;
+        // a slab's window lies inside its rim and under its bar
+        window = rise <= 0.0 && abs(q.x) < c.rect.z - rim && q.y > things.slab.y - c.rect.w && q.y < c.rect.w - rim;
+    }
+    return Spot(eye + way * best, window);
+}
+@fragment fn fs_shadow(f: T) -> Shot {
     let b = things.b[f.i];
-    let q = f.world;
+    let spot = seen_on(f.world);
+    let q = spot.at;
+    // the world's size of a pixel there, taken on the ground, which has no edges to jump at
+    let pixel = length(fwidth(f.world.xy)) * 0.7 * distance(q, things.eye.xyz) / distance(f.world, things.eye.xyz);
     let c = b.at.xyz;
     let s = b.at.w;
     let way = normalize(g.sun.xyz);
@@ -191,15 +230,18 @@ struct Shot { @location(0) colour: vec4f, @builtin(frag_depth) depth: f32 }
     // where the lamps light the ground there is less for a shadow to take
     let shone = lamps_at(q, up, vec3f(1e9));
     let filled = dot(shone.light, LUMA) * select(0.6, 5.0, g.viewport.z > 0.5);
-    var a = 1.0 - pow(saturate((left + filled) / (1.0 + filled)), 1.0 / 2.2);
+    var kept = saturate((left + filled) / (1.0 + filled));
+    // on an app's picture as much as "Shadows on apps" says, as the desk's own shadow
+    if spot.window { kept = mix(kept, 1.0, things.slab.z); }
+    var a = 1.0 - pow(kept, 1.0 / 2.2);
     var rgb = vec3f(0.0);
-    if b.k.x > 0.5 {
-        let px = max(length(fwidth(q.xy)) * 0.7, 1e-3);
-        let ring = saturate(0.5 - (abs(length(over) - 1.62 * s) - 1.0) / px);
+    if b.k.x > 0.0 {
+        let ring = saturate(0.5 - (abs(length(over) - b.k.x) - 1.0) / max(pixel, 1e-3));
         let t = token(2u);
         rgb = t.rgb * ring / max(ring + a * (1.0 - ring), 1e-4);
         a = ring + a * (1.0 - ring);
     }
     if a <= 0.002 { discard; }
-    return vec4f(rgb, a + dither(f.clip.xy));
+    let clip = surfs[0].m * vec4f(q, 1.0);
+    return Shot(vec4f(rgb, a + dither(f.clip.xy)), clip.z / clip.w);
 }

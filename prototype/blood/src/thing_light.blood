@@ -17,9 +17,6 @@ struct Lamp { at: [f32; 3], colour: [f32; 3], strength: f32, reach: f32 }
 /// A lamp a part of the page has, by the part's name. `accent`: a colour of the list, or past it the one in use.
 struct PartLamp { part: str, accent: u32, brightness: f32, reach: f32 }
 
-/// The height of the middle of thing `t`: it floats over the ground.
-fn Page.thing_height(p: Page, t: Thing) -> f32 { p.scene.canvas.z + LIFT + t.half }
-
 /// The colour of thing `t`, sRGB: the accent's, or one that goes round, each thing from a place of its own.
 fn Page.thing_colour(p: Page, t: Thing) -> [f32; 3] {
     if p.settings.habit.cube_colour < 0.5 { return desk.colour.accent(p.accent, p.own, p.night).fill }
@@ -73,16 +70,25 @@ fn Page.set_lamp(mut p: Page, c: desk.act.Call) -> desk.act.Answer {
 }
 
 fn reaches(lamps: Vec<Lamp>, r: desk.geom.Rect) -> bool {
-    for l in lamps {
-        let dx = std.f32.max(std.f32.max(r.x - l.at[0], l.at[0] - r.x - r.w), 0.0)
-        let dy = std.f32.max(std.f32.max(r.y - l.at[1], l.at[1] - r.y - r.h), 0.0)
-        if dx * dx + dy * dy < l.reach * l.reach { return true }
+    for l in lamps { if away(r, l.at[0], l.at[1]) < l.reach { return true } }
+    false
+}
+
+/// Whether a thing's shadow or ring can lie on `r`: as far from its middle as a slant sun throws it.
+fn Page.shaded_by_things(p: Page, r: desk.geom.Rect) -> bool {
+    if p.v.board { return false }
+    let sun = p.look.light.sun
+    let low = std.f32.max(sun[2], 0.3)
+    for t in p.plane.things {
+        let high = p.support(t) + LIFT + t.half
+        let far = std.f32.max(high * std.f32.hypot(sun[0], sun[1]) / low + 1.7 * t.half / low, 2.4 * t.half)
+        if away(r, t.x, t.y) < far { return true }
     }
     false
 }
 
-/// shaders/lamp.wgsl's Room: the lamps, and the large solids that can stand between one and what is behind it
-/// (the desk and the slabs within a lamp's reach).
+/// shaders/lamp.wgsl's Room: the lamps, and the large solids (the desk and slabs) that can stand between a lamp
+/// and what is behind it, or take a thing's shadow.
 fn Page.room(p: Page, lamps: Vec<Lamp>) -> Vec<f32> {
     let out: Vec<f32> = [lamps.len().to_f32(), 0.0, 0.0, 0.0]
     for i in 0..MOST_LAMPS {
@@ -90,7 +96,7 @@ fn Page.room(p: Page, lamps: Vec<Lamp>) -> Vec<f32> {
         for v in [l.at[0], l.at[1], l.at[2], l.reach, l.colour[0], l.colour[1], l.colour[2], l.strength] { out.push(v) }
     }
     let count: u64 = 0
-    if !lamps.is_empty() {
+    if !lamps.is_empty() || (!p.v.board && !p.plane.things.is_empty()) {
         let radius = p.look.panel.corner
         let angle = desk.scene.ANGLE * std.f32.PI / 180.0
         let rise = std.f32.sin(angle) / std.f32.cos(angle)
@@ -102,7 +108,7 @@ fn Page.room(p: Page, lamps: Vec<Lamp>) -> Vec<f32> {
         }
         for r in p.scene.slabs {
             if count == MOST_CASTERS { break }
-            if !reaches(lamps, r) { continue }
+            if !reaches(lamps, r) && !p.shaded_by_things(r) { continue }
             for v in [r.cx(), r.cy(), r.w * 0.5, r.h * 0.5, std.f32.min(radius, 30.0), desk.scene.TOP, 0.0, 0.0] { out.push(v) }
             count += 1
         }
@@ -117,7 +123,10 @@ fn Page.bodies(p: Page) -> (Vec<f32>, u32) {
     let w = p.v.w.to_f32()
     let h = p.v.h.to_f32()
     let eye = desk.geom.eye_at(w, h, p.v.camera.at)
-    let out: Vec<f32> = [eye[0], eye[1], eye[2], p.scene.canvas.z]
+    // and what a shadow needs of the slabs under it: their rim and bar round the window, how much of the window
+    // is its own light, and whether anything but the ground takes it (not while an app fills the view)
+    let onto: f32 = if p.plane.lifted() is .Some(_) { 0.0 } else { 1.0 }
+    let out: Vec<f32> = [eye[0], eye[1], eye[2], p.scene.canvas.z, desk.scene.RIM, desk.scene.BAR, p.surface.glow, onto]
     let order: Vec<u64> = []
     let far: Vec<f32> = []
     for i in 0..p.plane.things.len() {
@@ -155,10 +164,10 @@ fn Page.bodies(p: Page) -> (Vec<f32>, u32) {
         for v in [t.from.to_f32(), t.to.to_f32(), t.morph, if p.v.over_thing == t.id { 1.0 } else { 0.0 }] { out.push(v) }
         let c = desk.colour.light_of(p.thing_colour(t))
         for v in [c[0], c[1], c[2], p.settings.habit.cube_brightness / 100.0] { out.push(v) }
-        let focused: f32 = if p.v.thing == t.id { 1.0 } else { 0.0 }
-        for v in [focused, 0.0, 0.0, 0.0] { out.push(v) }
+        let ring: f32 = if p.ring_shown(t) { RING * t.half } else { 0.0 }
+        for v in [ring, 0.0, 0.0, 0.0] { out.push(v) }
     }
-    let size = 4 + MOST_THINGS * 28
+    let size = 8 + MOST_THINGS * 28
     out.reserve(size - out.len())
     while out.len() < size { out.push(0.0) }
     (out, order.len().to_u32())
