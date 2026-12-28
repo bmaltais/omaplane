@@ -88,7 +88,7 @@ pub struct Ui {
     pub menu: Option<crate::menu::Menu>,
     /// The last choice for each kind of thing.
     pub last: Vec<(&'static str, crate::menu::Verb)>,
-    /// The surface's menu is filled up to this many entries, to try a crowded one.
+    /// The surface's menu has this many entries (0: its own), to try a short or a crowded one.
     pub more_entries: usize,
 }
 

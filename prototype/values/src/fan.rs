@@ -16,7 +16,7 @@ pub const PITCH: f32 = 24.0;
 /// Extra room a divider takes, in steps.
 const GAP: f32 = 0.4;
 /// How far the disk under the words goes past the first and last ray, in steps.
-pub const END: f32 = 0.65;
+pub const END: f32 = 0.75;
 
 /// The angle between neighbouring rays.
 pub fn step() -> f32 {

@@ -40,7 +40,7 @@ const USAGE: &str = "values-proto [--view settings|board|desk] [--presets DIR] [
         [--menu ID|surface] [--from X,Y] [--sub N] [--chosen N] [--menu-entries N]
         [--away] [--card ID|surface] [--state N] [--more] [--from X,Y] [--shutting GROUP] [--progress 0..1]
     board: [--no-tuner] [--role ROLE]
-    offscreen: --shot FILE.png [--look X,Y,ZOOM] [--tilt DEG] [--hover ID] [--press ID] | --measure [--at] | --shimmer | --gpu
+    offscreen: --shot FILE.png [--look X,Y,ZOOM] [--tilt DEG] [--hover ID] [--press ID] | --measure [--at] | --measure-menus [--at] | --shimmer | --gpu
              | --accents | --where ID[@X] (repeatable)";
 
 fn usage() -> ! {
@@ -52,6 +52,7 @@ fn usage() -> ! {
 struct Rest {
     shot: Option<String>,
     measure: bool,
+    measure_menus: bool,
     shimmer: bool,
     gpu: bool,
     at: bool,
@@ -124,6 +125,7 @@ fn args() -> (Args, Rest, App) {
             }
             "--progress" => app.ui.progress = Some(number(&v())),
             "--measure" => r.measure = true,
+            "--measure-menus" => r.measure_menus = true,
             "--shimmer" => r.shimmer = true,
             "--gpu" => r.gpu = true,
             "--at" => r.at = true,
@@ -242,7 +244,7 @@ fn main() {
         }
         return;
     }
-    if rest.shot.is_none() && !rest.measure && !rest.shimmer && !rest.gpu {
+    if rest.shot.is_none() && !rest.measure && !rest.measure_menus && !rest.shimmer && !rest.gpu {
         window::run(a, app, start);
         return;
     }
@@ -258,6 +260,10 @@ fn main() {
     let instance = render::instance(None);
     let (_, device, queue) = render::device(&instance, None);
     let mut renderer = render::Renderer::new(device, queue, wgpu::TextureFormat::Rgba8Unorm);
+    if rest.measure_menus {
+        measure::menu_report(&mut app, &mut renderer, rest.at);
+        return;
+    }
     if rest.measure {
         measure::report(&mut app, &mut renderer, rest.at);
         return;

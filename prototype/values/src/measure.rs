@@ -139,23 +139,33 @@ fn pictures(app: &mut App, r: &mut Renderer, at: bool) -> String {
         .join("   ")
 }
 
-/// The open menus, as a list and as a sun: of a dial and a mute key, and of the surface with all it can hold.
+/// The open menus, as a list and as a sun: of a dial and a mute key, of the surface with many entries, and
+/// with its submenu open.
 fn menus(app: &mut App, r: &mut Renderer, into: &mut Vec<Found>) {
-    let (form, upright) = (app.work.v("menu", "form"), app.work.v("menu", "upright"));
-    (app.ui.card, app.ui.more_entries) = (None, 12);
+    let was = ["form", "upright", "disk"].map(|k| (k, app.work.v("menu", k)));
+    app.ui.card = None;
     app.ui.query.clear();
-    for (sun, thing, at, chosen, turned) in [
-        (0.0, Some("desk.dial.1"), (450.0, 400.0), 0, 0.0),
-        (0.0, None, (900.0, 300.0), 0, 0.0),
-        (1.0, Some("desk.dial.1"), (450.0, 400.0), 0, 0.0),
-        (1.0, Some("desk.mute.0"), (330.0, 678.0), 0, 0.0),
-        (1.0, None, (900.0, 400.0), 0, 0.0),
-        (1.0, None, (900.0, 400.0), 3, 1.0),
+    for (sun, thing, at, chosen, turned, disk, below) in [
+        (0.0, Some("desk.dial.1"), (450.0, 400.0), 0, 0.0, 1.0, None),
+        (0.0, None, (900.0, 300.0), 1, 0.0, 1.0, None),
+        (0.0, None, (900.0, 300.0), 0, 0.0, 1.0, Some(0)),
+        (1.0, Some("desk.dial.1"), (450.0, 400.0), 0, 0.0, 1.0, None),
+        (1.0, Some("desk.mute.0"), (330.0, 678.0), 0, 0.0, 1.0, None),
+        (1.0, None, (900.0, 400.0), 0, 0.0, 1.0, None),
+        (1.0, None, (900.0, 400.0), 3, 1.0, 1.0, None),
+        (1.0, None, (900.0, 400.0), 1, 0.0, 1.0, Some(0)),
+        (1.0, None, (900.0, 400.0), 0, 0.0, 0.0, None),
     ] {
+        // many entries, but not in the submenu's sun, which the surface's own menu has to be one to open
+        app.ui.more_entries = if below.is_some() { 0 } else { 12 };
         app.work.put("menu", "form", sun);
         app.work.put("menu", "upright", turned);
+        app.work.put("menu", "disk", disk);
         crate::menu::open(app, thing, Some(at));
-        let n = crate::menu::entries(app, thing).len();
+        if let Some(i) = below {
+            crate::menu::take(app, i);
+        }
+        let n = crate::menu::level(app).len();
         if let Some(m) = app.ui.menu.as_mut() {
             m.choose(chosen, n);
         }
@@ -165,8 +175,44 @@ fn menus(app: &mut App, r: &mut Renderer, into: &mut Vec<Found>) {
         contrast(app, r, into);
     }
     (app.ui.menu, app.ui.more_entries) = (None, 0);
-    app.work.put("menu", "form", form);
-    app.work.put("menu", "upright", upright);
+    for (k, v) in was {
+        app.work.put("menu", k, v);
+    }
+}
+
+/// The menus and their group colours, at the setting's own strength and at its strongest, in the shelf's
+/// looks by day and at night, for the orange, a blue and the grey accent.
+pub fn menu_report(app: &mut App, r: &mut Renderer, at: bool) {
+    println!("Menus: worst contrast, by look, theme, accent and strength of the group colours");
+    (app.ui.panel_away, app.view) = (true, View::Settings);
+    for set in (0..BUILT_IN.len()).filter(|&i| BUILT_IN[i].0 != OFF_SHELF) {
+        app.pick_nth(set);
+        for night in [false, true] {
+            for name in ["orange", "indigo", "grey"] {
+                app.night = night;
+                app.accent = ACCENTS.iter().position(|a| a.0 == name).unwrap_or(0);
+                let own = app.work.v("menu", "tint");
+                for tint in [own, 100.0] {
+                    app.work.put("menu", "tint", tint);
+                    let mut found = Vec::new();
+                    menus(app, r, &mut found);
+                    println!("  {:8} {:5}  {name:6}  colours {tint:>3}  {}", app.look, if night { "night" } else { "day" }, line(&found, at));
+                }
+                app.work.put("menu", "tint", own);
+            }
+        }
+    }
+    (app.ui.panel_away, app.accent, app.night) = (false, 0, false);
+}
+
+/// The worst of each kind of text, as printed.
+fn line(found: &[Found], at: bool) -> String {
+    KINDS
+        .iter()
+        .filter_map(|k| found.iter().find(|f| f.0 == *k))
+        .map(|f| format!("{} {:.1}{}", f.0, f.1, if at { format!(" @{}", f.2) } else { String::new() }))
+        .collect::<Vec<_>>()
+        .join("   ")
 }
 
 /// The ends of the ranges of the glow, the shading, the lines, the sizes and the places of the accent.
@@ -239,6 +285,7 @@ pub fn report(app: &mut App, r: &mut Renderer, at: bool) {
             println!("  {name:8} {:5}  {}", if night { "night" } else { "day" }, pictures(app, r, at));
         }
     }
+    menu_report(app, r, at);
     accents();
 }
 

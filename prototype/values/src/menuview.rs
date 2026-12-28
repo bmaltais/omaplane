@@ -188,6 +188,8 @@ fn column(kit: &mut Kit, layer: &Layer, at: (f32, f32), slide: f32, title: &str,
         }
         let here = i == chosen;
         if here || kit.app.hover.as_deref() == Some(id.as_str()) {
+            // on the bare face, not on a group's colour, which accent text is not read on
+            kit.rect(face.on(), row, 7.0, RAISED);
             kit.rect(face.on(), row, 7.0, TINT);
         }
         if here {

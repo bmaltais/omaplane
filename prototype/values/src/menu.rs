@@ -197,8 +197,9 @@ fn surface(app: &App, at_least: usize) -> Vec<Entry> {
     ];
     // more entries, to try a crowded menu (--menu-entries)
     let more = [Entry { on: app.can_redo(), ..after_line(entry(Verb::Redo, "Redo")) }, entry(Verb::Accent, "Next accent"), entry(Verb::Form, "Menus: list or sun"), entry(Verb::Motion, "Reduced motion"), entry(Verb::Glass, "Glass"), entry(Verb::Velvet, "Velvet")];
-    let spare = at_least.saturating_sub(out.len());
-    out.extend(more.into_iter().take(spare));
+    out.extend(more);
+    // as many as were asked for, fewer or more; five where none were
+    out.truncate(if at_least == 0 { 5 } else { at_least });
     out
 }
 

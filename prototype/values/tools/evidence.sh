@@ -16,34 +16,57 @@ bin=target/release/values-proto
 shot() { timeout 60 $bin --presets "$work/presets" --view board --shot "$@" >/dev/null; }
 label() { magick "$1" -gravity northwest -background '#c2185b' -splice 0x34 -fill white -pointsize 24 -annotate +12+4 "$2" "$3"; }
 
-# ---- the menus: on the leaning part of the desk (a dial), the level part (a mute key), and by a corner ----
-menus() { # form (0 list, 1 sun), name
-  local form=$1 name=$2 night dial key opt
+# ---- the menus: the sun in its three disk versions, its lengths, its submenu and by a corner; the lists ----
+menus() {
+  local night dial key opt
   one() { # file, thing, x,y, options...
     local file=$1 thing=$2 from=$3
     shift 3
-    timeout 60 $bin --presets "$work/presets" --away --num menu.form=$form --menu "$thing" --from "$from" --shot "$out/menu-$name-$file.png" "$@" >/dev/null
+    timeout 60 $bin --presets "$work/presets" --away --menu "$thing" --from "$from" --shot "$file" "$@" >/dev/null
+  }
+  crop() { # file, geometry, thing, x,y, options...
+    local file=$1 geometry=$2
+    shift 2
+    one "$work/full.png" "$@"
+    magick "$work/full.png" -crop "$geometry" +repage -strip "$file"
   }
   dial=$($bin --presets "$work/presets" --away --where desk.dial.1)
+  dial=${dial/ /,}
   key=$($bin --presets "$work/presets" --away --where desk.mute.1)
+  key=${key/ /,}
   for night in day night; do
     opt=()
     [ $night = night ] && opt=(--night)
-    one dial-$night desk.dial.1 ${dial/ /,} "${opt[@]}"
-    one key-$night desk.mute.1 ${key/ /,} "${opt[@]}"
-    one edge-$night surface 1900,1060 --menu-entries 12 "${opt[@]}"
+    one $out/menu-list-dial-$night.png desk.dial.1 $dial --num menu.form=0 "${opt[@]}"
+    one $out/menu-list-key-$night.png desk.mute.1 $key --num menu.form=0 "${opt[@]}"
+    one $out/menu-list-edge-$night.png surface 1900,1060 --num menu.form=0 --menu-entries 12 "${opt[@]}"
+    # gap and line, a plain disk, a coloured disk: of the surface's menu above, of a dial's below
+    local n=0 version
+    for version in "--num menu.disk=0" "--num menu.tint=0" ""; do
+      n=$((n + 1))
+      crop "$work/a.png" 440x440+810+220 surface 900,420 $version "${opt[@]}"
+      crop "$work/b.png" 440x440+310+220 desk.dial.1 $dial $version "${opt[@]}"
+      magick "$work/a.png" "$work/b.png" -append "$work/v$n.png"
+    done
+    magick "$work/v1.png" "$work/v2.png" "$work/v3.png" -background '#c2185b' -splice 6x0 +append -chop 6x0 -strip $out/sun-slices-$night.png
+    # three, four and seven entries, the submenu and its list form, and by the corners, by night beside day
+    crop "$work/$night-3.png" 440x440+810+200 surface 900,420 --menu-entries 3 "${opt[@]}"
+    crop "$work/$night-4.png" 440x440+310+200 desk.dial.1 $dial "${opt[@]}"
+    crop "$work/$night-7.png" 440x440+810+200 surface 900,420 --menu-entries 7 --num menu.form=1 "${opt[@]}"
+    crop "$work/$night-sub.png" 440x440+810+200 surface 900,420 --sub 0 "${opt[@]}"
+    crop "$work/$night-list.png" 560x440+810+200 surface 900,420 --sub 0 --num menu.form=0 "${opt[@]}"
+    crop "$work/$night-edge.png" 560x640+1360+440 surface 1915,1075 "${opt[@]}"
+    crop "$work/$night-corner.png" 560x640+0+0 surface 4,4 "${opt[@]}"
   done
+  local name
+  for name in 3 4 7 sub list; do
+    magick "$work/day-$name.png" "$work/night-$name.png" +append -strip $out/sun-$name.png
+  done
+  magick "$work/day-edge.png" "$work/day-corner.png" "$work/night-edge.png" -background '#c2185b' -splice 6x0 +append -chop 6x0 -strip $out/sun-edge.png
 }
 if [ -z "${1:-}" ] || [ "$1" = menus ]; then
-  menus 0 list
-  menus 1 sun
-  for n in 4 8 12; do
-    thing=surface
-    [ $n = 4 ] && thing=desk.dial.1
-    timeout 60 $bin --presets "$work/presets" --away --num menu.form=1 --menu $thing --menu-entries $n --from 900,420 --shot $out/menu-sun-$n.png >/dev/null
-  done
-  timeout 60 $bin --presets "$work/presets" --away --num menu.form=1 --num menu.upright=1 --menu surface --menu-entries 12 --from 900,420 --shot $out/menu-sun-12-upright.png >/dev/null
-  if [ "${1:-}" = menus ]; then ls $out/menu-*; exit 0; fi
+  menus
+  if [ "${1:-}" = menus ]; then ls $out/menu-* $out/sun-*; exit 0; fi
 fi
 
 # ---- Recessed beside its mock-up (left: the mock-up, right: ours) ----
