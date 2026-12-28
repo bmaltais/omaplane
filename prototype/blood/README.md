@@ -38,7 +38,7 @@ build/desk --shot desk.png [OPTIONS]                              # offscreen
 tools/validate.sh build/desk --shot desk.png                       # with the Vulkan validation layer
 tools/headless.sh build/desk                                       # the window, in a hidden sway only
 ~/.local/share/omaplane-blood/blood/blood test                     # the Wayland and Vulkan declarations against C
-tools/check.sh                                                     # everything, about 35 s (needs ../values built)
+tools/check.sh                                                     # everything, about 40 s (needs ../values built)
 RUST=/path/to/values-proto tools/compare.sh                        # against the Rust pictures
 tools/alive.sh                                                     # the window, by injected keys and pointer
 tools/speed.sh                                                     # Rust against Blood, about six minutes
@@ -46,10 +46,11 @@ tools/speed.sh                                                     # Rust agains
 
 Options, for the window and offscreen: `--set 1-4` (the look), `--night`, `--accent NAME|#rrggbb`, `--no-glass`,
 `--velvet`, `--reduced`, `--keys KEYS` (presses them first), `--no-text`, `--say TEXT`, `--stats`; as `../values`:
-`--tilt DEG`, `--look X,Y,ZOOM`, `--hover ID`, `--press ID`, `--focus ID`; and `--where ID`.
+`--tilt DEG`, `--look X,Y,ZOOM`, `--turn DEG`, `--hover ID`, `--press ID`, `--focus ID`; and `--where ID`.
 
 In the window: drag a dial or turn the wheel on it; `Tab`, `Shift+Tab`, arrows (`Shift`: 5 steps), `Enter`;
-`Space` lean, `I` `K` tilt, `O` `L` or `Ctrl` and the wheel zoom, drag bare canvas or `Ctrl` and arrows to pan,
+`Space` lean, `I` `K` tilt, `E` `R` turn 15° (`Shift`: 5°), right drag or `Ctrl` and left drag turns (across) and
+leans (up and down), `O` `L` or `Ctrl` and the wheel zoom, drag bare canvas or `Ctrl` and arrows to pan,
 `Ctrl+0` home, `Esc` straight down; `1` to `4` look, `N` night, `A` accent, `M` reduced motion, `G` glass, `V`
 velvet, `F` full screen, `Q` close. With `--stats` each picture handed to the screen prints `frame N` and what
 changed.

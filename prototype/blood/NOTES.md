@@ -27,6 +27,25 @@
   renderings at 100 % differ by up to 131 of 255 on glyph edges (about 4500 pixels by more than 8): the atlas is
   hinted, the outlines are not. Leaving rest it is covered by the movement; not judged by a person.
 
+## Turning (Blood only; the Rust has none)
+
+The view has a turn beside tilt, zoom and pan (`View.turn`, degrees clockwise): the plane turns about the point
+at the window's middle, then leans away from the viewer. No shader and no uniform layout changed: the sun, the
+fill light and the way to the eye are turned against the plane on the processor (`desk.geom.into_plane`), so
+they stay put for the viewer and shadows fall to the lower right at every turn.
+
+- Right drag, or `Ctrl` and left drag: 0.4° a px across, 0.25° a px up. The near side follows the hand (drag
+  right: against the clock; drag up: leans further), as MapLibre does. Under 4 px it is a click and does nothing.
+- Let go within 4° of a quarter turn, it settles there; within 2° of straight down it looks straight down
+  (added: `I` and `K` step by 5°, so a dragged lean could otherwise never be nought again).
+- `E` `R`: 15° (`Shift` 5°); held, six such steps a second, never more than two ahead (reduced motion: the same, in jumps). `Ctrl+0` undoes the turn
+  the short way; `Esc` and `Space` keep it.
+- Not at turn 0, all text is outlines. Turn 0 is pixel for pixel as before, but for the line of keys.
+- The title and keys are part of the plane and turn away with it. A line fixed to the window is a later
+  decision.
+- Not judged by a person: the drag's direction and speed, held keys, text at 45° (Slug's coverage width grows
+  by up to 1.4 there, so edges are a little softer). No touchpad, and not on Hyprland.
+
 **A bug in the Rust reference, followed here and to be fixed there.** The merge of `recessed-desk` and
 `recessed` gave element kind 6 to both the desk's own solid and the lettering (`desk.rs`, `page.rs`,
 `common.wgsl`). The shader takes the desk's solid for a word: it casts no contact shading on the canvas and its
