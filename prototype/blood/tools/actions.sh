@@ -153,6 +153,42 @@ settle
 apart "after F"
 grim "$out/full.png"
 
+# the wheel: over bare ground it zooms about the pointer, over an app it scrolls, over a dial it turns
+state() { grep '^state' "$out/desk.log" | tail -1; }
+swaymsg -q '[app_id=desk-blood]' fullscreen enable
+run --do 'app.start test-term'
+until_ "a terminal" "slab.1 running"
+settle
+view() { state | sed 's/.* zoom \([^ ]*\) pan \([^ ]*\) .*/\1 \2/'; }
+dials() { state | sed 's/.* volume \([^ ]*\) .*/\1/'; }
+home=$(view) vol=$(dials)
+point "to 300 900"
+point "wheel 2"
+settle
+read -r z pan <<<"$(view)"
+[[ "$z" == 1.21* ]] || fail "the wheel over ground: zoom $z"
+# the point of the plane at 300,900 is where it was: middle + (pointer - window's middle) / zoom
+read -r hz hpan <<<"$home"
+awk -v z="$z" -v p="$pan" -v h="$hpan" -v hz="$hz" 'BEGIN { split(p, a, ","); split(h, b, ",");
+  dx = (a[1] + (300 - 960) / z) - (b[1] + (300 - 960) / hz); dy = (a[2] + (900 - 540) / z) - (b[2] + (900 - 540) / hz);
+  exit !(dx * dx < 1 && dy * dy < 1) }' || fail "the ground under the pointer moved: $home -> $(view)"
+point "wheel -2"
+settle
+[ "$(view)" = "$home" ] || fail "back out: $(view), was $home"
+read -r x y <<<"$(screen slab.1)"
+# the view is off the desk's middle by the first slab's framing
+point "to $x $y"
+point "wheel 2"
+settle
+[ "$(view)" = "$home" ] || fail "the wheel over an app moved the view: $(view)"
+m=$(middle)
+# the second dial's middle is at 879,404 on the plane
+point "to $((879 - ${m%,*} + 960)) 404"
+point "wheel 2"
+settle
+[ "$(view)" = "$home" ] || fail "the wheel over a dial moved the view: $(view)"
+[ "$(dials)" != "$vol" ] || fail "the wheel over a dial did not turn it: $(dials)"
+
 grep 'VUID-\|SYNC-\|Validation \(Error\|Warning\)' "$out/desk.log" && fail "validation messages"
 kill "$desk" 2>/dev/null || true
 wait "$desk" 2>/dev/null || true

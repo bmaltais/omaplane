@@ -39,6 +39,8 @@ struct Viewer {
     /// Where the pointer was last, and the part of a wheel notch not yet used.
     at: [f32; 2]
     wheel_part: f32
+    /// The zoom asked for, before the camera's holding on to 1.
+    zoom_want: f32 = 1.0
     fullscreen: bool
     w: u32
     h: u32
@@ -152,12 +154,34 @@ fn Page.go(mut p: Page, to: desk.geom.View, seconds: f32) {
     p.view_old = true
 }
 
-/// One zoom step (`by` notches) from where the view is going.
-fn Page.zoom(mut p: Page, by: i32) {
-    if by == 0 { return }
+/// The camera takes a zoom this near 1 for 1.
+fn snapped(z: f32) -> f32 { if std.f32.abs(z - 1.0) < 0.03 { 1.0 } else { z } }
+
+/// Zooms `by` steps of a tenth from where the view is going; fractions of a step count, so that a touchpad
+/// is followed. With `at`, a point of the window, what is under it stays under it, as on a map; else the
+/// window's middle stays.
+fn Page.zoom(mut p: Page, by: f32, at: Option<[f32; 2]>) {
+    if by == 0.0 { return }
     let to = p.v.camera.to
-    let step = std.f32.pow(1.1, by.to_f32())
-    p.go(desk.geom.View { zoom: to.zoom * step, ..to }, 0.2)
+    // fine steps add up near 1 too, where the camera holds on to 1
+    let from = if snapped(p.v.zoom_want) == to.zoom { p.v.zoom_want } else { to.zoom }
+    let want = std.f32.clamp(from * std.f32.pow(1.1, by), 0.25, 4.0)
+    p.v.zoom_want = want
+    let next = desk.geom.View { zoom: snapped(want), ..to }
+    if at is .Some(point) {
+        let was = p.on_plane(point[0], point[1], to)
+        let is = p.on_plane(point[0], point[1], next)
+        next.pan_x += was.0 - is.0
+        next.pan_y += was.1 - is.1
+        // at one unit a pixel, on the pixels
+        if next.zoom == 1.0 {
+            next.pan_x = std.f32.round(next.pan_x)
+            next.pan_y = std.f32.round(next.pan_y)
+        }
+        p.go(next, 0.0)
+    } else {
+        p.go(next, 0.2)
+    }
 }
 
 /// Moves where the view looks by (dx, dy) as seen on the screen, at once; whole units on the plane.
@@ -373,15 +397,23 @@ fn Page.nudge(mut p: Page, id: u32, steps: i32) {
     if id != 0 { p.plane.parts[id.to_u64() - 1].nudge(mut p.plane.model, steps) }
 }
 
-/// The wheel over a dial or slider moves it a step a notch; with Ctrl it zooms.
+/// The wheel over a dial or slider moves it a step a notch; over anything else, and with Ctrl over anything,
+/// it zooms about the pointer. (Over an app it is the app's: hands.blood.)
 fn Page.wheel(mut p: Page, notches: f32, mods: u32) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    if notches == 0.0 { return }
+    let x = p.v.at[0]
+    let y = p.v.at[1]
+    let id = p.hit(x, y)
+    let turns = p.does(id) == desk.scene.SLIDE || p.does(id) == desk.scene.TURN
+    if mods & desk.ffi.CTRL != 0 || !turns {
+        let _ = p.act(desk.act.call("zoom").num("by", notches).num("x", x).num("y", y))
+        return
+    }
     p.v.wheel_part += notches
     let steps = std.f32.trunc(p.v.wheel_part)
     p.v.wheel_part -= steps
-    if mods & desk.ffi.CTRL != 0 {
-        if steps != 0.0 { let _ = p.act(desk.act.call("zoom").num("by", steps)) }
-    } else if steps != 0.0 {
-        let name: str = p.name_of(p.hit(p.v.at[0], p.v.at[1]))
+    if steps != 0.0 {
+        let name: str = p.name_of(id)
         let _ = p.act(desk.act.call("part.step").word("part", name).num("by", steps))
     }
 }
