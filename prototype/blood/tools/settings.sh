@@ -47,7 +47,7 @@ desk() { timeout 60 build/desk --presets "$tmp/none" "$@"; }
 
 # Settings Blood has and the Rust does not, all of them here; their rows and finds are left out of what is
 # compared, and each must be in Blood's table and not in the Rust's.
-blood_only=(app.shadows pointer.lies cube.colour cube.brightness cube.reach cube.speed cube.shape cube.paused)
+blood_only=(app.shadows app.shells pointer.lies cube.colour cube.brightness cube.reach cube.speed cube.shape cube.paused)
 # and the groups that are Blood's alone
 blood_groups=(cube)
 printf '%s\n' "${blood_only[@]}" "${blood_groups[@]/#/group:}" >"$tmp/blood-only"

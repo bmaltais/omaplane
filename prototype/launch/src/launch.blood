@@ -16,6 +16,9 @@ pub struct Settings {
     /// A file of IDs to leave out, one a line (Omarchy's launcher.hides); "" for none.
     hides: str
     state_file: str
+    /// `XDG_RUNTIME_DIR` and `SHELL`, for the session keeper (keep.blood).
+    runtime: str
+    shell: str
     /// The `WAYLAND_DISPLAY` started apps get.
     wayland: str
     /// Where their output goes; "" for nowhere.
@@ -104,7 +107,9 @@ pub fn settings_from(vars: [(str, str)]) -> Settings needs { std.sys.Fs } {
     for v in vars {
         if !removed(v.0) { env.push("${v.0}=${v.1}") }
     }
+    let shell = var(vars, "SHELL")
     Settings {
+        runtime: var(vars, "XDG_RUNTIME_DIR"), shell: if shell.is_empty() { "/bin/sh" } else { shell }
         state_file: "${folder(var(vars, "XDG_STATE_HOME"), home, ".local/state")}/omaplane/launch-history"
         home: move home, data_dirs: move data_dirs, desktops: colons(var(vars, "XDG_CURRENT_DESKTOP"))
         locales: locales(locale), path: move path, terminal: move terminal, icon_theme: move theme, hides: move hides
@@ -121,6 +126,7 @@ pub struct Launcher {
     history: History
     icons: Icons
     children: Vec<Child>
+    keeper: Keeper
 }
 
 /// An entry found, by its place in `apps`.
@@ -160,7 +166,7 @@ fn hidden(file: str) -> Set<str> needs { std.sys.Fs } {
 pub fn Launcher.open(move s: Settings) -> Launcher needs { std.sys.Fs } {
     let history = history_load(s.state_file)
     let icons = Icons.new(s.home, s.data_dirs, s.icon_theme)
-    let l = Launcher { s: move s, apps: [], keys: [], skipped: [], stamps: [], history: move history, icons: move icons, children: [] }
+    let l = Launcher { s: move s, apps: [], keys: [], skipped: [], stamps: [], history: move history, icons: move icons, children: [], keeper: Keeper {} }
     l.read()
     l
 }
@@ -299,10 +305,12 @@ pub fn Launcher.start(mut l: Launcher, i: u64, query: str, now: u64) -> Started 
         }
         if st.kind != .Dir { fail NotStarted { why: "its working directory is no folder: $dir" } }
     }
+    let (argv, shell, terminal) = l.keeper.wrap(move argv, false, l.s.shell)
     let program = which(argv[0], l.s.path)
     let pid = spawn(Run { program, argv: move argv, env: l.environment(), dir: move dir, output: l.s.output.clone() })?
     let fd = Posix.pidfd(pid, 0u32)
     l.children.push(Child { pid, id: l.apps[i].id.clone(), fd, running: true })
+    l.noted(shell, pid, l.apps[i].id.clone(), l.apps[i].name.clone(), move terminal)
     l.history.record(l.apps[i].id, query_text(query), now)
     let forgotten: str = ""
     try { history_save(l.history, l.s.state_file)? } catch {
@@ -326,14 +334,25 @@ pub fn Launcher.chose(mut l: Launcher, id: str, query: str, counted: bool, now: 
 
 /// Starts a command line as a shell reads it (quotes work), from the home folder, in our apps' environment.
 /// It is collected by `reap` like the rest.
-pub fn Launcher.run_line(mut l: Launcher, line: str) -> Started needs { Posix } fails { NotStarted } {
+pub fn Launcher.run_line(mut l: Launcher, line: str) -> Started needs { Posix, std.sys.Fs } fails { NotStarted } {
     let words: Vec<str> = []
     for w in std.text.split(line, " ") { words.push(w.clone()) }
     own_copy(mut words)
+    let shell: str = ""
+    let terminal: str = ""
+    let title: str = words[0].clone()
+    // a line with more to it than one command is the shell's alone
+    if shell_words(std.text.join(words.map { w => w.clone() }, " ")) is .Some(read) {
+        let (kept, name, before) = l.keeper.wrap(move read, true, l.s.shell)
+        words = move kept
+        shell = name
+        terminal = before
+    }
     let script = "exec ${std.text.join(words, " ")}"
     let pid = spawn(Run { program: "/bin/sh", argv: ["/bin/sh", "-c", script], env: l.environment(), dir: l.s.home.clone(), output: l.s.output.clone() })?
     let fd = Posix.pidfd(pid, 0u32)
     l.children.push(Child { pid, id: "", fd, running: true })
+    l.noted(shell, pid, "", move title, move terminal)
     Started { pid, fd, forgotten: "" }
 }
 

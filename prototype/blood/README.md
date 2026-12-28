@@ -52,6 +52,7 @@ tools/actions.sh                                                   # starting, g
 tools/bar.sh                                                       # title bars and the app that fills the view
 tools/icons.sh                                                     # the apps' icons on the bars, about half a minute
 tools/search.sh                                                    # the search, with made-up apps (needs foot)
+tools/keeper.sh                                                    # shells that stay (needs foot and tmux)
 tools/pointing.sh                                  # the pointer's shape, ours and an app's (needs foot)
 tools/lying.sh                                     # the pointer lying on the surface, its lag and cost
 tools/speed.sh                                                     # Rust against Blood, about six minutes
@@ -217,6 +218,8 @@ own parts, and the fading quad cut to the search's rectangle.
 | `src/anim.blood` | movement between states |
 | `src/act.blood`, `doing.blood` | the table of actions; the one function that does them |
 | `src/starts.blood`, `place.blood`, `trail.blood` | starting apps and their slabs; free space; the way back |
+| `src/kept.blood`, `../launch/src/keep.blood` | shells that stay: the slabs brought back; the tmux each one runs in |
+| `tools/keeper.sh`, `attach.py`, `end-shells.sh` | their window check; a terminal as over ssh; ending a check's shells |
 | `src/listing.blood`, `note.blood` | what is on the plane, as data; the words on an empty slab |
 | `src/input.blood`, `live.blood` | keys and pointer; the window's loop, which also waits for the apps |
 | `src/plane.blood` | the apps and their slabs: places, pictures to the card, what the camera sees of them |
@@ -259,6 +262,34 @@ own parts, and the fading quad cut to the search's rectangle.
 `tools/publish.sh` puts the built desk in `~/.local/share/omaplane-latest`, once the checks have passed. A copy of
 that folder on another x86-64 Omarchy computer runs with `start.sh`, which first fetches what is newer over ssh
 (`update.sh` alone does only that, `start.sh --no-update` skips it).
+
+## Shells that stay
+
+Every terminal started here (foot, ghostty, Alacritty, kitty, and `Terminal=true` apps) runs its shell in a tmux
+server of its own, with the program's settings, never yours. Closing its slab (close key, `Ctrl+W`) ends the
+shell; closing or killing the desk leaves it, and the next desk brings it back at its place and size. Without tmux,
+or with "Shells outlive the desk" off (`--change app.shells=0`), a terminal is as before. A second desk takes only
+shells whose desk is gone. Omarchy's `omarchy-launch-*` terminals are not ours: they open on your own screen.
+
+From another computer:
+
+```sh
+ssh HOST 'for s in /run/user/$(id -u)/omaplane/shells/*.sock; do
+  echo "$s"; tmux -S "$s" ls -F "  #{pane_current_command}  #{pane_current_path}" 2>/dev/null; done'
+ssh -t HOST tmux -S /run/user/1000/omaplane/shells/NAME.sock attach   # leave with Enter ~ .
+```
+
+Attached twice, the one used last gives the size.
+
+Unlike a bare terminal (measured with foot; `NOTES.md`):
+
+- The wheel and `Shift+PageUp` scroll the keeper's history (10,000 lines), so the terminal's scrollback search
+  does not see it. A drag selects there and copies to the clipboard at once; `Shift` and drag is the terminal's
+  own selection of what is on the screen.
+- Desktop notifications (OSC 9 and 777), the kitty keyboard protocol and kitty pictures do not get through;
+  sixel pictures do. Shell marks (OSC 133) are not the terminal's.
+- `TERM` is `tmux-256color`. The shell is `$SHELL`, not one set in the terminal's own settings.
+- A shell brought back still has the `WAYLAND_DISPLAY` of the desk it started under (usually the same name).
 
 ## Browsers
 
