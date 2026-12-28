@@ -254,3 +254,10 @@ own parts, and the fading quad cut to the search's rectangle.
 `tools/publish.sh` puts the built desk in `~/.local/share/omaplane-latest`, once the checks have passed. A copy of
 that folder on another x86-64 Omarchy computer runs with `start.sh`, which first fetches what is newer over ssh
 (`update.sh` alone does only that, `start.sh --no-update` skips it).
+
+## Browsers
+
+Chrome, Chromium and their kin started from the desk keep profiles of their own, in
+`~/.local/share/omaplane/browsers` (`CHROME_CONFIG_HOME`; set it or `CHROME_USER_DATA_DIR` yourself to choose
+another). With the usual profile, a browser that already runs outside takes the start over and opens its window
+there, and Omarchy keeps one running without a window. So sign in once more inside. `tools/browser.sh` proves it.
