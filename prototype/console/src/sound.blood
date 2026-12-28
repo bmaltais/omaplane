@@ -1,0 +1,563 @@
+/// The sound there is: what plays, the computer's output and input, their volume, mute and level. The sound
+/// system is the truth; nothing is kept here but its last word. Nothing is drawn or known of drawing.
+///
+/// Spoken in PulseAudio's native protocol over its socket (PipeWire answers it too): one descriptor for the
+/// owner's poll, no thread, no library. Without a sound system, or once it is gone, there are no sources.
+namespace console.sound
+
+/// Where the parts of a volume go: 65536 is 100 %.
+const FULL: f32 = 65536.0
+/// The protocol version spoken, which fixes what a reply holds.
+const VERSION: u32 = 32
+const NONE_INDEX: u32 = 4294967295
+const CONTROL: u32 = 4294967295
+/// Levels a second.
+const RATE: u32 = 30
+
+const ERROR: u32 = 0
+const REPLY: u32 = 2
+const CREATE_RECORD: u32 = 5
+const DELETE_RECORD: u32 = 6
+const AUTH: u32 = 8
+const SET_NAME: u32 = 9
+const SERVER_INFO: u32 = 20
+const SINKS: u32 = 22
+const SOURCES: u32 = 24
+const PLAYING: u32 = 30
+const RECORDING: u32 = 32
+const SUBSCRIBE: u32 = 35
+const SINK_VOLUME: u32 = 36
+const PLAYING_VOLUME: u32 = 37
+const SOURCE_VOLUME: u32 = 38
+const SINK_MUTE: u32 = 39
+const SOURCE_MUTE: u32 = 40
+const RECORD_KILLED: u32 = 65
+const EVENT: u32 = 66
+const PLAYING_MUTE: u32 = 69
+
+/// A sound being played, the computer's default output, or its default input.
+@derive(Copy, Eq)
+pub enum What { Stream, Output, Input }
+
+pub struct Source {
+    what: What
+    /// The server's number of it; a stream's is its own.
+    id: u32
+    /// What its program calls itself, and its process (0: not told).
+    name: str
+    pid: i32
+    /// Percent; more than 100 is possible.
+    volume: f32
+    muted: bool
+    /// It plays now (a paused one does not); for the input: something records from it.
+    sounding: bool
+    /// What it puts out, 0 to 1 on the volume's scale; 0 unless levels are read.
+    level: f32
+}
+
+/// What changed since the last look.
+@derive(Copy)
+pub struct Changed { sources: bool = false, levels: bool = false }
+
+struct Stream { id: u32, sink: u32, name: str, pid: i32, volumes: Vec<u32>, muted: bool, corked: bool }
+/// An output or an input of the computer. `monitor`: the source that hears an output.
+struct Device { id: u32, name: str, volumes: Vec<u32>, muted: bool, monitor: u32 }
+/// A recording of what a source puts out, for its level.
+@derive(Copy)
+struct Meter { what: What, id: u32, source: u32, channel: u32, level: u32 }
+
+pub struct Sound {
+    /// The socket; -1 without one.
+    raw: i32 = -1
+    got: std.bytes.Bytes = std.bytes.Bytes.new()
+    tag: u32 = 0
+    /// What was asked and has no answer yet: the request's number and command.
+    asked: Vec<(u32, u32)> = []
+    /// Lists to ask for again once their answer is in.
+    again: Vec<u32> = []
+    streams: Vec<Stream> = []
+    sinks: Vec<Device> = []
+    inputs: Vec<Device> = []
+    default_sink: str = ""
+    default_source: str = ""
+    /// Sources that other programs record from.
+    recorded: Vec<u32> = []
+    client: u32 = 4294967295
+    meters: Vec<Meter> = []
+    /// The meters asked for and not made yet: request number, what, id, source.
+    making: Vec<(u32, What, u32, u32)> = []
+    /// Levels are wanted.
+    metering: bool = false
+    changed: Changed = Changed {}
+}
+
+/// The server's socket, as its own clients find it.
+fn socket() -> str needs { std.sys.Env } {
+    if std.sys.Env.var("PULSE_SERVER") is .Some(s) {
+        if s.starts_with("unix:") { return s[5..s.len()].clone() }
+        return s.clone()
+    }
+    if std.sys.Env.var("PULSE_RUNTIME_PATH") is .Some(dir) { return "$dir/native" }
+    if std.sys.Env.var("XDG_RUNTIME_DIR") is .Some(dir) { return "$dir/pulse/native" }
+    ""
+}
+
+/// The 256 bytes a PulseAudio server knows us by; PipeWire does not ask.
+fn cookie() -> Vec<u8> needs { std.sys.Env, std.sys.Fs } {
+    let path: str = std.sys.Env.var("PULSE_COOKIE") ?? ""
+    if path.is_empty() && std.sys.Env.var("HOME") is .Some(home) { path = "$home/.config/pulse/cookie" }
+    let out: Vec<u8> = std.sys.Fs.read(path) catch { std.sys.IoError { .. } => Vec.new() }
+    if out.len() != 256 { out = Vec.filled(256, 0u8) }
+    out
+}
+
+/// Connects. With no sound system there, the answer has no sources and `fd` is -1.
+pub fn open() -> Sound needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.os.Libc } {
+    let s = Sound {}
+    let path = socket()
+    if path.is_empty() { return s }
+    try {
+        let fd = std.sys.Unix.connect(path)?
+        let set: Result<(), std.sys.IoError> = try { std.sys.Net.set_nonblocking(fd, true)? }
+        s.raw = std.os.into_raw(move fd)
+        set?
+    } catch {
+        std.sys.IoError { .. } => {
+            s.drop_server()
+            return s
+        }
+    }
+    let o = s.command(AUTH)
+    o.u32(VERSION)
+    o.blob(cookie())
+    s.send(o)
+    s
+}
+
+/// The descriptor to wait on; -1 when there is no sound system.
+pub fn Sound.fd(s: Sound) -> i32 { s.raw }
+
+fn Sound.drop_server(mut s: Sound) needs { std.os.Libc } {
+    if s.raw >= 0 {
+        // whatever it says, the number is given up
+        let _closed: Result<(), std.os.Errno> = try { std.os.close(std.os.from_raw(s.raw))? }
+    }
+    s.raw = -1
+    s.streams.clear()
+    s.sinks.clear()
+    s.inputs.clear()
+    s.meters.clear()
+    s.making.clear()
+    s.asked.clear()
+    s.changed = Changed { sources: true, levels: true }
+}
+
+/// The start of a request: its command and number.
+fn Sound.command(mut s: Sound, command: u32) -> Out {
+    s.tag += 1
+    s.asked.push((s.tag, command))
+    let o = Out {}
+    o.u32(command)
+    o.u32(s.tag)
+    o
+}
+
+fn Sound.send(mut s: Sound, o: Out) needs { std.sys.Net, std.os.Libc } {
+    if s.raw < 0 { return }
+    let packet: Vec<u8> = Vec.with_capacity(20 + o.bytes.len())
+    for v in [o.bytes.len().to_u32(), CONTROL, 0u32, 0u32, 0u32] {
+        for k in [24u32, 16, 8, 0] { packet.push(((v >> k) & 255u32).to_u8()) }
+    }
+    for b in o.bytes { packet.push(b) }
+    let fd = std.os.from_raw(s.raw)
+    let sent: Result<(), std.sys.IoError> = try { std.sys.Net.send(fd, packet)? }
+    s.raw = std.os.into_raw(move fd)
+    // a server that does not take a few bytes is taken for gone, rather than waited for
+    if sent is .Err(_) { s.drop_server() }
+}
+
+/// Asks for one of the lists, or notes to ask once more when its answer is on the way.
+fn Sound.list(mut s: Sound, command: u32) needs { std.sys.Net, std.os.Libc } {
+    for a in s.asked {
+        if a.1 == command {
+            if !s.again.contains(command) { s.again.push(command) }
+            return
+        }
+    }
+    let o = s.command(command)
+    s.send(o)
+}
+
+fn be(b: std.bytes.Bytes, at: u64) -> u32 {
+    let v: u32 = 0
+    for i in at..at + 4 { v = (v << 8u32) | b.byte(i).to_u32() }
+    v
+}
+
+/// Reads what the server has sent and takes it in. Never waits.
+pub fn Sound.read(mut s: Sound) -> Changed needs { std.sys.Net, std.os.Libc } {
+    while s.raw >= 0 {
+        let fd = std.os.from_raw(s.raw)
+        let got: Result<u64, std.sys.IoError> = try { std.sys.Net.recv_upto(fd, mut s.got, 65536)? }
+        s.raw = std.os.into_raw(move fd)
+        match got {
+            .Ok(n) => {
+                if n == 0 { s.drop_server() }
+            }
+            .Err(e) => {
+                if !(e.kind is .WouldBlock) { s.drop_server() }
+                break
+            }
+        }
+        s.take_packets()
+    }
+    s.meter_streams()
+    let out = s.changed
+    s.changed = Changed {}
+    out
+}
+
+fn Sound.take_packets(mut s: Sound) needs { std.sys.Net, std.os.Libc } {
+    let at: u64 = 0
+    while s.raw >= 0 && s.got.len() - at >= 20 {
+        let length = be(s.got, at).to_u64()
+        let channel = be(s.got, at + 4)
+        if s.got.len() - at - 20 < length { break }
+        let body: Vec<u8> = Vec.with_capacity(length)
+        for i in at + 20..at + 20 + length { body.push(s.got.byte(i)) }
+        at += 20 + length
+        if channel == CONTROL {
+            let message = In { bytes: body }
+            s.message(mut message)
+        } else {
+            s.samples(channel, body)
+        }
+    }
+    if at == 0 || s.raw < 0 { return }
+    s.got.consume(at)
+}
+
+/// The loudest of a meter's samples (32-bit floats), in hundredths on the volume's scale.
+fn Sound.samples(mut s: Sound, channel: u32, body: [u8]) {
+    let peak: f32 = 0.0
+    let i: u64 = 0
+    while i + 4 <= body.len() {
+        let bits = body[i].to_u32() | (body[i + 1].to_u32() << 8u32) | (body[i + 2].to_u32() << 16u32) | (body[i + 3].to_u32() << 24u32)
+        let v = std.f32.abs(std.f32.from_bits(bits))
+        if v > peak { peak = v }
+        i += 4
+    }
+    let level = std.f32.round(std.f32.pow(std.f32.min(peak, 1.0), 1.0 / 3.0) * 100.0).to_u32()
+    for m in mut s.meters {
+        if m.channel == channel && m.level != level {
+            m.level = level
+            s.changed.levels = true
+        }
+    }
+}
+
+fn Sound.message(mut s: Sound, mut r: In) needs { std.sys.Net, std.os.Libc } {
+    let command = r.u32()
+    let tag = r.u32()
+    if command == EVENT {
+        let what = r.u32() & 15u32
+        if what == 0 { s.list(SINKS) } else if what == 1 { s.list(SOURCES) } else if what == 2 { s.list(PLAYING) } else if what == 3 { s.list(RECORDING) } else if what == 7 { s.list(SERVER_INFO) }
+        return
+    }
+    if command == RECORD_KILLED {
+        let channel = r.u32()
+        s.meters.retain { m => m.channel != channel }
+        return
+    }
+    if command != REPLY && command != ERROR { return }
+    let was: u32 = 0
+    for a in s.asked { if a.0 == tag { was = a.1 } }
+    s.asked.retain { a => a.0 != tag }
+    if command == ERROR {
+        // a meter of something that has just gone, or a change to it
+        s.making.retain { m => m.0 != tag }
+        if was == AUTH { s.drop_server() }
+        return
+    }
+    if was == AUTH {
+        s.hello()
+    } else if was == SET_NAME {
+        s.client = r.u32()
+    } else if was == SERVER_INFO {
+        for _ in 0..4u64 { let _ = r.str() }
+        r.spec()
+        s.default_sink = r.str()
+        s.default_source = r.str()
+        s.changed.sources = true
+    } else if was == SINKS || was == SOURCES {
+        let found = devices(mut r, was == SINKS)
+        if was == SINKS { s.sinks = found } else { s.inputs = found }
+        s.changed.sources = true
+    } else if was == PLAYING {
+        s.streams = streams(mut r)
+        s.changed.sources = true
+    } else if was == RECORDING {
+        s.recorded = recordings(mut r, s.client)
+        s.changed.sources = true
+    } else if was == CREATE_RECORD {
+        let channel = r.u32()
+        for i in 0..s.making.len() {
+            let m = s.making[i]
+            if m.0 == tag { s.meters.push(Meter { what: m.1, id: m.2, source: m.3, channel, level: 0 }) }
+        }
+        s.making.retain { m => m.0 != tag }
+    }
+    if s.again.contains(was) {
+        s.again.retain { c => c != was }
+        s.list(was)
+    }
+}
+
+fn Sound.hello(mut s: Sound) needs { std.sys.Net, std.os.Libc } {
+    let name = s.command(SET_NAME)
+    name.proplist([("application.name", "omaplane console")])
+    s.send(name)
+    let watch = s.command(SUBSCRIBE)
+    // outputs, inputs, what plays, what records, and the server's defaults
+    watch.u32(1u32 | 2u32 | 4u32 | 8u32 | 128u32)
+    s.send(watch)
+    for c in [SERVER_INFO, SINKS, SOURCES, PLAYING, RECORDING] { s.list(c) }
+}
+
+fn devices(mut r: In, sinks: bool) -> Vec<Device> {
+    let out: Vec<Device> = []
+    while r.more() {
+        let id = r.u32()
+        let name = r.str()
+        let _ = r.str()
+        r.spec()
+        r.channel_map()
+        let _ = r.u32()
+        let volumes = r.volumes()
+        let muted = r.flag()
+        let other = r.u32()
+        let _ = r.str()
+        r.usec()
+        let _ = r.str()
+        let _ = r.u32()
+        let _ = r.proplist()
+        r.usec()
+        r.volume()
+        for _ in 0..3u64 { let _ = r.u32() }
+        let ports = r.u32()
+        for _ in 0..ports {
+            if r.bad { break }
+            let _ = r.str()
+            let _ = r.str()
+            let _ = r.u32()
+            let _ = r.u32()
+        }
+        let _ = r.str()
+        let formats = r.byte()
+        for _ in 0..formats.to_u64() { r.format() }
+        // a source that only hears an output is not an input of the computer
+        if r.bad { break }
+        out.push(Device { id, name, volumes, muted, monitor: if sinks { other } else { NONE_INDEX } })
+    }
+    out
+}
+
+fn prop(list: [(str, str)], key: str) -> str {
+    for p in list { if p.0 == key { return p.1.clone() } }
+    ""
+}
+
+fn streams(mut r: In) -> Vec<Stream> {
+    let out: Vec<Stream> = []
+    while r.more() {
+        let id = r.u32()
+        let title = r.str()
+        let _ = r.u32()
+        let _ = r.u32()
+        let sink = r.u32()
+        r.spec()
+        r.channel_map()
+        let volumes = r.volumes()
+        r.usec()
+        r.usec()
+        let _ = r.str()
+        let _ = r.str()
+        let muted = r.flag()
+        let props = r.proplist()
+        let corked = r.flag()
+        let _ = r.flag()
+        let _ = r.flag()
+        r.format()
+        if r.bad { break }
+        let name = prop(props, "application.name")
+        let pid = std.num.parse_u64(prop(props, "application.process.id")) catch { std.Malformed { .. } | std.Overflow => { 0u64 } }
+        out.push(Stream { id, sink, name: if name.is_empty() { title } else { name }, pid: if pid < 2147483647u64 { pid.to_i32() } else { 0i32 }, volumes, muted, corked })
+    }
+    out
+}
+
+/// The sources that others than we record from now.
+fn recordings(mut r: In, us: u32) -> Vec<u32> {
+    let out: Vec<u32> = []
+    while r.more() {
+        let _ = r.u32()
+        let _ = r.str()
+        let _ = r.u32()
+        let client = r.u32()
+        let source = r.u32()
+        r.spec()
+        r.channel_map()
+        r.usec()
+        r.usec()
+        let _ = r.str()
+        let _ = r.str()
+        let _ = r.proplist()
+        let corked = r.flag()
+        let _ = r.volumes()
+        for _ in 0..3u64 { let _ = r.flag() }
+        r.format()
+        if r.bad { break }
+        if client != us && !corked { out.push(source) }
+    }
+    out
+}
+
+fn Sound.default_of(s: Sound, what: What) -> Option<u64> {
+    let list = if what == .Output { s.sinks } else { s.inputs }
+    let name: str = if what == .Output { s.default_sink.clone() } else { s.default_source.clone() }
+    for i in 0..list.len() { if list[i].name == name { return .Some(i) } }
+    .None
+}
+
+fn Sound.playing(s: Sound) -> bool {
+    for t in s.streams { if !t.corked { return true } }
+    false
+}
+
+/// Which levels are to be read now: (what, id, the source to record, the one stream of it to hear).
+fn Sound.wanted(s: Sound) -> Vec<(What, u32, u32, u32)> {
+    let out: Vec<(What, u32, u32, u32)> = []
+    if !s.metering || s.raw < 0 { return out }
+    for t in s.streams {
+        if t.corked { continue }
+        for d in s.sinks { if d.id == t.sink { out.push((.Stream, t.id, d.monitor, t.id)) } }
+    }
+    if s.playing() && s.default_of(.Output) is .Some(i) { out.push((.Output, s.sinks[i].id, s.sinks[i].monitor, NONE_INDEX)) }
+    // the microphone is opened only while something else records from it: a meter never turns it on
+    if s.default_of(.Input) is .Some(i) && s.recorded.contains(s.inputs[i].id) {
+        out.push((.Input, s.inputs[i].id, s.inputs[i].id, NONE_INDEX))
+    }
+    out
+}
+
+/// Starts and ends the recordings the meters need.
+fn Sound.meter_streams(mut s: Sound) needs { std.sys.Net, std.os.Libc } {
+    let want = s.wanted()
+    let gone: Vec<u32> = []
+    for m in s.meters {
+        let kept = false
+        for w in want { if w.0 == m.what && w.1 == m.id && w.2 == m.source { kept = true } }
+        if !kept {
+            gone.push(m.channel)
+            if m.level != 0 { s.changed.levels = true }
+        }
+    }
+    for channel in gone {
+        s.meters.retain { m => m.channel != channel }
+        let o = s.command(DELETE_RECORD)
+        o.u32(channel)
+        s.send(o)
+    }
+    for w in want {
+        let have = false
+        for m in s.meters { if m.what == w.0 && m.id == w.1 && m.source == w.2 { have = true } }
+        for m in s.making { if m.1 == w.0 && m.2 == w.1 && m.3 == w.2 { have = true } }
+        if !have { s.record(w.0, w.1, w.2, w.3) }
+    }
+}
+
+/// A recording that gets the peaks only, RATE a second, and does not keep the output awake.
+fn Sound.record(mut s: Sound, what: What, id: u32, source: u32, stream: u32) needs { std.sys.Net, std.os.Libc } {
+    let o = s.command(CREATE_RECORD)
+    s.making.push((s.tag, what, id, source))
+    // one channel of 32-bit floats
+    o.spec(5u8, 1u8, RATE)
+    o.channels([0u8])
+    o.u32(source)
+    o.none()
+    o.u32(NONE_INDEX)
+    o.flag(false)
+    o.u32(4u32)
+    // as recorded: nothing of the format fixed or remapped, and it stays on its source
+    for no in [false, false, false, false, false, true, false] { o.flag(no) }
+    o.flag(true)
+    o.flag(false)
+    o.proplist([("media.name", "level")])
+    o.u32(stream)
+    o.flag(false)
+    o.flag(true)
+    o.flag(false)
+    o.byte(0u8)
+    o.volumes([FULL.to_u32()])
+    for _ in 0..5u64 { o.flag(false) }
+    s.send(o)
+}
+
+fn percent(volumes: [u32]) -> f32 {
+    let most: u32 = 0
+    for v in volumes { if v > most { most = v } }
+    most.to_f32() * 100.0 / FULL
+}
+
+fn Sound.level_of(s: Sound, what: What, id: u32) -> f32 {
+    for m in s.meters { if m.what == what && m.id == id { return m.level.to_f32() / 100.0 } }
+    0.0
+}
+
+/// The output and the input, when there are any, then every stream.
+pub fn Sound.sources(s: Sound) -> Vec<Source> {
+    let out: Vec<Source> = []
+    for what in [What.Output, What.Input] {
+        let .Some(i) = s.default_of(what) else { continue }
+        let d = if what == .Output { s.sinks[i].id } else { s.inputs[i].id }
+        let volume = if what == .Output { percent(s.sinks[i].volumes) } else { percent(s.inputs[i].volumes) }
+        let muted = if what == .Output { s.sinks[i].muted } else { s.inputs[i].muted }
+        let sounding = if what == .Output { s.playing() } else { s.recorded.contains(d) }
+        out.push(Source { what, id: d, name: if what == .Output { "Speakers" } else { "Microphone" }, pid: 0i32, volume, muted, sounding, level: s.level_of(what, d) })
+    }
+    for t in s.streams {
+        out.push(Source { what: .Stream, id: t.id, name: t.name.clone(), pid: t.pid, volume: percent(t.volumes), muted: t.muted, sounding: !t.corked, level: s.level_of(.Stream, t.id) })
+    }
+    out
+}
+
+/// Levels are read from now on, or no longer: none is read while nothing sounds.
+pub fn Sound.meter(mut s: Sound, on: bool) needs { std.sys.Net, std.os.Libc } {
+    s.metering = on
+    s.meter_streams()
+}
+
+/// Gives a source a volume, keeping the balance of its channels. The server says when it has it.
+pub fn Sound.set_volume(mut s: Sound, what: What, id: u32, to: f32) needs { std.sys.Net, std.os.Libc } {
+    let have: Vec<u32> = []
+    for t in s.streams { if what == .Stream && t.id == id { have = t.volumes.clone() } }
+    for d in s.sinks { if what == .Output && d.id == id { have = d.volumes.clone() } }
+    for d in s.inputs { if what == .Input && d.id == id { have = d.volumes.clone() } }
+    if have.is_empty() { return }
+    let most = percent(have)
+    let target = std.f32.round(std.f32.clamp(to, 0.0, 150.0) * FULL / 100.0)
+    let new: Vec<u32> = have.map { v => if most > 0.0 { std.f32.round(target * v.to_f32() * 100.0 / FULL / most).to_u32() } else { target.to_u32() } }
+    let o = s.command(if what == .Stream { PLAYING_VOLUME } else if what == .Output { SINK_VOLUME } else { SOURCE_VOLUME })
+    o.u32(id)
+    if what != .Stream { o.none() }
+    o.volumes(new)
+    s.send(o)
+}
+
+pub fn Sound.set_mute(mut s: Sound, what: What, id: u32, on: bool) needs { std.sys.Net, std.os.Libc } {
+    let o = s.command(if what == .Stream { PLAYING_MUTE } else if what == .Output { SINK_MUTE } else { SOURCE_MUTE })
+    o.u32(id)
+    if what != .Stream { o.none() }
+    o.flag(on)
+    s.send(o)
+}
