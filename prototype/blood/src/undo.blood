@@ -1,0 +1,440 @@
+/// Undo of everything done to the plane: reads the plane into the history's `State`s, makes a step of what one
+/// gesture or one action changed, puts a step back where it can be seen, and says whose Ctrl+Z it is while an
+/// app has the keys. The history's own logic is history.blood.
+///
+/// Steps are made in two places and nowhere else: round an action (`Page.act`) and round a held button (the
+/// window's loop). So what moves by itself (the view going to a new app, a thing turning, a spring) and what
+/// only the pointer passes over is never one.
+namespace desk.app
+
+/// The buttons a gesture is held by, and a key that does two things.
+const LEFT_HELD: u32 = 1
+const RIGHT_HELD: u32 = 2
+const KEY_HELD: u32 = 4
+/// Seconds what is put back takes to glide there, and a view that a hand had dragged away.
+const GLIDE: f32 = 0.25
+/// How long a size asked of an app counts as its size while it has not answered, ns. Past this what it has is
+/// what it is: it may refuse a size, or round it to its own steps.
+const ASKED_NS: u64 = 1000000000
+
+/// A size asked of an app, and when.
+@derive(Copy)
+struct Asked { w: i64, h: i64, at: u64 }
+
+/// Where an app or a thing is on its way from and to (`half` and `q` only for a thing).
+@derive(Copy)
+struct Pose { x: f32, y: f32, half: f32, q: [f32; 4] }
+
+@derive(Copy)
+struct Glide { id: u32, thing: bool, from: Pose, to: Pose, t: f32 }
+
+/// What was there when a gesture or an action began.
+struct Mark { states: Vec<desk.history.State>, settings: u64, apps: u64, last_id: u32 }
+
+/// The page's side of the history.
+struct Past {
+    history: desk.history.History = desk.history.History {}
+    /// The gesture under way, and what holds it.
+    mark: Option<Mark> = .None
+    held: u32 = 0
+    /// The last thing done was typed or clicked into an app.
+    in_app: bool = false
+    /// The pointer is in the window.
+    inside: bool = false
+    /// What is still on its way back to where it was.
+    glides: Vec<Glide> = []
+}
+
+/// The size an app's window is taken to have: what was just asked of it, else what it has.
+fn size_of(s: Slab, now: u64) -> (i64, i64) {
+    if s.asked is .Some(a) && now - a.at < ASKED_NS { (a.w, a.h) } else { (s.w, s.h) }
+}
+
+/// The plane as a step can change it.
+fn Page.shot(p: Page) -> Vec<desk.history.State> {
+    let here = p.here()
+    let filled: u32 = 0
+    let back = here
+    if p.plane.large is .Some(l) {
+        filled = l.id
+        back = l.before
+    }
+    let out: Vec<desk.history.State> = [.View(here), .Large { id: filled, back }]
+    let now = std.perf.now_ns()
+    for i in 0..p.plane.slabs.len() {
+        // the large one's own place and size are those it goes back to
+        if p.plane.large is .Some(l) && l.id == p.plane.slabs[i].id {
+            out.push(.Slab { id: l.id, x: l.x, y: l.y, w: l.w, h: l.h })
+            continue
+        }
+        let size = size_of(p.plane.slabs[i], now)
+        // resized from the left or the top, the other edge stays, whether the app has answered or not
+        let x = if p.plane.slabs[i].right is .Some(r) { r - size.0 } else { p.plane.slabs[i].x }
+        let y = if p.plane.slabs[i].bottom is .Some(b) { b - size.1 } else { p.plane.slabs[i].y }
+        out.push(.Slab { id: p.plane.slabs[i].id, x, y, w: size.0, h: size.1 })
+    }
+    for t in p.plane.things {
+        out.push(.Thing { id: t.id, x: t.x, y: t.y, half: t.half })
+        out.push(.Turned { id: t.id, by_hand: t.turns, q: t.turned })
+        out.push(.Shape { id: t.id, by_hand: t.picks, shape: t.chosen() })
+    }
+    out
+}
+
+fn Page.mark(mut p: Page) -> Mark {
+    p.land()
+    Mark { states: p.shot(), settings: p.settings.steps, apps: p.plane.slabs.len() + p.plane.things.len(), last_id: p.plane.last_id }
+}
+
+/// Makes a step of what changed since `mark`; `run`: what a later one has to be to join it. `glide`: the
+/// seconds back when the view did not move by itself. False when nothing was done.
+fn Page.note(mut p: Page, mark: Mark, run: str, glide: f32) -> bool {
+    let changes = desk.history.diff(mark.states, p.shot())
+    // the view following an app that came or went meanwhile is not something done
+    if mark.apps != p.plane.slabs.len() + p.plane.things.len() || mark.last_id != p.plane.last_id {
+        changes.retain { c => !(c.before is .View(_)) }
+    }
+    let settings: u64 = if p.settings.steps > mark.settings { p.settings.steps - mark.settings } else { 0u64 }
+    if changes.is_empty() && settings == 0 { return false }
+    let now = std.perf.now_ns()
+    let seconds = if p.v.camera.moving() { p.v.camera.dur } else { glide }
+    let cancelled = false
+    let kept = settings
+    // a run of one key on a setting is one step of the editor's too
+    if settings == 1 && p.past.history.joins(run, now) && p.past.history.last_settings() == 1 {
+        cancelled = !p.settings.join()
+        kept = 0
+    }
+    // another move ends the editor's run, so that it cannot join a step before this one
+    if settings == 0 { p.settings.break_run() }
+    p.past.history.add(desk.history.Step { changes, settings: kept, seconds, run: run.clone(), at: now }, cancelled)
+    p.past.in_app = false
+    true
+}
+
+/// Whether an action can be a step: not what starts or ends an app, the history's own, or what does nothing to
+/// the plane.
+fn records(verb: desk.act.Verb) -> bool {
+    match verb {
+        .AppStart | .ThingStart | .AppClose | .Undo | .Redo | .Quit | .Search | .Fullscreen | .FocusNext | .FocusSet => false
+        _ => true
+    }
+}
+
+/// What the next action has to be for both to be one step: the same move of the same thing. "" for those that
+/// are a step each.
+fn run_of(verb: desk.act.Verb, c: desk.act.Call) -> str {
+    match verb {
+        .ViewBack | .ViewPan | .Lean | .Turn | .Zoom | .ThingTurn | .ThingSize | .Night | .Accent | .Motion | .Glass | .Velvet | .SettingSet => {
+            "${c.name} ${c.text("thing") ?? ""} ${c.text("id") ?? ""} ${c.text("name") ?? ""}"
+        }
+        _ => ""
+    }
+}
+
+/// Does a checked call, and makes a step of what it changed, unless a gesture is under way: that one is a step
+/// as a whole.
+fn Page.recorded(mut p: Page, verb: desk.act.Verb, c: desk.act.Call) -> desk.act.Answer needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    if p.past.mark.is_some() || !records(verb) { return p.perform(verb, c) }
+    let run = run_of(verb, c)
+    let mark = p.mark()
+    let answer = p.perform(verb, c)
+    if p.note(mark, run, 0.0) { answer.undoable = true }
+    answer
+}
+
+/// A button (or a key that does two things) went down: until it is let go of, all is one step.
+fn Page.hold(mut p: Page, by: u32) {
+    if p.past.held == 0 { p.past.mark = .Some(p.mark()) }
+    p.past.held = p.past.held | by
+}
+
+fn Page.let_go(mut p: Page, by: u32) {
+    if p.past.held & by == 0 { return }
+    p.past.held = p.past.held ^ by
+    if p.past.held != 0 { return }
+    if std.mem.take(mut p.past.mark) is .Some(m) { let _ = p.note(m, "", GLIDE) }
+}
+
+/// The steps the settings have already (from the command line) are the history's first.
+fn Page.seed_history(mut p: Page) {
+    let depth = p.settings.depth()
+    for _ in 0..depth.0 { p.past.history.add(desk.history.Step { settings: 1 }, false) }
+    for _ in 0..depth.1 { p.past.history.keep(false, desk.history.Step { settings: 1 }) }
+}
+
+/// An event of the window, before anything is done with it.
+fn Page.before_event(mut p: Page, ev: desk.ffi.Event) {
+    let kind = ev.kind
+    if kind == desk.ffi.LEAVE { p.past.inside = false }
+    if kind == desk.ffi.MOTION || kind == desk.ffi.DOWN || kind == desk.ffi.RIGHT_DOWN { p.past.inside = true }
+    if kind == desk.ffi.DOWN { p.hold(LEFT_HELD) }
+    if kind == desk.ffi.RIGHT_DOWN { p.hold(RIGHT_HELD) }
+}
+
+/// And after: a button let go of ends its gesture.
+fn Page.after_event(mut p: Page, ev: desk.ffi.Event) {
+    let kind = ev.kind
+    if kind == desk.ffi.UP { p.let_go(LEFT_HELD) }
+    if kind == desk.ffi.RIGHT_UP { p.let_go(RIGHT_HELD) }
+}
+
+/// What apps asked of their windows: a step when the person has just done something in an app (its own
+/// maximize key), not one it asks by itself.
+fn Page.apps_asked(mut p: Page) needs { host.wire.Wire, host.wire.Server } {
+    if p.plane.asked.is_empty() || p.past.mark.is_some() || !p.past.in_app {
+        p.app_requests()
+        return
+    }
+    let mark = p.mark()
+    p.app_requests()
+    let _ = p.note(mark, "", 0.0)
+}
+
+/// A key went to an app. A modifier alone types nothing.
+fn Page.typed_into_app(mut p: Page, key: u32) {
+    // Shift_L to Hyper_R, ISO_Level3_Shift, Num_Lock
+    if (key >= 65505 && key <= 65518) || key == 65027 || key == 65407 { return }
+    p.past.in_app = true
+}
+
+/// Whether the pointer is over bare ground: no app, thing or part under it.
+fn Page.over_ground(p: Page) -> bool {
+    if !p.past.inside { return false }
+    let x = p.v.at[0]
+    let y = p.v.at[1]
+    let ground = match p.under(x, y) {
+        .Ground => true
+        .Slab { .. } => false
+    }
+    let no_thing = match p.touch(x, y) {
+        .None => true
+        _ => false
+    }
+    ground && no_thing && p.hit(x, y) == 0
+}
+
+/// Whether this key, while an app has the keys, is the plane's all the same: Ctrl+Z or Ctrl+Shift+Z with the
+/// pointer over bare ground, when the last thing done was done to the plane.
+fn Page.plane_takes(p: Page, key: u32, mods: u32) -> bool {
+    (key == 122 || key == 90) && mods & desk.ffi.CTRL != 0 && mods & desk.ffi.SUPER == 0 && !p.past.in_app && !p.past.history.is_empty() && p.over_ground()
+}
+
+/// `undo`, or with `again` `redo`: the last step that has something left to do, shown where it can be seen.
+fn Page.step_back(mut p: Page, again: bool) -> desk.act.Answer needs { host.wire.Wire, host.wire.Server, std.sys.Fs } {
+    // in the middle of a gesture: what it did so far is a step of its own
+    let held = p.past.held != 0
+    if std.mem.take(mut p.past.mark) is .Some(m) { let _ = p.note(m, "", GLIDE) }
+    p.land()
+    let answer = desk.act.no(if again { "there is nothing to do again" } else { "there is nothing to undo" })
+    while true {
+        let taken = p.past.history.take(again)
+        let .Some(step) = move taken else { break }
+        let targets = desk.history.targets(step.changes, p.shot(), again)
+        let there = if again { p.settings.can_redo() } else { p.settings.can_undo() }
+        let settings: u64 = if there { step.settings } else { 0u64 }
+        if targets.is_empty() && settings == 0 { continue }
+        for _ in 0..settings { p.undo(again) }
+        p.put_back(targets, step.seconds)
+        p.past.history.keep(again, move step)
+        p.past.in_app = false
+        answer = desk.act.done()
+        // the one takes back the other
+        answer.undoable = true
+        break
+    }
+    if held { p.past.mark = .Some(p.mark()) }
+    answer
+}
+
+/// Sets the plane as `targets` say, the view last; what is put back out of sight is gone to.
+fn Page.put_back(mut p: Page, targets: [desk.history.State], seconds: f32) needs { host.wire.Wire, host.wire.Server } {
+    for t in targets {
+        if t is .Large { id, back } { p.fill_with(id, back) }
+    }
+    let shown: Option<(u32, f32, f32)> = .None
+    let view: Option<desk.trail.Stop> = .None
+    for t in targets {
+        match t {
+            .Slab { id, x, y, w, h } => {
+                p.put_slab(id, x, y, w, h)
+                if shown is .None { shown = .Some((id, (x + w / 2).to_f32(), (y + h / 2).to_f32())) }
+            }
+            .Thing { id, x, y, half } => {
+                p.put_thing(id, x, y, half)
+                if shown is .None { shown = .Some((id, x, y)) }
+            }
+            .Turned { id, q, .. } => {
+                p.put_turned(id, q)
+                if shown is .None && p.plane.thing_index(id) is .Some(i) { shown = .Some((id, p.plane.things[i].x, p.plane.things[i].y)) }
+            }
+            .Shape { id, shape, .. } => {
+                p.put_shape(id, shape)
+                if shown is .None && p.plane.thing_index(id) is .Some(i) { shown = .Some((id, p.plane.things[i].x, p.plane.things[i].y)) }
+            }
+            .View(stop) => { view = .Some(stop) }
+            .Large { .. } => {}
+        }
+    }
+    if view is .Some(stop) {
+        p.put_view(stop, seconds)
+    } else if shown is .Some(at) {
+        p.show_put(at.0, at.1, at.2)
+    }
+}
+
+/// The app `id` fills the view again, or with 0 none does; `back` is the view that putting it back goes to.
+fn Page.fill_with(mut p: Page, id: u32, back: desk.trail.Stop) needs { host.wire.Wire, host.wire.Server } {
+    if id == 0 {
+        let _ = p.restore_large(false)
+        return
+    }
+    let .Some(i) = p.plane.slab_index(id) else { return }
+    if p.plane.slabs[i].win == 0 || p.plane.slabs[i].phase is .Ended { .. } { return }
+    p.enlarge(i, Filled { maximized: true, fullscreen: false })
+    if p.plane.large is .Some(l) { p.plane.large = .Some(Large { before: back, ..l }) }
+}
+
+/// Puts slab `id` at this place and asks its app for this size; to the free place nearest to it when something
+/// has come to be there.
+fn Page.put_slab(mut p: Page, id: u32, x: i64, y: i64, w: i64, h: i64) needs { host.wire.Wire, host.wire.Server } {
+    if p.plane.is_large(id) { let _ = p.restore_large(false) }
+    let .Some(i) = p.plane.slab_index(id) else { return }
+    let now = std.perf.now_ns()
+    let size = size_of(p.plane.slabs[i], now)
+    if (w != size.0 || h != size.1) && p.plane.slabs[i].win != 0 {
+        // asked once: what the app makes of it is its own
+        p.plane.slabs[i].asked = .Some(Asked { w, h, at: now })
+        p.plane.command(.Resize { win: p.plane.slabs[i].win, w: w.to_u32(), h: h.to_u32() })
+    }
+    p.plane.slabs[i].near = .None
+    p.plane.slabs[i].right = .None
+    p.plane.slabs[i].bottom = .None
+    let to: (i64, i64) = (x, y)
+    if p.plane.overlaps(id, x, y, w, h, p.footprint()) {
+        to = p.plane.free_for(id, w, h, [(x + w / 2).to_f32(), (y + h / 2).to_f32()], p.footprint(), 1.0, 0)
+    }
+    let none: [f32; 4] = [0.0, 0.0, 0.0, 1.0]
+    let from = Pose { x: p.plane.slabs[i].x.to_f32(), y: p.plane.slabs[i].y.to_f32(), half: 0.0, q: none }
+    p.glide(id, false, from, Pose { x: to.0.to_f32(), y: to.1.to_f32(), half: 0.0, q: none })
+}
+
+fn Page.pose_of(p: Page, i: u64) -> Pose {
+    let t = p.plane.things[i]
+    Pose { x: t.x, y: t.y, half: t.half, q: t.turned }
+}
+
+/// Where thing `id` is going, if it is on its way, else where it is.
+fn Page.headed(p: Page, i: u64) -> Pose {
+    for g in p.past.glides { if g.thing && g.id == p.plane.things[i].id { return g.to } }
+    p.pose_of(i)
+}
+
+fn Page.put_thing(mut p: Page, id: u32, x: f32, y: f32, half: f32) {
+    let .Some(i) = p.plane.thing_index(id) else { return }
+    let want: [f32; 2] = [x, y]
+    let at = want
+    if !desk.place.clear(p.plane.taken(p.footprint(), id), desk.geom.round(x, y, FOOT * half), 0.0) { at = p.free_for_thing(id, half, want, 1.0, 0.0) }
+    let to = p.headed(i)
+    p.glide(id, true, p.pose_of(i), Pose { x: at[0], y: at[1], half, q: to.q })
+}
+
+fn Page.put_turned(mut p: Page, id: u32, q: [f32; 4]) {
+    let .Some(i) = p.plane.thing_index(id) else { return }
+    p.plane.things[i].spin = [0.0, 0.0, 0.0]
+    let to = p.headed(i)
+    p.glide(id, true, p.pose_of(i), Pose { x: to.x, y: to.y, half: to.half, q })
+}
+
+fn Page.put_shape(mut p: Page, id: u32, shape: u32) {
+    let .Some(i) = p.plane.thing_index(id) else { return }
+    p.plane.things[i].change(shape)
+    p.plane.things[i].held = 0.0
+    if !p.things_move() {
+        p.plane.things[i].from = shape
+        p.plane.things[i].morph = 1.0
+    }
+    p.things_old = true
+}
+
+fn Page.put_view(mut p: Page, stop: desk.trail.Stop, seconds: f32) needs { host.wire.Wire, host.wire.Server } {
+    let turns_page = stop.board != p.v.board
+    if turns_page { p.show(stop.board) }
+    p.aim = .Nothing
+    p.go(p.view_of(stop), if turns_page { 0.0 } else { seconds })
+    if stop.keys != p.v.hands.keys {
+        if p.plane.slab_index(stop.keys).is_some() && !stop.board { p.give_keys(stop.keys) } else { p.take_keys() }
+    }
+}
+
+/// Goes to what was put back at `x y` when it cannot be seen there. No step of its own.
+fn Page.show_put(mut p: Page, id: u32, x: f32, y: f32) needs { host.wire.Wire, host.wire.Server } {
+    if p.v.board { p.show(false) }
+    // an app that fills the view covers what it lies on
+    if p.plane.thing_index(id) is .Some(_) { let _ = p.restore_large(false) } else { p.uncover(id) }
+    if p.plane.is_large(id) { return }
+    let w = p.v.w.to_f32()
+    let h = p.v.h.to_f32()
+    let on = desk.geom.project([x, y, 0.0], w, h, p.v.camera.to)
+    if on.0 >= 0.0 && on.0 <= w && on.1 >= 0.0 && on.1 <= h { return }
+    let pan_x = std.f32.round(x - (p.v.w / 2).to_f32())
+    let pan_y = std.f32.round(y - (p.v.h / 2).to_f32())
+    p.aim = .Nothing
+    p.go(desk.geom.View { pan_x, pan_y, ..p.v.camera.to }, FLIGHT)
+}
+
+/// Sets an app or a thing as `at` says.
+fn Page.pose(mut p: Page, id: u32, thing: bool, at: Pose) {
+    if thing {
+        let .Some(i) = p.plane.thing_index(id) else { return }
+        p.plane.things[i].x = at.x
+        p.plane.things[i].y = at.y
+        p.plane.things[i].half = at.half
+        p.plane.things[i].turned = at.q
+        p.things_old = true
+        return
+    }
+    let .Some(i) = p.plane.slab_index(id) else { return }
+    p.plane.slabs[i].x = std.f32.round(at.x).to_i64()
+    p.plane.slabs[i].y = std.f32.round(at.y).to_i64()
+    p.slabs_moved()
+}
+
+/// Glides an app or a thing to `to`; with reduced motion it is there at once.
+fn Page.glide(mut p: Page, id: u32, thing: bool, from: Pose, to: Pose) {
+    p.past.glides.retain { g => g.id != id }
+    if p.anim.reduced {
+        p.pose(id, thing, to)
+        return
+    }
+    p.past.glides.push(Glide { id, thing, from, to, t: 0.0 })
+    // a first picture, and the layout for a change of size
+    p.pose(id, thing, from)
+}
+
+fn between(a: f32, b: f32, e: f32) -> f32 { a + (b - a) * e }
+
+/// Moves what glides on by `dt` seconds.
+fn Page.step_glides(mut p: Page, dt: f32) {
+    if p.past.glides.is_empty() { return }
+    for i in 0..p.past.glides.len() {
+        p.past.glides[i].t = std.f32.min(p.past.glides[i].t + dt / GLIDE, 1.0)
+        let g = p.past.glides[i]
+        let e = g.t * g.t * (3.0 - 2.0 * g.t)
+        // the shorter way round between the two turns
+        let dot = g.from.q[0] * g.to.q[0] + g.from.q[1] * g.to.q[1] + g.from.q[2] * g.to.q[2] + g.from.q[3] * g.to.q[3]
+        let sign: f32 = if dot < 0.0 { -1.0 } else { 1.0 }
+        let q: [f32; 4] = [0.0; 4]
+        for k in 0..4u64 { q[k] = between(g.from.q[k] * sign, g.to.q[k], e) }
+        let n = std.f32.max(std.f32.sqrt(q[0] * q[0] + q[1] * q[1] + q[2] * q[2] + q[3] * q[3]), 0.000001)
+        for k in 0..4u64 { q[k] /= n }
+        let at = if g.t >= 1.0 { g.to } else { Pose { x: between(g.from.x, g.to.x, e), y: between(g.from.y, g.to.y, e), half: between(g.from.half, g.to.half, e), q } }
+        p.pose(g.id, g.thing, at)
+    }
+    p.past.glides.retain { g => g.t < 1.0 }
+}
+
+/// What glides is where it goes, now.
+fn Page.land(mut p: Page) {
+    for g in std.mem.take(mut p.past.glides) { p.pose(g.id, g.thing, g.to) }
+}
