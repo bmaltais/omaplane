@@ -8,10 +8,20 @@
 #include "gpu.h"
 
 enum { GLOBALS, ELEMS, INKS, CURVES, BANDS, SURFS, CELLS, NEAR, COVERS, VERTS, INDEX, BUFFERS };
-static const uint64_t CAP[BUFFERS] = {
+static uint64_t CAP[BUFFERS] = {
     54 * 16, 2048 * 48, 32768 * 128, 16, 16, 8 * 144, (1 << 14) * 8, (1 << 18) * 4, 255 * 32,
     (1 << 20) * 32, (1 << 23) * 4,
 };
+
+/* room for the speed test's many desks */
+static void more_room(void) {
+    CAP[ELEMS] = 4096 * 48;
+    CAP[SURFS] = 32 * 144;
+    CAP[CELLS] = (1 << 18) * 8;
+    CAP[NEAR] = (1 << 22) * 4;
+    CAP[VERTS] = (uint64_t)(1 << 22) * 32;
+    CAP[INDEX] = (uint64_t)(1 << 24) * 4;
+}
 static const WGPUBufferUsage USE[BUFFERS] = {
     WGPUBufferUsage_Uniform, WGPUBufferUsage_Storage, WGPUBufferUsage_Storage, WGPUBufferUsage_Storage,
     WGPUBufferUsage_Storage, WGPUBufferUsage_Storage, WGPUBufferUsage_Storage, WGPUBufferUsage_Storage,
@@ -31,6 +41,9 @@ struct OmpGpu {
     WGPUTextureView msaa_view, depth_view, off_view;
     WGPUTextureFormat format;
     uint32_t w, h, n_index, n_ink;
+    WGPUQuerySet queries;
+    WGPUBuffer resolve, times;
+    uint32_t timing;
 };
 
 static WGPUStringView sv(const char *s) { return (WGPUStringView){s, strlen(s)}; }
@@ -159,7 +172,8 @@ static WGPURenderPipeline pipeline(OmpGpu *g, WGPUPipelineLayout layout, WGPUSha
 
 uint64_t omp_gpu_open(const uint8_t *common, size_t common_n, const uint8_t *surface, size_t surface_n,
                       const uint8_t *slug, size_t slug_n, const uint8_t *ink, size_t ink_n,
-                      uint64_t wl_display, uint64_t wl_surface, uint32_t w, uint32_t h) {
+                      uint64_t wl_display, uint64_t wl_surface, uint32_t w, uint32_t h, uint32_t room) {
+    if (room) more_room();
     OmpGpu *g = calloc(1, sizeof *g);
     g->w = w, g->h = h;
     g->format = WGPUTextureFormat_RGBA8Unorm;
@@ -191,6 +205,11 @@ uint64_t omp_gpu_open(const uint8_t *common, size_t common_n, const uint8_t *sur
 
     WGPUDeviceDescriptor dd = WGPU_DEVICE_DESCRIPTOR_INIT;
     dd.uncapturedErrorCallbackInfo.callback = on_error;
+    static const WGPUFeatureName timestamps = WGPUFeatureName_TimestampQuery;
+    if (wgpuAdapterHasFeature(g->adapter, timestamps)) {
+        dd.requiredFeatureCount = 1;
+        dd.requiredFeatures = &timestamps;
+    }
     WGPURequestDeviceCallbackInfo dci = {.mode = WGPUCallbackMode_AllowProcessEvents,
                                          .callback = on_device,
                                          .userdata1 = &g->device};
@@ -347,6 +366,13 @@ uint32_t omp_gpu_draw(uint64_t h, float r, float gr, float b) {
     pd.colorAttachmentCount = 1;
     pd.colorAttachments = &c;
     pd.depthStencilAttachment = &d;
+    WGPUPassTimestampWrites tw = WGPU_PASS_TIMESTAMP_WRITES_INIT;
+    if (g->timing) {
+        tw.querySet = g->queries;
+        tw.beginningOfPassWriteIndex = 0;
+        tw.endOfPassWriteIndex = 1;
+        pd.timestampWrites = &tw;
+    }
     WGPURenderPassEncoder p = wgpuCommandEncoderBeginRenderPass(e, &pd);
     wgpuRenderPassEncoderSetBindGroup(p, 0, g->bind, 0, NULL);
     wgpuRenderPassEncoderSetPipeline(p, g->solid);
@@ -357,7 +383,11 @@ uint32_t omp_gpu_draw(uint64_t h, float r, float gr, float b) {
     wgpuRenderPassEncoderDraw(p, 6, g->n_ink, 0, 0);
     wgpuRenderPassEncoderEnd(p);
     wgpuRenderPassEncoderRelease(p);
-    if (!g->surface) {
+    if (g->timing) {
+        wgpuCommandEncoderResolveQuerySet(e, g->queries, 0, 2, g->resolve, 0);
+        wgpuCommandEncoderCopyBufferToBuffer(e, g->resolve, 0, g->times, 0, 16);
+    }
+    if (!g->surface && !g->timing) {
         WGPUTexelCopyTextureInfo from = WGPU_TEXEL_COPY_TEXTURE_INFO_INIT;
         from.texture = g->off;
         WGPUTexelCopyBufferInfo to = WGPU_TEXEL_COPY_BUFFER_INFO_INIT;
@@ -378,6 +408,37 @@ uint32_t omp_gpu_draw(uint64_t h, float r, float gr, float b) {
         wgpuDevicePoll(g->device, 0, NULL);
     }
     return 1;
+}
+
+void omp_gpu_timing(uint64_t h, uint32_t on) {
+    OmpGpu *g = G(h);
+    g->timing = on;
+    if (!on || g->queries) return;
+    WGPUQuerySetDescriptor q = WGPU_QUERY_SET_DESCRIPTOR_INIT;
+    q.type = WGPUQueryType_Timestamp;
+    q.count = 2;
+    g->queries = wgpuDeviceCreateQuerySet(g->device, &q);
+    WGPUBufferDescriptor b = WGPU_BUFFER_DESCRIPTOR_INIT;
+    b.size = 16;
+    b.usage = WGPUBufferUsage_QueryResolve | WGPUBufferUsage_CopySrc;
+    g->resolve = wgpuDeviceCreateBuffer(g->device, &b);
+    b.usage = WGPUBufferUsage_CopyDst | WGPUBufferUsage_MapRead;
+    g->times = wgpuDeviceCreateBuffer(g->device, &b);
+}
+
+uint64_t omp_gpu_time(uint64_t h) {
+    OmpGpu *g = G(h);
+    int done = 0;
+    WGPUBufferMapCallbackInfo ci = {.mode = WGPUCallbackMode_AllowProcessEvents, .callback = on_map, .userdata1 = &done};
+    wgpuBufferMapAsync(g->times, WGPUMapMode_Read, 0, 16, ci);
+    while (!done) {
+        wgpuDevicePoll(g->device, 1, NULL);
+        wgpuInstanceProcessEvents(g->instance);
+    }
+    const uint64_t *t = wgpuBufferGetConstMappedRange(g->times, 0, 16);
+    uint64_t ns = (uint64_t)((double)(t[1] > t[0] ? t[1] - t[0] : 0) * wgpuQueueGetTimestampPeriod(g->queue));
+    wgpuBufferUnmap(g->times);
+    return ns;
 }
 
 void omp_gpu_read(uint64_t h, uint8_t *rgba, size_t n) {

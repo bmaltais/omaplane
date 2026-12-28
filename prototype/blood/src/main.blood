@@ -5,10 +5,10 @@
 /// prints "frame N".
 namespace desk.app
 
-struct Opts { values: str, night: bool, shot: str, mask: str, stats: bool }
+struct Opts { values: str, night: bool, shot: str, mask: str, stats: bool, speed: str }
 
 fn options(args: [str]) -> Opts {
-    let o = Opts { values: "../values", night: false, shot: "", mask: "", stats: false }
+    let o = Opts { values: "../values", night: false, shot: "", mask: "", stats: false, speed: "" }
     loop (i: u64 = 0) {
         if i >= args.len() { break }
         let a: str = args[i]
@@ -25,6 +25,8 @@ fn options(args: [str]) -> Opts {
             o.shot = next
         } else if a == "--mask" {
             o.mask = next
+        } else if a == "--speed" {
+            o.speed = next
         }
         continue(i + 2)
     }
@@ -45,27 +47,36 @@ struct Page {
     globals_old: bool
 }
 
-/// Builds and sends what is out of date.
-fn Page.send(mut p: Page, g: u64) needs { desk.ffi.Gpu } {
+/// The layers a picture was built anew: what has to be sent.
+@derive(Copy)
+struct Built { solid: bool, ink: bool, globals: bool }
+
+/// Builds what is out of date.
+fn Page.build(mut p: Page) -> Built {
     let w = p.w.to_f32()
     let h = p.h.to_f32()
-    if p.solid_old {
-        p.scene.solid(p.look, p.state, w, h)
+    let built = Built { solid: p.solid_old, ink: p.solid_old || p.ink_old, globals: p.globals_old }
+    if built.solid { p.scene.solid(p.look, p.state, w, h) }
+    if built.ink { p.scene.ink(p.look, p.state, p.night) }
+    if built.globals { desk.palette.globals(mut p.globals, p.look, p.night, w, h, p.scene.sheets.len()) }
+    p.solid_old = false
+    p.ink_old = false
+    p.globals_old = false
+    built
+}
+
+fn Page.upload(p: Page, g: u64, built: Built) needs { desk.ffi.Gpu } {
+    if built.solid {
         desk.ffi.Gpu.mesh(g, p.scene.mesh.verts, p.scene.mesh.index)
         desk.ffi.Gpu.shade(g, p.scene.elems, p.scene.surfs, p.scene.cells, p.scene.near, p.scene.covers)
-        p.solid_old = false
-        p.ink_old = true
     }
-    if p.ink_old {
-        p.scene.ink(p.look, p.state, p.night)
-        desk.ffi.Gpu.ink(g, p.scene.inks)
-        p.ink_old = false
-    }
-    if p.globals_old {
-        desk.palette.globals(mut p.globals, p.look, p.night, w, h, p.scene.sheets.len())
-        desk.ffi.Gpu.globals(g, p.globals)
-        p.globals_old = false
-    }
+    if built.ink { desk.ffi.Gpu.ink(g, p.scene.inks) }
+    if built.globals { desk.ffi.Gpu.globals(g, p.globals) }
+}
+
+fn Page.send(mut p: Page, g: u64) needs { desk.ffi.Gpu } {
+    let built = p.build()
+    p.upload(g, built)
 }
 
 fn Page.draw(mut p: Page, g: u64) -> bool needs { desk.ffi.Gpu } {
@@ -88,7 +99,7 @@ fn mask(p: Page) -> str {
         let corners: [(f32, f32); 4] = [(x0, y0), (x0 + wide, y0), (x0 + wide, y1), (x0, y1)]
         out.push("polygon")
         for c in corners {
-            let q = desk.geom.project(surface.world([c.0, c.1, t.on.z]), w, h)
+            let q = desk.geom.project(surface.world([c.0, c.1, t.on.z]), w, h, 1.0)
             let px = q.0.to_i64()
             let py = q.1.to_i64()
             out.push(" $px,$py")
@@ -99,7 +110,7 @@ fn mask(p: Page) -> str {
 }
 
 fn shot(mut p: Page, o: Opts, common: [u8], surface: [u8], slug: [u8], ink: [u8]) needs { desk.ffi.Gpu, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError, image.Error } {
-    let g = desk.ffi.Gpu.open(common, surface, slug, ink, 0, 0, p.w, p.h)
+    let g = desk.ffi.Gpu.open(common, surface, slug, ink, 0, 0, p.w, p.h, 0)
     if g == 0 {
         std.sys.Stdio.eprintln("no graphics device")
         return
@@ -135,7 +146,7 @@ pub fn main() -> u8 needs { std.sys.Host } {
     }
 }
 
-fn run() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, desk.ffi.Gpu, desk.ffi.Win } fails { std.sys.IoError, std.Malformed, image.Error } {
+fn run() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, desk.ffi.Gpu, desk.ffi.Win } fails { std.sys.IoError, std.Malformed, std.Overflow, image.Error } {
     let o = options(std.os.args())
     let values = o.values
     let common = std.sys.Fs.read("$values/src/common.wgsl")?
@@ -147,7 +158,9 @@ fn run() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, desk.ffi.Gpu, desk.ffi.
         look, scene: desk.scene.Scene.new(), globals: Vec.with_capacity(desk.palette.WORDS), state: desk.scene.State.new()
         night: o.night, w: 1920, h: 1080, solid_old: true, ink_old: true, globals_old: true
     }
-    if o.shot.is_empty() {
+    if !o.speed.is_empty() {
+        speed(mut p, o, common.view_of(), surface.view_of(), slug.view_of(), ink.view_of())?
+    } else if o.shot.is_empty() {
         live(mut p, common.view_of(), surface.view_of(), slug.view_of(), ink.view_of())?
     } else {
         shot(mut p, o, common.view_of(), surface.view_of(), slug.view_of(), ink.view_of())?

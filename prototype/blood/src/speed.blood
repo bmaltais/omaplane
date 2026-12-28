@@ -1,0 +1,97 @@
+/// The speed test (tools/speed.sh): the desk offscreen, one dial turned by the same input handlers the window
+/// uses, every frame timed. `--speed CASE,FRAMES,WARMUP,TIMES`, with `--shot` for a picture of a still state.
+///   dial:   only what the turn changed is rebuilt (the design)
+///   all:    the same turn, everything rebuilt and sent (what the Rust does)
+///   desksN: as all, with N desks
+///   dialsN: as dial, with N desks
+namespace desk.app
+
+/// The pointer's circle round the dial, px on the plane of its top.
+const ROUND: f32 = 18.0
+
+/// Where on the window the pointer is at step `i`: round dial 1, a twentieth of a radian a step, to and fro.
+fn Page.pointer(p: Page, i: u64) -> (f32, f32) {
+    let phase = i % 48
+    let step = if phase < 24 { phase } else { 48 - phase }
+    let a = 0.05 * step.to_f32()
+    match p.scene.dial_point(desk.scene.DIAL + 1, a, ROUND, p.w.to_f32(), p.h.to_f32()) {
+        .Some(at) => at
+        .None => {
+            assert false
+            (0.0, 0.0)
+        }
+    }
+}
+
+fn speed(mut p: Page, o: Opts, common: [u8], surface: [u8], slug: [u8], ink: [u8]) needs { desk.ffi.Gpu, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.Overflow, image.Error } {
+    let parts = o.speed.split(",")
+    assert parts.len() == 4
+    let case: str = parts[0].clone()
+    let frames = std.num.parse_u64(parts[1])?
+    let warm = std.num.parse_u64(parts[2])?
+    let all = case == "all" || case.starts_with("desks")
+    if case.starts_with("desks") { p.scene.desks = std.num.parse_u64(case[5..case.len()])? }
+    if case.starts_with("dials") { p.scene.desks = std.num.parse_u64(case[5..case.len()])? }
+    let room: u32 = if p.scene.desks > 1 { 1 } else { 0 }
+    let g = desk.ffi.Gpu.open(common, surface, slug, ink, 0, 0, p.w, p.h, room)
+    if g == 0 {
+        std.sys.Stdio.eprintln("no graphics device")
+        return
+    }
+    desk.ffi.Gpu.timing(g, 1)
+    p.draw(g)
+    desk.ffi.Gpu.time(g)
+
+    let turn: Option<Turn> = .None
+    let at = p.pointer(0)
+    p.moved(at.0, at.1, mut turn)
+    p.press(at.0, at.1, mut turn)
+    let times: Vec<u64> = Vec.with_capacity(frames * 4)
+    for i in 0..warm + frames {
+        let to = p.pointer(i)
+        let t0 = std.perf.now_ns()
+        let was = p.state
+        p.moved(to.0, to.1, mut turn)
+        p.changed(was)
+        if all {
+            p.solid_old = true
+            p.globals_old = true
+        }
+        let t1 = std.perf.now_ns()
+        let built = p.build()
+        let t2 = std.perf.now_ns()
+        p.upload(g, built)
+        let c = desk.palette.canvas(p.night)
+        desk.ffi.Gpu.draw(g, c[0], c[1], c[2])
+        let t3 = std.perf.now_ns()
+        let gpu = desk.ffi.Gpu.time(g)
+        if i >= warm {
+            times.push(t1 - t0)
+            times.push(t2 - t1)
+            times.push(t3 - t2)
+            times.push(gpu)
+        }
+    }
+    let out: str = ""
+    for f in 0..frames {
+        out.push("${times[f * 4]} ${times[f * 4 + 1]} ${times[f * 4 + 2]} ${times[f * 4 + 3]}\n")
+    }
+    std.sys.write_text(parts[3].clone(), out)?
+
+    if !o.shot.is_empty() {
+        // the same still state in both
+        let still = p.pointer(12)
+        let was = p.state
+        p.moved(still.0, still.1, mut turn)
+        p.changed(was)
+        desk.ffi.Gpu.timing(g, 0)
+        p.draw(g)
+        let rgba: Vec<u8> = Vec.filled(p.w.to_u64() * p.h.to_u64() * 4, 0u8)
+        desk.ffi.Gpu.read(g, mut rgba)
+        let picture = image.Image { w: p.w, h: p.h, pixels: rgba }
+        std.sys.Fs.write(o.shot.clone(), image.png.encode(picture)?)?
+        let line = "blood: ${p.scene.inks.len()} quads, ${p.scene.mesh.verts.len()} vertices, ${p.scene.elems.len()} elements, value ${p.state.volume[1]}"
+        std.sys.Stdio.eprintln(line)
+    }
+    desk.ffi.Gpu.close(g)
+}

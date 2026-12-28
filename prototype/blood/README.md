@@ -36,6 +36,7 @@ build/desk --shot desk.png [--night] [--mask text.txt] [--stats]   # offscreen
 tools/headless.sh build/desk                                       # the window, in a hidden sway only
 RUST=/path/to/values-proto tools/compare.sh                        # against the Rust pictures
 RUST=/path/to/values-proto tools/alive.sh                          # drag, night, redraw at rest
+tools/speed.sh                                                     # Rust against Blood, two to four minutes
 ```
 
 In the window: drag a dial, `N` night, `Q` close. Each picture handed to the screen prints `frame N`.
@@ -49,5 +50,6 @@ In the window: drag a dial, `N` night, `Q` close. Each picture handed to the scr
 | `src/scene.blood` | the solid layer: mesh, elements, tiles, hit areas, and where ink goes |
 | `src/ink.blood` | the ink layer: painted shapes; text placed, not drawn |
 | `src/main.blood`, `live.blood` | pictures; the window and its input |
+| `src/speed.blood`, `../values/src/bench.rs` | the speed test's frame loop, the same in both (`tools/speed.py` runs them) |
 | `src/gpu.blood` → `c/gpu.h` | the only way to the graphics card (`c/gpu_wgpu.c`) |
 | `c/window_wayland.c` | xdg toplevel, pointer, keys (`c/gen`: `wayland-scanner` output) |
