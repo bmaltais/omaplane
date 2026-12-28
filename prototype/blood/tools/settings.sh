@@ -5,7 +5,8 @@
 # tools/compare.sh's measure. Offscreen only. Pictures go to build/settings.
 #   tools/settings.sh
 # REF_COMMIT (ff3a81a): the Rust whose settings are the reference. RUST: a built values-proto that draws what
-# this folder draws, for the pictures; without it ../values is built into build/rust-here.
+# this folder draws, for the pictures; without it the one built in ../values, else ../values is built into
+# build/rust-here.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 start=$SECONDS
@@ -33,6 +34,7 @@ tools/build.sh >"$tmp/build.log" 2>&1 || { cat "$tmp/build.log"; exit 1; }
 ) &
 oracle_job=$!
 rust=${RUST:-}
+[ -n "$rust" ] || [ ! -x ../values/target/release/values-proto ] || rust=$PWD/../values/target/release/values-proto
 if [ -z "$rust" ]; then
   CARGO_TARGET_DIR=$PWD/build/rust-here/target nice cargo build --release --offline --manifest-path ../values/Cargo.toml --bin values-proto >"$tmp/cargo.log" 2>&1 \
     || { cat "$tmp/cargo.log"; exit 1; }
