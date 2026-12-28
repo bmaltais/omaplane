@@ -67,7 +67,7 @@ fn tiles(frame: &Frame, set: &Set, win: (f32, f32)) -> Tiles {
                 let reach = match e.id[0] {
                     1 => e.rz[3].max(0.0) + 2.0,
                     5 => 80.0,
-                    6 => 8.0,
+                    8 => 8.0,
                     _ => (e.rz[2] - lowest + up).max(0.0) * per_height + contact,
                 };
                 // nothing outside the window and a margin needs a tile

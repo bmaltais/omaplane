@@ -127,7 +127,7 @@ fn words_at(s: u32, q: vec2f) -> f32 {
     let span = tile(s, q);
     for (var k = span.x; k < span.x + span.y; k++) {
         let e = elems[near[k]];
-        if e.id.x == 6u { w = max(w, 1.0 - smoothstep(0.0, 6.0, sd(q - e.rect.xy, e.rect.zw, e.rz.x))); }
+        if e.id.x == 8u { w = max(w, 1.0 - smoothstep(0.0, 6.0, sd(q - e.rect.xy, e.rect.zw, e.rz.x))); }
     }
     return w;
 }
@@ -166,7 +166,7 @@ fn halo(e: Elem, at: vec2f, d: f32, z: f32, self_obj: u32, toward: vec2f) -> vec
     let r = e.rz.x / UNIT;
     let z0 = e.rz.y; let z1 = e.rz.z;
     let px = 1.0 / UNIT;
-    if e.id.x == 4u || e.id.x >= 6u {
+    if e.id.x == 4u || e.id.x == 6u || e.id.x == 7u {
         // on what it stands on and lower, and a groove's depth above that
         let high = z1 - z0;
         let here = 1.0 - smoothstep(3.5, 4.5, z * UNIT - z0);
@@ -312,7 +312,7 @@ fn occlude(s: u32, p_px: vec3f, self_obj: u32, styled: bool) -> Occ {
             let at = p.xy - e.rect.xy / UNIT;
             let d = foot(e, at);
             let dz = z1 - p.z;
-            if kind == 6u {
+            if kind == 8u {
                 // lettering: the face it lies on, not what covers it, and a few px round it
                 if styled && t == s && p.z * UNIT < e.rz.y + 6.0 {
                     let w = 1.0 - smoothstep(0.0, 6.0 / UNIT, d);

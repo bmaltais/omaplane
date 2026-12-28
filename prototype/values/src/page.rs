@@ -100,7 +100,7 @@ pub fn palette(set: &Set, accent: usize, night: bool, tint: f32) -> [[f32; 4]; P
 /// An outline: a rectangle and its corner radius.
 pub type Shape = (Rect, f32);
 
-/// kind: 1 well, 4 solid, 5 crease, 6 lettering. See `common.wgsl`.
+/// kind: 1 well, 4 solid, 5 crease, 6 the leaning desk's solid, 7 part of a ring, 8 lettering. See `common.wgsl`.
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 pub struct Elem {
@@ -565,7 +565,7 @@ impl Kit<'_> {
             self.frame.sheets[on.sheet].elems.push(Elem {
                 rect: [all[0] + w * 0.5, all[1] + h * 0.5, w * 0.5 + 1.0, h * 0.5 + 1.0],
                 rz: [4.0, on.z, on.z, NO_HOLE],
-                id: [6, on.obj, colour, washed],
+                id: [8, on.obj, colour, washed],
             });
         }
         // for the measure: nothing, or the letters' box filled with their colour, lit as they are
