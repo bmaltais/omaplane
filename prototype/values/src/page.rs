@@ -27,6 +27,9 @@ pub const DIM_FILL: u32 = 14;
 pub const PRESS_FILL: u32 = 15;
 pub const OUTLINE: u32 = 16;
 pub const SCRIM: u32 = 17;
+/// Captions and accent lettering where a surface is in shade: darker by day, the same at night.
+pub const SHADE_MUTE: u32 = 18;
+pub const SHADE_ACCENT: u32 = 19;
 pub const PALETTE: usize = 24;
 
 /// The colours of a theme and accent, with their alpha.
@@ -39,6 +42,8 @@ pub fn palette(set: &Set, accent: usize, night: bool) -> [[f32; 4]; PALETTE] {
     let mut put = |i: u32, c: Rgb, alpha: f32| p[i as usize] = [c[0], c[1], c[2], alpha];
     put(INK, t.ink, 1.0);
     put(MUTE, t.mute, 1.0);
+    put(SHADE_MUTE, if night { t.mute } else { colour::mix(t.mute, t.ink, 0.6) }, 1.0);
+    put(SHADE_ACCENT, if night { a.text } else { colour::mix(a.text, t.ink, 0.25) }, 1.0);
     put(ACCENT_TEXT, a.text, 1.0);
     put(DISABLED, t.disabled, 1.0);
     put(TINT, t.ink, set.v("ink", "tint"));
@@ -287,6 +292,7 @@ impl Kit<'_> {
         self.frame.hots.push(Hot { id: id.to_owned(), surface, rect, z: face_z.1, round });
     }
     pub fn probe(&mut self, on: On, rect: [f32; 4], what: &'static str, colour: u32) {
+        let colour = Self::shaded(on, colour);
         let surface = self.frame.sheets[on.sheet].surface;
         self.frame.probes.push(Probe { surface, rect, z: on.z, what, colour });
     }
@@ -321,11 +327,18 @@ impl Kit<'_> {
     /// `x`, `baseline`: the pen. Each glyph becomes one quad that knows its bitmap or its outlines, or both
     /// while level text changes over. Returns the ink's bounds.
     fn glyphs(&mut self, on: On, s: &Shaped, size: f32, x: f32, baseline: f32, colour: u32) -> [f32; 4] {
+        let colour = Self::shaded(on, colour);
         let leaning = self.frame.sheets[on.sheet].leaning;
         let app = &mut *self.app;
         let rest = app.camera.at_rest();
         let curve_share = if leaning { 1.0 } else { app.mix };
         let x_height = app.text.metrics().x * size;
+        // How much larger than on the plane a thing at this height is seen from straight above. At rest the
+        // pen and the bitmap are placed so that texels still fall on screen pixels.
+        let k = app.camera.eye / (app.camera.eye - on.z);
+        let centre = ((app.win.0 * 0.5).floor(), (app.win.1 * 0.5).floor());
+        let seen = |v: f32, c: f32| c + (v - c) * k;
+        let back = |v: f32, c: f32| c + (v - c) / k;
         let stretch = x_height.round() / x_height;
         let mut all = [f32::MAX, f32::MAX, f32::MIN, f32::MIN];
         let join = |a: &mut [f32; 4], q: [f32; 4]| *a = [a[0].min(q[0]), a[1].min(q[1]), a[2].max(q[2]), a[3].max(q[3])];
@@ -340,19 +353,18 @@ impl Kit<'_> {
                 // at rest: hinted, on whole rows, at quarter-pixel positions
                 let hinted = !colour_face;
                 let (bucket, bin, pen) = if hinted {
-                    let q = (px * 4.0).round() * 0.25;
-                    (1.0, ((q - q.floor()) * 4.0) as u8, (q.floor(), py.round()))
+                    let q = (seen(px, centre.0) * 4.0).round() * 0.25;
+                    (1.0, ((q - q.floor()) * 4.0) as u8, (q.floor(), seen(py, centre.1).round()))
                 } else {
                     let zoom = app.camera.zoom;
-                    (BUCKETS.into_iter().find(|&b| b >= zoom - 1e-3).unwrap_or(4.0), 0, (px, py))
+                    (BUCKETS.into_iter().find(|&b| b >= zoom - 1e-3).unwrap_or(4.0), 0, (seen(px, centre.0), seen(py, centre.1)))
                 };
                 if let Some(a) = app.atlas.get(&app.text.faces, g.face, g.id, size * bucket, bin, hinted) {
-                    let (x0, y0) = (pen.0 + a.left as f32 / bucket, pen.1 - a.top as f32 / bucket);
+                    let (x0, y0) = (back(pen.0 + a.left as f32 / bucket, centre.0), back(pen.1 - a.top as f32 / bucket, centre.1));
                     ink.atlas = [x0, y0, a.x as f32, a.y as f32];
-                    ink.size = [a.w as f32, a.h as f32, bucket, curve_share];
-                    // read texel for texel only in the plane that maps one to one to the screen
-                    kind = if a.colour { 4 } else if rest && on.z.abs() < 0.2 { 0 } else { 1 };
-                    join(&mut quad, [x0, y0, x0 + a.w as f32 / bucket, y0 + a.h as f32 / bucket]);
+                    ink.size = [a.w as f32, a.h as f32, bucket * k, curve_share];
+                    kind = if a.colour { 4 } else if rest { 0 } else { 1 };
+                    join(&mut quad, [x0, y0, x0 + a.w as f32 / (bucket * k), y0 + a.h as f32 / (bucket * k)]);
                     has_bitmap = true;
                 }
             }
@@ -377,6 +389,15 @@ impl Kit<'_> {
             self.frame.inks.push(ink);
         }
         all
+    }
+
+    /// The token a text is written in: what lies under the panel's face is in the shade of its walls.
+    fn shaded(on: On, colour: u32) -> u32 {
+        match colour {
+            MUTE if on.z < -0.5 => SHADE_MUTE,
+            ACCENT_TEXT if on.z < -8.0 => SHADE_ACCENT,
+            _ => colour,
+        }
     }
 
     pub fn text(&mut self, on: On, text: &str, size: f32, weight: u16, at: (f32, f32), colour: u32) -> [f32; 4] {

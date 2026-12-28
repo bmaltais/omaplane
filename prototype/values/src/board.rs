@@ -129,14 +129,9 @@ pub fn lettering(st: St) -> u32 {
 }
 
 /// The tint under the pointer, so that pointed is not shown by depth alone. At low depth a press, which is
-/// else a movement, darkens it too.
+/// else a movement, keeps it.
 pub fn tint(kit: &mut Kit, on: On, r: Rect, radius: f32, st: St) {
-    let times = match st {
-        St::Pointed => 1,
-        St::Pressed if kit.set.over(crate::sets::Over::Depth) < 50.0 => 2,
-        _ => 0,
-    };
-    for _ in 0..times {
+    if st == St::Pointed || (st == St::Pressed && kit.set.over(crate::sets::Over::Depth) < 50.0) {
         kit.rect(on, r, radius, TINT);
     }
 }
@@ -538,7 +533,9 @@ fn items(kit: &mut Kit, c: &Cell) -> Feet {
             }
             "list" => {
                 let t = kit.text(top, name, TEXT, if on { 700 } else { 400 }, (r.x + 12.0, r.centre().1 + 4.5), colour);
-                kit.probe(top, t, if colour == ACCENT_TEXT { "accent text" } else { "caption" }, colour);
+                if st != St::Disabled {
+                    kit.probe(top, t, if colour == ACCENT_TEXT { "accent text" } else { "caption" }, colour);
+                }
                 if on {
                     kit.rect(top, Rect::new(r.x + 3.0, r.y + 4.0, 3.0, r.h - 8.0), 1.5, colour);
                 }
@@ -546,7 +543,9 @@ fn items(kit: &mut Kit, c: &Cell) -> Feet {
             _ => {
                 let first = if colour == MUTE { INK } else { colour };
                 let t = kit.text(top, name, TEXT, if on { 700 } else { 400 }, (r.x + 10.0, r.centre().1 + 4.5), first);
-                kit.probe(top, t, if first == ACCENT_TEXT { "accent text" } else { "label" }, first);
+                if st != St::Disabled {
+                    kit.probe(top, t, if first == ACCENT_TEXT { "accent text" } else { "label" }, first);
+                }
                 let numbers = ["12", "4", "31"];
                 let t = kit.text(top, numbers[i], TEXT, 400, (r.x + r.w - 24.0, r.centre().1 + 4.5), if st == St::Disabled { DISABLED } else { MUTE });
                 if st != St::Disabled {
@@ -662,8 +661,8 @@ fn floating(kit: &mut Kit, panel: Face) {
     for block in 0..5 {
         let y = 76.0 + 168.0 * block as f32;
         for (i, line) in lines.iter().enumerate() {
-            let t = kit.text(panel.on(), line, TEXT, if i == 0 { 700 } else { 400 }, (X, y + 20.0 * i as f32), if i == 0 { INK } else { MUTE });
-            kit.probe(panel.on(), t, if i == 0 { "label" } else { "caption" }, if i == 0 { INK } else { MUTE });
+            let t = kit.text(panel.on(), line, TEXT, if i == 0 { 700 } else { 400 }, (X, y + 20.0 * i as f32), if i == 0 { INK } else { SHADE_MUTE });
+            kit.probe(panel.on(), t, if i == 0 { "label" } else { "caption" }, if i == 0 { INK } else { SHADE_MUTE });
         }
         seam(kit, panel, X, y + 112.0, 350.0);
     }
