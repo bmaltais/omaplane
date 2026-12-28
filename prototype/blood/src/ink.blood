@@ -142,7 +142,7 @@ fn Scene.label(mut sc: Scene, mut ty: desk.text.Type, on: On, text: str, weight:
 
 /// The ring round the focused thing's footprint.
 fn Scene.focus_ring(mut sc: Scene, look: desk.look.Look, on: On, r: desk.geom.Rect, radius: f32, by: f32) {
-    sc.ring(on, r.grow(by), radius + by, look.v("ink.ring"), desk.palette.ACCENT_TEXT)
+    sc.ring(on, r.grow(by), radius + by, look.lines.ring, desk.palette.ACCENT_TEXT)
 }
 
 /// How far meter `i` stands, 0 to 1.
@@ -172,14 +172,21 @@ fn Scene.icon(mut sc: Scene, k: u64, playing: bool, top: On, x: f32, y: f32, col
     }
 }
 
-pub fn Scene.ink(mut sc: Scene, mut ty: desk.text.Type, look: desk.look.Look, st: State, night: bool) needs { desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, std.Unsafe } {
+/// What the title and the key line say besides the desk itself.
+pub struct Header { look: str, changed: bool, accent: str }
+
+/// The keys the window answers to.
+const KEYS: str = "1 moulded 2 keycaps 3 low 4 recessed    N night    A accent    G glass    V velvet    Q close"
+
+pub fn Scene.ink(mut sc: Scene, mut ty: desk.text.Type, look: desk.look.Look, st: State, night: bool, head: Header) needs { desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, std.Unsafe } {
     sc.inks.clear()
     sc.words.clear()
     sc.tinted.clear()
     sc.under = 0
-    let title = if night { "Moulded   night   accent orange" } else { "Moulded   day   accent orange" }
-    sc.text(mut ty, sc.canvas, title, 700, 24.0, 22.0, desk.palette.INK)
-    sc.text(mut ty, sc.canvas, "1 moulded 2 keycaps 3 low 4 recessed 5 yours    B settings/board/desk    N night    A accent    T tuner    X put back    Ctrl+Z undo    M motion    G glass    V velvet    Space lean    F full screen    Q close    ", 400, 400.0, 22.0, desk.palette.MUTE)
+    let changed = if head.changed { " (changed)" } else { "" }
+    let theme = if night { "night" } else { "day" }
+    sc.text(mut ty, sc.canvas, "${head.look}$changed   $theme   accent ${head.accent}", 700, 24.0, 22.0, desk.palette.INK)
+    sc.text(mut ty, sc.canvas, KEYS, 400, 400.0, 22.0, desk.palette.MUTE)
     if !sc.say.is_empty() {
         let say = sc.say.clone()
         sc.text(mut ty, sc.canvas, say, 500, 24.0, 44.0, desk.palette.INK)
@@ -188,30 +195,33 @@ pub fn Scene.ink(mut sc: Scene, mut ty: desk.text.Type, look: desk.look.Look, st
     for d in 0..sc.places.len() { sc.desk_ink(mut ty, look, st, d) }
 }
 
-/// One desk's ink.
+/// One desk's ink, in the order the Rust paints it.
 fn Scene.desk_ink(mut sc: Scene, mut ty: desk.text.Type, look: desk.look.Look, st: State, d: u64) needs { desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, std.Unsafe } {
     let at = sc.places[d]
     let x = at.x
     let y = at.y
     let u0 = at.u0
     let bed = sc.beds[d]
-    let low = look.depth() < 0.5
-    let outline = look.v("ink.outline")
-    let radius = look.corner("key.radius")
+    let low = look.low
+    let outline = look.lines.outline
+    let radius = look.key.corner
+    let lined = look.velvet && look.tray.velvet
     for k in 0..7u64 {
         let id = MUTE + k.to_u32()
         let r = key_rect(x, y, k)
         let on = key_on(st, k)
         let pointed = state_of(st, id, on)
         let top = sc.key_tops[d * 7 + k]
+        // a key with no body left (flush with the face) but a material of its own is painted
+        if top.obj == 0 && look.velvet && look.key.velvet { sc.rect(top, r, look.key.radius_on(r), desk.palette.VELVET) }
+        if low { sc.ring(top, r, std.f32.max(std.f32.min(radius, r.half_least()), 0.0), outline, desk.palette.OUTLINE) }
         if pointed == ST_POINTED || (pointed == ST_PRESSED && low) {
             sc.rect(top, r.grow(-2.0), std.f32.max(radius - 2.0, 0.0), desk.palette.TINT)
         }
-        if low { sc.ring(top, r, radius, outline, desk.palette.OUTLINE) }
         let colour = if on || pointed == ST_PRESSED { desk.palette.ACCENT_TEXT } else { desk.palette.INK }
         if st.focus == id {
-            let clear = if look.v("key.gap") > 0.0 { look.v("key.gap") + look.round("key.lip") } else { look.round("key.fillet") * 0.5 }
-            sc.focus_ring(look, On { sheet: 0, z: 0.1, obj: 0 }, r, radius, look.v("ink.ring") + look.v("ink.ring_gap") + clear)
+            let clear = if look.key.gap > 0.0 { look.key.gap + look.key.lip } else { look.key.fillet * 0.5 }
+            sc.focus_ring(look, On { sheet: 0, z: 0.1, obj: 0 }, r, radius, look.lines.ring + look.lines.ring_gap + clear)
         }
         if k < 4 {
             sc.label(mut ty, top, if on { "Muted" } else { "Mute" }, if on { 700 } else { 500 }, false, r.cx(), r.cy(), colour)
@@ -220,7 +230,6 @@ fn Scene.desk_ink(mut sc: Scene, mut ty: desk.text.Type, look: desk.look.Look, s
         }
     }
     let names: [str; 4] = ["Browser", "Music", "Speakers", "Microphone"]
-    let lined = look.v("use.velvet") > 0.5 && look.material("tray") == "velvet"
     let ink_token = if lined { desk.palette.VELVET_INK } else { desk.palette.INK }
     let lean = On { sheet: at.lean, z: 0.05, obj: 0 }
     for i in 0..4u64 {
@@ -240,6 +249,10 @@ fn Scene.desk_ink(mut sc: Scene, mut ty: desk.text.Type, look: desk.look.Look, s
             sc.arc(bed, mid, cy, arc, 4.0, SWEEP_FROM, angle, if dst == ST_DISABLED { desk.palette.DIM_FILL } else { desk.palette.FILL })
         }
         let top = sc.dial_tops[d * 4 + i]
+        if top.obj == 0 {
+            let token = if look.velvet && look.dial.velvet { desk.palette.VELVET } else { desk.palette.RAISED }
+            if token != (if lined { desk.palette.VELVET } else { desk.palette.WELL }) { sc.rect(top, r, look.dial.radius_on(r), token) }
+        }
         if dst == ST_POINTED || (dst == ST_PRESSED && low) { sc.rect(top, r.grow(-3.0), DIAL_R, desk.palette.TINT) }
         if low { sc.ring(top, r, DIAL_R, outline, desk.palette.OUTLINE) }
         let cos = std.f32.cos(angle)
@@ -250,8 +263,8 @@ fn Scene.desk_ink(mut sc: Scene, mut ty: desk.text.Type, look: desk.look.Look, s
         // a muted dial is dim but its value stays readable
         sc.label(mut ty, bed, "$volume %", 400, true, mid, 150.0, ink_token)
         if st.focus == id {
-            let width = look.v("ink.ring")
-            let fr = arc + look.v("ink.ring_gap") + width
+            let width = look.lines.ring
+            let fr = arc + look.lines.ring_gap + width
             sc.ring(bed, desk.geom.round(mid, cy, fr), fr, width, if lined { desk.palette.VELVET_INK } else { desk.palette.ACCENT_TEXT })
         }
 
@@ -268,11 +281,11 @@ fn Scene.desk_ink(mut sc: Scene, mut ty: desk.text.Type, look: desk.look.Look, s
             let from = if t % 5 == 0 { ticks } else { ticks + 3.0 }
             sc.rect(inside.on(), desk.geom.rect(from, at_y - 0.5, bar.x - 3.0 - from, 1.0), 0.0, desk.palette.INK)
         }
-        let track = std.f32.min(look.corner("shape.track"), bar.w * 0.5)
+        let track = std.f32.min(look.track, bar.w * 0.5)
         sc.rect(inside.on(), bar, track, desk.palette.LINE)
         let fh = std.f32.round(bar.h * meter_level(st, i))
         if fh > 0.0 {
-            let z = inside.z + std.f32.max(look.h("fill.rest"), 0.0) + 0.05
+            let z = inside.z + look.fill_rest + 0.05
             sc.rect(On { sheet: inside.sheet, z, obj: 0 }, desk.geom.rect(bar.x, bar.y + bar.h - fh, bar.w, fh), track, desk.palette.FILL)
         }
         sc.label(mut ty, inside.on(), "100", 500, false, mid + 12.0, bar.y, desk.palette.INK)
