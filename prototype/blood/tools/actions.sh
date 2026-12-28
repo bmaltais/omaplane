@@ -143,6 +143,22 @@ for _ in $(seq 50); do [ -s "$out/typed.txt" ] && break; sleep 0.1; done
 grep -qx there "$out/typed.txt" 2>/dev/null || fail "the app gone to did not get the keys"
 settle
 grim "$out/gone-to.png"
+# as close as shows all of it, its size kept; again: back
+size="$(of slab.1 3)x$(of slab.1 4)"
+fits=$(awk -v w="$(of slab.1 3)" -v h="$(of slab.1 4)" 'BEGIN { a = 1920 / (w + 32); b = 1080 / (h + 54); printf "%.3f", a < b ? a : b }')
+near() { awk -v a="$(plane | grep -o ' zoom=[0-9.]*' | cut -d= -f2)" -v b="$1" 'BEGIN { exit !(a - b < 0.002 && b - a < 0.002) }'; }
+middle_click() { # on the bar, as it is seen at zoom $1
+  point "to 960 $(awk -v h="$(of slab.1 4)" -v z="$1" 'BEGIN { print int(540 - (h + 54) / 2 * z + 19 * z) }')"
+  swaymsg -q seat seat0 cursor press button2
+  swaymsg -q seat seat0 cursor release button2
+  settle
+}
+middle_click 1
+near "$fits" || fail "it does not fit the view: $(plane), wanted zoom $fits"
+[ "$(of slab.1 3)x$(of slab.1 4)" = "$size" ] || fail "fitting changed its size: $(plane), was $size"
+grim "$out/fitted.png"
+middle_click "$fits"
+near 1 || fail "a second time does not go back: $(plane)"
 run --do 'app.start test-term' --do 'app.go slab.1' --do 'view.back'
 until_ "running" "slab.1 running"
 settle

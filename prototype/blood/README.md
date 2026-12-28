@@ -50,7 +50,7 @@ tools/alive.sh                                                     # the window,
 tools/slab.sh                                                      # apps on slabs, and where each key goes (needs foot)
 tools/front.sh                                                     # the front layer (needs foot)
 tools/card.sh                                                      # pictures on the card, against test clients
-tools/stand.sh                                                     # the glowing cube on and beside apps' windows
+tools/stand.sh                                                     # the glowing cube on windows, on the console, beside them
 tools/memory.sh                                                    # a full graphics card (never the real one filled)
 tools/settings.sh                                                  # settings against the Rust
 tools/actions.sh                                                   # starting, going, back, closing, the wheel
@@ -180,7 +180,9 @@ the bar. Where the desktop entry names no icon that can be had (and until it is 
 letter on a tile. The app that has the keys is told by the accent on a line under the bar, by its darker words,
 and on the letter's tile. Drag the bar to move the app, a side or a corner of the rim to resize
 it (no keys for these two yet). A double click on the bar, the maximize key or `app.maximize` makes the app as
-large as the window and flies straight onto it; the same again puts app and view back. An app can ask for
+large as the window and flies straight onto it; the same again puts app and view back. The fit key (the app's
+shape between two edges), a middle click on the bar or `app.fit` changes only the view: as close as shows the whole
+app, its size and shape kept; the same again goes back. An app can ask for
 maximize, full screen, a move or a resize itself. `Backspace` is `view.back` when no app has the keys and no field
 takes it: it returns to the view before the last jump (`app.go`, `view.home`) and gives the keys back, leaving
 what was done since; `Ctrl+Z` takes things back in order, and takes back a `Backspace` too. The wheel scrolls the app; `Ctrl` and the wheel, or `Ctrl` and a drag, move the view even over an app.
@@ -233,8 +235,9 @@ to ring and back, and lights what is around it. Start it from the search (`/`, "
 `build/desk --do 'thing.start cube'`.
 
 - drag its body to spin it (it swings on when you let go); drag the ground beside it, or Shift-drag, to move it;
-- moved onto an app's window it rises onto it, casts its shadow and light on it, and goes where the window goes;
-  there only the cube and the ring round it take the pointer (drag the ring to move it), the rest is the app's;
+- moved onto an app's window or the console it rises onto it and casts its shadow and light on it; on a window it
+  goes where the window goes; up there only the cube and the ring round it take the pointer (drag the ring to move
+  it), the rest is the app's or the desk's. New things and windows are still put beside the console;
 - wheel over it: size; click: next shape; `p` while pointing at it: pause;
 - `app.go`, `app.move`, `app.resize`, `app.close` work on it by its name (`thing.2`);
 - settings ("Glowing cube", in the search, with undo): colour, brightness, reach, speed, shape, pause;

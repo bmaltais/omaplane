@@ -124,7 +124,7 @@ if [ "$part" = sun ]; then
   grim "$dir/app-sun.png"
   key x
   point "wheel -1"
-  until_ "the wheel turns it" menu "lit Go to it"
+  until_ "the wheel turns it" menu "lit Zoom to fit"
   key -k Up
   until_ "up turns it back" menu "lit Fill the view"
   key -k Down -k Down -k Down
