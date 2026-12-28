@@ -8,8 +8,9 @@ namespace desk.ffi
 pub service Imports {
     /// What the card takes of apps' pictures, or none when it cannot take any.
     fn card(g: u64) -> Option<host.api.Card>
-    /// Shows the app's buffer as picture `key`, imported when first seen. False when the card cannot.
-    fn show(g: u64, key: u64, buffer: host.api.Buffer) -> bool
+    /// Shows the app's buffer as picture `key`, imported when first seen. With no room for that, `key` goes on
+    /// showing what it did.
+    fn show(g: u64, key: u64, buffer: host.api.Buffer) -> Sent
     /// Frees what was made of buffers that are gone.
     fn forget(g: u64, ids: [u64])
     /// Waits for the last frame: no replaced picture is read after this.
@@ -23,13 +24,13 @@ pub layer Imports.Vulkan: Imports needs { Vk, VkDmabuf, Mem, std.sys.Stdio, std.
         let _ = std.hot.try_box_put(g, move c)
         out
     }
-    fn show(g: u64, key: u64, buffer: host.api.Buffer) -> bool {
-        let .Some(c) = std.hot.try_box_take<Card>(g) else { return false }
+    fn show(g: u64, key: u64, buffer: host.api.Buffer) -> Sent {
+        let .Some(c) = std.hot.try_box_take<Card>(g) else { return .No }
         let a = c.app_layer()
-        let ok = c.show_import(mut a, key, buffer)
+        let sent = c.show_import(mut a, key, buffer)
         c.apps = .Some(move a)
         let _ = std.hot.try_box_put(g, move c)
-        ok
+        sent
     }
     fn forget(g: u64, ids: [u64]) {
         let .Some(c) = std.hot.try_box_take<Card>(g) else { return }
@@ -197,10 +198,15 @@ fn vk_format(fourcc: u32) -> Option<(u32, bool)> {
     .None
 }
 
-fn Card.show_import(mut c: Card, mut a: AppLayer, key: u64, b: host.api.Buffer) -> bool needs { Vk, VkDmabuf, Mem, std.sys.Stdio, std.Unsafe } {
+fn Card.show_import(mut c: Card, mut a: AppLayer, key: u64, b: host.api.Buffer) -> Sent needs { Vk, VkDmabuf, Mem, std.sys.Stdio, std.Unsafe } {
     let have = false
     for i in a.imported.all { if i.id == b.id { have = true } }
-    if !have && !c.import(mut a, b) { return false }
+    if !have {
+        if !c.may(key, b.w, b.h) { return .Full }
+        let sent = c.import(mut a, b)
+        if sent == .Full { c.refuse(key, b.w, b.h, "an app's picture on the card of ${b.w} x ${b.h}") }
+        if sent != .Yes { return sent }
+    }
     // a picture of our own under this key goes: the app's memory is shown now
     for i in 0..a.slots.len() {
         if a.slots[i].key == key {
@@ -211,11 +217,11 @@ fn Card.show_import(mut c: Card, mut a: AppLayer, key: u64, b: host.api.Buffer) 
     for i in 0..a.imported.shown.len() {
         if a.imported.shown[i].0 == key {
             a.imported.shown[i] = (key, b.id)
-            return true
+            return .Yes
         }
     }
     a.imported.shown.push((key, b.id))
-    true
+    .Yes
 }
 
 /// The descriptor set that shows buffer `id`, or 0.
@@ -226,9 +232,12 @@ fn AppLayer.import_set(a: AppLayer, key: u64) -> u64 {
     0
 }
 
+/// Why an import failed.
+fn refused(result: i32) -> Sent { if no_room(result) { .Full } else { .No } }
+
 /// An image over the app's memory, its view and descriptor set. Everything made is taken back when a step fails.
-fn Card.import(mut c: Card, mut a: AppLayer, b: host.api.Buffer) -> bool needs { Vk, VkDmabuf, Mem, std.sys.Stdio, std.Unsafe } {
-    let .Some(format) = vk_format(b.fourcc) else { return false }
+fn Card.import(mut c: Card, mut a: AppLayer, b: host.api.Buffer) -> Sent needs { Vk, VkDmabuf, Mem, std.sys.Stdio, std.Unsafe } {
+    let .Some(format) = vk_format(b.fourcc) else { return .No }
     reset(c.pad)
     let plane = keep(c.pad, SubresourceLayout { offset: b.offset.to_u64(), size: 0, rowPitch: b.stride.to_u64(), arrayPitch: 0, depthPitch: 0 })
     let layout = keep(c.pad, ModifierExplicit { sType: 1000158004, pNext: 0, drmFormatModifier: b.modifier, drmFormatModifierPlaneCount: 1, pPlaneLayouts: plane })
@@ -239,7 +248,8 @@ fn Card.import(mut c: Card, mut a: AppLayer, b: host.api.Buffer) -> bool needs {
         samples: 1, tiling: MODIFIER_TILING, usage: 4, sharingMode: 0, queueFamilyIndexCount: 0, pQueueFamilyIndices: 0, initialLayout: UNDEFINED
     })
     let image: u64 = 0
-    if Vk.create_image(c.device, info, 0, mut image) != 0 { return false }
+    let created = Vk.create_image(c.device, info, 0, mut image)
+    if created != 0 { return refused(created) }
     let out = space(c.pad, 24)
     Vk.image_requirements(c.device, image, out)
     let p: std.ffi.Ptr<MemoryRequirements> = std.ffi.Ptr.from_raw(out)
@@ -255,7 +265,7 @@ fn Card.import(mut c: Card, mut a: AppLayer, b: host.api.Buffer) -> bool needs {
     }
     if types == 0 {
         Vk.destroy_image(c.device, image, 0)
-        return false
+        return .No
     }
     let kind: u32 = 0
     while (types >> kind) & 1 == 0 { kind += 1 }
@@ -263,21 +273,23 @@ fn Card.import(mut c: Card, mut a: AppLayer, b: host.api.Buffer) -> bool needs {
     let fd = VkDmabuf.fcntl(b.fd, 1030, 3u64)
     if fd < 0 {
         Vk.destroy_image(c.device, image, 0)
-        return false
+        return .No
     }
     let dedicated = keep(c.pad, DedicatedAllocate { sType: 1000127001, pNext: 0, image, buffer: 0 })
     let import = keep(c.pad, ImportFd { sType: 1000074000, pNext: dedicated, handleType: DMA_BUF, fd })
     let allocate = keep(c.pad, MemoryAllocateInfo { sType: 5, pNext: import, allocationSize: needed.size, memoryTypeIndex: kind })
     let memory: u64 = 0
-    if Vk.allocate_memory(c.device, allocate, 0, mut memory) != 0 {
+    let allocated = c.vk_memory(allocate, mut memory)
+    if allocated != 0 {
         let _ = VkDmabuf.shut(fd)
         Vk.destroy_image(c.device, image, 0)
-        return false
+        return refused(allocated)
     }
-    if Vk.bind_image_memory(c.device, image, memory, 0) != 0 {
+    let bound = Vk.bind_image_memory(c.device, image, memory, 0)
+    if bound != 0 {
         Vk.destroy_image(c.device, image, 0)
         Vk.free_memory(c.device, memory, 0)
-        return false
+        return refused(bound)
     }
     // an unused fourth channel reads as one (VK_COMPONENT_SWIZZLE_ONE)
     let alpha: u32 = if format.1 { 2 } else { 0 }
@@ -286,17 +298,17 @@ fn Card.import(mut c: Card, mut a: AppLayer, b: host.api.Buffer) -> bool needs {
         subresourceRange: SubresourceRange { aspectMask: COLOUR, baseMipLevel: 0, levelCount: 1, baseArrayLayer: 0, layerCount: 1 }
     })
     let view: u64 = 0
-    check(Vk.create_view(c.device, viewed, 0, mut view), "vkCreateImageView")
-    let set = c.import_set_new(mut a)
+    let set: u64 = 0
+    if c.made(Vk.create_view(c.device, viewed, 0, mut view), "vkCreateImageView") { set = c.import_set_new(mut a) }
     if set == 0 {
         Vk.destroy_view(c.device, view, 0)
         Vk.destroy_image(c.device, image, 0)
         Vk.free_memory(c.device, memory, 0)
-        return false
+        return .Full
     }
     c.point_set(set, view)
     a.imported.all.push(Import { id: b.id, image, memory, view, set })
-    true
+    .Yes
 }
 
 /// Points a set at an imported view, in the layout it is shown in.
@@ -323,13 +335,13 @@ fn Card.import_set_new(c: Card, mut a: AppLayer) -> u64 needs { Vk, Mem, std.sys
         reset(c.pad)
         let sizes = keep(c.pad, [DescriptorPoolSize { r#type: 2, descriptorCount: IMPORT_SETS }, DescriptorPoolSize { r#type: 0, descriptorCount: IMPORT_SETS }])
         let pooled = keep(c.pad, DescriptorPoolCreateInfo { sType: 33, pNext: 0, flags: 0, maxSets: IMPORT_SETS, poolSizeCount: 2, pPoolSizes: sizes })
-        check(Vk.create_descriptor_pool(c.device, pooled, 0, mut a.imported.pool), "vkCreateDescriptorPool")
+        if !c.made(c.vk_pool(pooled, mut a.imported.pool), "vkCreateDescriptorPool") { return 0 }
     }
     reset(c.pad)
     let layouts = keep(c.pad, [a.set_layout])
     let allocate = keep(c.pad, SetAllocateInfo { sType: 34, pNext: 0, descriptorPool: a.imported.pool, descriptorSetCount: 1, pSetLayouts: layouts })
     let set: u64 = 0
-    check(Vk.allocate_sets(c.device, allocate, mut set), "vkAllocateDescriptorSets")
+    if !c.made(Vk.allocate_sets(c.device, allocate, mut set), "vkAllocateDescriptorSets") { return 0 }
     set
 }
 
