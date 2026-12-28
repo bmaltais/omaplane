@@ -20,7 +20,7 @@ struct G {
     tint: vec4f,     // glass: its colour
     velvet: vec4f,   // glow, falloff, nap, px per grain
     pile: vec4f,     // velvet: how far its glow is towards white
-    palette: array<vec4f, 24>,
+    palette: array<vec4f, 32>,
 }
 // rect: centre, half size. rz: corner radius, z0, z1, how far round it its face is cut away (< -1000: not).
 // id: kind, object, own fade (1/16 px), level of the face it is cut in (1/16 px, signed)

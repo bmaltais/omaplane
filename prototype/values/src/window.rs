@@ -42,14 +42,11 @@ pub fn run(args: Args, app: App, start: Instant) {
     events.run_app(&mut page).expect("event loop");
 }
 
-const KEYS: &str = "keys
-  1 2 3 4   set: moulded, keycaps, low, mine      B  board or desk      N  night      A  next accent
-  T         tuner                                  S  save to sets/mine.toml (set 4)  X  the set as loaded
-  G         glass off or on                        V  velvet off or on
-  M         reduced motion                         Space  lean the camera and back    Esc  straight down again
-  F         full screen or a window                Q  close
-  Tab       focus      arrows  one step            Enter  press         wheel  one step on a slider or dial
-  click a role on the board to tune its numbers";
+const KEYS: &str = "keys, settings view
+  /  search    O  way of opening    Tab, up and down  move    left and right  adjust    Enter  choose
+  Esc  close a level    Del  put back    PgUp PgDn  next group    Ctrl+Z  undo    Ctrl+Shift+Z  redo
+  hold C  the preset without your changes    Ctrl+0  home    N night  A accent  M motion  G glass  V velvet
+  B  board and desk    F  full screen    Q  close";
 
 impl Page {
     fn redraw(&self) {
@@ -136,7 +133,7 @@ impl ApplicationHandler for Page {
         if self.gpu.is_some() {
             return;
         }
-        let attrs = Window::default_attributes().with_title("omaplane values prototype").with_inner_size(winit::dpi::PhysicalSize::new(self.args.win.0, self.args.win.1));
+        let attrs = Window::default_attributes().with_title("omaplane settings prototype").with_inner_size(winit::dpi::PhysicalSize::new(self.args.win.0, self.args.win.1));
         let attrs = attrs.with_fullscreen(self.app.fullscreen.then_some(Fullscreen::Borderless(None)));
         let window = Arc::new(event_loop.create_window(attrs).expect("no window"));
         let instance = render::instance(Some(Box::new(event_loop.owned_display_handle())));
@@ -182,7 +179,10 @@ impl ApplicationHandler for Page {
                 self.pointer.mods = m.state();
                 false
             }
-            WindowEvent::KeyboardInput { event, is_synthetic: false, .. } if event.state == ElementState::Pressed => input::key(&mut self.app, &mut self.pointer, &event),
+            WindowEvent::KeyboardInput { event, is_synthetic: false, .. } if event.state == ElementState::Pressed => input::key(&mut self.app, &mut self.pointer, &input::Press::of(&event)),
+            WindowEvent::KeyboardInput { event, .. } => input::key_up(&mut self.app, &input::Press::of(&event)),
+            // a key let go elsewhere is not heard
+            WindowEvent::Focused(false) => std::mem::take(&mut self.app.compare),
             WindowEvent::CursorMoved { position, .. } => input::motion(&mut self.app, &mut self.pointer, (position.x as f32, position.y as f32)),
             WindowEvent::CursorLeft { .. } => input::leave(&mut self.app, &mut self.pointer),
             WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left, .. } => input::press(&mut self.app, &mut self.pointer),
@@ -256,9 +256,9 @@ impl Bench {
             self.gpu.push(gpu);
             self.cpu.push(cpu);
         } else if self.seen == 1 {
-            app.pick_set(set);
+            app.pick_nth(set);
             app.set_view(case.1);
-            (app.glass, app.velvet) = (case.2, case.3);
+            app.force_materials(case.2, case.3);
             app.desk.playing = true;
         }
         if self.gpu.len() < MEASURED {
@@ -270,7 +270,7 @@ impl Bench {
             (at(0.5), at(0.95))
         };
         let (g, c) = (stat(&mut self.gpu), stat(&mut self.cpu));
-        println!("set {:8} {:20}  GPU ms {:.3} (p95 {:.3})   CPU ms {:.3} (p95 {:.3})   {} frames", app.set().name, case.0, g.0, g.1, c.0, c.1, self.gpu.len());
+        println!("set {:8} {:20}  GPU ms {:.3} (p95 {:.3})   CPU ms {:.3} (p95 {:.3})   {} frames", app.look, case.0, g.0, g.1, c.0, c.1, self.gpu.len());
         self.gpu.clear();
         self.cpu.clear();
         self.seen = 0;

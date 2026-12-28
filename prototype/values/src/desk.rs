@@ -1,7 +1,7 @@
 //! The mixing desk of the leaning-surface prototype: a level panel with keys and, joined to its far edge, a
 //! panel that leans, with meters and dials. Its sizes come from the set.
 use crate::anim::St;
-use crate::app::App;
+use crate::app::{App, View};
 use crate::board;
 use crate::page::*;
 use crate::scene::{Rect, Surface};
@@ -23,7 +23,8 @@ fn strip_mid(i: usize) -> f32 {
 
 /// The hinge's left end in the world, and the leaning panel.
 fn place(app: &App) -> ((f32, f32), Surface) {
-    let x = ((app.win.0 - WIDTH) * 0.5).floor();
+    // in the settings view it stands left, clear of the panel and of the trays beside it
+    let x = if app.view == View::Settings { 120.0 } else { ((app.win.0 - WIDTH) * 0.5).floor() };
     let y = (app.win.1 * 0.5).floor() + 110.0;
     let angle = app.desk.angle.to_radians();
     let (s, c) = angle.sin_cos();
@@ -85,6 +86,13 @@ fn console(kit: &mut Kit, canvas: Face) -> (Face, (f32, f32), usize) {
     (level, (x, y), at)
 }
 
+/// The console's two faces, for a ring round the whole desk: sheet, surface, rectangle. The leaning one is
+/// the first sheet after the level one.
+pub fn faces(app: &App) -> [(usize, Surface, Rect); 2] {
+    let ((x, y), back) = place(app);
+    [(0, Surface::LEVEL, Rect::new(x, y, WIDTH, FRONT)), (1, back, Rect::new(0.0, 0.0, WIDTH, BACK))]
+}
+
 /// A piece of the tray's floor with nothing on it, between the first two dials: its sheet, rectangle and
 /// depth. For the shimmer figure.
 pub fn bare_floor(app: &App) -> (Surface, Rect, f32) {
@@ -140,7 +148,7 @@ pub fn draw(kit: &mut Kit, canvas: Face) {
     }
     // the dials stand in one shallow tray, the place a lining goes
     let tray = Rect::new(SIDE + 6.0, 50.0, WIDTH - 2.0 * SIDE - 12.0, 119.0);
-    let lined = kit.app.velvet && kit.set.material("tray") == Material::Velvet;
+    let lined = kit.set.v("use", "velvet") > 0.5 && kit.set.material("tray") == Material::Velvet;
     let (floor, lip, round) = (kit.set.h("tray", "floor"), kit.set.round("tray", "lip"), kit.set.corner("tray", "radius"));
     let foot = kit.set.round("tray", "foot");
     let bed = kit.dent(lean, (tray, round), floor, (lip, foot), true, if lined { VELVET } else { WELL });

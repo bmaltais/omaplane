@@ -5,6 +5,7 @@ use crate::board::{self, ROLES};
 use crate::page::*;
 use crate::scene::Rect;
 use crate::sets::Over;
+use crate::settings;
 
 const PANEL: Rect = Rect { x: 12.0, y: 920.0, w: 1896.0, h: 154.0 };
 const COLUMNS: usize = 5;
@@ -52,48 +53,13 @@ fn fields(role: &str) -> Vec<(&'static str, &'static str)> {
     f
 }
 
-/// Lowest, highest and step of a number.
-fn range(section: &str, key: &str) -> (f32, f32, f32) {
-    match (section, key) {
-        ("plastic", "roughness") => (0.05, 1.0, 0.05),
-        ("plastic", "gloss") => (0.0, 1.0, 0.05),
-        ("glass", "dome") => (0.0, 8.0, 0.25),
-        ("glass", "rim") => (0.0, 1.0, 0.05),
-        ("glass", "tint") => (0.0, 0.3, 0.01),
-        ("glass", "highlight") => (0.0, 1.5, 0.05),
-        ("velvet", "glow") => (0.0, 1.5, 0.05),
-        ("velvet", "nap") => (0.0, 0.3, 0.01),
-        ("tray", "floor") => (-20.0, 0.0, 0.5),
-        ("gauge", "floor") => (-12.0, 0.0, 0.5),
-        ("tray", "lip" | "foot") => (0.0, 16.0, 0.5),
-        ("tray", "radius") => (0.0, 32.0, 1.0),
-        ("floating", "radius") | ("panel", "radius") => (0.0, 32.0, 1.0),
-        ("floating", "edge") => (0.0, 12.0, 0.5),
-        ("floating", "thickness") => (0.0, 20.0, 0.5),
-        ("floating", _) => (0.0, 48.0, 1.0),
-        ("panel", "rest") => (0.0, 24.0, 0.5),
-        ("shape", _) => (0.0, 24.0, 1.0),
-        ("well" | "divider", "floor") => (-12.0, 0.0, 0.5),
-        ("fill", _) => (0.0, 4.0, 0.25),
-        (_, "rest" | "pointed" | "pressed" | "on" | "disabled") => (-8.0, 24.0, 0.5),
-        (_, "radius") => (0.0, 24.0, 1.0),
-        (_, "dome") => (-6.0, 6.0, 0.2),
-        (_, "edge") => (0.0, 12.0, 0.5),
-        (_, "gap") => (0.0, 6.0, 0.5),
-        (_, "slot") => (0.0, 12.0, 0.5),
-        _ => (0.0, 8.0, 0.5),
-    }
-}
-
 /// The number a slider moves: section, key, lowest, highest, step.
 fn number(id: &str) -> Option<(&str, &str, f32, f32, f32)> {
-    if let Some(key) = id.strip_prefix("over.") {
-        let o = Over::ALL.into_iter().find(|o| o.key() == key)?;
-        let (lo, hi, step) = o.range();
-        return Some(("overall", key, lo, hi, step));
-    }
-    let (section, key) = id.strip_prefix("tune.")?.split_once('.')?;
-    let (lo, hi, step) = range(section, key);
+    let (section, key) = match id.strip_prefix("over.") {
+        Some(key) => ("overall", key),
+        None => id.strip_prefix("tune.")?.split_once('.')?,
+    };
+    let (lo, hi, step) = settings::ALL[settings::find(&format!("{section}.{key}"))?].range;
     Some((section, key, lo, hi, step))
 }
 
@@ -102,18 +68,13 @@ pub fn share(app: &App, id: &str) -> f32 {
     number(id).map_or(0.0, |(s, k, lo, hi, _)| ((app.set().v(s, k) - lo) / (hi - lo)).clamp(0.0, 1.0))
 }
 fn put(app: &mut App, id: &str, v: f32) -> bool {
-    let Some((section, key, lo, hi, step)) = number(id) else { return false };
-    let v = ((v / step).round() * step * 1000.0).round() / 1000.0;
-    app.tune(section, key, v.clamp(lo, hi))
+    number(id).is_some_and(|(section, key, ..)| app.tune(section, key, v))
 }
 pub fn slide(app: &mut App, id: &str, share: f32) -> bool {
     number(id).is_some_and(|(_, _, lo, hi, _)| put(app, id, lo + (hi - lo) * share))
 }
 pub fn nudge(app: &mut App, id: &str, steps: i32) -> bool {
-    number(id).is_some_and(|(s, k, _, _, step)| {
-        let v = app.set().v(s, k) + step * steps as f32;
-        put(app, id, v)
-    })
+    number(id).is_some_and(|(s, k, ..)| settings::find(&format!("{s}.{k}")).is_some_and(|i| app.step_value(i, steps)))
 }
 
 fn one(kit: &mut Kit, face: Face, cell: usize, id: &str, name: &str, shown: &str) {

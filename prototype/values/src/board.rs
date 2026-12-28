@@ -199,11 +199,8 @@ fn key_like(kit: &mut Kit, c: &Cell, section: &'static str, size: (f32, f32), te
     Feet { rect: r, radius, clear: reach(kit, section) }
 }
 
-fn switch(kit: &mut Kit, c: &Cell) -> Feet {
-    let id = c.id(None);
-    let on = if c.col.is_none() { kit.app.live.switch } else { c.col == Some(3) };
-    let st = c.st(kit.app, None, on);
-    let r = Rect::mid(c.at, 48.0, 24.0);
+/// A switch in `r` (48 by 24).
+pub fn toggle(kit: &mut Kit, id: &str, on: bool, st: St, r: Rect, face: Face) {
     let radius = kit.set.corner("shape", "track").min(12.0);
     let floor_colour = match (on, st) {
         (true, St::Disabled) => DIM_FILL,
@@ -212,16 +209,24 @@ fn switch(kit: &mut Kit, c: &Cell) -> Feet {
         _ => WELL,
     };
     let (floor, lip) = (kit.set.h("well", "floor"), kit.set.round("well", "lip"));
-    let groove = kit.well(c.face, (r, radius), floor, lip, true, floor_colour);
+    let groove = kit.well(face, (r, radius), floor, lip, true, floor_colour);
     tint(kit, groove.on(), r, radius, st);
     // the thumb slides: its place moves as a height does
     let place = kit.app.anim.value(&format!("{id}.x"), if on { r.x + r.w - 21.0 } else { r.x + 3.0 }, if on { St::On } else { St::Rest }, &kit.set);
     let thumb = Rect::new(place, r.y + 3.0, 18.0, 18.0);
     let trad = kit.set.corner("thumb", "radius").min(9.0);
-    let top = kit.part(&id, "thumb", st, thumb, (groove, c.face.z), RAISED);
+    let top = kit.part(id, "thumb", st, thumb, (groove, face.z), RAISED);
     knob_ring(kit, top, thumb, trad);
-    kit.hot((top.sheet, top.z), &id, r, false);
-    Feet { rect: r, radius, clear: 1.5 }
+    kit.hot((top.sheet, top.z), id, r, false);
+}
+
+fn switch(kit: &mut Kit, c: &Cell) -> Feet {
+    let id = c.id(None);
+    let on = if c.col.is_none() { kit.app.live.switch } else { c.col == Some(3) };
+    let st = c.st(kit.app, None, on);
+    let r = Rect::mid(c.at, 48.0, 24.0);
+    toggle(kit, &id, on, st, r, c.face);
+    Feet { rect: r, radius: kit.set.corner("shape", "track").min(12.0), clear: 1.5 }
 }
 
 fn checkbox(kit: &mut Kit, c: &Cell) -> Feet {
@@ -664,6 +669,11 @@ fn cell(kit: &mut Kit, c: &Cell) {
     if focused && !matches!(c.role, "meter" | "progress" | "alert" | "divider" | "readout") {
         focus_ring(kit, c.face, feet.rect, feet.radius, feet.clear);
     }
+}
+
+/// The live copy of a role on any face.
+pub fn sample(kit: &mut Kit, role: &'static str, at: (f32, f32), face: Face) {
+    cell(kit, &Cell { role, col: None, at, face });
 }
 
 /// The floating things, over a column of content.

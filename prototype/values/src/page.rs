@@ -1,5 +1,6 @@
 //! One frame's collection: faces, the elements that cast shadows, ink, and what the pointer can be on.
-//! The primitives every role is made of are here; the roles are in `board.rs`, `desk.rs` and `tuner.rs`.
+//! The primitives every role is made of are here; the roles are in `board.rs`, `desk.rs`, `tuner.rs` and
+//! `panel.rs` (the settings app).
 use crate::anim::St;
 use crate::app::{App, View};
 use crate::body::{Mesh, Ring, profile};
@@ -33,7 +34,9 @@ pub const SHADE_ACCENT: u32 = 19;
 /// The velvet lining and the lettering on it.
 pub const VELVET: u32 = 20;
 pub const VELVET_INK: u32 = 21;
-pub const PALETTE: usize = 24;
+/// One fill per accent, for the swatches: eight from here.
+pub const SWATCH: u32 = 22;
+pub const PALETTE: usize = 32;
 
 /// The colours of a theme and accent, with their alpha.
 pub fn palette(set: &Set, accent: usize, night: bool) -> [[f32; 4]; PALETTE] {
@@ -66,6 +69,9 @@ pub fn palette(set: &Set, accent: usize, night: bool) -> [[f32; 4]; PALETTE] {
     let theme = if night { "night" } else { "day" };
     let velvet = ["r", "g", "b"].map(|c| set.v("velvet", &format!("{theme}_{c}")));
     put(VELVET, velvet, 1.0);
+    for i in 0..colour::ACCENTS.len() {
+        put(SWATCH + i as u32, colour::accent(i, night).fill, 1.0);
+    }
     // the theme's dark or light ink, whichever reads better on the lining as tuned
     let [dark, light] = [colour::theme(false).ink, colour::theme(true).ink];
     put(VELVET_INK, if colour::contrast(dark, velvet) > colour::contrast(light, velvet) { dark } else { light }, 1.0);
@@ -135,6 +141,7 @@ pub struct Probe {
 #[derive(Clone)]
 pub struct Hot {
     pub id: String,
+    pub sheet: usize,
     pub surface: Surface,
     pub rect: Rect,
     pub z: f32,
@@ -250,7 +257,7 @@ impl Kit<'_> {
     /// on. The cover fills the recess's opening and is painted after the content.
     pub fn gauge(&mut self, face: Face, (r, radius): Shape, outlined: bool, content: impl FnOnce(&mut Kit, Face)) {
         let (floor, lip) = (self.set.h("gauge", "floor"), self.set.round("gauge", "lip"));
-        if !self.app.glass || self.set.material("gauge") != Material::Glass {
+        if self.set.v("use", "glass") < 0.5 || self.set.material("gauge") != Material::Glass {
             let inside = self.well(face, (r, radius), floor, lip, outlined, WELL);
             content(self, inside);
             return;
@@ -279,7 +286,7 @@ impl Kit<'_> {
         let h = self.app.anim.value(id, target, st, set);
         let (mut fillet, edge, dome) = (set.round(section, "fillet"), set.round(section, "edge"), set.round(section, "dome"));
         let gap = set.v(section, "gap");
-        let token = if self.app.velvet && set.material(section) == Material::Velvet { VELVET } else { token };
+        let token = if set.v("use", "velvet") > 0.5 && set.material(section) == Material::Velvet { VELVET } else { token };
         // nothing blends into a velvet lining
         if face.token == VELVET {
             fillet = 0.0;
@@ -358,7 +365,7 @@ impl Kit<'_> {
 
     pub fn hot(&mut self, face_z: (usize, f32), id: &str, rect: Rect, round: bool) {
         let surface = self.frame.sheets[face_z.0].surface;
-        self.frame.hots.push(Hot { id: id.to_owned(), surface, rect, z: face_z.1, round });
+        self.frame.hots.push(Hot { id: id.to_owned(), sheet: face_z.0, surface, rect, z: face_z.1, round });
     }
     pub fn probe(&mut self, on: On, rect: [f32; 4], what: &'static str, colour: u32) {
         let colour = Self::shaded(on, colour);
@@ -475,6 +482,24 @@ impl Kit<'_> {
         let s = self.app.text.line(text, size, weight, 1e4);
         self.glyphs(on, &s, size, at.0.round(), at.1.round(), colour)
     }
+    /// Text from `at`, cut with an ellipsis at `max`, and probed by its colour.
+    pub fn fit(&mut self, on: On, text: &str, (size, weight): (f32, u16), max: f32, at: (f32, f32), colour: u32) -> [f32; 4] {
+        let s = self.app.text.line(text, size, weight, max);
+        let rect = self.glyphs(on, &s, size, at.0.round(), at.1.round(), colour);
+        let what = match colour {
+            ACCENT_TEXT => "accent text",
+            MUTE => "caption",
+            INK => "label",
+            _ => "",
+        };
+        if !what.is_empty() && !s.glyphs.is_empty() {
+            self.probe(on, rect, what, colour);
+        }
+        rect
+    }
+    pub fn width(&mut self, text: &str, size: f32, weight: u16) -> f32 {
+        self.app.text.line(text, size, weight, 1e4).width
+    }
     /// Centred on a point, both ways by the capitals' height, and probed as `what`.
     pub fn label(&mut self, on: On, text: &str, size: f32, weight: u16, at: (f32, f32), colour: u32) -> [f32; 4] {
         let s = self.app.text.line(text, size, weight, 1e4);
@@ -509,16 +534,26 @@ impl Kit<'_> {
 pub fn build(app: &mut App) -> Frame {
     let mut kit = Kit::new(app);
     let (w, h) = kit.app.win;
-    // the panel's height is how far the canvas lies under the faces
-    let below = kit.set.h("panel", "rest").max(0.02);
+    // the panel's height is how far the canvas lies under the faces; the settings app has grooves in its
+    // cards and panels at any height, which must stay above the canvas
+    let mut below = kit.set.h("panel", "rest").max(0.02);
+    if kit.app.view == View::Settings {
+        below = below.max(crate::panel::deepest(&kit) + 1.0);
+    }
     let canvas = Face { sheet: 0, level: -below, z: -below, token: CANVAS };
     kit.frame.mesh.of(0, 0, CANVAS).face(Rect::new(-600.0, -600.0, w + 1200.0, h + 1200.0), 0.0, -below);
-    header(&mut kit, canvas);
     match kit.app.view {
-        View::Board => crate::board::draw(&mut kit, canvas),
-        View::Desk => crate::desk::draw(&mut kit, canvas),
+        View::Settings => crate::panel::draw(&mut kit, canvas),
+        View::Board => {
+            header(&mut kit, canvas);
+            crate::board::draw(&mut kit, canvas);
+        }
+        View::Desk => {
+            header(&mut kit, canvas);
+            crate::desk::draw(&mut kit, canvas);
+        }
     }
-    if kit.app.tuner {
+    if kit.app.tuner && kit.app.view != View::Settings {
         crate::tuner::draw(&mut kit, canvas);
     }
     kit.frame
@@ -526,16 +561,15 @@ pub fn build(app: &mut App) -> Frame {
 
 fn header(kit: &mut Kit, canvas: Face) {
     let app = &*kit.app;
-    let sets = if app.sets.len() > 3 { "1 moulded 2 keycaps 3 low 4 mine" } else { "1 moulded 2 keycaps 3 low (S makes 4)" };
     let status = format!(
-        "set {} {}   {}   accent {}{}",
-        app.cur + 1,
-        app.set().name,
+        "{}{}   {}   accent {}{}",
+        app.look,
+        if app.changes() > 0 { " (changed)" } else { "" },
         if app.night { "night" } else { "day" },
         crate::colour::ACCENTS[app.accent].0,
         if app.anim.reduced { "   reduced motion" } else { "" },
     );
-    let keys = format!("{sets}    B board/desk    N night    A accent    T tuner    S save    X reset    M reduced motion    G glass    V velvet    Space lean    Esc back    F full screen    Q close    {}", app.note);
+    let keys = format!("1 moulded 2 keycaps 3 low 4 yours    B settings/board/desk    N night    A accent    T tuner    X put back    Ctrl+Z undo    M motion    G glass    V velvet    Space lean    F full screen    Q close    {}", app.note);
     let on = canvas.on();
     let t = kit.text(on, &status, TEXT, 700, (24.0, 22.0), INK);
     kit.probe(on, t, "label", INK);

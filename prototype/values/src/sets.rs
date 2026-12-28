@@ -60,10 +60,9 @@ impl Material {
     }
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone, Default, PartialEq)]
 pub struct Set {
     pub name: String,
-    head: Vec<String>,
     sections: Vec<(String, Vec<(String, f32)>)>,
     /// (section, the material it names).
     materials: Vec<(String, Material)>,
@@ -77,9 +76,6 @@ impl Set {
         for (n, line) in text.lines().enumerate() {
             let code = line.split('#').next().unwrap_or("").trim();
             if code.is_empty() {
-                if set.sections.is_empty() && line.starts_with('#') {
-                    set.head.push(line.to_owned());
-                }
                 continue;
             }
             let bad = || format!("{}:{}: not a section or a number: {line}", path.display(), n + 1);
@@ -99,26 +95,19 @@ impl Set {
         Ok(set)
     }
 
-    pub fn save(&self, path: &Path) -> std::io::Result<()> {
-        let mut out = String::from("# saved from the values prototype\n");
-        for (s, keys) in &self.sections {
-            out.push_str(&format!("\n[{s}]\n"));
-            for (_, m) in self.materials.iter().filter(|m| m.0 == *s) {
-                out.push_str(&format!("material = {}\n", m.name()));
-            }
-            for (k, v) in keys {
-                out.push_str(&format!("{k} = {}\n", (v * 1000.0).round() / 1000.0));
-            }
-        }
-        std::fs::write(path, out)
-    }
-
     fn find(&self, section: &str, key: &str) -> Option<f32> {
         self.sections.iter().find(|s| s.0 == section)?.1.iter().find(|k| k.0 == key).map(|k| k.1)
     }
     /// A number as it stands in the file. A missing one is a mistake in the file.
     pub fn v(&self, section: &str, key: &str) -> f32 {
         self.find(section, key).unwrap_or_else(|| panic!("set {}: no [{section}] {key}", self.name))
+    }
+    pub fn has(&self, section: &str, key: &str) -> bool {
+        self.find(section, key).is_some()
+    }
+    /// Every number: section, key, value.
+    pub fn numbers(&self) -> impl Iterator<Item = (&str, &str, f32)> {
+        self.sections.iter().flat_map(|(s, keys)| keys.iter().map(move |(k, v)| (s.as_str(), k.as_str(), *v)))
     }
     /// The material a part's section names.
     pub fn material(&self, section: &str) -> Material {
@@ -182,31 +171,7 @@ impl Set {
     }
 }
 
-pub const NAMES: [&str; 3] = ["moulded", "keycaps", "low"];
-
 /// The folder of the shipped sets.
 pub fn shipped() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("sets")
-}
-
-/// The sets as their files have them: the three shipped and, if it was saved, `mine`.
-pub fn load_all(mine: &Path) -> Result<Vec<Set>, String> {
-    let mut all = NAMES.iter().map(|n| Set::load(&shipped().join(format!("{n}.toml")))).collect::<Result<Vec<_>, _>>()?;
-    for s in &all[1..] {
-        let d = s.differs(&all[0]);
-        if !d.is_empty() {
-            return Err(format!("set {} and {} do not have the same numbers: {d:?}", s.name, all[0].name));
-        }
-    }
-    if mine.exists() {
-        match Set::load(mine) {
-            Ok(mut s) if s.differs(&all[0]).is_empty() => {
-                s.name = "mine".into();
-                all.push(s);
-            }
-            Ok(s) => eprintln!("{} left out: numbers missing or unknown: {:?}", mine.display(), s.differs(&all[0])),
-            Err(e) => eprintln!("{e}"),
-        }
-    }
-    Ok(all)
 }

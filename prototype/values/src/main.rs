@@ -8,17 +8,20 @@ mod colour;
 mod curves;
 mod desk;
 mod input;
+mod look;
 mod measure;
 mod page;
+mod panel;
 mod render;
 mod scene;
 mod sets;
+mod settings;
 mod text;
 mod tuner;
 mod window;
 
-use app::{App, View};
-use std::path::PathBuf;
+use app::{App, View, Way};
+use std::path::{Path, PathBuf};
 
 #[derive(Clone)]
 pub struct Args {
@@ -27,8 +30,10 @@ pub struct Args {
     pub win: (u32, u32),
 }
 
-const USAGE: &str = "values-proto [--set 1-4] [--night] [--accent NAME] [--view board|desk] [--no-tuner] [--no-glass] [--velvet] [--role ROLE]
-    [--over NAME=V] [--num SECTION.KEY=V] [--reduced] [--win WxH] [--mine FILE] [--stats] [--bench]
+const USAGE: &str = "values-proto [--view settings|board|desk] [--presets DIR] [--set 1-4] [--night] [--accent NAME] [--reduced] [--no-glass] [--velvet]
+    [--over NAME=V] [--num SECTION.KEY=V] [--win WxH] [--stats] [--bench]
+    settings view: [--way flat|unfold|spill|tray] [--open GROUP,GROUP] [--search TEXT] [--focus ID] [--scroll N] [--compare]
+    board: [--no-tuner] [--role ROLE]
     offscreen: --shot FILE.png [--look X,Y,ZOOM] [--tilt DEG] [--hover ID] [--press ID] | --measure [--at] | --shimmer | --gpu
              | --accents | --where ID[@X] (repeatable)";
 
@@ -54,11 +59,12 @@ fn args() -> (Args, Rest, App) {
     let mut a = Args { bench: false, stats: false, win: (1920, 1080) };
     let mut r = Rest::default();
     let list: Vec<String> = std::env::args().skip(1).collect();
-    let mine = list.iter().position(|k| k == "--mine").and_then(|i| list.get(i + 1)).map_or_else(|| sets::shipped().join("mine.toml"), PathBuf::from);
-    let mut app = App::new((1920.0, 1080.0), mine).unwrap_or_else(|e| {
+    let presets = list.iter().position(|k| k == "--presets").and_then(|i| list.get(i + 1)).map_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("presets"), PathBuf::from);
+    let mut app = App::new((1920.0, 1080.0), presets).unwrap_or_else(|e| {
         eprintln!("{e}");
         std::process::exit(1);
     });
+    let (mut glass, mut velvet) = (None, None);
     let mut it = list.into_iter();
     while let Some(k) = it.next() {
         let mut v = || it.next().unwrap_or_else(|| usage());
@@ -69,8 +75,9 @@ fn args() -> (Args, Rest, App) {
             "--night" => app.night = true,
             "--reduced" => app.anim.reduced = true,
             "--no-tuner" => app.tuner = false,
-            "--no-glass" => app.glass = false,
-            "--velvet" => app.velvet = true,
+            "--no-glass" => glass = Some(false),
+            "--velvet" => velvet = Some(true),
+            "--compare" => app.compare = true,
             "--measure" => r.measure = true,
             "--shimmer" => r.shimmer = true,
             "--gpu" => r.gpu = true,
@@ -78,26 +85,40 @@ fn args() -> (Args, Rest, App) {
             "--accents" => r.accents = true,
             "--shot" => r.shot = Some(v()),
             "--where" => r.wanted.push(v()),
-            "--mine" => _ = v(),
+            "--presets" => _ = v(),
             "--hover" => app.hover = Some(v()),
             "--press" => app.pressed = Some(v()),
             "--tilt" => r.tilt = number(&v()),
             "--set" => {
                 let n = number(&v()) as usize;
-                if n < 1 || n > app.sets.len() {
-                    usage();
-                }
-                app.cur = n - 1;
+                app.pick_nth(n.checked_sub(1).unwrap_or_else(|| usage()));
             }
             "--accent" => {
                 let s = v();
                 app.accent = colour::ACCENTS.iter().position(|c| c.0 == s).unwrap_or_else(|| usage());
             }
             "--view" => match v().as_str() {
+                "settings" => app.set_view(View::Settings),
                 "board" => app.set_view(View::Board),
                 "desk" => app.set_view(View::Desk),
                 _ => usage(),
             },
+            "--way" => {
+                let s = v();
+                app.ui.way = Way::ALL.into_iter().find(|w| w.name() == s).unwrap_or_else(|| usage());
+            }
+            "--open" => {
+                app.ui.open = v().split(',').map(|g| settings::GROUPS.iter().find(|x| x.id == g).unwrap_or_else(|| usage()).id).collect();
+            }
+            "--search" => {
+                app.ui.query = v();
+                app.focus = "search".into();
+            }
+            "--focus" => {
+                app.focus = v();
+                app.ui.reveal = true;
+            }
+            "--scroll" => app.ui.scroll = number(&v()) as usize,
             "--role" => {
                 let s = v();
                 app.role = board::role_of(&format!("name.{s}")).unwrap_or_else(|| usage());
@@ -131,6 +152,9 @@ fn args() -> (Args, Rest, App) {
             }
             _ => usage(),
         }
+    }
+    if glass.is_some() || velvet.is_some() {
+        app.force_materials(glass.unwrap_or_else(|| app.glass()), velvet.unwrap_or_else(|| app.velvet()));
     }
     (a, r, app)
 }

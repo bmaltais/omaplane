@@ -1,9 +1,12 @@
 //! Keys, pointer and wheel. The pointer is a ray from the viewer, met with each thing's plane at its height,
 //! nearest first.
-use crate::app::{App, View};
+use crate::app::{App, Name, Naming, View, Way};
 use crate::board::{self, DIAL_SWEEP};
 use crate::colour::ACCENTS;
+use crate::look::NAME_MAX;
 use crate::page::Hot;
+use crate::panel::{self, setting_of};
+use crate::settings::{self, ALL, Kind};
 use crate::tuner;
 use std::f32::consts::{PI, TAU};
 use winit::event::{KeyEvent, MouseScrollDelta};
@@ -23,6 +26,8 @@ enum Drag {
     /// A dial: what, last angle seen, angle turned since the press, value at the press.
     Turn(Hot, f32, f32, i32),
     Press(String),
+    /// The list's scrollbar.
+    Scroll(Hot),
 }
 
 /// Where the pointer's ray meets the plane of a thing: distance along the ray, and (u, v).
@@ -33,10 +38,20 @@ fn meet(app: &App, hot: &Hot, at: (f32, f32)) -> Option<(f32, (f32, f32))> {
     (t > 0.0).then(|| (t, (o[0] + d[0] * t, o[1] + d[1] * t)))
 }
 
-/// The thing under the pointer: a control before what only picks a role, the panel behind them all, and
+/// The thing under the pointer: a control before what it lies on (a group's face, a tray, a panel), and
 /// among equals the nearest. A sunk control lies below the face round it and is still the one meant.
 pub fn hit(app: &App, at: (f32, f32)) -> Option<Hot> {
-    let rank = |id: &str| if interactive(id) { 0 } else if id == "panel" { 2 } else { 1 };
+    let rank = |id: &str| {
+        if id.starts_with("group.") {
+            1
+        } else if interactive(id) {
+            0
+        } else if id.starts_with("panel") {
+            3
+        } else {
+            2
+        }
+    };
     let mut best: Option<((u8, f32), &Hot)> = None;
     for hot in &app.hots {
         let Some((t, p)) = meet(app, hot, at) else { continue };
@@ -50,15 +65,28 @@ pub fn hit(app: &App, at: (f32, f32)) -> Option<Hot> {
     best.map(|b| b.1.clone())
 }
 
-/// Takes part in pointing and pressing (the rest only picks a role for the tuner).
+/// Takes part in pointing and pressing (the rest only picks a role for the tuner, or lies behind).
 fn interactive(id: &str) -> bool {
-    ["live.", "desk.", "menu.", "dialog.", "tune.", "over."].iter().any(|p| id.starts_with(p))
+    const KINDS: [&str; 21] = ["live.", "desk.", "menu.", "dialog.", "tune.", "over.", "s.", "f.", "r.", "go.", "back.", "group.", "groupback.", "look.", "preset.", "search", "pname", "way.", "path.", "scroll.", "trayx."];
+    KINDS.iter().any(|p| id.starts_with(p)) || matches!(id, "undo" | "redo" | "home" | "compare")
+}
+/// A setting's own slider on the panel.
+fn knob(id: &str) -> Option<usize> {
+    let (i, _) = setting_of(id).filter(|_| id.starts_with("s.") || id.starts_with("f.") || id.starts_with("r."))?;
+    matches!(ALL[i].kind, Kind::Percent | Kind::Degrees | Kind::Number).then_some(i)
 }
 fn is_slider(id: &str) -> bool {
-    id == "live.slider" || id == "live.scroll" || id.starts_with("tune.") || id.starts_with("over.")
+    id == "live.slider" || id == "live.scroll" || id.starts_with("tune.") || id.starts_with("over.") || knob(id).is_some()
 }
 fn is_dial(id: &str) -> bool {
     id == "live.dial" || id.starts_with("desk.dial.")
+}
+/// The id that holds the focus for a thing: one of several choices is one stop.
+fn stop_of(id: &str) -> String {
+    match setting_of(id) {
+        Some((i, Some(_))) => format!("{}.{}", id.split('.').next().unwrap_or("s"), ALL[i].id()),
+        _ => id.to_owned(),
+    }
 }
 
 /// The pointer's place along a horizontal slider's travel, 0 to 1.
@@ -77,7 +105,13 @@ fn slide(app: &mut App, hot: &Hot, share: f32) -> bool {
     match hot.id.as_str() {
         "live.slider" => set(&mut app.live.slider, (share * 100.0).round() as i32),
         "live.scroll" => set(&mut app.live.scroll, (share * 100.0).round() as i32),
-        id => tuner::slide(app, id, share),
+        id => match knob(id) {
+            Some(i) => {
+                let (lo, hi, _) = ALL[i].range;
+                app.set_value(i, lo + (hi - lo) * share)
+            }
+            None => tuner::slide(app, id, share),
+        },
     }
 }
 
@@ -85,7 +119,13 @@ fn value_of(app: &App, id: &str) -> f32 {
     match id {
         "live.slider" => app.live.slider as f32 / 100.0,
         "live.scroll" => app.live.scroll as f32 / 100.0,
-        id => tuner::share(app, id),
+        id => match knob(id) {
+            Some(i) => {
+                let (lo, hi, _) = ALL[i].range;
+                ((app.value(i) - lo) / (hi - lo)).clamp(0.0, 1.0)
+            }
+            None => tuner::share(app, id),
+        },
     }
 }
 
@@ -114,15 +154,24 @@ pub fn press(app: &mut App, p: &mut Pointer) -> bool {
     if !interactive(&id) {
         return true;
     }
-    if !id.starts_with("tune.") && !id.starts_with("over.") {
-        app.focus = id.clone();
+    if !id.starts_with("tune.") && !id.starts_with("over.") && !id.starts_with("scroll.") && !matches!(id.as_str(), "undo" | "redo" | "compare") {
+        app.focus = stop_of(&id);
     }
-    if is_slider(&id) {
+    if id == "compare" {
+        app.compare = true;
+        app.pressed = Some(id.clone());
+        p.drag = Some(Drag::Press(id));
+    } else if id == "scroll.bar" {
+        app.pressed = Some(id);
+        scroll_to(app, &hot, p.at);
+        p.drag = Some(Drag::Scroll(hot));
+    } else if is_slider(&id) {
         // on the knob: hold it where it is. Else the knob comes to the pointer.
         let (from, len) = board::travel(hot.rect);
-        let knob = from + len * value_of(app, &id);
-        let grab = meet(app, &hot, p.at).map_or(0.0, |m| if (m.1.0 - knob).abs() < 10.0 { m.1.0 - knob } else { 0.0 });
+        let at = from + len * value_of(app, &id);
+        let grab = meet(app, &hot, p.at).map_or(0.0, |m| if (m.1.0 - at).abs() < 10.0 { m.1.0 - at } else { 0.0 });
         app.pressed = Some(id);
+        app.begin();
         if let Some(s) = along(app, &hot, p.at, grab) {
             slide(app, &hot, s);
         }
@@ -142,6 +191,10 @@ pub fn release(app: &mut App, p: &mut Pointer) -> bool {
     let drag = p.drag.take();
     app.pressed = None;
     match drag {
+        Some(Drag::Press(id)) if id == "compare" => {
+            app.compare = false;
+            true
+        }
         Some(Drag::Press(id)) => {
             // a key acts when let go over it
             if hit(app, p.at).is_some_and(|h| h.id == id) {
@@ -149,7 +202,10 @@ pub fn release(app: &mut App, p: &mut Pointer) -> bool {
             }
             true
         }
-        Some(_) => {
+        Some(drag) => {
+            if matches!(drag, Drag::Slide(..)) {
+                app.end();
+            }
             app.hover = hit(app, p.at).map(|h| h.id).filter(|i| interactive(i));
             true
         }
@@ -157,7 +213,181 @@ pub fn release(app: &mut App, p: &mut Pointer) -> bool {
     }
 }
 
+fn scroll_to(app: &mut App, hot: &Hot, at: (f32, f32)) -> bool {
+    let Some((_, p)) = meet(app, hot, at) else { return false };
+    let share = ((p.1 - hot.rect.y - 20.0) / (hot.rect.h - 40.0)).clamp(0.0, 1.0);
+    let to = (share * app.ui.scroll_max as f32).round() as usize;
+    std::mem::replace(&mut app.ui.scroll, to) != to
+}
+
+// ---- the settings panel ----
+
+pub fn set_way(app: &mut App, way: Way) {
+    app.ui.way = way;
+    app.ui.open.clear();
+    app.ui.scroll = 0;
+}
+
+fn open_path(app: &mut App, group: &str) {
+    if app.ui.way == Way::Unfold {
+        for g in settings::path(group) {
+            if !app.ui.open.contains(&g) {
+                app.ui.open.push(g);
+            }
+        }
+    } else {
+        app.ui.open = settings::path(group);
+    }
+}
+
+/// Closes a group and what is open in it.
+fn close(app: &mut App, group: &str) {
+    app.ui.open.retain(|g| !settings::within(g, group));
+    if app.ui.way == Way::Spill {
+        app.ui.scroll = 0;
+    }
+    app.ui.reveal = true;
+}
+
+pub fn toggle_group(app: &mut App, group: &str) {
+    if app.ui.open.contains(&group) {
+        close(app, group);
+    } else if panel::openable(group) && app.ui.way != Way::Flat {
+        open_path(app, group);
+        if app.ui.way == Way::Spill {
+            app.ui.scroll = 0;
+        }
+        app.ui.reveal = true;
+    }
+}
+
+/// A search result is chosen: the search closes, the groups that hold the setting open, and it has the focus.
+fn choose(app: &mut App, i: usize) {
+    let s = &ALL[i];
+    let id = s.id();
+    let on_face = app.ui.way != Way::Flat && settings::group(s.group).face.contains(&id.as_str());
+    app.ui.query.clear();
+    app.ui.open.clear();
+    app.ui.scroll = 0;
+    let path = settings::path(s.group);
+    if on_face {
+        if path.len() > 1 {
+            open_path(app, path[path.len() - 2]);
+        }
+        app.focus = format!("f.{id}");
+    } else {
+        if app.ui.way != Way::Flat {
+            open_path(app, s.group);
+        }
+        app.focus = format!("s.{id}");
+    }
+    app.ui.reveal = true;
+}
+
+fn start_naming(app: &mut App, what: Naming) {
+    let text = if what == Naming::Rename { app.look.clone() } else { String::new() };
+    app.ui.naming = Some(Name { what, marked: !text.is_empty(), text });
+    app.focus = "pname".into();
+}
+fn confirm_name(app: &mut App) {
+    let Some(n) = app.ui.naming.take() else { return };
+    let done = match n.what {
+        Naming::SaveAs => app.save_as(&n.text),
+        Naming::Rename => app.rename(&n.text),
+    };
+    if done || !n.text.trim().is_empty() {
+        app.focus = format!("look.{}", app.shelf().iter().position(|p| p.name == app.look).unwrap_or(0));
+    } else {
+        app.ui.naming = Some(n);
+    }
+}
+fn cancel_name(app: &mut App) {
+    if let Some(n) = app.ui.naming.take() {
+        app.focus = if n.what == Naming::SaveAs { "preset.saveas" } else { "preset.rename" }.into();
+    }
+}
+
+fn panel_activate(app: &mut App, id: &str) -> bool {
+    let tail = id.split_once('.').map_or("", |t| t.1);
+    if let Some((i, choice)) = setting_of(id) {
+        if id.starts_with("go.") {
+            choose(app, i);
+        } else if id.starts_with("back.") {
+            app.put_back(i);
+            app.focus = app.focus.replace("back.", if searching_focus(app) { "r." } else { "s." });
+        } else {
+            match (ALL[i].kind, choice) {
+                (Kind::Switch(_) | Kind::Accent, Some(n)) => _ = app.set_value(i, n as f32),
+                (Kind::Switch(_), None) => _ = app.set_value(i, 1.0 - app.value(i).round()),
+                (Kind::Accent, None) => _ = app.step_value(i, 1),
+                _ => {}
+            }
+        }
+        return true;
+    }
+    match id {
+        "undo" => _ = app.undo(),
+        "redo" => _ = app.redo(),
+        "home" => _ = app.home(),
+        "compare" => app.compare ^= true,
+        "preset.saveas" => start_naming(app, Naming::SaveAs),
+        "preset.rename" if !app.current().built_in() => start_naming(app, Naming::Rename),
+        "preset.over" => _ = app.overwrite(),
+        "preset.copy" => _ = app.copy(),
+        "preset.delete" => _ = app.delete(),
+        "preset.ok" => confirm_name(app),
+        "preset.cancel" => cancel_name(app),
+        "search" | "pname" => {
+            if let Some(n) = app.ui.naming.as_mut() {
+                n.marked = false;
+            }
+        }
+        "search.clear" => {
+            app.ui.query.clear();
+            app.ui.scroll = 0;
+            app.focus = "search".into();
+        }
+        _ if id.starts_with("look.") => {
+            let name = tail.parse::<usize>().ok().and_then(|n| app.shelf().get(n).map(|p| p.name.clone()));
+            if let Some(name) = name {
+                app.pick_look(&name);
+            }
+        }
+        _ if id.starts_with("way.") => {
+            let way = tail.parse::<usize>().ok().and_then(|n| Way::ALL.get(n).copied());
+            if let Some(way) = way {
+                set_way(app, way);
+            }
+        }
+        _ if id.starts_with("groupback.") => {
+            app.put_back_group(tail);
+            app.focus = format!("f.{}", settings::group(tail).face[0]);
+        }
+        _ if id.starts_with("group.") => toggle_group(app, settings::group(tail).id),
+        _ if id.starts_with("trayx.") => {
+            close(app, tail);
+            app.focus = format!("group.{tail}");
+        }
+        "path.root" => {
+            app.ui.open.clear();
+            app.ui.scroll = 0;
+        }
+        _ if id.starts_with("path.") => {
+            app.ui.open = settings::path(settings::group(tail).id);
+            app.ui.scroll = 0;
+        }
+        _ => return false,
+    }
+    true
+}
+fn searching_focus(app: &App) -> bool {
+    !app.ui.query.is_empty()
+}
+
 pub fn activate(app: &mut App, id: &str) {
+    if app.view == View::Settings && panel_activate(app, id) {
+        return;
+    }
     let last = |id: &str| id.rsplit('.').next().and_then(|n| n.parse::<usize>().ok()).unwrap_or(0);
     let l = &mut app.live;
     match id {
@@ -184,6 +414,10 @@ pub fn motion(app: &mut App, p: &mut Pointer, at: (f32, f32)) -> bool {
         Some(Drag::Slide(hot, grab)) => {
             let (hot, grab) = (hot.clone(), *grab);
             along(app, &hot, at, grab).is_some_and(|s| slide(app, &hot, s))
+        }
+        Some(Drag::Scroll(hot)) => {
+            let hot = hot.clone();
+            scroll_to(app, &hot, at)
         }
         Some(Drag::Turn(hot, last, turned, from)) => {
             let (hot, last, turned, from) = (hot.clone(), *last, *turned, *from);
@@ -227,8 +461,18 @@ pub fn wheel(app: &mut App, p: &mut Pointer, d: MouseScrollDelta) -> bool {
     p.wheel += notches;
     let steps = p.wheel.trunc();
     p.wheel -= steps;
-    let Some(hot) = hit(app, p.at) else { return false };
-    steps != 0.0 && nudge(app, &hot.id, steps as i32)
+    if steps == 0.0 {
+        return false;
+    }
+    let under = hit(app, p.at);
+    // over the settings app the wheel scrolls the list and never changes a setting by the way
+    if app.view == View::Settings && (p.at.0 >= panel::PANEL.x || under.as_ref().is_some_and(|h| h.id == "float.tray")) {
+        let to = (app.ui.scroll as i32 - 2 * steps as i32).clamp(0, app.ui.scroll_max as i32) as usize;
+        app.hover = None;
+        return std::mem::replace(&mut app.ui.scroll, to) != to;
+    }
+    let Some(hot) = under else { return false };
+    nudge(app, &hot.id, steps as i32)
 }
 
 /// One step of a slider or dial.
@@ -251,6 +495,9 @@ fn nudge(app: &mut App, id: &str, steps: i32) -> bool {
 
 /// The controls Tab goes through.
 fn stops(app: &App) -> Vec<String> {
+    if app.view == View::Settings {
+        return panel::stops(app);
+    }
     let mut seen: Vec<String> = Vec::new();
     for h in app.hots.iter().filter(|h| interactive(&h.id) && !h.id.starts_with("tune.") && !h.id.starts_with("over.")) {
         if !seen.contains(&h.id) {
@@ -260,33 +507,269 @@ fn stops(app: &App) -> Vec<String> {
     seen
 }
 
-/// True if the page must be drawn again.
-pub fn key(app: &mut App, p: &mut Pointer, ev: &KeyEvent) -> bool {
-    let named = match &ev.logical_key {
-        Key::Named(n) => Some(*n),
+/// Moves the focus `by` places; with `rows`, only to the main control of each row.
+fn walk(app: &mut App, by: i32, rows: bool) -> bool {
+    let mut all = stops(app);
+    if rows {
+        all.retain(|id| *id == app.focus || !(id.starts_with("back.") || id.starts_with("go.")));
+    }
+    if all.is_empty() {
+        return false;
+    }
+    let n = all.len() as i32;
+    let at = all.iter().position(|t| *t == app.focus).map_or(if by > 0 { 0 } else { n - 1 }, |i| (i as i32 + by).rem_euclid(n));
+    app.focus = all[at as usize].clone();
+    app.ui.reveal = true;
+    true
+}
+
+/// PgUp and PgDn: the focus goes to the first control of the next group of the list, or the one before.
+fn leap(app: &mut App, by: i32) -> bool {
+    let list = panel::items(app);
+    let starts: Vec<usize> = (0..list.len()).filter(|&n| matches!(list[n], panel::Item::Head(..) | panel::Item::Face(..))).collect();
+    let at = app.ui.scroll;
+    let to = if by > 0 { starts.iter().find(|&&n| n > at) } else { starts.iter().rev().find(|&&n| n < at) };
+    let Some(&to) = to else { return false };
+    let to = to.min(app.ui.scroll_max);
+    app.ui.scroll = to;
+    let first = list[to..].iter().find_map(|i| match i {
+        panel::Item::Row(s, _) => Some(format!("s.{}", ALL[*s].id())),
+        panel::Item::Face(g, _) => Some(format!("group.{g}")),
         _ => None,
-    };
-    let ch = match &ev.logical_key {
-        Key::Character(c) => c.to_lowercase(),
-        _ => String::new(),
-    };
-    match named {
+    });
+    if let Some(f) = first {
+        app.focus = f;
+    }
+    true
+}
+
+/// Left and right on the panel: a setting goes a step, a choice to its neighbour.
+fn adjust(app: &mut App, by: i32, big: bool) -> bool {
+    let id = app.focus.clone();
+    if let Some((i, _)) = setting_of(&id) {
+        if id.starts_with("go.") || id.starts_with("back.") {
+            return walk(app, by, false);
+        }
+        return match ALL[i].kind {
+            Kind::Switch(_) => app.set_value(i, if by > 0 { 1.0 } else { 0.0 }),
+            Kind::Accent => app.step_value(i, by),
+            _ => app.step_value(i, if big { 5 * by } else { by }),
+        };
+    }
+    if let Some(n) = id.strip_prefix("way.").and_then(|n| n.parse::<i32>().ok()) {
+        let n = (n + by).clamp(0, 3) as usize;
+        set_way(app, Way::ALL[n]);
+        app.focus = format!("way.{n}");
+        return true;
+    }
+    walk(app, by, false)
+}
+
+/// Esc closes one level.
+fn back_out(app: &mut App) {
+    if app.ui.naming.is_some() {
+        cancel_name(app);
+    } else if app.focus == "search" || !app.ui.query.is_empty() {
+        if app.focus != "search" {
+            app.focus = "search".into();
+        } else if app.ui.query.is_empty() {
+            app.focus = format!("way.{}", Way::ALL.iter().position(|&w| w == app.ui.way).unwrap_or(0));
+        } else {
+            app.ui.query.clear();
+            app.ui.scroll = 0;
+        }
+    } else if !app.ui.open.is_empty() {
+        // the deepest open group that holds what has the focus; else the last one opened
+        let held = setting_of(&app.focus).map(|s| ALL[s.0].group).or_else(|| app.focus.strip_prefix("group.").map(|g| settings::group(g).id));
+        let near = held.and_then(|g| settings::path(g).into_iter().rev().find(|p| app.ui.open.contains(p)));
+        let which = match app.ui.way {
+            Way::Unfold => near.or_else(|| app.ui.open.last().copied()),
+            _ => app.ui.open.last().copied(),
+        };
+        if let Some(g) = which {
+            close(app, g);
+            app.focus = format!("group.{g}");
+        }
+    } else {
+        app.note.clear();
+        app.compare = false;
+    }
+}
+
+/// What a key is: a named one, or a letter; and what it types.
+pub struct Press {
+    pub named: Option<NamedKey>,
+    pub ch: String,
+    pub text: String,
+}
+impl Press {
+    pub fn of(ev: &KeyEvent) -> Press {
+        let named = match &ev.logical_key {
+            Key::Named(n) => Some(*n),
+            _ => None,
+        };
+        let ch = match &ev.logical_key {
+            Key::Character(c) => c.to_lowercase(),
+            _ => String::new(),
+        };
+        Press { named, ch, text: ev.text.as_ref().map(ToString::to_string).unwrap_or_default() }
+    }
+}
+
+/// A key while a text field has the focus: letters go to it and not to the page's keys.
+fn typed(app: &mut App, k: &Press) -> bool {
+    let naming = app.focus == "pname";
+    match k.named {
+        Some(NamedKey::Enter) => {
+            if naming {
+                confirm_name(app);
+            } else if let Some(&first) = settings::search(&app.ui.query).first() {
+                choose(app, first);
+            }
+        }
+        Some(NamedKey::ArrowDown) => return walk(app, 1, true),
+        Some(NamedKey::ArrowUp) => return walk(app, -1, true),
+        Some(NamedKey::Backspace | NamedKey::Delete) => {
+            if naming {
+                if let Some(n) = app.ui.naming.as_mut() {
+                    if std::mem::take(&mut n.marked) {
+                        n.text.clear();
+                    } else {
+                        n.text.pop();
+                    }
+                }
+            } else {
+                app.ui.query.pop();
+                app.ui.scroll = 0;
+            }
+        }
+        _ => {
+            let add: String = k.text.chars().filter(|c| !c.is_control()).collect();
+            if add.is_empty() {
+                return false;
+            }
+            if naming {
+                if let Some(n) = app.ui.naming.as_mut() {
+                    if std::mem::take(&mut n.marked) {
+                        n.text.clear();
+                    }
+                    if n.text.chars().count() < NAME_MAX {
+                        n.text.push_str(&add);
+                    }
+                }
+            } else if app.ui.query.chars().count() < 40 {
+                app.ui.query.push_str(&add);
+                app.ui.scroll = 0;
+            }
+        }
+    }
+    true
+}
+
+/// A key on the settings view. True if the page must be drawn again.
+fn settings_key(app: &mut App, p: &mut Pointer, k: &Press) -> bool {
+    let shift = p.mods.shift_key();
+    if p.mods.control_key() {
+        return match k.ch.as_str() {
+            "z" if shift => app.redo(),
+            "z" => app.undo(),
+            "y" => app.redo(),
+            "0" => app.home(),
+            _ => false,
+        };
+    }
+    match k.named {
+        Some(NamedKey::Escape) => {
+            (p.drag, app.pressed) = (None, None);
+            app.end();
+            back_out(app);
+            return true;
+        }
+        Some(NamedKey::Tab) => return walk(app, if shift { -1 } else { 1 }, false),
+        _ => {}
+    }
+    // a name field that lost the focus keeps what was typed; only the fields take letters
+    if app.focus == "search" || (app.focus == "pname" && app.ui.naming.is_some()) {
+        return typed(app, k);
+    }
+    // the desk's dials take all four arrows; on the panel up and down move and left and right adjust
+    let on_desk = app.focus.starts_with("desk.") || app.focus.starts_with("live.");
+    match k.named {
+        Some(NamedKey::ArrowLeft | NamedKey::ArrowDown) if on_desk => return nudge(app, &app.focus.clone(), -1),
+        Some(NamedKey::ArrowRight | NamedKey::ArrowUp) if on_desk => return nudge(app, &app.focus.clone(), 1),
+        Some(NamedKey::ArrowDown) => return walk(app, 1, true),
+        Some(NamedKey::ArrowUp) => return walk(app, -1, true),
+        Some(NamedKey::ArrowLeft) => return adjust(app, -1, shift),
+        Some(NamedKey::ArrowRight) => return adjust(app, 1, shift),
+        Some(NamedKey::PageDown) => return leap(app, 1),
+        Some(NamedKey::PageUp) => return leap(app, -1),
+        Some(NamedKey::Enter | NamedKey::Space) => {
+            let id = app.focus.clone();
+            activate(app, &id);
+            app.ui.reveal = true;
+            return true;
+        }
+        Some(NamedKey::Delete | NamedKey::Backspace) => {
+            let id = app.focus.clone();
+            if let Some((i, _)) = setting_of(&id) {
+                return app.put_back(i);
+            }
+            return id.strip_prefix("group.").is_some_and(|g| app.put_back_group(g));
+        }
+        _ => {}
+    }
+    let flip = |app: &mut App, id: &str| settings::find(id).is_some_and(|i| app.set_value(i, 1.0 - app.value(i).round()));
+    match k.ch.as_str() {
+        "/" => {
+            app.focus = "search".into();
+            app.ui.scroll = 0;
+        }
+        "o" => {
+            let n = Way::ALL.iter().position(|&w| w == app.ui.way).unwrap_or(0);
+            set_way(app, Way::ALL[(n + 1) % 4]);
+            app.focus = format!("way.{}", (n + 1) % 4);
+        }
+        "c" => app.compare = true,
+        "n" => return flip(app, "app.night"),
+        "m" => return flip(app, "app.reduced"),
+        "g" => return flip(app, "use.glass"),
+        "v" => return flip(app, "use.velvet"),
+        "a" => return settings::find("app.accent").is_some_and(|i| app.step_value(i, 1)),
+        "1" | "2" | "3" | "4" => return app.pick_nth(k.ch.parse::<usize>().unwrap_or(1) - 1),
+        "b" => {
+            p.drag = None;
+            app.set_view(View::Board);
+        }
+        "f" => app.fullscreen = !app.fullscreen,
+        "q" => app.quit = true,
+        _ => return false,
+    }
+    true
+}
+
+/// True if the page must be drawn again.
+pub fn key(app: &mut App, p: &mut Pointer, k: &Press) -> bool {
+    if app.view == View::Settings {
+        return settings_key(app, p, k);
+    }
+    if p.mods.control_key() {
+        return match k.ch.as_str() {
+            "z" if p.mods.shift_key() => app.redo(),
+            "z" => app.undo(),
+            "0" => app.home(),
+            _ => false,
+        };
+    }
+    match k.named {
         Some(NamedKey::Space) => app.lean_camera(),
         Some(NamedKey::Escape) => {
             // lets go of what is held and looks straight down again
             (p.drag, app.pressed) = (None, None);
+            app.end();
             app.note.clear();
             app.camera.go(0.0, 1.0, 0.0);
         }
-        Some(NamedKey::Tab) => {
-            let all = stops(app);
-            if all.is_empty() {
-                return false;
-            }
-            let i = all.iter().position(|t| *t == app.focus);
-            let step = if p.mods.shift_key() { all.len() - 1 } else { 1 };
-            app.focus = all[i.map_or(0, |i| (i + step) % all.len())].clone();
-        }
+        Some(NamedKey::Tab) => return walk(app, if p.mods.shift_key() { -1 } else { 1 }, false),
         Some(NamedKey::Enter) => {
             let id = app.focus.clone();
             activate(app, &id);
@@ -299,24 +782,31 @@ pub fn key(app: &mut App, p: &mut Pointer, ev: &KeyEvent) -> bool {
             let id = app.focus.clone();
             return nudge(app, &id, 1);
         }
-        _ => match ch.as_str() {
-            "1" | "2" | "3" | "4" => return app.pick_set(ch.parse::<usize>().unwrap_or(1) - 1),
+        _ => match k.ch.as_str() {
+            "1" | "2" | "3" | "4" => return app.pick_nth(k.ch.parse::<usize>().unwrap_or(1) - 1),
             "b" => {
                 p.drag = None;
-                app.set_view(if app.view == View::Board { View::Desk } else { View::Board });
+                app.set_view(match app.view {
+                    View::Board => View::Desk,
+                    _ => View::Settings,
+                });
             }
-            "n" => app.night = !app.night,
-            "g" => app.glass = !app.glass,
-            "v" => app.velvet = !app.velvet,
-            "a" => app.accent = (app.accent + 1) % ACCENTS.len(),
+            "n" => return app.tune("app", "night", if app.night { 0.0 } else { 1.0 }),
+            "g" => return app.tune("use", "glass", if app.glass() { 0.0 } else { 1.0 }),
+            "v" => return app.tune("use", "velvet", if app.velvet() { 0.0 } else { 1.0 }),
+            "a" => return app.tune("app", "accent", ((app.accent + 1) % ACCENTS.len()) as f32),
             "t" => app.tuner = !app.tuner,
-            "s" => app.save(),
-            "x" => app.reset(),
-            "m" => app.anim.reduced = !app.anim.reduced,
+            "x" => _ = app.reset(),
+            "m" => return app.tune("app", "reduced", if app.anim.reduced { 0.0 } else { 1.0 }),
             "f" => app.fullscreen = !app.fullscreen,
             "q" => app.quit = true,
             _ => return false,
         },
     }
     true
+}
+
+/// A key let go: only C matters, which shows the preset while it is held.
+pub fn key_up(app: &mut App, k: &Press) -> bool {
+    k.ch == "c" && std::mem::take(&mut app.compare)
 }

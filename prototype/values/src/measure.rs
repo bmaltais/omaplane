@@ -1,6 +1,6 @@
 //! Numbers for the notes: contrast from pictures drawn offscreen, the derived colours of each accent, and
 //! where on the window a thing is seen.
-use crate::app::{App, View};
+use crate::app::{App, View, Way};
 use crate::colour::{self, ACCENTS, contrast as ratio, to_hex};
 use crate::page::{Frame, palette};
 use crate::render::Renderer;
@@ -62,18 +62,47 @@ pub fn contrast(app: &App, frame: &Frame, rgb: &[u8], into: &mut Vec<(&'static s
 
 const KINDS: [&str; 7] = ["label", "caption", "value", "accent text", "ink on accent", "under glass", "on velvet"];
 
-/// Board and desk of the current set and theme, drawn and measured, the desk also with its velvet lining.
+/// The settings view in the states that show all its text: way, open groups, search, focus.
+const PANEL: [(Way, &[&str], &str, &str); 6] = [
+    (Way::Flat, &[], "", "look.0"),
+    (Way::Unfold, &["light", "materials", "velvet", "parts", "key"], "", "look.0"),
+    (Way::Unfold, &["parts", "key"], "", "back.key.edge"),
+    (Way::Spill, &["parts", "key"], "", "path.root"),
+    (Way::Tray, &["parts", "key"], "", "s.key.rest"),
+    (Way::Flat, &[], "soft", "r.overall.softness"),
+];
+
+/// Board, desk and settings view of the current preset and theme, drawn and measured, the desk also with its
+/// velvet lining.
 fn pictures(app: &mut App, r: &mut Renderer, at: bool) -> String {
     let mut found = Vec::new();
-    let velvet = app.velvet;
+    let (glass, velvet) = (app.glass(), app.velvet());
     for (view, lined) in [(View::Board, velvet), (View::Desk, velvet), (View::Desk, true)] {
-        app.velvet = lined;
+        app.force_materials(glass, lined);
         app.set_view(view);
         app.desk.playing = view == View::Desk;
         let (frame, rgb) = r.shot(app);
         contrast(app, &frame, &rgb, &mut found);
     }
-    app.velvet = velvet;
+    app.force_materials(glass, velvet);
+    app.set_view(View::Settings);
+    app.desk.playing = false;
+    // one setting changed, so that the changed marks are measured too
+    let edge = app.work.v("key", "edge");
+    app.work.put("key", "edge", edge + 1.0);
+    for (way, open, query, focus) in PANEL {
+        app.ui.way = way;
+        app.ui.open = open.to_vec();
+        app.ui.query = query.into();
+        app.focus = focus.into();
+        app.ui.scroll = 0;
+        app.ui.reveal = true;
+        app.anim.clear();
+        let (frame, rgb) = r.shot(app);
+        contrast(app, &frame, &rgb, &mut found);
+    }
+    app.work.put("key", "edge", edge);
+    (app.ui.way, app.ui.open, app.ui.query) = (Way::Flat, Vec::new(), String::new());
     KINDS
         .iter()
         .filter_map(|k| found.iter().find(|f| f.0 == *k))
@@ -83,19 +112,19 @@ fn pictures(app: &mut App, r: &mut Renderer, at: bool) -> String {
 }
 
 pub fn report(app: &mut App, r: &mut Renderer, at: bool) {
-    println!("Worst contrast in the pictures (the colour of the text against the ground drawn under it), board, desk and the desk lined with velvet, accent orange");
-    for set in 0..app.sets.len() {
-        app.pick_set(set);
+    println!("Worst contrast in the pictures (the colour of the text against the ground drawn under it): board, desk, desk lined with velvet and the settings view, accent orange");
+    for set in 0..3 {
+        app.pick_nth(set);
         for night in [false, true] {
             app.night = night;
             let line = pictures(app, r, at);
-            println!("  {:8} {:5}  {line}", app.set().name, if night { "night" } else { "day" });
+            println!("  {:8} {:5}  {line}", app.look, if night { "night" } else { "day" });
         }
     }
     println!("The same at the ends of the overall sliders");
     let (depth, height) = (Over::Depth, Over::LightHeight);
-    for set in 0..app.sets.len() {
-        app.pick_set(set);
+    for set in 0..3 {
+        app.pick_nth(set);
         let turn = Over::LightDirection;
         for (over, v) in [(depth, 0.0), (depth, 200.0), (height, 20.0), (height, 70.0), (turn, 0.0), (turn, 90.0), (turn, 180.0), (turn, 270.0)] {
             for night in [false, true] {
@@ -103,13 +132,13 @@ pub fn report(app: &mut App, r: &mut Renderer, at: bool) {
                 let was = app.set().over(over);
                 app.over(over, v);
                 let line = pictures(app, r, at);
-                println!("  {:8} {:5}  {:15} {v:>3}  {line}", app.set().name, if night { "night" } else { "day" }, over.key());
-                app.over(over, was);
+                println!("  {:8} {:5}  {:15} {v:>3}  {line}", app.look, if night { "night" } else { "day" }, over.key());
+                app.work.put("overall", over.key(), was);
             }
         }
     }
-    println!("Every accent, set moulded (worst accent text and ink on accent in the pictures)");
-    app.pick_set(0);
+    println!("Every accent, Moulded (worst of each kind in the pictures)");
+    app.pick_nth(0);
     for (i, (name, _)) in ACCENTS.iter().enumerate() {
         for night in [false, true] {
             app.night = night;
@@ -141,12 +170,12 @@ pub fn gpu(app: &mut App, r: &mut Renderer) {
     app.set_view(View::Desk);
     app.desk.playing = true;
     println!("GPU ms per frame, desk, {w}x{h}, median (p95) of {FRAMES} frames each, offscreen");
-    for i in 0..app.sets.len() {
-        app.pick_set(i);
+    for i in 0..3 {
+        app.pick_nth(i);
         let mut times = [Vec::new(), Vec::new(), Vec::new()];
         for n in 0..FRAMES + 30 {
             for (case, t) in CASES.iter().zip(&mut times) {
-                (app.glass, app.velvet) = (case.1, case.2);
+                app.force_materials(case.1, case.2);
                 let frame = Renderer::frame(app);
                 let mut e = device.create_command_encoder(&Default::default());
                 r.draw(app, &frame, &view, (w, h), &mut e, Some(&set));
@@ -172,7 +201,7 @@ pub fn gpu(app: &mut App, r: &mut Renderer) {
             let at = |q: f64| t[((t.len() - 1) as f64 * q).round() as usize];
             format!("{}: {:.3} ({:.3})", case.0, at(0.5), at(0.95))
         }).collect();
-        println!("  {:8} {}", app.set().name, line.join("   "));
+        println!("  {:8} {}", app.look, line.join("   "));
     }
 }
 
@@ -182,12 +211,14 @@ pub fn gpu(app: &mut App, r: &mut Renderer) {
 pub fn shimmer(app: &mut App, r: &mut Renderer) {
     app.set_view(View::Desk);
     (app.tuner, app.mix) = (false, 1.0);
+    let glass = app.glass();
     let (w, h) = app.win;
-    println!("Largest change of a pixel (of 255) between neighbouring frames of a camera move, bare tray floor, set {}", app.set().name);
+    println!("Largest change of a pixel (of 255) between neighbouring frames of a camera move, bare tray floor, set {}", app.look);
     for (night, theme) in [(false, "day"), (true, "night")] {
         for (name, from, step) in [("slow, 0.05 degrees a frame", 8.0, 0.05), ("as the lean key moves, 0.9 degrees a frame", 0.0, 0.9)] {
             for velvet in [false, true] {
-                (app.night, app.velvet) = (night, velvet);
+                app.night = night;
+                app.force_materials(glass, velvet);
                 let mut last: Option<(Vec<u8>, [usize; 4])> = None;
                 let (mut most, mut all, mut count) = (0u8, 0u64, 0u64);
                 for i in 0..=36 {
