@@ -1,0 +1,89 @@
+/// The icons' store: which file is where on the card. A thread loads them (icon_load.blood), so that typing
+/// never waits, and each is kept while the program runs. (The sheet holds 1024; past that it starts again.)
+namespace desk.app
+
+/// The loader's answer: nothing in `pixels` when the file gave no picture.
+struct Loaded { path: str, pixels: Vec<u8> }
+
+/// A path that gave no picture.
+const NONE: u32 = 4294967295
+
+struct Icons {
+    /// By path: the slot plus one; 0 while it is being loaded; `NONE`.
+    known: Map<str, u32> = Map.new()
+    next: u32 = 0
+    /// Not yet handed to the loader; answered and not yet on the card.
+    asks: Vec<str> = []
+    came: Vec<Loaded> = []
+    /// Asked for and not answered.
+    waiting: u64 = 0
+    /// How many are on the card and how many gave nothing.
+    on_card: u64 = 0
+    failed: u64 = 0
+}
+
+/// The loader's thread: until the jobs' channel is closed.
+fn load_icons(jobs: std.sync.Channel<str>, done: std.sync.Channel<Loaded>) needs { std.sys.Fs, desk.ffi.Svg } {
+    while true {
+        let path: str = jobs.recv() catch { std.sync.ChannelClosed => { break } }
+        let pixels = desk.ffi.icon_picture(path)
+        let _ = done.try_send(Loaded { path, pixels })
+    }
+}
+
+/// The card's picture of the file at `path` (its slot plus one), or 0 while there is none; asks for it the
+/// first time.
+fn Icons.get(mut s: Icons, path: str) -> u32 {
+    if path.is_empty() { return 0 }
+    if s.known.lookup(path) is .Some(slot) { return if slot == NONE { 0 } else { slot } }
+    s.known.insert(path.clone(), 0)
+    s.asks.push(path.clone())
+    s.waiting += 1
+    0
+}
+
+/// Hands what was asked for to the loader and takes what it has answered.
+fn Icons.pump(mut s: Icons, jobs: std.sync.Channel<str>, done: std.sync.Channel<Loaded>) {
+    for path in std.mem.take(mut s.asks) { let _ = jobs.try_send(path.clone()) }
+    while true {
+        match done.try_recv() {
+            .Ok(loaded) => {
+                s.came.push(move loaded)
+                if s.waiting > 0 { s.waiting -= 1 }
+            }
+            .Err(_) => { break }
+        }
+    }
+}
+
+/// Loads what was asked for here and now: for a picture drawn once, with no loader.
+fn Icons.load_now(mut s: Icons) needs { std.sys.Fs, desk.ffi.Svg } {
+    for path in std.mem.take(mut s.asks) {
+        let pixels = desk.ffi.icon_picture(path)
+        s.came.push(Loaded { path: path.clone(), pixels })
+        if s.waiting > 0 { s.waiting -= 1 }
+    }
+}
+
+/// What has arrived goes to the card. True if the page has to show another picture.
+fn Icons.upload(mut s: Icons, g: u64) -> bool needs { desk.ffi.Front } {
+    let new = false
+    for loaded in std.mem.take(mut s.came) {
+        if loaded.pixels.is_empty() {
+            s.known.insert(loaded.path.clone(), NONE)
+            s.failed += 1
+            continue
+        }
+        if s.next == desk.ffi.ICON_SLOTS {
+            s.known.clear()
+            s.next = 0
+            s.on_card = 0
+        }
+        desk.ffi.Front.icon(g, s.next, loaded.pixels)
+        s.known.insert(loaded.path.clone(), s.next + 1)
+        s.next += 1
+        s.on_card += 1
+        new = true
+    }
+    new
+}

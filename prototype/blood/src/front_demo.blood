@@ -1,0 +1,74 @@
+/// What shows the front layer without a search behind it: `--front-demo`, twelve made-up apps with icons of
+/// this machine, and `--front-icons`, which loads the icon of every app installed here and says how it went.
+namespace desk.app
+
+/// Every installed app's icon file at the size the list shows, "" where it has none.
+fn icon_files() -> Vec<str> needs { std.sys.Env, std.sys.Fs } {
+    let apps = launch.Launcher.open(launch.settings_from(std.sys.Env.vars()))
+    let out: Vec<str> = []
+    for i in 0..apps.apps.len() { out.push(apps.icon(i, desk.ffi.ICON_PX.to_u64(), 1)) }
+    out
+}
+
+fn add_once(mut list: Vec<str>, path: str) {
+    for p in list {
+        if p == path { return }
+    }
+    list.push(path.clone())
+}
+
+/// Twelve results and the search shown: PNG and SVG icons in turn, the fourth with none.
+fn Page.front_demo(mut p: Page) needs { std.sys.Env, std.sys.Fs, host.wire.Wire, host.wire.Server } {
+    let names: [str; 12] = ["Meadow", "Tidepool Editor", "Quill Notes", "Orbit Mail", "Lantern", "Foundry 3D", "Sparrow Player", "Cinder Terminal", "Atlas Maps", "Pocket Ledger", "Juniper Photos", "A very long name of an app, too long for its row in the list of results, so it is cut"]
+    let seconds: [str; 12] = ["Files and folders", "Write and edit text", "Notes that stay on this machine", "Mail and calendars", "Search inside documents", "Model and render", "Music and video", "The shell", "Places and routes", "Spending at a glance", "Library and albums", "com.example.TheLongestIdentifierThereCouldPossiblyBeForAnApplication.desktop"]
+    let png: Vec<str> = []
+    let svg: Vec<str> = []
+    for path in icon_files() {
+        if path.ends_with(".svg") {
+            add_once(mut svg, path)
+        } else if !path.is_empty() {
+            add_once(mut png, path)
+        }
+    }
+    let entries: Vec<desk.scene.Entry> = []
+    for i in 0..12u64 {
+        let from: Vec<str> = if (i % 2 == 0 && !svg.is_empty()) || png.is_empty() { svg.clone() } else { png.clone() }
+        let icon: str = if i == 3 || from.is_empty() { "" } else { from[i / 2 % from.len()].clone() }
+        let hint: str = if i == 0 { "Enter" } else if i < 6 { "Ctrl $i" } else { "" }
+        entries.push(desk.scene.Entry { name: names[i].clone(), second: seconds[i].clone(), hint, icon })
+    }
+    p.v.front.set_results(move entries)
+    p.search_show()
+}
+
+/// Loads every installed app's icon onto the card, offscreen, and reports.
+fn Page.front_icons(mut p: Page) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, desk.ffi.Front, desk.ffi.Gpu, desk.ffi.Svg, std.Unsafe } fails { std.sys.IoError } {
+    let started = std.perf.now_ns()
+    let files = icon_files()
+    let found = std.perf.now_ns()
+    let none: u64 = 0
+    for path in files {
+        if path.is_empty() { none += 1 }
+        let _ = p.v.front.icons.get(path)
+    }
+    let unique = p.v.front.icons.waiting
+    let names: Vec<str> = p.v.front.icons.asks.clone()
+    p.v.front.icons.load_now()
+    let loaded = std.perf.now_ns()
+    let g = desk.ffi.Gpu.open(0, 0, 64, 64, 0)
+    if g == 0 {
+        std.sys.Stdio.eprintln("no graphics device")
+        return
+    }
+    let opened = std.perf.now_ns()
+    let _ = p.v.front.icons.upload(g)
+    let sent = std.perf.now_ns()
+    for path in names {
+        if p.v.front.icons.get(path) == 0 { std.sys.Stdio.write_out("failed: $path\n")? }
+    }
+    desk.ffi.Gpu.close(g)
+    let i = p.v.front.icons
+    std.sys.Stdio.write_out("apps ${files.len()}, without an icon file $none, files $unique, on the card ${i.on_card}, failed ${i.failed}\n")?
+    std.sys.Stdio.write_out("finding ${(found - started) / 1000000} ms, loading ${(loaded - found) / 1000000} ms, sending ${(sent - opened) / 1000000} ms\n")?
+    std.sys.Stdio.write_out("card: a sheet of 4 MiB for ${desk.ffi.ICON_SLOTS} icons, ${i.on_card * 4} KiB of it used\n")?
+}

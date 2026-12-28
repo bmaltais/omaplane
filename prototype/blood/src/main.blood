@@ -44,6 +44,9 @@ struct Opts {
     turn: str
     /// Say where on the window this thing's middle is, and draw nothing.
     where_is: str
+    /// The search with made-up apps over the plane (front_demo.blood), and the report on the apps' icons.
+    front_demo: bool
+    front_icons: bool
     hover: str
     press: str
     focus: str
@@ -67,7 +70,7 @@ fn accent_of(text: str) -> Option<(u32, u32)> {
 fn options(args: [str]) -> Opts {
     let o = Opts {
         values: "../values", board: false, set: 0, night: false, accent: 0, own: 0, no_glass: false, velvet: false, reduced: false, keys: "", no_text: false, shot: "", stats: false
-        speed: "", say: "", text: false, tilt: "", look: "", turn: "", where_is: "", hover: "", press: "", focus: "", ops: Vec.new(), bad: "", apps: [], times: false
+        speed: "", say: "", text: false, tilt: "", look: "", turn: "", where_is: "", hover: "", press: "", focus: "", ops: Vec.new(), bad: "", apps: [], times: false, front_demo: false, front_icons: false
     }
     loop (i: u64 = 0) {
         if i >= args.len() { break }
@@ -93,6 +96,12 @@ fn options(args: [str]) -> Opts {
             continue(i + 1)
         } else if a == "--text" {
             o.text = true
+            continue(i + 1)
+        } else if a == "--front-demo" {
+            o.front_demo = true
+            continue(i + 1)
+        } else if a == "--front-icons" {
+            o.front_icons = true
             continue(i + 1)
         } else if a == "--stats" {
             o.stats = true
@@ -193,6 +202,7 @@ fn Page.follow(mut p: Page) {
     p.accent = habit.accent.to_u32()
     p.night = habit.night
     p.anim.reduced = habit.reduced
+    p.v.front.old = true
     p.solid_old = true
     p.ink_old = true
     p.globals_old = true
@@ -235,7 +245,10 @@ fn Page.build(mut p: Page) -> Built needs { desk.ffi.Hb, desk.ffi.Ft, desk.ffi.F
         }
         p.paint()
         // the atlas ran full and was emptied while this was built: once more, onto the empty one
-        if p.text.refilled() { p.paint() }
+        if p.text.refilled() {
+            p.paint()
+            p.v.front.old = true
+        }
         p.slab_ink()
         // the ground is held under the words, so the tiles follow where they stand
         if p.scene.words_moved() { built.shade = true }
@@ -259,11 +272,12 @@ fn Page.upload(mut p: Page, g: u64, built: Built) needs { desk.ffi.Gpu } {
     if built.globals { desk.ffi.Gpu.globals(g, p.globals) }
 }
 
-fn Page.send(mut p: Page, g: u64) needs { desk.ffi.Gpu, desk.ffi.Shows, desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, std.Unsafe } {
+fn Page.send(mut p: Page, g: u64) needs { desk.ffi.Front, desk.ffi.Gpu, desk.ffi.Shows, desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, std.Unsafe } {
     let built = p.build()
     p.upload(g, built)
     // the apps' quads follow their windows and the camera
-    if p.plane.apps.is_some() && (p.apps_old || built.globals) {
+    let quads = p.plane.apps.is_some() && (p.apps_old || built.globals)
+    if quads {
         if p.v.board {
             // the slabs are not seen there; their apps go on
             desk.ffi.Shows.quads(g, [], [])
@@ -274,9 +288,11 @@ fn Page.send(mut p: Page, g: u64) needs { desk.ffi.Gpu, desk.ffi.Shows, desk.ffi
         }
     }
     p.apps_old = false
+    // the front layer is drawn over a picture of the plane, which is drawn again only if one of these
+    p.front_send(g, built.solid || built.shade || built.ink || built.globals || quads)
 }
 
-fn Page.draw(mut p: Page, g: u64) -> bool needs { desk.ffi.Gpu, desk.ffi.Shows, desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, std.Unsafe } {
+fn Page.draw(mut p: Page, g: u64) -> bool needs { desk.ffi.Front, desk.ffi.Gpu, desk.ffi.Shows, desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, std.Unsafe } {
     p.send(g)
     let c = desk.colour.theme(p.night).canvas
     desk.ffi.Gpu.draw(g, c[0], c[1], c[2]) == 1
@@ -301,12 +317,13 @@ fn Page.set_view(mut p: Page, tilt: str, look: str, turn: str) fails { std.Malfo
     p.v.mix = if as_rust { 1.0 } else { p.mix_target() }
 }
 
-fn shot(mut p: Page, o: Opts) needs { desk.ffi.Gpu, desk.ffi.Shows, desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, std.Unsafe, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError, image.Error } {
+fn shot(mut p: Page, o: Opts) needs { desk.ffi.Front, desk.ffi.Svg, desk.ffi.Gpu, desk.ffi.Shows, desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, std.Unsafe, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError, image.Error } {
     let g = desk.ffi.Gpu.open(0, 0, p.v.w, p.v.h, 0)
     if g == 0 {
         std.sys.Stdio.eprintln("no graphics device")
         return
     }
+    p.front_ready()
     let t0 = std.perf.now_ns()
     p.draw(g)
     let rgba: Vec<u8> = Vec.filled(p.v.w.to_u64() * p.v.h.to_u64() * 4, 0u8)
@@ -324,7 +341,7 @@ fn shot(mut p: Page, o: Opts) needs { desk.ffi.Gpu, desk.ffi.Shows, desk.ffi.Hb,
 pub fn main() -> u8 needs { std.sys.Host } {
     // `std.Unsafe` is for the files that read and write the C libraries' memory (the window, the text)
     provide { std.Unsafe } {
-        provide { desk.ffi.Graphics, desk.ffi.Window, desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, desk.ffi.Proc, host.wire.Native } {
+        provide { desk.ffi.Graphics, desk.ffi.Window, desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, desk.ffi.Proc, host.wire.Native, std.tasks.PoolTasks } {
             run() catch {
                 std.sys.IoError { .. } | std.Malformed { .. } => {
                     std.sys.Stdio.eprintln("desk: could not read or write a file")
@@ -344,7 +361,7 @@ pub fn main() -> u8 needs { std.sys.Host } {
     }
 }
 
-fn run() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, host.wire.Server, host.wire.Wire, desk.ffi.Proc, desk.ffi.Shows, desk.ffi.Gpu, desk.ffi.Win, desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, std.Unsafe } fails { std.sys.IoError, std.Malformed, std.Overflow, image.Error, desk.sets.Bad } {
+fn run() needs { std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Stdio, host.wire.Server, host.wire.Wire, desk.ffi.Proc, desk.ffi.Shows, desk.ffi.Front, desk.ffi.Svg, desk.ffi.Gpu, desk.ffi.Win, desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, std.Unsafe } fails { std.sys.IoError, std.Malformed, std.Overflow, image.Error, desk.sets.Bad } {
     let o = options(std.os.args())
     if !o.bad.is_empty() {
         std.sys.Stdio.eprintln("desk: ${o.bad}")
@@ -354,7 +371,7 @@ fn run() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, host.wire.Server, host.
     let look = chosen.drawn()?
     let view = Viewer {
         board: o.board, parts_old: true, seat: desk.scene.Seat { hover: 0, pressed: 0, focus: 0, role: 0 }, drag: .Free, hands: Hands {}, framed: false
-        camera: desk.geom.camera(), mix: 0.0, at: [0.0, 0.0], wheel_part: 0.0, fullscreen: true, w: 1920, h: 1080
+        camera: desk.geom.camera(), mix: 0.0, at: [0.0, 0.0], wheel_part: 0.0, fullscreen: true, w: 1920, h: 1080, front: Front.new()
     }
     let p = Page {
         settings: chosen, look, set: 0, named: "", edited: false, accent: 0, own: o.own, night: false
@@ -374,6 +391,11 @@ fn run() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, host.wire.Server, host.
     if !o.press.is_empty() { p.v.seat.pressed = p.id_of(o.press) }
     if !o.focus.is_empty() { p.v.seat.focus = p.id_of(o.focus) }
     p.set_view(o.tilt, o.look, o.turn)?
+    if o.front_icons {
+        p.front_icons()?
+        return
+    }
+    if o.front_demo { p.front_demo() }
     if !o.where_is.is_empty() {
         let _ = p.build()
         match p.scene.middle(p.id_of(o.where_is), p.v.w.to_f32(), p.v.h.to_f32(), p.v.camera.at) {
@@ -383,7 +405,7 @@ fn run() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, host.wire.Server, host.
     } else if !o.speed.is_empty() {
         speed(mut p, o)?
     } else if o.shot.is_empty() {
-        live(mut p, o)?
+        live_front(mut p, o)?
     } else {
         shot(mut p, o)?
     }

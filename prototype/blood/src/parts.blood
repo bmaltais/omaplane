@@ -220,7 +220,7 @@ pub fn Scene.build_part(mut sc: Scene, look: desk.look.Look, p: Part, id: u32, m
         let inside = sc.dent(look, face, p.r, look.parts.field, look.parts.well_floor, look.parts.well_lip, 0.0, true, desk.palette.WELL)
         a = anchor(inside, p.r, look.parts.field)
         if live { sc.hot(id, On { sheet: inside.sheet, z: inside.z, obj: 0 }, p.r, false, p.rank) }
-    } else if kind == TAB || kind == LIST || kind == TABLE || kind == MENU {
+    } else if kind == TAB || kind == LIST || kind == TABLE || kind == MENU || kind == ROW {
         let sec = look.parts.row
         let h = height(mut anim, look, sec, id, st)
         let made = sc.body(look, sec, h, p.r, face, face.z, face.token)
@@ -230,6 +230,20 @@ pub fn Scene.build_part(mut sc: Scene, look: desk.look.Look, p: Part, id: u32, m
         // in a row or list the ring is on the item's own edge
         a.clear = -look.lines.ring - look.lines.ring_gap
         if live { sc.hot(id, a.top, p.r, false, p.rank) }
+    } else if kind == VSCROLL {
+        let radius = std.f32.min(look.track, p.r.w * 0.5)
+        let inside = sc.dent(look, face, p.r, radius, look.parts.well_floor, look.parts.well_lip, 0.0, true, desk.palette.WELL)
+        let tall = std.f32.round(std.f32.max(p.r.h * p.extra, 24.0))
+        let thumb = desk.geom.rect(p.r.x, p.r.y + std.f32.round((p.r.h - tall) * p.fixed), p.r.w, tall)
+        let token = if st == desk.anim.POINTED || st == desk.anim.PRESSED { desk.palette.ACCENT_TEXT } else { desk.palette.THUMB }
+        let h = height(mut anim, look, look.parts.scroll_thumb, id, st)
+        let made = sc.body(look, look.parts.scroll_thumb, h, thumb, inside, inside.z, token)
+        a = anchor(inside, p.r, radius)
+        a.top = made.0
+        a.token = made.1
+        a.moved = thumb
+        // the groove is narrow: it is taken a little to each side of it too
+        if live { sc.hot(id, On { sheet: inside.sheet, z: inside.z + look.parts.scroll_thumb.rest, obj: 0 }, desk.geom.rect(p.r.x - 5.0, p.r.y, p.r.w + 10.0, p.r.h), false, p.rank) }
     } else if kind == SEAM {
         let _ = sc.dent(look, face, p.r, 1.0, look.parts.divider_floor, look.parts.divider_lip, 0.0, false, desk.palette.WELL)
     } else if kind == SCROLL {
@@ -414,6 +428,64 @@ fn Scene.paint_row(mut sc: Scene, mut ty: desk.text.Type, look: desk.look.Look, 
     }
 }
 
+/// `text`, or as much of it as `room` px take with an ellipsis after it.
+fn cut_to(mut ty: desk.text.Type, text: str, size: f32, weight: u32, room: f32) -> str needs { desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, std.Unsafe } {
+    let style = ty.style(weight, false)
+    if ty.run(style, text).width * size <= room { return text.clone() }
+    let end = text.len()
+    while end > 0 {
+        end = before(text, end)
+        let cut = "${text[0..end]}…"
+        if ty.run(style, cut).width * size <= room { return cut }
+    }
+    ""
+}
+
+/// The letter a result without an icon shows: its first, a small Latin one made large.
+fn initial(text: str) -> str {
+    for c in text.chars() { return character(if c >= 97 && c <= 122 { c - 32 } else { c }) }
+    ""
+}
+
+/// The room of a result's icon.
+pub fn icon_rect(row: desk.geom.Rect) -> desk.geom.Rect {
+    let side = desk.ffi.ICON_PX.to_f32()
+    desk.geom.rect(row.x + 10.0, std.f32.floor(row.cy() - side * 0.5), side, side)
+}
+
+/// A result: its icon's room (the picture is laid over it, and until then a tile with its letter), its name,
+/// the quieter second text and the key hint; the chosen one washed, with a bar at its edge.
+fn Scene.paint_result(mut sc: Scene, mut ty: desk.text.Type, look: desk.look.Look, p: Part, a: Anchor, st: u32, on: bool, face: Face) needs { desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, std.Unsafe } {
+    let r = p.r
+    sc.flat(look.parts.row, a, r, face.token)
+    if on || st == desk.anim.POINTED { sc.rect(a.top, r, a.radius, desk.palette.TINT) }
+    if on { sc.rect(a.top, desk.geom.rect(r.x + 3.0, r.y + 10.0, 3.0, r.h - 20.0), 1.5, desk.palette.ACCENT_TEXT) }
+    let room = icon_rect(r)
+    if p.icon == 0 {
+        sc.rect(a.top, room, 8.0, desk.palette.FILL)
+        let _ = sc.label(mut ty, a.top, initial(p.text), 16.0, 700, false, room.cx(), room.cy(), desk.palette.ON_FILL)
+    }
+    let left = room.x + room.w + 12.0
+    let right = r.x + r.w - 10.0
+    if !p.hint.is_empty() {
+        let style = ty.style(500, false)
+        let wide = std.f32.round(ty.run(style, p.hint).width * 12.0) + 14.0
+        let cap = desk.geom.rect(right - wide, std.f32.floor(r.cy() - 10.0), wide, 20.0)
+        sc.ring(a.top, cap, 5.0, 1.0, desk.palette.OUTLINE)
+        let _ = sc.label(mut ty, a.top, p.hint.clone(), 12.0, 500, false, cap.cx(), cap.cy(), desk.palette.MUTE)
+        right = cap.x - 10.0
+    }
+    let name_weight: u32 = if on { 700 } else { 500 }
+    let y = std.f32.floor(r.cy())
+    let single = p.other.is_empty()
+    let name = cut_to(mut ty, p.text, 14.0, name_weight, right - left)
+    let _ = sc.text(mut ty, a.top, name, 14.0, name_weight, left, if single { y + 5.0 } else { y - 3.0 }, if on { desk.palette.ACCENT_TEXT } else { desk.palette.INK })
+    if !single {
+        let second = cut_to(mut ty, p.other, 12.0, 400, right - left)
+        let _ = sc.text(mut ty, a.top, second, 12.0, 400, left, y + 14.0, desk.palette.MUTE)
+    }
+}
+
 /// Paints part number `id` on what `build_part` made.
 pub fn Scene.paint_part(mut sc: Scene, mut ty: desk.text.Type, look: desk.look.Look, p: Part, id: u32, m: Model, s: Seat, edit: Editor) needs { desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, std.Unsafe } {
     let face = sc.faces[p.face.to_u64()]
@@ -530,8 +602,10 @@ pub fn Scene.paint_part(mut sc: Scene, mut ty: desk.text.Type, look: desk.look.L
     } else if kind == SEAM {
         // at no depth the line is still drawn
         if p.item == 0 && look.parts.divider_floor == 0.0 { sc.rect(face.on(), r, 1.0, desk.palette.LINE) }
-    } else if kind == SCROLL {
+    } else if kind == SCROLL || kind == VSCROLL {
         sc.flat(look.parts.scroll_thumb, a, a.moved, a.under.token)
+    } else if kind == ROW {
+        sc.paint_result(mut ty, look, p, a, st, on, face)
     } else if kind == SLAB {
         // at no depth a floating thing is told from what is under it by its outline
         if p.item != 0 && look.low { sc.ring(a.under.on(), r, a.radius, look.lines.outline, desk.palette.OUTLINE) }
