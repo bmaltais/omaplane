@@ -308,9 +308,25 @@ def churn():
     say("churned")
 
 
+def greedy():
+    """Holds nearly all one app may, and stays: several of these at once must leave room for the others."""
+    app = App()
+    b = app.buffer(16, 16)
+    for _ in range(250):
+        app.of(b)
+        events()
+    say("holding")
+
+
+def good():
+    """An app that asks for one buffer, after the greedy ones."""
+    shows("a good app beside the greedy ones", lambda app, b: {})
+    say("done")
+
+
 gl = card.Gl()
 try:
-    {"rules": rules, "churn": churn}[mode]()
+    {"rules": rules, "churn": churn, "greedy": greedy, "good": good}[mode]()
 except Exception as e:
     say("FAILED:", repr(e))
     sys.exit(1)

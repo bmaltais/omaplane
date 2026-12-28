@@ -22,6 +22,8 @@ pub struct Settings {
     output: str
     /// `NAME=value` of our own environment, without what names a display or a start.
     env: Vec<str>
+    /// Words put before every command started; the program they name runs the command in its own place (exec).
+    prefix: Vec<str> = []
 }
 
 /// Not passed on: they name our own display, or the start that started us.
@@ -246,7 +248,27 @@ pub fn Launcher.command(l: Launcher, i: u64, move targets: Vec<str>) -> Vec<str>
         icon: l.apps[i].icon.clone(), file: l.apps[i].file.clone(), targets: move targets
     }
     for w in l.apps[i].exec.expand(f) { out.push(w.clone()) }
+    own_copy(mut out)
     out
+}
+
+/// Programs that would open their window in a copy that already runs elsewhere, unless told not to: the
+/// program's name, the start of the option that says, and the option for a copy of its own.
+pub const OWN_COPY: [(str, str, str); 1] = [("ghostty", "--gtk-single-instance", "--gtk-single-instance=false")]
+
+/// Gives a program of `OWN_COPY` its option, right after its name (and takes away what says otherwise).
+pub fn own_copy(mut argv: Vec<str>) {
+    if argv.is_empty() { return }
+    let program: str = argv[0].clone()
+    for k in 0..OWN_COPY.len() {
+        let (name, says, option) = OWN_COPY[k]
+        if program != name && !program.ends_with("/$name") { continue }
+        let out: Vec<str> = [program.clone(), option.clone()]
+        for i in 1..argv.len() {
+            if !argv[i].starts_with(says) { out.push(argv[i].clone()) }
+        }
+        argv = move out
+    }
 }
 
 /// The environment started apps get.
@@ -280,6 +302,16 @@ pub fn Launcher.start(mut l: Launcher, i: u64, query: str, now: u64) -> Started 
         if st.kind != .Dir { fail NotStarted { why: "its working directory is no folder: $dir" } }
     }
     let program = which(argv[0], l.s.path)
+    if !l.s.prefix.is_empty() {
+        // the prefix would hide that there is no such program
+        let seen: Map<str, bool> = Map.new()
+        if !program_found(program, l.s.path, mut seen) { fail NotStarted { why: "$program: no such program" } }
+        let all: Vec<str> = l.s.prefix.clone()
+        all.push(program)
+        for k in 1..argv.len() { all.push(argv[k].clone()) }
+        argv = move all
+        program = which(argv[0], l.s.path)
+    }
     let pid = spawn(Run { program, argv: move argv, env: l.environment(), dir: move dir, output: l.s.output.clone() })?
     let fd = Posix.pidfd(pid, 0u32)
     l.children.push(Child { pid, id: l.apps[i].id.clone(), fd, running: true })
@@ -289,6 +321,21 @@ pub fn Launcher.start(mut l: Launcher, i: u64, query: str, now: u64) -> Started 
         std.os.Errno { code } => { forgotten = "${l.s.state_file}: errno $code" }
     }
     Started { pid, fd, forgotten }
+}
+
+/// Starts a command line as a shell reads it (quotes work), from the home folder, in our apps' environment.
+/// It is collected by `reap` like the rest.
+pub fn Launcher.run_line(mut l: Launcher, line: str) -> Started needs { Posix } fails { NotStarted } {
+    let words: Vec<str> = []
+    for w in std.text.split(line, " ") { words.push(w.clone()) }
+    own_copy(mut words)
+    let all: Vec<str> = l.s.prefix.clone()
+    for w in words { all.push(w.clone()) }
+    let script = "exec ${std.text.join(all, " ")}"
+    let pid = spawn(Run { program: "/bin/sh", argv: ["/bin/sh", "-c", script], env: l.environment(), dir: l.s.home.clone(), output: l.s.output.clone() })?
+    let fd = Posix.pidfd(pid, 0u32)
+    l.children.push(Child { pid, id: "", fd, running: true })
+    Started { pid, fd, forgotten: "" }
 }
 
 /// Collects the programs that have ended, so that none stays a zombie. Cheap: call it when a `Started.fd`
@@ -315,12 +362,14 @@ pub fn Launcher.reap(mut l: Launcher) -> Vec<Ended> needs { Posix } {
 /// The ID of the entry whose start the process `pid` comes from: the program we started, or one in its
 /// session. "" when it is none of ours (a window of an app that was running already, say: try `wm_class`).
 pub fn Launcher.owner_of(l: Launcher, pid: i32) -> str needs { Posix } {
-    let session = Posix.session(pid)
     for c in l.children {
-        if c.pid == pid || c.pid == session { return c.id.clone() }
+        if of_start(pid, c.pid) { return c.id.clone() }
     }
     ""
 }
+
+/// Whether the process `pid` comes from the start `start`: it is the program started, or one in its session.
+pub fn of_start(pid: i32, start: i32) -> bool needs { Posix } { pid == start || Posix.session(pid) == start }
 
 /// The icon file of entry `i` at `size` pixels and `scale`, or of a generic program; "" when there is none.
 pub fn Launcher.icon(mut l: Launcher, i: u64, size: u64, scale: u64) -> str needs { std.sys.Fs } {

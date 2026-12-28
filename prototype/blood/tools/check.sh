@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Everything, in about a minute: build, then side by side the tests, type check and lint, the pictures against
-# the Rust (tools/compare.sh), the window in hidden sways (tools/alive.sh), apps on slabs in three more
+# Everything, in about two minutes: build, then side by side the tests, type check and lint, the pictures against
+# the Rust (tools/compare.sh), the window in hidden sways (tools/alive.sh), apps on slabs in more of them
 # (tools/slab.sh) and apps that draw on the card (tools/card.sh). Logs and pictures in build/.
 #   [RUST=.../values-proto] tools/check.sh
 set -euo pipefail
@@ -12,20 +12,25 @@ start=$SECONDS
 mkdir -p build
 timeout 300 tools/build.sh >build/build.log 2>&1 || { cat build/build.log; exit 1; }
 own() { nice timeout 120 "$blood" test && nice timeout 120 "$blood" check && nice timeout 120 "$blood" lint; }
+declare -A job
 own >build/own.log 2>&1 &
-own=$!
+job[own]=$!
 nice timeout 200 tools/compare.sh >build/compare.log 2>&1 &
-compare=$!
+job[compare]=$!
 timeout 200 tools/alive.sh >build/alive.log 2>&1 &
-alive=$!
+job[alive]=$!
 timeout 200 tools/slab.sh >build/slab.log 2>&1 &
-slab=$!
-timeout 200 tools/card.sh >build/card.log 2>&1 &
-card=$!
+job[slab]=$!
 bad=0
 for part in own compare alive slab card; do
   status=0
-  wait "${!part}" || status=$?
+  if [ "$part" = card ]; then
+    # after the others: beside all of them, injected keys get lost in the busy sessions
+    wait
+    timeout 200 tools/card.sh >build/card.log 2>&1 || status=$?
+  else
+    wait "${job[$part]}" || status=$?
+  fi
   echo "== $part"
   cat "build/$part.log"
   [ "$status" = 0 ] || { echo "FAILED: $part (exit $status)"; bad=1; }

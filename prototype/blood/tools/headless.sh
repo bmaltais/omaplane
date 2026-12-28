@@ -10,12 +10,14 @@ unset DISPLAY WAYLAND_DISPLAY XAUTHORITY SWAYSOCK HYPRLAND_INSTANCE_SIGNATURE
 export XDG_RUNTIME_DIR="$dir" DBUS_SESSION_BUS_ADDRESS=disabled:
 # shellcheck source=../../host/tools/sweep.sh
 source "$(dirname "$0")/../../host/tools/sweep.sh"
+# what is remembered of started apps stays in here
+export XDG_STATE_HOME="$dir/state"
 WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 sway --unsupported-gpu -c "$dir/config" >"$dir/sway.log" 2>&1 &
 sway=$!
 # whatever the command started ends with it, also the apps of a desk that was killed
 # (sway itself by its number: it has a capability, so what it was given cannot be read)
 trap 'sweep "$dir"; kill "$sway" 2>/dev/null || true; wait "$sway" 2>/dev/null || true; rm -rf "$dir"' EXIT
-for _ in $(seq 50); do
+for _ in $(seq 200); do
   sock=$(find "$dir" -maxdepth 1 -type s -name 'wayland-*' | head -1)
   [ -n "$sock" ] && break
   sleep 0.1

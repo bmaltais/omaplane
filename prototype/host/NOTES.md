@@ -56,9 +56,10 @@ drawing beside): 26 broken rules each end only that client with the protocol's c
 strides, modifier, format, no dmabuf, params used twice, every explicit sync error); `create` answers `failed`;
 buffers whose numbers pass but do not describe the memory (another layout or stride) are drawn as noise or
 refused by the card, never past the app's memory; no validation message, no Xid. One app may have us hold 256
-descriptors (unfinished params and buffers together; before, its params alone could use up our 1024 and starve
-the others). Four such apps together still could: the soft limit is not raised. libwayland closes a pool's
-descriptor, so shared memory pools hold none. 1000 pictures of a new `wl_buffer` each: descriptors 62 to 62, card
+descriptors (unfinished params and buffers together), all apps together what the drawer says
+(`Apps.allow_held`). The desk raises its soft limit of open files to fit 64 such apps (33 792, or the hard
+limit) and starts apps with the limit it had: with eight apps holding 250 each, a ninth still hands over its
+picture (`card.sh`, part `greedy`). libwayland closes a pool's descriptor, so shared memory pools hold none. 1000 pictures of a new `wl_buffer` each: descriptors 62 to 62, card
 memory 273 to 273 MiB; after a kill at rest and one mid-picture both are back where they were.
 
 **Crop and size (`wp_viewporter`, `src/viewport.blood`; tried, pictures in `check.sh` and `card.sh` part `view`):**

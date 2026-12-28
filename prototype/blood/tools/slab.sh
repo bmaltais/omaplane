@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Apps on slabs, in hidden sways, driven by injected keys and pointer. Three parts side by side:
+# Apps on slabs, in hidden sways, driven by injected keys and pointer. Parts side by side:
 #   term      a terminal (foot): typing, keys back and forth, clicks and drags on the right cell straight,
 #             leaning, at two zooms and turned, right and Ctrl drags, the wheel, moving and resizing by the
 #             rim, the app ending, rest
@@ -8,12 +8,15 @@
 #             board without the slab, coming back to desk and slab, a slab pointed at
 #   pictures  an app of random pixels and a menu past its edge (tools/pattern.py): each of its pixels on the
 #             screen, clients that break the rules, memory over 1000 of its frames, rest, the window closed
+#   shade-N   "Shadows on apps" at N %: the shadow on a white picture against the shadow on the slab's own top
+#             at the same pixels (tools/shade.py), and nothing changed outside it; at the default, 50, also
+#             leaning 20 degrees, turned 30 and at night
 # Pictures, logs and results go to OUT.
 #   tools/slab.sh [OUT]
 set -euo pipefail
 cd "$(dirname "$0")/.."
 here=$PWD
-parts=(term keys pictures)
+parts=(term keys pictures shade-50 shade-100 shade-0)
 
 if [ -z "${OMAPLANE_HEADLESS:-}" ]; then
   out=$(realpath -m "${1:-build/slab}")
@@ -49,12 +52,12 @@ fail() { say "FAILED: $*"; failed=1; }
 frames() { grep -c '^frame' "$out/desk.log" || true; }
 state() { grep '^state' "$out/desk.log" | tail -1; }
 apps() { grep '^apps' "$out/desk.log" | tail -1; }
-# until no new frame for 0.3 s (10 s at most)
+# until no new frame for 0.3 s (30 s at most)
 settle() {
   local a b
   sleep 0.1
   a=$(frames)
-  for _ in $(seq 33); do
+  for _ in $(seq 100); do
     sleep 0.3
     b=$(frames)
     [ "$a" != "$b" ] || return 0
@@ -62,11 +65,11 @@ settle() {
   done
   fail "never settled"
 }
-# until this command holds (8 s at most); the text is what was waited for
+# until this command holds (30 s at most: the machine is shared); the text is what was waited for
 until_() {
   local what=$1
   shift
-  for _ in $(seq 80); do
+  for _ in $(seq 300); do
     if "$@"; then return 0; fi
     sleep 0.1
   done
@@ -105,13 +108,20 @@ expect() {
   forget
 }
 
-extra=()
+options=()
 case $part in
-keys) extra=(--view board) ;;&
+keys) options=(--view board) ;;&
 term | keys) app="foot -o csd.preferred=none -o pad=0x0 -o resize-by-cells=no -o font=monospace:size=12 -o scrollback.multiplier=1 -W 60x20 bash --norc" ;;
-pictures) app="python3 -I $here/tools/pattern.py $out/pattern" ;;
+pictures)
+  app="python3 -I $here/tools/pattern.py $out/pattern"
+  options=(--change app.shadows=0)
+  ;;
+shade-*)
+  app="python3 -I $here/tools/flat.py 700 480 $out/flat"
+  [ "$part" = shade-50 ] || options=(--change "app.shadows=${part#shade-}")
+  ;;
 esac
-build/desk --stats --times "${extra[@]}" --app "$app" >"$out/desk.log" 2>&1 &
+build/desk --stats --times "${options[@]}" --app "$app" >"$out/desk.log" 2>&1 &
 desk=$!
 pointer=
 trap 'kill "$desk" $pointer 2>/dev/null || true' EXIT
@@ -128,6 +138,40 @@ point "to 100 1000"
 settle
 
 case $part in
+shade-*)
+  flat_app=$(pgrep -P "$desk")
+  swap() {
+    local a
+    a=$(frames)
+    kill -USR1 "$flat_app"
+    until_ "the app's other picture" bash -c "[ \$(grep -c '^frame' '$out/desk.log') -gt $a ]"
+    settle
+  }
+  # name of the view, tolerance of 255
+  shade() {
+    grim "$out/$1-slab.png"
+    swap
+    grim "$out/$1-white.png"
+    say "$1: $(python3 -I "$here/tools/shade.py" "$(apps)" "$win" "$out/$1-slab.png" "$out/$1-white.png" "${part#shade-}" "$2" ||
+      echo ' WRONG')" | tee "$out/$1.said"
+    ! grep -q WRONG "$out/$1.said" || fail "$1: the app's shadow is not the slab's"
+    swap
+  }
+  shade straight 3
+  if [ "$part" = shade-50 ]; then
+    press iiii
+    line_has state " tilt 20.0 " || fail "not leaning: $(state)"
+    shade leaning 3
+    press -M ctrl 0 -m ctrl
+    press rr
+    line_has state " turn 30" || fail "not turned: $(state)"
+    shade turned 3
+    press -M ctrl 0 -m ctrl
+    press n
+    line_has state " night true " || fail "not night: $(state)"
+    shade night 4
+  fi
+  ;;
 term)
   grim "$out/appeared.png"
   read -r x y <<<"$(seen $((w / 2)) $((h / 2)))"

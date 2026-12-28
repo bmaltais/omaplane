@@ -5,6 +5,7 @@
 #   never   a point that never comes: only that app stands still
 #   rules   an app that breaks every rule of the protocol: refused, or only it ends; another goes on drawing
 #   churn   1000 pictures, then an app killed in the middle: no descriptor and no card memory stays
+#   greedy  eight apps that each hold nearly all one may: another still hands over its picture
 #   view    a cropped and stretched picture (viewporter), from shared memory and from the card: nothing of what
 #           was cut off shows
 #   OUT defaults to build/card.
@@ -12,7 +13,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 here=$PWD
-parts=(late never rules churn view)
+parts=(late never rules churn greedy view)
 
 if [ -z "${OMAPLANE_HEADLESS:-}" ]; then
   out=$(realpath -m "${1:-build/card}")
@@ -66,7 +67,7 @@ red() { colour '#ff0000'; }
 green() { colour '#00ff00'; }
 
 # the rogue client and the churn have their own start
-case $part in rules | churn)
+case $part in rules | churn | greedy)
   source tools/card_rogue.sh
   exit "$failed"
   ;;
@@ -77,20 +78,66 @@ if [ "$part" = view ]; then
   # pixels of the screen in one pure colour
   count() { grim -t ppm - | magick - -fill black +opaque "$1" -fill white -opaque "$1" -format '%[fx:round(mean*w*h)]' info:; }
   is() { [ "$(count '#00ff00')" = "$1" ] && [ "$(count '#0000ff')" = "$2" ]; }
+  is_tinted() { [ "$(tint | cut -d' ' -f1)" = "$1" ]; }
+  still() { is_tinted 20000 && sleep 0.4 && is_tinted 20000; }
+  leans() { ! is_tinted 20000; }
+  # one run: the desk with the app's picture; prints nothing, leaves the desk running
+  show() {
+    build/desk --stats --change "app.shadows=$2" --app "python3 $here/../host/tools/view.py $1" >"$out/$1-$2.log" 2>&1 &
+    desk=$!
+    trap 'kill "$desk" 2>/dev/null || true' EXIT
+  }
+  gone() {
+    grep 'VUID-\|SYNC-\|Validation \(Error\|Warning\)' "$out/$1-$2.log" && fail "validation messages"
+    kill "$desk"
+    wait "$desk" 2>/dev/null || true
+  }
+  soon() {
+    local last=$((SECONDS + 30))
+    until "$@"; do
+      ((SECONDS < last)) || return 1
+      sleep 0.1
+    done
+  }
+  tint() { grim -t ppm - | python3 -I "$here/tools/tint.py"; }
+  # nothing casts a shadow on it: pure colours, counted
   for mode in crop card part; do
     green=20000 blue=0
     [ "$mode" != part ] || green=0 blue=1024
-    build/desk --stats --app "python3 $here/../host/tools/view.py $mode" >"$out/$mode.log" 2>&1 &
-    desk=$!
-    trap 'kill "$desk" 2>/dev/null || true' EXIT
-    until=$((SECONDS + 10))
-    until is "$green" "$blue" || ((SECONDS >= until)); do sleep 0.1; done
+    show "$mode" 0
+    soon is "$green" "$blue" || fail "$mode: $(count '#00ff00') green and $(count '#0000ff') blue pixels, not $green and $blue"
     grim "$out/$mode.png"
-    is "$green" "$blue" || fail "$mode: $(count '#00ff00') green and $(count '#0000ff') blue pixels, not $green and $blue"
-    grep 'VUID-\|SYNC-\|Validation \(Error\|Warning\)' "$out/$mode.log" && fail "validation messages"
-    kill "$desk"
-    wait "$desk" 2>/dev/null || true
+    gone "$mode" 0
     [ "$failed" = 0 ] && say "$mode: only the part asked for, at its size"
+  done
+  # in the desk's shadow (its slab lies beside the desk), straight and leaning: the same pixels are the picture's,
+  # some of them darker, and still nothing of what was cut off
+  for mode in crop card; do
+    for shadows in 0 50; do
+      show "$mode" "$shadows"
+      # and stays: the view may still be on its way to the new slab
+      soon still || fail "$mode, shadows $shadows %: never showed: $(tint)"
+      straight=$(tint)
+      # after the new keyboard has been taken in; then the movement to its end
+      wtype -s 120 -k space
+      soon leans || fail "$mode, shadows $shadows %: does not lean: $(tint)"
+      sleep 0.8
+      lean=$(tint)
+      grim "$out/$mode-leaning-$shadows.png"
+      gone "$mode" "$shadows"
+      read -r sg ss sb <<<"$straight"
+      read -r lg ls lb <<<"$lean"
+      [ "$sg" = 20000 ] && [ "$sb" = 0 ] && [ "$lb" = 0 ] || fail "$mode, shadows $shadows %: straight $straight, leaning $lean"
+      if [ "$shadows" = 0 ]; then
+        flat=$lg
+        [ "$ss" = 0 ] || fail "$mode: shaded with no shadows: $straight"
+      else
+        [ "$ss" -gt 500 ] && [ "$ls" -gt 500 ] || fail "$mode: no shadow on it: straight $straight, leaning $lean"
+        # its edges are filtered when it leans: a pixel of them may fall either way
+        ((lg > flat - 40 && lg < flat + 40)) || fail "$mode: leaning $lg pixels in shadow, $flat without"
+      fi
+    done
+    [ "$failed" = 0 ] && say "$mode: cropped and scaled in the desk's shadow, straight ($straight) and leaning ($lean)"
   done
   exit "$failed"
 fi

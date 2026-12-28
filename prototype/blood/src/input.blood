@@ -39,6 +39,8 @@ struct Viewer {
     /// Where the pointer was last, and the part of a wheel notch not yet used.
     at: [f32; 2]
     wheel_part: f32
+    /// The zoom asked for, before the camera's holding on to 1.
+    zoom_want: f32 = 1.0
     fullscreen: bool
     w: u32
     h: u32
@@ -97,17 +99,17 @@ fn Page.pointed(p: Page, x: f32, y: f32) -> u32 {
 /// Lays the page's parts out for the window as it is, and on the desk's page a part for each slab after them.
 /// The page's numbers stay as they are; a slab that is pointed at or focused is found again by its window.
 fn Page.layout(mut p: Page) {
-    let focus = p.window_of(p.v.seat.focus)
-    let hover = p.window_of(p.v.seat.hover)
-    p.plane.parts = if p.v.board { desk.scene.board_parts() } else { p.scene.desk_parts(p.v.w.to_f32(), p.v.h.to_f32()) }
+    let focus = p.slab_of(p.v.seat.focus)
+    let hover = p.slab_of(p.v.seat.hover)
+    p.plane.parts = if p.v.board { desk.scene.board_parts() } else { p.scene.desk_parts() }
     p.scene.slabs = if p.v.board { [] } else { p.plane.outlines() }
     for i in 0..p.scene.slabs.len() {
-        let win = p.plane.slabs[i].win
-        let slab = desk.scene.part(desk.scene.APP, "slab.$win", p.scene.slabs[i], 0)
-        p.plane.parts.push(desk.scene.Part { item: win, ..slab })
+        let id = p.plane.slabs[i].id
+        let slab = desk.scene.part(desk.scene.APP, slab_name(id), p.scene.slabs[i], 0)
+        p.plane.parts.push(desk.scene.Part { item: id, ..slab })
     }
-    if focus != 0 { p.v.seat.focus = p.id_of("slab.$focus") }
-    if hover != 0 { p.v.seat.hover = p.id_of("slab.$hover") }
+    if focus != 0 { p.v.seat.focus = p.id_of(slab_name(focus)) }
+    if hover != 0 { p.v.seat.hover = p.id_of(slab_name(hover)) }
     p.v.parts_old = false
     p.solid_old = true
     p.ink_old = true
@@ -152,12 +154,34 @@ fn Page.go(mut p: Page, to: desk.geom.View, seconds: f32) {
     p.view_old = true
 }
 
-/// One zoom step (`by` notches) from where the view is going.
-fn Page.zoom(mut p: Page, by: i32) {
-    if by == 0 { return }
+/// The camera takes a zoom this near 1 for 1.
+fn snapped(z: f32) -> f32 { if std.f32.abs(z - 1.0) < 0.03 { 1.0 } else { z } }
+
+/// Zooms `by` steps of a tenth from where the view is going; fractions of a step count, so that a touchpad
+/// is followed. With `at`, a point of the window, what is under it stays under it, as on a map; else the
+/// window's middle stays.
+fn Page.zoom(mut p: Page, by: f32, at: Option<[f32; 2]>) {
+    if by == 0.0 { return }
     let to = p.v.camera.to
-    let step = std.f32.pow(1.1, by.to_f32())
-    p.go(desk.geom.View { zoom: to.zoom * step, ..to }, 0.2)
+    // fine steps add up near 1 too, where the camera holds on to 1
+    let from = if snapped(p.v.zoom_want) == to.zoom { p.v.zoom_want } else { to.zoom }
+    let want = std.f32.clamp(from * std.f32.pow(1.1, by), 0.25, 4.0)
+    p.v.zoom_want = want
+    let next = desk.geom.View { zoom: snapped(want), ..to }
+    if at is .Some(point) {
+        let was = p.on_plane(point[0], point[1], to)
+        let is = p.on_plane(point[0], point[1], next)
+        next.pan_x += was.0 - is.0
+        next.pan_y += was.1 - is.1
+        // at one unit a pixel, on the pixels
+        if next.zoom == 1.0 {
+            next.pan_x = std.f32.round(next.pan_x)
+            next.pan_y = std.f32.round(next.pan_y)
+        }
+        p.go(next, 0.0)
+    } else {
+        p.go(next, 0.2)
+    }
 }
 
 /// Moves where the view looks by (dx, dy) as seen on the screen, at once; whole units on the plane.
@@ -201,17 +225,17 @@ fn Page.orbit(mut p: Page, x: f32, y: f32, right: bool) {
 }
 
 /// The view let go: near a quarter turn it settles on it, and near straight down it looks straight down.
-fn Page.settle(mut p: Page, o: Orbit, x: f32, y: f32) {
+fn Page.settle(mut p: Page, o: Orbit, x: f32, y: f32) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
     if !o.going { return }
     let to = p.v.camera.to
     let quarter = std.f32.round(to.turn / 90.0) * 90.0
     let turn = if std.f32.abs(to.turn - quarter) <= SETTLE_TURN { quarter } else { to.turn }
     let tilt = if std.f32.abs(to.tilt) <= SETTLE_TILT { 0.0 } else { to.tilt }
-    if turn != to.turn || tilt != to.tilt { p.go(desk.geom.View { turn, tilt, ..to }, 0.2) }
+    if turn != to.turn || tilt != to.tilt { let _ = p.act(desk.act.call("view.set").num("turn", turn).num("tilt", tilt).num("seconds", 0.2)) }
     p.v.seat.hover = p.pointed(x, y)
 }
 
-fn Page.release_right(mut p: Page, x: f32, y: f32) {
+fn Page.release_right(mut p: Page, x: f32, y: f32) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
     if p.v.drag is .Orbit(o) {
         if o.right {
             p.v.drag = .Free
@@ -237,13 +261,18 @@ fn Page.along(p: Page, id: u32, x: f32, y: f32, grab: f32) -> Option<f32> {
     }
 }
 
-fn Page.slide(mut p: Page, s: Slide, x: f32, y: f32) {
-    if p.along(s.id, x, y, s.grab) is .Some(share) {
-        p.plane.parts[s.id.to_u64() - 1].set(mut p.plane.model, std.f32.round(share * 100.0))
-    }
+fn Page.slide(mut p: Page, s: Slide, x: f32, y: f32) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    if p.along(s.id, x, y, s.grab) is .Some(share) { p.set_part(s.id, std.f32.round(share * 100.0)) }
 }
 
-fn Page.press(mut p: Page, x: f32, y: f32, mods: u32) {
+/// Gives a dial or slider a value, by its name.
+fn Page.set_part(mut p: Page, id: u32, v: f32) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    let name: str = p.plane.parts[id.to_u64() - 1].name.clone()
+    // a sample without a name holds a value of its own
+    if !name.is_empty() { let _ = p.act(desk.act.call("part.set").word("part", name).num("value", v)) }
+}
+
+fn Page.press(mut p: Page, x: f32, y: f32, mods: u32) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
     // the other button has the view
     if p.v.drag is .Orbit(_) { return }
     let id = p.hit(x, y)
@@ -284,7 +313,7 @@ fn Page.press(mut p: Page, x: f32, y: f32, mods: u32) {
     }
 }
 
-fn Page.moved(mut p: Page, x: f32, y: f32) {
+fn Page.moved(mut p: Page, x: f32, y: f32) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
     p.v.at = [x, y]
     match p.v.drag {
         .Turn(t) => {
@@ -292,7 +321,7 @@ fn Page.moved(mut p: Page, x: f32, y: f32) {
                 let step = std.f32.rem_euclid(now - t.last + PI, std.f32.TAU) - PI
                 // never more than the dial's ends, so that turning back answers at once
                 let turned = std.f32.clamp(t.turned + step, -t.from * PER_STEP, (100.0 - t.from) * PER_STEP)
-                p.plane.parts[t.id.to_u64() - 1].set(mut p.plane.model, t.from + std.f32.round(turned / PER_STEP))
+                p.set_part(t.id, t.from + std.f32.round(turned / PER_STEP))
                 p.v.drag = .Turn(Turn { id: t.id, last: now, turned, from: t.from })
             }
         }
@@ -312,7 +341,9 @@ fn Page.moved(mut p: Page, x: f32, y: f32) {
             let dy = y - o.y
             if o.going || std.f32.hypot(dx, dy) > SLOP {
                 p.v.drag = .Orbit(Orbit { going: true, ..o })
-                p.go(desk.geom.View { turn: o.turn - dx * TURN_PER_PX, tilt: o.tilt - dy * LEAN_PER_PX, ..p.v.camera.to }, 0.0)
+                let turn = o.turn - dx * TURN_PER_PX
+                let tilt = std.f32.clamp(o.tilt - dy * LEAN_PER_PX, -50.0, 50.0)
+                let _ = p.act(desk.act.call("view.set").num("turn", turn).num("tilt", tilt))
             }
         }
         // the point of the plane taken stays under the pointer; whole units, so that text stays on pixels
@@ -323,14 +354,14 @@ fn Page.moved(mut p: Page, x: f32, y: f32) {
             let pan_x = from.pan_x - std.f32.round(b.0 - a.0)
             let pan_y = from.pan_y - std.f32.round(b.1 - a.1)
             if pan_x != p.v.camera.at.pan_x || pan_y != p.v.camera.at.pan_y {
-                p.go(desk.geom.View { pan_x, pan_y, ..p.v.camera.at }, 0.0)
+                let _ = p.act(desk.act.call("view.set").num("x", pan_x + (p.v.w / 2).to_f32()).num("y", pan_y + (p.v.h / 2).to_f32()))
             }
         }
     }
 }
 
 /// The left button went up.
-fn Page.release(mut p: Page, x: f32, y: f32) {
+fn Page.release(mut p: Page, x: f32, y: f32) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
     let drag = p.v.drag
     // the left button's end, not the right one's
     if drag is .Orbit(o) {
@@ -341,7 +372,13 @@ fn Page.release(mut p: Page, x: f32, y: f32) {
     match drag {
         .Turn(_) | .Slide(_) | .Select(_) => { p.v.seat.hover = p.pointed(x, y) }
         // a key acts when let go over it
-        .Press(id) => { if p.hit(x, y) == id { p.activate(id) } }
+        .Press(id) => {
+            if p.hit(x, y) == id {
+                let name: str = p.name_of(id)
+                // a sample without a name holds no value to change
+                if !name.is_empty() { let _ = p.act(desk.act.call("part.press").word("part", name)) }
+            }
+        }
         .Orbit(o) => p.settle(o, x, y)
         .Free | .Pan(_) => {}
     }
@@ -360,15 +397,24 @@ fn Page.nudge(mut p: Page, id: u32, steps: i32) {
     if id != 0 { p.plane.parts[id.to_u64() - 1].nudge(mut p.plane.model, steps) }
 }
 
-/// The wheel over a dial or slider moves it a step a notch; with Ctrl it zooms.
-fn Page.wheel(mut p: Page, notches: f32, mods: u32) {
+/// The wheel over a dial or slider moves it a step a notch; over anything else, and with Ctrl over anything,
+/// it zooms about the pointer. (Over an app it is the app's: hands.blood.)
+fn Page.wheel(mut p: Page, notches: f32, mods: u32) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    if notches == 0.0 { return }
+    let x = p.v.at[0]
+    let y = p.v.at[1]
+    let id = p.hit(x, y)
+    let turns = p.does(id) == desk.scene.SLIDE || p.does(id) == desk.scene.TURN
+    if mods & desk.ffi.CTRL != 0 || !turns {
+        let _ = p.act(desk.act.call("zoom").num("by", notches).num("x", x).num("y", y))
+        return
+    }
     p.v.wheel_part += notches
     let steps = std.f32.trunc(p.v.wheel_part)
     p.v.wheel_part -= steps
-    if mods & desk.ffi.CTRL != 0 {
-        p.zoom(steps.to_i32())
-    } else {
-        p.nudge(p.hit(p.v.at[0], p.v.at[1]), steps.to_i32())
+    if steps != 0.0 {
+        let name: str = p.name_of(id)
+        let _ = p.act(desk.act.call("part.step").word("part", name).num("by", steps))
     }
 }
 
@@ -386,11 +432,6 @@ const HOME_KEY: u32 = 65360
 const END_KEY: u32 = 65367
 const BACKSPACE: u32 = 65288
 const DELETE: u32 = 65535
-
-/// Gives setting `id` the value `v`: a step of undo.
-fn Page.change(mut p: Page, id: str, v: f32) needs { std.sys.Fs } {
-    if p.settings.table.find(id) is .Some(i) && p.settings.set_value(i, v) { p.follow() }
-}
 
 /// A step of the settings back, or forward again.
 fn Page.undo(mut p: Page, again: bool) needs { std.sys.Fs } {
@@ -453,85 +494,88 @@ fn Page.typed(mut p: Page, key: u32, mods: u32, character: u32) -> bool {
     true
 }
 
+/// An action a key asks. A key has nowhere to say why not.
+fn Page.do_(mut p: Page, call: desk.act.Call) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    let _ = p.act(call)
+}
+
 /// A key: its keysym (the character, for the keys with one), what is held with it, and what it types.
-fn Page.key(mut p: Page, key: u32, mods: u32, character: u32) needs { std.sys.Fs } {
+fn Page.key(mut p: Page, key: u32, mods: u32, character: u32) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
     let c = if key >= 65 && key <= 90 { key + 32 } else { key }
     let shift = mods & desk.ffi.SHIFT != 0
     // held, only movement along goes on: a press or a switch happens once
     let again = mods & desk.ffi.REPEAT != 0
     if key == TAB || key == LEFT_TAB {
-        p.walk(shift || key == LEFT_TAB)
+        p.do_(desk.act.call("focus.next").flag("back", shift || key == LEFT_TAB))
     } else if p.does(p.v.seat.focus) == desk.scene.TYPE && p.typed(key, mods, character) {
         return
     } else if mods & desk.ffi.CTRL != 0 {
         let far: f32 = if shift { 100.0 } else { 20.0 }
         if key == LEFT {
-            p.pan(far, 0.0)
+            p.do_(desk.act.call("view.pan").num("right", far).num("down", 0.0))
         } else if key == RIGHT {
-            p.pan(-far, 0.0)
+            p.do_(desk.act.call("view.pan").num("right", -far).num("down", 0.0))
         } else if key == UP {
-            p.pan(0.0, far)
+            p.do_(desk.act.call("view.pan").num("right", 0.0).num("down", far))
         } else if key == DOWN {
-            p.pan(0.0, -far)
+            p.do_(desk.act.call("view.pan").num("right", 0.0).num("down", -far))
         } else if c == 48 && !again {
-            // home: straight down on the page (on the desk, with the first slab in view), and the first look
-            // as it is
-            if p.settings.home() { p.follow() }
-            p.go(p.home(), 0.4)
+            // home: the first look as it is, and straight down on the page
+            p.do_(desk.act.call("look.reset"))
+            p.do_(desk.act.call("view.home"))
         } else if (c == 122 || c == 121) && !again {
             // Ctrl+Z back; Ctrl+Shift+Z and Ctrl+Y forward again
-            p.undo(c == 121 || shift)
+            p.do_(desk.act.call(if c == 121 || shift { "redo" } else { "undo" }))
+        } else if c == 119 && !again {
+            // Ctrl+W: the focused app
+            p.do_(desk.act.call("app.close"))
         }
     } else if key == LEFT || key == DOWN || key == RIGHT || key == UP {
-        let by: i32 = if key == LEFT || key == DOWN { -1 } else { 1 }
-        p.nudge(p.v.seat.focus, if shift { 5 * by } else { by })
+        let by: f32 = if key == LEFT || key == DOWN { -1.0 } else { 1.0 }
+        p.do_(desk.act.call("part.step").num("by", if shift { 5.0 * by } else { by }))
     } else if c == 111 || c == 108 {
         // O and L
-        p.zoom(if c == 111 { 1 } else { -1 })
+        p.do_(desk.act.call("zoom").num("by", if c == 111 { 1.0 } else { -1.0 }))
     } else if c == 105 || c == 107 {
         // I and K
-        let to = p.v.camera.to
-        p.go(desk.geom.View { tilt: to.tilt + if c == 105 { 5.0 } else { -5.0 }, ..to }, 0.2)
+        p.do_(desk.act.call("lean").num("by", if c == 105 { 5.0 } else { -5.0 }))
     } else if c == 101 || c == 114 {
         // E and R: left and right
         let step = if shift { TURN_FINE } else { TURN_STEP }
-        p.turn_by(if c == 101 { -step } else { step }, again)
+        p.do_(desk.act.call("turn").num("by", if c == 101 { -step } else { step }).flag("held", again))
     } else if again {
         return
     } else if key == ENTER || key == KEYPAD_ENTER {
-        p.activate(p.v.seat.focus)
+        p.do_(desk.act.call("part.press"))
     } else if key == ESCAPE {
-        // lets go of what is held
+        // lets go of what is held, and looks straight down again
         p.v.drag = .Free
         p.v.seat.pressed = 0
-        // and looks straight down again
-        p.go(desk.geom.View { tilt: 0.0, zoom: 1.0, ..p.v.camera.to }, 0.0)
+        p.do_(desk.act.call("view.straight"))
     } else if c == 32 {
-        let to = p.v.camera.to
-        let straight = to.tilt == 0.0 && to.zoom == 1.0
-        p.go(desk.geom.View { tilt: if straight { LEAN } else { 0.0 }, zoom: if straight { LEAN_ZOOM } else { 1.0 }, ..to }, 0.6)
+        p.do_(desk.act.call("lean"))
     } else if c >= 49 && c <= 52 {
-        if p.settings.pick_nth((c - 49).to_u64()) { p.follow() }
+        p.do_(desk.act.call("look").word("which", "${c - 48}"))
     } else if c == 98 {
         // B: the board, and back to the desk
-        p.show(!p.v.board)
+        p.do_(desk.act.call("page"))
     } else if c == 122 {
         // Z
-        p.undo(false)
+        p.do_(desk.act.call("undo"))
     } else if c == 110 {
-        p.change("app.night", if p.night { 0.0 } else { 1.0 })
+        p.do_(desk.act.call("night"))
     } else if c == 97 {
-        p.change("app.accent", if p.accent + 1 < desk.colour.ACCENTS { (p.accent + 1).to_f32() } else { 0.0 })
+        p.do_(desk.act.call("accent"))
     } else if c == 109 {
-        p.change("app.reduced", if p.anim.reduced { 0.0 } else { 1.0 })
+        p.do_(desk.act.call("motion"))
     } else if c == 103 {
-        p.change("use.glass", if p.look.glass { 0.0 } else { 1.0 })
+        p.do_(desk.act.call("glass"))
     } else if c == 118 {
-        p.change("use.velvet", if p.look.velvet { 0.0 } else { 1.0 })
+        p.do_(desk.act.call("velvet"))
     } else if c == 102 {
-        p.v.fullscreen = !p.v.fullscreen
+        p.do_(desk.act.call("fullscreen"))
     } else if c == 113 {
-        p.quit = true
+        p.do_(desk.act.call("quit"))
     }
 }
 

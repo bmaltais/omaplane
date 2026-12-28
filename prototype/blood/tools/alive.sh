@@ -57,7 +57,7 @@ settle() {
   local a b
   sleep 0.15
   a=$(frames)
-  for _ in $(seq 33); do
+  for _ in $(seq 100); do
     sleep 0.3
     b=$(frames)
     [ "$a" != "$b" ] || return 0
@@ -122,7 +122,7 @@ build/desk --stats >"$out/desk.log" 2>&1 &
 desk=$!
 pointer=
 trap 'kill "$desk" $pointer 2>/dev/null || true' EXIT
-for _ in $(seq 100); do grep -q '^frame' "$out/desk.log" && break; sleep 0.1; done
+for _ in $(seq 300); do grep -q '^frame' "$out/desk.log" && break; sleep 0.1; done
 mkfifo "$out/pointer.fifo"
 build/pointer <"$out/pointer.fifo" &
 pointer=$!
@@ -138,7 +138,7 @@ looks)
   pressed=
   for k in 4 g v 2 3 a n; do
     press "$k"
-    pressed+=$k
+    pressed+="$k"
     same "keys-$pressed" --keys "$pressed"
   done
   press 1aaaaaaan
@@ -240,7 +240,7 @@ pointer)
   grim "$out/resized.png"
   swaymsg -q '[app_id=desk-blood]' kill
   status=0
-  timeout 10 tail --pid="$desk" -f /dev/null || status=timeout
+  timeout 10 tail --pid="$desk" -f /dev/null || status="timeout"
   [ "$status" = timeout ] || { wait "$desk" || status=$?; }
   say "closed by the compositor: exit $status"
   [ "$status" = 0 ] || fail "close"
@@ -313,8 +313,9 @@ view)
   press o
   has "zoom 1.0"
   same zoom-home
-  point "to 960 540"
+  # at the window's middle: what is under the pointer stays put
   point "to 961 540"
+  point "to 960 540"
   wtype -s 100 -M ctrl -s 600 -m ctrl &
   held=$!
   sleep 0.3

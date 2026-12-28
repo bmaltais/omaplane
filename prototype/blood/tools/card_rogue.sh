@@ -1,8 +1,8 @@
-# Sourced by card.sh, parts `rules` and `churn` (../host/tools/rogue_card.py): beside each, vkcube draws on the
-# card all along and must go on drawing.
+# Sourced by card.sh, parts `rules`, `churn` and `greedy` (../host/tools/rogue_card.py): beside each, vkcube
+# draws on the card all along and must go on drawing. The desk starts with the usual limit of 1024 open files.
 # shellcheck shell=bash
 # without the validation layer (tools/validate.sh): its messages are not ours to fix
-build/desk --stats --app "env -u VK_INSTANCE_LAYERS vkcube --wsi wayland" >"$out/desk.log" 2>&1 &
+prlimit --nofile=1024: build/desk --stats --app "env -u VK_INSTANCE_LAYERS vkcube --wsi wayland" >"$out/desk.log" 2>&1 &
 desk=$!
 rogue=
 trap 'kill "$desk" ${rogue:+"$rogue"} 2>/dev/null || true' EXIT
@@ -60,6 +60,30 @@ stop_rogue() {
 }
 
 case $part in
+greedy)
+  # eight apps with 250 descriptors each: twice what 1024 open files would be
+  greedy=()
+  trap 'kill "$desk" ${rogue:+"$rogue"} "${greedy[@]}" 2>/dev/null || true' EXIT
+  for n in $(seq 8); do
+    start_rogue greedy "greedy$n.log"
+    greedy+=("$rogue")
+    heard holding "greedy$n.log" 30
+  done
+  held=$(fds)
+  [ "$held" -ge 2000 ] || fail "only $held descriptors held"
+  start_rogue good good.log
+  heard done good.log 30
+  stop_rogue
+  draws "the greedy ones"
+  cube=$(pgrep -P "$desk" -x vkcube | head -1)
+  limit=$(awk '/^Max open files/ { print $4 }' "/proc/$cube/limits")
+  [ "$limit" = 1024 ] || fail "our apps get a limit of $limit open files, not the 1024 we had"
+  for pid in "${greedy[@]}"; do kill -9 "$pid"; wait "$pid" 2>/dev/null || true; done
+  greedy=()
+  sleep 0.7
+  [ "$(fewest)" -le $((start_fds + 2)) ] || fail "descriptors stay: $start_fds before, $(fewest) after"
+  say "8 greedy apps hold $held descriptors, a ninth still hands over its picture; after them $(fewest), before $start_fds"
+  ;;
 rules)
   start_rogue rules rules.log
   heard done rules.log 30
