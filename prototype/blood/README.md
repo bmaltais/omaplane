@@ -36,7 +36,7 @@ build/desk --shot desk.png [--night] [--mask text.txt] [--stats]   # offscreen
 tools/headless.sh build/desk                                       # the window, in a hidden sway only
 RUST=/path/to/values-proto tools/compare.sh                        # against the Rust pictures
 RUST=/path/to/values-proto tools/alive.sh                          # drag, night, redraw at rest
-tools/speed.sh                                                     # Rust against Blood, two to four minutes
+tools/speed.sh                                                     # Rust against Blood, about six minutes
 ```
 
 In the window: drag a dial, `N` night, `Q` close. Each picture handed to the screen prints `frame N`.

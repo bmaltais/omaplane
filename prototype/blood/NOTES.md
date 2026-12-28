@@ -1,8 +1,8 @@
-# Notes: steps 1 to 3 (2026-12-28, Blood 0.0.25, wgpu-native 29.0.1.1, sway 1.12, RTX 3090)
+# Notes: the port and the speed test (2026-12-28, Blood 0.0.25, wgpu-native 29.0.1.1, sway 1.12, RTX 3090)
 
 ## Where it stands
 
-- Tools, the same picture, alive: done. Text, the speed test and the verdict are open.
+- Tools, the same picture, alive, the speed test, a first verdict: done. Text is open.
 - Against the Rust `--view desk --set 1 --no-tuner`, day and night, 1920x1080, text masked (2.7 % of the
   pixels): largest difference 1 of 255 in any channel, mean about 0.000002, no pixel more than 2 apart. Without
   the mask the differing pixels are glyphs only. 17514 vertices and 19 elements on both sides.
@@ -13,8 +13,8 @@
 ## Carried over, rewritten, left out
 
 - Untouched: the four WGSL files and `moulded.toml`, read from `../values` at run time.
-- Rewritten in Blood (about 1580 lines): set file, colours, uniforms, camera, profiles and mesh, the desk,
-  ink, tiles, hit test, input. In C (about 640): wgpu calls, Wayland window.
+- Rewritten in Blood (about 1540 lines): set file, colours, uniforms, camera, profiles and mesh, the desk,
+  ink, tiles, hit test, input. In C (about 690): wgpu calls, Wayland window.
 - Left out: text (atlas, curves, shaping), movement between states (they change at once), lean and zoom,
   settings and board views, tuner, other accents (needs OKLCH), other looks (not tried; the file name is fixed in
   `main.blood`), keyboard control of the dials.
@@ -22,9 +22,137 @@
   about 75 quads, while the Rust rebuilds the whole page each frame; tiles filled by count-then-fill, no list
   per tile; kept buffers.
 
+## Speed: Rust against Blood
+
+`tools/speed.sh` (about six minutes) measures; this is its run of 2026-12-28 12:47. **Provisional:** 3 of 34 runs
+disturbed, 0.4 to 3.0 of 12 threads busy with other work, the card shared. The desk, Moulded by day, 1920x1080, 4x
+MSAA, no lettering in either, same shaders. "Like for like" is the first port (commit f6e8365), a translation.
+
+Per frame in microseconds, middle value (slowest 1 %). Processor = input + building + handing to the card; it is
+also the time from an input event to the frame handed over. Layout and preparing the draw are one figure
+("building"): both programs interleave them. Differences under 3 % count as equal.
+
+| Case | | Rust now | Blood like for like | Blood now |
+|---|---|---|---|---|
+| 1 desk, all rebuilt | processor | 506 (736) | 511 (744) | 254 (437) |
+| | of it building / handing | 356 / 148 | 370 / 139 | 114 / 138 |
+| | card | 301 | 303 | 278 |
+| 10 desks, all rebuilt | processor | 3808 (7812) | 4822 (6388) | 2265 (3976) |
+| | card | 1665 | 1664 | 1559 |
+| 100 desks, all rebuilt | processor | 70314 (82681) | 46603 (54034) | 21584 (24253) |
+| | of it building / handing | 59940 / 9444 | 37712 / 8816 | 12883 / 8509 |
+| | card | 4274 | 4263 | 3992 |
+| 1 dial turning, 1 desk | processor | 506 (736) | 49 (124) | 49 (143) |
+| | card | 301 | 284 | 103 (111) |
+| 1 dial turning, 10 desks | processor | 3808 | 74 (211) | 68 (195) |
+| | card | 1665 | 1649 | 214 (220) |
+| 1 dial turning, 100 desks | processor | 70314 | 272 (658) | 233 (521) |
+| | card | 4274 | 3945 | 359 (367) |
+| At rest, 3 s | | no frame, 0 ticks | no frame, 0 ticks | no frame, 0 to 1 ticks |
+| Start to first frame, ms (middle of 5) | | 231 (266 with text) | 214 | 211 |
+| Memory, MiB: resident / private | | 285 / 116 | 140 / 47 | 140 / 44 |
+| Card memory, MiB | | 485 | 495 | 495 |
+
+The dial rows are **not the same work**: Rust rebuilds the whole page for one dial (its figure there is its "all
+rebuilt" one), Blood only the layer with the dial's marks. The "all rebuilt" rows are the same work.
+
+Pictures of one still state, Rust against Blood: largest difference 1 of 255 up to 10 desks; at 100 desks 12, in 2
+pixels. Vertex, quad and element counts are equal in every case.
+
+Card times are equal at like for like (a gap follows the card's clock, which drops while it waits for a slow
+processor), so wgpu 30 against wgpu-native 29 makes no difference that shows.
+
+Rust, seen on the way: glibc gives the heap back to the system after each frame and faults it in again. Two
+environment variables stop that (`MALLOC_TRIM_THRESHOLD_`, `MALLOC_MMAP_THRESHOLD_`): at 100 desks 70 ms became
+56 ms in this run, 76 became 58 in an earlier one. At 10 desks it swings both ways between runs. Blood has no such faults.
+
+## What gained, and from what
+
+| Gain (Blood, this port) | From | Would it help Rust? |
+|---|---|---|
+| Dial turning, processor 506 to 49 µs: two layers, only the marks rebuilt | design | yes, as much |
+| Dial turning, card 284 to 103 µs (100 desks 3945 to 359): the solid layer kept as a finished picture, copied, ink drawn over it; one more 4x colour target | design | yes, once it has layers |
+| All rebuilt, processor 511 to 254 µs (100 desks 46.6 to 21.6 ms): outline directions tabled once per step count and read as a view, not `sin` and `cos` at every vertex | design (works round Blood's slow `std` `sin`/`cos`, done in Blood) | yes, less: building 356 to 245 µs (100 desks 43.7 to 34.5 ms, heap kept) in a trial not kept |
+| Memory halved, program 3 MB smaller | library: no winit, no text stack, no fontconfig (not told apart) | not a language matter |
+| Clean build 50 s to 2 s | library: wgpu-native comes built; Rust compiles wgpu and the rest | no |
+| Build after a one-line change 5 s to 1.3 s | not told apart (compiler, and much less code behind it) | no |
+
+**No speed gain is shown to be the language's.** The translation is equal at one desk, 27 % slower at 10 and 1.5
+times quicker at 100; neither gap was traced to the language. Rust's profile at one desk shows work the Blood desk
+does not do (colours derived every frame, look numbers cloned as strings, hit boxes for settings) and the heap.
+
+## Where the time goes
+
+- Before the changes (`perf`, 10 desks, all rebuilt): Blood's software `sin`/`cos` 35 to 44 % of building, the
+  sweep 36 %; `memcpy` of the upload 18 %; tiles 1.5 %; look numbers by name 0.6 % (not worth resolving once).
+- Now, all rebuilt: handing over is 55 % of one desk's frame and 40 % of 100 desks' (a copy of about 100 MB).
+- A dial frame's 49 µs of processor: buffer writes 5, encoder and pass 3, finish 22, submit 14.
+- The card: 0.1 to 0.3 ms for a desk. Every covered pixel runs the shadow loop over the elements near it.
+- Start: instance 45 to 68 ms and device 70 to 90 ms of about 210; shaders and pipelines 8 ms.
+
+Tried, not kept: `--lto thin`, `BLOOD_CPU=native`, `--pgo` (1.5 to 3 %, counts as equal); indices pushed as triples
+(no gain). The default build is already release with `--opt 3`.
+
+Untried ideas:
+
+- Redraw only a scissor round what changed (the kept picture is there now).
+- On hover or press rebuild only that part's vertex range (today all 17514, about 250 µs); a press moves no dial.
+- Keep the text runs' strings and the profile lists instead of making them each rebuild.
+- Write into mapped buffers and skip a copy (matters only for very large scenes).
+- Vulkan directly: at most part of 40 µs of a dial frame, maybe some of the start; about 3.7 MB less to ship.
+- A cheaper shadow loop in the shader (card time; helps Rust equally).
+
+## Size, lines, build time
+
+Shipped, MB:
+
+| | Rust | Blood |
+|---|---|---|
+| Program (stripped) | 10.96, shaders inside | 7.81 |
+| Beside it | nothing needed for the shaders | shaders and set file, 0.04 |
+| Of it wgpu and naga (named symbols) | 3.2 | 3.7 |
+| Of it text stack (named symbols) | 2.1 | none |
+| Of it window handling (named symbols) | 1.4 (winit and co) | 196 lines of C |
+| System libraries | fontconfig, freetype, expat, zlib, bz2, png, brotli, m, gcc_s; Wayland, xkbcommon, Vulkan loaded at run time | wayland-client, xkbcommon, ffi, m, gcc_s; Vulkan loaded at run time |
+
+The sizes do not compare yet: Blood has no text.
+
+Lines of code for the same functions (no shaders, blanks, comments or tests; Rust counted item by item):
+
+| | Rust | Blood and its C |
+|---|---|---|
+| Meshes | 184 | 211 |
+| Rectangles, surfaces, view | 116 | 76 |
+| The desk and its page | 471 | 683 |
+| Reading the look file | 130 | 86 |
+| Drawing on the card | 348 | 530 |
+| Together | 1249 | 1586 (+27 %; by characters +22 %) |
+
+Left out of both: window, input and state (Blood: 265 lines and 188 of C; the Rust ones also serve settings, board
+and tuner, and winit does the Wayland work), colours (Blood has a fixed table), the speed test.
+
+Build time, seconds (other work on the machine; both without downloading):
+
+| | Rust | Blood |
+|---|---|---|
+| Clean, release | 50 to 52 (every crate from source, no shared cache) | 2.1 to 2.5 (own code and `std`; wgpu-native is a ready 52 MB archive) |
+| After a one-line change | 4.7 to 5.6 | 1.3 to 1.4 |
+| Check after a one-line change | 1.5 | under 1 |
+
+## Verdict
+
+**Go on** as far as text. Nothing found stops the port: the same picture, a quick start, half the memory, very
+short builds. Do not expect speed or shorter code from the language: the speed came from design that the Rust can
+take over, and the code is a quarter longer.
+
+Decide again before moving the project over. The plane hosts ordinary Linux apps, so the program must be a Wayland
+compositor. Rust has Smithay; no counterpart was seen for Blood, so it would be wlroots or `libwayland-server`
+through C, and the apps' buffers have to reach the card, which wgpu-native's C interface may not allow (read, not
+tried). Try that before anything large depends on Blood.
+
 ## The way to the graphics card
 
-wgpu-native behind `c/gpu.h` (nine functions): it takes the WGSL as it is, with the same compiler (naga) as the
+wgpu-native behind `c/gpu.h` (eleven functions): it takes the WGSL as it is, with the same compiler (naga) as the
 Rust, so it was the short road to a correct picture. It is linked statically into the program.
 
 Vulkan directly would take: WGSL to SPIR-V at build time (no tool for that is installed: `naga-cli` through
@@ -49,27 +177,8 @@ Gaps and surprises met (none needed more than a small way round; nothing reporte
 - Literal suffixes are written `4u64`; `4_u64` is a syntax error.
 - I saw no `include_str` in the guide: the shaders are read at run time. Shipping needs them beside the
   program or turned into source at build time.
-
-## Seen in passing (another job was running: not measurements)
-
-- `tools/build.sh` after a one-line change: about 1 s. A fresh store with `BLOOD_OBJ_CACHE=0`: about 2 s.
-  `blood check`: about 2 s.
-- `build/desk` is 7.8 MB with wgpu-native inside and no text stack; it loads libwayland-client, libxkbcommon
-  and the Vulkan driver. The Rust binary is 10.9 MB and has its text stack, so the two do not compare yet.
-- Disk: 320 MB in `~/.local/share/omaplane-blood`; `~/.cache/blood` (2.0 GB) was there before, about 100 MB
-  of it may be ours.
-
-## Ideas for speed (none measured)
-
-1. Split GPU from CPU time first (timestamp queries, not in `gpu.h` yet). Likely the card is nearly all of it:
-   every covered pixel runs the shadow loop over the elements near it, and the CPU side of a drag is 75 quads.
-2. Keep the still picture and redraw a scissor round what changed (needs the 4x target and depth stored).
-3. A hover or press rebuilds and sends all 17514 vertices. Keep each part's vertex range and redo that one;
-   a pressed dial stands as high as a resting one, so that rebuild can be skipped outright.
-4. `Look` looks numbers up by a string key, copying the key: resolve into struct fields once at load.
-5. `ink` builds the text runs' strings and `profile` two lists on every rebuild: keep them.
-6. `blood build --opt 3`, `--lto thin`, `--pgo`, `BLOOD_CPU=native`; `blood profile` for where time goes.
-7. Vulkan directly: less to ship and less between us and the driver; gain in frame time unknown.
+- `std`'s `sin` and `cos` are Blood's own software versions and slow in a hot loop.
+- There is no `blood fmt`.
 
 ## For the text work
 
@@ -80,6 +189,9 @@ band buffers (now 16 bytes; the Rust has 16 MiB each). The palette has the muted
 
 ## Not verified
 
+- The figures: provisional (see above). Run `tools/speed.sh` again on a quiet machine.
+- Input to the screen: only to the frame handed over. A hover or press rebuild was not timed.
+- The trial of the direction table in Rust was measured apart; its patch is not kept.
 - A person has not seen or used the window; only a hidden sway has. Nothing ran on Hyprland.
 - Resize to another size, scale other than 1, a lost or outdated surface.
 - Toggling a Mute or Play key by click (written, not driven); leaving the window; Q.
