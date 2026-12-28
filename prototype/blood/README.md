@@ -1,23 +1,22 @@
 # The mixing desk in Blood
 
 A first try at [Blood](https://github.com/anomalyco/blood) 0.0.25 (see `BRIEF.md`; findings in `NOTES.md`).
-It draws the mixing desk of `../values`, Moulded look, with that folder's WGSL and set file read at run time.
+It draws the mixing desk of `../values`, Moulded look, with that folder's WGSL (built in) and set file (read at run time).
 
 ## Repeat
 
-Needs on the machine already: Clang 16+, the Wayland client and xkbcommon libraries, a Vulkan driver,
-`curl`, `unzip`; for the checks also `sway`, `grim`, `wtype`, ImageMagick, and for `blood test` also
-`wayland-scanner` and the `xdg-shell.xml` of wayland-protocols. No sudo.
+Needs on the machine already: Clang 16+, the Wayland client and xkbcommon libraries, a Vulkan 1.3 driver and
+loader, `cargo`, `curl`, `bsdtar`; for the checks also `sway`, `grim`, `wtype`, ImageMagick, and for `blood test`
+also `wayland-scanner`, the `xdg-shell.xml` of wayland-protocols and the Vulkan headers. No sudo.
 
 ```sh
 cd prototype/blood
-tools/setup.sh     # Blood and wgpu-native from their releases into ~/.local/share/omaplane-blood (~320 MB)
-tools/build.sh     # build/desk
+tools/setup.sh     # Blood, naga and the validation layer into ~/.local/share/omaplane-blood
+tools/build.sh     # build/desk; makes the shaders first (src/spv.blood, not in git)
 ```
 
-`setup.sh` checks Blood against the release's `SHA256SUMS.txt` and wgpu-native against the asset digest GitHub
-lists, runs no install script, and copies the library into `vendor/` (ignored by git; Blood reads only a
-package's own regular files, so links are refused). `blood` keeps its caches in `~/.cache/blood`. The one Blood
+`setup.sh` checks Blood against the release's `SHA256SUMS.txt` and the layer against Arch's digest, and runs no
+install script. `blood` keeps its caches in `~/.cache/blood`. The one Blood
 package used (`image`, for PNG) is pinned in `package.lock` and fetched at the first build.
 
 The compiler is `~/.local/share/omaplane-blood/blood/blood`; from this folder `check`, `lint`, `test` and
@@ -34,8 +33,9 @@ Run from `prototype/blood` (or say `--values DIR`).
 
 ```sh
 build/desk --shot desk.png [--night] [--mask text.txt] [--stats]   # offscreen
+tools/validate.sh build/desk --shot desk.png                       # with the Vulkan validation layer
 tools/headless.sh build/desk                                       # the window, in a hidden sway only
-~/.local/share/omaplane-blood/blood/blood test                     # the Wayland declarations against C
+~/.local/share/omaplane-blood/blood/blood test                     # the Wayland and Vulkan declarations against C
 RUST=/path/to/values-proto tools/compare.sh                        # against the Rust pictures
 RUST=/path/to/values-proto tools/alive.sh                          # drag, night, redraw at rest, resize, close
 tools/speed.sh                                                     # Rust against Blood, about six minutes
@@ -53,7 +53,9 @@ In the window: drag a dial, `N` night, `Q` close. Each picture handed to the scr
 | `src/ink.blood` | the ink layer: painted shapes; text placed, not drawn |
 | `src/main.blood`, `live.blood` | pictures; the window and its input |
 | `src/speed.blood`, `../values/src/bench.rs` | the speed test's frame loop, the same in both (`tools/speed.py` runs them) |
-| `src/gpu.blood` → `c/gpu.h` | the only way to the graphics card (`c/gpu_wgpu.c`) |
+| `src/gpu.blood`, `vk.blood` | the only way to the graphics card: the `Gpu` calls, straight on Vulkan |
+| `src/gpu_tests.blood` | the Vulkan structures against the headers |
+| `tools/shaders.sh` | `../values`' WGSL to SPIR-V inside the program |
 | `src/window.blood` | xdg toplevel, pointer, keys, straight on libwayland-client and libxkbcommon |
 | `src/window_tests.blood` | its C structs and protocol lists against the headers and `wayland-scanner` |
 | `tools/pointer.c`, `c/gen` | the checks' virtual pointer (a test tool, still C, with `wayland-scanner` output) |

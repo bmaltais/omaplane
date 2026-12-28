@@ -150,17 +150,6 @@ compositor. Rust has Smithay; no counterpart was seen for Blood, so it would be 
 through C, and the apps' buffers have to reach the card, which wgpu-native's C interface may not allow (read, not
 tried). Try that before anything large depends on Blood.
 
-## The way to the graphics card
-
-wgpu-native behind `c/gpu.h` (eleven functions): it takes the WGSL as it is, with the same compiler (naga) as the
-Rust, so it was the short road to a correct picture. It is linked statically into the program.
-
-Vulkan directly would take: WGSL to SPIR-V at build time (no tool for that is installed: `naga-cli` through
-cargo, or Tint); in place of `gpu_wgpu.c` about 700 to 900 lines (an estimate) for device, swapchain with
-`VK_KHR_wayland_surface`, a 4x pass with resolve and depth, two pipelines with alpha-to-coverage, one set of
-12 bindings, mapped buffers with a fence, readback; and a flipped viewport, which wgpu does for us now. Nothing
-above `gpu.h` changes. Blood's own `ui` also uses wgpu-native with C glue.
-
 ## Blood: how it went
 
 Good: C is called directly (`extern service`, `[T]` arrives as pointer and count), `@repr(C)` structs go
@@ -235,8 +224,67 @@ compositor and a compositor that goes away end as before; the same run under `bl
 - A data symbol's address (`&wl_seat_interface`) is written as a function: `@c_symbol(..) fn seat() ->
   std.ffi.CFn<u64>`. It works (same address as `dlsym`), but the type says function.
 
-## The graphics card: not moved yet
+## The graphics card: Vulkan straight from Blood (2026-12-28)
 
-`c/gpu_wgpu.c` is still C. Decided on 2026-12-28, after research (not checked here): wgpu-native 29 cannot
-take in other apps' pictures, which the plane needs, so this part is to be written in Blood straight on Vulkan
-rather than as the same wgpu calls.
+`src/gpu.blood` (what it does) and `src/vk.blood` (functions and structures) replace `c/gpu_wgpu.c`, `c/gpu.h`
+and wgpu-native. No C of ours is left in the program (`tools/pointer.c` and `c/gen` are the checks' pointer).
+
+**Needs of the driver:** Vulkan 1.3 with `dynamicRendering`, `synchronization2` and `robustBufferAccess`, 8
+storage buffers a shader stage, and for a window `VK_KHR_wayland_surface` and `VK_KHR_swapchain`. No other
+extension, so Intel (ANV), AMD (RADV) and NVIDIA drivers of the last years should do; only an RTX 3090 with
+620.85.02 has run it.
+
+**How:** one buffer, always mapped, a region for each use; one frame on its way at a time (a write waits for the
+last submit); atlas rectangles go through a staging region into the next submit; barriers are the coarse kind.
+The shaders are `../values`' WGSL, made SPIR-V by naga 30.0.2 (the Rust's) at build time and put into the
+program (`tools/shaders.sh` writes `src/spv.blood`, so run it, or `tools/build.sh`, before `blood check`).
+
+**Checked:** offscreen pictures are pixel for pixel wgpu's by day and night (the Rust comparison is unchanged:
+largest difference 1 of 255, text masked); `tools/alive.sh` gives the same five pictures and frame counts. A
+trial merge with `prototype/blood` at 6512fdc (text, four looks) gave pixel for pixel its own wgpu build in 7
+settings, and passed its `alive.sh`: so the atlas, curve and band uploads work. `tools/validate.sh` (validation
+layer with synchronisation checks) reported nothing anywhere. A test holds the structures' sizes and offsets
+against `vulkan_core.h`.
+
+**Before and after** (one quick run each, `SPEED_QUICK=1 tools/speed.sh`, other jobs on the machine:
+PROVISIONAL):
+
+| | wgpu-native | Vulkan |
+|---|---|---|
+| Program | 7.84 MB | 0.77 MB (shaders inside now) |
+| Start to first frame | 210 ms | 199 ms |
+| Memory, resident / private, MiB | 140 / 47 | 132 / 40 |
+| Card memory, MiB | 495 | 270 |
+| Processor, one dial turning (1 desk), µs | 52 | 16 |
+| Processor, all rebuilt, 1 / 10 / 100 desks, µs | 254 / 2258 / 20790 | 211 / 2295 / 22892 |
+| Card time, all rebuilt, 1 / 10 / 100 desks, µs | 304 / 1667 / 3983 | 310 / 1676 / 3996 |
+
+**Lines** (no blanks or comments): 527 of C became 895 + 192 of Blood and 94 of test.
+
+**Blood on the way** (nothing needed C):
+
+- No pointer to a Blood value or slice. Structures that point at others are written into `calloc`ed memory
+  (`keep`), and slices are copied by `memcpy` declared once for each element type.
+- `MutPtr.write` wants `Copy`, so the large structures are `Copy` and `blood-lint.json` allows
+  `large_copy_struct`.
+- `@derive(abi.C)` writes a structure's C form with its offsets: the layout test is a few lines a structure.
+- No `include_str` or `include_bytes`: the SPIR-V is a generated `const` array (27 000 words build in 1 s).
+
+**Importing an app's picture (dmabuf with a modifier)** would still need:
+
+- device extensions `VK_KHR_external_memory_fd`, `VK_EXT_external_memory_dma_buf`,
+  `VK_EXT_image_drm_format_modifier`, `VK_EXT_queue_family_foreign`, and `VK_KHR_external_semaphore_fd` for
+  explicit sync (all listed by this driver);
+- asking which modifiers the card takes for each format (`vkGetPhysicalDeviceFormatProperties2`,
+  `vkGetPhysicalDeviceImageFormatProperties2`), to tell the apps (`linux-dmabuf`);
+- an image made from the app's planes (`VkImageDrmFormatModifierExplicitCreateInfoEXT`), its memory imported
+  from the file descriptor (`vkGetMemoryFdPropertiesKHR`, `VkImportMemoryFdInfoKHR`, dedicated), and a
+  barrier that takes it over from the foreign queue;
+- waiting for the app to have finished drawing (a sync file from the dmabuf, or `linux-drm-syncobj`) and
+  telling it when we are done;
+- DRM fourcc to `VkFormat`, and in the shader a binding and a quad kind that show such a picture, with a
+  descriptor for each window (today the set is written once).
+
+**Not verified:** Intel and AMD; a real outdated or lost surface (the code for it ran only when forced, a new
+surface before every picture); suspend; a window hidden for long; Hyprland, and no person has seen the window;
+the staging region filling up (`Card.flush` never ran); scale other than 1.
