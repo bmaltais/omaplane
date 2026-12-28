@@ -35,6 +35,12 @@ struct Slab {
     pid: i32
     title: str
     app_id: str
+    /// What its bar calls it, and its icon file ("" for none; names.blood).
+    name: str
+    icon: str
+    /// The window's counts of requests that have been answered (host: `asks`, `moves`).
+    asks: u32
+    moves: u32
     /// Where its window is to be when it comes, near this point, by its own size.
     near: Option<[f32; 2]>
     phase: Phase
@@ -68,6 +74,12 @@ struct Plane {
     sent: u64 = 0
     /// Every program started, each the leader of its group, to end them.
     groups: Vec<i32> = []
+    /// The app that fills the view, and the slab just put back whose app has not answered yet (0: none).
+    large: Option<Large> = .None
+    leaving: u32 = 0
+    /// What apps asked since the last look, by slab; and those to be dragged.
+    asked: Vec<(u32, Filled)> = []
+    dragged: Vec<u32> = []
 }
 
 /// What a change of the apps asks of the view.
@@ -77,6 +89,10 @@ struct Changed {
     solid: bool = false
     /// A picture or a place changed: the quads are.
     quads: bool = false
+    /// What a bar says changed.
+    words: bool = false
+    /// A window got a slab of its own.
+    arrived: bool = false
 }
 
 /// Listens for apps on the first free `omaplane-N`.
@@ -122,17 +138,18 @@ fn Plane.index_of_win(pl: Plane, win: u32) -> Option<u64> {
     .None
 }
 
-/// The outline of a slab: the window and the rim round it.
+/// The outline of a slab: the window, its bar above it and the rim round the rest.
 fn outline(x: i64, y: i64, w: i64, h: i64) -> desk.geom.Rect {
     let rim = desk.scene.RIM
-    desk.geom.rect(x.to_f32() - rim, y.to_f32() - rim, w.to_f32() + 2.0 * rim, h.to_f32() + 2.0 * rim)
+    let bar = desk.scene.BAR
+    desk.geom.rect(x.to_f32() - rim, y.to_f32() - bar, w.to_f32() + 2.0 * rim, h.to_f32() + bar + rim)
 }
 
 fn Plane.outlines(pl: Plane) -> Vec<desk.geom.Rect> { pl.slabs.map { s => outline(s.x, s.y, s.w, s.h) } }
 
 /// Reads the apps' windows: makes and drops slabs, sends what was drawn to the card. `near` and `aspect`: what
 /// the view looks at and its width over height, and `desk_at` the desk's footprint, for the place of a new slab.
-fn Plane.sync(mut pl: Plane, g: u64, near: [f32; 2], aspect: f32, desk_at: desk.geom.Rect) -> Changed needs { desk.ffi.Shows, launch.Posix } {
+fn Plane.sync(mut pl: Plane, g: u64, near: [f32; 2], aspect: f32, desk_at: desk.geom.Rect) -> Changed needs { desk.ffi.Shows, std.sys.Fs, launch.Posix } {
     let out = Changed {}
     let .Some(apps) = pl.apps else { return out }
     let .Some(h) = apps.take() else { return out }
@@ -157,13 +174,40 @@ fn Plane.sync(mut pl: Plane, g: u64, near: [f32; 2], aspect: f32, desk_at: desk.
         if found is .Some(i) {
             at = i
         } else {
+            let made = pl.last_id
             let .Some(i) = pl.slab_for(win, h.windows[n].pid, h.windows[n].app_id, w, height, near, desk_at, aspect) else { continue }
             at = i
             out.solid = true
+            out.arrived = out.arrived || pl.last_id != made
         }
         shown.push(win)
-        pl.slabs[at].app_id = h.windows[n].app_id.clone()
-        if !h.windows[n].title.is_empty() { pl.slabs[at].title = h.windows[n].title.clone() }
+        if pl.slabs[at].name.is_empty() || pl.slabs[at].app_id != h.windows[n].app_id {
+            pl.slabs[at].app_id = h.windows[n].app_id.clone()
+            let named = pl.name_of(h.windows[n].pid, h.windows[n].app_id, pl.slabs[at].title)
+            pl.slabs[at].name = named.0.clone()
+            pl.slabs[at].icon = named.1.clone()
+            out.words = true
+        }
+        if !h.windows[n].title.is_empty() && pl.slabs[at].title != h.windows[n].title {
+            pl.slabs[at].title = h.windows[n].title.clone()
+            out.words = true
+        }
+        let id = pl.slabs[at].id
+        if pl.slabs[at].asks != h.windows[n].asks {
+            pl.slabs[at].asks = h.windows[n].asks
+            pl.asked.push((id, Filled { maximized: h.windows[n].wants_maximized, fullscreen: h.windows[n].wants_fullscreen }))
+        }
+        if pl.slabs[at].moves != h.windows[n].moves {
+            pl.slabs[at].moves = h.windows[n].moves
+            pl.dragged.push(id)
+        }
+        // put back, and its app has said what it does about that
+        let answered = pl.leaving == id && h.windows[n].large_serial == 0
+        if answered {
+            pl.leaving = 0
+            out.solid = true
+        }
+        let large = pl.is_large(id) || pl.leaving == id
         let grew = pl.slabs[at].w != w || pl.slabs[at].h != height
         if grew {
             pl.slabs[at].w = w
@@ -173,9 +217,8 @@ fn Plane.sync(mut pl: Plane, g: u64, near: [f32; 2], aspect: f32, desk_at: desk.
         let held = pl.slabs[at].right.is_some() || pl.slabs[at].bottom.is_some()
         // a window that came to a waiting slab goes where it was asked for, by its own size; one that has
         // grown onto something moves off it
-        let id = pl.slabs[at].id
         let want: Option<[f32; 2]> = pl.slabs[at].near
-        if want.is_none() && grew && !held && pl.overlaps(id, pl.slabs[at].x, pl.slabs[at].y, w, height, desk_at) {
+        if want.is_none() && (grew || answered) && !held && !large && pl.overlaps(id, pl.slabs[at].x, pl.slabs[at].y, w, height, desk_at) {
             want = .Some([(pl.slabs[at].x + w / 2).to_f32(), (pl.slabs[at].y + height / 2).to_f32()])
         }
         if want is .Some(point) {
@@ -207,6 +250,7 @@ fn Plane.sync(mut pl: Plane, g: u64, near: [f32; 2], aspect: f32, desk_at: desk.
             layers.push(Layer { surface: l.surface, x: l.x, y: l.y, w: l.w.to_i64(), h: l.h.to_i64(), popup: l.popup, pw, ph })
         }
         pl.slabs[at].layers = move layers
+        if pl.is_large(id) { pl.place_large() }
     }
     apps.put(move h)
     let kept: Vec<Slab> = []
@@ -261,7 +305,13 @@ fn reached(casts: Vec<desk.geom.Rect>, r: [i64; 4], ox: i64, oy: i64) -> [i64; 4
 fn Plane.quads(pl: Plane, g: u64, m: [f32; 16], w: f32, h: f32, casts: Vec<desk.geom.Rect>, surface: desk.ffi.AppSurface) needs { desk.ffi.Shows } {
     let shows: Vec<desk.ffi.Show> = []
     let verts: Vec<desk.ffi.ShowVertex> = []
-    for slab in pl.slabs {
+    let lifted = pl.lifted()
+    for n in 0..pl.slabs.len() + 1 {
+        // the lifted one is drawn after the rest, over whatever it covers, and nothing casts on it
+        let above = n == pl.slabs.len()
+        let i = if above { lifted ?? break } else { n }
+        if !above && lifted == .Some(i) { continue }
+        let slab = pl.slabs[i]
         for l in slab.layers {
             if l.w <= 0 || l.h <= 0 { continue }
             // what reaches past the window is cut off, unless it is a menu's
@@ -289,7 +339,7 @@ fn Plane.quads(pl: Plane, g: u64, m: [f32; 16], w: f32, h: f32, casts: Vec<desk.
             let wide = std.f32.abs(sx[1] - sx[0] - (at[1][0] - at[0][0])) < 0.01 && std.f32.abs(sy[1] - sy[0]) < 0.01
             let tall = std.f32.abs(sy[3] - sy[0] - (at[3][1] - at[0][1])) < 0.01 && std.f32.abs(sx[3] - sx[0]) < 0.01
             let how: [f32; 2] = [if exact && wide && tall { 1.0 } else { 0.0 }, desk.scene.TOP]
-            let lit = reached(casts, [x0, y0, x1, y1], slab.x, slab.y)
+            let lit = if above { [x0, y0, x0, y0] } else { reached(casts, [x0, y0, x1, y1], slab.x, slab.y) }
             let xs: [i64; 4] = [x0, lit[0], lit[2], x1]
             let ys: [i64; 4] = [y0, lit[1], lit[3], y1]
             for row in 0..3u64 {
@@ -302,7 +352,7 @@ fn Plane.quads(pl: Plane, g: u64, m: [f32; 16], w: f32, h: f32, casts: Vec<desk.
                         let p = seen_at(m, (slab.x + px[i]).to_f32(), (slab.y + py[i]).to_f32(), w, h)
                         verts.push(desk.ffi.ShowVertex { clip: p.0, at: [(px[i] - l.x).to_f32() * kx, (py[i] - l.y).to_f32() * ky], how })
                     }
-                    shows.push(desk.ffi.Show { key: l.surface, first, over: l.popup, lit: col == 1 && row == 1 })
+                    shows.push(desk.ffi.Show { key: l.surface, first, over: l.popup || above, lit: !above && col == 1 && row == 1 })
                 }
             }
         }
@@ -313,7 +363,7 @@ fn Plane.quads(pl: Plane, g: u64, m: [f32; 16], w: f32, h: f32, casts: Vec<desk.
 /// What a slab may not lie on: the desk and every other slab's outline.
 fn Plane.taken(pl: Plane, desk_at: desk.geom.Rect, but: u32) -> Vec<desk.geom.Rect> {
     let out: Vec<desk.geom.Rect> = [desk_at]
-    for s in pl.slabs { if s.id != but { out.push(outline(s.x, s.y, s.w, s.h)) } }
+    for i in 0..pl.slabs.len() { if pl.slabs[i].id != but { out.push(pl.kept_off(i)) } }
     out
 }
 
