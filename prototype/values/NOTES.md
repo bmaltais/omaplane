@@ -12,10 +12,12 @@ bare page.
 | a thing's menu | right click | focus it, `Menu` or `Shift+F10` |
 | the surface's menu | right click the surface | the same, nothing focused |
 | close a menu | right click, or press beside it | `Esc` (one level), `Menu`, `Shift+F10` |
-| turn a menu | wheel, one notch an entry | arrows, `Tab`, `Shift+Tab` |
+| turn a menu | wheel, one notch an entry: the disk or list under the pointer | arrows, `Tab`, `Shift+Tab` |
 | take an entry | click it; in a sun also the centre, or where the menu was asked for | `Enter`, `Space` |
-| into a submenu | take its entry | `Right`, `Enter` |
-| back from it | click the first disk (ring), "Back" (in place) | `Left`, `Esc` |
+| see a submenu | rest on its entry (0.15 s) | bring its entry level (lit in a list), wait 0.3 s |
+| into it | move onto it, or click its entry, or the centre when its entry is level | `Right`, `Enter` |
+| take from it | click the item, gone into or only in sight | go in, arrows, `Enter` |
+| back from it | click the first disk (ring), "Back" (in place), or rest on another entry | `Left`, `Esc` |
 | a thing's card (large copy with handles) | menu, "Change its look"; settings mode, click | `E` |
 | put a card away | press outside it | `Esc`, `E` |
 | settings mode | menu, "Settings mode"; `Done` ends it | hold `S`; tap `S` to latch; `Esc` |
@@ -44,16 +46,30 @@ between groups, each group tinted (accent, neutral, blue). **Automatic** (defaul
 upright whichever is chosen and it fits the window (6 entries in 4 groups, 7 in one), else a list. "Sun" keeps
 the sun while it fits the circle.
 
-**Submenu of a sun: an outer ring** (the owner's form). Same centre. The first disk stands still, quieter, the
-open entry marked; the submenu lies on an arc of a larger circle beside it, and the wheel slides it until the
-wanted item is level: centre, "Look", "Moulded" in one line. It lies clearly higher (18 px) and reaches over the
-disk's rim (16 px), only over empty disk: a long entry pushes it out. Both numbers are settings. It rises and
-slides out as it opens, usable at once, not with reduced motion. Its words lie some 5.5 degrees apart: 17 stay
-readable. Near an edge the whole menu moves in; where the ring cannot fit, or is not readable, the submenu takes
-the menu's place with "Back" as first ray (`--in-place` forces that, for pictures). Pointing at another main
-entry does nothing, to avoid accidents. A list opens its submenu beside its entry.
+**Submenu of a sun: an outer ring** (the owner's form). Same centre, on an arc of a larger circle beside the
+disk; the wheel slides it until the wanted item is level: centre, "Look", "Moulded" in one line. It lies clearly
+higher (18 px) and reaches over the disk's rim (16 px), only over empty disk: a long entry pushes it out. Both
+numbers are settings. It rises and slides out as it opens, usable at once, not with reduced motion. Its words lie
+some 5.5 degrees apart: 17 stay readable. Where the ring cannot fit, or is not readable, the submenu takes the
+menu's place with "Back" as first ray (`--in-place` forces that, for pictures); it cannot be in sight first.
 
-Pictures: `evidence/sun-ring-*.png` (ring beside in place; day, night, edge; three looks), `sun-*.png`,
+**A submenu comes by itself** (the owner asked), in two steps, both forms:
+- **In sight**: readable, nothing gone into; the disk or list stays as it was and keeps the wheel. By turning:
+  0.3 s after its entry came level (at once when the menu opens so), gone as soon as another is level. By
+  pointing: 0.15 s of rest on its entry, beside that ray, the disk unturned; 0.15 s of rest on another takes it
+  away. A movement restarts the wait, so crossing a neighbour on the way does nothing. A list opens none on
+  opening.
+- **Gone into** (the ways in the table): the first disk goes quiet, the ring's level item is lit and shows its
+  key, the wheel and keys turn the ring. Back on the first disk the pointer takes the wheel (the disk lights up);
+  elsewhere, and for keys, it stays with what was gone into. Nothing moves on going in: the menu takes its place
+  with room for the ring when it opens, so near an edge it stands further in even if no ring comes. A ring at a
+  ray that would leave the window is turned towards level.
+- `Enter` and `Right` go into the submenu in sight; the centre takes what is level.
+
+For the port: `Menu`, `Sub` and `point` in `src/menu.rs` are the whole rule; `--patience F` stretches both waits.
+
+Pictures: `evidence/sun-ring-open-{day,night}.png` (in sight by turning, by pointing, gone into),
+`sun-ring-*.png` (ring beside in place; day, night, edge; three looks), `sun-*.png`,
 `menu-list-*.png`, `sun-side-dial.png` (the dropped second dial).
 
 ## Settings mode
@@ -76,7 +92,7 @@ never shaded. Menus, the ring's shadow included: 4.9 or more (`--measure-menus`)
 
 ## Run
     ./start.sh
-    tools/check.sh [PART]                # 437 checks in a headless sway, under a minute after the build
+    tools/check.sh [PART]                # 517 checks in a headless sway, under a minute after the build
     tools/evidence.sh [menus|mode|settings|recessed]
     target/release/values-proto --measure [--at]     # 3 to 5 min; --at: where the worst is
     target/release/values-proto --measure-menus      # half a minute
@@ -109,5 +125,5 @@ with other worktrees.
 
 ## Not verified
 A real window on Hyprland, a real mouse and keyboard (checks use a virtual pointer; corner, gap and height
-handles never dragged), the feel of the movements (only still pictures were looked at), display scale other than
+handles never dragged), the feel of the movements and of the two waits (only still pictures were looked at), display scale other than
 1, GPU time of a raised card or the ring, contrast with hand-tuned numbers, Windows and macOS.

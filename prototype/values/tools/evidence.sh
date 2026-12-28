@@ -43,17 +43,18 @@ menus() {
     one $out/menu-list-edge-$night.png surface 1900,1060 --num menu.form=0 --menu-entries 12 "${opt[@]}"
     # gap and line, a plain disk, a coloured disk: of the surface's menu above, of a dial's below
     local n=0 version
+    # the second entry level where the disk alone is shown: the first would bring its ring
     for version in "--num menu.disk=0" "--num menu.tint=0" ""; do
       n=$((n + 1))
-      crop "$work/a.png" 440x480+810+220 surface 900,420 $version "${opt[@]}"
+      crop "$work/a.png" 440x480+810+220 surface 900,420 --chosen 1 $version "${opt[@]}"
       crop "$work/b.png" 440x480+310+220 desk.dial.1 $dial $version "${opt[@]}"
       magick "$work/a.png" "$work/b.png" -append "$work/v$n.png"
     done
     magick "$work/v1.png" "$work/v2.png" "$work/v3.png" -background '#c2185b' -splice 6x0 +append -chop 6x0 -strip $out/sun-slices-$night.png
     # three, four and seven entries, the submenu and its list form, and by the corners, by night beside day
-    crop "$work/$night-3.png" 440x440+810+200 surface 900,420 --menu-entries 3 "${opt[@]}"
+    crop "$work/$night-3.png" 440x440+810+200 surface 900,420 --chosen 1 --menu-entries 3 "${opt[@]}"
     crop "$work/$night-4.png" 440x440+310+200 desk.dial.1 $dial "${opt[@]}"
-    crop "$work/$night-7.png" 440x440+810+200 surface 900,420 --menu-entries 7 --num menu.form=1 "${opt[@]}"
+    crop "$work/$night-7.png" 440x440+810+200 surface 900,420 --chosen 1 --menu-entries 7 --num menu.form=1 "${opt[@]}"
     # the submenu as an outer ring round the disk beside the in-place form, in the middle and by a corner
     crop "$work/ring.png" 640x480+820+220 surface 900,420 --sub 0 "${opt[@]}"
     crop "$work/place.png" 640x480+820+220 surface 900,420 --sub 0 --in-place "${opt[@]}"
@@ -67,6 +68,11 @@ menus() {
       crop "$work/$night-set$set.png" 520x380+860+270 surface 900,420 --sub 0 --set $set "${opt[@]}"
     done
     magick "$work/$night-set1.png" "$work/$night-set3.png" "$work/$night-set4.png" -background '#c2185b' -splice 6x0 +append -chop 6x0 "$work/$night-sets.png"
+    # a ring come by itself: in sight by turning (its entry level), in sight by pointing (its entry is not), gone into
+    crop "$work/turn.png" 640x620+810+30 surface 900,420 "${opt[@]}"
+    crop "$work/point.png" 640x620+810+30 surface 900,420 --chosen 3 --peek 0 --hover m.0 "${opt[@]}"
+    crop "$work/in.png" 640x620+810+30 surface 900,420 --sub 0 "${opt[@]}"
+    magick "$work/turn.png" "$work/point.png" "$work/in.png" -background '#c2185b' -splice 6x0 +append -chop 6x0 -strip $out/sun-ring-open-$night.png
     crop "$work/$night-list.png" 560x440+810+200 surface 900,420 --sub 0 --num menu.form=0 "${opt[@]}"
     crop "$work/$night-edge.png" 560x640+1360+440 surface 1915,1075 "${opt[@]}"
     crop "$work/$night-corner.png" 560x640+0+0 surface 4,4 "${opt[@]}"
