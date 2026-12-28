@@ -24,8 +24,8 @@ shaders, no ninth storage buffer in a stage, and window, input, files and text b
 glue does not carry over. The native apps and the plane could run there; hosting Linux apps could not, except as a
 video stream from a computer. A small try (the desk in a page) fits after text and looks.
 
-**C code** (owner asked why, 2026-12-28; they want everything in Blood in the end). Today about 760 lines by hand: `gpu_wgpu.c` (525,
-wgpu-native) and `window_wayland.c` (196, libwayland), plus generated protocol files. It was the quick way, as in Blood's own
+**C code** (owner asked why, 2026-12-28; they want everything in Blood in the end). **The window is Blood now** (NOTES.md). Left:
+`gpu_wgpu.c` (525 lines, wgpu-native; to be written straight on Vulkan) and the test tool `tools/pointer.c` with its protocol files. It was the quick way, as in Blood's own
 `ui`; both libraries have C interfaces full of nested structures and callbacks. Rules from now on: no logic of ours in C, no
 new C file where Blood can call the library itself (text: call HarfBuzz and FreeType, or whatever is chosen, from Blood),
 the two files grow only by what a step needs. **Now, beside the text work (owner, 2026-12-28: "we need to try to get to pure blood code for our own code"),** in

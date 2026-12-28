@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# The window in a hidden sway: a dial dragged, a key pointed at, night on N, and no frame at rest. Pictures
-# and the program's log go to OUT. With RUST=.../values-proto the night window is compared with its picture.
+# The window in a hidden sway: a dial dragged, a key pointed at, night on N, no frame at rest, then another
+# size and the window closed by the compositor. Pictures and the program's log go to OUT. With RUST=.../values-proto the night window is compared with its picture.
 #   tools/alive.sh [OUT]
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -50,6 +50,20 @@ say() { echo "$*" | tee -a "$out/result.txt"; }
   sleep 1
   say "frames after moving over bare canvas: $(frames)" >&2
 } | build/pointer
+
+export SWAYSOCK
+SWAYSOCK=$(find "$OMAPLANE_HEADLESS" -maxdepth 1 -type s -name 'sway-ipc.*' | head -1)
+c=$(frames)
+swaymsg -q output '*' resolution 1280x720
+sleep 1.5
+say "another size: frames $c -> $(frames)"
+grim "$out/5-resized.png"
+swaymsg -q '[app_id=desk-blood]' kill
+status=0
+timeout 10 tail --pid="$desk" -f /dev/null || status=timeout
+[ "$status" = timeout ] || { wait "$desk" || status=$?; }
+say "closed by the compositor: exit $status"
+[ "$status" = 0 ]
 
 if [ -n "${RUST:-}" ]; then
   timeout 60 "$RUST" --presets "$out/none" --view desk --set 1 --no-tuner --night --shot "$out/rust-night.png" >/dev/null

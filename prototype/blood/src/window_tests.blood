@@ -1,0 +1,87 @@
+/// The hand-written Wayland declarations of window.blood against what the C side says: the two structs against
+/// wayland-util.h (clang decides), the xdg-shell message lists against `wayland-scanner`.
+namespace desk.ffi
+
+/// Each field of a `u64` or `i32` read from memory whose byte i holds i: its lowest byte is its offset.
+test "the structs agree with wayland-util.h" {
+    provide { std.Unsafe } {
+        provide { Sys, std.sys.Host } {
+            let at = Sys.calloc(1, 64)
+            let bytes: std.ffi.MutPtr<u8> = std.ffi.MutPtr.from_raw(at)
+            for i in 0..64u64 { bytes.write_at(i, i.to_u8()) }
+            let messages: std.ffi.MutPtr<WlMessage> = std.ffi.MutPtr.from_raw(at)
+            let tables: std.ffi.MutPtr<WlInterface> = std.ffi.MutPtr.from_raw(at)
+            let m = messages.read()
+            let t = tables.read()
+            let c = "#include <stddef.h>\n#include <wayland-util.h>\n"
+            claim(mut c, "wl_message", std.mem.size_of<WlMessage>(), [("name", m.name), ("signature", m.signature), ("types", m.types)])
+            claim(mut c, "wl_interface", std.mem.size_of<WlInterface>(), [
+                ("name", t.name), ("version", t.version.to_u64()), ("method_count", t.method_count.to_u64())
+                ("methods", t.methods), ("event_count", t.event_count.to_u64()), ("events", t.events)
+            ])
+            let dir = std.r#test.TempDir.with_prefix("desk-layout")?
+            defer std.r#test.TempDir.close_quiet(move dir)
+            std.sys.write_text(dir.join("layout.c")?, c)?
+            let clang = std.sys.command("clang")
+            std.sys.arg(mut clang, "-fsyntax-only")
+            std.sys.arg(mut clang, dir.join("layout.c")?)
+            // fails when clang refuses an assertion
+            let _ = std.sys.Process.run(clang)?
+        }
+    }
+}
+
+priv fn claim(mut c: str, name: str, size: u64, fields: [(str, u64)]) {
+    c.push("_Static_assert(sizeof(struct $name) == $size, \"size of $name\");\n")
+    for field in fields {
+        let at = field.1 % 256
+        c.push("_Static_assert(offsetof(struct $name, ${field.0}) == $at, \"${field.0} of $name\");\n")
+    }
+}
+
+test "the xdg-shell lists agree with wayland-scanner" {
+    let scanner = std.sys.command("wayland-scanner")
+    std.sys.arg(mut scanner, "private-code")
+    std.sys.arg(mut scanner, "/usr/share/wayland-protocols/stable/xdg-shell/xdg-shell.xml")
+    std.sys.arg(mut scanner, "/dev/stdout")
+    provide { std.sys.Host } {
+        let code = std.sys.Process.run(scanner)?.stdout
+        assert listed(code, "xdg_wm_base_requests") == ours(WM_BASE_REQUESTS)?
+        assert listed(code, "xdg_wm_base_events") == ours(WM_BASE_EVENTS)?
+        assert listed(code, "xdg_surface_requests") == ours(SURFACE_REQUESTS)?
+        assert listed(code, "xdg_surface_events") == ours(SURFACE_EVENTS)?
+        assert listed(code, "xdg_toplevel_requests") == ours(TOPLEVEL_REQUESTS)?
+        assert listed(code, "xdg_toplevel_events") == ours(TOPLEVEL_EVENTS)?
+    }
+}
+
+/// `name signature` of each version 1 message of one table in the scanner's code. A later version's signature
+/// starts with its number.
+priv fn listed(code: str, table: str) -> str {
+    let out: str = ""
+    let inside = false
+    for line in code.split("\n") {
+        if line.contains(" $table[]") {
+            inside = true
+        } else if line.starts_with("};") {
+            inside = false
+        } else if inside {
+            // { "set_title", "s", xdg_shell_types + 0 },
+            let part = line.split("\"")
+            if !(part[3].starts_with("2") || part[3].starts_with("3") || part[3].starts_with("4") || part[3].starts_with("5") || part[3].starts_with("6") || part[3].starts_with("7")) {
+                out.push("${part[1]} ${part[3]}\n")
+            }
+        }
+    }
+    out
+}
+
+priv fn ours(messages: [(std.ffi.CStr, std.ffi.CStr)]) -> str fails { std.Malformed } {
+    let out: str = ""
+    for m in messages {
+        let name = m.0.to_str()?
+        let signature = m.1.to_str()?
+        out.push("$name $signature\n")
+    }
+    out
+}

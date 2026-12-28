@@ -6,7 +6,8 @@ It draws the mixing desk of `../values`, Moulded look, with that folder's WGSL a
 ## Repeat
 
 Needs on the machine already: Clang 16+, the Wayland client and xkbcommon libraries, a Vulkan driver,
-`curl`, `unzip`; for the checks also `sway`, `grim`, `wtype`, ImageMagick. No sudo.
+`curl`, `unzip`; for the checks also `sway`, `grim`, `wtype`, ImageMagick, and for `blood test` also
+`wayland-scanner` and the `xdg-shell.xml` of wayland-protocols. No sudo.
 
 ```sh
 cd prototype/blood
@@ -19,8 +20,8 @@ lists, runs no install script, and copies the library into `vendor/` (ignored by
 package's own regular files, so links are refused). `blood` keeps its caches in `~/.cache/blood`. The one Blood
 package used (`image`, for PNG) is pinned in `package.lock` and fetched at the first build.
 
-The compiler is `~/.local/share/omaplane-blood/blood/blood`; from this folder `check`, `lint` and `pkg lock`
-work on the program. A hello program, to try the tools alone:
+The compiler is `~/.local/share/omaplane-blood/blood/blood`; from this folder `check`, `lint`, `test` and
+`pkg lock` work on the program. A hello program, to try the tools alone:
 
 ```sh
 blood=~/.local/share/omaplane-blood/blood/blood
@@ -34,8 +35,9 @@ Run from `prototype/blood` (or say `--values DIR`).
 ```sh
 build/desk --shot desk.png [--night] [--mask text.txt] [--stats]   # offscreen
 tools/headless.sh build/desk                                       # the window, in a hidden sway only
+~/.local/share/omaplane-blood/blood/blood test                     # the Wayland declarations against C
 RUST=/path/to/values-proto tools/compare.sh                        # against the Rust pictures
-RUST=/path/to/values-proto tools/alive.sh                          # drag, night, redraw at rest
+RUST=/path/to/values-proto tools/alive.sh                          # drag, night, redraw at rest, resize, close
 tools/speed.sh                                                     # Rust against Blood, about six minutes
 ```
 
@@ -52,4 +54,6 @@ In the window: drag a dial, `N` night, `Q` close. Each picture handed to the scr
 | `src/main.blood`, `live.blood` | pictures; the window and its input |
 | `src/speed.blood`, `../values/src/bench.rs` | the speed test's frame loop, the same in both (`tools/speed.py` runs them) |
 | `src/gpu.blood` → `c/gpu.h` | the only way to the graphics card (`c/gpu_wgpu.c`) |
-| `c/window_wayland.c` | xdg toplevel, pointer, keys (`c/gen`: `wayland-scanner` output) |
+| `src/window.blood` | xdg toplevel, pointer, keys, straight on libwayland-client and libxkbcommon |
+| `src/window_tests.blood` | its C structs and protocol lists against the headers and `wayland-scanner` |
+| `tools/pointer.c`, `c/gen` | the checks' virtual pointer (a test tool, still C, with `wayland-scanner` output) |

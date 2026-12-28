@@ -1,0 +1,368 @@
+/// The window: one xdg toplevel, the pointer and the keyboard, on libwayland-client and libxkbcommon. Events
+/// come one at a time; with none waiting, `Win.next` sleeps, so a still page costs nothing.
+///
+/// libwayland calls one function, `wl_event`, for every event of every object (its "dispatcher"); the object
+/// carries the window's handle, a `std.hot` box. Requests go out as an opcode and a list of words.
+namespace desk.ffi
+
+@derive(Copy)
+pub struct Event { kind: u32, key: u32, x: f32, y: f32 }
+
+pub const MOTION: u32 = 1
+pub const DOWN: u32 = 2
+pub const UP: u32 = 3
+pub const KEY: u32 = 4
+pub const SIZE: u32 = 5
+/// The next picture may be drawn.
+pub const FRAME: u32 = 6
+pub const CLOSE: u32 = 7
+pub const LEAVE: u32 = 8
+
+pub service Win {
+    /// 0 when there is no compositor to open a window on.
+    fn open(w: u32, h: u32) -> u64
+    fn display(win: u64) -> u64
+    fn surface(win: u64) -> u64
+    fn next(win: u64, mut ev: Event)
+    /// Asks for a `FRAME` event; the request goes out with the next present.
+    fn frame(win: u64)
+}
+
+pub bundle Window = { Win.Wayland, Wl, Xkb, Sys, WlTables }
+
+pub layer Win.Wayland: Win needs { Wl, Xkb, Sys, WlTables, std.Unsafe } {
+    fn open(w: u32, h: u32) -> u64 { open_window(w, h) }
+    fn display(win: u64) -> u64 { peek(win).display }
+    fn surface(win: u64) -> u64 { peek(win).surface }
+    fn next(win: u64, mut ev: Event) { ev = next_event(win) }
+    fn frame(win: u64) {
+        let callback = request(peek(win).surface, 3, WlTables.callback().raw(), [0u64])
+        listen(callback, CALLBACK, win)
+    }
+}
+
+// The C libraries.
+
+priv extern service Wl {
+    fn connect(name: u64) -> u64 = "wl_display_connect"
+    fn roundtrip(display: u64) -> i32 = "wl_display_roundtrip"
+    fn dispatch(display: u64) -> i32 = "wl_display_dispatch"
+    fn marshal(proxy: u64, opcode: u32, interface: u64, version: u32, flags: u32, @ptr mut args: [u64]) -> u64 = "wl_proxy_marshal_array_flags"
+    fn add_dispatcher(proxy: u64, dispatcher: std.ffi.CFn<u64>, kind: u64, data: u64) -> i32 = "wl_proxy_add_dispatcher"
+    fn user_data(proxy: u64) -> u64 = "wl_proxy_get_user_data"
+    fn version(proxy: u64) -> u32 = "wl_proxy_get_version"
+    fn destroy(proxy: u64) = "wl_proxy_destroy"
+}
+
+priv extern service Xkb {
+    fn context_new(flags: i32) -> u64 = "xkb_context_new"
+    fn keymap_new(context: u64, text: u64, format: i32, flags: i32) -> u64 = "xkb_keymap_new_from_string"
+    fn keymap_unref(keymap: u64) = "xkb_keymap_unref"
+    fn state_new(keymap: u64) -> u64 = "xkb_state_new"
+    fn state_unref(state: u64) = "xkb_state_unref"
+    fn key_utf32(state: u64, code: u32) -> u32 = "xkb_state_key_get_utf32"
+    fn update_mask(state: u64, down: u32, latched: u32, locked: u32, down_layout: u32, latched_layout: u32, locked_layout: u32) -> i32 = "xkb_state_update_mask"
+}
+
+priv extern service Sys {
+    fn calloc(n: u64, size: u64) -> u64 = "calloc"
+    fn strcmp(a: u64, b: std.ffi.CStr) -> i32 = "strcmp"
+    fn mmap(addr: u64, len: u64, prot: i32, flags: i32, fd: i32, offset: i64) -> u64 = "mmap"
+    fn munmap(addr: u64, len: u64) -> i32 = "munmap"
+    fn close(fd: i32) -> i32 = "close"
+}
+
+/// Addresses of libwayland's own interface tables, and of our dispatcher.
+priv extern service WlTables {
+    @c_symbol("wl_registry_interface") fn registry() -> std.ffi.CFn<u64>
+    @c_symbol("wl_compositor_interface") fn compositor() -> std.ffi.CFn<u64>
+    @c_symbol("wl_surface_interface") fn surface() -> std.ffi.CFn<u64>
+    @c_symbol("wl_callback_interface") fn callback() -> std.ffi.CFn<u64>
+    @c_symbol("wl_seat_interface") fn seat() -> std.ffi.CFn<u64>
+    @c_symbol("wl_pointer_interface") fn pointer() -> std.ffi.CFn<u64>
+    @c_symbol("wl_keyboard_interface") fn keyboard() -> std.ffi.CFn<u64>
+    @c_symbol("desk_wl_event") fn dispatcher() -> std.ffi.CFn<u64>
+}
+
+// xdg-shell, which libwayland does not carry: what `wayland-scanner` would generate, as data, for version 1
+// and only the three objects used here. A message is its name and its signature, in opcode order;
+// src/window_tests.blood compares these lists with the scanner's.
+// https://gitlab.freedesktop.org/wayland/wayland-protocols/-/blob/main/stable/xdg-shell/xdg-shell.xml
+priv const WM_BASE_REQUESTS: [(std.ffi.CStr, std.ffi.CStr); 4] = [(c"destroy", c""), (c"create_positioner", c"n"), (c"get_xdg_surface", c"no"), (c"pong", c"u")]
+priv const WM_BASE_EVENTS: [(std.ffi.CStr, std.ffi.CStr); 1] = [(c"ping", c"u")]
+priv const SURFACE_REQUESTS: [(std.ffi.CStr, std.ffi.CStr); 5] = [(c"destroy", c""), (c"get_toplevel", c"n"), (c"get_popup", c"n?oo"), (c"set_window_geometry", c"iiii"), (c"ack_configure", c"u")]
+priv const SURFACE_EVENTS: [(std.ffi.CStr, std.ffi.CStr); 1] = [(c"configure", c"u")]
+priv const TOPLEVEL_REQUESTS: [(std.ffi.CStr, std.ffi.CStr); 14] = [
+    (c"destroy", c""), (c"set_parent", c"?o"), (c"set_title", c"s"), (c"set_app_id", c"s")
+    (c"show_window_menu", c"ouii"), (c"move", c"ou"), (c"resize", c"ouu"), (c"set_max_size", c"ii")
+    (c"set_min_size", c"ii"), (c"set_maximized", c""), (c"unset_maximized", c""), (c"set_fullscreen", c"?o")
+    (c"unset_fullscreen", c""), (c"set_minimized", c"")
+]
+priv const TOPLEVEL_EVENTS: [(std.ffi.CStr, std.ffi.CStr); 2] = [(c"configure", c"iia"), (c"close", c"")]
+
+/// `struct wl_message` and `struct wl_interface` of wayland-util.h.
+@repr(C) @derive(Copy)
+priv struct WlMessage { name: u64, signature: u64, types: u64 }
+
+@repr(C) @derive(Copy)
+priv struct WlInterface { name: u64, version: i32, method_count: i32, methods: u64, event_count: i32, events: u64 }
+
+@derive(Copy)
+priv struct XdgTables { wm_base: u64, surface: u64, toplevel: u64 }
+
+priv fn xdg_tables() -> XdgTables needs { Sys, std.Unsafe } {
+    // Which object each object argument must be: none is checked, so one list of NULLs serves every message.
+    let types = Sys.calloc(8, 8)
+    let wm_base = interface(c"xdg_wm_base", WM_BASE_REQUESTS, WM_BASE_EVENTS, types)
+    let surface = interface(c"xdg_surface", SURFACE_REQUESTS, SURFACE_EVENTS, types)
+    let toplevel = interface(c"xdg_toplevel", TOPLEVEL_REQUESTS, TOPLEVEL_EVENTS, types)
+    XdgTables { wm_base, surface, toplevel }
+}
+
+/// One interface and its messages, in memory that lives as long as the program.
+priv fn interface(name: std.ffi.CStr, requests: [(std.ffi.CStr, std.ffi.CStr)], events: [(std.ffi.CStr, std.ffi.CStr)], types: u64) -> u64 needs { Sys, std.Unsafe } {
+    let head = std.mem.size_of<WlInterface>()
+    let at = Sys.calloc(1, head + (requests.len() + events.len()) * std.mem.size_of<WlMessage>())
+    let messages: std.ffi.MutPtr<WlMessage> = std.ffi.MutPtr.from_raw(at + head)
+    for i in 0..requests.len() {
+        messages.write_at(i, WlMessage { name: requests[i].0.as_ptr(), signature: requests[i].1.as_ptr(), types })
+    }
+    for i in 0..events.len() {
+        messages.write_at(requests.len() + i, WlMessage { name: events[i].0.as_ptr(), signature: events[i].1.as_ptr(), types })
+    }
+    let table: std.ffi.MutPtr<WlInterface> = std.ffi.MutPtr.from_raw(at)
+    table.write(WlInterface {
+        name: name.as_ptr(), version: 1
+        method_count: requests.len().to_i32(), methods: messages.raw()
+        event_count: events.len().to_i32(), events: messages.add(requests.len()).raw()
+    })
+    at
+}
+
+// The window's state and its requests.
+
+priv struct Wayland {
+    display: u64
+    compositor: u64
+    surface: u64
+    wm_base: u64
+    seat: u64
+    pointer: u64
+    keyboard: u64
+    xkb: u64
+    keymap: u64
+    keys: u64
+    xdg: XdgTables
+    w: u32
+    h: u32
+    configured: bool
+    x: f32
+    y: f32
+    queue: std.VecDeque<Event>
+}
+
+// What an object is, for the dispatcher.
+priv const REGISTRY: u64 = 1
+priv const WM_BASE: u64 = 2
+priv const XDG_SURFACE: u64 = 3
+priv const TOPLEVEL: u64 = 4
+priv const SEAT: u64 = 5
+priv const POINTER: u64 = 6
+priv const KEYBOARD: u64 = 7
+priv const CALLBACK: u64 = 8
+
+/// Sends request `opcode` of `proxy`. A request that makes an object names its `interface` and has a 0 where
+/// the new object goes; the object is returned.
+priv fn request(proxy: u64, opcode: u32, interface: u64, move args: Vec<u64>) -> u64 needs { Wl } {
+    Wl.marshal(proxy, opcode, interface, Wl.version(proxy), 0, mut args)
+}
+
+/// wl_registry.bind: the one request whose object takes its version from the caller.
+priv fn bind(registry: u64, name: u32, table: u64, table_name: std.ffi.CStr, version: u32) -> u64 needs { Wl } {
+    let args: Vec<u64> = [name.to_u64(), table_name.as_ptr(), version.to_u64(), 0]
+    Wl.marshal(registry, 0, table, version, 0, mut args)
+}
+
+priv fn listen(proxy: u64, kind: u64, win: u64) needs { Wl, WlTables } {
+    let _ = Wl.add_dispatcher(proxy, WlTables.dispatcher(), kind, win)
+}
+
+/// What the callers read of a window.
+@derive(Copy)
+priv struct Peek { display: u64, surface: u64, configured: bool }
+
+priv fn peek(win: u64) -> Peek {
+    std.hot.with_box<Wayland, Peek>(win, { (w: Wayland) -> Peek => Peek { display: w.display, surface: w.surface, configured: w.configured } })
+}
+
+priv fn open_window(width: u32, height: u32) -> u64 needs { Wl, Xkb, Sys, WlTables, std.Unsafe } {
+    let display = Wl.connect(0)
+    if display == 0 { return 0 }
+    let win = std.hot.box_new(Wayland {
+        display, compositor: 0, surface: 0, wm_base: 0, seat: 0, pointer: 0, keyboard: 0
+        xkb: Xkb.context_new(0), keymap: 0, keys: 0, xdg: xdg_tables()
+        w: width, h: height, configured: false, x: 0.0, y: 0.0, queue: std.VecDeque.new()
+    })
+    // wl_display.get_registry
+    let registry = request(display, 1, WlTables.registry().raw(), [0u64])
+    listen(registry, REGISTRY, win)
+    if Wl.roundtrip(display) < 0 { return 0 }
+    let .Some(w) = std.hot.try_box_take<Wayland>(win) else { return 0 }
+    let ok = w.compositor != 0 && w.wm_base != 0
+    if ok {
+        w.surface = request(w.compositor, 0, WlTables.surface().raw(), [0u64])
+        let xdg_surface = request(w.wm_base, 2, w.xdg.surface, [0u64, w.surface])
+        listen(xdg_surface, XDG_SURFACE, win)
+        let toplevel = request(xdg_surface, 1, w.xdg.toplevel, [0u64])
+        listen(toplevel, TOPLEVEL, win)
+        let _ = request(toplevel, 2, 0, [c"desk (blood)".as_ptr()])
+        let _ = request(toplevel, 3, 0, [c"desk-blood".as_ptr()])
+        // set_fullscreen, on whichever output
+        let _ = request(toplevel, 11, 0, [0u64])
+        // wl_surface.commit
+        let _ = request(w.surface, 6, 0, [0u64])
+    }
+    let _ = std.hot.try_box_put(win, move w)
+    if !ok { return 0 }
+    while !peek(win).configured {
+        if Wl.dispatch(display) < 0 { return 0 }
+    }
+    win
+}
+
+priv fn next_event(win: u64) -> Event needs { Wl } {
+    let closed = Event { kind: CLOSE, key: 0, x: 0.0, y: 0.0 }
+    while true {
+        let waiting = std.hot.with_box_mut<Wayland, Option<Event>>(win, { (mut w: Wayland) -> Option<Event> => w.queue.pop_front() })
+        if waiting is .Some(event) { return event }
+        if Wl.dispatch(peek(win).display) < 0 { break }
+    }
+    closed
+}
+
+fn Wayland.push(mut w: Wayland, kind: u32, key: u32, x: f32, y: f32) {
+    // motions in a row are one
+    if kind == MOTION && w.queue.back() is .Some(last) && last.kind == MOTION {
+        let _ = w.queue.pop_back()
+    }
+    if w.queue.len() < 256 { w.queue.push_back(Event { kind, key, x, y }) }
+}
+
+// Events.
+
+@c_fn("desk_wl_event")
+priv fn wl_event(kind: u64, proxy: u64, opcode: u32, _message: u64, args: u64) -> i32 {
+    provide { std.Unsafe } {
+        provide { Wl, Xkb, Sys, WlTables } {
+            let win = Wl.user_data(proxy)
+            if std.hot.try_box_take<Wayland>(win) is .Some(w) {
+                let words: std.ffi.Ptr<u64> = std.ffi.Ptr.from_raw(args)
+                w.event(win, kind, proxy, opcode, words)
+                let _ = std.hot.try_box_put(win, move w)
+            }
+        }
+    }
+    0
+}
+
+/// One word of an event's arguments: an integer, or a pointer. Only an argument the event has may be read.
+priv fn word(args: std.ffi.Ptr<u64>, i: u64) -> u64 needs { std.Unsafe } { args.read_at(i) }
+priv fn uint(args: std.ffi.Ptr<u64>, i: u64) -> u32 needs { std.Unsafe } { args.read_at(i).to_u32() }
+priv fn int(args: std.ffi.Ptr<u64>, i: u64) -> i32 needs { std.Unsafe } { args.read_at(i).to_u32().to_i32() }
+/// A `wl_fixed_t`: 24 bits and 8 bits of fraction.
+priv fn fixed(args: std.ffi.Ptr<u64>, i: u64) -> f32 needs { std.Unsafe } { int(args, i).to_f32() / 256.0 }
+
+fn Wayland.event(mut w: Wayland, win: u64, kind: u64, proxy: u64, opcode: u32, args: std.ffi.Ptr<u64>) needs { Wl, Xkb, Sys, WlTables, std.Unsafe } {
+    if kind == REGISTRY && opcode == 0 {
+        w.global(win, proxy, uint(args, 0), word(args, 1))
+    } else if kind == WM_BASE && opcode == 0 {
+        let _ = request(proxy, 3, 0, [word(args, 0)])
+    } else if kind == XDG_SURFACE && opcode == 0 {
+        let _ = request(proxy, 4, 0, [word(args, 0)])
+        w.configured = true
+        w.push(SIZE, 0, w.w.to_f32(), w.h.to_f32())
+    } else if kind == TOPLEVEL && opcode == 0 {
+        let width = int(args, 0)
+        let height = int(args, 1)
+        if width > 0 && height > 0 {
+            w.w = width.to_u32()
+            w.h = height.to_u32()
+        }
+    } else if kind == TOPLEVEL && opcode == 1 {
+        w.push(CLOSE, 0, 0.0, 0.0)
+    } else if kind == SEAT && opcode == 0 {
+        w.capabilities(win, proxy, uint(args, 0))
+    } else if kind == POINTER {
+        // enter, leave, motion, button
+        if opcode == 0 || opcode == 2 {
+            let at: u64 = if opcode == 0 { 2 } else { 1 }
+            w.x = fixed(args, at)
+            w.y = fixed(args, at + 1)
+            w.push(MOTION, 0, w.x, w.y)
+        } else if opcode == 1 {
+            w.push(LEAVE, 0, 0.0, 0.0)
+        } else if opcode == 3 && uint(args, 2) == 0x110 {
+            // the left button
+            w.push(if uint(args, 3) != 0 { DOWN } else { UP }, 0, w.x, w.y)
+        }
+    } else if kind == KEYBOARD {
+        if opcode == 0 {
+            w.load_keymap(uint(args, 0), int(args, 1), uint(args, 2))
+        } else if opcode == 3 && uint(args, 3) != 0 && w.keys != 0 {
+            w.push(KEY, Xkb.key_utf32(w.keys, uint(args, 2) + 8), w.x, w.y)
+        } else if opcode == 4 && w.keys != 0 {
+            let _ = Xkb.update_mask(w.keys, uint(args, 1), uint(args, 2), uint(args, 3), 0, 0, uint(args, 4))
+        }
+    } else if kind == CALLBACK {
+        Wl.destroy(proxy)
+        w.push(FRAME, 0, 0.0, 0.0)
+    }
+}
+
+/// wl_registry.global: binds the three globals used here.
+fn Wayland.global(mut w: Wayland, win: u64, registry: u64, name: u32, interface: u64) needs { Wl, Sys, WlTables } {
+    if Sys.strcmp(interface, c"wl_compositor") == 0 {
+        w.compositor = bind(registry, name, WlTables.compositor().raw(), c"wl_compositor", 4)
+    } else if Sys.strcmp(interface, c"xdg_wm_base") == 0 {
+        w.wm_base = bind(registry, name, w.xdg.wm_base, c"xdg_wm_base", 1)
+        listen(w.wm_base, WM_BASE, win)
+    } else if Sys.strcmp(interface, c"wl_seat") == 0 && w.seat == 0 {
+        w.seat = bind(registry, name, WlTables.seat().raw(), c"wl_seat", 1)
+        listen(w.seat, SEAT, win)
+    }
+}
+
+/// wl_seat.capabilities: takes and gives up the pointer (1) and the keyboard (2).
+fn Wayland.capabilities(mut w: Wayland, win: u64, seat: u64, caps: u32) needs { Wl, WlTables } {
+    if caps % 2 == 1 && w.pointer == 0 {
+        w.pointer = request(seat, 0, WlTables.pointer().raw(), [0u64])
+        listen(w.pointer, POINTER, win)
+    } else if caps % 2 == 0 && w.pointer != 0 {
+        Wl.destroy(w.pointer)
+        w.pointer = 0
+    }
+    if caps / 2 % 2 == 1 && w.keyboard == 0 {
+        w.keyboard = request(seat, 1, WlTables.keyboard().raw(), [0u64])
+        listen(w.keyboard, KEYBOARD, win)
+    } else if caps / 2 % 2 == 0 && w.keyboard != 0 {
+        Wl.destroy(w.keyboard)
+        w.keyboard = 0
+    }
+}
+
+/// wl_keyboard.keymap: the compositor's layout, as text in a file of `size` bytes.
+fn Wayland.load_keymap(mut w: Wayland, format: u32, fd: i32, size: u32) needs { Xkb, Sys } {
+    // format 1 is xkb_v1; PROT_READ and MAP_PRIVATE are 1 and 2; MAP_FAILED is -1
+    let failed: u64 = std.u64.MAX
+    let map = if format == 1 { Sys.mmap(0, size.to_u64(), 1, 2, fd, 0) } else { failed }
+    let _ = Sys.close(fd)
+    if map == failed { return }
+    if w.keys != 0 {
+        Xkb.state_unref(w.keys)
+        Xkb.keymap_unref(w.keymap)
+        w.keys = 0
+    }
+    w.keymap = Xkb.keymap_new(w.xkb, map, 1, 0)
+    let _ = Sys.munmap(map, size.to_u64())
+    if w.keymap != 0 { w.keys = Xkb.state_new(w.keymap) }
+}
