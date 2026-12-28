@@ -85,15 +85,37 @@ struct Slot { key: u64, w: u32, h: u32, levels: u32, picture: Picture, set: u64,
 @derive(Copy)
 struct PictureCopy { slot: u64, copy: BufferImageCopy }
 
+/// The pictures' pipelines: draw where nothing nearer is, and over everything; each without a look for shadows
+/// and with one.
+@derive(Copy)
+struct AppPipes { under: u64 = 0, over: u64 = 0, under_lit: u64 = 0, over_lit: u64 = 0 }
+
+/// Those four from a module; `entries`: the vertex and fragment entry points without a look for shadows, then with.
+fn Card.app_pipelines(c: Card, code: [u32], layout: u64, entries: [u64; 4]) -> AppPipes needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
+    reset(c.pad)
+    let module = c.shader(code)
+    // R32G32B32A32_SFLOAT and R32G32_SFLOAT
+    let attributes: [VertexAttribute; 3] = [
+        VertexAttribute { location: 0, binding: 0, format: 109, offset: 0 }
+        VertexAttribute { location: 1, binding: 0, format: 103, offset: 16 }
+        VertexAttribute { location: 2, binding: 0, format: 103, offset: 24 }
+    ]
+    // premultiplied: the new colour as it is (1); depth tested (greater or equal, 6) or not (always, 7)
+    let shape = Shape { module, vs: entries[0], fs: entries[1], layout, n: 3, attributes, blend: 1, write_depth: false, compare: 6, cover: false }
+    let under = c.pipeline(shape)
+    let over = c.pipeline(Shape { compare: 7, ..shape })
+    let lit = Shape { vs: entries[2], fs: entries[3], ..shape }
+    let under_lit = c.pipeline(lit)
+    let over_lit = c.pipeline(Shape { compare: 7, ..lit })
+    Vk.destroy_shader(c.device, module, 0)
+    AppPipes { under, over, under_lit, over_lit }
+}
+
 struct AppLayer {
     set_layout: u64
     pool: u64
     layout: u64
-    /// Draw where nothing nearer is, and over everything; each without a look for shadows and with one.
-    under: u64
-    over: u64
-    under_lit: u64
-    over_lit: u64
+    pipes: AppPipes
     surface: AppSurface
     stage: u64
     stage_memory: u64
@@ -129,21 +151,9 @@ fn Card.app_layer(mut c: Card) -> AppLayer needs { Vk, Mem, std.sys.Stdio, std.U
     let whole = keep(c.pad, PipelineLayoutCreateInfo { sType: 30, pNext: 0, flags: 0, setLayoutCount: 2, pSetLayouts: layouts, pushConstantRangeCount: 1, pPushConstantRanges: pushed })
     let layout: u64 = 0
     check(Vk.create_pipeline_layout(c.device, whole, 0, mut layout), "vkCreatePipelineLayout")
-    let module = c.shader(APP_SPV)
-    // R32G32B32A32_SFLOAT and R32G32_SFLOAT
-    let attributes: [VertexAttribute; 3] = [
-        VertexAttribute { location: 0, binding: 0, format: 109, offset: 0 }
-        VertexAttribute { location: 1, binding: 0, format: 103, offset: 16 }
-        VertexAttribute { location: 2, binding: 0, format: 103, offset: 24 }
-    ]
-    // premultiplied: the new colour as it is (1); depth tested (greater or equal, 6) or not (always, 7)
-    let shape = Shape { module, vs: c"vs_app".as_ptr(), fs: c"fs_app".as_ptr(), layout, n: 3, attributes, blend: 1, write_depth: false, compare: 6, cover: false }
-    let under = c.pipeline(shape)
-    let over = c.pipeline(Shape { compare: 7, ..shape })
-    let lit = Shape { vs: c"vs_app_lit".as_ptr(), fs: c"fs_app_lit".as_ptr(), ..shape }
-    let under_lit = c.pipeline(lit)
-    let over_lit = c.pipeline(Shape { compare: 7, ..lit })
-    Vk.destroy_shader(c.device, module, 0)
+    let plain = c"vs_app".as_ptr()
+    let lit = c"vs_app_lit".as_ptr()
+    let pipes = c.app_pipelines(APP_SPV, layout, [plain, c"fs_app".as_ptr(), lit, c"fs_app_lit".as_ptr()])
     reset(c.pad)
     // copied from (1); mappable and coherent (6)
     let stage = c.mapped_buffer(STAGE, 1, 6, 6)
@@ -151,7 +161,7 @@ fn Card.app_layer(mut c: Card) -> AppLayer needs { Vk, Mem, std.sys.Stdio, std.U
     // vertices (128)
     let verts = c.mapped_buffer(QUADS * 6 * 32, 128, 7, 6)
     AppLayer {
-        set_layout, pool, layout, under, over, under_lit, over_lit, surface: AppSurface { glow: 1.0 }, stage: stage.0, stage_memory: stage.1, stage_at: stage.2, staged: 0
+        set_layout, pool, layout, pipes, surface: AppSurface { glow: 1.0 }, stage: stage.0, stage_memory: stage.1, stage_at: stage.2, staged: 0
         verts: verts.0, verts_memory: verts.1, verts_at: verts.2, slots: [], copies: [], shows: []
     }
 }
@@ -343,7 +353,8 @@ fn Card.draw_pictures(c: Card) needs { Vk, Mem, std.Unsafe } {
                 if s.over != over { continue }
                 for slot in a.slots {
                     if slot.key != s.key || slot.fresh { continue }
-                    Vk.bind_pipeline(c.cb, 0, if over { if s.lit { a.over_lit } else { a.over } } else if s.lit { a.under_lit } else { a.under })
+                    let p = if c.lamps { c.lamp.apps } else { a.pipes }
+                    Vk.bind_pipeline(c.cb, 0, if over { if s.lit { p.over_lit } else { p.over } } else if s.lit { p.under_lit } else { p.under })
                     let sets = keep(c.pad, [slot.set])
                     Vk.bind_sets(c.cb, 0, a.layout, 1, 1, sets, 0, 0)
                     Vk.draw_instances(c.cb, 6, 1, s.first, 0)
@@ -357,10 +368,7 @@ fn Card.drop_apps(mut c: Card) needs { Vk, Mem, std.Unsafe } {
     let taken = std.mem.replace(mut c.apps, .None)
     if taken is .Some(a) {
         for slot in a.slots { c.drop_picture(slot.picture) }
-        Vk.destroy_pipeline(c.device, a.under, 0)
-        Vk.destroy_pipeline(c.device, a.over, 0)
-        Vk.destroy_pipeline(c.device, a.under_lit, 0)
-        Vk.destroy_pipeline(c.device, a.over_lit, 0)
+        for pipeline in [a.pipes.under, a.pipes.over, a.pipes.under_lit, a.pipes.over_lit] { Vk.destroy_pipeline(c.device, pipeline, 0) }
         Vk.destroy_pipeline_layout(c.device, a.layout, 0)
         Vk.destroy_descriptor_pool(c.device, a.pool, 0)
         Vk.destroy_set_layout(c.device, a.set_layout, 0)
