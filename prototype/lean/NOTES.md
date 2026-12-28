@@ -18,9 +18,24 @@ Trials are saved as one JSON line each in `~/.cache/omaplane-lean/trials.jsonl`.
 
 `tools/evidence.sh` remakes `evidence/` offscreen and prints the contrast and size figures (build first).
 
+## Checks
+`tools/headless.sh tools/check.sh` (about 4 minutes; refuses anywhere else) builds with `--all-targets`, then
+drives the window in its own headless sway with a virtual pointer and `wtype`, and reads the `state:` lines of
+`--stats`. `--where "knob 0 50"` (and `mute`, `key`, `done`, `strip`, `dial`) says where a thing is seen.
+282 checks: at 30 left, 30 right and 40 right, keys, slider drag (value within 2 of the knob's height, and the
+knob seen under the pointer), dial drag both styles and over the bottom gap, wheel, canvas drag; a window of
+another size; every key of the on-page help; Esc and restore; both trials to the end with their JSON lines
+(scratch HOME, the real record checked untouched); no frames while frozen.
+
+Found by it and fixed: a press in a slider's groove was taken at the groove's height and the drag at the
+knob's, so the knob sat about 5 values off the pointer and jumped at the first move; a drag held through Esc
+or Space went on into the restored values or the next round; a held Space ran through the rounds; a trial's
+clock started, and an answer was taken, before the round was on the screen; in the set trial the two controls
+started at different distances from their targets (now the same six each, and `distance` is in the record);
+keys lit on hover in a trial that did not take them; `--tilt` and `--zoom` did nothing.
+
 ## Answer so far
-Not answered: the owner has to try the window. From the size figures, and still pictures at 30 and 40 only
-(nothing at 0, 15 or 20 has been looked at, nor any `evened` picture):
+Not answered: the owner has to try the window. From the size figures and still pictures:
 - **10-20 degrees** costs almost nothing in size: a 13 px label and a 28 px control keep it within 2 px.
 - **30** reads clearly as a sloped panel and is readable. **40** squeezes labels to 11.4 px, and in true light
   the grazing sun throws long streaks from dials and knobs across the panel.
@@ -34,6 +49,8 @@ Not answered: the owner has to try the window. From the size figures, and still 
 ## How it is done
 - A list of surfaces (origin, angle). Vertices and inks are in their surface's coordinates. A point is shaded by
   taking it to the world and into every surface's frame, so level keys and leaning knobs shade each other.
+- An element's shadow is cast by the sun of the surface it stands on, wherever it falls, so a knob's shadow
+  crosses the crease unbroken. (The wedge still takes the receiving face's sun.)
 - `between`: the light rig turns by 0.7 of the surface's angle, for normals, shadows and highlights alike.
 - The wedge under the panel is a convex body tested against the sun ray; its penumbra grows with the distance
   along the ray, held to 24 px. A sixth plane bevels its sharp edge at the hinge. Solids' shadows are swept
@@ -88,11 +105,14 @@ in every case at 30. Level line: 11.5-12.3. Lettering on a muted key (on the acc
 - The dial's flat top and bright bevel read more like a domed button than a dial.
 - The dial is hit-tested as a disc at its top height, not as a cylinder.
 - Keys go down and up at once, without animation. No screen reader, high contrast or reduced motion.
+- The up-and-down dial drag, pushed past an end, must come all the way back before it answers; the drag round
+  the dial answers at once.
+- With 4 or 6 consoles, a trial's result lines can end up behind the consoles (they are printed too). With 6,
+  the outer consoles are cut off at the sides of a 1920 window.
+- A double click in the read trial can answer two rounds.
 
 ## Not verified
-- **No key, click, drag or wheel has been sent to the window**, in headless sway or elsewhere, and neither trial
-  has been run through. The window only ran the benchmark (it opens and draws).
-- Nothing drawn while frozen (by the code: no timer is set; not counted).
-- **None of the committed `evidence/` files has been opened.** The judgements above come from like shots made
-  during the work, at 30 and 40 degrees.
-- The owner's real screen and Hyprland.
+- **The owner's real screen and Hyprland**: a real mouse, wheel, touchpad or keyboard layout, a scaled
+  output, moving the window between outputs. Input was only sent by a virtual pointer and `wtype` in sway.
+- The trials were run by the script, so their times and errors say nothing about dial against slider.
+- The GPU times above were not measured again after the shadow change.
