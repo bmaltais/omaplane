@@ -74,6 +74,14 @@ pub struct Ui {
     pub naming: Option<Name>,
     /// The next frame scrolls the focused thing into sight.
     pub reveal: bool,
+    /// The panel is put away: the things are where the settings are.
+    pub panel_away: bool,
+    /// The card raised over a thing or the surface.
+    pub card: Option<crate::things::Card>,
+    /// Groups that are closed and still going in.
+    pub shutting: Vec<&'static str>,
+    /// A movement held part of the way, for pictures.
+    pub progress: Option<f32>,
 }
 
 /// Everything a change can touch.
@@ -194,7 +202,7 @@ impl App {
             redo: Vec::new(),
             gesture: None,
             nudged: None,
-            ui: Ui { way: Way::Flat, open: Vec::new(), scroll: 0, scroll_max: 0, query: String::new(), naming: None, reveal: false },
+            ui: Ui { way: Way::Flat, open: Vec::new(), scroll: 0, scroll_max: 0, query: String::new(), naming: None, reveal: false, panel_away: false, card: None, shutting: Vec::new(), progress: None },
             view: View::Settings,
             night: false,
             accent: 0,

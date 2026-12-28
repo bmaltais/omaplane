@@ -56,6 +56,8 @@ fn tiles(frame: &Frame, set: &Set, win: (f32, f32)) -> Tiles {
     let mut t = Tiles { elems: Vec::new(), cells: Vec::new(), near: Vec::new(), grids: Vec::new() };
     for sheet in &frame.sheets {
         let first = t.elems.len();
+        // a leaning sheet with no wedge under it (the raised copy's) throws its shadow from well above
+        let up = if sheet.wedge { 0.0 } else { sheet.surface.angle.abs().sin() * 340.0 };
         let boxes: Vec<[f32; 4]> = sheet
             .elems
             .iter()
@@ -64,7 +66,7 @@ fn tiles(frame: &Frame, set: &Set, win: (f32, f32)) -> Tiles {
                 let reach = match e.id[0] {
                     1 => e.rz[3].max(0.0) + 2.0,
                     5 => 80.0,
-                    _ => (e.rz[2] - lowest).max(0.0) * per_height + contact,
+                    _ => (e.rz[2] - lowest + up).max(0.0) * per_height + contact,
                 };
                 // nothing outside the window and a margin needs a tile
                 [(cx - hx - reach).max(-700.0), (cy - hy - reach).max(-700.0), (cx + hx + reach).min(win.0 + 700.0), (cy + hy + reach).min(win.1 + 700.0)]

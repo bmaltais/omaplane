@@ -24,7 +24,7 @@ fn strip_mid(i: usize) -> f32 {
 /// The hinge's left end in the world, and the leaning panel.
 fn place(app: &App) -> ((f32, f32), Surface) {
     // in the settings view it stands left, clear of the panel and of the trays beside it
-    let x = if app.view == View::Settings { 120.0 } else { ((app.win.0 - WIDTH) * 0.5).floor() };
+    let x = if app.view == View::Settings { if app.ui.panel_away { 250.0 } else { 120.0 } } else { ((app.win.0 - WIDTH) * 0.5).floor() };
     let y = (app.win.1 * 0.5).floor() + 110.0;
     let angle = app.desk.angle.to_radians();
     let (s, c) = angle.sin_cos();

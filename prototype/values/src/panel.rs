@@ -7,6 +7,7 @@ use crate::board;
 use crate::page::*;
 use crate::scene::Rect;
 use crate::settings::{self, ALL, GROUPS, Kind};
+use crate::things;
 
 pub const PANEL: Rect = Rect { x: 1268.0, y: 12.0, w: 640.0, h: 1056.0 };
 /// Left edge and width of what is in the panel.
@@ -18,7 +19,11 @@ pub const BODY_BOTTOM: f32 = 1060.0;
 const STICKY: f32 = 24.0;
 const TRAY_W: f32 = 464.0;
 const SHELF_TILES: usize = 5;
-const SAMPLES: Rect = Rect { x: 62.0, y: 800.0, w: 716.0, h: 268.0 };
+/// Where the other parts stand: under the desk, or, with the panel away, in the room it left.
+fn samples_at(app: &App) -> Rect {
+    let (x, y) = if app.ui.panel_away { (1100.0, 640.0) } else { (62.0, 800.0) };
+    Rect::new(x, y, 716.0, 268.0)
+}
 
 #[derive(Clone, PartialEq)]
 pub enum Item {
@@ -30,11 +35,13 @@ pub enum Item {
     /// The path of names in spill.
     Crumbs(&'static str),
     Found(usize),
+    /// Search results of one part, as one line: its group and how many.
+    FoundPart(&'static str, usize),
     Say(String),
 }
 
 impl Item {
-    fn height(&self) -> f32 {
+    pub fn height(&self) -> f32 {
         match self {
             Item::Head(_, false) => 36.0,
             Item::Head(_, true) => 28.0,
@@ -43,9 +50,26 @@ impl Item {
             Item::Row(..) => 32.0,
             Item::Crumbs(_) => 34.0,
             Item::Found(_) => 54.0,
+            Item::FoundPart(..) => 46.0,
             Item::Say(_) => 26.0,
         }
     }
+}
+
+/// The controls a group's face carries: a group inside an open one leaves out what that one's face shows.
+fn face_of(group: &str, low: bool) -> Vec<&'static str> {
+    let g = settings::group(group);
+    let above: &[&str] = match g.parent {
+        Some(p) if low => settings::group(p).face,
+        _ => &[],
+    };
+    g.face.iter().copied().filter(|f| !above.contains(f)).collect()
+}
+/// The groups that are open, or still going.
+fn shown_open(app: &App) -> Vec<&'static str> {
+    let mut v = app.ui.open.clone();
+    v.extend(app.ui.shutting.iter().copied().filter(|g| !app.ui.open.contains(g)));
+    v
 }
 
 /// The settings a group shows when open: its own, without those its face already carries.
@@ -78,6 +102,30 @@ pub fn searching(app: &App) -> bool {
     app.focus == "search" || !app.ui.query.is_empty()
 }
 
+/// What acts on everything first; then the rest, a part with many answers as one line.
+fn grouped(found: Vec<usize>) -> Vec<Item> {
+    let (all, parts): (Vec<usize>, Vec<usize>) = found.into_iter().partition(|&i| matches!(ALL[i].section, "overall" | "app" | "use" | "plastic"));
+    let mut out: Vec<Item> = all.into_iter().map(Item::Found).collect();
+    if parts.len() <= 5 {
+        out.extend(parts.into_iter().map(Item::Found));
+        return out;
+    }
+    let mut groups: Vec<&'static str> = Vec::new();
+    for &i in &parts {
+        if !groups.contains(&ALL[i].group) {
+            groups.push(ALL[i].group);
+        }
+    }
+    for g in groups {
+        let of: Vec<usize> = parts.iter().copied().filter(|&i| ALL[i].group == g).collect();
+        match of.len() {
+            1 => out.push(Item::Found(of[0])),
+            n => out.push(Item::FoundPart(g, n)),
+        }
+    }
+    out
+}
+
 /// The list as the panel holds it now.
 pub fn items(app: &App) -> Vec<Item> {
     if searching(app) {
@@ -90,7 +138,7 @@ pub fn items(app: &App) -> Vec<Item> {
             1 => format!("1 setting for \u{201c}{}\u{201d}", app.ui.query),
             n => format!("{n} settings for \u{201c}{}\u{201d}", app.ui.query),
         };
-        return std::iter::once(Item::Say(head)).chain(found.into_iter().map(Item::Found)).collect();
+        return std::iter::once(Item::Say(head)).chain(grouped(found)).collect();
     }
     let mut out = Vec::new();
     match app.ui.way {
@@ -107,7 +155,7 @@ pub fn items(app: &App) -> Vec<Item> {
         Way::Unfold => {
             fn push(app: &App, g: &'static str, deep: bool, out: &mut Vec<Item>) {
                 out.push(Item::Face(g, deep));
-                if app.ui.open.contains(&g) {
+                if shown_open(app).contains(&g) {
                     out.extend(rest(g).map(|i| Item::Row(i, deep)));
                     for c in settings::children(g) {
                         push(app, c.id, true, out);
@@ -118,7 +166,7 @@ pub fn items(app: &App) -> Vec<Item> {
                 push(app, t.id, false, &mut out);
             }
         }
-        Way::Spill => match app.ui.open.last() {
+        Way::Spill => match shown_open(app).last() {
             None => out.extend(tops().map(|t| Item::Face(t.id, false))),
             Some(&g) => {
                 out.push(Item::Crumbs(g));
@@ -134,7 +182,7 @@ pub fn items(app: &App) -> Vec<Item> {
 /// The setting an id on the panel belongs to, and which of its choices.
 pub fn setting_of(id: &str) -> Option<(usize, Option<usize>)> {
     let (prefix, rest) = id.split_once('.')?;
-    if !matches!(prefix, "s" | "f" | "r" | "go" | "back") {
+    if !matches!(prefix, "s" | "f" | "r" | "go" | "back" | "a" | "h") {
         return None;
     }
     let mut words = rest.split('.');
@@ -159,11 +207,12 @@ fn stops_of(app: &App, item: &Item, out: &mut Vec<String>) {
             out.push(format!("r.{}", ALL[*i].id()));
             back(*i, out);
         }
-        Item::Face(g, _) => {
+        Item::FoundPart(g, _) => out.push(format!("goto.{g}")),
+        Item::Face(g, low) => {
             if openable(g) && app.ui.way != Way::Flat {
                 out.push(format!("group.{g}"));
             }
-            for f in settings::group(g).face {
+            for f in face_of(g, *low) {
                 out.push(format!("f.{f}"));
             }
             if app.changes_in(g) > 0 {
@@ -219,7 +268,22 @@ fn actions(app: &App) -> Vec<(&'static str, &'static str, f32, bool)> {
 
 /// Everything Tab goes through, in order.
 pub fn stops(app: &App) -> Vec<String> {
-    let mut out: Vec<String> = ["undo", "redo", "compare", "home"].map(String::from).to_vec();
+    if let Some(card) = things::card_stops(app) {
+        return card;
+    }
+    let left = |out: &mut Vec<String>| {
+        for h in app.hots.iter().filter(|h| h.id == "sun" || h.id.starts_with("desk.") || h.id.starts_with("live.") || h.id.starts_with("thing.")) {
+            if !out.contains(&h.id) {
+                out.push(h.id.clone());
+            }
+        }
+    };
+    if app.ui.panel_away {
+        let mut out: Vec<String> = ["panel", "surface", "search.open", "undo", "redo"].map(String::from).to_vec();
+        left(&mut out);
+        return out;
+    }
+    let mut out: Vec<String> = ["panel", "undo", "redo", "compare", "home"].map(String::from).to_vec();
     out.extend((0..app.shelf().len()).map(|i| format!("look.{i}")));
     if app.ui.naming.is_some() {
         out.extend(["pname", "preset.ok", "preset.cancel"].map(String::from));
@@ -233,11 +297,7 @@ pub fn stops(app: &App) -> Vec<String> {
     out.push(format!("way.{}", Way::ALL.iter().position(|&w| w == app.ui.way).unwrap_or(0)));
     out.extend(list_stops(app).into_iter().map(|s| s.0));
     // then what is on the left
-    for h in app.hots.iter().filter(|h| h.id.starts_with("desk.") || h.id.starts_with("live.")) {
-        if !out.contains(&h.id) {
-            out.push(h.id.clone());
-        }
-    }
+    left(&mut out);
     out
 }
 
@@ -249,12 +309,12 @@ pub fn deepest(kit: &Kit) -> f32 {
 
 // ---- small things ----
 
-fn words(kit: &mut Kit, face: Face, at: (f32, f32), text: &str, weight: u16, colour: u32, max: f32) -> [f32; 4] {
+pub fn words(kit: &mut Kit, face: Face, at: (f32, f32), text: &str, weight: u16, colour: u32, max: f32) -> [f32; 4] {
     kit.fit(face.on(), text, (TEXT, weight), max, at, colour)
 }
 
 /// The focus ring round `r` if `id` has the focus.
-fn focus(kit: &mut Kit, face: Face, id: &str, r: Rect, radius: f32) {
+pub fn focus(kit: &mut Kit, face: Face, id: &str, r: Rect, radius: f32) {
     if kit.app.focus == id {
         let (width, gap) = (kit.set.v("ink", "ring"), kit.set.v("ink", "ring_gap"));
         board::focus_ring(kit, face, r, radius, -width - gap + 2.0);
@@ -263,7 +323,7 @@ fn focus(kit: &mut Kit, face: Face, id: &str, r: Rect, radius: f32) {
 
 /// A raised key; `chosen` sinks it, `off` takes it away from the pointer's actions. Returns what is written
 /// on it in and where.
-fn key(kit: &mut Kit, face: Face, id: &str, r: Rect, chosen: bool, off: bool) -> (On, u32) {
+pub fn key(kit: &mut Kit, face: Face, id: &str, r: Rect, chosen: bool, off: bool) -> (On, u32) {
     let st = if off { St::Disabled } else { kit.app.state(id, chosen) };
     let radius = kit.set.corner("key", "radius").min(r.h * 0.5);
     let top = kit.part(id, "key", st, r, (face, face.z), RAISED);
@@ -272,7 +332,7 @@ fn key(kit: &mut Kit, face: Face, id: &str, r: Rect, chosen: bool, off: bool) ->
     focus(kit, face, id, r, radius);
     (top, board::lettering(st))
 }
-fn button(kit: &mut Kit, face: Face, id: &str, r: Rect, text: &str, chosen: bool, off: bool) {
+pub fn button(kit: &mut Kit, face: Face, id: &str, r: Rect, text: &str, chosen: bool, off: bool) {
     let (top, colour) = key(kit, face, id, r, chosen, off);
     kit.label(top, text, TEXT, if chosen { 700 } else { 500 }, r.centre(), colour);
 }
@@ -292,13 +352,13 @@ fn chevron(kit: &mut Kit, on: On, (x, y): (f32, f32), way: u8, colour: u32) {
     };
     kit.triangle(on, p, colour);
 }
-fn cross(kit: &mut Kit, on: On, (x, y): (f32, f32), colour: u32) {
+pub fn cross(kit: &mut Kit, on: On, (x, y): (f32, f32), colour: u32) {
     kit.line(on, (x - 4.0, y - 4.0), (x + 4.0, y + 4.0), 2.0, colour);
     kit.line(on, (x - 4.0, y + 4.0), (x + 4.0, y - 4.0), 2.0, colour);
 }
 
 /// One of several: a sunk strip, the chosen item raised.
-fn segments(kit: &mut Kit, face: Face, r: Rect, items: &[(String, &str)], chosen: usize) {
+pub fn segments(kit: &mut Kit, face: Face, r: Rect, items: &[(String, &str)], chosen: usize) {
     let (floor, lip) = (kit.set.h("well", "floor"), kit.set.round("well", "lip"));
     let groove = kit.well(face, (r, kit.set.corner("shape", "strip").min(r.h * 0.5)), floor, lip, false, WELL);
     let w = ((r.w - 6.0) / items.len() as f32).floor();
@@ -316,7 +376,7 @@ fn segments(kit: &mut Kit, face: Face, r: Rect, items: &[(String, &str)], chosen
 }
 
 /// The control of setting `i` in `r`, and its value as text centred at `value_x`.
-fn control(kit: &mut Kit, face: Face, i: usize, prefix: &str, r: Rect, value_x: f32) {
+pub fn control(kit: &mut Kit, face: Face, i: usize, prefix: &str, r: Rect, value_x: f32) {
     let s = &ALL[i];
     let id = format!("{prefix}.{}", s.id());
     let v = kit.app.value(i);
@@ -397,7 +457,7 @@ fn name(kit: &mut Kit, face: Face, i: usize, (x, y): (f32, f32), text: &str, max
     words(kit, face, (x + 12.0, y), text, if changed { 700 } else { 400 }, INK, max);
 }
 
-fn row(kit: &mut Kit, face: Face, i: usize, prefix: &str, (x, y, w): (f32, f32, f32), deep: bool) {
+pub fn row(kit: &mut Kit, face: Face, i: usize, prefix: &str, (x, y, w): (f32, f32, f32), deep: bool) {
     let c = cols(w);
     let mid = y + 16.0;
     let indent = if deep { 12.0 } else { 0.0 };
@@ -426,6 +486,24 @@ fn found(kit: &mut Kit, face: Face, i: usize, (x, y, w): (f32, f32, f32)) {
         back_key(kit, face, i, Rect::new(x + w - c.back + 2.0, y + 15.0, c.back - 4.0, 24.0));
     }
     kit.rect(face.on(), Rect::new(x + 8.0, y + 53.0, w - 16.0, 1.0), 0.0, TINT);
+}
+
+/// The results of one part, as one line that leads to it.
+fn found_part(kit: &mut Kit, face: Face, group: &str, n: usize, (x, y, w): (f32, f32, f32)) {
+    let id = format!("goto.{group}");
+    let r = Rect::new(x, y + 2.0, w, 42.0);
+    if kit.app.hover.as_deref() == Some(id.as_str()) || kit.app.pressed.as_deref() == Some(id.as_str()) {
+        kit.rect(face.on(), r, 8.0, TINT);
+    }
+    kit.hot((face.sheet, face.z + 0.05), &id, r, false);
+    focus(kit, face, &id, r, 8.0);
+    let g = settings::group(group);
+    words(kit, face, (x + 14.0, y + 21.0), g.name, 700, INK, 160.0);
+    words(kit, face, (x + 14.0, y + 38.0), &format!("{n} settings"), 400, MUTE, 120.0);
+    let names: Vec<&str> = settings::own(g.id).map(|i| ALL[i].name).take(3).collect();
+    words(kit, face, (x + 180.0, y + 29.0), &format!("{}\u{2026}", names.join(", ")), 400, MUTE, w - 216.0);
+    chevron(kit, face.on(), (x + w - 18.0, y + 23.0), 0, MUTE);
+    kit.rect(face.on(), Rect::new(x + 8.0, y + 45.0, w - 16.0, 1.0), 0.0, TINT);
 }
 
 fn head(kit: &mut Kit, face: Face, group: &str, sub: bool, (x, y, w): (f32, f32, f32)) {
@@ -497,11 +575,12 @@ fn card(kit: &mut Kit, under: Face, group: &'static str, low: bool, (x, y, w): (
     }
 
     // the controls on the face
-    let n_face = g.face.len();
+    let carried = face_of(group, low);
+    let n_face = carried.len();
     let label_x = x + if low { 194.0 } else { 154.0 };
     let ctl_x = label_x + 68.0;
     let ctl_w = x + w - 62.0 - ctl_x;
-    for (k, fid) in g.face.iter().enumerate() {
+    for (k, fid) in carried.iter().enumerate() {
         let Some(i) = settings::find(fid) else { continue };
         let cy = if n_face == 1 { mid } else { y + 2.0 + 17.0 + 32.0 * k as f32 };
         let s = &ALL[i];
@@ -535,14 +614,22 @@ fn crumbs(kit: &mut Kit, face: Face, group: &'static str, (x, y): (f32, f32)) {
     }
 }
 
-fn item(kit: &mut Kit, face: Face, what: &Item, at: (f32, f32, f32)) {
+pub fn item(kit: &mut Kit, face: Face, what: &Item, at: (f32, f32, f32)) {
     match what {
         Item::Head(g, sub) => head(kit, face, g, *sub, at),
         Item::Face(g, low) => {
             let inset = if *low { 12.0 } else { 0.0 };
             card(kit, face, g, *low, (at.0 + inset, at.1, at.2 - inset));
         }
-        Item::Row(i, deep) => row(kit, face, *i, "s", at, *deep),
+        Item::Row(i, deep) => {
+            let s = &ALL[*i];
+            let light = s.section == "overall" && matches!(s.key, "light_direction" | "light_height") && at.2 > 500.0;
+            row(kit, face, *i, "s", (at.0, at.1, if light { at.2 - 100.0 } else { at.2 }), *deep);
+            if light && s.key == "light_direction" {
+                things::sun(kit, face, ((at.0 + at.2 - 46.0, at.1 + 32.0), 30.0), false);
+            }
+        }
+        Item::FoundPart(g, n) => found_part(kit, face, g, *n, at),
         Item::Crumbs(g) => crumbs(kit, face, g, (at.0, at.1)),
         Item::Found(i) => found(kit, face, *i, at),
         Item::Say(text) => {
@@ -555,9 +642,14 @@ fn item(kit: &mut Kit, face: Face, what: &Item, at: (f32, f32, f32)) {
 
 /// How far an open group has come out, 0 to 1.
 fn come(kit: &mut Kit, group: &str) -> f32 {
+    let shut = kit.app.ui.shutting.iter().any(|g| *g == group);
     let open = kit.app.ui.open.contains(&group);
     let st = if open { St::On } else { St::Rest };
-    kit.app.anim.value(&format!("open.{group}"), f32::from(u8::from(open)), st, &kit.set)
+    let p = kit.app.anim.value(&format!("open.{group}"), f32::from(u8::from(open)), st, &kit.set);
+    match kit.app.ui.progress {
+        Some(forced) if shut => forced,
+        _ => p,
+    }
 }
 
 /// How many items after the face at `at` are what it holds, in unfold.
@@ -667,7 +759,7 @@ fn body(kit: &mut Kit, face: Face) -> Vec<(&'static str, f32)> {
         {
             // every face asks, so that a group just opened starts from nothing
             let p = come(kit, g);
-            let inner = match (kit.app.ui.way, kit.app.ui.open.last() == Some(g)) {
+            let inner = match (kit.app.ui.way, shown_open(kit.app).last() == Some(g)) {
                 (Way::Unfold, _) => held(&list, n),
                 (Way::Spill, true) => list.len() - n - 1,
                 _ => 0,
@@ -679,6 +771,12 @@ fn body(kit: &mut Kit, face: Face) -> Vec<(&'static str, f32)> {
         }
     }
 
+    // what has gone in is gone
+    let gone: Vec<&'static str> = shown_open(kit.app).into_iter().filter(|g| !kit.app.ui.open.contains(g)).collect();
+    let still: Vec<&'static str> = gone.into_iter().filter(|g| come(kit, g) > 0.001).collect();
+    if kit.app.ui.way != Way::Tray && !kit.app.ui.shutting.is_empty() {
+        kit.app.ui.shutting = still;
+    }
     if max > 0 {
         let track = Rect::new(PANEL.x + PANEL.w - 12.0, BODY_TOP, 6.0, BODY_BOTTOM - BODY_TOP);
         let (floor, lip) = (kit.set.h("well", "floor"), kit.set.round("well", "lip"));
@@ -695,13 +793,17 @@ fn body(kit: &mut Kit, face: Face) -> Vec<(&'static str, f32)> {
 /// The trays of the open path, swung out left of the panel, clear of the desk.
 fn trays(kit: &mut Kit, canvas: Face, faces: &[(&'static str, f32)]) {
     let below = -canvas.z;
-    let open = kit.app.ui.open.clone();
+    let open = shown_open(kit.app);
     let mut last: Option<(f32, f32)> = None;
     for g in GROUPS.iter().filter(|g| !open.contains(&g.id)) {
         come(kit, g.id);
     }
     for (level, &g) in open.iter().enumerate() {
         let p = come(kit, g);
+        if p <= 0.001 && !kit.app.ui.open.contains(&g) {
+            kit.app.ui.shutting.retain(|x| *x != g);
+            continue;
+        }
         let list = in_tray(g);
         let mut h = 52.0 + list.iter().map(Item::height).sum::<f32>() + 8.0;
         let y = match last {
@@ -748,11 +850,18 @@ fn title(kit: &mut Kit, face: Face) {
     kit.fit(face.on(), "Settings", (19.0, 700), 140.0, (X + 2.0, 46.0), INK);
     let mut x = X + W;
     let (undo, redo, compare) = (!kit.app.can_undo(), !kit.app.can_redo(), kit.app.compare);
-    for (id, text, width, off, chosen) in [("home", "Home  Ctrl+0", 116.0, false, false), ("compare", "Compare  C", 100.0, false, compare), ("redo", "Redo", 66.0, redo, false), ("undo", "Undo", 66.0, undo, false)] {
+    for (id, text, width, off, chosen) in [("home", "Home  Ctrl+0", 116.0, false, false), ("compare", "Compare  C", 100.0, false, compare), ("redo", "Redo", 66.0, redo, false), ("undo", "Undo", 66.0, undo, false), ("panel", "Away  P", 84.0, false, false)] {
         x -= width;
         button(kit, face, id, Rect::new(x, 26.0, width, 28.0), text, chosen, off);
         x -= 8.0;
     }
+}
+
+/// Compare and the way home, for the surface's card.
+pub fn history_keys(kit: &mut Kit, face: Face, (x, y): (f32, f32)) {
+    let compare = kit.app.compare;
+    button(kit, face, "compare", Rect::new(x, y, 100.0, 28.0), "Compare  C", compare, false);
+    button(kit, face, "home", Rect::new(x + 108.0, y, 116.0, 28.0), "Home  Ctrl+0", false, false);
 }
 
 /// A key, a dial and a recess with a preset's own numbers.
@@ -770,17 +879,17 @@ fn sample_of(kit: &mut Kit, face: Face, i: usize, (x, y): (f32, f32)) {
     kit.well(face, (well, radius), floor, lip, true, WELL);
 }
 
-fn shelf(kit: &mut Kit, face: Face) {
+pub fn shelf(kit: &mut Kit, face: Face, (left, top_y): (f32, f32), tiles: usize) {
     let looks = kit.app.shelf();
     let changed = kit.app.changes() > 0;
     // the tile with the focus, else the current one, is in sight
     let current = looks.iter().position(|p| p.name == kit.app.look).unwrap_or(0);
     let want = kit.app.focus.strip_prefix("look.").and_then(|n| n.parse::<usize>().ok()).unwrap_or(current);
-    let first = (want + 1).saturating_sub(SHELF_TILES);
+    let first = (want + 1).saturating_sub(tiles);
     let now = kit.set.clone();
-    for (slot, (i, p)) in looks.iter().enumerate().skip(first).take(SHELF_TILES).enumerate() {
+    for (slot, (i, p)) in looks.iter().enumerate().skip(first).take(tiles).enumerate() {
         let id = format!("look.{i}");
-        let r = Rect::new(X + 123.0 * slot as f32, 66.0, 116.0, 96.0);
+        let r = Rect::new(left + 123.0 * slot as f32, top_y, 116.0, 96.0);
         let on = i == current;
         let radius = 12.0;
         let st = kit.app.state(&id, on);
@@ -817,36 +926,38 @@ fn shelf(kit: &mut Kit, face: Face) {
     }
     // more than fit: say so at the edge they are beyond
     if first > 0 {
-        chevron(kit, face.on(), (X - 8.0, 112.0), 2, MUTE);
+        chevron(kit, face.on(), (left - 8.0, top_y + 46.0), 2, MUTE);
     }
-    if first + SHELF_TILES < looks.len() {
-        chevron(kit, face.on(), (X + W + 8.0, 112.0), 0, MUTE);
+    if first + tiles < looks.len() {
+        chevron(kit, face.on(), (left + 123.0 * tiles as f32 + 1.0, top_y + 46.0), 0, MUTE);
     }
 }
 
 /// The actions on the preset in use, or the field for a name.
-fn preset_row(kit: &mut Kit, face: Face) {
-    let y = 172.0;
+pub fn preset_row(kit: &mut Kit, face: Face, (left, y, width_all): (f32, f32, f32)) {
     if let Some(n) = &kit.app.ui.naming {
         let (what, text, marked) = (n.what, n.text.clone(), n.marked);
         let label = if what == Naming::SaveAs { "Save as" } else { "Rename to" };
-        words(kit, face, (X + 2.0, y + 18.0), label, 700, INK, 80.0);
-        field(kit, face, "pname", Rect::new(X + 82.0, y, 350.0, 28.0), &text, "name of the preset", marked);
-        button(kit, face, "preset.ok", Rect::new(X + W - 160.0, y, 72.0, 28.0), "Save", false, false);
-        button(kit, face, "preset.cancel", Rect::new(X + W - 80.0, y, 80.0, 28.0), "Cancel", false, false);
+        words(kit, face, (left + 2.0, y + 18.0), label, 700, INK, 80.0);
+        field(kit, face, "pname", Rect::new(left + 82.0, y, width_all - 250.0, 28.0), &text, "name of the preset", marked);
+        button(kit, face, "preset.ok", Rect::new(left + width_all - 160.0, y, 72.0, 28.0), "Save", false, false);
+        button(kit, face, "preset.cancel", Rect::new(left + width_all - 80.0, y, 80.0, 28.0), "Cancel", false, false);
         return;
     }
-    let mut x = X;
+    let mut x = left;
+    // narrower, for the five to fit the card
+    let k = if width_all < 500.0 { 0.9 } else { 1.0 };
     for (id, text, width, can) in actions(kit.app) {
+        let width = (width * k).floor();
         button(kit, face, id, Rect::new(x, y, width, 28.0), text, false, !can);
-        x += width + 8.0;
+        x += width + 8.0 * k;
     }
-    if kit.app.current().built_in() {
-        words(kit, face, (x + 6.0, y + 18.5), "stays as is", 400, MUTE, X + W - x - 6.0);
+    if kit.app.current().built_in() && width_all > 500.0 {
+        words(kit, face, (x + 6.0, y + 18.5), "stays as is", 400, MUTE, left + width_all - x - 6.0);
     }
 }
 
-fn field(kit: &mut Kit, face: Face, id: &str, r: Rect, text: &str, placeholder: &str, marked: bool) -> Face {
+pub fn field(kit: &mut Kit, face: Face, id: &str, r: Rect, text: &str, placeholder: &str, marked: bool) -> Face {
     let (floor, lip) = (kit.set.h("well", "floor"), kit.set.round("well", "lip"));
     let radius = kit.set.corner("shape", "field").min(r.h * 0.5);
     let inside = kit.well(face, (r, radius), floor, lip, true, WELL);
@@ -906,9 +1017,10 @@ fn way_row(kit: &mut Kit, face: Face) {
 fn samples(kit: &mut Kit, canvas: Face) -> Vec<(&'static str, Rect)> {
     let radius = kit.set.corner("panel", "radius");
     let thick = (-canvas.z).max(deepest(kit) + 1.0);
-    let face = kit.slab(canvas, (SAMPLES, radius), 0.0, thick, kit.set.round("panel", "edge"), RAISED);
-    kit.hot((0, face.z - 0.02), "panel.samples", SAMPLES, false);
-    words(kit, face, (SAMPLES.x + 18.0, SAMPLES.y + 24.0), "Other parts, live", 700, MUTE, 200.0);
+    let area = samples_at(kit.app);
+    let face = kit.slab(canvas, (area, radius), 0.0, thick, kit.set.round("panel", "edge"), RAISED);
+    kit.hot((0, face.z - 0.02), "panel.samples", area, false);
+    words(kit, face, (area.x + 18.0, area.y + 24.0), "Other parts, live", 700, MUTE, 200.0);
     const ROLES: [[&str; 6]; 3] = [
         ["primary", "icon", "switch", "checkbox", "radio", "strip"],
         ["slider", "progress", "field", "badge", "readout", "divider"],
@@ -917,7 +1029,9 @@ fn samples(kit: &mut Kit, canvas: Face) -> Vec<(&'static str, Rect)> {
     let mut cells = Vec::new();
     for (row, roles) in ROLES.iter().enumerate() {
         for (col, &role) in roles.iter().enumerate().filter(|r| !r.1.is_empty()) {
-            let at = (SAMPLES.x + 68.0 + 116.0 * col as f32, SAMPLES.y + [62.0, 136.0, 218.0][row]);
+            let at = (area.x + 68.0 + 116.0 * col as f32, area.y + [62.0, 136.0, 218.0][row]);
+            let cell = Rect::mid(at, 100.0, if role == "list" { 82.0 } else { 56.0 });
+            kit.hot((face.sheet, face.z + 0.01), &format!("thing.{role}"), cell, false);
             cells.push((role, Rect::mid(at, 108.0, if role == "list" { 82.0 } else { 58.0 })));
             if role == "tooltip" {
                 let r = Rect::mid(at, 84.0, 30.0);
@@ -958,7 +1072,7 @@ fn marks(kit: &mut Kit, cells: &[(&'static str, Rect)]) {
                     ring(kit, sheet, r.grow(-2.0), 4.0, 1.0);
                 }
             }
-            "others" => ring(kit, 0, SAMPLES.grow(-4.0), 12.0, 1.0),
+            "others" => ring(kit, 0, samples_at(kit.app).grow(-4.0), 12.0, 1.0),
             "lining" => {
                 if let Some(h) = kit.frame.hots.iter().find(|h| h.id == "lining").cloned() {
                     ring(kit, h.sheet, h.rect.grow(3.0), 24.0, 1.0);
@@ -1003,8 +1117,18 @@ fn head_lines(kit: &mut Kit, canvas: Face) {
         None => app.note.clone(),
     };
     let compare = app.compare.then(|| format!("Showing {} without your changes", app.look));
+    let away = app.ui.panel_away;
+    if away {
+        kit.fit(canvas.on(), &status, (16.0, 700), 700.0, (24.0, 30.0), INK);
+        words(kit, canvas, (24.0, 58.0), "Right click a thing (or E) to shape it, the bare surface for looks and colour.  Drag the sun for the light.", 400, MUTE, 1000.0);
+        words(kit, canvas, (24.0, 138.0), &note, 700, INK, 740.0);
+        if let Some(c) = compare {
+            kit.fit(canvas.on(), &c, (19.0, 700), 600.0, (120.0, 250.0), ACCENT_TEXT);
+        }
+        return;
+    }
     kit.fit(canvas.on(), &status, (16.0, 700), 700.0, (24.0, 30.0), INK);
-    words(kit, canvas, (24.0, 58.0), "/  search      O  way of opening      Tab  \u{2191}\u{2193}  move      \u{2190}\u{2192}  adjust      Enter  choose      Esc  close a level      Del  put back", 400, MUTE, 1220.0);
+    words(kit, canvas, (24.0, 58.0), "/  search      O  way of opening      Tab  \u{2191}\u{2193}  move      \u{2190}\u{2192}  adjust      Enter  choose      Esc  close a level      Del  put back      E  shape a thing      P  panel away", 400, MUTE, 1220.0);
     words(kit, canvas, (24.0, 80.0), "Ctrl+Z  undo      Ctrl+Shift+Z  redo      hold C  compare      Ctrl+0  home      N  night      A  accent      B  board and desk      F  full screen      Q  close", 400, MUTE, 1220.0);
     words(kit, canvas, (24.0, 108.0), &note, 700, INK, 740.0);
     if let Some(c) = compare {
@@ -1016,12 +1140,20 @@ pub fn draw(kit: &mut Kit, canvas: Face) {
     head_lines(kit, canvas);
     crate::desk::draw(kit, canvas);
     let cells = samples(kit, canvas);
+    if !kit.app.ui.panel_away {
+        settings_panel(kit, canvas);
+    }
+    marks(kit, &cells);
+    things::draw(kit, canvas);
+}
+
+fn settings_panel(kit: &mut Kit, canvas: Face) {
     let radius = kit.set.corner("panel", "radius");
     let face = kit.slab(canvas, (PANEL, radius), 0.0, -canvas.z, kit.set.round("panel", "edge"), RAISED);
     kit.hot((0, face.z - 0.05), "panel.settings", PANEL, false);
     title(kit, face);
-    shelf(kit, face);
-    preset_row(kit, face);
+    shelf(kit, face, (X, 66.0), SHELF_TILES);
+    preset_row(kit, face, (X, 172.0, W));
     search_row(kit, face);
     way_row(kit, face);
     board::seam(kit, face, X, BODY_TOP - 5.0, W);
@@ -1029,5 +1161,4 @@ pub fn draw(kit: &mut Kit, canvas: Face) {
     if kit.app.ui.way == Way::Tray && !searching(kit.app) {
         trays(kit, canvas, &faces);
     }
-    marks(kit, &cells);
 }

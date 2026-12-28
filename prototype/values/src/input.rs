@@ -7,6 +7,7 @@ use crate::look::NAME_MAX;
 use crate::page::Hot;
 use crate::panel::{self, setting_of};
 use crate::settings::{self, ALL, Kind};
+use crate::things;
 use crate::tuner;
 use std::f32::consts::{PI, TAU};
 use winit::event::{KeyEvent, MouseScrollDelta};
@@ -28,6 +29,10 @@ enum Drag {
     Press(String),
     /// The list's scrollbar.
     Scroll(Hot),
+    /// A handle of the copy: the setting, where the pointer was and the value then.
+    Pull(usize, (f32, f32), f32),
+    /// The sun on its dome.
+    Sun(Hot),
 }
 
 /// Where the pointer's ray meets the plane of a thing: distance along the ray, and (u, v).
@@ -42,7 +47,7 @@ fn meet(app: &App, hot: &Hot, at: (f32, f32)) -> Option<(f32, (f32, f32))> {
 /// among equals the nearest. A sunk control lies below the face round it and is still the one meant.
 pub fn hit(app: &App, at: (f32, f32)) -> Option<Hot> {
     let rank = |id: &str| {
-        if id.starts_with("group.") {
+        if id.starts_with("group.") || id.starts_with("thing.") {
             1
         } else if interactive(id) {
             0
@@ -66,13 +71,13 @@ pub fn hit(app: &App, at: (f32, f32)) -> Option<Hot> {
 }
 
 /// Takes part in pointing and pressing (the rest only picks a role for the tuner, or lies behind).
-fn interactive(id: &str) -> bool {
-    const KINDS: [&str; 21] = ["live.", "desk.", "menu.", "dialog.", "tune.", "over.", "s.", "f.", "r.", "go.", "back.", "group.", "groupback.", "look.", "preset.", "search", "pname", "way.", "path.", "scroll.", "trayx."];
-    KINDS.iter().any(|p| id.starts_with(p)) || matches!(id, "undo" | "redo" | "home" | "compare")
+pub fn interactive(id: &str) -> bool {
+    const KINDS: [&str; 26] = ["thing.", "h.", "a.", "goto.", "state.", "live.", "desk.", "menu.", "dialog.", "tune.", "over.", "s.", "f.", "r.", "go.", "back.", "group.", "groupback.", "look.", "preset.", "search", "pname", "way.", "path.", "scroll.", "trayx."];
+    KINDS.iter().any(|p| id.starts_with(p)) || matches!(id, "undo" | "redo" | "home" | "compare" | "panel" | "surface" | "sun" | "more" | "cardx" | "lining") || id.starts_with("gauge.")
 }
 /// A setting's own slider on the panel.
 fn knob(id: &str) -> Option<usize> {
-    let (i, _) = setting_of(id).filter(|_| id.starts_with("s.") || id.starts_with("f.") || id.starts_with("r."))?;
+    let (i, _) = setting_of(id).filter(|_| id.starts_with("s.") || id.starts_with("f.") || id.starts_with("r.") || id.starts_with("a."))?;
     matches!(ALL[i].kind, Kind::Percent | Kind::Degrees | Kind::Number).then_some(i)
 }
 fn is_slider(id: &str) -> bool {
@@ -82,7 +87,7 @@ fn is_dial(id: &str) -> bool {
     id == "live.dial" || id.starts_with("desk.dial.")
 }
 /// The id that holds the focus for a thing: one of several choices is one stop.
-fn stop_of(id: &str) -> String {
+pub fn stop_of(id: &str) -> String {
     match setting_of(id) {
         Some((i, Some(_))) => format!("{}.{}", id.split('.').next().unwrap_or("s"), ALL[i].id()),
         _ => id.to_owned(),
@@ -146,7 +151,10 @@ fn round_dial(app: &App, hot: &Hot, at: (f32, f32)) -> Option<f32> {
 }
 
 pub fn press(app: &mut App, p: &mut Pointer) -> bool {
-    let Some(hot) = hit(app, p.at) else { return false };
+    let under = hit(app, p.at);
+    // a press outside the card puts it away, and does what it does
+    let put_away = things::is_open(app) && !on_card(app, p.at) && things::close(app);
+    let Some(hot) = under else { return put_away };
     let id = hot.id.clone();
     if let Some(role) = board::role_of(&id) {
         app.role = role;
@@ -157,7 +165,16 @@ pub fn press(app: &mut App, p: &mut Pointer) -> bool {
     if !id.starts_with("tune.") && !id.starts_with("over.") && !id.starts_with("scroll.") && !matches!(id.as_str(), "undo" | "redo" | "compare") {
         app.focus = stop_of(&id);
     }
-    if id == "compare" {
+    if id == "sun" {
+        app.pressed = Some(id);
+        app.begin();
+        shine(app, &hot, p.at);
+        p.drag = Some(Drag::Sun(hot));
+    } else if let Some((i, _)) = setting_of(&id).filter(|_| id.starts_with("h.")) {
+        app.pressed = Some(id);
+        app.begin();
+        p.drag = Some(Drag::Pull(i, p.at, app.value(i)));
+    } else if id == "compare" {
         app.compare = true;
         app.pressed = Some(id.clone());
         p.drag = Some(Drag::Press(id));
@@ -203,7 +220,7 @@ pub fn release(app: &mut App, p: &mut Pointer) -> bool {
             true
         }
         Some(drag) => {
-            if matches!(drag, Drag::Slide(..)) {
+            if matches!(drag, Drag::Slide(..) | Drag::Pull(..) | Drag::Sun(_)) {
                 app.end();
             }
             app.hover = hit(app, p.at).map(|h| h.id).filter(|i| interactive(i));
@@ -211,6 +228,36 @@ pub fn release(app: &mut App, p: &mut Pointer) -> bool {
         }
         None => false,
     }
+}
+
+/// The pointer is over the card (or there is none to be outside of).
+fn on_card(app: &App, at: (f32, f32)) -> bool {
+    app.hots.iter().filter(|h| h.id == "float.card").any(|h| meet(app, h, at).is_some_and(|m| h.rect.has(m.1)))
+}
+
+/// The light comes from where the sun is put.
+fn shine(app: &mut App, hot: &Hot, at: (f32, f32)) -> bool {
+    let Some((_, p)) = meet(app, hot, at) else { return false };
+    let (direction, height) = things::sun_at(hot.rect.centre(), hot.rect.w * 0.5 - 4.0, p);
+    let a = app.over(crate::sets::Over::LightDirection, direction);
+    app.over(crate::sets::Over::LightHeight, height) || a
+}
+
+/// A right click: the card of the thing there, or of the bare surface.
+pub fn context(app: &mut App, p: &mut Pointer) -> bool {
+    if app.view != View::Settings || p.drag.is_some() {
+        return false;
+    }
+    let under = hit(app, p.at).map(|h| h.id);
+    if things::is_open(app) && on_card(app, p.at) {
+        return false;
+    }
+    let thing = under.filter(|id| things::role_of(id).is_some() && id != "panel.settings" && id != "panel.samples");
+    if thing.is_none() && !app.ui.panel_away && p.at.0 >= panel::PANEL.x {
+        return false;
+    }
+    things::open(app, thing.as_deref(), p.at);
+    true
 }
 
 fn scroll_to(app: &mut App, hot: &Hot, at: (f32, f32)) -> bool {
@@ -225,10 +272,12 @@ fn scroll_to(app: &mut App, hot: &Hot, at: (f32, f32)) -> bool {
 pub fn set_way(app: &mut App, way: Way) {
     app.ui.way = way;
     app.ui.open.clear();
+    app.ui.shutting.clear();
     app.ui.scroll = 0;
 }
 
 fn open_path(app: &mut App, group: &str) {
+    app.ui.shutting.clear();
     if app.ui.way == Way::Unfold {
         for g in settings::path(group) {
             if !app.ui.open.contains(&g) {
@@ -242,6 +291,8 @@ fn open_path(app: &mut App, group: &str) {
 
 /// Closes a group and what is open in it.
 fn close(app: &mut App, group: &str) {
+    let going: Vec<_> = app.ui.open.iter().copied().filter(|g| settings::within(g, group)).collect();
+    app.ui.shutting.extend(going);
     app.ui.open.retain(|g| !settings::within(g, group));
     if app.ui.way == Way::Spill {
         app.ui.scroll = 0;
@@ -263,6 +314,10 @@ pub fn toggle_group(app: &mut App, group: &str) {
 
 /// A search result is chosen: the search closes, the groups that hold the setting open, and it has the focus.
 fn choose(app: &mut App, i: usize) {
+    if app.ui.panel_away {
+        things::lead_to(app, i);
+        return;
+    }
     let s = &ALL[i];
     let id = s.id();
     let on_face = app.ui.way != Way::Flat && settings::group(s.group).face.contains(&id.as_str());
@@ -314,7 +369,8 @@ fn panel_activate(app: &mut App, id: &str) -> bool {
             choose(app, i);
         } else if id.starts_with("back.") {
             app.put_back(i);
-            app.focus = app.focus.replace("back.", if searching_focus(app) { "r." } else { "s." });
+            let to = if searching_focus(app) { "r." } else if things::is_open(app) { "a." } else { "s." };
+            app.focus = app.focus.replace("back.", to);
         } else {
             match (ALL[i].kind, choice) {
                 (Kind::Switch(_) | Kind::Accent, Some(n)) => _ = app.set_value(i, n as f32),
@@ -326,6 +382,49 @@ fn panel_activate(app: &mut App, id: &str) -> bool {
         return true;
     }
     match id {
+        "panel" => {
+            app.ui.panel_away ^= true;
+            app.ui.query.clear();
+            app.ui.card = None;
+            app.focus = if app.ui.panel_away { "panel".into() } else { "look.0".into() };
+        }
+        "surface" => things::open(app, None, (300.0, 200.0)),
+        "cardx" => _ = things::close(app),
+        "more" => {
+            if let Some(c) = app.ui.card.as_mut() {
+                c.more ^= true;
+            }
+        }
+        "search.open" => {
+            app.ui.card = None;
+            app.focus = "search".into();
+        }
+        _ if id.starts_with("state.") => {
+            let n = tail.parse::<usize>().unwrap_or(0);
+            if let Some(c) = app.ui.card.as_mut() {
+                c.state = n.min(3);
+            }
+        }
+        _ if id.starts_with("goto.") => {
+            let group = settings::group(tail).id;
+            if app.ui.panel_away {
+                if let Some(i) = settings::own(group).next() {
+                    things::lead_to(app, i);
+                }
+            } else {
+                app.ui.query.clear();
+                app.ui.open.clear();
+                app.ui.scroll = 0;
+                if app.ui.way != Way::Flat {
+                    open_path(app, group);
+                }
+                if let Some(i) = settings::own(group).next() {
+                    let on_face = app.ui.way != Way::Flat && settings::group(group).face.contains(&ALL[i].id().as_str());
+                    app.focus = format!("{}.{}", if on_face { "f" } else { "s" }, ALL[i].id());
+                }
+                app.ui.reveal = true;
+            }
+        }
         "undo" => _ = app.undo(),
         "redo" => _ = app.redo(),
         "home" => _ = app.home(),
@@ -414,6 +513,16 @@ pub fn motion(app: &mut App, p: &mut Pointer, at: (f32, f32)) -> bool {
         Some(Drag::Slide(hot, grab)) => {
             let (hot, grab) = (hot.clone(), *grab);
             along(app, &hot, at, grab).is_some_and(|s| slide(app, &hot, s))
+        }
+        Some(Drag::Sun(hot)) => {
+            let hot = hot.clone();
+            shine(app, &hot, at)
+        }
+        Some(Drag::Pull(i, from, was)) => {
+            let (i, from, was) = (*i, *from, *was);
+            let Some(((dx, dy), per)) = things::pull(app, i) else { return false };
+            let by = (at.0 - from.0) * dx + (at.1 - from.1) * dy;
+            app.set_value(i, was + by * per)
         }
         Some(Drag::Scroll(hot)) => {
             let hot = hot.clone();
@@ -572,6 +681,10 @@ fn adjust(app: &mut App, by: i32, big: bool) -> bool {
 fn back_out(app: &mut App) {
     if app.ui.naming.is_some() {
         cancel_name(app);
+    } else if things::close(app) {
+    } else if app.ui.panel_away && (app.focus == "search" || !app.ui.query.is_empty()) {
+        app.ui.query.clear();
+        app.focus = "search.open".into();
     } else if app.focus == "search" || !app.ui.query.is_empty() {
         if app.focus != "search" {
             app.focus = "search".into();
@@ -704,6 +817,25 @@ fn settings_key(app: &mut App, p: &mut Pointer, k: &Press) -> bool {
     if app.focus == "search" || (app.focus == "pname" && app.ui.naming.is_some()) {
         return typed(app, k);
     }
+    if app.focus == "sun" {
+        let over = if matches!(k.named, Some(NamedKey::ArrowLeft | NamedKey::ArrowRight)) { "overall.light_direction" } else { "overall.light_height" };
+        let by = match k.named {
+            Some(NamedKey::ArrowLeft | NamedKey::ArrowDown) => -1,
+            Some(NamedKey::ArrowRight | NamedKey::ArrowUp) => 1,
+            _ => 0,
+        };
+        if by != 0 {
+            return settings::find(over).is_some_and(|i| app.step_value(i, if shift { 5 * by } else { by }));
+        }
+    }
+    // a handle takes all four arrows
+    if let Some((i, _)) = setting_of(&app.focus).filter(|_| app.focus.starts_with("h.")) {
+        match k.named {
+            Some(NamedKey::ArrowLeft | NamedKey::ArrowDown) => return app.step_value(i, if shift { -5 } else { -1 }),
+            Some(NamedKey::ArrowRight | NamedKey::ArrowUp) => return app.step_value(i, if shift { 5 } else { 1 }),
+            _ => {}
+        }
+    }
     // the desk's dials take all four arrows; on the panel up and down move and left and right adjust
     let on_desk = app.focus.starts_with("desk.") || app.focus.starts_with("live.");
     match k.named {
@@ -733,6 +865,7 @@ fn settings_key(app: &mut App, p: &mut Pointer, k: &Press) -> bool {
     let flip = |app: &mut App, id: &str| settings::find(id).is_some_and(|i| app.set_value(i, 1.0 - app.value(i).round()));
     match k.ch.as_str() {
         "/" => {
+            app.ui.card = None;
             app.focus = "search".into();
             app.ui.scroll = 0;
         }
@@ -742,6 +875,18 @@ fn settings_key(app: &mut App, p: &mut Pointer, k: &Press) -> bool {
             app.focus = format!("way.{}", (n + 1) % 4);
         }
         "c" => app.compare = true,
+        "p" => return panel_activate(app, "panel"),
+        "e" => {
+            if things::is_open(app) {
+                return things::close(app);
+            }
+            let thing = Some(app.focus.clone()).filter(|f| things::role_of(f).is_some());
+            let from = thing.as_ref().and_then(|t| app.hots.iter().find(|h| h.id == *t)).map_or((300.0, 300.0), |h| {
+                let (u, v) = h.rect.centre();
+                app.camera.project(h.surface.world([u, v, h.z]), app.win.0, app.win.1)
+            });
+            things::open(app, thing.as_deref(), from);
+        }
         "n" => return flip(app, "app.night"),
         "m" => return flip(app, "app.reduced"),
         "g" => return flip(app, "use.glass"),

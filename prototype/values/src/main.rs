@@ -17,6 +17,7 @@ mod scene;
 mod sets;
 mod settings;
 mod text;
+mod things;
 mod tuner;
 mod window;
 
@@ -33,6 +34,7 @@ pub struct Args {
 const USAGE: &str = "values-proto [--view settings|board|desk] [--presets DIR] [--set 1-4] [--night] [--accent NAME] [--reduced] [--no-glass] [--velvet]
     [--over NAME=V] [--num SECTION.KEY=V] [--win WxH] [--stats] [--bench]
     settings view: [--way flat|unfold|spill|tray] [--open GROUP,GROUP] [--search TEXT] [--focus ID] [--scroll N] [--compare] [--naming TEXT]
+        [--away] [--card ID|surface] [--state N] [--more] [--from X,Y] [--shutting GROUP] [--progress 0..1]
     board: [--no-tuner] [--role ROLE]
     offscreen: --shot FILE.png [--look X,Y,ZOOM] [--tilt DEG] [--hover ID] [--press ID] | --measure [--at] | --shimmer | --gpu
              | --accents | --where ID[@X] (repeatable)";
@@ -82,6 +84,34 @@ fn args() -> (Args, Rest, App) {
                 app.ui.naming = Some(app::Name { what: app::Naming::SaveAs, text: v(), marked: false });
                 app.focus = "pname".into();
             }
+            "--away" => app.ui.panel_away = true,
+            "--card" => {
+                let s = v();
+                let thing = if s == "surface" { None } else { Some(s.as_str()) };
+                things::open(&mut app, thing, (400.0, 620.0));
+            }
+            "--state" => {
+                let n = number(&v()) as usize;
+                if let Some(c) = app.ui.card.as_mut() {
+                    c.state = n;
+                }
+            }
+            "--more" => {
+                if let Some(c) = app.ui.card.as_mut() {
+                    c.more = true;
+                }
+            }
+            "--from" => {
+                let s = v();
+                let (x, y) = s.split_once(',').unwrap_or_else(|| usage());
+                if let Some(c) = app.ui.card.as_mut() {
+                    c.from = (number(x), number(y));
+                }
+            }
+            "--shutting" => {
+                app.ui.shutting = v().split(',').map(|g| settings::GROUPS.iter().find(|x| x.id == g).unwrap_or_else(|| usage()).id).collect();
+            }
+            "--progress" => app.ui.progress = Some(number(&v())),
             "--measure" => r.measure = true,
             "--shimmer" => r.shimmer = true,
             "--gpu" => r.gpu = true,

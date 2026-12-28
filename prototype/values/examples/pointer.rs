@@ -40,6 +40,10 @@ fn main() {
             Some("to") => pointer.motion_absolute(t, n(1) as u32, n(2) as u32, 1920, 1080),
             Some("down") => pointer.button(t, 0x110, wl_pointer::ButtonState::Pressed),
             Some("up") => pointer.button(t, 0x110, wl_pointer::ButtonState::Released),
+            Some("right") => {
+                pointer.button(t, 0x111, wl_pointer::ButtonState::Pressed);
+                pointer.button(t + 1, 0x111, wl_pointer::ButtonState::Released);
+            }
             Some("wheel") => pointer.axis_discrete(t, wl_pointer::Axis::VerticalScroll, 15.0 * n(1) as f64, n(1)),
             Some("sleep") => std::thread::sleep(Duration::from_millis(n(1) as u64)),
             _ => continue,

@@ -46,7 +46,8 @@ const KEYS: &str = "keys, settings view
   /  search    O  way of opening    Tab, up and down  move    left and right  adjust    Enter  choose
   Esc  close a level    Del  put back    PgUp PgDn  next group    Ctrl+Z  undo    Ctrl+Shift+Z  redo
   hold C  the preset without your changes    Ctrl+0  home    N night  A accent  M motion  G glass  V velvet
-  B  board and desk    F  full screen    Q  close";
+  B  board and desk    F  full screen    Q  close
+  right click or E  shape a thing (on the bare surface: what belongs to everything)    P  panel away";
 
 impl Page {
     fn redraw(&self) {
@@ -187,6 +188,7 @@ impl ApplicationHandler for Page {
             WindowEvent::CursorLeft { .. } => input::leave(&mut self.app, &mut self.pointer),
             WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left, .. } => input::press(&mut self.app, &mut self.pointer),
             WindowEvent::MouseInput { state: ElementState::Released, button: MouseButton::Left, .. } => input::release(&mut self.app, &mut self.pointer),
+            WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Right, .. } => input::context(&mut self.app, &mut self.pointer),
             WindowEvent::MouseWheel { delta, .. } => input::wheel(&mut self.app, &mut self.pointer, delta),
             _ => false,
         };
