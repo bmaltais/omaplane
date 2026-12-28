@@ -86,7 +86,9 @@ levels: soft only down to about half size.
 - Clipboard and drag and drop (the objects exist, nothing is offered), primary selection.
 - Set the pointer's picture (ignored), type through an input method, touch.
 - Scale other than 1 (no fractional scale), buffer transforms (ignored).
-- Ask who draws its title bar (no `xdg-decoration`: foot and GTK draw their own).
+- Make an app draw no title bar of its own: `xdg-decoration` answers server side, which a client may ignore
+  (Chromium with its own frame) or never ask (GTK 4; tried, see `../blood/NOTES.md`). Also not done:
+  `set_minimized`, the window menu, the `resizing` state while an app's `resize` is followed.
 - Have a popup kept on screen or moved (xdg-shell version 2; constraints ignored).
 - Get the user's keyboard layout: the host reads `XKB_DEFAULT_*`, not the compositor's keymap.
 - X11 apps.

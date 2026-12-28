@@ -30,6 +30,8 @@ Needs at `main`: `provide { std.os.Libc } { provide { launch.Posix } { .. } }` u
 | `l.find(text, most, now) -> Vec<Hit>` | each keystroke; `""` lists by use. `l.apps[hit.app]`: `name`, `app_name` (actions), `generic`, `comment` |
 | `l.icon(i, size, scale) -> str` | a PNG or SVG path, or `""` |
 | `l.start(i, text, now) -> Started` | Enter. `fails NotStarted { why }`; `forgotten` says why the history was not written |
+| `l.chose(id, text, counted, now) -> str` | what else was picked for the letters (`setting:...`, an open app); `counted`: a use of it |
+| `plain_key(names, generic, words)`, `fit` | to match what is no application the same way |
 | `l.reap() -> Vec<Ended>` | when a `Started.fd` polls readable (or any turn): no zombie, and the exit code |
 | `l.owner_of(pid) -> str` | a new window's client PID to the entry ID; `""`: compare `wm_class` |
 

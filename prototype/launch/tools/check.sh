@@ -14,18 +14,19 @@ unset DISPLAY WAYLAND_DISPLAY XAUTHORITY
 export TMPDIR=$PWD/build/tmp XDG_STATE_HOME=$PWD/build/state
 nice timeout 120 "$blood" build launch.cli.main -o build/launch >build/build.log 2>&1 || { cat build/build.log; exit 1; }
 own() { nice timeout 120 "$blood" test && nice timeout 60 "$blood" check && nice timeout 60 "$blood" lint; }
+declare -A job
 own >build/own.log 2>&1 &
-own=$!
+job[own]=$!
 timeout 60 python3 tools/start_check.py >build/start.log 2>&1 &
-starts=$!
+job[starts]=$!
 timeout 60 python3 tools/compare.py >build/compare.log 2>&1 &
-compare=$!
+job[compare]=$!
 timeout 60 python3 tools/searches.py >build/searches.log 2>&1 &
-searches=$!
+job[searches]=$!
 bad=0
 for part in own starts compare searches; do
   status=0
-  wait "${!part}" || status=$?
+  wait "${job[$part]}" || status=$?
   log=build/${part/starts/start}.log
   echo "== $part"
   cat "$log"

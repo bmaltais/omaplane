@@ -1,0 +1,465 @@
+/// The search's logic, between the front layer's field (front.blood) and the actions (doing.blood): what there
+/// is to find is gathered here, ordered by search.blood, and what is picked is done by an action.
+namespace desk.app
+
+/// The search's keys, said under the rows, by what the chosen one is.
+const KEYS_OPEN: str = "↑ ↓ or Tab choose      Enter go      Shift+Enter another copy      Esc close"
+const KEYS_APP: str = "↑ ↓ or Tab choose      Enter start      Esc close"
+const KEYS_TURN: str = "↑ ↓ or Tab choose      Enter turn      Ctrl+Z undo      Esc close"
+const KEYS_STEP: str = "↑ ↓ or Tab choose      ← → change      Ctrl+Z undo      Esc close"
+const KEYS_RUN: str = "↑ ↓ or Tab choose      Enter run      Esc close"
+
+struct Search {
+    /// The demonstration's made-up rows are shown: nothing is searched.
+    demo: bool = false
+    /// The apps' slabs, the one that had the keys last first.
+    used: Vec<u32> = []
+    /// What each row shown does, in the rows' order.
+    rows: Vec<desk.find.What> = []
+    /// Of each installed app, by desktop id, its icon file ("": none). Filled once: finding them reads folders.
+    icons: Map<str, str> = Map.new()
+    /// The programs that hand a window over (search.blood) and run already, not on the plane.
+    outside: Set<str> = Set.new()
+    /// The slabs there were when the rows were made: how many, and the number of the last made.
+    seen_count: u64 = 0
+    seen_last: u32 = 0
+    /// When the rows were last made for another text (std.perf, ns), until a picture showed them; and the time
+    /// the making took.
+    asked: u64 = 0
+    found_in: u64 = 0
+}
+
+/// Slab `id` has the keys now.
+fn Search.use_app(mut s: Search, id: u32) {
+    let used: Vec<u32> = [id]
+    for other in s.used { if other != id { used.push(other) } }
+    s.used = used
+}
+
+/// An open app as the search knows it: its slab, the installed app it is, if it is one, and what its slab says
+/// while it has no window ("" when it has).
+struct OpenApp { id: u32, entry: Option<u64>, title: str, app_id: str, state: str }
+
+fn Page.open_apps(p: Page) -> Vec<OpenApp> {
+    let out: Vec<OpenApp> = []
+    let list = p.list()
+    for i in 0..p.plane.slabs.len() {
+        let app_id: str = list.apps[i].app_id.clone()
+        out.push(OpenApp { id: p.plane.slabs[i].id, entry: p.entry_of(p.plane.slabs[i].start, app_id), title: list.apps[i].title.clone(), app_id, state: said(p.plane.slabs[i].phase) })
+    }
+    out
+}
+
+/// The installed app a window is: the one it was started as, else the one its app id names.
+fn Page.entry_of(p: Page, start: i32, app_id: str) -> Option<u64> {
+    if p.plane.launchers.is_empty() { return .None }
+    if p.plane.start_index(start) is .Some(s) {
+        let id: str = p.plane.starts[s].id.clone()
+        if !id.is_empty() && p.plane.launchers[0].place(id) is .Some(i) { return .Some(i) }
+    }
+    if app_id.is_empty() { return .None }
+    if p.plane.launchers[0].place(app_id) is .Some(i) { return .Some(i) }
+    for i in 0..p.plane.launchers[0].apps.len() {
+        if p.plane.launchers[0].apps[i].wm_class == app_id { return .Some(i) }
+    }
+    .None
+}
+
+/// Finds the icons of the installed apps that have none found yet.
+fn Page.find_icons(mut p: Page) needs { std.sys.Fs } {
+    if p.plane.launchers.is_empty() { return }
+    for i in 0..p.plane.launchers[0].apps.len() {
+        let id: str = p.plane.launchers[0].apps[i].id.clone()
+        if p.search.icons.contains_str(id) { continue }
+        let path = p.plane.launchers[0].icon(i, desk.ffi.ICON_PX.to_u64(), 1)
+        p.search.icons.insert(id, path)
+    }
+}
+
+/// Which of the programs that hand windows over run already and were not started by us.
+fn Page.look_outside(mut p: Page) needs { std.sys.Fs, launch.Posix } {
+    p.search.outside = Set.new()
+    let wanted = desk.find.single_names()
+    let entries = std.sys.Fs.list("/proc") catch { std.sys.IoError { .. } => { return } }
+    for e in entries {
+        let pid = std.num.parse_u64(e.name) catch { std.Malformed { .. } | std.Overflow => { continue } }
+        let comm: str = std.sys.Fs.read_text("/proc/${e.name}/comm") catch { std.sys.IoError { .. } | std.Malformed { .. } => { continue } }
+        let name: str = comm.trim().clone()
+        if !wanted.contains(name) || pid > 2147483647u64 { continue }
+        let ours = false
+        for group in p.plane.groups { if launch.of_start(pid.to_i32(), group) { ours = true } }
+        if !ours { p.search.outside.insert(name) }
+    }
+}
+
+/// The search has just come: the apps as installed and running now, and its first rows.
+fn Page.search_fill(mut p: Page) needs { std.sys.Fs, launch.Posix } {
+    if !p.plane.launchers.is_empty() {
+        let _ = p.plane.launchers[0].refresh()
+        p.find_icons()
+        p.look_outside()
+    }
+    p.search_rows(.None)
+}
+
+/// A setting's name as the search shows it: with its group where others are called the same.
+fn Page.setting_name(p: Page, i: u64) -> str {
+    let name: str = p.settings.table.rows[i].name.clone()
+    for k in 0..p.settings.table.rows.len() {
+        if k != i && p.settings.table.rows[k].name == name {
+            let group: str = p.settings.table.rows[i].group.clone()
+            return "${desk.settings.GROUPS[desk.settings.group_at(group)].name}: $name"
+        }
+    }
+    name
+}
+
+/// Makes the rows for the field's text. `keep`: the row that stays chosen (after a change of a setting); else
+/// the first one is.
+fn Page.search_rows(mut p: Page, keep: Option<desk.find.What>) {
+    let t0 = std.perf.now_ns()
+    let query: str = p.v.front.query.text.clone()
+    let asked = launch.query_words(query)
+    let empty = asked.is_empty()
+    let found: Vec<desk.find.Found> = []
+
+    let open = p.open_apps()
+    for a in 0..open.len() {
+        let slab = open[a].id
+        let what = desk.find.What.Open(slab)
+        // used ones by when; then the rest, the newest first
+        let recent: u64 = p.search.used.len() + (p.plane.last_id - slab).to_u64()
+        for k in 0..p.search.used.len() { if p.search.used[k] == slab { recent = k } }
+        let title: str = open[a].title.clone()
+        let app_id: str = open[a].app_id.clone()
+        let own = launch.plain_key([title.clone(), app_id.clone()], "", "")
+        let class = desk.find.class_of(asked, own, what)
+        let name: str = if !title.is_empty() { title } else if !app_id.is_empty() { app_id } else { slab_name(slab) }
+        let id: str = ""
+        if open[a].entry is .Some(i) {
+            name = p.plane.launchers[0].apps[i].name.clone()
+            id = p.plane.launchers[0].apps[i].id.clone()
+            class = std.num.max(class, desk.find.class_of(asked, p.plane.launchers[0].keys[i], what))
+        }
+        found.push(desk.find.Found { what, id, name, class, recent })
+    }
+
+    if !p.plane.launchers.is_empty() {
+        for i in 0..p.plane.launchers[0].apps.len() {
+            // an app's own actions ("New window") only when asked for
+            if empty && !p.plane.launchers[0].apps[i].app_name.is_empty() { continue }
+            let what = desk.find.What.App(i)
+            found.push(desk.find.Found {
+                what, id: p.plane.launchers[0].apps[i].id.clone(), name: p.plane.launchers[0].apps[i].name.clone()
+                class: desk.find.class_of(asked, p.plane.launchers[0].keys[i], what), own_id: p.plane.launchers[0].keys[i].own_id
+            })
+        }
+    }
+
+    let shelf = p.settings.shelf()
+    if !empty {
+        for i in 0..p.settings.table.rows.len() {
+            let what = desk.find.What.Setting(i)
+            let name = p.setting_name(i)
+            let group: str = p.settings.table.rows[i].group.clone()
+            let key = launch.plain_key([name.clone(), p.settings.table.rows[i].name.clone()], desk.settings.path_name(group), p.settings.table.rows[i].words)
+            found.push(desk.find.Found { what, id: "setting:${p.settings.table.rows[i].id}", name, class: desk.find.class_of(asked, key, what) })
+        }
+        for i in 0..p.actions.len() {
+            if p.actions[i].title.is_empty() { continue }
+            let verb = p.actions[i].verb
+            let title: str = p.actions[i].title.clone()
+            let words = "${p.actions[i].words} ${p.actions[i].name.replace(".", " ")}"
+            if verb == .Look {
+                // one row for each look on the shelf
+                for k in 0..shelf.len() {
+                    let what = desk.find.What.Look(k)
+                    let name = "$title: ${shelf[k].name}"
+                    let key = launch.plain_key([name.clone(), shelf[k].name.clone()], p.actions[i].what, words)
+                    found.push(desk.find.Found { what, id: "look:${shelf[k].name}", name, class: desk.find.class_of(asked, key, what) })
+                }
+            } else {
+                let what = desk.find.What.Action(i)
+                let key = launch.plain_key([title.clone()], p.actions[i].what, words)
+                found.push(desk.find.Found { what, id: "action:${p.actions[i].name}", name: title, class: desk.find.class_of(asked, key, what) })
+            }
+        }
+    }
+
+    let order: Vec<u64> = if p.plane.launchers.is_empty() {
+        desk.find.order(found, empty, p.v.front.back, launch.History.new(), "", 0)
+    } else {
+        let picked = p.plane.launchers[0].history.picked(launch.query_text(query))
+        desk.find.order(found, empty, p.v.front.back, p.plane.launchers[0].history, picked, p.plane.now())
+    }
+
+    let entries: Vec<desk.scene.Entry> = []
+    let rows: Vec<desk.find.What> = []
+    let chosen: u64 = 0
+    for at in order {
+        let what = found[at].what
+        let name: str = found[at].name.clone()
+        if keep == .Some(what) { chosen = rows.len() }
+        entries.push(p.entry_row(what, name, open))
+        rows.push(what)
+    }
+    p.search.rows = rows
+    p.search.seen_count = p.plane.slabs.len()
+    p.search.seen_last = p.plane.last_id
+    if keep.is_none() {
+        p.v.front.set_results(move entries)
+    } else {
+        p.v.front.renew_results(move entries, chosen)
+    }
+    p.search.found_in = std.perf.now_ns() - t0
+}
+
+/// The installed app's icon file.
+fn Page.icon_of(p: Page, i: u64) -> str {
+    let id: str = p.plane.launchers[0].apps[i].id.clone()
+    p.search.icons.lookup(id) ?? ""
+}
+
+/// The row of `what`: what it is, and plainly what Enter does.
+fn Page.entry_row(p: Page, what: desk.find.What, name: str, open: [OpenApp]) -> desk.scene.Entry {
+    let second: str = ""
+    let hint: str = ""
+    let icon: str = ""
+    let foot: str = ""
+    let steps = false
+    match what {
+        .Open(slab) => {
+            hint = "Go to"
+            foot = KEYS_OPEN
+            second = "open"
+            for a in open {
+                if a.id != slab { continue }
+                if !a.state.is_empty() { second = a.state.clone() } else if !a.title.is_empty() && a.title != name { second = "open · ${a.title}" }
+                if a.entry is .Some(i) { icon = p.icon_of(i) }
+            }
+        }
+        .App(i) => {
+            hint = "Start"
+            foot = KEYS_APP
+            icon = p.icon_of(i)
+            let generic: str = p.plane.launchers[0].apps[i].generic.clone()
+            let comment: str = p.plane.launchers[0].apps[i].comment.clone()
+            let of: str = p.plane.launchers[0].apps[i].app_name.clone()
+            second = if !of.is_empty() { of } else if !generic.is_empty() { generic } else { comment }
+            // of two with one name, the ID tells them apart
+            for k in 0..p.plane.launchers[0].apps.len() {
+                if k != i && p.plane.launchers[0].apps[k].name == name { second = p.plane.launchers[0].apps[i].id.clone() }
+            }
+            if p.plane.launchers[0].apps[i].terminal { second = if second.is_empty() { "in a terminal" } else { "$second · in a terminal" } }
+            if desk.find.runs_outside(launch.command_of(p.plane.launchers[0].apps[i].exec), p.search.outside) {
+                // an app's own action ("New window") keeps saying whose it is
+                second = if of.is_empty() { "Runs outside already: opens there" } else { "$of · runs outside already: opens there" }
+            }
+        }
+        .Setting(i) => {
+            let group: str = p.settings.table.rows[i].group.clone()
+            second = desk.settings.path_name(group)
+            let v = p.settings.value(i)
+            hint = p.settings.table.rows[i].shown(v)
+            let kind = p.settings.table.rows[i].kind
+            // on and off are turned; anything with more values is moved along
+            steps = kind != .Switch && p.settings.table.rows[i].range.hi - p.settings.table.rows[i].range.lo > 1.0
+            foot = if steps { KEYS_STEP } else { KEYS_TURN }
+        }
+        .Action(i) => {
+            hint = "Run"
+            foot = KEYS_RUN
+            second = p.actions[i].what.clone()
+        }
+        .Look(k) => {
+            hint = "Run"
+            foot = KEYS_RUN
+            let shelf = p.settings.shelf()
+            second = if k < shelf.len() && shelf[k].name == p.named { "the look in use" } else { "Picks this look" }
+        }
+    }
+    desk.scene.Entry { name: name.clone(), second, hint, icon, foot, steps }
+}
+
+/// Seconds since 1970, for what is remembered of use.
+fn Plane.now(pl: Plane) -> u64 { pl.epoch + (std.perf.now_ns() - pl.born) / 1000000000 }
+
+/// Remembers that `id` was picked for the field's text; `counted`: and was used once more.
+fn Page.picked(mut p: Page, id: str, counted: bool) needs { std.os.Libc, std.sys.Stdio } {
+    if p.plane.launchers.is_empty() || id.is_empty() { return }
+    let now = p.plane.now()
+    let why = p.plane.launchers[0].chose(id, p.v.front.query.text, counted, now)
+    if !why.is_empty() { std.sys.Stdio.eprintln("desk: the search's history is not kept: $why") }
+}
+
+/// Whether slab `i` is wholly seen as the view is going to be.
+fn Page.in_view(p: Page, i: u64) -> bool {
+    if p.v.board { return false }
+    let s = p.plane.slabs[i]
+    let w = p.v.w.to_f32()
+    let h = p.v.h.to_f32()
+    let xs: [f32; 2] = [s.x.to_f32(), (s.x + s.w).to_f32()]
+    let ys: [f32; 2] = [s.y.to_f32(), (s.y + s.h).to_f32()]
+    for x in xs {
+        for y in ys {
+            let at = desk.geom.project([x, y, 0.0], w, h, p.v.camera.to)
+            if at.0 < 0.0 || at.0 > w || at.1 < 0.0 || at.1 > h { return false }
+        }
+    }
+    true
+}
+
+/// The search goes and the keys do not return to who had them: they are for what was picked.
+fn Page.search_leave(mut p: Page) needs { host.wire.Wire, host.wire.Server } {
+    p.v.front.back = 0
+    p.search_hide()
+}
+
+/// Starts an installed app: its slab is there at once and has the keys, and the view flies to it only if it is
+/// out of sight. When it cannot be started the search stays and says why.
+fn Page.search_start(mut p: Page, i: u64) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc, std.sys.Stdio } {
+    let id: str = p.plane.launchers[0].apps[i].id.clone()
+    let answer = p.act(desk.act.call("app.start").word("what", id))
+    if !answer.done {
+        p.v.front.say(answer.why)
+        return
+    }
+    // the start itself is counted by the launcher
+    p.picked(id, false)
+    p.search_leave()
+    let name: str = answer.name.clone()
+    let out_of_sight = p.find_app(name) is .Some(at) && !p.in_view(at)
+    p.do_(desk.act.call(if out_of_sight { "app.go" } else { "keys.give" }).word("app", name))
+}
+
+/// The row at `at` was taken, by Enter or a click; `again`: with Shift, another copy of an open app.
+fn Page.search_take(mut p: Page, at: u64, again: bool) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc, std.sys.Stdio } {
+    if at >= p.search.rows.len() { return }
+    let what = p.search.rows[at]
+    match what {
+        .Open(slab) => {
+            let entry: Option<u64> = .None
+            for a in p.open_apps() {
+                if a.id == slab { entry = a.entry }
+            }
+            if again {
+                match entry {
+                    .Some(i) => p.search_start(i)
+                    .None => p.v.front.say("No installed app starts another of this one")
+                }
+                return
+            }
+            if entry is .Some(i) {
+                let id: str = p.plane.launchers[0].apps[i].id.clone()
+                p.picked(id, false)
+            }
+            p.search_leave()
+            p.do_(desk.act.call("app.go").word("app", slab_name(slab)))
+        }
+        .App(i) => p.search_start(i)
+        .Setting(i) => {
+            let id: str = p.settings.table.rows[i].id.clone()
+            let kind = p.settings.table.rows[i].kind
+            // a number is changed by Left and Right
+            if kind == .Percent || kind == .Degrees || kind == .Number { return }
+            let r = p.settings.table.rows[i].range
+            let next = p.settings.value(i) + 1.0
+            let answer = p.act(desk.act.call("setting.set").word("id", id).num("value", if next > r.hi { r.lo } else { next }))
+            p.picked("setting:$id", true)
+            p.search_rows(.Some(what))
+            if !answer.done { p.v.front.say(answer.why) }
+        }
+        .Look(k) => {
+            let shelf = p.settings.shelf()
+            if k >= shelf.len() { return }
+            let name: str = shelf[k].name.clone()
+            let answer = p.act(desk.act.call("look").word("which", name))
+            p.picked("look:$name", true)
+            // looks are tried one after another
+            p.search_rows(.Some(what))
+            if !answer.done { p.v.front.say(answer.why) }
+        }
+        .Action(i) => {
+            let name: str = p.actions[i].name.clone()
+            p.picked("action:$name", true)
+            if name == "undo" || name == "redo" {
+                let answer = p.act(desk.act.call(name))
+                p.search_rows(.Some(what))
+                if !answer.done { p.v.front.say(answer.why) }
+                return
+            }
+            // "this app" is the one that had the keys before the search came
+            let back = p.v.front.back
+            let call = desk.act.call(name)
+            if name == "app.close" && p.plane.slab_index(back).is_some() { call = call.word("app", slab_name(back)) }
+            p.search_hide()
+            p.do_(call)
+        }
+    }
+}
+
+/// Left or Right on a setting with more than two values.
+fn Page.search_step(mut p: Page, at: u64, by: i32) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc, std.sys.Stdio } {
+    if at >= p.search.rows.len() { return }
+    let what = p.search.rows[at]
+    let .Setting(i) = what else { return }
+    let id: str = p.settings.table.rows[i].id.clone()
+    let answer = p.act(desk.act.call("setting.step").word("id", id).num("by", by.to_f32()))
+    p.picked("setting:$id", false)
+    p.search_rows(.Some(what))
+    if !answer.done { p.v.front.say(answer.why) }
+}
+
+/// What the events of one turn left to do with the search.
+fn Page.front_done(mut p: Page) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc, std.sys.Stdio } fails { std.sys.IoError } {
+    let ask = p.v.front.take_ask()
+    if ask is .Some(.Toggle) { p.do_(desk.act.call("search")) }
+    if p.search.demo {
+        // the demonstration only says what was taken
+        let _ = p.v.front.take_query()
+        if ask is .Some(.Take(i, _)) {
+            let name: str = p.v.front.entries[i].name.clone()
+            std.sys.Stdio.write_out("front: activated $i $name\n")?
+            p.search_hide()
+        }
+        return
+    }
+    if !p.v.front.shown { return }
+    let typed = p.v.front.take_query()
+    if p.v.front.take_opened() {
+        p.search.asked = std.perf.now_ns()
+        p.search_fill()
+    } else if typed.is_some() {
+        p.search.asked = std.perf.now_ns()
+        p.search_rows(.None)
+    } else if p.search.seen_count != p.plane.slabs.len() || p.search.seen_last != p.plane.last_id {
+        // an app came or went meanwhile
+        let keep: Option<desk.find.What> = if p.v.front.chosen < p.search.rows.len() { .Some(p.search.rows[p.v.front.chosen]) } else { .None }
+        p.search_rows(keep)
+    }
+    match ask {
+        .Some(.Take(at, again)) => p.search_take(at, again)
+        .Some(.Step(at, by)) => p.search_step(at, by)
+        .Some(.Undo(again)) => {
+            let what: Option<desk.find.What> = if p.v.front.chosen < p.search.rows.len() { .Some(p.search.rows[p.v.front.chosen]) } else { .None }
+            let answer = p.act(desk.act.call(if again { "redo" } else { "undo" }))
+            p.search_rows(what)
+            if !answer.done { p.v.front.say(answer.why) }
+        }
+        _ => {}
+    }
+}
+
+/// The search's rows on one line, for the checks: the chosen one, then the first six.
+fn Page.search_line(p: Page) -> str {
+    if !p.v.front.shown || p.search.demo { return "" }
+    let out = "${p.v.front.entries.len()} rows"
+    let at = p.v.front.chosen
+    if at < p.v.front.entries.len() { out.push(", chosen $at [${p.v.front.entries[at].name}] ${p.v.front.entries[at].hint}") }
+    if !p.v.front.note.is_empty() { out.push(", says ${p.v.front.note}") }
+    for i in 0..std.num.min(p.v.front.entries.len(), 6u64) {
+        out.push(" | ${p.v.front.entries[i].name} (${p.v.front.entries[i].hint})")
+        if p.v.front.entries[i].second.contains("uns outside already") { out.push(" outside") }
+    }
+    out
+}

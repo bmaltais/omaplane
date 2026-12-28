@@ -1,0 +1,144 @@
+/// The order of what the search finds, with made-up apps.
+namespace desk.find
+
+fn app(id: str, name: str, generic: str, keywords: Vec<str>) -> launch.App {
+    launch.App {
+        id: "$id.desktop", name: name.clone(), plain_name: "", app_name: "", generic: generic.clone(), comment: "", keywords: keywords.clone()
+        icon: "", exec: launch.Exec { args: [], bad: "" }, dir: "", terminal: false, wm_class: "", file: ""
+    }
+}
+
+fn shelf() -> Vec<launch.App> {
+    [
+        app("made-files", "Files", "File Manager", ["folder", "explorer"])
+        app("made-firefly", "Firefly Notes", "Text Editor", [])
+        app("made-web", "Web Surfer", "Web Browser", ["internet", "firewall"])
+        app("made-sheet", "Sheets", "Spreadsheet", ["profile"])
+        app("made-night", "Nightfall", "Sky Viewer", [])
+    ]
+}
+
+/// The names in order for `query`: the made-up apps, the open ones given (by place in the shelf, last used
+/// first) and a setting.
+fn search(query: str, open: [u64], history: launch.History, current: u32) -> Vec<str> {
+    let apps = shelf()
+    let asked = launch.query_words(query)
+    let found: Vec<Found> = []
+    for r in 0..open.len() {
+        let a = open[r]
+        let key = launch.key_of(apps[a])
+        let what = What.Open((a + 1).to_u32())
+        found.push(Found { what, id: apps[a].id.clone(), name: "${apps[a].name} (open)", class: class_of(asked, key, what), recent: r })
+    }
+    for i in 0..apps.len() {
+        let key = launch.key_of(apps[i])
+        found.push(Found { what: .App(i), id: apps[i].id.clone(), name: apps[i].name.clone(), class: class_of(asked, key, .App(i)) })
+    }
+    let night = launch.plain_key(["Day or night"], "Colour", "dark light mode theme black white")
+    found.push(Found { what: .Setting(0), id: "setting:app.night", name: "Day or night", class: class_of(asked, night, .Setting(0)) })
+    let out: Vec<str> = []
+    for at in order(found, asked.is_empty(), current, history, history.picked(launch.query_text(query)), 1000000) {
+        out.push(found[at].name.clone())
+    }
+    out
+}
+
+test "the start of a word goes before the middle, the name before keywords" {
+    let got = search("fi", [], launch.History.new(), 0)
+    assert got[0] == "Files"
+    assert got[1] == "Firefly Notes"
+    // a keyword's start (firewall) comes before the middle of a name (profile is a keyword too)
+    assert got[2] == "Web Surfer"
+}
+
+test "a slip of one letter still finds" {
+    let got = search("fiels", [], launch.History.new(), 0)
+    assert got.len() >= 1 && got[0] == "Files"
+    assert search("shets", [], launch.History.new(), 0)[0] == "Sheets"
+}
+
+test "an open app stands before starting it again" {
+    let h = launch.History.new()
+    h.record("made-files.desktop", "fil", 999000)
+    // even when its entry was what was picked for these letters
+    let got = search("fil", [0], h, 0)
+    assert got[0] == "Files (open)"
+    assert got[1] == "Files"
+    assert search("fi", [1], launch.History.new(), 0)[0] == "Firefly Notes (open)"
+}
+
+test "what is used is lifted, but never past a much better fit" {
+    let h = launch.History.new()
+    for i in 0..30u64 { h.record("made-firefly.desktop", "", 999000 + i) }
+    assert search("fi", [], h, 0)[0] == "Firefly Notes"
+    let h = launch.History.new()
+    for i in 0..30u64 { h.record("made-web.desktop", "", 999000 + i) }
+    // only a keyword of Web Surfer starts so
+    assert search("fi", [], h, 0)[0] == "Files"
+}
+
+test "what was picked for the same letters goes first" {
+    let h = launch.History.new()
+    h.choose("n", "setting:app.night")
+    assert search("n", [], h, 0)[0] == "Day or night"
+    assert search("ni", [], h, 0)[0] == "Nightfall"
+}
+
+test "one letter finds settings only by their names" {
+    let got = search("b", [], launch.History.new(), 0)
+    // "black" is a word of the setting, "Web Browser" of an app
+    assert !got.contains("Day or night")
+    assert got.contains("Web Surfer")
+    assert search("dark", [], launch.History.new(), 0)[0] == "Day or night"
+}
+
+test "nothing typed: the open apps by last use without the one in use on top, then the most used" {
+    let h = launch.History.new()
+    h.record("made-night.desktop", "", 999000)
+    h.record("made-night.desktop", "", 999001)
+    h.record("made-sheet.desktop", "", 999002)
+    // open: web (used last, and in use), then files, then firefly
+    let got = search("", [2, 0, 1], h, 3)
+    assert got[0] == "Files (open)"
+    assert got[1] == "Firefly Notes (open)"
+    assert got[2] == "Web Surfer (open)"
+    assert got[3] == "Nightfall"
+    assert got[4] == "Sheets"
+    assert got[5] == "Files"
+    assert !got.contains("Day or night")
+    // with no app in use, the last used is first
+    assert search("", [2, 0], h, 0)[0] == "Web Surfer (open)"
+}
+
+test "of two open apps that fit alike, the one used last comes first, unless it is the one in use" {
+    let h = launch.History.new()
+    // web (slab 3) was used last, then files (slab 1)
+    assert search("w", [2, 3], h, 0)[0] == "Web Surfer (open)"
+    let found: Vec<Found> = [
+        Found { what: .Open(1), id: "a.desktop", name: "Term", class: 90, recent: 1 }
+        Found { what: .Open(2), id: "a.desktop", name: "Term", class: 90, recent: 0 }
+    ]
+    let got = order(found, false, 0, h, "", 0)
+    assert got[0] == 1 && got[1] == 0
+    let got = order(found, false, 2, h, "", 0)
+    assert got[0] == 0 && got[1] == 1
+}
+
+test "the order does not depend on the order things were found in" {
+    let h = launch.History.new()
+    let a: Vec<Found> = [
+        Found { what: .App(0), id: "b.desktop", name: "Same", class: 90 }
+        Found { what: .App(1), id: "a.desktop", name: "Same", class: 90 }
+    ]
+    let got = order(a, false, 0, h, "", 0)
+    assert got[0] == 1 && got[1] == 0
+}
+
+test "a program that runs already hands its window over" {
+    let running: Set<str> = Set.new()
+    running.insert("chrome")
+    assert runs_outside("google-chrome-stable", running)
+    assert runs_outside("omarchy-launch-webapp", running)
+    assert !runs_outside("chromium", running)
+    assert !runs_outside("foot", running)
+}

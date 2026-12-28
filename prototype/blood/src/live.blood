@@ -57,7 +57,21 @@ fn Page.event(mut p: Page, win: u64, ev: desk.ffi.Event) needs { desk.ffi.Win, h
     }
 }
 
-fn live(mut p: Page, o: Opts) needs { std.sys.Env, desk.ffi.Shows, desk.ffi.Imports, desk.ffi.Proc, host.wire.Wire, host.wire.Server, desk.ffi.Gpu, desk.ffi.Win, desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, std.Unsafe, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.os.Libc, launch.Posix } fails { std.sys.IoError } {
+/// The loop, with the thread that loads the front layer's icons beside it.
+fn live_front(mut p: Page, o: Opts) needs { std.tasks.Tasks, std.sys.Env, desk.ffi.Front, desk.ffi.Svg, desk.ffi.Shows, desk.ffi.Imports, desk.ffi.Proc, host.wire.Wire, host.wire.Server, desk.ffi.Gpu, desk.ffi.Win, desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, std.Unsafe, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.os.Libc, launch.Posix } {
+    let jobs: std.sync.Channel<str> = std.sync.Channel.new(0)
+    let done: std.sync.Channel<Loaded> = std.sync.Channel.new(0)
+    scope {
+        let loader = fork { load_icons(jobs, done) }
+        try { live(mut p, o, jobs, done)? } catch { std.sys.IoError { .. } => { std.sys.Stdio.eprintln("desk: the window's loop ended on an input or output error") } }
+        std.sync.Channel.close(jobs)
+        loader.join_ok()
+    }
+    std.sync.Channel.release(move jobs)
+    std.sync.Channel.release(move done)
+}
+
+fn live(mut p: Page, o: Opts, jobs: std.sync.Channel<str>, done: std.sync.Channel<Loaded>) needs { std.sys.Env, desk.ffi.Front, desk.ffi.Shows, desk.ffi.Imports, desk.ffi.Proc, host.wire.Wire, host.wire.Server, desk.ffi.Gpu, desk.ffi.Win, desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, std.Unsafe, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.os.Libc, launch.Posix } fails { std.sys.IoError } {
     let win = desk.ffi.Win.open(p.v.w, p.v.h)
     if win == 0 {
         std.sys.Stdio.eprintln("no Wayland compositor")
@@ -69,6 +83,8 @@ fn live(mut p: Page, o: Opts) needs { std.sys.Env, desk.ffi.Shows, desk.ffi.Impo
     if p.plane.open() {
         if p.plane.apps is .Some(apps) { desk.ffi.Win.watch(win, apps.fd()) }
         p.plane.equip()
+        // the icons' files are found now, so that the first search does not wait for it
+        p.find_icons()
     }
     if o.app_wait != 0 { p.plane.wait_ns = o.app_wait * 1000000000 }
     let started = false
@@ -76,6 +92,8 @@ fn live(mut p: Page, o: Opts) needs { std.sys.Env, desk.ffi.Shows, desk.ffi.Impo
     // what the program holds differs from what was drawn last (--stats says what, for the checks)
     let said: str = ""
     let said_apps: str = ""
+    let said_front: str = ""
+    let said_search: str = ""
     let said_list: str = ""
     let fullscreen = true
     let dirty = false
@@ -92,7 +110,10 @@ fn live(mut p: Page, o: Opts) needs { std.sys.Env, desk.ffi.Shows, desk.ffi.Impo
     while true {
         if tick == 0 { tick = p.plane.due() }
         let next = if meters == 0 || (tick != 0 && tick < meters) { tick } else { meters }
-        desk.ffi.Win.next(win, wait_ms(next), mut ev)
+        // while icons are being loaded the loop comes round soon to take them
+        let ms = wait_ms(next)
+        let ms = if p.v.front.icons.waiting == 0 { ms } else if ms < 0 { ICON_WAIT } else { std.num.min(ms, ICON_WAIT) }
+        desk.ffi.Win.next(win, ms, mut ev)
         if tick != 0 && std.perf.now_ns() >= tick {
             tick = 0
             p.tick_apps()
@@ -111,6 +132,7 @@ fn live(mut p: Page, o: Opts) needs { std.sys.Env, desk.ffi.Shows, desk.ffi.Impo
         } else if kind == desk.ffi.SIZE {
             p.resized(ev.x.to_u32(), ev.y.to_u32())
             p.v.parts_old = true
+            p.v.front.old = true
             if g == 0 {
                 g = desk.ffi.Gpu.open(desk.ffi.Win.display(win), desk.ffi.Win.surface(win), p.v.w, p.v.h, 0)
                 if g == 0 {
@@ -129,7 +151,8 @@ fn live(mut p: Page, o: Opts) needs { std.sys.Env, desk.ffi.Shows, desk.ffi.Impo
             waiting = false
         } else {
             let t0 = std.perf.now_ns()
-            p.event(win, ev)
+            if !p.front_event(ev) { p.event(win, ev) }
+            p.front_done()?
             if kind == desk.ffi.WATCHED { spent += std.perf.now_ns() - t0 }
             if p.quit { break }
         }
@@ -143,6 +166,7 @@ fn live(mut p: Page, o: Opts) needs { std.sys.Env, desk.ffi.Shows, desk.ffi.Impo
             p.sync_apps(g)
             spent += std.perf.now_ns() - t0
         }
+        p.v.front.icons.pump(jobs, done)
         if p.changed(was, seat) || p.stale() || p.apps_old { dirty = true }
         // the desk's meters move only while it plays
         if p.v.board || p.plane.model.v[desk.scene.PLAYING.to_u64()] == 0.0 {
@@ -166,6 +190,16 @@ fn live(mut p: Page, o: Opts) needs { std.sys.Env, desk.ffi.Shows, desk.ffi.Impo
                         said = now_said
                         std.sys.Stdio.write_out("state: $said\n")?
                     }
+                    let now_front = p.front_line()
+                    if now_front != said_front {
+                        said_front = now_front
+                        std.sys.Stdio.write_out("front: $said_front\n")?
+                    }
+                    let now_search = p.search_line()
+                    if now_search != said_search {
+                        said_search = now_search
+                        std.sys.Stdio.write_out("search: $said_search\n")?
+                    }
                     let now_apps = p.apps_line()
                     if now_apps != said_apps {
                         said_apps = now_apps
@@ -186,6 +220,11 @@ fn live(mut p: Page, o: Opts) needs { std.sys.Env, desk.ffi.Shows, desk.ffi.Impo
                     spent = 0
                     p.plane.sent = 0
                 }
+                if times && p.search.asked != 0 {
+                    let all = (std.perf.now_ns() - p.search.asked) / 1000
+                    std.sys.Stdio.write_out("search: ${p.v.front.entries.len()} rows for [${p.v.front.query.text}], found in ${p.search.found_in / 1000} us, on screen's way after $all us\n")?
+                }
+                p.search.asked = 0
                 // while something moves the next picture is due, built anew; else nothing more is drawn
                 dirty = p.moving()
                 if p.anim.moving() { p.solid_old = true }
@@ -199,6 +238,7 @@ fn live(mut p: Page, o: Opts) needs { std.sys.Env, desk.ffi.Shows, desk.ffi.Impo
                     started = true
                     if p.plane.apps.is_some() && stats { std.sys.Stdio.write_out("socket ${p.plane.socket}\n")? }
                     for line in o.todo { p.run_line(line, stats) }
+                    p.front_done()?
                     // what they changed is drawn next
                     if p.stale() || p.apps_old { dirty = true }
                 }
@@ -210,7 +250,9 @@ fn live(mut p: Page, o: Opts) needs { std.sys.Env, desk.ffi.Shows, desk.ffi.Impo
 }
 
 /// The window has another size: the view goes on looking at the same point of the plane.
-fn Page.resized(mut p: Page, w: u32, h: u32) {
+fn Page.resized(mut p: Page, w: u32, h: u32) needs { host.wire.Wire, host.wire.Server } {
+    // asked before the view moves along: whether it is on the large app
+    let on_large = p.plane.large is .Some(_) && same_view(p.v.camera.to, p.large_view())
     if !p.v.board {
         let was = desk.scene.home_pan(p.v.w.to_f32(), p.v.h.to_f32())
         let is = desk.scene.home_pan(w.to_f32(), h.to_f32())
@@ -220,6 +262,7 @@ fn Page.resized(mut p: Page, w: u32, h: u32) {
     }
     p.v.w = w
     p.v.h = h
+    p.resize_large(on_large)
 }
 
 /// What the program holds, on one line, for the checks.

@@ -29,6 +29,8 @@ def send(obj, op, *args, fd=None):
 
 
 pending = b""
+# files that came with events (a keymap), oldest first
+fds = []
 
 
 def read():
@@ -49,7 +51,10 @@ def read():
             pending = pending[size:]
         if out:
             return out
-        more = s.recv(65536)
+        more, extra, _, _ = s.recvmsg(65536, socket.CMSG_SPACE(64))
+        for level, kind, data in extra:
+            if level == socket.SOL_SOCKET and kind == socket.SCM_RIGHTS:
+                fds.extend(array.array("i", data[: len(data) // 4 * 4]))
         if not more:
             raise ConnectionError("closed")
         pending += more

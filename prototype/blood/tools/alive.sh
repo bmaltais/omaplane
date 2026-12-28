@@ -238,7 +238,7 @@ pointer)
   settle
   [ "$(frames)" -gt "$a" ] || fail "no frame at another size"
   grim "$out/resized.png"
-  swaymsg -q '[app_id=desk-blood]' kill
+  swaymsg -q '[app_id=omaplane]' kill
   status=0
   timeout 10 tail --pid="$desk" -f /dev/null || status="timeout"
   [ "$status" = timeout ] || { wait "$desk" || status=$?; }

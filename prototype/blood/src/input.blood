@@ -34,6 +34,8 @@ struct Viewer {
     mix: f32
     /// Its pointer and keys on the apps.
     hands: Hands
+    /// What stays before the person (front.blood).
+    front: Front
     /// The view has been moved to show the first slab.
     framed: bool
     /// Where the pointer was last, and the part of a wheel notch not yet used.
@@ -103,6 +105,12 @@ fn Page.layout(mut p: Page) {
     let hover = p.slab_of(p.v.seat.hover)
     p.plane.parts = if p.v.board { desk.scene.board_parts() } else { p.scene.desk_parts() }
     p.scene.slabs = if p.v.board { [] } else { p.plane.outlines() }
+    let lifted: Option<u64> = if p.v.board { .None } else { p.plane.lifted() }
+    if lifted != p.scene.lifted {
+        p.scene.lifted = lifted
+        // there is one sheet more or less
+        p.globals_old = true
+    }
     for i in 0..p.scene.slabs.len() {
         let id = p.plane.slabs[i].id
         let slab = desk.scene.part(desk.scene.APP, slab_name(id), p.scene.slabs[i], 0)
@@ -418,20 +426,6 @@ fn Page.wheel(mut p: Page, notches: f32, mods: u32) needs { host.wire.Wire, host
     }
 }
 
-// keysyms past the characters
-const TAB: u32 = 65289
-const LEFT_TAB: u32 = 65056
-const ENTER: u32 = 65293
-const KEYPAD_ENTER: u32 = 65421
-const ESCAPE: u32 = 65307
-const LEFT: u32 = 65361
-const UP: u32 = 65362
-const RIGHT: u32 = 65363
-const DOWN: u32 = 65364
-const HOME_KEY: u32 = 65360
-const END_KEY: u32 = 65367
-const BACKSPACE: u32 = 65288
-const DELETE: u32 = 65535
 
 /// A step of the settings back, or forward again.
 fn Page.undo(mut p: Page, again: bool) needs { std.sys.Fs } {
@@ -460,36 +454,10 @@ fn Page.walk(mut p: Page, back: bool) {
 
 /// A key while the text field has the focus: letters go to it and not to the page. False if it is not for it.
 fn Page.typed(mut p: Page, key: u32, mods: u32, character: u32) -> bool {
-    let shift = mods & desk.ffi.SHIFT != 0
-    if mods & desk.ffi.CTRL != 0 {
-        let c = if key >= 65 && key <= 90 { key + 32 } else { key }
-        if c == 97 {
-            p.edit.select_all()
-        } else if c == 99 {
-            p.edit.yank()
-        } else if c == 120 {
-            p.edit.cut()
-        } else if c == 118 {
-            p.edit.paste()
-        } else if c == 121 || c == 122 {
-            // undo and redo are the settings', and not while the field has the focus
-            return true
-        } else {
-            return false
-        }
-    } else if key == LEFT || key == RIGHT {
-        p.edit.step(if key == LEFT { .Start } else { .End }, shift)
-    } else if key == HOME_KEY || key == UP {
-        p.edit.go(0, shift)
-    } else if key == END_KEY || key == DOWN {
-        p.edit.go(p.edit.text.len(), shift)
-    } else if key == BACKSPACE || key == DELETE {
-        p.edit.erase(key == DELETE)
-    } else {
-        let what = desk.scene.character(character)
-        if what.is_empty() { return false }
-        p.edit.insert(what)
-    }
+    let c = if key >= 65 && key <= 90 { key + 32 } else { key }
+    // undo and redo are the settings', and not while the field has the focus
+    if mods & desk.ffi.CTRL != 0 && (c == 121 || c == 122) { return true }
+    if !p.edit.key(key, mods, character) { return false }
     p.ink_old = true
     true
 }
@@ -505,19 +473,19 @@ fn Page.key(mut p: Page, key: u32, mods: u32, character: u32) needs { host.wire.
     let shift = mods & desk.ffi.SHIFT != 0
     // held, only movement along goes on: a press or a switch happens once
     let again = mods & desk.ffi.REPEAT != 0
-    if key == TAB || key == LEFT_TAB {
-        p.do_(desk.act.call("focus.next").flag("back", shift || key == LEFT_TAB))
+    if key == desk.ffi.XK_TAB || key == desk.ffi.XK_LEFT_TAB {
+        p.do_(desk.act.call("focus.next").flag("back", shift || key == desk.ffi.XK_LEFT_TAB))
     } else if p.does(p.v.seat.focus) == desk.scene.TYPE && p.typed(key, mods, character) {
         return
     } else if mods & desk.ffi.CTRL != 0 {
         let far: f32 = if shift { 100.0 } else { 20.0 }
-        if key == LEFT {
+        if key == desk.ffi.XK_LEFT {
             p.do_(desk.act.call("view.pan").num("right", far).num("down", 0.0))
-        } else if key == RIGHT {
+        } else if key == desk.ffi.XK_RIGHT {
             p.do_(desk.act.call("view.pan").num("right", -far).num("down", 0.0))
-        } else if key == UP {
+        } else if key == desk.ffi.XK_UP {
             p.do_(desk.act.call("view.pan").num("right", 0.0).num("down", far))
-        } else if key == DOWN {
+        } else if key == desk.ffi.XK_DOWN {
             p.do_(desk.act.call("view.pan").num("right", 0.0).num("down", -far))
         } else if c == 48 && !again {
             // home: the first look as it is, and straight down on the page
@@ -530,8 +498,8 @@ fn Page.key(mut p: Page, key: u32, mods: u32, character: u32) needs { host.wire.
             // Ctrl+W: the focused app
             p.do_(desk.act.call("app.close"))
         }
-    } else if key == LEFT || key == DOWN || key == RIGHT || key == UP {
-        let by: f32 = if key == LEFT || key == DOWN { -1.0 } else { 1.0 }
+    } else if key == desk.ffi.XK_LEFT || key == desk.ffi.XK_DOWN || key == desk.ffi.XK_RIGHT || key == desk.ffi.XK_UP {
+        let by: f32 = if key == desk.ffi.XK_LEFT || key == desk.ffi.XK_DOWN { -1.0 } else { 1.0 }
         p.do_(desk.act.call("part.step").num("by", if shift { 5.0 * by } else { by }))
     } else if c == 111 || c == 108 {
         // O and L
@@ -545,9 +513,12 @@ fn Page.key(mut p: Page, key: u32, mods: u32, character: u32) needs { host.wire.
         p.do_(desk.act.call("turn").num("by", if c == 101 { -step } else { step }).flag("held", again))
     } else if again {
         return
-    } else if key == ENTER || key == KEYPAD_ENTER {
+    } else if key == desk.ffi.XK_BACKSPACE {
+        // only here when no app has the keys, and no field takes it
+        p.do_(desk.act.call("view.back"))
+    } else if key == desk.ffi.XK_ENTER || key == desk.ffi.XK_KEYPAD_ENTER {
         p.do_(desk.act.call("part.press"))
-    } else if key == ESCAPE {
+    } else if key == desk.ffi.XK_ESCAPE {
         // lets go of what is held, and looks straight down again
         p.v.drag = .Free
         p.v.seat.pressed = 0
@@ -593,14 +564,15 @@ fn Page.step(mut p: Page, dt: f32) {
         p.v.mix = mix
         p.ink_old = true
     }
+    p.front_step(dt)
 }
 
 fn Page.mix_target(p: Page) -> f32 { if p.v.camera.at_rest() { 0.0 } else { 1.0 } }
 
-fn Page.moving(p: Page) -> bool { p.anim.moving() || p.v.camera.moving() || p.v.mix != p.mix_target() }
+fn Page.moving(p: Page) -> bool { p.anim.moving() || p.v.camera.moving() || p.v.mix != p.mix_target() || p.v.front.moving() }
 
 /// Something was changed that the screen does not show yet.
-fn Page.stale(p: Page) -> bool { p.solid_old || p.ink_old || p.globals_old || p.view_old }
+fn Page.stale(p: Page) -> bool { p.solid_old || p.ink_old || p.globals_old || p.view_old || p.v.front.stale() }
 
 /// Marks the layers that no longer describe the model and the view's seat. True if any.
 fn Page.changed(mut p: Page, was: desk.scene.Model, seat: desk.scene.Seat) -> bool {

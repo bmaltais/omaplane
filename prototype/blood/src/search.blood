@@ -1,0 +1,146 @@
+/// What one field finds, and in which order: the open apps, the installed apps, the settings and the actions.
+/// Nothing here reads or does anything: searching.blood gathers what there is and does what is picked.
+///
+/// How well the letters fit is launch's (start of a word before the middle, a slip of one letter still finds);
+/// how often and how lately a thing was used lifts it, and what was picked for the same letters goes first. An
+/// open app stands before starting it again.
+namespace desk.find
+
+/// What a row stands for.
+@derive(Copy, Eq)
+pub enum What {
+    /// An app on the plane, by its slab's number.
+    Open(u32)
+    /// An installed app, by its place in the launcher's list.
+    App(u64)
+    /// A setting, by its place in the table.
+    Setting(u64)
+    /// An action of the table, by its place.
+    Action(u64)
+    /// A look, by its place on the shelf.
+    Look(u64)
+}
+
+pub struct Found {
+    what: What
+    /// What its use is remembered by; "" for an open app with no desktop entry.
+    id: str
+    name: str
+    /// How well the typed letters fit (launch's classes); 0: not at all.
+    class: u32 = 0
+    /// Of two apps of one name, the one whose ID is that name goes first.
+    own_id: bool = true
+    /// Open apps: 0 is the one used last.
+    recent: u64 = 0
+}
+
+/// What an open app gains over its own entry, so that going to it comes before starting it again.
+const OPEN_LIFT: u64 = 2000
+/// What was picked the last time for the same letters.
+const PICKED: u64 = 1000000
+
+/// How well the query (launch's words of it) fits `key`.
+pub fn class_of(query: [Vec<u32>], key: launch.Key, what: What) -> u32 {
+    if query.is_empty() { return 0 }
+    let class = launch.fit(query, key)
+    // one letter finds settings and actions only by their names: their words would bring nearly all of them
+    let one = query.len() == 1 && query[0].len() == 1
+    let app = what is .Open(_) || what is .App(_)
+    if one && !app && class < launch.WORD { 0 } else { class }
+}
+
+fn kind_of(what: What) -> u32 {
+    match what {
+        .Open(_) => 0u32
+        .App(_) => 1u32
+        .Setting(_) => 2u32
+        .Look(_) => 3u32
+        .Action(_) => 4u32
+    }
+}
+
+/// A row's place: its number in the list given, and its score.
+@derive(Copy)
+struct Place { at: u64, score: u64, kind: u32, later: u64, length: u64 }
+
+/// The rows to show, best first, as places in `found`. With nothing typed (`empty`): the open apps, the one
+/// used last first, but the one in use (`current`, a slab; 0 for none) after the others, then the installed
+/// apps, the most used first. `picked`: what was last chosen for the letters typed.
+pub fn order(found: [Found], empty: bool, current: u32, history: launch.History, picked: str, now: u64) -> Vec<u64> {
+    let places: Vec<Place> = []
+    for i in 0..found.len() {
+        let what = found[i].what
+        let id: str = found[i].id.clone()
+        let used: u64 = if id.is_empty() { 0 } else { history.boost(id, now) }
+        let score: u64 = 0
+        if empty {
+            match what {
+                .Open(slab) => {
+                    let base: u64 = if slab == current { 1000000000 } else { 2000000000 }
+                    score = base - found[i].recent
+                }
+                // used apps first; the rest by name
+                .App(_) => { score = used }
+                _ => { continue }
+            }
+        } else {
+            if found[i].class == 0 { continue }
+            score = found[i].class.to_u64() * 1000 + used
+            if what is .Open(_) { score += OPEN_LIFT }
+            if !picked.is_empty() && id == picked { score += PICKED }
+        }
+        let length: u64 = 0
+        if !empty { for _ in found[i].name.chars() { length += 1 } }
+        // of open apps that fit alike, the one used last, and the one in use after the others
+        let later: u64 = if what == .Open(current) { found.len() + found[i].recent } else { found[i].recent }
+        places.push(Place { at: i, score, kind: kind_of(what), later, length })
+    }
+    places.sort_by { a, b =>
+        if a.score != b.score { b.score.cmp(a.score) }
+        else if a.kind != b.kind { a.kind.cmp(b.kind) }
+        else if a.later != b.later { a.later.cmp(b.later) }
+        else if a.length != b.length { a.length.cmp(b.length) }
+        else {
+            let by = found[a.at].name.cmp(found[b.at].name)
+            if !(by is .Equal) { by }
+            else if found[a.at].own_id != found[b.at].own_id { if found[a.at].own_id { std.Ordering.Less } else { std.Ordering.Greater } }
+            else if found[a.at].id != found[b.at].id { found[a.at].id.cmp(found[b.at].id) }
+            else { a.at.cmp(b.at) }
+        }
+    }
+    let out: Vec<u64> = []
+    for p in places { out.push(p.at) }
+    out
+}
+
+/// Programs that hand a new window to a copy that already runs: what the command's program is called, and the
+/// names its running copy may have.
+const SINGLE: [(str, str); 20] = [
+    ("chromium", "chromium"), ("google-chrome", "chrome"), ("google-chrome-stable", "chrome"), ("brave", "brave")
+    ("brave-browser", "brave"), ("microsoft-edge", "msedge"), ("microsoft-edge-stable", "msedge"), ("firefox", "firefox")
+    ("librewolf", "librewolf"), ("vivaldi", "vivaldi-bin"), ("code", "code"), ("nautilus", "nautilus")
+    ("omarchy-launch-webapp", "chromium chrome brave msedge"), ("omarchy-launch-browser", "chromium chrome brave msedge firefox")
+    ("spotify", "spotify"), ("discord", "Discord"), ("signal-desktop", "signal-desktop"), ("slack", "slack")
+    ("obsidian", "obsidian"), ("typora", "Typora")
+]
+
+/// Whether a program of this name, started now, would open in one of the `running` ones.
+pub fn runs_outside(program: str, running: Set<str>) -> bool {
+    for i in 0..SINGLE.len() {
+        let (name, copies) = SINGLE[i]
+        if program != name { continue }
+        for c in std.text.split(copies, " ") {
+            if running.contains(c.clone()) { return true }
+        }
+    }
+    false
+}
+
+/// The names the running copies of such programs may have, for whoever looks for them.
+pub fn single_names() -> Set<str> {
+    let out: Set<str> = Set.new()
+    for i in 0..SINGLE.len() {
+        for c in std.text.split(SINGLE[i].1, " ") { out.insert(c.clone()) }
+    }
+    out
+}
