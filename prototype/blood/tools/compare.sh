@@ -49,7 +49,7 @@ cases=(
   "focused-key|--set 2 --focus desk.key.1|||"
   # leaning at two angles, zoomed at 50, 150 and 300 %
   "lean32|--set 1 --tilt 32|||480,160 1800,195"
-  "lean-20-night|--set 3 --night --tilt -20|||390,40 1800,70"
+  "lean-20-night|--set 3 --night --tilt -20|||390,40 1919,70"
   "zoom50|--set 1 --look 960,540,0.5|||670,268 1800,295"
   "zoom150-recessed|--set 4 --look 960,540,1.5|||none"
   "zoom300-night|--set 1 --night --look 960,700,3|||none"
