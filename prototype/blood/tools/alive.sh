@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The window in hidden sways, driven by injected keys and pointer. Eight parts, each in its own sway, side by
+# The window in hidden sways, driven by injected keys and pointer. Eleven parts, each in its own sway, side by
 # side:
 #   looks    switched by their keys, each picture equal to the one drawn offscreen with the same keys; the
 #            same switches repeated without the memory growing
@@ -11,13 +11,17 @@
 #   board    B, then every kind of part of the board by pointer: click, drag, wheel, the text field
 #   typing   every kind of part by keys: Tab, Enter, arrows, typing and editing in the field, B back; and the
 #            memory steady over switching pages
-#   turn     the right button and Ctrl+drag, E and R, settling, pans, clicks and dials while turned
+#   turn     the right button and Ctrl+drag, E and R, settling, pans
+#   turnhits clicks and dials while turned, leaning and zoomed; turning with reduced motion
+#   turned   the board turned 30 degrees and leaning: a switch and a slider by pointer; in the text field
+#            letters change nothing but the field
+#   undo     looks and G, V, N, A, M undone and done again by the Rust's keys; nothing of this from the field
 # Each part also checks that no frame is drawn once things have settled. Pictures, logs and results go to OUT.
 #   tools/alive.sh [OUT]
 set -euo pipefail
 cd "$(dirname "$0")/.."
 here=$PWD
-parts=(looks pointer keys view hits board typing turn)
+parts=(looks pointer keys view hits board typing turn turnhits turned undo)
 
 if [ -z "${OMAPLANE_HEADLESS:-}" ]; then
   out=$(realpath -m "${1:-build/alive}")
@@ -639,6 +643,7 @@ turn)
   read -r x y <<<"$(at desk.mute.0)"
   for spot in "300 500" "$x $y"; do
     point "to $spot"
+    [ "$spot" = "300 500" ] || has "hover desk.mute.0"
     settle
     a=$(frames)
     right press
@@ -724,6 +729,8 @@ turn)
   before=$(value mute)
   click $((x2 - 80)) $((y2 - 60))
   [ "$before" != "$(value mute)" ] || fail "turned, the dragged desk is not where the pointer took it"
+  ;;
+turnhits)
   # clicks, a dial dragged and wheeled, turned and leaning, and zoomed too
   for view in "30 0" "135 0" "135 3"; do
     read -r turn zooms <<<"$view"
@@ -774,6 +781,98 @@ turn)
   case $v in -165.0 | -150.0 | -135.0) ;; *) fail "reduced motion, held R: $v" ;; esac
   press q
   timeout 5 tail --pid="$desk" -f /dev/null || fail "Q does not close"
+  ;;
+turned)
+  seen=(--view board --tilt 32 --turn 30)
+  press b
+  press r
+  press r
+  press -k space
+  has "tilt 32.0 zoom 0.92 pan 0.0,0.0 turn 30.0 view board"
+  point "to 1500 900"
+  settle
+  same turned "${seen[@]}"
+  read -r x y <<<"$(at live.switch "${seen[@]}")"
+  click "$x" "$y"
+  has "focus live.switch"
+  has "switch 0"
+  # the slider now runs down to the right. 20 units past its middle is clear of the knob (at 40), which comes
+  # there (80) and then follows along
+  read -r x y <<<"$(at live.slider "${seen[@]}")"
+  click $((x + 16)) $((y + 8))
+  has "focus live.slider"
+  v=$(value slider)
+  say "board turned and leaning: a click beside the slider's middle sets $v"
+  [ "$v" -ge 75 ] && [ "$v" -le 87 ] || fail "turned slider: $v"
+  point down
+  point "to $((x + 260)) $((y + 126))"
+  point up
+  settle
+  has "slider 100"
+  point "to $((x + 16)) $((y + 8))"
+  point down
+  point "to $((x - 260)) $((y - 126))"
+  point up
+  settle
+  has "slider 0"
+  read -r x y <<<"$(at live.field "${seen[@]}")"
+  click "$x" "$y"
+  has "focus live.field"
+  before=$(state | sed 's/ field .*//')
+  press nera
+  has "field [nera] caret 4 anchor 4"
+  [ "$before" = "$(state | sed 's/ field .*//')" ] || fail "typing changed more than the field: $(state)"
+  rest
+  ;;
+undo)
+  grim "$out/start.png"
+  back() { [ "$(apart "$out/start.png" <(grim -))" = 0 ] || fail "$1 does not give the start back"; }
+  press 2
+  has "look Keycaps"
+  press -M ctrl -k z -m ctrl
+  has "look Moulded"
+  back "undoing a look"
+  press -M ctrl -M shift -k z -m shift -m ctrl
+  has "look Keycaps"
+  press -M ctrl -k z -m ctrl
+  press -M ctrl -k y -m ctrl
+  has "look Keycaps"
+  press z
+  has "look Moulded"
+  back "Z"
+  # one key, one step
+  press g
+  press v
+  press n
+  press a
+  press m
+  has "reduced true look Moulded night true accent 1 glass false velvet true changed true"
+  press zzzzz
+  has "reduced false look Moulded night false accent 0 glass true velvet false changed false"
+  back "undoing G, V, N, A and M"
+  # another look puts the changed materials away, and undo brings them back
+  press g
+  press 3
+  has "look Low night false accent 0 glass true velvet false changed false"
+  press z
+  has "look Moulded night false accent 0 glass false velvet false changed true"
+  press z
+  back "G under another look"
+  # a setting with no key of its own, changed by an option: undone in the window
+  same key-undone --change key.rest=10 --keys z
+  # in the text field letters are letters, and Ctrl+Z leaves the settings alone
+  press 2
+  press b
+  tap live.field
+  press -M ctrl -k z -m ctrl
+  press -M ctrl -k y -m ctrl
+  press z
+  has "field [z] caret 1 anchor 1"
+  has "look Keycaps"
+  press -k Tab
+  press -M ctrl -k z -m ctrl
+  has "look Moulded"
+  rest
   ;;
 esac
 [ "$failed" = 0 ]
