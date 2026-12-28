@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# Everything, in under a minute: build, then side by side the tests, type check and lint, the pictures against
+# the Rust (tools/compare.sh) and the window in hidden sways (tools/alive.sh). Logs and pictures in build/.
+#   [RUST=.../values-proto] tools/check.sh
+set -euo pipefail
+cd "$(dirname "$0")/.."
+export RUST=${RUST:-$PWD/../values/target/release/values-proto}
+[ -x "$RUST" ] || { echo "no Rust original at $RUST: build ../values or set RUST"; exit 2; }
+blood=${OMAPLANE_BLOOD:-$HOME/.local/share/omaplane-blood}/blood/blood
+start=$SECONDS
+mkdir -p build
+timeout 300 tools/build.sh >build/build.log 2>&1 || { cat build/build.log; exit 1; }
+own() { nice timeout 120 "$blood" test && nice timeout 120 "$blood" check && nice timeout 120 "$blood" lint; }
+own >build/own.log 2>&1 &
+own=$!
+nice timeout 200 tools/compare.sh >build/compare.log 2>&1 &
+compare=$!
+timeout 200 tools/alive.sh >build/alive.log 2>&1 &
+alive=$!
+bad=0
+for part in own compare alive; do
+  status=0
+  wait "${!part}" || status=$?
+  echo "== $part"
+  cat "build/$part.log"
+  [ "$status" = 0 ] || { echo "FAILED: $part (exit $status)"; bad=1; }
+done
+echo "== all checks in $((SECONDS - start)) s: $([ "$bad" = 0 ] && echo ok || echo FAILED)"
+exit "$bad"
