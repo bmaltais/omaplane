@@ -149,6 +149,20 @@ word before the middle of one, forgives one slip, and remembers what you picked 
 With one hand on the mouse: `Tab` and `Shift+Tab` move down and up, `Space` takes the chosen row while nothing is
 typed, a click takes a row, the wheel scrolls. `Ctrl+W` or `Ctrl+Backspace` empties the field.
 
+## The glowing cube
+
+A thing is an app that is not a window: it stands on the plane, here a cube that turns, goes from cube to ball
+to ring and back, and lights what is around it. Start it from the search (`/`, "glowing cube", Enter) or with
+`build/desk --do 'thing.start cube'`.
+
+- drag its body to spin it (it swings on when you let go); drag the ground beside it, or Shift-drag, to move it;
+- wheel over it: size; click: next shape; `p` while pointing at it: pause;
+- `app.go`, `app.move`, `app.resize`, `app.close` work on it by its name (`thing.2`);
+- settings ("Glowing cube", in the search, with undo): colour, brightness, reach, speed, shape, pause;
+- `lamp.set PART` gives a part of the page a lamp too (brightness 0 takes it away). Four lamps light at once.
+
+With reduced motion it stands still and its light stays.
+
 ## The front layer
 
 What stays before the person while the plane leans, turns, zooms and moves: a second page of the same parts in

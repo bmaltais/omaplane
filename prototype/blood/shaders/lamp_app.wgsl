@@ -5,10 +5,12 @@ fn lamped(c: vec4f, f: V) -> vec4f {
     if c.a <= 0.0 || own >= 1.0 { return c; }
     let shone = lamps_at(vec3f(f.plane, f.level), vec3f(0.0, 0.0, 1.0), vec3f(1e9));
     if shone.much <= 0.0 { return c; }
+    // At night no more than this: a white ground that clips while its grey words grow takes their contrast away
+    // (4.5 to 1 is kept at the nearest a thing can stand).
     let was = unsrgb(c.rgb / c.a);
     var lin: vec3f;
     if g.viewport.z > 0.5 {
-        lin = was * (1.0 + shone.light * 2.2 * (1.0 - own));
+        lin = was * (1.0 + shone.light * (1.0 - own));
     } else {
         lin = was * (1.0 - 0.42 * min(shone.much, 1.0) * (1.0 - own) + shone.light * 0.5 * (1.0 - own));
     }

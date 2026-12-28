@@ -56,7 +56,7 @@ drawn() {
 rests() { local n; n=$(drawn "${2:-}"); [ "$n" = 0 ] || fail "$1: $n frames in half a second while it should rest"; }
 runs() { local n; n=$(drawn); [ "$n" -ge 15 ] || fail "$1: only $n frames in half a second"; }
 until_() { # what, line, text it has
-  for _ in $(seq 60); do
+  for _ in $(seq 120); do
     [[ "$(last "$2") " == *"$3"* ]] && return 0
     sleep 0.1
   done

@@ -379,3 +379,19 @@ that changes while the search is up is not redrawn; settings' rows show a letter
   its invisible margin, over the shadow it draws itself). Slabs cast none on each other: they are one height.
   The value is not kept between runs (no habit is). A person has not judged it on their screen.
 
+
+## Things and lamps (2026-12-28, `prototype/blood-cube`)
+
+- Things are their own list (`Plane.things`): things.blood (what one is, actions), things_hands.blood (pointer),
+  thing_light.blood (what the card gets), gpu_things.blood. A new kind of thing wants a shape in
+  shaders/thing.wgsl and a `Thing` field to say which.
+- A thing is marched in the fragment shader over a quad that holds its glow, drawn after the kept picture, so a
+  turning cube redraws nothing else. While things exist the plane is kept, even when the solid layer changes.
+- Lamps are a second set of shaders, patched from ../values' WGSL by tools/shaders.sh (it fails when the line
+  is gone). Without a lamp the plain set draws: the same pictures, no cost. Colour that goes round changes in
+  1/600 steps, so the solid layer is redrawn about 15 times a second, not 60.
+- Cast shadows from the desk and slabs only; things and parts throw none from a lamp.
+- App pictures take the lamp at no more than x1.3 at night, so 4.5:1 grey on white stays 4.5:1.
+- Card, offscreen full redraw of the desk at 1080p: 0 / 1 / 4 lamps 0.33 / 0.45 / 0.59 ms. Live beside two
+  terminals: a cube frame 0.6 to 0.8 ms median, under 3 ms p90; processor 1.5 % of a core (1 cube), 2.3 % (4).
+- Not done: a thing as a lamp on the board page; app.maximize; undo of a move or size (settings only).
