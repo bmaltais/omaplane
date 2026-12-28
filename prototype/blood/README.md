@@ -53,6 +53,7 @@ tools/card.sh                                                      # pictures on
 tools/settings.sh                                                  # settings against the Rust
 tools/actions.sh                                                   # starting, going, back, closing, the wheel
 tools/undo.sh                                                      # undo of everything done to the plane (needs foot)
+tools/menus.sh                                                     # the right-click menu (needs foot)
 tools/bar.sh                                                       # title bars and the app that fills the view
 tools/icons.sh                                                     # the apps' icons on the bars, about half a minute
 tools/search.sh                                                    # the search, with made-up apps (needs foot)
@@ -79,7 +80,7 @@ In the window:
 
 - **Parts:** drag a dial or a slider or turn the wheel on it, click the rest; `Tab`, `Shift+Tab`, arrows (`Shift`: 5
   steps), `Enter`.
-- **View:** `Space` lean, `I` `K` tilt, `E` `R` turn 15° (`Shift`: 5°), right drag or `Ctrl` and left drag turns
+- **View:** `Space` lean, `I` `K` tilt, `E` `R` turn 15° (`Shift`: 5°), right drag or `Ctrl` and left drag turns (a right click: [the menu](#the-right-click-menu)),
   (across) and leans (up and down), `O` `L` zoom, drag bare canvas or `Ctrl` and arrows to pan, `Esc` straight down,
   `Ctrl+0` home. The wheel over anything but a dial, a slider or an app (and `Ctrl` and the wheel over anything)
   zooms about the pointer.
@@ -228,6 +229,25 @@ to ring and back, and lights what is around it. Start it from the search (`/`, "
 
 With reduced motion it stands still and its light stays.
 
+## The right-click menu
+
+Right click (pressed and let go without moving; a right drag still turns the view) on:
+
+- a thing: next shape, pause, colour, shape and glow as submenus, close;
+- an app's title bar or rim: fill the view or put it back, go to it, close;
+- a control of the desk: mute, press, choose, switch, reset to its start;
+- empty ground: look, night or day, undo, redo, search apps, home view, lean, full screen.
+
+A right click inside an app's window is the app's. The `Menu` key or `Shift+F10` opens one while no app has the
+keys. A short menu is a **sun**: rows as rays, the chosen one level at the right; wheel, arrows and `Tab` turn
+it, `Enter`, the centre or a second click where you asked takes it. A submenu is a ring slice lying over the
+rim: it comes when its row rests level or under the pointer; `Right` or a click goes in, `Left` or `Esc` out.
+A long one is a list with the submenu beside it (`menu.form`: list, sun, or sun while it stays readable).
+`Esc` or a press elsewhere closes it and does nothing else; its rows' shortcuts work while it is open. Every row
+is an action, so `Ctrl+Z` takes back what it did. A new action needs one row in `src/menu_rows.blood`.
+
+`tools/menus.sh` checks it (two hidden sessions, needs foot).
+
 ## The front layer
 
 What stays before the person while the plane leans, turns, zooms and moves: a second page of the same parts in
@@ -290,6 +310,8 @@ own parts, and the fading quad cut to the search's rectangle.
 | `src/gpu_tests.blood` | the Vulkan structures against the headers |
 | `src/front.blood`, `front_parts.blood` | the front layer: its state, events and building; the search's parts |
 | `src/searching.blood`, `search.blood` | what the search finds and does; the order of its rows |
+| `src/menu.blood`, `menu_rows.blood` | the right-click menu: opening, pointer, wheel, keys; its rows, as data |
+| `src/menu_draw.blood`, `menu_fan.blood`, `menu_mesh.blood` | its sun, ring and list; the fan's geometry; the slices |
 | `src/gpu_front.blood`, `shaders/front.wgsl` | the front layer on the card: over a kept picture of the plane, shadow, icons |
 | `src/icon_load.blood`, `front_icons.blood` | PNG and SVG files to pictures, loaded by a thread; the store of them |
 | `tools/shaders.sh` | `../values`' WGSL to SPIR-V inside the program |

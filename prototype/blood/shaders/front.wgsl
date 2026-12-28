@@ -28,10 +28,26 @@ fn dither(px: vec2f) -> f32 { return (fract(52.9829189 * fract(dot(px, vec2f(0.0
 
 // The layer floats well above the plane and the sun stands to the upper left: a broad shadow a little down and
 // right, and a narrower one close under the edge that tells the edge from what lies under it.
+// A slice of a ring round the middle: b is -outer, inner (with the strength in its fraction), the middle angle
+// and half the angle it takes.
+fn slice(p: vec2f, b: vec4f) -> f32 {
+    let r = length(p);
+    let ring = max(floor(b.y) - r, r + b.x);
+    if (b.w >= 3.14) { return ring; }
+    let turned = atan2(p.y, p.x) - b.z;
+    let off = abs(turned - 6.2831853 * floor(turned / 6.2831853 + 0.5));
+    return max(ring, (off - b.w) * r);
+}
+fn away(p: vec2f, b: vec4f, grow: f32) -> f32 {
+    if (b.x < 0.0) { return slice(p, b); }
+    return sd(p, b.xy, b.z + grow);
+}
+
 @fragment fn fs_shadow(f: V) -> @location(0) vec4f {
-    let broad = 1.0 - smoothstep(-34.0, 46.0, sd(f.p - vec2f(6.0, 18.0), f.b.xy, f.b.z + 12.0));
-    let close = 1.0 - smoothstep(-6.0, 12.0, sd(f.p - vec2f(1.0, 4.0), f.b.xy, f.b.z));
-    let a = 1.0 - (1.0 - f.b.w * broad) * (1.0 - 0.6 * f.b.w * close);
+    let strength = select(f.b.w, fract(f.b.y), f.b.x < 0.0);
+    let broad = 1.0 - smoothstep(-34.0, 46.0, away(f.p - vec2f(6.0, 18.0), f.b, 12.0));
+    let close = 1.0 - smoothstep(-6.0, 12.0, away(f.p - vec2f(1.0, 4.0), f.b, 0.0));
+    let a = 1.0 - (1.0 - strength * broad) * (1.0 - 0.6 * strength * close);
     return vec4f(vec3f(0.0), max(a + dither(f.clip.xy) * step(0.002, a), 0.0));
 }
 

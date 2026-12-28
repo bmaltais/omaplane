@@ -542,3 +542,20 @@ All held in the program; figures from one run on this machine, other work beside
 - `tools/undo.sh` (four parts side by side, about 40 s). With other checks running on the machine (load
   above 10) some window checks fail to start an app in their 8 s; on a quiet machine `tools/check.sh` passes.
 
+
+## The right-click menu (2026-12-28, `prototype/blood-menus`)
+
+Ported from the Rust's (`../values/src/menu.rs`, `menuview.rs`, `fan.rs`, `body.rs`); NOTES "Menus" there has the
+why of the sun, the ring and the list. Decisions of this port:
+
+- **It lies on the front layer**, level and sharp, as the Rust's menu faces the camera over everything: it stays
+  readable while the plane leans or turns. The layer's rise and fade open and close it; the search and a menu are
+  never both there. The disk throws its own shadow on the plane (`front.wgsl`, a slice of a ring beside the boxes).
+- **Its rows are actions** (`menu_rows.blood`), tested against the action table. Each taking is one undo step.
+- Thing and app menus are suns; the ground's eight rows in four groups are too many to stay readable, so it is a
+  list under "sun while readable" (the Rust's rule).
+- Not ported: the centre's small drawing of the dial or key that would change (words, and a sun or moon for
+  night); "Only this one", "Change its look" and settings mode (no such action or panel here); a submenu in the
+  menu's own place when no ring fits (the whole menu is a list then); the `menu.disk` and `menu.upright`
+  settings; the disk's own 12 px slide (the layer's rise stands for it).
+- A menu at rest draws nothing; with none open the loop only asks it for a deadline.
