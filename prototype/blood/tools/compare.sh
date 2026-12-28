@@ -70,7 +70,7 @@ cases=(
   "board-focused-radio|--set 2 --focus live.radio.1|||$tab"
   "board-focused-segment|--set 1 --night --focus live.strip.2|||$tab"
   "board-focused-dialog|--set 4 --focus dialog.1|||$tab"
-  "board-lean32|--set 1 --tilt 32|||450,140 1700,160;1185,440 1285,490"
+  "board-lean32|--set 1 --tilt 32|||450,140 1919,160;1185,440 1285,490"
   "board-zoom150|--set 1 --look 500,400,1.5|||none"
 )
 
