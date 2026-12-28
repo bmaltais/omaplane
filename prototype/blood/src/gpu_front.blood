@@ -27,25 +27,36 @@ pub service Front {
     fn mesh(g: u64, verts: [desk.mesh.Vertex], index: [u32])
     fn shade(g: u64, elems: [desk.scene.Elem], surfs: [desk.scene.Surf], cells: [u32], near: [u32], covers: [desk.scene.Cover])
     fn ink(g: u64, inks: [desk.scene.Ink])
+    /// The icons on the slabs' bars, six corners each (gpu_badges.blood); `lifted`: the last one is that of
+    /// the slab that lies over everything.
+    fn badges(g: u64, vertices: [ShowVertex], lifted: bool)
     /// How the next pictures have the layer.
     fn frame(g: u64, how: FrontFrame, quads: [FrontVertex])
 }
 
-pub layer Front.Vulkan: Front needs { Vk, Mem, FrontMem, std.sys.Stdio, std.Unsafe } {
+pub layer Front.Vulkan: Front needs { Vk, Mem, FrontMem, ShowMem, std.sys.Stdio, std.Unsafe } {
     fn icon(g: u64, slot: u32, pixels: [u8]) {
         let n = (ICON_PX * ICON_PX * 4).to_u64()
         if slot >= ICON_SLOTS || pixels.len() != n { return }
+        // sent with a clear edge round it: a filtered reader near the edge must not find the neighbour
+        let edged: Vec<u8> = Vec.filled((ICON_PITCH * ICON_PITCH * 4).to_u64(), 0u8)
+        let row = (ICON_PX * 4).to_u64()
+        for y in 0..ICON_PX.to_u64() {
+            let to = ((y + 1) * ICON_PITCH.to_u64() + 1) * 4
+            for x in 0..row { edged[to + x] = pixels[y * row + x] }
+        }
+        let bytes = edged.len()
         let .Some(c) = std.hot.try_box_take<Card>(g) else { return }
         let f = c.front_layer()
-        if f.staged + n > F_CAP_STAGING { c.flush_icons(mut f) }
+        if f.staged + bytes > F_CAP_STAGING { c.flush_icons(mut f) }
         c.idle()
-        let _ = Mem.from_bytes(f.mapped + f.at[F_STAGING] + f.staged, pixels, n)
-        let across = ICON_SHEET / ICON_PX
+        let _ = Mem.from_bytes(f.mapped + f.at[F_STAGING] + f.staged, edged, bytes)
+        let at = icon_place(slot)
         f.copies.push(BufferImageCopy {
             bufferOffset: f.at[F_STAGING] + f.staged, bufferRowLength: 0, bufferImageHeight: 0
-            imageSubresource: [COLOUR, 0, 0, 1], imageOffset: [slot % across * ICON_PX, slot / across * ICON_PX, 0], imageExtent: [ICON_PX, ICON_PX, 1]
+            imageSubresource: [COLOUR, 0, 0, 1], imageOffset: [at[0] - 1, at[1] - 1, 0], imageExtent: [ICON_PITCH, ICON_PITCH, 1]
         })
-        f.staged += n
+        f.staged += bytes
         c.front = .Some(move f)
         let _ = std.hot.try_box_put(g, move c)
     }
@@ -105,6 +116,11 @@ pub layer Front.Vulkan: Front needs { Vk, Mem, FrontMem, std.sys.Stdio, std.Unsa
         c.front = .Some(move f)
         let _ = std.hot.try_box_put(g, move c)
     }
+    fn badges(g: u64, vertices: [ShowVertex], lifted: bool) {
+        let .Some(c) = std.hot.try_box_take<Card>(g) else { return }
+        c.set_badges(vertices, lifted)
+        let _ = std.hot.try_box_put(g, move c)
+    }
     fn ink(g: u64, inks: [desk.scene.Ink]) {
         let .Some(c) = std.hot.try_box_take<Card>(g) else { return }
         let f = c.front_layer()
@@ -129,9 +145,16 @@ extern service FrontMem {
     fn quads(to: u64, @ptr from: [FrontVertex], n: u64) -> u64 = "memcpy"
 }
 
-/// Icons at once, and the sheet they lie on.
-pub const ICON_SLOTS: u32 = 1024
+/// Icons at once, and the sheet they lie on, each with a clear edge of one texel.
+pub const ICON_SLOTS: u32 = (ICON_SHEET / ICON_PITCH) * (ICON_SHEET / ICON_PITCH)
 const ICON_SHEET: u32 = 1024
+const ICON_PITCH: u32 = ICON_PX + 2
+
+/// The texel of the sheet where the picture of slot `slot` starts.
+pub fn icon_place(slot: u32) -> [u32; 2] {
+    let across = ICON_SHEET / ICON_PITCH
+    [slot % across * ICON_PITCH + 1, slot / across * ICON_PITCH + 1]
+}
 /// The most a side of the lying pointer's picture has; it is kept below the icons.
 pub const POINT_SIDE: u32 = 256
 

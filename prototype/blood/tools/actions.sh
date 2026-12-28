@@ -67,7 +67,7 @@ settle() {
   fail "never settled"
 }
 until_() { # what, text the plane line has
-  for _ in $(seq 100); do
+  for _ in $(seq 250); do
     [[ "$(plane) " == *"$2"* ]] && return 0
     sleep 0.1
   done

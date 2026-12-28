@@ -123,7 +123,7 @@ build/desk --stats --change pointer.lies=0 >"$out/desk.log" 2>&1 &
 desk=$!
 pointer=
 trap 'kill "$desk" $pointer 2>/dev/null || true' EXIT
-for _ in $(seq 100); do grep -q '^frame' "$out/desk.log" && break; sleep 0.1; done
+for _ in $(seq 250); do grep -q '^frame' "$out/desk.log" && break; sleep 0.1; done
 mkfifo "$out/pointer.fifo"
 build/pointer <"$out/pointer.fifo" &
 pointer=$!

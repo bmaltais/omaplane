@@ -1,0 +1,100 @@
+/// The icons on the slabs' bars on the card. They are quads like the apps' pictures, drawn by the apps' own
+/// pipelines (gpu_apps.blood, ../shaders/app.wgsl: depth, filtering, shadow), but their picture is the front
+/// layer's icon sheet, so each icon is loaded and kept once. Not kept in the front layer: the plane is drawn
+/// under it while the layer is out of the card.
+namespace desk.ffi
+
+/// Slabs at once, at most.
+const BADGES: u64 = 256
+
+@derive(Copy)
+struct Badges {
+    /// The sheet as the apps' shader reads a picture; made with the first icon.
+    pool: u64 = 0
+    set: u64 = 0
+    verts: u64 = 0
+    memory: u64 = 0
+    mapped: u64 = 0
+    n: u32 = 0
+    lifted: bool = false
+}
+
+fn Card.set_badges(mut c: Card, vertices: [ShowVertex], lifted: bool) needs { Vk, Mem, ShowMem, std.sys.Stdio, std.Unsafe } {
+    let n = std.num.min(vertices.len() / 6, BADGES)
+    let b = c.badges
+    c.idle()
+    if n > 0 && b.set == 0 {
+        // the apps' layer has the pipelines and the shape of a picture's bindings; the front layer the sheet
+        let a = c.app_layer()
+        let f = c.front_layer()
+        reset(c.pad)
+        let sizes = keep(c.pad, [DescriptorPoolSize { r#type: 2, descriptorCount: 1 }, DescriptorPoolSize { r#type: 0, descriptorCount: 1 }])
+        let pooled = keep(c.pad, DescriptorPoolCreateInfo { sType: 33, pNext: 0, flags: 0, maxSets: 1, poolSizeCount: 2, pPoolSizes: sizes })
+        check(Vk.create_descriptor_pool(c.device, pooled, 0, mut b.pool), "vkCreateDescriptorPool")
+        b.set = c.new_set(b.pool, a.set_layout)
+        c.point_image(b.set, 0, f.icons.view)
+        c.apps = .Some(move a)
+        c.front = .Some(move f)
+        reset(c.pad)
+        let sampler = keep(c.pad, DescriptorImageInfo { sampler: c.sampler, imageView: 0, imageLayout: UNDEFINED })
+        let write = keep(c.pad, WriteDescriptorSet { sType: 35, pNext: 0, dstSet: b.set, dstBinding: 1, dstArrayElement: 0, descriptorCount: 1, descriptorType: 0, pImageInfo: sampler, pBufferInfo: 0, pTexelBufferView: 0 })
+        Vk.update_sets(c.device, 1, write, 0, 0)
+        reset(c.pad)
+        // vertices (128)
+        let verts = c.mapped_buffer(BADGES * 6 * 32, 128, 7, 6)
+        b.verts = verts.0
+        b.memory = verts.1
+        b.mapped = verts.2
+    }
+    if n > 0 { let _ = ShowMem.vertices(b.mapped, vertices, n * 6 * 32) }
+    b.n = n.to_u32()
+    b.lifted = lifted && n > 0
+    c.badges = b
+}
+
+/// Icons that wait go to the card with any picture, whether it has the front layer or not.
+fn Card.copy_icons(mut c: Card) needs { Vk, Mem, std.Unsafe } {
+    let taken = std.mem.replace(mut c.front, .None)
+    if taken is .Some(f) {
+        if !f.copies.is_empty() { c.record_icons(mut f) }
+        c.front = .Some(move f)
+    }
+}
+
+/// Inside the frame's pass, after the ink and before the apps' pictures, so that what covers a bar covers its
+/// icon: a nearer slab by depth, menus and the large app's window by coming later.
+fn Card.draw_badges(c: Card) needs { Vk, Mem, std.Unsafe } {
+    let .Some(a) = c.apps else { return }
+    let b = c.badges
+    if b.n == 0 { return }
+    reset(c.pad)
+    let buffers = keep(c.pad, [b.verts])
+    let offsets = keep(c.pad, [0u64])
+    Vk.bind_vertices(c.cb, 0, 1, buffers, offsets)
+    let desk = keep(c.pad, [c.set])
+    Vk.bind_sets(c.cb, 0, a.layout, 0, 1, desk, 0, 0)
+    let sheet = keep(c.pad, [b.set])
+    Vk.bind_sets(c.cb, 0, a.layout, 1, 1, sheet, 0, 0)
+    // an icon is printed on the slab: none of its colour is its own light
+    let printed = keep(c.pad, AppSurface { glow: 0.0 })
+    Vk.push_constants(c.cb, a.layout, 16, 0, std.mem.size_of<AppSurface>().to_u32(), printed)
+    let p = if c.lamps { c.lamp.apps } else { a.pipes }
+    let level = b.n - if b.lifted { 1u32 } else { 0 }
+    if level > 0 {
+        Vk.bind_pipeline(c.cb, 0, p.under_lit)
+        Vk.draw_instances(c.cb, 6 * level, 1, 0, 0)
+    }
+    if b.lifted {
+        // the lifted slab's own depth is nearer than its picture's place: drawn whatever is there
+        Vk.bind_pipeline(c.cb, 0, p.over)
+        Vk.draw_instances(c.cb, 6, 1, 6 * level, 0)
+    }
+}
+
+fn Card.drop_badges(c: Card) needs { Vk } {
+    let b = c.badges
+    if b.set == 0 { return }
+    Vk.destroy_descriptor_pool(c.device, b.pool, 0)
+    Vk.destroy_buffer(c.device, b.verts, 0)
+    Vk.free_memory(c.device, b.memory, 0)
+}

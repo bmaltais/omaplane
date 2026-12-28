@@ -83,7 +83,7 @@ settle() {
 }
 # until the last line of a kind (front, search, plane, state) has the text
 until_() { # what, kind, text
-  for _ in $(seq 100); do
+  for _ in $(seq 250); do
     [[ "$(last "$2") " == *"$3"* ]] && return 0
     sleep 0.1
   done

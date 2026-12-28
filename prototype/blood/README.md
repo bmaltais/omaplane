@@ -8,7 +8,7 @@ four looks, with that folder's WGSL (built in) and set files (read at run time).
 
 Needs on the machine already: Clang 16+, the Wayland client, xkbcommon, HarfBuzz, FreeType and fontconfig
 libraries, Adwaita Sans, a Vulkan 1.3 driver and loader, `cargo`, `curl`, `bsdtar`; for the checks also `sway`,
-`grim`, `wtype`, ImageMagick, and for `blood test` also `wayland-scanner`, the `xdg-shell.xml` of wayland-protocols
+`grim`, `wtype`, ImageMagick, GTK 4 with PyGObject (the icons' check), and for `blood test` also `wayland-scanner`, the `xdg-shell.xml` of wayland-protocols
 and the Vulkan headers. No sudo.
 
 ```sh
@@ -50,6 +50,7 @@ tools/slab.sh                                                      # apps on sla
 tools/front.sh                                                     # the front layer (needs foot)
 tools/actions.sh                                                   # starting, going, back, closing, the wheel
 tools/bar.sh                                                       # title bars and the app that fills the view
+tools/icons.sh                                                     # the apps' icons on the bars, about half a minute
 tools/search.sh                                                    # the search, with made-up apps (needs foot)
 tools/pointing.sh                                  # the pointer's shape, ours and an app's (needs foot)
 tools/lying.sh                                     # the pointer lying on the surface, its lag and cost
@@ -130,9 +131,11 @@ and `Enter` goes into it. A key goes to one place: the app that has the keys, el
 the page's keys. A slab is a part like the others, named `slab.N` (its window's number), pointed at and focused
 as they are. The board's page does not show the slabs; their apps go on and are there again on the desk.
 
-Every slab has a title bar: icon (for now the name's first letter), name, window title, a maximize key (once it
-has a window) and a close key. The bar is the slab's own material; the app that has the keys is told by the accent
-on its icon tile and on a line under the bar. Drag the bar to move the app, a side or a corner of the rim to resize
+Every slab has a title bar: the app's icon, name, window title, a maximize key (once it has a window) and a close
+key. The bar is the slab's own material, and the icon is printed on it: it leans, turns, zooms and is covered with
+the bar. Where the desktop entry names no icon that can be had (and until it is loaded) there is the name's first
+letter on a tile. The app that has the keys is told by the accent on a line under the bar, by its darker words,
+and on the letter's tile. Drag the bar to move the app, a side or a corner of the rim to resize
 it (no keys for these two yet). A double click on the bar, the maximize key or `app.maximize` makes the app as
 large as the window and flies straight onto it; the same again puts app and view back. An app can ask for
 maximize, full screen, a move or a resize itself. `Backspace` is `view.back` when no app has the keys and no field
@@ -141,7 +144,7 @@ takes it. The wheel scrolls the app; `Ctrl` and the wheel, or `Ctrl` and a drag,
 
 Some apps draw window controls of their own as well (none of this changes your settings): Chromium a close key at
 the end of its tab strip, until "Use system title bar and borders" is on; libadwaita apps their header bar, which is
-part of them; plain GTK 4 windows a title bar, since GTK 4 does not speak `xdg-decoration`.
+part of them. A plain GTK 3 or 4 window draws none, so the bar on its slab is the only one.
 
 The desk's shadow falls on an app's picture as it does on the slab under it. "Shadows on apps" says how much:
 0 % a lit screen, which shows none, 100 % a printed sheet; 50 % to start with
@@ -222,7 +225,9 @@ own parts, and the fading quad cut to the search's rectangle.
 | `src/gpu_apps.blood`, `shaders/app.wgsl` | app pictures on the card: texel for pixel at rest, mip levels else; the shadow on them |
 | `tools/flat.py`, `shade.py` | the check's plain app, and its shadow held against the slab's own |
 | `src/bar.blood`, `large.blood` | the title bar and what lies under a point of a slab; the app that fills the view |
+| `src/badges.blood`, `gpu_badges.blood` | the apps' icons on the bars: their quads; drawn by the apps' pipelines from the front layer's sheet |
 | `tools/window.sh`, `bar.sh`, `asker.py` | window checks in parts side by side; the bars'; an app that asks by itself |
+| `tools/icons.sh`, `menu.py` | the icons on the bars, read off the pictures; a GTK 4 app whose menu lies over its bar |
 | `src/colour.blood`, `palette.blood` | theme colours and accents (OKLCH); the uniform block |
 | `src/geom.blood`, `mesh.blood` | camera and sheets; rounded profiles swept into vertices |
 | `src/scene.blood` | the solid layer's tools: mesh, elements, tiles, hit areas |

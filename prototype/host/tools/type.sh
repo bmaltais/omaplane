@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # Sourced by the tools: text to evdev key codes of a US keyboard, sent to the host.
 declare -A code=([1]=2 [2]=3 [3]=4 [4]=5 [5]=6 [6]=7 [7]=8 [8]=9 [9]=10 [0]=11 [-]=12 [=]=13
   [q]=16 [w]=17 [e]=18 [r]=19 [t]=20 [y]=21 [u]=22 [i]=23 [o]=24 [p]=25

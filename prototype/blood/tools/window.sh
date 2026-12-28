@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # What the window checks share (tools/bar.sh, tools/pointer.sh): each part of a check runs in a hidden sway of
 # its own, the parts side by side. A check sources this, defines `part_NAME` functions and `entries` (the
 # desktop entries its apps are started by), and ends with:  checks NAME "$@" -- PART...
@@ -98,15 +99,16 @@ settle() {
   done
   fail "never settled"
 }
+# These wait up to 25 s: with other work on the machine a start can take many times its usual two.
 until_() { # what, text the plane line has
-  for _ in $(seq 80); do
+  for _ in $(seq 250); do
     [[ "$(plane) " == *"$2"* ]] && return 0
     sleep 0.1
   done
   fail "$1: $(plane)"
 }
 logged() { # what, file, extended regular expression
-  for _ in $(seq 80); do
+  for _ in $(seq 250); do
     grep -qE -- "$3" "$2" 2>/dev/null && return 0
     sleep 0.1
   done

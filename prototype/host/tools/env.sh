@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # Sourced by the tools: a private runtime folder, a scratch home, no screen and no session bus, the host as a
 # coprocess and `cmd` to talk to it. Nothing here can reach the real session.
 unset WAYLAND_DISPLAY DISPLAY XAUTHORITY SWAYSOCK HYPRLAND_INSTANCE_SIGNATURE
@@ -16,6 +17,7 @@ trap cleanup EXIT
 
 start_host() { # binary
   coproc HOST { exec "$1" 2>"$work/host.err"; }
+  # shellcheck disable=SC2153  # the coprocess HOST's number, set by bash
   host_pid=$HOST_PID
   exec {to_host}>&"${HOST[1]}" {from_host}<&"${HOST[0]}"
   read -r -t 10 reply <&"$from_host" && [[ $reply == ready* ]] || { echo "host did not start: ${reply:-}"; cat "$work/host.err"; exit 1; }

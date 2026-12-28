@@ -19,4 +19,9 @@ for _ in $(seq 50); do
   sleep 0.1
 done
 [ -n "${sock:-}" ] || { cat "$dir/sway.log"; exit 1; }
+# A keyboard that stays: each wtype plugs in its own, and a first one that came while a program was busy starting
+# lost its key (8 of 8 times). It only waits; its key is never pressed.
+WAYLAND_DISPLAY=$(basename "$sock") wtype -s 3600000 -k Shift_L &
+keyboard=$!
+trap 'kill "$keyboard" "$sway" 2>/dev/null || true; wait "$sway" 2>/dev/null || true; rm -rf "$dir"' EXIT
 OMAPLANE_HEADLESS=$dir WAYLAND_DISPLAY=$(basename "$sock") "$@"

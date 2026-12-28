@@ -69,7 +69,7 @@ settle() {
 until_() {
   local what=$1
   shift
-  for _ in $(seq 80); do
+  for _ in $(seq 250); do
     if "$@"; then return 0; fi
     sleep 0.1
   done
