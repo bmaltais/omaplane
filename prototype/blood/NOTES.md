@@ -460,8 +460,12 @@ Standing on windows (2026-12-28, `prototype/blood-stand`; src/stand.blood, `tool
   solids) and takes that surface's height. On a window's picture it is as strong as "Shadows on apps".
 - On a window only the body and a ring that shows take the pointer; the ring shows while pointed at or focused.
 - While an app fills the view everything is on the ground, as before.
-- Not surfaces: the desk's raised parts (no shadow on their tops), menus that reach past their slab. A thing
-  stands on slabs, never on the desk.
+- Not surfaces: menus that reach past their slab.
+- **The console too** (`prototype/blood-lift`): level panel and leaning one, one height function
+  (`console_height`, desk.blood). On the slope a thing stands as high as its body's far side needs (0.74 half
+  sizes up the slope), which with its 38 px of hover clears the dials and keys, so their heights are not asked.
+  The shadow's depth is taken 20 px nearer the eye on the console, so that it goes on across the raised parts
+  (the part of it on a dial is that of the panel below: off by a few px there).
 
 ## The pointer (2026-12-28, `prototype/blood-actions`)
 

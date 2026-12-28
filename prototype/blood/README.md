@@ -50,7 +50,7 @@ tools/alive.sh                                                     # the window,
 tools/slab.sh                                                      # apps on slabs, and where each key goes (needs foot)
 tools/front.sh                                                     # the front layer (needs foot)
 tools/card.sh                                                      # pictures on the card, against test clients
-tools/stand.sh                                                     # the glowing cube on and beside apps' windows
+tools/stand.sh                                                     # the glowing cube on windows, on the console, beside them
 tools/settings.sh                                                  # settings against the Rust
 tools/actions.sh                                                   # starting, going, back, closing, the wheel
 tools/undo.sh                                                      # undo of everything done to the plane (needs foot)
@@ -224,8 +224,9 @@ to ring and back, and lights what is around it. Start it from the search (`/`, "
 `build/desk --do 'thing.start cube'`.
 
 - drag its body to spin it (it swings on when you let go); drag the ground beside it, or Shift-drag, to move it;
-- moved onto an app's window it rises onto it, casts its shadow and light on it, and goes where the window goes;
-  there only the cube and the ring round it take the pointer (drag the ring to move it), the rest is the app's;
+- moved onto an app's window or the console it rises onto it and casts its shadow and light on it; on a window it
+  goes where the window goes; up there only the cube and the ring round it take the pointer (drag the ring to move
+  it), the rest is the app's or the desk's. New things and windows are still put beside the console;
 - wheel over it: size; click: next shape; `p` while pointing at it: pause;
 - `app.go`, `app.move`, `app.resize`, `app.close` work on it by its name (`thing.2`);
 - settings ("Glowing cube", in the search, with undo): colour, brightness, reach, speed, shape, pause;

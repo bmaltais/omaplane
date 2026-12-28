@@ -164,14 +164,18 @@ struct Shot { @location(0) colour: vec4f, @builtin(frag_depth) depth: f32 }
     let world = vec3f(mix(lo, hi, corner[v]), ground + 0.05);
     return T(surfs[0].m * vec4f(world, 1.0), world, i);
 }
+// The desk's parts stand at most this high over its panels.
+const PARTS = 20.0;
+
 // The topmost surface the eye sees on its way to `ground`: that, or the top of a slab or of the desk (the lamps'
-// solids). at: just over it. window: it is on an app's picture.
-struct Spot { at: vec3f, window: bool }
+// solids). at: just over it. window: it is on an app's picture. desk: it is on the console.
+struct Spot { at: vec3f, window: bool, desk: bool }
 fn seen_on(ground: vec3f) -> Spot {
     let eye = things.eye.xyz;
     let way = normalize(ground - eye);
     var best = length(ground - eye);
     var window = false;
+    var desk = false;
     let count = min(i32(room.n.y), 16) * i32(things.slab.w);
     for (var i = 0; i < count; i++) {
         let c = room.casters[i];
@@ -186,12 +190,13 @@ fn seen_on(ground: vec3f) -> Spot {
         }
         if t <= 0.0 || t >= best || sd(p.xy - c.rect.xy, c.rect.zw, c.k.x) >= 0.0 { continue; }
         best = t;
+        desk = rise > 0.0;
         let q = p.xy - c.rect.xy;
         let rim = things.slab.x;
         // a slab's window lies inside its rim and under its bar
         window = rise <= 0.0 && abs(q.x) < c.rect.z - rim && q.y > things.slab.y - c.rect.w && q.y < c.rect.w - rim;
     }
-    return Spot(eye + way * best, window);
+    return Spot(eye + way * best, window, desk);
 }
 @fragment fn fs_shadow(f: T) -> Shot {
     let b = things.b[f.i];
@@ -243,6 +248,8 @@ fn seen_on(ground: vec3f) -> Spot {
         a = ring + a * (1.0 - ring);
     }
     if a <= 0.002 { discard; }
-    let clip = surfs[0].m * vec4f(q, 1.0);
+    // on the console it goes on across the dials and keys that stand on it: its depth is taken nearer the eye
+    let closer = select(q, q + (things.eye.xyz - q) * (PARTS / (things.eye.z - q.z)), spot.desk);
+    let clip = surfs[0].m * vec4f(closer, 1.0);
     return Shot(vec4f(rgb, a + dither(f.clip.xy)), clip.z / clip.w);
 }
