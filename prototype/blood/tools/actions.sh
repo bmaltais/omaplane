@@ -92,7 +92,7 @@ screen() {
 apart() {
   local boxes n
   boxes="660 370 600 430
-$(plane | grep -o 'at=[-0-9,]* size=[0-9x]*' | sed 's/at=\([-0-9]*\),\([-0-9]*\) size=\([0-9]*\)x\([0-9]*\)/\1 \2 \3 \4/' | awk '{ print $1 - 16, $2 - 16, $3 + 32, $4 + 32 }')"
+$(plane | grep -o 'at=[-0-9,]* size=[0-9x]*' | sed 's/at=\([-0-9]*\),\([-0-9]*\) size=\([0-9]*\)x\([0-9]*\)/\1 \2 \3 \4/' | awk '{ print $1 - 16, $2 - 38, $3 + 32, $4 + 54 }')"
   n=$(awk '{ x[NR] = $1; y[NR] = $2; w[NR] = $3; h[NR] = $4 }
     END { for (i = 1; i <= NR; i++) for (j = i + 1; j <= NR; j++)
       if (x[i] < x[j] + w[j] && x[j] < x[i] + w[i] && y[i] < y[j] + h[j] && y[j] < y[i] + h[i]) n++; print n + 0 }' <<<"$boxes")
@@ -134,7 +134,7 @@ run --do 'app.start test-term' --do 'app.go slab.1'
 until_ "gone to it" "keys=slab.1 "
 until_ "running" "slab.1 running"
 settle
-want="$(($(of slab.1 1) + $(of slab.1 3) / 2)),$(($(of slab.1 2) + $(of slab.1 4) / 2))"
+want="$(($(of slab.1 1) + $(of slab.1 3) / 2)),$(($(of slab.1 2) + $(of slab.1 4) / 2 - 11))"
 [ "$(middle)" = "$want" ] || fail "going to it looks at $(middle), its middle is $want"
 [[ "$(plane)" == *"tilt=0.0 turn=0.0 zoom=1.0 "* ]] || fail "not straight at zoom 1: $(plane)"
 wtype -s 300 -d 15 "echo there >$out/typed.txt" -k Return
