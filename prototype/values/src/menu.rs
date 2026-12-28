@@ -4,6 +4,7 @@
 use crate::app::{App, DESK_VOLUME, Live, View};
 use crate::body::Sector;
 use crate::desk::NAMES;
+use crate::fan::{FIRST, SIDE};
 use crate::input;
 use crate::look::{BUILT_IN, OFF_SHELF};
 use crate::menuview;
@@ -223,13 +224,14 @@ pub fn entries(app: &App, thing: Option<&str>) -> Vec<Entry> {
     }
 }
 
-/// The entries of the level that is open: the menu's own, or those of its submenu. A submenu that takes the
-/// menu's place has a way back first; one that opens beside a list needs none.
+/// The entries of the level that is open: the menu's own, or those of its submenu. A submenu that takes a
+/// sun's place has a way back first; one that opens beside a list or beside the dial needs none.
 pub fn level(app: &App) -> Vec<Entry> {
     let Some(m) = app.ui.menu.as_ref() else { return Vec::new() };
     let mut top = entries(app, m.thing.as_deref());
     match m.sub {
         None => top,
+        Some(i) if m.side => top.swap_remove(i).sub,
         Some(i) => under(top.swap_remove(i), m.sun || m.top_sun),
     }
 }
@@ -328,20 +330,20 @@ fn flip(app: &mut App, id: &str) {
 /// Whether all of the open menu, as last drawn, is inside the window.
 pub fn within_window(app: &App) -> bool {
     let Some(m) = app.ui.menu.as_ref() else { return true };
-    let inside = |p: (f32, f32)| {
-        let q = app.camera.project(Surface::LEVEL.world([p.0, p.1, m.z]), app.win.0, app.win.1);
+    let inside = |p: (f32, f32), z: f32| {
+        let q = app.camera.project(Surface::LEVEL.world([p.0, p.1, z]), app.win.0, app.win.1);
         q.0 >= 0.0 && q.1 >= 0.0 && q.0 <= app.win.0 && q.1 <= app.win.1
     };
     m.spots.iter().all(|s| match s.sector {
         Some(d) => (0..=48).all(|k| {
             let (sin, cos) = (d.from + (d.to - d.from) * k as f32 / 48.0).sin_cos();
-            inside((d.c.0 + d.outer * cos, d.c.1 + d.outer * sin))
+            inside((d.c.0 + d.outer * cos, d.c.1 + d.outer * sin), s.z)
         }),
         None => {
             let (sin, cos) = s.turn.sin_cos();
             [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)].iter().all(|&(u, v)| {
                 let (x, y) = (u * s.half.0, v * s.half.1);
-                inside((s.mid.0 + x * cos - y * sin, s.mid.1 + x * sin + y * cos))
+                inside((s.mid.0 + x * cos - y * sin, s.mid.1 + x * sin + y * cos), s.z)
             })
         }
     })
@@ -358,6 +360,10 @@ pub enum What {
     Centre,
     /// The disk under the words, between them: part of the menu, and takes nothing.
     Disk,
+    /// Anywhere on the first dial while the side dial is open: goes back to it.
+    First,
+    /// The centre of the side dial: takes what the first centre takes.
+    Hub,
 }
 
 /// Where a part was drawn: its middle, half its size, and the turn about its middle, on the menu's level
@@ -369,6 +375,7 @@ pub struct Spot {
     pub turn: f32,
     /// The disk is no box.
     pub sector: Option<Sector>,
+    pub z: f32,
 }
 impl Spot {
     pub fn id(&self) -> String {
@@ -377,6 +384,8 @@ impl Spot {
             What::Parent(i) => format!("m.p.{i}"),
             What::Centre => "m.c".into(),
             What::Disk => "m.d".into(),
+            What::First => "m.b".into(),
+            What::Hub => "m.h".into(),
         }
     }
     /// Whether a point of the surface is on it.
@@ -387,7 +396,7 @@ impl Spot {
         let (dx, dy) = (p.0 - self.mid.0, p.1 - self.mid.1);
         let (s, c) = self.turn.sin_cos();
         let (u, v) = (dx * c + dy * s, dy * c - dx * s);
-        if self.what == What::Centre { u.hypot(v) <= self.half.0 } else { u.abs() <= self.half.0 && v.abs() <= self.half.1 }
+        if matches!(self.what, What::Centre | What::Hub) { u.hypot(v) <= self.half.0 } else { u.abs() <= self.half.0 && v.abs() <= self.half.1 }
     }
 }
 
@@ -405,9 +414,13 @@ pub struct Menu {
     pub top_sun: bool,
     /// The entry whose submenu is open.
     pub sub: Option<usize>,
-    /// What was drawn, for the pointer, and the height it was drawn at.
+    /// The submenu is a dial beside the menu's own, which stays in sight turned to its entry; else the submenu
+    /// takes the menu's place in a sun, or opens beside a list.
+    pub side: bool,
+    /// Where the menu's own dial was turned to when the side dial opened.
+    pub before: i32,
+    /// What was drawn, for the pointer.
     pub spots: Vec<Spot>,
-    pub z: f32,
 }
 impl Menu {
     pub fn chosen(&self, n: usize) -> usize {
@@ -448,41 +461,59 @@ pub fn open(app: &mut App, thing: Option<&str>, at: Option<(f32, f32)>) {
     let turn = if sun { last.and_then(|v| list.iter().position(|e| is(e, v) && e.on)).unwrap_or(0) as i32 } else { 0 };
     app.anim.forget("menu");
     app.anim.forget("mv.");
-    app.ui.menu = Some(Menu { thing: thing.map(str::to_owned), at, seat, turn, sun, top_sun: sun, sub: None, spots: Vec::new(), z: 0.0 });
+    app.ui.menu = Some(Menu { thing: thing.map(str::to_owned), at, seat, turn, sun, top_sun: sun, sub: None, side: false, before: 0, spots: Vec::new() });
+    (app.hover, app.pressed) = (None, None);
+}
+
+/// The form of the submenu of entry `i`: beside a sun a side dial where that fits, else its own form in the
+/// menu's place; beside a list a list. Returns whether it is a sun, and whether a side dial.
+fn below(app: &mut App, i: usize, top_sun: bool, form: f32) -> (bool, bool) {
+    let Some(m) = app.ui.menu.as_ref() else { return (false, false) };
+    if !top_sun {
+        return (false, false);
+    }
+    let first = entries(app, m.thing.as_deref());
+    let e = entries(app, m.thing.as_deref()).swap_remove(i);
+    if menuview::suits_side(app, &first, &e.sub, form) {
+        return (true, true);
+    }
+    let list = under(e, true);
+    (menuview::suits(app, &list, form), false)
+}
+
+/// Forgets how the dials were turned and what they showed: the next level starts where it is.
+fn settle(app: &mut App) {
+    for id in ["menu.turn", "menu.first", "menu.side", "mv."] {
+        app.anim.forget(id);
+    }
     (app.hover, app.pressed) = (None, None);
 }
 
 /// Opens the submenu of entry `i` of the menu's own level, on the one in use.
 fn enter(app: &mut App, i: usize) {
     let Some(m) = app.ui.menu.as_ref() else { return };
-    let top_sun = m.top_sun;
-    let Some(e) = entries(app, m.thing.as_deref()).into_iter().nth(i).filter(|e| !e.sub.is_empty()) else { return };
-    // it picks its own form, by the same rule; a list's child is a list beside it
-    let sun = top_sun && {
-        let list = under(e, true);
-        menuview::suits(app, &list, app.habit.form)
-    };
+    let (top_sun, before) = (m.top_sun, m.turn);
+    if entries(app, m.thing.as_deref()).get(i).is_none_or(|e| e.sub.is_empty()) {
+        return;
+    }
+    let (sun, side) = below(app, i, top_sun, app.habit.form);
     if let Some(m) = app.ui.menu.as_mut() {
-        (m.sub, m.sun) = (Some(i), sun);
+        (m.sub, m.sun, m.side, m.before) = (Some(i), sun, side, before);
     }
     let list = level(app);
     let start = list.iter().position(|e| e.mark).or_else(|| list.iter().position(|e| e.verb != Verb::Back)).unwrap_or(0);
     if let Some(m) = app.ui.menu.as_mut() {
         m.turn = start as i32;
     }
-    app.anim.forget("menu.turn");
-    app.anim.forget("mv.");
-    (app.hover, app.pressed) = (None, None);
+    settle(app);
 }
 
 /// Back from a submenu, its entry chosen again. False where none was open.
 pub fn leave(app: &mut App) -> bool {
     let Some(m) = app.ui.menu.as_mut() else { return false };
     let Some(i) = m.sub.take() else { return false };
-    (m.turn, m.sun) = (i as i32, m.top_sun);
-    app.anim.forget("menu.turn");
-    app.anim.forget("mv.");
-    (app.hover, app.pressed) = (None, None);
+    (m.turn, m.sun, m.side) = (i as i32, m.top_sun, false);
+    settle(app);
     true
 }
 
@@ -494,28 +525,27 @@ fn reshape(app: &mut App) {
         app.set_value(setting, (app.habit.form + 1.0) % 3.0);
         return;
     };
-    let shown = m.sun;
+    let (shown, sub, thing) = (m.sun, m.sub, m.thing.clone());
     let was = level(app);
     let chosen = was.get(m.chosen(was.len())).map(|e| e.verb);
-    let form = if menuview::suits(app, &was, 2.0) != shown { 2.0 } else { f32::from(u8::from(!shown)) };
-    app.set_value(setting, form);
-    let Some(m) = app.ui.menu.as_ref() else { return };
-    let (sub, mut list) = (m.sub, entries(app, m.thing.as_deref()));
-    let top_sun = menuview::suits(app, &list, form);
-    let sun = match sub {
-        None => top_sun,
-        Some(i) => top_sun && {
-            let below = under(list.swap_remove(i), true);
-            menuview::suits(app, &below, form)
-        },
+    // the forms of both levels under a setting of `form`
+    let forms = |app: &mut App, form: f32| {
+        let top = entries(app, thing.as_deref());
+        let top_sun = menuview::suits(app, &top, form);
+        let (sun, side) = sub.map_or((top_sun, false), |i| below(app, i, top_sun, form));
+        (top_sun, sun, side)
     };
+    let form = if forms(app, 2.0).1 != shown { 2.0 } else { f32::from(u8::from(!shown)) };
+    app.set_value(setting, form);
+    let (top_sun, sun, side) = forms(app, form);
     if let Some(m) = app.ui.menu.as_mut() {
-        (m.sun, m.top_sun) = (sun, top_sun);
+        (m.sun, m.top_sun, m.side) = (sun, top_sun, side);
     }
     let now = level(app);
     if let Some(m) = app.ui.menu.as_mut() {
-        m.turn = now.iter().position(|e| Some(e.verb) == chosen).unwrap_or(0) as i32;
+        (m.turn, m.before) = (now.iter().position(|e| Some(e.verb) == chosen).unwrap_or(0) as i32, sub.map_or(0, |i| i as i32));
     }
+    settle(app);
 }
 
 pub fn close(app: &mut App) -> bool {
@@ -526,11 +556,17 @@ pub fn close(app: &mut App) -> bool {
     open
 }
 
+/// Whether the open level's fan has a first and a last entry: one that fills the circle goes round.
+fn ends(app: &App, list: &[Entry]) -> bool {
+    let size = if app.ui.menu.as_ref().is_some_and(|m| m.side) { SIDE } else { FIRST };
+    !menuview::fan_of(list, size).wraps()
+}
+
 /// The arrows and the wheel: `by` entries further, round and round.
 pub fn turn(app: &mut App, by: i32) {
     let list = level(app);
-    // a fan that does not fill the circle has a first and a last entry, and stops there
-    let ends = !menuview::fan_of(&list).wraps();
+    // a fan that does not fill the circle stops at its ends
+    let ends = ends(app, &list);
     if let Some(m) = app.ui.menu.as_mut() {
         m.turn = if m.sun && ends { (m.chosen(list.len()) as i32 + by).clamp(0, list.len() as i32 - 1) } else { m.turn + by };
     }
@@ -540,7 +576,7 @@ pub fn turn(app: &mut App, by: i32) {
 pub fn choose(app: &mut App, i: usize) {
     let list = level(app);
     let n = list.len().max(1) as i32;
-    let ends = !menuview::fan_of(&list).wraps();
+    let ends = ends(app, &list);
     if let Some(m) = app.ui.menu.as_mut() {
         let d = (i as i32 - m.turn).rem_euclid(n);
         m.turn = if m.sun && ends { i as i32 } else { m.turn + if d > n / 2 { d - n } else { d } };

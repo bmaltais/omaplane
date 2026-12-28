@@ -12,7 +12,7 @@ export CARGO_TARGET_DIR=$PWD/target
 if [ -x "$HOME/.cargo/bin/cargo" ]; then PATH=$HOME/.cargo/bin:$PATH; fi
 export LANG=${LANG:-en_US.UTF-8}
 bin=$CARGO_TARGET_DIR/release/values-proto
-PARTS=(keys ways presets things menus mode mode-tap mode-done mode-ends sun habit desk new-light new-parts)
+PARTS=(keys ways presets things menus mode mode-tap mode-done mode-ends sun side habit desk new-light new-parts)
 
 shipped() {
   cat sets/*.toml | sha256sum
@@ -723,31 +723,90 @@ start --away --menu-entries 7
 mouse "to 700 180" right; expect "seven with their dividers are a list" 'pick looks as list '
 key w; expect "W: a sun all the same, as it fits the circle" 'as sun '
 stop
+}
 
-echo "== dividers, and the submenu by mouse alone and by keys"
+# the submenu of looks: a second dial beside the first
+part_side() {
 start --away
+local dial holding
+dial=$("$bin" --presets "$dir" --away --where desk.dial.1)
+local look=(--away --menu surface --from 700,180 --sub 0)
+echo "== dividers"
 mouse "to $dial" right
 mouse "wheel 1" "wheel 1" "wheel 1"; expect "the wheel passes a divider" 'pick look as sun '
 named Escape
+
+echo "== the side dial, the hand still"
 mouse "to 700 180" right; expect "the surface is a sun" 'pick looks as sun in none '
-mouse down up; expect "a click at the centre enters the submenu, on the look in use" 'pick preset(0) as sun in look '
-mouse "wheel -1"; expect "the way back is its first ray" 'pick back '
-mouse down up; expect "and leads back, the hand still" 'pick looks as sun in none '
-mouse down up; click m.0 --away --menu surface --from 700,180 --sub 0; expect "so does a click on it" 'in none '
-mouse "to 700 180"
-mouse down up; mouse "wheel 1"; mouse down up; expect "a look is picked without moving" 'look Low '
+mouse down up; expect "a click at the centre opens the side dial, on the look in use" 'pick preset(0) as sun in look within 1 side 1 '
+if grep -qF 'side 1 moving 1 ' "$work/log"; then ok "it moves into place"; else bad "the side dial did not move"; fi
+expect "and comes to rest" 'moving 0 '
+still "the side dial open"
+mouse "wheel -1"; expect "it has no Back ray: its first entry is its first" 'pick preset(0) '
+mouse "wheel 1"; expect "the wheel turns the side dial" 'pick preset(2) '
+mouse "wheel 1" "wheel 1" "wheel 1"; expect "to its last and no further" 'pick look '
+mouse "wheel -1" "wheel -1"; expect "and back" 'pick preset(2) '
+mouse down up; expect "a click at the first centre takes the side dial's chosen one" 'look Low '
+expect "and closes both" 'pop none '
+ctrl z
+
+echo "== the side dial by the keys"
 mouse "to 700 180" right; expect "it opens on Look" 'pick looks as sun '
-named Right; expect "Right enters" 'as sun in look '
-named Left; expect "Left goes back" 'pick looks as sun in none '
-named Return; expect "so does Enter enter" 'as sun in look '
+named Right; expect "Right opens the side dial" 'as sun in look within 1 side 1 '
+named Down; expect "Down turns it" 'pick preset(2) '
+named Left; expect "Left goes back" 'pick looks as sun in none within 1 side 0 '
+named Return; expect "so does Enter open it" 'side 1 '
 named Escape; expect "Esc goes back one level" 'pop surface pick looks as sun in none '
-named Escape; expect "and then closes" 'pop none '
-still "after the submenu"
-for corner in "4 4" "1915 4" "4 1075" "1915 1075"; do
+named Return; named Down; named Return; expect "Enter takes the side dial's chosen one" 'look Low '
+ctrl z
+mouse "to 700 180" right; named Right; key 4; expect "a look's key works in it" 'look Recessed '
+ctrl z
+mouse "to 700 180" right; named Right
+key w; expect "W: the list, its submenu beside" 'as list in look within 1 side 0 '
+key w; expect "W again: the side dial again" 'as sun in look within 1 side 1 '
+named Escape 2
+
+echo "== the side dial by the mouse"
+mouse "to 700 180" right; mouse down up
+click m.b "${look[@]}"; expect "a click on the first dial goes back" 'pop surface pick looks as sun in none within 1 side 0 '
+mouse "to 700 180"; mouse down up
+click m.1 "${look[@]}"; expect "a ray of the side dial is clicked" 'look Low '
+ctrl z
+mouse "to 700 180" right; mouse down up; mouse "wheel 1"
+click m.h "${look[@]}" --chosen 1; expect "so is its centre" 'look Low '
+ctrl z
+mouse "to 700 180" right; mouse down up
+mouse "to 1500 900" down up; expect "a press beside both closes them" 'pop none '
+still "after the side dial"
+
+echo "== by the edges"
+local corner
+for corner in "4 4" "1915 4" "4 1075" "1915 1075" "1900 500"; do
   mouse "to $corner" right; expect "a sun at $corner is inside the window" 'as sun in none within 1 '
-  named Right; expect "and its submenu" 'in look within 1 '
+  named Right; expect "and with its side dial" 'as sun in look within 1 side 1 '
   named Escape 2
 done
+stop
+
+echo "== where a side dial cannot fit, the submenu takes the menu's place"
+local narrow=(--away --win 520x1080 --menu surface --from 260,540 --sub 0)
+if "$bin" --presets "$dir" "${narrow[@]}" --where m.h >/dev/null 2>&1; then bad "a side dial in a narrow window"; else ok "no side dial in a narrow window"; fi
+if "$bin" --presets "$dir" "${narrow[@]}" --where m.0 >/dev/null 2>&1; then ok "but the submenu is there"; else bad "no submenu in a narrow window"; fi
+if "$bin" --presets "$dir" "${look[@]}" --where m.h >/dev/null 2>&1; then ok "in a wide one the side dial"; else bad "no side dial in a wide window"; fi
+start --away --in-place
+mouse "to 700 180" right; mouse down up; expect "in place: on the look in use" 'pick preset(0) as sun in look within 1 side 0 '
+mouse "wheel -1"; expect "the way back is its first ray" 'pick back '
+mouse down up; expect "and leads back, the hand still" 'pick looks as sun in none '
+mouse down up; click m.0 --away --in-place --menu surface --from 700,180 --sub 0; expect "so does a click on it" 'in none '
+stop
+
+echo "== reduced motion"
+start --away --reduced
+mouse "to 700 180" right; expect "with reduced motion a menu opens" 'pick looks as sun '
+mouse down up; expect "and its side dial" 'side 1 '
+mouse "wheel 1"; expect "which turns" 'pick preset(2) as sun in look within 1 side 1 '
+named Escape; expect "and goes" 'side 0 '
+if grep -qF 'moving 1 ' "$work/log"; then bad "something moved: $(grep -m1 -F 'moving 1 ' "$work/log")"; else ok "all of it at once: nothing moved"; fi
 stop
 }
 

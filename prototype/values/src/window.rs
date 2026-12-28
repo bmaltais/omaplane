@@ -110,6 +110,19 @@ impl Page {
         } else {
             self.last = None;
         }
+        // what only a frame settles: where a menu was drawn, what moves
+        self.log_state();
+    }
+
+    /// For the checks in headless sway: what the input did, said when it changes.
+    fn log_state(&mut self) {
+        if self.args.stats {
+            let state = self.app.line();
+            if state != self.logged {
+                println!("state: {state}");
+                self.logged = state;
+            }
+        }
     }
 
     fn after_input(&mut self, changed: bool) {
@@ -122,14 +135,7 @@ impl Page {
         if let Some(g) = &self.gpu {
             g.window.set_cursor(if takes { CursorIcon::Crosshair } else { CursorIcon::Default });
         }
-        // for the checks in headless sway: what the input did
-        if self.args.stats {
-            let state = self.app.line();
-            if state != self.logged {
-                println!("state: {state}");
-                self.logged = state;
-            }
-        }
+        self.log_state();
     }
 }
 

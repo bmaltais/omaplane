@@ -5,12 +5,21 @@
 //! `2 atan(PITCH / 2 R0)` apart. With `R0` 96 that is 14.25 degrees: 7 entries stay within a quarter turn of
 //! the chosen one (6 with three dividers), 25 fit the circle. Words that began at 56 would hold 4 and 14, at 72
 //! 5 and 19, at 120 8 and 31; 96 holds the menus there are and reads most like a list without costing travel.
+//! The side dial of a submenu is smaller: its words begin at 72, which holds 5 with a divider.
 use std::f32::consts::{PI, TAU};
 
-/// Where the words begin, from the centre.
-pub const R0: f32 = 96.0;
-/// The centre's own radius: as large as what it shows needs, and no larger.
-pub const CENTRE: f32 = 54.0;
+/// The size of a dial.
+#[derive(Clone, Copy, PartialEq)]
+pub struct Size {
+    /// Where the words begin, from the centre.
+    pub r0: f32,
+    /// The centre's own radius: as large as what it shows needs, and no larger.
+    pub centre: f32,
+}
+/// A menu's own dial: its centre shows what the chosen entry would do.
+pub const FIRST: Size = Size { r0: 96.0, centre: 54.0 };
+/// A submenu's dial beside it: its centre holds only the submenu's name.
+pub const SIDE: Size = Size { r0: 72.0, centre: 36.0 };
 /// Between the middles of neighbouring rows at their inner ends.
 pub const PITCH: f32 = 24.0;
 /// Extra room a divider takes, in steps.
@@ -18,33 +27,33 @@ const GAP: f32 = 0.4;
 /// How far the disk under the words goes past the first and last ray, in steps.
 pub const END: f32 = 0.75;
 
-/// The angle between neighbouring rays.
-pub fn step() -> f32 {
-    2.0 * (PITCH * 0.5 / R0).atan()
-}
-
 pub struct Fan {
+    pub size: Size,
     /// Each ray's place, in steps from the first.
     pub at: Vec<f32>,
 }
 impl Fan {
     /// `breaks`: for each entry, whether a divider comes before it.
-    pub fn new(breaks: impl IntoIterator<Item = bool>) -> Fan {
+    pub fn new(breaks: impl IntoIterator<Item = bool>, size: Size) -> Fan {
         let mut next = 0.0;
         let at = breaks.into_iter().enumerate().map(|(i, b)| {
             let here = if i > 0 && b { next + GAP } else { next };
             next = here + 1.0;
             here
         }).collect();
-        Fan { at }
+        Fan { size, at }
+    }
+    /// The angle between neighbouring rays.
+    pub fn step(&self) -> f32 {
+        2.0 * (PITCH * 0.5 / self.size.r0).atan()
     }
     /// From the first ray to the last.
     pub fn span(&self) -> f32 {
-        self.at.last().copied().unwrap_or(0.0) * step()
+        self.at.last().copied().unwrap_or(0.0) * self.step()
     }
     /// All rays fit the circle.
     pub fn fits(&self) -> bool {
-        self.span() + step() <= TAU
+        self.span() + self.step() <= TAU
     }
     /// No word goes past upright, whichever entry is chosen.
     pub fn readable(&self) -> bool {
@@ -52,7 +61,7 @@ impl Fan {
     }
     /// The circle is full: the last entry goes on to the first.
     pub fn wraps(&self) -> bool {
-        self.fits() && self.span() + 2.0 * step() > TAU
+        self.fits() && self.span() + 2.0 * self.step() > TAU
     }
     /// The place that lies at the right when the fan is turned to `turned` entries (between two, in between).
     fn place(&self, turned: f32) -> f32 {
@@ -62,21 +71,21 @@ impl Fan {
         }
         let (round, t) = if self.wraps() {
             let k = (turned / n as f32).floor();
-            (k * TAU / step(), turned - k * n as f32)
+            (k * TAU / self.step(), turned - k * n as f32)
         } else {
             (0.0, turned.clamp(0.0, (n - 1) as f32))
         };
         let i = (t.floor() as usize).min(n - 1);
-        let next = self.at.get(i + 1).copied().unwrap_or(TAU / step());
+        let next = self.at.get(i + 1).copied().unwrap_or(TAU / self.step());
         round + self.at[i] + (next - self.at[i]) * (t - i as f32)
     }
     /// The angle of the first ray, not brought back into one turn.
     pub fn first(&self, turned: f32) -> f32 {
-        -self.place(turned) * step()
+        -self.place(turned) * self.step()
     }
     /// The angle of ray `i`, clockwise from level at the right.
     pub fn angle(&self, i: usize, turned: f32) -> f32 {
-        ((self.at[i] - self.place(turned)) * step() + PI).rem_euclid(TAU) - PI
+        ((self.at[i] - self.place(turned)) * self.step() + PI).rem_euclid(TAU) - PI
     }
     /// The groups: for each, its first and last entry.
     pub fn groups(&self) -> Vec<(usize, usize)> {
@@ -92,9 +101,9 @@ impl Fan {
     /// How far from the centre the fan reaches, whichever entry is chosen: left, top, right, bottom. `reach`:
     /// the outer radius.
     pub fn room(&self, reach: f32) -> [f32; 4] {
-        let most = self.span() + END * step();
+        let most = self.span() + END * self.step();
         let most = if self.wraps() { PI } else { most.min(PI) };
-        let mut room = [-CENTRE, -CENTRE, CENTRE, CENTRE];
+        let mut room = [-self.size.centre, -self.size.centre, self.size.centre, self.size.centre];
         for a in [-most, most, -PI, -PI * 0.5, 0.0, PI * 0.5, PI] {
             if a.abs() <= most {
                 let (s, c) = a.sin_cos();

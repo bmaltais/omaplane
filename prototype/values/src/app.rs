@@ -92,6 +92,8 @@ pub struct Ui {
     pub more_entries: usize,
     /// Settings mode.
     pub mode: crate::mode::Mode,
+    /// A sun's submenu takes its place even where a side dial fits: for pictures of that form.
+    pub in_place: bool,
 }
 
 /// How menus are shown: the person's habit, so choosing another look leaves it alone, like day and night.
@@ -250,7 +252,7 @@ impl App {
             redo: Vec::new(),
             gesture: None,
             nudged: None,
-            ui: Ui { way: Way::Flat, open: Vec::new(), scroll: 0, scroll_max: 0, query: String::new(), naming: None, reveal: false, panel_away: false, card: None, shutting: Vec::new(), progress: None, menu: None, last: Vec::new(), more_entries: 0, mode: Default::default() },
+            ui: Ui { way: Way::Flat, open: Vec::new(), scroll: 0, scroll_max: 0, query: String::new(), naming: None, reveal: false, panel_away: false, card: None, shutting: Vec::new(), progress: None, menu: None, last: Vec::new(), more_entries: 0, mode: Default::default(), in_place: false },
             view: View::Settings,
             night: false,
             habit: Habit::default(),
@@ -716,7 +718,7 @@ impl App {
         let changed: Vec<String> = (0..ALL.len()).filter(|&i| self.changed(i)).map(|i| ALL[i].id()).collect();
         let user: Vec<String> = self.user.iter().map(|p| p.name.replace(' ', "_")).collect();
         format!(
-            "pop {} pick {} as {} in {} within {} away {} card {} look {} view {} way {} open {} scroll {} query {} naming {} compare {} changes {} [{}] mine {} [{}] undo {} redo {} night {} glass {} velvet {} accent {} habit {},{},{},{} tuner {} reduced {} role {} focus {} key {} icon {} switch {} check {} radio {} strip {} slider {} dial {} chip {} tab {} list {} table {} bar {} menu {} volume {:?} mute {:?} playing {} tilt {} hover {} pressed {} tuned {} {} mode {} note {}",
+            "pop {} pick {} as {} in {} within {} side {} moving {} away {} card {} look {} view {} way {} open {} scroll {} query {} naming {} compare {} changes {} [{}] mine {} [{}] undo {} redo {} night {} glass {} velvet {} accent {} habit {},{},{},{} tuner {} reduced {} role {} focus {} key {} icon {} switch {} check {} radio {} strip {} slider {} dial {} chip {} tab {} list {} table {} bar {} menu {} volume {:?} mute {:?} playing {} tilt {} hover {} pressed {} tuned {} {} mode {} note {}",
             self.ui.menu.as_ref().map_or("none", |m| m.thing.as_deref().unwrap_or("surface")),
             self.ui.menu.as_ref().and_then(|m| {
                 let list = crate::menu::level(self);
@@ -725,6 +727,8 @@ impl App {
             self.ui.menu.as_ref().map_or("none", |m| if m.sun { "sun" } else { "list" }),
             self.ui.menu.as_ref().and_then(|m| m.sub.map(|_| "look")).unwrap_or("none"),
             u8::from(crate::menu::within_window(self)),
+            u8::from(self.ui.menu.as_ref().is_some_and(|m| m.side)),
+            u8::from(self.anim.moving()),
             u8::from(self.ui.panel_away),
             self.ui.card.as_ref().filter(|c| c.open).map_or("none", |c| c.role.unwrap_or("surface")),
             self.look.replace(' ', "_"),

@@ -38,7 +38,7 @@ pub struct Args {
 const USAGE: &str = "values-proto [--view settings|board|desk] [--presets DIR] [--set 1-5] [--night] [--accent NAME] [--reduced] [--no-glass] [--velvet]
     [--over NAME=V] [--num SECTION.KEY=V] [--win WxH] [--stats] [--bench]
     settings view: [--way flat|unfold|spill|tray] [--open GROUP,GROUP] [--search TEXT] [--focus ID] [--scroll N] [--compare] [--naming TEXT]
-        [--menu ID|surface] [--from X,Y] [--sub N] [--chosen N] [--menu-entries N] [--mode on|held]
+        [--menu ID|surface] [--from X,Y] [--sub N] [--in-place] [--chosen N] [--menu-entries N] [--mode on|held]
         [--away] [--card ID|surface] [--state N] [--more] [--from X,Y] [--shutting GROUP] [--progress 0..1]
     board: [--no-tuner] [--role ROLE]
     offscreen: --shot FILE.png [--look X,Y,ZOOM] [--tilt DEG] [--hover ID] [--press ID] | --measure [--at] | --measure-menus [--at] | --shimmer | --gpu
@@ -124,6 +124,7 @@ fn args() -> (Args, Rest, App) {
             }
             "--menu" => pop = Some(v()),
             "--sub" => pop_sub = Some(number(&v()) as usize),
+            "--in-place" => app.ui.in_place = true,
             "--chosen" => pop_chosen = Some(number(&v()) as usize),
             "--menu-entries" => app.ui.more_entries = number(&v()) as usize,
             "--shutting" => {
