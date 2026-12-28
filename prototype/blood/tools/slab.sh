@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Apps on slabs, in hidden sways, driven by injected keys and pointer. Two parts side by side:
 #   term      a terminal (foot): typing, keys back and forth, clicks and drags on the right cell straight,
-#             leaning, at two zooms and turned, the wheel, moving and resizing by the rim, the app ending, rest
+#             leaning, at two zooms and turned, right and Ctrl drags, the wheel, moving and resizing by the
+#             rim, the app ending, rest
 #   pictures  an app of random pixels and a menu past its edge (tools/pattern.py): each of its pixels on the
 #             screen, clients that break the rules, memory over 1000 of its frames, rest, the window closed
 # Pictures, logs and results go to OUT.
@@ -177,6 +178,33 @@ term)
   grim "$out/turned.png"
   hits "turned 30"
   look ""
+
+  # a right drag that starts on the app is the app's; with Ctrl it turns the view there
+  # sway itself presses the right button (3) of the pointer
+  right() { swaymsg -q seat seat0 cursor "$1" button3; sleep 0.07; }
+  read -r x y <<<"$(cell 5 3)"
+  read -r u v <<<"$(cell 30 9)"
+  point "to $x $y"
+  right press
+  point "to $u $v"
+  right release
+  settle
+  [[ "$(got)" == '\x1b[<2;6;4M'*'\x1b[<2;31;10m' ]] || fail "a right drag: '$(got)'"
+  line_has state " turn 0.0" || fail "a right drag on the app turned the view: $(state)"
+  forget
+  wtype -s 100 -M ctrl -s 900 -m ctrl &
+  held=$!
+  sleep 0.4
+  point "to $x $y"
+  point down
+  point "to $u $v"
+  point up
+  wait "$held"
+  settle
+  line_has state " turn 0.0" && fail "Ctrl and drag on the app did not turn the view"
+  expect '' "Ctrl and drag"
+  press -M ctrl -k Escape -m ctrl
+  press -M ctrl 0 -m ctrl
 
   # the wheel scrolls the app; with Ctrl it zooms
   read -r x y <<<"$(cell 10 5)"
