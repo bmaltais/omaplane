@@ -150,7 +150,7 @@ impl Mesh {
         self.tag[1] |= 64;
         self
     }
-    fn corners(&self, radius: f32) -> usize {
+    pub fn corners(&self, radius: f32) -> usize {
         ((radius * self.detail).sqrt() * 3.0).clamp(6.0, 48.0) as usize
     }
     pub fn steps(&self) -> usize {
@@ -161,9 +161,14 @@ impl Mesh {
         self.verts.push(Vertex { pos, normal, tag });
         self.verts.len() as u32 - 1
     }
-    /// A flat four-cornered piece; `na` for the first two corners, `nb` for the other two.
-    pub fn quad(&mut self, p: [[f32; 3]; 4], na: [f32; 3], nb: [f32; 3]) {
-        let i = [self.push(p[0], na), self.push(p[1], na), self.push(p[2], nb), self.push(p[3], nb)];
+    /// A flat three-cornered piece.
+    pub fn triangle(&mut self, p: [[f32; 3]; 3], normal: [f32; 3]) {
+        let i = p.map(|p| self.push(p, normal));
+        self.index.extend(i);
+    }
+    /// A four-cornered piece with a normal at each corner.
+    pub fn quad(&mut self, p: [[f32; 3]; 4], n: [[f32; 3]; 4]) {
+        let i = [0, 1, 2, 3].map(|k| self.push(p[k], n[k]));
         self.index.extend([i[0], i[1], i[2], i[0], i[2], i[3]]);
     }
     /// A flat face.

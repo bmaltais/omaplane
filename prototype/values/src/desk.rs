@@ -31,48 +31,85 @@ fn place(app: &App) -> ((f32, f32), Surface) {
     ((x, y), Surface { origin: [x, y - BACK * c, BACK * s], angle })
 }
 
+/// One of the console's two panels seen from the crease out, `inset` inside its outline, its two outer corners
+/// `radius` round: points as (along the crease, away from it) and their outward directions, from the crease's
+/// left end to its right. A corner that the inset swallows is a mitre.
+fn rim(width: f32, length: f32, radius: f32, inset: f32, n: usize) -> Vec<([f32; 2], [f32; 2])> {
+    let r = (radius - inset).max(0.0);
+    let mut out = vec![([inset, 0.0], [-1.0, 0.0])];
+    for (cx, from) in [(inset + r, 180.0f32), (width - inset - r, 90.0)] {
+        for k in 0..=n {
+            let (sin, cos) = (from - k as f32 * 90.0 / n as f32).to_radians().sin_cos();
+            out.push(([cx + r * cos, length - inset - r + r * sin], [cos, sin]));
+        }
+    }
+    out.push(([width - inset, 0.0], [1.0, 0.0]));
+    out
+}
+
 /// The panel and its world's sheet-0 footprint, its sides, and the leaning panel's sheet.
 fn console(kit: &mut Kit, canvas: Face) -> (Face, (f32, f32), usize) {
     let ((x, y), back) = place(kit.app);
     let angle = back.angle;
     let body = 10;
     let at = kit.frame.sheets.len();
-    kit.frame.sheets.push(Sheet { surface: back, elems: Vec::new(), body, wedge: angle > 0.0, leaning: angle > 0.0 });
     let hp = -canvas.z;
     let b = kit.set.round("panel", "edge").min(hp).clamp(0.01, 8.0);
     let (w, f, l) = (WIDTH, FRONT, BACK);
+    // the outer corners are the panels' corners, where the desk follows them
+    let radius = if kit.set.v("panel", "desk") > 0.5 { kit.set.corner("panel", "radius").min(f).min(w * 0.5).max(0.0) } else { 0.0 };
+    let solid = (angle > 0.0).then_some([radius, canvas.z, f, 0.0]);
+    kit.frame.sheets.push(Sheet { surface: back, elems: Vec::new(), body, wedge: solid, leaning: angle > 0.0 });
+    let n = kit.frame.mesh.corners(radius);
+    let (cos, sin) = (angle.cos(), angle.sin());
+    // each panel: its sheet and surface, where its crease's left end lies in that sheet, and which way out is
+    let panels = [(0, Surface::LEVEL, f, (x, y), 1.0f32), (at, back, l, (0.0, l), -1.0)];
+    let spot = |from: (f32, f32), to: f32, p: [f32; 2], z: f32| [from.0 + p[0], from.1 + to * p[1], z];
     let up = [0.0, 0.0, 1.0];
-    let (left, right, towards, away) = ([-1.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, -1.0, 0.0]);
-    let on = move |u: f32, v: f32, z: f32| [x + u, y + v, z];
-    let m = kit.frame.mesh.of(0, body, RAISED).cut();
-    m.quad([on(b, 0.0, 0.0), on(w - b, 0.0, 0.0), on(w - b, f - b, 0.0), on(b, f - b, 0.0)], up, up);
-    let m = kit.frame.mesh.of(0, body, RAISED);
-    m.quad([on(b, 0.0, 0.0), on(b, f - b, 0.0), on(0.0, f, -b), on(0.0, 0.0, -b)], up, left);
-    m.quad([on(w - b, f - b, 0.0), on(w - b, 0.0, 0.0), on(w, 0.0, -b), on(w, f, -b)], up, right);
-    m.quad([on(b, f - b, 0.0), on(w - b, f - b, 0.0), on(w, f, -b), on(0.0, f, -b)], up, towards);
-    let m = kit.frame.mesh.of(at, body, RAISED).cut();
-    m.quad([[b, b, 0.0], [w - b, b, 0.0], [w - b, l, 0.0], [b, l, 0.0]], up, up);
-    let m = kit.frame.mesh.of(at, body, RAISED);
-    m.quad([[b, b, 0.0], [b, l, 0.0], [0.0, l, -b], [0.0, 0.0, -b]], up, left);
-    m.quad([[w - b, l, 0.0], [w - b, b, 0.0], [w, 0.0, -b], [w, l, -b]], up, right);
-    m.quad([[w - b, b, 0.0], [b, b, 0.0], [0.0, 0.0, -b], [w, 0.0, -b]], up, away);
-    // the sides of the whole console, down to the canvas
-    let down = |p: [f32; 3]| [p[0], p[1], canvas.z];
-    let front = |u: f32, v: f32| [x + u, y + v, -b];
-    let m = kit.frame.mesh.of(0, body, RAISED);
-    for (u, n) in [(0.0, left), (w, right)] {
-        let (p, q) = (back.world([u, 0.0, -b]), back.world([u, l, -b]));
-        m.quad([p, q, down(q), down(p)], n, n);
-        let (p, q) = (front(u, 0.0), front(u, f));
-        m.quad([p, q, down(q), down(p)], n, n);
+    for (sheet, _, length, from, to) in panels {
+        let (outer, inner) = (rim(w, length, radius, 0.0, n), rim(w, length, radius, b, n));
+        let face = kit.frame.mesh.of(sheet, body, RAISED).cut();
+        for i in 1..inner.len() - 1 {
+            face.triangle([inner[0].0, inner[i].0, inner[i + 1].0].map(|p| spot(from, to, p, 0.0)), up);
+        }
+        let edge = kit.frame.mesh.of(sheet, body, RAISED);
+        for k in 0..outer.len() - 1 {
+            // the mirrored panel is wound the other way round, so that each flat piece has the same diagonal
+            let (i, j) = if to > 0.0 { (k, k + 1) } else { (k + 1, k) };
+            let out = |k: usize| [outer[k].1[0], to * outer[k].1[1], 0.0];
+            let (p, q) = (spot(from, to, inner[i].0, 0.0), spot(from, to, inner[j].0, 0.0));
+            edge.quad([p, q, spot(from, to, outer[j].0, -b), spot(from, to, outer[i].0, -b)], [up, up, out(j), out(i)]);
+        }
     }
-    let (p, q) = (back.world([0.0, 0.0, -b]), back.world([w, 0.0, -b]));
-    m.quad([p, q, down(q), down(p)], away, away);
-    let (p, q) = (front(0.0, f), front(w, f));
-    m.quad([p, q, down(q), down(p)], towards, towards);
+    // the sides of the whole console, down to the canvas; the leaning panel's first, which wins where they meet
+    let down = |p: [f32; 3]| [p[0], p[1], canvas.z];
+    let side = kit.frame.mesh.of(0, body, RAISED);
+    for (sheet, surface, length, from, to) in [panels[1], panels[0]] {
+        let outer = rim(w, length, radius, 0.0, n);
+        // outward in the world: a length along the leaning panel is shorter seen from above
+        let along = if sheet == 0 { 1.0 } else { -1.0 / cos };
+        let normal = |k: usize| {
+            let [u, t] = outer[k].1;
+            let v = t * along;
+            [u / u.hypot(v), v / u.hypot(v), 0.0]
+        };
+        for i in 0..outer.len() - 1 {
+            let j = i + 1;
+            let (p, q) = (surface.world(spot(from, to, outer[i].0, -b)), surface.world(spot(from, to, outer[j].0, -b)));
+            side.quad([p, q, down(q), down(p)], [normal(i), normal(j), normal(j), normal(i)]);
+        }
+    }
+    // The two panels' edges are turned down square to their own faces, so that at each end of the crease they
+    // part by a sliver: closed, or what is under the desk shows through.
+    for (u, inset, out) in [(0.0, b, -1.0), (w, w - b, 1.0)] {
+        let n = [out, 0.0, 0.0];
+        let (top, front, lean) = ([x + inset, y, 0.0], [x + u, y, -b], back.world([u, l, -b]));
+        side.quad([top, top, front, lean], [up, up, n, n]);
+        side.quad([lean, front, down(front), down(lean)], [n; 4]);
+    }
 
-    let (sin, cos) = angle.sin_cos();
-    kit.elem((0, 4, body), (Rect::new(x, y - l * cos, w, l * cos + f), 0.0), (canvas.z, 0.0), None, 0.0);
+    let kind = if solid.is_some() { 6 } else { 4 };
+    kit.elem((0, kind, body), (Rect::new(x, y - l * cos, w, l * cos + f), radius), (canvas.z, 0.0), None, 0.0);
     // the crease where the two panels meet, darkened on both
     kit.elem((0, 5, body), (Rect::new(x, y, w, 0.0), 0.0), (0.0, 0.0), None, 0.0);
     kit.elem((at, 5, body), (Rect::new(0.0, l, w, 0.0), 0.0), (0.0, 0.0), None, 0.0);

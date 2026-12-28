@@ -131,8 +131,9 @@ pub struct Sheet {
     pub elems: Vec<Elem>,
     /// Object of the console, of a leaning panel.
     pub body: u32,
-    /// There is a wedge under it (it leans).
-    pub wedge: bool,
+    /// It leans and there is a desk's solid under it: corner radius, height of the canvas, depth of the level
+    /// panel.
+    pub wedge: Option<[f32; 4]>,
     /// Text on it is drawn from curves.
     pub leaning: bool,
 }
@@ -214,7 +215,7 @@ impl Kit<'_> {
     pub fn new(app: &mut App) -> Kit<'_> {
         let set = app.set().clone();
         let mesh = Mesh { detail: app.camera.zoom.max(1.0), ..Mesh::default() };
-        let level = Sheet { surface: Surface::LEVEL, elems: Vec::new(), body: 0, wedge: false, leaning: false };
+        let level = Sheet { surface: Surface::LEVEL, elems: Vec::new(), body: 0, wedge: None, leaning: false };
         Kit { app, set, frame: Frame { mesh, inks: Vec::new(), sheets: vec![level], probes: Vec::new(), hots: Vec::new(), covers: Vec::new() }, obj: 100, under: 0, shade: false }
     }
     fn object(&mut self) -> u32 {

@@ -34,6 +34,7 @@ struct Surf {
     p: vec4f,        // angle by which the lights turn with it, 0, width and length of a leaning panel
     grid: vec4f,     // x0, y0, tile size, tiles across
     ids: vec4u,      // tiles down, first tile, object of its console, 1: a wedge under it
+    desk: vec4f,     // of that wedge's desk: corner radius, height of the canvas, depth of its level panel
 }
 @group(0) @binding(0) var<uniform> g: G;
 @group(0) @binding(1) var<storage, read> elems: array<Elem>;
@@ -100,7 +101,7 @@ fn halo(e: Elem, at: vec2f, d: f32, z: f32, self_obj: u32, toward: vec2f) -> vec
     let r = e.rz.x / UNIT;
     let z0 = e.rz.y; let z1 = e.rz.z;
     let px = 1.0 / UNIT;
-    if e.id.x == 4u {
+    if e.id.x == 4u || e.id.x == 6u {
         // on what it stands on and lower, and a groove's depth above that
         let high = z1 - z0;
         let here = 1.0 - smoothstep(3.5, 4.5, z * UNIT - z0);
@@ -141,37 +142,79 @@ fn slant(l: vec3f) -> vec2f { return l.xy / max(l.z, 0.05); }
 // penumbra half width at height dz: it grows with the distance along the ray, which is longer for a low sun
 fn soft(dz: f32, l: vec3f) -> f32 { return 0.02 + dz * g.sun.w * g.sun.z / max(l.z, 0.05); }
 
-// The wedge under a leaning panel, in the panel's frame: how much of the sun it hides from q. A convex body
-// of five planes and a sixth that bevels the sharp edge at the hinge (without it the soft edge spikes there);
-// the ray's least distance outside it is where two planes' distances cross.
-fn wedge(q: vec3f, l: vec3f, t: Surf) -> f32 {
-    let w = t.p.z; let len = t.p.w;
-    if (q.x < -48.0 && l.x <= 0.0) || (q.x > w + 3.0 * len && l.x <= 0.0) { return 0.0; }
-    let s = sin(t.origin.w); let c = cos(t.origin.w);
-    var n = array<vec3f, 6>(vec3f(-1.0, 0.0, 0.0), vec3f(1.0, 0.0, 0.0), vec3f(0.0, 0.0, 1.0), vec3f(0.0, s, -c), vec3f(0.0, -c, -s), vec3f(0.0, c, s));
-    var k = array<f32, 6>(0.0, w, 0.0, len * s, 0.0, len * c);
-    var a: array<f32, 6>;
-    var b: array<f32, 6>;
-    var best = -1e9;
-    for (var i = 0; i < 6; i++) {
-        a[i] = dot(n[i], l);
-        b[i] = dot(n[i], q) - k[i];
-        best = max(best, b[i]);
+// ---- the leaning desk's shadow ----
+// The desk is a solid that stands on the canvas: its outline, corners round, cut off above by the level panel's
+// plane in front of the hinge and by the leaning panel's plane behind it. Those two parts are convex, so the
+// soft shadow of the whole is the greater of theirs: A the level slab, as of every panel, and B the leaning
+// part. For B the sun's cone is followed up from q: the least ratio, over the heights h, of the horizontal
+// distance to B's cross section there to the penumbra's half width there. That is a convex function over a
+// rising straight one, which has one low point, so a golden section search finds it and cannot jump: no
+// bands, no mitres, no limit on the softness.
+struct Desk {
+    at: vec2f,       // from the hinge's left end (behind it: y < 0)
+    z: f32,          // height over the level panel
+    sl: vec2f,       // sideways shift of the sun ray per px of height
+    size: vec2f,     // width; length of the leaning panel along its slope
+    front: f32,      // depth of the level panel
+    r: f32,          // corner radius
+    cs: vec2f,       // of the lean: cos, sin
+}
+// penumbra half width in px at h px up the ray
+fn spread(h: f32) -> f32 { return soft(h / UNIT, g.sun.xyz) * UNIT; }
+// the outline from above, its far end at y = -far
+fn footprint(d: Desk, p: vec2f, far: f32) -> f32 {
+    let half = vec2f(d.size.x, far + d.front) * 0.5;
+    return sd(p - vec2f(half.x, d.front - half.y), half, d.r);
+}
+// ratio for B at h up the ray. Its outline is the leaning panel's, so y is measured along the slope; the cut
+// is where the panel's plane is as high as the ray.
+fn leaning(d: Desk, h: f32) -> f32 {
+    let p = d.at + d.sl * h;
+    let a = footprint(d, vec2f(p.x, p.y / d.cs.x), d.size.y);
+    let b = p.y + (d.z + h) * d.cs.x / d.cs.y;
+    // the signed distance of two edges that meet square: round outside, so that the shadow has no mitre
+    let far = length(max(vec2f(a, b), vec2f(0.0))) + min(max(a, b), 0.0);
+    return far / spread(h);
+}
+// how much of the sun the desk of sheet t hides from q, a point of the world
+fn desk_shadow(q: vec3f, t: Surf) -> f32 {
+    let cs = vec2f(cos(t.origin.w), sin(t.origin.w));
+    let z0 = t.desk.y;
+    let hinge = t.origin.y + t.p.w * cs.x;
+    let d = Desk(vec2f(q.x - t.origin.x, q.y - hinge), q.z, slant(g.sun.xyz), t.p.zw, t.desk.z, t.desk.x, cs);
+    let outline = footprint(d, d.at, d.size.y * cs.x);
+    // what stands on the desk itself is lit as the panel under it is
+    if q.z > z0 + 0.5 && outline < 0.5 { return 0.0; }
+    // the ray's heights: from the canvas, or q, up to the level panel (A) and on to the far edge (B)
+    let low = max(z0 - q.z, 0.0);
+    let level = max(-q.z, 0.0);
+    let high = d.size.y * cs.y - q.z;
+    // nothing this far out can be reached by the cone of any point of the desk
+    if high <= low || outline > (length(d.sl) / cs.x + g.sun.w) * high + 2.0 { return 0.0; }
+    // A: at the nearest point of its sweep and at its top, with a soft edge at its foot, as every panel is
+    var a = 0.0;
+    if level > low {
+        let h = clamp(-dot(d.at - vec2f(d.size.x * 0.5, d.front * 0.5), d.sl) / max(dot(d.sl, d.sl), 1e-4), low, level);
+        let near = min(footprint(d, d.at + d.sl * h, d.size.y * cs.x) / spread(h), footprint(d, d.at + d.sl * level, d.size.y * cs.x) / spread(level));
+        a = cov(near, 1.0) * smoothstep(-0.5, 0.5, outline);
     }
-    var at = 0.0;
-    for (var i = 0; i < 6; i++) {
-        if a[i] >= 0.0 { continue; }
-        for (var j = 0; j < 6; j++) {
-            if a[j] <= 0.0 { continue; }
-            let x = (b[j] - b[i]) / (a[i] - a[j]);
-            if x <= 0.0 { continue; }
-            var f = -1e9;
-            for (var m = 0; m < 6; m++) { f = max(f, b[m] + a[m] * x); }
-            if f < best { best = f; at = x; }
+    // B: a golden section search, 16 steps: to a tenth of a px of height
+    const GOLD = 0.618034;
+    var lo = level; var hi = high;
+    var u = hi - GOLD * (hi - lo); var v = lo + GOLD * (hi - lo);
+    var at_u = leaning(d, u); var at_v = leaning(d, v);
+    for (var i = 0; i < 16; i++) {
+        if at_u < at_v {
+            hi = v; v = u; at_v = at_u;
+            u = hi - GOLD * (hi - lo); at_u = leaning(d, u);
+        } else {
+            lo = u; u = v; at_u = at_v;
+            v = lo + GOLD * (hi - lo); at_v = leaning(d, v);
         }
     }
-    // the penumbra is held to 24 px: the planes' distance is mitred at corners, and a wider one grows lobes there
-    return cov(best, min(1.2 + at * g.sun.w * g.sun.z, 24.0));
+    // the ends too: the least ratio is often at the foot
+    let best = min(min(at_u, at_v), min(leaning(d, level), leaning(d, high)));
+    return max(a, cov(best, 1.0));
 }
 
 // p_px in sheet s; `styled`: with the glow and edge line
@@ -184,7 +227,9 @@ fn occlude(s: u32, p_px: vec3f, self_obj: u32, styled: bool) -> Occ {
     for (var t = 0u; t < count; t++) {
         let sf = surfs[t];
         let q_px = rot(world - sf.origin.xyz, -sf.origin.w);
-        if t != s && (sf.ids.w & 1u) != 0u && self_obj != sf.ids.z { o.sun *= 1.0 - wedge(q_px, rot(g.sun.xyz, me.p.x - sf.origin.w), sf); }
+        if t != s && (sf.ids.w & 1u) != 0u && self_obj != sf.ids.z { o.sun *= 1.0 - desk_shadow(world, sf); }
+        // what stands on a leaning desk cannot shade what is under its face: the desk's own solid does that
+        if t != s && (sf.ids.w & 1u) != 0u && q_px.z < -1.0 { continue; }
         let span = tile(t, q_px.xy);
         if span.y == 0u { continue; }
         // an element's shadow has the sun of the sheet it stands on, wherever it falls, so that one
@@ -235,11 +280,14 @@ fn occlude(s: u32, p_px: vec3f, self_obj: u32, styled: bool) -> Occ {
                     }
                 }
                 if w <= 0.0 { continue; }
-                // swept footprint: the nearest point of the sweep, so that long shadows of small things stay whole
-                let h = clamp(-dot(at, sl) / max(dot(sl, sl), 1e-4), max(z0 - p.z, 0.0), dz);
-                var c = cov(sd(at + sl * h, half, r), soft(h, l));
-                c = max(c, cov(sd(at + sl * dz, half, r), soft(dz, l)));
-                o.sun *= 1.0 - c * w;
+                // the level panel of a leaning desk (kind 6) throws its shadow with the rest of the desk
+                if kind != 6u || e.id.y == self_obj {
+                    // swept footprint: the nearest point of the sweep, so that long shadows of small things stay whole
+                    let h = clamp(-dot(at, sl) / max(dot(sl, sl), 1e-4), max(z0 - p.z, 0.0), dz);
+                    var c = cov(sd(at + sl * h, half, r), soft(h, l));
+                    c = max(c, cov(sd(at + sl * dz, half, r), soft(dz, l)));
+                    o.sun *= 1.0 - c * w;
+                }
                 let close = exp(-max(d, 0.0) / (dz * 0.7 * g.mat.w));
                 o.ao *= 1.0 - w * g.mat.z * close * fade(d) * saturate(dz / 0.15) * saturate((p.z - z0 + 0.25) / 0.25);
             }
