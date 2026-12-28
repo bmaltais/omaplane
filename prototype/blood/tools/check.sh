@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Everything, in under a minute: build, then side by side the tests, type check and lint, the pictures against
+# Everything, in about a minute: build, then side by side the tests, type check and lint, the pictures against
 # the Rust (tools/compare.sh), the window in hidden sways (tools/alive.sh) and apps on slabs in two more
 # (tools/slab.sh). Logs and pictures in build/.
 #   [RUST=.../values-proto] tools/check.sh
