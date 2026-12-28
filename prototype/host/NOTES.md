@@ -28,9 +28,35 @@ stand-in drawer 190, a test 44. Tools (bash, Python) 340.
 - A closure given to `with_box` uses no services here; code that needs them takes the value out.
 - C structures are built in `calloc`ed memory through `std.ffi.MutPtr`; `struct pollfd` is packed into a `u64`.
 
+## Pictures from the card (dmabuf), branch `prototype/blood-dmabuf`
+
+Tried (2026-12-28, RTX 3090, NVIDIA 620.85.02, `vkcube --wsi wayland` 256x256): `zwp_linux_dmabuf_v1` version 4
+with feedback (`src/buffers.blood`), the import without a copy (`prototype/blood/src/gpu_dmabuf.blood`), the cube
+on a slab; 0 bytes sent per frame, no validation message from the desk, no Xid; after the app was killed its
+descriptors were gone (dmabufs 3 to 0) and card memory had not grown (267 MiB). Device extensions used:
+external_memory_fd, external_memory_dma_buf, image_drm_format_modifier, queue_family_foreign,
+physical_device_drm. All checks of both folders passed.
+
+**Not usable daily yet:** nothing waits for the app's drawing, so a half-drawn picture can show. Next, in order:
+
+1. `linux-drm-syncobj` (NVIDIA attaches no implicit fence; for others poll the dmabuf descriptor). Plan: the
+   waiting lives in the host (`drmSyncobjEventfd` in the Wayland event loop); a commit is held until its fence
+   has passed, the last finished picture stays, the release point is signalled in `Host.released`. The protocol
+   tables are in `src/wire_ext.blood`, the libdrm calls in `src/wire_dev.blood` (declared, not yet used).
+2. A rogue dmabuf client for the check (false size, plane, offset, stride, modifier): the refusals are written,
+   **never exercised**. The same for `create` (not `create_immed`), bind below version 4, a destroyed buffer
+   still shown, `import_failed`, y_invert, subsurfaces with card pictures.
+3. `wp_viewporter` (tables are there; the global must not be offered before it is handled: foot uses it at once).
+4. Out of view, no frame callbacks; presentation time and single-pixel buffers if an app uses them.
+5. Chromium, a video, mpv; figures for both paths; 1000-picture leak check; one check command for all of it.
+
+Intel and AMD (read, not tried): they give implicit fences, and their modifiers may have several planes
+(compression), which are not offered (one plane only). Card pictures have no mip levels: soft only down to
+about half size.
+
 ## What an app still cannot do
 
-- Hand over a picture from the graphics card (`linux-dmabuf`); only shared memory, ARGB and XRGB.
+- Say when its drawing on the card is finished (`linux-drm-syncobj`), see below.
 - Clipboard and drag and drop (the objects exist, nothing is offered), primary selection.
 - Set the pointer's picture (ignored), type through an input method, touch.
 - Scale other than 1 (no `wp_viewporter`, no fractional scale), buffer transforms (ignored).
@@ -41,13 +67,7 @@ stand-in drawer 190, a test 44. Tools (bash, Python) 340.
 
 ## How practical the rest looks
 
-- **Pictures from the card (dmabuf): practical, the largest next piece.** Read: it needs `zwp_linux_dmabuf_v1`
-  (version 4, so that Mesa and NVIDIA learn the device), the import in our Vulkan (five extensions, all listed by
-  this driver; the list is in `prototype/blood/NOTES.md` on `prototype/blood-pure`), waiting for the app's drawing
-  (`linux-drm-syncobj`, which NVIDIA wants) and a picture kind in the shader. Why practical: the Rust prototype
-  imports on this card (through wgpu 30), and our drawing already is Vulkan from Blood. Never tried from Blood.
-  The file descriptors arrive with the requests (today we close them); several planes and waiting are where a
-  first try is likely to fail.
+- **Pictures from the card (dmabuf): import works, waiting does not** (see the next section).
 - **Chrome: works today, slowly** (tried, above): drawn by the processor and copied here. Its own card drawing
   waits for dmabuf. Not tried: its menus, video in it, hours of use. It needed no protocol we lack.
 - **Video: needs `wp_viewporter` first** (tried: `mpv --vo=wlshm` refuses without it; it is small). Then software

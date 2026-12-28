@@ -226,6 +226,10 @@ PROVISIONAL):
 surface before every picture); suspend; a window hidden for long; Hyprland, and no person has seen the window;
 the staging region filling up (`Card.flush` never ran); scale other than 1.
 
+## Apps' pictures on the card (2026-12-28)
+
+`src/gpu_dmabuf.blood` imports them; how far it is and what is missing: `../host/NOTES.md`.
+
 ## Settings without their display (2026-12-28, `prototype/blood-settings`, against the Rust at ff3a81a)
 
 The first half of step 5 of `PLAN.md`: the table, the look files, `edit` and undo, presets, search. The panel,
