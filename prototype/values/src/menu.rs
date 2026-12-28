@@ -7,7 +7,7 @@ use crate::desk::NAMES;
 use crate::input;
 use crate::look::{BUILT_IN, OFF_SHELF};
 use crate::menuview;
-use crate::scene::Rect;
+use crate::scene::{Rect, Surface};
 use crate::settings;
 use crate::things;
 
@@ -324,6 +324,28 @@ fn flip(app: &mut App, id: &str) {
 }
 
 // ---- the open menu ----
+
+/// Whether all of the open menu, as last drawn, is inside the window.
+pub fn within_window(app: &App) -> bool {
+    let Some(m) = app.ui.menu.as_ref() else { return true };
+    let inside = |p: (f32, f32)| {
+        let q = app.camera.project(Surface::LEVEL.world([p.0, p.1, m.z]), app.win.0, app.win.1);
+        q.0 >= 0.0 && q.1 >= 0.0 && q.0 <= app.win.0 && q.1 <= app.win.1
+    };
+    m.spots.iter().all(|s| match s.sector {
+        Some(d) => (0..=48).all(|k| {
+            let (sin, cos) = (d.from + (d.to - d.from) * k as f32 / 48.0).sin_cos();
+            inside((d.c.0 + d.outer * cos, d.c.1 + d.outer * sin))
+        }),
+        None => {
+            let (sin, cos) = s.turn.sin_cos();
+            [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)].iter().all(|&(u, v)| {
+                let (x, y) = (u * s.half.0, v * s.half.1);
+                inside((s.mid.0 + x * cos - y * sin, s.mid.1 + x * sin + y * cos))
+            })
+        }
+    })
+}
 
 /// What a drawn part of the menu is.
 #[derive(Clone, Copy, PartialEq)]

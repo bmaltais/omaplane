@@ -37,7 +37,7 @@ pub struct Args {
 const USAGE: &str = "values-proto [--view settings|board|desk] [--presets DIR] [--set 1-5] [--night] [--accent NAME] [--reduced] [--no-glass] [--velvet]
     [--over NAME=V] [--num SECTION.KEY=V] [--win WxH] [--stats] [--bench]
     settings view: [--way flat|unfold|spill|tray] [--open GROUP,GROUP] [--search TEXT] [--focus ID] [--scroll N] [--compare] [--naming TEXT]
-        [--menu ID|surface] [--from X,Y] [--chosen N] [--menu-entries N]
+        [--menu ID|surface] [--from X,Y] [--sub N] [--chosen N] [--menu-entries N]
         [--away] [--card ID|surface] [--state N] [--more] [--from X,Y] [--shutting GROUP] [--progress 0..1]
     board: [--no-tuner] [--role ROLE]
     offscreen: --shot FILE.png [--look X,Y,ZOOM] [--tilt DEG] [--hover ID] [--press ID] | --measure [--at] | --shimmer | --gpu
@@ -73,7 +73,7 @@ fn args() -> (Args, Rest, App) {
     let (mut glass, mut velvet) = (None, None);
     let mut it = list.into_iter();
     // a menu is opened on the page as it is, once all of it is known
-    let (mut pop, mut pop_at, mut pop_chosen) = (None, None, None);
+    let (mut pop, mut pop_at, mut pop_sub, mut pop_chosen) = (None, None, None, None);
     while let Some(k) = it.next() {
         let mut v = || it.next().unwrap_or_else(|| usage());
         let number = |s: &str| s.parse::<f32>().unwrap_or_else(|_| usage());
@@ -116,6 +116,7 @@ fn args() -> (Args, Rest, App) {
                 }
             }
             "--menu" => pop = Some(v()),
+            "--sub" => pop_sub = Some(number(&v()) as usize),
             "--chosen" => pop_chosen = Some(number(&v()) as usize),
             "--menu-entries" => app.ui.more_entries = number(&v()) as usize,
             "--shutting" => {
@@ -204,6 +205,10 @@ fn args() -> (Args, Rest, App) {
         // the thing's place is known from a frame
         render::Renderer::frame(&mut app);
         menu::open(&mut app, Some(id.as_str()).filter(|&id| id != "surface"), pop_at);
+        // the submenu of an entry of the menu's own level
+        if let Some(i) = pop_sub {
+            menu::take(&mut app, i);
+        }
         if let Some(i) = pop_chosen {
             let n = menu::level(&app).len();
             if let Some(m) = app.ui.menu.as_mut() {

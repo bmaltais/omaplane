@@ -65,9 +65,9 @@ trap 'kill $app $keeper $pointer 2>/dev/null || true; wait 2>/dev/null || true; 
 ok() { echo "ok    $1"; }
 bad() { echo "FAIL  $1"; }
 
-start() {
+start() { # options
   : >"$work/log"
-  timeout 600 "$bin" --stats --presets "$dir" >"$work/log" 2>&1 &
+  timeout 600 "$bin" --stats --presets "$dir" "$@" >"$work/log" 2>&1 &
   app=$!
   for _ in $(seq 100); do
     grep -q 'first frame' "$work/log" && break
@@ -412,12 +412,13 @@ key p; expect "P brings the panel back" 'away 0 '
 stop
 }
 
+# the lists, by the form that is always a list
 part_menus() {
-start
+start --num menu.form=0
 key p
 local dial at open
 dial=$("$bin" --presets "$dir" --away --where desk.dial.1)
-open=(--away --menu desk.dial.1 --from "${dial/ /,}")
+open=(--away --num menu.form=0 --menu desk.dial.1 --from "${dial/ /,}")
 echo "== the menu of a thing: mouse"
 mouse "to $dial" right; expect "a right click opens a dial's menu" 'pop desk.dial.1 pick mute '
 still "a menu open"
@@ -474,7 +475,22 @@ mouse "to 700 180" right; expect "the surface's menu" 'pop surface '
 key d; expect "D: night" 'night 1 '
 mouse "to 700 180" right; key z; expect "Z: undo" 'night 0 '
 mouse "to 700 180" right
-click m.1 --away --menu surface --from 700,180; expect "a look is picked" 'look Low '
+local looks=(--away --num menu.form=0 --menu surface --from 700,180)
+click m.0 "${looks[@]}"; expect "Look opens beside the list" 'as list in look '
+click m.1 "${looks[@]}" --sub 0; expect "a look is picked" 'look Low '
+expect "and all of it closes" 'pop none '
+mouse "to 700 180" right
+# a look brings its own form of menu with it, which is automatic
+key w; expect "W: back to the list" 'as list '
+click m.0 "${looks[@]}"; click m.p.0 "${looks[@]}" --sub 0; expect "its own entry closes the submenu again" 'pop surface pick looks as list in none '
+named Right; expect "Right opens it" 'as list in look '
+named Down; expect "and Down moves in it" 'pick preset(3) '
+named Left; expect "Left goes back" 'pick looks as list in none '
+named Return; named Escape; expect "Esc goes back one level" 'pop surface pick looks as list in none '
+named Escape; expect "and then closes" 'pop none '
+mouse "to 1915 1075" right; named Right; expect "a list and its submenu by a corner stay inside the window" 'in look within 1 '
+named Escape 2
+mouse "to 700 180" right; key 4; expect "a look's key works from the top" 'look Recessed '
 mouse "to 700 180" right; key /; expect "find" 'focus search '
 named Escape
 mouse "to 700 180" right; key p; expect "the full list" 'away 0 '
@@ -488,7 +504,7 @@ local dial
 dial=$("$bin" --presets "$dir" --away --where desk.dial.1)
 echo "== the form is a setting: found, changed, undone, saved"
 ctrl 0
-key /; key 'menus open'; downto go.menu.form; named Right
+key /; key 'menus open'; downto go.menu.form; named Left
 expect "search finds how menus open" 'changes 1 [menu.form] '
 ctrl z; expect "undone" 'changes 0 [] '
 key -M ctrl -M shift z -m shift -m ctrl; expect "done again" 'menu.form=1 '
@@ -529,10 +545,48 @@ key t; expect "T turns the left-hand words" 'changes 1 [menu.upright] '
 expect "and the sun stays" 'pop desk.dial.1 '
 key w; expect "W: the list" 'menu.form=0 '
 expect "open as it was" 'pop desk.dial.1 '
+key w; expect "W again: a sun, which is what automatic shows" 'menu.form=2 '
 named Escape
-ctrl z; ctrl z; expect "both are undone" 'changes 0 [] '
-
+ctrl z; ctrl z; ctrl z; expect "all are undone" 'changes 0 [] '
 stop
+
+echo "== automatic: a sun while it stays readable, else a list"
+start --away --menu-entries 6
+mouse "to 700 180" right; expect "six entries are a sun" 'pick looks as sun '
+stop
+start --away --menu-entries 7
+mouse "to 700 180" right; expect "seven with their dividers are a list" 'pick looks as list '
+key w; expect "W: a sun all the same, as it fits the circle" 'as sun '
+stop
+
+echo "== dividers, and the submenu by mouse alone and by keys"
+start --away
+mouse "to $dial" right
+mouse "wheel 1" "wheel 1" "wheel 1"; expect "the wheel passes a divider" 'pick look as sun '
+named Escape
+mouse "to 700 180" right; expect "the surface is a sun" 'pick looks as sun in none '
+mouse down up; expect "a click at the centre enters the submenu, on the look in use" 'pick preset(0) as sun in look '
+mouse "wheel -1"; expect "the way back is its first ray" 'pick back '
+mouse down up; expect "and leads back, the hand still" 'pick looks as sun in none '
+mouse down up; click m.0 --away --menu surface --from 700,180 --sub 0; expect "so does a click on it" 'in none '
+mouse "to 700 180"
+mouse down up; mouse "wheel 1"; mouse down up; expect "a look is picked without moving" 'look Low '
+mouse "to 700 180" right; expect "it opens on Look" 'pick looks as sun '
+named Right; expect "Right enters" 'as sun in look '
+named Left; expect "Left goes back" 'pick looks as sun in none '
+named Return; expect "so does Enter enter" 'as sun in look '
+named Escape; expect "Esc goes back one level" 'pop surface pick looks as sun in none '
+named Escape; expect "and then closes" 'pop none '
+still "after the submenu"
+for corner in "4 4" "1915 4" "4 1075" "1915 1075"; do
+  mouse "to $corner" right; expect "a sun at $corner is inside the window" 'as sun in none within 1 '
+  named Right; expect "and its submenu" 'in look within 1 '
+  named Escape 2
+done
+stop
+
+dir=$work/presets-new
+new_settings "menu.disk|disk under" "menu.tint|group colours"
 }
 
 part_desk() {
