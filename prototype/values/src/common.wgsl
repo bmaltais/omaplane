@@ -362,8 +362,10 @@ fn occlude(s: u32, p_px: vec3f, self_obj: u32, styled: bool) -> Occ {
                     // no nearest point to a ring as a whole: the sweep is taken in steps
                     let low = max(z0 - p.z, 0.0);
                     var c = 0.0;
-                    for (var i = 0; i < 4; i++) {
-                        let h = mix(low, dz, f32(i) / 3.0);
+                    // one step a few px of sweep, so that a high one throws no saw-toothed edge
+                    let steps = clamp(i32(ceil(length(sl) * (dz - low) * UNIT / 3.0)), 3, 12);
+                    for (var i = 0; i <= steps; i++) {
+                        let h = mix(low, dz, f32(i) / f32(steps));
                         c = max(c, cov(foot(e, at + sl * h), soft(h, l)));
                     }
                     o.sun *= 1.0 - c * w;

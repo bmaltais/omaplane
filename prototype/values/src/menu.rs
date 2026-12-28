@@ -471,7 +471,7 @@ fn below(app: &mut App, i: usize, top_sun: bool, form: f32) -> (bool, bool) {
     }
     let first = entries(app, m.thing.as_deref());
     let e = entries(app, m.thing.as_deref()).swap_remove(i);
-    if menuview::suits_ring(app, &first, &e.sub, form) {
+    if menuview::suits_ring(app, &first, i, &e.sub, form) {
         return (true, true);
     }
     let list = under(e, true);
@@ -555,11 +555,11 @@ pub fn close(app: &mut App) -> bool {
 
 /// Whether the open level's fan has a first and a last entry: one that fills the circle goes round.
 fn ends(app: &mut App, list: &[Entry]) -> bool {
-    let round = app.ui.menu.as_ref().filter(|m| m.ring).map(|m| m.thing.clone());
+    let round = app.ui.menu.as_ref().filter(|m| m.ring).and_then(|m| m.sub.map(|i| (m.thing.clone(), i)));
     let size = match round {
-        Some(thing) => {
+        Some((thing, i)) => {
             let first = entries(app, thing.as_deref());
-            menuview::ring_size(app, &first)
+            menuview::ring_size(app, &first, i)
         }
         None => FIRST,
     };

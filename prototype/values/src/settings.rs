@@ -225,6 +225,8 @@ fn table() -> Vec<Setting> {
     put("menus", "menu", "disk", "Disk under the words", "Disk", Switch(["None", "Under"]), "menu menus sun disc plate arc under words groups", bit);
     put("menus", "menu", "tint", "Group colours", "Colours", Percent, "menu menus sun disk sections colour tint strength groups dividers", (0.0, 100.0, 5.0));
     put("menus", "menu", "upright", "Sun words", "Words", Switch(["As turned", "Upright"]), "menu menus sun words readable upside down turned", bit);
+    put("menus", "menu", "lift", "Outer ring height", "Rise", Number, "menu menus sun submenu ring slice higher raised depth shadow", (2.0, 40.0, 2.0));
+    put("menus", "menu", "overlap", "Outer ring overlap", "Overlap", Number, "menu menus sun submenu ring slice over the rim", (0.0, 32.0, 2.0));
 
     put("glass", "use", "glass", "Glass covers", "Glass", Switch(["Off", "On"]), "cover lens shiny meter gauge", bit);
     for (key, name, words) in [

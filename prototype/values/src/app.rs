@@ -107,10 +107,13 @@ pub struct Habit {
     pub tint: f32,
     /// The sun's left-hand words: 0 as they turn, 1 upright.
     pub upright: f32,
+    /// How much higher a submenu's outer ring lies than the disk, and how far it reaches over that disk's rim.
+    pub lift: f32,
+    pub overlap: f32,
 }
 impl Default for Habit {
     fn default() -> Habit {
-        Habit { form: 2.0, disk: 1.0, tint: 60.0, upright: 0.0 }
+        Habit { form: 2.0, disk: 1.0, tint: 60.0, upright: 0.0, lift: 18.0, overlap: 16.0 }
     }
 }
 
@@ -557,6 +560,8 @@ impl App {
             ("menu", "disk") => self.habit.disk,
             ("menu", "tint") => self.habit.tint,
             ("menu", "upright") => self.habit.upright,
+            ("menu", "lift") => self.habit.lift,
+            ("menu", "overlap") => self.habit.overlap,
             _ => self.set().v(s.section, s.key),
         }
     }
@@ -570,6 +575,8 @@ impl App {
             ("menu", "disk") => self.habit.disk = v,
             ("menu", "tint") => self.habit.tint = v,
             ("menu", "upright") => self.habit.upright = v,
+            ("menu", "lift") => self.habit.lift = v,
+            ("menu", "overlap") => self.habit.overlap = v,
             _ => self.work.put(s.section, s.key, v),
         }
     }
@@ -718,7 +725,7 @@ impl App {
         let changed: Vec<String> = (0..ALL.len()).filter(|&i| self.changed(i)).map(|i| ALL[i].id()).collect();
         let user: Vec<String> = self.user.iter().map(|p| p.name.replace(' ', "_")).collect();
         format!(
-            "pop {} pick {} as {} in {} within {} ring {} moving {} away {} card {} look {} view {} way {} open {} scroll {} query {} naming {} compare {} changes {} [{}] mine {} [{}] undo {} redo {} night {} glass {} velvet {} accent {} habit {},{},{},{} tuner {} reduced {} role {} focus {} key {} icon {} switch {} check {} radio {} strip {} slider {} dial {} chip {} tab {} list {} table {} bar {} menu {} volume {:?} mute {:?} playing {} tilt {} hover {} pressed {} tuned {} {} mode {} note {}",
+            "pop {} pick {} as {} in {} within {} ring {} moving {} away {} card {} look {} view {} way {} open {} scroll {} query {} naming {} compare {} changes {} [{}] mine {} [{}] undo {} redo {} night {} glass {} velvet {} accent {} habit {},{},{},{} rise {},{} tuner {} reduced {} role {} focus {} key {} icon {} switch {} check {} radio {} strip {} slider {} dial {} chip {} tab {} list {} table {} bar {} menu {} volume {:?} mute {:?} playing {} tilt {} hover {} pressed {} tuned {} {} mode {} note {}",
             self.ui.menu.as_ref().map_or("none", |m| m.thing.as_deref().unwrap_or("surface")),
             self.ui.menu.as_ref().and_then(|m| {
                 let list = crate::menu::level(self);
@@ -757,6 +764,8 @@ impl App {
             self.habit.disk,
             self.habit.tint,
             self.habit.upright,
+            self.habit.lift,
+            self.habit.overlap,
             b(self.tuner),
             b(self.anim.reduced),
             self.role,

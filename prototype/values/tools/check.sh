@@ -789,6 +789,20 @@ for i in 0 3; do
   else bad "entry $i of the ring at $item, the centre at $centre"; fi
 done
 
+echo "== the ring reaches over the rim, never over the open entry"
+local flat deep
+flat=$("$bin" --presets "$dir" "${look[@]}" --num menu.overlap=0 --where m.0)
+deep=$("$bin" --presets "$dir" "${look[@]}" --num menu.overlap=32 --where m.0)
+if ((${flat% *} - ${deep% *} >= 16)); then ok "a greater overlap brings the ring further in"; else bad "overlap 0 at $flat, 32 at $deep"; fi
+stop
+start --away --num menu.overlap=32 --num menu.lift=40
+mouse "to 700 180" right; mouse down up
+mouse "$(to m.o "${look[@]}" --num menu.overlap=32 --num menu.lift=40)" down up
+expect "at its highest and widest, the end of the open entry is still the disk's" 'pick looks as sun in none within 1 ring 0 '
+named Escape
+stop
+start --away
+
 echo "== by the edges"
 local corner
 for corner in "4 4" "1915 4" "4 1075" "1915 1075" "1900 500"; do
@@ -799,7 +813,7 @@ done
 stop
 
 echo "== where a ring cannot fit, the submenu takes the menu's place"
-local narrow=(--away --win 520x1080 --menu surface --from 260,540 --sub 0)
+local narrow=(--away --win 420x1080 --menu surface --from 210,540 --sub 0)
 if "$bin" --presets "$dir" "${narrow[@]}" --where m.b >/dev/null 2>&1; then bad "a ring in a narrow window"; else ok "no ring in a narrow window"; fi
 if "$bin" --presets "$dir" "${narrow[@]}" --where m.0 >/dev/null 2>&1; then ok "but the submenu is there"; else bad "no submenu in a narrow window"; fi
 if "$bin" --presets "$dir" "${look[@]}" --where m.b >/dev/null 2>&1; then ok "in a wide one the ring"; else bad "no ring in a wide window"; fi
@@ -823,19 +837,19 @@ stop
 # how menus are shown is the person's habit: found, changed and undone like a setting, and no look touches it
 part_habit() {
 mkdir -p "$dir"
-printf 'name = Before\nbase = low\n\n[overall]\ndepth = 80\n\n[menu]\nform = 0\ndisk = 0\ntint = 10\nupright = 1\n' >"$dir/before.toml"
+printf 'name = Before\nbase = low\n\n[overall]\ndepth = 80\n\n[menu]\nform = 0\ndisk = 0\ntint = 10\nupright = 1\nlift = 2\n' >"$dir/before.toml"
 start
 echo "== an old preset that holds how menus are shown"
 if grep -qE 'skipped|left out' "$work/log"; then bad "something of it was reported: $(grep -E 'skipped|left out' "$work/log")"; else ok "it loads without a complaint"; fi
 click look.Before; expect "and is picked" 'look Before '
 expect "with its numbers" 'depth=80 '
-expect "but not its menus" 'habit 2,1,60,0 '
+expect "but not its menus" 'habit 2,1,60,0 rise 18,16 '
 expect "and no changes" 'changes 0 [] '
 ctrl z
 
 echo "== each is found, changed, undone and done again"
 local each id word was
-for each in "menu.form|menus open|habit 1,1,60,0" "menu.disk|disk under|habit 1,0,60,0" "menu.tint|group colours|habit 1,0,65,0" "menu.upright|words upside|habit 1,0,65,1"; do
+for each in "menu.form|menus open|habit 1,1,60,0" "menu.disk|disk under|habit 1,0,60,0" "menu.tint|group colours|habit 1,0,65,0" "menu.upright|words upside|habit 1,0,65,1" "menu.lift|ring height|rise 20,16" "menu.overlap|ring overlap|rise 20,18"; do
   IFS='|' read -r id word was <<<"$each"
   [[ "$(state) " == *" focus search "* ]] || key /
   key "$word"
@@ -844,7 +858,7 @@ for each in "menu.form|menus open|habit 1,1,60,0" "menu.disk|disk under|habit 1,
   [[ "$(state) " == *"$was "* ]] || named Left
   expect "'$word' finds $id and it is changed" "$was "
   local now
-  now=$(state | grep -o 'habit [^ ]*')
+  now=$(state | grep -o 'habit [^ ]* rise [^ ]*')
   ctrl z
   if [[ "$(state) " == *"$now "* ]]; then bad "$id: undo left it changed"; else ok "$id is undone"; fi
   key -M ctrl -M shift z -m shift -m ctrl; expect "$id is done again" "$now "
@@ -854,8 +868,8 @@ expect "none of it is a change to the look" 'changes 0 [] '
 
 echo "== another look, a new preset, a restart"
 click look.Low; expect "another look is picked" 'look Low '
-expect "the menus stay as chosen" 'habit 1,0,65,1 '
-ctrl 0; expect "Ctrl+0 leaves them too" 'habit 1,0,65,1 '
+expect "the menus stay as chosen" 'habit 1,0,65,1 rise 20,18 '
+ctrl 0; expect "Ctrl+0 leaves them too" 'habit 1,0,65,1 rise 20,18 '
 click preset.saveas; key Mine; named Return
 expect "saved as a preset" 'look Mine '
 if grep -q '^\[menu\]' "$dir/mine.toml"; then bad "the preset holds the menus: $(cat "$dir/mine.toml")"; else ok "the preset holds nothing of the menus"; fi
