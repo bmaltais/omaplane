@@ -29,6 +29,9 @@ Own presets are files in `presets/` (git-ignored), `--presets DIR` for another f
   page's look, as changes to the built-in.
 - Glass and velvet on/off are preset numbers (`[use]` in the set files). `S` and `mine.toml` are gone.
 
+- Fixed after stage 1: the leaning desk shaded its own recesses, so its tray and gauges were far too dark (since the
+  leaning desk was first drawn). The pictures in `evidence/` made before that still show it.
+
 ## Weak
 - Everyday words find a lot: "button" 44 settings, "soft" over 30. Order helps (names first), no grouping.
 - The same setting shows twice on some faces (Parts and Keys/Dials height, Materials and Glass/Velvet).
