@@ -22,7 +22,8 @@ a running instance that was never given the token.
 ## Left out, or read differently from the specification
 
 - `DBusActivatable` is ignored: `Exec` is run. An entry with no `Exec` is left out.
-- An entry whose program is missing is left out, as GLib does (`--skipped` says which).
+- An entry whose program is missing is left out, as GLib does (`--skipped` says which); a program that
+  appears later without any change in the `applications` folders is noticed at the next start.
 - Command lines that break the quoting rules are read as GLib would (`src/exec.blood`).
 - `%f`/`%u` take what `command(i, targets)` is given; addresses are not turned into local files.
 - Icons: PNG and SVG only; no `.icon` files. Size distance follows the meaning, not the pseudocode's typos.
