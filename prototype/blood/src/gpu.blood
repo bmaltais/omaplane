@@ -184,10 +184,9 @@ priv const DISCARD: u32 = 1
 priv const STORE_NONE: u32 = 1000301000
 priv const OUT_OF_DATE: i32 = -1000001004
 priv const SUBOPTIMAL: i32 = 1000001003
+priv const SURFACE_LOST: i32 = -1000000000
 priv const ALL_COMMANDS: u64 = 65536
 priv const MEMORY_READ_WRITE: u64 = 98304
-/// The longest wait for the card, ns: a hung one ends the program.
-priv const HANG: u64 = 5000000000
 
 // The regions of the one buffer.
 priv const GLOBALS: u64 = 0
@@ -242,6 +241,9 @@ priv struct Card {
     queries: u64
     period: f32
     format: u32
+    /// the window's, to make `surface` from; 0 offscreen
+    display: u64
+    wl_surface: u64
     surface: u64
     swapchain: u64
     images: Vec<u64>
@@ -249,8 +251,9 @@ priv struct Card {
     /// signalled by an acquired picture; by a finished one, one for each of the swapchain's
     acquired: u64
     finished: Vec<u64>
-    /// the swapchain has to be made again before the next picture
+    /// the swapchain has to be made again before the next picture; `lost`: the surface under it too
     stale: bool
+    lost: bool
     w: u32
     h: u32
     msaa: Picture
@@ -331,10 +334,7 @@ priv fn open_card(display: u64, wl_surface: u64, w: u32, h: u32, room: u32) -> u
     let instance: u64 = 0
     if Vk.create_instance(info, 0, mut instance) < 0 { return 0 }
     let surface: u64 = 0
-    if windowed {
-        let from = keep(pad, WaylandSurfaceCreateInfo { sType: 1000006000, pNext: 0, flags: 0, display, surface: wl_surface })
-        check(Vk.create_wayland_surface(instance, from, 0, mut surface), "vkCreateWaylandSurfaceKHR")
-    }
+    if windowed { surface = new_surface(pad, instance, display, wl_surface) }
 
     // the best card that has what is needed: a discrete one before an integrated one
     let count: u32 = 16
@@ -396,8 +396,8 @@ priv fn open_card(display: u64, wl_surface: u64, w: u32, h: u32, room: u32) -> u
     let c = Card {
         pad, instance, physical, device, queue, buffer: 0, memory: 0, mapped: 0, at: [], cap: [], atlas: []
         sampler: 0, set_layout: 0, descriptors: 0, set: 0, layout: 0, solid: 0, ink: 0, commands: 0, cb: 0, fence: 0
-        queries: 0, period, format: RGBA8, surface, swapchain: 0, images: [], views: [], acquired: 0, finished: []
-        stale: false, w, h, msaa: none, still: none, depth: none, off: none
+        queries: 0, period, format: RGBA8, display, wl_surface, surface, swapchain: 0, images: [], views: [], acquired: 0, finished: []
+        stale: false, lost: false, w, h, msaa: none, still: none, depth: none, off: none
         readback: 0, readback_memory: 0, readback_at: 0, uploads: [], staged: 0, n_index: 0, n_ink: 0
         solid_changed: false, still_ok: false, flight: false, timing: false
     }
@@ -412,6 +412,13 @@ priv fn open_card(display: u64, wl_surface: u64, w: u32, h: u32, room: u32) -> u
         .Ok(g) => g
         .Err(_) => 0
     }
+}
+
+priv fn new_surface(pad: u64, instance: u64, display: u64, wl_surface: u64) -> u64 needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
+    let from = keep(pad, WaylandSurfaceCreateInfo { sType: 1000006000, pNext: 0, flags: 0, display, surface: wl_surface })
+    let out: u64 = 0
+    check(Vk.create_wayland_surface(instance, from, 0, mut out), "vkCreateWaylandSurfaceKHR")
+    out
 }
 
 /// A unorm target: the shaders write sRGB themselves.
@@ -798,9 +805,8 @@ fn Card.idle(mut c: Card) needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
     // its own word: the pad may be in use
     let fences = Mem.calloc(1, 8)
     write_u64(fences, c.fence)
-    let result = Vk.wait_fences(c.device, 1, fences, 1, HANG)
-    // TIMEOUT counts as a lost card
-    check(if result == 2 { -4 } else { result }, "waiting for the card")
+    // no time limit: the driver reports a lost card
+    check(Vk.wait_fences(c.device, 1, fences, 1, std.u64.MAX), "waiting for the card")
     check(Vk.reset_fences(c.device, 1, fences), "vkResetFences")
     Mem.free(fences)
     c.flight = false
@@ -978,8 +984,31 @@ fn Card.record(mut c: Card, target: u64, view: u64, canvas: [f32; 4]) needs { Vk
     }
 }
 
-/// Draws, and presents in a window. A swapchain that no longer fits its surface is made again and the picture
-/// drawn once more; false when nothing could be drawn now.
+/// A swapchain, and after a lost one a surface, that fit the window again.
+fn Card.renew(mut c: Card) needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
+    c.wait_all()
+    if c.lost {
+        let swapchain = c.swapchain
+        c.drop_swapchain(swapchain)
+        c.swapchain = 0
+        Vk.destroy_surface(c.instance, c.surface, 0)
+        reset(c.pad)
+        c.surface = new_surface(c.pad, c.instance, c.display, c.wl_surface)
+        c.lost = false
+    }
+    c.targets()
+}
+
+/// The surface no longer serves: outgrown or lost.
+fn Card.outdated(mut c: Card, result: i32) -> bool {
+    if result == SURFACE_LOST { c.lost = true }
+    let gone = result == OUT_OF_DATE || result == SURFACE_LOST
+    if gone { c.stale = true }
+    gone
+}
+
+/// Draws, and presents in a window. When the surface or its swapchain no longer serves, they are made again
+/// and the picture drawn once more; false when nothing could be drawn now.
 fn Card.draw(mut c: Card, canvas: [f32; 4]) -> bool needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
     c.idle()
     if c.surface == 0 {
@@ -988,17 +1017,11 @@ fn Card.draw(mut c: Card, canvas: [f32; 4]) -> bool needs { Vk, Mem, std.sys.Std
         return true
     }
     for _ in 0..2u64 {
-        if c.stale {
-            c.wait_all()
-            c.targets()
-        }
+        if c.stale { c.renew() }
         let index: u32 = 0
         // a second: the compositor gives a picture back long before, unless the window is not shown
         let got = Vk.acquire(c.device, c.swapchain, 1000000000, c.acquired, 0, mut index)
-        if got == OUT_OF_DATE {
-            c.stale = true
-            continue
-        }
+        if c.outdated(got) { continue }
         // TIMEOUT, NOT_READY
         if got == 2 || got == 1 { return false }
         check(got, "vkAcquireNextImageKHR")
@@ -1012,10 +1035,7 @@ fn Card.draw(mut c: Card, canvas: [f32; 4]) -> bool needs { Vk, Mem, std.sys.Std
         let info = keep(c.pad, PresentInfo { sType: 1000001001, pNext: 0, waitSemaphoreCount: 1, pWaitSemaphores: waits, swapchainCount: 1, pSwapchains: chains, pImageIndices: indices, pResults: 0 })
         let shown = Vk.present(c.queue, info)
         if got == SUBOPTIMAL || shown == SUBOPTIMAL { c.stale = true }
-        if shown == OUT_OF_DATE {
-            c.stale = true
-            continue
-        }
+        if c.outdated(shown) { continue }
         check(shown, "vkQueuePresentKHR")
         return true
     }
