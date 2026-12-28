@@ -122,6 +122,11 @@ as they are. The board's page does not show the slabs; their apps go on and are 
 The wheel scrolls the app; `Ctrl` and the wheel, or `Ctrl` and a drag, move the view even over an app. `--times`
 prints what each app frame cost. Closing the window ends the apps.
 
+The desk's shadow falls on an app's picture as it does on the slab under it. "Shadows on apps" says how much:
+0 % a lit screen, which shows none, 100 % a printed sheet; 50 % to start with
+(`build/desk --change app.shadows=20 --app foot`; it is yours, not a look's, and no preset holds it). Nothing
+outside a shadow changes. In full shadow at 50 % the worst case of text at 4.5 to 1 falls to about 3.6.
+
 ## Layout
 
 | File | What |
@@ -140,7 +145,8 @@ prints what each app frame cost. Closing the window ends the apps.
 | `src/plane.blood` | the apps and their slabs: places, pictures to the card, what the camera sees of them |
 | `src/hands.blood` | this view's pointer and keys on the apps: focus, clicks, move, resize |
 | `src/slab.blood`, `spawn.blood` | the slab's solid and rings; starting and ending apps |
-| `src/gpu_apps.blood`, `shaders/app.wgsl` | app pictures on the card: texel for pixel at rest, mip levels else |
+| `src/gpu_apps.blood`, `shaders/app.wgsl` | app pictures on the card: texel for pixel at rest, mip levels else; the shadow on them |
+| `tools/flat.py`, `shade.py` | the check's plain app, and its shadow held against the slab's own |
 | `src/colour.blood`, `palette.blood` | theme colours and accents (OKLCH); the uniform block |
 | `src/geom.blood`, `mesh.blood` | camera and sheets; rounded profiles swept into vertices |
 | `src/scene.blood` | the solid layer's tools: mesh, elements, tiles, hit areas |
