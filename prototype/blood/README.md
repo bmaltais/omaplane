@@ -58,7 +58,7 @@ The settings have no panel yet; these try them (`src/cli.blood` lists them all),
 build/desk --find "softer shadow"                        # ids, best first
 build/desk --change key.rest=10 --state --save "Mine"    # in VALUES/presets, the Rust's folder (--presets DIR)
 build/desk --preset Mine --shot desk.png
-tools/settings.sh                                        # all of it against the Rust, about 25 s
+tools/settings.sh                                        # all of it against the Rust, about 15 s
 ```
 
 In the window:
