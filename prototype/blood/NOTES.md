@@ -310,9 +310,8 @@ ended by its number). On a shared machine run the checks with `JOBS=3` (the pict
 - Proven by `tools/bar.sh` (four parts side by side, about 25 s). Seen once by hand, not in the checks
   (Chromium 159, Papers, a bare GTK 4.24 window): Chromium asks `xdg-decoration` for client side and draws its
   close key although answered server side; with `custom_chrome_frame` false in a scratch profile it asks for
-  server side and draws none. GTK 4 never asks. It knows `org_kde_kwin_server_decoration_manager` (read in the
-  library, not tried): a host that offered it with mode "server" should take the bar off plain GTK 4 windows;
-  libadwaita header bars stay in any case.
+  server side and draws none. GTK 4 never asks `xdg-decoration`; it asks KDE's older protocol, which the host
+  offers since (`../host/NOTES.md`), so plain GTK 4 windows draw no bar. libadwaita header bars stay.
 - `tools/check.sh` once failed here with "Out of Memory" on the card (another program held 9 GB of it) and
   passed on the next run.
 
@@ -349,8 +348,8 @@ MSAA sample). Blood at b76fc99 draws the same from a set file with those numbers
   its corners land on whole pixels at one texel each; else filtered from the levels.
 - Slab places are whole units, so the app stays sharp after a move. At most 64 slabs and 4096 px an app side.
 - **Left:** move and resize from the keyboard; a new app's slab may start off the screen (`app.go` it);
-  with the view panned to desk and slab the title at the top left is off the screen; an app that does not take
-  `xdg-decoration` shows its own title bar under ours (above); clipboard and IME (the host has none); popups are not depth
+  with the view panned to desk and slab the title at the top left is off the screen; an app that insists on its own
+  title bar shows it under ours (above); clipboard and IME (the host has none); popups are not depth
   tested (they lie over everything); a window bigger than the screen is not limited by a configure; `Ctrl` with a
   click never reaches an app (it is the view's); killing the desk (not closing it) leaves the socket file, which
   the next start takes over.
@@ -496,3 +495,23 @@ All held in the program; figures from one run on this machine, other work beside
   README now starts a film by command line. `start.sh` builds, so `readme` runs after the other parts.
 - Without `/usr/share` in `XDG_DATA_DIRS` Vulkan finds no driver ("no graphics device"): the `readme` part links
   that folder's `vulkan` into its own.
+
+## Icons on the title bars (2026-12-28, `prototype/blood-actions`)
+
+- **One store, one sheet.** The search's loader and sheet (`front_icons.blood`, `gpu_front.blood`) serve the bars
+  too. An icon is a quad on the slab's top drawn by the apps' own pipelines (`app.wgsl`): depth, filtering over
+  the pixel's footprint and the slab's shadow come with them; no shader or pipeline is new. Drawn after the ink
+  and before the apps, so menus and the large app cover it; the lifted slab's own is drawn without the depth test.
+- 16 units in the bar, from the sheet's 32: at one unit a pixel each screen pixel is exactly four of the
+  picture's. It takes the shadow in full (printed: `glow` 0), whatever "Shadows on apps" says.
+- The sheet's slots have a clear edge now (34 px apart, 900 of them): a filtered icon would take in its
+  neighbour's.
+- The badges' state is the card's, not the front layer's: the plane is drawn under that layer while the layer is
+  taken out of the card, and the icons were missing whenever the view leant.
+- A missing icon gives the letter, not the theme's generic program picture (the search still shows that one).
+- Cost (RTX 3090, card shared): a frame with four icons against four letters, 10th percentile of the card's
+  time, three runs of about 370 frames each: 120, 128, 129 µs before, 121, 131, 131 µs after. Processor time
+  within the noise.
+- Proven by `tools/icons.sh`; validation silent over it, `bar.sh` and `search.sh`.
+- **Left:** not seen on a real screen. The sheet has no smaller levels: far zoomed out (under a half) an icon may
+  shimmer. The icon is looked up once at 32 px, so a theme's hand-drawn 16 px one is not used.

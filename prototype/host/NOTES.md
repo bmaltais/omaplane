@@ -1,7 +1,8 @@
 # The app host in Blood: where it stands (2026-12-28, Blood 0.0.25, libwayland-server, RTX 3090)
 
 A Wayland server in Blood with no C of ours. **Tried** = run here; **read** = from documents or source only.
-`tools/build.sh`, then `tools/check.sh` (about 20 s, nothing reaches the screen).
+`tools/build.sh`, then `tools/check.sh` (about 30 s, nothing reaches the screen; needs foot and, with PyGObject,
+GTK 4, GTK 3 and libadwaita).
 
 ## What works (tried)
 
@@ -10,12 +11,17 @@ A Wayland server in Blood with no C of ours. **Tried** = run here; **read** = fr
   nothing left afterwards, no CPU tick at rest. It passes with `--asan` too.
 - In `../blood/tools/daily.sh`: mpv and **Chromium 159** drawing on the card (figures in `../blood/NOTES.md`).
   GTK 4 with its default renderer draws its window (tried once, by hand).
+- Also there, by `tools/bars.sh`: a bare GTK 4 or GTK 3 window draws no title bar; one that brings a header bar
+  (GTK 4, GTK 3, libadwaita) keeps it. Two decoration protocols are offered, both answering "server side":
+  `xdg-decoration` (foot, Chromium) and `org_kde_kwin_server_decoration` (the only one GTK speaks;
+  `protocols/server-decoration.xml`). The second changed nothing for foot or Chromium 159 (tried once by hand:
+  same pictures, same `xdg-decoration` exchange; Chromium's GTK binds it and makes no object).
 - The server and a window of our own in one program, one `poll` for both: libwayland-client and -server link
   together, a second package takes `host` as a `.Path` dependency, foot drew 9 layers while the window was open in a
   hidden sway. The try was in a scratch folder and is not kept; the loop is below.
 
-Lines of Blood, without blanks and comments: the host 1 620 (of it `wire.blood`, all the unsafe code, 490), the
-stand-in drawer 190, a test 44. Tools (bash, Python) 340.
+Lines of Blood, without blanks and comments: the host 1 930 (of it the `wire*.blood` files, all the unsafe code,
+530), the stand-in drawer 190, tests 80. Tools (bash, Python) 450.
 
 ## Gaps met in Blood (none needed C)
 
@@ -87,8 +93,8 @@ levels: soft only down to about half size.
 - Show a pointer picture it keeps on the card (the arrow stands for it; shapes and shared memory pictures work),
   type through an input method, touch.
 - Scale other than 1 (no fractional scale), buffer transforms (ignored).
-- Make an app draw no title bar of its own: `xdg-decoration` answers server side, which a client may ignore
-  (Chromium with its own frame) or never ask (GTK 4; tried, see `../blood/NOTES.md`). Also not done:
+- Make an app draw no title bar of its own when it insists: "server side" may be ignored (Chromium with its own
+  frame, see `../blood/NOTES.md`; any header bar). Also not done:
   `set_minimized`, the window menu, the `resizing` state while an app's `resize` is followed.
 - Have a popup kept on screen or moved (xdg-shell version 2; constraints ignored).
 - Get the user's keyboard layout: the host reads `XKB_DEFAULT_*`, not the compositor's keymap.

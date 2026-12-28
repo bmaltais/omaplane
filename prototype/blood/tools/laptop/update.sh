@@ -5,6 +5,8 @@
 set -euo pipefail
 here=$(dirname "$(readlink -f "$0")")
 from=$(<"$here/from")
+# on the main computer this folder is the newest itself
+[ "$from" != "$(hostname):$here" ] || exit 0
 next=$here/.next
 if ! timeout 60 rsync -a --delete -e 'ssh -o BatchMode=yes -o ConnectTimeout=3' "$from/" "$next/" 2>"$here/update.log"; then
   echo "omaplane: the main computer cannot be reached, staying at $(cat "$here/version")"

@@ -294,11 +294,17 @@ keys)
   timeout 5 tail --pid="$desk" -f /dev/null || fail "Q does not close"
   ;;
 view)
-  a=$(frames)
-  press -k space
-  say "Space leans in $(($(frames) - a)) frames"
-  has "tilt 32.0 zoom 0.92"
-  [ $(($(frames) - a)) -ge 10 ] || fail "the lean does not move"
+  # about 38 frames; a busy machine can swallow one whole lean, so it has three tries. One that jumps fails them all
+  for try in 1 2 3; do
+    a=$(frames)
+    press -k space
+    a=$(($(frames) - a))
+    say "Space leans in $a frames"
+    has "tilt 32.0 zoom 0.92"
+    [ "$a" -lt 10 ] || break
+    [ "$try" = 3 ] || press -k space
+  done
+  [ "$a" -ge 10 ] || fail "the lean does not move"
   same leaning --tilt 32
   rest
   press -k space

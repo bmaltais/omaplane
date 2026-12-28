@@ -126,7 +126,8 @@ cmd wait 2 || { cat "$work/menu.log"; fail "the GTK app did not draw"; }
 w=$(list | grep -o 'win=[0-9]*' | tail -1 | cut -d= -f2)
 cmd focus "$w"; cmd settle
 click() { cmd motion "$1" "$2" "$3"; cmd button 272 down; cmd button 272 up; cmd settle; }
-open_menu() { click "$w" 40 55; [[ $(list) == *" popups=1 "* ]] || fail "no menu"; }
+# the button is at the very top: the window has no bar of its own (tools/bars.sh)
+open_menu() { click "$w" 40 17; [[ $(list) == *" popups=1 "* ]] || fail "no menu"; }
 closed() {
   [[ $(list) == *" popups=0 "* ]] || fail "$1 left the menu open"
   cmd list; grep -q "win=$w [^|]*focus=true" <<<"$reply" || fail "$1: the keyboard did not come back to the window"
@@ -178,4 +179,6 @@ cmd quit
 for _ in $(seq 50); do kill -0 "$host_pid" 2>/dev/null || break; sleep 0.1; done
 kill -0 "$host_pid" 2>/dev/null && fail "the host did not quit"
 if grep -i -E "sanitizer|trap" "$work/host.err" >/dev/null; then fail "errors on stderr"; fi
+# who draws a window's title bar
+tools/bars.sh "$bin" "$shots"
 echo "PASS"
