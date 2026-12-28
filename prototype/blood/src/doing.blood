@@ -173,7 +173,7 @@ fn named(id: u32) -> desk.act.Answer {
 fn Page.act(mut p: Page, asked: desk.act.Call) -> desk.act.Answer needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
     let checked = desk.act.check(p.actions, asked)
     match move checked {
-        .Ok(got) => p.perform(got.0, got.1)
+        .Ok(got) => p.recorded(got.0, got.1)
         .Err(why) => desk.act.no(why)
     }
 }
@@ -312,14 +312,7 @@ fn Page.perform(mut p: Page, verb: desk.act.Verb, c: desk.act.Call) -> desk.act.
             if c.is_on("on") ?? !p.v.front.shown { p.search_show() } else { p.search_hide() }
             desk.act.done()
         }
-        .Undo | .Redo => {
-            let again = verb == .Redo
-            if again && !p.settings.can_redo() { return desk.act.no("there is nothing to do again") }
-            if !again && !p.settings.can_undo() { return desk.act.no("there is nothing to undo") }
-            p.undo(again)
-            // the one takes back the other
-            undoable()
-        }
+        .Undo | .Redo => p.step_back(verb == .Redo)
         .Page => {
             let board = if c.text("which") is .Some(which) { which == "board" } else { !p.v.board }
             if board != p.v.board { p.show(board) }
@@ -438,8 +431,17 @@ fn Page.view_of(p: Page, stop: desk.trail.Stop) -> desk.geom.View {
     desk.geom.View { tilt: stop.tilt, zoom: stop.zoom, turn: stop.turn, pan_x, pan_y, eye: eye_of(stop.board) }
 }
 
+/// The view before the last jump, and who had the keys then. It is a move like any other, so `undo` takes it
+/// back.
 fn Page.go_back(mut p: Page) -> desk.act.Answer needs { host.wire.Wire, host.wire.Server } {
-    let .Some(stop) = p.trail.pop() else { return desk.act.no("there is nothing to go back to") }
+    let here = p.here()
+    let stop = here
+    loop {
+        let .Some(last) = p.trail.pop() else { return desk.act.no("there is nothing to go back to") }
+        stop = last
+        // where an undo has brought the view already is not back
+        if last.keys != here.keys || !desk.history.State.View(last).same(.View(here)) { break }
+    }
     if stop.board != p.v.board { p.show(stop.board) }
     p.fly(p.view_of(stop), .Nothing)
     if p.plane.slab_index(stop.keys).is_some() && !stop.board { p.give_keys(stop.keys) } else { p.take_keys() }
@@ -498,6 +500,7 @@ priv fn Page.size_app(mut p: Page, i: u64, w: i64, h: i64, from_left: bool, from
     }
     p.plane.slabs[i].right = if from_left { .Some(right) } else { .None }
     p.plane.slabs[i].bottom = if from_top { .Some(bottom) } else { .None }
+    p.plane.slabs[i].asked = .Some(Asked { w, h, at: std.perf.now_ns() })
     p.plane.command(.Resize { win: s.win, w: w.to_u64().to_u32(), h: h.to_u64().to_u32() })
     named(s.id)
 }

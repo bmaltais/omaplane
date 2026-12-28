@@ -7,6 +7,8 @@
 # life: an app that never came, reduced motion, the window resized while an app fills it.
 # ends: an app that fills the view exits, is closed by its key, or is killed.
 # asks: an app that asks by itself (tools/asker.py), and where Backspace goes.
+# shellcheck disable=SC2329  # parts and their helpers are called through checks (window.sh)
+# shellcheck disable=SC2086  # a point is kept as two words, x y
 set -euo pipefail
 # shellcheck source=window.sh
 source "$(dirname "$0")/window.sh"
