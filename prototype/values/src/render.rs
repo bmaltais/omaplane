@@ -11,7 +11,7 @@ use wgpu::*;
 #[repr(C)]
 #[derive(Clone, Copy, bytemuck::Pod, bytemuck::Zeroable)]
 struct Globals {
-    v: [[f32; 4]; 15], // viewport, eye, sun, sun_e, fill, fill_e, sky, mat, amb, glass 3, tint, velvet 2
+    v: [[f32; 4]; 18], // viewport, eye, sun, sun_e, fill, fill_e, sky, mat, amb, glass 3, tint, velvet 2, glow 2, line
     palette: [[f32; 4]; PALETTE],
 }
 /// See `common.wgsl`.
@@ -259,6 +259,7 @@ impl Renderer {
         let shine = if night { set.v("glass", "night") } else { 1.0 };
         let glass = |name: &str| set.v("glass", name);
         let velvet = |name: &str| set.v("velvet", name);
+        let line = colour::edge_line(night);
         let g = Globals {
             v: [
                 [w as f32, h as f32, night as u32 as f32, app.gamma[night as usize]],
@@ -268,7 +269,7 @@ impl Renderer {
                 v4(fill_from, 0.0),
                 lamp("fill"),
                 sky,
-                [set.v("plastic", "roughness"), set.v("light", "glint") * set.gloss(), set.v("light", "contact"), set.v("light", "contact_reach").max(0.05)],
+                [set.v("plastic", "roughness"), set.v("light", "glint") * set.gloss(), set.v("light", "contact") * set.share(Over::Contact), set.v("light", "contact_reach").max(0.05)],
                 [set.v(theme, "ambient"), set.v("light", "fill_contact"), set.v("light", "f0"), 0.0],
                 [glass("highlight") * set.share(Over::Gloss) * shine, (6.0 + 40.0 * glass("roughness")).to_radians(), glass("halo"), glass("back")],
                 [glass("rim") * shine, glass("tint"), glass("edge_tint"), glass("caustic") * shine],
@@ -276,6 +277,9 @@ impl Renderer {
                 [glass("tint_r"), glass("tint_g"), glass("tint_b"), 0.0],
                 [velvet("glow"), velvet("falloff"), velvet("nap"), velvet("nap_size").max(1.0)],
                 [velvet("white"), 0.0, 0.0, 0.0],
+                [set.v("glow", theme) / 100.0, set.v("glow", "width"), 0.0, 0.0],
+                v4(colour::glow(set.v("glow", &format!("{theme}_tint")) as usize, colour::accent(app.accent, night).fill), 0.0),
+                v4(line.0, line.1 * set.v("ink", "edge_line") / 100.0),
             ],
             palette: palette(&set, app.accent, night),
         };

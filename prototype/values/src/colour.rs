@@ -143,6 +143,20 @@ fn shift(c: Rgb, night: bool, ok: impl Fn(Rgb) -> bool) -> Rgb {
     out
 }
 
+/// The glow's colours, in the order of `settings::TINTS`; the last is the accent's fill.
+pub fn glow(index: usize, accent: Rgb) -> Rgb {
+    match index {
+        1 => hex(0xffe9c4),
+        2 => hex(0xd3e4ff),
+        3 => accent,
+        _ => hex(0xffffff),
+    }
+}
+/// The line round raised parts at full strength: its colour and how much of it covers what is under.
+pub fn edge_line(night: bool) -> (Rgb, f32) {
+    if night { (hex(0xffffff), 0.09) } else { (hex(0x5a6982), 0.22) }
+}
+
 /// Fill, ink on it and text accent for any colour.
 pub fn derive(accent: Rgb, night: bool) -> Accent {
     let t = theme(night);

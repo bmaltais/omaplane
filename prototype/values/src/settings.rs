@@ -10,6 +10,10 @@ pub enum Kind {
     Number,
     /// Off and on, with their names.
     Switch([&'static str; 2]),
+    /// One of a few, named side by side.
+    Choice(&'static [&'static str]),
+    /// One of the glow's colours.
+    Tint,
     /// One of the accents.
     Accent,
 }
@@ -41,6 +45,8 @@ impl Setting {
             Kind::Degrees => format!("{v:.0}\u{b0}"),
             Kind::Number => format!("{}", (v * 100.0).round() / 100.0),
             Kind::Switch(names) => names[usize::from(v > 0.5)].to_owned(),
+            Kind::Choice(names) => names[(v as usize).min(names.len() - 1)].to_owned(),
+            Kind::Tint => TINTS[(v as usize).min(TINTS.len() - 1)].to_owned(),
             Kind::Accent => crate::colour::ACCENTS[v as usize % crate::colour::ACCENTS.len()].0.to_owned(),
         }
     }
@@ -50,6 +56,9 @@ impl Setting {
         ((((v / step).round() * step) * 1000.0).round() / 1000.0).clamp(lo, hi)
     }
 }
+
+/// The colours the glow can have.
+pub const TINTS: [&str; 4] = ["white", "warm", "cool", "accent"];
 
 pub struct Group {
     pub id: &'static str,
@@ -67,13 +76,14 @@ const fn sub(id: &'static str, name: &'static str, parent: &'static str, face: &
 }
 
 /// Everyday groups first; a group may hold groups.
-pub const GROUPS: [Group; 26] = [
+pub const GROUPS: [Group; 27] = [
     top("colour", "Colour", &["app.accent", "app.night"]),
     top("light", "Light", &["overall.light_direction", "overall.light_height"]),
     top("shape", "Shape", &["overall.depth", "overall.corners"]),
     top("movement", "Movement", &["overall.speed", "app.reduced"]),
     top("materials", "Materials", &["use.glass", "use.velvet"]),
     top("parts", "Parts", &["key.rest", "dial.rest"]),
+    sub("glow", "Glow", "light", &["glow.day", "glow.night"]),
     sub("glass", "Glass", "materials", &["use.glass"]),
     sub("velvet", "Velvet", "materials", &["use.velvet"]),
     sub("plastic", "Plastic", "materials", &["plastic.gloss"]),
@@ -182,20 +192,30 @@ fn called(key: &str) -> (&'static str, &'static str, &'static str) {
 }
 
 fn table() -> Vec<Setting> {
-    use Kind::{Accent, Degrees, Number, Percent, Switch};
+    use Kind::{Accent, Choice, Degrees, Number, Percent, Switch, Tint};
     let mut t: Vec<Setting> = Vec::new();
     let mut put = |group, section, key, name, short, kind, words, range| t.push(Setting { section, key, name, short, words, range, kind, group });
     let pct = (0.0, 200.0, 5.0);
     let bit = (0.0, 1.0, 1.0);
     put("colour", "app", "accent", "Accent colour", "Accent", Accent, "color colour tint orange blue green highlight theme", (0.0, 7.0, 1.0));
-    put("colour", "app", "night", "Day or night", "Theme", Switch(["Day", "Night"]), "dark light mode theme black white", bit);
+    put("colour", "app", "night", "Day or night", "Theme", Choice(&["Day", "Night"]), "dark light mode theme black white", bit);
+    put("colour", "accent", "switch", "Switch accent", "Switch", Choice(&["Track", "Thumb"]), "colour switch toggle where orange", bit);
+    put("colour", "accent", "slider", "Slider accent", "Slider", Choice(&["Fill", "Both", "Mark"]), "colour fill mark line bar where orange", (0.0, 2.0, 1.0));
+    put("colour", "accent", "check", "Checkbox accent", "Boxes", Choice(&["Fill", "Mark"]), "colour checkbox radio tick dot where orange", bit);
     put("light", "overall", "light_direction", "Light direction", "Direction", Degrees, "sun angle from left right top shadow side", (0.0, 360.0, 3.0));
     put("light", "overall", "light_height", "Light height", "Height", Degrees, "sun low high shadow long short length", (20.0, 70.0, 1.0));
-    put("light", "overall", "softness", "Shadow softness", "Softness", Percent, "softer sharper blur shadow hard edge", pct);
+    put("light", "overall", "softness", "Shadow softness", "Softness", Percent, "softer sharper blur shadow hard edge", (0.0, 400.0, 5.0));
+    put("light", "overall", "contact", "Contact shading", "Contact", Percent, "darker corners crease where things meet shadow dirty clean", pct);
+    put("glow", "glow", "day", "Glow by day", "Day", Percent, "halo soft white light neumorphism pale strength", (0.0, 100.0, 5.0));
+    put("glow", "glow", "night", "Glow at night", "Night", Percent, "halo soft light neumorphism dark strength", (0.0, 100.0, 1.0));
+    put("glow", "glow", "width", "Glow width", "Width", Number, "halo spread softer wider", (0.0, 32.0, 1.0));
+    put("glow", "glow", "day_tint", "Glow colour by day", "Colour", Tint, "color halo white warm cool accent", (0.0, 3.0, 1.0));
+    put("glow", "glow", "night_tint", "Glow colour at night", "Colour", Tint, "color halo white warm cool accent", (0.0, 3.0, 1.0));
     put("shape", "overall", "depth", "Depth", "Depth", Percent, "3d flat flatter taller higher raised shadow deeper strong", pct);
     put("shape", "overall", "roundness", "Roundness", "Roundness", Percent, "rounder softer edges smooth sharp bevel pillowy", pct);
     put("shape", "overall", "corners", "Corners", "Corners", Percent, "rounder square rounded corner radius pill", pct);
     put("shape", "overall", "gloss", "Gloss", "Gloss", Percent, "shiny shine matte glossy reflection highlight", pct);
+    put("shape", "ink", "edge_line", "Edge line", "Edge", Percent, "outline border ring rim round raised parts", pct);
     put("movement", "overall", "speed", "Movement speed", "Speed", Percent, "faster slower quick snappy animation", pct);
     put("movement", "app", "reduced", "Reduced motion", "Motion", Switch(["Off", "On"]), "animation still calm accessibility stop", bit);
 
@@ -239,6 +259,14 @@ fn table() -> Vec<Setting> {
     part("scroll", "scroll_thumb", &[&HELD[..], &["edge", "dome"]].concat(), "scrollbar scroll thumb");
     part("panel", "panel", &["rest", "edge", "radius"], "panel card window background surface");
 
+    put("knob", "size", "knob_w", "Knob width", "Width", Number, "slider size bigger smaller wide handle", (12.0, 32.0, 1.0));
+    put("knob", "size", "knob_h", "Knob height", "Tall", Number, "slider size bigger smaller tall handle", (14.0, 30.0, 1.0));
+    put("knob", "knob", "line", "Knob line", "Line", Switch(["Off", "On"]), "slider mark stripe handle", bit);
+    put("thumb", "size", "switch_w", "Switch width", "Width", Number, "toggle size bigger smaller wide", (44.0, 64.0, 1.0));
+    put("thumb", "size", "switch_h", "Switch height", "Tall", Number, "toggle size bigger smaller tall", (18.0, 30.0, 1.0));
+    put("grooves", "size", "track", "Track thickness", "Track", Number, "slider progress switch groove thick thin bar", (4.0, 20.0, 1.0));
+    put("grooves", "ink", "recess_line", "Recess outline", "Outline", Percent, "border line round wells fields strength", pct);
+    put("panel", "panel", "desk", "Desk corners", "Desk", Switch(["Square", "Round"]), "rounder rounded mixing desk console leaning", bit);
     let mut one = |group, section: &'static str, key: &'static str, name: &'static str, short: &'static str, words| put(group, section, key, name, short, Number, words, range(section, key));
     one("floating", "floating", "tooltip", "Tooltip height", "Tooltip", "floating hover hint shadow above");
     one("floating", "floating", "menu", "Menu height", "Menu", "floating popup dropdown shadow above");
@@ -307,6 +335,10 @@ pub fn marks(s: &Setting) -> &'static [&'static str] {
     const EVERY: &[&str] = &["console", "others"];
     match (s.section, s.key) {
         ("app", "accent") => &["desk.dial.", "gauge.", "primary", "switch", "checkbox", "slider", "progress"],
+        ("accent", "switch") | ("size", "switch_w" | "switch_h") => &["switch"],
+        ("accent", "slider") | ("size", "knob_w" | "knob_h") => &["slider"],
+        ("accent", "check") => &["checkbox", "radio"],
+        ("size", "track") => &["switch", "slider", "progress"],
         ("app", "reduced") | ("overall", "speed") => &["desk.dial.", "desk.mute.", "desk.key.", "switch"],
         ("key", _) => KEYS,
         ("dial", _) => &["desk.dial."],

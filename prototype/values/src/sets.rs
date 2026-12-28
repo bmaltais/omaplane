@@ -14,9 +14,10 @@ pub enum Over {
     Softness,
     Corners,
     Speed,
+    Contact,
 }
 impl Over {
-    pub const ALL: [Over; 8] = [Over::Depth, Over::Roundness, Over::Gloss, Over::Softness, Over::Corners, Over::LightDirection, Over::LightHeight, Over::Speed];
+    pub const ALL: [Over; 9] = [Over::Depth, Over::Roundness, Over::Gloss, Over::Softness, Over::Corners, Over::LightDirection, Over::LightHeight, Over::Speed, Over::Contact];
     pub fn key(self) -> &'static str {
         match self {
             Over::Depth => "depth",
@@ -27,12 +28,14 @@ impl Over {
             Over::Softness => "softness",
             Over::Corners => "corners",
             Over::Speed => "speed",
+            Over::Contact => "contact",
         }
     }
     pub fn range(self) -> (f32, f32, f32) {
         match self {
             Over::LightDirection => (0.0, 360.0, 3.0),
             Over::LightHeight => (20.0, 70.0, 1.0),
+            Over::Softness => (0.0, 400.0, 5.0),
             _ => (0.0, 200.0, 5.0),
         }
     }

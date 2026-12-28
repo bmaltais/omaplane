@@ -142,11 +142,19 @@ fn rest_of(name: &str, state: usize) -> Vec<usize> {
         "lining" => "velvet",
         _ => "",
     };
-    settings::own(group).chain(settings::own(also)).filter(|i| !shown.contains(i)).collect()
+    // where the accent goes on this kind of thing lies in the Colour group
+    let accent: &[&str] = match name {
+        "switch" => &["accent.switch"],
+        "slider" => &["accent.slider", "size.track"],
+        "checkbox" | "radio" => &["accent.check"],
+        _ => &[],
+    };
+    let accent = accent.iter().filter_map(|id| settings::find(id));
+    settings::own(group).chain(settings::own(also)).chain(accent).filter(|i| !shown.contains(i)).collect()
 }
 
 /// What belongs to everything, in the surface's card.
-const EVERYTHING: [&str; 13] = ["app.accent", "app.night", "overall.depth", "overall.corners", "overall.roundness", "overall.gloss", "overall.softness", "overall.speed", "app.reduced", "use.glass", "use.velvet", "plastic.gloss", "plastic.roughness"];
+const EVERYTHING: [&str; 20] = ["app.accent", "app.night", "overall.depth", "overall.corners", "overall.roundness", "overall.gloss", "overall.softness", "overall.contact", "glow.day", "glow.night", "glow.width", "glow.day_tint", "glow.night_tint", "ink.edge_line", "overall.speed", "app.reduced", "use.glass", "use.velvet", "plastic.gloss", "plastic.roughness"];
 
 // ---- opening, closing, finding ----
 
@@ -203,7 +211,9 @@ pub fn lead_to(app: &mut App, i: usize) {
         "glass" => "meter",
         "velvet" => "lining",
         g => match (s.section, s.key) {
-            ("shape", "check") => "checkbox",
+            ("accent", "switch") => "switch",
+            ("accent", "slider") => "slider",
+            ("shape" | "accent", "check") => "checkbox",
             ("shape", "field") => "field",
             ("shape", "track") => "progress",
             _ => by_group(g).unwrap_or("panel"),

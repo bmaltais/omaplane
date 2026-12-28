@@ -97,7 +97,7 @@ pub fn stop_of(id: &str) -> String {
 /// The pointer's place along a horizontal slider's travel, 0 to 1.
 fn along(app: &App, hot: &Hot, at: (f32, f32), grab: f32) -> Option<f32> {
     let (_, p) = meet(app, hot, at)?;
-    let (from, len) = board::travel(hot.rect);
+    let (from, len) = board::travel(hot.rect, board::knob_of(app.set(), &hot.id));
     Some(((p.0 - grab - from) / len).clamp(0.0, 1.0))
 }
 
@@ -184,9 +184,10 @@ pub fn press(app: &mut App, p: &mut Pointer) -> bool {
         p.drag = Some(Drag::Scroll(hot));
     } else if is_slider(&id) {
         // on the knob: hold it where it is. Else the knob comes to the pointer.
-        let (from, len) = board::travel(hot.rect);
+        let knob = board::knob_of(app.set(), &id);
+        let (from, len) = board::travel(hot.rect, knob);
         let at = from + len * value_of(app, &id);
-        let grab = meet(app, &hot, p.at).map_or(0.0, |m| if (m.1.0 - at).abs() < 10.0 { m.1.0 - at } else { 0.0 });
+        let grab = meet(app, &hot, p.at).map_or(0.0, |m| if (m.1.0 - at).abs() < (knob * 0.5).max(10.0) { m.1.0 - at } else { 0.0 });
         app.pressed = Some(id);
         app.begin();
         if let Some(s) = along(app, &hot, p.at, grab) {
@@ -373,9 +374,10 @@ fn panel_activate(app: &mut App, id: &str) -> bool {
             app.focus = app.focus.replace("back.", to);
         } else {
             match (ALL[i].kind, choice) {
-                (Kind::Switch(_) | Kind::Accent, Some(n)) => _ = app.set_value(i, n as f32),
+                (Kind::Switch(_) | Kind::Accent | Kind::Choice(_) | Kind::Tint, Some(n)) => _ = app.set_value(i, n as f32),
                 (Kind::Switch(_), None) => _ = app.set_value(i, 1.0 - app.value(i).round()),
                 (Kind::Accent, None) => _ = app.step_value(i, 1),
+                (Kind::Choice(_) | Kind::Tint, None) => _ = app.set_value(i, (app.value(i) + 1.0).rem_euclid(ALL[i].range.1 + 1.0)),
                 _ => {}
             }
         }

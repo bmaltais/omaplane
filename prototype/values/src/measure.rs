@@ -309,7 +309,7 @@ pub fn seen(app: &App, what: &str) -> Option<(f32, f32)> {
             let r = hot.rect.w * 0.35;
             (u, v) = (u + r * a.cos(), v + r * a.sin());
         } else {
-            let (from, len) = crate::board::travel(hot.rect);
+            let (from, len) = crate::board::travel(hot.rect, crate::board::knob_of(app.set(), id));
             u = from + len * x;
         }
     }

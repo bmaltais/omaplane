@@ -4,6 +4,7 @@ use crate::anim::St;
 use crate::app::App;
 use crate::page::*;
 use crate::scene::Rect;
+use crate::sets::Set;
 
 pub const ROLES: [(&str, &str); 20] = [
     ("key", "key"),
@@ -50,9 +51,38 @@ const PANEL: Rect = Rect { x: 12.0, y: 34.0, w: 1896.0, h: 878.0 };
 pub const DIAL_SWEEP: (f32, f32) = (std::f32::consts::PI * 0.75, std::f32::consts::PI * 2.25);
 const DIAL_R: f32 = 22.0;
 
-/// A horizontal slider's knob travels from, and this far.
-pub fn travel(hit: Rect) -> (f32, f32) {
-    (hit.x + 10.0, hit.w - 20.0)
+/// A horizontal slider's knob travels from, and this far: half the knob and a little from each end.
+pub fn travel(hit: Rect, knob: f32) -> (f32, f32) {
+    let margin = (knob * 0.5).round() + 2.0;
+    (hit.x + margin, hit.w - 2.0 * margin)
+}
+/// The knob width that goes with the slider `id`; the scrollbar keeps its own margins whatever it is.
+pub fn knob_of(set: &Set, id: &str) -> f32 {
+    if id == "live.scroll" { 16.0 } else { set.v("size", "knob_w") }
+}
+/// The groove of a slider, progress bar or switch: its thickness and how far a fill keeps from its walls.
+fn track(set: &Set) -> (f32, f32) {
+    let t = set.v("size", "track");
+    (t, (t * 0.19).round().clamp(2.0, (t * 0.5 - 1.0).max(1.0)))
+}
+/// The size of a switch.
+pub fn switch_size(set: &Set) -> (f32, f32) {
+    (set.v("size", "switch_w"), set.v("size", "switch_h"))
+}
+/// A target stays at least 24 px both ways.
+fn target(r: Rect) -> Rect {
+    let (x, y) = r.centre();
+    let (w, h) = (r.w.max(24.0), r.h.max(24.0));
+    Rect::new(x - w * 0.5, y - h * 0.5, w, h)
+}
+
+/// The colours of a mark that is on: a checked box, radio or switch.
+fn on_fill(st: St) -> u32 {
+    match st {
+        St::Disabled => DIM_FILL,
+        St::Pressed => PRESS_FILL,
+        _ => FILL,
+    }
 }
 
 /// The role a thing on the board belongs to.
@@ -199,34 +229,34 @@ fn key_like(kit: &mut Kit, c: &Cell, section: &'static str, size: (f32, f32), te
     Feet { rect: r, radius, clear: reach(kit, section) }
 }
 
-/// A switch in `r` (48 by 24).
+/// A switch in `r` (the set's size). The accent is on its track or on its thumb; the thumb's place says on or
+/// off as well.
 pub fn toggle(kit: &mut Kit, id: &str, on: bool, st: St, r: Rect, face: Face) {
-    let radius = kit.set.corner("shape", "track").min(12.0);
-    let floor_colour = match (on, st) {
-        (true, St::Disabled) => DIM_FILL,
-        (true, St::Pressed) => PRESS_FILL,
-        (true, _) => FILL,
-        _ => WELL,
-    };
+    let radius = kit.set.corner("shape", "track").min(r.h * 0.5);
+    let thumbed = kit.set.v("accent", "switch") > 0.5;
+    let floor_colour = if on && !thumbed { on_fill(st) } else { WELL };
     let (floor, lip) = (kit.set.h("well", "floor"), kit.set.round("well", "lip"));
     let groove = kit.well(face, (r, radius), floor, lip, true, floor_colour);
     tint(kit, groove.on(), r, radius, st);
     // the thumb slides: its place moves as a height does
-    let place = kit.app.anim.value(&format!("{id}.x"), if on { r.x + r.w - 21.0 } else { r.x + 3.0 }, if on { St::On } else { St::Rest }, &kit.set);
-    let thumb = Rect::new(place, r.y + 3.0, 18.0, 18.0);
-    let trad = kit.set.corner("thumb", "radius").min(9.0);
-    let top = kit.part(id, "thumb", st, thumb, (groove, face.z), RAISED);
+    let d = r.h - 6.0;
+    let place = kit.app.anim.value(&format!("{id}.x"), if on { r.x + r.w - d - 3.0 } else { r.x + 3.0 }, if on { St::On } else { St::Rest }, &kit.set);
+    let thumb = Rect::new(place, r.y + 3.0, d, d);
+    let trad = kit.set.corner("thumb", "radius").min(d * 0.5);
+    let token = if on && thumbed { on_fill(st) } else { RAISED };
+    let top = kit.part(id, "thumb", st, thumb, (groove, face.z), token);
     knob_ring(kit, top, thumb, trad);
-    kit.hot((top.sheet, top.z), id, r, false);
+    kit.hot((top.sheet, top.z), id, target(r), false);
 }
 
 fn switch(kit: &mut Kit, c: &Cell) -> Feet {
     let id = c.id(None);
     let on = if c.col.is_none() { kit.app.live.switch } else { c.col == Some(3) };
     let st = c.st(kit.app, None, on);
-    let r = Rect::mid(c.at, 48.0, 24.0);
+    let (w, h) = switch_size(&kit.set);
+    let r = Rect::mid(c.at, w, h);
     toggle(kit, &id, on, st, r, c.face);
-    Feet { rect: r, radius: kit.set.corner("shape", "track").min(12.0), clear: 1.5 }
+    Feet { rect: r, radius: kit.set.corner("shape", "track").min(h * 0.5), clear: 1.5 }
 }
 
 fn checkbox(kit: &mut Kit, c: &Cell) -> Feet {
@@ -235,12 +265,9 @@ fn checkbox(kit: &mut Kit, c: &Cell) -> Feet {
     let st = c.st(kit.app, None, on);
     let r = Rect::mid(c.at, 22.0, 22.0);
     let radius = kit.set.corner("shape", "check");
-    let colour = match (on, st) {
-        (true, St::Disabled) => DIM_FILL,
-        (true, St::Pressed) => PRESS_FILL,
-        (true, _) => FILL,
-        _ => WELL,
-    };
+    // the accent fills the box, or only draws the tick in it
+    let marked = kit.set.v("accent", "check") > 0.5;
+    let colour = if on && !marked { on_fill(st) } else { WELL };
     let (floor, lip) = (kit.set.h("well", "floor"), kit.set.round("well", "lip"));
     let inside = kit.well(c.face, (r, radius), floor, lip, true, colour);
     tint(kit, inside.on(), r, radius, st);
@@ -248,12 +275,12 @@ fn checkbox(kit: &mut Kit, c: &Cell) -> Feet {
         kit.rect(inside.on(), r, radius, TINT);
     }
     if on {
-        let ink = if st == St::Disabled { DISABLED } else { ON_FILL };
+        let ink = if st == St::Disabled { DISABLED } else if marked { ACCENT_TEXT } else { ON_FILL };
         let (x, y) = r.centre();
         kit.line(inside.on(), (x - 5.5, y), (x - 1.5, y + 4.0), 2.5, ink);
         kit.line(inside.on(), (x - 1.5, y + 4.0), (x + 6.0, y - 4.0), 2.5, ink);
     }
-    kit.hot((inside.sheet, inside.z), &id, r, false);
+    kit.hot((inside.sheet, inside.z), &id, target(r), false);
     Feet { rect: r, radius, clear: 1.5 }
 }
 
@@ -268,12 +295,8 @@ fn radio(kit: &mut Kit, c: &Cell) -> Feet {
         let st = c.st(kit.app, sub, on);
         let x = if live { c.at.0 - 18.0 + 36.0 * i as f32 } else { c.at.0 };
         let r = Rect::mid((x, c.at.1), 22.0, 22.0);
-        let colour = match (on, st) {
-            (true, St::Disabled) => DIM_FILL,
-            (true, St::Pressed) => PRESS_FILL,
-            (true, _) => FILL,
-            _ => WELL,
-        };
+        let marked = kit.set.v("accent", "check") > 0.5;
+        let colour = if on && !marked { on_fill(st) } else { WELL };
         let inside = kit.well(c.face, (r, 11.0), floor, lip, true, colour);
         tint(kit, inside.on(), r, 11.0, st);
         if st == St::Pressed {
@@ -281,10 +304,10 @@ fn radio(kit: &mut Kit, c: &Cell) -> Feet {
         }
         if on {
             let dot = r.grow(-6.0);
-            let token = if st == St::Disabled { DISABLED } else { ON_FILL };
+            let token = if marked { on_fill(st) } else if st == St::Disabled { DISABLED } else { ON_FILL };
             kit.part(&format!("{id}.dot"), "thumb", st, dot, (inside, c.face.z), token);
         }
-        kit.hot((inside.sheet, inside.z), &id, r, true);
+        kit.hot((inside.sheet, inside.z), &id, target(r), true);
         if live && kit.app.focus == id {
             feet = r;
         }
@@ -329,29 +352,41 @@ fn strip(kit: &mut Kit, c: &Cell) -> Feet {
     Feet { rect: feet, radius: radius_of, clear: 0.0 }
 }
 
-/// A horizontal slider: groove, accent fill, knob. Returns the knob's footprint.
+/// A horizontal slider: groove, fill, knob. The accent is on the fill, the knob's line or both; the knob's
+/// place says the value as well. Returns the knob's footprint.
 pub fn slider(kit: &mut Kit, id: &str, st: St, face: Face, hit: Rect, share: f32) -> (Rect, f32) {
-    let (from, len) = travel(hit);
+    let (kw, kh) = (kit.set.v("size", "knob_w"), kit.set.v("size", "knob_h"));
+    let (from, len) = travel(hit, kw);
     let mid = hit.centre().1.round();
-    let groove = Rect::new(from - 6.0, mid - 4.0, len + 12.0, 8.0);
-    let radius = kit.set.corner("shape", "track").min(4.0);
+    let (thick, inset) = track(&kit.set);
+    // the groove runs on past the knob's travel, to near its outer edge
+    let past = (kw * 0.5).round() - 2.0;
+    let groove = Rect::new(from - past, mid - (thick * 0.5).floor(), len + 2.0 * past, thick);
+    let radius = kit.set.corner("shape", "track").min(thick * 0.5);
     let (floor, lip) = (kit.set.h("well", "floor"), kit.set.round("well", "lip"));
     let inside = kit.well(face, (groove, radius), floor, lip, true, WELL);
+    let accent = kit.set.v("accent", "slider");
     let x = from + len * share.clamp(0.0, 1.0);
-    let filled = Rect::new(groove.x + 2.0, groove.y + 2.0, (x - groove.x - 2.0).max(0.0), groove.h - 4.0);
+    let filled = Rect::new(groove.x + inset, groove.y + inset, (x - groove.x - inset).max(0.0), groove.h - 2.0 * inset);
     let z = fill_z(kit, inside);
-    kit.rect(z, filled, radius, if st == St::Disabled { DIM_FILL } else { FILL });
-    let knob = Rect::new(x - 8.0, mid - 12.0, 16.0, 24.0);
+    let fill = if accent > 1.5 { if st == St::Disabled { OUTLINE } else { THUMB } } else if st == St::Disabled { DIM_FILL } else { FILL };
+    kit.rect(z, filled, radius, fill);
+    let knob = Rect::new(x - (kw * 0.5).round(), mid - (kh * 0.5).round(), kw, kh);
     let knob_radius = kit.set.corner("knob", "radius");
     let top = kit.part(id, "knob", st, knob, (inside, face.z), RAISED);
-    tint(kit, top, knob.grow(-2.0), knob_radius, st);
+    tint(kit, top, knob.grow(-2.0), knob_radius.min(knob.half_least() - 2.0).max(0.0), st);
     knob_ring(kit, top, knob, knob_radius);
-    kit.rect(top, Rect::new(x - 1.0, mid - 7.0, 2.0, 14.0), 1.0, match st {
-        St::Disabled => DIM_FILL,
-        St::Pressed => ACCENT_TEXT,
-        _ => FILL,
-    });
-    kit.hot((top.sheet, top.z), id, hit, false);
+    if kit.set.v("knob", "line") > 0.5 {
+        let tall = (kh - 10.0).max(6.0);
+        kit.rect(top, Rect::new(x - 1.0, mid - (tall * 0.5).round(), 2.0, tall), 1.0, match st {
+            St::Disabled => DIM_FILL,
+            _ if accent < 0.5 => MUTE,
+            St::Pressed => ACCENT_TEXT,
+            _ => FILL,
+        });
+    }
+    let reach = Rect::new(hit.x, hit.y.min(knob.y), hit.w, hit.h.max(knob.h));
+    kit.hot((top.sheet, top.z), id, reach, false);
     (knob, knob_radius)
 }
 
@@ -433,15 +468,17 @@ fn meter(kit: &mut Kit, c: &Cell) -> Feet {
 }
 
 fn progress(kit: &mut Kit, c: &Cell) -> Feet {
-    let r = Rect::mid((c.at.0, c.at.1 - 8.0), 72.0, 10.0);
+    let (thick, inset) = track(&kit.set);
+    let h = thick.max(10.0);
+    let r = Rect::mid((c.at.0, c.at.1 - 8.0), 72.0, h);
     let st = c.st(kit.app, None, false);
     let value = if c.col.is_none() { kit.app.live.slider } else { 40 };
-    let radius = kit.set.corner("shape", "track").min(5.0);
+    let radius = kit.set.corner("shape", "track").min(h * 0.5);
     let (floor, lip) = (kit.set.h("well", "floor"), kit.set.round("well", "lip"));
     let inside = kit.well(c.face, (r, radius), floor, lip, true, WELL);
-    let w = ((r.w - 4.0) * value as f32 / 100.0).round();
+    let w = ((r.w - 2.0 * inset) * value as f32 / 100.0).round();
     let z = fill_z(kit, inside);
-    kit.rect(z, Rect::new(r.x + 2.0, r.y + 2.0, w, r.h - 4.0), radius, if st == St::Disabled { DIM_FILL } else { FILL });
+    kit.rect(z, Rect::new(r.x + inset, r.y + inset, w, r.h - 2.0 * inset), radius, if st == St::Disabled { DIM_FILL } else { FILL });
     kit.value(c.face.on(), &format!("{value} %"), (c.at.0, c.at.1 + 14.0), lettering(st));
     Feet { rect: r, radius, clear: 1.5 }
 }
@@ -606,7 +643,7 @@ fn scrollbar(kit: &mut Kit, c: &Cell) -> Feet {
     let inside = kit.well(c.face, (r, radius), floor, lip, true, WELL);
     // the thumb is 30 wide in a 72 track; the hit rectangle's travel is the thumb's middle
     let hit = Rect::new(r.x + 7.0, r.y - 8.0, r.w - 14.0, 28.0);
-    let (from, len) = travel(hit);
+    let (from, len) = travel(hit, 16.0);
     let x = from + len * value as f32 / 100.0;
     let thumb = Rect::new(x - 15.0, r.y + 2.0, 30.0, 8.0);
     let token = match st {

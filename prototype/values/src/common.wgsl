@@ -20,7 +20,10 @@ struct G {
     tint: vec4f,     // glass: its colour
     velvet: vec4f,   // glow, falloff, nap, px per grain
     pile: vec4f,     // velvet: how far its glow is towards white
-    palette: array<vec4f, 32>,
+    glow: vec4f,     // the glow style: strength, width in px for a part 6 px high
+    glow_rgb: vec4f,
+    line: vec4f,     // the edge line round raised parts, with its strength
+    palette: array<vec4f, 36>,
 }
 // rect: centre, half size. rz: corner radius, z0, z1, how far round it its face is cut away (< -1000: not).
 // id: kind, object, own fade (1/16 px), level of the face it is cut in (1/16 px, signed)
@@ -83,7 +86,55 @@ fn bent(i: u32, q: vec2f) -> vec2f {
     return q - outward(at, c.rect.zw, max(c.k.x, c.k.y)) * c.k.z * t * t;
 }
 
-struct Occ { sun: f32, ao: f32 }
+// glow: what is left dark of the style's glow (1 none, 0 all of it); line: the edge line's coverage
+struct Occ { sun: f32, ao: f32, glow: f32, line: f32 }
+const OPEN = Occ(1.0, 1.0, 1.0, 0.0);
+// The bit of an object number that says it is a raised part: a recess's glow lies under it, not on it.
+const RAISED_BIT = 1048576u;
+// The style's glow and edge line at one element of this sheet (not light: a look). A raised thing's shape,
+// moved towards the light and blurred, glows round it; a recess's mouth moved that way leaves a glow inside
+// it on the far side. Both reach further the higher or deeper the thing is, and are none at no height.
+// `at`, `d`: from the element's middle and its outline, in units; `toward`: the light's way in the plane.
+fn halo(e: Elem, at: vec2f, d: f32, z: f32, self_obj: u32, toward: vec2f) -> vec2f {
+    let half = e.rect.zw / UNIT;
+    let r = e.rz.x / UNIT;
+    let z0 = e.rz.y; let z1 = e.rz.z;
+    let px = 1.0 / UNIT;
+    if e.id.x == 4u {
+        // on what it stands on and lower, and a groove's depth above that
+        let high = z1 - z0;
+        let here = 1.0 - smoothstep(3.5, 4.5, z * UNIT - z0);
+        let out = smoothstep(-0.5 * px, 0.5 * px, d);
+        if high <= 0.5 || here * out <= 0.0 { return vec2f(0.0); }
+        let reach = g.glow.y * clamp(high / 6.0, 0.4, 2.0) * px;
+        let c = cov(sd(at - toward * 0.45 * reach, half, r), 0.55 * reach + 0.5 * px);
+        let line = 1.0 - smoothstep(0.5 * px, 1.5 * px, d);
+        return vec2f(c, line) * out * here * smoothstep(0.5, 2.0, high);
+    }
+    if e.id.x == 1u {
+        let deep = z1 - z0;
+        if deep <= 0.5 || (self_obj & RAISED_BIT) != 0u { return vec2f(0.0); }
+        // the mouth is wider than the outline by the lip
+        let grow = max(e.rz.w - 1.1, 0.0) * px;
+        let mouth = sd(at, half + grow, r + grow);
+        let inside = (1.0 - smoothstep(-0.5 * px, 0.5 * px, mouth)) * (1.0 - smoothstep(0.3, 1.0, z * UNIT - z1)) * smoothstep(z0 - 1.0, z0 - 0.5, z * UNIT);
+        if inside <= 0.0 { return vec2f(0.0); }
+        let reach = g.glow.y * clamp(deep / 4.0, 0.4, 2.0) * px;
+        let c = 1.0 - cov(sd(at - toward * 0.45 * reach, half + grow, r + grow), 0.55 * reach + 0.5 * px);
+        return vec2f(c * inside * smoothstep(0.5, 2.0, deep), 0.0);
+    }
+    return vec2f(0.0);
+}
+// The style over a lit colour, in sRGB as a flat design blends it. A glow gives way where the sun does not
+// reach, by degrees, so that it meets a shadow without a seam.
+fn style(c: vec3f, o: Occ) -> vec3f {
+    var out = c;
+    let a = g.glow.x * (1.0 - o.glow) * mix(0.35, 1.0, o.sun);
+    if a > 0.0 { out = mix(out, g.glow_rgb.rgb, a); }
+    let line = g.line.a * o.line;
+    if line > 0.0 { out = mix(out, g.line.rgb, line); }
+    return out;
+}
 fn fade(d: f32) -> f32 { return 1.0 - smoothstep(0.35 * g.mat.w, 0.65 * g.mat.w, d); }
 // sideways shift of the sun ray per unit of height; `l` is the sun in the sheet's frame
 fn slant(l: vec3f) -> vec2f { return l.xy / max(l.z, 0.05); }
@@ -123,9 +174,10 @@ fn wedge(q: vec3f, l: vec3f, t: Surf) -> f32 {
     return cov(best, min(1.2 + at * g.sun.w * g.sun.z, 24.0));
 }
 
-// p_px in sheet s
-fn occlude(s: u32, p_px: vec3f, self_obj: u32) -> Occ {
-    var o = Occ(1.0, 1.0);
+// p_px in sheet s; `styled`: with the glow and edge line
+fn occlude(s: u32, p_px: vec3f, self_obj: u32, styled: bool) -> Occ {
+    var o = OPEN;
+    let glows = styled && ((g.glow.x > 0.0 && g.glow.y > 0.0) || g.line.a > 0.0);
     let me = surfs[s];
     let world = me.origin.xyz + rot(p_px, me.origin.w);
     let count = u32(g.eye.w);
@@ -148,6 +200,11 @@ fn occlude(s: u32, p_px: vec3f, self_obj: u32) -> Occ {
             let at = p.xy - e.rect.xy / UNIT;
             let d = sd(at, half, r);
             let dz = z1 - p.z;
+            if glows && t == s {
+                let h = halo(e, at, d, p.z, self_obj, l.xy / max(length(l.xy), 1e-4));
+                if g.glow.y > 0.0 { o.glow *= 1.0 - h.x; }
+                o.line = max(o.line, h.y);
+            }
             if kind == 1u {
                 // a well darkens only what is in it
                 if t != s || e.id.y == self_obj { continue; }
@@ -206,16 +263,16 @@ fn light(n: vec3f, o: Occ) -> vec3f {
 }
 
 // albedo in sRGB, result in sRGB; n and p in sheet s
-fn lit(albedo: vec3f, n: vec3f, p: vec3f, self_obj: u32, s: u32) -> vec3f {
-    let o = occlude(s, p, self_obj);
+fn lit(albedo: vec3f, n: vec3f, p: vec3f, self_obj: u32, s: u32, styled: bool) -> vec3f {
+    let o = occlude(s, p, self_obj, styled);
     let me = surfs[s];
     // true light: the normal as it is in the world. Evened: as on a level sheet. Between: part way.
     let nr = rot(n, me.origin.w - me.p.x);
     let up = vec3f(0.0, 0.0, 1.0);
-    var c = unsrgb(albedo) * light(nr, o) / light(up, Occ(1.0, 1.0));
+    var c = unsrgb(albedo) * light(nr, o) / light(up, OPEN);
     let v = rot(g.eye.xyz, -me.p.x);
     let a = max(g.mat.x * g.mat.x, 0.02);
     let glint = g.sun_e.rgb * (o.sun * ggx(nr, v, g.sun.xyz, a) - ggx(up, v, g.sun.xyz, a));
     c += max(glint, vec3f(0.0)) * g.mat.y;
-    return srgb(clamp(c, vec3f(0.0), vec3f(1.0)));
+    return style(srgb(clamp(c, vec3f(0.0), vec3f(1.0))), o);
 }

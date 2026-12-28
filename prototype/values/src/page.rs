@@ -36,7 +36,9 @@ pub const VELVET: u32 = 20;
 pub const VELVET_INK: u32 = 21;
 /// One fill per accent, for the swatches: eight from here.
 pub const SWATCH: u32 = 22;
-pub const PALETTE: usize = 32;
+/// One per glow colour, for its swatches: four from here.
+pub const GLOW_SWATCH: u32 = 32;
+pub const PALETTE: usize = 36;
 
 /// The colours of a theme and accent, with their alpha.
 pub fn palette(set: &Set, accent: usize, night: bool) -> [[f32; 4]; PALETTE] {
@@ -55,7 +57,11 @@ pub fn palette(set: &Set, accent: usize, night: bool) -> [[f32; 4]; PALETTE] {
     put(TINT, t.ink, set.v("ink", "tint"));
     put(LINE, t.line, 1.0);
     put(FILL, a.fill, 1.0);
-    put(RIM, colour::mix(t.well, t.outline, set.v("ink", "rim")), 1.0);
+    // the line round a recess: none of it is the face it lies on, more than all of it goes towards the ink
+    let rim = colour::mix(t.well, t.outline, set.v("ink", "rim"));
+    let strength = set.v("ink", "recess_line") / 100.0;
+    let rim = if strength < 1.0 { colour::mix(t.raised, rim, strength) } else if strength > 1.0 { colour::mix(rim, t.ink, (strength - 1.0) * 0.35) } else { rim };
+    put(RIM, rim, 1.0);
     put(THUMB, t.thumb, 1.0);
     put(CANVAS, t.canvas, 1.0);
     put(RAISED, t.raised, 1.0);
@@ -71,6 +77,9 @@ pub fn palette(set: &Set, accent: usize, night: bool) -> [[f32; 4]; PALETTE] {
     put(VELVET, velvet, 1.0);
     for i in 0..colour::ACCENTS.len() {
         put(SWATCH + i as u32, colour::accent(i, night).fill, 1.0);
+    }
+    for i in 0..4 {
+        put(GLOW_SWATCH + i as u32, colour::glow(i, a.fill), 1.0);
     }
     // the theme's dark or light ink, whichever reads better on the lining as tuned
     let [dark, light] = [colour::theme(false).ink, colour::theme(true).ink];
@@ -90,6 +99,8 @@ pub struct Elem {
     pub id: [u32; 4],
 }
 const NO_HOLE: f32 = -1e4;
+/// See `common.wgsl`.
+const RAISED_BIT: u32 = 1 << 20;
 
 /// A glass cover, for what is seen through it. See `common.wgsl`.
 #[repr(C)]
@@ -240,7 +251,7 @@ impl Kit<'_> {
         let radius = radius.min(r.half_least()).max(0.0);
         let n = self.frame.mesh.steps();
         let p = profile(floor, lip, foot, 0.0, r.half_least(), n);
-        let line = if outlined { self.set.v("ink", "outline") } else { 0.0 };
+        let line = if outlined && self.set.v("ink", "recess_line") > 0.0 { self.set.v("ink", "outline") } else { 0.0 };
         let hole = p.out() + line;
         self.frame.mesh.of(face.sheet, 0, face.token);
         self.skirt(r, radius, face.z, hole);
@@ -331,7 +342,7 @@ impl Kit<'_> {
         }
         let n = self.frame.mesh.steps();
         let p = profile(rise, fillet, edge, dome, r.half_least(), n);
-        let obj = self.object();
+        let obj = self.object() | if rise > 0.0 { RAISED_BIT } else { 0 };
         // part of the face itself: the face is cut away where it sits
         let flush = open && gap <= 0.0;
         self.frame.mesh.of(own.sheet, obj, token);

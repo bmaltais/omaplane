@@ -79,7 +79,9 @@ pub fn nudge(app: &mut App, id: &str, steps: i32) -> bool {
 
 fn one(kit: &mut Kit, face: Face, cell: usize, id: &str, name: &str, shown: &str) {
     let x = FIRST_X + COL_W * (cell % COLUMNS) as f32;
-    let y = ROW_Y + ROW_H * (cell / COLUMNS) as f32;
+    // the rows open a little for a tall knob, so that no two meet
+    let pitch = ROW_H.max(kit.set.v("size", "knob_h") + 1.0);
+    let y = ROW_Y - (pitch - ROW_H) * 0.25 + pitch * (cell / COLUMNS) as f32;
     let t = kit.text(face.on(), name, TEXT, 400, (x, y + 4.5), MUTE);
     kit.probe(face.on(), t, "caption", MUTE);
     let st = kit.app.state(id, false);
@@ -106,6 +108,7 @@ pub fn draw(kit: &mut Kit, canvas: Face) {
             Over::LightDirection => ("Light direction", format!("{v:.0}\u{b0}")),
             Over::LightHeight => ("Light height", format!("{v:.0}\u{b0}")),
             Over::Speed => ("Movement speed", format!("{v:.0} %")),
+            Over::Contact => ("Contact shading", format!("{v:.0} %")),
         };
         one(kit, face, i, &format!("over.{}", o.key()), name, &shown);
     }

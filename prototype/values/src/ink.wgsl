@@ -64,7 +64,7 @@ fn glass(i: u32, p: vec2f, z: f32, s: u32, px: f32) -> vec4f {
     let core = 1.0 - smoothstep(0.25 * size, 1.1 * size, near_sun);
     let halo = g.gloss.z * exp(-near_sun * near_sun / (4.0 * size * size));
     let second = g.gloss.w * (1.0 - smoothstep(0.4 * size, 1.5 * size, near_far));
-    let lit_sun = 0.3 + 0.7 * occlude(s, vec3f(p, z), 0u).sun;
+    let lit_sun = 0.3 + 0.7 * occlude(s, vec3f(p, z), 0u, false).sun;
     let keep = smoothstep(0.0, 0.3, t);
     var shine = g.gloss.x * (core + halo + second) * keep * lit_sun;
     // the underside of the cover mirrors the light once more, fainter and a little further in: a second, fine
@@ -184,5 +184,5 @@ struct I { @builtin(position) clip: vec4f, @location(0) p: vec2f, @location(1) @
     let hi = saturate((k.clip.zw - p) / fw + 0.5);
     let a = alpha * c * lo.x * lo.y * hi.x * hi.y;
     if a <= 0.0 { discard; }
-    return vec4f(lit(rgb, vec3f(0.0, 0.0, 1.0), vec3f(p, k.misc.x), u32(k.misc.y), sheet) + dither(f.clip.xy), a);
+    return vec4f(lit(rgb, vec3f(0.0, 0.0, 1.0), vec3f(p, k.misc.x), u32(k.misc.y), sheet, false) + dither(f.clip.xy), a);
 }

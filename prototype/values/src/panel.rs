@@ -397,23 +397,25 @@ pub fn control(kit: &mut Kit, face: Face, i: usize, prefix: &str, r: Rect, value
             let share = ((v - s.range.0) / (s.range.1 - s.range.0)).clamp(0.0, 1.0);
             board::slider(kit, &id, st, face, Rect::new(r.x, mid - 14.0, r.w, 28.0), share);
         }
-        Kind::Switch(names) if s.key == "night" => {
+        Kind::Choice(names) => {
             let items: Vec<(String, &str)> = names.iter().enumerate().map(|(n, name)| (format!("{id}.{n}"), *name)).collect();
             segments(kit, face, Rect::new(r.x + 4.0, mid - 13.0, 128.0, 26.0), &items, usize::from(v > 0.5));
             shown = None;
         }
         Kind::Switch(_) => {
             let st = kit.app.state(&id, v > 0.5);
-            board::toggle(kit, &id, v > 0.5, st, Rect::new(r.x + 4.0, mid - 12.0, 48.0, 24.0), face);
+            let (w, h) = board::switch_size(&kit.set);
+            board::toggle(kit, &id, v > 0.5, st, Rect::new(r.x + 4.0, mid - (h * 0.5).round(), w, h), face);
         }
-        Kind::Accent => {
-            let step = ((r.w - 8.0) / 8.0).min(28.0).floor();
+        Kind::Accent | Kind::Tint => {
+            let (count, base) = if s.kind == Kind::Tint { (settings::TINTS.len(), GLOW_SWATCH) } else { (8, SWATCH) };
+            let step = ((r.w - 8.0) / count as f32).min(28.0).floor();
             let radius = (step * 0.5 - 4.0).min(9.0);
-            for n in 0..8usize {
+            for n in 0..count {
                 let c = (r.x + 4.0 + radius + 2.0 + step * n as f32, mid);
                 let item = format!("{id}.{n}");
                 let dot = Rect::round(c, radius);
-                kit.rect(face.on(), dot, radius, SWATCH + n as u32);
+                kit.rect(face.on(), dot, radius, base + n as u32);
                 kit.ring(face.on(), dot, radius, 1.0, OUTLINE);
                 // the chosen one has a ring round it and its name beside
                 if n == v as usize {
@@ -425,7 +427,12 @@ pub fn control(kit: &mut Kit, face: Face, i: usize, prefix: &str, r: Rect, value
             }
         }
     }
-    focus(kit, face, &id, Rect::new(r.x - 2.0, mid - 15.0, if matches!(s.kind, Kind::Switch(_)) { if s.key == "night" { 140.0 } else { 60.0 } } else { r.w + 4.0 }, 30.0), 8.0);
+    let ring = match s.kind {
+        Kind::Choice(_) => 140.0,
+        Kind::Switch(_) => kit.set.v("size", "switch_w") + 12.0,
+        _ => r.w + 4.0,
+    };
+    focus(kit, face, &id, Rect::new(r.x - 2.0, mid - 15.0, ring, 30.0), 8.0);
     if let Some(text) = shown {
         let colour = if kit.app.changed(i) { ACCENT_TEXT } else { INK };
         kit.value(face.on(), &text, (value_x, mid), colour);

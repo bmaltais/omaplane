@@ -14,7 +14,7 @@ fn value_noise(q: vec2f) -> f32 {
     return mix(mix(grain(i), grain(i + vec2i(1, 0)), u.x), mix(grain(i + vec2i(0, 1)), grain(i + vec2i(1, 1)), u.x), u.y);
 }
 fn velvet(albedo: vec3f, n: vec3f, p: vec3f, self_obj: u32, s: u32, px: f32) -> vec3f {
-    let o = occlude(s, p, self_obj);
+    let o = occlude(s, p, self_obj, true);
     let me = surfs[s];
     let nr = rot(n, me.origin.w - me.p.x);
     let v = rot(g.eye.xyz, -me.p.x);
@@ -24,14 +24,14 @@ fn velvet(albedo: vec3f, n: vec3f, p: vec3f, self_obj: u32, s: u32, px: f32) -> 
     let q = vec2f(p.x * 0.8 - p.y * 0.6, p.x * 0.6 + p.y * 0.8);
     let pile = value_noise(q / vec2f(size, size * 1.7)) + value_noise(vec2f(q.y, -q.x) / vec2f(size * 1.3, size * 0.9) + 17.3) - 1.0;
     let nap = pile * 1.6 * g.velvet.z * (1.0 - smoothstep(0.6, 1.1, px / size));
-    let flat_light = light(vec3f(0.0, 0.0, 1.0), Occ(1.0, 1.0));
+    let flat_light = light(vec3f(0.0, 0.0, 1.0), OPEN);
     var c = unsrgb(albedo) * light(nr, o) / flat_light * (1.0 + 2.0 * nap);
     let away = pow(saturate(1.0 - dot(nr, v)), g.velvet.y);
     // the glow takes the light's side a little, and dies in the corners where no light gets
     let side = 0.55 + 0.45 * saturate(dot(nr, g.sun.xyz)) * o.sun;
     let sheen = unsrgb(mix(albedo, vec3f(1.0), g.pile.x));
     c += sheen * g.velvet.x * away * side * mix(0.4, 1.0, o.ao) * (1.0 + 1.2 * nap);
-    return srgb(clamp(c, vec3f(0.0), vec3f(1.0)));
+    return style(srgb(clamp(c, vec3f(0.0), vec3f(1.0))), o);
 }
 struct VIn { @location(0) pos: vec3f, @location(1) normal: vec3f, @location(2) tag: vec2u }
 struct V {
@@ -63,7 +63,7 @@ struct V {
     if (f.tag.y >> 24u) == 1u {
         c = velvet(albedo, normalize(f.n), p, f.tag.x, s, max(fw.x, fw.y));
     } else {
-        c = lit(albedo, normalize(f.n), p, f.tag.x, s);
+        c = lit(albedo, normalize(f.n), p, f.tag.x, s, true);
     }
     return vec4f(c + dither(f.clip.xy), alpha);
 }
