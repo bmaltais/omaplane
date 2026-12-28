@@ -327,7 +327,7 @@ fn copy(kit: &mut Kit, name: &'static str, st: St, (x, y, z): (f32, f32, f32), (
     let was = kit.set.clone();
     enlarge(kit, section, s);
     let sheet = kit.frame.sheets.len();
-    kit.frame.sheets.push(Sheet { surface: Surface { origin: [x, y, z + h * (LEAN * p).sin()], angle: LEAN * p }, elems: Vec::new(), body: 0, wedge: false, leaning: true });
+    kit.frame.sheets.push(Sheet { surface: Surface { origin: [x, y, z + h * (LEAN * p).sin()], angle: LEAN * p }, elems: Vec::new(), body: 0, wedge: None, leaning: true });
     let deep = if kit.set.has(section, "floor") { -kit.set.h(section, "floor") } else { 0.0 };
     let under = Face { sheet, level: 0.0, z: 0.0, token: RAISED };
     let plate = kit.slab(under, (Rect::new(0.0, 0.0, w, h), 14.0), 0.0, deep.max(6.0) + 4.0, 3.0, CANVAS);

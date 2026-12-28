@@ -23,6 +23,7 @@ struct Surf {
     p: [f32; 4],
     grid: [f32; 4],
     ids: [u32; 4],
+    desk: [f32; 4],
 }
 
 /// Column major.
@@ -57,7 +58,7 @@ fn tiles(frame: &Frame, set: &Set, win: (f32, f32)) -> Tiles {
     for sheet in &frame.sheets {
         let first = t.elems.len();
         // a leaning sheet with no wedge under it (the raised copy's) throws its shadow from well above
-        let up = if sheet.wedge { 0.0 } else { sheet.surface.angle.abs().sin() * 340.0 };
+        let up = if sheet.wedge.is_some() { 0.0 } else { sheet.surface.angle.abs().sin() * 340.0 };
         let boxes: Vec<[f32; 4]> = sheet
             .elems
             .iter()
@@ -292,13 +293,11 @@ impl Renderer {
             .zip(&t.grids)
             .map(|(s, &(grid, down, first))| {
                 let a = s.surface.angle;
-                Surf { m: times(view_proj, s.surface.matrix()), origin: v4(s.surface.origin, a), p: [FOLLOW * a, 0.0, s.elems.len() as f32, 0.0], grid, ids: [down, first, s.body, s.wedge as u32] }
+                // a leaning desk's solid also needs its width and length
+                let (width, length) = if s.wedge.is_some() { (crate::desk::WIDTH, crate::desk::BACK) } else { (0.0, 0.0) };
+                Surf { m: times(view_proj, s.surface.matrix()), origin: v4(s.surface.origin, a), p: [FOLLOW * a, 0.0, width, length], grid, ids: [down, first, s.body, s.wedge.is_some() as u32], desk: s.wedge.unwrap_or_default() }
             })
             .collect();
-        let mut surfs = surfs;
-        for (s, sheet) in surfs.iter_mut().zip(&frame.sheets) {
-            (s.p[2], s.p[3]) = if sheet.wedge { (crate::desk::WIDTH, crate::desk::BACK) } else { (0.0, 0.0) };
-        }
         let fits = surfs.len() as u64 <= SURFS && t.elems.len() as u64 <= ELEMS && t.cells.len() as u64 <= CELLS && t.near.len() as u64 <= NEAR;
         let mesh = &frame.mesh;
         assert!(fits && frame.covers.len() as u64 <= COVERS && mesh.verts.len() as u64 <= VERTS && mesh.index.len() as u64 <= INDICES, "the page does not fit the buffers: {} elements, {} near, {} vertices", t.elems.len(), t.near.len(), mesh.verts.len());
