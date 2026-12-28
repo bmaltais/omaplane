@@ -28,5 +28,6 @@ video stream from a computer. A small try (the desk in a page) fits after text a
 wgpu-native) and `window_wayland.c` (196, libwayland), plus generated protocol files. It was the quick way, as in Blood's own
 `ui`; both libraries have C interfaces full of nested structures and callbacks. Rules from now on: no logic of ours in C, no
 new C file where Blood can call the library itself (text: call HarfBuzz and FreeType, or whatever is chosen, from Blood),
-the two files grow only by what a step needs. After step 3, rewrite both in Blood (`extern service`, `@c_fn` for the
+the two files grow only by what a step needs. **Now, beside the text work (owner, 2026-12-28: "we need to try to get to pure blood code for our own code"),** in
+worktree `~/github/omaplane-blood-pure`, branch `prototype/blood-pure`: rewrite both in Blood (`extern service`, `@c_fn` for the
 callbacks), one at a time, same picture and same speed; keep C only where Blood cannot do it, and say what and why.
