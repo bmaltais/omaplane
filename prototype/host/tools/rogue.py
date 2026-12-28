@@ -1,71 +1,12 @@
 #!/usr/bin/env python3
 """rogue.py CASE: a few lines of raw Wayland that break a rule. Exits 0 when the host ends this client (or,
 for the cases that are allowed, goes on answering it). A test tool: the host is Blood."""
-import array, mmap, os, socket, struct, sys
+import os, socket, struct, sys
 
-s = socket.socket(socket.AF_UNIX)
-s.settimeout(3)
-s.connect(os.path.join(os.environ["XDG_RUNTIME_DIR"], os.environ.get("OMAPLANE_SOCKET", "omaplane-host")))
-last = 1
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+from wire import bind, connect, events, new, s, send
 
-
-def new():
-    global last
-    last += 1
-    return last
-
-
-def send(obj, op, *args, fd=None):
-    body = b""
-    for a in args:
-        if isinstance(a, str):
-            t = a.encode() + b"\0"
-            body += struct.pack("I", len(t)) + t + b"\0" * (-len(t) % 4)
-        else:
-            body += struct.pack("i", a)
-    data = struct.pack("II", obj, (8 + len(body)) << 16 | op) + body
-    extra = [(socket.SOL_SOCKET, socket.SCM_RIGHTS, array.array("i", [fd]))] if fd is not None else []
-    s.sendmsg([data], extra)
-
-
-def events():
-    """Events up to the answer of a wl_display.sync; raises on a protocol error or a closed connection."""
-    done = new()
-    send(1, 0, done)
-    buf, out = b"", []
-    while True:
-        while len(buf) >= 8:
-            obj, word = struct.unpack_from("II", buf)
-            size = word >> 16
-            if len(buf) < size:
-                break
-            out.append((obj, word & 0xFFFF, buf[8:size]))
-            if obj == 1 and word & 0xFFFF == 0:
-                raise ConnectionError(buf[20:size].split(b"\0")[0].decode())
-            buf = buf[size:]
-            if out[-1][0] == done:
-                return out
-        more = s.recv(65536)
-        if not more:
-            raise ConnectionError("closed")
-        buf += more
-
-
-registry = new()
-send(1, 1, registry)
-globals_ = {}
-for obj, op, body in events():
-    if obj == registry:
-        name, n = struct.unpack_from("II", body)
-        globals_[body[8 : 7 + n].decode()] = name
-
-
-def bind(interface, version):
-    i = new()
-    send(registry, 0, globals_[interface], interface, version, i)
-    return i
-
-
+connect(os.environ.get("OMAPLANE_SOCKET", "omaplane-host"))
 compositor, shm, wm = bind("wl_compositor", 4), bind("wl_shm", 1), bind("xdg_wm_base", 2)
 
 
