@@ -3,7 +3,7 @@
 Throwaway code. It answers one question: which numbers should the neumorphism material set give each role and
 state? The owner judges by eye in a window and tunes by hand. The chosen numbers go to the Neumorphism UI Standard.
 
-This folder is a copy of `../lean` (a wgpu renderer with calculated soft shadows). Read `../lean/NOTES.md`, then
+This folder began as a copy of `../lean` (branch `prototype/lean`) (a wgpu renderer with calculated soft shadows). Read `../lean/NOTES.md`, then
 `src/scene.rs`, `src/page.rs`, `src/common.wgsl`, `src/surface.wgsl`. Standard: `~/github/neumorphism-ui/SPEC.md`
 (read-only), tokens in its `tokens.json`. Element rules: `gh issue view 6 --comments` in this repo.
 
