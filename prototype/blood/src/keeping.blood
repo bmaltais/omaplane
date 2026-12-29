@@ -14,6 +14,13 @@ fn Plane.written(pl: Plane) -> str {
         let c = pl.card(o.id)
         out.push("${c.name} app ${c.app_id} id ${o.id} open ${!o.gone} floats ${o.floats} lifted ${o.lifted} x ${whole_px(o.at[0])} y ${whole_px(o.at[1])}")
         if o.whole().stands { out.push(" half ${whole_px(o.half)}") }
+        if pl.thing_index(o.id) is .Some(i) && pl.things[i].state.own != [0.0; 8] {
+            out.push(" own ")
+            for k in 0..8u64 {
+                if k > 0 { out.push(",") }
+                out.push("${pl.things[i].state.own[k]}")
+            }
+        }
         if o.parked() { out.push(" parked true") }
         if o.mat {
             let r = o.outline()
@@ -55,6 +62,13 @@ fn Plane.recall(mut pl: Plane, text: str, mut habit: desk.editor.Habit) {
                 o.lifted = o.floats
             }
             if key == "lifted" { o.lifted = value == "true" }
+            if key == "own" && pl.thing_index(id) is .Some(i) {
+                let numbers = std.text.split(value, ",")
+                for n in 0..std.num.min(numbers.len(), 8) {
+                    let v = std.num.parse_f32(numbers[n]) catch { std.Malformed { .. } => { continue } }
+                    if std.f32.is_finite(v) { pl.things[i].state.own[n] = v }
+                }
+            }
             if key == "parked" { parked = value == "true" }
             // said here before settings were kept: it goes into their file
             if key == "at_start" && value == "false" { let _ = habit.put("$name.at_start", 0.0) }
@@ -119,7 +133,8 @@ fn Page.read_kept(mut p: Page) needs { std.sys.Env, std.sys.Fs } {
 /// once, as the same is not tried again.
 fn Page.keep(p: Page, mut written: str) -> str needs { std.sys.Env, std.os.Libc } {
     let now = p.plane.written()
-    if now == written || p.v.hands.hold is .Move { .. } { return "" }
+    // not in the middle of a drag, of an object or on a thing
+    if now == written || p.v.hands.hold is .Move { .. } || !(p.v.grip is .Nothing) { return "" }
     written = now.clone()
     let .Some(file) = state_file("plane") else { return "" }
     write_whole(file, now)
@@ -152,11 +167,20 @@ fn settings_path() -> Option<str> needs { std.sys.Env } {
 }
 
 /// The settings' file, "" while there is none. One that cannot be read is said and left alone.
-fn settings_text() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+fn settings_text() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.os.Libc } {
     let .Some(file) = settings_path() else { return "" }
     try {
         if !std.sys.Fs.exists(file)? { return "" }
-        std.sys.Fs.read_text(file)?
+        let text: str = std.sys.Fs.read_text(file)?
+        // once: the file then says it as it is said now
+        match desk.editor.brought_up(text) {
+            .Some(now) => {
+                let why = write_whole(std.sys.Fs.resolve(file)?, now)
+                if !why.is_empty() { std.sys.Stdio.eprintln("desk: not kept: $why") }
+                now
+            }
+            .None => text
+        }
     } catch {
         std.sys.IoError { kind, .. } => {
             std.sys.Stdio.eprintln("desk: $file: $kind")

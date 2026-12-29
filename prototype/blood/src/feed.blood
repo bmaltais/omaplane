@@ -1,0 +1,178 @@
+/// The feeds: what a thing's app knows from outside (`thing.kind.Known`), from a process of the app's own, which is
+/// this program again as `desk --feed WORD`, while a thing of that app is on the plane. Its blocks are read as they
+/// come, without ever waiting; its errors go where ours go. A process that ends or says what is no block is started
+/// again after a wait that grows.
+namespace desk.app
+
+/// The wait before a first new start, and the longest one, ns.
+const FIRST_WAIT: u64 = 1000000000
+const MOST_WAIT: u64 = 300000000000
+/// A process that lasted this long starts the waits anew, ns.
+const STEADY: u64 = 60000000000
+/// How soon a process that was ended is looked for again, to collect it, ns.
+const COLLECT_NS: u64 = 50000000
+
+/// One app's feed, at the app's place in `Plane.kinds`: its process and what it said last.
+struct Feed {
+    known: thing.kind.Known = thing.kind.Known {}
+    /// The process (0: none) and our end of its pipe (-1: none).
+    pid: i32 = 0
+    fd: i32 = -1
+    /// What was read and is no whole block yet.
+    heard: Vec<u8> = []
+    /// When it was started, when it may be started again (0: at once), and the wait before that, ns.
+    since: u64 = 0
+    again: u64 = 0
+    wait: u64 = 0
+}
+
+/// The wait before the next start, after the last wait `last` and a process that lasted `lived`.
+fn next_wait(last: u64, lived: u64) -> u64 {
+    if last == 0 || lived >= STEADY { FIRST_WAIT } else { std.num.min(2 * last, MOST_WAIT) }
+}
+
+/// Whether app `k`'s feed is to run: it has one and a thing of it is on the plane.
+fn Plane.fed(pl: Plane, k: u64) -> bool {
+    if pl.kinds[k].feed.is_none() { return false }
+    for t in pl.things { if t.kind == k { return true } }
+    false
+}
+
+/// When the feeds next need the loop to come round though nothing is heard (0: never).
+fn Plane.feed_due(pl: Plane) -> u64 {
+    let due: u64 = if pl.uncollected.is_empty() { 0 } else { std.perf.now_ns() + COLLECT_NS }
+    for k in 0..pl.feeds.len() {
+        let fed = pl.fed(k)
+        let at: u64 = if fed && pl.feeds[k].pid == 0 { std.num.max(pl.feeds[k].again, 1) } else if !fed && pl.feeds[k].pid != 0 { 1 } else { 0 }
+        if at != 0 && (due == 0 || at < due) { due = at }
+    }
+    due
+}
+
+/// Starts app `k`'s process, with a pipe for its blocks.
+fn Plane.start_feed(mut pl: Plane, k: u64) needs { desk.ffi.Proc, launch.Posix, std.sys.Env, std.sys.Stdio } {
+    let word: str = pl.kinds[k].about.word.clone()
+    let env: Vec<str> = []
+    if pl.kinds[k].feed is .Some(feed) {
+        for name in feed.env { if std.sys.Env.var(name) is .Some(value) { env.push("$name=$value") } }
+    }
+    let now = std.perf.now_ns()
+    let ends: Vec<i32> = [-1i32, -1]
+    let why: str = "no pipe"
+    let pid: i32 = 0
+    // O_CLOEXEC
+    if desk.ffi.Proc.pipe2(mut ends, 524288) == 0 {
+        // our end alone does not wait (F_SETFL, O_NONBLOCK)
+        let _ = desk.ffi.Proc.fcntl(ends[0], 4, 2048u64)
+        try {
+            pid = launch.spawn(launch.Run { program: "/proc/self/exe", argv: ["desk", "--feed", word.clone()], env: move env, dir: "", output: "", out: ends[1] })?
+        } catch {
+            launch.NotStarted { why: said } => { why = said.clone() }
+        }
+        let _ = launch.Posix.close(ends[1])
+        if pid == 0 { let _ = launch.Posix.close(ends[0]) }
+    }
+    pl.feeds[k].since = now
+    if pid == 0 {
+        pl.feeds[k].wait = next_wait(pl.feeds[k].wait, 0)
+        pl.feeds[k].again = now + pl.feeds[k].wait
+        std.sys.Stdio.eprintln("desk: feed $word: not started: $why")
+        return
+    }
+    pl.feeds[k].pid = pid
+    pl.feeds[k].fd = ends[0]
+    std.sys.Stdio.eprintln("desk: feed $word: started, process $pid")
+}
+
+/// Ends app `k`'s process and all it started.
+fn Plane.end_feed(mut pl: Plane, k: u64) needs { desk.ffi.Proc, launch.Posix } {
+    let pid = pl.feeds[k].pid
+    if pid == 0 { return }
+    let _ = desk.ffi.Proc.kill(-pid, 9)
+    pl.uncollected.push(pid)
+    let _ = launch.Posix.close(pl.feeds[k].fd)
+    pl.feeds[k].pid = 0
+    pl.feeds[k].fd = -1
+    pl.feeds[k].heard = []
+}
+
+/// Reads what is there into `heard`, a lot at the most; true when the other end is closed.
+fn Feed.listen(mut f: Feed) -> bool needs { desk.ffi.Proc } {
+    let chunk: Vec<u8> = Vec.filled(4096, 0u8)
+    for _ in 0..128 {
+        let got = desk.ffi.Proc.read(f.fd, mut chunk, 4096u64)
+        // nothing more for now
+        if got < 0 { break }
+        if got == 0 { return true }
+        f.heard.push_bytes(chunk[0..got.to_u64()])
+    }
+    false
+}
+
+/// What app `k` knows now is `said`; false when it is what it knew.
+fn Plane.learn(mut pl: Plane, k: u64, move said: thing.kind.Known) -> bool {
+    if said.numbers == pl.feeds[k].known.numbers && said.text == pl.feeds[k].known.text { return false }
+    said.version = pl.feeds[k].known.version + 1
+    pl.feeds[k].known = move said
+    true
+}
+
+/// Starts and ends the feeds as their things come and go, and takes in what they have said. Never waits.
+fn Page.feed_mind(mut p: Page) needs { desk.ffi.Proc, launch.Posix, std.sys.Env, std.sys.Stdio } {
+    let left: Vec<i32> = []
+    for pid in p.plane.uncollected { if desk.ffi.running(pid) { left.push(pid) } }
+    p.plane.uncollected = move left
+    for k in 0..p.plane.feeds.len() {
+        let word: str = p.plane.kinds[k].about.word.clone()
+        if !p.plane.fed(k) {
+            if p.plane.feeds[k].pid != 0 {
+                p.plane.end_feed(k)
+                std.sys.Stdio.eprintln("desk: feed $word: stopped")
+            }
+            p.plane.feeds[k].again = 0
+            p.plane.feeds[k].wait = 0
+            continue
+        }
+        let now = std.perf.now_ns()
+        if p.plane.feeds[k].pid == 0 {
+            if now >= p.plane.feeds[k].again { p.plane.start_feed(k) }
+            continue
+        }
+        let closed = p.plane.feeds[k].listen()
+        let why: str = ""
+        try {
+            if thing.kind.taken(mut p.plane.feeds[k].heard)? is .Some(said) && p.plane.learn(k, move said) {
+                // only what is seen is drawn anew
+                for t in p.plane.things { if t.kind == k && p.thing_seen(t) { p.things_old = true } }
+            }
+        } catch {
+            thing.kind.NoBlock { why: it } => { why = "not a block (${it})" }
+        }
+        // one that left others holding its pipe open is known to have ended by asking
+        if why.is_empty() && (closed || !desk.ffi.running(p.plane.feeds[k].pid)) { why = "ended" }
+        if why.is_empty() { continue }
+        p.plane.end_feed(k)
+        p.plane.feeds[k].wait = next_wait(p.plane.feeds[k].wait, now - p.plane.feeds[k].since)
+        p.plane.feeds[k].again = now + p.plane.feeds[k].wait
+        std.sys.Stdio.eprintln("desk: feed $word: $why; again in ${p.plane.feeds[k].wait / 1000000000} s")
+    }
+}
+
+/// Ends every feed, as the desk ends.
+fn Plane.end_feeds(mut pl: Plane) needs { desk.ffi.Proc, launch.Posix } {
+    for k in 0..pl.feeds.len() { pl.end_feed(k) }
+    for pid in pl.uncollected {
+        let status: i32 = 0
+        let _ = desk.ffi.Proc.waitpid(pid, mut status, 0)
+    }
+    pl.uncollected = []
+}
+
+/// `desk --feed WORD`: the feed of the app of that word, until it or the desk ends.
+fn feed_child(word: str) -> u8 needs { desk.ffi.Proc, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    // however the desk ends, this ends with it, whatever it waits for (PR_SET_PDEATHSIG, SIGKILL)
+    let _ = desk.ffi.Proc.prctl(1, 9u64)
+    if bundled_feed(word) { return 0 }
+    std.sys.Stdio.eprintln("desk: there is no feed called '$word'")
+    2
+}

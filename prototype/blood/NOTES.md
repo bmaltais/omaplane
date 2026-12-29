@@ -1324,5 +1324,38 @@ members off their tray and newcomers on it; a thing grew onto its neighbour.
   cells beside it (the driver rearranges the arithmetic), which showed as squares in the clouds. In integers since.
 - **A call through a stored `fn` whose result owns its contents** is taken by Blood 0.0.25 to borrow from its
   arguments (`view_escapes`); `.clone()` of the result is the way out (`Page.asked`).
-- Not done: an app that fetches or keeps data (its functions declare no effects, `State` is a few numbers and is
-  not kept over a restart); parts on a shape of the desk's are not hidden by that shape.
+- Not done: parts on a shape of the desk's are not hidden by that shape.
+
+## Feeds and what a thing remembers (2026-12-29, `prototype/blood-feed`, issue 85)
+
+- **A feed is not a field of `Kind` that holds the function.** Blood 0.0.25 keeps no function with `needs` as a
+  value, and allows no `provide` in a plain function, so a kept function can do nothing outside. `Kind.feed` says
+  there is one and which variables it gets; the function is a line in `bundled_feed` (`src/bundled.blood`), whose
+  `needs` grows with what an app's feed needs.
+- The process is this binary as `/proc/self/exe --feed WORD`, started with `launch.spawn` (a session of its own,
+  every other descriptor closed). `PR_SET_PDEATHSIG` ends it with the desk even while it waits on the network,
+  where a closed pipe is only noticed at the next write.
+- `State.own` is left out of undo: undo records what the desk itself changes (place, turn, shape), and it cannot
+  know what a step of an app's numbers is.
+- A focused thing did not hear `Alt+P` / `Alt+E` (`page_key` looked at parts only, and a thing's row keys took
+  `Alt+P` for `P`); fixed with the check that found it.
+
+## The map and the HUD (2026-12-29, `prototype/blood-map`)
+
+The dock stays a row (owner); the model of the plane became the map, and with it the first step of issue 87: the
+dock and the map are two entries of one list (`hud.blood`: place, when, size), laid out by one function. It
+replaces "as a model" above. Arranging by hand, more components and an app's own HUD are later steps.
+
+- **A component is plain values; its page is `Tray`** (`tray.blood`), which both use: there, fading, the pointer
+  at its edge, its picture. The two differ only in what is in them. The front layer has a third page (`MAP`), so a
+  change to one does not build the other.
+- **The map reuses the dock's actions** for its blocks (`dock.press`, `dock.new`, its menu), since a block stands
+  for one object. It has no keys of its own: the row and drawing back have them.
+- **Moved far enough:** 40 px at the window's middle, 8 % of zoom or 4 degrees, from where it rested; 1.5 s
+  without a change is a rest. So a nudge never flashes it, however many are made one after another.
+- **Not ComfyUI in three places** (read from `useMinimapInteraction.ts`): the frame is taken where it is grabbed
+  and does not jump to the pointer; the wheel keeps the point under the pointer where it is; a press on bare
+  ground is a flight, not a jump. Like it, the fit ignores the view (a view off the map is a dot at the rim).
+- **`dock.form = Model`** in a kept file is rewritten once, as Row with `map.show = Always` (`brought_up`).
+- **`M` was reduced motion's**, which is a setting one can search for; it gave the key up.
+- A component at the left or right middle stays level (the dock is not turned into a column).

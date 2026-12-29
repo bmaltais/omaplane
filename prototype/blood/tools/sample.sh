@@ -3,7 +3,9 @@
 # shellcheck disable=SC2329
 # What a thing's app may bring of its own, with the made-up app (src/sample.blood), in a hidden sway: its sun is
 # dragged along its arc by the pointer, and by the wheel and the arrows; its body moves it and the wheel sizes it;
-# at rest under reduced motion nothing is drawn. Pictures by day and night go to OUT.
+# at rest under reduced motion nothing is drawn. Its feed, in a second session: the word it says appears and
+# changes, comes again after the feed's process dies, is not taken from bytes that are no block, costs no frame
+# while nothing sees it, and no process is left after the thing is closed or the desk is killed. Pictures go to OUT.
 #   tools/sample.sh [OUT]
 set -euo pipefail
 # shellcheck source=window.sh
@@ -22,9 +24,99 @@ sun_leaves() {
   fail "$1: $(last things)"
 }
 
+# the number in the word the feed says, the process of the last feed started, and how many were
+news() { last things | sed -n 's/.* word news:\([0-9]*\).*/\1/p'; }
+feed_pid() { sed -n 's/^desk: feed sample: started, process \([0-9]*\)$/\1/p' "$dir/desk.log" | tail -1; }
+feeds() { grep -c 'feed sample: started' "$dir/desk.log" || true; }
+# until the word says a later number than $2; what was done
+later() {
+  local n
+  for _ in $(seq 100); do
+    n=$(news)
+    [ -n "$n" ] && [ "$n" -gt "$2" ] && return 0
+    sleep 0.1
+  done
+  fail "$1: no news after $2: $(last things) $(tail -3 "$dir/desk.log")"
+}
+started() { # what, how many feeds by now
+  for _ in $(seq 100); do
+    [ "$(feeds)" -ge "$2" ] && return 0
+    sleep 0.1
+  done
+  fail "$1: $(tail -3 "$dir/desk.log")"
+}
+# whether process $1 runs (one that has ended and waits to be collected does not)
+runs() { [ -e "/proc/$1" ] && ! grep -q '^State:.*Z' "/proc/$1/status" 2>/dev/null; }
+
+part_feed() {
+  local x y n pid
+  export OMAPLANE_SAMPLE=1 OMAPLANE_SAMPLE_DIE=$dir/die OMAPLANE_SAMPLE_NONSENSE=$dir/nonsense
+  run --do 'thing.start sample'
+  await "the feed's word" things " word news:"
+  later "the word changes" "$(news)"
+  grim "$dir/feed.png"
+  pid=$(feed_pid)
+  runs "$pid" || fail "no feed process: $(tail -3 "$dir/desk.log")"
+  [ "$(tr '\0' ' ' <"/proc/$pid/cmdline")" = "desk --feed sample " ] || fail "what runs is no feed"
+
+  touch "$dir/die"
+  logged "the feed died" "$(log)" "feed sample: ended; again in 1 s"
+  started "started again after its death" 2
+  later "news after its death" "$(news)"
+  [ ! -e "/proc/$pid" ] || fail "the dead feed was not collected"
+
+  pid=$(feed_pid)
+  touch "$dir/nonsense"
+  logged "nonsense refused" "$(log)" "feed sample: not a block .*; again in 2 s"
+  started "started again after its nonsense" 3
+  later "news after its nonsense" "$(news)"
+  grep -q '^things:.*word this' "$dir/desk.log" && fail "nonsense was taken: $(last things)"
+  [ ! -e "/proc/$pid" ] || fail "the feed that wrote nonsense is still there"
+
+  # minimised, the news is taken in and nothing is drawn for it
+  IFS=, read -r x y <<<"$(thing seen)"
+  click "$x" $((y + 90))
+  wtype -M alt -k p -m alt
+  settle
+  grim "$dir/minimised.png"
+  n=$(news)
+  # longer than the feed's half second, so a block is taken in meanwhile
+  rests "a minimised thing with a feed"
+  # a click on its tile brings it back
+  IFS=' ' read -r x y <<<"$(at $(($(of thing.1 1) + 60)) $(($(of thing.1 2) + 48)))"
+  click "$x" "$y"
+  later "brought back with the news taken in" $((n + 1))
+  # the view has gone to it; a press on its body focuses it
+  IFS=, read -r x y <<<"$(thing seen)"
+  click "$x" $((y + 90))
+
+  pid=$(feed_pid)
+  wtype -M ctrl -k w -m ctrl
+  logged "stopped with its last thing" "$(log)" "feed sample: stopped"
+  for _ in $(seq 50); do
+    [ -e "/proc/$pid" ] || break
+    sleep 0.1
+  done
+  [ ! -e "/proc/$pid" ] || fail "a feed process is left after the thing was closed"
+
+  run --do 'thing.start sample'
+  await "the feed again" things " word news:"
+  pid=$(feed_pid)
+  runs "$pid" || fail "no feed process: $(tail -3 "$dir/desk.log")"
+  kill -9 "$desk"
+  wait "$desk" 2>/dev/null || true
+  desk=
+  for _ in $(seq 50); do
+    runs "$pid" || break
+    sleep 0.1
+  done
+  ! runs "$pid" || fail "the feed outlived the desk that was killed"
+}
+
 part_sample() {
   local x y sx sy was edge at
-  export OMAPLANE_SAMPLE=1
+  # one block and then quiet, so that the desk can be seen to rest
+  export OMAPLANE_SAMPLE=1 OMAPLANE_SAMPLE_EVERY=3600000
   run --do 'thing.start sample'
   await "the land" things " triangles "
   IFS=, read -r x y <<<"$(thing seen)"
@@ -84,15 +176,18 @@ part_sample() {
   sleep 0.5
   [ $(($(frames) - n)) -ge 15 ] || fail "the rain does not fall: $(($(frames) - n)) frames in half a second"
   point "to 100 1000"
-  wtype m
-  sleep 1
+  # the search finds the action
+  wtype -s 300 -d 15 /
+  wtype -s 600 -d 15 'reduced motion' -k Return
+  sleep 2
   rests "reduced motion"
   alive
-  # after a restart it stands where it was left, with its model
-  at=$(thing at)
+  # after a restart it stands where it was left, with its model and its sun
+  at=$(thing at) was=$(sun)
   run
   await "kept over a restart" things " triangles "
   [ "$(thing at)" = "$at" ] || fail "not where it was left, $at: $(last things)"
+  [ "$(sun)" = "$was" ] || fail "its sun not where it was set, $was: $(last things)"
 }
 
-checks sample "$@" -- sample
+checks sample "$@" -- sample feed
