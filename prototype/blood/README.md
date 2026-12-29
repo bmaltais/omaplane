@@ -373,7 +373,7 @@ object used last, or the one last gone to) opens in it; else nowhere on a tray.
 
 - `Super` + `1`..`9` goes to the group of that number, also from inside an app; again goes back.
   `Super` + `Shift` + number puts the app in use into it; where that leaves it partly out of sight, the view goes
-  to it.
+  to it. A number no group has does nothing.
 - Right click a tray: go to it, fit to contents, rename, colour (the accents), remove (only the frame goes).
 - Actions: `group.new [app]`, `group.go [group]`, `group.add group [app]`, `group.remove`, `group.fit`,
   `group.name [group] [NAME]` (without a name it is asked for), `group.colour [group] [colour]`, a group by number or name; `app.go`, `app.move`,
@@ -384,8 +384,8 @@ object used last, or the one last gone to) opens in it; else nowhere on a tray.
 before omaplane sees it. To give it to omaplane while it has the focus, the same kind of rule as the one for
 `Super`+`Space` (the block `omaplane: start/end` in `~/.config/hypr/bindings.lua`) is needed for
 `SUPER + 1..9` and `SUPER + SHIFT + 1..9` (by key code `code:10`..`code:18`): pass the key to the window when the
-active window is omaplane, else run Omarchy's workspace action as before. Workspaces are then reached from inside
-omaplane with `Super` + `Tab` and `Super` + the wheel, which stay Omarchy's.
+active window is omaplane, else run the action bound there before (the owner's has it:
+`omaplane groups: start/end`). Workspaces are then reached from inside omaplane with `Super` + `Tab` and `Super` + the wheel, which stay Omarchy's.
 
 A closed app goes in no group. When undo puts a tray back, its members come onto it again, and what has come
 onto that ground since moves off.
