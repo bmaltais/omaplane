@@ -24,7 +24,7 @@ run() {
   stop
   [ ! -f "$dir/desk.log" ] || cat "$dir/desk.log" >>"$dir/earlier.log"
   : >"$dir/desk.log"
-  build/desk --stats --app-wait 2 "$@" >"$dir/desk.log" 2>&1 &
+  build/desk --demo-sound --stats --app-wait 2 "$@" >"$dir/desk.log" 2>&1 &
   desk=$!
 }
 
@@ -420,7 +420,7 @@ part_keys() {
   press b
   until_ "the board" "page=board"
   settle
-  read -r sx sy <<<"$(build/desk --view board --where live.field)"
+  read -r sx sy <<<"$(build/desk --demo-sound --view board --where live.field)"
   click "$sx" "$sy"
   settle
   z

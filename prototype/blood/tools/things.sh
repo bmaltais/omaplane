@@ -78,7 +78,7 @@ run() {
   stop
   [ ! -f "$out/desk.log" ] || cat "$out/desk.log" >>"$out/earlier.log"
   : >"$out/desk.log"
-  build/desk --stats --night "$@" >"$out/desk.log" 2>&1 &
+  build/desk --demo-sound --stats --night "$@" >"$out/desk.log" 2>&1 &
   desk=$!
 }
 

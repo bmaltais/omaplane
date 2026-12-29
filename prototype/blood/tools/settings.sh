@@ -43,7 +43,7 @@ fi
 wait "$oracle_job"
 oracle() { "$tmp/the-oracle" "$PWD/../values" "$@"; }
 # the Blood program, with no presets folder unless one is named after
-desk() { timeout 60 build/desk --presets "$tmp/none" "$@"; }
+desk() { timeout 60 build/desk --demo-sound --presets "$tmp/none" "$@"; }
 
 # Settings Blood has and the Rust does not, all of them here; their rows and finds are left out of what is
 # compared, and each must be in Blood's table and not in the Rust's.
@@ -105,7 +105,7 @@ for c in "${five[@]}"; do args+=(--change "$c"); done
 for base in moulded:1 keycaps:2; do
   name="Mine Café ${base%:*}"
   # a setting of Blood's own is changed too: it is the person's, so no preset file holds it
-  timeout 60 build/desk --presets "$tmp/by-blood" --set "${base#*:}" "${args[@]}" --change app.shadows=20 --save "$name" 2>>"$tmp/blood.said"
+  timeout 60 build/desk --demo-sound --presets "$tmp/by-blood" --set "${base#*:}" "${args[@]}" --change app.shadows=20 --save "$name" 2>>"$tmp/blood.said"
   oracle save "$tmp/by-rust" "$name" "${base%:*}" "${five[@]}" >>"$tmp/rust.said"
 done
 if diff -r "$tmp/by-blood" "$tmp/by-rust" >/dev/null; then
@@ -118,7 +118,7 @@ fi
 for name in "Mine Café moulded" "Mine Café keycaps"; do
   for by in blood rust; do
     oracle load "$tmp/by-$by" "$name" >"$tmp/rust.numbers"
-    timeout 60 build/desk --presets "$tmp/by-$by" --preset "$name" --numbers >"$tmp/blood.numbers" 2>>"$tmp/blood.said"
+    timeout 60 build/desk --demo-sound --presets "$tmp/by-$by" --preset "$name" --numbers >"$tmp/blood.numbers" 2>>"$tmp/blood.said"
     same "'$name' saved by $by, loaded by both" "$tmp/rust.numbers" "$tmp/blood.numbers"
   done
 done

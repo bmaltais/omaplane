@@ -92,7 +92,7 @@ if [ "$part" = view ]; then
   show() {
     local mode=$1 shadows=$2 log=$out/$1-$2.log
     shift 2
-    build/desk --stats --change "app.shadows=$shadows" "$@" --app "python3 $here/../host/tools/view.py $mode" >"$log" 2>&1 &
+    build/desk --demo-sound --stats --change "app.shadows=$shadows" "$@" --app "python3 $here/../host/tools/view.py $mode" >"$log" 2>&1 &
     desk=$!
     trap 'kill "$desk" 2>/dev/null || true' EXIT
   }
@@ -173,7 +173,7 @@ fi
 
 if [ "$part" = putback ]; then
   # its neighbour is in the way of the large size at its old place
-  build/desk --stats --app "python3 -I $here/../host/tools/putback.py $out/app.log" \
+  build/desk --demo-sound --stats --app "python3 -I $here/../host/tools/putback.py $out/app.log" \
     --app "python3 -I $here/../host/tools/view.py card" >"$out/desk.log" 2>&1 &
   desk=$!
   trap 'kill "$desk" 2>/dev/null || true' EXIT
@@ -196,7 +196,7 @@ if [ "$part" = putback ]; then
   exit "$failed"
 fi
 
-build/desk --stats --app "python3 -I $here/../host/tools/late.py $part $out/app.log" >"$out/desk.log" 2>&1 &
+build/desk --demo-sound --stats --app "python3 -I $here/../host/tools/late.py $part $out/app.log" >"$out/desk.log" 2>&1 &
 desk=$!
 trap 'kill "$desk" 2>/dev/null || true' EXIT
 until_ "the app did not get as far as waiting" said waiting

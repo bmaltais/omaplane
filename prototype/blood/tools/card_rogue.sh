@@ -2,7 +2,7 @@
 # draws on the card all along and must go on drawing. The desk starts with the usual limit of 1024 open files.
 # shellcheck shell=bash disable=SC2154  # out, here, part and failed are card.sh's
 # without the validation layer (tools/validate.sh): its messages are not ours to fix
-prlimit --nofile=1024: build/desk --stats --app "env -u VK_INSTANCE_LAYERS vkcube --wsi wayland" >"$out/desk.log" 2>&1 &
+prlimit --nofile=1024: build/desk --demo-sound --stats --app "env -u VK_INSTANCE_LAYERS vkcube --wsi wayland" >"$out/desk.log" 2>&1 &
 desk=$!
 rogue=
 trap 'kill "$desk" ${rogue:+"$rogue"} 2>/dev/null || true' EXIT
