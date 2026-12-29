@@ -17,16 +17,17 @@ enum Hold {
     /// A button held on an app: the pointer stays its, past its edges too.
     App { win: u32 }
     /// A bar, or the console's frame, held at `from` on the screen (`u v` on the plane), not dragged yet.
-    Bar { win: u32, from: [f32; 2], u: f32, v: f32 }
+    Bar { win: u32, from: [f32; 2] }
     /// A key of a bar held down.
     Key { win: u32, key: u64 }
     /// A press that has done its work: its release is nothing's.
     Spent
-    /// Object `win` taken to be moved, `off` from its place; a stander `below` under its middle.
+    /// Object `win` taken to be moved, `off` from its place; `below`: of a stander, how far under its middle the
+    /// point held is, of another how high it is.
     Move { win: u32, off: [f32; 2], below: f32 }
-    /// Edges taken at `u v`, when the window was `w h`: `dx` -1 its left one, 1 its right one, 0 neither;
-    /// `dy` the top or the bottom one.
-    Size { win: u32, dx: i64, dy: i64, u: f32, v: f32, w: i64, h: i64 }
+    /// Edges taken at `u v` of the level `z` over the plane, when the window was `w h`: `dx` -1 its left one, 1 its
+    /// right one, 0 neither; `dy` the top or the bottom one.
+    Size { win: u32, dx: i64, dy: i64, u: f32, v: f32, z: f32, w: i64, h: i64 }
 }
 
 /// What a press of the left button takes hold of at a place of a slab: a press does it, and the pointer's
@@ -73,7 +74,7 @@ struct Hands {
     pointed: Option<(u32, u64)> = .None
     /// The last press on a bar, for a double click: slab, time (std.perf ns) and place on the screen.
     click: Option<(u32, u64, [f32; 2])> = .None
-    /// Where on the plane the button on an app went down.
+    /// Where on the window the button on an app went down.
     pressed_at: [f32; 2] = [0.0, 0.0]
     /// The things that rode on what is moved when it was taken.
     riders: Vec<u32> = []
@@ -165,9 +166,11 @@ fn Page.grab_at(p: Page, id: u32, spot: desk.scene.Spot) -> Grab {
     if p.plane.slabs[i].win == 0 { .Move } else { .Size { dx: edges.0, dy: edges.1 } }
 }
 
-/// Takes hold of edges of slab `id` at the point `at` of the plane.
-fn Page.take_size(mut p: Page, id: u32, dx: i64, dy: i64, at: [f32; 2]) {
+/// Takes hold of edges of slab `id` by what is seen at `from` on the window, at the height it has now.
+fn Page.take_size(mut p: Page, id: u32, dx: i64, dy: i64, from: [f32; 2]) {
     let .Some(i) = p.plane.slab_index(id) else { return }
+    let z = p.plane.object(id).to_z
+    let .Some(at) = p.on_level(from[0], from[1], z) else { return }
     let w = p.plane.slabs[i].w
     let h = p.plane.slabs[i].h
     // the edges not taken stay where they are
@@ -175,7 +178,7 @@ fn Page.take_size(mut p: Page, id: u32, dx: i64, dy: i64, at: [f32; 2]) {
     p.plane.slabs[i].right = if dx < 0 { .Some(corner.0 + w) } else { .None }
     p.plane.slabs[i].bottom = if dy < 0 { .Some(corner.1 + h) } else { .None }
     p.v.hands.asked = [w, h]
-    p.v.hands.hold = .Size { win: id, dx, dy, u: at[0], v: at[1], w, h }
+    p.v.hands.hold = .Size { win: id, dx, dy, u: at.0, v: at.1, z, w, h }
 }
 
 /// The point `at` of the plane as slab `i` has it: from its window's corner.
@@ -267,16 +270,16 @@ fn Page.app_motion(mut p: Page, x: f32, y: f32) -> bool needs { host.wire.Wire, 
     p.v.at = [x, y]
     match p.v.hands.hold {
         .App { win } => p.point(win, x, y)
-        .Bar { win, from, u, v } => {
+        .Bar { win, from } => {
             // the one off the plane is not dragged
             if std.f32.hypot(x - from[0], y - from[1]) > DRAG_PX && !(p.plane.flight is .Some(f) && f.id == win) {
                 p.v.hands.click = .None
-                p.take(win, [u, v], 0.0)
+                p.take_window(win, from)
                 p.drag_held(x, y)
             }
         }
         .Move { .. } => p.drag_held(x, y)
-        .Size { win, dx, dy, u, v, w, h } => p.size_slab(win, x, y, [u, v], [w, h], dx, dy)
+        .Size { win, dx, dy, u, v, z, w, h } => p.size_slab(win, x, y, [u, v, z], [w, h], dx, dy)
         // a key let go of elsewhere does nothing
         .Key { .. } => p.point_key(x, y)
         .Spent => {}
@@ -336,11 +339,10 @@ fn Page.press_bar(mut p: Page, win: u32, x: f32, y: f32) needs { host.wire.Wire,
         return
     }
     p.v.hands.click = .Some((win, now, [x, y]))
-    let at = p.on_plane(x, y, p.v.camera.at)
     if p.plane.slab_index(win) is .Some(i) {
         p.plane.slabs[i].right = .None
         p.plane.slabs[i].bottom = .None
-        p.v.hands.hold = .Bar { win, from: [x, y], u: at.0, v: at.1 }
+        p.v.hands.hold = .Bar { win, from: [x, y] }
     }
 }
 
@@ -359,7 +361,14 @@ fn Page.drag_from_app(mut p: Page, id: u32, edges: u32) needs { host.wire.Wire, 
         p.take_size(id, dx, dy, took)
         return
     }
-    p.take(id, took, 0.0)
+    p.take_window(id, took)
+}
+
+/// Takes object `id`, which does not stand, by what is seen at `from` on the window, at the height it has now: a
+/// grab that does not move leaves it where it is.
+fn Page.take_window(mut p: Page, id: u32, from: [f32; 2]) {
+    let z = p.plane.object(id).to_z
+    if p.on_level(from[0], from[1], z) is .Some(at) { p.take(id, [at.0, at.1], z) }
 }
 
 /// Takes `id` to be moved by the point `at` of the plane (of a stander's height, `below` under its middle): what
@@ -379,7 +388,7 @@ fn Page.drag_held(mut p: Page, x: f32, y: f32) {
         let .Some(at) = p.held_at(o, x, y, off, below) else { return }
         at
     } else {
-        let at = p.on_plane(x, y, p.v.camera.at)
+        let .Some(at) = p.on_level(x, y, below) else { return }
         [at.0 - off[0], at.1 - off[1]]
     }
     // whole units, so that a pixel of an app stays one of the screen
@@ -420,13 +429,12 @@ fn Page.app_press(mut p: Page, x: f32, y: f32, code: u32, mods: u32) -> bool nee
     let left_button = code == desk.ffi.LEFT_BUTTON
     let turns = left_button || code == desk.ffi.RIGHT_BUTTON
     if !(p.v.drag is .Free) || (turns && mods & desk.ffi.CTRL != 0 && !p.plane.covered()) { return false }
-    let at = p.on_plane(x, y, p.v.camera.at)
     match p.under(x, y) {
         .Slab { win, spot: .Window } => {
             p.pick(win)
             p.point(win, x, y)
             if p.plane.win_of(win) != 0 {
-                p.v.hands.pressed_at = [at.0, at.1]
+                p.v.hands.pressed_at = [x, y]
                 p.hand_button(code)
                 p.past.in_app = true
                 p.v.hands.hold = .App { win }
@@ -450,9 +458,9 @@ fn Page.app_press(mut p: Page, x: f32, y: f32, code: u32, mods: u32) -> bool nee
                     if spot == .Bar {
                         p.press_bar(win, x, y)
                     } else if grab == .Move {
-                        p.take(win, [at.0, at.1], 0.0)
+                        p.take_window(win, [x, y])
                     } else if grab is .Size { dx, dy } {
-                        p.take_size(win, dx, dy, [at.0, at.1])
+                        p.take_size(win, dx, dy, [x, y])
                     }
                 }
             }
@@ -613,8 +621,8 @@ fn Plane.sized(pl: Plane, i: u64, edge_x: i64, edge_y: i64, w: i64, h: i64) -> O
     .Some((std.num.max(std.f32.floor(to.w - 2.0 * rim).to_i64(), LEAST_W), std.num.max(std.f32.floor(to.h - desk.scene.BAR - rim).to_i64(), LEAST_H)))
 }
 
-priv fn Page.size_slab(mut p: Page, win: u32, x: f32, y: f32, took: [f32; 2], from: [i64; 2], edge_x: i64, edge_y: i64) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
-    let at = p.on_plane(x, y, p.v.camera.at)
+priv fn Page.size_slab(mut p: Page, win: u32, x: f32, y: f32, took: [f32; 3], from: [i64; 2], edge_x: i64, edge_y: i64) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    let .Some(at) = p.on_level(x, y, took[2]) else { return }
     let dx = std.f32.round(at.0 - took[0]).to_i64()
     let dy = std.f32.round(at.1 - took[1]).to_i64()
     let .Some(i) = p.plane.slab_index(win) else { return }
