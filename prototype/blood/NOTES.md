@@ -1055,7 +1055,8 @@ Form 2 of issue 28 is the row; the model of the plane (form 1) and drawing back 
   Blender's scene `console-on-window` (the console was 6.9 px into them).
 - **A terminal through a zoom** keeps its rows and text in place: it is drawn once, at twice its size, and told
   no other scale by a zoom (checked once with a throwaway script: bash in foot, 12 x 48 throughout, out to 0.425
-  and back, the picture at zoom 1 the same to the pixel).
+  and back, the picture at zoom 1 the same to the pixel). Nor is any other app
+  asked a scale under 1 (`scale_for`), so zooming out from rest re-wraps nothing.
 - **Heights and room do not follow the view.** They are the plane's (stored, undone); a zoom that moved what rests
   on a bar would be the jumping the owner complained of. So what stands out of the console (`juts`) is measured
   only while it is seen near (once at full size if it never has been).
