@@ -1,0 +1,124 @@
+/// The sky over the land at a moment, as plain lists: soft bodies (clouds and fog) and falling drops. Every cloud
+/// has its place and the cover it appears at, both from the seed, so that from hour to hour clouds gather, thin and
+/// drift with the wind instead of jumping.
+namespace weather.air
+
+/// An ellipsoid of `radii` round `at`; `density` is how much it hides through its middle, as optical depth.
+@derive(Copy)
+pub struct Soft { at: [f32; 3], radii: [f32; 3], density: f32, colour: [f32; 3] }
+
+/// Drops or flakes in the box from `lo` to `hi`, moving by `fall` half sizes a second and round the box again.
+/// `length`: of a streak along the way it falls (0: a round flake); `size`: how wide.
+@derive(Copy)
+pub struct Drops { lo: [f32; 3], hi: [f32; 3], count: u32, fall: [f32; 3], length: f32 = 0.0, size: f32, colour: [f32; 3] }
+
+pub struct Air { soft: Vec<Soft>, drops: Vec<Drops> }
+
+pub const MOST_SOFT: u64 = 48
+pub const MOST_DROPS: u32 = 2000
+
+/// Half sizes the clouds travel for each km of wind, and a second for each m/s.
+const CARRIED: f32 = 0.018
+const DRIFTING: f32 = 0.004
+
+/// Half the side of the square clouds go round in: what leaves one side comes back at the other, unseen.
+const AROUND: f32 = 0.95
+
+/// The sky at moment `h`. `hollows`: where fog gathers on the land. `seconds`: how long the clouds have been
+/// drifting on the screen (0 stands still).
+pub fn air(h: weather.hour.Hour, hollows: [[f32; 3]], seed: u64, seconds: f32) -> Air {
+    let soft: Vec<Soft> = []
+    clouds(mut soft, h, seed, seconds)
+    fog(mut soft, h, hollows)
+    Air { soft, drops: falls(h) }
+}
+
+/// The colour of the clouds: white, grey with rain, leaden in a storm, warm when the sun is low.
+fn cloud_colour(h: weather.hour.Hour) -> [f32; 3] {
+    let white: [f32; 3] = [0.86, 0.87, 0.9]
+    let rain = std.f32.clamp(h.rain / 3.0 + h.snow / 4.0, 0.0, 1.0)
+    let c = weather.mesh.blend(white, [0.33, 0.36, 0.42], std.f32.sqrt(rain) * 0.85 + std.f32.max(h.cloud - 0.8, 0.0))
+    let c = weather.mesh.blend(c, [0.17, 0.18, 0.25], h.thunder)
+    let low = std.f32.smoothstep(-0.09, 0.02, h.sun.height) * std.f32.smoothstep(0.28, 0.05, h.sun.height)
+    weather.mesh.blend(c, [0.92, 0.52, 0.34], low * 0.65 * (1.0 - rain))
+}
+
+fn clouds(mut out: Vec<Soft>, h: weather.hour.Hour, seed: u64, seconds: f32) {
+    let colour = cloud_colour(h)
+    // eight low heaps, four flatter ones higher, two thin veils: cover, height, size, thickness, lobes
+    let layers: [(u64, f32, f32, f32, f32, u64); 3] = [
+        (8, std.f32.max(h.low, h.cloud * 0.9), 0.66, 0.115, 2.4, 3)
+        (4, std.f32.max(h.mid, h.cloud * 0.75), 0.76, 0.14, 1.5, 3)
+        (2, h.high, 0.9, 0.2, 0.45, 2)
+    ]
+    let dx = h.drift[0] * CARRIED + h.wind[0] * seconds * DRIFTING
+    let dy = h.drift[1] * CARRIED + h.wind[1] * seconds * DRIFTING
+    let slot: u64 = 0
+    for l in layers {
+        let (count, cover, height, size, thick, lobes) = l
+        for k in 0..count {
+            slot += 1
+            // each appears at a cover of its own, spread evenly
+            let order = (k * 5 + 3) % count
+            let at = (order.to_f32() + 0.45) / count.to_f32()
+            let here = std.f32.smoothstep(at - 0.14, at + 0.14, cover) * std.f32.min(cover * 12.0, 1.0)
+            if here <= 0.0 { continue }
+            // spread over the square by golden steps, then carried
+            let x = std.f32.rem_euclid(weather.noise.chance(1, 1, seed + 90) + slot.to_f32() * 0.7549 + dx / (2.0 * AROUND), 1.0) * 2.0 * AROUND - AROUND
+            let y = std.f32.rem_euclid(weather.noise.chance(2, 2, seed + 90) + slot.to_f32() * 0.5698 + dy / (2.0 * AROUND), 1.0) * 2.0 * AROUND - AROUND
+            let fade = std.f32.smoothstep(0.93, 0.62, std.f32.sqrt(x * x + y * y))
+            if fade <= 0.0 { continue }
+            let grow = (0.75 + 0.45 * here) * (0.85 + 0.3 * weather.noise.chance(slot.to_i64(), 1, seed + 91))
+            for lobe in 0..lobes {
+                let side: f32 = if lobe == 0 { 0.0 } else if lobe == 1 { 1.0 } else { -1.0 }
+                let r = size * grow * if lobe == 0 { 1.0 } else { 0.68 + 0.14 * weather.noise.chance(slot.to_i64(), lobe.to_i64(), seed + 92) }
+                let lift = (weather.noise.chance(slot.to_i64(), lobe.to_i64() + 4, seed + 92) - 0.5) * 0.03
+                let px = x + side * size * grow * 0.78
+                let py = y + side * side * (weather.noise.chance(slot.to_i64(), lobe.to_i64() + 8, seed + 92) - 0.5) * size
+                out.push(Soft {
+                    at: [px, weather.mesh.NORTH * py, height + lift]
+                    radii: [r, r * 0.8, r * if height > 0.85 { 0.14 } else if lobe == 0 { 0.52 } else { 0.42 }]
+                    density: thick * here * fade, colour
+                })
+            }
+        }
+    }
+}
+
+fn fog(mut out: Vec<Soft>, h: weather.hour.Hour, hollows: [[f32; 3]]) {
+    if h.fog <= 0.01 { return }
+    let colour: [f32; 3] = [0.72, 0.75, 0.8]
+    for p in hollows {
+        if out.len() + 1 >= MOST_SOFT { break }
+        out.push(Soft { at: [p[0], p[1], p[2] + 0.015], radii: [0.24, 0.24, 0.05], density: 1.8 * h.fog, colour })
+    }
+    // a thin sheet over the whole low land when it is thick
+    out.push(Soft { at: [0.0, 0.0, weather.land.FLOOR + 0.03], radii: [0.74, 0.74, 0.07], density: 0.9 * h.fog * h.fog, colour })
+}
+
+/// The rain and snow of moment `h`: at most `MOST_DROPS` in all.
+pub fn falls(h: weather.hour.Hour) -> Vec<Drops> {
+    let out: Vec<Drops> = []
+    let lo: [f32; 3] = [-0.6, -0.6, weather.land.FLOOR]
+    let hi: [f32; 3] = [0.6, 0.6, 0.66]
+    if h.rain > 0.02 {
+        let fall: [f32; 3] = [h.wind[0] * 0.05, weather.mesh.NORTH * h.wind[1] * 0.05, -1.2]
+        out.push(Drops { lo, hi, count: many(h.rain, 350.0), fall, length: 0.045, size: 0.0035, colour: [0.5, 0.62, 0.82] })
+    }
+    if h.snow > 0.01 {
+        let fall: [f32; 3] = [h.wind[0] * 0.025, weather.mesh.NORTH * h.wind[1] * 0.025, -0.14]
+        out.push(Drops { lo, hi, count: many(h.snow, 600.0), fall, size: 0.009, colour: [0.9, 0.93, 1.0] })
+    }
+    // sleet in a downpour: both thin out alike
+    let all: u32 = 0
+    for d in out { all += d.count }
+    if all > MOST_DROPS {
+        for i in 0..out.len() { out[i].count = out[i].count * MOST_DROPS / all }
+    }
+    out
+}
+
+/// How many are drawn for `rate` falling: a few at once when it begins, more as it grows.
+fn many(rate: f32, each: f32) -> u32 {
+    std.f32.clamp(rate * each + std.f32.sqrt(rate) * 160.0, 0.0, MOST_DROPS.to_f32()).to_u64().to_u32()
+}

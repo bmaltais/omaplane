@@ -1,0 +1,147 @@
+/// Where the weather is for. A place is rounded to 0.01 degree the moment it is read, so nothing finer is ever
+/// held, kept or sent.
+namespace weather.place
+
+/// A name, and coordinates in hundredths of a degree (`lat` north, `lon` east). `country`: two capitals, or "".
+@derive(std.Eq)
+pub struct Place { name: str, lat: i32, lon: i32, country: str = "" }
+
+/// What a place file says (`~/.local/state/omarchy/settings/weather.json`, and geo.omarchy.org's answer, which has
+/// the same shape): any part may be missing.
+pub struct Stated { name: str = "", at: Option<(i32, i32)> = .None, country: str = "" }
+
+/// Degrees as hundredths; none when they are no place on the earth.
+pub fn hundredths(degrees: f64, most: f64) -> Option<i32> {
+    if !std.f64.is_finite(degrees) || std.f64.abs(degrees) > most { return .None }
+    .Some(std.f64.round(degrees * 100.0).to_i64().to_i32())
+}
+
+pub fn Place.latitude(p: Place) -> f64 { p.lat.to_f64() / 100.0 }
+pub fn Place.longitude(p: Place) -> f64 { p.lon.to_f64() / 100.0 }
+
+pub fn Place.southern(p: Place) -> bool { p.lat < 0 }
+
+/// The number the land of a place is grown from: the same place, the same land.
+pub fn Place.seed(p: Place) -> u64 { (p.lat + 9000).to_u64() * 40009 + (p.lon + 18000).to_u64() }
+
+/// A name from outside: one line, no more than 60 characters.
+pub fn clean(name: str) -> str {
+    let out: str = ""
+    let n: u64 = 0
+    for c in name.chars() {
+        if c < 32 || c == 127 { continue }
+        if n == 60 { break }
+        push_char(mut out, c)
+        n += 1
+    }
+    out.trim().clone()
+}
+
+fn push_char(mut s: str, c: u32) {
+    let b = std.bytes.Bytes.new()
+    if c < 128 {
+        b.push_byte(c.to_u8())
+    } else if c < 2048 {
+        b.push_byte((192 + c / 64).to_u8())
+        b.push_byte((128 + c % 64).to_u8())
+    } else if c < 65536 {
+        b.push_byte((224 + c / 4096).to_u8())
+        b.push_byte((128 + c / 64 % 64).to_u8())
+        b.push_byte((128 + c % 64).to_u8())
+    } else {
+        b.push_byte((240 + c / 262144).to_u8())
+        b.push_byte((128 + c / 4096 % 64).to_u8())
+        b.push_byte((128 + c / 64 % 64).to_u8())
+        b.push_byte((128 + c % 64).to_u8())
+    }
+    s.push(b.to_str() ?? "")
+}
+
+/// A two-letter ISO 3166-1 code in capitals; anything else means unknown.
+pub fn country_code(text: str) -> str {
+    let t = text.trim()
+    if t.len() != 2 { return "" }
+    let out: str = ""
+    for c in t.chars() {
+        let up: u32 = if c >= 97 && c <= 122 { c - 32 } else { c + 0 }
+        if up < 65 || up > 90 { return "" }
+        push_char(mut out, up)
+    }
+    out
+}
+
+/// Whether temperatures are told in Fahrenheit and wind in mph, as Omarchy decides it: by the place's country, else
+/// by the locale's (`LC_ALL`, `LC_MEASUREMENT` or `LANG`, like `en_US.UTF-8`).
+pub fn imperial(country: str, locale: str) -> bool {
+    let code = country_code(country)
+    if !code.is_empty() { return code == "US" || code == "LR" || code == "MM" }
+    locale.contains("_US") || locale.contains("_LR") || locale.contains("_MM") || locale.starts_with("my")
+}
+
+/// What a place file or geo.omarchy.org's answer states; nothing where it cannot be read.
+pub fn stated(bytes: [u8]) -> Stated {
+    let .Some(doc) = weather.read.document(bytes) else { return Stated {} }
+    let lat = degrees_of(doc, "latitude", 90.0)
+    let lon = degrees_of(doc, "longitude", 180.0)
+    let at: Option<(i32, i32)> = match (lat, lon) { (.Some(a), .Some(b)) => .Some((a, b)), _ => .None }
+    Stated { name: clean(weather.read.text_of(doc, "name")), at, country: country_code(weather.read.text_of(doc, "country")) }
+}
+
+/// The first result of Open-Meteo's geocoding answer, for a file that only names its place.
+pub fn geocoded(bytes: [u8], stated: Stated) -> Option<Place> {
+    let .Some(doc) = weather.read.document(bytes) else { return .None }
+    let .Some(results) = weather.read.field(doc, "results") else { return .None }
+    let list = results
+    let first: Option<std.json.Cursor> = try { list.next_elem()? } catch { std.json.Bad { .. } => .None }
+    let .Some(r) = first else { return .None }
+    let .Some(lat) = degrees_of(r, "latitude", 90.0) else { return .None }
+    let .Some(lon) = degrees_of(r, "longitude", 180.0) else { return .None }
+    let country = if stated.country.is_empty() { country_code(weather.read.text_of(r, "country_code")) } else { stated.country.clone() }
+    .Some(Place { name: stated.name.clone(), lat, lon, country })
+}
+
+/// A coordinate, written as a number or as text.
+fn degrees_of(at: std.json.Cursor, key: str, most: f64) -> Option<i32> {
+    let .Some(v) = weather.read.field(at, key) else { return .None }
+    if weather.read.number(v) is .Some(n) { return hundredths(n, most) }
+    let .Some(t) = weather.read.text(v) else { return .None }
+    let n: f64 = try { std.num.parse_f64(t.trim())? } catch { std.Malformed { .. } => { return .None } }
+    hundredths(n, most)
+}
+
+/// The place a file states by itself: it has coordinates.
+pub fn Stated.place(s: Stated) -> Option<Place> {
+    let .Some((lat, lon)) = s.at else { return .None }
+    .Some(Place { name: s.name.clone(), lat, lon, country: s.country.clone() })
+}
+
+/// The place as a file of the shape above, for keeping what geo.omarchy.org said.
+pub fn Place.json(p: Place) -> str {
+    let b = std.bytes.Bytes.new()
+    b.push_str("{\"name\":")
+    std.json.push_str_with(mut b, p.name, std.json.PutStrOptions {})
+    b.push_str(",\"latitude\":")
+    b.push_str(degrees_text(p.lat.to_i64(), 2))
+    b.push_str(",\"longitude\":")
+    b.push_str(degrees_text(p.lon.to_i64(), 2))
+    b.push_str(",\"country\":")
+    std.json.push_str_with(mut b, p.country, std.json.PutStrOptions {})
+    b.push_str("}")
+    b.to_str() ?? ""
+}
+
+/// `ticks` of 10^-`digits` degrees, written with just that many places.
+pub fn degrees_text(ticks: i64, digits: u32) -> str {
+    let unit: i64 = 1
+    for _ in 0..digits { unit *= 10 }
+    let sign = if ticks < 0 { "-" } else { "" }
+    let a = if ticks < 0 { 0 - ticks } else { ticks }
+    let rest = a % unit
+    let zeros: str = ""
+    let place = unit / 10
+    while place > 1 && rest < place {
+        zeros.push("0")
+        place /= 10
+    }
+    "$sign${a / unit}.$zeros$rest"
+}

@@ -1,0 +1,268 @@
+/// The check program: the land and its sky without the desk.
+///
+///     check scenes OUT TESTDATA    made-up weather over three lands, as JSON for tools/render.py
+///     check time TESTDATA          how long growing and painting take
+///     check fetch PLACEFILE CACHE  fetches for the place a file names, and says what came (Zermatt only, by habit)
+namespace weather.check
+
+/// A made-up day and the weather of the moment shown.
+struct Scene {
+    name: str
+    ground: str
+    lat: f32
+    lon: f32
+    /// Seconds since 1970 of the moment, and what local time adds.
+    unix: i64
+    offset: i64
+    temperature: f32
+    cloud: f32
+    rain: f32 = 0.0
+    snow: f32 = 0.0
+    lying: f32 = 0.0
+    wet: f32 = 0.0
+    fog: f32 = 0.0
+    thunder: f32 = 0.0
+}
+
+fn scenes() -> Vec<Scene> {
+    [
+        // 2026-07-15 07:30 UTC
+        Scene { name: "mountain-summer", ground: "mountain", lat: 46.02, lon: 7.75, unix: 1784100600, offset: 7200, temperature: 17.0, cloud: 0.18 }
+        // 2026-02-02 10:00 UTC
+        Scene { name: "mountain-snow", ground: "mountain", lat: 46.02, lon: 7.75, unix: 1770026400, offset: 3600, temperature: -5.0, cloud: 0.5, snow: 0.7, lying: 0.9 }
+        // 2026-06-21 08:00 UTC
+        Scene { name: "flat-summer", ground: "flat", lat: 52.0, lon: 5.0, unix: 1782028800, offset: 7200, temperature: 22.0, cloud: 0.35 }
+        // 2026-07-20 13:00 UTC
+        Scene { name: "flat-harvest", ground: "flat", lat: 52.0, lon: 5.0, unix: 1784552400, offset: 7200, temperature: 27.0, cloud: 0.05 }
+        // 2026-10-20 14:00 UTC
+        Scene { name: "flat-rain", ground: "flat", lat: 52.0, lon: 5.0, unix: 1792504800, offset: 7200, temperature: 11.0, cloud: 1.0, rain: 2.8, wet: 1.0 }
+        // 2026-08-05 18:00 UTC
+        Scene { name: "coast-evening", ground: "coast", lat: 43.4, lon: -2.0, unix: 1785952800, offset: 7200, temperature: 21.0, cloud: 0.3 }
+        // 2026-01-28 20:00 UTC
+        Scene { name: "coast-night", ground: "coast", lat: 43.4, lon: -2.0, unix: 1769630400, offset: 3600, temperature: 4.0, cloud: 0.2 }
+        // 2026-01-30 17:00 UTC
+        Scene { name: "mountain-night", ground: "mountain", lat: 46.02, lon: 7.75, unix: 1769792400, offset: 3600, temperature: -9.0, cloud: 0.15, lying: 0.5 }
+        // 2026-10-05 06:45 UTC
+        Scene { name: "flat-fog", ground: "flat", lat: 52.0, lon: 5.0, unix: 1791182700, offset: 7200, temperature: 7.0, cloud: 0.1, fog: 0.9, wet: 0.3 }
+    ]
+}
+
+/// Made-up heights: fields with a lake; a coast with a bay and hills behind.
+fn made_up(kind: str) -> Vec<f32> {
+    let n = weather.land.GRID
+    let values: Vec<f32> = []
+    for j in 0..n {
+        for i in 0..n {
+            let x = i.to_f32() / (n - 1).to_f32() * 2.0 - 1.0
+            let y = j.to_f32() / (n - 1).to_f32() * 2.0 - 1.0
+            let rolling = weather.noise.rough(x * 2.3 + 5.0, y * 2.3, 11)
+            if kind == "flat" {
+                let lx = x + 0.42
+                let ly = (y - 0.3) * 1.6
+                let lake = lx * lx + ly * ly < 0.07 + weather.noise.smooth(x * 4.0, y * 4.0, 5) * 0.09
+                values.push(if lake { 31.0 } else { std.f32.max(31.4 + (rolling - 0.3) * 34.0 + weather.noise.smooth(x * 9.0, y * 9.0, 12) * 2.0, 31.2) })
+            } else {
+                // the sea to the west and south-west, a bay, cliffs to the north, hills inland
+                let shore = x + 0.3 * std.f32.sin(y * 3.1 + 0.4) - 0.28 * y + (weather.noise.rough(x * 3.0, y * 3.0, 21) - 0.5) * 0.35 + 0.08
+                if shore <= 0.0 {
+                    values.push(0.0)
+                } else {
+                    let cliff = std.f32.smoothstep(0.1, 0.6, y) * 55.0 * std.f32.smoothstep(0.0, 0.16, shore)
+                    values.push(1.5 + shore * 70.0 + cliff + std.f32.smoothstep(0.1, 0.7, shore) * rolling * 320.0)
+                }
+            }
+        }
+    }
+    values
+}
+
+fn heights(kind: str, data: str) -> weather.land.Heights needs { std.sys.Fs } fails { Missing } {
+    let values: Vec<f32> = if kind == "mountain" {
+        let bytes: Vec<u8> = try { std.sys.Fs.read("$data/zermatt_heights.json")? } catch { std.sys.IoError { .. } => { fail Missing { what: "testdata" } } }
+        let .Some(v) = weather.forecast.elevations(bytes.view_of()) else { fail Missing { what: "heights" } }
+        v
+    } else {
+        made_up(kind)
+    }
+    let .Some(h) = weather.land.Heights.new(weather.land.GRID, move values) else { fail Missing { what: "a whole grid" } }
+    h
+}
+
+@derive(Show)
+struct Missing { what: str }
+
+fn place_of(lat: f32, lon: f32) -> weather.place.Place {
+    weather.place.Place { name: "made up", lat: std.f32.round(lat * 100.0).to_i64().to_i32(), lon: std.f32.round(lon * 100.0).to_i64().to_i32() }
+}
+
+/// Two days of hours that hold the scene's weather, with the warm of an afternoon, as the desk would know them.
+fn known_of(c: Scene, move heights: weather.land.Heights) -> weather.known.Known {
+    let midnight = (c.unix + c.offset) / 86400 * 86400 - c.offset
+    let at = (c.unix - midnight).to_f32() / 3600.0
+    let warm: fn(f32) -> f32 = { h => 5.0 * std.f32.sin((h - 9.0) * std.f32.PI / 12.0) }
+    let code: u32 = if c.snow > 0.0 { 73 } else if c.rain > 0.0 { 63 } else if c.fog > 0.5 { 45 } else if c.cloud > 0.6 { 3 } else { 1 }
+    let hours: Vec<weather.forecast.Sample> = []
+    for i in 0..48u64 {
+        let h = (i % 24).to_f32()
+        let falls = std.f32.abs(h - at) < 5.0 && c.cloud > 0.4
+        hours.push(weather.forecast.Sample {
+            at: midnight + i.to_i64() * 3600
+            temperature: c.temperature + warm(h) - warm(at), feels: c.temperature + warm(h) - warm(at) - 2.0
+            precipitation: if falls { c.rain + c.snow + 0.4 } else { 0.0 }, rain: c.rain, snowfall: c.snow, snow_depth: c.lying
+            code, cloud: c.cloud * 100.0, low: c.cloud * 80.0, mid: c.cloud * 50.0, high: c.cloud * 40.0
+            visibility: if c.fog > 0.0 { 5000.0 - 4500.0 * c.fog } else { 24000.0 }, wind: 11.0, wind_from: 250.0, gust: 21.0
+        })
+    }
+    weather.known.Known {
+        place: .Some(place_of(c.lat, c.lon)), heights: .Some(heights), got: c.unix
+        forecast: .Some(weather.forecast.Forecast {
+            offset: c.offset, hours
+            days: [weather.forecast.Day { at: midnight + d * 86400, high: c.temperature + 3.0, low: c.temperature - 7.0, precipitation: c.rain, code, sunrise: 0, sunset: 0 } for d in 0..2i64]
+        })
+    }
+}
+
+fn push_floats(mut out: std.bytes.Bytes, name: str, values: [f32]) {
+    out.push_str(",\"$name\":[")
+    for i in 0..values.len() {
+        if i > 0 { out.push_str(",") }
+        out.push_str("${values[i]}")
+    }
+    out.push_str("]")
+}
+
+/// What the desk would be handed at the scene's moment.
+fn scene_json(c: Scene, k: weather.known.Known, ground: weather.land.Land) -> str {
+    let v = weather.scene.Shown { t: weather.scene.hours_at(k, c.unix), now: c.unix }
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"name\":\"${c.name}\"")
+    let model = weather.scene.model_on(k, ground, v)
+    push_floats(mut out, "vertices", model.vertices.view_of())
+    out.push_str(",\"indices\":[")
+    for i in 0..model.indices.len() {
+        if i > 0 { out.push_str(",") }
+        out.push_str("${model.indices[i]}")
+    }
+    out.push_str("]")
+
+    let soft: Vec<f32> = []
+    for s in weather.scene.soft(k, v) {
+        for x in [s.at[0], s.at[1], s.at[2], s.radii[0], s.radii[1], s.radii[2], s.density, s.colour[0], s.colour[1], s.colour[2]] { soft.push(x) }
+    }
+    push_floats(mut out, "soft", soft.view_of())
+    let drops: Vec<f32> = []
+    for d in weather.scene.drops(k, v) {
+        for i in 0..d.count {
+            let n = i.to_i64()
+            for x in [
+                d.lo[0] + (d.hi[0] - d.lo[0]) * weather.noise.chance(n, 1, 3), d.lo[1] + (d.hi[1] - d.lo[1]) * weather.noise.chance(n, 2, 3)
+                d.lo[2] + (d.hi[2] - d.lo[2]) * weather.noise.chance(n, 3, 3), d.fall[0], d.fall[1], d.fall[2], d.length, d.size, d.colour[0], d.colour[1], d.colour[2]
+            ] { drops.push(x) }
+        }
+    }
+    push_floats(mut out, "drops", drops.view_of())
+    for l in weather.scene.lamps(k, v) {
+        let light = if weather.scene.hour(k, v) is .Some(h) { weather.hour.daylight(h) } else { 1.0 }
+        push_floats(mut out, "lamp", [l.at[0], l.at[1], l.at[2], l.colour[0], l.colour[1], l.colour[2], l.strength, weather.scene.room(k, v), light, l.ball])
+    }
+    out.push_str("}")
+    out.to_str() ?? ""
+}
+
+fn write_scenes(to: str, data: str) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { Missing, std.sys.IoError } {
+    std.sys.Fs.make_dir_all(to)?
+    for c in scenes() {
+        let k = known_of(c, heights(c.ground, data)?)
+        let start = std.sys.Clock.now()
+        let .Some(ground) = weather.scene.land(k) else { fail Missing { what: "a land" } }
+        let grown = (std.sys.Clock.now() - start) / 100000
+        let json = scene_json(c, k, ground)
+        std.sys.Fs.write("$to/${c.name}.json", std.bytes.of_str(json))?
+        std.sys.Stdio.eprintln("${c.name}: grown in ${grown / 10}.${grown % 10} ms, ${ground.triangles()} triangles, ${ground.vertices()} vertices")
+    }
+}
+
+/// Times the steps a desk takes: growing a land, painting it for another moment with its rim, and packing and
+/// unpacking all that is known.
+fn measure(data: str) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { Missing } {
+    let all = scenes()
+    for c in all {
+        // one of each land
+        if c.name != "mountain-summer" && c.name != "flat-summer" && c.name != "coast-evening" { continue }
+        let k = known_of(c, heights(c.ground, data)?)
+        let start = std.sys.Clock.now()
+        let .Some(ground) = weather.scene.land(k) else { fail Missing { what: "a land" } }
+        let grown = (std.sys.Clock.now() - start) / 1000
+        let again = std.sys.Clock.now()
+        for i in 0..100u64 { let _ = weather.scene.model_on(k, ground, weather.scene.Shown { t: i.to_f32() * 0.4 }) }
+        let painted = (std.sys.Clock.now() - again) / 100000
+        let third = std.sys.Clock.now()
+        // counted and said, so that the work is done
+        let read: u64 = 0
+        for _ in 0..100u64 {
+            let p = k.pack()
+            if weather.known.Known.unpack(p.values.view_of(), p.text) is .Some(_) { read += p.values.len() }
+        }
+        let packed = (std.sys.Clock.now() - third) / 100000
+        std.sys.Stdio.eprintln("${c.ground}: grow $grown us, another moment $painted us, pack and unpack $packed us (${read / 100} numbers), ${ground.triangles()} triangles")
+    }
+}
+
+fn fetch(place_file: str, cache: str) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, launch.Posix } {
+    let live = weather.live.open(cache, place_file)
+    // what is kept shows at once; we ask anew all the same
+    weather.live.refresh(mut live)
+    for _ in 0..2400u64 {
+        let now = std.sys.Clock.wall().ns / 1000000000
+        let news = weather.live.poll(mut live, now)
+        if news.place && live.known.place is .Some(p) { std.sys.Stdio.eprintln("place ${p.lat} ${p.lon} ${p.name}") }
+        if news.heights { std.sys.Stdio.eprintln("heights") }
+        if news.forecast { std.sys.Stdio.eprintln("forecast") }
+        if live.job == .Idle { break }
+        std.sys.Clock.sleep(std.time.millis(25))
+    }
+    let k = live.known.clone()
+    std.sys.Stdio.eprintln("failures ${live.failures}, place ${k.place.is_some()}, heights ${k.heights.is_some()}, forecast ${k.forecast.is_some()}")
+    tell(k, std.sys.Clock.wall().ns / 1000000000)
+}
+
+/// What the desk would show now, in words.
+fn tell(k: weather.known.Known, now: i64) needs { std.sys.Stdio } {
+    let v = weather.scene.Shown { t: weather.scene.hours_at(k, now), now }
+    std.sys.Stdio.eprintln(weather.scene.headline(k, v))
+    std.sys.Stdio.eprintln("a model of ${weather.scene.model(k, v).triangles()} triangles")
+    let .Some(f) = k.forecast else { return }
+    for d in f.today(now)..std.num.min(f.today(now) + 7, f.days.len()) {
+        let day = f.days[d]
+        std.sys.Stdio.eprintln("${weather.words.weekday(day.at, f.offset)} ${weather.words.degrees(day.low, k.imperial)} to ${weather.words.degrees(day.high, k.imperial)}, ${weather.hour.word(day.code).text()}")
+    }
+    // the rim's front block and the sun's own point lead back to their hours
+    let front = weather.scene.picked(k, v, 0.0, 0.92) ?? -1.0
+    let path = weather.scene.sun_path(k, v)
+    let .Some(p) = k.place else { return }
+    let .Some(h) = weather.scene.hour(k, v) else { return }
+    let ball = weather.sunpath.over(h.sun, p.southern())
+    let found = weather.scene.dragged_sun(k, v, [ball[0], ball[1] + 0.6, ball[2] + 0.8], [0.0, -0.6, -0.8]) ?? -1.0
+    std.sys.Stdio.eprintln("the front of the rim is hour $front, a ray at the sun finds $found of ${v.t}, ${path.len()} points to the sun's path, last hour ${weather.scene.last(k)}, room ${weather.scene.room(k, v)}")
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    provide { launch.Posix } { run() }
+}
+
+fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, launch.Posix } {
+    let args = std.os.args()
+    let what = arg(args.view_of(), 0)
+    try {
+        if what == "scenes" { write_scenes(arg(args.view_of(), 1), arg(args.view_of(), 2))? }
+        else if what == "time" { measure(arg(args.view_of(), 1))? }
+        else if what == "fetch" { fetch(arg(args.view_of(), 1), arg(args.view_of(), 2)) }
+        else { std.sys.Stdio.eprintln("check scenes OUT TESTDATA | time TESTDATA | fetch PLACEFILE CACHE") }
+        0
+    } catch {
+        Missing { what } => { std.sys.Stdio.eprintln("missing: $what"); 1 }
+        std.sys.IoError { path, .. } => { std.sys.Stdio.eprintln("cannot write $path"); 1 }
+    }
+}
+
+fn arg(args: [str], i: u64) -> str { if i < args.len() { args[i].clone() } else { "" } }

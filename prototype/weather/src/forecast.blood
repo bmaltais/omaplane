@@ -1,0 +1,214 @@
+/// Open-Meteo's forecast as plain values: hour by hour from the first local midnight, and a line a day. Metric:
+/// degrees Celsius, millimetres, metres, km/h.
+namespace weather.forecast
+
+/// One moment's weather. `precipitation`, `rain` (mm), `snowfall` (cm) and `gust` are of the hour before `at`; the
+/// rest is as at `at`.
+@derive(Copy, std.Eq)
+pub struct Sample {
+    /// Seconds since 1970, UTC.
+    at: i64 = 0
+    temperature: f32 = 0.0
+    feels: f32 = 0.0
+    precipitation: f32 = 0.0
+    rain: f32 = 0.0
+    snowfall: f32 = 0.0
+    /// Snow on the ground, m.
+    snow_depth: f32 = 0.0
+    /// The WMO weather code.
+    code: u32 = 0
+    /// Cloud cover in percent: all, below 3 km, 3 to 8 km, above.
+    cloud: f32 = 0.0
+    low: f32 = 0.0
+    mid: f32 = 0.0
+    high: f32 = 0.0
+    visibility: f32 = 24000.0
+    /// km/h, and the direction it comes from in degrees clockwise from north.
+    wind: f32 = 0.0
+    wind_from: f32 = 0.0
+    gust: f32 = 0.0
+    day: bool = true
+}
+
+/// A day of the forecast, from local midnight `at`. `sunrise` and `sunset` are 0 when the sun does neither.
+@derive(Copy, std.Eq)
+pub struct Day { at: i64, high: f32, low: f32, precipitation: f32, code: u32, sunrise: i64, sunset: i64 }
+
+/// `offset`: local time is UTC plus this many seconds. `hours` follow each other by 3600 s from the first local
+/// midnight. `now`: the 15-minute reading of the time it was asked.
+@derive(std.Eq)
+pub struct Forecast { offset: i64, hours: Vec<Sample>, days: Vec<Day>, now: Option<Sample> = .None }
+
+/// The hours of day `d` (0 is the first), 24 of them but at the forecast's end; none past it.
+pub fn Forecast.day(f: Forecast, d: u64) -> [Sample] {
+    let from = std.num.min(std.num.min(d, 1000) * 24, f.hours.len())
+    f.hours.view_of()[from..std.num.min(from + 24, f.hours.len())]
+}
+
+/// Which day of the forecast `unix` falls in (the last, when it is past them).
+pub fn Forecast.today(f: Forecast, unix: i64) -> u64 {
+    let since = std.num.max(unix - f.hours[0].at, 0).to_u64()
+    std.num.min(since / 86400, (f.hours.len() - 1) / 24)
+}
+
+/// The fewest and most hours and days of a forecast that is taken.
+const FEWEST: u64 = 24
+const MOST: u64 = 400
+
+fn held(v: Option<f64>, lo: f64, hi: f64, other: f32) -> f32 {
+    let .Some(x) = v else { return other }
+    std.f64.clamp(x, lo, hi).to_f32()
+}
+
+/// A time from outside: between 1970 and 2200.
+fn instant(v: Option<f64>) -> Option<i64> {
+    let .Some(x) = v else { return .None }
+    if x < 0.0 || x > 7000000000.0 { return .None }
+    .Some(x.to_i64())
+}
+
+fn code_of(v: Option<f64>, other: u32) -> u32 {
+    let .Some(x) = v else { return other }
+    if x < 0.0 || x > 99.0 { return other }
+    x.to_u64().to_u32()
+}
+
+fn get(list: [Option<f64>], i: u64) -> Option<f64> { if i < list.len() { list[i] } else { .None } }
+
+/// The values of one list of `block`, a hole taking the value before it (at the start: the first one there is, else
+/// `other`).
+fn series(block: std.json.Cursor, key: str, n: u64, lo: f64, hi: f64, other: f32) -> Vec<f32> {
+    let raw = weather.read.numbers(block, key, MOST)
+    let last = other
+    for i in 0..n {
+        if get(raw, i) is .Some(v) {
+            last = held(.Some(v), lo, hi, other)
+            break
+        }
+    }
+    let out: Vec<f32> = []
+    for i in 0..n {
+        last = held(get(raw, i), lo, hi, last)
+        out.push(last)
+    }
+    out
+}
+
+/// The answer of `/v1/forecast` with `timeformat=unixtime`. None unless it has at least a day of whole hours with
+/// temperatures and their days.
+pub fn forecast(bytes: [u8]) -> Option<Forecast> {
+    let .Some(doc) = weather.read.document(bytes) else { return .None }
+    let offset = held(weather.read.number_of(doc, "utc_offset_seconds"), -86400.0, 86400.0, 0.0).to_i64()
+    let .Some(hourly) = weather.read.field(doc, "hourly") else { return .None }
+    let times = weather.read.numbers(hourly, "time", MOST)
+    let n = times.len()
+    if n < FEWEST { return .None }
+    let .Some(first) = instant(get(times, 0)) else { return .None }
+    for i in 0..n {
+        let .Some(t) = instant(get(times, i)) else { return .None }
+        if t != first + i.to_i64() * 3600 { return .None }
+    }
+    let temperature_raw = weather.read.numbers(hourly, "temperature_2m", MOST)
+    let any = false
+    for v in temperature_raw { if v is .Some(_) { any = true } }
+    if !any { return .None }
+
+    let temperature = series(hourly, "temperature_2m", n, -90.0, 70.0, 0.0)
+    let feels = series(hourly, "apparent_temperature", n, -120.0, 90.0, 0.0)
+    let precipitation = series(hourly, "precipitation", n, 0.0, 500.0, 0.0)
+    let rain = series(hourly, "rain", n, 0.0, 500.0, 0.0)
+    let showers = series(hourly, "showers", n, 0.0, 500.0, 0.0)
+    let snowfall = series(hourly, "snowfall", n, 0.0, 100.0, 0.0)
+    let snow_depth = series(hourly, "snow_depth", n, 0.0, 20.0, 0.0)
+    let code = series(hourly, "weather_code", n, 0.0, 99.0, 0.0)
+    let cloud = series(hourly, "cloud_cover", n, 0.0, 100.0, 0.0)
+    let low = series(hourly, "cloud_cover_low", n, 0.0, 100.0, 0.0)
+    let mid = series(hourly, "cloud_cover_mid", n, 0.0, 100.0, 0.0)
+    let high = series(hourly, "cloud_cover_high", n, 0.0, 100.0, 0.0)
+    let visibility = series(hourly, "visibility", n, 0.0, 100000.0, 24000.0)
+    let wind = series(hourly, "wind_speed_10m", n, 0.0, 500.0, 0.0)
+    let wind_from = series(hourly, "wind_direction_10m", n, 0.0, 360.0, 0.0)
+    let gust = series(hourly, "wind_gusts_10m", n, 0.0, 600.0, 0.0)
+    let is_day = series(hourly, "is_day", n, 0.0, 1.0, 1.0)
+
+    let hours: Vec<Sample> = []
+    for i in 0..n {
+        hours.push(Sample {
+            at: first + i.to_i64() * 3600
+            temperature: temperature[i], feels: feels[i]
+            // showers fall as rain too
+            precipitation: precipitation[i], rain: rain[i] + showers[i], snowfall: snowfall[i], snow_depth: snow_depth[i]
+            code: code_of(.Some(code[i].to_f64()), 0)
+            cloud: cloud[i], low: low[i], mid: mid[i], high: high[i]
+            visibility: visibility[i], wind: wind[i], wind_from: wind_from[i], gust: gust[i], day: is_day[i] > 0.5
+        })
+    }
+    let .Some(days) = daily(doc, hours) else { return .None }
+    .Some(Forecast { offset, hours, days, now: reading(doc, hours) })
+}
+
+fn daily(doc: std.json.Cursor, hours: [Sample]) -> Option<Vec<Day>> {
+    let .Some(block) = weather.read.field(doc, "daily") else { return .None }
+    let times = weather.read.numbers(block, "time", 32)
+    let high = weather.read.numbers(block, "temperature_2m_max", 32)
+    let low = weather.read.numbers(block, "temperature_2m_min", 32)
+    let sum = weather.read.numbers(block, "precipitation_sum", 32)
+    let code = weather.read.numbers(block, "weather_code", 32)
+    let rise = weather.read.numbers(block, "sunrise", 32)
+    let set = weather.read.numbers(block, "sunset", 32)
+    let out: Vec<Day> = []
+    for i in 0..times.len() {
+        let .Some(at) = instant(get(times, i)) else { break }
+        // a day is kept only with its hours
+        if i * 24 >= hours.len() { break }
+        let coldest: f32 = 100.0
+        let warmest: f32 = -100.0
+        for h in i * 24..std.num.min(i * 24 + 24, hours.len()) {
+            coldest = std.f32.min(coldest, hours[h].temperature)
+            warmest = std.f32.max(warmest, hours[h].temperature)
+        }
+        out.push(Day {
+            at
+            high: held(get(high, i), -90.0, 70.0, warmest)
+            low: held(get(low, i), -90.0, 70.0, coldest)
+            precipitation: held(get(sum, i), 0.0, 5000.0, 0.0)
+            code: code_of(get(code, i), 0)
+            sunrise: instant(get(rise, i)) ?? 0
+            sunset: instant(get(set, i)) ?? 0
+        })
+    }
+    if out.is_empty() { return .None }
+    .Some(out)
+}
+
+/// The `current` block, on the values of its hour where it says nothing.
+fn reading(doc: std.json.Cursor, hours: [Sample]) -> Option<Sample> {
+    let .Some(c) = weather.read.field(doc, "current") else { return .None }
+    let .Some(at) = instant(weather.read.number_of(c, "time")) else { return .None }
+    if at < hours[0].at { return .None }
+    let i = std.num.min(((at - hours[0].at) / 3600).to_u64(), hours.len() - 1)
+    let s = hours[i]
+    s.at = at
+    s.temperature = held(weather.read.number_of(c, "temperature_2m"), -90.0, 70.0, s.temperature)
+    s.feels = held(weather.read.number_of(c, "apparent_temperature"), -120.0, 90.0, s.feels)
+    s.code = code_of(weather.read.number_of(c, "weather_code"), s.code)
+    s.cloud = held(weather.read.number_of(c, "cloud_cover"), 0.0, 100.0, s.cloud)
+    s.wind = held(weather.read.number_of(c, "wind_speed_10m"), 0.0, 500.0, s.wind)
+    s.wind_from = held(weather.read.number_of(c, "wind_direction_10m"), 0.0, 360.0, s.wind_from)
+    s.gust = held(weather.read.number_of(c, "wind_gusts_10m"), 0.0, 600.0, s.gust)
+    s.day = held(weather.read.number_of(c, "is_day"), 0.0, 1.0, if s.day { 1.0 } else { 0.0 }) > 0.5
+    .Some(s)
+}
+
+/// The answer of `/v1/elevation`: heights in m, in the order they were asked.
+pub fn elevations(bytes: [u8]) -> Option<Vec<f32>> {
+    let .Some(doc) = weather.read.document(bytes) else { return .None }
+    let raw = weather.read.numbers(doc, "elevation", 5000)
+    if raw.is_empty() { return .None }
+    let out: Vec<f32> = []
+    for v in raw {
+        let .Some(x) = v else { return .None }
+        out.push(std.f64.clamp(x, -500.0, 9000.0).to_f32())
+    }
+    .Some(out)
+}
