@@ -1197,8 +1197,7 @@ keys, any resize; a tile has no keys of its own (the menu closes it).
 
 ## Materials as files (2026-12-29, `prototype/blood-reflect`, issue 20)
 
-The recipe is wired; brushed metal is not built yet (`metal`, `aniso`, `grain_round` are read and reach the card's
-table, and nothing draws them).
+The recipe is wired, and brushed metal with it (below).
 
 - One function draws every surface (`shaders/surface.wgsl`, `made`); a vertex carries its material's number.
 - The library's numbers go into each look's set as section NAME, so settings, presets and undo needed no new path.
@@ -1209,3 +1208,27 @@ table, and nothing draws them).
 - Against main: 16 pictures (4 looks, day and night, board flat and desk leaning, velvet and glass in some) byte
   for byte; with a lit cube, day 1 of 255 at most, night the same.
 - Not measured: frame time. Not seen on a real screen.
+
+## Brushed metal (2026-12-29, `prototype/blood-reflect`)
+
+- `surface.wgsl`: `brushed`. Anisotropic GGX for sun, fill and lamps, roughness as Blender takes it; a metal has
+  no colour of its own, it mirrors: the sky upwards, the raised face's colour round about. Cycles with the same
+  numbers shows the same two fans in the same places.
+- **The room** is also brighter where the sun stands and opposite (`toward`): a uniform sky gave fans no dark
+  side, and Cycles' knob looks flatter than ours for it. Chosen by eye, not physics.
+- A highlight is rolled off above 0.55 linear (`KNEE`), or the fans clip to flat white.
+- The middle of the grain is the element of the body being drawn; the angle it has turned by is in the uniform
+  block, (object, angle) for 16 dials (`palette.turns`), sent again when one changes.
+- The metal's luminance is held 3 to 1 from the theme's ink (`held`), and words on it are held to 4.5 by
+  `readable`. The pointer of a metal dial is the ink, not the accent: decided by pictures (the accent vanished
+  into a pale fan by day).
+- Night colour is 0.40, not the 0.72 of the first guess: at 0.72 the knob was plain mid grey under the hold.
+- **Cost trap:** anything added to the loop over the lamps is paid by every lit pixel. The metal's numbers in it
+  cost plastic 32 % of the frame; `mirrored` works them out apart, taking the lamps' visible share from the loop.
+  Card time with two turning cubes, full clock: main 953 us, this 972 (plastic) and 970 (brushed dials).
+- No shimmer: 1.3 degree steps of a turn change the dial off the pointer by 5 of 255 at most; a slow zoom
+  0.8 of 255 on average, of which the grain is 0.3.
+- Against main: the 16 pictures of the four looks and two with a lit cube, byte for byte.
+- Not seen on a real screen. A metal's lamp shadow is the average share of all lamps, not its own per lamp.
+  More than 16 dials: the grain of the rest does not turn.
+
