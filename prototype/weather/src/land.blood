@@ -15,7 +15,8 @@ const PEAK: f32 = 0.6
 
 /// What a vertex is, so that the weather can colour it.
 @derive(Copy, std.Eq)
-pub enum Of { Fixed, Soil, Field, Road, Water, Sea, Rock, Earth, Wood, Litter }
+/// `Crop`: a field the cover map has, whose own colour holds through the seasons more than a made-up one's.
+pub enum Of { Fixed, Soil, Field, Road, Water, Sea, Rock, Earth, Wood, Litter, Crop }
 
 /// What is kept of a vertex for colouring it: its height in the world (m), how steep the ground is there (m per m),
 /// and a number of its own from 0 to 1.
@@ -181,7 +182,9 @@ fn Terrain.spot_at(s: Terrain, e: f32, north: f32) -> Spot {
     let dx = e - s.village[0]
     let dy = north - s.village[1]
     let away = std.f32.sqrt(dx * dx + dy * dy)
-    z = mix(z, s.level, 0.9 * (1.0 - std.f32.smoothstep(0.07, 0.17, away)))
+    // a true town may stand on a bay: levelling it must not fill the water
+    let dry = if s.ground.is_some() { 1.0 - std.f32.smoothstep(0.1, 0.4, water) } else { 1.0 }
+    z = mix(z, s.level, 0.9 * dry * (1.0 - std.f32.smoothstep(0.07, 0.17, away)))
     if surface != DRY {
         let line = s.z(surface)
 
@@ -240,7 +243,7 @@ pub fn grow(move heights: Heights, place: weather.place.Place, move ground_of: O
 }
 
 /// The kinds in the order they are written by.
-const OF: [Of; 10] = [.Fixed, .Soil, .Field, .Road, .Water, .Sea, .Rock, .Earth, .Wood, .Litter]
+const OF: [Of; 11] = [.Fixed, .Soil, .Field, .Road, .Water, .Sea, .Rock, .Earth, .Wood, .Litter, .Crop]
 /// What `write` puts before the hollows, and what it writes of a vertex beyond the mesh's ten numbers and of
 /// something sown.
 const HEAD: u64 = 10
@@ -266,6 +269,7 @@ pub fn Land.write(l: Land, mut numbers: Vec<f32>, mut indices: Vec<u32>) {
             .Earth => 7
             .Wood => 8
             .Litter => 9
+            .Crop => 10
         }
         for v in [of.to_f32(), t.altitude, t.steep, t.chance] { numbers.push(v) }
     }
@@ -289,7 +293,7 @@ pub fn Land.read(numbers: [f32], indices: [u32]) -> Option<Land> {
     let tags: Vec<Tag> = Vec.with_capacity(n)
     for i in 0..n {
         let at = tags_at + i * TAG
-        let of = OF[std.num.min(std.f32.max(numbers[at], 0.0).to_u64(), 9)]
+        let of = OF[std.num.min(std.f32.max(numbers[at], 0.0).to_u64(), 10)]
         tags.push(Tag { of, altitude: numbers[at + 1], steep: numbers[at + 2], chance: numbers[at + 3] })
     }
     let sown: Vec<Sown> = Vec.with_capacity(sown_n)
@@ -519,8 +523,8 @@ pub fn snowline(latitude: f32) -> f32 {
 /// their upper edge ragged.
 priv fn wooded(s: Terrain, spot: Spot, e: f32, north: f32) -> f32 {
     if s.ground is .Some(g) {
-        let ragged = (thing.noise.smooth(e * 40.0, north * 40.0, s.seed + 22) - 0.5) * 0.5
-        return std.f32.smoothstep(0.25, 0.75, g.share(e, north, TREES) + ragged)
+        let ragged = (thing.noise.smooth(e * 40.0, north * 40.0, s.seed + 22) - 0.5) * 0.3
+        return std.f32.smoothstep(0.45, 0.85, g.share(e, north, TREES) + ragged)
     }
     let n = thing.noise.rough(e * 4.3 + 3.1, north * 4.3, s.seed + 21)
     let flank = std.f32.smoothstep(0.12, 0.3, spot.steep) * s.hilly
@@ -555,7 +559,7 @@ priv fn surface_colour(s: Terrain, spot: Spot, e: f32, north: f32, roads: [Vec<[
     if class == CROP || class == NONE && spot.steep < 0.16 && spot.altitude < treeline - 500.0 && spot.altitude < centre + 250.0 {
         let (field, ploughed) = field(s, e, north, turn, if class == CROP { 0.85 } else { -1.0 })
         colour = weather.mesh.blend(colour, field, if class == CROP { 1.0 } else { std.f32.smoothstep(0.16, 0.09, spot.steep) })
-        if ploughed { of = .Field }
+        if ploughed { of = if class == CROP { .Crop } else { .Field } }
     }
     // forest floor under the woods
     let forest = wooded(s, spot, e, north)
@@ -606,7 +610,9 @@ priv fn surface_colour(s: Terrain, spot: Spot, e: f32, north: f32, roads: [Vec<[
             colour = weather.mesh.blend(colour, if s.hilly > 0.3 { gravel } else { weather.mesh.rgb(0xb5a482) }, bare * 0.85)
             if bare > 0.5 && s.hilly > 0.3 { of = .Rock }
         }
-        if g.colour_at(e, north) is .Some(seen) { colour = true_to(colour, seen, if of == .Rock { 0.45 } else if of == .Field { 0.4 } else { 0.65 }) }
+        // a field takes the colour of its own middle, so that the patchwork stays sharp where the cells are coarse
+        let (x, y) = if class == CROP { plot_middle(e, north, turn, s.seed) } else { (e, north) }
+        if g.colour_at(x, y) is .Some(seen) { colour = true_to(colour, seen, if of == .Rock { 0.45 } else if class == CROP { 0.8 } else { 0.65 }) }
         // ice and the snow that stays: white the year round
         let ice = g.share(e, north, SNOW)
         colour = weather.mesh.blend(colour, weather.mesh.shade(weather.mesh.rgb(0xdfe8ef), 0.92 + speck * 0.2), ice)
@@ -639,6 +645,14 @@ priv fn plot(e: f32, north: f32, turn: f32, seed: u64) -> Plot {
     let p = p + thing.noise.chance(row.to_i64(), 0, seed + 13)
     let along = std.f32.floor(p)
     Plot { along: along.to_i64(), row: row.to_i64(), p: p - along, q: q - row }
+}
+
+/// The middle of the field `(e, north)` lies in, near enough.
+priv fn plot_middle(e: f32, north: f32, turn: f32, seed: u64) -> (f32, f32) {
+    let at = plot(e, north, turn, seed)
+    let dp = (0.5 - at.p) * 0.105
+    let dq = (0.5 - at.q) * 0.066
+    (e + dp * std.f32.cos(turn) - dq * std.f32.sin(turn), north + dp * std.f32.sin(turn) + dq * std.f32.cos(turn))
 }
 
 /// The patchwork: long fields in strips of their own direction. Returns its colour and whether a plough turns it.
