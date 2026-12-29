@@ -1445,3 +1445,15 @@ a comparison with Cycles, a check of shimmer on a turning land.
   darkening where things meet; a wooden base with grain and a lip under the cut earth; uneven ground (moss, gravel,
   tufts, fallen leaves); small warm windows by day too; blossom in spring. The person's true land, the ring and
   the hour's weather stay.
+
+## An hour step without a new model (2026-12-29, prototype/blood-real)
+
+- Measured, the weather playing: an hour step cost 14 ms (p99; worst 21): the sky picture made again (7 ms, because
+  the lit block of the rim stands higher, so the model's ground was another), the height picture and checks of the
+  whole model (3.4 ms), and the app painting its land anew (2 ms). Every frame also read the whole kept land.
+- Now what changes by the hour is values the card applies (`thing.kind.Coat`, with `Model.coat` saying what each
+  vertex makes of it) or a small part of its own (`Brought.Fittings`, the rim), written into its own stretch of
+  the card. After: p99 0.9 ms, worst 2 ms, also with snow, rain and frost coming and going hour by hour; a step
+  itself about 0.5 ms. Single frames of 5 to 8 ms were seen once in four runs on a machine also building for others.
+- The coats are read by the vertex shaders from a second storage buffer by the vertex's index, so no pipeline
+  has another vertex stream.

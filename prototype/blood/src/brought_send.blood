@@ -11,9 +11,10 @@ const GLYPHS_AT: u64 = 768
 const HEIGHTS_AT: u64 = 13056
 const RICH_AT: u64 = 49920
 const AROUND_AT: u64 = 49984
-/// The room the card has for the triangles of all models together.
-const CARD_VERTICES: u64 = 400000
-const CARD_INDICES: u64 = 1200000
+/// The room the card has for the triangles of all models together, and of the fittings of each thing after them
+/// (gpu_models.blood).
+const CARD_VERTICES: u64 = 336000
+const CARD_INDICES: u64 = 1008000
 /// How much of the desk's daylight a model gets on a dark desk.
 const DUSK: f32 = 0.45
 /// The weight words are written in.
@@ -207,6 +208,12 @@ fn stacked(pictures: [thing.kind.Picture]) -> Stack {
     Stack { w, h, colour, lies }
 }
 
+/// rich.wgsl's words of what a moment has made of the surfaces.
+fn coat_words(c: thing.kind.Coat) -> [f32; 16] {
+    let s = c.shares
+    [0.0, s[1], s[2], s[3], s[4], s[5], s[6], s[7], c.colour[0], c.colour[1], c.colour[2], c.amount, c.line, c.heaped, c.wet, 0.0]
+}
+
 /// What rich.wgsl is told of thing `k` beside its head (`Rich`).
 fn Page.rich_words(p: Page, t: Thing, k: u64) -> Vec<f32> {
     let out: Vec<f32> = [p.plane.own[k].held.to_f32(), if p.plane.own[k].lies { 1.0 } else { 0.0 }, p.plane.own[k].grains.to_f32(), 0.0].to_vec()
@@ -216,8 +223,11 @@ fn Page.rich_words(p: Page, t: Thing, k: u64) -> Vec<f32> {
     let way = thing.kind.unit3(p.frame_of(t).own_way([sun[0], sun[1], 1.0]))
     let round = p.plane.own[k].surroundings
     if round is .Some(s) { way = thing.kind.unit3(s.sun) }
+    let coat = coat_words(if round is .Some(s) { s.coat } else { thing.kind.Coat {} })
     if p.plane.own[k].copies.is_empty() && round.is_none() {
         for v in sun_view(way, [0.0, 0.0, 0.0], 1.0, -1.0) { out.push(v) }
+        for _ in 0..16 { out.push(0.0) }
+        for v in coat { out.push(v) }
         return out
     }
     let lo = p.plane.own[k].lo
@@ -227,6 +237,8 @@ fn Page.rich_words(p: Page, t: Thing, k: u64) -> Vec<f32> {
     let reach = 0.5 * std.f32.hypot(std.f32.hypot(hi[0] - lo[0], hi[1] - lo[1]), hi[2] - lo[2])
     for v in sun_view(way, mid, std.f32.max(reach, 0.01), 0.0) { out.push(v) }
     if round is .Some(s) { for v in light_words(s, way, p.plane.own[k].model.clear) { out.push(v) } }
+    for _ in out.len()..36 { out.push(0.0) }
+    for v in coat { out.push(v) }
     out
 }
 
@@ -263,9 +275,30 @@ fn sun_view(way: [f32; 3], mid: [f32; 3], reach: f32, which: f32) -> [f32; 16] {
 @derive(Copy)
 struct Herd { tri: [u32; 3] = [0, 0, 0], far: [u32; 3] = [0, 0, 0], first: u32 = 0, count: u32 = 0, tall: u32 = 0 }
 
+/// A colour and a share's number in one word: each part's square root in a byte, so that dark ones keep their
+/// steps, the number in the fourth.
+fn packed_colour(c: [f32; 3], share: f32) -> f32 {
+    let word: u32 = std.f32.clamp(share, 0.0, 7.0).to_u64().to_u32() << 24
+    for k in 0..3u64 { word |= std.f32.round(std.f32.sqrt(std.f32.clamp(c[k], 0.0, 1.0)) * 255.0).to_u64().to_u32() << (8 * k).to_u32() }
+    f32.from_bits(word)
+}
+
+/// Words of a vertex's coat on the card (rich.wgsl's `CoatOf`).
+const COAT_WORDS: u64 = 10
+
+/// The coat of each vertex of `m` as the card has it, after `out`; nothing on a model without one.
+fn coated(mut out: Vec<f32>, m: thing.kind.Model) {
+    for i in 0..m.coat.len() / thing.kind.COAT {
+        let c = m.coat.view_of()[i * thing.kind.COAT..(i + 1) * thing.kind.COAT]
+        out.push(packed_colour([c[0], c[1], c[2]], c[3]))
+        out.push(packed_colour([c[4], c[5], c[6]], c[7]))
+        for v in [c[8], c[9], c[10], std.f32.clamp(c[11], 0.0, 7.0), c[12], c[13], c[14], c[15]] { out.push(v) }
+    }
+}
+
 /// The triangles of `m` added to all of them: first index, how many, first vertex; none when there is no room.
 /// `skinned`: every vertex has a place in a picture or none.
-fn packed(mut verts: Vec<f32>, mut index: Vec<u32>, mut skin: Vec<f32>, m: thing.kind.Model, skinned: bool) -> Option<[u32; 3]> {
+fn packed(mut verts: Vec<f32>, mut index: Vec<u32>, mut skin: Vec<f32>, mut coat: Vec<f32>, m: thing.kind.Model, skinned: bool) -> Option<[u32; 3]> {
     let n = m.vertices.len() / thing.kind.VERTEX
     let k = m.indices.len()
     let all = k + m.water.len()
@@ -282,6 +315,9 @@ fn packed(mut verts: Vec<f32>, mut index: Vec<u32>, mut skin: Vec<f32>, m: thing
         skin.reserve((first + n) * thing.kind.SKIN - skin.len())
         for v in m.skin { skin.push(v) }
         skin = filled(move skin, (first + n) * thing.kind.SKIN)
+        // one without a coat has none over it
+        coated(mut coat, m)
+        coat = filled(move coat, (first + n) * COAT_WORDS)
     }
     .Some(at)
 }
@@ -291,9 +327,10 @@ fn packed(mut verts: Vec<f32>, mut index: Vec<u32>, mut skin: Vec<f32>, m: thing
 fn place_words(o: Own) -> Vec<f32> {
     let out: Vec<f32> = []
     for c in o.copies {
-        out.reserve(c.places.len() * 12)
+        out.reserve(c.places.len() * 16)
         for q in c.places {
-            for v in [q.at[0], q.at[1], q.at[2], q.size, std.f32.cos(q.turn), std.f32.sin(q.turn), q.stretch, 0.0, q.tint[0], q.tint[1], q.tint[2], 0.0] { out.push(v) }
+            let by = std.num.min(q.by, 7u32).to_f32()
+            for v in [q.at[0], q.at[1], q.at[2], q.size, std.f32.cos(q.turn), std.f32.sin(q.turn), q.stretch, by, q.tint[0], q.tint[1], q.tint[2], 0.0, q.other[0], q.other[1], q.other[2], q.late] { out.push(v) }
         }
     }
     out
@@ -316,13 +353,14 @@ fn Page.mesh_send(mut p: Page, g: u64) -> bool needs { desk.ffi.Things } {
     let skin: Vec<f32> = []
     let skinned = false
     for o in p.plane.own { if o.rich() { skinned = true } }
+    let coat: Vec<f32> = []
     for i in 0..p.plane.own.len() {
         let mesh: [u32; 3] = [0, 0, 0]
         let wet: u32 = 0
         let herds: Vec<Herd> = []
         if !p.plane.own[i].heights.is_empty() {
             // one for which there is no room is not drawn
-            if packed(mut verts, mut index, mut skin, p.plane.own[i].model, skinned) is .Some(tri) {
+            if packed(mut verts, mut index, mut skin, mut coat, p.plane.own[i].model, skinned) is .Some(tri) {
                 mesh = tri
                 wet = p.plane.own[i].model.water.len().to_u32()
             }
@@ -330,9 +368,9 @@ fn Page.mesh_send(mut p: Page, g: u64) -> bool needs { desk.ffi.Things } {
             for c in 0..p.plane.own[i].copies.len() {
                 let h = Herd { first, count: p.plane.own[i].copies[c].places.len().to_u32() }
                 first += h.count
-                if packed(mut verts, mut index, mut skin, p.plane.own[i].copies[c].shape, skinned) is .Some(tri) {
+                if packed(mut verts, mut index, mut skin, mut coat, p.plane.own[i].copies[c].shape, skinned) is .Some(tri) {
                     h.tri = tri
-                    h.far = packed(mut verts, mut index, mut skin, p.plane.own[i].copies[c].far, skinned) ?? h.far
+                    h.far = packed(mut verts, mut index, mut skin, mut coat, p.plane.own[i].copies[c].far, skinned) ?? h.far
                     // how tall a usual copy of it is
                     let sizes: f32 = 0.0
                     for q in p.plane.own[i].copies[c].places { sizes += q.size }
@@ -347,7 +385,7 @@ fn Page.mesh_send(mut p: Page, g: u64) -> bool needs { desk.ffi.Things } {
         p.plane.own[i].wet = wet
         p.plane.own[i].herds = herds
     }
-    if desk.ffi.Things.model_mesh(g, verts, index, skin) {
+    if desk.ffi.Things.model_mesh(g, verts, index, skin, coat) {
         p.meshed = want
         for o in p.plane.own { let _ = desk.ffi.Things.herds(g, o.slot, herd_words(o.herds)) }
     }
@@ -380,6 +418,7 @@ fn Page.own_send(mut p: Page, g: u64) -> bool needs { desk.ffi.Things, desk.ffi.
             let ok = true
             if have.model != sent.model && !p.plane.own[k].heights.is_empty() { ok = desk.ffi.Things.block(g, slot, HEIGHTS_AT, p.plane.own[k].heights) && ok }
             if have.copies != sent.copies { ok = desk.ffi.Things.places(g, slot, place_words(p.plane.own[k])) && ok }
+            if have.fittings != sent.fittings { ok = desk.ffi.Things.fittings(g, slot, p.plane.own[k].fittings.vertices, p.plane.own[k].fittings.indices) && ok }
             if have.soft != sent.soft { ok = desk.ffi.Things.block(g, slot, SOFT_AT, soft_words(p.plane.own[k].soft)) && ok }
             if have.drops != sent.drops { ok = desk.ffi.Things.block(g, slot, FALLS_AT, fall_words(p.plane.own[k].drops)) && ok }
             if have.lamps != sent.lamps { ok = desk.ffi.Things.block(g, slot, BALLS_AT, ball_words(p.plane.own[k].lamps)) && ok }
@@ -412,7 +451,7 @@ fn Page.own_send(mut p: Page, g: u64) -> bool needs { desk.ffi.Things, desk.ffi.
                 p.plane.own[k].sent = have
                 p.plane.own[k].sent.pictures = worn
             }
-            if have.model != sent.model || have.copies != sent.copies || have.soft != sent.soft || have.drops != sent.drops || have.lamps != sent.lamps || have.spots != sent.spots || have.words != sent.words { changed = true }
+            if have.model != sent.model || have.fittings != sent.fittings || have.copies != sent.copies || have.soft != sent.soft || have.drops != sent.drops || have.lamps != sent.lamps || have.spots != sent.spots || have.words != sent.words { changed = true }
         }
         // made only for a model that is lit so, and once for its shape and what stands on it
         let made = (p.plane.own[k].ground_mark, p.plane.own[k].have.copies)

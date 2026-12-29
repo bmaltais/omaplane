@@ -12,8 +12,9 @@ struct Glyph { at: vec4f, right: vec4f, up: vec4f, box: vec4f, band: vec4f, colo
 // the model's sun sees. sunway: the way to that sun (own), and which light it is: -1 none, 0 the desk's daylight,
 // 1 and 2 the model's own lamps (copies.wgsl). The rest only for a model with surroundings (thing.kind):
 // sun: the way to its sun (own), w: how strongly what glows glows. sunlight: that sun's colour times its
-// strength, w: the haze. sky, ground: their light.
-struct Rich { pics: vec4f, cast_x: vec4f, cast_y: vec4f, cast_z: vec4f, sunway: vec4f, sun: vec4f, sunlight: vec4f, sky: vec4f, ground: vec4f, spare: array<vec4f, 7> }
+// strength, w: the haze. sky, ground: their light. shares, settles, lying: what the moment has made of the
+// surfaces (thing.kind.Coat): the shares; what settles (colour, how much); the line, what lies on copies, wet.
+struct Rich { pics: vec4f, cast_x: vec4f, cast_y: vec4f, cast_z: vec4f, sunway: vec4f, sun: vec4f, sunlight: vec4f, sky: vec4f, ground: vec4f, shares: array<vec4f, 2>, settles: vec4f, lying: vec4f, spare: array<vec4f, 3> }
 // brought_send.blood packs it. r0 r1 r2: the rows that take a world way into the thing's own. mid: its middle,
 // half its size. light: the desk's daylight on it, its clock, how many soft bodies. key: the brighter of that
 // daylight and its strongest lamp, a place (w 1) or a way of the world (w 0); key_colour.w: how many balls.

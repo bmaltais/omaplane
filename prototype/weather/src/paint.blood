@@ -1,4 +1,5 @@
-/// The weather on the land: only colours change, so it is cheap enough to be done at every step of the hour.
+/// The weather and the season on the land: the model is made once; a moment is a few values the card puts on it
+/// (`thing.kind.Coat`), by what each vertex is.
 namespace weather.land
 
 /// What the weather and the season do to the ground.
@@ -9,9 +10,6 @@ pub struct Cover {
     temperature: f32 = 15.0
     /// How wet the ground is, 0 to 1.
     wet: f32 = 0.0
-    /// How strongly windows shine (0 by day, 1 after dusk), and how many of them, 0 to 1.
-    lamps: f32 = 0.0
-    lit: f32 = 0.7
     /// The leaves: how much of a crown they fill, how far they have turned, and how green the fields are.
     leaves: f32 = 1.0
     autumn: f32 = 0.0
@@ -30,102 +28,112 @@ pub fn cover(h: weather.hour.Hour, place: weather.place.Place) -> Cover {
     let autumn = if tropics { 0.0 } else { std.f32.smoothstep(255.0, 290.0, day) * std.f32.smoothstep(335.0, 310.0, day) }
     let green = if tropics { 1.0 } else { std.f32.smoothstep(70.0, 130.0, day) * std.f32.smoothstep(345.0, 285.0, day) }
     let ripe = if tropics { 0.0 } else { std.f32.smoothstep(165.0, 195.0, day) * std.f32.smoothstep(250.0, 225.0, day) }
-    let clock = ((h.unix + h.offset) % 86400).to_f32() / 3600.0
-    // most windows in the evening, few in the dead of night, some again before work
-    let lit: f32 = if clock >= 16.0 && clock < 23.0 { 0.85 } else if clock >= 5.5 && clock < 9.0 { 0.55 } else { 0.22 }
     Cover {
         snow: h.ground_snow, temperature: h.temperature, wet: h.wet
-        lamps: std.f32.smoothstep(0.05, -0.09, h.sun.height), lit
         leaves, autumn, green, ripe
     }
 }
 
-/// The land's vertices under `cover`, in `out` (which is filled anew).
-pub fn Land.paint(l: Land, cover: Cover, mut out: Vec<f32>) {
-    out.clear()
-    for x in l.built.mesh.vertices { out.push(x) }
-    let line = snow_line(l, cover)
-    for i in 0..l.built.tags.len() {
-        let t = l.built.tags[i]
-        if t.of == .Fixed { continue }
-        let v = i * 10
-        let colour: [f32; 3] = [out[v + 6], out[v + 7], out[v + 8]]
-        let base = out[v + 9]
-        match t.of {
-            .Soil | .Field | .Road => {
-                let c = if t.of == .Field { field_in_season(colour, cover) } else if t.of == .Soil { in_season(colour, cover) } else { colour }
-                let white = snow_on(l, cover, line, t)
-                // a road is trodden
-                let white = if t.of == .Road { white * 0.75 } else { white }
-                weathered(mut out, v, c, white, cover.wet, 0.92, 0.3)
-            }
-            .Water => {
-                let ice = l.ice(cover)
-                let c = weather.mesh.blend(colour, weather.mesh.rgb(0xbdd4dc), ice * 0.9)
-                let white = ice * std.f32.smoothstep(0.02, 0.15, cover.snow) * 0.8
-                let c = weather.mesh.blend(c, weather.mesh.rgb(0xe9eef4), white)
-                // rain roughens the water, ice is dull
-                // the roughness is the water's waves, larger in rain; ice is dull
-                put(mut out, v, c, weather.mesh.material(WAVES + 0.3 * cover.wet + (0.55 - WAVES) * ice, 0.0))
-            }
-            .Sea => put(mut out, v, colour, weather.mesh.material(WAVES + 0.3 * cover.wet, 0.0))
-            .Fixed => put(mut out, v, colour, base)
-        }
+/// The numbers of the shares a moment sends to the card (`thing.kind.Coat`): young crops, earth and straw out of
+/// season, ice, snow on ice, bare crowns, autumn.
+pub const YOUNG: u32 = 1
+pub const OFF_SEASON: u32 = 2
+pub const ICE: u32 = 3
+pub const ICE_SNOW: u32 = 4
+pub const BARE: u32 = 5
+pub const AUTUMN: u32 = 6
+
+/// Levels are told in this many metres, so that the snow line's edge is some 200 m high.
+const LEVEL: f32 = 200.0
+
+/// The moment `c` over a land of the place's height `altitude` (m) at `latitude`, as the card takes it: the model
+/// and its copies stay as they are made.
+pub fn coat(altitude: f32, latitude: f32, c: Cover) -> thing.kind.Coat {
+    let ice = ice(c)
+    let shares: [f32; 8] = [0.0; 8]
+    shares[YOUNG.to_u64()] = std.f32.clamp(c.green - c.ripe, 0.0, 1.0)
+    shares[OFF_SEASON.to_u64()] = std.f32.clamp(1.0 - c.green, 0.0, 1.0)
+    shares[ICE.to_u64()] = ice
+    shares[ICE_SNOW.to_u64()] = ice * std.f32.smoothstep(0.02, 0.15, c.snow) * 0.8
+    shares[BARE.to_u64()] = 1.0 - c.leaves
+    shares[AUTUMN.to_u64()] = c.autumn
+    thing.kind.Coat {
+        shares, colour: weather.mesh.rgb(0xdde4ee)
+        amount: if c.snow <= 0.002 { 0.0 } else { c.snow * 14.0 }
+        line: snow_line(altitude, latitude, c) / LEVEL
+        heaped: whiteness(altitude, latitude, c)
+        wet: c.wet
     }
 }
 
+/// What each vertex of the land makes of a moment, `thing.kind.COAT` numbers a vertex, after `out`.
+pub fn Land.coats(l: Land, mut out: Vec<f32>) {
+    let n = l.built.tags.len()
+    out.reserve(n * thing.kind.COAT)
+    for i in 0..n {
+        let t = l.built.tags[i]
+        let colour: [f32; 3] = [l.built.mesh.vertices[i * 10 + 6], l.built.mesh.vertices[i * 10 + 7], l.built.mesh.vertices[i * 10 + 8]]
+        let row: [f32; 16] = [0.0; 16]
+        match t.of {
+            .Soil => {
+                set3(mut row, 0, dull(colour), OFF_SEASON)
+                settling(mut row, l.altitude, t, 1.0)
+            }
+            .Field => {
+                // until it ripens the grain is green; in the cold months the earth shows
+                set3(mut row, 0, weather.mesh.blend(colour, weather.mesh.rgb(0x849c4c), 0.75), YOUNG)
+                set3(mut row, 4, weather.mesh.blend(colour, weather.mesh.rgb(0x857156), 0.75), OFF_SEASON)
+                settling(mut row, l.altitude, t, 1.0)
+            }
+            // a road is trodden
+            .Road => settling(mut row, l.altitude, t, 0.75)
+            .Water => {
+                set3(mut row, 0, weather.mesh.blend(colour, weather.mesh.rgb(0xbdd4dc), 0.9), ICE)
+                set3(mut row, 4, weather.mesh.rgb(0xe9eef4), ICE_SNOW)
+            }
+            .Sea | .Fixed => {}
+        }
+        for x in row { out.push(x) }
+    }
+}
+
+fn set3(mut row: [f32; 16], at: u64, colour: [f32; 3], share: u32) {
+    for k in 0..3u64 { row[at + k] = colour[k] }
+    row[at + 3] = share.to_f32()
+}
+
+/// Where the snow comes to lie on vertex `t` of a land at `altitude`: colder higher up, the place's snow grows with
+/// height and thins out below; a thin cover lies in patches; steep rock sheds it.
+priv fn settling(mut row: [f32; 16], altitude: f32, t: Tag, trodden: f32) {
+    let gain = (t.altitude - altitude) / 400.0
+    row[12] = std.f32.clamp(1.0 + gain, 0.0, 3.0)
+    row[13] = gain * 0.15 - (t.chance - 0.2) * 0.9
+    row[14] = (t.altitude + (t.chance - 0.5) * 700.0) / LEVEL
+    row[15] = (1.0 - 0.8 * std.f32.smoothstep(0.55, 1.0, t.steep + (t.chance - 0.5) * 0.5)) * trodden
+}
+
+/// Grass is dull and brownish out of season; rock (grey) stays as it is.
+priv fn dull(colour: [f32; 3]) -> [f32; 3] {
+    let grass = std.f32.clamp((colour[1] - colour[2]) * 6.0, 0.0, 1.0) * std.f32.clamp((colour[1] - colour[0] * 0.85) * 8.0, 0.0, 1.0)
+    weather.mesh.blend(colour, [colour[0] * 1.12 + 0.012, colour[1] * 0.82, colour[2] * 0.95], grass)
+}
+
 /// How far the lakes are frozen, 0 to 1.
-pub fn Land.ice(l: Land, c: Cover) -> f32 { std.f32.smoothstep(-1.0, -7.0, c.temperature) }
+pub fn ice(c: Cover) -> f32 { std.f32.smoothstep(-1.0, -7.0, c.temperature) }
 
 /// How white what grows and stands at the place's own height is, 0 to 1.
-pub fn Land.whiteness(l: Land, c: Cover) -> f32 { snow_on(l, c, snow_line(l, c), Tag { of: .Soil, altitude: l.altitude, chance: 0.5 }) }
+pub fn whiteness(altitude: f32, latitude: f32, c: Cover) -> f32 {
+    let line = snow_line(altitude, latitude, c)
+    let depth = if c.snow <= 0.002 { 0.0 } else { c.snow }
+    let here = if depth <= 0.0 { 0.0 } else { std.f32.smoothstep(0.0, 0.25, depth * 14.0 - 0.27) }
+    std.f32.max(here, std.f32.smoothstep(line - 80.0, line + 120.0, altitude))
+}
 
 /// The height over which snow lies whatever the place has: the year's snowline, lower in a cold season.
-priv fn snow_line(l: Land, c: Cover) -> f32 {
-    let year = snowline(l.latitude)
-    let frost = l.altitude + (c.temperature + 1.0) / 0.0065
+priv fn snow_line(altitude: f32, latitude: f32, c: Cover) -> f32 {
+    let year = snowline(latitude)
+    let frost = altitude + (c.temperature + 1.0) / 0.0065
     // in a cold spell the mountains are white well below their summer line
     let cold = (1.0 - c.green) * 0.9
     year + (std.f32.min(frost + 300.0, year) - year) * cold
-}
-
-/// How white a vertex is, 0 to 1.
-priv fn snow_on(l: Land, c: Cover, line: f32, t: Tag) -> f32 {
-    // colder higher up: the place's snow grows with height and thins out below
-    let gain = (t.altitude - l.altitude) / 400.0
-    let depth = if c.snow <= 0.002 { 0.0 } else { std.f32.max(c.snow * std.f32.clamp(1.0 + gain, 0.0, 3.0), 0.0) }
-    // a thin cover lies in patches
-    let here = if depth <= 0.0 { 0.0 } else { std.f32.smoothstep(0.0, 0.25, depth * 14.0 + gain * 0.15 - (t.chance - 0.2) * 0.9) }
-    let lasting = std.f32.smoothstep(line - 80.0, line + 120.0, t.altitude + (t.chance - 0.5) * 700.0)
-    // steep rock sheds it
-    let held = 1.0 - 0.8 * std.f32.smoothstep(0.55, 1.0, t.steep + (t.chance - 0.5) * 0.5)
-    std.f32.max(here, lasting) * held
-}
-
-priv fn in_season(colour: [f32; 3], c: Cover) -> [f32; 3] {
-    // grass is dull and brownish out of season; rock (grey) stays as it is
-    let grass = std.f32.clamp((colour[1] - colour[2]) * 6.0, 0.0, 1.0) * std.f32.clamp((colour[1] - colour[0] * 0.85) * 8.0, 0.0, 1.0)
-    let dull: [f32; 3] = [colour[0] * 1.12 + 0.012, colour[1] * 0.82, colour[2] * 0.95]
-    weather.mesh.blend(colour, dull, (1.0 - c.green) * grass)
-}
-
-priv fn field_in_season(colour: [f32; 3], c: Cover) -> [f32; 3] {
-    // until it ripens the grain is green; in the cold months the earth shows
-    let young = weather.mesh.blend(colour, weather.mesh.rgb(0x849c4c), (c.green - c.ripe) * 0.75)
-    weather.mesh.blend(young, weather.mesh.rgb(0x857156), (1.0 - c.green) * 0.75)
-}
-
-/// Snow over the colour, then the dark and the shine of wet.
-priv fn weathered(mut out: Vec<f32>, v: u64, colour: [f32; 3], white: f32, wet: f32, dry: f32, slick: f32) {
-    let c = weather.mesh.shade(colour, 1.0 - 0.34 * wet)
-    let c = weather.mesh.blend(c, weather.mesh.rgb(0xdde4ee), white)
-    let shine = wet * (1.0 - white * 0.7)
-    put(mut out, v, c, weather.mesh.material(dry + (slick - dry) * shine + (0.7 - dry) * white, 0.0))
-}
-
-priv fn put(mut out: Vec<f32>, v: u64, colour: [f32; 3], material: f32) {
-    out[v + 6] = colour[0]
-    out[v + 7] = colour[1]
-    out[v + 8] = colour[2]
-    out[v + 9] = material
 }

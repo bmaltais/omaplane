@@ -118,17 +118,53 @@ fn around_lit(p: Point, face: vec3f, through: f32) -> vec3f {
     return toned(aired(s, p.own, c));
 }
 
+// ---- what the moment makes of each vertex (thing.kind: `Model.coat`, `Coat`) ----
+// two other colours it goes over to and the number of each one's share (in the fourth byte, the colour's square
+// roots in the others); where it goes by another share; what settles on it
+struct CoatOf { b: u32, c: u32, mx: f32, my: f32, mz: f32, by: f32, reach: f32, offset: f32, level: f32, hold: f32 }
+@group(1) @binding(1) var<storage, read> coats: array<CoatOf>;
+
+fn share(s: u32, k: u32) -> f32 { return slots[s].rich.shares[(k >> 2u) & 1u][k & 3u]; }
+fn moved(s: u32, k: CoatOf, p: vec3f) -> vec3f { return p + vec3f(k.mx, k.my, k.mz) * share(s, u32(k.by)); }
+fn gone_to(s: u32, c: vec3f, word: u32) -> vec3f {
+    let to = unpack4x8unorm(word).rgb;
+    return mix(c, to * to, share(s, word >> 24u));
+}
+fn turned_colour(s: u32, k: CoatOf, c: vec3f) -> vec3f { return gone_to(s, gone_to(s, c, k.b), k.c); }
+// how much of what settles lies on a vertex of a model
+fn lies_on(s: u32, k: CoatOf) -> f32 {
+    let amount = slots[s].rich.settles.w;
+    let here = select(0.0, smoothstep(0.0, 0.25, amount * k.reach + k.offset), amount > 0.0);
+    return max(here, smoothstep(-0.4, 0.6, k.level - slots[s].rich.lying.x)) * k.hold;
+}
+// wet and what lies (`white` of it) on a colour and roughness of what is open to the air; `stuff` as stuff_of
+fn settled(s: u32, c: vec3f, stuff: vec3f, open: f32, white: f32) -> array<vec3f, 2> {
+    if open <= 0.0 { return array<vec3f, 2>(c, stuff); }
+    let wet = slots[s].rich.lying.z;
+    let colour = mix(c * (1.0 - 0.34 * wet), slots[s].rich.settles.rgb, white);
+    let shine = wet * (1.0 - 0.7 * white);
+    let rough = stuff.x + (0.3 - stuff.x) * shine + (0.7 - stuff.x) * white;
+    return array<vec3f, 2>(colour, vec3f(rough, stuff.yz));
+}
+
 struct Rv {
     @builtin(position) clip: vec4f, @location(0) world: vec3f, @location(1) own: vec3f, @location(2) normal: vec3f,
     @location(3) colour: vec3f, @location(4) stuff: vec3f, @location(5) shade: vec2f, @location(6) @interpolate(flat) id: u32,
     @location(7) uv: vec2f, @location(8) @interpolate(flat) pic: f32,
     // what a copy's colours are multiplied by
     @location(9) @interpolate(flat) tint: vec3f,
+    // how far its first other colour has gone: water past half of it is a face
+    @location(10) @interpolate(flat) gone: f32,
 }
-@vertex fn vs_rich(@location(0) pos: vec3f, @location(1) normal: vec3f, @location(2) colour: vec3f, @location(3) material: f32, @location(4) skin: vec3f, @builtin(instance_index) id: u32) -> Rv {
-    return rich_vertex(pos, normal, colour, material, skin, id);
+@vertex fn vs_rich(@location(0) pos: vec3f, @location(1) normal: vec3f, @location(2) colour: vec3f, @location(3) material: f32, @location(4) skin: vec3f, @builtin(vertex_index) v: u32, @builtin(instance_index) id: u32) -> Rv {
+    let s = slot_of(id);
+    let k = coats[v];
+    let now = settled(s, turned_colour(s, k, colour), stuff_of(material), k.hold, lies_on(s, k));
+    var out = rich_vertex(moved(s, k, pos), normal, now[0], now[1], skin, id);
+    out.gone = share(s, k.b >> 24u);
+    return out;
 }
-fn rich_vertex(pos: vec3f, normal: vec3f, colour: vec3f, material: f32, skin: vec3f, id: u32) -> Rv {
+fn rich_vertex(pos: vec3f, normal: vec3f, colour: vec3f, stuff: vec3f, skin: vec3f, id: u32) -> Rv {
     let s = slot_of(id);
     let world = to_world(s, pos);
     var shade = vec2f(1.0);
@@ -138,7 +174,7 @@ fn rich_vertex(pos: vec3f, normal: vec3f, colour: vec3f, material: f32, skin: ve
         if slots[s].light.w > 0.5 { lit_from = slots[s].rich.sun.xyz; }
         shade = vec2f(through_soft(s, pos, lit_from), through_soft(s, pos, key_way(s, pos)));
     }
-    return Rv(surfs[0].m * vec4f(world, 1.0), world, pos, normal, colour, stuff_of(material), shade, id, skin.xy, skin.z, vec3f(1.0));
+    return Rv(surfs[0].m * vec4f(world, 1.0), world, pos, normal, colour, stuff, shade, id, skin.xy, skin.z, vec3f(1.0), 0.0);
 }
 
 // the way of a picture's surface `m` on a face of normal `n`, by how the place in the picture runs across it
@@ -214,15 +250,16 @@ fn wavy(p: vec2f, t: f32, high: f32, px: f32) -> vec3f {
 }
 @fragment fn fs_water(f: Rv) -> @location(0) vec4f {
     let s = slot_of(f.id);
-    // as any face, without surroundings
-    if slots[s].light.w <= 0.5 { return rich_colour(f, seen_normal(s, f.own, f.normal)); }
+    // as any face without surroundings, or gone over to something else: frozen
+    if slots[s].light.w <= 0.5 || f.gone > 0.5 { return rich_colour(f, seen_normal(s, f.own, f.normal)); }
     let px = length(fwidth(f.own.xy));
     let deep = f.own.z - ground(s, f.own.xy);
     if deep <= 0.0 { discard; }
     let r = slots[s].rich;
     let p = f.own;
     let v = normalize(slots[s].eye.xyz - p);
-    let n = wavy(p.xy, slots[s].light.y, f.stuff.x, px);
+    // rain roughens it
+    let n = wavy(p.xy, slots[s].light.y, f.stuff.x + 0.3 * r.lying.z, px);
     let sees = sky_share(s, p);
     var open = 0.0;
     if r.sun.z > 0.0 { open = in_shade(s, p, vec3f(0.0, 0.0, 1.0), select(1, 2, r.sky.w > 0.5)) * f.shade.x; }

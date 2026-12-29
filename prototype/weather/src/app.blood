@@ -3,7 +3,8 @@
 /// itself; a hand on the rim or the sun, the wheel or the arrows set the hour, and it plays on a few seconds later.
 ///
 /// The desk asks often and keeps nothing for us but `State` and `Known.kept`, the grown land (`keep`). So a turn
-/// is the thing's own matrix, and the model is made again only when `seen.model` says it looks different.
+/// is the thing's own matrix, the model and its copies are made once for a land, the weather of a moment is values
+/// the card puts on them, and only the small rim is made again as hours pass.
 namespace weather.app
 
 /// Seconds after the last touch before it plays on.
@@ -231,17 +232,6 @@ fn take(state: thing.kind.State, v: [f32], known: thing.kind.Known, m: thing.kin
 
 // ---- how it looks, and which parts are new ----
 
-fn step(x: f32, by: f32) -> f32 { std.f32.round(x / by) * by }
-
-/// The weather on the land in steps, so that the model is made again only when a step shows.
-fn cover_of(m: Moment) -> weather.land.Cover {
-    let c = weather.land.cover(m.hour, m.place)
-    weather.land.Cover {
-        snow: step(c.snow, 0.02), temperature: step(c.temperature, 2.0), wet: step(c.wet, 0.2), lamps: step(c.lamps, 0.25), lit: c.lit
-        leaves: step(c.leaves, 0.1), autumn: step(c.autumn, 0.1), green: step(c.green, 0.1), ripe: step(c.ripe, 0.1)
-    }
-}
-
 /// A version of these numbers: another for other numbers, never 0.
 fn version(of: [f32]) -> u32 {
     let h: u64 = 17
@@ -252,18 +242,23 @@ fn version(of: [f32]) -> u32 {
 /// The block of the rim that is lit.
 fn chosen(t: f32) -> u32 { (std.f32.round(t).to_u64() % 24).to_u32() }
 
-fn model_version(h: Heard, m: Moment, kept: u64) -> u32 {
-    let c = cover_of(m)
-    version([
-        kept.to_f32(), (h.known.got % 65536).to_f32(), std.f32.floor(m.now_t), chosen(m.t).to_f32(), m.place.lat.to_f32(), m.place.lon.to_f32()
-        c.snow, c.temperature, c.wet, c.leaves, c.autumn, c.green, c.ripe
-    ])
+/// Another for another land: of the heights and place it was grown of; the slab before there is one.
+fn land_version(kept: thing.kind.Kept) -> u32 {
+    if kept.numbers.len() <= STAMP { return 1 }
+    version(kept.numbers.view_of()[0..STAMP])
 }
 
-/// What the copies show: the land's own, the leaves, and the snow and wet on them in coarser steps.
-fn copies_version(m: Moment, l: weather.land.Land, kept: u64) -> u32 {
-    let c = cover_of(m)
-    version([kept.to_f32(), step(l.whiteness(c), 0.2), c.wet, c.leaves, c.autumn])
+/// What the rim shows: the day's hours from now, the one lit, and where now is.
+fn rim_version(h: Heard, m: Moment) -> u32 {
+    version([(h.known.got % 65536).to_f32(), std.f32.floor(m.now_t), chosen(m.t).to_f32(), m.place.lat.to_f32(), m.place.lon.to_f32()])
+}
+
+/// What the moment has made of the land that is kept.
+fn coat_of(m: Moment, kept: thing.kind.Kept) -> thing.kind.Coat {
+    if kept.numbers.len() > STAMP && weather.land.head_of(kept.numbers.view_of()[STAMP..kept.numbers.len()]) is .Some(l) {
+        return weather.land.coat(l.altitude, l.latitude, weather.land.cover(m.hour, m.place))
+    }
+    thing.kind.Coat {}
 }
 
 /// How much snow lies, 0 to 1 of a thick cover.
@@ -292,10 +287,10 @@ fn look(state: thing.kind.State, v: [f32], known: thing.kind.Known) -> thing.kin
         turn_now(state), std.f32.round(m.t), (h.now % 65536).to_f32(), if now_shown(state.phase) { 1.0 } else { 0.0 }
         v[TEMPERATURE], v[WIND], v[CLOCK], h.status.to_f32(), (h.known.got % 65536).to_f32()
     ])
-    let lies = snowy(m.hour)
-    let copies = if land(known.kept) is .Some(l) { copies_version(m, l, known.kept.numbers.len()) } else { 0u32 }
-    let own = thing.kind.Versions { model: model_version(h, m, known.kept.numbers.len()), soft, drops, lamps, spots: lamps, words, copies, pictures: 1 }
-    thing.kind.Look { moves, surroundings: .Some(surroundings(m.hour, lies)), own, ..still }
+    let grown = land_version(known.kept)
+    let copies = if grown == 1 { 0u32 } else { grown }
+    let own = thing.kind.Versions { model: grown, soft, drops, lamps, spots: lamps, words, copies, pictures: 1, fittings: rim_version(h, m) }
+    thing.kind.Look { moves, surroundings: .Some(surroundings(m.hour, snowy(m.hour), coat_of(m, known.kept))), own, ..still }
 }
 
 // ---- the parts ----
@@ -304,7 +299,15 @@ fn bring(state: thing.kind.State, v: [f32], known: thing.kind.Known, part: thing
     let h = heard(known)
     let shown = moment(h, state)
     match part {
-        .Model => .Model(model(h, shown, known.kept))
+        .Model => .Model(model(known.kept))
+        .Fittings => {
+            if shown is .Some(m) {
+                let out = rim(h, m)
+                .Fittings(thing.kind.Model { vertices: std.mem.take(mut out.vertices), indices: std.mem.take(mut out.indices) })
+            } else {
+                .Nothing
+            }
+        }
         .Soft => .Soft(soft(shown, state.age, known.kept))
         .Drops => .Drops(drops(shown))
         .Lamps => .Lamps(lamps(shown, known.kept))
@@ -312,8 +315,8 @@ fn bring(state: thing.kind.State, v: [f32], known: thing.kind.Known, part: thing
         .Words => .Words(words(h, shown, state, v))
         .Pictures => .Pictures([weather.land.grain()].to_vec())
         .Copies => {
-            if land(known.kept) is .Some(l) && shown is .Some(m) {
-                .Copies(l.copies(cover_of(m)))
+            if land(known.kept) is .Some(l) {
+                .Copies(l.copies())
             } else {
                 .Nothing
             }
@@ -359,26 +362,24 @@ fn slab() -> weather.mesh.Mesh {
     out
 }
 
-fn model(h: Heard, shown: Option<Moment>, kept: thing.kind.Kept) -> thing.kind.Model {
-    let ground = land(kept)
-    let out = match (ground, shown) {
-        (.Some(l), .Some(m)) => l.model(cover_of(m))
-        (.Some(l), .None) => l.model(weather.land.Cover {})
-        _ => slab()
+fn model(kept: thing.kind.Kept) -> thing.kind.Model {
+    let coat: Vec<f32> = []
+    let out = if land(kept) is .Some(l) {
+        l.coats(mut coat)
+        l.model()
+    } else {
+        slab()
     }
-    let ground_of = out.count()
-    if shown is .Some(m) { out.add(rim(h, m)) }
-    // the grain lies on the land, its sides and its stand, seen from above; not on the ring or the water
+    // the grain lies on the land, its sides and its stand, seen from above; not on the water
     let skin: Vec<f32> = Vec.with_capacity(out.count() * 3)
     for i in 0..out.count() {
         let v = i * weather.mesh.VERTEX
-        let grained: f32 = if i < ground_of { 1.0 } else { 0.0 }
         skin.push((out.vertices[v] + 0.4 * out.vertices[v + 2]) / weather.land.GRAIN_SPAN)
         skin.push((out.vertices[v + 1] + 0.7 * out.vertices[v + 2]) / weather.land.GRAIN_SPAN)
-        skin.push(grained)
+        skin.push(1.0)
     }
     for i in out.water { skin[i.to_u64() * 3 + 2] = 0.0 }
-    thing.kind.Model { skin, vertices: std.mem.take(mut out.vertices), indices: std.mem.take(mut out.indices), water: std.mem.take(mut out.water), clear: weather.land.CLEAR }
+    thing.kind.Model { skin, coat, vertices: std.mem.take(mut out.vertices), indices: std.mem.take(mut out.indices), water: std.mem.take(mut out.water), clear: weather.land.CLEAR }
 }
 
 fn soft(shown: Option<Moment>, age: f32, kept: thing.kind.Kept) -> Vec<thing.kind.Soft> {
@@ -405,8 +406,8 @@ fn lamps(shown: Option<Moment>, kept: thing.kind.Kept) -> Vec<thing.kind.Lamp> {
     let seen = 0.45 + 0.55 * std.f32.clamp(l.strength * 1.4, 0.0, 1.0)
     let out: Vec<thing.kind.Lamp> = [thing.kind.Lamp { at: l.at, colour: ball, strength: seen, reach: 0.001, ball: BIGGER * l.ball, alone: true }]
     let dusk = std.f32.smoothstep(0.05, -0.09, m.hour.sun.height)
-    if dusk > 0.0 && land(kept) is .Some(ground) {
-        let v = ground.village()
+    if dusk > 0.0 && kept.numbers.len() > STAMP && weather.land.head_of(kept.numbers.view_of()[STAMP..kept.numbers.len()]) is .Some(ground) {
+        let v = ground.village
         out.push(thing.kind.Lamp { at: [v[0], v[1], v[2] + 0.045], colour: [1.0, 0.62, 0.28], strength: 1.2 * dusk, reach: 0.22, alone: true })
     }
     out

@@ -23,9 +23,9 @@ warm and low in the evening, the moon by night, sky and ground light by hour and
 windows and a village lamp after dusk. Single clouds shade it. Trees, bushes and houses are copies of eight shapes,
 each with its own size, height, turn and tint; lakes and sea are water. Over the land's triangles lies a small grain.
 
-A turn is the thing's matrix. The land is grown once (`Kind.keep`) and the model made again only when a step of
-the weather or the hour shows. That still costs the desk's main loop some 15 ms (p99); the slowest frames seen
-while playing took 47 ms (which change causes them is not measured). Not yet cut.
+A turn is the thing's matrix. The land is grown once (`Kind.keep`), and its model and copies are made once: snow,
+wet, frost, seasons and leaves are a few values the card puts on them (`thing.kind.Coat`, `paint.blood`). An hour
+step makes only the rim again (`Fittings`), about half a ms of the main loop.
 
 ## The files
 
@@ -36,7 +36,7 @@ while playing took 47 ms (which change causes them is not measured). Not yet cut
 | `read.blood`, `forecast.blood` | strict JSON in; whatever a server sends is read or refused |
 | `known.blood` | all that is known as plain values, written as one list of numbers and one short text |
 | `hour.blood`, `sky.blood`, `words.blood` | the weather of any moment, eased between the hours; sun, moon and phase; the words |
-| `heights.blood`, `land.blood`, `town.blood`, `paint.blood` | the land: shape, water, sides and base; roads and where houses and trees stand; the colours of a moment |
+| `heights.blood`, `land.blood`, `town.blood`, `paint.blood` | the land: shape, water, sides and base; roads and where houses and trees stand; what a moment makes of it |
 | `flora.blood`, `grain.blood`, `light.blood` | the shapes of trees and houses as copies; the ground's grain; the light and air of a moment |
 | `rim.blood`, `sunpath.blood` | the ring of 24 hours; the sun's way over the model and back from a ray to its hour |
 | `air.blood` | clouds, fog, rain and snow as lists |
@@ -63,8 +63,8 @@ How it is made:
 - **Height**: a range of `r` m stands `0.07 + 0.3 r / (r + 600)` half sizes tall, so flat country still has a
   shape and a mountain fits.
 - **The same place, the same land**: everything strewn comes from the place's coordinates.
-- **The moment** changes colours only (snow, wet, season), so a grown land is kept and painted again; the copies'
-  shapes are made again for snow, wet and leaves.
+- **The moment** is values on the card (snow, wet, ice, season, leaves), worked out from the hour; what each
+  vertex makes of them is made once with the model.
 
 ## What leaves the computer
 
@@ -83,7 +83,6 @@ Open-Meteo's geocoding. Without a place file `geo.omarchy.org` is asked, as Omar
 
     blood test weather               # in prototype/: no network
     blood/tools/sample.sh            # in prototype/: part "weather" drives it in a hidden window, no network
-    tools/pictures.sh [SCENE...]     # here: made-up weather over three lands, rendered by Blender in build/pictures
     blood build weather.check.main -o build/check --release
     build/check time testdata
     build/check files DIR testdata SCENE   # a made-up place as the cache would hold it (DIR: a test's own)

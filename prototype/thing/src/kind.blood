@@ -172,6 +172,23 @@ pub struct Look {
     own: Versions = Versions {}
 }
 
+/// How the surfaces of a model and of its copies are at a moment (snow, wet, seasons, wear): set without a new
+/// model or copies. What each vertex makes of it is its own (`Model.coat`).
+@derive(Copy, std.Eq)
+pub struct Coat {
+    /// How far each of the ways a vertex, or a copy's tint, can go over to something else has gone, 0 to 1.
+    /// Number 0 means none: it is not read.
+    shares: [f32; 8] = [0.0; 8]
+    /// What settles: its colour; how much has come down (times a vertex's reach); the level over which it lies
+    /// anyway (in the vertices' own measure); and how much of it lies on what of the copies faces up.
+    colour: [f32; 3] = [1.0, 1.0, 1.0]
+    amount: f32 = 0.0
+    line: f32 = 1000000.0
+    heaped: f32 = 0.0
+    /// How wet what is open to the air is, 0 to 1: darker and shinier; water is rougher.
+    wet: f32 = 0.0
+}
+
 /// The light a model stands in and its air, in the thing's own frame, colours linear. A level face open to all of
 /// the sky shows its colour times what falls on it: the sun's by how it faces the sun, plus the sky's. All of it
 /// then goes through one curve, so that bright places do not burn out. Lamps light such a model as any other.
@@ -192,15 +209,17 @@ pub struct Surroundings {
     haze: f32 = 0.0
     /// How strongly what glows glows (1: as made). 0 by day for windows that are lit at night.
     glow: f32 = 1.0
+    /// What the moment has made of its surfaces.
+    coat: Coat = Coat {}
 }
 
 /// A number for each part an app brings; 0: it has none. A number that differs from the last one seen: that part
 /// is asked for again (`Kind.bring`), and sent on to the card.
 @derive(Copy, std.Eq)
-pub struct Versions { model: u32 = 0, soft: u32 = 0, drops: u32 = 0, lamps: u32 = 0, spots: u32 = 0, words: u32 = 0, pictures: u32 = 0, copies: u32 = 0 }
+pub struct Versions { model: u32 = 0, soft: u32 = 0, drops: u32 = 0, lamps: u32 = 0, spots: u32 = 0, words: u32 = 0, pictures: u32 = 0, copies: u32 = 0, fittings: u32 = 0 }
 
 @derive(Copy, std.Eq)
-pub enum Part { Model, Soft, Drops, Lamps, Spots, Words, Pictures, Copies }
+pub enum Part { Model, Soft, Drops, Lamps, Spots, Words, Pictures, Copies, Fittings }
 
 /// A part as asked for. `Nothing`: the app has none.
 pub enum Brought {
@@ -213,6 +232,10 @@ pub enum Brought {
     Words(Vec<Word>)
     Pictures(Vec<Picture>)
     Copies(Vec<Copies>)
+    /// A second, small model for what changes often (a gauge's hand, a clock's face): drawn and lit like the
+    /// model and taken by the pointer, but what the desk works out once from the model's ground is of the model
+    /// alone, so it can be new at little cost. Its vertex colours only: no skin, coat or water.
+    Fittings(Model)
 }
 
 /// The numbers of one vertex of a model: place x y z (half sizes), normal x y z (of length 1), colour r g b
@@ -221,6 +244,8 @@ pub const VERTEX: u64 = 10
 /// The most a model may have.
 pub const MOST_VERTICES: u64 = 250000
 pub const MOST_INDICES: u64 = 750000
+pub const MOST_FITTING_VERTICES: u64 = 8000
+pub const MOST_FITTING_INDICES: u64 = 24000
 
 /// A body of the app's own: triangles. It is seen from both sides; which way round a triangle is given counts
 /// for nothing. `skin`: empty, or three numbers a vertex: its place u v in a picture (0 to 1, past it the picture
@@ -233,8 +258,17 @@ pub const MOST_INDICES: u64 = 750000
 /// lies under it, fainter and more of the vertex's colour the deeper it is, until at about `clear` half sizes a
 /// third is left. Its roughness is how large its small waves are (0: still); they move while the thing does. It
 /// throws no shadow, and without surroundings it is a face like any other. A copied shape's counts for nothing.
-pub struct Model { vertices: Vec<f32> = [], indices: Vec<u32> = [], skin: Vec<f32> = [], water: Vec<u32> = [], clear: f32 = 0.05 }
+/// Water gone more than half over to its first other colour (`coat`) is a face: frozen, say.
+///
+/// `coat`: empty, or `COAT` numbers a vertex: what the vertex makes of `Surroundings.coat` (a model without
+/// surroundings makes nothing of it). Numbers 0 to 3: another colour (linear) and the number of the share it is
+/// gone over to by; 4 to 7: a third one the same way, over the second; 8 to 11: an offset of its place (half
+/// sizes) and its share; 12 to 15: what settles on it: `reach` (times the amount), `offset`, `level` and `hold`.
+/// It lies where `amount * reach + offset` is over 0 (wholly at 0.25) or where `level` stands over the line
+/// (from -0.4 to 0.6), times `hold`; `hold` also says the vertex is open to the air (wet), 0: sheltered.
+pub struct Model { vertices: Vec<f32> = [], indices: Vec<u32> = [], skin: Vec<f32> = [], water: Vec<u32> = [], clear: f32 = 0.05, coat: Vec<f32> = [] }
 pub const SKIN: u64 = 3
+pub const COAT: u64 = 16
 
 /// A picture for a model's surface, `width` by `height`, rows from the top, 4 bytes a texel. `colour`: r g b (sRGB)
 /// and one byte that is not read. `surface`: empty, or how the surface lies there and how rough it is: the way its
@@ -259,9 +293,10 @@ pub fn lets_through(of: f32, through: f32) -> f32 {
 
 /// One copy of a shape: where the shape's own origin stands (half sizes), how far it is turned about the upright
 /// (radians, clockwise as seen from above), how large it is (1: as the shape), how much taller than that it is
-/// drawn (1: not), and what its colours are multiplied by.
+/// drawn (1: not), and what its colours are multiplied by. `by`: the number of the share (`Coat.shares`) by which
+/// its tint goes over to `other`, each in its own time: from `late` / 1.6 of the share to (`late` + 1) / 1.6.
 @derive(Copy)
-pub struct Place { at: [f32; 3], turn: f32 = 0.0, size: f32 = 1.0, stretch: f32 = 1.0, tint: [f32; 3] = [1.0, 1.0, 1.0] }
+pub struct Place { at: [f32; 3], turn: f32 = 0.0, size: f32 = 1.0, stretch: f32 = 1.0, tint: [f32; 3] = [1.0, 1.0, 1.0], other: [f32; 3] = [1.0, 1.0, 1.0], late: f32 = 0.0, by: u32 = 0 }
 
 /// A shape drawn many times: trees, houses, tufts. The shape is a `Model` round its origin, its foot at z 0, in
 /// half sizes as `size` 1 has it. `far`: a coarser one for where the copies are small on screen (empty: none).
