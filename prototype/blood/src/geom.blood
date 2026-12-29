@@ -53,14 +53,18 @@ pub fn level_in(m: [f32; 16]) -> bool { std.f32.abs(m[1]) < 0.0000001 && std.f32
 pub const EYE: f32 = 2500.0
 pub const EYE_BOARD: f32 = 9000.0
 
+/// How far the desk leans, degrees: windows and words cannot be read from lower. Inside a thing its app says.
+pub const LEAN_MOST: f32 = 50.0
+
 /// Where the view is, or goes: degrees the far edge is raised away, the zoom, how far the point of the plane
 /// seen at the window's middle is from that middle, degrees the plane is turned about that point (clockwise
-/// as seen), and how far the viewer is.
+/// as seen), and how far the viewer is. `high`: how far over that point of the plane the one seen there is: 0 on
+/// the desk; inside a thing its middle, which a view from nearly level could not else be about.
 @derive(Copy)
-pub struct View { tilt: f32, zoom: f32, pan_x: f32, pan_y: f32, turn: f32, eye: f32 }
+pub struct View { tilt: f32, zoom: f32, pan_x: f32, pan_y: f32, turn: f32, eye: f32, high: f32 = 0.0 }
 
 /// The view straight down, at one unit a pixel, not turned.
-pub const HOME: View = View { tilt: 0.0, zoom: 1.0, pan_x: 0.0, pan_y: 0.0, turn: 0.0, eye: EYE }
+pub const HOME: View = View { tilt: 0.0, zoom: 1.0, pan_x: 0.0, pan_y: 0.0, turn: 0.0, eye: EYE, high: 0.0 }
 
 /// The view now, and the movement it is on: eased, or at an even speed (`even`, for a key held). `beat`: when
 /// a held key last stepped with reduced motion, ns.
@@ -71,7 +75,7 @@ pub fn camera() -> Camera { Camera { at: HOME, from: HOME, to: HOME, t: 1.0, dur
 pub fn Camera.moving(c: Camera) -> bool { c.t < c.dur }
 /// Straight down at one unit a pixel and not turned, wherever it looks: level text is then a picture on the
 /// pixel grid.
-pub fn Camera.at_rest(c: Camera) -> bool { c.at.tilt == 0.0 && c.at.zoom == 1.0 && c.at.turn == 0.0 }
+pub fn Camera.at_rest(c: Camera) -> bool { c.at.tilt == 0.0 && c.at.zoom == 1.0 && c.at.turn == 0.0 && c.at.high == 0.0 }
 
 /// The same turn as `degrees`, in (-180, 180]: of a difference of two turns, the short way round.
 pub fn short(degrees: f32) -> f32 {
@@ -104,12 +108,12 @@ pub fn zoom_for(v: View) -> f32 {
 }
 
 /// Goes to `to` in `seconds`, or is there at once; the turn goes the short way. Tilt and zoom are kept in
-/// their ranges.
+/// their ranges, and the view is about the plane: the desk's way there.
 pub fn Camera.go(mut c: Camera, to: View, seconds: f32) {
     let zoom = zoom_for(to)
     let turn = c.at.turn + short(to.turn - c.at.turn)
     c.from = c.at
-    c.to = View { tilt: std.f32.clamp(to.tilt, -50.0, 50.0), zoom, turn, ..to }
+    c.to = View { tilt: std.f32.clamp(to.tilt, -LEAN_MOST, LEAN_MOST), zoom, turn, high: 0.0, ..to }
     c.t = 0.0
     c.dur = seconds
     c.even = false
@@ -152,6 +156,7 @@ pub fn Camera.step(mut c: Camera, dt: f32) {
         pan_y: c.from.pan_y + (c.to.pan_y - c.from.pan_y) * e
         turn: c.from.turn + (c.to.turn - c.from.turn) * e
         eye: c.to.eye
+        high: c.from.high + (c.to.high - c.from.high) * e
     }
 }
 
@@ -165,6 +170,14 @@ fn spin(p: [f32; 3], degrees: f32) -> [f32; 3] {
     let s = std.f32.sin(a)
     let c = std.f32.cos(a)
     [c * p[0] - s * p[1], s * p[0] + c * p[1], p[2]]
+}
+/// The view that shows what `v` shows `right` and `down` px the other way: moved in its own picture's plane,
+/// so that how far what is seen lies from the viewer stays. From straight down that is a pan; from nearly level,
+/// down is nearly all height. Never about a point under the ground.
+pub fn View.moved(v: View, right: f32, down: f32) -> View {
+    let a = tilted(v)
+    let by = into_plane(v, [right / v.zoom, a.1 * down / v.zoom, 0.0])
+    View { pan_x: v.pan_x + by[0], pan_y: v.pan_y + by[1], high: std.f32.max(v.high - a.0 * down / v.zoom, 0.0), ..v }
 }
 /// A direction that is fixed for the viewer (a light, the way to the eye, a way across the window), as it is
 /// in the world while the plane is turned.
@@ -209,7 +222,7 @@ pub fn view(w: f32, h: f32, v: View) -> [f32; 16] {
         m[i * 4 + 2] = r2
         m[i * 4 + 3] = ww[i]
     }
-    for r in 0..4u64 { m[12 + r] = m[12 + r] - m[r] * px - m[4 + r] * py }
+    for r in 0..4u64 { m[12 + r] = m[12 + r] - m[r] * px - m[4 + r] * py - m[8 + r] * v.high }
     m
 }
 
@@ -237,25 +250,26 @@ pub fn sheet_matrix(m: [f32; 16], f: Surface) -> [f32; 16] {
 pub fn eye_at(w: f32, h: f32, v: View) -> [f32; 3] {
     let a = tilted(v)
     let from = into_plane(v, [0.0, a.0 * v.eye / v.zoom, a.1 * v.eye / v.zoom])
-    [std.f32.floor(w * 0.5) + v.pan_x + from[0], std.f32.floor(h * 0.5) + v.pan_y + from[1], from[2]]
+    [std.f32.floor(w * 0.5) + v.pan_x + from[0], std.f32.floor(h * 0.5) + v.pan_y + from[1], from[2] + v.high]
+}
+
+/// The way of the ray from the viewer through a window position, in the world. It may meet no ground at all.
+pub fn ray(at_x: f32, at_y: f32, w: f32, h: f32, v: View) -> [f32; 3] {
+    let a = tilted(v)
+    let s = a.0
+    let c = a.1
+    let k = v.zoom
+    // from the viewer's frame back to the world's
+    let dx = at_x - std.f32.floor(w * 0.5)
+    let dy = at_y - std.f32.floor(h * 0.5)
+    into_plane(v, [dx / k, (c * dy - s * v.eye) / k, (-c * v.eye - s * dy) / k])
 }
 
 /// Where the ray from the viewer through a window position meets sheet `f` at height `z`: distance along the
 /// ray and (u, v).
 pub fn meet(f: Surface, z: f32, at_x: f32, at_y: f32, w: f32, h: f32, v: View) -> Option<(f32, f32, f32)> {
-    let a = tilted(v)
-    let s = a.0
-    let c = a.1
-    let k = v.zoom
-    let cx = std.f32.floor(w * 0.5)
-    let cy = std.f32.floor(h * 0.5)
-    // from the viewer's frame back to the world's
-    let dx = at_x - cx
-    let dy = at_y - cy
-    let eye = eye_at(w, h, v)
-    let ray = into_plane(v, [dx / k, (c * dy - s * v.eye) / k, (-c * v.eye - s * dy) / k])
-    let o = f.local(eye)
-    let d = turn(ray, -f.angle)
+    let o = f.local(eye_at(w, h, v))
+    let d = turn(ray(at_x, at_y, w, h, v), -f.angle)
     let t = (z - o[2]) / d[2]
     if t > 0.0 { .Some((t, o[0] + d[0] * t, o[1] + d[1] * t)) } else { .None }
 }
@@ -321,7 +335,7 @@ pub fn between(w: f32, h: f32, a: View, p: [f32; 2], b: View, q: [f32; 2], e: f3
 fn seen_from_middle(v: View, d: [f32; 2]) -> [f32; 3] {
     let a = tilted(v)
     let r = spin([d[0], d[1], 0.0], v.turn)
-    [v.zoom * r[0], v.zoom * a.1 * r[1], v.zoom * a.0 * r[1]]
+    [v.zoom * r[0], v.zoom * (a.1 * r[1] + a.0 * v.high), v.zoom * (a.0 * r[1] - a.1 * v.high)]
 }
 
 /// The matrix `m` for places measured from `x y`.

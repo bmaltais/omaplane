@@ -193,6 +193,11 @@ struct V {
     let m = f.tag.y >> 24u;
     let own = g.mats[m * 4u];
     let albedo = select(token(f.tag.y & 63u).rgb, own.rgb, own.w > 0.5);
-    let c = made(m, albedo, normalize(f.n), p, f.tag.x, s, max(fw.x, fw.y));
+    var c = made(m, albedo, normalize(f.n), p, f.tag.x, s, max(fw.x, fw.y));
+    // inside a thing the ground ends as in a photographer's studio: far off it is the canvas's own colour, which
+    // is also what is behind it, so that no edge and no horizon shows
+    if f.tag.x == 0u && g.backdrop.w > 0.0 {
+        c = mix(c, token(f.tag.y & 63u).rgb, smoothstep(g.backdrop.z, g.backdrop.w, distance(p.xy, g.backdrop.xy)));
+    }
     return vec4f(c + dither(f.clip.xy), alpha);
 }
