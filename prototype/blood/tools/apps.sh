@@ -140,7 +140,7 @@ part_term() {
   # seen from far all of it is the handle: dragged by its middle it moves by as much of the plane as that is
   # (twelve steps out: 0.319), and a click goes to it
   local ox oy
-  press oooooooooooo
+  press llllllllllll
   ox=$(of slab.1 1) oy=$(of slab.1 2)
   read -r x y <<<"$(seen 1 $((w / 2)) $((h / 2)))"
   drag "$x" "$y" $((x + 10)) $((y + 40))
