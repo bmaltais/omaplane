@@ -8,8 +8,10 @@ struct Puff { at: vec4f, radii: vec4f, colour: vec4f } // at.w: density
 struct Fall { lo: vec4f, hi: vec4f, way: vec4f, colour: vec4f } // w: how many, the streak's length, the width
 struct Glyph { at: vec4f, right: vec4f, up: vec4f, box: vec4f, band: vec4f, colour: vec4f } // at.w: bands; right.w: where they start
 // what a model may have beside a plain one (rich.wgsl; brought_send.blood packs it). pics: how many pictures the
-// card holds, and whether with their surfaces
-struct Rich { pics: vec4f, spare: array<vec4f, 15> }
+// card holds, whether with their surfaces, and a bit for each that multiplies the vertex colour. cast_x cast_y cast_z: the rows that take an own place into what
+// the model's sun sees. sunway: the way to that sun (own), and which light it is: -1 none, 0 the desk's daylight,
+// 1 and 2 the model's own lamps (copies.wgsl)
+struct Rich { pics: vec4f, cast_x: vec4f, cast_y: vec4f, cast_z: vec4f, sunway: vec4f, spare: array<vec4f, 11> }
 // brought_send.blood packs it. r0 r1 r2: the rows that take a world way into the thing's own. mid: its middle,
 // half its size. light: the desk's daylight on it, its clock, how many soft bodies. key: the brighter of that
 // daylight and its strongest lamp, a place (w 1) or a way of the world (w 0); key_colour.w: how many balls.
@@ -149,8 +151,9 @@ fn past_others(q: vec3f, l: vec3f, mine: u32) -> f32 {
     return seen;
 }
 // a point of a model as it is lit: where it is, the way its face points (own, towards the side that is seen),
-// its colour, how rough and glowing, what its soft bodies leave of the lights, and whose it is
-struct Point { s: u32, mine: u32, world: vec3f, own: vec3f, own_n: vec3f, albedo: vec3f, rough: f32, glow: f32, shade: vec2f }
+// its colour, how rough and glowing, what its soft bodies leave of the lights, and whose it is. sunlit: which
+// light its sun's picture is of (`Rich.sunway`; -1: none) and how much of it comes here
+struct Point { s: u32, mine: u32, world: vec3f, own: vec3f, own_n: vec3f, albedo: vec3f, rough: f32, glow: f32, shade: vec2f, sunlit: vec2f }
 // seen from both sides: the normal is taken to the face that is seen
 fn seen_normal(s: u32, own: vec3f, normal: vec3f) -> vec3f {
     var face = cross(dpdx(own), dpdy(own));
@@ -175,7 +178,9 @@ fn desk_lit(p: Point) -> vec3f {
     // the desk's daylight, past the model's own ground, its soft bodies and the other objects
     var open = OPEN;
     if day > 0.0 {
-        open.sun = sun_through(q, mine) * over_ground(s, off, turned_in(s, normalize(vec3f(sun.head.zw, 1.0))), 100.0) * p.shade.x;
+        var own_shade = p.sunlit.y;
+        if p.sunlit.x != 0.0 { own_shade = over_ground(s, off, turned_in(s, normalize(vec3f(sun.head.zw, 1.0))), 100.0); }
+        open.sun = sun_through(q, mine) * own_shade * p.shade.x;
         open.sky = sky_seen(q, mine);
     }
     var c = albedo * light(n, open) / light(vec3f(0.0, 0.0, 1.0), OPEN) * day;
@@ -204,7 +209,11 @@ fn desk_lit(p: Point) -> vec3f {
         let x = d / at.w;
         let left = 1.0 - x * x;
         var k = colour.w * left * left / (1.0 + 5.0 * x * x);
-        k *= over_ground(s, off, turned_in(s, dir), d / half - 0.05) * p.shade.y;
+        if p.sunlit.x > 0.0 && i == desks + i32(p.sunlit.x) - 1 {
+            k *= p.sunlit.y * p.shade.y;
+        } else {
+            k *= over_ground(s, off, turned_in(s, dir), d / half - 0.05) * p.shade.y;
+        }
         // a lamp of the model's own is not behind anything of the desk's
         if i < desks { k *= past_others(q, at.xyz, mine); }
         shone += colour.rgb * k * facing;
@@ -222,7 +231,7 @@ fn desk_lit(p: Point) -> vec3f {
     let s = slot_of(f.id);
     let mine = (64u + body_of(f.id)) << GROUP;
     let own_n = seen_normal(s, f.own, f.normal);
-    let c = desk_lit(Point(s, mine, f.world, f.own, own_n, f.colour, f.stuff.x, f.stuff.y, f.shade));
+    let c = desk_lit(Point(s, mine, f.world, f.own, own_n, f.colour, f.stuff.x, f.stuff.y, f.shade, vec2f(-1.0, 1.0)));
     return vec4f(srgb(saturate(c)) + dither(f.clip.xy), 1.0);
 }
 // into its own tile of the sun's picture, as the mesh is (cast.wgsl)

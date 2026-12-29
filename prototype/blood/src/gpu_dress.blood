@@ -24,7 +24,8 @@ fn levels_of(w: u32, h: u32) -> u32 {
     n
 }
 
-/// The bindings every place's set has: two stacks of pictures and the sampler they are read with.
+/// The bindings every place's set has: two stacks of pictures and the sampler they are read with, and what the
+/// model's sun sees with the sampler that compares against it.
 fn Card.dress_layout(c: Card, mut m: Models) needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
     reset(c.pad)
     // sampled images (2) and a sampler (0), for the fragment stage (16)
@@ -32,10 +33,12 @@ fn Card.dress_layout(c: Card, mut m: Models) needs { Vk, Mem, std.sys.Stdio, std
         SetLayoutBinding { binding: 0, descriptorType: 2, descriptorCount: 1, stageFlags: 16, pImmutableSamplers: 0 }
         SetLayoutBinding { binding: 1, descriptorType: 2, descriptorCount: 1, stageFlags: 16, pImmutableSamplers: 0 }
         SetLayoutBinding { binding: 2, descriptorType: 0, descriptorCount: 1, stageFlags: 16, pImmutableSamplers: 0 }
+        SetLayoutBinding { binding: 3, descriptorType: 2, descriptorCount: 1, stageFlags: 16, pImmutableSamplers: 0 }
+        SetLayoutBinding { binding: 4, descriptorType: 0, descriptorCount: 1, stageFlags: 16, pImmutableSamplers: 0 }
     ])
-    let info = keep(c.pad, SetLayoutCreateInfo { sType: 32, pNext: 0, flags: 0, bindingCount: 3, pBindings: entries })
+    let info = keep(c.pad, SetLayoutCreateInfo { sType: 32, pNext: 0, flags: 0, bindingCount: 5, pBindings: entries })
     if !c.made(Vk.create_set_layout(c.device, info, 0, mut m.dress_layout), "vkCreateDescriptorSetLayout") { return }
-    let sizes = keep(c.pad, [DescriptorPoolSize { r#type: 2, descriptorCount: 16 }, DescriptorPoolSize { r#type: 0, descriptorCount: 8 }])
+    let sizes = keep(c.pad, [DescriptorPoolSize { r#type: 2, descriptorCount: 24 }, DescriptorPoolSize { r#type: 0, descriptorCount: 16 }])
     let pool = keep(c.pad, DescriptorPoolCreateInfo { sType: 33, pNext: 0, flags: 0, maxSets: 8, poolSizeCount: 2, pPoolSizes: sizes })
     if !c.made(c.vk_pool(pool, mut m.dress_pool), "vkCreateDescriptorPool") { return }
     let repeat = keep(c.pad, SamplerCreateInfo {
@@ -44,6 +47,16 @@ fn Card.dress_layout(c: Card, mut m: Models) needs { Vk, Mem, std.sys.Stdio, std
         borderColor: 0, unnormalizedCoordinates: 0
     })
     if !c.made(Vk.create_sampler(c.device, repeat, 0, mut m.repeat), "vkCreateSampler") { return }
+    // nothing beyond the edges, and lit where the point is as near the sun as what it saw, or nearer (6)
+    let compare = keep(c.pad, SamplerCreateInfo {
+        sType: 31, pNext: 0, flags: 0, magFilter: 1, minFilter: 1, mipmapMode: 0, addressModeU: 2, addressModeV: 2, addressModeW: 2
+        mipLodBias: 0.0, anisotropyEnable: 0, maxAnisotropy: 1.0, compareEnable: 1, compareOp: 6, minLod: 0.0, maxLod: 0.0
+        borderColor: 0, unnormalizedCoordinates: 0
+    })
+    if !c.made(Vk.create_sampler(c.device, compare, 0, mut m.compare), "vkCreateSampler") { return }
+    let bare = c.depth_picture(1)
+    if bare is .None { return }
+    m.bare = bare ?? m.bare
     let blank = c.layers(SRGB8, 1, 1, 1, 1)
     if blank is .None { return }
     m.blank = blank ?? Picture { image: 0, memory: 0, view: 0 }
@@ -68,31 +81,36 @@ fn Card.layers(c: Card, format: u32, w: u32, h: u32, levels: u32, layers: u32) -
 fn Card.write_dress(c: Card, m: Models, i: u64) needs { Vk, Mem, std.Unsafe } {
     let d = m.dress[i]
     let blank = m.blank.view
-    let views: [u64; 2] = [if d.colour.view != 0 { d.colour.view } else { blank }, if d.lies.view != 0 { d.lies.view } else { blank }]
-    for n in 0..2u64 {
+    let shade = if m.shades[i].view != 0 { m.shades[i].view } else { m.bare.view }
+    let views: [u64; 3] = [if d.colour.view != 0 { d.colour.view } else { blank }, if d.lies.view != 0 { d.lies.view } else { blank }, shade]
+    for n in 0..3u64 {
         reset(c.pad)
         let info = keep(c.pad, DescriptorImageInfo { sampler: 0, imageView: views[n], imageLayout: GENERAL })
         let write = keep(c.pad, WriteDescriptorSet {
-            sType: 35, pNext: 0, dstSet: d.set, dstBinding: n.to_u32(), dstArrayElement: 0, descriptorCount: 1, descriptorType: 2
+            sType: 35, pNext: 0, dstSet: d.set, dstBinding: if n == 2 { 3 } else { n.to_u32() }, dstArrayElement: 0, descriptorCount: 1, descriptorType: 2
             pImageInfo: info, pBufferInfo: 0, pTexelBufferView: 0
         })
         Vk.update_sets(c.device, 1, write, 0, 0)
     }
-    reset(c.pad)
-    let info = keep(c.pad, DescriptorImageInfo { sampler: m.repeat, imageView: 0, imageLayout: 0 })
-    let write = keep(c.pad, WriteDescriptorSet {
-        sType: 35, pNext: 0, dstSet: d.set, dstBinding: 2, dstArrayElement: 0, descriptorCount: 1, descriptorType: 0
-        pImageInfo: info, pBufferInfo: 0, pTexelBufferView: 0
-    })
-    Vk.update_sets(c.device, 1, write, 0, 0)
+    let samplers: [u64; 2] = [m.repeat, m.compare]
+    for n in 0..2u64 {
+        reset(c.pad)
+        let info = keep(c.pad, DescriptorImageInfo { sampler: samplers[n], imageView: 0, imageLayout: 0 })
+        let write = keep(c.pad, WriteDescriptorSet {
+            sType: 35, pNext: 0, dstSet: d.set, dstBinding: if n == 0 { 2 } else { 4 }, dstArrayElement: 0, descriptorCount: 1, descriptorType: 0
+            pImageInfo: info, pBufferInfo: 0, pTexelBufferView: 0
+        })
+        Vk.update_sets(c.device, 1, write, 0, 0)
+    }
 }
 
-/// The blank picture's one layout, before anything reads it.
-fn Card.ready_blank(mut c: Card, image: u64) needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
+/// The blank pictures' one layout, before anything reads them.
+fn Card.ready_blank(mut c: Card, image: u64, depth: u64) needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
     c.idle()
     reset(c.pad)
     c.start()
     c.turn(image, COLOUR, UNDEFINED, GENERAL)
+    c.turn(depth, DEPTH, UNDEFINED, GENERAL)
     let _ = c.submit(0, 0)
     c.idle()
 }
@@ -185,7 +203,9 @@ fn Card.destroy_dresses(c: Card, m: Models) needs { Vk } {
         c.drop_picture(d.lies)
     }
     c.drop_picture(m.blank)
+    c.drop_picture(m.bare)
     if m.repeat != 0 { Vk.destroy_sampler(c.device, m.repeat, 0) }
+    if m.compare != 0 { Vk.destroy_sampler(c.device, m.compare, 0) }
     if m.dress_pool != 0 { Vk.destroy_descriptor_pool(c.device, m.dress_pool, 0) }
     if m.dress_layout != 0 { Vk.destroy_set_layout(c.device, m.dress_layout, 0) }
 }
