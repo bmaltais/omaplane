@@ -232,8 +232,8 @@ what was done since; `Ctrl+Z` takes things back in order, and takes back a `Back
 **Sharp at any zoom.** Once the view has rested for 0.15 s, each app in view is asked to draw as many pixels to a
 unit of its own as the screen shows of it, and keeps its size: by `wp_fractional_scale_v1` where the app speaks
 it, else by the whole scale above (`preferred_buffer_scale`, or the screen's scale). Seen straight and not turned
-that is exactly the zoom, and the picture lies texel for pixel; leaning or turned it is one of 1, 1.25, 1.5, 2,
-2.5, 3 and 4. Never under 1; at most 4, and 4096 x 4096 pixels a picture; out of view an app goes back to 1. Until
+that is what is seen (the zoom, a little more for a raised window), and the picture lies texel for pixel once it
+rests; while it is moved it may be a little soft. Leaning or turned it is one of 1, 1.25, 1.5, 2, 2.5, 3 and 4. Never under 1; at most 4, and 4096 x 4096 pixels a picture; out of view an app goes back to 1. Until
 the new picture comes the old one is stretched. From then on an app is held at its size, as after a resize, and
 does not resize itself. A terminal keeps its window but may gain or lose a few columns or rows, since its cells are
 whole pixels of the new size. A film is asked like any app.

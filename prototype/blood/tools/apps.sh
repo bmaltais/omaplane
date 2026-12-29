@@ -146,8 +146,13 @@ part_term() {
   [ "$(of slab.1 1),$(of slab.1 2)" = "$((ox + 30)),$((oy + 120))" ] || fail "moved: $(place slab.1), from $ox,$oy"
   read -r x y <<<"$(seen 1 $((w + 8)) $((h + 8)))"
   drag "$x" "$y" $((x + 40)) $((y + 30))
-  until_ "resized" "size=$((w + 40))x$((h + 30))"
   settle
+  # it has come to overlap the console and is raised: seen larger, its corner is where the pointer let go
+  local nw nh
+  nw=$(of slab.1 3) nh=$(of slab.1 4)
+  ((nw > w && nh > h)) || fail "not resized: $(place slab.1), was ${w}x$h"
+  read -r gx gy <<<"$(seen 1 $((nw + 8)) $((nh + 8)))"
+  ((gx - x >= 38 && gx - x <= 42 && gy - y >= 28 && gy - y <= 32)) || fail "corner taken at $x,$y, let go 40,30 on, is at $gx,$gy"
   rests "a terminal"
   read -r x y <<<"$(seen 1 100 100)"
   click "$x" "$y"
