@@ -75,6 +75,7 @@ fn lamps_at(q: vec3f, n: vec3f, own: vec3f) -> Shone {
     let v = g.eye.xyz;
     let a = max(g.mat.x * g.mat.x, 0.03);
     let count = min(i32(room.n.x), 4);
+    var open = 0.0;
     for (var i = 0; i < count; i++) {
         let l = room.lamps[i];
         let to = l.at.xyz - q;
@@ -88,6 +89,7 @@ fn lamps_at(q: vec3f, n: vec3f, own: vec3f) -> Shone {
         let x = d / l.at.w;
         let left = 1.0 - x * x;
         var k = l.colour.w * left * left / (1.0 + 5.0 * x * x);
+        open += k * facing;
         let casters = min(i32(room.n.y), 16);
         var seen = 1.0;
         for (var c = 0; c < casters; c++) { seen *= 1.0 - hidden(room.casters[c], q, l.at.xyz); }
@@ -96,6 +98,7 @@ fn lamps_at(q: vec3f, n: vec3f, own: vec3f) -> Shone {
         out.much += k * facing;
         out.glint += l.colour.rgb * k * ggx(n, v, dir, a);
     }
+    seen_lamps = vec2f(out.much, select(1.0, out.much / open, open > 1e-4));
     return out;
 }
 // A face of linear colour `c` and albedo `a` with the lamps' light on it. At night light adds; by day, when a

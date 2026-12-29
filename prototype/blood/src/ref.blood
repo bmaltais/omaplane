@@ -1,0 +1,374 @@
+/// What the Blender check (tools/blender) reads, offscreen: `--scene FILE` writes the plane as it is drawn (every
+/// object's triangles by name, the things, lamps, camera and the card's own numbers) with the pictures to hold
+/// Cycles' against. Nothing here knows what an object is. The view is from very far (FLAT_EYE), so that the
+/// pictures are orthographic and match a Blender camera pixel for pixel.
+namespace desk.app
+
+/// A window with no app behind it (`--window 'W H'`) has a number past any the host gives.
+const STAND_IN: u32 = 1000000000
+/// The eye's distance, px: the perspective left is under half a pixel.
+const FLAT_EYE: f32 = 100000.0
+/// A film's frame, s, and how far the hand goes in one, px.
+const FILM_FRAME: f32 = 1.0 / 60.0
+const HAND_STEP: f32 = 16.0
+
+/// One object's triangles: its group (sun.blood), places in the world, three corners per triangle and the tag of
+/// each (colour, sheet, cut, material: mesh.blood).
+struct Solid { group: u32, v: Vec<f32>, t: Vec<u32>, k: Vec<u32> }
+
+/// The mesh by object: the group each triangle's number names, its corners in the world.
+pub fn solids(verts: Vec<desk.mesh.Vertex>, index: Vec<u32>, sheets: [desk.geom.Surface]) -> Vec<Solid> {
+    let out: Vec<Solid> = []
+    // where each vertex went: which solid, and its number there
+    let at: Vec<u32> = Vec.filled(verts.len(), 0u32)
+    let done: Vec<bool> = Vec.filled(verts.len(), false)
+    for i in 0..index.len() / 3 {
+        let tag = verts[index[3 * i].to_u64()].tag
+        let group = verts[index[3 * i].to_u64()].obj >> desk.scene.GROUP_SHIFT
+        let s: u64 = 0
+        while s < out.len() && out[s].group != group { s += 1 }
+        if s == out.len() { out.push(Solid { group, v: [], t: [], k: [] }) }
+        for c in 0..3u64 {
+            let n = index[3 * i + c].to_u64()
+            if !done[n] {
+                done[n] = true
+                at[n] = (out[s].v.len() / 3).to_u32()
+                let w = sheets[((verts[n].tag >> 8) & 255).to_u64()].world(verts[n].pos)
+                for x in w { out[s].v.push(x) }
+            }
+            out[s].t.push(at[n])
+        }
+        out[s].k.push(tag)
+    }
+    out
+}
+
+/// How far `now` is `was` moved as a whole; none when it is more than that.
+pub fn moved_by(was: Solid, now: Solid) -> Option<[f32; 3]> {
+    if was.v.len() != now.v.len() || was.t != now.t || was.k != now.k || was.v.is_empty() { return .None }
+    let by: [f32; 3] = [now.v[0] - was.v[0], now.v[1] - was.v[1], now.v[2] - was.v[2]]
+    for i in 0..now.v.len() {
+        if std.f32.abs(now.v[i] - was.v[i] - by[i % 3]) > 0.02 { return .None }
+    }
+    .Some(by)
+}
+
+fn list(mut out: str, v: [f32]) {
+    out.push("[")
+    for i in 0..v.len() {
+        if i > 0 { out.push(",") }
+        out.push("${v[i]}")
+    }
+    out.push("]")
+}
+
+fn counts(mut out: str, v: [u32]) {
+    out.push("[")
+    for i in 0..v.len() {
+        if i > 0 { out.push(",") }
+        out.push("${v[i]}")
+    }
+    out.push("]")
+}
+
+fn flag(b: bool) -> str { if b { "true" } else { "false" } }
+
+/// The name of the object that carries `group`; the ground's is "canvas".
+fn Page.group_name(p: Page, group: u32) -> str {
+    if group == 0 { return "canvas" }
+    if p.scene.place is .Some(place) && place.obj >> desk.scene.GROUP_SHIFT == group { return "console" }
+    for i in 0..p.scene.on_group.len() {
+        if p.scene.on_group[i] >> desk.scene.GROUP_SHIFT == group && i < p.plane.slabs.len() { return slab_name(p.plane.slabs[i].id) }
+    }
+    "group.$group"
+}
+
+/// What is known of object `id` besides its triangles.
+fn Page.say_object(p: Page, mut out: str, id: u32) {
+    if object_index(p.plane.objects, id).is_none() { return }
+    let o = p.plane.object(id)
+    let held = p.v.hands.hold is .Move { win, .. } && win == id
+    let r = o.drawn()
+    out.push(",\"z\":${o.z},\"floats\":${flag(o.floats)},\"lifted\":${flag(o.lifted)},\"held\":${flag(held)},\"stands\":${flag(o.stands)},\"used\":${o.used},\"rect\":")
+    list(mut out, [r.x, r.y, r.w, r.h])
+}
+
+/// One frame: the objects (against `was`, the frame before: only what changed), the things, and where the faces
+/// are cut (the holes of common.wgsl's elements, in their sheet's frame).
+fn Page.say_frame(p: Page, mut out: str, step: str, mut was: Vec<Solid>) {
+    let sheets: Vec<desk.geom.Surface> = []
+    for s in p.scene.sheets { sheets.push(s.surface) }
+    let now = solids(p.scene.mesh.verts, p.scene.mesh.index, sheets)
+    out.push("{\"step\":\"$step\",\"objects\":[")
+    for i in 0..now.len() {
+        if i > 0 { out.push(",") }
+        let group = now[i].group
+        let name = p.group_name(group)
+        out.push("{\"name\":\"$name\",\"group\":$group")
+        p.say_object(mut out, p.plane.named(name) ?? 0)
+        let k: u64 = 0
+        while k < was.len() && was[k].group != group { k += 1 }
+        let by: Option<[f32; 3]> = if k < was.len() { moved_by(was[k], now[i]) } else { .None }
+        match by {
+            .Some(d) => {
+                out.push(",\"move\":")
+                list(mut out, d)
+            }
+            .None => {
+                out.push(",\"v\":")
+                list(mut out, now[i].v)
+                out.push(",\"t\":")
+                counts(mut out, now[i].t)
+                out.push(",\"k\":")
+                counts(mut out, now[i].k)
+            }
+        }
+        out.push("}")
+    }
+    out.push("],\"things\":[")
+    for i in 0..p.plane.things.len() {
+        if i > 0 { out.push(",") }
+        let t = p.plane.things[i]
+        let o = p.plane.object(t.id)
+        out.push("{\"name\":\"${thing_name(t.id)}\",\"at\":")
+        list(mut out, [o.at[0], o.at[1], p.thing_height(t)])
+        out.push(",\"half\":${o.half},\"support\":${p.support(t)},\"rows\":")
+        list(mut out, t.rows())
+        out.push(",\"from\":${t.from},\"to\":${t.to},\"morph\":${t.morph},\"colour\":")
+        list(mut out, desk.colour.light_of(p.thing_colour(t)))
+        out.push(",\"glow\":${p.settings.habit.cube_brightness / 100.0}")
+        p.say_object(mut out, t.id)
+        out.push("}")
+    }
+    out.push("],\"holes\":[")
+    let first = true
+    for s in p.scene.sheets {
+        for e in s.elems {
+            if e.id[0] == 5 || e.rz[3] < -1000.0 { continue }
+            let level = e.id[3].to_i64()
+            if level >= 2147483648 { level -= 4294967296 }
+            if !first { out.push(",") }
+            first = false
+            let f = s.surface
+            list(mut out, [f.origin[0], f.origin[1], f.origin[2], f.angle, e.rect[0], e.rect[1], e.rect[2], e.rect[3], e.rz[0], e.rz[3], level.to_f32() / 16.0])
+        }
+    }
+    out.push("]}")
+    was = move now
+}
+
+/// The scene's head and first frame: camera, the card's numbers, lamps, app pictures.
+fn Page.say_scene(p: Page, mut was: Vec<Solid>) -> str {
+    let v = p.v.camera.at
+    let a = v.tilt * std.f32.PI / 180.0
+    let s = std.f32.sin(a)
+    let c = std.f32.cos(a)
+    let out: str = "{\"view\":{\"w\":${p.v.w},\"h\":${p.v.h},\"zoom\":${v.zoom},\"centre\":"
+    list(mut out, [(p.v.w / 2).to_f32() + v.pan_x, (p.v.h / 2).to_f32() + v.pan_y, 0.0])
+    out.push(",\"right\":")
+    list(mut out, desk.geom.into_plane(v, [1.0, 0.0, 0.0]))
+    out.push(",\"down\":")
+    list(mut out, desk.geom.into_plane(v, [0.0, c, -s]))
+    out.push(",\"back\":")
+    list(mut out, desk.geom.into_plane(v, [0.0, s, c]))
+    out.push("},\"globals\":")
+    list(mut out, p.globals.view_of())
+    out.push(",\"glow\":${p.surface.glow},\"lamps\":[")
+    let lamps = p.lamps()
+    for i in 0..lamps.len() {
+        if i > 0 { out.push(",") }
+        let l = lamps[i]
+        list(mut out, [l.at[0], l.at[1], l.at[2], l.reach, l.colour[0], l.colour[1], l.colour[2], l.strength])
+    }
+    out.push("],\"pictures\":[")
+    let first = true
+    let picture = stand_colour(p.night)
+    for slab in p.plane.slabs {
+        if slab.win < STAND_IN { continue }
+        let o = p.plane.object(slab.id)
+        if !first { out.push(",") }
+        first = false
+        out.push("{\"name\":\"${slab_name(slab.id)}\",\"rect\":")
+        list(mut out, [o.at[0] + o.off[0], o.at[1] + o.off[1], slab.w.to_f32(), slab.h.to_f32()])
+        out.push(",\"z\":${o.z},\"colour\":")
+        list(mut out, [picture[0].to_f32() / 255.0, picture[1].to_f32() / 255.0, picture[2].to_f32() / 255.0])
+        out.push("}")
+    }
+    out.push("],\"frames\":[")
+    p.say_frame(mut out, "rest", mut was)
+    out
+}
+
+/// Whether there are pictures of apps to draw.
+fn Plane.pictured(pl: Plane) -> bool {
+    if pl.apps.is_some() { return true }
+    for s in pl.slabs { if s.win >= STAND_IN { return true } }
+    false
+}
+
+/// A stand-in's picture, r g b: a plain page.
+fn stand_colour(night: bool) -> [u8; 3] { if night { [42u8, 46, 54] } else { [216u8, 219, 224] } }
+
+/// A window of `W H` with no app behind it, in the free place nearest to the view's middle.
+fn Page.stand_in(mut p: Page, size: str) -> bool {
+    let words = std.text.split(size, " ")
+    if words.len() != 2 { return false }
+    let w = std.num.parse_u64_radix(words[0], 10) catch { std.Malformed { .. } | std.Overflow => { 0 } }
+    let h = std.num.parse_u64_radix(words[1], 10) catch { std.Malformed { .. } | std.Overflow => { 0 } }
+    if w == 0 || w > 4096 || h == 0 || h > 4096 { return false }
+    let i = p.plane.add_slab(STAND_IN, w.to_i64(), h.to_i64(), p.middle(), p.aspect())
+    p.plane.slabs[i].win = STAND_IN + p.plane.slabs[i].id
+    p.plane.slabs[i].title = "Window"
+    p.plane.slabs[i].name = "Window"
+    p.slabs_moved()
+    true
+}
+
+/// Puts the stand-ins' pictures on the card.
+fn Page.stand_pictures(mut p: Page, g: u64) needs { desk.ffi.Shows } {
+    let c = stand_colour(p.night)
+    for i in 0..p.plane.slabs.len() {
+        let s = p.plane.slabs[i]
+        if s.win < STAND_IN { continue }
+        let w = s.w.to_u64().to_u32()
+        let h = s.h.to_u64().to_u32()
+        let px: Vec<u8> = []
+        for _ in 0..s.w.to_u64() * s.h.to_u64() {
+            px.push(c[2])
+            px.push(c[1])
+            px.push(c[0])
+            px.push(255u8)
+        }
+        let key: u64 = (1u64 << 40) + s.id.to_u64()
+        let _ = desk.ffi.Shows.picture(g, key, w, h, px, 0, 0, w, h)
+        p.plane.slabs[i].layers = [Layer { surface: key, x: 0, y: 0, w: s.w, h: s.h, popup: false, pw: w, ph: h, src: [0.0, 0.0, w.to_f32(), h.to_f32()] }]
+    }
+    p.apps_old = true
+}
+
+/// Lets what rises, lands or trades places get there at once.
+fn Page.stand_still(mut p: Page, g: u64) needs { desk.ffi.Things, desk.ffi.Front, desk.ffi.Gpu, desk.ffi.Shows, desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, std.Unsafe } {
+    for _ in 0..2 {
+        p.send(g)
+        p.float_step(10.0)
+    }
+    p.send(g)
+}
+
+fn Page.picture(mut p: Page, g: u64, path: str) needs { desk.ffi.Gpu, std.sys.Fs } fails { std.sys.IoError, image.Error } {
+    let c = desk.colour.theme(p.night).canvas
+    let _ = desk.ffi.Gpu.draw(g, c[0], c[1], c[2])
+    let rgba: Vec<u8> = Vec.filled(p.v.w.to_u64() * p.v.h.to_u64() * 4, 0u8)
+    desk.ffi.Gpu.read(g, mut rgba)
+    std.sys.Fs.write(path, image.png.encode(image.Image { w: p.v.w, h: p.v.h, pixels: rgba })?)?
+}
+
+/// Records a frame after the step it shows has moved on by one.
+fn Page.film_frame(mut p: Page, mut out: str, step: str, mut was: Vec<Solid>) needs { desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, std.Unsafe } {
+    p.float_step(FILM_FRAME)
+    let _ = p.build()
+    out.push(",")
+    p.say_frame(mut out, step, mut was)
+}
+
+/// One step of a film, each frame of it written: `drag NAME X Y` takes an object by the hand to where `app.move`
+/// would put it and lets go; `use NAME` gives an app the keys, as a click does. False when it cannot.
+fn Page.film_step(mut p: Page, mut out: str, step: str, mut was: Vec<Solid>) -> bool needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc, desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, std.Unsafe } {
+    let words = std.text.split(step, " ")
+    if words.len() < 2 { return false }
+    let id = p.plane.named(words[1]) ?? 0
+    if id == 0 { return false }
+    if words[0] == "drag" && words.len() == 4 {
+        let x = std.num.parse_f32(words[2]) catch { std.Malformed { .. } => { return false } }
+        let y = std.num.parse_f32(words[3]) catch { std.Malformed { .. } => { return false } }
+        let o = p.plane.object(id)
+        let by: [f32; 2] = [x - o.mark[0] - o.at[0], y - o.mark[1] - o.at[1]]
+        // taken where it is, so that the hand's point is its place
+        p.take(id, o.at, 0.0)
+        let n = std.num.max(std.f32.ceil(std.f32.hypot(by[0], by[1]) / HAND_STEP).to_u64(), 1)
+        let hand: (f32, f32) = (0.0, 0.0)
+        for k in 1..=n {
+            let t = k.to_f32() / n.to_f32()
+            let to: [f32; 2] = [o.at[0] + by[0] * t, o.at[1] + by[1] * t]
+            // the window point over which the place is: a stander is held in the air
+            let z = if o.stands { p.scene.canvas.z + p.support_at(p.plane.objects, to[0], to[1], o.half) + o.hover + o.half } else { 0.0 }
+            hand = desk.geom.project([to[0], to[1], z], p.v.w.to_f32(), p.v.h.to_f32(), p.v.camera.at)
+            p.drag_held(hand.0, hand.1)
+            p.film_frame(mut out, step, mut was)
+        }
+        let _ = p.app_release(hand.0, hand.1, desk.ffi.LEFT_BUTTON)
+    } else if words[0] == "use" {
+        p.give_keys(id)
+    } else {
+        return false
+    }
+    // it lands, or the two trade places
+    for _ in 0..90 {
+        p.film_frame(mut out, step, mut was)
+        if p.plane.span == 0.0 { break }
+    }
+    true
+}
+
+/// `--scene FILE` with `--shot PNG`: the picture as a person sees it at PNG, without its ink (.solid.png) and the
+/// passes (.mask.png which object, .sun.png how much sun, .lamps.png how much of the lamps), then FILE, with the
+/// film's frames after the one at rest.
+fn ref_shot(mut p: Page, o: Opts) needs { host.wire.Wire, host.wire.Server, std.os.Libc, launch.Posix, desk.ffi.Proc, desk.ffi.Things, desk.ffi.Front, desk.ffi.Svg, desk.ffi.Gpu, desk.ffi.Shows, desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, std.Unsafe, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError, image.Error } {
+    let g = desk.ffi.Gpu.open(0, 0, p.v.w, p.v.h)
+    if g == 0 {
+        std.sys.Stdio.eprintln("no graphics device")
+        return
+    }
+    p.front_ready()
+    p.v.camera.at.eye = FLAT_EYE
+    p.v.camera.to = p.v.camera.at
+    p.view_old = true
+    p.stand_still(g)
+    p.stand_pictures(g)
+    p.stand_still(g)
+    let base: str = if o.shot.ends_with(".png") { o.shot[0..o.shot.len() - 4].clone() } else { o.shot.clone() }
+    p.picture(g, o.shot)?
+    let none: Vec<desk.scene.Ink> = []
+    desk.ffi.Gpu.ink(g, none, 0, p.plane.covered())
+    p.picture(g, "$base.solid.png")?
+    let names = ["mask", "sun", "lamps"]
+    for i in 0..3u64 {
+        p.globals[PASS_WORD] = (i + 1).to_f32()
+        desk.ffi.Gpu.globals(g, p.globals)
+        p.picture(g, "$base.${names[i]}.png")?
+    }
+    p.globals[PASS_WORD] = 0.0
+    let was: Vec<Solid> = []
+    let out = p.say_scene(mut was)
+    for step in o.film {
+        if !p.film_step(mut out, step, mut was) { std.sys.Stdio.eprintln("desk: film step '$step' cannot be done") }
+    }
+    out.push("]}")
+    std.sys.Fs.write(o.scene, std.bytes.of_str(out))?
+    desk.ffi.Gpu.close(g)
+}
+
+/// The word of the card's block that says which pass is drawn (common.wgsl: g.pile.y).
+const PASS_WORD: u64 = 57
+
+test "the mesh is cut by object, in the world, and an object moved as a whole is told by how far" {
+    let verts: Vec<desk.mesh.Vertex> = []
+    for x in [0.0f32, 1.0, 2.0, 5.0, 6.0, 7.0] {
+        // two objects of three corners, the second on the lifted sheet
+        let second = x > 4.0
+        let obj: u32 = if second { 2 << desk.scene.GROUP_SHIFT } else { 1 << desk.scene.GROUP_SHIFT }
+        let tag: u32 = if second { 1 << 8 } else { 0 }
+        verts.push(desk.mesh.Vertex { pos: [x, 0.0, 0.0], normal: [0.0, 0.0, 1.0], obj: obj, tag: tag })
+    }
+    let index: Vec<u32> = [0, 1, 2, 3, 4, 5, 2, 1, 0]
+    let lifted = desk.geom.Surface { origin: [0.0, 0.0, 9.0], angle: 0.0 }
+    let got = solids(verts, index, [desk.geom.level(), lifted])
+    assert got.len() == 2 && got[0].group == 1 && got[0].k.len() == 2 && got[1].k.len() == 1
+    assert got[0].t == [0u32, 1, 2, 2, 1, 0] && got[1].t == [0u32, 1, 2]
+    assert got[1].v.len() == 9 && got[1].v[0] == 5.0 && got[1].v[2] == 9.0
+    let shifted: Vec<desk.mesh.Vertex> = []
+    for one in verts { shifted.push(desk.mesh.Vertex { pos: [one.pos[0] + 3.0, one.pos[1], one.pos[2]], normal: one.normal, obj: one.obj, tag: one.tag }) }
+    let next = solids(shifted, index, [desk.geom.level(), lifted])
+    assert moved_by(got[0], next[0]) == .Some([3.0, 0.0, 0.0])
+    assert moved_by(got[0], got[1]) == .None
+}

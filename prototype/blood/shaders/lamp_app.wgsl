@@ -3,6 +3,11 @@
 // what the lamps may add to a picture: at night it is shown at most 1.3 times as bright
 const MOST_LIGHT = 0.3;
 fn lamped(c: vec4f, f: V) -> vec4f {
+    if g.pile.y > 0.5 {
+        if g.pile.y < 2.5 { return c; }
+        _ = lamps_at(vec3f(f.plane, f.level), vec3f(0.0, 0.0, 1.0), vec3f(1e9));
+        return vec4f(pass_colour(), 1.0);
+    }
     let own = surface.glow;
     if c.a <= 0.0 || own >= 1.0 { return c; }
     var shone = lamps_at(vec3f(f.plane, f.level), vec3f(0.0, 0.0, 1.0), vec3f(1e9));
@@ -22,7 +27,7 @@ fn lamped(c: vec4f, f: V) -> vec4f {
     }
     return vec4f(saturate(srgb(saturate(lin)) + dither(f.clip.xy)) * c.a, c.a);
 }
-@fragment fn fs_app_lamp(f: V) -> @location(0) vec4f { return lamped(colour_at(f), f); }
+@fragment fn fs_app_lamp(f: V) -> @location(0) vec4f { return lamped(unshaded(colour_at(f)), f); }
 @fragment fn fs_app_lit_lamp(f: V) -> @location(0) vec4f {
     let c = colour_at(f);
     return lamped(receive(c, surface, occlude(0u, vec3f(f.plane, f.level), 0u, false)), f);
