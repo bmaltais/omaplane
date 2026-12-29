@@ -305,6 +305,7 @@ part_weather() {
   [ "$(view)" != "$inside" ] || fail "the wheel off the land did not bring it nearer: $inside"
   wtype -s 100 -k Escape
   until_ "out again, the view as it was" "$was"
+  sleep 0.6 # the flight back
 
   # its body moves it, as any thing
   at=$(thing at)
@@ -318,7 +319,7 @@ part_weather() {
   IFS=, read -r x y <<<"$(thing at)"
   IFS=' ' read -r x y <<<"$(at "$x" "$y")"
   edge=$(thing edge)
-  point "to $((x + 262)) $y"
+  point "to $((x + 214)) $y"
   point "wheel 1"
   for _ in $(seq 50); do
     [ "$(thing edge)" != "$edge" ] && break
