@@ -14,6 +14,8 @@ source "$(dirname "$0")/window.sh"
 entries() { :; }
 # the windows' bodies are REST thick (the look's panel.rest, set here): one that rests on something is that far up
 REST=10
+# and the keys of a window's bar stand this far out of it: what lies over them rests on them
+KEYS=8
 asker() { echo "python3 -I $here/tools/asker.py $dir/$1.log"; }
 # what follows the word $1 on the things line: at, edge, lift, seen, shape, turned
 thing() { last things | sed "s/.* $1 \([^ ]*\).*/\1/; s/\.0\b//g"; }
@@ -145,7 +147,7 @@ part_float() {
   [ "$n" = 0 ] || fail "a shadow with nothing floating: $n pixels"
   move 2 20 40
   until_ "let go over another" "slab.2 running at=20,40 "
-  floats 2 && [ "$(up 2)" = "$REST" ] || fail "over another it is not floating: $(up 2) up: $(plane)"
+  floats 2 && [ "$(up 2)" = "$((REST + KEYS))" ] || fail "over another it is not floating: $(up 2) up: $(plane)"
   [ "$(place slab.1)" = "60,80 480x320" ] || fail "the other moved: $(place slab.1)"
   n=$(shaded "$x" "$y" 23 290)
   [ "$n" -gt 1000 ] || fail "no shadow on the one below: $n pixels"
