@@ -3,8 +3,9 @@
 # shellcheck disable=SC2329
 # Copy and paste, in a hidden sway, between apps on the plane (../../host/tools/clipper.py, and foot): one app to
 # another, the primary selection and a terminal's middle click, an app without the keys, an app that never answers,
-# the app that copied closing; and one copy each way with the sway outside, whose clipboard is its own. Pictures and
-# logs go to OUT.
+# the app that copied closing; and with the sway outside, whose clipboard is its own: what it had when the desk
+# started, and copies both ways while the desk has no keys (data-control; sway has ext's). Pictures and logs go to
+# OUT.
 #   tools/clip.sh [OUT]
 set -euo pipefail
 # shellcheck source=window.sh
@@ -20,7 +21,7 @@ on() { # socket, command
   case ${XDG_RUNTIME_DIR:-} in '' | /run/user/*) echo "clip.sh: not a hidden session" >&2 && exit 1 ;; esac
   [ "$XDG_RUNTIME_DIR" = "${OMAPLANE_HEADLESS:-}" ] && [ -S "$XDG_RUNTIME_DIR/${socket:-none}" ] ||
     { echo "clip.sh: not the hidden compositor" >&2 && exit 1; }
-  WAYLAND_DISPLAY=$socket timeout 8 "$@"
+  WAYLAND_DISPLAY=$socket timeout "${LIMIT:-8}" "$@"
 }
 # the clipboard of the hidden sway
 outside() { on "${WAYLAND_DISPLAY:-}" "$@"; }
@@ -97,13 +98,16 @@ part_apps() {
   echo "exec cat >$dir/typed" >"$dir/cat.sh"
   app a
   app b
+  # copied on the desktop before the desk starts
+  printf from-before | outside wl-copy >/dev/null 2>&1
   run --app "$clipper $dir/a.log $dir/a.fifo" --app "$clipper $dir/b.log $dir/b.fifo" \
     --app "foot -o csd.preferred=none -o pad=0x0 -o font=monospace:size=12 -W 40x8 sh $dir/cat.sh"
   until_ "three apps" "slab.3 running"
   settle
 
   keys_to a 1
-  heard "the focused app's offer at the start" a 0 "offer clipboard none"
+  logged "what the desktop had is not offered at the start" "$dir/a.log" '^offer clipboard .*UTF8_STRING'
+  is from-before outside wl-paste || fail "the desk took the desktop's selection at its start"
   local a b
   b=$(lines b)
   a=$(lines a)
@@ -170,15 +174,67 @@ part_apps() {
   tell b old clipboard "$TEXT"
   heard "the old offer gives nothing" b "$b" "$(got clipboard "$TEXT" "$dir/empty")"
 
-  # copied on the desktop, pasted on the plane, and the other way (after input, as a person's Ctrl+C is)
-  printf from-outside >"$dir/from"
+  around
+}
+
+# what is selected, asked by this command, is these words
+is() { [ "$("${@:2}" --no-newline 2>/dev/null)" = "$1" ]; }
+offers_picture() { inside wl-paste --list-types 2>/dev/null | grep -qx image/png; }
+
+# The sway outside and the desk while it has no keys: another workspace there, which hides it
+around() {
+  local socket n status=0 waiting
+  socket=$(sed -n 's/^socket //p' "$dir/desk.log")
+  # a program without a window on the plane (data-control)
+  inside() { on "$socket" "$@"; }
+  swaymsg -q workspace 2
   printf from-outside | outside wl-copy >/dev/null 2>&1
-  logged "not offered what was copied outside" "$dir/b.log" '^offer clipboard .*UTF8_STRING'
-  pastes "text from outside" b clipboard "$TEXT" "$dir/from"
+  holds "copied outside, not heard without the keys" is from-outside inside wl-paste
+  printf from-inside | inside wl-copy >/dev/null 2>&1
+  holds "copied inside, not on the desktop" is from-inside outside wl-paste
+  printf prim-outside | outside wl-copy --primary >/dev/null 2>&1
+  holds "the primary selection from outside" is prim-outside inside wl-paste --primary
+  printf prim-inside | inside wl-copy --primary >/dev/null 2>&1
+  holds "the primary selection to outside" is prim-inside outside wl-paste --primary
+
+  # a program outside that says when it is asked for bytes: a picture nobody pastes is not read
+  app around
+  LIMIT=40 outside $clipper "$dir/around.log" "$dir/around.fifo" control >"$dir/around.out" 2>&1 &
+  tell around copy clipboard "image/png=@$dir/big"
+  holds "the picture's type did not arrive" offers_picture
+  sleep 0.5
+  ! grep -q '^send' "$dir/around.log" || fail "a picture nobody pasted was read"
+  inside wl-paste -t image/png >"$dir/pasted"
+  [ "$(sum "$dir/pasted")" = "$(sum "$dir/big")" ] || fail "the picture pasted is not the one copied"
+  [ "$(grep -c '^send' "$dir/around.log")" = 1 ] || fail "read more than pasted: $(grep -c '^send' "$dir/around.log")"
+
+  # it ends while a paste waits for it: neither that nor the desk hangs
+  n=$(lines around)
+  tell around copy clipboard "$TEXT=never"
+  holds "the type did not arrive" eval 'inside wl-paste --list-types 2>/dev/null | grep -qxF "$TEXT"'
+  inside wl-paste -t "$TEXT" >"$dir/waited" 2>&1 &
+  waiting=$!
+  heard "asked" around "$n" "send clipboard $TEXT"
+  printf meanwhile | inside wl-copy --primary >/dev/null 2>&1
+  holds "the desk stands while a paste waits outside" is meanwhile outside wl-paste --primary
+  tell around quit
+  wait "$waiting" || status=$?
+  [ "$status" != 124 ] || fail "the paste outlived the program it waited for"
+  holds "still offered after its program ended" eval '! inside wl-paste >/dev/null 2>&1'
+
+  # another takes the selection from a copy of ours, and the desk, given the keys again, does not take it back
+  printf ours | inside wl-copy >/dev/null 2>&1
+  holds "not copied to the desktop" is ours outside wl-paste
+  printf taken | outside wl-copy >/dev/null 2>&1
+  holds "another took the selection, not heard" is taken inside wl-paste
+  swaymsg -q workspace 1
+  printf taken >"$dir/taken"
+  # b had the keys inside all along; the click is its input, as a person's before Ctrl+C
   poke 2
+  pastes "text from outside" b clipboard "$TEXT" "$dir/taken"
+  is taken outside wl-paste || fail "the desk took the selection back"
   tell b copy clipboard "$TEXT=hi-outside"
-  desktop_has() { [ "$(outside wl-paste --no-newline 2>/dev/null)" = hi-outside ]; }
-  holds "not copied to the desktop" desktop_has
+  holds "an app's copy did not reach the desktop" is hi-outside outside wl-paste
 }
 
 checks clip "$@" -- apps
