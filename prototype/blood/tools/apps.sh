@@ -228,6 +228,13 @@ part_film() {
   click 1882 18
   await "put back to its size and place" apps "$was"
   sleep 0.5
+  # the film asks by itself, with its own key
+  tap f
+  until_ "full screen by the film's key" " large=slab.1 "
+  sleep 0.8
+  tap f
+  await "back by the film's key" apps "$was"
+  sleep 0.5
   tap -M ctrl -k Escape -m ctrl
   local lefts=()
   for _ in $(seq 40); do lefts+=(-k Left); done
