@@ -190,3 +190,54 @@ fn rich_colour(f: Rv, face: vec3f) -> vec4f {
     if round { c = around_lit(point, face, f.stuff.z); } else { c = desk_lit(point); }
     return vec4f(srgb(saturate(c)) + dither(f.clip.xy), 1.0);
 }
+
+// ---- water, over the model's ground (thing.kind.Model) ----
+// the ways and lengths (half sizes) of its waves, and how fast each runs
+const WAVES = array<vec4f, 4>(vec4f(0.83, 0.56, 0.085, 0.05), vec4f(-0.41, 0.91, 0.057, 0.04), vec4f(0.99, -0.12, 0.036, 0.032), vec4f(-0.75, -0.66, 0.023, 0.026));
+// which way the water's face points at p, at time t, waves `high` (0 to 1) large; `px`: how wide a px is there
+fn wavy(p: vec2f, t: f32, high: f32, px: f32) -> vec3f {
+    var slope = vec2f(0.0);
+    var waves = WAVES;
+    // bent a little by each other, so that they are no grid
+    let q = p + 0.008 * vec2f(sin(p.y * 61.0 + t * 0.4), sin(p.x * 53.0 - t * 0.3));
+    for (var i = 0; i < 4; i++) {
+        let w = waves[i];
+        // one shorter than a few px would only glitter
+        let seen = saturate(w.z / max(px, 1e-5) * 0.25 - 0.5);
+        let k = 6.2831853 / w.z;
+        slope += w.xy * cos(dot(w.xy, q) * k - t * w.w * k) * 0.05 * seen;
+    }
+    return normalize(vec3f(-slope * high, 1.0));
+}
+@fragment fn fs_water(f: Rv) -> @location(0) vec4f {
+    let s = slot_of(f.id);
+    // as any face, without surroundings
+    if slots[s].light.w <= 0.5 { return rich_colour(f, seen_normal(s, f.own, f.normal)); }
+    let px = length(fwidth(f.own.xy));
+    let deep = f.own.z - ground(s, f.own.xy);
+    if deep <= 0.0 { discard; }
+    let r = slots[s].rich;
+    let p = f.own;
+    let v = normalize(slots[s].eye.xyz - p);
+    let n = wavy(p.xy, slots[s].light.y, f.stuff.x, px);
+    let sees = sky_share(s, p);
+    var open = 0.0;
+    if r.sun.z > 0.0 { open = in_shade(s, p, vec3f(0.0, 0.0, 1.0), select(1, 2, r.sky.w > 0.5)); }
+    // what it mirrors: the sky, paler low over the horizon, and the sun as a glint
+    let back = reflect(-v, n);
+    let pale = r.sky.rgb * 1.3 + r.ground.rgb * 0.25 + r.sunlight.rgb * 0.04;
+    let sky = mix(pale, r.sky.rgb, saturate(back.z * 1.6)) * mix(0.35, 1.0, sees);
+    let flat_on = 0.02 + 0.98 * pow(1.0 - saturate(dot(n, v)), 5.0);
+    var mirrored = sky * flat_on;
+    mirrored += r.sunlight.rgb * open * min(ggx(n, v, r.sun.xyz, 0.01), 40.0) * 0.03;
+    // what is under it shows less the longer the way through the water, and the water its own colour, lit
+    let hidden_ = 1.0 - exp(-deep / (max(v.z, 0.25) * r.ground.w));
+    let body = f.colour * (r.sunlight.rgb * max(r.sun.z, 0.0) * mix(0.3, 1.0, open) + r.sky.rgb * sees);
+    let through = 1.0 - (1.0 - flat_on) * hidden_ - flat_on;
+    let cover = 1.0 - through;
+    var c = (mirrored + body * (1.0 - flat_on) * hidden_) / max(cover, 0.02);
+    // a soft edge where it runs out on the shore
+    let shore = smoothstep(0.0, 0.008, deep);
+    c = toned(aired(s, p, c));
+    return vec4f(srgb(saturate(c)) + dither(f.clip.xy), saturate(cover) * shore);
+}
