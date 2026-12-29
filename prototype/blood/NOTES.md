@@ -1162,3 +1162,25 @@ plates, and offers only what is open (kept apps that are closed are the dock's a
   meanwhile: objects look as at rest, only smaller. No sharper app pictures are asked for while drawn back.
 - **Zoom:** `Camera.head` goes past `ZOOM_MIN`, so the view from before comes back exactly and strays are reached.
 - **Left:** undoing a choice made from a large window does not make it large again.
+
+## Minimising: shrink in place
+
+Option A of issue 28. From first principles: who minimises wants a thing out of the way, still running, back in one
+press, without losing where it was. On a flat desktop it also uncovers; on the plane nothing is covered, and moving
+aside or zooming out are there already (one must be remembered and undone by hand, the other shrinks everything).
+**Kept:** running, place, size, icon and name, one press back, undo, restart. **Dropped:** going elsewhere, drawing,
+keys, any resize; a tile has no keys of its own (the menu closes it).
+
+- **The stored object is the form in effect.** Parked, its solid is the tile and the whole form is put aside
+  (`Object.aside`), so room, height, riders and picking need no word about parking. The few writers of a shape
+  (a window that resizes, the keys' studs, the console's columns) write the whole form or wait.
+- **Top left stays**, by the icon: the eye finds it where the bar had it, and it is one rule for every outline.
+- **A tile is one size on the plane** and `is_far`: all handle at any scale, drawn by one path for windows, the
+  console and things (`Plane.slab_ids`, `Page.tile_face`). A small thing's tile is larger than its solid; where
+  that has no room it floats.
+- **Coming back** restores floating only where there is still something under it; `Page.unpark` is the one way,
+  and nothing that hands keys back (view back, closing the search) calls it: a parked one takes no keys.
+- **Drawn-only movement:** the rules take the new form at once, `fold` moves what is drawn (`Object.drawn`), by the
+  movement speed; reduced motion or no speed: at once. While it grows, the face is the tile's.
+- **Left:** in the drawn-back view a tile's name plate lies over the tile, which says the same. A parking strip
+  (option B) waits for groups.

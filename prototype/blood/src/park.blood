@@ -1,0 +1,132 @@
+/// Parking: an object is put out of the way without losing where it is. It shrinks where it stands to a small
+/// solid tile with its icon and name (object.blood `as_tile`), and grows back in the same place. Its app goes on
+/// running and may ask for attention, but draws nothing and hears no key; its size is kept.
+namespace desk.app
+
+/// Seconds a shrink or a growth takes at the movement speed as made.
+const FOLD: f32 = 0.2
+
+/// Object `id` becomes a tile. Its room is freed, and what stood or rested on it comes to rest by the same rules.
+fn Plane.park(mut pl: Plane, id: u32) {
+    let o = pl.object(id)
+    if o.gone || o.parked() { return }
+    pl.unpin(id)
+    let tile = o.as_tile()
+    // the tile of a stander would lie in what it stood on: it is over that
+    if !tile.floats && !has_room(pl.objects, tile) { tile.floats = true }
+    pl.put(tile)
+    pl.settle()
+}
+
+/// Back to its whole form where the tile stands. A place taken meanwhile is decided by the rules of room and
+/// height that hold for any object: a stander goes to the nearest room, another rests on top.
+fn Plane.unpark(mut pl: Plane, id: u32) {
+    let o = pl.object(id)
+    let .Some(was) = o.aside else { return }
+    let out = o.whole()
+    // over bare ground what was put down lies again, whatever it floated over having left
+    out.floats = !out.stands && (was.floats || out.lifted || !has_room(pl.objects, out))
+    pl.put(out)
+    if out.stands {
+        let _ = pl.place(id, [out.at[0] + out.mark[0], out.at[1] + out.mark[1]])
+    }
+    pl.settle()
+}
+
+/// The object used last of those on the plane that are not parked, but `but` (0: none, or none was used).
+fn Plane.used_before(pl: Plane, but: u32) -> u32 {
+    let best = 0u32
+    let at = 0u32
+    for o in pl.objects {
+        if o.id != but && !o.gone && !o.parked() && o.used > at {
+            best = o.id
+            at = o.used
+        }
+    }
+    best
+}
+
+/// What is drawn as a slab: the windows', and after them the tiles of the other objects.
+fn Plane.slab_ids(pl: Plane) -> Vec<u32> {
+    let out: Vec<u32> = pl.slabs.map { s => s.id }
+    for o in pl.objects { if o.folded() && !o.gone && pl.slab_index(o.id).is_none() { out.push(o.id) } }
+    out
+}
+
+/// Which of the drawn slabs `id` is.
+fn Page.tile_index(p: Page, id: u32) -> Option<u64> {
+    for k in 0..p.scene.ids.len() { if p.scene.ids[k] == id { return .Some(k) } }
+    .None
+}
+
+/// How a tile is seen: its icon and name, at their own size.
+fn tile_at() -> desk.scene.BarAt { desk.scene.BarAt { far: true, away: 1.0 } }
+
+/// Its icon and name on the tile of `id`.
+fn Page.tile_face(mut p: Page, on: desk.scene.On, id: u32) needs { desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, std.Unsafe } {
+    let card = p.plane.card(id)
+    let slab = p.plane.slab_index(id)
+    let told = desk.scene.Told {
+        name: if slab is .Some(i) { p.plane.slabs[i].name.clone() } else { card.title.clone() }
+        pictured: p.v.front.icons.get(card.icon, desk.ffi.ICON_PX.to_f32() * 0.5) != 0
+        sign: card.sign.clone()
+        keys: p.focused() == id || p.v.hands.keys == id
+        asks: if slab is .Some(i) { p.plane.slabs[i].wants } else { false }
+    }
+    p.scene.far_face(mut p.text, on, p.plane.object(id).drawn(), told, tile_at())
+}
+
+fn Page.park(mut p: Page, id: u32) needs { host.wire.Wire, host.wire.Server } {
+    let o = p.plane.object(id)
+    if o.gone || o.parked() { return }
+    // one that fills the view goes back to its slab first
+    if p.plane.is_large(id) {
+        p.restore_large()
+        p.flight_step(10.0)
+    }
+    let had = p.v.hands.keys == id || p.focused() == id
+    if had { p.take_keys() }
+    p.plane.park(id)
+    p.folded_changed()
+    if !had { return }
+    // its keys go to the object used before
+    let next = p.plane.used_before(id)
+    if p.plane.slab_index(next) is .Some(_) { p.give_keys(next) } else if next != 0 { p.select(next) }
+}
+
+/// The one way back, whatever asked for it.
+fn Page.unpark(mut p: Page, id: u32) {
+    if !p.plane.object(id).parked() { return }
+    p.plane.unpark(id)
+    p.folded_changed()
+}
+
+/// What is parked or back is another solid on the plane.
+fn Page.folded_changed(mut p: Page) {
+    p.v.thing = 0
+    p.v.parts_old = true
+    p.ink_old = true
+    p.things_old = true
+    p.apps_old = true
+    p.dock_marked()
+}
+
+/// Moves each tile's shrinking or growing on by `dt` seconds; at once with reduced motion or none.
+fn Page.fold_step(mut p: Page, dt: f32) {
+    let speed = p.look.motion.speed
+    let by: f32 = if p.anim.reduced || speed <= 0.0 { 1.0 } else { dt * speed / FOLD }
+    for i in 0..p.plane.objects.len() {
+        let o = p.plane.objects[i]
+        let to: f32 = if o.parked() { 1.0 } else { 0.0 }
+        if o.fold == to { continue }
+        p.plane.objects[i].fold = if to > o.fold { std.f32.min(o.fold + by, to) } else { std.f32.max(o.fold - by, to) }
+        p.v.parts_old = true
+        p.apps_old = true
+        p.things_old = true
+    }
+}
+
+fn Plane.folding(pl: Plane) -> bool {
+    for o in pl.objects { if o.fold != (if o.parked() { 1.0f32 } else { 0.0 }) { return true } }
+    false
+}
