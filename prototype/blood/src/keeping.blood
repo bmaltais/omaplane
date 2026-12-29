@@ -1,10 +1,11 @@
 /// What is kept over a restart, a line an object in $XDG_STATE_HOME/omaplane/plane: where it is, what holds it up,
 /// whether it is there, a stander's size. Those with a card of their own; a window's shell brings it back (kept.blood).
+/// And the settings' file (settings_file.blood), which is the person's and lies with their configuration.
 namespace desk.app
 
 /// What is to be written: `NAME app A id N KEY VALUE ...`, in the order of use, so that those that float come back
-/// stacked as they were. `NAME.at_start`, a setting, says whether it is there at a start.
-fn Plane.written(pl: Plane, habit: desk.editor.Habit) -> str {
+/// stacked as they were.
+fn Plane.written(pl: Plane) -> str {
     let kept: Vec<Object> = []
     for c in pl.cards { kept.push(pl.object(c.id)) }
     kept.sort_by_key { o => o.used }
@@ -13,13 +14,13 @@ fn Plane.written(pl: Plane, habit: desk.editor.Habit) -> str {
         let c = pl.card(o.id)
         out.push("${c.name} app ${c.app_id} id ${o.id} open ${!o.gone} floats ${o.floats} lifted ${o.lifted} x ${whole_px(o.at[0])} y ${whole_px(o.at[1])}")
         if o.stands { out.push(" half ${whole_px(o.half)}") }
-        if habit.get("${c.name}.at_start") is .Some(v) { out.push(" at_start ${v > 0.5}") }
         out.push("\n")
     }
     out
 }
 
-/// The objects as they were left. A word that is not understood keeps what it would be without it.
+/// The objects as they were left. A word that is not understood keeps what it would be without it. With the
+/// setting `NAME.at_start` off an object starts closed.
 fn Plane.recall(mut pl: Plane, text: str, mut habit: desk.editor.Habit) {
     for line in std.text.split(text, "\n") {
         let words = std.text.split(line, " ")
@@ -44,7 +45,8 @@ fn Plane.recall(mut pl: Plane, text: str, mut habit: desk.editor.Habit) {
                 o.lifted = o.floats
             }
             if key == "lifted" { o.lifted = value == "true" }
-            if key == "at_start" { let _ = habit.put("$name.at_start", if value == "false" { 0.0 } else { 1.0 }) }
+            // said here before settings were kept: it goes into their file
+            if key == "at_start" && value == "false" { let _ = habit.put("$name.at_start", 0.0) }
             if key == "x" || key == "y" || key == "half" {
                 let v = std.num.parse_f32(value) catch { std.Malformed { .. } => { continue } }
                 if key == "half" { o = o.sized(v) } else { o.at[if key == "x" { 0u64 } else { 1u64 }] = std.f32.clamp(v, -FAR.to_f32(), FAR.to_f32()) }
@@ -81,16 +83,66 @@ fn Page.read_kept(mut p: Page) needs { std.sys.Env, std.sys.Fs } {
 /// Writes what is to be kept when it is not what `written` says was written last. Why it could not, else ""; said
 /// once, as the same is not tried again.
 fn Page.keep(p: Page, mut written: str) -> str needs { std.sys.Env, std.os.Libc } {
-    let now = p.plane.written(p.settings.habit)
+    let now = p.plane.written()
     if now == written || p.v.hands.hold is .Move { .. } { return "" }
     written = now.clone()
     let .Some(file) = state_file("plane") else { return "" }
+    write_whole(file, now)
+}
+
+/// The text in place of the file, whole or not at all; why it could not, else "".
+fn write_whole(file: str, text: str) -> str needs { std.os.Libc } {
     let why: str = ""
     try {
         std.fs_ops.ensure_parent(file)?
-        std.fs_ops.write_atomic(file, std.bytes.of_str(now).view_of())?
+        std.fs_ops.write_atomic(file, std.bytes.of_str(text).view_of())?
     } catch {
         std.os.Errno { code } => { why = "$file: errno $code" }
     }
     why
+}
+
+fn settings_path() -> Option<str> needs { std.sys.Env } {
+    if std.sys.Env.var("XDG_CONFIG_HOME") is .Some(dir) && !dir.is_empty() { return .Some("$dir/omaplane/settings.conf") }
+    if std.sys.Env.var("HOME") is .Some(home) && !home.is_empty() { return .Some("$home/.config/omaplane/settings.conf") }
+    .None
+}
+
+/// The settings' file, "" while there is none. One that cannot be read is said and left alone.
+fn settings_text() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let .Some(file) = settings_path() else { return "" }
+    try {
+        if !std.sys.Fs.exists(file)? { return "" }
+        std.sys.Fs.read_text(file)?
+    } catch {
+        std.sys.IoError { kind, .. } => {
+            std.sys.Stdio.eprintln("desk: $file: $kind")
+            ""
+        }
+        std.Malformed { .. } => {
+            std.sys.Stdio.eprintln("desk: $file: not text (UTF-8)")
+            ""
+        }
+    }
+}
+
+/// Writes the settings that changed since `filed` says they were written, into the file as it is now. Why it
+/// could not, else ""; said once. Not in the middle of a drag.
+fn Page.keep_settings(p: Page, mut filed: Vec<(str, str)>) -> str needs { std.sys.Env, std.sys.Fs, std.os.Libc } {
+    if p.settings.gesture.is_some() { return "" }
+    let now = p.settings.lines()
+    if now == filed { return "" }
+    let changes = p.settings.changed_lines(filed, now)
+    filed = now.clone()
+    let .Some(path) = settings_path() else { return "" }
+    try {
+        // a file the person made a link stays one: what it points to is written
+        let file: str = std.sys.Fs.resolve(path)?
+        let was: str = if std.sys.Fs.exists(file)? { std.sys.Fs.read_text(file)? } else { "" }
+        write_whole(file, desk.editor.patch(was, changes))
+    } catch {
+        std.sys.IoError { kind, .. } => "$path: $kind"
+        // never written over
+        std.Malformed { .. } => "$path: not text (UTF-8)"
+    }
 }
