@@ -356,7 +356,9 @@ own parts, and the fading quad cut to the search's rectangle.
 | `tools/card.sh`, `daily.sh` | card pictures against test clients; real programs, what lies over them, out of view |
 | `src/things.blood`, `things_hands.blood` | solid things on the plane and their actions; the pointer on them |
 | `src/stand.blood`, `tools/stand.sh` | what a thing stands on, and what follows from its height; the check of it |
-| `src/thing_light.blood`, `gpu_things.blood`, `shaders/thing.wgsl` | things and lamps to the card; how a thing and its shadow are drawn |
+| `src/thing_light.blood`, `gpu_things.blood`, `shaders/thing.wgsl` | things and lamps to the card; how a thing and its ring are drawn |
+| `src/sun.blood`, `sun_send.blood`, `shaders/sun.wgsl`, `cast.wgsl` | the one shadow from the sun: each object's tile, and what is lit asking it |
+| `shaders/common.wgsl` | Blood's own copy of `../values`' lighting, which asks the sun's picture |
 | `src/slab.blood`, `spawn.blood` | the slab's solid and rings; starting and ending apps |
 | `src/gpu_apps.blood`, `shaders/app.wgsl` | app pictures on the card: texel for pixel at rest, mip levels else; the shadow on them |
 | `tools/flat.py`, `shade.py` | the check's plain app, and its shadow held against the slab's own |
@@ -384,7 +386,7 @@ own parts, and the fading quad cut to the search's rectangle.
 | `src/menu_draw.blood`, `menu_fan.blood`, `menu_mesh.blood` | its sun, ring and list; the fan's geometry; the slices |
 | `src/gpu_front.blood`, `shaders/front.wgsl` | the front layer on the card: over a kept picture of the plane, shadow, icons |
 | `src/icon_load.blood`, `front_icons.blood` | PNG and SVG files to pictures, loaded by a thread; the store of them |
-| `tools/shaders.sh` | `../values`' WGSL to SPIR-V inside the program |
+| `tools/shaders.sh` | `../values`' WGSL and `shaders/` to SPIR-V inside the program |
 | `src/pointing.blood` | the pointer's shape, and the one lying on the surface |
 | `src/outer_pointer.blood`, `xcursor.blood` | the shape told to the outer compositor; the cursor theme's files |
 | `../host/src/cursor.blood` | what an app asks its pointer to be (`set_cursor`, cursor-shape) |

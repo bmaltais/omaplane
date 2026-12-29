@@ -1,0 +1,191 @@
+/// The room every object takes in the sun's picture (shaders/sun.wgsl): an object is what carries a group number
+/// (scene.blood), or a thing; none is treated as another. What differs is a value of it: how soft its shadow's
+/// edge is. The words here are that picture's uniform block: a head, the picture's size, and one tile per object.
+namespace desk.scene
+
+/// A group sits above this bit of an object's number; objects with a solid past the last share it.
+pub const GROUP_SHIFT: u32 = 17
+pub const GROUPS: u32 = 63
+/// The things come after the groups, with numbers of their own (thing.wgsl).
+pub const CASTERS: u64 = 72
+pub const SUN_WORDS: u64 = 8 + CASTERS * 12
+/// The picture, texels.
+pub const SHADE_W: u32 = 2048
+pub const SHADE_H: u32 = 1024
+/// Px of the plane per texel where all tiles fit; coarser when they do not.
+const TEXEL: f32 = 1.5
+/// A tile starts and ends on the texel of the coarsest level, so that no object bleeds into the next.
+const ALIGN: f32 = 64.0
+/// A thing hangs high: with a panel's softness every shape throws the same oval.
+const THING_SOFT: f32 = 0.22
+/// A thing's bounds in half sizes (thing.wgsl's BOUND).
+const BOUND: f32 = 1.32
+
+/// One object as the sun sees it: the least and greatest of its points on the sun's plane (the canvas's height,
+/// along the sun), how high it reaches over the canvas, and which thing it is (-1: of the mesh).
+@derive(Copy)
+pub struct Cast { lo: [f32; 2], hi: [f32; 2], top: f32, group: u32, soft: f32, thing: f32 }
+
+fn no_cast(group: u32) -> Cast { Cast { lo: [std.f32.MAX, std.f32.MAX], hi: [-std.f32.MAX, -std.f32.MAX], top: 0.0, group, soft: 1.0, thing: -1.0 } }
+
+/// How far the sun's ray goes sideways per px of height.
+pub fn slant(sun: [f32; 3]) -> [f32; 2] {
+    let up = std.f32.max(sun[2], 0.05)
+    [sun[0] / up, sun[1] / up]
+}
+
+/// The objects of the mesh, one per group from 1 (the canvas, group 0, throws none), with a canvas at `base`.
+pub fn Scene.casters(sc: Scene, slant: [f32; 2], base: f32) -> Vec<Cast> {
+    let out: Vec<Cast> = []
+    for g in 0..std.num.min(sc.groups, GROUPS) { out.push(no_cast(g + 1)) }
+    for v in sc.mesh.verts {
+        let group = v.obj >> GROUP_SHIFT
+        if group == 0 { continue }
+        let w = sc.sheets[((v.tag >> 8) & 255).to_u64()].surface.world(v.pos)
+        let z = w[2] - base
+        let x = w[0] - slant[0] * z
+        let y = w[1] - slant[1] * z
+        let c = out[(group - 1).to_u64()]
+        c.lo = [std.f32.min(c.lo[0], x), std.f32.min(c.lo[1], y)]
+        c.hi = [std.f32.max(c.hi[0], x), std.f32.max(c.hi[1], y)]
+        c.top = std.f32.max(c.top, z)
+        out[(group - 1).to_u64()] = c
+    }
+    out
+}
+
+/// The things among the words for the card (thing_light.blood: 8, then 28 each: three rows, where with half the
+/// size, its shape and more).
+pub fn thing_casts(words: [f32], slant: [f32; 2], base: f32) -> Vec<Cast> {
+    let out: Vec<Cast> = []
+    let n = if words.len() < 8 { 0 } else { (words.len() - 8) / 28 }
+    for i in 0..n {
+        let at = 8 + 28 * i + 12
+        let z = words[at + 2] - base
+        let r = BOUND * words[at + 3]
+        let x = words[at] - slant[0] * z
+        let y = words[at + 1] - slant[1] * z
+        let rx = r * std.f32.sqrt(1.0 + slant[0] * slant[0])
+        let ry = r * std.f32.sqrt(1.0 + slant[1] * slant[1])
+        out.push(Cast { lo: [x - rx, y - ry], hi: [x + rx, y + ry], top: z + r, group: GROUPS + 1 + i.to_u32(), soft: THING_SOFT, thing: i.to_f32() })
+    }
+    out
+}
+
+/// A tile's place: its start on the sun's plane, and in texels of the picture.
+@derive(Copy)
+struct Tile { at: [f32; 2], w: f32, h: f32, x: f32, y: f32 }
+
+/// What a tile needs round its object so that the widest edge's filter ends inside it, px (sun.wgsl's levels).
+fn margin(c: Cast, penumbra: f32, texel: f32) -> f32 {
+    let s = 1.2 + c.top * penumbra * c.soft
+    let level = std.f32.clamp(std.f32.ceil(std.f32.log2(0.5 * s / (0.65 * texel))), 1.0, 6.0)
+    2.5 * std.f32.exp2(level) * texel + 2.0 * texel
+}
+
+fn tile_of(c: Cast, penumbra: f32, texel: f32) -> Tile {
+    if c.lo[0] > c.hi[0] { return Tile { at: [0.0, 0.0], w: 0.0, h: 0.0, x: 0.0, y: 0.0 } }
+    let m = margin(c, penumbra, texel)
+    // on whole texels of the plane: the same object a pan later falls on the same texels
+    let x = std.f32.floor((c.lo[0] - m) / texel) * texel
+    let y = std.f32.floor((c.lo[1] - m) / texel) * texel
+    let w = std.f32.ceil((c.hi[0] + m - x) / (texel * ALIGN)) * ALIGN
+    let h = std.f32.ceil((c.hi[1] + m - y) / (texel * ALIGN)) * ALIGN
+    Tile { at: [x, y], w, h, x: 0.0, y: 0.0 }
+}
+
+/// Puts the tiles in shelves, the highest first; false when they do not fit.
+fn shelve(mut tiles: Vec<Tile>) -> bool {
+    let order: Vec<u64> = []
+    for i in 0..tiles.len() {
+        order.push(i)
+        let k = order.len() - 1
+        while k > 0 && tiles[order[k - 1]].h < tiles[i].h {
+            order[k] = order[k - 1]
+            k -= 1
+        }
+        order[k] = i
+    }
+    let x: f32 = 0.0
+    let y: f32 = 0.0
+    let row: f32 = 0.0
+    for i in order {
+        let t = tiles[i]
+        if x + t.w > SHADE_W.to_f32() {
+            x = 0.0
+            y += row
+            row = 0.0
+        }
+        if t.w > SHADE_W.to_f32() || y + t.h > SHADE_H.to_f32() { return false }
+        t.x = x
+        t.y = y
+        tiles[i] = t
+        x += t.w
+        row = std.f32.max(row, t.h)
+    }
+    true
+}
+
+/// The uniform block for these objects.
+pub fn sun_words(casts: [Cast], sun: [f32; 3], penumbra: f32, base: f32) -> Vec<f32> {
+    let n = std.num.min(casts.len(), CASTERS)
+    let texel = TEXEL
+    let tiles: Vec<Tile> = []
+    loop (tries: u64 = 0) {
+        tiles.clear()
+        for i in 0..n { tiles.push(tile_of(casts[i], penumbra, texel)) }
+        if shelve(mut tiles) || tries > 24 { break }
+        texel *= 1.25
+        continue(tries + 1)
+    }
+    let s = slant(sun)
+    let out: Vec<f32> = [n.to_f32(), base, s[0], s[1], SHADE_W.to_f32(), SHADE_H.to_f32(), 0.0, 0.0]
+    for i in 0..n {
+        let t = tiles[i]
+        let c = casts[i]
+        for v in [t.at[0], t.at[1], texel, c.soft, t.x, t.y, t.w, t.h, c.top, c.group.to_f32(), c.thing, 0.0] { out.push(v) }
+    }
+    for _ in out.len()..SUN_WORDS { out.push(0.0) }
+    out
+}
+
+/// Where on the plane something can darken what lies over the canvas, for the pictures of apps, and how high
+/// it is over a lying slab's top: only lower pictures look there. `reach`: of the contact shading, px.
+pub fn lit_rects(casts: [Cast], sun: [f32; 3], lying: f32, reach: f32) -> Vec<(desk.geom.Rect, f32)> {
+    let s = slant(sun)
+    let out: Vec<(desk.geom.Rect, f32)> = []
+    for c in casts {
+        if c.lo[0] > c.hi[0] || c.top <= lying + 0.5 { continue }
+        let grow = std.f32.max(1.2 + c.top * 0.5 * c.soft, reach) + 2.0
+        // from the sun's plane up to its own height
+        let dx = s[0] * c.top
+        let dy = s[1] * c.top
+        let r = desk.geom.rect(c.lo[0] + std.f32.min(dx, 0.0), c.lo[1] + std.f32.min(dy, 0.0), c.hi[0] - c.lo[0] + std.f32.abs(dx), c.hi[1] - c.lo[1] + std.f32.abs(dy))
+        out.push((r.grow(grow), c.top - lying))
+    }
+    out
+}
+
+test "tiles do not overlap, and a picture too full gets coarser texels" {
+    let casts: Vec<Cast> = []
+    for i in 0..6 {
+        let x = i.to_f32() * 500.0
+        casts.push(Cast { lo: [x, 0.0], hi: [x + 700.0, 600.0], top: 120.0, group: i.to_u32() + 1, soft: 1.0, thing: -1.0 })
+    }
+    let words = sun_words(casts, [0.0, -0.8, 0.6], 0.42, -14.0)
+    assert words.len() == SUN_WORDS && words[0] == 6.0
+    for i in 0..6 {
+        let a = 8 + 12 * i
+        let texel = words[a + 2]
+        assert texel > TEXEL
+        assert words[a + 4] + words[a + 6] <= SHADE_W.to_f32() && words[a + 5] + words[a + 7] <= SHADE_H.to_f32()
+        // the object's points lie inside its tile
+        assert words[a] < i.to_f32() * 500.0 && words[a] + words[a + 6] * texel > i.to_f32() * 500.0 + 700.0
+        for j in 0..i {
+            let b = 8 + 12 * j
+            let apart = words[a + 4] >= words[b + 4] + words[b + 6] || words[b + 4] >= words[a + 4] + words[a + 6]
+                || words[a + 5] >= words[b + 5] + words[b + 7] || words[b + 5] >= words[a + 5] + words[a + 7]
+            assert apart
+        }
+    }
+}

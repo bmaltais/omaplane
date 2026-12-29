@@ -6,7 +6,7 @@ namespace desk.scene
 
 pub const BACK: f32 = 352.0
 const NO_HOLE: f32 = -10000.0
-const RAISED_BIT: u32 = 1048576
+const RAISED_BIT: u32 = 65536
 /// common.wgsl's element kinds: 1 well, 4 solid, 5 crease, 6 the leaning desk's solid, 8 lettering.
 const LETTERING: u32 = 8
 const DESK_SOLID: u32 = 6
@@ -24,7 +24,7 @@ pub struct Elem { rect: [f32; 4], rz: [f32; 4], id: [u32; 4] }
 pub struct Cover { rect: [f32; 4], k: [f32; 4] }
 /// See common.wgsl.
 @repr(C)
-pub struct Surf { m: [f32; 16], origin: [f32; 4], p: [f32; 4], grid: [f32; 4], ids: [u32; 4], desk: [f32; 4] }
+pub struct Surf { m: [f32; 16], origin: [f32; 4], p: [f32; 4], grid: [f32; 4], ids: [u32; 4] }
 /// See ink.wgsl.
 @repr(C)
 pub struct Ink {
@@ -49,8 +49,9 @@ pub struct Word { sheet: u32, e: Elem }
 pub struct On { sheet: u32, z: f32, obj: u32 }
 /// A face things sit on: the level round it, the height things stand on, its colour.
 @derive(Copy)
-pub struct Face { sheet: u32, level: f32, z: f32, token: u32 }
-pub fn Face.on(f: Face) -> On { On { sheet: f.sheet, z: f.z + 0.05, obj: 0 } }
+/// `obj`: the group of the object the face is of (sun.blood), 0 the canvas's.
+pub struct Face { sheet: u32, level: f32, z: f32, token: u32, obj: u32 = 0 }
+pub fn Face.on(f: Face) -> On { On { sheet: f.sheet, z: f.z + 0.05, obj: f.obj } }
 
 @derive(Copy)
 pub struct Hot { id: u32, sheet: u32, rect: desk.geom.Rect, z: f32, round: bool, rank: u32 }
@@ -60,8 +61,8 @@ pub struct Sheet {
     elems: Vec<Elem>
     /// Object of the console, of a leaning panel.
     body: u32
-    /// A desk's solid under it: corner radius, height of the canvas, depth of the level panel.
-    wedge: Option<[f32; 4]>
+    /// A desk's solid lies under it (a leaning panel's).
+    wedge: bool
     /// How high over the plane the slabs on it float; 0 for the rest.
     lift: f32 = 0.0
 }
@@ -71,7 +72,7 @@ pub struct Gauge { inside: Face, cover: u32, glass: desk.geom.Rect }
 
 /// Where a desk stands: the hinge's left end, and its leaning sheet with its own left end on it.
 @derive(Copy)
-pub struct Place { x: f32, y: f32, u0: f32, lean: u32 }
+pub struct Place { x: f32, y: f32, u0: f32, lean: u32, obj: u32 = 0 }
 
 pub struct Scene {
     mesh: desk.mesh.Mesh
@@ -119,6 +120,8 @@ pub struct Scene {
     /// No canvas is drawn under the parts: the front layer's page lies over the plane.
     bare: bool = false
     obj: u32
+    /// Objects with a solid so far, each a group of its own.
+    groups: u32
     under: u32
     /// The outlines of the apps' slabs as they are drawn (slab.blood), how high each floats (none: all lie), and
     /// the sheet each was last built on.
@@ -137,10 +140,14 @@ pub fn Scene.new() -> Scene {
     Scene {
         mesh: desk.mesh.Mesh.new(), sheets: [], covers: [], hots: [], elems: [], cells: [], near: [], surfs: []
         boxes: [], inks: Vec.with_capacity(1024), words: [], shaded: [], tinted: [], canvas: On { sheet: 0, z: 0.0, obj: 0 }, faces: []
-        anchors: [], stops: [], lean: 1, stand: first_stand(first_place()), desks: 1, places: [], view: desk.geom.HOME, mix: 0.0, w: 0.0, h: 0.0, say: "", lettering: true, obj: 100, under: 0, slabs: [], lifted: .None, over: 0
+        anchors: [], stops: [], lean: 1, stand: first_stand(first_place()), desks: 1, places: [], view: desk.geom.HOME, mix: 0.0, w: 0.0, h: 0.0, say: "", lettering: true, obj: 100, under: 0, slabs: [], lifted: .None, over: 0, groups: 0
     }
 }
 
+fn Scene.group(mut sc: Scene) -> u32 {
+    sc.groups += 1
+    std.num.min(sc.groups, GROUPS) << GROUP_SHIFT
+}
 fn Scene.object(mut sc: Scene) -> u32 {
     sc.obj += 1
     sc.obj
@@ -171,19 +178,19 @@ fn Scene.dent(mut sc: Scene, look: desk.look.Look, face: Face, r: desk.geom.Rect
     let p = desk.mesh.profile(floor, lip, foot, 0.0, r.half_least(), sc.mesh.steps())
     let line: f32 = if outlined && look.lines.recess_line > 0.0 { look.lines.outline } else { 0.0 }
     let hole = p.out() + line
-    sc.mesh.of(face.sheet, 0, face.token)
+    sc.mesh.of(face.sheet, face.obj, face.token)
     sc.skirt(r, radius, face.z, hole)
     if line > 0.0 {
-        sc.mesh.of(face.sheet, 0, desk.palette.RIM)
+        sc.mesh.of(face.sheet, face.obj, desk.palette.RIM)
         sc.mesh.band(r, radius, face.z + 0.01, hole, p.out())
     }
     sc.mesh.mat = if token == desk.palette.VELVET { 1 } else { 0 }
-    sc.mesh.of(face.sheet, 0, token)
+    sc.mesh.of(face.sheet, face.obj, token)
     sc.mesh.body(r, radius, face.z, p)
     sc.mesh.mat = 0
-    let obj = sc.object()
+    let obj = sc.object() | face.obj
     sc.elem(face.sheet, 1, obj, r, radius, face.z + floor, face.z, hole - 0.4, face.z, 0.0)
-    Face { sheet: face.sheet, level: face.z + floor, z: face.z + floor, token }
+    Face { sheet: face.sheet, level: face.z + floor, z: face.z + floor, token, obj: face.obj }
 }
 
 /// The corner radius of a part's outline: a circle stays one whatever the corners are set to.
@@ -210,10 +217,10 @@ fn Scene.body(mut sc: Scene, look: desk.look.Look, part: desk.look.Part, h: f32,
     let rise = from + h - stand
     if part.gap > 0.0 && open { rise = std.f32.max(rise, 0.3) }
     if std.f32.abs(rise) < 0.05 {
-        return (On { sheet: face.sheet, z: stand + 0.05, obj: 0 }, token)
+        return (On { sheet: face.sheet, z: stand + 0.05, obj: face.obj }, token)
     }
     let p = desk.mesh.profile(rise, fillet, part.edge, part.dome, r.half_least(), sc.mesh.steps())
-    let obj = sc.object()
+    let obj = sc.object() | face.obj
     if rise > 0.0 { obj |= RAISED_BIT }
     // part of the face itself: the face is cut away where it sits
     let flush = open && part.gap <= 0.0
@@ -229,7 +236,7 @@ fn Scene.body(mut sc: Scene, look: desk.look.Look, part: desk.look.Part, h: f32,
         let top = stand + rise - 0.3 * e + 0.5 * std.f32.max(part.dome, 0.0)
         sc.elem(face.sheet, 4, obj, r, radius, stand, top, hole, level, std.f32.max(p.inward(), 1.0))
     } else {
-        let well = sc.object()
+        let well = sc.object() | face.obj
         sc.elem(face.sheet, 1, well, r, radius, stand + rise, stand, hole, level, 0.0)
     }
     let over = if rise > 0.0 { p.highest() } else { rise + std.f32.max(part.dome, 0.0) }
@@ -244,7 +251,7 @@ fn Scene.slab(mut sc: Scene, under: Face, r: desk.geom.Rect, radius_in: f32, fro
     // the outline is the outside of the slab
     let shift = p.side[0].s
     for g in mut p.side { g.s -= shift }
-    let obj = sc.object()
+    let obj = sc.object() | under.obj
     let base = under.z + from
     sc.mesh.of(under.sheet, obj, token)
     sc.mesh.sweep(r, radius, base, p.side.view_of())
@@ -254,7 +261,7 @@ fn Scene.slab(mut sc: Scene, under: Face, r: desk.geom.Rect, radius_in: f32, fro
     sc.mesh.cut()
     sc.mesh.face(inner.0, inner.1, top)
     sc.elem(under.sheet, 4, obj, r, radius, base, top - 0.3 * std.f32.min(edge, thick), NO_HOLE, 0.0, std.f32.max(p.inward(), 1.0))
-    Face { sheet: under.sheet, level: top, z: top, token }
+    Face { sheet: under.sheet, level: top, z: top, token, obj: under.obj }
 }
 
 fn Scene.hot(mut sc: Scene, id: u32, top: On, rect: desk.geom.Rect, round: bool, rank: u32) {
@@ -271,11 +278,12 @@ pub fn Scene.solid(mut sc: Scene, look: desk.look.Look, parts: [Part], m: Model,
     sc.faces.clear()
     sc.anchors.clear()
     sc.obj = 100
+    sc.groups = 0
     sc.under = 0
     sc.lean = 1
     sc.w = w
     sc.h = h
-    sc.sheets.push(Sheet { surface: desk.geom.level(), elems: [], body: 0, wedge: .None })
+    sc.sheets.push(Sheet { surface: desk.geom.level(), elems: [], body: 0, wedge: false })
     let below = look.panel.rest
     let canvas = Face { sheet: 0, level: -below, z: -below, token: desk.palette.CANVAS }
     sc.canvas = canvas.on()
@@ -402,7 +410,7 @@ pub fn Scene.shade(mut sc: Scene, look: desk.look.Look, w: f32, h: f32) {
     for si in 0..sc.sheets.len() {
         let first = sc.elems.len()
         let angle = sc.sheets[si].surface.angle
-        let has_wedge = sc.sheets[si].wedge.is_some()
+        let has_wedge = sc.sheets[si].wedge
         let up = if has_wedge { 0.0 } else { std.f32.abs(std.f32.sin(angle)) * 340.0 }
         sc.boxes.clear()
         let bx0: f32 = std.f32.MAX
@@ -476,18 +484,14 @@ pub fn Scene.shade(mut sc: Scene, look: desk.look.Look, w: f32, h: f32) {
         let surface = sc.sheets[si].surface
         let lift = sc.sheets[si].lift
         let rest = sc.lying(si)
-        let width = if has_wedge { sc.stand.w } else { 0.0 }
-        let length = if has_wedge { BACK } else { 0.0 }
-        let wedge = sc.sheets[si].wedge ?? [0.0, 0.0, 0.0, 0.0]
         sc.surfs.push(Surf {
             // a floating one is seen as if lying, not larger (geom.blood)
             m: if sc.over != 0 && si == sc.over.to_u64() { sc.over_m } else { desk.geom.sheet_matrix(if lift > 0.0 { desk.geom.lifted_matrix(view, lift, w, h) } else { view }, rest) }
             origin: [surface.origin[0], surface.origin[1], surface.origin[2], surface.angle]
             // the second: it lies over everything
-            p: [0.7 * surface.angle, if sc.over != 0 && si == sc.over.to_u64() { 1.0 } else { 0.0 }, width, length]
+            p: [0.7 * surface.angle, if sc.over != 0 && si == sc.over.to_u64() { 1.0 } else { 0.0 }, 0.0, 0.0]
             grid
             ids: [down, first_cell, sc.sheets[si].body, if has_wedge { 1 } else { 0 }]
-            desk: wedge
         })
     }
 }

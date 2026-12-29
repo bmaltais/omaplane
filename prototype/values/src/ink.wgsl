@@ -42,7 +42,7 @@ fn off(a: vec3f, b: vec3f, stretch: f32) -> f32 {
 // bright line with a dark one inside; the far side gathers light on what is under it; the glass tints, more
 // where it curves. All of it but the flat tint keeps to the rim, so that no light ever lies on the figures.
 // Returns a colour and how much of it covers what is under.
-fn glass(i: u32, p: vec2f, z: f32, s: u32, px: f32) -> vec4f {
+fn glass(i: u32, p: vec2f, z: f32, s: u32, obj: u32, px: f32) -> vec4f {
     let c = covers[i - 1u];
     let at = p - c.rect.xy;
     let d = sd(at, c.rect.zw, c.k.x);
@@ -65,7 +65,7 @@ fn glass(i: u32, p: vec2f, z: f32, s: u32, px: f32) -> vec4f {
     let core = 1.0 - smoothstep(0.25 * size, 1.1 * size, near_sun);
     let halo = g.gloss.z * exp(-near_sun * near_sun / (4.0 * size * size));
     let second = g.gloss.w * (1.0 - smoothstep(0.4 * size, 1.5 * size, near_far));
-    let lit_sun = 0.3 + 0.7 * occlude(s, vec3f(p, z), 0u, false).sun;
+    let lit_sun = 0.3 + 0.7 * occlude(s, vec3f(p, z), obj, false).sun;
     let keep = smoothstep(0.0, 0.3, t);
     var shine = g.gloss.x * (core + halo + second) * keep * lit_sun;
     // the underside of the cover mirrors the light once more, fainter and a little further in: a second, fine
@@ -128,7 +128,7 @@ fn turned(t: vec4f, p: vec2f) -> vec2f {
     // turned ink: a pixel's size along its own axes, not the box round a turned pixel
     if k.turn.y != 0.0 { fw = max(sqrt(dx * dx + dy * dy), vec2f(1e-4)); }
     if kind == 10u {
-        let gl = glass(cover, p, k.misc.x, sheet, 0.5 * (fw.x + fw.y));
+        let gl = glass(cover, p, k.misc.x, sheet, u32(k.misc.y), 0.5 * (fw.x + fw.y));
         if gl.a <= 0.0 { discard; }
         return vec4f(gl.rgb + dither(f.clip.xy), gl.a);
     }
