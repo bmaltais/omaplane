@@ -109,6 +109,9 @@ struct Plane {
     /// Seconds since 1970 at std.perf time `born`.
     epoch: u64 = 0
     born: u64 = 0
+    /// The drag's icon (dragging.blood): its pictures, and where the pointer is that carries it.
+    icon: Vec<Layer> = []
+    icon_at: [f32; 2] = [0.0, 0.0]
     /// The host's count of changes when it was last read.
     seen: u64 = 0
     /// Something of an app was sent to the card that no frame has shown yet.
@@ -390,38 +393,16 @@ fn Plane.sync(mut pl: Plane, g: u64, near: [f32; 2], aspect: f32) -> Changed nee
         let layers: Vec<Layer> = []
         let full = false
         for l in scene.layers {
-            let .Some(k) = h.surface_index(l.surface) else { continue }
-            let pw = h.surfaces[k].picture.w.to_u32()
-            let ph = h.surfaces[k].picture.h.to_u32()
-            let c = h.surfaces[k].picture.changed
-            let part: [u32; 4] = [c.x.to_u32(), c.y.to_u32(), c.w.to_u32(), c.h.to_u32()]
-            let flipped = false
-            let sent: desk.ffi.Sent = .Yes
-            if h.surfaces[k].picture.hold is .Some(hold) {
-                // on the card: the app's own memory is shown, nothing is sent
-                let .Some(buffer) = h.buffer(hold.buffer) else { continue }
-                flipped = h.flipped(hold.buffer)
-                sent = desk.ffi.Imports.show(g, l.surface, buffer)
-                if sent == .No { refused.push(hold.buffer) }
-            } else {
-                let px: [u8] = h.surfaces[k].picture.pixels
-                sent = desk.ffi.Shows.picture(g, l.surface, pw, ph, px, part[0], part[1], part[2], part[3])
-            }
+            let (sent, layer) = pl.upload(mut h, g, l, mut refused)
             if sent == .No { continue }
+            keys.push(l.surface)
             if sent == .Full {
                 // no room for it: the last picture stays as it was, and this is tried again (`retry`)
                 full = true
-                keys.push(l.surface)
                 for old in pl.slabs[at].layers { if old.surface == l.surface { layers.push(old) } }
                 continue
             }
-            if h.surfaces[k].picture.hold.is_none() {
-                pl.sent += part[2].to_u64() * part[3].to_u64() * 4
-                // it is on the card: not sent again while its app, out of sight, is not told so
-                h.surfaces[k].picture.changed = host.core.Rect { x: 0, y: 0, w: 0, h: 0 }
-            }
-            keys.push(l.surface)
-            layers.push(Layer { surface: l.surface, x: l.x, y: l.y, w: l.w.to_i64(), h: l.h.to_i64(), popup: l.popup, pw, ph, src: l.src, flipped })
+            layers.push(layer)
         }
         pl.slabs[at].layers = move layers
         if pl.slabs[at].full != full {
@@ -430,6 +411,16 @@ fn Plane.sync(mut pl: Plane, g: u64, near: [f32; 2], aspect: f32) -> Changed nee
         }
         waiting = waiting || full
     }
+    // the drag's icon goes to the card with the windows' pictures
+    let icon: Vec<Layer> = []
+    for l in h.drag_icon() {
+        let (sent, layer) = pl.upload(mut h, g, l, mut refused)
+        if sent == .No { continue }
+        keys.push(l.surface)
+        if sent == .Yes { icon.push(layer) } else { waiting = true }
+    }
+    pl.icon = move icon
+    h.drag_shown()
     for buffer in refused { h.import_failed(buffer) }
     for key in pl.held_keys() { keys.push(key) }
     desk.ffi.Shows.keep_only(g, keys)
@@ -460,6 +451,35 @@ fn Plane.sync(mut pl: Plane, g: u64, near: [f32; 2], aspect: f32) -> Changed nee
     pl.slabs = move kept
     for id in left { pl.forget(id) }
     out
+}
+
+/// Sends the picture of the app's surface `l` to the card: how that went (`.No`: there is none, or the card
+/// takes it not), and the layer it is from now. `refused`: the card's buffers it would not take.
+fn Plane.upload(mut pl: Plane, mut h: host.core.Host, g: u64, l: host.api.Layer, mut refused: Vec<u64>) -> (desk.ffi.Sent, Layer) needs { desk.ffi.Shows, desk.ffi.Imports } {
+    let layer = Layer { surface: l.surface, x: l.x, y: l.y, w: l.w.to_i64(), h: l.h.to_i64(), popup: l.popup, pw: 0, ph: 0, src: l.src }
+    let .Some(k) = h.surface_index(l.surface) else { return (.No, layer) }
+    let pw = h.surfaces[k].picture.w.to_u32()
+    let ph = h.surfaces[k].picture.h.to_u32()
+    let c = h.surfaces[k].picture.changed
+    let part: [u32; 4] = [c.x.to_u32(), c.y.to_u32(), c.w.to_u32(), c.h.to_u32()]
+    let flipped = false
+    let sent: desk.ffi.Sent = .Yes
+    if h.surfaces[k].picture.hold is .Some(hold) {
+        // on the card: the app's own memory is shown, nothing is sent
+        let .Some(buffer) = h.buffer(hold.buffer) else { return (.No, layer) }
+        flipped = h.flipped(hold.buffer)
+        sent = desk.ffi.Imports.show(g, l.surface, buffer)
+        if sent == .No { refused.push(hold.buffer) }
+    } else {
+        let px: [u8] = h.surfaces[k].picture.pixels
+        sent = desk.ffi.Shows.picture(g, l.surface, pw, ph, px, part[0], part[1], part[2], part[3])
+    }
+    if sent == .Yes && h.surfaces[k].picture.hold.is_none() {
+        pl.sent += part[2].to_u64() * part[3].to_u64() * 4
+        // it is on the card: not sent again while its app, out of sight, is not told so
+        h.surfaces[k].picture.changed = host.core.Rect { x: 0, y: 0, w: 0, h: 0 }
+    }
+    (sent, Layer { pw, ph, flipped, ..layer })
 }
 
 /// The pictures there was no room for are asked for again by the next `sync`.
@@ -592,6 +612,7 @@ fn Plane.quads(pl: Plane, g: u64, m: [f32; 16], front: [f32; 16], w: f32, h: f32
         }
     }
     pl.front_quads(if lifted is .Some(i) { bars[i] } else { desk.scene.BarAt {} }, front, w, h, mut shows, mut verts)
+    pl.icon_quads(w, h, mut shows, mut verts)
     desk.ffi.Shows.quads(g, shows, verts, surface)
 }
 

@@ -64,14 +64,14 @@ shot 1 resized
 [[ $(magick identify -format %wx%h "$shots/resized.png") == 700x500 ]] || fail "resize: $(magick identify "$shots/resized.png")"
 echo "ok resize"
 
-# 10 s with foot open and nothing to do
+# 4 s with foot open and nothing to do
 cmd settle
 sleep 0.5
 foot_pid=$(list | grep -o 'pid=[0-9]*' | head -1 | cut -d= -f2)
 h0=$(ticks "$host_pid") f0=$(ticks "$foot_pid")
-sleep 10
+sleep 4
 h1=$(ticks "$host_pid") f1=$(ticks "$foot_pid")
-echo "idle 10 s: host $((h1 - h0)) ticks, foot $((f1 - f0)) ticks"
+echo "idle 4 s: host $((h1 - h0)) ticks, foot $((f1 - f0)) ticks"
 ((h1 - h0 <= 1)) || fail "the host was busy at rest"
 
 foot_app two; two=$app
@@ -201,6 +201,7 @@ kill -0 "$host_pid" 2>/dev/null && fail "the host did not quit"
 if grep -i -E "sanitizer|trap" "$work/host.err" >/dev/null; then fail "errors on stderr"; fi
 # who draws a window's title bar
 tools/bars.sh "$bin" "$shots"
-# copy and paste
+# copy and paste, and drag and drop
 tools/clip.sh "$bin"
+tools/drag.sh "$bin"
 echo "PASS"

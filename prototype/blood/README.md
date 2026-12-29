@@ -467,6 +467,7 @@ real window is a step of `tools/front.sh search`.
 | `tools/console.sh` | its window check |
 | `src/plane.blood` | the apps and their slabs: places, pictures to the card, what the camera sees of them |
 | `src/hands.blood` | this view's pointer and keys on the apps: focus, clicks, move, resize |
+| `src/dragging.blood` | a drag between two apps: where it points, its picture, the pointer's shape |
 | `src/sight.blood` | which apps the camera can see, and so which are asked to draw |
 | `src/sharp.blood` | the scale each app is asked to draw at, and when; where a picture lies texel for pixel |
 | `src/gpu_dmabuf.blood` | apps' pictures straight from the graphics card: import and drop |
@@ -565,6 +566,15 @@ Unlike a bare terminal (measured with foot; `NOTES.md`):
   sixel pictures do. Shell marks (OSC 133) are not the terminal's.
 - `TERM` is `tmux-256color`. The shell is `$SHELL`, not one set in the terminal's own settings.
 - A shell brought back still has the `WAYLAND_DISPLAY` of the desk it started under (usually the same name).
+
+## Drag and drop
+
+What an app lets you drag (text, a file, a browser's tab) goes to any other window on the plane, leaning or not,
+whatever its zoom: it is under the pointer what the pointer would press. The drag's picture hangs under the
+pointer, and the pointer says what letting go would do (copy, move, or nothing). `Ctrl` copies, `Shift` moves,
+`Esc` calls it off; let go over the bare plane or over something that takes nothing, the app keeps its thing. The
+wheel zooms about the pointer while you drag, and a parked window held over for a moment comes back. How the apps
+are told: [../host/NOTES.md](../host/NOTES.md). Not done: dragging to or from the desktop around the desk.
 
 ## Copy and paste
 

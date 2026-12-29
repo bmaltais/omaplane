@@ -12,12 +12,14 @@ Commands (BOARD is `clipboard` or `primary`):
   drop BOARD               destroys its own source
   many BOARD N             N copies one after another, each source destroying the last
   hostile                  types too long and too many
-  drag                     starts a drag
+  drag [ACTIONS TEXT]      starts a drag of TEXT with the last serial (no ACTIONS: of nothing much, copy)
+  take ACTIONS PREFERRED   from now on accepts text/plain of a drag, and on a drop reads it and says `finish`
   twice BOARD              sets its source a second time, which data-control forbids
   quit
 
 Logged: `keys on`, `keys off`, `offer BOARD TYPES` (or `offer BOARD none`), `cancelled BOARD`, `send BOARD TYPE`,
-`serial` and `closed`."""
+`serial` and `closed`; of the pointer `pointer in`, `pointer out`, `press`, `release`; of a drag `dnd enter|leave|drop`,
+`performed`, `finished` and `action N` (the source's)."""
 import hashlib
 import os
 import select
@@ -89,6 +91,8 @@ if MODE != "control":
 
 serial = 0
 mapped = False
+wish = None  # (actions, preferred) for a drag that comes by
+dragged = 0  # the offer of the drag that is over this app
 
 
 def show():
@@ -132,7 +136,7 @@ def answer(board, kind, fd):
 
 
 def handle(obj, op, body):
-    global serial, mapped
+    global serial, mapped, dragged
     if obj == xdg and op == 0:
         send(xdg, 4, struct.unpack("I", body)[0])
         if not mapped:
@@ -148,8 +152,13 @@ def handle(obj, op, body):
             log("keys off")
         elif op == 3:
             serial = struct.unpack_from("I", body)[0]
+    elif obj == pointer and op == 0:
+        log("pointer in")
+    elif obj == pointer and op == 1:
+        log("pointer out")
     elif obj == pointer and op == 3:
         serial = struct.unpack_from("I", body)[0]
+        log("press" if struct.unpack_from("4I", body)[3] else "release")
     elif obj in kinds:
         what, board = kinds[obj]
         if what == "device" and op == 0:
@@ -164,12 +173,28 @@ def handle(obj, op, body):
                 offers.pop(board.before, None)
             board.before, board.offer = board.offer, made
             log(f"offer {board.name} {','.join(offers[made][1]) if made else 'none'}")
+        elif what == "device" and MODE != "control" and board.name == "clipboard" and op in (1, 2, 4):
+            if op == 1:
+                entered, dragged = struct.unpack_from("I", body)[0], struct.unpack_from("I", body, 16)[0]
+                log("dnd enter")
+                if wish and dragged:
+                    send(dragged, 0, entered, "text/plain")
+                    send(dragged, 4, *wish)
+            elif op == 2:
+                log("dnd leave")
+            else:
+                log("dnd drop")
+                receive(board, dragged, "text/plain", lambda offer=dragged: send(offer, 3))
         elif what == "offer" and op == 0 and obj in offers:
             offers[obj][1].append(text(body))
         elif what == "source" and op == board.send_event:
             answer(board, text(body), wire.fds.pop(0))
         elif what == "source" and op == board.send_event + 1:
             log(f"cancelled {board.name}")
+        elif what == "source" and op in (3, 4):
+            log("performed" if op == 3 else "finished")
+        elif what == "source" and op == 5:
+            log(f"action {struct.unpack('I', body)[0]}")
 
 
 def source(board, data):
@@ -194,7 +219,7 @@ def set_source(board, at):
     send(board.device, board.set_selection, board.source, *([] if MODE == "control" else [at]))
 
 
-def receive(board, offer, kind):
+def receive(board, offer, kind, then=None):
     if not offer:
         log(f"got {board.name} {kind} no offer")
         return
@@ -207,6 +232,8 @@ def receive(board, offer, kind):
         with os.fdopen(r, "rb") as pipe:
             data = pipe.read()
         log(f"got {board.name} {kind} {len(data)} {hashlib.sha1(data).hexdigest()}")
+        if then:
+            then()
 
     threading.Thread(target=read, daemon=True).start()
 
@@ -221,6 +248,7 @@ def spec(value):
 
 
 def command(words):
+    global wish
     what, args = words[0], words[1:]
     if what == "copy":
         copy(BOARDS[args[0]], {k: spec(v) for k, v in (a.rsplit("=", 1) for a in args[1:])}, serial)
@@ -244,9 +272,17 @@ def command(words):
         copy(board, {k: b"hostile" for k in kinds_}, serial)
     elif what == "twice":
         set_source(BOARDS[args[0]], serial)
+    elif what == "take":
+        wish = (int(args[0]), int(args[1]))
     elif what == "drag":
-        made = source(BOARDS["clipboard"], {"text/plain": b"dragged"})
-        send(BOARDS["clipboard"].device, 0, made, window, 0, serial)
+        board = BOARDS["clipboard"]
+        board.data = {"text/plain": args[1].encode() if args else b"dragged"}
+        made = source(board, board.data)
+        if args:
+            send(made, 2, int(args[0]))
+        icon = new()
+        send(compositor, 0, icon)
+        send(board.device, 0, made, window, icon, serial)
 
 
 fifo = os.open(sys.argv[2], os.O_RDWR | os.O_NONBLOCK)

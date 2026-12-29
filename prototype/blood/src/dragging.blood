@@ -1,0 +1,116 @@
+/// Something dragged from one app to another over the plane. Who hears of it is the host's (host/src/drag.blood).
+/// The desk says where the pointer is, on whatever window, draws the drag's icon under it (`Plane.icon_quads`),
+/// and keeps the windows in reach: the wheel zooms about the pointer, and a parked window held over comes back.
+namespace desk.app
+
+/// The pointer's shapes a drag asks for (`NAMES`, pointing.blood).
+const SHAPE_COPY: u32 = 12
+const SHAPE_MOVE: u32 = 13
+const SHAPE_NO_DROP: u32 = 14
+const SHAPE_ASK: u32 = 35
+
+/// How long a parked window is held over before it comes back, ns.
+const DRAG_WAIT_NS: u64 = 600000000
+
+@derive(Copy)
+struct Dragging {
+    /// What the host drags, as last read.
+    now: Option<host.api.Drag> = .None
+    /// The parked window held over (0: none), and when it comes back (std.perf time, ns; 0: nothing does).
+    tile: u32 = 0
+    due: u64 = 0
+}
+
+/// An event while something is dragged. True when it is the drag's alone.
+fn Page.drag_event(mut p: Page, ev: desk.ffi.Event) -> bool needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    if p.v.dnd.now.is_none() { return false }
+    let kind = ev.kind
+    if kind == desk.ffi.MOTION {
+        p.v.front.at = [ev.x, ev.y]
+        p.drag_to(ev.x, ev.y)
+        true
+    } else if kind == desk.ffi.UP || kind == desk.ffi.RIGHT_UP || kind == desk.ffi.BUTTON_UP {
+        let code = if kind == desk.ffi.UP { desk.ffi.LEFT_BUTTON } else if kind == desk.ffi.RIGHT_UP { desk.ffi.RIGHT_BUTTON } else { ev.code }
+        // over whatever it is let go: front layers take no release of an app's button
+        let _ = p.app_release(ev.x, ev.y, code)
+        true
+    } else if kind == desk.ffi.DOWN || kind == desk.ffi.RIGHT_DOWN || kind == desk.ffi.BUTTON_DOWN {
+        // the button held, pressed again: its release was lost
+        let code = if kind == desk.ffi.DOWN { desk.ffi.LEFT_BUTTON } else if kind == desk.ffi.RIGHT_DOWN { desk.ffi.RIGHT_BUTTON } else { ev.code }
+        if p.v.hands.buttons.contains(code) { p.plane.command(.DragCancel) }
+        true
+    } else if kind == desk.ffi.WHEEL {
+        p.wheel(ev.y, desk.ffi.CTRL)
+        true
+    } else if kind == desk.ffi.HWHEEL {
+        true
+    } else if kind == desk.ffi.KEY && ev.key == desk.ffi.XK_ESCAPE {
+        p.plane.command(.DragCancel)
+        true
+    } else {
+        // without the pointer there is no release to wait for
+        if kind == desk.ffi.LEAVE { p.plane.command(.DragCancel) }
+        false
+    }
+}
+
+/// The pointer is at `x y` with something on it: a window's content under it hears, else nobody does.
+fn Page.drag_to(mut p: Page, x: f32, y: f32) needs { host.wire.Wire, host.wire.Server } {
+    p.v.at = [x, y]
+    if p.plane.icon_at[0] != x || p.plane.icon_at[1] != y {
+        p.plane.icon_at = [x, y]
+        if !p.plane.icon.is_empty() { p.apps_old = true }
+    }
+    let under: Under = if p.front_covers(x, y) || p.dock_covers(x, y) { .Ground } else { p.under(x, y) }
+    let tile: u32 = match under {
+        .Frame(id) => if p.plane.object(id).parked() { id } else { 0u32 }
+        _ => 0u32
+    }
+    if tile != p.v.dnd.tile {
+        p.v.dnd.tile = tile
+        p.v.dnd.due = if tile == 0 { 0u64 } else { std.perf.now_ns() + DRAG_WAIT_NS }
+    }
+    match under {
+        .Slab { win, spot } => if spot == .Window { p.point(win, x, y) } else { p.point_nowhere() }
+        _ => p.point_nowhere()
+    }
+}
+
+/// Once a turn: what the host drags now, told where the pointer is again, as the view moves under a resting one.
+fn Page.drag_mind(mut p: Page) needs { host.wire.Wire, host.wire.Server } {
+    let .Some(apps) = p.plane.apps else { return }
+    let was = p.v.dnd.now
+    let now = apps.dragging()
+    p.v.dnd.now = now
+    let .Some(drag) = now else {
+        if was.is_none() { return }
+        p.v.dnd = Dragging {}
+        // called off with the button still down: nothing more comes of this press
+        if p.v.hands.hold is .App && !p.v.hands.buttons.is_empty() { p.v.hands.hold = .Spent }
+        return
+    }
+    if was.is_none() || !(was is .Some(w) && w.taken == drag.taken && w.action == drag.action) { p.v.pointing.told = .None }
+    p.drag_to(p.v.at[0], p.v.at[1])
+}
+
+/// The parked window that was held over long enough comes back.
+fn Page.drag_due(mut p: Page) {
+    let dnd = p.v.dnd
+    if dnd.due == 0 || std.perf.now_ns() < dnd.due { return }
+    p.v.dnd.due = 0
+    p.unpark(dnd.tile)
+}
+
+/// The pointer's shape says what letting go here would do.
+fn drag_shape(drag: host.api.Drag) -> u32 {
+    if !drag.taken { SHAPE_NO_DROP } else if drag.action == 1 { SHAPE_COPY } else if drag.action == 2 { SHAPE_MOVE } else if drag.action == 4 { SHAPE_ASK } else { GRABBING }
+}
+
+/// The icon's pictures from the pointer, over all, a unit of them a pixel of the screen, as the pointer is.
+fn Plane.icon_quads(pl: Plane, w: f32, h: f32, mut shows: Vec<desk.ffi.Show>, mut verts: Vec<desk.ffi.ShowVertex>) {
+    let screen: [f32; 16] = [2.0 / w, 0.0, 0.0, 0.0, 0.0, -2.0 / h, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0, -1.0, 1.0, 0.5, 1.0]
+    for l in pl.icon {
+        let at = desk.geom.rect(l.x.to_f32(), l.y.to_f32(), l.w.to_f32(), l.h.to_f32())
+        front_quad(l, at, .None, 1.0, screen, w, h, pl.icon_at[0], pl.icon_at[1], pl.slack(), mut shows, mut verts)
+    }
+}
