@@ -162,6 +162,16 @@ dial or key: `sound.volume APP PERCENT` and `sound.mute APP [on|off]`, APP being
 
 Meters are read only while the console is in view, and never switch the microphone on: its meter moves while
 another program records. Without a sound system the two columns are there, off, and come alive when one starts.
+The console is an app like a window: a press on its frame selects it, a drag of any empty part of the frame moves
+it, and what stands on it comes along. It lies down where there is room and else floats, as windows do, and its
+dials and keys work there too. Right click on the frame: Zoom to fit, Go to it, Lift or Put down (`Alt+E`), Close.
+The search finds it as Console (also by sound, mixer, volume). `app.start`, `app.go`, `app.close`, `app.move`,
+`app.fit` and `app.lift` take `console`; `Ctrl+Z` takes back a move and a closing. Closed, nothing of it is drawn,
+no sound connection is held and its room is free.
+
+Its place, whether it is open and whether it floats are kept in `$XDG_STATE_HOME/omaplane/console` and are there
+again at the next start; with the setting `console.at_start` off it starts closed.
+
 The transport keys still only draw. A sandboxed app that numbers its processes for itself (Flatpak) is probably
 not matched to its window (not tried).
 
@@ -329,6 +339,8 @@ own parts, and the fading quad cut to the search's rectangle.
 | `src/input.blood`, `live.blood` | keys and pointer; the window's loop, which also waits for the apps |
 | `src/float.blood`, `lift.blood` | floating apps: heights, the trade of places and the stop at a neighbour; lifting and dropping |
 | `tools/lift.sh` | their window check |
+| `src/console_app.blood` | the console as an app: select, move, float, close, its actions, what is kept of it |
+| `tools/console.sh` | its window check |
 | `src/plane.blood` | the apps and their slabs: places, pictures to the card, what the camera sees of them |
 | `src/hands.blood` | this view's pointer and keys on the apps: focus, clicks, move, resize |
 | `src/sight.blood` | which apps the camera can see, and so which are asked to draw |

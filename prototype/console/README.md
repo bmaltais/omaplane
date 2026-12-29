@@ -46,7 +46,23 @@ Plain values only; no callbacks, no pointers into the desk, so that it can becom
 - `fd`, `read`, `flush`, `meter(on)`: the desk waits on the descriptor and says when levels are wanted.
 
 The desk's side is `../blood/src/desk.blood` (elements to parts) and `sounding.blood` (the rest). The actions
-`sound.volume` and `sound.mute` are in the desk's table.
+`sound.volume` and `sound.mute` are in the desk's table. `shut()`: the console is closed, so the sound system is
+let go of and only the computer's two columns are left.
+
+## The console as an app
+
+It is selected, moved, lifted, closed, found and remembered as an app of the plane: `../blood/src/console_app.blood`,
+which this package knows nothing of. That file is written for this one app. An interface for apps that bring their
+own scene, as this one does, would need:
+
+- **Scene:** elements with a role, a name, a value and a state, each on a named face, and the faces' shapes (here:
+  a level panel and one leaning from it). A role the desk does not know would need a way to bring its own solid.
+- **Solid:** its outline, and how high its top is as built (`desk.place.Solid`), so that others clear it.
+- **Place and size:** where it stands, how wide it is, which way it may grow, and whether it floats.
+- **Events back:** a key pressed, a dial turned to a value; never raw pointer positions.
+- **Menu rows and actions:** named calls with typed arguments, so that the menu, the search and `--do` share them.
+- **Undo:** its values as plain states that can be set again, and which of them a hand changed.
+- **Its own work:** one descriptor for the desk's loop to wait on, and `read`, `flush` and "are you seen".
 
 ## Check
 

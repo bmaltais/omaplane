@@ -43,6 +43,14 @@ first places), `parts` holds only the page shown, and `Plane.sync` answers one v
   `OMAPLANE_START`.
 - New slabs keep clear of the four columns' place too (`room_kept`), so the console always has room for two apps.
   What the user moves counts where it lies.
+- The console is an app (`console_app.blood`): `Plane.console` has its place (one value, `first_place` until it is
+  moved), open, floats and height. Its footprint is what it takes among lying things, nowhere when closed or
+  floating; `Scene.stand` is where it is drawn. Closed, the mixer is shut and the loop does not redial.
+- One rule for what is over what: `desk.place.clearance` over `Solid`s (outline, height, how high its top is as
+  built). Windows and the console use it (`heights`); "is there room here" is `desk.place.clear` over
+  `Plane.ground`. Not on it yet: the cube (`support_at`, which follows the console's slope by `console_height`, and
+  `highest_support`), the cube's own room (`things_taken`, `taken`) and `room_beside` (sounding.blood).
+- Settings are not kept over restarts (only presets are), so `console.at_start` is kept in the console's own file.
 - `tools/headless.sh` unsets `PULSE_*` and `PIPEWIRE_*`: no hidden desk reaches the person's sound. A check that
   wants sound starts a server of its own and hands it in (`tools/sound.sh`).
 - A part is found again by its name after a relayout: column parts change their numbers when a column comes.
