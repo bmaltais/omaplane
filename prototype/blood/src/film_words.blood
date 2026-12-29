@@ -1,0 +1,109 @@
+/// A film's words (`caption`, `title`) and what it hides of the desk. The words are a tray of their own on the
+/// front layer (tray.blood), over the HUD's: a caption's on a plate low in the middle, a title's bare in the
+/// middle. They are the film's alone: they come by its clock and take no pointer.
+namespace desk.app
+
+/// Their rise and fade, s.
+const WORDS_FADE: f32 = 0.4
+/// Between a caption's plate and the window's bottom, px (clear of the dock), and between it and a component.
+const WORDS_LOW: f32 = 112.0
+const WORDS_CLEAR: f32 = 24.0
+/// Between a plate's edge and its words, across, px.
+const WORDS_PAD: f32 = 32.0
+
+struct Words { tray: Tray, text: str, size: f32, from: f32, stays: f32 }
+
+/// Under a title's size they lie on a plate.
+fn Words.plate(w: Words) -> bool { w.size < TITLE_SIZE }
+fn Words.weight(w: Words) -> u32 { if w.plate() { 600 } else { 700 } }
+
+/// `text` from `from` s of the film for `stays`, in place of what was said.
+fn Page.words_say(mut p: Page, move text: str, size: f32, from: f32, stays: f32) {
+    let tray = Tray.new()
+    tray.place = desk.hud.BOTTOM
+    tray.moved = true
+    tray.unshadowed = size >= TITLE_SIZE
+    p.v.hud.words = .Some(Words { tray, text, size, from, stays })
+}
+
+/// How much of them is there at the film's time `t`, and where: one line, as wide as it is, and a caption over any
+/// component that stands where it would.
+fn Page.words_at(mut p: Page, t: f32) needs { desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, std.Unsafe } {
+    let .Some(words) = std.mem.replace(mut p.v.hud.words, .None) else { return }
+    let w = p.v.w.to_f32()
+    let h = p.v.h.to_f32()
+    let share = std.f32.clamp(std.f32.min(t - words.from, words.from + words.stays - t) / WORDS_FADE, 0.0, 1.0)
+    if share != words.tray.t {
+        words.tray.t = share
+        words.tray.shown = share > 0.0
+        words.tray.moved = true
+    }
+    let style = p.text.style(words.weight(), false)
+    let em = std.f32.max(p.text.run(style, words.text).width, 0.001)
+    let pad = if words.plate() { WORDS_PAD } else { 0.0f32 }
+    // smaller only when the line would not fit
+    let size = std.f32.min(words.size, (w - 160.0) / em)
+    let wide = std.f32.ceil(em * size) + 2.0 * pad
+    let tall = std.f32.round(size * if words.plate() { 2.0f32 } else { 1.4 })
+    let x = std.f32.floor((w - wide) * 0.5)
+    let y = std.f32.floor((h - tall) * 0.5)
+    if words.plate() {
+        y = h - WORDS_LOW - tall
+        for i in 0..p.v.hud.trays.len() {
+            if !p.v.hud.trays[i].shown { continue }
+            let r = p.v.hud.trays[i].panel
+            if r.x < x + wide && r.x + r.w > x && r.y < y + tall + WORDS_CLEAR && r.y + r.h > y - WORDS_CLEAR { y = r.y - WORDS_CLEAR - tall }
+        }
+    }
+    let panel = desk.geom.rect(x, y, wide, tall)
+    if panel.corners() != words.tray.panel.corners() {
+        words.tray.panel = panel
+        words.tray.old = true
+    }
+    p.v.hud.words = .Some(move words)
+}
+
+fn Page.words_stale(p: Page) -> bool {
+    let .Some(words) = p.v.hud.words else { return false }
+    words.tray.stale()
+}
+
+fn Page.words_build(mut p: Page, mut words: Words) needs { desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, std.Unsafe } {
+    let r = words.tray.panel
+    let parts: Vec<desk.scene.Part> = []
+    if words.plate() { parts.push(desk.scene.part(desk.scene.SLAB, "", r, 0)) }
+    // on the plate's face (the first after the layer's own), or on that
+    let line = desk.scene.part(desk.scene.TEXT, "", desk.geom.rect(0.0, 0.0, 0.0, 0.0), if words.plate() { 1 } else { 0 })
+    let size = std.f32.min(words.size, (r.h / if words.plate() { 2.0f32 } else { 1.4 }))
+    parts.push(desk.scene.Part { text: words.text.clone(), size, weight: words.weight(), at: [r.cx(), r.cy()], ..line })
+    let how = p.tray_look()
+    if words.tray.build(p.look, p.plane.model, mut p.text, how, move parts, 1, 1, .None, .None, .None) { p.atlas_old() }
+}
+
+/// Sends their page if it is new and says what the picture has of it.
+fn Page.words_send(mut p: Page, g: u64, page: u32, mut quads: Vec<desk.ffi.FrontVertex>) -> desk.ffi.FrontPage needs { desk.ffi.Front, desk.ffi.Gpu, desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, std.Unsafe } {
+    let .Some(words) = std.mem.replace(mut p.v.hud.words, .None) else { return desk.ffi.FrontPage {} }
+    desk.ffi.Front.words_page(g)
+    if words.tray.there() && words.tray.old { p.words_build(mut words) }
+    if words.tray.unsent { p.text.upload(g) }
+    let beside: Vec<desk.geom.Rect> = []
+    for k in 0..p.v.hud.trays.len() { if p.v.hud.trays[k].there() { beside.push(p.v.hud.trays[k].panel) } }
+    let out = words.tray.send(g, page, mut quads, p.tray_look(), p.look.motion.curve, p.look.parts.panel_radius, beside)
+    p.v.hud.words = .Some(move words)
+    out
+}
+
+/// Hides `what` of the desk (`HIDE_*`), or shows it again.
+fn Page.film_hide(mut p: Page, what: u32, hide: bool) {
+    let now = p.v.hud.hidden
+    p.v.hud.hidden = if hide { now | what } else { now - (now & what) }
+    p.bare = p.v.hud.hidden & HIDE_HEADER != 0
+    p.ink_old = true
+    p.trays_old()
+}
+
+/// Whether the film hides component `i`.
+fn Page.film_hides(p: Page, i: u64) -> bool {
+    let bit = if i == desk.hud.MAP { HIDE_MAP } else if i == desk.hud.DOCK { HIDE_DOCK } else { HIDE_REST }
+    p.v.hud.hidden & bit != 0
+}

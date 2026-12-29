@@ -916,6 +916,7 @@ apps are not asked for sharper pictures for it) and `--slow N`. Run it under `to
   and keys are not heard. With `lens 0` and `shutter 0`, the view straight and unturned at zoom 1, a film picture
   is the live desk's, pixel for pixel; else edges are finer (each drawing at another point of the pixel). The
   lens and the shutter are nought unless the script sets them. HUD, search, captions and the pointer stay sharp.
+  Captions and titles are drawn by the desk, on the front layer, in the look and in day or night as they are.
 - **Time.** Each picture moves the desk by 1/rate s. Real programs run on real time: with any window or feed, a
   film second takes `--slow` real seconds (12; a still-only run takes 1), and they are started with
   `OMAPLANE_SLOW=N`, so that a player can run at 1/N speed. Pictures late for that are counted at the end.
@@ -938,7 +939,9 @@ said with its number before anything is drawn. The film ends where the last line
 | `press`, `release`, `click`, `wheel N` | the left button and the wheel, where the pointer is |
 | `key NAME [for S]` | `Enter`, `Escape`, `a`, `Alt+grave`, `Ctrl+Shift+z`; held for S |
 | `type "TEXT" for S` | to whoever has the keyboard: click an app (or `app.go`) first, else the desk takes the letters |
-| `caption "TEXT" [for S]` | one line, low, 3.5 s unless said |
-| `hide` | the desk's header line, the map and the dock |
+| `caption "TEXT" [for S]` | one line on a plate, low in the middle, 34 px, 3.5 s unless said; a later one takes its place |
+| `title "TEXT" [for S]` | the same without a plate, 120 px, in the middle |
+| `hide`, `hide header\|map\|dock` | the desk's header line, the map and the dock (and the HUD's other parts), or one of the three |
+| `show`, `show header\|map\|dock` | what was hidden, again |
 
 A NAME is what an action calls a thing (`slab.1`, a title, an app id), or a part's name.

@@ -9,8 +9,6 @@ const FILM_W: u32 = 1920
 const FILM_H: u32 = 1080
 /// Real seconds a film second takes unless `--slow` says: what a picture of 16 drawings needs.
 const SLOW: f32 = 12.0
-/// A caption's fade, s.
-const CAPTION_FADE: f32 = 0.4
 
 extern service Pipes {
     fn popen(@ptr command: [u8], mode: std.ffi.CStr) -> u64 = "popen"
@@ -18,7 +16,6 @@ extern service Pipes {
     fn fwrite(@ptr from: [u8], size: u64, n: u64, file: u64) -> u64 = "fwrite"
     fn setenv(name: std.ffi.CStr, @ptr value: [u8], over: i32) -> i32 = "setenv"
     fn signal(number: i32, handler: u64) -> u64 = "signal"
-    fn getpid() -> i32 = "getpid"
 }
 
 /// The desk's time, ns: the film's while one is made, else the machine's. What measures how long something
@@ -74,7 +71,6 @@ struct Movie {
     typed: u64 = 0
     /// A `click`'s button goes up with the next picture.
     clicked: bool = false
-    captions: Vec<(f32, f32, str)> = []
     /// Pictures that took longer than their share, those written, and the drawing and summing of them, ns.
     late: u64 = 0
     written: u64 = 0
@@ -85,15 +81,10 @@ struct Movie {
 fn film_of(text: str, move cut: Cut, actions: [desk.act.Spec]) -> Result<Movie, str> {
     let lines = script_of(text)?
     let end: f32 = 0.0
-    let captions: Vec<(f32, f32, str)> = []
     for i in 0..lines.len() {
         let t = lines[i].t
         let dur: f32 = match lines[i].deed {
-            .Focus(_, s) | .Lens(_, s) | .Pointer(_, s) | .Stroke(_, s) | .Type(_, s) => s
-            .Caption(words, s) => {
-                captions.push((t, s, words.clone()))
-                s
-            }
+            .Focus(_, s) | .Lens(_, s) | .Pointer(_, s) | .Stroke(_, s) | .Type(_, s) | .Words(_, s, _) => s
             .Do(line) => {
                 if desk.act.parse(actions, line) is .Err(why) { return .Err("line ${lines[i].at}: $why") }
                 0.0
@@ -105,7 +96,7 @@ fn film_of(text: str, move cut: Cut, actions: [desk.act.Spec]) -> Result<Movie, 
     if cut.to >= 0.0 { end = cut.to }
     if cut.out.is_empty() && cut.stills.is_empty() { return .Err("--movie needs --out or --still") }
     let keys = keys_of(lines)
-    .Ok(Movie { lines: move lines, keys: move keys, cut: move cut, end, captions: move captions })
+    .Ok(Movie { lines: move lines, keys: move keys, cut: move cut, end })
 }
 
 /// Before anything is started: the apps learn how slowly the film goes.
@@ -201,13 +192,8 @@ fn Page.film_does(mut p: Page, win: u64, mut f: Movie, t: f32) needs { std.sys.N
                 f.text_dur = dur
                 f.typed = 0
             }
-            .Caption(_, _) => {}
-            .Hide => {
-                p.bare = true
-                p.v.hud.off = true
-                p.ink_old = true
-                p.trays_old()
-            }
+            .Words(words, stays, size) => { p.words_say(words.clone(), size, at, stays) }
+            .Hide(what, hide) => { p.film_hide(what, hide) }
             .Do(line) => { p.run_line(line, false) }
         }
     }
@@ -366,6 +352,7 @@ fn Page.film_picture(mut p: Page, g: u64, win: u64, mut f: Movie) -> bool needs 
     p.drag_mind()
     p.inside_mind()
     p.hud_mind()
+    p.words_at(t)
     p.overview_mind()
     p.feed_mind()
     p.film_pointer()
@@ -419,7 +406,7 @@ fn Page.film_picture(mut p: Page, g: u64, win: u64, mut f: Movie) -> bool needs 
         p.send(g)
     }
     if filmed {
-        if f.pipe == 0 { f.pipe = f.writer(f.cut.out, f.cut.from, false)? }
+        if f.pipe == 0 { f.pipe = f.writer(f.cut.out, false) }
         if f.pipe == 0 || Pipes.fwrite(rgba, 1, bytes, f.pipe) != bytes {
             std.sys.Stdio.eprintln("desk: ffmpeg takes no more")
             return false
@@ -428,7 +415,7 @@ fn Page.film_picture(mut p: Page, g: u64, win: u64, mut f: Movie) -> bool needs 
         f.spent += std.perf.now_ns() - began
     }
     if !still.is_empty() {
-        let pipe = f.writer(still, t, true)?
+        let pipe = f.writer(still, true)
         if pipe != 0 {
             let _ = Pipes.fwrite(rgba, 1, bytes, pipe)
             let _ = Pipes.pclose(pipe)
@@ -482,23 +469,12 @@ fn shell_word(path: str) -> str {
     out
 }
 
-fn caption_file(i: u64) -> str needs { Pipes } { "/tmp/desk-caption-${Pipes.getpid()}-$i.txt" }
-
-/// ffmpeg, taking raw pictures for `out`: a film from `offset` s of it, or with `still` one picture of that
-/// time. The captions are written over it, sharp, low, in our type.
-fn Movie.writer(f: Movie, out: str, offset: f32, still: bool) -> u64 needs { Pipes, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+/// ffmpeg, taking raw pictures for `out`: a film, or with `still` one picture.
+fn Movie.writer(f: Movie, out: str, still: bool) -> u64 needs { Pipes, std.sys.Stdio } {
     let s = f.cut.scale
-    let filters: str = ""
-    for i in 0..f.captions.len() {
-        let c = f.captions[i].clone()
-        let bytes = c_bytes(c.2)
-        std.sys.Fs.write(caption_file(i), bytes[0..c.2.len()].to_vec())?
-        let at = "(t+$offset)"
-        filters.push("drawtext=font='Adwaita Sans':textfile='${caption_file(i)}':expansion=none:fontsize=${38 * s}:fontcolor=white:box=1:boxcolor=0x1b1f27@0.78:boxborderw=${18 * s}:x=(w-text_w)/2:y=h-${120 * s}:alpha='max(0,min(1,min(($at-${c.0})/$CAPTION_FADE,(${c.0 + c.1}-$at)/$CAPTION_FADE)))',")
-    }
     let size = "${FILM_W * s}x${FILM_H * s}"
-    let filter = if still { "-vf \"${filters}null\" -frames:v 1" } else {
-        "-vf \"${filters}scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709\" -c:v libx264 -crf 14 -colorspace bt709 -color_primaries bt709 -color_trc bt709 -color_range tv -movflags +faststart"
+    let filter = if still { "-frames:v 1" } else {
+        "-vf \"scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709\" -c:v libx264 -crf 14 -colorspace bt709 -color_primaries bt709 -color_trc bt709 -color_range tv -movflags +faststart"
     }
     let command = "ffmpeg -nostdin -loglevel error -y -f rawvideo -pixel_format rgba -video_size $size -framerate ${f.cut.rate} -i pipe:0 $filter ${shell_word(out)}"
     let pipe: u64 = 0
@@ -509,14 +485,10 @@ fn Movie.writer(f: Movie, out: str, offset: f32, still: bool) -> u64 needs { Pip
 }
 
 /// The film is whole: the writer is waited for, and what it took is said.
-fn Movie.close(mut f: Movie, clock: u64) needs { Pipes, std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+fn Movie.close(mut f: Movie, clock: u64) needs { Pipes, std.sys.Stdio } fails { std.sys.IoError } {
     if f.pipe != 0 {
         if Pipes.pclose(f.pipe) != 0 { std.sys.Stdio.eprintln("desk: ffmpeg failed") }
         f.pipe = 0
-    }
-    for i in 0..f.captions.len() {
-        // a still after the last one writes them again, so one may be gone already
-        try { std.sys.Fs.remove(caption_file(i))? } catch { std.sys.IoError { .. } => { std.sys.Stdio.eprintln("desk: a caption's file stays: ${caption_file(i)}") } }
     }
     if f.written > 0 {
         std.sys.Stdio.write_out("film: ${f.cut.out}, ${f.written} pictures, ${f.spent / f.written / 1000000} ms each, ${f.late} took longer than their share\n")?
