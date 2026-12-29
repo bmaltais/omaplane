@@ -15,7 +15,8 @@ entries() { :; }
 two() {
   run --app "python3 -I $here/tools/asker.py $dir/one.log" --app "python3 -I $here/tools/asker.py $dir/two.log" \
     --do 'app.move slab.1 -76 91' --do 'app.move slab.2 1300 100' "$@"
-  # a new window starts larger than the askers are: the first is dragged to its place once both are there
+  # placing an app that has no window yet brings an empty slab of 720x480, which is put beside the desk: the first
+  # is dragged to its place once both windows are there
   until_ "two apps" "slab.2 running at=1300,100 size=480x320"
   until_ "the first" "slab.1 running at=-76,91 size=480x320"
   settle
