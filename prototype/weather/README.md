@@ -39,7 +39,8 @@ rains hangs under it, lower and ragged, with streaked curtains; a storm is leade
 Clouds are warm only in a mostly clear sky near sunrise and sunset. Fog is one layer with a soft top in the low
 ground: tree tops, roofs and hills stand out, it ends softly where the ground rises into it and fades at the rim.
 Sun and moon behind cloud are dimmed or hidden but stay as a pale disc, the handle to drag; under a closed sky the
-ball itself is pale. At night the ball is the moon in its phase of that hour, lit from the right when waxing as
+ball itself is pale. A sun with cloud over any of it is one even, soft, pale disc: it has no phase (model.wgsl,
+`veiled_ball`). At night the ball is the moon in its phase of that hour, lit from the right when waxing as
 seen north of the equator (from the left south of it), however the land is spun or the view turned; while the moon
 is down there is no ball, and the land has only the sky's little light.
 
