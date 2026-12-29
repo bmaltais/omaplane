@@ -62,8 +62,9 @@ of the sky, high and low, and the water that falls, the day of the hour shown ma
 and it then plays that day's hours from midnight to midnight, the timeline spanning them; Today or Now lead back. A
 day's sky is the most telling weather of its daylight (thunder over rain over snow over fog), else its mean cloud
 (partly from 30 %, cloudy from 75 %). On the desk the words name the day, and the ring holds the shown hour's true
-neighbours: after the first twelve hours it is those round the one in front, not the next 24. A picked day is not
-kept over a restart.
+neighbours: after the first twelve hours it is those round the one in front, not the next 24. Left on the desk, a
+picked day plays to its end once and it is now again, so that a glance there is never at an old choice. A picked day
+is not kept over a restart.
 
 ## The files
 
