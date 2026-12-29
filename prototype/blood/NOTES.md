@@ -508,18 +508,17 @@ place where shadow and light fall. One rule for any object on any object:
 
 Standing on windows (2026-12-28, `prototype/blood-stand`; src/stand.blood, `tools/stand.sh`):
 
-- How high a thing stands is not stored: it is computed from where it and the slabs are, so undo needs nothing
-  new and nothing moves by itself. Full height while the body is over a slab's outline, then down over half a
-  half-size more; reduced motion: a step.
+- How high a thing stands follows from where it and the rest are, so undo needs nothing new ("Heights follow
+  places", below).
 - A moved window carries the things on it, as part of the same undo step. A window keeps off only the things it
-  does not already touch. A closed or shrunk window lets them down where they are, at once.
+  does not already touch. A closed or shrunk window lets them down where they are.
 - Its ring lies on what it stands on and nowhere else (thing.wgsl `vs_ring`), cut where that ends.
 - On a window only the body and a ring that shows take the pointer; the ring shows while pointed at or focused.
 - While an app fills the view everything is on the ground, as before.
 - Not surfaces: menus that reach past their slab.
 - **The console too** (`prototype/blood-lift`): level panel and leaning one, one height function (now the
-  wedge of its solid, `console_solid`). On the slope a thing stands as high as its body's far side needs (0.74 half
-  sizes up the slope), which with its 38 px of hover clears the dials and keys, so their heights are not asked.
+  wedge of its solid, `console_solid`). On the slope a thing stands as high as its body's far side needs, which
+  with its 38 px of hover clears the dials and keys, so their heights are not asked.
 
 ## The pointer (2026-12-28, `prototype/blood-actions`)
 
@@ -803,8 +802,8 @@ The owner's rule: the camera stays, the window comes to it; one movement, the sa
 - **Heights:** the underside of every solid is as far over the ground as its height, so one at rest is at the top of
   what it covers, over the ground (`canvas.z`): a window's thickness comes out of that, no constant. A part as thin
   as nothing keeps 0.5 px. Held, it is its `hover` (26) higher. A wedge is met where it is covered; what stands out
-  of it (keys, dials: `Scene.protrusion`) counts over all of it, so a window over the console's bare margin alone
-  keeps that gap.
+  of it (keys, dials: `Scene.protrusion`) counts over all of it, as far as it is more than the other floats anyway,
+  so a window over the console's bare margin alone keeps that gap.
 - **What floats** was lifted (Alt+E, the menu: it stays up over bare ground) or let go of over something: then it
   comes to lie once nothing is under it. This is done inside the action that took that away (`Plane.settle`), so
   undo takes both back. Let go over a floating one it now floats over it, and no longer lies under it.
@@ -915,3 +914,26 @@ README "Apps on slabs" and `../host/NOTES.md` "Scale" say the behaviour. What wa
   `seen_scale`, which reads whatever matrix draws the quad. But a 120th is up to width/240 px off, past the half
   pixel `on_pixels` allows: a floating flat window must then also be drawn at its picture's own size, or float at
   heights whose factor is a 120th.
+
+## Heights follow places (2026-12-28, `prototype/blood-heights`)
+
+Two faults the Blender comparison found. A window dragged onto the console went through its raised back (39 px):
+over a slope its target height changed every frame and each change started the ease again, so it crept. A thing let
+go near an edge hung 51 to 96 px up: the smooth way down past an edge was also used at rest.
+
+- **One function** (`levels`, `footing`, `onto`; object.blood) for all: how far the two bodies' outlines are apart
+  says how much of the way onto the other one is. While a hand moves one of the two it comes up over a stretch of
+  1.5 times the height to climb (never steeper than one to one); at rest it is up or not. No clock in it.
+- **Eased** only after something else changed (picked up, let go, lifted, used, one came or went, a size): then
+  `z = max(what is under it needs, the eased way there)`. A `Stamp` of those things says when, so moving what is
+  held never starts the ease again (lift.blood `Plane.level`). Reduced motion: at once, the same function.
+- **A stander's body** is a disc of 0.94 of its half size (`Object.reach`), one value for all shapes and turns, so
+  that a turning thing does not bob at an edge: a ball exactly; a cube reaches 0.74 face on to 1.12 on a corner, a
+  ring 1.06. A thing now stores its height (`z`, and `carried`: how high what it is drawn on floats).
+- **A held stander goes over other standers** too, by the same rule; before they went through each other.
+- **Picked up from under another**, the one on top steps aside as in a trade while the held one comes up
+  (`trade` also while held, never moving the held one); what still overlaps then is passed through (`Plane.passing`).
+  So a fast drag in the first quarter second can still cross the one that lay on it: the one crossing left.
+- **The Blender check** measures a floating thing from where the desk puts its foot (middle less half size) to the
+  highest surface under any of it: its lowest point also says how it is turned, and was up to 0.26 of the half size
+  off with nothing wrong.

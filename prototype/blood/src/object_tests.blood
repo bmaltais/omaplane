@@ -21,6 +21,8 @@ fn of_kind(kind: u64, id: u32, x: f32, y: f32) -> Object {
     let o = solid_of(id, at, part_of(-1.7 * half, -1.7 * half, 3.4 * half, 3.4 * half, 0.0), no_piece(), 0.0)
     o.stands = true
     o.half = half
+    o.reach = REACH * half
+    o.hover = 38.0
     o
 }
 
@@ -82,64 +84,23 @@ test "what lies never shares its ground, but with what stands on it" {
     }
 }
 
-/// Whether the underside of `i`, as far over the ground as its height, is nowhere in what it covers, and touches
-/// it; `lower`: of the others, those under it.
-fn touches(all: [Object], z: [f32], i: u64) -> bool {
-    let r = all[i].outline()
-    let touch = false
-    let covers = false
-    for j in 0..all.len() {
-        if j == i || all[j].stands || !desk.place.hits(r, all[j].outline()) || z[j] >= z[i] { continue }
-        covers = true
-        let gap = z[i] - z[j] - std.f32.max(all[j].top_under(r) - GROUND, HAIR)
-        if gap < -0.01 { return false }
-        if gap < 0.01 { touch = true }
-    }
-    touch || !covers
-}
-
-test "at rest what covers something touches the highest top under it, and what is held is over it" {
-    verify.property(seed: 12, trials: 300) { mut t =>
-        let all = mixed(mut t)
-        let rest = levels(all, 0, 0, 0, GROUND)
-        let good = true
-        for i in 0..all.len() {
-            if all[i].stands { continue }
-            // no two that share ground are at one height
-            for j in 0..i { if !all[j].stands && desk.place.hits(all[i].outline(), all[j].outline()) && std.f32.abs(rest[i] - rest[j]) < 0.01 { good = false } }
-            if all[i].floats {
-                if !touches(all, rest, i) { good = false }
-            } else if rest[i] != 0.0 {
-                good = false
-            }
-        }
-        if all.len() > 0 {
-            let i = t.pick(all.len())
-            if !all[i].stands {
-                let held = all.clone()
-                held[i].used = 100000
-                held[i].floats = true
-                let up = levels(held, 0, 0, 0, GROUND)
-                let holding = levels(held, held[i].id, 0, 0, GROUND)
-                if holding[i] < up[i] || holding[i] < all[i].hover { good = false }
-            }
-        }
-        good
-    }
-}
+/// The heights of all at rest.
+fn rest_of(all: [Object]) -> Vec<f32> { levels(all, 0, [], 0, 0, GROUND) }
 
 test "what is laid over another does not lift it" {
     verify.property(seed: 13, trials: 300) { mut t =>
         let all = mixed(mut t)
-        let before = levels(all, 0, 0, 0, GROUND)
+        let before = rest_of(all)
         let top = of_kind(t.pick(2), 5000, t.pick(1400).to_f32(), t.pick(900).to_f32())
         top.floats = true
         top.used = 100000
         let with = all.clone()
         with.push(top)
-        let after = levels(with, 0, 0, 0, GROUND)
+        let after = rest_of(with)
         let good = true
         for i in 0..all.len() {
+            // a stander goes up on what is put over it
+            if all[i].stands { continue }
             // one lifted over bare ground comes to rest on it when something is laid over it
             if after[i] != before[i] && !(after[i] == 0.0 && before[i] == all[i].hover) && !desk.place.hits(all[i].outline(), top.outline()) {
                 // unless what it rests on came down so
@@ -153,16 +114,133 @@ test "what is laid over another does not lift it" {
     }
 }
 
+/// Where the solid of `o` begins and, over part `j` next to a body that begins at `y`, ends.
+fn lowest(o: Object) -> f32 { o.z + if o.stands { o.hover } else { -o.sunk } }
+
+/// Whether no solid is in another. `passing`: pairs that are changing places.
+fn apart_all(all: [Object], passing: Vec<(u32, u32)>) -> bool {
+    for a in all {
+        for b in all {
+            if a.id >= b.id || passing.contains((a.id, b.id)) { continue }
+            for i in 0..2u64 {
+                let .Some(r) = a.body(i) else { continue }
+                for j in 0..2u64 {
+                    let .Some(q) = b.body(j) else { continue }
+                    if apart(r, q) - a.reach - b.reach >= -0.01 { continue }
+                    let most = std.f32.min(a.z + a.crown(i, q.y - b.reach, GROUND, 0.0), b.z + b.crown(j, r.y - a.reach, GROUND, 0.0))
+                    if std.f32.max(lowest(a), lowest(b)) < most - 0.01 { return false }
+                }
+            }
+        }
+    }
+    true
+}
+
+/// Whether all at rest is on something: a stander as high as a top under its body or on the ground, one that is
+/// up with its underside on what it covers.
+fn nothing_hangs(all: [Object]) -> bool {
+    for o in all {
+        let covers = false
+        let holds = false
+        for b in all {
+            if b.id == o.id || b.stands || lowest(b) >= lowest(o) { continue }
+            for i in 0..2u64 {
+                let .Some(r) = o.body(i) else { continue }
+                for j in 0..2u64 {
+                    let .Some(q) = b.body(j) else { continue }
+                    if apart(r, q) - o.reach - b.reach >= 0.0 { continue }
+                    covers = true
+                    if std.f32.abs(o.z - o.sunk - b.z - b.crown(j, r.y - o.reach, GROUND, if o.stands { o.hover } else { 0.0 })) < 0.01 { holds = true }
+                }
+            }
+        }
+        if covers && !holds { return false }
+        if !covers && o.z != 0.0 && !(!o.stands && o.floats && o.z == o.hover) { return false }
+    }
+    true
+}
+
+test "dragged about, slow or fast, no solid is ever in another, the held one goes smoothly, and at rest nothing hangs" {
+    verify.property(seed: 31, trials: 200) { mut t =>
+        let pl = new_plane(false)
+        pl.objects = mixed(mut t)
+        // used after all of them
+        pl.uses = 1000
+        if pl.objects.is_empty() { return true }
+        let _ = pl.level(0.0, 0, [], true, GROUND)
+        let reduced = t.pick(4) == 0
+        assert apart_all(pl.objects, [])
+        assert nothing_hangs(pl.objects)
+        for _ in 0..(1 + t.pick(3)) {
+            let id = pl.objects[t.pick(pl.objects.len())].id
+            let riders = pl.take(id)
+            let moved: Vec<u32> = [id]
+            for r in riders { moved.push(r) }
+            // one picked up from under another passes through it on the way up
+            let nobody: Vec<(u32, u32)> = []
+            let passing: Vec<(u32, u32)> = []
+            let taken = pl.object(id)
+            for b in pl.objects { if b.id != id && b.z >= taken.z && desk.place.hits(taken.outline(), b.outline()) { passing.push((std.num.min(id, b.id), std.num.max(id, b.id))) } }
+            // the pick-up itself is no small move: it goes up, at once with reduced motion
+            let frames = 0u64
+            for _ in 0..(1 + t.pick(3)) {
+                let from = pl.object(id).at
+                // most drags end over another
+                let near = pl.objects[t.pick(pl.objects.len())].at
+                let to: [f32; 2] = [near[0] + t.pick(300).to_f32() - 150.0, near[1] + t.pick(300).to_f32() - 150.0]
+                let step: f32 = if t.pick(2) == 0 { 200.0 } else { 6.0 + t.pick(30).to_f32() }
+                let n = std.f32.ceil(std.f32.hypot(to[0] - from[0], to[1] - from[1]) / step).to_u64()
+                for k in 1..=n {
+                    let f = k.to_f32() / n.to_f32()
+                    let before = pl.object(id)
+                    let settled = pl.span == 0.0 && frames > 0
+                    frames += 1
+                    pl.move_to(id, [from[0] + (to[0] - from[0]) * f, from[1] + (to[1] - from[1]) * f], riders)
+                    let _ = pl.level(1.0 / 60.0, id, moved, reduced, GROUND)
+                    let o = pl.object(id)
+                    let gone = std.f32.hypot(o.at[0] - before.at[0], o.at[1] - before.at[1])
+                    if settled && pl.span == 0.0 && gone < 40.0 { assert std.f32.abs(o.z - before.z) <= 3.0 * gone + 0.6 }
+                    assert apart_all(pl.objects, if pl.span > 0.0 { passing } else { nobody })
+                }
+            }
+            pl.drop(id)
+            for _ in 0..60 {
+                let _ = pl.level(1.0 / 60.0, 0, [], reduced, GROUND)
+                assert apart_all(pl.objects, if pl.span > 0.0 { passing } else { nobody })
+            }
+            assert pl.span == 0.0
+            assert nothing_hangs(pl.objects)
+        }
+        true
+    }
+}
+
+test "what covers another touches it, and a stander is up while any of its body is over a top" {
+    let under = of_kind(0, 1, 0.0, 0.0)
+    let edge = under.outline().x + under.outline().w
+    let cube = of_kind(2, 2, edge, 100.0)
+    let reach = REACH * cube.half
+    cube.at = [edge + reach - 0.5, 100.0]
+    assert rest_of([under, cube])[1] > 0.0
+    cube.at = [edge + reach + 0.5, 100.0]
+    assert rest_of([under, cube])[1] == 0.0
+    // held there it is on its way up already, and higher the nearer
+    let held = levels([under, cube], cube.id, [cube.id], 0, 0, GROUND)[1]
+    cube.at = [edge + reach + 6.0, 100.0]
+    let farther = levels([under, cube], cube.id, [cube.id], 0, 0, GROUND)[1]
+    assert held > farther && farther > 0.0 && held < -0.06 - GROUND
+}
+
 test "a thin body keeps a hair over what it lies on" {
     let under = of_kind(0, 1, 0.0, 0.0)
     let over = of_kind(0, 2, 100.0, 100.0)
     over.floats = true
     over.used = 1
-    assert levels([under, over], 0, 0, 0, -0.06) == [0.0f32, HAIR]
-    assert levels([under, over], 0, 0, 0, GROUND) == [0.0f32, -0.06 - GROUND]
-    assert levels([under, over], 2, 0, 0, GROUND) == [0.0f32, -0.06 - GROUND + 26.0]
+    assert levels([under, over], 0, [], 0, 0, -0.06) == [0.0f32, HAIR]
+    assert levels([under, over], 0, [], 0, 0, GROUND) == [0.0f32, -0.06 - GROUND]
+    assert levels([under, over], 2, [2u32], 0, 0, GROUND) == [0.0f32, -0.06 - GROUND + 26.0]
     // lifted over bare ground it hovers; one laid on it then takes it to the ground
-    assert levels([over], 0, 0, 0, GROUND) == [26.0f32]
+    assert levels([over], 0, [], 0, 0, GROUND) == [26.0f32]
 }
 
 test "a wedge is met where it is covered" {
@@ -171,11 +249,11 @@ test "a wedge is met where it is covered" {
     window.floats = true
     window.used = 1
     // over its level panel alone: what stands out of that
-    assert levels([wedge, window], 0, 0, 0, GROUND)[1] == 8.0 - GROUND
+    assert rest_of([wedge, window])[1] == 8.0 - GROUND
     // up to its far edge: the edge
     window = at_place(window, 0.0, 100.0)
     window.floats = true
-    assert levels([wedge, window], 0, 0, 0, GROUND)[1] == 70.0 + 8.0 - GROUND
+    assert rest_of([wedge, window])[1] == 70.0 + 8.0 - GROUND
 }
 
 test "standers ride on what they stand on, whatever it is, and go along" {

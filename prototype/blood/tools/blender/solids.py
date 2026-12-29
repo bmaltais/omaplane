@@ -104,14 +104,16 @@ def intrusions(solids, pairs):
     return out
 
 
-def support(name, solids, ground):
-    """What is under the object: (the least gap below it, whether its middle is over what it touches)."""
+def support(name, solids, ground, bottom=None):
+    """What is under the object: (the least gap below it, whether its middle is over what it touches). With `bottom`
+    it floats, its foot at that height however it is turned: the gap is then from there down to the highest surface
+    under any of it."""
     me = solids[name]
     low = me.v[me.v[:, 2] < me.lo[2] + 0.5]
     xs = np.linspace(me.lo[0] + 1, me.hi[0] - 1, 25)
     ys = np.linspace(me.lo[1] + 1, me.hi[1] - 1, 25)
     others = [s for n, s in solids.items() if n != name]
-    gap, touching = 1e9, []
+    gap, touching, highest = 1e9, [], ground
     mine = [(x, y) for x in xs for y in ys] + [(p[0], p[1]) for p in low[::max(len(low) // 100, 1)]]
     for x, y in mine:
         up = me.tree.ray_cast(Vector((x, y, me.lo[2] - 5)), UP)[0]
@@ -122,6 +124,7 @@ def support(name, solids, ground):
             hit = s.tree.ray_cast(Vector((x, y, up.z + 0.6)), DOWN)[0]
             if hit is not None:
                 under = max(under, hit.z)
+        highest = max(highest, under)
         g = up.z - under
         gap = min(gap, g)
         if g < 2.0:
@@ -132,4 +135,6 @@ def support(name, solids, ground):
         t = np.array(touching)
         # the middle lies between what it touches, or it would tip
         held = all((t[:, k].min() - 2 <= middle[k] <= t[:, k].max() + 2) for k in (0, 1))
+    if bottom is not None:
+        gap = bottom - highest
     return float(round(float(gap), 1)), held
