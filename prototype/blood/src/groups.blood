@@ -239,18 +239,26 @@ fn sides(r: desk.geom.Rect) -> [f32; 4] { [-r.x, -r.y, r.x + r.w, r.y + r.h] }
 /// The one rule for a member that changed by itself (a window's new size or own place, the console's columns, a
 /// thing's size): it was `was`. A side of it that moved takes the tray's side with it, a margin off, where it moved
 /// out, or where the tray's side held it (the other members stay held). The tray goes as far as the ground is free;
-/// where that leaves the member under the name, the member goes below it.
+/// where that leaves the member off it or under the name, the member comes back (`keep_in`).
 fn Plane.follow(mut pl: Plane, id: u32, was: desk.geom.Rect) {
     let g = pl.group_of(id)
     let r = pl.object(id).outline()
     if g == 0 || (r.x == was.x && r.y == was.y && r.w == was.w && r.h == was.h) { return }
-    let t = pl.object(g)
-    let has = t.outline()
+    let has = sides(pl.object(g).outline())
     let had = sides(headed(was))
-    let is = sides(headed(r))
+    // out first, by itself: a side that came in could pass one that is stopped short
+    let went = sides(headed(r))
     let need = sides(room_round(r))
-    let out = sides(has)
-    // what the other members keep a side at
+    let out = sides(pl.object(g).outline())
+    for i in 0..4u64 { if went[i] > had[i] { out[i] = std.f32.max(out[i], need[i]) } }
+    pl.side_tray(g, id, out)
+    pl.keep_in(g, id)
+    if pl.group_of(id) != g { return }
+    // and in after the side the member left, where the tray held it and the other members do not
+    let now = pl.object(id).outline()
+    went = sides(headed(now))
+    need = sides(room_round(now))
+    out = sides(pl.object(g).outline())
     let others: [f32; 4] = [-ENDLESS, -ENDLESS, -ENDLESS, -ENDLESS]
     for m in pl.members(g) {
         if m == id { continue }
@@ -258,21 +266,40 @@ fn Plane.follow(mut pl: Plane, id: u32, was: desk.geom.Rect) {
         for i in 0..4u64 { others[i] = std.f32.max(others[i], held[i]) }
     }
     for i in 0..4u64 {
-        if is[i] > had[i] {
-            out[i] = std.f32.max(out[i], need[i])
-        } else if is[i] < had[i] && out[i] - had[i] <= TRAY_MARGIN {
-            out[i] = std.f32.min(out[i], std.f32.max(need[i], others[i]))
-        }
+        if went[i] < had[i] && has[i] - had[i] <= TRAY_MARGIN { out[i] = std.f32.min(out[i], std.f32.max(need[i], others[i])) }
     }
+    pl.side_tray(g, id, out)
+}
+
+/// Gives tray `g` the sides `out`, as far as the ground is free (member `id` is what they are for).
+fn Plane.side_tray(mut pl: Plane, g: u32, id: u32, out: [f32; 4]) {
+    let t = pl.object(g)
     let want = from_to(-out[0], -out[1], std.f32.max(out[2], TRAY_LEAST[0] - out[0]), std.f32.max(out[3], TRAY_LEAST[1] - out[1]))
-    if desk.place.stopped(has, pl.holding(g, want), pl.not_of(g, [id]), 0.0) is .Some(to) { pl.put(t.covering(to)) }
-    let tray = pl.object(g).outline()
+    if desk.place.stopped(t.outline(), pl.holding(g, want), pl.not_of(g, [id]), 0.0) is .Some(to) { pl.put(t.covering(to)) }
+}
+
+/// Member `id` of `g` is not to be off its tray or under its name: it goes to the nearest place where the tray can
+/// hold it, over another member if there is no other; where there is none at all, it leaves the group.
+fn Plane.keep_in(mut pl: Plane, g: u32, id: u32) {
+    let r = pl.object(id).outline()
     // one that was made round its empty slab alone, and could not grow to it, comes round it
-    if !tray.has(r.cx(), r.cy()) && pl.members(g).len() == 1 { let _ = pl.fit_group(g) }
-    if desk.place.hits(name_strip(pl.object(g).outline()), r) && pl.place_in(g, id, [r.cx(), r.cy()]) is .Some(to) {
-        pl.move_to(id, to, riders_of(pl.objects, id, pl.floor))
-        let _ = pl.grow_for(g, id)
+    if !pl.object(g).outline().has(r.cx(), r.cy()) && pl.members(g).len() == 1 { let _ = pl.fit_group(g) }
+    let tray = pl.object(g).outline()
+    if desk.place.hits(tray, r) && !desk.place.hits(name_strip(tray), r) { return }
+    if pl.place_in(g, id, [r.cx(), r.cy()]) is .Some(to) { pl.move_to(id, to, riders_of(pl.objects, id, pl.floor)) }
+    if !pl.grow_for(g, id) {
+        pl.join(id, 0)
+        pl.keep_off(id)
     }
+    pl.rest(id)
+}
+
+/// `id` was put somewhere by the desk: it lies where there is nothing under it, else floats over that.
+fn Plane.rest(mut pl: Plane, id: u32) {
+    let o = pl.object(id)
+    if o.gone || o.mat || o.stands || o.lifted { return }
+    o.floats = !bare(pl.objects, o)
+    pl.put(o)
 }
 
 /// The ground window `id` may not be sized over, or grow onto: what lies in its way, and the trays it is not of.
@@ -369,6 +396,7 @@ fn Plane.take_in(mut pl: Plane, g: u32, id: u32) -> bool {
     pl.move_to(id, to, riders_of(pl.objects, id, pl.floor))
     pl.join(id, g)
     if !pl.grow_for(g, id) { pl.dropped(id) }
+    pl.rest(id)
     pl.settle()
     true
 }
