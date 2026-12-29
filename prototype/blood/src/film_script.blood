@@ -1,0 +1,348 @@
+/// What a film is made from, with nothing of the desk in it: its script (a line `TIME WORDS`), the camera's
+/// curve through the script's keys, the film's clock, and the points a picture's drawings are taken at.
+namespace desk.app
+
+/// What is aimed at: a point (the window's pixels for the pointer, the plane for the focus), or a thing by name.
+enum Toward { Spot(f32, f32, f32), Named(str) }
+
+/// A view the camera passes: X Y ZOOM TILT TURN HIGH. `cut`: no way from the one before; `here`: the view the
+/// desk has when the film gets there; `free`: from here the desk's own flights go on.
+struct FilmKey { t: f32, v: [f32; 6], cut: bool = false, here: bool = false, free: bool = false }
+
+/// What a line does; the last number of those that take time is its `for`, seconds.
+enum Deed {
+    Camera(FilmKey)
+    Focus(Toward, f32)
+    Lens(f32, f32)
+    Shutter(f32)
+    Pointer(Toward, f32)
+    Press
+    Release
+    Click
+    Wheel(f32)
+    Stroke(str, f32)
+    Type(str, f32)
+    Caption(str, f32)
+    Hide
+    Do(str)
+}
+
+struct ScriptLine { t: f32, at: u64, deed: Deed }
+
+/// How long a pointer's way takes, a focus pull and a caption's stay, when the line does not say, seconds.
+const POINTER_FOR: f32 = 0.6
+const FOCUS_FOR: f32 = 0.5
+const CAPTION_FOR: f32 = 3.5
+
+fn number(word: str) -> Option<f32> {
+    let v = std.num.parse_f32(word) catch { std.Malformed { .. } => { return .None } }
+    if v - v == 0.0 { .Some(v) } else { .None }
+}
+
+/// Seconds, or with a tempo `BAR.BEAT` (both from 1; a beat may have a fraction: `3.2.5` is half a beat past
+/// bar 3's second).
+fn film_time(word: str, beat: f32) -> Option<f32> {
+    if beat == 0.0 { return number(word) }
+    let dot: u64 = word.find(".") ?? word.len()
+    let bar = number(word[0..dot].clone())?
+    let part: f32 = if dot == word.len() { 1.0 } else { number(word[dot + 1..word.len()].clone())? }
+    if bar < 1.0 || part < 1.0 { return .None }
+    .Some(((bar - 1.0) * 4.0 + part - 1.0) * beat)
+}
+
+fn words_of(text: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for w in std.text.split(text.trim(), " ") { if !w.is_empty() { out.push(w.clone()) } }
+    out
+}
+
+/// The words with a trailing `for S` taken off, and its seconds.
+fn for_of(words: [str], otherwise: f32) -> Result<(Vec<str>, f32), str> {
+    let n = words.len()
+    let seconds = otherwise
+    let keep = n
+    if n >= 2 && words[n - 2] == "for" {
+        let .Some(s) = number(words[n - 1]) else { return .Err("for takes seconds, not '${words[n - 1]}'") }
+        if s < 0.0 { return .Err("for takes seconds from 0") }
+        seconds = s
+        keep = n - 2
+    }
+    let out: Vec<str> = []
+    for i in 0..keep { out.push(words[i].clone()) }
+    .Ok((out, seconds))
+}
+
+/// `"TEXT"` at the start of `rest`, and what follows it.
+fn quoted(rest: str) -> Result<(str, str), str> {
+    if !rest.starts_with("\"") { return .Err("the text goes in \"quotes\"") }
+    let inner: str = rest[1..rest.len()].clone()
+    let last: Option<u64> = .None
+    for i in 0..inner.len() { if inner.byte(i) == 34 { last = .Some(i) } }
+    let .Some(end) = last else { return .Err("the closing quote is missing") }
+    .Ok((inner[0..end].clone(), inner[end + 1..inner.len()].clone()))
+}
+
+fn mark_of(words: [str], height: bool) -> Result<Toward, str> {
+    if words.len() == 1 && number(words[0]).is_none() { return .Ok(.Named(words[0].clone())) }
+    let most: u64 = if height { 3 } else { 2 }
+    if words.len() < 2 || words.len() > most { return .Err(if height { "it takes X Y [HEIGHT] or a name" } else { "it takes X Y or a name" }) }
+    let v: [f32; 3] = [0.0, 0.0, 0.0]
+    for i in 0..words.len() {
+        let .Some(n) = number(words[i]) else { return .Err("'${words[i]}' is not a number") }
+        v[i] = n
+    }
+    .Ok(.Spot(v[0], v[1], v[2]))
+}
+
+fn camera_key(words: [str], t: f32, cut: bool) -> Result<FilmKey, str> {
+    let key = FilmKey { t, v: [0.0; 6], cut }
+    if words.len() == 1 && words[0] == "here" { return .Ok(FilmKey { here: true, ..key }) }
+    if words.len() == 1 && words[0] == "free" { return .Ok(FilmKey { free: true, ..key }) }
+    if words.len() < 5 || words.len() > 6 { return .Err("camera takes X Y ZOOM TILT TURN [HIGH], here or free") }
+    for i in 0..words.len() {
+        let .Some(n) = number(words[i]) else { return .Err("'${words[i]}' is not a number") }
+        key.v[i] = n
+    }
+    if key.v[2] <= 0.0 { return .Err("a zoom is over 0") }
+    .Ok(key)
+}
+
+/// One line's words after its time. `cut`: a `cut` waits for a camera key.
+fn deed_of(rest: str, t: f32, cut: bool) -> Result<Deed, str> {
+    let space: u64 = rest.find(" ") ?? rest.len()
+    let verb: str = rest[0..space].clone()
+    let tail: str = rest[space..rest.len()].trim().clone()
+    let words = words_of(tail)
+    if verb == "camera" { return .Ok(.Camera(camera_key(words, t, cut)?)) }
+    if verb == "focus" {
+        let got = for_of(words, FOCUS_FOR)?
+        return .Ok(.Focus(mark_of(got.0, true)?, got.1))
+    }
+    if verb == "pointer" {
+        let got = for_of(words, POINTER_FOR)?
+        return .Ok(.Pointer(mark_of(got.0, false)?, got.1))
+    }
+    if verb == "lens" {
+        let got = for_of(words, 0.0)?
+        if got.0.len() != 1 { return .Err("lens takes a SIZE") }
+        let .Some(size) = number(got.0[0]) else { return .Err("lens takes a SIZE") }
+        if size < 0.0 { return .Err("a lens's size is from 0") }
+        return .Ok(.Lens(size, got.1))
+    }
+    if verb == "shutter" {
+        let .Some(share) = number(tail) else { return .Err("shutter takes a share of a picture's time, 0 to 1") }
+        if share < 0.0 || share > 1.0 { return .Err("shutter takes a share of a picture's time, 0 to 1") }
+        return .Ok(.Shutter(share))
+    }
+    if verb == "type" || verb == "caption" {
+        let got = quoted(tail)?
+        let timed = for_of(words_of(got.1), if verb == "type" { 0.1 * got.0.len().to_f32() } else { CAPTION_FOR })?
+        if !timed.0.is_empty() { return .Err("only 'for S' follows the text") }
+        return .Ok(if verb == "type" { .Type(got.0.clone(), timed.1) } else { .Caption(got.0.clone(), timed.1) })
+    }
+    if verb == "key" {
+        let got = for_of(words, 0.0)?
+        if got.0.len() != 1 { return .Err("key takes a NAME, as Alt+grave") }
+        if stroke_of(got.0[0]).is_none() { return .Err("there is no key '${got.0[0]}'") }
+        return .Ok(.Stroke(got.0[0].clone(), got.1))
+    }
+    if verb == "wheel" {
+        let .Some(n) = number(tail) else { return .Err("wheel takes notches") }
+        return .Ok(.Wheel(n))
+    }
+    let bare: Option<Deed> = if verb == "press" { .Some(.Press) } else if verb == "release" { .Some(.Release) } else if verb == "click" { .Some(.Click) } else if verb == "hide" { .Some(.Hide) } else { .None }
+    if bare is .Some(deed) {
+        if !tail.is_empty() { return .Err("$verb takes nothing") }
+        return .Ok(deed)
+    }
+    .Ok(.Do(rest.clone()))
+}
+
+/// The script's lines in the order of their times (lines of one time stay as written), or what is wrong and on
+/// which line. Words that are no film words are left for the desk's actions (`Do`).
+fn script_of(text: str) -> Result<Vec<ScriptLine>, str> {
+    let out: Vec<ScriptLine> = []
+    let beat: f32 = 0.0
+    let cut = false
+    let n: u64 = 0
+    for raw in text.lines() {
+        n += 1
+        let line: str = raw.trim().clone()
+        if line.is_empty() || line.starts_with("#") { continue }
+        let space: u64 = line.find(" ") ?? line.len()
+        let first: str = line[0..space].clone()
+        let rest: str = line[space..line.len()].trim().clone()
+        if first == "tempo" {
+            let .Some(bpm) = number(rest) else { return .Err("line $n: tempo takes beats a minute") }
+            if bpm <= 0.0 { return .Err("line $n: tempo takes beats a minute") }
+            beat = 60.0 / bpm
+            continue
+        }
+        let .Some(t) = film_time(first, beat) else { return .Err("line $n: '$first' is no time") }
+        if t < 0.0 { return .Err("line $n: a time is from 0") }
+        if rest == "cut" {
+            cut = true
+            continue
+        }
+        if rest.starts_with("cut ") {
+            cut = true
+            rest = rest[4..rest.len()].trim().clone()
+        }
+        if rest.is_empty() { return .Err("line $n: nothing to do") }
+        match deed_of(rest, t, cut) {
+            .Ok(deed) => {
+                if deed is .Camera(_) { cut = false }
+                // behind the last one that is not later
+                let i = out.len()
+                while i > 0 && out[i - 1].t > t { i -= 1 }
+                try { out.insert(i, ScriptLine { t, at: n, deed: deed.clone() })? } catch { std.NotFound => {} }
+            }
+            .Err(why) => { return .Err("line $n: $why") }
+        }
+    }
+    .Ok(out)
+}
+
+/// The script's camera keys, in time order.
+fn keys_of(lines: [ScriptLine]) -> Vec<FilmKey> {
+    let out: Vec<FilmKey> = []
+    for i in 0..lines.len() { if lines[i].deed is .Camera(k) { out.push(k) } }
+    out
+}
+
+/// What a key's value is worked with: the zoom by its logarithm, so that it grows evenly.
+fn worked(v: [f32; 6]) -> [f32; 6] { [v[0], v[1], std.f32.ln(v[2]), v[3], v[4], v[5]] }
+
+/// How fast value `c` changes as the curve passes key `k`: nought at the ends of a run and where it turns
+/// round or rests, so the curve never goes past a key; else the mean way, held to three times either side's.
+fn speed(keys: [FilmKey], k: u64, c: u64) -> f32 {
+    if k == 0 || k + 1 >= keys.len() || keys[k].cut || keys[k - 1].free || keys[k + 1].free || keys[k + 1].cut { return 0.0 }
+    let a = keys[k - 1]
+    let b = keys[k]
+    let d = keys[k + 1]
+    let before = b.t - a.t
+    let after = d.t - b.t
+    if before <= 0.0 || after <= 0.0 { return 0.0 }
+    let left = (worked(b.v)[c] - worked(a.v)[c]) / before
+    let right = (worked(d.v)[c] - worked(b.v)[c]) / after
+    if left * right <= 0.0 { return 0.0 }
+    let mean = (worked(d.v)[c] - worked(a.v)[c]) / (before + after)
+    let most = 3.0 * std.f32.min(std.f32.abs(left), std.f32.abs(right))
+    std.f32.min(std.f32.max(mean, -most), most)
+}
+
+/// Where the camera is at `t`: a smooth curve through the keys, which does not stop at each. None before the
+/// first key and after `camera free`: the desk's own.
+fn camera_at(keys: [FilmKey], t: f32) -> Option<[f32; 6]> {
+    let i: Option<u64> = .None
+    for k in 0..keys.len() { if keys[k].t <= t { i = .Some(k) } }
+    let .Some(i) = i else { return .None }
+    let a = keys[i]
+    if a.free { return .None }
+    if i + 1 >= keys.len() || keys[i + 1].free || keys[i + 1].cut || keys[i + 1].t <= a.t { return .Some(a.v) }
+    let b = keys[i + 1]
+    let d = b.t - a.t
+    let x = (t - a.t) / d
+    if x <= 0.0 { return .Some(a.v) }
+    let x2 = x * x
+    let x3 = x2 * x
+    let from = worked(a.v)
+    let to = worked(b.v)
+    let out: [f32; 6] = [0.0; 6]
+    for c in 0..6u64 {
+        out[c] = (2.0 * x3 - 3.0 * x2 + 1.0) * from[c] + (x3 - 2.0 * x2 + x) * d * speed(keys, i, c) + (3.0 * x2 - 2.0 * x3) * to[c] + (x3 - x2) * d * speed(keys, i + 1, c)
+    }
+    out[2] = std.f32.exp(out[2])
+    .Some(out)
+}
+
+/// Eased, at rest at both ends.
+fn ease(x: f32) -> f32 {
+    let x = std.f32.min(std.f32.max(x, 0.0), 1.0)
+    x * x * x * (x * (x * 6.0 - 15.0) + 10.0)
+}
+
+/// The film's time `seconds` (from 0) as the desk's ns: `base` at 0, and by the same whole steps every run.
+fn film_ns(base: u64, picture: u64, rate: u64, share: f32) -> u64 {
+    base + (picture * 1000000000 + (share * 1000000000.0).to_u64()) / rate
+}
+
+/// The `i`th number of the Halton sequence of `base`: in (0, 1), evenly spread however many are taken.
+fn halton(i: u64, base: u64) -> f32 {
+    let f: f32 = 1.0
+    let r: f32 = 0.0
+    let n = i + 1
+    while n > 0 {
+        f = f / base.to_f32()
+        r += f * (n % base).to_f32()
+        n = n / base
+    }
+    r
+}
+
+/// Where drawing `i` of `n` is taken: inside the pixel (-0.5 to 0.5), on the lens (inside the unit circle), and
+/// at what share of the time the shutter is open. The same for every picture, so nothing flickers.
+struct Tap { pixel: [f32; 2], lens: [f32; 2], moment: f32 }
+
+fn drawing(i: u64, n: u64) -> Tap {
+    let far = std.f32.sqrt((i.to_f32() + 0.5) / n.to_f32())
+    // the golden angle, rad
+    let round = i.to_f32() * 2.3999632
+    Tap {
+        pixel: [halton(i, 2) - 0.5, halton(i, 3) - 0.5]
+        lens: [far * std.f32.cos(round), far * std.f32.sin(round)]
+        // in another order than the lens's rings, or the blur of a movement would be one with the focus's
+        moment: halton(i, 5)
+    }
+}
+
+/// A key of the script: what the window calls it, the code an app knows it by (evdev, US), and the character.
+struct Stroke { sym: u32, code: u32, ch: u32, mods: u32 }
+
+/// The characters on a US keyboard by their codes, without and with Shift.
+const ROWS: [(u32, str, str); 4] = [(2, "1234567890-=", "!@#$%^&*()_+"), (16, "qwertyuiop[]", "QWERTYUIOP{}"), (30, "asdfghjkl;'`", "ASDFGHJKL:\"~"), (43, "\\zxcvbnm,./", "|ZXCVBNM<>?")]
+
+/// The key that types the character `ch`.
+fn typed(ch: u32) -> Option<Stroke> {
+    if ch == 32 { return .Some(Stroke { sym: 32, code: 57, ch: 32, mods: 0 }) }
+    for row in ROWS {
+        let first = row.0
+        let plain: str = row.1.clone()
+        let shifted: str = row.2.clone()
+        for i in 0..plain.len() {
+            if plain.byte(i).to_u32() == ch { return .Some(Stroke { sym: ch, code: first + i.to_u32(), ch, mods: 0 }) }
+            if shifted.byte(i).to_u32() == ch { return .Some(Stroke { sym: ch, code: first + i.to_u32(), ch, mods: desk.ffi.SHIFT }) }
+        }
+    }
+    .None
+}
+
+/// `Ctrl+Shift+z`, `Alt+grave`, `Enter`, `a`.
+fn stroke_of(name: str) -> Option<Stroke> {
+    let mods: u32 = 0
+    let rest: str = name.clone()
+    loop (i: u64 = 0) {
+        if i >= 4 { break }
+        let plus: u64 = rest.find("+") ?? 0
+        if plus > 0 && plus + 1 < rest.len() {
+            let head: str = rest[0..plus].clone()
+            let bit = if head == "Ctrl" { desk.ffi.CTRL } else if head == "Shift" { desk.ffi.SHIFT } else if head == "Alt" { desk.ffi.ALT } else if head == "Super" { desk.ffi.SUPER } else { 0u32 }
+            if bit == 0 { return .None }
+            mods = mods | bit
+            rest = rest[plus + 1..rest.len()].clone()
+        }
+        continue(i + 1)
+    }
+    if rest == "grave" { rest = "`" }
+    if rest == "plus" { rest = "+" }
+    let named: [(str, u32, u32, u32); 13] = [
+        ("Enter", desk.ffi.XK_ENTER, 28, 13), ("Escape", desk.ffi.XK_ESCAPE, 1, 27), ("Tab", desk.ffi.XK_TAB, 15, 9), ("Space", 32, 57, 32)
+        ("Backspace", desk.ffi.XK_BACKSPACE, 14, 8), ("Delete", desk.ffi.XK_DELETE, 111, 127), ("Left", desk.ffi.XK_LEFT, 105, 0), ("Right", desk.ffi.XK_RIGHT, 106, 0)
+        ("Up", desk.ffi.XK_UP, 103, 0), ("Down", desk.ffi.XK_DOWN, 108, 0), ("Home", desk.ffi.XK_HOME, 102, 0), ("End", desk.ffi.XK_END, 107, 0)
+        ("Super", 65515, 125, 0)
+    ]
+    for k in named { if k.0 == rest { return .Some(Stroke { sym: k.1, code: k.2, ch: k.3, mods }) } }
+    if rest.len() != 1 { return .None }
+    let at = typed(rest.byte(0).to_u32())?
+    .Some(Stroke { mods: mods | at.mods, ..at })
+}
