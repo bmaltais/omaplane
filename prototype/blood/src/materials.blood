@@ -1,0 +1,228 @@
+/// A material is a small file of numbers, one recipe for every surface (issue 20): `VALUES/materials/NAME.toml`,
+/// and a person's own in $XDG_CONFIG_HOME/omaplane/materials/. `name = number` lines, `#` comments.
+namespace desk.materials
+
+/// The recipe: every number a file may state, what it is when not stated, and its range. Colours are sRGB; a
+/// file states all six or none, and without them a surface keeps the look's own colour.
+pub const KEYS: [str; 18] = ["day_r", "day_g", "day_b", "night_r", "night_g", "night_b", "roughness", "gloss", "metal", "aniso", "glow", "falloff", "white", "grain", "grain_size", "grain_long", "grain_cross", "grain_round"]
+const PLAIN: [f32; 18] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.4, 0.3, 0.0, 0.0, 0.0, 1.0, 0.45, 0.0, 2.0, 1.0, 0.0, 0.0]
+const LEAST: [f32; 18] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.05, 0.0, 0.0, 0.0, 0.0, 0.1, 0.0, 0.0, 1.0, 1.0, 0.0, 0.0]
+const MOST: [f32; 18] = [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.5, 8.0, 1.0, 0.3, 8.0, 64.0, 1.0, 1.0]
+/// The bits of the six colour numbers.
+const COLOUR: u32 = 63
+/// The most materials the card's table holds.
+pub const MOST_MATERIALS: u64 = 16
+/// The two whose place is fixed: plastic is what a part that names none is made of, and velvet has a switch.
+pub const PLASTIC: u32 = 0
+pub const VELVET: u32 = 1
+
+/// The numbers of one material, and which of them its file states (a bit each).
+@derive(Copy, Eq)
+pub struct Material { v: [f32; 18], stated: u32 }
+
+pub fn plain() -> Material { Material { v: PLAIN, stated: 0 } }
+
+fn place(key: str) -> Option<u64> {
+    let word = desk.sets.word(key)
+    for i in 0..KEYS.len() {
+        if KEYS[i] == word { return .Some(i) }
+    }
+    .None
+}
+
+pub fn Material.get(m: Material, key: str) -> f32 {
+    match place(key) {
+        .Some(i) => m.v[i]
+        .None => 0.0
+    }
+}
+
+/// Changes a number, in a material made for drawing.
+pub fn Material.put(mut m: Material, key: str, v: f32) {
+    if place(key) is .Some(i) { m.v[i] = v }
+}
+
+pub fn Material.coloured(m: Material) -> bool { m.stated & COLOUR == COLOUR }
+
+/// `over`'s stated numbers in place of `m`'s.
+pub fn Material.under(m: Material, over: Material) -> Material {
+    let out = m
+    for i in 0..KEYS.len() {
+        if over.stated & (1u32 << i.to_u32()) != 0 { out.v[i] = over.v[i] }
+    }
+    out.stated |= over.stated
+    out
+}
+
+/// The material that `text`, the file at `path`, describes.
+pub fn Material.parse(text: str, path: str) -> Material fails { desk.sets.Bad } {
+    let m = plain()
+    let n: u64 = 0
+    for line in text.lines() {
+        n += 1
+        let mark = line.find("#") catch { NotFound => { line.len() } }
+        let code: str = line[0..mark].trim()
+        if code.is_empty() { continue }
+        let wrong = "$path:$n: not a number of a material: $line"
+        let eq = code.find("=") catch {
+            NotFound => { fail desk.sets.Bad { what: wrong.clone() } }
+        }
+        let key: str = code[0..eq].trim()
+        let value: str = code[eq + 1..code.len()].trim()
+        let .Some(i) = place(key) else { fail desk.sets.Bad { what: wrong } }
+        let v = std.num.parse_f32(value) catch {
+            _ => { fail desk.sets.Bad { what: wrong.clone() } }
+        }
+        if !(v >= LEAST[i] && v <= MOST[i]) {
+            fail desk.sets.Bad { what: "$path:$n: ${KEYS[i]} goes from ${LEAST[i]} to ${MOST[i]}: $line" }
+        }
+        m.v[i] = v
+        m.stated |= 1u32 << i.to_u32()
+    }
+    let colour = m.stated & COLOUR
+    if colour != 0 && colour != COLOUR { fail desk.sets.Bad { what: "$path: a colour is day_r day_g day_b night_r night_g night_b, all six" } }
+    m
+}
+
+/// What lettering, marks and the focus ring are written in on a material.
+@derive(Copy, Eq)
+pub enum Ink { Theme, Other, Black, White }
+
+pub fn Ink.colour(ink: Ink, night: bool) -> [f32; 3] {
+    match ink {
+        .Theme => desk.colour.theme(night).ink
+        .Other => desk.colour.theme(!night).ink
+        .Black => [0.0, 0.0, 0.0]
+        .White => [1.0, 1.0, 1.0]
+    }
+}
+
+/// The engine picks, never the author: the theme's ink where it has 4.5 on the material's colour, else the
+/// other theme's, else black or white, one of which always has. A metal looks like what is round it and not
+/// like its colour, so it takes the theme's ink.
+pub fn Material.ink(m: Material, night: bool) -> Ink {
+    if !m.coloured() || m.get("metal") > 0.5 { return .Theme }
+    let at: u64 = if night { 3 } else { 0 }
+    let colour: [f32; 3] = [m.v[at], m.v[at + 1], m.v[at + 2]]
+    for ink in [Ink.Theme, Ink.Other] {
+        if desk.colour.contrast(ink.colour(night), colour) >= 4.5 { return ink }
+    }
+    if desk.colour.contrast(Ink.Black.colour(night), colour) > desk.colour.contrast(Ink.White.colour(night), colour) { .Black } else { .White }
+}
+
+/// The materials there are, by name: plastic, velvet, then the rest by name. A part names one by its place.
+pub struct Library { names: Vec<str>, all: Vec<Material>, own: Vec<Material> }
+
+/// The files of `dir` by material name. A broken one is said and left out.
+fn read(dir: str, mut said: Vec<str>) -> Vec<(str, Material)> needs { std.sys.Fs } {
+    let files: Vec<str> = []
+    try {
+        if std.sys.Fs.exists(dir)? {
+            for entry in std.sys.Fs.list(dir)? {
+                if entry.name.len() > 5 && entry.name.ends_with(".toml") { files.push(entry.name.clone()) }
+            }
+        }
+    } catch {
+        std.sys.IoError { kind, .. } => { said.push("$dir: the materials could not be listed: $kind") }
+    }
+    files.sort()
+    let out: Vec<(str, Material)> = []
+    for file in files {
+        let name: str = file[0..file.len() - 5].clone()
+        try {
+            let text = std.sys.Fs.read_text("$dir/$file")?
+            out.push((name, Material.parse(text, "$dir/$file")?))
+        } catch {
+            std.sys.IoError { kind, .. } => { said.push("$file left out: $kind") }
+            std.Malformed { .. } => { said.push("$file left out: not text (UTF-8)") }
+            desk.sets.Bad { what } => { said.push("$what: left out") }
+        }
+    }
+    out
+}
+
+fn Library.add(mut lib: Library, move name: str, mut said: Vec<str>) -> Option<u64> {
+    for i in 0..lib.names.len() {
+        if lib.names[i] == name { return .Some(i) }
+    }
+    if lib.names.len() == MOST_MATERIALS {
+        said.push("material $name left out: there is room for $MOST_MATERIALS")
+        return .None
+    }
+    lib.names.push(name)
+    lib.all.push(plain())
+    lib.own.push(plain())
+    .Some(lib.names.len() - 1)
+}
+
+/// The shipped materials of `values` and the person's from `own` ("": none). A person's file of a shipped
+/// name changes the numbers it states.
+pub fn Library.open(values: str, own: str, mut said: Vec<str>) -> Library needs { std.sys.Fs } {
+    let lib = Library { names: [], all: [], own: [] }
+    let _ = lib.add("plastic", mut said)
+    let _ = lib.add("velvet", mut said)
+    for file in read("$values/materials", mut said) {
+        if lib.add(move file.0.clone(), mut said) is .Some(i) { lib.all[i] = file.1 }
+    }
+    if !own.is_empty() {
+        for file in read(own, mut said) {
+            if lib.add(move file.0.clone(), mut said) is .Some(i) { lib.own[i] = file.1 }
+        }
+    }
+    lib
+}
+
+/// The place of the material called `name`.
+pub fn Library.place(lib: Library, name: str) -> Option<u64> {
+    for i in 0..lib.names.len() {
+        if lib.names[i] == name { return .Some(i) }
+    }
+    .None
+}
+
+/// What the set says of the material in its section `name`.
+pub fn of_set(set: desk.sets.Set, name: str) -> Material {
+    let m = plain()
+    for k in 0..KEYS.len() {
+        if set.get("$name.${KEYS[k]}") is .Some(v) {
+            m.v[k] = v
+            m.stated |= 1u32 << k.to_u32()
+        }
+    }
+    m
+}
+
+/// The library's numbers into a look's set, each material in the section of its name: the look's own section
+/// over the shipped file, the person's file over both. And every `material = name` line as the number
+/// `section.material`, so that settings, presets and undo take a material as any other number.
+pub fn Library.into_set(lib: Library, mut set: desk.sets.Set, mut said: Vec<str>) {
+    for i in 0..lib.names.len() {
+        let name: str = lib.names[i].clone()
+        let m = lib.material(i, of_set(set, name))
+        for k in 0..KEYS.len() {
+            if m.stated & (1u32 << k.to_u32()) != 0 { set.add(name, KEYS[k], m.v[k]) }
+        }
+    }
+    // in one order in every set: undo puts a set's numbers back by their places
+    let sections: Vec<str> = []
+    for section in set.materials.keys_view() { sections.push(section.clone()) }
+    sections.sort()
+    for section in sections {
+        let name: str = set.materials.lookup(section.clone()) ?? "plastic"
+        // glass is no surface but a gauge's cover
+        if name == "glass" && section == "gauge" { continue }
+        let at: u64 = match lib.place(name) {
+            .Some(i) => i
+            .None => {
+                let what = "[$section] material = $name: no such material, drawn as plastic"
+                if !said.contains(what.clone()) { said.push(what) }
+                0
+            }
+        }
+        set.add(section, "material", at.to_f32())
+    }
+    set.names = lib.names.clone()
+}
+
+/// Material `i` as the files have it; `tuned` is what a look says of it, which a person's file goes over.
+pub fn Library.material(lib: Library, i: u64, tuned: Material) -> Material { lib.all[i].under(tuned).under(lib.own[i]) }

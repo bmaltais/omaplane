@@ -175,7 +175,7 @@ fn shine(c: vec3f, a: vec3f, s: Shone, open: f32) -> vec3f {
     let much = min(s.much * open, 1.0);
     return c * (1.0 - 0.42 * much) + (a * s.light * 0.5 + s.glint * 0.08) * open;
 }
-// What common.wgsl's `lit` and surface.wgsl's `velvet` call: the face at p of sheet s.
+// What common.wgsl's `lit` and surface.wgsl's `made` call: the face at p of sheet s.
 fn lamps_over(c: vec3f, albedo: vec3f, s: u32, p: vec3f, n: vec3f, o: Occ) -> vec3f {
     let me = surfs[s];
     let q = me.origin.xyz + rot(p, me.origin.w);

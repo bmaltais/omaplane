@@ -25,7 +25,7 @@ pub struct Part {
     gap: f32
     slot: f32
     lip: f32
-    velvet: bool
+    mat: u32
 }
 
 /// How high the part is in a state (desk.anim's).
@@ -38,9 +38,13 @@ pub fn Part.height(p: Part, state: u32) -> f32 {
 @derive(Copy)
 pub struct Panel { rest: f32, edge: f32, corner: f32 }
 
+/// The materials of the faces that are no part's.
+@derive(Copy)
+pub struct Made { panel: u32, well: u32, floating: u32 }
+
 /// A recess: the tray round the dials, or a gauge.
 @derive(Copy)
-pub struct Dent { floor: f32, lip: f32, corner: f32, foot: f32, velvet: bool, glass: bool }
+pub struct Dent { floor: f32, lip: f32, corner: f32, foot: f32, mat: u32, glass: bool }
 
 /// The lines and washes drawn rather than lit. `recess_line` and `edge_line` are shares.
 @derive(Copy)
@@ -88,9 +92,6 @@ pub struct Glass {
     bend: f32
 }
 
-@derive(Copy)
-pub struct Velvet { day: [f32; 3], night: [f32; 3], glow: f32, falloff: f32, nap: f32, nap_size: f32, white: f32 }
-
 /// The soft glow that is a style, not light. Strengths are shares; tints: 0 white, 1 warm, 2 cool, 3 accent.
 @derive(Copy)
 pub struct Glow { day: f32, night: f32, width: f32, day_tint: u32, night_tint: u32 }
@@ -112,13 +113,18 @@ pub struct Look {
     day: Lamps
     night: Lamps
     glass_numbers: Glass
-    velvet_numbers: Velvet
     glow: Glow
     motion: desk.anim.Motion
     /// The parts the desk lacks (look_parts.blood).
     parts: Parts
     /// Depth is under half: a key then reads as a key by an edge line, not by depth.
     low: bool
+    /// The materials by number: what a part's `mat` points at. `gloss` here is the highlight's gain.
+    materials: [desk.materials.Material; 16]
+    /// The materials of what no part draws: the console and the menus, the grooves, what floats.
+    made: Made
+    /// A bit a material that has a colour of its own, not mirroring like a metal: lettering on it takes its ink.
+    letters: u32
     /// The materials in use. G and V change these in the look that is shown; picking a look sets them anew.
     glass: bool
     velvet: bool
@@ -162,12 +168,29 @@ fn Numbers.round(mut n: Numbers, key: str) -> f32 { n.v(key) * n.share("roundnes
 /// An outline's corner radius, scaled by Corners.
 fn Numbers.corner(mut n: Numbers, key: str) -> f32 { n.v(key) * n.share("corners") }
 
+/// The material a section names, as a number; a set as read from its file has none yet.
+fn Numbers.mat(n: Numbers, section: str) -> u32 { std.f32.clamp(n.set.get("$section.material") ?? 0.0, 0.0, 15.0).to_u32() }
+
+/// The materials of the set: `light.glint` times a material's gloss and the Gloss setting is what its highlight
+/// is multiplied by.
+fn Numbers.materials(n: Numbers, glint: f32, gloss: f32) -> [desk.materials.Material; 16] {
+    let out: [desk.materials.Material; 16] = [desk.materials.plain(); 16]
+    let count: u64 = if n.set.names.is_empty() { 2 } else { n.set.names.len() }
+    for i in 0..count {
+        let name: str = if !n.set.names.is_empty() { n.set.names[i].clone() } else if i == 0 { "plastic" } else { "velvet" }
+        let m = desk.materials.of_set(n.set, name)
+        m.put("gloss", glint * (m.get("gloss") * gloss))
+        out[i] = m
+    }
+    out
+}
+
 fn Numbers.part(mut n: Numbers, s: str) -> Part {
     Part {
         rest: n.h("$s.rest"), pointed: n.h("$s.pointed"), pressed: n.h("$s.pressed"), on: n.h("$s.on")
         disabled: n.h("$s.disabled"), radius: n.v("$s.radius"), corner: n.corner("$s.radius"), edge: n.round("$s.edge")
         fillet: n.round("$s.fillet"), dome: n.round("$s.dome"), gap: n.v("$s.gap"), slot: n.h("$s.slot")
-        lip: n.round("$s.lip"), velvet: n.is_made_of(s, "velvet")
+        lip: n.round("$s.lip"), mat: n.mat(s)
     }
 }
 
@@ -206,11 +229,11 @@ pub fn Look.of(set: desk.sets.Set) -> Look fails { desk.sets.Bad } {
         panel: Panel { rest: std.f32.max(n.h("panel.rest"), 0.02), edge: n.round("panel.edge"), corner }
         tray: Dent {
             floor: n.h("tray.floor"), lip: n.round("tray.lip"), corner: n.corner("tray.radius"), foot: n.round("tray.foot")
-            velvet: n.is_made_of("tray", "velvet"), glass: false
+            mat: n.mat("tray"), glass: false
         }
         gauge: Dent {
             floor: n.h("gauge.floor"), lip: n.round("gauge.lip"), corner: n.corner("shape.readout"), foot: 0.0
-            velvet: false, glass: n.is_made_of("gauge", "glass")
+            mat: 0, glass: n.is_made_of("gauge", "glass")
         }
         readout: n.corner("shape.readout")
         track: n.corner("shape.track")
@@ -243,12 +266,6 @@ pub fn Look.of(set: desk.sets.Set) -> Look fails { desk.sets.Bad } {
             colour: [n.v("glass.tint_r"), n.v("glass.tint_g"), n.v("glass.tint_b")], night: n.v("glass.night")
             dome: n.round("glass.dome"), band: n.v("glass.band"), bend: n.v("glass.bend")
         }
-        velvet_numbers: Velvet {
-            day: [n.v("velvet.day_r"), n.v("velvet.day_g"), n.v("velvet.day_b")]
-            night: [n.v("velvet.night_r"), n.v("velvet.night_g"), n.v("velvet.night_b")]
-            glow: n.v("velvet.glow"), falloff: n.v("velvet.falloff"), nap: n.v("velvet.nap")
-            nap_size: std.f32.max(n.v("velvet.nap_size"), 1.0), white: n.v("velvet.white")
-        }
         glow: Glow {
             day: n.v("glow.day") / 100.0, night: n.v("glow.night") / 100.0, width: n.v("glow.width")
             day_tint: n.v("glow.day_tint").to_u32(), night_tint: n.v("glow.night_tint").to_u32()
@@ -259,9 +276,16 @@ pub fn Look.of(set: desk.sets.Set) -> Look fails { desk.sets.Bad } {
         }
         parts: n.parts()
         low: n.share("depth") < 0.5
+        materials: n.materials(n.v("light.glint"), gloss)
+        made: Made { panel: n.mat("panel"), well: n.mat("well"), floating: n.mat("floating") }
+        letters: 0
         glass: n.v("use.glass") > 0.5
         velvet: n.v("use.velvet") > 0.5
     }
     if !n.missing.is_empty() { fail desk.sets.Bad { what: "the set has no ${n.missing[0]}" } }
+    for i in 0..16u32 {
+        let m = look.materials[i.to_u64()]
+        if m.coloured() && m.get("metal") <= 0.5 { look.letters |= 1u32 << i }
+    }
     look
 }

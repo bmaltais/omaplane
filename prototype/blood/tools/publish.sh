@@ -9,7 +9,7 @@ to=${OMAPLANE_LATEST:-$HOME/.local/share/omaplane-latest}
 tools/build.sh
 mkdir -p "$to/blood" "$to/values"
 rsync -a tools/laptop/ "$to/"
-rsync -a --delete ../values/sets "$to/values/"
+rsync -a --delete ../values/sets ../values/materials "$to/values/"
 rsync -a build/desk "$to/blood/omaplane"
 echo "$(hostname):$to" >"$to/from"
 # last: it is what the others compare

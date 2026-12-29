@@ -42,12 +42,12 @@ pub struct Word { sheet: u32, e: Elem }
 
 /// What ink lies on.
 @derive(Copy)
-pub struct On { sheet: u32, z: f32, obj: u32 }
+pub struct On { sheet: u32, z: f32, obj: u32, mat: u32 = 0 }
 /// A face things sit on: the level round it, the height things stand on, its colour.
 @derive(Copy)
 /// `obj`: the group of the object the face is of (sun.blood), 0 the canvas's.
-pub struct Face { sheet: u32, level: f32, z: f32, token: u32, obj: u32 = 0 }
-pub fn Face.on(f: Face) -> On { On { sheet: f.sheet, z: f.z + 0.05, obj: f.obj } }
+pub struct Face { sheet: u32, level: f32, z: f32, token: u32, obj: u32 = 0, mat: u32 = 0 }
+pub fn Face.on(f: Face) -> On { On { sheet: f.sheet, z: f.z + 0.05, obj: f.obj, mat: f.mat } }
 
 @derive(Copy)
 pub struct Hot { id: u32, sheet: u32, rect: desk.geom.Rect, z: f32, round: bool, rank: u32 }
@@ -151,6 +151,8 @@ pub struct Scene {
     /// parts that give way sink and fade.
     relief: f32 = 1.0
     veil: f32 = 0.0
+    /// The materials that have lettering of their own, a bit each (look.blood).
+    letters: u32 = 0
     on_sheet: Vec<u32> = []
     /// The tops of all that is built, the ground's included.
     tops: Vec<Top> = []
@@ -203,24 +205,30 @@ fn Scene.skirt(mut sc: Scene, r: desk.geom.Rect, radius: f32, z: f32, out: f32) 
 /// A dent with a flat floor under the face, its floor rounding up into its wall by `foot`. `outlined` draws
 /// the soft line round it. Returns the floor as a face.
 fn Scene.dent(mut sc: Scene, look: desk.look.Look, face: Face, r: desk.geom.Rect, radius_in: f32, floor_in: f32, lip: f32, foot: f32, outlined: bool, token: u32) -> Face {
+    let mat = sc.mesh.made(token)
+    sc.dent_of(look, face, r, radius_in, floor_in, lip, foot, outlined, token, mat)
+}
+
+/// A dent whose floor and wall are of material `mat`.
+fn Scene.dent_of(mut sc: Scene, look: desk.look.Look, face: Face, r: desk.geom.Rect, radius_in: f32, floor_in: f32, lip: f32, foot: f32, outlined: bool, token: u32, mat: u32) -> Face {
     let floor = std.f32.min(floor_in, 0.0) * sc.relief
     let radius = std.f32.max(std.f32.min(radius_in, r.half_least()), 0.0)
     let p = desk.mesh.profile(floor, lip * sc.relief, foot * sc.relief, 0.0, r.half_least(), sc.mesh.steps())
     let line: f32 = if outlined && look.lines.recess_line > 0.0 { look.lines.outline } else { 0.0 }
     let hole = p.out() + line
     sc.mesh.of(face.sheet, face.obj, face.token)
+    sc.mesh.mat = face.mat
     sc.skirt(r, radius, face.z, hole)
     if line > 0.0 {
         sc.mesh.of(face.sheet, face.obj, desk.palette.RIM)
         sc.mesh.band(r, radius, face.z + 0.01, hole, p.out())
     }
-    sc.mesh.mat = if token == desk.palette.VELVET { 1 } else { 0 }
     sc.mesh.of(face.sheet, face.obj, token)
+    sc.mesh.mat = mat
     sc.mesh.body(r, radius, face.z, p)
-    sc.mesh.mat = 0
     let obj = sc.object() | face.obj
     sc.elem(face.sheet, 1, obj, r, radius, face.z + floor, face.z, hole - 0.4, face.z, 0.0)
-    Face { sheet: face.sheet, level: face.z + floor, z: face.z + floor, token, obj: face.obj }
+    Face { sheet: face.sheet, level: face.z + floor, z: face.z + floor, token, obj: face.obj, mat }
 }
 
 /// The corner radius of a part's outline: a circle stays one whatever the corners are set to.
@@ -228,13 +236,14 @@ pub fn desk.look.Part.radius_on(part: desk.look.Part, r: desk.geom.Rect) -> f32 
     if r.w == r.h && part.radius >= r.half_least() { r.half_least() } else { std.f32.max(std.f32.min(part.corner, r.half_least()), 0.0) }
 }
 
-/// A moving piece: a body of `part`'s shape standing on (or sunk into) `face`, at height `h` over `from`.
-/// Returns its top and the colour it has.
+/// A moving piece: a body of `part`'s shape and material standing on (or sunk into) `face`, at height `h` over
+/// `from`. Returns its top and the colour it has.
 fn Scene.body(mut sc: Scene, look: desk.look.Look, part: desk.look.Part, h: f32, r: desk.geom.Rect, face: Face, from: f32, token_in: u32) -> (On, u32) {
     let fillet = part.fillet
-    let token = if look.velvet && part.velvet { desk.palette.VELVET } else { token_in }
-    // nothing blends into a velvet lining
-    if face.token == desk.palette.VELVET { fillet = 0.0 }
+    let token = token_in
+    let mat = part.mat
+    // one material does not blend into another
+    if face.mat != mat { fillet = 0.0 }
     let radius = part.radius_on(r)
     let open = std.f32.abs(face.z - face.level) < 0.01 && face.token != desk.palette.WELL
     let stand = face.z
@@ -247,7 +256,7 @@ fn Scene.body(mut sc: Scene, look: desk.look.Look, part: desk.look.Part, h: f32,
     let rise = (from + h - stand) * sc.relief
     if part.gap > 0.0 && open { rise = std.f32.max(rise, 0.3) }
     if std.f32.abs(rise) < 0.05 {
-        return (On { sheet: face.sheet, z: stand + 0.05, obj: face.obj }, token)
+        return (On { sheet: face.sheet, z: stand + 0.05, obj: face.obj, mat: own.mat }, token)
     }
     let dome = part.dome * sc.relief
     let p = desk.mesh.profile(rise, fillet * sc.relief, part.edge * sc.relief, dome, r.half_least(), sc.mesh.steps())
@@ -256,10 +265,9 @@ fn Scene.body(mut sc: Scene, look: desk.look.Look, part: desk.look.Part, h: f32,
     // part of the face itself: the face is cut away where it sits
     let flush = open && part.gap <= 0.0
     sc.mesh.of(own.sheet, obj, token)
+    sc.mesh.mat = mat
     if flush { sc.skirt(r, radius, stand, p.out()) }
-    sc.mesh.mat = if token == desk.palette.VELVET { 1 } else { 0 }
     sc.mesh.body(r, radius, stand, p)
-    sc.mesh.mat = 0
     let hole = if flush { p.out() - 0.4 } else { NO_HOLE }
     let level = if flush { stand } else { 0.0 }
     let e = std.f32.min(part.edge * sc.relief, std.f32.abs(rise))
@@ -271,12 +279,12 @@ fn Scene.body(mut sc: Scene, look: desk.look.Look, part: desk.look.Part, h: f32,
         sc.elem(face.sheet, 1, well, r, radius, stand + rise, stand, hole, level, 0.0)
     }
     let over = if rise > 0.0 { p.highest() } else { rise + std.f32.max(dome, 0.0) }
-    (On { sheet: face.sheet, z: stand + over + 0.05, obj }, token)
+    (On { sheet: face.sheet, z: stand + over + 0.05, obj, mat }, token)
 }
 
 /// A plate from `from` to `from + thick` over the face under it (the board's panel, a floating thing);
 /// returns its top face, which can be cut.
-fn Scene.slab(mut sc: Scene, under: Face, r: desk.geom.Rect, radius_in: f32, from: f32, thick: f32, edge: f32, token: u32) -> Face {
+fn Scene.slab(mut sc: Scene, under: Face, r: desk.geom.Rect, radius_in: f32, from: f32, thick: f32, edge: f32, token: u32, mat: u32) -> Face {
     let radius = std.f32.max(std.f32.min(radius_in, r.half_least()), 0.0)
     let p = desk.mesh.profile(thick, 0.0, edge, 0.0, r.half_least(), sc.mesh.steps())
     // the outline is the outside of the slab
@@ -285,14 +293,16 @@ fn Scene.slab(mut sc: Scene, under: Face, r: desk.geom.Rect, radius_in: f32, fro
     let obj = sc.object() | under.obj
     let base = under.z + from
     sc.mesh.of(under.sheet, obj, token)
+    sc.mesh.mat = mat
     sc.mesh.sweep(r, radius, base, p.side.view_of())
     let top = base + thick
     let inner = desk.mesh.contour(r, radius, p.inward())
     sc.mesh.of(under.sheet, obj, token)
+    sc.mesh.mat = mat
     sc.mesh.cut()
     sc.mesh.face(inner.0, inner.1, top)
     sc.elem(under.sheet, 4, obj, r, radius, base, top - 0.3 * std.f32.min(edge, thick), NO_HOLE, 0.0, std.f32.max(p.inward(), 1.0))
-    Face { sheet: under.sheet, level: top, z: top, token, obj: under.obj }
+    Face { sheet: under.sheet, level: top, z: top, token, obj: under.obj, mat }
 }
 
 fn Scene.hot(mut sc: Scene, id: u32, top: On, rect: desk.geom.Rect, round: bool, rank: u32) {
@@ -309,6 +319,9 @@ pub fn Scene.solid(mut sc: Scene, look: desk.look.Look, parts: [Part], m: Model,
         sc.away = away
     }
     sc.mesh.clear()
+    sc.mesh.panel = look.made.panel
+    sc.mesh.well = look.made.well
+    sc.letters = look.letters
     sc.mesh.detail = std.f32.max(sc.view.zoom, 1.0)
     sc.sheets.clear()
     sc.covers.clear()
