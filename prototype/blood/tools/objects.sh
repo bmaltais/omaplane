@@ -183,8 +183,9 @@ part_group() {
   local w h
   read -r x y w h <<<"$(plane | sed 's/.*group 1: slab.1 at=\([0-9-]*\),\([0-9-]*\) size=\([0-9]*\)x\([0-9]*\) .*/\1 \2 \3 \4/')"
   read -r x y <<<"$(at $((x + w / 2)) $((y + h - 2)))"
-  drag "$x" "$y" "$x" $((y - 40))
-  until_ "its side resizes it" " size=${w}x$((h - 40)) "
+  # down: the tray is a margin round its member (it came in to the window's own size), so it cannot shrink by 40
+  drag "$x" "$y" "$x" $((y + 40))
+  until_ "its side resizes it" " size=${w}x$((h + 40)) "
 }
 
 checks objects "$@" -- cube float group

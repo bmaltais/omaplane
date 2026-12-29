@@ -1172,6 +1172,9 @@ plates, and offers only what is open (kept apps that are closed are the dock's a
   meanwhile: objects look as at rest, only smaller. No sharper app pictures are asked for while drawn back.
 - **Zoom:** `Camera.head` goes past `ZOOM_MIN`, so the view from before comes back exactly and strays are reached.
 - **Left:** undoing a choice made from a large window does not make it large again.
+- **Trays** are in it (2026-12-29): in the fit, and as a last kind of thing under the others (`overview.pick`,
+  `tags`), chosen by bare ground, name or number, never a step of a tap or the arrows. The name is on a plate, so the
+  tray's own name, a tile's name and the far faces are not drawn twice while drawn back (`Told.unsaid`).
 
 ## Minimising: shrink in place
 
@@ -1192,8 +1195,7 @@ keys, any resize; a tile has no keys of its own (the menu closes it).
   and nothing that hands keys back (view back, closing the search) calls it: a parked one takes no keys.
 - **Drawn-only movement:** the rules take the new form at once, `fold` moves what is drawn (`Object.drawn`), by the
   movement speed; reduced motion or no speed: at once. While it grows, the face is the tile's.
-- **Left:** in the drawn-back view a tile's name plate lies over the tile, which says the same. A parking strip
-  (option B) waits for groups.
+- **Left:** a parking strip (option B) waits for groups.
 
 ## Materials as files (2026-12-29, `prototype/blood-reflect`, issue 20)
 
@@ -1226,8 +1228,14 @@ The recipe is wired, and brushed metal with it (below).
 - **Decided:** a window put under the name is not moved, the tray grows up (moved only when it cannot); a
   non-member left half on a tray is set off it; `app.move` onto a tray joins it, as a drop does; a new cube opens
   in the group in use as an app does; fitting refuses when something foreign lies between the members.
-- Not covered: a member's window that grows by itself where the tray cannot (it sticks out, and may reach the
-  name of another part of its own tray).
+- **Sizing zone** (Fitts): taken as a window's rim (16 px inside) a tray left 8 px of its 24 px margin to move by,
+  and moving is by far the more frequent. 6 inside and 10 on the bare ground beside it keeps 16 px to size with and
+  gives 18 to move by (`tray_edges`; `Page.under` asks for bare ground only, so a neighbour wins).
+- **A member that changes by itself** (`Plane.follow`, one function for a window, the console's columns and a cube):
+  the tray's side goes with the member's side that moved, out where it grew, in only where the tray's side held it
+  (within the margin), so nothing is remembered and a size set by hand stays. `desk.place.stopped` gives partial
+  growth; under the name the member goes below it. `Plane.against` (what lies, and foreign trays) is what a window
+  may not grow onto or be sized over.
 - Belonging is `Plane.belong`, not a field of the object, so that a window its shell brings back later is still
   in: the shell's note carries the number its slab had, and `Plane.renumber` moves the belonging to the new one.
 - Driven by hand in a hidden session, which found: a member took no clicks (all tops are as high as the tray's,
@@ -1236,7 +1244,10 @@ The recipe is wired, and brushed metal with it (below).
 - **The name** is typed in the front layer's field (`Front.naming`): whatever takes the field away keeps it, only
   `Esc` does not. Asked only of a person (`Page.by_hand`: a menu or the search), never of `--do`. Undo holds an
   object's number of the name (`Object.named`, `Plane.names`), as it holds its tint.
-- **Left:** the tray as a plate in the dock's model; names when drawn back; several selected objects (there
+- In the dock's model a tray is a `Thing` that lies `under`: a plate 2.5 px high (at 1 the ground's floor hid it),
+  in the fit with everything else, hit only where nothing that stands is (`desk.dock.hit_over`). Its drag is a
+  block's: the group moves (undone as any).
+- **Left:** several selected objects (there
   is no selection yet); the folded group.
 
 ## Brushed metal (2026-12-29, `prototype/blood-reflect`)
