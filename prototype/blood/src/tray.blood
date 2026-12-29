@@ -1,0 +1,228 @@
+/// A component of the HUD as it is on the front layer: its page, its coming and going, the pointer's marks on it
+/// and its quads. The dock (dock_row.blood) and the map (map_page.blood) are each one; what is in it and what a
+/// press does are theirs.
+namespace desk.app
+
+/// How far off its place a component starts and ends its way, px, and how long the pointer rests at its edge
+/// before it comes.
+const TRAY_RISE: f32 = 16.0
+const TRAY_REST_NS: u64 = 200000000
+
+struct Tray {
+    scene: desk.scene.Scene
+    anim: desk.anim.Anim
+    parts: Vec<desk.scene.Part> = []
+    anim_keys: u64 = 0
+    /// Where the HUD has it, window px, and at which of the eight places.
+    panel: desk.geom.Rect
+    place: u32 = 6
+    shown: bool = false
+    t: f32 = 0.0
+    /// The pointer has asked for it at its edge, and since when it rests there (std.perf ns; 0: it does not).
+    asked: bool = false
+    rest: u64 = 0
+    /// The pointer is on it, on which thing that can be pressed, and the one a button is down on.
+    over: bool = false
+    hover: Option<u64> = .None
+    pressed: Option<(u64, u32)> = .None
+    /// The icons' pictures as drawn, each where, and the name plate.
+    icons: Vec<(u32, desk.geom.Rect)> = []
+    label: Option<desk.geom.Rect> = .None
+    globals: Vec<f32> = []
+    old: bool = true
+    unsent: bool = false
+    moved: bool = false
+    used: bool = false
+}
+
+fn Tray.new() -> Tray {
+    let scene = desk.scene.Scene.new()
+    scene.bare = true
+    Tray { scene, anim: desk.anim.Anim.new(0), panel: desk.geom.rect(0.0, 0.0, 0.0, 0.0) }
+}
+
+fn Tray.there(t: Tray) -> bool { t.shown || t.t > 0.0 }
+fn Tray.goal(t: Tray) -> f32 { if t.shown { 1.0 } else { 0.0 } }
+fn Tray.moving(t: Tray) -> bool { t.t != t.goal() || (t.there() && t.anim.moving()) }
+fn Tray.stale(t: Tray) -> bool { t.moved || (t.there() && t.old) }
+
+/// Where on its way it is (0 to 1), and how far that puts it off its place towards its edge, whole px.
+fn Tray.offset(t: Tray, curve: [f32; 4]) -> (f32, f32) {
+    let eased = if t.t >= 1.0 { 1.0 } else if t.t <= 0.0 { 0.0 } else { desk.anim.bezier(t.t, curve) }
+    let (_, down) = desk.hud.side(t.place)
+    (eased, std.f32.round((1.0 - eased) * TRAY_RISE * down))
+}
+
+/// Whether a window position is on it, `dy` being how far off its place it is.
+fn Tray.covers(t: Tray, x: f32, y: f32, dy: f32) -> bool { t.shown && t.t > 0.0 && t.panel.has(x, y - dy) }
+
+/// Comes or goes; true when that is new.
+fn Tray.show(mut t: Tray, shown: bool) -> bool {
+    if shown == t.shown { return false }
+    t.shown = shown
+    t.used = true
+    t.moved = true
+    t.old = true
+    if !shown {
+        t.hover = .None
+        t.pressed = .None
+        t.over = false
+    }
+    true
+}
+
+/// The pointer at `x y`, not on it: at its edge it is asked for after a moment (`comes`: it may be), and asked for
+/// it goes once the pointer has left it.
+fn Tray.edge(mut t: Tray, x: f32, y: f32, w: f32, h: f32, comes: bool) {
+    if desk.hud.at_edge(t.place, t.panel, x, y, w, h) {
+        if comes && !t.shown && !t.asked && t.rest == 0 { t.rest = std.perf.now_ns() + TRAY_REST_NS }
+        return
+    }
+    t.rest = 0
+    if !desk.hud.reach(t.place, t.panel, w, h).grow(desk.hud.NEAR).has(x, y) { t.asked = false }
+}
+
+fn Tray.due(mut t: Tray) {
+    if t.rest != 0 && std.perf.now_ns() >= t.rest {
+        t.rest = 0
+        t.asked = true
+    }
+}
+
+/// The pointer left the window.
+fn Tray.left(mut t: Tray) {
+    t.over = false
+    t.rest = 0
+    t.asked = false
+    t.pressed = .None
+}
+
+/// Rises or sinks by `dt` seconds, over `seconds` (0: at once): one fading for all.
+fn Tray.step(mut t: Tray, dt: f32, seconds: f32) {
+    if t.moving() {
+        t.anim.now += dt
+        if t.anim.moving() { t.old = true }
+    }
+    let goal = t.goal()
+    if t.t == goal { return }
+    t.t = if seconds <= 0.0 { goal } else if goal > t.t { std.f32.min(t.t + dt / seconds, goal) } else { std.f32.max(t.t - dt / seconds, goal) }
+    t.moved = true
+}
+
+/// The name plate by `at`, a thing on it, whose words are `words`: over its panel, or under one at the top. Kept
+/// as its `label`.
+fn Tray.plate(mut t: Tray, mut ty: desk.text.Type, w: f32, at: desk.geom.Rect, move words: str) -> Option<(desk.geom.Rect, str)> needs { desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, std.Unsafe } {
+    let wide = desk.scene.label_width(mut ty, words)
+    let x = std.f32.floor(std.f32.clamp(at.cx() - wide * 0.5, 4.0, std.f32.max(w - wide - 4.0, 4.0)))
+    let (_, down) = desk.hud.side(t.place)
+    let plate = desk.geom.rect(x, if down < 0.0 { t.panel.y + t.panel.h + 8.0 } else { t.panel.y - 36.0 }, wide, 28.0)
+    t.label = .Some(plate)
+    .Some((plate, words))
+}
+
+/// What a page is built with.
+@derive(Copy)
+struct TrayLook { w: f32, h: f32, night: bool, reduced: bool, accent: desk.colour.Accent, tint: f32 }
+
+/// Solids, ink and shading of its page of `parts`, of which `targets` can be pressed and start at `first`;
+/// `dragged`: the one that goes with the pointer, `focus`: the one the keys are on. `frame`: the map's ground and
+/// the view's frame on it. True when the atlas ran full meanwhile: other pages are old then.
+fn Tray.build(mut t: Tray, look: desk.look.Look, model: desk.scene.Model, mut ty: desk.text.Type, how: TrayLook, move parts: Vec<desk.scene.Part>, targets: u64, first: u64, dragged: Option<u64>, focused: Option<u64>, frame: Option<(desk.geom.Rect, [[f32; 2]; 4])>) -> bool needs { desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, std.Unsafe } {
+    let w = how.w
+    let h = how.h
+    t.parts = move parts
+    // movements go on while the targets are as many
+    if targets != t.anim_keys {
+        let now = t.anim.now
+        t.anim = desk.anim.Anim.new(2 * (2 * targets + 8))
+        t.anim.now = now
+        t.anim_keys = targets
+    }
+    t.anim.reduced = how.reduced
+    // part ids are one over their places
+    let id_of = first + 1
+    let hover: u32 = if t.hover is .Some(i) { (i + id_of).to_u32() } else if dragged is .Some(i) { (i + id_of).to_u32() } else { 0u32 }
+    let pressed: u32 = if t.pressed is .Some(d) && t.hover == .Some(d.0) && dragged is .None { (d.0 + id_of).to_u32() } else { 0u32 }
+    let focus: u32 = if focused is .Some(i) { (i + id_of).to_u32() } else { 0u32 }
+    let seat = desk.scene.Seat { hover, pressed, focus, role: 0 }
+    let view = front_view()
+    let edit = desk.scene.Editor.new()
+    t.scene.view = view
+    t.scene.solid(look, t.parts, model, seat, mut t.anim, w, h)
+    t.scene.front_ink(mut ty, look, t.parts, model, seat, edit)
+    let full = ty.refilled()
+    if full { t.scene.front_ink(mut ty, look, t.parts, model, seat, edit) }
+    if frame is .Some(f) { t.scene.map_frame(f.0, f.1) }
+    t.scene.shade(look, w, h)
+    desk.palette.globals(mut t.globals, look, how.night, how.accent, w, h, view, t.scene.sheets.len())
+    desk.palette.sections(mut t.globals, how.night, how.accent, how.tint)
+    t.old = false
+    t.unsent = true
+    full
+}
+
+/// Sends its page as `page` of the layer if it is new, adds its quads to `quads` and says what the picture has of
+/// it. `radius`: of its panel's corners. `left`, `right`: where the fade stops, at a component beside it.
+fn Tray.send(mut t: Tray, g: u64, page: u32, mut quads: Vec<desk.ffi.FrontVertex>, how: TrayLook, curve: [f32; 4], radius: f32, beside: [desk.geom.Rect]) -> desk.ffi.FrontPage needs { desk.ffi.Front, desk.ffi.Gpu } {
+    if t.unsent {
+        desk.ffi.Front.mesh(g, page, t.scene.mesh.verts, t.scene.mesh.index)
+        desk.ffi.Front.shade(g, page, t.scene.elems, t.scene.surfs, t.scene.cells, t.scene.near, t.scene.covers)
+        desk.ffi.Front.ink(g, page, t.scene.inks)
+        desk.ffi.Front.globals(g, page, t.globals)
+        t.unsent = false
+    }
+    t.moved = false
+    if t.t <= 0.0 { return desk.ffi.FrontPage {} }
+    let (seen, dy) = t.offset(curve)
+    let w = how.w
+    let h = how.h
+    let strength = if how.night { SHADOW_NIGHT } else { SHADOW_DAY }
+    let panel = t.panel
+    let all = panel
+    let shadows: u32 = 1
+    let round = std.f32.max(std.f32.min(radius, panel.half_least()), 0.0)
+    shadow_quad(mut quads, w, h, desk.geom.rect(panel.x, panel.y + dy, panel.w, panel.h), round, .None, strength)
+    if t.label is .Some(l) {
+        shadow_quad(mut quads, w, h, desk.geom.rect(l.x, l.y + dy, l.w, l.h), std.f32.min(round, l.half_least()), .None, strength)
+        shadows += 1
+        let x = std.f32.min(all.x, l.x)
+        let y = std.f32.min(all.y, l.y)
+        all = desk.geom.rect(x, y, std.f32.max(all.x + all.w, l.x + l.w) - x, std.f32.max(all.y + all.h, l.y + l.h) - y)
+    }
+    for icon in t.icons {
+        let r = icon.1
+        picture_quad(mut quads, w, h, icon.0, desk.geom.rect(r.x, r.y + dy, r.w, r.h))
+    }
+    let icons = t.icons.len().to_u32()
+    let clip = clip_of(w, h, all)
+    for o in beside { clip = stopped_at(clip, all, o) }
+    desk.ffi.FrontPage { there: true, dy, seen, shadows, icons, clip }
+}
+
+/// The part of the window a page at `r` and its shadows take.
+fn clip_of(w: f32, h: f32, r: desk.geom.Rect) -> [u32; 4] {
+    let x = std.f32.clamp(std.f32.floor(r.x - 72.0), 0.0, w)
+    let y = std.f32.clamp(std.f32.floor(r.y - 72.0), 0.0, h)
+    let right = std.f32.clamp(std.f32.ceil(r.x + r.w + 72.0), 0.0, w)
+    let below = std.f32.clamp(std.f32.ceil(r.y + r.h + 72.0), 0.0, h)
+    [x.to_u32(), y.to_u32(), (right - x).to_u32(), (below - y).to_u32()]
+}
+
+/// A page's fade must not take what is drawn under it elsewhere: cut at `other`, when that lies clear beside or
+/// under `of` (which the fade is all of).
+fn stopped_at(clip: [u32; 4], of: desk.geom.Rect, other: desk.geom.Rect) -> [u32; 4] {
+    let x = clip[0]
+    let y = clip[1]
+    let right = x + clip[2]
+    let below = y + clip[3]
+    if other.x >= of.x + of.w {
+        right = std.num.min(right, std.num.max(other.x.to_u32(), x))
+    } else if other.x + other.w <= of.x {
+        x = std.num.max(x, std.num.min((other.x + other.w).to_u32(), right))
+    } else if other.y >= of.y + of.h {
+        below = std.num.min(below, std.num.max(other.y.to_u32(), y))
+    } else if other.y + other.h <= of.y {
+        y = std.num.max(y, std.num.min((other.y + other.h).to_u32(), below))
+    }
+    [x, y, right - x, below - y]
+}

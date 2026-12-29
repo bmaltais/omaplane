@@ -1,0 +1,184 @@
+/// The HUD (issue 87): small level things held to the view, not to the plane, as one list of plain values. Here
+/// where they lie, when one is up and what "coming at the edge" means; nothing here knows what a component is.
+namespace desk.hud
+
+/// A place: four corners and the middles of the edges, as the settings count them.
+pub const TOP_LEFT: u32 = 0
+pub const TOP: u32 = 1
+pub const TOP_RIGHT: u32 = 2
+pub const LEFT: u32 = 3
+pub const RIGHT: u32 = 4
+pub const BOTTOM_LEFT: u32 = 5
+pub const BOTTOM: u32 = 6
+pub const BOTTOM_RIGHT: u32 = 7
+
+/// When a component shows: never, while the view moves, when the pointer comes to its edge, always.
+pub const NEVER: u32 = 0
+pub const MOVING: u32 = 1
+pub const EDGE: u32 = 2
+pub const ALWAYS: u32 = 3
+
+/// From the window's edge to a component, and between two, px; how near the edge the pointer asks, and how far
+/// from a component it may stray before one that was asked for goes.
+pub const MARGIN: f32 = 12.0
+pub const GAP: f32 = 12.0
+const EDGE_PX: f32 = 2.0
+pub const NEAR: f32 = 24.0
+
+/// A component. `stays`: also over an app that fills the view. `least`: how narrow it may be made (`wide` when it
+/// may not).
+pub struct Component { name: str, place: u32, when: u32, stays: bool = false, wide: f32, tall: f32, least: f32 }
+
+/// -1, 0 or 1 across and down: at the left or top, the middle, the right or bottom.
+pub fn side(place: u32) -> (f32, f32) {
+    let k = std.num.min(place, BOTTOM_RIGHT)
+    // the middle of the window is no place: the count skips it
+    let at = if k < 4 { k } else { k + 1 }
+    ((at % 3).to_f32() - 1.0, (at / 3).to_f32() - 1.0)
+}
+
+fn overlap(a: desk.geom.Rect, b: desk.geom.Rect) -> bool { a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h }
+
+/// The width the components at the top or bottom middle may have: between the corners of that edge, the same on
+/// both sides so that they stay in the middle.
+fn between(w: f32, h: f32, down: f32, out: [Option<desk.geom.Rect>]) -> f32 {
+    let taken = MARGIN
+    for r in out {
+        let .Some(c) = r else { continue }
+        if if down < 0.0 { c.y > MARGIN + 1.0 } else { c.y + c.h < h - MARGIN - 1.0 } { continue }
+        let from = if c.cx() < w * 0.5 { c.x + c.w } else { w - c.x }
+        taken = std.f32.max(taken, from + GAP)
+    }
+    w - 2.0 * taken
+}
+
+/// The members of one run along an edge, laid from where the place says; each that would lie on one laid before
+/// moves in from the edge past it. None: the window has no room for it.
+fn lay(w: f32, h: f32, place: u32, run: [(u64, f32, f32)], depth: f32, mut out: Vec<Option<desk.geom.Rect>>) {
+    let (sx, sy) = side(place)
+    // the left and right middles stand one under another
+    let down = sy == 0.0
+    let total = -GAP
+    for m in run { total += GAP + if down { m.2 } else { m.1 } }
+    let start = if down { std.f32.floor((h - total) * 0.5) } else if sx < 0.0 { MARGIN } else if sx > 0.0 { w - MARGIN } else { std.f32.floor((w - total) * 0.5) }
+    let at = start
+    for m in run {
+        let wide = m.1
+        let tall = m.2
+        let x = if down { if sx < 0.0 { MARGIN + depth } else { w - MARGIN - depth - wide } } else if sx > 0.0 { at - wide } else { at }
+        let y = if down { at } else if sy < 0.0 { MARGIN + depth } else { h - MARGIN - depth - tall }
+        at += if !down && sx > 0.0 { -(wide + GAP) } else if down { tall + GAP } else { wide + GAP }
+        let r = desk.geom.rect(x, y, wide, tall)
+        // each pass takes it past one more
+        for _ in 0..=out.len() {
+            for o in out {
+                let .Some(c) = o else { continue }
+                if !overlap(r.grow(GAP * 0.5), c.grow(GAP * 0.5 - 0.5)) { continue }
+                if down {
+                    r.x = if sx < 0.0 { c.x + c.w + GAP } else { c.x - GAP - r.w }
+                } else {
+                    r.y = if sy < 0.0 { c.y + c.h + GAP } else { c.y - GAP - r.h }
+                }
+            }
+        }
+        if r.x >= 0.0 && r.y >= 0.0 && r.x + r.w <= w && r.y + r.h <= h { out[m.0] = .Some(r) }
+    }
+}
+
+/// Where each component of `all` lies in a window of this size, in the same order. Several in one place stand side
+/// by side, the first listed at the corner; none lies over another; all are inside the window, or have no place
+/// (it is too small for them, or they never show). Corners are laid first and the middles get what is between.
+pub fn layout(w: f32, h: f32, all: [Component]) -> Vec<Option<desk.geom.Rect>> {
+    let out: Vec<Option<desk.geom.Rect>> = []
+    for _ in 0..all.len() { out.push(.None) }
+    for corners in [true, false] {
+        for place in 0..8u32 {
+            let (sx, sy) = side(place)
+            if (sx != 0.0 && sy != 0.0) != corners { continue }
+            let down = sy == 0.0
+            let room = if down { h - 2.0 * MARGIN } else if corners { w - 2.0 * MARGIN } else { between(w, h, sy, out) }
+            let least = -GAP
+            for c in all { if c.place == place && c.when != NEVER && c.wide > 0.0 { least += GAP + if down { c.tall } else { c.least } } }
+            if least < 0.0 { continue }
+            // no room between the corners: the whole edge, and they are moved in past the corners
+            if least > room && !down { room = w - 2.0 * MARGIN }
+            let run: Vec<(u64, f32, f32)> = []
+            let used: f32 = 0.0
+            let depth: f32 = 0.0
+            let thick: f32 = 0.0
+            for i in 0..all.len() {
+                let c = all[i]
+                if c.place != place || c.when == NEVER || c.wide <= 0.0 { continue }
+                let wide = std.f32.min(c.wide, std.f32.max(if down { w - 2.0 * MARGIN } else { room }, c.least))
+                let long = if down { c.tall } else { wide }
+                if !run.is_empty() && used + GAP + long > room {
+                    lay(w, h, place, run, depth, mut out)
+                    depth += thick + GAP
+                    run.clear()
+                    used = 0.0
+                    thick = 0.0
+                }
+                // what may be narrower takes what is left
+                if !run.is_empty() && !down { long = std.f32.min(long, std.f32.max(room - used - GAP, c.least)) }
+                run.push((i, if down { wide } else { long }, c.tall))
+                used += long + if run.len() > 1 { GAP } else { 0.0 }
+                thick = std.f32.max(thick, if down { wide } else { c.tall })
+            }
+            lay(w, h, place, run, depth, mut out)
+        }
+    }
+    out
+}
+
+/// What holds now for a component. `held`: a hand or the keys are on it, or its menu is open. `asked`: the
+/// pointer has come to its edge. `moving`: the view moves, or has a moment ago.
+@derive(Copy)
+pub struct Now { filled: bool = false, asked: bool = false, held: bool = false, moving: bool = false }
+
+/// Whether a component is up: one rule for all. Over an app that fills the view it is away, unless it `stays`;
+/// the pointer at its edge brings it (but one that shows while the view moves).
+pub fn up(when: u32, stays: bool, now: Now) -> bool {
+    if when == NEVER { return false }
+    if now.held { return true }
+    let asked = now.asked && when != MOVING
+    if now.filled && !stays { return asked }
+    asked || when == ALWAYS || (when == MOVING && now.moving)
+}
+
+/// Whether the pointer at `x y` is at the edge of a component at `place` lying at `r`: anywhere along the edge of a
+/// middle one; on either of a corner's two edges, as far as it reaches.
+pub fn at_edge(place: u32, r: desk.geom.Rect, x: f32, y: f32, w: f32, h: f32) -> bool {
+    let (sx, sy) = side(place)
+    let across = if sy < 0.0 { y < EDGE_PX } else { y >= h - EDGE_PX }
+    let along = if sx < 0.0 { x < EDGE_PX } else { x >= w - EDGE_PX }
+    if sx == 0.0 { return across }
+    if sy == 0.0 { return along }
+    (across && if sx < 0.0 { x < r.x + r.w } else { x >= r.x }) || (along && if sy < 0.0 { y < r.y + r.h } else { y >= r.y })
+}
+
+/// `r` with what lies between it and its edge: there the pointer is still with it.
+pub fn reach(place: u32, r: desk.geom.Rect, w: f32, h: f32) -> desk.geom.Rect {
+    let (sx, sy) = side(place)
+    let x = if sx < 0.0 { 0.0 } else { r.x }
+    let right = if sx > 0.0 { w } else { r.x + r.w }
+    let y = if sy < 0.0 { 0.0 } else { r.y }
+    let below = if sy > 0.0 { h } else { r.y + r.h }
+    desk.geom.rect(x, y, right - x, below - y)
+}
+
+/// Kept by hand, over what the settings say (the map's key).
+@derive(Copy, Eq)
+pub enum Pin { None, Shown, Hidden }
+
+/// What `when` is with the pin.
+pub fn Pin.over(p: Pin, when: u32) -> u32 {
+    match p {
+        .None => when
+        .Shown => ALWAYS
+        .Hidden => NEVER
+    }
+}
+
+/// The key pressed: what is not up is shown and stays; what is up goes (one that always shows stays away until
+/// the key is pressed again, one that comes by itself comes again).
+pub fn toggled(up: bool, when: u32) -> Pin { if !up { .Shown } else if when == ALWAYS { .Hidden } else { .None } }
