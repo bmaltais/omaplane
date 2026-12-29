@@ -28,7 +28,7 @@ sockets() { find "$XDG_RUNTIME_DIR/omaplane/shells" -name '*.sock' 2>/dev/null; 
 windows_outside() { swaymsg -t get_tree | jq -r '.. | objects | select(.pid? and .app_id) | .app_id' | grep -vx omaplane | sort | tr '\n' ' '; }
 
 part_kept() {
-  local sock shell x y before
+  local sock shell x y before n=1
   run --do 'app.start test-term' --do 'app.move slab.1 40 80' --do 'view.set 960 540' --do 'group.new slab.1'
   until_ "a terminal" "slab.1 running"
   settle
@@ -37,9 +37,9 @@ part_kept() {
   shell=$(tmux -S "$sock" display -p '#{pane_pid}')
   # a click into it gives it the keys, then a line typed
   type_in() {
-    read -r x y <<<"$(seen 1 100 100)"
+    read -r x y <<<"$(seen "$n" 100 100)"
     click "$x" "$y"
-    until_ "keys to the terminal" " keys=slab.1 "
+    until_ "keys to the terminal" " keys=slab.$n "
     sleep 0.3
     wtype -s 120 -d 5 "$1"
     wtype -k Return
@@ -60,17 +60,19 @@ part_kept() {
   sleep 0.3
   kill -0 "$shell" 2>/dev/null || fail "the shell ended with the desk"
   run
-  until_ "the shell's slab again" "slab.1 running"
-  until_ "not back in its group" "group 1: slab.1 at="
-  holds "not where it was: $(place slab.1), was $before" eval '[ "$(place slab.1)" = "$before" ]'
+  # in its group again, under a new number: the group's list kept the old one taken
+  until_ "the shell's slab again, in its group" "group 1: slab."
+  n=$(plane | sed 's/.*group 1: slab\.\([0-9]*\).*/\1/')
+  until_ "the shell runs again" "slab.$n running"
+  holds "not where it was: $(place "slab.$n"), was $before" eval '[ "$(place "slab.$n")" = "$before" ]'
   settle
   type_in "echo \$mark >$dir/mark"
   holds "not the same shell" grep -qx "kept-$$" "$dir/mark"
   # the close key on its title bar
-  read -r x y <<<"$(seen 1 $(($(of slab.1 3) - 12)) -20)"
+  read -r x y <<<"$(seen "$n" $(($(of "slab.$n" 3) - 12)) -20)"
   click "$x" "$y"
   holds "the shell goes on after its slab was closed" bash -c "! kill -0 $shell"
-  gone "the slab stays" slab.1
+  gone "the slab stays" "slab.$n"
   [ -z "$(sockets)" ] || fail "left behind: $(sockets)"
 }
 
