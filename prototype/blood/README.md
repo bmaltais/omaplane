@@ -350,6 +350,7 @@ own parts, and the fading quad cut to the search's rectangle.
 | `src/listing.blood`, `note.blood` | what is on the plane, as data; the words on an empty slab |
 | `src/input.blood`, `live.blood` | keys and pointer; the window's loop, which also waits for the apps |
 | `src/object.blood`, `on_the_plane.blood` | the rules of what is on the plane, one object for all (heights, room, riders); the stored list and what is done to any of them (take, move, let go, lift, place, close) |
+| `src/pick.blood`, `hands.blood` | the one ray against every object; what the part it meets does, for the pointer |
 | `src/float.blood`, `lift.blood` | floating apps: the trade of places and the stop at a neighbour; lifting and dropping |
 | `tools/lift.sh` | their window check |
 | `src/console_app.blood` | the console as an app: select, move, float, close, its actions, what is kept of it |

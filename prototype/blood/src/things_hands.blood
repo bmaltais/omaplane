@@ -21,11 +21,6 @@ enum Grip {
     Turn { id: u32, x: f32, y: f32, at: u64, right: f32, down: f32 }
 }
 
-/// Which part of a thing is at a point of the window: its body, or a handle it is moved by (the ground round it,
-/// on a window its ring).
-@derive(Copy)
-enum Touch { None, Body(u32), Handle(u32) }
-
 /// Where the pointer is on the level plane at height `z`.
 fn Page.on_level(p: Page, x: f32, y: f32, z: f32) -> Option<(f32, f32)> {
     match desk.geom.meet(desk.geom.level(), z, x, y, p.v.w.to_f32(), p.v.h.to_f32(), p.v.camera.at) {
@@ -34,38 +29,10 @@ fn Page.on_level(p: Page, x: f32, y: f32, z: f32) -> Option<(f32, f32)> {
     }
 }
 
-/// What of a thing lies under the pointer: its body; of one that stands on a window or the console its ring,
-/// when that shows; else the ground round it where nothing else is.
-fn Page.touch(p: Page, x: f32, y: f32) -> Touch {
-    if p.v.board || p.plane.large is .Some(_) { return .None }
-    // the newest is drawn over the others where they meet
-    let n = p.plane.things.len()
-    for k in 0..n {
-        let t = p.plane.things[n - 1 - k]
-        let o = p.plane.object(t.id)
-        if p.on_level(x, y, p.thing_height(t)) is .Some(at) {
-            if std.f32.hypot(at.0 - o.at[0], at.1 - o.at[1]) < 1.1 * o.half { return .Body(t.id) }
-        }
-    }
-    let window = p.under(x, y) is .Slab { .. }
-    for k in 0..n {
-        let t = p.plane.things[n - 1 - k]
-        if (window || p.raised(t)) && p.ring_shown(t) && std.f32.abs(p.from_middle(t, x, y) - RING * p.plane.object(t.id).half) <= RING_GRAB { return .Handle(t.id) }
-    }
-    if window || p.hit(x, y) != 0 { return .None }
-    if p.on_level(x, y, p.scene.canvas.z) is .Some(at) {
-        for k in 0..n {
-            let t = p.plane.things[n - 1 - k]
-            if !p.raised(t) && p.plane.object(t.id).outline().has(at.0, at.1) { return .Handle(t.id) }
-        }
-    }
-    .None
-}
-
 /// The thing pointed at (0: none). On a window it stays so while the pointer is inside its ring, so that the ring,
 /// which shows then, can be reached.
 fn Page.pointed_thing(p: Page, x: f32, y: f32) -> u32 {
-    if p.touch(x, y) is .Body(id) { return id }
+    if p.under(x, y) is .Body(id) { return id }
     let .Some(i) = p.plane.thing_index(p.v.over_thing) else { return 0 }
     let t = p.plane.things[i]
     if p.raised(t) && p.within_ring(t, x, y) { t.id } else { 0 }
@@ -75,25 +42,31 @@ fn Page.act_thing(mut p: Page, action: str, id: u32, right: f32, down: f32) need
     let _ = p.act(desk.act.call(action).word("thing", thing_name(id)).num("right", right).num("down", down))
 }
 
-/// An event of the window that is a thing's. False: it is not, and goes on to the apps and the page.
-fn Page.thing_event(mut p: Page, ev: desk.ffi.Event) -> bool needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
-    if p.plane.things.is_empty() { return false }
+/// An event of the window that is for a stander, or a press on the frame of an object. False: it is neither, and
+/// goes on to the apps and the page.
+fn Page.object_event(mut p: Page, ev: desk.ffi.Event) -> bool needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
     let kind = ev.kind
     if kind == desk.ffi.DOWN {
         if !(p.v.grip is .Nothing) || !(p.v.hands.hold is .Nothing) || ev.mods & desk.ffi.CTRL != 0 || !(p.v.drag is .Free) { return false }
         let shift = ev.mods & desk.ffi.SHIFT != 0
-        match p.touch(ev.x, ev.y) {
+        match p.under(ev.x, ev.y) {
             .Body(id) => {
                 p.select(id)
                 if shift { p.take_to_move(id, ev.x, ev.y, false) } else { p.v.grip = .Press { id, x: ev.x, y: ev.y } }
                 return true
             }
-            .Handle(id) => {
+            .Frame(id) => {
                 p.select(id)
-                p.take_to_move(id, ev.x, ev.y, true)
+                if p.plane.object(id).stands {
+                    p.take_to_move(id, ev.x, ev.y, true)
+                } else {
+                    // from there it is moved as a window by its bar
+                    let at = p.on_plane(ev.x, ev.y, p.v.camera.at)
+                    p.v.hands.hold = .Bar { win: id, from: [ev.x, ev.y], u: at.0, v: at.1 }
+                }
                 return true
             }
-            .None => {
+            _ => {
                 // a press elsewhere lets go of the focused one
                 if p.v.thing != 0 {
                     p.v.thing = 0
@@ -131,9 +104,9 @@ fn Page.thing_event(mut p: Page, ev: desk.ffi.Event) -> bool needs { host.wire.W
     if kind == desk.ffi.WHEEL {
         if ev.mods & desk.ffi.CTRL != 0 { return false }
         // the wheel's `y` is its notches; the pointer is where it was last seen
-        let at: u32 = match p.touch(p.v.at[0], p.v.at[1]) {
-            .Body(id) | .Handle(id) => id
-            .None => 0u32
+        let at: u32 = match p.under(p.v.at[0], p.v.at[1]) {
+            .Body(id) | .Frame(id) => id
+            _ => 0u32
         }
         let .Some(i) = p.plane.thing_index(at) else { return false }
         let edge = 2.0 * p.plane.object(at).half * std.f32.pow(NOTCH, ev.y)

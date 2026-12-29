@@ -482,7 +482,7 @@ Standing on windows (2026-12-28, `prototype/blood-stand`; src/stand.blood, `tool
 
 ## The pointer (2026-12-28, `prototype/blood-actions`)
 
-- **One answer:** `Page.look_at` (`pointing.blood`) from `Page.under`, `grab_at`, what is held, and what the app
+- **One answer:** `Page.look_at` (`pointing.blood`) from `Page.under` (hands.blood), `grab_at`, what is held, and what the app
   asked. The host keeps only what the app under the pointer says (`host/src/cursor.blood`).
 - **Ours when the view leans or turns:** the compositor's is hidden and two quads are drawn by the front layer's
   pipeline over its kept picture of the plane, so a move builds nothing and draws the plane no more. Pixels of the
@@ -775,9 +775,12 @@ The owner's rule: the camera stays, the window comes to it; one movement, the sa
   console or a thing larger than the window zooms out as for a window; `app.move` of the console keeps off things
   and floating windows as a window's does, and says where it went when something was in the way; taking the console
   uses it, floating or not; lifting or putting it down goes to it if it is out of sight.
-- **Left:** one pick (`under`, `touch`, `console_frame`, `console_seen` are still four); undo and restart states
-  (they do not record whether a floating one was lifted, so one put back floating may later come to lie); menu rows,
-  search and `app.*` still find each kind by name.
+- **One pick** (`prototype/blood-objects3`): `pick.blood` casts the one ray against every object's top (flat or
+  wedge) and a stander's ball and ring; `Page.under` says what the part met does. Where it differs from before: what
+  floats above a thing is met before it, as it is drawn; a thing's ring takes hold on the console too; a right
+  click on a thing's ring or the ground beside it has the thing's menu (it had the ground's).
+- **Left:** undo and restart states (they do not record whether a floating one was lifted, so one put back floating
+  may later come to lie); menu rows, search and `app.*` still find each kind by name.
 
 ## The transport keys (2026-12-28)
 
