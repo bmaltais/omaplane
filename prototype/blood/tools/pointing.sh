@@ -74,11 +74,11 @@ part_slab() {
 part_turned() {
   local w h x y
   # the compositor's pointer on a turned view: the lying one off (tools/lying.sh has it on)
-  one_terminal --change pointer.lies=0 --do 'view.set turn=90'
+  one_terminal --change pointer.lies=0 --do 'view.set turn=90 x=1504 y=551'
   over1 $((w + 8)) $((h / 2)) "the right side, a quarter turned" ns-resize
   over1 $((w / 2)) $((h + 8)) "the bottom, a quarter turned" ew-resize
   over1 $((w + 8)) $((h + 8)) "a corner, a quarter turned" nesw-resize
-  run --change pointer.lies=0 --do 'app.start test-term' --do 'app.go slab.1' --do 'view.set turn=45 tilt=30'
+  run --change pointer.lies=0 --do 'app.start test-term' --do 'app.go slab.1' --do 'view.set turn=45 tilt=30 x=1504 y=551'
   until_ "a terminal" "slab.1 running"
   settle
   w=$(of slab.1 3) h=$(of slab.1 4)

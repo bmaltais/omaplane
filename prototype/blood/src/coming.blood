@@ -1,0 +1,98 @@
+/// Apps on their way, started and not on the plane yet (starts.blood): what is asked of one is kept, and done when
+/// its slab comes. Its window's place and size are not known until then, so neither is where the view would go.
+namespace desk.app
+
+@derive(Copy, std.Eq)
+pub enum Want {
+    /// `app.go`: the view goes to it, and it has the keys.
+    Go
+    /// `keys.give`: it has the keys.
+    Keys
+    /// Started from the search: it has the keys, and the view goes to it only if it could not be seen.
+    Seen
+}
+
+/// The last thing asked of an app on its way: there is one view and one keyboard. `view`: where the view was
+/// going then; one moved since is left where it is.
+@derive(Copy)
+struct Wanted { id: u32, how: Want, view: desk.geom.View }
+
+fn Page.want(mut p: Page, id: u32, how: Want) { p.wanted = .Some(Wanted { id, how, view: p.v.camera.to }) }
+
+/// Whether the view is still going where it was when that was asked.
+fn Page.view_left_alone(p: Page) -> bool { p.wanted is .Some(w) && same_view(p.v.camera.to, w.view) }
+
+/// The app the keys are for: the one that has them, else one on its way that is to; 0 for the desk.
+fn Page.keys_app(p: Page) -> u32 {
+    if p.v.hands.keys == 0 && p.wanted is .Some(w) { return w.id }
+    p.v.hands.keys
+}
+
+/// Does what was asked, once its app is on the plane. `still`: the view may still be moved.
+fn Page.serve_wanted(mut p: Page, still: bool) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    let .Some(w) = p.wanted else { return }
+    let .Some(i) = p.plane.slab_index(w.id) else {
+        // gone before it came
+        if p.plane.coming_index(w.id).is_none() { p.wanted = .None }
+        return
+    }
+    p.wanted = .None
+    let go = still && (w.how == .Go || (w.how == .Seen && !p.in_view(i)))
+    p.do_(desk.act.call(if go { "app.go" } else { "keys.give" }).word("app", slab_name(w.id)))
+}
+
+/// The app on its way a call is about: the one it names (of several, the newest); unnamed, when no app has the
+/// keys or is focused, the one something was asked of.
+fn Page.meant_coming(p: Page, c: desk.act.Call) -> Option<u64> {
+    let .Some(name) = c.text("app") else {
+        if p.v.hands.keys != 0 || p.slab_of(p.v.seat.focus) != 0 { return .None }
+        return if p.wanted is .Some(w) { p.plane.coming_index(w.id) } else { .None }
+    }
+    let n = p.plane.coming.len()
+    for back in 0..n {
+        let k = n - 1 - back
+        let s = p.plane.coming[k]
+        if slab_name(s.id) == name || s.title == name { return .Some(k) }
+        if p.plane.start_index(s.start) is .Some(i) {
+            if p.plane.starts[i].id == name || p.plane.starts[i].id == "$name.desktop" { return .Some(k) }
+        }
+    }
+    .None
+}
+
+/// An app on its way that is to be placed has to be somewhere first: it comes, empty. Done before the action's
+/// step is begun, so that the step holds where it was.
+fn Page.bring_meant(mut p: Page, c: desk.act.Call) {
+    if p.meant_coming(c) is .Some(k) {
+        p.plane.bring_in(k, p.footprint(), p.aspect())
+        p.slabs_moved()
+    }
+}
+
+/// What an action does to an app that is not on the plane yet; none when it is about another.
+fn Page.for_coming(mut p: Page, verb: desk.act.Verb, c: desk.act.Call) -> Option<desk.act.Answer> needs { desk.ffi.Proc, std.sys.Fs, launch.Posix } {
+    if p.plane.coming.is_empty() { return .None }
+    match verb {
+        .AppGo | .KeysGive | .AppClose | .AppResize | .AppMaximize | .AppFit => {}
+        _ => { return .None }
+    }
+    let .Some(k) = p.meant_coming(c) else { return .None }
+    let s = p.plane.coming[k].clone()
+    let answer = named(s.id)
+    match verb {
+        .AppGo | .KeysGive => {
+            if verb == .KeysGive && p.v.board { return .Some(desk.act.no("the board is shown: apps are on the desk's page")) }
+            p.want(s.id, if verb == .AppGo { .Go } else { .Keys })
+            answer.note = "when its window comes"
+        }
+        .AppClose => {
+            // what is typed is the desk's again
+            if p.wanted is .Some(w) && w.id == s.id { p.wanted = .None }
+            p.plane.end_shell(s)
+            p.plane.drop_blank(s.id)
+            p.ink_old = true
+        }
+        _ => { return .Some(desk.act.no("${s.name} shows no window yet")) }
+    }
+    .Some(answer)
+}

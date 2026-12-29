@@ -663,3 +663,22 @@ bands. The atlases' two smaller levels are never written (3 MiB), left since rem
 - Stand-in shells are noted as the desk's own (`NAME` is `<desk>-p<terminal>`), and the desk takes them up when the
   window comes. The stand-ins learn whether to keep from `$XDG_RUNTIME_DIR/omaplane/<display>.desk`.
 
+
+## A start shows nothing until it has something to show (2026-12-28, `prototype/blood-quiet`)
+
+The empty slab of 720x480 that a start put up at once read as a second, odd window: the camera framed it, then the
+real window came with another size and the camera moved again.
+
+- **Apps on their way are not slabs** (`Plane.coming`): nothing draws them, hits them, keeps room for them or
+  records them, so no view of the plane needed to learn about them. The listing has them (`starting`, no place).
+- **One place, one move.** The slab is made with the window's size, near the point looked at when it was started.
+  The view goes there only if it was asked to (`coming.blood`) and has not been moved since.
+- **The empty slab after 3 s** (`SHOWN_NS`). A Chrome with a fresh profile showed its window in 0.5 s here (warm
+  disk). Sooner when it fails; later, at 5 s, when the program ended well and left nothing running (it has handed
+  its window to another copy, which is known by then). The window that comes later is centred where the slab
+  stands, and the view stays if all of it shows.
+- **A large app is put back when the window comes**, not at the start: there is nothing to show before.
+- **Keys** asked for an app on its way are held for it, as an empty slab holds them: else a `q` typed early
+  closed the desk. Anything that says who has the keys (a click, another app, the desk) drops the wish.
+- **A splash** costs no second move: an empty slab's view no longer goes back when its only slab goes. The keys a
+  splash had are still lost with it.

@@ -166,8 +166,12 @@ taking the screen itself when it cannot use the desk. No path or value may hold 
 A slab wholly out of the window (its menus too), or behind the board, gets no frame callbacks: its app stops
 drawing but runs on and takes keys, and its last picture is there when you look back.
 
-A new app gets an empty slab at once, in the free place nearest to what is looked at (beside before below); it
-says so if no window comes in 20 s, or if the program ends without one. The first app's slab stands to the right of
+A new app shows nothing until its window comes: the pointer says it is starting (`progress`), and the window then
+comes once, at its own size, in the free place nearest to what was looked at when it was started (beside before
+below). An app that takes more than 3 s, fails or ends without a window gets an empty slab there that says so (and
+says after 20 s that no window came); a window that comes later takes its place. What is asked of an app on its
+way waits for it (`app.go`, `keys.give`; what is typed then is not the desk's, as with the empty slab); `app.close`
+or `Ctrl+W` ends it, and `view.back` takes back a jump still waiting. The first app's slab stands to the right of
 the desk (the view moves so that both are in it; `Ctrl+0` comes back there). Click a slab to give its app the keys: then every key is the app's, `Q`, `Esc`, `Tab` and `Ctrl+C`
 included. A click on the ground or the desk, or `Ctrl+Esc`, takes them back; `Tab` reaches a slab from the desk
 and `Enter` goes into it. A key goes to one place: the app that has the keys, else the focused text field, else
@@ -204,7 +208,7 @@ finds your open apps, the installed apps, the settings, and things the desk can 
 beside it to close.
 
 - **Open apps** say `Go to`: the view flies there and the app has the keys. `Shift+Enter` starts another copy.
-- **Installed apps** say `Start`: the slab is there at once, and the view moves only if you could not see it. Apps
+- **Installed apps** say `Start`: the window comes with the keys, and the view moves only if you could not see it. Apps
   that run in a terminal open in your default one (`xdg-terminal-exec`; without it, `foot`). A program that would
   open in a copy running outside says so.
 - **Settings** show their value. `Enter` turns one that is on or off, and the search stays open; `←` `→` change a
@@ -293,6 +297,7 @@ own parts, and the fading quad cut to the search's rectangle.
 | `src/history.blood`, `undo.blood` | the one history: what a step is; reading the plane into it, putting it back |
 | `src/act.blood`, `doing.blood` | the table of actions; the one function that does them |
 | `src/starts.blood`, `place.blood`, `trail.blood` | starting apps and their slabs; free space; the way back |
+| `src/coming.blood` | what is asked of an app that is not on the plane yet |
 | `src/kept.blood`, `../launch/src/keep.blood` | shells that stay: the slabs brought back; the tmux each one runs in |
 | `tools/keeper.sh`, `attach.py`, `end-shells.sh` | their window check; a terminal as over ssh; ending a check's shells |
 | `src/listing.blood`, `note.blood` | what is on the plane, as data; the words on an empty slab |

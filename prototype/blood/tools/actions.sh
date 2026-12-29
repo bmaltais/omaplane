@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The actions in the window, in a hidden sway: apps started by desktop id (made-up entries), one that never
-# shows a window and one that ends at once, closing, going to an app and back, and a window of another size
-# beside a terminal. Pictures and logs go to OUT.
+# shows a window and one that ends at once, closing, going to an app and back, a window of another size
+# beside a terminal, and what a start shows until its window comes. Pictures and logs go to OUT.
 #   tools/actions.sh [OUT]
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -17,9 +17,14 @@ if [ -z "${OMAPLANE_HEADLESS:-}" ]; then
   entry test-term Terminal 'foot -o csd.preferred=none -o pad=0x0 -W 60x20 bash --norc'
   entry test-silent Silent 'sleep 60'
   entry test-gone Gone 'true'
+  # windows that come late, later than a start waits to show its empty slab, and after a splash
+  term='foot -o csd.preferred=none -o pad=0x0 -W 60x20 bash --norc'
+  entry test-late Late "sh -c 'sleep 1.5; exec $term'"
+  entry test-slow Slow "sh -c 'sleep 4; exec $term'"
+  entry test-splash Splash "sh -c 'timeout 0.8 foot -o csd.preferred=none -W 20x5 sleep 9; sleep 0.2; exec $term'"
   start=$SECONDS
   status=0
-  timeout 100 tools/headless.sh "$here/tools/actions.sh" --in "$out" || status=$?
+  timeout 120 tools/headless.sh "$here/tools/actions.sh" --in "$out" || status=$?
   echo "actions: in $((SECONDS - start)) s, pictures in $out"
   exit "$status"
 fi
@@ -162,9 +167,10 @@ near 1 || fail "a second time does not go back: $(plane)"
 run --do 'app.start test-term' --do 'app.go slab.1' --do 'view.back'
 until_ "running" "slab.1 running"
 settle
+# the jump was still waiting for the window: taken back, the view only makes room beside the desk
 [[ "$(plane)" == *" keys= "* ]] || fail "view.back kept the keys: $(plane)"
-# the view before going: the desk with the slab that was still starting, 720 wide, beside it
-[ "$(middle)" = "1360,540" ] || fail "view.back looks at $(middle), was 1360,540"
+[ "$(middle)" != "$(($(of slab.1 1) + $(of slab.1 3) / 2)),$(($(of slab.1 2) + $(of slab.1 4) / 2 - 11))" ] ||
+  fail "view.back did not keep the view from the app: $(plane)"
 
 # another size: things stay where they are on the plane, only the view changes
 places() { plane | grep -o '| slab[^|]* size=[0-9x]*'; }
@@ -216,6 +222,52 @@ point "wheel 2"
 settle
 [ "$(view)" = "$home" ] || fail "the wheel over a dial moved the view: $(view)"
 [ "$(dials)" != "$vol" ] || fail "the wheel over a dial did not turn it: $(dials)"
+
+# A start puts nothing on the plane and moves nothing: the pointer says it, and the window comes once, where it
+# stays. From the search, which gives it the keys: what is typed meanwhile is not the desk's (Q would end it).
+# how many places slab $1 was ever said to have, and how many points the view has looked at
+places_of() { grep -o "| $1 [a-z]* at=[^ ]*" "$out/desk.log" | sed 's/.*at=//' | sort -u | wc -l; }
+looks() { grep '^plane' "$out/desk.log" | grep -o 'middle=[^ ]*' | uniq | wc -l; }
+run --app-wait 20
+until_ "up" "middle="
+settle
+point "to 300 900"
+wtype -s 300 -d 15 /
+wtype -s 600 -d 15 Late -k Return
+until_ "a start" "slab.1 starting app_id="
+wtype -s 100 -d 15 q
+grim "$out/waiting.png"
+until_ "it comes" "slab.1 running"
+settle
+grep -qx 'pointer: progress' "$out/desk.log" || fail "the pointer did not say that an app is starting"
+[ "$(grep '^pointer' "$out/desk.log" | tail -1)" != 'pointer: progress' ] || fail "the pointer still says it is starting"
+grep -q '| slab.1 starting at=' "$out/desk.log" && fail "an empty slab showed for an app that was quick"
+[ "$(places_of slab.1)" = 1 ] || fail "$(places_of slab.1) places for one window"
+[ "$(looks)" -le 2 ] || fail "the view moved $(($(looks) - 1)) times for one start"
+[[ "$(plane)" == *" keys=slab.1 "* ]] || fail "the app started from the search has no keys: $(plane)"
+
+# one that takes long gets its empty slab, whose place its window takes; a splash does not send the view back
+run --app-wait 20 --do 'app.start test-slow'
+until_ "it says it is starting" "slab.1 starting at="
+settle
+centre() { echo "$(($(of slab.1 1) + $(of slab.1 3) / 2)),$(($(of slab.1 2) + $(of slab.1 4) / 2))"; }
+was=$(centre)
+grim "$out/slow.png"
+until_ "it comes" "slab.1 running"
+settle
+[ "$(centre)" = "$was" ] || fail "the window did not take the empty slab's place: $(centre), was $was"
+[ "$(looks)" -le 2 ] || fail "the view moved $(($(looks) - 1)) times for a slow start"
+run --app-wait 20 --do 'app.start test-splash' --do 'app.start test-silent' --do 'app.maximize slab.2' --do 'app.go slab.2' --do 'app.close slab.2'
+until_ "the window after the splash" "slab.3 running"
+settle
+[ "$(looks)" -le 2 ] || fail "the splash sent the view to and fro: $(grep '^plane' "$out/desk.log" | grep -o 'middle=[^ ]*' | uniq | tr '\n' ' ')"
+grep -q 'app.maximize slab.2: Silent shows no window yet' "$out/desk.log" || fail "a window not there yet was filled"
+grep -q '| slab.1 running' "$out/desk.log" || fail "there was no splash"
+if [[ "$(plane)" == *slab.2* ]] || pgrep -P "$desk" sleep >/dev/null; then fail "closing an app on its way did not end it: $(plane)"; fi
+# nothing is held for one that is gone
+wtype -s 150 n
+settle
+[[ "$(state)" == *" night true "* ]] || fail "the keys are still held for a closed app: $(state)"
 
 grep 'VUID-\|SYNC-\|Validation \(Error\|Warning\)' "$out/desk.log" && fail "validation messages"
 stop

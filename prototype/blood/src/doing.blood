@@ -8,7 +8,7 @@ const FLIGHT: f32 = 0.45
 /// Round a slab that has to be zoomed out to fit, px.
 const MARGIN: f32 = 16.0
 
-/// What the view is still waiting to look at properly: an app whose window has not come has no size yet.
+/// What the view is still waiting to look at properly: an empty slab's window has a size of its own to come.
 @derive(Copy, Eq)
 pub enum Aim {
     Nothing
@@ -72,31 +72,39 @@ fn Page.fly(mut p: Page, to: desk.geom.View, aim: Aim) {
     p.aimed = p.v.camera.to
 }
 
-/// Slabs have come or changed size. Looks again at what the view went to before its size was known, unless the
-/// view has been moved since.
+/// Slabs have come or changed size. An empty slab the view went to has its window now: the view moves once more
+/// only if not all of it shows, and not if it has been moved since.
 fn Page.aim_again(mut p: Page) {
     if p.aim == .Nothing { return }
-    if !same_view(p.v.camera.to, p.aimed) {
+    let aim = p.aim
+    let at: Option<u64> = match aim {
+        .Home => if p.plane.slabs.is_empty() { .None } else { .Some(0u64) }
+        .App(id) => p.plane.slab_index(id)
+        .Nothing => .None
+    }
+    if !same_view(p.v.camera.to, p.aimed) || at.is_none() {
         p.aim = .Nothing
         return
     }
-    match p.aim {
-        .Home => {
-            let to = p.home()
-            if !same_view(to, p.aimed) { p.fly(to, .Home) }
-            if p.plane.slabs.len() == 0 || p.plane.slabs[0].win != 0 { p.aim = .Nothing }
-        }
-        .App(id) => {
-            if p.plane.slab_index(id) is .Some(i) {
-                let to = p.view_on(i)
-                if !same_view(to, p.aimed) { p.fly(to, .App(id)) }
-                if p.plane.slabs[i].win != 0 { p.aim = .Nothing }
-            } else {
-                p.aim = .Nothing
-            }
-        }
-        .Nothing => {}
+    let .Some(i) = at else { return }
+    if p.plane.slabs[i].win == 0 { return }
+    p.aim = .Nothing
+    if !p.in_view(i) { p.go(if aim == .Home { p.home() } else { p.view_on(i) }, FLIGHT) }
+}
+
+/// Whether slab `i` is wholly seen, bar and rim, as the view is going to be.
+fn Page.in_view(p: Page, i: u64) -> bool {
+    if p.v.board { return false }
+    let s = p.plane.slabs[i]
+    let o = outline(s.x, s.y, s.w, s.h)
+    let w = p.v.w.to_f32()
+    let h = p.v.h.to_f32()
+    for corner in [(o.x, o.y), (o.x + o.w, o.y), (o.x, o.y + o.h), (o.x + o.w, o.y + o.h)] {
+        let at = desk.geom.project([corner.0, corner.1, 0.0], w, h, p.v.camera.to)
+        // a large one's edges are the window's own
+        if at.0 < -0.5 || at.0 > w + 0.5 || at.1 < -0.5 || at.1 > h + 0.5 { return false }
     }
+    true
 }
 
 /// The first slab: look at it and the desk together, unless the view was moved already.
@@ -173,15 +181,19 @@ fn named(id: u32) -> desk.act.Answer {
 fn Page.act(mut p: Page, asked: desk.act.Call) -> desk.act.Answer needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
     let checked = desk.act.check(p.actions, asked)
     match move checked {
-        .Ok(got) => p.recorded(got.0, got.1)
+        .Ok(got) => {
+            if got.0 == .AppMove { p.bring_meant(got.1) }
+            p.recorded(got.0, got.1)
+        }
         .Err(why) => desk.act.no(why)
     }
 }
 
 /// A checked call.
 fn Page.perform(mut p: Page, verb: desk.act.Verb, c: desk.act.Call) -> desk.act.Answer needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
-    // an app that is a thing (things.blood)
+    // an app that is a thing (things.blood), or not on the plane yet (coming.blood)
     if p.for_thing(verb, c) is .Some(answer) { return answer }
+    if p.for_coming(verb, c) is .Some(answer) { return answer }
     match verb {
         .AppStart => p.start_app(c.text("what") ?? "")
         .AppGo | .KeysGive => {
@@ -405,14 +417,10 @@ fn Page.maximize_app(mut p: Page, i: u64, on: Option<bool>) -> desk.act.Answer n
     named(id)
 }
 
-fn Page.start_app(mut p: Page, what: str) -> desk.act.Answer needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix } {
-    // a new app is not to open unseen under the large one
-    let _ = p.restore_large(true)
-    let answer = p.plane.launch_app(what, p.middle(), p.footprint(), p.aspect())
-    if answer.done {
-        p.slabs_moved()
-        p.frame_first()
-    }
+fn Page.start_app(mut p: Page, what: str) -> desk.act.Answer needs { std.sys.Fs, std.os.Libc, launch.Posix } {
+    // nothing changes on the plane until its window comes (`sync_apps`, `tick_apps`); the pointer and the list do
+    let answer = p.plane.launch_app(what, p.middle())
+    if answer.done { p.ink_old = true }
     answer
 }
 
@@ -457,6 +465,11 @@ fn Page.view_of(p: Page, stop: desk.trail.Stop) -> desk.geom.View {
 /// The view before the last jump, and who had the keys then. It is a move like any other, so `undo` takes it
 /// back.
 fn Page.go_back(mut p: Page) -> desk.act.Answer needs { host.wire.Wire, host.wire.Server } {
+    // a jump still waiting for its app is the last one: it is not made
+    if p.wanted is .Some(_) {
+        p.wanted = .None
+        return desk.act.done()
+    }
     let here = p.here()
     let stop = here
     loop {
@@ -481,7 +494,7 @@ fn Page.close_app(mut p: Page, i: u64) -> desk.act.Answer needs { host.wire.Wire
         answer.note = "asked to close"
     } else {
         if p.v.hands.keys == id { p.take_keys() }
-        p.plane.drop_blank(i)
+        p.plane.drop_blank(id)
         p.slabs_moved()
         p.settle_hands()
         p.settle_large()
