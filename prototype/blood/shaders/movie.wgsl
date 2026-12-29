@@ -7,8 +7,8 @@
 // while the map itself is drawn: no bounce and no lamp goes into it
 var<private> mapping: bool = false;
 
-const WAYS = 8;
-const LOOKS = 10;
+const WAYS = 6;
+const LOOKS = 6;
 const LIGHT = 0.6;
 const COLOUR = 3.0;
 // The spill, which is a choice and not physics: the desk's marks and pictures lie flat, so that hardly any of
@@ -70,7 +70,7 @@ fn movie_over(c: vec3f, albedo: vec3f, s: u32, p: vec3f, n_in: vec3f) -> vec3f {
                     share += w;
                     cur = el;
                 }
-                r *= 1.55;
+                r *= 2.05;
             }
         }
         bounce *= 2.0 / f32(WAYS);
@@ -102,6 +102,9 @@ fn movie_over(c: vec3f, albedo: vec3f, s: u32, p: vec3f, n_in: vec3f) -> vec3f {
         r_s *= 2.2;
         w_s *= 0.72;
     }
+    // a face with a strong colour of its own takes none: a coloured mat would light itself
+    let own = unsrgb(albedo);
+    spill *= 1.0 - smoothstep(0.15, 0.4, 1.0 - min(own.r, min(own.g, own.b)) / max(max(own.r, max(own.g, own.b)), 0.02)) * select(1.0, 0.0, night);
     change += spill * movie.k.y * (unsrgb(albedo) + select(0.0, 0.09, night));
     // light added never takes a face past white
     var out = max(c + select(change, change * saturate(1.15 - c), change > vec3f(0.0)), c * 0.45);

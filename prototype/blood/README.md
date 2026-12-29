@@ -105,21 +105,19 @@ sideways. It follows the reference's "Full" (issue 8) without its noise and blur
 flat, so that this alone would hardly show. They are therefore taken to glow, which is a choice and not physics: by
 day a strong colour tints the faces round it, at night it lights them.
 
-The plane in view is kept as a map seen from above (colour and height, 2560 by 1728, `movie.blood`), drawn again only
+The plane in view is kept as a map seen from above (colour and height, 1792 by 1216, `movie.blood`), drawn again only
 when something but the camera changed or the view leaves it, and each lit pixel looks round in it
 (`shaders/movie.wgsl`). Lamps work with it. Everyday draws nothing of it and keeps no memory for it; Movie takes about
-65 MB of the card. The map holds one height a place: under a floating window nothing bounces, and a floating or
+32 MB of the card. The map holds one height a place: under a floating window nothing bounces, and a floating or
 slanted window counts as standing on the ground.
 
-On an RTX 3090 at 1920x1080, shared with other programs (card time a picture, median / 95th; `--times`):
+On an RTX 3090 at 1920x1080, shared with other programs, two videos playing and the camera moving (card time a
+picture, median / 95th; `--times`):
 
 | | Everyday | Movie |
 |---|---|---|
-| standing, a thing turning | 0.8 / 0.9 ms | 1.7 / 2.1 ms |
-| camera moving | 1.4 / 1.9 ms | 1.8 / 2.5 ms |
-| camera moving, at night | | 2.3 / 3.4 ms |
-| a 720p video playing | 0.5 / 0.5 ms | 4.6 / 5.1 ms |
-| video and camera moving | 1.6 / 2.3 ms | 4.1 / 5.3 ms |
+| the desk by day | 2.1 / 2.5 ms | 3.6 / 4.7 ms |
+| close to the console, at night | 2.5 / 4.0 ms | 5.5 / 6.8 ms |
 
 ## A full graphics card
 
