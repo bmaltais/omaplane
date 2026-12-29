@@ -31,7 +31,7 @@ struct Pass { under: u32, over: u32 }
 
 /// Those that change places through each other: one lies on another and is to be under it. One that only comes
 /// onto another this moment is not among them: that one is under it at once. `on_way`: those not there yet.
-fn passing(all: [Object], on_way: Vec<Pass>, want: [f32], floor: f32) -> Vec<Pass> {
+fn passing(all: [Object], studs: [Stud], on_way: Vec<Pass>, want: [Level], floor: f32) -> Vec<Pass> {
     let out: Vec<Pass> = []
     // as they were drawn last, before the hand moved on
     let before: Vec<Object> = []
@@ -45,39 +45,50 @@ fn passing(all: [Object], on_way: Vec<Pass>, want: [f32], floor: f32) -> Vec<Pas
         for j in 0..before.len() {
             let a = before[i]
             let b = before[j]
-            if i == j || want[j] >= want[i] { continue }
+            if i == j || want[j].z >= want[i].z { continue }
             let pair = Pass { under: a.id, over: b.id }
-            let f = onto(b, a, a.z, floor, false)
+            let f = onto(b, a, studs, a.z, a.tip, floor, [])
             if (f.share > 0.0 && b.z - b.sunk >= f.up - 0.01) || on_way.contains(pair) { out.push(pair) }
         }
     }
     out
 }
 
-/// Moves the heights on by `dt` seconds, `held` being what a hand holds (0: nothing), `moved` that and all else
-/// that moves now (`levels`), and `floor` the ground. A height is what the places need (`levels`) and follows them
-/// at once; only after something else changed does it ease there, and never below what is under it at that
-/// moment. Where two trade places they step aside; with reduced motion all is there at once. The first says that
-/// something which is solid on a slab moved, the second a stander.
-fn Plane.level(mut pl: Plane, dt: f32, held: u32, moved: Vec<u32>, reduced: bool, floor: f32) -> (bool, bool) {
+/// Seconds in which a held one's tip goes most of the way to what its place asks: single dials do not make it
+/// rattle.
+const FOLLOW: f32 = 0.07
+
+/// Moves the poses on by `dt` seconds, `held` being what a hand holds (0: nothing) and `moved` that and all else
+/// that moves now (`levels`). A height is what the places need and follows them at once; only after something else
+/// changed does it ease there, and never below what is under it at that moment. A tip follows softly while a hand
+/// moves, the height being what that tip needs. Where two trade places they step aside; with reduced motion all is
+/// there at once. The first says that something which is solid on a slab moved, the second a stander.
+fn Plane.level(mut pl: Plane, dt: f32, held: u32, moved: Vec<u32>, reduced: bool) -> (bool, bool) {
+    let floor = pl.floor
     let filled: u32 = if pl.large is .Some(l) { l.id } else { 0 }
     let but: u32 = if pl.lifted() is .Some(i) { pl.slabs[i].id } else { 0 }
-    let want = levels(pl.objects, held, moved, pl.using, filled, floor)
+    let want = levels(pl.objects, pl.studs, held, moved, pl.using, filled, floor, pl.slant)
     let stamp = pl.stamps(held, moved, but)
     let other = false
-    for i in 0..want.len() { if std.f32.abs(want[i] - pl.objects[i].to_z) > 0.01 { other = true } }
+    for i in 0..want.len() { if std.f32.abs(want[i].z - pl.objects[i].to_z) > 0.01 || std.f32.abs(want[i].tip - pl.objects[i].to_tip) > 0.0001 { other = true } }
     if stamp != pl.stamp && other {
-        let swaps = if reduced { Trade {} } else { trade(pl.objects, want, held) }
+        let heights: Vec<f32> = []
+        for l in want { heights.push(l.z) }
+        let swaps = if reduced { Trade {} } else { trade(pl.objects, heights, held) }
         pl.turn = 0.0
         pl.span = if reduced { 0.0 } else if swaps.movers.is_empty() { LAND } else { TRADE }
         for i in 0..want.len() {
             pl.objects[i].from_z = pl.objects[i].z
+            pl.objects[i].from_tip = pl.objects[i].tip
             pl.objects[i].trade = if swaps.movers.contains(i) { .Some(swaps.away) } else if swaps.rest.contains(i) { .Some([0.0, 0.0]) } else { .None }
         }
-        pl.passing = if reduced { [] } else { passing(pl.objects, pl.passing, want, floor) }
+        pl.passing = if reduced { [] } else { passing(pl.objects, pl.studs, pl.passing, want, floor) }
     }
     pl.stamp = stamp
-    for i in 0..want.len() { pl.objects[i].to_z = want[i] }
+    for i in 0..want.len() {
+        pl.objects[i].to_z = want[i].z
+        pl.objects[i].to_tip = want[i].tip
+    }
 
     // how far the way there is, and where those that step aside are
     if pl.span > 0.0 { pl.turn = std.f32.min(pl.turn + dt / pl.span, 1.0) }
@@ -88,6 +99,7 @@ fn Plane.level(mut pl: Plane, dt: f32, held: u32, moved: Vec<u32>, reduced: bool
     }
     let level = if done { 1.0 } else { desk.place.ease(std.f32.min(pl.turn * pl.span / LAND, 1.0)) }
     let swap = desk.place.swap_at(pl.turn)
+    let follow = if reduced { 1.0 } else { 1.0 - std.f32.exp(-dt / FOLLOW) }
     let solid = false
     let stood = false
     for i in 0..pl.objects.len() {
@@ -102,7 +114,11 @@ fn Plane.level(mut pl: Plane, dt: f32, held: u32, moved: Vec<u32>, reduced: bool
     // from the bottom up, each over what is under it as that is now
     let r = ranks(pl.objects, held, moved, pl.using, filled)
     let now: Vec<f32> = []
-    for o in pl.objects { now.push(o.z) }
+    let tips: Vec<f32> = []
+    for o in pl.objects {
+        now.push(o.z)
+        tips.push(o.tip)
+    }
     for k in 0..r.order.len() {
         let i = r.order[k]
         let o = pl.objects[i]
@@ -110,16 +126,26 @@ fn Plane.level(mut pl: Plane, dt: f32, held: u32, moved: Vec<u32>, reduced: bool
         // one it was under as the change began is passed by, not climbed onto, while that is still above
         let under = under_of(r, k)
         under.retain { j => !pl.passing.contains(Pass { under: o.id, over: pl.objects[j].id }) || now[j] <= o.z }
-        let f = if r.of[i] == 0 { Footing {} } else { footing(pl.objects, o, under, now, floor, moved, but) }
+        let tip = if moved.contains(o.id) && done {
+            let soft = o.tip + (want[i].tip - o.tip) * follow
+            if std.f32.abs(soft - want[i].tip) < 0.002 { want[i].tip } else { soft }
+        } else if done {
+            want[i].tip
+        } else {
+            o.from_tip + (want[i].tip - o.from_tip) * rise
+        }
+        let f = if r.of[i] == 0 { Footing {} } else { footing(pl.objects, pl.studs, o, under, now, tips, floor, moved, but, .Some(tip)) }
         let need = f.up + o.sunk * f.share
-        // a stander follows what carries it as that is now
-        let to = if o.stands { f.up } else { want[i] }
+        // a stander follows what carries it as that is now; another is as far over what it rests on as it is to be
+        let to = if o.stands { f.up } else if r.of[i] == 0 { want[i].z } else { f.up + want[i].over }
         let eased = if done { to } else { o.from_z + (to - o.from_z) * rise }
         now[i] = std.f32.max(need, eased)
-        if now[i] != o.z {
+        tips[i] = tip
+        if now[i] != o.z || tip != o.tip {
             if o.stands { stood = true } else { solid = true }
         }
         pl.objects[i].z = now[i]
+        pl.objects[i].tip = tip
         pl.objects[i].was = [o.at[0] + o.off[0], o.at[1] + o.off[1]]
     }
     (solid, stood)
@@ -144,8 +170,18 @@ fn Page.float_step(mut p: Page, dt: f32) {
     desk_is.stud = p.scene.juts[0]
     desk_is.sunk = p.scene.juts[1]
     p.plane.put(desk_is)
+    p.plane.studs.clear()
+    let off: [f32; 2] = [p.scene.stand.x - desk_is.at[0], p.scene.stand.y - desk_is.at[1]]
+    for stud in p.scene.studs {
+        let piece = stud.piece
+        piece.rect.x += off[0]
+        piece.rect.y += off[1]
+        p.plane.studs.push(Stud { piece, ..stud })
+    }
     p.plane.stud_bars(desk.scene.key_rise(p.look))
-    let (solid, stood) = p.plane.level(dt, held, moved, p.anim.reduced, p.scene.canvas.z)
+    p.plane.floor = p.scene.canvas.z
+    p.plane.slant = p.settings.habit.rest < 0.5
+    let (solid, stood) = p.plane.level(dt, held, moved, p.anim.reduced)
     if solid || stood { p.things_old = true }
     if !solid { return }
     p.v.parts_old = true
@@ -159,11 +195,11 @@ fn Page.float_step(mut p: Page, dt: f32) {
 fn Page.on_slab(p: Page, i: u64, x: f32, y: f32) -> (f32, f32) {
     if p.plane.lifted() == .Some(i) { return p.on_flight(x, y) }
     let o = p.plane.object(p.plane.slabs[i].id)
-    let at = p.on_level(x, y, o.to_z) ?? (0.0, 0.0)
+    let at = p.on_pose(x, y, o.aim(p.plane.floor)) ?? (0.0, 0.0)
     // its picture may be shown at its own size (sharp.blood): the point of the window under that
     let w = p.v.w.to_f32()
     let h = p.v.h.to_f32()
-    let fit = p.plane.fit(i, desk.geom.raised(desk.geom.view(w, h, p.v.camera.at), o.to_z), w)
+    let fit = p.plane.fit(i, desk.geom.sheet_matrix(desk.geom.view(w, h, p.v.camera.at), o.aim(p.plane.floor)), w)
     let s = p.plane.slabs[i]
     (grown(o.at[0] + 0.5 * s.w.to_f32(), 1.0 / fit, at.0), grown(o.at[1] + 0.5 * s.h.to_f32(), 1.0 / fit, at.1))
 }

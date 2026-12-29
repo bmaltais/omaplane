@@ -4,6 +4,12 @@ namespace desk.app
 /// The ray through the pixel `x y`, the view straight down.
 fn sight(x: f32, y: f32) -> Sight { Sight { x, y, w: 1920.0, h: 1080.0, m: desk.geom.view(1920.0, 1080.0, desk.geom.HOME) } }
 
+/// How high the surface of a part is as it lies, at `y`, at its nearest point when `y` is beyond it.
+fn surface_of(piece: Piece, at: [f32; 2], y: f32) -> f32 {
+    if piece.ramp <= 0.0 { return piece.top }
+    piece.top + std.f32.clamp((at[1] + piece.rect.y + piece.ramp - y) / piece.ramp, 0.0, 1.0) * piece.rise
+}
+
 /// How high over the ground the top of `o` is at the point `at` of the plane.
 fn height_at(o: Object, at: [f32; 2]) -> f32 {
     let top: f32 = -std.f32.MAX
@@ -14,7 +20,7 @@ fn height_at(o: Object, at: [f32; 2]) -> f32 {
 test "the ray answers the topmost of what lies and floats" {
     verify.property(seed: 16, trials: 400) { mut t =>
         let all = mixed(mut t)
-        let z = levels(all, 0, [], 0, 0, GROUND)
+        let z = heights_of(all, 0, [], GROUND)
         for i in 0..all.len() {
             all[i].z = z[i]
             all[i].to_z = z[i]
@@ -23,11 +29,11 @@ test "the ray answers the topmost of what lies and floats" {
         if all.is_empty() { return true }
         let near = all[t.pick(all.len())]
         let s = sight(near.at[0] + t.pick(400).to_f32() - 100.0, near.at[1] + t.pick(400).to_f32() - 250.0)
-        let met = top_met(all, [], 0, s)
+        let met = top_met(all, [], 0, GROUND, s)
         let good = true
         for o in all {
             let alone: Vec<Object> = [o]
-            if top_met(alone, [], 0, s) is .Some(q) {
+            if top_met(alone, [], 0, GROUND, s) is .Some(q) {
                 let .Some(first) = met else { return false }
                 if height_at(o, q.at) > height_at(object_of(all, first.id), first.at) + 0.05 { good = false }
             }
@@ -42,7 +48,7 @@ fn settled(all: [Object]) -> Vec<Object> {
     for b in all {
         let o = b
         if o.stands {
-            o.z = standing(all, 0, o, GROUND, false).up
+            o.z = standing(all, [], 0, o, GROUND, false).up
         }
         out.push(o)
     }
@@ -52,7 +58,7 @@ fn settled(all: [Object]) -> Vec<Object> {
 fn face_at(all: [Object], ringed: Vec<u32>, x: f32, y: f32, z: f32) -> (u32, Face) {
     let on = desk.geom.project([x, y, z], 1920.0, 1080.0, desk.geom.HOME)
     let now = settled(all)
-    if met_first(now, [], 0, ringed, GROUND, sight(on.0, on.1)) is .Some(m) { (m.id, m.face) } else { (0u32, .Beside) }
+    if met_first(now, [], [], 0, ringed, GROUND, sight(on.0, on.1)) is .Some(m) { (m.id, m.face) } else { (0u32, .Beside) }
 }
 
 test "a stander is met at its ball, its ring and beside it, and not through what floats higher" {
@@ -86,10 +92,10 @@ test "a stander is met at its ball, its ring and beside it, and not through what
 test "a menu lies a hair over its object and reaches beyond it" {
     let all: Vec<Object> = [of_kind(0, 1, 100.0, 100.0), of_kind(0, 2, 600.0, 100.0)]
     let menus: Vec<(u32, desk.geom.Rect)> = [(1u32, desk.geom.rect(500.0, 150.0, 200.0, 100.0))]
-    let .Some(m) = top_met(all, menus, 0, sight(650.0, 200.0)) else { assert false }
+    let .Some(m) = top_met(all, menus, 0, GROUND, sight(650.0, 200.0)) else { assert false }
     assert m.id == 1 && m.face == .Over
     // the one off the plane is not met
-    assert top_met(all, [], 2, sight(900.0, 200.0)).is_none()
+    assert top_met(all, [], 2, GROUND, sight(900.0, 200.0)).is_none()
 }
 
 /// Where the pixel `x y` is a picture of the point `p`, as `m` draws it, and the ray finds it there.
@@ -112,39 +118,44 @@ test "any point of any object, at any view and height, is drawn, picked and lit 
         cube.hover = 38.0
         let all = settled([window, cube])
         cube = all[1]
-        let good = standing(all, 0, cube, GROUND, false).on == 1
+        let good = standing(all, [], 0, cube, GROUND, false).on == 1
 
         // a point of the window's top: its sheet draws it, the ray meets it there, and it is lit there
         let piece = window.solid[0]
         let at: [f32; 2] = [window.at[0] + 4.0 + t.pick(200).to_f32(), window.at[1] + 4.0 + t.pick(150).to_f32()]
-        let sheet = desk.geom.at_height(window.z)
+        // tipped or not, as it rests on something
+        window.tip = (t.pick(101).to_f32() - 50.0) * 0.01
+        window.to_tip = window.tip
+        let sheet = window.pose(GROUND)
         let seen = drawn(desk.geom.sheet_matrix(m, sheet), [at[0], at[1], piece.top])
         // light and shadow are worked out at the point of the world (shaders/common.wgsl `occlude`)
         let world = sheet.world([at[0], at[1], piece.top])
         if !same(seen, desk.geom.project(world, 1920.0, 1080.0, v)) { good = false }
-        let .Some(top) = top_met([window], [], 0, Sight { x: seen.0, y: seen.1, w: 1920.0, h: 1080.0, m }) else { return false }
+        let .Some(top) = top_met([window], [], 0, GROUND, Sight { x: seen.0, y: seen.1, w: 1920.0, h: 1080.0, m }) else { return false }
         if std.f32.hypot(top.at[0] - at[0], top.at[1] - at[1]) > 0.05 { good = false }
         // its picture lies on that top: the point of an app's window under the pixel is the one drawn there
-        let shown = drawn(desk.geom.raised(m, window.z), [at[0], at[1], 0.0])
-        let .Some(under) = desk.geom.meet(desk.geom.level(), window.z, shown.0, shown.1, 1920.0, 1080.0, v) else { return false }
+        let shown = drawn(desk.geom.sheet_matrix(m, sheet), [at[0], at[1], 0.0])
+        let .Some(under) = desk.geom.meet_matrix(desk.geom.sheet_matrix(m, window.aim(GROUND)), 0.0, shown.0, shown.1, 1920.0, 1080.0) else { return false }
         if std.f32.hypot(under.1 - at[0], under.2 - at[1]) > 0.05 { good = false }
+        window.tip = 0.0
+        window.to_tip = 0.0
 
         // a stander's body, and the far side of its ring where the body does not stand before it
         let foot = GROUND + cube.z
         let s = Sight { x: 0.0, y: 0.0, w: 1920.0, h: 1080.0, m }
         let middle: [f32; 3] = [cube.at[0], cube.at[1], foot + cube.hover + cube.half]
         let body = desk.geom.project(middle, 1920.0, 1080.0, v)
-        let .Some(met) = met_first(all, [], 0, [2u32], GROUND, Sight { x: body.0, y: body.1, ..s }) else { return false }
+        let .Some(met) = met_first(all, [], [], 0, [2u32], GROUND, Sight { x: body.0, y: body.1, ..s }) else { return false }
         if met.id != 2 || met.face != .Ball { good = false }
         let ring: [f32; 2] = [cube.at[0], cube.at[1] + RING * cube.half]
         let rim = desk.geom.project([ring[0], ring[1], foot], 1920.0, 1080.0, v)
-        let found = met_first(all, [], 0, [2u32], GROUND, Sight { x: rim.0, y: rim.1, ..s })
+        let found = met_first(all, [], [], 0, [2u32], GROUND, Sight { x: rim.0, y: rim.1, ..s })
         if found is .Some(r) && r.face == .Ring { if r.id != 2 { good = false } } else if found is .Some(r) && r.face == .Ball {} else if window.outline().has(ring[0], ring[1]) { good = false }
 
         // taken hold of by its body and not moved, it stays
         let press = Sight { x: body.0, y: body.1, ..s }
         let .Some(q) = desk.geom.meet(desk.geom.level(), middle[2], body.0, body.1, 1920.0, 1080.0, v) else { return false }
-        let .Some(to) = press.held(all, 0, cube, [q.1 - cube.at[0], q.2 - cube.at[1]], 0.0, GROUND) else { return false }
+        let .Some(to) = press.held(all, [], 0, cube, [q.1 - cube.at[0], q.2 - cube.at[1]], 0.0, GROUND) else { return false }
         if std.f32.hypot(to[0] - cube.at[0], to[1] - cube.at[1]) > 0.5 { good = false }
         good
     }
