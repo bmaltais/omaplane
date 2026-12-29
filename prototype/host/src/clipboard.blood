@@ -1,0 +1,242 @@
+/// Copy and paste. A selection is an offer: the types its bytes can be had in, and who gives them when asked, an
+/// app's source or the drawer's (the outer desktop's; later another computer's). The host never holds the bytes:
+/// the end of the reader's pipe is handed to whoever has them, so a source that never answers, or a reader that
+/// never reads, costs only itself. `wl_data_device` is the clipboard's face of it (board 0),
+/// `zwp_primary_selection` the primary selection's (board 1).
+namespace host.core
+
+/// The most types one offer has and the longest of them, so that an app cannot make the others hold much; and
+/// how far the drawer can be behind.
+const MAX_TYPES: u64 = 128
+const MAX_TYPE: u64 = 255
+const MAX_UNTAKEN: u64 = 64
+
+pub struct Selection {
+    types: Vec<str> = []
+    /// The app's source that gives the bytes; 0 for the drawer's, or for none.
+    source: u64 = 0
+    /// The serial it was set with: an older one cannot replace it.
+    serial: u32 = 0
+    /// Counts the changes, so that the offer of an earlier one gives nothing.
+    turn: u64 = 0
+}
+
+/// An app's source and the types it has named so far.
+pub struct DataSource { id: u64, types: Vec<str> = [] }
+
+pub struct Clips {
+    boards: Vec<Selection> = [Selection {}, Selection {}]
+    sources: Vec<DataSource> = []
+    /// The last serial each app was given.
+    given: Vec<(u64, u32)> = []
+    /// What the drawer is to hear.
+    news: Vec<host.api.Clip> = []
+}
+
+fn source_kind(board: u64) -> u32 { if board == 0 { host.wire.DATA_SOURCE } else { host.wire.PRIMARY_SOURCE } }
+fn device_kind(board: u64) -> u32 { if board == 0 { host.wire.DATA_DEVICE } else { host.wire.PRIMARY_DEVICE } }
+
+/// A serial for an event to the app of `surface`, remembered: a copy has to name one its app was given.
+fn Host.serial_for(mut h: Host, surface: u64) -> u32 {
+    let serial = h.stamp()
+    let client = h.client_of(surface)
+    for k in 0..h.clips.given.len() {
+        if h.clips.given[k].0 == client {
+            h.clips.given[k].1 = serial
+            return serial
+        }
+    }
+    // those of apps long gone
+    if h.clips.given.len() >= 256 { h.clips.given.clear() }
+    h.clips.given.push((client, serial))
+    serial
+}
+
+fn Host.given_to(h: Host, client: u64) -> u32 {
+    for g in h.clips.given { if g.0 == client { return g.1 } }
+    0u32
+}
+
+fn Host.clip_request(mut h: Host, kind: u32, r: host.api.Request) needs { host.wire.Wire } {
+    let .Some(i) = h.object_index(r.id) else { return }
+    let client = h.objects[i].client
+    let target = h.objects[i].target
+    let op = r.opcode
+    let board: u64 = if kind == host.wire.DATA_MANAGER || kind == host.wire.DATA_SOURCE || kind == host.wire.DATA_DEVICE || kind == host.wire.DATA_OFFER { 0u64 } else { 1u64 }
+    if kind == host.wire.DATA_MANAGER || kind == host.wire.PRIMARY_MANAGER {
+        if op == 0 {
+            let id = h.create(r.id, source_kind(board), r.uint(0), 0)
+            if id != 0 { h.clips.sources.push(DataSource { id }) }
+        } else if op == 1 {
+            let id = h.create(r.id, device_kind(board), r.uint(0), 0)
+            if id != 0 && client == h.client_of(h.keyboard_on) { h.offer_to(id, board) }
+        } else {
+            h.destroy(r.id)
+        }
+    } else if kind == host.wire.DATA_SOURCE || kind == host.wire.PRIMARY_SOURCE {
+        if op == 0 {
+            let t = r.text(0)
+            for k in 0..h.clips.sources.len() {
+                if h.clips.sources[k].id == r.id && usable(t) && h.clips.sources[k].types.len() < MAX_TYPES {
+                    h.clips.sources[k].types.push(t.clone())
+                }
+            }
+        } else if op == 1 {
+            h.destroy(r.id)
+        }
+        // what else a source says is about dragging
+    } else if kind == host.wire.DATA_DEVICE && op == 0 {
+        // start_drag: nothing is dragged yet, and the app has to hear that its drag is over
+        if h.named(client, r.object(0), host.wire.DATA_SOURCE) is .Some(s) { h.send(h.objects[s].id, 2u32, []) }
+    } else if (kind == host.wire.DATA_DEVICE && op == 1) || (kind == host.wire.PRIMARY_DEVICE && op == 0) {
+        h.set_selection(client, board, r.object(0), r.uint(1))
+    } else if kind == host.wire.DATA_DEVICE || kind == host.wire.PRIMARY_DEVICE {
+        h.destroy(r.id)
+    } else if (kind == host.wire.DATA_OFFER && op == 1) || (kind == host.wire.PRIMARY_OFFER && op == 0) {
+        // receive(mime_type, fd); the descriptor is closed when this request is done with
+        if r.args.len() > 1 && r.args[1] is .File(fd) { h.receive(board, target >> 1u64, r.text(0), fd) }
+    } else if (kind == host.wire.DATA_OFFER && op == 2) || (kind == host.wire.PRIMARY_OFFER && op == 1) {
+        h.destroy(r.id)
+    }
+}
+
+fn usable(t: str) -> bool { !t.is_empty() && t.len() <= MAX_TYPE }
+
+/// An app copies: `wl` is its number for the source (0: it empties the selection).
+fn Host.set_selection(mut h: Host, client: u64, board: u64, wl: u64, serial: u32) needs { host.wire.Wire } {
+    let source: u64 = 0
+    if wl != 0 {
+        let .Some(s) = h.named(client, wl, source_kind(board)) else { return }
+        source = h.objects[s].id
+    }
+    // a serial the app was never given, or one from before what is selected now
+    if serial == 0 || serial > h.given_to(client) || serial < h.clips.boards[board].serial {
+        if source != h.clips.boards[board].source { h.cancel(source) }
+        return
+    }
+    let types: Vec<str> = []
+    for s in h.clips.sources { if s.id == source { types = s.types.clone() } }
+    h.clip_news_of(.Offer { board: board.to_u32(), types: types.clone() })
+    h.select(board, move types, source, serial)
+}
+
+/// Tells a source that its selection, or its drag, is over (`cancelled`).
+fn Host.cancel(mut h: Host, source: u64) needs { host.wire.Wire } {
+    let .Some(i) = h.object_index(source) else { return }
+    h.send(source, if h.objects[i].kind == host.wire.DATA_SOURCE { 2u32 } else { 1u32 }, [])
+}
+
+/// Makes this the selection of `board` and tells the app with the keys.
+fn Host.select(mut h: Host, board: u64, move types: Vec<str>, source: u64, serial: u32) needs { host.wire.Wire } {
+    let old = h.clips.boards[board].source
+    if old != source { h.cancel(old) }
+    let turn = h.clips.boards[board].turn + 1
+    let kept = if source == 0 && types.is_empty() { h.clips.boards[board].serial } else { serial }
+    h.clips.boards[board] = Selection { types, source, serial: kept, turn }
+    let client = h.client_of(h.keyboard_on)
+    if client == 0 { return }
+    for d in h.devices(h.keyboard_on, device_kind(board)) { h.offer_to(d, board) }
+}
+
+/// Both selections to every device of the app that has the keys.
+fn Host.offer_focused(mut h: Host) needs { host.wire.Wire } {
+    for board in 0..2u64 {
+        for d in h.devices(h.keyboard_on, device_kind(board)) { h.offer_to(d, board) }
+    }
+}
+
+/// `data_offer`, its types and `selection` to one device. An app gets offers only while it has the keys, which
+/// is when this is called.
+fn Host.offer_to(mut h: Host, device: u64, board: u64) needs { host.wire.Wire } {
+    // an app that has just gone is still listed here while its objects are forgotten one by one: it is gone
+    if h.res_of(device) == 0 { return }
+    let selection: u32 = if board == 0 { 5u32 } else { 1u32 }
+    if h.clips.boards[board].types.is_empty() {
+        h.send(device, selection, [.Object(0u64)])
+        return
+    }
+    let .Some(i) = h.object_index(device) else { return }
+    // the app is to destroy the offers; one that never does is offered no more rather than ended
+    let client = h.objects[i].client
+    let held: u64 = 0u64
+    for o in h.objects { if o.client == client { held += 1 } }
+    if held >= MAX_OBJECTS / 2 { return }
+    let kind = if board == 0 { host.wire.DATA_OFFER } else { host.wire.PRIMARY_OFFER }
+    let offer = h.create(device, kind, 0u32, (h.clips.boards[board].turn << 1u64) | board)
+    if offer == 0 { return }
+    let res = h.res_of(offer)
+    h.send(device, 0u32, [.Object(res)])
+    let types = h.clips.boards[board].types.clone()
+    for t in types { h.send(offer, 0u32, [.Text(t.clone())]) }
+    h.send(device, selection, [.Object(res)])
+}
+
+/// `fd` is to be given the bytes of type `kind`, asked through an offer of change `turn`.
+fn Host.receive(mut h: Host, board: u64, turn: u64, kind: str, fd: i32) needs { host.wire.Wire } {
+    if turn != h.clips.boards[board].turn || !h.clips.boards[board].types.contains(kind) { return }
+    let source = h.clips.boards[board].source
+    if source != 0 {
+        h.ask(source, kind, fd)
+    } else {
+        let copy = host.wire.Wire.dup(fd)
+        if copy >= 0 { h.clip_news_of(.Take { board: board.to_u32(), kind: kind.clone(), fd: copy }) }
+    }
+}
+
+/// `send(mime_type, fd)` to an app's source. The descriptor stays the caller's: libwayland copies it.
+fn Host.ask(mut h: Host, source: u64, kind: str, fd: i32) needs { host.wire.Wire } {
+    let .Some(i) = h.object_index(source) else { return }
+    h.send(source, if h.objects[i].kind == host.wire.DATA_SOURCE { 1u32 } else { 0u32 }, [.Text(kind.clone()), .File(fd)])
+}
+
+/// The source went, with its app or on its word: what it gave is there no more. What a clipboard manager outside
+/// took over comes back as the drawer's offer.
+fn Host.forget_source(mut h: Host, id: u64) needs { host.wire.Wire } {
+    h.clips.sources.retain { s => s.id != id }
+    for board in 0..2u64 {
+        if h.clips.boards[board].source != id { continue }
+        h.clips.boards[board].source = 0
+        h.clip_news_of(.Offer { board: board.to_u32(), types: [] })
+        h.select(board, [], 0u64, 0u32)
+    }
+}
+
+/// Keeps a message for the drawer: of the offers only the newest, of the requests a limited number.
+fn Host.clip_news_of(mut h: Host, move c: host.api.Clip) needs { host.wire.Wire } {
+    match c {
+        .Offer { board, .. } => {
+            h.clips.news.retain { n => !(n is .Offer { board: b, .. } && b == board) }
+        }
+        .Take { fd, .. } => {
+            if h.clips.news.len() >= MAX_UNTAKEN {
+                host.wire.Wire.close(fd)
+                return
+            }
+        }
+    }
+    h.clips.news.push(move c)
+}
+
+/// What the drawer says: what its desktop has selected, or that it wants an app's bytes.
+pub fn Host.clip(mut h: Host, move c: host.api.Clip) needs { host.wire.Wire } {
+    h.settle_gone()
+    match c {
+        .Offer { board, types } => {
+            let b = board.to_u64()
+            if b > 1 { return }
+            let kept: Vec<str> = []
+            for t in types { if usable(t) && kept.len() < MAX_TYPES { kept.push(t.clone()) } }
+            if kept.is_empty() && h.clips.boards[b].types.is_empty() { return }
+            let serial = h.stamp()
+            h.select(b, move kept, 0u64, serial)
+        }
+        .Take { board, kind, fd } => {
+            let b = board.to_u64()
+            if b <= 1 && h.clips.boards[b].types.contains(kind) { h.ask(h.clips.boards[b].source, kind, fd) }
+            // the drawer's descriptor is ours to close
+            host.wire.Wire.close(fd)
+        }
+    }
+}
+
+pub fn Host.clip_news(mut h: Host) -> Vec<host.api.Clip> { std.mem.take(mut h.clips.news) }

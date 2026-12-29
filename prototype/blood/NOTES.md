@@ -718,3 +718,18 @@ drag no longer snaps to the nearest free place; `app.move` (the action) still do
 - Over the desk a floating app also rises by the panel's height there, so it cannot cut through it.
 - A drag takes the things that rode when it began, not those it passes over: a cube under a floating app is on it.
 - Left: scale per app, Fit here, Tidy, groups (not asked). `sight.blood` does not count a floating app as covering.
+
+## Copy and paste (2026-12-28, `prototype/blood-clip`)
+
+- Before: nothing went anywhere. No app was offered a selection, inside or from outside, and there was no primary
+  selection at all.
+- One message both ways, `host.api.Clip`: `Offer` (these types can be had) and `Take` (write that type into this
+  pipe). `src/clip.blood` carries it between host and window; `src/outer_clip.blood` speaks to the desktop.
+- **Our own offer comes back to us:** the source we set outside carries a type `application/x-omaplane-own;<time>`;
+  an offer outside that has it is ours and is not offered inside again.
+- A copy inside is checked against the last copy's serial, so a test must give the app input after anything was
+  copied outside (`poke` in `tools/clip.sh`).
+- Tried once by hand, not in the check: a GTK 4 app reads what another app and the desktop copied, and both read
+  what it copied. `wl-copy` and `wl-paste` in a terminal hang (`../host/NOTES.md`).
+- A terminal in a kept shell: plain double click copies to the clipboard (tmux by OSC 52); `Shift` and double
+  click selects in the terminal (primary); `Shift` and middle button pastes it.

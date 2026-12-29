@@ -49,6 +49,7 @@ RUST=/path/to/values-proto tools/compare.sh                        # against the
 tools/alive.sh                                                     # the window, by injected keys and pointer
 tools/slab.sh                                                      # apps on slabs, and where each key goes (needs foot)
 tools/front.sh                                                     # the front layer (needs foot)
+tools/clip.sh                                                      # copy and paste, inside and with the desktop (needs foot, wl-clipboard)
 tools/card.sh                                                      # pictures on the card, against test clients
 tools/stand.sh                                                     # the glowing cube on windows, on the console, beside them
 tools/memory.sh                                                    # a full graphics card (never the real one filled)
@@ -419,6 +420,20 @@ Unlike a bare terminal (measured with foot; `NOTES.md`):
   sixel pictures do. Shell marks (OSC 133) are not the terminal's.
 - `TERM` is `tmux-256color`. The shell is `$SHELL`, not one set in the terminal's own settings.
 - A shell brought back still has the `WAYLAND_DISPLAY` of the desk it started under (usually the same name).
+
+## Copy and paste
+
+What is copied in one app pastes in any other, and on the real desktop; what is copied on the desktop pastes in the
+apps: text, pictures, files, any type, clipboard and primary selection (the middle button). Nothing is copied until
+someone pastes. An app is offered it only while it has the keys, and the desktop's copies are heard while our window
+has them. Rules and what drag and drop needs: `../host/NOTES.md`.
+
+- **Not yet:** `wl-copy` and `wl-paste` in a terminal on the plane hang, and with them what calls them (nvim's
+  clipboard); copy and paste by the apps' own keys works.
+- When the app that copied closes, its copy is gone here; a clipboard manager on the desktop keeps what it took.
+- Where the desktop has no primary selection, the middle button works between apps only.
+- In a shell that stays (above), the middle button is tmux's and does nothing: `Shift` and the middle button is
+  the terminal's own paste, if its settings have one.
 
 ## Started inside, opens inside
 
