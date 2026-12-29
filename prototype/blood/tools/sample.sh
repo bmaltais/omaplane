@@ -7,7 +7,7 @@
 # changes, comes again after the feed's process dies, is not taken from bytes that are no block, costs no frame
 # while nothing sees it, and no process is left after the thing is closed or the desk is killed. In a third, the
 # weather (prototype/weather) in a made-up place without network: started from the search it plays; its rim, sun,
-# blocks, the wheel and the keys set the hour; a click holds it; its body moves it; its settings change what it
+# blocks, the wheel and the keys set the hour; a click holds it; a double click steps into it; its body moves it; its settings change what it
 # says; with an old forecast or none it says so. Pictures go to OUT.
 #   tools/sample.sh [OUT]
 set -euo pipefail
@@ -287,6 +287,24 @@ part_weather() {
   stands "just touched"
   sleep 3
   turns "a while after the last touch"
+
+  # a double click steps into it: its HUD is there, the timeline and D set the hour, Esc is back as it was
+  was=$(view)
+  double "$x" $((y - 40))
+  await "stepped into" weather.day "shown true t 1.0 "
+  IFS=, read -r sx sy by _ <<<"$(last weather.day | sed 's/.* panel \([0-9,]*\).*/\1/')"
+  drag $((sx + 40)) $((sy + 70)) $((sx + by / 2)) $((sy + 70))
+  await "its timeline dragged half along" weather.day "at 12.0"
+  wtype -k d
+  await "D is an hour on" weather.day "at 13.0"
+  grim "$dir/weather-inside.png"
+  inside=$(view)
+  point "to 200 400"
+  point "wheel 1"
+  sleep 0.6
+  [ "$(view)" != "$inside" ] || fail "the wheel off the land did not bring it nearer: $inside"
+  wtype -s 100 -k Escape
+  until_ "out again, the view as it was" "$was"
 
   # its body moves it, as any thing
   at=$(thing at)
