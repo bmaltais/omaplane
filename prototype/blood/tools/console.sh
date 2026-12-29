@@ -126,6 +126,18 @@ part_day() {
   stop
   start
   is "with console.at_start off" "open false"
+  # opened in a desk that never drew it
+  wtype -s 100 -d 20 /
+  logged "no search" "$dir/desk.log" '^front: shown true'
+  wtype -s 100 -d 20 volume
+  logged "not found" "$dir/desk.log" '^search: .*\[Console\] Open'
+  wtype -s 100 -k Return
+  is "opened in a desk that started without it" "open true"
+  settle
+  read -r x y <<<"$(frame)"
+  click $((x + 76)) $((y - 31))
+  settle
+  [[ "$(focus)" == desk.mute.* ]] || fail "no key on it after opening: $(last state:)"
 }
 
 checks console "$@" -- day

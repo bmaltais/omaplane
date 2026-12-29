@@ -130,7 +130,7 @@ picture() { # name, rust options, blood options, "" or --no-text
   # once more if the card was full (other work on the machine)
   eval "timeout 60 \"\$rust\" --view desk --no-tuner $2 $4 --shot \"$out/rust-$id.png\"" >/dev/null 2>&1 \
     || { sleep 3; eval "timeout 60 \"\$rust\" --view desk --no-tuner $2 $4 --shot \"$out/rust-$id.png\"" >/dev/null; }
-  eval "timeout 60 build/desk $3 $4 --shot \"$out/blood-$id.png\"" >/dev/null 2>>"$tmp/blood.said"
+  eval "timeout 60 build/desk --demo-sound $3 $4 --shot \"$out/blood-$id.png\"" >/dev/null 2>>"$tmp/blood.said"
   local who
   for who in rust blood; do magick "$out/$who-$id.png" -alpha off -fill black -draw "rectangle 396,6 1900,30" "$tmp/$who-$id.png"; done
   magick "$tmp/rust-$id.png" "$tmp/blood-$id.png" -compose difference -composite -separate -evaluate-sequence max "$tmp/max-$id.png"
