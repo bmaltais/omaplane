@@ -13,7 +13,7 @@ const SKY_REACH = 5.0;
 struct Cast { at: vec4f, tile: vec4f, k: vec4f }
 // What an object takes of the room (scene.blood: `Solid`). rect: x0 y0 x1 y1 on the plane. z: its underside,
 // its top, the height the top rises to at y0, its corner radius. k: its group, 1: the ball inside it instead, the
-// y from which the top rises.
+// y from which the top rises, and by how much underside and top rise a px towards y0 (they are given at y1).
 struct Solid { rect: vec4f, z: vec4f, k: vec4f }
 const SOLIDS = 96;
 // head: how many objects, the canvas's height, how far the sun's ray goes sideways per px of height.
@@ -119,35 +119,47 @@ fn hides_sky(s: Solid, w: vec3f) -> vec3f {
     let x1 = half.x - at.x;
     let y0 = -half.y - at.y;
     let y1 = half.y - at.y;
-    // heights over the point, what is under its horizon cut off; seen from under it, never quite on it
+    // heights over the point at the near end (y1) and the far one, what is under its horizon cut off; seen from
+    // under it, never quite on it
+    let tip = s.k.w;
     let under = s.z.x - w.z;
+    let under0 = under + tip * (s.rect.w - s.rect.y);
     let low = max(under, select(0.0, 0.5, under > -0.5));
+    let low0 = max(under0, select(0.0, 0.5, under0 > -0.5));
     let near = max(s.z.y - w.z, low);
-    let far = max(s.z.z - w.z, low);
-    // where the top starts to rise, and how much for each px towards y0
+    let far = max(s.z.z - w.z, low0);
+    // where the top starts to rise more, how high it is there, and how much more for each px towards y0
     var knee = clamp(s.k.z - w.y, y0, y1);
-    let rise = (s.z.z - s.z.y) / max(s.k.z - s.rect.y, 1.0);
+    let top_k = s.z.y + tip * (s.rect.w - s.k.z) - w.z;
+    let low_k = max(under + tip * (s.rect.w - s.k.z), select(0.0, 0.5, under > -0.5));
+    let rise = (s.z.z - s.z.y - tip * (s.rect.w - s.rect.y)) / max(s.k.z - s.rect.y, 1.0);
+    var high_k = max(top_k, low_k);
     // a top that rises from under the horizon shows from where it crosses it
-    if rise > 0.0 && s.z.y - w.z < low { knee = max(y0, s.k.z - w.y - (low - (s.z.y - w.z)) / rise); }
-    let b00 = normalize(vec3f(x0, y0, low));
-    let b10 = normalize(vec3f(x1, y0, low));
+    if rise > 0.0 && top_k < low_k {
+        knee = max(y0, s.k.z - w.y - (low_k - top_k) / rise);
+        high_k = low_k;
+    }
+    let b00 = normalize(vec3f(x0, y0, low0));
+    let b10 = normalize(vec3f(x1, y0, low0));
     let b01 = normalize(vec3f(x0, y1, low));
     let b11 = normalize(vec3f(x1, y1, low));
     let t00 = normalize(vec3f(x0, y0, far));
     let t10 = normalize(vec3f(x1, y0, far));
     let t01 = normalize(vec3f(x0, y1, near));
     let t11 = normalize(vec3f(x1, y1, near));
-    let k0 = normalize(vec3f(x0, knee, near));
-    let k1 = normalize(vec3f(x1, knee, near));
+    let k0 = normalize(vec3f(x0, knee, high_k));
+    let k1 = normalize(vec3f(x1, knee, high_k));
     var sum = vec3f(0.0);
-    if under > -0.5 { sum += face_part(b00, b01, b11, b10); }
+    if under + tip * y1 > -0.5 { sum += face_part(b00, b01, b11, b10); }
     // the two sides, their top's knee among their corners
     if x0 > 0.0 { sum += edge_part(b00, t00) + edge_part(t00, k0) + edge_part(k0, t01) + edge_part(t01, b01) + edge_part(b01, b00); }
     if x1 < 0.0 { sum += edge_part(b10, b11) + edge_part(b11, t11) + edge_part(t11, k1) + edge_part(k1, t10) + edge_part(t10, b10); }
     if y0 > 0.0 { sum += face_part(b00, b10, t10, t00); }
     if y1 < 0.0 { sum += face_part(b01, t01, t11, b11); }
     // a rising top is also seen from above its plane
-    if rise > 0.0 && w.z > s.z.y + rise * (s.k.z - w.y) { sum += face_part(t00, t10, k1, k0); }
+    let plane = s.z.y + tip * (s.rect.w - w.y);
+    if rise + tip > 0.0 && w.z > plane + rise * (s.k.z - w.y) { sum += face_part(t00, t10, k1, k0); }
+    if tip != 0.0 && w.z > plane { sum += face_part(k0, k1, t11, t01); }
     return -sum * fade;
 }
 // How much of the sky that other objects leave to a level face at w; `mine`: the object asking. Two objects

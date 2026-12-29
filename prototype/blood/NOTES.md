@@ -1119,3 +1119,29 @@ At about 0.1 s a bit that is 0.05 s at five and 0.17 s at fifteen, and the row's
 often share a title), which Fitts does not count. For the row: its keys stay put (the model's blocks move as their
 objects do, and it rescales), a kept app starts from a stable place, and it takes 64 px of height against 222.
 Recommendation: **keep Row the default**; Model is the better one for a plane with many windows of few apps.
+
+## Poses, and resting at a slant (2026-12-29, `prototype/blood-slant`)
+
+Every object has a pose: a sheet (`geom.posed`) tipped about the line across the middle of its underside and lifted
+there. Lying, floating, the console's leaning panel (`pose.carries(console_lean)`) and slanting are one thing; all
+that draws, lights, picks or hands an object asks it. Turning on the plane and tipping sideways stay out.
+
+- **Where it rests** (`skyline.blood`): the upper hull of the heights along its depth, the slope under the middle of
+  its weight (averaged over 16 px, so it does not jump), then as low as goes into nothing. Level under 2 to 3 degrees,
+  given up from 30 to 36, level on what is 20 to 28 px high (a window on a window). The angles fade, so a small move
+  is a small change; in a fade it touches one place only. A pose is derived from places, so undo and a restart keep
+  nothing more.
+- **Studs** are read off the console's mesh (what is drawn), 24 px cells: the dials are mesh, not elements, and from
+  elements alone a window rested 3.8 px inside a knob.
+- **Held**, the tip follows softly (0.07 s) and the height is for the tip it has.
+- **Default Slanted**, by looking: a window over the console reads as lying on it; level, it hangs over the front.
+- **A picture's shadow** is asked as a point of the world on the ground's sheet; asked on the slab's own sheet, the
+  well of its face took the picture for sunk and shaded all of it.
+- **Blender** (`compare.sh --only '^slant-'`): front, middle, back, over the side, at night, with a cube on it: no
+  difference, nothing in anything, films included. `tools/blender/drop.py`, by hand: the same window dropped as a
+  rigid body. Front: it rests at 14.0 degrees, ours 15.8, having slid 41 px. Middle and back slide on (124 and
+  440 px, 15.0 and 4.3 degrees against 21.0 and 20.0): a free body moves to where it is at ease, ours stays where it
+  was put, so only the front compares.
+- **Limits:** room and overlap rules use the lying outline, a little longer than the tipped one covers. Only the
+  console has studs; another object's top is its solid. A slanting window over one corner of support does not roll.
+  `app.go` from a script right after `app.move`, before a first frame, squares to a pose without the studs.

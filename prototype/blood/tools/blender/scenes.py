@@ -111,6 +111,13 @@ def owner():
     s.thing(960, 560)
     s = scene("cube-beside-console-night", night=True)
     s.thing(1360, 540)
+    # a window resting at a slant: its lower edge on the console's front, its middle, its back, over its side
+    for name, x, y in (("front", 750, 440), ("middle", 750, 380), ("back", 750, 300), ("side", 1000, 420)):
+        scene(f"slant-{name}").window(420, 260, x, y, lift=True)
+    scene("slant-front-night", night=True).window(420, 260, 750, 440, lift=True)
+    s = scene("slant-cube")
+    s.window(420, 260, 750, 440, lift=True)
+    s.thing(900, 560)
     s = scene("window-over-window")
     s.window(560, 380, 60, 420)
     s.window(420, 260, 360, 560, lift=True)

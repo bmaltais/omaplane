@@ -219,6 +219,12 @@ and resized freely. To use an app that lies under a floating one, click what of 
 they trade places (the floating one steps aside, 0.65 s; with reduced motion at once), and the keys and the pointer
 are the wanted app's from the start. Things ride on floating apps. Undo takes a drag back, floating and all.
 
+**Things rest at a slant** (`rest.form`: Slanted, or Level as before). What is let go over something uneven, such as
+the console, comes to rest on two places of it: its lower edge on the console's front, say, and its upper part on the
+dials; over flat ground it lies flat. It takes that angle while it is dragged, so you see how it will land, and
+`Esc` calls the drag off. Go to it and Fill the view square the camera to the slanted face, so its text is on the
+pixels; again: back. Under 2-3 degrees, past 30-36 degrees and on a step a window's thickness high it lies level.
+
 A double click on the bar, the maximize key or `app.maximize` maximizes the app: the view stays, and
 the window rises from its place, turns square to you and grows to the screen in one movement, then lies flat: bar on
 top, no rim, no shadow or light of the plane. The same again is that movement backwards; pressed on the way, it
