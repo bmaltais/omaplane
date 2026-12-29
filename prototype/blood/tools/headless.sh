@@ -29,6 +29,8 @@ dir=$(mktemp -d "${TMPDIR:-/tmp}/desk-sway.XXXXXX")
 chmod 700 "$dir"
 printf 'xwayland disable\ndefault_border none\noutput * resolution %s\n' "${LOOK_OUTPUT:-1920x1080}" >"$dir/config"
 unset DISPLAY WAYLAND_DISPLAY XAUTHORITY SWAYSOCK HYPRLAND_INSTANCE_SIGNATURE
+# nor the person's sound: the desk controls what it finds there (a check with sound of its own sets these again)
+unset PULSE_SERVER PULSE_RUNTIME_PATH PIPEWIRE_REMOTE PIPEWIRE_RUNTIME_DIR
 export XDG_RUNTIME_DIR="$dir" DBUS_SESSION_BUS_ADDRESS=disabled:
 # shellcheck source=../../host/tools/sweep.sh
 source "$(dirname "$0")/../../host/tools/sweep.sh"
