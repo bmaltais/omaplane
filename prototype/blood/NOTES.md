@@ -938,9 +938,8 @@ shifted, as a thing of that height is. A test holds drawn, picked and lit to one
   frame. A window lying straight at zoom 1 is the same as before, byte for byte.
 - **While it moves** (held, gliding, its height or the camera changing) no scale is asked and nothing is snapped:
   the picture is a little soft until it rests. No step while a window is dragged over the console.
-- **A terminal** is drawn once at twice its size, so a raised one is exact only where the factor lands on that
-  scale: straight and raised at zoom 1 it is asked its seen scale like any app; at zoom 2 and over it is filtered
-  down or up from the fixed picture by a few percent.
+- **A terminal** is drawn once, at twice its size, and filtered to what is seen, as before; raised, that is down by
+  a little under two at zoom 1 (main: by two) and up by a few percent at zoom 2. Both read well in enlarged crops.
 - **Grabs** are measured on the level the window had when taken (`Page.take_window`), so a grab without movement
   moves nothing and the point taken stays under the pointer. A corner drag of a raised window therefore grows it
   by less than the pointer goes: 38 px for 40 over the console.
