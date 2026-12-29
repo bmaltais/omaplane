@@ -143,8 +143,6 @@ fn lamps_at(q: vec3f, n: vec3f, own: vec3f, on: Lies) -> Shone {
     let a = max(g.mat.x * g.mat.x, 0.03);
     let count = min(i32(room.n.x), 4);
     var open = 0.0;
-    // the grain's way in the world, when this is a brushed metal
-    let brushed = brush.gain > 0.0;
     for (var i = 0; i < count; i++) {
         let l = room.lamps[i];
         let to = l.at.xyz - q;
@@ -165,13 +163,7 @@ fn lamps_at(q: vec3f, n: vec3f, own: vec3f, on: Lies) -> Shone {
         k *= seen;
         out.light += l.colour.rgb * k * facing;
         out.much += k * facing;
-        if brushed {
-            // the lamp has a size, which widens what it leaves on a surface both ways
-            let wide = LAMP_SIZE / max(d, LAMP_SIZE);
-            out.glint += l.colour.rgb * k * ggx_brushed(n, brush.t, v, dir, length(vec2f(brush.along, 0.5 * wide)), length(vec2f(brush.across, 0.5 * wide)));
-        } else {
-            out.glint += l.colour.rgb * k * ggx(n, v, dir, a);
-        }
+        out.glint += l.colour.rgb * k * ggx(n, v, dir, a);
     }
     seen_lamps = vec2f(out.much, select(1.0, out.much / open, open > 1e-4));
     return out;
@@ -183,21 +175,40 @@ fn shine(c: vec3f, a: vec3f, s: Shone, open: f32) -> vec3f {
     let much = min(s.much * open, 1.0);
     return c * (1.0 - 0.42 * much) + (a * s.light * 0.5 + s.glint * 0.08) * open;
 }
+// What a brushed metal at q mirrors of the lamps, after `lamps_at` has looked there: what stands before them is
+// taken as the share it found. Apart from that loop, which every lit pixel runs: the metal's own numbers in it
+// cost a third of the whole picture.
+fn mirrored(q: vec3f, n: vec3f, t: vec3f) -> vec3f {
+    var out = vec3f(0.0);
+    let count = min(i32(room.n.x), 4);
+    for (var i = 0; i < count; i++) {
+        let l = room.lamps[i];
+        let to = l.at.xyz - q;
+        let d = length(to);
+        if d >= l.at.w { continue; }
+        let x = d / l.at.w;
+        let left = 1.0 - x * x;
+        // the lamp has a size, which widens what it leaves on a surface both ways
+        let wide = 0.5 * LAMP_SIZE / max(d, LAMP_SIZE);
+        out += l.colour.rgb * (l.colour.w * left * left / (1.0 + 5.0 * x * x)) * ggx_brushed(n, t, g.eye.xyz, to / max(d, 1e-3), length(vec2f(brush.along, wide)), length(vec2f(brush.across, wide)));
+    }
+    return out * seen_lamps.y;
+}
 // What common.wgsl's `lit` and surface.wgsl's `made` call: the face at p of sheet s.
 fn lamps_over(c: vec3f, albedo: vec3f, s: u32, p: vec3f, n: vec3f, o: Occ) -> vec3f {
     let me = surfs[s];
     let q = me.origin.xyz + rot(p, me.origin.w);
     // what lies over everything is in no lamp's shadow of what is under it
     let on = select(i32(s), -1, me.p.y > 0.5);
-    brush.t = rot(brush.t, me.origin.w);
-    let shone = lamps_at(q, rot(n, me.origin.w), vec3f(1e9), Lies(on, p));
+    let way = rot(n, me.origin.w);
+    let shone = lamps_at(q, way, vec3f(1e9), Lies(on, p));
     if shone.much <= 0.0 { return c; }
     let open = mix(1.0, o.ao, 0.7);
     if brush.gain > 0.0 {
         // a metal has no colour of its own to light: it only mirrors the lamp, tinted by its own colour
         let night = g.viewport.z > 0.5;
         let dim = select(1.0 - 0.42 * min(shone.much * open, 1.0), 1.0, night);
-        return c * dim + unsrgb(albedo) * shone.glint * PI * select(0.5, 2.2, night) * open * brush.gain;
+        return c * dim + unsrgb(albedo) * mirrored(q, way, rot(brush.t, me.origin.w)) * PI * select(0.5, 2.2, night) * open * brush.gain;
     }
     return shine(c, unsrgb(albedo), shone, open);
 }
