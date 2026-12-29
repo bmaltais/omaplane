@@ -1346,11 +1346,11 @@ members off their tray and newcomers on it; a thing grew onto its neighbour.
   turning. The words are counter-turned in the model's frame so that they stay flat before it. The rim shows the
   next 24 hours, each in the block of its hour of the day.
 - **The land is kept, not grown by the feed** (`Kind.keep`): the desk has the cost once per new heights (13 to 17
-  ms) and only for a seen thing; in the feed it would be 540,000 numbers a block, over the pipe's limit.
+  ms) and only for a seen thing; grown in the feed it would be 540,000 numbers, and a block takes 65,536.
 - **A step of the hour builds the model again, 13 to 14 ms of the main loop** (flat country, 54,000 vertices):
   painting the land about 7, the rest reading what is kept, the rim, and the desk's check, bounds, height picture
   and upload (not measured apart). Once every 3.75 s at 90 s a turn. A rim of its own part, or colours sent apart
   from the shape, would cut it.
-- **Its sun is `alone`**: as a lamp of the desk a weather's noon lit every window and left a shadow round the
-  thing, and at the desk's daylight snow turned white all over.
+- **Its sun is `alone`**: a lamp of the desk would shine on every window near it. A grey octagon round the thing
+  was not this: it was the shade of the model's box, which grew as the land turned (`Frame.bounds`).
 - `OMAPLANE_WEATHER_NOW` sets the time the feed tells, for the made-up places (`weather/build/check files`).
