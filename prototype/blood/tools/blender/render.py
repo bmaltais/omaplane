@@ -36,7 +36,7 @@ class Look:
         self.night = v[0][2] > 0.5
         self.sun, self.penumbra = v[2][:3], v[2][3]
         self.sun_e, self.fill, self.fill_e = v[3][:3], v[4][:3], v[5][:3]
-        self.sky, self.rough, self.glint = v[6][:3], v[7][0], v[7][1]
+        self.sky = v[6][:3]
         self.ambient = v[8][0]
         self.palette = v[18:, :3]
 
@@ -65,8 +65,10 @@ def reset(device="OPTIX"):
     sc.display_settings.display_device = "sRGB"
 
 
-def material(name, colour, rough=None, specular=0.0, emit=0.0):
-    """A face of linear colour `colour`; `emit`: the share that is its own light."""
+def material(name, colour, emit=0.0):
+    """A face of linear colour `colour`; `emit`: the share that is its own light. No mirror layer: in the desk a
+    level face shows its own colour and only what a slope mirrors more is added (common.wgsl: `lit`), so one
+    here would make every face lighter than the desk's, the night canvas by 15 of 255."""
     m = bpy.data.materials.get(name)
     if m:
         return m
@@ -75,14 +77,8 @@ def material(name, colour, rough=None, specular=0.0, emit=0.0):
     nodes, link = m.node_tree.nodes, m.node_tree.links.new
     nodes.clear()
     out = nodes.new("ShaderNodeOutputMaterial")
-    if rough is None:
-        face = nodes.new("ShaderNodeBsdfDiffuse")
-        face.inputs["Color"].default_value = (*colour, 1)
-    else:
-        face = nodes.new("ShaderNodeBsdfPrincipled")
-        face.inputs["Base Color"].default_value = (*colour, 1)
-        face.inputs["Roughness"].default_value = rough
-        face.inputs["Specular IOR Level"].default_value = specular
+    face = nodes.new("ShaderNodeBsdfDiffuse")
+    face.inputs["Color"].default_value = (*colour, 1)
     if emit > 0:
         light = nodes.new("ShaderNodeEmission")
         light.inputs["Color"].default_value = (*colour, 1)
@@ -122,14 +118,13 @@ class World:
         self.objects, self.things = [], {}
         groups = {o["name"]: o["group"] for o in frame["objects"]}
         for name, mesh in meshes.items():
-            keys = [(int(k) & 63, int(k) >> 24) for k in mesh.k]
-            kinds = sorted(set(keys))
-            mats = [material(f"t{token}-{mat}", linear(look.palette[token]), look.rough if mat == 0 else 1.0,
-                             0.5 * min(look.glint, 1.0) if mat == 0 else 0.0) for token, mat in kinds]
-            self.objects.append(add(name, mesh, mats, [kinds.index(k) for k in keys], groups[name]))
+            keys = [int(k) & 63 for k in mesh.k]
+            tokens = sorted(set(keys))
+            mats = [material(f"t{token}", linear(look.palette[token])) for token in tokens]
+            self.objects.append(add(name, mesh, mats, [tokens.index(k) for k in keys], groups[name]))
         for name, (mesh, thing) in things.items():
             glow = thing["glow"] * (1.0 if look.night else 0.86)
-            body = material(f"body-{name}", linear_mix(thing["colour"]), None, emit=min(0.55 * glow, 1.0))
+            body = material(f"body-{name}", linear_mix(thing["colour"]), min(0.55 * glow, 1.0))
             obj = add(name, mesh, [body], np.zeros(len(mesh.t)), 64)
             # it glows by itself; its light on the rest is its lamp's
             obj.visible_diffuse = obj.visible_glossy = False
@@ -142,7 +137,7 @@ class World:
             quad = bpy.data.meshes.new(p["name"] + "-picture")
             quad.from_pydata([at((x, y, z)), at((x, y + h, z)), at((x + w, y + h, z)), at((x + w, y, z))], [],
                              [(0, 1, 2, 3)])
-            quad.materials.append(material(p["name"] + "-picture", linear(p["colour"]), None, emit=scene["glow"]))
+            quad.materials.append(material(p["name"] + "-picture", linear(p["colour"]), scene["glow"]))
             obj = bpy.data.objects.new(p["name"] + "-picture", quad)
             obj.pass_index = groups.get(p["name"], 0)
             sc.collection.objects.link(obj)
@@ -187,7 +182,7 @@ class World:
         world.use_nodes = True
         self.sky = world.node_tree.nodes["Background"]
         self.sky.inputs["Color"].default_value = (*(k.sky * math.pi * k.ambient / level), 1)
-        self.lamps = []
+        self.lamps, self.colours = [], []
         things = scene["frames"][0]["things"]
         gain = 2.2 if k.night else 0.5
         for i, l in enumerate(scene["lamps"]):
@@ -195,6 +190,7 @@ class World:
             light = bpy.data.lights.new(f"lamp{i}", "POINT")
             light.energy = 4 * math.pi ** 2 * gain
             light.color = (r, g, b)
+            self.colours.append((r, g, b))
             light.shadow_soft_size = LAMP_SIZE * S
             falloff(light, strength, reach * S)
             obj = bpy.data.objects.new(f"lamp{i}", light)
@@ -233,8 +229,11 @@ class World:
         sc = bpy.context.scene
         self.sun.hide_render, self.fill.hide_render = not sun, not fill
         self.sky.inputs["Strength"].default_value = 1.0 if sky else 0.0
-        for l in self.lamps:
+        for l, colour in zip(self.lamps, self.colours):
             l.hide_render = not lamps
+            # where what stands before the lamps is looked for, white ones: every lamp then counts the same in
+            # every channel, as the desk's pass counts them
+            l.data.color = (1, 1, 1) if override else colour
         for o in self.objects:
             o.visible_shadow = casts is None or casts(o)
         bpy.context.view_layer.material_override = override

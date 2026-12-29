@@ -5,12 +5,12 @@ const MOST_LIGHT = 0.3;
 fn lamped(c: vec4f, f: V) -> vec4f {
     if g.pile.y > 0.5 {
         if g.pile.y < 2.5 { return c; }
-        _ = lamps_at(vec3f(f.plane, f.level), vec3f(0.0, 0.0, 1.0), vec3f(1e9));
+        _ = lamps_at(vec3f(f.plane, f.level), vec3f(0.0, 0.0, 1.0), vec3f(1e9), NOWHERE);
         return vec4f(pass_colour(), 1.0);
     }
     let own = surface.glow;
     if c.a <= 0.0 || own >= 1.0 { return c; }
-    var shone = lamps_at(vec3f(f.plane, f.level), vec3f(0.0, 0.0, 1.0), vec3f(1e9));
+    var shone = lamps_at(vec3f(f.plane, f.level), vec3f(0.0, 0.0, 1.0), vec3f(1e9), NOWHERE);
     if shone.much <= 0.0 { return c; }
     // No more than this, however near a lamp stands (a thing on the window is right over it): a white ground that
     // clips while its grey words grow takes their contrast away.

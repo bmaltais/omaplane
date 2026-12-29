@@ -425,8 +425,8 @@ One rule for every object's shadow on every other; `desk_shadow`, the things' ow
   on large flat pale faces. A tile per object filters only that object: the soft shadow is its outline blurred
   as wide as its distance says (Soler and Sillion, SIGGRAPH 1998), no noise, no bands, the same at every view.
   Its errors: one mean height per point for an object's penumbra, and two part shadows multiply.
-- **Fine relief** (keys, dials, wells) keeps the elements' formula, which now falls on its own object only.
-  Contact shading is still the elements': a mesh without elements has none.
+- **Fine relief** (keys, dials, wells) keeps the elements' formula, which now falls on its own object only,
+  as does the elements' contact shading ("Shade beside objects" below has what falls beside one).
 - **Softness** is a value of the object: 1 for solids, 0.22 for things (they hang high; 1 makes every shape
   the same oval).
 - **It looks different:** a lying window's shadow is narrower, as its sides slope (the old one swept the whole
@@ -435,9 +435,7 @@ One rule for every object's shadow on every other; `desk_shadow`, the things' ow
 - **Cost** (RTX 3090, 1080p, card time of a picture): everything built anew 0.28 ms (0.37 before) for the desk,
   0.50 (0.49) with things and a floating console; a dial turning unchanged. A turning cube now 0.69 ms a picture
   (0.15 before): the whole picture, not the cube alone. Card memory 292 MiB (282).
-- **Lamps** still use `hidden`'s formula. A picture of their own would want, per lamp and object, a tile seen
-  from the lamp (a perspective onto the ground; what is above the lamp falls outside), drawn again when a lamp
-  moves, which is every frame a cube hops: left until a mesh of an app must hide a lamp.
+- **Lamps** have no picture: see "Shade beside objects, and lamps past every object" below.
 
 **A stander is seen where what carries it shows its place** (2026-12-28, `prototype/blood-seat`, issue 46). A
 floating object is drawn by `geom.lifted_matrix` (placed as if lying, depth a chord), a thing and its ring were
@@ -498,8 +496,7 @@ place where shadow and light fall. One rule for any object on any object:
 - Lamps are a second set of shaders, patched from ../values' WGSL by tools/shaders.sh (it fails when the line
   is gone). Without a lamp the plain set draws: the same pictures, no cost. Colour that goes round changes in
   1/600 steps, so the solid layer is redrawn about 15 times a second, not 60.
-- Lamps throw shadows from the desk and slabs only (`hidden`, lamp.wgsl: an outline with a top and an
-  underside, so the ground under a floating one is dark); things and parts throw none from a lamp.
+- Lamps throw shadows from every object's solid and from the fine relief (below).
 - App pictures take a lamp at no more than x1.3 (lamp_app.wgsl). White clips and grey does not, so a lit white
   page loses some contrast: 4.5:1 grey falls to about 3.9:1 under a green lamp at full strength.
 - Card, offscreen full redraw of the desk at 1080p: 0 / 1 / 4 lamps 0.33 / 0.45 / 0.59 ms. Live beside two
@@ -937,3 +934,41 @@ go near an edge hung 51 to 96 px up: the smooth way down past an edge was also u
 - **The Blender check** measures a floating thing from where the desk puts its foot (middle less half size) to the
   highest surface under any of it: its lowest point also says how it is turned, and was up to 0.26 of the half size
   off with nothing wrong.
+
+## Shade beside objects, and lamps past every object (2026-12-28, `prototype/blood-contact`, issue 55)
+
+- **One solid an object** (scene.blood `Solid`, after the tiles in the sun's uniform block): a box over its
+  outline from its underside to its top, the top rising past a knee (the console's leaning panel); a thing: the
+  ball that hides as much. The console and the slabs push theirs where they are built. A new mesh that should
+  hide the sky and lamps pushes one.
+- **Sky** (sun.wgsl `sky_seen`): each solid's form factor at the lit point, Lambert's sum over the edges of the
+  faces seen, cut at the point's horizon; rounded corners are pulled in across them. Every object gets it: the
+  ground, other objects, things' bodies, app pictures (as far as "Shadows on apps" lets them). Only the sky is
+  dimmed: the fill light throws no shadow in Cycles either. The elements' contact shading is kept within one
+  object, where it shades keys and wells.
+- **Against a blur of the sun picture's outlines**, measured on a 420x260 slab against rays (worst / mean miss of
+  the share of the sky): lying 0.13 / 0.02 against 0.13 / 0.04 (the blur loses the far tail: 0.00 where 0.09 of
+  the sky is hidden), floating at 24 px 0.04 / 0.01 against 0.04 / 0.02. The closed form is truer, needs no
+  wider tile margins and nothing drawn anew.
+- **Two objects together** hide the sum of what each does, less the lesser times the cosine between their
+  directions: side by side the sum, one behind the other the greater. Against rays over eight pairs it was never
+  darker than the truth (0.001) and missed by 0.03 in the mean; a product was up to 0.09 darker, the plain sum
+  0.15.
+- **Strength:** "Shade around objects" (`light.surround`, in every set; 100 is as Cycles). At 75 it reads a
+  touch cleaner above the console's tall back edge and still passes the Blender check; 0 costs nothing.
+- **Lamps** (lamp.wgsl): no picture per lamp. Every solid is asked along the ray to each lamp (boxes as before,
+  balls by the ray's nearest pass), and the fine relief (knobs, keys, a tray's wall) by the same element sweep
+  the sun uses, from the three tiles towards the lamp. A shadow map per lamp was weighed: what is above a lamp
+  does not project, its filter mixes a face with the knob on it, and it would be drawn again every frame a cube
+  hops. A lamp under the plane of a leaning or floating face now lights none of it (it shone through).
+- **Fixed on the way:** the crease's dark line was drawn on whatever lay over it (a stripe on a window over the
+  console).
+- **The night canvas** was not ours: the Blender check gave every face a mirror layer, which the desk's level
+  faces do not have (they show their own colour). Without it Cycles' canvas is 31 35 41, the desk's token. The
+  check now also renders the lamps white where it asks what stands before them: with coloured ones the brightest
+  channel hid the other lamp's shadow.
+- **Cost** (RTX 3090, 1920x1080, console, 3 windows, 2 turning cubes, `--times` live in a hidden session): 0.79
+  ms a picture at the card's full clock against 0.47 before (no lamps: 0.46 against 0.41; the sky about 0.1,
+  the lamps' shadows about 0.23). On an idle clock both read about three times as much. No new images; the sun's
+  block is 8 KB (3.5). Nothing is drawn at rest. A slower computer: "Around" at 0 drops the sky's cost, lamp
+  brightness 0 the lamps'; choosing that by the measured time is not built.

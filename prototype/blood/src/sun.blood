@@ -8,7 +8,11 @@ pub const GROUP_SHIFT: u32 = 17
 pub const GROUPS: u32 = 63
 /// The things come after the groups, with numbers of their own (thing.wgsl).
 pub const CASTERS: u64 = 72
-pub const SUN_WORDS: u64 = 8 + CASTERS * 12
+/// The boxes of the objects (scene.blood: `Solid`), after the tiles.
+pub const SOLIDS: u64 = 96
+pub const SUN_WORDS: u64 = 8 + (CASTERS + SOLIDS) * 12
+/// The radius of the ball that hides as much as each form of a thing, in half sizes (thing.wgsl: `form`).
+const BALL: [f32; 3] = [0.95, 0.94, 0.8]
 /// The picture, texels.
 pub const SHADE_W: u32 = 2048
 pub const SHADE_H: u32 = 1024
@@ -72,6 +76,25 @@ pub fn thing_casts(words: [f32], slant: [f32; 2], base: f32) -> Vec<Cast> {
     out
 }
 
+/// The things among the words for the card as solids: the ball that hides as much of the sky or of a lamp.
+pub fn thing_solids(words: [f32]) -> Vec<Solid> {
+    let out: Vec<Solid> = []
+    let n = if words.len() < 8 { 0 } else { words[4].to_u64() }
+    for i in 0..n {
+        let at = 8 + 28 * i + 12
+        let from = BALL[std.num.min(words[at + 4].to_u64(), 2)]
+        let to = BALL[std.num.min(words[at + 5].to_u64(), 2)]
+        let r = words[at + 3] * (from + (to - from) * words[at + 6])
+        let (x, y, z) = (words[at], words[at + 1], words[at + 2])
+        out.push(Solid { rect: [x - r, y - r, x + r, y + r], under: z - r, top: z + r, far: z + r, knee: y + r, radius: r, group: GROUPS + 1 + i.to_u32(), round: true })
+    }
+    out
+}
+
+/// How many times its height above what looks up at it a solid can be away and still be seen to hide the sky
+/// (sun.wgsl: `sky_seen`).
+pub const SKY_REACH: f32 = 5.0
+
 /// A tile's place: its start on the sun's plane, and in texels of the picture.
 @derive(Copy)
 struct Tile { at: [f32; 2], w: f32, h: f32, x: f32, y: f32 }
@@ -126,8 +149,8 @@ fn shelve(mut tiles: Vec<Tile>) -> bool {
     true
 }
 
-/// The uniform block for these objects.
-pub fn sun_words(casts: [Cast], sun: [f32; 3], penumbra: f32, base: f32) -> Vec<f32> {
+/// The uniform block for these objects and their solids.
+pub fn sun_words(casts: [Cast], solids: [Solid], sun: [f32; 3], penumbra: f32, base: f32) -> Vec<f32> {
     let n = std.num.min(casts.len(), CASTERS)
     let texel = TEXEL
     let tiles: Vec<Tile> = []
@@ -139,19 +162,26 @@ pub fn sun_words(casts: [Cast], sun: [f32; 3], penumbra: f32, base: f32) -> Vec<
         continue(tries + 1)
     }
     let s = slant(sun)
-    let out: Vec<f32> = [n.to_f32(), base, s[0], s[1], SHADE_W.to_f32(), SHADE_H.to_f32(), 0.0, 0.0]
+    let m = std.num.min(solids.len(), SOLIDS)
+    let out: Vec<f32> = [n.to_f32(), base, s[0], s[1], SHADE_W.to_f32(), SHADE_H.to_f32(), m.to_f32(), 0.0]
     for i in 0..n {
         let t = tiles[i]
         let c = casts[i]
         for v in [t.at[0], t.at[1], texel, c.soft, t.x, t.y, t.w, t.h, c.top, c.group.to_f32(), c.thing, 0.0] { out.push(v) }
+    }
+    for _ in out.len()..8 + CASTERS * 12 { out.push(0.0) }
+    for i in 0..m {
+        let o = solids[i]
+        for v in [o.rect[0], o.rect[1], o.rect[2], o.rect[3], o.under, o.top, o.far, o.radius, o.group.to_f32(), if o.round { 1.0 } else { 0.0 }, o.knee, 0.0] { out.push(v) }
     }
     for _ in out.len()..SUN_WORDS { out.push(0.0) }
     out
 }
 
 /// Where on the plane something can darken what lies over the canvas, for the pictures of apps, and how high
-/// it is over a lying slab's top: only lower pictures look there. `reach`: of the contact shading, px.
-pub fn lit_rects(casts: [Cast], sun: [f32; 3], lying: f32, reach: f32) -> Vec<(desk.geom.Rect, f32)> {
+/// it is over a lying slab's top: only lower pictures look there. `reach`: of the contact shading, px;
+/// `around`: the solids hide the sky (not when that is turned off).
+pub fn lit_rects(casts: [Cast], solids: [Solid], sun: [f32; 3], lying: f32, reach: f32, around: bool) -> Vec<(desk.geom.Rect, f32)> {
     let s = slant(sun)
     let out: Vec<(desk.geom.Rect, f32)> = []
     for c in casts {
@@ -163,6 +193,12 @@ pub fn lit_rects(casts: [Cast], sun: [f32; 3], lying: f32, reach: f32) -> Vec<(d
         let r = desk.geom.rect(c.lo[0] + std.f32.min(dx, 0.0), c.lo[1] + std.f32.min(dy, 0.0), c.hi[0] - c.lo[0] + std.f32.abs(dx), c.hi[1] - c.lo[1] + std.f32.abs(dy))
         out.push((r.grow(grow), c.top - lying))
     }
+    for o in solids {
+        let top = std.f32.max(o.top, o.far)
+        if !around || top <= lying + 0.5 { continue }
+        let r = desk.geom.rect(o.rect[0], o.rect[1], o.rect[2] - o.rect[0], o.rect[3] - o.rect[1])
+        out.push((r.grow(SKY_REACH * (top - lying)), top - lying))
+    }
     out
 }
 
@@ -172,8 +208,9 @@ test "tiles do not overlap, and a picture too full gets coarser texels" {
         let x = i.to_f32() * 500.0
         casts.push(Cast { lo: [x, 0.0], hi: [x + 700.0, 600.0], top: 120.0, group: i.to_u32() + 1, soft: 1.0, thing: -1.0 })
     }
-    let words = sun_words(casts, [0.0, -0.8, 0.6], 0.42, -14.0)
-    assert words.len() == SUN_WORDS && words[0] == 6.0
+    let solid = Solid { rect: [1.0, 2.0, 3.0, 4.0], under: 5.0, top: 6.0, far: 7.0, knee: 4.0, radius: 8.0, group: 9, round: false }
+    let words = sun_words(casts, [solid], [0.0, -0.8, 0.6], 0.42, -14.0)
+    assert words.len() == SUN_WORDS && words[0] == 6.0 && words[6] == 1.0 && words[8 + 12 * CASTERS] == 1.0
     for i in 0..6 {
         let a = 8 + 12 * i
         let texel = words[a + 2]
@@ -187,5 +224,24 @@ test "tiles do not overlap, and a picture too full gets coarser texels" {
                 || words[a + 5] >= words[b + 5] + words[b + 7] || words[b + 5] >= words[a + 5] + words[a + 7]
             assert apart
         }
+    }
+}
+
+test "every object has one solid, so that each hides the sky and the lamps" {
+    provide { std.sys.Host } {
+        let look = desk.look.Look.of(desk.sets.Set.load("../values/sets/moulded.toml")?)?
+        let sc = Scene.new()
+        sc.slabs = [desk.geom.rect(40.0, 60.0, 300.0, 200.0), desk.geom.rect(80.0, 90.0, 300.0, 200.0)]
+        // the second floats over the first
+        sc.heights = [0.0, 24.0]
+        let parts = sc.desk_parts(console.mix.alone().elements())
+        let anim = desk.anim.Anim.new(parts.len() * 2)
+        sc.solid(look, parts, desk.scene.Model.new(), desk.scene.Seat { hover: 0, pressed: 0, focus: 0, role: 0 }, mut anim, 1920.0, 1080.0)
+        assert sc.solids.len() == sc.groups.to_u64() && sc.solids.len() == 3
+        for i in 0..sc.solids.len() { assert sc.solids[i].group == i.to_u32() + 1 }
+        // the console rises from its crease to its far edge; the floating slab's underside is as much higher as it floats
+        let desk = sc.solids[0]
+        assert desk.far > desk.top && desk.knee < desk.rect[3]
+        assert sc.solids[2].under - sc.solids[1].under == 24.0
     }
 }

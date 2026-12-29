@@ -14,7 +14,7 @@ struct G {
     fill_e: vec4f,
     sky: vec4f,      // w: sky light on a face turned away
     mat: vec4f,      // roughness, highlight gain, contact strength, contact reach
-    amb: vec4f,      // sky gain, contact share on the fill light, F0
+    amb: vec4f,      // sky gain, contact share on the fill light, F0, share of the sky hidden by what is around
     gloss: vec4f,    // glass: highlight, its angular radius, halo, share on the far side
     edge: vec4f,     // glass: rim, tint, how much more at the rim, caustic
     seat: vec4f,     // glass: the dark line inside the rim, the second mirroring, the highlight's stretch
@@ -121,8 +121,9 @@ fn bent(i: u32, q: vec2f) -> vec2f {
 // glow: what is left dark of the style's glow (1 none, 0 all of it); line: the edge line's coverage;
 // words: the colour token of the lettering that lies here, how much it counts (0: none does), and whether a
 // wash (the pointer's tint, a glass cover's) may lie over it
-struct Occ { sun: f32, ao: f32, glow: f32, line: f32, words: vec3f }
-const OPEN = Occ(1.0, 1.0, 1.0, 0.0, vec3f(0.0));
+// sky: what other objects leave of it (sun.wgsl: `sky_seen`)
+struct Occ { sun: f32, ao: f32, glow: f32, line: f32, words: vec3f, sky: f32 }
+const OPEN = Occ(1.0, 1.0, 1.0, 0.0, vec3f(0.0), 1.0);
 const LUMA = vec3f(0.2126, 0.7152, 0.0722);
 fn luma(c: vec3f) -> f32 { return dot(unsrgb(c), LUMA); }
 // The luminance that a ground must have for it to be `y` once the pointer's tint lies over it (mixed in
@@ -217,10 +218,51 @@ fn fade(d: f32) -> f32 { return 1.0 - smoothstep(0.35 * g.mat.w, 0.65 * g.mat.w,
 // sideways shift of the sun ray per unit of height; `l` is the sun in the sheet's frame
 fn slant(l: vec3f) -> vec2f { return l.xy / max(l.z, 0.05); }
 // penumbra half width at height dz: it grows with the distance along the ray, which is longer for a low sun
-fn soft(dz: f32, l: vec3f) -> f32 { return 0.02 + dz * g.sun.w * g.sun.z / max(l.z, 0.05); }
+fn soft(dz: f32, l: vec3f) -> f32 { return 0.02 + dz * grows(l); }
+fn grows(l: vec3f) -> f32 { return g.sun.w * g.sun.z / max(l.z, 0.05); }
 
 // steps along the sweep of a solid's outline
 const SWEEP = 6;
+
+// How much of a light element e hides from a point `at` from its middle at the height pz, with the light coming
+// `sl` sideways per unit of height and the edge of its shadow growing `grow` wide per unit: a raised solid from
+// z0 to z1, or a ring (kind 7). Units.
+fn swept(e: Elem, at: vec2f, pz: f32, z0: f32, z1: f32, sl: vec2f, grow: f32) -> f32 {
+    let half = e.rect.zw / UNIT;
+    let r = e.rz.x / UNIT;
+    let dz = z1 - pz;
+    let low = max(z0 - pz, 0.0);
+    var c = 0.0;
+    if e.id.x == 7u {
+        // no nearest point to a ring as a whole: the sweep is taken in steps, one step a few px of sweep, so
+        // that a high one throws no saw-toothed edge
+        let steps = clamp(i32(ceil(length(sl) * (dz - low) * UNIT / 3.0)), 3, 12);
+        for (var i = 0; i <= steps; i++) {
+            let h = mix(low, dz, f32(i) / f32(steps));
+            c = max(c, cov(foot(e, at + sl * h), 0.02 + h * grow));
+        }
+        return c;
+    }
+    // swept footprint: the nearest point of the sweep, so that long shadows of small things stay whole
+    let h = clamp(-dot(at, sl) / max(dot(sl, sl), 1e-4), low, dz);
+    c = cov(sd(at + sl * h, half, r), 0.02 + h * grow);
+    c = max(c, cov(sd(at + sl * dz, half, r), 0.02 + dz * grow));
+    // near a corner of a tall sweep the nearest point is between; most points are far from one
+    if c < 0.999 && length(sl) * (dz - low) * UNIT > 4.0 {
+        for (var i = 1; i < SWEEP; i++) {
+            let k = mix(low, dz, f32(i) / f32(SWEEP));
+            c = max(c, cov(sd(at + sl * k, half, r), 0.02 + k * grow));
+        }
+    }
+    return c;
+}
+// the same for a well: how much of the light its wall keeps from a point in it, `d` from its mouth's outline
+fn sunk(e: Elem, at: vec2f, d: f32, pz: f32, z0: f32, z1: f32, sl: vec2f, grow: f32) -> f32 {
+    let inside = 1.0 - smoothstep(-0.01, 0.03, d);
+    let dz = z1 - pz;
+    if inside <= 0.0 || dz <= 0.004 || pz <= z0 - 0.02 { return 0.0; }
+    return inside * saturate(dz / 0.03) * (1.0 - cov(sd(at + sl * dz, e.rect.zw / UNIT, e.rz.x / UNIT), 0.02 + dz * grow));
+}
 
 // p_px in sheet s; `styled`: with the glow and edge line
 fn occlude(s: u32, p_px: vec3f, self_obj: u32, styled: bool) -> Occ {
@@ -269,13 +311,13 @@ fn occlude(s: u32, p_px: vec3f, self_obj: u32, styled: bool) -> Occ {
                 if t != s || e.id.y == self_obj { continue; }
                 let inside = 1.0 - smoothstep(-0.01, 0.03, d);
                 if inside > 0.0 && dz > 0.004 && p.z > z0 - 0.02 {
-                    let w = inside * saturate(dz / 0.03);
-                    o.sun *= 1.0 - w * (1.0 - cov(sd(at + sl * dz, half, r), soft(dz, l)));
-                    o.ao *= 1.0 - w * g.mat.z * exp(min(d, 0.0) / (dz * 1.4 * g.mat.w)) * saturate(dz / 0.12);
+                    o.sun *= 1.0 - sunk(e, at, d, p.z, z0, z1, sl, grows(l));
+                    o.ao *= 1.0 - inside * saturate(dz / 0.03) * g.mat.z * exp(min(d, 0.0) / (dz * 1.4 * g.mat.w)) * saturate(dz / 0.12);
                 }
             } else if kind == 5u {
-                // the crease where the leaning panel meets the level one
-                if t == s {
+                // the crease where the leaning panel meets the level one, on their own faces alone: not on what
+                // lies over them
+                if t == s && (e.id.y >> GROUP) == (self_obj >> GROUP) {
                     let along = 1.0 - smoothstep(-0.1, 0.05, abs(at.x) - half.x);
                     o.ao *= 1.0 - e.rz.w * along * exp(-abs(at.y) / 0.25);
                 }
@@ -296,42 +338,21 @@ fn occlude(s: u32, p_px: vec3f, self_obj: u32, styled: bool) -> Occ {
                     }
                 }
                 if w <= 0.0 { continue; }
-                // across objects the shadow is sun_through's: an element's own falls on its object alone
-                let own = select(0.0, w, (e.id.y >> GROUP) == (self_obj >> GROUP));
+                // across objects the shadow is sun_through's and the shade sky_seen's: an element's own fall
+                // on its object alone
+                if (e.id.y >> GROUP) != (self_obj >> GROUP) { continue; }
                 // the solid of a leaning desk (kind 6) shades only itself this way
-                if kind == 7u {
-                    // no nearest point to a ring as a whole: the sweep is taken in steps
-                    let low = max(z0 - p.z, 0.0);
-                    var c = 0.0;
-                    // one step a few px of sweep, so that a high one throws no saw-toothed edge
-                    let steps = clamp(i32(ceil(length(sl) * (dz - low) * UNIT / 3.0)), 3, 12);
-                    for (var i = 0; i <= steps; i++) {
-                        let h = mix(low, dz, f32(i) / f32(steps));
-                        c = max(c, cov(foot(e, at + sl * h), soft(h, l)));
-                    }
-                    o.sun *= 1.0 - c * own;
-                } else if kind != 6u || e.id.y == self_obj {
-                    // swept footprint: the nearest point of the sweep, so that long shadows of small things stay whole
-                    let h = clamp(-dot(at, sl) / max(dot(sl, sl), 1e-4), max(z0 - p.z, 0.0), dz);
-                    var c = cov(sd(at + sl * h, half, r), soft(h, l));
-                    c = max(c, cov(sd(at + sl * dz, half, r), soft(dz, l)));
-                    // near a corner of a tall sweep the nearest point is between; most points are far from one
-                    let foot_at = max(z0 - p.z, 0.0);
-                    if c < 0.999 && length(sl) * (dz - foot_at) * UNIT > 4.0 {
-                        for (var i = 1; i < SWEEP; i++) {
-                            let k = mix(foot_at, dz, f32(i) / f32(SWEEP));
-                            c = max(c, cov(sd(at + sl * k, half, r), soft(k, l)));
-                        }
-                    }
-                    o.sun *= 1.0 - c * own;
-                }
+                if kind != 6u || e.id.y == self_obj { o.sun *= 1.0 - w * swept(e, at, p.z, z0, z1, sl, grows(l)); }
                 let close = exp(-max(d, 0.0) / (dz * 0.7 * g.mat.w));
                 o.ao *= 1.0 - w * g.mat.z * close * fade(d) * saturate(dz / 0.15) * saturate((p.z - z0 + 0.25) / 0.25);
             }
         }
     }
     // what lies over everything is shaded by nothing under it
-    if me.p.y < 0.5 { o.sun *= sun_through(world, self_obj); }
+    if me.p.y < 0.5 {
+        o.sun *= sun_through(world, self_obj);
+        o.sky = sky_seen(world, self_obj);
+    }
     seen_obj = self_obj;
     seen_sun = o.sun;
     return o;
@@ -347,7 +368,7 @@ fn ggx(n: vec3f, v: vec3f, l: vec3f, a: f32) -> f32 {
 fn light(n: vec3f, o: Occ) -> vec3f {
     let sun = g.sun_e.rgb * max(dot(n, g.sun.xyz), 0.0) * o.sun;
     let fill = g.fill_e.rgb * max(dot(n, g.fill.xyz), 0.0) * mix(1.0, o.ao, g.amb.y);
-    let amb = g.sky.rgb * PI * mix(g.sky.w, 1.0, 0.5 + 0.5 * n.z) * g.amb.x * o.ao;
+    let amb = g.sky.rgb * PI * mix(g.sky.w, 1.0, 0.5 + 0.5 * n.z) * g.amb.x * o.ao * o.sky;
     return sun + fill + amb;
 }
 
