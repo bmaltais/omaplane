@@ -327,8 +327,8 @@ With reduced motion it stands still and its light stays.
 ## Materials
 
 Every part is **made of** something, named in the look (`[dial] material = plastic`) and changeable as any setting
-(`dial.material`, in the search: "dial material"). Shipped: `plastic`, `velvet`, `rubber`, `brushed` (metal; the
-shipped preset **Brushed** is Moulded with brushed dials). A material is a small
+(`dial.material`, in the search: "dial material"). Shipped: `plastic`, `velvet`, `rubber`, `brushed` (metal; the dials
+of Moulded, the owner's choice). A material is a small
 file of numbers, `values/materials/NAME.toml`, one recipe for all; a new one needs no code. Your own files go in
 `$XDG_CONFIG_HOME/omaplane/materials/`: a new name is a new material, a shipped name changes the numbers you state.
 They are read at start. A broken file, or a name that is not there, is said and drawn as plastic.
