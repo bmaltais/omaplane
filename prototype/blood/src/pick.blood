@@ -5,6 +5,8 @@ namespace desk.app
 
 /// How far from its middle the ray still meets a stander's ball, in half sizes.
 const BALL: f32 = 1.1
+/// The heights tried, from the highest down, for where something held is.
+const DRAG_HEIGHTS: u64 = 32
 
 /// What of an object the ray meets: its solid's top, a sheet a hair over that which reaches beyond it (a menu),
 /// its ball, its ring, the ground beside it.
@@ -19,6 +21,52 @@ struct Sight { x: f32, y: f32, w: f32, h: f32, m: [f32; 16] }
 /// The object met, what of it, the point of the plane under that, and how deep (the smaller the nearer).
 @derive(Copy)
 struct Met { id: u32, face: Face, at: [f32; 2], depth: f32 }
+
+/// Where the middle of stander `o` is drawn, `x y` (desk.geom.stood_at): so that its foot is seen on the place
+/// it stands on. Its true place, which its shadow and light are of, is `o.at`. `floor`, `sharp`: as `footing_of`.
+fn Sight.stander(s: Sight, all: [Object], but: u32, o: Object, floor: f32, sharp: bool) -> [f32; 2] {
+    let footing = footing_of(all, but, o.at[0], o.at[1], o.half, floor, sharp)
+    desk.geom.stood_at(s.m, o.at[0], o.at[1], floor + footing.up, footing.lift, s.w, s.h)
+}
+
+/// Where the middle of stander `o` goes so that the point held, `off` from its middle and `below` under it, is
+/// seen at the ray: its height depends on where that puts it, so the highest height that fits is sought, from the
+/// top down (a low one can put it off what it is seen on).
+fn Sight.held(s: Sight, all: [Object], but: u32, o: Object, off: [f32; 2], below: f32, floor: f32, sharp: bool) -> Option<[f32; 2]> {
+    let z = floor + o.hover + o.half - below
+    let step = highest_top(all, floor) / DRAG_HEIGHTS.to_f32()
+    let fits: f32 = 0.0
+    for k in 0..=DRAG_HEIGHTS {
+        let height = step * (DRAG_HEIGHTS - k).to_f32()
+        let .Some(at) = s.held_over(all, but, o, off, z + height, floor, sharp) else { continue }
+        if support_of(all, but, at[0], at[1], o.half, floor, sharp) >= height - 0.01 {
+            fits = height
+            break
+        }
+    }
+    // and on up from there as far as it still fits
+    let high = std.f32.min(fits + step, highest_top(all, floor))
+    for _ in 0..12 {
+        let middle = 0.5 * (fits + high)
+        let .Some(at) = s.held_over(all, but, o, off, z + middle, floor, sharp) else { break }
+        if support_of(all, but, at[0], at[1], o.half, floor, sharp) >= middle - 0.01 { fits = middle } else { high = middle }
+    }
+    s.held_over(all, but, o, off, z + fits, floor, sharp)
+}
+
+/// The same with the point held at height `z`: its true place lies as far from the one seen as the stander is
+/// drawn from its own, which depends on that place.
+fn Sight.held_over(s: Sight, all: [Object], but: u32, o: Object, off: [f32; 2], z: f32, floor: f32, sharp: bool) -> Option<[f32; 2]> {
+    let .Some(q) = s.on(s.m, z) else { return .None }
+    let at: [f32; 2] = [q.1 - off[0], q.2 - off[1]]
+    for _ in 0..4 {
+        let there = o
+        there.at = at
+        let drawn = s.stander(all, but, there, floor, sharp)
+        at = [q.1 - off[0] - (drawn[0] - at[0]), q.2 - off[1] - (drawn[1] - at[1])]
+    }
+    .Some(at)
+}
 
 /// Where the ray meets the level `up` over what `m` has there.
 fn Sight.on(s: Sight, m: [f32; 16], up: f32) -> Option<(f32, f32, f32)> { desk.geom.meet_matrix(m, up, s.x, s.y, s.w, s.h) }
@@ -64,7 +112,7 @@ fn top_met(all: [Object], menus: [(u32, desk.geom.Rect)], but: u32, s: Sight) ->
 }
 
 /// What the ray meets of all of them: a top, or the ball of one that stands, whichever is nearer; else the ring
-/// of one that shows it (`ringed`), which lies on the top met or on the ground; and with no top there, the ground
+/// of one that shows it (`ringed`), which lies on what that one stands on and is met there alone; and with no top there, the ground
 /// beside one that stands on it. `floor`: the ground's height; `sharp`: as `support_of`.
 fn met_first(all: [Object], menus: [(u32, desk.geom.Rect)], but: u32, ringed: Vec<u32>, floor: f32, sharp: bool, s: Sight) -> Option<Met> {
     let top = top_met(all, menus, but, s)
@@ -72,14 +120,18 @@ fn met_first(all: [Object], menus: [(u32, desk.geom.Rect)], but: u32, ringed: Ve
     for o in all {
         if !o.stands || o.gone { continue }
         let middle = floor + support_of(all, but, o.at[0], o.at[1], o.half, floor, sharp) + o.hover + o.half
-        if s.on(s.m, middle) is .Some(q) && std.f32.hypot(q.1 - o.at[0], q.2 - o.at[1]) < BALL * o.half { nearer(mut out, Met { id: o.id, face: .Ball, at: [q.1, q.2], depth: q.0 }) }
+        let drawn = s.stander(all, but, o, floor, sharp)
+        if s.on(s.m, middle) is .Some(q) && std.f32.hypot(q.1 - drawn[0], q.2 - drawn[1]) < BALL * o.half { nearer(mut out, Met { id: o.id, face: .Ball, at: [q.1, q.2], depth: q.0 }) }
     }
     if out is .Some(met) && met.face == .Ball { return out }
     let at: [f32; 2] = [0.0, 0.0]
     let depth: f32 = 0.0
+    // whose surface the ray is on (0: the ground); a menu is no surface for a mark
+    let on: Option<u32> = .Some(0u32)
     if top is .Some(met) {
         at = met.at
         depth = met.depth
+        on = if met.face == .Top { .Some(met.id) } else { .None }
     } else {
         let .Some(q) = s.on(s.m, floor) else { return out }
         at = [q.1, q.2]
@@ -89,7 +141,7 @@ fn met_first(all: [Object], menus: [(u32, desk.geom.Rect)], but: u32, ringed: Ve
     let beside: Option<Met> = .None
     for o in all {
         if !o.stands || o.gone { continue }
-        if ringed.contains(o.id) && std.f32.abs(std.f32.hypot(at[0] - o.at[0], at[1] - o.at[1]) - RING * o.half) <= RING_GRAB { ring = .Some(Met { id: o.id, face: .Ring, at, depth }) }
+        if ringed.contains(o.id) && on == .Some(footing_of(all, but, o.at[0], o.at[1], o.half, floor, sharp).on) && std.f32.abs(std.f32.hypot(at[0] - o.at[0], at[1] - o.at[1]) - RING * o.half) <= RING_GRAB { ring = .Some(Met { id: o.id, face: .Ring, at, depth }) }
         if top.is_none() && o.outline().has(at[0], at[1]) && support_of(all, but, o.at[0], o.at[1], o.half, floor, sharp) <= RAISED { beside = .Some(Met { id: o.id, face: .Beside, at, depth }) }
     }
     if ring.is_some() { ring } else if beside.is_some() { beside } else { out }
