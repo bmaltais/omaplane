@@ -416,9 +416,8 @@ triangles, things, pictures, lights, camera, and the picture with its passes), r
 - `montage.png`: the largest differences, ours beside Cycles.
 
 `--only REGEX` runs some scenes, `--random N` (30) and `--seed N` the random ones; scenes are data in
-`tools/blender/scenes.py`. The comparison looks straight down from far off (no perspective), and Cycles has no
-velvet, no mirror layer and no element occlusion within an object: a brightness difference alone is a thing to look
-at, not a fault.
+`tools/blender/scenes.py`. The camera is the desk's own, perspective and all. Cycles has no velvet, no mirror layer
+and no element occlusion within an object: a brightness difference alone is a thing to look at, not a fault.
 
 ## On another computer
 
