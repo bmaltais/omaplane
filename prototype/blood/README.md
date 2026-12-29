@@ -318,6 +318,26 @@ to ring and back, and lights what is around it. Start it from the search (`/`, "
 
 With reduced motion it stands still and its light stays.
 
+## Materials
+
+Every part is **made of** something, named in the look (`[dial] material = plastic`) and changeable as any setting
+(`dial.material`, in the search: "dial material"). Shipped: `plastic`, `velvet`, `rubber`. A material is a small
+file of numbers, `values/materials/NAME.toml`, one recipe for all; a new one needs no code. Your own files go in
+`$XDG_CONFIG_HOME/omaplane/materials/`: a new name is a new material, a shipped name changes the numbers you state.
+They are read at start. A broken file, or a name that is not there, is said and drawn as plastic.
+
+| number | range | |
+| --- | --- | --- |
+| `day_r day_g day_b night_r night_g night_b` | 0 to 1 | its own colour, all six or none (then the look's colour) |
+| `roughness`, `gloss` | 0.05 to 1, 0 to 1 | how wide and how bright the highlight |
+| `glow`, `falloff`, `white` | 0 to 1.5, 0.1 to 8, 0 to 1 | velvet's edge glow: strength, how fast it dies, how white |
+| `grain`, `grain_size`, `grain_long`, `grain_cross` | 0 to 0.3, 1 to 8 px, 1 to 64, 0 or 1 | the grain: strength, size, how long, a second across |
+
+On a material with a colour of its own, lettering, marks and the focus ring take whichever ink has 4.5:1 on it.
+The console, the menus and whatever else stands raised are of `panel.material`, grooves and fields of
+`well.material`, things that float of `floating.material`, the lining of the dials of `tray.material` (`V` takes
+velvet out of it). A gauge's `glass` is its cover, not a surface. Not by material yet: fills and dividers.
+
 ## Kept over a restart
 
 **Your settings** are there again at the next start, with no save to press:

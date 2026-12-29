@@ -19,12 +19,14 @@ struct G {
     edge: vec4f,     // glass: rim, tint, how much more at the rim, caustic
     seat: vec4f,     // glass: the dark line inside the rim, the second mirroring, the highlight's stretch
     tint: vec4f,     // glass: its colour
-    velvet: vec4f,   // glow, falloff, nap, px per grain
-    pile: vec4f,     // velvet: how far its glow is towards white
+    spare: vec4f,
+    pile: vec4f,     // y: which pass the Blender check reads (tools/blender)
     glow: vec4f,     // the glow style: strength, width in px for a part 6 px high
     glow_rgb: vec4f,
     line: vec4f,     // the edge line round raised parts, with its strength
     palette: array<vec4f, 39>,
+    mats: array<vec4f, 64>, // 16 materials of 4: colour and 1 if it has one; roughness, highlight gain, metal,
+                            // aniso; glow, falloff, white, grain; px per grain, its length, a second, round
 }
 // rect: centre, half size. rz: corner radius, z0, z1, how far round it its face is cut away (< -1000: not).
 // id: kind, object, own fade (1/16 px), level of the face it is cut in (1/16 px, signed)

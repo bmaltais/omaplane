@@ -1194,3 +1194,18 @@ keys, any resize; a tile has no keys of its own (the menu closes it).
   movement speed; reduced motion or no speed: at once. While it grows, the face is the tile's.
 - **Left:** in the drawn-back view a tile's name plate lies over the tile, which says the same. A parking strip
   (option B) waits for groups.
+
+## Materials as files (2026-12-29, `prototype/blood-reflect`, issue 20)
+
+The recipe is wired; brushed metal is not built yet (`metal`, `aniso`, `grain_round` are read and reach the card's
+table, and nothing draws them).
+
+- One function draws every surface (`shaders/surface.wgsl`, `made`); a vertex carries its material's number.
+- The library's numbers go into each look's set as section NAME, so settings, presets and undo needed no new path.
+- A face that names no material is of the panel's (raised) or the grooves' (well), by its colour token
+  (`Mesh.made`); a floor lined with another than the grooves' is a face like any other (dials are cut into it).
+- `use.velvet` takes velvet out of the tray only; a part set to velvet by hand is velvet.
+- Old `velvet.nap` is read as `velvet.grain`; a preset written here says `grain`, which the frozen Rust skips.
+- Against main: 16 pictures (4 looks, day and night, board flat and desk leaning, velvet and glass in some) byte
+  for byte; with a lit cube, day 1 of 255 at most, night the same.
+- Not measured: frame time. Not seen on a real screen.

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The WGSL of ../values, which stays the source (but common.wgsl: ours, in shaders/), as SPIR-V inside the program: src/spv.blood (generated, not
+# The WGSL of ../values, which stays the source (but common.wgsl and surface.wgsl: ours, in shaders/), as SPIR-V inside the program: src/spv.blood (generated, not
 # in git). `solid` is common + surface, `ink` is common + slug + ink, each with both its entry points; `app`
 # (shaders/app.wgsl, ours alone, with common) draws the pictures of apps, `front` (shaders/front.wgsl)
 # what the front layer needs besides the two layers; `*_lamp` and `thing` are what a lamp and a thing on
@@ -12,7 +12,7 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 # ours: ../values' common.wgsl with the shadow between objects made one for all (sun.wgsl)
 cat shaders/{common,sun}.wgsl >"$tmp/common.wgsl"
-cat "$tmp/common.wgsl" "$wgsl"/surface.wgsl >"$tmp/solid.wgsl"
+cat "$tmp/common.wgsl" shaders/surface.wgsl >"$tmp/solid.wgsl"
 cat "$tmp/common.wgsl" "$wgsl"/{slug,ink}.wgsl >"$tmp/ink.wgsl"
 cat "$tmp/common.wgsl" shaders/app.wgsl >"$tmp/app.wgsl"
 cat "$tmp/common.wgsl" shaders/cast.wgsl >"$tmp/cast.wgsl"
@@ -24,7 +24,7 @@ with_lamps() { # file, the line after which the call goes
     { echo "shaders: the lamps' call has no place in $1: '$2' is not there once" >&2; exit 1; }
 }
 with_lamps shaders/common.wgsl 'c += max(glint, vec3f(0.0)) * g.mat.y;' >"$tmp/common_lamp.wgsl"
-with_lamps "$wgsl/surface.wgsl" 'c += sheen * g.velvet.x * away * side' >"$tmp/surface_lamp.wgsl"
+with_lamps shaders/surface.wgsl '// the lamps are added here' >"$tmp/surface_lamp.wgsl"
 cat "$tmp/common_lamp.wgsl" shaders/{sun,lamp}.wgsl >"$tmp/lamps.wgsl"
 cat "$tmp"/{lamps,surface_lamp}.wgsl >"$tmp/solid_lamp.wgsl"
 cat "$tmp/lamps.wgsl" "$wgsl"/{slug,ink}.wgsl >"$tmp/ink_lamp.wgsl"
