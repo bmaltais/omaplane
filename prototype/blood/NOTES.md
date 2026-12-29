@@ -1213,6 +1213,11 @@ keys, any resize; a tile has no keys of its own (the menu closes it).
   movement speed; reduced motion or no speed: at once. While it grows, the face is the tile's.
 - **Left:** a parking strip (option B) waits for groups.
 
+**Driven by hand** (2026-12-29, `prototype/blood-tiles`), which found: the search said "open" and two windows of
+one title could not be told apart; a minimised app that asked for full screen was told it had it; the desk ended
+(`Anim.value` out of bounds) when a part came after the movements were counted (console minimised, `Ctrl+0`, then
+the cube minimised); the kept file kept the numbers of members whose apps had ended with the desk.
+
 ## Materials as files (2026-12-29, `prototype/blood-reflect`, issue 20)
 
 The recipe is wired, and brushed metal with it (below).
