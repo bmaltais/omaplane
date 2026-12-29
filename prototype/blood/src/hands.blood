@@ -44,11 +44,15 @@ pub enum Grab {
 }
 
 /// What lies under the pointer: a part of the slab of app `win` (its window or a menu of it, its bar, a key of
-/// that, a side or a corner of its rim), or `Ground`, which is all that is not an app's: bare canvas and the desk.
+/// that, a side or a corner of its rim), a control of the page, an object's frame by which it is moved (off all that
+/// can be pressed; a stander's ring, and the ground beside it), a stander's body, or `Ground`.
 @derive(Copy)
 enum Under {
     Ground
     Slab { win: u32, spot: desk.scene.Spot }
+    Part(u32)
+    Frame(u32)
+    Body(u32)
 }
 
 struct Hands {
@@ -82,47 +86,55 @@ fn Page.slab_of(p: Page, id: u32) -> u32 {
     if part.kind == desk.scene.APP { part.item } else { 0 }
 }
 
-/// The one answer to what lies at window position `x y`.
+/// The one answer to what lies at window position `x y`: the ray (pick.blood), then the part on what it met.
 fn Page.under(p: Page, x: f32, y: f32) -> Under {
-    // the board's page does not show the slabs
-    if p.v.board { return .Ground }
-    let at = p.on_plane(x, y, p.v.camera.at)
+    let hit = p.hit(x, y)
+    // a control takes the pointer before the solid it is on
+    let control: Under = if hit != 0 && p.plane.parts[hit.to_u64() - 1].rank == 0 && p.slab_of(hit) == 0 { .Part(hit) } else { .Ground }
+    // the board's page does not show the plane
+    if p.v.board { return control }
     // the window off the plane lies over everything, its menus first
     if p.plane.lifted() is .Some(i) {
         let on = p.on_flight(x, y)
         if p.in_menu(i, on) { return .Slab { win: p.plane.slabs[i].id, spot: .Window } }
         if p.flight_spot(on) is .Some(spot) { return .Slab { win: p.plane.slabs[i].id, spot } }
     }
-    // what is up lies over the rest, the highest first
-    let ceiling = std.f32.MAX
-    loop {
-        let top: f32 = 0.0
-        let zs: Vec<f32> = p.plane.slabs.map { s => p.plane.object(s.id).to_z }
-        for z in zs { if z < ceiling { top = std.f32.max(top, z) } }
-        // a floating console lies over what is lower
-        let c = p.plane.object(CONSOLE_APP)
-        if !c.gone && c.to_z > top && desk.scene.console_seen(p.scene.stand, x, y, p.v.w.to_f32(), p.v.h.to_f32(), p.v.camera.at) is .Some(_) { return .Ground }
-        if top == 0.0 { break }
-        for i in 0..p.plane.slabs.len() {
-            let s = p.plane.slabs[i]
-            if zs[i] != top { continue }
-            let here = p.on_slab(i, x, y)
-            if p.in_menu(i, here) { return .Slab { win: s.id, spot: .Window } }
-            if p.plane.object(s.id).outline().has(here.0, here.1) { return p.spot_of(i, here) }
+    // while an app fills the view nothing but the windows is taken hold of
+    let still = p.plane.large.is_none()
+    let met = if still {
+        let ringed: Vec<u32> = []
+        for t in p.plane.things { if p.ring_shown(t) { ringed.push(t.id) } }
+        met_first(p.plane.objects, p.menus(), p.off_plane(), ringed, p.scene.canvas.z, p.anim.reduced, p.sight(x, y))
+    } else {
+        top_met(p.plane.objects, p.menus(), p.off_plane(), p.sight(x, y))
+    }
+    let .Some(m) = met else { return control }
+    if m.face == .Ball { return .Body(m.id) }
+    if m.face == .Ring { return .Frame(m.id) }
+    if p.plane.slab_index(m.id) is .Some(i) { return if m.face == .Over { .Slab { win: m.id, spot: .Window } } else { p.spot_of(i, (m.at[0], m.at[1])) } }
+    if !(control is .Ground) { return control }
+    if still { .Frame(m.id) } else { .Ground }
+}
+
+fn Page.sight(p: Page, x: f32, y: f32) -> Sight {
+    let w = p.v.w.to_f32()
+    let h = p.v.h.to_f32()
+    Sight { x, y, w, h, m: desk.geom.view(w, h, p.v.camera.at) }
+}
+
+/// The number of the window that is off the plane (0: none).
+fn Page.off_plane(p: Page) -> u32 { if p.plane.lifted() is .Some(i) { p.plane.slabs[i].id } else { 0 } }
+
+/// The menus the apps have open, on the plane: each with the number of its slab.
+fn Page.menus(p: Page) -> Vec<(u32, desk.geom.Rect)> {
+    let out: Vec<(u32, desk.geom.Rect)> = []
+    for s in p.plane.slabs {
+        let at = p.plane.object(s.id).at
+        for l in s.layers {
+            if l.popup { out.push((s.id, desk.geom.rect(at[0] + l.x.to_f32(), at[1] + l.y.to_f32(), l.w.to_f32(), l.h.to_f32()))) }
         }
-        ceiling = top
     }
-    // menus lie over the other slabs, the last on top
-    let n = p.plane.slabs.len()
-    for k in 0..n {
-        let i = n - 1 - k
-        if p.plane.object(p.plane.slabs[i].id).to_z == 0.0 && p.in_menu(i, at) { return .Slab { win: p.plane.slabs[i].id, spot: .Window } }
-    }
-    let win = p.slab_of(p.hit(x, y))
-    let .Some(i) = p.plane.slab_index(win) else { return .Ground }
-    // one that is still on its way up or down is not where it is seen
-    if p.plane.object(p.plane.slabs[i].id).to_z > 0.0 { return .Ground }
-    p.spot_of(i, at)
+    out
 }
 
 /// What a press takes hold of at `spot` of slab `id`. The large one is not moved or resized, and one without its
@@ -269,7 +281,7 @@ fn Page.app_motion(mut p: Page, x: f32, y: f32) -> bool needs { host.wire.Wire, 
                     if spot == .Window { p.point(win, x, y) } else { p.point_nowhere() }
                     p.v.seat.hover = p.id_of(slab_name(win))
                 }
-                .Ground => {
+                _ => {
                     p.point_nowhere()
                     return false
                 }
@@ -438,7 +450,7 @@ fn Page.app_press(mut p: Page, x: f32, y: f32, code: u32, mods: u32) -> bool nee
                 }
             }
         }
-        .Ground => {
+        _ => {
             // the right button turns the view and leaves the keys where they are
             if code == desk.ffi.RIGHT_BUTTON { return false }
             p.do_(desk.act.call("keys.take"))
@@ -512,7 +524,7 @@ fn Page.app_wheel(mut p: Page, across: f32, down: f32, mods: u32) -> bool needs 
                     p.point(win, x, y)
                 }
                 .Slab { .. } => { return true }
-                .Ground => { return false }
+                _ => { return false }
             }
         }
     }

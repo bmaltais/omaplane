@@ -1,0 +1,98 @@
+/// The one ray: what a point of the window meets first of all the objects' solids, on plain data. The top of a
+/// rounded box or a wedge for what lies or floats, a ball for what stands on it, and round that the ring by which
+/// it is moved. Nothing here knows what an object is (hands.blood says what the part met does).
+namespace desk.app
+
+/// How far from its middle the ray still meets a stander's ball, in half sizes.
+const BALL: f32 = 1.1
+
+/// What of an object the ray meets: its solid's top, a sheet a hair over that which reaches beyond it (a menu),
+/// its ball, its ring, the ground beside it.
+@derive(Copy, std.Eq)
+enum Face { Top, Over, Ball, Ring, Beside }
+
+/// The ray from the viewer through `x y` of a window `w` by `h` that shows the plane by the matrix `m`
+/// (desk.geom.view).
+@derive(Copy)
+struct Sight { x: f32, y: f32, w: f32, h: f32, m: [f32; 16] }
+
+/// The object met, what of it, the point of the plane under that, and how deep (the smaller the nearer).
+@derive(Copy)
+struct Met { id: u32, face: Face, at: [f32; 2], depth: f32 }
+
+/// Where the ray meets the level `up` over what `m` has there.
+fn Sight.on(s: Sight, m: [f32; 16], up: f32) -> Option<(f32, f32, f32)> { desk.geom.meet_matrix(m, up, s.x, s.y, s.w, s.h) }
+
+/// Where it meets the top of `piece` of an object at `at` drawn by `m`: the depth, and the point of the plane.
+fn Sight.top(s: Sight, m: [f32; 16], piece: Piece, at: [f32; 2]) -> Option<(f32, f32, f32)> {
+    let r = placed(piece, at)
+    if piece.ramp > 0.0 {
+        let slope = desk.geom.Surface { origin: [r.x, r.y, piece.top + piece.rise], angle: std.f32.atan2(piece.rise, piece.ramp) }
+        if s.on(desk.geom.sheet_matrix(m, slope), 0.0) is .Some(q) && q.1 >= 0.0 && q.1 < r.w && q.2 >= 0.0 && q.2 < std.f32.hypot(piece.ramp, piece.rise) {
+            let there = slope.world([q.1, q.2, 0.0])
+            return .Some((q.0, there[0], there[1]))
+        }
+    }
+    let flat = desk.geom.rect(r.x, r.y + piece.ramp, r.w, r.h - piece.ramp)
+    if s.on(m, piece.top) is .Some(q) && flat.has(q.1, q.2) { return .Some(q) }
+    .None
+}
+
+/// `met` in place of `best` unless that is nearer: of two as near, the later is drawn over.
+fn nearer(mut best: Option<Met>, met: Met) {
+    if best is .Some(b) && b.depth < met.depth { return }
+    best = .Some(met)
+}
+
+/// The nearest top of what does not stand, where each is going to be. `menus`: the sheets over the objects, by
+/// their number; `but`: one that is not on the plane now.
+fn top_met(all: [Object], menus: [(u32, desk.geom.Rect)], but: u32, s: Sight) -> Option<Met> {
+    let out: Option<Met> = .None
+    for o in all {
+        if o.stands || o.gone || o.id == but { continue }
+        let m = if o.to_z > 0.0 { desk.geom.lifted_matrix(s.m, o.to_z, s.w, s.h) } else { s.m }
+        for piece in o.solid {
+            if piece.rect.w <= 0.0 { continue }
+            if s.top(m, piece, o.at) is .Some(q) { nearer(mut out, Met { id: o.id, face: .Top, at: [q.1, q.2], depth: q.0 }) }
+        }
+        for over in menus {
+            if over.0 != o.id { continue }
+            if s.on(m, o.solid[0].top + HAIR) is .Some(q) && over.1.has(q.1, q.2) { nearer(mut out, Met { id: o.id, face: .Over, at: [q.1, q.2], depth: q.0 }) }
+        }
+    }
+    out
+}
+
+/// What the ray meets of all of them: a top, or the ball of one that stands, whichever is nearer; else the ring
+/// of one that shows it (`ringed`), which lies on the top met or on the ground; and with no top there, the ground
+/// beside one that stands on it. `floor`: the ground's height; `sharp`: as `support_of`.
+fn met_first(all: [Object], menus: [(u32, desk.geom.Rect)], but: u32, ringed: Vec<u32>, floor: f32, sharp: bool, s: Sight) -> Option<Met> {
+    let top = top_met(all, menus, but, s)
+    let out = top
+    for o in all {
+        if !o.stands || o.gone { continue }
+        let middle = floor + support_of(all, but, o.at[0], o.at[1], o.half, floor, sharp) + o.hover + o.half
+        if s.on(s.m, middle) is .Some(q) && std.f32.hypot(q.1 - o.at[0], q.2 - o.at[1]) < BALL * o.half { nearer(mut out, Met { id: o.id, face: .Ball, at: [q.1, q.2], depth: q.0 }) }
+    }
+    if out is .Some(met) && met.face == .Ball { return out }
+    let at: [f32; 2] = [0.0, 0.0]
+    let depth: f32 = 0.0
+    if top is .Some(met) {
+        at = met.at
+        depth = met.depth
+    } else {
+        let .Some(q) = s.on(s.m, floor) else { return out }
+        at = [q.1, q.2]
+        depth = q.0
+    }
+    let ring: Option<Met> = .None
+    let beside: Option<Met> = .None
+    for o in all {
+        if !o.stands || o.gone { continue }
+        if ringed.contains(o.id) && std.f32.abs(std.f32.hypot(at[0] - o.at[0], at[1] - o.at[1]) - RING * o.half) <= RING_GRAB { ring = .Some(Met { id: o.id, face: .Ring, at, depth }) }
+        if top.is_none() && o.outline().has(at[0], at[1]) && support_of(all, but, o.at[0], o.at[1], o.half, floor, sharp) <= RAISED { beside = .Some(Met { id: o.id, face: .Beside, at, depth }) }
+    }
+    if ring.is_some() { return ring }
+    if beside.is_some() { return beside }
+    out
+}
