@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
-"""clipper.py LOG FIFO: an app for the clipboard checks. Raw Wayland (wire.py), one window. It does what FIFO
-says, a line each, and writes what happens to it to LOG, a line each. A test tool: the host is Blood.
+"""clipper.py LOG FIFO [tiny|control]: an app for the clipboard checks. Raw Wayland (wire.py), one window. It does
+what FIFO says, a line each, and writes what happens to it to LOG, a line each. A test tool: the host is Blood.
+With `tiny` its window is one pixel, as a helper's is; with `control` it has no window and reads, sets and watches
+both selections through wlr's data-control.
 
 Commands (BOARD is `clipboard` or `primary`):
   copy BOARD TYPE=SPEC...  offers these types; SPEC is text, `@FILE` for its bytes, or `never` (no answer)
@@ -11,6 +13,7 @@ Commands (BOARD is `clipboard` or `primary`):
   many BOARD N             N copies one after another, each source destroying the last
   hostile                  types too long and too many
   drag                     starts a drag
+  twice BOARD              sets its source a second time, which data-control forbids
   quit
 
 Logged: `keys on`, `keys off`, `offer BOARD TYPES` (or `offer BOARD none`), `cancelled BOARD`, `send BOARD TYPE`,
@@ -40,7 +43,8 @@ connect(os.environ.get("WAYLAND_DISPLAY", "omaplane-host"))
 compositor, shm = bind("wl_compositor", 4), bind("wl_shm", 1)
 wm, seat = bind("xdg_wm_base", 2), bind("wl_seat", 5)
 
-# The two selections differ only in their opcodes.
+MODE = sys.argv[3] if len(sys.argv) > 3 else ""
+# The two selections, and data-control's face of them, differ only in their opcodes.
 BOARDS = {}
 kinds = {}  # object -> (what, board)
 
@@ -58,30 +62,37 @@ class Board:
 
 
 offers = {}  # offer object -> (board, types)
-BOARDS["clipboard"] = Board("clipboard", bind("wl_data_device_manager", 3), 1, 1, 1, 5, 1, 2)
-if "zwp_primary_selection_device_manager_v1" in wire.globals_:
-    BOARDS["primary"] = Board("primary", bind("zwp_primary_selection_device_manager_v1", 1), 0, 0, 0, 1, 1, 1)
+if MODE == "control":
+    control = bind("zwlr_data_control_manager_v1", 2)
+    BOARDS["clipboard"] = Board("clipboard", control, 0, 0, 0, 1, 1, 1)
+    BOARDS["primary"] = Board("primary", control, 2, 0, 0, 3, 1, 1)
 else:
-    log("no primary")
+    BOARDS["clipboard"] = Board("clipboard", bind("wl_data_device_manager", 3), 1, 1, 1, 5, 1, 2)
+    if "zwp_primary_selection_device_manager_v1" in wire.globals_:
+        BOARDS["primary"] = Board("primary", bind("zwp_primary_selection_device_manager_v1", 1), 0, 0, 0, 1, 1, 1)
+    else:
+        log("no primary")
 
 keyboard, pointer = new(), new()
 send(seat, 1, keyboard)
 send(seat, 0, pointer)
 
-window, xdg, top = new(), new(), new()
-send(compositor, 0, window)
-send(wm, 2, xdg, window)
-send(xdg, 1, top)
-send(top, 2, "Clipper")
-send(top, 3, "test-clipper")
-send(window, 6)
+window = xdg = top = 0
+if MODE != "control":
+    window, xdg, top = new(), new(), new()
+    send(compositor, 0, window)
+    send(wm, 2, xdg, window)
+    send(xdg, 1, top)
+    send(top, 2, "Clipper")
+    send(top, 3, "test-clipper")
+    send(window, 6)
 
 serial = 0
 mapped = False
 
 
 def show():
-    w, h = 160, 100
+    w, h = (1, 1) if MODE == "tiny" else (160, 100)
     fd = os.memfd_create("clipper")
     os.ftruncate(fd, w * h * 4)
     os.pwrite(fd, struct.pack("I", 0xFF406080) * (w * h), 0)
@@ -173,9 +184,14 @@ def source(board, data):
 
 def copy(board, data, at):
     before, board.source, board.data = board.source, source(board, data), data
-    send(board.device, board.set_selection, board.source, at)
+    set_source(board, at)
     if before:
         send(before, board.destroy_source)
+
+
+def set_source(board, at):
+    """data-control asks for no serial."""
+    send(board.device, board.set_selection, board.source, *([] if MODE == "control" else [at]))
 
 
 def receive(board, offer, kind):
@@ -226,6 +242,8 @@ def command(words):
         kinds_ = ["long/" + "x" * 3000, "text/plain"] + [f"many/{i}" for i in range(400)]
         board = BOARDS["clipboard"]
         copy(board, {k: b"hostile" for k in kinds_}, serial)
+    elif what == "twice":
+        set_source(BOARDS[args[0]], serial)
     elif what == "drag":
         made = source(BOARDS["clipboard"], {"text/plain": b"dragged"})
         send(BOARDS["clipboard"].device, 0, made, window, 0, serial)
