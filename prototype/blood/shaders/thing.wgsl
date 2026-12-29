@@ -1,17 +1,14 @@
 // Things: solid apps that stand on the plane (behind common.wgsl and lamp.wgsl). Each is drawn by marching a
-// distance function inside its own bounds, over the kept picture of the plane: its ring first, on what it stands
-// on, then its body and the glow round it. The body writes its own depth,
-// so the desk and slabs stand before it or behind it as they do before one another.
+// distance function inside its own bounds, over the kept picture of the plane: its body and the glow round it.
+// The body writes its own depth, so the desk and slabs stand before it or behind it as they do before one
+// another.
 
 // r0 r1 r2: the rows that take a world way into the thing's own. at: its middle, half its size. shape: from,
-// to, how far (0 to 1), pointed at. colour: linear, the largest part 1; w: how bright it glows. k.x: the radius of
-// its ring, 0 for none.
+// to, how far (0 to 1), pointed at. colour: linear, the largest part 1; w: how bright it glows. k: nothing,
+// then what thing_light.blood reads back.
 struct Body { r0: vec4f, r1: vec4f, r2: vec4f, at: vec4f, shape: vec4f, colour: vec4f, k: vec4f }
-// A top of what a thing stands on, for its ring. rect: x0 y0 x1 y1 on the sheet. k: the sheet, the height there,
-// the corner radius.
-struct Face { rect: vec4f, k: vec4f }
-// eye: where the viewer is. more.x: how many bodies. face: two for each body
-struct Bodies { eye: vec4f, more: vec4f, b: array<Body, 8>, face: array<Face, 16> }
+// eye: where the viewer is. more.x: how many bodies
+struct Bodies { eye: vec4f, more: vec4f, b: array<Body, 8> }
 @group(0) @binding(13) var<uniform> things: Bodies;
 
 // the glow round a body ends this many half sizes from its middle, and the body itself lies within BOUND
@@ -102,53 +99,74 @@ fn body_colour(b: Body, p: vec3f, way: vec3f, miss: f32, eps: f32, mine: u32) ->
     return saturate(out);
 }
 struct Shot { @location(0) colour: vec4f, @builtin(frag_depth) depth: f32 }
-@fragment fn fs_thing(f: T) -> Shot {
-    let b = things.b[f.i];
+// where the ray through f meets body b: how much of the pixel it covers, how far along, and there in its own
+// frame; `miss` is how near the ray passes its middle and `px` the world's size of a pixel out there
+struct Met { cover: f32, at: f32, own: vec3f, miss: f32, way: vec3f, px: f32 }
+fn met(b: Body, f: T) -> Met {
     let c = b.at.xyz;
     let s = b.at.w;
     let to = f.world - things.eye.xyz;
     let way = normalize(to);
     let ray = passing(things.eye.xyz, c, way);
-    // the world's size of a pixel out there
     let px = max(length(fwidth(f.world)) * 0.7 * ray.at / length(to), 1e-3);
-    var cover = 0.0;
-    var at = ray.at;
-    var body = vec3f(0.0);
-    var own = vec3f(0.0);
+    var m = Met(0.0, ray.at, vec3f(0.0), ray.miss, way, px);
     let bound = BOUND * s;
-    if ray.miss < bound {
-        let half = sqrt(bound * bound - ray.miss * ray.miss);
-        var t = ray.at - half;
-        let end = ray.at + half;
-        let o = own_way(b, things.eye.xyz - c);
-        let d = own_way(b, way);
-        var best = 1e9;
-        var best_t = t;
-        for (var i = 0; i < 72; i++) {
-            let dist = shape_at(b, o + d * t);
-            if dist < best { best = dist; best_t = t; }
-            // half a pixel in it covers the pixel; stopping at the skin would leave it half seen through
-            if dist < -0.5 * px || t > end { break; }
-            t += max(dist * 0.75, 0.25 * px);
-        }
-        cover = saturate(0.5 - best / px);
-        if cover > 0.0 {
-            at = best_t;
-            own = o + d * best_t;
-            body = body_colour(b, own, way, ray.miss, max(0.5 * px, 0.3), (64u + f.i) << GROUP);
-        }
+    if ray.miss >= bound { return m; }
+    let half = sqrt(bound * bound - ray.miss * ray.miss);
+    var t = ray.at - half;
+    let end = ray.at + half;
+    let o = own_way(b, things.eye.xyz - c);
+    let d = own_way(b, way);
+    var best = 1e9;
+    var best_t = t;
+    for (var i = 0; i < 72; i++) {
+        let dist = shape_at(b, o + d * t);
+        if dist < best { best = dist; best_t = t; }
+        // half a pixel in it covers the pixel; stopping at the skin would leave it half seen through
+        if dist < -0.5 * px || t > end { break; }
+        t += max(dist * 0.75, 0.25 * px);
     }
+    m.cover = saturate(0.5 - best / px);
+    if m.cover > 0.0 {
+        m.at = best_t;
+        m.own = o + d * best_t;
+    }
+    return m;
+}
+fn depth_of(way: vec3f, at: f32) -> f32 {
+    let clip = surfs[0].m * vec4f(things.eye.xyz + way * at, 1.0);
+    return clip.z / clip.w;
+}
+// the silhouette alone, for the mask of what is marked (mark.wgsl): its share of the pixel is the alpha
+fn silhouette(f: T, colour: f32) -> Shot {
+    let m = met(things.b[f.i], f);
+    if m.cover <= 0.0 { discard; }
+    return Shot(vec4f(vec3f(colour), m.cover), depth_of(m.way, m.at));
+}
+@fragment fn fs_mark_thing(f: T) -> Shot { return silhouette(f, 1.0); }
+// takes out of the mask what a body in front hides
+@fragment fn fs_erase_thing(f: T) -> Shot { return silhouette(f, 0.0); }
+@fragment fn fs_thing(f: T) -> Shot {
+    let b = things.b[f.i];
+    let c = b.at.xyz;
+    let s = b.at.w;
+    let hit = met(b, f);
+    let way = hit.way;
+    let cover = hit.cover;
+    let at = hit.at;
+    let own = hit.own;
+    var body = vec3f(0.0);
+    if cover > 0.0 { body = body_colour(b, own, way, hit.miss, max(0.5 * hit.px, 0.3), (64u + f.i) << GROUP); }
     // the check's passes: the body alone, no glow
     if g.pile.y > 0.5 {
         if cover < 0.5 { discard; }
         seen_obj = (64u + f.i) << GROUP;
         seen_sun = sun_through(c + world_way(b, own), seen_obj);
         // (body_colour asked the lamps last, at this point)
-        let p_clip = surfs[0].m * vec4f(things.eye.xyz + way * at, 1.0);
-        return Shot(vec4f(pass_colour(), 1.0), p_clip.z / p_clip.w);
+        return Shot(vec4f(pass_colour(), 1.0), depth_of(way, at));
     }
     // the glow round it, none at the square's edge
-    let r = ray.miss / s;
+    let r = hit.miss / s;
     let window = 1.0 - smoothstep(0.6, HALO, r);
     let night = g.viewport.z > 0.5;
     let most = select(0.24, 0.6, night);
@@ -157,39 +175,7 @@ struct Shot { @location(0) colour: vec4f, @builtin(frag_depth) depth: f32 }
     let alpha = cover + halo * (1.0 - cover);
     if alpha <= 0.002 { discard; }
     let rgb = (srgb(body) * cover + lit_halo * halo * (1.0 - cover)) / alpha;
-    let clip = surfs[0].m * vec4f(things.eye.xyz + way * at, 1.0);
-    return Shot(vec4f(rgb + dither(f.clip.xy), alpha), clip.z / clip.w);
-}
-
-// ---- its ring: a mark on the top of what it stands on, drawn as part of that sheet ----
-// a square round its place, in the sheet's own frame, cut to the top. `world` is the place on the sheet here.
-@vertex fn vs_ring(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> T {
-    let b = things.b[i / 2u];
-    let f = things.face[i];
-    var corner = array<vec2f, 6>(vec2f(0.0, 0.0), vec2f(1.0, 0.0), vec2f(0.0, 1.0), vec2f(0.0, 1.0), vec2f(1.0, 0.0), vec2f(1.0, 1.0));
-    let sf = surfs[u32(f.k.x)];
-    // the place of its middle's x y on the sheet
-    let lean = sf.origin.w;
-    let at = vec2f(b.at.x - sf.origin.x, (b.at.y - sf.origin.y - f.k.y * sin(lean)) / cos(lean));
-    let reach = select(0.0, (b.k.x + 3.0), b.k.x > 0.0) / vec2f(1.0, cos(lean));
-    let lo = max(at - reach, f.rect.xy);
-    let hi = max(min(at + reach, f.rect.zw), lo);
-    // a hair over the face, over an app's picture that lies on it too
-    let local = vec3f(mix(lo, hi, corner[v]), f.k.y + 0.25);
-    return T(sf.m * vec4f(local, 1.0), local, i);
-}
-@fragment fn fs_ring(f: T) -> @location(0) vec4f {
-    let b = things.b[f.i / 2u];
-    let face = things.face[f.i];
-    let sf = surfs[u32(face.k.x)];
-    let q = sf.origin.xyz + rot(f.world, sf.origin.w);
-    // the world's size of a pixel there, and how much of it is on the top
-    let pixel = max(length(fwidth(q.xy)) * 0.7, 1e-3);
-    let half = 0.5 * (face.rect.zw - face.rect.xy);
-    let inside = saturate(0.5 - sd(f.world.xy - face.rect.xy - half, half, face.k.z) / pixel);
-    let ring = saturate(0.5 - (abs(length(q.xy - b.at.xy) - b.k.x) - 1.0) / pixel) * inside;
-    if g.pile.y > 0.5 || b.k.x <= 0.0 || ring <= 0.002 { discard; }
-    return vec4f(token(2u).rgb, ring + dither(f.clip.xy));
+    return Shot(vec4f(rgb + dither(f.clip.xy), alpha), depth_of(way, at));
 }
 
 // ---- from the sun, into its own tile of the sun's picture (sun.wgsl) ----
