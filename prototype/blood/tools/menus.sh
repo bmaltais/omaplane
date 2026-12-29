@@ -97,7 +97,7 @@ until_ "the app is there" plane "slab.1 running"
 until_ "the cube is there" things "thing.2 at"
 sleep 1
 # the window as it is laid out: the cube, the app's title bar and window, bare ground, the second mute key
-cube="1013 203" title="1300 426" window="1284 550" ground="300 800" mute="696 678"
+cube="1366 540" title="446 426" window="446 550" ground="300 800" mute="886 678"
 
 if [ "$part" = sun ]; then
   # a right drag turns the view and opens nothing
@@ -109,7 +109,7 @@ if [ "$part" = sun ]; then
   [[ "$(last state)" != *"turn 0.0 "* ]] || fail "a right drag did not turn the view: $(last state)"
   none "a right drag"
   key -M ctrl -k 0 -m ctrl
-  until_ "home again" state "tilt 0.0 zoom 1.0 pan 190.0,0.0 turn 0.0 "
+  until_ "home again" state "tilt 0.0 zoom 1.0 pan 0.0,0.0 turn 0.0 "
   sleep 0.5
 
   # a right click in an app's window is the app's
@@ -147,6 +147,7 @@ if [ "$part" = sun ]; then
   key -M logo -k Escape -m logo
   menu 960 20 "app"
   [[ "$(last menu)" == *"row Put it back"* ]] || fail "no way back from the filled view: $(last menu)"
+  grim "$dir/large-menu.png"
   inside "at the top edge"
   pick "row Put it back"
   until_ "puts it back" plane "size=300x210"
@@ -155,7 +156,7 @@ if [ "$part" = sun ]; then
   # a press beside the menu closes it and does nothing else: here on the app's close key
   menu $ground "ground form list"
   grim "$dir/ground-day.png"
-  click 1422 426
+  click 580 426
   closed "a press outside"
   sleep 0.4
   [[ "$(last plane)" == *"slab.1 running"* ]] || fail "the press beside the menu did something: $(last plane)"
@@ -214,7 +215,7 @@ if [ "$part" = sun ]; then
   closed "Esc"
   point "to $ground"
   point down
-  for i in 1 2 3 4; do point "to $((300 + 222 * i)) $((800 - 45 * i))"; done
+  for i in 1 2 3 4; do point "to $((300 + 134 * i)) $((800 - 129 * i))"; done
   point up
   sleep 0.6
   menu 1901 23 "thing form sun"
@@ -228,7 +229,7 @@ if [ "$part" = sun ]; then
 
   # and so does an app
   key -M ctrl -k 0 -m ctrl
-  until_ "home again" state "pan 190.0,0.0 turn 0.0 "
+  until_ "home again" state "pan 0.0,0.0 turn 0.0 "
   sleep 0.5
   menu $title "app"
   pick "row Close"
