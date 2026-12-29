@@ -1198,3 +1198,6 @@ keys, any resize; a tile has no keys of its own (the menu closes it).
 - A tray that grows (a drop, a new window) may come to lie over another tray or a window that is not its own;
   belonging does not follow. A new window keeps off everything but the frames' own bare ground.
 - Belonging is `Plane.belong`, not a field of the object, so that a window its shell brings back later is still in.
+- **Left** (first try): typing the name as a group is made (the name is given by `group.name`); resizing by a
+  corner (`app.resize` and "Fit to contents" do it); a proposal for the dock (the tray under an app's blocks in
+  the model); several selected objects (there is no selection yet); the folded group.
