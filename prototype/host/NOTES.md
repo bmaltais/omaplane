@@ -97,6 +97,14 @@ secret hint too); neither they nor the bytes are logged.
 
 - Two boards, clipboard and primary selection (`zwp_primary_selection_device_manager_v1`).
 - Only the app with the keys gets an offer; an older offer still asked for gets an empty pipe.
+- **Data-control** (`ext_data_control_v1`, `zwlr_data_control_v1` version 2, `src/wire_control.blood`): the same
+  offers for a program without a window (`wl-copy`, `wl-paste`, a clipboard manager). Every app may read, set and
+  watch both selections at any time, as on Hyprland (decided 2026-12-28): the rule above holds for the plain
+  protocols only. No serial; a set counts from now, so an app's earlier input no longer serves it. A source is set
+  once (`used_source`). `wl-copy --clear` empties what was copied on the plane, not what was copied outside.
+- **A window of one pixel** is lent the keys when it is mapped (`lend_keys`): wl-clipboard's way without
+  data-control, which would else wait for ever. It hears enter and leave; who has the keys hears nothing. Any other
+  program that waits in a larger window for the keys shows as an app and gets them by a click, as before.
 - A copy needs a serial the app was given, not older than the selection's: a copy made elsewhere since outdates an
   app's last input, as on other compositors.
 - **The source closes:** the selection here is empty. No copy is kept by us; a clipboard manager outside that has
@@ -112,10 +120,6 @@ drags to and from outside, the desk's own `start_drag` and `enter` on the outer 
 ## What an app still cannot do
 
 - Drag and drop (above).
-- `ext-data-control` / `wlr-data-control`: a program without a window has no way to the selection. `wl-copy` and
-  `wl-paste` then open a one-pixel window and wait for the keys, which a new window does not get: in a terminal on
-  the plane both **hang**, and a small empty slab shows (tried 2026-12-28). So does whatever calls them (nvim's
-  clipboard). Hyprland gives every program data-control, past the rule that only the app with the keys is offered.
 - Show a pointer picture it keeps on the card (the arrow stands for it; shapes and shared memory pictures work),
   type through an input method, touch.
 - Scale other than 1 (no fractional scale), buffer transforms (ignored).
