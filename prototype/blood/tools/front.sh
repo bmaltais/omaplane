@@ -165,6 +165,14 @@ part_dock() {
   drag 300 500 700 500
   settle
   local away x y
+  # the tray follows the look
+  press n
+  settle
+  at_key Console
+  grim "$out/tray.png"
+  [ "$(magick "$out/tray.png" -crop "1x1+$x+$((y + 27))" -format '%[fx:mean<0.4]' info:)" = 1 ] || fail "the tray stayed in day at night"
+  press n
+  settle
   away=$(view)
   tap_key "Alpha Shell"
   keys slab.1 "a press goes to it"

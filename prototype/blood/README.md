@@ -364,6 +364,8 @@ console and cubes are in it like any window, by their desktop entry, app id or n
 - **Look.** A kept app that is not open lies flat on the tray; an open one stands up as a key; the one in use is
   that key pressed in, with an accent mark. One being started is half up, with a grey mark. Several windows of one
   app are one key with a count. Flat against raised says running or not without a row of dots.
+- **Asking:** an app that asks for attention and is not in use has a plate of the accent under its icon, and a
+  dot on its bar. It stays still, until it has the keys.
 - **Press:** not open: starts it, as the search does. Open: the view flies to it and it gets the keys. Already in
   use and all in view: back to where you were. Several windows: the menu lists them by title.
 - **Middle press:** one more. **Right press:** the object's own menu rows, then New window and Keep in dock or
@@ -378,8 +380,14 @@ console and cubes are in it like any window, by their desktop entry, app id or n
   `dock.menu`; keeping and moving can be undone. The kept apps and their order are one line each in
   `$XDG_STATE_HOME/omaplane/dock`.
 
-An app asking for attention is not
-shown: the host has no xdg-activation. A window's picture on the key is for later. `tools/front.sh` checks it
+An app asks with
+`xdg_activation_v1`. Without a good token it is only marked. A good one comes from the app with the keys (a link
+opened from a terminal shows in the browser) or from a start of ours (`XDG_ACTIVATION_TOKEN`): the named app is
+gone to, and the view moves only if it was not all in sight. A start answered by a program that runs already leaves
+no empty slab behind. `attention.go` off: such asks are marked too (our starts are still gone to). The action is
+`app.attention`, and `p.list()` says `asks`.
+
+A window's picture on the key is for later. `tools/front.sh` checks the dock
 (part `dock`); its order, grouping, press meaning, hide rule and layout are unit tests.
 
 ## Layout
@@ -441,6 +449,7 @@ shown: the host has no xdg-activation. A window's picture on the key is for late
 | `src/front.blood`, `front_parts.blood` | the front layer: its state, events and building; the search's parts |
 | `src/searching.blood`, `search.blood` | what the search finds and does; the order of its rows |
 | `src/dock.blood`, `dock_row.blood`, `dock_draw.blood` | the dock: its rules on plain data; its state, events and page; how its keys look |
+| `src/attention.blood`, `../host/src/activation.blood` | windows that ask for attention; the tokens that say the person asked |
 | `src/menu.blood`, `menu_rows.blood` | the right-click menu: opening, pointer, wheel, keys; its rows, as data |
 | `src/menu_draw.blood`, `menu_fan.blood`, `menu_mesh.blood` | its sun, ring and list; the fan's geometry; the slices |
 | `src/gpu_front.blood`, `shaders/front.wgsl` | the front layer on the card: over a kept picture of the plane, shadow, icons |
