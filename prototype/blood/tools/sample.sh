@@ -315,7 +315,7 @@ part_weather() {
     sleep 0.1
   done
   [ "$(thing at)" != "$at" ] || fail "a drag of its land did not move it: $(last things)"
-  # round it, on its ring, the wheel sizes it, as any thing
+  # at its edge the wheel sizes it, as any thing
   IFS=, read -r x y <<<"$(thing at)"
   IFS=' ' read -r x y <<<"$(at "$x" "$y")"
   edge=$(thing edge)
@@ -325,7 +325,7 @@ part_weather() {
     [ "$(thing edge)" != "$edge" ] && break
     sleep 0.1
   done
-  [ "$(thing edge)" != "$edge" ] || fail "the wheel over its ring did not size it: $(last things)"
+  [ "$(thing edge)" != "$edge" ] || fail "the wheel at its edge did not size it: $(last things)"
 
   point "to 100 1000"
   stand_still
