@@ -13,6 +13,105 @@ fn value_noise(q: vec2f) -> f32 {
     let u = f * f * (3.0 - 2.0 * f);
     return mix(mix(grain(i), grain(i + vec2i(1, 0)), u.x), mix(grain(i + vec2i(0, 1)), grain(i + vec2i(1, 1)), u.x), u.y);
 }
+// The angle the pointer of dial `obj` stands at (0: not a dial).
+fn turned(obj: u32) -> f32 {
+    for (var i = 0u; i < 8u; i++) {
+        let t = g.turns[i];
+        if u32(t.x) == obj { return t.y; }
+        if u32(t.z) == obj { return t.w; }
+    }
+    return 0.0;
+}
+// The middle of the body of object `obj` near p of sheet s, and whether there is one.
+fn middle(s: u32, p: vec2f, obj: u32) -> vec3f {
+    let span = tile(s, p);
+    for (var k = span.x; k < span.x + span.y; k++) {
+        let e = elems[near[k]];
+        if e.id.x == 4u && e.id.y == obj { return vec3f(e.rect.xy, 1.0); }
+    }
+    return vec3f(0.0);
+}
+// Noise along ring `i` of the grain at `turn` (a share of a round), its grains `long` radians apart: it closes.
+fn ring(i: i32, turn: f32, long: f32) -> f32 {
+    let n = max(i32(round(2.0 * PI * (f32(i) + 0.5) / long)), 1);
+    let x = turn * f32(n);
+    let k = i32(floor(x));
+    let f = fract(x);
+    return mix(grain(vec2i(k % n, i)), grain(vec2i((k + 1) % n, i)), f * f * (3.0 - 2.0 * f));
+}
+const KNEE = 0.55;
+// A brushed metal at p: what it mirrors of the room and of the sun and fill, wider across its grain than along
+// it. Its grain runs round the middle of its body (`pile.w`) and turns with it, or straight along x. Linear.
+fn brushed(m: u32, colour: vec3f, n: vec3f, p: vec3f, self_obj: u32, s: u32, px: f32, o: Occ) -> vec3f {
+    let surface = g.mats[m * 4u + 1u];
+    let soft = g.mats[m * 4u + 2u];
+    let pile = g.mats[m * 4u + 3u];
+    let me = surfs[s];
+    var t = vec3f(1.0, 0.0, 0.0);
+    var aniso = surface.w;
+    let size = pile.x;
+    var across = p.y / size;
+    var along = p.x / (size * pile.y);
+    var rough = 0.0;
+    var mid = vec3f(0.0);
+    if pile.w > 0.5 { mid = middle(s, p.xy, self_obj); }
+    if mid.z > 0.0 {
+        let d = p.xy - mid.xy;
+        let r = max(length(d), 1e-3);
+        t = vec3f(-d.y, d.x, 0.0) / r;
+        // the rings meet in the middle: no way of the grain there
+        aniso *= smoothstep(0.0, 3.0, r);
+        let turn = fract((atan2(d.y, d.x) - turned(self_obj)) / (2.0 * PI));
+        across = r / size;
+        let i = i32(floor(across));
+        let f = fract(across);
+        rough = mix(ring(i, turn, pile.y * size / max(r, size)), ring(i + 1, turn, pile.y * size / max(r, size)), f);
+    } else {
+        rough = value_noise(vec2f(along, across));
+    }
+    let nap = (rough - 0.5) * soft.w * (1.0 - smoothstep(0.6, 1.1, px / size));
+    t = normalize(t - n * dot(t, n));
+    // as Blender takes roughness and anisotropy
+    let a = max(surface.x * surface.x, 0.02);
+    let aspect = sqrt(1.0 - 0.9 * aniso);
+    brush = Brush(t, a * aspect, a / aspect, surface.y);
+    // in the frame of the light rig
+    let turn = me.origin.w - me.p.x;
+    let nr = rot(n, turn);
+    let tr = rot(t, turn);
+    let v = rot(g.eye.xyz, -me.p.x);
+    let flat_light = light(vec3f(0.0, 0.0, 1.0), OPEN);
+    // the room, as a share of the flat light: the sky above, the raised face's colour round about
+    let sky = g.sky.rgb * PI * g.amb.x / flat_light;
+    let up = smoothstep(-0.8, 0.5, reflect(-v, nr).z);
+    let room = mix(unsrgb(token(10u).rgb), sky, up) * o.sky * mix(0.5, 1.0, o.ao);
+    // the room is brighter where the sun stands and opposite: a surface wider across its grain shows that as
+    // two pale and two dark fans
+    let b = rot(cross(n, t), turn).xy;
+    let toward = dot(b, g.sun.xy) / max(length(b) * length(g.sun.xy), 1e-4);
+    var c = fresnel(colour, dot(nr, v)) * room * mix(1.0, mix(0.55, 1.25, toward * toward), aniso);
+    let sun = fresnel(colour, dot(g.sun.xyz, normalize(v + g.sun.xyz))) * g.sun_e.rgb * ggx_brushed(nr, tr, v, g.sun.xyz, brush.along, brush.across) * o.sun;
+    let fill = fresnel(colour, dot(g.fill.xyz, normalize(v + g.fill.xyz))) * g.fill_e.rgb * ggx_brushed(nr, tr, v, g.fill.xyz, brush.along, brush.across);
+    c = (c + (sun + fill) * PI / flat_light * surface.y) * (1.0 + 2.0 * nap);
+    // a highlight gets near white and never to a flat patch of it
+    let over = max(c - KNEE, vec3f(0.0));
+    return min(c, vec3f(KNEE)) + (1.0 - KNEE) * over / (over + 1.0 - KNEE);
+}
+// The ink of a mark on a metal needs 3 to 1 against it whatever shines there: its luminance is held, softly,
+// over that by day and under it at night.
+fn held(c: vec3f) -> vec3f {
+    let ink = luma(token(0u).rgb);
+    let y = max(dot(c, LUMA), 1e-4);
+    var to = 0.0;
+    if g.viewport.z > 0.5 {
+        let top = (ink + 0.05) / 3.0 - 0.05;
+        to = y / pow(1.0 + pow(y / top, 4.0), 0.25);
+    } else {
+        let low = 3.0 * (ink + 0.05) - 0.05;
+        to = pow(pow(y, 4.0) + pow(low, 4.0), 0.25);
+    }
+    return c * (to / y);
+}
 // The face of material `m` at p of sheet s, its colour `albedo`. Every part of the recipe a material does not
 // state is nothing: plastic is its light and its highlight, velvet has no highlight but a grain and a glow.
 fn made(m: u32, albedo: vec3f, n: vec3f, p: vec3f, self_obj: u32, s: u32, px: f32) -> vec3f {
@@ -24,8 +123,9 @@ fn made(m: u32, albedo: vec3f, n: vec3f, p: vec3f, self_obj: u32, s: u32, px: f3
     // true light: the normal as it is in the world. Evened: as on a level sheet. Between: part way.
     let nr = rot(n, me.origin.w - me.p.x);
     let v = rot(g.eye.xyz, -me.p.x);
+    let metal = surface.z > 0.5;
     var nap = 0.0;
-    if soft.w > 0.0 {
+    if soft.w > 0.0 && !metal {
         let size = pile.x;
         // two grids turned against one another, so that neither shows as one
         let q = vec2f(p.x * 0.8 - p.y * 0.6, p.x * 0.6 + p.y * 0.8);
@@ -34,13 +134,18 @@ fn made(m: u32, albedo: vec3f, n: vec3f, p: vec3f, self_obj: u32, s: u32, px: f3
         nap = (rough - 0.5 * (1.0 + pile.z)) * 1.6 * soft.w * (1.0 - smoothstep(0.6, 1.1, px / size));
     }
     let up = vec3f(0.0, 0.0, 1.0);
-    var c = unsrgb(albedo) * light(nr, o) / light(up, OPEN) * (1.0 + 2.0 * nap);
-    if surface.y > 0.0 {
+    var c = vec3f(0.0);
+    if metal {
+        c = brushed(m, unsrgb(albedo), n, p, self_obj, s, px, o);
+    } else {
+        c = unsrgb(albedo) * light(nr, o) / light(up, OPEN) * (1.0 + 2.0 * nap);
+    }
+    if surface.y > 0.0 && !metal {
         let a = max(surface.x * surface.x, 0.02);
         let glint = g.sun_e.rgb * (o.sun * ggx(nr, v, g.sun.xyz, a) - ggx(up, v, g.sun.xyz, a));
         c += max(glint, vec3f(0.0)) * surface.y;
     }
-    if soft.x > 0.0 {
+    if soft.x > 0.0 && !metal {
         let away = pow(saturate(1.0 - dot(nr, v)), soft.y);
         // the glow takes the light's side a little, and dies in the corners where no light gets
         let side = 0.55 + 0.45 * saturate(dot(nr, g.sun.xyz)) * o.sun;
@@ -48,7 +153,13 @@ fn made(m: u32, albedo: vec3f, n: vec3f, p: vec3f, self_obj: u32, s: u32, px: f3
         c += sheen * soft.x * away * side * mix(0.4, 1.0, o.ao) * (1.0 + 1.2 * nap);
     }
     // the lamps are added here
-    return readable(style(srgb(clamp(c, vec3f(0.0), vec3f(1.0))), o), albedo, o.words);
+    var ground = albedo;
+    if metal {
+        c = held(c);
+        // a metal is not of its colour: words on it are held against the far end from their ink
+        ground = vec3f(select(1.0, 0.0, g.viewport.z > 0.5));
+    }
+    return readable(style(srgb(clamp(c, vec3f(0.0), vec3f(1.0))), o), ground, o.words);
 }
 struct VIn { @location(0) pos: vec3f, @location(1) normal: vec3f, @location(2) tag: vec2u }
 struct V {
