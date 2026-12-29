@@ -229,7 +229,7 @@ part_film() {
   settled() { [[ "$(last apps)" == *"640x360 at $(of slab.1 1),$(of slab.1 2) "* ]]; }
   holds "the player's size" settled
   was="640x360 at $(of slab.1 1),$(of slab.1 2) "
-  read -r x y <<<"$(seen "$(win_of slab.1)" 602 -20)"
+  read -r x y <<<"$(seen "$(win_of slab.1)" 596 -20)"
   click "$x" "$y"
   # to the screen's edges under the bar, on whole pixels
   await "filling the view" apps "1920x1042 at $(of slab.1 1),$(of slab.1 2) menus 0 seen 0.0,38.0 1920.0,38.0 1920.0,1080.0 0.0,1080.0"
@@ -242,7 +242,7 @@ part_film() {
   click "$tx" "$ty"
   await "a click over the covered app" plane "keys=slab.1 "
   sleep 0.3
-  click 1882 18
+  click 1860 18
   await "put back to its size and place" apps "$was"
   sleep 0.5
   # the film asks by itself, with its own key
@@ -265,7 +265,7 @@ part_film() {
   [ "$n" -ge 20 ] || fail "back in sight: $n pictures a second"
   grim "$dir/back.png"
   # minimised by the key on its bar: a tile where it stands that draws nothing, and a click on it brings it back
-  read -r x y <<<"$(seen "$(win_of slab.1)" 576 -20)"
+  read -r x y <<<"$(seen "$(win_of slab.1)" 564 -20)"
   click "$x" "$y"
   await "minimised by its key" apps " parked"
   sleep 0.5
