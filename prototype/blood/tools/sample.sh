@@ -176,8 +176,10 @@ part_sample() {
   sleep 0.5
   [ $(($(frames) - n)) -ge 15 ] || fail "the rain does not fall: $(($(frames) - n)) frames in half a second"
   point "to 100 1000"
-  wtype m
-  sleep 1
+  # the search finds the action
+  wtype -s 300 -d 15 /
+  wtype -s 600 -d 15 'reduced motion' -k Return
+  sleep 2
   rests "reduced motion"
   alive
   # after a restart it stands where it was left, with its model and its sun
