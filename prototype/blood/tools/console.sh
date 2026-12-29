@@ -53,6 +53,7 @@ part_day() {
   # a window right of where the console stands, its top at the crease's height
   start --app "python3 -I $here/tools/asker.py $dir/one.log" --do 'app.move slab.1 1400 640'
   until_ "the app" "slab.1 running at=1400,640"
+  # the view moves to show the console and the window
   settle
   is "at the start" "open true floats false at 805,650 z 0"
   grim "$dir/start.png"
@@ -64,8 +65,8 @@ part_day() {
   is "clicked" "focused true"
 
   # to free ground: it lies down there, and undo takes it back
-  drag -500 200
-  is "dragged to free ground" "open true floats false at 305,850 z 0"
+  drag -150 120
+  is "dragged to free ground" "open true floats false at 655,770 z 0"
   grim "$dir/moved.png"
   undo
   is "undo of the drag" "floats false at 805,650"
@@ -76,10 +77,10 @@ part_day() {
   [[ "$(console)" =~ z\ [1-9] ]] || fail "it is not up: $(console)"
   read -r x y <<<"$(frame)"
   # the mute key of the computer's first column, from the frame's place
-  mx=$((x + 72)) my=$((y + 36))
+  mx=$((x + 76)) my=$((y - 31))
   click "$mx" "$my"
   settle
-  [[ "$(focus)" == desk.key.* ]] || fail "no key at $mx,$my on the floating console: $(last state:)"
+  [[ "$(focus)" == desk.mute.* ]] || fail "no key at $mx,$my on the floating console: $(last state:)"
   grim "$dir/floats.png"
 
   # its menu closes it, and nothing of it is left
@@ -87,10 +88,11 @@ part_day() {
   point "to $x $y"
   point rdown
   point rup
-  logged "no menu" "$dir/desk.log" '^menu: .*Console'
+  logged "no menu" "$dir/desk.log" '^menu: open true kind app .*row Close '
   settle
   grim "$dir/menu.png"
-  wtype -s 100 -k Up -k Return
+  read -r x y <<<"$(last menu: | sed 's/.*\[row Close \([0-9]*\),\([0-9]*\)\].*/\1 \2/')"
+  click "$x" "$y"
   is "closed by the menu" "open false"
   settle
   grim "$dir/closed.png"
@@ -109,11 +111,11 @@ part_day() {
   settle
 
   # its place is kept over a restart; with "Console at start" off it starts closed
-  drag -700 150
-  is "put where it stays" "open true floats false at 705,840"
+  drag -600 150
+  is "put where it stays" "open true floats false at 805,840"
   stop
   start
-  is "after a restart" "open true floats false at 705,840"
+  is "after a restart" "open true floats false at 805,840"
   grim "$dir/restart.png"
   wtype -s 100 -d 20 /
   logged "no search" "$dir/desk.log" '^front: shown true'

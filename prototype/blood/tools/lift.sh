@@ -180,6 +180,15 @@ part_day() {
   # still in use under the floating one, so still up, but not floating
   floats 1 && fail "undo of lift: $(plane)"
   grim "$dir/put-down.png"
+
+  # over the console nothing of it comes through, its raised back and dials included
+  carry 1 720 330
+  floats 1 || fail "let go over the console: $(plane)"
+  say "over the console it is $(up 1) up"
+  grim "$dir/console.png"
+  read -r x y <<<"$(seen 1 6 6)"
+  n=$(magick "$dir/console.png" -crop "468x308+$x+$y" +repage -unique-colors -format %w info:)
+  [ "$n" -lt 40 ] || fail "the console shows through the window over it: $n colours, $(last apps)"
 }
 until_menu() {
   for _ in $(seq 100); do
