@@ -265,6 +265,7 @@ plate_menu() {
 }
 
 hud_checks() {
+  # shellcheck disable=SC2034 # panel_of fills all four
   local x y w h was conf=$XDG_CONFIG_HOME/omaplane/settings.conf
   cp "$conf" "$dir/before.conf"
   # arranging from the search, with no component pointed at: the empty place offers the view keys
@@ -374,6 +375,7 @@ map_checks() {
   # away: a press on a block goes there, a second one back
   drag 300 800 900 800
   settle
+  # shellcheck disable=SC2034 # read by eval
   away=$(view)
   at_block Console
   click "$x" "$y"
@@ -409,6 +411,7 @@ map_checks() {
   fx=$((fx + 6 > gx + 4 ? fx + 6 : gx + 4)) fy=$((fy + 6 > gy + 4 ? fy + 6 : gy + 4))
   was=$(view)
   local from
+  # shellcheck disable=SC2034 # read by eval
   from=$(mid_x)
   drag "$fx" "$fy" $((fx + 30)) "$fy"
   # shellcheck disable=SC2016
