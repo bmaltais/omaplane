@@ -82,6 +82,8 @@ part_day() {
   settle
   [[ "$(focus)" == desk.mute.* ]] || fail "no key at $mx,$my on the floating console: $(last state:)"
   grim "$dir/floats.png"
+  # the window it was laid on stays down
+  [[ "$(last apps)" != *" up "* ]] || fail "the window under it rose: $(last apps)"
 
   # its menu closes it, and nothing of it is left
   read -r x y <<<"$(frame)"
