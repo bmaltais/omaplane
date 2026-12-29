@@ -11,9 +11,13 @@ set -euo pipefail
 source "$(dirname "$0")/window.sh"
 
 entries() { :; }
+# the windows' bodies are REST thick (the look's panel.rest, set here): one that rests on something is that far up,
+# a held one HOVER (on_the_plane.blood) farther
+REST=10
+HELD=$((REST + 26))
 # the two apps, each writing what happens to it
 two() {
-  run --app "python3 -I $here/tools/asker.py $dir/one.log" --app "python3 -I $here/tools/asker.py $dir/two.log" \
+  run --change panel.rest=$REST --app "python3 -I $here/tools/asker.py $dir/one.log" --app "python3 -I $here/tools/asker.py $dir/two.log" \
     --do 'app.move slab.1 -76 91' --do 'app.move slab.2 1300 100' "$@"
   # placing an app that has no window yet brings an empty slab of 720x480, which is put beside the desk: the first
   # is dragged to its place once both windows are there
@@ -89,11 +93,11 @@ part_day() {
   point "to 700 60"
   point "to 120 20"
   sleep 0.4
-  [ "$(up 2)" = 26 ] || fail "carried over it, $(up 2) up: $(last apps)"
+  [ "$(up 2)" = "$HELD" ] || fail "carried over it, $(up 2) up: $(last apps)"
   grim "$dir/held.png"
   point up
   settle
-  flies "let go over another" 2 26
+  flies "let go over another" 2 $REST
   is "let go over another" 2 "20,40 480x320"
   is "the other stays" 1 "60,80 480x320"
   n=$(shaded 517 80 23 290)
@@ -104,7 +108,7 @@ part_day() {
   lies "undo of the drag over" 2
   is "undo of the drag over" 2 "1300,100 480x320"
   carry 2 20 40
-  flies "dragged over again" 2 26
+  flies "dragged over again" 2 $REST
 
   # a click where both are is the top one's; one on the lower picture trades them, keys and pointer at once
   click 300 200
@@ -119,7 +123,8 @@ part_day() {
   logged "the click at once" "$dir/one.log" '^press 470 318'
   logged "and the keys" "$dir/one.log" '^key x$'
   settle
-  [ "$(up 1),$(up 2)" = 52,26 ] || fail "the trade: $(up 1),$(up 2) up: $(last apps)"
+  # the one that went under lies on the ground, the other on it
+  [ "$(up 1),$(up 2)" = "$REST,0" ] || fail "the trade: $(up 1),$(up 2) up: $(last apps)"
   # on the way the floating one stepped aside, and it is back
   n=$(tail -n +"$s" "$dir/desk.log" | grep '^apps' | grep -o '| 2 [^|]*' | awk '{print $9}' | sort -u | wc -l)
   [ "$n" -gt 5 ] || fail "nothing stepped aside: $n places seen"
@@ -133,7 +138,7 @@ part_day() {
   sleep 0.5
   click 250 20
   settle
-  [ "$(up 1),$(up 2)" = 0,26 ] || fail "the trade back: $(up 1),$(up 2) up"
+  [ "$(up 1),$(up 2)" = "0,$REST" ] || fail "the trade back: $(up 1),$(up 2) up"
 
   # the menu of its bar, and Alt+E puts it down on the nearest place with room
   point "to 250 20"
@@ -152,15 +157,15 @@ part_day() {
   wtype -M ctrl -k Escape -m ctrl
   point "to 1800 900"
   undo
-  flies "undo of put down" 2 26
+  flies "undo of put down" 2 $REST
   is "undo of put down" 2 "20,40 480x320"
 
   # the floating one over the cube: the cube is on it, and goes along at the next drag
   [ "$(lift)" = 0 ] || fail "the cube is up: $(last things:)"
   carry 2 100 420
-  flies "over the cube and the other" 2 26
+  flies "over the cube and the other" 2 $REST
   a=$(lift)
-  [ "$a" = 36 ] || fail "the cube on the floating one: lift $a: $(last things:)"
+  [ "$a" = $((2 * REST)) ] || fail "the cube on the floating one: lift $a: $(last things:)"
   grim "$dir/cube.png"
   b=$(cube)
   carry 2 140 420
@@ -202,7 +207,7 @@ part_night() {
   local x y n f
   two --night
   carry 2 160 140
-  flies "floating at night" 2 26
+  flies "floating at night" 2 $REST
   grim "$dir/night.png"
   # leaning: what is seen of the floating one is where the pointer finds it
   wtype -M ctrl -k Escape -m ctrl
@@ -222,7 +227,7 @@ part_night() {
   click 530 398
   settle
   n=$(($(frames) - f))
-  [ "$(up 1),$(up 2)" = 52,26 ] && ((n <= 8)) || fail "reduced motion: $n frames, $(up 1),$(up 2) up"
+  [ "$(up 1),$(up 2)" = "$REST,0" ] && ((n <= 8)) || fail "reduced motion: $n frames, $(up 1),$(up 2) up"
 }
 
 checks lift "$@" -- day night

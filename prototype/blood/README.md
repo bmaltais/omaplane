@@ -215,8 +215,9 @@ and on the letter's tile. Drag the bar to move the app, a side or a corner of th
 it (no keys for these two yet).
 
 **Lying apps are solid:** they never lie on each other or on the desk, and a side being resized stops 24 px short of
-a neighbour. A dragged app lifts off the plane and passes over the rest, its shadow on what is under it. Let go
-where there is room, it lies down there; let go over others, it stays floating and nothing else moves. `Alt+E`,
+a neighbour. A dragged app lifts off the plane and passes over the rest, its shadow on what is under it; let go, it
+comes down until it touches what is there. Let go
+where there is room, it lies down; let go over others, it stays floating and nothing else moves. `Alt+E`,
 `app.lift` and Lift / Put down in the bar's menu do the same; Put down goes to the nearest place with room. A
 floating app is moved and resized freely. To use an app that lies under a floating one, click what of it is seen:
 they trade places (the floating one steps aside, 0.65 s; with reduced motion at once), and the keys and the pointer
@@ -344,7 +345,8 @@ own parts, and the fading quad cut to the search's rectangle.
 | `tools/keeper.sh`, `attach.py`, `end-shells.sh` | their window check; a terminal as over ssh; ending a check's shells |
 | `src/listing.blood`, `note.blood` | what is on the plane, as data; the words on an empty slab |
 | `src/input.blood`, `live.blood` | keys and pointer; the window's loop, which also waits for the apps |
-| `src/float.blood`, `lift.blood` | floating apps: heights, the trade of places and the stop at a neighbour; lifting and dropping |
+| `src/object.blood`, `on_the_plane.blood` | the rules of what is on the plane, one object for all (heights, room, riders), and the one place that makes the objects |
+| `src/float.blood`, `lift.blood` | floating apps: the trade of places and the stop at a neighbour; lifting and dropping |
 | `tools/lift.sh` | their window check |
 | `src/console_app.blood` | the console as an app: select, move, float, close, its actions, what is kept of it |
 | `tools/console.sh` | its window check |

@@ -1,0 +1,288 @@
+/// What is on the plane, as the rules see it: one kind of object, whose differences are its values, and one rule
+/// each for who is under it, how high it is, where it has room and who rides on it. Plain data. Nothing here
+/// knows what an object is (on_the_plane.blood makes them).
+namespace desk.app
+
+/// How far a stander's body reaches from its place, in half sizes: on a slope it stands as high as that needs.
+/// And how much farther than its body it comes down off an edge.
+const BODY: f32 = 0.74
+const STEP_DOWN: f32 = 0.5
+/// Between two that touch where one is as thin as nothing, so that their faces do not fight in depth.
+const HAIR: f32 = 0.5
+
+/// A part of a solid, from its object's place: the ground it covers and how high its top is over the object's
+/// height. Within `ramp` of its far edge the top rises, by `rise` at the edge (a wedge). One of no width is none.
+@derive(Copy)
+pub struct Piece { rect: desk.geom.Rect, top: f32 = 0.0, ramp: f32 = 0.0, rise: f32 = 0.0 }
+
+fn no_piece() -> Piece { Piece { rect: desk.geom.rect(0.0, 0.0, 0.0, 0.0) } }
+
+@derive(Copy)
+pub struct Object {
+    id: u32
+    /// Its place on the plane, and how far aside of it it is drawn.
+    at: [f32; 2]
+    off: [f32; 2] = [0.0, 0.0]
+    /// Its solid: a few parts, and how far things stand out over their tops (keys, dials).
+    solid: [Piece; 2]
+    stud: f32 = 0.0
+    /// The height it is drawn at, and the one it is on its way to (0: it lies). Its underside is as far over the
+    /// ground.
+    z: f32 = 0.0
+    to_z: f32 = 0.0
+    floats: bool = false
+    /// When it was used last.
+    used: u32 = 0
+    /// How far over what is under it it keeps while a hand holds it, and over bare ground while it is lifted; a
+    /// stander keeps it always.
+    hover: f32
+    /// It stands on what is under it, following its top, and keeps off only others that do; `half`: how far its
+    /// body reaches.
+    stands: bool = false
+    half: f32 = 0.0
+    /// The ground it holds when it lies, and what a newcomer keeps off (more where it grows).
+    holds: desk.geom.Rect
+    keeps: desk.geom.Rect
+}
+
+/// An object not on the plane yet, to ask where it may go.
+fn newcomer(id: u32) -> Object {
+    let none = desk.geom.rect(0.0, 0.0, 0.0, 0.0)
+    Object { id, at: [0.0, 0.0], solid: [no_piece(), no_piece()], hover: 0.0, holds: none, keeps: none }
+}
+
+/// The ground a part covers, its object's place at `at`.
+fn placed(piece: Piece, at: [f32; 2]) -> desk.geom.Rect { desk.geom.rect(at[0] + piece.rect.x, at[1] + piece.rect.y, piece.rect.w, piece.rect.h) }
+
+/// The ground its solid covers, where it is (not where it is drawn).
+fn Object.outline(o: Object) -> desk.geom.Rect {
+    let a = placed(o.solid[0], o.at)
+    if o.solid[1].rect.w <= 0.0 { return a }
+    let b = placed(o.solid[1], o.at)
+    let x = std.f32.min(a.x, b.x)
+    let y = std.f32.min(a.y, b.y)
+    desk.geom.rect(x, y, std.f32.max(a.x + a.w, b.x + b.w) - x, std.f32.max(a.y + a.h, b.y + b.h) - y)
+}
+
+fn Object.drawn(o: Object) -> desk.geom.Rect {
+    let r = o.outline()
+    desk.geom.rect(r.x + o.off[0], r.y + o.off[1], r.w, r.h)
+}
+
+/// How high the surface of a part is over its object's height at `y`, at its nearest point when `y` is beyond it.
+fn surface_of(piece: Piece, at: [f32; 2], y: f32) -> f32 {
+    if piece.ramp <= 0.0 { return piece.top }
+    piece.top + std.f32.clamp((at[1] + piece.rect.y + piece.ramp - y) / piece.ramp, 0.0, 1.0) * piece.rise
+}
+
+/// The same of the whole solid.
+fn Object.top_at(o: Object, y: f32) -> f32 {
+    let top = surface_of(o.solid[0], o.at, y)
+    if o.solid[1].rect.w <= 0.0 { return top }
+    std.f32.max(top, surface_of(o.solid[1], o.at, y))
+}
+
+/// The highest point over its height of what of it is under `area`, what stands out of it included.
+fn Object.top_under(o: Object, area: desk.geom.Rect) -> f32 {
+    let top: f32 = -std.f32.MAX
+    for piece in o.solid {
+        if piece.rect.w <= 0.0 { continue }
+        let on = placed(piece, o.at)
+        if desk.place.hits(area, on) { top = std.f32.max(top, surface_of(piece, o.at, std.f32.max(area.y, on.y))) }
+    }
+    top + o.stud
+}
+
+fn object_index(all: [Object], id: u32) -> Option<u64> {
+    for i in 0..all.len() { if all[i].id == id { return .Some(i) } }
+    .None
+}
+
+/// The object `id`, or one not there yet.
+fn object_of(all: [Object], id: u32) -> Object { if object_index(all, id) is .Some(i) { all[i] } else { newcomer(id) } }
+
+// Room.
+
+/// The ground the lying ones hold that `o` may not lie on: one that stands may be on what does not.
+fn ground_for(all: [Object], o: Object) -> Vec<desk.geom.Rect> {
+    let out: Vec<desk.geom.Rect> = []
+    for b in all { if b.id != o.id && !b.floats && b.stands == o.stands { out.push(b.holds) } }
+    out
+}
+
+/// What a place asked for `o` has to be clear of: that ground, and the standers it does not touch already (those
+/// stand on it, or at its edge).
+fn in_way(all: [Object], o: Object) -> Vec<desk.geom.Rect> {
+    let out = ground_for(all, o)
+    if !o.stands {
+        for b in all { if b.id != o.id && b.stands && desk.place.clear([o.holds], b.holds, 0.0) { out.push(b.holds) } }
+    }
+    out
+}
+
+/// What a newcomer (or one that has to find a place) keeps off: all there is, floating or not, with the room
+/// things grow into; but not the standers that are on it.
+fn taken_for(all: [Object], o: Object) -> Vec<desk.geom.Rect> {
+    let out: Vec<desk.geom.Rect> = []
+    for b in all {
+        if b.id == o.id { continue }
+        if !b.stands {
+            out.push(b.keeps)
+        } else if o.stands || desk.place.clear([o.holds], b.holds, 0.0) {
+            out.push(b.holds)
+        }
+    }
+    out
+}
+
+/// Whether `o` may lie where it is.
+fn has_room(all: [Object], o: Object) -> bool { desk.place.clear(ground_for(all, o), o.holds, 0.0) }
+
+/// How far `o` has to go to the nearest place with room, `gap` off all there; none where it may stay.
+fn way_to_room(all: [Object], o: Object, gap: f32) -> Option<[f32; 2]> {
+    let ground = ground_for(all, o)
+    let r = o.holds
+    if desk.place.clear(ground, r, 0.0) { return .None }
+    // a px at least: the move is rounded to whole units
+    let at = desk.place.free(ground, r.w, r.h, std.f32.max(gap, 1.0), [r.cx(), r.cy()], 1.0)
+    .Some([std.f32.round(at.0.to_f32() - r.x), std.f32.round(at.1.to_f32() - r.y)])
+}
+
+// Heights.
+
+/// The height every object is to be at, the ground being at `floor`. Up are those that float, the one a hand
+/// holds, and the one in use while it lies under one of those that was used before it: what is laid over the one in
+/// use rests on it and does not lift it. The one that fills the view is not on the plane. One that is up comes down
+/// until its underside, as far over the ground as its height, meets the highest top of what it covers; they come to
+/// rest in the order they were used. Held, it is `hover` higher. Over nothing it rests on the ground when something
+/// is laid over it, and else hovers: it was lifted. Standers follow what is under them (`support_of`).
+fn levels(all: [Object], held: u32, using: u32, filled: u32, floor: f32) -> Vec<f32> {
+    let rects: Vec<desk.geom.Rect> = []
+    let up: Vec<bool> = []
+    let out: Vec<f32> = []
+    for o in all {
+        rects.push(o.outline())
+        up.push(!o.stands && (o.floats || o.id == held) && o.id != filled)
+        out.push(0.0f32)
+    }
+    if object_index(all, using) is .Some(i) && !up[i] && using != filled {
+        for k in 0..all.len() { if up[k] && all[k].used < all[i].used && desk.place.hits(rects[i], rects[k]) { up[i] = true } }
+    }
+    let order: Vec<u64> = []
+    for i in 0..all.len() {
+        order.push(i)
+        let k = i
+        while k > 0 && all[order[k - 1]].used > all[i].used {
+            order[k] = order[k - 1]
+            k -= 1
+        }
+        order[k] = i
+    }
+    // what lies is under all that is up, whenever it was used
+    let under: Vec<u64> = []
+    for i in order { if !up[i] && !all[i].stands && all[i].id != filled { under.push(i) } }
+    for k in 0..order.len() {
+        let i = order[k]
+        if !up[i] { continue }
+        let top: f32 = 0.0
+        let covers = false
+        for j in under {
+            if !desk.place.hits(rects[i], rects[j]) { continue }
+            covers = true
+            top = std.f32.max(top, out[j] + std.f32.max(all[j].top_under(rects[i]) - floor, HAIR))
+        }
+        let carries = false
+        for n in k + 1..order.len() { if up[order[n]] && desk.place.hits(rects[i], rects[order[n]]) { carries = true } }
+        out[i] = if all[i].id == held { top + all[i].hover } else if covers { top } else if carries { 0.0 } else { all[i].hover }
+        under.push(i)
+    }
+    out
+}
+
+/// Who trades places on the way to `want`, and which way and how far those that step aside go.
+struct Trade { movers: Vec<u64> = [], rest: Vec<u64> = [], away: [f32; 2] = [0.0, 0.0] }
+
+/// Where two that share ground swap who is higher, one steps aside: never one with things standing out of it, else
+/// the floating one of the two that goes down, else the one that comes up.
+fn trade(all: [Object], want: [f32]) -> Trade {
+    let out = Trade {}
+    let rects: Vec<desk.geom.Rect> = []
+    for o in all { rects.push(o.outline()) }
+    for a in 0..all.len() {
+        for b in 0..all.len() {
+            if !(all[a].to_z > all[b].to_z && want[a] < want[b] && desk.place.hits(rects[a], rects[b])) { continue }
+            let m = if all[a].stud > 0.0 { b } else if all[b].stud > 0.0 || all[a].floats { a } else { b }
+            if !out.movers.contains(m) { out.movers.push(m) }
+            let v = if m == a { b } else { a }
+            if !out.rest.contains(v) { out.rest.push(v) }
+        }
+    }
+    out.rest.retain { v => !out.movers.contains(v) }
+    if !out.movers.is_empty() {
+        let air: Vec<u64> = []
+        for k in 0..all.len() { if !out.movers.contains(k) && !out.rest.contains(k) && (all[k].to_z > 0.0 || want[k] > 0.0) { air.push(k) } }
+        out.away = desk.place.aside(rects, out.movers, out.rest, air)
+    }
+    out
+}
+
+// Standing on one another.
+
+/// How far `x y` lies from the rectangle `r`; 0 in it.
+fn away(r: desk.geom.Rect, x: f32, y: f32) -> f32 {
+    let dx = std.f32.max(std.f32.max(r.x - x, x - r.x - r.w), 0.0)
+    let dy = std.f32.max(std.f32.max(r.y - y, y - r.y - r.h), 0.0)
+    std.f32.hypot(dx, dy)
+}
+
+/// How much of the way up onto `r` a stander of half size `half` at `x y` is: all of it while its body is over
+/// it, coming down smoothly beyond the edge; `sharp`: at once.
+fn on_it(r: desk.geom.Rect, x: f32, y: f32, half: f32, sharp: bool) -> f32 {
+    let beyond = away(r, x, y) - half
+    let t: f32 = if sharp { if beyond > 0.0 { 1.0 } else { 0.0 } } else { std.f32.clamp(beyond / (STEP_DOWN * half), 0.0, 1.0) }
+    1.0 - t * t * (3.0 - 2.0 * t)
+}
+
+/// How high over the ground, which is at `floor`, a stander of half size `half` with its middle over `x y`
+/// stands: on the highest of the ground and the tops under its body. `but`: one that holds nothing up now.
+fn support_of(all: [Object], but: u32, x: f32, y: f32, half: f32, floor: f32, sharp: bool) -> f32 {
+    let most: f32 = 0.0
+    for o in all {
+        if o.stands || o.id == but { continue }
+        most = std.f32.max(most, on_it(o.drawn(), x, y, half, sharp) * (o.z + o.top_at(y - BODY * half) - floor))
+    }
+    most
+}
+
+/// No support is higher than this.
+fn highest_top(all: [Object], floor: f32) -> f32 {
+    let high: f32 = 0.0
+    for o in all { if !o.stands { high = std.f32.max(high, o.z + o.top_at(-std.f32.MAX) - floor) } }
+    high
+}
+
+/// What the stander `s` rides on: the highest of those its body is over, and of those the nearest.
+fn bearer_of(all: [Object], s: Object) -> Option<u64> {
+    let best = s.half
+    let high: f32 = 0.0
+    let out: Option<u64> = .None
+    for i in 0..all.len() {
+        if all[i].stands { continue }
+        let d = away(all[i].outline(), s.at[0], s.at[1])
+        // whole units: tops a hair apart are one height
+        let z = std.f32.round(all[i].to_z + all[i].top_at(s.at[1]))
+        if d <= s.half && (out.is_none() || z > high || (z == high && d <= best)) {
+            best = d
+            high = z
+            out = .Some(i)
+        }
+    }
+    out
+}
+
+/// The standers that ride on `id`.
+fn riders_of(all: [Object], id: u32) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for s in all { if s.stands && bearer_of(all, s) is .Some(i) && all[i].id == id { out.push(s.id) } }
+    out
+}
