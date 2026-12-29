@@ -1,7 +1,7 @@
 /// The weather as an app of the desk's (`thing.kind`): the land with its rim, sky and words. One turn is one day
 /// (clock.blood): the ring has the hour shown at the front, over its words, and the land stands under sun and moon as a hand has spun it. It
-/// plays the next 24 hours by itself; a hand on the ring or the sun, the wheel or the arrows set the hour, and it
-/// plays on a few seconds later.
+/// plays the next 24 hours by itself, or the day picked of the week (week.blood); a hand on the ring or the sun, the
+/// wheel or the arrows set the hour, from now to the last one known, and it plays on a few seconds later.
 ///
 /// The desk asks often and keeps nothing for us but `State` and `Known.kept`, the grown land (`keep`). So the
 /// land's turn is the thing's own matrix, the ring's is that of its fittings, the model and its copies are made
@@ -66,7 +66,7 @@ pub fn kind() -> thing.kind.Kind {
 fn about() -> thing.kind.About {
     thing.kind.About {
         id: "omaplane.weather", word: "weather", title: "Weather"
-        words: "forecast rain snow temperature sun moon wind cloud outside land today tomorrow"
+        words: "forecast rain snow temperature sun moon wind cloud outside land today tomorrow week days"
         sign: [
             thing.kind.Stroke { line: false, at: [20, 3, 9, 9] }, thing.kind.Stroke { line: false, at: [5, 18, 22, 9] }
             thing.kind.Stroke { line: false, at: [10, 12, 11, 7] }
@@ -113,21 +113,21 @@ fn block(k: weather.known.Known, now: i64, status: u32) -> (Vec<f32>, str) {
     (numbers, p.text.clone())
 }
 
-/// The moment a thing shows: `t` hours from the forecast's first midnight, `now_t` the present one.
-struct Moment { place: weather.place.Place, hour: weather.hour.Hour, t: f32, now_t: f32 }
+/// The moment a thing shows: `t` hours from the forecast's first midnight, `now_t` the present one, `after` hours
+/// into the hours `played`.
+struct Moment { place: weather.place.Place, hour: weather.hour.Hour, t: f32, now_t: f32, after: f32, played: weather.week.Loop }
 
-/// The hours from the forecast's first midnight that are `after` hours from now.
-fn moment_at(f: weather.forecast.Forecast, now: i64, after: f32) -> (f32, f32) {
-    let now_t = weather.hour.moment(f, now)
-    (std.f32.min(now_t + after, weather.hour.last(f)), now_t)
+/// The moment the thing is at, in hours from the forecast's first midnight.
+fn moment_at(f: weather.forecast.Forecast, now: i64, state: thing.kind.State) -> f32 {
+    std.f32.min(weather.week.played(f, now, state.page).start + state.phase, weather.hour.last(f))
 }
 
 /// What is shown; none before there is a place and a forecast.
 fn moment(h: Heard, state: thing.kind.State) -> Option<Moment> {
     let .Some(p) = h.known.place else { return .None }
     let .Some(f) = h.known.forecast else { return .None }
-    let (t, now_t) = moment_at(f, h.now, state.phase)
-    .Some(Moment { place: p.clone(), hour: weather.hour.at(f, p, t), t, now_t })
+    let t = moment_at(f, h.now, state)
+    .Some(Moment { place: p.clone(), hour: weather.hour.at(f, p, t), t, now_t: weather.hour.moment(f, h.now), after: state.phase, played: weather.week.played(f, h.now, state.page) })
 }
 
 /// The turn the thing has.
@@ -189,10 +189,23 @@ fn ringed(p: [f32; 2]) -> bool {
 /// The angle a ray going by to a side stands for on the ring's near side.
 fn aside_angle(t: thing.kind.Touch) -> f32 { std.f32.asin(std.f32.clamp(weather.clock.aside(t.from, t.way) / RIM_MID, -1.0, 1.0)) }
 
-/// `n` whole hours on from the hour shown.
-fn step_hours(mut s: thing.kind.State, m: Moment, n: f32) {
-    s.phase = weather.clock.ahead(std.f32.round(m.t) + n, m.now_t)
+/// A hand has gone to moment `t`.
+fn go(mut s: thing.kind.State, h: Heard, t: f32) {
+    if h.known.forecast is .Some(f) {
+        let (page, phase) = weather.week.gone_to(f, h.now, s.page, t)
+        s.page = page
+        s.phase = phase
+    }
     touched(mut s)
+}
+
+/// `n` whole hours on from the hour shown.
+fn step_hours(mut s: thing.kind.State, h: Heard, m: Moment, n: f32) { go(mut s, h, std.f32.round(m.t) + n) }
+
+/// The rim led on by `n` hours under a hand, at once, so that what was grabbed stays under the pointer.
+fn lead(mut s: thing.kind.State, h: Heard, m: Moment, n: f32) {
+    go(mut s, h, m.t + n)
+    if h.known.forecast is .Some(f) { turn_to(mut s, moment_at(f, h.now, s)) }
 }
 
 fn take(state: thing.kind.State, v: [f32], known: thing.kind.Known, m: thing.kind.Message) -> thing.kind.Reply {
@@ -213,11 +226,18 @@ fn take(state: thing.kind.State, v: [f32], known: thing.kind.Known, m: thing.kin
                 if s.held > 0.0 {
                     s.held = std.f32.max(s.held - dt, 0.0)
                 } else if s.held == 0.0 && plays(v) && s.spin[1] == 0.0 {
-                    s.phase = weather.clock.advance(s.phase, dt, v[TURN])
+                    let on = weather.clock.advance(s.phase, dt, v[TURN], shown.played.long)
+                    // on the desk a glance is at now: a day left there is played to its end once, not again
+                    if on < s.phase && !s.inside && !shown.played.from_now {
+                        s.page = 0
+                        s.phase = 0.0
+                    } else {
+                        s.phase = on
+                    }
                 }
             }
             if h.known.forecast is .Some(f) {
-                let (t, _) = moment_at(f, h.now, s.phase)
+                let t = moment_at(f, h.now, s)
                 let part = if moving { std.f32.min(dt * EASE, 1.0) } else { 1.0 }
                 s.spin[2] = eased(s.spin[2], weather.clock.ring_turn(std.f32.rem_euclid(t, weather.clock.DAY)), part)
             }
@@ -249,30 +269,17 @@ fn take(state: thing.kind.State, v: [f32], known: thing.kind.Known, m: thing.kin
         .Drag { touch } => {
             if s.spin[1] == RIM {
                 if at_ring(s, touch) is .Some(p) {
-                    let by = weather.clock.dragged(s.spin[0], weather.clock.angle_of(p[0], p[1]))
-                    s.phase = weather.clock.wrap(s.phase + by)
-                    touched(mut s)
-                    // at once, so that what was grabbed stays under the pointer
-                    if h.known.forecast is .Some(f) {
-                        let (t, _) = moment_at(f, h.now, s.phase)
-                        turn_to(mut s, t)
-                    }
+                    lead(mut s, h, shown, weather.clock.dragged(s.spin[0], weather.clock.angle_of(p[0], p[1])))
+                    // where the line of hours ends the ring stops, and the hand takes it anew
+                    if at_ring(s, touch) is .Some(q) { s.spin[0] = weather.clock.angle_of(q[0], q[1]) }
                 }
             } else if s.spin[1] == RIM_SIDE {
                 // to the right is earlier, as when the front of the ring is led by the hand
                 let now = aside_angle(touch)
-                s.phase = weather.clock.wrap(s.phase + weather.clock.dragged(s.spin[0], now))
+                lead(mut s, h, shown, weather.clock.dragged(s.spin[0], now))
                 s.spin[0] = now
-                touched(mut s)
-                if h.known.forecast is .Some(f) {
-                    let (t, _) = moment_at(f, h.now, s.phase)
-                    turn_to(mut s, t)
-                }
             } else if s.spin[1] == SUN {
-                if weather.scene.dragged_sun(h.known, weather.scene.Shown { t: shown.t, now: h.now }, touch.from, touch.way) is .Some(t) {
-                    s.phase = weather.clock.ahead(std.f32.rem_euclid(t, weather.clock.DAY), std.f32.rem_euclid(shown.now_t, weather.clock.DAY))
-                    touched(mut s)
-                }
+                if weather.scene.dragged_sun(h.known, weather.scene.Shown { t: shown.t, now: h.now }, touch.from, touch.way) is .Some(t) { go(mut s, h, t) }
             } else if s.spin[1] == LAND {
                 // the hour stays as it is
                 if weather.clock.level(touch.from, touch.way, RIM_Z) is .Some(p) {
@@ -299,23 +306,24 @@ fn take(state: thing.kind.State, v: [f32], known: thing.kind.Known, m: thing.kin
         }
         .Click { touch } => {
             if touch.spot != "sun" {
-                if on_rim(s, touch) is .Some(p) && weather.rim.hour_at(p[0], p[1]) is .Some(hour) {
-                    s.phase = weather.clock.ahead(hour.to_f32(), std.f32.rem_euclid(shown.now_t, weather.clock.DAY))
-                    touched(mut s)
+                if on_rim(s, touch) is .Some(p) && weather.rim.hour_at(p[0], p[1]) is .Some(hour) && h.known.forecast is .Some(f) {
+                    // the hour of the clock that block shows just now
+                    let from = weather.week.ring_from(f, shown.now_t, shown.t).to_f32()
+                    go(mut s, h, from + weather.clock.ahead(hour.to_f32(), std.f32.rem_euclid(from, weather.clock.DAY)))
                 } else {
                     toggle(mut s)
                 }
             }
         }
-        .Wheel { notches, .. } => { step_hours(mut s, shown, notches) }
+        .Wheel { notches, .. } => { step_hours(mut s, h, shown, notches) }
         .Hud { pane, value, held } => { set = pane_hand(mut s, v, h, shown, pane, value, held) }
         .Key { key } => {
-            if key == thing.kind.KEY_RIGHT { step_hours(mut s, shown, 1.0) }
-            else if key == thing.kind.KEY_LEFT { step_hours(mut s, shown, -1.0) }
+            if key == thing.kind.KEY_RIGHT { step_hours(mut s, h, shown, 1.0) }
+            else if key == thing.kind.KEY_LEFT { step_hours(mut s, h, shown, -1.0) }
             else if key == thing.kind.KEY_SPACE { toggle(mut s) }
             // from inside the left hand has the hour too: D and A
-            else if s.inside && (key == 100 || key == 68) { step_hours(mut s, shown, 1.0) }
-            else if s.inside && (key == 97 || key == 65) { step_hours(mut s, shown, -1.0) }
+            else if s.inside && (key == 100 || key == 68) { step_hours(mut s, h, shown, 1.0) }
+            else if s.inside && (key == 97 || key == 65) { step_hours(mut s, h, shown, -1.0) }
             else { passed = true }
         }
         // there is no next shape, and nothing under the pointer changes it
@@ -342,9 +350,15 @@ fn land_version(kept: thing.kind.Kept) -> u32 {
     version(kept.numbers.view_of()[0..STAMP])
 }
 
-/// What the rim shows: the day's hours from now, the one lit, and where now is.
+/// The first hour the ring shows just now (week.blood).
+fn ring_from(h: Heard, m: Moment) -> u64 {
+    let .Some(f) = h.known.forecast else { return 0 }
+    weather.week.ring_from(f, m.now_t, m.t)
+}
+
+/// What the rim shows: its 24 hours, the one lit, and where now is.
 fn rim_version(h: Heard, m: Moment, front: bool) -> u32 {
-    version([(h.known.got % 65536).to_f32(), std.f32.floor(m.now_t), chosen(m.t).to_f32(), m.place.lat.to_f32(), m.place.lon.to_f32(), if front { 1.0 } else { 0.0 }])
+    version([(h.known.got % 65536).to_f32(), std.f32.floor(m.now_t), ring_from(h, m).to_f32(), chosen(m.t).to_f32(), m.place.lat.to_f32(), m.place.lon.to_f32(), if front { 1.0 } else { 0.0 }])
 }
 
 /// What the moment has made of the land that is kept.
@@ -383,7 +397,7 @@ fn look(state: thing.kind.State, v: [f32], known: thing.kind.Known) -> thing.kin
     let drops = if falls { version([std.f32.round(m.hour.rain * 4.0), std.f32.round(m.hour.snow * 4.0), std.f32.round(m.hour.wind[0]), std.f32.round(m.hour.wind[1])]) } else { 0u32 }
     let words = version([
         // the lines before the land stand still while it turns; the ring's numbers go with the ring
-        if state.inside { 0.0 } else { turn_now(state) }, std.f32.round(m.t), (h.now % 65536).to_f32(), if now_shown(state.phase) { 1.0 } else { 0.0 }
+        if state.inside { 0.0 } else { turn_now(state) }, std.f32.round(m.t), (h.now % 65536).to_f32(), if now_shown(m) { 1.0 } else { 0.0 }
         v[TEMPERATURE], v[WIND], v[CLOCK], h.status.to_f32(), (h.known.got % 65536).to_f32(), if state.inside { 1.0 } else { 0.0 }
         if state.lean >= FRONT_FROM { 1.0 } else { 0.0 }
     ])
@@ -440,17 +454,18 @@ fn land(kept: thing.kind.Kept) -> Option<weather.land.Land> {
     weather.land.Land.read(kept.numbers.view_of()[STAMP..kept.numbers.len()], kept.indices.view_of())
 }
 
-/// The next 24 hours, each at its hour of the day.
-fn next_day(f: weather.forecast.Forecast, now_t: f32) -> Vec<weather.forecast.Sample> {
-    let base = std.f32.floor(now_t).to_u64()
+/// The 24 hours from `base` on, each at its hour of the day.
+fn next_day(f: weather.forecast.Forecast, base: u64) -> Vec<weather.forecast.Sample> {
     [f.hours[std.num.min(base + (j + 24 - base % 24) % 24, f.hours.len() - 1)] for j in 0..24u64]
 }
 
-/// The rim of the next 24 hours, each in the block of its hour of the day; now has a notch.
+/// The rim of the ring's 24 hours, each in the block of its hour of the day; now has a notch while it is in them.
 fn rim(h: Heard, m: Moment, front: bool) -> weather.mesh.Mesh {
     let .Some(f) = h.known.forecast else { return weather.mesh.Mesh {} }
-    let day = next_day(f, m.now_t)
-    weather.rim.mesh(day.view_of(), .Some(chosen(m.t)), .Some(std.f32.rem_euclid(m.now_t, 24.0)), front)
+    let from = ring_from(h, m)
+    let day = next_day(f, from)
+    let now: Option<f32> = if from == std.f32.floor(m.now_t).to_u64() { .Some(std.f32.rem_euclid(m.now_t, 24.0)) } else { .None }
+    weather.rim.mesh(day.view_of(), .Some(chosen(m.t)), now, front)
 }
 
 /// A calm round slab for when there is no land to show.
@@ -494,10 +509,11 @@ const CHANGE: f32 = 0.4
 fn soft(h: Heard, shown: Option<Moment>, state: thing.kind.State, kept: thing.kind.Kept) -> Vec<thing.kind.Soft> {
     let .Some(m) = shown else { return [] }
     let there: f32 = 1.0
-    if state.held == 0.0 && state.phase > weather.clock.DAY - 2.0 * CHANGE {
-        let left = weather.clock.DAY - state.phase
+    if state.held == 0.0 && state.phase > m.played.long - 2.0 * CHANGE {
+        let left = m.played.long - state.phase
         there = std.f32.smoothstep(0.0, CHANGE, std.f32.abs(left - CHANGE))
-        if left < CHANGE && h.known.forecast is .Some(f) { m.hour = weather.hour.at(f, m.place, m.now_t) }
+        // what comes then: the same day again, or on the desk now
+        if left < CHANGE && h.known.forecast is .Some(f) { m.hour = weather.hour.at(f, m.place, if state.inside { m.played.start } else { m.now_t }) }
     }
     let hollows: Vec<[f32; 3]> = []
     if m.hour.fog > 0.01 && kept.numbers.len() > STAMP { hollows = weather.land.hollows_in(kept.numbers.view_of()[STAMP..kept.numbers.len()]) }
@@ -542,7 +558,7 @@ fn spots(shown: Option<Moment>) -> Vec<thing.kind.Spot> {
 // ---- the words ----
 
 /// Whether the hour shown is the present one.
-fn now_shown(after: f32) -> bool { after < 0.25 || after > 23.75 }
+fn now_shown(m: Moment) -> bool { m.played.from_now && (m.after < 0.25 || m.after > 23.75) }
 
 /// Fahrenheit by the setting, else as the place has it; the same for the wind's unit and the clock.
 fn fahrenheit(v: [f32], k: weather.known.Known) -> bool { if v[TEMPERATURE] == 0.0 { k.imperial } else { v[TEMPERATURE] == 2.0 } }
@@ -558,13 +574,13 @@ fn wind_unit(v: [f32], k: weather.known.Known) -> weather.words.Speed {
 fn twelve(v: [f32], k: weather.known.Known) -> bool { if v[CLOCK] == 0.0 { k.imperial } else { v[CLOCK] == 2.0 } }
 
 /// The lines before the thing: the hour and temperature, the sky and wind, the day and place.
-fn lines(h: Heard, m: Moment, after: f32, v: [f32]) -> [str; 3] {
+fn lines(h: Heard, m: Moment, v: [f32]) -> [str; 3] {
     // the weather of the hour the words name
     let told = m.hour
-    if h.known.forecast is .Some(f) && !now_shown(after) { told = weather.hour.at(f, m.place, std.f32.min(std.f32.round(m.t), weather.hour.last(f))) }
-    let unix = if now_shown(after) { h.now } else { told.unix }
+    if h.known.forecast is .Some(f) && !now_shown(m) { told = weather.hour.at(f, m.place, std.f32.min(std.f32.round(m.t), weather.hour.last(f))) }
+    let unix = if now_shown(m) { h.now } else { told.unix }
     let clock = weather.words.time_of(unix, told.offset, twelve(v, h.known))
-    let first: str = "${if now_shown(after) { "Now " } else { "" }}$clock   ${weather.words.degrees(told.temperature, fahrenheit(v, h.known))}"
+    let first: str = "${if now_shown(m) { "Now " } else { "" }}$clock   ${weather.words.degrees(told.temperature, fahrenheit(v, h.known))}"
     let second: str = "${told.word.text()} · ${weather.words.wind_in(told.wind, wind_unit(v, h.known))}"
     let third: str = "${weather.words.weekday(unix, told.offset)} · ${short(m.place.name)}"
     let age = h.known.age(h.now) ?? 0
@@ -605,11 +621,11 @@ fn line(text: str, y: f32, size: f32, turn: f32) -> thing.kind.Word {
 fn words(h: Heard, shown: Option<Moment>, state: thing.kind.State, v: [f32]) -> Vec<thing.kind.Word> {
     let turn = turn_now(state)
     let .Some(m) = shown else { return if state.inside { [] } else { [line("Weather", 1.2, 0.16, turn), line(waiting(h), 1.38, 0.1, turn)] } }
-    let text = lines(h, m, state.phase, v)
+    let text = lines(h, m, v)
     let out: Vec<thing.kind.Word> = if state.inside { [] } else { [line(text[0], 1.2, 0.17, turn), line(text[1], 1.37, 0.11, turn), line(text[2], 1.51, 0.095, turn)] }
     let .Some(f) = h.known.forecast else { return out }
     // each block's hour is written on it and goes round with the ring
-    let day = next_day(f, m.now_t)
+    let day = next_day(f, ring_from(h, m))
     let half_day = twelve(v, h.known)
     let front = state.lean >= FRONT_FROM
     for i in 0..24u64 {

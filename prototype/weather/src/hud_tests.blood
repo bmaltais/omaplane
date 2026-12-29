@@ -2,8 +2,10 @@
 namespace weather.app
 
 /// Two made-up days at a made-up place, seen at the second hour of the first.
-fn seen() -> Heard {
-    let .Some(f) = weather.forecast.forecast(std.bytes.of_str(weather.forecast.made_up(2)).view_of()) else { return Heard { known: weather.known.Known {}, now: 0, status: GOOD } }
+fn seen() -> Heard { seen_of(2) }
+
+fn seen_of(days: u64) -> Heard {
+    let .Some(f) = weather.forecast.forecast(std.bytes.of_str(weather.forecast.made_up(days)).view_of()) else { return Heard { known: weather.known.Known {}, now: 0, status: GOOD } }
     let now = f.hours[0].at + 7200
     f.now = .None
     Heard { known: weather.known.Known { place: .Some(weather.place.Place { name: "Made Up", lat: 4602, lon: 775 }), forecast: .Some(f), got: now }, now, status: GOOD }
@@ -60,4 +62,84 @@ test "a ground after pictures is credited: in short always, in full on a press" 
     assert full.lines.len() == short.lines.len() + weather.land.CREDIT.len() && hud_version(h, m, s, v.view_of()) != was
     let _ = pane_hand(mut s, v.view_of(), h, m, CREDIT_PANE, 0.0, false)
     assert !credited(s)
+}
+
+/// The values of the settings: °C, the place's wind, a 24 hour clock, playing.
+fn values() -> Vec<f32> { [1.0, 0.0, 1.0, 90.0, 1.0] }
+
+/// A press on key `key` of pane `pane`.
+fn press(mut s: thing.kind.State, h: Heard, pane: u32, key: f32) {
+    let v = values()
+    let .Some(m) = moment(h, s) else { assert false; return }
+    let _ = pane_hand(mut s, v.view_of(), h, m, pane, key, false)
+}
+
+/// The week's keys as they are now.
+fn keys(h: Heard, s: thing.kind.State) -> Vec<thing.kind.Button> {
+    let v = values()
+    let .Buttons(k) = hud(h, moment(h, s), s, v.view_of())[WEEK_PANE.to_u64()] else { return [] }
+    k.clone()
+}
+
+test "a day is picked by its key, shown from its noon, and Now leads back" {
+    let h = seen_of(8)
+    let v = values()
+    let s = new(1)
+    let today = keys(h, s)
+    assert today.len() == 8 && today[0].text == "Today" && today[0].on && !today[1].on && today[1].lines[0] == "23° 0°"
+    press(mut s, h, WEEK_PANE, 3.0)
+    let .Some(m) = moment(h, s) else { assert false; return }
+    let picked = keys(h, s)
+    assert m.t == 84.0 && picked[3].on && !picked[0].on
+    let shows = hud(h, .Some(m), s, v.view_of())
+    let .Timeline(t) = shows[DAY_PANE.to_u64()] else { assert false; return }
+    assert t.at == 12.0 && t.below[0].text == picked[3].text && t.below[t.below.len() - 1].at == 24.0
+    let .Reading(r) = shows[NOW_PANE.to_u64()] else { assert false; return }
+    assert r.lines[3].starts_with("${picked[3].text} 12:00")
+    // the line of time stays on the day under a hand
+    press(mut s, h, DAY_PANE, 24.0)
+    let .Some(f) = h.known.forecast else { assert false; return }
+    assert s.phase == 23.0 && s.page == weather.week.date(f, 3)
+    press(mut s, h, PLAY_PANE, 1.0)
+    assert s.page == 0 && s.phase == 0.0 && keys(h, s)[0].on
+}
+
+test "the hours go on over midnight, and each block of the ring is of the right day" {
+    let h = seen_of(8)
+    let s = new(1)
+    let .Some(f) = h.known.forecast else { assert false; return }
+    press(mut s, h, WEEK_PANE, 2.0)
+    // back twelve hours to the picked day's midnight, and one more into the day before
+    for _ in 0..13 {
+        let .Some(m) = moment(h, s) else { assert false; return }
+        step_hours(mut s, h, m, -1.0)
+    }
+    let .Some(m) = moment(h, s) else { assert false; return }
+    assert m.t == 47.0 && keys(h, s)[1].on
+    let ring = next_day(f, ring_from(h, m))
+    assert ring[22].at == f.hours[46].at && ring[23].at == f.hours[47].at && ring[0].at == f.hours[48].at
+    // and no further than now
+    for _ in 0..60 {
+        let .Some(was) = moment(h, s) else { assert false; return }
+        step_hours(mut s, h, was, -1.0)
+    }
+    assert s.page == 0 && s.phase == 0.0
+}
+
+test "a picked day plays over and over from inside; left on the desk it ends at now" {
+    let h = seen_of(8)
+    let v = values()
+    let (numbers, text) = block(h.known, h.now, GOOD)
+    let known = thing.kind.Known { numbers: move numbers, text }
+    let s = new(1)
+    press(mut s, h, WEEK_PANE, 2.0)
+    s.held = 0.0
+    s.phase = 23.9
+    s.inside = true
+    // a second of playing is a quarter of an hour
+    let again = take(s, v.view_of(), known, .Step { dt: 1.0, moving: true }).state
+    assert again.page == s.page && again.phase < 1.0
+    s.inside = false
+    let left = take(s, v.view_of(), known, .Step { dt: 1.0, moving: true }).state
+    assert left.page == 0 && left.phase == 0.0
 }

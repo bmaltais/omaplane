@@ -267,18 +267,18 @@ part_weather() {
   [ "$(thing turned)" = "$was" ] || fail "the sun dragged: the land turned: $was $(last things)"
   point up
 
-  # the rim taken at the front and led a quarter round to the right: what was taken stays under the pointer, and
-  # the hour at the front is six earlier; the land stands
+  # the rim taken at the front and led a quarter round to the left: what was taken stays under the pointer, and
+  # the hour at the front is six later (earlier ones end at now); the land stands
   sleep 0.8
   h=$(hour) was=$(turn)
-  drag "$x" $((y + 185)) $((x + 185)) "$y"
-  shows "the rim dragged a quarter" $(((h + 18) % 24))
+  drag "$x" $((y + 185)) $((x - 185)) "$y"
+  shows "the rim dragged a quarter" $(((h + 6) % 24))
   sleep 0.3
   awk -v a="$was" -v b="$(turn)" 'BEGIN { d = (b - a + 720) % 360; if (d > 180) d -= 360; exit !(d == 0) }' || fail "the rim dragged: the land turned: $was to $(turn)"
-  # a click on a block a quarter to the left of the front, six hours earlier
+  # a click on a block a quarter to the right of the front, six hours later
   h=$(hour)
-  click $((x - 185)) "$y"
-  shows "a block clicked" $(((h + 18) % 24))
+  click $((x + 185)) "$y"
+  shows "a block clicked" $(((h + 6) % 24))
   grim "$dir/weather-set.png"
 
   # Space lets it play; a touch holds it for some seconds, then it plays on
