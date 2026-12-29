@@ -433,7 +433,8 @@ fn bumps(p: vec3f) -> f32 {
     return saturate(1.0 - sqrt(near));
 }
 
-const HIT = 28;
+// as many as a thing may have, so that none is ever left out: one that came and went would change a shape at once
+const HIT = 48;
 // the bodies the ray meets and the stretch of it each takes; `close_by`: those round the step it is at
 var<private> hit: array<u32, HIT>;
 var<private> spans: array<vec2f, HIT>;
@@ -570,7 +571,7 @@ struct C { @builtin(position) clip: vec4f, @location(0) world: vec3f, @location(
     var left = 1.0;
     var colour = vec3f(0.0);
     var deep = 0.0;
-    for (var k = 0; k < 120; k++) {
+    for (var k = 0; k < 160; k++) {
         if t > end || left < 0.09 { break; }
         closes = 0;
         var next = end + 1.0;
