@@ -28,7 +28,8 @@ struct V {
 // the same, and where the corner lies on the plane: the level sheet's matrix solved for x and y
 @vertex fn vs_app_lit(v: VIn) -> V {
     let m = surfs[0].m;
-    let r = v.clip.xy - m[3].xy;
+    // a floating slab's top is so much over the plane (below 0 for a lying one's)
+    let r = v.clip.xy - m[3].xy - m[2].xy * max(v.how.y, 0.0);
     let det = m[0].x * m[1].y - m[1].x * m[0].y;
     let plane = vec2f(m[1].y * r.x - m[1].x * r.y, m[0].x * r.y - m[0].y * r.x) / det;
     return V(v.clip, v.at, v.how.x, plane, v.how.y);

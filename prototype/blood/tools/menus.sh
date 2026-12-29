@@ -127,7 +127,7 @@ if [ "$part" = sun ]; then
   until_ "the wheel turns it" menu "lit Zoom to fit"
   key -k Up
   until_ "up turns it back" menu "lit Fill the view"
-  key -k Down -k Down -k Down
+  key -k Down -k Down -k Down -k Down
   until_ "it stops at its end" menu "lit Close"
   key -k Escape
   closed "Esc"

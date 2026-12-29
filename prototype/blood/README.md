@@ -198,7 +198,17 @@ key. The bar is the slab's own material, and the icon is printed on it: it leans
 the bar. Where the desktop entry names no icon that can be had (and until it is loaded) there is the name's first
 letter on a tile. The app that has the keys is told by the accent on a line under the bar, by its darker words,
 and on the letter's tile. Drag the bar to move the app, a side or a corner of the rim to resize
-it (no keys for these two yet). A double click on the bar, the maximize key or `app.maximize` makes the app as
+it (no keys for these two yet).
+
+**Lying apps are solid:** they never lie on each other or on the desk, and a side being resized stops 24 px short of
+a neighbour. A dragged app lifts off the plane and passes over the rest, its shadow on what is under it. Let go
+where there is room, it lies down there; let go over others, it stays floating and nothing else moves. `Alt+E`,
+`app.lift` and Lift / Put down in the bar's menu do the same; Put down goes to the nearest place with room. A
+floating app is moved and resized freely. To use an app that lies under a floating one, click what of it is seen:
+they trade places (the floating one steps aside, 0.65 s; with reduced motion at once), and the keys and the pointer
+are the wanted app's from the start. Things ride on floating apps. Undo takes a drag back, floating and all.
+
+A double click on the bar, the maximize key or `app.maximize` makes the app as
 large as the window and flies straight onto it; the same again puts app and view back. The fit key (the app's
 shape between two edges), a middle click on the bar or `app.fit` changes only the view: as close as shows the whole
 app, its size and shape kept; the same again goes back. An app can ask for
@@ -317,6 +327,8 @@ own parts, and the fading quad cut to the search's rectangle.
 | `tools/keeper.sh`, `attach.py`, `end-shells.sh` | their window check; a terminal as over ssh; ending a check's shells |
 | `src/listing.blood`, `note.blood` | what is on the plane, as data; the words on an empty slab |
 | `src/input.blood`, `live.blood` | keys and pointer; the window's loop, which also waits for the apps |
+| `src/float.blood`, `lift.blood` | floating apps: heights, the trade of places and the stop at a neighbour; lifting and dropping |
+| `tools/lift.sh` | their window check |
 | `src/plane.blood` | the apps and their slabs: places, pictures to the card, what the camera sees of them |
 | `src/hands.blood` | this view's pointer and keys on the apps: focus, clicks, move, resize |
 | `src/sight.blood` | which apps the camera can see, and so which are asked to draw |
