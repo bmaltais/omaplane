@@ -1,0 +1,104 @@
+/// What a right-click menu holds in each state, how the wheel, keys and pointer go through it, and where it lies.
+/// The window script (tools/desk.sh) keeps one menu of each kind and one press of a row.
+namespace desk.app
+
+fn names(rows: [desk.scene.MenuRow]) -> str {
+    let out: str = ""
+    for r in rows { out.push("${r.name};") }
+    out
+}
+
+fn found(rows: [desk.scene.MenuRow], name: str) -> desk.scene.MenuRow {
+    for r in rows { if r.name == name { return r.clone() } }
+    desk.scene.MenuRow { name: "", call: desk.act.call(""), on: false }
+}
+
+fn ground(night: bool, away: bool) -> Vec<desk.scene.MenuRow> {
+    let looks: Vec<(str, str, bool)> = [("Moulded", "1", true), ("Low", "3", false)]
+    desk.scene.ground_rows(desk.scene.Ground { night, away, can_undo: false, can_redo: true, fullscreen: false, looks })
+}
+
+test "a menu's rows follow the state of what it is of" {
+    let fill = desk.scene.app_rows("slab.1", desk.scene.AppNow { filled: false, floats: false })
+    assert names(fill).starts_with("Fill the view;") && found(fill, "Fill the view").call.name == "app.maximize"
+    let filled = desk.scene.app_rows("slab.1", desk.scene.AppNow { filled: true, floats: false })
+    assert names(filled).starts_with("Put it back;") && found(filled, "Put it back").call.name == "app.maximize"
+    assert found(desk.scene.thing_rows("thing.1", false, 0.0, 0.0), "Pause").call.number("value") == .Some(1.0)
+    assert found(desk.scene.thing_rows("thing.1", true, 0.0, 0.0), "Resume").call.number("value") == .Some(0.0)
+    let day = ground(false, false)
+    assert found(day, "Night").call.name == "night" && found(day, "Lean the view").call.name == "lean"
+    assert !found(day, "Undo").on && found(day, "Redo").on
+    assert names(ground(true, true)).contains("Day;") && names(ground(true, true)).contains("Look straight;")
+    let looks = found(day, "Look").sub
+    assert names(looks) == "Moulded;Low;" && looks[0].mark && !looks[1].mark
+    let ball = found(found(desk.scene.thing_rows("thing.1", false, 0.0, 0.0), "Shape").sub, "Ball")
+    assert ball.call.text("id") == .Some("cube.shape") && ball.call.number("value") == .Some(2.0)
+    let mute = desk.scene.control_rows(desk.scene.Control { name: "desk.mute.1", does: desk.scene.TOGGLE, value: 0.0, start: 0.0, mute: .Some(("desk.mute.1", false)) })
+    assert names(mute) == "Mute;" && mute[0].call.text("part") == .Some("desk.mute.1")
+}
+
+fn cube_menu(sun: bool) -> Menu {
+    Menu { up: true, rows: desk.scene.thing_rows("thing.1", false, 1.0, 0.0), sun, at: [500.0, 500.0], rest: [500.0, 500.0] }
+}
+
+/// The lit row, and the submenu in sight with its lit entry.
+fn lit(m: Menu) -> str {
+    let out: str = m.rows[m.lit()].name.clone()
+    if m.sub.up { out.push(" > ${m.rows[m.sub.of].name}:${m.rows[m.sub.of].sub[m.sub_lit()].name}:${m.inside()}") }
+    out
+}
+
+test "turning a sun brings the ring of a row, which is gone into, turned and left" {
+    let m = cube_menu(true)
+    m.step(2)
+    assert lit(m) == "Colour"
+    // the ring comes after a moment, with the value in use lit
+    assert m.wait is .Some(w) && w.open == .Some(2u64)
+    m.enter(2)
+    assert lit(m) == "Colour > Colour:Goes round:true"
+    m.step(-1)
+    assert lit(m) == "Colour > Colour:Accent:true"
+    assert m.leave() && lit(m) == "Colour > Colour:Accent:false"
+    assert !m.leave()
+}
+
+test "a sun that is not full stops at its ends, and a list goes round" {
+    let m = cube_menu(true)
+    m.step(20)
+    assert lit(m) == "Close"
+    m.step(-20)
+    assert lit(m) == "Next shape"
+    let list = cube_menu(false)
+    list.step(-1)
+    assert lit(list) == "Close"
+}
+
+test "resting the pointer on a row asks for its submenu" {
+    for sun in [true, false] {
+        let m = cube_menu(sun)
+        // nothing until the pointer has left the spot of the press
+        assert !m.point(.Some((desk.scene.AT_ROW, 3)), 501.0, 501.0)
+        assert m.wait.is_none()
+        let _ = m.point(.Some((desk.scene.AT_ROW, 3)), 600.0, 500.0)
+        assert m.wait is .Some(w) && w.by_pointer && w.open == .Some(3u64)
+        // in a list the pointer also chooses; a sun keeps its lit one
+        assert m.rows[m.lit()].name == (if sun { "Next shape" } else { "Shape" })
+    }
+}
+
+fn within(r: desk.geom.Rect, w: f32, h: f32) -> bool { r.x >= 0.0 && r.y >= 0.0 && r.x + r.w <= w && r.y + r.h <= h }
+
+test "a menu asked for anywhere in the window lies in it" {
+    verify.property(seed: 11, trials: 500) { mut t =>
+        let w = 1280.0f32
+        let h = 800.0f32
+        let at: [f32; 2] = [t.pick(1281).to_f32(), t.pick(801).to_f32()]
+        let size = (120.0 + t.pick(300).to_f32(), 60.0 + t.pick(300).to_f32())
+        let list = desk.scene.list_place(at, size, w, h)
+        let second = desk.scene.beside_place(list, size, t.pick(300).to_f32(), w, h)
+        let room: [f32; 4] = [-60.0 - t.pick(300).to_f32(), -60.0 - t.pick(200).to_f32(), 60.0 + t.pick(300).to_f32(), 60.0 + t.pick(200).to_f32()]
+        let c = desk.scene.sun_centre(at, room, w, h)
+        let sun = desk.geom.rect(c[0] + room[0], c[1] + room[1], room[2] - room[0], room[3] - room[1])
+        within(list, w, h) && within(second, w, h) && within(sun, w, h)
+    }
+}
