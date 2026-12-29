@@ -344,6 +344,11 @@ over the north.
   march over a height picture of it (192 x 192, made once a version on the processor), towards the sun and each
   lamp; so an overhang throws the shadow of what is solid to the ground. Its sun shadow on the desk is drawn from
   its triangles; for the sky and lamps it is a box.
+- A model that gives surroundings (`thing.kind.Look.surroundings`) is lit by those instead: a sun of its own with
+  soft shadows from the picture the copies and ground draw of it, light from the sky and the ground by which way a
+  face points and how much of the sky its point sees (past hills and between copies), light through leaves
+  (`thing.kind.lets_through`), haze, one tone curve, and water (`thing.kind.Model.water`) that mirrors the sky and
+  shows its bed. Without surroundings it looks as it did.
 - Models write depth, the kept picture of the plane does not have them: it is drawn on a copy of the depth.
 - Made-up land (5,600 triangles, 6 soft bodies, 450 drops, 2 lamps), 1080p, RTX 3090: about 0.42 ms of card time
   a frame while it moves; still, nothing is drawn.

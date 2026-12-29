@@ -10,6 +10,7 @@ const FALLS_AT: u64 = 704
 const GLYPHS_AT: u64 = 768
 const HEIGHTS_AT: u64 = 13056
 const RICH_AT: u64 = 49920
+const AROUND_AT: u64 = 49984
 /// The room the card has for the triangles of all models together.
 const CARD_VERTICES: u64 = 400000
 const CARD_INDICES: u64 = 1200000
@@ -103,7 +104,8 @@ fn Page.head_words(p: Page, t: Thing, k: u64) -> Vec<f32> {
     let r = f.rows
     let out: Vec<f32> = [r[0], r[1], r[2], 0.0, r[3], r[4], r[5], 0.0, r[6], r[7], r[8], 0.0, f.mid[0], f.mid[1], f.mid[2], f.half]
     let day = std.f32.clamp(p.look_of(t).room, 0.0, 1.0) * if p.night { DUSK } else { 1.0 }
-    for v in [day, t.clock, p.plane.own[k].soft.len().to_f32(), 0.0] { out.push(v) }
+    let lit: f32 = if p.plane.own[k].surroundings.is_some() { 1.0 } else { 0.0 }
+    for v in [day, t.clock, p.plane.own[k].soft.len().to_f32(), lit] { out.push(v) }
     // the brighter of the daylight and its strongest lamp
     let strongest: Option<u64> = .None
     let most = day
@@ -208,11 +210,13 @@ fn stacked(pictures: [thing.kind.Picture]) -> Stack {
 /// What rich.wgsl is told of thing `k` beside its head (`Rich`).
 fn Page.rich_words(p: Page, t: Thing, k: u64) -> Vec<f32> {
     let out: Vec<f32> = [p.plane.own[k].held.to_f32(), if p.plane.own[k].lies { 1.0 } else { 0.0 }, p.plane.own[k].grains.to_f32(), 0.0].to_vec()
-    // the sun whose shadows the copies and the model throw on each other: the desk's daylight, seen in the own
-    // frame, so that it turns as the thing turns
+    // the sun whose shadows the copies and the model throw on each other: its surroundings' own, else the desk's
+    // daylight, seen in the own frame, so that it turns as the thing turns
     let sun = desk.scene.slant(desk.geom.into_plane(p.v.camera.at, p.look.light.sun))
     let way = thing.kind.unit3(p.frame_of(t).own_way([sun[0], sun[1], 1.0]))
-    if p.plane.own[k].copies.is_empty() {
+    let round = p.plane.own[k].surroundings
+    if round is .Some(s) { way = thing.kind.unit3(s.sun) }
+    if p.plane.own[k].copies.is_empty() && round.is_none() {
         for v in sun_view(way, [0.0, 0.0, 0.0], 1.0, -1.0) { out.push(v) }
         return out
     }
@@ -222,7 +226,19 @@ fn Page.rich_words(p: Page, t: Thing, k: u64) -> Vec<f32> {
     let mid: [f32; 3] = [0.5 * (lo[0] + hi[0]), 0.5 * (lo[1] + hi[1]), 0.5 * (lo[2] + hi[2])]
     let reach = 0.5 * std.f32.hypot(std.f32.hypot(hi[0] - lo[0], hi[1] - lo[1]), hi[2] - lo[2])
     for v in sun_view(way, mid, std.f32.max(reach, 0.01), 0.0) { out.push(v) }
+    if round is .Some(s) { for v in light_words(s, way, p.plane.own[k].model.clear) { out.push(v) } }
     out
+}
+
+/// rich.wgsl's words of the light round a model, `way` the way to its sun.
+fn light_words(s: thing.kind.Surroundings, way: [f32; 3], clear: f32) -> [f32; 16] {
+    let k = std.f32.max(s.strength, 0.0)
+    [
+        way[0], way[1], way[2], std.f32.max(s.glow, 0.0)
+        k * s.colour[0], k * s.colour[1], k * s.colour[2], std.f32.max(s.haze, 0.0)
+        s.sky[0], s.sky[1], s.sky[2], 0.0
+        s.ground[0], s.ground[1], s.ground[2], std.f32.max(clear, 0.001)
+    ]
 }
 
 /// A row of `sun_view`: `a` times `k`, and what brings `mid` to `to`.
@@ -252,13 +268,16 @@ struct Herd { tri: [u32; 3] = [0, 0, 0], far: [u32; 3] = [0, 0, 0], first: u32 =
 fn packed(mut verts: Vec<f32>, mut index: Vec<u32>, mut skin: Vec<f32>, m: thing.kind.Model, skinned: bool) -> Option<[u32; 3]> {
     let n = m.vertices.len() / thing.kind.VERTEX
     let k = m.indices.len()
+    let all = k + m.water.len()
     let first = verts.len() / thing.kind.VERTEX
-    if n == 0 || k == 0 || first + n > CARD_VERTICES || index.len() + k > CARD_INDICES { return .None }
+    if n == 0 || k == 0 || first + n > CARD_VERTICES || index.len() + all > CARD_INDICES { return .None }
     let at = [index.len().to_u32(), k.to_u32(), first.to_u32()]
     verts.reserve(m.vertices.len())
     for v in m.vertices { verts.push(v) }
-    index.reserve(k)
+    index.reserve(all)
     for v in m.indices { index.push(v) }
+    // water follows, and is drawn last
+    for v in m.water { index.push(v) }
     if skinned {
         skin.reserve((first + n) * thing.kind.SKIN - skin.len())
         for v in m.skin { skin.push(v) }
@@ -289,8 +308,8 @@ fn herd_words(herds: [Herd]) -> Vec<u32> {
 /// The triangles of all models and of the shapes copied on them, one after the other, when the set of them has
 /// changed.
 fn Page.mesh_send(mut p: Page, g: u64) -> bool needs { desk.ffi.Things } {
-    let want: Vec<(u32, u32, u32)> = []
-    for o in p.plane.own { if !o.heights.is_empty() { want.push((o.id, o.have.model, o.have.copies)) } }
+    let want: Vec<(u32, u32, u32, bool)> = []
+    for o in p.plane.own { if !o.heights.is_empty() { want.push((o.id, o.have.model, o.have.copies, o.rich())) } }
     if want == p.meshed { return false }
     let verts: Vec<f32> = []
     let index: Vec<u32> = []
@@ -299,10 +318,14 @@ fn Page.mesh_send(mut p: Page, g: u64) -> bool needs { desk.ffi.Things } {
     for o in p.plane.own { if o.rich() { skinned = true } }
     for i in 0..p.plane.own.len() {
         let mesh: [u32; 3] = [0, 0, 0]
+        let wet: u32 = 0
         let herds: Vec<Herd> = []
         if !p.plane.own[i].heights.is_empty() {
             // one for which there is no room is not drawn
-            mesh = packed(mut verts, mut index, mut skin, p.plane.own[i].model, skinned) ?? mesh
+            if packed(mut verts, mut index, mut skin, p.plane.own[i].model, skinned) is .Some(tri) {
+                mesh = tri
+                wet = p.plane.own[i].model.water.len().to_u32()
+            }
             let first: u32 = 0
             for c in 0..p.plane.own[i].copies.len() {
                 let h = Herd { first, count: p.plane.own[i].copies[c].places.len().to_u32() }
@@ -321,6 +344,7 @@ fn Page.mesh_send(mut p: Page, g: u64) -> bool needs { desk.ffi.Things } {
             }
         }
         p.plane.own[i].mesh = mesh
+        p.plane.own[i].wet = wet
         p.plane.own[i].herds = herds
     }
     if desk.ffi.Things.model_mesh(g, verts, index, skin) {
@@ -332,6 +356,10 @@ fn Page.mesh_send(mut p: Page, g: u64) -> bool needs { desk.ffi.Things } {
 
 /// Sends the card what is new of the things' own parts; true if the picture changes by it.
 fn Page.own_send(mut p: Page, g: u64) -> bool needs { desk.ffi.Things, desk.ffi.Gpu, desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, std.Unsafe } {
+    for i in 0..p.plane.things.len() {
+        let t = p.plane.things[i]
+        if p.plane.own_of(t.id) is .Some(k) { p.plane.own[k].surroundings = p.look_of(t).surroundings }
+    }
     let changed = p.mesh_send(g)
     let lettered = false
     // a thing that is gone takes its pictures with it
@@ -385,6 +413,14 @@ fn Page.own_send(mut p: Page, g: u64) -> bool needs { desk.ffi.Things, desk.ffi.
                 p.plane.own[k].sent.pictures = worn
             }
             if have.model != sent.model || have.copies != sent.copies || have.soft != sent.soft || have.drops != sent.drops || have.lamps != sent.lamps || have.spots != sent.spots || have.words != sent.words { changed = true }
+        }
+        // made only for a model that is lit so, and once for its shape and what stands on it
+        let made = (p.plane.own[k].have.model, p.plane.own[k].have.copies)
+        if p.plane.own[k].surroundings.is_some() && p.plane.own[k].skied != .Some(made) && !p.plane.own[k].heights.is_empty() {
+            if desk.ffi.Things.block(g, slot, AROUND_AT, p.plane.own[k].sky_picture()) {
+                p.plane.own[k].skied = .Some(made)
+                changed = true
+            }
         }
         if p.plane.own[k].rich() {
             let rich = p.rich_words(t, k)
