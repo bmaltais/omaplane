@@ -1,0 +1,166 @@
+/// The glowing cube: a solid thing that turns, goes from cube to ball to ring and back, and carries a light. Here
+/// all that it is: its sizes, how it moves, its colours and light, its menu and its settings. `thing.kind` says how
+/// a desktop talks to it.
+namespace cube.solid
+
+/// Its settings, by their place in `about().settings`.
+const COLOUR: u64 = 0
+const BRIGHTNESS: u64 = 1
+const DISTANCE: u64 = 2
+const SPEED: u64 = 3
+const SHAPE: u64 = 4
+const PAUSED: u64 = 5
+
+/// How fast it turns by itself (rad/s), how fast a swing dies away (1/s), how long a shape stays in turn and
+/// how long the change to the next takes (s).
+const TURNING: f32 = 0.5
+const SWING: f32 = 1.3
+const DWELL: f32 = 3.5
+const MORPH: f32 = 1.6
+
+pub fn kind() -> thing.kind.Kind { thing.kind.Kind { about: about(), new, take, look, rows } }
+
+/// A cube seen over a corner: its outline and the three edges that meet in front.
+const SIGN: [thing.kind.Stroke; 9] = [
+    thing.kind.Stroke { line: true, at: [16, 3, 27, 9] }, thing.kind.Stroke { line: true, at: [27, 9, 27, 23] }, thing.kind.Stroke { line: true, at: [27, 23, 16, 29] }
+    thing.kind.Stroke { line: true, at: [16, 29, 5, 23] }, thing.kind.Stroke { line: true, at: [5, 23, 5, 9] }, thing.kind.Stroke { line: true, at: [5, 9, 16, 3] }
+    thing.kind.Stroke { line: true, at: [5, 9, 16, 16] }, thing.kind.Stroke { line: true, at: [27, 9, 16, 16] }, thing.kind.Stroke { line: true, at: [16, 16, 16, 29] }
+]
+
+pub fn about() -> thing.kind.About {
+    thing.kind.About {
+        id: "omaplane.cube", word: "cube", title: "Glowing cube", words: "3d demo lamp light spinning shape ball ring thing app", sign: SIGN.to_vec()
+        half: 48.0, least: 20.0, most: 140.0, hover: 38.0
+        // its body and its shadow beside it
+        foot: 1.7
+        // a ball's radius: a ring lying flat reaches 1.06, a cube from 0.74 face on to 1.12 on a corner; one value
+        // for all, so that a turning one does not bob at an edge
+        reach: 0.94
+        under: "light", face: "colour", face2: "speed"
+        settings: [
+            thing.kind.Setting { key: "colour", name: "Cube colour", short: "Colour", words: "glowing cube lamp light color rainbow hue accent", unit: .Choice, values: "Accent|Goes round", made: 1.0 }
+            thing.kind.Setting { key: "brightness", name: "Glow brightness", short: "Brightness", words: "glowing cube lamp light brighter dimmer strength off", unit: .Percent, lo: 0.0, hi: 200.0, step: 5.0, made: 100.0 }
+            thing.kind.Setting { key: "reach", name: "Light reach", short: "Reach", words: "glowing cube lamp light farther wider distance", unit: .Number, lo: 120.0, hi: 900.0, step: 20.0, made: 440.0 }
+            thing.kind.Setting { key: "speed", name: "Turning speed", short: "Speed", words: "glowing cube spin turn faster slower morph", unit: .Percent, lo: 0.0, hi: 300.0, step: 10.0, made: 100.0 }
+            // 0: the shapes in turn, else the one it keeps, counted from 1
+            thing.kind.Setting { key: "shape", name: "Shape", short: "Shape", words: "glowing cube morph sphere torus change", unit: .Choice, values: "In turn|Cube|Ball|Ring" }
+            thing.kind.Setting { key: "paused", name: "Cube paused", short: "Pause", words: "glowing cube stop still freeze animation", unit: .Switch, values: "Running|Paused" }
+        ]
+    }
+}
+
+/// In a pose that shows three faces from above, its colours starting at a place of its own.
+fn new(number: u32) -> thing.kind.State {
+    let turned = thing.kind.after(thing.kind.turn(thing.kind.unit3([1.0, -0.8, 0.0]), 0.75), thing.kind.turn([0.0, 0.0, 1.0], 0.55))
+    thing.kind.State { turned, spin: [0.0, 0.0, 0.0], from: 0, to: 0, morph: 1.0, phase: (number % 8).to_f32() * 0.381966 }
+}
+
+/// Starts the change to shape `to` (0 cube, 1 ball, 2 ring).
+fn change(mut t: thing.kind.State, to: u32) {
+    if t.to == to { return }
+    t.from = t.to
+    t.to = to
+    t.morph = 0.0
+    t.held = 0.0
+}
+
+/// The kept shape, counted from 1; 0: each in turn.
+fn kept(v: [f32]) -> u32 { v[SHAPE].to_u64().to_u32() }
+
+fn take(state: thing.kind.State, v: [f32], m: thing.kind.Message) -> thing.kind.Reply {
+    let t = state
+    match m {
+        .Step { dt, moving } => { step(mut t, dt, v[SPEED] / 100.0, kept(v), moving) }
+        .Next { moving } => {
+            // a shape that is kept is changed in the settings
+            if kept(v) != 0 { return thing.kind.Reply { state, set: .Some((SHAPE, (kept(v) % 3 + 1).to_f32())) } }
+            let next = (t.to + 1) % 3
+            t.picks += 1
+            if !moving {
+                t.from = next
+                t.to = next
+                // it has its whole time in this shape once it moves again
+                t.held = 0.0
+            } else if t.morph < 1.0 {
+                // once the change under way is done
+                t.held = DWELL
+            } else {
+                change(mut t, next)
+            }
+        }
+        .Shape { to, moving } => {
+            change(mut t, to)
+            t.held = 0.0
+            if !moving {
+                t.from = to
+                t.morph = 1.0
+            }
+        }
+    }
+    thing.kind.Reply { state: t }
+}
+
+/// Moves it on by `dt` seconds at `speed` (1: as made). `shape`: as `kept`. Not `moving`, it stands still.
+fn step(mut t: thing.kind.State, dt: f32, speed: f32, shape: u32, moving: bool) {
+    if !moving {
+        t.spin = [0.0, 0.0, 0.0]
+        let to = if shape == 0 { t.to } else { shape - 1 }
+        t.from = to
+        t.to = to
+        t.morph = 1.0
+        return
+    }
+    let own = thing.kind.unit3([0.35, 0.45, 0.82])
+    let k = TURNING * speed
+    let w: [f32; 3] = [own[0] * k + t.spin[0], own[1] * k + t.spin[1], own[2] * k + t.spin[2]]
+    let rate = std.f32.sqrt(w[0] * w[0] + w[1] * w[1] + w[2] * w[2])
+    if rate > 0.000001 { t.turned = thing.kind.after(thing.kind.turn(thing.kind.unit3(w), rate * dt), t.turned) }
+    let left = std.f32.exp(-SWING * dt)
+    for i in 0..3u64 { t.spin[i] *= left }
+    if std.f32.abs(t.spin[0]) + std.f32.abs(t.spin[1]) + std.f32.abs(t.spin[2]) < 0.02 { t.spin = [0.0, 0.0, 0.0] }
+    t.age += dt * speed
+    if t.morph < 1.0 {
+        t.morph = std.f32.min(t.morph + dt * speed / MORPH, 1.0)
+        return
+    }
+    t.held += dt * speed
+    if shape != 0 {
+        change(mut t, shape - 1)
+    } else if t.held > DWELL {
+        change(mut t, (t.to + 1) % 3)
+    }
+}
+
+fn look(t: thing.kind.State, v: [f32]) -> thing.kind.Look {
+    let colour: thing.kind.Colour = if v[COLOUR] < 0.5 {
+        .Accent
+    } else {
+        let turns = t.age / 40.0 + t.phase
+        // in steps, so that the light is not drawn again for a change that cannot be seen
+        .Hue(std.f32.floor((turns - std.f32.floor(turns)) * 600.0) / 600.0)
+    }
+    // a hand asked for the next one while it was still changing
+    let chosen: u32 = if t.morph < 1.0 && t.held >= DWELL { (t.to + 1) % 3 } else { t.to }
+    thing.kind.Look { colour, chosen, glow: v[BRIGHTNESS] / 100.0, reach: v[DISTANCE], moves: !(v[PAUSED] > 0.5) && v[SPEED] > 0.0 }
+}
+
+/// A row that moves a setting by some steps.
+fn by(group: u32, name: str, setting: u64, steps: f32) -> thing.kind.Row { thing.kind.Row { group, name: name.clone(), does: .Step { setting, by: steps } } }
+
+/// Its shapes, colours and light.
+fn rows(v: [f32]) -> Vec<thing.kind.Row> {
+    let glow: Vec<thing.kind.Row> = [
+        by(0, "Brighter", BRIGHTNESS, 4.0), by(0, "Dimmer", BRIGHTNESS, -4.0)
+        by(1, "Farther", DISTANCE, 5.0), by(1, "Nearer", DISTANCE, -5.0)
+        by(2, "Faster", SPEED, 5.0), by(2, "Slower", SPEED, -5.0)
+    ]
+    let paused = v[PAUSED] > 0.5
+    let turn: str = if paused { "Resume" } else { "Pause" }
+    [
+        thing.kind.Row { name: "Next shape", does: .Next }
+        thing.kind.Row { name: turn, cap: "P", does: .Set { setting: PAUSED, value: if paused { 0.0 } else { 1.0 } } }
+        thing.kind.Row { group: 1, name: "Colour", does: .Choose { setting: COLOUR } }
+        thing.kind.Row { group: 1, name: "Shape", does: .Choose { setting: SHAPE } }
+        thing.kind.Row { group: 1, name: "Glow", sub: glow }
+    ]
+}

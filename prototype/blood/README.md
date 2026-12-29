@@ -307,7 +307,8 @@ running (a film plays on) but draws nothing until it is seen again.
 ## The glowing cube
 
 A thing is an app that is not a window: it stands on the plane, here a cube that turns, goes from cube to ball
-to ring and back, and lights what is around it. Start it from the search (`/`, "glowing cube", Enter) or with
+to ring and back, and lights what is around it. What it is lives in `../cube`, a package of its own; the desk
+draws it and moves it as it does any. Start it from the search (`/`, "glowing cube", Enter) or with
 `build/desk --do 'thing.start cube'`.
 
 - drag its body to spin it (it swings on when you let go); drag the ground beside it, or Shift-drag, to move it;
