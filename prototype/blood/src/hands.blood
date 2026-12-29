@@ -112,9 +112,9 @@ fn Page.under(p: Page, x: f32, y: f32) -> Under {
     let met = if still {
         let ringed: Vec<u32> = []
         for t in p.plane.things { if p.ring_shown(t) { ringed.push(t.id) } }
-        met_first(p.plane.objects, p.menus(), p.off_plane(), ringed, p.scene.canvas.z, p.sight(x, y))
+        met_first(p.seen_objects(), p.menus(), p.off_plane(), ringed, p.scene.canvas.z, p.sight(x, y))
     } else {
-        top_met(p.plane.objects, p.menus(), p.off_plane(), p.sight(x, y))
+        top_met(p.seen_objects(), p.menus(), p.off_plane(), p.sight(x, y))
     }
     let .Some(m) = met else { return control }
     if m.face == .Ball { return .Body(m.id) }
@@ -198,7 +198,7 @@ fn Page.in_menu(p: Page, i: u64, at: (f32, f32)) -> bool {
 fn Page.spot_of(p: Page, i: u64, at: (f32, f32)) -> Under {
     let s = p.plane.slabs[i]
     let (ax, ay) = p.in_window(i, at)
-    let spot = desk.scene.slab_spot(ax, ay, s.w.to_f32(), s.h.to_f32(), s.win != 0)
+    let spot = desk.scene.slab_spot(ax, ay, s.w.to_f32(), s.h.to_f32(), s.win != 0, p.bar_at(i))
     .Slab { win: s.id, spot }
 }
 
@@ -506,7 +506,13 @@ fn Page.app_release(mut p: Page, x: f32, y: f32, code: u32) -> bool needs { host
                 p.redraw(win)
             }
         }
-        .Size { .. } | .Bar { .. } | .Spent => {
+        .Bar { win, .. } => {
+            if code != desk.ffi.LEFT_BUTTON { return true }
+            p.v.hands.hold = .Nothing
+            // seen from far a press that was no drag goes to it
+            if p.plane.slab_index(win) is .Some(i) && p.bar_at(i).far && !p.plane.is_large(win) { p.do_(desk.act.call("app.go").word("app", slab_name(win))) }
+        }
+        .Size { .. } | .Spent => {
             if code == desk.ffi.LEFT_BUTTON { p.v.hands.hold = .Nothing }
         }
         .Key { win, key } => {
@@ -745,7 +751,7 @@ fn Page.slab_ink(mut p: Page) needs { desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, std
         let .Some(k) = p.plane.slab_index(part.item) else { continue }
         if off == .Some(k) { continue }
         let level = p.scene.slab_level(k)
-        p.slab_bar(k, level, desk.scene.window_in(part.r))
+        p.slab_bar(k, level, desk.scene.window_in(p.plane.object(part.item).drawn()))
         if (p.v.hands.keys != part.item && p.v.seat.focus == (i + 1).to_u32()) || p.dock_marks(part.item) { p.scene.slab_ring(p.look, level, part.r) }
     }
     let from = p.scene.inks.len()
@@ -756,15 +762,13 @@ fn Page.slab_ink(mut p: Page) needs { desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, std
 /// The bar of slab `k` whose window is `window`, and what it says in place of a picture.
 fn Page.slab_bar(mut p: Page, k: u64, level: desk.scene.On, window: desk.geom.Rect) needs { desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, std.Unsafe } {
     let slab = p.plane.slabs[k]
-    let pointed: Option<u64> = if p.v.hands.pointed is .Some(on) && on.0 == slab.id { .Some(on.1) } else { .None }
-    let held = p.v.hands.hold is .Key { win, key } && win == slab.id && pointed == .Some(key)
-    // a key held shows it only while the pointer is on it
-    let pointed_now: Option<u64> = if p.v.hands.hold is .Key { .. } && !held { .None } else { pointed }
+    let keys = if k < p.scene.keys.len() { p.scene.keys[k] } else { desk.scene.Keys { at: p.bar_at(k) } }
     let bar = desk.scene.Bar {
         name: slab.name.clone(), title: if slab.full { "graphics card full, waiting for room" } else { slab.title.clone() }, pictured: p.v.front.icons.get(slab.icon) != 0
-        keys: p.v.hands.keys == slab.id, large: p.plane.is_large(slab.id), fills: slab.win != 0, view: p.v.w.to_f32() / p.v.h.to_f32(), pointed: pointed_now, held
+        keys: p.v.hands.keys == slab.id, large: p.plane.is_large(slab.id), fills: slab.win != 0, view: p.v.w.to_f32() / p.v.h.to_f32(), pointed: keys.pointed, held: keys.held, at: keys.at
     }
     p.scene.slab_bar(mut p.text, level, window, bar)
+    if keys.at.far { return }
     if slab.win == 0 {
         let how: str = if slab.phase == .Starting { "" } else { "Close it with its × key, or Ctrl+W" }
         p.scene.slab_words(mut p.text, level, window, slab.name, said(slab.phase), how)
