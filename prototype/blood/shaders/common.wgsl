@@ -32,10 +32,9 @@ struct Elem { rect: vec4f, rz: vec4f, id: vec4u }
 struct Surf {
     m: mat4x4f,      // local to clip
     origin: vec4f,   // of the sheet in the world; w: its angle
-    p: vec4f,        // angle by which the lights turn with it, 1: over everything, width and length of a leaning panel
+    p: vec4f,        // angle by which the lights turn with it, 1: over everything
     grid: vec4f,     // x0, y0, tile size, tiles across
     ids: vec4u,      // tiles down, first tile, object of its console, 1: a wedge under it
-    desk: vec4f,     // of that wedge's desk: corner radius, height of the canvas, depth of its level panel, how high it floats
 }
 @group(0) @binding(0) var<uniform> g: G;
 @group(0) @binding(1) var<storage, read> elems: array<Elem>;
@@ -208,90 +207,8 @@ fn slant(l: vec3f) -> vec2f { return l.xy / max(l.z, 0.05); }
 // penumbra half width at height dz: it grows with the distance along the ray, which is longer for a low sun
 fn soft(dz: f32, l: vec3f) -> f32 { return 0.02 + dz * g.sun.w * g.sun.z / max(l.z, 0.05); }
 
-// ---- the leaning desk's shadow ----
-// The desk is a solid that stands on the canvas: its outline, corners round, cut off above by the level panel's
-// plane in front of the hinge and by the leaning panel's plane behind it. Those two parts are convex, so the
-// soft shadow of the whole is the greater of theirs: A the level slab, as of every panel, and B the leaning
-// part. For B the sun's cone is followed up from q: the least ratio, over the heights h, of the horizontal
-// distance to B's cross section there to the penumbra's half width there. That is a convex function over a
-// rising straight one, which has one low point, so a golden section search finds it and cannot jump: no
-// bands, no mitres, no limit on the softness.
-struct Desk {
-    at: vec2f,       // from the hinge's left end (behind it: y < 0)
-    z: f32,          // height over the level panel
-    sl: vec2f,       // sideways shift of the sun ray per px of height
-    size: vec2f,     // width; length of the leaning panel along its slope
-    front: f32,      // depth of the level panel
-    r: f32,          // corner radius
-    cs: vec2f,       // of the lean: cos, sin
-}
-// penumbra half width in px at h px up the ray
-fn spread(h: f32) -> f32 { return soft(h / UNIT, g.sun.xyz) * UNIT; }
-// the outline from above, its far end at y = -far
-fn footprint(d: Desk, p: vec2f, far: f32) -> f32 {
-    let half = vec2f(d.size.x, far + d.front) * 0.5;
-    return sd(p - vec2f(half.x, d.front - half.y), half, d.r);
-}
-// ratio for B at h up the ray. Its outline is the leaning panel's, so y is measured along the slope; the cut
-// is where the panel's plane is as high as the ray.
-fn leaning(d: Desk, h: f32) -> f32 {
-    let p = d.at + d.sl * h;
-    let a = footprint(d, vec2f(p.x, p.y / d.cs.x), d.size.y);
-    let b = p.y + (d.z + h) * d.cs.x / d.cs.y;
-    // the signed distance of two edges that meet square: round outside, so that the shadow has no mitre
-    let far = length(max(vec2f(a, b), vec2f(0.0))) + min(max(a, b), 0.0);
-    return far / spread(h);
-}
 // steps along the sweep of a solid's outline
 const SWEEP = 6;
-// how much of the sun the desk of sheet t hides from q, a point of the world
-fn desk_shadow(p: vec3f, t: Surf) -> f32 {
-    // of a floating desk, seen as from one that lies
-    let q = vec3f(p.xy, p.z - t.desk.w);
-    let cs = vec2f(cos(t.origin.w), sin(t.origin.w));
-    let z0 = t.desk.y;
-    let hinge = t.origin.y + t.p.w * cs.x;
-    let d = Desk(vec2f(q.x - t.origin.x, q.y - hinge), q.z, slant(g.sun.xyz), t.p.zw, t.desk.z, t.desk.x, cs);
-    let outline = footprint(d, d.at, d.size.y * cs.x);
-    // what stands on the desk itself is lit as the panel under it is
-    if q.z > z0 + 0.5 && outline < 0.5 { return 0.0; }
-    // the ray's heights: from the canvas, or q, up to the level panel (A) and on to the far edge (B)
-    let low = max(z0 - q.z, 0.0);
-    let level = max(-q.z, 0.0);
-    let high = d.size.y * cs.y - q.z;
-    // nothing this far out can be reached by the cone of any point of the desk
-    if high <= low || outline > (length(d.sl) / cs.x + g.sun.w) * high + 2.0 { return 0.0; }
-    // A: at the nearest point of its sweep and at its top, with a soft edge at its foot, as every panel is
-    var a = 0.0;
-    if level > low {
-        let h = clamp(-dot(d.at - vec2f(d.size.x * 0.5, d.front * 0.5), d.sl) / max(dot(d.sl, d.sl), 1e-4), low, level);
-        var near = footprint(d, d.at + d.sl * h, d.size.y * cs.x) / spread(h);
-        // steps between too: at a corner the nearest point of the sweep is not that of its middle
-        for (var i = 0; i <= SWEEP; i++) {
-            let k = mix(low, level, f32(i) / f32(SWEEP));
-            near = min(near, footprint(d, d.at + d.sl * k, d.size.y * cs.x) / spread(k));
-        }
-        // under a floating one there is no foot: the shadow goes on below it
-        a = cov(near, 1.0) * max(smoothstep(-0.5, 0.5, outline), smoothstep(0.5, 1.5, z0 - q.z));
-    }
-    // B: a golden section search, 16 steps: to a tenth of a px of height
-    const GOLD = 0.618034;
-    var lo = level; var hi = high;
-    var u = hi - GOLD * (hi - lo); var v = lo + GOLD * (hi - lo);
-    var at_u = leaning(d, u); var at_v = leaning(d, v);
-    for (var i = 0; i < 16; i++) {
-        if at_u < at_v {
-            hi = v; v = u; at_v = at_u;
-            u = hi - GOLD * (hi - lo); at_u = leaning(d, u);
-        } else {
-            lo = u; u = v; at_u = at_v;
-            v = lo + GOLD * (hi - lo); at_v = leaning(d, v);
-        }
-    }
-    // the ends too: the least ratio is often at the foot
-    let best = min(min(at_u, at_v), min(leaning(d, level), leaning(d, high)));
-    return max(a, cov(best, 1.0));
-}
 
 // p_px in sheet s; `styled`: with the glow and edge line
 fn occlude(s: u32, p_px: vec3f, self_obj: u32, styled: bool) -> Occ {
@@ -305,8 +222,7 @@ fn occlude(s: u32, p_px: vec3f, self_obj: u32, styled: bool) -> Occ {
         if me.p.y > 0.5 && t != s { continue; }
         let sf = surfs[t];
         let q_px = rot(world - sf.origin.xyz, -sf.origin.w);
-        if sun.head.x < 0.0 && t != s && (sf.ids.w & 1u) != 0u && self_obj != sf.ids.z { o.sun *= 1.0 - desk_shadow(world, sf); }
-        // what stands on a leaning desk cannot shade what is under its face: the desk's own solid does that
+        // what stands on a leaning desk cannot shade what is under its face: what lies there is the sun's picture's
         if t != s && (sf.ids.w & 1u) != 0u && q_px.z < -1.0 { continue; }
         let span = tile(t, q_px.xy);
         if span.y == 0u { continue; }
@@ -369,8 +285,8 @@ fn occlude(s: u32, p_px: vec3f, self_obj: u32, styled: bool) -> Occ {
                 }
                 if w <= 0.0 { continue; }
                 // across objects the shadow is sun_through's: an element's own falls on its object alone
-                let own = select(0.0, w, sun.head.x < 0.0 || (e.id.y >> GROUP) == (self_obj >> GROUP));
-                // the level panel of a leaning desk (kind 6) throws its shadow with the rest of the desk
+                let own = select(0.0, w, (e.id.y >> GROUP) == (self_obj >> GROUP));
+                // the solid of a leaning desk (kind 6) shades only itself this way
                 if kind == 7u {
                     // no nearest point to a ring as a whole: the sweep is taken in steps
                     let low = max(z0 - p.z, 0.0);

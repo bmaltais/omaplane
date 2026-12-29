@@ -21,7 +21,7 @@ fn rising(c: Caster, q: vec3f, l: vec3f, t: f32) -> f32 {
     return max(sd(p.xy - c.rect.xy, c.rect.zw, c.k.x), over) / (0.5 + LAMP_SIZE * t);
 }
 // How much of the lamp at l the solid c hides from q. It is flat up to its top, and above that a second
-// convex solid rises; the soft shadow of the two is the greater of theirs, as common.wgsl's desk_shadow has it.
+// convex solid rises; the soft shadow of the two is the greater of theirs.
 fn hidden(c: Caster, q: vec3f, l: vec3f) -> f32 {
     let half = c.rect.zw;
     let at = q.xy - c.rect.xy;
