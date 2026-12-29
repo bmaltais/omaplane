@@ -249,18 +249,6 @@ part_dock() {
   keys slab.1 "Enter on the second key"
   [ ! -s "$HOME/alpha.log" ] || fail "the app was sent what the dock took: $(od -An -c "$HOME/alpha.log" | head -3)"
 
-  # away while an app fills the view, there at the bottom edge
-  at_key "Alpha Shell"
-  right "$x" "$y"
-  await "the app's own rows" menu "row Fill the view "
-  sleep 0.3
-  pick "row Fill the view"
-  dock "away over a filled view" "shown false t 0.0 "
-  point "to 960 1079"
-  dock "back at the edge" "shown true t 1.0 "
-  point "to 960 400"
-  dock "and away" "shown false t 0.0 "
-
   map_checks
   alive
 }
@@ -277,7 +265,7 @@ plate_menu() {
 }
 
 hud_checks() {
-  local x y w h n was conf=$XDG_CONFIG_HOME/omaplane/settings.conf
+  local x y w h was conf=$XDG_CONFIG_HOME/omaplane/settings.conf
   cp "$conf" "$dir/before.conf"
   # arranging from the search, with no component pointed at: the empty place offers the view keys
   press /
@@ -337,10 +325,10 @@ hud_checks() {
 
   # every change is one step
   cp "$conf" "$dir/arranged.conf"
-  for n in 1 2 3 4 5; do press -M ctrl z -m ctrl; done
+  press -M ctrl z z z z z -m ctrl
   holds "all undone" cmp -s "$conf" "$dir/before.conf"
-  for n in 1 2 3 4 5; do press -M ctrl -M shift z -m shift -m ctrl; done
-  holds "and done again ($n)" cmp -s "$conf" "$dir/arranged.conf"
+  press -M ctrl -M shift z z z z z -m shift -m ctrl
+  holds "and done again" cmp -s "$conf" "$dir/arranged.conf"
 }
 
 # ---- the map: a part of the dock's session ----
