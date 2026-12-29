@@ -1614,3 +1614,22 @@ anything for it.
   against one depth per ray. A render at half size would buy many more steps.
 - **The lean is told to apps** (`State.lean`), for the weather's hour on the front of its block.
 
+
+## Apps of another computer (2026-12-29, `prototype/blood-far`, issue 33)
+
+- The plane knows nothing of it: far windows are the host's (`../host/src/far.blood`) with numbers of ours and
+  client 0, and `Host.scene` gives their layers as sent. `plane.blood` did not change.
+- The far end must not lean on `Command.Taken` to keep damage: it forgets `changed`, and the far host reads apps
+  between a picture sent and its `Taken`. So damage is moved into the far end's own list after every serve
+  (`far_collect`).
+- A `Window` says a frame callback that is new (by its id), else an app out of sight would be answered by no one
+  and one in sight would never be told it may draw.
+- A far end's runtime folder: a command over ssh may get an empty `XDG_RUNTIME_DIR` (mini2). Else
+  `/run/user/UID`, else a folder of its own, removed at the end (a `SIGKILL` leaves it). In `/run/user/UID` the
+  stand-ins' `omaplane/` folder stays, as a desk's does.
+- Writing a 15 MB picture to a pipe: moving the unsent rest up after each 64 KiB write is quadratic (`Outbox`).
+- **Measured on one computer, not a network** (scratch sshd on 127.0.0.1, 2026-12-29, Ryzen + RTX 3090 desk in a
+  hidden sway, foot at 1200x792): a key to the desk having taken the picture after it, 11.5 ms median (40 keys,
+  p90 12 ms). A terminal scrolling: 7 pictures a second with `ssh -C`, 17 without. A far terminal is asked for
+  twice the pixels, as a local one (`GRID_SCALE`): 15 MB a picture, four times what scale 1 would send, and zlib
+  is what takes the time.

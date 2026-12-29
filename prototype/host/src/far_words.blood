@@ -1,0 +1,335 @@
+/// What a desk and `omaplane --far` on another computer say to each other, both ways, as plain data: no I/O here.
+/// A message is its length (u32) and then that many bytes, the first of them its kind, all little-endian. The first
+/// from each side is `Hello`; anything else first is refused, and so is every length and size that does not fit.
+namespace host.far
+
+/// What a hello starts with ("OMF1"), and the version of this file's forms.
+const MAGIC: u32 = 0x31464d4f
+pub const VERSION: u32 = 1
+/// The most of one message (a window's pictures at their largest), of a text, of layers in a window and of a side.
+pub const MOST: u64 = 268500000
+pub const MOST_TEXT: u64 = 1048576
+pub const MOST_LAYERS: u64 = 512
+pub const MOST_SIDE: u64 = 8192
+
+/// A part of a surface's picture that changed: the picture is `pw` by `ph`, the part `w` by `h` at `x y`, four bytes
+/// a pixel.
+pub struct Piece { surface: u64, pw: u32, ph: u32, x: u32, y: u32, w: u32, h: u32, pixels: Vec<u8> }
+
+/// One window as it now is there: what it is called and asks, its layers, and what was drawn since it was last
+/// sent. `answered`: how many of the desk's `Large` it has answered.
+pub struct Window {
+    win: u32
+    title: str = ""
+    app_id: str = ""
+    asks: u32 = 0
+    moves: u32 = 0
+    move_edges: u32 = 0
+    calls: u32 = 0
+    maximized: bool = false
+    fullscreen: bool = false
+    answered: u32 = 0
+    scene: host.api.Scene
+    pieces: Vec<Piece> = []
+}
+
+pub enum Msg {
+    /// The first from each side.
+    Hello
+    /// What to start there: a desktop id or a command line.
+    Start { what: str }
+    /// The desk's keyboard layout, as xkb's text.
+    Keymap { text: str }
+    /// Input and the rest, `win` being the far end's number.
+    Command { c: host.api.Command }
+    /// The window's picture arrived: the next may be sent.
+    Got { win: u32 }
+    Window { w: host.far.Window }
+    Gone { win: u32 }
+    /// The app could not be started.
+    Failed { why: str }
+}
+
+/// What came is no message; the link ends.
+pub struct Bad { why: str }
+
+fn text(mut out: Vec<u8>, s: str) {
+    let n = std.num.min(s.len(), MOST_TEXT)
+    // never cut inside a character
+    while !s.is_char_boundary(n) { n -= 1 }
+    out.push_u32_le(n.to_u32())
+    out.push_bytes(s[0..n].clone())
+}
+
+fn words(mut out: Vec<u8>, values: [u32]) { for v in values { out.push_u32_le(v) } }
+
+/// A number with a sign, as a u32 that starts at -2^31.
+const BIAS: i64 = 2147483648
+
+fn signed(v: i64) -> u32 { (std.num.clamp(v, -BIAS, BIAS - 1) + BIAS).to_u64().to_u32() }
+
+fn flag(v: bool) -> u32 { if v { 1 } else { 0 } }
+
+fn command(mut out: Vec<u8>, c: host.api.Command) {
+    match c {
+        .Motion { win, x, y } => words(mut out, [0u32, win, x.to_bits(), y.to_bits()])
+        .Button { code, down } => words(mut out, [1u32, code, flag(down)])
+        .Wheel { dx, dy } => words(mut out, [2u32, signed(dx.to_i64()), signed(dy.to_i64())])
+        .Key { code, down } => words(mut out, [3u32, code, flag(down)])
+        .Mods { depressed, latched, locked, group } => words(mut out, [4u32, depressed, latched, locked, group])
+        .Repeat { rate, delay } => words(mut out, [5u32, rate, delay])
+        .Focus { win } => words(mut out, [6u32, win])
+        .Resize { win, w, h } => words(mut out, [7u32, win, w, h])
+        .Large { win, w, h, maximized, fullscreen } => words(mut out, [8u32, win, w, h, flag(maximized), flag(fullscreen)])
+        .Close { win } => words(mut out, [9u32, win])
+        .Scale { win, scale } => words(mut out, [10u32, win, scale])
+        .Taken { win } => words(mut out, [11u32, win])
+        .CursorShown => words(mut out, [12u32])
+        .DragCancel => words(mut out, [13u32])
+    }
+}
+
+/// The bytes of one message, its length first.
+pub fn bytes(m: Msg) -> Vec<u8> {
+    let out: Vec<u8> = []
+    out.push_u32_le(0u32)
+    match m {
+        .Hello => {
+            out.push(0u8)
+            words(mut out, [MAGIC, VERSION])
+        }
+        .Start { what } => {
+            out.push(1u8)
+            text(mut out, what)
+        }
+        .Keymap { text: it } => {
+            out.push(2u8)
+            text(mut out, it)
+        }
+        .Command { c } => {
+            out.push(3u8)
+            command(mut out, c)
+        }
+        .Got { win } => {
+            out.push(4u8)
+            words(mut out, [win])
+        }
+        .Window { w } => {
+            out.push(5u8)
+            words(mut out, [w.win, w.asks, w.moves, w.move_edges, w.calls, flag(w.maximized), flag(w.fullscreen), w.answered])
+            text(mut out, w.title)
+            text(mut out, w.app_id)
+            let s = w.scene
+            words(mut out, [signed(s.x), signed(s.y), s.w.to_u32(), s.h.to_u32(), s.win_w.to_u32(), s.win_h.to_u32(), s.layers.len().to_u32()])
+            for l in s.layers {
+                out.push_u64_le(l.surface)
+                words(mut out, [signed(l.x), signed(l.y), l.w.to_u32(), l.h.to_u32(), flag(l.popup), l.src[0].to_bits(), l.src[1].to_bits(), l.src[2].to_bits(), l.src[3].to_bits()])
+            }
+            words(mut out, [w.pieces.len().to_u32()])
+            for p in w.pieces {
+                out.push_u64_le(p.surface)
+                words(mut out, [p.pw, p.ph, p.x, p.y, p.w, p.h])
+                out.push_bytes(p.pixels.view_of())
+            }
+        }
+        .Gone { win } => {
+            out.push(6u8)
+            words(mut out, [win])
+        }
+        .Failed { why } => {
+            out.push(7u8)
+            text(mut out, why)
+        }
+    }
+    out.put_u32_le(0, (out.len() - 4).to_u32())
+    out
+}
+
+/// A message's body, read from the front.
+struct Reader { b: Vec<u8>, at: u64 = 0 }
+
+fn Reader.left(r: Reader) -> u64 { r.b.len() - r.at }
+
+fn Reader.byte(mut r: Reader) -> u8 fails { Bad } {
+    if r.left() < 1 { fail Bad { why: "a message cut short" } }
+    r.at += 1
+    r.b[r.at - 1]
+}
+
+fn Reader.word(mut r: Reader) -> u32 fails { Bad } {
+    if r.left() < 4 { fail Bad { why: "a message cut short" } }
+    r.at += 4
+    std.bytes.load_u32_le(r.b.view_of(), r.at - 4)
+}
+
+fn Reader.long(mut r: Reader) -> u64 fails { Bad } {
+    let low = r.word()?.to_u64()
+    let high = r.word()?.to_u64()
+    low | (high << 32)
+}
+
+/// A number no larger than `most`.
+fn Reader.upto(mut r: Reader, most: u64) -> u64 fails { Bad } {
+    let v = r.word()?.to_u64()
+    if v > most { fail Bad { why: "a size past what is taken ($v)" } }
+    v
+}
+
+fn Reader.on(mut r: Reader) -> bool fails { Bad } { r.word()? != 0 }
+
+fn Reader.signed(mut r: Reader) -> i64 fails { Bad } { r.word()?.to_i64() - BIAS }
+
+fn Reader.number(mut r: Reader) -> f32 fails { Bad } {
+    let x = std.f32.from_bits(r.word()?)
+    if !std.f32.is_finite(x) { fail Bad { why: "a number that is none" } }
+    x
+}
+
+fn Reader.bytes(mut r: Reader, n: u64) -> Vec<u8> fails { Bad } {
+    if r.left() < n { fail Bad { why: "a message cut short" } }
+    r.at += n
+    r.b.view_of()[r.at - n..r.at].to_vec()
+}
+
+fn Reader.text(mut r: Reader) -> str fails { Bad } {
+    let n = r.upto(MOST_TEXT)?
+    if r.left() < n { fail Bad { why: "a message cut short" } }
+    r.at += n
+    std.text.from_utf8_slice(r.b.view_of()[r.at - n..r.at]) catch { std.Malformed { .. } => { fail Bad { why: "a text that is none" } } }
+}
+
+fn Reader.command(mut r: Reader) -> host.api.Command fails { Bad } {
+    let kind = r.word()?
+    if kind == 0 { return .Motion { win: r.word()?, x: r.number()?, y: r.number()? } }
+    if kind == 1 { return .Button { code: r.word()?, down: r.on()? } }
+    if kind == 2 { return .Wheel { dx: r.signed()?.to_i32(), dy: r.signed()?.to_i32() } }
+    if kind == 3 { return .Key { code: r.word()?, down: r.on()? } }
+    if kind == 4 { return .Mods { depressed: r.word()?, latched: r.word()?, locked: r.word()?, group: r.word()? } }
+    if kind == 5 { return .Repeat { rate: r.word()?, delay: r.word()? } }
+    if kind == 6 { return .Focus { win: r.word()? } }
+    if kind == 7 { return .Resize { win: r.word()?, w: r.word()?, h: r.word()? } }
+    if kind == 8 { return .Large { win: r.word()?, w: r.word()?, h: r.word()?, maximized: r.on()?, fullscreen: r.on()? } }
+    if kind == 9 { return .Close { win: r.word()? } }
+    if kind == 10 { return .Scale { win: r.word()?, scale: r.word()? } }
+    if kind == 11 { return .Taken { win: r.word()? } }
+    if kind == 12 { return .CursorShown }
+    if kind == 13 { return .DragCancel }
+    fail Bad { why: "no such command" }
+}
+
+fn Reader.window(mut r: Reader) -> host.far.Window fails { Bad } {
+    let win = r.word()?
+    let asks = r.word()?
+    let moves = r.word()?
+    let move_edges = r.word()?
+    let calls = r.word()?
+    let maximized = r.on()?
+    let fullscreen = r.on()?
+    let answered = r.word()?
+    let title = r.text()?
+    let app_id = r.text()?
+    let x = r.signed()?
+    let y = r.signed()?
+    let w = r.upto(MOST_SIDE)?
+    let h = r.upto(MOST_SIDE)?
+    let win_w = r.upto(MOST_SIDE)?
+    let win_h = r.upto(MOST_SIDE)?
+    let n = r.upto(MOST_LAYERS)?
+    let layers: Vec<host.api.Layer> = []
+    for _ in 0..n {
+        let surface = r.long()?
+        let lx = r.signed()?
+        let ly = r.signed()?
+        let lw = r.upto(MOST_SIDE)?
+        let lh = r.upto(MOST_SIDE)?
+        let popup = r.on()?
+        let src: [f32; 4] = [r.number()?, r.number()?, r.number()?, r.number()?]
+        layers.push(host.api.Layer { surface, x: lx, y: ly, w: lw, h: lh, popup, src })
+    }
+    let count = r.upto(MOST_LAYERS)?
+    let pieces: Vec<Piece> = []
+    for _ in 0..count {
+        let surface = r.long()?
+        let pw = r.upto(MOST_SIDE)?
+        let ph = r.upto(MOST_SIDE)?
+        let px = r.upto(MOST_SIDE)?
+        let py = r.upto(MOST_SIDE)?
+        let cw = r.upto(MOST_SIDE)?
+        let ch = r.upto(MOST_SIDE)?
+        if pw == 0 || ph == 0 || px + cw > pw || py + ch > ph { fail Bad { why: "a part of a picture outside it" } }
+        let pixels = r.bytes(4 * cw * ch)?
+        pieces.push(Piece { surface, pw: pw.to_u32(), ph: ph.to_u32(), x: px.to_u32(), y: py.to_u32(), w: cw.to_u32(), h: ch.to_u32(), pixels })
+    }
+    host.far.Window {
+        win, title, app_id, asks, moves, move_edges, calls, maximized, fullscreen, answered
+        scene: host.api.Scene { x, y, w, h, win_w, win_h, layers }, pieces
+    }
+}
+
+fn Reader.message(mut r: Reader) -> Msg fails { Bad } {
+    let kind = r.byte()?
+    let m: Msg = if kind == 1 {
+        Msg.Start { what: r.text()? }
+    } else if kind == 2 {
+        Msg.Keymap { text: r.text()? }
+    } else if kind == 3 {
+        Msg.Command { c: r.command()? }
+    } else if kind == 4 {
+        Msg.Got { win: r.word()? }
+    } else if kind == 5 {
+        Msg.Window { w: r.window()? }
+    } else if kind == 6 {
+        Msg.Gone { win: r.word()? }
+    } else if kind == 7 {
+        Msg.Failed { why: r.text()? }
+    } else {
+        fail Bad { why: "no such message ($kind)" }
+    }
+    if r.left() != 0 { fail Bad { why: "a message longer than what it says" } }
+    m
+}
+
+/// The bytes that came and are no whole message yet; push them into `buf`.
+pub struct Heard { buf: Vec<u8> = [], at: u64 = 0, greeted: bool = false }
+
+/// What a far end that is something else said, for the refusal.
+fn shown(b: [u8]) -> str {
+    let plain: Vec<u8> = []
+    for i in 0..std.num.min(b.len(), 60) { plain.push(if b[i] >= 32 && b[i] < 127 { b[i] } else { 32u8 }) }
+    let out: str = std.text.from_utf8_lossy(plain.view_of())
+    out.trim().clone()
+}
+
+/// The next whole message, `.None` while there is none.
+pub fn Heard.next(mut h: Heard) -> Option<Msg> fails { Bad } {
+    let have = h.buf.len() - h.at
+    if !h.greeted {
+        // the hello is known from its start: a shell's greeting is refused at once
+        let hello = bytes(.Hello)
+        for i in 0..std.num.min(have, 9) {
+            if h.buf[h.at + i] != hello[i] { fail Bad { why: "that is not the far end of omaplane; it said: ${shown(h.buf.view_of()[h.at..h.buf.len()])}" } }
+        }
+        if have < hello.len() { return .None }
+        let version = std.bytes.load_u32_le(h.buf.view_of(), h.at + 9)
+        if version != VERSION { fail Bad { why: "the omaplane there speaks version $version of this link, this one $VERSION: update the older" } }
+        h.greeted = true
+        h.at += hello.len()
+        return .Some(.Hello)
+    }
+    if have < 4 { return h.rest() }
+    let n = std.bytes.load_u32_le(h.buf.view_of(), h.at).to_u64()
+    if n == 0 || n > MOST { fail Bad { why: "a message of $n bytes" } }
+    if have < 4 + n { return h.rest() }
+    let r = Reader { b: h.buf.view_of()[h.at + 4..h.at + 4 + n].to_vec() }
+    h.at += 4 + n
+    .Some(r.message()?)
+}
+
+/// Nothing more is whole: what was read is let go.
+fn Heard.rest(mut h: Heard) -> Option<Msg> {
+    if h.at > 0 {
+        h.buf = h.buf.view_of()[h.at..h.buf.len()].to_vec()
+        h.at = 0
+    }
+    .None
+}

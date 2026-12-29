@@ -34,6 +34,11 @@ pub struct Start {
     resize: Option<(i64, i64)> = .None
     /// How it ended, once it has and was collected.
     ended: Option<(i32, i32)> = .None
+    /// The computer it runs on ("": this one), what was asked of that, and why it came to nothing when the far end
+    /// said so (far.blood).
+    host: str = ""
+    what: str = ""
+    why: str = ""
 }
 
 /// What a slab is doing.
@@ -69,6 +74,12 @@ pub fn said(ph: Phase) -> str {
         .Outside => "a copy already running on your desktop took it: close that one, then start it here"
         .Running => ""
     }
+}
+
+/// What slab `s` says while it has no window: what its far end said, else by its phase.
+fn Plane.said_of(pl: Plane, s: Slab) -> str {
+    if over(s.phase) && pl.start_index(s.start) is .Some(k) && !pl.starts[k].why.is_empty() { return pl.starts[k].why.clone() }
+    said(s.phase)
 }
 
 /// Whether it has ended without a window.
@@ -113,16 +124,15 @@ fn own_browsers(env: [(str, str)]) -> Option<str> {
     if home.is_empty() { .None } else { .Some("$home/.local/share/omaplane/browsers") }
 }
 
-/// Reads the installed apps, for starting them on our socket. Their output goes to `omaplane/apps.log` in the
-/// state folder, begun anew.
-fn Plane.equip(mut pl: Plane) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, desk.ffi.Proc, launch.Posix } {
-    if pl.apps.is_none() { return }
+/// The installed apps, for starting them on `socket`. Their output goes to `omaplane/LOG` in the state folder,
+/// begun anew.
+fn app_launcher(socket: str, apps: host.apps.Apps, keeps: bool, log_name: str) -> launch.Launcher needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, desk.ffi.Proc, launch.Posix } {
     let settings = launch.settings_from(app_environment())
-    settings.wayland = pl.socket.clone()
+    settings.wayland = socket.clone()
     // Every app may hand us its pictures' descriptors (the host caps each and all), and we keep what we have
     // of our own: room for every slab's app. Two each: the card's driver may keep the one it imports.
     let files = desk.ffi.raise_files(SLABS * host.core.MAX_HELD * 2 + 1024)
-    if pl.apps is .Some(apps) { apps.allow_held((files.1 - std.num.min(files.1, 512)) / 2) }
+    apps.allow_held((files.1 - std.num.min(files.1, 512)) / 2)
     // An app hears SIGTERM when we die without ending it (killed, crashed): some go on for ever without their
     // server, on a whole core (vkcube). And it gets the limit we had, not the raised one.
     settings.prefix = ["setpriv", "--pdeathsig", "TERM", "--", "prlimit", "--nofile=${files.0}:", "--"]
@@ -134,7 +144,7 @@ fn Plane.equip(mut pl: Plane) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, st
     // beside the launcher's own history
     let folder: str = if log.ends_with("/launch-history") { log[0..log.len() - 15].clone() } else { "" }
     if !folder.is_empty() {
-        let output = "$folder/apps.log"
+        let output = "$folder/$log_name"
         try {
             std.sys.Fs.make_dir_all(folder)?
             std.sys.Fs.write(output, std.bytes.of_str(""))?
@@ -143,12 +153,20 @@ fn Plane.equip(mut pl: Plane) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, st
             std.sys.IoError { .. } => { std.sys.Stdio.eprintln("desk: apps' output is not kept: cannot write in $folder") }
         }
     }
+    let l = launch.Launcher.open(move settings)
+    l.keep_shells()
+    l.keeping(keeps)
+    l.stand_ins()
+    l
+}
+
+/// Readies the starting of apps on our socket.
+fn Plane.equip(mut pl: Plane) needs { std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio, desk.ffi.Proc, launch.Posix } {
+    let .Some(apps) = pl.apps else { return }
     pl.epoch = (std.sys.Clock.wall().ns / 1000000000i64).to_u64()
     pl.born = std.perf.now_ns()
-    pl.launchers = [launch.Launcher.open(move settings)]
-    pl.launchers[0].keep_shells()
-    pl.launchers[0].keeping(pl.keeps)
-    pl.launchers[0].stand_ins()
+    pl.launchers = [app_launcher(pl.socket, apps, pl.keeps, "apps.log")]
+    for pair in std.sys.Env.vars() { pl.ssh_env.push("${pair.0}=${pair.1}") }
 }
 
 /// Whether a command line's first word is a program there is, as far as it can be told without a shell.
@@ -166,50 +184,59 @@ fn Plane.start_index(pl: Plane, pid: i32) -> Option<u64> {
     .None
 }
 
+/// What a line was started as.
+struct Launched { title: str, id: str, class: str, program: str, pid: i32, mark: str }
+
+/// Starts `what`, a desktop id or a command line, or says why not.
+fn launch_line(mut l: launch.Launcher, what: str, now: u64) -> Result<Launched, str> needs { std.sys.Fs, std.os.Libc, launch.Posix } {
+    let line: str = what.trim().clone()
+    match l.place(line) {
+        .Some(i) => {
+            let title: str = l.apps[i].name.clone()
+            let id: str = l.apps[i].id.clone()
+            let class: str = l.apps[i].wm_class.clone()
+            let program: str = launch.command_of(l.apps[i].exec)
+            let started = l.start(i, "", now) catch {
+                launch.NotStarted { why } => { return .Err("could not start $title: $why") }
+            }
+            .Ok(Launched { title, id, class, program, pid: started.pid, mark: started.mark.clone() })
+        }
+        .None => {
+            if line.ends_with(".desktop") || !runnable(line, l.s.path) {
+                return .Err("there is no app and no program called '$line'")
+            }
+            let words = std.text.split(line, " ")
+            let title: str = words[0].clone()
+            let parts = std.text.split(title, "/")
+            let program: str = parts[parts.len() - 1].clone()
+            let started = l.run_line(line) catch {
+                launch.NotStarted { why } => { return .Err("could not start '$line': $why") }
+            }
+            .Ok(Launched { title, id: "", class: "", program, pid: started.pid, mark: started.mark.clone() })
+        }
+    }
+}
+
 /// Starts `what`, a desktop id or a command line; its slab is to come in the free place nearest to `near`.
 /// Answers the slab's name.
 fn Plane.launch_app(mut pl: Plane, what: str, near: [f32; 2]) -> desk.act.Answer needs { std.sys.Fs, std.os.Libc, launch.Posix } {
     if pl.apps.is_none() || pl.launchers.is_empty() { return desk.act.no("apps can only be started in the window") }
     if pl.slabs.len() + pl.coming.len() >= SLABS { return desk.act.no("there are $SLABS apps on the plane; close one first") }
-    let line: str = what.trim().clone()
     let _ = pl.launchers[0].refresh()
     pl.launchers[0].keeping(pl.keeps)
-    let title: str = line.clone()
-    let id: str = ""
-    let class: str = ""
-    let pid: i32 = 0
-    let mark: str = ""
-    let program: str = ""
     let token: str = if pl.apps is .Some(apps) { apps.token() } else { "" }
     pl.launchers[0].activation(token)
-    match pl.launchers[0].place(line) {
-        .Some(i) => {
-            title = pl.launchers[0].apps[i].name.clone()
-            id = pl.launchers[0].apps[i].id.clone()
-            class = pl.launchers[0].apps[i].wm_class.clone()
-            program = launch.command_of(pl.launchers[0].apps[i].exec)
-            let now = pl.epoch + (std.perf.now_ns() - pl.born) / 1000000000
-            let started = pl.launchers[0].start(i, "", now) catch {
-                launch.NotStarted { why } => { return desk.act.no("could not start $title: $why") }
-            }
-            pid = started.pid
-            mark = started.mark.clone()
-        }
-        .None => {
-            if line.ends_with(".desktop") || !runnable(line, pl.launchers[0].s.path) {
-                return desk.act.no("there is no app and no program called '$line'")
-            }
-            let words = std.text.split(line, " ")
-            title = words[0].clone()
-            let parts = std.text.split(title, "/")
-            program = parts[parts.len() - 1].clone()
-            let started = pl.launchers[0].run_line(line) catch {
-                launch.NotStarted { why } => { return desk.act.no("could not start '$line': $why") }
-            }
-            pid = started.pid
-            mark = started.mark.clone()
-        }
+    let now = pl.epoch + (std.perf.now_ns() - pl.born) / 1000000000
+    let made = match launch_line(mut pl.launchers[0], what, now) {
+        .Ok(made) => made
+        .Err(why) => { return desk.act.no(why) }
     }
+    let title: str = made.title.clone()
+    let id: str = made.id.clone()
+    let class: str = made.class.clone()
+    let pid = made.pid
+    let mark: str = made.mark.clone()
+    let program: str = made.program.clone()
     pl.starts.push(Start { pid, id: id.clone(), class, title: title.clone(), mark, token, program, near })
     pl.groups.push(pid)
     let slab = pl.new_slab(0u32, BLANK_W, BLANK_H)
@@ -335,7 +362,7 @@ fn Plane.handed(mut pl: Plane, start: i32, pid: i32) -> Option<u32> needs { std.
     for s in pl.waiting() {
         if now >= s.since + pl.wait_ns { continue }
         let .Some(k) = pl.start_index(s.start) else { continue }
-        if !(pl.starts[k].ended is .Some(how) && how.0 == 0 && how.1 == 0) { continue }
+        if !(pl.starts[k].ended is .Some(how) && how.0 == 0 && how.1 == 0) || !pl.starts[k].host.is_empty() { continue }
         if start == 0 || desk.find.copies(pl.starts[k].program).contains(name) { return .Some(s.id) }
     }
     .None
@@ -480,7 +507,7 @@ fn Plane.tick(mut pl: Plane, aspect: f32) -> (bool, bool) needs { desk.ffi.Proc,
     (changed || came, came)
 }
 
-/// When `tick` is next to be asked (std.perf time, ns); 0 while nothing waits for a window.
+/// When `tick` is next to be asked (std.perf time, ns); 0 while nothing waits for a window, or to be collected.
 fn Plane.due(pl: Plane) -> u64 {
     let after: u64 = if pl.coming.is_empty() { 0u64 } else { 200000000u64 }
     for s in pl.slabs {
@@ -491,6 +518,8 @@ fn Plane.due(pl: Plane) -> u64 {
             after = 1000000000
         }
     }
+    // an ssh whose link is over ends just after it, and nothing else says so
+    if after == 0 && pl.far_uncollected() { after = 200000000 }
     if after == 0 { 0 } else { std.perf.now_ns() + after }
 }
 
