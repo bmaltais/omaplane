@@ -1556,3 +1556,16 @@ anything for it.
 - **Not heard by anyone yet:** levels, spectra and spectrograms were judged by numbers. Birds are plain sliding
   tones with a second harmonic; if they sound false, short CC0 recordings are the next step (none were fetched).
 
+
+## The weak skies (2026-12-29, prototype/blood-real)
+
+- **Bare crowns** need no new ability: the share that sheds the leaves (`Model.coat`'s offset) draws each leaf lump
+  into its own middle and lets boughs and twigs out from one point, where until then they have no area. Spring's
+  blossom is lumps of its own that grow by the blossom's share.
+- **A ball may be lit from one side** (`thing.kind.Lamp.lit`, `from_left`; `Slot.unlit`): the terminator is that of a
+  lit sphere, across the screen's right (`dpdx` of the square), so no turn of thing or view changes the side.
+- **A closed sky** is five wide flat soft bodies; the heaps fade out as it closes. 37 heaps, 5 of the layer and 6 of
+  fog are just the 48 a thing may have, so none is ever cut off (which would pop).
+- **Playing** (RTX 3090, 1920x1080, two runs side by side): card 1.7 ms a frame at the median (flat-turns, p99 3.9)
+  and 1.0 ms (flat-winter, p99 4.4); processor 0.4 ms median, p99 under 2 ms, single frames up to 10 ms.
+- Not done: the ground is still painted on the desk's loop (about 250 ms once a land); no frost at the water's edge.
