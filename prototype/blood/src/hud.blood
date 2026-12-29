@@ -1,5 +1,6 @@
-/// The HUD (issue 87): small level things held to the view, not to the plane, as one list of plain values. Here
-/// where they lie, when one is up and what "coming at the edge" means; nothing here knows what a component is.
+/// The HUD (issue 87): small level things held to the view, not to the plane, as one list of plain values
+/// (hud_list.blood). Here where they lie, when one is up, what "coming at the edge" means and where a dragged one
+/// settles; nothing here knows what a component is.
 namespace desk.hud
 
 /// A place: four corners and the middles of the edges, as the settings count them.
@@ -26,8 +27,8 @@ const EDGE_PX: f32 = 2.0
 pub const NEAR: f32 = 24.0
 
 /// A component. `stays`: also over an app that fills the view. `least`: how narrow it may be made (`wide` when it
-/// may not).
-pub struct Component { name: str, place: u32, when: u32, stays: bool = false, wide: f32, tall: f32, least: f32 }
+/// may not). `order`: among those of one place the lowest stands first, equal ones as listed.
+pub struct Component { name: str, place: u32, when: u32, stays: bool = false, order: u32 = 0, wide: f32, tall: f32, least: f32 }
 
 /// -1, 0 or 1 across and down: at the left or top, the middle, the right or bottom.
 pub fn side(place: u32) -> (f32, f32) {
@@ -85,12 +86,28 @@ fn lay(w: f32, h: f32, place: u32, run: [(u64, f32, f32)], depth: f32, mut out: 
     }
 }
 
+/// The components by their `order`, then as listed.
+fn ranked(all: [Component]) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..all.len() {
+        out.push(i)
+        let at = out.len() - 1
+        while at > 0 && all[out[at - 1]].order > all[i].order {
+            out[at] = out[at - 1]
+            at -= 1
+        }
+        out[at] = i
+    }
+    out
+}
+
 /// Where each component of `all` lies in a window of this size, in the same order. Several in one place stand side
-/// by side, the first listed at the corner; none lies over another; all are inside the window, or have no place
+/// by side, the first of them at the corner; none lies over another; all are inside the window, or have no place
 /// (it is too small for them, or they never show). Corners are laid first and the middles get what is between.
 pub fn layout(w: f32, h: f32, all: [Component]) -> Vec<Option<desk.geom.Rect>> {
     let out: Vec<Option<desk.geom.Rect>> = []
     for _ in 0..all.len() { out.push(.None) }
+    let by = ranked(all)
     for corners in [true, false] {
         for place in 0..8u32 {
             let (sx, sy) = side(place)
@@ -106,7 +123,7 @@ pub fn layout(w: f32, h: f32, all: [Component]) -> Vec<Option<desk.geom.Rect>> {
             let used: f32 = 0.0
             let depth: f32 = 0.0
             let thick: f32 = 0.0
-            for i in 0..all.len() {
+            for i in by {
                 let c = all[i]
                 if c.place != place || c.when == NEVER || c.wide <= 0.0 { continue }
                 let wide = std.f32.min(c.wide, std.f32.max(if down { w - 2.0 * MARGIN } else { room }, c.least))
@@ -182,3 +199,61 @@ pub fn Pin.over(p: Pin, when: u32) -> u32 {
 /// The key pressed: what is not up is shown and stays; what is up goes (one that always shows stays away until
 /// the key is pressed again, one that comes by itself comes again).
 pub fn toggled(up: bool, when: u32) -> Pin { if !up { .Shown } else if when == ALWAYS { .Hidden } else { .None } }
+
+/// The room a place is shown by while arranging, px.
+const SLOT_WIDE: f32 = 120.0
+const SLOT_TALL: f32 = 64.0
+
+/// The eight places of a window, where each is shown while a component is moved.
+pub fn slots(w: f32, h: f32) -> Vec<desk.geom.Rect> {
+    let all: Vec<Component> = []
+    for place in 0..8u32 { all.push(Component { name: "", place, when: ALWAYS, wide: SLOT_WIDE, tall: SLOT_TALL, least: SLOT_WIDE }) }
+    let out: Vec<desk.geom.Rect> = []
+    for r in layout(w, h, all) { out.push(r ?? desk.geom.rect(0.0, 0.0, 0.0, 0.0)) }
+    out
+}
+
+/// The place `x y` is nearest: its corner or the middle of its edge.
+pub fn nearest(x: f32, y: f32, w: f32, h: f32) -> u32 {
+    let best = 0u32
+    let far: f32 = std.f32.MAX
+    for place in 0..8u32 {
+        let (sx, sy) = side(place)
+        let d = std.f32.hypot(x - (sx + 1.0) * 0.5 * w, y - (sy + 1.0) * 0.5 * h)
+        if d < far {
+            far = d
+            best = place
+        }
+    }
+    best
+}
+
+/// How many of those at `place` the pointer at `x y` has passed, counted from the corner or the start: where among
+/// them component `moved`, let go there, goes. `at`: where they lie now.
+pub fn passed(all: [Component], at: [Option<desk.geom.Rect>], moved: u64, place: u32, x: f32, y: f32) -> u64 {
+    let (sx, sy) = side(place)
+    let n: u64 = 0
+    let out: u64 = 0
+    for i in ranked(all) {
+        if i == moved || all[i].place != place || all[i].when == NEVER { continue }
+        n += 1
+        let .Some(r) = at[i] else { continue }
+        if if sy == 0.0 { r.cy() < y } else if sx > 0.0 { r.cx() > x } else { r.cx() < x } { out = n }
+    }
+    out
+}
+
+/// The ones of `place` in their new order, component `moved` as the one at `k` of them (past the end: last).
+pub fn placed(all: [Component], moved: u64, place: u32, k: u64) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in ranked(all) { if i != moved && all[i].place == place && all[i].when != NEVER { out.push(i) } }
+    let at = std.num.min(k, out.len())
+    out.push(moved)
+    let i = out.len() - 1
+    while i > at {
+        out[i] = out[i - 1]
+        i -= 1
+    }
+    out[at] = moved
+    out
+}

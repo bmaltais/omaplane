@@ -13,7 +13,6 @@ struct BlockDrag { id: u32, from: [f32; 2], was: [f32; 2], riders: Vec<u32> = []
 struct GroundDrag { off: [f32; 2], from: [f32; 2], inside: bool, going: bool }
 
 struct PlaneMap {
-    tray: Tray
     targets: Vec<Target> = []
     /// What is to be shown, what was when the glide to it began, how far along, and what is shown now.
     goal: Option<desk.map.Shows> = .None
@@ -28,15 +27,9 @@ struct PlaneMap {
     orbit: Option<u32> = .None
     /// The object a menu is open for (0: none).
     menu_of: u32 = 0
-    /// The key's say over the setting, and the setting as last seen.
-    pin: desk.hud.Pin = desk.hud.Pin.None
-    set: u32 = 1
-    watch: desk.map.Watch = desk.map.watch(desk.map.Pose { x: 0.0, y: 0.0, zoom: 1.0, turn: 0.0, tilt: 0.0 })
-    /// When it is due to go (std.perf ns; 0: nothing is).
-    due: u64 = 0
 }
 
-fn PlaneMap.new() -> PlaneMap { PlaneMap { tray: Tray.new() } }
+fn PlaneMap.new() -> PlaneMap { PlaneMap {} }
 
 /// The most blocks the map has room for on the card (a block takes 19 KB of the 2 MiB of its page's vertices);
 /// a plane with more shows the lowest of them, and the search has all.
@@ -46,7 +39,7 @@ const MOST_BLOCKS: u64 = 96
 const MAP_GLIDE: f32 = 0.25
 
 fn PlaneMap.held(m: PlaneMap) -> bool { (m.block is .Some(d) && d.going) || m.ground is .Some(_) || m.orbit is .Some(_) }
-fn PlaneMap.moving(m: PlaneMap) -> bool { m.tray.moving() || (m.tray.there() && m.glide < 1.0) }
+fn Page.map_gliding(p: Page) -> bool { p.v.hud.trays[desk.hud.MAP].there() && p.v.map.glide < 1.0 }
 
 /// The objects as the map has them: one for each thing open on the plane.
 fn Page.map_things(p: Page) -> Vec<desk.map.Thing> {
@@ -79,19 +72,19 @@ fn Page.map_pose(p: Page) -> desk.map.Pose {
 
 /// Where the blocks lie now, as what can be pressed.
 fn Page.map_targets(mut p: Page) {
-    let ground = desk.map.ground_of(p.v.map.tray.panel)
+    let ground = desk.map.ground_of(p.v.hud.trays[desk.hud.MAP].panel)
     let screen: [f32; 2] = [p.v.w.to_f32(), p.v.h.to_f32()]
     let things = p.map_things()
     // it holds still under a hand
     if !p.v.map.held() || p.v.map.goal is .None {
         let goal = desk.map.refit(p.v.map.goal, things, screen, ground)
         if p.v.map.goal != .Some(goal) {
-            let first = p.v.map.goal is .None || !p.v.map.tray.shown
+            let first = p.v.map.goal is .None || !p.v.hud.trays[desk.hud.MAP].shown
             p.v.map.from = if first { goal } else { p.v.map.now }
             p.v.map.glide = if first || p.anim.reduced { 1.0 } else { 0.0 }
             p.v.map.goal = .Some(goal)
             if p.v.map.glide >= 1.0 { p.v.map.now = goal }
-            p.v.map.tray.old = true
+            p.v.hud.trays[desk.hud.MAP].old = true
         }
     }
     let now = p.v.map.now
@@ -108,10 +101,10 @@ fn Page.map_targets(mut p: Page) {
             break
         }
     }
-    if !same_places(targets, p.v.map.targets) { p.v.map.tray.old = true }
+    if !same_places(targets, p.v.map.targets) { p.v.hud.trays[desk.hud.MAP].old = true }
     p.v.map.targets = targets
     let frame = desk.map.seen_frame(now, ground, screen[0], screen[1], p.v.camera.at)
-    if frame != p.v.map.frame { p.v.map.tray.old = true }
+    if frame != p.v.map.frame { p.v.hud.trays[desk.hud.MAP].old = true }
     p.v.map.frame = frame
 }
 
@@ -123,60 +116,30 @@ fn same_places(a: [Target], b: [Target]) -> bool {
     true
 }
 
-/// Takes in what has changed: whether the view moves, whether the map is up, where it lies and what is in it.
-/// `at`: its place in the HUD (none: no room, or it never shows).
-fn Page.map_mind(mut p: Page, at: Option<desk.geom.Rect>, away: bool) {
+/// What the map lets go of when what it was for is gone.
+fn Page.map_mind(mut p: Page) {
     if !p.menu_open_now() && p.v.map.menu_of != 0 {
         p.v.map.menu_of = 0
         p.dock_marked()
     }
-    let filled = p.plane.large is .Some(_)
-    let when = p.v.map.pin.over(p.v.map.set)
-    let now = std.perf.now_ns()
-    let pose = p.map_pose()
-    let pointed = p.v.map.tray.over && p.v.map.tray.shown
-    if away || filled { p.v.map.watch = desk.map.watch(pose) } else { p.v.map.watch.see(pose, now) }
-    if pointed || p.v.map.held() { p.v.map.watch.last = now }
-    let moving = false
-    if when == desk.hud.MOVING {
-        if pointed && !filled {
-            moving = true
-        } else if p.v.map.watch.going && now < p.v.map.watch.last + desk.map.LINGER {
-            let rects: Vec<desk.geom.Rect> = []
-            for t in p.map_things() { rects.push(t.at) }
-            moving = !desk.map.all_in_sight(rects, desk.map.seen_quad(p.v.w.to_f32(), p.v.h.to_f32(), p.v.camera.at))
-        }
-    }
-    if at is .Some(r) {
-        if r.corners() != p.v.map.tray.panel.corners() {
-            p.v.map.tray.panel = r
-            p.v.map.tray.old = true
-        }
-    }
-    let held = p.v.map.held() || p.v.map.menu_of != 0
-    let up = !away && at is .Some(_) && desk.hud.up(when, false, desk.hud.Now { filled, asked: p.v.map.tray.asked, held, moving })
-    if p.v.map.tray.show(up) { p.dock_marked() }
-    p.v.map.due = if up && when == desk.hud.MOVING && !pointed && !held { p.v.map.watch.last + desk.map.LINGER } else { 0 }
-    if p.v.map.tray.there() { p.map_targets() }
 }
 
 /// The key `m` and the action `map`: shows it and keeps it, or puts it away (`on` none: the other).
 fn Page.map_show(mut p: Page, on: Option<bool>) -> desk.act.Answer {
     if p.v.board { return desk.act.no("the board has no map") }
-    let up = p.v.map.tray.shown
+    let up = p.v.hud.trays[desk.hud.MAP].shown
     let want = on ?? !up
     if want && p.plane.large is .Some(_) { return desk.act.no("an app fills the view") }
-    p.v.map.pin = desk.hud.toggled(!want, p.v.map.set)
+    p.v.hud.trays[desk.hud.MAP].pin = desk.hud.toggled(!want, p.v.hud.trays[desk.hud.MAP].set)
     // what has moved already does not bring it back at once
-    p.v.map.watch = desk.map.watch(p.map_pose())
-    p.v.map.tray.over = false
+    p.v.hud.trays[desk.hud.MAP].watch = desk.map.watch(p.map_pose())
+    p.v.hud.trays[desk.hud.MAP].over = false
     p.hud_mind()
     desk.act.done()
 }
 
-fn Page.map_step(mut p: Page, dt: f32, seconds: f32) {
-    p.v.map.tray.step(dt, seconds)
-    if p.v.map.glide >= 1.0 || !p.v.map.tray.there() { return }
+fn Page.map_step(mut p: Page, dt: f32) {
+    if p.v.map.glide >= 1.0 || !p.v.hud.trays[desk.hud.MAP].there() { return }
     let t = std.f32.min(p.v.map.glide + dt / MAP_GLIDE, 1.0)
     p.v.map.glide = t
     if p.v.map.goal is .Some(g) {
@@ -186,21 +149,21 @@ fn Page.map_step(mut p: Page, dt: f32, seconds: f32) {
         p.v.map.now = if t >= 1.0 { g } else { desk.map.Shows { mid, scale: from.scale + (g.scale - from.scale) * e } }
     }
     p.map_targets()
-    p.v.map.tray.moved = true
+    p.v.hud.trays[desk.hud.MAP].moved = true
 }
 
 /// Whether object `id` is marked on the plane for the block shown.
 fn Page.map_marks(p: Page, id: u32) -> bool {
-    if !p.v.map.tray.shown || p.v.map.block is .Some(_) { return false }
+    if !p.v.hud.trays[desk.hud.MAP].shown || p.v.map.block is .Some(_) { return false }
     if p.v.map.menu_of != 0 { return p.v.map.menu_of == id }
-    p.v.map.tray.hover is .Some(i) && i < p.v.map.targets.len() && p.v.map.targets[i].object == id
+    p.v.hud.trays[desk.hud.MAP].hover is .Some(i) && i < p.v.map.targets.len() && p.v.map.targets[i].object == id
 }
 
 // A hand on it.
 
-fn Page.map_dy(p: Page) -> f32 { p.v.map.tray.offset(p.look.motion.curve).1 }
+fn Page.map_dy(p: Page) -> f32 { p.v.hud.trays[desk.hud.MAP].offset(p.look.motion.curve).1 }
 
-fn Page.map_covers(p: Page, x: f32, y: f32) -> bool { p.v.map.tray.covers(x, y, p.map_dy()) }
+fn Page.map_covers(p: Page, x: f32, y: f32) -> bool { p.v.hud.trays[desk.hud.MAP].covers(x, y, p.map_dy()) }
 
 /// The block at `x y`: a small one takes a press beside it too.
 fn Page.map_hit(p: Page, x: f32, y: f32) -> Option<u64> {
@@ -215,7 +178,7 @@ fn Page.map_hit(p: Page, x: f32, y: f32) -> Option<u64> {
 }
 
 /// The point of the plane under the window position `at` on the map.
-fn Page.map_point(p: Page, at: [f32; 2]) -> [f32; 2] { desk.map.out_of(p.v.map.now, desk.map.ground_of(p.v.map.tray.panel), [at[0], at[1] - p.map_dy()]) }
+fn Page.map_point(p: Page, at: [f32; 2]) -> [f32; 2] { desk.map.out_of(p.v.map.now, desk.map.ground_of(p.v.hud.trays[desk.hud.MAP].panel), [at[0], at[1] - p.map_dy()]) }
 
 fn Page.view_middle(p: Page) -> [f32; 2] { [p.v.camera.to.pan_x + (p.v.w / 2).to_f32(), p.v.camera.to.pan_y + (p.v.h / 2).to_f32()] }
 
@@ -224,17 +187,18 @@ fn Page.view_to(mut p: Page, to: [f32; 2], seconds: f32) needs { host.wire.Wire,
 }
 
 fn Page.map_point_at(mut p: Page, block: Option<u64>) {
-    if p.v.map.tray.hover == block { return }
-    p.v.map.tray.hover = block
-    p.v.map.tray.old = true
+    if p.v.hud.trays[desk.hud.MAP].hover == block { return }
+    p.v.hud.trays[desk.hud.MAP].hover = block
+    p.v.hud.trays[desk.hud.MAP].old = true
     p.dock_marked()
 }
 
-/// What the pointer's shape says over it.
-fn Page.map_shape(p: Page, x: f32, y: f32) -> u32 {
+/// What the pointer's shape says over it: the frame and the plate can be taken.
+fn Page.map_shape(p: Page, i: u64, x: f32, y: f32) -> u32 {
     if (p.v.map.block is .Some(d) && d.going) || (p.v.map.ground is .Some(g) && g.going) { return GRABBING }
     if p.map_hit(x, y) is .Some(_) { return HAND }
-    if desk.map.inside(p.v.map.frame, [x, y - p.map_dy()]) { GRAB } else { ARROW }
+    let q: [f32; 2] = [x, y - p.map_dy()]
+    if desk.map.inside(p.v.map.frame, q) || !desk.map.ground_of(p.v.hud.trays[i].panel).has(q[0], q[1]) { GRAB } else { ARROW }
 }
 
 /// A left press on block `i`: it is taken, to be pressed or dragged. All until the button comes up is one step of
@@ -248,7 +212,7 @@ fn Page.map_take(mut p: Page, i: u64, at: [f32; 2]) {
 /// A left press on the bare ground: in the frame the view is taken where it is; beside it, it goes there.
 fn Page.map_ground(mut p: Page, at: [f32; 2]) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
     let q: [f32; 2] = [at[0], at[1] - p.map_dy()]
-    if !desk.map.ground_of(p.v.map.tray.panel).has(q[0], q[1]) { return }
+    if !desk.map.ground_of(p.v.hud.trays[desk.hud.MAP].panel).has(q[0], q[1]) { return }
     p.hold(LEFT_HELD)
     let on = p.map_point(at)
     let mid = p.view_middle()
@@ -282,7 +246,7 @@ fn Page.map_motion(mut p: Page, x: f32, y: f32) -> bool needs { host.wire.Wire, 
             p.plane.unpin(d.id)
             d.riders = p.plane.take(d.id)
             d.going = true
-            p.v.map.tray.hover = .None
+            p.v.hud.trays[desk.hud.MAP].hover = .None
         }
         let k = p.v.map.now.scale
         // whole units, so that a pixel of an app stays one of the screen
@@ -294,10 +258,10 @@ fn Page.map_motion(mut p: Page, x: f32, y: f32) -> bool needs { host.wire.Wire, 
         }
         return true
     }
-    if p.v.dock.tray.pressed is .Some(_) || p.v.dock.drag is .Some(_) || p.plane_holds() { return false }
+    if p.v.hud.trays[desk.hud.DOCK].pressed is .Some(_) || p.v.dock.drag is .Some(_) || p.plane_holds() { return false }
     if p.map_covers(x, y) {
-        if !p.v.map.tray.over {
-            p.v.map.tray.over = true
+        if !p.v.hud.trays[desk.hud.MAP].over {
+            p.v.hud.trays[desk.hud.MAP].over = true
             p.leave()
             p.point_nowhere()
         }
@@ -306,14 +270,12 @@ fn Page.map_motion(mut p: Page, x: f32, y: f32) -> bool needs { host.wire.Wire, 
         p.map_point_at(p.map_hit(x, y))
         return true
     }
-    if p.v.map.tray.over {
-        p.v.map.tray.over = false
+    if p.v.hud.trays[desk.hud.MAP].over {
+        p.v.hud.trays[desk.hud.MAP].over = false
         // it lingers from here
-        p.v.map.watch.last = std.perf.now_ns()
+        p.v.hud.trays[desk.hud.MAP].watch.last = std.perf.now_ns()
         p.map_point_at(.None)
     }
-    let when = p.v.map.pin.over(p.v.map.set)
-    p.v.map.tray.edge(x, y, p.v.w.to_f32(), p.v.h.to_f32(), when == desk.hud.EDGE || when == desk.hud.ALWAYS)
     false
 }
 
@@ -325,8 +287,8 @@ fn Page.map_down(mut p: Page, button: u32, mods: u32) -> bool needs { host.wire.
     // off the blocks one is no longer "at" what a press went to
     if hit.is_none() { p.v.dock.went = .None }
     if hit is .Some(i) {
-        p.v.map.tray.pressed = .Some((i, button))
-        p.v.map.tray.old = true
+        p.v.hud.trays[desk.hud.MAP].pressed = .Some((i, button))
+        p.v.hud.trays[desk.hud.MAP].old = true
     }
     // the right button, or Ctrl and the left, turns and leans the view as on the plane
     let ctrl = button == desk.ffi.LEFT_BUTTON && mods & desk.ffi.CTRL != 0
@@ -348,14 +310,14 @@ fn Page.map_up(mut p: Page, button: u32) -> bool needs { host.wire.Wire, host.wi
     let at = p.v.at
     if p.v.map.orbit is .Some(on) && (button == desk.ffi.LEFT_BUTTON || button == desk.ffi.RIGHT_BUTTON) {
         p.v.map.orbit = .None
-        p.v.map.tray.pressed = .None
-        p.v.map.tray.old = true
+        p.v.hud.trays[desk.hud.MAP].pressed = .None
+        p.v.hud.trays[desk.hud.MAP].old = true
         if p.v.drag is .Orbit(o) {
             p.v.drag = .Free
             p.settle(o, at[0], at[1])
             p.leave()
-            // a click, not a turn: the block's menu
-            if !o.going && button == desk.ffi.RIGHT_BUTTON && on != 0 { p.map_menu(on) }
+            // a click, not a turn: the block's menu, else the map's own
+            if !o.going && button == desk.ffi.RIGHT_BUTTON { if on != 0 { p.map_menu(on) } else { p.component_menu(desk.hud.MAP) } }
         }
         return true
     }
@@ -368,19 +330,19 @@ fn Page.map_up(mut p: Page, button: u32) -> bool needs { host.wire.Wire, host.wi
         if p.v.map.block is .Some(held) && held.going {
             let d = held.clone()
             p.v.map.block = .None
-            p.v.map.tray.pressed = .None
+            p.v.hud.trays[desk.hud.MAP].pressed = .None
             // where it may stay is asked now, as for a drag on the plane
             p.plane.drop(d.id)
             p.redraw(d.id)
-            p.v.map.tray.old = true
+            p.v.hud.trays[desk.hud.MAP].old = true
             return true
         }
     }
-    let .Some(down) = p.v.map.tray.pressed else { return false }
+    let .Some(down) = p.v.hud.trays[desk.hud.MAP].pressed else { return false }
     if down.1 != button { return false }
     p.v.map.block = .None
-    p.v.map.tray.pressed = .None
-    p.v.map.tray.old = true
+    p.v.hud.trays[desk.hud.MAP].pressed = .None
+    p.v.hud.trays[desk.hud.MAP].old = true
     if p.map_hit(at[0], at[1]) != .Some(down.0) || down.0 >= p.v.map.targets.len() { return true }
     let key: str = p.plane.card(p.v.map.targets[down.0].object).name.clone()
     p.do_(desk.act.call(if button == desk.ffi.LEFT_BUTTON { "dock.press" } else { "dock.new" }).word("app", key))
@@ -391,7 +353,7 @@ fn Page.map_menu(mut p: Page, id: u32) needs { host.wire.Wire, host.wire.Server,
     for t in p.v.map.targets {
         if t.object != id { continue }
         p.v.map.menu_of = id
-        p.tray_menu(t.item.clone(), p.plane.card(id).name, false, t.r.cx(), p.v.map.tray.panel, p.v.map.tray.place)
+        p.tray_menu(t.item.clone(), p.plane.card(id).name, false, t.r.cx(), p.v.hud.trays[desk.hud.MAP].panel, p.v.hud.trays[desk.hud.MAP].place)
         p.dock_marked()
         return
     }
@@ -407,8 +369,7 @@ fn Page.map_let_go(mut p: Page) {
         p.redraw(id)
     }
     p.v.map.block = .None
-    p.v.map.tray.left()
-    p.v.map.watch.last = std.perf.now_ns()
+    p.v.hud.trays[desk.hud.MAP].watch.last = std.perf.now_ns()
     p.map_point_at(.None)
 }
 
@@ -467,41 +428,31 @@ fn Page.map_build(mut p: Page) needs { desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, st
     }
     let dragged: Option<u64> = .None
     if p.v.map.block is .Some(d) && d.going { for i in 0..p.v.map.targets.len() { if p.v.map.targets[i].object == d.id { dragged = .Some(i) } } }
-    let shown: Option<u64> = if dragged is .Some(i) { .Some(i) } else { p.v.map.tray.hover }
+    let shown: Option<u64> = if dragged is .Some(i) { .Some(i) } else { p.v.hud.trays[desk.hud.MAP].hover }
     let label: Option<(desk.geom.Rect, str)> = .None
-    p.v.map.tray.label = .None
+    p.v.hud.trays[desk.hud.MAP].label = .None
     if p.v.map.menu_of == 0 && shown is .Some(i) && i < p.v.map.targets.len() {
         let t = p.v.map.targets[i].clone()
-        label = p.v.map.tray.plate(mut p.text, p.v.w.to_f32(), t.r, said_of(t.item))
+        label = p.v.hud.trays[desk.hud.MAP].plate(mut p.text, p.v.w.to_f32(), t.r, said_of(t.item))
     }
-    p.v.map.tray.icons = icons
-    let panel = p.v.map.tray.panel
+    p.v.hud.trays[desk.hud.MAP].icons = icons
+    let panel = p.v.hud.trays[desk.hud.MAP].panel
     let ground = desk.map.ground_of(panel)
     let n = p.v.map.targets.len()
     let how = p.tray_look()
     let parts = desk.scene.map_parts(panel, ground, blocks, label)
     let frame = p.v.map.frame
-    if p.v.map.tray.build(p.look, p.plane.model, mut p.text, how, move parts, n, 2, dragged, .None, .Some((ground, frame))) { p.atlas_old() }
-}
-
-/// Builds the map's page if it is old, sends it and says what the picture has of it.
-fn Page.map_send(mut p: Page, g: u64, mut quads: Vec<desk.ffi.FrontVertex>) -> desk.ffi.FrontPage needs { desk.ffi.Front, desk.ffi.Gpu, desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, std.Unsafe } {
-    if p.v.map.tray.there() && p.v.map.tray.old { p.map_build() }
-    if p.v.map.tray.unsent { p.text.upload(g) }
-    let beside: Vec<desk.geom.Rect> = []
-    if p.v.dock.tray.there() { beside.push(p.v.dock.tray.panel) }
-    let how = p.tray_look()
-    p.v.map.tray.send(g, desk.ffi.MAP, mut quads, how, p.look.motion.curve, p.look.parts.panel_radius, beside)
+    if p.v.hud.trays[desk.hud.MAP].build(p.look, p.plane.model, mut p.text, how, move parts, n, 2, dragged, .None, .Some((ground, frame))) { p.atlas_old() }
 }
 
 /// The map on one line, for the checks: the frame's corners, its ground and each block's middle.
 fn Page.map_line(p: Page) -> str {
-    if !p.v.map.tray.used { return "" }
+    if !p.v.hud.trays[desk.hud.MAP].used { return "" }
     let dy = p.map_dy()
-    let r = p.v.map.tray.panel
+    let r = p.v.hud.trays[desk.hud.MAP].panel
     let g = desk.map.ground_of(r)
     let f = p.v.map.frame
-    let out = "shown ${p.v.map.tray.shown} t ${p.v.map.tray.t} panel ${r.x.to_i32()},${r.y.to_i32()},${r.w.to_i32()},${r.h.to_i32()} ground ${g.x.to_i32()},${g.y.to_i32()},${g.w.to_i32()},${g.h.to_i32()} frame"
+    let out = "shown ${p.v.hud.trays[desk.hud.MAP].shown} t ${p.v.hud.trays[desk.hud.MAP].t} panel ${r.x.to_i32()},${r.y.to_i32()},${r.w.to_i32()},${r.h.to_i32()} ground ${g.x.to_i32()},${g.y.to_i32()},${g.w.to_i32()},${g.h.to_i32()} frame"
     for c in f { out.push(" ${c[0].to_i32()},${(c[1] + dy).to_i32()}") }
     for t in p.v.map.targets {
         out.push(" [${t.item.name}:${t.item.open.len()} ${t.r.cx().to_i32()},${(t.r.cy() + dy).to_i32()}]")

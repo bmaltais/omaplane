@@ -482,8 +482,7 @@ over it. It has its own depth picture, so an app's frame under it does not redra
 
 ## The dock
 
-A tray at the bottom middle, level and still while the plane moves, in your look and light (`dock.form`: Off,
-Row; Row is the default). It is a row of keys: in it are the apps you keep, in your order, then whatever else is
+A tray at the bottom middle, level and still while the plane moves, in your look and light. It is a row of keys: in it are the apps you keep, in your order, then whatever else is
 open, in the order it came. Nothing in it knows a kind: the console and cubes are in it like any window, by their
 desktop entry, app id or name. It is one component of the HUD (below).
 
@@ -500,8 +499,8 @@ desktop entry, app id or name. It is one component of the HUD (below).
 - **Pointer over a key:** it rises and its name shows; its objects on the plane are marked as the focus marks them.
 - **Keys:** `d` while no app has them, `Super+d` any time. `Left` `Right` `Home` `End` (`Ctrl`: move the key),
   `Enter` press (`Shift`: one more), `Up`, `Menu` or `Shift+F10` its menu, `Esc` back. Any other key leaves.
-- **Hides** by `dock.hide`: Never, When filled (the default: while an app fills the view), Always. Away, it comes
-  when the pointer rests at the bottom edge, and takes no input where it is not drawn.
+- **Hides**, moves and goes as every component does (see "The HUD"): by default it is away while an app fills the
+  view and comes when the pointer rests at its edge.
 - The actions are `dock`, `dock.press`, `dock.new`, `dock.keep`, `dock.move`,
   `dock.menu`; keeping and moving can be undone. The kept apps and their order are one line each in
   `$XDG_STATE_HOME/omaplane/dock`.
@@ -525,7 +524,7 @@ object does (less than true); each group is a flat plate in its colour; an objec
 minimised is marked as on a key. The frame in it is the view: the four corners of what is seen, so it shows turn
 and lean, and where the horizon is in the window it goes to the farthest ground under it.
 
-- **When** (`map.show`: Never, While moving, At the edge, Always; While moving is the default). While moving: it
+- **When** (`map.show`; While moving is the default). While moving: it
   comes when the view has moved 40 px, zoomed 8 %, or turned or leaned 4 degrees since it rested, and something is
   out of sight; it stays while the pointer is on it or a drag from it goes on, and fades 1.5 s after the last move
   (with reduced motion it comes and goes at once). It never comes over an app that fills the view. Where it is not
@@ -545,13 +544,27 @@ and lean, and where the horizon is in the window it goes to the farthest ground 
 
 ## The HUD
 
-The dock and the map are two entries of one list (`src/hud.blood`), each with a name, one of eight places (the
-corners and the middles of the edges), when it shows (never, while moving, at the edge, always) and a size. One
-function lays them out: several in one place stand side by side, none over another, inside the window; a middle one
-gets the width the corners leave (the dock's row then shows fewer keys, the last opening the search), and where
-there is none it stands clear above or below them. One rule hides them while an app fills the view, one brings them
-when the pointer rests at their edge, one fades them. Places are `dock.place` and `map.place`; both are settings,
-kept over a restart, with undo. The dock at the left or right middle stays a level row.
+Small level things held to the view, one list of them (`src/hud_list.blood`): the dock, the map and the **view
+keys** (show everything, straight and level, home, zoom in, zoom out; not shown until you put them there). Each has
+one of eight places (the corners and the middles of the edges), when it shows (never, while moving, at the edge,
+always), whether it stays over an app that fills the view, and its order among those of one place. These are
+settings (`dock.show`, `dock.place`, `dock.stays`, `dock.order`, and the same for `map` and `viewkeys`), in the
+settings app and the file like any other.
+
+**Arranging**, by hand:
+
+- **Drag** a component by its plate (its rim, or between its keys). The eight places show, the nearest is marked,
+  and it settles there; beside another, on the side you let go. `Esc` puts it back.
+- **Right click** its plate (on the map: any bare spot): Move (it is in hand until the next click), When it shows,
+  Remove, Add another here. A right click on a dock key or a block of the map is still that object's menu.
+- **Arrange the HUD** (in the search, and in the menu of empty ground) shows the places: a `+` on an empty one
+  offers what can be added; components are dragged by any part. `Esc`, `Enter` or a press on bare ground ends it.
+- The search also has "Put the view keys on the HUD" and the like. One that was removed comes back showing always.
+- Every change is one step of undo and is kept over a restart. The actions are `hud.put` and `hud.arrange`.
+
+One function lays them out: none lies over another, all inside the window; a middle one gets the width the corners
+leave (the dock's row then shows fewer keys, the last opening the search), and where there is none it stands clear
+above or below them. A new component is one entry of the list; a row of action keys needs no other code.
 
 ## Drawn back
 
@@ -578,6 +591,8 @@ real window is a step of `tools/front.sh search`.
 
 | File | What |
 |---|---|
+| `hud.blood`, `hud_list.blood` | where components lie, when one is up, where a dragged one settles; the list of them |
+| `hud_view.blood`, `hud_draw.blood`, `tray.blood`, `keys_row.blood` | the HUD on screen and arranging it; a component's page; a row of action keys |
 | `src/settings.blood` | the one table of settings: ids, words, ranges, groups; search |
 | `src/sets.blood`, `look.blood`, `look_parts.blood` | a set file into its numbers; those into one struct of resolved numbers |
 | `src/presets.blood` | your presets' files: a built-in and what differs, the same as the Rust's |
