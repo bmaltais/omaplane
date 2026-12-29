@@ -8,14 +8,15 @@ search finds it, also by "forecast", "rain", "temperature"). It knows only `../t
 
 **One turn is one day.** The rim is a clock with the shown hour's block at the front, nearest you, over the hour,
 temperature, sky, wind, day and place flat on the desk: earlier hours to its left, later ones to its right, and as
-time passes the ring slides to the left. The land turns the other way, as the sun goes, so that sun and moon cross
-it over the far side. South of the equator ring and land turn as one, the sun at the front (the sun there goes the
-other way round, so the same turn serves both). Untouched it plays the next 24 hours (90 s a turn), then starts
+time passes the ring slides to the left. The land stands still (one that turned made the owner dizzy), its south at the
+far side at first, so that sun and moon go over it from left to right and light and shadows move; south of the equator
+they go over the front. Untouched it plays the next 24 hours (90 s a turn), then starts
 again at now.
 
 To set the hour: drag the rim (what was taken stays under the pointer), drag the sun, click a block, wheel over the
 land, or the left and right keys. It plays on 4 s after the last touch. A click on the land, or Space, holds and
-plays. A drag of the land moves the thing; the wheel over its ring sizes it.
+plays. A drag of the land spins it, as a drag turns the cube; the hour stays, and
+the desk keeps how it was left. Its outline or Shift and a drag move the thing; the wheel at its outline sizes it.
 
 Settings (its menu and the search): °C or °F, km/h, mph or m/s, 12 or 24 hours (each "as the place has it" at
 first), seconds a turn, plays by itself.
@@ -28,7 +29,7 @@ ledges, strata and crevices where mountains are steep, scree and boulders under 
 a few large trees near the rim; a painted detail over the ground (furrows and hedges, tufts, gravel); a cut side of
 earth with stones on a turned wooden base with a lip; in spring some trees blossom, in autumn leaves lie under them.
 
-The land's turn is the thing's matrix, the ring's is a turn of its fittings (`Look.swing`, its numbers words of the
+The land's turn is the thing's matrix (`State.own[0]`: how far a hand has spun it), the ring's is a turn of its fittings (`Look.swing`, its numbers words of the
 fittings). The land is grown once (`Kind.keep`), and its model and copies are made once: snow,
 wet, frost, seasons and leaves are a few values the card puts on them (`thing.kind.Coat`, `paint.blood`). An hour
 step makes only the rim again (`Fittings`), about half a ms of the main loop.

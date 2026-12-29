@@ -211,8 +211,9 @@ shows() {
   done
   fail "$1: not $2: $(last things)"
 }
-turns() { local was; was=$(thing turned); sleep 1; [ "$(thing turned)" != "$was" ] || fail "$1: it does not turn: $(last things)"; }
-stands() { local was; sleep 0.6; was=$(thing turned); sleep 1; [ "$(thing turned)" = "$was" ] || fail "$1: it turns: $(last things)"; }
+# the day plays: the sun goes on, over a land that stands
+plays() { local was; was=$(sun); sleep 1; [ "$(sun)" != "$was" ] || fail "$1: it does not play: $(last things)"; }
+stands() { local was; sleep 0.6; was=$(sun); sleep 1; [ "$(sun)" = "$was" ] || fail "$1: it plays: $(last things)"; }
 
 part_weather() {
   local x y sx sy was h by edge at wx=$dir/wx now
@@ -234,7 +235,7 @@ part_weather() {
   sleep 1.5
   grim "$dir/weather.png"
   say "playing, us a frame, processor and card:" "$(grep '^thing frame' "$dir/desk.log" | tail -60 | awk '{ print $4 }' | sort -n | awk '{a[NR]=$1} END {print a[int(NR/2)], a[int(NR*0.95)]}')" "/" "$(grep '^thing frame' "$dir/desk.log" | tail -60 | awk '{ print $7 }' | sort -n | awk '{a[NR]=$1} END {print a[int(NR/2)], a[int(NR*0.95)]}')"
-  turns "started"
+  plays "started"
   IFS=, read -r x y <<<"$(thing at)"
   IFS=' ' read -r x y <<<"$(at "$x" "$y")"
 
@@ -267,13 +268,13 @@ part_weather() {
   point up
 
   # the rim taken at the front and led a quarter round to the right: what was taken stays under the pointer, and
-  # the hour at the front is six earlier; the land goes the other way, as the sun stays
+  # the hour at the front is six earlier; the land stands
   sleep 0.8
   h=$(hour) was=$(turn)
   drag "$x" $((y + 185)) $((x + 185)) "$y"
   shows "the rim dragged a quarter" $(((h + 18) % 24))
   sleep 0.3
-  awk -v a="$was" -v b="$(turn)" 'BEGIN { d = (b - a + 720) % 360; if (d > 180) d -= 360; exit !(d > 84 && d < 96) }' || fail "the rim did not follow the pointer: $was to $(turn)"
+  awk -v a="$was" -v b="$(turn)" 'BEGIN { d = (b - a + 720) % 360; if (d > 180) d -= 360; exit !(d == 0) }' || fail "the rim dragged: the land turned: $was to $(turn)"
   # a click on a block a quarter to the left of the front, six hours earlier
   h=$(hour)
   click $((x - 185)) "$y"
@@ -282,12 +283,12 @@ part_weather() {
 
   # Space lets it play; a touch holds it for some seconds, then it plays on
   wtype -k space
-  turns "Space"
+  plays "Space"
   point "to $x $((y - 40))"
   point "wheel -1"
   stands "just touched"
   sleep 3
-  turns "a while after the last touch"
+  plays "a while after the last touch"
 
   # a double click steps into it: its HUD is there, the timeline and D set the hour, Esc is back as it was
   was=$(view)
@@ -308,14 +309,19 @@ part_weather() {
   until_ "out again, the view as it was" "$was"
   sleep 0.6 # the flight back
 
-  # its body moves it, as any thing
+  # a drag of the land from its front to its right spins it a quarter, the hour stays; its outline moves it
+  h=$(hour) was=$(turn)
+  drag "$x" $((y + 100)) $((x + 100)) "$y"
+  sleep 0.3
+  awk -v a="$was" -v b="$(turn)" 'BEGIN { d = (b - a + 720) % 360; if (d > 180) d -= 360; exit !(d > -96 && d < -84) }' || fail "the land did not follow the pointer: $was to $(turn)"
+  shows "the land spun" "$h" $(((h + 1) % 24))
   at=$(thing at)
-  drag "$x" $((y - 40)) $((x + 60)) $((y - 80))
+  drag $((x + 214)) "$y" $((x + 274)) $((y - 40))
   for _ in $(seq 50); do
     [ "$(thing at)" != "$at" ] && break
     sleep 0.1
   done
-  [ "$(thing at)" != "$at" ] || fail "a drag of its land did not move it: $(last things)"
+  [ "$(thing at)" != "$at" ] || fail "a drag of its outline did not move it: $(last things)"
   # at its edge the wheel sizes it, as any thing
   IFS=, read -r x y <<<"$(thing at)"
   IFS=' ' read -r x y <<<"$(at "$x" "$y")"
