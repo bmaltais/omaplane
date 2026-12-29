@@ -8,6 +8,8 @@ pub struct Known {
     place: Option<weather.place.Place> = .None
     forecast: Option<weather.forecast.Forecast> = .None
     heights: Option<weather.land.Heights> = .None
+    /// What really lies there, from the map tiles.
+    ground: Option<weather.land.Ground> = .None
     /// When the forecast was fetched, seconds since 1970.
     got: i64 = 0
     /// Whether the place, or without a country the locale, tells temperatures in Fahrenheit.
@@ -24,7 +26,7 @@ pub fn Known.age(k: Known, now: i64) -> Option<i64> {
 }
 
 /// Changes with the layout, so that values of another version are refused.
-const VERSION: f32 = 1.0
+const VERSION: f32 = 2.0
 
 /// The limits of a sample's numbers after its time, in the order they are written: those the forecast is read with.
 const SAMPLE: [[f32; 2]; 15] = [
@@ -49,7 +51,7 @@ fn put_sample(mut out: Vec<f32>, s: weather.forecast.Sample) {
 
 pub fn Known.pack(k: Known) -> Packed {
     let out: Vec<f32> = []
-    let has: u32 = (if k.place.is_some() { 1 } else { 0 }) + (if k.forecast.is_some() { 2 } else { 0 }) + (if k.heights.is_some() { 4 } else { 0 })
+    let has: u32 = (if k.place.is_some() { 1 } else { 0 }) + (if k.forecast.is_some() { 2 } else { 0 }) + (if k.heights.is_some() { 4 } else { 0 }) + (if k.ground.is_some() { 8 } else { 0 })
     out.push(VERSION)
     out.push(has.to_f32())
     out.push(if k.imperial { 1.0 } else { 0.0 })
@@ -80,6 +82,9 @@ pub fn Known.pack(k: Known) -> Packed {
     if k.heights is .Some(h) {
         out.push(h.n.to_f32())
         for v in h.values { out.push(v) }
+    }
+    if k.ground is .Some(g) {
+        for c in g.cells { out.push(c.to_f32()) }
     }
     Packed { values: out, text }
 }
@@ -168,6 +173,17 @@ fn heights(v: [f32], mut at: u64) -> Option<weather.land.Heights> {
     weather.land.Heights.new(side, move values)
 }
 
+fn ground(v: [f32], mut at: u64) -> Option<weather.land.Ground> {
+    let count = weather.land.CELLS * weather.land.CELLS
+    if v.len() < at || v.len() - at < count { return .None }
+    let cells: Vec<u32> = Vec.with_capacity(count)
+    for _ in 0..count {
+        let .Some(c) = whole(v, mut at, 0, weather.land.MOST_CELL.to_i64()) else { return .None }
+        cells.push(c.to_u64().to_u32())
+    }
+    weather.land.Ground.new(move cells)
+}
+
 /// The place the two numbers and the text say; the text must be as `pack` writes it.
 fn place(v: [f32], mut at: u64, text: str) -> Option<weather.place.Place> {
     let .Some(lat) = whole(v, mut at, -9000, 9000) else { return .None }
@@ -184,7 +200,7 @@ fn place(v: [f32], mut at: u64, text: str) -> Option<weather.place.Place> {
 pub fn Known.unpack(values: [f32], text: str) -> Option<Known> {
     let at: u64 = 0
     let .Some(_) = num(values, mut at, VERSION, VERSION) else { return .None }
-    let .Some(has) = whole(values, mut at, 0, 7) else { return .None }
+    let .Some(has) = whole(values, mut at, 0, 15) else { return .None }
     let .Some(imperial) = whole(values, mut at, 0, 1) else { return .None }
     let .Some(got) = time(values, mut at) else { return .None }
     let k = Known { got, imperial: imperial == 1 }
@@ -198,9 +214,13 @@ pub fn Known.unpack(values: [f32], text: str) -> Option<Known> {
         let .Some(f) = forecast(values, mut at) else { return .None }
         k.forecast = .Some(f)
     }
-    if has / 4 == 1 {
+    if has / 4 % 2 == 1 {
         let .Some(h) = heights(values, mut at) else { return .None }
         k.heights = .Some(h)
+    }
+    if has / 8 == 1 {
+        let .Some(g) = ground(values, mut at) else { return .None }
+        k.ground = .Some(g)
     }
     if at != values.len() { return .None }
     .Some(k)

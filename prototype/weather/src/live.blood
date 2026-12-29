@@ -1,8 +1,12 @@
 /// The weather kept fresh. `open` takes what is kept on disk at once; `poll` returns at once, every time, and does
 /// the next step when one is due: the place, then the heights round it (once for a place), then the forecast. A
-/// request is a `curl` of its own with a time limit, writing to a file of its own, which gets its name only when
+/// After a forecast, the map tiles of the ground, one at a time, until they are all kept. The land never waits for
+/// them, and a tile that does not come is no failure of the weather. A request is a `curl` of its own with a time limit, writing to a file of its own, which gets its name only when
 /// the whole answer is good. Again every 15 minutes; after a failure later each time, up to 15 minutes.
 namespace weather.live
+
+/// How often a run tries for the tiles that are still missing.
+const TILE_ROUNDS: u32 = 4
 
 /// Seconds between asking, and the first wait after a failure.
 pub const EVERY: i64 = 900
@@ -10,7 +14,7 @@ pub const FIRST_RETRY: i64 = 30
 
 /// What we are fetching.
 @derive(Copy, std.Eq)
-pub enum Job { Idle, Find, Heights, Forecast }
+pub enum Job { Idle, Find, Heights, Forecast, Tiles }
 
 pub struct Live {
     /// The folder what is fetched is kept in, and the place file.
@@ -26,6 +30,11 @@ pub struct Live {
     due: i64 = 0
     priv child: Option<launch.Child> = .None
     priv chunk: u64 = 0
+    /// The tile being fetched (the colours first, then the covers), and the rounds made for them.
+    priv tile: u64 = 0
+    priv rounds: u32 = 0
+    /// Whether the ground is made of all its tiles.
+    priv whole: bool = false
 }
 
 /// What a `poll` or `open` brought that was not there before.
@@ -124,6 +133,8 @@ fn settle(mut l: Live, move p: weather.place.Place) -> News needs { std.sys.Fs, 
     }
     l.known = weather.known.Known { imperial }
     l.due = 0
+    l.rounds = 0
+    l.whole = false
     let news = News { place: true }
     let kept = l.kept("forecast", p)
     if weather.forecast.forecast(read_file(kept).view_of()) is .Some(f) {
@@ -138,6 +149,7 @@ fn settle(mut l: Live, move p: weather.place.Place) -> News needs { std.sys.Fs, 
             news.heights = true
         }
     }
+    if l.known.heights.is_some() { compose_ground(mut l, p) }
     // without its land there is no waiting
     if l.known.heights.is_none() { l.due = 0 }
     l.known.place = .Some(p)
@@ -158,7 +170,11 @@ pub fn poll(mut l: Live, now: i64) -> News needs { std.sys.Fs, std.sys.Env, laun
             l.child = .Some(move running)
             return news
         }
-        if ended.code != 0 || !take_answer(mut l, mut news, now) {
+        if l.job == .Tiles {
+            if ended.code == 0 { take_tile(mut l) } else { let _ = dropped(l.part()) }
+            // on to the next, whether it came or not
+            l.tile += 1
+        } else if ended.code != 0 || !take_answer(mut l, mut news, now) {
             // where we were found before will do when we cannot be found again
             if l.job == .Find && l.known.place.is_some() {
                 l.job = .Heights
@@ -238,6 +254,65 @@ fn go_on(mut l: Live, mut news: News, now: i64) needs { std.sys.Fs, std.sys.Env,
         let url = forecast_url(p)
         ask(mut l, url, now)
     }
+    if l.job == .Tiles { next_tile(mut l, now) }
+}
+
+/// The address of tile `i` of a place and the file it is kept in.
+fn Live.tile_of(l: Live, t: weather.land.Tiles, i: u64) -> (str, str) {
+    let (x, y) = t.at(i % t.count())
+    if i < t.count() {
+        (colour_url(t.z, x, y), "${l.cache}/colour_${t.z}_${x}_${y}.jpg")
+    } else {
+        (cover_url(t.z, x, y), "${l.cache}/cover_${t.z}_${x}_${y}.png")
+    }
+}
+
+/// Keeps the tile that came, when it is a picture.
+fn take_tile(mut l: Live) needs { std.sys.Fs, std.sys.Env, launch.Posix } {
+    let part = l.part()
+    if l.known.place is .Some(p) {
+        let (_, file) = l.tile_of(weather.land.tiles(p), l.tile)
+        if weather.land.tile(read_file(part).view_of()) is .Some(_) { let _ = keep(part, file) }
+    }
+    let _ = dropped(part)
+}
+
+/// Asks for the next tile that is not kept; at the end of them puts the ground together.
+fn next_tile(mut l: Live, now: i64) needs { std.sys.Fs, std.sys.Env, launch.Posix } {
+    let .Some(p) = l.known.place else {
+        l.job = .Idle
+        return
+    }
+    let t = weather.land.tiles(p)
+    while l.tile < 2 * t.count() {
+        let (url, file) = l.tile_of(t, l.tile)
+        if !there(file) {
+            ask(mut l, url, now)
+            return
+        }
+        l.tile += 1
+    }
+    l.job = .Idle
+    compose_ground(mut l, p)
+}
+
+/// Puts the ground together of the tiles that are kept; a picture with a tile missing is left out.
+fn compose_ground(mut l: Live, p: weather.place.Place) needs { std.sys.Fs } {
+    if l.whole { return }
+    let t = weather.land.tiles(p)
+    let layers: [Vec<Vec<u8>>; 2] = [[], []]
+    for i in 0..2 * t.count() {
+        let (_, file) = l.tile_of(t, i)
+        if !there(file) { continue }
+        if weather.land.tile(read_file(file).view_of()) is .Some(pixels) {
+            layers[i / t.count()].push(pixels.clone())
+        } else {
+            // spoilt where it lay: fetched again another time
+            let _ = dropped(file)
+        }
+    }
+    l.whole = layers[0].len() == t.count() && layers[1].len() == t.count()
+    if weather.land.compose(p, layers[0].view_of(), layers[1].view_of()) is .Some(g) { l.known.ground = .Some(g) }
 }
 
 fn add(mut news: News, more: News) {
@@ -290,13 +365,17 @@ fn take_answer(mut l: Live, mut news: News, now: i64) -> bool needs { std.sys.Fs
             l.known.forecast = .Some(f)
             l.known.got = written(l.kept("forecast", p))
             news.forecast = true
-            // the round is done
-            l.job = .Idle
+            // the round is done, but for a ground still to be had
+            l.job = if !l.whole && l.rounds < TILE_ROUNDS { .Tiles } else { .Idle }
+            if l.job == .Tiles {
+                l.rounds += 1
+                l.tile = 0
+            }
             l.failures = 0
             l.due = now + EVERY
             true
         }
-        .Idle => false
+        .Idle | .Tiles => false
     }
     let _ = dropped(part)
     good

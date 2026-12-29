@@ -1,0 +1,240 @@
+/// What really lies round the place: of each cell of the land's square what covers it (ESA WorldCover) and its
+/// colour from above (EOxCloudless), put together from map tiles. A tile's bytes come from outside: anything that
+/// is not a picture of the right size is no tile.
+namespace weather.land
+
+/// Whose pictures these are, as CC BY 4.0 asks, with that they are redrawn.
+pub const CREDIT: [str; 5] = [
+    "Ground redrawn from EOxCloudless https://cloudless.eox.at"
+    "by EOX IT Services GmbH (Contains modified Copernicus"
+    "Sentinel data 2016 & 2017) and © ESA WorldCover project /"
+    "Contains modified Copernicus Sentinel data (2021)"
+    "processed by ESA WorldCover consortium, CC BY 4.0"
+]
+
+/// Cells along the land's square, and pixels along a tile.
+pub const CELLS: u64 = 192
+pub const TILE: u32 = 256
+
+/// What covers a cell. `NONE`: not known.
+pub const NONE: u32 = 0
+pub const TREES: u32 = 1
+pub const SHRUB: u32 = 2
+pub const GRASS: u32 = 3
+pub const CROP: u32 = 4
+pub const BUILT: u32 = 5
+pub const STONY: u32 = 6
+pub const SNOW: u32 = 7
+pub const WATER: u32 = 8
+pub const WETLAND: u32 = 9
+pub const MOSS: u32 = 10
+
+/// The cover map's own colours, and what each says.
+const PALETTE: [(u32, u32); 11] = [
+    (0x006400, TREES), (0xffbb22, SHRUB), (0xffff4c, GRASS), (0xf096ff, CROP), (0xfa0000, BUILT), (0xb4b4b4, STONY)
+    (0xf0f0f0, SNOW), (0x0064c8, WATER), (0x0096a0, WETLAND), (0x00cf75, TREES), (0xfae6a0, MOSS)
+]
+
+/// `CELLS` by `CELLS`, row 0 the south edge, column 0 the west: the class times `SHIFT` plus the colour in six bits
+/// each of red, green and blue (0: not known). Each is a whole number an f32 holds exactly.
+@derive(std.Eq)
+pub struct Ground { cells: Vec<u32> }
+
+const SHIFT: u32 = 262144
+pub const MOST_CELL: u32 = 11 * 262144 - 1
+
+pub fn Ground.new(move cells: Vec<u32>) -> Option<Ground> {
+    if cells.len() != CELLS * CELLS { return .None }
+    for c in cells { if c > MOST_CELL { return .None } }
+    .Some(Ground { cells })
+}
+
+// ---- the tiles ----
+
+/// The tiles that cover the land of a place: at zoom `z`, `wide` by `high` of them from column `x` (which goes round
+/// past the date line) and row `y`.
+@derive(Copy, std.Eq)
+pub struct Tiles { z: u32, x: u32, y: u32, wide: u32, high: u32 }
+
+pub fn Tiles.count(t: Tiles) -> u64 { (t.wide * t.high).to_u64() }
+
+/// Column and row of tile `i`, row by row from the north-west.
+pub fn Tiles.at(t: Tiles, i: u64) -> (u32, u32) {
+    let k = i.to_u32()
+    ((t.x + k % t.wide) % (1u32 << t.z), t.y + k / t.wide)
+}
+
+/// Metres a degree of latitude, as the heights' grid takes it.
+const DEGREE: f64 = 111320.0
+
+/// The latitude and longitude of the point `(east, north)` metres from the place.
+fn whereabouts(place: weather.place.Place, east: f64, north: f64) -> (f64, f64) {
+    let lat = std.f64.clamp(place.latitude() + north / DEGREE, -84.0, 84.0)
+    let shrink = std.f64.max(std.f64.cos(place.latitude() * 0.017453292519943295), 0.05)
+    (lat, place.lon.to_f64() / 100.0 + east / DEGREE / shrink)
+}
+
+/// The pixel of the world's map (Web Mercator) at zoom `z`. West of the date line `x` is negative.
+fn pixel(lat: f64, lon: f64, z: u32) -> (f64, f64) {
+    let size = ((1u32 << z) * TILE).to_f64()
+    let r = lat * 0.017453292519943295
+    let v = std.f64.ln(std.f64.tan(r) + 1.0 / std.f64.cos(r))
+    ((lon + 180.0) / 360.0 * size, (1.0 - v / 3.141592653589793) * 0.5 * size)
+}
+
+/// As coarse as keeps a tile at least 6 km wide, so that 9 tiles of each picture cover any land.
+pub fn tiles(place: weather.place.Place) -> Tiles {
+    let around = 40075.0 * std.f64.max(std.f64.cos(place.latitude() * 0.017453292519943295), 0.05)
+    let z: u32 = 13
+    while z > 8 && around / (1u32 << z).to_f64() < 6.0 { z -= 1 }
+    let half = SPAN.to_f64() * 0.5
+    let (north, west) = whereabouts(place, -half, half)
+    let (south, east) = whereabouts(place, half, -half)
+    let (x0, y0) = pixel(north, west, z)
+    let (x1, y1) = pixel(south, east, z)
+    let tile = TILE.to_f64()
+    let n: i64 = (1u32 << z).to_i64()
+    let first = std.f64.floor(x0 / tile).to_i64()
+    let top = std.num.clamp(std.f64.floor(y0 / tile).to_i64(), 0, n - 1)
+    let wide = std.num.clamp(std.f64.floor(x1 / tile).to_i64() - first + 1, 1, 4)
+    let high = std.num.clamp(std.f64.floor(y1 / tile).to_i64() - top + 1, 1, 4)
+    let wrapped = ((first % n + n) % n).to_u32()
+    Tiles { z, x: wrapped, y: top.to_u32(), wide: wide.to_u32(), high: high.to_u32() }
+}
+
+/// The pixels of a tile from its file's bytes; none for anything but a picture of `TILE` by `TILE`.
+pub fn tile(bytes: [u8]) -> Option<Vec<u8>> {
+    let caps = image.Caps { max_pixels: (TILE * TILE).to_u64() }
+    let picture = image.decode(bytes, caps) catch { image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => { return .None } }
+    if picture.w != TILE || picture.h != TILE || picture.pixels.len() != (4 * TILE * TILE).to_u64() { return .None }
+    .Some(picture.pixels.clone())
+}
+
+/// The class a pixel of the cover map says.
+fn class_of(r: u8, g: u8, b: u8, a: u8) -> u32 {
+    if a < 128 { return NONE }
+    for (colour, class) in PALETTE {
+        let dr = (colour / 65536).to_i32() - r.to_i32()
+        let dg = (colour / 256 % 256).to_i32() - g.to_i32()
+        let db = (colour % 256).to_i32() - b.to_i32()
+        if dr * dr + dg * dg + db * db <= 48 { return class }
+    }
+    NONE
+}
+
+/// The ground of `place`: from its tiles in the order of `Tiles.at`, the pixels of each (`tile`); an empty list: that
+/// picture is not to be had. None without either.
+pub fn compose(place: weather.place.Place, colour: [Vec<u8>], cover: [Vec<u8>]) -> Option<Ground> {
+    let t = tiles(place)
+    let colours = colour.len() == t.count()
+    let covers = cover.len() == t.count()
+    if !colours && !covers { return .None }
+    let size = ((1u32 << t.z) * TILE).to_f64()
+    let left = (t.x * TILE).to_f64()
+    let top = (t.y * TILE).to_f64()
+    let step = SPAN.to_f64() / CELLS.to_f64()
+    let cells: Vec<u32> = Vec.with_capacity(CELLS * CELLS)
+    for j in 0..CELLS {
+        for i in 0..CELLS {
+            let seen = Vec.filled(11, 0u32)
+            let rgb: [u32; 3] = [0, 0, 0]
+            for s in 0..9u64 {
+                let east = (i.to_f64() + ((s % 3).to_f64() + 0.5) / 3.0) * step - SPAN.to_f64() * 0.5
+                let north = (j.to_f64() + ((s / 3).to_f64() + 0.5) / 3.0) * step - SPAN.to_f64() * 0.5
+                let (lat, lon) = whereabouts(place, east, north)
+                let (x, y) = pixel(lat, lon, t.z)
+                // from the first tile's corner, round past the date line
+                let across = std.f64.rem_euclid(x - left, size)
+                let px = std.num.min(std.f64.floor(across).to_u64(), (t.wide * TILE - 1).to_u64())
+                let py = std.num.clamp(std.f64.floor(y - top).to_i64(), 0, (t.high * TILE - 1).to_i64()).to_u64()
+                let k = py / TILE.to_u64() * t.wide.to_u64() + px / TILE.to_u64()
+                let at = ((py % TILE.to_u64()) * TILE.to_u64() + px % TILE.to_u64()) * 4
+                if covers { seen[class_of(cover[k][at], cover[k][at + 1], cover[k][at + 2], cover[k][at + 3]).to_u64()] += 1 }
+                if colours {
+                    for c in 0..3u64 { rgb[c] += colour[k][at + c].to_u32() }
+                }
+            }
+            // a river and a street of houses are narrower than a cell: a third is enough for them
+            let class = if seen[WATER.to_u64()] >= 3 { WATER } else if seen[BUILT.to_u64()] >= 3 { BUILT } else {
+                let most: u32 = NONE
+                for c in 1..11u32 { if seen[c.to_u64()] > seen[most.to_u64()] || most == NONE && seen[c.to_u64()] > 0 { most = c } }
+                most
+            }
+            // six bits each of the mean of the nine
+            let packed = if colours { std.num.max(rgb[0] / 36 * 4096 + rgb[1] / 36 * 64 + rgb[2] / 36, 1) } else { 0 }
+            cells.push(class * SHIFT + packed)
+        }
+    }
+    .Some(Ground { cells })
+}
+
+// ---- what the land asks ----
+
+/// Cells east and north of the south-west cell's middle, of the point `(e, north)` in half sizes.
+fn cell_of(e: f32, north: f32) -> (f32, f32) {
+    let top = (CELLS - 1).to_f32()
+    let u = (e / RADIUS + 1.0) * 0.5 * CELLS.to_f32() - 0.5
+    let v = (north / RADIUS + 1.0) * 0.5 * CELLS.to_f32() - 0.5
+    (std.f32.clamp(u, 0.0, top), std.f32.clamp(v, 0.0, top))
+}
+
+/// The class of the cell the point is in.
+pub fn Ground.class_at(g: Ground, e: f32, north: f32) -> u32 {
+    let (u, v) = cell_of(e, north)
+    g.cells[std.f32.round(v).to_u64() * CELLS + std.f32.round(u).to_u64()] / SHIFT
+}
+
+/// How much of the ground at the point is `class`, 0 to 1, going over smoothly from cell to cell; a cell not known
+/// counts as `unknown`.
+pub fn Ground.share(g: Ground, e: f32, north: f32, class: u32, unknown: f32 = 0.0) -> f32 {
+    let (u, v) = cell_of(e, north)
+    let i = std.num.min(std.f32.floor(u).to_u64(), CELLS - 2)
+    let j = std.num.min(std.f32.floor(v).to_u64(), CELLS - 2)
+    let fu = u - i.to_f32()
+    let fv = v - j.to_f32()
+    let sum: f32 = 0.0
+    for (at, w) in [(j * CELLS + i, (1.0 - fu) * (1.0 - fv)), (j * CELLS + i + 1, fu * (1.0 - fv)), (j * CELLS + CELLS + i, (1.0 - fu) * fv), (j * CELLS + CELLS + i + 1, fu * fv)] {
+        let c = g.cells[at] / SHIFT
+        sum += w * (if c == NONE { unknown } else if c == class { 1.0 } else { 0.0 })
+    }
+    sum
+}
+
+/// Whether any cell is `class`.
+pub fn Ground.has(g: Ground, class: u32) -> bool {
+    for c in g.cells { if c / SHIFT == class { return true } }
+    false
+}
+
+/// The colour seen from above at the point, linear; none where not known.
+pub fn Ground.colour_at(g: Ground, e: f32, north: f32) -> Option<[f32; 3]> {
+    let (u, v) = cell_of(e, north)
+    let i = std.num.min(std.f32.floor(u).to_u64(), CELLS - 2)
+    let j = std.num.min(std.f32.floor(v).to_u64(), CELLS - 2)
+    let fu = u - i.to_f32()
+    let fv = v - j.to_f32()
+    let sum: [f32; 3] = [0.0, 0.0, 0.0]
+    let part: f32 = 0.0
+    for (at, w) in [(j * CELLS + i, (1.0 - fu) * (1.0 - fv)), (j * CELLS + i + 1, fu * (1.0 - fv)), (j * CELLS + CELLS + i, (1.0 - fu) * fv), (j * CELLS + CELLS + i + 1, fu * fv)] {
+        let c = g.cells[at] % SHIFT
+        if c == 0 { continue }
+        let seen = weather.mesh.rgb((c / 4096 * 4 + 2) * 65536 + (c / 64 % 64 * 4 + 2) * 256 + c % 64 * 4 + 2)
+        for k in 0..3u64 { sum[k] += seen[k] * w }
+        part += w
+    }
+    if part < 0.01 { return .None }
+    .Some([sum[0] / part, sum[1] / part, sum[2] / part])
+}
+
+/// Our summer colour, `w` of the way to the true one. The picture from above is dark and hazy, so it is lifted and
+/// its colours drawn out; our own lightness keeps a say, so that the form is still read and the seasons, which go by
+/// how green a colour is, still work.
+pub fn true_to(ours: [f32; 3], seen: [f32; 3], w: f32) -> [f32; 3] {
+    let weights: [f32; 3] = [0.2126, 0.7152, 0.0722]
+    let lum = seen[0] * weights[0] + seen[1] * weights[1] + seen[2] * weights[2]
+    let has = ours[0] * weights[0] + ours[1] * weights[1] + ours[2] * weights[2]
+    let lifted = lum * 1.9 + 0.015
+    let k = (lifted * 0.7 + has * 0.3) / std.f32.max(lum, 0.002)
+    let theirs: [f32; 3] = [std.f32.clamp((lum + (seen[0] - lum) * 1.15) * k, 0.0, 0.8), std.f32.clamp((lum + (seen[1] - lum) * 1.15) * k, 0.0, 0.8), std.f32.clamp((lum + (seen[2] - lum) * 1.15) * k, 0.0, 0.8)]
+    weather.mesh.blend(ours, theirs, w)
+}
