@@ -3,7 +3,7 @@
 # shellcheck disable=SC2329
 # Apps on another computer (app.start_on), in a hidden sway: the other computer is a stand-in `ssh` on the desk's
 # PATH, which runs this desk with `--far` and, as over ssh, no XDG_RUNTIME_DIR; bwrap gives it a /run/user of its
-# own, so that the person's is never touched: the first finds none there and makes a folder, the second finds one. A terminal and a GTK window
+# own, so that the person's is never touched: `far` finds none there and makes a folder, `other` finds one. A terminal and a GTK window
 # (../../host/tools/menu.py) come, are typed in, resized, open a menu past their window and close; a far end that
 # is killed takes its window and nothing else; a computer that is not reached says so. Pictures and logs go to OUT.
 #   tools/far.sh [OUT]
@@ -26,10 +26,12 @@ part_apps() {
   cat >"$dir/bin/ssh" <<END
 #!/bin/sh
 while [ "\$1" != -- ]; do shift; done
-[ "\$2" = far ] || exit 255
+# they come one after the other, so that each always gets the same place
+after() { for _ in \$(seq 200); do [ -e "$dir/far/\$1" ] && return; sleep 0.1; done; }
+[ "\$2" != nowhere ] || { after two; exit 255; }
 echo \$\$ >"$dir/far/pid.\$\$"
 own=
-mkdir "$dir/far/first" 2>/dev/null || own="--dir /run/user/$(id -u)"
+[ "\$2" = far ] || { after one; own="--dir /run/user/$(id -u)"; }
 exec bwrap --die-with-parent --dev-bind / / --tmpfs /run/user \$own --unsetenv XDG_RUNTIME_DIR \\
   --setenv TMPDIR $run_far --setenv XDG_STATE_HOME $dir/far/state --setenv GSK_RENDERER cairo \\
   -- $here/build/desk --far
@@ -38,10 +40,12 @@ END
   printf 'echo "$XDG_RUNTIME_DIR" >>%s\nexec cat >%s\n' "$dir/runtime" "$dir/typed" >"$dir/cat.sh"
   PATH=$dir/bin:$PATH run \
     --do "app.start_on far foot -o csd.preferred=none -o pad=0x0 -o font=monospace:size=12 -W 40x8 sh $dir/cat.sh" \
-    --do "app.start_on far python3 -I $here/../host/tools/menu.py" \
+    --do "app.start_on other python3 -I $here/../host/tools/menu.py" \
     --do "app.start_on nowhere foot"
   until_ "the terminal from far" "slab.1 running"
+  touch "$dir/far/one"
   until_ "the window from far" "slab.2 running"
+  touch "$dir/far/two"
   logged "a computer that is not reached" "$dir/desk.log" 'slab\.3 ended.*'
   settle
   grim "$dir/far.png"

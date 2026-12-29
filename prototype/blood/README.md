@@ -280,8 +280,8 @@ then maximize, then the icon, then minimise, then the name, then "zoom to fit".
 
 ## An app on another computer
 
-`app.start_on HOST APP` (`--do 'app.start_on mini1 foot'`) starts an app on another computer and its window lies on
-this plane: keys, pointer, resizing and menus as for any other; its bar says the computer, `Foot (mini1)`. APP is
+`app.start_on HOST APP` (`--do 'app.start_on mini2 foot'`) starts an app on another computer and its window lies on
+this plane: keys, pointer, resizing and menus as for any other; its bar says the computer, `Foot (mini2)`. APP is
 a desktop id or a command line of that computer. HOST is what `ssh` calls it (a name, or `user@name`), and
 `ssh HOST` must work without asking for anything (a key, an agent). There must be a published omaplane there
 (`tools/publish.sh`'s folder, `~/.local/share/omaplane-latest`) of the same version of the link; no screen or
@@ -290,7 +290,8 @@ session is needed there.
 ssh runs `omaplane --far` there: no window and no card, only our host and the app. The two talk over ssh's input
 and output (`../host/src/far_words.blood`): pictures as the parts that changed, one a window on the way at most.
 Closing the window ends the app there; a link that ends takes its windows and nothing else, and a start that came
-to nothing says why on its slab. The dock starts it there again, or not at all.
+to nothing says why on its slab. A network that is cut is noticed after some 15 s here; there the app lives on until
+that computer's sshd notices too. The dock starts it there again, or not at all.
 
 Not yet: joining an app that already runs, finding other computers' apps in the search, the pointer's shape,
 the clipboard, drag and drop, sound, video, and picking a link up again. The app draws without the card there

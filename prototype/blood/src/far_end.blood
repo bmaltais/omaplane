@@ -6,6 +6,8 @@ namespace desk.app
 /// The app once started, the windows the desk was told of, what waits to go out, and whether there was a window.
 struct Guest {
     pid: i32 = 0
+    /// The mark its processes carry, also those that left its session.
+    mark: str = ""
     groups: Vec<i32> = []
     sent: Vec<host.core.FarSent> = []
     out: Outbox = Outbox {}
@@ -54,10 +56,11 @@ fn runtime_folder() -> Option<(str, bool)> needs { std.sys.Env, desk.ffi.Proc } 
     .Some((folder, own))
 }
 
-/// Removes our own folder and what the app left in it.
+/// Removes our own folder and what the app left in it, but nothing mounted there (gvfs, the document portal: the
+/// person's own files).
 fn remove_folder(folder: str) needs { desk.ffi.Proc, launch.Posix, std.sys.Stdio } {
     try {
-        let pid = launch.spawn(launch.Run { program: "rm", argv: ["rm", "-rf", "--", folder.clone()], env: [], dir: "", output: "" })?
+        let pid = launch.spawn(launch.Run { program: "rm", argv: ["rm", "-rf", "--one-file-system", "--", folder.clone()], env: [], dir: "", output: "" })?
         let status: i32 = 0
         let _ = desk.ffi.Proc.waitpid(pid, mut status, 0)
     } catch {
@@ -110,6 +113,7 @@ fn far_child() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clo
                         match launch_line(mut launchers[0], what, now) {
                             .Ok(made) => {
                                 g.pid = made.pid
+                                g.mark = made.mark.clone()
                                 g.groups.push(made.pid)
                                 pidfd = launch.Posix.pidfd(made.pid, 0u32)
                             }
@@ -159,12 +163,14 @@ fn far_child() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clo
 }
 
 /// Says what became of the windows, and whether all is over.
-fn Guest.look(mut g: Guest, apps: host.apps.Apps) needs { desk.ffi.Proc, host.wire.Wire } {
+fn Guest.look(mut g: Guest, apps: host.apps.Apps) needs { std.sys.Fs, desk.ffi.Proc, host.wire.Wire } {
     apps.settle_gone()
     let windows: u64 = 0
     if apps.take() is .Some(h) {
         let wins = h.window_numbers()
         windows = wins.len()
+        // no more pictures are made ready while the pipe holds some back; a `Gone` of this turn holds back none
+        let free = g.out.is_empty()
         let gone: Vec<u32> = []
         for s in g.sent { if !wins.contains(s.win) { gone.push(s.win) } }
         for win in gone {
@@ -176,8 +182,7 @@ fn Guest.look(mut g: Guest, apps: host.apps.Apps) needs { desk.ffi.Proc, host.wi
             for s in g.sent { if s.win == win { known = true } }
             if !known { g.sent.push(host.core.FarSent { win }) }
         }
-        // no more is made ready while the pipe holds some back
-        if g.out.is_empty() {
+        if free {
             for i in 0..g.sent.len() {
                 if h.far_message(mut g.sent[i]) is .Some(m) {
                     g.had_window = true
@@ -187,7 +192,8 @@ fn Guest.look(mut g: Guest, apps: host.apps.Apps) needs { desk.ffi.Proc, host.wi
         }
         apps.put(move h)
     }
-    if windows == 0 && g.ended is .Some(how) && desk.ffi.Proc.kill(-g.pid, 0) != 0 && g.over.is_none() {
+    // a launcher may have ended well and left the app itself, in a session of its own, still to show its window
+    if windows == 0 && g.ended is .Some(how) && desk.ffi.Proc.kill(-g.pid, 0) != 0 && g.over.is_none() && (g.had_window || !launch.marked(g.mark)) {
         g.over = .Some(if g.had_window { 0u8 } else { far_code(how) })
     }
 }
