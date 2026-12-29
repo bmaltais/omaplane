@@ -36,6 +36,18 @@
 Still tied to one view, to change before a second window: the desk is centred in the window (so are the slabs'
 first places), `parts` holds only the page shown, and `Plane.sync` answers one view's redraw.
 
+## The console in the desk
+
+- `console.mix` knows nothing of the desk; `desk.blood` turns its elements into parts and `sounding.blood` carries
+  the messages. Matching a process to a slab is the desk's: parent processes, then the start's session, then
+  `OMAPLANE_START`.
+- New slabs keep clear of the four columns' place too (`room_kept`), so the console always has room for two apps.
+  What the user moves counts where it lies.
+- `tools/headless.sh` unsets `PULSE_*` and `PIPEWIRE_*`: no hidden desk reaches the person's sound. A check that
+  wants sound starts a server of its own and hands it in (`tools/sound.sh`).
+- A part is found again by its name after a relayout: column parts change their numbers when a column comes.
+- Checks written against the old desk run with `--demo-sound`.
+
 ## Where it feels different from the Rust
 
 - Keys as the Rust's desk view: Space leans, Enter presses. Held Space or Enter do not repeat (the Rust's do).

@@ -1,5 +1,5 @@
 /// desk [--app COMMAND]... [--do 'ACTION VALUES']... [--app-wait SECONDS] [--times] [--values DIR] [--view desk|board] [--set 1-4] [--night] [--accent NAME|#rrggbb] [--no-glass] [--velvet] [--reduced]
-///      [--tilt DEG] [--look X,Y,ZOOM] [--turn DEG] [--hover ID] [--press ID] [--where ID] [--focus ID] [--keys KEYS] [--shot FILE.png] [--stats] [--say TEXT] [--no-text], and the settings' options (cli.blood)
+///      [--tilt DEG] [--look X,Y,ZOOM] [--turn DEG] [--hover ID] [--press ID] [--where ID] [--focus ID] [--keys KEYS] [--shot FILE.png] [--stats] [--say TEXT] [--no-text] [--demo-sound], and the settings' options (cli.blood)
 ///
 /// Every key and click does one of the actions of act.blood; --do asks for one by name, in the order given (and
 /// --app COMMAND is --do 'app.start COMMAND'), once the window is up.
@@ -15,7 +15,8 @@
 /// letters type, Left, Right, Home, End (Shift selects), Backspace, Delete and Ctrl with A, C, X, V edit.
 /// With --stats every picture handed to the screen prints "frame N", and a line of what changed. --no-glass and
 /// --velvet set the materials of every look, as in the Rust; --keys presses keys
-/// before anything is drawn. --say draws TEXT too, to try the lettering; --no-text draws none.
+/// before anything is drawn. --say draws TEXT too, to try the lettering; --no-text draws none. --demo-sound shows
+/// the console with four made-up columns and leaves the sound system alone.
 namespace desk.app
 
 struct Opts {
@@ -33,6 +34,8 @@ struct Opts {
     no_glass: bool
     velvet: bool
     reduced: bool
+    /// The four made-up columns of the console, and no sound system.
+    demo_sound: bool
     keys: str
     no_text: bool
     shot: str
@@ -75,7 +78,7 @@ fn accent_of(text: str) -> Option<(u32, u32)> {
 
 fn options(args: [str]) -> Opts {
     let o = Opts {
-        values: "../values", board: false, set: 0, night: false, accent: 0, own: 0, no_glass: false, velvet: false, reduced: false, keys: "", no_text: false, shot: "", stats: false
+        values: "../values", board: false, set: 0, night: false, accent: 0, own: 0, no_glass: false, velvet: false, reduced: false, demo_sound: false, keys: "", no_text: false, shot: "", stats: false
         speed: "", say: "", text: false, tilt: "", look: "", turn: "", where_is: "", hover: "", press: "", focus: "", ops: Vec.new(), bad: "", todo: [], app_wait: 0, times: false, front_demo: false, front_icons: false
     }
     loop (i: u64 = 0) {
@@ -96,6 +99,9 @@ fn options(args: [str]) -> Opts {
             continue(i + 1)
         } else if a == "--reduced" {
             o.reduced = true
+            continue(i + 1)
+        } else if a == "--demo-sound" {
+            o.demo_sound = true
             continue(i + 1)
         } else if a == "--no-text" {
             o.no_text = true
@@ -182,6 +188,9 @@ struct Page {
     own: u32
     night: bool
     plane: Plane
+    /// The console's app (../console), and what the desk keeps for it (sounding.blood).
+    mixer: console.mix.Mixer
+    heard: Heard = Heard {}
     search: Search
     /// The table of actions (act.blood), the way back, and what the view is still to look at properly.
     actions: Vec<desk.act.Spec>
@@ -287,7 +296,7 @@ fn Page.build(mut p: Page) -> Built needs { desk.ffi.Hb, desk.ffi.Ft, desk.ffi.F
     let built = Built { solid: p.solid_old, shade: p.solid_old || p.view_old, ink: p.solid_old || p.ink_old || p.view_old, globals: p.globals_old || p.view_old }
     if built.solid { p.scene.solid(p.look, p.plane.parts, p.plane.model, p.v.seat, mut p.anim, w, h) }
     if built.ink {
-        if !p.v.board {
+        if !p.v.board && p.mixer.demo {
             for i in 0..4u64 { p.plane.model.v[desk.scene.LEVEL.to_u64() + i] = desk.scene.meter_level(p.plane.model, i) * 100.0 }
         }
         p.paint()
@@ -426,7 +435,7 @@ pub fn main() -> u8 needs { std.sys.Host } {
     }
 }
 
-fn run() needs { desk.ffi.Things, desk.ffi.Pointer, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.os.Libc, launch.Posix, host.wire.Server, host.wire.Wire, desk.ffi.Proc, desk.ffi.Shows, desk.ffi.Imports, desk.ffi.Front, desk.ffi.Svg, desk.ffi.Gpu, desk.ffi.Win, desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, std.Unsafe } fails { std.sys.IoError, std.Malformed, std.Overflow, image.Error, desk.sets.Bad } {
+fn run() needs { std.sys.Unix, std.sys.Net, desk.ffi.Things, desk.ffi.Pointer, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.os.Libc, launch.Posix, host.wire.Server, host.wire.Wire, desk.ffi.Proc, desk.ffi.Shows, desk.ffi.Imports, desk.ffi.Front, desk.ffi.Svg, desk.ffi.Gpu, desk.ffi.Win, desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, std.Unsafe } fails { std.sys.IoError, std.Malformed, std.Overflow, image.Error, desk.sets.Bad } {
     let o = options(std.os.args())
     if !o.bad.is_empty() {
         std.sys.Stdio.eprintln("desk: ${o.bad}")
@@ -440,13 +449,16 @@ fn run() needs { desk.ffi.Things, desk.ffi.Pointer, std.tasks.Tasks, std.sys.Env
     }
     let p = Page {
         settings: chosen, look, set: 0, named: "", edited: false, accent: 0, own: o.own, night: false
-        plane: Plane { model: desk.scene.Model.new() }, search: Search {}, actions: desk.act.actions(), trail: desk.trail.Trail {}, aim: .Nothing, aimed: desk.geom.HOME, edit: desk.scene.Editor.new(), v: view
+        plane: Plane { model: desk.scene.Model.new() }, search: Search {}
+        // the speed test measures the desk the Rust has
+        mixer: if o.demo_sound || !o.speed.is_empty() { console.mix.demo() } else { console.mix.alone() }, actions: desk.act.actions(), trail: desk.trail.Trail {}, aim: .Nothing, aimed: desk.geom.HOME, edit: desk.scene.Editor.new(), v: view
         scene: desk.scene.Scene.new(), text: desk.text.Type.new(), globals: Vec.with_capacity(desk.palette.WORDS), anim: desk.anim.Anim.new(1)
         surface: desk.ffi.AppSurface { glow: 1.0 }, view_old: false, quit: false, apps_old: false, solid_old: true, ink_old: true, globals_old: true
     }
     p.follow()
     p.scene.say = o.say.clone()
     p.scene.lettering = !o.no_text
+    p.show_sound()
     p.show(o.board)
     // what the settings' options changed can be taken back too
     p.seed_history()

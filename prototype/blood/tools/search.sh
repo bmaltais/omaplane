@@ -100,7 +100,7 @@ super_space() { press -M logo -k space -m logo; }
 run() {
   stop
   : >"$out/desk.log"
-  build/desk --stats --app-wait 5 "$@" >"$out/desk.log" 2>&1 &
+  build/desk --demo-sound --stats --app-wait 5 "$@" >"$out/desk.log" 2>&1 &
   desk=$!
   until_ "no picture" state "focus "
   [ "$failed" = 0 ] || { tail -5 "$out/desk.log"; exit 1; }

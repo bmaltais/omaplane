@@ -85,7 +85,7 @@ rests() {
   [ "$(frames)" = "$a" ] || fail "$1: $(($(frames) - a)) frames in half a second while it should rest"
 }
 run() {
-  build/desk --stats "$@" >"$log" 2>&1 &
+  build/desk --demo-sound --stats "$@" >"$log" 2>&1 &
   desk=$!
 }
 asker="python3 -I $here/tools/asker.py $out/$part.asker"

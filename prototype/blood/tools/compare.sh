@@ -91,7 +91,7 @@ one() { # case, then "" or -notext
   # shellcheck disable=SC2086  # the options are words
   timeout 60 "$rust" --presets "$tmp/none" "${page[@]}" --no-tuner $both $rustonly "${text[@]}" --shot "$out/rust-$id.png" >/dev/null
   # shellcheck disable=SC2086
-  timeout 60 build/desk "${page[@]}" $both $bloodonly "${text[@]}" --shot "$out/blood-$id.png" >/dev/null
+  timeout 60 build/desk --demo-sound "${page[@]}" $both $bloodonly "${text[@]}" --shot "$out/blood-$id.png" >/dev/null
   # the largest difference of any channel, and the pixels more than 1 and more than 2 apart
   magick \( "$out/rust-$id.png" -alpha off "${hide[@]}" \) \( "$out/blood-$id.png" -alpha off "${hide[@]}" \) \
     -compose difference -composite -separate -evaluate-sequence max \

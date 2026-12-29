@@ -121,7 +121,7 @@ shade-*)
   [ "$part" = shade-50 ] || options=(--change "app.shadows=${part#shade-}")
   ;;
 esac
-build/desk --stats --times "${options[@]}" --app "$app" >"$out/desk.log" 2>&1 &
+build/desk --demo-sound --stats --times "${options[@]}" --app "$app" >"$out/desk.log" 2>&1 &
 desk=$!
 pointer=
 trap 'kill "$desk" $pointer 2>/dev/null || true' EXIT
@@ -338,9 +338,9 @@ keys)
   press b
   has "view board" "B with the keys back"
   grim "$out/board.png"
-  "$here/build/desk" --view board --shot "$out/board-alone.png" >/dev/null
+  "$here/build/desk" --demo-sound --view board --shot "$out/board-alone.png" >/dev/null
   [ "$(apart "$out/board.png" "$out/board-alone.png")" = 0 ] || fail "the board's page is not as without apps"
-  read -r x y <<<"$("$here/build/desk" --view board --where live.field)"
+  read -r x y <<<"$("$here/build/desk" --demo-sound --view board --where live.field)"
   click_at "$x" "$y"
   has "focus live.field" "a click on the text field"
   press -M ctrl a -m ctrl

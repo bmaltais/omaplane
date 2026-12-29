@@ -1,0 +1,184 @@
+/// PulseAudio's "tagstruct", the words of its native protocol: each value is a tag byte and the value, big-endian.
+namespace console.sound
+
+// the tags, as their letters
+const U32: u8 = 76
+const STR: u8 = 116
+const NONE: u8 = 78
+const BLOB: u8 = 120
+const PROPS: u8 = 80
+const SPEC: u8 = 97
+const MAP: u8 = 109
+const VOLUMES: u8 = 118
+const BYTE: u8 = 66
+const VOLUME: u8 = 86
+const USEC: u8 = 85
+const FORMAT: u8 = 102
+const TRUE: u8 = 49
+const FALSE: u8 = 48
+
+pub struct Out { bytes: Vec<u8> = [] }
+
+fn Out.raw32(mut o: Out, v: u32) { for k in [24u32, 16, 8, 0] { o.bytes.push(((v >> k) & 255u32).to_u8()) } }
+fn Out.tag(mut o: Out, c: u8) { o.bytes.push(c) }
+fn Out.text(mut o: Out, s: str) {
+    for i in 0..s.len() { o.bytes.push(s.byte(i)) }
+    o.bytes.push(0u8)
+}
+
+pub fn Out.u32(mut o: Out, v: u32) {
+    o.tag(U32)
+    o.raw32(v)
+}
+
+pub fn Out.str(mut o: Out, s: str) {
+    o.tag(STR)
+    o.text(s)
+}
+
+pub fn Out.none(mut o: Out) { o.tag(NONE) }
+pub fn Out.flag(mut o: Out, v: bool) { o.tag(if v { TRUE } else { FALSE }) }
+
+pub fn Out.blob(mut o: Out, data: [u8]) {
+    o.tag(BLOB)
+    o.raw32(data.len().to_u32())
+    for b in data { o.bytes.push(b) }
+}
+
+pub fn Out.proplist(mut o: Out, entries: [(str, str)]) {
+    o.tag(PROPS)
+    for e in entries {
+        o.str(e.0)
+        let value: Vec<u8> = []
+        for i in 0..e.1.len() { value.push(e.1.byte(i)) }
+        value.push(0u8)
+        o.u32(value.len().to_u32())
+        o.blob(value)
+    }
+    o.none()
+}
+
+pub fn Out.spec(mut o: Out, format: u8, channels: u8, rate: u32) {
+    o.tag(SPEC)
+    o.bytes.push(format)
+    o.bytes.push(channels)
+    o.raw32(rate)
+}
+
+pub fn Out.channels(mut o: Out, positions: [u8]) {
+    o.tag(MAP)
+    o.bytes.push(positions.len().to_u8())
+    for p in positions { o.bytes.push(p) }
+}
+
+pub fn Out.volumes(mut o: Out, values: [u32]) {
+    o.tag(VOLUMES)
+    o.bytes.push(values.len().to_u8())
+    for v in values { o.raw32(v) }
+}
+
+pub fn Out.byte(mut o: Out, v: u8) {
+    o.tag(BYTE)
+    o.bytes.push(v)
+}
+
+/// A message being read. `bad` stays once a value was not what was asked for; what is read then is empty.
+pub struct In { bytes: Vec<u8>, at: u64 = 0, bad: bool = false }
+
+pub fn In.more(r: In) -> bool { !r.bad && r.at < r.bytes.len() }
+
+fn In.next(mut r: In) -> u8 {
+    if r.at >= r.bytes.len() {
+        r.bad = true
+        return 0u8
+    }
+    r.at += 1
+    r.bytes[r.at - 1]
+}
+
+fn In.raw32(mut r: In) -> u32 {
+    let v: u32 = 0
+    for _ in 0..4u64 { v = (v << 8u32) | r.next().to_u32() }
+    v
+}
+
+fn In.expect(mut r: In, c: u8) -> bool {
+    if r.next() != c { r.bad = true }
+    !r.bad
+}
+
+fn In.skip_bytes(mut r: In, n: u64) {
+    if n > r.bytes.len() - r.at {
+        r.bad = true
+        r.at = r.bytes.len()
+    } else {
+        r.at += n
+    }
+}
+
+pub fn In.u32(mut r: In) -> u32 { if r.expect(U32) { r.raw32() } else { 0u32 } }
+
+/// A string; "" for the null one.
+pub fn In.str(mut r: In) -> str {
+    let tag = r.next()
+    if tag == NONE { return "" }
+    if tag != STR {
+        r.bad = true
+        return ""
+    }
+    let from = r.at
+    while r.next() != 0u8 && !r.bad {}
+    if r.bad { "" } else { std.text.from_utf8_lossy(r.bytes[from..r.at - 1]) }
+}
+
+pub fn In.flag(mut r: In) -> bool {
+    let tag = r.next()
+    if tag != TRUE && tag != FALSE { r.bad = true }
+    tag == TRUE
+}
+
+/// A sample spec's channel count.
+pub fn In.spec(mut r: In) {
+    if r.expect(SPEC) { r.skip_bytes(6) }
+}
+
+pub fn In.channel_map(mut r: In) {
+    if r.expect(MAP) { r.skip_bytes(r.next().to_u64()) }
+}
+
+pub fn In.volumes(mut r: In) -> Vec<u32> {
+    let out: Vec<u32> = []
+    if !r.expect(VOLUMES) { return out }
+    let n = r.next()
+    for _ in 0..n.to_u64() { out.push(r.raw32()) }
+    out
+}
+
+/// A volume, a time span or a byte, none of which is used.
+pub fn In.volume(mut r: In) { if r.expect(VOLUME) { r.skip_bytes(4) } }
+pub fn In.usec(mut r: In) { if r.expect(USEC) { r.skip_bytes(8) } }
+pub fn In.byte(mut r: In) -> u8 { if r.expect(BYTE) { r.next() } else { 0u8 } }
+
+pub fn In.proplist(mut r: In) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    if !r.expect(PROPS) { return out }
+    while !r.bad {
+        let key = r.str()
+        if key.is_empty() { break }
+        let _ = r.u32()
+        if !r.expect(BLOB) { break }
+        let n = r.raw32().to_u64()
+        let from = r.at
+        r.skip_bytes(n)
+        // the value ends in a nul
+        if !r.bad && n > 0 { out.push((key.clone(), std.text.from_utf8_lossy(r.bytes[from..from + n - 1]))) }
+    }
+    out
+}
+
+pub fn In.format(mut r: In) {
+    if r.expect(FORMAT) {
+        let _ = r.byte()
+        let _ = r.proplist()
+    }
+}
