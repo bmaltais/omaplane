@@ -4,7 +4,7 @@
 
 const HEIGHTS = 192;
 struct Ball { at: vec4f, colour: vec4f }        // at.w: its radius; colour.w: the lamp's strength
-struct Puff { at: vec4f, radii: vec4f, colour: vec4f } // at.w: density; radii.w: which billows
+struct Puff { at: vec4f, radii: vec4f, colour: vec4f, make: vec4f, pin: vec4f } // at.w: density; radii.w: which billows; make: thing.kind.Soft's base, billows, streaks, clears
 struct Fall { lo: vec4f, hi: vec4f, way: vec4f, colour: vec4f } // w: how many, the streak's length, the width
 struct Glyph { at: vec4f, right: vec4f, up: vec4f, box: vec4f, band: vec4f, colour: vec4f } // at.w: bands; right.w: where they start
 // what a model may have beside a plain one (rich.wgsl; brought_send.blood packs it). pics: how many pictures the
@@ -135,7 +135,8 @@ fn through_soft(s: u32, p: vec3f, way: vec3f) -> f32 {
         let t = -dot(o, d) / a;
         let near = o + d * t;
         // the share of it that lies on the way
-        tau += at.w * exp(-3.0 * dot(near, near)) * smoothstep(-1.0, 1.0, t * sqrt(a));
+        // a billowy body is dense for its crisp edge, which its shade on the ground need not be
+        tau += at.w * (1.0 - 0.5 * slots[s].soft[i].make.y) * exp(-3.0 * dot(near, near)) * smoothstep(-1.0, 1.0, t * sqrt(a));
     }
     return exp(-tau);
 }
@@ -318,8 +319,18 @@ const AROUND = 3.5;
 // its edge and its glow go over everything, last
 @fragment fn fs_halo(f: B) -> Shot {
     let shot = ball_of(f);
-    if shot.cover >= 0.5 || shot.alpha <= 0.003 { discard; }
-    return Shot(vec4f(shot.colour, shot.alpha), shot.depth);
+    if shot.cover < 0.5 {
+        if shot.alpha <= 0.003 { discard; }
+        return Shot(vec4f(shot.colour, shot.alpha), shot.depth);
+    }
+    // behind soft bodies it stays to be found, as a pale disc: it may be a handle
+    let s = slot_of(f.id);
+    let at = slots[s].balls[part_of(f.id)].at.xyz;
+    let hidden = 1.0 - through_soft(s, at, normalize(slots[s].eye.xyz - at));
+    let pale = 0.5 * smoothstep(0.25, 0.8, hidden) * shot.cover;
+    if pale <= 0.003 { discard; }
+    // reversed depth: a hair nearer than its own, which the ball wrote
+    return Shot(vec4f(mix(shot.colour, vec3f(1.0), 0.55), pale), shot.depth + 1e-5);
 }
 struct Orb { colour: vec3f, alpha: f32, cover: f32, depth: f32 }
 fn ball_of(f: B) -> Orb {
@@ -401,6 +412,105 @@ fn noise(p: vec3f) -> f32 {
     return mix(mix(mix(hash13(i), hash13(i + vec3f(1.0, 0.0, 0.0)), f.x), mix(hash13(i + vec3f(0.0, 1.0, 0.0)), hash13(i + vec3f(1.0, 1.0, 0.0)), f.x), f.y),
         mix(mix(hash13(i + vec3f(0.0, 0.0, 1.0)), hash13(i + vec3f(1.0, 0.0, 1.0)), f.x), mix(hash13(i + vec3f(0.0, 1.0, 1.0)), hash13(i + vec3f(1.0, 1.0, 1.0)), f.x), f.y), f.z);
 }
+// 0 to 1: three of them to a cell, for where its billow sits
+fn hash33(p: vec3f) -> vec3f {
+    let q = vec3u(vec3i(p));
+    var n = q.x * 1597334677u ^ q.y * 3812015801u ^ q.z * 2798796415u;
+    n = (n ^ (n >> 16u)) * 2246822519u;
+    n = (n ^ (n >> 13u)) * 3266489917u;
+    n = n ^ (n >> 16u);
+    return vec3f(f32(n & 1023u), f32((n >> 10u) & 1023u), f32((n >> 20u) & 1023u)) / 1023.0;
+}
+// round billows side by side: 1 at the heart of one, towards 0 in the creases between them (the eight cells round p)
+fn bumps(p: vec3f) -> f32 {
+    let i = floor(p - 0.5);
+    var near = 4.0;
+    for (var k = 0u; k < 8u; k++) {
+        let c = i + vec3f(f32(k & 1u), f32((k >> 1u) & 1u), f32(k >> 2u));
+        let d = c + 0.05 + 0.9 * hash33(c) - p;
+        near = min(near, dot(d, d));
+    }
+    return saturate(1.0 - sqrt(near));
+}
+
+// as many as a thing may have, so that none is ever left out: one that came and went would change a shape at once
+const HIT = 48;
+// the bodies the ray meets and the stretch of it each takes; `close_by`: those round the step it is at
+var<private> hit: array<u32, HIT>;
+var<private> spans: array<vec2f, HIT>;
+var<private> hits: i32;
+var<private> close_by: array<u32, HIT>;
+var<private> closes: i32;
+// what the soft bodies are at a point: `inside` is above 0 within them (1 at a middle), their colour and make
+// there, how high in them it is (-1 to 1), what their billows are counted from, and their optical depth through
+struct Body { inside: f32, colour: vec3f, make: vec4f, high: f32, origin: vec3f, seeded: vec3f, thick: f32 }
+fn body_at(s: u32, p: vec3f) -> Body {
+    var sum = 0.0;
+    var colour = vec3f(0.0);
+    var make = vec4f(0.0);
+    var high = 0.0;
+    var origin = vec3f(0.0);
+    var seeded = vec3f(0.0);
+    var thick = 0.0;
+    for (var k = 0; k < closes; k++) {
+        let b = close_by[k];
+        let at = slots[s].soft[b].at;
+        let radii = max(slots[s].soft[b].radii.xyz, vec3f(0.001));
+        let m = slots[s].soft[b].make;
+        let q = (p - at.xyz) / radii;
+        // cut flat below
+        let c = 1.0 - max(length(q), -q.z / max(m.x, 0.05));
+        // one that is only just coming is small, so that none joins the others with a step
+        let w = saturate(at.w * 4.0) * exp(7.0 * max(c, -2.0));
+        sum += w;
+        colour += w * slots[s].soft[b].colour.rgb;
+        make += w * m;
+        high += w * q.z;
+        origin += w * slots[s].soft[b].pin.xyz;
+        seeded += w * vec3f(0.037, 0.061, 0.029) * slots[s].soft[b].radii.w;
+        thick += w * at.w / radii.z;
+    }
+    let by = 1.0 / max(sum, 1e-9);
+    return Body(log(max(sum, 1e-9)) / 7.0, colour * by, make * by, high * by, origin * by, seeded * by, thick * by);
+}
+// how much it takes of the light a half size of way, at p; `fine`: with the smallest billows too
+fn thickness(s: u32, p: vec3f, b: Body, fine: bool) -> f32 {
+    let billows = b.make.y;
+    // nothing reaches further out than its billows do
+    if b.inside < -0.55 { return 0.0; }
+    let drawn = vec3f(1.0, 1.0, 1.0 - 0.9 * b.make.z);
+    var k = (p - b.origin) * drawn;
+    let edge = mix(0.75, 0.09, billows);
+    // deep inside or well outside, no noise changes it: not asked
+    if b.inside > edge + 0.6 {
+        return ground_fade(s, p, b.thick);
+    }
+    var rough = 0.0;
+    if billows > 0.01 {
+        var n = 0.62 * bumps(k * 14.0);
+        // outside whatever the smaller ones add: they are not asked
+        if b.inside + billows * (n + 0.56 - 0.42) * 1.6 + 0.3 * (1.0 - billows) <= 0.0 { return 0.0; }
+        n += 0.38 * bumps(k * 33.0);
+        if fine { n = 0.82 * n + 0.18 * bumps(k * 70.0); }
+        rough = billows * (n - 0.42) * 1.6;
+        // a flat base stays flat
+        if b.make.x < 0.99 { rough *= mix(0.2, 1.0, smoothstep(-b.make.x, 0.1, b.high)); }
+    }
+    // the seed moves the soft swell alone: counted from, it would smear the billows where bodies join
+    if billows < 0.8 {
+        let j = k + b.seeded * drawn;
+        rough += (0.8 - billows) * (0.67 * noise(j * 7.0) + 0.33 * noise(j * 16.0) - 0.5) * 1.1;
+    }
+    return ground_fade(s, p, smoothstep(0.0, edge, b.inside + rough) * b.thick);
+}
+// the ground is in the way, and fades what lies on it
+fn ground_fade(s: u32, p: vec3f, d: f32) -> f32 {
+    if d > 0.0 && p.z < slots[s].hi.z && all(p.xy > slots[s].lo.xy) && all(p.xy < slots[s].hi.xy) {
+        return d * smoothstep(0.0, 0.025, p.z - ground(s, p.xy));
+    }
+    return d;
+}
+
 struct C { @builtin(position) clip: vec4f, @location(0) world: vec3f, @location(1) @interpolate(flat) id: u32 }
 @vertex fn vs_soft(@builtin(vertex_index) v: u32, @builtin(instance_index) id: u32) -> C {
     let s = slot_of(id);
@@ -409,49 +519,112 @@ struct C { @builtin(position) clip: vec4f, @location(0) world: vec3f, @location(
     let world = facing_square(s, to_world(s, cloud.xyz), cloud.w * slots[s].mid.w * 1.3, v);
     return C(surfs[0].m * vec4f(world, 1.0), world, id);
 }
+// a march from the eye through the bodies the ray meets, lit from the sun (or the key light) past what is between
 @fragment fn fs_soft(f: C) -> Shot {
     let s = slot_of(f.id);
     let eye = slots[s].eye.xyz;
     let way = normalize(to_own(s, f.world) - eye);
-    var tau = 0.0;
-    var colour = vec3f(0.0);
-    var normal = vec3f(0.0);
-    var deep = 0.0;
+    hits = 0;
+    var t = 1e9;
+    var end = -1e9;
     for (var i = 0u; i < u32(slots[s].light.z); i++) {
-        let at = slots[s].soft[i].at;
+        if slots[s].soft[i].at.w <= 0.0 { continue; }
         let radii = max(slots[s].soft[i].radii.xyz, vec3f(0.001));
-        let o = (eye - at.xyz) / radii;
+        let o = (eye - slots[s].soft[i].at.xyz) / radii;
         let d = way / radii;
         let a = dot(d, d);
-        let t = -dot(o, d) / a;
-        let near = o + d * t;
-        let m = dot(near, near);
-        if m > 2.6 { continue; }
-        // billows that go where their body goes, by its own seed: others come and go beside it
-        let k = (eye + way * t - at.xyz) * 7.0 + slots[s].soft[i].radii.w;
-        let billow = 0.67 * noise(k) + 0.33 * noise(k * 2.3);
-        let w = at.w * smoothstep(1.25, 0.25, sqrt(m) + (billow - 0.5) * 0.9);
-        if w <= 0.0 { continue; }
-        // where the ray enters it
-        let front = t - sqrt(max(1.0 - m, 0.0) / a);
-        tau += w;
-        colour += w * slots[s].soft[i].colour.rgb;
-        normal += w * normalize((eye + way * front - at.xyz) / (radii * radii));
-        deep += w * front;
+        let mid = -dot(o, d) / a;
+        let near_at = o + d * mid;
+        let half = 1.9 - dot(near_at, near_at);
+        if half <= 0.0 || hits >= HIT { continue; }
+        hit[hits] = i;
+        spans[hits] = vec2f(mid - sqrt(half / a), mid + sqrt(half / a));
+        t = min(t, spans[hits].x);
+        end = max(end, spans[hits].y);
+        hits++;
     }
-    let alpha = 1.0 - exp(-1.6 * tau);
+    if hits == 0 { discard; }
+    let around = slots[s].light.w > 0.5;
+    let r = slots[s].rich;
+    var sunward: vec3f;
+    var sun_colour: vec3f;
+    var sky: vec3f;
+    var earth = vec3f(0.0);
+    if around {
+        sunward = r.sun.xyz;
+        sun_colour = r.sunlight.rgb * 0.62;
+        sky = r.sky.rgb * 1.3;
+        earth = r.ground.rgb * 0.5;
+    } else {
+        sunward = key_way(s, slots[s].cloud.xyz);
+        sun_colour = slots[s].key_colour.rgb * 0.75;
+        sky = vec3f(0.05 + 0.42 * slots[s].light.x);
+    }
+    // its shade is taken from a sun a little higher than it is: the tops are what is lit
+    let high_sun = normalize(sunward + vec3f(0.0, 0.0, 0.6));
+    // looked into against the light, thin edges shine
+    let against = pow(max(dot(way, sunward), 0.0), 6.0);
+    let down = smoothstep(0.15, 0.95, -way.z);
+    let step = 0.014;
+    // each pixel begins a different part of a step in, so that the steps are not seen as rings
+    t = max(t, 0.0) + 0.7 * step * fract(52.9829189 * fract(dot(f.clip.xy, vec2f(0.06711056, 0.00583715))));
+    var left = 1.0;
+    var colour = vec3f(0.0);
+    var deep = 0.0;
+    for (var k = 0; k < 160; k++) {
+        if t > end || left < 0.09 { break; }
+        closes = 0;
+        var next = end + 1.0;
+        for (var i = 0; i < hits; i++) {
+            if t < spans[i].x { next = min(next, spans[i].x); }
+            else if t <= spans[i].y { close_by[closes] = hit[i]; closes++; }
+        }
+        // between bodies: straight on to the next
+        if closes == 0 {
+            t = next + 0.7 * step * fract(52.9829189 * fract(dot(f.clip.xy, vec2f(0.06711056, 0.00583715))));
+            continue;
+        }
+        let p = eye + way * t;
+        if p.z < slots[s].hi.z && all(p.xy > slots[s].lo.xy) && all(p.xy < slots[s].hi.xy) && p.z < ground(s, p.xy) { break; }
+        let b = body_at(s, p);
+        // the deeper in, the less it shows, and a thin mist has no detail to step over: longer steps
+        let stride = step * (1.0 + 2.2 * (1.0 - left)) * clamp(9.0 / (b.thick + 1.0), 1.0, 2.5);
+        if b.inside < -0.55 {
+            t += 2.5 * stride;
+            continue;
+        }
+        // no one step hides too much, or where it happens to fall is seen as grain
+        let d = min(thickness(s, p, b, true), 32.0) * (1.0 - b.make.w * down);
+        if d > 0.05 {
+            // the billow's own shade, from the bodies as they are here (asking again where the light comes from
+            // costs as much as the march itself); what is further off shades by how high in them it is
+            let tau = thickness(s, p + high_sun * 0.016, b, false) * 0.065;
+            // light that has been scattered more than once goes further
+            let lit = max(exp(-tau * 1.3), 0.3 * exp(-tau * 0.3));
+            // the flat underside is in the shade of all above it
+            let up = smoothstep(-b.make.x, 0.75, b.high);
+            // broad light and dark through it, so that a wide one is no flat grey
+            let broad = 0.74 + 0.52 * noise((p - b.origin) * vec3f(5.0, 5.0, 9.0));
+            // what is in the sun's way is in the sky's as well, in part: the creases are dark
+            let shone = b.colour * broad * (sky * (0.35 + 0.75 * up) * (0.6 + 0.55 * lit) + earth * (1.0 - up) + sun_colour * lit * (0.4 + 0.85 * up) * (1.0 + 2.0 * against * lit));
+            let a = 1.0 - exp(-d * stride);
+            colour += left * a * shone;
+            deep += left * a * t;
+            left *= 1.0 - a;
+        }
+        t += stride;
+    }
+    // what little was left unmarched is taken to be more of the same
+    if left < 0.09 {
+        colour /= 1.0 - left;
+        deep /= 1.0 - left;
+        left = 0.0;
+    }
+    let alpha = 1.0 - left;
     if alpha <= 0.004 { discard; }
-    let p = eye + way * (deep / tau);
-    let n = normalize(normal + vec3f(0.0, 0.0, 1e-4));
-    // a lit side and a dark one
-    let side = saturate(0.55 * dot(n, key_way(s, p)) + 0.45);
-    let day = slots[s].light.x;
-    var c = colour / tau * (vec3f(0.05 + 0.42 * day) + slots[s].key_colour.rgb * side * side * 0.75);
-    if slots[s].light.w > 0.5 {
-        let r = slots[s].rich;
-        let toward = saturate(0.55 * dot(n, r.sun.xyz) + 0.45);
-        c = toned(aired(s, p, colour / tau * (r.sky.rgb * (0.9 + 0.35 * n.z) + r.ground.rgb * 0.3 + r.sunlight.rgb * toward * toward * 0.42)));
-    }
+    let p = eye + way * (deep / alpha);
+    var c = colour / alpha;
+    if around { c = toned(aired(s, p, c)); }
     let clip = surfs[0].m * vec4f(to_world(s, p), 1.0);
     return Shot(vec4f(srgb(saturate(c)) + dither(f.clip.xy), alpha), clip.z / clip.w);
 }
