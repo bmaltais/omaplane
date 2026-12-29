@@ -51,17 +51,37 @@ fn away(p: vec2f, b: vec4f, grow: f32) -> f32 {
     return vec4f(vec3f(0.0), max(a + dither(f.clip.xy) * step(0.002, a), 0.0));
 }
 
+// An icon at any size: a texel a pixel where the quad is drawn at the picture's own size (and level, on whole
+// pixels), else four samples spread over the pixel's footprint, so that nothing shimmers.
+fn tap(p: vec2f) -> vec4f {
+    let q = p - 0.5;
+    let i = vec2i(floor(q));
+    let t = q - floor(q);
+    let top = mix(textureLoad(icons, i, 0), textureLoad(icons, i + vec2i(1, 0), 0), t.x);
+    let low = mix(textureLoad(icons, i + vec2i(0, 1), 0), textureLoad(icons, i + vec2i(1, 1), 0), t.x);
+    return mix(top, low, t.y);
+}
 @fragment fn fs_icon(f: V) -> @location(0) vec4f {
-    return textureLoad(icons, vec2i(floor(f.p)), 0);
+    let dx = dpdx(f.p);
+    let dy = dpdy(f.p);
+    if (abs(dx.x - 1.0) < 0.001 && abs(dy.y - 1.0) < 0.001 && abs(dx.y) + abs(dy.x) < 0.001) {
+        return textureLoad(icons, vec2i(floor(f.p)), 0);
+    }
+    var c = vec4f(0.0);
+    for (var i = 0; i < 4; i++) {
+        let off = (vec2f(f32(i & 1), f32(i >> 1u)) - 0.5) * 0.5;
+        c += tap(f.p + dx * off.x + dy * off.y);
+    }
+    return c * 0.25;
 }
 
 // The pointer lying on the surface (src/pointing.blood): a: clip x y over w, and the picture's own pixel;
-// b: the clip w, the picture's size, and 1 for its shadow. The picture lies in the sheet from row 1024.
+// b: the clip w, the picture's size, and 1 for its shadow. The picture lies at the sheet's end, 256 rows of it.
 @vertex fn vs_point(v: VIn) -> V { return V(vec4f(v.a.xy * v.b.x, 0.0, v.b.x), v.a.zw, v.b); }
 
 fn texel(at: vec2i, size: vec2i) -> vec4f {
     if (any(at < vec2i(0)) || any(at >= size)) { return vec4f(0.0); }
-    return textureLoad(icons, at + vec2i(0, 1024), 0);
+    return textureLoad(icons, at + vec2i(0, i32(textureDimensions(icons).y) - 256), 0);
 }
 fn picked(p: vec2f, size: vec2i) -> vec4f {
     let q = p - 0.5;

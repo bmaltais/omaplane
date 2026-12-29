@@ -27,7 +27,7 @@ pub struct FrontPage { there: bool = false, dy: f32 = 0.0, seen: f32 = 0.0, shad
 pub struct FrontFrame { shown: bool, plane_changed: bool, over: FrontPage, dock: FrontPage, points: u32 }
 
 pub service Front {
-    /// The picture of icon slot `slot`: `ICON_PX` square, `r g b a`, alpha multiplied in.
+    /// The picture of icon slot `slot`: square, of its band's side, `r g b a`, alpha multiplied in.
     fn icon(g: u64, slot: u32, pixels: [u8])
     /// The lying pointer's picture: `w` by `h` of `b g r a`, alpha multiplied in.
     fn point(g: u64, w: u32, h: u32, pixels: [u8])
@@ -46,13 +46,15 @@ pub service Front {
 
 pub layer Front.Vulkan: Front needs { Vk, Mem, FrontMem, ShowMem, std.sys.Stdio, std.Unsafe } {
     fn icon(g: u64, slot: u32, pixels: [u8]) {
-        let n = (ICON_PX * ICON_PX * 4).to_u64()
+        let (x0, y0, side) = icon_place(slot)
+        let n = (side * side * 4).to_u64()
         if slot >= ICON_SLOTS || pixels.len() != n { return }
         // sent with a clear edge round it: a filtered reader near the edge must not find the neighbour
-        let edged: Vec<u8> = Vec.filled((ICON_PITCH * ICON_PITCH * 4).to_u64(), 0u8)
-        let row = (ICON_PX * 4).to_u64()
-        for y in 0..ICON_PX.to_u64() {
-            let to = ((y + 1) * ICON_PITCH.to_u64() + 1) * 4
+        let pitch = side + 2
+        let edged: Vec<u8> = Vec.filled((pitch * pitch * 4).to_u64(), 0u8)
+        let row = (side * 4).to_u64()
+        for y in 0..side.to_u64() {
+            let to = ((y + 1) * pitch.to_u64() + 1) * 4
             for x in 0..row { edged[to + x] = pixels[y * row + x] }
         }
         let bytes = edged.len()
@@ -61,10 +63,9 @@ pub layer Front.Vulkan: Front needs { Vk, Mem, FrontMem, ShowMem, std.sys.Stdio,
         if f.staged + bytes > F_CAP_STAGING { c.flush_icons(mut f) }
         c.idle()
         let _ = Mem.from_bytes(f.pages[0].mapped + f.pages[0].at[F_STAGING] + f.staged, edged, bytes)
-        let at = icon_place(slot)
         f.copies.push(BufferImageCopy {
             bufferOffset: f.pages[0].at[F_STAGING] + f.staged, bufferRowLength: 0, bufferImageHeight: 0
-            imageSubresource: [COLOUR, 0, 0, 1], imageOffset: [at[0] - 1, at[1] - 1, 0], imageExtent: [ICON_PITCH, ICON_PITCH, 1]
+            imageSubresource: [COLOUR, 0, 0, 1], imageOffset: [x0 - 1, y0 - 1, 0], imageExtent: [pitch, pitch, 1]
         })
         f.staged += bytes
         c.front = .Some(move f)
@@ -87,7 +88,7 @@ pub layer Front.Vulkan: Front needs { Vk, Mem, FrontMem, ShowMem, std.sys.Stdio,
         let _ = Mem.from_bytes(f.pages[0].mapped + f.pages[0].at[F_STAGING] + f.staged, swapped, n)
         f.copies.push(BufferImageCopy {
             bufferOffset: f.pages[0].at[F_STAGING] + f.staged, bufferRowLength: 0, bufferImageHeight: 0
-            imageSubresource: [COLOUR, 0, 0, 1], imageOffset: [0, ICON_SHEET, 0], imageExtent: [w, h, 1]
+            imageSubresource: [COLOUR, 0, 0, 1], imageOffset: [0, ICON_BANDS_H, 0], imageExtent: [w, h, 1]
         })
         f.staged += n
         c.front = .Some(move f)
@@ -154,15 +155,49 @@ extern service FrontMem {
     fn quads(to: u64, @ptr from: [FrontVertex], n: u64) -> u64 = "memcpy"
 }
 
-/// Icons at once, and the sheet they lie on, each with a clear edge of one texel.
-pub const ICON_SLOTS: u32 = (ICON_SHEET / ICON_PITCH) * (ICON_SHEET / ICON_PITCH)
+/// The sheet the icons lie on: a band for each size, each icon with a clear edge of one texel. Its height is
+/// that of the bands, and the lying pointer's picture under them (front.wgsl counts from the sheet's end).
+pub const ICON_SIDES: [u32; 3] = [32, 64, 128]
+/// Rows of each band: 360, 60 and 35 icons.
+const ICON_ROWS: [u32; 3] = [12, 4, 5]
 const ICON_SHEET: u32 = 1024
-const ICON_PITCH: u32 = ICON_PX + 2
+const ICON_BANDS_H: u32 = 12 * 34 + 4 * 66 + 5 * 130
+pub const ICON_SLOTS: u32 = 455
 
-/// The texel of the sheet where the picture of slot `slot` starts.
-pub fn icon_place(slot: u32) -> [u32; 2] {
-    let across = ICON_SHEET / ICON_PITCH
-    [slot % across * ICON_PITCH + 1, slot / across * ICON_PITCH + 1]
+/// The size an icon seen `need` px across is loaded at: the first that is not clearly smaller.
+pub fn icon_step(need: f32) -> u32 {
+    for side in ICON_SIDES { if need <= side.to_f32() * 1.1 { return side } }
+    ICON_SIDES[2]
+}
+
+/// The first slot of the band of this size, and how many it has.
+pub fn icon_slots(side: u32) -> (u32, u32) {
+    let first: u32 = 0
+    for i in 0..3u64 {
+        let count = (ICON_SHEET / (ICON_SIDES[i] + 2)) * ICON_ROWS[i]
+        if ICON_SIDES[i] == side { return (first, count) }
+        first += count
+    }
+    (0, 0)
+}
+
+/// The texel of the sheet where the picture of slot `slot` starts, and its side.
+pub fn icon_place(slot: u32) -> (u32, u32, u32) {
+    let first: u32 = 0
+    let top: u32 = 0
+    for i in 0..3u64 {
+        let side = ICON_SIDES[i]
+        let pitch = side + 2
+        let across = ICON_SHEET / pitch
+        let count = across * ICON_ROWS[i]
+        if slot < first + count {
+            let at = slot - first
+            return (at % across * pitch + 1, top + at / across * pitch + 1, side)
+        }
+        first += count
+        top += ICON_ROWS[i] * pitch
+    }
+    (1, 1, 32)
 }
 /// The most a side of the lying pointer's picture has; it is kept below the icons.
 pub const POINT_SIDE: u32 = 256
@@ -179,7 +214,7 @@ const F_VERTS: u64 = 7
 const F_INDEX: u64 = 8
 const F_QUADS: u64 = 9
 const F_STAGING: u64 = 10
-/// 128 icons on their way at once.
+/// What is on its way to the sheet at once: 7 of the largest icons, or 110 of the smallest.
 const F_CAP_STAGING: u64 = 524288
 
 /// A page's buffer and the two layers' bindings at it.
@@ -263,9 +298,9 @@ fn Card.front_layer(mut c: Card) -> FrontLayer needs { Vk, Mem, std.sys.Stdio, s
     reset(c.pad)
     let mib: u64 = 1048576
     // globals, elements, inks, surfaces, cells, near list, covers, vertices, indices, quads, staging
-    let over = c.front_page([57 * 16, 1024 * 48, 8192 * 128, 8 * 128, 4096 * 8, 65536 * 4, 32 * 32, 4 * mib, 4 * mib, 256 * 6 * 32, F_CAP_STAGING])
-    // the dock is a small page; its quads are with the other's
-    let dock = c.front_page([57 * 16, 512 * 48, 2048 * 128, 8 * 128, 4096 * 8, 16384 * 4, 4 * 32, mib, mib, 0, 0])
+    let over = c.front_page([57 * 16, 1024 * 48, 8192 * 128, 8 * 128, 4096 * 8, 65536 * 4, 32 * 32, 4 * mib, 4 * mib, 512 * 6 * 32, F_CAP_STAGING])
+    // the dock's page holds a block for every object of the plane; its quads are with the other's
+    let dock = c.front_page([57 * 16, 1024 * 48, 4096 * 128, 8 * 128, 4096 * 8, 65536 * 4, 4 * 32, 2 * mib, 2 * mib, 0, 0])
     let pages: Vec<PageBuf> = [move over, move dock]
 
     // front.wgsl: two sampled images, read texel for texel
@@ -303,7 +338,7 @@ fn Card.front_layer(mut c: Card) -> FrontLayer needs { Vk, Mem, std.sys.Stdio, s
     Vk.destroy_shader(c.device, module, 0)
     if under == 0 || shadow == 0 || icon == 0 || point == 0 { c.full_at_start(()) }
     // copied to (2), sampled (4)
-    let icons = c.picture(RGBA8, ICON_SHEET, ICON_SHEET + POINT_SIDE, 1, 1, 6, COLOUR) ?? c.full_at_start(Picture { image: 0, memory: 0, view: 0 })
+    let icons = c.picture(RGBA8, ICON_SHEET, ICON_BANDS_H + POINT_SIDE, 1, 1, 6, COLOUR) ?? c.full_at_start(Picture { image: 0, memory: 0, view: 0 })
     c.point_image(own_set, 1, icons.view)
     FrontLayer {
         pages, own_layout, own_pool, own_set, layout

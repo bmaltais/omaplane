@@ -166,25 +166,34 @@ fn Icons.load(mut icons: Icons) needs { std.sys.Fs } {
     add_theme(mut icons, "hicolor", mut done)
 }
 
-fn in_theme(bases: [str], t: Theme, name: str, size: u64, scale: u64) -> str {
-    let .Some(all) = t.icons.get_view(name) else { return "" }
-    if all.is_empty() { return "" }
+/// A score from here on is a PNG that would have to be made larger.
+const TOO_SMALL: u64 = 100000
+
+/// How ill a candidate suits a picture `want` px large that may be made smaller but had better not be larger:
+/// a PNG by how much too large it is, else an SVG, which is drawn at any size (one drawn for a large size
+/// first), and a smaller PNG last.
+fn shrinks(s: IconSize, png: bool, want: u64) -> u64 {
+    let got = (if s.kind == SCALABLE && !png { s.max } else { s.size }) * s.scale
+    if png { if got >= want { got - want } else { TOO_SMALL + want - got } } else if got >= want { 1u64 } else { 2 + want - got }
+}
+
+/// The theme's best file and its score (the less the better), "" where it has none. `shrunk`: by `shrinks`,
+/// else the specification's way.
+fn in_theme(bases: [str], t: Theme, name: str, size: u64, scale: u64, shrunk: bool) -> (str, u64) {
+    let .Some(all) = t.icons.get_view(name) else { return ("", std.u64.MAX) }
+    if all.is_empty() { return ("", std.u64.MAX) }
     let best: u64 = 0
     let least: u64 = std.u64.MAX
     for i in 0..all.len() {
         let s = t.sizes[all[i].dir.to_u64()]
-        if s.matches(size, scale) {
-            best = i
-            break
-        }
-        let far = s.distance(size, scale)
+        let far = if shrunk { shrinks(s, all[i].png, size * scale) } else if s.matches(size, scale) { 0u64 } else { 1 + s.distance(size, scale) }
         if far < least {
             least = far
             best = i
         }
     }
     let c = all[best]
-    "${bases[c.base.to_u64()]}/${t.name}/${t.paths[c.dir.to_u64()]}/$name.${if c.png { "png" } else { "svg" }}"
+    ("${bases[c.base.to_u64()]}/${t.name}/${t.paths[c.dir.to_u64()]}/$name.${if c.png { "png" } else { "svg" }}", least)
 }
 
 fn there(file: str) -> bool needs { std.sys.Fs } {
@@ -193,7 +202,13 @@ fn there(file: str) -> bool needs { std.sys.Fs } {
 }
 
 /// The best file for the icon `name` (an `Icon` value) at `size` pixels and `scale`; "" when there is none.
-pub fn Icons.find(mut icons: Icons, name: str, size: u64, scale: u64) -> str needs { std.sys.Fs } {
+pub fn Icons.find(mut icons: Icons, name: str, size: u64, scale: u64) -> str needs { std.sys.Fs } { icons.search(name, size, scale, false) }
+
+/// As `find`, for a picture `side` px large that will be made to that size: a larger file or an SVG rather than
+/// a smaller one, also from a theme inherited from.
+pub fn Icons.at_least(mut icons: Icons, name: str, side: u64) -> str needs { std.sys.Fs } { icons.search(name, side, 1, true) }
+
+fn Icons.search(mut icons: Icons, name: str, size: u64, scale: u64, shrunk: bool) -> str needs { std.sys.Fs } {
     if name.is_empty() { return "" }
     if name.starts_with("/") {
         return if (name.ends_with(".png") || name.ends_with(".svg")) && there(name) { name.clone() } else { "" }
@@ -203,10 +218,18 @@ pub fn Icons.find(mut icons: Icons, name: str, size: u64, scale: u64) -> str nee
     if plain.ends_with(".png") || plain.ends_with(".svg") || plain.ends_with(".xpm") { plain = plain[0..(plain.len() - 4)].clone() }
     if plain.contains("/") { return "" }
     icons.load()
+    let small: str = ""
+    let score: u64 = std.u64.MAX
     for t in icons.themes {
-        let found = in_theme(icons.bases, t, plain, size, scale)
-        if !found.is_empty() { return found }
+        let (found, far) = in_theme(icons.bases, t, plain, size, scale, shrunk)
+        if found.is_empty() { continue }
+        if !shrunk || far < TOO_SMALL { return found }
+        if far < score {
+            score = far
+            small = found
+        }
     }
+    if !small.is_empty() { return small }
     for dirs in 0..2 {
         let list: [str] = if dirs == 0 { icons.bases.view_of() } else { icons.loose.view_of() }
         for d in list {

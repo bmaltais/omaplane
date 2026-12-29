@@ -1,0 +1,114 @@
+/// The model of the plane on plain data: places into it and back, what a press takes, the frame of what is seen.
+namespace desk.dock
+
+const SCREEN: [f32; 2] = [1920.0, 1080.0]
+
+fn thing(id: u32, x: f32, y: f32, w: f32, h: f32) -> Thing { Thing { id, at: desk.geom.rect(x, y, w, h), high: 12.0 } }
+
+fn ground() -> desk.geom.Rect { tray(1920.0, 1080.0, 0).ground }
+
+fn close(a: f32, b: f32) -> bool { std.f32.abs(a - b) < 0.5 }
+
+fn block_of(blocks: [Block], id: u32) -> Block {
+    for b in blocks { if b.id == id { return b } }
+    Block { id: 0, r: desk.geom.rect(0.0, 0.0, 0.0, 0.0), high: 0.0, out: false }
+}
+
+/// Whether some point of the screen near block `i` takes it.
+fn takes(rects: [desk.geom.Rect], i: u64) -> bool {
+    let r = rects[i].grow(8.0)
+    for kx in 0..9u64 {
+        for ky in 0..9u64 {
+            if hit(rects, r.x + r.w * kx.to_f32() / 8.0 - 0.01, r.y + r.h * ky.to_f32() / 8.0 - 0.01) == .Some(i) { return true }
+        }
+    }
+    false
+}
+
+test "a place on the plane is one on the model and back, and every object has a block on the tray that can be hit" {
+    verify.property(seed: 7, trials: 300) { mut t =>
+        let things: Vec<Thing> = []
+        // none lies on another: each in a cell of its own, some of them far off
+        let n = 1 + t.pick(15)
+        for i in 0..n {
+            let far: f32 = if t.pick(8) == 0 { 60000.0 } else { 0.0 }
+            let x = (i % 5).to_f32() * 1000.0 + far
+            let y = (i / 5).to_f32() * 800.0 + t.pick(80).to_f32()
+            things.push(thing(i.to_u32() + 1, x, y, 160.0 + t.pick(700).to_f32(), 160.0 + t.pick(540).to_f32()))
+        }
+        let area = ground()
+        let s = fit(things, SCREEN, area)
+        let p: [f32; 2] = [t.pick(9000).to_f32() - 3000.0, t.pick(9000).to_f32() - 3000.0]
+        let back = out_of(s, area, into(s, area, p))
+        let made = blocks(s, area, things)
+        let good = close(back[0], p[0]) && close(back[1], p[1]) && made.len() == things.len()
+        let rects: Vec<desk.geom.Rect> = []
+        for b in made {
+            good = good && b.r.x >= area.x - 0.01 && b.r.y >= area.y - 0.01 && b.r.x + b.r.w <= area.x + area.w + 0.01 && b.r.y + b.r.h <= area.y + area.h + 0.01
+            rects.push(b.r)
+        }
+        for i in 0..rects.len() { good = good && takes(rects, i) }
+        good
+    }
+}
+
+test "a block is where its object is, in its proportion, and a stray does not shrink the rest" {
+    let area = ground()
+    let three: Vec<Thing> = [thing(1, 0.0, 0.0, 720.0, 480.0), thing(2, 900.0, 0.0, 720.0, 480.0), thing(3, 0.0, 700.0, 160.0, 160.0)]
+    let s = fit(three, SCREEN, area)
+    let made = blocks(s, area, three)
+    let a = block_of(made, 1)
+    let b = block_of(made, 2)
+    assert close(b.r.x - a.r.x, 900.0 * s.scale) && close(a.r.w / a.r.h, 1.5) && !a.out
+    three.push(thing(4, 90000.0, 100.0, 720.0, 480.0))
+    let strayed = fit(three, SCREEN, area)
+    // it is left out of the fit: the rest are as large and as centred as without it
+    assert strayed == s
+    let after = blocks(strayed, area, three)
+    assert block_of(after, 4).out && !block_of(after, 1).out && !block_of(after, 2).out && !block_of(after, 3).out
+    // to the right of the rest, at the rim
+    assert close(block_of(after, 4).r.x + block_of(after, 4).r.w, area.x + area.w)
+}
+
+test "the model keeps still while all is in it, and follows what leaves it" {
+    let area = ground()
+    let two: Vec<Thing> = [thing(1, 0.0, 0.0, 720.0, 480.0), thing(2, 2000.0, 0.0, 720.0, 480.0)]
+    let s = refit(.None, two, SCREEN, area)
+    let nudged: Vec<Thing> = [thing(1, 40.0, 20.0, 720.0, 480.0), thing(2, 2000.0, 0.0, 720.0, 480.0)]
+    assert refit(.Some(s), nudged, SCREEN, area) == s
+    let gone: Vec<Thing> = [thing(1, 0.0, 0.0, 720.0, 480.0), thing(2, 6000.0, 0.0, 720.0, 480.0)]
+    let after = refit(.Some(s), gone, SCREEN, area)
+    assert after != s && after.scale < s.scale
+    assert !block_of(blocks(after, area, gone), 2).out
+}
+
+test "a press near a small block takes it, the nearest of two, and the smaller of two it is on" {
+    let small: desk.geom.Rect = desk.geom.rect(100.0, 100.0, 10.0, 8.0)
+    let other = desk.geom.rect(122.0, 100.0, 10.0, 8.0)
+    let under = desk.geom.rect(90.0, 90.0, 80.0, 50.0)
+    assert hit([small], 98.0, 96.0) == .Some(0) && hit([small], 88.0, 100.0).is_none()
+    assert hit([small, other], 115.0, 104.0) == .Some(0) && hit([small, other], 118.0, 104.0) == .Some(1)
+    assert hit([under, small], 105.0, 104.0) == .Some(1) && hit([under, small], 95.0, 130.0) == .Some(0)
+}
+
+test "the frame is what is seen, leaning and turned too" {
+    let area = ground()
+    let s = Shows { mid: [960.0, 540.0], scale: 0.1 }
+    for v in [desk.geom.HOME, desk.geom.View { tilt: 35.0, turn: 30.0, zoom: 0.6, ..desk.geom.HOME }] {
+        let f = seen_frame(s, area, 1920.0, 1080.0, v)
+        let corners: [[f32; 2]; 4] = [[0.0, 0.0], [1920.0, 0.0], [1920.0, 1080.0], [0.0, 1080.0]]
+        for i in 0..4u64 {
+            let at = out_of(s, area, f[i])
+            let seen = desk.geom.project([at[0], at[1], 0.0], 1920.0, 1080.0, v)
+            assert close(seen.0, corners[i][0]) && close(seen.1, corners[i][1])
+        }
+        let middle = desk.geom.meet(desk.geom.level(), 0.0, 900.0, 500.0, 1920.0, 1080.0, v) ?? (0.0, 0.0, 0.0)
+        assert inside(f, into(s, area, [middle.1, middle.2]))
+    }
+}
+
+test "a line is cut to the tray" {
+    let r = desk.geom.rect(0.0, 0.0, 10.0, 10.0)
+    assert clipped([-5.0, 5.0], [15.0, 5.0], r) == .Some(([0.0, 5.0], [10.0, 5.0]))
+    assert clipped([-5.0, -5.0], [15.0, -5.0], r).is_none()
+}

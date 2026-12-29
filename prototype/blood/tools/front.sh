@@ -159,12 +159,9 @@ part_dock() {
   settle
   rests "with the dock up"
 
-  # away, then there and back
   click 300 500
   keys "" "a press on the ground"
-  drag 300 500 700 500
-  settle
-  local away x y
+  local x y
   # the tray follows the look
   press n
   settle
@@ -172,15 +169,6 @@ part_dock() {
   grim "$out/tray.png"
   [ "$(magick "$out/tray.png" -crop "1x1+$x+$((y + 27))" -format '%[fx:mean<0.4]' info:)" = 1 ] || fail "the tray stayed in day at night"
   press n
-  settle
-  away=$(view)
-  tap_key "Alpha Shell"
-  keys slab.1 "a press goes to it"
-  settle
-  [ "$(view)" != "$away" ] || fail "the view did not fly to it"
-  tap_key "Alpha Shell"
-  # shellcheck disable=SC2016 # eval reads them each time it tries
-  holds "a second press goes back" eval '[ "$(view)" = "$away" ]'
   settle
 
   # keep, undo; the row by hand
@@ -216,9 +204,56 @@ part_dock() {
   point "to 960 400"
   dock "and away" "shown false t 0.0 "
 
-  run
+  # after a restart, as a model of the plane: a block an object, a kept app that is shut a flat key
+  run --change menu.form=0 --change dock.form=2
   dock "after a restart" "shown true t 1.0 "
-  [[ "$(last dock)" == *"[Console:1* "*"[Alpha Shell:0* "* ]] || fail "not remembered: $(last dock)"
+  [[ "$(last dock)" == *" ground "*"[Console:1* "*"[Alpha Shell:0* "* ]] || fail "not remembered, or no model: $(last dock)"
+  settle
+  rests "with the model up"
+
+  # away, a press on a block goes there and a second one back
+  click 300 500
+  drag 300 500 700 500
+  settle
+  local away x y
+  away=$(view)
+  tap_key Console
+  # shellcheck disable=SC2016 # eval reads them each time it tries
+  holds "a block: the view flies to it" eval '[ "$(view)" != "$away" ]'
+  settle
+  tap_key Console
+  # shellcheck disable=SC2016
+  holds "pressed again: back" eval '[ "$(view)" = "$away" ]'
+  settle
+  at_key Console
+  right "$x" "$y"
+  await "a block's menu is its object's" menu "open true kind dock"
+  press -k Escape
+
+  # a block dragged takes its object along, one step of undo
+  at_key Console
+  # shellcheck disable=SC2034 # read by eval
+  local bx=$x
+  drag "$x" "$y" $((x - 30)) "$y"
+  # shellcheck disable=SC2016
+  holds "the object went with its block" eval 'at_key Console; [ $((bx - x)) -ge 25 ]'
+  press -M ctrl z -m ctrl
+  # shellcheck disable=SC2016
+  holds "undone" eval 'at_key Console; [ $((x - bx)) -ge -3 ] && [ $((bx - x)) -ge -3 ]'
+
+  # the bare ground moves the view, the wheel over it zooms
+  local gx gy gh
+  IFS=, read -r gx gy _ gh <<<"$(last dock | sed 's/.* ground \([0-9,]*\) .*/\1/')"
+  away=$(view)
+  drag $((gx + 8)) $((gy + gh - 8)) $((gx + 48)) $((gy + gh - 8))
+  # shellcheck disable=SC2016
+  holds "the ground moves the view" eval '[ "$(view)" != "$away" ]'
+  settle
+  # shellcheck disable=SC2034 # read by eval
+  away=$(view)
+  point "wheel -1"
+  # shellcheck disable=SC2016
+  holds "the wheel zooms" eval '[ "${away##*zoom=}" != "$(view | sed "s/.*zoom=//")" ]'
   alive
 }
 

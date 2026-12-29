@@ -577,8 +577,8 @@ All held in the program; figures from one run on this machine, other work beside
   time, three runs of about 370 frames each: 120, 128, 129 µs before, 121, 131, 131 µs after. Processor time
   within the noise.
 - Proven by `tools/icons.sh`; validation silent over it, `bar.sh` and `search.sh`.
-- **Left:** not seen on a real screen. The sheet has no smaller levels: far zoomed out (under a half) an icon may
-  shimmer. The icon is looked up once at 32 px, so a theme's hand-drawn 16 px one is not used.
+- **Left:** not seen on a real screen. (Sizes: "Icons by the size seen", below; no 16 px step, so a theme's
+  hand-drawn 16 px one is not used.)
 
 ## Undo (2026-12-28, `prototype/blood-undo`; rules in issue 23)
 
@@ -998,7 +998,7 @@ shifted, as a thing of that height is. A test holds drawn, picked and lit to one
 ## The dock as a row (2026-12-28)
 
 Form 2 of issue 28 is the row; the model of the plane (form 1) and drawing back (form 3) come next on the same data
-(`desk.dock`) and actions (`dock.*`), so `dock.form` has only Off and Row.
+(`desk.dock`) and actions (`dock.*`). The model was added on 2026-12-29 (below).
 
 - A kept app lies flat and an open one stands: the material says what dots would, and costs no extra mark.
 - The one in use is the object with the keys. An object that takes none (a cube, the console) counts as in use
@@ -1039,8 +1039,7 @@ Form 2 of issue 28 is the row; the model of the plane (form 1) and drawing back 
   only while it is seen near (once at full size if it never has been).
 - Cost (6 windows, hidden session, one run): solids are rebuilt each frame of a zoom or lean, 0.28 ms of the
   processor (1.0 at most), the whole frame 1.4 ms.
-- Left: icons larger than 32 px for the far view (with the dock, one way for bar, far view and dock); easing of
-  key heights; at the middle of the stretch both looks are half there, if the view rests at 0.4.
+- Left: easing of key heights; at the middle of the stretch both looks are half there, if the view rests at 0.4.
 
 ## Settings kept over a restart (2026-12-28, `prototype/blood-keep`)
 
@@ -1068,3 +1067,55 @@ Form 2 of issue 28 is the row; the model of the plane (form 1) and drawing back 
 - The dock's page was not redrawn on a change of look or night (`Page.follow`); mended with this.
 - Blood's lint does not take a `@c_fn` callback for a root: what only an app's request reaches looks unreached to
   it (`unwired_export` on a tested method), so the tokens' once-only rule is checked by `../host/tools/check.sh`.
+
+## Icons by the size seen (2026-12-29, `prototype/blood-model`)
+
+- **One way for bar, far view, dock and search.** An icon is a name (the entry's `Icon` value) and a size: 32, 64
+  or 128 px, the first that is not clearly under the pixels it is seen at. The loader's thread finds the file
+  (`launch` `Icons.at_least`: a PNG at least that large or an SVG before a smaller PNG, also from a theme
+  inherited from) and draws it; until it is there the nearest size loaded stands in, else the letter. No folder is
+  read on the program's own thread any more, and a theme's generic program picture is gone: the letter or the
+  drawn sign stands, in every place.
+- **Card:** one sheet, 1024 x 1578, 6.2 MiB (before: 5), with a band per size: 360, 60 and 35 icons, and the
+  lying pointer's picture under them. A full band gives up what was asked for longest ago, never what the last
+  two pictures asked for. All 151 apps here at 32 px: 127 icons, 45 ms on the loader.
+- **The front layer's icons are filtered** when not drawn at their own size (`front.wgsl` `fs_icon`, four taps),
+  so a quad of any size can show any step.
+- **Far view:** the icon is up to 96 px (half the object's height, 0.6 of its width), no longer 32.
+- **Drawn signs** (`sign.blood`): strokes in a box of 32, a value of the object's card, for what brings no
+  picture: the console's three faders and the cube. Drawn in the ink of the day or night, on the dock's key, the
+  search's row and the far view.
+
+## The dock as a model of the plane (2026-12-29, `prototype/blood-model`)
+
+Form 1 of issue 28, beside the row, on the same items and actions (`Target`: a key of an app, or a block of one
+object; `Item.only` narrows an app to it, so `dock.press` and `dock.menu` take an object's name). Row stays the
+default until both have been tried.
+
+- **Where:** the row's place, bottom middle: one habit, one hide rule, and the screen's edge stops the pointer.
+  Ground up to 360 x 190 (30 % x 24 % of the screen), tray 392 x 222 with its 16 px rim (10 px let the recess's lip
+  draw a second outline).
+- **Scale:** all objects with air, at least a screen's worth (one window is not blown up to the whole tray).
+  Strays: while the median short side would be under 20 px, the farthest from the median centre is left out of the
+  fit; the rest are then as large and as centred as without it. Hysteresis: kept while all the best view shows is
+  inside and the best is under 1 / 0.75 larger. It holds still while a hand is on it and glides 0.25 s after.
+- **Targets:** under 24 px a block takes a press around it, the nearest wins, then the smaller, then the higher.
+- **Height** is hinted: 3 + sqrt(z + body) px, 4 to 16.
+- **Cost:** redrawn only when a block, the frame or a state changed (the window check's rest step runs with it up).
+  A block is 19 KB of vertices; the dock's page has 2 MiB each of vertices and indices (before 1) and draws at
+  most 96 blocks; its buffer is about 2.5 MiB larger. A block whose middle is under a higher one shows no icon
+  (icons are laid over the solids).
+- **Night:** a block is told from the ground by its shade and icon more than by its colour.
+
+**Against the row,** by Fitts (ID = log2(D / W + 1), from nine places over a 1920 x 1080 screen, to every window;
+model W the block's short side, at least 24; a row key 44; a second window of an app needs a 28 px menu row):
+
+| windows + console | model: blocks, mean ID | row: mean ID, windows needing two presses |
+|---|---|---|
+| 5 + 1 | 24-41 px, 4.37 bits, one press | 4.90 bits, 2 of 6 |
+| 15 + 1 | 24-32 px, 4.56 bits, one press | 6.22 bits, 12 of 16 |
+
+At about 0.1 s a bit that is 0.05 s at five and 0.17 s at fifteen, and the row's menu must also be read (terminals
+often share a title), which Fitts does not count. For the row: its keys stay put (the model's blocks move as their
+objects do, and it rescales), a kept app starts from a stable place, and it takes 64 px of height against 222.
+Recommendation: **keep Row the default**; Model is the better one for a plane with many windows of few apps.

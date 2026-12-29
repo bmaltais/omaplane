@@ -1,0 +1,300 @@
+/// The dock's other form, a model of the plane, on plain data: which part of the plane it shows, where the
+/// blocks lie on it, what a press takes, where a point of it is on the plane, and where the tray lies.
+/// dock_row.blood reads the plane and acts; dock_model_draw.blood draws. No kind of object is known here.
+namespace desk.dock
+
+/// An object as the model sees it: its ground on the plane and how high its top is over it.
+@derive(Copy)
+pub struct Thing { id: u32, at: desk.geom.Rect, high: f32 }
+
+/// What of the plane the model shows: the point at the middle of its ground, and model px to one unit.
+@derive(Copy, std.Eq)
+pub struct Shows { mid: [f32; 2], scale: f32 }
+
+/// A block of the model, window px. `high`: how far it stands off the tray. `out`: its object is beyond what is
+/// shown, and it lies at the rim in that direction.
+@derive(Copy)
+pub struct Block { id: u32, r: desk.geom.Rect, high: f32, out: bool }
+
+/// The most the ground of the model is, px, and the share of the window it may take.
+const GROUND: [f32; 2] = [360.0, 190.0]
+const SHARE: [f32; 2] = [0.3, 0.24]
+/// Air round what is there, as a share of its size.
+const AIR: f32 = 0.08
+/// The middle one of the objects is never drawn shorter than this across its short side: what does not fit
+/// then lies at the rim.
+const LEAST_SEEN: f32 = 20.0
+/// A block is drawn at least this wide and high, and takes a press at least this far (the least target).
+const LEAST_DRAWN: [f32; 2] = [10.0, 8.0]
+pub const TARGET: f32 = 24.0
+/// A block at the rim.
+const OUT: [f32; 2] = [18.0, 14.0]
+/// The model keeps its scale until the best one is this much larger.
+const KEEP: f32 = 0.75
+
+/// Where the model's tray, its ground and the flat keys of the kept apps beside it lie, window px; `more`: the
+/// last key stands for those that have no room.
+pub struct Tray { panel: desk.geom.Rect, ground: desk.geom.Rect, keys: Vec<desk.geom.Rect>, seam: Option<desk.geom.Rect>, more: bool }
+
+/// The panel's rim round the ground: room for the recess's lip inside its edge.
+const RIM: f32 = 16.0
+
+/// The most kept apps beside the model.
+const MOST_KEYS: u64 = 4
+
+pub fn tray(w: f32, h: f32, kept: u64) -> Tray {
+    let gw = std.f32.floor(std.f32.max(std.f32.min(GROUND[0], w * SHARE[0]), 160.0))
+    let gh = std.f32.floor(std.f32.max(std.f32.min(GROUND[1], h * SHARE[1]), 90.0))
+    let shown = std.num.min(kept, MOST_KEYS)
+    let side = KEY
+    let row = if shown == 0 { 0.0 } else { shown.to_f32() * (side + GAP) - GAP + RIM + SEAM }
+    let wide = gw + row + 2.0 * RIM
+    let tall = gh + 2.0 * RIM
+    let panel = desk.geom.rect(std.f32.floor((w - wide) * 0.5), h - MARGIN - tall, wide, tall)
+    let ground = desk.geom.rect(panel.x + RIM, panel.y + RIM, gw, gh)
+    let keys: Vec<desk.geom.Rect> = []
+    let x = ground.x + gw + RIM + SEAM
+    for _ in 0..shown {
+        keys.push(desk.geom.rect(x, ground.y + gh - side, side, side))
+        x += side + GAP
+    }
+    let seam: Option<desk.geom.Rect> = if shown == 0 { .None } else { .Some(desk.geom.rect(ground.x + gw + RIM - 1.0, ground.y + gh - side + 4.0, 2.0, side - 8.0)) }
+    Tray { panel, ground, keys, seam, more: shown < kept }
+}
+
+/// The middle value of `v`, which it sorts.
+fn median(mut v: Vec<f32>) -> f32 {
+    if v.is_empty() { return 0.0 }
+    for i in 1..v.len() {
+        let at = i
+        while at > 0 && v[at - 1] > v[at] {
+            let x = v[at]
+            v[at] = v[at - 1]
+            v[at - 1] = x
+            at -= 1
+        }
+    }
+    v[v.len() / 2]
+}
+
+/// The least rectangle round all of them.
+fn round_all(things: [Thing]) -> desk.geom.Rect {
+    if things.is_empty() { return desk.geom.rect(0.0, 0.0, 0.0, 0.0) }
+    let x = things[0].at.x
+    let y = things[0].at.y
+    let r = x + things[0].at.w
+    let b = y + things[0].at.h
+    for t in things {
+        x = std.f32.min(x, t.at.x)
+        y = std.f32.min(y, t.at.y)
+        r = std.f32.max(r, t.at.x + t.at.w)
+        b = std.f32.max(b, t.at.y + t.at.h)
+    }
+    desk.geom.rect(x, y, r - x, b - y)
+}
+
+/// All of `things` with some air, and never less than a window's worth of the plane (`screen`) with its own,
+/// so that one object is not blown up to the whole tray and the view's frame has a place inside the ground.
+fn holding(things: [Thing], screen: [f32; 2], ground: desk.geom.Rect) -> Shows {
+    let all = round_all(things)
+    let wide = std.f32.max(all.w, screen[0]) * (1.0 + 2.0 * AIR)
+    let tall = std.f32.max(all.h, screen[1]) * (1.0 + 2.0 * AIR)
+    Shows { mid: [all.cx(), all.cy()], scale: std.f32.min(ground.w / wide, ground.h / tall) }
+}
+
+/// The best view of `things` for a ground of this size: all of them. Strays far off would shrink the others to
+/// dots: where the middle one would be under `LEAST_SEEN` px short, the one farthest from the middle of them is
+/// left out, then the next, until it is not; what is left out lies at the model's rim.
+pub fn fit(things: [Thing], screen: [f32; 2], ground: desk.geom.Rect) -> Shows {
+    let short: Vec<f32> = []
+    let xs: Vec<f32> = []
+    let ys: Vec<f32> = []
+    for t in things {
+        short.push(std.f32.min(t.at.w, t.at.h))
+        xs.push(t.at.cx())
+        ys.push(t.at.cy())
+    }
+    let least = if short.is_empty() { 0.0 } else { std.f32.min(LEAST_SEEN / std.f32.max(median(mut short), 1.0), ground.h / screen[1]) }
+    let mid: [f32; 2] = [median(mut xs), median(mut ys)]
+    let core: Vec<Thing> = []
+    for t in things { core.push(t) }
+    let best = holding(core, screen, ground)
+    while best.scale < least && core.len() > 1 {
+        // by the ground's shape: what is far along its short side goes first
+        let far = 0u64
+        let most = 0.0
+        for i in 0..core.len() {
+            let d = std.f32.max(std.f32.abs(core[i].at.cx() - mid[0]) / ground.w, std.f32.abs(core[i].at.cy() - mid[1]) / ground.h)
+            if d >= most {
+                far = i
+                most = d
+            }
+        }
+        let rest: Vec<Thing> = []
+        for i in 0..core.len() { if i != far { rest.push(core[i]) } }
+        core = rest
+        best = holding(core, screen, ground)
+    }
+    best
+}
+
+fn shown_in(s: Shows, ground: desk.geom.Rect, at: desk.geom.Rect) -> bool {
+    let c = into(s, ground, [at.cx(), at.cy()])
+    ground.has(c[0], c[1])
+}
+
+/// What the model shows next, having shown `was`: it keeps still while all that the best view would show is in
+/// it and the best view would not draw it much larger.
+pub fn refit(was: Option<Shows>, things: [Thing], screen: [f32; 2], ground: desk.geom.Rect) -> Shows {
+    let best = fit(things, screen, ground)
+    let .Some(old) = was else { return best }
+    if old.scale < best.scale * KEEP || old.scale > best.scale / KEEP { return best }
+    for t in things {
+        if !shown_in(best, ground, t.at) { continue }
+        let r = into_rect(old, ground, t.at)
+        if r.x < ground.x || r.y < ground.y || r.x + r.w > ground.x + ground.w || r.y + r.h > ground.y + ground.h { return best }
+    }
+    old
+}
+
+/// A point of the plane, on the model.
+pub fn into(s: Shows, ground: desk.geom.Rect, p: [f32; 2]) -> [f32; 2] {
+    [ground.cx() + (p[0] - s.mid[0]) * s.scale, ground.cy() + (p[1] - s.mid[1]) * s.scale]
+}
+
+/// A point of the model, on the plane.
+pub fn out_of(s: Shows, ground: desk.geom.Rect, q: [f32; 2]) -> [f32; 2] {
+    [s.mid[0] + (q[0] - ground.cx()) / s.scale, s.mid[1] + (q[1] - ground.cy()) / s.scale]
+}
+
+fn into_rect(s: Shows, ground: desk.geom.Rect, at: desk.geom.Rect) -> desk.geom.Rect {
+    let c = into(s, ground, [at.x, at.y])
+    desk.geom.rect(c[0], c[1], at.w * s.scale, at.h * s.scale)
+}
+
+/// How far a block stands off the tray for a top `high` units over the plane: more for higher, never much.
+fn stands(high: f32) -> f32 { std.f32.clamp(3.0 + std.f32.sqrt(std.f32.max(high, 0.0)), 4.0, 16.0) }
+
+fn overlap(a: desk.geom.Rect, b: desk.geom.Rect) -> bool { a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h }
+
+/// A block at the rim for an object beyond it, clear of those already there: along the rim from where its
+/// direction meets it.
+fn at_rim(c: [f32; 2], ground: desk.geom.Rect, taken: [Block]) -> desk.geom.Rect {
+    let inner = desk.geom.rect(ground.x + OUT[0] * 0.5, ground.y + OUT[1] * 0.5, ground.w - OUT[0], ground.h - OUT[1])
+    // where the line from the middle leaves the ground
+    let dx = c[0] - inner.cx()
+    let dy = c[1] - inner.cy()
+    let k = std.f32.min(0.5 * inner.w / std.f32.max(std.f32.abs(dx), 0.001), 0.5 * inner.h / std.f32.max(std.f32.abs(dy), 0.001))
+    let x = inner.cx() + dx * std.f32.min(k, 1.0)
+    let y = inner.cy() + dy * std.f32.min(k, 1.0)
+    let side = std.f32.abs(dx) * inner.h > std.f32.abs(dy) * inner.w
+    let step: f32 = 0.0
+    let out = desk.geom.rect(x - OUT[0] * 0.5, y - OUT[1] * 0.5, OUT[0], OUT[1])
+    for _ in 0..64 {
+        let free = true
+        for b in taken { if b.out && overlap(out, b.r) { free = false } }
+        if free { break }
+        step = if step > 0.0 { -step } else { -step + 1.0 }
+        let to = desk.geom.rect(
+            std.f32.clamp(x - OUT[0] * 0.5 + if side { 0.0 } else { step * (OUT[0] + 1.0) }, ground.x, ground.x + ground.w - OUT[0])
+            std.f32.clamp(y - OUT[1] * 0.5 + if side { step * (OUT[1] + 1.0) } else { 0.0 }, ground.y, ground.y + ground.h - OUT[1])
+            OUT[0], OUT[1])
+        out = to
+    }
+    out
+}
+
+/// The blocks, the lowest first (they are drawn in this order).
+pub fn blocks(s: Shows, ground: desk.geom.Rect, things: [Thing]) -> Vec<Block> {
+    let out: Vec<Block> = []
+    for t in things {
+        let c = into(s, ground, [t.at.cx(), t.at.cy()])
+        let high = stands(t.high)
+        let block = if !ground.has(c[0], c[1]) {
+            Block { id: t.id, r: at_rim(c, ground, out), high, out: true }
+        } else {
+            let w = std.f32.clamp(t.at.w * s.scale, LEAST_DRAWN[0], ground.w)
+            let h = std.f32.clamp(t.at.h * s.scale, LEAST_DRAWN[1], ground.h)
+            let x = std.f32.clamp(c[0] - w * 0.5, ground.x, ground.x + ground.w - w)
+            let y = std.f32.clamp(c[1] - h * 0.5, ground.y, ground.y + ground.h - h)
+            Block { id: t.id, r: desk.geom.rect(x, y, w, h), high, out: false }
+        }
+        out.push(block)
+        let at = out.len() - 1
+        while at > 0 && out[at - 1].high > block.high {
+            out[at] = out[at - 1]
+            out[at - 1] = block
+            at -= 1
+        }
+    }
+    out
+}
+
+/// What a press at `x y` takes: the block it is on, else one within `TARGET` px of it (its own rectangle grown to
+/// that), the nearest; of those it is on, the smallest, and of equals the topmost.
+pub fn hit(rects: [desk.geom.Rect], x: f32, y: f32) -> Option<u64> {
+    let best: Option<u64> = .None
+    let near: f32 = 1000000000.0
+    let small: f32 = 1000000000.0
+    for i in 0..rects.len() {
+        let r = rects[i]
+        let gx = std.f32.max(TARGET - r.w, 0.0) * 0.5
+        let gy = std.f32.max(TARGET - r.h, 0.0) * 0.5
+        if x < r.x - gx || x >= r.x + r.w + gx || y < r.y - gy || y >= r.y + r.h + gy { continue }
+        let dx = std.f32.max(std.f32.max(r.x - x, x - r.x - r.w), 0.0)
+        let dy = std.f32.max(std.f32.max(r.y - y, y - r.y - r.h), 0.0)
+        let far = std.f32.hypot(dx, dy)
+        let area = r.w * r.h
+        if far < near || (far == near && area <= small) {
+            best = .Some(i)
+            near = far
+            small = area
+        }
+    }
+    best
+}
+
+/// What is in the window, on the model: the four corners of the plane seen there, taken in order, a leaning or
+/// turned view being no rectangle.
+pub fn seen_frame(s: Shows, ground: desk.geom.Rect, w: f32, h: f32, v: desk.geom.View) -> [[f32; 2]; 4] {
+    let out: [[f32; 2]; 4] = [[0.0, 0.0], [0.0, 0.0], [0.0, 0.0], [0.0, 0.0]]
+    let corners: [[f32; 2]; 4] = [[0.0, 0.0], [w, 0.0], [w, h], [0.0, h]]
+    for i in 0..4u64 {
+        // a lean never takes a corner of the window above the horizon
+        if desk.geom.meet(desk.geom.level(), 0.0, corners[i][0], corners[i][1], w, h, v) is .Some(at) { out[i] = into(s, ground, [at.1, at.2]) }
+    }
+    out
+}
+
+/// The part of the line from `a` to `b` that is on `r`, if any (Liang and Barsky).
+pub fn clipped(a: [f32; 2], b: [f32; 2], r: desk.geom.Rect) -> Option<([f32; 2], [f32; 2])> {
+    let from: f32 = 0.0
+    let to: f32 = 1.0
+    let dx = b[0] - a[0]
+    let dy = b[1] - a[1]
+    for edge in [(-dx, a[0] - r.x), (dx, r.x + r.w - a[0]), (-dy, a[1] - r.y), (dy, r.y + r.h - a[1])] {
+        let (p, q) = edge
+        if p == 0.0 {
+            if q < 0.0 { return .None }
+            continue
+        }
+        let t = q / p
+        if p < 0.0 { from = std.f32.max(from, t) } else { to = std.f32.min(to, t) }
+    }
+    if from > to { return .None }
+    .Some(([a[0] + from * dx, a[1] + from * dy], [a[0] + to * dx, a[1] + to * dy]))
+}
+
+/// Whether `q` is inside the quad with these corners, taken in order.
+pub fn inside(corners: [[f32; 2]; 4], q: [f32; 2]) -> bool {
+    let sign: f32 = 0.0
+    for i in 0..4u64 {
+        let a = corners[i]
+        let b = corners[(i + 1) % 4]
+        let turn = (b[0] - a[0]) * (q[1] - a[1]) - (b[1] - a[1]) * (q[0] - a[0])
+        if turn == 0.0 { continue }
+        if sign != 0.0 && (turn > 0.0) != (sign > 0.0) { return false }
+        sign = turn
+    }
+    true
+}
