@@ -88,6 +88,15 @@ part_app() {
   settle
   grim "$dir/hidden.png"
   [ "$(magenta "$dir/hidden.png" "$x" "$y")" -lt 5 ] || fail "a hidden pointer is shown"
+
+  # seen twice as near, the app draws twice as fine at the same size, and a press is still where it points
+  one test-asker --do 'view.set x=1564 y=551 zoom=2'
+  logged "not asked to draw finer" "$dir/asker.log" '^scale 2'
+  settle
+  [ "$(of slab.1 3)x$(of slab.1 4)" = 480x320 ] || fail "drawn finer, its size changed: $(place slab.1)"
+  read -r x y <<<"$(seen 1 220 140)"
+  click "$x" "$y"
+  logged "a press is not where it points" "$dir/asker.log" '^press (219|220|221) (139|140|141)$'
 }
 
 part_lies() {

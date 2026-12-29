@@ -1,0 +1,106 @@
+/// The scale each window is seen at, as the drawer says (`Command.Scale`), told to all its surfaces so that they
+/// are drawn that sharp while their sizes stay: `wp_fractional_scale_v1` (the app then gives a larger buffer and
+/// says its size with a viewport), `wl_surface.preferred_buffer_scale` for the whole number above it, and for an
+/// app that knows neither the scale of the output.
+/// https://gitlab.freedesktop.org/wayland/wayland-protocols/-/blob/main/staging/fractional-scale/fractional-scale-v1.xml
+namespace host.core
+
+/// Scale 1, in the protocol's 120ths.
+pub const SCALE_ONE: u32 = 120
+
+/// wp_fractional_scale_manager_v1's error.
+const SCALE_EXISTS: u32 = 0
+
+/// The window is now seen at `scale`: its app is told, and keeps its size. From now on a configure says that
+/// size, as one the drawer set is said: an app left to choose may change it with its scale (foot keeps a size in
+/// buffer pixels). One configure goes before, so that the app holds the size when it hears the scale, and one
+/// after, so that it works out its pixels from that size and not from the last ones (mpv's rounding drifted).
+fn Host.rescale(mut h: Host, win: u32, scale: u32) needs { host.wire.Wire } {
+    let .Some(i) = h.window(win) else { return }
+    let to = std.num.clamp(scale, SCALE_ONE, 8u32 * SCALE_ONE)
+    if h.windows[i].asked_scale == to { return }
+    h.windows[i].asked_scale = to
+    h.windows[i].kept_size = true
+    h.configure(i)
+    h.tell_scales()
+    h.configure(i)
+}
+
+/// The scale of the window a surface belongs to; 1 for one of none (a cursor).
+fn Host.scale_of(h: Host, surface: u64) -> u32 {
+    if h.window_of(h.root(surface)) is .Some(w) { h.windows[w].asked_scale } else { SCALE_ONE }
+}
+
+/// The whole number of buffer pixels a unit that covers `scale`.
+fn whole_scale(scale: u32) -> u32 { (scale + SCALE_ONE - 1) / SCALE_ONE }
+
+/// Says to every surface whose window's scale has changed, or that has joined one, what it is now.
+fn Host.tell_scales(mut h: Host) needs { host.wire.Wire } {
+    for s in 0..h.surfaces.len() {
+        let id = h.surfaces[s].id
+        let scale = h.scale_of(id)
+        if scale == h.surfaces[s].scale_told { continue }
+        h.surfaces[s].scale_told = scale
+        if h.surfaces[s].fraction != 0 { h.send(h.surfaces[s].fraction, 0u32, [.Uint(scale)]) }
+        if h.version_of(id) >= 6 { h.send(id, 2u32, [.Int(whole_scale(scale).to_i32())]) }
+    }
+    h.tell_outputs()
+}
+
+/// Whether the app hears of a surface's scale from the surface itself.
+fn Host.hears_of_surfaces(h: Host, client: u64) -> bool {
+    for o in h.objects {
+        if o.client == client && (o.kind == host.wire.FRACTION_MANAGER || o.kind == host.wire.SURFACE && o.version >= 6) { return true }
+    }
+    false
+}
+
+/// An app that hears it in neither way takes the output's scale, a whole number: that of its sharpest window. The
+/// mode grows with it, so that the screen keeps its size in units.
+fn Host.tell_outputs(mut h: Host) needs { host.wire.Wire } {
+    for i in 0..h.objects.len() {
+        let o = h.objects[i]
+        if o.kind != host.wire.OUTPUT || o.version < 2 || h.hears_of_surfaces(o.client) { continue }
+        let most = SCALE_ONE
+        for w in h.windows {
+            if h.surface_index(w.surface) is .Some(s) && h.surfaces[s].client == o.client { most = std.num.max(most, w.asked_scale) }
+        }
+        let scale = whole_scale(most)
+        let had: u32 = 1
+        for told in h.outputs { if told.0 == o.id { had = told.1 } }
+        if scale == had { continue }
+        h.outputs.retain { t => t.0 != o.id }
+        h.outputs.push((o.id, scale))
+        h.output_events(o.id, o.version, scale)
+    }
+}
+
+/// wl_output's mode, scale and done at a scale.
+fn Host.output_events(h: Host, id: u64, version: u32, scale: u32) needs { host.wire.Wire } {
+    let n = scale.to_i32()
+    h.send(id, 1u32, [.Uint(1u32), .Int(OUTPUT_W * n), .Int(OUTPUT_H * n), .Int(60000i32)])
+    if version >= 2 {
+        h.send(id, 3u32, [.Int(n)])
+        h.send(id, 2u32, [])
+    }
+}
+
+/// Requests of wp_fractional_scale_manager_v1 and of its objects (`target`: the surface).
+fn Host.scale_request(mut h: Host, kind: u32, r: host.api.Request) needs { host.wire.Wire } {
+    if r.opcode == 0 {
+        h.destroy(r.id)
+        return
+    }
+    if kind != host.wire.FRACTION_MANAGER { return }
+    let .Some(i) = h.object_index(r.id) else { return }
+    let surface = h.surface_named(h.objects[i].client, r.object(1))
+    let .Some(s) = h.surface_index(surface) else { return }
+    if h.surfaces[s].fraction != 0 {
+        h.fail_client(r.id, SCALE_EXISTS, "the surface has a fractional scale object")
+        return
+    }
+    let id = h.create(r.id, host.wire.FRACTION, r.uint(0), surface)
+    if id == 0 { return }
+    h.surfaces[s].fraction = id
+    h.send(id, 0u32, [.Uint(h.scale_of(surface))])
+}
