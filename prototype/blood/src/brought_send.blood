@@ -9,6 +9,7 @@ const SOFT_AT: u64 = 128
 const FALLS_AT: u64 = 704
 const GLYPHS_AT: u64 = 768
 const HEIGHTS_AT: u64 = 13056
+const RICH_AT: u64 = 49920
 /// The room the card has for the triangles of all models together.
 const CARD_VERTICES: u64 = 400000
 const CARD_INDICES: u64 = 1200000
@@ -16,6 +17,8 @@ const CARD_INDICES: u64 = 1200000
 const DUSK: f32 = 0.45
 /// The weight words are written in.
 const WORD_WEIGHT: u32 = 600
+/// How long a refused picture is not asked of the card again, ns.
+const PICTURES_AGAIN: u64 = 2000000000
 
 fn filled(move words: Vec<f32>, to: u64) -> Vec<f32> {
     words.reserve(to - std.num.min(words.len(), to))
@@ -139,6 +142,74 @@ fn Page.head_words(p: Page, t: Thing, k: u64) -> Vec<f32> {
     filled(move out, BALLS_AT - HEAD_AT)
 }
 
+/// A picture's bytes as a layer `w` by `h`: itself, or filtered between its texels to that size. `surface`: its
+/// surface instead of its colour; one without has a flat one that leaves the roughness to the vertex (alpha 0).
+fn layer(mut out: Vec<u8>, p: thing.kind.Picture, w: u32, h: u32, surface: bool) {
+    let n = w.to_u64() * h.to_u64()
+    if surface && p.surface.is_empty() {
+        for _ in 0..n { out.push_bytes([128u8, 128, 255, 0]) }
+        return
+    }
+    let from = if surface { p.surface.view_of() } else { p.colour.view_of() }
+    if p.width == w && p.height == h {
+        out.push_bytes(from)
+        return
+    }
+    let pw = p.width.to_u64()
+    let ph = p.height.to_u64()
+    let kx = p.width.to_f32() / w.to_f32()
+    let ky = p.height.to_f32() / h.to_f32()
+    for y in 0..h.to_u64() {
+        let v = std.f32.max((y.to_f32() + 0.5) * ky - 0.5, 0.0)
+        let y0 = std.num.min(v.to_u64(), ph - 1)
+        let y1 = std.num.min(y0 + 1, ph - 1)
+        let fy = v - y0.to_f32()
+        for x in 0..w.to_u64() {
+            let u = std.f32.max((x.to_f32() + 0.5) * kx - 0.5, 0.0)
+            let x0 = std.num.min(u.to_u64(), pw - 1)
+            let x1 = std.num.min(x0 + 1, pw - 1)
+            let fx = u - x0.to_f32()
+            for c in 0..4u64 {
+                let a = from[4 * (y0 * pw + x0) + c].to_f32()
+                let b = from[4 * (y0 * pw + x1) + c].to_f32()
+                let d = from[4 * (y1 * pw + x0) + c].to_f32()
+                let e = from[4 * (y1 * pw + x1) + c].to_f32()
+                out.push(std.f32.round(std.f32.clamp((a + (b - a) * fx) * (1.0 - fy) + (d + (e - d) * fx) * fy, 0.0, 255.0)).to_u64().to_u8())
+            }
+        }
+    }
+}
+
+/// The pictures as the card takes them: all as large as the largest, one after the other; their surfaces the same
+/// way, none when none has one.
+struct Stack { w: u32 = 1, h: u32 = 1, colour: Vec<u8> = [], lies: Vec<u8> = [] }
+
+fn stacked(pictures: [thing.kind.Picture]) -> Stack {
+    let w: u32 = 1
+    let h: u32 = 1
+    let any = false
+    for p in pictures {
+        w = std.num.max(w, p.width)
+        h = std.num.max(h, p.height)
+        if !p.surface.is_empty() { any = true }
+    }
+    let colour: Vec<u8> = []
+    let lies: Vec<u8> = []
+    if pictures.is_empty() { return Stack {} }
+    colour.reserve(pictures.len() * 4 * w.to_u64() * h.to_u64())
+    for p in pictures { layer(mut colour, p, w, h, false) }
+    if any {
+        lies.reserve(colour.len())
+        for p in pictures { layer(mut lies, p, w, h, true) }
+    }
+    Stack { w, h, colour, lies }
+}
+
+/// What rich.wgsl is told of thing `k` beside its head (`Rich`).
+fn Page.rich_words(p: Page, k: u64) -> Vec<f32> {
+    [p.plane.own[k].held.to_f32(), if p.plane.own[k].lies { 1.0 } else { 0.0 }, 0.0, 0.0].to_vec()
+}
+
 /// The triangles of all models, one after the other, when the set of them has changed.
 fn Page.mesh_send(mut p: Page, g: u64) -> bool needs { desk.ffi.Things } {
     let want: Vec<(u32, u32)> = []
@@ -146,6 +217,9 @@ fn Page.mesh_send(mut p: Page, g: u64) -> bool needs { desk.ffi.Things } {
     if want == p.meshed { return false }
     let verts: Vec<f32> = []
     let index: Vec<u32> = []
+    let skin: Vec<f32> = []
+    let skinned = false
+    for o in p.plane.own { if !o.model.skin.is_empty() { skinned = true } }
     for i in 0..p.plane.own.len() {
         let mesh: [u32; 3] = [0, 0, 0]
         let n = p.plane.own[i].model.vertices.len() / thing.kind.VERTEX
@@ -156,10 +230,14 @@ fn Page.mesh_send(mut p: Page, g: u64) -> bool needs { desk.ffi.Things } {
             mesh = [index.len().to_u32(), m.to_u32(), first.to_u32()]
             for v in p.plane.own[i].model.vertices { verts.push(v) }
             for v in p.plane.own[i].model.indices { index.push(v) }
+            if skinned {
+                for v in p.plane.own[i].model.skin { skin.push(v) }
+                skin = filled(move skin, (first + n) * thing.kind.SKIN)
+            }
         }
         p.plane.own[i].mesh = mesh
     }
-    if desk.ffi.Things.model_mesh(g, verts, index) { p.meshed = want }
+    if desk.ffi.Things.model_mesh(g, verts, index, skin) { p.meshed = want }
     true
 }
 
@@ -167,6 +245,14 @@ fn Page.mesh_send(mut p: Page, g: u64) -> bool needs { desk.ffi.Things } {
 fn Page.own_send(mut p: Page, g: u64) -> bool needs { desk.ffi.Things, desk.ffi.Gpu, desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, std.Unsafe } {
     let changed = p.mesh_send(g)
     let lettered = false
+    // a thing that is gone takes its pictures with it
+    let still: Vec<u32> = []
+    for slot in p.dressed {
+        let used = false
+        for o in p.plane.own { if o.slot == slot { used = true } }
+        if used || !desk.ffi.Things.pictures(g, slot, 1, 1, [], []) { still.push(slot) }
+    }
+    p.dressed = move still
     for i in 0..p.plane.things.len() {
         let t = p.plane.things[i]
         let .Some(k) = p.plane.own_of(t.id) else { continue }
@@ -185,8 +271,34 @@ fn Page.own_send(mut p: Page, g: u64) -> bool needs { desk.ffi.Things, desk.ffi.
                 ok = desk.ffi.Things.block(g, slot, GLYPHS_AT, words) && ok
                 lettered = true
             }
-            if ok { p.plane.own[k].sent = have }
-            changed = true
+            // the pictures are apart: with no room for them the rest is shown, and they are asked again later
+            let worn = sent.pictures
+            if have.pictures != worn && std.perf.now_ns() >= p.plane.own[k].refused {
+                let stack = stacked(p.plane.own[k].pictures)
+                if desk.ffi.Things.pictures(g, slot, stack.w, stack.h, stack.colour, stack.lies) {
+                    worn = have.pictures
+                    p.plane.own[k].held = p.plane.own[k].pictures.len().to_u32()
+                    p.plane.own[k].lies = !stack.lies.is_empty()
+                    if p.plane.own[k].held > 0 && !p.dressed.contains(slot) { p.dressed.push(slot) }
+                    changed = true
+                } else {
+                    p.plane.own[k].held = 0
+                    // as the card asks again (`refuse`): the pictures are not put together for every frame
+                    p.plane.own[k].refused = std.perf.now_ns() + PICTURES_AGAIN
+                }
+            }
+            if ok {
+                p.plane.own[k].sent = have
+                p.plane.own[k].sent.pictures = worn
+            }
+            if have.model != sent.model || have.soft != sent.soft || have.drops != sent.drops || have.lamps != sent.lamps || have.spots != sent.spots || have.words != sent.words { changed = true }
+        }
+        if p.plane.own[k].rich() {
+            let rich = p.rich_words(k)
+            if rich != p.plane.own[k].rich_head && desk.ffi.Things.block(g, slot, RICH_AT, rich) {
+                p.plane.own[k].rich_head = rich
+                changed = true
+            }
         }
         let head = p.head_words(t, k)
         if head != p.plane.own[k].head && desk.ffi.Things.block(g, slot, HEAD_AT, head) {

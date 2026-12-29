@@ -7,6 +7,9 @@ struct Ball { at: vec4f, colour: vec4f }        // at.w: its radius; colour.w: t
 struct Puff { at: vec4f, radii: vec4f, colour: vec4f } // at.w: density
 struct Fall { lo: vec4f, hi: vec4f, way: vec4f, colour: vec4f } // w: how many, the streak's length, the width
 struct Glyph { at: vec4f, right: vec4f, up: vec4f, box: vec4f, band: vec4f, colour: vec4f } // at.w: bands; right.w: where they start
+// what a model may have beside a plain one (rich.wgsl; brought_send.blood packs it). pics: how many pictures the
+// card holds, and whether with their surfaces
+struct Rich { pics: vec4f, spare: array<vec4f, 15> }
 // brought_send.blood packs it. r0 r1 r2: the rows that take a world way into the thing's own. mid: its middle,
 // half its size. light: the desk's daylight on it, its clock, how many soft bodies. key: the brighter of that
 // daylight and its strongest lamp, a place (w 1) or a way of the world (w 0); key_colour.w: how many balls.
@@ -23,6 +26,7 @@ struct Slot {
     falls: array<Fall, 4>,
     glyphs: array<Glyph, 512>,
     height: array<f32, 36864>,
+    rich: Rich,
 }
 // never loaded as a whole: a block is 200 kB
 @group(1) @binding(0) var<storage, read> slots: array<Slot, 8>;
@@ -144,27 +148,34 @@ fn past_others(q: vec3f, l: vec3f, mine: u32) -> f32 {
     }
     return seen;
 }
-@fragment fn fs_model(f: Mv) -> @location(0) vec4f {
-    let s = slot_of(f.id);
-    let mine = (64u + body_of(f.id)) << GROUP;
-    let half = slots[s].mid.w;
-    // seen from both sides: the normal is taken to the face that is seen
-    var face = cross(dpdx(f.own), dpdy(f.own));
-    if dot(face, slots[s].eye.xyz - f.own) < 0.0 { face = -face; }
-    var own_n = normalize(f.normal);
+// a point of a model as it is lit: where it is, the way its face points (own, towards the side that is seen),
+// its colour, how rough and glowing, what its soft bodies leave of the lights, and whose it is
+struct Point { s: u32, mine: u32, world: vec3f, own: vec3f, own_n: vec3f, albedo: vec3f, rough: f32, glow: f32, shade: vec2f }
+// seen from both sides: the normal is taken to the face that is seen
+fn seen_normal(s: u32, own: vec3f, normal: vec3f) -> vec3f {
+    var face = cross(dpdx(own), dpdy(own));
+    if dot(face, slots[s].eye.xyz - own) < 0.0 { face = -face; }
+    var own_n = normalize(normal);
     if dot(own_n, face) < 0.0 { own_n = -own_n; }
-    let n = turned_out(s, own_n);
-    let q = f.world;
-    let off = f.own + own_n * 1.5 * cell_size(s);
-    let albedo = f.colour;
+    return own_n;
+}
+// its colour in the desk's daylight and by every lamp
+fn desk_lit(p: Point) -> vec3f {
+    let s = p.s;
+    let mine = p.mine;
+    let half = slots[s].mid.w;
+    let n = turned_out(s, p.own_n);
+    let q = p.world;
+    let off = p.own + p.own_n * 1.5 * cell_size(s);
+    let albedo = p.albedo;
     let day = slots[s].light.x;
     let v = normalize(to_world(s, slots[s].eye.xyz) - q);
-    let rough = f.stuff.x;
+    let rough = p.rough;
     let a = max(rough * rough, 0.04);
     // the desk's daylight, past the model's own ground, its soft bodies and the other objects
     var open = OPEN;
     if day > 0.0 {
-        open.sun = sun_through(q, mine) * over_ground(s, off, turned_in(s, normalize(vec3f(sun.head.zw, 1.0))), 100.0) * f.shade.x;
+        open.sun = sun_through(q, mine) * over_ground(s, off, turned_in(s, normalize(vec3f(sun.head.zw, 1.0))), 100.0) * p.shade.x;
         open.sky = sky_seen(q, mine);
     }
     var c = albedo * light(n, open) / light(vec3f(0.0, 0.0, 1.0), OPEN) * day;
@@ -193,7 +204,7 @@ fn past_others(q: vec3f, l: vec3f, mine: u32) -> f32 {
         let x = d / at.w;
         let left = 1.0 - x * x;
         var k = colour.w * left * left / (1.0 + 5.0 * x * x);
-        k *= over_ground(s, off, turned_in(s, dir), d / half - 0.05) * f.shade.y;
+        k *= over_ground(s, off, turned_in(s, dir), d / half - 0.05) * p.shade.y;
         // a lamp of the model's own is not behind anything of the desk's
         if i < desks { k *= past_others(q, at.xyz, mine); }
         shone += colour.rgb * k * facing;
@@ -204,8 +215,14 @@ fn past_others(q: vec3f, l: vec3f, mine: u32) -> f32 {
     let adds = mix(1.9, 0.7, saturate(day));
     c = c * (1.0 - 0.25 * min(much, 1.0) * saturate(day)) + (albedo + 0.015) * shone * adds + glint * (1.0 - rough) * 0.3;
     // what glows shows its own colour, and what glows hard goes towards white
-    let glow = f.stuff.y;
-    c = mix(c, albedo * max(glow, 1.0), saturate(glow)) + vec3f(max(glow - 1.0, 0.0) * 0.12);
+    let glow = p.glow;
+    return mix(c, albedo * max(glow, 1.0), saturate(glow)) + vec3f(max(glow - 1.0, 0.0) * 0.12);
+}
+@fragment fn fs_model(f: Mv) -> @location(0) vec4f {
+    let s = slot_of(f.id);
+    let mine = (64u + body_of(f.id)) << GROUP;
+    let own_n = seen_normal(s, f.own, f.normal);
+    let c = desk_lit(Point(s, mine, f.world, f.own, own_n, f.colour, f.stuff.x, f.stuff.y, f.shade));
     return vec4f(srgb(saturate(c)) + dither(f.clip.xy), 1.0);
 }
 // into its own tile of the sun's picture, as the mesh is (cast.wgsl)

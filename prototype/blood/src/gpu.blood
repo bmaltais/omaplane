@@ -257,6 +257,8 @@ const BASE: u64 = std.u64.MAX - 2
 const LAMPS: u64 = std.u64.MAX - 3
 const PICTURE: u64 = std.u64.MAX - 4
 const MODELS: u64 = std.u64.MAX - 5
+/// Less the thing's place: the pictures of its model.
+const DRESSES: u64 = std.u64.MAX - 6
 /// The same refusal is not said again for this long, ns.
 const SAID_NS: u64 = 60000000000
 
@@ -353,6 +355,8 @@ struct Card {
     draws: Vec<u32> = []
     over: Picture = Picture { image: 0, memory: 0, view: 0 }
     over_size: [u32; 2] = [0, 0]
+    /// Whether pictures can be filtered along a slant.
+    aniso: bool = false
     /// The icons on the slabs' bars (gpu_badges.blood).
     badges: Badges = Badges {}
     /// The sun's picture (sun.blood), a view of its first level to draw into, the pipeline that draws the mesh
@@ -563,8 +567,16 @@ priv fn open_card(display: u64, wl_surface: u64, w: u32, h: u32) -> u64 needs { 
     let extensions = device_extensions(pad, physical, windowed)
     // VkPhysicalDeviceFeatures, 55 flags: the first is robustBufferAccess, a guard against a bad index
     let features = space(pad, 220)
+    // and samplerAnisotropy, the twentieth, where the card has it
+    let offered = space(pad, 220)
+    Vk.physical_features(physical, offered)
+    let aniso = read_u32(offered + 76) != 0
     let robust: std.ffi.MutPtr<u32> = std.ffi.MutPtr.from_raw(features)
     robust.write(1)
+    if aniso {
+        let slant: std.ffi.MutPtr<u32> = std.ffi.MutPtr.from_raw(features + 76)
+        slant.write(1)
+    }
     let device_info = keep(pad, DeviceCreateInfo {
         sType: 3, pNext: dynamic, flags: 0, queueCreateInfoCount: 1, pQueueCreateInfos: queue_info
         enabledLayerCount: 0, ppEnabledLayerNames: 0
@@ -577,7 +589,7 @@ priv fn open_card(display: u64, wl_surface: u64, w: u32, h: u32) -> u64 needs { 
 
     let none = Picture { image: 0, memory: 0, view: 0 }
     let c = Card {
-        pad, instance, physical, device, queue, buffer: 0, memory: 0, mapped: 0, at: [], cap: [], atlas: []
+        aniso, pad, instance, physical, device, queue, buffer: 0, memory: 0, mapped: 0, at: [], cap: [], atlas: []
         sampler: 0, set_layout: 0, descriptors: 0, set: 0, layout: 0, solid: 0, ink: 0, commands: 0, cb: 0, fence: 0
         queries: 0, period, format: RGBA8, display, wl_surface, surface, swapchain: 0, images: [], views: [], acquired: 0, finished: []
         stale: false, lost: false, w, h, msaa: none, still: none, depth: none, off: none
@@ -738,9 +750,16 @@ fn Card.region(mut c: Card, which: u64, offset: u64, n: u64, solid: bool) -> u64
 
 /// An image with one layer, its memory and a view of all of it; none when there is no room.
 fn Card.picture(c: Card, format: u32, w: u32, h: u32, levels: u32, samples: u32, usage: u32, aspect: u32) -> Option<Picture> needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
+    c.image(format, [w, h], levels, 0, samples, usage, aspect)
+}
+
+/// The same of `layers` layers, seen as a stack of them; 0: one plain picture.
+fn Card.image(c: Card, format: u32, size: [u32; 2], levels: u32, layers: u32, samples: u32, usage: u32, aspect: u32) -> Option<Picture> needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
+    let w = size[0]
+    let h = size[1]
     reset(c.pad)
     let info = keep(c.pad, ImageCreateInfo {
-        sType: 14, pNext: 0, flags: 0, imageType: 1, format, extent: [w, h, 1], mipLevels: levels, arrayLayers: 1
+        sType: 14, pNext: 0, flags: 0, imageType: 1, format, extent: [w, h, 1], mipLevels: levels, arrayLayers: std.num.max(layers, 1u32)
         samples, tiling: 0, usage, sharingMode: 0, queueFamilyIndexCount: 0, pQueueFamilyIndices: 0, initialLayout: UNDEFINED
     })
     let image: u64 = 0
@@ -752,7 +771,7 @@ fn Card.picture(c: Card, format: u32, w: u32, h: u32, levels: u32, samples: u32,
     let got = c.allocate(needed.size, needed.memoryTypeBits, 1)
     let view: u64 = 0
     if c.made(got.1, "memory for an image") && c.made(Vk.bind_image_memory(c.device, image, got.0, 0), "vkBindImageMemory") {
-        view = c.view(image, format, levels, aspect)
+        view = c.view_of(image, format, levels, layers, aspect)
     }
     if view == 0 {
         c.drop_picture(Picture { image, memory: got.0, view })
@@ -763,9 +782,14 @@ fn Card.picture(c: Card, format: u32, w: u32, h: u32, levels: u32, samples: u32,
 
 /// 0 when there is no memory for it.
 fn Card.view(c: Card, image: u64, format: u32, levels: u32, aspect: u32) -> u64 needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
+    c.view_of(image, format, levels, 0, aspect)
+}
+
+/// `layers` 0: a plain picture; else a stack of that many (view type 2D array, 5).
+fn Card.view_of(c: Card, image: u64, format: u32, levels: u32, layers: u32, aspect: u32) -> u64 needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
     let info = keep(c.pad, ImageViewCreateInfo {
-        sType: 15, pNext: 0, flags: 0, image, viewType: 1, format, components: [0, 0, 0, 0]
-        subresourceRange: SubresourceRange { aspectMask: aspect, baseMipLevel: 0, levelCount: levels, baseArrayLayer: 0, layerCount: 1 }
+        sType: 15, pNext: 0, flags: 0, image, viewType: if layers == 0 { 1 } else { 5 }, format, components: [0, 0, 0, 0]
+        subresourceRange: SubresourceRange { aspectMask: aspect, baseMipLevel: 0, levelCount: levels, baseArrayLayer: 0, layerCount: std.num.max(layers, 1u32) }
     })
     let out: u64 = 0
     if !c.made(Vk.create_view(c.device, info, 0, mut out), "vkCreateImageView") { return 0 }
@@ -903,7 +927,16 @@ fn Card.shader(c: Card, code: [u32]) -> u64 needs { Vk, Mem, std.sys.Stdio, std.
 /// factor for the new colour, 0 for no blending) and what the depth does. `most`: the format of a target of one
 /// sample and no depth that keeps the greatest of each channel (the sun's picture), 0 for the window's.
 @derive(Copy)
-struct Shape { module: u64, vs: u64, fs: u64, layout: u64, n: u32, attributes: [VertexAttribute; 3], blend: u32, write_depth: bool, compare: u32, cover: bool, most: u32 = 0, stride: u32 = 32, more: Option<VertexAttribute> = .None }
+struct Shape {
+    module: u64, vs: u64, fs: u64, layout: u64, n: u32, attributes: [VertexAttribute; 3], blend: u32, write_depth: bool, compare: u32, cover: bool, most: u32 = 0, stride: u32 = 32, more: Option<VertexAttribute> = .None
+    /// Attributes past the fourth; the bytes a step of vertex buffers 1 and 2 (0: none), and which of them steps
+    /// once an instance (0: none).
+    rest: [VertexAttribute; 5] = [VertexAttribute { location: 0, binding: 0, format: 0, offset: 0 }; 5]
+    streams: [u32; 2] = [0, 0]
+    instanced: u32 = 0
+    /// Draws depth alone, of one sample, into a picture of this format (0: not).
+    depth_only: u32 = 0
+}
 
 /// A vertex of the solid layer: position and normal (R32G32B32_SFLOAT), object and tag (R32G32_UINT).
 fn solid_attributes() -> [VertexAttribute; 3] {
@@ -948,11 +981,17 @@ fn Card.pipeline(c: Card, how: Shape) -> u64 needs { Vk, Mem, std.sys.Stdio, std
         ShaderStageCreateInfo { sType: 18, pNext: 0, flags: 0, stage: 1, module: how.module, pName: how.vs, pSpecializationInfo: 0 }
         ShaderStageCreateInfo { sType: 18, pNext: 0, flags: 0, stage: 16, module: how.module, pName: how.fs, pSpecializationInfo: 0 }
     ])
-    let binding = keep(c.pad, VertexBinding { binding: 0, stride: how.stride, inputRate: 0 })
+    let streams: u32 = if how.streams[1] != 0 { 3 } else if how.streams[0] != 0 { 2 } else { 1 }
+    let binding = keep(c.pad, [
+        VertexBinding { binding: 0, stride: how.stride, inputRate: 0 }
+        VertexBinding { binding: 1, stride: how.streams[0], inputRate: if how.instanced == 1 { 1 } else { 0 } }
+        VertexBinding { binding: 2, stride: how.streams[1], inputRate: if how.instanced == 2 { 1 } else { 0 } }
+    ])
     let a = how.attributes
-    let attributes = keep(c.pad, [a[0], a[1], a[2], how.more ?? a[0]])
+    let r = how.rest
+    let attributes = keep(c.pad, [a[0], a[1], a[2], how.more ?? a[0], r[0], r[1], r[2], r[3], r[4]])
     let vertices = keep(c.pad, VertexInputState {
-        sType: 19, pNext: 0, flags: 0, vertexBindingDescriptionCount: if how.n != 0 { 1 } else { 0 }, pVertexBindingDescriptions: binding
+        sType: 19, pNext: 0, flags: 0, vertexBindingDescriptionCount: if how.n != 0 { streams } else { 0 }, pVertexBindingDescriptions: binding
         vertexAttributeDescriptionCount: how.n, pVertexAttributeDescriptions: attributes
     })
     // a triangle list
@@ -963,7 +1002,7 @@ fn Card.pipeline(c: Card, how: Shape) -> u64 needs { Vk, Mem, std.sys.Stdio, std
         depthBiasEnable: 0, depthBiasConstantFactor: 0.0, depthBiasClamp: 0.0, depthBiasSlopeFactor: 0.0, lineWidth: 1.0
     })
     let samples = keep(c.pad, MultisampleState {
-        sType: 24, pNext: 0, flags: 0, rasterizationSamples: if how.most != 0 { 1 } else { 4 }, sampleShadingEnable: 0, minSampleShading: 0.0, pSampleMask: 0
+        sType: 24, pNext: 0, flags: 0, rasterizationSamples: if how.most != 0 || how.depth_only != 0 { 1 } else { 4 }, sampleShadingEnable: 0, minSampleShading: 0.0, pSampleMask: 0
         alphaToCoverageEnable: if how.cover { 1 } else { 0 }, alphaToOneEnable: 0
     })
     // reversed depth: greater or equal (6) is nearer
@@ -975,16 +1014,17 @@ fn Card.pipeline(c: Card, how: Shape) -> u64 needs { Vk, Mem, std.sys.Stdio, std
     // the new colour over what is there (one minus source alpha); only red, green and blue are written
     // the greatest of the two is the blend operation 4
     let most = how.most != 0
+    let shadow = how.depth_only != 0
     let attachment = keep(c.pad, BlendAttachment {
         blendEnable: if how.blend != 0 || most { 1 } else { 0 }, srcColorBlendFactor: if most { 1 } else { how.blend }, dstColorBlendFactor: if most { 1 } else { 7 }, colorBlendOp: if most { 4 } else { 0 }
         srcAlphaBlendFactor: 1, dstAlphaBlendFactor: 7, alphaBlendOp: 0, colorWriteMask: 7
     })
-    let blend = keep(c.pad, BlendState { sType: 26, pNext: 0, flags: 0, logicOpEnable: 0, logicOp: 0, attachmentCount: 1, pAttachments: attachment, blendConstants: [0.0, 0.0, 0.0, 0.0] })
+    let blend = keep(c.pad, BlendState { sType: 26, pNext: 0, flags: 0, logicOpEnable: 0, logicOp: 0, attachmentCount: if shadow { 0 } else { 1 }, pAttachments: attachment, blendConstants: [0.0, 0.0, 0.0, 0.0] })
     // the viewport and the scissor are set as it draws
     let states = keep(c.pad, [0u32, 1u32])
     let dynamic = keep(c.pad, DynamicState { sType: 27, pNext: 0, flags: 0, dynamicStateCount: 2, pDynamicStates: states })
     let format = keep(c.pad, if most { how.most } else { c.format })
-    let targets = keep(c.pad, PipelineRenderingInfo { sType: 1000044002, pNext: 0, viewMask: 0, colorAttachmentCount: 1, pColorAttachmentFormats: format, depthAttachmentFormat: if most { 0 } else { DEPTH32 }, stencilAttachmentFormat: 0 })
+    let targets = keep(c.pad, PipelineRenderingInfo { sType: 1000044002, pNext: 0, viewMask: 0, colorAttachmentCount: if shadow { 0 } else { 1 }, pColorAttachmentFormats: format, depthAttachmentFormat: if most { 0 } else if shadow { how.depth_only } else { DEPTH32 }, stencilAttachmentFormat: 0 })
     let info = keep(c.pad, PipelineCreateInfo {
         sType: 28, pNext: targets, flags: 0, stageCount: 2, pStages: stages, pVertexInputState: vertices, pInputAssemblyState: assembly
         pTessellationState: 0, pViewportState: viewport, pRasterizationState: raster, pMultisampleState: samples, pDepthStencilState: depth
@@ -1177,7 +1217,7 @@ fn Card.turn(c: Card, image: u64, aspect: u32, from: u32, to: u32) needs { Vk, M
     let barrier = keep(c.pad, ImageBarrier {
         sType: 1000314002, pNext: 0, srcStageMask: ALL_COMMANDS, srcAccessMask: MEMORY_READ_WRITE, dstStageMask: ALL_COMMANDS
         dstAccessMask: MEMORY_READ_WRITE, oldLayout: from, newLayout: to, srcQueueFamilyIndex: std.u32.MAX, dstQueueFamilyIndex: std.u32.MAX
-        image, subresourceRange: SubresourceRange { aspectMask: aspect, baseMipLevel: 0, levelCount: std.u32.MAX, baseArrayLayer: 0, layerCount: 1 }
+        image, subresourceRange: SubresourceRange { aspectMask: aspect, baseMipLevel: 0, levelCount: std.u32.MAX, baseArrayLayer: 0, layerCount: std.u32.MAX }
     })
     c.dependency(0, 0, 1, barrier)
 }
