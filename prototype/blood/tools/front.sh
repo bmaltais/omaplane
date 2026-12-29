@@ -115,6 +115,8 @@ part_search() {
   click 40 500
   hidden "a press beside it"
   await "the name typed" plane "title=Mail"
+  # the view has gone to it
+  press -M ctrl 0 -m ctrl
   overview_large
   alive
 }
