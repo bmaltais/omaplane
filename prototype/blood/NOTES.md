@@ -995,3 +995,17 @@ shifted, as a thing of that height is. A test holds drawn, picked and lit to one
   (cube-on-console).
 - **The check's ball and ring scenes showed cubes** (a new thing turns into the kept shape, and the picture was
   taken first); they pause it now.
+
+## The dock as a row (2026-12-28)
+
+Form 2 of issue 28 is the row; the model of the plane (form 1) and drawing back (form 3) come next on the same data
+(`desk.dock`) and actions (`dock.*`), so `dock.form` has only Off and Row.
+
+- A kept app lies flat and an open one stands: the material says what dots would, and costs no extra mark.
+- The one in use is the object with the keys. An object that takes none (a cube, the console) counts as in use
+  while the view is where the last press took it, until a press beside the dock.
+- A menu over the dock is placed above it (`floor`) and still drawn on the whole window: a smaller canvas moved
+  every part of it.
+- A terminal's frame on the card, idle RTX 3090 (210 MHz, so only the ratio says much): 2.5 ms without the dock,
+  3.5 ms with it. The plane is not redrawn; the extra is the kept picture of the plane laid over and the tray.
+

@@ -195,10 +195,19 @@ fn Page.search_hide(mut p: Page) needs { host.wire.Wire, host.wire.Server } {
 
 /// For a picture drawn once: the layer in its place, its icons loaded here.
 fn Page.front_ready(mut p: Page) needs { std.sys.Fs, desk.ffi.Svg, desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, std.Unsafe } {
-    if !p.v.front.there() { return }
-    p.v.front.t = 1.0
-    p.front_build()
+    p.dock_gather()
+    p.dock_mind()
+    if p.v.dock.shown {
+        p.v.dock.t = 1.0
+        p.dock_build()
+    }
+    if p.v.front.there() {
+        p.v.front.t = 1.0
+        p.front_build()
+    }
     p.v.front.icons.load_now()
+    // the dock's keys with their icons
+    if p.v.dock.shown { p.dock_build() }
 }
 
 // Pointer and keys.
@@ -516,7 +525,8 @@ fn Page.front_build(mut p: Page) needs { desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, 
         p.front_numbers(w, h)
         return
     }
-    let layout = desk.scene.search_layout(w, h, p.v.front.entries.len())
+    // its rows end above the dock
+    let layout = desk.scene.search_layout(w, p.above_dock(), p.v.front.entries.len())
     p.v.front.layout = layout
     // a window made smaller may see fewer rows
     let most = layout.count - layout.seen
@@ -546,6 +556,7 @@ fn Page.front_build(mut p: Page) needs { desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, 
     // the atlas ran full and was emptied while this was built: once more, and the plane's text too
     if p.text.refilled() {
         p.ink_old = true
+        p.v.dock.old = true
         p.v.front.scene.front_ink(mut p.text, look, p.v.front.parts, p.plane.model, seat, p.v.front.query)
     }
     p.v.front.scene.shade(look, w, h)
@@ -588,60 +599,70 @@ fn shadow_quad(mut out: Vec<desk.ffi.FrontVertex>, w: f32, h: f32, r: desk.geom.
     quad(mut out, w, h, over, [-hw, -hh, hw, hh], b)
 }
 
-/// The layer's page and its place go to the card. `plane_changed`: the plane is being sent anew too.
+/// The layer's pages and their places go to the card. `plane_changed`: the plane is being sent anew too.
 fn Page.front_send(mut p: Page, g: u64, plane_changed: bool) needs { desk.ffi.Front, desk.ffi.Gpu, desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, std.Unsafe } {
     let lies = p.v.pointing.lies
-    if !p.v.front.used && !lies && !p.v.pointing.sent {
+    if !p.v.front.used && !p.v.dock.used && !lies && !p.v.pointing.sent {
         p.v.front.moved = false
         return
     }
+    let quads: Vec<desk.ffi.FrontVertex> = []
+    let dock = p.dock_send(g, mut quads)
     if p.v.front.there() && p.v.front.old { p.front_build() }
     if p.v.front.unsent {
         p.text.upload(g)
-        desk.ffi.Front.mesh(g, p.v.front.scene.mesh.verts, p.v.front.scene.mesh.index)
-        desk.ffi.Front.shade(g, p.v.front.scene.elems, p.v.front.scene.surfs, p.v.front.scene.cells, p.v.front.scene.near, p.v.front.scene.covers)
-        desk.ffi.Front.ink(g, p.v.front.scene.inks)
-        desk.ffi.Front.globals(g, p.v.front.globals)
+        desk.ffi.Front.mesh(g, desk.ffi.OVER, p.v.front.scene.mesh.verts, p.v.front.scene.mesh.index)
+        desk.ffi.Front.shade(g, desk.ffi.OVER, p.v.front.scene.elems, p.v.front.scene.surfs, p.v.front.scene.cells, p.v.front.scene.near, p.v.front.scene.covers)
+        desk.ffi.Front.ink(g, desk.ffi.OVER, p.v.front.scene.inks)
+        desk.ffi.Front.globals(g, desk.ffi.OVER, p.v.front.globals)
         p.v.front.unsent = false
     }
-    let place = p.front_place()
-    let shown = p.v.front.t > 0.0
-    let quads: Vec<desk.ffi.FrontVertex> = []
-    let icons: u32 = 0
-    let shadows: u32 = 0
-    if shown {
-        let w = p.v.w.to_f32()
-        let h = p.v.h.to_f32()
-        let strength = if p.night { SHADOW_NIGHT } else { SHADOW_DAY }
-        if p.v.front.menu.up {
-            for piece in p.v.front.menu.drawn.shades {
-                let r = desk.geom.rect(piece.r.x, piece.r.y + place.1, piece.r.w, piece.r.h)
-                shadow_quad(mut quads, w, h, r, piece.radius, piece.slice, strength)
-                shadows += 1
-            }
-        } else {
-            let panel = p.v.front.layout.panel
-            let below = desk.geom.rect(panel.x, panel.y + place.1, panel.w, panel.h)
-            let radius = std.f32.max(std.f32.min(p.look.parts.panel_radius, below.half_least()), 0.0)
-            shadow_quad(mut quads, w, h, below, radius, .None, strength)
-            shadows = 1
-        }
-        let side = desk.ffi.ICON_PX.to_f32()
-        for part in p.v.front.parts {
-            if part.kind != desk.scene.ROW || part.icon == 0 { continue }
-            let slot = part.icon - 1
-            let at = desk.ffi.icon_place(slot)
-            let u = at[0].to_f32()
-            let v = at[1].to_f32()
-            let room = desk.scene.icon_rect(part.r)
-            quad(mut quads, w, h, desk.geom.rect(std.f32.round(room.x), room.y + place.1, side, side), [u, v, u + side, v + side], [0.0, 0.0, 0.0, 0.0])
-            icons += 1
-        }
-    }
+    let over = p.over_quads(mut quads)
     let points = p.point_quads(g, mut quads)
     p.v.pointing.sent = points > 0
-    desk.ffi.Front.frame(g, desk.ffi.FrontFrame { shown: shown || points > 0, plane_changed, dy: place.1, seen: place.0, shadows, icons, layer: shown, points }, quads)
+    desk.ffi.Front.frame(g, desk.ffi.FrontFrame { shown: over.there || dock.there || points > 0, plane_changed, over, dock, points }, quads)
     p.v.front.moved = false
+}
+
+/// The quads of the search's or a menu's page, and what the picture has of it.
+fn Page.over_quads(p: Page, mut quads: Vec<desk.ffi.FrontVertex>) -> desk.ffi.FrontPage {
+    if p.v.front.t <= 0.0 { return desk.ffi.FrontPage {} }
+    let place = p.front_place()
+    let w = p.v.w.to_f32()
+    let h = p.v.h.to_f32()
+    let strength = if p.night { SHADOW_NIGHT } else { SHADOW_DAY }
+    let icons: u32 = 0
+    let shadows: u32 = 0
+    if p.v.front.menu.up {
+        for piece in p.v.front.menu.drawn.shades {
+            let r = desk.geom.rect(piece.r.x, piece.r.y + place.1, piece.r.w, piece.r.h)
+            shadow_quad(mut quads, w, h, r, piece.radius, piece.slice, strength)
+            shadows += 1
+        }
+    } else {
+        let panel = p.v.front.layout.panel
+        let below = desk.geom.rect(panel.x, panel.y + place.1, panel.w, panel.h)
+        let radius = std.f32.max(std.f32.min(p.look.parts.panel_radius, below.half_least()), 0.0)
+        shadow_quad(mut quads, w, h, below, radius, .None, strength)
+        shadows = 1
+    }
+    let side = desk.ffi.ICON_PX.to_f32()
+    for part in p.v.front.parts {
+        if part.kind != desk.scene.ROW || part.icon == 0 { continue }
+        let at = desk.ffi.icon_place(part.icon - 1)
+        let u = at[0].to_f32()
+        let v = at[1].to_f32()
+        let room = desk.scene.icon_rect(part.r)
+        quad(mut quads, w, h, desk.geom.rect(std.f32.round(room.x), room.y + place.1, side, side), [u, v, u + side, v + side], [0.0, 0.0, 0.0, 0.0])
+        icons += 1
+    }
+    let clip = clip_of(w, h, p.v.front.layout.panel)
+    // its fade stops at the dock, which stays
+    if p.v.dock.shown {
+        let top = p.v.dock.layout.panel.y.to_u32()
+        clip[3] = std.num.min(clip[3], std.num.max(top, clip[1]) - clip[1])
+    }
+    desk.ffi.FrontPage { there: true, dy: place.1, seen: place.0, shadows, icons, clip }
 }
 
 /// The layer on one line, for the checks.

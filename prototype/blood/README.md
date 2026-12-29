@@ -46,7 +46,7 @@ tools/headless.sh build/desk                                       # the window,
 tools/check.sh                                                     # everything, before a release
 tools/apps.sh                                                      # the everyday: starts, typing, clicks, title bars, filling the view, Ctrl+Z, a film, pictures, the view (needs foot, mpv, ffmpeg)
 tools/shells.sh                                                    # shells that stay, and what is started inside opens inside (Omarchy, ghostty, Chrome)
-tools/front.sh                                                     # the search and the right-click menu (needs foot)
+tools/front.sh                                                     # the search, the right-click menu and the dock (needs foot)
 tools/clip.sh                                                      # copy and paste, inside and with the desktop (needs foot, wl-clipboard)
 tools/card.sh                                                      # pictures on the card against test clients, and a full card
 tools/objects.sh                                                   # the glowing cube on a window, a floating window
@@ -87,6 +87,7 @@ In the window:
 - **Settings:** `1` to `4` look, `N` night, `A` accent, `M` reduced motion, `G` glass, `V` velvet.
 - **Undo:** `Ctrl+Z` (or `Z`) back, `Ctrl+Shift+Z` (or `Ctrl+Y`) forward again; see "Undo".
 - **Search:** `/` or `Super+Space` (see "The search").
+- **Dock:** `d`, or `Super+d` also while an app has the keys (see "The dock").
 - **Window:** `B` board or desk (the other page starts straight), `F` full screen, `Q` close.
 - **The board's text field** takes every letter (none of the keys above); arrows, `Home`, `End` move (`Shift`
   selects), `Backspace`, `Delete`, `Ctrl` and `A C X V` (its own clipboard).
@@ -329,10 +330,35 @@ build/desk --front-icons     # loads every installed app's icon and reports
 tools/front.sh                                                     # the search and the right-click menu (needs foot)
 ```
 
-A dock is not built. It goes on the same page: its parts after the search's (`desk.scene.search_parts`), a second
-shadow quad (`front_send`) and its rectangle in `front_covers`. The rise (`dy`) and the fade are of the whole
-layer today, so a dock that stays while the search comes and goes needs them per panel: the offset on the search's
-own parts, and the fading quad cut to the search's rectangle.
+The layer has two pages, each with its own parts, shadow, rise and fade: the dock's, and the search's or a menu's
+over it. It has its own depth picture, so an app's frame under it does not redraw the plane.
+
+## The dock
+
+A tray of keys at the bottom middle, level and still while the plane moves, in your look and light. In it are the
+apps you keep, in your order, then whatever else is open, in the order it came. Nothing in it knows a kind: the
+console and cubes are in it like any window, by their desktop entry, app id or name.
+
+- **Look.** A kept app that is not open lies flat on the tray; an open one stands up as a key; the one in use is
+  that key pressed in, with an accent mark. One being started is half up, with a grey mark. Several windows of one
+  app are one key with a count. Flat against raised says running or not without a row of dots.
+- **Press:** not open: starts it, as the search does. Open: the view flies to it and it gets the keys. Already in
+  use and all in view: back to where you were. Several windows: the menu lists them by title.
+- **Middle press:** one more. **Right press:** the object's own menu rows, then New window and Keep in dock or
+  Remove from dock.
+- **Drag** a key to order the row; drop an open app among the kept ones to keep it.
+- **Pointer over a key:** it rises and its name shows; its objects on the plane are marked as the focus marks them.
+- **Keys:** `d` while no app has them, `Super+d` any time. `Left` `Right` `Home` `End` (`Ctrl`: move the key),
+  `Enter` press (`Shift`: one more), `Up`, `Menu` or `Shift+F10` its menu, `Esc` back. Any other key leaves.
+- **Hides** by `dock.hide`: Never, When filled (the default: while an app fills the view), Always. Away, it comes
+  when the pointer rests at the bottom edge, and takes no input where it is not drawn.
+- `dock.form` is Off or Row. The actions are `dock`, `dock.press`, `dock.new`, `dock.keep`, `dock.move`,
+  `dock.menu`; keeping and moving can be undone. The kept apps and their order are one line each in
+  `$XDG_STATE_HOME/omaplane/dock`.
+
+The settings themselves are not kept over a restart yet (nor are any others). An app asking for attention is not
+shown: the host has no xdg-activation. A window's picture on the key is for later. `tools/front.sh` checks it
+(part `dock`); its order, grouping, press meaning, hide rule and layout are unit tests.
 
 ## Layout
 
@@ -391,6 +417,7 @@ own parts, and the fading quad cut to the search's rectangle.
 | `src/gpu_tests.blood` | the Vulkan structures against the headers |
 | `src/front.blood`, `front_parts.blood` | the front layer: its state, events and building; the search's parts |
 | `src/searching.blood`, `search.blood` | what the search finds and does; the order of its rows |
+| `src/dock.blood`, `dock_row.blood`, `dock_draw.blood` | the dock: its rules on plain data; its state, events and page; how its keys look |
 | `src/menu.blood`, `menu_rows.blood` | the right-click menu: opening, pointer, wheel, keys; its rows, as data |
 | `src/menu_draw.blood`, `menu_fan.blood`, `menu_mesh.blood` | its sun, ring and list; the fan's geometry; the slices |
 | `src/gpu_front.blood`, `shaders/front.wgsl` | the front layer on the card: over a kept picture of the plane, shadow, icons |

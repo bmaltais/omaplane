@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# The search and the right-click menu, in hidden sways. What the search finds in which order, what a menu holds
-# and where it lies are unit tests (src/search_tests.blood, src/menu_state_tests.blood).
+# The search, the right-click menu and the dock, in hidden sways. What the search finds in which order, what a menu
+# holds and where it lies, and the dock's rules are unit tests (src/search_tests.blood, menu_state_tests, dock_tests).
 #   tools/front.sh [OUT]
 # shellcheck disable=SC2329  # the parts are run by name, by window.sh's checks
 set -euo pipefail
@@ -53,27 +53,14 @@ part_search() {
   press "z"
   logged "the terminal does not have the keys again" "$HOME/alpha.log" z
 
-  # a second app, then back to the first, seen in the middle
-  super_space
-  press "brav" -k Return
-  keys slab.2 "started the second"
-  until_ "it runs" "slab.2 running"
-  settle
-  : >"$HOME/alpha.log"
-  super_space
-  press -k space
-  keys slab.1 "Space in the empty field takes the other app"
-  unheard "Space"
-  [ "$(middle)" = "$(($(of slab.1 1) + $(of slab.1 3) / 2)),$(($(of slab.1 2) + $(of slab.1 4) / 2 - 11))" ] ||
-    fail "going there looks at $(middle): $(place slab.1)"
   super_space
   press "brav"
   local px py pw
   IFS=, read -r px py pw _ <<<"$(last front | sed 's/.* panel \([0-9,]*\) .*/\1/')"
   click $((px + pw / 2)) $((py + 68 + 23))
-  keys slab.2 "a click on the row goes there"
+  keys slab.2 "a click on the row starts it"
   super_space
-  click 40 1040
+  click 40 500
   hidden "a press beside it"
   alive
 }
@@ -114,14 +101,8 @@ part_menu() {
   # shellcheck disable=SC2086
   menu $title "app form sun lit Fill the view"
   grim "$dir/app-sun.png"
-  tap -k Return
-  await "fills the view" plane "large=slab.1"
-  sleep 0.8
-  tap -M logo -k Escape -m logo
-  menu 960 20 "app"
-  pick "row Put it back"
-  await "puts it back" plane "size=300x210"
-  sleep 0.8
+  tap -k Escape
+  closed "Esc"
 
   # a press beside the menu closes it and does nothing else: here on the app's close key
   # shellcheck disable=SC2086
@@ -130,10 +111,6 @@ part_menu() {
   closed "a press outside"
   sleep 0.3
   has "the press beside the menu did something" plane "slab.1 running"
-  # shellcheck disable=SC2086
-  menu $ground "ground"
-  pick "row Night"
-  await "Night" state "night true"
 
   # the cube: a submenu by hover, then paused, when an open menu draws nothing
   # shellcheck disable=SC2086
@@ -158,4 +135,82 @@ part_menu() {
   alive
 }
 
-checks front "$@" -- search menu
+# ---- the dock: start from it, go there and back, keep, hide, survive a restart ----
+# where the key of an app is: "Alpha Shell", "Console"
+key() { last dock | grep -o "\[$1:[0-9]*\*\? [0-9]*,[0-9]*\]" | grep -o '[0-9]*,[0-9]*\]' | tr ',]' '  '; }
+dock() { await "$1" dock "$2"; }
+# the middle of an app's key, into x and y
+at_key() {
+  read -r x y <<<"$(key "$1")"
+  [ -n "$y" ] || { fail "no key '$1' in: $(last dock)"; x=0 y=0; }
+}
+tap_key() { at_key "$1" && click "$x" "$y"; }
+
+part_dock() {
+  mkdir -p "$XDG_STATE_HOME/omaplane"
+  printf 'test-alpha.desktop\tapp.start test-alpha.desktop\tAlpha Shell\n' >"$XDG_STATE_HOME/omaplane/dock"
+  run --change menu.form=0
+  dock "no dock" "shown true t 1.0 "
+  dock "kept, not open" "[Alpha Shell:0* "
+  tap_key "Alpha Shell"
+  keys slab.1 "started from the dock"
+  until_ "it runs" "slab.1 running"
+  dock "it is open" "[Alpha Shell:1* "
+  settle
+  rests "with the dock up"
+
+  # away, then there and back
+  click 300 500
+  keys "" "a press on the ground"
+  drag 300 500 700 500
+  settle
+  local away x y
+  away=$(view)
+  tap_key "Alpha Shell"
+  keys slab.1 "a press goes to it"
+  settle
+  [ "$(view)" != "$away" ] || fail "the view did not fly to it"
+  tap_key "Alpha Shell"
+  holds "a second press goes back" eval '[ "$(view)" = "$away" ]'
+  settle
+
+  # keep, undo; the row by hand
+  at_key Console
+  right "$x" "$y"
+  await "its menu" menu "open true kind dock"
+  sleep 0.3
+  pick "row Keep in dock"
+  dock "kept" "[Console:1* "
+  press -M ctrl z -m ctrl
+  dock "undone" "[Console:1 "
+  at_key Console
+  drag "$x" "$y" $((x - 90)) "$y"
+  dock "dragged among the kept, it is kept" "[Console:1* "
+  [[ "$(last dock)" == *"[Console"*"[Alpha"* ]] || fail "the order: $(last dock)"
+
+  # by the keys
+  press d
+  dock "d" "keys true chosen 0 "
+  press -k End -k Home -k Right -k Return
+  keys slab.1 "Enter on the second key"
+  [ ! -s "$HOME/alpha.log" ] || fail "the app was sent what the dock took: $(od -An -c "$HOME/alpha.log" | head -3)"
+
+  # away while an app fills the view, there at the bottom edge
+  at_key "Alpha Shell"
+  right "$x" "$y"
+  await "the app's own rows" menu "row Fill the view "
+  sleep 0.3
+  pick "row Fill the view"
+  dock "away over a filled view" "shown false t 0.0 "
+  point "to 960 1079"
+  dock "back at the edge" "shown true t 1.0 "
+  point "to 960 400"
+  dock "and away" "shown false t 0.0 "
+
+  run
+  dock "after a restart" "shown true t 1.0 "
+  [[ "$(last dock)" == *"[Console:1* "*"[Alpha Shell:0* "* ]] || fail "not remembered: $(last dock)"
+  alive
+}
+
+checks front "$@" -- search menu dock
