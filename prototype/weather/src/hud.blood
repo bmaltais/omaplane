@@ -1,0 +1,148 @@
+/// The HUD when it is stepped into (`thing.kind.Pane`): the weather of the hour shown to read from a chair, a
+/// button that stops and plays the hours, the next day as a line of time to drag, and the degrees' unit. The words
+/// before the land say the same, so inside they are left out.
+namespace weather.app
+
+/// The panes, as `panes` orders them.
+const NOW_PANE: u32 = 0
+const PLAY_PANE: u32 = 1
+const DAY_PANE: u32 = 2
+const UNIT_PANE: u32 = 3
+/// What a hand holds on the timeline (`State.spin[1]`, with `RIM` and `SUN`).
+const LINE: f32 = 3.0
+/// The hours the timeline spans; the week ahead is the same line, longer.
+const SPAN: u64 = 24
+
+fn panes() -> Vec<thing.kind.Pane> {
+    [
+        thing.kind.Pane { key: "now", name: "Reading", place: thing.kind.TOP_RIGHT }
+        thing.kind.Pane { key: "play", name: "Play button", place: thing.kind.BOTTOM }
+        thing.kind.Pane { key: "day", name: "Timeline", place: thing.kind.BOTTOM }
+        thing.kind.Pane { key: "units", name: "Degrees", place: thing.kind.BOTTOM }
+    ]
+}
+
+/// Whether the hours go by themselves, or will once a hand's pause is over.
+fn playing(state: thing.kind.State, v: [f32]) -> bool { plays(v) && state.held >= 0.0 }
+
+/// A hand on a pane. What it sets, if it sets anything.
+fn pane_hand(mut s: thing.kind.State, v: [f32], h: Heard, m: Moment, pane: u32, value: f32, held: bool) -> Option<(u64, f32)> {
+    if pane == PLAY_PANE {
+        if !plays(v) {
+            s.held = 0.0
+            return .Some((PLAYS, 1.0))
+        }
+        toggle(mut s)
+    } else if pane == UNIT_PANE {
+        return .Some((TEMPERATURE, value + 1.0))
+    } else if pane == DAY_PANE {
+        // on the whole hour under the pointer: no precision is wanted
+        s.phase = if value < 0.5 { 0.0 } else { weather.clock.ahead(std.f32.round(m.now_t + std.f32.min(value, 23.0)), m.now_t) }
+        s.spin[1] = if held { LINE } else { 0.0 }
+        touched(mut s)
+        // at once, so that the land goes with the hand
+        if h.known.forecast is .Some(f) {
+            let (t, _) = moment_at(f, h.now, s.phase)
+            set_turn(mut s, turn_for(m.place, t))
+        }
+    }
+    .None
+}
+
+/// Another number when what the panes show is another. The mark moves by an eighth of an hour.
+fn hud_version(h: Heard, m: Moment, state: thing.kind.State, v: [f32]) -> u32 {
+    version([
+        std.f32.round(state.phase * 8.0), std.f32.round(m.t), std.f32.floor(m.now_t * 4.0), (h.now / 60 % 65536).to_f32(), if playing(state, v) { 1.0 } else { 0.0 }
+        v[TEMPERATURE], v[WIND], v[CLOCK], h.status.to_f32(), (h.known.got % 65536).to_f32()
+    ])
+}
+
+/// What each pane shows, in the order of `panes`.
+fn hud(h: Heard, shown: Option<Moment>, state: thing.kind.State, v: [f32]) -> Vec<thing.kind.Shows> {
+    let .Some(m) = shown else { return [.Reading(thing.kind.Reading { big: "Weather", lines: [waiting(h)] })] }
+    let .Some(f) = h.known.forecast else { return [] }
+    let imperial = fahrenheit(v, h.known)
+    let going = playing(state, v)
+    let play = thing.kind.Button {
+        name: if going { "Stop playing (Space)" } else { "Play the hours (Space)" }
+        sign: if going { [bar(10), bar(18)] } else { [thing.kind.Stroke { line: true, at: [11, 7, 24, 16] }, thing.kind.Stroke { line: true, at: [24, 16, 11, 25] }, thing.kind.Stroke { line: true, at: [11, 25, 11, 7] }] }
+    }
+    [
+        .Reading(reading(h, m, state.phase, v))
+        .Buttons([move play])
+        .Timeline(day_line(f, m, state.phase, v, h.known))
+        .Buttons([
+            thing.kind.Button { name: "Degrees Celsius", text: "°C", on: !imperial }
+            thing.kind.Button { name: "Degrees Fahrenheit", text: "°F", on: imperial }
+        ])
+    ]
+}
+
+/// One of the two bars of the pause sign.
+fn bar(x: u8) -> thing.kind.Stroke { thing.kind.Stroke { line: false, at: [x, 7, 4, 18] } }
+
+/// The hour shown in large, and under it the sky, the wind, how it feels, and when and where that is.
+fn reading(h: Heard, m: Moment, after: f32, v: [f32]) -> thing.kind.Reading {
+    // the weather of the hour the words name
+    let told = m.hour
+    if h.known.forecast is .Some(f) && !now_shown(after) { told = weather.hour.at(f, m.place, std.f32.min(std.f32.round(m.t), weather.hour.last(f))) }
+    let unix = if now_shown(after) { h.now } else { told.unix }
+    let imperial = fahrenheit(v, h.known)
+    let clock = weather.words.time_of(unix, told.offset, twelve(v, h.known))
+    let when = if now_shown(after) { "Now $clock" } else { "${weather.words.weekday(unix, told.offset)} $clock" }
+    let lines: Vec<str> = [
+        told.word.text()
+        "Wind ${weather.words.wind_in(told.wind, wind_unit(v, h.known))}"
+        "Feels like ${weather.words.degrees(told.feels, imperial)}"
+        "$when · ${short(m.place.name)}"
+    ]
+    let age = h.known.age(h.now) ?? 0
+    if age > 3600 { lines.push("${age / 3600} h old${if h.status == NO_ANSWER { " · no network" } else { "" }}") }
+    thing.kind.Reading { big: weather.words.degrees(told.temperature, imperial), lines }
+}
+
+/// The next `SPAN` hours from now: the temperature as a line, rain and snow as bars (pale: snow), the clock under
+/// it and a few temperatures over it.
+fn day_line(f: weather.forecast.Forecast, m: Moment, after: f32, v: [f32], k: weather.known.Known) -> thing.kind.Timeline {
+    let imperial = fahrenheit(v, k)
+    // the line starts at now
+    let at = std.f32.min(m.now_t, weather.hour.last(f))
+    let temperatures: Vec<f32> = []
+    let above: Vec<thing.kind.Mark> = []
+    let bars: Vec<thing.kind.Bar> = []
+    for i in 0..SPAN + 1 {
+        let hour = weather.hour.at(f, m.place, std.f32.min(at + i.to_f32(), weather.hour.last(f)))
+        temperatures.push(hour.temperature)
+        let degrees = if imperial { hour.temperature * 1.8 + 32.0 } else { hour.temperature }
+        if i % 6 == 0 { above.push(thing.kind.Mark { at: i.to_f32(), text: "${std.f32.round(degrees).to_i64()}°" }) }
+    }
+    for i in 0..SPAN {
+        let hour = weather.hour.at(f, m.place, std.f32.min(at + i.to_f32() + 0.5, weather.hour.last(f)))
+        // a centimetre of snow is about a millimetre of water; the root, so that drizzle shows
+        let water = hour.rain + hour.snow
+        bars.push(thing.kind.Bar { height: if water > 0.05 { std.f32.min(std.f32.sqrt(water / 6.0), 1.0) } else { 0.0 }, pale: hour.snow > hour.rain })
+    }
+    thing.kind.Timeline { steps: SPAN.to_f32(), at: after, line: temperatures, bars, above, below: clock_marks(f, m, v, k) }
+}
+
+/// Now, then every third hour of the clock; midnight by the day's name.
+fn clock_marks(f: weather.forecast.Forecast, m: Moment, v: [f32], k: weather.known.Known) -> Vec<thing.kind.Mark> {
+    let out: Vec<thing.kind.Mark> = [thing.kind.Mark { at: 0.0, text: "Now" }]
+    let from = std.f32.floor(m.now_t).to_u64()
+    let half_day = twelve(v, k)
+    for t in from + 1..from + SPAN + 1 {
+        let at = t.to_f32() - m.now_t
+        let h = t % 24
+        if h % 3 != 0 || at < 1.5 { continue }
+        let text = if h == 0 {
+            let hour = weather.hour.at(f, m.place, std.f32.min(t.to_f32(), weather.hour.last(f)))
+            weather.words.weekday(hour.unix, hour.offset)
+        } else if half_day {
+            "${if h % 12 == 0 { 12u64 } else { h % 12 }}${if h < 12 { "am" } else { "pm" }}"
+        } else {
+            "$h:00"
+        }
+        out.push(thing.kind.Mark { at, text })
+    }
+    out
+}
