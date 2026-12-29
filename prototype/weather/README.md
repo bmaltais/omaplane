@@ -131,8 +131,9 @@ WorldCover consortium". Its tiles come from Terrascope's map service (VITO), wit
 > effects on others users - It does not degrade any of open services due to high load
 
 Neither source says anything about keeping tiles; CC BY 4.0 allows copies. (EOX's tiles carry a week's HTTP cache
-age; ours are kept until the cache is cleared, the pictures being of years long past.) The credit is shown in the
-reading pane when the thing is stepped into, whenever the ground is drawn after the pictures.
+age; ours are kept until the cache is cleared, the pictures being of years long past.) Whenever the ground is
+drawn after the pictures and the thing is stepped into, a small button names them in the bottom left corner, as on
+maps; a press shows the whole credit in the reading pane.
 
 The feed writes `Known.pack` behind four numbers (layout, time, what it waits for); the app reads it back. Nothing
 is kept but `State` and the grown land: the same question, the same answer.
