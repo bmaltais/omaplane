@@ -15,9 +15,7 @@ struct Filled { maximized: bool, fullscreen: bool }
 struct Large {
     /// Its slab.
     id: u32
-    /// The slab's place and size before, which it keeps and goes back to.
-    x: i64
-    y: i64
+    /// The size before, which its object keeps and it goes back to; its place is as it was.
     w: i64
     h: i64
     /// How large its window is asked to be.
@@ -72,13 +70,6 @@ fn Plane.covered(pl: Plane) -> bool {
     false
 }
 
-/// The outline slab `i` has for the others, which keep off it: that of its place before, while it is large.
-fn Plane.kept_off(pl: Plane, i: u64) -> desk.geom.Rect {
-    let s = pl.slabs[i]
-    if pl.large is .Some(l) && l.id == s.id { return outline(l.x, l.y, l.w, l.h) }
-    outline(s.x, s.y, s.w, s.h)
-}
-
 /// Tells the app of slab `i` the size it is to have (0 0: as it is) and what it now is.
 fn Plane.tell_large(mut pl: Plane, i: u64, w: i64, h: i64, how: Filled) needs { host.wire.Wire, host.wire.Server } {
     let win = pl.slabs[i].win
@@ -124,10 +115,10 @@ fn Page.flight_matrix(p: Page) -> [f32; 16] {
     let at = desk.geom.view(w, h, p.v.camera.at)
     let .Some(i) = p.plane.lifted() else { return at }
     let .Some(f) = p.plane.flight else { return at }
-    let s = p.plane.slabs[i]
+    let o = p.plane.object(p.plane.slabs[i].id)
     let e = f.eased()
-    let x = s.x.to_f32()
-    let y = s.y.to_f32()
+    let x = o.at[0]
+    let y = o.at[1]
     // straight and one unit a pixel, the window's corner at the screen's, under the bar
     let under: f32 = if f.full { 0.0 } else { desk.scene.BAR }
     let front = desk.geom.View { pan_x: x, pan_y: y - under, eye: p.v.camera.at.eye, ..desk.geom.HOME }
@@ -137,7 +128,7 @@ fn Page.flight_matrix(p: Page) -> [f32; 16] {
     let m = desk.geom.between(w, h, p.v.camera.at, [x + from.cx(), y + from.cy()], front, [x + to.cx(), y + to.cy()], e)
     let m = desk.geom.from_place(m, x + now.cx(), y + now.cy())
     // a floating one starts where its solid is seen
-    let z = s.z * (1.0 - e)
+    let z = o.z * (1.0 - e)
     if z > 0.0 { desk.geom.lifted_matrix(m, z, w, h) } else { m }
 }
 
@@ -154,10 +145,10 @@ fn Page.on_flight(p: Page, x: f32, y: f32) -> (f32, f32) {
 fn Page.flight_spot(p: Page, at: (f32, f32)) -> Option<desk.scene.Spot> {
     let .Some(i) = p.plane.lifted() else { return .None }
     let .Some(f) = p.plane.flight else { return .None }
-    let s = p.plane.slabs[i]
+    let o = p.plane.object(p.plane.slabs[i].id)
     let e = f.eased()
-    let ax = at.0 - s.x.to_f32()
-    let ay = at.1 - s.y.to_f32()
+    let ax = at.0 - o.at[0]
+    let ay = at.1 - o.at[1]
     if !f.frame(e).has(ax, ay) { return .None }
     let size = f.size(e)
     if ax >= 0.0 && ay >= 0.0 && ax < size.0 && ay < size.1 { return .Some(.Window) }
@@ -185,7 +176,7 @@ fn Page.enlarge(mut p: Page, app: u64, how: Filled) needs { host.wire.Wire, host
     // turned round half way, it keeps where it is, and its place is what it was
     let flight = Flight { id, w0: s.w, h0: s.h, w1: size.0, h1: size.1, full }
     if p.plane.flight is .Some(f) && f.id == id { flight = Flight { t: f.t, w0: f.w0, h0: f.h0, ..flight } } else { p.plane.held.clear() }
-    p.plane.large = .Some(Large { id, x: s.x, y: s.y, w: flight.w0, h: flight.h0, tw: size.0, th: size.1, how })
+    p.plane.large = .Some(Large { id, w: flight.w0, h: flight.h0, tw: size.0, th: size.1, how })
     p.plane.flight = .Some(flight)
     p.plane.slabs[i].right = .None
     p.plane.slabs[i].bottom = .None
@@ -307,7 +298,7 @@ fn Page.lift_shadow(mut p: Page, g: u64) needs { desk.ffi.Front } {
     if p.plane.flight is .Some(f) && !p.v.board && !p.plane.covered() && p.plane.lifted() is .Some(i) {
         let w = p.v.w.to_f32()
         let h = p.v.h.to_f32()
-        let s = p.plane.slabs[i]
+        let at_plane = p.plane.object(p.plane.slabs[i].id).at
         let e = f.eased()
         let frame = f.frame(e)
         let strength = (if p.night { SHADOW_NIGHT } else { SHADOW_DAY }) * std.f32.min(e * 8.0, 1.0)
@@ -318,7 +309,7 @@ fn Page.lift_shadow(mut p: Page, g: u64) needs { desk.ffi.Front } {
         for k in [0u64, 1, 2, 0, 2, 3] {
             let dx: f32 = if k == 1 || k == 2 { hw + 70.0 } else { -hw - 70.0 }
             let dy: f32 = if k >= 2 { hh + 70.0 } else { -hh - 70.0 }
-            let at = seen_at(m, s.x.to_f32() + frame.cx() + dx, s.y.to_f32() + frame.cy() + dy, w, h)
+            let at = seen_at(m, at_plane[0] + frame.cx() + dx, at_plane[1] + frame.cy() + dy, w, h)
             quad.push(desk.ffi.FrontVertex { a: [at.0[0] / at.0[3], at.0[1] / at.0[3], dx, dy], b: [hw, hh, radius, strength] })
         }
     }
@@ -352,8 +343,9 @@ fn Plane.front_quads(pl: Plane, m: [f32; 16], w: f32, h: f32, mut shows: Vec<des
     let .Some(f) = pl.flight else { return }
     let slab = pl.slabs[i]
     let size = f.size(f.eased())
-    let ox = slab.x.to_f32()
-    let oy = slab.y.to_f32()
+    let at = pl.object(slab.id).at
+    let ox = at[0]
+    let oy = at[1]
     let room = desk.geom.rect(0.0, 0.0, size.0, size.1)
     let came = pl.came(f)
     // the kept picture under the new one while that comes in
@@ -422,13 +414,13 @@ fn front_quad(l: Layer, at: desk.geom.Rect, one: Option<[f32; 2]>, shown: f32, m
 /// The window off the plane, as ink: its face in the slab's own colour, the rim going as it flies, and the bar.
 fn Page.flight_ink(mut p: Page, i: u64) needs { desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, std.Unsafe } {
     let .Some(f) = p.plane.flight else { return }
-    let s = p.plane.slabs[i]
+    let at = p.plane.object(p.plane.slabs[i].id).at
     let e = f.eased()
     let size = f.size(e)
     let level = p.scene.slab_level(i)
     let frame = f.frame(e)
-    let face = desk.geom.rect(s.x.to_f32() + frame.x, s.y.to_f32() + frame.y, frame.w, frame.h)
+    let face = desk.geom.rect(at[0] + frame.x, at[1] + frame.y, frame.w, frame.h)
     p.scene.rect(level, face, std.f32.min(p.look.panel.corner, 30.0) * (1.0 - e), desk.palette.RAISED)
-    let window = desk.geom.rect(s.x.to_f32(), s.y.to_f32(), size.0, size.1)
+    let window = desk.geom.rect(at[0], at[1], size.0, size.1)
     p.slab_bar(i, level, window)
 }

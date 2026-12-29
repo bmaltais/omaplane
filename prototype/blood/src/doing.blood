@@ -48,22 +48,27 @@ fn Page.find_app(p: Page, name: str) -> Option<u64> {
     .None
 }
 
-/// The view straight down on slab `i`: at one unit a pixel if it fits the window, else so that it fits.
-fn Page.view_on(p: Page, i: u64) -> desk.geom.View {
-    let s = p.plane.slabs[i]
+/// The view straight down on `id`: at one unit a pixel if it fits the window, else so that it fits; with `fit`
+/// as close as shows all of it.
+fn Page.view_on(p: Page, id: u32, fit: bool) -> desk.geom.View {
     // the large one is before the viewer already
-    if p.plane.is_large(s.id) { return p.v.camera.to }
-    let o = outline(s.x, s.y, s.w, s.h)
+    if !fit && p.plane.is_large(id) { return p.v.camera.to }
+    let it = p.plane.object(id)
+    let o = it.outline()
     let w = p.v.w.to_f32()
     let h = p.v.h.to_f32()
+    if fit {
+        let zoom = desk.geom.zoom_kept(std.f32.min(w / o.w, h / o.h))
+        return desk.geom.View { pan_x: o.cx() - 0.5 * w, pan_y: o.cy() - 0.5 * h, zoom, ..home(false) }
+    }
     let zoom: f32 = 1.0
     if o.w > w || o.h > h {
         // under 0.97, so that it is not taken for 1
         zoom = std.f32.min(std.f32.min((w - 2.0 * MARGIN) / o.w, (h - 2.0 * MARGIN) / o.h), 0.96)
     }
-    // whole units, so that the app is read texel for texel
-    let pan_x = (s.x + s.w / 2 - (p.v.w / 2).to_i64()).to_f32()
-    let pan_y = (o.y.to_i64() + o.h.to_i64() / 2 - (p.v.h / 2).to_i64()).to_f32()
+    // whole units for one that lies, so that an app is read texel for texel
+    let pan_x = (if it.stands { o.cx() } else { std.f32.floor(o.cx()) }) - (p.v.w / 2).to_f32()
+    let pan_y = (if it.stands { o.cy() } else { std.f32.floor(o.cy()) }) - (p.v.h / 2).to_f32()
     desk.geom.View { pan_x, pan_y, zoom, ..home(false) }
 }
 
@@ -90,14 +95,13 @@ fn Page.aim_again(mut p: Page) {
     let .Some(i) = at else { return }
     if p.plane.slabs[i].win == 0 { return }
     p.aim = .Nothing
-    if !p.in_view(i) { p.go(if aim == .Home { p.home() } else { p.view_on(i) }, FLIGHT) }
+    if !p.in_view(i) { p.go(if aim == .Home { p.home() } else { p.view_on(p.plane.slabs[i].id, false) }, FLIGHT) }
 }
 
 /// Whether slab `i` is wholly seen, bar and rim, as the view is going to be.
 fn Page.in_view(p: Page, i: u64) -> bool {
     if p.v.board { return false }
-    let s = p.plane.slabs[i]
-    let o = outline(s.x, s.y, s.w, s.h)
+    let o = p.plane.object(p.plane.slabs[i].id).outline()
     let w = p.v.w.to_f32()
     let h = p.v.h.to_f32()
     for corner in [(o.x, o.y), (o.x + o.w, o.y), (o.x, o.y + o.h), (o.x + o.w, o.y + o.h)] {
@@ -172,10 +176,51 @@ fn undoable() -> desk.act.Answer {
     a
 }
 
-fn named(id: u32) -> desk.act.Answer {
+fn Page.answer(p: Page, id: u32) -> desk.act.Answer {
     let a = desk.act.done()
-    a.name = slab_name(id)
+    a.name = p.app_name(id)
     a
+}
+
+/// The app a call of an app's action is about: the console, a thing, or a window.
+fn Page.meant_app(p: Page, verb: desk.act.Verb, c: desk.act.Call) -> Result<u32, str> {
+    if p.means_console(verb, c) { return .Ok(CONSOLE_APP) }
+    if p.meant_thing(c) is .Some(i) { return .Ok(p.plane.things[i].id) }
+    match p.meant(c) {
+        .Ok(i) => .Ok(p.plane.slabs[i].id)
+        .Err(why) => .Err(why)
+    }
+}
+
+/// What an app's action does to `id`, whatever it is.
+fn Page.for_app(mut p: Page, id: u32, verb: desk.act.Verb, c: desk.act.Call) -> desk.act.Answer needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    let o = p.plane.object(id)
+    if o.gone { return desk.act.no(CLOSED) }
+    let slab = p.plane.slab_index(id)
+    let no_window: str = "only a window takes keys, fills the view and has its size asked of it"
+    match verb {
+        .AppGo => p.visit(id, false)
+        .AppFit => p.visit(id, true)
+        .AppClose => p.close_object(id)
+        .AppLift => p.lift(id, c.is_on("up"))
+        .AppMove => p.move_app(id, c)
+        .AppResize => {
+            if o.stands { return p.size_thing(id, c.number("width") ?? 0.0) }
+            let .Some(i) = slab else { return desk.act.no(no_window) }
+            p.size_app(i, (c.number("width") ?? 0.0).to_i64(), (c.number("height") ?? 0.0).to_i64(), c.is_on("from_left") ?? false, c.is_on("from_top") ?? false)
+        }
+        .AppMaximize => {
+            let .Some(i) = slab else { return desk.act.no(no_window) }
+            p.maximize_app(i, c.is_on("on"))
+        }
+        _ => {
+            let .Some(i) = slab else { return desk.act.no(no_window) }
+            if p.v.board { return desk.act.no("the board is shown: apps are on the desk's page") }
+            if over(p.plane.slabs[i].phase) { return desk.act.no("${p.plane.slabs[i].title} has ended") }
+            p.give_keys(id)
+            p.answer(id)
+        }
+    }
 }
 
 /// Does what a call asks.
@@ -192,48 +237,16 @@ fn Page.act(mut p: Page, asked: desk.act.Call) -> desk.act.Answer needs { host.w
 
 /// A checked call.
 fn Page.perform(mut p: Page, verb: desk.act.Verb, c: desk.act.Call) -> desk.act.Answer needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
-    // the console's app (console_app.blood), an app that is a thing (things.blood), or not on the plane yet (coming.blood)
-    if p.for_console(verb, c) is .Some(answer) { return answer }
-    if p.for_thing(verb, c) is .Some(answer) { return answer }
     if p.for_coming(verb, c) is .Some(answer) { return answer }
     match verb {
-        .AppStart => p.start_app(c.text("what") ?? "")
-        .AppGo | .KeysGive => {
-            let .Some(i) = p.find_app(c.text("app") ?? "") else { return desk.act.no("there is no app called '${c.text("app") ?? ""}' on the plane") }
-            if verb == .AppGo {
-                p.go_to(i)
-            } else if p.v.board {
-                desk.act.no("the board is shown: apps are on the desk's page")
-            } else if over(p.plane.slabs[i].phase) {
-                desk.act.no("${p.plane.slabs[i].title} has ended")
-            } else {
-                let id = p.plane.slabs[i].id
-                p.give_keys(id)
-                named(id)
-            }
+        .AppStart => {
+            let what: str = c.text("what") ?? ""
+            if !is_console(what) { return p.start_app(what) }
+            p.open_console(true)
+            p.visit(CONSOLE_APP, false)
         }
-        .AppClose => match p.meant(c) {
-            .Ok(i) => p.close_app(i)
-            .Err(why) => desk.act.no(why)
-        }
-        .AppMaximize => match p.meant(c) {
-            .Ok(i) => p.maximize_app(i, c.is_on("on"))
-            .Err(why) => desk.act.no(why)
-        }
-        .AppLift => match p.meant(c) {
-            .Ok(i) => p.lift_app(i, c.is_on("up"))
-            .Err(why) => desk.act.no(why)
-        }
-        .AppFit => match p.meant(c) {
-            .Ok(i) => p.fit_app(i)
-            .Err(why) => desk.act.no(why)
-        }
-        .AppMove => match p.meant(c) {
-            .Ok(i) => p.place_app(i, (c.number("x") ?? 0.0).to_i64(), (c.number("y") ?? 0.0).to_i64())
-            .Err(why) => desk.act.no(why)
-        }
-        .AppResize => match p.meant(c) {
-            .Ok(i) => p.size_app(i, (c.number("width") ?? 0.0).to_i64(), (c.number("height") ?? 0.0).to_i64(), c.is_on("from_left") ?? false, c.is_on("from_top") ?? false)
+        .AppGo | .KeysGive | .AppClose | .AppMaximize | .AppLift | .AppFit | .AppMove | .AppResize => match p.meant_app(verb, c) {
+            .Ok(id) => p.for_app(id, verb, c)
             .Err(why) => desk.act.no(why)
         }
         .KeysTake => {
@@ -413,7 +426,7 @@ fn Page.take_look(mut p: Page, which: str) -> desk.act.Answer needs { std.sys.Fs
 fn Page.maximize_app(mut p: Page, i: u64, on: Option<bool>) -> desk.act.Answer needs { host.wire.Wire, host.wire.Server } {
     let id = p.plane.slabs[i].id
     let large = p.plane.is_large(id)
-    if (on ?? !large) == large { return named(id) }
+    if (on ?? !large) == large { return p.answer(id) }
     if large {
         let _ = p.restore_large()
     } else if p.plane.slabs[i].win == 0 {
@@ -424,7 +437,7 @@ fn Page.maximize_app(mut p: Page, i: u64, on: Option<bool>) -> desk.act.Answer n
         p.enlarge(i, Filled { maximized: true, fullscreen: false })
         p.give_keys(id)
     }
-    named(id)
+    p.answer(id)
 }
 
 fn Page.start_app(mut p: Page, what: str) -> desk.act.Answer needs { std.sys.Fs, std.os.Libc, launch.Posix } {
@@ -434,35 +447,34 @@ fn Page.start_app(mut p: Page, what: str) -> desk.act.Answer needs { std.sys.Fs,
     answer
 }
 
-/// To the app: straight, unturned, the keys to it. `view.back` comes back.
-fn Page.go_to(mut p: Page, i: u64) -> desk.act.Answer needs { host.wire.Wire, host.wire.Server } {
-    let id = p.plane.slabs[i].id
-    let was = p.here()
-    if p.v.board { p.show(false) }
-    let to = p.view_on(i)
-    if was.board || !same_view(to, p.v.camera.to) || was.keys != id { p.trail.push(was) }
-    p.give_keys(id)
-    p.fly(to, .App(id))
-    named(id)
+/// `id` is selected: a window gets the keys; else they are the desk's, and the ring is round it.
+fn Page.select(mut p: Page, id: u32) needs { host.wire.Wire, host.wire.Server } {
+    if p.plane.slab_index(id).is_some() {
+        p.give_keys(id)
+        return
+    }
+    p.take_keys()
+    p.plane.raise(id)
+    p.v.thing = if id == CONSOLE_APP { 0u32 } else { id }
+    p.v.seat.focus = if id == CONSOLE_APP { p.id_of("console") } else { 0u32 }
+    p.v.seat.hover = 0
+    p.ink_old = true
+    p.solid_old = true
+    p.things_old = true
 }
 
-/// As close to the app as shows all of it, its size and shape kept: two of its edges touch the view's. There
-/// already: back to where the person was.
-fn Page.fit_app(mut p: Page, i: u64) -> desk.act.Answer needs { host.wire.Wire, host.wire.Server } {
-    let id = p.plane.slabs[i].id
-    if p.plane.lifted() is .Some(_) { let _ = p.restore_large() }
-    let s = p.plane.slabs[i]
-    let o = outline(s.x, s.y, s.w, s.h)
-    let w = p.v.w.to_f32()
-    let h = p.v.h.to_f32()
-    let zoom = desk.geom.zoom_kept(std.f32.min(w / o.w, h / o.h))
-    let to = desk.geom.View { pan_x: o.cx() - 0.5 * w, pan_y: o.cy() - 0.5 * h, zoom, ..home(false) }
-    if !p.v.board && same_view(to, p.v.camera.to) { return p.go_back() }
-    p.trail.push(p.here())
+/// Straight down on `id`, which is selected; with `fit` as close as shows all of it, and there already back to
+/// where the person was. `view.back` comes back.
+fn Page.visit(mut p: Page, id: u32, fit: bool) -> desk.act.Answer needs { host.wire.Wire, host.wire.Server } {
+    if p.plane.lifted() is .Some(_) && (fit || !p.plane.is_large(id)) { let _ = p.restore_large() }
+    let was = p.here()
     if p.v.board { p.show(false) }
-    p.give_keys(id)
+    let to = p.view_on(id, fit)
+    if fit && !was.board && same_view(to, p.v.camera.to) { return p.go_back() }
+    p.select(id)
+    if fit || was.board || !same_view(to, p.v.camera.to) || was.keys != p.v.hands.keys { p.trail.push(was) }
     p.fly(to, .App(id))
-    named(id)
+    p.answer(id)
 }
 
 /// The camera a stop was, in this window.
@@ -494,10 +506,27 @@ fn Page.go_back(mut p: Page) -> desk.act.Answer needs { host.wire.Wire, host.wir
     desk.act.done()
 }
 
+/// Closes `id`: a window is asked to, an empty slab and a thing go at once, the console is shut.
+fn Page.close_object(mut p: Page, id: u32) -> desk.act.Answer needs { host.wire.Wire, host.wire.Server, desk.ffi.Proc, std.sys.Fs, launch.Posix } {
+    if p.plane.slab_index(id) is .Some(i) { return p.close_app(i) }
+    let answer = p.answer(id)
+    if id == CONSOLE_APP {
+        p.open_console(false)
+    } else {
+        p.plane.forget(id)
+        if p.v.thing == id { p.v.thing = 0 }
+        p.v.grip = .Nothing
+        p.settle_hands()
+        p.redraw(id)
+        p.things_old = true
+    }
+    answer
+}
+
 fn Page.close_app(mut p: Page, i: u64) -> desk.act.Answer needs { host.wire.Wire, host.wire.Server, desk.ffi.Proc, std.sys.Fs, launch.Posix } {
     let id = p.plane.slabs[i].id
     let win = p.plane.slabs[i].win
-    let answer = named(id)
+    let answer = p.answer(id)
     p.plane.end_shell(p.plane.slabs[i])
     if win != 0 {
         p.plane.command(.Close { win })
@@ -512,36 +541,25 @@ fn Page.close_app(mut p: Page, i: u64) -> desk.act.Answer needs { host.wire.Wire
     answer
 }
 
-/// Puts a slab with its window's corner at `x y`, or at the free place nearest to that. The things on it go along.
-fn Page.place_app(mut p: Page, i: u64, x: i64, y: i64) -> desk.act.Answer {
-    let s = p.plane.slabs[i].clone()
-    if p.plane.is_large(s.id) { return desk.act.no("it fills the view: put it back first (app.maximize)") }
-    let desk_at = p.footprint()
-    let to = p.plane.spot_for(i, x, y, desk_at)
-    let answer = named(s.id)
-    if to.0 != x || to.1 != y { answer.note = "something was in the way: at ${to.0},${to.1}" }
+/// `app.move`: its corner there, or at the free place nearest to that. What is on it goes along.
+fn Page.move_app(mut p: Page, id: u32, c: desk.act.Call) -> desk.act.Answer {
+    if p.plane.is_large(id) { return desk.act.no("it fills the view: put it back first (app.maximize)") }
+    let o = p.plane.object(id)
+    let to: [f32; 2] = [c.number("x") ?? o.at[0] + o.mark[0], c.number("y") ?? o.at[1] + o.mark[1]]
+    let went = p.plane.place(id, to)
+    let answer = p.answer(id)
+    let x = std.f32.round(went[0]).to_i64()
+    let y = std.f32.round(went[1]).to_i64()
+    if std.f32.abs(went[0] - to[0]) > 0.6 || std.f32.abs(went[1] - to[1]) > 0.6 { answer.note = "something was in the way: at $x,$y" }
     // the empty slab is larger than its window may be: the window goes where it was asked to
-    if s.win == 0 {
-        p.plane.slabs[i].wish = .Some(((x, y), to))
+    let wish: ((i64, i64), (i64, i64)) = ((std.f32.round(to[0]).to_i64(), std.f32.round(to[1]).to_i64()), (x, y))
+    p.plane.unpin(id)
+    if p.plane.slab_index(id) is .Some(i) && p.plane.slabs[i].win == 0 {
+        p.plane.slabs[i].wish = .Some(wish)
         answer.note = "there when its window comes, if it has room"
     }
-    p.plane.slabs[i].near = .None
-    p.plane.slabs[i].right = .None
-    p.plane.slabs[i].bottom = .None
-    if to.0 != s.x || to.1 != s.y {
-        p.plane.move_slab(i, to.0, to.1)
-        p.slabs_moved()
-        p.things_old = true
-    }
+    p.redraw(id)
     answer
-}
-
-/// Where slab `i` goes when asked to `x y`: there, or the free place nearest to that.
-fn Plane.spot_for(pl: Plane, i: u64, x: i64, y: i64, desk_at: desk.geom.Rect) -> (i64, i64) {
-    let s = pl.slabs[i].clone()
-    if !pl.overlaps(s.id, x, y, s.w, s.h, desk_at) { return (x, y) }
-    let near: [f32; 2] = [(x + s.w / 2).to_f32(), (y + s.h / 2).to_f32()]
-    pl.free_for(s.id, s.w, s.h, near, desk_at, 1.0, 0)
 }
 
 /// Asks the app for another size; the edges not said to stay are the right and bottom ones.
@@ -549,14 +567,15 @@ priv fn Page.size_app(mut p: Page, i: u64, w: i64, h: i64, from_left: bool, from
     let s = p.plane.slabs[i].clone()
     if s.win == 0 { return desk.act.no("it has no window yet") }
     if p.plane.is_large(s.id) { return desk.act.no("it fills the view: put it back first (app.maximize)") }
-    let right = s.right ?? s.x + s.w
-    let bottom = s.bottom ?? s.y + s.h
-    if p.plane.overlaps(s.id, if from_left { right - w } else { s.x }, if from_top { bottom - h } else { s.y }, w, h, p.footprint()) {
+    let at = p.plane.corner(s.id)
+    let right = s.right ?? at.0 + s.w
+    let bottom = s.bottom ?? at.1 + s.h
+    if p.plane.overlaps(s.id, if from_left { right - w } else { at.0 }, if from_top { bottom - h } else { at.1 }, w, h) {
         return desk.act.no("there is no room for that size: the desk or another app is in the way")
     }
     p.plane.slabs[i].right = if from_left { .Some(right) } else { .None }
     p.plane.slabs[i].bottom = if from_top { .Some(bottom) } else { .None }
     p.plane.slabs[i].asked = .Some(Asked { w, h, at: std.perf.now_ns() })
     p.plane.command(.Resize { win: s.win, w: w.to_u64().to_u32(), h: h.to_u64().to_u32() })
-    named(s.id)
+    p.answer(s.id)
 }

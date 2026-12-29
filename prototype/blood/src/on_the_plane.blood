@@ -1,74 +1,158 @@
-/// The objects on the plane (object.blood) as the windows, the console and the things are now: the one place
-/// that knows what each is.
+/// What is on the plane: the list of its objects (object.blood), what each kind is made of, and what is done to
+/// any of them: taking one, moving it, letting it go, lifting it and putting it down, taking it off.
 namespace desk.app
 
 /// How far over what is under it a held window or console keeps.
 const HOVER: f32 = 26.0
 
-/// `desk_at`: the console's footprint (nowhere while it is closed), `juts`: how far its keys and dials stand out of
-/// its face, and what is sunk into it out of its underside.
-fn Plane.objects(pl: Plane, desk_at: desk.geom.Rect, juts: [f32; 2]) -> Vec<Object> {
-    let out: Vec<Object> = []
-    let c = pl.console
-    let at: [f32; 2] = [desk_at.x, desk_at.y + desk_at.h - desk.scene.FRONT_DEPTH]
-    out.push(Object {
-        id: CONSOLE_APP, at, solid: desk.scene.console_solid(desk_at), stud: juts[0], sunk: juts[1], z: c.z, to_z: c.to_z, floats: c.open && c.floats, used: c.used, hover: HOVER
-        holds: desk_at, keeps: if c.lies() { desk.scene.room_kept(desk_at, c.at) } else { desk_at }
-    })
-    for i in 0..pl.slabs.len() {
-        let s = pl.slabs[i]
-        out.push(Object {
-            id: s.id, at: [s.x.to_f32(), s.y.to_f32()], off: s.off, solid: [Piece { rect: outline(0, 0, s.w, s.h), top: desk.scene.TOP }, no_piece()], z: s.z, to_z: s.to_z
-            floats: s.floats, used: s.used, hover: HOVER, holds: pl.kept_off(i), keeps: pl.kept_off(i)
-        })
-    }
-    for t in pl.things {
-        let r = t.foot()
-        out.push(Object { id: t.id, at: [t.x, t.y], solid: [Piece { rect: desk.geom.rect(r.x - t.x, r.y - t.y, r.w, r.h) }, no_piece()], hover: LIFT, stands: true, half: t.half, holds: r, keeps: r })
-    }
+/// A window of `w` by `h` on its slab: the rim round it, the bar above.
+fn window_object(id: u32, w: i64, h: i64) -> Object {
+    Object { id, at: [0.0, 0.0], solid: [Piece { rect: outline(0, 0, w, h), top: desk.scene.TOP }, no_piece()], hover: HOVER }
+}
+
+/// A thing of half size `half` with its middle at `at`: it stands, on the square it keeps.
+fn thing_object(id: u32, at: [f32; 2], half: f32) -> Object {
+    let r = FOOT * half
+    Object { id, at, mark: [-r, -r], solid: [Piece { rect: desk.geom.rect(-r, -r, 2.0 * r, 2.0 * r) }, no_piece()], hover: LIFT, stands: true, half }
+}
+
+/// The console with its place at `at`, its columns those it starts with.
+fn console_object(at: [f32; 2]) -> Object { console_as(Object { id: CONSOLE_APP, at, solid: [no_piece(), no_piece()], hover: HOVER }, desk.scene.first_stand(at)) }
+
+/// The console's object as `on` has it: its solid, and the room it keeps for more columns.
+fn console_as(o: Object, on: desk.scene.Stand) -> Object {
+    let r = desk.scene.desk_footprint(on)
+    let room = desk.scene.room_kept(r, o.at)
+    let solid = desk.scene.console_solid(r)
+    for i in 0..2u64 { solid[i].rect.x += r.x - o.at[0] }
+    let out = o
+    out.solid = solid
+    out.mark = [r.x - o.at[0], r.y - o.at[1]]
+    out.grows = [r.x - room.x, room.x + room.w - r.x - r.w]
     out
 }
 
-/// The objects as this view has them.
-fn Page.objects(p: Page) -> Vec<Object> { p.plane.objects(desk.scene.desk_footprint(p.scene.stand), p.scene.juts) }
+/// The console as its columns are now; a closed one has none.
+fn Plane.shape_console(mut pl: Plane, on: desk.scene.Stand) {
+    let o = pl.object(CONSOLE_APP)
+    if !o.gone { pl.put(console_as(o, on)) }
+}
 
-/// Moves the standers `ids`, which ride on what was moved by `dx dy`, along; one whose place there is taken goes
-/// to the nearest free one.
-fn Plane.ride(mut pl: Plane, ids: [u32], dx: f32, dy: f32) {
-    let riders: Vec<(u64, bool)> = []
-    for id in ids {
-        let .Some(k) = pl.thing_index(id) else { continue }
-        riders.push((k, desk.place.clear(pl.stander_ground(id), pl.things[k].foot(), 0.0)))
-    }
-    for rider in riders {
-        pl.things[rider.0].x += dx
-        pl.things[rider.0].y += dy
-    }
-    for rider in riders {
-        let t = pl.things[rider.0]
-        let taken = pl.stander_ground(t.id)
-        if !rider.1 || desk.place.clear(taken, t.foot(), 0.0) { continue }
-        let at = free_square(taken, t.half, [t.x, t.y], 1.0, 0.0)
-        pl.things[rider.0].x = at[0]
-        pl.things[rider.0].y = at[1]
+/// Window `id` is `w` by `h` now.
+fn Plane.shape(mut pl: Plane, id: u32, w: i64, h: i64) {
+    let o = pl.object(id)
+    o.solid = window_object(id, w, h).solid
+    pl.put(o)
+}
+
+/// The object `id` as it is now; `put` keeps what is changed of it.
+fn Plane.object(pl: Plane, id: u32) -> Object { object_of(pl.objects, id) }
+
+/// Keeps `o`: in the place of the one of its number, else as a new one.
+fn Plane.put(mut pl: Plane, o: Object) {
+    if object_index(pl.objects, o.id) is .Some(i) { pl.objects[i] = o } else { pl.objects.push(o) }
+}
+
+fn Plane.console_open(pl: Plane) -> bool { !pl.object(CONSOLE_APP).gone }
+
+/// The corner of window `id`: whole units.
+fn Plane.corner(pl: Plane, id: u32) -> (i64, i64) {
+    let at = pl.object(id).at
+    (std.f32.round(at[0]).to_i64(), std.f32.round(at[1]).to_i64())
+}
+
+/// `id` was used last: of those that are up it rests on top.
+fn Plane.raise(mut pl: Plane, id: u32) {
+    let o = pl.object(id)
+    if o.used == pl.uses && pl.uses != 0 { return }
+    pl.uses += 1
+    o.used = pl.uses
+    pl.put(o)
+}
+
+/// Puts object `id` at `to`, kept near the plane, and moves `riders`, the standers that go with it (a drag takes
+/// what rode when it began, not what it passes over), along: one whose place there is taken goes to the nearest
+/// free one.
+fn Plane.move_to(mut pl: Plane, id: u32, to: [f32; 2], riders: [u32]) {
+    let o = pl.object(id)
+    let far = FAR.to_f32()
+    let at: [f32; 2] = [std.f32.clamp(to[0], -far, far), std.f32.clamp(to[1], -far, far)]
+    let by: [f32; 2] = [at[0] - o.at[0], at[1] - o.at[1]]
+    // whether each had its place to itself before
+    let alone: Vec<bool> = []
+    for r in riders { alone.push(has_room(pl.objects, pl.object(r))) }
+    o.at = at
+    pl.put(o)
+    for r in riders { pl.put(pl.object(r).moved(by)) }
+    for k in 0..riders.len() {
+        let t = pl.object(riders[k])
+        if alone[k] && way_to_room(pl.objects, t, 0.0) is .Some(way) { pl.put(t.moved(way)) }
     }
 }
 
-/// What thing `id` may not stand in.
-fn Plane.stander_ground(pl: Plane, id: u32) -> Vec<desk.geom.Rect> {
-    let all = pl.objects(nowhere(), [0.0, 0.0])
-    ground_for(all, object_of(all, id))
+/// Takes `id` to move it: it is used now. The standers that ride on it.
+fn Plane.take(mut pl: Plane, id: u32) -> Vec<u32> {
+    pl.raise(id)
+    riders_of(pl.objects, id)
 }
 
-/// Puts slab `i` with its window's corner at `x y`, with `ids`, the things that go with it: a drag takes what
-/// rode when it began, not what it passes over.
-fn Plane.carry(mut pl: Plane, i: u64, x: i64, y: i64, ids: [u32]) {
-    let dx = (x - pl.slabs[i].x).to_f32()
-    let dy = (y - pl.slabs[i].y).to_f32()
-    pl.ride(ids, dx, dy)
-    pl.slabs[i].x = x
-    pl.slabs[i].y = y
+/// Let go of: a stander goes to the nearest free place; another lies where there is nothing under it, and else
+/// floats over that.
+fn Plane.drop(mut pl: Plane, id: u32) {
+    if pl.is_large(id) { return }
+    let o = pl.object(id)
+    if o.stands {
+        let _ = pl.place(id, [o.at[0] + o.mark[0], o.at[1] + o.mark[1]])
+        return
+    }
+    o.floats = !bare(pl.objects, o)
+    o.lifted = false
+    pl.put(o)
+    pl.settle()
 }
 
-/// The same with what rides on it now.
-fn Plane.move_slab(mut pl: Plane, i: u64, x: i64, y: i64) { pl.carry(i, x, y, riders_of(pl.objects(nowhere(), [0.0, 0.0]), pl.slabs[i].id)) }
+/// Puts `id` with its corner (`mark`) at `to`, or at the nearest place where it may be; what rides on it goes
+/// along. The corner it went to.
+fn Plane.place(mut pl: Plane, id: u32, to: [f32; 2]) -> [f32; 2] {
+    let o = pl.object(id)
+    // one that lies moves by whole units, so that a pixel of an app stays one of the screen
+    for i in 0..2u64 { o.at[i] = if o.stands { to[i] - o.mark[i] } else { o.at[i] + std.f32.round(to[i] - o.at[i] - o.mark[i]) } }
+    if way_off(pl.objects, o) is .Some(by) { o = o.moved(by) }
+    pl.move_to(id, o.at, riders_of(pl.objects, id))
+    pl.settle()
+    let at = pl.object(id).at
+    [at[0] + o.mark[0], at[1] + o.mark[1]]
+}
+
+/// Lifts `id` to float, or puts it down on the nearest place with room. True when it had to move for that.
+fn Plane.set_floats(mut pl: Plane, id: u32, up: bool) -> bool {
+    pl.raise(id)
+    let o = pl.object(id)
+    o.floats = up
+    o.lifted = up
+    pl.put(o)
+    let moved = false
+    if !up && way_to_room(pl.objects, o, PUT_GAP.to_f32()) is .Some(by) {
+        pl.move_to(id, o.moved(by).at, riders_of(pl.objects, id))
+        moved = true
+    }
+    pl.settle()
+    moved
+}
+
+/// What floats but was not lifted lies down once there is nothing under it. Called where something has gone or
+/// moved, so that it is part of that step.
+fn Plane.settle(mut pl: Plane) {
+    for i in 0..pl.objects.len() {
+        let o = pl.objects[i]
+        if o.floats && !o.lifted && !o.gone && bare(pl.objects, o) { pl.objects[i].floats = false }
+    }
+}
+
+/// Takes `id` off the plane: it, and what there is of its app.
+fn Plane.forget(mut pl: Plane, id: u32) {
+    pl.slabs.retain { s => s.id != id }
+    pl.things.retain { t => t.id != id }
+    pl.objects.retain { o => o.id != id }
+    pl.settle()
+}

@@ -238,21 +238,26 @@ fn Plane.coming_index(pl: Plane, id: u32) -> Option<u64> {
 }
 
 /// Puts app `k` of `coming` on the plane, in the free place nearest to where it was asked for.
-fn Plane.bring_in(mut pl: Plane, k: u64, desk_at: desk.geom.Rect, aspect: f32) {
+fn Plane.bring_in(mut pl: Plane, k: u64, aspect: f32) {
     let s = pl.coming[k].clone()
     let _ = pl.coming.remove(k) catch { std.NotFound { .. } => { return } }
     let by: [f32; 2] = s.near ?? [0.0, 0.0]
-    let at = pl.free_for(s.id, s.w, s.h, by, desk_at, aspect, GAP)
-    s.x = at.0
-    s.y = at.1
+    pl.add(move s, by, aspect, GAP)
+}
+
+/// Slab `s` comes onto the plane: in the free place nearest to `near`, `gap` off all.
+fn Plane.add(mut pl: Plane, move s: Slab, near: [f32; 2], aspect: f32, gap: i64) {
+    let at = pl.free_for(s.id, s.w, s.h, near, aspect, gap)
+    let o = window_object(s.id, s.w, s.h)
+    o.at = [at.0.to_f32(), at.1.to_f32()]
+    pl.put(o)
     pl.slabs.push(s)
 }
 
 /// The top left corner for the window of slab `id`, of this size, nearest to `near` and clear of everything.
-fn Plane.free_for(pl: Plane, id: u32, w: i64, h: i64, near: [f32; 2], desk_at: desk.geom.Rect, aspect: f32, gap: i64) -> (i64, i64) {
+fn Plane.free_for(pl: Plane, id: u32, w: i64, h: i64, near: [f32; 2], aspect: f32, gap: i64) -> (i64, i64) {
     let size = outline(0, 0, w, h)
-    let all = pl.objects(desk_at, [0.0, 0.0])
-    let at = desk.place.free(taken_for(all, object_of(all, id)), size.w, size.h, gap.to_f32(), near, aspect)
+    let at = desk.place.free(taken_for(pl.objects, pl.object(id)), size.w, size.h, gap.to_f32(), near, aspect)
     (at.0 + desk.scene.RIM.to_i64(), at.1 + desk.scene.BAR.to_i64())
 }
 
@@ -260,18 +265,15 @@ fn Plane.free_for(pl: Plane, id: u32, w: i64, h: i64, near: [f32; 2], desk_at: d
 fn Plane.new_slab(mut pl: Plane, win: u32, w: i64, h: i64) -> Slab {
     pl.last_id += 1
     Slab {
-        id: pl.last_id, win, x: 0i64, y: 0i64, w, h, layers: [], right: .None, bottom: .None
+        id: pl.last_id, win, w, h, layers: [], right: .None, bottom: .None
         start: 0i32, pid: 0i32, title: "", app_id: "", name: "", icon: "", asks: 0u32, moves: 0u32, near: .None, phase: .Running, since: 0u64
     }
 }
 
 /// A new slab in the free place nearest to `near`; its number in the list.
-fn Plane.add_slab(mut pl: Plane, win: u32, w: i64, h: i64, near: [f32; 2], desk_at: desk.geom.Rect, aspect: f32) -> u64 {
+fn Plane.add_slab(mut pl: Plane, win: u32, w: i64, h: i64, near: [f32; 2], aspect: f32) -> u64 {
     let s = pl.new_slab(win, w, h)
-    let at = pl.free_for(s.id, w, h, near, desk_at, aspect, GAP)
-    s.x = at.0
-    s.y = at.1
-    pl.slabs.push(s)
+    pl.add(move s, near, aspect, GAP)
     pl.slabs.len() - 1
 }
 
@@ -322,7 +324,7 @@ fn Plane.has_copy(pl: Plane, program: str) -> bool needs { std.sys.Fs } {
 /// The slab for a window that has none: that of the app waiting for it, else a new one, beside its app's other
 /// windows, else where its start was asked for, else near what is looked at (`near`). None when there is no
 /// room.
-fn Plane.slab_for(mut pl: Plane, win: u32, pid: i32, app_id: str, w: i64, h: i64, near: [f32; 2], desk_at: desk.geom.Rect, aspect: f32) -> Option<u64> needs { std.sys.Fs, launch.Posix } {
+fn Plane.slab_for(mut pl: Plane, win: u32, pid: i32, app_id: str, w: i64, h: i64, near: [f32; 2], aspect: f32) -> Option<u64> needs { std.sys.Fs, launch.Posix } {
     let start = pl.start_of(pid, app_id)
     let found: Option<u32> = .None
     if start != 0 {
@@ -334,7 +336,7 @@ fn Plane.slab_for(mut pl: Plane, win: u32, pid: i32, app_id: str, w: i64, h: i64
             // it comes onto the plane as it is: placed once, at its own size
             pl.coming[k].w = w
             pl.coming[k].h = h
-            pl.bring_in(k, desk_at, aspect)
+            pl.bring_in(k, aspect)
             if pl.slab_index(id) is .Some(i) { pl.slabs[i].near = .None }
         }
         let .Some(i) = pl.slab_index(id) else { return .None }
@@ -352,10 +354,11 @@ fn Plane.slab_for(mut pl: Plane, win: u32, pid: i32, app_id: str, w: i64, h: i64
     }
     for s in pl.slabs {
         if (start != 0 && s.start == start) || s.pid == pid {
-            by = [(s.x + s.w / 2).to_f32(), (s.y + s.h / 2).to_f32()]
+            let at = pl.corner(s.id)
+            by = [(at.0 + s.w / 2).to_f32(), (at.1 + s.h / 2).to_f32()]
         }
     }
-    let at = pl.add_slab(win, w, h, by, desk_at, aspect)
+    let at = pl.add_slab(win, w, h, by, aspect)
     pl.slabs[at].start = start
     pl.slabs[at].pid = pid
     pl.slabs[at].title = title
@@ -366,8 +369,9 @@ fn Plane.slab_for(mut pl: Plane, win: u32, pid: i32, app_id: str, w: i64, h: i64
 fn Plane.remember_place(mut pl: Plane, s: Slab) {
     if s.start != 0 && pl.start_index(s.start) is .Some(i) {
         // a large one was at another place before
-        let at = if pl.large is .Some(l) && l.id == s.id { [l.x + l.w / 2, l.y + l.h / 2] } else { [s.x + s.w / 2, s.y + s.h / 2] }
-        pl.starts[i].near = [at[0].to_f32(), at[1].to_f32()]
+        let size: (i64, i64) = if pl.large is .Some(l) && l.id == s.id { (l.w, l.h) } else { (s.w, s.h) }
+        let at = pl.corner(s.id)
+        pl.starts[i].near = [(at.0 + size.0 / 2).to_f32(), (at.1 + size.1 / 2).to_f32()]
     }
 }
 
@@ -414,7 +418,7 @@ fn Plane.tells(pl: Plane, s: Slab, now: u64) -> bool needs { std.sys.Fs, launch.
 
 /// What apps without a window have to say now. `.0`: one says something else, has come onto the plane, or has
 /// gone; `.1`: one has come onto the plane.
-fn Plane.tick(mut pl: Plane, desk_at: desk.geom.Rect, aspect: f32) -> (bool, bool) needs { desk.ffi.Proc, std.sys.Fs, launch.Posix } {
+fn Plane.tick(mut pl: Plane, aspect: f32) -> (bool, bool) needs { desk.ffi.Proc, std.sys.Fs, launch.Posix } {
     pl.reap()
     let now = std.perf.now_ns()
     let changed = false
@@ -438,7 +442,7 @@ fn Plane.tick(mut pl: Plane, desk_at: desk.geom.Rect, aspect: f32) -> (bool, boo
     let k: u64 = 0
     while k < pl.coming.len() {
         if pl.tells(pl.coming[k], now) {
-            pl.bring_in(k, desk_at, aspect)
+            pl.bring_in(k, aspect)
             came = true
         } else {
             k += 1
@@ -477,7 +481,7 @@ fn Plane.close(mut pl: Plane) needs { host.wire.Server, desk.ffi.Proc, launch.Po
 fn Plane.drop_blank(mut pl: Plane, id: u32) needs { desk.ffi.Proc } {
     let start = 0i32
     for s in pl.waiting() { if s.id == id { start = s.start } }
-    pl.slabs.retain { s => s.id != id }
+    pl.forget(id)
     pl.coming.retain { s => s.id != id }
     if start == 0 { return }
     for other in pl.slabs { if other.start == start { return } }
