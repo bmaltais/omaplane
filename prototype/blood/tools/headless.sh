@@ -27,7 +27,7 @@ done
 [ -n "$slot" ] || { echo "headless: no free session for minutes, or the card is full"; exit 1; }
 dir=$(mktemp -d "${TMPDIR:-/tmp}/desk-sway.XXXXXX")
 chmod 700 "$dir"
-printf 'xwayland disable\ndefault_border none\noutput * resolution %s\n' "${LOOK_OUTPUT:-1920x1080}" >"$dir/config"
+printf 'xwayland disable\ndefault_border none\noutput * resolution %s\n' "${LOOK_OUTPUT:-1920x1080}" >"$dir/sway.config"
 unset DISPLAY WAYLAND_DISPLAY XAUTHORITY SWAYSOCK HYPRLAND_INSTANCE_SIGNATURE
 # nor the person's sound: the desk controls what it finds there (a check with sound of its own sets these again)
 unset PULSE_SERVER PULSE_RUNTIME_PATH PIPEWIRE_REMOTE PIPEWIRE_RUNTIME_DIR
@@ -36,7 +36,7 @@ export XDG_RUNTIME_DIR="$dir" DBUS_SESSION_BUS_ADDRESS=disabled:
 source "$(dirname "$0")/../../host/tools/sweep.sh"
 # what is remembered of started apps stays in here, and the person's settings are neither read nor written
 export XDG_STATE_HOME="$dir/state" XDG_CONFIG_HOME="$dir/config"
-WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 sway --unsupported-gpu -c "$dir/config" >"$dir/sway.log" 2>&1 &
+WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 sway --unsupported-gpu -c "$dir/sway.config" >"$dir/sway.log" 2>&1 &
 sway=$!
 # whatever the command started ends with it, also the apps of a desk that was killed
 # (sway itself by its number: it has a capability, so what it was given cannot be read)
