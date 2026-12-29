@@ -4,8 +4,11 @@
 # The everyday: apps on the plane, in hidden sways. Pictures and logs go to OUT.
 #   tools/apps.sh [OUT]
 # start:    started from the search and late: no empty slab, one place, keys held; its icon; one with no window closed.
-# term:     keys and clicks on the right cell straight, leaning and turned, the wheel, moved, resized, ended, rest.
-# film:     mpv beside a terminal fills the view to whole pixels and back; nothing is drawn out of sight.
+# term:     keys and clicks on the right cell straight, leaning and turned, the wheel; dragged by its bar leaning and
+#           straight, filled from there by a double click and back, resized, rest; whose Ctrl+Z it is; ended while it
+#           fills the view.
+# film:     mpv beside a terminal fills the view to whole pixels and back, its close key there; nothing is drawn out
+#           of sight.
 # pictures: each pixel of an app and its menu on the screen, memory over its frames, the window closed.
 # view:     the desk itself: the window is the offscreen picture; lean, turn, zoom, pan and back; hits while turned.
 set -euo pipefail
@@ -67,10 +70,17 @@ expect() { # wanted, what
   [ "$(got)" = "$1" ] || fail "$2: the terminal got '$(got)', expected '$1'"
   forget
 }
+ctrl_z() { press -M ctrl -k z -m ctrl; }
+# the view zoomed by a wheel notch over bare ground
+zoom_out() {
+  point "to 80 1000"
+  point "wheel -1"
+  settle
+}
 
 part_term() {
   local x y w h
-  run --do 'app.start test-term' --do 'app.move slab.1 40 80' --do 'view.set 960 540'
+  run --do 'app.start test-term' --do 'app.move slab.1 40 80' --do 'view.set 400 540'
   until_ "a terminal" "slab.1 running"
   settle
   w=$(of slab.1 3) h=$(of slab.1 4)
@@ -100,28 +110,90 @@ part_term() {
   expect '\x1b[<0;42;14M\x1b[<0;42;14m' "a click leaning and turned"
   grim "$dir/turned.png"
   press -M ctrl -k Escape -m ctrl
+
+  # dragged by its bar while leaning and turned: the point taken stays under the pointer
+  local tx ty gx gy before looked
+  read -r x y <<<"$(seen 1 100 -20)"
+  read -r tx ty <<<"$(seen 1 100 110)"
+  drag "$x" "$y" "$tx" "$ty"
+  settle
+  read -r gx gy <<<"$(seen 1 100 -20)"
+  ((gx - tx <= 2 && tx - gx <= 2 && gy - ty <= 2 && ty - gy <= 2)) || fail "taken at $x,$y, let go at $tx,$ty, it is at $gx,$gy"
+
+  # a double click on its bar fills the screen exactly, the view unmoved; again, and it is back
+  before=$(place slab.1) looked=$(view)
+  sleep 0.5
+  double "$gx" "$gy"
+  until_ "large" " large=slab.1 "
+  until_ "the app as large as the view" "size=1920x1042 "
+  settle
+  [ "$(view)" = "$looked" ] && [ "$(seen 1 0 0) $(seen 1 1920 1042)" = "0 38 1920 1080" ] ||
+    fail "from a leaning view: $(seen 1 0 0) $(seen 1 1920 1042) $(view), was $looked"
+  sleep 0.5
+  double 200 18
+  until_ "put back" "size=$(cut -d' ' -f2 <<<"$before") "
+  settle
+  [ "$(place slab.1)" = "$before" ] && [ "$(view)" = "$looked" ] || fail "back: $(place slab.1) $(view), was $before $looked"
+  press -M ctrl -k Escape -m ctrl
   press -M ctrl 0 -m ctrl
 
-  # moved by its bar, resized by a corner
+  # moved by its bar straight, resized by a corner
+  local ox oy
+  ox=$(of slab.1 1) oy=$(of slab.1 2)
   read -r x y <<<"$(seen 1 100 -20)"
-  point "to $x $y"
-  point down
-  point "to $((x + 30)) $((y + 120))"
-  point up
+  drag "$x" "$y" $((x + 30)) $((y + 120))
   settle
-  [ "$(of slab.1 1),$(of slab.1 2)" = 70,200 ] || fail "moved: $(place slab.1)"
+  [ "$(of slab.1 1),$(of slab.1 2)" = "$((ox + 30)),$((oy + 120))" ] || fail "moved: $(place slab.1), from $ox,$oy"
   read -r x y <<<"$(seen 1 $((w + 8)) $((h + 8)))"
-  point "to $x $y"
-  point down
-  point "to $((x + 40)) $((y + 30))"
-  point up
+  drag "$x" "$y" $((x + 40)) $((y + 30))
   until_ "resized" "size=$((w + 40))x$((h + 30))"
   settle
   rests "a terminal"
   read -r x y <<<"$(seen 1 100 100)"
   click "$x" "$y"
+  until_ "keys to the terminal" " keys=slab.1 "
+  sleep 0.3
+  forget
+
+  # typed or clicked into last, Ctrl+Z is the app's, also over bare ground
+  was=$(view)
+  point "to 80 1000"
+  ctrl_z
+  expect '\x1a' "Ctrl+Z after a click in the app"
+  [ "$(view)" = "$was" ] || fail "the view moved: $(view), was $was"
+  # the plane touched last, it is the plane's over bare ground, there and forward; a plain z stays typing
+  zoom_out
+  [ "$(view)" != "$was" ] || fail "no zoom: $(view)"
+  ctrl_z
+  settle
+  expect '' "Ctrl+Z over ground after a zoom"
+  [ "$(view)" = "$was" ] || fail "the zoom was not undone: $(view), was $was"
+  press -M ctrl -M shift -k z -m shift -m ctrl
+  settle
+  expect '' "forward over ground"
+  [ "$(view)" != "$was" ] || fail "not done again: $(view)"
+  press z
+  expect z "a plain z"
+  # and over the app it is the app's
+  zoom_out
+  was=$(view)
+  read -r x y <<<"$(seen 1 100 100)"
+  point "to $x $y"
+  ctrl_z
+  expect '\x1a' "Ctrl+Z over the app"
+  [ "$(view)" = "$was" ] || fail "over the app, and the view moved: $(view)"
+
+  # ended while it fills the view: the view stays
+  read -r x y <<<"$(seen 1 100 -20)"
+  sleep 0.5
+  double "$x" "$y"
+  until_ "large" " large=slab.1 "
+  settle
+  was=$(view)
   press -M ctrl d -m ctrl
   gone "an app that ends takes its slab" slab.1
+  settle
+  [[ "$(plane)" != *"large="* && "$(view)" == "$was" ]] || fail "after it ended: $(plane)"
 }
 
 part_film() {
@@ -147,9 +219,21 @@ part_film() {
   n=$(rate)
   [ "$n" -ge 20 ] || fail "filling the view it shows $n pictures a second"
   grim "$dir/large.png"
+  # where the covered terminal is, a click is the film's
+  local tx ty
+  read -r tx ty <<<"$(seen "$(win_of slab.2)" 100 100)"
+  click "$tx" "$ty"
+  await "a click over the covered app" plane "keys=slab.1 "
   sleep 0.3
   click 1882 18
   await "put back to its size and place" apps "$was"
+  sleep 0.5
+  # the film asks by itself, with its own key
+  tap f
+  until_ "full screen by the film's key" " large=slab.1 "
+  sleep 0.8
+  tap f
+  await "back by the film's key" apps "$was"
   sleep 0.5
   tap -M ctrl -k Escape -m ctrl
   local lefts=()
@@ -163,6 +247,16 @@ part_film() {
   n=$(rate)
   [ "$n" -ge 20 ] || fail "back in sight: $n pictures a second"
   grim "$dir/back.png"
+  # its close key while it fills the view
+  was=$(view)
+  read -r x y <<<"$(seen "$(win_of slab.1)" 602 -20)"
+  click "$x" "$y"
+  until_ "large again" " large=slab.1 "
+  sleep 0.8
+  click 1908 18
+  gone "the close key did not close it" slab.1
+  sleep 0.5
+  [[ "$(plane)" != *"large="* && "$(view)" == "$was" ]] || fail "after closing it: $(plane)"
 }
 
 part_pictures() {
@@ -241,6 +335,16 @@ part_view() {
   press -k Tab -k Tab -k Return
   has "keys reach the desk's controls" state " mute true"
   rests "the desk"
+  # the board's text field keeps Ctrl+Z to itself
+  press -M ctrl 0 -m ctrl
+  press n
+  press b
+  until_ "the board" "page=board"
+  read -r x y <<<"$(build/desk --demo-sound --view board --where live.field)"
+  click "$x" "$y"
+  settle
+  press -M ctrl -k z -m ctrl
+  [[ "$(last state)" == *" night true "* && "$(last state)" == *"view board"* ]] || fail "Ctrl+Z in the text field undid: $(last state)"
   swaymsg -q '[app_id=omaplane]' kill
   holds "closed by the compositor" bash -c "! kill -0 $desk"
 }

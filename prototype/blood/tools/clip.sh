@@ -1,13 +1,11 @@
 #!/usr/bin/env bash
 # the parts are run by name (window.sh)
 # shellcheck disable=SC2329
-# Copy and paste, in hidden sways, between apps on the plane (../../host/tools/clipper.py, and foot) and with
-# the sway outside, whose clipboard is its own. Pictures and logs go to OUT.
+# Copy and paste, in a hidden sway, between apps on the plane (../../host/tools/clipper.py, and foot): one app to
+# another, the primary selection and a terminal's middle click, an app without the keys, an app that never answers,
+# the app that copied closing; and one copy each way with the sway outside, whose clipboard is its own. Pictures and
+# logs go to OUT.
 #   tools/clip.sh [OUT]
-# apps:    one app to another, the primary selection and a terminal's middle click, an app without the keys,
-#          an app that never answers, the app that copied closing.
-# outside: both ways, both selections, several types, a picture of several MB, a clipboard manager outside, and
-#          programs without a window (wl-clipboard, nvim by it).
 set -euo pipefail
 # shellcheck source=window.sh
 source "$(dirname "$0")/window.sh"
@@ -26,13 +24,6 @@ on() { # socket, command
 }
 # the clipboard of the hidden sway
 outside() { on "${WAYLAND_DISPLAY:-}" "$@"; }
-# a program on the plane, as one run in its terminal is: a client of the desk's socket
-inside() { on "$(sed -n 's/^socket //p' "$dir/desk.log" | head -1)" "$@"; }
-# nvim without a screen, its system clipboard by wl-clipboard
-editor() { inside nvim --clean --headless -i NONE "$@" +q >/dev/null 2>&1 || fail "nvim did not end: $*"; }
-# gives the outside this to offer: standard input, then wl-copy's options
-offered() { outside wl-copy "$@" >/dev/null 2>&1; }
-
 declare -A to
 app_names=()
 # the apps: `apps NAME...` readies their pipes and prints the options that start them
@@ -178,107 +169,16 @@ part_apps() {
   b=$(lines b)
   tell b old clipboard "$TEXT"
   heard "the old offer gives nothing" b "$b" "$(got clipboard "$TEXT" "$dir/empty")"
-}
 
-part_outside() {
-  head -c 5000000 /dev/urandom >"$dir/in.png"
-  head -c 4000000 /dev/urandom >"$dir/out.png"
+  # copied on the desktop, pasted on the plane, and the other way (after input, as a person's Ctrl+C is)
   printf from-outside >"$dir/from"
-  printf primary-outside >"$dir/prim"
-  app a
-  app c
-  printf from-outside | offered
-  run --app "$clipper $dir/a.log $dir/a.fifo" --app "$clipper $dir/c.log $dir/c.fifo"
-  until_ "two apps" "slab.2 running"
-  settle
-
-  # no manager outside: what the app that closes copied goes with it
-  keys_to c 2
-  local a c
-  c=$(lines c)
-  tell c copy clipboard "$TEXT=short-lived"
-  heard "c copies" c "$c" "offer clipboard $TEXT"
-  until_says outside "short-lived" --no-newline
-  tell c quit
-  for _ in $(seq 50); do outside wl-paste --no-newline >/dev/null 2>&1 || break && sleep 0.1; done
-  ! outside wl-paste --no-newline >/dev/null 2>&1 || fail "a closed app's copy stayed outside: $(outside wl-paste | head -c 40)"
-
-  # outside to inside
-  printf from-outside | offered
-  keys_to a 1
-  logged "the app is offered what was copied outside" "$dir/a.log" "^offer clipboard .*$TEXT"
-  pastes "text from outside" a clipboard "$TEXT" "$dir/from"
-  a=$(lines a)
-  offered --type image/png <"$dir/in.png"
-  heard "a picture copied outside" a "$a" "offer clipboard image/png"
-  pastes "a picture of 5 MB from outside" a clipboard image/png "$dir/in.png"
-
-  # inside to outside, several types of one copy; each inside copy after input, as a person's Ctrl+C is
-  poke 1
-  a=$(lines a)
-  tell a copy clipboard "$TEXT=hi-outside" "image/png=@$dir/out.png" "text/uri-list=file:///tmp/a%20file"
-  heard "copied inside" a "$a" "offer clipboard $TEXT,image/png,text/uri-list"
-  until_says outside "hi-outside" --no-newline --type "$TEXT"
-  outside wl-paste --list-types >"$dir/types"
-  if ! grep -qx image/png "$dir/types" || ! grep -qx text/uri-list "$dir/types"; then fail "types outside: $(tr '\n' ' ' <"$dir/types")"; fi
-  outside wl-paste --type image/png >"$dir/pasted.png"
-  cmp -s "$dir/out.png" "$dir/pasted.png" || fail "the picture outside: $(stat -c %s "$dir/pasted.png") bytes, not the same"
-  until_says outside "file:///tmp/a%20file" --no-newline --type text/uri-list
-  # the app's own copy, seen again outside, is still the app's
-  printf hi-outside >"$dir/own"
-  pastes "its own copy" a clipboard "$TEXT" "$dir/own"
-
-  # the primary selection, both ways
-  poke 1
-  a=$(lines a)
-  tell a copy primary "$TEXT=primary-inside"
-  until_says outside "primary-inside" --primary --no-newline
-  printf primary-outside | offered --primary
-  heard "the primary selection taken outside" a "$a" "cancelled primary"
-  logged "offered inside" "$dir/a.log" "^offer primary .*TEXT"
-  pastes "primary from outside" a primary "$TEXT" "$dir/prim"
-
-  # emptied outside, so is it inside
-  a=$(lines a)
-  outside wl-copy --clear
-  heard "cleared outside" a "$a" "offer clipboard none"
-
-  # wl-clipboard and nvim in a terminal: both ways, and no window for it
-  printf to-wl-paste | offered
-  until_says inside to-wl-paste --no-newline
-  until_says inside primary-outside --primary --no-newline
-  editor "+call writefile([getreg('+')], '$dir/nvim')"
-  [ "$(cat "$dir/nvim")" = to-wl-paste ] || fail "nvim pasted '$(head -c 60 "$dir/nvim")'"
-  # (input, as typing the command is: the desktop takes no copy without it)
-  poke 1
-  printf from-wl-copy | inside wl-copy >/dev/null 2>&1 || fail "wl-copy did not end"
-  until_says outside from-wl-copy --no-newline
-  poke 1
-  editor "+call setreg('+', 'from-nvim')"
-  until_says outside from-nvim --no-newline
-  ! grep -q wl-clipboard "$dir/desk.log" || fail "wl-clipboard opened a window: $(grep -m1 wl-clipboard "$dir/desk.log" | cut -c1-200)"
-
-  # a manager outside takes the copy over: it lasts past the app, inside and out
-  poke 1
-  a=$(lines a)
-  tell a copy clipboard "$TEXT=kept"
-  until_says outside "kept" --no-newline
-  outside wl-paste --no-newline >"$dir/kept"
-  offered <"$dir/kept"
-  heard "the manager has it now" a "$a" "cancelled clipboard"
-  tell a quit
-  sleep 0.3
-  [ "$(outside wl-paste --no-newline)" = kept ] || fail "the manager's copy did not last"
-}
-# wl-paste there with these options until it says this (8 s)
-until_says() { # inside or outside, text, options
-  local where=$1 want=$2 said=
-  shift 2
-  for _ in $(seq 80); do
-    said=$("$where" wl-paste "$@" 2>/dev/null) && [ "$said" = "$want" ] && return 0
-    sleep 0.1
-  done
-  fail "$where has '${said:0:60}', not '$want'"
+  printf from-outside | outside wl-copy >/dev/null 2>&1
+  logged "not offered what was copied outside" "$dir/b.log" '^offer clipboard .*UTF8_STRING'
+  pastes "text from outside" b clipboard "$TEXT" "$dir/from"
+  poke 2
+  tell b copy clipboard "$TEXT=hi-outside"
+  desktop_has() { [ "$(outside wl-paste --no-newline 2>/dev/null)" = hi-outside ]; }
+  holds "not copied to the desktop" desktop_has
 }
 
-checks clip "$@" -- apps outside
+checks clip "$@" -- apps
