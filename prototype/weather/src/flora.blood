@@ -65,19 +65,92 @@ fn lump(mut m: weather.mesh.Mesh, at: [f32; 3], r: [f32; 3], colour: [f32; 3], s
     for i in faces { m.indices.push(first + i) }
 }
 
-/// Out of leaf the crown's vertices from `first` on are a smaller haze of twigs: `twigs` their colour, and each
-/// `shrink` of the way in to the upright axis at its own height `z`.
-fn goes_bare(mut m: weather.mesh.Mesh, first: u64, z: f32, twigs: [f32; 3], shrink: f32) {
+/// The vertices of `m` from `first` on go with the share `by`: at none of it as made, at all of it drawn together
+/// into `at`, where they have no area and are not seen.
+fn sheds(mut m: weather.mesh.Mesh, first: u64, at: [f32; 3], by: u32) {
+    open_air(mut m)
     for i in first..m.count() {
-        let at = i * thing.kind.COAT
-        let v = i * weather.mesh.VERTEX
-        for k in 0..3u64 {
-            m.coat[at + k] = twigs[k]
-            m.coat[at + 8 + k] = -shrink * (m.vertices[v + k] - if k == 2 { z } else { 0.0 })
-        }
-        m.coat[at + 3] = BARE.to_f32()
-        m.coat[at + 11] = BARE.to_f32()
+        let c = i * thing.kind.COAT
+        for k in 0..3u64 { m.coat[c + 8 + k] = at[k] - m.vertices[i * weather.mesh.VERTEX + k] }
+        m.coat[c + 11] = by.to_f32()
     }
+}
+
+/// The other way round: drawn together at `at` until the share `by` lets them out to where they were made.
+fn grows(mut m: weather.mesh.Mesh, first: u64, at: [f32; 3], by: u32) {
+    open_air(mut m)
+    for i in first..m.count() {
+        let c = i * thing.kind.COAT
+        for k in 0..3u64 {
+            m.coat[c + 8 + k] = m.vertices[i * weather.mesh.VERTEX + k] - at[k]
+            m.vertices[i * weather.mesh.VERTEX + k] = at[k]
+        }
+        m.coat[c + 11] = by.to_f32()
+    }
+}
+
+/// A lump of leaves, gone out of leaf.
+fn leaves(mut m: weather.mesh.Mesh, at: [f32; 3], r: [f32; 3], colour: [f32; 3], seed: i64) {
+    let first = m.count()
+    lump(mut m, at, r, colour, seed)
+    sheds(mut m, first, at, BARE)
+}
+
+/// A twig: one thin triangle, `wide` at its root.
+fn twig(mut m: weather.mesh.Mesh, a: [f32; 3], b: [f32; 3], wide: f32, colour: [f32; 3]) {
+    let d = weather.mesh.sub(b, a)
+    let flat = std.f32.max(std.f32.hypot(d[0], d[1]), 0.0001)
+    let side: [f32; 3] = [-d[1] / flat * wide * 0.5, d[0] / flat * wide * 0.5, 0.0]
+    let n = weather.mesh.unit([d[0], d[1], std.f32.abs(d[2]) + flat])
+    let stuff = thing.kind.lets_through(weather.mesh.material(0.95, 0.0), THIN)
+    let first = m.count().to_u32()
+    let _ = m.vertex(weather.mesh.sub(a, side), n, colour, stuff)
+    let _ = m.vertex(weather.mesh.add(a, side), n, colour, stuff)
+    let _ = m.vertex(b, n, colour, stuff)
+    m.triangle(first, first + 1, first + 2)
+}
+
+/// Point `i` of `of` strewn over a dome of radii `r` round `at` by golden steps, pushed in and out.
+fn dome(at: [f32; 3], r: [f32; 3], i: u64, of: u64, seed: i64) -> [f32; 3] {
+    let up = 1.0 - 1.4 * (i.to_f32() + 0.5) / of.to_f32()
+    let a = i.to_f32() * 2.3999632 + seed.to_f32()
+    let flat = std.f32.sqrt(std.f32.max(1.0 - up * up, 0.0))
+    let out = 0.75 + 0.5 * thing.noise.chance(i.to_i64(), seed, 41)
+    [at[0] + r[0] * out * flat * std.f32.cos(a), at[1] + r[1] * out * flat * std.f32.sin(a), at[2] + r[2] * out * up]
+}
+
+/// A crown out of leaf: `boughs` from the trunk at `fork` and many twigs from their ends out to where the leaves
+/// were, so that one sees through it. In leaf it is not there.
+fn bare_crown(mut m: weather.mesh.Mesh, fork: [f32; 3], at: [f32; 3], r: [f32; 3], boughs: u64, thick: f32, twigs: u64, wide: f32, seed: i64) {
+    let first = m.count()
+    let bark = weather.mesh.rgb(0x57452f)
+    // the boughs leave the trunk one over another
+    let starts: Vec<[f32; 3]> = []
+    let ends: Vec<[f32; 3]> = []
+    for j in 0..boughs {
+        let start: [f32; 3] = [fork[0], fork[1], fork[2] + r[2] * (0.8 * j.to_f32() / boughs.to_f32() - 0.4)]
+        let end = dome(at, [r[0] * 0.6, r[1] * 0.6, r[2] * 0.6], j, boughs, seed + 1)
+        limb(mut m, start, end, thick, 3, bark)
+        starts.push(start)
+        ends.push(end)
+    }
+    for i in 0..twigs {
+        let tip = dome(at, r, i, twigs, seed)
+        // from somewhere along the outer half of the nearest bough
+        let root = fork
+        let near: f32 = 100.0
+        let along = 0.45 + 0.55 * thing.noise.chance(i.to_i64(), seed, 43)
+        for j in 0..ends.len() {
+            let d = weather.mesh.sub(tip, ends[j])
+            let far = d[0] * d[0] + d[1] * d[1] + d[2] * d[2]
+            if far < near {
+                near = far
+                root = weather.mesh.blend(starts[j], ends[j], along)
+            }
+        }
+        twig(mut m, root, tip, wide, weather.mesh.shade(weather.mesh.rgb(0x6e5c42), 0.75 + 0.5 * thing.noise.chance(i.to_i64(), seed, 42)))
+    }
+    grows(mut m, first, fork, BARE)
 }
 
 /// Room for the coat of each vertex: open to the air, nothing going anywhere.
@@ -87,31 +160,31 @@ fn open_air(mut m: weather.mesh.Mesh) {
     }
 }
 
-/// A broad tree of height 1 in leaf.
+/// A broad tree of height 1.
 fn broad(tall: bool) -> weather.mesh.Mesh {
     let m = weather.mesh.Mesh {}
     trunk(mut m, 0.06, 0.6, weather.mesh.rgb(if tall { 0x8d887c } else { 0x4d3b2c }))
-    let crown = m.count()
     let green = weather.mesh.rgb(if tall { 0x62823c } else { 0x4a6b2c })
     if tall {
-        lump(mut m, [0.0, 0.0, 0.64], [0.21, 0.21, 0.33], green, 3)
-        lump(mut m, [0.11, 0.05, 0.47], [0.16, 0.16, 0.17], green, 4)
+        leaves(mut m, [0.0, 0.0, 0.64], [0.21, 0.21, 0.33], green, 3)
+        leaves(mut m, [0.11, 0.05, 0.47], [0.16, 0.16, 0.17], green, 4)
+        bare_crown(mut m, [0.0, 0.0, 0.45], [0.0, 0.0, 0.64], [0.22, 0.22, 0.36], 4, 0.035, 34, 0.045, 3)
     } else {
-        lump(mut m, [0.0, 0.0, 0.66], [0.33, 0.33, 0.3], green, 1)
-        lump(mut m, [0.19, 0.07, 0.5], [0.23, 0.23, 0.21], green, 2)
-        lump(mut m, [-0.17, -0.11, 0.54], [0.22, 0.22, 0.2], green, 6)
+        leaves(mut m, [0.0, 0.0, 0.66], [0.33, 0.33, 0.3], green, 1)
+        leaves(mut m, [0.19, 0.07, 0.5], [0.23, 0.23, 0.21], green, 2)
+        leaves(mut m, [-0.17, -0.11, 0.54], [0.22, 0.22, 0.2], green, 6)
+        bare_crown(mut m, [0.0, 0.0, 0.42], [0.0, 0.0, 0.64], [0.37, 0.37, 0.32], 5, 0.04, 42, 0.05, 1)
     }
     open_air(mut m)
-    goes_bare(mut m, crown, 0.6, weather.mesh.rgb(0x74635a), 0.35)
     m
 }
 
 /// A limb of a tree from `a` to `b`, `r` thick at its root and a third of that at its end.
-fn limb(mut m: weather.mesh.Mesh, a: [f32; 3], b: [f32; 3], r: f32, colour: [f32; 3]) {
+fn limb(mut m: weather.mesh.Mesh, a: [f32; 3], b: [f32; 3], r: f32, sides: u64, colour: [f32; 3]) {
     let inside: [f32; 3] = [(a[0] + b[0]) * 0.5, (a[1] + b[1]) * 0.5, (a[2] + b[2]) * 0.5]
-    for k in 0..5u64 {
-        let p = around(k, 5, 1.0, 0.0)
-        let q = around(k + 1, 5, 1.0, 0.0)
+    for k in 0..sides {
+        let p = around(k, sides, 1.0, 0.0)
+        let q = around(k + 1, sides, 1.0, 0.0)
         let root0: [f32; 3] = [a[0] + p[0] * r, a[1] + p[1] * r, a[2]]
         let root1: [f32; 3] = [a[0] + q[0] * r, a[1] + q[1] * r, a[2]]
         let end0: [f32; 3] = [b[0] + p[0] * r * 0.35, b[1] + p[1] * r * 0.35, b[2]]
@@ -122,21 +195,20 @@ fn limb(mut m: weather.mesh.Mesh, a: [f32; 3], b: [f32; 3], r: f32, colour: [f32
 }
 
 /// A large broad tree of height 1: trunk, limbs, and a crown of many small uneven clumps, the lower and inner ones
-/// darker. `blossom`: the colour its clumps go over to in spring.
+/// darker. `blossom`: the colour of the clumps that come out in spring, before the leaves.
 fn great(blossom: Option<[f32; 3]>) -> weather.mesh.Mesh {
     let m = weather.mesh.Mesh {}
     let bark = weather.mesh.rgb(0x4a382a)
-    limb(mut m, [0.0, 0.0, 0.0], [0.02, 0.01, 0.44], 0.07, bark)
+    limb(mut m, [0.0, 0.0, 0.0], [0.02, 0.01, 0.44], 0.07, 5, bark)
     // the roots spread
     for k in 0..5u64 {
         let p = around(k, 5, 0.14, -0.01)
-        limb(mut m, p, [0.0, 0.0, 0.09], 0.02, bark)
+        limb(mut m, p, [0.0, 0.0, 0.09], 0.02, 5, bark)
     }
     for k in 0..6u64 {
         let p = around(k, 6, 0.24 + 0.06 * thing.noise.chance(k.to_i64(), 1, 44), 0.6 + 0.14 * thing.noise.chance(k.to_i64(), 2, 44))
-        limb(mut m, [0.01, 0.0, 0.3 + 0.025 * k.to_f32()], p, 0.032, bark)
+        limb(mut m, [0.01, 0.0, 0.3 + 0.025 * k.to_f32()], p, 0.032, 5, bark)
     }
-    let crown = m.count()
     let green = weather.mesh.rgb(0x4c6c2d)
     let clumps: u64 = 96
     for i in 0..clumps {
@@ -149,27 +221,23 @@ fn great(blossom: Option<[f32; 3]>) -> weather.mesh.Mesh {
         let at: [f32; 3] = [0.36 * out * flat * std.f32.cos(a), 0.36 * out * flat * std.f32.sin(a), 0.68 + 0.27 * out * up]
         let r = 0.042 + 0.05 * thing.noise.chance(k, 4, 44)
         let light = 0.55 + 0.55 * std.f32.max(up, 0.0) + 0.8 * thing.noise.chance(k, 5, 44) * thing.noise.chance(k, 6, 44)
-        lump(mut m, at, [r, r, r * 0.72], weather.mesh.shade(green, light), k + 20)
-    }
-    open_air(mut m)
-    goes_bare(mut m, crown, 0.6, weather.mesh.rgb(0x6d5c50), 0.45)
-    if blossom is .Some(pink) {
-        for i in crown..m.count() {
-            let at = i * thing.kind.COAT
-            let v = i * weather.mesh.VERTEX
-            // lighter where the leaves were lighter
-            let light = std.f32.clamp(m.vertices[v + 7] / green[1], 0.7, 1.25)
-            for c in 0..3u64 { m.coat[at + 4 + c] = pink[c] * light }
-            m.coat[at + 7] = BLOSSOM.to_f32()
+        leaves(mut m, at, [r, r, r * 0.72], weather.mesh.shade(green, light), k + 20)
+        if blossom is .Some(pink) {
+            let first = m.count()
+            // lighter where the leaves are lighter
+            lump(mut m, at, [r * 1.08, r * 1.08, r * 0.8], weather.mesh.shade(pink, std.f32.clamp(light, 0.7, 1.25)), k + 20)
+            grows(mut m, first, at, BLOSSOM)
         }
     }
+    bare_crown(mut m, [0.01, 0.0, 0.46], [0.0, 0.0, 0.66], [0.42, 0.42, 0.33], 11, 0.022, 260, 0.018, 44)
+    open_air(mut m)
     m
 }
 
 /// A large spruce of height 1: many ragged tiers, each turned against the one below, round a trunk.
 fn pine() -> weather.mesh.Mesh {
     let m = weather.mesh.Mesh {}
-    limb(mut m, [0.0, 0.0, 0.0], [0.0, 0.0, 0.85], 0.05, weather.mesh.rgb(0x46342a))
+    limb(mut m, [0.0, 0.0, 0.0], [0.0, 0.0, 0.85], 0.05, 5, weather.mesh.rgb(0x46342a))
     let green = weather.mesh.rgb(0x2f5138)
     let stuff = thing.kind.lets_through(weather.mesh.material(0.92, 0.0), THIN)
     let tiers: u64 = 9
@@ -196,10 +264,10 @@ fn pine() -> weather.mesh.Mesh {
 fn bush() -> weather.mesh.Mesh {
     let m = weather.mesh.Mesh {}
     let green = weather.mesh.rgb(0x55702f)
-    lump(mut m, [0.0, 0.0, 0.5], [1.0, 1.0, 0.75], green, 7)
-    lump(mut m, [0.65, 0.35, 0.3], [0.6, 0.6, 0.5], weather.mesh.shade(green, 1.15), 8)
+    leaves(mut m, [0.0, 0.0, 0.5], [1.0, 1.0, 0.75], green, 7)
+    leaves(mut m, [0.65, 0.35, 0.3], [0.6, 0.6, 0.5], weather.mesh.shade(green, 1.15), 8)
+    bare_crown(mut m, [0.0, 0.0, 0.05], [0.1, 0.05, 0.3], [1.0, 1.0, 0.8], 0, 0.0, 18, 0.16, 7)
     open_air(mut m)
-    goes_bare(mut m, 0, 0.0, weather.mesh.rgb(0x6d5b4c), 0.0)
     m
 }
 
@@ -308,6 +376,18 @@ fn shape_of(move m: weather.mesh.Mesh) -> thing.kind.Model {
     thing.kind.Model { vertices: std.mem.take(mut m.vertices), indices: std.mem.take(mut m.indices), coat: std.mem.take(mut m.coat) }
 }
 
+/// A tuft of reeds of height 1, green.
+fn reed() -> weather.mesh.Mesh {
+    let m = weather.mesh.Mesh {}
+    for i in 0..9u64 {
+        let k = i.to_i64()
+        let foot = around(i, 9, 0.5 * thing.noise.chance(k, 1, 48), 0.0)
+        let tip: [f32; 3] = [foot[0] * 1.6, foot[1] * 1.6, 0.6 + 0.5 * thing.noise.chance(k, 2, 48)]
+        twig(mut m, foot, tip, 0.2, weather.mesh.shade(weather.mesh.rgb(0x647a34), 0.8 + 0.4 * thing.noise.chance(k, 3, 48)))
+    }
+    m
+}
+
 /// The copies: a list of places for each shape (none for a shape that nothing is sown of).
 pub fn Land.copies(l: Land) -> Vec<thing.kind.Copies> {
     let out: Vec<thing.kind.Copies> = []
@@ -333,6 +413,11 @@ pub fn Land.copies(l: Land) -> Vec<thing.kind.Copies> {
                 place.late = 0.7 * a
                 place.by = AUTUMN
             }
+            // green in the season, straw out of it
+            if what == REED {
+                place.other = [tint[0] * 2.3, tint[1] * 1.25, tint[2] * 1.3]
+                place.by = OFF_SEASON
+            }
             places.push(place)
         }
         let shape: weather.mesh.Mesh = if what == SPRUCE { conifer(4, 0.3, weather.mesh.rgb(0x315339)) }
@@ -346,6 +431,7 @@ pub fn Land.copies(l: Land) -> Vec<thing.kind.Copies> {
             else if what == BOULDER { boulder() }
             else if what == GREAT { great(.None) }
             else if what == PINE { pine() }
+            else if what == REED { reed() }
             else { great(.Some(weather.mesh.rgb(0xf0a9bd))) }
         out.push(thing.kind.Copies { shape: shape_of(move shape), places })
     }

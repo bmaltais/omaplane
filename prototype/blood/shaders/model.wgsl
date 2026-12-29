@@ -37,6 +37,8 @@ struct Slot {
     // how the fittings are turned (a quaternion) and what about (thing.kind.Swing)
     swing: vec4f,
     about: vec4f,
+    // of each ball the share that is not lit, below 0 when the light is on its left
+    unlit: array<vec4f, 2>,
 }
 // never loaded as a whole: a block is 400 kB
 @group(1) @binding(0) var<storage, read> slots: array<Slot, 8>;
@@ -335,11 +337,24 @@ fn ball_of(f: B) -> Orb {
     let colour = ball.colour.rgb * strong;
     let far = miss / r;
     let halo = 0.5 * strong * exp(-max(far - 1.0, 0.0) * 2.0) * (1.0 - smoothstep(0.6 * AROUND, AROUND, far)) * mix(1.0, 0.55, saturate(slots[s].light.x));
-    let alpha = cover + halo * (1.0 - cover);
-    let core = mix(colour, vec3f(1.0), 0.7 * saturate(1.0 - far * far));
-    let rgb = (srgb(core) * cover + srgb(ball.colour.rgb) * halo * (1.0 - cover)) / max(alpha, 1e-4);
+    // a ball lit from one side: its light comes from that side of the screen, however the view is turned
+    let unlit = slots[s].unlit[part_of(f.id) >> 2u][part_of(f.id) & 3u];
+    let right = normalize(dpdx(f.world));
+    let turn = 1.0 - 2.0 * abs(unlit);
+    let toward = select(1.0, -1.0, unlit < 0.0) * sqrt(1.0 - turn * turn) * dot(eye + way * t - at, right) / r + turn * sqrt(saturate(1.0 - far * far));
+    let edge = px / r;
+    let face = select(smoothstep(-edge, edge, toward), 1.0, unlit == 0.0);
+    // one that glows goes white in the middle; one that is lit keeps its colour, a little darker towards its limb, so
+    // that it is found on a light desk, and its dark part is a faint slate
+    let glowing = mix(colour, vec3f(1.0), 0.7 * saturate(1.0 - far * far));
+    let core = select(colour * (0.75 + 0.25 * sqrt(saturate(1.0 - far * far))), glowing, unlit == 0.0);
+    let slate = dot(colour, vec3f(0.3333)) * vec3f(0.27, 0.3, 0.37);
+    let skin = mix(srgb(slate), srgb(core), face);
+    let glow = halo * (1.0 - abs(unlit));
+    let shown = cover + glow * (1.0 - cover);
+    let rgb = (skin * cover + srgb(ball.colour.rgb) * glow * (1.0 - cover)) / max(shown, 1e-4);
     let clip = surfs[0].m * vec4f(eye + way * (t - sqrt(max(r * r - miss * miss, 0.0))), 1.0);
-    return Orb(rgb + dither(f.clip.xy), alpha, cover, clip.z / clip.w);
+    return Orb(rgb + dither(f.clip.xy), shown, cover, clip.z / clip.w);
 }
 
 // ---- words: the desk's glyph outlines on a plane of the thing's ----

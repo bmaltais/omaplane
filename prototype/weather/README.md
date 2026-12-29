@@ -23,11 +23,20 @@ first), seconds a turn, plays by itself.
 
 The land stands in its own light (`thing.kind.Surroundings`, `light.blood`): the sun of the hour where it truly is,
 warm and low in the evening, the moon by night, sky and ground light by hour and cloud, haze by fog and rain, lit
-windows and a village lamp after dusk. Single clouds shade it. Trees, bushes and houses are copies of eight shapes,
+windows and a village lamp after dusk. Trees, bushes, reeds and houses are copies of thirteen shapes,
 each with its own size, height, turn and tint; lakes and sea are water. It is made as a model maker's diorama: rock with
 ledges, strata and crevices where mountains are steep, scree and boulders under it, woods up to a ragged tree line;
 a few large trees near the rim; a painted detail over the ground (furrows and hedges, tufts, gravel); a cut side of
 earth with stones on a turned wooden base with a lip; in spring some trees blossom, in autumn leaves lie under them.
+In winter the grass is olive to straw, the fields bare, and broad trees are boughs and twigs one sees through.
+
+**The sky.** All clouds stay well above the highest ground. Up to about two thirds cover they are single heaps that
+shade the land; from there to 86 % they give way to a high thin even layer in flat, shadowless, cool light; what
+rains stays heaped, a dark flat base under a lighter top. Clouds are warm only in a mostly clear sky near sunrise and
+sunset. Fog is one layer with a soft top in the low ground: tree tops, roofs and hills stand out, and it fades at the
+rim. At night the ball is the moon in its phase of that hour, lit from the right when waxing as seen north of the
+equator (from the left south of it), however the land is spun or the view turned; while the moon is down there is
+no ball, and the land has only the sky's little light.
 
 The land's turn is the thing's matrix (`State.own[0]`: how far a hand has spun it), the ring's is a turn of its fittings (`Look.swing`, its numbers words of the
 fittings). The land is grown once (`Kind.keep`), and its model and copies are made once: snow,
@@ -101,7 +110,7 @@ Open-Meteo's geocoding. Without a place file `geo.omarchy.org` is asked, as Omar
     blood/tools/sample.sh            # in prototype/: part "weather" drives it in a hidden window, no network
     blood build weather.check.main -o build/check --release
     build/check time testdata
-    build/check files DIR testdata SCENE   # a made-up place as the cache would hold it (DIR: a test's own)
+    build/check files DIR testdata SCENE [UNIX]  # a made-up place as the cache would hold it (DIR: a test's own)
     build/check fetch PLACEFILE CACHE   # fetches for real; use a public place (Zermatt: testdata is of it)
 
 ## Sounds
