@@ -59,6 +59,7 @@ time, temperature as a line, rain (snow: paler) as bars, the shown hour marked, 
 | `read.blood`, `forecast.blood` | strict JSON in; whatever a server sends is read or refused |
 | `known.blood` | all that is known as plain values, written as one list of numbers and one short text |
 | `hour.blood`, `sky.blood`, `words.blood` | the weather of any moment, eased between the hours; sun, moon and phase; the words |
+| `ground.blood` | what really lies there: the map tiles, their classes and colours, whose they are |
 | `heights.blood`, `land.blood`, `town.blood`, `paint.blood` | the land: shape, water, sides and base; roads and where houses and trees stand; what a moment makes of it |
 | `flora.blood`, `picture.blood`, `light.blood` | the shapes of trees, houses and boulders as copies; the pictures (ground detail, cut earth, wood) and where each vertex lies in them; the light and air of a moment |
 | `rim.blood`, `sunpath.blood` | the ring of 24 hours; the sun's way over the model and back from a ray to its hour |
@@ -77,6 +78,62 @@ foot. Ten numbers a vertex: place, normal, colour (linear), and `rough + 2 * rou
 base reaches 0.845. Noise, the pictures of earth and wood, the rain streak and a cloud's make are `thing.craft`'s,
 shared with the desk's sample land. `Soft`, `Drops` and `Lamp` are the
 desk's, field by field.
+
+## The ground
+
+The heights give the shape; **what lies on it** comes from two map pictures, so that the land is recognisably yours.
+A 10 m pixel is far too coarse to lay over a land seen close (it looks like a blurred photo), so no picture is shown:
+woods, water, houses and fields stand **where** the pictures have them, the ground's broad colour goes towards the
+true one, and all detail stays ours.
+
+The feed makes of them a grid of 192 by 192 cells (62 m), each a class (trees, scrub, grass, crop, built, bare, snow,
+water, wetland, moss) and a colour: a third of a cell is enough for water and for houses, so that rivers and streets
+stay. From it: trees where the trees are (smaller, so that the clearings show), no tree line or rock where something
+grows, houses where it is built (at most 700) with the church in the densest part, no road where nothing is built,
+water (also rivers and small lakes the heights do not show) on the ground there, ploughed patchwork on cropland with
+each field in the colour of its middle, ice white the year round, and everywhere the colour seen, lifted and evened.
+Seasons, snow and frost work as before. Roads are still made up.
+
+**The land never waits for it**: without network, tiles or the service it is the made-up land; the true one takes
+its place once, in one cut (the shape, base, sky and rim stay). Kept tiles are used at once from the next start.
+The feed fetches them after a forecast, one at a time, at most 9 of each picture, once for a place; what is missing
+it tries again with later forecasts, four rounds a run. A tile is kept only if it decodes to 256 by 256 (the
+language's own decoder, at most 65536 pixels; curl takes at most 2 MB). The feed also paints the land's pictures
+(it grows the land for that), so the desk's loop stands about 250 ms for a new land instead of about 510.
+
+### Where it comes from, and on what terms
+
+**EOxCloudless 2016** (colour), <https://cloudless.eox.at/license-non-commercial>:
+
+> For the year 2016, EOxCloudless is licensed under the Creative Commons Attribution 4.0 International License.
+
+> Feel free to use the provided service endpoints (WMTS or WMS) directly in your application. Just make sure to
+> follow the license conditions which are the attribution requirements for the corresponding year and
+> non-commercial usage (2018 - 2025).
+
+The 2016 picture is CC BY 4.0 (the service's capabilities say the same of a 2017 layer); 2018 and later are
+CC BY-NC-SA 4.0, so 2016 it is. Required credit: "EOxCloudless https://cloudless.eox.at by EOX IT Services GmbH (Contains modified Copernicus Sentinel data
+2016 & 2017)". The service is offered without guarantee (<https://maps.eox.at>: "The demo service is provided as is
+without any guarantee. Content and availability may change without notice"). The same page asks of an application
+that uses its maps for "a link back to EOX::Maps as well as appropriate attribution", so the credit carries that link
+too.
+
+**ESA WorldCover 2021** (classes), <https://esa-worldcover.org/en/data-access>:
+
+> The ESA WorldCover product is provided free of charge, without restriction of use. For the full license
+> information see the Creative Commons Attribution 4.0 International License
+
+with the credit "© ESA WorldCover project 2021 / Contains modified Copernicus Sentinel data (2021) processed by ESA
+WorldCover consortium". Its tiles come from Terrascope's map service (VITO), without a key,
+<https://terrascope.be/en/terms-use>:
+
+> You are allowed to use the Platform for any purpose, on the conditions that - It is legal - It has no adverse
+> effects on others users - It does not degrade any of open services due to high load
+
+Neither source says anything about keeping tiles; CC BY 4.0 allows copies. (EOX's tiles carry a week's HTTP cache
+age; ours are kept until the cache is cleared, the pictures being of years long past.) Whenever the ground is
+drawn after the pictures and the thing is stepped into, a small button names them in the bottom left corner, as on
+maps; a press shows the whole credit in the reading pane.
 
 The feed writes `Known.pack` behind four numbers (layout, time, what it waits for); the app reads it back. Nothing
 is kept but `State` and the grown land: the same question, the same answer.
@@ -97,13 +154,18 @@ The place rounded to 0.01 degree, to Open-Meteo (forecast and heights), and the 
 height grid's points are fixed steps round that rounded place. A place file with only a name sends the name to
 Open-Meteo's geocoding. Without a place file `geo.omarchy.org` is asked, as Omarchy's own widget does.
 
+For the ground, to `tiles.maps.eox.at` and `wmts.terrascope.be` over https: the zoom, column and row of the map
+tiles that cover the 12 km round the rounded place (a tile is about 6 to 10 km wide), with the same user agent and
+no header of ours besides.
+
 ## Known limits
 
 - The heights are a grid of 24 by 24 over 12 km: Open-Meteo takes 600 coordinates a minute.
 - A change of daylight saving within the eight days is not seen: the answer has one offset for all of them.
-- The ground's picture is painted once for a land, about a quarter of a second in a release build.
-- The land has no rivers, and its village and roads are made up. Its colours are made up too (satellite pictures
-  are not fetched yet).
+- The ground's picture is painted once for a land, about a third of a second, in the feed.
+- The roads are made up, houses and trees stand in the right places but are our few shapes at a model maker's size,
+  and a bay or a river narrower than some 100 m may hardly show. Without the map pictures everything on the land is
+  made up.
 
 ## Check
 

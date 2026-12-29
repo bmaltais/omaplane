@@ -18,6 +18,8 @@ case $url in
         lats=${url#*latitude=}
         lats=${lats%%&*}
         printf '{"elevation":[%s]}' "$(echo "$lats" | sed 's/[^,]*/500/g')" > "$out" ;;
+    *tiles.maps.eox.at*) cp "$dir/colour.jpg" "$out" ;;
+    *terrascope*) cp "$dir/cover.png" "$out" ;;
     *) exit 3 ;;
 esac
 "#
@@ -45,6 +47,9 @@ test "fetched once, kept, asked again after a quarter hour, later after each fai
             std.sys.Fs.write("$fake/forecast.json", std.bytes.of_str(weather.forecast.made_up(8)))?
             std.sys.Fs.write("$fake/geo.json", std.bytes.of_str("{\"name\":\"Zermatt\",\"latitude\":46.0201,\"longitude\":7.7499,\"country\":\"CH\"}"))?
             std.sys.Fs.write("$root/fake", std.bytes.of_str(PRETEND))?
+            let flat = image.Image { w: weather.land.TILE, h: weather.land.TILE, pixels: Vec.filled((4 * weather.land.TILE * weather.land.TILE).to_u64(), 100u8) }
+            std.sys.Fs.write("$fake/cover.png", image.png.encode(flat)?)?
+            std.sys.Fs.write("$fake/colour.jpg", image.jpeg_encode(flat, 90)?)?
             let cache = "$root/cache"
 
             // no place file: the network says where we are
@@ -58,18 +63,22 @@ test "fetched once, kept, asked again after a quarter hour, later after each fai
             assert l.known.heights is .Some(h) && h.values.len() == 576 && h.values[575] == 500.0
             assert l.due == start + EVERY
             let asked = std.sys.Fs.read_text("$fake/asked")?
-            assert asked.lines().len() == 8
+            // then the tiles of both map pictures, saying their numbers only
+            let t = weather.land.tiles(weather.place.Place { name: "", lat: 4602, lon: 775 })
+            assert asked.lines().len() == 8 + 2 * t.count() && l.known.ground.is_some()
+            assert asked.contains("/GoogleMapsCompatible/12/${t.y}/${t.x}.jpg") && asked.contains("tilerow=${t.y}&tilecol=${t.x}")
             let packed = l.known.pack()
             assert weather.known.Known.unpack(packed.values.view_of(), packed.text) == .Some(l.known.clone())
             // nothing left over but what is kept
             let kept = std.sys.Fs.list(cache)?
-            assert kept.len() == 3
+            assert kept.len() == 3 + 2 * t.count()
             // nothing to do before its time
             assert !poll(mut l, start + EVERY - 1).forecast && l.job == .Idle
 
             // the next start has it at once, and says how old it is
             let again = open(cache, "$root/weather.json")
             assert again.known.place.is_some() && again.known.heights.is_some() && again.known.forecast.is_some()
+            assert again.known.ground == l.known.ground
             assert again.known.got > 0 && again.known.age(again.known.got + 60) == .Some(60)
 
             // a failure waits, longer each time; what was there stays
@@ -85,12 +94,17 @@ test "fetched once, kept, asked again after a quarter hour, later after each fai
             std.sys.Fs.remove("$fake/down")?
             std.sys.Fs.remove("$fake/asked")?
             std.sys.Fs.write("$root/weather.json", std.bytes.of_str("{\"latitude\":10.5,\"longitude\":20.5}"))?
+            // a map picture that is none is not kept, and is no failure of the weather
+            std.sys.Fs.write("$fake/cover.png", std.bytes.of_str("not a picture"))?
             refresh(mut again)
             let moved = run(mut again, now + 100)
             assert moved.place && moved.forecast && moved.heights && again.failures == 0
             assert again.known.place is .Some(q) && q.lat == 1050
             let asked = std.sys.Fs.read_text("$fake/asked")?
-            assert !asked.contains("geo.omarchy.org") && asked.lines().len() == 7
+            let other = weather.land.tiles(weather.place.Place { name: "", lat: 1050, lon: 2050 })
+            assert !asked.contains("geo.omarchy.org") && asked.lines().len() == 7 + 2 * other.count()
+            // the colours alone make a ground
+            assert again.known.ground is .Some(seen) && !seen.has(weather.land.TREES) && seen.colour_at(0.0, 0.0).is_some()
         }
     }
 }

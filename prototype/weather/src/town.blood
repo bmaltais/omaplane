@@ -13,6 +13,10 @@ priv fn choose_village(mut s: Terrain) {
             let room = std.f32.max(std.f32.max(s.spot_at(e + 0.08, north).water, s.spot_at(e - 0.08, north).water), std.f32.max(s.spot_at(e, north + 0.08).water, s.spot_at(e, north - 0.08).water))
             let score = spot.steep * 1.6 + std.f32.sqrt(e * e + north * north) * 0.7 + (spot.z - FLOOR) * 0.8
                 + if spot.water > 0.3 { 50.0 } else { 0.0 } + room * 1.5
+            // where people really live, when that is known
+            if s.ground is .Some(g) {
+                for (dx, dy) in [(0.0f32, 0.0f32), (0.04, 0.0), (-0.04, 0.0), (0.0, 0.04), (0.0, -0.04)] { score -= 0.8 * g.share(e + dx, north + dy, BUILT) }
+            }
             if score < best {
                 best = score
                 at = [e, north]
@@ -26,6 +30,8 @@ priv fn choose_village(mut s: Terrain) {
 
 /// Two roads from the village to the edge, each taking the gentlest way it finds.
 priv fn roads(s: Terrain) -> Vec<Vec<[f32; 2]>> {
+    // where nothing is built no road leads
+    if s.ground is .Some(g) && !g.has(BUILT) { return [[], []] }
     let out: Vec<Vec<[f32; 2]>> = []
     let first: f32 = 0.0
     for r in 0..2 {
@@ -131,6 +137,10 @@ priv fn turned(way: f32) -> f32 { 0.0 - way }
 
 /// The church in the middle, houses and barns along the two roads, facing them.
 priv fn village(mut out: Vec<Sown>, s: Terrain, roads: [Vec<[f32; 2]>]) {
+    if s.ground is .Some(g) {
+        houses(mut out, s, g, roads)
+        return
+    }
     let taken: Vec<[f32; 2]> = []
     let heading: f32 = if roads[0].len() > 1 { std.f32.atan2(roads[0][1][1] - s.village[1], roads[0][1][0] - s.village[0]) } else { 0.0 }
     let church: [f32; 2] = [s.village[0] - 0.03 * std.f32.sin(heading), s.village[1] + 0.03 * std.f32.cos(heading)]
@@ -168,6 +178,46 @@ priv fn village(mut out: Vec<Sown>, s: Terrain, roads: [Vec<[f32; 2]>]) {
         let along = way + (thing.noise.chance(i.to_i64(), 6, s.seed + 70) - 0.5) * 0.5 + if size > 0.8 { std.f32.PI / 2.0 } else { 0.0 }
         let what = if thing.noise.chance(i.to_i64(), 7, s.seed + 70) < 0.2 { BARN } else { HOUSE }
         out.push(Sown { what, at: point(e, north, spot.z), turn: turned(along), size: 0.8 + 0.4 * size, chance: thing.noise.chance(i.to_i64(), 8, s.seed + 70), altitude: spot.altitude })
+    }
+}
+
+/// The most houses a town has.
+const HOUSES: f32 = 700.0
+
+/// Where the `k`th of the places for a house is, `n` a row.
+priv fn house_at(k: u64, n: u64, step: f32, seed: u64) -> (f32, f32) {
+    let e = -0.78 + step * ((k % n).to_f32() + 0.2 + 0.6 * thing.noise.chance(k.to_i64(), 1, seed))
+    (e, -0.78 + step * ((k / n).to_f32() + 0.2 + 0.6 * thing.noise.chance(k.to_i64(), 2, seed)))
+}
+
+/// Houses where the cover has them, each part of the town turned its own way, and the church in the village.
+priv fn houses(mut out: Vec<Sown>, s: Terrain, g: Ground, roads: [Vec<[f32; 2]>]) {
+    let step: f32 = 0.022
+    let n = (1.56 / step).to_u64()
+    let seed = s.seed + 72
+    // what there would be of them, so that a large town is thinned evenly
+    let wanted: f32 = 0.0
+    for k in 0..n * n {
+        let (e, north) = house_at(k, n, step, seed)
+        if e * e + north * north <= 0.57 { wanted += g.share(e, north, BUILT) }
+    }
+    let part = std.f32.min(HOUSES / std.f32.max(wanted, 1.0), 1.0)
+    if g.share(s.village[0], s.village[1], BUILT) > 0.2 {
+        let spot = s.spot_at(s.village[0], s.village[1])
+        out.push(Sown { what: CHURCH, at: point(s.village[0], s.village[1], spot.z), turn: 0.0, size: 0.9, chance: 0.5, altitude: spot.altitude })
+    }
+    for k in 0..n * n {
+        let (e, north) = house_at(k, n, step, seed)
+        let i = k.to_i64()
+        if e * e + north * north > 0.57 || thing.noise.chance(i, 3, seed) >= g.share(e, north, BUILT) * part { continue }
+        let spot = s.spot_at(e, north)
+        if spot.water > 0.25 || spot.steep > 0.6 || road_away(roads, e, north) < 0.016 { continue }
+        let dx = e - s.village[0]
+        let dy = north - s.village[1]
+        if dx * dx + dy * dy < 0.0012 { continue }
+        let way = thing.noise.smooth(e * 5.0, north * 5.0, seed + 1) * std.f32.PI * 2.0 + if thing.noise.chance(i, 4, seed) < 0.3 { std.f32.PI / 2.0 } else { 0.0 }
+        let what = if thing.noise.chance(i, 5, seed) < 0.1 { BARN } else { HOUSE }
+        out.push(Sown { what, at: point(e, north, spot.z), turn: turned(way), size: 0.55 + 0.35 * thing.noise.chance(i, 6, seed), chance: thing.noise.chance(i, 7, seed), altitude: spot.altitude })
     }
 }
 
@@ -222,9 +272,17 @@ priv fn trees(mut out: Vec<Sown>, s: Terrain, roads: [Vec<[f32; 2]>], latitude: 
             let wood = wooded(s, spot, e, north)
             let thick = wood * (0.8 + 0.7 * s.hilly)
             let alone = 0.022 + 0.06 * std.f32.smoothstep(0.62, 0.78, thing.noise.smooth(e * 19.0, north * 19.0, s.seed + 82))
+            // where the cover is known: few stand alone, gardens have some, scrub is bushes
+            let scrub: f32 = 0.0
+            if s.ground is .Some(g) {
+                scrub = g.share(e, north, SHRUB)
+                alone = 0.006 * g.share(e, north, GRASS) + 0.06 * g.share(e, north, BUILT) + 0.4 * scrub
+                if g.share(e, north, SNOW) > 0.3 { continue }
+            }
             let want = thing.noise.chance(k, 3, seed)
             if want > thick && want > alone { continue }
-            if spot.water > 0.2 || spot.stone > 0.66 || spot.altitude > treeline + 120.0 - thing.noise.chance(k, 4, seed) * 250.0 { continue }
+            // the cover knows where trees end better than a latitude does
+            if spot.water > 0.2 || spot.stone > 0.66 || s.ground.is_none() && spot.altitude > treeline + 120.0 - thing.noise.chance(k, 4, seed) * 250.0 { continue }
             let vx = e - s.village[0]
             let vy = north - s.village[1]
             if vx * vx + vy * vy < 0.003 || road_away(roads, e, north) < 0.02 { continue }
@@ -236,13 +294,14 @@ priv fn trees(mut out: Vec<Sown>, s: Terrain, roads: [Vec<[f32; 2]>], latitude: 
             let cold = std.f32.max(std.f32.smoothstep(treeline - 1300.0, treeline - 500.0, spot.altitude), std.f32.smoothstep(50.0, 62.0, std.f32.abs(latitude)))
             let kind = thing.noise.smooth(e * 7.0, north * 7.0, s.seed + 81) * 0.7 + thing.noise.chance(k, 5, seed) * 0.3
             let conifer = kind < cold * 0.8 + 0.3
-            let bush = want > thick && thing.noise.chance(k, 6, seed) < 0.45
+            let bush = want > thick && thing.noise.chance(k, 6, seed) < 0.45 || thing.noise.chance(k, 13, seed) < scrub
             let what = if bush { BUSH }
                 else if conifer { if thing.noise.chance(k, 7, seed) < 0.55 { SPRUCE } else { FIR } }
                 else if thing.noise.chance(k, 7, seed) < 0.7 { OAK }
                 else { BIRCH }
             // smaller at the woods' edges and near the treeline
-            let grown = (0.7 + 0.5 * wood) * (1.0 - 0.45 * std.f32.smoothstep(treeline - 500.0, treeline, spot.altitude))
+            // smaller where the woods are the true ones: the clearings between them are to be seen
+            let grown = (0.7 + 0.5 * wood) * (1.0 - 0.45 * std.f32.smoothstep(treeline - 500.0, treeline, spot.altitude)) * if s.ground.is_some() { 0.68 } else { 1.0 }
             let size = if bush { 0.011 + 0.013 * thing.noise.chance(k, 8, seed) } else { (0.034 + 0.032 * thing.noise.chance(k, 8, seed) * thing.noise.chance(k, 9, seed) + 0.01 * thing.noise.chance(k, 10, seed)) * grown }
             out.push(Sown { what, at: point(e, north, spot.z - 0.002), turn: thing.noise.chance(k, 11, seed) * 6.2831853, size, chance: thing.noise.chance(k, 12, seed), altitude: spot.altitude })
         }
@@ -287,6 +346,7 @@ priv fn great_trees(mut out: Vec<Sown>, s: Terrain, roads: [Vec<[f32; 2]>], lati
         let north = r * std.f32.sin(a)
         let spot = s.spot_at(e, north)
         if spot.water > 0.1 || spot.stone > 0.45 || spot.altitude > treeline - 150.0 || road_away(roads, e, north) < 0.035 { continue }
+        if s.ground is .Some(g) && g.share(e, north, GRASS) + g.share(e, north, TREES) < 0.7 { continue }
         let near = false
         for g in at { if (g[0] - e) * (g[0] - e) + (g[1] - north) * (g[1] - north) < 0.16 { near = true } }
         if near { continue }
