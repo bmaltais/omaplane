@@ -190,6 +190,12 @@ part_life() {
   is_as "reduced motion" "$before" "$looked"
   say "frames to fill the view: $slow moving, reduced motion at most 8"
 
+  # a place asked for before the window is there is where it lands, though the empty slab has no room there
+  run --do 'app.start test-term' --do 'app.move slab.1 60 80'
+  until_ "a terminal" "slab.1 running"
+  settle
+  [ "$(place slab.1)" = "60,80 360x300" ] || fail "asked to 60,80 before its window: $(place slab.1)"
+
   # the window resized while an app fills it
   one_terminal
   before=$(place slab.1) looked=$(view)
