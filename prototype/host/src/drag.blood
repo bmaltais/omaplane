@@ -1,0 +1,308 @@
+/// Drag and drop as plain data: who drags what, what is under the pointer, what both sides have said, and what is
+/// to be said to whom (`Say`). drag_wire.blood hears the apps and says it; the order of things is all here.
+/// https://wayland.freedesktop.org/docs/html/apa.html#protocol-spec-wl_data_offer
+namespace host.core
+
+pub const DND_COPY: u32 = 1
+pub const DND_MOVE: u32 = 2
+pub const DND_ASK: u32 = 4
+/// The modifiers' bits of xkb's usual map.
+const MOD_SHIFT: u32 = 1
+const MOD_CTRL: u32 = 4
+/// The first version of the data device objects that knows of actions.
+const ACTIONS_SINCE: u32 = 3
+
+/// The action of a drag, of what both sides can (0: none): Ctrl copies, Shift moves, else what the target
+/// prefers, else the first.
+pub fn chosen(source: u32, target: u32, preferred: u32, mods: u32) -> u32 {
+    let both = source & target
+    if mods & MOD_CTRL != 0 && both & DND_COPY != 0 { return DND_COPY }
+    if mods & MOD_SHIFT != 0 && both & DND_MOVE != 0 { return DND_MOVE }
+    if both & preferred != 0 { return both & preferred }
+    if both & DND_COPY != 0 { DND_COPY } else if both & DND_MOVE != 0 { DND_MOVE } else { both & DND_ASK }
+}
+
+pub enum Say {
+    /// To the source: the type the pointed app would take ("": none), the action, and how it ended.
+    Target { source: u64, mime: str }
+    Action { source: u64, action: u32 }
+    Performed { source: u64 }
+    Finished { source: u64 }
+    Cancelled { source: u64 }
+    /// To the app of `surface`, and after that to the same app by its number.
+    Enter { surface: u64, x: f32, y: f32 }
+    Motion { client: u64, x: f32, y: f32 }
+    Leave { client: u64 }
+    Drop { client: u64 }
+    /// To one offer.
+    OfferAction { offer: u64, action: u32 }
+    /// `finish` came too early, or for a drop that came to nothing.
+    Untimely { offer: u64 }
+}
+
+/// What happens to a drag: from the wire (drag_wire.blood) and the drawer.
+pub enum Heard {
+    /// Begun, as `Drag` has these.
+    Start { source: u64, can: u32, origin: u64, client: u64, button: u32, icon: u64, mods: u32 }
+    /// The pointer is on `surface` of app `client` (0: nothing).
+    Over { surface: u64, client: u64, x: f32, y: f32 }
+    /// An offer was made for the pointed app, and what it asks of one.
+    Offered { offer: u64, version: u32 }
+    Accept { offer: u64, mime: str }
+    Actions { offer: u64, actions: u32, preferred: u32 }
+    Finish { offer: u64 }
+    Mods { mods: u32 }
+    Release { button: u32 }
+    Cancel
+    SurfaceGone { surface: u64 }
+    SourceGone { source: u64 }
+    OfferGone { offer: u64 }
+}
+
+/// The one way in: what is to be said for what was heard.
+fn Dnd.hear(mut d: Dnd, e: Heard) -> Vec<Say> {
+    match e {
+        .Start { source, can, origin, client, button, icon, mods } => {
+            d.start(Drag { source, can, origin, client, button, icon, mods })
+            []
+        }
+        .Over { surface, client, x, y } => d.over(surface, client, x, y)
+        .Offered { offer, version } => d.offered(offer, version)
+        .Accept { offer, mime } => d.accept(offer, mime)
+        .Actions { offer, actions, preferred } => d.set_actions(offer, actions, preferred)
+        .Finish { offer } => d.finish(offer)
+        .Mods { mods } => d.mods(mods)
+        .Release { button } => d.release(button)
+        .Cancel => d.cancel()
+        .SurfaceGone { surface } => d.surface_gone(surface)
+        .SourceGone { source } => d.source_gone(source)
+        .OfferGone { offer } => d.offer_gone(offer)
+    }
+}
+
+/// A wl_data_offer made for a drag.
+@derive(Copy)
+pub struct Offered { id: u64, version: u32 }
+
+pub struct Drag {
+    on: bool = false
+    /// The app's wl_data_source (0: a drag inside one app, which carries its data itself) and what it can do.
+    source: u64 = 0
+    can: u32 = 0
+    origin: u64 = 0
+    client: u64 = 0
+    /// The button that holds it.
+    button: u32 = 0
+    /// The surface drawn under the pointer (0: none) and where its corner is from the pointer.
+    icon: u64 = 0
+    icon_x: i64 = 0
+    icon_y: i64 = 0
+    mods: u32 = 0
+    /// The surface under the pointer that hears of the drag (0: none), its app, and where the pointer is in it.
+    focus: u64 = 0
+    into: u64 = 0
+    x: f32 = 0.0
+    y: f32 = 0.0
+    offers: Vec<Offered> = []
+    /// What that app has said, and the action that comes of it.
+    takes: bool = false
+    actions: u32 = 0
+    preferred: u32 = 0
+    action: u32 = 0
+    /// Dropped with "ask": the target says the action yet.
+    asked: bool = false
+}
+
+/// The last button press an app was told of: what a drag has to name.
+@derive(Copy)
+pub struct Press { serial: u32 = 0, button: u32 = 0, client: u64 = 0 }
+
+pub struct Dnd {
+    drag: Drag = Drag {}
+    /// Dropped and not finished: the target may still read them.
+    dropped: Vec<Drag> = []
+    press: Press = Press {}
+}
+
+fn Dnd.start(mut d: Dnd, move new: Drag) {
+    d.drag = new
+    d.drag.on = true
+}
+
+/// The offer is the current drag's.
+fn Dnd.current(d: Dnd, offer: u64) -> bool { d.drag.offers.any { o => o.id == offer } }
+
+fn Dnd.dropped_of(d: Dnd, offer: u64) -> Option<u64> {
+    for i in 0..d.dropped.len() { if (d.dropped[i].offers.any { o => o.id == offer }) { return .Some(i) } }
+    .None
+}
+
+/// Whose data `offer` gives (0: it is none of ours, or its source has gone).
+fn Dnd.source_of(d: Dnd, offer: u64) -> u64 {
+    if d.current(offer) { d.drag.source } else if d.dropped_of(offer) is .Some(i) { d.dropped[i].source } else { 0u64 }
+}
+
+/// The pointed app goes: it is told, and the source hears that nothing takes it now.
+fn Dnd.leave(mut d: Dnd, mut out: Vec<Say>) {
+    if d.drag.focus == 0 { return }
+    out.push(.Leave { client: d.drag.into })
+    if d.drag.source != 0 {
+        if d.drag.action != 0 { out.push(.Action { source: d.drag.source, action: 0u32 }) }
+        if d.drag.takes { out.push(.Target { source: d.drag.source, mime: "" }) }
+    }
+    d.drag.focus = 0
+    d.drag.into = 0
+    d.drag.offers = []
+    d.drag.takes = false
+    d.drag.actions = 0
+    d.drag.preferred = 0
+    d.drag.action = 0
+}
+
+/// The pointer is at `x y` of `surface` (0: over nothing), which is app `client`'s.
+fn Dnd.over(mut d: Dnd, surface: u64, client: u64, x: f32, y: f32) -> Vec<Say> {
+    let out: Vec<Say> = []
+    if !d.drag.on { return out }
+    // a drag without a source is its app's own affair
+    let to = if d.drag.source == 0 && client != d.drag.client { 0u64 } else { surface }
+    if to == d.drag.focus {
+        if to != 0 && (x != d.drag.x || y != d.drag.y) { out.push(.Motion { client: d.drag.into, x, y }) }
+    } else {
+        d.leave(mut out)
+        if to != 0 {
+            d.drag.focus = to
+            d.drag.into = client
+            out.push(.Enter { surface: to, x, y })
+        }
+    }
+    d.drag.x = x
+    d.drag.y = y
+    out
+}
+
+fn Dnd.agree(mut d: Dnd, mut out: Vec<Say>) {
+    let action = chosen(d.drag.can, d.drag.actions, d.drag.preferred, d.drag.mods)
+    if action == d.drag.action { return }
+    d.drag.action = action
+    if d.drag.source != 0 { out.push(.Action { source: d.drag.source, action }) }
+    for o in d.drag.offers { if o.version >= ACTIONS_SINCE { out.push(.OfferAction { offer: o.id, action }) } }
+}
+
+/// An offer was made for the pointed app. One too old to know of actions copies.
+fn Dnd.offered(mut d: Dnd, offer: u64, version: u32) -> Vec<Say> {
+    let out: Vec<Say> = []
+    d.drag.offers.push(Offered { id: offer, version })
+    if version < ACTIONS_SINCE { d.drag.actions = d.drag.actions | DND_COPY }
+    d.agree(mut out)
+    out
+}
+
+/// wl_data_offer.accept: the type it would take ("": none).
+fn Dnd.accept(mut d: Dnd, offer: u64, mime: str) -> Vec<Say> {
+    let out: Vec<Say> = []
+    if d.current(offer) {
+        d.drag.takes = !mime.is_empty()
+        out.push(.Target { source: d.drag.source, mime: mime.clone() })
+    } else if d.dropped_of(offer) is .Some(i) {
+        d.dropped[i].takes = !mime.is_empty()
+    }
+    out
+}
+
+/// wl_data_offer.set_actions. After a drop only an "ask" is still decided.
+fn Dnd.set_actions(mut d: Dnd, offer: u64, actions: u32, preferred: u32) -> Vec<Say> {
+    let out: Vec<Say> = []
+    if d.current(offer) {
+        d.drag.actions = actions
+        d.drag.preferred = preferred
+        d.agree(mut out)
+    } else if d.dropped_of(offer) is .Some(i) {
+        if !d.dropped[i].asked || preferred & d.dropped[i].can == 0 { return out }
+        d.dropped[i].action = preferred
+        out.push(.Action { source: d.dropped[i].source, action: preferred })
+        out.push(.OfferAction { offer, action: preferred })
+    }
+    out
+}
+
+/// The modifiers changed under the drag.
+fn Dnd.mods(mut d: Dnd, mods: u32) -> Vec<Say> {
+    let out: Vec<Say> = []
+    d.drag.mods = mods
+    if d.drag.on && d.drag.focus != 0 { d.agree(mut out) }
+    out
+}
+
+/// A button came up: the drag's own drops it where something takes it, and else cancels it.
+fn Dnd.release(mut d: Dnd, button: u32) -> Vec<Say> {
+    if !d.drag.on || button != d.drag.button { return [] }
+    let taken = d.drag.focus != 0 && (d.drag.source == 0 || (d.drag.takes && d.drag.action != 0))
+    if !taken { return d.cancel() }
+    let out: Vec<Say> = [.Drop { client: d.drag.into }]
+    if d.drag.source != 0 { out.push(.Performed { source: d.drag.source }) }
+    out.push(.Leave { client: d.drag.into })
+    let done = std.mem.replace(mut d.drag, Drag {})
+    if done.source != 0 {
+        done.asked = done.action == DND_ASK
+        d.dropped.push(move done)
+    }
+    out
+}
+
+/// The drag is called off: the app keeps its thing.
+fn Dnd.cancel(mut d: Dnd) -> Vec<Say> {
+    let out: Vec<Say> = []
+    if !d.drag.on { return out }
+    d.leave(mut out)
+    if d.drag.source != 0 { out.push(.Cancelled { source: d.drag.source }) }
+    d.drag = Drag {}
+    out
+}
+
+fn Dnd.surface_gone(mut d: Dnd, surface: u64) -> Vec<Say> {
+    let out: Vec<Say> = []
+    if !d.drag.on { return out }
+    if d.drag.icon == surface { d.drag.icon = 0 }
+    // a drag inside an app is over with the surface it began on
+    if d.drag.source == 0 && d.drag.origin == surface { return d.cancel() }
+    if d.drag.focus == surface { d.leave(mut out) }
+    out
+}
+
+/// The source went, with its app or on its word: the drag is over.
+fn Dnd.source_gone(mut d: Dnd, source: u64) -> Vec<Say> {
+    let out: Vec<Say> = []
+    d.dropped.retain { x => x.source != source }
+    if !d.drag.on || d.drag.source != source { return out }
+    if d.drag.focus != 0 { out.push(.Leave { client: d.drag.into }) }
+    d.drag = Drag {}
+    out
+}
+
+/// An offer was destroyed, also with its app. A dropped one without its `finish` is one that came to nothing,
+/// but of an app too old to say `finish`.
+fn Dnd.offer_gone(mut d: Dnd, offer: u64) -> Vec<Say> {
+    let out: Vec<Say> = []
+    d.drag.offers.retain { o => o.id != offer }
+    let .Some(i) = d.dropped_of(offer) else { return out }
+    let version: u32 = 0
+    for o in d.dropped[i].offers { if o.id == offer { version = o.version } }
+    d.dropped[i].offers.retain { o => o.id != offer }
+    if d.dropped[i].offers.is_empty() {
+        let source = d.dropped[i].source
+        out.push(if version < ACTIONS_SINCE { .Finished { source } } else { .Cancelled { source } })
+        d.dropped.retain { x => !x.offers.is_empty() }
+    }
+    out
+}
+
+/// wl_data_offer.finish.
+fn Dnd.finish(mut d: Dnd, offer: u64) -> Vec<Say> {
+    if d.current(offer) { return [.Untimely { offer }] }
+    // one whose source has gone
+    let .Some(i) = d.dropped_of(offer) else { return [] }
+    if !d.dropped[i].takes || d.dropped[i].action == 0 || d.dropped[i].action == DND_ASK { return [.Untimely { offer }] }
+    let out: Vec<Say> = [.Finished { source: d.dropped[i].source }]
+    d.dropped.retain { x => !(x.offers.any { o => o.id == offer }) }
+    out
+}

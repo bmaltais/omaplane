@@ -111,11 +111,29 @@ secret hint too); neither they nor the bytes are logged.
   taken it over offers it again, and that is heard inside like any other copy.
 - At most 128 types of 255 bytes, and 64 requests to the drawer's source not yet taken by the drawer.
 
-**Drag and drop between apps is not done:** `start_drag` is answered with the source's `cancelled`, so an app ends
-its drag at once. It needs: a drag state in the host that sends `wl_data_device` enter, motion, leave and drop to
-the window under the pointer; a drawer that says where the pointer is over other windows while the button is held
-(now the held button keeps its window); the drag's icon surface drawn; action negotiation (version 3); and for
-drags to and from outside, the desk's own `start_drag` and `enter` on the outer compositor.
+## Drag and drop (`src/drag.blood`, `src/drag_wire.blood`)
+
+`wl_data_device.start_drag` as the protocol says it. `drag.blood` is the order of things on plain data: what was
+heard goes in (`Dnd.hear`), what is to be said comes out; `drag_wire.blood` speaks to the apps.
+
+- A drag starts only while the button whose press its serial names is held; any other start is answered with the
+  source's `cancelled`. From then on the pointer is the drag's: the app that had it gets `leave`, and every motion
+  of the drawer goes to whatever surface is under it, in any window, as `enter`, `motion` and `leave` of the data
+  devices.
+- Action: Ctrl copies, Shift moves, else what the target prefers, else the first both can. A source that says none
+  (or an app before version 3) copies.
+- Let go where a type and an action are taken: `drop`, then `dnd_drop_performed`, and `dnd_finished` when the
+  target says `finish`. Anywhere else: `cancelled`, the app keeps its thing. A dropped offer destroyed without
+  `finish` is `cancelled` too.
+- Esc calls it off (`Command.DragCancel` does, for a drawer that loses the pointer). No key reaches an app during a
+  drag, only the modifiers.
+- No app can keep the pointer: the drag is over at the button's release or a press of it, whatever the apps answer
+  or do not, and when its source ends.
+- The icon surface (`Host.drag_icon`, placed from the pointer, moved by its commits' offsets) is the drawer's to
+  draw. `tools/drag.sh` shows the lot on the wire.
+
+**Not done:** drags to and from the desktop around the desk (that needs the desk's own `start_drag` and `enter` on
+the outer compositor), and `xdg_toplevel_drag_v1` (tearing a tab off into a window of its own).
 
 ## Scale (`src/scale.blood`)
 
@@ -136,7 +154,7 @@ keeps its size in units.
 
 ## What an app still cannot do
 
-- Drag and drop (above).
+- Drag to or from the desktop around the desk (above).
 - Show a pointer picture it keeps on the card (the arrow stands for it; shapes and shared memory pictures work),
   type through an input method, touch.
 - Buffer transforms (ignored).

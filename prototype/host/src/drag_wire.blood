@@ -1,0 +1,184 @@
+/// Drag and drop between the apps: `wl_data_device.start_drag` and what follows it on the wire. What happens in
+/// which order is drag.blood's. A drag takes the pointer: the drawer says where it is over any window, the apps
+/// hear it through their data devices, and the button's release, Esc (`Command.DragCancel`) or a death ends it, so
+/// that no app, however it behaves, can keep the pointer.
+namespace host.core
+
+/// The `target` of a wl_data_offer made for a drag: a selection's says its board and turn.
+const DRAG_OFFER: u64 = std.u64.MAX
+
+/// Tells drag.blood, and says what it has to say.
+fn Host.heard(mut h: Host, e: Heard) needs { host.wire.Wire } {
+    let was = h.dnd.drag.on
+    let says = h.dnd.hear(e)
+    // begun or over: the drawer has an icon to show or to drop
+    if was != h.dnd.drag.on { h.changes += 1 }
+    h.say(move says)
+}
+fn Host.say(mut h: Host, move says: Vec<Say>) needs { host.wire.Wire } {
+    for s in says {
+        match s {
+            .Target { source, mime } => h.send(source, 0u32, [if mime.is_empty() { .Object(0u64) } else { .Text(mime.clone()) }])
+            .Action { source, action } => { if h.version_of(source) >= ACTIONS_SINCE { h.send(source, 5u32, [.Uint(action)]) } }
+            .Performed { source } => { if h.version_of(source) >= ACTIONS_SINCE { h.send(source, 3u32, []) } }
+            .Finished { source } => { if h.version_of(source) >= ACTIONS_SINCE { h.send(source, 4u32, []) } }
+            .Cancelled { source } => h.cancel(source)
+            .Enter { surface, x, y } => h.enter_drag(surface, x, y)
+            .Motion { client, x, y } => {
+                let now = h.millis()
+                for d in h.devices_of(client, host.wire.DATA_DEVICE) { h.send(d, 3u32, [.Uint(now), .Fixed(x), .Fixed(y)]) }
+            }
+            .Leave { client } => { for d in h.devices_of(client, host.wire.DATA_DEVICE) { h.send(d, 2u32, []) } }
+            .Drop { client } => { for d in h.devices_of(client, host.wire.DATA_DEVICE) { h.send(d, 4u32, []) } }
+            .OfferAction { offer, action } => h.send(offer, 2u32, [.Uint(action)])
+            .Untimely { offer } => h.fail_client(offer, 0u32, "finish asked untimely")
+        }
+    }
+}
+
+/// `data_offer` with its types and actions, then `enter`, to each data device of the surface's app.
+fn Host.enter_drag(mut h: Host, surface: u64, x: f32, y: f32) needs { host.wire.Wire } {
+    let res = h.res_of(surface)
+    let source = h.dnd.drag.source
+    let types: Vec<str> = []
+    for s in h.clips.sources { if s.id == source { types = s.types.clone() } }
+    let serial = h.serial_for(surface)
+    let made: Vec<u64> = []
+    for d in h.devices(surface, host.wire.DATA_DEVICE) {
+        let offer: u64 = 0
+        if source != 0 {
+            offer = h.create(d, host.wire.DATA_OFFER, 0u32, DRAG_OFFER)
+            if offer == 0 { continue }
+            h.send(d, 0u32, [.Object(h.res_of(offer))])
+            for t in types { h.send(offer, 0u32, [.Text(t.clone())]) }
+            if h.version_of(offer) >= ACTIONS_SINCE { h.send(offer, 1u32, [.Uint(h.dnd.drag.can)]) }
+            made.push(offer)
+        }
+        h.send(d, 1u32, [.Uint(serial), .Object(res), .Fixed(x), .Fixed(y), .Object(h.res_of(offer))])
+    }
+    for offer in made {
+        let version = h.version_of(offer)
+        h.heard(.Offered { offer, version })
+    }
+}
+
+/// wl_data_device.start_drag(source, origin, icon, serial), good only while the button whose press `serial` names
+/// is held. A refused one hears that its drag is over.
+fn Host.start_drag(mut h: Host, device: u64, client: u64, r: host.api.Request) needs { host.wire.Wire } {
+    let source: u64 = 0
+    if r.object(0) != 0 {
+        let .Some(s) = h.named(client, r.object(0), host.wire.DATA_SOURCE) else { return }
+        source = h.objects[s].id
+    }
+    let icon = h.surface_named(client, r.object(2))
+    if h.surface_index(icon) is .Some(s) {
+        if h.surfaces[s].role != NONE && h.surfaces[s].role != ROLE_ICON {
+            h.fail_client(device, 0u32, "a surface with another role cannot be a drag's icon")
+            return
+        }
+        h.surfaces[s].role = ROLE_ICON
+    }
+    let origin = h.surface_named(client, r.object(1))
+    let press = h.dnd.press
+    if origin == 0 || h.held == 0 || r.uint(3) != press.serial || press.client != client || h.dnd.drag.on {
+        if source != 0 { h.cancel(source) }
+        return
+    }
+    let can = DND_COPY
+    for s in h.clips.sources { if s.id == source && s.can is .Some(said) { can = said } }
+    // the drag takes the pointer: the app that had it hears it leave, and its button is the drag's now
+    h.pointer(0u64)
+    h.held = 0
+    let mods = h.mods.depressed | h.mods.latched
+    h.heard(.Start { source, can, origin, client, button: press.button, icon, mods })
+}
+
+/// wl_data_source.set_actions, once.
+fn Host.source_actions(mut h: Host, source: u64, actions: u32) needs { host.wire.Wire } {
+    for k in 0..h.clips.sources.len() {
+        if h.clips.sources[k].id != source { continue }
+        if actions > (DND_COPY | DND_MOVE | DND_ASK) {
+            h.fail_client(source, 0u32, "no such action")
+        } else if h.clips.sources[k].can is .Some(_) {
+            h.fail_client(source, 1u32, "the actions are said once")
+        } else {
+            h.clips.sources[k].can = .Some(actions)
+        }
+    }
+}
+
+/// The requests of a drag's offers: accept, receive, destroy, finish, set_actions.
+fn Host.drag_offer_request(mut h: Host, r: host.api.Request) needs { host.wire.Wire } {
+    let op = r.opcode
+    if op == 0 {
+        h.heard(.Accept { offer: r.id, mime: r.text(1) })
+    } else if op == 1 {
+        let source = h.dnd.source_of(r.id)
+        if source != 0 && r.args.len() > 1 && r.args[1] is .File(fd) {
+            let kind = r.text(0)
+            if (h.clips.sources.any { s => s.id == source && s.types.contains(kind) }) { h.ask(source, kind, fd) }
+        }
+    } else if op == 2 {
+        h.destroy(r.id)
+    } else if op == 3 {
+        h.heard(.Finish { offer: r.id })
+    } else if op == 4 {
+        let actions = r.uint(0)
+        let preferred = r.uint(1)
+        if actions > (DND_COPY | DND_MOVE | DND_ASK) {
+            h.fail_client(r.id, 1u32, "no such action")
+        } else if preferred != 0 && (preferred & actions != preferred || preferred & (preferred - 1) != 0) {
+            h.fail_client(r.id, 2u32, "the preferred action is not one of them")
+        } else {
+            h.heard(.Actions { offer: r.id, actions, preferred })
+        }
+    }
+}
+
+/// The pointer is at `x y` of window `win`'s picture while something is dragged.
+fn Host.drag_motion(mut h: Host, win: u32, x: f32, y: f32) needs { host.wire.Wire } {
+    let (surface, lx, ly) = h.surface_at(win, x, y, 0u64)
+    h.heard(.Over { surface, client: h.client_of(surface), x: lx, y: ly })
+}
+
+fn Host.drag_release(mut h: Host, button: u32) needs { host.wire.Wire } {
+    h.heard(.Release { button })
+}
+
+fn Host.drag_cancel(mut h: Host) needs { host.wire.Wire } {
+    h.heard(.Cancel)
+}
+
+fn Host.drag_mods(mut h: Host) needs { host.wire.Wire } {
+    h.heard(.Mods { mods: h.mods.depressed | h.mods.latched })
+}
+
+/// A commit of the icon moves it by the buffer's offset.
+fn Host.drag_commit(mut h: Host, id: u64, dx: i64, dy: i64) {
+    if !h.dnd.drag.on || h.dnd.drag.icon != id { return }
+    h.dnd.drag.icon_x += dx
+    h.dnd.drag.icon_y += dy
+    h.changes += 1
+}
+
+/// The icon's surfaces, bottom first, from the pointer.
+pub fn Host.drag_icon(h: Host) -> Vec<host.api.Layer> {
+    let out: Vec<host.api.Layer> = []
+    if h.dnd.drag.on && h.dnd.drag.icon != 0 { h.tree(h.dnd.drag.icon, h.dnd.drag.icon_x, h.dnd.drag.icon_y, 0u64, mut out) }
+    out
+}
+
+/// The icon's pictures were taken: its app may draw the next.
+pub fn Host.drag_shown(mut h: Host) needs { host.wire.Wire } {
+    for layer in h.drag_icon() {
+        if h.surface_index(layer.surface) is .Some(s) { h.frames_done(s) }
+    }
+}
+
+/// What is dragged now, for the drawer.
+pub fn Host.dragging(h: Host) -> Option<host.api.Drag> {
+    let d = h.dnd.drag
+    if !d.on { return .None }
+    let taken = d.focus != 0 && (d.source == 0 || (d.takes && d.action != 0))
+    .Some(host.api.Drag { taken, action: d.action })
+}

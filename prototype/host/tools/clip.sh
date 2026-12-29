@@ -99,8 +99,8 @@ types=$(tail -n "+$((n + 1))" "$work/b.log" | grep '^offer clipboard' | cut -d' 
 [[ $types == text/plain,many/0,*,many/126 ]] || fail "too long and too many types: ${types:0:80}"
 n=$(lines b)
 tell b drag
-heard "a drag is over at once" b "$n" "cancelled clipboard"
-echo "ok types too long or too many are dropped, a drag is over"
+heard "a drag with no press behind it is over at once" b "$n" "cancelled clipboard"
+echo "ok types too long or too many are dropped, a drag with no press is refused"
 
 held() { find "/proc/$host_pid/fd" -mindepth 1 | wc -l; }
 objects() { list | grep -o 'objects=[0-9]*' | cut -d= -f2; }

@@ -1,0 +1,165 @@
+/// A drag's life on plain data: every end of it (drop, cancel, a death), from where it can come.
+namespace host.core
+
+const LEFT: u32 = 272
+
+/// What is said, in a line.
+fn words(says: Vec<Say>) -> str {
+    let out: str = ""
+    for s in says {
+        let word = match s {
+            .Target { mime, .. } => "target=$mime"
+            .Action { action, .. } => "action=$action"
+            .Performed { .. } => "performed"
+            .Finished { .. } => "finished"
+            .Cancelled { .. } => "cancelled"
+            .Enter { surface, .. } => "enter=$surface"
+            .Motion { client, .. } => "motion=$client"
+            .Leave { client } => "leave=$client"
+            .Drop { client } => "drop=$client"
+            .OfferAction { offer, action } => "offer$offer=$action"
+            .Untimely { offer } => "untimely$offer"
+        }
+        out.push("$word ")
+    }
+    out.trim()
+}
+
+/// A drag of app 1 from surface 10, of source 100 (0: none) that copies and moves.
+fn dragging(source: u64) -> Dnd {
+    let d = Dnd {}
+    d.start(Drag { source, can: DND_COPY | DND_MOVE, origin: 10, client: 1, button: LEFT, icon: 11 })
+    d
+}
+
+/// Over app 2's surface 20 with offer 200, which takes text and copies or moves.
+fn taken() -> Dnd {
+    let d = dragging(100)
+    let _ = d.over(20, 2, 1.0, 1.0)
+    let _ = d.offered(200, 3)
+    let _ = d.accept(200, "text/plain")
+    let _ = d.set_actions(200, DND_COPY | DND_MOVE, DND_COPY)
+    d
+}
+
+test "Ctrl copies, Shift moves, else the target's wish, else the first both can" {
+    let all = DND_COPY | DND_MOVE | DND_ASK
+    assert chosen(all, all, DND_ASK, 0) == DND_ASK
+    assert chosen(all, all, DND_ASK, MOD_CTRL) == DND_COPY
+    assert chosen(all, all, DND_ASK, MOD_SHIFT) == DND_MOVE
+    assert chosen(all, DND_MOVE, DND_MOVE, MOD_CTRL) == DND_MOVE
+    assert chosen(DND_MOVE, all, DND_COPY, 0) == DND_MOVE
+    assert chosen(DND_COPY, DND_MOVE, DND_MOVE, 0) == 0
+    assert chosen(all, 0, 0, MOD_SHIFT) == 0
+}
+
+test "in, along, out and in again: each app is told, the source what takes it" {
+    let d = dragging(100)
+    assert words(d.over(20, 2, 1.0, 1.0)) == "enter=20"
+    assert words(d.offered(200, 3)) == ""
+    assert words(d.accept(200, "text/plain")) == "target=text/plain"
+    assert words(d.set_actions(200, DND_COPY | DND_MOVE, DND_MOVE)) == "action=2 offer200=2"
+    assert words(d.over(20, 2, 1.0, 1.0)) == ""
+    assert words(d.over(20, 2, 3.0, 1.0)) == "motion=2"
+    assert words(d.mods(MOD_CTRL)) == "action=1 offer200=1"
+    assert words(d.over(0, 0, 0.0, 0.0)) == "leave=2 action=0 target="
+    // what the left app says late is nothing
+    assert words(d.accept(200, "text/plain")) == ""
+    assert words(d.over(20, 2, 3.0, 1.0)) == "enter=20"
+    assert d.drag.action == 0 && !d.drag.takes
+}
+
+test "let go where it is taken: dropped, then finished once" {
+    let d = taken()
+    assert d.drag.action == DND_COPY
+    assert words(d.finish(200)) == "untimely200"
+    assert words(d.release(273)) == ""
+    assert words(d.release(LEFT)) == "drop=2 performed leave=2"
+    assert !d.drag.on && d.dropped[0].source == 100
+    assert words(d.finish(200)) == "finished"
+    assert words(d.offer_gone(200)) == ""
+    assert d.dropped.is_empty()
+}
+
+test "let go over nothing, or over one that takes nothing, or cancelled: the app keeps its thing" {
+    let bare = dragging(100)
+    assert words(bare.release(LEFT)) == "cancelled"
+    let deaf = dragging(100)
+    let _ = deaf.over(20, 2, 1.0, 1.0)
+    let _ = deaf.offered(200, 3)
+    assert words(deaf.release(LEFT)) == "leave=2 cancelled"
+    // takes a type but no action of the source's
+    let asks = dragging(100)
+    let _ = asks.over(20, 2, 1.0, 1.0)
+    let _ = asks.offered(200, 3)
+    let _ = asks.accept(200, "text/plain")
+    let _ = asks.set_actions(200, DND_ASK, DND_ASK)
+    assert words(asks.release(LEFT)) == "leave=2 target= cancelled"
+    let off = taken()
+    assert words(off.cancel()) == "leave=2 action=0 target= cancelled"
+    assert !off.drag.on
+    // and nothing after it
+    assert words(off.over(20, 2, 1.0, 1.0)) == "" && words(off.release(LEFT)) == "" && words(off.cancel()) == ""
+}
+
+test "a death in any order leaves no drag" {
+    // the source, before and after a drop
+    let d = taken()
+    assert words(d.source_gone(100)) == "leave=2"
+    assert !d.drag.on
+    assert words(d.release(LEFT)) == "" && words(d.offer_gone(200)) == ""
+    let d = taken()
+    let _ = d.release(LEFT)
+    assert words(d.source_gone(100)) == ""
+    assert words(d.finish(200)) == "" && d.dropped.is_empty()
+    // the target, before the drop (its offer, then its surface, or the other way round) and after it
+    let d = taken()
+    assert words(d.offer_gone(200)) == ""
+    assert words(d.surface_gone(20)) == "leave=2 action=0 target="
+    assert words(d.release(LEFT)) == "cancelled"
+    let d = taken()
+    assert words(d.surface_gone(20)) == "leave=2 action=0 target="
+    assert words(d.offer_gone(200)) == ""
+    let d = taken()
+    let _ = d.release(LEFT)
+    assert words(d.offer_gone(200)) == "cancelled"
+    assert d.dropped.is_empty()
+    // the icon and the origin: the drag goes on, the source says when it is over
+    let d = taken()
+    assert words(d.surface_gone(11)) == "" && words(d.surface_gone(10)) == ""
+    assert d.drag.on && d.drag.icon == 0
+}
+
+test "a drag inside an app is told to that app alone and ends with its surface" {
+    let d = dragging(0)
+    assert words(d.over(20, 2, 1.0, 1.0)) == ""
+    assert words(d.over(12, 1, 1.0, 1.0)) == "enter=12"
+    assert words(d.release(LEFT)) == "drop=1 leave=1"
+    assert d.dropped.is_empty()
+    let d = dragging(0)
+    let _ = d.over(12, 1, 1.0, 1.0)
+    assert words(d.surface_gone(10)) == "leave=1"
+    assert !d.drag.on
+}
+
+test "an app too old for actions copies, and is done when its offer goes" {
+    let d = dragging(100)
+    let _ = d.over(20, 2, 1.0, 1.0)
+    assert words(d.offered(200, 2)) == "action=1"
+    let _ = d.accept(200, "text/plain")
+    assert words(d.release(LEFT)) == "drop=2 performed leave=2"
+    assert words(d.offer_gone(200)) == "finished"
+}
+
+test "an ask is answered after the drop" {
+    let d = dragging(100)
+    d.drag.can = DND_COPY | DND_MOVE | DND_ASK
+    let _ = d.over(20, 2, 1.0, 1.0)
+    let _ = d.offered(200, 3)
+    let _ = d.accept(200, "text/plain")
+    let _ = d.set_actions(200, DND_MOVE | DND_ASK, DND_ASK)
+    let _ = d.release(LEFT)
+    assert words(d.finish(200)) == "untimely200"
+    assert words(d.set_actions(200, DND_MOVE, DND_MOVE)) == "action=2 offer200=2"
+    assert words(d.finish(200)) == "finished"
+}
