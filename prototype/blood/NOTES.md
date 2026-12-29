@@ -1440,3 +1440,23 @@ a comparison with Cycles, a check of shimmer on a turning land.
 - **In the menu** `Ctrl+W` still closes at once and `Delete` asks; the row shows "Del / Ctrl+W".
 
 Not built: dimming or marking what is asked about; the dialog stays where it opened when the view moves.
+
+## Stepping into a thing (2026-12-29, `prototype/blood-inside`, issues 85 and 87)
+
+- **One action with maximise** (`app.maximize`), so double click, Enter, the menu and the search mean the same for
+  a window and a thing; issue 85 asks for that.
+- **The others give way rather than fade or blur:** the card has no alpha or blur per object, a faded desk would
+  take the eye from what was asked for, and nothing there can be used from inside. The canvas and the desk's light
+  stay, so it does not read as another program. `Plane.aside` draws them nowhere.
+- **The view is computed, not set:** the thing's cylinder (`Own.around`, lo, hi) is framed in the room the HUD
+  leaves over its middle half; corners overlap a round thing seldom. Every later turn, lean or zoom goes through
+  `Page.go`, which frames again, so all of them are about the thing and a pan does nothing.
+- **Panes are data, drawn here:** an app cannot draw on the HUD, so its components look and behave as the desk's.
+  A new kind of component is one variant of `thing.kind.Shows`. A choice is a row of buttons with one `on`; a
+  slider was not built, as no app asks for one (the timeline covers dragging).
+- **Looking round is no step of undo:** else `Ctrl+Z` would walk back through every turn before it came out.
+  `Esc` is the same action as the way in, so `Ctrl+Z` after it steps in again, as after any maximise.
+- **A double click takes its first click back** (state and step of undo), rather than holding every click back by
+  400 ms, which an app's pause would feel.
+- **The dock's D is the app's inside:** the dock is not there.
+
