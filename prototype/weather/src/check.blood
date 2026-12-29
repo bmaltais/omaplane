@@ -2,6 +2,8 @@
 ///
 ///     check scenes OUT TESTDATA    made-up weather over three lands, as JSON for tools/render.py
 ///     check time TESTDATA          how long growing and painting take
+///     check files DIR TESTDATA SCENE   a scene's place, forecast and heights as the app keeps what it fetches, for
+///                                  checks of the desk without network (tools/weather.sh there); prints its time
 ///     check fetch PLACEFILE CACHE  fetches for the place a file names, and says what came (Zermatt only, by habit)
 namespace weather.check
 
@@ -182,6 +184,64 @@ fn write_scenes(to: str, data: str) needs { std.sys.Fs, std.sys.Stdio, std.sys.C
     }
 }
 
+/// One list of a forecast's answer.
+fn listed(mut out: std.bytes.Bytes, name: str, values: [f64]) {
+    out.push_str("\"$name\":[")
+    for i in 0..values.len() {
+        if i > 0 { out.push_str(",") }
+        out.push_str("${values[i]}")
+    }
+    out.push_str("]")
+}
+
+fn column(f: weather.forecast.Forecast, what: fn(weather.forecast.Sample) -> f64) -> Vec<f64> { [what(s) for s in f.hours] }
+
+/// The answer a forecast would have been read from.
+fn answer(f: weather.forecast.Forecast) -> str {
+    let out = std.bytes.Bytes.new()
+    out.push_str("{\"utc_offset_seconds\":${f.offset},\"hourly\":{")
+    let lists: [(str, fn(weather.forecast.Sample) -> f64); 18] = [
+        ("time", { s => s.at.to_f64() }), ("temperature_2m", { s => s.temperature.to_f64() }), ("apparent_temperature", { s => s.feels.to_f64() })
+        ("precipitation", { s => s.precipitation.to_f64() }), ("rain", { s => s.rain.to_f64() }), ("showers", { _s => 0.0 })
+        ("snowfall", { s => s.snowfall.to_f64() }), ("snow_depth", { s => s.snow_depth.to_f64() }), ("weather_code", { s => s.code.to_f64() })
+        ("cloud_cover", { s => s.cloud.to_f64() }), ("cloud_cover_low", { s => s.low.to_f64() }), ("cloud_cover_mid", { s => s.mid.to_f64() })
+        ("cloud_cover_high", { s => s.high.to_f64() }), ("visibility", { s => s.visibility.to_f64() }), ("wind_speed_10m", { s => s.wind.to_f64() })
+        ("wind_direction_10m", { s => s.wind_from.to_f64() }), ("wind_gusts_10m", { s => s.gust.to_f64() }), ("is_day", { s => if s.day { 1.0 } else { 0.0 } })
+    ]
+    for i in 0..18u64 {
+        if i > 0 { out.push_str(",") }
+        listed(mut out, lists[i].0, column(f, lists[i].1).view_of())
+    }
+    out.push_str("},\"daily\":{")
+    listed(mut out, "time", [d.at.to_f64() for d in f.days].view_of())
+    out.push_str("}}")
+    out.to_str() ?? ""
+}
+
+/// Writes what the app would have kept for a scene: DIR/weather.json (the place file) and the forecast and heights
+/// of that place under the names live.blood gives them.
+fn files(to: str, data: str, name: str) needs { std.sys.Fs, std.sys.Stdio } fails { Missing, std.sys.IoError } {
+    for c in scenes() {
+        if c.name != name { continue }
+        let k = known_of(c, heights(c.ground, data)?)
+        let .Some(p) = k.place else { fail Missing { what: "a place" } }
+        let .Some(f) = k.forecast else { fail Missing { what: "a forecast" } }
+        let .Some(h) = k.heights else { fail Missing { what: "heights" } }
+        std.sys.Fs.make_dir_all(to)?
+        let place = weather.place.Place { name: "Made-up ${c.ground}", lat: p.lat, lon: p.lon, country: "CH" }
+        std.sys.Fs.write("$to/weather.json", std.bytes.of_str(place.json()))?
+        std.sys.Fs.write("$to/forecast_${p.lat}_${p.lon}.json", std.bytes.of_str(answer(f)))?
+        let text = std.bytes.Bytes.new()
+        text.push_str("{")
+        listed(mut text, "elevation", [x.to_f64() for x in h.values].view_of())
+        text.push_str("}")
+        std.sys.Fs.write("$to/heights_${p.lat}_${p.lon}.json", std.bytes.of_str(text.to_str() ?? ""))?
+        std.sys.Stdio.write_out("${c.unix}\n")?
+        return
+    }
+    fail Missing { what: "that scene" }
+}
+
 /// Times the steps a desk takes: growing a land, painting it for another moment with its rim, and packing and
 /// unpacking all that is known.
 fn measure(data: str) needs { std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { Missing } {
@@ -256,8 +316,9 @@ fn run() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, la
     try {
         if what == "scenes" { write_scenes(arg(args.view_of(), 1), arg(args.view_of(), 2))? }
         else if what == "time" { measure(arg(args.view_of(), 1))? }
+        else if what == "files" { files(arg(args.view_of(), 1), arg(args.view_of(), 2), arg(args.view_of(), 3))? }
         else if what == "fetch" { fetch(arg(args.view_of(), 1), arg(args.view_of(), 2)) }
-        else { std.sys.Stdio.eprintln("check scenes OUT TESTDATA | time TESTDATA | fetch PLACEFILE CACHE") }
+        else { std.sys.Stdio.eprintln("check scenes OUT TESTDATA | time TESTDATA | files DIR TESTDATA SCENE | fetch PLACEFILE CACHE") }
         0
     } catch {
         Missing { what } => { std.sys.Stdio.eprintln("missing: $what"); 1 }

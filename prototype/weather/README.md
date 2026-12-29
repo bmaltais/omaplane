@@ -1,8 +1,24 @@
 # weather
 
 Your own land on the plane, with its weather (issue #85): a round cut of the real terrain round you, with water,
-trees and houses, under the sky of any hour of the next days. An app of its own; this package is all of it but the
-join to the desk. It knows nothing of the desk. Version in `package.blood`.
+trees and houses, under the sky of any hour of the next day. An app of its own, on the desk as **Weather** (the
+search finds it, also by "forecast", "rain", "temperature"). It knows only `../thing`. Version in `package.blood`.
+
+## On the desk
+
+**One turn is one day.** The rim is a clock: land and rim turn together so that the shown hour's block is at the
+front, with the hour, temperature, sky, wind, day and place flat on the desk before it. Untouched it plays the next
+24 hours (90 s a turn), then starts again at now; sun and moon go over the land.
+
+To set the hour: drag the rim (what was taken stays under the pointer), drag the sun, click a block, wheel over the
+land, or the left and right keys. It plays on 4 s after the last touch. A click on the land, or Space, holds and
+plays. A drag of the land moves the thing; the wheel over its ring sizes it.
+
+Settings (its menu and the search): °C or °F, km/h, mph or m/s, 12 or 24 hours (each "as the place has it" at
+first), seconds a turn, plays by itself.
+
+A turn is the thing's matrix. The land is grown once (`Kind.keep`) and the model made again only when a step of
+the weather or the hour shows: 13 to 14 ms of the desk's main loop each time, 0.25 ms otherwise.
 
 ## The files
 
@@ -16,7 +32,10 @@ join to the desk. It knows nothing of the desk. Version in `package.blood`.
 | `heights.blood`, `land.blood`, `town.blood`, `paint.blood` | the land: shape, water, sides and base; village, roads and trees; the colours of a moment |
 | `rim.blood`, `sunpath.blood` | the ring of 24 hours; the sun's way over the model and back from a ray to its hour |
 | `air.blood` | clouds, fog, rain and snow as lists |
-| `scene.blood` | what the desk asks: every part from `Known`, the moment shown and the settings |
+| `app.blood` | the app (`thing.kind`): messages, settings, versions and parts, the words |
+| `app_feed.blood` | its feed, a process of its own: `live` polled, a block written when something is new |
+| `clock.blood` | the rules of the turn: hour to turn and back, the grabbed place, playing |
+| `scene.blood` | every part from `Known`, a moment and the settings, for the check programs; the dragged sun |
 | `check.blood` | the check program |
 
 ## The model
@@ -26,9 +45,8 @@ foot. Ten numbers a vertex: place, normal, colour (linear), and `rough + 2 * rou
 0.8, the rim between 0.85 and 0.995; 35,000 to 42,000 triangles with the rim. `Soft`, `Drops` and `Lamp` are the
 desk's, field by field.
 
-The desk keeps a `Known` (from `weather.live`) and asks `weather.scene`: `model` (or once `land` and then
-`model_on` for each moment), `soft`, `drops`, `lamps`, `room`, `headline`, `sun_path`, `dragged_sun`, `picked`.
-Nothing is kept by these: the same question, the same answer.
+The feed writes `Known.pack` behind four numbers (layout, time, what it waits for); the app reads it back. Nothing
+is kept but `State` and the grown land: the same question, the same answer.
 
 How it is made:
 
@@ -54,7 +72,9 @@ Open-Meteo's geocoding. Without a place file `geo.omarchy.org` is asked, as Omar
 ## Check
 
     blood test weather               # in prototype/: no network
+    blood/tools/sample.sh            # in prototype/: part "weather" drives it in a hidden window, no network
     tools/pictures.sh [SCENE...]     # here: made-up weather over three lands, rendered by Blender in build/pictures
     blood build weather.check.main -o build/check --release
     build/check time testdata
+    build/check files DIR testdata SCENE   # a made-up place as the cache would hold it (DIR: a test's own)
     build/check fetch PLACEFILE CACHE   # fetches for real; use a public place (Zermatt: testdata is of it)
