@@ -271,10 +271,8 @@ asks for attention with a good token comes back. The tile is dragged like anythi
 else, has the menu, is at least 24 px to hit down to the least zoom, and is kept over a restart. Its dock key
 stands half way between flat and raised, with a dot.
 
-What is on a window's title bar (icon, words, keys) keeps its size on the screen at any zoom and lean (a key is at
-least 24 px). Zoomed out, the bar gets less tall until only the keys are left in it, so down to 0.68 (four notches
-of the wheel) nothing of an app is under it; farther out it covers a little of the app's top (the app's top 14 px
-at 0.5). Zoomed in, it keeps its 38 px on the screen. Seen
+A window's title bar, its icon, words and keys are parts of a solid thing: they have one size on the plane and are
+seen larger or smaller with it. From farther out, go nearer to hit a key, double click the bar, or use the menu. Seen
 smaller than 0.4, windows and the console show their icon and name instead, and every object is all handle: click
 it to go there, drag it to move it, double click a window to fill the view with it. A narrow bar keeps close,
 then maximize, then the icon, then minimise, then the name, then "zoom to fit".
@@ -378,7 +376,7 @@ before you let go, and grows round it); drop it outside and it leaves. Nothing e
 window that resizes. An app started while a group is in use (the one of the
 object used last, or the one last gone to) opens in it; else nowhere on a tray.
 
-- The name has a strip along the top that is its own, at the size a title bar's words keep on the screen. What is
+- The name has a strip along the top that is its own, of one size as a title bar's words. What is
   dropped or started there stays and the tray grows up over it; where it cannot, the newcomer goes below the name.
 - A window that grows or shrinks by itself (a terminal's cells, a video's size; the console's columns and a cube
   too) takes its tray's side with it, a margin off: out where it grew, and in where that side held it. A side you

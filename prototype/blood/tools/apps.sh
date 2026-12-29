@@ -321,7 +321,9 @@ part_pictures() {
   m0=$(resident)
   holds "the app's frames" test -f "$dir/pattern.frames"
   m1=$(resident)
-  [ $((m1 - m0)) -lt 2048 ] || fail "memory grows with app frames: $m0 -> $m1 kB"
+  # once, some seconds after the start, 25 MB are taken for good (flat over 2,400 frames); a picture lost with each
+  # of these 300 frames would be 75 MB
+  [ $((m1 - m0)) -lt 40000 ] || fail "memory grows with app frames: $m0 -> $m1 kB"
   swaymsg -q '[app_id=omaplane]' kill
   holds "closing the window does not end the program" bash -c "! kill -0 $desk"
   sleep 0.2
