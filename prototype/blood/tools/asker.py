@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """asker.py LOG: a plain window of one colour that says what reaches it, for the window checks. Raw Wayland
-(../../host/tools/wire.py). Presses and keys are written to LOG, a line each; c and h set its pointer: its own
-picture, hidden."""
+(../../host/tools/wire.py). Presses, keys and the whole scale it is asked to draw at are written to LOG, a line
+each; it draws at that scale. c and h set its pointer: its own picture, hidden."""
 import mmap
 import os
 import re
@@ -17,7 +17,7 @@ log = open(sys.argv[1], "a", buffering=1)
 connect(os.environ["WAYLAND_DISPLAY"])
 wire.s.settimeout(None)
 
-compositor, shm = bind("wl_compositor", 4), bind("wl_shm", 1)
+compositor, shm = bind("wl_compositor", 6), bind("wl_shm", 1)
 wm, seat = bind("xdg_wm_base", 2), bind("wl_seat", 5)
 
 
@@ -42,6 +42,12 @@ def picture(w, h, pixel):
     return buf
 
 
+def paint():
+    """The window's picture, as many pixels to a unit as was asked."""
+    send(window, 8, scale)
+    show(window, picture(width * scale, height * scale, 0xFF305070), width, height)
+
+
 def show(target, buf, w, h):
     send(target, 1, buf, 0, 0)
     send(target, 2, 0, 0, w, h)
@@ -62,7 +68,7 @@ send(seat, 1, keyboard)
 cursor = surface()
 cursor_buf = picture(24, 24, 0xFFFF00FF)
 
-width, height, asked_w, asked_h = 480, 320, 0, 0
+width, height, asked_w, asked_h, scale = 480, 320, 0, 0, 1
 x = y = 0.0
 entered = 0
 drawn = None
@@ -103,9 +109,14 @@ try:
                 width, height = asked_w or width, asked_h or height
                 if drawn != (width, height):
                     drawn = (width, height)
-                    show(window, picture(width, height, 0xFF305070), width, height)
+                    paint()
                 else:
                     send(window, 6)
+            elif obj == window and op == 2 and signed[0] != scale:
+                scale = signed[0]
+                log.write(f"scale {scale}\n")
+                if drawn:
+                    paint()
             elif obj == pointer and op in (0, 2):
                 if op == 0:
                     entered = words[0]

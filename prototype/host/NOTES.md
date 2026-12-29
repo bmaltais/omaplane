@@ -117,12 +117,27 @@ the window under the pointer; a drawer that says where the pointer is over other
 (now the held button keeps its window); the drag's icon surface drawn; action negotiation (version 3); and for
 drags to and from outside, the desk's own `start_drag` and `enter` on the outer compositor.
 
+## Scale (`src/scale.blood`)
+
+The drawer says at what scale a window is seen (`Command.Scale`, in 120ths); the host passes it on and the window
+keeps its size in units.
+
+- `wp_fractional_scale_v1`: `preferred_scale`; the app answers with a larger buffer and `wp_viewporter`'s
+  destination at its size.
+- `wl_surface` 6 (`wl_compositor` 6, so from version 5 `attach` takes no offset and `offset` does):
+  `preferred_buffer_scale`, the whole scale above.
+- Neither: the `wl_output` it bound says that whole scale, and a mode that many times larger. One output serves all
+  its windows, so it gets the largest of theirs (GTK 3).
+- A window is configured at the size it has, before and after it hears a new scale, and ever after. foot, left
+  to choose, keeps a size in buffer pixels, so its window shrank with every step; mpv rescales its last pixel size,
+  and came back to 636x359 for a 640x360 window.
+
 ## What an app still cannot do
 
 - Drag and drop (above).
 - Show a pointer picture it keeps on the card (the arrow stands for it; shapes and shared memory pictures work),
   type through an input method, touch.
-- Scale other than 1 (no fractional scale), buffer transforms (ignored).
+- Buffer transforms (ignored).
 - Make an app draw no title bar of its own when it insists: "server side" may be ignored (Chromium with its own
   frame, see `../blood/NOTES.md`; any header bar). Also not done:
   `set_minimized`, the window menu, the `resizing` state while an app's `resize` is followed.
