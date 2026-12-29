@@ -32,22 +32,6 @@ fn Page.middle(p: Page) -> [f32; 2] {
 /// Window width over height: how much nearer beside is than below, for a new slab.
 fn Page.aspect(p: Page) -> f32 { p.v.w.to_f32() / std.f32.max(p.v.h.to_f32(), 1.0) }
 
-/// The app a name means: slab.N, else an app id, desktop id or title; of several, the newest.
-fn Page.find_app(p: Page, name: str) -> Option<u64> {
-    for i in 0..p.plane.slabs.len() {
-        if slab_name(p.plane.slabs[i].id) == name { return .Some(i) }
-    }
-    let n = p.plane.slabs.len()
-    for k in 0..n {
-        let i = n - 1 - k
-        if p.plane.slabs[i].app_id == name || p.plane.slabs[i].title == name { return .Some(i) }
-        if p.plane.start_index(p.plane.slabs[i].start) is .Some(s) {
-            if p.plane.starts[s].id == name || p.plane.starts[s].id == "$name.desktop" { return .Some(i) }
-        }
-    }
-    .None
-}
-
 /// The view straight down on `id`: at one unit a pixel if it fits the window, else so that it fits; with `fit`
 /// as close as shows all of it.
 fn Page.view_on(p: Page, id: u32, fit: bool) -> desk.geom.View {
@@ -130,17 +114,40 @@ fn Page.here(p: Page) -> desk.trail.Stop {
     desk.trail.Stop { board: p.v.board, x: at[0], y: at[1], tilt: to.tilt, zoom: to.zoom, turn: to.turn, keys: p.v.hands.keys }
 }
 
-/// The app an action is about: the one named, else the one with the keys, else the focused one.
-fn Page.meant(p: Page, c: desk.act.Call) -> Result<u64, str> {
+/// The app an action is about: the one named, else the window with the keys, else what the focus or the ring is on.
+fn Page.meant(p: Page, c: desk.act.Call) -> Result<u32, str> {
     if c.text("app") is .Some(name) {
-        return match p.find_app(name) {
-            .Some(i) => .Ok(i)
+        return match p.plane.called(name) {
+            .Some(id) => .Ok(id)
             .None => .Err("there is no app called '$name' on the plane")
         }
     }
-    if p.plane.slab_index(p.v.hands.keys) is .Some(i) { return .Ok(i) }
-    if p.plane.slab_index(p.slab_of(p.v.seat.focus)) is .Some(i) { return .Ok(i) }
+    for id in [p.v.hands.keys, p.focused(), p.v.thing] {
+        if object_index(p.plane.objects, id).is_some() { return .Ok(id) }
+    }
     .Err("which app? none has the keys and none is focused")
+}
+
+/// The one of that name the desk keeps on hand.
+fn Page.on_hand(p: Page, name: str) -> Option<u32> {
+    let .Some(id) = p.plane.called(name) else { return .None }
+    if p.plane.object(id).hides { .Some(id) } else { .None }
+}
+
+/// Takes one that the desk keeps on hand off the plane, or brings it back.
+fn Page.set_open(mut p: Page, id: u32, open: bool) {
+    let o = p.plane.object(id)
+    if open != o.gone { return }
+    o.gone = !open
+    p.plane.put(o)
+    if !open { p.plane.settle() }
+    p.came_or_went(id)
+    // what was lying where it was lies there now: then it floats over that
+    if open && !o.floats {
+        p.plane.raise(id)
+        p.plane.drop(id)
+        p.redraw(id)
+    }
 }
 
 /// The part named, else the focused one.
@@ -178,24 +185,14 @@ fn undoable() -> desk.act.Answer {
 
 fn Page.answer(p: Page, id: u32) -> desk.act.Answer {
     let a = desk.act.done()
-    a.name = p.app_name(id)
+    a.name = p.plane.card(id).name.clone()
     a
-}
-
-/// The app a call of an app's action is about: the console, a thing, or a window.
-fn Page.meant_app(p: Page, verb: desk.act.Verb, c: desk.act.Call) -> Result<u32, str> {
-    if p.means_console(verb, c) { return .Ok(CONSOLE_APP) }
-    if p.meant_thing(c) is .Some(i) { return .Ok(p.plane.things[i].id) }
-    match p.meant(c) {
-        .Ok(i) => .Ok(p.plane.slabs[i].id)
-        .Err(why) => .Err(why)
-    }
 }
 
 /// What an app's action does to `id`, whatever it is.
 fn Page.for_app(mut p: Page, id: u32, verb: desk.act.Verb, c: desk.act.Call) -> desk.act.Answer needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
     let o = p.plane.object(id)
-    if o.gone { return desk.act.no(CLOSED) }
+    if o.gone { return desk.act.no("it is closed (app.start ${p.plane.card(id).name})") }
     let slab = p.plane.slab_index(id)
     let no_window: str = "only a window takes keys, fills the view and has its size asked of it"
     match verb {
@@ -241,11 +238,12 @@ fn Page.perform(mut p: Page, verb: desk.act.Verb, c: desk.act.Call) -> desk.act.
     match verb {
         .AppStart => {
             let what: str = c.text("what") ?? ""
-            if !is_console(what) { return p.start_app(what) }
-            p.open_console(true)
-            p.visit(CONSOLE_APP, false)
+            // one the desk keeps on hand comes back; anything else is started
+            let .Some(id) = p.on_hand(what) else { return p.start_app(what) }
+            p.set_open(id, true)
+            p.visit(id, false)
         }
-        .AppGo | .KeysGive | .AppClose | .AppMaximize | .AppLift | .AppFit | .AppMove | .AppResize => match p.meant_app(verb, c) {
+        .AppGo | .KeysGive | .AppClose | .AppMaximize | .AppLift | .AppFit | .AppMove | .AppResize => match p.meant(c) {
             .Ok(id) => p.for_app(id, verb, c)
             .Err(why) => desk.act.no(why)
         }
@@ -455,8 +453,9 @@ fn Page.select(mut p: Page, id: u32) needs { host.wire.Wire, host.wire.Server } 
     }
     p.take_keys()
     p.plane.raise(id)
-    p.v.thing = if id == CONSOLE_APP { 0u32 } else { id }
-    p.v.seat.focus = if id == CONSOLE_APP { p.id_of("console") } else { 0u32 }
+    // one whose frame is a part of the page takes the ring there, another its own
+    p.v.seat.focus = p.id_of(p.plane.card(id).name)
+    p.v.thing = if p.v.seat.focus == 0 { id } else { 0u32 }
     p.v.seat.hover = 0
     p.ink_old = true
     p.solid_old = true
@@ -506,19 +505,15 @@ fn Page.go_back(mut p: Page) -> desk.act.Answer needs { host.wire.Wire, host.wir
     desk.act.done()
 }
 
-/// Closes `id`: a window is asked to, an empty slab and a thing go at once, the console is shut.
+/// Closes `id`: a window is asked to, one kept on hand is taken off the plane, the rest go at once.
 fn Page.close_object(mut p: Page, id: u32) -> desk.act.Answer needs { host.wire.Wire, host.wire.Server, desk.ffi.Proc, std.sys.Fs, launch.Posix } {
     if p.plane.slab_index(id) is .Some(i) { return p.close_app(i) }
     let answer = p.answer(id)
-    if id == CONSOLE_APP {
-        p.open_console(false)
-    } else {
+    let stays = p.plane.object(id).hides
+    p.set_open(id, false)
+    if !stays {
         p.plane.forget(id)
-        if p.v.thing == id { p.v.thing = 0 }
-        p.v.grip = .Nothing
         p.settle_hands()
-        p.redraw(id)
-        p.things_old = true
     }
     answer
 }

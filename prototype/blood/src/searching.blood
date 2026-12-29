@@ -36,25 +36,32 @@ fn Search.use_app(mut s: Search, id: u32) {
     s.used = used
 }
 
-/// An open app as the search knows it: its slab, the installed app it is, if it is one, and what its slab says
-/// while it has no window ("" when it has).
+/// An open app as the search knows it: its object's number, the installed app it is, if it is one, and what its
+/// slab says while it has no window ("" when it has).
 struct OpenApp { id: u32, entry: Option<u64>, title: str, app_id: str, state: str }
 
 fn Page.open_apps(p: Page) -> Vec<OpenApp> {
     let out: Vec<OpenApp> = []
     let list = p.list()
-    for i in 0..p.plane.slabs.len() {
-        let app_id: str = list.apps[i].app_id.clone()
-        out.push(OpenApp { id: p.plane.slabs[i].id, entry: p.entry_of(p.plane.slabs[i].start, app_id), title: list.apps[i].title.clone(), app_id, state: said(p.plane.slabs[i].phase) })
+    for row in list.apps {
+        let start: i32 = -1
+        let state: str = ""
+        if p.plane.slab_index(row.id) is .Some(i) {
+            start = p.plane.slabs[i].start
+            state = said(p.plane.slabs[i].phase)
+        }
+        // those on their way are open too, so that they are not started twice
+        if p.plane.coming_index(row.id) is .Some(k) {
+            start = p.plane.coming[k].start
+            state = said(p.plane.coming[k].phase)
+        }
+        out.push(OpenApp { id: row.id, entry: p.entry_of(start, row.app_id), title: row.title.clone(), app_id: row.app_id.clone(), state })
     }
-    // those on their way are open too, so that they are not started twice
-    for s in p.plane.coming {
-        out.push(OpenApp { id: s.id, entry: p.entry_of(s.start, ""), title: s.title.clone(), app_id: "", state: said(s.phase) })
-    }
-    // the things follow the slabs in the listing
-    for k in 0..p.plane.things.len() {
-        let row = p.plane.slabs.len() + k
-        out.push(OpenApp { id: p.plane.things[k].id, entry: .None, title: list.apps[row].title.clone(), app_id: list.apps[row].app_id.clone(), state: "" })
+    // what the desk keeps on hand is found shut too
+    for o in p.plane.objects {
+        if !o.gone || !o.hides { continue }
+        let c = p.plane.card(o.id)
+        out.push(OpenApp { id: o.id, entry: .None, title: c.title.clone(), app_id: c.app_id.clone(), state: "" })
     }
     out
 }
@@ -134,30 +141,26 @@ fn Page.search_rows(mut p: Page, keep: Option<desk.find.What>) {
 
     let open = p.open_apps()
     for a in 0..open.len() {
-        let slab = open[a].id
-        let what = desk.find.What.Open(slab)
+        let at = open[a].id
+        let kept = p.plane.object(at).hides
+        // what is kept on hand is found by what is typed; with nothing typed it is not the app to go to next
+        if empty && kept { continue }
+        let what = desk.find.What.Open(at)
         // used ones by when; then the rest, the newest first
-        let recent: u64 = p.search.used.len() + (p.plane.last_id - slab).to_u64()
-        for k in 0..p.search.used.len() { if p.search.used[k] == slab { recent = k } }
+        let recent: u64 = p.search.used.len() + (p.plane.last_id - if kept { 0u32 } else { at }).to_u64()
+        for k in 0..p.search.used.len() { if p.search.used[k] == at { recent = k } }
         let title: str = open[a].title.clone()
         let app_id: str = open[a].app_id.clone()
-        let own = launch.plain_key([title.clone(), app_id.clone()], "", "")
+        let own = launch.plain_key([title.clone(), app_id.clone()], "", p.plane.card(at).words)
         let class = desk.find.class_of(asked, own, what)
-        let name: str = if !title.is_empty() { title } else if !app_id.is_empty() { app_id } else { p.app_name(slab) }
-        let id: str = ""
+        let name: str = if !title.is_empty() { title } else if !app_id.is_empty() { app_id } else { p.plane.card(at).name.clone() }
+        let id: str = if kept { p.plane.card(at).name.clone() } else { "" }
         if open[a].entry is .Some(i) {
             name = p.plane.launchers[0].apps[i].name.clone()
             id = p.plane.launchers[0].apps[i].id.clone()
             class = std.num.max(class, desk.find.class_of(asked, p.plane.launchers[0].keys[i], what))
         }
         found.push(desk.find.Found { what, id, name, class, recent })
-    }
-
-    // the console's app is found by what is typed; with nothing typed it is not the app to go to next
-    if !empty {
-        let what = desk.find.What.Open(CONSOLE_APP)
-        let own = launch.plain_key(["Console"], "", "sound mixer volume")
-        found.push(desk.find.Found { what, id: "console", name: "Console", class: desk.find.class_of(asked, own, what), recent: p.search.used.len() + p.plane.last_id.to_u64() })
     }
 
     if !p.plane.launchers.is_empty() {
@@ -220,7 +223,7 @@ fn Page.search_rows(mut p: Page, keep: Option<desk.find.What>) {
         rows.push(what)
     }
     p.search.rows = rows
-    p.search.seen_count = p.plane.slabs.len() + p.plane.coming.len() + p.plane.things.len()
+    p.search.seen_count = p.plane.objects.len() + p.plane.coming.len()
     p.search.seen_last = p.plane.last_id
     if keep.is_none() {
         p.v.front.set_results(move entries)
@@ -248,14 +251,14 @@ fn Page.entry_row(p: Page, what: desk.find.What, name: str, open: [OpenApp]) -> 
             hint = "Go to"
             foot = KEYS_OPEN
             second = "open"
-            if slab == CONSOLE_APP && !p.plane.console_open() {
+            if p.plane.object(slab).gone {
                 hint = "Open"
                 second = "closed"
             }
             for a in open {
                 if a.id != slab { continue }
                 if !a.state.is_empty() { second = a.state.clone() } else if !a.title.is_empty() && a.title != name { second = "open · ${a.title}" }
-                if a.entry is .Some(i) { icon = p.icon_of(i) }
+                icon = if a.entry is .Some(i) { p.icon_of(i) } else { p.plane.card(slab).icon.clone() }
             }
         }
         .App(i) => {
@@ -345,30 +348,28 @@ fn Page.search_take(mut p: Page, at: u64, again: bool) needs { host.wire.Wire, h
     if at >= p.search.rows.len() { return }
     let what = p.search.rows[at]
     match what {
-        .Open(slab) if slab == CONSOLE_APP => {
-            p.picked("console", false)
-            p.search_leave()
-            let open = p.plane.console_open()
-            p.do_(desk.act.call(if open { "app.go" } else { "app.start" }).word(if open { "app" } else { "what" }, "console"))
-        }
         .Open(slab) => {
+            let shut = p.plane.object(slab).gone
             let entry: Option<u64> = .None
             for a in p.open_apps() {
                 if a.id == slab { entry = a.entry }
             }
-            if again {
+            if again && !shut {
                 match entry {
                     .Some(i) => p.search_start(i)
                     .None => p.v.front.say("No installed app starts another of this one")
                 }
                 return
             }
+            let name: str = p.plane.card(slab).name.clone()
             if entry is .Some(i) {
                 let id: str = p.plane.launchers[0].apps[i].id.clone()
                 p.picked(id, false)
+            } else if p.plane.object(slab).hides {
+                p.picked(name, false)
             }
             p.search_leave()
-            p.do_(desk.act.call("app.go").word("app", p.app_name(slab)))
+            p.do_(desk.act.call(if shut { "app.start" } else { "app.go" }).word(if shut { "what" } else { "app" }, name))
         }
         .App(i) => p.search_start(i)
         .Setting(i) => {
@@ -446,7 +447,7 @@ fn Page.front_done(mut p: Page) needs { host.wire.Wire, host.wire.Server, std.sy
     } else if typed.is_some() {
         p.search.asked = std.perf.now_ns()
         p.search_rows(.None)
-    } else if p.search.seen_count != p.plane.slabs.len() + p.plane.coming.len() + p.plane.things.len() || p.search.seen_last != p.plane.last_id {
+    } else if p.search.seen_count != p.plane.objects.len() + p.plane.coming.len() || p.search.seen_last != p.plane.last_id {
         // an app came or went meanwhile
         let keep: Option<desk.find.What> = if p.v.front.chosen < p.search.rows.len() { .Some(p.search.rows[p.v.front.chosen]) } else { .None }
         p.search_rows(keep)
