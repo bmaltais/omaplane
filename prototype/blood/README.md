@@ -44,15 +44,14 @@ tools/validate.sh build/desk --shot desk.png                       # with the Vu
 tools/headless.sh build/desk                                       # the window, in a hidden sway only
 ~/.local/share/omaplane-blood/blood/blood test                     # the rules on plain data, no window
 tools/check.sh                                                     # everything, before a release
-tools/apps.sh                                                      # the everyday: starts, typing and clicks, a film, pictures, the view (needs foot, mpv, ffmpeg)
+tools/apps.sh                                                      # the everyday: starts, typing, clicks, title bars, filling the view, Ctrl+Z, a film, pictures, the view (needs foot, mpv, ffmpeg)
 tools/shells.sh                                                    # shells that stay, and what is started inside opens inside (Omarchy, ghostty, Chrome)
 tools/front.sh                                                     # the search and the right-click menu (needs foot)
 tools/clip.sh                                                      # copy and paste, inside and with the desktop (needs foot, wl-clipboard)
 tools/card.sh                                                      # pictures on the card against test clients, and a full card
-tools/stand.sh                                                     # the glowing cube on windows, on the console, beside them
+tools/objects.sh                                                   # the glowing cube on a window, a floating window
 tools/sound.sh                                                     # the console's real sound, against a server of its own
-tools/undo.sh                                                      # undo of everything done to the plane (needs foot)
-tools/bar.sh                                                       # title bars and the app that fills the view
+tools/console.sh                                                   # the console as an app
 tools/pointer.sh                                   # the pointer's shape, ours and an app's, also lying on the surface (needs foot)
 ```
 
@@ -348,7 +347,6 @@ own parts, and the fading quad cut to the search's rectangle.
 | `src/keeping.blood` | what is kept of the objects over a restart |
 | `src/pick.blood`, `hands.blood` | the one ray against every object; what the part it meets does, for the pointer |
 | `src/float.blood`, `lift.blood` | floating apps: the trade of places and the stop at a neighbour; lifting and dropping |
-| `tools/lift.sh` | their window check |
 | `src/console_app.blood` | the console as an app: select, move, float, close, its actions, what is kept of it |
 | `tools/console.sh` | its window check |
 | `src/plane.blood` | the apps and their slabs: places, pictures to the card, what the camera sees of them |
@@ -357,16 +355,16 @@ own parts, and the fading quad cut to the search's rectangle.
 | `src/gpu_dmabuf.blood` | apps' pictures straight from the graphics card: import and drop |
 | `tools/card.sh`, `apps.sh` | card pictures against test clients and a full card; real programs: a player, its pictures out of view |
 | `src/things.blood`, `things_hands.blood` | solid things on the plane and their actions; the pointer on them |
-| `src/stand.blood`, `tools/stand.sh` | what a thing stands on, and what follows from its height; the check of it |
+| `src/stand.blood` | what a thing stands on, and what follows from its height |
+| `tools/objects.sh` | the window check of what stands and floats |
 | `src/thing_light.blood`, `gpu_things.blood`, `shaders/thing.wgsl` | things and lamps to the card; how a thing and its ring are drawn |
 | `src/sun.blood`, `sun_send.blood`, `shaders/sun.wgsl`, `cast.wgsl` | the one shadow from the sun: each object's tile, and what is lit asking it |
 | `shaders/common.wgsl` | Blood's own copy of `../values`' lighting, which asks the sun's picture |
 | `src/slab.blood`, `spawn.blood` | the slab's solid and rings; starting and ending apps |
 | `src/gpu_apps.blood`, `shaders/app.wgsl` | app pictures on the card: texel for pixel at rest, mip levels else; the shadow on them |
-| `tools/flat.py` | the checks' plain app (`undo.sh`) |
 | `src/bar.blood`, `large.blood` | the title bar and what lies under a point of a slab; the app that fills the view |
 | `src/badges.blood`, `gpu_badges.blood` | the apps' icons on the bars: their quads; drawn by the apps' pipelines from the front layer's sheet |
-| `tools/window.sh`, `bar.sh`, `asker.py` | window checks in parts side by side; the bars'; an app that asks by itself |
+| `tools/window.sh`, `asker.py` | what the window checks share: parts side by side, pointer, waits; their plain app |
 | `src/colour.blood`, `palette.blood` | theme colours and accents (OKLCH); the uniform block |
 | `src/geom.blood`, `mesh.blood` | camera and sheets; rounded profiles swept into vertices |
 | `src/scene.blood` | the solid layer's tools: mesh, elements, tiles, hit areas |

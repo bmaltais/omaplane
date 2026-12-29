@@ -86,6 +86,15 @@ in_session() { # out, part
 point() { echo "$*" >&3; sleep 0.07; }
 click() { point "to $1 $2"; point down; point up; }
 double() { click "$1" "$2"; point down; point up; }
+# a drag from x y to x y, held a moment before it is let go
+drag() {
+  point "to $1 $2"
+  point down
+  point "to $((($1 + $3) / 2)) $((($2 + $4) / 2))"
+  point "to $3 $4"
+  sleep 0.25
+  point up
+}
 log() { echo "$dir/desk.log"; }
 plane() { grep '^plane' "$dir/desk.log" | tail -1; }
 state() { grep '^state' "$dir/desk.log" | tail -1; }

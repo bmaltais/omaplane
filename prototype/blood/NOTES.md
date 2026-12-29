@@ -862,7 +862,31 @@ attached over ssh, a kept command's own folder and environment, shells without t
 GTK and Terminal=true starts, foot inside, the slab that says an app opened outside; `./start.sh`; rogue card
 clients (`host/tools/rogue_card.py rules` and `greedy` still run by hand); the front layer's demo page; the search's
 settings by arrows, history file, flights to a start out of sight; the menu as a list; large pictures, resize,
-swapchain and the cube on a full card. `things`, `undo`, `bar`, `console`, `stand`, `lift` and `clip` are not yet
-under the budget, which they exceed by themselves.
+swapchain and the cube on a full card.
 
-Speed's many desks (`Scene.desks`, `columns`, `PITCH_*`) have no user now and are still in the drawing code.
+## Fewer window scripts, last part (2026-12-28)
+
+Under the budget: the window scripts are 1,645 lines and 227 session-seconds (76 s at three sessions), from 3,124
+and 537 (179 s); `sound.sh` (281 lines, its own sound server, not in `check.sh`) is left as it was and not counted.
+`undo.sh` and `bar.sh` went into `apps.sh`, whose terminal already was their scene; `stand.sh`, `lift.sh` and
+`things.sh` are `objects.sh`; `clip.sh` has one desk. No rule needed a new unit test: what left the windows
+(history, heights, riders, trades, the ray) is in the unit and property tests already. Speed's many desks are out
+of the drawing code (offscreen pictures and a floating console's equal byte for byte).
+
+No longer checked anywhere but by use:
+- Undo: a long mixed history back and forward through real gestures; the view following a new app and a jump to
+  what is put back out of view being no steps; the glide back, and reduced motion's jump; `Ctrl+Z` in the middle
+  of a drag; an app that refuses a size; shapes chosen while paused; `Z` alone and `Ctrl+Y`; a click in the app
+  apart from typing; an app's own maximize as a step.
+- Title bar and filling the view: an app asking to be maximized or full screen (also before its first picture),
+  moved or resized by its own bar; `Backspace` as `view.back`; turning round in flight; reduced motion's frame
+  count; the window resized while an app fills it; a slab without a window moved or closed; an app killed while it
+  fills the view.
+- Cube: on and up the console, its shadow there; night: shadow and light on pictures (the x1.3 limit), a film's
+  speed under it; dragging it leaning; closing the window under it; its rise being smooth; wheel size, Shift-drag,
+  reduced motion, no frames out of view or on the board, the lying pointer on it, `app.go`, `app.move`,
+  `app.close`, starting it from the search.
+- Floating: the trade of places, resize against a neighbour, its menu and `Alt+E`, a leaning click at night, the
+  console hidden under a floating window.
+- Clipboard: with the desktop, pictures and several types, the primary selection, clearing, a manager taking over,
+  and programs without a window (`wl-clipboard`, `nvim`).

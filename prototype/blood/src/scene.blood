@@ -14,10 +14,6 @@ const GLASS: u32 = 10
 const SWEEP_FROM: f32 = 2.3561945
 const SWEEP_TO: f32 = 7.0685835
 const TILE: f32 = 80.0
-/// The room a copy of the desk takes.
-const PITCH_X: f32 = 640.0
-const PITCH_Y: f32 = 500.0
-
 @repr(C) @derive(Copy)
 pub struct Elem { rect: [f32; 4], rz: [f32; 4], id: [u32; 4] }
 @repr(C) @derive(Copy)
@@ -72,7 +68,7 @@ pub struct Gauge { inside: Face, cover: u32, glass: desk.geom.Rect }
 
 /// Where a desk stands: the hinge's left end, and its leaning sheet with its own left end on it.
 @derive(Copy)
-pub struct Place { x: f32, y: f32, u0: f32, lean: u32, obj: u32 = 0 }
+pub struct Place { x: f32, y: f32, lean: u32, obj: u32 = 0 }
 
 /// A flat top of an object, for what is marked on it (a thing's ring): whose it is (0: the ground), on which
 /// sheet, its outline there, how high on that sheet, and how round its corners are.
@@ -103,15 +99,12 @@ pub struct Scene {
     anchors: Vec<Anchor>
     /// Where the caret can stand in the live text field.
     stops: Vec<Stop>
-    /// The sheet of the row of desks being built that leans.
-    lean: u32
     /// Where the console stands, and its width.
     stand: Stand
     /// How far the console's keys and dials stand out over its face, as built.
     juts: [f32; 2] = [0.0, 0.0]
-    /// How many desks (1) and where they stand.
-    desks: u64
-    places: Vec<Place>
+    /// Where its panels are as built (none while it is closed).
+    place: Option<Place>
     /// The view, and the share of outlines in level text (0 at rest), as the layers are built now.
     view: desk.geom.View
     mix: f32
@@ -149,7 +142,7 @@ pub fn Scene.new() -> Scene {
     Scene {
         mesh: desk.mesh.Mesh.new(), sheets: [], covers: [], hots: [], elems: [], cells: [], near: [], surfs: []
         boxes: [], inks: Vec.with_capacity(1024), words: [], shaded: [], tinted: [], canvas: On { sheet: 0, z: 0.0, obj: 0 }, faces: []
-        anchors: [], stops: [], lean: 1, stand: first_stand(first_place()), desks: 1, places: [], view: desk.geom.HOME, mix: 0.0, w: 0.0, h: 0.0, say: "", lettering: true, obj: 100, under: 0, slabs: [], lifted: .None, over: 0, groups: 0
+        anchors: [], stops: [], stand: first_stand(first_place()), place: .None, view: desk.geom.HOME, mix: 0.0, w: 0.0, h: 0.0, say: "", lettering: true, obj: 100, under: 0, slabs: [], lifted: .None, over: 0, groups: 0
     }
 }
 
@@ -289,7 +282,6 @@ pub fn Scene.solid(mut sc: Scene, look: desk.look.Look, parts: [Part], m: Model,
     sc.obj = 100
     sc.groups = 0
     sc.under = 0
-    sc.lean = 1
     sc.w = w
     sc.h = h
     sc.sheets.push(Sheet { surface: desk.geom.level(), elems: [], body: 0, wedge: false })
@@ -331,33 +323,25 @@ fn Scene.protrusion(sc: Scene) -> [f32; 2] {
     [std.f32.ceil(most), std.f32.ceil(sc.canvas.z - least)]
 }
 
-fn columns(desks: u64) -> u64 { if desks <= 1 { 1 } else if desks <= 10 { 4 } else { 12 } }
-
 /// The part of the plane in the window, with `margin` px round it: left, top, right, bottom.
 fn Scene.seen(sc: Scene, margin: f32, w: f32, h: f32) -> [f32; 4] {
-    if sc.desks <= 1 {
-        // the window as laid out, and as it looks at home
-        let home = home_pan(w, h)
-        let out: [f32; 4] = [
-            std.f32.min(home[0], 0.0) - margin, std.f32.min(home[1], 0.0) - margin
-            std.f32.max(home[0], 0.0) + w + margin, std.f32.max(home[1], 0.0) + h + margin
-        ]
-        for r in sc.slabs {
-            out = [std.f32.min(out[0], r.x - margin), std.f32.min(out[1], r.y - margin), std.f32.max(out[2], r.x + r.w + margin), std.f32.max(out[3], r.y + r.h + margin)]
-        }
-        return out
+    // the window as laid out, and as it looks at home
+    let home = home_pan(w, h)
+    let out: [f32; 4] = [
+        std.f32.min(home[0], 0.0) - margin, std.f32.min(home[1], 0.0) - margin
+        std.f32.max(home[0], 0.0) + w + margin, std.f32.max(home[1], 0.0) + h + margin
+    ]
+    for r in sc.slabs {
+        out = [std.f32.min(out[0], r.x - margin), std.f32.min(out[1], r.y - margin), std.f32.max(out[2], r.x + r.w + margin), std.f32.max(out[3], r.y + r.h + margin)]
     }
-    let cx = std.f32.floor(w * 0.5)
-    let cy = std.f32.floor(h * 0.5)
-    let k = sc.view.zoom
-    [cx - (cx + margin) / k, cy - (cy + margin) / k, cx + (w - cx + margin) / k, cy + (h - cy + margin) / k]
+    out
 }
 
 /// A shallow recess whose content lies under a clear cover, where its material is glass and glass is on.
 fn Scene.gauge(mut sc: Scene, look: desk.look.Look, face: Face, r: desk.geom.Rect, radius: f32, outlined: bool) -> Gauge {
     let floor = look.gauge.floor
     let lip = look.gauge.lip
-    // a cover's number is a byte in the shader: past that, a plain recess (many desks only)
+    // a cover's number is a byte in the shader: past that, a plain recess
     if !look.glass || !look.gauge.glass || sc.covers.len() >= 255 {
         let inside = sc.dent(look, face, r, radius, floor, lip, 0.0, outlined, desk.palette.WELL)
         return Gauge { inside, cover: 0, glass: r }
