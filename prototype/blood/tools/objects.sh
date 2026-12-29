@@ -5,7 +5,7 @@
 # (src/object_tests.blood, pick_tests.blood, float_tests.blood). Pictures and logs go to OUT.
 #   tools/objects.sh [OUT]
 # cube:  turns, pauses (then nothing is drawn), is turned and given its next shape, casts its shadow on a window,
-#        is dragged onto it and carried by it, leaves the app its clicks, and comes off by its ring.
+#        is dragged onto it and carried by it, leaves the app its clicks, and comes off by its outline.
 # group: a tray drags its member along, takes in a window dropped on it and is resized by a side.
 # float: a window dragged to free ground lies; over another it floats and shades it.
 set -euo pipefail
@@ -105,15 +105,15 @@ part_cube() {
   await "a click on it" things "shape 2>2"
   [ "$(grep -c '^press' "$dir/app.log")" = $((presses + 1)) ] || fail "the app's clicks: $(cat "$dir/app.log")"
 
-  # its ring shows while it is pointed at and takes it off again
+  # its outline shows while it is pointed at and takes it off again
   point "to 960 900"
   point "to $x $y"
-  point "to $((x + 48)) $y"
-  point "to $((x + 62)) $((y + 2))"
-  await "no hand on its ring" pointer " grab "
-  grim "$dir/ring.png"
-  carry_cube $((x + 62)) $((y + 2)) -260 0
-  [ "$(thing lift)" = 0 ] || fail "dragged off by its ring, not down: $(last things)"
+  point "to $((x + 40)) $y"
+  point "to $((x + 54)) $((y + 2))"
+  await "no hand on its outline" pointer " grab "
+  grim "$dir/outline.png"
+  carry_cube $((x + 54)) $((y + 2)) -260 0
+  [ "$(thing lift)" = 0 ] || fail "dragged off by its outline, not down: $(last things)"
 }
 
 # slab.N floating this far up, or lying

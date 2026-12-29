@@ -6,12 +6,15 @@ namespace desk.ffi
 
 /// The bytes of the two blocks (thing_light.blood packs them).
 const ROOM_BYTES: u64 = 68 * 4
-const BODIES_BYTES: u64 = 360 * 4
+const BODIES_BYTES: u64 = 232 * 4
 
 pub service Things {
     fn room(g: u64, words: [f32])
     /// `draws`: sixteen numbers a body (thing_light.blood), what it draws of its own.
     fn bodies(g: u64, words: [f32], draws: [u32], count: u32)
+    /// What is outlined, two numbers each (outline.blood): the group of its triangles in the mesh and its place
+    /// among the bodies, plus one; 0 for none of either.
+    fn marks(g: u64, words: [u32])
     /// All models' vertices (ten numbers each), indices, places in pictures and coats; false when there is no
     /// room for them.
     fn model_mesh(g: u64, verts: [f32], index: [u32], skin: [f32], coat: [f32]) -> bool
@@ -50,6 +53,12 @@ pub layer Things.Vulkan: Things needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
         let _ = std.hot.try_box_put(g, move c)
         ok
     }
+    fn marks(g: u64, words: [u32]) {
+        let .Some(c) = std.hot.try_box_take<Card>(g) else { return }
+        c.marks.clear()
+        for w in words { c.marks.push(w) }
+        let _ = std.hot.try_box_put(g, move c)
+    }
     fn fittings(g: u64, slot: u32, verts: [f32], index: [u32]) -> bool {
         let .Some(c) = std.hot.try_box_take<Card>(g) else { return false }
         let ok = c.write_fittings(slot, verts, index)
@@ -84,7 +93,7 @@ pub layer Things.Vulkan: Things needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
 
 /// The pipelines beside the plain ones; 0: not made.
 @derive(Copy)
-struct LampPipes { solid: u64 = 0, ink: u64 = 0, body: u64 = 0, ring: u64 = 0, cast: u64 = 0, apps: AppPipes = AppPipes {} }
+struct LampPipes { solid: u64 = 0, ink: u64 = 0, body: u64 = 0, cast: u64 = 0, apps: AppPipes = AppPipes {} }
 
 /// Whether the lamps' pipelines draw.
 fn Card.lit(c: Card) -> bool { c.lamps && c.lamp.solid != 0 }
@@ -100,12 +109,11 @@ fn Card.ready_lamps(mut c: Card) needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
     // over what is there, tested against the solid layer's depth, which they leave as it is
     let shape = Shape { module, vs: c"vs_thing".as_ptr(), fs: c"fs_thing".as_ptr(), layout: c.layout, n: 0, attributes: solid_attributes(), blend: 6, write_depth: false, compare: 6, cover: false }
     let body = c.pipeline(shape)
-    let ring = c.pipeline(Shape { vs: c"vs_ring".as_ptr(), fs: c"fs_ring".as_ptr(), ..shape })
     let cast = c.pipeline(Shape { vs: c"vs_cast_thing".as_ptr(), fs: c"fs_cast_thing".as_ptr(), blend: 0, most: RG16F, ..shape })
     Vk.destroy_shader(c.device, module, 0)
     let lit = c"vs_app_lit".as_ptr()
     let apps = c.app_pipelines(APP_LAMP_SPV, layout, [lit, c"fs_app_lamp".as_ptr(), lit, c"fs_app_lit_lamp".as_ptr()])
-    let made = LampPipes { solid: layers.0, ink: layers.1, body, ring, cast, apps }
+    let made = LampPipes { solid: layers.0, ink: layers.1, body, cast, apps }
     for pipeline in made.all() {
         if pipeline == 0 {
             c.destroy_pipes(made)
@@ -116,7 +124,7 @@ fn Card.ready_lamps(mut c: Card) needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
     c.lamp = made
 }
 
-fn LampPipes.all(p: LampPipes) -> [u64; 9] { [p.solid, p.ink, p.body, p.ring, p.cast, p.apps.under, p.apps.over, p.apps.under_lit, p.apps.over_lit] }
+fn LampPipes.all(p: LampPipes) -> [u64; 8] { [p.solid, p.ink, p.body, p.cast, p.apps.under, p.apps.over, p.apps.under_lit, p.apps.over_lit] }
 
 fn Card.destroy_pipes(c: Card, p: LampPipes) needs { Vk } {
     for pipeline in p.all() {
@@ -124,15 +132,12 @@ fn Card.destroy_pipes(c: Card, p: LampPipes) needs { Vk } {
     }
 }
 
-/// The things that are seen: their rings on what they stand on, then each, the farthest first: its body, a
-/// shape of the desk's or a model, and what else it has of its own.
+/// The things that are seen, the farthest first, each: its body, a shape of the desk's or a model, and what
+/// else it has of its own.
 fn Card.draw_things(c: Card) needs { Vk, Mem, std.Unsafe } {
     if c.n_things == 0 || c.lamp.body == 0 { return }
     let desk = keep(c.pad, [c.set])
     Vk.bind_sets(c.cb, 0, c.layout, 0, 1, desk, 0, 0)
-    Vk.bind_pipeline(c.cb, 0, c.lamp.ring)
-    // one for each of the two tops a ring may lie on
-    Vk.draw_instances(c.cb, 6, 2 * c.n_things, 0, 0)
     for i in 0..c.n_things {
         if !c.draws_model(i) {
             Vk.bind_pipeline(c.cb, 0, c.lamp.body)

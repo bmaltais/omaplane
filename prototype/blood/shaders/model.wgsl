@@ -4,7 +4,7 @@
 
 const HEIGHTS = 192;
 struct Ball { at: vec4f, colour: vec4f }        // at.w: its radius; colour.w: the lamp's strength
-struct Puff { at: vec4f, radii: vec4f, colour: vec4f } // at.w: density
+struct Puff { at: vec4f, radii: vec4f, colour: vec4f } // at.w: density; radii.w: which billows
 struct Fall { lo: vec4f, hi: vec4f, way: vec4f, colour: vec4f } // w: how many, the streak's length, the width
 struct Glyph { at: vec4f, right: vec4f, up: vec4f, box: vec4f, band: vec4f, colour: vec4f } // at.w: bands; right.w: where they start
 // what a model may have beside a plain one (rich.wgsl; brought_send.blood packs it). pics: how many pictures the
@@ -392,8 +392,8 @@ struct C { @builtin(position) clip: vec4f, @location(0) world: vec3f, @location(
         let near = o + d * t;
         let m = dot(near, near);
         if m > 2.6 { continue; }
-        // billows that go where their body goes
-        let k = (eye + way * t - at.xyz) * 7.0 + f32(i) * 3.7;
+        // billows that go where their body goes, by its own seed: others come and go beside it
+        let k = (eye + way * t - at.xyz) * 7.0 + slots[s].soft[i].radii.w;
         let billow = 0.67 * noise(k) + 0.33 * noise(k * 2.3);
         let w = at.w * smoothstep(1.25, 0.25, sqrt(m) + (billow - 0.5) * 0.9);
         if w <= 0.0 { continue; }

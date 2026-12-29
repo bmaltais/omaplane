@@ -257,6 +257,7 @@ const BASE: u64 = std.u64.MAX - 2
 const LAMPS: u64 = std.u64.MAX - 3
 const PICTURE: u64 = std.u64.MAX - 4
 const MODELS: u64 = std.u64.MAX - 5
+const MARKS: u64 = std.u64.MAX - 30
 /// Less the thing's place: the pictures of its model.
 const DRESSES: u64 = std.u64.MAX - 6
 const SHADES: u64 = std.u64.MAX - 20
@@ -369,6 +370,11 @@ struct Card {
     things_cast: u32 = 0
     sun_due: bool = false
     sun_new: bool = false
+    /// What is outlined (gpu_things.blood `marks`), what draws that (gpu_outline.blood), and the view of the depth
+    /// the plane was drawn with last.
+    marks: Vec<u32> = []
+    marking: Marking = Marking {}
+    last_depth: u64 = 0
     /// What the card had no room for, not asked for again until `again`: (what, width, height).
     refused: Vec<(u64, u32, u32)> = []
     /// What was said to be refused, and when (std.perf time).
@@ -937,6 +943,12 @@ struct Shape {
     instanced: u32 = 0
     /// Draws depth alone, of one sample, into a picture of this format (0: not).
     depth_only: u32 = 0
+    /// Of the mask and the band round what is marked (gpu_outline.blood): the fragment shader's module (0:
+    /// `module`), the channels written, the target's format (0: the window's), and one sample with no depth.
+    fs_module: u64 = 0
+    write: u32 = 7
+    target: u32 = 0
+    flat: bool = false
 }
 
 /// A vertex of the solid layer: position and normal (R32G32B32_SFLOAT), object and tag (R32G32_UINT).
@@ -980,7 +992,7 @@ fn Card.pipeline(c: Card, how: Shape) -> u64 needs { Vk, Mem, std.sys.Stdio, std
     reset(c.pad)
     let stages = keep(c.pad, [
         ShaderStageCreateInfo { sType: 18, pNext: 0, flags: 0, stage: 1, module: how.module, pName: how.vs, pSpecializationInfo: 0 }
-        ShaderStageCreateInfo { sType: 18, pNext: 0, flags: 0, stage: 16, module: how.module, pName: how.fs, pSpecializationInfo: 0 }
+        ShaderStageCreateInfo { sType: 18, pNext: 0, flags: 0, stage: 16, module: if how.fs_module != 0 { how.fs_module } else { how.module }, pName: how.fs, pSpecializationInfo: 0 }
     ])
     let streams: u32 = if how.streams[1] != 0 { 3 } else if how.streams[0] != 0 { 2 } else { 1 }
     let binding = keep(c.pad, [
@@ -1002,13 +1014,14 @@ fn Card.pipeline(c: Card, how: Shape) -> u64 needs { Vk, Mem, std.sys.Stdio, std
         sType: 23, pNext: 0, flags: 0, depthClampEnable: 0, rasterizerDiscardEnable: 0, polygonMode: 0, cullMode: 0, frontFace: 0
         depthBiasEnable: 0, depthBiasConstantFactor: 0.0, depthBiasClamp: 0.0, depthBiasSlopeFactor: 0.0, lineWidth: 1.0
     })
+    let no_depth = how.most != 0 || how.flat
     let samples = keep(c.pad, MultisampleState {
-        sType: 24, pNext: 0, flags: 0, rasterizationSamples: if how.most != 0 || how.depth_only != 0 { 1 } else { 4 }, sampleShadingEnable: 0, minSampleShading: 0.0, pSampleMask: 0
+        sType: 24, pNext: 0, flags: 0, rasterizationSamples: if no_depth || how.depth_only != 0 { 1 } else { 4 }, sampleShadingEnable: 0, minSampleShading: 0.0, pSampleMask: 0
         alphaToCoverageEnable: if how.cover { 1 } else { 0 }, alphaToOneEnable: 0
     })
     // reversed depth: greater or equal (6) is nearer
     let depth = keep(c.pad, DepthStencilState {
-        sType: 25, pNext: 0, flags: 0, depthTestEnable: if how.most != 0 { 0 } else { 1 }, depthWriteEnable: if how.write_depth { 1 } else { 0 }, depthCompareOp: how.compare
+        sType: 25, pNext: 0, flags: 0, depthTestEnable: if no_depth { 0 } else { 1 }, depthWriteEnable: if how.write_depth { 1 } else { 0 }, depthCompareOp: how.compare
         depthBoundsTestEnable: 0, stencilTestEnable: 0, front: [0, 0, 0, 0, 0, 0, 0], back: [0, 0, 0, 0, 0, 0, 0]
         minDepthBounds: 0.0, maxDepthBounds: 1.0
     })
@@ -1018,14 +1031,14 @@ fn Card.pipeline(c: Card, how: Shape) -> u64 needs { Vk, Mem, std.sys.Stdio, std
     let shadow = how.depth_only != 0
     let attachment = keep(c.pad, BlendAttachment {
         blendEnable: if how.blend != 0 || most { 1 } else { 0 }, srcColorBlendFactor: if most { 1 } else { how.blend }, dstColorBlendFactor: if most { 1 } else { 7 }, colorBlendOp: if most { 4 } else { 0 }
-        srcAlphaBlendFactor: 1, dstAlphaBlendFactor: 7, alphaBlendOp: 0, colorWriteMask: 7
+        srcAlphaBlendFactor: 1, dstAlphaBlendFactor: 7, alphaBlendOp: 0, colorWriteMask: how.write
     })
     let blend = keep(c.pad, BlendState { sType: 26, pNext: 0, flags: 0, logicOpEnable: 0, logicOp: 0, attachmentCount: if shadow { 0 } else { 1 }, pAttachments: attachment, blendConstants: [0.0, 0.0, 0.0, 0.0] })
     // the viewport and the scissor are set as it draws
     let states = keep(c.pad, [0u32, 1u32])
     let dynamic = keep(c.pad, DynamicState { sType: 27, pNext: 0, flags: 0, dynamicStateCount: 2, pDynamicStates: states })
-    let format = keep(c.pad, if most { how.most } else { c.format })
-    let targets = keep(c.pad, PipelineRenderingInfo { sType: 1000044002, pNext: 0, viewMask: 0, colorAttachmentCount: if shadow { 0 } else { 1 }, pColorAttachmentFormats: format, depthAttachmentFormat: if most { 0 } else if shadow { how.depth_only } else { DEPTH32 }, stencilAttachmentFormat: 0 })
+    let format = keep(c.pad, if most { how.most } else if how.target != 0 { how.target } else { c.format })
+    let targets = keep(c.pad, PipelineRenderingInfo { sType: 1000044002, pNext: 0, viewMask: 0, colorAttachmentCount: if shadow { 0 } else { 1 }, pColorAttachmentFormats: format, depthAttachmentFormat: if no_depth { 0 } else if shadow { how.depth_only } else { DEPTH32 }, stencilAttachmentFormat: 0 })
     let info = keep(c.pad, PipelineCreateInfo {
         sType: 28, pNext: targets, flags: 0, stageCount: 2, pStages: stages, pVertexInputState: vertices, pInputAssemblyState: assembly
         pTessellationState: 0, pViewportState: viewport, pRasterizationState: raster, pMultisampleState: samples, pDepthStencilState: depth
@@ -1314,19 +1327,26 @@ fn Card.pass(c: Card, how: Pass) needs { Vk, Mem, std.Unsafe } {
 
 /// `n` of the mesh's indices from `first`, with the pipeline bound.
 fn Card.draw_mesh(c: Card, first: u32, n: u32) needs { Vk, Mem, std.Unsafe } {
+    c.bind_mesh()
+    Vk.draw_indexed(c.cb, n, 1, first, 0, 0)
+}
+
+fn Card.bind_mesh(c: Card) needs { Vk, Mem, std.Unsafe } {
     let buffers = keep(c.pad, [c.buffer])
     let offsets = keep(c.pad, [c.at[VERTS]])
     Vk.bind_vertices(c.cb, 0, 1, buffers, offsets)
     // 32 bit indices
     Vk.bind_index(c.cb, c.buffer, c.at[INDEX], 1)
-    Vk.draw_indexed(c.cb, n, 1, first, 0, 0)
 }
 
 /// The plane's two layers and the apps, resolved into `into` (in the colour target layout). The apps' own
 /// pictures are taken from them for it and given back after: a picture that does not draw the plane (the front
 /// layer over it unchanged) reads none. `keep_samples`: the samples are kept, for a pass to go on with.
-fn Card.plane(mut c: Card, into: u64, canvas: [f32; 4], keep_samples: bool) needs { Vk, Mem, std.Unsafe } {
+fn Card.plane(mut c: Card, into: u64, canvas: [f32; 4], keep_samples: bool) needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
     let samples = if keep_samples { STORE } else { DISCARD }
+    // the outline asks the depth what is hidden
+    let deep = if c.marks.is_empty() { DISCARD } else { STORE }
+    c.last_depth = c.depth.view
     c.lend_imports(true)
     reset(c.pad)
     if c.covered {
@@ -1334,13 +1354,13 @@ fn Card.plane(mut c: Card, into: u64, canvas: [f32; 4], keep_samples: bool) need
         c.still_ok = false
         c.turn(c.msaa.image, COLOUR, UNDEFINED, COLOUR_TARGET)
         c.turn(c.depth.image, DEPTH, UNDEFINED, DEPTH_TARGET)
-        c.pass(Pass { view: c.msaa.view, resolve: into, canvas, load: CLEAR, store: samples, depth_load: CLEAR, depth_store: DISCARD, solid: false, ink: true })
+        c.pass(Pass { view: c.msaa.view, resolve: into, canvas, load: CLEAR, store: samples, depth_load: CLEAR, depth_store: deep, solid: false, ink: true })
     } else if c.solid_changed && (c.n_things == 0 || c.sun_new) {
         // one pass, both layers, nothing kept: as cheap as it gets when everything changes
         c.still_ok = false
         c.turn(c.msaa.image, COLOUR, UNDEFINED, COLOUR_TARGET)
         c.turn(c.depth.image, DEPTH, UNDEFINED, DEPTH_TARGET)
-        c.pass(Pass { view: c.msaa.view, resolve: into, canvas, load: CLEAR, store: samples, depth_load: CLEAR, depth_store: DISCARD, solid: true, ink: true })
+        c.pass(Pass { view: c.msaa.view, resolve: into, canvas, load: CLEAR, store: samples, depth_load: CLEAR, depth_store: deep, solid: true, ink: true })
     } else {
         // only the ink changed: the solid layer is drawn once into `still`, then copied under each new ink. So it
         // is while things are on the plane, which move over it
@@ -1359,13 +1379,15 @@ fn Card.plane(mut c: Card, into: u64, canvas: [f32; 4], keep_samples: bool) need
         // the ink tests against the kept depth and writes none; models do write theirs, into a copy of it
         let copy = c.writes_depth() && c.copy_depth()
         let depth: u64 = if copy { c.over.view } else { 0 }
-        c.pass(Pass { view: c.msaa.view, resolve: into, canvas, load: LOAD, store: samples, depth_load: LOAD, depth_store: if copy { DISCARD } else { STORE_NONE }, solid: false, ink: true, depth })
+        if copy { c.last_depth = c.over.view }
+        c.pass(Pass { view: c.msaa.view, resolve: into, canvas, load: LOAD, store: samples, depth_load: LOAD, depth_store: if copy { deep } else { STORE_NONE }, solid: false, ink: true, depth })
         // with no room for a copy the kept picture is drawn anew each time
         c.still_ok = copy || !c.writes_depth()
     }
     c.solid_changed = false
     c.sun_new = false
     c.lend_imports(false)
+    c.draw_outlines(into)
 }
 
 /// The sun's picture: each object into its tile, then each level half of the one before.
@@ -1551,6 +1573,7 @@ fn Card.destroy(move c: Card) needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
     c.drop_front()
     c.drop_lamps()
     c.drop_models()
+    c.drop_marking()
     let device = c.device
     c.drop_targets()
     let swapchain = c.swapchain

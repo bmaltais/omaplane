@@ -8,14 +8,14 @@ pub const RADIUS: f32 = 0.8
 pub const BASE: f32 = 0.078
 pub const FLOOR: f32 = 0.15
 /// Rings of triangles of the ground, and the radius they end at, before the soft edge.
-const RINGS: u64 = 64
+const RINGS: u64 = 96
 const TOP_RADIUS: f32 = 0.792
 /// The highest a mountain may stand.
 const PEAK: f32 = 0.6
 
 /// What a vertex is, so that the weather can colour it.
 @derive(Copy, std.Eq)
-pub enum Of { Fixed, Soil, Field, Road, Water, Sea }
+pub enum Of { Fixed, Soil, Field, Road, Water, Sea, Rock, Earth, Wood, Litter }
 
 /// What is kept of a vertex for colouring it: its height in the world (m), how steep the ground is there (m per m),
 /// and a number of its own from 0 to 1.
@@ -63,6 +63,9 @@ struct Terrain {
     /// Its highest less its lowest, m.
     relief: f32
     seed: u64
+    /// How far this is mountain country, 0 to 1, and where its trees end, m.
+    hilly: f32
+    treeline: f32 = 100000.0
     /// Where the village is, and the height it levels.
     village: [f32; 2]
     level: f32 = 0.0
@@ -71,7 +74,8 @@ struct Terrain {
 /// The ground at a point: its height in half sizes and in m, how steep it is, how much water (over 0.5: it is
 /// water), the water's surface nearby, and how far out in it.
 @derive(Copy)
-struct Spot { z: f32, altitude: f32, steep: f32, water: f32, surface: f32, deep: f32, sea: bool, crest: f32 }
+/// `stone`: how bare the rock is there; `high`: how far over the trees; `fall`: the way downhill.
+struct Spot { z: f32, altitude: f32, steep: f32, water: f32, surface: f32, deep: f32, sea: bool, crest: f32, stone: f32, fall: [f32; 2] }
 
 priv fn mix(a: f32, b: f32, w: f32) -> f32 { a + (b - a) * w }
 
@@ -96,7 +100,7 @@ priv fn terrain(move heights: Heights, seed: u64) -> Terrain {
     let relief = std.f32.max(high - low, 8.0)
     let tall = 0.07 + 0.3 * relief / (relief + 600.0)
     // no village to level round yet
-    Terrain { heights, water, wet, far, low, scale: tall / relief, relief: high - low, seed, village: [10.0, 10.0] }
+    Terrain { heights, water, wet, far, low, scale: tall / relief, relief: high - low, hilly: std.f32.smoothstep(350.0, 1100.0, high - low), seed, village: [10.0, 10.0] }
 }
 
 fn Terrain.z(s: Terrain, altitude: f32) -> f32 {
@@ -111,11 +115,13 @@ fn Terrain.spot_at(s: Terrain, e: f32, north: f32) -> Spot {
     let cell = SPAN / top
     let east = s.heights.smooth(u + 0.5, v) - s.heights.smooth(u - 0.5, v)
     let up = s.heights.smooth(u, v + 0.5) - s.heights.smooth(u, v - 0.5)
-    let steep = std.f32.sqrt(east * east + up * up) / cell
+    let length = std.f32.sqrt(east * east + up * up)
+    let steep = length / cell
+    let fall: [f32; 2] = if length < 0.001 { [1.0, 0.0] } else { [(0.0 - east) / length, (0.0 - up) / length] }
 
     // the shore wanders a little, as shores do
-    let wu = u + (weather.noise.smooth(e * 17.0, north * 17.0, s.seed + 7) - 0.5) * 0.9
-    let wv = v + (weather.noise.smooth(e * 17.0, north * 17.0, s.seed + 8) - 0.5) * 0.9
+    let wu = u + (thing.noise.smooth(e * 17.0, north * 17.0, s.seed + 7) - 0.5) * 0.9
+    let wv = v + (thing.noise.smooth(e * 17.0, north * 17.0, s.seed + 8) - 0.5) * 0.9
     let water = between(n, s.wet, wu, wv)
     let surface: f32 = DRY
     let sea = false
@@ -133,12 +139,29 @@ fn Terrain.spot_at(s: Terrain, e: f32, north: f32) -> Spot {
 
     // finer than the grid: ridges where it is steep, hardly anything where it is flat
     let bumps = std.f32.min(steep * 170.0, 110.0) + 2.0
-    let fine = weather.noise.rough(e * 22.0, north * 22.0, s.seed + 3)
+    let fine = thing.noise.rough(e * 22.0, north * 22.0, s.seed + 3)
     // sharp crests on steep ground, soft hummocks on flat
-    let crest = 1.0 - std.f32.abs(2.0 * weather.noise.rough(e * 11.0, north * 11.0, s.seed + 4) - 1.0)
+    let crest = 1.0 - std.f32.abs(2.0 * thing.noise.rough(e * 11.0, north * 11.0, s.seed + 4) - 1.0)
     let rocky = std.f32.smoothstep(0.35, 0.8, steep)
     let altitude = s.heights.smooth(u, v) + ((fine - 0.5) * bumps + (crest - 0.6) * rocky * 190.0) * std.f32.max(1.0 - 2.0 * water, 0.0)
     let z = s.z(altitude)
+    // mountains show their rock: where steep, more so above the trees, in patches with ragged edges
+    let ragged = thing.noise.rough(e * 15.0, north * 15.0, s.seed + 9) - 0.5
+    let high = std.f32.smoothstep(s.treeline - 500.0, s.treeline + 300.0, altitude)
+    let stone = if water > 0.0 { 0.0 } else { (steep + ragged * 0.55 + high * 0.12 - 0.07) * s.hilly }
+    let crag = std.f32.smoothstep(0.38, 0.56, stone)
+    if crag > 0.0 {
+        // ribs running downhill, broken rock over them, and ledges where the strata lie
+        let across = e * (0.0 - fall[1]) + north * fall[0]
+        let along = e * fall[0] + north * fall[1]
+        let rib = ridge(thing.noise.smooth(across * 34.0, along * 8.0, s.seed + 10))
+        let broken = ridge(thing.noise.smooth(e * 42.0, north * 42.0, s.seed + 11))
+        z += crag * ((rib - 0.62) * 0.024 + (broken - 0.6) * 0.012)
+        let step = z / LEDGE + thing.noise.smooth(e * 6.0, north * 6.0, s.seed + 16) * 2.0
+        let f = std.f32.fract(step)
+        z += crag * (std.f32.smoothstep(0.3, 0.7, f) - f) * LEDGE * 0.75
+        z = std.f32.max(z, FLOOR)
+    }
     let dx = e - s.village[0]
     let dy = north - s.village[1]
     let away = std.f32.sqrt(dx * dx + dy * dy)
@@ -153,8 +176,14 @@ fn Terrain.spot_at(s: Terrain, e: f32, north: f32) -> Spot {
         }
         surface = line
     }
-    Spot { z, altitude, steep, water, surface, deep, sea, crest }
+    Spot { z, altitude, steep, water, surface, deep, sea, crest, stone, fall }
 }
+
+/// The height of a ledge of rock, half sizes.
+const LEDGE: f32 = 0.02
+
+/// 1 along the middle line of smooth noise, falling away sharply to both sides.
+priv fn ridge(n: f32) -> f32 { 1.0 - std.f32.abs(2.0 * n - 1.0) }
 
 /// Grows the land of `place` from the heights round it: its latitude decides where trees and snow end, its
 /// coordinates the chance by which the rest is strewn.
@@ -163,6 +192,7 @@ pub fn grow(move heights: Heights, place: weather.place.Place) -> Land {
     let seed = place.seed()
     let centre = heights.smooth((heights.n - 1).to_f32() * 0.5, (heights.n - 1).to_f32() * 0.5)
     let s = terrain(move heights, seed)
+    s.treeline = treeline(latitude)
     choose_village(mut s)
     let built = Build { mesh: weather.mesh.Mesh { vertices: Vec.with_capacity(600000), indices: Vec.with_capacity(150000) }, tags: Vec.with_capacity(60000) }
     let roads = roads(s)
@@ -174,13 +204,16 @@ pub fn grow(move heights: Heights, place: weather.place.Place) -> Land {
     let sown: Vec<Sown> = []
     village(mut sown, s, roads)
     trees(mut sown, s, roads, latitude)
+    boulders(mut sown, s, roads)
+    foot_shade(mut built, s)
+    contact(mut built, sown.view_of())
     let hollows = hollows(s)
     let village = point(s.village[0], s.village[1], s.level)
     Land { built, altitude: centre, latitude, hollows, top, lake, sown, village }
 }
 
 /// The kinds in the order they are written by.
-const OF: [Of; 6] = [.Fixed, .Soil, .Field, .Road, .Water, .Sea]
+const OF: [Of; 10] = [.Fixed, .Soil, .Field, .Road, .Water, .Sea, .Rock, .Earth, .Wood, .Litter]
 /// What `write` puts before the hollows, and what it writes of a vertex beyond the mesh's ten numbers and of
 /// something sown.
 const HEAD: u64 = 10
@@ -202,6 +235,10 @@ pub fn Land.write(l: Land, mut numbers: Vec<f32>, mut indices: Vec<u32>) {
             .Road => 3
             .Water => 4
             .Sea => 5
+            .Rock => 6
+            .Earth => 7
+            .Wood => 8
+            .Litter => 9
         }
         for v in [of.to_f32(), t.altitude, t.steep, t.chance] { numbers.push(v) }
     }
@@ -225,13 +262,13 @@ pub fn Land.read(numbers: [f32], indices: [u32]) -> Option<Land> {
     let tags: Vec<Tag> = Vec.with_capacity(n)
     for i in 0..n {
         let at = tags_at + i * TAG
-        let of = OF[std.num.min(std.f32.max(numbers[at], 0.0).to_u64(), 5)]
+        let of = OF[std.num.min(std.f32.max(numbers[at], 0.0).to_u64(), 9)]
         tags.push(Tag { of, altitude: numbers[at + 1], steep: numbers[at + 2], chance: numbers[at + 3] })
     }
     let sown: Vec<Sown> = Vec.with_capacity(sown_n)
     for i in 0..sown_n {
         let at = sown_at + i * SOWN
-        sown.push(Sown { what: std.f32.clamp(numbers[at], 0.0, 7.0).to_u64().to_u32(), at: [numbers[at + 1], numbers[at + 2], numbers[at + 3]], turn: numbers[at + 4], size: numbers[at + 5], chance: numbers[at + 6], altitude: numbers[at + 7] })
+        sown.push(Sown { what: std.f32.clamp(numbers[at], 0.0, (SHAPES - 1).to_f32()).to_u64().to_u32(), at: [numbers[at + 1], numbers[at + 2], numbers[at + 3]], turn: numbers[at + 4], size: numbers[at + 5], chance: numbers[at + 6], altitude: numbers[at + 7] })
     }
     let cut = indices.len() - lake_n
     let mesh = weather.mesh.Mesh { vertices: numbers[from..tags_at].to_vec(), indices: indices[0..cut].to_vec() }
@@ -268,6 +305,7 @@ pub fn Land.triangles(l: Land) -> u64 { l.built.mesh.triangles() }
 /// The hollows of the land `grow` makes of the same, without growing it: where fog lies.
 pub fn hollows_of(move heights: Heights, place: weather.place.Place) -> Vec<[f32; 3]> {
     let s = terrain(move heights, place.seed())
+    s.treeline = treeline(place.latitude().to_f32())
     choose_village(mut s)
     hollows(s)
 }
@@ -277,7 +315,7 @@ priv fn hollows(s: Terrain) -> Vec<[f32; 3]> {
     let spots: Vec<[f32; 3]> = []
     for j in 0..17u64 {
         for i in 0..17u64 {
-            let e = (i.to_f32() / 16.0 - 0.5) * 1.3 + (weather.noise.chance(i.to_i64(), j.to_i64(), s.seed + 40) - 0.5) * 0.06
+            let e = (i.to_f32() / 16.0 - 0.5) * 1.3 + (thing.noise.chance(i.to_i64(), j.to_i64(), s.seed + 40) - 0.5) * 0.06
             let north = (j.to_f32() / 16.0 - 0.5) * 1.3
             if e * e + north * north > 0.42 { continue }
             spots.push([e, north, s.spot_at(e, north).z])
@@ -311,7 +349,7 @@ priv fn ground(mut b: Build, s: Terrain, roads: [Vec<[f32; 2]>], latitude: f32, 
     let first = b.mesh.count().to_u32()
     let top: f32 = FLOOR
     let flat: [f32; 3] = [0.0, 0.0, 1.0]
-    let turn = weather.noise.chance(1, 2, s.seed) * std.f32.PI
+    let turn = thing.noise.chance(1, 2, s.seed) * std.f32.PI
     for k in 0..=RINGS {
         let around = if k == 0 { 1 } else { 6 * k }
         for j in 0..around {
@@ -326,7 +364,7 @@ priv fn ground(mut b: Build, s: Terrain, roads: [Vec<[f32; 2]>], latitude: f32, 
             let wet = spot.water > 0.5 && spot.surface != DRY
             levels.push(if wet { spot.surface } else { DRY })
             sea.push(wet && spot.sea)
-            b.label(Tag { of, altitude: spot.altitude, steep: spot.steep, chance: weather.noise.rough(e * 24.0, north * 24.0, s.seed + 5) })
+            b.label(Tag { of, altitude: spot.altitude, steep: spot.steep, chance: thing.noise.rough(e * 24.0, north * 24.0, s.seed + 5) })
         }
     }
     for k in 1..=RINGS {
@@ -449,24 +487,33 @@ pub fn snowline(latitude: f32) -> f32 {
     else { std.f32.max(mix(900.0, 0.0, (a - 70.0) / 15.0), 0.0) }
 }
 
-/// Where the woods are: over about 0.5 is forest.
-priv fn woods(s: Terrain, e: f32, north: f32) -> f32 {
-    weather.noise.rough(e * 4.3 + 3.1, north * 4.3, s.seed + 21)
+/// How thick the woods are at a spot, 0 to 1: patches of them, on the flanks of mountains as high as trees grow,
+/// their upper edge ragged.
+priv fn wooded(s: Terrain, spot: Spot, e: f32, north: f32) -> f32 {
+    let n = thing.noise.rough(e * 4.3 + 3.1, north * 4.3, s.seed + 21)
+    let flank = std.f32.smoothstep(0.12, 0.3, spot.steep) * s.hilly
+    let ragged = (thing.noise.smooth(e * 26.0, north * 26.0, s.seed + 22) - 0.5) * 260.0
+    std.f32.smoothstep(0.46, 0.6, n + 0.3 * flank + 0.07 * s.hilly) * std.f32.smoothstep(s.treeline + 60.0, s.treeline - 160.0, spot.altitude + ragged) * (1.0 - std.f32.smoothstep(0.55, 0.72, spot.stone))
 }
 
 /// The colour of dry ground in summer, its material, and what it is.
 priv fn surface_colour(s: Terrain, spot: Spot, e: f32, north: f32, roads: [Vec<[f32; 2]>], latitude: f32, centre: f32, turn: f32) -> ([f32; 3], f32, Of) {
-    let speck = weather.noise.smooth(e * 60.0, north * 60.0, s.seed + 30) - 0.5
-    let patch = weather.noise.rough(e * 9.0, north * 9.0, s.seed + 31)
+    let speck = thing.noise.smooth(e * 60.0, north * 60.0, s.seed + 30) - 0.5
+    let patch = thing.noise.rough(e * 9.0, north * 9.0, s.seed + 31)
     // the bed under the water: sand by the shore, mud further out
     if spot.water > 0.5 {
         let out = std.f32.max(spot.deep, std.f32.smoothstep(0.55, 0.9, spot.water))
         let c = weather.mesh.blend(weather.mesh.rgb(0xa8946a), weather.mesh.rgb(0x3a4434), out)
         return (weather.mesh.shade(c, 1.0 + speck * 0.2 + (patch - 0.5) * 0.3), weather.mesh.material(0.9, 0.0), .Fixed)
     }
-    let treeline = treeline(latitude)
-    let colour = weather.mesh.blend(weather.mesh.rgb(0x6c8b45), weather.mesh.rgb(0x93a75a), (patch - 0.35) * 2.5)
+    let treeline = s.treeline
+    let colour = weather.mesh.blend(weather.mesh.rgb(0x66794a), weather.mesh.rgb(0x8f9862), (patch - 0.35) * 2.5)
     let of: Of = .Soil
+    // meadows are never of one green: dry straw, moss and dark tussocks in them
+    let straw = std.f32.smoothstep(0.55, 0.75, thing.noise.smooth(e * 17.0, north * 17.0, s.seed + 34))
+    colour = weather.mesh.blend(colour, weather.mesh.rgb(0x9c9266), straw * 0.7)
+    let tussock = std.f32.smoothstep(0.62, 0.8, thing.noise.smooth(e * 48.0, north * 48.0, s.seed + 35))
+    colour = weather.mesh.blend(colour, weather.mesh.rgb(0x4b5832), tussock * 0.8)
     // fields round the village, on ground that a plough can work
     if spot.steep < 0.16 && spot.altitude < treeline - 500.0 && spot.altitude < centre + 250.0 {
         let (field, ploughed) = field(s, e, north, turn)
@@ -474,21 +521,39 @@ priv fn surface_colour(s: Terrain, spot: Spot, e: f32, north: f32, roads: [Vec<[
         if ploughed { of = .Field }
     }
     // forest floor under the woods
-    let forest = std.f32.smoothstep(0.46, 0.6, woods(s, e, north)) * std.f32.smoothstep(treeline + 100.0, treeline - 200.0, spot.altitude)
+    let forest = wooded(s, spot, e, north)
     if forest > 0.5 { of = .Soil }
-    colour = weather.mesh.blend(colour, weather.mesh.rgb(0x4b6a3c), forest * 0.85)
+    colour = weather.mesh.blend(colour, weather.mesh.rgb(0x44543a), forest * 0.85)
     // over the trees: thin grass, then stones
     let high = std.f32.smoothstep(treeline - 150.0, treeline + 250.0, spot.altitude)
-    colour = weather.mesh.blend(colour, weather.mesh.blend(weather.mesh.rgb(0x8b8a5e), weather.mesh.rgb(0x9d9672), patch), high)
-    let scree = std.f32.smoothstep(treeline + 200.0, treeline + 800.0, spot.altitude + (patch - 0.5) * 500.0)
-    colour = weather.mesh.blend(colour, weather.mesh.rgb(0x948c82), scree)
-    // bare rock where it is steep, in bands
-    let rock = std.f32.smoothstep(0.62, 0.92, spot.steep + (patch - 0.5) * 0.35)
+    let thin = weather.mesh.blend(weather.mesh.rgb(0x82805a), weather.mesh.rgb(0x9a906c), patch + tussock)
+    colour = weather.mesh.blend(colour, thin, high * (1.0 - 0.45 * tussock))
+    let across = e * (0.0 - spot.fall[1]) + north * spot.fall[0]
+    let along = e * spot.fall[0] + north * spot.fall[1]
+    let fine = thing.noise.smooth(e * 95.0, north * 95.0, s.seed + 36)
+    // scree: pale tongues of broken stone running down from the rock
+    let tongue = std.f32.smoothstep(0.46, 0.62, thing.noise.smooth(across * 30.0, along * 6.0, s.seed + 37))
+    let above = std.f32.smoothstep(treeline + 300.0, treeline + 900.0, spot.altitude + (patch - 0.5) * 500.0)
+    let scree = std.f32.max(std.f32.smoothstep(0.24, 0.38, spot.stone) * tongue * std.f32.smoothstep(treeline - 600.0, treeline, spot.altitude), above * s.hilly * (0.45 + 0.55 * tongue))
+    let gravel = weather.mesh.blend(weather.mesh.rgb(0x756d65), weather.mesh.rgb(0xb3aa9c), fine)
+    colour = weather.mesh.blend(colour, gravel, scree)
+    if scree > 0.5 { of = .Rock }
+    // bare rock: strata of three stones, dark crevices running down it, moss on some ledges
+    let rock = std.f32.smoothstep(0.4, 0.5, spot.stone)
     if rock > 0.0 {
-        let band = weather.noise.smooth(spot.z * 90.0, (e + north) * 5.0, s.seed + 33)
-        let stone = weather.mesh.blend(weather.mesh.rgb(0x5f5955), weather.mesh.rgb(0xa89d90), band * 0.5 + (spot.crest - 0.5) * 1.3 + 0.1)
+        let level = spot.z / LEDGE + thing.noise.smooth(e * 6.0, north * 6.0, s.seed + 16) * 2.0
+        let bed = thing.noise.chance(std.f32.floor(level * 1.5).to_i64(), 0, s.seed + 33)
+        let stone = if bed < 0.34 { weather.mesh.rgb(0x625a54) } else if bed < 0.7 { weather.mesh.rgb(0x857a70) } else { weather.mesh.rgb(0xa2988a) }
+        stone = weather.mesh.shade(stone, 0.8 + 0.4 * fine)
+        let crack = std.f32.smoothstep(0.86, 0.98, ridge(thing.noise.smooth(across * 44.0, along * 9.0, s.seed + 38)))
+        stone = weather.mesh.shade(stone, 1.0 - 0.55 * crack)
+        // the foot of each ledge lies in its own shade
+        let under = std.f32.smoothstep(0.3, 0.05, std.f32.abs(std.f32.fract(level) - 0.32))
+        stone = weather.mesh.shade(stone, 1.0 - 0.28 * under)
+        let moss = std.f32.smoothstep(0.62, 0.75, thing.noise.smooth(e * 27.0, north * 27.0, s.seed + 39)) * (1.0 - high * 0.6)
+        stone = weather.mesh.blend(stone, weather.mesh.rgb(0x636b3e), moss * 0.8)
         colour = weather.mesh.blend(colour, stone, rock)
-        if rock > 0.5 { of = .Soil }
+        if rock > 0.5 { of = .Rock }
     }
     // a beach or a gravel shore
     if spot.surface != DRY {
@@ -501,18 +566,28 @@ priv fn surface_colour(s: Terrain, spot: Spot, e: f32, north: f32, roads: [Vec<[
         colour = weather.mesh.blend(colour, weather.mesh.rgb(0xc4b496), road)
         if road > 0.5 { of = .Road }
     }
-    // as dark as ground is under an open sky; the grain (grain.blood) lies on it
-    (weather.mesh.shade(colour, 0.72 + speck * 0.12), weather.mesh.material(0.92, 0.0), of)
+    // as dark as ground is under an open sky; the detail (picture.blood) lies on it
+    (weather.mesh.shade(colour, 0.86 + speck * 0.12), weather.mesh.material(0.92, 0.0), of)
+}
+
+/// Which field of the patchwork `(east, north)` lies in, and where in it, 0 to 1 along and across.
+@derive(Copy)
+struct Plot { along: i64, row: i64, p: f32, q: f32 }
+
+priv fn plot(e: f32, north: f32, turn: f32, seed: u64) -> Plot {
+    let warp = (thing.noise.smooth(e * 6.0, north * 6.0, seed + 12) - 0.5) * 0.05
+    let p = (e * std.f32.cos(turn) + north * std.f32.sin(turn) + warp) / 0.105
+    let q = (north * std.f32.cos(turn) - e * std.f32.sin(turn) + warp) / 0.066
+    let row = std.f32.floor(q)
+    let p = p + thing.noise.chance(row.to_i64(), 0, seed + 13)
+    let along = std.f32.floor(p)
+    Plot { along: along.to_i64(), row: row.to_i64(), p: p - along, q: q - row }
 }
 
 /// The patchwork: long fields in strips of their own direction. Returns its colour and whether a plough turns it.
 priv fn field(s: Terrain, e: f32, north: f32, turn: f32) -> ([f32; 3], bool) {
-    let warp = (weather.noise.smooth(e * 6.0, north * 6.0, s.seed + 12) - 0.5) * 0.05
-    let p = (e * std.f32.cos(turn) + north * std.f32.sin(turn) + warp) / 0.105
-    let q = (north * std.f32.cos(turn) - e * std.f32.sin(turn) + warp) / 0.066
-    let row = std.f32.floor(q)
-    let along = std.f32.floor(p + weather.noise.chance(row.to_i64(), 0, s.seed + 13))
-    let kind = weather.noise.chance(along.to_i64(), row.to_i64(), s.seed + 14)
+    let at = plot(e, north, turn, s.seed)
+    let kind = thing.noise.chance(at.along, at.row, s.seed + 14)
     // hill country is mostly meadow, flat country grows crops
     let crops = std.f32.smoothstep(900.0, 200.0, s.relief) * 0.55 + 0.1
     if kind < crops * 0.45 { (weather.mesh.rgb(0xcbb065), true) }
@@ -542,9 +617,9 @@ priv fn sides(mut b: Build, s: Terrain) {
         let turf: [f32; 3] = if wet { weather.mesh.rgb(0x35707a) } else { [b.mesh.vertices[v + 6], b.mesh.vertices[v + 7], b.mesh.vertices[v + 8]] }
         let skin = if wet { weather.mesh.material(0.1, 0.0) } else { b.mesh.vertices[v + 9] }
         let tag = if wet { Tag { of: .Fixed } } else { b.tags[edge + j] }
-        let tint = 0.93 + weather.noise.chance(j.to_i64(), 3, s.seed + 50) * 0.14
-        let wave = weather.noise.smooth(j.to_f32() / 17.0, 0.5, s.seed + 51)
-        let wave2 = weather.noise.smooth(j.to_f32() / 29.0, 1.5, s.seed + 52)
+        let tint = 0.93 + thing.noise.chance(j.to_i64(), 3, s.seed + 50) * 0.14
+        let wave = thing.noise.smooth(j.to_f32() / 17.0, 0.5, s.seed + 51)
+        let wave2 = thing.noise.smooth(j.to_f32() / 29.0, 1.5, s.seed + 52)
 
         // the edge itself, then the lip bending down
         let lip = if wet { spot.z - 0.002 } else { spot.z - 0.009 }
@@ -552,6 +627,9 @@ priv fn sides(mut b: Build, s: Terrain) {
         b.label(tag)
         let _ = b.mesh.vertex(point(cos * RADIUS, sin * RADIUS, lip), weather.mesh.unit([out[0], out[1], 0.6]), turf, skin)
         b.label(tag)
+
+        // dry land shows its earth in a picture; a lake or the sea cut through shows its water and bed
+        let side: Of = if wet { .Fixed } else { .Earth }
 
         // where each layer ends, from the turf down
         let soil = std.f32.max(lip - 0.013, BASE)
@@ -575,7 +653,7 @@ priv fn sides(mut b: Build, s: Terrain) {
         let (rock_top, rock_bottom, _, _) = cuts[3]
         for k in 0..3u64 {
             let (above, below, upper, lower) = cuts[k]
-            band(mut b, cos, sin, out, above, below, weather.mesh.shade(weather.mesh.rgb(upper), tint), weather.mesh.shade(weather.mesh.rgb(lower), tint), wet && k == 0)
+            band(mut b, cos, sin, out, above, below, weather.mesh.shade(weather.mesh.rgb(upper), tint), weather.mesh.shade(weather.mesh.rgb(lower), tint), wet && k == 0, side)
         }
         let strata: [u32; 4] = [0x746a61, 0x8b7b68, 0x645e59, 0x97876f]
         for k in 0..10u64 {
@@ -584,7 +662,7 @@ priv fn sides(mut b: Build, s: Terrain) {
             let above = std.f32.clamp(if k == 0 { rock_top } else { ceiling }, rock_bottom, rock_top)
             let below = std.f32.clamp(floor, rock_bottom, above)
             let c = weather.mesh.shade(weather.mesh.rgb(strata[(10 - k) % 4]), tint)
-            band(mut b, cos, sin, out, above, below, c, c, false)
+            band(mut b, cos, sin, out, above, below, c, c, false, side)
         }
     }
     let each = (b.mesh.count() - first) / columns
@@ -602,11 +680,11 @@ priv fn sides(mut b: Build, s: Terrain) {
 }
 
 /// One layer of one column of the side: its top and bottom vertex.
-priv fn band(mut b: Build, cos: f32, sin: f32, out: [f32; 3], above: f32, below: f32, upper: [f32; 3], lower: [f32; 3], water: bool) {
+priv fn band(mut b: Build, cos: f32, sin: f32, out: [f32; 3], above: f32, below: f32, upper: [f32; 3], lower: [f32; 3], water: bool, of: Of) {
     let material = weather.mesh.material(if water { 0.12 } else { 0.95 }, 0.0)
     let _ = b.mesh.vertex(point(cos * RADIUS, sin * RADIUS, above), out, upper, material)
     let _ = b.mesh.vertex(point(cos * RADIUS, sin * RADIUS, below), out, lower, material)
-    b.label(Tag { of: .Fixed })
+    b.label(Tag { of })
 }
 
 /// The two triangles between an upper and a lower vertex of one column and those of the next, unless both are of no
@@ -619,29 +697,81 @@ priv fn stitch(mut m: weather.mesh.Mesh, top: u64, bottom: u64, next_top: u64, n
     m.triangle(top.to_u32(), next_bottom.to_u32(), next_top.to_u32())
 }
 
-/// The turned base: dark wood with a ring of brass, its top where the land stands.
+/// The ground at the foot of a slope or a wall lies in its shade: darker where it is lower than all round it.
+priv fn foot_shade(mut b: Build, s: Terrain) {
+    for i in 0..ring(RINGS + 1) {
+        let v = i * weather.mesh.VERTEX
+        let e = b.mesh.vertices[v]
+        let north = weather.mesh.NORTH * b.mesh.vertices[v + 1]
+        let far: f32 = 0.035
+        let round = 0.25 * (s.spot_at(e - far, north).z + s.spot_at(e + far, north).z + s.spot_at(e, north - far).z + s.spot_at(e, north + far).z)
+        let k = std.f32.clamp(1.0 + (b.mesh.vertices[v + 2] - round) * 13.0, 0.68, 1.08)
+        for c in 6..9u64 { b.mesh.vertices[v + c] *= k }
+    }
+}
+
+/// Darkens the ground softly round the foot of everything that stands on it.
+priv fn contact(mut b: Build, sown: [Sown]) {
+    let apart = TOP_RADIUS / RINGS.to_f32()
+    for q in sown {
+        // how far round it the light does not come, and how much of it is missing at its foot
+        let (reach, dim): (f32, f32) = if q.what == HOUSE || q.what == BARN || q.what == CHURCH { (0.036 * q.size, 0.45) }
+            else if q.what == BUSH || q.what == BOULDER { (q.size * 1.8, 0.4) }
+            else { (q.size * 0.55, 0.4) }
+        let x = q.at[0]
+        let y = q.at[1]
+        let r = std.f32.sqrt(x * x + y * y)
+        let a = std.f32.atan2(weather.mesh.NORTH * y, x) / std.f32.TAU
+        let low = std.f32.max(std.f32.floor((r - reach) / apart), 1.0).to_u64()
+        let high = std.num.min(std.f32.max(std.f32.floor((r + reach) / apart) + 1.0, 0.0).to_u64(), RINGS)
+        // the broad ones shed their leaves round them
+        let sheds = q.what == OAK || q.what == BIRCH || q.what == GREAT
+        for k in low..high + 1 {
+            let around = 6 * k
+            let span = reach / (apart * k.to_f32()) / std.f32.TAU
+            let first = std.f32.floor(std.f32.rem_euclid(a - span, 1.0) * around.to_f32()).to_u64()
+            let count = std.num.min((2.0 * span * around.to_f32()).to_u64() + 2, around)
+            for j in 0..count {
+                let v = (ring(k) + (first + j) % around) * weather.mesh.VERTEX
+                let dx = b.mesh.vertices[v] - x
+                let dy = b.mesh.vertices[v + 1] - y
+                let near = 1.0 - std.f32.sqrt(dx * dx + dy * dy) / reach
+                if near <= 0.0 { continue }
+                let shade = 1.0 - dim * std.f32.smoothstep(0.0, 0.8, near)
+                for c in 6..9u64 { b.mesh.vertices[v + c] *= shade }
+                let at = v / weather.mesh.VERTEX
+                if sheds && b.tags[at].of == .Soil { b.tags[at].of = .Litter }
+            }
+        }
+    }
+}
+
+/// The base's widest radius; the ring begins at 0.85.
+const BASE_RADIUS: f32 = 0.845
+
+/// The base of turned wood, as a model maker's tray: a rounded foot, and round the land a shallow lip that stands
+/// over it. Round all over, so the ring may stand anyhow about it.
 priv fn base(mut b: Build) {
-    let wood = weather.mesh.rgb(0x46302a)
-    let dark = weather.mesh.rgb(0x2f211d)
-    let brass = weather.mesh.rgb(0xb39559)
-    // radius and height round the edge, from the foot up, with the colour and roughness of the turn after each
-    let profile: [(f32, f32, [f32; 3], f32); 10] = [
-        (0.794, 0.0, dark, 0.5)
-        (0.816, 0.012, wood, 0.35)
-        (0.816, 0.040, wood, 0.35)
-        (0.808, 0.047, dark, 0.45)
-        (0.806, 0.048, brass, 0.25)
-        (0.806, 0.056, dark, 0.45)
-        (0.810, 0.058, wood, 0.35)
-        (0.821, 0.066, wood, 0.35)
-        (0.816, 0.074, wood, 0.35)
-        (0.804, BASE, dark, 0.7)
+    let wood = weather.mesh.rgb(0x8a5a32)
+    // radius and height round the edge, from the foot up, with the roughness of the turn after each
+    let profile: [(f32, f32, f32); 10] = [
+        (0.824, 0.0, 0.5)
+        (0.840, 0.008, 0.35)
+        (BASE_RADIUS, 0.022, 0.3)
+        (BASE_RADIUS, BASE + 0.004, 0.3)
+        (0.839, BASE + 0.013, 0.25)
+        (0.828, BASE + 0.016, 0.3)
+        (0.816, BASE + 0.012, 0.35)
+        (0.812, BASE - 0.008, 0.45)
+        (0.806, BASE - 0.008, 0.45)
+        (0.801, BASE, 0.7)
     ]
     let sides: u64 = 128
     for k in 0..10u64 {
-        let (r0, z0, colour, rough) = profile[k]
+        let (r0, z0, rough) = profile[k]
         // the last turn is the flat top under the land
         let (r1, z1) = if k == 9 { (0.0f32, BASE) } else { (profile[k + 1].0, profile[k + 1].1) }
+        let colour = wood
         let slope = weather.mesh.unit([z1 - z0, r0 - r1, 0.0])
         let first = b.mesh.count()
         for j in 0..=sides {
@@ -651,7 +781,7 @@ priv fn base(mut b: Build) {
             let _ = b.mesh.vertex(point(r0 * std.f32.cos(a), r0 * std.f32.sin(a), z0), n, colour, material)
             let _ = b.mesh.vertex(point(r1 * std.f32.cos(a), r1 * std.f32.sin(a), z1), n, colour, material)
         }
-        b.label(Tag { of: .Fixed })
+        b.label(Tag { of: .Wood })
         for j in 0..sides {
             let a = (first + j * 2).to_u32()
             b.mesh.triangle(a, a + 1, a + 3)
