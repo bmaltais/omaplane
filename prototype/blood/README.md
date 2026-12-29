@@ -97,6 +97,30 @@ In the window:
 
 With `--stats` each picture handed to the screen prints `frame N` and what changed.
 
+## Drawing: Everyday or Movie
+
+A setting (`/`, "Drawing"; or `--change app.drawing=1`), Everyday as shipped. Movie adds light that bounces between
+things: what stands beside a face gives it some of its colour, and one mirror ray puts that hue into faces seen
+sideways. It follows the reference's "Full" (issue 8) without its noise and blur. The desk's marks and pictures lie
+flat, so that this alone would hardly show. They are therefore taken to glow, which is a choice and not physics: by
+day a strong colour tints the faces round it, at night it lights them.
+
+The plane in view is kept as a map seen from above (colour and height, 1792 by 1216, `movie.blood`), drawn again only
+when something but the camera changed or the view leaves it, and each lit pixel looks round in it
+(`shaders/movie.wgsl`). Lamps work with it. Everyday draws nothing of it and keeps no memory for it; Movie takes about
+32 MB of the card. The map holds one height a place: under a floating window nothing bounces, and a floating or
+slanted window counts as standing on the ground. The things (cube, lamp, weather) are not in it and are not lit by it,
+and the shadow of one that moves, or the light when the view turns, stays in it as it was until it is drawn again,
+which shows only as a faint tint.
+
+On an RTX 3090 at 1920x1080, shared with other programs, two videos playing and the camera moving (card time a
+picture, median / 95th; `--times`):
+
+| | Everyday | Movie |
+|---|---|---|
+| the desk by day | 2.1 / 2.5 ms | 3.6 / 4.7 ms |
+| close to the console, at night | 2.5 / 4.0 ms | 5.5 / 6.8 ms |
+
 ## A full graphics card
 
 The desk takes about 280 MB of the card at 1920x1080. When the card has no more to give (a model server filled
