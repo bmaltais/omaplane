@@ -1,0 +1,196 @@
+/// `desk --far`: no window and no card, only the apps' host and one app, for a desk on another computer. Messages
+/// come on standard input and go to standard output (../../host/src/far_words.blood); nothing else is written there.
+/// It ends its app and itself when its input closes, and ends itself when the app and its windows are gone.
+namespace desk.app
+
+/// The app once started, the windows the desk was told of, what waits to go out, and whether there was a window.
+struct Guest {
+    pid: i32 = 0
+    groups: Vec<i32> = []
+    sent: Vec<host.core.FarSent> = []
+    out: Vec<u8> = []
+    heard: host.far.Heard = host.far.Heard {}
+    ended: Option<(i32, i32)> = .None
+    had_window: bool = false
+    /// What the exit code is to be, once it is to end.
+    over: Option<u8> = .None
+}
+
+fn Guest.tell(mut g: Guest, m: host.far.Msg) {
+    let one = host.far.bytes(m)
+    g.out.push_bytes(one.view_of())
+}
+
+/// Notes what the apps drew, before anything can forget it.
+fn Guest.collect(mut g: Guest, apps: host.apps.Apps) {
+    if apps.take() is .Some(h) {
+        h.far_collect(mut g.sent)
+        apps.put(move h)
+    }
+}
+
+/// The exit code for an app that ended without a window: its own, or 128 and the signal.
+fn far_code(how: (i32, i32)) -> u8 {
+    std.num.clamp(if how.1 != 0 { 128 + how.1 } else { how.0 }, 0i32, 255i32).to_u64().to_u8()
+}
+
+fn c_string(s: str) -> Vec<u8> {
+    let out = std.bytes.of_str(s)
+    out.push(0u8)
+    out
+}
+
+/// The folder for our socket and the app's: XDG_RUNTIME_DIR as it is; else, as a command over ssh may get none,
+/// /run/user/UID when that is ours; else a folder of our own (true: it goes when we do). Said to the app too.
+fn runtime_folder() -> Option<(str, bool)> needs { std.sys.Env, desk.ffi.Proc } {
+    if std.sys.Env.var("XDG_RUNTIME_DIR") is .Some(dir) && !dir.is_empty() { return .Some((dir, false)) }
+    let folder: str = "/run/user/${desk.ffi.Proc.getuid()}"
+    let own = false
+    // read, write and enter (R_OK | W_OK | X_OK): only its owner may
+    if desk.ffi.Proc.access(c_string(folder), 7) != 0 {
+        let tmp: str = std.sys.Env.var("TMPDIR") ?? ""
+        let template = c_string("${if tmp.is_empty() { "/tmp" } else { tmp }}/omaplane-far-XXXXXX")
+        // 0700, a name nobody else has
+        if desk.ffi.Proc.mkdtemp(mut template) == 0 { return .None }
+        folder = std.text.from_utf8_slice(template.view_of()[0..template.len() - 1]) catch { std.Malformed { .. } => { return .None } }
+        own = true
+    }
+    if desk.ffi.Proc.setenv(c_string("XDG_RUNTIME_DIR"), c_string(folder), 1) != 0 { return .None }
+    .Some((folder, own))
+}
+
+/// Removes our own folder and what the app left in it.
+fn remove_folder(folder: str) needs { desk.ffi.Proc, launch.Posix } {
+    try {
+        let pid = launch.spawn(launch.Run { program: "rm", argv: ["rm", "-rf", "--", folder.clone()], env: [], dir: "", output: "" })?
+        let status: i32 = 0
+        let _ = desk.ffi.Proc.waitpid(pid, mut status, 0)
+    } catch {
+        launch.NotStarted { .. } => {}
+    }
+}
+
+fn far_child() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.os.Libc, launch.Posix, desk.ffi.Proc, host.wire.Server, host.wire.Wire } {
+    let g = Guest {}
+    g.tell(.Hello)
+    // a desk that is gone is heard on the input (SIGPIPE ignored), and neither pipe is waited on (F_SETFL, O_NONBLOCK)
+    let _ = desk.ffi.Proc.signal(13, 1u64)
+    let _ = desk.ffi.Proc.fcntl(0, 4, 2048u64)
+    let _ = desk.ffi.Proc.fcntl(1, 4, 2048u64)
+    let socket: str = "omaplane-far-${launch.Posix.getpid()}"
+    let folder = runtime_folder()
+    let opened: Result<host.apps.Apps, str> = if folder.is_some() { host.apps.Apps.open(socket) } else { Result.Err("no folder for its socket") }
+    let apps = match opened {
+        .Ok(a) => a
+        .Err(why) => {
+            g.tell(.Failed { why: "could not start there: $why" })
+            let _ = say(1, mut g.out)
+            if folder is .Some(made) && made.1 { remove_folder(made.0) }
+            return 1
+        }
+    }
+    let launchers = [app_launcher(socket, apps, false, "far-apps.log")]
+    let pidfd: i32 = -1
+    while g.over.is_none() {
+        let writing: u64 = if g.out.is_empty() { 0 } else { 1 }
+        // struct pollfd: the file, then what is waited for (POLLIN 1, POLLOUT 4)
+        let fds: Vec<u64> = [1u64 << 32, apps.fd().to_u64() | (1u64 << 32)]
+        if writing == 1 { fds.push(1u64 | (4u64 << 32)) }
+        if pidfd >= 0 && g.ended.is_none() { fds.push(pidfd.to_u64() | (1u64 << 32)) }
+        let count = fds.len()
+        // once the program has ended, what it left behind is looked at now and then
+        let _ = desk.ffi.Proc.poll(mut fds, count, if g.ended.is_some() { 200 } else { -1 })
+        let closed = hear(0, mut g.heard)
+        apps.serve()
+        g.collect(apps)
+        try {
+            while g.heard.next()? is .Some(m) {
+                match m {
+                    .Hello => {}
+                    .Start { what } => {
+                        if g.pid != 0 { continue }
+                        let now = (std.sys.Clock.wall().ns / 1000000000i64).to_u64()
+                        match launch_line(mut launchers[0], what, now) {
+                            .Ok(made) => {
+                                g.pid = made.pid
+                                g.groups.push(made.pid)
+                                pidfd = launch.Posix.pidfd(made.pid, 0u32)
+                            }
+                            .Err(e) => {
+                                g.tell(.Failed { why: e.clone() })
+                                g.over = .Some(1u8)
+                            }
+                        }
+                    }
+                    .Keymap { text } => {
+                        apps.keymap(text)
+                        g.collect(apps)
+                    }
+                    .Command { c } => {
+                        if c is .Large { win, .. } {
+                            for i in 0..g.sent.len() { if g.sent[i].win == win { g.sent[i].large += 1 } }
+                        }
+                        apps.command(c)
+                        g.collect(apps)
+                    }
+                    .Got { win } => {
+                        for i in 0..g.sent.len() { if g.sent[i].win == win { g.sent[i].waiting = false } }
+                    }
+                    _ => { fail host.far.Bad { why: "a message the far end does not take" } }
+                }
+            }
+        } catch {
+            host.far.Bad { why } => {
+                std.sys.Stdio.eprintln("omaplane --far: $why")
+                g.over = .Some(1u8)
+            }
+        }
+        for e in launchers[0].reap() { if e.pid == g.pid { g.ended = .Some((e.code, e.signal)) } }
+        g.look(apps)
+        if closed { g.over = .Some(0u8) }
+        let _ = say(1, mut g.out)
+    }
+    // the last words go out whole, if the desk still reads (F_SETFL, waiting)
+    let _ = desk.ffi.Proc.fcntl(1, 4, 0u64)
+    let _ = say(1, mut g.out)
+    apps.close()
+    let running: Vec<i32> = []
+    if g.pid != 0 && g.ended.is_none() { running.push(g.pid) }
+    desk.ffi.end_apps(g.groups.clone(), mut running)
+    if folder is .Some(made) && made.1 { remove_folder(made.0) }
+    g.over ?? 0u8
+}
+
+/// Says what became of the windows, and whether all is over.
+fn Guest.look(mut g: Guest, apps: host.apps.Apps) needs { desk.ffi.Proc, host.wire.Wire, host.wire.Server } {
+    apps.settle_gone()
+    let windows: u64 = 0
+    if apps.take() is .Some(h) {
+        let wins = h.window_numbers()
+        windows = wins.len()
+        let gone: Vec<u32> = []
+        for s in g.sent { if !wins.contains(s.win) { gone.push(s.win) } }
+        for win in gone {
+            g.sent.retain { s => s.win != win }
+            g.tell(.Gone { win })
+        }
+        for win in wins {
+            let known = false
+            for s in g.sent { if s.win == win { known = true } }
+            if !known { g.sent.push(host.core.FarSent { win }) }
+        }
+        // no more is made ready while the pipe holds some back
+        if g.out.is_empty() {
+            for i in 0..g.sent.len() {
+                if h.far_message(mut g.sent[i]) is .Some(m) {
+                    g.had_window = true
+                    g.tell(m)
+                }
+            }
+        }
+        apps.put(move h)
+    }
+    if windows == 0 && g.ended is .Some(how) && desk.ffi.Proc.kill(-g.pid, 0) != 0 && g.over.is_none() {
+        g.over = .Some(if g.had_window { 0u8 } else { far_code(how) })
+    }
+}

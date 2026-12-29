@@ -1,0 +1,410 @@
+/// Windows of apps that run on another computer (far_words.blood). Here they lie in `windows` and `surfaces` with
+/// numbers of ours and no client, so that whoever draws knows no difference; what concerns one is queued for its
+/// link instead of going to Wayland. And the other side of it: what a window of ours is, as the message that says
+/// so (`far_message`).
+namespace host.core
+
+/// evdev's left button.
+const BTN_LEFT: u32 = 272
+
+/// What waits to go to one far end.
+struct FarLink { id: u32, out: Vec<host.far.Msg> = [] }
+
+/// A window of a far end: its number there (`theirs`) and here (`win`), what it was last made of, and its surfaces
+/// as `(theirs, ours)`. `asked`: the `Large` sent to it.
+struct FarWin { link: u32, win: u32, theirs: u32, scene: host.api.Scene, ids: Vec<(u64, u64)> = [], asked: u32 = 0 }
+
+pub struct Far {
+    links: Vec<FarLink> = []
+    wins: Vec<FarWin> = []
+    next_link: u32 = 1
+    /// The far window the pointer is over and the one with the keys (0: none), and what is held down there.
+    over: u32 = 0
+    keys: u32 = 0
+    down: Vec<u32> = []
+    held: Vec<u32> = []
+}
+
+fn Host.far_index(h: Host, win: u32) -> Option<u64> {
+    for i in 0..h.far.wins.len() { if h.far.wins[i].win == win { return .Some(i) } }
+    .None
+}
+
+/// A new link; its far end is to hear the keyboard layout.
+pub fn Host.far_link(mut h: Host) -> u32 {
+    let id = h.far.next_link
+    h.far.next_link += 1
+    h.far.links.push(FarLink { id, out: [.Keymap { text: h.keymap.clone() }] })
+    id
+}
+
+/// What is to go to link `id`, which the caller takes.
+pub fn Host.far_out(mut h: Host, id: u32) -> Vec<host.far.Msg> {
+    for i in 0..h.far.links.len() { if h.far.links[i].id == id { return std.mem.take(mut h.far.links[i].out) } }
+    []
+}
+
+fn Host.far_queue(mut h: Host, link: u32, move m: host.far.Msg) {
+    for i in 0..h.far.links.len() {
+        if h.far.links[i].id != link { continue }
+        // a motion that waits is replaced by a newer one
+        let n = h.far.links[i].out.len()
+        if n > 0 && motion_of(m) is .Some(win) && motion_of(h.far.links[i].out[n - 1]) == .Some(win) {
+            h.far.links[i].out[n - 1] = move m
+        } else {
+            h.far.links[i].out.push(move m)
+        }
+        return
+    }
+}
+
+fn motion_of(m: host.far.Msg) -> Option<u32> {
+    if m is .Command { c } && c is .Motion { win, .. } { .Some(win) } else { .None }
+}
+
+/// Sends the far window `i` this command; its `win` is to be their number already.
+fn Host.far_send(mut h: Host, i: u64, c: host.api.Command) { h.far_queue(h.far.wins[i].link, .Command { c }) }
+
+/// Window `win` of a far end is gone from here.
+fn Host.far_drop(mut h: Host, win: u32) {
+    let .Some(i) = h.far_index(win) else { return }
+    let ids = h.far.wins[i].ids.clone()
+    h.surfaces.retain { s => !holds(ids, s.id) }
+    h.windows.retain { w => w.win != win }
+    h.far.wins.retain { w => w.win != win }
+    if h.far.over == win {
+        h.far.over = 0
+        h.far.held.clear()
+    }
+    if h.far.keys == win {
+        h.far.keys = 0
+        h.far.down.clear()
+    }
+    h.changes += 1
+}
+
+fn holds(ids: [(u64, u64)], ours: u64) -> bool {
+    for t in ids { if t.1 == ours { return true } }
+    false
+}
+
+/// Link `id` is over: its windows go, and nothing else.
+pub fn Host.far_unlink(mut h: Host, id: u32) {
+    let gone: Vec<u32> = []
+    for w in h.far.wins { if w.link == id { gone.push(w.win) } }
+    for win in gone { h.far_drop(win) }
+    h.far.links.retain { l => l.id != id }
+}
+
+/// What link `id`, whose program is `pid`, said of its windows.
+pub fn Host.far_heard(mut h: Host, id: u32, pid: i32, move m: host.far.Msg) fails { host.far.Bad } {
+    match m {
+        .Window { w } => h.far_window(id, pid, move w)?
+        .Gone { win } => {
+            let ours: u32 = 0
+            for f in h.far.wins { if f.link == id && f.theirs == win { ours = f.win } }
+            if ours != 0 { h.far_drop(ours) }
+        }
+        _ => { fail host.far.Bad { why: "a message the desk does not take" } }
+    }
+}
+
+fn Host.far_window(mut h: Host, link: u32, pid: i32, move w: host.far.Window) fails { host.far.Bad } {
+    let found: Option<u64> = .None
+    for i in 0..h.far.wins.len() { if h.far.wins[i].link == link && h.far.wins[i].theirs == w.win { found = .Some(i) } }
+    if found.is_none() {
+        let n: u64 = 0
+        for f in h.far.wins { if f.link == link { n += 1 } }
+        if n >= 64 { fail host.far.Bad { why: "too many windows" } }
+        let win = h.next_win
+        h.next_win += 1
+        let root = h.next_id
+        h.next_id += 1
+        h.windows.push(Window { win, surface: root, xdg: 0u64, toplevel: 0u64, pid, mapped: true })
+        h.far.wins.push(FarWin { link, win, theirs: w.win, scene: host.api.Scene { x: 0, y: 0, w: 0, h: 0, win_w: 0, win_h: 0, layers: [] } })
+        found = .Some(h.far.wins.len() - 1)
+    }
+    let .Some(i) = found else { return }
+    let win = h.far.wins[i].win
+    let .Some(k) = h.window(win) else { return }
+    h.windows[k].title = w.title.clone()
+    h.windows[k].app_id = w.app_id.clone()
+    h.windows[k].asks = w.asks
+    h.windows[k].moves = w.moves
+    h.windows[k].move_edges = w.move_edges
+    h.windows[k].calls = w.calls
+    h.windows[k].wants_maximized = w.maximized
+    h.windows[k].wants_fullscreen = w.fullscreen
+    if w.answered >= h.far.wins[i].asked { h.windows[k].large_serial = 0 }
+    // the surfaces it is made of now; those gone are forgotten
+    let old = std.mem.take(mut h.far.wins[i].ids)
+    let ids: Vec<(u64, u64)> = []
+    for l in w.scene.layers {
+        let ours: u64 = 0
+        for t in old { if t.0 == l.surface { ours = t.1 } }
+        for t in ids { if t.0 == l.surface { ours = t.1 } }
+        if ours == 0 {
+            ours = h.next_id
+            h.next_id += 1
+            h.surfaces.push(Surface { id: ours, client: 0u64, pending: Pending {}, picture: Picture {}, held: Picture {}, stack: [], order: [] })
+        }
+        if !holds(ids, ours) { ids.push((l.surface, ours)) }
+    }
+    h.surfaces.retain { s => !holds(old, s.id) || holds(ids, s.id) }
+    h.far.wins[i].ids = ids.clone()
+    for p in w.pieces {
+        let ours: u64 = 0
+        for t in ids { if t.0 == p.surface { ours = t.1 } }
+        let .Some(s) = h.surface_index(ours) else { fail host.far.Bad { why: "a picture of no surface" } }
+        h.far_piece(s, ids, p)?
+    }
+    let layers: Vec<host.api.Layer> = []
+    for l in w.scene.layers {
+        for t in ids {
+            if t.0 != l.surface { continue }
+            // one without its picture yet is not shown
+            if h.surface_index(t.1) is .Some(s) && h.surfaces[s].picture.w != 0 {
+                layers.push(host.api.Layer { surface: t.1, ..l })
+            }
+        }
+    }
+    let sc = w.scene
+    h.far.wins[i].scene = host.api.Scene { x: sc.x, y: sc.y, w: sc.w, h: sc.h, win_w: sc.win_w, win_h: sc.win_h, layers }
+    h.changes += 1
+}
+
+/// Puts a changed part into the picture of surface `s`, one of `ids`.
+fn Host.far_piece(mut h: Host, s: u64, ids: [(u64, u64)], p: host.far.Piece) fails { host.far.Bad } {
+    let pw = p.pw.to_u64()
+    let ph = p.ph.to_u64()
+    if h.surfaces[s].picture.w != pw || h.surfaces[s].picture.h != ph {
+        if p.w != p.pw || p.h != p.ph { fail host.far.Bad { why: "a part of a picture that is not there" } }
+        let held: u64 = 0
+        for o in h.surfaces { if o.id != h.surfaces[s].id && holds(ids, o.id) { held += o.picture.pixels.len() } }
+        if held + pw * ph * 4 > MAX_BYTES { fail host.far.Bad { why: "too much surface memory" } }
+        h.surfaces[s].picture = Picture { w: pw, h: ph, pixels: Vec.filled(pw * ph * 4, 0u8) }
+    }
+    let row = p.w.to_u64() * 4
+    for y in 0..p.h.to_u64() {
+        let to = ((p.y.to_u64() + y) * pw + p.x.to_u64()) * 4
+        h.surfaces[s].picture.pixels.copy_from_slice(to, p.pixels, y * row, row)
+    }
+    let part = Rect { x: p.x.to_i64(), y: p.y.to_i64(), w: p.w.to_i64(), h: p.h.to_i64() }
+    h.surfaces[s].picture.changed = union(h.surfaces[s].picture.changed, part)
+}
+
+/// The pointer is now over far window `win` (0: over none): the one it leaves hears of it.
+fn Host.far_point(mut h: Host, win: u32) {
+    if h.far.over == win { return }
+    if h.far_index(h.far.over) is .Some(i) {
+        for code in std.mem.take(mut h.far.held) { h.far_send(i, .Button { code, down: false }) }
+        h.far_send(i, .Motion { win: 0u32, x: 0.0, y: 0.0 })
+    }
+    h.far.over = win
+}
+
+/// The keys leave the far window that has them.
+fn Host.far_leave_keys(mut h: Host) {
+    if h.far_index(h.far.keys) is .Some(i) {
+        for code in std.mem.take(mut h.far.down) { h.far_send(i, .Key { code, down: false }) }
+        h.far_send(i, .Focus { win: 0u32 })
+    }
+    h.far.keys = 0
+}
+
+/// A press here closes the menus that are open there, as a press outside an app's menu does.
+fn Host.far_dismiss(mut h: Host) {
+    for i in 0..h.far.wins.len() {
+        let menu = false
+        for l in h.far.wins[i].scene.layers { if l.popup { menu = true } }
+        if !menu { continue }
+        h.far_send(i, .Motion { win: 0u32, x: 0.0, y: 0.0 })
+        h.far_send(i, .Button { code: BTN_LEFT, down: true })
+        h.far_send(i, .Button { code: BTN_LEFT, down: false })
+    }
+}
+
+/// What of `c` concerns a far window goes there. True when that is all of it.
+fn Host.far_command(mut h: Host, c: host.api.Command) -> bool needs { host.wire.Wire } {
+    match c {
+        .Motion { win, x, y } => {
+            let to = h.far_index(win)
+            // what is dragged or held here stays here
+            if h.dnd.drag.on || h.held != 0 {
+                if to.is_none() { return false }
+                h.motion(0u32, x, y)
+                return true
+            }
+            h.far_point(if to.is_some() { win } else { 0u32 })
+            let .Some(i) = to else { return false }
+            h.pointer(0u64)
+            h.far_send(i, .Motion { win: h.far.wins[i].theirs, x, y })
+            true
+        }
+        .Button { code, down } => {
+            let .Some(i) = h.far_index(h.far.over) else {
+                if down { h.far_dismiss() }
+                return false
+            }
+            // a menu of an app here is closed by a press there
+            if down && h.held == 0 && h.dismiss() { return true }
+            if down { h.far.held.push(code) } else if !h.far.held.contains(code) { return false } else { h.far.held.retain { b => b != code } }
+            h.far_send(i, c)
+            true
+        }
+        .Wheel { .. } => {
+            let .Some(i) = h.far_index(h.far.over) else { return false }
+            h.far_send(i, c)
+            true
+        }
+        .Key { code, down } => {
+            let .Some(i) = h.far_index(h.far.keys) else { return false }
+            if down { h.far.down.push(code) } else { h.far.down.retain { k => k != code } }
+            h.far_send(i, c)
+            // one pressed here is let go here too
+            down || !h.keys.contains(code)
+        }
+        .Mods { .. } | .Repeat { .. } => {
+            if h.far_index(h.far.keys) is .Some(i) { h.far_send(i, c) }
+            false
+        }
+        .Focus { win } => {
+            let .Some(i) = h.far_index(win) else {
+                h.far_leave_keys()
+                return false
+            }
+            h.keyboard(0u64)
+            if h.far.keys != win {
+                h.far_leave_keys()
+                h.far.keys = win
+                let m = h.mods
+                h.far_send(i, .Repeat { rate: h.rate, delay: h.delay })
+                h.far_send(i, .Mods { depressed: m.depressed, latched: m.latched, locked: m.locked, group: m.group })
+                h.far_send(i, .Focus { win: h.far.wins[i].theirs })
+            }
+            true
+        }
+        .Resize { win, w, h: height } => {
+            let .Some(i) = h.far_index(win) else { return false }
+            h.far_send(i, .Resize { win: h.far.wins[i].theirs, w, h: height })
+            true
+        }
+        .Large { win, w, h: height, maximized, fullscreen } => {
+            let .Some(i) = h.far_index(win) else { return false }
+            h.far_send(i, .Large { win: h.far.wins[i].theirs, w, h: height, maximized, fullscreen })
+            h.far.wins[i].asked += 1
+            // not answered until it says so
+            if h.window(win) is .Some(k) { h.windows[k].large_serial = 1 }
+            true
+        }
+        .Close { win } => {
+            let .Some(i) = h.far_index(win) else { return false }
+            h.far_send(i, .Close { win: h.far.wins[i].theirs })
+            true
+        }
+        .Scale { win, scale } => {
+            let .Some(i) = h.far_index(win) else { return false }
+            h.far_send(i, .Scale { win: h.far.wins[i].theirs, scale })
+            true
+        }
+        .Taken { win } => {
+            let .Some(i) = h.far_index(win) else { return false }
+            h.far_send(i, .Taken { win: h.far.wins[i].theirs })
+            true
+        }
+        .CursorShown | .DragCancel => false
+    }
+}
+
+// The far end.
+
+/// What the desk was last told of a window: its surfaces with their pictures' sizes, what was drawn on them since,
+/// what else was said, the newest frame callback that was told of, the `Large` it was sent and has answered, and
+/// whether a picture is on its way.
+pub struct FarSent {
+    win: u32
+    surfaces: Vec<(u64, u64, u64)> = []
+    dirty: Vec<(u64, Rect)> = []
+    state: Vec<u8> = []
+    frame: u64 = 0
+    large: u32 = 0
+    answered: u32 = 0
+    waiting: bool = false
+}
+
+/// Notes what was drawn, after the apps were heard and before any `Taken` forgets it.
+pub fn Host.far_collect(mut h: Host, mut sent: Vec<FarSent>) {
+    for i in 0..h.surfaces.len() {
+        let c = h.surfaces[i].picture.changed
+        if c.w <= 0 || c.h <= 0 { continue }
+        h.surfaces[i].picture.changed = Rect { x: 0, y: 0, w: 0, h: 0 }
+        let id = h.surfaces[i].id
+        for k in 0..sent.len() {
+            let known = false
+            for s in sent[k].surfaces { if s.0 == id { known = true } }
+            if !known { continue }
+            let had = false
+            for d in 0..sent[k].dirty.len() {
+                if sent[k].dirty[d].0 != id { continue }
+                sent[k].dirty[d].1 = union(sent[k].dirty[d].1, c)
+                had = true
+            }
+            if !had { sent[k].dirty.push((id, c)) }
+        }
+    }
+}
+
+/// The part `r` of a picture of `w` by `h`, held inside it.
+fn piece_of(surface: u64, picture: [u8], w: u64, h: u64, r: Rect) -> host.far.Piece {
+    let x0 = std.num.clamp(r.x, 0i64, w.to_i64()).to_u64()
+    let y0 = std.num.clamp(r.y, 0i64, h.to_i64()).to_u64()
+    let x1 = std.num.clamp(r.x + r.w, x0.to_i64(), w.to_i64()).to_u64()
+    let y1 = std.num.clamp(r.y + r.h, y0.to_i64(), h.to_i64()).to_u64()
+    let pixels: Vec<u8> = Vec.with_capacity((x1 - x0) * (y1 - y0) * 4)
+    for y in y0..y1 { pixels.push_bytes(picture[(y * w + x0) * 4..(y * w + x1) * 4]) }
+    host.far.Piece { surface, pw: w.to_u32(), ph: h.to_u32(), x: x0.to_u32(), y: y0.to_u32(), w: (x1 - x0).to_u32(), h: (y1 - y0).to_u32(), pixels }
+}
+
+/// Window `s.win` as a message, when there is something to say of it and no picture is on its way.
+pub fn Host.far_message(mut h: Host, mut s: FarSent) -> Option<host.far.Msg> {
+    if s.waiting { return .None }
+    let .Some(k) = h.window(s.win) else { return .None }
+    let scene = h.scene(s.win)
+    if scene.win_w == 0 && s.state.is_empty() { return .None }
+    if h.windows[k].large_serial == 0 { s.answered = s.large }
+    let pieces: Vec<host.far.Piece> = []
+    let surfaces: Vec<(u64, u64, u64)> = []
+    let frame = s.frame
+    for l in scene.layers {
+        let .Some(i) = h.surface_index(l.surface) else { continue }
+        // a callback the desk has not heard of: it is to answer with a `Taken`
+        for f in h.surfaces[i].frames { frame = std.num.max(frame, f) }
+        let w = h.surfaces[i].picture.w
+        let height = h.surfaces[i].picture.h
+        let had = false
+        for t in s.surfaces { if t.0 == l.surface && t.1 == w && t.2 == height { had = true } }
+        let new = false
+        for t in surfaces { if t.0 == l.surface { new = true } }
+        if new { continue }
+        surfaces.push((l.surface, w, height))
+        if !had {
+            pieces.push(piece_of(l.surface, h.surfaces[i].picture.pixels, w, height, Rect { x: 0, y: 0, w: w.to_i64(), h: height.to_i64() }))
+        } else {
+            for d in s.dirty { if d.0 == l.surface { pieces.push(piece_of(l.surface, h.surfaces[i].picture.pixels, w, height, d.1)) } }
+        }
+    }
+    let win = h.windows[k]
+    let said = host.far.Window {
+        win: s.win, title: win.title.clone(), app_id: win.app_id.clone(), asks: win.asks, moves: win.moves, move_edges: win.move_edges
+        calls: win.calls, maximized: win.wants_maximized, fullscreen: win.wants_fullscreen, answered: s.answered, scene: move scene
+    }
+    let state = host.far.bytes(.Window { w: said.clone() })
+    if pieces.is_empty() && frame == s.frame && state == s.state { return .None }
+    s.state = move state
+    s.frame = frame
+    s.surfaces = move surfaces
+    s.dirty.clear()
+    s.waiting = true
+    said.pieces = move pieces
+    .Some(.Window { w: move said })
+}
