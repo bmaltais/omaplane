@@ -263,7 +263,8 @@ fn desk_shadow(p: vec3f, t: Surf) -> f32 {
     if level > low {
         let h = clamp(-dot(d.at - vec2f(d.size.x * 0.5, d.front * 0.5), d.sl) / max(dot(d.sl, d.sl), 1e-4), low, level);
         let near = min(footprint(d, d.at + d.sl * h, d.size.y * cs.x) / spread(h), footprint(d, d.at + d.sl * level, d.size.y * cs.x) / spread(level));
-        a = cov(near, 1.0) * smoothstep(-0.5, 0.5, outline);
+        // under a floating one there is no foot: the shadow goes on below it
+        a = cov(near, 1.0) * max(smoothstep(-0.5, 0.5, outline), smoothstep(0.5, 1.5, z0 - q.z));
     }
     // B: a golden section search, 16 steps: to a tenth of a px of height
     const GOLD = 0.618034;
