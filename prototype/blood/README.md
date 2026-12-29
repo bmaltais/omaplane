@@ -355,18 +355,24 @@ object used last, or the one last gone to) opens in it; else nowhere on a tray.
 
 - The name has a strip along the top that is its own, at the size a title bar's words keep on the screen. What is
   dropped or started there stays and the tray grows up over it; where it cannot, the newcomer goes below the name.
+- A window that grows or shrinks by itself (a terminal's cells, a video's size; the console's columns and a cube
+  too) takes its tray's side with it, a margin off: out where it grew, and in where that side held it. A side you
+  set wider stays. Where the ground is not free the tray stops and the member goes on over its rim, never under the
+  name; a window that would grow onto another tray makes way instead.
 - A tray never lies over another tray, nor under what is not its own: it grows, is made, moved and resized only
   where the ground is free, and what is dropped half on a tray with its middle off it is set beside it. Nothing
   else is ever pushed. With no room in or beside it, a newcomer stays out.
-- Its sides and corners resize it as a window's do, not smaller than what lies in it.
+- Its sides and corners resize it, not smaller than what lies in it: taken from 10 px outside the edge to 6 px
+  inside, so that the margin beside a member (18 of its 24 px) moves it.
 
 - `Super` + `1`..`9` goes to the group of that number, also from inside an app; again goes back.
-  `Super` + `Shift` + number puts the app in use into it.
+  `Super` + `Shift` + number puts the app in use into it; where that leaves it partly out of sight, the view goes
+  to it.
 - Right click a tray: go to it, fit to contents, rename, colour (the accents), remove (only the frame goes).
 - Actions: `group.new [app]`, `group.go [group]`, `group.add group [app]`, `group.remove`, `group.fit`,
   `group.name [group] [NAME]` (without a name it is asked for), `group.colour [group] [colour]`, a group by number or name; `app.go`, `app.move`,
   `app.resize` and `app.close` work on it as `group.N`. The listing says who is in it. The search finds it by name.
-- Kept over a restart with its members. The dock has no groups yet.
+- Kept over a restart with its members.
 
 **Omarchy's settings (not changed by omaplane).** `Super` + number is Omarchy's workspaces, so Hyprland takes it
 before omaplane sees it. To give it to omaplane while it has the focus, the same kind of rule as the one for
@@ -467,6 +473,8 @@ beside it (four; the last then opens the search). Keys and marks are as in the r
 place; a block has no order to change. The model holds all objects with some air, and at least a screen's worth of
 the plane. When the middle object would be under 20 px short, the farthest are left out of the fit and lie at the
 rim towards where they are. It keeps its scale and place until something leaves it or could be a third larger.
+Each group is a flat plate in its colour under its blocks, taking a press where no block does: a press goes to the
+group (again back), a right press is the tray's menu, a drag moves the group with its members.
 
 An app asks with
 `xdg_activation_v1`. Without a good token it is only marked. A good one comes from the app with the keys (a link
@@ -488,6 +496,9 @@ straight on, until every open object is in sight, each with its icon and name; t
 - **Back:** `Esc`, or letting go with nothing chosen, gives exactly the view from before, a large window large
   again. Nothing is added to the undo history; going somewhere adds one step (`app.go`).
 - **Tap:** `Alt` let go within 0.15 s goes to the object used before this one, and the next tap back.
+- **Groups** are in it whole, each with its number and name on its top edge. A press on a tray's bare ground or
+  name, or its number typed first of all, chooses the group and goes to it. A tap, the key pressed again and the
+  arrows walk the objects only.
 - **Names** keep their size on the screen however far the view draws back (also below the usual least zoom). Where
   two would overlap, the later in order of use shows its icon alone, or nothing; the chosen one always shows both,
   and the pointer takes the nearest object.

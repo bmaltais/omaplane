@@ -63,9 +63,10 @@ overview_large() {
   exec 4>"$dir/large"
   await "held over a large window" overview "up true t 1.0 "
   settle
-  # the leftmost name and the rightmost, added: the screen's width when what they name is in the middle
+  # the leftmost name and the rightmost, added: the screen's width when what they name is in the middle, less
+  # where the empty group off to the side, which is in the view too, moves it
   sum=$(last overview | grep -o '\[[a-z.0-9]* -*[0-9]*' | awk '{print $2}' | sort -n | sed -n '1p;$p' | awk '{s += $1} END {print s + 0}')
-  [ $((sum > 1620 && sum < 2220)) = 1 ] || fail "drawn back from a large window, not about the middle: $(last overview)"
+  [ $((sum > 1500 && sum < 2220)) = 1 ] || fail "drawn back from a large window, not about the middle: $(last overview)"
   exec 4>&-
   wait "$held"
   await "large again" plane "large=slab.2 "
