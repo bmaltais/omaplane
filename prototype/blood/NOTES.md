@@ -311,7 +311,7 @@ ended by its number). On a shared machine run the checks with `JOBS=3` (the pict
   `slab_spot`, what lies under a point of a slab. `Page.under` is the one hit answer, `Page.grab_at` what a press
   takes hold of there; pointer shapes ask these two.
 - The bar was first filled with the accent; over a whole screen, all day, that was too loud. Now the accent is on
-  the icon tile and a 2 px line, and a slab with the keys has no ring (a focused one without them keeps it).
+  the icon tile and a 2 px line. (The window with the keys has the outline too since 2026-12-29, below.)
 - The rim's sides and corners resize (it moved the slab before there was a bar). A slab without a window has no
   size to change, so its rim moves it; the large one is neither moved nor resized.
 - `large.blood`: `app.maximize`, also the answer to `xdg_toplevel` maximize and fullscreen (rebuilt since: "The
@@ -442,10 +442,6 @@ stays:
 
 - `object.blood` `footing_of`: what a stander stands on and how high (between two, coming down off an edge, it
   goes over smoothly).
-- The ring is a mark on the carrier's top, a quad on that sheet by that sheet's matrix, cut at its outline
-  (`Scene.tops`, thing.wgsl `vs_ring`). Ground, slab and each panel of the console alike. What stands out of a
-  top (keys, dials) is now over the ring; before it was drawn across them. The pointer takes the ring only on the
-  carrier, so not where it is cut.
 - A held thing's place is sought from the highest height down (`Sight.held`): a bisection alone lost a high app
   near its edge, where the low heights are off it.
 - The shadow that was cut at the same line was gone already with the one shadow from the sun.
@@ -507,8 +503,8 @@ Standing on windows (2026-12-28, `prototype/blood-stand`; src/stand.blood, `tool
   places", below).
 - A moved window carries the things on it, as part of the same undo step. A window keeps off only the things it
   does not already touch. A closed or shrunk window lets them down where they are.
-- Its ring lies on what it stands on and nowhere else (thing.wgsl `vs_ring`), cut where that ends.
-- On a window only the body and a ring that shows take the pointer; the ring shows while pointed at or focused.
+- On a window only the body and an outline that shows take the pointer; the outline shows while pointed at or
+  selected.
 - While an app fills the view everything is on the ground, as before.
 - Not surfaces: menus that reach past their slab.
 - **The console too** (`prototype/blood-lift`): level panel and leaning one, one height function (now the
@@ -818,7 +814,7 @@ The owner's rule: the camera stays, the window comes to it; one movement, the sa
   and floating windows as a window's does, and says where it went when something was in the way; taking the console
   uses it, floating or not; lifting or putting it down goes to it if it is out of sight.
 - **One pick** (`prototype/blood-objects3`): `pick.blood` casts the one ray against every object's top (flat or
-  wedge) and a stander's ball and ring; `Page.under` says what the part met does. Where it differs from before: what
+  wedge) and a stander's body (then a ring, now its outline); `Page.under` says what the part met does. Where it differs from before: what
   floats above a thing is met before it, as it is drawn; a thing's ring takes hold on the console too; a right
   click on a thing's ring or the ground beside it has the thing's menu (it had the ground's).
 - **One state for undo, one way to keep** (`prototype/blood-objects4`): a step holds place, size (the app's own),
@@ -1488,7 +1484,6 @@ Not built: dimming or marking what is asked about; the dialog stays where it ope
   400 ms, which an app's pause would feel.
 - **The dock's D is the app's inside:** the dock is not there.
 
-
 ## The weather looks photographed, step 2 (2026-12-29, prototype/blood-real)
 
 - The crispness comes from a picture painted over the ground's net and multiplied with its vertex colours, not from
@@ -1501,3 +1496,32 @@ Not built: dimming or marking what is asked about; the dialog stays where it ope
 - Measured, the weather playing (flat-turns, 30 s): card 0.9 ms a frame at the median (p99 2.7), processor 0.44 ms
   (p99 1.5, worst 3.6). A first run on a loaded machine showed processor p99 5.8 ms.
 - The base is round all over, so the ring may turn by itself about it.
+
+## The outline round what is selected or pointed at (2026-12-29, `prototype/blood-outline`)
+
+The ring was a circle on the ground with a radius from numbers the app stated: right for a low round disc and for
+no other shape. Now the mark is the silhouette of what is drawn (`outline.blood`, `gpu_outline.blood`,
+`shaders/mark.wgsl`), 3 px out and 2 px wide at every zoom and tilt, in the ink of the focus ring. No app states
+anything for it.
+
+- **One way for all objects.** The console's ring, the slabs' and trays' rings and the thing's ring are gone; each
+  is marked by the same outline, the window with the keys too (its accent line stays: it says who has the keys, as
+  Hyprland's active border does). The focus ring on parts stays: those are controls inside an object.
+- **What is marked**: the selected object, the one pointed at, the tray a drag is over, the one the dock or map
+  points at. In the overview only the chosen one. None on the board or while a window is off the plane.
+- **The mask**: for each marked object, its body alone, by the vertex shaders that draw it, into a two channel mask
+  (four samples, averaged): all of the silhouette, and what of it is seen. Then one pass draws the band at its
+  distance from the mask. One object at a time, so a thing standing on a marked window keeps its own.
+- **Hidden parts** are drawn at 35 %. That is what Blender does (`overlay_outline.hh`, alpha_occlu 0.35): it does
+  not leave them out, and a selected thing behind another would else be lost.
+- Words, lamps, spots (a sun beside its land), soft bodies, drops, balls and glow are not part of the body.
+- No band in a gap too narrow to hold it clear of both sides (under about 8 px): there it came out as dashes.
+- **The hand**: off every body, rays 4, 8 and 12 px round the pointer are asked of each marked stander, the same
+  rays that meet bodies. The desk's own shapes are now picked by their true form (`shape_met`, mirroring
+  `thing.wgsl`'s `form`), not by a disc: the disc reached 14 px past a cube and the outline would have been
+  inside it. A torus is not picked through its hole.
+- Not done: trees and other copies are outlined but not picked (the ray meets the land's heights); the pointer's
+  cube ignores the ripple of a shape change.
+- Cost: about 0.3 ms of card time a frame for a shape and 0.4 ms for the weather's land, with one object marked;
+  nothing exists or runs while nothing is marked, and nothing draws a frame for it.
+

@@ -5,7 +5,7 @@ namespace weather.air
 
 /// An ellipsoid of `radii` round `at`; `density` is how much it hides through its middle, as optical depth.
 @derive(Copy)
-pub struct Soft { at: [f32; 3], radii: [f32; 3], density: f32, colour: [f32; 3] }
+pub struct Soft { at: [f32; 3], radii: [f32; 3], density: f32, colour: [f32; 3], seed: f32 }
 
 /// Drops or flakes in the box from `lo` to `hi`, moving by `fall` half sizes a second and round the box again.
 /// `length`: of a streak along the way it falls (0: a round flake); `size`: how wide.
@@ -17,15 +17,20 @@ pub struct Air { soft: Vec<Soft>, drops: Vec<Drops> }
 pub const MOST_SOFT: u64 = 48
 pub const MOST_DROPS: u32 = 2000
 
-/// Half sizes the clouds travel for each km of wind, and a second for each m/s.
+/// Half sizes the clouds travel for each km of wind.
 const CARRIED: f32 = 0.018
-const DRIFTING: f32 = 0.004
+/// How far they sway and how much they swell on the screen by themselves.
+const SWAY: f32 = 0.018
+const SWELL: f32 = 0.07
+/// How far their billows go, there and back.
+const BILLOWS: f32 = 1.6
 
 /// Half the side of the square clouds go round in: what leaves one side comes back at the other, unseen.
 const AROUND: f32 = 0.95
 
-/// The sky at moment `h`. `hollows`: where fog gathers on the land. `seconds`: how long the clouds have been
-/// drifting on the screen (0 stands still).
+/// The sky at moment `h`. `hollows`: where fog gathers on the land. `seconds`: how long they have been
+/// on the screen, for what they do by themselves; after 3600 it may begin again. The wind of the moment is no part
+/// of where they are: times the seconds, each change of it would throw them across the land.
 pub fn air(h: weather.hour.Hour, hollows: [[f32; 3]], seed: u64, seconds: f32) -> Air {
     let soft: Vec<Soft> = []
     clouds(mut soft, h, seed, seconds)
@@ -53,8 +58,8 @@ fn clouds(mut out: Vec<Soft>, h: weather.hour.Hour, seed: u64, seconds: f32) {
         (4, std.f32.max(h.mid, h.cloud * 0.75), 0.76, 0.14, 1.5, 3)
         (2, h.high, 0.9, 0.2, 0.45, 2)
     ]
-    let dx = h.drift[0] * CARRIED + h.wind[0] * seconds * DRIFTING
-    let dy = h.drift[1] * CARRIED + h.wind[1] * seconds * DRIFTING
+    let dx = h.drift[0] * CARRIED
+    let dy = h.drift[1] * CARRIED
     let slot: u64 = 0
     for l in layers {
         let (count, cover, height, size, thick, lobes) = l
@@ -73,17 +78,22 @@ fn clouds(mut out: Vec<Soft>, h: weather.hour.Hour, seed: u64, seconds: f32) {
             let grow = (0.75 + 0.45 * here) * (0.85 + 0.3 * thing.noise.chance(slot.to_i64(), 1, seed + 91))
             let heap = thing.craft.cloud()
             for lobe in 0..lobes {
+                // each at its own pace, a whole number of times in 3600 seconds
+                let own = slot * 5 + lobe
+                let pace = seconds * std.f32.TAU / 3600.0
+                let swing = std.f32.sin(pace * (70 + own * 7 % 31).to_f32() + own.to_f32())
+                let other = std.f32.sin(pace * (50 + own * 11 % 29).to_f32() + 2.0 * own.to_f32())
                 let p = heap[std.num.min((lobe + 1) % 3, 2)]
                 let ragged = 0.75 + 0.5 * thing.noise.chance(slot.to_i64(), lobe.to_i64(), seed + 92)
                 let r = size * grow * ragged
-                let px = x + p.at[0] * size * grow
+                let px = x + p.at[0] * size * grow + SWAY * swing
                 let py = y + p.at[1] * size * grow + (thing.noise.chance(slot.to_i64(), lobe.to_i64() + 8, seed + 92) - 0.5) * size
                 // high clouds are veils
                 let flat: f32 = if height > 0.85 { 0.25 } else { 1.0 }
                 out.push(Soft {
                     at: [px, weather.mesh.NORTH * py, height + p.at[2] * size * grow * flat]
-                    radii: [r * p.radii[0], r * p.radii[1], r * p.radii[2] * flat]
-                    density: thick * p.density * 0.5 * here * fade * thins, colour: weather.mesh.shade(colour, p.grey / 0.92)
+                    radii: [r * p.radii[0] * (1.0 + SWELL * other), r * p.radii[1] * (1.0 - SWELL * swing), r * p.radii[2] * flat]
+                    density: thick * p.density * 0.5 * here * fade * thins, colour: weather.mesh.shade(colour, p.grey / 0.92), seed: 3.7 * own.to_f32() + BILLOWS * other
                 })
             }
         }
@@ -95,10 +105,10 @@ fn fog(mut out: Vec<Soft>, h: weather.hour.Hour, hollows: [[f32; 3]]) {
     let colour: [f32; 3] = [0.72, 0.75, 0.8]
     for p in hollows {
         if out.len() + 1 >= MOST_SOFT { break }
-        out.push(Soft { at: [p[0], p[1], p[2] + 0.004], radii: [0.2, 0.15, 0.03], density: 0.55 * h.fog, colour })
+        out.push(Soft { at: [p[0], p[1], p[2] + 0.004], radii: [0.2, 0.15, 0.03], density: 0.55 * h.fog, colour, seed: 40.0 * (p[0] + p[1]) })
     }
     // a thin sheet over the whole low land when it is thick
-    out.push(Soft { at: [0.0, 0.0, weather.land.FLOOR + 0.008], radii: [0.76, 0.76, 0.03], density: 0.2 * h.fog * h.fog, colour })
+    out.push(Soft { at: [0.0, 0.0, weather.land.FLOOR + 0.008], radii: [0.76, 0.76, 0.03], density: 0.2 * h.fog * h.fog, colour, seed: 1.0 })
 }
 
 /// The rain and snow of moment `h`: at most `MOST_DROPS` in all.
