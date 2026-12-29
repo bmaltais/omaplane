@@ -750,14 +750,24 @@ drag no longer snaps to the nearest free place; `app.move` (the action) still do
 - **Our own offer comes back to us:** the source we set outside carries a type `application/x-omaplane-own;<time>`;
   an offer outside that has it is ours and is not offered inside again.
 - A copy inside is checked against the last copy's serial, so a test must give the app input after anything was
-  copied outside (`poke` in `tools/clip.sh`).
+  copied outside (`poke` in `tools/clip.sh`). The desk hears the desktop's copies at once (below), so this holds
+  for a copy made there while you are elsewhere too.
 - Tried once by hand, not in the check: a GTK 4 app reads what another app and the desktop copied, and both read
   what it copied.
-- Data-control (`prototype/blood-data`): `wl-copy`, `wl-paste` and nvim are in `tools/clip.sh`, run as clients of
-  the desk's socket. Outward we still speak `wl_data_device`, whose `set_selection` needs a serial newer than the
-  desktop's last copy, so a program's copy made while the window has had no keys or input since then does not leave
-  the plane (tried in the hidden sway). Speaking data-control outward would lift that, and would hear the desktop's
-  copies without the keys; not done.
+- Data-control (`prototype/blood-data`): `wl-copy`, `wl-paste` and nvim run as clients of the desk's socket.
+- **Outward too** (`prototype/blood-clip`): `outer_clip.blood` binds `ext_data_control_v1`, else
+  `zwlr_data_control_v1` (version 2 for the primary selection), and uses it in place of `wl_data_device` and the
+  primary selection, both ways, without a serial; without either it is as before. `wl_data_device`'s
+  `set_selection` needed a serial newer than the desktop's last copy, so a copy made while the window had no keys
+  stayed on the plane. The desk now hears every copy around, also in the background: that costs a wake-up and the
+  types, never the bytes (`tools/clip.sh` holds that a picture nobody pastes is not asked for), and it claims
+  nothing until an app copies. With it the desk makes no `wl_data_device`: a drag to or from the desktop around
+  (not done) will need one beside it.
+- Tried: `tools/clip.sh` (sway offers both, so it takes ext); once by hand with ext left unbound (wlr's) and with
+  both unbound (the check as it was before): all passed. Hyprland 0.57.2 offers both by its source; not run there.
+- Known limit: a clipboard manager **on the plane** that takes copies over as its own (`wl-clip-persist`) now does
+  so for the desktop's copies too, in the background. With another such tool on the desktop the two could take the
+  selection from each other without end. Not tried.
 - Chrome, scratch profile, tried once by hand: text both ways, with the desktop and with a program on the plane.
 - A terminal in a kept shell: plain double click copies to the clipboard (tmux by OSC 52); `Shift` and double
   click selects in the terminal (primary); `Shift` and middle button pastes it.

@@ -574,20 +574,21 @@ whatever its zoom: it is under the pointer what the pointer would press. The dra
 pointer, and the pointer says what letting go would do (copy, move, or nothing). `Ctrl` copies, `Shift` moves,
 `Esc` calls it off; let go over the bare plane or over something that takes nothing, the app keeps its thing. The
 wheel zooms about the pointer while you drag, and a parked window held over for a moment comes back. How the apps
-are told: [../host/NOTES.md](../host/NOTES.md). Not done: dragging to or from the desktop around the desk.
+are told: [../host/NOTES.md](../host/NOTES.md). A browser's tab pulled out of its
+window opens as a new window when you let go, where new windows go. Not done: dragging to or from the desktop around
+the desk.
 
 ## Copy and paste
 
 What is copied in one app pastes in any other, and on the real desktop; what is copied on the desktop pastes in the
 apps: text, pictures, files, any type, clipboard and primary selection (the middle button). Nothing is copied until
-someone pastes. An app is offered it only while it has the keys, and the desktop's copies are heard while our window
-has them. Rules and what drag and drop needs: `../host/NOTES.md`.
+someone pastes. An app is offered it only while it has the keys; the desktop around is told and heard at any time,
+also while our window has no keys (Hyprland and sway offer data-control; where a compositor does not, only while it
+has them). Rules and what drag and drop needs: `../host/NOTES.md`.
 
 - `wl-copy`, `wl-paste` (also `--watch`), nvim's clipboard and clipboard managers work in a terminal on the plane,
   with no window. As on Hyprland, **every app on the plane can read and set both selections that way**, with or
   without the keys (data-control).
-- What such a program copies reaches the desktop only if our window got the keys, a key or a click since the
-  desktop's own last copy: copied while you are elsewhere, it stays on the plane.
 - When the app that copied closes, its copy is gone here; a clipboard manager on the desktop keeps what it took.
 - Where the desktop has no primary selection, the middle button works between apps only.
 - In a shell that stays (above), the middle button is tmux's and does nothing: `Shift` and the middle button is
