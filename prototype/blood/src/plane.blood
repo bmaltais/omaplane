@@ -126,6 +126,8 @@ struct Plane {
     /// The last app given the keys, and the count of uses (lift.blood).
     using: u32 = 0
     uses: u32 = 0
+    /// The camera or the large window is on its way: a picture is not stepped onto the pixels (sharp.blood).
+    gliding: bool = false
     /// How far the rise or the trade of places under way is, 0 to 1, and its seconds (0: none).
     turn: f32 = 0.0
     span: f32 = 0.0
@@ -166,6 +168,7 @@ fn Plane.command(mut pl: Plane, c: host.api.Command) needs { host.wire.Wire, hos
         .Close { win } => { pl.wake(win) }
         .Resize { win, .. } => { pl.wake(win) }
         .Large { win, .. } => { pl.wake(win) }
+        .Scale { win, .. } => { pl.wake(win) }
         _ => {}
     }
 }
@@ -458,6 +461,13 @@ fn seen_at(m: [f32; 16], x: f32, y: f32, w: f32, h: f32) -> ([f32; 4], f32, f32)
 
 fn whole(v: f32) -> bool { std.f32.abs(v - std.f32.round(v)) < 0.01 }
 
+/// The corner `clip` moved to where its texel lies on the pixels (`on_pixels`).
+fn at_pixel(clip: [f32; 4], lie: ([f32; 2], f32), texel: [f32; 2], w: f32, h: f32) -> [f32; 4] {
+    let x = lie.0[0] + texel[0]
+    let y = lie.0[1] + lie.1 * texel[1]
+    [x / w * 2.0 - 1.0, 1.0 - y / h * 2.0, clip[2], 1.0]
+}
+
 /// Of the rectangle `r` (left, top, right, bottom in whole px from `ox,oy`), the part round all that `casts`
 /// higher than `over` reaches of it; empty at its left top corner when nothing does.
 fn reached(casts: Vec<(desk.geom.Rect, f32)>, over: f32, r: [i64; 4], ox: i64, oy: i64) -> [i64; 4] {
@@ -475,8 +485,8 @@ fn reached(casts: Vec<(desk.geom.Rect, f32)>, over: f32, r: [i64; 4], ox: i64, o
     if out[2] <= out[0] { [r[0], r[1], r[0], r[1]] } else { out }
 }
 
-/// The quads of every picture as this view sees them. A picture whose corners land on screen pixels at its own
-/// size is read texel for texel, so that a pixel of the app is one of the screen. One that reaches into `casts`
+/// The quads of every picture as this view sees them. A picture that the view shows straight at its own size is
+/// put on whole pixels and read texel for texel, so that a pixel of the app is one of the screen. One that reaches into `casts`
 /// is cut into the part that looks for a shadow and up to eight round it that do not, all sharing corners.
 fn Plane.quads(pl: Plane, g: u64, m: [f32; 16], front: [f32; 16], w: f32, h: f32, casts: Vec<(desk.geom.Rect, f32)>, surface: desk.ffi.AppSurface) needs { desk.ffi.Shows } {
     let shows: Vec<desk.ffi.Show> = []
@@ -507,18 +517,16 @@ fn Plane.quads(pl: Plane, g: u64, m: [f32; 16], front: [f32; 16], w: f32, h: f32
             let at: [[f32; 2]; 4] = [[0.0; 2]; 4]
             let sx: [f32; 4] = [0.0; 4]
             let sy: [f32; 4] = [0.0; 4]
-            let exact = true
+            let far: [f32; 4] = [0.0; 4]
             for i in 0..4u64 {
                 let p = seen_at(seen, ox + cx[i].to_f32(), oy + cy[i].to_f32(), w, h)
                 sx[i] = p.1
                 sy[i] = p.2
+                far[i] = p.0[3]
                 at[i] = l.texel(cx[i], cy[i], false)
-                if std.f32.abs(p.0[3] - 1.0) > 0.0001 || !whole(sx[i]) || !whole(sy[i]) || !whole(at[i][0]) || !whole(at[i][1]) { exact = false }
             }
-            // and one texel to a pixel, not turned
-            let wide = std.f32.abs(sx[1] - sx[0] - (at[1][0] - at[0][0])) < 0.01 && std.f32.abs(sy[1] - sy[0]) < 0.01
-            let tall = std.f32.abs(sy[3] - sy[0] - (at[3][1] - at[0][1])) < 0.01 && std.f32.abs(sx[3] - sx[0]) < 0.01
-            exact = exact && wide && tall
+            let lies = on_pixels(sx, sy, far, at, pl.slack())
+            let exact = lies.is_some()
             let how: [f32; 2] = [if exact { 1.0 } else { 0.0 }, z + desk.scene.TOP]
             let lit = reached(casts, z, [x0, y0, x1, y1], corner.0, corner.1)
             let xs: [i64; 4] = [x0, lit[0], lit[2], x1]
@@ -531,8 +539,10 @@ fn Plane.quads(pl: Plane, g: u64, m: [f32; 16], front: [f32; 16], w: f32, h: f32
                     let first = verts.len().to_u32()
                     for i in [0u64, 1, 2, 0, 2, 3] {
                         let p = seen_at(seen, ox + px[i].to_f32(), oy + py[i].to_f32(), w, h)
+                        let texel = l.texel(px[i], py[i], !exact)
                         // one mapping for all nine parts, so that they meet
-                        verts.push(desk.ffi.ShowVertex { clip: p.0, at: l.texel(px[i], py[i], !exact), how })
+                        let clip = if lies is .Some(lie) { at_pixel(p.0, lie, texel, w, h) } else { p.0 }
+                        verts.push(desk.ffi.ShowVertex { clip, at: texel, how })
                     }
                     shows.push(desk.ffi.Show { key: l.surface, first, over: l.popup, lit: col == 1 && row == 1, front: false, shown: 1.0 })
                 }

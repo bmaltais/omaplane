@@ -890,3 +890,28 @@ No longer checked anywhere but by use:
   console hidden under a floating window.
 - Clipboard: with the desktop, pictures and several types, the primary selection, clearing, a manager taking over,
   and programs without a window (`wl-clipboard`, `nvim`).
+
+## Apps drawn at the scale they are seen at (2026-12-28, `prototype/blood-sharp`, issue 55)
+
+README "Apps on slabs" and `../host/NOTES.md` "Scale" say the behaviour. What was chosen, and measured (RTX 3090,
+1920 x 1080 headless sway).
+
+- **Exact when flat, steps when not.** Flat, the app is asked the zoom itself (the camera rounds it to a 120th,
+  `geom.zoom_for`), and the picture is put on whole pixels at rest: a step would filter every glyph. Leaning no
+  picture lies on the pixels, so few steps, kept while between 1/1.05 and 1.35 times what is seen.
+- **Caps:** 4 (the camera's nearest); 4096 x 4096 a picture (64 MB a buffer, apps keep two to four); 8192 a side
+  (the host's buffer limit).
+- **From rest to sharp:** foot 160 ms, GTK 155 to 170, Chrome 180 to 230, mpv 205 to 225; 150 of it is the wait.
+  foot at rest then draws 0 frames.
+- **Card memory, MiB, zoom 1 / 2 / 3:** foot 640x432: desk 291 / 295 / 303. mpv 640x360 film: app 349 / 364 / 384.
+  Chrome 668x408: app 51 / 72 / 100. The desk's own use does not grow for a card picture.
+- **A film** is drawn larger by its player, to no gain where its source is small (+35 MiB at zoom 3). No protocol
+  tells the desk a source's size, so it is asked like any app.
+- **A terminal's grid** changes by a few columns or rows with the scale, at whole scales too (foot 80x24 at size 12:
+  84 columns at 2). Only the terminal could keep it.
+- **The desk's own lettering** is sharp at every zoom. The app icons on the bars are loaded at 32 px, so soft above
+  zoom 2; larger ones would need levels for zoom 1.
+- **For one true perspective** (`geom.lifted_matrix` gone): text no longer needs that matrix if the scale comes from
+  `seen_scale`, which reads whatever matrix draws the quad. But a 120th is up to width/240 px off, past the half
+  pixel `on_pixels` allows: a floating flat window must then also be drawn at its picture's own size, or float at
+  heights whose factor is a 120th.

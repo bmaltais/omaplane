@@ -1,0 +1,172 @@
+/// An app's text is sharp at any zoom: once the view has come to rest, each window is asked to draw as many pixels
+/// a unit as the screen shows of it (host/src/scale.blood), and its size in its own units stays. Where the view
+/// is straight down and not turned a picture can then lie texel for pixel, and is put on whole pixels.
+namespace desk.app
+
+/// How long what is to be asked has to stay the same before it is asked: longer than the gaps between the notches
+/// of a wheel, short against what an app takes to draw.
+const REST_NS: u64 = 150000000
+/// The scales asked for while the view leans or is turned and no picture lies pixel for pixel: few, so that small
+/// moves ask for nothing.
+const STEPS: [f32; 7] = [1.0, 1.25, 1.5, 2.0, 2.5, 3.0, 4.0]
+/// What a picture may be short of what is seen, and over it, before another is asked for.
+const SHORT: f32 = 1.05
+const OVER: f32 = 1.35
+/// The most an app is asked for: the closest the view zooms; a picture of 4096 x 4096 (64 MB a buffer, of which
+/// apps keep two to four: about what the whole desk takes of the card); and the side the host takes of a buffer.
+const MOST_SCALE: f32 = 4.0
+const MOST_PIXELS: f32 = 16777216.0
+const MOST_SIDE: f32 = 8192.0
+/// Points of a window, along each side, at which its size on the screen is looked at.
+const PROBES: u64 = 9
+
+/// What is to be asked of the windows, and since when.
+struct Sharp {
+    /// Window and scale in 120ths, to be asked at `due` (std.perf ns; 0: nothing).
+    want: Vec<(u32, u32)> = []
+    due: u64 = 0
+    /// For --times: windows asked and not yet seen drawn: window, its picture's width then, when the view rested.
+    asked: Vec<(u32, u32, u64)> = []
+}
+
+/// The most a window of this size in units is asked for, in 120ths; never under 1.
+fn most_scale(w: i64, h: i64) -> u32 {
+    let area = std.f32.max(w.to_f32() * h.to_f32(), 1.0)
+    let side = std.f32.max(std.num.max(w, h).to_f32(), 1.0)
+    let most = std.f32.min(std.f32.min(MOST_SCALE, std.f32.sqrt(MOST_PIXELS / area)), MOST_SIDE / side)
+    std.num.max(std.f32.floor(most * 120.0).to_u32(), host.core.SCALE_ONE)
+}
+
+/// The scale to ask of a window, in 120ths, that was asked for `had`: `seen` is the most screen pixels a unit of
+/// it covers (0: it is out of view), `flat` that it is seen straight and not turned, `most` what it may be asked.
+/// Flat, exactly what is seen, since a picture can then lie on the pixels; else a step, and `had` stays while it
+/// covers what is seen and not much more.
+fn scale_for(had: u32, seen: f32, flat: bool, most: u32) -> u32 {
+    let one = host.core.SCALE_ONE
+    if flat { return std.num.clamp(std.f32.round(seen * 120.0).to_u32(), one, most) }
+    let at = std.f32.min(seen, most.to_f32() / 120.0)
+    let has = had.to_f32() / 120.0
+    if had <= most && has >= at / SHORT && has <= at * OVER { return had }
+    for step in STEPS { if step >= at / SHORT { return std.num.min((step * 120.0).to_u32(), most) } }
+    most
+}
+
+/// The most screen pixels a unit of the rectangle `r` of the plane covers, in any direction, over the points of
+/// it that are on a screen of `w` by `h`, seen through `m`; 0 when none of them is.
+fn seen_scale(m: [f32; 16], r: desk.geom.Rect, w: f32, h: f32) -> f32 {
+    let most: f32 = 0.0
+    for i in 0..PROBES {
+        for j in 0..PROBES {
+            let x = r.x + r.w * i.to_f32() / (PROBES - 1).to_f32()
+            let y = r.y + r.h * j.to_f32() / (PROBES - 1).to_f32()
+            let p = seen_at(m, x, y, w, h)
+            let q = p.0[3]
+            if q <= 0.0 || p.1 < 0.0 || p.1 > w || p.2 < 0.0 || p.2 > h { continue }
+            // how far the screen point goes for a unit across and down the plane
+            let ax = w * 0.5 * (m[0] * q - p.0[0] * m[3]) / (q * q)
+            let ay = h * 0.5 * (m[1] * q - p.0[1] * m[3]) / (q * q)
+            let bx = w * 0.5 * (m[4] * q - p.0[0] * m[7]) / (q * q)
+            let by = h * 0.5 * (m[5] * q - p.0[1] * m[7]) / (q * q)
+            // the larger of the two stretches
+            let sum = ax * ax + ay * ay + bx * bx + by * by
+            let det = ax * by - ay * bx
+            let largest = std.f32.sqrt((sum + std.f32.sqrt(std.f32.max(sum * sum - 4.0 * det * det, 0.0))) * 0.5)
+            most = std.f32.max(most, largest)
+        }
+    }
+    most
+}
+
+/// Where a picture lies texel for pixel: the view shows it straight (`w` its corners' distances, left top, right
+/// top, right bottom, left bottom), a texel a pixel to within `slack` pixels over its whole size, the right way
+/// up or upside down. Then the screen position of its texel 0,0, on whole pixels, and which way its rows run.
+fn on_pixels(sx: [f32; 4], sy: [f32; 4], w: [f32; 4], at: [[f32; 2]; 4], slack: f32) -> Option<([f32; 2], f32)> {
+    for k in 0..4u64 { if std.f32.abs(w[k] - 1.0) > 0.0001 { return .None } }
+    if std.f32.abs(sy[1] - sy[0]) > 0.01 || std.f32.abs(sx[3] - sx[0]) > 0.01 { return .None }
+    let down: f32 = if at[3][1] < at[0][1] { -1.0 } else { 1.0 }
+    let wide = std.f32.abs(sx[1] - sx[0] - (at[1][0] - at[0][0]))
+    let tall = std.f32.abs(sy[3] - sy[0] - down * (at[3][1] - at[0][1]))
+    if wide > slack || tall > slack { return .None }
+    .Some(([std.f32.round(sx[0] - at[0][0]), std.f32.round(sy[0] - down * at[0][1])], down))
+}
+
+/// How near a texel a pixel a picture has to be shown to be put on the pixels: half a pixel when the view rests,
+/// and while it moves only as it falls there, so that it does not step against its slab.
+fn Plane.slack(pl: Plane) -> f32 { if pl.gliding { 0.01 } else { 0.5 } }
+
+/// What each window in view is to be asked for, where that is not what it was asked last.
+fn Page.scales(p: Page) -> Vec<(u32, u32)> {
+    if p.v.board { return [] }
+    let .Some(apps) = p.plane.apps else { return [] }
+    let w = p.v.w.to_f32()
+    let h = p.v.h.to_f32()
+    let v = p.v.camera.at
+    let m = desk.geom.view(w, h, v)
+    let in_sight = p.in_sight()
+    let lifted = p.plane.lifted()
+    let .Some(held) = apps.take() else { return [] }
+    let out: Vec<(u32, u32)> = []
+    for i in 0..p.plane.slabs.len() {
+        let slab = p.plane.slabs[i]
+        let off = lifted == .Some(i)
+        // one covered by the large window is paused as it is, and comes back without the view moving
+        if slab.win == 0 || (p.plane.covered() && !off) { continue }
+        let .Some(k) = held.window(slab.win) else { continue }
+        let had = held.windows[k].asked_scale
+        let o = p.plane.object(slab.id)
+        let at = p.plane.corner(slab.id)
+        let seen: f32 = 0.0
+        if off {
+            seen = seen_scale(p.flight_matrix(), desk.geom.rect(o.at[0], o.at[1], slab.w.to_f32(), slab.h.to_f32()), w, h)
+        } else {
+            let through = if o.z > 0.0 { desk.geom.lifted_matrix(m, o.z, w, h) } else { m }
+            seen = seen_scale(through, desk.geom.rect(at.0.to_f32() + o.off[0], at.1.to_f32() + o.off[1], slab.w.to_f32(), slab.h.to_f32()), w, h)
+        }
+        // a strip of it at the window's edge, between the points looked at: as it is
+        if seen == 0.0 && in_sight.contains(slab.win) { continue }
+        let want = scale_for(had, seen, off || (v.tilt == 0.0 && v.turn == 0.0), most_scale(slab.w, slab.h))
+        if want != had { out.push((slab.win, want)) }
+    }
+    apps.put(move held)
+    out
+}
+
+/// After a picture has gone to the screen: what is to be asked is noted, and asked once it has stayed the same
+/// for a moment. While something moves nothing is.
+fn Page.sharp_look(mut p: Page) {
+    let want: Vec<(u32, u32)> = if p.moving() { [] } else { p.scales() }
+    let same = want.len() == p.v.sharp.want.len()
+    if same { for i in 0..want.len() { if want[i].0 != p.v.sharp.want[i].0 || want[i].1 != p.v.sharp.want[i].1 { same = false } } }
+    if same { return }
+    p.v.sharp.due = if want.is_empty() { 0 } else { std.perf.now_ns() + REST_NS }
+    p.v.sharp.want = move want
+}
+
+/// Asks the windows, when it is time.
+fn Page.sharpen(mut p: Page, times: bool) needs { host.wire.Wire, host.wire.Server } {
+    if p.v.sharp.due == 0 || std.perf.now_ns() < p.v.sharp.due { return }
+    let rested = p.v.sharp.due - REST_NS
+    p.v.sharp.due = 0
+    for asked in std.mem.take(mut p.v.sharp.want) {
+        if times && p.plane.index_of_win(asked.0) is .Some(i) && !p.plane.slabs[i].layers.is_empty() {
+            p.v.sharp.asked.retain { a => a.0 != asked.0 }
+            p.v.sharp.asked.push((asked.0, p.plane.slabs[i].layers[0].pw, rested))
+        }
+        p.plane.command(.Scale { win: asked.0, scale: asked.1 })
+    }
+}
+
+/// For --times: says of each window asked whose new picture has come how long that was from the view's rest.
+fn Page.tell_sharp(mut p: Page) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    let still: Vec<(u32, u32, u64)> = []
+    for a in std.mem.take(mut p.v.sharp.asked) {
+        let .Some(i) = p.plane.index_of_win(a.0) else { continue }
+        if p.plane.slabs[i].layers.is_empty() || p.plane.slabs[i].layers[0].pw == a.1 {
+            still.push(a)
+            continue
+        }
+        let l = p.plane.slabs[i].layers[0]
+        std.sys.Stdio.write_out("sharp: slab.${p.plane.slabs[i].id} ${l.pw}x${l.ph} for ${l.w}x${l.h}, ${(std.perf.now_ns() - a.2) / 1000000} ms after rest\n")?
+    }
+    p.v.sharp.asked = move still
+}

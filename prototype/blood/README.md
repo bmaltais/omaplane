@@ -229,6 +229,15 @@ takes it: it returns to the view before the last jump (`app.go`, `view.home`) an
 what was done since; `Ctrl+Z` takes things back in order, and takes back a `Backspace` too. The wheel scrolls the app; `Ctrl` and the wheel, or `Ctrl` and a drag, move the view even over an app.
 `--times` prints what each app frame cost. Closing the window ends the apps.
 
+**Sharp at any zoom.** Once the view has rested for 0.15 s, each app in view is asked to draw as many pixels to a
+unit of its own as the screen shows of it, and keeps its size: by `wp_fractional_scale_v1` where the app speaks
+it, else by the whole scale above (`preferred_buffer_scale`, or the screen's scale). Seen straight and not turned
+that is exactly the zoom, and the picture lies texel for pixel; leaning or turned it is one of 1, 1.25, 1.5, 2,
+2.5, 3 and 4. Never under 1; at most 4, and 4096 x 4096 pixels a picture; out of view an app goes back to 1. Until
+the new picture comes the old one is stretched. From then on an app is held at its size, as after a resize, and
+does not resize itself. A terminal keeps its window but may gain or lose a few columns or rows, since its cells are
+whole pixels of the new size. A film is asked like any app.
+
 Some apps draw window controls of their own as well (none of this changes your settings): Chromium a close key at
 the end of its tab strip, until "Use system title bar and borders" is on; libadwaita apps their header bar, which is
 part of them. A plain GTK 3 or 4 window draws none, so the bar on its slab is the only one.
@@ -352,6 +361,7 @@ own parts, and the fading quad cut to the search's rectangle.
 | `src/plane.blood` | the apps and their slabs: places, pictures to the card, what the camera sees of them |
 | `src/hands.blood` | this view's pointer and keys on the apps: focus, clicks, move, resize |
 | `src/sight.blood` | which apps the camera can see, and so which are asked to draw |
+| `src/sharp.blood` | the scale each app is asked to draw at, and when; where a picture lies texel for pixel |
 | `src/gpu_dmabuf.blood` | apps' pictures straight from the graphics card: import and drop |
 | `tools/card.sh`, `apps.sh` | card pictures against test clients and a full card; real programs: a player, its pictures out of view |
 | `src/things.blood`, `things_hands.blood` | solid things on the plane and their actions; the pointer on them |
