@@ -45,7 +45,8 @@ is_as() { # what, place, view
 
 part_drag() {
   local x y sx sy gx gy before looked neighbour
-  run --do 'app.start test-term' --do 'app.start test-term' --do 'app.go slab.1'
+  # the neighbour near enough to be covered by the large one
+  run --do 'app.start test-term' --do 'app.start test-term' --do 'app.move slab.2 1324 790' --do 'app.go slab.1'
   until_ "two terminals" "slab.2 running"
   settle
   grim "$dir/straight.png"
