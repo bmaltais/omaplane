@@ -1429,3 +1429,14 @@ Not built here; surroundings, haze, water and the rest followed (below).
 
 Not built: a setting for how much detail is drawn (the shader has the plain path, `rich.sky.w`, nothing sets it),
 a comparison with Cycles, a check of shimmer on a turning land.
+
+## Delete asks before closing (2026-12-29, prototype/blood-delete)
+
+- **Who gets `Delete`** is the record `Ctrl+Z` already kept, widened from "typed into an app last" to what was
+  last: the plane, an app, or a press on one window's bar or rim (`Last`, undo.blood). So a bar press now also
+  makes `Ctrl+Z` over bare ground the plane's.
+- **The dialog is a third page of the front layer**, after the search and the menu, not a dialog framework. It takes
+  no keys from the app, so `Keep` leaves all as it was; `Close` gives the desk the keys, then calls `app.close`.
+- **In the menu** `Ctrl+W` still closes at once and `Delete` asks; the row shows "Del / Ctrl+W".
+
+Not built: dimming or marking what is asked about; the dialog stays where it opened when the view moves.

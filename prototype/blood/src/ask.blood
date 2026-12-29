@@ -1,0 +1,234 @@
+/// The question before an object is closed: a small dialog on the front layer, at the object, level and sharp
+/// however the desk leans. Delete asks it, as `app.ask_close` does; only Close closes, by `app.close`, one way
+/// for every object. Its parts are front_parts.blood's.
+namespace desk.app
+
+/// The question asked, on the front layer as a menu is.
+struct Closing {
+    /// The object asked about (0: none); it stays while the page fades.
+    of: u32 = 0
+    /// The object's box on the window when it was asked.
+    near: desk.geom.Rect = desk.geom.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }
+    question: str = ""
+    means: str = ""
+    /// Keep is the chosen key; Close is at first.
+    keep: bool = false
+    /// The key the left button went down on (its part, 0: none).
+    held: u32 = 0
+}
+
+/// What the person said to it.
+@derive(Copy, std.Eq)
+enum Said { Nothing, Keep, Close }
+
+/// Where Delete goes: to the window one types in, to the desk's text field, to nothing, or to the question
+/// about an object.
+@derive(Copy, std.Eq)
+enum DeleteTo { App, Field, Nothing, Ask(u32) }
+
+/// What says where Delete goes.
+@derive(Copy)
+struct Hand {
+    /// The window that has the keys (0: none), and whether there is one to type into.
+    keys: u32 = 0
+    typable: bool = true
+    /// What was done last (undo.blood).
+    last: Last = .Plane
+    /// A text field of the desk has the focus.
+    field: bool = false
+    /// The object in hand (0: none).
+    selected: u32 = 0
+}
+
+fn Hand.delete_goes(h: Hand) -> DeleteTo {
+    // a window one types in keeps its Delete; the desk has it after a press on that window's bar or rim
+    if h.keys != 0 && h.typable && h.last != .Bar(h.keys) { return .App }
+    if h.keys == 0 && h.field { return .Field }
+    if h.selected == 0 { .Nothing } else { .Ask(h.selected) }
+}
+
+/// The name the question calls an object by: the app's on a window, else the object's own.
+fn Plane.known_as(pl: Plane, id: u32) -> str {
+    if pl.slab_index(id) is .Some(i) { return pl.slabs[i].name.clone() }
+    let c = pl.card(id)
+    if c.title.is_empty() { c.name.clone() } else { c.title.clone() }
+}
+
+/// What closing `id` does that the question does not say by itself ("": nothing).
+fn Plane.closing_means(pl: Plane, id: u32) -> str {
+    let o = pl.object(id)
+    if o.mat { return "The tray goes; its apps stay." }
+    if pl.slab_index(id) is .Some(i) { return if pl.slabs[i].win == 0 { "" } else { "It is asked to close, and may ask to save." } }
+    if o.hides { "The search or the dock brings it back." } else { "" }
+}
+
+/// A key while the question is up. A held one says nothing.
+fn Closing.key(mut c: Closing, key: u32, mods: u32) -> Said {
+    if mods & desk.ffi.REPEAT != 0 { return .Nothing }
+    if key == desk.ffi.XK_ESCAPE { return .Keep }
+    if key == desk.ffi.XK_ENTER || key == desk.ffi.XK_KEYPAD_ENTER { return if c.keep { .Keep } else { .Close } }
+    if key == desk.ffi.XK_LEFT {
+        c.keep = true
+    } else if key == desk.ffi.XK_RIGHT {
+        c.keep = false
+    } else if key == desk.ffi.XK_TAB || key == desk.ffi.XK_LEFT_TAB || key == desk.ffi.XK_UP || key == desk.ffi.XK_DOWN {
+        c.keep = !c.keep
+    }
+    .Nothing
+}
+
+fn Page.closing_up(p: Page) -> bool { p.v.front.shown && p.v.front.closing.of != 0 }
+
+fn Page.delete_goes(p: Page) -> DeleteTo {
+    let keys = p.keys_app()
+    // a window on its way is typed into as one that is there; one that shows none is not
+    let typable = !(p.plane.slab_index(keys) is .Some(i) && p.plane.slabs[i].win == 0)
+    let selected: u32 = 0
+    if !p.v.board && p.meant(desk.act.call("app.ask_close")) is .Ok(id) { selected = id }
+    let field = p.does(p.v.seat.focus) == desk.scene.TYPE
+    Hand { keys, typable, last: p.past.last, field, selected }.delete_goes()
+}
+
+/// Delete while the desk has it: asks about the object in hand, if there is one.
+fn Page.delete_key(mut p: Page) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    if p.delete_goes() is .Ask(id) { p.do_(desk.act.call("app.ask_close").word("app", p.plane.card(id).name)) }
+}
+
+/// Delete in an open menu: the object of the row that shows the key is asked about.
+fn Page.menu_delete(mut p: Page) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    for i in 0..p.v.front.menu.rows.len() {
+        if !p.v.front.menu.rows[i].cap.starts_with("Del") { continue }
+        let row = p.v.front.menu.rows[i].clone()
+        let name: str = row.call.text("app") ?? (row.call.text("group") ?? "")
+        p.menu_finish(row.name, desk.act.call("app.ask_close").word("app", name))
+        return
+    }
+}
+
+/// The box on the window round object `id`, as it is seen now.
+fn Page.seen_box(p: Page, id: u32) -> desk.geom.Rect {
+    let w = p.v.w.to_f32()
+    let h = p.v.h.to_f32()
+    if p.plane.is_large(id) { return desk.geom.rect(0.0, 0.0, w, h) }
+    let o = p.plane.object(id)
+    let pose = o.pose(p.plane.floor)
+    let r = o.drawn()
+    // a stander rises from what it is on; the rest is its face
+    let heights: [f32; 2] = if o.stands { [0.0, o.hover + 2.0 * o.half] } else { [desk.scene.TOP, desk.scene.TOP] }
+    let lo: [f32; 2] = [100000.0, 100000.0]
+    let hi: [f32; 2] = [-100000.0, -100000.0]
+    for x in [r.x, r.x + r.w] {
+        for y in [r.y, r.y + r.h] {
+            for z in heights {
+                let at = desk.geom.project(pose.world([x, y, z]), w, h, p.v.camera.at)
+                lo = [std.f32.min(lo[0], at.0), std.f32.min(lo[1], at.1)]
+                hi = [std.f32.max(hi[0], at.0), std.f32.max(hi[1], at.1)]
+            }
+        }
+    }
+    desk.geom.rect(lo[0], lo[1], hi[0] - lo[0], hi[1] - lo[1])
+}
+
+/// Asks before `id` is closed (`app.ask_close`). The keys stay where they are: Keep leaves all as it was.
+fn Page.ask_close(mut p: Page, id: u32) -> desk.act.Answer needs { host.wire.Wire, host.wire.Server } {
+    if p.v.board { return desk.act.no("the board is shown: apps are on the desk's page") }
+    // the release of what is held would be the question's and not its own
+    if p.plane_holds() { return desk.act.no("a button is held: let go of it first") }
+    if p.v.front.shown && !p.v.front.menu.up && p.v.front.closing.of == 0 { p.search_hide() }
+    p.leave()
+    p.point_nowhere()
+    p.v.seat.hover = 0
+    p.v.front.menu = Menu {}
+    p.v.front.closing = Closing { of: id, near: p.seen_box(id), question: "Close ${p.plane.known_as(id)}?", means: p.plane.closing_means(id) }
+    p.v.front.shown = true
+    p.v.front.used = true
+    p.v.front.keys = false
+    p.v.front.old = true
+    p.v.front.hover = 0
+    p.v.front.pressed = 0
+    p.answer(id)
+}
+
+/// The question goes; the page that fades is the one already built.
+fn Page.closing_close(mut p: Page) {
+    p.v.front.shown = false
+    p.v.front.old = false
+    p.v.front.moved = true
+    p.v.front.hover = 0
+    p.v.front.pressed = 0
+    p.v.front.closing.held = 0
+}
+
+/// Whether what was asked about is gone meanwhile: then there is nothing to ask.
+fn Page.closing_mind(mut p: Page) {
+    if !p.closing_up() { return }
+    let id = p.v.front.closing.of
+    if object_index(p.plane.objects, id).is_none() || p.plane.object(id).gone { p.closing_close() }
+}
+
+fn Page.closing_answer(mut p: Page, said: Said) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    if said == .Nothing { return }
+    let id = p.v.front.closing.of
+    p.closing_close()
+    if said != .Close || object_index(p.plane.objects, id).is_none() { return }
+    // the desk has the keys after it
+    p.take_keys()
+    p.do_(desk.act.call("app.close").word("app", p.plane.card(id).name))
+}
+
+/// What the question's page has under the pointer for the eye: the key pointed at, and held down while on it.
+fn Page.closing_point(mut p: Page, x: f32, y: f32) {
+    let on = p.front_pointed(x, y)
+    let held = p.v.front.closing.held
+    let pressed: u32 = if held != 0 && on == held { held } else { 0 }
+    if on != p.v.front.hover || pressed != p.v.front.pressed {
+        p.v.front.hover = on
+        p.v.front.pressed = pressed
+        p.v.front.old = true
+    }
+}
+
+/// What the question does with an event; true: nothing else is to see it.
+fn Page.closing_event(mut p: Page, ev: desk.ffi.Event) -> bool needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    if !p.closing_up() { return false }
+    let kind = ev.kind
+    if kind == desk.ffi.KEY {
+        // a modifier alone is neither here nor there (Shift_L to Hyper_R, ISO_Level3_Shift, Num_Lock)
+        if (ev.key >= 65505 && ev.key <= 65518) || ev.key == 65027 || ev.key == 65407 { return true }
+        // the logo key's combinations go where they would have gone
+        if ev.mods & desk.ffi.SUPER != 0 {
+            p.closing_close()
+            return false
+        }
+        let said = p.v.front.closing.key(ev.key, ev.mods)
+        p.v.front.old = true
+        p.closing_answer(said)
+    } else if kind == desk.ffi.MOTION {
+        p.v.front.at = [ev.x, ev.y]
+        p.closing_point(ev.x, ev.y)
+    } else if kind == desk.ffi.DOWN || kind == desk.ffi.RIGHT_DOWN || kind == desk.ffi.BUTTON_DOWN {
+        if !p.front_covers(ev.x, ev.y) {
+            // a press beside it keeps, and does nothing else
+            p.closing_close()
+            if kind == desk.ffi.DOWN { p.v.front.eats_up = true }
+            if kind == desk.ffi.RIGHT_DOWN { p.v.front.eats_right_up = true }
+        } else if kind == desk.ffi.DOWN {
+            p.v.front.closing.held = p.front_pointed(ev.x, ev.y)
+            p.closing_point(ev.x, ev.y)
+        }
+    } else if kind == desk.ffi.UP {
+        let held = p.v.front.closing.held
+        p.v.front.closing.held = 0
+        p.closing_point(ev.x, ev.y)
+        if held != 0 && p.front_pointed(ev.x, ev.y) == held {
+            let keep = p.v.front.parts[held.to_u64() - 1].name == "ask.keep"
+            p.closing_answer(if keep { .Keep } else { .Close })
+        }
+    } else if kind == desk.ffi.LEAVE {
+        p.front_hover(0)
+        return false
+    } else if kind != desk.ffi.RIGHT_UP && kind != desk.ffi.BUTTON_UP && kind != desk.ffi.WHEEL && kind != desk.ffi.HWHEEL {
+        return false
+    }
+    true
+}
