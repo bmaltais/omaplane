@@ -11,6 +11,7 @@ const GLYPHS_AT: u64 = 768
 const HEIGHTS_AT: u64 = 13056
 const RICH_AT: u64 = 49920
 const AROUND_AT: u64 = 49984
+const SWING_AT: u64 = 99136
 /// The room the card has for the triangles of all models together, and of the fittings of each thing after them
 /// (gpu_models.blood).
 const CARD_VERTICES: u64 = 336000
@@ -90,7 +91,7 @@ fn glyph_words(mut ty: desk.text.Type, words: [thing.kind.Word]) -> Vec<f32> nee
             let up: [f32; 3] = [w.up[0] * w.size, w.up[1] * w.size, w.up[2] * w.size]
             for k in 0..3u64 { out.push(w.at[k] + right[k] * x + up[k] * y) }
             out.push(c.bands.to_f32())
-            for v in [right[0], right[1], right[2], c.start.to_f32(), up[0], up[1], up[2], 0.0] { out.push(v) }
+            for v in [right[0], right[1], right[2], c.start.to_f32(), up[0], up[1], up[2], if w.fitted { 1.0 } else { 0.0 }] { out.push(v) }
             for v in c.bbox { out.push(v) }
             for v in c.band { out.push(v) }
             for v in [w.colour[0], w.colour[1], w.colour[2], if w.ink { 1.0 } else { 0.0 }] { out.push(v) }
@@ -212,6 +213,13 @@ fn stacked(pictures: [thing.kind.Picture]) -> Stack {
 fn coat_words(c: thing.kind.Coat) -> [f32; 16] {
     let s = c.shares
     [0.0, s[1], s[2], s[3], s[4], s[5], s[6], s[7], c.colour[0], c.colour[1], c.colour[2], c.amount, c.line, c.heaped, c.wet, 0.0]
+}
+
+/// model.wgsl's words of how the fittings are turned: the turn and what it is about.
+fn swing_words(swing: Option<thing.kind.Swing>) -> [f32; 8] {
+    let .Some(s) = swing else { return [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0] }
+    let q = thing.kind.turn(thing.kind.unit3(s.axis), s.angle)
+    [q[0], q[1], q[2], q[3], s.about[0], s.about[1], s.about[2], 0.0]
 }
 
 /// What rich.wgsl is told of thing `k` beside its head (`Rich`).
@@ -396,7 +404,11 @@ fn Page.mesh_send(mut p: Page, g: u64) -> bool needs { desk.ffi.Things } {
 fn Page.own_send(mut p: Page, g: u64) -> bool needs { desk.ffi.Things, desk.ffi.Gpu, desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, std.Unsafe } {
     for i in 0..p.plane.things.len() {
         let t = p.plane.things[i]
-        if p.plane.own_of(t.id) is .Some(k) { p.plane.own[k].surroundings = p.look_of(t).surroundings }
+        if p.plane.own_of(t.id) is .Some(k) {
+            let look = p.look_of(t)
+            p.plane.own[k].surroundings = look.surroundings
+            p.plane.own[k].take_swing(look.swing)
+        }
     }
     let changed = p.mesh_send(g)
     let lettered = false
@@ -416,7 +428,6 @@ fn Page.own_send(mut p: Page, g: u64) -> bool needs { desk.ffi.Things, desk.ffi.
         let sent = p.plane.own[k].sent
         if have != sent {
             let ok = true
-            if have.model != sent.model && !p.plane.own[k].heights.is_empty() { ok = desk.ffi.Things.block(g, slot, HEIGHTS_AT, p.plane.own[k].heights) && ok }
             if have.copies != sent.copies { ok = desk.ffi.Things.places(g, slot, place_words(p.plane.own[k])) && ok }
             if have.fittings != sent.fittings { ok = desk.ffi.Things.fittings(g, slot, p.plane.own[k].fittings.vertices, p.plane.own[k].fittings.indices) && ok }
             if have.soft != sent.soft { ok = desk.ffi.Things.block(g, slot, SOFT_AT, soft_words(p.plane.own[k].soft)) && ok }
@@ -452,6 +463,18 @@ fn Page.own_send(mut p: Page, g: u64) -> bool needs { desk.ffi.Things, desk.ffi.
                 p.plane.own[k].sent.pictures = worn
             }
             if have.model != sent.model || have.fittings != sent.fittings || have.copies != sent.copies || have.soft != sent.soft || have.drops != sent.drops || have.lamps != sent.lamps || have.spots != sent.spots || have.words != sent.words { changed = true }
+        }
+        // the ground's picture goes by the model, and by fittings that reach past its sides
+        let mark = p.plane.own[k].ground_mark
+        if mark != p.plane.own[k].grounded && desk.ffi.Things.block(g, slot, HEIGHTS_AT, p.plane.own[k].heights) {
+            p.plane.own[k].grounded = mark
+            changed = true
+        }
+        // a turn of the fittings is these few words alone
+        let swung = swing_words(p.plane.own[k].swing).to_vec()
+        if swung != p.plane.own[k].swung && desk.ffi.Things.block(g, slot, SWING_AT, swung.view_of()) {
+            p.plane.own[k].swung = swung
+            changed = true
         }
         // made only for a model that is lit so, and once for its shape and what stands on it
         let made = (p.plane.own[k].ground_mark, p.plane.own[k].have.copies)

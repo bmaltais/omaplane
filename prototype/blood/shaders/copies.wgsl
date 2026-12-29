@@ -29,8 +29,10 @@ fn to_sun(s: u32, p: vec3f) -> vec3f {
     let r = slots[s].rich;
     return vec3f(dot(r.cast_x.xyz, p) + r.cast_x.w, dot(r.cast_y.xyz, p) + r.cast_y.w, dot(r.cast_z.xyz, p) + r.cast_z.w);
 }
-@vertex fn vs_shade(@location(0) pos: vec3f, @builtin(vertex_index) v: u32) -> @builtin(position) vec4f {
+@vertex fn vs_shade(@location(0) at: vec3f, @builtin(vertex_index) v: u32, @builtin(instance_index) id: u32) -> @builtin(position) vec4f {
     let s = slot_of(whose);
+    var pos = at;
+    if (id & FITTED) != 0u { pos = swung(s, at); }
     return vec4f(to_sun(s, moved(s, coats[v], pos)), 1.0);
 }
 // the sun sees no colour: the place and the turn are all it is given

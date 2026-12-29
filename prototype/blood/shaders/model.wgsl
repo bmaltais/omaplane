@@ -34,15 +34,26 @@ struct Slot {
     rich: Rich,
     // what hides the sky from the model (brought.blood: `sky_picture`)
     around: array<f32, 49152>,
+    // how the fittings are turned (a quaternion) and what about (thing.kind.Swing)
+    swing: vec4f,
+    about: vec4f,
 }
 // never loaded as a whole: a block is 400 kB
 @group(1) @binding(0) var<storage, read> slots: array<Slot, 8>;
 
-// an instance number: which body, the block it reads, and which of its letters, balls or drops
+// an instance number: which body, whether it is its fittings that are drawn, the block it reads, and which of its
+// letters, balls or drops
+const FITTED = 0x800000u;
 fn body_of(id: u32) -> u32 { return id >> 24u; }
-fn slot_of(id: u32) -> u32 { return (id >> 16u) & 255u; }
+fn slot_of(id: u32) -> u32 { return (id >> 16u) & 7u; }
 fn part_of(id: u32) -> u32 { return id & 65535u; }
 
+// a way, and a place, of the fittings as they are turned
+fn swung_way(s: u32, v: vec3f) -> vec3f {
+    let q = slots[s].swing;
+    return v + 2.0 * cross(q.xyz, cross(q.xyz, v) + q.w * v);
+}
+fn swung(s: u32, p: vec3f) -> vec3f { return slots[s].about.xyz + swung_way(s, p - slots[s].about.xyz); }
 fn turned_out(s: u32, v: vec3f) -> vec3f { return slots[s].r0.xyz * v.x + slots[s].r1.xyz * v.y + slots[s].r2.xyz * v.z; }
 fn turned_in(s: u32, v: vec3f) -> vec3f { return vec3f(dot(slots[s].r0.xyz, v), dot(slots[s].r1.xyz, v), dot(slots[s].r2.xyz, v)); }
 fn to_world(s: u32, p: vec3f) -> vec3f { return slots[s].mid.xyz + turned_out(s, (p - vec3f(0.0, 0.0, 1.0)) * slots[s].mid.w); }
@@ -155,8 +166,11 @@ fn stuff_of(material: f32) -> vec3f {
     let thin = floor(eighths / 64.0);
     return vec3f(material - 2.0 * eighths, (eighths - 64.0 * thin) * 0.125, thin * 0.125);
 }
-@vertex fn vs_model(@location(0) pos: vec3f, @location(1) normal: vec3f, @location(2) colour: vec3f, @location(3) material: f32, @builtin(instance_index) id: u32) -> Mv {
+@vertex fn vs_model(@location(0) at: vec3f, @location(1) face: vec3f, @location(2) colour: vec3f, @location(3) material: f32, @builtin(instance_index) id: u32) -> Mv {
     let s = slot_of(id);
+    var pos = at;
+    var normal = face;
+    if (id & FITTED) != 0u { pos = swung(s, at); normal = swung_way(s, face); }
     let world = to_world(s, pos);
     // what the soft bodies leave of the daylight and of the key light: smooth enough to be asked at the corners
     var shade = vec2f(1.0);
@@ -272,7 +286,10 @@ fn desk_lit(p: Point) -> vec3f {
 struct Cm { @builtin(position) clip: vec4f, @location(0) h: f32 }
 @vertex fn vs_cast_model(@location(0) pos: vec3f, @builtin(instance_index) id: u32) -> Cm {
     let c = sun.casts[part_of(id)];
-    let w = to_world(slot_of(id), pos);
+    let s = slot_of(id);
+    var own = pos;
+    if (id & FITTED) != 0u { own = swung(s, pos); }
+    let w = to_world(s, own);
     let t = c.tile.xy + (in_sun_plane(w) - c.at.xy) / c.at.z;
     return Cm(vec4f(t / sun.size.xy * 2.0 - 1.0, 0.0, 1.0), w.z - sun.head.y);
 }
@@ -332,7 +349,10 @@ struct W { @builtin(position) clip: vec4f, @location(0) em: vec2f, @location(1) 
     let k = slots[s].glyphs[part_of(id)];
     // room for the edge's half pixel
     let em = mix(k.box.xy - 0.08, k.box.zw + 0.08, corner_of(v));
-    let at = to_world(s, k.at.xyz + k.right.xyz * em.x + k.up.xyz * em.y);
+    var own = k.at.xyz + k.right.xyz * em.x + k.up.xyz * em.y;
+    // up.w: the word is of the fittings
+    if k.up.w > 0.5 { own = swung(s, own); }
+    let at = to_world(s, own);
     // a hair towards the viewer, so that words lying on the ground are on it and not in it
     let eye = to_world(s, slots[s].eye.xyz);
     let world = at + normalize(eye - at) * 0.012 * slots[s].mid.w;
