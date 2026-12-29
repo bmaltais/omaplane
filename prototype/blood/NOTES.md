@@ -1569,3 +1569,27 @@ anything for it.
 - **Playing** (RTX 3090, 1920x1080, two runs side by side): card 1.7 ms a frame at the median (flat-turns, p99 3.9)
   and 1.0 ms (flat-winter, p99 4.4); processor 0.4 ms median, p99 under 2 ms, single frames up to 10 ms.
 - Not done: the ground is still painted on the desk's loop (about 250 ms once a land); no frost at the water's edge.
+
+## Seen from low (2026-12-29, `prototype/blood-low`, issue 85)
+
+- **The view has a height** (`geom.View.high`): the point at the window's middle is that far over the plane. About a
+  point on the plane alone, a view from nearly level cannot frame what stands up: at 85° the ray through the middle
+  drops 9 px in 100, so it would have to hit the ground farther behind a model than the eye is in front of it. On the
+  desk `high` is 0 (`Camera.go` sets it), so nothing there changed.
+- **Framing moves the camera in its own picture** (`View.moved`): across by the pan, down by pan and height. The
+  model's distance from the eye stays, and the rounds converge at every lean (by the pan alone 12 rounds reached
+  two thirds of the way at 85°).
+- **Limits:** the desk 50° (`geom.LEAN_MOST`), inside `thing.kind.Closeup.most` (85, never over 88), towards the
+  near side still 50: from there a low view shows the thing upside down.
+- **The sky is a value** (`Closeup.sky`, the model's height units): framed as a dome half as wide as the model.
+  Not the clouds and the sun where they are, or the view would breathe as they move.
+- **The weather asks 68°:** clouds and sun stand over the hills, the land still reads as a land and the front hour
+  can still be read. At 85° the hours on top of the ring are edge on.
+- **Backdrop** (`G.backdrop`, `surface.wgsl`): far from the thing the canvas fades to the theme's canvas colour,
+  which is also the clear colour, so there is no horizon and no canvas edge, whatever the material or the shadows
+  do there. The fade ends before the far end of the depth range.
+- **Rays** that meet no ground (the sky) come from `geom.ray`, so the sun is dragged up there; a pointer that lies
+  on the ground stands upright past 50°.
+- **The rim from low** (`weather.app.on_rim`): a ray to a block's top or face meets the ring's own level well
+  inside it, on the land, so a block was not met from 68°. It is now met on the first level from the tallest
+  block's down, on the half towards the viewer; dragged from low it goes by how far the pointer goes aside.

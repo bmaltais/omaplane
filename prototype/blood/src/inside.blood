@@ -5,6 +5,8 @@ namespace desk.app
 
 /// The nearest a thing is seen from inside: nearer than the desk's own zoom goes, so that a small one fills too.
 const CLOSEST: f32 = 8.0
+/// No app's lean goes past this: the viewer stays over the ground.
+const LOWEST: f32 = 88.0
 /// Between the HUD and the thing, px.
 const ROOM: f32 = 8.0
 
@@ -143,7 +145,7 @@ fn Page.come_from(mut p: Page, view: desk.geom.View) {
 
 /// The camera to `to`, which may be nearer than the desk's own zoom goes.
 fn Page.inside_go(mut p: Page, to: desk.geom.View, seconds: f32) {
-    let held = desk.geom.View { tilt: std.f32.clamp(to.tilt, -50.0, 50.0), zoom: std.f32.clamp(to.zoom, 0.25, CLOSEST), ..to }
+    let held = desk.geom.View { zoom: std.f32.clamp(to.zoom, 0.25, CLOSEST), ..to }
     p.v.camera.head(held, if p.anim.reduced { 0.0 } else { seconds })
     p.view_old = true
 }
@@ -231,6 +233,28 @@ fn Page.pane_told(mut p: Page, pane: u64, value: f32, held: bool) needs { host.w
     p.panes_take()
 }
 
+/// `tilt` within what the view may be leaned: the desk's limit, or inside a thing (`id`) what its app gives, on
+/// towards the viewer's side only: from below the near edge the thing would hang upside down.
+fn Page.leaned(p: Page, id: u32, tilt: f32) -> f32 {
+    let most = if p.plane.thing_index(id) is .Some(i) {
+        std.f32.min(p.plane.kinds[p.plane.things[i].kind].about.inside.most, LOWEST)
+    } else {
+        desk.geom.LEAN_MOST
+    }
+    std.f32.clamp(tilt, -std.f32.min(most, desk.geom.LEAN_MOST), most)
+}
+
+/// Where the ground ends in a backdrop (surface.wgsl), inside a thing: round its place, from and to how far off.
+/// Zeros outside. Far enough to leave its shadow, and before the ground gets too far to be drawn (`geom.view`).
+fn Page.backdrop(p: Page) -> [f32; 4] {
+    let .Some(i) = p.plane.thing_index(p.inside_id()) else { return [0.0, 0.0, 0.0, 0.0] }
+    let t = p.plane.things[i]
+    let o = p.plane.object(t.id)
+    let reach = o.half * p.plane.kinds[t.kind].about.reach
+    let to = std.f32.min(4.0 * reach, 1350.0 / std.f32.max(p.v.camera.at.zoom, 0.25))
+    [o.at[0], o.at[1], std.f32.min(1.4 * reach, 0.5 * to), to]
+}
+
 /// The room the HUD leaves the thing: from under what is at the top to over what is at the bottom.
 fn Page.free_room(p: Page) -> (f32, f32) {
     let h = p.v.h.to_f32()
@@ -248,7 +272,9 @@ fn Page.free_room(p: Page) -> (f32, f32) {
     (top, std.f32.max(bottom, top + 100.0))
 }
 
-/// Points round what there is of thing `id`, in the world: its model's cylinder, else a ball of its reach.
+/// Points round what there is of thing `id`, in the world: its model's cylinder, else a ball of its reach; and
+/// its app's sky (`Closeup.sky`) as a dome half as wide, whatever is up there just now, so that the view does not
+/// breathe.
 fn Page.round(p: Page, id: u32) -> Vec<[f32; 3]> {
     let .Some(i) = p.plane.thing_index(id) else { return [] }
     let t = p.plane.things[i]
@@ -262,10 +288,14 @@ fn Page.round(p: Page, id: u32) -> Vec<[f32; 3]> {
         low = mid + (p.plane.own[k].lo[2] - 1.0) * o.half
         high = mid + (p.plane.own[k].hi[2] - 1.0) * o.half
     }
+    let sky = p.plane.kinds[t.kind].about.inside.sky
+    let top = mid + (sky - 1.0) * o.half
     let out: Vec<[f32; 3]> = []
     for k in 0..16u64 {
         let a = k.to_f32() * std.f32.TAU / 16.0
-        for z in [low, high] { out.push([o.at[0] + radius * std.f32.cos(a), o.at[1] + radius * std.f32.sin(a), z]) }
+        let across = [radius * std.f32.cos(a), radius * std.f32.sin(a)]
+        for z in [low, high] { out.push([o.at[0] + across[0], o.at[1] + across[1], z]) }
+        if sky > 0.0 { out.push([o.at[0] + 0.5 * across[0], o.at[1] + 0.5 * across[1], top]) }
     }
     out
 }
@@ -278,7 +308,7 @@ fn Page.stage(p: Page, id: u32, tilt: f32, turn: f32, zoom: Option<f32>) -> desk
     let points = p.round(id)
     let fill: f32 = if p.plane.thing_index(id) is .Some(i) { p.plane.kinds[p.plane.things[i].kind].about.inside.fill } else { 0.8 }
     let (top, bottom) = p.free_room()
-    framed(points, w, h, desk.geom.View { tilt: std.f32.clamp(tilt, -50.0, 50.0), turn, zoom: zoom ?? 1.0, ..home(false) }, fill, top, bottom, zoom is .None)
+    framed(points, w, h, desk.geom.View { tilt: p.leaned(id, tilt), turn, zoom: zoom ?? 1.0, ..home(false) }, fill, top, bottom, zoom is .None)
 }
 
 /// The view like `of` whose window has `points` in the middle of `top` to `bottom`; `sized`: zoomed too, so that
@@ -286,11 +316,11 @@ fn Page.stage(p: Page, id: u32, tilt: f32, turn: f32, zoom: Option<f32>) -> desk
 fn framed(points: [[f32; 3]], w: f32, h: f32, of: desk.geom.View, fill: f32, top: f32, bottom: f32, sized: bool) -> desk.geom.View {
     let v = of
     if points.is_empty() { return v }
-    let mid: [f32; 2] = [0.0, 0.0]
+    let mid: [f32; 3] = [0.0, 0.0, 0.0]
     for q in points {
-        mid[0] += q[0] / points.len().to_f32()
-        mid[1] += q[1] / points.len().to_f32()
+        for i in 0..3u64 { mid[i] += q[i] / points.len().to_f32() }
     }
+    v.high = std.f32.max(mid[2], 0.0)
     v.pan_x = mid[0] - std.f32.floor(w * 0.5)
     v.pan_y = mid[1] - std.f32.floor(h * 0.5)
     // each round puts it nearer: the perspective is not straight
@@ -310,9 +340,7 @@ fn framed(points: [[f32; 3]], w: f32, h: f32, of: desk.geom.View, fill: f32, top
             let by = std.f32.min(fill * (bottom - top) / std.f32.max(down - up, 1.0), fill * w / std.f32.max(right - left, 1.0))
             v.zoom = std.f32.clamp(v.zoom * std.f32.clamp(by, 0.5, 2.0), 0.25, CLOSEST)
         }
-        let by = desk.geom.into_plane(v, [(left + right - w) * 0.5, (up + down - top - bottom) * 0.5, 0.0])
-        v.pan_x += by[0] / v.zoom
-        v.pan_y += by[1] / v.zoom
+        v = v.moved((left + right - w) * 0.5, (up + down - top - bottom) * 0.5)
     }
     v
 }
