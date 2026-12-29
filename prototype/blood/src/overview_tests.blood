@@ -1,0 +1,199 @@
+namespace desk.overview
+
+const W: f32 = 1920.0
+const H: f32 = 1080.0
+
+fn box(x: f32, y: f32, w: f32, h: f32) -> desk.geom.Rect { desk.geom.rect(x, y, w, h) }
+
+fn inside(r: desk.geom.Rect, w: f32, h: f32) -> bool { r.x >= 0.0 && r.y >= 0.0 && r.x + r.w <= w && r.y + r.h <= h }
+
+test "whatever is on the plane is in the view that draws back for it, and never nearer than a unit a pixel" {
+    verify.property(seed: 3, trials: 400) { mut t =>
+        let w = 640.0 + t.pick(3200).to_f32()
+        let h = 480.0 + t.pick(1700).to_f32()
+        let all: Vec<(desk.geom.Rect, f32)> = []
+        for _ in 0..(1 + t.pick(16)) {
+            // now and then one far astray
+            let far: f32 = if t.pick(6) == 0 { 40000.0 } else { 0.0 }
+            let x = t.pick(6000).to_f32() - 3000.0 + far
+            let y = t.pick(4000).to_f32() - 2000.0 - far
+            all.push((box(x, y, 80.0 + t.pick(1600).to_f32(), 80.0 + t.pick(1200).to_f32()), t.pick(160).to_f32()))
+        }
+        let f = fit(all, w, h, desk.geom.EYE)
+        let view = desk.geom.View { pan_x: f.x - std.f32.floor(w * 0.5), pan_y: f.y - std.f32.floor(h * 0.5), zoom: f.zoom, ..desk.geom.HOME }
+        let good = f.zoom <= 1.0 && f.zoom > 0.0
+        for o in all {
+            for z in [0.0f32, o.1] {
+                for at in [(o.0.x, o.0.y), (o.0.x + o.0.w, o.0.y + o.0.h)] {
+                    let seen = desk.geom.project([at.0, at.1, z], w, h, view)
+                    // the margin, to a pixel
+                    if seen.0 < MARGIN - 1.0 || seen.0 > w - MARGIN + 1.0 || seen.1 < MARGIN - 1.0 || seen.1 > h - MARGIN + 1.0 { good = false }
+                }
+            }
+        }
+        good
+    }
+}
+
+/// The view after `seconds` of its movement, in steps of a frame.
+fn run(mut c: desk.geom.Camera, seconds: f32) {
+    let left = seconds
+    while left > 0.0 {
+        c.step(1.0 / 60.0)
+        left -= 1.0 / 60.0
+    }
+}
+
+test "going back gives exactly the view from before, also half way out" {
+    verify.property(seed: 5, trials: 300) { mut t =>
+        let was = desk.geom.View {
+            tilt: t.pick(1000).to_f32() * 0.1 - 50.0, zoom: 0.25 + t.pick(1000).to_f32() * 0.00375
+            pan_x: t.pick(100000).to_f32() * 0.37 - 18000.0, pan_y: t.pick(100000).to_f32() * 0.29 - 14000.0
+            turn: 179.9 - t.pick(3599).to_f32() * 0.1, eye: desk.geom.EYE
+        }
+        let c = desk.geom.camera()
+        c.head(was, 0.0)
+        let there = was.turn
+        // farther out than the zoom goes
+        c.head(desk.geom.View { pan_x: 1234.5, zoom: 0.031, ..desk.geom.HOME }, 0.2)
+        run(mut c, t.pick(20).to_f32() / 60.0)
+        c.head(was, 0.2)
+        run(mut c, 0.3)
+        let a = c.at
+        !c.moving() && a.tilt == was.tilt && a.zoom == was.zoom && a.pan_x == was.pan_x && a.pan_y == was.pan_y && a.turn == there && c.to.turn == there
+    }
+}
+
+test "a tap goes to the object used before and back, also right after one is closed" {
+    // 3 was used last, then 2, then 1
+    let used: Vec<(u32, u32)> = [(1, 1), (2, 5), (3, 9)]
+    assert previous(order(used), 3) == .Some(2)
+    // there, and a tap again is back
+    assert previous(order([(1, 1), (2, 10), (3, 9)]), 2) == .Some(3)
+    // the one in hand is closed: nothing is in hand, and the one before it is next
+    assert previous(order([(1, 1), (2, 5)]), 0) == .Some(2)
+    // and from there to the one before that, not to the closed one
+    assert previous(order([(1, 1), (2, 5)]), 2) == .Some(1)
+    assert previous([7], 7) is .None
+    assert previous([], 0) is .None
+}
+
+test "after any run of uses and closes a tap goes to an open one not in hand, and twice comes back" {
+    verify.property(seed: 9, trials: 300) { mut t =>
+        let used: Vec<(u32, u32)> = []
+        let stamp: u32 = 0
+        let next: u32 = 1
+        let hand: u32 = 0
+        let good = true
+        for _ in 0..(1 + t.pick(40)) {
+            let what = t.pick(4)
+            if what == 0 || used.is_empty() {
+                stamp += 1
+                used.push((next, stamp))
+                hand = next
+                next += 1
+            } else if what == 1 {
+                let gone = used[t.pick(used.len())].0
+                used.retain { u => u.0 != gone }
+                if hand == gone { hand = 0 }
+            } else {
+                let to = if what == 2 { used[t.pick(used.len())].0 } else { previous(order(used), hand) ?? hand }
+                if to != 0 {
+                    stamp += 1
+                    for i in 0..used.len() { if used[i].0 == to { used[i] = (to, stamp) } }
+                    hand = to
+                }
+            }
+            if previous(order(used), hand) is .Some(to) {
+                let open = false
+                for u in used { if u.0 == to { open = true } }
+                if !open || to == hand { good = false }
+                // there and back
+                if hand != 0 {
+                    let after: Vec<(u32, u32)> = []
+                    for u in used { after.push((u.0, if u.0 == to { stamp + 1 } else { u.1 })) }
+                    if previous(order(after), to) != .Some(hand) && order(used)[0] == hand { good = false }
+                }
+            }
+        }
+        good
+    }
+}
+
+test "the key again steps through them in their order of use and round" {
+    let ids: Vec<u32> = [4, 2, 9]
+    assert cycle(ids, 4, 0, false) == 2
+    assert cycle(ids, 4, 2, false) == 9
+    assert cycle(ids, 4, 9, false) == 4
+    assert cycle(ids, 4, 0, true) == 9
+    // the one in hand is not the one used last
+    assert cycle(ids, 2, 0, false) == 4
+    // nothing in hand: the one used last
+    assert cycle(ids, 0, 0, false) == 4
+    assert cycle([7], 7, 0, false) == 7
+    assert cycle([], 0, 0, false) == 0
+}
+
+test "no tag covers another, all are on the window, and the chosen one has its words" {
+    verify.property(seed: 17, trials: 300) { mut t =>
+        let at: Vec<desk.geom.Rect> = []
+        let widths: Vec<f32> = []
+        let first: Vec<u64> = []
+        let n = 1 + t.pick(30)
+        let chosen = t.pick(n)
+        // crowded: many on little room
+        for i in 0..n {
+            let small = t.pick(3) == 0
+            at.push(box(t.pick(1800).to_f32(), t.pick(1000).to_f32(), if small { 12.0 } else { 40.0 + t.pick(600).to_f32() }, if small { 9.0 } else { 30.0 + t.pick(400).to_f32() }))
+            widths.push(60.0 + t.pick(200).to_f32())
+            if i != chosen { first.push(i) }
+        }
+        let order: Vec<u64> = [chosen]
+        for i in first { order.push(i) }
+        let got = tags(at, widths, order, W, H)
+        let good = got[chosen] is .Some(c) && c.full
+        for i in 0..n {
+            let .Some(a) = got[i] else { continue }
+            if !inside(a.r, W, H) { good = false }
+            for j in i + 1..n {
+                if got[j] is .Some(b) && meets(a.r, b.r) { good = false }
+            }
+        }
+        good
+    }
+}
+
+test "a tag lies at the foot of a large object and on the middle of a small one" {
+    let got = tags([box(100.0, 100.0, 800.0, 600.0), box(1200.0, 300.0, 20.0, 10.0)], [200.0, 120.0], [0, 1], W, H)
+    assert got[0] is .Some(a) && a.r.cx() == 500.0 && a.r.y + a.r.h == 694.0
+    assert got[1] is .Some(b) && b.r.cx() == 1210.0 && b.r.cy() == 305.0
+}
+
+test "the pointer means a tag it is on, else the object it is on or near, else nothing" {
+    // a small one floats over a large one
+    let at: Vec<desk.geom.Rect> = [box(0.0, 0.0, 1000.0, 800.0), box(100.0, 100.0, 200.0, 150.0), box(1500.0, 500.0, 6.0, 4.0)]
+    let none: Vec<Option<Tag>> = [.None, .None, .None]
+    assert pick(at, none, 200.0, 170.0) == .Some(1)
+    assert pick(at, none, 600.0, 400.0) == .Some(0)
+    assert pick(at, none, 1515.0, 502.0) == .Some(2)
+    assert pick(at, none, 1400.0, 900.0) is .None
+    let tagged: Vec<Option<Tag>> = [.None, .None, .Some(Tag { r: box(1450.0, 480.0, 120.0, 48.0), full: true })]
+    assert pick(at, tagged, 1455.0, 520.0) == .Some(2)
+}
+
+test "an arrow goes to the next one that way, straight ahead before aside" {
+    let at: Vec<desk.geom.Rect> = [box(0.0, 0.0, 10.0, 10.0), box(300.0, 200.0, 10.0, 10.0), box(500.0, 10.0, 10.0, 10.0), box(0.0, 400.0, 10.0, 10.0)]
+    assert toward(at, 5.0, 5.0, 1.0, 0.0) == .Some(2)
+    assert toward(at, 5.0, 5.0, 0.0, 1.0) == .Some(3)
+    assert toward(at, 5.0, 5.0, -1.0, 0.0) is .None
+}
+
+test "typed letters find a name, the app's name or a word of either, the one used last first" {
+    let names: Vec<(str, str)> = [("~/notes - vim", "Terminal"), ("Firefox", "Firefox"), ("Console", "Console")]
+    assert typed(names, "f") == .Some(1)
+    assert typed(names, "con") == .Some(2)
+    assert typed(names, "Ter") == .Some(0)
+    assert typed(names, "vim") == .Some(0)
+    assert typed(names, "x") is .None
+    assert typed(names, "") is .None
+}

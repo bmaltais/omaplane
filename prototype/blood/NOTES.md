@@ -1119,3 +1119,20 @@ At about 0.1 s a bit that is 0.05 s at five and 0.17 s at fifteen, and the row's
 often share a title), which Fitts does not count. For the row: its keys stay put (the model's blocks move as their
 objects do, and it rescales), a kept app starts from a stable place, and it takes 64 px of height against 222.
 Recommendation: **keep Row the default**; Model is the better one for a plane with many windows of few apps.
+
+## The plane as the switcher (2026-12-29, `prototype/blood-back`)
+
+Form 3 of issue 28. The row shows apps (which window of an app is a menu and reading titles); the model shows every
+object, as nameless blocks in 392 x 222 px. Drawn back, the whole screen shows the real things where they are, with
+large targets and names, in one gesture from inside an app. So it has no tray, thumbnails, menus, drag or hover
+plates, and offers only what is open (kept apps that are closed are the dock's and the search's).
+
+- **Key:** `Alt` + the key above `Tab`: left hand, bound by neither Hyprland nor Omarchy (they have `Alt+Tab`,
+  `Alt+Space` and `Super` with that key, Tab and Space), wanted by no app, and of the window-switching family.
+- **Data and actions:** the dock's items (`dock_gather`) and `app.go`; no second list. `dock.press` is not used,
+  as on the object in use it means back. Order of use is `Object.used`.
+- **Names** are keys of the dock's page on the front layer, in screen pixels, laid where each object will be, so
+  they are there from the first frame and input is taken before the flight ends. Bars and far faces do not grow
+  meanwhile: objects look as at rest, only smaller. No sharper app pictures are asked for while drawn back.
+- **Zoom:** `Camera.head` goes past `ZOOM_MIN`, so the view from before comes back exactly and strays are reached.
+- **Left:** undoing a choice made from a large window does not make it large again.

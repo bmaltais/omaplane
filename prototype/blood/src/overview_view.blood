@@ -1,0 +1,504 @@
+/// The plane as the switcher (issue 28, form 3): while the key is held the view draws back until every open
+/// object is in view, straight on, each under its name; what is pointed at, walked to with the arrows or typed is
+/// flown to when the key is let go, and with nothing chosen (or Esc) the view is as before. A tap goes to the
+/// object used before. The rules are overview.blood's; what is open is the dock's list, and going there is the
+/// action its press asks. It is a key, not a tray: it works whatever `dock.form` is.
+namespace desk.app
+
+/// The key is Alt with the one above Tab, as desktops switch windows: left hand, no app needs it and Hyprland has
+/// not taken it. By its place (evdev's KEY_GRAVE), whatever a layout puts there; else by what it types.
+const ABOVE_TAB: u32 = 41
+/// Held shorter than this it is a tap, and nothing moves but to the object before.
+const SHOW_NS: u64 = 150000000
+/// Seconds of the way out and back.
+const OUT: f32 = 0.2
+/// The pointer has to go this far from where it was before it means something, px.
+const STIR: f32 = 8.0
+
+/// What there was when the key went down.
+@derive(Copy)
+struct Before { view: desk.geom.View, keys: u32, in_hand: u32, large: Option<(u32, Filled)> = .None }
+
+/// One object in it: what it is called here, its app's name, its icon, and where it is seen drawn back.
+struct Shown { id: u32, name: str, app: str, icon: str, sign: Vec<desk.scene.Stroke> = [], at: desk.geom.Rect }
+
+struct Overview {
+    /// What there was, while the key is held; and when the view draws back (std.perf ns; 0: it has).
+    before: Option<Before> = .None
+    due: u64 = 0
+    /// Drawn back, and how far the names have come: 0 to 1.
+    up: bool = false
+    t: f32 = 0.0
+    /// On the way back, when the objects still look as they did from far out.
+    leaving: bool = false
+    /// The object chosen (0: none), and what has been typed of its name.
+    chosen: u32 = 0
+    letters: str = ""
+    /// Where the pointer was at the key, and whether it has moved since.
+    from: [f32; 2] = [0.0, 0.0]
+    stirred: bool = false
+    /// The release of the click that chose is still to come.
+    eats_up: bool = false
+    /// The objects, the one used last first, and the names over them (by the objects' places in `shown`).
+    shown: Vec<Shown> = []
+    tags: Vec<Option<desk.overview.Tag>> = []
+    named: Vec<desk.scene.Named> = []
+    scene: desk.scene.Scene
+    parts: Vec<desk.scene.Part> = []
+    anim: desk.anim.Anim
+    anim_tags: u64 = 0
+    globals: Vec<f32> = []
+    icons: Vec<(u32, desk.geom.Rect)> = []
+    old: bool = false
+    unsent: bool = false
+    moved: bool = false
+    used: bool = false
+}
+
+fn Overview.new() -> Overview {
+    let scene = desk.scene.Scene.new()
+    scene.bare = true
+    Overview { scene, anim: desk.anim.Anim.new(0) }
+}
+
+fn Overview.there(o: Overview) -> bool { o.up || o.t > 0.0 }
+fn Overview.goal(o: Overview) -> f32 { if o.up { 1.0 } else { 0.0 } }
+fn Overview.moving(o: Overview) -> bool { o.t != o.goal() || (o.there() && o.anim.moving()) }
+fn Overview.stale(o: Overview) -> bool { o.moved || (o.there() && o.old) }
+
+/// Whether objects are to look as they are at rest, only smaller: drawn back, and on the way from there to a view
+/// near enough to show their parts. Else their bars and faces would give way and return within a fifth of a second.
+fn Page.miniature(p: Page) -> bool {
+    p.v.overview.up || (p.v.overview.leaving && p.v.camera.moving() && desk.scene.bar_at(p.v.camera.to.zoom).away == 0.0)
+}
+
+fn Page.out_seconds(p: Page) -> f32 { if p.anim.reduced { 0.0 } else { OUT } }
+
+/// The object the person has in hand (0: the desk).
+fn Page.in_hand(p: Page) -> u32 {
+    for id in [p.v.hands.keys, p.focused(), p.v.thing] {
+        if object_index(p.plane.objects, id) is .Some(_) && !p.plane.object(id).gone { return id }
+    }
+    0
+}
+
+/// Every open object, the one used last first: the dock's list, one entry an object, at its place in `view`.
+fn Page.overview_list(mut p: Page, view: desk.geom.View) -> Vec<Shown> {
+    p.dock_gather()
+    let used: Vec<(u32, u32)> = []
+    let all: Vec<Shown> = []
+    for it in p.v.dock.items {
+        for open in it.open {
+            let id = open.0
+            if p.plane.coming_index(id) is .Some(_) { continue }
+            let o = p.plane.object(id)
+            // several of one app are told apart by their titles, where a title does that
+            let alike: u64 = 0
+            for other in it.open { if other.1 == open.1 { alike += 1 } }
+            let own = it.open.len() > 1 && alike == 1 && !open.1.is_empty() && open.1 != p.plane.card(id).app_id
+            let name: str = if own { open.1.clone() } else { it.name.clone() }
+            used.push((id, o.used))
+            all.push(Shown { id, name, app: it.name.clone(), icon: it.icon.clone(), sign: it.sign.clone(), at: p.seen_at_view(o, view) })
+        }
+    }
+    let out: Vec<Shown> = []
+    for id in desk.overview.order(used) {
+        for s in all { if s.id == id { out.push(s.clone()) } }
+    }
+    out
+}
+
+/// Where on the window `view` has object `o`.
+fn Page.seen_at_view(p: Page, o: Object, view: desk.geom.View) -> desk.geom.Rect {
+    let w = p.v.w.to_f32()
+    let h = p.v.h.to_f32()
+    let r = o.drawn()
+    let a = desk.geom.project([r.x, r.y, o.z], w, h, view)
+    let b = desk.geom.project([r.x + r.w, r.y + r.h, o.z], w, h, view)
+    desk.geom.rect(a.0, a.1, b.0 - a.0, b.1 - a.1)
+}
+
+/// The view that shows every open object, straight on.
+fn Page.overview_target(mut p: Page) -> desk.geom.View {
+    let all: Vec<(desk.geom.Rect, f32)> = []
+    for s in p.overview_list(p.v.camera.to) {
+        let o = p.plane.object(s.id)
+        // a stander's body is as high as it is wide; its solid has no top
+        let body = if o.stands { 2.0 * o.half } else { o.top_at(o.at[1]) }
+        all.push((o.drawn(), o.z + body))
+    }
+    let w = p.v.w.to_f32()
+    let h = p.v.h.to_f32()
+    let fit = desk.overview.fit(all, w, h, desk.geom.EYE)
+    if all.is_empty() { return p.v.camera.to }
+    desk.geom.View { pan_x: fit.x - std.f32.floor(w * 0.5), pan_y: fit.y - std.f32.floor(h * 0.5), zoom: fit.zoom, ..home(false) }
+}
+
+// The key.
+
+/// The key has gone down: the app hears no more from now, and after a moment the view draws back.
+fn Page.overview_hold(mut p: Page) needs { host.wire.Wire, host.wire.Server } {
+    // what else is up goes, and gives the keys back first
+    if p.menu_open_now() { p.menu_close() } else { p.search_hide() }
+    if p.v.dock.keys { let _ = p.dock_take_keys(false) }
+    let before = Before { view: p.v.camera.to, keys: p.v.hands.keys, in_hand: p.in_hand() }
+    p.v.overview.before = .Some(before)
+    p.v.overview.due = std.perf.now_ns() + SHOW_NS
+    p.v.overview.chosen = 0
+    p.v.overview.letters = ""
+    p.v.overview.from = p.v.at
+    p.v.overview.stirred = false
+    // the focus leaves before the keys are let go, so that the app sees no release (a lone Alt opens some menus)
+    p.v.hands.keys = 0
+    p.tell_keys()
+    p.release_keys()
+    p.app_leave()
+    p.leave()
+    p.ink_old = true
+}
+
+/// Draws back.
+fn Page.overview_open(mut p: Page) needs { host.wire.Wire, host.wire.Server } {
+    if p.v.overview.up { return }
+    let .Some(before) = p.v.overview.before else { return }
+    p.v.overview.due = 0
+    // the large window goes to its place for the while
+    if p.plane.large is .Some(l) {
+        before.large = .Some((l.id, l.how))
+        p.v.overview.before = .Some(before)
+        let _ = p.restore_large()
+    }
+    let view = p.overview_target()
+    let shown = p.overview_list(view)
+    if shown.is_empty() { return }
+    p.v.camera.head(view, p.out_seconds())
+    p.v.overview.shown = move shown
+    p.v.overview.up = true
+    p.v.overview.leaving = false
+    p.v.overview.used = true
+    p.v.overview.old = true
+    p.view_old = true
+}
+
+/// The key is let go (or the overview is left): to object `go`, or with 0 all is as before.
+fn Page.overview_end(mut p: Page, go: u32) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    let .Some(before) = std.mem.replace(mut p.v.overview.before, .None) else { return }
+    p.v.overview.due = 0
+    if p.v.overview.up {
+        p.v.overview.up = false
+        p.v.overview.leaving = true
+        p.v.overview.moved = true
+        p.v.dock.old = true
+        // first the view as it was, so that going on from it is one step from there
+        p.v.camera.head(before.view, p.out_seconds())
+        p.view_old = true
+        if before.large is .Some(l) && (go == 0 || go == l.0) && p.plane.large is .None {
+            if p.plane.slab_index(l.0) is .Some(i) { p.enlarge(i, l.1) }
+        }
+    }
+    // the keys as they were, unless something else has them now; the app is told only if it stays theirs
+    if p.v.hands.keys == 0 && p.plane.slab_index(before.keys) is .Some(_) { p.v.hands.keys = before.keys }
+    if go != 0 { p.do_(desk.act.call("app.go").word("app", p.plane.card(go).name)) }
+    p.tell_keys()
+    p.ink_old = true
+    p.dock_marked()
+}
+
+/// Let go before the view drew back: to the object used before the one in hand.
+fn Page.overview_tap(mut p: Page) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    let .Some(before) = p.v.overview.before else { return }
+    let hand = before.in_hand
+    let ids: Vec<u32> = []
+    for s in p.overview_list(p.v.camera.to) { ids.push(s.id) }
+    p.overview_end(desk.overview.previous(ids, hand) ?? hand)
+}
+
+fn Page.overview_choose(mut p: Page, id: u32) {
+    if id == p.v.overview.chosen { return }
+    p.v.overview.chosen = id
+    p.v.overview.old = true
+    // the chosen one is ringed on the plane too
+    p.dock_marked()
+}
+
+/// What the pointer at `x y` means is chosen.
+fn Page.overview_point(mut p: Page, x: f32, y: f32) -> u32 {
+    let at: Vec<desk.geom.Rect> = []
+    for s in p.v.overview.shown { at.push(s.at) }
+    if desk.overview.pick(at, p.v.overview.tags, x, y) is .Some(i) { p.v.overview.shown[i].id } else { 0u32 }
+}
+
+/// An arrow: to the next one that way, from the chosen one, else from the one in hand.
+fn Page.overview_arrow(mut p: Page, dx: f32, dy: f32) {
+    let hand: u32 = if p.v.overview.before is .Some(b) { b.in_hand } else { 0u32 }
+    let start = if p.v.overview.chosen != 0 { p.v.overview.chosen } else { hand }
+    let x = 0.5 * p.v.w.to_f32()
+    let y = 0.5 * p.v.h.to_f32()
+    let at: Vec<desk.geom.Rect> = []
+    for s in p.v.overview.shown {
+        at.push(s.at)
+        if s.id == start {
+            x = s.at.cx()
+            y = s.at.cy()
+        }
+    }
+    let to = if desk.overview.toward(at, x, y, dx, dy) is .Some(i) { p.v.overview.shown[i].id } else { start }
+    p.overview_choose(to)
+}
+
+/// A letter or a figure more of the name looked for; one that leads nowhere starts anew.
+fn Page.overview_type(mut p: Page, key: u32) {
+    let names: Vec<(str, str)> = []
+    for s in p.v.overview.shown { names.push((s.name.clone(), s.app.clone())) }
+    let one: str = ""
+    std.text.push_char(mut one, std.text.Char(key))
+    let letters: str = "${p.v.overview.letters}$one"
+    let found = desk.overview.typed(names, letters)
+    if found is .None {
+        letters = one.clone()
+        found = desk.overview.typed(names, letters)
+    }
+    p.v.overview.letters = move letters
+    if found is .Some(i) { p.overview_choose(p.v.overview.shown[i].id) }
+}
+
+fn is_overview_key(key: u32, code: u32) -> bool { code == ABOVE_TAB || key == 96 || key == 126 }
+
+/// A key while the overview's key is held.
+fn Page.overview_key(mut p: Page, ev: desk.ffi.Event) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    let key = ev.key
+    // a modifier alone is neither here nor there
+    if (key >= 65505 && key <= 65518) || key == 65027 || key == 65407 { return }
+    let again = ev.mods & desk.ffi.REPEAT != 0
+    let above = is_overview_key(key, ev.code)
+    // held down with Alt it repeats, which is not asking for the next one
+    if above && again { return }
+    if key == desk.ffi.XK_ESCAPE {
+        p.overview_end(0)
+        return
+    }
+    p.overview_open()
+    let chosen = p.v.overview.chosen
+    if above {
+        let ids: Vec<u32> = []
+        for s in p.v.overview.shown { ids.push(s.id) }
+        let hand: u32 = if p.v.overview.before is .Some(b) { b.in_hand } else { 0u32 }
+        p.overview_choose(desk.overview.cycle(ids, hand, chosen, ev.mods & desk.ffi.SHIFT != 0))
+    } else if key == desk.ffi.XK_LEFT {
+        p.overview_arrow(-1.0, 0.0)
+    } else if key == desk.ffi.XK_RIGHT {
+        p.overview_arrow(1.0, 0.0)
+    } else if key == desk.ffi.XK_UP {
+        p.overview_arrow(0.0, -1.0)
+    } else if key == desk.ffi.XK_DOWN {
+        p.overview_arrow(0.0, 1.0)
+    } else if key == desk.ffi.XK_ENTER || key == desk.ffi.XK_KEYPAD_ENTER {
+        p.overview_end(chosen)
+    } else if (key >= 97 && key <= 122) || (key >= 65 && key <= 90) || (key >= 48 && key <= 57) {
+        p.overview_type(key)
+    }
+}
+
+/// An event of the window: true when it was the overview's and nothing else should have it.
+fn Page.overview_event(mut p: Page, ev: desk.ffi.Event) -> bool needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    let kind = ev.kind
+    if p.v.overview.before is .None {
+        if kind == desk.ffi.UP && p.v.overview.eats_up {
+            p.v.overview.eats_up = false
+            return true
+        }
+        if kind != desk.ffi.KEY || ev.mods & desk.ffi.ALT == 0 || ev.mods & (desk.ffi.CTRL | desk.ffi.SUPER) != 0 || !is_overview_key(ev.key, ev.code) || p.v.board { return false }
+        // not in the middle of a drag
+        let busy = !(p.v.drag is .Free) || !(p.v.hands.hold is .Nothing) || !(p.v.grip is .Nothing)
+        if !busy && ev.mods & desk.ffi.REPEAT == 0 { p.overview_hold() }
+        return true
+    }
+    if kind == desk.ffi.KEY {
+        p.overview_key(ev)
+        return true
+    }
+    if kind == desk.ffi.MODS {
+        // said first, so that the app that gets the keys does not take Alt for held
+        p.plane.command(.Mods { depressed: ev.key, latched: ev.code, locked: ev.x.to_u32(), group: ev.y.to_u32() })
+        if ev.mods & desk.ffi.ALT == 0 {
+            if p.v.overview.up { p.overview_end(p.v.overview.chosen) } else { p.overview_tap() }
+        }
+        return true
+    }
+    if kind == desk.ffi.MOTION {
+        p.v.at = [ev.x, ev.y]
+        if !p.v.overview.stirred && std.f32.hypot(ev.x - p.v.overview.from[0], ev.y - p.v.overview.from[1]) > STIR {
+            p.v.overview.stirred = true
+            p.overview_open()
+        }
+        if p.v.overview.stirred && p.v.overview.up {
+            let under = p.overview_point(ev.x, ev.y)
+            p.overview_choose(under)
+        }
+        return true
+    }
+    if kind == desk.ffi.DOWN {
+        if p.v.overview.up {
+            let under = p.overview_point(ev.x, ev.y)
+            if under != 0 {
+                p.v.overview.eats_up = true
+                p.overview_end(under)
+            }
+        }
+        p.overview_open()
+        return true
+    }
+    // focus lost, or another size: as Esc
+    if kind == desk.ffi.KEYS_GONE || kind == desk.ffi.SIZE {
+        p.overview_end(0)
+        return false
+    }
+    kind == desk.ffi.KEY_UP || kind == desk.ffi.UP || kind == desk.ffi.RIGHT_DOWN || kind == desk.ffi.RIGHT_UP || kind == desk.ffi.BUTTON_DOWN || kind == desk.ffi.BUTTON_UP || kind == desk.ffi.WHEEL || kind == desk.ffi.HWHEEL
+}
+
+// As time and the plane go on.
+
+fn Page.overview_due(mut p: Page) needs { host.wire.Wire, host.wire.Server } {
+    if p.v.overview.due != 0 && std.perf.now_ns() >= p.v.overview.due { p.overview_open() }
+}
+
+/// What has come, gone or moved on the plane is shown so.
+fn Page.overview_mind(mut p: Page) {
+    if p.v.overview.leaving && !p.v.camera.moving() { p.v.overview.leaving = false }
+    if !p.v.overview.up || !(p.solid_old || p.ink_old || p.apps_old || p.things_old) { return }
+    let shown = p.overview_list(p.v.camera.to)
+    let same = shown.len() == p.v.overview.shown.len()
+    if same {
+        for i in 0..shown.len() {
+            let a = shown[i].clone()
+            let b = p.v.overview.shown[i].clone()
+            if a.id != b.id || a.name != b.name || a.icon != b.icon || a.at.x != b.at.x || a.at.y != b.at.y || a.at.w != b.at.w || a.at.h != b.at.h { same = false }
+        }
+    }
+    if same { return }
+    let still = false
+    for s in shown { if s.id == p.v.overview.chosen { still = true } }
+    if !still { p.v.overview.chosen = 0 }
+    // the plane has changed under it (a large window has its own size again, one came or went): all in view again
+    let view = p.overview_target()
+    p.v.camera.head(view, p.out_seconds())
+    p.v.overview.shown = p.overview_list(view)
+    p.v.overview.old = true
+    p.view_old = true
+}
+
+fn Page.overview_step(mut p: Page, dt: f32) {
+    if p.v.overview.moving() {
+        p.v.overview.anim.now += dt
+        if p.v.overview.anim.moving() { p.v.overview.old = true }
+    }
+    let goal = p.v.overview.goal()
+    let t = p.v.overview.t
+    if t == goal { return }
+    let seconds = if p.anim.reduced { 0.0 } else { p.look.motion.seconds(desk.anim.REST, desk.anim.ON) }
+    p.v.overview.t = if seconds <= 0.0 { goal } else if goal > t { std.f32.min(t + dt / seconds, goal) } else { std.f32.max(t - dt / seconds, goal) }
+    p.v.overview.moved = true
+}
+
+// Building and sending.
+
+fn Page.overview_build(mut p: Page) needs { desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, std.Unsafe } {
+    let w = p.v.w.to_f32()
+    let h = p.v.h.to_f32()
+    let chosen = p.v.overview.chosen
+    let at: Vec<desk.geom.Rect> = []
+    let widths: Vec<f32> = []
+    let first: Vec<u64> = []
+    for i in 0..p.v.overview.shown.len() {
+        let s = p.v.overview.shown[i].clone()
+        at.push(s.at)
+        widths.push(desk.scene.tag_width(mut p.text, s.name))
+        if s.id == chosen { first.push(i) }
+    }
+    for i in 0..p.v.overview.shown.len() { if p.v.overview.shown[i].id != chosen { first.push(i) } }
+    let tags = desk.overview.tags(at, widths, first, w, h)
+    let named: Vec<desk.scene.Named> = []
+    let icons: Vec<(u32, desk.geom.Rect)> = []
+    for i in 0..tags.len() {
+        let .Some(tag) = tags[i] else { continue }
+        let s = p.v.overview.shown[i].clone()
+        let icon = p.v.front.icons.get(s.icon, desk.ffi.ICON_PX.to_f32())
+        if icon != 0 { icons.push((icon, desk.scene.tag_icon(tag.r))) }
+        named.push(desk.scene.Named { r: tag.r, name: s.name.clone(), icon, sign: s.sign.clone(), chosen: s.id == chosen, full: tag.full })
+    }
+    p.v.overview.tags = tags
+    p.v.overview.icons = icons
+    p.v.overview.parts = desk.scene.tag_parts(named)
+    let count = named.len()
+    if count != p.v.overview.anim_tags {
+        let now = p.v.overview.anim.now
+        p.v.overview.anim = desk.anim.Anim.new(2 * count)
+        p.v.overview.anim.now = now
+        p.v.overview.anim_tags = count
+    }
+    p.v.overview.anim.reduced = p.anim.reduced
+    let seat = desk.scene.Seat { hover: 0, pressed: 0, focus: 0, role: 0 }
+    let look = p.look
+    let view = front_view()
+    let edit = desk.scene.Editor.new()
+    p.v.overview.scene.view = view
+    p.v.overview.scene.lettering = p.scene.lettering
+    p.v.overview.scene.solid(look, p.v.overview.parts, p.plane.model, seat, mut p.v.overview.anim, w, h)
+    p.v.overview.scene.front_ink(mut p.text, look, p.v.overview.parts, p.plane.model, seat, edit)
+    p.v.overview.scene.tag_ink(mut p.text, named)
+    // the atlas ran full and was emptied while this was built: once more, and the plane's text too
+    if p.text.refilled() {
+        p.ink_old = true
+        p.v.front.old = true
+        p.v.overview.scene.front_ink(mut p.text, look, p.v.overview.parts, p.plane.model, seat, edit)
+        p.v.overview.scene.tag_ink(mut p.text, named)
+    }
+    p.v.overview.named = move named
+    p.v.overview.scene.shade(look, w, h)
+    let accent = desk.colour.accent(p.accent, p.own, p.night)
+    desk.palette.globals(mut p.v.overview.globals, look, p.night, accent, w, h, view, p.v.overview.scene.sheets.len())
+    desk.palette.sections(mut p.v.overview.globals, p.night, accent, p.settings.habit.tint / 100.0)
+    p.v.overview.old = false
+    p.v.overview.unsent = true
+}
+
+/// The overview's page, in the dock's place on the card while it is there (the dock is down then): sends it if it
+/// is new, adds its quads to `quads` and says what the picture has of it.
+fn Page.overview_send(mut p: Page, g: u64, mut quads: Vec<desk.ffi.FrontVertex>) -> desk.ffi.FrontPage needs { desk.ffi.Front, desk.ffi.Gpu, desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, std.Unsafe } {
+    if p.v.overview.old { p.overview_build() }
+    if p.v.overview.unsent {
+        p.text.upload(g)
+        desk.ffi.Front.mesh(g, desk.ffi.DOCK, p.v.overview.scene.mesh.verts, p.v.overview.scene.mesh.index)
+        desk.ffi.Front.shade(g, desk.ffi.DOCK, p.v.overview.scene.elems, p.v.overview.scene.surfs, p.v.overview.scene.cells, p.v.overview.scene.near, p.v.overview.scene.covers)
+        desk.ffi.Front.ink(g, desk.ffi.DOCK, p.v.overview.scene.inks)
+        desk.ffi.Front.globals(g, desk.ffi.DOCK, p.v.overview.globals)
+        p.v.overview.unsent = false
+    }
+    p.v.overview.moved = false
+    p.v.dock.moved = false
+    let t = p.v.overview.t
+    if t <= 0.0 { return desk.ffi.FrontPage {} }
+    let w = p.v.w.to_f32()
+    let h = p.v.h.to_f32()
+    let strength = if p.night { SHADOW_NIGHT } else { SHADOW_DAY }
+    let shadows: u32 = 0
+    for tag in p.v.overview.named {
+        shadow_quad(mut quads, w, h, tag.r, std.f32.max(std.f32.min(p.look.key.radius_on(tag.r), tag.r.half_least()), 0.0), .None, strength)
+        shadows += 1
+    }
+    for icon in p.v.overview.icons { picture_quad(mut quads, w, h, icon.0, icon.1) }
+    let eased = if t >= 1.0 { 1.0 } else { desk.anim.bezier(t, p.look.motion.curve) }
+    desk.ffi.FrontPage { there: true, seen: eased, shadows, icons: p.v.overview.icons.len().to_u32(), clip: [0, 0, p.v.w, p.v.h] }
+}
+
+/// The overview on one line, for the checks: what is chosen, and each object with the middle of its tag.
+fn Page.overview_line(p: Page) -> str {
+    if !p.v.overview.used { return "" }
+    let chosen: str = if p.v.overview.chosen == 0 { "none" } else { p.plane.card(p.v.overview.chosen).name.clone() }
+    let out = "up ${p.v.overview.up} t ${p.v.overview.t} chosen $chosen"
+    for i in 0..p.v.overview.tags.len() {
+        if i >= p.v.overview.shown.len() { break }
+        if p.v.overview.tags[i] is .Some(t) { out.push(" [${p.plane.card(p.v.overview.shown[i].id).name} ${t.r.cx().to_i32()},${t.r.cy().to_i32()}${if t.full { "" } else { " icon" }}]") }
+    }
+    out
+}

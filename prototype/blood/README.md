@@ -88,6 +88,7 @@ In the window:
 - **Undo:** `Ctrl+Z` (or `Z`) back, `Ctrl+Shift+Z` (or `Ctrl+Y`) forward again; see "Undo".
 - **Search:** `/` or `Super+Space` (see "The search").
 - **Dock:** `d`, or `Super+d` also while an app has the keys (see "The dock").
+- **Switch:** hold `Alt` and press the key above `Tab`, also while an app has the keys (see "Drawn back").
 - **Window:** `B` board or desk (the other page starts straight), `F` full screen, `Q` close.
 - **The board's text field** takes every letter (none of the keys above); arrows, `Home`, `End` move (`Shift`
   selects), `Backspace`, `Delete`, `Ctrl` and `A C X V` (its own clipboard).
@@ -403,6 +404,24 @@ no empty slab behind. `attention.go` off: such asks are marked too (our starts a
 A window's picture on the key is for later. `tools/front.sh` checks the dock (part `dock`, both forms); its order,
 grouping, press meaning, hide rule, layout and the model's places and targets are unit tests.
 
+## Drawn back
+
+The plane as the switcher, whatever `dock.form` is. Hold `Alt` and press the key above `Tab`: the view draws back,
+straight on, until every open object is in sight, each with its icon and name; the dock is away meanwhile.
+
+- **Choose** by pointing (a press goes at once), by the arrows, by typing the first letters of a name, or by
+  pressing the key above `Tab` again (in order of last use; `Shift` back). Let go of `Alt` to go there.
+- **Back:** `Esc`, or letting go with nothing chosen, gives exactly the view from before, a large window large
+  again. Nothing is added to the undo history; going somewhere adds one step (`app.go`).
+- **Tap:** `Alt` let go within 0.15 s goes to the object used before this one, and the next tap back.
+- **Names** keep their size on the screen however far the view draws back (also below the usual least zoom). Where
+  two would overlap, the later in order of use shows its icon alone, or nothing; the chosen one always shows both,
+  and the pointer takes the nearest object.
+
+The app that had the keys is sent none of it. Not on the board, nor during a drag. The key is one constant
+(`src/overview_view.blood`; the settings hold no keys). The rules are unit tests (`src/overview_tests.blood`); the
+real window is a step of `tools/front.sh search`.
+
 ## Layout
 
 | File | What |
@@ -462,6 +481,7 @@ grouping, press meaning, hide rule, layout and the model's places and targets ar
 | `src/front.blood`, `front_parts.blood` | the front layer: its state, events and building; the search's parts |
 | `src/searching.blood`, `search.blood` | what the search finds and does; the order of its rows |
 | `src/dock.blood`, `dock_row.blood`, `dock_draw.blood` | the dock: its rules on plain data; its state, events and page; how its keys look |
+| `src/overview.blood`, `overview_view.blood`, `overview_draw.blood` | drawn back: its rules on plain data; the key, the view and the choice; the names |
 | `src/attention.blood`, `../host/src/activation.blood` | windows that ask for attention; the tokens that say the person asked |
 | `src/dock_model.blood`, `dock_model_page.blood`, `dock_model_draw.blood` | the model: places, scale and targets on plain data; blocks, drags and the view; how they look |
 | `src/menu.blood`, `menu_rows.blood` | the right-click menu: opening, pointer, wheel, keys; its rows, as data |
