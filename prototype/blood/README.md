@@ -361,7 +361,8 @@ object used last, or the one last gone to) opens in it; else nowhere on a tray.
 - Its sides and corners resize it as a window's do, not smaller than what lies in it.
 
 - `Super` + `1`..`9` goes to the group of that number, also from inside an app; again goes back.
-  `Super` + `Shift` + number puts the app in use into it.
+  `Super` + `Shift` + number puts the app in use into it; where that leaves it partly out of sight, the view goes
+  to it.
 - Right click a tray: go to it, fit to contents, rename, colour (the accents), remove (only the frame goes).
 - Actions: `group.new [app]`, `group.go [group]`, `group.add group [app]`, `group.remove`, `group.fit`,
   `group.name [group] [NAME]` (without a name it is asked for), `group.colour [group] [colour]`, a group by number or name; `app.go`, `app.move`,
