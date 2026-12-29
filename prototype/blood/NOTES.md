@@ -1361,10 +1361,12 @@ replaces "as a model" above. Arranging by hand, more components and an app's own
 
 ## The weather on the desk (2026-12-29, `prototype/blood-weather`, issue 85)
 
-- **One turn is one day, by the thing's own matrix** (`State.turned`): no new interface, and nothing is built for
-  turning. The hour shown is at the far side in the north, at the front in the south: seen the other way round the
-  sun and the hours ran from right to left (the owner saw it). The words are counter-turned in the model's frame so that they stay flat before it. The rim shows the
-  next 24 hours, each in the block of its hour of the day.
+- **One turn is one day.** The land turns by the thing's own matrix (`State.turned`), as the sun goes, so that the
+  sun stays where it is seen: far side in the north, front in the south. First the rim was part of it, the hour
+  shown under the sun; the owner wanted it in front, time running left to right, so the ring now turns by itself
+  (`Look.swing`, against the land in the north, with it in the south). The words before the land are counter-turned
+  in the model's frame so that they stay flat there. The rim shows the next 24 hours, each in the block of its
+  hour of the day.
 - **The land is kept, not grown by the feed** (`Kind.keep`): the desk has the cost once per new heights (13 to 17
   ms) and only for a seen thing; grown in the feed it would be 540,000 numbers, and a block takes 65,536.
 - **A step of the hour builds the model again, 13 to 14 ms of the main loop** (flat country, 54,000 vertices):
