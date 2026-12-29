@@ -181,4 +181,6 @@ kill -0 "$host_pid" 2>/dev/null && fail "the host did not quit"
 if grep -i -E "sanitizer|trap" "$work/host.err" >/dev/null; then fail "errors on stderr"; fi
 # who draws a window's title bar
 tools/bars.sh "$bin" "$shots"
+# copy and paste
+tools/clip.sh "$bin"
 echo "PASS"
