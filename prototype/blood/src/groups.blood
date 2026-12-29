@@ -4,8 +4,13 @@
 namespace desk.app
 
 const TRAY_MARGIN: f32 = 24.0
-/// The bare strip along the top, for the name.
-const TRAY_HEAD: f32 = 36.0
+/// The strip along the top that is the name's: nothing of the group lies in it. High enough for the name where it
+/// is largest on the plane (`NAME` as large as a title bar's words get).
+const TRAY_HEAD: f32 = 56.0
+/// The name's size where the view shows the plane one to one.
+const NAME: f32 = 16.0
+/// Beyond every object: where ground that is forbidden ends.
+const ENDLESS: f32 = 10000000.0
 const TRAY_EMPTY: [f32; 2] = [640.0, 420.0]
 const TRAY_LEAST: [f32; 2] = [200.0, 140.0]
 const TRAY_MOST: f32 = 12000.0
@@ -22,7 +27,7 @@ fn tray_object(id: u32, r: desk.geom.Rect) -> Object {
 fn Object.covering(o: Object, r: desk.geom.Rect) -> Object {
     let out = o
     out.at = [std.f32.round(r.x), std.f32.round(r.y)]
-    out.solid[0].rect = desk.geom.rect(0.0, 0.0, std.f32.round(std.f32.clamp(r.w, TRAY_LEAST[0], TRAY_MOST)), std.f32.round(std.f32.clamp(r.h, TRAY_LEAST[1], TRAY_MOST)))
+    out.solid[0].rect = desk.geom.rect(0.0, 0.0, std.f32.round(std.f32.min(r.w, TRAY_MOST)), std.f32.round(std.f32.min(r.h, TRAY_MOST)))
     out
 }
 
@@ -32,9 +37,47 @@ fn joined(a: desk.geom.Rect, b: desk.geom.Rect) -> desk.geom.Rect {
     desk.geom.rect(x, y, std.f32.max(a.x + a.w, b.x + b.w) - x, std.f32.max(a.y + a.h, b.y + b.h) - y)
 }
 
-/// The ground a tray needs round `r`: a margin, and the strip for the name.
+/// `r` with the strip for the name over it: the least ground a tray holds it with.
+fn headed(r: desk.geom.Rect) -> desk.geom.Rect { desk.geom.rect(r.x, r.y - TRAY_HEAD, r.w, r.h + TRAY_HEAD) }
+
+/// The ground a tray takes round `r` where nothing is in the way: the strip for the name, and a margin.
 fn room_round(r: desk.geom.Rect) -> desk.geom.Rect {
     desk.geom.rect(r.x - TRAY_MARGIN, r.y - TRAY_MARGIN - TRAY_HEAD, r.w + 2.0 * TRAY_MARGIN, r.h + 2.0 * TRAY_MARGIN + TRAY_HEAD)
+}
+
+/// Where the name of the tray `t` is.
+fn name_strip(t: desk.geom.Rect) -> desk.geom.Rect { desk.geom.rect(t.x, t.y, t.w, TRAY_HEAD) }
+
+fn from_to(x0: f32, y0: f32, x1: f32, y1: f32) -> desk.geom.Rect { desk.geom.rect(x0, y0, x1 - x0, y1 - y0) }
+
+/// The ground a tray `t` may not grow to hold, as it would then cover `o`: `o` and all behind it as seen from
+/// `t`. A tray that grows is the rectangle round what it was and what it takes in, so this is exact.
+fn behind(t: desk.geom.Rect, o: desk.geom.Rect) -> desk.geom.Rect {
+    let x0: f32 = if o.x >= t.x + t.w { o.x } else { -ENDLESS }
+    let x1: f32 = if o.x + o.w <= t.x { o.x + o.w } else { ENDLESS }
+    let y0: f32 = if o.y >= t.y + t.h { o.y } else { -ENDLESS }
+    let y1: f32 = if o.y + o.h <= t.y { o.y + o.h } else { ENDLESS }
+    from_to(x0, y0, x1, y1)
+}
+
+fn among(ids: [u32], id: u32) -> bool {
+    for i in ids { if i == id { return true } }
+    false
+}
+
+/// The place of a `w` by `h` nearest to `near` that is on none of `taken`: none where only one out past the end of
+/// forbidden ground would do.
+fn room_among(taken: [desk.geom.Rect], w: f32, h: f32, gap: f32, near: [f32; 2], aspect: f32) -> Option<desk.geom.Rect> {
+    let at = desk.place.free(taken, w, h, gap, near, aspect)
+    let r = desk.geom.rect(at.0.to_f32(), at.1.to_f32(), w, h)
+    if std.f32.abs(r.x) < 0.5 * ENDLESS && std.f32.abs(r.y) < 0.5 * ENDLESS && desk.place.clear(taken, r, 0.0) { .Some(r) } else { .None }
+}
+
+/// The tray that was `from` and would be `want`: stopped short of what is not its own, and never less than
+/// `least`. None where even that would cover one of `others` that it does not cover already.
+fn tray_grown(from: desk.geom.Rect, least: desk.geom.Rect, want: desk.geom.Rect, others: [desk.geom.Rect]) -> Option<desk.geom.Rect> {
+    for o in others { if desk.place.hits(least, o) && !desk.place.hits(from, o) { return .None } }
+    desk.place.stopped(least, want, others, 0.0)
 }
 
 /// Whether `id` is a tray that is on the plane.
@@ -85,56 +128,173 @@ fn Plane.tray_at(pl: Plane, id: u32) -> u32 {
     0
 }
 
-/// Makes tray `g` large enough to hold `id` as it lies.
-fn Plane.grow_for(mut pl: Plane, g: u32, id: u32) {
-    if !pl.is_group(g) { return }
+/// What tray `g` may never come to lie under or over: all that is on the plane and neither its own nor `movers`.
+fn Plane.not_of(pl: Plane, g: u32, movers: [u32]) -> Vec<desk.geom.Rect> {
+    let own = pl.goes_with(g)
+    let out: Vec<desk.geom.Rect> = []
+    for o in pl.objects { if o.id != g && !o.gone && !own.contains(o.id) && !among(movers, o.id) { out.push(o.outline()) } }
+    out
+}
+
+/// The ground where tray `g` could not grow to hold what lies on it with its name clear over it.
+fn Plane.shut_to(pl: Plane, g: u32, movers: [u32]) -> Vec<desk.geom.Rect> {
+    let t = pl.object(g).outline()
+    let out: Vec<desk.geom.Rect> = []
+    for o in pl.not_of(g, movers) {
+        if desk.place.hits(t, o) { continue }
+        let b = behind(t, o)
+        out.push(desk.geom.rect(b.x, b.y, b.w, b.h + TRAY_HEAD))
+    }
+    out
+}
+
+/// The place nearest to `near` for `id` in or beside tray `g`, where the tray can grow to hold it: on none of the
+/// group if there is such a place, else over one of them.
+fn Plane.place_in(pl: Plane, g: u32, id: u32, near: [f32; 2]) -> Option<[f32; 2]> {
+    let o = pl.object(id)
+    let movers = riders_of(pl.objects, id, pl.floor)
+    let r = o.outline()
+    let taken = pl.shut_to(g, movers)
+    for m in pl.members(g) { if m != id { taken.push(pl.object(m).outline()) } }
+    for bare_too in [true, false] {
+        if !bare_too { taken = pl.shut_to(g, movers) }
+        if room_among(taken, r.w, r.h, 0.0, near, 1.0) is .Some(at) { return .Some([o.at[0] + std.f32.round(at.x - r.x), o.at[1] + std.f32.round(at.y - r.y)]) }
+    }
+    .None
+}
+
+/// `r`, the ground tray `g` is to have, with every member it would reach held whole and under the name: a member
+/// left behind by the frame is not to come under it.
+fn Plane.holding(pl: Plane, g: u32, r: desk.geom.Rect) -> desk.geom.Rect {
+    let out = r
+    let members = pl.members(g)
+    for _ in 0..members.len() {
+        for m in members {
+            let under = headed(pl.object(m).outline())
+            if desk.place.hits(out, under) { out = joined(out, under) }
+        }
+    }
+    out
+}
+
+/// Makes tray `g` large enough to hold `id` as it lies, its name over it: up, down or aside, where the ground is
+/// free. False where it cannot.
+fn Plane.grow_for(mut pl: Plane, g: u32, id: u32) -> bool {
+    if !pl.is_group(g) { return false }
     let t = pl.object(g)
-    let r = pl.object(id).outline()
     let was = t.outline()
-    if r.x >= was.x && r.y >= was.y && r.x + r.w <= was.x + was.w && r.y + r.h <= was.y + was.h { return }
-    pl.put(t.covering(joined(was, room_round(r))))
+    let r = pl.object(id).outline()
+    let movers = riders_of(pl.objects, id, pl.floor)
+    movers.push(id)
+    let others = pl.not_of(g, movers)
+    let under = headed(r)
+    if under.x >= was.x && under.y >= was.y && under.x + under.w <= was.x + was.w && under.y + under.h <= was.y + was.h { return true }
+    let least = pl.holding(g, joined(was, under))
+    let .Some(to) = tray_grown(was, least, joined(least, room_round(r)), others) else { return false }
+    pl.put(t.covering(to))
+    true
 }
 
-/// The tray just round its members; an empty one keeps its size.
-fn Plane.fit_group(mut pl: Plane, g: u32) {
-    let all: Option<desk.geom.Rect> = .None
-    for m in pl.members(g) {
+/// Round all of `ids`: the least ground a tray holds them with, and what it takes where nothing is in the way.
+fn Plane.rooms(pl: Plane, ids: [u32]) -> Option<(desk.geom.Rect, desk.geom.Rect)> {
+    let out: Option<(desk.geom.Rect, desk.geom.Rect)> = .None
+    for m in ids {
         let r = pl.object(m).outline()
-        all = .Some(if all is .Some(a) { joined(a, r) } else { r })
+        out = .Some(if out is .Some(a) { (joined(a.0, headed(r)), joined(a.1, room_round(r))) } else { (headed(r), room_round(r)) })
     }
-    if all is .Some(a) { pl.put(pl.object(g).covering(room_round(a))) }
+    out
 }
 
-/// What a drop does to belonging: into the tray under it, which grows round it, or out of the one it was in.
+/// The tray just round its members; an empty one keeps its size. False where that would cover what is not theirs.
+fn Plane.fit_group(mut pl: Plane, g: u32) -> bool {
+    if pl.rooms(pl.members(g)) is .Some(r) {
+        let t = pl.object(g)
+        let .Some(to) = tray_grown(t.outline(), r.0, r.1, pl.not_of(g, [])) else { return false }
+        pl.put(t.covering(to))
+    }
+    true
+}
+
+/// The tray as a hand (or `app.resize`) sizes it, `want` with some of its sides elsewhere: not smaller than what
+/// lies in it, nor than a tray can be taken hold of, and short of what is not its own.
+fn Plane.size_tray(mut pl: Plane, g: u32, want: desk.geom.Rect) {
+    let t = pl.object(g)
+    let was = t.outline()
+    let x0 = want.x
+    let y0 = want.y
+    let x1 = want.x + want.w
+    let y1 = want.y + want.h
+    // the side that was moved gives way
+    if x1 - x0 < TRAY_LEAST[0] { if x0 != was.x { x0 = x1 - TRAY_LEAST[0] } else { x1 = x0 + TRAY_LEAST[0] } }
+    if y1 - y0 < TRAY_LEAST[1] { if y0 != was.y { y0 = y1 - TRAY_LEAST[1] } else { y1 = y0 + TRAY_LEAST[1] } }
+    let out = from_to(x0, y0, x1, y1)
+    // what lies in it stays in it
+    for m in pl.members(g) {
+        let r = headed(pl.object(m).outline())
+        if desk.place.hits(was, r) { out = joined(out, r) }
+    }
+    out = pl.holding(g, out)
+    if desk.place.stopped(was, out, pl.not_of(g, []), 0.0) is .Some(to) { pl.put(t.covering(to)) }
+}
+
+/// What putting `id` down does, the one rule for every object: with its middle on a tray it belongs to it, the
+/// tray growing to hold it under its name (where it cannot grow that way, `id` goes to the nearest place where it
+/// can); else it belongs to none, and lies on no tray.
 fn Plane.dropped(mut pl: Plane, id: u32) {
+    let o = pl.object(id)
+    if o.mat || o.gone { return }
     let g = pl.tray_at(id)
-    pl.join(id, g)
-    if g != 0 { pl.grow_for(g, id) }
-    pl.current = g
+    pl.join(id, 0)
+    if g != 0 {
+        pl.join(id, g)
+        if !pl.grow_for(g, id) {
+            let r = o.outline()
+            if pl.place_in(g, id, [r.cx(), r.cy()]) is .Some(to) { pl.move_to(id, to, riders_of(pl.objects, id, pl.floor)) }
+            // boxed in: it stays out
+            if !pl.grow_for(g, id) { pl.join(id, 0) }
+        }
+    }
+    pl.keep_off(id)
+    pl.current = pl.group_of(id)
 }
 
-/// Puts tray `g` with its corner at `to`, all that goes with it at the same offsets; where one of them would lie in
-/// something that stays, or the tray on another, at the nearest place where none does. The corner it went to.
-fn Plane.place_group(mut pl: Plane, g: u32, to: [f32; 2]) -> [f32; 2] {
-    let movers = pl.goes_with(g)
-    pl.move_to(g, [std.f32.round(to[0]), std.f32.round(to[1])], movers)
-    let stays: Vec<desk.geom.Rect> = []
+/// Moves `id`, if it belongs to no group and lies on a tray, to the nearest place off all of them.
+fn Plane.keep_off(mut pl: Plane, id: u32) {
+    let o = pl.object(id)
+    // one that stands on something goes with that
+    if pl.group_of(id) != 0 || (o.stands && bearer_of(pl.objects, o, pl.floor).is_some()) { return }
+    let r = o.outline()
     let trays: Vec<desk.geom.Rect> = []
-    for o in pl.objects {
-        if o.id == g || o.gone || o.floats || movers.contains(o.id) { continue }
-        if o.mat { trays.push(o.outline()) } else { stays.push(o.outline()) }
-    }
+    for t in pl.objects { if t.mat && !t.gone { trays.push(t.outline()) } }
+    if desk.place.clear(trays, r, 0.0) { return }
+    let taken = taken_for(pl.objects, o)
+    for t in trays { taken.push(t) }
+    let at = desk.place.free(taken, r.w, r.h, 0.0, [r.cx(), r.cy()], 1.0)
+    pl.move_to(id, [o.at[0] + std.f32.round(at.0.to_f32() - r.x), o.at[1] + std.f32.round(at.1.to_f32() - r.y)], riders_of(pl.objects, id, pl.floor))
+}
+
+/// Puts tray `g` with its corner at `to`, `movers` at the same offsets (all that goes with it; none: the frame
+/// alone). Where the tray would cover what is not its own, or a mover lie in something that stays, all go to the
+/// nearest place where neither is so: nothing else is pushed. The corner it went to.
+fn Plane.place_group(mut pl: Plane, g: u32, to: [f32; 2], movers: [u32]) -> [f32; 2] {
+    let others = pl.not_of(g, movers)
+    pl.move_to(g, [std.f32.round(to[0]), std.f32.round(to[1])], movers)
     let tray = pl.object(g).outline()
-    let clear = desk.place.clear(trays, tray, 0.0)
+    // a frame moved alone may not put its name under one it leaves: as ground the whole frame has to keep off
+    for m in pl.members(g) {
+        if among(movers, m) { continue }
+        let r = pl.object(m).outline()
+        others.push(desk.geom.rect(r.x, r.y + tray.h - TRAY_HEAD, r.w, r.h + TRAY_HEAD - tray.h))
+    }
+    let clear = desk.place.clear(others, tray, 0.0)
     let whole = tray
     for m in movers {
         let o = pl.object(m)
         whole = joined(whole, o.outline())
-        if !o.floats && !o.stands && !desk.place.clear(stays, o.outline(), 0.0) { clear = false }
+        if !o.floats && !o.stands && !desk.place.clear(others, o.outline(), 0.0) { clear = false }
     }
     if !clear {
-        for t in trays { stays.push(t) }
-        let free = desk.place.free(stays, whole.w, whole.h, 1.0, [whole.cx(), whole.cy()], 1.0)
+        let free = desk.place.free(others, whole.w, whole.h, 1.0, [whole.cx(), whole.cy()], 1.0)
         let now = pl.object(g).at
         pl.move_to(g, [now[0] + std.f32.round(free.0.to_f32() - whole.x), now[1] + std.f32.round(free.1.to_f32() - whole.y)], movers)
     }
@@ -178,7 +338,16 @@ fn Plane.open_group(mut pl: Plane, g: u32, members: [u32], near: [f32; 2]) {
     }
     pl.put(o)
     for m in members { pl.join(m, g) }
-    pl.fit_group(g)
+    // where no tray round them has room for its name, the group goes where one has
+    if pl.rooms(members) is .Some(r) {
+        let others = pl.not_of(g, [])
+        if desk.place.clear(others, r.0, 0.0) && desk.place.stopped(r.0, r.1, others, 0.0) is .Some(t) {
+            pl.put(pl.object(g).covering(t))
+        } else {
+            pl.put(pl.object(g).covering(r.1))
+            let _ = pl.place_group(g, [r.1.x, r.1.y], pl.goes_with(g))
+        }
+    }
     pl.current = g
     for c in mut pl.cards { if c.id == g && c.title.is_empty() { c.title = "Group $n" } }
 }
@@ -204,14 +373,16 @@ fn Plane.group_called(pl: Plane, which: str) -> Option<u32> {
     .None
 }
 
-/// The corner for a new window of `w` by `h` that opens in the group in use: the free place in or nearest its tray.
-fn Plane.free_in_group(pl: Plane, g: u32, id: u32, w: i64, h: i64, aspect: f32, gap: i64) -> (i64, i64) {
+/// The corner for a new window of `w` by `h` that opens in the group in use: the free place in or nearest its tray
+/// where the tray can grow to hold it. None where there is none: it opens on no tray.
+fn Plane.free_in_group(pl: Plane, g: u32, id: u32, w: i64, h: i64, aspect: f32, gap: i64) -> Option<(i64, i64)> {
     let t = pl.object(g).outline()
     let taken = taken_for(pl.objects, pl.object(id))
-    for o in pl.objects { if o.mat && !o.gone && o.id != g { taken.push(o.outline()) } }
+    for b in pl.shut_to(g, [id]) { taken.push(b) }
+    taken.push(name_strip(t))
     let size = outline(0, 0, w, h)
-    let at = desk.place.free(taken, size.w, size.h, gap.to_f32(), [t.cx(), t.cy()], aspect)
-    (at.0 + desk.scene.RIM.to_i64(), at.1 + desk.scene.BAR.to_i64())
+    let .Some(at) = room_among(taken, size.w, size.h, gap.to_f32(), [t.cx(), t.cy()], aspect) else { return .None }
+    .Some((at.x.to_i64() + desk.scene.RIM.to_i64(), at.y.to_i64() + desk.scene.BAR.to_i64()))
 }
 
 /// The tray a held object would go into if let go of now, 0 for none.
@@ -223,10 +394,11 @@ fn Page.drop_target(p: Page) -> u32 {
 fn Page.tray_face(mut p: Page, on: desk.scene.On, id: u32) needs { desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, std.Unsafe } {
     let o = p.plane.object(id)
     let r = o.drawn()
-    let size = std.f32.min(std.f32.max(15.0, 14.0 / std.f32.max(p.scale_of(o), 0.05)), 64.0)
+    // a title bar's rule: its size on the screen stays as the view goes out
+    let size = NAME * desk.scene.bar_at(p.scale_of(o)).k
     let c = p.plane.card(id)
-    let said = "${o.number}  ${c.title}"
-    p.scene.bar_text(mut p.text, on, said, size, 700, r.x + TRAY_MARGIN, r.y + 8.0 + size, 1.0, desk.palette.INK)
+    let said = desk.scene.cut(mut p.text, "${o.number}  ${c.title}", 700, (r.w - 2.0 * TRAY_MARGIN) / size * desk.scene.WORDS)
+    p.scene.bar_text(mut p.text, on, said, size, 700, r.x + TRAY_MARGIN, r.y + 0.5 * TRAY_HEAD + 0.35 * size, 1.0, desk.palette.INK)
 }
 
 /// A group on one line, for the listing: its number and who is in it.
@@ -307,22 +479,19 @@ fn Page.group_action(mut p: Page, verb: desk.act.Verb, c: desk.act.Call) -> desk
             .Err(why) => { return desk.act.no(why) }
         }
         if p.plane.object(m).mat { return desk.act.no("a group goes in no group") }
-        // one that is not in the tray yet is brought to a free place in it
-        if p.plane.tray_at(m) != g {
-            let o = p.plane.object(m)
+        // one that is not in the group yet is brought to a free place in its tray
+        if p.plane.group_of(m) != g {
             let t = p.plane.object(g).outline()
-            let taken = taken_for(p.plane.objects, o)
-            let r = o.outline()
-            let to = desk.place.free(taken, r.w, r.h, TRAY_MARGIN, [t.cx(), t.cy()], t.w / std.f32.max(t.h, 1.0))
-            p.plane.move_to(m, [o.at[0] + to.0.to_f32() - r.x, o.at[1] + to.1.to_f32() - r.y], riders_of(p.plane.objects, m, p.plane.floor))
+            let .Some(to) = p.plane.place_in(g, m, [t.cx(), t.cy()]) else { return desk.act.no("there is no room for it in or beside that group") }
+            p.plane.move_to(m, to, riders_of(p.plane.objects, m, p.plane.floor))
+            p.plane.join(m, g)
+            if !p.plane.grow_for(g, m) { p.plane.dropped(m) }
+            p.plane.settle()
+            p.redraw(m)
         }
-        p.plane.join(m, g)
-        p.plane.grow_for(g, m)
-        p.plane.settle()
-        p.redraw(m)
     }
     if verb == .GroupRemove { p.plane.remove_group(g) }
-    if verb == .GroupFit { p.plane.fit_group(g) }
+    if verb == .GroupFit && !p.plane.fit_group(g) { return desk.act.no("something that is not in the group lies between its members") }
     if verb == .GroupName {
         let name: str = c.text("name") ?? ""
         for card in mut p.plane.cards { if card.id == g { card.title = name.clone() } }

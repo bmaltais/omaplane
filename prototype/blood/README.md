@@ -324,9 +324,16 @@ A group is an area of the plane: a low tray with its own colour, number and name
 it. Make one by the right click menu ("New group", on a window it goes round it; on empty ground it lands empty)
 or `group.new`. Drag it by its rim or bare ground and its members go along, with what rests on them, as one step
 of undo; `Ctrl` and drag moves the frame alone. Drop a window or cube on a tray and it belongs (the tray is ringed
-before you let go, and grows round it); drop it outside and it leaves. Nothing else changes belonging: not a tray
-that grows over something, nor a window that resizes. An app started while a group is in use (the one of the
+before you let go, and grows round it); drop it outside and it leaves. Nothing else changes belonging: not a
+window that resizes. An app started while a group is in use (the one of the
 object used last, or the one last gone to) opens in it; else nowhere on a tray.
+
+- The name has a strip along the top that is its own, at the size a title bar's words keep on the screen. What is
+  dropped or started there stays and the tray grows up over it; where it cannot, the newcomer goes below the name.
+- A tray never lies over another tray, nor under what is not its own: it grows, is made, moved and resized only
+  where the ground is free, and what is dropped half on a tray with its middle off it is set beside it. Nothing
+  else is ever pushed. With no room in or beside it, a newcomer stays out.
+- Its sides and corners resize it as a window's do, not smaller than what lies in it.
 
 - `Super` + `1`..`9` goes to the group of that number, also from inside an app; again goes back.
   `Super` + `Shift` + number puts the app in use into it.

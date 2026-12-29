@@ -157,10 +157,20 @@ fn Page.menus(p: Page) -> Vec<(u32, desk.geom.Rect)> {
 fn Page.grab_at(p: Page, id: u32, spot: desk.scene.Spot) -> Grab {
     let .Some(i) = p.plane.slab_index(id) else { return .Nothing }
     let large = p.plane.lifted() == .Some(i)
-    let edges: (i64, i64) = match spot {
+    match spot {
         .Window => { return .App }
         .Key(key) => { return .Key(key) }
         .Bar => { return if large { .Nothing } else { .Move } }
+        _ => {}
+    }
+    let edges = edges_of(spot)
+    if large { return .Nothing }
+    if p.plane.slabs[i].win == 0 { .Move } else { .Size { dx: edges.0, dy: edges.1 } }
+}
+
+/// The sides a spot of the rim drags: -1 the left or top one, 1 the right or bottom one, 0 neither.
+fn edges_of(spot: desk.scene.Spot) -> (i64, i64) {
+    match spot {
         .Rim(side) => match side {
             .Left => (-1i64, 0i64)
             .Right => (1i64, 0i64)
@@ -168,22 +178,37 @@ fn Page.grab_at(p: Page, id: u32, spot: desk.scene.Spot) -> Grab {
             .Bottom => (0i64, 1i64)
         }
         .Corner { left, top } => (if left { -1i64 } else { 1i64 }, if top { -1i64 } else { 1i64 })
+        _ => (0i64, 0i64)
     }
-    if large { return .Nothing }
-    if p.plane.slabs[i].win == 0 { .Move } else { .Size { dx: edges.0, dy: edges.1 } }
+}
+
+/// What a press at window position `x y` takes of the tray `id`: its sides and corners as a window's rim has
+/// them, by the same function, and all the rest moves it.
+fn Page.tray_grab(p: Page, id: u32, x: f32, y: f32) -> Grab {
+    let o = p.plane.object(id)
+    let .Some(at) = p.on_level(x, y, o.to_z) else { return .Move }
+    let r = desk.scene.window_in(o.outline())
+    let edges = edges_of(desk.scene.slab_spot(at.0 - r.x, at.1 - r.y, r.w, r.h, false, desk.scene.bar_at(p.scale_of(o))))
+    if edges.0 == 0 && edges.1 == 0 { .Move } else { .Size { dx: edges.0, dy: edges.1 } }
 }
 
 /// Takes hold of edges of slab `id` by what is seen at `from` on the window, at the height it has now.
 fn Page.take_size(mut p: Page, id: u32, dx: i64, dy: i64, from: [f32; 2]) {
-    let .Some(i) = p.plane.slab_index(id) else { return }
-    let z = p.plane.object(id).to_z
+    let o = p.plane.object(id)
+    let z = o.to_z
     let .Some(at) = p.on_level(from[0], from[1], z) else { return }
-    let w = p.plane.slabs[i].w
-    let h = p.plane.slabs[i].h
-    // the edges not taken stay where they are
-    let corner = p.plane.corner(id)
-    p.plane.slabs[i].right = if dx < 0 { .Some(corner.0 + w) } else { .None }
-    p.plane.slabs[i].bottom = if dy < 0 { .Some(corner.1 + h) } else { .None }
+    // a tray's size is its own, a window's is its app's
+    let r = o.outline()
+    let w = r.w.to_i64()
+    let h = r.h.to_i64()
+    if p.plane.slab_index(id) is .Some(i) {
+        w = p.plane.slabs[i].w
+        h = p.plane.slabs[i].h
+        // the edges not taken stay where they are
+        let corner = p.plane.corner(id)
+        p.plane.slabs[i].right = if dx < 0 { .Some(corner.0 + w) } else { .None }
+        p.plane.slabs[i].bottom = if dy < 0 { .Some(corner.1 + h) } else { .None }
+    }
     p.v.hands.asked = [w, h]
     p.v.hands.hold = .Size { win: id, dx, dy, u: at.0, v: at.1, z, w, h }
 }
@@ -538,8 +563,12 @@ fn Page.app_release(mut p: Page, x: f32, y: f32, code: u32) -> bool needs { host
         .Move { win, .. } => {
             if code == desk.ffi.LEFT_BUTTON {
                 p.v.hands.hold = .Nothing
-                // a tray moved alone stays where it is put: nothing of what is in it follows it
-                if !(p.v.hands.frame_only && p.plane.object(win).mat) { p.plane.drop(win) }
+                // a tray moved alone: nothing of what is in it follows it
+                if p.v.hands.frame_only && p.plane.object(win).mat {
+                    let _ = p.plane.place_group(win, p.plane.object(win).at, [])
+                } else {
+                    p.plane.drop(win)
+                }
                 p.redraw(win)
             }
         }
@@ -668,13 +697,16 @@ fn Page.page_key(mut p: Page, key: u32, mods: u32, character: u32) needs { host.
 fn Plane.sized(pl: Plane, i: u64, edge_x: i64, edge_y: i64, w: i64, h: i64) -> Option<(i64, i64)> {
     let s = pl.slabs[i].clone()
     let o = pl.object(s.id)
-    if o.floats { return .Some((w, h)) }
+    let g = pl.group_of(s.id)
+    if o.floats && g == 0 { return .Some((w, h)) }
     let at = pl.corner(s.id)
     let right = s.right ?? at.0 + s.w
     let bottom = s.bottom ?? at.1 + s.h
     let now = outline(at.0, at.1, s.w, s.h)
     let want = outline(if edge_x < 0 { right - w } else { at.0 }, if edge_y < 0 { bottom - h } else { at.1 }, w, h)
-    let taken = in_way(pl.objects, o)
+    let taken = if o.floats { Vec.new() } else { in_way(pl.objects, o) }
+    // a member stops under its group's name
+    if g != 0 { taken.push(name_strip(pl.object(g).outline())) }
     let .Some(to) = desk.place.stopped(now, want, taken, PUT_GAP.to_f32()) else { return .None }
     let rim = desk.scene.RIM
     .Some((std.num.max(std.f32.floor(to.w - 2.0 * rim).to_i64(), LEAST_W), std.num.max(std.f32.floor(to.h - desk.scene.BAR - rim).to_i64(), LEAST_H)))
@@ -684,6 +716,11 @@ priv fn Page.size_slab(mut p: Page, win: u32, x: f32, y: f32, took: [f32; 3], fr
     let .Some(at) = p.on_level(x, y, took[2]) else { return }
     let dx = std.f32.round(at.0 - took[0]).to_i64()
     let dy = std.f32.round(at.1 - took[1]).to_i64()
+    if p.plane.object(win).mat {
+        let call = desk.act.call("app.resize").word("app", slab_name(win)).num("width", (from[0] + edge_x * dx).to_f32()).num("height", (from[1] + edge_y * dy).to_f32())
+        p.do_(call.flag("from_left", edge_x < 0).flag("from_top", edge_y < 0))
+        return
+    }
     let .Some(i) = p.plane.slab_index(win) else { return }
     let w = std.num.clamp(from[0] + edge_x * dx, LEAST_W, MOST)
     let h = std.num.clamp(from[1] + edge_y * dy, LEAST_H, MOST)

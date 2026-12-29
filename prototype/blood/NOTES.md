@@ -1195,9 +1195,16 @@ keys, any resize; a tile has no keys of its own (the menu closes it).
   is not offered by the search.
 - While a tray is dragged its members are up as a held window is. Where one would come down in something that
   stays, or the tray on another tray, the whole group goes to the nearest place where none does.
-- A tray that grows (a drop, a new window) may come to lie over another tray or a window that is not its own;
-  belonging does not follow. A new window keeps off everything but the frames' own bare ground.
+- **Room, one rule** (`Plane.grow_for`, `desk.place.stopped`): the tray becomes the rectangle round itself and the
+  newcomer with the name's strip over it, margins stopped short of what is not its own. `behind` turns each such
+  thing into forbidden ground for the newcomer (exact, as the tray is a rectangle round both), so that the free
+  place function finds where it may go. A frame moved alone keeps its strip off the members it leaves.
+- **Decided:** a window put under the name is not moved, the tray grows up (moved only when it cannot); a
+  non-member left half on a tray is set off it; `app.move` onto a tray joins it, as a drop does; a new cube opens
+  in the group in use as an app does; fitting refuses when something foreign lies between the members.
+- Not covered: a member's window that grows by itself where the tray cannot (it sticks out, and may reach the
+  name of another part of its own tray).
 - Belonging is `Plane.belong`, not a field of the object, so that a window its shell brings back later is still in.
-- **Left** (first try): typing the name as a group is made (the name is given by `group.name`); resizing by a
-  corner (`app.resize` and "Fit to contents" do it); a proposal for the dock (the tray under an app's blocks in
-  the model); several selected objects (there is no selection yet); the folded group.
+- **Left:** typing the name as a group is made, rename by menu and double click, undoable (the name is given by
+  `group.name`); the tray as a plate in the dock's model; names when drawn back; several selected objects (there
+  is no selection yet); the folded group.
