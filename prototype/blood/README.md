@@ -106,7 +106,7 @@ every 2 s. Only at the start does it end, saying how much it needs. To see it wi
 ## Undo
 
 One history of everything done to the plane, in the order it was done: any object moved, sized, lifted or put down
-(what an undo brings back is up again if it was), an app filling the view and put back, a thing turned or given its next shape, the view panned, zoomed, turned, leaned or
+(what an undo brings back is up again if it was), an object minimised or brought back by its key or menu, an app filling the view and put back, a thing turned or given its next shape, the view panned, zoomed, turned, leaned or
 taken to an app, the desk and the board, a setting or a look (also those given with `--change`). Starting and
 closing apps are not undone; a step about an app that is gone is passed over.
 
@@ -201,8 +201,8 @@ and `Enter` goes into it. A key goes to one place: the app that has the keys, el
 the page's keys. A slab is a part like the others, named `slab.N` (its window's number), pointed at and focused
 as they are. The board's page does not show the slabs; their apps run on and are there again on the desk.
 
-Every slab has a title bar: the app's icon, name, window title, a maximize key (once it has a window) and a close
-key. The bar is the slab's own material, and the icon is printed on it: it leans, turns, zooms and is covered with
+Every slab has a title bar: the app's icon, name, window title, the keys zoom to fit, minimise and maximize (once
+it has a window) and a close key. The bar is the slab's own material, and the icon is printed on it: it leans, turns, zooms and is covered with
 the bar. Icons are loaded at the size they are seen at (up to 128 px, from the theme's larger file or the SVG),
 here, far out, in the dock and in the search alike. Where the desktop entry names no icon that can be had (and
 until it is loaded) there is the name's first letter on a tile; the console and the cube have a sign drawn in the
@@ -257,10 +257,21 @@ The desk's shadow falls on an app's picture as it does on the slab under it. "Sh
 (`build/desk --change app.shadows=20 --app foot`; it is yours, not a look's, and no preset holds it). Nothing
 outside a shadow changes. In full shadow at 50 % the worst case of text at 4.5 to 1 falls to about 3.6.
 
+**Minimising** puts an object out of the way without losing where it is: it shrinks where it stands, in 0.2 s, to
+a small solid tile with its icon and name (128 by 96 on the plane, the same for every object), its top left corner
+where the object's was, where the icon stood on the bar. Its room is free, and what stood or rested on it comes to
+rest again. The app is not resized and does not know: its pictures are paused as when it is out of sight, and its
+keys go to the object used before. The minimise key on the title bar, Minimise in any object's menu (also the
+dock's), `Alt+P` and `app.park` (toggles; by name) do it; one `Ctrl+Z` takes it back. It comes back in the same
+place by a click on the tile, its dock key, Go to it, the search or an app's activation, all through one path. A
+double click fills the view. Where its place was taken meanwhile it rests on top. The tile is dragged like anything
+else, has the menu, is at least 24 px to hit down to the least zoom, and is kept over a restart. Its dock key
+stands half way between flat and raised, with a dot.
+
 A window's title bar and keys keep their size on the screen at any zoom and lean (a key is at least 24 px). Seen
 smaller than 0.4, windows and the console show their icon and name instead, and every object is all handle: click
 it to go there, drag it to move it, double click a window to fill the view with it. A narrow bar keeps close,
-then maximize, then the name, then "zoom to fit".
+then maximize, then the icon, then minimise, then the name, then "zoom to fit".
 
 ## The search
 
@@ -327,15 +338,15 @@ while it runs.
   reads no file.
 
 **What is on the plane:** `$XDG_STATE_HOME/omaplane/plane` (else under `~/.local/state`) has a line for each object the desk makes itself,
-here the console and the cubes: place, open, floats, lifted, a cube's size. Windows are brought back by their
-shells. The console's own file of before (`omaplane/console`) is read once, while there is no `plane`.
+here the console and the cubes: place, open, floats, lifted, minimised, a cube's size. Windows are brought back by
+their shells, a minimised one minimised. The console's own file of before (`omaplane/console`) is read once, while there is no `plane`.
 
 ## The right-click menu
 
 Right click (pressed and let go without moving; a right drag still turns the view) on:
 
 - a thing: next shape, pause, colour, shape and glow as submenus, close;
-- an app's title bar or rim: fill the view or put it back, go to it, close;
+- an app's title bar or rim, or a tile: fill the view or put it back, go to it, minimise or bring back, close;
 - a control of the desk: mute, press, choose, switch, reset to its start;
 - empty ground: look, night or day, undo, redo, search apps, home view, lean, full screen.
 
@@ -439,6 +450,7 @@ real window is a step of `tools/front.sh search`.
 | `src/cli.blood` | those from the command line, until there is a panel |
 | `src/settings_file.blood` | what of them is kept over a restart: the file's text |
 | `src/anim.blood` | movement between states |
+| `src/park.blood` | minimising: the tile, the way back, the shrinking and growing |
 | `src/history.blood`, `undo.blood` | the one history: what a step is; reading the plane into it, putting it back |
 | `src/act.blood`, `doing.blood` | the table of actions; the one function that does them |
 | `src/starts.blood`, `place.blood`, `trail.blood` | starting apps and their slabs; free space; the way back |
