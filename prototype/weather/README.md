@@ -58,6 +58,29 @@ temperature in large with sky, wind, feels like, time and place; play or stop (S
 as a line of time, temperature as a line, rain (snow: paler) as bars, the shown hour marked, to drag or wheel to a
 whole hour; °C or °F; and the week. D and A are the hour after and before, as the arrows.
 
+**Another place.** Stepped in, **Places** (P) turns the diorama into the Earth, the same size on the same spot,
+lit by the true sun of the shown moment, the towns' lights on its night side. Drag turns it. A click picks that spot:
+it is that place's land again, with its weather, week and hours. **Home** (the Home key) goes back at once and is
+there whenever another place is shown; the last five picked stay as keys over the globe. Typed letters name a town
+(the largest first, Enter takes it); Backspace or **Land** closes. **Home weather** shows the own place's weather and
+hours over the other land, and the reading says so. A sea place has a land of sea.
+
+The wheel (or a touchpad's scroll) zooms towards what is under the pointer, up to 200 times (64 km across; a pixel
+is then about 110 m at 1080p). The ball keeps its size: what faces the person grows on it as on a lens (`sin b =
+m sin a`), so zoomed out it is the plain globe again. A drag moves by what is under the pointer. From 3 times every
+town of the list has a dot and the largest in view are named; from about 37 times a ring under the pointer shows the
+12 km a land would cover. A click takes a town whose dot is close by (170 km on the whole Earth, under 1 km at the
+nearest), else the spot, rounded to 0.01 degree, named after a town within 0.6 degrees or by its coordinates.
+
+The picture is the lowest zoom of the same EOxCloudless 2016 layer (16 tiles, z 2, fetched once). Nearer, sixteen
+tiles of the zoom that fits (10 at most) are fetched once the view has rested 0.4 s, four at a time; the
+newest 480 are kept (about 8 MB). Until all sixteen are there, and without network, the coarser picture stays. With
+no picture at all the ball shows the coasts and ice of the repo's mask (a degree apart).
+
+What is picked is the app's value for its feed (`choice.blood`), so it survives a restart. Home's feed goes on
+beside the other place's, and each place's data is kept under its coordinates, so a place seen before is there at
+once.
+
 **The week** is a key a day at the top, today and the seven after it (as many as the forecast has): weekday, a sign
 of the sky, high and low, and the water that falls, the day of the hour shown marked. A press shows that day at noon,
 and it then plays that day's hours from midnight to midnight, the timeline spanning them; Today or Now lead back. A
@@ -80,6 +103,9 @@ is not kept over a restart.
 | `ground.blood` | what really lies there: the map tiles, their classes and colours, whose they are |
 | `heights.blood`, `land.blood`, `town.blood`, `paint.blood` | the land: shape, water, sides and base; roads and where houses and trees stand; what a moment makes of it |
 | `flora.blood`, `picture.blood`, `light.blood` | the shapes of trees, houses and boulders as copies; the pictures (ground detail, cut earth, wood) and where each vertex lies in them; the light and air of a moment |
+| `globe.blood`, `earth_data.blood` | the Earth: the lens, its ball and marks, towns and names, the tiles a view wants; coasts and towns as text, written by `tools/earth.py` |
+| `app_globe.blood`, `choice.blood` | the app while it is the Earth; which place is shown, as told to the feed |
+| `near.blood` | the finer tiles of what is looked at |
 | `week.blood` | which hours are played (from now, or a picked day), where a hand's hour leads, the ring's first hour, a day in short |
 | `rim.blood`, `sunpath.blood` | the ring of 24 hours; the sun's way over the model and back from a ray to its hour |
 | `air.blood` | clouds, fog, rain and snow as lists |
@@ -149,7 +175,15 @@ WorldCover consortium". Its tiles come from Terrascope's map service (VITO), wit
 > You are allowed to use the Platform for any purpose, on the conditions that - It is legal - It has no adverse
 > effects on others users - It does not degrade any of open services due to high load
 
-Neither source says anything about keeping tiles; CC BY 4.0 allows copies. (EOX's tiles carry a week's HTTP cache
+**Natural Earth 5.1.2** (coasts, ice and towns of the globe: `ne_110m_land`, `ne_110m_glaciated_areas`,
+`ne_50m_populated_places_simple`, cut down into `earth_data.blood`), <https://www.naturalearthdata.com/about/terms-of-use/>:
+
+> All versions of Natural Earth raster + vector map data found on this website are in the public domain. You may use
+> the maps in any manner, including modifying the content and design, electronic dissemination, and offset printing.
+
+> No permission is needed to use Natural Earth. Crediting the authors is unnecessary.
+
+Neither source of tiles says anything about keeping them; CC BY 4.0 allows copies. (EOX's tiles carry a week's HTTP cache
 age; ours are kept until the cache is cleared, the pictures being of years long past.) Whenever the ground is
 drawn after the pictures and the thing is stepped into, a small button names them in the bottom left corner, as on
 maps; a press shows the whole credit in the reading pane.
@@ -177,7 +211,17 @@ For the ground, to `tiles.maps.eox.at` and `wmts.terrascope.be` over https: the 
 tiles that cover the 12 km round the rounded place (a tile is about 6 to 10 km wide), with the same user agent and
 no header of ours besides.
 
+A picked place is sent as the own one is, rounded to 0.01 degree. The globe asks `tiles.maps.eox.at` for the sixteen
+tiles of zoom 2 once, and, when zoomed in, for the sixteen round the middle of the view: zoom, column and row, so
+what is looked at is known to it to about a tile. Typing a name sends nothing.
+
 ## Known limits
+
+- Going back from the Earth to the land holds one frame for about 75 ms (the land's pictures go to the card again);
+  turning or zooming the Earth costs up to 15 ms of the main loop a frame, its ball being made anew.
+- The Earth's names are those of 1251 towns, in Latin letters; only ASCII is typed against them. A town that is not
+  among them is found by zooming.
+- Two new places within a minute may meet Open-Meteo's limit of 600 coordinates a minute; the second is tried again.
 
 - The heights are a grid of 24 by 24 over 12 km: Open-Meteo takes 600 coordinates a minute.
 - A change of daylight saving within the eight days is not seen: the answer has one offset for all of them.
@@ -192,6 +236,7 @@ no header of ours besides.
     blood/tools/sample.sh            # in prototype/: part "weather" drives it in a hidden window, no network
     blood build weather.check.main -o build/check --release
     build/check time testdata
+    python3 -I tools/earth.py DIR        # earth_data.blood again, from Natural Earth's GeoJSON in DIR
     build/check files DIR testdata SCENE [UNIX]  # a made-up place as the cache would hold it (DIR: a test's own)
     build/check fetch PLACEFILE CACHE   # fetches for real; use a public place (Zermatt: testdata is of it)
 
