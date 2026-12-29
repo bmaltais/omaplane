@@ -1085,3 +1085,37 @@ Form 2 of issue 28 is the row; the model of the plane (form 1) and drawing back 
 - **Drawn signs** (`sign.blood`): strokes in a box of 32, a value of the object's card, for what brings no
   picture: the console's three faders and the cube. Drawn in the ink of the day or night, on the dock's key, the
   search's row and the far view.
+
+## The dock as a model of the plane (2026-12-29, `prototype/blood-model`)
+
+Form 1 of issue 28, beside the row, on the same items and actions (`Target`: a key of an app, or a block of one
+object; `Item.only` narrows an app to it, so `dock.press` and `dock.menu` take an object's name). Row stays the
+default until both have been tried.
+
+- **Where:** the row's place, bottom middle: one habit, one hide rule, and the screen's edge stops the pointer.
+  Ground up to 360 x 190 (30 % x 24 % of the screen), tray 392 x 222 with its 16 px rim (10 px let the recess's lip
+  draw a second outline).
+- **Scale:** all objects with air, at least a screen's worth (one window is not blown up to the whole tray).
+  Strays: while the median short side would be under 20 px, the farthest from the median centre is left out of the
+  fit; the rest are then as large and as centred as without it. Hysteresis: kept while all the best view shows is
+  inside and the best is under 1 / 0.75 larger. It holds still while a hand is on it and glides 0.25 s after.
+- **Targets:** under 24 px a block takes a press around it, the nearest wins, then the smaller, then the higher.
+- **Height** is hinted: 3 + sqrt(z + body) px, 4 to 16.
+- **Cost:** redrawn only when a block, the frame or a state changed (the window check's rest step runs with it up).
+  A block is 19 KB of vertices; the dock's page has 2 MiB each of vertices and indices (before 1) and draws at
+  most 96 blocks; its buffer is about 2.5 MiB larger. A block whose middle is under a higher one shows no icon
+  (icons are laid over the solids).
+- **Night:** a block is told from the ground by its shade and icon more than by its colour.
+
+**Against the row,** by Fitts (ID = log2(D / W + 1), from nine places over a 1920 x 1080 screen, to every window;
+model W the block's short side, at least 24; a row key 44; a second window of an app needs a 28 px menu row):
+
+| windows + console | model: blocks, mean ID | row: mean ID, windows needing two presses |
+|---|---|---|
+| 5 + 1 | 24-41 px, 4.37 bits, one press | 4.90 bits, 2 of 6 |
+| 15 + 1 | 24-32 px, 4.56 bits, one press | 6.22 bits, 12 of 16 |
+
+At about 0.1 s a bit that is 0.05 s at five and 0.17 s at fifteen, and the row's menu must also be read (terminals
+often share a title), which Fitts does not count. For the row: its keys stay put (the model's blocks move as their
+objects do, and it rescales), a kept app starts from a stable place, and it takes 64 px of height against 222.
+Recommendation: **keep Row the default**; Model is the better one for a plane with many windows of few apps.

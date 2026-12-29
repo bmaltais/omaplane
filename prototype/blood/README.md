@@ -359,7 +359,8 @@ over it. It has its own depth picture, so an app's frame under it does not redra
 
 ## The dock
 
-A tray of keys at the bottom middle, level and still while the plane moves, in your look and light. In it are the
+A tray at the bottom middle, level and still while the plane moves, in your look and light. It has two forms
+(`dock.form`: Off, Row, Model; Row is the default). As a row it is a tray of keys: in it are the
 apps you keep, in your order, then whatever else is open, in the order it came. Nothing in it knows a kind: the
 console and cubes are in it like any window, by their desktop entry, app id or name.
 
@@ -378,9 +379,19 @@ console and cubes are in it like any window, by their desktop entry, app id or n
   `Enter` press (`Shift`: one more), `Up`, `Menu` or `Shift+F10` its menu, `Esc` back. Any other key leaves.
 - **Hides** by `dock.hide`: Never, When filled (the default: while an app fills the view), Always. Away, it comes
   when the pointer rests at the bottom edge, and takes no input where it is not drawn.
-- `dock.form` is Off or Row. The actions are `dock`, `dock.press`, `dock.new`, `dock.keep`, `dock.move`,
+- The actions are `dock`, `dock.press`, `dock.new`, `dock.keep`, `dock.move`,
   `dock.menu`; keeping and moving can be undone. The kept apps and their order are one line each in
   `$XDG_STATE_HOME/omaplane/dock`.
+
+**As a model** (`dock.form` = Model) it is a small model of the plane: every object a small block in its true
+place and proportion, with its icon, standing as high as its object does (less than true), and the part in view
+framed. Press a block to fly there, again to go back; middle press for one more of its app; right press for its
+menu; drag it to move the object (one step of undo, the plane's own rules of room and height). Press or drag the
+bare ground, or the frame, and the view goes there; the wheel zooms it. Kept apps that are not open are flat keys
+beside it (four; the last then opens the search). Keys and marks are as in the row, `Left` and `Right` going by
+place; a block has no order to change. The model holds all objects with some air, and at least a screen's worth of
+the plane. When the middle object would be under 20 px short, the farthest are left out of the fit and lie at the
+rim towards where they are. It keeps its scale and place until something leaves it or could be a third larger.
 
 An app asks with
 `xdg_activation_v1`. Without a good token it is only marked. A good one comes from the app with the keys (a link
@@ -389,8 +400,8 @@ gone to, and the view moves only if it was not all in sight. A start answered by
 no empty slab behind. `attention.go` off: such asks are marked too (our starts are still gone to). The action is
 `app.attention`, and `p.list()` says `asks`.
 
-A window's picture on the key is for later. `tools/front.sh` checks the dock
-(part `dock`); its order, grouping, press meaning, hide rule and layout are unit tests.
+A window's picture on the key is for later. `tools/front.sh` checks the dock (part `dock`, both forms); its order,
+grouping, press meaning, hide rule, layout and the model's places and targets are unit tests.
 
 ## Layout
 
@@ -452,6 +463,7 @@ A window's picture on the key is for later. `tools/front.sh` checks the dock
 | `src/searching.blood`, `search.blood` | what the search finds and does; the order of its rows |
 | `src/dock.blood`, `dock_row.blood`, `dock_draw.blood` | the dock: its rules on plain data; its state, events and page; how its keys look |
 | `src/attention.blood`, `../host/src/activation.blood` | windows that ask for attention; the tokens that say the person asked |
+| `src/dock_model.blood`, `dock_model_page.blood`, `dock_model_draw.blood` | the model: places, scale and targets on plain data; blocks, drags and the view; how they look |
 | `src/menu.blood`, `menu_rows.blood` | the right-click menu: opening, pointer, wheel, keys; its rows, as data |
 | `src/menu_draw.blood`, `menu_fan.blood`, `menu_mesh.blood` | its sun, ring and list; the fan's geometry; the slices |
 | `src/gpu_front.blood`, `shaders/front.wgsl` | the front layer on the card: over a kept picture of the plane, shadow, icons |
