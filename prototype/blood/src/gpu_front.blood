@@ -11,11 +11,10 @@ namespace desk.ffi
 @repr(C) @derive(Copy)
 pub struct FrontVertex { a: [f32; 4], b: [f32; 4] }
 
-/// The layer's pages: what is asked for (the search, a menu), and the HUD's dock and map, which stay while those
-/// come and go.
+/// The layer's pages: what is asked for (the search, a menu), and from `HUD` on one for each component of the HUD
+/// (`desk.hud.list`), which stay while those come and go, and one for its eight places.
 pub const OVER: u32 = 0
-pub const DOCK: u32 = 1
-pub const MAP: u32 = 2
+pub const HUD: u32 = 1
 
 /// What a picture has of one page. `dy`: how far below its place it is, whole px; `seen`: how much of it, 0 to
 /// 1; `clip`: the part of the window it and its shadows take (x, y, width, height), for the fade. Its quads are
@@ -24,9 +23,9 @@ pub const MAP: u32 = 2
 pub struct FrontPage { there: bool = false, dy: f32 = 0.0, seen: f32 = 0.0, shadows: u32 = 0, icons: u32 = 0, clip: [u32; 4] = [0, 0, 0, 0] }
 
 /// What a picture has of the front layer. `plane_changed`: the plane is not as it was last drawn under the
-/// layer. The quads are the map's, then the dock's, then the other page's, then the lying pointer's.
-@derive(Copy)
-pub struct FrontFrame { shown: bool, plane_changed: bool, over: FrontPage, dock: FrontPage, map: FrontPage, points: u32 }
+/// layer. `pages`: the HUD's, each with its number, in the order they are drawn. The quads are theirs in that
+/// order, then the other page's, then the lying pointer's.
+pub struct FrontFrame { shown: bool, plane_changed: bool, pages: Vec<(u32, FrontPage)> = [], over: FrontPage, points: u32 }
 
 pub service Front {
     /// The picture of icon slot `slot`: square, of its band's side, `r g b a`, alpha multiplied in.
@@ -146,8 +145,8 @@ pub layer Front.Vulkan: Front needs { Vk, Mem, FrontMem, ShowMem, std.sys.Stdio,
         let f = c.front_layer()
         let n = quads.len() * 32
         if n > 0 { let _ = FrontMem.quads(c.front_region(f, OVER, F_QUADS, n), quads, n) }
-        f.how = how
         if how.plane_changed || !how.shown { f.base_ok = false }
+        f.how = how.clone()
         c.front = .Some(move f)
         let _ = std.hot.try_box_put(g, move c)
     }
@@ -233,8 +232,7 @@ struct PageBuf {
 }
 
 struct FrontLayer {
-    /// The other page's, the dock's and the map's (OVER, DOCK, MAP); the first holds the quads and the waiting
-    /// icons too.
+    /// The other page's and the HUD's (from `HUD` on); the first holds the quads and the waiting icons too.
     pages: Vec<PageBuf>
     /// front.wgsl's: the plane's picture and the icons
     own_layout: u64
@@ -302,11 +300,14 @@ fn Card.front_layer(mut c: Card) -> FrontLayer needs { Vk, Mem, std.sys.Stdio, s
     let mib: u64 = 1048576
     // globals, elements, inks, surfaces, cells, near list, covers, vertices, indices, quads, staging
     let over = c.front_page([desk.palette.WORDS * 4, 1024 * 48, 8192 * 128, 8 * 128, 4096 * 8, 65536 * 4, 32 * 32, 4 * mib, 4 * mib, 512 * 6 * 32, F_CAP_STAGING])
+    let pages: Vec<PageBuf> = [move over]
     // the dock's page has the overview's names too, the map's a block for every object of the plane; their quads
-    // are with the other's
-    let dock = c.front_page([desk.palette.WORDS * 4, 1024 * 48, 4096 * 128, 8 * 128, 4096 * 8, 65536 * 4, 4 * 32, 2 * mib, 2 * mib, 0, 0])
-    let map = c.front_page([desk.palette.WORDS * 4, 1024 * 48, 4096 * 128, 8 * 128, 4096 * 8, 65536 * 4, 4 * 32, 2 * mib, 2 * mib, 0, 0])
-    let pages: Vec<PageBuf> = [move over, move dock, move map]
+    // are with the other's. The last is the eight places', with a plate each
+    let components = desk.hud.list().len()
+    for i in 0..=components {
+        let plates: u64 = if i == components { 32 } else { 8 }
+        pages.push(c.front_page([desk.palette.WORDS * 4, 1024 * 48, 4096 * 128, plates * 128, 4096 * 8, 65536 * 4, plates * 4 * 32, 2 * mib, 2 * mib, 0, 0]))
+    }
 
     // front.wgsl: two sampled images, read texel for texel
     reset(c.pad)
@@ -349,7 +350,7 @@ fn Card.front_layer(mut c: Card) -> FrontLayer needs { Vk, Mem, std.sys.Stdio, s
         pages, own_layout, own_pool, own_set, layout
         under, shadow, icon, point, icons, fresh: true, copies: [], staged: 0, base: Picture { image: 0, memory: 0, view: 0 }, base_size: [0, 0]
         depth: Picture { image: 0, memory: 0, view: 0 }, base_ok: false
-        how: FrontFrame { shown: false, plane_changed: false, over: FrontPage {}, dock: FrontPage {}, map: FrontPage {}, points: 0 }
+        how: FrontFrame { shown: false, plane_changed: false, over: FrontPage {}, points: 0 }
     }
 }
 
@@ -451,8 +452,7 @@ fn Card.under_front(mut c: Card, view: u64, canvas: [f32; 4]) needs { Vk, Mem, s
     if own == 0 { c.still_ok = false }
 }
 
-/// Inside that pass: the plane, the map and the dock over it, the other page over those, and the lying pointer on
-/// top.
+/// Inside that pass: the plane, the HUD's pages over it, the other page over those, and the lying pointer on top.
 fn Card.draw_front(c: Card) needs { Vk, Mem, std.Unsafe } {
     let .Some(f) = c.front else { return }
     let sets = keep(c.pad, [f.own_set])
@@ -462,10 +462,11 @@ fn Card.draw_front(c: Card) needs { Vk, Mem, std.Unsafe } {
         Vk.bind_pipeline(c.cb, 0, f.under)
         Vk.draw_instances(c.cb, 3, 1, 0, 255)
     }
-    c.draw_page(f, MAP, f.how.map, 0)
-    let at = 6 * (f.how.map.shadows + f.how.map.icons)
-    c.draw_page(f, DOCK, f.how.dock, at)
-    let first = at + 6 * (f.how.dock.shadows + f.how.dock.icons)
+    let first: u32 = 0
+    for at in f.how.pages {
+        c.draw_page(f, at.0, at.1, first)
+        first += 6 * (at.1.shadows + at.1.icons)
+    }
     c.draw_page(f, OVER, f.how.over, first)
     if f.how.points > 0 {
         let buffers = keep(c.pad, [f.pages[0].buffer])
