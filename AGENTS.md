@@ -3,7 +3,7 @@
 A plan (the map below) and a working prototype in daily use by the owner. Issues live on GitHub (`gh`, repo `bmaltais/omaplane`).
 
 ## Code
-- `prototype/blood` (the program), `prototype/host`, `prototype/launch`, `prototype/console` (the mixer, an app of its own): pure Blood; no C or Rust of ours. `prototype/values` is the frozen Rust reference. Read a folder's README.md and NOTES.md before changing it.
+- `prototype/blood` (the program), `prototype/host`, `prototype/launch`, `prototype/console` (the mixer, an app of its own), `prototype/cube` (the glowing cube, an app of its own) and `prototype/thing` (what such an app and the desk say to each other): pure Blood; no C or Rust of ours. `prototype/values` is the frozen Rust reference. Read a folder's README.md and NOTES.md before changing it.
 - `main` holds what works. Branch off it, open a PR, merge once the checks a change touches pass.
 - Test little. A rule on plain data (places, order, sizes, undo, search, menus, camera, settings) is a unit test in Blood, `verify.property` when it must hold after any run of moves; a window script only for drawing, real apps, outside input, processes or card memory. Run only the `tools/PART.sh` a change touches, once, on the final code. `tools/check.sh` is for a wide change before a release.
 - Windows in tests only through `prototype/blood/tools/headless.sh`, never on the real screen.

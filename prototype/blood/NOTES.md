@@ -483,9 +483,12 @@ stays:
   `nd quick brown fox`.
 ## Things and lamps (2026-12-28, `prototype/blood-cube`)
 
-- Things are their own list (`Plane.things`): things.blood (what one is, actions), things_hands.blood (pointer),
-  thing_light.blood (what the card gets), gpu_things.blood. A new kind of thing wants a shape in
-  shaders/thing.wgsl and a `Thing` field to say which.
+- Things are their own list (`Plane.things`): things.blood (what holds for any, actions), things_hands.blood
+  (pointer), thing_light.blood (what the card gets), gpu_things.blood.
+- What a thing is belongs to its app (2026-12-29, issue 46): `../cube`, a package that knows nothing of the desk,
+  speaking `../thing` (plain values both ways). The desk keeps each thing's state and the app's setting values and
+  asks. Listed in `src/bundled.blood`, which alone names an app (`tools/check.sh` holds it to that). A new kind of
+  thing is a package and a line there; a new shape still wants its case in shaders/thing.wgsl.
 - A thing is marched in the fragment shader over a quad that holds its glow, drawn after the kept picture. Its
   shadow is in the kept picture (below), so a turning or moving one draws the whole picture again.
 - Lamps are a second set of shaders, patched from ../values' WGSL by tools/shaders.sh (it fails when the line
