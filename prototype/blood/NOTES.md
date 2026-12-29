@@ -753,19 +753,31 @@ The owner's rule: the camera stays, the window comes to it; one movement, the sa
 ## One kind of object (2026-12-28, `prototype/blood-objects`, issue 46)
 
 - `object.blood` holds `Object` and one rule each for height, room, the free place and riding. It names no kind
-  (`tools/check.sh` looks). `on_the_plane.blood` makes the objects from the slabs, the console and the things, and is
-  the one place that knows them. The objects are made when asked, not yet kept: the state is still in three places.
+  (`tools/check.sh` looks).
+- **Stored** (`prototype/blood-objects2`): `Plane.objects` is the one place for where each is, how high, whether it
+  floats and whether it was lifted on purpose. A slab keeps its window, a thing its turn and shape, the console only
+  its sound; all tied by number. `on_the_plane.blood` makes the three kinds and holds the one take, move, let go,
+  lift, place and close; a kind branches only where its app has something of its own (a window's resize, keys and
+  large view). A closed console stays in the list, `gone`. A large window's object keeps the size it goes back to.
 - **Heights:** the underside of every solid is as far over the ground as its height, so one at rest is at the top of
   what it covers, over the ground (`canvas.z`): a window's thickness comes out of that, no constant. A part as thin
   as nothing keeps 0.5 px. Held, it is its `hover` (26) higher. A wedge is met where it is covered; what stands out
   of it (keys, dials: `Scene.protrusion`) counts over all of it, so a window over the console's bare margin alone
   keeps that gap.
-- One that floats over bare ground hovers (it was lifted), unless something lies on it: then it is on the ground.
-  Open: one whose support closes keeps hovering.
+- **What floats** was lifted (Alt+E, the menu: it stays up over bare ground) or let go of over something: then it
+  comes to lie once nothing is under it. This is done inside the action that took that away (`Plane.settle`), so
+  undo takes both back. Let go over a floating one it now floats over it, and no longer lies under it.
 - Where the kinds differed, now one behaviour: a new window keeps off a floating console and the room the console
   grows into also when it grows or is moved; a rider whose place is taken moves aside under the console too; a cube
   between a window and a floating console rides on the higher one; one with things standing out never steps aside
   in a trade.
+- With one action for all (`app.move`, `go`, `fit`, `lift`, `close`): `app.fit` works on a thing; going to the
+  console or a thing larger than the window zooms out as for a window; `app.move` of the console keeps off things
+  and floating windows as a window's does, and says where it went when something was in the way; taking the console
+  uses it, floating or not; lifting or putting it down goes to it if it is out of sight.
+- **Left:** one pick (`under`, `touch`, `console_frame`, `console_seen` are still four); undo and restart states
+  (they do not record whether a floating one was lifted, so one put back floating may later come to lie); menu rows,
+  search and `app.*` still find each kind by name.
 
 ## The transport keys (2026-12-28)
 
