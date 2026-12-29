@@ -1,0 +1,237 @@
+/// The desk's side of the console (console.mix): what the console is told of the plane, its values in the model,
+/// what a person does to it, and when it is seen. The console knows nothing of the desk; matching a process to an
+/// app on the plane is the desktop's knowledge and lies here.
+namespace desk.app
+
+/// What the desk keeps for the console.
+struct Heard {
+    /// The columns as the parts were last laid out.
+    shape: str = ""
+    /// The plane as the console was last told of it.
+    told: str = ""
+    /// Which app each process belongs to (0: none), for as long as the same apps are there.
+    owners: Vec<(i32, u64)> = []
+    apps: str = ""
+    /// Levels have moved and wait for their turn to be shown.
+    fresh: bool = false
+    /// When the sound system is next tried (std.perf time, ns; 0: it is there).
+    redial: u64 = 0
+}
+
+/// The number an app keeps while it is on the plane: its windows' process, else the process it was started as.
+fn app_key(s: Slab) -> u64 { if s.pid > 0 { s.pid.to_u64() } else if s.start > 0 { s.start.to_u64() } else { 0u64 } }
+
+/// The apps on the plane, each once, named as on its bar.
+fn Plane.sounding_apps(pl: Plane) -> Vec<console.mix.App> {
+    let out: Vec<console.mix.App> = []
+    for s in pl.slabs {
+        let key = app_key(s)
+        if key == 0 { continue }
+        let known = false
+        for a in out { if a.key == key { known = true } }
+        if !known { out.push(console.mix.App { key, name: s.name.clone() }) }
+    }
+    out
+}
+
+/// The process that started `pid`; 0 when it cannot be read.
+fn parent(pid: i32) -> i32 needs { std.sys.Fs } {
+    let raw = std.sys.Fs.read("/proc/$pid/stat") catch { std.sys.IoError { .. } => { return 0 } }
+    let line = std.text.from_utf8_lossy(raw)
+    // the name, which may hold anything, is in brackets before the state and the parent
+    let end: u64 = 0
+    for i in 0..line.len() { if line.byte(i).to_u32() == 41 { end = i } }
+    if end == 0 || end + 2 >= line.len() { return 0 }
+    let rest: str = line[end + 2..line.len()].clone()
+    let words = std.text.split(rest, " ")
+    if words.len() < 2 { return 0 }
+    let n = std.num.parse_u64(words[1].clone()) catch { std.Malformed { .. } | std.Overflow => { 0u64 } }
+    if n < 2147483647u64 { n.to_i32() } else { 0i32 }
+}
+
+/// The app on the plane the process `pid` belongs to: its window's process or the one started, or a child of it;
+/// else one in the session of a start, or carrying a start's mark. 0 for none.
+fn Plane.owner_of_sound(pl: Plane, pid: i32) -> u64 needs { std.sys.Fs, launch.Posix } {
+    let us = launch.Posix.getpid()
+    let at = pid
+    for _ in 0..32u64 {
+        if at <= 1 || at == us { break }
+        for s in pl.slabs { if at == s.pid || at == s.start { return app_key(s) } }
+        at = parent(at)
+    }
+    for s in pl.slabs { if s.start > 0 && launch.of_start(pid, s.start) { return app_key(s) } }
+    let mark = launch.mark_of(pid)
+    if mark.is_empty() { return 0 }
+    for st in pl.starts {
+        if st.mark != mark { continue }
+        for s in pl.slabs { if s.start == st.pid { return app_key(s) } }
+    }
+    0
+}
+
+/// How many columns there is room for on each side of the console: none may come to lie on a slab. A slab that
+/// fills the view counts where it goes back to.
+fn Page.room_beside(p: Page) -> (u64, u64) {
+    let taken: Vec<desk.geom.Rect> = []
+    for s in p.plane.slabs {
+        if p.plane.large is .Some(l) && l.id == s.id { taken.push(outline(l.x, l.y, l.w, l.h)) } else { taken.push(outline(s.x, s.y, s.w, s.h)) }
+    }
+    let on = p.scene.stand
+    let left: u64 = 0
+    let right: u64 = 0
+    while left < console.mix.MOST {
+        let w = console.mix.STRIP_W * (left + 1).to_f32()
+        if !desk.place.clear(taken, desk.scene.desk_footprint(desk.scene.Stand { x: on.x - w, w }), 0.0) { break }
+        left += 1
+    }
+    while right < console.mix.MOST {
+        let w = console.mix.STRIP_W * (right + 1).to_f32()
+        if !desk.place.clear(taken, desk.scene.desk_footprint(desk.scene.Stand { x: on.x + on.w, w }), 0.0) { break }
+        right += 1
+    }
+    (left, right)
+}
+
+/// Tells the console of the plane when anything of it has changed that it goes by.
+fn Page.tell_console(mut p: Page) needs { std.sys.Fs, launch.Posix } {
+    if p.mixer.demo { return }
+    let apps: str = ""
+    let places: str = ""
+    for s in p.plane.slabs {
+        apps.push("${s.pid},${s.start},${s.name};")
+        places.push("${s.x},${s.y},${s.w},${s.h};")
+    }
+    let pids = p.mixer.pids()
+    let now = "$apps$places ${p.heard.shape}"
+    for pid in pids { now.push(" $pid") }
+    if now == p.heard.told { return }
+    p.heard.told = now
+    if apps != p.heard.apps {
+        p.heard.apps = apps
+        p.heard.owners.clear()
+    }
+    for pid in pids {
+        let known = false
+        for o in p.heard.owners { if o.0 == pid { known = true } }
+        if !known { p.heard.owners.push((pid, p.plane.owner_of_sound(pid))) }
+    }
+    let room = p.room_beside()
+    let changed = p.mixer.take(.Plane { apps: p.plane.sounding_apps(), owners: p.heard.owners.clone(), left: room.0, right: room.1 })
+    if changed { p.console_changed() }
+}
+
+/// The columns or their values changed: the parts are laid out again when other columns are there, and the
+/// values taken into the model.
+fn Page.console_changed(mut p: Page) {
+    let shape = "${p.mixer.lead}"
+    for c in p.mixer.columns { shape.push("|${c.id} ${c.off} ${c.name}") }
+    if shape != p.heard.shape {
+        p.heard.shape = shape
+        p.layout()
+        // parts have other numbers: nothing goes on moving for the one that had them
+        let reduced = p.anim.reduced
+        let now = p.anim.now
+        p.anim = desk.anim.Anim.new(p.plane.parts.len() * 2)
+        p.anim.reduced = reduced
+        p.anim.now = now
+        // things stand on the console, and it shades the apps
+        p.things_old = true
+        p.apps_old = true
+    }
+    p.show_sound()
+}
+
+/// The console's volumes and mutes, as its parts show them.
+fn Page.show_sound(mut p: Page) {
+    if p.mixer.demo { return }
+    for i in 0..console.mix.MOST {
+        let volume: f32 = 0.0
+        let muted: f32 = 0.0
+        if i < p.mixer.columns.len() {
+            volume = std.f32.min(p.mixer.columns[i].volume, 100.0)
+            muted = if p.mixer.columns[i].muted { 1.0 } else { 0.0 }
+        }
+        p.plane.model.v[desk.scene.VOLUME.to_u64() + i] = volume
+        p.plane.model.v[desk.scene.MUTED.to_u64() + i] = muted
+    }
+}
+
+/// The levels as last heard.
+fn Page.show_levels(mut p: Page) {
+    p.heard.fresh = false
+    for i in 0..console.mix.MOST {
+        let level: f32 = 0.0
+        if i < p.mixer.columns.len() { level = std.f32.round(p.mixer.columns[i].level * 100.0) }
+        p.plane.model.v[desk.scene.LEVEL.to_u64() + i] = level
+    }
+}
+
+/// The console's column a dial or mute key is of: by the word its name ends in.
+fn Page.column_of_part(p: Page, name: str) -> Option<u64> {
+    for head in ["desk.dial.", "desk.mute."] {
+        if !name.starts_with(head) { continue }
+        let word: str = name[head.len()..name.len()].clone()
+        for i in 0..p.mixer.columns.len() { if p.mixer.columns[i].word == word { return .Some(i) } }
+    }
+    .None
+}
+
+/// Part `id` was turned or pressed: the console is told what it shows now, and shows what it took.
+fn Page.told_console(mut p: Page, id: u32) {
+    if p.mixer.demo || id == 0 { return }
+    let part = p.plane.parts[id.to_u64() - 1]
+    let .Some(i) = p.column_of_part(part.name) else { return }
+    let column = p.mixer.columns[i].id
+    let v = part.value(p.plane.model)
+    let _ = p.mixer.take(if part.kind == desk.scene.DIAL { .Volume { column, to: v } } else { .Mute { column, on: v != 0.0 } })
+    p.show_sound()
+}
+
+/// `sound.volume` and `sound.mute`: `volume`, or with none the mute (`on`, or the other one).
+fn Page.set_sound(mut p: Page, name: str, volume: Option<f32>, on: Option<bool>) -> desk.act.Answer {
+    if p.mixer.demo { return desk.act.no("this console is made up (--demo-sound)") }
+    let found = p.mixer.find(name)
+    // as the other actions name an app: slab.N, its app id, its title
+    if found.is_none() && p.find_app(name) is .Some(i) { found = p.mixer.of_app(app_key(p.plane.slabs[i])) }
+    let no_column = "'$name' has no column on the console: it has made no sound, or is not on the plane"
+    let .Some(id) = found else { return desk.act.no(no_column) }
+    let .Some(i) = p.mixer.index(id) else { return desk.act.no(no_column) }
+    if p.mixer.columns[i].off { return desk.act.no("there is no sound system, or no ${p.mixer.columns[i].name}") }
+    let _ = p.mixer.take(if volume is .Some(to) { .Volume { column: id, to } } else { .Mute { column: id, on: on ?? !p.mixer.columns[i].muted } })
+    p.show_sound()
+    let answer = desk.act.done()
+    answer.name = p.mixer.columns[i].word.clone()
+    answer
+}
+
+/// Undo's way back: the column as it was. One that is gone is passed over.
+fn Page.put_sound(mut p: Page, id: u32, volume: f32, muted: bool) {
+    let _ = p.mixer.take(.Volume { column: id, to: volume })
+    let _ = p.mixer.take(.Mute { column: id, on: muted })
+    p.show_sound()
+}
+
+/// Whether the console can be seen: it is on the desk's page, in the window, and no app fills the view.
+fn Page.console_in_view(p: Page) -> bool {
+    if p.v.board || p.plane.lifted() is .Some(_) { return false }
+    let w = p.v.w.to_f32()
+    let h = p.v.h.to_f32()
+    shows(desk.geom.view(w, h, p.v.camera.at), desk.scene.desk_footprint(p.scene.stand), w, h)
+}
+
+/// The console on one line, for the checks: where it stands, and each column with where its dial and mute key
+/// are seen.
+fn Page.sound_line(p: Page) -> str {
+    let w = p.v.w.to_f32()
+    let h = p.v.h.to_f32()
+    let out = "x ${whole_px(p.scene.stand.x)} width ${whole_px(p.scene.stand.w)}"
+    for c in p.mixer.columns {
+        out.push(" | ${c.word} [${c.name}] volume ${whole_px(c.volume)} muted ${c.muted} off ${c.off} level ${whole_px(c.level * 100.0)}")
+        for part in ["desk.dial.${c.word}", "desk.mute.${c.word}"] {
+            if p.scene.middle(p.id_of(part), w, h, p.v.camera.at) is .Some(at) { out.push(" at ${whole_px(at.0)},${whole_px(at.1)}") }
+        }
+    }
+    out
+}
+
+fn whole_px(v: f32) -> i32 { std.f32.round(v).to_i32() }

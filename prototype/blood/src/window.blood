@@ -82,8 +82,9 @@ pub service Win {
     /// Asks for a `FRAME` event; the request goes out with the next present.
     fn frame(win: u64)
     fn fullscreen(win: u64, on: bool)
-    /// `next` also wakes, with `WATCHED`, when `fd` is readable (-1: none). Whoever watches must read it.
-    fn watch(win: u64, fd: i32)
+    /// `next` also wakes, with `WATCHED`, when one of `fds` is readable (-1: none). Whoever watches must read
+    /// them all: it is not said which.
+    fn watch(win: u64, fds: Vec<i32>)
     /// The compositor's keyboard layout as xkb's text; "" before it has said.
     fn keymap(win: u64) -> str
 }
@@ -96,8 +97,8 @@ pub layer Win.Wayland: Win needs { Wl, Xkb, Sys, WlTables, std.Unsafe } {
         let toplevel = peek(win).toplevel
         let _ = if on { request(toplevel, 11, 0, [0u64]) } else { request(toplevel, 12, 0, []) }
     }
-    fn watch(win: u64, fd: i32) {
-        std.hot.with_box_mut<Wayland, ()>(win, { (mut w: Wayland) -> () => { w.watch = fd } })
+    fn watch(win: u64, fds: Vec<i32>) {
+        std.hot.with_box_mut<Wayland, ()>(win, { (mut w: Wayland) -> () => { w.watch = fds.clone() } })
     }
     fn keymap(win: u64) -> str { keymap_text(win) }
     fn open(w: u32, h: u32) -> u64 { open_window(w, h) }
@@ -249,7 +250,7 @@ struct Wayland {
     again: u64
     /// The layout as text, and another file to wake for (-1: none).
     text: str
-    watch: i32
+    watch: Vec<i32>
     queue: std.VecDeque<Event>
     /// The pointer's picture (outer_pointer.blood).
     outer: Outer = Outer {}
@@ -295,7 +296,7 @@ priv fn open_window(width: u32, height: u32) -> u64 needs { Wl, Xkb, Sys, WlTabl
     let win = std.hot.box_new(Wayland {
         display, compositor: 0, surface: 0, wm_base: 0, seat: 0, pointer: 0, keyboard: 0
         xkb: Xkb.context_new(0), keymap: 0, keys: 0, xdg: xdg_tables()
-        w: width, h: height, configured: false, x: 0.0, y: 0.0, toplevel: 0, mods: 0, rate: 25, delay: 600, held: 0, again: 0, text: "", watch: -1, queue: std.VecDeque.new()
+        w: width, h: height, configured: false, x: 0.0, y: 0.0, toplevel: 0, mods: 0, rate: 25, delay: 600, held: 0, again: 0, text: "", watch: [], queue: std.VecDeque.new()
     })
     // wl_display.get_registry
     let registry = request(display, 1, WlTables.registry().raw(), [0u64])
@@ -339,10 +340,10 @@ priv fn next_event(win: u64, ms: i32) -> Event needs { Wl, Xkb, Sys } {
             continue
         }
         let _ = Wl.flush(display)
-        // struct pollfd: the file, then POLLIN; the compositor's and, when there is one, the watched one
+        // struct pollfd: the file, then POLLIN; the compositor's and the watched ones
         let fds: Vec<u64> = [Wl.fd(display).to_u64() | (1u64 << 32)]
-        let other = std.hot.with_box<Wayland, i32>(win, { (w: Wayland) -> i32 => w.watch })
-        if other >= 0 { fds.push(other.to_u32().to_u64() | (1u64 << 32)) }
+        let others = std.hot.with_box<Wayland, Vec<i32>>(win, { (w: Wayland) -> Vec<i32> => w.watch.clone() })
+        for other in others { if other >= 0 { fds.push(other.to_u32().to_u64() | (1u64 << 32)) } }
         let again = repeat_due(win)
         let wait = if again == 0 { ms } else {
             let now = std.perf.now_ns()
@@ -366,7 +367,9 @@ priv fn next_event(win: u64, ms: i32) -> Event needs { Wl, Xkb, Sys } {
         } else if Wl.read_events(display) < 0 || Wl.dispatch_pending(display) < 0 {
             break
         }
-        if fds.len() > 1 && fds[1] >> 48 != 0 {
+        let watched = false
+        for i in 1..fds.len() { if fds[i] >> 48 != 0 { watched = true } }
+        if watched {
             std.hot.with_box_mut<Wayland, ()>(win, { (mut w: Wayland) -> () => { w.push(WATCHED, 0, 0.0, 0.0) } })
         }
     }

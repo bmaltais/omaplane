@@ -1,7 +1,7 @@
 # The mixing desk in Blood
 
 A first try at [Blood](https://github.com/anomalyco/blood) 0.0.25 (see `BRIEF.md`; findings in `NOTES.md`).
-It draws the mixing desk of `../values` and the board of every part in every state (`B`, or `--view board`) in the
+It draws the mixing desk of `../values` (its columns now the computer's real sound, "The console" below) and the board of every part in every state (`B`, or `--view board`) in the
 four looks, with that folder's WGSL (built in) and set files (read at run time).
 
 ## Repeat
@@ -52,6 +52,7 @@ tools/front.sh                                                     # the front l
 tools/card.sh                                                      # pictures on the card, against test clients
 tools/stand.sh                                                     # the glowing cube on windows, on the console, beside them
 tools/memory.sh                                                    # a full graphics card (never the real one filled)
+tools/sound.sh                                                     # the console's real sound, against a server of its own
 tools/settings.sh                                                  # settings against the Rust
 tools/actions.sh                                                   # starting, going, back, closing, the wheel
 tools/undo.sh                                                      # undo of everything done to the plane (needs foot)
@@ -68,7 +69,8 @@ tools/speed.sh                                                     # Rust agains
 
 Options, for the window and offscreen: `--view desk|board`, `--set 1-4` (the look), `--night`, `--accent NAME|#rrggbb`, `--no-glass`,
 `--velvet`, `--reduced`, `--keys KEYS` (presses them first), `--no-text`, `--say TEXT`, `--stats`, `--app COMMAND`
-(any number of times), `--do 'ACTION VALUES'` (any number of times), `--app-wait SECONDS` and `--times`; as `../values`:
+(any number of times), `--do 'ACTION VALUES'` (any number of times), `--app-wait SECONDS`, `--times` and `--demo-sound`
+(the console's four made-up columns, for pictures and checks that are held against them); as `../values`:
 `--tilt DEG`, `--look X,Y,ZOOM`, `--turn DEG`, `--hover ID`, `--press ID`, `--focus ID`; and `--where ID`.
 
 The settings have no panel yet; these try them (`src/cli.blood` lists them all), taken in the order written:
@@ -149,6 +151,19 @@ starting, running, silent or ended), the page's things with role, state and valu
 The search does everything through these (`search`, `app.start`, `app.go`, `setting.set`, `setting.step`, ...); an
 action with a `title` in the table is offered in it. For a **dock:** `p.list().apps`, then per app `app.go`, `app.close`, `app.move`, `app.resize` with
 `.word("app", row.name)`; `view.home`, `keys.take`. A name stays as long as its slab is there.
+
+## The console
+
+The mixing desk is the console of `../console` on the computer's real sound: Speakers and Microphone, and a column
+for every app on the plane that makes sound (a program outside the desk gets none). The dial is the volume, the
+mute key mutes, the meter is the level; all three follow changes made elsewhere. From `--do`, or right click a
+dial or key: `sound.volume APP PERCENT` and `sound.mute APP [on|off]`, APP being an app's name, `speakers` or
+`microphone`; `Ctrl+Z` takes them back. The console grows away from the windows and never moves one.
+
+Meters are read only while the console is in view, and never switch the microphone on: its meter moves while
+another program records. Without a sound system the two columns are there, off, and come alive when one starts.
+The transport keys still only draw. A sandboxed app that numbers its processes for itself (Flatpak) is probably
+not matched to its window (not tried).
 
 ## Apps on slabs
 
