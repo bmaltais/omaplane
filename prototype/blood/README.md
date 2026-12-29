@@ -202,8 +202,10 @@ as they are. The board's page does not show the slabs; their apps run on and are
 
 Every slab has a title bar: the app's icon, name, window title, a maximize key (once it has a window) and a close
 key. The bar is the slab's own material, and the icon is printed on it: it leans, turns, zooms and is covered with
-the bar. Where the desktop entry names no icon that can be had (and until it is loaded) there is the name's first
-letter on a tile. The app that has the keys is told by the accent on a line under the bar, by its darker words,
+the bar. Icons are loaded at the size they are seen at (up to 128 px, from the theme's larger file or the SVG),
+here, far out, in the dock and in the search alike. Where the desktop entry names no icon that can be had (and
+until it is loaded) there is the name's first letter on a tile; the console and the cube have a sign drawn in the
+desk's ink. The app that has the keys is told by the accent on a line under the bar, by its darker words,
 and on the letter's tile. Drag the bar to move the app, a side or a corner of the rim to resize
 it (no keys for these two yet).
 
@@ -453,7 +455,7 @@ A window's picture on the key is for later. `tools/front.sh` checks the dock
 | `src/menu.blood`, `menu_rows.blood` | the right-click menu: opening, pointer, wheel, keys; its rows, as data |
 | `src/menu_draw.blood`, `menu_fan.blood`, `menu_mesh.blood` | its sun, ring and list; the fan's geometry; the slices |
 | `src/gpu_front.blood`, `shaders/front.wgsl` | the front layer on the card: over a kept picture of the plane, shadow, icons |
-| `src/icon_load.blood`, `front_icons.blood` | PNG and SVG files to pictures, loaded by a thread; the store of them |
+| `src/icon_load.blood`, `front_icons.blood`, `sign.blood` | PNG and SVG files to pictures by size, loaded by a thread; the store of them; icons drawn in ink |
 | `tools/shaders.sh` | `../values`' WGSL and `shaders/` to SPIR-V inside the program |
 | `src/pointing.blood` | the pointer's shape, and the one lying on the surface |
 | `src/outer_pointer.blood`, `xcursor.blood` | the shape told to the outer compositor; the cursor theme's files |

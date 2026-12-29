@@ -577,8 +577,8 @@ All held in the program; figures from one run on this machine, other work beside
   time, three runs of about 370 frames each: 120, 128, 129 µs before, 121, 131, 131 µs after. Processor time
   within the noise.
 - Proven by `tools/icons.sh`; validation silent over it, `bar.sh` and `search.sh`.
-- **Left:** not seen on a real screen. The sheet has no smaller levels: far zoomed out (under a half) an icon may
-  shimmer. The icon is looked up once at 32 px, so a theme's hand-drawn 16 px one is not used.
+- **Left:** not seen on a real screen. (Sizes: "Icons by the size seen", below; no 16 px step, so a theme's
+  hand-drawn 16 px one is not used.)
 
 ## Undo (2026-12-28, `prototype/blood-undo`; rules in issue 23)
 
@@ -1039,8 +1039,7 @@ Form 2 of issue 28 is the row; the model of the plane (form 1) and drawing back 
   only while it is seen near (once at full size if it never has been).
 - Cost (6 windows, hidden session, one run): solids are rebuilt each frame of a zoom or lean, 0.28 ms of the
   processor (1.0 at most), the whole frame 1.4 ms.
-- Left: icons larger than 32 px for the far view (with the dock, one way for bar, far view and dock); easing of
-  key heights; at the middle of the stretch both looks are half there, if the view rests at 0.4.
+- Left: easing of key heights; at the middle of the stretch both looks are half there, if the view rests at 0.4.
 
 ## Settings kept over a restart (2026-12-28, `prototype/blood-keep`)
 
@@ -1068,3 +1067,21 @@ Form 2 of issue 28 is the row; the model of the plane (form 1) and drawing back 
 - The dock's page was not redrawn on a change of look or night (`Page.follow`); mended with this.
 - Blood's lint does not take a `@c_fn` callback for a root: what only an app's request reaches looks unreached to
   it (`unwired_export` on a tested method), so the tokens' once-only rule is checked by `../host/tools/check.sh`.
+
+## Icons by the size seen (2026-12-29, `prototype/blood-model`)
+
+- **One way for bar, far view, dock and search.** An icon is a name (the entry's `Icon` value) and a size: 32, 64
+  or 128 px, the first that is not clearly under the pixels it is seen at. The loader's thread finds the file
+  (`launch` `Icons.at_least`: a PNG at least that large or an SVG before a smaller PNG, also from a theme
+  inherited from) and draws it; until it is there the nearest size loaded stands in, else the letter. No folder is
+  read on the program's own thread any more, and a theme's generic program picture is gone: the letter or the
+  drawn sign stands, in every place.
+- **Card:** one sheet, 1024 x 1578, 6.2 MiB (before: 5), with a band per size: 360, 60 and 35 icons, and the
+  lying pointer's picture under them. A full band gives up what was asked for longest ago, never what the last
+  two pictures asked for. All 151 apps here at 32 px: 127 icons, 45 ms on the loader.
+- **The front layer's icons are filtered** when not drawn at their own size (`front.wgsl` `fs_icon`, four taps),
+  so a quad of any size can show any step.
+- **Far view:** the icon is up to 96 px (half the object's height, 0.6 of its width), no longer 32.
+- **Drawn signs** (`sign.blood`): strokes in a box of 32, a value of the object's card, for what brings no
+  picture: the console's three faders and the cube. Drawn in the ink of the day or night, on the dock's key, the
+  search's row and the far view.

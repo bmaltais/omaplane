@@ -1,19 +1,31 @@
-/// The icons' store: which file is where on the card. A thread loads them (icon_load.blood), so that typing
-/// never waits, and each is kept while the program runs. (The sheet holds 1024; past that it starts again.)
+/// The icons' store: which picture is where on the card. One icon is a name (a desktop entry's `Icon` value: a
+/// theme's name, or a file) at one of a few sizes, asked for by the pixels it is seen at; until that size is
+/// there the best one that is stands in. A thread finds the file and loads it (`load_icons`), so that nothing
+/// waits. The card's room is fixed (gpu_front.blood): a size whose room is full gives up what was asked for
+/// longest ago.
 namespace desk.app
 
-/// The loader's answer: nothing in `pixels` when the file gave no picture.
-struct Loaded { path: str, pixels: Vec<u8> }
+/// What the loader is asked: icon `name` for `side` px. An empty name: apps were installed, look again.
+struct IconJob { name: str, side: u32 }
 
-/// A path that gave no picture.
+/// Its answer: nothing in `pixels` when no file gave a picture.
+struct Loaded { name: str, side: u32, pixels: Vec<u8> }
+
+/// An icon that gave no picture.
 const NONE: u32 = 4294967295
 
 struct Icons {
-    /// By path: the slot plus one; 0 while it is being loaded; `NONE`.
+    /// By "side:name": the slot plus one; 0 while it is being loaded; `NONE`.
     known: Map<str, u32> = Map.new()
-    next: u32 = 0
+    /// Of each slot taken: its key, and the picture of the window that last asked for it.
+    held: Map<u32, str> = Map.new()
+    asked: Map<u32, u64> = Map.new()
+    /// Counts the pictures (`upload`).
+    now: u64 = 2
+    /// The installed apps as last known (`launch.Launcher.generation`).
+    apps: u64 = 0
     /// Not yet handed to the loader; answered and not yet on the card.
-    asks: Vec<str> = []
+    asks: Vec<IconJob> = []
     came: Vec<Loaded> = []
     /// Asked for and not answered.
     waiting: u64 = 0
@@ -22,29 +34,62 @@ struct Icons {
     failed: u64 = 0
 }
 
-/// The loader's thread: until the jobs' channel is closed.
-fn load_icons(jobs: std.sync.Channel<str>, done: std.sync.Channel<Loaded>) needs { std.sys.Fs, desk.ffi.Svg } {
+fn icon_key(name: str, side: u32) -> str { "$side:$name" }
+
+/// What the loader does with one job.
+fn find_icon(mut themes: launch.Icons, want: IconJob) -> Loaded needs { std.sys.Fs, desk.ffi.Svg } {
+    let path = themes.at_least(want.name, want.side.to_u64())
+    Loaded { name: want.name.clone(), side: want.side, pixels: desk.ffi.icon_picture(path, want.side) }
+}
+
+/// The loader's thread: until the jobs' channel is closed. `fresh` makes the themes' index anew.
+fn load_icons(jobs: std.sync.Channel<IconJob>, done: std.sync.Channel<Loaded>, home: str, data: Vec<str>, theme: str) needs { std.sys.Fs, desk.ffi.Svg } {
+    let themes = launch.Icons.new(home, data, theme)
     while true {
-        let path: str = jobs.recv() catch { std.sync.ChannelClosed => { break } }
-        let pixels = desk.ffi.icon_picture(path)
-        let _ = done.try_send(Loaded { path, pixels })
+        let want: IconJob = jobs.recv() catch { std.sync.ChannelClosed => { break } }
+        if want.name.is_empty() {
+            themes = launch.Icons.new(home, data, theme)
+            continue
+        }
+        let _ = done.try_send(find_icon(mut themes, want))
     }
 }
 
-/// The card's picture of the file at `path` (its slot plus one), or 0 while there is none; asks for it the
-/// first time.
-fn Icons.get(mut s: Icons, path: str) -> u32 {
-    if path.is_empty() { return 0 }
-    if s.known.lookup(path) is .Some(slot) { return if slot == NONE { 0 } else { slot } }
-    s.known.insert(path.clone(), 0)
-    s.asks.push(path.clone())
-    s.waiting += 1
-    0
+/// The card's picture of icon `name` seen `need` px across (its slot plus one), or 0 while there is none; asks
+/// for that size the first time.
+fn Icons.get(mut s: Icons, name: str, need: f32) -> u32 {
+    if name.is_empty() { return 0 }
+    let want = desk.ffi.icon_step(need)
+    let key = icon_key(name, want)
+    let at: u32 = 0
+    if s.known.lookup(key) is .Some(slot) {
+        if slot != NONE { at = slot }
+    } else {
+        s.known.insert(move key, 0)
+        s.asks.push(IconJob { name: name.clone(), side: want })
+        s.waiting += 1
+    }
+    // what stands in: the largest smaller one, else the smallest larger one
+    if at == 0 {
+        for side in desk.ffi.ICON_SIDES {
+            if at != 0 && side > want { break }
+            if s.known.lookup(icon_key(name, side)) is .Some(slot) && slot != NONE && slot != 0 { at = slot }
+        }
+    }
+    if at != 0 { s.asked.insert(at, s.now) }
+    at
 }
 
-/// Hands what was asked for to the loader and takes what it has answered.
-fn Icons.pump(mut s: Icons, jobs: std.sync.Channel<str>, done: std.sync.Channel<Loaded>) {
-    for path in std.mem.take(mut s.asks) { let _ = jobs.try_send(path.clone()) }
+/// Hands what was asked for to the loader and takes what it has answered. `apps`: the installed apps' count of
+/// readings; a new one may bring icons that were not there.
+fn Icons.pump(mut s: Icons, jobs: std.sync.Channel<IconJob>, done: std.sync.Channel<Loaded>, apps: u64) {
+    if apps != s.apps {
+        s.apps = apps
+        s.known.retain { _, slot => slot != NONE }
+        s.failed = 0
+        let _ = jobs.try_send(IconJob { name: "", side: 0 })
+    }
+    for want in std.mem.take(mut s.asks) { let _ = jobs.try_send(IconJob { name: want.name.clone(), side: want.side }) }
     while true {
         match done.try_recv() {
             .Ok(loaded) => {
@@ -57,31 +102,54 @@ fn Icons.pump(mut s: Icons, jobs: std.sync.Channel<str>, done: std.sync.Channel<
 }
 
 /// Loads what was asked for here and now: for a picture drawn once, with no loader.
-fn Icons.load_now(mut s: Icons) needs { std.sys.Fs, desk.ffi.Svg } {
-    for path in std.mem.take(mut s.asks) {
-        let pixels = desk.ffi.icon_picture(path)
-        s.came.push(Loaded { path: path.clone(), pixels })
+fn Icons.load_now(mut s: Icons, mut themes: launch.Icons) needs { std.sys.Fs, desk.ffi.Svg } {
+    for want in std.mem.take(mut s.asks) {
+        s.came.push(find_icon(mut themes, want))
         if s.waiting > 0 { s.waiting -= 1 }
     }
 }
 
+/// A slot for one of this size: a free one, else the one asked for longest ago, unless all were asked for by the
+/// last two pictures (then what stands in stays).
+fn Icons.room(mut s: Icons, side: u32) -> Option<u32> {
+    let (first, count) = desk.ffi.icon_slots(side)
+    let best: u32 = first + 1
+    let oldest: u64 = std.u64.MAX
+    for slot in first + 1..first + count + 1 {
+        if !s.held.contains(slot) { return .Some(slot) }
+        let at = s.asked.lookup(slot) ?? 0
+        if at < oldest {
+            oldest = at
+            best = slot
+        }
+    }
+    if oldest + 1 >= s.now { return .None }
+    if s.held.remove(best) is .Some(key) {
+        let _ = s.known.remove(key)
+        s.on_card -= 1
+    }
+    .Some(best)
+}
+
 /// What has arrived goes to the card. True if the page has to show another picture.
 fn Icons.upload(mut s: Icons, g: u64) -> bool needs { desk.ffi.Front } {
+    s.now += 1
     let new = false
     for loaded in std.mem.take(mut s.came) {
+        let key = icon_key(loaded.name, loaded.side)
         if loaded.pixels.is_empty() {
-            s.known.insert(loaded.path.clone(), NONE)
+            s.known.insert(move key, NONE)
             s.failed += 1
             continue
         }
-        if s.next == desk.ffi.ICON_SLOTS {
-            s.known.clear()
-            s.next = 0
-            s.on_card = 0
+        let .Some(slot) = s.room(loaded.side) else {
+            s.known.insert(move key, NONE)
+            continue
         }
-        desk.ffi.Front.icon(g, s.next, loaded.pixels)
-        s.known.insert(loaded.path.clone(), s.next + 1)
-        s.next += 1
+        desk.ffi.Front.icon(g, slot - 1, loaded.pixels)
+        s.held.insert(slot, key.clone())
+        s.asked.insert(slot, s.now)
+        s.known.insert(move key, slot)
         s.on_card += 1
         new = true
     }
