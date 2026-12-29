@@ -322,7 +322,8 @@ With reduced motion it stands still and its light stays.
 
 A group is an area of the plane: a low tray with its own colour, number and name, and a list of what belongs to
 it. Make one by the right click menu ("New group", on a window it goes round it; on empty ground it lands empty)
-or `group.new`. Drag it by its rim or bare ground and its members go along, with what rests on them, as one step
+or `group.new`. Made from a menu or the search, it is asked its name at once: type it and `Enter`, or click
+elsewhere; `Esc` leaves it "Group N". Later: double click the name, or "Rename" in its menu. Drag it by its rim or bare ground and its members go along, with what rests on them, as one step
 of undo; `Ctrl` and drag moves the frame alone. Drop a window or cube on a tray and it belongs (the tray is ringed
 before you let go, and grows round it); drop it outside and it leaves. Nothing else changes belonging: not a
 window that resizes. An app started while a group is in use (the one of the
@@ -337,9 +338,9 @@ object used last, or the one last gone to) opens in it; else nowhere on a tray.
 
 - `Super` + `1`..`9` goes to the group of that number, also from inside an app; again goes back.
   `Super` + `Shift` + number puts the app in use into it.
-- Right click a tray: go to it, fit to contents, colour (the accents), remove (only the frame goes).
+- Right click a tray: go to it, fit to contents, rename, colour (the accents), remove (only the frame goes).
 - Actions: `group.new [app]`, `group.go [group]`, `group.add group [app]`, `group.remove`, `group.fit`,
-  `group.name group NAME`, `group.colour [group] [colour]`, a group by number or name; `app.go`, `app.move`,
+  `group.name [group] [NAME]` (without a name it is asked for), `group.colour [group] [colour]`, a group by number or name; `app.go`, `app.move`,
   `app.resize` and `app.close` work on it as `group.N`. The listing says who is in it. The search finds it by name.
 - Kept over a restart with its members. The dock has no groups yet.
 

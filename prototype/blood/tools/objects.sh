@@ -6,7 +6,7 @@
 #   tools/objects.sh [OUT]
 # cube:  turns, pauses (then nothing is drawn), is turned and given its next shape, casts its shadow on a window,
 #        is dragged onto it and carried by it, leaves the app its clicks, and comes off by its ring.
-# group: a tray drags its member along and takes in a window dropped on it.
+# group: a tray drags its member along, takes in a window dropped on it and is resized by a side.
 # float: a window dragged to free ground lies; over another it floats and shades it.
 set -euo pipefail
 # shellcheck source=window.sh
@@ -165,9 +165,9 @@ part_group() {
   until_ "both placed" "slab.1 running at=40,100 "
   until_ "the second apart" "slab.2 running at=1400,100 "
   settle
-  # its bare margin under the window
-  read -r x y <<<"$(at 250 436)"
-  read -r tx ty <<<"$(at 250 736)"
+  # its bare ground under the window, below the window's own rim
+  read -r x y <<<"$(at 250 448)"
+  read -r tx ty <<<"$(at 250 748)"
   drag "$x" "$y" "$tx" "$ty"
   until_ "the tray takes its member" "slab.1 running at=40,400 "
   [ "$(place slab.2)" = "1400,100 480x320" ] || fail "one that does not belong moved: $(place slab.2)"
@@ -176,12 +176,15 @@ part_group() {
   until_ "dropped in" "group 1: slab.1 slab.2 at="
   settle
   grim "$dir/group.png"
-  # two steps back, over bare ground: the drop, then the tray with its member
+  # a step back over bare ground, then the tray by its lower side
   point "to 1800 900"
-  press -M ctrl -k z
+  press -M ctrl -k z -m ctrl
   until_ "the drop undone" "group 1: slab.1 at="
-  press -M ctrl -k z
-  until_ "the tray and its member back" "slab.1 running at=40,100 "
+  local w h
+  read -r x y w h <<<"$(plane | sed 's/.*group 1: slab.1 at=\([0-9-]*\),\([0-9-]*\) size=\([0-9]*\)x\([0-9]*\) .*/\1 \2 \3 \4/')"
+  read -r x y <<<"$(at $((x + w / 2)) $((y + h - 2)))"
+  drag "$x" "$y" "$x" $((y - 40))
+  until_ "its side resizes it" " size=${w}x$((h - 40)) "
 }
 
 checks objects "$@" -- cube float group

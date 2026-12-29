@@ -1209,6 +1209,8 @@ keys, any resize; a tile has no keys of its own (the menu closes it).
 - Driven by hand in a hidden session, which found: a member took no clicks (all tops are as high as the tray's,
   and of two as near the later wins: `top_met` now takes mats first), a tray's sides did nothing (the hands called
   it by a slab's name), and a kept shell came back out of its group.
-- **Left:** typing the name as a group is made, rename by menu and double click, undoable (the name is given by
-  `group.name`); the tray as a plate in the dock's model; names when drawn back; several selected objects (there
+- **The name** is typed in the front layer's field (`Front.naming`): whatever takes the field away keeps it, only
+  `Esc` does not. Asked only of a person (`Page.by_hand`: a menu or the search), never of `--do`. Undo holds an
+  object's number of the name (`Object.named`, `Plane.names`), as it holds its tint.
+- **Left:** the tray as a plate in the dock's model; names when drawn back; several selected objects (there
   is no selection yet); the folded group.
