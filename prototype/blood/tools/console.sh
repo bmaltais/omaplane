@@ -12,8 +12,7 @@ source "$(dirname "$0")/window.sh"
 
 entries() { :; }
 
-last() { grep "^$1" "$dir/desk.log" | tail -1; }
-console() { last console:; }
+console() { last console; }
 # until the console's line has the text
 is() { # what, text
   for _ in $(seq 250); do
@@ -25,15 +24,10 @@ is() { # what, text
 # x y of the place on its frame that the pointer takes
 frame() { console | sed 's/.* frame \(-*[0-9]*\),\(-*[0-9]*\) .*/\1 \2/'; }
 # drags the frame by dx dy
-drag() {
+carry() {
   local x y
   read -r x y <<<"$(frame)"
-  point "to $x $y"
-  point down
-  point "to $((x + $1 / 2)) $((y + $2 / 2))"
-  point "to $((x + $1)) $((y + $2))"
-  sleep 0.25
-  point up
+  drag "$x" "$y" $((x + $1)) $((y + $2))
   settle
 }
 undo() {
@@ -41,7 +35,7 @@ undo() {
   wtype -s 100 -M ctrl -k z -m ctrl
   settle
 }
-focus() { last state: | sed 's/.* focus \([^ ]*\) .*/\1/'; }
+focus() { last state | sed 's/.* focus \([^ ]*\) .*/\1/'; }
 start() {
   run "$@"
   logged "no console" "$dir/desk.log" '^console: '
@@ -65,14 +59,14 @@ part_day() {
   is "clicked" "focused true"
 
   # to free ground: it lies down there, and undo takes it back
-  drag -150 120
+  carry -150 120
   is "dragged to free ground" "open true floats false at 655,770 z 0"
   grim "$dir/moved.png"
   undo
   is "undo of the drag" "floats false at 805,650"
 
   # over the window: it floats, and a key on it works as before
-  drag 600 40
+  carry 600 40
   is "dragged over the window" "open true floats true at 1405,690"
   [[ "$(console)" =~ z\ [1-9] ]] || fail "it is not up: $(console)"
   read -r x y <<<"$(frame)"
@@ -80,7 +74,7 @@ part_day() {
   mx=$((x + 76)) my=$((y - 31))
   click "$mx" "$my"
   settle
-  [[ "$(focus)" == desk.mute.* ]] || fail "no key at $mx,$my on the floating console: $(last state:)"
+  [[ "$(focus)" == desk.mute.* ]] || fail "no key at $mx,$my on the floating console: $(last state)"
   grim "$dir/floats.png"
   # the window it was laid on stays down
   [[ "$(last apps)" != *" up "* ]] || fail "the window under it rose: $(last apps)"
@@ -93,7 +87,7 @@ part_day() {
   logged "no menu" "$dir/desk.log" '^menu: open true kind app .*row Close '
   settle
   grim "$dir/menu.png"
-  read -r x y <<<"$(last menu: | sed 's/.*\[row Close \([0-9]*\),\([0-9]*\)\].*/\1 \2/')"
+  read -r x y <<<"$(last menu | sed 's/.*\[row Close \([0-9]*\),\([0-9]*\)\].*/\1 \2/')"
   click "$x" "$y"
   is "closed by the menu" "open false"
   settle
@@ -113,7 +107,7 @@ part_day() {
   settle
 
   # its place is kept over a restart; with "Console at start" off it starts closed
-  drag -600 150
+  carry -600 150
   is "put where it stays" "open true floats false at 805,840"
   stop
   start
@@ -139,7 +133,7 @@ part_day() {
   read -r x y <<<"$(frame)"
   click $((x + 76)) $((y - 31))
   settle
-  [[ "$(focus)" == desk.mute.* ]] || fail "no key on it after opening: $(last state:)"
+  [[ "$(focus)" == desk.mute.* ]] || fail "no key on it after opening: $(last state)"
 }
 
 checks console "$@" -- day
