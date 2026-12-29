@@ -62,6 +62,8 @@ pub struct Sheet {
     body: u32
     /// A desk's solid under it: corner radius, height of the canvas, depth of the level panel.
     wedge: Option<[f32; 4]>
+    /// How high over the plane the slabs on it float; 0 for the rest.
+    lift: f32 = 0.0
 }
 
 @derive(Copy)
@@ -116,8 +118,11 @@ pub struct Scene {
     bare: bool = false
     obj: u32
     under: u32
-    /// The outlines of the apps' slabs (slab.blood).
+    /// The outlines of the apps' slabs as they are drawn (slab.blood), how high each floats (none: all lie), and
+    /// the sheet each was last built on.
     slabs: Vec<desk.geom.Rect>
+    heights: Vec<f32> = []
+    on_sheet: Vec<u32> = []
     /// The slab that lies over everything, by its place in `slabs`, and its sheet as last built (0: none).
     lifted: Option<u64>
     over: u32
@@ -396,7 +401,7 @@ pub fn Scene.shade(mut sc: Scene, look: desk.look.Look, w: f32, h: f32) {
             } else if e.id[0] == 5 {
                 80.0
             } else {
-                std.f32.max(e.rz[2] - lowest + up, 0.0) * per_height + contact
+                std.f32.max(e.rz[2] + sc.sheets[si].lift - lowest + up, 0.0) * per_height + contact
             }
             // nothing outside the window and a margin needs a tile
             let b: [f32; 4] = [
@@ -449,11 +454,13 @@ pub fn Scene.shade(mut sc: Scene, look: desk.look.Look, w: f32, h: f32) {
             }
         }
         let surface = sc.sheets[si].surface
+        let lift = sc.sheets[si].lift
         let width = if has_wedge { sc.stand.w } else { 0.0 }
         let length = if has_wedge { BACK } else { 0.0 }
         let wedge = sc.sheets[si].wedge ?? [0.0, 0.0, 0.0, 0.0]
         sc.surfs.push(Surf {
-            m: desk.geom.sheet_matrix(view, surface)
+            // a floating one is seen as if lying, not larger (geom.blood)
+            m: if lift > 0.0 { desk.geom.lifted_matrix(view, lift, w, h) } else { desk.geom.sheet_matrix(view, surface) }
             origin: [surface.origin[0], surface.origin[1], surface.origin[2], surface.angle]
             // the second: it lies over everything
             p: [0.7 * surface.angle, if sc.over != 0 && si == sc.over.to_u64() { 1.0 } else { 0.0 }, width, length]
@@ -464,19 +471,29 @@ pub fn Scene.shade(mut sc: Scene, look: desk.look.Look, w: f32, h: f32) {
     }
 }
 
-/// The thing under the pointer: a control before what it lies on, and among equals the one whose face the ray
-/// meets first. A sunk control lies below the face round it and is still the one meant.
+/// The thing under the pointer: what floats higher before what lies under it, then a control before what it lies
+/// on, and among equals the one whose face the ray meets first. A sunk control lies below the face round it and is
+/// still the one meant.
 pub fn Scene.hit(sc: Scene, x: f32, y: f32, w: f32, h: f32, v: desk.geom.View) -> u32 {
     let best: f32 = std.f32.MAX
     let rank: u32 = 9
+    let high: f32 = 0.0
     let id: u32 = 0
     for hot in sc.hots {
-        if desk.geom.meet(sc.sheets[hot.sheet.to_u64()].surface, hot.z, x, y, w, h, v) is .Some(p) {
+        let sheet = hot.sheet.to_u64()
+        let lift = sc.sheets[sheet].lift
+        let met = if lift > 0.0 {
+            desk.geom.meet_matrix(desk.geom.lifted_matrix(desk.geom.view(w, h, v), lift, w, h), hot.z, x, y, w, h)
+        } else {
+            desk.geom.meet(sc.sheets[sheet].surface, hot.z, x, y, w, h, v)
+        }
+        if met is .Some(p) {
             let on = if hot.round { std.f32.hypot(p.1 - hot.rect.cx(), p.2 - hot.rect.cy()) <= hot.rect.w * 0.5 } else { hot.rect.has(p.1, p.2) }
             if on && sc.over != 0 && hot.sheet == sc.over { return hot.id }
-            if on && (hot.rank < rank || (hot.rank == rank && p.0 < best)) {
+            if on && (lift > high || (lift == high && (hot.rank < rank || (hot.rank == rank && p.0 < best)))) {
                 best = p.0
                 rank = hot.rank
+                high = lift
                 id = hot.id
             }
         }
