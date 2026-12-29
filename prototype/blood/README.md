@@ -268,7 +268,10 @@ double click fills the view. Where its place was taken meanwhile it rests on top
 else, has the menu, is at least 24 px to hit down to the least zoom, and is kept over a restart. Its dock key
 stands half way between flat and raised, with a dot.
 
-A window's title bar and keys keep their size on the screen at any zoom and lean (a key is at least 24 px). Seen
+What is on a window's title bar (icon, words, keys) keeps its size on the screen at any zoom and lean (a key is at
+least 24 px). Zoomed out, the bar gets less tall until only the keys are left in it, so down to 0.68 (four notches
+of the wheel) nothing of an app is under it; farther out it covers a little of the app's top (the app's top 14 px
+at 0.5). Zoomed in, it keeps its 38 px on the screen. Seen
 smaller than 0.4, windows and the console show their icon and name instead, and every object is all handle: click
 it to go there, drag it to move it, double click a window to fill the view with it. A narrow bar keeps close,
 then maximize, then the icon, then minimise, then the name, then "zoom to fit".
