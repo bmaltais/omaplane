@@ -1034,6 +1034,10 @@ Form 2 of issue 28 is the row; the model of the plane (form 1) and drawing back 
 - Keys are the look's small keys (`look.parts.icon_key`) as solids, down while pressed or on, without fillet or
   slot (no room). Their heights change at once, not eased. A window off the plane has flat signs: the front
   layer has no solids.
+- **What lies over a window rests on its keys** (`Plane.stud_bars`): a second piece of the window's object, the
+  ground the keys can stand on in any view. The view does not change heights, so over the app near that corner a
+  thing also rests that much higher when seen near. Keys grown farther out are no higher than at rest. Found by
+  Blender's scene `console-on-window` (the console was 6.9 px into them).
 - **Heights and room do not follow the view.** They are the plane's (stored, undone); a zoom that moved what rests
   on a bar would be the jumping the owner complained of. So what stands out of the console (`juts`) is measured
   only while it is seen near (once at full size if it never has been).
