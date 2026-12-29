@@ -22,6 +22,8 @@ entries() {
 # every start of a part keeps what the one before it said, for tools/validate.sh
 run() {
   stop
+  # nothing of the run before: the cubes are kept now
+  rm -f "${XDG_STATE_HOME:?}/omaplane/plane"
   [ ! -f "$dir/desk.log" ] || cat "$dir/desk.log" >>"$dir/earlier.log"
   : >"$dir/desk.log"
   build/desk --demo-sound --stats --app-wait 2 "$@" >"$dir/desk.log" 2>&1 &

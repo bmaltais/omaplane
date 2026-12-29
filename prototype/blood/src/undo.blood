@@ -52,30 +52,29 @@ fn size_of(s: Slab, now: u64) -> (i64, i64) {
 
 /// The plane as a step can change it.
 fn Page.shot(p: Page) -> Vec<desk.history.State> {
-    let here = p.here()
     let filled: u32 = if p.plane.large is .Some(l) { l.id } else { 0 }
-    let out: Vec<desk.history.State> = [.View(here), .Large(filled)]
-    let desk_is = p.plane.object(CONSOLE_APP)
-    out.push(.Console { open: !desk_is.gone, at: desk_is.at, floats: desk_is.floats })
+    let out: Vec<desk.history.State> = [.View(p.here()), .Large(filled)]
     let now = std.perf.now_ns()
-    for i in 0..p.plane.slabs.len() {
-        let id = p.plane.slabs[i].id
-        let floats = p.plane.object(id).floats
-        let at = p.plane.corner(id)
-        // the large one's size is the one it goes back to
-        if p.plane.large is .Some(l) && l.id == id {
-            out.push(.Slab { id, x: at.0, y: at.1, w: l.w, h: l.h, floats })
+    for o in p.plane.objects {
+        let .Some(i) = p.plane.slab_index(o.id) else {
+            out.push(o.state())
             continue
         }
+        // what a window's app adds: its size, the one asked of it while it has not answered
+        let at = p.plane.corner(o.id)
         let size = size_of(p.plane.slabs[i], now)
         // resized from the left or the top, the other edge stays, whether the app has answered or not
         let x = if p.plane.slabs[i].right is .Some(r) { r - size.0 } else { at.0 }
         let y = if p.plane.slabs[i].bottom is .Some(b) { b - size.1 } else { at.1 }
-        out.push(.Slab { id, x, y, w: size.0, h: size.1, floats })
+        // the large one's place and size are those it goes back to
+        if p.plane.large is .Some(l) && l.id == o.id {
+            x = at.0
+            y = at.1
+            size = (l.w, l.h)
+        }
+        out.push(.Object { id: o.id, at: [x.to_f32(), y.to_f32()], size: [size.0.to_f32(), size.1.to_f32()], floats: o.floats, lifted: o.lifted, gone: o.gone, used: o.used })
     }
     for t in p.plane.things {
-        let o = p.plane.object(t.id)
-        out.push(.Thing { id: t.id, x: o.at[0], y: o.at[1], half: o.half })
         out.push(.Turned { id: t.id, by_hand: t.turns, q: t.turned })
         out.push(.Shape { id: t.id, by_hand: t.picks, shape: t.chosen() })
     }
@@ -261,29 +260,18 @@ fn Page.put_back(mut p: Page, targets: [desk.history.State], seconds: f32) needs
     for t in targets {
         if t is .Large(id) { p.fill_with(id) }
     }
-    // the things this step puts back stood clear of one another as they were: none is in another's way
+    for id in p.plane.be_as(targets) { p.came_or_went(id) }
+    // what this step puts back stood clear of one another as it was: none is in another's way
     let moving: Vec<u32> = []
-    for t in targets { if t is .Thing { id, .. } { moving.push(id) } }
-    // and who floats is as it was before any is placed: a lying one is in another's way, a floating one is not
-    for t in targets {
-        if t is .Slab { id, floats, .. } && p.plane.object(id).floats != floats {
-            let o = p.plane.object(id)
-            o.floats = floats
-            p.plane.put(o)
-            p.slabs_moved()
-        }
-    }
+    for t in targets { if t is .Object { id, .. } { moving.push(id) } }
     let shown: Option<(u32, f32, f32)> = .None
     let view: Option<desk.trail.Stop> = .None
     for t in targets {
         match t {
-            .Slab { id, x, y, w, h, .. } => {
-                p.put_slab(id, x, y, w, h)
-                if shown is .None { shown = .Some((id, (x + w / 2).to_f32(), (y + h / 2).to_f32())) }
-            }
-            .Thing { id, x, y, half } => {
-                p.put_thing(id, x, y, half, moving)
-                if shown is .None { shown = .Some((id, x, y)) }
+            .Object { id, at, size, gone, .. } => {
+                if object_index(p.plane.objects, id).is_none() { continue }
+                let to = p.put_object(id, at, size, moving).outline()
+                if !gone && shown is .None { shown = .Some((id, to.cx(), to.cy())) }
             }
             .Turned { id, q, .. } => {
                 p.put_turned(id, q)
@@ -295,7 +283,6 @@ fn Page.put_back(mut p: Page, targets: [desk.history.State], seconds: f32) needs
             }
             .View(stop) => { view = .Some(stop) }
             .Sound { id, volume, muted, .. } => p.put_sound(id, volume, muted)
-            .Console { .. } => p.put_console(t)
             .Large(_) => {}
         }
     }
@@ -304,6 +291,26 @@ fn Page.put_back(mut p: Page, targets: [desk.history.State], seconds: f32) needs
     } else if shown is .Some(at) {
         p.show_put(at.0, at.1, at.2)
     }
+}
+
+/// Puts object `id` back at `at` with that size, asked of its app when it has one of its own. Where it goes.
+fn Page.put_object(mut p: Page, id: u32, at: [f32; 2], size: [f32; 2], moving: Vec<u32>) -> Object needs { host.wire.Wire, host.wire.Server } {
+    if p.plane.is_large(id) { let _ = p.restore_large() }
+    if p.plane.slab_index(id) is .Some(i) {
+        let now = std.perf.now_ns()
+        let w = std.f32.round(size[0]).to_i64()
+        let h = std.f32.round(size[1]).to_i64()
+        let has = size_of(p.plane.slabs[i], now)
+        if (w != has.0 || h != has.1) && p.plane.slabs[i].win != 0 {
+            // asked once: what the app makes of it is its own
+            p.plane.slabs[i].asked = .Some(Asked { w, h, at: now })
+            p.plane.command(.Resize { win: p.plane.slabs[i].win, w: w.to_u32(), h: h.to_u32() })
+        }
+    }
+    p.plane.unpin(id)
+    let to = p.plane.back_to(id, at, size, moving)
+    p.glide(id, p.pose_of(id), Pose { x: to.at[0], y: to.at[1], half: to.half, q: p.headed(id).q })
+    to
 }
 
 /// The app `id` fills the view again, or with 0 none does.
@@ -339,33 +346,24 @@ fn Page.put_slab(mut p: Page, id: u32, x: i64, y: i64, w: i64, h: i64) needs { h
     p.glide(id, Pose { x: from[0], y: from[1], half: 0.0, q: none }, Pose { x: to.0.to_f32(), y: to.1.to_f32(), half: 0.0, q: none })
 }
 
-fn Page.pose_of(p: Page, i: u64) -> Pose {
-    let o = p.plane.object(p.plane.things[i].id)
-    Pose { x: o.at[0], y: o.at[1], half: o.half, q: p.plane.things[i].turned }
+/// How object `id` is: its place, and a thing's size and turn.
+fn Page.pose_of(p: Page, id: u32) -> Pose {
+    let o = p.plane.object(id)
+    let q: [f32; 4] = if p.plane.thing_index(id) is .Some(i) { p.plane.things[i].turned } else { [0.0, 0.0, 0.0, 1.0] }
+    Pose { x: o.at[0], y: o.at[1], half: o.half, q }
 }
 
-/// Where thing `id` is going, if it is on its way, else where it is.
-fn Page.headed(p: Page, i: u64) -> Pose {
-    for g in p.past.glides { if g.id == p.plane.things[i].id { return g.to } }
-    p.pose_of(i)
-}
-
-fn Page.put_thing(mut p: Page, id: u32, x: f32, y: f32, half: f32, moving: Vec<u32>) {
-    let .Some(i) = p.plane.thing_index(id) else { return }
-    let want: [f32; 2] = [x, y]
-    let at = want
-    let taken: Vec<desk.geom.Rect> = []
-    for t in p.plane.things { if t.id != id && !moving.contains(t.id) { taken.push(p.plane.object(t.id).outline()) } }
-    if !desk.place.clear(taken, desk.geom.round(x, y, FOOT * half), 0.0) { at = free_square(taken, half, want, 1.0, 0.0) }
-    let to = p.headed(i)
-    p.glide(id, p.pose_of(i), Pose { x: at[0], y: at[1], half, q: to.q })
+/// Where it is going, if it is on its way, else where it is.
+fn Page.headed(p: Page, id: u32) -> Pose {
+    for g in p.past.glides { if g.id == id { return g.to } }
+    p.pose_of(id)
 }
 
 fn Page.put_turned(mut p: Page, id: u32, q: [f32; 4]) {
     let .Some(i) = p.plane.thing_index(id) else { return }
     p.plane.things[i].spin = [0.0, 0.0, 0.0]
-    let to = p.headed(i)
-    p.glide(id, p.pose_of(i), Pose { x: to.x, y: to.y, half: to.half, q })
+    let to = p.headed(id)
+    p.glide(id, p.pose_of(id), Pose { x: to.x, y: to.y, half: to.half, q })
 }
 
 fn Page.put_shape(mut p: Page, id: u32, shape: u32) {
@@ -405,21 +403,14 @@ fn Page.show_put(mut p: Page, id: u32, x: f32, y: f32) needs { host.wire.Wire, h
     p.go(desk.geom.View { pan_x, pan_y, ..p.v.camera.to }, FLIGHT)
 }
 
-/// Sets an app or a thing as `at` says.
+/// Sets an object as `at` says.
 fn Page.pose(mut p: Page, id: u32, at: Pose) {
-    let o = p.plane.object(id)
     if object_index(p.plane.objects, id).is_none() { return }
-    if p.plane.thing_index(id) is .Some(i) {
-        o.at = [at.x, at.y]
-        o.half = at.half
-        let sized = thing_object(id, o.at, at.half)
-        o.mark = sized.mark
-        o.solid = sized.solid
-        p.plane.things[i].turned = at.q
-    } else {
-        o.at = [std.f32.round(at.x), std.f32.round(at.y)]
-    }
+    let o = p.plane.object(id).sized(at.half)
+    // one that lies is on whole units, so that a pixel of an app stays one of the screen
+    o.at = if o.stands { [at.x, at.y] } else { [std.f32.round(at.x), std.f32.round(at.y)] }
     p.plane.put(o)
+    if p.plane.thing_index(id) is .Some(i) { p.plane.things[i].turned = at.q }
     p.redraw(id)
 }
 

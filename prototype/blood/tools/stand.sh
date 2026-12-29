@@ -85,6 +85,8 @@ rests() {
   [ "$(frames)" = "$a" ] || fail "$1: $(($(frames) - a)) frames in half a second while it should rest"
 }
 run() {
+  # nothing of the run before: the cubes are kept now
+  rm -f "${XDG_STATE_HOME:?}/omaplane/plane"
   build/desk --demo-sound --stats "$@" >"$log" 2>&1 &
   desk=$!
 }
