@@ -100,7 +100,8 @@ cube="1366 540" title="446 426" window="446 550" ground="300 800"
 
 part_menu() {
   # placed by hand: where a new one goes depends on how long it takes to start
-  run --do 'app.start test-alpha' --do 'app.move slab.1 296 446' --do 'thing.start cube'
+  # as suns wherever they fit: the cube's is too long for one by itself
+  run --change menu.form=1 --do 'app.start test-alpha' --do 'app.move slab.1 296 446' --do 'thing.start cube'
   await "the app is there" plane "slab.1 running"
   await "the cube is there" things "thing.2 at"
   sleep 0.6
