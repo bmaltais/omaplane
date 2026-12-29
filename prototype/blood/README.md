@@ -50,7 +50,7 @@ tools/front.sh                                                     # the search,
 tools/clip.sh                                                      # copy and paste, inside and with the desktop (needs foot, wl-clipboard)
 tools/card.sh                                                      # pictures on the card against test clients, and a full card
 tools/objects.sh                                                   # the glowing cube on a window, a floating window
-tools/sample.sh                                                    # what a thing's app brings: a made-up land, its sun dragged
+tools/sample.sh                                                    # what a thing's app brings: a made-up land, its sun dragged, its feed
 tools/sound.sh                                                     # the console's real sound, against a server of its own
 tools/console.sh                                                   # the console as an app
 tools/pointer.sh                                   # the pointer's shape, ours and an app's, also lying on the surface (needs foot)
@@ -328,7 +328,8 @@ With reduced motion it stands still and its light stays.
 
 A thing's body may be its app's own model, with soft bodies, falling drops, lamps, spots and words; the interface
 is in `../cube/README.md`. The made-up app `src/sample.blood` (listed only when `OMAPLANE_SAMPLE` is set) tries
-all of it: `OMAPLANE_SAMPLE=1 build/desk --do 'thing.start sample'`, then drag its sun.
+all of it: `OMAPLANE_SAMPLE=1 build/desk --do 'thing.start sample'`, then drag its sun; its feed's words stand
+over the north.
 
 - A part is asked for when its version changes, and only that part is written to the card (`brought_send.blood`);
   each thing has a block of its own in one buffer, the models' triangles lie together after them
@@ -340,6 +341,15 @@ all of it: `OMAPLANE_SAMPLE=1 build/desk --do 'thing.start sample'`, then drag i
 - Models write depth, the kept picture of the plane does not have them: it is drawn on a copy of the depth.
 - Made-up land (5,600 triangles, 6 soft bodies, 450 drops, 2 lamps), 1080p, RTX 3090: about 0.42 ms of card time
   a frame while it moves; still, nothing is drawn.
+- A thing that is not seen (off the window, behind the board, minimised) is asked for no part until it is.
+
+**Feeds** (`src/feed.blood`; how to write one is in `../cube/README.md`). An app may know something from outside
+(a forecast, say). Its feed runs in a process of its own, `desk --feed WORD`, from the first thing of the app on
+the plane to the last; it ends with the desk however the desk ends (also `kill -9`). The desk reads its blocks in
+the loop's own wait and never waits for it. One that ends, or writes what is no block, is started again after 1 s,
+then 2, 4 and so on up to 5 minutes; a run of a minute starts the waits anew. What it said last stays. Starts,
+ends and refusals are said on standard error, where the feed's own errors go too. A block that says what the last
+one said changes nothing; a new one redraws only if a thing of the app is seen.
 
 ## Materials
 
@@ -427,7 +437,8 @@ while it runs.
   reads no file.
 
 **What is on the plane:** `$XDG_STATE_HOME/omaplane/plane` (else under `~/.local/state`) has a line for each object the desk makes itself,
-here the console and the cubes: place, open, floats, lifted, minimised, a cube's size. Windows are brought back by
+here the console and the things: place, open, floats, lifted, minimised, a thing's size, and what a thing is set
+to (`own`, its app's numbers, when any is not zero). Windows are brought back by
 their shells, a minimised one minimised. The console's own file of before (`omaplane/console`) is read once, while there is no `plane`.
 
 ## The right-click menu
@@ -572,6 +583,7 @@ real window is a step of `tools/front.sh search`.
 | `tools/objects.sh` | the window check of what stands and floats |
 | `src/thing_light.blood`, `gpu_things.blood`, `shaders/thing.wgsl` | things and lamps to the card; how a thing and its ring are drawn |
 | `src/brought.blood`, `brought_send.blood`, `gpu_models.blood`, `shaders/model.wgsl` | what a thing's app brings: the data, what the ray meets of it, packing it for the card, drawing it |
+| `src/feed.blood`, `../thing/src/feed.blood` | apps' feeds: their processes, and the blocks they write |
 | `src/sample.blood`, `tools/sample.sh` | a made-up app that brings all of it, and its window check |
 | `src/sun.blood`, `sun_send.blood`, `shaders/sun.wgsl`, `cast.wgsl` | the one shadow from the sun: each object's tile, and what is lit asking it; each object's solid and the sky it hides |
 | `shaders/common.wgsl` | Blood's own copy of `../values`' lighting, which asks the sun's picture |

@@ -1324,5 +1324,18 @@ members off their tray and newcomers on it; a thing grew onto its neighbour.
   cells beside it (the driver rearranges the arithmetic), which showed as squares in the clouds. In integers since.
 - **A call through a stored `fn` whose result owns its contents** is taken by Blood 0.0.25 to borrow from its
   arguments (`view_escapes`); `.clone()` of the result is the way out (`Page.asked`).
-- Not done: an app that fetches or keeps data (its functions declare no effects, `State` is a few numbers and is
-  not kept over a restart); parts on a shape of the desk's are not hidden by that shape.
+- Not done: parts on a shape of the desk's are not hidden by that shape.
+
+## Feeds and what a thing remembers (2026-12-29, `prototype/blood-feed`, issue 85)
+
+- **A feed is not a field of `Kind` that holds the function.** Blood 0.0.25 keeps no function with `needs` as a
+  value, and allows no `provide` in a plain function, so a kept function can do nothing outside. `Kind.feed` says
+  there is one and which variables it gets; the function is a line in `bundled_feed` (`src/bundled.blood`), whose
+  `needs` grows with what an app's feed needs.
+- The process is this binary as `/proc/self/exe --feed WORD`, started with `launch.spawn` (a session of its own,
+  every other descriptor closed). `PR_SET_PDEATHSIG` ends it with the desk even while it waits on the network,
+  where a closed pipe is only noticed at the next write.
+- `State.own` is left out of undo: undo records what the desk itself changes (place, turn, shape), and it cannot
+  know what a step of an app's numbers is.
+- A focused thing did not hear `Alt+P` / `Alt+E` (`page_key` looked at parts only, and a thing's row keys took
+  `Alt+P` for `P`); fixed with the check that found it.
