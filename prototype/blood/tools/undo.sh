@@ -93,7 +93,7 @@ part_walk() {
   keys_back
   read -r sx sy <<<"$(on1 100 -20)"
   double "$sx" "$sy"
-  until_ "large" "size=1888x1026 "
+  until_ "large" "size=1920x1042 "
   step_done "filling the view"
   double 200 18
   local before=${S[-2]#*middle=}
@@ -437,7 +437,7 @@ part_keys() {
   was=$(place slab.1)
   press m
   until_ "large by its own asking" "large=slab.1 "
-  until_ "and drawn so" "size=1888x1026 "
+  until_ "and drawn so" "size=1920x1042 "
   settle
   keys_back
   z
