@@ -4,8 +4,8 @@
 # the desk loses only itself and leaves nothing behind, and on a full card (OMAPLANE_CARD_FULL) the desk says
 # so, goes on without what it has no room for, and takes it up again. The clients are ../host/tools/*.py.
 #   tools/card.sh [OUT]
-set -euo pipefail
 # shellcheck disable=SC2329  # the parts are run by name, by window.sh's checks
+set -euo pipefail
 # shellcheck source=window.sh
 source "$(dirname "$0")/window.sh"
 export PYTHONDONTWRITEBYTECODE=1
@@ -74,10 +74,11 @@ part_waits() {
   start --app "$(hostapp putback.py) $dir/app.log" --app "$(hostapp view.py) card"
   place_of() { last apps | grep -o '| 1 [0-9]*x[0-9]* at [-0-9]*,[-0-9]*' | cut -d' ' -f3,5; }
   is_at() { [ "$(place_of)" = "$1" ]; }
-  wait_for "both apps" bash -c "grep '^apps' '$dir/desk.log' | tail -1 | grep -q '| 1 320x200.*| 2 '"
-  local was
-  was=$(place_of)
   wait_for "it did not get as far as being put back" said applied
+  # where it was before it asked: the first line that had it, whichever of the two apps came first
+  local was
+  was=$(grep -o '| 1 320x200 at [-0-9]*,[-0-9]*' "$dir/desk.log" | head -1 | cut -d' ' -f3,5)
+  [ -n "$was" ] || fail "the app never had its own size"
   sleep 0.3
   [ "$(place_of)" = "1920x1042 ${was#* }" ] || fail "moved by a commit made before the answer: $(place_of), was $was"
   touch "$dir/app.log.go"
@@ -238,7 +239,7 @@ part_full_apps() {
   full
   local status=0 x y a small kept
   timeout 30 build/desk --demo-sound --stats >"$dir/start.log" 2>&1 || status=$?
-  [ "$status" = 3 ] && grep -q 'graphics card is full: the desk needs about [0-9]* MB' "$dir/start.log" ||
+  { [ "$status" = 3 ] && grep -q 'graphics card is full: the desk needs about [0-9]* MB' "$dir/start.log"; } ||
     fail "the start on a full card: exit $status, $(cat "$dir/start.log")"
   room
   start --change app.shadows=0 --app "foot -o csd.preferred=none -o pad=0x0 -o colors-dark.background=0000ff -W 40x10 bash --norc" \

@@ -3,8 +3,8 @@
 # right-click menu as a sun and as a list. What the search finds in which order, what a menu holds and where it
 # lies are unit tests (src/search_tests.blood, src/menu_state_tests.blood).
 #   tools/front.sh [OUT]
-set -euo pipefail
 # shellcheck disable=SC2329  # the parts are run by name, by window.sh's checks
+set -euo pipefail
 # shellcheck source=window.sh
 source "$(dirname "$0")/window.sh"
 
@@ -187,7 +187,6 @@ part_search() {
   has "open before installed" search "chosen 0 [Bravo Notes] Go to | Bravo Notes (Go to) | Bravo Notes (Start)"
   press -k Return
   keys slab.2 "gone to it"
-  local centre
   centre() { echo "$(($(of "$1" 1) + $(of "$1" 3) / 2)),$(($(of "$1" 2) + $(of "$1" 4) / 2 - 11))"; }
   [ "$(middle)" = "$(centre slab.2)" ] || fail "going there looks at $(middle)"
   press "echo there >$dir/there.txt" -k Return

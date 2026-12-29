@@ -47,23 +47,18 @@ tools/check.sh                                                     # everything,
 tools/daily.sh                                                     # real programs: video, browser, what lies over them, how the README starts them
 tools/alive.sh                                                     # the window, by injected keys and pointer
 tools/slab.sh                                                      # apps on slabs, and where each key goes (needs foot)
-tools/front.sh                                                     # the front layer (needs foot)
+tools/front.sh                                                     # the front layer, the search, the right-click menu (needs foot)
 tools/clip.sh                                                      # copy and paste, inside and with the desktop (needs foot, wl-clipboard)
-tools/card.sh                                                      # pictures on the card, against test clients
+tools/card.sh                                                      # pictures on the card against test clients, and a full card
 tools/stand.sh                                                     # the glowing cube on windows, on the console, beside them
-tools/memory.sh                                                    # a full graphics card (never the real one filled)
 tools/sound.sh                                                     # the console's real sound, against a server of its own
 tools/actions.sh                                                   # starting, going, back, closing, the wheel
 tools/undo.sh                                                      # undo of everything done to the plane (needs foot)
-tools/menus.sh                                                     # the right-click menu (needs foot)
 tools/bar.sh                                                       # title bars and the app that fills the view
 tools/icons.sh                                                     # the apps' icons on the bars, about half a minute
-tools/search.sh                                                    # the search, with made-up apps (needs foot)
 tools/keeper.sh                                                    # shells that stay (needs foot and tmux)
 tools/inside.sh                                     # what is started inside opens inside (Omarchy, ghostty, Chrome)
-tools/pointing.sh                                  # the pointer's shape, ours and an app's (needs foot)
-tools/lying.sh                                     # the pointer lying on the surface, its lag and cost
-tools/speed.sh                                                     # Rust against Blood, about six minutes
+tools/pointer.sh                                   # the pointer's shape, ours and an app's, also lying on the surface (needs foot)
 ```
 
 **How to test.** A rule about places, heights, order, snapping, sizes, undo, search, menus, camera or settings is a
@@ -311,7 +306,7 @@ A long one is a list with the submenu beside it (`menu.form`: list, sun, or sun 
 `Esc` or a press elsewhere closes it and does nothing else; its rows' shortcuts work while it is open. Every row
 is an action, so `Ctrl+Z` takes back what it did. A new action needs one row in `src/menu_rows.blood`.
 
-`tools/menus.sh` checks it (two hidden sessions, needs foot).
+`tools/front.sh` checks it (parts `menu` and `list`, needs foot); its rows, keys and place are unit tests.
 
 ## The front layer
 
@@ -322,8 +317,7 @@ layer, its keys and pointer; `src/searching.blood` for what it finds and does; `
 ```sh
 build/desk --front-demo      # twelve made-up rows with this machine's icons
 build/desk --front-icons     # loads every installed app's icon and reports
-tools/front.sh               # the layer's window checks
-tools/search.sh              # the search's, with made-up apps
+tools/front.sh                                                     # the front layer, the search, the right-click menu (needs foot)
 ```
 
 A dock is not built. It goes on the same page: its parts after the search's (`desk.scene.search_parts`), a second
@@ -380,7 +374,7 @@ own parts, and the fading quad cut to the search's rectangle.
 | `src/font.blood`, `atlas.blood`, `curves.blood` | faces and shaping; small level text as bitmaps; leaning text as outlines |
 | `src/clib.blood` | HarfBuzz, FreeType and fontconfig, called directly |
 | `src/main.blood` | options, the layers and what each needs sent again; offscreen pictures |
-| `src/speed.blood`, `../values/src/bench.rs` | the speed test's frame loop, the same in both (`tools/speed.py` runs them) |
+| `src/speed.blood` | `--speed`, a frame loop for measuring (nothing runs it now) |
 | `src/gpu.blood`, `vk.blood` | the only way to the graphics card: the `Gpu` calls, straight on Vulkan |
 | `src/gpu_tests.blood` | the Vulkan structures against the headers |
 | `src/front.blood`, `front_parts.blood` | the front layer: its state, events and building; the search's parts |

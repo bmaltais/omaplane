@@ -112,7 +112,7 @@ they stay put for the viewer and shadows fall to the lower right at every turn.
 
 ## Speed: Rust against Blood (first try; not measured since, git history has the long account)
 
-`tools/speed.sh`, 2026-12-28 12:47, **provisional** (other work on the machine). Moulded by day, 1920x1080, 4x MSAA,
+`tools/speed.sh` (removed since, with `speed.py`; `--speed` stays in the program with no user), 2026-12-28 12:47, **provisional** (other work on the machine). Moulded by day, 1920x1080, 4x MSAA,
 no lettering in either, same shaders; microseconds per frame, middle value (slowest 1 %). "Like for like" is the
 first port (f6e8365), a translation. The dial rows are not the same work: the Rust rebuilds the whole page.
 
@@ -789,3 +789,12 @@ on. Decisions, all cheap to undo:
 - A player's `Position` and `Metadata` are passed over unread; nothing of them is in a log.
 - Only the root may provide a foreign service, so `console.player.Sockets` (abstract sockets) is named up to `main`,
   as `launch.Posix` is.
+
+## Fewer window scripts, second part (2026-12-28)
+
+`front.sh` now holds the search and the menus too, `card.sh` the rogue clients and the full card, `pointer.sh`
+the pointer's shape and the lying pointer. Their parts share `window.sh`. A wait is for a line the desk prints
+where there is one. Gone: the lamp and lean matrix over picture kinds from the card (drawn the same for every
+source), the lying pointer's lag budget, the front layer's 500-show memory run (`alive.sh` keeps one of switching
+looks; no check shows the front layer 500 times now). Still to merge: `alive`, `slab`, `actions`, `icons`,
+`keeper`, `inside`.

@@ -2,8 +2,8 @@
 # The pointer: its shape over the parts of a slab (also turned and leaning), an app's own picture, hidden and
 # named shapes, and the same drawn lying on the plane (the compositor's hidden, one frame a move).
 #   tools/pointer.sh [OUT]
-set -euo pipefail
 # shellcheck disable=SC2329  # the parts are run by name, by window.sh's checks
+set -euo pipefail
 # shellcheck source=window.sh
 source "$(dirname "$0")/window.sh"
 
