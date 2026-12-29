@@ -973,10 +973,11 @@ go near an edge hung 51 to 96 px up: the smooth way down past an edge was also u
   the lamps' shadows about 0.23). On an idle clock both read about three times as much. No new images; the sun's
   block is 8 KB (3.5). Nothing is drawn at rest. A slower computer: "Around" at 0 drops the sky's cost, lamp
   brightness 0 the lamps'; choosing that by the measured time is not built.
-- **Against Cycles** (62 scenes, the check as corrected, the same for old and new): 53 places differed before,
-  28,000 pixels; 5 now, 3,400. All five differed before: two sun edges (random-23, -25) and, by day, lamp light
-  that the desk mixes into a pale face by design and Cycles adds (two-cubes, random-27, -29; the sky dim makes
-  the first two a little larger). Left, not of this work: windows and the console passing through each other
-  while dragged, and things' height over free ground ("at rest wrong").
+- **Against Cycles** (62 scenes, the check as corrected, the same for old and new, on this work's first base):
+  53 places differed before, 28,000 pixels; 5 after, 3,400, all of which differed before: two sun edges
+  (random-23, -25) and, by day, lamp light that the desk mixes into a pale face by design and Cycles adds
+  (two-cubes, random-27, -29; the sky dim makes the first two a little larger). On main with "Heights follow
+  places" there is a sixth, marginal one: two pixels of lamp shadow at the foot of the tray's lower wall
+  (cube-on-console).
 - **The check's ball and ring scenes showed cubes** (a new thing turns into the kept shape, and the picture was
   taken first); they pause it now.
