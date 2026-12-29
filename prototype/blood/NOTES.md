@@ -1339,3 +1339,23 @@ members off their tray and newcomers on it; a thing grew onto its neighbour.
   know what a step of an app's numbers is.
 - A focused thing did not hear `Alt+P` / `Alt+E` (`page_key` looked at parts only, and a thing's row keys took
   `Alt+P` for `P`); fixed with the check that found it.
+
+## The map and the HUD (2026-12-29, `prototype/blood-map`)
+
+The dock stays a row (owner); the model of the plane became the map, and with it the first step of issue 87: the
+dock and the map are two entries of one list (`hud.blood`: place, when, size), laid out by one function. It
+replaces "as a model" above. Arranging by hand, more components and an app's own HUD are later steps.
+
+- **A component is plain values; its page is `Tray`** (`tray.blood`), which both use: there, fading, the pointer
+  at its edge, its picture. The two differ only in what is in them. The front layer has a third page (`MAP`), so a
+  change to one does not build the other.
+- **The map reuses the dock's actions** for its blocks (`dock.press`, `dock.new`, its menu), since a block stands
+  for one object. It has no keys of its own: the row and drawing back have them.
+- **Moved far enough:** 40 px at the window's middle, 8 % of zoom or 4 degrees, from where it rested; 1.5 s
+  without a change is a rest. So a nudge never flashes it, however many are made one after another.
+- **Not ComfyUI in three places** (read from `useMinimapInteraction.ts`): the frame is taken where it is grabbed
+  and does not jump to the pointer; the wheel keeps the point under the pointer where it is; a press on bare
+  ground is a flight, not a jump. Like it, the fit ignores the view (a view off the map is a dot at the rim).
+- **`dock.form = Model`** in a kept file is rewritten once, as Row with `map.show = Always` (`brought_up`).
+- **`M` was reduced motion's**, which is a setting one can search for; it gave the key up.
+- A component at the left or right middle stays level (the dock is not turned into a column).

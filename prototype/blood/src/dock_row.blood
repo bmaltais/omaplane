@@ -1,71 +1,42 @@
-/// The dock: a tray on the front layer, at the bottom middle, either a row of keys (one an app) or a model of the
-/// plane (a block an object). Here what is in it is read off the plane, when it is up, what the pointer, the keys
-/// and its actions do, and its page and quads; what only the model does is dock_model_page.blood. Its rules are
-/// dock.blood's and dock_model.blood's, its drawing dock_draw.blood's and dock_model_draw.blood's. It knows no
-/// kind of object: an app is known by the installed app it is, its app id or its name, and opened by an action
-/// line.
+/// The dock: a component of the HUD (hud.blood), a row of keys, one an app. Here what is in it is read off the
+/// plane, what the pointer, the keys and its actions do, its page, and where the HUD has it and the map
+/// (`hud_mind`). Its rules are dock.blood's, its drawing dock_draw.blood's. It knows no kind of object: an app is
+/// known by the installed app it is, its app id or its name, and opened by an action line.
 namespace desk.app
 
-/// How long the pointer rests at the bottom edge before the dock comes, and how near that is, px.
-const DOCK_REST_NS: u64 = 200000000
-const EDGE_PX: f32 = 2.0
-/// How far round the tray the pointer may stray before a dock that was asked for goes, px.
-const DOCK_NEAR: f32 = 24.0
+/// How far a held key or block goes before it is a drag, px.
 const DRAG_START: f32 = 6.0
+/// The row is made no narrower than this for what stands beside it, px.
+const DOCK_LEAST: f32 = 180.0
 
 /// A key held by the left button: whose, where it was taken and where the pointer is; `going` once it has moved.
 struct DockDrag { key: str, from: [f32; 2], x: f32, going: bool }
 
-/// One thing of the dock that can be pressed: an app's key of the row, or in the model an object's block or a
-/// kept app's key beside it. `item` is what it stands for, of a block with that object alone; `more`: it stands
-/// for those that have no room.
+/// One thing of a component that can be pressed: an app's key of the dock, or an object's block of the map. `item`
+/// is what it stands for, of a block with that object alone; `more`: it stands for those that have no room.
 struct Target { item: desk.dock.Item, r: desk.geom.Rect, object: u32 = 0, high: f32 = 0.0, more: bool = false, under: bool = false }
 
 struct Dock {
+    tray: Tray
     order: desk.dock.Order = desk.dock.Order {},
     /// What is open, as last read, and the keys made of it.
     open: Vec<desk.dock.Open> = [],
     items: Vec<desk.dock.Item> = [],
-    /// Never drawn (the Blender check's pictures).
+    /// Neither it nor the map is ever drawn (the Blender check's pictures).
     off: bool = false
-    shown: bool = false
-    t: f32 = 0.0
-    /// The pointer has asked for it at the edge, and since when it rests there (std.perf ns; 0: it does not).
-    asked: bool = false
-    rest: u64 = 0
     /// The keys go to it; the key they are on; the app that had them before.
     keys: bool = false
     chosen: u64 = 0
     back: u32 = 0
-    hover: Option<u64> = .None
     /// What a press last went to, and the view it went to: pressed again while that view stands, it goes back.
     went: Option<(u32, desk.geom.View)> = .None
-    /// The key a button is down on, and the button.
-    pressed: Option<(u64, u32)> = .None
     drag: Option<DockDrag> = .None
-    over: bool = false
-    /// The model's form, not the row's (the setting dock.form, as last seen).
-    model: bool = false
     targets: Vec<Target> = []
-    panel: desk.geom.Rect
-    of_model: ModelDock = ModelDock {}
     /// The name (of a key or an object) a menu is open for, and one to be opened (the second: to choose among its
     /// windows).
     menu_of: str = ""
     wants: Option<(str, bool)> = .None
-    scene: desk.scene.Scene
-    parts: Vec<desk.scene.Part> = []
-    anim: desk.anim.Anim
-    anim_keys: u64 = 0
     layout: desk.dock.Layout
-    /// The icons' pictures as drawn, each where, and the name plate.
-    icons: Vec<(u32, desk.geom.Rect)> = []
-    label: Option<desk.geom.Rect> = .None
-    globals: Vec<f32> = []
-    old: bool = true
-    unsent: bool = false
-    moved: bool = false
-    used: bool = false
     /// The orders it has had, for undo, and which is in use.
     versions: Vec<desk.dock.Order> = []
     version: u32 = 0
@@ -73,16 +44,11 @@ struct Dock {
     saved: str = ""
 }
 
-fn Dock.new() -> Dock {
-    let scene = desk.scene.Scene.new()
-    scene.bare = true
-    Dock { scene, anim: desk.anim.Anim.new(0), layout: desk.dock.layout(0.0, 0.0, 0, 0), panel: desk.geom.rect(0.0, 0.0, 0.0, 0.0) }
-}
+fn Dock.new() -> Dock { Dock { tray: Tray.new(), layout: desk.dock.layout(0.0, 0, 0) } }
 
-fn Dock.there(d: Dock) -> bool { d.shown || d.t > 0.0 }
-fn Dock.goal(d: Dock) -> f32 { if d.shown { 1.0 } else { 0.0 } }
-fn Dock.moving(d: Dock) -> bool { d.t != d.goal() || (d.there() && (d.anim.moving() || (d.model && d.of_model.glide < 1.0))) }
-fn Dock.stale(d: Dock) -> bool { d.moved || (d.there() && d.old) }
+fn Dock.there(d: Dock) -> bool { d.tray.there() }
+fn Dock.moving(d: Dock) -> bool { d.tray.moving() }
+fn Dock.stale(d: Dock) -> bool { d.tray.stale() }
 
 fn Page.dock_on(p: Page) -> bool { !p.v.dock.off && !p.v.board && p.settings.habit.dock_form > 0.5 }
 
@@ -141,7 +107,7 @@ fn Page.dock_gather(mut p: Page) {
     if items != p.v.dock.items {
         p.v.dock.items = move items
         p.v.dock.chosen = std.num.min(p.v.dock.chosen, std.num.max(p.v.dock.items.len(), 1u64) - 1)
-        p.v.dock.old = true
+        p.trays_old()
     }
 }
 
@@ -168,14 +134,46 @@ fn Page.dock_item(p: Page, name: str) -> Option<desk.dock.Item> {
     .Some(desk.dock.Item { key: id.clone(), name: p.plane.launchers[0].apps[i].name.clone(), icon: p.icon_of(i), start: "app.start $id", kept: false, starting: false, open: [] })
 }
 
-// When it is up.
+// The HUD: where its components lie, and when the dock is up.
 
-/// How far down the window things may lie: to the tray while it is up.
-fn Page.above_dock(p: Page) -> f32 { if p.v.dock.shown { p.v.dock.panel.y - 4.0 } else { p.v.h.to_f32() } }
+/// The components of the HUD, in the order they take their places: the dock, then the map.
+fn Page.hud_list(p: Page) -> Vec<desk.hud.Component> {
+    let w = p.v.w.to_f32()
+    let habit = p.settings.habit
+    let (when, stays) = desk.dock.shows(habit.dock_form, habit.dock_hide)
+    let row = desk.dock.layout(w - 2.0 * desk.hud.MARGIN, p.v.dock.items.len(), p.v.dock.order.kept.len()).panel
+    let map = desk.map.size(w, p.v.h.to_f32())
+    [
+        desk.hud.Component { name: "dock", place: habit.dock_place.to_u32(), when: if p.v.dock.items.is_empty() { desk.hud.NEVER } else { when }, stays, wide: row.w, tall: row.h, least: std.f32.min(row.w, DOCK_LEAST) }
+        desk.hud.Component { name: "map", place: habit.map_place.to_u32(), when: p.v.map.pin.over(p.v.map.set), wide: map[0], tall: map[1], least: map[0] }
+    ]
+}
 
-/// Takes in what has changed: the keys, where they lie, and whether the dock is up.
-fn Page.dock_mind(mut p: Page) {
+/// Takes in what has changed, for every component.
+fn Page.hud_mind(mut p: Page) {
     if p.solid_old || p.ink_old || p.apps_old || p.things_old { p.dock_gather() }
+    let set = p.settings.habit.map_show.to_u32()
+    if set != p.v.map.set {
+        p.v.map.set = set
+        p.v.map.pin = desk.hud.Pin.None
+    }
+    let list = p.hud_list()
+    let at = desk.hud.layout(p.v.w.to_f32(), p.v.h.to_f32(), list)
+    let away = p.v.dock.off || p.v.board || p.v.overview.up
+    p.v.dock.tray.place = list[0].place
+    p.v.map.tray.place = list[1].place
+    p.dock_mind(at[0], away)
+    p.map_mind(at[1], away)
+}
+
+/// How far down the window things may lie: to the dock while it is up at the bottom.
+fn Page.above_dock(p: Page) -> f32 {
+    let (_, down) = desk.hud.side(p.v.dock.tray.place)
+    if p.v.dock.tray.shown && down > 0.0 { p.v.dock.tray.panel.y - 4.0 } else { p.v.h.to_f32() }
+}
+
+/// Takes in the dock: its keys, where they lie in `at`, its place in the HUD, and whether it is up.
+fn Page.dock_mind(mut p: Page, at: Option<desk.geom.Rect>, away: bool) {
     if !p.menu_open_now() && !p.v.dock.menu_of.is_empty() {
         p.v.dock.menu_of = ""
         p.dock_marked()
@@ -185,66 +183,41 @@ fn Page.dock_mind(mut p: Page) {
         p.v.dock.keys = false
         p.dock_marked()
     }
-    let model = p.settings.habit.dock_form > 1.5
-    if model != p.v.dock.model {
-        p.v.dock.model = model
-        p.v.dock.old = true
-        p.v.dock.hover = .None
-    }
-    let panel = p.v.dock.panel
-    let empty = if model { p.model_mind() } else { p.row_mind() }
-    let now = p.v.dock.panel
-    if now.x != panel.x || now.y != panel.y || now.w != panel.w { p.v.dock.old = true }
+    if at is .Some(r) { p.row_mind(r) }
     p.v.dock.chosen = std.num.min(p.v.dock.chosen, std.num.max(p.v.dock.targets.len(), 1u64) - 1)
-    let dragged = p.v.dock.drag is .Some(_) || p.v.dock.of_model.held()
-    let held = p.v.dock.keys || dragged || !p.v.dock.menu_of.is_empty()
-    let shown = p.dock_on() && !empty && !p.v.overview.up && desk.dock.up(p.settings.habit.dock_hide, desk.dock.Now { filled: p.plane.large is .Some(_), asked: p.v.dock.asked || held })
-    if shown == p.v.dock.shown { return }
-    p.v.dock.shown = shown
-    p.v.dock.used = true
-    p.v.dock.moved = true
-    p.v.dock.old = true
+    let held = p.v.dock.keys || p.v.dock.drag is .Some(_) || !p.v.dock.menu_of.is_empty()
+    let (when, stays) = desk.dock.shows(p.settings.habit.dock_form, p.settings.habit.dock_hide)
+    let shown = !away && at is .Some(_) && desk.hud.up(when, stays, desk.hud.Now { filled: p.plane.large is .Some(_), asked: p.v.dock.tray.asked, held })
+    if !p.v.dock.tray.show(shown) { return }
     // a menu or the search may have to make room
     p.v.front.old = true
-    if !shown {
-        p.v.dock.hover = .None
-        p.v.dock.pressed = .None
-        p.v.dock.over = false
-        p.dock_marked()
-    }
+    if !shown { p.dock_marked() }
 }
 
-/// Where the row's keys lie, as what can be pressed. True when there is nothing to show.
-fn Page.row_mind(mut p: Page) -> bool {
+/// Where the row's keys lie in `at`, as what can be pressed: a row narrower than it stands to its corner's side,
+/// or in its middle.
+fn Page.row_mind(mut p: Page, at: desk.geom.Rect) {
     let kept: u64 = p.v.dock.order.kept.len()
-    let layout = desk.dock.layout(p.v.w.to_f32(), p.v.h.to_f32(), p.v.dock.items.len(), kept)
+    let row = desk.dock.layout(at.w, p.v.dock.items.len(), kept)
+    let (sx, sy) = desk.hud.side(p.v.dock.tray.place)
+    let layout = row.clone().at(std.f32.floor(at.x + (at.w - row.panel.w) * 0.5 * (1.0 + sx)), if sy < 0.0 { at.y } else { at.y + at.h - row.panel.h })
     let targets: Vec<Target> = []
     for i in 0..layout.keys.len() {
         if i >= p.v.dock.items.len() { break }
         targets.push(Target { item: p.v.dock.items[i].clone(), r: layout.keys[i], more: layout.more && i + 1 == layout.keys.len() })
     }
     p.v.dock.targets = targets
-    p.v.dock.panel = layout.panel
+    if p.v.dock.tray.panel.corners() != layout.panel.corners() { p.v.dock.tray.old = true }
+    p.v.dock.tray.panel = layout.panel
     p.v.dock.layout = layout
-    p.v.dock.items.is_empty()
 }
 
-/// What the actions call a target: its object, or its app.
-fn Page.target_name(p: Page, i: u64) -> str {
-    let t = p.v.dock.targets[i].clone()
-    if t.object != 0 { p.plane.card(t.object).name.clone() } else { t.item.key.clone() }
-}
-
-/// The target `name` (an app, or an object on the plane) stands for.
+/// The key `name` (an app, or an object on the plane) stands for.
 fn Page.target_of(p: Page, name: str) -> Option<u64> {
     let object = p.plane.named(name)
     for i in 0..p.v.dock.targets.len() {
         let t = p.v.dock.targets[i].clone()
-        if object is .Some(id) && t.object != 0 {
-            if t.object == id { return .Some(i) }
-        } else if t.item.key == name || t.item.name == name || t.item.key == "$name.desktop" {
-            return .Some(i)
-        }
+        if t.item.key == name || t.item.name == name || t.item.key == "$name.desktop" { return .Some(i) }
     }
     if object is .Some(id) {
         for i in 0..p.v.dock.targets.len() { for o in p.v.dock.targets[i].item.open { if o.0 == id { return .Some(i) } } }
@@ -254,7 +227,7 @@ fn Page.target_of(p: Page, name: str) -> Option<u64> {
 
 /// What a key stands for on the plane is marked, or no longer is.
 fn Page.dock_marked(mut p: Page) {
-    p.v.dock.old = true
+    p.trays_old()
     p.ink_old = true
     p.things_old = true
 }
@@ -262,14 +235,15 @@ fn Page.dock_marked(mut p: Page) {
 /// The key that is pointed at, chosen by the keys, or has its menu open.
 fn Page.dock_shown_key(p: Page) -> Option<u64> {
     if !p.v.dock.menu_of.is_empty() { return p.target_of(p.v.dock.menu_of) }
-    if p.v.dock.hover is .Some(i) { return .Some(i) }
+    if p.v.dock.tray.hover is .Some(i) { return .Some(i) }
     if p.v.dock.keys { .Some(p.v.dock.chosen) } else { .None }
 }
 
-/// Whether object `id` is marked on the plane: chosen in the overview, or of the key shown.
+/// Whether object `id` is marked on the plane: chosen in the overview, of the map's block or of the key shown.
 fn Page.dock_marks(p: Page, id: u32) -> bool {
     if p.v.overview.up { return p.v.overview.chosen == id }
-    if !p.v.dock.shown || p.v.dock.drag is .Some(_) { return false }
+    if p.map_marks(id) { return true }
+    if !p.v.dock.tray.shown || p.v.dock.drag is .Some(_) { return false }
     let .Some(i) = p.dock_shown_key() else { return false }
     if i >= p.v.dock.targets.len() { return false }
     for o in p.v.dock.targets[i].item.open { if o.0 == id { return true } }
@@ -278,10 +252,8 @@ fn Page.dock_marks(p: Page, id: u32) -> bool {
 
 /// What is due by time, and the menu a key or an action asked for.
 fn Page.dock_due(mut p: Page) needs { host.wire.Wire, host.wire.Server, desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, std.Unsafe } {
-    if p.v.dock.rest != 0 && std.perf.now_ns() >= p.v.dock.rest {
-        p.v.dock.rest = 0
-        p.v.dock.asked = true
-    }
+    p.v.dock.tray.due()
+    p.v.map.tray.due()
     if std.mem.replace(mut p.v.dock.wants, .None) is .Some(w) { p.dock_menu(w.0, w.1) }
 }
 
@@ -393,7 +365,7 @@ fn Page.dock_take_keys(mut p: Page, on: bool) -> desk.act.Answer needs { host.wi
     }
     if !p.dock_on() { return desk.act.no("the dock is off here (the setting dock.form; the board has none)") }
     p.dock_gather()
-    p.dock_mind()
+    p.hud_mind()
     if p.v.dock.targets.is_empty() { return desk.act.no("the dock is empty") }
     if p.v.front.shown && !p.v.front.menu.up { p.search_hide() }
     p.v.dock.back = p.keys_app()
@@ -405,12 +377,20 @@ fn Page.dock_take_keys(mut p: Page, on: bool) -> desk.act.Answer needs { host.wi
     desk.act.done()
 }
 
-/// The menu of a key: its object's own rows (for several, under each one's title; `choose`: just to go to one),
-/// then what the dock does.
+/// The menu of a key.
 fn Page.dock_menu(mut p: Page, key: str, choose: bool) needs { host.wire.Wire, host.wire.Server, desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, std.Unsafe } {
     p.dock_gather()
     let .Some(it) = p.dock_item(key) else { return }
     if p.plane.named(key) is .Some(id) { it = it.only(id) }
+    let x = if p.target_of(key) is .Some(i) { p.v.dock.targets[i].r.cx() } else { p.v.dock.tray.panel.cx() }
+    p.v.dock.menu_of = key.clone()
+    p.tray_menu(move it, key, choose, x, p.v.dock.tray.panel, p.v.dock.tray.place)
+    p.dock_marked()
+}
+
+/// The menu of a key or a block, by the component at `panel`: its object's own rows (for several, under each
+/// one's title; `choose`: just to go to one), then what the dock does.
+fn Page.tray_menu(mut p: Page, move it: desk.dock.Item, key: str, choose: bool, x: f32, panel: desk.geom.Rect, place: u32) needs { host.wire.Wire, host.wire.Server, desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, std.Unsafe } {
     let several = it.open.len() > 1
     let rows: Vec<desk.scene.MenuRow> = []
     for o in it.open {
@@ -434,84 +414,60 @@ fn Page.dock_menu(mut p: Page, key: str, choose: bool) needs { host.wire.Wire, h
         let words: str = if it.kept { "Remove from dock" } else { "Keep in dock" }
         rows.push(desk.scene.row(group, words, desk.act.call("dock.keep").word("app", it.key).flag("on", !it.kept)))
     }
-    let above = p.v.dock.panel.y - 4.0
-    let at: [f32; 2] = if p.target_of(key) is .Some(i) { [p.v.dock.targets[i].r.cx(), above] } else { [p.v.dock.panel.cx(), above] }
-    p.v.dock.menu_of = key.clone()
-    p.menu_show("dock", it.name, move rows, at[0], at[1])
-    p.dock_marked()
+    let (_, down) = desk.hud.side(place)
+    p.menu_show("dock", it.name, move rows, x, if down < 0.0 { panel.y + panel.h + 4.0 } else { panel.y - 4.0 })
 }
 
 // Pointer and keys.
 
-/// Where on its way it is and how far that puts it below its place, whole px.
-fn Page.dock_place(p: Page) -> (f32, f32) {
-    let t = p.v.dock.t
-    let eased = if t >= 1.0 { 1.0 } else if t <= 0.0 { 0.0 } else { desk.anim.bezier(t, p.look.motion.curve) }
-    (eased, std.f32.round((1.0 - eased) * RISE))
-}
+fn Page.dock_dy(p: Page) -> f32 { p.v.dock.tray.offset(p.look.motion.curve).1 }
 
-fn Page.dock_covers(p: Page, x: f32, y: f32) -> bool { p.v.dock.shown && p.v.dock.t > 0.0 && p.v.dock.panel.has(x, y - p.dock_place().1) }
+fn Page.dock_covers(p: Page, x: f32, y: f32) -> bool { p.v.dock.tray.covers(x, y, p.dock_dy()) }
+
+/// Whether a window position is on a component of the HUD.
+fn Page.hud_covers(p: Page, x: f32, y: f32) -> bool { p.dock_covers(x, y) || p.map_covers(x, y) }
 
 fn Page.dock_hit(p: Page, x: f32, y: f32) -> Option<u64> {
     if !p.dock_covers(x, y) { return .None }
-    let dy = p.dock_place().1
-    if p.v.dock.model {
-        // a small block takes a press beside it too
-        let rects: Vec<desk.geom.Rect> = []
-        let under: Vec<bool> = []
-        for t in p.v.dock.targets {
-            rects.push(t.r)
-            under.push(t.under)
-        }
-        return desk.dock.hit_over(rects, under, x, y - dy)
-    }
+    let dy = p.dock_dy()
     for i in 0..p.v.dock.targets.len() { if p.v.dock.targets[i].r.has(x, y - dy) { return .Some(i) } }
     .None
 }
 
 fn Page.dock_point(mut p: Page, key: Option<u64>) {
-    if p.v.dock.hover == key { return }
-    p.v.dock.hover = key
+    if p.v.dock.tray.hover == key { return }
+    p.v.dock.tray.hover = key
     p.dock_marked()
 }
 
-fn Page.dock_motion(mut p: Page, x: f32, y: f32) -> bool needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
-    if p.model_motion(x, y) { return true }
+fn Page.dock_motion(mut p: Page, x: f32, y: f32) -> bool needs { host.wire.Wire, host.wire.Server, std.os.Libc, launch.Posix, desk.ffi.Proc } {
     if p.v.dock.drag is .Some(d) {
         let going = d.going || std.f32.hypot(x - d.from[0], y - d.from[1]) > DRAG_START
         p.v.dock.drag = .Some(DockDrag { key: d.key.clone(), from: d.from, x, going })
         if going {
-            p.v.dock.hover = .None
+            p.v.dock.tray.hover = .None
             p.dock_marked()
         }
         return true
     }
-    if p.v.dock.pressed is .Some(_) { return true }
+    if p.v.dock.tray.pressed is .Some(_) { return true }
     if p.plane_holds() { return false }
-    let edge = y >= p.v.h.to_f32() - EDGE_PX
     if p.dock_covers(x, y) {
-        if !p.v.dock.over {
-            p.v.dock.over = true
+        if !p.v.dock.tray.over {
+            p.v.dock.tray.over = true
             p.leave()
             p.point_nowhere()
         }
         p.dock_point(p.dock_hit(x, y))
         return true
     }
-    p.v.dock.over = false
+    p.v.dock.tray.over = false
     p.dock_point(.None)
-    if !edge {
-        p.v.dock.rest = 0
-        // asked for by the pointer: it goes once the pointer has left it
-        let r = p.v.dock.panel
-        if x < r.x - DOCK_NEAR || x > r.x + r.w + DOCK_NEAR || y < r.y - DOCK_NEAR { p.v.dock.asked = false }
-    } else if !p.v.dock.shown && !p.v.dock.asked && p.v.dock.rest == 0 && p.dock_on() {
-        p.v.dock.rest = std.perf.now_ns() + DOCK_REST_NS
-    }
+    p.v.dock.tray.edge(x, y, p.v.w.to_f32(), p.v.h.to_f32(), p.dock_on())
     false
 }
 
-fn Page.dock_down(mut p: Page, button: u32) -> bool needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+fn Page.dock_down(mut p: Page, button: u32) -> bool {
     let at = p.v.at
     if p.plane_holds() || !p.dock_covers(at[0], at[1]) {
         // a press beside it has the keys from now on, and one is no longer "at" what the dock went to
@@ -523,27 +479,20 @@ fn Page.dock_down(mut p: Page, button: u32) -> bool needs { host.wire.Wire, host
         return false
     }
     if p.dock_hit(at[0], at[1]) is .Some(i) {
-        p.v.dock.pressed = .Some((i, button))
+        p.v.dock.tray.pressed = .Some((i, button))
         if button == desk.ffi.LEFT_BUTTON && !p.v.dock.targets[i].more {
-            if p.v.dock.model {
-                p.model_take(i, at)
-            } else {
-                p.v.dock.drag = .Some(DockDrag { key: p.v.dock.targets[i].item.key.clone(), from: at, x: at[0], going: false })
-            }
+            p.v.dock.drag = .Some(DockDrag { key: p.v.dock.targets[i].item.key.clone(), from: at, x: at[0], going: false })
         }
-        p.v.dock.old = true
-    } else if button == desk.ffi.LEFT_BUTTON {
-        p.model_ground(at)
+        p.v.dock.tray.old = true
     }
     true
 }
 
 fn Page.dock_up(mut p: Page, button: u32) -> bool needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
-    if p.model_let_go(button) { return true }
-    let .Some(down) = p.v.dock.pressed else { return false }
+    let .Some(down) = p.v.dock.tray.pressed else { return false }
     if down.1 != button { return false }
-    p.v.dock.pressed = .None
-    p.v.dock.old = true
+    p.v.dock.tray.pressed = .None
+    p.v.dock.tray.old = true
     let drag = std.mem.replace(mut p.v.dock.drag, .None)
     if drag is .Some(d) && d.going {
         let place = p.v.dock.layout.place(d.x)
@@ -556,7 +505,7 @@ fn Page.dock_up(mut p: Page, button: u32) -> bool needs { host.wire.Wire, host.w
     if p.v.dock.targets[down.0].more {
         p.do_(desk.act.call("search").flag("on", true))
     } else {
-        let key: str = p.target_name(down.0)
+        let key: str = p.v.dock.targets[down.0].item.key.clone()
         let name: str = if button == desk.ffi.LEFT_BUTTON { "dock.press" } else if button == desk.ffi.RIGHT_BUTTON { "dock.menu" } else { "dock.new" }
         p.do_(desk.act.call(name).word("app", key))
     }
@@ -588,7 +537,7 @@ fn Page.dock_key(mut p: Page, key: u32, mods: u32) -> bool needs { host.wire.Wir
         if !again { p.do_(desk.act.call("dock").flag("on", false)) }
     } else if back || key == desk.ffi.XK_RIGHT || key == desk.ffi.XK_TAB || key == desk.ffi.XK_HOME || key == desk.ffi.XK_END {
         let to: u64 = if key == desk.ffi.XK_HOME { 0u64 } else if key == desk.ffi.XK_END { last } else if back { std.num.max(at, 1u64) - 1 } else { std.num.min(at + 1, last) }
-        if ctrl && !p.v.dock.model && to != at && at < p.v.dock.items.len() {
+        if ctrl && to != at && at < p.v.dock.items.len() {
             // the chosen key goes there, as far as its part of the row lets it
             let app: str = p.v.dock.items[at].key.clone()
             p.do_(desk.act.call("dock.move").word("app", app).num("place", to.to_f32()))
@@ -600,13 +549,13 @@ fn Page.dock_key(mut p: Page, key: u32, mods: u32) -> bool needs { host.wire.Wir
     } else if key == desk.ffi.XK_ENTER || key == desk.ffi.XK_KEYPAD_ENTER || key == 32 {
         if !again && at < p.v.dock.targets.len() {
             let name: str = if shift { "dock.new" } else { "dock.press" }
-            let app: str = p.target_name(at)
+            let app: str = p.v.dock.targets[at].item.key.clone()
             // the keys are back where they were, then the press says where they go
             let _ = p.dock_take_keys(false)
             p.do_(desk.act.call(name).word("app", app))
         }
     } else if key == desk.ffi.XK_UP || key == XK_MENU || (key == XK_F10 && shift) {
-        if !again && at < p.v.dock.targets.len() { p.do_(desk.act.call("dock.menu").word("app", p.target_name(at))) }
+        if !again && at < p.v.dock.targets.len() { p.do_(desk.act.call("dock.menu").word("app", p.v.dock.targets[at].item.key)) }
     } else if ctrl {
         // undo and the like, with the keys staying here
         return false
@@ -636,19 +585,10 @@ fn Page.dock_event(mut p: Page, ev: desk.ffi.Event) -> bool needs { host.wire.Wi
         let button = if kind == desk.ffi.UP { desk.ffi.LEFT_BUTTON } else if kind == desk.ffi.RIGHT_UP { desk.ffi.RIGHT_BUTTON } else { ev.code }
         return p.dock_up(button)
     }
-    if kind == desk.ffi.WHEEL || kind == desk.ffi.HWHEEL {
-        if !p.dock_covers(p.v.at[0], p.v.at[1]) { return false }
-        // over the model the wheel is the view's zoom
-        if kind == desk.ffi.WHEEL && p.v.dock.model { p.do_(desk.act.call("zoom").num("by", ev.y)) }
-        return true
-    }
+    if kind == desk.ffi.WHEEL || kind == desk.ffi.HWHEEL { return p.dock_covers(p.v.at[0], p.v.at[1]) }
     if kind == desk.ffi.LEAVE {
-        p.v.dock.over = false
-        p.v.dock.rest = 0
-        p.v.dock.asked = false
-        p.v.dock.pressed = .None
+        p.v.dock.tray.left()
         p.v.dock.drag = .None
-        p.model_let_all_go()
         p.dock_point(.None)
     }
     false
@@ -656,19 +596,29 @@ fn Page.dock_event(mut p: Page, ev: desk.ffi.Event) -> bool needs { host.wire.Wi
 
 // Building and sending.
 
-fn Page.dock_step(mut p: Page, dt: f32) {
-    if p.v.dock.moving() {
-        p.v.dock.anim.now += dt
-        if p.v.dock.anim.moving() { p.v.dock.old = true }
-    }
-    p.model_step(dt)
-    let goal = p.v.dock.goal()
-    let t = p.v.dock.t
-    if t == goal { return }
-    let motion = p.look.motion
-    let seconds = if p.anim.reduced { 0.0 } else { motion.seconds(desk.anim.REST, desk.anim.ON) }
-    p.v.dock.t = if seconds <= 0.0 { goal } else if goal > t { std.f32.min(t + dt / seconds, goal) } else { std.f32.max(t - dt / seconds, goal) }
-    p.v.dock.moved = true
+/// What is built anew when the atlas or the icons have changed.
+fn Page.trays_old(mut p: Page) {
+    p.v.dock.tray.old = true
+    p.v.map.tray.old = true
+}
+
+/// The atlas ran full while a component was built: whatever was built with it is old.
+fn Page.atlas_old(mut p: Page) {
+    p.ink_old = true
+    p.v.front.old = true
+    p.v.overview.old = true
+    p.trays_old()
+}
+
+fn Page.tray_look(p: Page) -> TrayLook {
+    TrayLook { w: p.v.w.to_f32(), h: p.v.h.to_f32(), night: p.night, reduced: p.anim.reduced, accent: desk.colour.accent(p.accent, p.own, p.night), tint: p.settings.habit.tint / 100.0 }
+}
+
+/// Every component comes and goes alike.
+fn Page.hud_step(mut p: Page, dt: f32) {
+    let seconds = if p.anim.reduced { 0.0 } else { p.look.motion.seconds(desk.anim.REST, desk.anim.ON) }
+    p.v.dock.tray.step(dt, seconds)
+    p.map_step(dt, seconds)
 }
 
 /// The keys as drawn: during a drag, as they would be with the dragged one dropped where the pointer is.
@@ -682,33 +632,17 @@ fn Page.dock_row(p: Page) -> (Vec<desk.dock.Item>, Option<u64>) {
     (p.v.dock.items.clone(), .None)
 }
 
-/// Builds the dock's page.
-fn Page.dock_build(mut p: Page) needs { desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, std.Unsafe } {
-    if p.v.dock.model { p.model_build() } else { p.row_build() }
-}
-
-/// The name plate over target `at`, whose words are `words`.
-fn Page.dock_plate(mut p: Page, at: desk.geom.Rect, move words: str) -> Option<(desk.geom.Rect, str)> needs { desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, std.Unsafe } {
-    let w = p.v.w.to_f32()
-    let wide = desk.scene.label_width(mut p.text, words)
-    let x = std.f32.floor(std.f32.clamp(at.cx() - wide * 0.5, 4.0, std.f32.max(w - wide - 4.0, 4.0)))
-    let plate = desk.geom.rect(x, p.v.dock.panel.y - 36.0, wide, 28.0)
-    p.v.dock.label = .Some(plate)
-    .Some((plate, words))
-}
-
 /// What a target's plate says.
 fn said_of(it: desk.dock.Item) -> str {
     if it.starting { "${it.name} · starting…" } else if it.parked { "${it.name} · minimised" } else if it.open.len() > 1 { "${it.name} · ${it.open.len()} open" } else { it.name.clone() }
 }
 
-fn Page.row_build(mut p: Page) needs { desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, std.Unsafe } {
-    let w = p.v.w.to_f32()
-    let h = p.v.h.to_f32()
+fn Page.dock_build(mut p: Page) needs { desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, std.Unsafe } {
     let (row, dragged) = p.dock_row()
     let kept: u64 = 0
     for it in row { if it.kept { kept += 1 } }
-    let layout = desk.dock.layout(w, h, row.len(), kept)
+    let panel = p.v.dock.tray.panel
+    let layout = desk.dock.layout(p.v.dock.layout.panel.w, row.len(), kept).at(panel.x, panel.y)
     let in_use = p.dock_in_use()
     let keys: Vec<desk.scene.DockKey> = []
     let icons: Vec<(u32, desk.geom.Rect)> = []
@@ -724,13 +658,16 @@ fn Page.row_build(mut p: Page) needs { desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, st
     }
     let shown: Option<u64> = if dragged is .Some(i) { .Some(i) } else { p.dock_shown_key() }
     let label: Option<(desk.geom.Rect, str)> = .None
-    p.v.dock.label = .None
+    p.v.dock.tray.label = .None
     if p.v.dock.menu_of.is_empty() && shown is .Some(i) && i < layout.keys.len() {
         let words: str = if layout.more && i + 1 == layout.keys.len() { "${row.len() - i} more: search" } else { said_of(row[i].clone()) }
-        label = p.dock_plate(layout.keys[i], move words)
+        label = p.v.dock.tray.plate(mut p.text, p.v.w.to_f32(), layout.keys[i], move words)
     }
-    p.v.dock.icons = icons
-    p.dock_page(desk.scene.dock_parts(layout, keys, label), row.len(), 1, dragged, .None)
+    p.v.dock.tray.icons = icons
+    let how = p.tray_look()
+    let parts = desk.scene.dock_parts(layout, keys, label)
+    let focused: Option<u64> = if p.v.dock.keys { .Some(p.v.dock.chosen) } else { .None }
+    if p.v.dock.tray.build(p.look, p.plane.model, mut p.text, how, move parts, row.len(), 1, dragged, focused, .None) { p.atlas_old() }
 }
 
 /// A key as it is drawn over `r`, its picture's quad added to `icons`.
@@ -743,92 +680,14 @@ fn Page.dock_key_face(mut p: Page, it: desk.dock.Item, more: bool, in_use: u32, 
     desk.scene.DockKey { name: it.name.clone(), icon, sign: it.sign.clone(), open: it.open.len(), starting: it.starting, in_use: used, asks: it.asks, parked: it.parked }
 }
 
-/// Solids, ink and shading of the dock's page of `parts`, of which `targets` can be pressed and start at
-/// `first`; `dragged`: the target that goes with the pointer. `frame`: the model's ground and the view's frame
-/// on it.
-fn Page.dock_page(mut p: Page, move parts: Vec<desk.scene.Part>, targets: u64, first: u64, dragged: Option<u64>, frame: Option<(desk.geom.Rect, [[f32; 2]; 4])>) needs { desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, std.Unsafe } {
-    let w = p.v.w.to_f32()
-    let h = p.v.h.to_f32()
-    p.v.dock.parts = move parts
-    // movements go on while the targets are as many
-    if targets != p.v.dock.anim_keys {
-        let now = p.v.dock.anim.now
-        p.v.dock.anim = desk.anim.Anim.new(2 * (2 * targets + 8))
-        p.v.dock.anim.now = now
-        p.v.dock.anim_keys = targets
-    }
-    p.v.dock.anim.reduced = p.anim.reduced
-    // part ids are one over their places
-    let id_of = first + 1
-    let part_of: Option<u64> = p.v.dock.hover
-    let hover: u32 = if part_of is .Some(i) { (i + id_of).to_u32() } else if dragged is .Some(i) { (i + id_of).to_u32() } else { 0u32 }
-    let pressed: u32 = if p.v.dock.pressed is .Some(d) && p.v.dock.hover == .Some(d.0) && dragged is .None { (d.0 + id_of).to_u32() } else { 0u32 }
-    let focus: u32 = if p.v.dock.keys { (p.v.dock.chosen + id_of).to_u32() } else { 0u32 }
-    let seat = desk.scene.Seat { hover, pressed, focus, role: 0 }
-    let look = p.look
-    let view = front_view()
-    let edit = desk.scene.Editor.new()
-    p.v.dock.scene.view = view
-    p.v.dock.scene.lettering = p.scene.lettering
-    p.v.dock.scene.solid(look, p.v.dock.parts, p.plane.model, seat, mut p.v.dock.anim, w, h)
-    p.v.dock.scene.front_ink(mut p.text, look, p.v.dock.parts, p.plane.model, seat, edit)
-    if p.text.refilled() {
-        p.ink_old = true
-        p.v.front.old = true
-        p.v.dock.scene.front_ink(mut p.text, look, p.v.dock.parts, p.plane.model, seat, edit)
-    }
-    if frame is .Some(f) { p.v.dock.scene.model_frame(f.0, f.1) }
-    p.v.dock.scene.shade(look, w, h)
-    let accent = desk.colour.accent(p.accent, p.own, p.night)
-    desk.palette.globals(mut p.v.dock.globals, look, p.night, accent, w, h, view, p.v.dock.scene.sheets.len())
-    desk.palette.sections(mut p.v.dock.globals, p.night, accent, p.settings.habit.tint / 100.0)
-    p.v.dock.old = false
-    p.v.dock.unsent = true
-}
-
-/// Sends the dock's page if it is new, adds its quads to `quads` and says what the picture has of it.
+/// Builds the dock's page if it is old, sends it and says what the picture has of it.
 fn Page.dock_send(mut p: Page, g: u64, mut quads: Vec<desk.ffi.FrontVertex>) -> desk.ffi.FrontPage needs { desk.ffi.Front, desk.ffi.Gpu, desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, std.Unsafe } {
-    if p.v.dock.there() && p.v.dock.old { p.dock_build() }
-    if p.v.dock.unsent {
-        p.text.upload(g)
-        desk.ffi.Front.mesh(g, desk.ffi.DOCK, p.v.dock.scene.mesh.verts, p.v.dock.scene.mesh.index)
-        desk.ffi.Front.shade(g, desk.ffi.DOCK, p.v.dock.scene.elems, p.v.dock.scene.surfs, p.v.dock.scene.cells, p.v.dock.scene.near, p.v.dock.scene.covers)
-        desk.ffi.Front.ink(g, desk.ffi.DOCK, p.v.dock.scene.inks)
-        desk.ffi.Front.globals(g, desk.ffi.DOCK, p.v.dock.globals)
-        p.v.dock.unsent = false
-    }
-    p.v.dock.moved = false
-    if p.v.dock.t <= 0.0 { return desk.ffi.FrontPage {} }
-    let place = p.dock_place()
-    let w = p.v.w.to_f32()
-    let h = p.v.h.to_f32()
-    let strength = if p.night { SHADOW_NIGHT } else { SHADOW_DAY }
-    let panel = p.v.dock.panel
-    let all = panel
-    let shadows: u32 = 1
-    let radius = std.f32.max(std.f32.min(p.look.parts.panel_radius, panel.half_least()), 0.0)
-    shadow_quad(mut quads, w, h, desk.geom.rect(panel.x, panel.y + place.1, panel.w, panel.h), radius, .None, strength)
-    if p.v.dock.label is .Some(l) {
-        shadow_quad(mut quads, w, h, desk.geom.rect(l.x, l.y + place.1, l.w, l.h), std.f32.min(radius, l.half_least()), .None, strength)
-        shadows += 1
-        let left = std.f32.min(all.x, l.x)
-        all = desk.geom.rect(left, l.y, std.f32.max(all.x + all.w, l.x + l.w) - left, all.y + all.h - l.y)
-    }
-    for icon in p.v.dock.icons {
-        let r = icon.1
-        picture_quad(mut quads, w, h, icon.0, desk.geom.rect(r.x, r.y + place.1, r.w, r.h))
-    }
-    let icons = p.v.dock.icons.len().to_u32()
-    desk.ffi.FrontPage { there: true, dy: place.1, seen: place.0, shadows, icons, clip: clip_of(w, h, all) }
-}
-
-/// The part of the window a page at `r` and its shadows take.
-fn clip_of(w: f32, h: f32, r: desk.geom.Rect) -> [u32; 4] {
-    let x = std.f32.clamp(std.f32.floor(r.x - 72.0), 0.0, w)
-    let y = std.f32.clamp(std.f32.floor(r.y - 72.0), 0.0, h)
-    let right = std.f32.clamp(std.f32.ceil(r.x + r.w + 72.0), 0.0, w)
-    let below = std.f32.clamp(std.f32.ceil(r.y + r.h + 72.0), 0.0, h)
-    [x.to_u32(), y.to_u32(), (right - x).to_u32(), (below - y).to_u32()]
+    if p.v.dock.tray.there() && p.v.dock.tray.old { p.dock_build() }
+    if p.v.dock.tray.unsent { p.text.upload(g) }
+    let beside: Vec<desk.geom.Rect> = []
+    if p.v.map.tray.there() { beside.push(p.v.map.tray.panel) }
+    let how = p.tray_look()
+    p.v.dock.tray.send(g, desk.ffi.DOCK, mut quads, how, p.look.motion.curve, p.look.parts.panel_radius, beside)
 }
 
 // Kept over a restart.
@@ -858,11 +717,10 @@ fn Page.dock_keep(mut p: Page) -> str needs { std.sys.Env, std.os.Libc } {
 
 /// The dock on one line, for the checks: each target with what is open of it, and its middle.
 fn Page.dock_line(p: Page) -> str {
-    if !p.v.dock.used { return "" }
-    let dy = p.dock_place().1
-    let r = p.v.dock.panel
-    let out = "shown ${p.v.dock.shown} t ${p.v.dock.t} keys ${p.v.dock.keys} chosen ${p.v.dock.chosen} panel ${r.x.to_i32()},${r.y.to_i32()},${r.w.to_i32()},${r.h.to_i32()}"
-    if p.v.dock.model { out.push(p.model_line()) }
+    if !p.v.dock.tray.used { return "" }
+    let dy = p.dock_dy()
+    let r = p.v.dock.tray.panel
+    let out = "shown ${p.v.dock.tray.shown} t ${p.v.dock.tray.t} keys ${p.v.dock.keys} chosen ${p.v.dock.chosen} panel ${r.x.to_i32()},${r.y.to_i32()},${r.w.to_i32()},${r.h.to_i32()}"
     for t in p.v.dock.targets {
         out.push(" [${t.item.name}:${t.item.open.len()}${if t.item.kept { "*" } else { "" }} ${t.r.cx().to_i32()},${(t.r.cy() + dy).to_i32()}]")
     }
