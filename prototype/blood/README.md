@@ -331,7 +331,8 @@ land round you with the next 24 hours' weather. Its controls and settings are in
 
 ## What a thing's app brings
 
-A thing's body may be its app's own model, with soft bodies, falling drops, lamps, spots and words; the interface
+A thing's body may be its app's own model, with pictures on it, copies of shapes, soft bodies, falling drops,
+lamps, spots and words; the interface
 is in `../cube/README.md`. The made-up app `src/sample.blood` (listed only when `OMAPLANE_SAMPLE` is set) tries
 all of it: `OMAPLANE_SAMPLE=1 build/desk --do 'thing.start sample'`, then drag its sun; its feed's words stand
 over the north.
