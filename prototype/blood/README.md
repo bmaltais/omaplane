@@ -264,7 +264,9 @@ rest again. The app is not resized and does not know: its pictures are paused as
 keys go to the object used before. The minimise key on the title bar, Minimise in any object's menu (also the
 dock's), `Alt+P` and `app.park` (toggles; by name) do it; one `Ctrl+Z` takes it back. It comes back in the same
 place by a click on the tile, its dock key, Go to it, the search or an app's activation, all through one path. A
-double click fills the view. Where its place was taken meanwhile it rests on top. The tile is dragged like anything
+double click fills the view. Where its place was taken meanwhile it rests on top. The search and the dock's choice
+among several say which one is minimised. An app that asks for full screen meanwhile is told it has none; one that
+asks for attention with a good token comes back. The tile is dragged like anything
 else, has the menu, is at least 24 px to hit down to the least zoom, and is kept over a restart. Its dock key
 stands half way between flat and raised, with a dot.
 
@@ -376,7 +378,7 @@ object used last, or the one last gone to) opens in it; else nowhere on a tray.
 - Actions: `group.new [app]`, `group.go [group]`, `group.add group [app]`, `group.remove`, `group.fit`,
   `group.name [group] [NAME]` (without a name it is asked for), `group.colour [group] [colour]`, a group by number or name; `app.go`, `app.move`,
   `app.resize` and `app.close` work on it as `group.N`. The listing says who is in it. The search finds it by name.
-- Kept over a restart with its members.
+- Kept over a restart with its members. A window that is no kept shell ends with the desk and is forgotten.
 
 **Omarchy's settings (not changed by omaplane).** `Super` + number is Omarchy's workspaces, so Hyprland takes it
 before omaplane sees it. To give it to omaplane while it has the focus, the same kind of rule as the one for
