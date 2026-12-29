@@ -101,9 +101,9 @@ With `--stats` each picture handed to the screen prints `frame N` and what chang
 
 A setting (`/`, "Drawing"; or `--change app.drawing=1`), Everyday as shipped. Movie adds light that bounces between
 things: what stands beside a face gives it some of its colour, and one mirror ray puts that hue into faces seen
-sideways. It follows the reference's "Full" (issue 8) without its noise and blur. So far it is faint: the desk's walls
-are a few pixels deep and its orange marks are flat ink, so it shows as a slight tint at the foot of the knobs seen
-close, and an app's picture, which lies flat on its slab, hardly tints anything.
+sideways. It follows the reference's "Full" (issue 8) without its noise and blur. The desk's marks and pictures lie
+flat, so that this alone would hardly show. They are therefore taken to glow, which is a choice and not physics: by
+day a strong colour tints the faces round it, at night it lights them.
 
 The plane in view is kept as a map seen from above (colour and height, 2560 by 1728, `movie.blood`), drawn again only
 when something but the camera changed or the view leaves it, and each lit pixel looks round in it

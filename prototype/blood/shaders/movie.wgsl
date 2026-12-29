@@ -11,6 +11,11 @@ const WAYS = 8;
 const LOOKS = 10;
 const LIGHT = 0.6;
 const COLOUR = 3.0;
+// The spill, which is a choice and not physics: the desk's marks and pictures lie flat, so that hardly any of
+// their light would reach what is beside them. They are taken to glow a little: a strong colour tints the faces
+// round it, and at night a picture brighter than the desk lights them.
+const SPILL = 2.4;
+const SHINE = 0.5;
 
 fn top_at(q: vec2f, far: f32) -> vec4f {
     let lod = max(log2(far / movie.k.x), 0.0);
@@ -81,6 +86,23 @@ fn movie_over(c: vec3f, albedo: vec3f, s: u32, p: vec3f, n_in: vec3f) -> vec3f {
     let level = dot(bounce, LUMA);
     var change = (vec3f(max(level - share * dot(plain, LUMA) * movie.k.z, -0.04) * LIGHT * saturate(1.0 - n.z)) + (bounce - hue * level) * COLOUR) * movie.k.y;
     change *= unsrgb(albedo) + select(0.0, 0.04, night);
+    // each ring twice as far as the one before, read from a level as coarse as it is wide
+    var spill = vec3f(0.0);
+    var r_s = 5.0;
+    var w_s = 0.34;
+    for (var i = 0; i < 5; i++) {
+        let turn = 0.6 + f32(i) * 0.7;
+        let e = vec2f(cos(turn), sin(turn)) * r_s;
+        let seen = 0.25 * (top_at(q.xy + e, r_s) + top_at(q.xy - e, r_s) + top_at(q.xy + e.yx * vec2f(-1.0, 1.0), r_s) + top_at(q.xy + e.yx * vec2f(1.0, -1.0), r_s)).rgb;
+        // only a strong colour glows, a grey does not: by day it tints, at night it is light of its own colour
+        let most = max(seen.r, max(seen.g, seen.b));
+        let strong = smoothstep(select(0.05, 0.15, night), select(0.25, 0.6, night), 1.0 - min(seen.r, min(seen.g, seen.b)) / max(most, 0.001));
+        let glow = select(seen - hue * dot(seen, LUMA), seen, night) * strong;
+        spill += w_s * (glow * select(SPILL * 1.4, SPILL, night) + max(seen - plain, vec3f(0.0)) * SHINE);
+        r_s *= 2.2;
+        w_s *= 0.72;
+    }
+    change += spill * movie.k.y * (unsrgb(albedo) + select(0.0, 0.09, night));
     // light added never takes a face past white
     var out = max(c + select(change, change * saturate(1.15 - c), change > vec3f(0.0)), c * 0.45);
     // one mirror ray for faces that see sideways: the hue of what stands there, in the gloss (it only takes
