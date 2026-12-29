@@ -19,6 +19,10 @@ struct Own {
     model: thing.kind.Model = thing.kind.Model {}
     /// Its second, small model (`thing.kind.Brought.Fittings`).
     fittings: thing.kind.Model = thing.kind.Model {}
+    /// How they are turned (`thing.kind.Look.swing`), the words of it the card has, and the ground's picture it has.
+    swing: Option<thing.kind.Swing> = .None
+    swung: Vec<f32> = []
+    grounded: u32 = 0
     soft: Vec<thing.kind.Soft> = []
     drops: Vec<thing.kind.Drops> = []
     lamps: Vec<thing.kind.Lamp> = []
@@ -325,13 +329,57 @@ fn Own.take_fittings(mut o: Own, move m: thing.kind.Model) {
     o.bounded(false)
 }
 
+/// The box of all the places the vertices of `m` go through as it is turned about `s`'s line, and how far from
+/// the thing's upright axis: the same whatever the angle, so that a turn moves no bounds.
+fn swept(m: thing.kind.Model, s: thing.kind.Swing) -> Option<([f32; 3], [f32; 3], f32)> {
+    let n = m.vertices.len() / thing.kind.VERTEX
+    if n == 0 || m.indices.is_empty() { return .None }
+    let a = thing.kind.unit3(s.axis)
+    let lo: [f32; 3] = [std.f32.MAX, std.f32.MAX, std.f32.MAX]
+    let hi: [f32; 3] = [-std.f32.MAX, -std.f32.MAX, -std.f32.MAX]
+    let around: f32 = 0.0
+    for i in 0..n {
+        let p = vertex_at(m, i)
+        let d: [f32; 3] = [p[0] - s.about[0], p[1] - s.about[1], p[2] - s.about[2]]
+        let along = d[0] * a[0] + d[1] * a[1] + d[2] * a[2]
+        let r = std.f32.sqrt(std.f32.max(d[0] * d[0] + d[1] * d[1] + d[2] * d[2] - along * along, 0.0))
+        let c: [f32; 3] = [s.about[0] + a[0] * along, s.about[1] + a[1] * along, s.about[2] + a[2] * along]
+        for k in 0..3u64 {
+            let wide = r * std.f32.sqrt(std.f32.max(1.0 - a[k] * a[k], 0.0))
+            lo[k] = std.f32.min(lo[k], c[k] - wide)
+            hi[k] = std.f32.max(hi[k], c[k] + wide)
+        }
+        around = std.f32.max(around, std.f32.hypot(c[0], c[1]) + r)
+    }
+    .Some((lo, hi, around))
+}
+
+/// Takes the turn of the fittings; the bounds go by its line, not by its angle.
+fn Own.take_swing(mut o: Own, swing: Option<thing.kind.Swing>) {
+    let none = thing.kind.Swing { angle: 0.0 }
+    let was = o.swing ?? none
+    let now = swing ?? none
+    let same = o.swing.is_some() == swing.is_some() && was.axis == now.axis && was.about == now.about
+    o.swing = swing
+    if !same { o.bounded(false) }
+}
+
+/// A ray as the fittings have it before their turn.
+fn Own.unswung(o: Own, from: [f32; 3], way: [f32; 3]) -> ([f32; 3], [f32; 3]) {
+    let .Some(s) = o.swing else { return (from, way) }
+    let back = Frame { mid: s.about, half: 1.0, rows: turned_back(thing.kind.turn(thing.kind.unit3(s.axis), s.angle)) }
+    let p = back.own_way([from[0] - s.about[0], from[1] - s.about[1], from[2] - s.about[2]])
+    ([p[0] + s.about[0], p[1] + s.about[1], p[2] + s.about[2]], back.own_way(way))
+}
+
 /// The bounds of the two models, and the ground's picture when the model is new or the box's sides have moved.
 fn Own.bounded(mut o: Own, anew: bool) {
     let was = (o.lo, o.hi)
     let empty: ([f32; 3], [f32; 3], f32) = ([0.0, 0.0, 0.0], [0.0, 0.0, 0.0], 0.0)
     let model = box_of(o.model)
     let all = model ?? empty
-    if model.is_some() && box_of(o.fittings) is .Some(f) {
+    let fitted = if o.swing is .Some(s) { swept(o.fittings, s) } else { box_of(o.fittings) }
+    if model.is_some() && fitted is .Some(f) {
         for k in 0..3u64 {
             all.0[k] = std.f32.min(all.0[k], f.0[k])
             all.1[k] = std.f32.max(all.1[k], f.1[k])
@@ -444,6 +492,8 @@ fn triangle_met(a: [f32; 3], b: [f32; 3], c: [f32; 3], from: [f32; 3], way: [f32
 /// How far along the ray it first meets the model, by its height picture, or a triangle of the fittings.
 fn Own.body_met(o: Own, from: [f32; 3], way: [f32; 3]) -> Option<f32> {
     let best = o.ground_met(from, way)
+    // the ray turned back instead of the fittings: a turn keeps how far along it anything is
+    let (eye, along) = o.unswung(from, way)
     let t: u64 = 0
     let m = o.fittings.indices.len()
     while t + 2 < m {
@@ -451,7 +501,7 @@ fn Own.body_met(o: Own, from: [f32; 3], way: [f32; 3]) -> Option<f32> {
         let b = vertex_at(o.fittings, o.fittings.indices[t + 1].to_u64())
         let c = vertex_at(o.fittings, o.fittings.indices[t + 2].to_u64())
         t += 3
-        if triangle_met(a, b, c, from, way) is .Some(d) && d < (best ?? std.f32.MAX) { best = .Some(d) }
+        if triangle_met(a, b, c, eye, along) is .Some(d) && d < (best ?? std.f32.MAX) { best = .Some(d) }
     }
     best
 }
@@ -624,7 +674,7 @@ fn Page.bring(mut p: Page, i: u64) needs { std.sys.Stdio } {
     if want.words != have.words {
         let v: Vec<thing.kind.Word> = []
         if p.asked(i, values, .Words, want.words) is .Words(w) {
-            for x in w { v.push(thing.kind.Word { text: x.text.clone(), at: x.at, size: x.size, right: x.right, up: x.up, colour: x.colour, ink: x.ink }) }
+            for x in w { v.push(thing.kind.Word { text: x.text.clone(), at: x.at, size: x.size, right: x.right, up: x.up, colour: x.colour, ink: x.ink, fitted: x.fitted }) }
         }
         p.plane.own[k].words = v
     }

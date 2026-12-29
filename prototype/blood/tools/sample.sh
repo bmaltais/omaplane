@@ -266,14 +266,15 @@ part_weather() {
   [ "$(thing turned)" = "$was" ] || fail "the sun dragged: the land turned: $was $(last things)"
   point up
 
-  # the rim taken at the front and led a quarter round: what was taken stays under the pointer
+  # the rim taken at the front and led a quarter round to the right: what was taken stays under the pointer, and
+  # the hour at the front is six earlier; the land goes the other way, as the sun stays
   sleep 0.8
   h=$(hour) was=$(turn)
   drag "$x" $((y + 185)) $((x + 185)) "$y"
-  shows "the rim dragged a quarter" $(((h + 6) % 24))
+  shows "the rim dragged a quarter" $(((h + 18) % 24))
   sleep 0.3
-  awk -v a="$was" -v b="$(turn)" 'BEGIN { d = (b - a + 720) % 360; if (d > 180) d -= 360; exit !(d > -96 && d < -84) }' || fail "the rim did not follow the pointer: $was to $(turn)"
-  # a click on a block a quarter to the left, six hours earlier
+  awk -v a="$was" -v b="$(turn)" 'BEGIN { d = (b - a + 720) % 360; if (d > 180) d -= 360; exit !(d > 84 && d < 96) }' || fail "the rim did not follow the pointer: $was to $(turn)"
+  # a click on a block a quarter to the left of the front, six hours earlier
   h=$(hour)
   click $((x - 185)) "$y"
   shows "a block clicked" $(((h + 18) % 24))
