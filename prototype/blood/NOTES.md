@@ -998,7 +998,7 @@ shifted, as a thing of that height is. A test holds drawn, picked and lit to one
 ## The dock as a row (2026-12-28)
 
 Form 2 of issue 28 is the row; the model of the plane (form 1) and drawing back (form 3) come next on the same data
-(`desk.dock`) and actions (`dock.*`), so `dock.form` has only Off and Row.
+(`desk.dock`) and actions (`dock.*`). The model was added on 2026-12-29 (below).
 
 - A kept app lies flat and an open one stands: the material says what dots would, and costs no extra mark.
 - The one in use is the object with the keys. An object that takes none (a cube, the console) counts as in use
