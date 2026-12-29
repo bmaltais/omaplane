@@ -366,7 +366,7 @@ object used last, or the one last gone to) opens in it; else nowhere on a tray.
 - Actions: `group.new [app]`, `group.go [group]`, `group.add group [app]`, `group.remove`, `group.fit`,
   `group.name [group] [NAME]` (without a name it is asked for), `group.colour [group] [colour]`, a group by number or name; `app.go`, `app.move`,
   `app.resize` and `app.close` work on it as `group.N`. The listing says who is in it. The search finds it by name.
-- Kept over a restart with its members. The dock has no groups yet.
+- Kept over a restart with its members.
 
 **Omarchy's settings (not changed by omaplane).** `Super` + number is Omarchy's workspaces, so Hyprland takes it
 before omaplane sees it. To give it to omaplane while it has the focus, the same kind of rule as the one for
@@ -488,6 +488,9 @@ straight on, until every open object is in sight, each with its icon and name; t
 - **Back:** `Esc`, or letting go with nothing chosen, gives exactly the view from before, a large window large
   again. Nothing is added to the undo history; going somewhere adds one step (`app.go`).
 - **Tap:** `Alt` let go within 0.15 s goes to the object used before this one, and the next tap back.
+- **Groups** are in it whole, each with its number and name on its top edge. A press on a tray's bare ground or
+  name, or its number typed first of all, chooses the group and goes to it. A tap, the key pressed again and the
+  arrows walk the objects only.
 - **Names** keep their size on the screen however far the view draws back (also below the usual least zoom). Where
   two would overlap, the later in order of use shows its icon alone, or nothing; the chosen one always shows both,
   and the pointer takes the nearest object.

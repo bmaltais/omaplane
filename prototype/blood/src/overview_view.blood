@@ -19,8 +19,10 @@ const STIR: f32 = 8.0
 @derive(Copy)
 struct Before { view: desk.geom.View, keys: u32, in_hand: u32, large: Option<(u32, Filled)> = .None }
 
-/// One object in it: what it is called here, its app's name, its icon, and where it is seen drawn back.
-struct Shown { id: u32, name: str, app: str, icon: str, sign: Vec<desk.scene.Stroke> = [], at: desk.geom.Rect }
+/// One object in it: what it is called here, its app's name, its icon, and where it is seen drawn back. `group`:
+/// the number of a group's tray, which lies under the others and is chosen by its bare ground, its name or that
+/// number; it is no step of a tap, of the key pressed again or of the arrows.
+struct Shown { id: u32, name: str, app: str, icon: str, sign: Vec<desk.scene.Stroke> = [], group: u32 = 0, at: desk.geom.Rect }
 
 struct Overview {
     /// What there was, while the key is held; and when the view draws back (std.perf ns; 0: it has).
@@ -82,7 +84,8 @@ fn Page.in_hand(p: Page) -> u32 {
     0
 }
 
-/// Every open object, the one used last first: the dock's list, one entry an object, at its place in `view`.
+/// Every open object, the one used last first: the dock's list, one entry an object, at its place in `view`; the
+/// groups' trays after them.
 fn Page.overview_list(mut p: Page, view: desk.geom.View) -> Vec<Shown> {
     p.dock_gather()
     let used: Vec<(u32, u32)> = []
@@ -105,6 +108,17 @@ fn Page.overview_list(mut p: Page, view: desk.geom.View) -> Vec<Shown> {
     for id in desk.overview.order(used) {
         for s in all { if s.id == id { out.push(s.clone()) } }
     }
+    for o in p.plane.objects {
+        if !o.mat || o.gone { continue }
+        out.push(Shown { id: o.id, name: p.plane.card(o.id).title.clone(), app: "", icon: "", group: o.number, at: p.seen_at_view(o, view) })
+    }
+    out
+}
+
+/// The objects a tap, the key and the arrows walk: not the trays under them.
+fn walked(shown: [Shown]) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for s in shown { if s.group == 0 { out.push(s.id) } }
     out
 }
 
@@ -203,7 +217,8 @@ fn Page.overview_end(mut p: Page, go: u32) needs { host.wire.Wire, host.wire.Ser
     }
     // the keys as they were, unless something else has them now; the app is told only if it stays theirs
     if p.v.hands.keys == 0 && p.plane.slab_index(before.keys) is .Some(_) { p.v.hands.keys = before.keys }
-    if go != 0 { p.do_(desk.act.call("app.go").word("app", p.plane.card(go).name)) }
+    // going to the group the view is at already would go back instead
+    if go != 0 && !(p.plane.is_group(go) && p.at_group(go)) { p.do_(desk.act.call("app.go").word("app", p.plane.card(go).name)) }
     p.tell_keys()
     p.ink_old = true
     p.dock_marked()
@@ -213,8 +228,7 @@ fn Page.overview_end(mut p: Page, go: u32) needs { host.wire.Wire, host.wire.Ser
 fn Page.overview_tap(mut p: Page) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
     let .Some(before) = p.v.overview.before else { return }
     let hand = before.in_hand
-    let ids: Vec<u32> = []
-    for s in p.overview_list(p.v.camera.to) { ids.push(s.id) }
+    let ids = walked(p.overview_list(p.v.camera.to))
     p.overview_end(desk.overview.previous(ids, hand) ?? hand)
 }
 
@@ -229,8 +243,12 @@ fn Page.overview_choose(mut p: Page, id: u32) {
 /// What the pointer at `x y` means is chosen.
 fn Page.overview_point(mut p: Page, x: f32, y: f32) -> u32 {
     let at: Vec<desk.geom.Rect> = []
-    for s in p.v.overview.shown { at.push(s.at) }
-    if desk.overview.pick(at, p.v.overview.tags, x, y) is .Some(i) { p.v.overview.shown[i].id } else { 0u32 }
+    let under: Vec<bool> = []
+    for s in p.v.overview.shown {
+        at.push(s.at)
+        under.push(s.group != 0)
+    }
+    if desk.overview.pick(at, under, p.v.overview.tags, x, y) is .Some(i) { p.v.overview.shown[i].id } else { 0u32 }
 }
 
 /// An arrow: to the next one that way, from the chosen one, else from the one in hand.
@@ -240,19 +258,32 @@ fn Page.overview_arrow(mut p: Page, dx: f32, dy: f32) {
     let x = 0.5 * p.v.w.to_f32()
     let y = 0.5 * p.v.h.to_f32()
     let at: Vec<desk.geom.Rect> = []
+    let ids: Vec<u32> = []
     for s in p.v.overview.shown {
-        at.push(s.at)
+        if s.group == 0 {
+            at.push(s.at)
+            ids.push(s.id)
+        }
         if s.id == start {
             x = s.at.cx()
             y = s.at.cy()
         }
     }
-    let to = if desk.overview.toward(at, x, y, dx, dy) is .Some(i) { p.v.overview.shown[i].id } else { start }
+    let to = if desk.overview.toward(at, x, y, dx, dy) is .Some(i) { ids[i] } else { start }
     p.overview_choose(to)
 }
 
 /// A letter or a figure more of the name looked for; one that leads nowhere starts anew.
 fn Page.overview_type(mut p: Page, key: u32) {
+    // a figure first of all is a group's number
+    if p.v.overview.letters.is_empty() && key >= 49 && key <= 57 {
+        for s in p.v.overview.shown {
+            if s.group != key - 48 { continue }
+            let id = s.id
+            p.overview_choose(id)
+            return
+        }
+    }
     let names: Vec<(str, str)> = []
     for s in p.v.overview.shown { names.push((s.name.clone(), s.app.clone())) }
     let one: str = ""
@@ -285,8 +316,7 @@ fn Page.overview_key(mut p: Page, ev: desk.ffi.Event) needs { host.wire.Wire, ho
     p.overview_open()
     let chosen = p.v.overview.chosen
     if above {
-        let ids: Vec<u32> = []
-        for s in p.v.overview.shown { ids.push(s.id) }
+        let ids = walked(p.v.overview.shown)
         let hand: u32 = if p.v.overview.before is .Some(b) { b.in_hand } else { 0u32 }
         p.overview_choose(desk.overview.cycle(ids, hand, chosen, ev.mods & desk.ffi.SHIFT != 0))
     } else if key == desk.ffi.XK_LEFT {
@@ -412,16 +442,21 @@ fn Page.overview_build(mut p: Page) needs { desk.ffi.Hb, desk.ffi.Ft, desk.ffi.F
     let h = p.v.h.to_f32()
     let chosen = p.v.overview.chosen
     let at: Vec<desk.geom.Rect> = []
+    let under: Vec<bool> = []
     let widths: Vec<f32> = []
     let first: Vec<u64> = []
     for i in 0..p.v.overview.shown.len() {
         let s = p.v.overview.shown[i].clone()
         at.push(s.at)
+        under.push(s.group != 0)
         widths.push(desk.scene.tag_width(mut p.text, s.name))
         if s.id == chosen { first.push(i) }
     }
-    for i in 0..p.v.overview.shown.len() { if p.v.overview.shown[i].id != chosen { first.push(i) } }
-    let tags = desk.overview.tags(at, widths, first, w, h)
+    // the chosen one, then the groups' names, which have their own place, then the rest
+    for group in [true, false] {
+        for i in 0..under.len() { if under[i] == group && p.v.overview.shown[i].id != chosen { first.push(i) } }
+    }
+    let tags = desk.overview.tags(at, under, widths, first, w, h)
     let named: Vec<desk.scene.Named> = []
     let icons: Vec<(u32, desk.geom.Rect)> = []
     for i in 0..tags.len() {
@@ -429,7 +464,8 @@ fn Page.overview_build(mut p: Page) needs { desk.ffi.Hb, desk.ffi.Ft, desk.ffi.F
         let s = p.v.overview.shown[i].clone()
         let icon = p.v.front.icons.get(s.icon, desk.ffi.ICON_PX.to_f32())
         if icon != 0 { icons.push((icon, desk.scene.tag_icon(tag.r))) }
-        named.push(desk.scene.Named { r: tag.r, name: s.name.clone(), icon, sign: s.sign.clone(), chosen: s.id == chosen, full: tag.full })
+        let figure: str = if s.group != 0 { "${s.group}" } else { "" }
+        named.push(desk.scene.Named { r: tag.r, name: s.name.clone(), figure, icon, sign: s.sign.clone(), chosen: s.id == chosen, full: tag.full })
     }
     p.v.overview.tags = tags
     p.v.overview.icons = icons

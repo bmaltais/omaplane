@@ -1172,6 +1172,9 @@ plates, and offers only what is open (kept apps that are closed are the dock's a
   meanwhile: objects look as at rest, only smaller. No sharper app pictures are asked for while drawn back.
 - **Zoom:** `Camera.head` goes past `ZOOM_MIN`, so the view from before comes back exactly and strays are reached.
 - **Left:** undoing a choice made from a large window does not make it large again.
+- **Trays** are in it (2026-12-29): in the fit, and as a last kind of thing under the others (`overview.pick`,
+  `tags`), chosen by bare ground, name or number, never a step of a tap or the arrows. The name is on a plate, so the
+  tray's own name, a tile's name and the far faces are not drawn twice while drawn back (`Told.unsaid`).
 
 ## Minimising: shrink in place
 
@@ -1192,8 +1195,7 @@ keys, any resize; a tile has no keys of its own (the menu closes it).
   and nothing that hands keys back (view back, closing the search) calls it: a parked one takes no keys.
 - **Drawn-only movement:** the rules take the new form at once, `fold` moves what is drawn (`Object.drawn`), by the
   movement speed; reduced motion or no speed: at once. While it grows, the face is the tile's.
-- **Left:** in the drawn-back view a tile's name plate lies over the tile, which says the same. A parking strip
-  (option B) waits for groups.
+- **Left:** a parking strip (option B) waits for groups.
 
 ## Materials as files (2026-12-29, `prototype/blood-reflect`, issue 20)
 
