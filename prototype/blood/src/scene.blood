@@ -132,7 +132,7 @@ pub fn Scene.new() -> Scene {
     Scene {
         mesh: desk.mesh.Mesh.new(), sheets: [], covers: [], hots: [], elems: [], cells: [], near: [], surfs: []
         boxes: [], inks: Vec.with_capacity(1024), words: [], shaded: [], tinted: [], canvas: On { sheet: 0, z: 0.0, obj: 0 }, faces: []
-        anchors: [], stops: [], lean: 1, stand: first_stand(), desks: 1, places: [], view: desk.geom.HOME, mix: 0.0, w: 0.0, h: 0.0, say: "", lettering: true, obj: 100, under: 0, slabs: [], lifted: .None, over: 0
+        anchors: [], stops: [], lean: 1, stand: first_stand(first_place()), desks: 1, places: [], view: desk.geom.HOME, mix: 0.0, w: 0.0, h: 0.0, say: "", lettering: true, obj: 100, under: 0, slabs: [], lifted: .None, over: 0
     }
 }
 
@@ -455,12 +455,13 @@ pub fn Scene.shade(mut sc: Scene, look: desk.look.Look, w: f32, h: f32) {
         }
         let surface = sc.sheets[si].surface
         let lift = sc.sheets[si].lift
+        let rest = sc.lying(si)
         let width = if has_wedge { sc.stand.w } else { 0.0 }
         let length = if has_wedge { BACK } else { 0.0 }
         let wedge = sc.sheets[si].wedge ?? [0.0, 0.0, 0.0, 0.0]
         sc.surfs.push(Surf {
             // a floating one is seen as if lying, not larger (geom.blood)
-            m: if lift > 0.0 { desk.geom.lifted_matrix(view, lift, w, h) } else { desk.geom.sheet_matrix(view, surface) }
+            m: desk.geom.sheet_matrix(if lift > 0.0 { desk.geom.lifted_matrix(view, lift, w, h) } else { view }, rest)
             origin: [surface.origin[0], surface.origin[1], surface.origin[2], surface.angle]
             // the second: it lies over everything
             p: [0.7 * surface.angle, if sc.over != 0 && si == sc.over.to_u64() { 1.0 } else { 0.0 }, width, length]
@@ -469,6 +470,24 @@ pub fn Scene.shade(mut sc: Scene, look: desk.look.Look, w: f32, h: f32) {
             desk: wedge
         })
     }
+}
+
+/// Where sheet `i` would lie: a floating one is where it is seen from, `lift` under itself.
+fn Scene.lying(sc: Scene, i: u64) -> desk.geom.Surface {
+    let f = sc.sheets[i].surface
+    desk.geom.Surface { origin: [f.origin[0], f.origin[1], f.origin[2] - sc.sheets[i].lift], angle: f.angle }
+}
+
+/// Where a window position meets the plane `hot` is on.
+fn Scene.met(sc: Scene, hot: Hot, x: f32, y: f32, w: f32, h: f32, v: desk.geom.View) -> Option<(f32, f32, f32)> {
+    let si = hot.sheet.to_u64()
+    desk.geom.met(sc.lying(si), sc.sheets[si].lift, hot.z, x, y, w, h, v)
+}
+
+/// Where on the window a point of the plane `hot` is on is seen.
+fn Scene.seen_at(sc: Scene, hot: Hot, at: [f32; 3], w: f32, h: f32, v: desk.geom.View) -> (f32, f32) {
+    let si = hot.sheet.to_u64()
+    desk.geom.seen_at(sc.lying(si), sc.sheets[si].lift, at, w, h, v)
 }
 
 /// The thing under the pointer: what floats higher before what lies under it, then a control before what it lies
@@ -480,14 +499,8 @@ pub fn Scene.hit(sc: Scene, x: f32, y: f32, w: f32, h: f32, v: desk.geom.View) -
     let high: f32 = 0.0
     let id: u32 = 0
     for hot in sc.hots {
-        let sheet = hot.sheet.to_u64()
-        let lift = sc.sheets[sheet].lift
-        let met = if lift > 0.0 {
-            desk.geom.meet_matrix(desk.geom.lifted_matrix(desk.geom.view(w, h, v), lift, w, h), hot.z, x, y, w, h)
-        } else {
-            desk.geom.meet(sc.sheets[sheet].surface, hot.z, x, y, w, h, v)
-        }
-        if met is .Some(p) {
+        let lift = sc.sheets[hot.sheet.to_u64()].lift
+        if sc.met(hot, x, y, w, h, v) is .Some(p) {
             let on = if hot.round { std.f32.hypot(p.1 - hot.rect.cx(), p.2 - hot.rect.cy()) <= hot.rect.w * 0.5 } else { hot.rect.has(p.1, p.2) }
             if on && sc.over != 0 && hot.sheet == sc.over { return hot.id }
             if on && (lift > high || (lift == high && (hot.rank < rank || (hot.rank == rank && p.0 < best)))) {
@@ -505,7 +518,7 @@ pub fn Scene.hit(sc: Scene, x: f32, y: f32, w: f32, h: f32, v: desk.geom.View) -
 pub fn Scene.local(sc: Scene, id: u32, x: f32, y: f32, w: f32, h: f32, v: desk.geom.View) -> Option<(f32, f32)> {
     for hot in sc.hots {
         if hot.id == id {
-            if desk.geom.meet(sc.sheets[hot.sheet.to_u64()].surface, hot.z, x, y, w, h, v) is .Some(p) { return .Some((p.1, p.2)) }
+            if sc.met(hot, x, y, w, h, v) is .Some(p) { return .Some((p.1, p.2)) }
         }
     }
     .None
@@ -524,7 +537,7 @@ pub fn Scene.dial_point(sc: Scene, id: u32, a: f32, r: f32, w: f32, h: f32, v: d
     for hot in sc.hots {
         if hot.id == id {
             let at: [f32; 3] = [hot.rect.cx() + r * std.f32.cos(a), hot.rect.cy() + r * std.f32.sin(a), hot.z]
-            return .Some(desk.geom.project(sc.sheets[hot.sheet.to_u64()].surface.world(at), w, h, v))
+            return .Some(sc.seen_at(hot, at, w, h, v))
         }
     }
     .None
@@ -535,7 +548,7 @@ pub fn Scene.middle(sc: Scene, id: u32, w: f32, h: f32, v: desk.geom.View) -> Op
     for hot in sc.hots {
         if hot.id == id {
             let at: [f32; 3] = [hot.rect.cx(), hot.rect.cy(), hot.z]
-            return .Some(desk.geom.project(sc.sheets[hot.sheet.to_u64()].surface.world(at), w, h, v))
+            return .Some(sc.seen_at(hot, at, w, h, v))
         }
     }
     .None
@@ -545,7 +558,7 @@ pub fn Scene.middle(sc: Scene, id: u32, w: f32, h: f32, v: desk.geom.View) -> Op
 pub fn Scene.round_dial(sc: Scene, id: u32, x: f32, y: f32, w: f32, h: f32, v: desk.geom.View) -> Option<f32> {
     for hot in sc.hots {
         if hot.id == id {
-            if desk.geom.meet(sc.sheets[hot.sheet.to_u64()].surface, hot.z, x, y, w, h, v) is .Some(p) {
+            if sc.met(hot, x, y, w, h, v) is .Some(p) {
                 return .Some(std.f32.atan2(p.2 - hot.rect.cy(), p.1 - hot.rect.cx()))
             }
         }

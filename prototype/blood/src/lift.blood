@@ -31,14 +31,15 @@ fn Plane.ground(pl: Plane, desk_at: desk.geom.Rect, but: u32) -> Vec<desk.geom.R
 }
 
 /// Which slabs are up: those that float, the one being dragged (`held`), and the one in use while it lies under
-/// one of those. The one that fills the view is not.
-fn Plane.up(pl: Plane, held: u32) -> Vec<bool> {
+/// one of those (the console at `on` is one while it is `lifted`). The one that fills the view is not.
+fn Plane.up(pl: Plane, held: u32, on: desk.geom.Rect, lifted: bool) -> Vec<bool> {
     let out: Vec<bool> = []
     let filled: u32 = if pl.large is .Some(l) { l.id } else { 0 }
     for s in pl.slabs { out.push((s.floats || s.id == held) && s.id != filled) }
     if pl.slab_index(pl.using) is .Some(i) && !out[i] && pl.using != filled {
         let rects = pl.outlines_at()
         for k in 0..pl.slabs.len() { if out[k] && desk.place.hits(rects[i], rects[k]) { out[i] = true } }
+        if lifted && desk.place.hits(rects[i], on) { out[i] = true }
     }
     out
 }
@@ -46,36 +47,45 @@ fn Plane.up(pl: Plane, held: u32) -> Vec<bool> {
 /// The slabs' outlines where they are, not where they are drawn.
 fn Plane.outlines_at(pl: Plane) -> Vec<desk.geom.Rect> { pl.slabs.map { s => outline(s.x, s.y, s.w, s.h) } }
 
-/// Sets how high every slab is to be and starts the way there. Where two trade places they step aside, but not
-/// while one is dragged (`held`); `desk_at`: the console; with reduced motion all is there at once. True if anything changed.
-fn Plane.relevel(mut pl: Plane, held: u32, reduced: bool, desk_at: desk.geom.Rect) -> bool {
+/// Sets how high every slab and the console are to be and starts the way there. Where two trade places they step
+/// aside (the console only rises or lands), but not while one is dragged (`held`); `on`: the console as it is
+/// drawn, nowhere when closed; with reduced motion all is there at once. True if anything changed.
+fn Plane.relevel(mut pl: Plane, held: u32, reduced: bool, on: desk.geom.Rect) -> bool {
     let n = pl.slabs.len()
+    let con = pl.console
     let rects = pl.outlines_at()
-    let up = pl.up(held)
+    let lifted = con.open && (con.floats || con.dragged && con.held.is_some())
+    let up = pl.up(held, on, lifted)
+    // the console is the last of them: its crease is where its place is, and its panel leans up from there
+    rects.push(on)
+    up.push(lifted)
+    let lean: Vec<f32> = rects.map { r => desk.scene.console_height(con.at[1], r.y) }
+    // a lying console is under all; a floating one among the slabs by when it was used
+    let used: Vec<i64> = pl.slabs.map { s => s.used.to_i64() }
+    used.push(if lifted { con.used.to_i64() } else { -1 })
     let order: Vec<u64> = []
-    let base: Vec<f32> = []
-    for i in 0..n {
+    for i in 0..=n {
         order.push(i)
         let k = i
-        while k > 0 && pl.slabs[order[k - 1]].used > pl.slabs[i].used {
+        while k > 0 && used[order[k - 1]] > used[i] {
             order[k] = order[k - 1]
             k -= 1
         }
         order[k] = i
-        // over the console it floats over its leaning panel, not through it
-        base.push(if desk.place.hits(rects[i], desk_at) { desk.scene.console_height(rects[i].y) } else { 0.0 })
     }
-    let want = desk.place.heights(rects, up, order, base, STEP_UP)
-    let same = true
+    let want = desk.place.heights(rects, up, order, (n, lean), STEP_UP)
+    let same = want[n] == con.to_z
     for i in 0..n { if want[i] != pl.slabs[i].to_z { same = false } }
     if same { return false }
     let movers: Vec<u64> = []
     let rest: Vec<u64> = []
-    if !reduced && held == 0 {
-        for a in 0..n {
-            for b in 0..n {
-                if !(pl.slabs[a].to_z > pl.slabs[b].to_z && want[a] < want[b] && desk.place.hits(rects[a], rects[b])) { continue }
-                let m = if pl.slabs[a].floats { a } else { b }
+    if !reduced && held == 0 && !(con.held is .Some(_)) {
+        let was: Vec<f32> = pl.slabs.map { s => s.to_z }
+        was.push(con.to_z)
+        for a in 0..=n {
+            for b in 0..=n {
+                if !(was[a] > was[b] && want[a] < want[b] && desk.place.hits(rects[a], rects[b])) { continue }
+                let m = if a == n { b } else if b == n || pl.slabs[a].floats { a } else { b }
                 if !movers.contains(m) { movers.push(m) }
                 let v = if m == a { b } else { a }
                 if !rest.contains(v) { rest.push(v) }
@@ -99,6 +109,10 @@ fn Plane.relevel(mut pl: Plane, held: u32, reduced: bool, desk_at: desk.geom.Rec
         pl.slabs[i].off = [0.0, 0.0]
         if reduced { pl.slabs[i].z = want[i] }
     }
+    pl.console.from_z = con.z
+    pl.console.to_z = want[n]
+    pl.console.trades = movers.contains(n) || rest.contains(n)
+    if reduced { pl.console.z = want[n] }
     true
 }
 
@@ -107,18 +121,17 @@ fn Plane.rise_step(mut pl: Plane, dt: f32) -> bool {
     if pl.span == 0.0 { return false }
     pl.turn = std.f32.min(pl.turn + dt / pl.span, 1.0)
     let done = pl.turn >= 1.0
+    let level = desk.place.ease(std.f32.min(pl.turn * pl.span / LAND, 1.0))
+    let swap = desk.place.swap_at(pl.turn)
     for i in 0..pl.slabs.len() {
-        let side: f32 = 0.0
-        let rise = desk.place.ease(std.f32.min(pl.turn * pl.span / LAND, 1.0))
-        if pl.slabs[i].trades {
-            let at = desk.place.swap_at(pl.turn)
-            side = at[0]
-            rise = at[1]
-        }
+        let side: f32 = if pl.slabs[i].trades { swap[0] } else { 0.0 }
+        let rise = if pl.slabs[i].trades { swap[1] } else { level }
         let from = pl.slabs[i].from_z
         pl.slabs[i].z = if done { pl.slabs[i].to_z } else { from + (pl.slabs[i].to_z - from) * rise }
         pl.slabs[i].off = if done { [0.0, 0.0] } else { [pl.slabs[i].aside[0] * side, pl.slabs[i].aside[1] * side] }
     }
+    let c = pl.console
+    pl.console.z = if done { c.to_z } else { c.from_z + (c.to_z - c.from_z) * (if c.trades { swap[1] } else { level }) }
     if done { pl.span = 0.0 }
     true
 }
@@ -136,7 +149,7 @@ fn Page.float_step(mut p: Page, dt: f32) {
         .Move { win, .. } => win
         _ => 0
     }
-    let started = p.plane.relevel(held, p.anim.reduced, p.footprint())
+    let started = p.plane.relevel(held, p.anim.reduced, desk.scene.desk_footprint(p.scene.stand))
     if !p.plane.rise_step(dt) && !started { return }
     p.v.parts_old = true
     p.solid_old = true

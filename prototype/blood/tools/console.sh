@@ -1,0 +1,129 @@
+#!/usr/bin/env bash
+# the parts are run by name (window.sh)
+# shellcheck disable=SC2329
+# The console as an app of the plane, in a hidden sway with made-up sound. Pictures and logs go to OUT.
+#   tools/console.sh [OUT]
+# It is selected by its frame and dragged: it lies down on free ground and floats over a window, with its keys
+# working. Its menu closes it, the search opens it, its place is kept over a restart, and undo takes a move and a
+# closing back.
+set -euo pipefail
+# shellcheck source=window.sh
+source "$(dirname "$0")/window.sh"
+
+entries() { :; }
+
+last() { grep "^$1" "$dir/desk.log" | tail -1; }
+console() { last console:; }
+# until the console's line has the text
+is() { # what, text
+  for _ in $(seq 250); do
+    [[ "$(console) " == *"$2"* ]] && return 0
+    sleep 0.1
+  done
+  fail "$1: $(console)"
+}
+# x y of the place on its frame that the pointer takes
+frame() { console | sed 's/.* frame \(-*[0-9]*\),\(-*[0-9]*\) .*/\1 \2/'; }
+# drags the frame by dx dy
+drag() {
+  local x y
+  read -r x y <<<"$(frame)"
+  point "to $x $y"
+  point down
+  point "to $((x + $1 / 2)) $((y + $2 / 2))"
+  point "to $((x + $1)) $((y + $2))"
+  sleep 0.25
+  point up
+  settle
+}
+undo() {
+  point "to 1800 100"
+  wtype -s 100 -M ctrl -k z -m ctrl
+  settle
+}
+focus() { last state: | sed 's/.* focus \([^ ]*\) .*/\1/'; }
+start() {
+  run "$@"
+  logged "no console" "$dir/desk.log" '^console: '
+  settle
+}
+
+part_day() {
+  local x y mx my
+  # a window right of where the console stands, its top at the crease's height
+  start --app "python3 -I $here/tools/asker.py $dir/one.log" --do 'app.move slab.1 1400 640'
+  until_ "the app" "slab.1 running at=1400,640"
+  settle
+  is "at the start" "open true floats false at 805,650 z 0"
+  grim "$dir/start.png"
+
+  # a click on the frame selects it
+  read -r x y <<<"$(frame)"
+  click "$x" "$y"
+  settle
+  is "clicked" "focused true"
+
+  # to free ground: it lies down there, and undo takes it back
+  drag -500 200
+  is "dragged to free ground" "open true floats false at 305,850 z 0"
+  grim "$dir/moved.png"
+  undo
+  is "undo of the drag" "floats false at 805,650"
+
+  # over the window: it floats, and a key on it works as before
+  drag 600 40
+  is "dragged over the window" "open true floats true at 1405,690"
+  [[ "$(console)" =~ z\ [1-9] ]] || fail "it is not up: $(console)"
+  read -r x y <<<"$(frame)"
+  # the mute key of the computer's first column, from the frame's place
+  mx=$((x + 72)) my=$((y + 36))
+  click "$mx" "$my"
+  settle
+  [[ "$(focus)" == desk.key.* ]] || fail "no key at $mx,$my on the floating console: $(last state:)"
+  grim "$dir/floats.png"
+
+  # its menu closes it, and nothing of it is left
+  read -r x y <<<"$(frame)"
+  point "to $x $y"
+  point rdown
+  point rup
+  logged "no menu" "$dir/desk.log" '^menu: .*Console'
+  settle
+  grim "$dir/menu.png"
+  wtype -s 100 -k Up -k Return
+  is "closed by the menu" "open false"
+  settle
+  grim "$dir/closed.png"
+  undo
+  is "undo of the closing" "open true floats true at 1405,690"
+  wtype -s 100 -M ctrl -M shift -k z -m shift -m ctrl
+  is "done again" "open false"
+
+  # the search finds it by its words
+  wtype -s 100 -d 20 /
+  logged "no search" "$dir/desk.log" '^front: shown true'
+  wtype -s 100 -d 20 volume
+  logged "not found" "$dir/desk.log" '^search: .*\[Console\] Open'
+  wtype -s 100 -k Return
+  is "opened by the search" "open true floats true at 1405,690"
+  settle
+
+  # its place is kept over a restart; with "Console at start" off it starts closed
+  drag -700 150
+  is "put where it stays" "open true floats false at 705,840"
+  stop
+  start
+  is "after a restart" "open true floats false at 705,840"
+  grim "$dir/restart.png"
+  wtype -s 100 -d 20 /
+  logged "no search" "$dir/desk.log" '^front: shown true'
+  wtype -s 100 -d 20 'console at start'
+  logged "no setting" "$dir/desk.log" '^search: .*\[Console at start\]'
+  wtype -s 100 -k Return
+  logged "not kept" "$XDG_STATE_HOME/omaplane/console" '^at_start false'
+  stop
+  start
+  is "with console.at_start off" "open false"
+}
+
+checks console "$@" -- day

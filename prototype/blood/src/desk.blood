@@ -10,21 +10,23 @@ pub const ANGLE: f32 = 20.0
 const LAID_W: f32 = 1920.0
 const LAID_H: f32 = 1080.0
 
-/// Where the console stands across the plane, and how wide it is.
+/// Where the console is on the plane: the left end of its crease, its width, and how high it floats (0: it lies).
 @derive(Copy)
-pub struct Stand { x: f32, w: f32 }
+pub struct Stand { x: f32, y: f32, w: f32, z: f32 = 0.0 }
 
-/// The console's place when it has `width` and reaches `lead` columns left of where the computer's own two
-/// stand when they are alone, in the middle: it grows from there, and what stands stays where it is.
-pub fn stand(width: f32, lead: u64) -> Stand {
+/// Where the console's place is until it is moved. Its place is where the left edge of the computer's own two
+/// columns is when they stand alone, and its crease's height; here they are in the middle.
+pub fn first_place() -> [f32; 2] {
     let alone = 2.0 * console.mix.SIDE + 2.0 * console.mix.STRIP_W
-    Stand { x: std.f32.floor((LAID_W - alone) * 0.5) - console.mix.STRIP_W * lead.to_f32(), w: width }
+    [std.f32.floor((LAID_W - alone) * 0.5), std.f32.floor(LAID_H * 0.5) + 110.0]
 }
 
-/// The desk as the plane was laid out round it: four columns, two of apps and the computer's two.
-pub fn first_stand() -> Stand { stand(2.0 * console.mix.SIDE + 4.0 * console.mix.STRIP_W, 1) }
+/// The console at `at` when it has `width` and reaches `lead` columns left of its place: it grows from there, and
+/// what stands stays where it is.
+pub fn stand(at: [f32; 2], width: f32, lead: u64) -> Stand { Stand { x: at[0] - console.mix.STRIP_W * lead.to_f32(), y: at[1], w: width } }
 
-fn crease_y() -> f32 { std.f32.floor(LAID_H * 0.5) + 110.0 }
+/// The console at `at` with four columns, two of apps and the computer's two.
+pub fn first_stand(at: [f32; 2]) -> Stand { stand(at, 2.0 * console.mix.SIDE + 4.0 * console.mix.STRIP_W, 1) }
 
 /// How far from the plane's own corner a window `w` by `h` looks when it looks at the desk: as far from its
 /// middle as the desk was laid out from that of the window it was laid out in.
@@ -38,10 +40,9 @@ pub fn console_lean(x: f32, crease: f32) -> desk.geom.Surface {
     desk.geom.Surface { origin: [x, crease - BACK * std.f32.cos(angle), BACK * std.f32.sin(angle)], angle }
 }
 
-/// How high the console's top is at `y` over the plane, taken at its nearest point when `y` is beyond it: the
-/// level panel lies on the plane, the leaning one rises from the crease to its far edge.
-pub fn console_height(y: f32) -> f32 {
-    let crease = crease_y()
+/// How high the top of a console with its crease at `crease` is at `y` over its level panel, taken at its nearest
+/// point when `y` is beyond it: the leaning panel rises from the crease to its far edge.
+pub fn console_height(crease: f32, y: f32) -> f32 {
     let angle = ANGLE * std.f32.PI / 180.0
     std.f32.clamp(crease - y, 0.0, BACK * std.f32.cos(angle)) * std.f32.sin(angle) / std.f32.cos(angle)
 }
@@ -49,13 +50,12 @@ pub fn console_height(y: f32) -> f32 {
 /// Where the ray through a window position meets the console's top, as a point of the plane below it; none
 /// beside it.
 pub fn console_seen(on: Stand, x: f32, y: f32, w: f32, h: f32, v: desk.geom.View) -> Option<(f32, f32)> {
-    let corner = (on.x, crease_y())
-    let lean = console_lean(corner.0, corner.1)
-    if desk.geom.meet(lean, 0.0, x, y, w, h, v) is .Some(at) && at.1 >= 0.0 && at.1 < on.w && at.2 >= 0.0 && at.2 < BACK {
+    let lean = console_lean(on.x, on.y)
+    if desk.geom.met(lean, on.z, 0.0, x, y, w, h, v) is .Some(at) && at.1 >= 0.0 && at.1 < on.w && at.2 >= 0.0 && at.2 < BACK {
         let there = lean.world([at.1, at.2, 0.0])
         return .Some((there[0], there[1]))
     }
-    if desk.geom.meet(desk.geom.level(), 0.0, x, y, w, h, v) is .Some(at) && at.1 >= corner.0 && at.1 < corner.0 + on.w && at.2 >= corner.1 && at.2 < corner.1 + FRONT {
+    if desk.geom.met(desk.geom.level(), on.z, 0.0, x, y, w, h, v) is .Some(at) && at.1 >= on.x && at.1 < on.x + on.w && at.2 >= on.y && at.2 < on.y + FRONT {
         return .Some((at.1, at.2))
     }
     .None
@@ -65,10 +65,12 @@ pub fn console_seen(on: Stand, x: f32, y: f32, w: f32, h: f32, v: desk.geom.View
 pub fn Scene.desk_parts(mut sc: Scene, shown: [console.mix.Element]) -> Vec<Part> {
     let out: Vec<Part> = []
     sc.places.clear()
-    let corner = (sc.stand.x, crease_y())
+    let corner = (sc.stand.x, sc.stand.y)
     let cols = columns(sc.desks)
     let rows = (std.num.max(sc.desks, 1) + cols - 1) / cols
-    for d in 0..sc.desks {
+    // a closed console has none
+    let desks = if shown.is_empty() { 0u64 } else { sc.desks }
+    for d in 0..desks {
         let col = d % cols
         let row = d / cols
         let dx = (col.to_f32() - (cols.to_f32() - 1.0) * 0.5) * PITCH_X
@@ -119,7 +121,8 @@ fn Scene.element_part(sc: Scene, mut out: Vec<Part>, d: u64, e: console.mix.Elem
 }
 
 fn Scene.desk_one(sc: Scene, mut out: Vec<Part>, d: u64, shown: [console.mix.Element]) {
-    out.push(Part { item: d.to_u32(), ..part(CONSOLE, "", desk.geom.rect(0.0, 0.0, 0.0, 0.0), 0) })
+    // by its name it is focused, and it lies behind the controls on it
+    out.push(Part { item: d.to_u32(), ..part(CONSOLE, if d == 0 { "console" } else { "" }, desk_footprint(sc.stand), 0) })
     // Tab goes by this order: the mute keys, the transport keys, then the dials
     let column: u32 = 0
     for e in shown {
@@ -177,7 +180,7 @@ fn side_normal(p: [f32; 4], along: f32) -> [f32; 3] {
 }
 
 /// The console: the level panel, the leaning one, their sides, down to the canvas.
-fn Scene.console(mut sc: Scene, look: desk.look.Look, d: u64) {
+fn Scene.console(mut sc: Scene, look: desk.look.Look, d: u64, id: u32) {
     // the first desk of a row makes the leaning sheet
     let first = d % columns(sc.desks) == 0
     if first { sc.lean = sc.sheets.len().to_u32() }
@@ -188,7 +191,14 @@ fn Scene.console(mut sc: Scene, look: desk.look.Look, d: u64) {
     let y = at.y
     let u0 = at.u0
     let width = sc.stand.w
-    let lean_sheet = at.lean
+    // the sheets of its two panels: a floating console has its level one at its height
+    let lifted = sc.stand.z
+    let base: u32 = if lifted > 0.0 { sc.level_sheet(lifted) } else { 0 }
+    let lean_sheet = if lifted > 0.0 { sc.sheets.len().to_u32() } else { at.lean }
+    if lifted > 0.0 {
+        sc.lean = lean_sheet
+        sc.places[d].lean = lean_sheet
+    }
     let angle = ANGLE * std.f32.PI / 180.0
     let s = std.f32.sin(angle)
     let c = std.f32.cos(angle)
@@ -198,17 +208,18 @@ fn Scene.console(mut sc: Scene, look: desk.look.Look, d: u64) {
     // at least a pixel and a half: a thinner chamfer breaks into dashes along the slanted sides
     let b = std.f32.clamp(std.f32.min(look.panel.edge, hp), 1.5, 8.0)
     let radius = look.panel.corner
-    let wedge: [f32; 4] = [radius, cz, FRONT, 0.0]
+    let wedge: [f32; 4] = [radius, cz, FRONT, lifted]
     // one solid under a leaning sheet: copies that share a sheet have none
     let solid = sc.desks <= 1
-    if first { sc.sheets.push(Sheet { surface: back, elems: [], body, wedge: if solid { .Some(wedge) } else { .None } }) }
+    let raised = desk.geom.Surface { origin: [back.origin[0], back.origin[1], back.origin[2] + lifted], angle: back.angle }
+    if first { sc.sheets.push(Sheet { surface: raised, elems: [], body, wedge: if solid { .Some(wedge) } else { .None }, lift: lifted }) }
     let n = sc.mesh.corners_for(radius)
     let up: [f32; 3] = [0.0, 0.0, 1.0]
     for panel in 0..2u32 {
         let length = if panel == 0 { FRONT } else { BACK }
         let fx = if panel == 0 { x } else { u0 }
         let fy = if panel == 0 { y } else { BACK }
-        let sheet = if panel == 0 { 0u32 } else { lean_sheet }
+        let sheet = if panel == 0 { base } else { lean_sheet }
         let to: f32 = if panel == 0 { 1.0 } else { -1.0 }
         let outer = rim(width, length, radius, 0.0, n)
         let inner = rim(width, length, radius, b, n)
@@ -234,7 +245,7 @@ fn Scene.console(mut sc: Scene, look: desk.look.Look, d: u64) {
         }
     }
     // the sides of the whole console, down to the canvas; the leaning panel's first, which wins where they meet
-    sc.mesh.of(0, body, desk.palette.RAISED)
+    sc.mesh.of(base, body, desk.palette.RAISED)
     for order in 0..2u32 {
         let lean = order == 0
         let length = if lean { BACK } else { FRONT }
@@ -262,11 +273,14 @@ fn Scene.console(mut sc: Scene, look: desk.look.Look, d: u64) {
         sc.mesh.quad([top, top, front, lean], [up, up, nv, nv])
         sc.mesh.quad([lean, front, [front[0], front[1], cz], [lean[0], lean[1], cz]], [nv, nv, nv, nv])
     }
-    sc.elem(0, if solid { DESK_SOLID } else { 4 }, body, desk.geom.rect(x, y - BACK * c, width, BACK * c + FRONT), radius, cz, 0.0, NO_HOLE, 0.0, 0.0)
+    sc.elem(base, if solid { DESK_SOLID } else { 4 }, body, desk.geom.rect(x, y - BACK * c, width, BACK * c + FRONT), radius, cz, 0.0, NO_HOLE, 0.0, 0.0)
     // the crease where the two panels meet, darkened on both; its strength goes where a solid's hole would
-    sc.elem(0, 5, body, desk.geom.rect(x, y, width, 0.0), 0.0, 0.0, 0.0, 0.5 * s, 0.0, 0.0)
+    sc.elem(base, 5, body, desk.geom.rect(x, y, width, 0.0), 0.0, 0.0, 0.0, 0.5 * s, 0.0, 0.0)
     sc.elem(lean_sheet, 5, body, desk.geom.rect(u0, BACK, width, 0.0), 0.0, 0.0, 0.0, 0.5 * s, 0.0, 0.0)
     // the two faces the desk's parts stand on
-    sc.faces.push(Face { sheet: 0, level: 0.0, z: 0.0, token: desk.palette.RAISED })
-    sc.faces.push(Face { sheet: at.lean, level: 0.0, z: 0.0, token: desk.palette.RAISED })
+    sc.faces.push(Face { sheet: base, level: 0.0, z: 0.0, token: desk.palette.RAISED })
+    sc.faces.push(Face { sheet: lean_sheet, level: 0.0, z: 0.0, token: desk.palette.RAISED })
+    // its frame: behind the controls on it, and over what lies under a floating one
+    sc.hot(id, On { sheet: base, z: 0.0, obj: 0 }, desk.geom.rect(x, y, width, FRONT), false, 2)
+    sc.hot(id, On { sheet: lean_sheet, z: 0.0, obj: 0 }, desk.geom.rect(u0, 0.0, width, BACK), false, 2)
 }

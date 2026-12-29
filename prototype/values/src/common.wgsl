@@ -34,7 +34,7 @@ struct Surf {
     p: vec4f,        // angle by which the lights turn with it, 1: over everything, width and length of a leaning panel
     grid: vec4f,     // x0, y0, tile size, tiles across
     ids: vec4u,      // tiles down, first tile, object of its console, 1: a wedge under it
-    desk: vec4f,     // of that wedge's desk: corner radius, height of the canvas, depth of its level panel
+    desk: vec4f,     // of that wedge's desk: corner radius, height of the canvas, depth of its level panel, how high it floats
 }
 @group(0) @binding(0) var<uniform> g: G;
 @group(0) @binding(1) var<storage, read> elems: array<Elem>;
@@ -242,7 +242,9 @@ fn leaning(d: Desk, h: f32) -> f32 {
     return far / spread(h);
 }
 // how much of the sun the desk of sheet t hides from q, a point of the world
-fn desk_shadow(q: vec3f, t: Surf) -> f32 {
+fn desk_shadow(p: vec3f, t: Surf) -> f32 {
+    // of a floating desk, seen as from one that lies
+    let q = vec3f(p.xy, p.z - t.desk.w);
     let cs = vec2f(cos(t.origin.w), sin(t.origin.w));
     let z0 = t.desk.y;
     let hinge = t.origin.y + t.p.w * cs.x;
