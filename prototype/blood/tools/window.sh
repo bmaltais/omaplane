@@ -130,6 +130,21 @@ await() { # what, kind of line, text it has
 has() { [[ "$(last "$2") " == *"$3"* ]] || fail "$1: $(last "$2")"; }
 # keys, and the picture at rest again
 press() { wtype -s 100 -d 20 "$@"; settle; }
+# until this command holds; what was waited for
+holds() { # what, command
+  local what=$1
+  shift
+  for _ in $(seq 250); do
+    if "$@" 2>/dev/null; then return 0; fi
+    sleep 0.1
+  done
+  fail "$what: $(plane)"
+}
+# a short film for players and pages
+film() { # file
+  timeout 60 nice ffmpeg -nostdin -loglevel error -f lavfi -i testsrc2=size=640x360:rate=30 -t 10 \
+    -c:v libx264 -preset ultrafast -pix_fmt yuv420p -y "$1"
+}
 gone() { # what, the plane's name of an app or thing
   for _ in $(seq 100); do
     [[ "$(plane)" == *"$2 "* ]] || return 0
@@ -176,5 +191,6 @@ at() {
 }
 # where the view sees the point U V of window number N (from its corner, in its pixels; the bar is above, V < 0)
 seen() { python3 tools/seen.py "$(grep '^apps' "$dir/desk.log" | tail -1)" "$1" "$2" "$3"; }
-# the screen point of U V of slab.1's window, straight at zoom 1
-on1() { at $(($(of slab.1 1) + $1)) $(($(of slab.1 2) + $2)); }
+# the screen point of U V of a slab's window, straight at zoom 1
+on1_of() { at $(($(of "$1" 1) + $2)) $(($(of "$1" 2) + $3)); }
+on1() { on1_of slab.1 "$1" "$2"; }

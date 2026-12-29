@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
-# Everything: build, then the parts below side by side, but only so many at once (AT_ONCE, 5): with all of them
+# Everything: build, then the parts below side by side, but only so many at once (AT_ONCE, 3): with all of them
 # together keys, clicks and apps' starts come too late in the hidden sessions. Logs and pictures in build/.
-# own: tests, type check, lint. The rest is tools/PART.sh: title bars (bar), the window
-# (alive), apps on slabs, the front layer with the search and the right-click menu (front), the actions, things,
-# things on windows (stand), undo, the pointer, the icons on the title bars, apps that draw on the card and a
-# full card (card), the kept shells (keeper).
+# own: tests, type check, lint. The rest is tools/PART.sh: the everyday apps and the view (apps), kept shells and
+# what is started inside (shells), the search and the right-click menu (front), apps that draw on the card and a
+# full card (card), the pointer, title bars (bar), copy and paste (clip), the console, lifting, things, things on
+# windows (stand), undo.
 # For a wide change before a release. While working, run only the tools/PART.sh a change touches.
 #   [AT_ONCE=n] tools/check.sh
 set -euo pipefail
@@ -17,7 +17,7 @@ timeout 300 tools/build.sh >build/build.log 2>&1 || { cat build/build.log; exit 
 alike() { ! grep -n -i -E 'console|cube|slab|window|thing\b' src/object.blood src/pick.blood | grep -v -E ':\s*//'; }
 own() { alike && nice timeout 120 "$blood" test && nice timeout 120 "$blood" check && nice timeout 120 "$blood" lint; }
 # the long ones first, so that none is left alone at the end
-parts=(alive undo actions slab front bar keeper icons things stand own lift console card pointer)
+parts=(undo bar things stand own apps lift console front card clip pointer shells)
 run() { # part
   if [ "$1" = own ]; then own; else timeout 300 nice "tools/$1.sh"; fi >"build/$1.log" 2>&1
 }
@@ -32,7 +32,7 @@ one_done() {
   unset "part_of[$pid]"
 }
 for part in "${parts[@]}"; do
-  [ "${#part_of[@]}" -lt "${AT_ONCE:-5}" ] || one_done
+  [ "${#part_of[@]}" -lt "${AT_ONCE:-3}" ] || one_done
   run "$part" &
   part_of[$!]=$part
 done

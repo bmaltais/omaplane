@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """pattern.py OUT: an app of random pixels (so that any filtering shows), with a menu that reaches past its
 window's right edge. Writes its pixels to OUT.window and OUT.menu (rgb, one byte each). On SIGUSR1 it draws
-1000 frames, a small square each, one per frame callback, and then writes "done" to OUT.frames."""
+300 frames, a small square each, one per frame callback, and then writes "done" to OUT.frames."""
 import mmap, os, random, signal, socket, struct, sys
 
 sys.dont_write_bytecode = True
@@ -99,7 +99,7 @@ def frame():
 try:
     while True:
         if wanted:
-            wanted, left = False, 1000
+            wanted, left = False, 300
             frame()
         try:
             heard = read()

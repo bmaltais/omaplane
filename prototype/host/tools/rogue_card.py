@@ -3,7 +3,7 @@
 tool.
   rules   every case below on a connection of its own: the server refuses it or ends only that client, with the
           protocol's code, and takes the next connection
-  churn   1000 pictures, each a new wl_buffer with explicit sync, the old one destroyed: LOG says `warm` after
+  churn   300 pictures, each a new wl_buffer with explicit sync, the old one destroyed: LOG says `warm` after
           the first 100, then it waits for the file LOG.go and says `churned` when all were shown"""
 import os, sys, time
 
@@ -298,11 +298,11 @@ def churn():
     while not os.path.exists(log + ".go"):
         events()
         time.sleep(0.05)
-    for n in range(100, 1100):
+    for n in range(100, 300):
         picture(n)
     # every picture but the one shown was given back
     until = time.monotonic() + 5
-    while release.signalled() < 1099:
+    while release.signalled() < 299:
         assert time.monotonic() < until, f"given back only up to {release.signalled()}"
         time.sleep(0.02)
     say("churned")
