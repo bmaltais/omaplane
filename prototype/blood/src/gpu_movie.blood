@@ -1,0 +1,212 @@
+/// The movie drawing on the card: the map of the plane in view seen from above (shaders/movie_map.wgsl), the
+/// pipelines that draw into it, and those that draw the window by it (shaders/movie.wgsl), which stand in for
+/// the plain and the lamps' ones. Nothing of this exists while the drawing is the everyday one. The map is drawn
+/// again only when what it shows changed; a camera that moves finds it ready.
+namespace desk.ffi
+
+/// The map's size in texels, and its levels.
+pub const MAP_W: u32 = 2560
+pub const MAP_H: u32 = 1728
+const MAP_LEVELS: u32 = 7
+/// The bytes of the block that says where it lies.
+const MAP_BYTES: u64 = 32
+const RGBA16F: u32 = 97
+const MOVIE: u64 = std.u64.MAX - 40
+
+struct MovieLayer {
+    solid: u64
+    ink: u64
+    top_mesh: u64
+    top_ink: u64
+    top_app: u64
+    map: Picture
+    /// its first level, to draw into
+    top: u64
+    depth: Picture
+    area: Vec<f32>
+    due: bool
+}
+
+/// The window's pipelines for this picture: the movie's, else the lamps', else the plain one.
+fn Card.solid_now(c: Card) -> u64 {
+    if c.movie is .Some(m) { return m.solid }
+    if c.lit() { c.lamp.solid } else { c.solid }
+}
+fn Card.ink_now(c: Card) -> u64 {
+    if c.movie is .Some(m) { return m.ink }
+    if c.lit() { c.lamp.ink } else { c.ink }
+}
+
+/// `area`: where the map lies (movie.blood), none to go without; `changed`: what it shows is not what it was.
+fn Card.set_movie(mut c: Card, area: [f32], changed: bool) needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
+    if area.len() < 8 {
+        if c.movie.is_some() {
+            c.wait_all()
+            c.drop_movie()
+            c.solid_changed = true
+        }
+        return
+    }
+    if c.movie.is_none() && !c.make_movie() { return }
+    let .Some(m) = std.mem.replace(mut c.movie, .None) else { return }
+    let moved = m.area.len() < 8
+    if !moved { for i in 0..8u64 { if m.area[i] != area[i] { moved = true } } }
+    if moved {
+        let _ = Mem.from_f32(c.region(MAP, 0, MAP_BYTES, true), area, MAP_BYTES)
+        m.area.clear()
+        for v in area { m.area.push(v) }
+    }
+    if moved || changed { m.due = true }
+    c.movie = .Some(move m)
+}
+
+/// All of it or, when there is no room, none, and the everyday drawing goes on.
+fn Card.make_movie(mut c: Card) -> bool needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
+    if !c.may(MOVIE, 0, 0) { return false }
+    let .Some(a) = c.apps else { return false }
+    let apps_layout = a.layout
+    c.idle()
+    let layers = c.layer_pipelines(SOLID_MOVIE_SPV, INK_MOVIE_SPV)
+    reset(c.pad)
+    let solid = c.shader(SOLID_MOVIE_SPV)
+    let ink = c.shader(INK_MOVIE_SPV)
+    let app = c.shader(APP_MAP_SPV)
+    let mesh = Shape {
+        module: solid, vs: c"vs_top_mesh".as_ptr(), fs: c"fs_top_mesh".as_ptr(), layout: c.layout, n: 3, attributes: solid_attributes()
+        blend: 0, write_depth: true, compare: 6, cover: false, single: true, target: RGBA16F, write: 15
+    }
+    let top_mesh = c.pipeline(mesh)
+    // over the faces they lie on, the height left as it is
+    let top_ink = c.pipeline(Shape { module: ink, vs: c"vs_top_ink".as_ptr(), fs: c"fs_top_ink".as_ptr(), n: 0, blend: 6, write_depth: false, write: 7, ..mesh })
+    // R32G32B32A32_SFLOAT and R32G32_SFLOAT, app.wgsl's VIn
+    let corners: [VertexAttribute; 3] = [
+        VertexAttribute { location: 0, binding: 0, format: 109, offset: 0 }
+        VertexAttribute { location: 1, binding: 0, format: 103, offset: 16 }
+        VertexAttribute { location: 2, binding: 0, format: 103, offset: 24 }
+    ]
+    let top_app = c.pipeline(Shape { module: app, vs: c"vs_top_app".as_ptr(), fs: c"fs_top_app".as_ptr(), layout: apps_layout, attributes: corners, ..mesh })
+    for module in [solid, ink, app] { Vk.destroy_shader(c.device, module, 0) }
+    // drawn into (16), sampled (4), copied level to level (1, 2); the depth (32)
+    let map = c.picture(RGBA16F, MAP_W, MAP_H, MAP_LEVELS, 1, 23, COLOUR)
+    let depth = c.picture(DEPTH32, MAP_W, MAP_H, 1, 1, 32, DEPTH)
+    let none = Picture { image: 0, memory: 0, view: 0 }
+    let m = MovieLayer {
+        solid: layers.0, ink: layers.1, top_mesh, top_ink, top_app, map: map ?? none, top: 0, depth: depth ?? none
+        area: [], due: true
+    }
+    if map.is_some() { m.top = c.view(m.map.image, RGBA16F, 1, COLOUR) }
+    let all = [m.solid, m.ink, m.top_mesh, m.top_ink, m.top_app, m.top, m.map.view, m.depth.view]
+    c.movie = .Some(move m)
+    for made in all {
+        if made == 0 {
+            c.drop_movie()
+            c.refuse(MOVIE, 0, 0, "the movie drawing")
+            return false
+        }
+    }
+    let .Some(m) = c.movie else { return false }
+    let view = m.map.view
+    let image = m.map.image
+    reset(c.pad)
+    c.start()
+    c.turn(image, COLOUR, UNDEFINED, GENERAL)
+    c.after_all()
+    if !c.submit(0, 0) { return false }
+    c.idle()
+    reset(c.pad)
+    let info = keep(c.pad, DescriptorImageInfo { sampler: 0, imageView: view, imageLayout: GENERAL })
+    let write = keep(c.pad, WriteDescriptorSet {
+        sType: 35, pNext: 0, dstSet: c.set, dstBinding: 17, dstArrayElement: 0, descriptorCount: 1, descriptorType: 2
+        pImageInfo: info, pBufferInfo: 0, pTexelBufferView: 0
+    })
+    Vk.update_sets(c.device, 1, write, 0, 0)
+    true
+}
+
+/// The map, when it is due and the plane is seen: the mesh, the painted shapes over it and the apps' pictures,
+/// then each level half of the one before. The solid layer is drawn again after it.
+fn Card.draw_map(mut c: Card) needs { Vk, Mem, std.Unsafe } {
+    let .Some(m) = std.mem.replace(mut c.movie, .None) else { return }
+    if !m.due || c.covered {
+        c.movie = .Some(move m)
+        return
+    }
+    reset(c.pad)
+    c.after_all()
+    c.turn(m.depth.image, DEPTH, UNDEFINED, DEPTH_TARGET)
+    // empty: black, and lower than the ground
+    let colour = keep(c.pad, AttachmentInfo {
+        sType: 1000044001, pNext: 0, imageView: m.top, imageLayout: GENERAL, resolveMode: 0, resolveImageView: 0
+        resolveImageLayout: UNDEFINED, loadOp: CLEAR, storeOp: STORE, clearValue: [0.0, 0.0, 0.0, -64.0]
+    })
+    let depth = keep(c.pad, AttachmentInfo {
+        sType: 1000044001, pNext: 0, imageView: m.depth.view, imageLayout: DEPTH_TARGET, resolveMode: 0, resolveImageView: 0
+        resolveImageLayout: UNDEFINED, loadOp: CLEAR, storeOp: DISCARD, clearValue: [0.0, 0.0, 0.0, 0.0]
+    })
+    let info = keep(c.pad, RenderingInfo {
+        sType: 1000044000, pNext: 0, flags: 0, renderArea: [0, 0, MAP_W, MAP_H], layerCount: 1, viewMask: 0
+        colorAttachmentCount: 1, pColorAttachments: colour, pDepthAttachment: depth, pStencilAttachment: 0
+    })
+    Vk.begin_rendering(c.cb, info)
+    let viewport = keep(c.pad, Viewport { x: 0.0, y: 0.0, width: MAP_W.to_f32(), height: MAP_H.to_f32(), minDepth: 0.0, maxDepth: 1.0 })
+    let scissor = keep(c.pad, Scissor { offset: [0, 0], extent: [MAP_W, MAP_H] })
+    Vk.set_viewport(c.cb, 0, 1, viewport)
+    Vk.set_scissor(c.cb, 0, 1, scissor)
+    let sets = keep(c.pad, [c.set])
+    Vk.bind_sets(c.cb, 0, c.layout, 0, 1, sets, 0, 0)
+    if c.n_index > 0 {
+        Vk.bind_pipeline(c.cb, 0, m.top_mesh)
+        c.draw_mesh(0, c.n_index)
+    }
+    Vk.bind_pipeline(c.cb, 0, m.top_ink)
+    Vk.draw_instances(c.cb, 6, c.n_ink - c.n_front, 0, 0)
+    c.map_pictures(m.top_app)
+    Vk.end_rendering(c.cb)
+    for level in 1..MAP_LEVELS {
+        c.after_all()
+        let blit = keep(c.pad, ImageBlit {
+            srcSubresource: [COLOUR, level - 1, 0, 1], srcOffsets: [0, 0, 0, (MAP_W >> (level - 1)).to_i32(), (MAP_H >> (level - 1)).to_i32(), 1]
+            dstSubresource: [COLOUR, level, 0, 1], dstOffsets: [0, 0, 0, (MAP_W >> level).to_i32(), (MAP_H >> level).to_i32(), 1]
+        })
+        // linear (1)
+        Vk.blit_image(c.cb, m.map.image, GENERAL, m.map.image, GENERAL, 1, blit, 1)
+    }
+    c.after_all()
+    m.due = false
+    c.movie = .Some(move m)
+    // the kept solid layer was drawn by the old map
+    c.still_ok = false
+    c.solid_changed = true
+}
+
+/// The apps' windows on the plane, into the map.
+fn Card.map_pictures(c: Card, pipeline: u64) needs { Vk, Mem, std.Unsafe } {
+    let .Some(a) = c.apps else { return }
+    if a.shows.is_empty() { return }
+    let buffers = keep(c.pad, [a.verts])
+    let offsets = keep(c.pad, [0u64])
+    Vk.bind_vertices(c.cb, 0, 1, buffers, offsets)
+    let desk = keep(c.pad, [c.set])
+    Vk.bind_sets(c.cb, 0, a.layout, 0, 1, desk, 0, 0)
+    Vk.bind_pipeline(c.cb, 0, pipeline)
+    for s in a.shows {
+        if s.front || s.over { continue }
+        let set = a.import_set(s.key)
+        if set == 0 {
+            for slot in a.slots { if slot.key == s.key && !slot.fresh { set = slot.set } }
+        }
+        if set == 0 { continue }
+        let sets = keep(c.pad, [set])
+        Vk.bind_sets(c.cb, 0, a.layout, 1, 1, sets, 0, 0)
+        Vk.draw_instances(c.cb, 6, 1, s.first, 0)
+    }
+}
+
+/// The card must be done with them.
+fn Card.drop_movie(mut c: Card) needs { Vk } {
+    let .Some(m) = std.mem.replace(mut c.movie, .None) else { return }
+    for pipeline in [m.solid, m.ink, m.top_mesh, m.top_ink, m.top_app] { if pipeline != 0 { Vk.destroy_pipeline(c.device, pipeline, 0) } }
+    if m.top != 0 { Vk.destroy_view(c.device, m.top, 0) }
+    c.drop_picture(m.map)
+    c.drop_picture(m.depth)
+}

@@ -49,6 +49,9 @@ pub service Gpu {
     fn timing(g: u64, on: u32)
     /// waits for the last draw; its time on the card, ns
     fn time(g: u64) -> u64
+    /// The movie drawing (gpu_movie.blood). `area`: movie.blood's eight numbers, none for everyday drawing;
+    /// `changed`: what its map shows is not what it was.
+    fn movie(g: u64, area: [f32], changed: bool)
     fn close(g: u64)
 }
 
@@ -172,6 +175,11 @@ pub layer Gpu.Vulkan: Gpu needs { Vk, VkDmabuf, Mem, std.sys.Stdio, std.Unsafe }
         let _ = std.hot.try_box_put(g, move c)
         ns.to_u64()
     }
+    fn movie(g: u64, area: [f32], changed: bool) {
+        let .Some(c) = std.hot.try_box_take<Card>(g) else { return }
+        c.set_movie(area, changed)
+        let _ = std.hot.try_box_put(g, move c)
+    }
     fn close(g: u64) {
         let .Some(c) = std.hot.try_box_take<Card>(g) else { return }
         c.destroy()
@@ -246,6 +254,8 @@ const BODIES: u64 = 13
 const SUN: u64 = 14
 const NOSUN: u64 = 15
 const SUN_BYTES: u64 = 4 * desk.scene.SUN_WORDS
+/// Where the movie drawing's map lies (movie_map.wgsl).
+const MAP: u64 = 16
 const RG16F: u32 = 83
 /// Down to texels of 64 (sun.wgsl).
 const SHADE_LEVELS: u32 = 7
@@ -374,6 +384,8 @@ struct Card {
     /// the plane was drawn with last.
     marks: Vec<u32> = []
     marking: Marking = Marking {}
+    /// The movie drawing (gpu_movie.blood); none while the drawing is the everyday one.
+    movie: Option<MovieLayer> = .None
     last_depth: u64 = 0
     /// What the card had no room for, not asked for again until `again`: (what, width, height).
     refused: Vec<(u64, u32, u32)> = []
@@ -724,7 +736,7 @@ fn Card.make_buffer(mut c: Card) needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
     // globals, elements, inks, curves, bands, surfaces, cells, near list, covers, vertices, indices, staging, the
     // lamps, the things
     // staging: the largest single upload, a whole atlas
-    let cap: Vec<u64> = [desk.palette.WORDS * 4, 2048 * 48, 32768 * 128, 16 * mib, 16 * mib, 72 * 128, 65536 * 8, 1048576 * 4, 255 * 32, 32 * mib, 32 * mib, 4 * mib, ROOM_BYTES, BODIES_BYTES, SUN_BYTES, SUN_BYTES]
+    let cap: Vec<u64> = [desk.palette.WORDS * 4, 2048 * 48, 32768 * 128, 16 * mib, 16 * mib, 72 * 128, 65536 * 8, 1048576 * 4, 255 * 32, 32 * mib, 32 * mib, 4 * mib, ROOM_BYTES, BODIES_BYTES, SUN_BYTES, SUN_BYTES, MAP_BYTES]
     let size: u64 = 0
     for n in cap {
         c.at.push(size)
@@ -844,20 +856,20 @@ fn Card.make_atlas(mut c: Card) needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
 }
 
 /// By binding: a region of the buffer, or the mask (100), the colour atlas (101), the sampler (102, 104), the
-/// sun's picture (103).
-const BINDINGS: [u64; 17] = [GLOBALS, ELEMS, INKS, CURVES, BANDS, 100, 101, 102, SURFS, CELLS, NEAR, COVERS, ROOM, BODIES, SUN, 103, 104]
+/// sun's picture (103), the movie drawing's map (105, written when there is one).
+const BINDINGS: [u64; 19] = [GLOBALS, ELEMS, INKS, CURVES, BANDS, 100, 101, 102, SURFS, CELLS, NEAR, COVERS, ROOM, BODIES, SUN, 103, 104, 105, MAP]
 
 /// The kind of binding `i`: uniform 6, storage 7, sampled image 2, sampler 0.
 fn binding_kind(i: u64) -> u32 {
     let from = BINDINGS[i]
-    if from == GLOBALS || from == ROOM || from == BODIES || from == SUN { 6 } else if from == 102 || from == 104 { 0 } else if from >= 100 { 2 } else { 7 }
+    if from == GLOBALS || from == ROOM || from == BODIES || from == SUN || from == MAP { 6 } else if from == 102 || from == 104 { 0 } else if from >= 100 { 2 } else { 7 }
 }
 
 /// A pool for one set of the two layers' bindings.
 fn Card.binding_pool(c: Card) -> u64 needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
     let sizes = keep(c.pad, [
-        DescriptorPoolSize { r#type: 6, descriptorCount: 4 }, DescriptorPoolSize { r#type: 7, descriptorCount: 8 }
-        DescriptorPoolSize { r#type: 2, descriptorCount: 3 }, DescriptorPoolSize { r#type: 0, descriptorCount: 2 }
+        DescriptorPoolSize { r#type: 6, descriptorCount: 5 }, DescriptorPoolSize { r#type: 7, descriptorCount: 8 }
+        DescriptorPoolSize { r#type: 2, descriptorCount: 4 }, DescriptorPoolSize { r#type: 0, descriptorCount: 2 }
     ])
     let pool = keep(c.pad, DescriptorPoolCreateInfo { sType: 33, pNext: 0, flags: 0, maxSets: 1, poolSizeCount: 4, pPoolSizes: sizes })
     let out: u64 = 0
@@ -873,7 +885,7 @@ fn Card.point_bindings(c: Card, set: u64, parts: [(u64, u64, u64)]) needs { Vk, 
         let from = BINDINGS[i]
         let buffer: u64 = 0
         let image: u64 = 0
-        if from < 100 && parts[i].0 == 0 { continue }
+        if (from < 100 && parts[i].0 == 0) || from == 105 { continue }
         if from < 100 {
             buffer = keep(c.pad, DescriptorBufferInfo { buffer: parts[i].0, offset: parts[i].1, range: parts[i].2 })
         } else if from == 102 || from == 104 {
@@ -894,20 +906,20 @@ fn Card.point_bindings(c: Card, set: u64, parts: [(u64, u64, u64)]) needs { Vk, 
 fn Card.make_bindings(mut c: Card) needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
     c.idle()
     reset(c.pad)
-    let entries = space(c.pad, 17 * std.mem.size_of<SetLayoutBinding>())
+    let entries = space(c.pad, 19 * std.mem.size_of<SetLayoutBinding>())
     let entry: std.ffi.MutPtr<SetLayoutBinding> = std.ffi.MutPtr.from_raw(entries)
-    for i in 0..17u64 {
+    for i in 0..19u64 {
         // seen by the vertex and fragment stages
         entry.write_at(i, SetLayoutBinding { binding: i.to_u32(), descriptorType: binding_kind(i), descriptorCount: 1, stageFlags: 17, pImmutableSamplers: 0 })
     }
-    let layout = keep(c.pad, SetLayoutCreateInfo { sType: 32, pNext: 0, flags: 0, bindingCount: 17, pBindings: entries })
+    let layout = keep(c.pad, SetLayoutCreateInfo { sType: 32, pNext: 0, flags: 0, bindingCount: 19, pBindings: entries })
     check(Vk.create_set_layout(c.device, layout, 0, mut c.set_layout), "vkCreateDescriptorSetLayout")
     c.descriptors = c.binding_pool()
     let layouts = keep(c.pad, [c.set_layout])
     let allocate = keep(c.pad, SetAllocateInfo { sType: 34, pNext: 0, descriptorPool: c.descriptors, descriptorSetCount: 1, pSetLayouts: layouts })
     check(Vk.allocate_sets(c.device, allocate, mut c.set), "vkAllocateDescriptorSets")
     let parts: Vec<(u64, u64, u64)> = []
-    for i in 0..17u64 {
+    for i in 0..19u64 {
         let which = BINDINGS[i]
         parts.push(if which < 100 { (c.buffer, c.at[which], c.cap[which]) } else { (0u64, 0u64, 0u64) })
     }
@@ -949,6 +961,8 @@ struct Shape {
     write: u32 = 7
     target: u32 = 0
     flat: bool = false
+    /// Of one sample, with depth (the movie drawing's map).
+    single: bool = false
 }
 
 /// A vertex of the solid layer: position and normal (R32G32B32_SFLOAT), object and tag (R32G32_UINT).
@@ -1016,7 +1030,7 @@ fn Card.pipeline(c: Card, how: Shape) -> u64 needs { Vk, Mem, std.sys.Stdio, std
     })
     let no_depth = how.most != 0 || how.flat
     let samples = keep(c.pad, MultisampleState {
-        sType: 24, pNext: 0, flags: 0, rasterizationSamples: if no_depth || how.depth_only != 0 { 1 } else { 4 }, sampleShadingEnable: 0, minSampleShading: 0.0, pSampleMask: 0
+        sType: 24, pNext: 0, flags: 0, rasterizationSamples: if no_depth || how.single || how.depth_only != 0 { 1 } else { 4 }, sampleShadingEnable: 0, minSampleShading: 0.0, pSampleMask: 0
         alphaToCoverageEnable: if how.cover { 1 } else { 0 }, alphaToOneEnable: 0
     })
     // reversed depth: greater or equal (6) is nearer
@@ -1294,13 +1308,13 @@ fn Card.pass(c: Card, how: Pass) needs { Vk, Mem, std.Unsafe } {
     let sets = keep(c.pad, [c.set])
     Vk.bind_sets(c.cb, 0, c.layout, 0, 1, sets, 0, 0)
     if how.solid {
-        Vk.bind_pipeline(c.cb, 0, if c.lit() { c.lamp.solid } else { c.solid })
+        Vk.bind_pipeline(c.cb, 0, c.solid_now())
         c.draw_mesh(0, c.n_index)
     }
     if how.ink {
         let flat = c.n_ink - c.n_front
         if !c.covered {
-            Vk.bind_pipeline(c.cb, 0, if c.lit() { c.lamp.ink } else { c.ink })
+            Vk.bind_pipeline(c.cb, 0, c.ink_now())
             Vk.draw_instances(c.cb, 6, flat, 0, 0)
             // and over the ink, the icons on the bars, then the apps, and over those the things
             c.draw_badges()
@@ -1454,6 +1468,7 @@ fn Card.record(mut c: Card, target: u64, view: u64, canvas: [f32; 4]) needs { Vk
     }
     if c.sun_due { c.draw_sun() }
     c.draw_shades()
+    c.draw_map()
     c.turn(target, COLOUR, UNDEFINED, COLOUR_TARGET)
     if c.front_shown() {
         c.under_front(view, canvas)
@@ -1574,6 +1589,7 @@ fn Card.destroy(move c: Card) needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
     c.drop_lamps()
     c.drop_models()
     c.drop_marking()
+    c.drop_movie()
     let device = c.device
     c.drop_targets()
     let swapchain = c.swapchain
