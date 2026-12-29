@@ -29,6 +29,16 @@ struct Pose { x: f32, y: f32, half: f32, q: [f32; 4] }
 /// `was`: its outline as it set off; its tray follows the size once it is there.
 struct Glide { id: u32, from: Pose, to: Pose, was: desk.geom.Rect, t: f32 }
 
+/// What was done last: typed or clicked into an app, a press on a window's own bar or rim (nothing done in an
+/// app since), or something else on the plane.
+@derive(Copy, std.Eq)
+enum Last { App, Plane, Bar(u32) }
+
+/// Something was done to the plane. A press on a bar stays one: nothing was typed or clicked into an app since.
+fn Past.on_plane(mut past: Past) {
+    if past.last == .App { past.last = .Plane }
+}
+
 /// What was there when a gesture or an action began.
 struct Mark { states: Vec<desk.history.State>, settings: u64, apps: u64, last_id: u32 }
 
@@ -38,8 +48,8 @@ struct Past {
     /// The gesture under way, and what holds it.
     mark: Option<Mark> = .None
     held: u32 = 0
-    /// The last thing done was typed or clicked into an app.
-    in_app: bool = false
+    /// The last thing done, as far as a key that apps and the plane both use asks.
+    last: Last = .Plane
     /// The pointer is in the window.
     inside: bool = false
     /// What is still on its way back to where it was.
@@ -124,7 +134,7 @@ fn Page.note(mut p: Page, mark: Mark, run: str, glide: f32) -> bool {
     // another move ends the editor's run, so that it cannot join a step before this one
     if settings == 0 { p.settings.break_run() }
     p.past.history.add(desk.history.Step { changes, settings: kept, seconds, run: run.clone(), at: now }, cancelled)
-    p.past.in_app = false
+    p.past.on_plane()
     true
 }
 
@@ -132,7 +142,7 @@ fn Page.note(mut p: Page, mark: Mark, run: str, glide: f32) -> bool {
 /// the plane.
 fn records(verb: desk.act.Verb) -> bool {
     match verb {
-        .AppStart | .ThingStart | .DockNew | .DockMenu | .DockKeys | .MapShow | .HudArrange | .AppClose | .AppAttention | .Undo | .Redo | .Quit | .Search | .Fullscreen | .FocusNext | .FocusSet => false
+        .AppStart | .ThingStart | .DockNew | .DockMenu | .DockKeys | .MapShow | .HudArrange | .AppClose | .AppAskClose | .AppAttention | .Undo | .Redo | .Quit | .Search | .Fullscreen | .FocusNext | .FocusSet => false
         _ => true
     }
 }
@@ -207,7 +217,7 @@ fn Page.after_event(mut p: Page, ev: desk.ffi.Event) {
 /// What apps asked of their windows: a step when the person has just done something in an app (its own
 /// maximize key), not one it asks by itself.
 fn Page.apps_asked(mut p: Page) needs { host.wire.Wire, host.wire.Server } {
-    if p.plane.asked.is_empty() || p.past.mark.is_some() || !p.past.in_app {
+    if p.plane.asked.is_empty() || p.past.mark.is_some() || p.past.last != .App {
         p.app_requests()
         return
     }
@@ -220,7 +230,7 @@ fn Page.apps_asked(mut p: Page) needs { host.wire.Wire, host.wire.Server } {
 fn Page.typed_into_app(mut p: Page, key: u32) {
     // Shift_L to Hyper_R, ISO_Level3_Shift, Num_Lock
     if (key >= 65505 && key <= 65518) || key == 65027 || key == 65407 { return }
-    p.past.in_app = true
+    p.past.last = .App
 }
 
 /// Whether the pointer is over bare ground: no app, thing or part under it.
@@ -230,9 +240,10 @@ fn Page.over_ground(p: Page) -> bool {
 }
 
 /// Whether this key, while an app has the keys, is the plane's all the same: Ctrl+Z or Ctrl+Shift+Z with the
-/// pointer over bare ground, when the last thing done was done to the plane.
+/// pointer over bare ground, when the last thing done was done to the plane; Delete as ask.blood says.
 fn Page.plane_takes(p: Page, key: u32, mods: u32) -> bool {
-    (key == 122 || key == 90) && mods & desk.ffi.CTRL != 0 && mods & desk.ffi.SUPER == 0 && !p.past.in_app && !p.past.history.is_empty() && p.over_ground()
+    if key == desk.ffi.XK_DELETE { return mods & (desk.ffi.SHIFT | desk.ffi.CTRL | desk.ffi.ALT | desk.ffi.SUPER) == 0 && p.delete_goes() != .App }
+    (key == 122 || key == 90) && mods & desk.ffi.CTRL != 0 && mods & desk.ffi.SUPER == 0 && p.past.last != .App && !p.past.history.is_empty() && p.over_ground()
 }
 
 /// `undo`, or with `again` `redo`: the last step that has something left to do, shown where it can be seen.
@@ -258,7 +269,7 @@ fn Page.step_back(mut p: Page, again: bool) -> desk.act.Answer needs { host.wire
         if targets.is_empty() && settings == 0 { continue }
         p.put_back(targets, step.seconds)
         p.past.history.keep(again, move step)
-        p.past.in_app = false
+        p.past.on_plane()
         answer = desk.act.done()
         // the one takes back the other
         answer.undoable = true

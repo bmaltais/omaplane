@@ -84,7 +84,8 @@ In the window:
   (across) and leans (up and down), `O` `L` zoom, drag bare canvas or `Ctrl` and arrows to pan, `Esc` straight down,
   `Ctrl+0` home. The wheel over anything but a dial, a slider or an app (and `Ctrl` and the wheel over anything)
   zooms about the pointer.
-- **Apps:** `Ctrl+W` closes the focused app.
+- **Apps:** `Ctrl+W` closes the focused app. `Delete` asks whether to close the selected object (see "Close,
+  asked first").
 - **Settings:** `1` to `4` look, `N` night, `A` accent, `M` the map, `G` glass, `V` velvet.
 - **Undo:** `Ctrl+Z` (or `Z`) back, `Ctrl+Shift+Z` (or `Ctrl+Y`) forward again; see "Undo".
 - **Search:** `/` or `Super+Space` (see "The search").
@@ -471,6 +472,19 @@ is an action, so `Ctrl+Z` takes back what it did. A new action needs one row in 
 
 `tools/front.sh` checks it (part `menu`, needs foot); its rows, keys and place are unit tests.
 
+## Close, asked first
+
+`Delete` with an object selected opens a small dialog at it, over the desk: "Close Weather?", a line on what
+happens where that is not plain (a window is asked to close and may ask to save; a group's tray goes and its apps
+stay; what is kept on hand comes back from the search or the dock), and `Keep` and `Close`. `Enter` closes, `Esc`
+or a click outside keeps, `Tab` and the arrows choose; a held key does nothing. With nothing selected `Delete`
+does nothing.
+
+Where one types, `Delete` stays the app's: in a window with the keys, the desk takes it only after a press on that
+window's bar or rim with nothing typed or clicked inside since (maximised too). The desk's text fields keep theirs.
+A menu's `Delete` asks about its object; its `Close` row still closes at once. In the search and scripts it is
+`app.ask_close`.
+
 ## The front layer
 
 What stays before the person while the plane leans, turns, zooms and moves: a second page of the same parts in
@@ -664,6 +678,7 @@ real window is a step of `tools/front.sh search`.
 | `src/attention.blood`, `../host/src/activation.blood` | windows that ask for attention; the tokens that say the person asked |
 | `src/map.blood`, `map_page.blood`, `map_draw.blood` | the map: places, scale, targets, the frame and when the view has moved on plain data; blocks, drags and the view; how they look |
 | `src/hud.blood`, `tray.blood` | the HUD: its components as a list, where they lie and when they are up; a component's page |
+| `src/ask.blood` | Delete's question before a close: who gets the key, what it says, how it is answered |
 | `src/menu.blood`, `menu_rows.blood` | the right-click menu: opening, pointer, wheel, keys; its rows, as data |
 | `src/menu_draw.blood`, `menu_fan.blood`, `menu_mesh.blood` | its sun, ring and list; the fan's geometry; the slices |
 | `src/gpu_front.blood`, `shaders/front.wgsl` | the front layer on the card: over a kept picture of the plane, shadow, icons |

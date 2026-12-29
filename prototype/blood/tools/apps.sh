@@ -3,7 +3,8 @@
 # shellcheck disable=SC2329,SC2086,SC2016
 # The everyday: apps on the plane, in hidden sways. Pictures and logs go to OUT.
 #   tools/apps.sh [OUT]
-# start:    started from the search and late: no empty slab, one place, keys held; its icon; one with no window closed.
+# start:    started from the search and late: no empty slab, one place, keys held; its icon; one with no window closed;
+#           whose Delete it is, and the question it asks.
 # term:     keys and clicks on the right cell straight, leaning and turned, the wheel; dragged by its bar leaning and
 #           from far (and gone to by a click), filled from the leaning view by a double click and back, resized,
 #           rest; whose Ctrl+Z it is; ended while it fills the view.
@@ -59,6 +60,22 @@ part_start() {
   read -r x y <<<"$(on1_of slab.2 9 -20)"
   [ "$(magick "$dir/started.png" -crop "1x1+$x+$y" -fuzz 10% -fill white -opaque '#e0107f' -format '%[fx:mean>0.9]' info:)" = 1 ] ||
     fail "no icon on its title bar at $x,$y"
+
+  # Delete typed into a window is its own; after a press on its bar the desk asks: Esc keeps, Enter closes
+  wtype -s 100 -d 15 -M ctrl u -m ctrl 'echo ab' -k Left -k Delete "c >$dir/del" -k Return
+  holds "Delete did not reach the app it was typed into" grep -qx ac "$dir/del"
+  ! grep -q '^front:.* asks ' "$dir/desk.log" || fail "Delete typed into a window asked to close it"
+  read -r x y <<<"$(on1_of slab.2 100 -20)"
+  click "$x" "$y"
+  press -k Delete
+  await "Delete after a press on the bar asks nothing" front "asks [Close "
+  press -k Escape
+  await "Esc does not keep the window" front "shown false"
+  has "Esc closed the window" plane "slab.2 running"
+  press -k Delete
+  await "Delete does not ask a second time" front "asks [Close "
+  press -k Return
+  gone "Delete and Enter did not close the window" slab.2
 }
 
 # what the terminal has been sent since the last call (tools/termlog.py)

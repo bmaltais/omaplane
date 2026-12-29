@@ -90,6 +90,8 @@ struct Front {
     built: u64 = 0
     /// The right-click menu (menu.blood): the page is its, not the search's; it stays while it fades.
     menu: Menu = Menu {}
+    /// The question before closing (ask.blood): the page is its, as a menu's.
+    closing: Closing = Closing {}
     /// The row last taken, by what the menu was of.
     menu_last: Vec<(str, str)> = []
     /// The release of a press that closed the menu is still to come.
@@ -164,8 +166,9 @@ fn Page.front_place(p: Page) -> (f32, f32) {
 // What shows and hides it.
 
 fn Page.search_show(mut p: Page) needs { host.wire.Wire, host.wire.Server } {
-    if p.v.front.shown && !p.v.front.menu.up { return }
+    if p.v.front.shown && !p.v.front.menu.up && p.v.front.closing.of == 0 { return }
     p.v.front.menu = Menu {}
+    p.v.front.closing = Closing {}
     p.v.front.shown = true
     p.v.front.used = true
     p.v.front.back = p.keys_app()
@@ -514,6 +517,7 @@ fn Page.front_event(mut p: Page, ev: desk.ffi.Event) -> bool needs { host.wire.W
 
 /// Moves what moves on by `dt` seconds.
 fn Page.front_step(mut p: Page, dt: f32) {
+    p.closing_mind()
     if p.v.front.moving() {
         p.v.front.anim.now += dt
         if p.v.front.anim.moving() { p.v.front.old = true }
@@ -533,7 +537,10 @@ fn Page.front_step(mut p: Page, dt: f32) {
         std.f32.max(t - dt / seconds, goal)
     }
     p.v.front.moved = true
-    if p.v.front.t == 0.0 { p.v.front.menu = Menu {} }
+    if p.v.front.t == 0.0 {
+        p.v.front.menu = Menu {}
+        p.v.front.closing = Closing {}
+    }
 }
 
 /// Builds the page: solids, ink, tiles and the shaders' numbers.
@@ -547,8 +554,15 @@ fn Page.front_build(mut p: Page) needs { desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, 
         p.front_numbers(w, h)
         return
     }
-    // its rows end above the dock
-    let layout = desk.scene.search_layout(w, p.above_dock(), p.v.front.entries.len())
+    let asking = p.v.front.closing.of != 0
+    let layout = if asking {
+        let c = p.v.front.closing.near
+        let panel = desk.scene.ask_place(c, !p.v.front.closing.means.is_empty(), w, p.above_dock())
+        desk.scene.SearchLayout { panel, field: panel, list: panel, seen: 0, count: 0 }
+    } else {
+        // its rows end above the dock
+        desk.scene.search_layout(w, p.above_dock(), p.v.front.entries.len())
+    }
     p.v.front.layout = layout
     // a window made smaller may see fewer rows
     let most = layout.count - layout.seen
@@ -558,7 +572,7 @@ fn Page.front_build(mut p: Page) needs { desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, 
         let path: str = p.v.front.entries[p.v.front.first + i].icon.clone()
         icons.push(p.v.front.icons.get(path, desk.ffi.ICON_PX.to_f32()))
     }
-    p.v.front.parts = if p.v.front.naming != 0 { desk.scene.name_parts(layout) } else { desk.scene.search_parts(layout, p.v.front.entries, icons, p.v.front.first, p.v.front.chosen, p.v.front.note) }
+    p.v.front.parts = if asking { desk.scene.ask_parts(layout.panel, p.v.front.closing.question, p.v.front.closing.means) } else if p.v.front.naming != 0 { desk.scene.name_parts(layout) } else { desk.scene.search_parts(layout, p.v.front.entries, icons, p.v.front.first, p.v.front.chosen, p.v.front.note) }
     let count = p.v.front.parts.len()
     if count != p.v.front.anim_parts {
         let now = p.v.front.anim.now
@@ -568,6 +582,10 @@ fn Page.front_build(mut p: Page) needs { desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, 
     }
     p.v.front.anim.reduced = p.anim.reduced
     let focus: u32 = if p.v.front.keys { 2 } else { 0 }
+    if asking {
+        // its keys are the last two parts, Keep and then Close
+        focus = p.v.front.parts.len().to_u32() - if p.v.front.closing.keep { 1u32 } else { 0u32 }
+    }
     let seat = desk.scene.Seat { hover: p.v.front.hover, pressed: p.v.front.pressed, focus, role: 0 }
     let look = p.look
     let view = front_view()
@@ -673,7 +691,8 @@ fn Page.over_quads(p: Page, mut quads: Vec<desk.ffi.FrontVertex>) -> desk.ffi.Fr
     } else {
         let panel = p.v.front.layout.panel
         let below = desk.geom.rect(panel.x, panel.y + place.1, panel.w, panel.h)
-        let radius = std.f32.max(std.f32.min(p.look.parts.panel_radius, below.half_least()), 0.0)
+        let corner = if p.v.front.closing.of != 0 { p.look.parts.floating_radius } else { p.look.parts.panel_radius }
+        let radius = std.f32.max(std.f32.min(corner, below.half_least()), 0.0)
         shadow_quad(mut quads, w, h, below, radius, .None, strength)
         shadows = 1
     }
@@ -695,5 +714,6 @@ fn Page.front_line(p: Page) -> str {
     if !p.v.front.used { return "" }
     let f = p.v.front.layout.panel
     let hover = if p.v.front.hover == 0 || p.v.front.hover.to_u64() > p.v.front.parts.len() { "none" } else { p.v.front.parts[p.v.front.hover.to_u64() - 1].name.clone() }
-    "shown ${p.v.front.shown} t ${p.v.front.t} keys ${p.v.front.keys} chosen ${p.v.front.chosen} first ${p.v.front.first} hover $hover panel ${f.x.to_i32()},${f.y.to_i32()},${f.w.to_i32()},${f.h.to_i32()} seen ${p.v.front.layout.seen} icons ${p.v.front.icons.on_card} failed ${p.v.front.icons.failed} builds ${p.v.front.built} query [${p.v.front.query.text}]"
+    let asks = if p.closing_up() { " asks [${p.v.front.closing.question}] keep ${p.v.front.closing.keep}" } else { "" }
+    "shown ${p.v.front.shown} t ${p.v.front.t} keys ${p.v.front.keys} chosen ${p.v.front.chosen} first ${p.v.front.first} hover $hover panel ${f.x.to_i32()},${f.y.to_i32()},${f.w.to_i32()},${f.h.to_i32()} seen ${p.v.front.layout.seen} icons ${p.v.front.icons.on_card} failed ${p.v.front.icons.failed} builds ${p.v.front.built} query [${p.v.front.query.text}]$asks"
 }
