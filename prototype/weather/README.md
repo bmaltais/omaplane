@@ -30,13 +30,19 @@ a few large trees near the rim; a painted detail over the ground (furrows and he
 earth with stones on a turned wooden base with a lip; in spring some trees blossom, in autumn leaves lie under them.
 In winter the grass is olive to straw, the fields bare, and broad trees are boughs and twigs one sees through.
 
-**The sky.** All clouds stay well above the highest ground. Up to about two thirds cover they are single heaps that
-shade the land; from there to 86 % they give way to a high thin even layer in flat, shadowless, cool light; what
-rains stays heaped, a dark flat base under a lighter top. Clouds are warm only in a mostly clear sky near sunrise and
-sunset. Fog is one layer with a soft top in the low ground: tree tops, roofs and hills stand out, and it fades at the
-rim. At night the ball is the moon in its phase of that hour, lit from the right when waxing as seen north of the
-equator (from the left south of it), however the land is spun or the view turned; while the moon is down there is
-no ball, and the land has only the sky's little light.
+**The sky.** All clouds stay well above the highest ground. Up to about two thirds cover they are cauliflower heaps
+with flat shaded bases that shade the land; from there to 86 % the dry ones give way to one layer with a flat base
+and thickness, seen as a sky from low and thinning when looked down into, so that the land is seen from above. What
+rains hangs under it, lower and ragged, with streaked curtains; a storm is leaden. The thin high cloud is not drawn.
+Clouds are warm only in a mostly clear sky near sunrise and sunset. Fog is one layer with a soft top in the low
+ground: tree tops, roofs and hills stand out, it ends softly where the ground rises into it and fades at the rim.
+Sun and moon behind cloud are dimmed or hidden but stay as a pale disc, the handle to drag; under a closed sky the
+ball itself is pale. At night the ball is the moon in its phase of that hour, lit from the right when waxing as
+seen north of the equator (from the left south of it), however the land is spun or the view turned; while the moon
+is down there is no ball, and the land has only the sky's little light.
+
+**The hour in front** is read at every lean: its number lies on top of its block, and from 58° of lean on stands on
+the block's front face instead (`thing.kind.State.lean`).
 
 The land's turn is the thing's matrix (`State.own[0]`: how far a hand has spun it), the ring's is a turn of its fittings (`Look.swing`, its numbers words of the
 fittings). The land is grown once (`Kind.keep`), and its model and copies are made once: snow,

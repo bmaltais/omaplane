@@ -1593,3 +1593,22 @@ anything for it.
 - **The rim from low** (`weather.app.on_rim`): a ray to a block's top or face meets the ring's own level well
   inside it, on the land, so a block was not met from 68°. It is now met on the first level from the tallest
   block's down, on the half towards the viewer; dragged from low it goes by how far the pointer goes aside.
+
+## Soft bodies marched through (2026-12-29, `prototype/blood-sky`)
+
+- **A march, not a sum of ellipsoids** (`model.wgsl`, `fs_soft`): the bodies a ray meets merge into one field
+  (a log-sum of exponents, so none joins with a step), broken by round billows (the nearest of eight jittered
+  points) into cauliflower, lit by one look towards a sun taken a little high and by how high in the body it is.
+  The ray ends where the model's height picture says there is ground, so fog has no line there.
+- **All are values of `thing.kind.Soft`:** `base` (cut flat below), `billows`, `streaks` (rain), `clears` (thins
+  when looked down into: a real layer seen at 68° is only 2.7 times as thick as from above, too little to be a sky
+  from low and leave the land from above), `pin` (what the billows are fixed to).
+- **`pin` is shared by all that merge:** billows counted from each body's middle, or moved by its `seed`, are
+  smeared into rings where two join. So the seed moves only the smooth swell.
+- **Card time** (RTX 3090, 1920x1080): what holds it down is asking less: straight to the next body, no noise deep
+  inside or far outside, longer steps the deeper in or the thinner, and no second walk of the bodies for the light.
+  Holding the light over several steps was tried and rejected: it shows as blotches.
+- **Not done:** fog and clouds do not know the copies (trees, houses): where one stands in them they are tested
+  against one depth per ray. A render at half size would buy many more steps.
+- **The lean is told to apps** (`State.lean`), for the weather's hour on the front of its block.
+
