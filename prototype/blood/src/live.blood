@@ -67,7 +67,7 @@ fn Page.event(mut p: Page, win: u64, ev: desk.ffi.Event) needs { std.sys.Net, de
     }
 }
 
-/// Takes in what the sound system has said.
+/// Takes in what the sound system and the players have said.
 fn Page.hear_sound(mut p: Page) needs { std.sys.Net, std.os.Libc } {
     let said = p.mixer.read()
     if said.columns { p.console_changed() }
@@ -75,7 +75,7 @@ fn Page.hear_sound(mut p: Page) needs { std.sys.Net, std.os.Libc } {
 }
 
 /// The sound system, at the start: the first picture has what it says.
-fn Page.meet_sound(mut p: Page) needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock, std.os.Libc } {
+fn Page.meet_sound(mut p: Page) needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock, console.player.Sockets, std.os.Libc } {
     if p.plane.console.open { p.mixer.connect() }
     let end = std.perf.now_ns() + FIRST_WORD_MS * 1000000
     while p.mixer.fd() >= 0 && std.perf.now_ns() < end {
@@ -94,7 +94,7 @@ const THING_PERIOD: u64 = 16000000
 const RETRY_PERIOD: u64 = 2000000000
 
 /// The loop, with the thread that loads the front layer's icons beside it.
-fn live_front(mut p: Page, o: Opts) needs { std.sys.Unix, std.sys.Net, desk.ffi.Things, desk.ffi.Pointer, std.tasks.Tasks, std.sys.Env, desk.ffi.Front, desk.ffi.Svg, desk.ffi.Shows, desk.ffi.Imports, desk.ffi.Proc, host.wire.Wire, host.wire.Server, desk.ffi.Gpu, desk.ffi.Win, desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, std.Unsafe, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.os.Libc, launch.Posix } {
+fn live_front(mut p: Page, o: Opts) needs { std.sys.Unix, std.sys.Net, desk.ffi.Things, desk.ffi.Pointer, std.tasks.Tasks, std.sys.Env, desk.ffi.Front, desk.ffi.Svg, desk.ffi.Shows, desk.ffi.Imports, desk.ffi.Proc, host.wire.Wire, host.wire.Server, desk.ffi.Gpu, desk.ffi.Win, desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, std.Unsafe, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.os.Libc, launch.Posix, console.player.Sockets } {
     let jobs: std.sync.Channel<str> = std.sync.Channel.new(0)
     let done: std.sync.Channel<Loaded> = std.sync.Channel.new(0)
     scope {
@@ -107,7 +107,7 @@ fn live_front(mut p: Page, o: Opts) needs { std.sys.Unix, std.sys.Net, desk.ffi.
     std.sync.Channel.release(move done)
 }
 
-fn live(mut p: Page, o: Opts, jobs: std.sync.Channel<str>, done: std.sync.Channel<Loaded>) needs { std.sys.Unix, std.sys.Net, desk.ffi.Things, desk.ffi.Pointer, std.sys.Env, desk.ffi.Front, desk.ffi.Shows, desk.ffi.Imports, desk.ffi.Proc, host.wire.Wire, host.wire.Server, desk.ffi.Gpu, desk.ffi.Win, desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, std.Unsafe, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.os.Libc, launch.Posix } fails { std.sys.IoError } {
+fn live(mut p: Page, o: Opts, jobs: std.sync.Channel<str>, done: std.sync.Channel<Loaded>) needs { std.sys.Unix, std.sys.Net, desk.ffi.Things, desk.ffi.Pointer, std.sys.Env, desk.ffi.Front, desk.ffi.Shows, desk.ffi.Imports, desk.ffi.Proc, host.wire.Wire, host.wire.Server, desk.ffi.Gpu, desk.ffi.Win, desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, std.Unsafe, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.os.Libc, launch.Posix, console.player.Sockets } fails { std.sys.IoError } {
     let win = desk.ffi.Win.open(p.v.w, p.v.h)
     if win == 0 {
         std.sys.Stdio.eprintln("no Wayland compositor")
@@ -136,8 +136,9 @@ fn live(mut p: Page, o: Opts, jobs: std.sync.Channel<str>, done: std.sync.Channe
     let said_menu: str = ""
     let said_sound: str = ""
     let said_console: str = ""
-    // what the window watches of the sound system, and when it last asked for a frame
+    // what the window watches of the sound system and the players, and when it last asked for a frame
     let sound_fd: i32 = -2
+    let player_fd: i32 = -2
     let asked_at: u64 = 0
     p.read_console()
     let kept_console = p.console_kept()
@@ -170,14 +171,15 @@ fn live(mut p: Page, o: Opts, jobs: std.sync.Channel<str>, done: std.sync.Channe
         let next = if next == 0 || (turning != 0 && turning < next) { turning } else { next }
         let next = if next == 0 || (again != 0 && again < next) { again } else { next }
         // a closed console holds no connection
-        if !p.plane.console.open && p.mixer.fd() >= 0 {
+        if !p.plane.console.open && p.mixer.holds() {
             p.mixer.shut()
             p.console_changed()
         }
-        // another sound system, or none: what is waited on
-        if p.mixer.fd() != sound_fd {
+        // another sound system or bus, or none: what is waited on
+        if p.mixer.fd() != sound_fd || p.mixer.player_fd() != player_fd {
             sound_fd = p.mixer.fd()
-            desk.ffi.Win.watch(win, [apps_fd, sound_fd])
+            player_fd = p.mixer.player_fd()
+            desk.ffi.Win.watch(win, [apps_fd, sound_fd, player_fd])
         }
         if p.mixer.demo || sound_fd >= 0 || !p.plane.console.open { p.heard.redial = 0 } else if p.heard.redial == 0 { p.heard.redial = std.perf.now_ns() + REDIAL_PERIOD }
         let redial = p.heard.redial
