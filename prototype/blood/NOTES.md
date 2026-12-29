@@ -975,6 +975,9 @@ shifted, as a thing of that height is. A test holds drawn, picked and lit to one
   the share of the sky): lying 0.13 / 0.02 against 0.13 / 0.04 (the blur loses the far tail: 0.00 where 0.09 of
   the sky is hidden), floating at 24 px 0.04 / 0.01 against 0.04 / 0.02. The closed form is truer, needs no
   wider tile margins and nothing drawn anew.
+- **A round model hid the sky as a square**: the corners of its box showed on the desk under a round stand (the
+  owner saw it). The corner radius of that box is now measured from how far the model reaches, and a round one is
+  asked as a box turned to face the point, so that its edge is a circle.
 - **Two objects together** hide the sum of what each does, less the lesser times the cosine between their
   directions: side by side the sum, one behind the other the greater. Against rays over eight pairs it was never
   darker than the truth (0.001) and missed by 0.03 in the mean; a product was up to 0.09 darker, the plain sum
@@ -1363,7 +1366,8 @@ replaces "as a model" above. Arranging by hand, more components and an app's own
 ## The weather on the desk (2026-12-29, `prototype/blood-weather`, issue 85)
 
 - **One turn is one day, by the thing's own matrix** (`State.turned`): no new interface, and nothing is built for
-  turning. The words are counter-turned in the model's frame so that they stay flat before it. The rim shows the
+  turning. The hour shown is at the far side in the north, at the front in the south: seen the other way round the
+  sun and the hours ran from right to left (the owner saw it). The words are counter-turned in the model's frame so that they stay flat before it. The rim shows the
   next 24 hours, each in the block of its hour of the day.
 - **The land is kept, not grown by the feed** (`Kind.keep`): the desk has the cost once per new heights (13 to 17
   ms) and only for a seen thing; grown in the feed it would be 540,000 numbers, and a block takes 65,536.

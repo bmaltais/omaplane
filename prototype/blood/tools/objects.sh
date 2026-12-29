@@ -99,7 +99,7 @@ part_cube() {
   # beside it the app has the pointer, on it the cube has
   IFS=, read -r x y <<<"$(thing seen)"
   presses=$(grep -c '^press' "$dir/app.log" || true)
-  click $((x + 62)) "$y"
+  click $((x + 72)) "$y"
   logged "a click beside it" "$dir/app.log" '^press'
   click "$x" "$y"
   await "a click on it" things "shape 2>2"
@@ -108,11 +108,11 @@ part_cube() {
   # its ring shows while it is pointed at and takes it off again
   point "to 960 900"
   point "to $x $y"
-  point "to $((x + 62)) $y"
-  point "to $((x + 78)) $((y + 2))"
+  point "to $((x + 48)) $y"
+  point "to $((x + 56)) $((y + 2))"
   await "no hand on its ring" pointer " grab "
   grim "$dir/ring.png"
-  carry_cube $((x + 78)) $((y + 2)) -260 0
+  carry_cube $((x + 56)) $((y + 2)) -260 0
   [ "$(thing lift)" = 0 ] || fail "dragged off by its ring, not down: $(last things)"
 }
 
