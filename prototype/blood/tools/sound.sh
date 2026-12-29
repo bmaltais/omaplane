@@ -274,6 +274,27 @@ until_ "closed: no connection" 0 connected
 key -M ctrl z -m ctrl
 until_ "opened again" 1 connected
 
+# an app's own sounds (ambient.blood): none on the desk; stepped into, a stream and a column; "on the desk", there
+# too, with a meter; muted at its column, no stream
+rm -f "$dir"/alive.* && for n in 2 3 4; do play "$n" none; done
+until_ "the terminals end" 0 sh -c "grep '^plane:' '$log' | tail -1 | grep -c ' slab\\.' || true"
+kill "$desk" && wait "$desk" 2>/dev/null || true
+OMAPLANE_SAMPLE=1 build/desk --stats --do 'thing.start sample' --do 'app.maximize sample.land' >"$log" 2>&1 &
+desk=$!
+own() { pactl list sink-inputs | grep -c 'application.name = "Sample land"' || true; }
+sleep 4
+until_ "stepped into, its app sounds" 1 own
+until_ "in a column of its own" false shows 'Sample land' off
+key -k Escape
+until_ "out again, its stream is gone" 0 own
+key /
+key 'apps sound on the desk' -k Return
+until_ "asked for, it sounds on the desk" 1 own
+until_ "and its meter moves" 1 sh -c "sleep 0.3; grep '^sound:' '$log' | tail -8 | grep -c 'Sample land\] [^|]* level [1-9]' | sed 's/^[1-9].*/1/'"
+click "$(mutekey 'Sample land')"
+until_ "muted at its column, no stream" 0 own
+click "$(mutekey 'Sample land')"
+until_ "and back" 1 own
 kill -0 "$desk" 2>/dev/null || fail "the desk ended: $(tail -5 "$log")"
 ! grep 'VUID-\|SYNC-\|Validation \(Error\|Warning\)' "$log" || fail "messages of the card"
 magick montage -label '%t' -tile 2x -geometry 960x540+4+4 "$out"/{2,4,6}-{day,night}.png "$out/montage.png"

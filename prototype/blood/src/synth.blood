@@ -1,0 +1,309 @@
+/// The sounds of apps made as samples from noise and simple tones (`thing.kind.Sound`), so that nothing is
+/// recorded and nothing loops. Pure: what is to be heard goes in (`Player.want`), stereo samples come out
+/// (`Player.render`). No level or pitch jumps: what changes glides there.
+namespace desk.synth
+
+pub const RATE: u32 = 44100
+/// How fast a level goes to what it is to be, s (63 % of the way): a sound comes and goes within about 1.5 s.
+const FADE: f32 = 0.35
+/// Samples between two looks at what changes slowly.
+const BLOCK: u64 = 64
+/// A level under this is silence.
+const SILENT: f32 = 0.0005
+/// What the mix is multiplied by, and from where it is bent down so that it never reaches full scale.
+const HEADROOM: f32 = 0.8
+const KNEE: f32 = 0.7
+const CEILING: f32 = 0.98
+
+/// A sound as it is to be heard now: `level` with the view and the volume taken in, `pan` -1 left to 1 right.
+@derive(std.Eq)
+pub struct Want { name: str, level: f32, pan: f32 = 0.0, made: thing.kind.Made }
+
+/// A caller of `Made.Calls`: the time until its next call, else where it is in it, and its own voice.
+@derive(Copy)
+struct Caller { wait: f32 = 0.0, note: u32 = 0, at: f32 = 0.0, phase: f32 = 0.0, tone: f32 = 1.0, call: f32 = 1.0, loud: f32 = 1.0, side: f32 = 0.0 }
+
+/// Memory of the band filter: two one-pole stages each way.
+@derive(Copy)
+struct Band { a: f32 = 0.0, b: f32 = 0.0, c: f32 = 0.0, d: f32 = 0.0 }
+
+struct Track {
+    name: str
+    made: thing.kind.Made
+    goal: f32
+    to_pan: f32
+    level: f32 = 0.0
+    pan: f32 = 0.0
+    /// The edges of its noise as they are now, on the way to what is made.
+    low: f32 = 0.0
+    high: f32 = 0.0
+    band: Band = Band {}
+    /// The swell: where in its cycle, the cycle's length and height, and the height the wandering one came from.
+    turn: f32 = 1.0
+    cycle: f32 = 1.0
+    peak: f32 = 0.5
+    from: f32 = 0.5
+    /// What is left of the hits of `Patter`.
+    hit: f32 = 0.0
+    callers: Vec<Caller> = []
+    /// A burst: the last `once` seen, the seconds until it starts (under 0: none) and since it did (under 0: not).
+    once: u32 = 0
+    due: f32 = -1.0
+    age: f32 = -1.0
+}
+
+/// What makes the sounds of one app.
+pub struct Player {
+    tracks: Vec<Track> = []
+    seed: u32 = 2463534242
+}
+
+/// A number from 0 to 1, the next of a xorshift.
+fn roll(mut seed: u32) -> f32 {
+    seed = seed ^ (seed << 13u32)
+    seed = seed ^ (seed >> 17u32)
+    seed = seed ^ (seed << 5u32)
+    (seed >> 8u32).to_f32() / 16777216.0
+}
+
+fn same_kind(a: thing.kind.Made, b: thing.kind.Made) -> bool {
+    match a {
+        .Noise { .. } => b is .Noise { .. }
+        .Patter { .. } => b is .Patter { .. }
+        .Calls { .. } => b is .Calls { .. }
+        .Burst { .. } => b is .Burst { .. }
+    }
+}
+
+/// The band a made sound lies in, when it is noise.
+fn edges(m: thing.kind.Made) -> (f32, f32) {
+    match m {
+        .Noise { low, high, .. } => (low, high)
+        .Patter { low, high, .. } => (low, high)
+        .Burst { low, high, .. } => (low, high)
+        .Calls { .. } => (0.0, 0.0)
+    }
+}
+
+/// What is to be heard from now on. A sound that is not named any more fades and goes.
+pub fn Player.want(mut p: Player, wanted: [Want]) {
+    for i in 0..p.tracks.len() { p.tracks[i].goal = 0.0 }
+    for w in wanted {
+        let level = std.f32.clamp(w.level, 0.0, 1.0)
+        let found = false
+        for i in 0..p.tracks.len() {
+            if p.tracks[i].name != w.name || !same_kind(p.tracks[i].made, w.made) { continue }
+            found = true
+            p.tracks[i].goal = level
+            p.tracks[i].to_pan = std.f32.clamp(w.pan, -1.0, 1.0)
+            p.tracks[i].made = w.made
+            // the once that it was last: another one starts a burst
+            if w.made is .Burst { once, after, .. } && once != p.tracks[i].once {
+                p.tracks[i].once = once
+                if level > 0.0 { p.tracks[i].due = std.f32.max(after, 0.0) }
+            }
+        }
+        if found || level <= 0.0 { continue }
+        let (low, high) = edges(w.made)
+        let pan = std.f32.clamp(w.pan, -1.0, 1.0)
+        let t = Track { name: w.name.clone(), made: w.made, goal: level, to_pan: pan, pan, low, high }
+        // a burst's number as first seen is one that has been
+        if w.made is .Burst { once, .. } { t.once = once }
+        if w.made is .Calls { every, voices, vary, .. } {
+            for k in 0..std.num.min(voices, 8u32) {
+                // spread over their first period, so that they do not all call at once
+                let wait = every * (k.to_f32() + roll(mut p.seed)) / std.num.max(voices, 1u32).to_f32()
+                let tone = std.f32.pow(2.0, (roll(mut p.seed) - 0.5) * vary * 0.7)
+                t.callers.push(Caller { wait, tone, loud: 0.45 + 0.55 * roll(mut p.seed), side: (roll(mut p.seed) - 0.5) * 1.2 })
+            }
+        }
+        p.tracks.push(t)
+    }
+}
+
+/// Whether nothing is to be heard and nothing is left to fade: no sample need be made.
+pub fn Player.silent(p: Player) -> bool { p.tracks.is_empty() }
+
+/// The next `frames` of stereo samples, left and right in turn, into `out`.
+pub fn Player.render(mut p: Player, mut out: Vec<f32>, frames: u64) {
+    out.clear()
+    out.reserve(frames * 2)
+    for _ in 0..frames * 2 { out.push(0.0) }
+    let at: u64 = 0
+    while at < frames {
+        let n = std.num.min(BLOCK, frames - at)
+        for i in 0..p.tracks.len() { render(mut p.tracks[i], mut p.seed, mut out, at, n) }
+        at += n
+    }
+    p.tracks.retain { t => t.goal > 0.0 || t.level > SILENT }
+    for i in 0..out.len() { out[i] = limit(out[i] * HEADROOM) }
+}
+
+/// Bent down from the knee on: never over the ceiling.
+fn limit(x: f32) -> f32 {
+    let a = std.f32.abs(x)
+    if a <= KNEE { return x }
+    let over = (a - KNEE) / (CEILING - KNEE)
+    let y = KNEE + (CEILING - KNEE) * over / (1.0 + over)
+    if x < 0.0 { -y } else { y }
+}
+
+/// The share of the way a one-pole low-pass goes in one sample for a corner at `hz`.
+fn pole(hz: f32) -> f32 { 1.0 - std.f32.exp(-std.f32.TAU * std.f32.clamp(hz, 5.0, 18000.0) / RATE.to_f32()) }
+
+/// What brings white noise between `low` and `high` to a strength of about 0.28.
+fn even_out(low: f32, high: f32) -> f32 {
+    let share = std.f32.max(high - low, 50.0) / (0.5 * RATE.to_f32())
+    0.28 / (0.577 * std.f32.sqrt(std.f32.min(share, 1.0)))
+}
+
+/// One step of a band: white noise in, what lies between the two corners out.
+fn pass(mut f: Band, lo: f32, hi: f32, x: f32) -> f32 {
+    f.a += lo * (x - f.a)
+    let h = x - f.a
+    f.b += lo * (h - f.b)
+    let h = h - f.b
+    f.c += hi * (h - f.c)
+    f.d += hi * (f.c - f.d)
+    f.d
+}
+
+fn smooth(x: f32) -> f32 {
+    let t = std.f32.clamp(x, 0.0, 1.0)
+    t * t * (3.0 - 2.0 * t)
+}
+
+/// Moves the swell on and says where it stands, 0 low to 1 high. `surge` 0 goes from one random height to the
+/// next, 1 rises fast from nothing and runs out to nothing.
+fn swell(mut t: Track, mut seed: u32, dt: f32, every: f32, surge: f32) -> f32 {
+    t.turn += dt / t.cycle
+    if t.turn >= 1.0 {
+        t.turn = std.f32.min(t.turn - 1.0, 0.5)
+        t.cycle = std.f32.max(every * (0.55 + 0.9 * roll(mut seed)), 0.05)
+        t.from = t.peak
+        t.peak = 0.05 + 0.95 * roll(mut seed)
+    }
+    let wander = t.from + (t.peak - t.from) * smooth(t.turn)
+    let rise: f32 = 0.22
+    let broken = if t.turn < rise {
+        t.peak * smooth(t.turn / rise)
+    } else {
+        let left = 1.0 - (t.turn - rise) / (1.0 - rise)
+        t.peak * left * left
+    }
+    wander + (broken - wander) * std.f32.clamp(surge, 0.0, 1.0)
+}
+
+/// Adds `n` samples of track `t`, from frame `at` on.
+fn render(mut t: Track, mut seed: u32, mut out: Vec<f32>, at: u64, n: u64) {
+    let dt = 1.0 / RATE.to_f32()
+    let ease = 1.0 - std.f32.exp(-dt / FADE)
+    let glide = 1.0 - std.f32.exp(-n.to_f32() * dt / FADE)
+    t.pan += (t.to_pan - t.pan) * glide
+    let left = std.f32.sqrt(0.5 * (1.0 - 0.8 * t.pan))
+    let right = std.f32.sqrt(0.5 * (1.0 + 0.8 * t.pan))
+    let (low, high) = edges(t.made)
+    t.low += (low - t.low) * glide
+    t.high += (high - t.high) * glide
+    match t.made {
+        .Noise { swell: depth, every, surge, .. } => {
+            let e = swell(mut t, mut seed, n.to_f32() * dt, every, surge)
+            let strength = 1.0 - depth * (1.0 - e)
+            let lo = pole(t.low)
+            // duller as it sinks
+            let hi = pole(t.low + (t.high - t.low) * (1.0 - 0.65 * depth * (1.0 - e)))
+            let gain = even_out(t.low, t.high) * strength
+            for i in at..at + n {
+                t.level += (t.goal - t.level) * ease
+                let v = pass(mut t.band, lo, hi, roll(mut seed) * 2.0 - 1.0) * gain * t.level
+                out[2 * i] += v * left
+                out[2 * i + 1] += v * right
+            }
+        }
+        .Patter { rate, length, .. } => {
+            let lo = pole(t.low)
+            let hi = pole(t.high)
+            let gain = even_out(t.low, t.high) * 1.8
+            let chance = rate * dt
+            let fall = std.f32.exp(-dt * 4.0 / std.f32.max(length, 0.002))
+            for i in at..at + n {
+                t.level += (t.goal - t.level) * ease
+                if roll(mut seed) < chance {
+                    let r = roll(mut seed)
+                    t.hit = std.f32.min(t.hit + r * r, 1.0)
+                }
+                t.hit *= fall
+                let v = pass(mut t.band, lo, hi, roll(mut seed) * 2.0 - 1.0) * gain * t.hit * t.level
+                out[2 * i] += v * left
+                out[2 * i + 1] += v * right
+            }
+        }
+        .Calls { pitch, slide, length, gap, notes, every, vary, .. } => {
+            let long = std.f32.max(length, 0.004)
+            let up = std.f32.pow(2.0, slide) - 1.0
+            let before = t.level
+            for _ in 0..n { t.level += (t.goal - t.level) * ease }
+            let per = (t.level - before) / n.to_f32()
+            for k in 0..t.callers.len() {
+                let c = t.callers[k]
+                let side = std.f32.clamp(t.pan + c.side, -1.0, 1.0)
+                let l = std.f32.sqrt(0.5 * (1.0 - 0.8 * side)) * c.loud * 0.75
+                let r = std.f32.sqrt(0.5 * (1.0 + 0.8 * side)) * c.loud * 0.75
+                for i in at..at + n {
+                    if c.wait > 0.0 {
+                        c.wait -= dt
+                        continue
+                    }
+                    if c.at < long {
+                        let part = c.at / long
+                        c.phase += std.f32.TAU * pitch * c.tone * c.call * (1.0 + up * part) * dt
+                        if c.phase > std.f32.TAU { c.phase -= std.f32.TAU }
+                        // a note comes and goes like a bell of its own, so no note clicks
+                        let bell = std.f32.sin(std.f32.PI * part)
+                        let v = (std.f32.sin(c.phase) + 0.18 * std.f32.sin(2.0 * c.phase)) * bell * bell * (before + per * (i - at).to_f32())
+                        out[2 * i] += v * l
+                        out[2 * i + 1] += v * r
+                    }
+                    c.at += dt
+                    if c.at >= long + gap {
+                        c.at = 0.0
+                        c.phase = 0.0
+                        c.note += 1
+                        // no two notes quite alike, else it beeps like a machine
+                        c.call = std.f32.pow(2.0, (roll(mut seed) - 0.5) * vary * 0.35)
+                        if c.note >= notes {
+                            c.note = 0
+                            c.wait = every * std.f32.max(1.0 + vary * (roll(mut seed) * 2.0 - 1.0), 0.1)
+                        }
+                    }
+                }
+                t.callers[k] = c
+            }
+        }
+        .Burst { length, .. } => {
+            if t.due >= 0.0 {
+                t.due -= n.to_f32() * dt
+                if t.due < 0.0 { t.age = 0.0 }
+            }
+            let before = t.level
+            for _ in 0..n { t.level += (t.goal - t.level) * ease }
+            if t.age < 0.0 { return }
+            let long = std.f32.max(length, 0.05)
+            let e = swell(mut t, mut seed, n.to_f32() * dt, 0.28, 0.0)
+            let done = t.age / long
+            let lo = pole(t.low)
+            let hi = pole(std.f32.max(t.high * (1.0 - 0.75 * done), t.low + 40.0))
+            // it rolls: clap after clap off the hills
+            let gain = even_out(t.low, t.high) * 5.5 * (0.08 + 0.92 * e * e)
+            for i in at..at + n {
+                // it cracks at once, rolls, and dies with no step at the end
+                let shape = smooth(t.age / 0.03) * std.f32.exp(-t.age / (long * 0.3)) * std.f32.max(1.0 - t.age / long, 0.0)
+                let v = pass(mut t.band, lo, hi, roll(mut seed) * 2.0 - 1.0) * gain * shape * (before + (t.level - before) * (i - at).to_f32() / n.to_f32())
+                out[2 * i] += v * left
+                out[2 * i + 1] += v * right
+                t.age += dt
+            }
+            if t.age >= long { t.age = -1.0 }
+        }
+    }
+}
