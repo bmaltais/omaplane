@@ -1,79 +1,115 @@
-/// The rules of the apps on the plane, over any run of what a hand or an action can do to them.
+/// What is done to the objects on the plane, over any run of what a hand or an action can do to them: windows,
+/// the console and things alike.
 namespace desk.app
 
 const FLOOR: f32 = -10.0
 
-fn desk_at() -> desk.geom.Rect { desk.geom.rect(660.0, 370.0, 600.0, 430.0) }
+/// A plane with its console, open or shut.
+fn new_plane(open: bool) -> Plane {
+    let pl = Plane { model: desk.scene.Model.new(), objects: [console_object(desk.scene.first_place())] }
+    pl.objects[0].gone = !open
+    pl
+}
 
-fn outline_of(s: Slab) -> desk.geom.Rect { outline(s.x, s.y, s.w, s.h) }
+/// A window of `w` by `h` with its corner at `x y`.
+fn window_at(mut pl: Plane, x: i64, y: i64, w: i64, h: i64) -> u32 {
+    let s = pl.new_slab(1, w, h)
+    let id = s.id
+    let o = window_object(id, w, h)
+    o.at = [x.to_f32(), y.to_f32()]
+    pl.put(o)
+    pl.slabs.push(move s)
+    id
+}
 
-/// A start, a drag let go of, a resize by a corner, `app.move`, `app.resize`, lifting or putting down, use, or a
-/// close, of one app.
+/// A start, a drag let go of, a resize by a corner or by `app.resize`, `app.move`, lifting or putting down, use,
+/// or a close, of one of them.
 fn do_one(mut pl: Plane, mut t: std.Tape) {
-    let what = if pl.slabs.is_empty() { 0u64 } else { t.pick(8) }
+    let what = if pl.objects.len() == 1 { 0u64 } else { t.pick(8) }
     let x = t.pick(2000).to_i64() - 200
     let y = t.pick(1400).to_i64() - 200
     let w = LEAST_W + t.pick(500).to_i64()
     let h = LEAST_H + t.pick(400).to_i64()
+    let to: [f32; 2] = [x.to_f32(), y.to_f32()]
     if what == 0 {
-        if pl.slabs.len() == 5 { return }
+        if pl.objects.len() == 7 { return }
+        if t.pick(3) == 0 {
+            pl.last_id += 1
+            pl.put(thing_object(pl.last_id, to, CUBE_HALF))
+            pl.things.push(new_thing(pl.last_id))
+            pl.drop(pl.last_id)
+            return
+        }
         let s = pl.new_slab(1, w, h)
-        let at = pl.free_for(s.id, w, h, [x.to_f32(), y.to_f32()], desk_at(), 1.78, PUT_GAP)
-        s.x = at.0
-        s.y = at.1
-        pl.slabs.push(move s)
+        pl.add(move s, to, 1.78, PUT_GAP)
         return
     }
-    let i = t.pick(pl.slabs.len())
-    let id = pl.slabs[i].id
+    let o = pl.objects[t.pick(pl.objects.len())]
+    if o.gone { return }
+    let id = o.id
+    let slab = pl.slab_index(id)
     if what == 1 {
-        pl.move_slab(i, x, y)
-        pl.drop_slab(id, desk_at())
+        let riders = pl.take(id)
+        pl.move_to(id, to, riders)
+        pl.drop(id)
     } else if what == 2 {
+        let .Some(i) = slab else { return }
         let edge_x: i64 = if t.pick(2) == 0 { -1 } else { 1 }
         let edge_y: i64 = if t.pick(2) == 0 { -1 } else { 1 }
-        if pl.sized(i, edge_x, edge_y, w, h, desk_at()) is .Some(to) {
-            if edge_x < 0 { pl.slabs[i].x += pl.slabs[i].w - to.0 }
-            if edge_y < 0 { pl.slabs[i].y += pl.slabs[i].h - to.1 }
-            pl.slabs[i].w = to.0
-            pl.slabs[i].h = to.1
-        }
+        let .Some(size) = pl.sized(i, edge_x, edge_y, w, h) else { return }
+        let at = pl.corner(id)
+        let left = if edge_x < 0 { at.0 + pl.slabs[i].w - size.0 } else { at.0 }
+        let top = if edge_y < 0 { at.1 + pl.slabs[i].h - size.1 } else { at.1 }
+        pl.move_to(id, [left.to_f32(), top.to_f32()], [])
+        pl.slabs[i].w = size.0
+        pl.slabs[i].h = size.1
+        pl.shape(id, size.0, size.1)
+        pl.settle()
     } else if what == 3 {
-        let to = pl.spot_for(i, x, y, desk_at())
-        pl.move_slab(i, to.0, to.1)
+        let _ = pl.place(id, to)
     } else if what == 4 {
-        if !pl.overlaps(id, pl.slabs[i].x, pl.slabs[i].y, w, h, desk_at()) {
-            pl.slabs[i].w = w
-            pl.slabs[i].h = h
-        }
+        let .Some(i) = slab else { return }
+        let at = pl.corner(id)
+        if pl.overlaps(id, at.0, at.1, w, h) { return }
+        pl.slabs[i].w = w
+        pl.slabs[i].h = h
+        pl.shape(id, w, h)
+        pl.settle()
     } else if what == 5 {
-        let _ = pl.set_floats(i, !pl.slabs[i].floats, desk_at())
+        if !o.stands { let _ = pl.set_floats(id, !o.floats) }
     } else if what == 6 {
-        pl.using = id
+        if slab.is_some() { pl.using = id }
         pl.raise(id)
+    } else if id == CONSOLE_APP {
+        pl.objects[0].gone = true
+        pl.settle()
     } else {
-        let _ = pl.slabs.remove(i) catch { std.NotFound { .. } => { return } }
+        pl.forget(id)
     }
 }
 
-/// Lying ones keep off the desk and each other.
+/// Lying ones keep off each other, whatever they are.
 fn lying_apart(pl: Plane) -> bool {
-    for i in 0..pl.slabs.len() {
-        if pl.slabs[i].floats { continue }
-        let r = outline_of(pl.slabs[i])
-        let all = pl.objects(desk_at(), [0.0, 0.0])
-        for o in ground_for(all, object_of(all, pl.slabs[i].id)) { if desk.place.hits(r, o) { return false } }
+    for o in pl.objects { if !o.floats && !has_room(pl.objects, o) { return false } }
+    true
+}
+
+/// What floats and was not lifted is over or under something: over bare ground it has come to lie.
+fn none_hangs(pl: Plane) -> bool {
+    for o in pl.objects {
+        if !o.floats || o.lifted || o.gone || !has_room(pl.objects, o) { continue }
+        let shares = false
+        for b in pl.objects { if b.id != o.id && b.floats && desk.place.hits(o.outline(), b.outline()) { shares = true } }
+        if !shares { return false }
     }
     true
 }
 
 /// Of two that share ground one is higher: the floating one over the lying, the later used of two floating ones.
 fn one_higher(pl: Plane) -> bool {
-    for i in 0..pl.slabs.len() {
-        let a = pl.slabs[i]
-        for k in 0..pl.slabs.len() {
-            let b = pl.slabs[k]
-            if i == k || !desk.place.hits(outline_of(a), outline_of(b)) { continue }
+    for a in pl.objects {
+        for b in pl.objects {
+            if a.id == b.id || a.stands || b.stands || !desk.place.hits(a.outline(), b.outline()) { continue }
             if a.floats && !b.floats && (b.id != pl.using || a.used > b.used) && a.to_z <= b.to_z { return false }
             if a.floats && b.floats && a.used > b.used && a.to_z <= b.to_z { return false }
             if a.to_z == b.to_z { return false }
@@ -82,54 +118,81 @@ fn one_higher(pl: Plane) -> bool {
     true
 }
 
-test "lying apps never overlap, and what shares ground with another is higher or lower than it" {
+test "lying ones never overlap, what shares ground with another is higher or lower, and nothing hangs" {
     verify.property(seed: 7, trials: 300) { mut t =>
-        let pl = Plane { model: desk.scene.Model.new(), console: Consoled { open: false, at: desk.scene.first_place() } }
+        let pl = new_plane(t.pick(2) == 0)
         let good = true
         for _ in 0..(1 + t.pick(24)) {
             do_one(mut pl, mut t)
-            let _ = pl.relevel(0, true, desk_at(), [0.0, 0.0], FLOOR)
-            if !lying_apart(pl) || !one_higher(pl) { good = false }
+            let _ = pl.relevel(0, true, FLOOR)
+            if !lying_apart(pl) || !one_higher(pl) || !none_hangs(pl) { good = false }
         }
         good
     }
 }
 
-test "an app let go over another floats, and on free ground it lies" {
-    let pl = Plane { model: desk.scene.Model.new(), console: Consoled { open: false, at: desk.scene.first_place() } }
-    for at in [(0i64, 900i64), (1400, 900)] {
-        let s = pl.new_slab(1, 400, 300)
-        s.x = at.0
-        s.y = at.1
-        pl.slabs.push(move s)
-    }
-    pl.move_slab(1, 100, 950)
-    pl.drop_slab(2, desk_at())
-    assert pl.slabs[1].floats && pl.slabs[0].x == 0 && pl.slabs[0].y == 900
-    // put down, it goes to the nearest place with room, its gap kept
-    let to = pl.set_floats(1, false, desk_at())
-    assert to.is_some() && desk.place.clear([outline_of(pl.slabs[0])], outline_of(pl.slabs[1]), PUT_GAP.to_f32() - 1.0)
-    pl.move_slab(1, 1400, 900)
-    pl.drop_slab(2, desk_at())
-    assert !pl.slabs[1].floats
+fn drag(mut pl: Plane, id: u32, x: f32, y: f32) {
+    let riders = pl.take(id)
+    pl.move_to(id, [x, y], riders)
+    pl.drop(id)
+}
+
+test "one let go over another floats and comes to rest when that goes, unless it was lifted" {
+    let pl = new_plane(false)
+    let under = window_at(mut pl, 0, 900, 400, 300)
+    let over = window_at(mut pl, 1400, 900, 400, 300)
+    drag(mut pl, over, 100.0, 950.0)
+    assert pl.object(over).floats && pl.corner(under) == (0i64, 900i64)
+    // what was under it moves away, or is closed: it lies where it is
+    drag(mut pl, under, -900.0, 900.0)
+    assert !pl.object(over).floats && pl.corner(over) == (100i64, 950i64)
+    drag(mut pl, under, 150.0, 1000.0)
+    assert pl.object(under).floats
+    pl.forget(over)
+    assert !pl.object(under).floats
+    // lifted, it stays up over bare ground
+    let _ = pl.set_floats(under, true)
+    drag(mut pl, under, 150.0, 1000.0)
+    assert !pl.object(under).floats
+    let _ = pl.set_floats(under, true)
+    let other = window_at(mut pl, 1400, 900, 400, 300)
+    let _ = pl.place(other, [150.0, 1000.0])
+    assert pl.object(under).floats
+    pl.forget(other)
+    assert pl.object(under).floats
+    // and let go on a floating one, it floats over that
+    let top = window_at(mut pl, 2000, 900, 400, 300)
+    drag(mut pl, top, 200.0, 1020.0)
+    assert pl.object(top).floats
+}
+
+test "put down, it goes to the nearest place with room, its gap kept; the console and what stands on it too" {
+    let pl = new_plane(true)
+    let on = pl.object(CONSOLE_APP).outline()
+    let window = window_at(mut pl, 0, 900, 400, 300)
+    drag(mut pl, window, on.x, on.y)
+    assert pl.object(window).floats && pl.set_floats(window, false)
+    assert desk.place.clear([pl.object(CONSOLE_APP).outline()], pl.object(window).outline(), PUT_GAP.to_f32() - 1.0)
+    // what stands on the console goes where it goes
+    pl.put(thing_object(99, [on.cx(), on.cy()], CUBE_HALF))
+    drag(mut pl, CONSOLE_APP, pl.object(CONSOLE_APP).at[0] - 2000.0, pl.object(CONSOLE_APP).at[1])
+    assert pl.object(99).at == [on.cx() - 2000.0, on.cy()]
 }
 
 test "the console laid over the window in use rests on it, and the window comes up when it is used again" {
-    let pl = Plane { model: desk.scene.Model.new(), console: Consoled { open: true, floats: true, at: desk.scene.first_place() } }
-    let s = pl.new_slab(1, 700, 400)
-    s.x = 700
-    s.y = 400
-    let id = s.id
-    pl.slabs.push(move s)
+    let pl = new_plane(true)
+    pl.objects[0].floats = true
+    pl.objects[0].stud = 100.0
+    let id = window_at(mut pl, 700, 400, 700, 400)
     pl.using = id
     pl.raise(id)
-    pl.raise_console()
-    let _ = pl.relevel(0, true, desk_at(), [100.0, 0.0], FLOOR)
+    pl.raise(CONSOLE_APP)
+    let _ = pl.relevel(0, true, FLOOR)
     // the console's underside meets the window's top
-    assert(pl.slabs[0].to_z == 0.0)
-    assert(pl.console.to_z == desk.scene.TOP - FLOOR)
+    assert(pl.object(id).to_z == 0.0)
+    assert(pl.object(CONSOLE_APP).to_z == desk.scene.TOP - FLOOR)
     pl.raise(id)
-    let _ = pl.relevel(0, true, desk_at(), [100.0, 0.0], FLOOR)
+    let _ = pl.relevel(0, true, FLOOR)
     // and the window then meets the top of what stands out of the console
-    assert(pl.slabs[0].to_z >= pl.console.to_z + 100.0 - FLOOR)
+    assert(pl.object(id).to_z >= pl.object(CONSOLE_APP).to_z + 100.0 - FLOOR)
 }

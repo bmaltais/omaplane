@@ -1,6 +1,6 @@
-/// What is on the plane, as the rules see it: one kind of object, whose differences are its values, and one rule
-/// each for who is under it, how high it is, where it has room and who rides on it. Plain data. Nothing here
-/// knows what an object is (on_the_plane.blood makes them).
+/// What is on the plane: one kind of object, whose differences are its values, and one rule each for who is under
+/// it, how high it is, where it has room and who rides on it. Plain data. Nothing here knows what an object is
+/// (on_the_plane.blood makes them and keeps the list).
 namespace desk.app
 
 /// How far a stander's body reaches from its place, in half sizes: on a slope it stands as high as that needs.
@@ -9,6 +9,8 @@ const BODY: f32 = 0.74
 const STEP_DOWN: f32 = 0.5
 /// Between two that touch where one is as thin as nothing, so that their faces do not fight in depth.
 const HAIR: f32 = 0.5
+/// How far off what is not on the plane is said to be.
+const AWAY: f32 = -10000000.0
 
 /// A part of a solid, from its object's place: the ground it covers and how high its top is over the object's
 /// height. Within `ramp` of its far edge the top rises, by `rise` at the edge (a wedge). One of no width is none.
@@ -20,19 +22,29 @@ fn no_piece() -> Piece { Piece { rect: desk.geom.rect(0.0, 0.0, 0.0, 0.0) } }
 @derive(Copy)
 pub struct Object {
     id: u32
-    /// Its place on the plane, and how far aside of it it is drawn.
+    /// Its place on the plane (a window's corner, the console's place, a thing's middle), and how far aside of it
+    /// it is drawn.
     at: [f32; 2]
     off: [f32; 2] = [0.0, 0.0]
+    /// From its place to the corner that `app.move` and the listing speak of.
+    mark: [f32; 2] = [0.0, 0.0]
     /// Its solid: a few parts, and how far things stand out over their tops (keys, dials).
     solid: [Piece; 2]
     stud: f32 = 0.0
     /// How far what is sunk into it (a pressed key) reaches under its underside: it rests on that.
     sunk: f32 = 0.0
-    /// The height it is drawn at, and the one it is on its way to (0: it lies). Its underside is as far over the
-    /// ground.
+    /// How far beside it, left and right, it keeps free to grow into while it lies.
+    grows: [f32; 2] = [0.0, 0.0]
+    /// The height it is drawn at (0: it lies) and, while it rises or trades places, from and to what. Its
+    /// underside is as far over the ground.
     z: f32 = 0.0
+    from_z: f32 = 0.0
     to_z: f32 = 0.0
+    /// While two trade places: the way it steps aside ([0 0]: it only goes up or down as they do).
+    trade: Option<[f32; 2]> = .None
     floats: bool = false
+    /// It floats because it was lifted, not because it was let go of over something: it stays when that goes.
+    lifted: bool = false
     /// When it was used last.
     used: u32 = 0
     /// How far over what is under it it keeps while a hand holds it, and over bare ground while it is lifted; a
@@ -42,22 +54,21 @@ pub struct Object {
     /// body reaches.
     stands: bool = false
     half: f32 = 0.0
-    /// The ground it holds when it lies, and what a newcomer keeps off (more where it grows).
-    holds: desk.geom.Rect
-    keeps: desk.geom.Rect
+    /// It is not on the plane (a closed console): it covers no ground.
+    gone: bool = false
 }
 
 /// An object not on the plane yet, to ask where it may go.
 fn newcomer(id: u32) -> Object {
-    let none = desk.geom.rect(0.0, 0.0, 0.0, 0.0)
-    Object { id, at: [0.0, 0.0], solid: [no_piece(), no_piece()], hover: 0.0, holds: none, keeps: none }
+    Object { id, at: [0.0, 0.0], solid: [no_piece(), no_piece()], hover: 0.0 }
 }
 
 /// The ground a part covers, its object's place at `at`.
 fn placed(piece: Piece, at: [f32; 2]) -> desk.geom.Rect { desk.geom.rect(at[0] + piece.rect.x, at[1] + piece.rect.y, piece.rect.w, piece.rect.h) }
 
-/// The ground its solid covers, where it is (not where it is drawn).
+/// The ground its solid covers, where it is (not where it is drawn): what it holds when it lies.
 fn Object.outline(o: Object) -> desk.geom.Rect {
+    if o.gone { return desk.geom.rect(AWAY, AWAY, 0.0, 0.0) }
     let a = placed(o.solid[0], o.at)
     if o.solid[1].rect.w <= 0.0 { return a }
     let b = placed(o.solid[1], o.at)
@@ -69,6 +80,19 @@ fn Object.outline(o: Object) -> desk.geom.Rect {
 fn Object.drawn(o: Object) -> desk.geom.Rect {
     let r = o.outline()
     desk.geom.rect(r.x + o.off[0], r.y + o.off[1], r.w, r.h)
+}
+
+/// What a newcomer keeps off: its ground, and the room beside a lying one that grows.
+fn Object.keeps(o: Object) -> desk.geom.Rect {
+    let r = o.outline()
+    if o.floats { return r }
+    desk.geom.rect(r.x - o.grows[0], r.y, r.w + o.grows[0] + o.grows[1], r.h)
+}
+
+fn Object.moved(o: Object, by: [f32; 2]) -> Object {
+    let out = o
+    out.at = [o.at[0] + by[0], o.at[1] + by[1]]
+    out
 }
 
 /// How high the surface of a part is over its object's height at `y`, at its nearest point when `y` is beyond it.
@@ -108,7 +132,7 @@ fn object_of(all: [Object], id: u32) -> Object { if object_index(all, id) is .So
 /// The ground the lying ones hold that `o` may not lie on: one that stands may be on what does not.
 fn ground_for(all: [Object], o: Object) -> Vec<desk.geom.Rect> {
     let out: Vec<desk.geom.Rect> = []
-    for b in all { if b.id != o.id && !b.floats && b.stands == o.stands { out.push(b.holds) } }
+    for b in all { if b.id != o.id && !b.floats && b.stands == o.stands { out.push(b.outline()) } }
     out
 }
 
@@ -117,7 +141,7 @@ fn ground_for(all: [Object], o: Object) -> Vec<desk.geom.Rect> {
 fn in_way(all: [Object], o: Object) -> Vec<desk.geom.Rect> {
     let out = ground_for(all, o)
     if !o.stands {
-        for b in all { if b.id != o.id && b.stands && desk.place.clear([o.holds], b.holds, 0.0) { out.push(b.holds) } }
+        for b in all { if b.id != o.id && b.stands && desk.place.clear([o.outline()], b.outline(), 0.0) { out.push(b.outline()) } }
     }
     out
 }
@@ -129,25 +153,58 @@ fn taken_for(all: [Object], o: Object) -> Vec<desk.geom.Rect> {
     for b in all {
         if b.id == o.id { continue }
         if !b.stands {
-            out.push(b.keeps)
-        } else if o.stands || desk.place.clear([o.holds], b.holds, 0.0) {
-            out.push(b.holds)
+            out.push(b.keeps())
+        } else if o.stands || desk.place.clear([o.outline()], b.outline(), 0.0) {
+            out.push(b.outline())
         }
     }
     out
 }
 
 /// Whether `o` may lie where it is.
-fn has_room(all: [Object], o: Object) -> bool { desk.place.clear(ground_for(all, o), o.holds, 0.0) }
+fn has_room(all: [Object], o: Object) -> bool { desk.place.clear(ground_for(all, o), o.outline(), 0.0) }
 
-/// How far `o` has to go to the nearest place with room, `gap` off all there; none where it may stay.
+/// Whether there is nothing under `o` where it is: no lying one, and no floating one that was used before it.
+fn bare(all: [Object], o: Object) -> bool {
+    for b in all { if b.id != o.id && b.floats && b.used < o.used && desk.place.hits(o.outline(), b.outline()) { return false } }
+    has_room(all, o)
+}
+
+/// How far `o` has to go to the place nearest to where it is that is `gap` off all of `taken`: whole units, and a
+/// unit off at least, as the move is rounded to them.
+fn way_among(o: Object, taken: Vec<desk.geom.Rect>, gap: f32) -> [f32; 2] {
+    let r = o.outline()
+    let at = desk.place.free(taken, r.w, r.h, std.f32.max(gap, 1.0), [r.cx(), r.cy()], 1.0)
+    [std.f32.round(at.0.to_f32() - r.x), std.f32.round(at.1.to_f32() - r.y)]
+}
+
+/// The way to room for one that is put down, `gap` off what lies; none where it may stay.
 fn way_to_room(all: [Object], o: Object, gap: f32) -> Option<[f32; 2]> {
-    let ground = ground_for(all, o)
-    let r = o.holds
-    if desk.place.clear(ground, r, 0.0) { return .None }
-    // a px at least: the move is rounded to whole units
-    let at = desk.place.free(ground, r.w, r.h, std.f32.max(gap, 1.0), [r.cx(), r.cy()], 1.0)
-    .Some([std.f32.round(at.0.to_f32() - r.x), std.f32.round(at.1.to_f32() - r.y)])
+    if has_room(all, o) { return .None }
+    .Some(way_among(o, ground_for(all, o), gap))
+}
+
+/// The way off what it may not be moved onto, for `o` asked to be where it is; none where it may (a floating one
+/// anywhere). `all` still has it where it was: a stander it touches there goes along and is not in its way.
+fn way_off(all: [Object], o: Object) -> Option<[f32; 2]> {
+    if o.floats || desk.place.clear(in_way(all, object_of(all, o.id)), o.outline(), 0.0) { return .None }
+    .Some(way_among(o, if o.stands { ground_for(all, o) } else { taken_for(all, o) }, 0.0))
+}
+
+/// How many steps of `step` wide there is room for beside `o`, left and right, up to `most`: it grows under a
+/// floating one.
+fn room_beside(all: [Object], o: Object, step: f32, most: u64) -> [u64; 2] {
+    let taken = ground_for(all, o)
+    let r = o.outline()
+    let out: [u64; 2] = [0, 0]
+    for side in 0..2u64 {
+        while out[side] < most {
+            let w = step * (out[side] + 1).to_f32()
+            if !desk.place.clear(taken, desk.geom.rect(if side == 0 { r.x - w } else { r.x + r.w }, r.y, w, r.h), 0.0) { break }
+            out[side] += 1
+        }
+    }
+    out
 }
 
 // Heights.
@@ -164,7 +221,7 @@ fn levels(all: [Object], held: u32, using: u32, filled: u32, floor: f32) -> Vec<
     let out: Vec<f32> = []
     for o in all {
         rects.push(o.outline())
-        up.push(!o.stands && (o.floats || o.id == held) && o.id != filled)
+        up.push(!o.stands && (o.floats || o.id == held) && o.id != filled && !o.gone)
         out.push(0.0f32)
     }
     if object_index(all, using) is .Some(i) && !up[i] && using != filled {

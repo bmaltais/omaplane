@@ -19,8 +19,6 @@ enum Grip {
     Press { id: u32, x: f32, y: f32 }
     /// The body dragged: where the pointer was and when (ns), and its speed (px a second).
     Turn { id: u32, x: f32, y: f32, at: u64, right: f32, down: f32 }
-    /// Taken to be moved: the point held, from the thing's middle and how far under it.
-    Move { id: u32, dx: f32, dy: f32, below: f32 }
 }
 
 /// Which part of a thing is at a point of the window: its body, or a handle it is moved by (the ground round it,
@@ -44,20 +42,21 @@ fn Page.touch(p: Page, x: f32, y: f32) -> Touch {
     let n = p.plane.things.len()
     for k in 0..n {
         let t = p.plane.things[n - 1 - k]
+        let o = p.plane.object(t.id)
         if p.on_level(x, y, p.thing_height(t)) is .Some(at) {
-            if std.f32.hypot(at.0 - t.x, at.1 - t.y) < 1.1 * t.half { return .Body(t.id) }
+            if std.f32.hypot(at.0 - o.at[0], at.1 - o.at[1]) < 1.1 * o.half { return .Body(t.id) }
         }
     }
     let window = p.under(x, y) is .Slab { .. }
     for k in 0..n {
         let t = p.plane.things[n - 1 - k]
-        if (window || p.raised(t)) && p.ring_shown(t) && std.f32.abs(p.from_middle(t, x, y) - RING * t.half) <= RING_GRAB { return .Handle(t.id) }
+        if (window || p.raised(t)) && p.ring_shown(t) && std.f32.abs(p.from_middle(t, x, y) - RING * p.plane.object(t.id).half) <= RING_GRAB { return .Handle(t.id) }
     }
     if window || p.hit(x, y) != 0 { return .None }
     if p.on_level(x, y, p.scene.canvas.z) is .Some(at) {
         for k in 0..n {
             let t = p.plane.things[n - 1 - k]
-            if !p.raised(t) && t.foot().has(at.0, at.1) { return .Handle(t.id) }
+            if !p.raised(t) && p.plane.object(t.id).outline().has(at.0, at.1) { return .Handle(t.id) }
         }
     }
     .None
@@ -72,15 +71,6 @@ fn Page.pointed_thing(p: Page, x: f32, y: f32) -> u32 {
     if p.raised(t) && p.within_ring(t, x, y) { t.id } else { 0 }
 }
 
-/// A thing is taken hold of: it is focused, and the keys are the desk's.
-fn Page.hold_thing(mut p: Page, id: u32) needs { host.wire.Wire, host.wire.Server } {
-    p.take_keys()
-    p.v.seat.focus = 0
-    p.v.seat.hover = 0
-    p.v.thing = id
-    p.things_old = true
-}
-
 fn Page.act_thing(mut p: Page, action: str, id: u32, right: f32, down: f32) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
     let _ = p.act(desk.act.call(action).word("thing", thing_name(id)).num("right", right).num("down", down))
 }
@@ -90,16 +80,16 @@ fn Page.thing_event(mut p: Page, ev: desk.ffi.Event) -> bool needs { host.wire.W
     if p.plane.things.is_empty() { return false }
     let kind = ev.kind
     if kind == desk.ffi.DOWN {
-        if !(p.v.grip is .Nothing) || ev.mods & desk.ffi.CTRL != 0 || !(p.v.drag is .Free) { return false }
+        if !(p.v.grip is .Nothing) || !(p.v.hands.hold is .Nothing) || ev.mods & desk.ffi.CTRL != 0 || !(p.v.drag is .Free) { return false }
         let shift = ev.mods & desk.ffi.SHIFT != 0
         match p.touch(ev.x, ev.y) {
             .Body(id) => {
-                p.hold_thing(id)
+                p.select(id)
                 if shift { p.take_to_move(id, ev.x, ev.y, false) } else { p.v.grip = .Press { id, x: ev.x, y: ev.y } }
                 return true
             }
             .Handle(id) => {
-                p.hold_thing(id)
+                p.select(id)
                 p.take_to_move(id, ev.x, ev.y, true)
                 return true
             }
@@ -135,13 +125,6 @@ fn Page.thing_event(mut p: Page, ev: desk.ffi.Event) -> bool needs { host.wire.W
             .Turn { id, at, right, down, .. } => {
                 if std.perf.now_ns() - at < SWING_NS { p.act_thing("thing.spin", id, right, down) }
             }
-            // let go on something: to the free place beside it
-            .Move { id, .. } => {
-                if p.plane.thing_index(id) is .Some(i) {
-                    let f = p.plane.things[i].foot()
-                    let _ = p.act(desk.act.call("app.move").word("app", thing_name(id)).num("x", std.f32.round(f.x)).num("y", std.f32.round(f.y)))
-                }
-            }
         }
         return true
     }
@@ -153,7 +136,7 @@ fn Page.thing_event(mut p: Page, ev: desk.ffi.Event) -> bool needs { host.wire.W
             .None => 0u32
         }
         let .Some(i) = p.plane.thing_index(at) else { return false }
-        let edge = 2.0 * p.plane.things[i].half * std.f32.pow(NOTCH, ev.y)
+        let edge = 2.0 * p.plane.object(at).half * std.f32.pow(NOTCH, ev.y)
         let _ = p.act(desk.act.call("thing.size").word("thing", thing_name(at)).num("edge", std.f32.clamp(std.f32.round(edge), 2.0 * HALF_LEAST, 2.0 * HALF_MOST)))
         return true
     }
@@ -175,11 +158,9 @@ fn Page.thing_event(mut p: Page, ev: desk.ffi.Event) -> bool needs { host.wire.W
 /// what it stands on.
 fn Page.take_to_move(mut p: Page, id: u32, x: f32, y: f32, by_handle: bool) {
     let .Some(i) = p.plane.thing_index(id) else { return }
-    let t = p.plane.things[i]
-    let below: f32 = if by_handle { LIFT + t.half } else { 0.0 }
-    if p.on_level(x, y, p.thing_height(t) - below) is .Some(at) {
-        p.v.grip = .Move { id, dx: at.0 - t.x, dy: at.1 - t.y, below }
-    }
+    let o = p.plane.object(id)
+    let below: f32 = if by_handle { o.hover + o.half } else { 0.0 }
+    if p.on_level(x, y, p.thing_height(p.plane.things[i]) - below) is .Some(at) { p.take(id, [at.0, at.1], below) }
 }
 
 fn Page.drag_thing(mut p: Page, x: f32, y: f32) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
@@ -196,16 +177,6 @@ fn Page.drag_thing(mut p: Page, x: f32, y: f32) needs { host.wire.Wire, host.wir
             // the speed of the last few moves
             p.v.grip = .Turn { id, x, y, at: now, right: 0.5 * right + 0.5 * (x - was_x) / dt, down: 0.5 * down + 0.5 * (y - was_y) / dt }
             p.act_thing("thing.turn", id, x - was_x, y - was_y)
-        }
-        // it follows the hand; where it may stay is asked when it is let go
-        .Move { id, dx, dy, below } => {
-            if p.plane.thing_index(id) is .Some(i) {
-                if p.held_at(p.plane.things[i], x, y, [dx, dy], below) is .Some(at) {
-                    p.plane.things[i].x = std.f32.round(std.f32.clamp(at[0], -FAR.to_f32(), FAR.to_f32()))
-                    p.plane.things[i].y = std.f32.round(std.f32.clamp(at[1], -FAR.to_f32(), FAR.to_f32()))
-                    p.things_old = true
-                }
-            }
         }
         .Nothing => {}
     }

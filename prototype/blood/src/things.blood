@@ -25,12 +25,9 @@ pub const MOST_THINGS: u64 = 8
 
 @derive(Copy)
 struct Thing {
-    /// Its name is thing.ID; numbered with the slabs, so no two apps share a number.
+    /// Its name is thing.ID; numbered with the slabs, so no two apps share a number. Where it is and how large is
+    /// its object's.
     id: u32
-    /// Where its middle is on the plane, and half its size.
-    x: f32
-    y: f32
-    half: f32
     /// How it is turned (a quaternion x y z w), and how it spins beyond its own turning, rad/s.
     turned: [f32; 4]
     spin: [f32; 3]
@@ -71,10 +68,10 @@ fn after(a: [f32; 4], b: [f32; 4]) -> [f32; 4] {
     [q[0] / n, q[1] / n, q[2] / n, q[3] / n]
 }
 
-fn new_thing(id: u32, x: f32, y: f32) -> Thing {
+fn new_thing(id: u32) -> Thing {
     // a pose that shows three faces from above
     let turned = after(about(unit3([1.0, -0.8, 0.0]), 0.75), about([0.0, 0.0, 1.0], 0.55))
-    Thing { id, x, y, half: CUBE_HALF, turned, spin: [0.0, 0.0, 0.0], from: 0, to: 0, morph: 1.0, held: 0.0, age: 0.0 }
+    Thing { id, turned, spin: [0.0, 0.0, 0.0], from: 0, to: 0, morph: 1.0, held: 0.0, age: 0.0 }
 }
 
 /// Starts the change to shape `to`.
@@ -121,9 +118,6 @@ fn Thing.step(mut t: Thing, dt: f32, speed: f32, shape: u32, running: bool) {
 /// The shape it has, or is to have next because a hand asked for it while it was still changing.
 fn Thing.chosen(t: Thing) -> u32 { if t.morph < 1.0 && t.held >= DWELL { (t.to + 1) % 3 } else { t.to } }
 
-/// The square it keeps on the plane.
-fn Thing.foot(t: Thing) -> desk.geom.Rect { desk.geom.round(t.x, t.y, FOOT * t.half) }
-
 /// Whether things move by themselves: not paused, not at a standstill, not with reduced motion.
 fn Page.things_move(p: Page) -> bool {
     !p.anim.reduced && !p.settings.habit.cube_paused && p.settings.habit.cube_speed > 0.0
@@ -134,8 +128,9 @@ fn Page.thing_seen(p: Page, t: Thing) -> bool {
     if p.v.board { return false }
     let w = p.v.w.to_f32()
     let h = p.v.h.to_f32()
-    let at = desk.geom.project([t.x, t.y, p.thing_height(t)], w, h, p.v.camera.at)
-    let r = 2.6 * t.half * p.v.camera.at.zoom
+    let o = p.plane.object(t.id)
+    let at = desk.geom.project([o.at[0], o.at[1], p.thing_height(t)], w, h, p.v.camera.at)
+    let r = 2.6 * o.half * p.v.camera.at.zoom
     at.0 > -r && at.0 < w + r && at.1 > -r && at.1 < h + r
 }
 
@@ -180,19 +175,13 @@ fn Plane.thing_called(pl: Plane, name: str) -> Option<u64> {
 }
 
 /// The name of app `id` for the actions: a thing's, or a slab's.
-fn Page.app_name(p: Page, id: u32) -> str { if p.plane.thing_index(id) is .Some(_) { thing_name(id) } else { slab_name(id) } }
+fn Page.app_name(p: Page, id: u32) -> str { if id == CONSOLE_APP { "console" } else if p.plane.thing_index(id) is .Some(_) { thing_name(id) } else { slab_name(id) } }
 
 /// The free place nearest to `near` for the square of a thing of half size `half`, clear of `taken`: its middle.
 fn free_square(taken: Vec<desk.geom.Rect>, half: f32, near: [f32; 2], aspect: f32, gap: f32) -> [f32; 2] {
     let side = 2.0 * FOOT * half
     let at = desk.place.free(taken, side, side, gap, near, aspect)
     [at.0.to_f32() + side * 0.5, at.1.to_f32() + side * 0.5]
-}
-
-fn thing_answer(id: u32) -> desk.act.Answer {
-    let a = desk.act.done()
-    a.name = thing_name(id)
-    a
 }
 
 fn Page.start_thing(mut p: Page, what: str) -> desk.act.Answer needs { host.wire.Wire, host.wire.Server } {
@@ -203,12 +192,13 @@ fn Page.start_thing(mut p: Page, what: str) -> desk.act.Answer needs { host.wire
     p.plane.last_id += 1
     let id = p.plane.last_id
     // a new one stands on free ground
-    let at = free_square(taken_for(p.plane.objects(p.footprint(), [0.0, 0.0]), newcomer(id)), CUBE_HALF, p.middle(), p.aspect(), 24.0)
-    let t = new_thing(id, at[0], at[1])
-    p.plane.things.push(t)
+    let o = thing_object(id, [0.0, 0.0], CUBE_HALF)
+    o.at = free_square(taken_for(p.plane.objects, o), CUBE_HALF, p.middle(), p.aspect(), 24.0)
+    p.plane.put(o)
+    p.plane.things.push(new_thing(id))
     p.still_things()
     // the view moves only if it could not be seen
-    let f = t.foot()
+    let f = o.outline()
     let w = p.v.w.to_f32()
     let h = p.v.h.to_f32()
     let seen = true
@@ -216,61 +206,20 @@ fn Page.start_thing(mut p: Page, what: str) -> desk.act.Answer needs { host.wire
         let on = desk.geom.project([corner.0, corner.1, 0.0], w, h, p.v.camera.to)
         if on.0 < 0.0 || on.0 > w || on.1 < 0.0 || on.1 > h { seen = false }
     }
-    if !seen { let _ = p.go_to_thing(p.plane.things.len() - 1) }
-    thing_answer(id)
+    if !seen { let _ = p.visit(id, false) }
+    p.answer(id)
 }
 
-/// To the thing: straight, unturned, the keys back on the desk. `view.back` comes back.
-fn Page.go_to_thing(mut p: Page, i: u64) -> desk.act.Answer needs { host.wire.Wire, host.wire.Server } {
-    let t = p.plane.things[i]
-    let was = p.here()
-    if p.v.board { p.show(false) }
-    let pan_x = std.f32.round(t.x - (p.v.w / 2).to_f32())
-    let pan_y = std.f32.round(t.y - (p.v.h / 2).to_f32())
-    let to = desk.geom.View { pan_x, pan_y, ..home(false) }
-    if was.board || !same_view(to, p.v.camera.to) { p.trail.push(was) }
-    p.take_keys()
-    p.v.seat.focus = 0
-    p.v.thing = t.id
-    p.ink_old = true
-    p.fly(to, .Nothing)
+/// Gives thing `id` a size: its edge, px.
+fn Page.size_thing(mut p: Page, id: u32, edge: f32) -> desk.act.Answer {
+    let o = p.plane.object(id)
+    let sized = thing_object(id, o.at, std.f32.clamp(edge * 0.5, HALF_LEAST, HALF_MOST))
+    o.half = sized.half
+    o.mark = sized.mark
+    o.solid = sized.solid
+    p.plane.put(o)
     p.things_old = true
-    thing_answer(t.id)
-}
-
-fn Page.close_thing(mut p: Page, i: u64) -> desk.act.Answer {
-    let id = p.plane.things[i].id
-    let kept: Vec<Thing> = []
-    for t in p.plane.things { if t.id != id { kept.push(t) } }
-    p.plane.things = move kept
-    if p.v.thing == id { p.v.thing = 0 }
-    p.v.grip = .Nothing
-    p.things_old = true
-    thing_answer(id)
-}
-
-/// Puts a thing with the left top corner of its square at `x y`, or at the free place nearest to that. On a
-/// window or the console it may stand.
-fn Page.place_thing(mut p: Page, i: u64, x: f32, y: f32) -> desk.act.Answer {
-    let t = p.plane.things[i]
-    let r = FOOT * t.half
-    let want: [f32; 2] = [x + r, y + r]
-    let at = want
-    let taken = p.plane.stander_ground(t.id)
-    if !desk.place.clear(taken, desk.geom.round(want[0], want[1], r), 0.0) { at = free_square(taken, t.half, want, 1.0, 0.0) }
-    p.plane.things[i].x = at[0]
-    p.plane.things[i].y = at[1]
-    p.things_old = true
-    let a = thing_answer(t.id)
-    if at[0] != want[0] || at[1] != want[1] { a.note = "something was in the way: at ${std.f32.round(at[0] - r).to_i64()},${std.f32.round(at[1] - r).to_i64()}" }
-    a
-}
-
-/// Gives a thing a size: its edge, px.
-fn Page.size_thing(mut p: Page, i: u64, edge: f32) -> desk.act.Answer {
-    p.plane.things[i].half = std.f32.clamp(edge * 0.5, HALF_LEAST, HALF_MOST)
-    p.things_old = true
-    thing_answer(p.plane.things[i].id)
+    p.answer(id)
 }
 
 /// Turns a thing by a drag of `right down` px as seen.
@@ -287,7 +236,7 @@ fn Page.turn_thing(mut p: Page, i: u64, right: f32, down: f32) -> desk.act.Answe
         p.plane.things[i].turns += 1
     }
     p.things_old = true
-    thing_answer(p.plane.things[i].id)
+    p.answer(p.plane.things[i].id)
 }
 
 /// Lets a thing swing on at `right down` px a second of drag; nothing while it stands still.
@@ -302,7 +251,7 @@ fn Page.swing_thing(mut p: Page, i: u64, right: f32, down: f32) -> desk.act.Answ
         p.plane.things[i].spin = [spin[0] * held, spin[1] * held, 0.0]
         p.things_old = true
     }
-    thing_answer(p.plane.things[i].id)
+    p.answer(p.plane.things[i].id)
 }
 
 /// The next shape: now, or after the change under way. A shape that is kept is changed in the settings.
@@ -327,7 +276,7 @@ fn Page.next_thing(mut p: Page, i: u64) -> desk.act.Answer needs { std.sys.Fs } 
         p.plane.things[i].change(next)
     }
     p.things_old = true
-    thing_answer(id)
+    p.answer(id)
 }
 
 /// The thing a call of an app's action means: the one named, or with no name the focused one, when no slab has
@@ -338,19 +287,6 @@ fn Page.meant_thing(p: Page, c: desk.act.Call) -> Option<u64> {
     p.plane.thing_index(p.v.thing)
 }
 
-/// An app's action on a thing; none if the call is not about one.
-fn Page.for_thing(mut p: Page, verb: desk.act.Verb, c: desk.act.Call) -> Option<desk.act.Answer> needs { host.wire.Wire, host.wire.Server } {
-    let .Some(i) = p.meant_thing(c) else { return .None }
-    match verb {
-        .AppGo => .Some(p.go_to_thing(i))
-        .AppClose => .Some(p.close_thing(i))
-        .AppMove => .Some(p.place_thing(i, c.number("x") ?? 0.0, c.number("y") ?? 0.0))
-        .AppResize => .Some(p.size_thing(i, c.number("width") ?? 0.0))
-        .AppMaximize | .KeysGive => .Some(desk.act.no("a thing is not a window: it takes no keys and fills no view"))
-        _ => .None
-    }
-}
-
 /// The thing actions.
 fn Page.thing_action(mut p: Page, verb: desk.act.Verb, c: desk.act.Call) -> desk.act.Answer needs { host.wire.Wire, host.wire.Server, std.sys.Fs } {
     if verb == .ThingStart { return p.start_thing(c.text("what") ?? "cube") }
@@ -359,7 +295,7 @@ fn Page.thing_action(mut p: Page, verb: desk.act.Verb, c: desk.act.Call) -> desk
     match verb {
         .ThingTurn => p.turn_thing(i, c.number("right") ?? 0.0, c.number("down") ?? 0.0)
         .ThingSpin => p.swing_thing(i, c.number("right") ?? 0.0, c.number("down") ?? 0.0)
-        .ThingSize => p.size_thing(i, c.number("edge") ?? 0.0)
+        .ThingSize => p.size_thing(p.plane.things[i].id, c.number("edge") ?? 0.0)
         _ => p.next_thing(i)
     }
 }
@@ -368,7 +304,7 @@ fn Page.thing_action(mut p: Page, verb: desk.act.Verb, c: desk.act.Call) -> desk
 fn Page.list_things(p: Page, mut apps: Vec<AppRow>) {
     let state: str = if p.things_move() { "running" } else { "still" }
     for t in p.plane.things {
-        let f = t.foot()
+        let f = p.plane.object(t.id).outline()
         apps.push(AppRow { name: thing_name(t.id), app_id: "omaplane.cube", title: "Glowing cube", x: std.f32.round(f.x).to_i64(), y: std.f32.round(f.y).to_i64(), w: std.f32.round(f.w).to_i64(), h: std.f32.round(f.h).to_i64(), state: state.clone(), floating: false })
     }
 }
@@ -379,8 +315,9 @@ fn Page.things_line(p: Page) -> str {
     let out: str = "focused ${p.v.thing}"
     for t in p.plane.things {
         let q = t.turned
-        let at = desk.geom.project([t.x, t.y, p.thing_height(t)], p.v.w.to_f32(), p.v.h.to_f32(), p.v.camera.at)
-        out.push(" | ${thing_name(t.id)} at ${std.f32.round(t.x)},${std.f32.round(t.y)} edge ${std.f32.round(2.0 * t.half)} lift ${std.f32.round(p.support(t))} seen ${std.f32.round(at.0)},${std.f32.round(at.1)} shape ${t.from}>${t.to} morph ${std.f32.round(t.morph * 100.0)} turned ${std.f32.round(q[0] * 100.0)},${std.f32.round(q[1] * 100.0)},${std.f32.round(q[2] * 100.0)},${std.f32.round(q[3] * 100.0)}")
+        let o = p.plane.object(t.id)
+        let at = desk.geom.project([o.at[0], o.at[1], p.thing_height(t)], p.v.w.to_f32(), p.v.h.to_f32(), p.v.camera.at)
+        out.push(" | ${thing_name(t.id)} at ${std.f32.round(o.at[0])},${std.f32.round(o.at[1])} edge ${std.f32.round(2.0 * o.half)} lift ${std.f32.round(p.support(t))} seen ${std.f32.round(at.0)},${std.f32.round(at.1)} shape ${t.from}>${t.to} morph ${std.f32.round(t.morph * 100.0)} turned ${std.f32.round(q[0] * 100.0)},${std.f32.round(q[1] * 100.0)},${std.f32.round(q[2] * 100.0)},${std.f32.round(q[3] * 100.0)}")
     }
     out
 }
