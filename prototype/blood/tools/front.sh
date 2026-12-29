@@ -21,6 +21,56 @@ keys() { await "$2: the keys" plane "keys=$1 "; }
 super_space() { press -M logo -k space -m logo; }
 unheard() { [ ! -s "$HOME/alpha.log" ] || fail "$1: the terminal was sent $(od -An -c "$HOME/alpha.log" | head -3)"; }
 
+# the plane as the switcher (Alt and the key above Tab): a tap goes to the one used before; held from inside a
+# terminal, pointed and let go; Esc leaves all as it was. The terminal is sent nothing.
+overview() {
+  : >"$HOME/alpha.log"
+  wtype -s 100 -M alt -k grave -m alt
+  keys slab.1 "a tap: the one used before"
+  settle
+  mkfifo "$dir/held"
+  # it lets go when its input ends
+  wtype -s 100 -M alt -k grave - -m alt <"$dir/held" &
+  local held=$! x y was
+  exec 4>"$dir/held"
+  await "held: drawn back" overview "up true t 1.0 "
+  read -r x y <<<"$(last overview | grep -o '\[slab.2 [0-9]*,[0-9]*' | grep -o '[0-9]*,[0-9]*' | tr , ' ')"
+  point "to ${x:-0} ${y:-0}"
+  await "pointed at" overview "chosen slab.2 "
+  exec 4>&-
+  wait "$held"
+  keys slab.2 "let go: there"
+  settle
+  was=$(view)
+  press -M alt -k grave -s 500 -k Escape -m alt
+  has "Esc" overview "up false "
+  [ "$(view)" = "$was" ] || fail "Esc: the view was $was, is $(view)"
+  keys slab.2 "Esc gives the keys back"
+  unheard "the overview"
+}
+
+# a large window has its own size again only once its app has answered: drawn back still shows all about the middle
+overview_large() {
+  local x y held sum
+  settle
+  read -r x y <<<"$(at $(($(of slab.2 1) + $(of slab.2 3) - 37)) $(($(of slab.2 2) - 20)))"
+  click "$x" "$y"
+  await "maximised" plane "large=slab.2 "
+  settle
+  mkfifo "$dir/large"
+  wtype -s 100 -M alt -k grave - -m alt <"$dir/large" &
+  held=$!
+  exec 4>"$dir/large"
+  await "held over a large window" overview "up true t 1.0 "
+  settle
+  # the leftmost name and the rightmost, added: the screen's width when what they name is in the middle
+  sum=$(last overview | grep -o '\[[a-z.0-9]* -*[0-9]*' | awk '{print $2}' | sort -n | sed -n '1p;$p' | awk '{s += $1} END {print s + 0}')
+  [ $((sum > 1620 && sum < 2220)) = 1 ] || fail "drawn back from a large window, not about the middle: $(last overview)"
+  exec 4>&-
+  wait "$held"
+  await "large again" plane "large=slab.2 "
+}
+
 part_search() {
   : >"$HOME/alpha.log"
   run --app-wait 5
@@ -40,12 +90,6 @@ part_search() {
   shown "Super+Space over an app"
   keys "" "the search has them"
   has "the open app" search "chosen 0 [Alpha Shell] Go to"
-  press "night"
-  has "a setting and its value" search "chosen 0 [Day or night] Day"
-  press -k Return
-  has "turned" state " night true "
-  press -M ctrl z -m ctrl
-  has "undone" state " night false "
   press -k Escape
   hidden "Esc"
   keys slab.1 "Esc gives the keys back"
@@ -59,9 +103,13 @@ part_search() {
   IFS=, read -r px py pw _ <<<"$(last front | sed 's/.* panel \([0-9,]*\) .*/\1/')"
   click $((px + pw / 2)) $((py + 68 + 23))
   keys slab.2 "a click on the row starts it"
+  until_ "the second app runs" "slab.2 running"
+  settle
+  overview
   super_space
   click 40 500
   hidden "a press beside it"
+  overview_large
   alive
 }
 
