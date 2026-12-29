@@ -469,7 +469,7 @@ struct D { @builtin(position) clip: vec4f, @location(0) u: vec2f, @location(1) @
         // water and ice show what light there is round them; a streak of rain is mostly seen through
         let r = slots[s].rich;
         c = toned(fall.colour.rgb * (r.sky.rgb * 1.3 + r.ground.rgb * 0.5 + r.sunlight.rgb * 0.3));
-        alpha *= f.thin * select(1.0, 0.55, fall.hi.w > 0.0);
+        alpha *= f.thin * select(1.0, 0.7, fall.hi.w > 0.0);
     }
     if alpha <= 0.004 { discard; }
     return vec4f(srgb(saturate(c)) + dither(f.clip.xy), alpha);
