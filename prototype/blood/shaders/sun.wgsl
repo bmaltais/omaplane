@@ -12,7 +12,8 @@ const SKY_REACH = 5.0;
 // picture in texels: x, y, width, height. k: its height over the canvas, its group, a thing: which, else -1
 struct Cast { at: vec4f, tile: vec4f, k: vec4f }
 // What an object takes of the room (scene.blood: `Solid`). rect: x0 y0 x1 y1 on the plane. z: its underside,
-// its top, the height the top rises to at y0, its corner radius. k: its group, 1: the ball inside it instead, the
+// its top, the height the top rises to at y0, its corner radius. k: its group, 1: the ball inside it instead (2:
+// the box round a model, lamp.wgsl), the
 // y from which the top rises, and by how much underside and top rise a px towards y0 (they are given at y1).
 struct Solid { rect: vec4f, z: vec4f, k: vec4f }
 const SOLIDS = 96;
@@ -107,7 +108,7 @@ fn hides_sky(s: Solid, w: vec3f) -> vec3f {
     // nothing above its horizon, or too far off to be seen
     if high < 0.5 || away > SKY_REACH * high { return vec3f(0.0); }
     let fade = 1.0 - smoothstep(0.7 * SKY_REACH * high, SKY_REACH * high, away);
-    if s.k.y > 0.5 {
+    if s.k.y > 0.5 && s.k.y < 1.5 {
         let r = half.x;
         let to = vec3f(-at, 0.5 * (s.z.x + s.z.y) - w.z);
         let far = max(length(to), r);

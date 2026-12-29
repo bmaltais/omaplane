@@ -50,6 +50,7 @@ tools/front.sh                                                     # the search,
 tools/clip.sh                                                      # copy and paste, inside and with the desktop (needs foot, wl-clipboard)
 tools/card.sh                                                      # pictures on the card against test clients, and a full card
 tools/objects.sh                                                   # the glowing cube on a window, a floating window
+tools/sample.sh                                                    # what a thing's app brings: a made-up land, its sun dragged
 tools/sound.sh                                                     # the console's real sound, against a server of its own
 tools/console.sh                                                   # the console as an app
 tools/pointer.sh                                   # the pointer's shape, ours and an app's, also lying on the surface (needs foot)
@@ -320,9 +321,27 @@ draws it and moves it as it does any. Start it from the search (`/`, "glowing cu
 - wheel over it: size; click: next shape; `p` while pointing at it: pause;
 - `app.go`, `app.move`, `app.resize`, `app.close` work on it by its name (`thing.2`);
 - settings ("Glowing cube", in the search, with undo): colour, brightness, reach, speed, shape, pause;
-- `lamp.set PART` gives a part of the page a lamp too (brightness 0 takes it away). Four lamps light at once.
+- `lamp.set PART` gives a part of the page a lamp too (brightness 0 takes it away). Four parts have one at most,
+  and eight lamps light at once.
 
 With reduced motion it stands still and its light stays.
+
+## What a thing's app brings
+
+A thing's body may be its app's own model, with soft bodies, falling drops, lamps, spots and words; the interface
+is in `../cube/README.md`. The made-up app `src/sample.blood` (listed only when `OMAPLANE_SAMPLE` is set) tries
+all of it: `OMAPLANE_SAMPLE=1 build/desk --do 'thing.start sample'`, then drag its sun.
+
+- A part is asked for when its version changes, and only that part is written to the card (`brought_send.blood`);
+  each thing has a block of its own in one buffer, the models' triangles lie together after them
+  (`gpu_models.blood`), and none of it exists until a thing brings something.
+- A model is in the desk's daylight by `room` (less on a dark desk) and in its lamps' light. Its own shadow is a
+  march over a height picture of it (192 x 192, made once a version on the processor), towards the sun and each
+  lamp; so an overhang throws the shadow of what is solid to the ground. Its sun shadow on the desk is drawn from
+  its triangles; for the sky and lamps it is a box.
+- Models write depth, the kept picture of the plane does not have them: it is drawn on a copy of the depth.
+- Made-up land (5,600 triangles, 6 soft bodies, 450 drops, 2 lamps), 1080p, RTX 3090: about 0.42 ms of card time
+  a frame while it moves; still, nothing is drawn.
 
 ## Materials
 
@@ -554,6 +573,8 @@ real window is a step of `tools/front.sh search`.
 | `src/stand.blood` | what a thing stands on, and what follows from its height |
 | `tools/objects.sh` | the window check of what stands and floats |
 | `src/thing_light.blood`, `gpu_things.blood`, `shaders/thing.wgsl` | things and lamps to the card; how a thing and its ring are drawn |
+| `src/brought.blood`, `brought_send.blood`, `gpu_models.blood`, `shaders/model.wgsl` | what a thing's app brings: the data, what the ray meets of it, packing it for the card, drawing it |
+| `src/sample.blood`, `tools/sample.sh` | a made-up app that brings all of it, and its window check |
 | `src/sun.blood`, `sun_send.blood`, `shaders/sun.wgsl`, `cast.wgsl` | the one shadow from the sun: each object's tile, and what is lit asking it; each object's solid and the sky it hides |
 | `shaders/common.wgsl` | Blood's own copy of `../values`' lighting, which asks the sun's picture |
 | `src/slab.blood`, `spawn.blood` | the slab's solid and rings; starting and ending apps |
