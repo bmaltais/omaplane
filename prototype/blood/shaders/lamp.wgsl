@@ -143,6 +143,8 @@ fn lamps_at(q: vec3f, n: vec3f, own: vec3f, on: Lies) -> Shone {
     let a = max(g.mat.x * g.mat.x, 0.03);
     let count = min(i32(room.n.x), 4);
     var open = 0.0;
+    // the grain's way in the world, when this is a brushed metal
+    let brushed = brush.gain > 0.0;
     for (var i = 0; i < count; i++) {
         let l = room.lamps[i];
         let to = l.at.xyz - q;
@@ -163,7 +165,13 @@ fn lamps_at(q: vec3f, n: vec3f, own: vec3f, on: Lies) -> Shone {
         k *= seen;
         out.light += l.colour.rgb * k * facing;
         out.much += k * facing;
-        out.glint += l.colour.rgb * k * ggx(n, v, dir, a);
+        if brushed {
+            // the lamp has a size, which widens what it leaves on a surface both ways
+            let wide = LAMP_SIZE / max(d, LAMP_SIZE);
+            out.glint += l.colour.rgb * k * ggx_brushed(n, brush.t, v, dir, length(vec2f(brush.along, 0.5 * wide)), length(vec2f(brush.across, 0.5 * wide)));
+        } else {
+            out.glint += l.colour.rgb * k * ggx(n, v, dir, a);
+        }
     }
     seen_lamps = vec2f(out.much, select(1.0, out.much / open, open > 1e-4));
     return out;
@@ -181,7 +189,15 @@ fn lamps_over(c: vec3f, albedo: vec3f, s: u32, p: vec3f, n: vec3f, o: Occ) -> ve
     let q = me.origin.xyz + rot(p, me.origin.w);
     // what lies over everything is in no lamp's shadow of what is under it
     let on = select(i32(s), -1, me.p.y > 0.5);
+    brush.t = rot(brush.t, me.origin.w);
     let shone = lamps_at(q, rot(n, me.origin.w), vec3f(1e9), Lies(on, p));
     if shone.much <= 0.0 { return c; }
-    return shine(c, unsrgb(albedo), shone, mix(1.0, o.ao, 0.7));
+    let open = mix(1.0, o.ao, 0.7);
+    if brush.gain > 0.0 {
+        // a metal has no colour of its own to light: it only mirrors the lamp, tinted by its own colour
+        let night = g.viewport.z > 0.5;
+        let dim = select(1.0 - 0.42 * min(shone.much * open, 1.0), 1.0, night);
+        return c * dim + unsrgb(albedo) * shone.glint * PI * select(0.5, 2.2, night) * open * brush.gain;
+    }
+    return shine(c, unsrgb(albedo), shone, open);
 }

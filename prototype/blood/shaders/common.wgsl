@@ -27,6 +27,7 @@ struct G {
     palette: array<vec4f, 39>,
     mats: array<vec4f, 64>, // 16 materials of 4: colour and 1 if it has one; roughness, highlight gain, metal,
                             // aniso; glow, falloff, white, grain; px per grain, its length, a second, round
+    turns: array<vec4f, 8>, // 16 dials of 2: object (0: none) and the angle its pointer stands at
 }
 // rect: centre, half size. rz: corner radius, z0, z1, how far round it its face is cut away (< -1000: not).
 // id: kind, object, own fade (1/16 px), level of the face it is cut in (1/16 px, signed)
@@ -366,6 +367,25 @@ fn ggx(n: vec3f, v: vec3f, l: vec3f, a: f32) -> f32 {
     let vis = 0.5 / (nl * sqrt(nv * nv * (1.0 - a2) + a2) + nv * sqrt(nl * nl * (1.0 - a2) + a2) + 1e-5);
     return a2 / (PI * d * d) * vis * (g.amb.z + (1.0 - g.amb.z) * pow(max(1.0 - lh, 0.0), 5.0)) * nl;
 }
+// A brushed metal as `made` finds it at a point, for the lamps too: the grain's way `t` (in the sheet's frame),
+// the roughness along and across it, and the highlight's gain. Gain 0: no brushed metal.
+struct Brush { t: vec3f, along: f32, across: f32, gain: f32 }
+var<private> brush: Brush;
+// GGX wider across the grain than along it (`at`, `ab`), the Fresnel term left to the caller.
+fn ggx_brushed(n: vec3f, t: vec3f, v: vec3f, l: vec3f, at: f32, ab: f32) -> f32 {
+    let nl = dot(n, l);
+    if nl <= 0.0 { return 0.0; }
+    let b = cross(n, t);
+    let h = normalize(v + l);
+    let nv = max(dot(n, v), 1e-3);
+    let d = vec3f(dot(t, h) / at, dot(b, h) / ab, dot(n, h));
+    let s = dot(d, d);
+    let by_v = nl * length(vec3f(at * dot(t, v), ab * dot(b, v), nv));
+    let by_l = nv * length(vec3f(at * dot(t, l), ab * dot(b, l), nl));
+    return 0.5 * nl / (PI * at * ab * s * s * (by_v + by_l) + 1e-6);
+}
+// Schlick's Fresnel of a metal of colour `f0`, the cosine `c` to the normal or the half way.
+fn fresnel(f0: vec3f, c: f32) -> vec3f { return f0 + (1.0 - f0) * pow(1.0 - saturate(c), 5.0); }
 // n in the frame of the light rig
 fn light(n: vec3f, o: Occ) -> vec3f {
     let sun = g.sun_e.rgb * max(dot(n, g.sun.xyz), 0.0) * o.sun;
