@@ -1607,7 +1607,9 @@ anything for it.
   smeared into rings where two join. So the seed moves only the smooth swell.
 - **Card time** (RTX 3090, 1920x1080): what holds it down is asking less: straight to the next body, no noise deep
   inside or far outside, longer steps the deeper in or the thinner, and no second walk of the bodies for the light.
-  Holding the light over several steps was tried and rejected: it shows as blotches.
+  Holding the light over several steps was tried and rejected: it shows as blotches. Playing, card ms a frame,
+  median and p99, the card shared with another program: on the desk rain 1.9, 3.4, overcast 2.5, 4.1; stepped into
+  rain 3.8, 5.0, overcast 3.4, 4.8 (over the 3 ms aimed at; the rain frame without the march was 3.5).
 - **Not done:** fog and clouds do not know the copies (trees, houses): where one stands in them they are tested
   against one depth per ray. A render at half size would buy many more steps.
 - **The lean is told to apps** (`State.lean`), for the weather's hour on the front of its block.
