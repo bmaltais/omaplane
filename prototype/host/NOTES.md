@@ -87,9 +87,35 @@ Intel and AMD (read, not tried): they give implicit fences, so the polling path 
 syncobj; their modifiers may have several planes (compression), which are not offered. Card pictures have no mip
 levels: soft only down to about half size.
 
+## Copy and paste (`src/clipboard.blood`, check `tools/clip.sh`)
+
+A selection is an **offer**: a list of types and a source that gives the bytes when a reader asks. The source is an
+app here or whatever the drawer holds (`Apps.clips` and `Apps.clip`, `host.api.Clip`), later another computer may
+be one. The reader's pipe is handed to the source, so nothing is copied, held or read by us: a source that never
+answers or a reader that never reads costs the desk nothing. Types are passed on as they are (a password manager's
+secret hint too); neither they nor the bytes are logged.
+
+- Two boards, clipboard and primary selection (`zwp_primary_selection_device_manager_v1`).
+- Only the app with the keys gets an offer; an older offer still asked for gets an empty pipe.
+- A copy needs a serial the app was given, not older than the selection's: a copy made elsewhere since outdates an
+  app's last input, as on other compositors.
+- **The source closes:** the selection here is empty. No copy is kept by us; a clipboard manager outside that has
+  taken it over offers it again, and that is heard inside like any other copy.
+- At most 128 types of 255 bytes, and 64 requests to the drawer's source not yet taken by the drawer.
+
+**Drag and drop between apps is not done:** `start_drag` is answered with the source's `cancelled`, so an app ends
+its drag at once. It needs: a drag state in the host that sends `wl_data_device` enter, motion, leave and drop to
+the window under the pointer; a drawer that says where the pointer is over other windows while the button is held
+(now the held button keeps its window); the drag's icon surface drawn; action negotiation (version 3); and for
+drags to and from outside, the desk's own `start_drag` and `enter` on the outer compositor.
+
 ## What an app still cannot do
 
-- Clipboard and drag and drop (the objects exist, nothing is offered), primary selection.
+- Drag and drop (above).
+- `ext-data-control` / `wlr-data-control`: a program without a window has no way to the selection. `wl-copy` and
+  `wl-paste` then open a one-pixel window and wait for the keys, which a new window does not get: in a terminal on
+  the plane both **hang**, and a small empty slab shows (tried 2026-12-28). So does whatever calls them (nvim's
+  clipboard). Hyprland gives every program data-control, past the rule that only the app with the keys is offered.
 - Show a pointer picture it keeps on the card (the arrow stands for it; shapes and shared memory pictures work),
   type through an input method, touch.
 - Scale other than 1 (no fractional scale), buffer transforms (ignored).
