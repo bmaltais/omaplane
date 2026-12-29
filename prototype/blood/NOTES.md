@@ -750,3 +750,20 @@ The owner's rule: the camera stays, the window comes to it; one movement, the sa
 - Proven by `tools/bar.sh` (`flight` also leaves pictures every 0.05 s there and back). Not in the checks: the
   held picture of a GPU client (vkcube and mpv were looked at once).
 
+
+## One kind of object (2026-12-28, `prototype/blood-objects`, issue 46)
+
+- `object.blood` holds `Object` and one rule each for height, room, the free place and riding. It names no kind
+  (`tools/check.sh` looks). `on_the_plane.blood` makes the objects from the slabs, the console and the things, and is
+  the one place that knows them. The objects are made when asked, not yet kept: the state is still in three places.
+- **Heights:** the underside of every solid is as far over the ground as its height, so one at rest is at the top of
+  what it covers, over the ground (`canvas.z`): a window's thickness comes out of that, no constant. A part as thin
+  as nothing keeps 0.5 px. Held, it is its `hover` (26) higher. A wedge is met where it is covered; what stands out
+  of it (keys, dials: `Scene.protrusion`) counts over all of it, so a window over the console's bare margin alone
+  keeps that gap.
+- One that floats over bare ground hovers (it was lifted), unless something lies on it: then it is on the ground.
+  Open: one whose support closes keeps hovering.
+- Where the kinds differed, now one behaviour: a new window keeps off a floating console and the room the console
+  grows into also when it grows or is moved; a rider whose place is taken moves aside under the console too; a cube
+  between a window and a floating console rides on the higher one; one with things standing out never steps aside
+  in a trade.

@@ -13,7 +13,9 @@ blood=${OMAPLANE_BLOOD:-$HOME/.local/share/omaplane-blood}/blood/blood
 start=$SECONDS
 mkdir -p build
 timeout 300 tools/build.sh >build/build.log 2>&1 || { cat build/build.log; exit 1; }
-own() { nice timeout 120 "$blood" test && nice timeout 120 "$blood" check && nice timeout 120 "$blood" lint; }
+# the plane's rules are for every object alike: they name no kind
+alike() { ! grep -n -i -E 'console|cube|slab|window|thing\b' src/object.blood | grep -v -E '^[0-9]+:\s*//'; }
+own() { alike && nice timeout 120 "$blood" test && nice timeout 120 "$blood" check && nice timeout 120 "$blood" lint; }
 # the long ones first, so that none is left alone at the end
 parts=(alive undo actions search slab front bar keeper icons things stand menus own lift console lying card pointing memory)
 run() { # part
