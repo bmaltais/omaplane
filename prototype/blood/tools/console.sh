@@ -108,12 +108,15 @@ part_day() {
 
   # its place and the settings are kept over a restart; with "Console at start" off it starts closed
   carry -600 150
-  is "put where it stays" "open true floats false at 805,840"
+  # where it lands off a window hangs on how high that one stands: what is kept is where it landed
+  is "put where it stays" "open true floats false at "
+  local put
+  put=$(console | grep -o 'floats false at [0-9]*,[0-9]*')
   wtype -s 100 -k n
   logged "night" "$dir/desk.log" '^state: .* night true '
   stop
   start
-  is "after a restart" "open true floats false at 805,840"
+  is "after a restart" "open true $put"
   await "night is not kept over a restart" state " night true "
   grim "$dir/restart.png"
   wtype -s 100 -d 20 /
