@@ -1,0 +1,122 @@
+/// The week on the forecast's line of hours: which 24 of them are played, where a hand's hour puts that, which the
+/// ring shows round the hour in front, and what a day is in short. A moment `t` is hours from the forecast's first
+/// local midnight (hour.blood). `State.page` says which hours are played: 0 the next 24 from now, else the day of
+/// that local date (so that a picked day stays that day when a new forecast starts later), and `State.phase` is
+/// how far into them the hour shown is. The forecast's one offset tells the local days, so a change of daylight
+/// saving within it is not seen.
+namespace weather.week
+
+/// The days after today that are offered, and today.
+pub const MOST_DAYS: u64 = 8
+/// The hour a picked day opens at: the middle of its light, which its sign and high tell of.
+const NOON: f32 = 12.0
+/// Cloud cover in percent from which a dry day is partly cloudy, and cloudy.
+const PARTLY: f32 = 30.0
+const CLOUDY: f32 = 75.0
+
+/// The hours played: `long` of them from moment `start`.
+@derive(Copy)
+pub struct Loop { start: f32, long: f32, from_now: bool }
+
+/// The local date of day `d` of the forecast, days since 1970.
+pub fn date(f: weather.forecast.Forecast, d: u64) -> u32 { (std.num.max(f.hours[0].at + f.offset, 0).to_u64() / 86400 + d).to_u32() }
+
+/// What `page` plays: a day only while it is after today and the forecast has it, else the hours from now.
+pub fn played(f: weather.forecast.Forecast, now: i64, page: u32) -> Loop {
+    let first = date(f, 0)
+    let start = weather.hour.moment(f, now)
+    let from_now = true
+    if page > first {
+        let d = (page - first).to_u64()
+        if d > f.today(now) && d * 24 < f.hours.len() {
+            start = (d * 24).to_f32()
+            from_now = false
+        }
+    }
+    Loop { start, long: std.f32.clamp(weather.hour.last(f) - start, 1.0, 24.0), from_now }
+}
+
+/// `page` and `phase` for moment `t`, which a hand has gone to: kept within the hours played where it lies in
+/// them, else its day's. Never before now, nor past the last hour known.
+pub fn gone_to(f: weather.forecast.Forecast, now: i64, page: u32, t: f32) -> (u32, f32) {
+    let now_t = weather.hour.moment(f, now)
+    let at = std.f32.clamp(t, now_t, weather.hour.last(f))
+    let l = played(f, now, page)
+    if at >= l.start && at - l.start < 24.0 { return (if l.from_now { 0u32 } else { page }, at - l.start) }
+    let d = std.f32.floor(at / 24.0).to_u64()
+    if d <= f.today(now) { return (0u32, at - now_t) }
+    (date(f, d), at - (d * 24).to_f32())
+}
+
+/// `page` and `phase` of the day `k` after today, picked: 0 is now.
+pub fn picked(f: weather.forecast.Forecast, now: i64, k: u64) -> (u32, f32) {
+    let n = days(f, now)
+    if k == 0 || n < 2 { return (0u32, 0.0) }
+    let d = f.today(now) + std.num.min(k, n - 1)
+    (date(f, d), std.f32.min(NOON, weather.hour.last(f) - (d * 24).to_f32()))
+}
+
+/// How many days can be shown, today the first.
+pub fn days(f: weather.forecast.Forecast, now: i64) -> u64 { std.num.min((f.hours.len() + 23) / 24 - f.today(now), MOST_DAYS) }
+
+/// The first of the 24 hours the ring shows round moment `t`: at the start the next 24 from now, later the hours
+/// on both sides of the one in front, so that its neighbours are the true ones, over midnight too.
+pub fn ring_from(f: weather.forecast.Forecast, now_t: f32, t: f32) -> u64 {
+    let first = std.f32.floor(now_t).to_u64()
+    let at = std.f32.round(t).to_u64()
+    let n = f.hours.len()
+    std.num.max(first, std.num.min(if at > 12 { at - 12 } else { 0 }, if n > 24 { n - 24 } else { 0 }))
+}
+
+/// The weather a day is told by, the more telling the later.
+@derive(Copy, Eq)
+pub enum Sky { Clear, PartlyCloudy, Cloudy, Fog, Snow, Rain, Thunder }
+
+/// A day in short: °C, the water that falls in it (mm), and its sky.
+@derive(Copy)
+pub struct Day { high: f32, low: f32, rain: f32, sky: Sky }
+
+/// How telling the word for a weather code is; 0: only clouds.
+fn telling(code: u32) -> u32 {
+    match weather.hour.word(code) {
+        .Thunderstorm => 4
+        .Drizzle | .FreezingRain | .LightRain | .Rain | .HeavyRain | .Showers => 3
+        .LightSnow | .Snow | .HeavySnow | .SnowShowers => 2
+        .Fog => 1
+        _ => 0
+    }
+}
+
+/// Day `d` of the forecast: high and low of all its hours, its sky the most telling weather of its daylight (of all
+/// of it where the sun never rises).
+pub fn day(f: weather.forecast.Forecast, d: u64) -> Day {
+    let hours = f.day(d)
+    if hours.is_empty() { return Day { high: 0.0, low: 0.0, rain: 0.0, sky: .Clear } }
+    let lit = false
+    for s in hours { if s.day { lit = true } }
+    let high = hours[0].temperature
+    let low = hours[0].temperature
+    let worst: u32 = 0
+    let cloud: f32 = 0.0
+    let seen: u32 = 0
+    for s in hours {
+        high = std.f32.max(high, s.temperature)
+        low = std.f32.min(low, s.temperature)
+        if lit && !s.day { continue }
+        worst = std.num.max(worst, telling(s.code))
+        cloud += s.cloud
+        seen += 1
+    }
+    cloud /= seen.to_f32()
+    // what fell in an hour is told at its end
+    let rain: f32 = 0.0
+    for i in d * 24 + 1..std.num.min(d * 24 + 25, f.hours.len()) { rain += f.hours[i].precipitation }
+    let sky: Sky = if worst == 4 { .Thunder }
+        else if worst == 3 { .Rain }
+        else if worst == 2 { .Snow }
+        else if worst == 1 { .Fog }
+        else if cloud >= CLOUDY { .Cloudy }
+        else if cloud >= PARTLY { .PartlyCloudy }
+        else { .Clear }
+    Day { high, low, rain, sky }
+}
