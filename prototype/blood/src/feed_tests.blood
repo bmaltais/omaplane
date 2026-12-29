@@ -1,0 +1,135 @@
+/// A feed's blocks as they are read however they arrive (../thing/src/feed.blood), the waits between starts, and
+/// what a thing is set to in the kept file.
+namespace desk.app
+
+/// What a block read says, on a line.
+priv fn block_line(k: thing.kind.Known) -> str {
+    let out: str = k.text.clone()
+    for x in k.numbers { out.push(" $x") }
+    out
+}
+
+/// Whether `bytes` are refused.
+priv fn refused(move bytes: Vec<u8>) -> bool {
+    try {
+        let _ = thing.kind.taken(mut bytes)?
+    } catch {
+        thing.kind.NoBlock { .. } => { return true }
+    }
+    false
+}
+
+test "blocks are read whole, however they are cut and joined" {
+    verify.property(seed: 85, trials: 200) { mut t =>
+        // a few blocks one after the other, arriving in pieces
+        let stream: Vec<u8> = []
+        let ends: Vec<(u64, str)> = []
+        for n in 0..1 + t.pick(3) {
+            let numbers: Vec<f32> = []
+            for _ in 0..t.pick(6) { numbers.push(t.pick(2000).to_f32() - 1000.0) }
+            let text = "block $n é"
+            stream.push_bytes(thing.kind.block(numbers, text))
+            ends.push((stream.len(), block_line(thing.kind.Known { numbers, text })))
+        }
+        let heard: Vec<u8> = []
+        let at: u64 = 0
+        let good = true
+        let got = 0u64
+        while at < stream.len() && good {
+            let n = std.num.min(1 + t.pick(40), stream.len() - at)
+            heard.push_bytes(stream.view_of()[at..at + n])
+            at += n
+            // the newest block that is now whole, if one has become so
+            let whole = 0u64
+            for e in ends { if e.0 <= at { whole += 1 } }
+            try {
+                match thing.kind.taken(mut heard)? {
+                    .Some(k) => {
+                        good = whole > got && block_line(k) == ends[whole - 1].1
+                        got = whole
+                    }
+                    .None => { good = whole == got }
+                }
+            } catch {
+                thing.kind.NoBlock { .. } => { good = false }
+            }
+        }
+        good && got == ends.len() && heard.is_empty()
+    }
+}
+
+test "bytes that are no block are refused, and none ends the desk" {
+    assert refused(std.bytes.of_str("this is no block\n"))
+    let large = thing.kind.block([], "")
+    // more numbers than a block holds, said in its head
+    large.put_u32_le(4, (thing.kind.MOST_NUMBERS + 1).to_u32())
+    assert refused(large)
+    let long = thing.kind.block([], "")
+    long.put_u32_le(8, 0xffffffffu32)
+    assert refused(long)
+    assert refused(thing.kind.block([1.0, std.f32.sqrt(-1.0)], ""))
+    assert refused(thing.kind.block([std.f32.MAX * 10.0], ""))
+    let torn = thing.kind.block([], "é")
+    torn.truncate(torn.len() - 1)
+    torn.put_u32_le(8, 1u32)
+    assert refused(torn)
+    verify.property(seed: 86, trials: 500) { mut t =>
+        let bytes: Vec<u8> = if t.pick(2) == 0 { [] } else { thing.kind.block([2.0], "ab") }
+        for _ in 0..t.pick(60) {
+            let b = t.pick(256).to_u8()
+            if bytes.is_empty() || t.pick(2) == 0 { bytes.push(b) } else { bytes[t.pick(bytes.len())] = b }
+        }
+        // refused or read, never a trap; what is left over is less than was heard
+        let heard = bytes.len()
+        try {
+            let _ = thing.kind.taken(mut bytes)?
+            bytes.len() <= heard
+        } catch {
+            thing.kind.NoBlock { why } => !why.is_empty()
+        }
+    }
+}
+
+test "the wait before a new start grows to some minutes, and begins anew after a long run" {
+    let waits: Vec<u64> = []
+    let last = 0u64
+    for _ in 0..12 {
+        last = next_wait(last, 0)
+        waits.push(last / 1000000000)
+    }
+    assert waits == [1u64, 2, 4, 8, 16, 32, 64, 128, 256, 300, 300, 300]
+    assert next_wait(last, STEADY) == FIRST_WAIT && next_wait(last, STEADY - 1) == MOST_WAIT
+}
+
+test "what a thing is set to is kept with it, and a file without it reads as before" {
+    let pl = new_plane(false)
+    pl.add_thing(0, 7, [100.0, 100.0])
+    assert !pl.written().contains(" own ")
+    pl.things[0].state.own = [0.25, -3.0, 0.0, 1000000.5, 0.1, 0.0, 0.0, 7.0]
+    let again = new_plane(false)
+    let habit = desk.editor.Habit.new()
+    again.recall(pl.written(), mut habit)
+    assert again.things[0].state.own == pl.things[0].state.own
+    // a line from before, and one with words that are no numbers
+    let old = new_plane(false)
+    old.recall("thing.7 app omaplane.cube id 7 open true floats false lifted false x 10 y 10 half 60\n", mut habit)
+    assert old.things[0].state.own == [0.0; 8]
+    let odd = new_plane(false)
+    odd.recall("thing.7 app omaplane.cube id 7 own 2,nan,x,4,5,6,7,8,9 x 10 y 10\n", mut habit)
+    assert odd.things[0].state.own == [2.0, 0.0, 0.0, 4.0, 5.0, 6.0, 7.0, 8.0]
+}
+
+test "a feed runs while a thing of its app is there" {
+    let pl = new_plane(false)
+    pl.kinds.push(desk.sample.land())
+    let k = pl.kinds.len() - 1
+    pl.add_thing(0, 7, [100.0, 100.0])
+    assert !pl.fed(0) && !pl.fed(k) && pl.feed_due() == 0
+    pl.add_thing(k, 8, [500.0, 100.0])
+    assert pl.fed(k) && pl.feed_due() == 1
+    assert pl.learn(k, thing.kind.Known { text: "a" }) && pl.feeds[k].known.version == 1
+    assert !pl.learn(k, thing.kind.Known { text: "a" }) && pl.feeds[k].known.version == 1
+    assert pl.learn(k, thing.kind.Known { numbers: [1.0], text: "a" }) && pl.feeds[k].known.version == 2
+    pl.forget(8)
+    assert !pl.fed(k) && pl.feed_due() == 0
+}

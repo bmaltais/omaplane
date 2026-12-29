@@ -1,5 +1,6 @@
 /// A made-up land, to try and to check what a thing's app may bring (`thing.kind`): hills with a village, a pond
-/// and woods, two clouds, rain under one, a sun that can be dragged along its arc, a street lamp and words. It is
+/// and woods, two clouds, rain under one, a sun that can be dragged along its arc (where it was left it remembers),
+/// a street lamp, words, and a feed whose words stand over the hills. It is
 /// not one of the desk's apps: it is listed only when the environment variable OMAPLANE_SAMPLE is set (main.blood)
 /// and in tests.
 namespace desk.sample
@@ -13,7 +14,40 @@ const HEIGHT: f32 = 1.15
 /// How far a notch of the wheel and a press of an arrow move the sun, of its arc.
 const NOTCH: f32 = 0.03
 
-pub fn land() -> thing.kind.Kind { thing.kind.Kind { about: about(), new, take, look, bring, rows } }
+pub fn land() -> thing.kind.Kind {
+    let feed = thing.kind.Feed { env: ["OMAPLANE_SAMPLE_EVERY", "OMAPLANE_SAMPLE_DIE", "OMAPLANE_SAMPLE_NONSENSE"].to_vec() }
+    thing.kind.Kind { about: about(), new, take, look, bring, rows, feed: .Some(move feed) }
+}
+
+/// Its feed: a block every half second (or `OMAPLANE_SAMPLE_EVERY` ms) that names when it was written. To try the
+/// desk with a feed that fails: when the file `OMAPLANE_SAMPLE_DIE` names is there, it is taken away and the feed
+/// ends; with `OMAPLANE_SAMPLE_NONSENSE`'s it writes bytes that are no block.
+pub fn feed() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    let every = std.num.parse_u32(std.sys.Env.var("OMAPLANE_SAMPLE_EVERY") ?? "") catch { std.Malformed { .. } | std.Overflow { .. } => { 500u32 } }
+    let die = std.sys.Env.var("OMAPLANE_SAMPLE_DIE") ?? ""
+    let nonsense = std.sys.Env.var("OMAPLANE_SAMPLE_NONSENSE") ?? ""
+    while true {
+        if taken_away(die) {
+            std.sys.Stdio.eprintln("sample feed: told to die")
+            return
+        }
+        if taken_away(nonsense) {
+            std.sys.Stdio.write_out(std.bytes.of_str("this is no block\n").view_of()) catch { std.sys.IoError { .. } => { return } }
+        } else {
+            // the clock is the machine's, so a feed started again goes on counting
+            let n = std.perf.now_ns() / 500000000
+            if !thing.kind.write([n.to_f32()], "news:$n") { return }
+        }
+        std.sys.Clock.sleep(std.time.millis(every.to_i64()))
+    }
+}
+
+/// Whether that file was there; it is gone then.
+fn taken_away(file: str) -> bool needs { std.sys.Fs } {
+    if file.is_empty() { return false }
+    try { std.sys.Fs.remove(file)? } catch { std.sys.IoError { .. } => { return false } }
+    true
+}
 
 fn about() -> thing.kind.About {
     thing.kind.About {
@@ -33,6 +67,9 @@ fn sun_at(phase: f32) -> [f32; 3] {
     let a = std.f32.PI * phase
     [ARC * std.f32.cos(a), 0.15, HEIGHT * std.f32.sin(a) + 0.15]
 }
+
+/// The sun's place on its arc: where it was last set (`own[0]`), else as the land starts.
+fn phase_of(state: thing.kind.State) -> f32 { if state.own[0] > 0.0 { state.own[0] } else { state.phase } }
 
 /// The phase whose place on the arc is nearest the pointer's ray.
 fn nearest(t: thing.kind.Touch) -> f32 {
@@ -55,24 +92,25 @@ fn nearest(t: thing.kind.Touch) -> f32 {
     std.f32.clamp(best, 0.02, 0.98)
 }
 
-fn take(state: thing.kind.State, v: [f32], m: thing.kind.Message) -> thing.kind.Reply {
+fn take(state: thing.kind.State, v: [f32], known: thing.kind.Known, m: thing.kind.Message) -> thing.kind.Reply {
     let _ = v
+    let _ = known
     let t = state
     let passed = false
     match m {
         .Step { dt, .. } => { t.age += dt }
         .Press { touch } | .Drag { touch } => {
-            if touch.spot == "sun" { t.phase = nearest(touch) } else { passed = true }
+            if touch.spot == "sun" { t.own[0] = nearest(touch) } else { passed = true }
         }
         .Click { touch } => { passed = touch.spot != "sun" }
         .Wheel { touch, notches } => {
-            if touch.spot == "sun" { t.phase = std.f32.clamp(t.phase + NOTCH * notches, 0.02, 0.98) } else { passed = true }
+            if touch.spot == "sun" { t.own[0] = std.f32.clamp(phase_of(t) + NOTCH * notches, 0.02, 0.98) } else { passed = true }
         }
         .Key { key } => {
             if key == thing.kind.KEY_LEFT {
-                t.phase = std.f32.min(t.phase + NOTCH, 0.98)
+                t.own[0] = std.f32.min(phase_of(t) + NOTCH, 0.98)
             } else if key == thing.kind.KEY_RIGHT {
-                t.phase = std.f32.max(t.phase - NOTCH, 0.02)
+                t.own[0] = std.f32.max(phase_of(t) - NOTCH, 0.02)
             } else {
                 passed = true
             }
@@ -87,27 +125,30 @@ fn day(phase: f32) -> f32 { std.f32.clamp(1.5 * std.f32.sin(std.f32.PI * phase),
 
 fn hour(phase: f32) -> u32 { std.f32.round(6.0 + 12.0 * phase).to_u64().to_u32() }
 
-fn look(state: thing.kind.State, v: [f32]) -> thing.kind.Look {
+fn look(state: thing.kind.State, v: [f32], known: thing.kind.Known) -> thing.kind.Look {
     let _ = v
-    let moved = 1u32 + std.f32.round(1000.0 * state.phase).to_u64().to_u32()
-    let own = thing.kind.Versions { model: 1, soft: 1, drops: 1, lamps: moved, spots: moved, words: 1 + hour(state.phase) }
-    thing.kind.Look { colour: .Accent, glow: 0.0, reach: 0.0, moves: true, chosen: 0, room: day(state.phase), own }
+    let phase = phase_of(state)
+    let moved = 1u32 + std.f32.round(1000.0 * phase).to_u64().to_u32()
+    // the words change with the hour and with what the feed says
+    let own = thing.kind.Versions { model: 1, soft: 1, drops: 1, lamps: moved, spots: moved, words: 1 + hour(phase) + 32 * known.version }
+    thing.kind.Look { colour: .Accent, glow: 0.0, reach: 0.0, moves: true, chosen: 0, room: day(phase), own }
 }
 
-fn rows(v: [f32]) -> Vec<thing.kind.Row> {
+fn rows(v: [f32], known: thing.kind.Known) -> Vec<thing.kind.Row> {
     let _ = v
+    let _ = known
     []
 }
 
-fn bring(state: thing.kind.State, v: [f32], part: thing.kind.Part) -> thing.kind.Brought {
+fn bring(state: thing.kind.State, v: [f32], known: thing.kind.Known, part: thing.kind.Part) -> thing.kind.Brought {
     let _ = v
     match part {
         .Model => .Model(model())
         .Soft => .Soft(clouds())
         .Drops => .Drops([rain()].to_vec())
-        .Lamps => .Lamps(lamps(state.phase))
-        .Spots => .Spots([thing.kind.Spot { name: "sun", at: sun_at(state.phase), half: [0.17, 0.17, 0.17] }].to_vec())
-        .Words => .Words(words(hour(state.phase)))
+        .Lamps => .Lamps(lamps(phase_of(state)))
+        .Spots => .Spots([thing.kind.Spot { name: "sun", at: sun_at(phase_of(state)), half: [0.17, 0.17, 0.17] }].to_vec())
+        .Words => .Words(words(hour(phase_of(state)), known.text))
     }
 }
 
@@ -279,11 +320,14 @@ fn lamps(phase: f32) -> Vec<thing.kind.Lamp> {
     ].to_vec()
 }
 
-fn words(hour: u32) -> Vec<thing.kind.Word> {
+fn words(hour: u32, news: str) -> Vec<thing.kind.Word> {
     let z: f32 = 0.0
     for x in [-0.22f32, -0.12, 0.0, 0.12, 0.22] { for y in [0.62f32, 0.7, 0.78] { z = std.f32.max(z, ground(x, y)) } }
-    [
+    let out: Vec<thing.kind.Word> = [
         thing.kind.Word { text: "Samplton", at: [0.0, 1.04, 0.075], size: 0.13, up: [0.0, 0.0, 1.0], colour: [0.85, 0.85, 0.8] }
         thing.kind.Word { text: "$hour:00", at: [0.0, 0.7, z + 0.012], size: 0.17, colour: [0.9, 0.92, 0.95] }
     ].to_vec()
+    // what the feed says floats flat over the north, once it has said something
+    if !news.is_empty() { out.push(thing.kind.Word { text: news.clone(), at: [0.0, -0.5, 0.9], size: 0.15, colour: [0.97, 0.92, 0.7] }) }
+    out
 }
