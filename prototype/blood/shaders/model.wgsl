@@ -10,12 +10,14 @@ struct Glyph { at: vec4f, right: vec4f, up: vec4f, box: vec4f, band: vec4f, colo
 // what a model may have beside a plain one (rich.wgsl; brought_send.blood packs it). pics: how many pictures the
 // card holds, whether with their surfaces, and a bit for each that multiplies the vertex colour. cast_x cast_y cast_z: the rows that take an own place into what
 // the model's sun sees. sunway: the way to that sun (own), and which light it is: -1 none, 0 the desk's daylight,
-// 1 and 2 the model's own lamps (copies.wgsl)
-struct Rich { pics: vec4f, cast_x: vec4f, cast_y: vec4f, cast_z: vec4f, sunway: vec4f, spare: array<vec4f, 11> }
+// 1 and 2 the model's own lamps (copies.wgsl). The rest only for a model with surroundings (thing.kind):
+// sun: the way to its sun (own), w: how strongly what glows glows. sunlight: that sun's colour times its
+// strength, w: the haze. sky, ground: their light.
+struct Rich { pics: vec4f, cast_x: vec4f, cast_y: vec4f, cast_z: vec4f, sunway: vec4f, sun: vec4f, sunlight: vec4f, sky: vec4f, ground: vec4f, spare: array<vec4f, 7> }
 // brought_send.blood packs it. r0 r1 r2: the rows that take a world way into the thing's own. mid: its middle,
 // half its size. light: the desk's daylight on it, its clock, how many soft bodies. key: the brighter of that
 // daylight and its strongest lamp, a place (w 1) or a way of the world (w 0); key_colour.w: how many balls.
-// lo, hi: its model's bounds; hi.w: how many letters. eye: the viewer. cloud: the ball round its soft bodies.
+// lo, hi: its model's bounds; hi.w: how many letters. light.w: 1 when it has surroundings. eye: the viewer. cloud: the ball round its soft bodies.
 // ink: the desk's colour for text, for the letters that take it (their colour.w is 1). alone: the lamps that light
 // this model only (at.w their reach, colour.w their strength, 0: none).
 struct Slot {
@@ -29,8 +31,10 @@ struct Slot {
     glyphs: array<Glyph, 512>,
     height: array<f32, 36864>,
     rich: Rich,
+    // what hides the sky from the model (brought.blood: `sky_picture`)
+    around: array<f32, 49152>,
 }
-// never loaded as a whole: a block is 200 kB
+// never loaded as a whole: a block is 400 kB
 @group(1) @binding(0) var<storage, read> slots: array<Slot, 8>;
 
 // an instance number: which body, the block it reads, and which of its letters, balls or drops
@@ -122,23 +126,43 @@ fn through_soft(s: u32, p: vec3f, way: vec3f) -> f32 {
     return exp(-tau);
 }
 
+// ---- a model with surroundings: one curve for all that is lit by them, and the air ----
+// as it is up to most of the way to white, then ever closer to white
+fn toned(c: vec3f) -> vec3f {
+    let t = 0.55;
+    return select(c, t + (1.0 - t) * (1.0 - exp(-(c - t) / (1.0 - t))), c > vec3f(t));
+}
+// the colour c of what is at p (own), as seen through the model's air: the more of it the further the point is
+// behind the model's near edge
+fn aired(s: u32, p: vec3f, c: vec3f) -> vec3f {
+    let haze = slots[s].rich.sunlight.w;
+    if haze <= 0.0 { return c; }
+    let eye = slots[s].eye.xyz;
+    let far = max(length(eye - p) - length(eye - vec3f(0.0, 0.0, 1.0)) + 1.0, 0.0);
+    return mix(c, slots[s].rich.sky.rgb, 1.0 - exp(-haze * far));
+}
+
 // ---- the model ----
 struct Mv {
     @builtin(position) clip: vec4f, @location(0) world: vec3f, @location(1) own: vec3f, @location(2) normal: vec3f,
-    @location(3) colour: vec3f, @location(4) stuff: vec2f, @location(5) shade: vec2f, @location(6) @interpolate(flat) id: u32,
+    @location(3) colour: vec3f, @location(4) stuff: vec3f, @location(5) shade: vec2f, @location(6) @interpolate(flat) id: u32,
 }
-// `material`: how rough, plus twice the eighths of its glow (thing.kind: `material`)
+// `material`: how rough, plus twice the eighths of its glow, plus 128 times the eighths of the light it lets
+// through (thing.kind: `material`, `lets_through`). Out: rough, glow, through.
+fn stuff_of(material: f32) -> vec3f {
+    let eighths = floor(material * 0.5);
+    let thin = floor(eighths / 64.0);
+    return vec3f(material - 2.0 * eighths, (eighths - 64.0 * thin) * 0.125, thin * 0.125);
+}
 @vertex fn vs_model(@location(0) pos: vec3f, @location(1) normal: vec3f, @location(2) colour: vec3f, @location(3) material: f32, @builtin(instance_index) id: u32) -> Mv {
     let s = slot_of(id);
     let world = to_world(s, pos);
-    let eighths = floor(material * 0.5);
-    let stuff = vec2f(material - 2.0 * eighths, eighths * 0.125);
     // what the soft bodies leave of the daylight and of the key light: smooth enough to be asked at the corners
     var shade = vec2f(1.0);
     if slots[s].light.z > 0.0 {
         shade = vec2f(through_soft(s, pos, turned_in(s, normalize(vec3f(sun.head.zw, 1.0)))), through_soft(s, pos, key_way(s, pos)));
     }
-    return Mv(surfs[0].m * vec4f(world, 1.0), world, pos, normal, colour, stuff, shade, id);
+    return Mv(surfs[0].m * vec4f(world, 1.0), world, pos, normal, colour, stuff_of(material), shade, id);
 }
 // how much of the lamp at l the other objects leave to q
 fn past_others(q: vec3f, l: vec3f, mine: u32) -> f32 {
@@ -162,31 +186,15 @@ fn seen_normal(s: u32, own: vec3f, normal: vec3f) -> vec3f {
     if dot(own_n, face) < 0.0 { own_n = -own_n; }
     return own_n;
 }
-// its colour in the desk's daylight and by every lamp
-fn desk_lit(p: Point) -> vec3f {
+// what the lamps give a point: their light on it (`shone`), how much of them reaches it, and what it mirrors.
+// n: the way of its face (world), v: to the viewer, a: its roughness squared, off: where its ground's shadow is
+// asked from (own)
+struct Lit { shone: vec3f, much: f32, glint: vec3f }
+fn lamps_on(p: Point, n: vec3f, v: vec3f, a: f32, off: vec3f) -> Lit {
     let s = p.s;
-    let mine = p.mine;
-    let half = slots[s].mid.w;
-    let n = turned_out(s, p.own_n);
     let q = p.world;
-    let off = p.own + p.own_n * 1.5 * cell_size(s);
-    let albedo = p.albedo;
-    let day = slots[s].light.x;
-    let v = normalize(to_world(s, slots[s].eye.xyz) - q);
-    let rough = p.rough;
-    let a = max(rough * rough, 0.04);
-    // the desk's daylight, past the model's own ground, its soft bodies and the other objects
-    var open = OPEN;
-    if day > 0.0 {
-        var own_shade = p.sunlit.y;
-        if p.sunlit.x != 0.0 { own_shade = over_ground(s, off, turned_in(s, normalize(vec3f(sun.head.zw, 1.0))), 100.0); }
-        open.sun = sun_through(q, mine) * own_shade * p.shade.x;
-        open.sky = sky_seen(q, mine);
-    }
-    var c = albedo * light(n, open) / light(vec3f(0.0, 0.0, 1.0), OPEN) * day;
-    var glint = g.sun_e.rgb * (open.sun * day * ggx(n, v, g.sun.xyz, a));
-    var shone = vec3f(0.0);
-    var much = 0.0;
+    let half = slots[s].mid.w;
+    var out = Lit(vec3f(0.0), 0.0, vec3f(0.0));
     let desks = min(i32(room.n.x), 8);
     for (var i = 0; i < desks + 2; i++) {
         var at = vec4f(0.0);
@@ -215,14 +223,39 @@ fn desk_lit(p: Point) -> vec3f {
             k *= over_ground(s, off, turned_in(s, dir), d / half - 0.05) * p.shade.y;
         }
         // a lamp of the model's own is not behind anything of the desk's
-        if i < desks { k *= past_others(q, at.xyz, mine); }
-        shone += colour.rgb * k * facing;
-        much += k * facing;
-        glint += colour.rgb * k * ggx(n, v, dir, a);
+        if i < desks { k *= past_others(q, at.xyz, p.mine); }
+        out.shone += colour.rgb * k * facing;
+        out.much += k * facing;
+        out.glint += colour.rgb * k * ggx(n, v, dir, a);
     }
+    return out;
+}
+// its colour in the desk's daylight and by every lamp
+fn desk_lit(p: Point) -> vec3f {
+    let s = p.s;
+    let mine = p.mine;
+    let n = turned_out(s, p.own_n);
+    let q = p.world;
+    let off = p.own + p.own_n * 1.5 * cell_size(s);
+    let albedo = p.albedo;
+    let day = slots[s].light.x;
+    let v = normalize(to_world(s, slots[s].eye.xyz) - q);
+    let rough = p.rough;
+    let a = max(rough * rough, 0.04);
+    // the desk's daylight, past the model's own ground, its soft bodies and the other objects
+    var open = OPEN;
+    if day > 0.0 {
+        var own_shade = p.sunlit.y;
+        if p.sunlit.x != 0.0 { own_shade = over_ground(s, off, turned_in(s, normalize(vec3f(sun.head.zw, 1.0))), 100.0); }
+        open.sun = sun_through(q, mine) * own_shade * p.shade.x;
+        open.sky = sky_seen(q, mine);
+    }
+    var c = albedo * light(n, open) / light(vec3f(0.0, 0.0, 1.0), OPEN) * day;
+    let lit = lamps_on(p, n, v, a, off);
+    let glint = g.sun_e.rgb * (open.sun * day * ggx(n, v, g.sun.xyz, a)) + lit.glint;
     // the darker the daylight on it, the more a lamp adds
     let adds = mix(1.9, 0.7, saturate(day));
-    c = c * (1.0 - 0.25 * min(much, 1.0) * saturate(day)) + (albedo + 0.015) * shone * adds + glint * (1.0 - rough) * 0.3;
+    c = c * (1.0 - 0.25 * min(lit.much, 1.0) * saturate(day)) + (albedo + 0.015) * lit.shone * adds + glint * (1.0 - rough) * 0.3;
     // what glows shows its own colour, and what glows hard goes towards white
     let glow = p.glow;
     return mix(c, albedo * max(glow, 1.0), saturate(glow)) + vec3f(max(glow - 1.0, 0.0) * 0.12);
@@ -377,14 +410,18 @@ struct C { @builtin(position) clip: vec4f, @location(0) world: vec3f, @location(
     // a lit side and a dark one
     let side = saturate(0.55 * dot(n, key_way(s, p)) + 0.45);
     let day = slots[s].light.x;
-    let lit = vec3f(0.05 + 0.42 * day) + slots[s].key_colour.rgb * side * side * 0.75;
-    let c = colour / tau * lit;
+    var c = colour / tau * (vec3f(0.05 + 0.42 * day) + slots[s].key_colour.rgb * side * side * 0.75);
+    if slots[s].light.w > 0.5 {
+        let r = slots[s].rich;
+        let toward = saturate(0.55 * dot(n, r.sun.xyz) + 0.45);
+        c = toned(aired(s, p, colour / tau * (r.sky.rgb * (0.9 + 0.35 * n.z) + r.ground.rgb * 0.3 + r.sunlight.rgb * toward * toward * 0.42)));
+    }
     let clip = surfs[0].m * vec4f(to_world(s, p), 1.0);
     return Shot(vec4f(srgb(saturate(c)) + dither(f.clip.xy), alpha), clip.z / clip.w);
 }
 
 // ---- falling drops and flakes: each from its number and the clock ----
-struct D { @builtin(position) clip: vec4f, @location(0) u: vec2f, @location(1) @interpolate(flat) id: u32, @location(2) seen: f32 }
+struct D { @builtin(position) clip: vec4f, @location(0) u: vec2f, @location(1) @interpolate(flat) id: u32, @location(2) seen: f32, @location(3) @interpolate(flat) thin: f32 }
 @vertex fn vs_drop(@builtin(vertex_index) v: u32, @builtin(instance_index) id: u32) -> D {
     let s = slot_of(id);
     let fall = slots[s].falls[part_of(id) >> 12u];
@@ -397,7 +434,10 @@ struct D { @builtin(position) clip: vec4f, @location(0) u: vec2f, @location(1) @
     let long = fall.hi.w;
     let a = to_world(s, p);
     // at least a px wide
-    let wide = max(fall.way.w * slots[s].mid.w, 0.9);
+    let true_wide = fall.way.w * slots[s].mid.w;
+    let wide = max(true_wide, 0.9);
+    // among surroundings a drop is as faint as it is thinner than what is drawn of it
+    let thin = select(1.0, saturate(true_wide / wide), slots[s].light.w > 0.5);
     let c = corner_of(v);
     let u = vec2f(c.x * 2.0 - 1.0, c.y);
     var world = vec3f(0.0);
@@ -411,7 +451,7 @@ struct D { @builtin(position) clip: vec4f, @location(0) u: vec2f, @location(1) @
     }
     // soft bodies are drawn before: what is behind one is dimmed by it
     let seen = through_soft(s, p, normalize(slots[s].eye.xyz - p));
-    return D(surfs[0].m * vec4f(world, 1.0), u, id, seen);
+    return D(surfs[0].m * vec4f(world, 1.0), u, id, seen, thin);
 }
 @fragment fn fs_drop(f: D) -> @location(0) vec4f {
     let s = slot_of(f.id);
@@ -424,7 +464,13 @@ struct D { @builtin(position) clip: vec4f, @location(0) u: vec2f, @location(1) @
         alpha = 0.95 * (1.0 - smoothstep(0.4, 1.0, length(vec2f(f.u.x, f.u.y * 2.0 - 1.0))));
     }
     alpha *= f.seen;
+    var c = fall.colour.rgb * (vec3f(0.12 + 0.65 * slots[s].light.x) + slots[s].key_colour.rgb * 0.3);
+    if slots[s].light.w > 0.5 {
+        // water and ice show what light there is round them; a streak of rain is mostly seen through
+        let r = slots[s].rich;
+        c = toned(fall.colour.rgb * (r.sky.rgb * 1.3 + r.ground.rgb * 0.5 + r.sunlight.rgb * 0.3));
+        alpha *= f.thin * select(1.0, 0.55, fall.hi.w > 0.0);
+    }
     if alpha <= 0.004 { discard; }
-    let lit = vec3f(0.12 + 0.65 * slots[s].light.x) + slots[s].key_colour.rgb * 0.3;
-    return vec4f(srgb(saturate(fall.colour.rgb * lit)) + dither(f.clip.xy), alpha);
+    return vec4f(srgb(saturate(c)) + dither(f.clip.xy), alpha);
 }
