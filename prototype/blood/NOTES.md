@@ -682,3 +682,19 @@ real window came with another size and the camera moved again.
   closed the desk. Anything that says who has the keys (a click, another app, the desk) drops the wish.
 - **A splash** costs no second move: an empty slab's view no longer goes back when its only slab goes. The keys a
   splash had are still lost with it.
+
+## Floating apps (2026-12-28, `prototype/blood-lift2`)
+
+"Solid: lift it to cross" of `prototype/navigation.html` (issue 10), ported with its numbers: a level is 26 px, a
+trade 650 ms (aside until .4, heights .4 to .6, back), 12 px past the edge, 24 px kept by Put down and resize. A
+drag no longer snaps to the nearest free place; `app.move` (the action) still does for a lying app.
+
+- Up: the floating, the dragged, and the last app given the keys while it lies under one of those (`Slab.to_z`,
+  `Plane.using`). Undo keeps only `floats`; the trade is the view's own.
+- **A floating app is not drawn larger.** A true lift scales it by perspective and blurs its pixels, so its sheet's
+  matrix only moves it as the lean moves a height (`geom.lifted_matrix`); straight down it is texel for pixel. The
+  cube and lamps keep true perspective, so at a screen edge their shadows on it may be some 10 px off.
+- Each height in use has a level sheet of its own, so `occlude` casts on all below; `gpu.blood` holds 72 sheets.
+- Over the desk a floating app also rises by the panel's height there, so it cannot cut through it.
+- A drag takes the things that rode when it began, not those it passes over: a cube under a floating app is on it.
+- Left: scale per app, Fit here, Tidy, groups (not asked). `sight.blood` does not count a floating app as covering.
