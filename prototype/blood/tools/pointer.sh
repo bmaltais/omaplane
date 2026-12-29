@@ -89,6 +89,14 @@ part_app() {
   grim "$dir/hidden.png"
   [ "$(magenta "$dir/hidden.png" "$x" "$y")" -lt 5 ] || fail "a hidden pointer is shown"
 
+  # raised over the leaning plane it is seen larger and shifted, and a press still lands on what is seen
+  wtype -s 100 -M alt -k e -m alt
+  await "not raised" apps " up "
+  settle
+  read -r x y <<<"$(seen 1 60 70)"
+  click "$x" "$y"
+  logged "a press on a raised, leaning window is not where it points" "$dir/asker.log" '^press (59|60|61) (69|70|71)$'
+
   # seen twice as near, the app draws twice as fine at the same size, and a press is still where it points
   one test-asker --do 'view.set x=1564 y=551 zoom=2'
   logged "not asked to draw finer" "$dir/asker.log" '^scale 2'

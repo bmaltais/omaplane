@@ -4,9 +4,8 @@
 // so the desk and slabs stand before it or behind it as they do before one another.
 
 // r0 r1 r2: the rows that take a world way into the thing's own. at: its middle, half its size. shape: from,
-// to, how far (0 to 1), pointed at. colour: linear, the largest part 1; w: how bright it glows. k: the radius of
-// its ring, 0 for none; k.yz: how far aside of `at` its body is drawn, so that its foot is seen where what it
-// stands on shows the place (`at` is its true place, which shadows and light are of).
+// to, how far (0 to 1), pointed at. colour: linear, the largest part 1; w: how bright it glows. k.x: the radius of
+// its ring, 0 for none.
 struct Body { r0: vec4f, r1: vec4f, r2: vec4f, at: vec4f, shape: vec4f, colour: vec4f, k: vec4f }
 // A top of what a thing stands on, for its ring. rect: x0 y0 x1 y1 on the sheet. k: the sheet, the height there,
 // the corner radius.
@@ -59,14 +58,12 @@ struct T { @builtin(position) clip: vec4f, @location(0) world: vec3f, @location(
     let b = things.b[i];
     var corner = array<vec2f, 6>(vec2f(-1.0, -1.0), vec2f(1.0, -1.0), vec2f(-1.0, 1.0), vec2f(-1.0, 1.0), vec2f(1.0, -1.0), vec2f(1.0, 1.0));
     let c = corner[v];
-    let to = normalize(things.eye.xyz - drawn(b));
+    let to = normalize(things.eye.xyz - b.at.xyz);
     let right = normalize(cross(vec3f(0.0, 1.0, 0.0), to));
     let up = cross(to, right);
-    let world = drawn(b) + (right * c.x + up * c.y) * b.at.w * HALO * 1.08;
+    let world = b.at.xyz + (right * c.x + up * c.y) * b.at.w * HALO * 1.08;
     return T(surfs[0].m * vec4f(world, 1.0), world, i);
 }
-// where its middle is drawn
-fn drawn(b: Body) -> vec3f { return b.at.xyz + vec3f(b.k.yz, 0.0); }
 // the colour of a body at p (own frame), seen along `way`; miss: how near the ray passes its middle
 fn body_colour(b: Body, p: vec3f, way: vec3f, miss: f32, eps: f32, mine: u32) -> vec3f {
     let s = b.at.w;
@@ -107,7 +104,7 @@ fn body_colour(b: Body, p: vec3f, way: vec3f, miss: f32, eps: f32, mine: u32) ->
 struct Shot { @location(0) colour: vec4f, @builtin(frag_depth) depth: f32 }
 @fragment fn fs_thing(f: T) -> Shot {
     let b = things.b[f.i];
-    let c = drawn(b);
+    let c = b.at.xyz;
     let s = b.at.w;
     let to = f.world - things.eye.xyz;
     let way = normalize(to);

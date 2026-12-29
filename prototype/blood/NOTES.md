@@ -437,16 +437,12 @@ One rule for every object's shadow on every other; `desk_shadow`, the things' ow
   (0.15 before): the whole picture, not the cube alone. Card memory 292 MiB (282).
 - **Lamps** have no picture: see "Shade beside objects, and lamps past every object" below.
 
-**A stander is seen where what carries it shows its place** (2026-12-28, `prototype/blood-seat`, issue 46). A
-floating object is drawn by `geom.lifted_matrix` (placed as if lying, depth a chord), a thing and its ring were
-drawn by the true perspective: the ring fell behind a high app's picture, and body and ring were not over the
-place where shadow and light fall. One rule for any object on any object:
+**A stander and what carries it** (2026-12-28, `prototype/blood-seat`, issue 46). Its way of placing a floating
+window as if lying, and of moving what stood on it to match, is gone (see "One true perspective" below). What
+stays:
 
-- `object.blood` `footing_of`: what a stander stands on, how high, and how high that floats (between two, coming
-  down off an edge, both go over smoothly).
-- The body is drawn with its foot moved to the point of the true level seen where the carrier's matrix shows the
-  place (`geom.stood_at`, `Sight.stander` in pick.blood, the same for drawing and pointer). Shadow and light keep
-  the true place. On what does not float it moves by nothing.
+- `object.blood` `footing_of`: what a stander stands on and how high (between two, coming down off an edge, it
+  goes over smoothly).
 - The ring is a mark on the carrier's top, a quad on that sheet by that sheet's matrix, cut at its outline
   (`Scene.tops`, thing.wgsl `vs_ring`). Ground, slab and each panel of the console alike. What stands out of a
   top (keys, dials) is now over the ring; before it was drawn across them. The pointer takes the ring only on the
@@ -741,9 +737,6 @@ drag no longer snaps to the nearest free place; `app.move` (the action) still do
 
 - Up: the floating, the dragged, and the last app given the keys while it lies under one of those (`Slab.to_z`,
   `Plane.using`). Undo keeps only `floats`; the trade is the view's own.
-- **A floating app is not drawn larger.** A true lift scales it by perspective and blurs its pixels, so its sheet's
-  matrix only moves it as the lean moves a height (`geom.lifted_matrix`); straight down it is texel for pixel. What
-  stands on it is moved with it (above); lamps keep true perspective.
 - Each height in use has a level sheet of its own, so `occlude` casts on all below; `gpu.blood` holds 72 sheets.
 - Over the desk a floating app also rises by the panel's height there, so it cannot cut through it.
 - A drag takes the things that rode when it began, not those it passes over: a cube under a floating app is on it.
@@ -907,10 +900,6 @@ README "Apps on slabs" and `../host/NOTES.md` "Scale" say the behaviour. What wa
   84 columns at 2). Only the terminal could keep it.
 - **The desk's own lettering** is sharp at every zoom. The app icons on the bars are loaded at 32 px, so soft above
   zoom 2; larger ones would need levels for zoom 1.
-- **For one true perspective** (`geom.lifted_matrix` gone): text no longer needs that matrix if the scale comes from
-  `seen_scale`, which reads whatever matrix draws the quad. But a 120th is up to width/240 px off, past the half
-  pixel `on_pixels` allows: a floating flat window must then also be drawn at its picture's own size, or float at
-  heights whose factor is a 120th.
 
 ## Heights follow places (2026-12-28, `prototype/blood-heights`)
 
@@ -926,7 +915,7 @@ go near an edge hung 51 to 96 px up: the smooth way down past an edge was also u
   held never starts the ease again (lift.blood `Plane.level`). Reduced motion: at once, the same function.
 - **A stander's body** is a disc of 0.94 of its half size (`Object.reach`), one value for all shapes and turns, so
   that a turning thing does not bob at an edge: a ball exactly; a cube reaches 0.74 face on to 1.12 on a corner, a
-  ring 1.06. A thing now stores its height (`z`, and `carried`: how high what it is drawn on floats).
+  ring 1.06. A thing now stores its height (`z`).
 - **A held stander goes over other standers** too, by the same rule; before they went through each other.
 - **Picked up from under another**, the one on top steps aside as in a trade while the held one comes up
   (`trade` also while held, never moving the held one); what still overlaps then is passed through (`Plane.passing`).
@@ -934,6 +923,30 @@ go near an edge hung 51 to 96 px up: the smooth way down past an edge was also u
 - **The Blender check** measures a floating thing from where the desk puts its foot (middle less half size) to the
   highest surface under any of it: its lowest point also says how it is turned, and was up to 0.26 of the half size
   off with nothing wrong.
+
+## One true perspective (2026-12-28, `prototype/blood-true`, issue 55)
+
+Every object is drawn, lit, shadowed and picked by the camera's own perspective (`geom.sheet_matrix`;
+`geom.raised` for places over the plane). `geom.lifted_matrix` and all that existed for it are gone: the moved
+bodies, `carried`, the chord depth, the far-off eye of the Blender check. A raised window is a little larger and
+shifted, as a thing of that height is. A test holds drawn, picked and lit to one place (pick_tests.blood).
+
+- **Sharp text** is one rule for every picture (`sharp.blood` `Plane.fit`). A scale is asked in 120ths, so a
+  picture may be up to width/240 px off what is seen. Seen level (straight, not turned) and at rest, a picture
+  within 1/240 (and half a pixel) of the seen scale is grown about the window's middle to lie texel on pixel: up to
+  about width/480 px a side off its frame, and the pointer is mapped to match. Any other is filtered into its true
+  frame. A window lying straight at zoom 1 is the same as before, byte for byte.
+- **While it moves** (held, gliding, its height or the camera changing) no scale is asked and nothing is snapped:
+  the picture is a little soft until it rests. No step while a window is dragged over the console.
+- **A terminal** is drawn once, at twice its size, and filtered to what is seen, as before; raised, that is down by
+  a little under two at zoom 1 (main: by two) and up by a few percent at zoom 2. Both read well in enlarged crops.
+- **Grabs** are measured on the level the window had when taken (`Page.take_window`), so a grab without movement
+  moves nothing and the point taken stays under the pointer. A corner drag of a raised window therefore grows it
+  by less than the pointer goes: 38 px for 40 over the console.
+- **A terminal is told its scale** as its window is made, before its first picture, when its menu entry is known
+  by then (the host does not configure a window that has drawn nothing).
+- **Left:** the full Blender run with the desk's eye (ten scenes were run: no place differences; one lamp-shadow
+  difference of 315 px on cube-on-console, at the foot of the tray's lower wall, as noted under "Against Cycles").
 
 ## Shade beside objects, and lamps past every object (2026-12-28, `prototype/blood-contact`, issue 55)
 

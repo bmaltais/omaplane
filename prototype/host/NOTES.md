@@ -131,6 +131,8 @@ keeps its size in units.
 - A window is configured at the size it has, before and after it hears a new scale, and ever after. foot, left
   to choose, keeps a size in buffer pixels, so its window shrank with every step; mpv rescales its last pixel size,
   and came back to 636x359 for a 640x360 window.
+- A window that has drawn nothing yet is told the scale but not configured (the drawer tells a terminal its scale
+  as its window is made, so that its first picture is already at it).
 
 ## What an app still cannot do
 

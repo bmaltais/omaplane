@@ -215,9 +215,10 @@ def picture(s, data, out):
     yy, xx = np.mgrid[0:H, 0:W]
     for t in frame["things"]:
         p = np.array(t["at"]) - np.array(view["centre"])
-        x = W / 2 + p @ np.array(view["right"]) * view["zoom"] / 2
-        y = H / 2 + p @ np.array(view["down"]) * view["zoom"] / 2
-        halo |= (xx - x) ** 2 + (yy - y) ** 2 < (1.8 * t["half"] * view["zoom"] / 2) ** 2
+        # seen larger the nearer the eye; the small picture is half the desk's
+        near = view["eye"] / (view["eye"] - p @ np.array(view["back"]) * view["zoom"]) * view["zoom"] / 2
+        x, y = W / 2 + p @ np.array(view["right"]) * near, H / 2 + p @ np.array(view["down"]) * near
+        halo |= (xx - x) ** 2 + (yy - y) ** 2 < (1.8 * t["half"] * near) ** 2
     weights = np.array([0.2126, 0.7152, 0.0722])
     out_ += told("light", solid @ weights, all_ @ weights, clean & ~halo & ~grow(under < 0.97, 24), ids, names)
     return out_

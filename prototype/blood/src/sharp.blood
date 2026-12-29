@@ -80,11 +80,36 @@ fn seen_scale(m: [f32; 16], r: desk.geom.Rect, w: f32, h: f32) -> f32 {
     most
 }
 
-/// Where a picture lies texel for pixel: the view shows it straight (`w` its corners' distances, left top, right
+/// A scale is asked in 120ths, so a picture the view shows level can be up to half of one off what is seen: it is
+/// then shown at its own size within its frame, a texel a pixel (some 2 px a side for a window of 640). How much it
+/// is grown about the window's middle for that: it `has` so many texels a unit where `seen` pixels a unit are seen,
+/// and is `units` wide. 1 when it is as far off as another height or zoom: it is filtered into its frame until the
+/// app has drawn.
+fn fitted(has: f32, seen: f32, units: f32) -> f32 {
+    if std.f32.abs(has - seen) > 1.0 / 240.0 + 0.5 / units { return 1.0 }
+    has / seen
+}
+
+/// `fitted` for the pictures of slab `i`, seen through `m` (for its height) in a window `w` px wide; 1 also while
+/// the view leans or is turned and while it or the view moves, so that nothing swims or jumps.
+fn Plane.fit(pl: Plane, i: u64, m: [f32; 16], w: f32) -> f32 {
+    let s = pl.slabs[i]
+    let o = pl.object(s.id)
+    let level = m[1] == 0.0 && m[3] == 0.0 && m[4] == 0.0 && m[7] == 0.0
+    let still = !pl.gliding && o.z == o.to_z && !pl.moved.contains(s.id) && pl.lifted() != .Some(i)
+    if !level || !still || s.layers.is_empty() || s.layers[0].w <= 0 { return 1.0 }
+    let units = s.layers[0].w.to_f32()
+    fitted(s.layers[0].src[2] / units, m[0] * w * 0.5 / m[15], units)
+}
+
+/// `v` taken `k` times as far from `mid`.
+fn grown(mid: f32, k: f32, v: f32) -> f32 { if k == 1.0 { v } else { mid + (v - mid) * k } }
+
+/// Where a picture lies texel for pixel: the view shows it level (`w` its corners' distances, left top, right
 /// top, right bottom, left bottom), a texel a pixel to within `slack` pixels over its whole size, the right way
 /// up or upside down. Then the screen position of its texel 0,0, on whole pixels, and which way its rows run.
 fn on_pixels(sx: [f32; 4], sy: [f32; 4], w: [f32; 4], at: [[f32; 2]; 4], slack: f32) -> Option<([f32; 2], f32)> {
-    for k in 0..4u64 { if std.f32.abs(w[k] - 1.0) > 0.0001 { return .None } }
+    for k in 1..4u64 { if std.f32.abs(w[k] - w[0]) > 0.0001 { return .None } }
     if std.f32.abs(sy[1] - sy[0]) > 0.01 || std.f32.abs(sx[3] - sx[0]) > 0.01 { return .None }
     let down: f32 = if at[3][1] < at[0][1] { -1.0 } else { 1.0 }
     let wide = std.f32.abs(sx[1] - sx[0] - (at[1][0] - at[0][0]))
@@ -128,8 +153,7 @@ fn Page.scales(p: Page) -> Vec<(u32, u32)> {
         if off {
             seen = seen_scale(p.flight_matrix(), desk.geom.rect(o.at[0], o.at[1], slab.w.to_f32(), slab.h.to_f32()), w, h)
         } else {
-            let through = if o.z > 0.0 { desk.geom.lifted_matrix(m, o.z, w, h) } else { m }
-            seen = seen_scale(through, desk.geom.rect(at.0.to_f32() + o.off[0], at.1.to_f32() + o.off[1], slab.w.to_f32(), slab.h.to_f32()), w, h)
+            seen = seen_scale(desk.geom.raised(m, o.z), desk.geom.rect(at.0.to_f32() + o.off[0], at.1.to_f32() + o.off[1], slab.w.to_f32(), slab.h.to_f32()), w, h)
         }
         // a strip of it at the window's edge, between the points looked at: as it is
         if seen == 0.0 && in_sight.contains(slab.win) { continue }
@@ -143,7 +167,8 @@ fn Page.scales(p: Page) -> Vec<(u32, u32)> {
 /// After a picture has gone to the screen: what is to be asked is noted, and asked once it has stayed the same
 /// for a moment. While something moves nothing is.
 fn Page.sharp_look(mut p: Page) {
-    let want: Vec<(u32, u32)> = if p.moving() { [] } else { p.scales() }
+    // a window in the hand changes height with its place: it is asked for once it is let go of
+    let want: Vec<(u32, u32)> = if p.moving() || p.v.hands.hold is .Move { .. } { [] } else { p.scales() }
     let same = want.len() == p.v.sharp.want.len()
     if same { for i in 0..want.len() { if want[i].0 != p.v.sharp.want[i].0 || want[i].1 != p.v.sharp.want[i].1 { same = false } } }
     if same { return }

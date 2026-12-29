@@ -147,13 +147,14 @@ class World:
 
     def camera(self, view):
         cam = bpy.data.cameras.new("eye")
-        cam.type = "ORTHO"
-        cam.ortho_scale = view["w"] / view["zoom"] * S
+        # the desk's own eye: the window's width spans the angle the plane has at `eye` px of the screen
+        cam.sensor_fit = "HORIZONTAL"
+        cam.angle = 2 * math.atan(view["w"] / (2 * view["eye"]))
         cam.clip_start, cam.clip_end = 1.0, 500.0
         obj = bpy.data.objects.new("eye", cam)
         right, down, back = way(view["right"]), way(view["down"]), way(view["back"])
         m = Matrix((right, -down, back)).transposed().to_4x4()
-        m.translation = at(view["centre"]) + back * 200.0
+        m.translation = at(view["centre"]) + back * (view["eye"] / view["zoom"] * S)
         obj.matrix_world = m
         bpy.context.scene.collection.objects.link(obj)
         bpy.context.scene.camera = obj
