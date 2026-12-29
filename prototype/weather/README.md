@@ -1,7 +1,7 @@
 # weather
 
 Your own land on the plane, with its weather (issue #85): a round cut of the real terrain round you, with water,
-trees and houses, under the sky of any hour of the next day. An app of its own, on the desk as **Weather** (the
+trees and houses, under the sky of any hour of the coming week. An app of its own, on the desk as **Weather** (the
 search finds it, also by "forecast", "rain", "temperature"). It knows only `../thing`. Version in `package.blood`.
 
 ## On the desk
@@ -14,7 +14,9 @@ they go over the front. Untouched it plays the next 24 hours (90 s a turn), then
 again at now.
 
 To set the hour: drag the rim (what was taken stays under the pointer), drag the sun, click a block, wheel over the
-land, or the left and right keys. It plays on 4 s after the last touch. A click on the land, or Space, holds and
+land, or the left and right keys. The hours are one line from now to the last one known: the wheel, the keys and a
+drag of the rim go on over midnight into the next days and back, and end at now. It plays on 4 s after the last
+touch. A click on the land, or Space, holds and
 plays. A drag of the land spins it, as a drag turns the cube; the hour stays, and
 the desk keeps how it was left. Its outline or Shift and a drag move the thing; the wheel at its outline sizes it.
 
@@ -51,9 +53,17 @@ step makes only the rim again (`Fittings`), about half a ms of the main loop.
 
 **Stepped into** (double click, Enter) it is seen from low (68°), so that sun and clouds stand over the hills (lean
 it on to 85°, or back to straight down), and its HUD says what the words before the land say, which are left out: the
-temperature in large with sky, wind, feels like, time and place; play or stop (Space); the next 24 hours as a line of
-time, temperature as a line, rain (snow: paler) as bars, the shown hour marked, to drag or wheel to a whole hour; and
-°C or °F. D and A are the hour after and before, as the arrows.
+temperature in large with sky, wind, feels like, time and place; play or stop (Space) and **Now**; the hours played
+as a line of time, temperature as a line, rain (snow: paler) as bars, the shown hour marked, to drag or wheel to a
+whole hour; °C or °F; and the week. D and A are the hour after and before, as the arrows.
+
+**The week** is a key a day at the top, today and the seven after it (as many as the forecast has): weekday, a sign
+of the sky, high and low, and the water that falls, the day of the hour shown marked. A press shows that day at noon,
+and it then plays that day's hours from midnight to midnight, the timeline spanning them; Today or Now lead back. A
+day's sky is the most telling weather of its daylight (thunder over rain over snow over fog), else its mean cloud
+(partly from 30 %, cloudy from 75 %). On the desk the words name the day, and the ring holds the shown hour's true
+neighbours: after the first twelve hours it is those round the one in front, not the next 24. A picked day is not
+kept over a restart.
 
 ## The files
 
@@ -68,6 +78,7 @@ time, temperature as a line, rain (snow: paler) as bars, the shown hour marked, 
 | `ground.blood` | what really lies there: the map tiles, their classes and colours, whose they are |
 | `heights.blood`, `land.blood`, `town.blood`, `paint.blood` | the land: shape, water, sides and base; roads and where houses and trees stand; what a moment makes of it |
 | `flora.blood`, `picture.blood`, `light.blood` | the shapes of trees, houses and boulders as copies; the pictures (ground detail, cut earth, wood) and where each vertex lies in them; the light and air of a moment |
+| `week.blood` | which hours are played (from now, or a picked day), where a hand's hour leads, the ring's first hour, a day in short |
 | `rim.blood`, `sunpath.blood` | the ring of 24 hours; the sun's way over the model and back from a ray to its hour |
 | `air.blood` | clouds, fog, rain and snow as lists |
 | `app.blood` | the app (`thing.kind`): messages, settings, versions and parts, the words |
