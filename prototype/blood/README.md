@@ -296,6 +296,9 @@ that computer's sshd notices too. The dock starts it there again, or not at all.
 Not yet: joining an app that already runs, finding other computers' apps in the search, the pointer's shape,
 the clipboard, drag and drop, sound, video, and picking a link up again. The app draws without the card there
 and every picture is read into memory and sent: good for terminals and tools, not for moving pictures.
+From mini2 (a small old computer, 2 ms away, 2026-12-29), foot at 150 by 44: a key to its picture 13 ms; scrolling at
+twice the scale 3 pictures a second (13 MB each, compressed or not), so a far terminal is drawn at the scale it is seen
+at (3 MB; its scrolling not measured yet).
 
 `tools/far.sh` checks it with a stand-in `ssh` (needs bwrap, foot and PyGObject with GTK 4). `--times` prints
 `far key: N us` (a key to the desk taking the next picture) and each picture's size.
