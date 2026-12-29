@@ -25,7 +25,8 @@ pub service Gpu {
     fn again(g: u64)
     fn globals(g: u64, v: [f32])
     /// 8 words a vertex
-    fn mesh(g: u64, verts: [desk.mesh.Vertex], index: [u32])
+    /// The last `front` indices are the window's off the plane, drawn with its ink.
+    fn mesh(g: u64, verts: [desk.mesh.Vertex], index: [u32], front: u32)
     /// The sun's picture's uniform block (sun.blood), with how many objects of the mesh and how many things it
     /// has tiles for: it is drawn again before the next picture, and the solid layer with it.
     fn sun(g: u64, words: [f32], meshes: u32, things: u32)
@@ -77,11 +78,13 @@ pub layer Gpu.Vulkan: Gpu needs { Vk, VkDmabuf, Mem, std.sys.Stdio, std.Unsafe }
         let _ = Mem.from_f32(c.region(GLOBALS, 0, v.len() * 4, true), v, v.len() * 4)
         let _ = std.hot.try_box_put(g, move c)
     }
-    fn mesh(g: u64, verts: [desk.mesh.Vertex], index: [u32]) {
+    fn mesh(g: u64, verts: [desk.mesh.Vertex], index: [u32], front: u32) {
         let .Some(c) = std.hot.try_box_take<Card>(g) else { return }
         let _ = Mem.from_vertices(c.region(VERTS, 0, verts.len() * 32, true), verts, verts.len() * 32)
         let _ = Mem.from_u32(c.region(INDEX, 0, index.len() * 4, true), index, index.len() * 4)
-        c.n_index = index.len().to_u32()
+        c.n_lift = front
+        c.n_index = index.len().to_u32() - front
+        if front > 0 { c.ready_over() }
         let _ = std.hot.try_box_put(g, move c)
     }
     fn sun(g: u64, words: [f32], meshes: u32, things: u32) {
@@ -322,6 +325,8 @@ struct Card {
     uploads: Vec<Upload>
     staged: u64
     n_index: u32
+    /// and after those, the ones of the window off the plane
+    n_lift: u32 = 0
     n_ink: u32
     /// Of them the window off the plane's, at the end, and whether it covers the view.
     n_front: u32 = 0
@@ -1032,7 +1037,7 @@ fn Card.targets(mut c: Card, w: u32, h: u32) -> bool needs { Vk, Mem, std.sys.St
         c.w = w
         c.h = h
         c.still_ok = false
-        if c.models.buffer != 0 { c.ready_over() }
+        if c.models.buffer != 0 || c.n_lift > 0 { c.ready_over() }
         return true
     }
     for made in [msaa, still, depth, off] { if made is .Some(picture) { c.drop_picture(picture) } }
@@ -1236,12 +1241,7 @@ fn Card.pass(c: Card, how: Pass) needs { Vk, Mem, std.Unsafe } {
     Vk.bind_sets(c.cb, 0, c.layout, 0, 1, sets, 0, 0)
     if how.solid {
         Vk.bind_pipeline(c.cb, 0, if c.lit() { c.lamp.solid } else { c.solid })
-        let buffers = keep(c.pad, [c.buffer])
-        let offsets = keep(c.pad, [c.at[VERTS]])
-        Vk.bind_vertices(c.cb, 0, 1, buffers, offsets)
-        // 32 bit indices
-        Vk.bind_index(c.cb, c.buffer, c.at[INDEX], 1)
-        Vk.draw_indexed(c.cb, c.n_index, 1, 0, 0, 0)
+        c.draw_mesh(0, c.n_index)
     }
     if how.ink {
         let flat = c.n_ink - c.n_front
@@ -1258,6 +1258,8 @@ fn Card.pass(c: Card, how: Pass) needs { Vk, Mem, std.Unsafe } {
             c.draw_lift_shadow()
             let desk = keep(c.pad, [c.set])
             Vk.bind_sets(c.cb, 0, c.layout, 0, 1, desk, 0, 0)
+            Vk.bind_pipeline(c.cb, 0, c.solid)
+            c.draw_mesh(c.n_index, c.n_lift)
             Vk.bind_pipeline(c.cb, 0, c.ink)
             Vk.draw_instances(c.cb, 6, c.n_front, 0, flat)
             c.draw_front_badge()
@@ -1267,6 +1269,16 @@ fn Card.pass(c: Card, how: Pass) needs { Vk, Mem, std.Unsafe } {
     }
     if how.front { c.draw_front() }
     Vk.end_rendering(c.cb)
+}
+
+/// `n` of the mesh's indices from `first`, with the pipeline bound.
+fn Card.draw_mesh(c: Card, first: u32, n: u32) needs { Vk, Mem, std.Unsafe } {
+    let buffers = keep(c.pad, [c.buffer])
+    let offsets = keep(c.pad, [c.at[VERTS]])
+    Vk.bind_vertices(c.cb, 0, 1, buffers, offsets)
+    // 32 bit indices
+    Vk.bind_index(c.cb, c.buffer, c.at[INDEX], 1)
+    Vk.draw_indexed(c.cb, n, 1, first, 0, 0)
 }
 
 /// The plane's two layers and the apps, resolved into `into` (in the colour target layout). The apps' own
@@ -1338,11 +1350,7 @@ fn Card.draw_sun(mut c: Card) needs { Vk, Mem, std.Unsafe } {
     Vk.bind_sets(c.cb, 0, c.layout, 0, 1, sets, 0, 0)
     if c.n_index > 0 && c.meshes > 0 {
         Vk.bind_pipeline(c.cb, 0, c.cast)
-        let buffers = keep(c.pad, [c.buffer])
-        let offsets = keep(c.pad, [c.at[VERTS]])
-        Vk.bind_vertices(c.cb, 0, 1, buffers, offsets)
-        Vk.bind_index(c.cb, c.buffer, c.at[INDEX], 1)
-        Vk.draw_indexed(c.cb, c.n_index, 1, 0, 0, 0)
+        c.draw_mesh(0, c.n_index)
     }
     // the instance of a thing's square is its place in the block, after the mesh's objects
     for i in 0..c.things_cast {
