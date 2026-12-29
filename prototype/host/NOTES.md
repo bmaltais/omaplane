@@ -225,3 +225,10 @@ Drain the window's own event queue before `prepare`, or the loop sleeps on event
 
 **Not verified:** Qt; any app over hours; a scale other than 1; two windows of one app; subsurface-heavy apps
 beyond foot's title bar; many windows (lookups are linear); the Apps calls driven by a real drawer.
+
+## xdg-activation (2026-12-28)
+
+`xdg_activation_v1` (`src/activation.blood`). `set_serial`, `set_app_id` and `set_surface` of a token object are
+taken and not asked: a token is good when its client has the keys, or when the drawer makes it (`Host.token`, for a
+start). `activate` only counts (`Window.calls`, `Window.called`); what is done is the drawer's. `check.sh` asks
+with no token, a good one, one of a client without the keys and a used one (`tools/activate.py`).

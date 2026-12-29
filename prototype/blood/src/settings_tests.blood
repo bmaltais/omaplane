@@ -262,3 +262,152 @@ test "a broken set file says where, and a set that lacks a number says which" {
     assert told("[key]\nmaterial = mud") == "s.toml:2: no such material: material = mud"
     assert told("[overall]\ndepth = 1") == "the set has no overall.light_direction"
 }
+
+// ---- the settings' file ----
+
+/// A second start: an editor as shipped that reads the file.
+fn started(dir: str, text: str, mut said: Vec<str>) -> Editor needs { std.sys.Fs } fails { desk.sets.Bad } {
+    let none: Vec<str> = Vec.new()
+    let e = open_in(dir, mut none)?
+    e.read_lines(text, mut said)
+    e
+}
+
+/// The file after what happened to `e` since it was `filed`.
+fn saved(e: Editor, text: str, mut filed: Vec<(str, str)>) -> str {
+    let now = e.lines()
+    let out = patch(text, e.changed_lines(filed, now))
+    filed = now
+    out
+}
+
+fn same(a: Stood, b: Stood) -> bool {
+    if a.look != b.look { return false }
+    for i in 0..a.values.len() {
+        if std.f32.abs(a.values[i] - b.values[i]) > 0.001 { return false }
+    }
+    true
+}
+
+test "whatever is changed, the next start has it: every setting, by one rule" {
+    provide { std.sys.Host } {
+        let tmp = scratch()?
+        verify.property(seed: 7, trials: 40) { mut t =>
+            try {
+                let said: Vec<str> = Vec.new()
+                let e = open_in("$tmp/presets", mut said)?
+                let file: str = ""
+                let filed = e.lines()
+                for _ in 0..(1 + t.pick(30)) {
+                    let i = t.pick(e.table.rows.len())
+                    let r = e.table.rows[i].range
+                    let steps = std.f32.round((r.hi - r.lo) / r.step).to_u64()
+                    let act = t.pick(20)
+                    if act == 0 {
+                        let _ = e.pick_look(desk.look.name(t.pick(desk.look.LOOKS)))
+                    } else if act == 1 {
+                        let _ = e.undo()
+                    } else if act == 2 {
+                        let _ = e.reset()
+                    } else if act == 3 {
+                        let _ = e.reset_all()
+                    } else {
+                        let _ = e.set_value(i, r.lo + r.step * t.pick(steps + 1).to_f32())
+                    }
+                    file = saved(e, file, mut filed)
+                }
+                let again = started("$tmp/presets", file, mut said)?
+                said.is_empty() && same(again.stood(), e.stood())
+            } catch {
+                desk.sets.Bad { .. } => false
+            }
+        }
+    }
+}
+
+test "the file holds only what differs, and keeps what is not its to change" {
+    provide { std.sys.Host } {
+        let tmp = scratch()?
+        let said: Vec<str> = Vec.new()
+        let e = started("$tmp/presets", "", mut said)?
+        let filed = e.lines()
+        assert filed.is_empty()
+        assert e.set_value(at(e, "app.night"), 1.0)
+        assert e.set_value(at(e, "key.rest"), 9.0)
+        let file = saved(e, "", mut filed)
+        assert file == "${HEAD}app.night = Night\nkey.rest = 9\n"
+        // by hand: comments, a setting of another build, a broken line, a value no setting has
+        let by_hand = "# mine\nlamp.colour = 3\nkey.rest = 9\nwhat is this\noverall.depth = deep\ndock.hide = always\napp.night = Night\n"
+        let e = started("$tmp/presets", by_hand, mut said)?
+        assert e.value(at(e, "key.rest")) == 9.0 && e.value(at(e, "dock.hide")) == 2.0 && e.value(at(e, "app.night")) == 1.0
+        assert said.len() == 3
+        assert !e.can_undo()
+        let filed = e.lines()
+        assert e.set_value(at(e, "app.night"), 0.0)
+        assert e.set_value(at(e, "overall.depth"), 150.0)
+        assert saved(e, by_hand, mut filed) == "# mine\nlamp.colour = 3\nkey.rest = 9\nwhat is this\noverall.depth = 150\ndock.hide = always\n"
+    }
+}
+
+test "choosing a preset drops the changes to the look, reset to it drops them, reset all drops everything" {
+    provide { std.sys.Host } {
+        let tmp = scratch()?
+        let said: Vec<str> = Vec.new()
+        let e = started("$tmp/presets", "key.rest = 9\nlook = Low\napp.night = Night\n", mut said)?
+        // the look line counts wherever it stands: the numbers are its changes
+        assert e.look == "Low" && e.value(at(e, "key.rest")) == 9.0 && e.changes() == 1
+        let filed = e.lines()
+        let file = "key.rest = 9\nlook = Low\napp.night = Night\n"
+        assert e.reset()
+        file = saved(e, file, mut filed)
+        assert file == "look = Low\napp.night = Night\n"
+        assert e.set_value(at(e, "key.rest"), 9.0)
+        file = saved(e, file, mut filed)
+        assert e.pick_look("Moulded")
+        file = saved(e, file, mut filed)
+        assert file == "app.night = Night\n"
+        // every setting is either a habit or a number of the looks: none is lost between the two
+        for i in 0..e.table.rows.len() { assert e.is_habit(i) != e.number(e.table.rows[i].id).is_some() }
+        // a habit is no part of a look: nothing to put back to
+        let _ = e.set_value(at(e, "pointer.lies"), 0.0)
+        assert !e.put_back(at(e, "pointer.lies")) && e.value(at(e, "pointer.lies")) == 0.0
+        assert e.reset_all()
+        file = saved(e, file, mut filed)
+        assert file.is_empty() && e.value(at(e, "pointer.lies")) == 1.0
+        assert e.undo()
+        assert e.value(at(e, "app.night")) == 1.0 && e.value(at(e, "pointer.lies")) == 0.0
+        // a preset that is gone is said, and its line stays
+        let gone = started("$tmp/presets", "look = Gone\nkey.rest = 9\n", mut said)?
+        assert said == ["there is no preset called Gone"] && gone.value(at(gone, "key.rest")) == 9.0
+        let filed = gone.lines()
+        assert gone.set_value(at(gone, "app.night"), 1.0)
+        assert saved(gone, "look = Gone\nkey.rest = 9\n", mut filed) == "look = Gone\nkey.rest = 9\napp.night = Night\n"
+    }
+}
+
+test "what the command line asks holds for the run and is not kept" {
+    provide { std.sys.Host } {
+        let tmp = scratch()?
+        let said: Vec<str> = Vec.new()
+        let text = "key.rest = 9\n"
+        let e = started("$tmp/presets", text, mut said)?
+        let stood = e.stood()
+        e.habit.night = true
+        assert e.pick_look("Low")
+        assert e.set_value(at(e, "dock.form"), 0.0)
+        e.hold_run(stood)
+        // nothing to write: what is kept is as before the run
+        let filed = e.lines()
+        assert filed == [("key.rest", "9")]
+        // the person's own changes are kept, also of what was held
+        assert e.set_value(at(e, "overall.depth"), 150.0)
+        assert saved(e, text, mut filed) == "key.rest = 9\noverall.depth = 150\n"
+        assert e.set_value(at(e, "app.night"), 0.0)
+        assert e.set_value(at(e, "app.night"), 1.0)
+        assert saved(e, text, mut filed) == "key.rest = 9\napp.night = Night\n"
+        // a look the person picks is theirs, and takes the numbers with it; the dock stays held
+        assert e.pick_look("Moulded")
+        let now = e.lines()
+        assert now == [("app.night", "Night")]
+    }
+}

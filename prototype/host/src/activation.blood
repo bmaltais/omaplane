@@ -1,0 +1,86 @@
+/// `xdg_activation_v1`: a window asks for attention (`Window.calls`), with a token or without. A token is good
+/// when the person's doing stands behind it: it was asked for by the app that had the keys, or by the drawer for
+/// a start of its own (`Host.token`). A good one serves once, and for a while. What the drawer does about an ask
+/// is its own matter; `Window.called` says which good token it came with.
+namespace host.core
+
+/// How long a token stays good: a slow program's start is within it.
+const TOKEN_NS: u64 = 60000000000
+/// Good tokens held at once.
+const TOKENS: u64 = 64
+
+pub struct Token { name: str, made: u64 }
+
+/// The good tokens not yet used, oldest first.
+pub struct Tokens { held: Vec<Token> = [], count: u64 = 0 }
+
+/// A token's text, not one to be guessed from another. It is good only once `keep` has it.
+fn Tokens.text(mut t: Tokens, now: u64) -> str {
+    t.count += 1
+    "omaplane-${t.count}-${std.rand.splitmix_mix(now + t.count)}"
+}
+
+/// Drops what is no longer good at `now`.
+fn Tokens.age(mut t: Tokens, now: u64) { t.held.retain { x => now - x.made < TOKEN_NS } }
+
+/// Holds `name` as good from `now`.
+fn Tokens.keep(mut t: Tokens, name: str, now: u64) {
+    t.age(now)
+    if t.held.len() >= TOKENS {
+        let _ = t.held.remove(0) catch { std.NotFound { .. } => { return } }
+    }
+    t.held.push(Token { name: name.clone(), made: now })
+}
+
+/// Whether `name` is good at `now`; it is used up by this.
+fn Tokens.use_up(mut t: Tokens, name: str, now: u64) -> bool {
+    t.age(now)
+    let had = t.held.len()
+    t.held.retain { x => x.name != name }
+    t.held.len() < had
+}
+
+/// A good token.
+pub fn Host.token(mut h: Host) -> str {
+    let now = std.perf.now_ns()
+    let name = h.tokens.text(now)
+    h.tokens.keep(name, now)
+    name
+}
+
+fn Host.activation_request(mut h: Host, kind: u32, client: u64, r: host.api.Request) needs { host.wire.Wire } {
+    if kind == host.wire.ACTIVATION {
+        if r.opcode == 0 {
+            h.destroy(r.id)
+        } else if r.opcode == 1 {
+            let _ = h.create(r.id, host.wire.ACTIVATION_TOKEN, r.uint(0), 0)
+        } else {
+            h.activate(client, r.text(0), r.object(1))
+        }
+        return
+    }
+    if r.opcode == 4 { h.destroy(r.id) }
+    // what it is told of itself (serial, app id, surface) is not asked: who has the keys is what counts
+    if r.opcode != 3 { return }
+    let .Some(i) = h.object_index(r.id) else { return }
+    // a token's object, once used, belongs to nothing
+    if h.objects[i].target == 0 {
+        h.fail_client(r.id, 0u32, "this token was asked for already")
+        return
+    }
+    h.objects[i].target = 0
+    let in_use = h.keyboard_on != 0 && h.client_of(h.keyboard_on) == client
+    let name = if in_use { h.token() } else { h.tokens.text(std.perf.now_ns()) }
+    h.send(r.id, 0u32, [.Text(name)])
+}
+
+fn Host.activate(mut h: Host, client: u64, token: str, wl: u64) {
+    let surface = h.surface_named(client, wl)
+    let good = h.tokens.use_up(token, std.perf.now_ns())
+    for w in 0..h.windows.len() {
+        if h.windows[w].surface != surface { continue }
+        h.windows[w].calls += 1
+        h.windows[w].called = if good { token.clone() } else { "" }
+        h.changes += 1
+    }
+}

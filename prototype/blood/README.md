@@ -300,7 +300,24 @@ With reduced motion it stands still and its light stays.
 
 ## Kept over a restart
 
-`$XDG_STATE_HOME/omaplane/plane` (else under `~/.local/state`) has a line for each object the desk makes itself,
+**Your settings** are there again at the next start, with no save to press:
+`$XDG_CONFIG_HOME/omaplane/settings.conf` (else under `~/.config`) holds `look = NAME` when the look is not Moulded,
+and an `id = value` line for each thing you changed, by the ids of `build/desk --list`. A text file: edit it, or
+copy it to another computer (a preset of your own is a file of its own, in `values/presets`). It is written at
+once, whole or not at all, and only the lines of what you changed are touched: your comments, ids this build does
+not know and lines it cannot read stay (the last two are said at start). It is read when the desk starts, not
+while it runs.
+
+- Choosing a preset puts away your changes to the look (`Ctrl+Z` brings them back); what you change after it is
+  kept as the difference from it; "reset to the preset" drops that again.
+- Day or night, accent, motion, menus, the dock and the like are yours and no part of a look: neither choosing a
+  preset nor resetting to it touches them. **Reset all settings** (search, `--do settings.reset`; `Ctrl+Z` takes it
+  back) puts look and everything else as shipped.
+- What the command line asks (`--night`, `--set`, `--change`, `--keys` ...) holds for that run and is not written,
+  until you change that setting yourself. `--do` is an action like any other and is kept. A picture (`--shot`)
+  reads no file.
+
+**What is on the plane:** `$XDG_STATE_HOME/omaplane/plane` (else under `~/.local/state`) has a line for each object the desk makes itself,
 here the console and the cubes: place, open, floats, lifted, a cube's size. Windows are brought back by their
 shells. The console's own file of before (`omaplane/console`) is read once, while there is no `plane`.
 
@@ -347,6 +364,8 @@ console and cubes are in it like any window, by their desktop entry, app id or n
 - **Look.** A kept app that is not open lies flat on the tray; an open one stands up as a key; the one in use is
   that key pressed in, with an accent mark. One being started is half up, with a grey mark. Several windows of one
   app are one key with a count. Flat against raised says running or not without a row of dots.
+- **Asking:** an app that asks for attention and is not in use has a plate of the accent under its icon, and a
+  dot on its bar. It stays still, until it has the keys.
 - **Press:** not open: starts it, as the search does. Open: the view flies to it and it gets the keys. Already in
   use and all in view: back to where you were. Several windows: the menu lists them by title.
 - **Middle press:** one more. **Right press:** the object's own menu rows, then New window and Keep in dock or
@@ -361,8 +380,14 @@ console and cubes are in it like any window, by their desktop entry, app id or n
   `dock.menu`; keeping and moving can be undone. The kept apps and their order are one line each in
   `$XDG_STATE_HOME/omaplane/dock`.
 
-The settings themselves are not kept over a restart yet (nor are any others). An app asking for attention is not
-shown: the host has no xdg-activation. A window's picture on the key is for later. `tools/front.sh` checks it
+An app asks with
+`xdg_activation_v1`. Without a good token it is only marked. A good one comes from the app with the keys (a link
+opened from a terminal shows in the browser) or from a start of ours (`XDG_ACTIVATION_TOKEN`): the named app is
+gone to, and the view moves only if it was not all in sight. A start answered by a program that runs already leaves
+no empty slab behind. `attention.go` off: such asks are marked too (our starts are still gone to). The action is
+`app.attention`, and `p.list()` says `asks`.
+
+A window's picture on the key is for later. `tools/front.sh` checks the dock
 (part `dock`); its order, grouping, press meaning, hide rule and layout are unit tests.
 
 ## Layout
@@ -374,6 +399,7 @@ shown: the host has no xdg-activation. A window's picture on the key is for late
 | `src/presets.blood` | your presets' files: a built-in and what differs, the same as the Rust's |
 | `src/editor.blood` | the settings as you have them: `edit`, drags, undo, put back, compare, habits; the page keeps it |
 | `src/cli.blood` | those from the command line, until there is a panel |
+| `src/settings_file.blood` | what of them is kept over a restart: the file's text |
 | `src/anim.blood` | movement between states |
 | `src/history.blood`, `undo.blood` | the one history: what a step is; reading the plane into it, putting it back |
 | `src/act.blood`, `doing.blood` | the table of actions; the one function that does them |
@@ -384,7 +410,7 @@ shown: the host has no xdg-activation. A window's picture on the key is for late
 | `src/listing.blood`, `note.blood` | what is on the plane, as data; the words on an empty slab |
 | `src/input.blood`, `live.blood` | keys and pointer; the window's loop, which also waits for the apps |
 | `src/object.blood`, `on_the_plane.blood` | the rules of what is on the plane, one object for all (heights, room, riders); the stored list, what each object says of itself (its card), and what is done to any of them (take, move, let go, lift, place, close) |
-| `src/keeping.blood` | what is kept of the objects over a restart |
+| `src/keeping.blood` | what is kept of the objects over a restart; reading and writing the settings' file |
 | `src/pick.blood`, `hands.blood` | the one ray against every object; what the part it meets does, for the pointer |
 | `src/float.blood`, `lift.blood` | floating apps: the trade of places and the stop at a neighbour; lifting and dropping |
 | `src/console_app.blood` | the console as an app: select, move, float, close, its actions, what is kept of it |
@@ -423,6 +449,7 @@ shown: the host has no xdg-activation. A window's picture on the key is for late
 | `src/front.blood`, `front_parts.blood` | the front layer: its state, events and building; the search's parts |
 | `src/searching.blood`, `search.blood` | what the search finds and does; the order of its rows |
 | `src/dock.blood`, `dock_row.blood`, `dock_draw.blood` | the dock: its rules on plain data; its state, events and page; how its keys look |
+| `src/attention.blood`, `../host/src/activation.blood` | windows that ask for attention; the tokens that say the person asked |
 | `src/menu.blood`, `menu_rows.blood` | the right-click menu: opening, pointer, wheel, keys; its rows, as data |
 | `src/menu_draw.blood`, `menu_fan.blood`, `menu_mesh.blood` | its sun, ring and list; the fan's geometry; the slices |
 | `src/gpu_front.blood`, `shaders/front.wgsl` | the front layer on the card: over a kept picture of the plane, shadow, icons |

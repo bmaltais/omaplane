@@ -106,19 +106,25 @@ part_day() {
   is "opened by the search" "open true floats true at 1405,690"
   settle
 
-  # its place is kept over a restart; with "Console at start" off it starts closed
+  # its place and the settings are kept over a restart; with "Console at start" off it starts closed
   carry -600 150
-  is "put where it stays" "open true floats false at 805,840"
+  # where it lands off a window hangs on how high that one stands: what is kept is where it landed
+  is "put where it stays" "open true floats false at "
+  local put
+  put=$(console | grep -o 'floats false at [0-9]*,[0-9]*')
+  wtype -s 100 -k n
+  logged "night" "$dir/desk.log" '^state: .* night true '
   stop
   start
-  is "after a restart" "open true floats false at 805,840"
+  is "after a restart" "open true $put"
+  await "night is not kept over a restart" state " night true "
   grim "$dir/restart.png"
   wtype -s 100 -d 20 /
   logged "no search" "$dir/desk.log" '^front: shown true'
   wtype -s 100 -d 20 'console at start'
   logged "no setting" "$dir/desk.log" '^search: .*\[Console at start\]'
   wtype -s 100 -k Return
-  logged "not kept" "$XDG_STATE_HOME/omaplane/plane" '^console .* at_start false'
+  logged "not kept" "$XDG_CONFIG_HOME/omaplane/settings.conf" '^console.at_start = Off$'
   stop
   start
   is "with console.at_start off" "open false"

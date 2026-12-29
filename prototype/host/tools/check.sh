@@ -118,6 +118,26 @@ same "$shots/second.png" "$shots/after-rogue.png" || fail "a rogue client change
 sed "s/^/   /" "$work/rogue.log"
 echo "ok rogue clients ended, foot untouched"
 
+# asking for attention (xdg-activation): only what the app with the keys asked a token for is good, and once
+start_app activate.log timeout 20 python3 -I tools/activate.py
+cmd wait 2 || { cat "$work/activate.log"; fail "activate.py did not draw"; }
+w=$(list | grep -o 'win=[0-9]*' | tail -1 | cut -d= -f2)
+asked() { # calls so far, what follows
+  for _ in $(seq 50); do [[ $(list) == *"win=$w "*" calls=$1$2 size="* ]] && return 0; sleep 0.1; done
+  cat "$work/activate.log"
+  fail "asked $1$2: $(list)"
+}
+asked 1 ""
+cmd focus "$w"
+asked 2 " good"
+cmd focus 2
+asked 3 ""
+cmd focus "$w"
+asked 4 ""
+{ kill -9 "$app"; wait "$app"; } 2>/dev/null || true
+cmd settle
+echo "ok attention: asked without a token, with a good one, with one of an app without the keys, with a used one"
+
 # a GTK 4 window with a drop-down menu, which is a popup
 start_app menu.log env GDK_BACKEND=wayland GSK_RENDERER=cairo GTK_A11Y=none GDK_DEBUG=no-portals timeout 30 python3 tools/menu.py
 menu=$app

@@ -42,8 +42,7 @@ first places), `parts` holds only the page shown, and `Plane.sync` answers one v
 - The console is an app (`console_app.blood`): where it is, whether it is open and floats and how high are its
   object's (on_the_plane.blood), as any window's; `Scene.stand` is where it is drawn. Closed, the mixer is shut and
   the loop does not redial.
-- Settings are not kept over restarts (only presets are), so `console.at_start` is kept on the console's line of the
-  plane's file (keeping.blood).
+- `console.at_start` off: the console starts closed (keeping.blood).
 - `tools/headless.sh` unsets `PULSE_*` and `PIPEWIRE_*`: no hidden desk reaches the person's sound. A check that
   wants sound starts a server of its own and hands it in (`tools/sound.sh`).
 - A part is found again by its name after a relayout: column parts change their numbers when a column comes.
@@ -1042,3 +1041,30 @@ Form 2 of issue 28 is the row; the model of the plane (form 1) and drawing back 
   processor (1.0 at most), the whole frame 1.4 ms.
 - Left: icons larger than 32 px for the far view (with the dock, one way for bar, far view and dock); easing of
   key heights; at the middle of the stretch both looks are half there, if the view rests at 0.4.
+
+## Settings kept over a restart (2026-12-28, `prototype/blood-keep`)
+
+- The file (`settings_file.blood`) is patched, never rewritten from memory: a write changes the lines of what was
+  changed since the last one, on the file as it is then. So hand edits, comments, unknown ids and broken lines live
+  without any merge code. It is not watched (neither are preset files); an edit while the desk runs counts at the
+  next start, unless that same setting is changed in the desk first.
+- A habit is what `Habit.get` knows, no list of sections: that also mended "put back" on `pointer.lies` and
+  `console.at_start`, which set them off.
+- The command line's settings are remembered as held (saved value, forced value) and drop out when the person
+  changes them; they are part of an undo step.
+- Offscreen pictures read no file, so that a picture is the same on every computer. `tools/headless.sh` gives each
+  hidden session its own `XDG_CONFIG_HOME`.
+
+## Asking for attention (2026-12-28, `prototype/blood-keep`)
+
+- A token is good when the client that asks for it has the keyboard's focus. The serial is not checked: it says
+  when the person last did something, the focus already says whose doing it is. 60 s, once, not cryptographic (a
+  client on our socket is one we started or one of the owner's).
+- A program that runs already and answers a new start gives no window of that start's process, class or mark. Its
+  activation token is what names the start: the waiting slab goes, the window that asked is gone to. A new window
+  of the running program takes the start's place the same way when it asks before it is on the plane.
+- Nothing is gone to while the person drags, holds a button or has the search or a menu up: it is marked.
+- The mark is the accent's plate under the key's icon and a dot on the bar. No movement.
+- The dock's page was not redrawn on a change of look or night (`Page.follow`); mended with this.
+- Blood's lint does not take a `@c_fn` callback for a root: what only an app's request reaches looks unreached to
+  it (`unwired_export` on a tested method), so the tokens' once-only rule is checked by `../host/tools/check.sh`.
