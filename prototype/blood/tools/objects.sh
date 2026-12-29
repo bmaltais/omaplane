@@ -6,6 +6,7 @@
 #   tools/objects.sh [OUT]
 # cube:  turns, pauses (then nothing is drawn), is turned and given its next shape, casts its shadow on a window,
 #        is dragged onto it and carried by it, leaves the app its clicks, and comes off by its ring.
+# group: a tray drags its member along and takes in a window dropped on it.
 # float: a window dragged to free ground lies; over another it floats and shades it.
 set -euo pipefail
 # shellcheck source=window.sh
@@ -154,4 +155,33 @@ part_float() {
   grim "$dir/float.png"
 }
 
-checks objects "$@" -- cube float
+# A tray dragged by its bare ground takes what belongs to it along and nothing else; a window dropped on it belongs.
+# The rules are unit tests (src/groups_tests.blood); here the pointer, the drawing and the listing.
+part_group() {
+  local x y tx ty
+  run --app "$(asker one)" --app "$(asker two)" --do 'app.move slab.1 40 100' --do 'app.move slab.2 1400 100' \
+    --do 'group.new slab.1'
+  until_ "a group round the first" "group 1: slab.1 at="
+  until_ "both placed" "slab.1 running at=40,100 "
+  until_ "the second apart" "slab.2 running at=1400,100 "
+  settle
+  # its bare margin under the window
+  read -r x y <<<"$(at 250 436)"
+  read -r tx ty <<<"$(at 250 736)"
+  drag "$x" "$y" "$tx" "$ty"
+  until_ "the tray takes its member" "slab.1 running at=40,400 "
+  [ "$(place slab.2)" = "1400,100 480x320" ] || fail "one that does not belong moved: $(place slab.2)"
+  settle
+  move 2 60 520
+  until_ "dropped in" "group 1: slab.1 slab.2 at="
+  settle
+  grim "$dir/group.png"
+  # two steps back, over bare ground: the drop, then the tray with its member
+  point "to 1800 900"
+  press -M ctrl -k z
+  until_ "the drop undone" "group 1: slab.1 at="
+  press -M ctrl -k z
+  until_ "the tray and its member back" "slab.1 running at=40,100 "
+}
+
+checks objects "$@" -- cube float group

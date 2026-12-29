@@ -1184,3 +1184,17 @@ keys, any resize; a tile has no keys of its own (the menu closes it).
   movement speed; reduced motion or no speed: at once. While it grows, the face is the tile's.
 - **Left:** in the drawn-back view a tile's name plate lies over the tile, which says the same. A parking strip
   (option B) waits for groups.
+
+## Groups (2026-12-29, `prototype/blood-groups`, issue 30)
+
+- A tray is an `Object` with `mat`: it holds no room against others and nothing up, only against trays, and is not
+  in the heights at all. That is the one difference; drawing is a thin slab in one of eight palette slots (the
+  accents washed into the raised face), dragging is `goes_with` feeding the riders of any drag.
+- **Not by the rules of others:** members lie at height 0, inside the tray's 3 px (not raised by it); parking and
+  lifting are refused; `Close` removes the frame; the dock leaves it out; a rename is not undone; a removed group
+  is not offered by the search.
+- While a tray is dragged its members are up as a held window is. Where one would come down in something that
+  stays, or the tray on another tray, the whole group goes to the nearest place where none does.
+- A tray that grows (a drop, a new window) may come to lie over another tray or a window that is not its own;
+  belonging does not follow. A new window keeps off everything but the frames' own bare ground.
+- Belonging is `Plane.belong`, not a field of the object, so that a window its shell brings back later is still in.
