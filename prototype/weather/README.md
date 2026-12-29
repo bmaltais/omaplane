@@ -27,11 +27,17 @@ A turn is the thing's matrix. The land is grown once (`Kind.keep`), and its mode
 wet, frost, seasons and leaves are a few values the card puts on them (`thing.kind.Coat`, `paint.blood`). An hour
 step makes only the rim again (`Fittings`), about half a ms of the main loop.
 
+**Stepped into** (double click, Enter) its HUD says what the words before the land say, which are left out: the
+temperature in large with sky, wind, feels like, time and place; play or stop (Space); the next 24 hours as a line of
+time, temperature as a line, rain (snow: paler) as bars, the shown hour marked, to drag or wheel to a whole hour; and
+°C or °F. D and A are the hour after and before, as the arrows.
+
 ## The files
 
 | File (`src/`) | |
 |---|---|
 | `place.blood` | the place, from Omarchy's `weather.json` or `geo.omarchy.org`, rounded to 0.01 degree as it is read; which units a country gets |
+| `hud.blood` | the panes when stepped into, and a hand on them |
 | `ask.blood`, `live.blood` | the addresses; fetching with `curl` without ever waiting, what is kept in `~/.cache/omaplane/weather`, again every 15 minutes, later after each failure |
 | `read.blood`, `forecast.blood` | strict JSON in; whatever a server sends is read or refused |
 | `known.blood` | all that is known as plain values, written as one list of numbers and one short text |

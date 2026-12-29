@@ -53,6 +53,9 @@ struct Viewer {
     map: PlaneMap = PlaneMap.new()
     /// Where the HUD's components stand and are moved (hud_view.blood).
     hud: Hud = Hud.new()
+    /// The thing stepped into (inside.blood).
+    inside: Option<Inside> = .None
+    tapped: Option<Tapped> = .None
     /// The plane drawn back while its key is held (overview_view.blood).
     overview: Overview
     /// The view has been moved to show the first slab.
@@ -132,13 +135,13 @@ fn Page.layout(mut p: Page) {
     let dragged = p.name_of(p.dragged_part())
     p.scene.stand = p.console_stand()
     let shown = p.mixer.elements()
-    if !p.plane.console_open() || p.plane.object(CONSOLE_APP).folded() { shown.clear() }
+    if p.plane.aside || !p.plane.console_open() || p.plane.object(CONSOLE_APP).folded() { shown.clear() }
     p.plane.shape_console(p.scene.stand)
     p.plane.parts = if p.v.board { desk.scene.board_parts() } else { p.scene.desk_parts(shown) }
     p.scene.slabs = if p.v.board { [] } else { p.seen_outlines() }
     p.scene.keys = p.keys_now()
     p.scene.away = p.console_at().away
-    p.scene.ids = p.plane.slab_ids()
+    p.scene.ids = if p.plane.aside { [] } else { p.plane.slab_ids() }
     p.scene.tints = p.scene.ids.map { id => tint_of(p.plane.object(id)) }
     p.scene.leans = if p.v.board { [] } else { p.scene.ids.map { id => lean_of(p.plane.object(id)) } }
     let lifted: Option<u64> = if p.v.board { .None } else { p.plane.lifted() }
@@ -230,6 +233,11 @@ fn Page.on_plane(p: Page, x: f32, y: f32, v: desk.geom.View) -> (f32, f32) {
 
 /// The view goes to `to` in `seconds`, or with reduced motion at once.
 fn Page.go(mut p: Page, to: desk.geom.View, seconds: f32) {
+    // from inside, every turn, lean and zoom is about the thing
+    if p.inside_id() != 0 {
+        p.inside_go(p.stage(p.inside_id(), to.tilt, to.turn, .Some(to.zoom)), seconds)
+        return
+    }
     p.v.camera.go(to, if p.anim.reduced { 0.0 } else { seconds })
     p.view_old = true
 }
@@ -243,10 +251,11 @@ fn Page.zoom(mut p: Page, by: f32, about: Option<[f32; 2]>) {
     let to = p.v.camera.to
     // fine steps add up near 1 too, where the camera holds on to 1
     let from = if desk.geom.zoom_for(desk.geom.View { zoom: p.v.zoom_want, ..to }) == to.zoom { p.v.zoom_want } else { to.zoom }
-    let want = std.f32.clamp(from * std.f32.pow(1.1, by), 0.25, 4.0)
+    let inside = p.v.inside.is_some()
+    let want = std.f32.clamp(from * std.f32.pow(1.1, by), 0.25, if inside { CLOSEST } else { 4.0 })
     p.v.zoom_want = want
-    let next = desk.geom.View { zoom: desk.geom.zoom_for(desk.geom.View { zoom: want, ..to }), ..to }
-    if about is .Some(point) {
+    let next = desk.geom.View { zoom: if inside { want } else { desk.geom.zoom_for(desk.geom.View { zoom: want, ..to }) }, ..to }
+    if about is .Some(point) && !inside {
         // how far the point is from the one at the window's middle shrinks as the zoom grows, however it leans
         let share = 1.0 - to.zoom / next.zoom
         next.pan_x += (point[0] - to.pan_x - std.f32.floor(p.v.w.to_f32() * 0.5)) * share
@@ -356,6 +365,11 @@ fn Page.press(mut p: Page, x: f32, y: f32, mods: u32) needs { host.wire.Wire, ho
     if p.v.drag is .Orbit(_) { return }
     let id = p.hit(x, y)
     if id == 0 {
+        // inside, the ground turns the view about the thing
+        if p.v.inside.is_some() {
+            p.orbit(x, y, false)
+            return
+        }
         p.v.drag = .Pan(Pan { x, y, pan_x: p.v.camera.at.pan_x, pan_y: p.v.camera.at.pan_y })
         return
     }
@@ -579,11 +593,14 @@ fn Page.key(mut p: Page, key: u32, mods: u32, character: u32) needs { host.wire.
         p.do_(desk.act.call("turn").num("by", if c == 101 { -step } else { step }).flag("held", again))
     } else if again {
         return
+    } else if key == desk.ffi.XK_DELETE && mods & (desk.ffi.SHIFT | desk.ffi.ALT) == 0 {
+        // asks about the object in hand (ask.blood)
+        p.delete_key()
     } else if key == desk.ffi.XK_ESCAPE {
         // lets go of what is held, and looks straight down again
         p.v.drag = .Free
         p.v.seat.pressed = 0
-        p.do_(desk.act.call("view.straight"))
+        p.do_(if p.v.inside.is_some() { desk.act.call("app.maximize").flag("on", false) } else { desk.act.call("view.straight") })
     } else if c >= 49 && c <= 52 {
         p.do_(desk.act.call("look").word("which", "${c - 48}"))
     } else {

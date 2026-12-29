@@ -8,6 +8,8 @@
 - **HUD**: what is held to the window over the plane, not part of it: a list of components (the dock, the map), each
   with a place (one of eight), when it shows and a size.
 - **Map**: the small model of the plane in the HUD; its frame is the view, and dragging it moves the view.
+- **Stepping into** a thing: the camera goes to it until it fills the window and the desk gives way; what is
+  held to the window then is its app's **panes**, components of the HUD.
 - **Element**: one interface part, described by what it is: its role, place, size, state, value, label and what it sits on. It never says how it looks.
 - **Surface**: a face of an app that elements sit on, level or leaning. Elements lie square on it.
 - **Role**: what an element is for (key, dial, slider, field), whatever it is made of.

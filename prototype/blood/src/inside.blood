@@ -1,0 +1,290 @@
+/// Stepping into a thing (`app.maximize` of one; a window fills the view instead, large.blood): the camera flies
+/// to it, the rest of the desk gives way and its app's own HUD comes (pane.blood). Out again, the camera is where
+/// it was. How close and how leaned is the app's to suggest (`thing.kind.About.inside`); nothing here names a kind.
+namespace desk.app
+
+/// The nearest a thing is seen from inside: nearer than the desk's own zoom goes, so that a small one fills too.
+const CLOSEST: f32 = 8.0
+/// Between the HUD and the thing, px.
+const ROOM: f32 = 8.0
+
+/// The thing stepped into.
+struct Inside {
+    id: u32
+    /// The camera before, which is gone back to.
+    from: desk.geom.View
+    /// What its app's panes show, as last asked, and at which version.
+    shows: Vec<thing.kind.Shows> = []
+    have: u32 = 0
+    /// How many apps and things there were: one that comes then would be hidden, so it is stepped out for.
+    many: u64
+}
+
+/// A click on a thing from outside, which a second one makes a double click: what the thing and the view were
+/// before it, to take back what the first one did.
+@derive(Copy)
+struct Tapped { id: u32, at: u64, spot: [f32; 2], view: desk.geom.View, state: thing.kind.State, steps: u64, clicked: bool = false, second: bool = false }
+
+/// A button went down on thing `id`.
+fn Page.tap_down(mut p: Page, id: u32, x: f32, y: f32) {
+    let .Some(i) = p.plane.thing_index(id) else { return }
+    if p.v.inside.is_some() { return }
+    let now = std.perf.now_ns()
+    if p.v.tapped is .Some(t) && t.id == id && p.again((id, t.at, t.spot, false), x, y, now) {
+        if t.clicked { p.v.tapped = .Some(Tapped { second: true, ..t }) }
+        return
+    }
+    p.v.tapped = .Some(Tapped { id, at: now, spot: [x, y], view: p.v.camera.to, state: p.plane.things[i].state, steps: p.past.history.done.len() })
+}
+
+/// It was let go without a drag: true when it was the second of two, and the thing is stepped into instead.
+fn Page.tap_up(mut p: Page, id: u32) -> bool needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    let .Some(t) = p.v.tapped else { return false }
+    if t.id != id { return false }
+    if !t.second {
+        p.v.tapped = .Some(Tapped { clicked: true, ..t })
+        return false
+    }
+    p.v.tapped = .None
+    while p.past.history.done.len() > t.steps {
+        if !p.step_back(false).done { break }
+        let _ = p.past.history.undone.pop() catch { std.NotFound { .. } => { break } }
+    }
+    if p.plane.thing_index(id) is .Some(i) {
+        p.plane.things[i].state = t.state
+        p.things_old = true
+    }
+    p.do_(desk.act.call("app.maximize").word("app", thing_name(id)))
+    true
+}
+
+/// The thing stepped into (0: none).
+fn Page.inside_id(p: Page) -> u32 { if p.v.inside is .Some(i) { i.id } else { 0u32 } }
+
+/// Whether object `id` is there to be seen and met: inside one thing, the rest of the desk has given way.
+fn Page.shown_here(p: Page, id: u32) -> bool { p.v.inside.is_none() || p.inside_id() == id }
+
+/// Whether component `i` of the HUD belongs to where the person is.
+fn Page.in_context(p: Page, i: u64) -> bool {
+    match p.v.hud.list[i].at {
+        .Desk => p.v.inside.is_none()
+        .Inside => p.v.inside.is_some()
+        .App(k) => p.plane.thing_index(p.inside_id()) is .Some(t) && p.plane.things[t].kind == k
+    }
+}
+
+/// What is built of the plane, when what of it shows has changed.
+fn Page.shown_anew(mut p: Page) {
+    p.plane.aside = p.v.inside.is_some()
+    p.v.parts_old = true
+    p.solid_old = true
+    p.ink_old = true
+    p.globals_old = true
+    p.view_old = true
+    p.things_old = true
+    p.apps_old = true
+}
+
+/// Steps into thing `id`, or with `on` false out of it; neither said: the other one.
+fn Page.enter(mut p: Page, id: u32, on: Option<bool>) -> desk.act.Answer needs { host.wire.Wire, host.wire.Server, std.sys.Fs } {
+    let inside = p.inside_id() == id
+    if (on ?? !inside) == inside { return p.answer(id) }
+    if inside { p.step_out() } else { p.step_in(id) }
+    p.answer(id)
+}
+
+fn Page.step_in(mut p: Page, id: u32) needs { host.wire.Wire, host.wire.Server, std.sys.Fs } {
+    if p.v.inside.is_some() { p.step_out() }
+    let .Some(i) = p.plane.thing_index(id) else { return }
+    if p.v.board { p.show(false) }
+    let _ = p.restore_large()
+    p.unpark(id)
+    let _ = p.plane.level(0.0, 0, [], false)
+    let _ = p.dock_take_keys(false)
+    p.take_keys()
+    // the keys are its app's while inside
+    p.v.thing = id
+    p.v.seat.focus = 0
+    p.v.over_thing = 0
+    p.v.inside = .Some(Inside { id, from: p.v.camera.to, many: p.plane.slabs.len() + p.plane.things.len() })
+    p.plane.things[i].state.inside = true
+    let _ = p.told(id, .Step { dt: 0.0, moving: false })
+    p.shown_anew()
+    p.panes_take()
+    let close = p.plane.kinds[p.plane.things[i].kind].about.inside
+    p.aim = .Nothing
+    p.inside_go(p.stage(id, close.tilt, 0.0, .None), FLIGHT)
+}
+
+/// Out goes back to `view`.
+fn Page.come_from(mut p: Page, view: desk.geom.View) {
+    let .Some(now) = std.mem.replace(mut p.v.inside, .None) else { return }
+    now.from = view
+    p.v.inside = .Some(move now)
+}
+
+/// The camera to `to`, which may be nearer than the desk's own zoom goes.
+fn Page.inside_go(mut p: Page, to: desk.geom.View, seconds: f32) {
+    let held = desk.geom.View { tilt: std.f32.clamp(to.tilt, -50.0, 50.0), zoom: std.f32.clamp(to.zoom, 0.25, CLOSEST), ..to }
+    p.v.camera.head(held, if p.anim.reduced { 0.0 } else { seconds })
+    p.view_old = true
+}
+
+/// No longer inside, the camera left as it is: for what goes elsewhere by itself.
+fn Page.leave_inside(mut p: Page) {
+    let .Some(was) = std.mem.replace(mut p.v.inside, .None) else { return }
+    if p.plane.thing_index(was.id) is .Some(i) { p.plane.things[i].state.inside = false }
+    p.shown_anew()
+}
+
+/// Out again, the camera exactly where it was.
+fn Page.step_out(mut p: Page) needs { std.sys.Fs } {
+    let .Some(was) = p.v.inside else { return }
+    let from = was.from
+    let id = was.id
+    p.leave_inside()
+    let _ = p.told(id, .Step { dt: 0.0, moving: false })
+    p.v.camera.head(from, if p.anim.reduced { 0.0 } else { FLIGHT })
+    p.view_old = true
+}
+
+/// What holds while inside: the thing is still there and nothing came that the person has to see; what its panes
+/// show is asked again when its app says it changed.
+fn Page.inside_mind(mut p: Page) needs { std.sys.Fs } {
+    let .Some(inside) = p.v.inside else { return }
+    let id = inside.id
+    let many = inside.many
+    let now = p.plane.slabs.len() + p.plane.things.len()
+    if p.plane.thing_index(id) is .None || p.plane.object(id).gone || p.plane.object(id).folded() || p.plane.large is .Some(_) || p.v.board || now > many {
+        p.step_out()
+        return
+    }
+    let .Some(still) = std.mem.replace(mut p.v.inside, .None) else { return }
+    still.many = now
+    p.v.inside = .Some(move still)
+    p.panes_take()
+}
+
+/// Asks the app for what its panes show, when that is another version; a pane that changed is drawn anew.
+fn Page.panes_take(mut p: Page) {
+    let .Some(inside) = p.v.inside else { return }
+    let have = inside.have
+    let .Some(i) = p.plane.thing_index(inside.id) else { return }
+    let want = p.look_of(p.plane.things[i]).own.hud
+    if want == have { return }
+    let shows: Vec<thing.kind.Shows> = []
+    let values = p.settings.habit.values(p.plane.kinds, p.plane.things[i].kind)
+    if p.asked(i, values, .Hud, want) is .Hud(s) { for x in s { shows.push(x.clone()) } }
+    for n in 0..p.v.hud.list.len() {
+        let .App(pane) = p.v.hud.list[n].holds else { continue }
+        if !p.in_context(n) { continue }
+        let was = p.pane_of(pane)
+        if pane >= shows.len() || was != shows[pane] { p.v.hud.trays[n].old = true }
+    }
+    let .Some(now) = std.mem.replace(mut p.v.inside, .None) else { return }
+    now.shows = move shows
+    now.have = want
+    p.v.inside = .Some(move now)
+}
+
+/// What pane number `pane` shows.
+fn Page.pane_of(p: Page, pane: u64) -> thing.kind.Shows {
+    let .Some(inside) = p.v.inside else { return .Nothing }
+    if pane < inside.shows.len() { inside.shows[pane].clone() } else { .Nothing }
+}
+
+/// Tells the app what a hand did to its pane number `pane`.
+fn Page.pane_told(mut p: Page, pane: u64, value: f32, held: bool) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    let id = p.inside_id()
+    if id == 0 { return }
+    let .Some(r) = p.asked_of(id, .Hud { pane: pane.to_u32(), value, held }) else { return }
+    // as a row of its menu does it, so that it can be taken back
+    if r.set is .Some(set) && p.plane.thing_index(id) is .Some(i) { let _ = p.act(desk.act.call("setting.set").word("id", p.plane.setting_id(p.plane.things[i].kind, set.0)).num("value", set.1)) }
+    p.panes_take()
+}
+
+/// The room the HUD leaves the thing: from under what is at the top to over what is at the bottom.
+fn Page.free_room(p: Page) -> (f32, f32) {
+    let h = p.v.h.to_f32()
+    let list = p.hud_list()
+    let at = desk.hud.layout(p.v.w.to_f32(), h, list)
+    let top: f32 = 0.0
+    let bottom = h
+    for i in 0..list.len() {
+        let .Some(r) = at[i] else { continue }
+        if list[i].when != desk.hud.ALWAYS { continue }
+        let (_, down) = desk.hud.side(list[i].place)
+        if down < 0.0 { top = std.f32.max(top, r.y + r.h + ROOM) }
+        if down > 0.0 { bottom = std.f32.min(bottom, r.y - ROOM) }
+    }
+    (top, std.f32.max(bottom, top + 100.0))
+}
+
+/// Points round what there is of thing `id`, in the world: its model's cylinder, else a ball of its reach.
+fn Page.round(p: Page, id: u32) -> Vec<[f32; 3]> {
+    let .Some(i) = p.plane.thing_index(id) else { return [] }
+    let t = p.plane.things[i]
+    let o = p.plane.object(id)
+    let mid = p.thing_height(t)
+    let radius = p.plane.kinds[t.kind].about.reach * o.half
+    let low = mid - o.half
+    let high = mid + o.half
+    if p.plane.own_of(id) is .Some(k) && p.plane.own[k].around > 0.0 {
+        radius = p.plane.own[k].around * o.half
+        low = mid + (p.plane.own[k].lo[2] - 1.0) * o.half
+        high = mid + (p.plane.own[k].hi[2] - 1.0) * o.half
+    }
+    let out: Vec<[f32; 3]> = []
+    for k in 0..16u64 {
+        let a = k.to_f32() * std.f32.TAU / 16.0
+        for z in [low, high] { out.push([o.at[0] + radius * std.f32.cos(a), o.at[1] + radius * std.f32.sin(a), z]) }
+    }
+    out
+}
+
+/// The view of thing `id` from inside, leaned `tilt` and turned `turn`: at `zoom` (none: as large as its app
+/// asks), its middle in the middle of what the HUD leaves free.
+fn Page.stage(p: Page, id: u32, tilt: f32, turn: f32, zoom: Option<f32>) -> desk.geom.View {
+    let w = p.v.w.to_f32()
+    let h = p.v.h.to_f32()
+    let points = p.round(id)
+    let fill: f32 = if p.plane.thing_index(id) is .Some(i) { p.plane.kinds[p.plane.things[i].kind].about.inside.fill } else { 0.8 }
+    let (top, bottom) = p.free_room()
+    framed(points, w, h, desk.geom.View { tilt: std.f32.clamp(tilt, -50.0, 50.0), turn, zoom: zoom ?? 1.0, ..home(false) }, fill, top, bottom, zoom is .None)
+}
+
+/// The view like `of` whose window has `points` in the middle of `top` to `bottom`; `sized`: zoomed too, so that
+/// they fill `fill` of that room.
+fn framed(points: [[f32; 3]], w: f32, h: f32, of: desk.geom.View, fill: f32, top: f32, bottom: f32, sized: bool) -> desk.geom.View {
+    let v = of
+    if points.is_empty() { return v }
+    let mid: [f32; 2] = [0.0, 0.0]
+    for q in points {
+        mid[0] += q[0] / points.len().to_f32()
+        mid[1] += q[1] / points.len().to_f32()
+    }
+    v.pan_x = mid[0] - std.f32.floor(w * 0.5)
+    v.pan_y = mid[1] - std.f32.floor(h * 0.5)
+    // each round puts it nearer: the perspective is not straight
+    for _ in 0..12 {
+        let left: f32 = std.f32.MAX
+        let up: f32 = std.f32.MAX
+        let right: f32 = -std.f32.MAX
+        let down: f32 = -std.f32.MAX
+        for q in points {
+            let at = desk.geom.project(q, w, h, v)
+            left = std.f32.min(left, at.0)
+            right = std.f32.max(right, at.0)
+            up = std.f32.min(up, at.1)
+            down = std.f32.max(down, at.1)
+        }
+        if sized {
+            let by = std.f32.min(fill * (bottom - top) / std.f32.max(down - up, 1.0), fill * w / std.f32.max(right - left, 1.0))
+            v.zoom = std.f32.clamp(v.zoom * std.f32.clamp(by, 0.5, 2.0), 0.25, CLOSEST)
+        }
+        let by = desk.geom.into_plane(v, [(left + right - w) * 0.5, (up + down - top - bottom) * 0.5, 0.0])
+        v.pan_x += by[0] / v.zoom
+        v.pan_y += by[1] / v.zoom
+    }
+    v
+}

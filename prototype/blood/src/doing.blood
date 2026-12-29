@@ -79,6 +79,8 @@ fn Page.view_on(p: Page, id: u32, fit: bool) -> desk.geom.View {
 }
 
 fn Page.fly(mut p: Page, to: desk.geom.View, aim: Aim) {
+    // going elsewhere is going out first
+    p.leave_inside()
     p.go(to, FLIGHT)
     p.aim = aim
     p.aimed = p.v.camera.to
@@ -146,7 +148,7 @@ fn Page.meant(p: Page, c: desk.act.Call) -> Result<u32, str> {
     if c.text("app") is .Some(name) {
         return if p.plane.called(name) is .Some(id) { .Ok(id) } else { .Err("there is no app called '$name' on the plane") }
     }
-    for id in [p.v.hands.keys, p.focused(), p.v.thing] {
+    for id in [p.inside_id(), p.v.hands.keys, p.focused(), p.v.thing] {
         if object_index(p.plane.objects, id).is_some() { return .Ok(id) }
     }
     .Err("which app? none has the keys and none is focused")
@@ -241,7 +243,7 @@ fn Page.for_app(mut p: Page, id: u32, verb: desk.act.Verb, c: desk.act.Call) -> 
         return p.answer(id)
     }
     let slab = p.plane.slab_index(id)
-    let no_window: str = "only a window takes keys, fills the view and has its size asked of it"
+    let no_window: str = "only a window takes keys and has its size asked of it"
     match verb {
         .AppGo => if o.mat { p.go_group(id) } else { p.visit(id, false) }
         .AppFit => p.visit(id, true)
@@ -250,6 +252,7 @@ fn Page.for_app(mut p: Page, id: u32, verb: desk.act.Verb, c: desk.act.Call) -> 
             p.answer(id)
         }
         .AppClose => p.close_object(id)
+        .AppAskClose => p.ask_close(id)
         .AppLift => p.lift(id, c.is_on("up"))
         .AppAttention => {
             let .Some(i) = slab else { return desk.act.no("only a window asks for attention") }
@@ -275,6 +278,7 @@ fn Page.for_app(mut p: Page, id: u32, verb: desk.act.Verb, c: desk.act.Call) -> 
             p.size_app(i, (c.number("width") ?? 0.0).to_i64(), (c.number("height") ?? 0.0).to_i64(), c.is_on("from_left") ?? false, c.is_on("from_top") ?? false)
         }
         .AppMaximize => {
+            if p.plane.thing_index(id) is .Some(_) { return p.enter(id, c.is_on("on")) }
             let .Some(i) = slab else { return desk.act.no(no_window) }
             p.maximize_app(i, c.is_on("on"))
         }
@@ -318,7 +322,7 @@ fn Page.perform(mut p: Page, verb: desk.act.Verb, c: desk.act.Call) -> desk.act.
             p.set_open(id, true)
             p.visit(id, false)
         }
-        .AppGo | .KeysGive | .AppClose | .AppMaximize | .AppLift | .AppPark | .AppFit | .AppMove | .AppResize | .AppAttention => match p.meant(c) {
+        .AppGo | .KeysGive | .AppClose | .AppAskClose | .AppMaximize | .AppLift | .AppPark | .AppFit | .AppMove | .AppResize | .AppAttention => match p.meant(c) {
             .Ok(id) => p.for_app(id, verb, c)
             .Err(why) => desk.act.no(why)
         }
@@ -556,7 +560,7 @@ fn Page.select(mut p: Page, id: u32) needs { host.wire.Wire, host.wire.Server } 
 
 /// Straight down on `id`, which is selected; with `fit` as close as shows all of it, and there already back to
 /// where the person was. `view.back` comes back.
-fn Page.visit(mut p: Page, id: u32, fit: bool) -> desk.act.Answer needs { host.wire.Wire, host.wire.Server } {
+fn Page.visit(mut p: Page, id: u32, fit: bool) -> desk.act.Answer needs { std.sys.Fs, host.wire.Wire, host.wire.Server } {
     if p.plane.lifted() is .Some(_) && (fit || !p.plane.is_large(id)) { let _ = p.restore_large() }
     let was = p.here()
     if p.v.board { p.show(false) }
@@ -581,10 +585,14 @@ fn Page.view_of(p: Page, stop: desk.trail.Stop) -> desk.geom.View {
 
 /// The view before the last jump, and who had the keys then. It is a move like any other, so `undo` takes it
 /// back.
-fn Page.go_back(mut p: Page) -> desk.act.Answer needs { host.wire.Wire, host.wire.Server } {
+fn Page.go_back(mut p: Page) -> desk.act.Answer needs { std.sys.Fs, host.wire.Wire, host.wire.Server } {
     // a jump still waiting for its app is the last one: it is not made
     if p.wanted is .Some(_) {
         p.wanted = .None
+        return desk.act.done()
+    }
+    if p.v.inside.is_some() {
+        p.step_out()
         return desk.act.done()
     }
     let here = p.here()

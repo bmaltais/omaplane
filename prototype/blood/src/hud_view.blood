@@ -1,4 +1,4 @@
-/// The HUD on the screen: every entry of `desk.hud.list` with its place, its "when", its coming and going and its
+/// The HUD on the screen: every entry of `desk.hud.list_of` with its place, its "when", its coming and going and its
 /// picture, and arranging them by hand: a drag of a component by its plate, its menu, the eight places. No rule
 /// here names a component; what is in one is asked of its content.
 namespace desk.app
@@ -12,7 +12,7 @@ const SOFT: f32 = 0.7
 
 /// Which content a component has, as a value to match on.
 @derive(Copy, Eq)
-enum Of { Dock, Map, Keys }
+enum Of { Dock, Map, Keys, Pane }
 
 /// A component taken: which, where in it the pointer is, and where it was taken. `held`: a button holds it (else
 /// it is in hand until the next click: the menu's Move). `going` once it has moved.
@@ -37,7 +37,7 @@ struct Hud {
 }
 
 fn Hud.new() -> Hud {
-    let list = desk.hud.list()
+    let list = desk.hud.list_of(desk.app.bundled())
     let trays: Vec<Tray> = []
     for _ in 0..list.len() { trays.push(Tray.new()) }
     let slots = Tray.new()
@@ -50,6 +50,7 @@ fn Page.of(p: Page, i: u64) -> Of {
         .Dock => .Dock
         .Map => .Map
         .Keys(_) => .Keys
+        .App(pane) => if p.pane_of(pane) is .Buttons(_) { .Keys } else { .Pane }
     }
 }
 
@@ -63,7 +64,7 @@ fn Page.hud_list(p: Page) -> Vec<desk.hud.Component> {
     for i in 0..p.v.hud.list.len() {
         // arranging shows what the settings have, whatever a key hid
         let set = p.hud_value(i, desk.hud.SHOW)
-        let when = if p.v.hud.arranging { set } else { p.v.hud.trays[i].pin.over(set) }
+        let when = if !p.in_context(i) { desk.hud.NEVER } else if p.v.hud.arranging { set } else { p.v.hud.trays[i].pin.over(set) }
         let place = p.hud_value(i, desk.hud.PLACE)
         let stays = p.hud_value(i, desk.hud.STAYS) == 1
         let order = p.hud_value(i, desk.hud.ORDER)
@@ -78,9 +79,15 @@ fn Page.hud_list(p: Page) -> Vec<desk.hud.Component> {
                 let map = desk.map.size(w, p.v.h.to_f32())
                 size = [map[0], map[1], map[0]]
             }
-            .Keys(keys) => {
-                let row = desk.dock.layout(w - 2.0 * desk.hud.MARGIN, keys.len(), 0).panel
+            .Keys(_) => {
+                let faces = p.faces_of(i) ?? []
+                let row = keys_layout(w, faces.view_of()).panel
                 size = [row.w, row.h, row.w]
+            }
+            .App(pane) => if p.in_context(i) {
+                let shows = p.pane_of(pane)
+                size = pane_size(shows, w)
+                if shows is .Nothing { when = desk.hud.NEVER }
             }
         }
         out.push(desk.hud.Component { name: "", place, when, stays, order, wide: size[0], tall: size[1], least: size[2] })
@@ -121,13 +128,14 @@ fn Page.component_mind(mut p: Page, i: u64, it: desk.hud.Component, at: Option<d
     match of {
         .Dock => p.dock_mind()
         .Map => p.map_mind()
-        .Keys => {}
+        .Keys | .Pane => {}
     }
     if at is .Some(r) {
         match of {
             .Dock => p.row_mind(r)
             .Map => p.panel_at(i, r)
             .Keys => p.keys_place(i, r)
+            .Pane => p.panel_at(i, r)
         }
     }
     let filled = p.plane.large is .Some(_)
@@ -168,6 +176,7 @@ fn Page.component_held(p: Page, i: u64) -> bool {
         .Dock => p.v.dock.keys || p.v.dock.drag is .Some(_) || !p.v.dock.menu_of.is_empty()
         .Map => p.v.map.held() || p.v.map.menu_of != 0
         .Keys => false
+        .Pane => p.v.hud.trays[i].pressed is .Some(_)
     }
 }
 
@@ -210,7 +219,7 @@ fn Page.slots_mind(mut p: Page, away: bool) {
         let near = if moving { desk.hud.nearest(p.v.at[0], p.v.at[1], w, h) } else { 8u32 }
         let taken: [bool; 8] = [false; 8]
         for i in 0..p.v.hud.trays.len() {
-            if p.hud_value(i, desk.hud.SHOW) != desk.hud.NEVER && !(p.v.hud.carry is .Some(c) && c.i == i && c.going) { taken[std.num.min(p.hud_value(i, desk.hud.PLACE), 7).to_u64()] = true }
+            if p.in_context(i) && p.hud_value(i, desk.hud.SHOW) != desk.hud.NEVER && !(p.v.hud.carry is .Some(c) && c.i == i && c.going) { taken[std.num.min(p.hud_value(i, desk.hud.PLACE), 7).to_u64()] = true }
         }
         let panel = desk.hud.slots(w, h)[0]
         if near != p.v.hud.near || taken != p.v.hud.taken || panel.corners() != p.v.hud.slots.panel.corners() {
@@ -300,7 +309,7 @@ fn Page.hud_arrange(mut p: Page, name: Option<str>, on: Option<bool>) -> desk.ac
 fn Page.hud_away(p: Page) -> Vec<(str, str)> {
     let out: Vec<(str, str)> = []
     for i in 0..p.v.hud.list.len() {
-        if p.hud_value(i, desk.hud.SHOW) == desk.hud.NEVER { out.push((p.v.hud.list[i].id.clone(), p.v.hud.list[i].title.clone())) }
+        if p.in_context(i) && p.hud_value(i, desk.hud.SHOW) == desk.hud.NEVER { out.push((p.v.hud.list[i].id.clone(), p.v.hud.list[i].title.clone())) }
     }
     out
 }
@@ -331,6 +340,7 @@ fn Page.component_claims(p: Page, i: u64, button: u32, mods: u32) -> bool {
         // the right button and Ctrl turn the view, the ground is the map's
         .Map => button == desk.ffi.RIGHT_BUTTON || mods & desk.ffi.CTRL != 0 || p.map_hit(x, y) is .Some(_) || desk.map.ground_of(p.v.hud.trays[i].panel).has(x, y - p.hud_dy(i))
         .Keys => button == desk.ffi.LEFT_BUTTON && p.spot_hit(i, x, y) is .Some(_)
+        .Pane => button == desk.ffi.LEFT_BUTTON && p.on_line(i, x, y)
     }
 }
 
@@ -341,6 +351,7 @@ fn Page.component_shape(p: Page, i: u64, x: f32, y: f32) -> u32 {
         .Dock => if p.v.dock.drag is .Some(d) && d.going { GRABBING } else if p.dock_hit(x, y) is .Some(_) { HAND } else { GRAB }
         .Map => p.map_shape(i, x, y)
         .Keys => if p.spot_hit(i, x, y) is .Some(_) { HAND } else { GRAB }
+        .Pane => if p.on_line(i, x, y) { HAND } else { GRAB }
     }
 }
 
@@ -371,7 +382,7 @@ fn Page.hud_event(mut p: Page, ev: desk.ffi.Event) -> bool needs { host.wire.Wir
         if !p.plane_holds() {
             for i in 0..p.v.hud.trays.len() {
                 if p.component_covers(i, ev.x, ev.y) { continue }
-                p.v.hud.trays[i].edge(ev.x, ev.y, p.v.w.to_f32(), p.v.h.to_f32(), p.hud_value(i, desk.hud.SHOW) != desk.hud.NEVER)
+                p.v.hud.trays[i].edge(ev.x, ev.y, p.v.w.to_f32(), p.v.h.to_f32(), p.in_context(i) && p.hud_value(i, desk.hud.SHOW) != desk.hud.NEVER)
             }
         }
         return p.v.hud.arranging && p.hud_covers(ev.x, ev.y)
@@ -494,6 +505,7 @@ fn Page.component_build(mut p: Page, i: u64) needs { desk.ffi.Hb, desk.ffi.Ft, d
         .Dock => p.dock_build()
         .Map => p.map_build()
         .Keys => p.keys_build(i)
+        .Pane => p.pane_build(i)
     }
 }
 
@@ -567,5 +579,9 @@ fn Page.component_line(p: Page, i: u64) -> str {
         .Dock => p.dock_line()
         .Map => p.map_line()
         .Keys => p.keys_line(i)
+        .Pane => {
+            let r = p.v.hud.trays[i].panel
+            if p.v.hud.trays[i].used { "shown ${p.v.hud.trays[i].shown} t ${p.v.hud.trays[i].t} panel ${r.x.to_i32()},${r.y.to_i32()},${r.w.to_i32()},${r.h.to_i32()} ${if p.line_of(i) is .Some(t) { "at ${t.at}" } else { "" }}" } else { "" }
+        }
     }
 }

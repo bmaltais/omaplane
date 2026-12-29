@@ -84,7 +84,8 @@ In the window:
   (across) and leans (up and down), `O` `L` zoom, drag bare canvas or `Ctrl` and arrows to pan, `Esc` straight down,
   `Ctrl+0` home. The wheel over anything but a dial, a slider or an app (and `Ctrl` and the wheel over anything)
   zooms about the pointer.
-- **Apps:** `Ctrl+W` closes the focused app.
+- **Apps:** `Ctrl+W` closes the focused app. `Delete` asks whether to close the selected object (see "Close,
+  asked first").
 - **Settings:** `1` to `4` look, `N` night, `A` accent, `M` the map, `G` glass, `V` velvet.
 - **Undo:** `Ctrl+Z` (or `Z`) back, `Ctrl+Shift+Z` (or `Ctrl+Y`) forward again; see "Undo".
 - **Search:** `/` or `Super+Space` (see "The search").
@@ -329,6 +330,26 @@ With reduced motion it stands still and its light stays.
 Start it from the search (`/`, "weather" or "forecast", Enter) or with `build/desk --do 'thing.start weather'`: the
 land round you with the next 24 hours' weather. Its controls and settings are in `../weather/README.md`.
 
+## Stepping into a thing
+
+Double click a thing, press Enter with it selected, take "Step inside" from its menu, or `app.maximize thing.N`: the
+camera flies to it until it fills the window, leaned as its app suggests, and the rest of the desk gives way (its
+light stays). What a window does with these is fill the view; a thing has no flat face to fill it with, so it is
+stepped into. `Esc`, the **Back** button, `Ctrl+Z` or "Step out" come out, the camera exactly where it was;
+`Backspace`, going elsewhere, a new app, the board or the overview come out too.
+
+Inside, a drag beside the thing (or one its app has no use for) turns and leans the view about it; the wheel is the
+app's where it takes it, else it zooms. Clicks and keys are the app's; nothing is moved or resized; `Delete` asks
+about it as anywhere. Looking round is no step of undo, so `Ctrl+Z` takes back what was done to the thing and then
+the way in. A double click outside takes back what its first click did.
+
+**An app's own HUD** is shown inside: `thing.kind.About.hud` names its panes (`key`, `name`, a place among the
+eight), `bring(.Hud)` says what each shows now (`thing.kind.Shows`: a row of buttons or a choice, a timeline, a
+reading), `look().own.hud` is another number when that is another, and a hand on one arrives as
+`Message.Hud { pane, value, held }`. `About.inside` is the lean and fill asked for; `State.inside` says it is
+stepped into. They are components of the desk's HUD like any other: dragged, hidden, brought back and kept, per
+app (`weather.day.place` and the like).
+
 ## What a thing's app brings
 
 A thing's body may be its app's own model, with pictures on it, copies of shapes, soft bodies, falling drops,
@@ -471,6 +492,19 @@ is an action, so `Ctrl+Z` takes back what it did. A new action needs one row in 
 
 `tools/front.sh` checks it (part `menu`, needs foot); its rows, keys and place are unit tests.
 
+## Close, asked first
+
+`Delete` with an object selected opens a small dialog at it, over the desk: "Close Weather?", a line on what
+happens where that is not plain (a window is asked to close and may ask to save; a group's tray goes and its apps
+stay; what is kept on hand comes back from the search or the dock), and `Keep` and `Close`. `Enter` closes, `Esc`
+or a click outside keeps, `Tab` and the arrows choose; a held key does nothing. With nothing selected `Delete`
+does nothing.
+
+Where one types, `Delete` stays the app's: in a window with the keys, the desk takes it only after a press on that
+window's bar or rim with nothing typed or clicked inside since (maximised too). The desk's text fields keep theirs.
+A menu's `Delete` asks about its object; its `Close` row still closes at once. In the search and scripts it is
+`app.ask_close`.
+
 ## The front layer
 
 What stays before the person while the plane leans, turns, zooms and moves: a second page of the same parts in
@@ -551,7 +585,8 @@ and lean, and where the horizon is in the window it goes to the farthest ground 
 ## The HUD
 
 Small level things held to the view, one list of them (`src/hud_list.blood`): the dock, the map and the **view
-keys** (show everything, straight and level, home, zoom in, zoom out; not shown until you put them there). Each has
+keys** (show everything, straight and level, home, zoom in, zoom out; not shown until you put them there); inside a
+thing, the back button and its app's panes instead ("Stepping into a thing"). Each has
 one of eight places (the corners and the middles of the edges), when it shows (never, while moving, at the edge,
 always), whether it stays over an app that fills the view, and its order among those of one place. These are
 settings (`dock.show`, `dock.place`, `dock.stays`, `dock.order`, and the same for `map` and `viewkeys`), in the
@@ -599,6 +634,7 @@ real window is a step of `tools/front.sh search`.
 |---|---|
 | `hud.blood`, `hud_list.blood` | where components lie, when one is up, where a dragged one settles; the list of them |
 | `hud_view.blood`, `hud_draw.blood`, `tray.blood`, `keys_row.blood` | the HUD on screen and arranging it; a component's page; a row of action keys |
+| `inside.blood`, `pane.blood` | stepping into a thing and the view of it; drawing an app's reading and timeline |
 | `src/settings.blood` | the one table of settings: ids, words, ranges, groups; search |
 | `src/sets.blood`, `look.blood`, `look_parts.blood` | a set file into its numbers; those into one struct of resolved numbers |
 | `src/presets.blood` | your presets' files: a built-in and what differs, the same as the Rust's |
@@ -664,6 +700,7 @@ real window is a step of `tools/front.sh search`.
 | `src/attention.blood`, `../host/src/activation.blood` | windows that ask for attention; the tokens that say the person asked |
 | `src/map.blood`, `map_page.blood`, `map_draw.blood` | the map: places, scale, targets, the frame and when the view has moved on plain data; blocks, drags and the view; how they look |
 | `src/hud.blood`, `tray.blood` | the HUD: its components as a list, where they lie and when they are up; a component's page |
+| `src/ask.blood` | Delete's question before a close: who gets the key, what it says, how it is answered |
 | `src/menu.blood`, `menu_rows.blood` | the right-click menu: opening, pointer, wheel, keys; its rows, as data |
 | `src/menu_draw.blood`, `menu_fan.blood`, `menu_mesh.blood` | its sun, ring and list; the fan's geometry; the slices |
 | `src/gpu_front.blood`, `shaders/front.wgsl` | the front layer on the card: over a kept picture of the plane, shadow, icons |
