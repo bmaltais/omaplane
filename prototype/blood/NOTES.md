@@ -1194,29 +1194,3 @@ keys, any resize; a tile has no keys of its own (the menu closes it).
   movement speed; reduced motion or no speed: at once. While it grows, the face is the tile's.
 - **Left:** in the drawn-back view a tile's name plate lies over the tile, which says the same. A parking strip
   (option B) waits for groups.
-
-## Reflections (2026-12-29, `prototype/blood-reflect`, issue 55)
-
-What was missed, by looking: a glowing cube beside a meter showed in no glass cover, and the faces had only a faint
-point highlight of it that did not change with the view. There is no metal on the desk (the brushed dials of
-PLAN.md are not built), so it is plastic, the glass covers, velvet and screens.
-
-- **One function** (lamp.wgsl: `lamps_at`, `Gloss`): the lamp is a ball LAMP_SIZE across, seen along the mirrored
-  ray (from the true eye) in a lobe as wide as the surface is rough; Schlick from F0 (plastic 0.04, a cover two
-  faces 0.08, velvet and screens 0). Every factor is at most 1, so nothing mirrors more than is there. It is behind
-  the same shadows as the lamp's light. It takes the place of the point highlight of the lamps.
-- **The cover** is one quad blended over its content: the light is added to how the cover looks over a well's floor
-  (`over_pane`). Exact there; a light mark under a reflection takes a little of its colour, a dark one is washed a
-  little, as glare does.
-- **Left out:** windows and the canvas mirrored in one another (lying at the same height they are seen only at
-  grazing angles; a floating window beside a cover is a streak of a level or two in Cycles' mirror layer), a sky
-  gradient (the sky is one colour), a picture of the plane to read (not needed for lamps).
-- **Against Cycles** (`compare.sh --only '^glass-'`, which also writes what each mirrors alone, `.mirror.png` and
-  `.c-mirror.png`, and `.cycles-mirror.png`): the streaks on the covers and the spot under the cube are where
-  Cycles has them, night, day and leaning; the spot on a face under a thing has a firmer edge than Cycles'. The ten scenes of light and shadow differ as before (two-cubes: lamp
-  light on a pale canvas; cube-on-console: the strip at the tray's lower wall).
-- **Cost** (RTX 3090, 1920x1080, night, console, 3 terminals, 2 turning cubes, `--times` live, 10th percentile,
-  card at 615 to 705 of 2100 MHz): 1.55 ms before, 1.70 with. At 0 it is 1.69 to 1.71: the picture is the same byte
-  for byte and nothing is mirrored, but the lamps' shaders are larger. Without a lamp the other shaders draw:
-  unchanged. Not measured at full clock.
-

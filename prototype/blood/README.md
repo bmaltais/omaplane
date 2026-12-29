@@ -173,14 +173,6 @@ player or a bus, shows as unavailable. `Ctrl+Z` does not take them back.
 
 A sandboxed app that numbers its processes for itself (Flatpak) is probably not matched to its window (not tried).
 
-## Reflections
-
-What the glowing things (and a part's lamp) send out is seen again in what mirrors: the meters' glass covers, the
-rims and lips and, faintly, the faces near them, at the place and with the shape the surface's roughness gives. It
-moves as the view pans and leans. "Reflections" (`light.reflect`, percent; 100 as the material mirrors, 0 none, then
-the picture is as without it) sets how strongly. Velvet and apps' screens mirror nothing; windows are not seen in
-one another (at the angles the desk is looked at, a person would not see them in Cycles either).
-
 ## Apps on slabs
 
 ```sh

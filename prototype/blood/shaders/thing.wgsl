@@ -96,9 +96,9 @@ fn body_colour(b: Body, p: vec3f, way: vec3f, miss: f32, eps: f32, mine: u32) ->
     out += c * glow;
     // what is very bright goes towards white
     out += vec3f(max(glow - 0.75, 0.0) * 0.45);
-    let shone = lamps_at(b.at.xyz + world_way(b, p), n, b.at.xyz, NOWHERE, plastic());
+    let shone = lamps_at(b.at.xyz + world_way(b, p), n, b.at.xyz, NOWHERE);
     out += albedo * shone.light * 1.5;
-    out += g.sun_e.rgb * open.sun * ggx(n, v, g.sun.xyz, 0.07) * 0.3 + mix(shone.glint * 0.2, shone.mirror, saturate(g.pile.z));
+    out += g.sun_e.rgb * open.sun * ggx(n, v, g.sun.xyz, 0.07) * 0.3 + shone.glint * 0.2;
     return saturate(out);
 }
 struct Shot { @location(0) colour: vec4f, @builtin(frag_depth) depth: f32 }

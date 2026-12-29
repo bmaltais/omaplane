@@ -3,7 +3,6 @@ calibrated so that a level face in plain light shows its own colour (common.wgsl
 import math
 
 import bpy
-import geometry
 import numpy as np
 from mathutils import Matrix, Vector
 
@@ -100,8 +99,7 @@ def add(name, mesh, mats, index, pass_index):
     data.from_pydata(v.tolist(), [], mesh.t[:, ::-1].tolist())
     for m in mats:
         data.materials.append(m)
-    if len(index):
-        data.polygons.foreach_set("material_index", np.asarray(index, np.int32))
+    data.polygons.foreach_set("material_index", np.asarray(index, np.int32))
     data.polygons.foreach_set("use_smooth", np.ones(len(data.polygons), bool))
     data.set_sharp_from_angle(angle=math.radians(50))
     obj = bpy.data.objects.new(name, data)
@@ -251,38 +249,6 @@ class World:
         bpy.ops.render.render(write_still=True)
         return load(path)
 
-    def mirrored(self, path, scene):
-        """What Cycles mirrors and nothing else: every face a black one that shines by its roughness, the covers
-        a pane of two faces, the lamps balls of LAMP_SIZE as bright as their colour, the app pictures emitting
-        as they do. Linear light."""
-        g = np.array(scene["globals"], float).reshape(-1, 4)
-        f0, rough, spread = g[8][2], g[7][0], math.sqrt(0.5 * g[9][1])
-        sc = bpy.context.scene
-        face, pane = shiny("mirror", f0, rough), shiny("mirror-pane", 2 * f0, spread)
-        kept = {o: list(o.data.materials) for o in self.objects}
-        for o, mats in kept.items():
-            picture = o.name.endswith("-picture")
-            for i, m in enumerate(mats):
-                o.data.materials[i] = unseen(m) if picture else face
-        covers = [add(f"cover{i}", geometry.cover_mesh(c), [pane], np.zeros(0), 0) for i, c in enumerate(scene["covers"])]
-        for l, data in zip(self.lamps, scene["lamps"]):
-            kept[l] = (l.data.energy, l.data.use_nodes)
-            l.data.use_nodes = False
-            l.data.energy = 4 * math.pi ** 2 * (LAMP_SIZE * S) ** 2 * min(data[7] / 1.5, 1.0)
-        bounces = sc.cycles.max_bounces, sc.cycles.glossy_bounces
-        sc.cycles.max_bounces, sc.cycles.glossy_bounces = 2, 1
-        got = self.render(path, lamps=True, samples=128)
-        sc.cycles.max_bounces, sc.cycles.glossy_bounces = bounces
-        for o in covers:
-            bpy.data.objects.remove(o)
-        for o, was in kept.items():
-            if o in self.lamps:
-                o.data.energy, o.data.use_nodes = was
-            else:
-                for i, m in enumerate(was):
-                    o.data.materials[i] = m
-        return got
-
     def mask(self, path):
         """Each pixel's object: its pass index."""
         m = bpy.data.materials.get("index") or bpy.data.materials.new("index")
@@ -295,33 +261,6 @@ class World:
         link(emit.outputs[0], out.inputs["Surface"])
         emit.inputs["Color"].default_value = (1, 1, 1, 1)
         return np.rint(self.render(path, override=m, samples=1, raw=True)[..., 0]).astype(int)
-
-
-def shiny(name, f0, rough):
-    """A black face that mirrors `f0` of what is head on."""
-    m = bpy.data.materials.new(name)
-    m.use_nodes = True
-    bsdf = m.node_tree.nodes["Principled BSDF"]
-    bsdf.inputs["Base Color"].default_value = (0, 0, 0, 1)
-    bsdf.inputs["Roughness"].default_value = float(rough)
-    bsdf.inputs["IOR"].default_value = float((1 + math.sqrt(f0)) / (1 - math.sqrt(f0)))
-    return m
-
-
-def unseen(m):
-    """A copy of `m` that the eye sees black and a mirror sees as it is: an app's screen."""
-    m = m.copy()
-    nodes, link = m.node_tree.nodes, m.node_tree.links.new
-    out = next(n for n in nodes if n.type == "OUTPUT_MATERIAL")
-    was = out.inputs["Surface"].links[0].from_socket
-    path, mix, black = nodes.new("ShaderNodeLightPath"), nodes.new("ShaderNodeMixShader"), \
-        nodes.new("ShaderNodeBsdfDiffuse")
-    black.inputs["Color"].default_value = (0, 0, 0, 1)
-    link(path.outputs["Is Camera Ray"], mix.inputs["Fac"])
-    link(was, mix.inputs[1])
-    link(black.outputs[0], mix.inputs[2])
-    link(mix.outputs[0], out.inputs["Surface"])
-    return m
 
 
 def linear_mix(colour):
