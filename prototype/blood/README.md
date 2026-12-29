@@ -264,7 +264,7 @@ rest again. The app is not resized and does not know: its pictures are paused as
 keys go to the object used before. The minimise key on the title bar, Minimise in any object's menu (also the
 dock's), `Alt+P` and `app.park` (toggles; by name) do it; one `Ctrl+Z` takes it back. It comes back in the same
 place by a click on the tile, its dock key, Go to it, the search or an app's activation, all through one path. A
-double click fills the view. Where its place was taken meanwhile it rests on top. The search and the dock's choice
+double click fills the view. Where its place was taken meanwhile it rests on top, but a tile under it goes to the nearest free place. The search and the dock's choice
 among several say which one is minimised. An app that asks for full screen meanwhile is told it has none; one that
 asks for attention with a good token comes back. The tile is dragged like anything
 else, has the menu, is at least 24 px to hit down to the least zoom, and is kept over a restart. Its dock key

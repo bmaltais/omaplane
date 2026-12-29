@@ -1302,7 +1302,13 @@ had ended brought it back as an object of nothing; a closed app taken into a gro
 members off their tray and newcomers on it; a thing grew onto its neighbour.
 
 - A newcomer keeps off the place a gliding one is bound for (`Plane.bound`), not only off where it is now.
-- Still seen in such runs, not yet traced: members off their tray or under its name, windows on a tray they do not
-  belong to, and, rarely, lying ones overlapping or two trays on one another; undo then redo not giving the same
-  tray size or window place. Some may be the driver's own.
-
+- **One rule for a member the desk moved** (`Plane.keep_in`: new window, resize, back from a tile, reopened, put
+  back): the tray grows to it, else it stays if on the tray and not under the name, else it comes to where the tray
+  holds it, else it leaves the group. A tray only grows out first and comes in afterwards, or it turns inside out.
+- **What comes back from a tile takes its place:** a tile under it goes to the nearest free place, and undo puts
+  both back.
+- **Undo:** a tray follows a resized member from where it lands, not from places passed on the way.
+- A second run (2026-12-29) still sees, rarely, and not traced to the end: a member off its tray; a window of no
+  group on one; the console or a window lying in another, mostly after undo; two trays on one another; undo then
+  redo giving another tray size or window place (some are the driver's: what opened or closed in between is no
+  step, and undo does not bring it back).

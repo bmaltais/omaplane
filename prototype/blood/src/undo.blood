@@ -26,7 +26,8 @@ struct Asked { w: i64, h: i64, at: u64 }
 struct Pose { x: f32, y: f32, half: f32, q: [f32; 4] }
 
 @derive(Copy)
-struct Glide { id: u32, from: Pose, to: Pose, t: f32 }
+/// `was`: its outline as it set off; its tray follows the size once it is there.
+struct Glide { id: u32, from: Pose, to: Pose, was: desk.geom.Rect, t: f32 }
 
 /// What was there when a gesture or an action began.
 struct Mark { states: Vec<desk.history.State>, settings: u64, apps: u64, last_id: u32 }
@@ -417,12 +418,15 @@ fn Page.pose(mut p: Page, id: u32, at: Pose) {
 
 /// Glides an app or a thing to `to`; with reduced motion it is there at once.
 fn Page.glide(mut p: Page, id: u32, from: Pose, to: Pose) {
+    let was = p.plane.object(id).outline()
+    for g in p.past.glides { if g.id == id { was = g.was } }
     p.past.glides.retain { g => g.id != id }
     if p.anim.reduced {
         p.pose(id, to)
+        p.landed(id, was)
         return
     }
-    p.past.glides.push(Glide { id, from, to, t: 0.0 })
+    p.past.glides.push(Glide { id, from, to, was, t: 0.0 })
     // a first picture, and the layout for a change of size
     p.pose(id, from)
     p.bind_glides()
@@ -457,6 +461,7 @@ fn Page.step_glides(mut p: Page, dt: f32) {
         for k in 0..4u64 { q[k] /= n }
         let at = if g.t >= 1.0 { g.to } else { Pose { x: between(g.from.x, g.to.x, e), y: between(g.from.y, g.to.y, e), half: between(g.from.half, g.to.half, e), q } }
         p.pose(g.id, at)
+        if g.t >= 1.0 { p.landed(g.id, g.was) }
     }
     p.past.glides.retain { g => g.t < 1.0 }
     p.bind_glides()
@@ -464,6 +469,30 @@ fn Page.step_glides(mut p: Page, dt: f32) {
 
 /// What glides is where it goes, now.
 fn Page.land(mut p: Page) {
-    for g in std.mem.take(mut p.past.glides) { p.pose(g.id, g.to) }
+    for g in std.mem.take(mut p.past.glides) {
+        p.pose(g.id, g.to)
+        p.landed(g.id, g.was)
+    }
     p.plane.bound.clear()
+}
+
+/// What has been put back keeps the rule of trays, as one let go of does: a member is on its tray (one that found
+/// its place taken may have gone where that is not), another is on none (one may have grown under it meanwhile).
+fn Page.landed(mut p: Page, id: u32, was: desk.geom.Rect) {
+    p.plane.bound.retain { b => b.0 != id }
+    let g = p.plane.group_of(id)
+    let o = p.plane.object(id)
+    // a closed one is nowhere: there is nothing to hold or set off
+    if o.gone { return }
+    if g != 0 {
+        // of the way there only its new size matters to the tray: where it is now is what was put back
+        let now = o.outline()
+        p.plane.follow(id, desk.geom.rect(now.x, now.y, was.w, was.h))
+        if p.plane.off_tray(g, id) { p.plane.keep_in(g, id) }
+    } else if !o.floats && !o.stands && !p.plane.is_large(id) {
+        p.plane.keep_off(id)
+    } else {
+        return
+    }
+    p.redraw(id)
 }
