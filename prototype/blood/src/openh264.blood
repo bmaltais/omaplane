@@ -1,0 +1,244 @@
+/// The system's OpenH264 (BSD), loaded when first asked for: a computer without it goes on without video. Its two
+/// objects are C++ tables of functions, called by address; its structures are written here by their offsets
+/// (/usr/include/wels, 2.x: the library's name says the ABI).
+namespace desk.ffi
+
+extern service H264 {
+    fn open(name: std.ffi.CStr, flags: i32) -> u64 = "dlopen"
+    fn symbol(lib: u64, name: std.ffi.CStr) -> u64 = "dlsym"
+    fn calloc(n: u64, size: u64) -> u64 = "calloc"
+    fn free(at: u64) = "free"
+    fn take(@ptr mut to: [u8], from: u64, n: u64) -> u64 = "memcpy"
+    /// With no bytes to move: the address of `of`.
+    fn address(@ptr of: [u8], from: u64, n: u64) -> u64 = "memcpy"
+    @indirect fn make(f: u64, out: u64) -> i64
+    /// The same for the encoder, which answers with an int: no more of it is promised.
+    @indirect fn make_encoder(f: u64, out: u64) -> i32
+    @indirect fn call(f: u64, this: u64) -> i64
+    @indirect fn with(f: u64, this: u64, a: u64) -> i32
+    @indirect fn with2(f: u64, this: u64, a: u64, b: u64) -> i32
+    @indirect fn set(f: u64, this: u64, option: i32, value: u64) -> i32
+    @indirect fn decode(f: u64, this: u64, src: u64, len: i32, planes: u64, info: u64) -> i32
+}
+
+/// The library's four doors; none of them 0.
+@derive(Copy)
+pub struct Codec { encoder: u64, drop_encoder: u64, decoder: u64, drop_decoder: u64 }
+
+/// `.None` when the computer has no OpenH264.
+pub fn codec() -> Option<Codec> needs { H264 } {
+    // RTLD_NOW
+    let lib = H264.open(c"libopenh264.so.8", 2)
+    if lib == 0 { return .None }
+    let c = Codec {
+        encoder: H264.symbol(lib, c"WelsCreateSVCEncoder"), drop_encoder: H264.symbol(lib, c"WelsDestroySVCEncoder")
+        decoder: H264.symbol(lib, c"WelsCreateDecoder"), drop_decoder: H264.symbol(lib, c"WelsDestroyDecoder")
+    }
+    if c.encoder == 0 || c.drop_encoder == 0 || c.decoder == 0 || c.drop_decoder == 0 { return .None }
+    .Some(c)
+}
+
+/// The most pixels of a picture that is coded, and the longest side.
+pub const MOST_CODED: u64 = 8294400
+pub const MOST_CODED_SIDE: u64 = 4096
+/// How finely a picture is coded: the smaller, the finer and the larger.
+const QP: i32 = 24
+
+fn put<T: std.Copy>(at: u64, move value: T) needs { std.Unsafe } {
+    let p: std.ffi.MutPtr<T> = std.ffi.MutPtr.from_raw(at)
+    p.write(move value)
+}
+
+/// The function at place `n` of the object's table.
+fn method(object: u64, n: u64) -> u64 needs { std.Unsafe } { load<u64>(load<u64>(object) + n * 8) }
+
+/// One stream of coded pictures of one size: `w` by `h`, both even.
+pub struct Encoder {
+    codec: Codec
+    object: u64
+    w: u64
+    h: u64
+    /// The planes the next picture is made from, kept between pictures so that only what changed is converted.
+    luma: Vec<u8>
+    cb: Vec<u8>
+    cr: Vec<u8>
+    /// SSourcePicture and SFrameBSInfo.
+    source: u64
+    made: u64
+    at: i64 = 0
+}
+
+/// Whether a picture of `w` by `h` can be coded.
+pub fn codable(w: u64, h: u64) -> bool {
+    w >= 16 && h >= 16 && even(w) <= MOST_CODED_SIDE && even(h) <= MOST_CODED_SIDE && even(w) * even(h) <= MOST_CODED
+}
+
+pub fn encoder(codec: Codec, w: u64, h: u64) -> Option<Encoder> needs { H264, std.Unsafe } {
+    let out = H264.calloc(1, 8)
+    let bad = H264.make_encoder(codec.encoder, out) != 0
+    let object = load<u64>(out)
+    H264.free(out)
+    if bad || object == 0 { return .None }
+    let param = H264.calloc(1, 924)
+    let level = H264.calloc(1, 4)
+    // ENCODER_OPTION_TRACE_LEVEL: quiet
+    let _ = H264.set(method(object, 7), object, 25, level)
+    let _ = H264.with(method(object, 2), object, param)
+    // SCREEN_CONTENT_REAL_TIME: it finds what only scrolled
+    put<i32>(param, 1)
+    put<i32>(param + 4, w.to_i32())
+    put<i32>(param + 8, h.to_i32())
+    put<i32>(param + 12, 20000000)
+    // RC_OFF_MODE: every picture at QP, whatever it takes
+    put<i32>(param + 16, -1)
+    put<f32>(param + 20, 60.0f32)
+    put<i32>(param + 24, 1)
+    put<i32>(param + 28, 1)
+    let layer = param + 32
+    put<i32>(layer, w.to_i32())
+    put<i32>(layer + 4, h.to_i32())
+    put<f32>(layer + 8, 60.0f32)
+    put<i32>(layer + 12, 20000000)
+    // Baseline: the decoder holds no picture back
+    put<i32>(layer + 20, 66)
+    put<i32>(layer + 28, QP)
+    // SM_FIXEDSLCNUM_SLICE, four: a thread to each
+    put<i32>(layer + 32, 1)
+    put<u32>(layer + 36, 4u32)
+    // the signal type: full range, BT.709 primaries, transfer and matrix
+    for v in [(184u64, 1u8), (185u64, 5u8), (186u64, 1u8), (187u64, 1u8), (188u64, 1u8), (189u64, 1u8), (190u64, 1u8)] { put<u8>(layer + v.0, v.1) }
+    // no skipped pictures, one thread a slice
+    put<u8>(param + 860, 0u8)
+    put<i32>(param + 868, 40)
+    put<i32>(param + 872, 12)
+    put<u16>(param + 892, 4u16)
+    let started = H264.with(method(object, 1), object, param) == 0
+    H264.free(param)
+    // ENCODER_OPTION_DATAFORMAT: videoFormatI420
+    put<i32>(level, 23)
+    let _ = H264.set(method(object, 7), object, 0, level)
+    H264.free(level)
+    if !started {
+        H264.make(codec.drop_encoder, object)
+        return .None
+    }
+    .Some(Encoder {
+        codec, object, w, h
+        luma: Vec.filled(w * h, 0u8), cb: Vec.filled(w * h / 4, 128u8), cr: Vec.filled(w * h / 4, 128u8)
+        source: H264.calloc(1, 80), made: H264.calloc(1, 7192)
+    })
+}
+
+/// The planes as they are, coded after the pictures before: the bytes and whether they stand alone (a key frame).
+/// `.None` when the codec gives up.
+pub fn Encoder.code(mut e: Encoder) -> Option<(Vec<u8>, bool)> needs { H264, std.Unsafe } {
+    let s = e.source
+    put<i32>(s, 23)
+    put<i32>(s + 4, e.w.to_i32())
+    put<i32>(s + 8, (e.w / 2).to_i32())
+    put<i32>(s + 12, (e.w / 2).to_i32())
+    put<u64>(s + 24, H264.address(e.luma, 0, 0))
+    put<u64>(s + 32, H264.address(e.cb, 0, 0))
+    put<u64>(s + 40, H264.address(e.cr, 0, 0))
+    put<i32>(s + 56, e.w.to_i32())
+    put<i32>(s + 60, e.h.to_i32())
+    e.at += 16
+    put<i64>(s + 64, e.at)
+    if H264.with2(method(e.object, 4), e.object, s, e.made) != 0 { return .None }
+    let layers = load<i32>(e.made)
+    let out: Vec<u8> = []
+    for i in 0..std.num.clamp(layers, 0i32, 128i32).to_u64() {
+        let layer = e.made + 8 + i * 56
+        let nals = std.num.clamp(load<i32>(layer + 16), 0i32, 4096i32).to_u64()
+        let lengths = load<u64>(layer + 24)
+        let n: u64 = 0
+        for k in 0..nals { n += load<i32>(lengths + k * 4).to_u64() }
+        if n == 0 { continue }
+        let part: Vec<u8> = Vec.filled(n, 0u8)
+        let _ = H264.take(mut part, load<u64>(layer + 32), n)
+        out.push_bytes(part.view_of())
+    }
+    // videoFrameTypeIDR
+    if out.is_empty() { return .None }
+    .Some((out, load<i32>(e.made + 7176) == 1))
+}
+
+pub fn Encoder.close(move e: Encoder) needs { H264, std.Unsafe } {
+    let _ = H264.call(method(e.object, 3), e.object)
+    let _ = H264.make(e.codec.drop_encoder, e.object)
+    H264.free(e.source)
+    H264.free(e.made)
+}
+
+pub struct Decoder {
+    codec: Codec
+    object: u64
+    /// Three addresses and SBufferInfo.
+    planes: u64
+    info: u64
+    /// The planes of the picture last decoded, as the codec laid them out.
+    luma: Vec<u8> = []
+    cb: Vec<u8> = []
+    cr: Vec<u8> = []
+    ls: u64 = 0
+    cs: u64 = 0
+}
+
+pub fn decoder(codec: Codec) -> Option<Decoder> needs { H264, std.Unsafe } {
+    let out = H264.calloc(1, 8)
+    let bad = H264.make(codec.decoder, out) != 0
+    let object = load<u64>(out)
+    H264.free(out)
+    if bad || object == 0 { return .None }
+    let level = H264.calloc(1, 4)
+    // DECODER_OPTION_TRACE_LEVEL: quiet
+    let _ = H264.set(method(object, 8), object, 9, level)
+    H264.free(level)
+    // SDecodingParam: all layers, no concealing of errors, plain AVC
+    let param = H264.calloc(1, 32)
+    put<u8>(param + 12, 255u8)
+    put<i32>(param + 24, 8)
+    let started = H264.with(method(object, 0), object, param) == 0
+    H264.free(param)
+    if !started {
+        H264.make(codec.drop_decoder, object)
+        return .None
+    }
+    .Some(Decoder { codec, object, planes: H264.calloc(3, 8), info: H264.calloc(1, 72) })
+}
+
+/// Decodes one picture, which is to be `w` by `h`: false when it is not, or the bytes are no picture.
+pub fn Decoder.picture(mut d: Decoder, bytes: [u8], w: u64, h: u64) -> bool needs { H264, std.Unsafe } {
+    if bytes.len() == 0 || bytes.len() > 1000000000 { return false }
+    for i in 0..9u64 { put<u64>(d.info + i * 8, 0u64) }
+    let state = H264.decode(method(d.object, 3), d.object, H264.address(bytes, 0, 0), bytes.len().to_i32(), d.planes, d.info)
+    // dsErrorFree, and a picture is out (SBufferInfo.iBufferStatus)
+    if state != 0 || load<i32>(d.info) != 1 { return false }
+    // SSysMEMBuffer: the size and the two strides
+    if load<i32>(d.info + 24).to_i64() != w.to_i64() || load<i32>(d.info + 28).to_i64() != h.to_i64() { return false }
+    let ls = load<i32>(d.info + 36).to_i64()
+    let cs = load<i32>(d.info + 40).to_i64()
+    if ls < w.to_i64() || cs < (w / 2).to_i64() || ls > 16384 || cs > 16384 { return false }
+    d.ls = ls.to_u64()
+    d.cs = cs.to_u64()
+    if d.luma.len() != d.ls * h || d.cb.len() != d.cs * (h / 2) {
+        d.luma = Vec.filled(d.ls * h, 0u8)
+        d.cb = Vec.filled(d.cs * (h / 2), 0u8)
+        d.cr = Vec.filled(d.cs * (h / 2), 0u8)
+    }
+    let y = load<u64>(d.planes)
+    let u = load<u64>(d.planes + 8)
+    let v = load<u64>(d.planes + 16)
+    if y == 0 || u == 0 || v == 0 { return false }
+    let _ = H264.take(mut d.luma, y, d.ls * (h - 1) + w)
+    let _ = H264.take(mut d.cb, u, d.cs * (h / 2 - 1) + w / 2)
+    let _ = H264.take(mut d.cr, v, d.cs * (h / 2 - 1) + w / 2)
+    true
+}
+
+pub fn Decoder.close(move d: Decoder) needs { H264, std.Unsafe } {
+    let _ = H264.call(method(d.object, 1), d.object)
+    let _ = H264.make(d.codec.drop_decoder, d.object)
+    H264.free(d.planes)
+    H264.free(d.info)
+}

@@ -1,0 +1,148 @@
+/// Pictures of `b g r a` to I420 and back, BT.709 over the full range (greys stay exactly what they are), in 16-bit
+/// fixed point, a part at a time: what was drawn. A side that is odd is made even by saying its last row or column
+/// twice.
+namespace desk.ffi
+
+/// The even side that holds `n`.
+pub fn even(n: u64) -> u64 { (n + 1) & ~1u64 }
+
+fn byte(v: i32) -> u8 { std.num.clamp(v, 0i32, 255i32).to_u8() }
+
+/// The planes' values of one 2x2 square, the slow way: for what is left at the end of a row.
+fn square(part: [u8], w: u64, top: u64, low: u64, col: u64, l: u64, ls: u64, c: u64, mut luma: [u8], mut cb: [u8], mut cr: [u8]) {
+    let right = std.num.min(col + 1, w - 1)
+    let r: i32 = 0
+    let g: i32 = 0
+    let b: i32 = 0
+    for k in 0..4u64 {
+        let p = std.bytes.load_u32_le(part, (if k < 2 { top } else { low }) + (if (k & 1) == 0 { col } else { right }) * 4)
+        let pb = (p & 255u32).to_i32()
+        let pg = ((p >> 8) & 255u32).to_i32()
+        let pr = ((p >> 16) & 255u32).to_i32()
+        b += pb
+        g += pg
+        r += pr
+        luma[l + (k / 2) * ls + col + (k & 1)] = ((13933 * pr + 46871 * pg + 4732 * pb + 32768) >> 16).to_u8()
+    }
+    cb[c + col / 2] = byte((-7509 * r - 25259 * g + 32768 * b + 33685504) >> 18)
+    cr[c + col / 2] = byte((32768 * r - 29763 * g - 3005 * b + 33685504) >> 18)
+}
+
+/// Puts `part`, `w` by `h` pixels of a picture `pw` wide at `x y` (both even), into the picture's planes, whose
+/// rows are `even(pw)` and half of that long. What lets through is not looked at (`see_through`).
+pub fn to_i420(part: [u8], w: u64, h: u64, x: u64, y: u64, pw: u64, mut luma: [u8], mut cb: [u8], mut cr: [u8]) {
+    let ls = even(pw)
+    let cs = ls / 2
+    let byte_of = std.simd.i32x4.splat(255)
+    let eight = std.simd.i32x4.splat(8)
+    let two_bytes = std.simd.i32x4.splat(16)
+    let half = std.simd.i32x4.splat(32768)
+    let (yr, yg, yb) = (std.simd.i32x4.splat(13933), std.simd.i32x4.splat(46871), std.simd.i32x4.splat(4732))
+    let row: u64 = 0
+    while row < h {
+        let top = row * w * 4
+        let low = std.num.min(row + 1, h - 1) * w * 4
+        let l = (y + row) * ls + x
+        let c = (y + row) / 2 * cs + x / 2
+        let col: u64 = 0
+        // four pixels of two rows at a time: two squares
+        while col + 4 <= w && row + 1 < h {
+            let p = std.simd.i32x4.load(part, top + col * 4)
+            let q = std.simd.i32x4.load(part, low + col * 4)
+            let (pb, pg, pr) = (p & byte_of, (p >> eight) & byte_of, (p >> two_bytes) & byte_of)
+            let (qb, qg, qr) = (q & byte_of, (q >> eight) & byte_of, (q >> two_bytes) & byte_of)
+            std.bytes.store_u32_le_slice(mut luma, l + col, packed((pr * yr + pg * yg + pb * yb + half) >> two_bytes))
+            std.bytes.store_u32_le_slice(mut luma, l + ls + col, packed((qr * yr + qg * yg + qb * yb + half) >> two_bytes))
+            let b = std.simd.i32x4.to_array(pb + qb)
+            let g = std.simd.i32x4.to_array(pg + qg)
+            let r = std.simd.i32x4.to_array(pr + qr)
+            for k in 0..2u64 {
+                let sb = b[k * 2] + b[k * 2 + 1]
+                let sg = g[k * 2] + g[k * 2 + 1]
+                let sr = r[k * 2] + r[k * 2 + 1]
+                // the four together, so two more bits down; 128 and a half is added with it
+                cb[c + col / 2 + k] = byte((-7509 * sr - 25259 * sg + 32768 * sb + 33685504) >> 18)
+                cr[c + col / 2 + k] = byte((32768 * sr - 29763 * sg - 3005 * sb + 33685504) >> 18)
+            }
+            col += 4
+        }
+        while col < w {
+            square(part, w, top, low, col, l, ls, c, mut luma, mut cb, mut cr)
+            col += 2
+        }
+        row += 2
+    }
+}
+
+/// Four values of 0 to 255, a byte each.
+fn packed(v: simd<i32, 4>) -> u32 {
+    let a = std.simd.i32x4.to_array(v)
+    a[0].to_u32() | (a[1].to_u32() << 8) | (a[2].to_u32() << 16) | (a[3].to_u32() << 24)
+}
+
+/// The part `w` by `h` at `x y` (`x` and `y` even) of planes whose rows are `ls` and `cs` bytes apart, as pixels of
+/// its own in `out`.
+pub fn to_bgra(luma: [u8], cb: [u8], cr: [u8], ls: u64, cs: u64, x: u64, y: u64, w: u64, h: u64, mut out: [u8]) {
+    let zero = std.simd.i32x4.splat(0)
+    let most = std.simd.i32x4.splat(255)
+    let down = std.simd.i32x4.splat(16)
+    let eight = std.simd.i32x4.splat(8)
+    let solid = std.simd.i32x4.splat(-16777216)
+    for row in 0..h {
+        let l = (y + row) * ls + x
+        let c = (y + row) / 2 * cs + x / 2
+        let at = row * w * 4
+        let col: u64 = 0
+        // four pixels at a time, two of which share their colour
+        while col + 4 <= w {
+            let four = std.bytes.load_u32_le(luma, l + col)
+            let u0 = cb[c + col / 2].to_i32() - 128
+            let u1 = cb[c + col / 2 + 1].to_i32() - 128
+            let v0 = cr[c + col / 2].to_i32() - 128
+            let v1 = cr[c + col / 2 + 1].to_i32() - 128
+            let grey = std.simd.i32x4.from_array([(four & 255u32).to_i32(), ((four >> 8) & 255u32).to_i32(), ((four >> 16) & 255u32).to_i32(), (four >> 24).to_i32()]) << down
+            let (r0, r1) = (103206 * v0 + 32768, 103206 * v1 + 32768)
+            let (g0, g1) = (32768 - 12276 * u0 - 30679 * v0, 32768 - 12276 * u1 - 30679 * v1)
+            let (b0, b1) = (121609 * u0 + 32768, 121609 * u1 + 32768)
+            let red = std.simd.i32x4.min(std.simd.i32x4.max((grey + std.simd.i32x4.from_array([r0, r0, r1, r1])) >> down, zero), most)
+            let green = std.simd.i32x4.min(std.simd.i32x4.max((grey + std.simd.i32x4.from_array([g0, g0, g1, g1])) >> down, zero), most)
+            let blue = std.simd.i32x4.min(std.simd.i32x4.max((grey + std.simd.i32x4.from_array([b0, b0, b1, b1])) >> down, zero), most)
+            std.simd.i32x4.store(blue | (green << eight) | (red << down) | solid, mut out, at + col * 4)
+            col += 4
+        }
+        while col < w {
+            let u = cb[c + col / 2].to_i32() - 128
+            let v = cr[c + col / 2].to_i32() - 128
+            let grey = (luma[l + col].to_i32() << 16) + 32768
+            let p = byte((grey + 121609 * u) >> 16).to_u32() | (byte((grey - 12276 * u - 30679 * v) >> 16).to_u32() << 8) | (byte((grey + 103206 * v) >> 16).to_u32() << 16) | 0xff000000u32
+            std.bytes.store_u32_le_slice(mut out, at + col * 4, p)
+            col += 1
+        }
+    }
+}
+
+/// Whether `part`, `w` by `h` pixels at `x y` of a picture `pw` wide, lets through just what `alpha` says (a byte a
+/// pixel of the whole picture; empty: nothing does).
+pub fn same_through(part: [u8], w: u64, h: u64, x: u64, y: u64, pw: u64, alpha: [u8]) -> bool {
+    let none = alpha.len() == 0
+    for row in 0..h {
+        let at = (y + row) * pw + x
+        for col in 0..w {
+            if part[(row * w + col) * 4 + 3] != (if none { 255u8 } else { alpha[at + col] }) { return false }
+        }
+    }
+    true
+}
+
+/// Writes what `part` lets through into `alpha`, of a picture `pw` by `ph`. It stays empty while nothing does.
+pub fn note_through(part: [u8], w: u64, h: u64, x: u64, y: u64, pw: u64, ph: u64, mut alpha: Vec<u8>) {
+    if w == pw && h == ph { alpha.clear() }
+    if alpha.is_empty() {
+        if same_through(part, w, h, x, y, pw, alpha) { return }
+        alpha = Vec.filled(pw * ph, 255u8)
+    }
+    for row in 0..h {
+        let at = (y + row) * pw + x
+        for col in 0..w { alpha[at + col] = part[(row * w + col) * 4 + 3] }
+    }
+}

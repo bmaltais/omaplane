@@ -288,20 +288,41 @@ a desktop id or a command line of that computer. HOST is what `ssh` calls it (a 
 session is needed there.
 
 ssh runs `omaplane --far` there: no window and no card, only our host and the app. The two talk over ssh's input
-and output (`../host/src/far_words.blood`): pictures as the parts that changed, one a window on the way at most.
+and output (`../host/src/far_words.blood`): pictures as the parts that changed or as video, one a window on the way
+at most.
 Closing the window ends the app there; a link that ends takes its windows and nothing else, and a start that came
 to nothing says why on its slab. A network that is cut is noticed after some 15 s here; there the app lives on until
 that computer's sshd notices too. The dock starts it there again, or not at all.
 
-Not yet: joining an app that already runs, finding other computers' apps in the search, the pointer's shape,
-the clipboard, drag and drop, sound, video, and picking a link up again. The app draws without the card there
-and every picture is read into memory and sent: good for terminals and tools, not for moving pictures.
-From mini2 (a small old computer, 2 ms away, 2026-12-29), foot at 150 by 44: a key to its picture 13 ms; scrolling at
-twice the scale 3 pictures a second (13 MB each, compressed or not), so a far terminal is drawn at the scale it is seen
-at (3 MB; its scrolling not measured yet).
+**What moves goes as video.** A surface that had large parts (100,000 pixels or more) change three times in quick
+succession goes as H.264 from the system's `libopenh264.so.8` (`openh264` on Arch), coded on the processor; once it
+has rested for 0.2 s it is sent once as it is, whole, so that text and colour are exact. Typing, a caret and a menu
+never go as video. It is used when both computers have the library; without it pictures go as they are, and the log
+says so. A surface's transparency (a window's shadow and round corners) stays as last sent as it is; one whose
+transparency changes is sent as it is.
 
-`tools/far.sh` checks it with a stand-in `ssh` (needs bwrap, foot and PyGObject with GTK 4). `--times` prints
-`far key: N us` (a key to the desk taking the next picture) and each picture's size.
+Not yet: joining an app that already runs, finding other computers' apps in the search, the pointer's shape,
+the clipboard, drag and drop, sound, coding on a graphics card, and picking a link up again. The app draws without
+the card there.
+
+From mini2 (a small old computer, 5 ms away over Tailscale, 2026-12-29), pictures a second, before and with video:
+
+| | before | with video | on the wire before → with |
+|---|---|---|---|
+| foot 1080x858, lines scrolling | 5.4 | 34 | 21 MB/s → 0.24 MB/s |
+| foot, all new at each picture | 4.9 | 38 | 18 MB/s → 0.03 MB/s |
+| chromium 913x1018, paging | 5.4 | 15 to 17 | 21 MB/s → 0.27 MB/s |
+
+A key to its picture is 14 ms either way. A picture as it is takes some 4 MB and 0.2 s there (Tailscale's ssh does
+not compress), so a burst of scrolling starts with two slow pictures and ends with one. What holds chromium back is
+coding there (18 ms a picture, and 8 ms of conversion), not its drawing.
+
+`tools/far.sh` checks it with a stand-in `ssh` (needs bwrap, foot, PyGObject with GTK 4 and ImageMagick). `--times`
+prints `far key: N us` (a key to the desk taking the next picture) and each picture's size, whether it was video and
+how long the desk took to make it ready.
+
+Over Wi-Fi (3.6 ms away, 2026-12-29): a 1280 by 720 film at 30 a second came at 25, a scrolling terminal at 20. A surface
+past 4096 on a side or 8.3 million pixels always goes as it is.
 
 ## The search
 

@@ -173,6 +173,21 @@ fn Host.far_window(mut h: Host, link: u32, pid: i32, move w: host.far.Window) fa
     h.changes += 1
 }
 
+/// The three colour bytes of each pixel of `from` into `to`, whose fourth stay.
+fn colours(from: [u8], mut to: [u8]) {
+    let colour = std.simd.i32x4.splat(16777215)
+    let through = std.simd.i32x4.splat(-16777216)
+    let at: u64 = 0
+    while at + 16 <= to.len() {
+        std.simd.i32x4.store((std.simd.i32x4.load(from, at) & colour) | (std.simd.i32x4.load(to, at) & through), mut to, at)
+        at += 16
+    }
+    while at < to.len() {
+        for k in 0..3u64 { to[at + k] = from[at + k] }
+        at += 4
+    }
+}
+
 /// Puts a changed part into the picture of surface `s`, one of `ids`.
 fn Host.far_piece(mut h: Host, s: u64, ids: [(u64, u64)], p: host.far.Piece) fails { host.far.Bad } {
     let pw = p.pw.to_u64()
@@ -187,7 +202,12 @@ fn Host.far_piece(mut h: Host, s: u64, ids: [(u64, u64)], p: host.far.Piece) fai
     let row = p.w.to_u64() * 4
     for y in 0..p.h.to_u64() {
         let to = ((p.y.to_u64() + y) * pw + p.x.to_u64()) * 4
-        h.surfaces[s].picture.pixels.copy_from_slice(to, p.pixels, y * row, row)
+        // decoded video says no transparency: what the picture had stays
+        if p.video {
+            colours(p.pixels[y * row..(y + 1) * row], mut h.surfaces[s].picture.pixels[to..to + row])
+        } else {
+            h.surfaces[s].picture.pixels.copy_from_slice(to, p.pixels, y * row, row)
+        }
     }
     let part = Rect { x: p.x.to_i64(), y: p.y.to_i64(), w: p.w.to_i64(), h: p.h.to_i64() }
     h.surfaces[s].picture.changed = union(h.surfaces[s].picture.changed, part)
@@ -334,8 +354,10 @@ pub struct FarSent {
     waiting: bool = false
 }
 
-/// Notes what was drawn, after the apps were heard and before any `Taken` forgets it.
-pub fn Host.far_collect(mut h: Host, mut sent: Vec<FarSent>) {
+/// Notes what was drawn, after the apps were heard and before any `Taken` forgets it. Said back: each surface the
+/// desk knows that was drawn on, with how many pixels.
+pub fn Host.far_collect(mut h: Host, mut sent: Vec<FarSent>) -> Vec<(u64, u64)> {
+    let drawn: Vec<(u64, u64)> = []
     for i in 0..h.surfaces.len() {
         let c = h.surfaces[i].picture.changed
         if c.w <= 0 || c.h <= 0 { continue }
@@ -345,6 +367,7 @@ pub fn Host.far_collect(mut h: Host, mut sent: Vec<FarSent>) {
             let known = false
             for s in sent[k].surfaces { if s.0 == id { known = true } }
             if !known { continue }
+            drawn.push((id, (c.w * c.h).to_u64()))
             let had = false
             for d in 0..sent[k].dirty.len() {
                 if sent[k].dirty[d].0 != id { continue }
@@ -354,14 +377,16 @@ pub fn Host.far_collect(mut h: Host, mut sent: Vec<FarSent>) {
             if !had { sent[k].dirty.push((id, c)) }
         }
     }
+    drawn
 }
 
-/// The part `r` of a picture of `w` by `h`, held inside it.
+/// The part `r` of a picture of `w` by `h`, held inside it and widened to even sides, as far as the picture goes
+/// (a coded picture keeps one colour for two pixels each way).
 fn piece_of(surface: u64, picture: [u8], w: u64, h: u64, r: Rect) -> host.far.Piece {
-    let x0 = std.num.clamp(r.x, 0i64, w.to_i64()).to_u64()
-    let y0 = std.num.clamp(r.y, 0i64, h.to_i64()).to_u64()
-    let x1 = std.num.clamp(r.x + r.w, x0.to_i64(), w.to_i64()).to_u64()
-    let y1 = std.num.clamp(r.y + r.h, y0.to_i64(), h.to_i64()).to_u64()
+    let x0 = std.num.clamp(r.x, 0i64, w.to_i64()).to_u64() & ~1u64
+    let y0 = std.num.clamp(r.y, 0i64, h.to_i64()).to_u64() & ~1u64
+    let x1 = std.num.min((std.num.clamp(r.x + r.w, x0.to_i64(), w.to_i64()).to_u64() + 1) & ~1u64, w)
+    let y1 = std.num.min((std.num.clamp(r.y + r.h, y0.to_i64(), h.to_i64()).to_u64() + 1) & ~1u64, h)
     let pixels: Vec<u8> = Vec.with_capacity((x1 - x0) * (y1 - y0) * 4)
     for y in y0..y1 { pixels.push_bytes(picture[(y * w + x0) * 4..(y * w + x1) * 4]) }
     host.far.Piece { surface, pw: w.to_u32(), ph: h.to_u32(), x: x0.to_u32(), y: y0.to_u32(), w: (x1 - x0).to_u32(), h: (y1 - y0).to_u32(), pixels }

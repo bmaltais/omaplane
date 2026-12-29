@@ -1,0 +1,217 @@
+/// Far surfaces that move go as H.264 (openh264.blood), and whole and as they are once they rest (motion.blood).
+/// The far end codes (`Film`), the desk decodes (`Screens`); the host at either end knows pictures only.
+namespace desk.app
+
+/// One surface at the far end. `whole`: the planes are behind the picture, so the next coded one needs all of it.
+/// `alpha`: what it lets through, as last sent as it is, at the size `of`; video cannot say it, so a picture is
+/// coded only while that is unchanged (the desk keeps it under what it decodes).
+struct Shot {
+    win: u32
+    surface: u64
+    motion: Motion = Motion {}
+    encoder: Option<desk.ffi.Encoder> = .None
+    whole: bool = true
+    /// A large change is in the picture on its way.
+    large: bool = false
+    of: (u32, u32)
+    alpha: Vec<u8> = []
+}
+
+/// The far end's coding: `codec` when both ends can.
+struct Film { codec: Option<desk.ffi.Codec> = .None, shots: Vec<Shot> = [] }
+
+fn Film.shot(f: Film, surface: u64) -> Option<u64> {
+    for i in 0..f.shots.len() { if f.shots[i].surface == surface { return .Some(i) } }
+    .None
+}
+
+/// What was drawn since the last time (`Host.far_collect`).
+fn Film.drawn(mut f: Film, drawn: [(u64, u64)]) {
+    if f.codec.is_none() { return }
+    let now = std.perf.now_ns()
+    for d in drawn {
+        let .Some(i) = f.shot(d.0) else { continue }
+        // one too large for the codec never becomes video
+        if desk.ffi.codable(f.shots[i].of.0.to_u64(), f.shots[i].of.1.to_u64()) { f.shots[i].motion.drawn(d.1, now) }
+    }
+}
+
+/// The desk has window `win`'s pictures.
+fn Film.taken(mut f: Film, win: u32) {
+    let now = std.perf.now_ns()
+    for i in 0..f.shots.len() {
+        // a small one (a spinner) does not keep it from resting
+        if f.shots[i].win == win && f.shots[i].large {
+            f.shots[i].large = false
+            f.shots[i].motion.taken(now)
+        }
+    }
+}
+
+/// Before `s` is made a message: the surfaces that are to go whole are forgotten as sent, so that they do. Those
+/// that have rested, and those to be coded whose planes are behind.
+fn Film.due(mut f: Film, mut s: host.core.FarSent) {
+    if s.waiting { return }
+    let now = std.perf.now_ns()
+    for i in 0..f.shots.len() {
+        if f.shots[i].win != s.win { continue }
+        let rested = f.shots[i].motion.rested(now)
+        if rested || (f.shots[i].motion.video && f.shots[i].whole) {
+            let surface = f.shots[i].surface
+            s.surfaces.retain { t => t.0 != surface }
+        }
+    }
+}
+
+/// How long until a surface has rested, ms; -1 when none is waiting for that.
+fn Film.wait(f: Film, sent: [host.core.FarSent]) -> i32 {
+    let now = std.perf.now_ns()
+    let ms: i32 = -1
+    for shot in f.shots {
+        let .Some(at) = shot.motion.rests_at() else { continue }
+        let free = false
+        for s in sent { if s.win == shot.win && !s.waiting { free = true } }
+        if !free { continue }
+        let left = if at > now { std.num.min((at - now) / 1000000 + 1, 1000) } else { 0 }
+        ms = if ms < 0 { left.to_i32() } else { std.num.min(ms, left.to_i32()) }
+    }
+    ms
+}
+
+/// Window `w` as it is about to be sent: what moves is coded. The surfaces it no longer has are forgotten.
+fn Film.code(mut f: Film, mut w: host.far.Window) needs { desk.ffi.H264, std.Unsafe } {
+    let .Some(codec) = f.codec else { return }
+    let i: u64 = 0
+    while i < f.shots.len() {
+        let here = f.shots[i].win != w.win
+        for l in w.scene.layers { if l.surface == f.shots[i].surface { here = true } }
+        if here { i += 1 } else { f.forget(i) }
+    }
+    for l in w.scene.layers {
+        if f.shot(l.surface).is_none() { f.shots.push(Shot { win: w.win, surface: l.surface, of: (0u32, 0u32) }) }
+    }
+    for k in 0..w.pieces.len() {
+        let .Some(n) = f.shot(w.pieces[k].surface) else { continue }
+        f.code_piece(codec, n, mut w.pieces[k])
+    }
+}
+
+/// The surface's encoder of this size, taken: the one it has, or a new one, whose planes are empty.
+fn Film.encoder(mut f: Film, codec: desk.ffi.Codec, n: u64, w: u64, h: u64) -> Option<desk.ffi.Encoder> needs { desk.ffi.H264, std.Unsafe } {
+    if std.mem.take(mut f.shots[n].encoder) is .Some(had) {
+        if had.w == w && had.h == h { return .Some(move had) }
+        had.close()
+    }
+    f.shots[n].whole = true
+    desk.ffi.encoder(codec, w, h)
+}
+
+fn Film.code_piece(mut f: Film, codec: desk.ffi.Codec, n: u64, mut p: host.far.Piece) needs { desk.ffi.H264, std.Unsafe } {
+    let pw = p.pw.to_u64()
+    let ph = p.ph.to_u64()
+    let (w, h, x, y) = (p.w.to_u64(), p.h.to_u64(), p.x.to_u64(), p.y.to_u64())
+    let all = w == pw && h == ph
+    // the desk has the picture of another size no more
+    let known = f.shots[n].of == (p.pw, p.ph)
+    if w * h >= LARGE { f.shots[n].large = true }
+    // whether the codec cannot do it: it is no video then, or it would be sent whole for ever
+    let failed = !desk.ffi.codable(pw, ph)
+    if f.shots[n].motion.video && desk.ffi.codable(pw, ph) && known && desk.ffi.same_through(p.pixels, w, h, x, y, pw, f.shots[n].alpha) {
+        if f.encoder(codec, n, desk.ffi.even(pw), desk.ffi.even(ph)) is .Some(made) {
+            let e = move made
+            if all || !f.shots[n].whole {
+                desk.ffi.to_i420(p.pixels, w, h, x, y, pw, mut e.luma, mut e.cb, mut e.cr)
+                if e.code() is .Some(coded) {
+                    f.shots[n].whole = false
+                    f.shots[n].encoder = .Some(move e)
+                    p.video = true
+                    p.key = coded.1
+                    p.pixels = coded.0.clone()
+                    return
+                }
+                // the codec gave up: a new one when it moves again, which starts with a key frame
+                e.close()
+                failed = true
+            } else {
+                f.shots[n].encoder = .Some(move e)
+            }
+        } else {
+            failed = true
+        }
+    }
+    if failed { f.shots[n].motion = Motion {} }
+    // it goes as it is
+    f.shots[n].whole = true
+    if all { f.shots[n].of = (p.pw, p.ph) }
+    if f.shots[n].of == (p.pw, p.ph) { desk.ffi.note_through(p.pixels, w, h, x, y, pw, ph, mut f.shots[n].alpha) }
+}
+
+fn Film.forget(mut f: Film, i: u64) needs { desk.ffi.H264, std.Unsafe } {
+    if std.mem.take(mut f.shots[i].encoder) is .Some(e) { e.close() }
+    let _ = f.shots.swap_remove(i) catch { std.NotFound { .. } => { return } }
+}
+
+/// Window `win` is gone: so are its surfaces and their encoders.
+fn Film.gone(mut f: Film, win: u32) needs { desk.ffi.H264, std.Unsafe } {
+    let i: u64 = 0
+    while i < f.shots.len() { if f.shots[i].win == win { f.forget(i) } else { i += 1 } }
+}
+
+/// The desk did not understand a coded picture of `surface`: it goes whole and as it is, and coding starts anew.
+fn Film.again(mut f: Film, mut s: host.core.FarSent, surface: u64) needs { desk.ffi.H264, std.Unsafe } {
+    if f.shot(surface) is .Some(i) { f.forget(i) }
+    s.surfaces.retain { t => t.0 != surface }
+}
+
+fn Film.close(mut f: Film) needs { desk.ffi.H264, std.Unsafe } {
+    while !f.shots.is_empty() { f.forget(0) }
+}
+
+/// The desk's decoder of one surface of a far window, numbered as there.
+struct Screen { win: u32, surface: u64, decoder: desk.ffi.Decoder }
+
+/// The most surfaces of one link that are decoded at a time.
+const SCREENS: u64 = 16
+
+fn close_screen(mut screens: Vec<Screen>, i: u64) needs { desk.ffi.H264, std.Unsafe } {
+    let gone = screens.swap_remove(i) catch { std.NotFound { .. } => { return } }
+    let Screen { decoder, .. } = gone
+    decoder.close()
+}
+
+/// Closes the decoders of window `win`'s surfaces that are not among `layers`.
+fn keep_screens(mut screens: Vec<Screen>, win: u32, layers: [host.api.Layer]) needs { desk.ffi.H264, std.Unsafe } {
+    let i: u64 = 0
+    while i < screens.len() {
+        let here = screens[i].win != win
+        for l in layers { if l.surface == screens[i].surface { here = true } }
+        if here { i += 1 } else { close_screen(mut screens, i) }
+    }
+}
+
+/// The part a coded piece says changed, as pixels; false when the picture is none or not of its size.
+fn decode_piece(mut screens: Vec<Screen>, codec: desk.ffi.Codec, win: u32, mut p: host.far.Piece) -> bool needs { desk.ffi.H264, std.Unsafe } {
+    let pw = p.pw.to_u64()
+    let ph = p.ph.to_u64()
+    if !desk.ffi.codable(pw, ph) || (p.x & 1u32) != 0 || (p.y & 1u32) != 0 { return false }
+    let found: Option<u64> = .None
+    for i in 0..screens.len() { if screens[i].win == win && screens[i].surface == p.surface { found = .Some(i) } }
+    if found.is_none() {
+        if screens.len() >= SCREENS { close_screen(mut screens, 0) }
+        let .Some(decoder) = desk.ffi.decoder(codec) else { return false }
+        screens.push(Screen { win, surface: p.surface, decoder: move decoder })
+        found = .Some(screens.len() - 1)
+    }
+    let .Some(i) = found else { return false }
+    if !screens[i].decoder.picture(p.pixels, desk.ffi.even(pw), desk.ffi.even(ph)) {
+        close_screen(mut screens, i)
+        return false
+    }
+    let w = p.w.to_u64()
+    let h = p.h.to_u64()
+    let out: Vec<u8> = Vec.filled(w * h * 4, 0u8)
+    desk.ffi.to_bgra(screens[i].decoder.luma, screens[i].decoder.cb, screens[i].decoder.cr, screens[i].decoder.ls, screens[i].decoder.cs, p.x.to_u64(), p.y.to_u64(), w, h, mut out)
+    // `video` stays: the host keeps what the picture lets through
+    p.pixels = move out
+    true
+}
