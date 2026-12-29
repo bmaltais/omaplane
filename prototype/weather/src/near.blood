@@ -1,0 +1,113 @@
+/// The finer tiles of the part of the Earth that is looked at (globe.blood `Block`): asked for once the view has
+/// rested, a few at a time, and kept, the oldest dropped past a limit. A request says a tile's numbers only.
+namespace weather.live
+
+/// How long a view rests before its tiles are asked for, ms; and how long after one that did not come.
+const REST_MS: i64 = 400
+const AGAIN_MS: i64 = 30000
+/// How many requests are out at once, and how many of these tiles are kept (about 8 MB).
+const AT_ONCE: u64 = 4
+pub const KEPT: u64 = 480
+
+/// One request out: it, the file it writes to and the one that file becomes.
+struct Out { child: launch.Child, part: str, file: str }
+
+pub struct Near {
+    cache: str
+    /// The program that fetches, as `Live.command`.
+    command: Vec<str>
+    /// What is looked at, and when its tiles are to be asked for.
+    block: Option<weather.globe.Block> = .None
+    due: i64 = 0
+    /// What has been handed over.
+    handed: Option<weather.globe.Block> = .None
+    priv out: Vec<Out> = []
+    /// The next tile of the block to look at, and how many requests were ever made (their files' names).
+    priv next: u64 = 0
+    priv made: u64 = 0
+}
+
+pub fn near_in(cache: str, command: Vec<str>) -> Near { Near { cache: cache.clone(), command: command.clone() } }
+
+/// Tile `i` of the block: its column and row.
+fn tile_at(b: weather.globe.Block, i: u64) -> (u32, u32) {
+    let side = weather.globe.WORLD_SIDE
+    ((b.x + i.to_u32() % side) % (1u32 << b.z), b.y + i.to_u32() / side)
+}
+
+fn Near.file(n: Near, b: weather.globe.Block, i: u64) -> str {
+    let (x, y) = tile_at(b, i)
+    "${n.cache}/near_${b.z}_${x}_${y}.jpg"
+}
+
+/// Whether a request for `file` is out.
+fn Near.asked(n: Near, file: str) -> bool {
+    for o in n.out { if o.file == file { return true } }
+    false
+}
+
+/// What is looked at now (`now`: ms).
+pub fn Near.look(mut n: Near, block: Option<weather.globe.Block>, now: i64) {
+    if n.block == block { return }
+    n.block = block
+    n.next = 0
+    n.due = now + REST_MS
+}
+
+/// Whether something is still to come.
+pub fn Near.busy(n: Near) -> bool { !n.out.is_empty() || n.block.is_some() && n.block != n.handed }
+
+/// Takes what has come and asks for more; never waits. The pixels of the sixteen tiles of the block looked at, once,
+/// when all are kept.
+pub fn near(mut n: Near, now: i64) -> Option<(weather.globe.Block, Vec<Vec<u8>>)> needs { std.sys.Fs, std.sys.Env, launch.Posix } {
+    let i: u64 = 0
+    while i < n.out.len() {
+        if launch.collect(mut n.out[i].child) is .Some(ended) {
+            let part: str = n.out[i].part.clone()
+            if ended.code == 0 && weather.land.tile(read_file(part).view_of()) is .Some(_) { let _ = keep(part, n.out[i].file) }
+            let _ = dropped(part)
+            try { let _ = n.out.remove(i)? } catch { std.NotFound => { i += 1 } }
+        } else {
+            i += 1
+        }
+    }
+    let .Some(b) = n.block else { return .None }
+    if n.handed == .Some(b) || now < n.due { return .None }
+    let all = (weather.globe.WORLD_SIDE * weather.globe.WORLD_SIDE).to_u64()
+    while n.next < all && n.out.len() < AT_ONCE {
+        let file = n.file(b, n.next)
+        let (x, y) = tile_at(b, n.next)
+        n.next += 1
+        if there(file) || n.asked(file) { continue }
+        let part = "${n.cache}/answer.${launch.Posix.getpid()}.near${n.made}.part"
+        n.made += 1
+        if curl(n.command, colour_url(b.z, x, y), part) is .Some(child) { n.out.push(Out { child, part, file }) }
+    }
+    if n.next < all || !n.out.is_empty() { return .None }
+    let pixels: Vec<Vec<u8>> = []
+    for k in 0..all {
+        if weather.land.tile(read_file(n.file(b, k)).view_of()) is .Some(p) { pixels.push(p.clone()) }
+    }
+    if pixels.len() != all {
+        // some did not come: the coarser picture stays, and they are asked for again later
+        n.next = 0
+        n.due = now + AGAIN_MS
+        return .None
+    }
+    n.handed = .Some(b)
+    prune(n.cache, KEPT)
+    .Some((b, pixels))
+}
+
+/// Drops the oldest of these tiles until `most` are left.
+fn prune(cache: str, most: u64) needs { std.sys.Fs } {
+    let entries = std.sys.Fs.list(cache) catch { std.sys.IoError { .. } => { return } }
+    let old: Vec<(i64, str)> = []
+    for e in entries { if e.name.starts_with("near_") { old.push((written("$cache/${e.name}"), e.name.clone())) } }
+    while old.len() > most {
+        let first: u64 = 0
+        for i in 1..old.len() { if old[i].0 < old[first].0 { first = i } }
+        let _ = dropped("$cache/${old[first].1}")
+        try { let _ = old.remove(first)? } catch { std.NotFound => { return } }
+    }
+}

@@ -11,6 +11,9 @@ pub const MIDDLE: f32 = 1.0
 pub const VIEW: f32 = 68.0
 
 const RAD: f32 = 0.017453292
+const QUARTER: f32 = 1.5707964
+/// How many times larger than on the whole ball what faces the person can be seen: a pixel is then about 130 m.
+pub const DEEPEST: f32 = 200.0
 
 /// The way from the middle to a point at `(lat, lon)` degrees.
 pub fn way(lat: f32, lon: f32) -> [f32; 3] {
@@ -31,22 +34,57 @@ pub fn of_way(v: [f32; 3]) -> (f32, f32) {
     (std.f32.asin(std.f32.clamp(n[2], -1.0, 1.0)) / RAD, std.f32.atan2(n[0], n[1]) / RAD)
 }
 
-/// The point at `(lat, lon)`, `high` radii from the middle.
-pub fn point(lat: f32, lon: f32, high: f32) -> [f32; 3] {
-    let w = way(lat, lon)
-    [w[0] * RADIUS * high, w[1] * RADIUS * high, MIDDLE + w[2] * RADIUS * high]
+/// The point the way `d` from the middle, `high` radii out.
+pub fn point(d: [f32; 3], high: f32) -> [f32; 3] {
+    [d[0] * RADIUS * high, d[1] * RADIUS * high, MIDDLE + d[2] * RADIUS * high]
 }
 
-/// Where a ray first meets the ball.
-pub fn hit(from: [f32; 3], to: [f32; 3]) -> Option<(f32, f32)> {
+// ---- the ball as a lens ----
+// Nearer than the whole Earth the ball keeps its size and what faces the person grows on it: what lies `a` from
+// there is drawn `b` from it, sin b = m sin a. At m = 1 that is the Earth as it is.
+
+/// The angle between two ways, radians.
+fn angle(a: [f32; 3], b: [f32; 3]) -> f32 {
+    let c = weather.mesh.cross(a, b)
+    std.f32.atan2(std.f32.sqrt(c[0] * c[0] + c[1] * c[1] + c[2] * c[2]), a[0] * b[0] + a[1] * b[1] + a[2] * b[2])
+}
+
+/// The way `to` radians from `f` along the great circle through `v`.
+fn bent(f: [f32; 3], v: [f32; 3], to: f32) -> [f32; 3] {
+    let k = v[0] * f[0] + v[1] * f[1] + v[2] * f[2]
+    let off: [f32; 3] = [v[0] - k * f[0], v[1] - k * f[1], v[2] - k * f[2]]
+    let l = std.f32.sqrt(off[0] * off[0] + off[1] * off[1] + off[2] * off[2])
+    if l < 0.0000001 { return f }
+    let (c, sn) = (std.f32.cos(to), std.f32.sin(to) / l)
+    [f[0] * c + off[0] * sn, f[1] * c + off[1] * sn, f[2] * c + off[2] * sn]
+}
+
+/// The angle on the Earth of what is drawn `b` from what faces the person; behind, the rest of the way round.
+pub fn true_angle(m: f32, b: f32) -> f32 {
+    if b <= QUARTER { return std.f32.asin(std.f32.sin(b) / m) }
+    let edge = std.f32.asin(1.0 / m)
+    edge + (b - QUARTER) * (std.f32.PI - edge) / QUARTER
+}
+
+/// The way on the Earth that is drawn at `d`, `f` facing the person.
+pub fn ground(f: [f32; 3], m: f32, d: [f32; 3]) -> [f32; 3] { bent(f, d, true_angle(m, angle(f, d))) }
+
+/// Where on the ball `g` of the Earth is drawn; none beyond the edge of what is seen.
+pub fn drawn(f: [f32; 3], m: f32, g: [f32; 3]) -> Option<[f32; 3]> {
+    let a = angle(f, g)
+    let s = std.f32.sin(a) * m
+    if a >= QUARTER || s > 1.0 { return .None }
+    .Some(bent(f, g, std.f32.asin(s)))
+}
+
+/// The way from the middle that a ray of the thing's frame points at: where it meets the ball, else (false) where
+/// it passes closest.
+pub fn under(from: [f32; 3], to: [f32; 3]) -> ([f32; 3], bool) {
     let o: [f32; 3] = [from[0], from[1], from[2] - MIDDLE]
     let b = o[0] * to[0] + o[1] * to[1] + o[2] * to[2]
-    let c = o[0] * o[0] + o[1] * o[1] + o[2] * o[2] - RADIUS * RADIUS
-    let d = b * b - c
-    if d < 0.0 { return .None }
-    let t = 0.0 - b - std.f32.sqrt(d)
-    if t < 0.0 { return .None }
-    .Some(of_way([o[0] + t * to[0], o[1] + t * to[1], o[2] + t * to[2]]))
+    let d = b * b - (o[0] * o[0] + o[1] * o[1] + o[2] * o[2] - RADIUS * RADIUS)
+    let t = 0.0 - b - std.f32.sqrt(std.f32.max(d, 0.0))
+    (thing.kind.unit3([o[0] + t * to[0], o[1] + t * to[1], o[2] + t * to[2]]), d >= 0.0)
 }
 
 /// `v` turned by the quaternion `q`.
@@ -58,9 +96,25 @@ pub fn rotate(q: [f32; 4], v: [f32; 3]) -> [f32; 3] {
     [v[0] + 2.0 * b[0], v[1] + 2.0 * b[1], v[2] + 2.0 * b[2]]
 }
 
+/// The way of the screen `v` in the frame of a ball turned `q`.
+pub fn own(q: [f32; 4], v: [f32; 3]) -> [f32; 3] { rotate([0.0 - q[0], 0.0 - q[1], 0.0 - q[2], q[3]], v) }
+
 /// The way to the person from a thing seen leaned `VIEW`, and the way up the screen.
 pub fn toward() -> [f32; 3] { [0.0, std.f32.sin(VIEW * RAD), std.f32.cos(VIEW * RAD)] }
 pub fn upward() -> [f32; 3] { [0.0, 0.0 - std.f32.cos(VIEW * RAD), std.f32.sin(VIEW * RAD)] }
+
+/// A way of the screen as how far right and up of the middle of the ball it points.
+pub fn on_screen(v: [f32; 3]) -> [f32; 2] {
+    let u = upward()
+    [v[0], v[0] * u[0] + v[1] * u[1] + v[2] * u[2]]
+}
+
+/// The way that `on_screen` said, on the near side.
+pub fn from_screen(at: [f32; 2]) -> [f32; 3] {
+    let (u, t) = (upward(), toward())
+    let near = std.f32.sqrt(std.f32.max(1.0 - at[0] * at[0] - at[1] * at[1], 0.0))
+    [at[0], at[1] * u[1] + near * t[1], at[1] * u[2] + near * t[2]]
+}
 
 /// The turn that has `(lat, lon)` face the person, north up.
 pub fn facing(lat: f32, lon: f32) -> [f32; 4] {
@@ -68,35 +122,27 @@ pub fn facing(lat: f32, lon: f32) -> [f32; 4] {
 }
 
 /// What faces the person of a ball turned `q`.
-pub fn centre(q: [f32; 4]) -> (f32, f32) { of_way(rotate([0.0 - q[0], 0.0 - q[1], 0.0 - q[2], q[3]], toward())) }
+pub fn centre(q: [f32; 4]) -> (f32, f32) { of_way(own(q, toward())) }
 
-/// Where a ray of the thing's frame passes the middle closest, as seen: what a hand drags, in half sizes.
-pub fn grabbed(q: [f32; 4], from: [f32; 3], to: [f32; 3]) -> [f32; 2] {
-    let o = rotate(q, [from[0], from[1], from[2] - MIDDLE])
-    let d = rotate(q, to)
-    let k = o[0] * d[0] + o[1] * d[1] + o[2] * d[2]
-    let p: [f32; 3] = [o[0] - k * d[0], o[1] - k * d[1], o[2] - k * d[2]]
-    let u = upward()
-    [p[0], p[1] * u[1] + p[2] * u[2]]
-}
+/// What is seen at the way `seen` of the screen, on a ball turned `q` and `m` times nearer.
+pub fn seen_at(q: [f32; 4], m: f32, seen: [f32; 3]) -> (f32, f32) { of_way(ground(own(q, toward()), m, own(q, seen))) }
 
-/// The turn after a hand has gone `right` and `up` half sizes over it: the surface goes with the hand.
-pub fn spun(q: [f32; 4], right: f32, up: f32) -> [f32; 4] {
-    let (lat, lon) = centre(q)
-    let step = 1.0 / RADIUS / RAD
-    let shrink = std.f32.max(std.f32.cos(lat * RAD), 0.3)
-    facing(std.f32.clamp(lat - up * step, -85.0, 85.0), wrapped(lon - right * step / shrink))
+/// The turn, north up, that keeps `at` of the Earth under the way `seen` of the screen: what a hand holds, and
+/// what the wheel goes towards.
+pub fn kept(q: [f32; 4], m: f32, seen: [f32; 3], at: (f32, f32)) -> [f32; 4] {
+    let out = q
+    for _ in 0..8 {
+        let now = seen_at(out, m, seen)
+        let (lat, lon) = centre(out)
+        out = facing(std.f32.clamp(lat + at.0 - now.0, -85.0, 85.0), wrapped(lon + wrapped(at.1 - now.1)))
+    }
+    out
 }
 
 pub fn wrapped(lon: f32) -> f32 { std.f32.rem_euclid(lon + 180.0, 360.0) - 180.0 }
 
 /// Degrees of the great circle between two points.
-pub fn apart(a: (f32, f32), b: (f32, f32)) -> f32 {
-    let x = way(a.0, a.1)
-    let y = way(b.0, b.1)
-    let c = weather.mesh.cross(x, y)
-    std.f32.atan2(std.f32.sqrt(c[0] * c[0] + c[1] * c[1] + c[2] * c[2]), x[0] * y[0] + x[1] * y[1] + x[2] * y[2]) / RAD
-}
+pub fn apart(a: (f32, f32), b: (f32, f32)) -> f32 { angle(way(a.0, a.1), way(b.0, b.1)) / RAD }
 
 // ---- towns and names ----
 
@@ -126,20 +172,24 @@ pub fn towns() -> Vec<Town> {
 const TAKEN: f32 = 1.5
 const NAMED: f32 = 0.6
 
-/// The place a click on `(lat, lon)` picks: a marked town close by, else the spot itself, to a hundredth of a
-/// degree, named after the nearest town close to it or else by its coordinates.
-pub fn picked(lat: f32, lon: f32, among: [Town]) -> weather.place.Place {
+/// From this near on every town of the list has its dot, not only the larger.
+pub const ALL_FROM: f32 = 3.0
+
+/// The place a click on `(lat, lon)` picks, `m` times nearer than the whole ball: a town whose dot is close by,
+/// else the spot itself, to a hundredth of a degree, named after the nearest town close to it or else by its
+/// coordinates.
+pub fn picked(lat: f32, lon: f32, among: [Town], m: f32 = 1.0) -> weather.place.Place {
     let nearest: Option<u64> = .None
     let near: f32 = NAMED
     let marked: Option<u64> = .None
-    let close: f32 = TAKEN
+    let close: f32 = TAKEN / m
     for i in 0..among.len() {
         let d = apart((lat, lon), among[i].spot())
         if d < near {
             near = d
             nearest = .Some(i)
         }
-        if among[i].marked && d < close {
+        if (among[i].marked || m >= ALL_FROM) && d < close {
             close = d
             marked = .Some(i)
         }
@@ -202,45 +252,142 @@ pub fn mask() -> Vec<u8> {
     out
 }
 
-/// The ball: its triangles, and where each vertex lies in the Earth's picture (picture 1; longitude across,
-/// latitude down). Its own colours, seen while there is no picture, are the mask's.
-pub fn model() -> (weather.mesh.Mesh, Vec<f32>) {
-    let lies = mask()
-    let out = weather.mesh.Mesh { vertices: Vec.with_capacity(ACROSS * DOWN * weather.mesh.VERTEX), indices: Vec.with_capacity(6 * 360 * 180) }
-    let skin: Vec<f32> = Vec.with_capacity(3 * ACROSS * DOWN)
+/// The mesh's steps: round the middle of what is seen, and out from it, fine before and coarse behind.
+const SECTORS: u64 = 144
+const BEFORE: u64 = 45
+const BEHIND: u64 = 9
+
+/// Where `(lat, lon)` lies on the map the tiles are of (Web Mercator), 0 to 1 from the north-west.
+pub fn mercator(lat: f32, lon: f32) -> (f32, f32) {
+    let a = std.f32.clamp(lat, -85.05, 85.05) * RAD
+    let v = std.f32.ln(std.f32.tan(a) + 1.0 / std.f32.cos(a))
+    ((lon + 180.0) / 360.0, (1.0 - v / std.f32.PI) * 0.5)
+}
+
+/// Sixteen tiles of the map at zoom `z`, four by four, from tile `x y` eastwards and south.
+@derive(Copy, std.Eq)
+pub struct Block { z: u32, x: u32, y: u32 }
+
+/// The block of three numbers from outside: a zoom the map has, and a column and row of it.
+pub fn block(n: [u32; 3]) -> Option<Block> {
+    if n[0] < 2 || n[0] > 14 || n[1] >= 1u32 << n[0] || n[2] + 4 > 1u32 << n[0] { return .None }
+    .Some(Block { z: n[0], x: n[1], y: n[2] })
+}
+
+/// Where `(x, y)` of `mercator` lies in the block's picture; past 1 it is not in it.
+pub fn Block.uv(b: Block, at: (f32, f32)) -> (f32, f32) {
+    let n = (1u32 << b.z).to_f32()
+    (std.f32.rem_euclid(at.0 * n - b.x.to_f32(), n) / 4.0, (at.1 * n - b.y.to_f32()) / 4.0)
+}
+
+/// The finest zoom asked for: a texel is then about 20 m, finer than the nearest view shows.
+const FINEST: u32 = 13
+
+/// The tiles for a view of `(lat, lon)`, `m` times nearer; none while the whole Earth's picture is fine enough.
+pub fn block_for(lat: f32, lon: f32, m: f32) -> Option<Block> {
+    // about a texel a pixel at the middle, and the four tiles still past the edge of what is seen
+    let z = std.f32.round(std.f32.ln(7.0 * m * std.f32.max(std.f32.cos(lat * RAD), 0.1)) / std.f32.ln(2.0))
+    if z < 3.0 { return .None }
+    let z = std.num.min(z.to_u64().to_u32(), FINEST)
+    let n = (1u32 << z).to_f32()
+    let (x, y) = mercator(lat, lon)
+    let west = std.f32.rem_euclid(std.f32.round(x * n) - 2.0, n)
+    let top = std.f32.clamp(std.f32.round(y * n) - 2.0, 0.0, n - 4.0)
+    .Some(Block { z, x: west.to_u64().to_u32(), y: top.to_u64().to_u32() })
+}
+
+/// The ball of a turn `q`, `m` times nearer: its triangles, and where each vertex lies in the Earth's picture
+/// (picture 1, the whole map) or in the finer one of `near` (picture 2), where a triangle lies wholly in it.
+/// Without pictures the mask's colours are seen.
+pub fn model(q: [f32; 4], m: f32, lies: [u8], near: Option<Block>) -> (weather.mesh.Mesh, Vec<f32>) {
+    let (f, right, up) = (own(q, toward()), own(q, [1.0, 0.0, 0.0]), own(q, upward()))
+    let rings = BEFORE + BEHIND + 1
+    let count = rings * SECTORS
+    let out = weather.mesh.Mesh { vertices: Vec.with_capacity(2 * count * weather.mesh.VERTEX), indices: Vec.with_capacity(6 * count) }
+    let skin: Vec<f32> = Vec.with_capacity(2 * 3 * count)
+    let map: Vec<(f32, f32)> = Vec.with_capacity(count)
     let sea = weather.mesh.rgb(0x1d4a73)
     let land = weather.mesh.rgb(0x6d8a4a)
     let ice = weather.mesh.rgb(0xdde6ec)
-    for j in 0..DOWN {
-        let lat = 90.0 - j.to_f32()
-        for i in 0..ACROSS {
-            let lon = i.to_f32() - 180.0
-            let k = lies[j * ACROSS + i]
+    for i in 0..rings {
+        let b = if i <= BEFORE { QUARTER * i.to_f32() / BEFORE.to_f32() } else { QUARTER + QUARTER * (i - BEFORE).to_f32() / BEHIND.to_f32() }
+        let a = true_angle(m, b)
+        for j in 0..SECTORS {
+            let round = std.f32.TAU * j.to_f32() / SECTORS.to_f32()
+            let (x, y) = (std.f32.cos(round), std.f32.sin(round))
+            let side: [f32; 3] = [right[0] * x + up[0] * y, right[1] * x + up[1] * y, right[2] * x + up[2] * y]
+            let d: [f32; 3] = [f[0] * std.f32.cos(b) + side[0] * std.f32.sin(b), f[1] * std.f32.cos(b) + side[1] * std.f32.sin(b), f[2] * std.f32.cos(b) + side[2] * std.f32.sin(b)]
+            let g: [f32; 3] = [f[0] * std.f32.cos(a) + side[0] * std.f32.sin(a), f[1] * std.f32.cos(a) + side[1] * std.f32.sin(a), f[2] * std.f32.cos(a) + side[2] * std.f32.sin(a)]
+            let (lat, lon) = of_way(g)
+            let row = std.f32.clamp(std.f32.round(90.0 - lat), 0.0, 180.0).to_u64()
+            let col = std.f32.clamp(std.f32.round(lon + 180.0), 0.0, 360.0).to_u64()
+            let k = lies[row * ACROSS + col]
             let colour = if k == SEA { sea } else if k == ICE { ice } else { land }
-            // the sea shines, so that the sun is seen on it
-            let _ = out.vertex(point(lat, lon, 1.0), way(lat, lon), colour, weather.mesh.material(if k == SEA { 0.45 } else { 0.95 }, 0.0))
-            skin.push(i.to_f32() / 360.0)
-            skin.push(j.to_f32() / 180.0)
+            let at = point(d, 1.0)
+            // lit as the ground it shows is; the sea shines, so that the sun is seen on it
+            let _ = out.vertex(at, g, colour, weather.mesh.material(if k == SEA { 0.45 } else { 0.95 }, 0.0))
+            let on = mercator(lat, lon)
+            map.push(on)
+            skin.push(on.0)
+            skin.push(on.1)
             skin.push(1.0)
         }
     }
-    for j in 0..DOWN - 1 {
-        for i in 0..ACROSS - 1 {
-            let a = (j * ACROSS + i).to_u32()
-            let b = a + ACROSS.to_u32()
-            out.triangle(a, b, b + 1)
-            out.triangle(a, b + 1, a + 1)
+    // a corner taken again for another picture, or a turn of the map further on
+    let again: Vec<u32> = Vec.filled(2 * count, 0u32)
+    for i in 0..rings - 1 {
+        for j in 0..SECTORS {
+            let a = (i * SECTORS + j).to_u32()
+            let b = (i * SECTORS + (j + 1) % SECTORS).to_u32()
+            let under = SECTORS.to_u32()
+            for t in [[a, a + under, b + under], [a, b + under, b]] {
+                let inside = false
+                if near is .Some(block) {
+                    inside = true
+                    for v in t {
+                        let (u, w) = block.uv(map[v.to_u64()])
+                        if u > 1.0 || w < 0.0 || w > 1.0 { inside = false }
+                    }
+                }
+                let low: f32 = 1.0
+                let high: f32 = 0.0
+                for v in t {
+                    low = std.f32.min(low, map[v.to_u64()].0)
+                    high = std.f32.max(high, map[v.to_u64()].0)
+                }
+                let corners = t
+                for c in 0..3u64 {
+                    let v = t[c].to_u64()
+                    // a triangle over the map's edge goes on past it, where the picture repeats
+                    let past = !inside && high - low > 0.5 && map[v].0 < 0.5
+                    if !inside && !past { continue }
+                    let slot = if inside { v } else { count + v }
+                    if again[slot] == 0 {
+                        again[slot] = out.count().to_u32()
+                        for n in 0..weather.mesh.VERTEX {
+                            let x = out.vertices[v * weather.mesh.VERTEX + n]
+                            out.vertices.push(x)
+                        }
+                        let (x, y) = if inside && near is .Some(block) { block.uv(map[v]) } else { (map[v].0 + 1.0, map[v].1) }
+                        skin.push(x)
+                        skin.push(y)
+                        skin.push(if inside { 2.0 } else { 1.0 })
+                    }
+                    corners[c] = again[slot]
+                }
+                out.triangle(corners[0], corners[1], corners[2])
+            }
         }
     }
     (out, skin)
 }
 
-/// A little disc lying on the ball at `(lat, lon)`, `size` degrees across its radius.
-fn disc(mut out: weather.mesh.Mesh, lat: f32, lon: f32, size: f32, high: f32, corners: u64, colour: [f32; 3], glow: f32) {
-    let n = way(lat, lon)
+/// A little disc lying on the ball at the way `n`, `size` degrees of the ball across its radius.
+fn disc(mut out: weather.mesh.Mesh, n: [f32; 3], size: f32, high: f32, corners: u64, colour: [f32; 3], glow: f32) {
+    let (lat, lon) = of_way(n)
     let e = east(lon)
     let u = north(lat, lon)
-    let at = point(lat, lon, high)
+    let at = point(n, high)
     let r = size * RAD * RADIUS
     let m = weather.mesh.material(0.7, glow)
     let middle = out.vertex(at, n, colour, m)
@@ -255,29 +402,86 @@ fn disc(mut out: weather.mesh.Mesh, lat: f32, lon: f32, size: f32, high: f32, co
     }
 }
 
+/// Half the width of the land a picked place gets (12 km across, heights.blood), radians of the Earth.
+pub const LAND_HALF: f32 = 6.0 / 6371.0
+
+/// A thin ring round `at` as wide as the land would be, once it is large enough to be seen.
+fn ring(mut out: weather.mesh.Mesh, f: [f32; 3], m: f32, at: [f32; 3]) {
+    if m * LAND_HALF < 0.035 { return }
+    let colour = weather.mesh.rgb(0xffffff)
+    let glows = weather.mesh.material(0.8, 0.7)
+    let (lat, lon) = of_way(at)
+    let e = east(lon)
+    let u = north(lat, lon)
+    let steps: u32 = 48
+    let first = out.count().to_u32()
+    for k in 0..steps {
+        let a = k.to_f32() * std.f32.TAU / steps.to_f32()
+        let (x, y) = (std.f32.cos(a), std.f32.sin(a))
+        for r in [LAND_HALF * 0.94, LAND_HALF] {
+            let g: [f32; 3] = [at[0] + r * (x * e[0] + y * u[0]), at[1] + r * (x * e[1] + y * u[1]), at[2] + r * (x * e[2] + y * u[2])]
+            let .Some(d) = drawn(f, m, thing.kind.unit3(g)) else { return }
+            let _ = out.vertex(point(d, 1.004), d, colour, glows)
+        }
+    }
+    for k in 0..steps {
+        let a = first + 2 * k
+        let b = first + 2 * ((k + 1) % steps)
+        out.triangle(a, a + 1, b + 1)
+        out.triangle(a, b + 1, b)
+    }
+}
+
 /// A mark that stands out: a ring of white round a dot of `colour`.
+@derive(Copy)
 pub struct Pin { lat: f32, lon: f32, colour: [f32; 3] }
 
-/// The marks on the ball: a dot at each larger town by day, a light at each town by night (`sun`: the way to it),
-/// and `pins` over them.
-pub fn marks(among: [Town], sun: [f32; 3], pins: [Pin]) -> weather.mesh.Mesh {
+/// The marks on a ball turned `q`, `m` times nearer: a dot at each town by day (the larger ones from afar), a light
+/// at each town by night (`sun`: the way to it), a ring as wide as a land at `aim`, and `pins` over them.
+pub fn marks(q: [f32; 4], m: f32, among: [Town], sun: [f32; 3], aim: (f32, f32), pins: [Pin]) -> weather.mesh.Mesh {
     let out = weather.mesh.Mesh {}
+    let f = own(q, toward())
     let lamp = weather.mesh.rgb(0xffc46b)
     let dot = weather.mesh.rgb(0xf4f1e6)
     for t in among {
-        // room is kept for the pins
-        if out.count() > 7500 { break }
+        // room is kept for the ring and the pins
+        if out.count() > 7400 { break }
         let (lat, lon) = t.spot()
         let w = way(lat, lon)
+        let .Some(d) = drawn(f, m, w) else { continue }
         if w[0] * sun[0] + w[1] * sun[1] + w[2] * sun[2] < -0.05 {
-            disc(mut out, lat, lon, if t.marked { 0.45 } else { 0.25 }, 1.004, if t.marked { 6 } else { 3 }, lamp, 2.0)
-        } else if t.marked {
-            disc(mut out, lat, lon, 0.35, 1.004, 6, dot, 0.0)
+            disc(mut out, d, if t.marked { 0.45 } else { 0.25 }, 1.004, if t.marked { 6 } else { 3 }, lamp, 2.0)
+        } else if t.marked || m >= ALL_FROM {
+            disc(mut out, d, if t.marked { 0.35 } else { 0.25 }, 1.004, 6, dot, 0.0)
         }
     }
+    ring(mut out, f, m, way(aim.0, aim.1))
     for p in pins {
-        disc(mut out, p.lat, p.lon, 1.9, 1.006, 16, weather.mesh.rgb(0xffffff), 0.6)
-        disc(mut out, p.lat, p.lon, 1.2, 1.009, 12, p.colour, 1.0)
+        let .Some(d) = drawn(f, m, way(p.lat, p.lon)) else { continue }
+        disc(mut out, d, 1.9, 1.006, 16, weather.mesh.rgb(0xffffff), 0.6)
+        disc(mut out, d, 1.2, 1.009, 12, p.colour, 1.0)
+    }
+    out
+}
+
+/// The towns named on a view `m` times nearer, the largest first and none close to another: which, and where it is
+/// drawn.
+pub fn named(q: [f32; 4], m: f32, among: [Town], most: u64) -> Vec<(u64, [f32; 3])> {
+    let out: Vec<(u64, [f32; 3])> = []
+    let f = own(q, toward())
+    for i in 0..among.len() {
+        if out.len() == most { break }
+        let (lat, lon) = among[i].spot()
+        let .Some(d) = drawn(f, m, way(lat, lon)) else { continue }
+        if d[0] * f[0] + d[1] * f[1] + d[2] * f[2] < 0.55 { continue }
+        let free = true
+        // a name is wider than it is tall
+        for o in out {
+            let v: [f32; 3] = [d[0] - o.1[0], d[1] - o.1[1], d[2] - o.1[2]]
+            let by = on_screen(rotate(q, v))
+            if std.f32.abs(by[0]) < 0.36 && std.f32.abs(by[1]) < 0.11 { free = false }
+        }
+        if free { out.push((i, d)) }
     }
     out
 }
@@ -292,31 +496,22 @@ pub fn sun(unix: i64) -> [f32; 3] {
 
 // ---- the picture of the Earth ----
 
-/// The zoom whose tiles the picture is made of, and how many there are along a side.
+/// The zoom whose tiles the whole Earth's picture is made of, and how many there are along a side.
 pub const WORLD_ZOOM: u32 = 2
 pub const WORLD_SIDE: u32 = 4
 const TILE: u64 = 256
 
-/// The Earth's picture, latitude down and longitude across, of the map's tiles (Web Mercator, row by row from the
-/// north-west, each the pixels of a 256 px tile); none unless all are there. Past 85° the map ends: its last row
-/// goes on.
-pub fn picture(tiles: [Vec<u8>]) -> Option<thing.kind.Picture> {
-    let side = WORLD_SIDE.to_u64() * TILE
+/// Sixteen tiles of the map (row by row from the north-west, each the pixels of a 256 px tile) as one picture, four
+/// by four; none unless all are there.
+pub fn mosaic(tiles: [Vec<u8>]) -> Option<thing.kind.Picture> {
     if tiles.len() != (WORLD_SIDE * WORLD_SIDE).to_u64() { return .None }
     for t in tiles { if t.len() != 4 * TILE * TILE { return .None } }
-    let w = side
-    let h = side / 2
-    let colour: Vec<u8> = Vec.with_capacity(4 * w * h)
-    for j in 0..h {
-        let lat = std.f64.clamp(90.0 - (j.to_f64() + 0.5) * 180.0 / h.to_f64(), -85.0, 85.0) * 0.017453292519943295
-        let v = std.f64.ln(std.f64.tan(lat) + 1.0 / std.f64.cos(lat))
-        let y = std.num.min(std.f64.floor((1.0 - v / 3.141592653589793) * 0.5 * side.to_f64()).to_u64(), side - 1)
-        for i in 0..w {
-            let t = y / TILE * WORLD_SIDE.to_u64() + i / TILE
-            let at = 4 * ((y % TILE) * TILE + i % TILE)
-            for c in 0..3u64 { colour.push(tiles[t][at + c]) }
-            colour.push(255)
+    let side = WORLD_SIDE.to_u64()
+    let colour: Vec<u8> = Vec.with_capacity(4 * side * TILE * side * TILE)
+    for j in 0..side {
+        for y in 0..TILE {
+            for i in 0..side { colour.push_bytes(tiles[j * side + i].view_of()[4 * TILE * y..4 * TILE * (y + 1)]) }
         }
     }
-    .Some(thing.kind.Picture { width: w.to_u32(), height: h.to_u32(), colour })
+    .Some(thing.kind.Picture { width: (side * TILE).to_u32(), height: (side * TILE).to_u32(), colour })
 }
