@@ -91,6 +91,9 @@ pub struct Surface {
     held_new: bool = false
     scale: i64 = 1
     held_scale: i64 = 1
+    /// Its wp_fractional_scale_v1, or 0, and the scale last said to it (scale.blood).
+    fraction: u64 = 0
+    scale_told: u32 = 120
     input_all: bool = true
     input: Vec<Op> = []
     geometry: Option<Rect> = .None
@@ -144,6 +147,10 @@ pub struct Window {
     /// The serial of the last `Large` configure while the app has not answered it: the answer is the first
     /// commit that carries its acknowledgement (`Pending.acked`).
     large_serial: u32 = 0
+    /// The scale the drawer sees it at, which it is asked to draw at, in 120ths (scale.blood).
+    asked_scale: u32 = 120
+    /// A configure that sets no size says the one the window has.
+    kept_size: bool = false
 }
 
 @derive(Copy)
@@ -213,6 +220,8 @@ pub struct Host {
     cursor: Cursor = Cursor {}
     /// Copy and paste (clipboard.blood).
     clips: Clips = Clips {}
+    /// The wl_outputs told a scale other than 1, with it (scale.blood).
+    outputs: Vec<(u64, u32)> = []
 }
 
 pub fn Host.new(boxes: host.wire.Boxes, xkb: u64, move keymap: str) -> Host {
@@ -308,11 +317,7 @@ pub fn Host.welcome(mut h: Host, id: u64) needs { host.wire.Wire } {
         if version >= 2 { h.send(id, 1u32, [.Text("seat0")]) }
     } else if kind == host.wire.OUTPUT {
         h.send(id, 0u32, [.Int(0i32), .Int(0i32), .Int(0i32), .Int(0i32), .Int(0i32), .Text("omaplane"), .Text("slab"), .Int(0i32)])
-        h.send(id, 1u32, [.Uint(1u32), .Int(OUTPUT_W), .Int(OUTPUT_H), .Int(60000i32)])
-        if version >= 2 {
-            h.send(id, 3u32, [.Int(1i32)])
-            h.send(id, 2u32, [])
-        }
+        h.output_events(id, version, 1u32)
     } else if kind == host.wire.DMABUF {
         h.dmabuf_welcome(id, version)
     }
@@ -384,6 +389,8 @@ pub fn Host.request(mut h: Host, r: host.api.Request) needs { host.wire.Wire } {
         h.sync_request(kind, target, r)
     } else if kind == host.wire.VIEWPORTER || kind == host.wire.VIEWPORT {
         h.viewport_request(kind, target, r)
+    } else if kind == host.wire.FRACTION_MANAGER || kind == host.wire.FRACTION {
+        h.scale_request(kind, r)
     } else if kind == host.wire.DECORATION_MANAGER || kind == host.wire.DECORATION {
         h.decoration_request(r)
     } else if kind == host.wire.KDE_DECORATIONS || kind == host.wire.KDE_DECORATION {
@@ -406,8 +413,16 @@ fn Host.surface_request(mut h: Host, id: u64, r: host.api.Request) needs { host.
     } else if op == 1 {
         h.surfaces[s].pending.attached = true
         h.surfaces[s].pending.buffer = r.object(0).to_u32()
-        h.surfaces[s].pending.dx = r.int(1)
-        h.surfaces[s].pending.dy = r.int(2)
+        // from version 5 on the offset is `offset`'s to say
+        if h.version_of(id) < 5 {
+            h.surfaces[s].pending.dx = r.int(1)
+            h.surfaces[s].pending.dy = r.int(2)
+        } else if r.int(1) != 0 || r.int(2) != 0 {
+            h.fail_client(r.id, 3u32, "an offset given with attach")
+        }
+    } else if op == 10 {
+        h.surfaces[s].pending.dx = r.int(0)
+        h.surfaces[s].pending.dy = r.int(1)
     } else if op == 2 || op == 9 {
         let rect = Rect { x: r.int(0), y: r.int(1), w: r.int(2), h: r.int(3) }
         if op == 2 { damage(mut h.surfaces[s].pending.damage, rect) } else { damage(mut h.surfaces[s].pending.buffer_damage, rect) }
@@ -460,15 +475,16 @@ fn Host.commit_now(mut h: Host, id: u64, move card: Option<Picture>) needs { hos
     let wait = h.synchronised(id)
     // it wants to be told when it may draw again, even if it drew nothing now
     if !h.surfaces[s].pending.frames.is_empty() { h.changes += 1 }
+    // how far this commit moves the picture (the cursor's hotspot)
+    let dx = std.mem.replace(mut h.surfaces[s].pending.dx, 0i64)
+    let dy = std.mem.replace(mut h.surfaces[s].pending.dy, 0i64)
     if card is .Some(picture) {
-        let dx = h.surfaces[s].pending.dx
-        let dy = h.surfaces[s].pending.dy
         h.show(id, wait, picture)
         h.cursor_commit(id, dx, dy)
     } else if h.surfaces[s].pending.attached {
-        let dx = h.surfaces[s].pending.dx
-        let dy = h.surfaces[s].pending.dy
         if !h.take_buffer(id, wait) { return }
+        h.cursor_commit(id, dx, dy)
+    } else if dx != 0 || dy != 0 {
         h.cursor_commit(id, dx, dy)
     }
     if wait {
@@ -623,6 +639,7 @@ fn Host.subsurface(mut h: Host, r: host.api.Request) needs { host.wire.Wire } {
     h.surfaces[s].next_x = 0
     h.surfaces[s].next_y = 0
     if h.surface_index(parent) is .Some(p) { h.surfaces[p].order.push(surface) }
+    h.tell_scales()
 }
 
 fn Host.subsurface_request(mut h: Host, surface: u64, r: host.api.Request) needs { host.wire.Wire } {
@@ -699,6 +716,10 @@ fn Host.forget(mut h: Host, id: u64) needs { host.wire.Wire } {
         h.forget_sync_surface(id, target)
     } else if kind == host.wire.VIEWPORT {
         h.forget_viewport(id, target)
+    } else if kind == host.wire.FRACTION {
+        if h.surface_index(target) is .Some(s) { h.surfaces[s].fraction = 0 }
+    } else if kind == host.wire.OUTPUT {
+        h.outputs.retain { t => t.0 != id }
     } else if kind == host.wire.DATA_SOURCE || kind == host.wire.PRIMARY_SOURCE || (host.wire.is_control(kind) && host.wire.control_role(kind) == host.wire.CONTROL_SOURCE) {
         h.forget_source(id)
     } else if kind == host.wire.REGION {
