@@ -1,8 +1,9 @@
-/// Apps started: the slab each gets at once, which window belongs to which start, and what a slab says while it
-/// has none. The finding and starting of installed apps is ../launch's.
+/// Apps started: which window belongs to which start, and what is shown of one without a window. A start puts
+/// nothing on the plane (`coming`): its slab comes with its window, or, when that takes long or will not come,
+/// empty, to say so. The finding and starting of installed apps is ../launch's.
 namespace desk.app
 
-/// A slab's size until its window comes.
+/// An empty slab's size.
 const BLANK_W: i64 = 720
 const BLANK_H: i64 = 480
 /// How long an app has to show a window before its slab says it shows none (--app-wait).
@@ -10,6 +11,9 @@ const WAIT_NS: u64 = 20000000000
 /// How long a program that has ended well is still waited for: what it started may be a service, or a browser,
 /// which cannot be known by its environment.
 const HANDED_NS: u64 = 5000000000
+/// How long a start goes without a slab, the pointer saying it is under way. A browser's first window takes
+/// half a second here from a warm disk and a few from a cold one; one that takes longer says what it waits for.
+const SHOWN_NS: u64 = 3000000000
 
 /// What an app was started as; windows that come later are known by it.
 pub struct Start {
@@ -160,11 +164,11 @@ fn Plane.start_index(pl: Plane, pid: i32) -> Option<u64> {
     .None
 }
 
-/// Starts `what`, a desktop id or a command line, and puts an empty slab for it in the free place nearest to
-/// `near`. Answers the slab's name.
-fn Plane.launch_app(mut pl: Plane, what: str, near: [f32; 2], desk_at: desk.geom.Rect, aspect: f32) -> desk.act.Answer needs { std.sys.Fs, std.os.Libc, launch.Posix } {
+/// Starts `what`, a desktop id or a command line; its slab is to come in the free place nearest to `near`.
+/// Answers the slab's name.
+fn Plane.launch_app(mut pl: Plane, what: str, near: [f32; 2]) -> desk.act.Answer needs { std.sys.Fs, std.os.Libc, launch.Posix } {
     if pl.apps.is_none() || pl.launchers.is_empty() { return desk.act.no("apps can only be started in the window") }
-    if pl.slabs.len() >= SLABS { return desk.act.no("there are $SLABS apps on the plane; close one first") }
+    if pl.slabs.len() + pl.coming.len() >= SLABS { return desk.act.no("there are $SLABS apps on the plane; close one first") }
     let line: str = what.trim().clone()
     let _ = pl.launchers[0].refresh()
     pl.launchers[0].keeping(pl.keeps)
@@ -204,18 +208,44 @@ fn Plane.launch_app(mut pl: Plane, what: str, near: [f32; 2], desk_at: desk.geom
     }
     pl.starts.push(Start { pid, id: id.clone(), class, title: title.clone(), mark, program, near })
     pl.groups.push(pid)
-    let slab = pl.add_slab(0u32, BLANK_W, BLANK_H, near, desk_at, aspect)
+    let slab = pl.new_slab(0u32, BLANK_W, BLANK_H)
     let named = pl.name_of(pid, id, title)
-    pl.slabs[slab].name = named.0.clone()
-    pl.slabs[slab].icon = named.1.clone()
-    pl.slabs[slab].start = pid
-    pl.slabs[slab].title = title
-    pl.slabs[slab].near = .Some(near)
-    pl.slabs[slab].phase = .Starting
-    pl.slabs[slab].since = std.perf.now_ns()
+    slab.name = named.0.clone()
+    slab.icon = named.1.clone()
+    slab.start = pid
+    slab.title = title
+    slab.near = .Some(near)
+    slab.phase = .Starting
+    slab.since = std.perf.now_ns()
     let made = desk.act.done()
-    made.name = "slab.${pl.slabs[slab].id}"
+    made.name = "slab.${slab.id}"
+    pl.coming.push(slab)
     made
+}
+
+/// Every app still without its window: the empty slabs, then those not on the plane yet.
+fn Plane.waiting(pl: Plane) -> Vec<Slab> {
+    let out: Vec<Slab> = []
+    for s in pl.slabs { if s.win == 0 { out.push(s.clone()) } }
+    for s in pl.coming { out.push(s.clone()) }
+    out
+}
+
+/// Where in `coming` app `id` is.
+fn Plane.coming_index(pl: Plane, id: u32) -> Option<u64> {
+    for i in 0..pl.coming.len() { if pl.coming[i].id == id { return .Some(i) } }
+    .None
+}
+
+/// Puts app `k` of `coming` on the plane, in the free place nearest to where it was asked for.
+fn Plane.bring_in(mut pl: Plane, k: u64, desk_at: desk.geom.Rect, aspect: f32) {
+    let s = pl.coming[k].clone()
+    let _ = pl.coming.remove(k) catch { std.NotFound { .. } => { return } }
+    let by: [f32; 2] = s.near ?? [0.0, 0.0]
+    let at = pl.free_for(s.id, s.w, s.h, by, desk_at, aspect, GAP)
+    s.x = at.0
+    s.y = at.1
+    pl.slabs.push(s)
 }
 
 /// The top left corner for the window of slab `id`, of this size, nearest to `near` and clear of everything.
@@ -225,15 +255,22 @@ fn Plane.free_for(pl: Plane, id: u32, w: i64, h: i64, near: [f32; 2], desk_at: d
     (at.0 + desk.scene.RIM.to_i64(), at.1 + desk.scene.BAR.to_i64())
 }
 
+/// A slab of the next number, nowhere yet.
+fn Plane.new_slab(mut pl: Plane, win: u32, w: i64, h: i64) -> Slab {
+    pl.last_id += 1
+    Slab {
+        id: pl.last_id, win, x: 0i64, y: 0i64, w, h, layers: [], right: .None, bottom: .None
+        start: 0i32, pid: 0i32, title: "", app_id: "", name: "", icon: "", asks: 0u32, moves: 0u32, near: .None, phase: .Running, since: 0u64
+    }
+}
+
 /// A new slab in the free place nearest to `near`; its number in the list.
 fn Plane.add_slab(mut pl: Plane, win: u32, w: i64, h: i64, near: [f32; 2], desk_at: desk.geom.Rect, aspect: f32) -> u64 {
-    pl.last_id += 1
-    let id = pl.last_id
-    let at = pl.free_for(id, w, h, near, desk_at, aspect, GAP)
-    pl.slabs.push(Slab {
-        id, win, x: at.0, y: at.1, w, h, layers: [], right: .None, bottom: .None
-        start: 0i32, pid: 0i32, title: "", app_id: "", name: "", icon: "", asks: 0u32, moves: 0u32, near: .None, phase: .Running, since: 0u64
-    })
+    let s = pl.new_slab(win, w, h)
+    let at = pl.free_for(s.id, w, h, near, desk_at, aspect, GAP)
+    s.x = at.0
+    s.y = at.1
+    pl.slabs.push(s)
     pl.slabs.len() - 1
 }
 
@@ -248,26 +285,26 @@ fn Plane.start_of(pl: Plane, pid: i32, app_id: str) -> i32 needs { std.sys.Fs, l
         for s in pl.starts { if s.mark == mark { return s.pid } }
     }
     if app_id.is_empty() { return 0 }
-    for slab in pl.slabs {
-        if slab.win != 0 || slab.start == 0 { continue }
+    for slab in pl.waiting() {
+        if slab.start == 0 { continue }
         let .Some(i) = pl.start_index(slab.start) else { continue }
         if pl.starts[i].class == app_id || pl.starts[i].id == "$app_id.desktop" { return slab.start }
     }
     0
 }
 
-/// The empty slab a window is for whose process is not of that slab's start: the oldest whose program has just
+/// The waiting app a window is for whose process is not of that app's start: the oldest whose program has just
 /// ended well, having handed its window to a copy that runs here already (a browser) or to a service. A window of
 /// another start (`start`) only when that program hands over to one of its name.
-fn Plane.handed(mut pl: Plane, start: i32, pid: i32) -> Option<u64> needs { std.sys.Fs, launch.Posix } {
+fn Plane.handed(mut pl: Plane, start: i32, pid: i32) -> Option<u32> needs { std.sys.Fs, launch.Posix } {
     pl.reap()
     let name: str = (launch.comm("$pid") ?? "").trim().clone()
     let now = std.perf.now_ns()
-    for i in 0..pl.slabs.len() {
-        if pl.slabs[i].win != 0 || now >= pl.slabs[i].since + pl.wait_ns { continue }
-        let .Some(k) = pl.start_index(pl.slabs[i].start) else { continue }
+    for s in pl.waiting() {
+        if now >= s.since + pl.wait_ns { continue }
+        let .Some(k) = pl.start_index(s.start) else { continue }
         if !(pl.starts[k].ended is .Some(how) && how.0 == 0 && how.1 == 0) { continue }
-        if start == 0 || desk.find.copies(pl.starts[k].program).contains(name) { return .Some(i) }
+        if start == 0 || desk.find.copies(pl.starts[k].program).contains(name) { return .Some(s.id) }
     }
     .None
 }
@@ -281,25 +318,31 @@ fn Plane.has_copy(pl: Plane, program: str) -> bool needs { std.sys.Fs } {
     false
 }
 
-/// The slab for a window that has none: the one waiting for its start, else a new one, beside its app's other
+/// The slab for a window that has none: that of the app waiting for it, else a new one, beside its app's other
 /// windows, else where its start was asked for, else near what is looked at (`near`). None when there is no
 /// room.
 fn Plane.slab_for(mut pl: Plane, win: u32, pid: i32, app_id: str, w: i64, h: i64, near: [f32; 2], desk_at: desk.geom.Rect, aspect: f32) -> Option<u64> needs { std.sys.Fs, launch.Posix } {
     let start = pl.start_of(pid, app_id)
-    let found: Option<u64> = .None
+    let found: Option<u32> = .None
     if start != 0 {
-        for i in 0..pl.slabs.len() {
-            if found.is_none() && pl.slabs[i].win == 0 && pl.slabs[i].start == start { found = .Some(i) }
-        }
+        for s in pl.waiting() { if found.is_none() && s.start == start { found = .Some(s.id) } }
     }
     if found.is_none() { found = pl.handed(start, pid) }
-    if found is .Some(i) {
+    if found is .Some(id) {
+        if pl.coming_index(id) is .Some(k) {
+            // it comes onto the plane as it is: placed once, at its own size
+            pl.coming[k].w = w
+            pl.coming[k].h = h
+            pl.bring_in(k, desk_at, aspect)
+            if pl.slab_index(id) is .Some(i) { pl.slabs[i].near = .None }
+        }
+        let .Some(i) = pl.slab_index(id) else { return .None }
         pl.slabs[i].win = win
         pl.slabs[i].pid = pid
         pl.slabs[i].phase = .Running
         return .Some(i)
     }
-    if pl.slabs.len() >= SLABS { return .None }
+    if pl.slabs.len() + pl.coming.len() >= SLABS { return .None }
     let by: [f32; 2] = near
     let title: str = ""
     if start != 0 && pl.start_index(start) is .Some(k) {
@@ -335,51 +378,77 @@ fn Plane.reap(mut pl: Plane) needs { launch.Posix } {
     }
 }
 
-/// What slabs without a window have to say now. True when one says something else, or has gone.
-fn Plane.tick(mut pl: Plane) -> bool needs { desk.ffi.Proc, std.sys.Fs, launch.Posix } {
+/// What an app waited for has come to by now, and whether it has gone to a copy of ours, with no window of its
+/// own to come.
+fn Plane.come_to(pl: Plane, s: Slab, now: u64) -> (Phase, bool) needs { desk.ffi.Proc, std.sys.Fs, launch.Posix } {
+    let is = s.phase
+    if is == .Starting && now >= s.since + pl.wait_ns { is = .Silent }
+    // the program may have left a child that goes on, in its session or out of it
+    if pl.start_index(s.start) is .Some(k) && pl.starts[k].ended is .Some(how) && desk.ffi.Proc.kill(-s.start, 0) != 0 {
+        if !(how.0 == 0 && how.1 == 0) {
+            is = .Ended { code: how.0, signal: how.1 }
+        } else if now >= s.since + std.num.min(pl.wait_ns, HANDED_NS) && !launch.marked(pl.starts[k].mark) {
+            is = .Ended { code: 0, signal: 0 }
+            let program: str = pl.starts[k].program.clone()
+            if !program.is_empty() {
+                let names: Set<str> = Set.new()
+                for name in desk.find.apart(program) { names.insert(name.clone()) }
+                if pl.has_copy(program) { return (is, true) }
+                if launch.outside_copy(names, launch.Posix.getpid()) { is = .Outside }
+            }
+        }
+    }
+    (is, false)
+}
+
+/// Whether app `s`, not on the plane, is now to be: it has something to say, or has taken long. Not while its
+/// program has ended well and left nothing: it may have handed its window on, which is soon known.
+fn Plane.tells(pl: Plane, s: Slab, now: u64) -> bool needs { std.sys.Fs, launch.Posix } {
+    if s.phase != .Starting { return true }
+    if now < s.since + SHOWN_NS { return false }
+    if now >= s.since + std.num.min(pl.wait_ns, HANDED_NS) { return true }
+    let .Some(k) = pl.start_index(s.start) else { return true }
+    !(pl.starts[k].ended is .Some(how) && how.0 == 0 && how.1 == 0) || launch.marked(pl.starts[k].mark)
+}
+
+/// What apps without a window have to say now. `.0`: one says something else, has come onto the plane, or has
+/// gone; `.1`: one has come onto the plane.
+fn Plane.tick(mut pl: Plane, desk_at: desk.geom.Rect, aspect: f32) -> (bool, bool) needs { desk.ffi.Proc, std.sys.Fs, launch.Posix } {
     pl.reap()
     let now = std.perf.now_ns()
     let changed = false
-    // slabs of starts that a copy of ours took over, without a window of their own
+    // starts that a copy of ours took over, without a window of their own
     let handed: Vec<u32> = []
-    for i in 0..pl.slabs.len() {
-        if pl.slabs[i].win != 0 || over(pl.slabs[i].phase) { continue }
-        let was = pl.slabs[i].phase
-        let is = was
-        if was == .Starting && now >= pl.slabs[i].since + pl.wait_ns { is = .Silent }
-        // the program may have left a child that goes on, in its session or out of it
-        if pl.start_index(pl.slabs[i].start) is .Some(k) && pl.starts[k].ended is .Some(how) && desk.ffi.Proc.kill(-pl.slabs[i].start, 0) != 0 {
-            let well = how.0 == 0 && how.1 == 0
-            if !well {
-                is = .Ended { code: how.0, signal: how.1 }
-            } else if now >= pl.slabs[i].since + std.num.min(pl.wait_ns, HANDED_NS) && !launch.marked(pl.starts[k].mark) {
-                is = .Ended { code: 0, signal: 0 }
-                let program: str = pl.starts[k].program.clone()
-                if !program.is_empty() {
-                    let names: Set<str> = Set.new()
-                    for name in desk.find.apart(program) { names.insert(name.clone()) }
-                    if pl.has_copy(program) {
-                        handed.push(pl.slabs[i].id)
-                    } else if launch.outside_copy(names, launch.Posix.getpid()) {
-                        is = .Outside
-                    }
-                }
-            }
-        }
-        if is != was {
-            pl.slabs[i].phase = is
+    for s in pl.waiting() {
+        if over(s.phase) { continue }
+        let to = pl.come_to(s, now)
+        if to.1 { handed.push(s.id) }
+        if to.0 != s.phase {
+            if pl.slab_index(s.id) is .Some(i) { pl.slabs[i].phase = to.0 }
+            if pl.coming_index(s.id) is .Some(k) { pl.coming[k].phase = to.0 }
             changed = true
         }
     }
     for id in handed {
-        if pl.slab_index(id) is .Some(i) { pl.drop_blank(i) }
+        pl.drop_blank(id)
+        changed = true
     }
-    changed
+    let came = false
+    let k: u64 = 0
+    while k < pl.coming.len() {
+        if pl.tells(pl.coming[k], now) {
+            pl.bring_in(k, desk_at, aspect)
+            came = true
+        } else {
+            k += 1
+        }
+    }
+    (changed || came, came)
 }
 
 /// When `tick` is next to be asked (std.perf time, ns); 0 while nothing waits for a window.
 fn Plane.due(pl: Plane) -> u64 {
-    let after: u64 = 0
+    let after: u64 = if pl.coming.is_empty() { 0u64 } else { 200000000u64 }
     for s in pl.slabs {
         if s.win != 0 { continue }
         if s.phase == .Starting {
@@ -403,11 +472,14 @@ fn Plane.close(mut pl: Plane) needs { host.wire.Server, desk.ffi.Proc, launch.Po
     pl.groups.clear()
 }
 
-/// Takes an app's empty slab away and ends what was started for it, unless that has other windows.
-fn Plane.drop_blank(mut pl: Plane, i: u64) needs { desk.ffi.Proc } {
-    let s = pl.slabs[i].clone()
-    let _ = pl.slabs.remove(i) catch { std.NotFound { .. } => { return } }
-    if s.start == 0 { return }
-    for other in pl.slabs { if other.start == s.start { return } }
-    let _ = desk.ffi.Proc.kill(-s.start, 15)
+/// Forgets app `id`, which has no window, and ends what was started for it, unless that has other windows.
+fn Plane.drop_blank(mut pl: Plane, id: u32) needs { desk.ffi.Proc } {
+    let start = 0i32
+    for s in pl.waiting() { if s.id == id { start = s.start } }
+    pl.slabs.retain { s => s.id != id }
+    pl.coming.retain { s => s.id != id }
+    if start == 0 { return }
+    for other in pl.slabs { if other.start == start { return } }
+    for other in pl.coming { if other.start == start { return } }
+    let _ = desk.ffi.Proc.kill(-start, 15)
 }

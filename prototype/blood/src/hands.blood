@@ -185,6 +185,8 @@ fn Page.give_keys(mut p: Page, id: u32) needs { host.wire.Wire, host.wire.Server
         p.ink_old = true
     }
     p.search.use_app(id)
+    // who has them has been said since (coming.blood)
+    p.wanted = .None
     p.tell_keys()
 }
 
@@ -208,6 +210,7 @@ fn Page.tell_keys(mut p: Page) needs { host.wire.Wire, host.wire.Server } {
 
 /// The keys come back to the desk.
 fn Page.take_keys(mut p: Page) needs { host.wire.Wire, host.wire.Server } {
+    p.wanted = .None
     if p.v.hands.keys == 0 { return }
     p.release_keys()
     p.v.hands.keys = 0
@@ -459,7 +462,9 @@ fn Page.app_wheel(mut p: Page, across: f32, down: f32, mods: u32) -> bool needs 
 /// back. An app whose window has not come hears nothing, and Ctrl+W closes its slab. False when the desk has
 /// them.
 fn Page.app_key(mut p: Page, key: u32, code: u32, mods: u32) -> bool needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
-    if p.v.hands.keys == 0 { return false }
+    // an app on its way that is to have them takes them as its empty slab would
+    let keys = p.keys_app()
+    if keys == 0 { return false }
     if mods & desk.ffi.REPEAT != 0 { return true }
     let ctrl = mods & desk.ffi.CTRL != 0
     if key == desk.ffi.XK_ESCAPE && ctrl {
@@ -468,8 +473,8 @@ fn Page.app_key(mut p: Page, key: u32, code: u32, mods: u32) -> bool needs { hos
     }
     // over bare ground, what was done last being the plane's, so is its undo
     if p.plane_takes(key, mods) { return false }
-    if p.plane.win_of(p.v.hands.keys) == 0 {
-        if ctrl && (key == 119 || key == 87) { p.do_(desk.act.call("app.close")) }
+    if p.plane.win_of(keys) == 0 {
+        if ctrl && (key == 119 || key == 87) { p.do_(desk.act.call("app.close").word("app", slab_name(keys))) }
         return true
     }
     if !p.v.hands.down.contains(code) {
@@ -543,7 +548,8 @@ fn Page.settle_hands(mut p: Page) needs { host.wire.Wire, host.wire.Server } {
 }
 
 /// What the apps have new: slabs, pictures, places.
-fn Page.sync_apps(mut p: Page, g: u64) needs { desk.ffi.Shows, desk.ffi.Imports, host.wire.Wire, host.wire.Server, std.sys.Fs, launch.Posix } {
+fn Page.sync_apps(mut p: Page, g: u64) needs { desk.ffi.Shows, desk.ffi.Imports, host.wire.Wire, host.wire.Server, std.sys.Fs, launch.Posix, std.os.Libc, desk.ffi.Proc } {
+    let still = p.view_left_alone()
     let changed = p.plane.sync(g, p.middle(), p.aspect(), p.footprint())
     // a new window is not to open unseen under the large one
     if changed.arrived { let _ = p.restore_large(true) }
@@ -558,20 +564,25 @@ fn Page.sync_apps(mut p: Page, g: u64) needs { desk.ffi.Shows, desk.ffi.Imports,
     p.apps_asked()
     p.tell_keys()
     p.frame_first()
+    p.serve_wanted(still)
 }
 
-/// Time has passed: what a slab without a window says may be another thing now.
-fn Page.tick_apps(mut p: Page) needs { host.wire.Wire, host.wire.Server, desk.ffi.Proc, std.sys.Fs, launch.Posix } {
+/// Time has passed: what an app without a window says may be another thing now, or it is to say it at all.
+fn Page.tick_apps(mut p: Page) needs { host.wire.Wire, host.wire.Server, desk.ffi.Proc, std.sys.Fs, launch.Posix, std.os.Libc } {
+    let still = p.view_left_alone()
     let before = p.plane.slabs.len()
     let held = p.plane.slab_index(p.v.hands.keys).is_some()
-    if !p.plane.tick() { return }
+    let said = p.plane.tick(p.footprint(), p.aspect())
+    if !said.0 { return }
+    // like a window, an empty slab is not to open unseen under the large one
+    if said.1 { let _ = p.restore_large(true) }
     // a start handed to a copy of ours takes its empty slab with it
-    if p.plane.slabs.len() != before {
-        if held && p.plane.slab_index(p.v.hands.keys).is_none() { p.take_keys() }
-        p.slabs_moved()
-    }
+    if p.plane.slabs.len() != before && held && p.plane.slab_index(p.v.hands.keys).is_none() { p.take_keys() }
+    p.slabs_moved()
     p.settle_hands()
     p.settle_large()
+    p.frame_first()
+    p.serve_wanted(still)
     p.ink_old = true
 }
 
