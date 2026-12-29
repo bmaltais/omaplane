@@ -42,10 +42,9 @@ The rest from `prototype/blood` (or say `--values DIR`).
 build/desk --shot desk.png [OPTIONS]                              # offscreen
 tools/validate.sh build/desk --shot desk.png                       # with the Vulkan validation layer
 tools/headless.sh build/desk                                       # the window, in a hidden sway only
-~/.local/share/omaplane-blood/blood/blood test                     # the Wayland and Vulkan declarations against C
-tools/check.sh                                                     # everything, about two minutes (needs ../values built)
+~/.local/share/omaplane-blood/blood/blood test                     # the rules on plain data, no window
+tools/check.sh                                                     # everything, before a release
 tools/daily.sh                                                     # real programs: video, browser, what lies over them, how the README starts them
-RUST=/path/to/values-proto tools/compare.sh                        # against the Rust pictures
 tools/alive.sh                                                     # the window, by injected keys and pointer
 tools/slab.sh                                                      # apps on slabs, and where each key goes (needs foot)
 tools/front.sh                                                     # the front layer (needs foot)
@@ -54,7 +53,6 @@ tools/card.sh                                                      # pictures on
 tools/stand.sh                                                     # the glowing cube on windows, on the console, beside them
 tools/memory.sh                                                    # a full graphics card (never the real one filled)
 tools/sound.sh                                                     # the console's real sound, against a server of its own
-tools/settings.sh                                                  # settings against the Rust
 tools/actions.sh                                                   # starting, going, back, closing, the wheel
 tools/undo.sh                                                      # undo of everything done to the plane (needs foot)
 tools/menus.sh                                                     # the right-click menu (needs foot)
@@ -68,6 +66,12 @@ tools/lying.sh                                     # the pointer lying on the su
 tools/speed.sh                                                     # Rust against Blood, about six minutes
 ```
 
+**How to test.** A rule about places, heights, order, snapping, sizes, undo, search, menus, camera or settings is a
+unit test in Blood (`src/*_tests.blood`, `blood test`, no window); where it has to hold after any run of moves, a
+`verify.property` (`plane_tests.blood`, `history_tests.blood`). A window script is for what only a window shows:
+drawing, real apps, keys and pointer from outside, processes, card memory; a bug there gets an assertion in one of
+these, not a new script. Run only what a change touches.
+
 Options, for the window and offscreen: `--view desk|board`, `--set 1-4` (the look), `--night`, `--accent NAME|#rrggbb`, `--no-glass`,
 `--velvet`, `--reduced`, `--keys KEYS` (presses them first), `--no-text`, `--say TEXT`, `--stats`, `--app COMMAND`
 (any number of times), `--do 'ACTION VALUES'` (any number of times), `--app-wait SECONDS`, `--times` and `--demo-sound`
@@ -80,7 +84,6 @@ The settings have no panel yet; these try them (`src/cli.blood` lists them all),
 build/desk --find "softer shadow"                        # ids, best first
 build/desk --change key.rest=10 --state --save "Mine"    # in VALUES/presets, the Rust's folder (--presets DIR)
 build/desk --preset Mine --shot desk.png
-tools/settings.sh                                        # all of it against the Rust, about 15 s
 ```
 
 In the window:
@@ -332,7 +335,6 @@ own parts, and the fading quad cut to the search's rectangle.
 | `src/presets.blood` | your presets' files: a built-in and what differs, the same as the Rust's |
 | `src/editor.blood` | the settings as you have them: `edit`, drags, undo, put back, compare, habits; the page keeps it |
 | `src/cli.blood` | those from the command line, until there is a panel |
-| `tools/settings.sh`, `settings-oracle.rs` | the settings held against the Rust's own source |
 | `src/anim.blood` | movement between states |
 | `src/history.blood`, `undo.blood` | the one history: what a step is; reading the plane into it, putting it back |
 | `src/act.blood`, `doing.blood` | the table of actions; the one function that does them |

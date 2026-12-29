@@ -445,7 +445,8 @@ fn Page.app_release(mut p: Page, x: f32, y: f32, code: u32) -> bool needs { host
         .Move { win, .. } => {
             if code == desk.ffi.LEFT_BUTTON {
                 p.v.hands.hold = .Nothing
-                p.drop_slab(win)
+                p.plane.drop_slab(win, p.footprint())
+                p.ink_old = true
             }
         }
         .Size { .. } | .Bar { .. } | .Spent => {
@@ -561,27 +562,32 @@ fn Page.move_slab(mut p: Page, win: u32, x: f32, y: f32, took: [f32; 2], from: [
     p.things_old = true
 }
 
+/// The size slab `i` may have when its sides `edge_x`, `edge_y` are dragged towards `w` by `h`: a lying one stops
+/// short of its neighbours. None where there is no such size.
+fn Plane.sized(pl: Plane, i: u64, edge_x: i64, edge_y: i64, w: i64, h: i64, desk_at: desk.geom.Rect) -> Option<(i64, i64)> {
+    let s = pl.slabs[i].clone()
+    if s.floats { return .Some((w, h)) }
+    let right = s.right ?? s.x + s.w
+    let bottom = s.bottom ?? s.y + s.h
+    let now = outline(s.x, s.y, s.w, s.h)
+    let want = outline(if edge_x < 0 { right - w } else { s.x }, if edge_y < 0 { bottom - h } else { s.y }, w, h)
+    let taken = pl.ground(desk_at, s.id)
+    for r in pl.off_things(s.id) { taken.push(r) }
+    let .Some(to) = desk.place.stopped(now, want, taken, PUT_GAP.to_f32()) else { return .None }
+    let rim = desk.scene.RIM
+    .Some((std.num.max(std.f32.floor(to.w - 2.0 * rim).to_i64(), LEAST_W), std.num.max(std.f32.floor(to.h - desk.scene.BAR - rim).to_i64(), LEAST_H)))
+}
+
 priv fn Page.size_slab(mut p: Page, win: u32, x: f32, y: f32, took: [f32; 2], from: [i64; 2], edge_x: i64, edge_y: i64) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
     let at = p.on_plane(x, y, p.v.camera.at)
     let dx = std.f32.round(at.0 - took[0]).to_i64()
     let dy = std.f32.round(at.1 - took[1]).to_i64()
+    let .Some(i) = p.plane.slab_index(win) else { return }
     let w = std.num.clamp(from[0] + edge_x * dx, LEAST_W, MOST)
     let h = std.num.clamp(from[1] + edge_y * dy, LEAST_H, MOST)
-    let .Some(i) = p.plane.slab_index(win) else { return }
-    let s = p.plane.slabs[i].clone()
-    // a lying one stops short of its neighbours
-    if !s.floats {
-        let right = s.right ?? s.x + s.w
-        let bottom = s.bottom ?? s.y + s.h
-        let now = outline(s.x, s.y, s.w, s.h)
-        let want = outline(if edge_x < 0 { right - w } else { s.x }, if edge_y < 0 { bottom - h } else { s.y }, w, h)
-        let taken = p.plane.ground(p.footprint(), win)
-        for r in p.plane.off_things(win) { taken.push(r) }
-        let .Some(to) = desk.place.stopped(now, want, taken, PUT_GAP.to_f32()) else { return }
-        let rim = desk.scene.RIM
-        w = std.num.max(std.f32.floor(to.w - 2.0 * rim).to_i64(), LEAST_W)
-        h = std.num.max(std.f32.floor(to.h - desk.scene.BAR - rim).to_i64(), LEAST_H)
-    }
+    let .Some(size) = p.plane.sized(i, edge_x, edge_y, w, h, p.footprint()) else { return }
+    w = size.0
+    h = size.1
     if w == p.v.hands.asked[0] && h == p.v.hands.asked[1] { return }
     // not onto the desk or another slab: the size last asked stays
     let call = desk.act.call("app.resize").word("app", slab_name(win)).num("width", w.to_f32()).num("height", h.to_f32())
