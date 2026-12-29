@@ -1429,3 +1429,19 @@ Not built here; surroundings, haze, water and the rest followed (below).
 
 Not built: a setting for how much detail is drawn (the shader has the plain path, `rich.sky.w`, nothing sets it),
 a comparison with Cycles, a check of shimmer on a turning land.
+
+## The weather looks photographed, step 1 (2026-12-29, prototype/blood-real)
+
+- The weather uses surroundings, copies, water and a grain picture (weather/README.md). Desk changes, all general:
+  `thing.kind.Place.stretch` (a copy drawn taller), soft bodies shade a model with surroundings from its
+  surroundings' sun (also over its water), and the picture of what stands round a point is made again only when the
+  model's ground or the copies change, not for a model that is only painted anew.
+- Measured (RTX 3090, the land about 800 px wide, playing): card 1.5 ms a frame at the median, 2.8 at p95.
+  Processor 1.4 ms median, 14 ms p99, 47 ms max.
+- Not done (issue 85): satellite pictures, and an hour step under 4 ms. The way seen for the second: snow, wet and
+  the chosen block as uniforms (the `spare` words of rich.wgsl's `Rich`), so that no model is sent for an hour.
+- The owner's target for the look (a photo of a diorama, kept in the workbench, reference only) is not met. Left,
+  cheap and large first: a few large near trees with trunk, branches and a clumped crown; soft side light with
+  darkening where things meet; a wooden base with grain and a lip under the cut earth; uneven ground (moss, gravel,
+  tufts, fallen leaves); small warm windows by day too; blossom in spring. The person's true land, the ring and
+  the hour's weather stay.
