@@ -257,13 +257,17 @@ until_ "it comes" "slab.1 running"
 settle
 [ "$(centre)" = "$was" ] || fail "the window did not take the empty slab's place: $(centre), was $was"
 [ "$(looks)" -le 2 ] || fail "the view moved $(($(looks) - 1)) times for a slow start"
-run --app-wait 20 --do 'app.start test-splash' --do 'app.start test-silent' --do 'app.maximize slab.2' --do 'app.close slab.2'
+run --app-wait 20 --do 'app.start test-splash' --do 'app.start test-silent' --do 'app.maximize slab.2' --do 'app.go slab.2' --do 'app.close slab.2'
 until_ "the window after the splash" "slab.3 running"
 settle
 [ "$(looks)" -le 2 ] || fail "the splash sent the view to and fro: $(grep '^plane' "$out/desk.log" | grep -o 'middle=[^ ]*' | uniq | tr '\n' ' ')"
 grep -q 'app.maximize slab.2: Silent shows no window yet' "$out/desk.log" || fail "a window not there yet was filled"
 grep -q '| slab.1 running' "$out/desk.log" || fail "there was no splash"
 if [[ "$(plane)" == *slab.2* ]] || pgrep -P "$desk" sleep >/dev/null; then fail "closing an app on its way did not end it: $(plane)"; fi
+# nothing is held for one that is gone
+wtype -s 150 n
+settle
+[[ "$(state)" == *" night true "* ]] || fail "the keys are still held for a closed app: $(state)"
 
 grep 'VUID-\|SYNC-\|Validation \(Error\|Warning\)' "$out/desk.log" && fail "validation messages"
 stop

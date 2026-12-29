@@ -144,11 +144,15 @@ part_walk() {
     same "undo of ${N[$i]}" "${S[$((i - 1))]}"
   done
   grim "$dir/start.png"
-  # under them is what --do did: it moved the cube there
+  # under them is what --do did: it moved the cube there, and the view went to the terminal once it had come
+  z
   z
   [[ "$(things)" != *"at 2282,882 "* && "$(things)" != *"at 2282.0,882.0 "* ]] || fail "the move asked by --do is no step: $(things)"
   zz
-  same "redo of the move asked by --do" "${S[0]}"
+  zz
+  # that gave the terminal the keys again, as going to it does
+  keys_back
+  same "redo of what --do asked" "${S[0]}"
   for ((i = 1; i <= last; i++)); do
     zz
     same "redo of ${N[$i]}" "${S[$i]}"
