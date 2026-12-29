@@ -1,0 +1,242 @@
+/// The clipboard and the primary selection of the outer compositor, as offers (`host.api.Clip`): what it says
+/// is selected there, its wishes for bytes of ours, and our two ways to answer. Only types and the ends of
+/// pipes pass here, never the bytes.
+///
+/// The compositor tells a client what is selected only while it has the keyboard, so what is copied elsewhere
+/// is heard when the window gets the keys, before anything can be pasted in it.
+namespace desk.ffi
+
+/// A type of our own in what we offer outside: an offer that has it, while our source lives, is that source.
+/// Told apart by the start, one of another instance is not handed to the apps either.
+const OWN: str = "application/x-omaplane-own"
+const MAX_TYPES: u64 = 128
+const MAX_TYPE: u64 = 255
+
+// Dispatcher kinds, plus the board (0: clipboard, 1: primary selection).
+const CLIP_DEVICE: u64 = 20
+const CLIP_OFFER: u64 = 22
+const CLIP_SOURCE: u64 = 24
+
+/// The manager and our device of one board; our source while we have the selection, and the offer of what is
+/// selected when another has it (0: none).
+@derive(Copy)
+struct OuterBoard {
+    manager: u64 = 0
+    device: u64 = 0
+    source: u64 = 0
+    offer: u64 = 0
+}
+
+/// An offer being described.
+struct Coming { offer: u64, board: u64, types: Vec<str> = [], own: bool = false }
+
+struct OuterClip {
+    boards: Vec<OuterBoard> = [OuterBoard {}, OuterBoard {}]
+    coming: Vec<Coming> = []
+    /// Of the last key or button: what setting a selection is allowed by.
+    serial: u32 = 0
+    mark: str = ""
+    news: Vec<host.api.Clip> = []
+}
+
+extern service ClipTables {
+    @c_symbol("wl_data_device_manager_interface") fn manager() -> std.ffi.CFn<u64>
+    @c_symbol("wl_data_source_interface") fn source() -> std.ffi.CFn<u64>
+    @c_symbol("wl_data_device_interface") fn device() -> std.ffi.CFn<u64>
+}
+
+/// The primary selection's interfaces, from the host's lists. `types`: what an event makes (its offer).
+priv fn primary(name: std.ffi.CStr, requests: [(std.ffi.CStr, std.ffi.CStr, str)], events: [(std.ffi.CStr, std.ffi.CStr, str)], types: u64) -> u64 needs { Sys, std.Unsafe } {
+    let r: Vec<(std.ffi.CStr, std.ffi.CStr)> = []
+    let e: Vec<(std.ffi.CStr, std.ffi.CStr)> = []
+    for m in requests { r.push((m.0, m.1)) }
+    for m in events { e.push((m.0, m.1)) }
+    interface(name, r, e, types)
+}
+
+/// The two globals the clipboards need; true when `named` was one of them.
+fn Wayland.clip_global(mut w: Wayland, registry: u64, name: u32, named: u64, version: u32) -> bool needs { Wl, Sys, ClipTables, std.Unsafe } {
+    if Sys.strcmp(named, c"wl_data_device_manager") == 0 {
+        w.clip.boards[0].manager = bind(registry, name, ClipTables.manager().raw(), c"wl_data_device_manager", std.num.min(version, 3))
+        return true
+    }
+    if Sys.strcmp(named, c"zwp_primary_selection_device_manager_v1") == 0 {
+        // nothing is checked of a request's objects, so the manager needs none
+        let table = primary(c"zwp_primary_selection_device_manager_v1", host.wire.PRIMARY_MANAGER_REQUESTS, [], Sys.calloc(8, 8))
+        w.clip.boards[1].manager = bind(registry, name, table, c"zwp_primary_selection_device_manager_v1", 1)
+        return true
+    }
+    false
+}
+
+/// Our devices, once the seat and the managers are known.
+fn Wayland.clip_devices(mut w: Wayland, win: u64, seat: u64) needs { Wl, Sys, WlTables, ClipTables, std.Unsafe } {
+    if w.clip.mark.is_empty() { w.clip.mark = "$OWN;${std.perf.now_ns()}" }
+    for board in 0..2u64 {
+        let b = w.clip.boards[board]
+        if b.manager == 0 || b.device != 0 { continue }
+        let table = if board == 0 { ClipTables.device().raw() } else {
+            let types = Sys.calloc(8, 8)
+            let offer = primary(c"zwp_primary_selection_offer_v1", host.wire.PRIMARY_OFFER_REQUESTS, host.wire.PRIMARY_OFFER_EVENTS, Sys.calloc(8, 8))
+            let first: std.ffi.MutPtr<u64> = std.ffi.MutPtr.from_raw(types)
+            first.write_at(0, offer)
+            primary(c"zwp_primary_selection_device_v1", host.wire.PRIMARY_DEVICE_REQUESTS, host.wire.PRIMARY_DEVICE_EVENTS, types)
+        }
+        // get_data_device, get_device
+        w.clip.boards[board].device = request(b.manager, 1, table, [0u64, seat])
+        listen(w.clip.boards[board].device, CLIP_DEVICE + board, win)
+    }
+}
+
+/// The events of the devices, offers and sources.
+fn Wayland.clip_event(mut w: Wayland, win: u64, kind: u64, proxy: u64, opcode: u32, args: std.ffi.Ptr<u64>) needs { Wl, Sys, WlTables, std.Unsafe } {
+    let board = kind % 2
+    let what = kind - board
+    if what == CLIP_DEVICE {
+        if opcode == 0 {
+            let offer = word(args, 0)
+            listen(offer, CLIP_OFFER + board, win)
+            w.clip.coming.push(Coming { offer, board })
+        } else if opcode == (if board == 0 { 5u32 } else { 1u32 }) {
+            w.selected(board, word(args, 0))
+        } else if board == 0 && opcode == 1 {
+            // something is dragged over the window: nothing of it is taken yet
+            w.drop_offer(board, word(args, 4))
+        }
+    } else if what == CLIP_OFFER && opcode == 0 {
+        let t = c_text(word(args, 0))
+        for k in 0..w.clip.coming.len() {
+            if w.clip.coming[k].offer != proxy { continue }
+            if t == w.clip.mark {
+                w.clip.coming[k].own = true
+            } else if !t.starts_with(OWN) && !t.is_empty() && w.clip.coming[k].types.len() < MAX_TYPES {
+                w.clip.coming[k].types.push(t.clone())
+            }
+        }
+    } else if what == CLIP_SOURCE {
+        let send: u32 = if board == 0 { 1u32 } else { 0u32 }
+        if opcode == send {
+            // the descriptor is ours now, and goes on with the news
+            w.tell(.Take { board: board.to_u32(), kind: c_text(word(args, 0)), fd: int(args, 1) })
+        } else if opcode == send + 1 {
+            // cancelled: another has the selection
+            if w.clip.boards[board].source == proxy { w.clip.boards[board].source = 0 }
+            drop_source(proxy)
+        }
+    }
+}
+
+fn Wayland.tell(mut w: Wayland, move c: host.api.Clip) {
+    w.clip.news.push(move c)
+    // wakes the loop
+    w.push(CLIP, 0, 0.0, 0.0)
+}
+
+/// `selection`: what is selected outside is this offer, or nothing.
+fn Wayland.selected(mut w: Wayland, board: u64, offer: u64) needs { Wl } {
+    let types: Vec<str> = []
+    let own = false
+    for c in w.clip.coming {
+        if c.offer == offer {
+            types = c.types.clone()
+            own = c.own
+        }
+    }
+    w.clip.coming.retain { c => c.offer != offer }
+    let ours = w.clip.boards[board].source != 0 && (own || offer == 0)
+    // our own copy come back
+    if ours {
+        if offer != 0 { destroy_offer(board, offer) }
+        return
+    }
+    let before = w.clip.boards[board].offer
+    if before != 0 { destroy_offer(board, before) }
+    w.clip.boards[board].offer = offer
+    w.tell(.Offer { board: board.to_u32(), types })
+}
+
+fn Wayland.drop_offer(mut w: Wayland, board: u64, offer: u64) needs { Wl } {
+    w.clip.coming.retain { c => c.offer != offer }
+    if offer != 0 { destroy_offer(board, offer) }
+}
+
+fn destroy_offer(board: u64, offer: u64) needs { Wl } {
+    let _ = request(offer, if board == 0 { 2u32 } else { 1u32 }, 0, [])
+    Wl.destroy(offer)
+}
+
+fn drop_source(source: u64) needs { Wl } {
+    let _ = request(source, 1, 0, [])
+    Wl.destroy(source)
+}
+
+/// The selection outside is now these types of ours; none: what we had there is given up.
+fn Wayland.offer_outside(mut w: Wayland, win: u64, board: u64, types: Vec<str>) needs { Wl, Sys, WlTables, ClipTables, std.Unsafe } {
+    let b = w.clip.boards[board]
+    if b.device == 0 { return }
+    let made: u64 = 0
+    if !types.is_empty() {
+        let table = if board == 0 { ClipTables.source().raw() } else {
+            primary(c"zwp_primary_selection_source_v1", host.wire.PRIMARY_SOURCE_REQUESTS, host.wire.PRIMARY_SOURCE_EVENTS, Sys.calloc(8, 8))
+        }
+        made = request(b.manager, 0, table, [0u64])
+        listen(made, CLIP_SOURCE + board, win)
+        let all = types.clone()
+        all.push(w.clip.mark.clone())
+        for t in all {
+            let text = c_copy(t)
+            let _ = request(made, 0, 0, [text])
+            Sys.free(text)
+        }
+        // set_selection
+        let _ = request(b.device, if board == 0 { 1u32 } else { 0u32 }, 0, [made, w.clip.serial.to_u64()])
+    }
+    w.clip.boards[board].source = made
+    // after the new one is set, so that nothing is empty in between
+    if b.source != 0 { drop_source(b.source) }
+}
+
+/// The bytes of `kind` of what is selected outside, into `fd`.
+fn Wayland.take_outside(mut w: Wayland, board: u64, kind: str, fd: i32) needs { Wl, Sys, std.Unsafe } {
+    let offer = w.clip.boards[board].offer
+    if offer != 0 {
+        let text = c_copy(kind)
+        // receive: libwayland keeps a copy of the descriptor until it is sent
+        let _ = request(offer, if board == 0 { 1u32 } else { 0u32 }, 0, [text, fd.to_u32().to_u64()])
+        Sys.free(text)
+    }
+    let _ = Sys.close(fd)
+}
+
+fn clip_news(win: u64) -> Vec<host.api.Clip> {
+    std.hot.with_box_mut<Wayland, Vec<host.api.Clip>>(win, { (mut w: Wayland) -> Vec<host.api.Clip> => std.mem.take(mut w.clip.news) })
+}
+
+/// What the apps have copied (`Offer`) or want of what is selected outside (`Take`).
+fn clip_say(win: u64, move c: host.api.Clip) needs { Wl, Sys, WlTables, ClipTables, std.Unsafe } {
+    let .Some(w) = std.hot.try_box_take<Wayland>(win) else { return }
+    match c {
+        .Offer { board, types } => { if board < 2 { w.offer_outside(win, board.to_u64(), types) } }
+        .Take { board, kind, fd } => { if board < 2 { w.take_outside(board.to_u64(), kind, fd) } }
+    }
+    let _ = Wl.flush(w.display)
+    let _ = std.hot.try_box_put(win, move w)
+}
+
+/// A C string of at most `MAX_TYPE` bytes; "" for one longer. A type is ASCII: what is not text is no type anyone
+/// will ask for, so it needs no care of its own.
+priv fn c_text(at: u64) -> str needs { Sys, std.Unsafe } {
+    let n = Sys.strlen(at)
+    if n == 0 || n > MAX_TYPE { return "" }
+    let bytes = Vec.filled(n, 0u8)
+    let _ = Sys.copy_in(mut bytes, at, n)
+    std.text.from_utf8_lossy(bytes)
+}
+
+/// A copy as a C string; the caller frees it.
+priv fn c_copy(text: str) -> u64 needs { Sys, std.Unsafe } {
+    let at = Sys.calloc(1, text.len() + 1)
+    let bytes: [u8] = text
+    let _ = Sys.copy_out(at, bytes, bytes.len())
+    at
+}
