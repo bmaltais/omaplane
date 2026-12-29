@@ -22,7 +22,7 @@ struct V {
     @builtin(position) clip: vec4f,
     @location(0) at: vec2f,
     @location(1) @interpolate(flat) exact: f32,
-    @location(2) plane: vec2f, // where on the plane (vs_app_lit only)
+    @location(2) world: vec3f, // where it is (vs_app_lit only)
     @location(3) @interpolate(flat) level: f32, // how.y
     @location(4) @interpolate(flat) kept: f32, // how much of this quad is there, 1 all
 }
@@ -32,14 +32,16 @@ struct V {
 fn kept(x: f32) -> f32 { return 1.0 - (round(x) - x) * 2.5; }
 // scene.blood's TOP: the height of a slab's top on its sheet
 const TOP = -0.06;
-@vertex fn vs_app(v: VIn) -> V { return V(v.clip, v.at, round(v.how.x), vec2f(0.0), 0.0, kept(v.how.x)); }
-// the same, and where the corner lies on its slab's sheet, level or leaning: its matrix solved for x and y
+@vertex fn vs_app(v: VIn) -> V { return V(v.clip, v.at, round(v.how.x), vec3f(0.0), 0.0, kept(v.how.x)); }
+// the same, and where the corner is: on its slab's sheet, level or leaning, whose matrix is solved for x and y
 @vertex fn vs_app_lit(v: VIn) -> V {
-    let m = surfs[u32(v.how.y) % 128u].m;
+    let sheet = u32(v.how.y) % 128u;
+    let m = surfs[sheet].m;
     let r = v.clip.xy - m[3].xy - m[2].xy * TOP;
     let det = m[0].x * m[1].y - m[1].x * m[0].y;
     let plane = vec2f(m[1].y * r.x - m[1].x * r.y, m[0].x * r.y - m[0].y * r.x) / det;
-    return V(v.clip, v.at, round(v.how.x), plane, v.how.y, kept(v.how.x));
+    let world = surfs[sheet].origin.xyz + rot(vec3f(plane, TOP), surfs[sheet].origin.w);
+    return V(v.clip, v.at, round(v.how.x), world, v.how.y, kept(v.how.x));
 }
 fn colour_at(f: V) -> vec4f {
     let uv = f.at / vec2f(textureDimensions(picture, 0));
@@ -77,6 +79,7 @@ fn unshaded(c: vec4f) -> vec4f {
 @fragment fn fs_app(f: V) -> @location(0) vec4f { return unshaded(colour_at(f)) * surface.shown * f.kept; }
 @fragment fn fs_app_lit(f: V) -> @location(0) vec4f {
     let c = colour_at(f);
-    // as the slab's own top at this point: no object of its own, no glow or edge line
-    return receive(c, surface, occlude(u32(f.level) % 128u, vec3f(f.plane, TOP), (u32(f.level) / 128u) << GROUP, false)) * surface.shown * f.kept;
+    // as a point over the ground's sheet, where the slab's top is: no object of its own, or a leaning slab's, no
+    // glow or edge line (asked on the slab's own sheet, the well of its face would take it for sunk in)
+    return receive(c, surface, occlude(0u, f.world, (u32(f.level) / 128u) << GROUP, false)) * surface.shown * f.kept;
 }

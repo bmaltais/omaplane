@@ -131,11 +131,9 @@ class World:
             self.objects.append(obj)
             self.things[name] = obj
         for p in scene["pictures"]:
-            x, y, w, h = p["rect"]
-            # just over the slab's top
-            z = p["z"] - 0.02
             quad = bpy.data.meshes.new(p["name"] + "-picture")
-            quad.from_pydata([at((x, y, z)), at((x, y + h, z)), at((x + w, y + h, z)), at((x + w, y, z))], [],
+            # just over the slab's top
+            quad.from_pydata([at(c) for c in p["corners"]], [],
                              [(0, 1, 2, 3)])
             quad.materials.append(material(p["name"] + "-picture", linear(p["colour"]), scene["glow"]))
             obj = bpy.data.objects.new(p["name"] + "-picture", quad)
