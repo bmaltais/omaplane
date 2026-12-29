@@ -1242,5 +1242,8 @@ table, and nothing draws them).
 - **The name** is typed in the front layer's field (`Front.naming`): whatever takes the field away keeps it, only
   `Esc` does not. Asked only of a person (`Page.by_hand`: a menu or the search), never of `--do`. Undo holds an
   object's number of the name (`Object.named`, `Plane.names`), as it holds its tint.
-- **Left:** the tray as a plate in the dock's model; names when drawn back; several selected objects (there
+- In the dock's model a tray is a `Thing` that lies `under`: a plate 2.5 px high (at 1 the ground's floor hid it),
+  in the fit with everything else, hit only where nothing that stands is (`desk.dock.hit_over`). Its drag is a
+  block's: the group moves (undone as any).
+- **Left:** several selected objects (there
   is no selection yet); the folded group.

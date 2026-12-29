@@ -467,6 +467,8 @@ beside it (four; the last then opens the search). Keys and marks are as in the r
 place; a block has no order to change. The model holds all objects with some air, and at least a screen's worth of
 the plane. When the middle object would be under 20 px short, the farthest are left out of the fit and lie at the
 rim towards where they are. It keeps its scale and place until something leaves it or could be a third larger.
+Each group is a flat plate in its colour under its blocks, taking a press where no block does: a press goes to the
+group (again back), a right press is the tray's menu, a drag moves the group with its members.
 
 An app asks with
 `xdg_activation_v1`. Without a good token it is only marked. A good one comes from the app with the keys (a link
