@@ -196,11 +196,11 @@ part_see() {
   sleep 0.5
   double "$x" "$y"
   until_ large " large=slab.1 "
-  until_ "as large as the view" "size=1888x1026 "
+  until_ "as large as the view" "size=1920x1042 "
   settle
   shot large
   # its own, at the screen's top left
-  is "large: its own icon" $((16 + 9)) $((38 - 20)) "$CYAN"
+  is "large: its own icon" $((4 + 9)) $((38 - 20)) "$CYAN"
   read -r x y <<<"$(sees slab.2 9 -20)"
   if ((x > 0 && x < 1920 && y > 0 && y < 1080)); then
     is_not "under the large app" "$x" "$y" "$MAGENTA"

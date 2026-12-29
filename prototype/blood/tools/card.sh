@@ -186,7 +186,7 @@ if [ "$part" = putback ]; then
   until_ "it did not get as far as being put back" said applied
   sleep 0.3
   grim "$out/waiting.png"
-  [ "$(slab)" = "1888x1026 ${was#* }" ] || fail "moved by a commit made before the answer: $(slab), was $was"
+  [ "$(slab)" = "1920x1042 ${was#* }" ] || fail "moved by a commit made before the answer: $(slab), was $was"
   touch "$out/app.log.go"
   until_ "the app did not finish" said 'done'
   until_ "back at its place: $(slab), was $was" is_slab "$was"

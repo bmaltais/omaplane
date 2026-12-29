@@ -87,11 +87,11 @@ fn Page.under(p: Page, x: f32, y: f32) -> Under {
     // the board's page does not show the slabs
     if p.v.board { return .Ground }
     let at = p.on_plane(x, y, p.v.camera.at)
-    // the lifted slab lies over everything, its menus first
+    // the window off the plane lies over everything, its menus first
     if p.plane.lifted() is .Some(i) {
-        if p.in_menu(i, at) { return .Slab { win: p.plane.slabs[i].id, spot: .Window } }
-        let s = p.plane.slabs[i]
-        if outline(s.x, s.y, s.w, s.h).has(at.0, at.1) { return p.spot_of(i, at) }
+        let on = p.on_flight(x, y)
+        if p.in_menu(i, on) { return .Slab { win: p.plane.slabs[i].id, spot: .Window } }
+        if p.flight_spot(on) is .Some(spot) { return .Slab { win: p.plane.slabs[i].id, spot } }
     }
     // what is up lies over the rest, the highest first
     let ceiling = std.f32.MAX
@@ -125,7 +125,7 @@ fn Page.under(p: Page, x: f32, y: f32) -> Under {
 /// window has no size to change: its rim moves it.
 fn Page.grab_at(p: Page, id: u32, spot: desk.scene.Spot) -> Grab {
     let .Some(i) = p.plane.slab_index(id) else { return .Nothing }
-    let large = p.plane.is_large(id)
+    let large = p.plane.lifted() == .Some(i)
     let edges: (i64, i64) = match spot {
         .Window => { return .App }
         .Key(key) => { return .Key(key) }
@@ -211,14 +211,9 @@ fn Page.give_keys(mut p: Page, id: u32) needs { host.wire.Wire, host.wire.Server
     p.plane.raise(id)
 }
 
-/// Puts the large app back when it covers app `id`, which is to be used.
+/// The large app goes back when another one, `id`, is to be used.
 fn Page.uncover(mut p: Page, id: u32) needs { host.wire.Wire, host.wire.Server } {
-    let .Some(l) = p.plane.large else { return }
-    if l.id == id { return }
-    let .Some(i) = p.plane.slab_index(id) else { return }
-    let .Some(k) = p.plane.slab_index(l.id) else { return }
-    let large = p.plane.slabs[k]
-    if !desk.place.clear([outline(large.x, large.y, large.w, large.h)], p.plane.kept_off(i), 0.0) { let _ = p.restore_large(false) }
+    if p.plane.large is .Some(l) && l.id != id && p.plane.slab_index(id).is_some() { let _ = p.restore_large() }
 }
 
 /// Tells the host which window has the keys, when that is another one than it was last told.
@@ -246,8 +241,8 @@ fn Page.app_motion(mut p: Page, x: f32, y: f32) -> bool needs { host.wire.Wire, 
     match p.v.hands.hold {
         .App { win } => p.point(win, x, y)
         .Bar { win, from, u, v, x: from_x, y: from_y } => {
-            // the large one is not dragged
-            if std.f32.hypot(x - from[0], y - from[1]) > DRAG_PX && !p.plane.is_large(win) {
+            // the one off the plane is not dragged
+            if std.f32.hypot(x - from[0], y - from[1]) > DRAG_PX && p.plane.slab_index(win) != p.plane.lifted() {
                 p.v.hands.click = .None
                 p.take_move(win, u, v, from_x, from_y)
                 p.move_slab(win, x, y, [u, v], [from_x, from_y])
@@ -369,7 +364,7 @@ fn Page.app_press(mut p: Page, x: f32, y: f32, code: u32, mods: u32) -> bool nee
     }
     let left_button = code == desk.ffi.LEFT_BUTTON
     let turns = left_button || code == desk.ffi.RIGHT_BUTTON
-    if !(p.v.drag is .Free) || (turns && mods & desk.ffi.CTRL != 0) { return false }
+    if !(p.v.drag is .Free) || (turns && mods & desk.ffi.CTRL != 0 && !p.plane.covered()) { return false }
     let at = p.on_plane(x, y, p.v.camera.at)
     match p.under(x, y) {
         .Slab { win, spot: .Window } => {
@@ -468,7 +463,8 @@ fn Page.app_release(mut p: Page, x: f32, y: f32, code: u32) -> bool needs { host
 
 /// The wheel, in notches rightwards and downwards, over an app. With Ctrl it stays the view's zoom.
 fn Page.app_wheel(mut p: Page, across: f32, down: f32, mods: u32) -> bool needs { host.wire.Wire, host.wire.Server } {
-    if p.plane.apps.is_none() || mods & desk.ffi.CTRL != 0 || !(p.v.drag is .Free) { return false }
+    // while an app covers the view there is nothing to zoom: Ctrl goes to it
+    if p.plane.apps.is_none() || (mods & desk.ffi.CTRL != 0 && !p.plane.covered()) || !(p.v.drag is .Free) { return false }
     match p.v.hands.hold {
         .App { .. } => {}
         .Move { .. } | .Size { .. } | .Bar { .. } | .Key { .. } | .Spent => { return true }
@@ -617,7 +613,7 @@ fn Page.sync_apps(mut p: Page, g: u64) needs { desk.ffi.Shows, desk.ffi.Imports,
     let still = p.view_left_alone()
     let changed = p.plane.sync(g, p.middle(), p.aspect(), p.footprint())
     // a new window is not to open unseen under the large one
-    if changed.arrived { let _ = p.restore_large(true) }
+    if changed.arrived { let _ = p.restore_large() }
     if changed.words { p.ink_old = true }
     if changed.solid {
         p.slabs_moved()
@@ -640,7 +636,7 @@ fn Page.tick_apps(mut p: Page) needs { host.wire.Wire, host.wire.Server, desk.ff
     let said = p.plane.tick(p.footprint(), p.aspect())
     if !said.0 { return }
     // like a window, an empty slab is not to open unseen under the large one
-    if said.1 { let _ = p.restore_large(true) }
+    if said.1 { let _ = p.restore_large() }
     // a start handed to a copy of ours takes its empty slab with it
     if p.plane.slabs.len() != before && held && p.plane.slab_index(p.v.hands.keys).is_none() { p.take_keys() }
     p.slabs_moved()
@@ -671,30 +667,38 @@ fn Page.home(p: Page) -> desk.geom.View {
 
 /// The slabs' bars, what a slab without its window says, and the ring of a focused one, into the ink.
 fn Page.slab_ink(mut p: Page) needs { desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, std.Unsafe } {
+    // the one off the plane is drawn last and by itself (large.blood)
+    let off = p.plane.lifted()
     for i in 0..p.plane.parts.len() {
         let part = p.plane.parts[i]
         if part.kind != desk.scene.APP { continue }
         let .Some(k) = p.plane.slab_index(part.item) else { continue }
-        let keys = p.v.hands.keys == part.item
+        if off == .Some(k) { continue }
         let level = p.scene.slab_level(k)
-        let window = desk.scene.window_in(part.r)
-        let pointed: Option<u64> = if p.v.hands.pointed is .Some(on) && on.0 == part.item { .Some(on.1) } else { .None }
-        let held = p.v.hands.hold is .Key { win, key } && win == part.item && pointed == .Some(key)
-        // a key held shows it only while the pointer is on it
-        let pointed_now: Option<u64> = if p.v.hands.hold is .Key { .. } && !held { .None } else { pointed }
-        let slab = p.plane.slabs[k]
-        let bar = desk.scene.Bar {
-            name: slab.name.clone(), title: if slab.full { "graphics card full, waiting for room" } else { slab.title.clone() }, pictured: p.v.front.icons.get(slab.icon) != 0
-            keys, large: p.plane.is_large(part.item), fills: slab.win != 0, view: p.v.w.to_f32() / p.v.h.to_f32(), pointed: pointed_now, held
-        }
-        p.scene.slab_bar(mut p.text, level, window, bar)
-        if slab.win == 0 {
-            let how: str = if slab.phase == .Starting { "" } else { "Close it with its × key, or Ctrl+W" }
-            p.scene.slab_words(mut p.text, level, window, slab.name, said(slab.phase), how)
-        } else if slab.full && slab.layers.is_empty() {
-            p.scene.slab_words(mut p.text, level, window, slab.name, "the graphics card is full", "waiting for room")
-        }
-        // none round an app that fills the view
-        if !keys && !p.plane.is_large(part.item) && p.v.seat.focus == (i + 1).to_u32() { p.scene.slab_ring(p.look, level, part.r) }
+        p.slab_bar(k, level, desk.scene.window_in(part.r))
+        if p.v.hands.keys != part.item && p.v.seat.focus == (i + 1).to_u32() { p.scene.slab_ring(p.look, level, part.r) }
+    }
+    let from = p.scene.inks.len()
+    if !p.v.board && off is .Some(k) { p.flight_ink(k) }
+    p.scene.front_inks = (p.scene.inks.len() - from).to_u32()
+}
+
+/// The bar of slab `k` whose window is `window`, and what it says in place of a picture.
+fn Page.slab_bar(mut p: Page, k: u64, level: desk.scene.On, window: desk.geom.Rect) needs { desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, std.Unsafe } {
+    let slab = p.plane.slabs[k]
+    let pointed: Option<u64> = if p.v.hands.pointed is .Some(on) && on.0 == slab.id { .Some(on.1) } else { .None }
+    let held = p.v.hands.hold is .Key { win, key } && win == slab.id && pointed == .Some(key)
+    // a key held shows it only while the pointer is on it
+    let pointed_now: Option<u64> = if p.v.hands.hold is .Key { .. } && !held { .None } else { pointed }
+    let bar = desk.scene.Bar {
+        name: slab.name.clone(), title: if slab.full { "graphics card full, waiting for room" } else { slab.title.clone() }, pictured: p.v.front.icons.get(slab.icon) != 0
+        keys: p.v.hands.keys == slab.id, large: p.plane.is_large(slab.id), fills: slab.win != 0, view: p.v.w.to_f32() / p.v.h.to_f32(), pointed: pointed_now, held
+    }
+    p.scene.slab_bar(mut p.text, level, window, bar)
+    if slab.win == 0 {
+        let how: str = if slab.phase == .Starting { "" } else { "Close it with its × key, or Ctrl+W" }
+        p.scene.slab_words(mut p.text, level, window, slab.name, said(slab.phase), how)
+    } else if slab.full && slab.layers.is_empty() {
+        p.scene.slab_words(mut p.text, level, window, slab.name, "the graphics card is full", "waiting for room")
     }
 }

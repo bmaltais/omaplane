@@ -6,6 +6,7 @@
 // shadow; fs_app, for where no shadow can reach, uses none of it.
 struct AppSurface {
     glow: f32, // how much of the colour is its own light: 1 a lit screen, on which no shadow shows; 0 a printed sheet
+    shown: f32, // how much of the picture is there: 1 all
 }
 var<immediate> surface: AppSurface;
 
@@ -56,9 +57,9 @@ fn receive(c: vec4f, s: AppSurface, o: Occ) -> vec4f {
     let left = mix(light(up, o) / light(up, OPEN), vec3f(1.0), s.glow);
     return vec4f(srgb(unsrgb(c.rgb / c.a) * left) * c.a, c.a);
 }
-@fragment fn fs_app(f: V) -> @location(0) vec4f { return colour_at(f); }
+@fragment fn fs_app(f: V) -> @location(0) vec4f { return colour_at(f) * surface.shown; }
 @fragment fn fs_app_lit(f: V) -> @location(0) vec4f {
     let c = colour_at(f);
     // as the slab's own top at this point: no object of its own, no glow or edge line
-    return receive(c, surface, occlude(0u, vec3f(f.plane, f.level), 0u, false));
+    return receive(c, surface, occlude(0u, vec3f(f.plane, f.level), 0u, false)) * surface.shown;
 }
