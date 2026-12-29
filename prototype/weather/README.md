@@ -114,7 +114,9 @@ language's own decoder, at most 65536 pixels; curl takes at most 2 MB). The feed
 The 2016 picture is CC BY 4.0 (the service's capabilities say the same of a 2017 layer); 2018 and later are
 CC BY-NC-SA 4.0, so 2016 it is. Required credit: "EOxCloudless https://cloudless.eox.at by EOX IT Services GmbH (Contains modified Copernicus Sentinel data
 2016 & 2017)". The service is offered without guarantee (<https://maps.eox.at>: "The demo service is provided as is
-without any guarantee. Content and availability may change without notice").
+without any guarantee. Content and availability may change without notice"). The same page asks of an application
+that uses its maps for "a link back to EOX::Maps as well as appropriate attribution", so the credit carries that link
+too.
 
 **ESA WorldCover 2021** (classes), <https://esa-worldcover.org/en/data-access>:
 
