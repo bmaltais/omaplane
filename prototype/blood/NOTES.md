@@ -750,7 +750,6 @@ The owner's rule: the camera stays, the window comes to it; one movement, the sa
 - Proven by `tools/bar.sh` (`flight` also leaves pictures every 0.05 s there and back). Not in the checks: the
   held picture of a GPU client (vkcube and mpv were looked at once).
 
-
 ## One kind of object (2026-12-28, `prototype/blood-objects`, issue 46)
 
 - `object.blood` holds `Object` and one rule each for height, room, the free place and riding. It names no kind
@@ -767,3 +766,14 @@ The owner's rule: the camera stays, the window comes to it; one movement, the sa
   grows into also when it grows or is moved; a rider whose place is taken moves aside under the console too; a cube
   between a window and a floating console rides on the higher one; one with things standing out never steps aside
   in a trade.
+
+## The transport keys (2026-12-28)
+
+`console.player` (../console) works the player used last; the desk only greys the keys, shows pause and hands a press
+on. Decisions, all cheap to undo:
+- "Used last" is what was seen since the console was opened: a closed console holds no connection, so it forgets.
+- The bus is tried once each time the console is opened; a session bus that went is not dialled again.
+- The track's title is not read: the console says nothing on hover, so there is no place for it.
+- A player's `Position` and `Metadata` are passed over unread; nothing of them is in a log.
+- Only the root may provide a foreign service, so `console.player.Sockets` (abstract sockets) is named up to `main`,
+  as `launch.Posix` is.

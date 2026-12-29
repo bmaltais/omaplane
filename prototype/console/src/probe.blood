@@ -1,6 +1,8 @@
 /// The sound module alone, for the checks (tools/sound.sh): prints the sources, does one change, or watches.
-///   probe list | volume WHAT ID PERCENT | mute WHAT ID on|off | watch MILLISECONDS
+///   probe list | volume WHAT ID PERCENT | mute WHAT ID on|off | watch MILLISECONDS | player ORDERS MILLISECONDS
 /// WHAT is stream, output or input. `watch` reads the levels too and prints the sources whenever they change.
+/// `player` (tools/player.sh) prints what the transport keys show whenever that changes, and presses each key
+/// that is written to the file ORDERS (previous, play or next, a line each).
 namespace console.probe
 
 fn said(what: console.sound.What) -> str {
@@ -39,12 +41,51 @@ fn wait(mut s: console.sound.Sound, ms: u64, tell: bool) needs { std.sys.Net, st
 }
 
 pub fn main() -> u8 needs { std.sys.Host } {
-    provide { std.os.Libc } { run() }
+    provide { std.os.Libc } {
+        provide { console.player.Sockets } { run() }
+    }
     0
 }
 
-fn run() needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Stdio, std.sys.Clock, std.os.Libc } {
+/// The players of the bus in the environment, for so long.
+fn players(orders: str, ms: u64) needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Stdio, std.sys.Clock, console.player.Sockets, std.os.Libc } {
+    let p = console.player.none()
+    p.connect()
+    let end = std.perf.now_ns() + ms * 1000000
+    let shown = ""
+    let done: u64 = 0
+    while std.perf.now_ns() < end {
+        let _ = p.read()
+        let k = p.keys()
+        let now = if p.fd() < 0 { "no bus" } else { "previous ${k.previous} play ${k.play} next ${k.next} playing ${k.playing}" }
+        if now != shown {
+            shown = now
+            say(shown)
+        }
+        let text: str = std.sys.Fs.read_text(orders) catch {
+            std.sys.IoError { .. } | std.Malformed { .. } => {
+                say("the orders cannot be read")
+                return
+            }
+        }
+        let lines = std.text.split(text, "\n")
+        while done + 1 < lines.len() {
+            let word: str = lines[done].clone()
+            p.press(if word == "previous" { .Previous } else if word == "next" { .Next } else { .Play })
+            p.flush()
+            say("pressed $word")
+            done += 1
+        }
+        std.sys.Clock.sleep(std.time.millis(5))
+    }
+}
+
+fn run() needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Stdio, std.sys.Clock, console.player.Sockets, std.os.Libc } {
     let args = std.os.args()
+    if args.len() == 3 && args[0] == "player" {
+        players(args[1].clone(), std.num.parse_u64(args[2].clone()) catch { std.Malformed { .. } | std.Overflow => { 1000u64 } })
+        return
+    }
     let s = console.sound.open()
     if s.fd() < 0 {
         say("no sound system")

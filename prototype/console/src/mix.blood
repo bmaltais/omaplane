@@ -1,7 +1,8 @@
 /// The console as it is shown: a column for the computer's output and one for its input, and one for each app on
 /// the plane that has made sound. It is told what the desktop knows and what was done to it in `Message`s, and
 /// describes itself as `Element`s; nothing of drawing or of the desk is known here. The sound system is the truth
-/// (sound.blood); what is asked of it waits in a list until `flush` sends it.
+/// (sound.blood), and the session's media players are for the three keys (player.blood); what is asked of them
+/// waits until `flush` sends it.
 namespace console.mix
 
 /// Columns at most, and a column's width and the room beside the outer ones.
@@ -23,6 +24,8 @@ pub enum Message {
     /// A dial turned or a mute key pressed.
     Volume { column: u32, to: f32 }
     Mute { column: u32, on: bool }
+    /// A transport key.
+    Press { key: console.player.Key }
 }
 
 pub struct Column {
@@ -56,6 +59,7 @@ struct Ask { what: console.sound.What, id: u32, volume: Option<f32> = .None, mut
 
 pub struct Mixer {
     sound: console.sound.Sound
+    player: console.player.Player = console.player.none()
     /// Left to right.
     columns: Vec<Column> = []
     /// How many columns it reaches left of where the computer's own two stand when they are alone.
@@ -72,7 +76,7 @@ pub struct Mixer {
     asks: Vec<Ask> = []
 }
 
-/// What a `read` or `take` changed: the columns or their values, or only levels.
+/// What a `read` or `take` changed: the columns, keys or their values, or only levels.
 @derive(Copy)
 pub struct Changed { columns: bool = false, levels: bool = false }
 
@@ -97,31 +101,44 @@ pub fn demo() -> Mixer {
 
 pub fn Mixer.fd(m: Mixer) -> i32 { m.sound.fd() }
 
-/// Connects to the sound system, again after it was lost. Answers come through `read`.
-pub fn Mixer.connect(mut m: Mixer) needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.os.Libc } {
-    if m.demo || m.sound.fd() >= 0 { return }
+/// The players' descriptor, to wait on beside `fd`; -1 without a bus.
+pub fn Mixer.player_fd(m: Mixer) -> i32 { m.player.fd() }
+
+/// Connects to the sound system, again after it was lost, and once to the session's bus. Answers come through
+/// `read`.
+pub fn Mixer.connect(mut m: Mixer) needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, console.player.Sockets, std.os.Libc } {
+    if m.demo { return }
+    m.player.connect()
+    if m.sound.fd() >= 0 { return }
     m.sound = console.sound.open()
     m.sound.meter(m.metering)
 }
 
-/// The console is closed: the sound system is let go of and the apps' columns go. Their numbers are not used
-/// again.
+/// Whether there is anything `shut` lets go of.
+pub fn Mixer.holds(m: Mixer) -> bool { m.sound.fd() >= 0 || m.player.tried }
+
+/// What the transport keys can do.
+pub fn Mixer.keys(m: Mixer) -> console.player.Keys { m.player.keys() }
+
+/// The console is closed: the sound system and the bus are let go of and the apps' columns go. Their numbers are
+/// not used again.
 pub fn Mixer.shut(mut m: Mixer) needs { std.os.Libc } {
     if m.demo { return }
     m.sound.close()
+    m.player.close()
     let next = m.next
     m = alone()
     m.next = next
 }
 
-/// Takes in what the sound system has said. Never waits.
+/// Takes in what the sound system and the players have said. Never waits.
 pub fn Mixer.read(mut m: Mixer) -> Changed needs { std.sys.Net, std.os.Libc } {
     if m.demo { return Changed {} }
     let said = m.sound.read()
     // with no sound system there is nothing of any app to act on: their columns go, until it is told anew
     if m.sound.fd() < 0 { m.apps.clear() }
-    let out = Changed { levels: said.levels }
-    if said.sources { out.columns = m.arrange(m.sound.sources(), std.perf.now_ns()) }
+    let out = Changed { levels: said.levels, columns: m.player.read() }
+    if said.sources && m.arrange(m.sound.sources(), std.perf.now_ns()) { out.columns = true }
     if said.levels && m.take_levels(m.sound.sources()) { out.levels = true }
     out
 }
@@ -132,6 +149,7 @@ pub fn Mixer.flush(mut m: Mixer) needs { std.sys.Net, std.os.Libc } {
         if a.volume is .Some(to) { m.sound.set_volume(a.what, a.id, to) }
         if a.mute is .Some(on) { m.sound.set_mute(a.what, a.id, on) }
     }
+    m.player.flush()
 }
 
 /// Levels are read from now on, or no longer.
@@ -163,6 +181,10 @@ pub fn Mixer.take(mut m: Mixer, told: Message) -> bool {
         }
         .Volume { column, to } => m.set(column, .Some(std.f32.round(std.f32.clamp(to, 0.0, 100.0))), .None)
         .Mute { column, on } => m.set(column, .None, .Some(on))
+        .Press { key } => {
+            m.player.press(key)
+            false
+        }
     }
 }
 
@@ -382,8 +404,11 @@ pub fn Mixer.elements(m: Mixer) -> Vec<Element> {
         out.push(Element { off, ..element(.Mute, word, .Level, mid - 36.0, 14.0, 72.0, 28.0) })
     }
     out.push(element(.Tray, "", .Lean, SIDE + 6.0, 50.0, m.width() - 2.0 * SIDE - 12.0, 119.0))
+    let can = m.keys()
     for k in 0..3u32 {
-        out.push(element(.Key, "$k", .Level, 20.0 + 48.0 * k.to_f32(), 56.0, 40.0, 28.0))
+        // the made-up console's keys work without a player
+        let off = !m.demo && !(if k == 0 { can.previous } else if k == 1 { can.play } else { can.next })
+        out.push(Element { off, ..element(.Key, "$k", .Level, 20.0 + 48.0 * k.to_f32(), 56.0, 40.0, 28.0) })
     }
     out
 }

@@ -35,6 +35,23 @@ Once the server is gone there are no sources; the desk dials again every 2 s.
 Our own meters are marked (`omaplane.meter`) and do not count as "another program records": two desks would else
 hold each other's microphone open.
 
+## Players (`console.player`)
+
+The three transport keys work the media player used last: the one that plays (of several, the one begun last), else
+the one that started or stopped last, as seen since the console was opened; before any has, a paused one. MPRIS on the
+session bus, spoken in D-Bus's own protocol in Blood (`dbus.blood`): `ListNames`, `NameOwnerChanged`, `GetAll` and
+`PropertiesChanged` of the players, `Previous`, `PlayPause`, `Next` (`Play` for one that cannot pause). The address
+is `DBUS_SESSION_BUS_ADDRESS` (`unix:path=` or `unix:abstract=`; the latter needs libc's `socket` and `connect`, as
+the standard library has only paths). One descriptor, nothing waits. Nothing of a track is read, so none is shown
+or logged. Messages over 4 MiB are passed over unread. The bus is tried once each time the console is opened.
+
+| Call | |
+|---|---|
+| `connect()`, `close()`, `fd()` | as the sound's; `fd` is -1 without a bus |
+| `read() -> bool` | never waits; true when the keys show something else |
+| `keys() -> Keys` | which of the three can be done, and whether something plays |
+| `press(Key)` | asks the chosen player; `flush` sends it |
+
 ## The interface to the desk
 
 Plain values only; no callbacks, no pointers into the desk, so that it can become a protocol.
@@ -42,12 +59,13 @@ Plain values only; no callbacks, no pointers into the desk, so that it can becom
 - `elements()`: what there is, each with a role, the column's word (`speakers`, `microphone`, a number), name, value,
   state, the face it sits on (level panel, leaning one, floor) and its place. `width()` with them.
 - `take(Message)`: the apps on the plane and which of them each sounding process belongs to (the desk's knowledge),
-  the room left and right, a volume, a mute.
-- `fd`, `read`, `flush`, `meter(on)`: the desk waits on the descriptor and says when levels are wanted.
+  the room left and right, a volume, a mute, a transport key.
+- `fd`, `player_fd`, `read`, `flush`, `meter(on)`: the desk waits on the descriptors and says when levels are wanted.
+  `keys()`: what the transport keys can do.
 
 The desk's side is `../blood/src/desk.blood` (elements to parts) and `sounding.blood` (the rest). The actions
-`sound.volume` and `sound.mute` are in the desk's table. `shut()`: the console is closed, so the sound system is
-let go of and only the computer's two columns are left.
+`sound.volume` and `sound.mute` are in the desk's table. `shut()`: the console is closed, so the sound system and
+the bus are let go of and only the computer's two columns are left.
 
 ## The console as an app
 
@@ -67,8 +85,9 @@ own scene, as this one does, would need:
 ## Check
 
     tools/sound.sh            # about 10 s: the module against a private PipeWire with null devices (bwrap hides /dev/snd)
-    blood test                # the protocol's words and the columns
+    tools/player.sh           # about 2 s: the keys' client against a private dbus-daemon and made-up players
+    blood test                # both protocols' words, the columns, which player
     ../blood/tools/sound.sh   # about 20 s: the console in the desk, against a server of its own
 
-`build/probe list | volume WHAT ID PERCENT | mute WHAT ID on|off | watch MS` uses the sound system of the
-environment it is run in: the real one outside the check.
+`build/probe list | volume WHAT ID PERCENT | mute WHAT ID on|off | watch MS | player ORDERS MS` uses the sound
+system and the bus of the environment it is run in: the real ones outside the checks.

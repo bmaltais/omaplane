@@ -171,13 +171,16 @@ it, and what stands on it comes along. It lies down where there is room and else
 dials and keys work there too. Right click on the frame: Zoom to fit, Go to it, Lift or Put down (`Alt+E`), Close.
 The search finds it as Console (also by sound, mixer, volume). `app.start`, `app.go`, `app.close`, `app.move`,
 `app.fit` and `app.lift` take `console`; `Ctrl+Z` takes back a move and a closing. Closed, nothing of it is drawn,
-no sound connection is held and its room is free.
+no connection to the sound system or the bus is held and its room is free.
 
 Its place, whether it is open and whether it floats are kept in `$XDG_STATE_HOME/omaplane/console` and are there
 again at the next start; with the setting `console.at_start` off it starts closed.
 
-The transport keys still only draw. A sandboxed app that numbers its processes for itself (Flatpak) is probably
-not matched to its window (not tried).
+The three keys work the media player used last (MPRIS on the session bus): the one that plays, else the one that
+played last. The play key shows pause while something plays, and a key the player cannot do, or all three without a
+player or a bus, shows as unavailable. `Ctrl+Z` does not take them back.
+
+A sandboxed app that numbers its processes for itself (Flatpak) is probably not matched to its window (not tried).
 
 ## Apps on slabs
 
