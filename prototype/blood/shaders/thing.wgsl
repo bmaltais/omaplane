@@ -5,10 +5,14 @@
 
 // r0 r1 r2: the rows that take a world way into the thing's own. at: its middle, half its size. shape: from,
 // to, how far (0 to 1), pointed at. colour: linear, the largest part 1; w: how bright it glows. k: the radius of
-// its ring, 0 for none.
+// its ring, 0 for none; k.yz: how far aside of `at` its body is drawn, so that its foot is seen where what it
+// stands on shows the place (`at` is its true place, which shadows and light are of).
 struct Body { r0: vec4f, r1: vec4f, r2: vec4f, at: vec4f, shape: vec4f, colour: vec4f, k: vec4f }
-// eye: where the viewer is; w: the ground's height. more.w: 1 while slabs and desk show, not only the ground
-struct Bodies { eye: vec4f, more: vec4f, b: array<Body, 8> }
+// A top of what a thing stands on, for its ring. rect: x0 y0 x1 y1 on the sheet. k: the sheet, the height there,
+// the corner radius.
+struct Face { rect: vec4f, k: vec4f }
+// eye: where the viewer is. more.x: how many bodies. face: two for each body
+struct Bodies { eye: vec4f, more: vec4f, b: array<Body, 8>, face: array<Face, 16> }
 @group(0) @binding(13) var<uniform> things: Bodies;
 
 // the glow round a body ends this many half sizes from its middle, and the body itself lies within BOUND
@@ -55,12 +59,14 @@ struct T { @builtin(position) clip: vec4f, @location(0) world: vec3f, @location(
     let b = things.b[i];
     var corner = array<vec2f, 6>(vec2f(-1.0, -1.0), vec2f(1.0, -1.0), vec2f(-1.0, 1.0), vec2f(-1.0, 1.0), vec2f(1.0, -1.0), vec2f(1.0, 1.0));
     let c = corner[v];
-    let to = normalize(things.eye.xyz - b.at.xyz);
+    let to = normalize(things.eye.xyz - drawn(b));
     let right = normalize(cross(vec3f(0.0, 1.0, 0.0), to));
     let up = cross(to, right);
-    let world = b.at.xyz + (right * c.x + up * c.y) * b.at.w * HALO * 1.08;
+    let world = drawn(b) + (right * c.x + up * c.y) * b.at.w * HALO * 1.08;
     return T(surfs[0].m * vec4f(world, 1.0), world, i);
 }
+// where its middle is drawn
+fn drawn(b: Body) -> vec3f { return b.at.xyz + vec3f(b.k.yz, 0.0); }
 // the colour of a body at p (own frame), seen along `way`; miss: how near the ray passes its middle
 fn body_colour(b: Body, p: vec3f, way: vec3f, miss: f32, eps: f32, mine: u32) -> vec3f {
     let s = b.at.w;
@@ -100,7 +106,7 @@ fn body_colour(b: Body, p: vec3f, way: vec3f, miss: f32, eps: f32, mine: u32) ->
 struct Shot { @location(0) colour: vec4f, @builtin(frag_depth) depth: f32 }
 @fragment fn fs_thing(f: T) -> Shot {
     let b = things.b[f.i];
-    let c = b.at.xyz;
+    let c = drawn(b);
     let s = b.at.w;
     let to = f.world - things.eye.xyz;
     let way = normalize(to);
@@ -146,78 +152,35 @@ struct Shot { @location(0) colour: vec4f, @builtin(frag_depth) depth: f32 }
     return Shot(vec4f(rgb + dither(f.clip.xy), alpha), clip.z / clip.w);
 }
 
-// ---- its ring, on what it stands on and nowhere else ----
+// ---- its ring: a mark on the top of what it stands on, drawn as part of that sheet ----
+// a square round its place, in the sheet's own frame, cut to the top. `world` is the place on the sheet here.
 @vertex fn vs_ring(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> T {
-    let b = things.b[i];
+    let b = things.b[i / 2u];
+    let f = things.face[i];
     var corner = array<vec2f, 6>(vec2f(0.0, 0.0), vec2f(1.0, 0.0), vec2f(0.0, 1.0), vec2f(0.0, 1.0), vec2f(1.0, 0.0), vec2f(1.0, 1.0));
-    let ground = things.eye.w;
-    // a square on the ground: what of the ring lies higher is seen farther from under the eye
-    let eye = things.eye.xyz;
-    let out = (eye.z - ground) / max(eye.z - b.at.z, 0.25 * eye.z);
-    var lo = b.at.xy - b.k.x - 3.0;
-    var hi = b.at.xy + b.k.x + 3.0;
-    lo = min(lo, eye.xy + (lo - eye.xy) * out);
-    hi = max(hi, eye.xy + (hi - eye.xy) * out);
-    let world = vec3f(mix(lo, hi, corner[v]), ground + 0.05);
-    return T(surfs[0].m * vec4f(world, 1.0), world, i);
+    let sf = surfs[u32(f.k.x)];
+    // the place of its middle's x y on the sheet
+    let lean = sf.origin.w;
+    let at = vec2f(b.at.x - sf.origin.x, (b.at.y - sf.origin.y - f.k.y * sin(lean)) / cos(lean));
+    let reach = select(0.0, (b.k.x + 3.0), b.k.x > 0.0) / vec2f(1.0, cos(lean));
+    let lo = max(at - reach, f.rect.xy);
+    let hi = max(min(at + reach, f.rect.zw), lo);
+    // a hair over the face, over an app's picture that lies on it too
+    let local = vec3f(mix(lo, hi, corner[v]), f.k.y + 0.25);
+    return T(sf.m * vec4f(local, 1.0), local, i);
 }
-// The desk's parts stand at most this high over its panels.
-const PARTS = 20.0;
-
-// The topmost surface the eye sees on its way to `ground`: that, or the top of a slab or of the desk (the lamps'
-// solids). at: just over it. window: it is on an app's picture. desk: it is on the console.
-// on: which of the lamps' solids it is, -1 the ground.
-// at: just over it. desk: it is on the console.
-struct Spot { at: vec3f, desk: bool, on: i32 }
-// The one of the lamps' solids a thing at p stands on: the highest top under its middle, -1 the ground.
-fn under_it(p: vec3f) -> i32 {
-    var on = -1;
-    var high = -1e9;
-    let count = min(i32(room.n.y), 16) * i32(things.more.w);
-    for (var i = 0; i < count; i++) {
-        let c = room.casters[i];
-        let top = c.k.y + c.k.z * max(c.k.w - p.y, 0.0);
-        if top > high && top <= p.z && sd(p.xy - c.rect.xy, c.rect.zw, c.k.x) < 0.0 { on = i; high = top; }
-    }
-    return on;
-}
-fn seen_on(ground: vec3f) -> Spot {
-    let eye = things.eye.xyz;
-    let way = normalize(ground - eye);
-    var best = length(ground - eye);
-    var desk = false;
-    var on = -1;
-    let count = min(i32(room.n.y), 16) * i32(things.more.w);
-    for (var i = 0; i < count; i++) {
-        let c = room.casters[i];
-        let rise = c.k.z;
-        // its level top, and the part that rises towards -y past k.w (a desk's leaning panel)
-        var t = (c.k.y + 0.05 - eye.z) / way.z;
-        var p = eye + way * t;
-        if rise > 0.0 && p.y < c.k.w {
-            t = (c.k.y + 0.05 + rise * (c.k.w - eye.y) - eye.z) / (way.z + rise * way.y);
-            p = eye + way * t;
-            if p.y >= c.k.w { continue; }
-        }
-        if t <= 0.0 || t >= best || sd(p.xy - c.rect.xy, c.rect.zw, c.k.x) >= 0.0 { continue; }
-        best = t;
-        on = i;
-        desk = rise > 0.0;
-    }
-    return Spot(eye + way * best, desk, on);
-}
-@fragment fn fs_ring(f: T) -> Shot {
-    let b = things.b[f.i];
-    let spot = seen_on(f.world);
-    let q = spot.at;
-    // the world's size of a pixel there, taken on the ground, which has no edges to jump at
-    let pixel = length(fwidth(f.world.xy)) * 0.7 * distance(q, things.eye.xyz) / distance(f.world, things.eye.xyz);
-    let ring = saturate(0.5 - (abs(length(q.xy - b.at.xy) - b.k.x) - 1.0) / max(pixel, 1e-3));
-    if b.k.x <= 0.0 || ring <= 0.002 || spot.on != under_it(b.at.xyz) { discard; }
-    // on the console it goes on across the dials and keys that stand on it: its depth is taken nearer the eye
-    let closer = select(q, q + (things.eye.xyz - q) * (PARTS / (things.eye.z - q.z)), spot.desk);
-    let clip = surfs[0].m * vec4f(closer, 1.0);
-    return Shot(vec4f(token(2u).rgb, ring + dither(f.clip.xy)), clip.z / clip.w);
+@fragment fn fs_ring(f: T) -> @location(0) vec4f {
+    let b = things.b[f.i / 2u];
+    let face = things.face[f.i];
+    let sf = surfs[u32(face.k.x)];
+    let q = sf.origin.xyz + rot(f.world, sf.origin.w);
+    // the world's size of a pixel there, and how much of it is on the top
+    let pixel = max(length(fwidth(q.xy)) * 0.7, 1e-3);
+    let half = 0.5 * (face.rect.zw - face.rect.xy);
+    let inside = saturate(0.5 - sd(f.world.xy - face.rect.xy - half, half, face.k.z) / pixel);
+    let ring = saturate(0.5 - (abs(length(q.xy - b.at.xy) - b.k.x) - 1.0) / pixel) * inside;
+    if b.k.x <= 0.0 || ring <= 0.002 { discard; }
+    return vec4f(token(2u).rgb, ring + dither(f.clip.xy));
 }
 
 // ---- from the sun, into its own tile of the sun's picture (sun.wgsl) ----
