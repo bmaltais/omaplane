@@ -442,11 +442,23 @@ One rule for every object's shadow on every other; `desk_shadow`, the things' ow
   from the lamp (a perspective onto the ground; what is above the lamp falls outside), drawn again when a lamp
   moves, which is every frame a cube hops: left until a mesh of an app must hide a lamp.
 
-**Open:** a thing's ring on a floating app is cut off along a line, at a leaning view (seen before and after this
-work). The app is drawn by `geom.lifted_matrix` (placed as if lying, depth a chord), the ring by the true
-perspective (`surfs[0].m`), so the ring's depth can fall behind the app's picture. Its depth wants the matrix of
-the sheet it lies on; whether the thing itself should be drawn by that matrix too (it moves some px against the
-picture under it, more towards the screen's edges) goes with it, and with the pointer's hit test.
+**A stander is seen where what carries it shows its place** (2026-12-28, `prototype/blood-seat`, issue 46). A
+floating object is drawn by `geom.lifted_matrix` (placed as if lying, depth a chord), a thing and its ring were
+drawn by the true perspective: the ring fell behind a high app's picture, and body and ring were not over the
+place where shadow and light fall. One rule for any object on any object:
+
+- `object.blood` `footing_of`: what a stander stands on, how high, and how high that floats (between two, coming
+  down off an edge, both go over smoothly).
+- The body is drawn with its foot moved to the point of the true level seen where the carrier's matrix shows the
+  place (`geom.stood_at`, `Sight.stander` in pick.blood, the same for drawing and pointer). Shadow and light keep
+  the true place. On what does not float it moves by nothing.
+- The ring is a mark on the carrier's top, a quad on that sheet by that sheet's matrix, cut at its outline
+  (`Scene.tops`, thing.wgsl `vs_ring`). Ground, slab and each panel of the console alike. What stands out of a
+  top (keys, dials) is now over the ring; before it was drawn across them. The pointer takes the ring only on the
+  carrier, so not where it is cut.
+- A held thing's place is sought from the highest height down (`Sight.held`): a bisection alone lost a high app
+  near its edge, where the low heights are off it.
+- The shadow that was cut at the same line was gone already with the one shadow from the sun.
 
 ## Shadows on apps (2026-12-28, `prototype/blood-shade`)
 
@@ -504,14 +516,13 @@ Standing on windows (2026-12-28, `prototype/blood-stand`; src/stand.blood, `tool
   half-size more; reduced motion: a step.
 - A moved window carries the things on it, as part of the same undo step. A window keeps off only the things it
   does not already touch. A closed or shrunk window lets them down where they are, at once.
-- Its ring lies on what it stands on and nowhere else (thing.wgsl `fs_ring`), cut where that ends.
+- Its ring lies on what it stands on and nowhere else (thing.wgsl `vs_ring`), cut where that ends.
 - On a window only the body and a ring that shows take the pointer; the ring shows while pointed at or focused.
 - While an app fills the view everything is on the ground, as before.
 - Not surfaces: menus that reach past their slab.
 - **The console too** (`prototype/blood-lift`): level panel and leaning one, one height function
   (`console_height`, desk.blood). On the slope a thing stands as high as its body's far side needs (0.74 half
   sizes up the slope), which with its 38 px of hover clears the dials and keys, so their heights are not asked.
-  The ring's depth is taken 20 px nearer the eye on the console, so that it goes on across the raised parts.
 
 ## The pointer (2026-12-28, `prototype/blood-actions`)
 
@@ -738,8 +749,8 @@ drag no longer snaps to the nearest free place; `app.move` (the action) still do
 - Up: the floating, the dragged, and the last app given the keys while it lies under one of those (`Slab.to_z`,
   `Plane.using`). Undo keeps only `floats`; the trade is the view's own.
 - **A floating app is not drawn larger.** A true lift scales it by perspective and blurs its pixels, so its sheet's
-  matrix only moves it as the lean moves a height (`geom.lifted_matrix`); straight down it is texel for pixel. The
-  cube and lamps keep true perspective, so at a screen edge their light and ring on it may be some 10 px off.
+  matrix only moves it as the lean moves a height (`geom.lifted_matrix`); straight down it is texel for pixel. What
+  stands on it is moved with it (above); lamps keep true perspective.
 - Each height in use has a level sheet of its own, so `occlude` casts on all below; `gpu.blood` holds 72 sheets.
 - Over the desk a floating app also rises by the panel's height there, so it cannot cut through it.
 - A drag takes the things that rode when it began, not those it passes over: a cube under a floating app is on it.
