@@ -11,10 +11,13 @@ struct Glyph { at: vec4f, right: vec4f, up: vec4f, box: vec4f, band: vec4f, colo
 // half its size. light: the desk's daylight on it, its clock, how many soft bodies. key: the brighter of that
 // daylight and its strongest lamp, a place (w 1) or a way of the world (w 0); key_colour.w: how many balls.
 // lo, hi: its model's bounds; hi.w: how many letters. eye: the viewer. cloud: the ball round its soft bodies.
+// ink: the desk's colour for text, for the letters that take it (their colour.w is 1). alone: the lamps that light
+// this model only (at.w their reach, colour.w their strength, 0: none).
 struct Slot {
     r0: vec4f, r1: vec4f, r2: vec4f, mid: vec4f,
     light: vec4f, key: vec4f, key_colour: vec4f, lo: vec4f, hi: vec4f, eye: vec4f, cloud: vec4f,
-    spare: array<vec4f, 5>,
+    ink: vec4f,
+    alone: array<Ball, 2>,
     balls: array<Ball, 8>,
     soft: array<Puff, 48>,
     falls: array<Fall, 4>,
@@ -168,22 +171,34 @@ fn past_others(q: vec3f, l: vec3f, mine: u32) -> f32 {
     var glint = g.sun_e.rgb * (open.sun * day * ggx(n, v, g.sun.xyz, a));
     var shone = vec3f(0.0);
     var much = 0.0;
-    for (var i = 0; i < min(i32(room.n.x), 8); i++) {
-        let l = room.lamps[i];
-        let to = l.at.xyz - q;
+    let desks = min(i32(room.n.x), 8);
+    for (var i = 0; i < desks + 2; i++) {
+        var at = vec4f(0.0);
+        var colour = vec4f(0.0);
+        if i < desks {
+            at = room.lamps[i].at;
+            colour = room.lamps[i].colour;
+        } else {
+            let own = slots[s].alone[i - desks];
+            at = vec4f(to_world(s, own.at.xyz), own.at.w * half);
+            colour = own.colour;
+        }
+        let to = at.xyz - q;
         let d = length(to);
-        if d >= l.at.w { continue; }
+        if colour.w <= 0.0 || d >= at.w { continue; }
         let dir = to / max(d, 1e-3);
         let facing = saturate((dot(n, dir) + 0.15) / 1.15);
         if facing <= 0.0 { continue; }
         // as lamps_at has it
-        let x = d / l.at.w;
+        let x = d / at.w;
         let left = 1.0 - x * x;
-        var k = l.colour.w * left * left / (1.0 + 5.0 * x * x);
-        k *= over_ground(s, off, turned_in(s, dir), d / half - 0.05) * past_others(q, l.at.xyz, mine) * f.shade.y;
-        shone += l.colour.rgb * k * facing;
+        var k = colour.w * left * left / (1.0 + 5.0 * x * x);
+        k *= over_ground(s, off, turned_in(s, dir), d / half - 0.05) * f.shade.y;
+        // a lamp of the model's own is not behind anything of the desk's
+        if i < desks { k *= past_others(q, at.xyz, mine); }
+        shone += colour.rgb * k * facing;
         much += k * facing;
-        glint += l.colour.rgb * k * ggx(n, v, dir, a);
+        glint += colour.rgb * k * ggx(n, v, dir, a);
     }
     // the darker the daylight on it, the more a lamp adds
     let adds = mix(1.9, 0.7, saturate(day));
@@ -270,7 +285,8 @@ struct W { @builtin(position) clip: vec4f, @location(0) em: vec2f, @location(1) 
     let bands = u32(k.at.w);
     let cover = pow(slug(f.em, per_em, k.band, u32(k.right.w), bands, bands), g.viewport.w);
     if cover <= 0.0 { discard; }
-    return vec4f(srgb(k.colour.rgb) + dither(f.clip.xy), cover);
+    let colour = select(k.colour.rgb, slots[s].ink.rgb, k.colour.w > 0.5);
+    return vec4f(srgb(colour) + dither(f.clip.xy), cover);
 }
 
 // ---- soft bodies: the ray through all of them at once, so that they merge ----
