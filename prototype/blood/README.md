@@ -903,3 +903,42 @@ Chrome, Chromium and their kin started from the desk keep profiles of their own,
 `~/.local/share/omaplane/browsers` (`CHROME_CONFIG_HOME`; set it or `CHROME_USER_DATA_DIR` yourself to choose
 another). With the usual profile, a browser that already runs outside takes the start over and opens its window
 there, and Omarchy keeps one running without a window. So sign in once more inside. `tools/shells.sh` proves it.
+
+## A film of the desk
+
+`desk --movie SCRIPT --out FILE.mp4` runs the desk itself (its loop, real apps, real input) on a clock of its
+own and writes a film of it: 1920x1080, h264, bt709, crf 14. Also `--rate 60`, `--samples 16`, `--from S --to S`,
+`--still S FILE.png` (as often as wanted; no `--out` needed), `--scale 2` (3840x2160 with the layout of 1080p;
+apps are not asked for sharper pictures for it) and `--slow N`. Run it under `tools/headless.sh`, with
+`tools/build.sh --release`.
+
+- **The same desk.** A film starts from the desk as shipped (kept settings are not read), and the person's mouse
+  and keys are not heard. With `lens 0` and `shutter 0`, the view straight and unturned at zoom 1, a film picture
+  is the live desk's, pixel for pixel; else edges are finer (each drawing at another point of the pixel). The
+  lens and the shutter are nought unless the script sets them. HUD, search, captions and the pointer stay sharp.
+- **Time.** Each picture moves the desk by 1/rate s. Real programs run on real time: with any window or feed, a
+  film second takes `--slow` real seconds (12; a still-only run takes 1), and they are started with
+  `OMAPLANE_SLOW=N`, so that a player can run at 1/N speed. Pictures late for that are counted at the end.
+- **Cost** (RTX 3090): about 0.16 s a picture of 16 drawings at 1080p; 1 drawing when nothing is soft or moving.
+
+A script has a line `TIME WORDS` (`#`: comment). TIME is seconds, or after `tempo BPM` it is `BAR.BEAT`, both
+from 1 (the start is `1.1`; `3.2.5`: half a beat past bar 3's second). `for` is always seconds. A wrong line is
+said with its number before anything is drawn. The film ends where the last line's time and `for` end, or at `--to`.
+
+| words | |
+|---|---|
+| any action of `--do` | `look 4`, `app.start foot`, `search`, `night`, `undo` ... |
+| `camera X Y ZOOM TILT TURN [HIGH]` | X Y: the point of the plane at the middle (home is `960 540 1 0 0`). A smooth curve through the keys, not stopping at them; it holds the last one |
+| `camera here`, `camera free` | a key where the desk's view then is; from here the desk's own flights go on. The first key after `free` takes the camera at once: make it `here` |
+| `cut camera ...` | no way from the key before |
+| `focus X Y [HEIGHT]`, `focus NAME` `[for S]` | what stays sharp; until then the middle of the view |
+| `lens SIZE [for S]` | the lens's radius, px: 40 gentle, 100 strong, 0 all sharp |
+| `shutter SHARE` | how much of a picture's time the shutter is open, 0 to 1; 0.5 is a film's |
+| `pointer X Y`, `pointer NAME` `[for S]` | to a place of the window (1920x1080) or a thing's or part's middle; shown from its first line |
+| `press`, `release`, `click`, `wheel N` | the left button and the wheel, where the pointer is |
+| `key NAME [for S]` | `Enter`, `Escape`, `a`, `Alt+grave`, `Ctrl+Shift+z`; held for S |
+| `type "TEXT" for S` | to whoever has the keyboard: click an app (or `app.go`) first, else the desk takes the letters |
+| `caption "TEXT" [for S]` | one line, low, 3.5 s unless said |
+| `hide` | the desk's header line, the map and the dock |
+
+A NAME is what an action calls a thing (`slab.1`, a title, an app id), or a part's name.
