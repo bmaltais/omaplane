@@ -1009,3 +1009,36 @@ Form 2 of issue 28 is the row; the model of the plane (form 1) and drawing back 
 - A terminal's frame on the card, idle RTX 3090 (210 MHz, so only the ratio says much): 2.5 ms without the dock,
   3.5 ms with it. The plane is not redrawn; the extra is the kept picture of the plane laid over and the tray.
 
+## Title bars that keep their size, and the far view (2026-12-28, `prototype/blood-bars`, issue 25)
+
+- `bar.blood` `bar_at(scale)` is the one rule, for every object; `bar_view.blood` `Page.scale_of` gives it the
+  scale an object's top edge is seen at (the least of the two ways, so a leaning bar is still tall enough).
+  Solids, shadows, keys, ink, icons, pictures and the pick all ask that.
+- The bar is 38 px and a key 24 px at every scale from 0.35 up: 24 is the least target (WCAG 2.5.8) and was
+  already the size at rest, so farther out it cannot shrink. Nearer, the slab's top edge comes down to the app's;
+  farther, the bar grows over the app's top, whose picture is cut there.
+- **Far view.** From 0.45 down to 0.35 an object's parts give way to its icon and name (`BarAt.away`, smooth):
+  the parts' solids sink (`Scene.relief`), their ink fades (`Scene.veil`, the fraction of the ink's colour token,
+  `../values` `ink.wgsl`), the app's picture and the icons fade by alpha. What is picked goes over once, at 0.4:
+  below it all of an object is the handle (click: `app.go`, drag: move, double click: a window fills the view,
+  wheel: the view's zoom). Windows and the console show icon (or letter) and name; a thing has no flat top and
+  keeps its look. One stretch for all: at 0.4 the console's mute keys are 11 px high. They are under 24 px
+  already at 0.86, but a console that turns into a tile there would be worse than small keys.
+- **A double click from far**: the first click sends the view on its way, so the second is known by time and
+  place alone (`Page.far_again`), not by what is under the pointer then.
+- **A narrow bar** keeps close, then maximize, then room for the name (32 units), then fit. The place kept for
+  minimize is given to the words only when they would lose that room.
+- Keys are the look's small keys (`look.parts.icon_key`) as solids, down while pressed or on, without fillet or
+  slot (no room). Their heights change at once, not eased. A window off the plane has flat signs: the front
+  layer has no solids.
+- **What lies over a window rests on its keys** (`Plane.stud_bars`): a second piece of the window's object, the
+  ground the keys can stand on in any view. The view does not change heights, so over the app near that corner a
+  thing also rests that much higher when seen near. Keys grown farther out are no higher than at rest. Found by
+  Blender's scene `console-on-window` (the console was 6.9 px into them).
+- **Heights and room do not follow the view.** They are the plane's (stored, undone); a zoom that moved what rests
+  on a bar would be the jumping the owner complained of. So what stands out of the console (`juts`) is measured
+  only while it is seen near (once at full size if it never has been).
+- Cost (6 windows, hidden session, one run): solids are rebuilt each frame of a zoom or lean, 0.28 ms of the
+  processor (1.0 at most), the whole frame 1.4 ms.
+- Left: icons larger than 32 px for the far view (with the dock, one way for bar, far view and dock); easing of
+  key heights; at the middle of the stretch both looks are half there, if the view rests at 0.4.

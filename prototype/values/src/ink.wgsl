@@ -15,6 +15,7 @@ struct Ink {
 // 7 arc (em: from, to, radius), 8 line (em: ends), 9 triangle (em, band: corners), 10 the glass cover itself,
 // 11 a rect lit as letters are (the measure).
 // Any other kind with a cover lies under it and is seen bent.
+// The colour token's fraction is how much of the ink is left out, for what fades.
 @group(0) @binding(2) var<storage, read> inks: array<Ink>;
 @group(0) @binding(5) var mask: texture_2d<f32>;
 @group(0) @binding(6) var colour: texture_2d<f32>;
@@ -130,7 +131,7 @@ fn turned(t: vec4f, p: vec2f) -> vec2f {
     if kind == 10u {
         let gl = glass(cover, p, k.misc.x, sheet, u32(k.misc.y), 0.5 * (fw.x + fw.y));
         if gl.a <= 0.0 { discard; }
-        return vec4f(gl.rgb + dither(f.clip.xy), gl.a);
+        return vec4f(gl.rgb + dither(f.clip.xy), gl.a * (1.0 - fract(k.misc.z)));
     }
     var c = 0.0;
     var rgb = token(u32(k.misc.z)).rgb;
@@ -193,7 +194,7 @@ fn turned(t: vec4f, p: vec2f) -> vec2f {
         }
         c = saturate(0.5 - d / (0.5 * (fw.x + fw.y)));
     }
-    let a = alpha * c;
+    let a = alpha * c * (1.0 - fract(k.misc.z));
     if a <= 0.0 { discard; }
     var out = lit(rgb, vec3f(0.0, 0.0, 1.0), vec3f(turned(k.turn, p), k.misc.x), u32(k.misc.y), sheet, false);
     // letters only ever gain contrast from the light: light ones are never darkened, dark ones never lifted

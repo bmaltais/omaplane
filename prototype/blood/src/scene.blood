@@ -134,6 +134,16 @@ pub struct Scene {
     /// Whose each of them is.
     ids: Vec<u32> = []
     heights: Vec<f32> = []
+    /// What their bars' keys are made from, and where the tops of the keys built are: the sheet, the place, the
+    /// ink's ground (bar.blood).
+    keys: Vec<Keys> = []
+    keytops: Vec<(u32, desk.geom.Rect, On)> = []
+    /// How far the console's parts have given way to its icon and name (`BarAt.away`).
+    away: f32 = 0.0
+    /// How high and deep what is built now is of its full size, and how much of the ink drawn now is left out:
+    /// parts that give way sink and fade.
+    relief: f32 = 1.0
+    veil: f32 = 0.0
     on_sheet: Vec<u32> = []
     /// The tops of all that is built, the ground's included.
     tops: Vec<Top> = []
@@ -186,9 +196,9 @@ fn Scene.skirt(mut sc: Scene, r: desk.geom.Rect, radius: f32, z: f32, out: f32) 
 /// A dent with a flat floor under the face, its floor rounding up into its wall by `foot`. `outlined` draws
 /// the soft line round it. Returns the floor as a face.
 fn Scene.dent(mut sc: Scene, look: desk.look.Look, face: Face, r: desk.geom.Rect, radius_in: f32, floor_in: f32, lip: f32, foot: f32, outlined: bool, token: u32) -> Face {
-    let floor = std.f32.min(floor_in, 0.0)
+    let floor = std.f32.min(floor_in, 0.0) * sc.relief
     let radius = std.f32.max(std.f32.min(radius_in, r.half_least()), 0.0)
-    let p = desk.mesh.profile(floor, lip, foot, 0.0, r.half_least(), sc.mesh.steps())
+    let p = desk.mesh.profile(floor, lip * sc.relief, foot * sc.relief, 0.0, r.half_least(), sc.mesh.steps())
     let line: f32 = if outlined && look.lines.recess_line > 0.0 { look.lines.outline } else { 0.0 }
     let hole = p.out() + line
     sc.mesh.of(face.sheet, face.obj, face.token)
@@ -227,12 +237,13 @@ fn Scene.body(mut sc: Scene, look: desk.look.Look, part: desk.look.Part, h: f32,
         stand = own.z
         fillet = 0.0
     }
-    let rise = from + h - stand
+    let rise = (from + h - stand) * sc.relief
     if part.gap > 0.0 && open { rise = std.f32.max(rise, 0.3) }
     if std.f32.abs(rise) < 0.05 {
         return (On { sheet: face.sheet, z: stand + 0.05, obj: face.obj }, token)
     }
-    let p = desk.mesh.profile(rise, fillet, part.edge, part.dome, r.half_least(), sc.mesh.steps())
+    let dome = part.dome * sc.relief
+    let p = desk.mesh.profile(rise, fillet * sc.relief, part.edge * sc.relief, dome, r.half_least(), sc.mesh.steps())
     let obj = sc.object() | face.obj
     if rise > 0.0 { obj |= RAISED_BIT }
     // part of the face itself: the face is cut away where it sits
@@ -244,15 +255,15 @@ fn Scene.body(mut sc: Scene, look: desk.look.Look, part: desk.look.Part, h: f32,
     sc.mesh.mat = 0
     let hole = if flush { p.out() - 0.4 } else { NO_HOLE }
     let level = if flush { stand } else { 0.0 }
-    let e = std.f32.min(part.edge, std.f32.abs(rise))
+    let e = std.f32.min(part.edge * sc.relief, std.f32.abs(rise))
     if rise > 0.0 {
-        let top = stand + rise - 0.3 * e + 0.5 * std.f32.max(part.dome, 0.0)
+        let top = stand + rise - 0.3 * e + 0.5 * std.f32.max(dome, 0.0)
         sc.elem(face.sheet, 4, obj, r, radius, stand, top, hole, level, std.f32.max(p.inward(), 1.0))
     } else {
         let well = sc.object() | face.obj
         sc.elem(face.sheet, 1, well, r, radius, stand + rise, stand, hole, level, 0.0)
     }
-    let over = if rise > 0.0 { p.highest() } else { rise + std.f32.max(part.dome, 0.0) }
+    let over = if rise > 0.0 { p.highest() } else { rise + std.f32.max(dome, 0.0) }
     (On { sheet: face.sheet, z: stand + over + 0.05, obj }, token)
 }
 
@@ -283,6 +294,13 @@ fn Scene.hot(mut sc: Scene, id: u32, top: On, rect: desk.geom.Rect, round: bool,
 
 /// The solid layer of a page's parts.
 pub fn Scene.solid(mut sc: Scene, look: desk.look.Look, parts: [Part], m: Model, seat: Seat, mut anim: desk.anim.Anim, w: f32, h: f32) {
+    // how far things stand out of the console says how things rest on it, which the view is not to change: never
+    // seen near yet, it is built once at full size for that
+    if sc.away > 0.0 && sc.juts == [0.0, 0.0] {
+        let away = std.mem.replace(mut sc.away, 0.0)
+        sc.solid(look, parts, m, seat, mut anim, w, h)
+        sc.away = away
+    }
     sc.mesh.clear()
     sc.mesh.detail = std.f32.max(sc.view.zoom, 1.0)
     sc.sheets.clear()
@@ -291,6 +309,7 @@ pub fn Scene.solid(mut sc: Scene, look: desk.look.Look, parts: [Part], m: Model,
     sc.faces.clear()
     sc.anchors.clear()
     sc.solids.clear()
+    sc.keytops.clear()
     sc.obj = 100
     sc.groups = 0
     sc.under = 0
@@ -316,9 +335,28 @@ pub fn Scene.solid(mut sc: Scene, look: desk.look.Look, parts: [Part], m: Model,
             }
         }
     }
-    for i in 0..parts.len() { sc.build_part(look, parts[i], (i + 1).to_u32(), m, seat, mut anim) }
-    sc.juts = sc.protrusion()
+    for i in 0..parts.len() {
+        sc.relief = 1.0 - sc.given_way(parts[i])
+        if sc.relief < FLAT {
+            let on = sc.faces[parts[i].face.to_u64()]
+            sc.anchors.push(anchor(on, parts[i].r, 0.0))
+            // the faces are numbered as they are made: a tray's floor keeps its number
+            if parts[i].kind == TRAY { sc.faces.push(on) }
+        } else {
+            sc.build_part(look, parts[i], (i + 1).to_u32(), m, seat, mut anim)
+        }
+    }
+    sc.relief = 1.0
+    if sc.away == 0.0 { sc.juts = sc.protrusion() }
     sc.slab_solids(look)
+}
+
+/// Parts this flat are as good as gone.
+const FLAT: f32 = 0.05
+
+/// How far part `p` has given way: the console's parts do, seen from far; its frame and the slabs stay.
+fn Scene.given_way(sc: Scene, p: Part) -> f32 {
+    if p.kind == APP || p.kind == CONSOLE || sc.place.is_none() { 0.0 } else { sc.away }
 }
 
 /// How far the highest of what is built so far (the console's keys and dials) stands out over its face, and the

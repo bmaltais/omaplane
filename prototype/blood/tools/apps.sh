@@ -5,8 +5,8 @@
 #   tools/apps.sh [OUT]
 # start:    started from the search and late: no empty slab, one place, keys held; its icon; one with no window closed.
 # term:     keys and clicks on the right cell straight, leaning and turned, the wheel; dragged by its bar leaning and
-#           straight, filled from there by a double click and back, resized, rest; whose Ctrl+Z it is; ended while it
-#           fills the view.
+#           from far (and gone to by a click), filled from the leaning view by a double click and back, resized,
+#           rest; whose Ctrl+Z it is; ended while it fills the view.
 # film:     mpv beside a terminal fills the view to whole pixels and back, its close key there; nothing is drawn out
 #           of sight.
 # pictures: each pixel of an app and its menu on the screen, memory over its frames, the window closed.
@@ -137,13 +137,24 @@ part_term() {
   press -M ctrl -k Escape -m ctrl
   press -M ctrl 0 -m ctrl
 
-  # moved by its bar straight, resized by a corner
+  # seen from far all of it is the handle: dragged by its middle it moves by as much of the plane as that is
+  # (twelve steps out: 0.319), and a click goes to it
   local ox oy
+  press llllllllllll
   ox=$(of slab.1 1) oy=$(of slab.1 2)
-  read -r x y <<<"$(seen 1 100 -20)"
-  drag "$x" "$y" $((x + 30)) $((y + 120))
+  read -r x y <<<"$(seen 1 $((w / 2)) $((h / 2)))"
+  drag "$x" "$y" $((x + 10)) $((y + 40))
   settle
-  [ "$(of slab.1 1),$(of slab.1 2)" = "$((ox + 30)),$((oy + 120))" ] || fail "moved: $(place slab.1), from $ox,$oy"
+  local dx=$(($(of slab.1 1) - ox)) dy=$(($(of slab.1 2) - oy))
+  ((dx >= 28 && dx <= 35 && dy >= 122 && dy <= 129)) || fail "dragged from far: moved $dx,$dy of 31,125: $(view)"
+  read -r x y <<<"$(seen 1 $((w / 2)) $((h / 2)))"
+  click "$x" "$y"
+  until_ "a click from far goes to it" " zoom=1.0 "
+  has "and gives it the keys" plane "keys=slab.1 "
+  press -M ctrl -k Escape -m ctrl
+  press -M ctrl 0 -m ctrl
+
+  # resized by a corner
   read -r x y <<<"$(seen 1 $((w + 8)) $((h + 8)))"
   drag "$x" "$y" $((x + 40)) $((y + 30))
   settle
