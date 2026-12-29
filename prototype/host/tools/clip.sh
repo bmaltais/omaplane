@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Copy and paste between two apps (tools/clipper.py) on the wire: what an app is offered and when, pipes handed
-# on, serials and types an app has no business with, drags, and nothing held after 200 copies and pastes. The
-# outer desktop's side is ../blood/tools/clip.sh. Run by check.sh, or alone.
+# on, serials and types an app has no business with, drags, nothing held after 200 copies and pastes, and programs
+# without a window (data-control: clipper.py and wl-clipboard) or with one of one pixel. The outer desktop's side
+# is ../blood/tools/clip.sh. Run by check.sh, or alone.
 #   tools/clip.sh [HOST]     (default build/host)
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -28,7 +29,7 @@ tell() { local a=$1; shift; echo "$*" >&"${to[$a]}"; }
 lines() { wc -l <"$work/$1.log"; }
 heard() { # what, app, from, line
   for _ in $(seq 100); do
-    tail -n "+$(($3 + 1))" "$work/$2.log" | grep -qxF -- "$4" && return 0
+    grep -qxF -- "$4" <(tail -n "+$(($3 + 1))" "$work/$2.log") && return 0
     sleep 0.05
   done
   fail "$1: app $2 did not log '$4'"
@@ -91,7 +92,7 @@ echo "ok an old offer gives nothing"
 n=$(lines b)
 tell b hostile
 for _ in $(seq 100); do
-  tail -n "+$((n + 1))" "$work/b.log" | grep -q '^offer clipboard text/plain,many/' && break
+  grep -q '^offer clipboard text/plain,many/' <(tail -n "+$((n + 1))" "$work/b.log") && break
   sleep 0.05
 done
 types=$(tail -n "+$((n + 1))" "$work/b.log" | grep '^offer clipboard' | cut -d' ' -f3)
@@ -129,11 +130,76 @@ heard "a" a "$a" "offer clipboard text/plain"
 a=$(lines a)
 tell b quit
 heard "the app that copied closed" a "$a" "offer clipboard none"
+echo "ok the source closed"
+
+# data-control: a program with no window and no keys reads, sets and watches both selections
+join() { # name, mode
+  mkfifo "$work/$1.fifo"
+  : >"$work/$1.log"
+  exec {fd}<>"$work/$1.fifo"
+  to[$1]=$fd
+  start_app "$1.out" timeout 60 python3 -I tools/clipper.py "$work/$1.log" "$work/$1.fifo" "$2"
+}
+windows() { list | grep -o 'win=[0-9]*' | wc -l; }
+wl() { WAYLAND_DISPLAY=omaplane-host timeout 5 "$@"; }
+copies a clipboard one
+join c control
+heard "told at once what is selected" c 0 "offer clipboard text/plain"
+pastes "data-control reads" c clipboard one
+a=$(lines a)
+tell c copy clipboard text/plain=controlled
+heard "data-control sets" a "$a" "offer clipboard text/plain"
+pastes "and the app with the keys pastes it" a clipboard controlled
+tell c copy primary text/plain=controlled-too
+heard "the primary selection" a "$a" "offer primary text/plain"
+pastes "primary through data-control" a primary controlled-too
+# (that copy outdates what the app was given before: it takes input again)
+cmd key 30 down
+cmd key 30 up
+c=$(lines c)
+copies a clipboard watched
+heard "data-control watches" c "$c" "offer clipboard text/plain"
+c=$(lines c)
+tell c twice clipboard
+heard "a source set twice ends its app" c "$c" "closed a source set a second time"
+
+n=$(windows)
+a=$(lines a)
+: >"$work/watch.out"
+WAYLAND_DISPLAY=omaplane-host start_app watch.out timeout 30 wl-paste --watch sh -c 'cat; echo'
+watch=$app
+printf 'from wl-copy' | wl wl-copy >/dev/null 2>&1 || fail "wl-copy did not end"
+for _ in $(seq 100); do grep -q '^offer clipboard .*UTF8_STRING' <(tail -n "+$((a + 1))" "$work/a.log") && break; sleep 0.05; done
+pastes "what wl-copy copied" a clipboard 'from wl-copy'
+[ "$(wl wl-paste --no-newline)" = 'from wl-copy' ] || fail "wl-paste"
+printf 'middle' | wl wl-copy --primary >/dev/null 2>&1
+[ "$(wl wl-paste --no-newline --primary)" = middle ] || fail "wl-paste of the primary selection"
+for _ in $(seq 100); do grep -qx 'from wl-copy' "$work/watch.out" && break; sleep 0.05; done
+grep -qx 'from wl-copy' "$work/watch.out" || fail "wl-paste --watch: $(cut -c1-60 "$work/watch.out" | tr '\n' ';')"
+[ "$(windows)" = "$n" ] || fail "wl-clipboard opened a window: $(list)"
+kill "$watch"
+wl wl-copy --clear
+wl wl-copy --primary --clear
+heard "cleared" a "$a" "offer clipboard none"
+echo "ok data-control and wl-clipboard read, set and watch without a window"
+
+# without data-control a program waits in a window of one pixel for the keys: it is lent them
+a=$(lines a)
+join t tiny
+heard "lent the keys" t 0 "keys on"
+heard "and they are gone again" t 0 "keys off"
+[ "$(lines a)" = "$a" ] || fail "the app with the keys heard of it: $(tail -n "+$((a + 1))" "$work/a.log" | tr '\n' ';')"
+tell t copy clipboard text/plain=lent
+heard "it copies with them" a "$a" "offer clipboard text/plain"
+pastes "what it copied" a clipboard lent
+tell t quit
+echo "ok a window of one pixel is lent the keys"
+
 tell a quit
 for _ in $(seq 100); do
   [[ $(list) == "ok objects=0 "* ]] && break
   sleep 0.05
 done
 [[ $(list) == "ok objects=0 surfaces=0 "* ]] || fail "left over: $(list)"
-echo "ok the source closed, nothing left"
+echo "ok nothing left"
 cmd quit
