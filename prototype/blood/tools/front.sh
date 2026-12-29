@@ -295,10 +295,10 @@ hud_checks() {
   await "arranging left" hud "arranging false "
   settle
   was=$(view)
-  read -r x y <<<"$(last viewkeys | grep -o '\[Zoom in [0-9]*,[0-9]*' | grep -o '[0-9]*,[0-9]*' | tr , ' ')"
+  read -r x y <<<"$(last viewkeys | grep -o '\[Show everything [0-9]*,[0-9]*' | grep -o '[0-9]*,[0-9]*' | tr , ' ')"
   click "$x" "$y"
   # shellcheck disable=SC2016
-  holds "a view key zooms" eval '[ "$(view)" != "$was" ]'
+  holds "a view key moves the view" eval '[ "$(view)" != "$was" ]'
   press -M ctrl z -m ctrl
   settle
 

@@ -1359,3 +1359,17 @@ replaces "as a model" above. Arranging by hand, more components and an app's own
 - **`dock.form = Model`** in a kept file is rewritten once, as Row with `map.show = Always` (`brought_up`).
 - **`M` was reduced motion's**, which is a setting one can search for; it gave the key up.
 - A component at the left or right middle stays level (the dock is not turned into a column).
+
+## Arranging the HUD (2026-12-29, `prototype/blood-hud`, issue 87 step 2)
+
+- **The list was wrong, so it changed:** a component was wired in by name in a dozen places (the loop, the card's
+  pages, the settings). Now `desk.hud.list` is one entry each, and everything alike (settings, search, pages,
+  coming and going, pin, "while moving", arranging) goes over the list. Only content is per kind
+  (`Holds`: dock, map, row of keys), matched in `hud_view.blood`.
+- **`dock.form` and `dock.hide` are gone** for `dock.show` and `dock.stays`, so that every component has the same
+  values; a kept file is rewritten once (`brought_up`).
+- **One component of each.** "Add another here" offers the removed ones; no copies of one.
+- **`view.all` is new** ("Show everything"): no action showed the whole plane. It is the overview's fit, staying.
+- **A page on the card for each component** and one for the eight places, each with its own slice of the depth:
+  sharing it, a plate drawn earlier showed through one drawn later.
+- **The order in a place is a number setting** (`*.order`), renumbered for the place on each move.
