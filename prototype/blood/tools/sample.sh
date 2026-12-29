@@ -5,13 +5,19 @@
 # dragged along its arc by the pointer, and by the wheel and the arrows; its body moves it and the wheel sizes it;
 # at rest under reduced motion nothing is drawn. Its feed, in a second session: the word it says appears and
 # changes, comes again after the feed's process dies, is not taken from bytes that are no block, costs no frame
-# while nothing sees it, and no process is left after the thing is closed or the desk is killed. Pictures go to OUT.
+# while nothing sees it, and no process is left after the thing is closed or the desk is killed. In a third, the
+# weather (prototype/weather) in a made-up place without network: started from the search it plays; its rim, sun,
+# blocks, the wheel and the keys set the hour; a click holds it; its body moves it; its settings change what it
+# says; with an old forecast or none it says so. Pictures go to OUT.
 #   tools/sample.sh [OUT]
 set -euo pipefail
 # shellcheck source=window.sh
 source "$(dirname "$0")/window.sh"
 
-entries() { :; }
+entries() {
+  # it writes the made-up places the weather part reads
+  [ -x ../weather/build/check ] || (cd ../weather && "${OMAPLANE_BLOOD:-$HOME/.local/share/omaplane-blood}/blood/blood" build weather.check.main -o build/check --release)
+}
 # what follows the word $1 on the things line, and the place of the sun's spot
 thing() { last things | sed "s/.* $1 \([^ ]*\).*/\1/; s/\.0\b//g"; }
 sun() { last things | sed 's/.* spot sun \([-0-9.]*\),\([-0-9.]*\).*/\1,\2/; s/\.0\b//g'; }
@@ -190,4 +196,135 @@ part_sample() {
   [ "$(sun)" = "$was" ] || fail "its sun not where it was set, $was: $(last things)"
 }
 
-checks sample "$@" -- sample feed
+# the shown hour of the day, and the turn of the thing in degrees (clockwise from above)
+hour() { last things | sed -n 's/.* word \(Now \)\{0,1\}\([0-9][0-9]\):.*/\2/p' | sed 's/^0//'; }
+turn() { thing turned | awk -F, '{ a = 2 * atan2($3, $4) * 57.29578; printf "%.0f", a }'; }
+# until the hour shown is $2, or $3 if given
+shows() {
+  for _ in $(seq 100); do
+    [ "$(hour)" = "$2" ] || [ "$(hour)" = "${3:-$2}" ] && return 0
+    sleep 0.1
+  done
+  fail "$1: not $2: $(last things)"
+}
+turns() { local was; was=$(thing turned); sleep 1; [ "$(thing turned)" != "$was" ] || fail "$1: it does not turn: $(last things)"; }
+stands() { local was; sleep 0.6; was=$(thing turned); sleep 1; [ "$(thing turned)" = "$was" ] || fail "$1: it turns: $(last things)"; }
+
+part_weather() {
+  local x y sx sy was h edge at wx=$dir/wx now
+  # the made-up flat country and no network: what is in the cache is all there is
+  now=$(../weather/build/check files "$wx" ../weather/testdata flat-summer)
+  mkdir -p "$HOME/.local/state/omarchy/settings" "$XDG_CACHE_HOME/omaplane/weather"
+  cp "$wx/weather.json" "$HOME/.local/state/omarchy/settings/"
+  cp "$wx"/forecast_* "$wx"/heights_* "$XDG_CACHE_HOME/omaplane/weather/"
+  export OMAPLANE_WEATHER_NOW=$now https_proxy=http://127.0.0.1:9 HTTPS_PROXY=http://127.0.0.1:9 ALL_PROXY=http://127.0.0.1:9
+
+  run --set 4 --times
+  settle
+  press /
+  await "the search" front "shown true t 1.0 "
+  press forecast
+  has "found by its words" search "1 rows for [forecast]"
+  wtype -k Return
+  await "the weather" things "Made-up flat"
+  sleep 1.5
+  grim "$dir/weather.png"
+  say "playing, us a frame, processor and card:" "$(grep '^thing frame' "$dir/desk.log" | tail -60 | awk '{ print $4 }' | sort -n | awk '{a[NR]=$1} END {print a[int(NR/2)], a[int(NR*0.95)]}')" "/" "$(grep '^thing frame' "$dir/desk.log" | tail -60 | awk '{ print $7 }' | sort -n | awk '{a[NR]=$1} END {print a[int(NR/2)], a[int(NR*0.95)]}')"
+  turns "started"
+  IFS=, read -r x y <<<"$(thing at)"
+  IFS=' ' read -r x y <<<"$(at "$x" "$y")"
+
+  click "$x" $((y - 40))
+  stands "a click on the land"
+  h=$(hour)
+  wtype -k Right
+  shows "Right" $(((h + 1) % 24))
+  wtype -k Left
+  shows "Left" "$h"
+  edge=$(thing edge)
+  point "to $x $((y - 40))"
+  point "wheel 1"
+  shows "the wheel over the land" $(((h + 1) % 24))
+  [ "$(thing edge)" = "$edge" ] || fail "the wheel over the land sized it: $(last things)"
+
+  # the sun under the pointer: the hour follows it and the land stands
+  h=$(hour)
+  IFS=, read -r sx sy <<<"$(sun)"
+  sleep 0.5
+  was=$(thing turned)
+  point "to $sx $sy"
+  point down
+  point "to $((sx - 70)) $((sy + 40))"
+  point "to $((sx - 150)) $((sy + 45))"
+  sleep 0.3
+  [ "$(hour)" != "$h" ] || fail "the sun dragged: the hour stayed: $(last things)"
+  [ "$(thing turned)" = "$was" ] || fail "the sun dragged: the land turned: $was $(last things)"
+  point up
+
+  # the rim taken at the front and led a quarter round: what was taken stays under the pointer
+  sleep 0.8
+  h=$(hour) was=$(turn)
+  drag "$x" $((y + 185)) $((x + 185)) "$y"
+  shows "the rim dragged a quarter" $(((h + 6) % 24)) $(((h + 18) % 24))
+  sleep 0.3
+  awk -v a="$was" -v b="$(turn)" 'BEGIN { d = (b - a + 720) % 360; if (d > 180) d -= 360; exit !(d > -96 && d < -84) }' || fail "the rim did not follow the pointer: $was to $(turn)"
+  # a click on a block to the left of the front
+  h=$(hour)
+  click $((x - 185)) "$y"
+  shows "a block clicked" $(((h + 6) % 24)) $(((h + 18) % 24))
+  grim "$dir/weather-set.png"
+
+  # Space lets it play; a touch holds it for some seconds, then it plays on
+  wtype -k space
+  turns "Space"
+  point "to $x $((y - 40))"
+  point "wheel -1"
+  stands "just touched"
+  sleep 3
+  turns "a while after the last touch"
+
+  # its body moves it, as any thing
+  at=$(thing at)
+  drag "$x" $((y - 40)) $((x + 60)) $((y - 80))
+  for _ in $(seq 50); do
+    [ "$(thing at)" != "$at" ] && break
+    sleep 0.1
+  done
+  [ "$(thing at)" != "$at" ] || fail "a drag of its land did not move it: $(last things)"
+  # round it, on its ring, the wheel sizes it, as any thing
+  IFS=, read -r x y <<<"$(thing at)"
+  IFS=' ' read -r x y <<<"$(at "$x" "$y")"
+  edge=$(thing edge)
+  point "to $((x + 262)) $y"
+  point "wheel 1"
+  for _ in $(seq 50); do
+    [ "$(thing edge)" != "$edge" ] && break
+    sleep 0.1
+  done
+  [ "$(thing edge)" != "$edge" ] || fail "the wheel over its ring did not size it: $(last things)"
+
+  point "to 100 1000"
+  wtype m
+  sleep 1
+  rests "the weather under reduced motion"
+  wtype m
+  alive
+
+  run --set 4 --do 'setting.set weather.temperature 2' --do 'setting.set weather.wind 3' --do 'setting.set weather.clock 2'
+  await "Fahrenheit" things "°F"
+  await "metres a second" things " m/s "
+  await "a clock of twelve" things "m   "
+
+  # what was kept is old and there is no network: it says both
+  touch -d "@$((now - 4 * 3600))" "$XDG_CACHE_HOME"/omaplane/weather/*
+  run --set 4
+  await "an old forecast" things "4 h old · no network"
+
+  # nothing kept and no network: it says so
+  rm -r "$XDG_CACHE_HOME/omaplane/weather"
+  run --set 4
+  await "without anything" things "No network yet"
+  grim "$dir/weather-nothing.png"
+}
+
+checks sample "$@" -- sample feed weather

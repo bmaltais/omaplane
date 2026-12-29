@@ -1,0 +1,442 @@
+/// What stands on the land: a village on the flattest spot near the middle, two roads out of it, and the trees.
+namespace weather.land
+
+/// The place for the village: level, dry and near the middle.
+priv fn choose_village(mut s: Terrain) {
+    let best: f32 = 1000.0
+    let at: [f32; 2] = [0.0, 0.0]
+    for j in 0..17u64 {
+        for i in 0..17u64 {
+            let e = (i.to_f32() - 8.0) * 0.042
+            let north = (j.to_f32() - 8.0) * 0.042
+            let spot = s.spot_at(e, north)
+            let room = std.f32.max(std.f32.max(s.spot_at(e + 0.08, north).water, s.spot_at(e - 0.08, north).water), std.f32.max(s.spot_at(e, north + 0.08).water, s.spot_at(e, north - 0.08).water))
+            let score = spot.steep * 1.6 + std.f32.sqrt(e * e + north * north) * 0.7 + (spot.z - FLOOR) * 0.8
+                + if spot.water > 0.3 { 50.0 } else { 0.0 } + room * 1.5
+            if score < best {
+                best = score
+                at = [e, north]
+            }
+        }
+    }
+    let level = s.spot_at(at[0], at[1]).z
+    s.village = at
+    s.level = level
+}
+
+/// Two roads from the village to the edge, each taking the gentlest way it finds.
+priv fn roads(s: Terrain) -> Vec<Vec<[f32; 2]>> {
+    let out: Vec<Vec<[f32; 2]>> = []
+    let first: f32 = 0.0
+    for r in 0..2 {
+        // the way out that ends lowest, the second well away from the first
+        let best: f32 = 1000.0
+        let aim: f32 = 0.0
+        for k in 0..36u64 {
+            let a = k.to_f32() * std.f32.PI / 18.0
+            if r == 1 && std.f32.cos(a - first) > -0.3 { continue }
+            let spot = s.spot_at(0.7 * std.f32.cos(a), 0.7 * std.f32.sin(a))
+            let score = spot.z + if spot.water > 0.3 { 10.0 } else { 0.0 }
+            if score < best {
+                best = score
+                aim = a
+            }
+        }
+        first = aim
+        out.push(walk(s, aim, s.seed + 60 + r))
+    }
+    out
+}
+
+priv fn walk(s: Terrain, aim: f32, seed: u64) -> Vec<[f32; 2]> {
+    let line: Vec<[f32; 2]> = [s.village]
+    let at = s.village
+    let heading = aim
+    let step: f32 = 0.035
+    for n in 0..48u64 {
+        let here = s.spot_at(at[0], at[1]).z
+        let best: f32 = 1000.0
+        let next = at
+        let turn = heading
+        for k in 0..7u64 {
+            let a = heading + (k.to_f32() - 3.0) * 0.28
+            let p: [f32; 2] = [at[0] + step * std.f32.cos(a), at[1] + step * std.f32.sin(a)]
+            let spot = s.spot_at(p[0], p[1])
+            // level ground first, then towards where it is going, and a little wander
+            let score = std.f32.abs(spot.z - here) * 90.0 + (1.0 - std.f32.cos(a - aim)) * 1.2 + (1.0 - std.f32.cos(a - heading)) * 0.8
+                + spot.water * 8.0 + weather.noise.chance(n.to_i64(), k.to_i64(), seed) * 0.5
+            if score < best {
+                best = score
+                next = p
+                turn = a
+            }
+        }
+        at = next
+        heading = turn
+        if at[0] * at[0] + at[1] * at[1] > TOP_RADIUS * TOP_RADIUS { break }
+        // a road ends at the water
+        if s.spot_at(at[0], at[1]).water > 0.55 { break }
+        line.push(at)
+    }
+    line
+}
+
+/// How far `(e, north)` is from the nearest road.
+priv fn road_away(roads: [Vec<[f32; 2]>], e: f32, north: f32) -> f32 {
+    let best: f32 = 100.0
+    for line in roads {
+        for i in 1..line.len() {
+            let a = line[i - 1]
+            let b = line[i]
+            let dx = b[0] - a[0]
+            let dy = b[1] - a[1]
+            let t = std.f32.clamp(((e - a[0]) * dx + (north - a[1]) * dy) / std.f32.max(dx * dx + dy * dy, 0.000001), 0.0, 1.0)
+            let x = e - a[0] - dx * t
+            let y = north - a[1] - dy * t
+            best = std.f32.min(best, x * x + y * y)
+        }
+    }
+    std.f32.sqrt(best)
+}
+
+priv fn road_cover(roads: [Vec<[f32; 2]>], e: f32, north: f32) -> f32 {
+    1.0 - std.f32.smoothstep(0.0075, 0.0135, road_away(roads, e, north))
+}
+
+/// A house's frame: its middle, the way its ridge runs, its half length and half width.
+@derive(Copy)
+priv struct House { e: f32, north: f32, along: f32, length: f32, width: f32, wall: f32, roof: f32 }
+
+/// A point of the house's frame: `u` along its ridge, `v` across it, `z` up from the ground.
+fn House.at(h: House, u: f32, v: f32, z: f32) -> [f32; 3] {
+    let cos = std.f32.cos(h.along)
+    let sin = std.f32.sin(h.along)
+    point(h.e + u * cos - v * sin, h.north + u * sin + v * cos, z)
+}
+
+priv fn village(mut b: Build, s: Terrain, roads: [Vec<[f32; 2]>]) {
+    let houses: Vec<House> = []
+    // the church first, so that the houses stand round it
+    let heading: f32 = if roads[0].len() > 1 { std.f32.atan2(roads[0][1][1] - s.village[1], roads[0][1][0] - s.village[0]) } else { 0.0 }
+    let church = House {
+        e: s.village[0] - 0.045 * std.f32.sin(heading), north: s.village[1] + 0.045 * std.f32.cos(heading), along: heading,
+        length: 0.034, width: 0.019, wall: 0.032, roof: 0.022
+    }
+    if s.spot_at(church.e, church.north).water < 0.3 {
+        houses.push(church)
+        build_church(mut b, s, church)
+    }
+    for i in 0..600u64 {
+        if houses.len() >= 30 { break }
+        // most along the roads, facing them
+        let line = roads[i % 2]
+        if line.len() < 2 { continue }
+        let reach = std.num.min(line.len() - 1, 6)
+        let k = 1 + (weather.noise.chance(i.to_i64(), 1, s.seed + 70) * reach.to_f32()).to_u64() % reach
+        let a = line[k - 1]
+        let c = line[k]
+        let way = std.f32.atan2(c[1] - a[1], c[0] - a[0])
+        let t = weather.noise.chance(i.to_i64(), 2, s.seed + 70)
+        let side: f32 = if weather.noise.chance(i.to_i64(), 3, s.seed + 70) < 0.5 { -1.0 } else { 1.0 }
+        let off = side * (0.03 + weather.noise.chance(i.to_i64(), 4, s.seed + 70) * if i > 200 { 0.075 } else { 0.022 })
+        let size = weather.noise.chance(i.to_i64(), 5, s.seed + 70)
+        let h = House {
+            e: a[0] + (c[0] - a[0]) * t - off * std.f32.sin(way), north: a[1] + (c[1] - a[1]) * t + off * std.f32.cos(way)
+            along: way + (weather.noise.chance(i.to_i64(), 6, s.seed + 70) - 0.5) * 0.45 + if size > 0.78 { std.f32.PI / 2.0 } else { 0.0 }
+            length: 0.019 + size * 0.009, width: 0.0135 + size * 0.003, wall: 0.019 + size * 0.006, roof: 0.014 + size * 0.003
+        }
+        let spot = s.spot_at(h.e, h.north)
+        if spot.water > 0.25 || spot.steep > 0.45 || h.e * h.e + h.north * h.north > 0.5 { continue }
+        if road_away(roads, h.e, h.north) < h.width + 0.009 { continue }
+        let free = true
+        for o in houses {
+            let dx = o.e - h.e
+            let dy = o.north - h.north
+            if dx * dx + dy * dy < 0.0019 { free = false }
+        }
+        if !free { continue }
+        houses.push(h)
+        build_house(mut b, s, h, i)
+    }
+}
+
+/// Walls from a little under the ground, a gable roof, windows on the long sides and in the gables.
+/// Lamps beside the roads through the village, lit with the windows: from straight above a roof hides its windows,
+/// and these say that somebody is there.
+priv fn street_lamps(mut b: Build, s: Terrain, roads: [Vec<[f32; 2]>]) {
+    let done: u64 = 0
+    for line in roads {
+        let run: f32 = 0.0
+        for i in 1..line.len() {
+            let a = line[i - 1]
+            let c = line[i]
+            let dx = c[0] - a[0]
+            let dy = c[1] - a[1]
+            let length = std.f32.sqrt(dx * dx + dy * dy)
+            run += length
+            if run < 0.045 || length < 0.000001 { continue }
+            run = 0.0
+            let away = (c[0] - s.village[0]) * (c[0] - s.village[0]) + (c[1] - s.village[1]) * (c[1] - s.village[1])
+            if away > 0.03 || done == 12 { continue }
+            let side: f32 = if done % 2 == 0 { 0.014 / length } else { -0.014 / length }
+            let at = House { e: c[0] - dy * side, north: c[1] + dx * side, along: 0.0, length: 0.0, width: 0.0, wall: 0.0, roof: 0.0 }
+            let ground = s.spot_at(at.e, at.north)
+            if ground.water > 0.3 { continue }
+            street_lamp(mut b, at, ground)
+            done += 1
+        }
+    }
+}
+
+priv fn street_lamp(mut b: Build, at: House, ground: Spot) {
+    let z = ground.z
+    let top = z + 0.02
+    let iron = weather.mesh.rgb(0x2f3438)
+    let glass = weather.mesh.rgb(0x8d8a7c)
+    for turn in [(0.0008f32, 0.0f32), (0.0, 0.0008)] {
+        let (u, v) = turn
+        b.mesh.quad(at.at(0.0 - u, 0.0 - v, z), at.at(u, v, z), at.at(u, v, top), at.at(0.0 - u, 0.0 - v, top), at.at(v, u, z), iron, weather.mesh.material(0.6, 0.0))
+    }
+    b.label(Tag { of: .Fixed, altitude: ground.altitude })
+    let k: f32 = 0.0034
+    let inside = at.at(0.0, 0.0, top + k)
+    let corners: [[f32; 2]; 4] = [[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]]
+    for i in 0..4u64 {
+        let a = corners[i]
+        let c = corners[(i + 1) % 4]
+        b.mesh.quad(at.at(a[0] * k, a[1] * k, top), at.at(c[0] * k, c[1] * k, top), at.at(c[0] * k, c[1] * k, top + 2.0 * k), at.at(a[0] * k, a[1] * k, top + 2.0 * k), inside, glass, weather.mesh.material(0.3, 0.0))
+    }
+    b.mesh.quad(at.at(-k, -k, top + 2.0 * k), at.at(k, -k, top + 2.0 * k), at.at(k, k, top + 2.0 * k), at.at(-k, k, top + 2.0 * k), inside, glass, weather.mesh.material(0.3, 0.0))
+    b.label(Tag { of: .Window, altitude: ground.altitude })
+}
+
+priv fn build_house(mut b: Build, s: Terrain, h: House, i: u64) {
+    let walls: [u32; 4] = [0xece6d8, 0xdfcba6, 0xd3d6cd, 0xc9a98c]
+    let roofs: [u32; 4] = [0xb4573d, 0x9c4536, 0x5e6675, 0x8a5a44]
+    let wall = weather.mesh.rgb(walls[(weather.noise.chance(i.to_i64(), 7, s.seed + 70) * 4.0).to_u64() % 4])
+    let roof = weather.mesh.rgb(roofs[(weather.noise.chance(i.to_i64(), 8, s.seed + 70) * 4.0).to_u64() % 4])
+    let ground = s.spot_at(h.e, h.north)
+    block(mut b, h, ground, wall, roof)
+    for side in [-1.0f32, 1.0] {
+        for u in [-0.45f32, 0.45] {
+            window(mut b, s, h, ground, u * h.length, side * (h.width + 0.0006), 0.0042, true, i * 8 + if u > 0.0 { 1 } else { 0 } + if side > 0.0 { 2 } else { 0 })
+        }
+        window(mut b, s, h, ground, side * (h.length + 0.0006), 0.0, 0.0042, false, i * 8 + 4 + if side > 0.0 { 1 } else { 0 })
+    }
+    // a chimney on every other one
+    if i % 2 == 0 {
+        let c = House { e: h.e + 0.45 * h.length * std.f32.cos(h.along), north: h.north + 0.45 * h.length * std.f32.sin(h.along), length: 0.0028, width: 0.0028, wall: h.wall + h.roof * 0.95, ..h }
+        prism(mut b, c, ground.z, ground.z + c.wall, weather.mesh.rgb(0x8d6353), Tag { of: .Wall, altitude: ground.altitude })
+    }
+}
+
+/// Four walls and the top of a box in the house's frame.
+priv fn prism(mut b: Build, h: House, from: f32, to: f32, colour: [f32; 3], t: Tag) {
+    let inside = h.at(0.0, 0.0, (from + to) * 0.5)
+    let material = weather.mesh.material(0.85, 0.0)
+    let corners: [(f32, f32); 4] = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
+    for k in 0..4u64 {
+        let (u0, v0) = corners[k]
+        let (u1, v1) = corners[(k + 1) % 4]
+        b.mesh.quad(h.at(u0 * h.length, v0 * h.width, from), h.at(u1 * h.length, v1 * h.width, from),
+            h.at(u1 * h.length, v1 * h.width, to), h.at(u0 * h.length, v0 * h.width, to), inside, colour, material)
+    }
+    b.mesh.quad(h.at(-h.length, -h.width, to), h.at(h.length, -h.width, to), h.at(h.length, h.width, to), h.at(-h.length, h.width, to), inside, colour, material)
+    b.label(t)
+}
+
+priv fn block(mut b: Build, h: House, ground: Spot, wall: [f32; 3], roof: [f32; 3]) {
+    let foot = ground.z - 0.012
+    let eave = ground.z + h.wall
+    let ridge = eave + h.roof
+    let inside = h.at(0.0, 0.0, ground.z + h.wall * 0.5)
+    prism(mut b, h, foot, eave, wall, Tag { of: .Wall, altitude: ground.altitude })
+    let material = weather.mesh.material(0.85, 0.0)
+    for end in [-1.0f32, 1.0] {
+        b.mesh.face(h.at(end * h.length, -h.width, eave), h.at(end * h.length, h.width, eave), h.at(end * h.length, 0.0, ridge), inside, wall, material)
+    }
+    b.label(Tag { of: .Wall, altitude: ground.altitude })
+    // the roof stands out over the walls
+    let l = h.length + 0.0025
+    let w = h.width + 0.003
+    let low = eave - h.roof * 0.003 / h.width
+    for side in [-1.0f32, 1.0] {
+        b.mesh.quad(h.at(-l, side * w, low), h.at(l, side * w, low), h.at(l, 0.0, ridge + 0.0005), h.at(-l, 0.0, ridge + 0.0005), inside, roof, material)
+    }
+    b.label(Tag { of: .Roof, altitude: ground.altitude })
+}
+
+/// A window: a small pane just off the wall. `long`: on a long side, else in a gable.
+priv fn window(mut b: Build, s: Terrain, h: House, ground: Spot, u: f32, v: f32, half: f32, long: bool, n: u64) {
+    let z = ground.z + h.wall * 0.55
+    let du: f32 = if long { half } else { 0.0 }
+    let dv: f32 = if long { 0.0 } else { half }
+    let inside = h.at(0.0, 0.0, z)
+    b.mesh.quad(h.at(u - du, v - dv, z - half), h.at(u + du, v + dv, z - half), h.at(u + du, v + dv, z + half), h.at(u - du, v - dv, z + half),
+        inside, weather.mesh.rgb(0x39434f), weather.mesh.material(0.25, 0.0))
+    b.label(Tag { of: .Window, altitude: ground.altitude, chance: weather.noise.chance(n.to_i64(), 9, s.seed + 70) })
+}
+
+priv fn build_church(mut b: Build, s: Terrain, h: House) {
+    let ground = s.spot_at(h.e, h.north)
+    let wall = weather.mesh.rgb(0xe8e1d0)
+    block(mut b, h, ground, wall, weather.mesh.rgb(0x565c66))
+    for side in [-1.0f32, 1.0] {
+        for u in [-0.55f32, 0.05, 0.6] {
+            window(mut b, s, h, ground, u * h.length, side * (h.width + 0.0006), 0.0042, true, 5000 + ((u + 1.0) * 10.0).to_u64() + if side > 0.0 { 1 } else { 0 })
+        }
+    }
+    let tower = House { e: h.e - (h.length + 0.011) * std.f32.cos(h.along), north: h.north - (h.length + 0.011) * std.f32.sin(h.along), length: 0.012, width: 0.012, wall: 0.066, roof: 0.038, ..h }
+    let top = ground.z + tower.wall
+    prism(mut b, tower, ground.z - 0.012, top, wall, Tag { of: .Wall, altitude: ground.altitude })
+    let tip = tower.at(0.0, 0.0, top + tower.roof)
+    let inside = tower.at(0.0, 0.0, top)
+    let corners: [(f32, f32); 4] = [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0)]
+    for k in 0..4u64 {
+        let (u0, v0) = corners[k]
+        let (u1, v1) = corners[(k + 1) % 4]
+        b.mesh.face(tower.at(u0 * 0.0135, v0 * 0.0135, top), tower.at(u1 * 0.0135, v1 * 0.0135, top), tip, inside, weather.mesh.rgb(0x4d5a62), weather.mesh.material(0.6, 0.0))
+    }
+    b.label(Tag { of: .Roof, altitude: ground.altitude })
+    for side in [-1.0f32, 1.0] {
+        window(mut b, s, tower, Spot { z: ground.z + tower.wall * 0.32, ..ground }, 0.0, side * (tower.width + 0.0006), 0.004, true, 6000 + if side > 0.0 { 1 } else { 0 })
+    }
+}
+
+/// The trees: in woods where the noise has them, a few alone, none above where trees end.
+priv fn trees(mut b: Build, s: Terrain, roads: [Vec<[f32; 2]>], latitude: f32) {
+    let treeline = treeline(latitude)
+    let stood: Vec<[f32; 2]> = []
+    // a second, less choosy round where the first found few
+    for round in 0..2u64 {
+        for i in 0..7000u64 {
+            if stood.len() >= 390 || round == 1 && stood.len() >= 170 { break }
+            let r = std.f32.sqrt(weather.noise.chance(i.to_i64(), round.to_i64(), s.seed + 80)) * 0.768
+            let a = weather.noise.chance(i.to_i64(), round.to_i64() + 2, s.seed + 80) * 2.0 * std.f32.PI
+            let e = r * std.f32.cos(a)
+            let north = r * std.f32.sin(a)
+            let wood = std.f32.smoothstep(0.47, 0.62, woods(s, e, north))
+            let want = if round == 0 { wood + 0.025 } else { 0.5 }
+            if weather.noise.chance(i.to_i64(), round.to_i64() + 4, s.seed + 80) > want { continue }
+            let spot = s.spot_at(e, north)
+            if spot.water > 0.2 || spot.steep > 0.85 || spot.altitude > treeline - weather.noise.chance(i.to_i64(), 7, s.seed + 80) * 200.0 { continue }
+            let vx = e - s.village[0]
+            let vy = north - s.village[1]
+            if vx * vx + vy * vy < 0.01 || road_away(roads, e, north) < 0.026 { continue }
+            let free = true
+            for p in stood {
+                let dx = p[0] - e
+                let dy = p[1] - north
+                if dx * dx + dy * dy < 0.0007 { free = false }
+            }
+            if !free { continue }
+            stood.push([e, north])
+            let size = 0.8 + weather.noise.chance(i.to_i64(), 8, s.seed + 80) * 0.45
+            // conifers towards the treeline and the poles
+            let cold = std.f32.max(std.f32.smoothstep(treeline - 1300.0, treeline - 500.0, spot.altitude), std.f32.smoothstep(50.0, 62.0, std.f32.abs(latitude)))
+            let kind = weather.noise.smooth(e * 7.0, north * 7.0, s.seed + 81) * 0.7 + weather.noise.chance(i.to_i64(), 9, s.seed + 80) * 0.3
+            if kind < cold * 0.8 + 0.22 {
+                conifer(mut b, s, spot, e, north, size, i)
+            } else {
+                leafy(mut b, s, spot, e, north, size, i)
+            }
+        }
+    }
+}
+
+priv fn conifer(mut b: Build, s: Terrain, spot: Spot, e: f32, north: f32, size: f32, i: u64) {
+    let tint = 0.85 + weather.noise.chance(i.to_i64(), 10, s.seed + 80) * 0.3
+    let colour = weather.mesh.shade(weather.mesh.rgb(if i % 3 == 0 { 0x315541u32 } else { 0x41664au32 }), tint)
+    let tag = Tag { of: .Conifer, altitude: spot.altitude, chance: weather.noise.chance(i.to_i64(), 11, s.seed + 80) }
+    cone(mut b, e, north, spot.z + 0.004 * size, 0.0158 * size, spot.z + 0.038 * size, colour, tag)
+    cone(mut b, e, north, spot.z + 0.022 * size, 0.0116 * size, spot.z + 0.054 * size, colour, tag)
+}
+
+priv fn cone(mut b: Build, e: f32, north: f32, from: f32, radius: f32, to: f32, colour: [f32; 3], t: Tag) {
+    let inside = point(e, north, from + (to - from) * 0.3)
+    let tip = point(e, north, to)
+    let material = weather.mesh.material(0.95, 0.0)
+    for k in 0..6u64 {
+        let a = k.to_f32() * std.f32.PI / 3.0
+        let c = a + std.f32.PI / 3.0
+        b.mesh.face(point(e + radius * std.f32.cos(a), north + radius * std.f32.sin(a), from), point(e + radius * std.f32.cos(c), north + radius * std.f32.sin(c), from), tip, inside, colour, material)
+    }
+    b.label(t)
+}
+
+/// A short trunk and a round crown of twenty faces.
+priv fn leafy(mut b: Build, s: Terrain, spot: Spot, e: f32, north: f32, size: f32, i: u64) {
+    let tint = 0.88 + weather.noise.chance(i.to_i64(), 10, s.seed + 80) * 0.25
+    let colour = weather.mesh.shade(weather.mesh.rgb(if i % 3 == 0 { 0x6f8f42u32 } else { 0x57803fu32 }), tint)
+    let z = spot.z + 0.031 * size
+    let middle = point(e, north, z)
+    let trunk = weather.mesh.rgb(0x5b4636)
+    for k in 0..3u64 {
+        let a = k.to_f32() * std.f32.PI * 2.0 / 3.0
+        let c = a + std.f32.PI * 2.0 / 3.0
+        let r = 0.0032 * size
+        let p = point(e + r * std.f32.cos(a), north + r * std.f32.sin(a), spot.z - 0.004)
+        let q = point(e + r * std.f32.cos(c), north + r * std.f32.sin(c), spot.z - 0.004)
+        b.mesh.quad(p, q, [q[0], q[1], z], [p[0], p[1], z], middle, trunk, weather.mesh.material(0.95, 0.0))
+    }
+    b.label(Tag { of: .Fixed })
+    let r = 0.0172 * size
+    // the corners of an icosahedron
+    let g: f32 = 1.618034
+    let k = r / 1.902113
+    let p: [[f32; 3]; 12] = [
+        [-1.0, g, 0.0], [1.0, g, 0.0], [-1.0, -g, 0.0], [1.0, -g, 0.0], [0.0, -1.0, g], [0.0, 1.0, g]
+        [0.0, -1.0, -g], [0.0, 1.0, -g], [g, 0.0, -1.0], [g, 0.0, 1.0], [-g, 0.0, -1.0], [-g, 0.0, 1.0]
+    ]
+    let faces: [[u64; 3]; 20] = [
+        [0, 11, 5], [0, 5, 1], [0, 1, 7], [0, 7, 10], [0, 10, 11], [1, 5, 9], [5, 11, 4], [11, 10, 2], [10, 7, 6], [7, 1, 8]
+        [3, 9, 4], [3, 4, 2], [3, 2, 6], [3, 6, 8], [3, 8, 9], [4, 9, 5], [2, 4, 11], [6, 2, 10], [8, 6, 7], [9, 8, 1]
+    ]
+    let tag = Tag { of: .Leaf, altitude: spot.altitude, chance: weather.noise.chance(i.to_i64(), 11, s.seed + 80), anchor: middle }
+    let turn = tag.chance * 6.0
+    let corner: Vec<[f32; 3]> = []
+    for v in p {
+        let x = v[0] * std.f32.cos(turn) - v[1] * std.f32.sin(turn)
+        let y = v[0] * std.f32.sin(turn) + v[1] * std.f32.cos(turn)
+        corner.push([middle[0] + x * k, middle[1] + y * k, middle[2] + v[2] * k * 1.08])
+    }
+    for f in faces {
+        b.mesh.face(corner[f[0]], corner[f[1]], corner[f[2]], middle, colour, weather.mesh.material(0.95, 0.0))
+    }
+    b.label(tag)
+}
+
+/// The ground is darker close round what stands on it: that seats the trees and houses on the land.
+priv fn shade_under(mut b: Build, s: Terrain) {
+    let side: u64 = 192
+    let dark = Vec.filled(side * side, 0.0f32)
+    let cell = 1.6 / side.to_f32()
+    let count = b.mesh.count()
+    for v in 0..count {
+        let t = b.tags[v]
+        if !(t.of == .Conifer || t.of == .Leaf || t.of == .Wall) { continue }
+        let x = b.mesh.vertices[v * 10]
+        let y = b.mesh.vertices[v * 10 + 1]
+        let i = std.num.min(std.f32.max((x + 0.8) / cell, 0.0).to_u64(), side - 1)
+        let j = std.num.min(std.f32.max((y + 0.8) / cell, 0.0).to_u64(), side - 1)
+        dark[j * side + i] = 1.0
+    }
+    for v in 0..count {
+        let of = b.tags[v].of
+        if !(of == .Soil || of == .Field || of == .Road) { continue }
+        let x = b.mesh.vertices[v * 10]
+        let y = b.mesh.vertices[v * 10 + 1]
+        let i = std.f32.max((x + 0.8) / cell, 1.0).to_u64()
+        let j = std.f32.max((y + 0.8) / cell, 1.0).to_u64()
+        let near: f32 = 0.0
+        for dj in 0..3u64 {
+            for di in 0..3u64 {
+                near += dark[std.num.min(j + dj - 1, side - 1) * side + std.num.min(i + di - 1, side - 1)]
+            }
+        }
+        let k = 1.0 - 0.3 * std.f32.min(near / 3.0, 1.0)
+        b.mesh.vertices[v * 10 + 6] *= k
+        b.mesh.vertices[v * 10 + 7] *= k
+        b.mesh.vertices[v * 10 + 8] *= k
+    }
+}

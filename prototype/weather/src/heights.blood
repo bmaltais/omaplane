@@ -1,0 +1,125 @@
+/// The heights of the ground round the place, on a square grid, and where water lies on it.
+namespace weather.land
+
+/// The side of the square, m, and the points along it that are asked for.
+pub const SPAN: f32 = 12000.0
+pub const GRID: u64 = 24
+
+/// Dry ground, in `water`.
+pub const DRY: f32 = -100000.0
+
+/// `n` by `n` heights in m: row 0 is the south edge, column 0 the west edge.
+@derive(std.Eq)
+pub struct Heights { n: u64, values: Vec<f32> }
+
+pub fn Heights.new(n: u64, move values: Vec<f32>) -> Option<Heights> {
+    if n < 4 || n > 256 || values.len() != n * n { return .None }
+    .Some(Heights { n, values })
+}
+
+/// The point `i` east and `j` north, the edge going on outside the grid.
+fn Heights.point(h: Heights, i: i64, j: i64) -> f32 {
+    let top = (h.n - 1).to_i64()
+    h.values[(std.num.clamp(j, 0, top) * h.n.to_i64() + std.num.clamp(i, 0, top)).to_u64()]
+}
+
+fn cubic(a: f32, b: f32, c: f32, d: f32, t: f32) -> f32 {
+    b + 0.5 * t * (c - a + t * (2.0 * a - 5.0 * b + 4.0 * c - d + t * (3.0 * (b - c) + d - a)))
+}
+
+/// The height at `(u, v)` in grid steps from the south-west corner, curving smoothly through the points.
+pub fn Heights.smooth(h: Heights, u: f32, v: f32) -> f32 {
+    let top = (h.n - 1).to_f32()
+    let cu = std.f32.clamp(u, 0.0, top)
+    let cv = std.f32.clamp(v, 0.0, top)
+    let i = std.f32.floor(cu).to_i64()
+    let j = std.f32.floor(cv).to_i64()
+    let fu = cu - i.to_f32()
+    let fv = cv - j.to_f32()
+    let rows: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
+    for r in 0..4u64 {
+        let y = j + r.to_i64() - 1
+        rows[r] = cubic(h.point(i - 1, y), h.point(i, y), h.point(i + 1, y), h.point(i + 2, y), fu)
+    }
+    cubic(rows[0], rows[1], rows[2], rows[3], fv)
+}
+
+/// The same straight from point to point, over any list of the grid's shape.
+pub fn between(n: u64, values: [f32], u: f32, v: f32) -> f32 {
+    let top = (n - 1).to_f32()
+    let cu = std.f32.clamp(u, 0.0, top)
+    let cv = std.f32.clamp(v, 0.0, top)
+    let i = std.num.min(std.f32.floor(cu).to_u64(), n - 2)
+    let j = std.num.min(std.f32.floor(cv).to_u64(), n - 2)
+    let fu = cu - i.to_f32()
+    let fv = cv - j.to_f32()
+    let low = values[j * n + i] * (1.0 - fu) + values[j * n + i + 1] * fu
+    let high = values[(j + 1) * n + i] * (1.0 - fu) + values[(j + 1) * n + i + 1] * fu
+    low * (1.0 - fv) + high * fv
+}
+
+/// The level of the water at each point, `DRY` where there is none. Water is where the height is the sea's (0.5 m
+/// and less), and where it is flat and lowest: the elevation model gives a lake one height, so a patch of seven or
+/// more points within 1 cm of each other, with hardly any neighbour lower, is a lake.
+pub fn Heights.water(h: Heights) -> Vec<f32> {
+    let n = h.n
+    let water = Vec.filled(n * n, DRY)
+    let seen = Vec.filled(n * n, false)
+    for start in 0..n * n {
+        let level = h.values[start]
+        if level <= 0.5 {
+            water[start] = 0.0
+            continue
+        }
+        if seen[start] { continue }
+        seen[start] = true
+        let patch: Vec<u64> = [start]
+        let shore: u64 = 0
+        let below: u64 = 0
+        let next: u64 = 0
+        while next < patch.len() {
+            let at = patch[next]
+            next += 1
+            for other in beside(n, at) {
+                if other == at { continue }
+                let y = h.values[other]
+                if std.f32.abs(y - level) < 0.01 {
+                    if !seen[other] {
+                        seen[other] = true
+                        patch.push(other)
+                    }
+                } else {
+                    shore += 1
+                    if y < level - 0.1 { below += 1 }
+                }
+            }
+        }
+        // a plain of one height reaching to the edges with nothing round it is land
+        if patch.len() >= 7 && patch.len() * 4 < n * n * 3 && below * 10 <= shore {
+            for at in patch { water[at] = level }
+        }
+    }
+    water
+}
+
+/// The four neighbours of point `at`; itself where there is none.
+fn beside(n: u64, at: u64) -> [u64; 4] {
+    let x = at % n
+    let y = at / n
+    [if x > 0 { at - 1 } else { at }, if x + 1 < n { at + 1 } else { at }, if y > 0 { at - n } else { at }, if y + 1 < n { at + n } else { at }]
+}
+
+/// For each point of water how many steps it is from the shore, at most 4.
+pub fn offshore(n: u64, water: [f32]) -> Vec<f32> {
+    let far = Vec.filled(n * n, 0.0f32)
+    for i in 0..n * n {
+        if water[i] != DRY { far[i] = 4.0 }
+    }
+    for _ in 0..4 {
+        for i in 0..n * n {
+            if water[i] == DRY { continue }
+            for o in beside(n, i) { far[i] = std.f32.min(far[i], far[o] + 1.0) }
+        }
+    }
+    far
+}

@@ -50,7 +50,7 @@ tools/front.sh                                                     # the search,
 tools/clip.sh                                                      # copy and paste, inside and with the desktop (needs foot, wl-clipboard)
 tools/card.sh                                                      # pictures on the card against test clients, and a full card
 tools/objects.sh                                                   # the glowing cube on a window, a floating window
-tools/sample.sh                                                    # what a thing's app brings: a made-up land, its sun dragged, its feed
+tools/sample.sh                                                    # what a thing's app brings: a made-up land, its feed, and the weather
 tools/sound.sh                                                     # the console's real sound, against a server of its own
 tools/console.sh                                                   # the console as an app
 tools/pointer.sh                                   # the pointer's shape, ours and an app's, also lying on the surface (needs foot)
@@ -323,6 +323,11 @@ draws it and moves it as it does any. Start it from the search (`/`, "glowing cu
   and eight lamps light at once.
 
 With reduced motion it stands still and its light stays.
+
+## The weather
+
+Start it from the search (`/`, "weather" or "forecast", Enter) or with `build/desk --do 'thing.start weather'`: the
+land round you with the next 24 hours' weather. Its controls and settings are in `../weather/README.md`.
 
 ## What a thing's app brings
 

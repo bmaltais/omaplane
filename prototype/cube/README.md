@@ -21,10 +21,11 @@ this package and the desk take it.
 | `bring(state, values, known, part) -> Brought` | one part of its own, asked for when its version changes (`thing.kind.nothing` for an app with none) |
 | `rows(values, known) -> Vec<Row>` | menu rows: next, set, step or choose a setting, or a submenu; `cap` is a key that does the row |
 | `feed: Option<Feed>` | the app has a feed; `env`: the environment variables its process is given |
+| `keep(numbers, text, mut kept)` | optional: makes what is costly to make of a feed's block, once, into `Known.kept` |
 
 | Message | When; passed: what the desk does |
 |---|---|
-| `Step { dt, moving }` | time has passed |
+| `Step { dt, moving }` | time has passed; with `dt` 0 also when the feed said something new, and after a message that changed a thing that does not move by itself |
 | `Next { moving }`, `Shape { to, moving }` | the next shape; this shape again (undo) |
 | `Point { touch }`, `Leave` | the pointer on its body or a spot, on every move; it left |
 | `Press { touch }` | the button went down on the body |
@@ -48,9 +49,11 @@ frame: half sizes, x right, y down the plane towards the person, z up, 0 at its 
   a dark side; they shade the model softly.
 - `Drops`: up to 4 boxes of falling streaks or flakes, 2,000 in all, moved by a clock in the shader.
 - `Lamp`: lamps of the desk like any other (at most eight at once, over all things), each with a glowing ball
-  there if `ball` is not 0.
+  there if `ball` is not 0. One that is `alone` lights only its own thing's model (two at most) and nothing of the
+  desk: for a light that belongs inside the model, such as a sun of its own.
 - `Spot`: named ellipsoids or boxes the pointer takes (64), before the model they stand on.
-- `Word`: text on a plane of the thing's (flat or standing), drawn from outlines; 512 letters in all.
+- `Word`: text on a plane of the thing's (flat or standing), drawn from outlines; 512 letters in all. With `ink`
+  it takes the desk's colour for text, so it reads by day and by night.
 
 A version of 0 means no such part. A model the desk does not take (not tens, an index out of range, not a
 number) is said on standard error and left out.
@@ -67,6 +70,11 @@ it is one), so they are for what a person or the app sets, not for what moves.
 `known: Known { numbers, text, version }` is one for all things of the app: the last block its feed wrote, empty
 with `version` 0 before the first. `version` rises with each block that says something else, so an app folds it
 into the `Versions` of the parts that show it. The desk passes it by reference: thousands of numbers cost nothing.
+
+`known.kept` (`Kept { numbers, indices }`) is what the app's `keep` made of the blocks: the app functions have no
+memory of their own, so what takes milliseconds to make (the weather's land) is made there. The desk calls `keep`
+before it asks a seen thing, once a block, with what was kept of the one before; an app that sees nothing changed
+leaves it. A thing nobody sees costs nothing.
 
 The feed is a function of the app's that runs in a process of its own, so it may wait as long as it likes, on a
 network say; no code of the app's waits inside the desk. To write one:
