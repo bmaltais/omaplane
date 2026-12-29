@@ -66,6 +66,8 @@ fn about() -> thing.kind.About {
             thing.kind.Setting { key: "plays", name: "Plays by itself", short: "Plays", words: "pause stop still moving animation", unit: .Switch, values: "Off|On", made: 1.0 }
         ]
         under: "", face: "temperature", face2: "turn"
+        inside: thing.kind.Closeup { tilt: 40.0, fill: 0.92 }
+        hud: panes()
     }
 }
 
@@ -153,6 +155,7 @@ fn take(state: thing.kind.State, v: [f32], known: thing.kind.Known, m: thing.kin
         return thing.kind.Reply { state: s, passed }
     }
     let passed = false
+    let set: Option<(u64, f32)> = .None
     match m {
         .Step { dt, moving } => {
             if moving {
@@ -219,16 +222,20 @@ fn take(state: thing.kind.State, v: [f32], known: thing.kind.Known, m: thing.kin
             }
         }
         .Wheel { notches, .. } => { step_hours(mut s, shown, notches) }
+        .Hud { pane, value, held } => { set = pane_hand(mut s, v, h, shown, pane, value, held) }
         .Key { key } => {
             if key == thing.kind.KEY_RIGHT { step_hours(mut s, shown, 1.0) }
             else if key == thing.kind.KEY_LEFT { step_hours(mut s, shown, -1.0) }
             else if key == thing.kind.KEY_SPACE { toggle(mut s) }
+            // from inside the left hand has the hour too: D and A
+            else if s.inside && (key == 100 || key == 68) { step_hours(mut s, shown, 1.0) }
+            else if s.inside && (key == 97 || key == 65) { step_hours(mut s, shown, -1.0) }
             else { passed = true }
         }
         // there is no next shape, and nothing under the pointer changes it
         .Next { .. } | .Shape { .. } | .Point { .. } | .Leave => {}
     }
-    thing.kind.Reply { state: s, passed }
+    thing.kind.Reply { state: s, passed, set }
 }
 
 // ---- how it looks, and which parts are new ----
@@ -269,8 +276,8 @@ fn look(state: thing.kind.State, v: [f32], known: thing.kind.Known) -> thing.kin
     let h = heard(known)
     let still = thing.kind.Look { colour: .Accent, glow: 0.0, reach: 0.0, moves: false, chosen: 0 }
     let .Some(m) = moment(h, state) else {
-        let words = version([h.status.to_f32(), if h.known.place.is_some() { 1.0 } else { 0.0 }, turn_now(state)])
-        return thing.kind.Look { room: 0.8, own: thing.kind.Versions { model: 1, words }, ..still }
+        let words = version([h.status.to_f32(), if h.known.place.is_some() { 1.0 } else { 0.0 }, turn_now(state), if state.inside { 1.0 } else { 0.0 }])
+        return thing.kind.Look { room: 0.8, own: thing.kind.Versions { model: 1, words, hud: h.status + 1 }, ..still }
     }
     let falls = m.hour.rain > 0.0 || m.hour.snow > 0.0
     let turning = state.spin[1] != SUN && std.f32.abs(weather.clock.short(turn_for(m.place, m.t) - turn_now(state))) > 0.002
@@ -286,9 +293,9 @@ fn look(state: thing.kind.State, v: [f32], known: thing.kind.Known) -> thing.kin
     let drops = if falls { version([std.f32.round(m.hour.rain * 4.0), std.f32.round(m.hour.snow * 4.0), std.f32.round(m.hour.wind[0]), std.f32.round(m.hour.wind[1])]) } else { 0u32 }
     let words = version([
         turn_now(state), std.f32.round(m.t), (h.now % 65536).to_f32(), if now_shown(state.phase) { 1.0 } else { 0.0 }
-        v[TEMPERATURE], v[WIND], v[CLOCK], h.status.to_f32(), (h.known.got % 65536).to_f32()
+        v[TEMPERATURE], v[WIND], v[CLOCK], h.status.to_f32(), (h.known.got % 65536).to_f32(), if state.inside { 1.0 } else { 0.0 }
     ])
-    let own = thing.kind.Versions { model: model_version(h, m, known.kept.numbers.len()), soft, drops, lamps, spots: lamps, words }
+    let own = thing.kind.Versions { model: model_version(h, m, known.kept.numbers.len()), soft, drops, lamps, spots: lamps, words, hud: hud_version(h, m, state, v) }
     thing.kind.Look { moves, room: weather.hour.room(m.hour) * (1.0 - 0.3 * snowy(m.hour)), own, ..still }
 }
 
@@ -306,6 +313,7 @@ fn bring(state: thing.kind.State, v: [f32], known: thing.kind.Known, part: thing
         .Words => .Words(words(h, shown, state, v))
         .Pictures => .Nothing
         .Copies => .Nothing
+        .Hud => .Hud(hud(h, shown, state, v))
     }
 }
 
@@ -458,9 +466,9 @@ fn line(text: str, y: f32, size: f32, turn: f32) -> thing.kind.Word {
 
 fn words(h: Heard, shown: Option<Moment>, state: thing.kind.State, v: [f32]) -> Vec<thing.kind.Word> {
     let turn = turn_now(state)
-    let .Some(m) = shown else { return [line("Weather", 1.2, 0.16, turn), line(waiting(h), 1.38, 0.1, turn)] }
+    let .Some(m) = shown else { return if state.inside { [] } else { [line("Weather", 1.2, 0.16, turn), line(waiting(h), 1.38, 0.1, turn)] } }
     let text = lines(h, m, state.phase, v)
-    let out: Vec<thing.kind.Word> = [line(text[0], 1.2, 0.17, turn), line(text[1], 1.37, 0.11, turn), line(text[2], 1.51, 0.095, turn)]
+    let out: Vec<thing.kind.Word> = if state.inside { [] } else { [line(text[0], 1.2, 0.17, turn), line(text[1], 1.37, 0.11, turn), line(text[2], 1.51, 0.095, turn)] }
     let .Some(f) = h.known.forecast else { return out }
     // each block's hour, upright to the person however the land is turned
     let day = next_day(f, m.now_t)

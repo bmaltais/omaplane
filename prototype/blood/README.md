@@ -330,6 +330,26 @@ With reduced motion it stands still and its light stays.
 Start it from the search (`/`, "weather" or "forecast", Enter) or with `build/desk --do 'thing.start weather'`: the
 land round you with the next 24 hours' weather. Its controls and settings are in `../weather/README.md`.
 
+## Stepping into a thing
+
+Double click a thing, press Enter with it selected, take "Step inside" from its menu, or `app.maximize thing.N`: the
+camera flies to it until it fills the window, leaned as its app suggests, and the rest of the desk gives way (its
+light stays). What a window does with these is fill the view; a thing has no flat face to fill it with, so it is
+stepped into. `Esc`, the **Back** button, `Ctrl+Z` or "Step out" come out, the camera exactly where it was;
+`Backspace`, going elsewhere, a new app, the board or the overview come out too.
+
+Inside, a drag beside the thing (or one its app has no use for) turns and leans the view about it; the wheel is the
+app's where it takes it, else it zooms. Clicks and keys are the app's; nothing is moved or resized; `Delete` asks
+about it as anywhere. Looking round is no step of undo, so `Ctrl+Z` takes back what was done to the thing and then
+the way in. A double click outside takes back what its first click did.
+
+**An app's own HUD** is shown inside: `thing.kind.About.hud` names its panes (`key`, `name`, a place among the
+eight), `bring(.Hud)` says what each shows now (`thing.kind.Shows`: a row of buttons or a choice, a timeline, a
+reading), `look().own.hud` is another number when that is another, and a hand on one arrives as
+`Message.Hud { pane, value, held }`. `About.inside` is the lean and fill asked for; `State.inside` says it is
+stepped into. They are components of the desk's HUD like any other: dragged, hidden, brought back and kept, per
+app (`weather.day.place` and the like).
+
 ## What a thing's app brings
 
 A thing's body may be its app's own model, with pictures on it, copies of shapes, soft bodies, falling drops,
@@ -565,7 +585,8 @@ and lean, and where the horizon is in the window it goes to the farthest ground 
 ## The HUD
 
 Small level things held to the view, one list of them (`src/hud_list.blood`): the dock, the map and the **view
-keys** (show everything, straight and level, home, zoom in, zoom out; not shown until you put them there). Each has
+keys** (show everything, straight and level, home, zoom in, zoom out; not shown until you put them there); inside a
+thing, the back button and its app's panes instead ("Stepping into a thing"). Each has
 one of eight places (the corners and the middles of the edges), when it shows (never, while moving, at the edge,
 always), whether it stays over an app that fills the view, and its order among those of one place. These are
 settings (`dock.show`, `dock.place`, `dock.stays`, `dock.order`, and the same for `map` and `viewkeys`), in the
@@ -613,6 +634,7 @@ real window is a step of `tools/front.sh search`.
 |---|---|
 | `hud.blood`, `hud_list.blood` | where components lie, when one is up, where a dragged one settles; the list of them |
 | `hud_view.blood`, `hud_draw.blood`, `tray.blood`, `keys_row.blood` | the HUD on screen and arranging it; a component's page; a row of action keys |
+| `inside.blood`, `pane.blood` | stepping into a thing and the view of it; drawing an app's reading and timeline |
 | `src/settings.blood` | the one table of settings: ids, words, ranges, groups; search |
 | `src/sets.blood`, `look.blood`, `look_parts.blood` | a set file into its numbers; those into one struct of resolved numbers |
 | `src/presets.blood` | your presets' files: a built-in and what differs, the same as the Rust's |
