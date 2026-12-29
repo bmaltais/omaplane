@@ -315,8 +315,11 @@ draws it and moves it as it does any. Start it from the search (`/`, "glowing cu
 
 - drag its body to spin it (it swings on when you let go); drag the ground beside it, or Shift-drag, to move it;
 - moved onto an app's window or the console it rises onto it and casts its shadow and light on it; on a window it
-  goes where the window goes; up there only the cube and the ring round it take the pointer (drag the ring to move
+  goes where the window goes; up there only the cube and its outline take the pointer (drag the outline to move
   it), the rest is the app's or the desk's. New things and windows are still put beside the console;
+- what is selected or pointed at (a thing, a window, a tile, a tray, the console) has a thin outline round it, round
+  what is drawn of it as it is seen; where something nearer hides it the outline is faint. It is also a thing's
+  handle: just off its body a drag moves it, the wheel sizes it and a right click opens its menu;
 - wheel over it: size; click: next shape; `p` while pointing at it: pause;
 - `app.go`, `app.move`, `app.resize`, `app.close` work on it by its name (`thing.2`);
 - settings ("Glowing cube", in the search, with undo): colour, brightness, reach, speed, shape, pause;
@@ -393,7 +396,7 @@ A group is an area of the plane: a low tray with its own colour, number and name
 it. Make one by the right click menu ("New group", on a window it goes round it; on empty ground it lands empty)
 or `group.new`. Made from a menu or the search, it is asked its name at once: type it and `Enter`, or click
 elsewhere; `Esc` leaves it "Group N". Later: double click the name, or "Rename" in its menu. Drag it by its rim or bare ground and its members go along, with what rests on them, as one step
-of undo; `Ctrl` and drag moves the frame alone. Drop a window or cube on a tray and it belongs (the tray is ringed
+of undo; `Ctrl` and drag moves the frame alone. Drop a window or cube on a tray and it belongs (the tray is outlined
 before you let go, and grows round it); drop it outside and it leaves. Nothing else changes belonging: not a
 window that resizes. An app started while a group is in use (the one of the
 object used last, or the one last gone to) opens in it; else nowhere on a tray.
@@ -646,13 +649,14 @@ real window is a step of `tools/front.sh search`.
 | `src/things.blood`, `things_hands.blood` | solid things on the plane and their actions; the pointer on them |
 | `src/stand.blood` | what a thing stands on, and what follows from its height |
 | `tools/objects.sh` | the window check of what stands and floats |
-| `src/thing_light.blood`, `gpu_things.blood`, `shaders/thing.wgsl` | things and lamps to the card; how a thing and its ring are drawn |
+| `src/thing_light.blood`, `gpu_things.blood`, `shaders/thing.wgsl` | things and lamps to the card; how a thing is drawn |
+| `src/outline.blood`, `gpu_outline.blood`, `shaders/mark.wgsl` | the outline round what is selected or pointed at, and the pointer on it |
 | `src/brought.blood`, `brought_send.blood`, `gpu_models.blood`, `shaders/model.wgsl` | what a thing's app brings: the data, what the ray meets of it, packing it for the card, drawing it |
 | `src/feed.blood`, `../thing/src/feed.blood` | apps' feeds: their processes, and the blocks they write |
 | `src/sample.blood`, `tools/sample.sh` | a made-up app that brings all of it, and its window check |
 | `src/sun.blood`, `sun_send.blood`, `shaders/sun.wgsl`, `cast.wgsl` | the one shadow from the sun: each object's tile, and what is lit asking it; each object's solid and the sky it hides |
 | `shaders/common.wgsl` | Blood's own copy of `../values`' lighting, which asks the sun's picture |
-| `src/slab.blood`, `spawn.blood` | the slab's solid and rings; starting and ending apps |
+| `src/slab.blood`, `spawn.blood` | the slab's solid; starting and ending apps |
 | `src/gpu_apps.blood`, `shaders/app.wgsl` | app pictures on the card: texel for pixel at rest, mip levels else; the shadow on them |
 | `src/bar.blood`, `large.blood` | the title bar and what lies under a point of a slab; the app that fills the view |
 | `src/badges.blood`, `gpu_badges.blood` | the apps' icons on the bars: their quads; drawn by the apps' pipelines from the front layer's sheet |
