@@ -17,6 +17,8 @@ const HELD: f32 = -1.0
 /// ring's turn as the eye sees it, which the land's (`State.turned`) goes against or with.
 const RIM: f32 = 1.0
 const SUN: f32 = 2.0
+/// The rim, seen from low: taken by how far the pointer goes to a side (`spin[0]`: the angle that was there).
+const RIM_SIDE: f32 = 3.0
 /// The land, by a point of it under the pointer; seen from low, by how far the pointer goes to a side.
 const LAND: f32 = 4.0
 const SIDE: f32 = 5.0
@@ -26,6 +28,9 @@ const LOW: f32 = 0.45
 const RIM_Z: f32 = 0.08
 const RIM_FROM: f32 = 0.83
 const RIM_TO: f32 = 1.02
+/// As high as the tallest block stands, and the radius a hand that goes to a side turns it at.
+const RIM_HIGH: f32 = 0.172
+const RIM_MID: f32 = 0.93
 /// How fast a turn that was asked for is made, a second.
 const EASE: f32 = 6.0
 /// The ball over the package's: it is to read as the sun on a desk, not as a spark.
@@ -73,7 +78,7 @@ fn about() -> thing.kind.About {
             thing.kind.Setting { key: "plays", name: "Plays by itself", short: "Plays", words: "pause stop still moving animation", unit: .Switch, values: "Off|On", made: 1.0 }
         ]
         under: "", face: "temperature", face2: "turn"
-        inside: thing.kind.Closeup { tilt: 40.0, fill: 0.92 }
+        inside: thing.kind.Closeup { tilt: 68.0, fill: 0.92, sky: 1.1 }
         hud: panes()
     }
 }
@@ -155,12 +160,32 @@ fn at_ring(s: thing.kind.State, t: thing.kind.Touch) -> Option<[f32; 2]> {
     .Some([q[0], q[1]])
 }
 
-/// The point of the rim the pointer is on.
+/// The point of the rim the pointer is on: the first level from the tallest block's down that the ray meets on
+/// the ring, on the half towards the viewer (a ray to a block's top or face, from low or high, meets the ring's own
+/// level well inside it); else, seen from high enough that the far half is not behind the land, on that level.
 fn on_rim(s: thing.kind.State, t: thing.kind.Touch) -> Option<[f32; 2]> {
+    let flat = std.f32.hypot(t.way[0], t.way[1])
+    for k in 0..9u64 {
+        let z = RIM_HIGH * (8 - k).to_f32() / 8.0
+        let .Some(p) = weather.clock.level(t.from, t.way, z) else { continue }
+        if ringed(p) && p[0] * t.way[0] + p[1] * t.way[1] <= 0.2 * flat * std.f32.hypot(p[0], p[1]) {
+            let q = weather.clock.to_model([p[0], p[1], z], swing_of(s))
+            return .Some([q[0], q[1]])
+        }
+    }
+    if std.f32.abs(t.way[2]) < LOW { return .None }
     let .Some(p) = at_ring(s, t) else { return .None }
-    let r = std.f32.hypot(p[0], p[1])
-    if r >= RIM_FROM && r <= RIM_TO { .Some(p) } else { .None }
+    if ringed(p) { .Some(p) } else { .None }
 }
+
+/// Whether a point of a level lies on the ring's radii.
+fn ringed(p: [f32; 2]) -> bool {
+    let r = std.f32.hypot(p[0], p[1])
+    r >= RIM_FROM && r <= RIM_TO
+}
+
+/// The angle a ray going by to a side stands for on the ring's near side.
+fn aside_angle(t: thing.kind.Touch) -> f32 { std.f32.asin(std.f32.clamp(weather.clock.aside(t.from, t.way) / RIM_MID, -1.0, 1.0)) }
 
 /// `n` whole hours on from the hour shown.
 fn step_hours(mut s: thing.kind.State, m: Moment, n: f32) {
@@ -201,9 +226,15 @@ fn take(state: thing.kind.State, v: [f32], known: thing.kind.Known, m: thing.kin
             if touch.spot == "sun" {
                 s.spin[1] = SUN
                 touched(mut s)
-            } else if on_rim(s, touch) is .Some(p) {
-                s.spin[0] = weather.clock.angle_of(p[0], p[1])
-                s.spin[1] = RIM
+            } else if on_rim(s, touch) is .Some(_) {
+                // the drag is read where the press is: on the ring's level, or from low by how far it goes aside
+                if std.f32.abs(touch.way[2]) >= LOW && at_ring(s, touch) is .Some(p) {
+                    s.spin[0] = weather.clock.angle_of(p[0], p[1])
+                    s.spin[1] = RIM
+                } else {
+                    s.spin[0] = aside_angle(touch)
+                    s.spin[1] = RIM_SIDE
+                }
                 touched(mut s)
             } else if std.f32.abs(touch.way[2]) < LOW {
                 s.spin[0] = weather.clock.aside(touch.from, touch.way)
@@ -224,6 +255,16 @@ fn take(state: thing.kind.State, v: [f32], known: thing.kind.Known, m: thing.kin
                         let (t, _) = moment_at(f, h.now, s.phase)
                         turn_to(mut s, t)
                     }
+                }
+            } else if s.spin[1] == RIM_SIDE {
+                // to the right is earlier, as when the front of the ring is led by the hand
+                let now = aside_angle(touch)
+                s.phase = weather.clock.wrap(s.phase + weather.clock.dragged(s.spin[0], now))
+                s.spin[0] = now
+                touched(mut s)
+                if h.known.forecast is .Some(f) {
+                    let (t, _) = moment_at(f, h.now, s.phase)
+                    turn_to(mut s, t)
                 }
             } else if s.spin[1] == SUN {
                 if weather.scene.dragged_sun(h.known, weather.scene.Shown { t: shown.t, now: h.now }, touch.from, touch.way) is .Some(t) {

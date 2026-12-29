@@ -19,7 +19,7 @@ struct G {
     edge: vec4f,     // glass: rim, tint, how much more at the rim, caustic
     seat: vec4f,     // glass: the dark line inside the rim, the second mirroring, the highlight's stretch
     tint: vec4f,     // glass: its colour
-    spare: vec4f,
+    backdrop: vec4f,  // where the ground ends in the canvas's colour: round xy, from z to w (0: nowhere)
     pile: vec4f,     // y: which pass the Blender check reads (tools/blender)
     glow: vec4f,     // the glow style: strength, width in px for a part 6 px high
     glow_rgb: vec4f,
