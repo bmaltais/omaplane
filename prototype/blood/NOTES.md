@@ -1229,6 +1229,9 @@ table, and nothing draws them).
 - **Decided:** a window put under the name is not moved, the tray grows up (moved only when it cannot); a
   non-member left half on a tray is set off it; `app.move` onto a tray joins it, as a drop does; a new cube opens
   in the group in use as an app does; fitting refuses when something foreign lies between the members.
+- **Sizing zone** (Fitts): taken as a window's rim (16 px inside) a tray left 8 px of its 24 px margin to move by,
+  and moving is by far the more frequent. 6 inside and 10 on the bare ground beside it keeps 16 px to size with and
+  gives 18 to move by (`tray_edges`; `Page.under` asks for bare ground only, so a neighbour wins).
 - **A member that changes by itself** (`Plane.follow`, one function for a window, the console's columns and a cube):
   the tray's side goes with the member's side that moved, out where it grew, in only where the tray's side held it
   (within the margin), so nothing is remembered and a size set by hand stays. `desk.place.stopped` gives partial

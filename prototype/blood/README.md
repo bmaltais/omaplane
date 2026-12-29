@@ -358,7 +358,8 @@ object used last, or the one last gone to) opens in it; else nowhere on a tray.
 - A tray never lies over another tray, nor under what is not its own: it grows, is made, moved and resized only
   where the ground is free, and what is dropped half on a tray with its middle off it is set beside it. Nothing
   else is ever pushed. With no room in or beside it, a newcomer stays out.
-- Its sides and corners resize it as a window's do, not smaller than what lies in it.
+- Its sides and corners resize it, not smaller than what lies in it: taken from 10 px outside the edge to 6 px
+  inside, so that the margin beside a member (18 of its 24 px) moves it.
 
 - `Super` + `1`..`9` goes to the group of that number, also from inside an app; again goes back.
   `Super` + `Shift` + number puts the app in use into it; where that leaves it partly out of sight, the view goes
