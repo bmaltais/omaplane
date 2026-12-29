@@ -1,6 +1,6 @@
 /// The land: a round cut of the ground round the place, standing on a turned base. Its cut side shows the layers
-/// of the earth; water lies in it, and a village with trees stands on it (town.blood). Grown once for a place; only
-/// its colours change with the weather (paint.blood). The same heights and seed give the same land.
+/// of the earth; water lies in it, and a village with trees stands on it (town.blood). Grown once for a place; the
+/// weather is put on it as it is drawn (paint.blood). The same heights and seed give the same land.
 namespace weather.land
 
 /// The land's round edge, half sizes; the top of the base; the lowest the ground goes.
@@ -15,12 +15,16 @@ const PEAK: f32 = 0.6
 
 /// What a vertex is, so that the weather can colour it.
 @derive(Copy, std.Eq)
-pub enum Of { Fixed, Soil, Field, Road, Water, Sea, Wall, Roof, Window, Conifer, Leaf }
+pub enum Of { Fixed, Soil, Field, Road, Water, Sea }
 
 /// What is kept of a vertex for colouring it: its height in the world (m), how steep the ground is there (m per m),
-/// a number of its own from 0 to 1, and for a leaf the middle of its crown.
+/// and a number of its own from 0 to 1.
 @derive(Copy)
-pub struct Tag { of: Of, altitude: f32 = 0.0, steep: f32 = 0.0, chance: f32 = 0.0, anchor: [f32; 3] = [0.0, 0.0, 0.0] }
+pub struct Tag { of: Of, altitude: f32 = 0.0, steep: f32 = 0.0, chance: f32 = 0.0 }
+
+/// How large the waves of the water are, and how far one sees into it, half sizes.
+const WAVES: f32 = 0.5
+pub const CLEAR: f32 = 0.022
 
 pub struct Land {
     /// Every vertex in summer colours and dry, and what each one is.
@@ -32,6 +36,11 @@ pub struct Land {
     hollows: Vec<[f32; 3]>
     /// The height of the highest ground, half sizes.
     top: f32
+    /// The water's triangles, over the ground, of the same vertices.
+    lake: Vec<u32>
+    /// The houses and trees, and the middle of the village.
+    sown: Vec<Sown>
+    village: [f32; 3]
 }
 
 /// A mesh being made, with the tag of each vertex.
@@ -137,7 +146,8 @@ fn Terrain.spot_at(s: Terrain, e: f32, north: f32) -> Spot {
     if surface != DRY {
         let line = s.z(surface)
         if water > 0.5 {
-            z = line
+            // the bed, falling away from the shore
+            z = line - 0.0015 - 0.016 * std.f32.smoothstep(0.5, 0.85, water) - 0.018 * deep
         } else {
             z = std.f32.max(mix(z, line + 0.007, std.f32.smoothstep(0.15, 0.5, water)), line + 0.006)
         }
@@ -156,28 +166,32 @@ pub fn grow(move heights: Heights, place: weather.place.Place) -> Land {
     choose_village(mut s)
     let built = Build { mesh: weather.mesh.Mesh { vertices: Vec.with_capacity(600000), indices: Vec.with_capacity(150000) }, tags: Vec.with_capacity(60000) }
     let roads = roads(s)
-    let top = ground(mut built, s, roads, latitude, centre)
+    let (top, levels, sea) = ground(mut built, s, roads, latitude, centre)
     sides(mut built, s)
     base(mut built)
-    village(mut built, s, roads)
     street_lamps(mut built, s, roads)
-    trees(mut built, s, roads, latitude)
-    shade_under(mut built, s)
+    let lake = lake(mut built, levels.view_of(), sea.view_of())
+    let sown: Vec<Sown> = []
+    village(mut sown, s, roads)
+    trees(mut sown, s, roads, latitude)
     let hollows = hollows(s)
-    Land { built, altitude: centre, latitude, hollows, top }
+    let village = point(s.village[0], s.village[1], s.level)
+    Land { built, altitude: centre, latitude, hollows, top, lake, sown, village }
 }
 
 /// The kinds in the order they are written by.
-const OF: [Of; 11] = [.Fixed, .Soil, .Field, .Road, .Water, .Sea, .Wall, .Roof, .Window, .Conifer, .Leaf]
-/// What `write` puts before the hollows, and what it writes of a vertex beyond the mesh's ten numbers.
-const HEAD: u64 = 5
-const TAG: u64 = 7
+const OF: [Of; 6] = [.Fixed, .Soil, .Field, .Road, .Water, .Sea]
+/// What `write` puts before the hollows, and what it writes of a vertex beyond the mesh's ten numbers and of
+/// something sown.
+const HEAD: u64 = 10
+const TAG: u64 = 4
+const SOWN: u64 = 8
 
 /// The land as lists of numbers, for whoever keeps it between questions: growing takes far longer than reading.
 pub fn Land.write(l: Land, mut numbers: Vec<f32>, mut indices: Vec<u32>) {
     let n = l.built.mesh.count()
-    numbers.reserve(HEAD + 3 * l.hollows.len() + n * (weather.mesh.VERTEX + TAG))
-    for v in [l.altitude, l.latitude, l.top, l.hollows.len().to_f32(), n.to_f32()] { numbers.push(v) }
+    numbers.reserve(HEAD + 3 * l.hollows.len() + n * (weather.mesh.VERTEX + TAG) + l.sown.len() * SOWN)
+    for v in [l.altitude, l.latitude, l.top, l.hollows.len().to_f32(), n.to_f32(), l.sown.len().to_f32(), l.lake.len().to_f32(), l.village[0], l.village[1], l.village[2]] { numbers.push(v) }
     for h in l.hollows { for v in h { numbers.push(v) } }
     for v in l.built.mesh.vertices { numbers.push(v) }
     for t in l.built.tags {
@@ -188,15 +202,12 @@ pub fn Land.write(l: Land, mut numbers: Vec<f32>, mut indices: Vec<u32>) {
             .Road => 3
             .Water => 4
             .Sea => 5
-            .Wall => 6
-            .Roof => 7
-            .Window => 8
-            .Conifer => 9
-            .Leaf => 10
         }
-        for v in [of.to_f32(), t.altitude, t.steep, t.chance, t.anchor[0], t.anchor[1], t.anchor[2]] { numbers.push(v) }
+        for v in [of.to_f32(), t.altitude, t.steep, t.chance] { numbers.push(v) }
     }
+    for q in l.sown { for v in [q.what.to_f32(), q.at[0], q.at[1], q.at[2], q.turn, q.size, q.chance, q.altitude] { numbers.push(v) } }
     for i in l.built.mesh.indices { indices.push(i) }
+    for i in l.lake { indices.push(i) }
 }
 
 /// The land `write` wrote; none for lists of other lengths.
@@ -204,18 +215,28 @@ pub fn Land.read(numbers: [f32], indices: [u32]) -> Option<Land> {
     if numbers.len() < HEAD { return .None }
     let count = std.f32.clamp(numbers[3], 0.0, 100.0).to_u64()
     let n = std.f32.clamp(numbers[4], 0.0, 1000000.0).to_u64()
+    let sown_n = std.f32.clamp(numbers[5], 0.0, 100000.0).to_u64()
+    let lake_n = std.f32.clamp(numbers[6], 0.0, 1000000.0).to_u64()
     let from = HEAD + 3 * count
     let tags_at = from + n * weather.mesh.VERTEX
-    if numbers.len() != tags_at + n * TAG { return .None }
+    let sown_at = tags_at + n * TAG
+    if numbers.len() != sown_at + sown_n * SOWN || lake_n > indices.len() { return .None }
     let hollows = hollows_in(numbers)
     let tags: Vec<Tag> = Vec.with_capacity(n)
     for i in 0..n {
         let at = tags_at + i * TAG
-        let of = OF[std.num.min(std.f32.max(numbers[at], 0.0).to_u64(), 10)]
-        tags.push(Tag { of, altitude: numbers[at + 1], steep: numbers[at + 2], chance: numbers[at + 3], anchor: [numbers[at + 4], numbers[at + 5], numbers[at + 6]] })
+        let of = OF[std.num.min(std.f32.max(numbers[at], 0.0).to_u64(), 5)]
+        tags.push(Tag { of, altitude: numbers[at + 1], steep: numbers[at + 2], chance: numbers[at + 3] })
     }
-    let mesh = weather.mesh.Mesh { vertices: numbers[from..tags_at].to_vec(), indices: indices.to_vec() }
-    .Some(Land { built: Build { mesh, tags }, altitude: numbers[0], latitude: numbers[1], hollows, top: numbers[2] })
+    let sown: Vec<Sown> = Vec.with_capacity(sown_n)
+    for i in 0..sown_n {
+        let at = sown_at + i * SOWN
+        sown.push(Sown { what: std.f32.clamp(numbers[at], 0.0, 7.0).to_u64().to_u32(), at: [numbers[at + 1], numbers[at + 2], numbers[at + 3]], turn: numbers[at + 4], size: numbers[at + 5], chance: numbers[at + 6], altitude: numbers[at + 7] })
+    }
+    let cut = indices.len() - lake_n
+    let mesh = weather.mesh.Mesh { vertices: numbers[from..tags_at].to_vec(), indices: indices[0..cut].to_vec() }
+    let lake = indices[cut..indices.len()].to_vec()
+    .Some(Land { built: Build { mesh, tags }, altitude: numbers[0], latitude: numbers[1], hollows, top: numbers[2], lake, sown, village: [numbers[7], numbers[8], numbers[9]] })
 }
 
 /// The hollows of a land `write` wrote, without reading the rest.
@@ -226,11 +247,18 @@ pub fn hollows_in(numbers: [f32]) -> Vec<[f32; 3]> {
     [[numbers[HEAD + 3 * i], numbers[HEAD + 3 * i + 1], numbers[HEAD + 3 * i + 2]] for i in 0..count]
 }
 
-/// The land under `cover` as a model.
-pub fn Land.model(l: Land, cover: Cover) -> weather.mesh.Mesh {
-    let m = weather.mesh.Mesh { vertices: Vec.with_capacity(l.built.mesh.vertices.len()), indices: l.built.mesh.indices.clone() }
-    l.paint(cover, mut m.vertices)
-    m
+/// The land as a model, in summer and dry, its water apart.
+pub fn Land.model(l: Land) -> weather.mesh.Mesh {
+    weather.mesh.Mesh { vertices: l.built.mesh.vertices.clone(), indices: l.built.mesh.indices.clone(), water: l.lake.clone() }
+}
+
+/// What a moment and the village's lamp need of a land `write` wrote, without reading the rest.
+@derive(Copy)
+pub struct Head { altitude: f32, latitude: f32, village: [f32; 3] }
+
+pub fn head_of(numbers: [f32]) -> Option<Head> {
+    if numbers.len() < HEAD { return .None }
+    .Some(Head { altitude: numbers[0], latitude: numbers[1], village: [numbers[7], numbers[8], numbers[9]] })
 }
 
 /// Its triangles; they stay as they are while the colours change.
@@ -277,7 +305,9 @@ priv fn point(e: f32, north: f32, z: f32) -> [f32; 3] { [e, weather.mesh.NORTH *
 priv fn ring(k: u64) -> u64 { if k == 0 { 0 } else { 1 + 3 * k * (k - 1) } }
 
 /// The top of the land: rings of even triangles, lit smoothly. Returns its highest point.
-priv fn ground(mut b: Build, s: Terrain, roads: [Vec<[f32; 2]>], latitude: f32, centre: f32) -> f32 {
+priv fn ground(mut b: Build, s: Terrain, roads: [Vec<[f32; 2]>], latitude: f32, centre: f32) -> (f32, Vec<f32>, Vec<bool>) {
+    let levels: Vec<f32> = []
+    let sea: Vec<bool> = []
     let first = b.mesh.count().to_u32()
     let top: f32 = FLOOR
     let flat: [f32; 3] = [0.0, 0.0, 1.0]
@@ -293,6 +323,9 @@ priv fn ground(mut b: Build, s: Terrain, roads: [Vec<[f32; 2]>], latitude: f32, 
             top = std.f32.max(top, spot.z)
             let (colour, material, of) = surface_colour(s, spot, e, north, roads, latitude, centre, turn)
             let _ = b.mesh.vertex(point(e, north, spot.z), flat, colour, material)
+            let wet = spot.water > 0.5 && spot.surface != DRY
+            levels.push(if wet { spot.surface } else { DRY })
+            sea.push(wet && spot.sea)
             b.label(Tag { of, altitude: spot.altitude, steep: spot.steep, chance: weather.noise.rough(e * 24.0, north * 24.0, s.seed + 5) })
         }
     }
@@ -314,7 +347,35 @@ priv fn ground(mut b: Build, s: Terrain, roads: [Vec<[f32; 2]>], latitude: f32, 
     }
     smooth_normals(mut b.mesh, first.to_u64(), 0)
     hollow_and_crest(mut b, first.to_u64())
-    top
+    (top, levels, sea)
+}
+
+/// The water: level triangles where the ground's net has wet corners, at the surface there (`levels`: of each of
+/// the ground's vertices, `DRY` for none). Where the ground is over them they are not seen.
+priv fn lake(mut b: Build, levels: [f32], sea: [bool]) -> Vec<u32> {
+    let ground = levels.len()
+    // the water's vertex over each of the ground's, 0 for none yet
+    let over = Vec.filled(ground, 0u32)
+    let out: Vec<u32> = []
+    let t: u64 = 0
+    while t + 2 < b.mesh.indices.len() {
+        let at: [u64; 3] = [b.mesh.indices[t].to_u64(), b.mesh.indices[t + 1].to_u64(), b.mesh.indices[t + 2].to_u64()]
+        t += 3
+        if at[0] >= ground || at[1] >= ground || at[2] >= ground { break }
+        let level = std.f32.max(levels[at[0]], std.f32.max(levels[at[1]], levels[at[2]]))
+        if level == DRY { continue }
+        let salt = sea[at[0]] || sea[at[1]] || sea[at[2]]
+        for v in at {
+            if over[v] == 0 {
+                let p: [f32; 3] = [b.mesh.vertices[v * 10], b.mesh.vertices[v * 10 + 1], level]
+                over[v] = b.mesh.vertex(p, [0.0, 0.0, 1.0], weather.mesh.rgb(if salt { 0x1d4a68u32 } else { 0x24525cu32 }), weather.mesh.material(WAVES, 0.0))
+                let altitude = b.tags[v].altitude
+                b.label(Tag { of: if salt { .Sea } else { .Water }, altitude })
+            }
+            out.push(over[v])
+        }
+    }
+    out
 }
 
 /// Each vertex from `first` on takes the normal of the faces round it (indices from `from` on), turned upward.
@@ -397,14 +458,11 @@ priv fn woods(s: Terrain, e: f32, north: f32) -> f32 {
 priv fn surface_colour(s: Terrain, spot: Spot, e: f32, north: f32, roads: [Vec<[f32; 2]>], latitude: f32, centre: f32, turn: f32) -> ([f32; 3], f32, Of) {
     let speck = weather.noise.smooth(e * 60.0, north * 60.0, s.seed + 30) - 0.5
     let patch = weather.noise.rough(e * 9.0, north * 9.0, s.seed + 31)
+    // the bed under the water: sand by the shore, mud further out
     if spot.water > 0.5 {
-        let shallow = weather.mesh.rgb(0x5f9a9c)
-        let dark = weather.mesh.rgb(0x2b5b72)
-        let c = weather.mesh.blend(shallow, dark, std.f32.max(spot.deep, (spot.water - 0.5) * 1.6))
-        let swell = weather.noise.rough((e + north * 0.4) * 9.0, (north - e * 0.4) * 24.0, s.seed + 35) - 0.5
-        let foam = if spot.sea { std.f32.smoothstep(0.66, 0.52, spot.water) } else { 0.0 }
-        let c = weather.mesh.blend(weather.mesh.shade(c, 1.0 + speck * 0.05 + swell * 0.3), weather.mesh.rgb(0xd5e6e4), foam * 0.75)
-        return (c, weather.mesh.material(0.08, 0.0), if spot.sea { .Sea } else { .Water })
+        let out = std.f32.max(spot.deep, std.f32.smoothstep(0.55, 0.9, spot.water))
+        let c = weather.mesh.blend(weather.mesh.rgb(0xa8946a), weather.mesh.rgb(0x3a4434), out)
+        return (weather.mesh.shade(c, 1.0 + speck * 0.2 + (patch - 0.5) * 0.3), weather.mesh.material(0.9, 0.0), .Fixed)
     }
     let treeline = treeline(latitude)
     let colour = weather.mesh.blend(weather.mesh.rgb(0x6c8b45), weather.mesh.rgb(0x93a75a), (patch - 0.35) * 2.5)
@@ -443,7 +501,8 @@ priv fn surface_colour(s: Terrain, spot: Spot, e: f32, north: f32, roads: [Vec<[
         colour = weather.mesh.blend(colour, weather.mesh.rgb(0xc4b496), road)
         if road > 0.5 { of = .Road }
     }
-    (weather.mesh.shade(colour, 1.0 + speck * 0.14), weather.mesh.material(0.92, 0.0), of)
+    // as dark as ground is under an open sky; the grain (grain.blood) lies on it
+    (weather.mesh.shade(colour, 0.72 + speck * 0.12), weather.mesh.material(0.92, 0.0), of)
 }
 
 /// The patchwork: long fields in strips of their own direction. Returns its colour and whether a plough turns it.
@@ -475,12 +534,14 @@ priv fn sides(mut b: Build, s: Terrain) {
         let cos = std.f32.cos(a)
         let sin = std.f32.sin(a)
         let out: [f32; 3] = [cos, weather.mesh.NORTH * sin, 0.0]
-        let spot = s.spot_at(cos * TOP_RADIUS, sin * TOP_RADIUS)
-        let wet = spot.water > 0.5
+        let at = s.spot_at(cos * TOP_RADIUS, sin * TOP_RADIUS)
+        let wet = at.water > 0.5
+        // under water the side reaches up to the surface
+        let spot = Spot { z: if wet { at.surface } else { at.z }, ..at }
         let v = (edge + j) * 10
-        let turf: [f32; 3] = [b.mesh.vertices[v + 6], b.mesh.vertices[v + 7], b.mesh.vertices[v + 8]]
-        let skin = b.mesh.vertices[v + 9]
-        let tag = b.tags[edge + j]
+        let turf: [f32; 3] = if wet { weather.mesh.rgb(0x35707a) } else { [b.mesh.vertices[v + 6], b.mesh.vertices[v + 7], b.mesh.vertices[v + 8]] }
+        let skin = if wet { weather.mesh.material(0.1, 0.0) } else { b.mesh.vertices[v + 9] }
+        let tag = if wet { Tag { of: .Fixed } } else { b.tags[edge + j] }
         let tint = 0.93 + weather.noise.chance(j.to_i64(), 3, s.seed + 50) * 0.14
         let wave = weather.noise.smooth(j.to_f32() / 17.0, 0.5, s.seed + 51)
         let wave2 = weather.noise.smooth(j.to_f32() / 29.0, 1.5, s.seed + 52)

@@ -51,6 +51,13 @@ frame: half sizes, x right, y down the plane towards the person, z up, 0 at its 
   which is what is seen with no room on the card; with `multiplies` it is multiplied with it (a grain for leaves,
   stone). Filtered with all smaller sizes and anisotropy; pictures repeat. A feed hands one over with
   `thing.kind.write_picture`, and the app finds it in `Known.pictures`.
+- `Fittings`: a second, small `Model` (8,000 vertices, 24,000 indices) for what changes often: drawn and lit like
+  the model, throwing its shadow and taken by the pointer, but what the desk works out once from the model's ground
+  is of the model alone, so a new one costs little. Vertex colours only.
+- `Surroundings.coat` (`Coat`) and `Model.coat`: how the surfaces are at a moment (snow, wet, season), set without
+  a new model or copies. Each vertex says which two other colours it goes over to and where it moves, each by one of
+  the coat's eight shares, and how what settles lies on it. A `Place` may name a share by which its tint goes over
+  to another, each in its own time. Water gone over to its other colour is a face: frozen.
 - `Copies`: up to 8 shapes (a `Model`, and a coarser `far` one if there is one) drawn at up to 20,000 places
   altogether: `Place { at, turn, size, tint }`. They are lit like the model, their normals taken as given, and
   with the model they shade each other by the desk's daylight. Small on screen they are drawn coarse, under a px

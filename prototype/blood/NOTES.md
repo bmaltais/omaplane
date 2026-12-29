@@ -1430,6 +1430,34 @@ Not built here; surroundings, haze, water and the rest followed (below).
 Not built: a setting for how much detail is drawn (the shader has the plain path, `rich.sky.w`, nothing sets it),
 a comparison with Cycles, a check of shimmer on a turning land.
 
+## The weather looks photographed, step 1 (2026-12-29, prototype/blood-real)
+
+- The weather uses surroundings, copies, water and a grain picture (weather/README.md). Desk changes, all general:
+  `thing.kind.Place.stretch` (a copy drawn taller), soft bodies shade a model with surroundings from its
+  surroundings' sun (also over its water), and the picture of what stands round a point is made again only when the
+  model's ground or the copies change, not for a model that is only painted anew.
+- Measured (RTX 3090, the land about 800 px wide, playing): card 1.5 ms a frame at the median, 2.8 at p95.
+  Processor 1.4 ms median, 14 ms p99, 47 ms max.
+- Not done (issue 85): satellite pictures, and an hour step under 4 ms. The way seen for the second: snow, wet and
+  the chosen block as uniforms (the `spare` words of rich.wgsl's `Rich`), so that no model is sent for an hour.
+- The owner's target for the look (a photo of a diorama, kept in the workbench, reference only) is not met. Left,
+  cheap and large first: a few large near trees with trunk, branches and a clumped crown; soft side light with
+  darkening where things meet; a wooden base with grain and a lip under the cut earth; uneven ground (moss, gravel,
+  tufts, fallen leaves); small warm windows by day too; blossom in spring. The person's true land, the ring and
+  the hour's weather stay.
+
+## An hour step without a new model (2026-12-29, prototype/blood-real)
+
+- Measured, the weather playing: an hour step cost 14 ms (p99; worst 21): the sky picture made again (7 ms, because
+  the lit block of the rim stands higher, so the model's ground was another), the height picture and checks of the
+  whole model (3.4 ms), and the app painting its land anew (2 ms). Every frame also read the whole kept land.
+- Now what changes by the hour is values the card applies (`thing.kind.Coat`, with `Model.coat` saying what each
+  vertex makes of it) or a small part of its own (`Brought.Fittings`, the rim), written into its own stretch of
+  the card. After: p99 0.9 ms, worst 2 ms, also with snow, rain and frost coming and going hour by hour; a step
+  itself about 0.5 ms. Single frames of 5 to 8 ms were seen once in four runs on a machine also building for others.
+- The coats are read by the vertex shaders from a second storage buffer by the vertex's index, so no pipeline
+  has another vertex stream.
+
 ## Delete asks before closing (2026-12-29, prototype/blood-delete)
 
 - **Who gets `Delete`** is the record `Ctrl+Z` already kept, widened from "typed into an app last" to what was

@@ -13,7 +13,15 @@ const MODEL_VERTEX_BYTES: u64 = 400000 * 40
 const MODEL_INDEX_BYTES: u64 = 1200000 * 4
 /// Their places in pictures, three floats a vertex beside them (thing.kind.SKIN).
 const MODEL_SKIN_BYTES: u64 = 400000 * 12
-const MODEL_BYTES: u64 = BLOCK_BYTES + MODEL_VERTEX_BYTES + MODEL_INDEX_BYTES + MODEL_SKIN_BYTES + PLACE_BYTES
+/// And what each makes of the moment (brought_send.blood's COAT_WORDS), read by the vertex shaders.
+const MODEL_COAT_BYTES: u64 = 400000 * 40
+const MODEL_BYTES: u64 = BLOCK_BYTES + MODEL_VERTEX_BYTES + MODEL_INDEX_BYTES + MODEL_SKIN_BYTES + PLACE_BYTES + MODEL_COAT_BYTES
+/// The last of that room is each thing's fittings, one stretch each (brought_send.blood's CARD_VERTICES is what is
+/// before them).
+const FIT_VERTICES: u64 = 8000
+const FIT_INDICES: u64 = 24000
+const FIT_VERTEX: u64 = 400000 - 8 * FIT_VERTICES
+const FIT_INDEX: u64 = 1200000 - 8 * FIT_INDICES
 
 /// `buffer` 0: not made.
 @derive(Copy)
@@ -54,6 +62,8 @@ struct Models {
     bare: Picture = Picture { image: 0, memory: 0, view: 0 }
     compare: u64 = 0
     shade_due: u32 = 0
+    /// How many indices each slot's fittings have.
+    fit_n: [u32; 8] = [0; 8]
 }
 
 /// Makes all of it, or when there is no room none of it.
@@ -84,11 +94,14 @@ fn Card.ready_models(mut c: Card) -> bool needs { Vk, Mem, std.sys.Stdio, std.Un
 /// The bindings and pipelines; `drop` stays 0 when any of them had no room.
 fn Card.model_pipes(c: Card, mut m: Models) needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
     reset(c.pad)
-    // one storage buffer (7), seen by the vertex and fragment stages
-    let entry = keep(c.pad, SetLayoutBinding { binding: 0, descriptorType: 7, descriptorCount: 1, stageFlags: 17, pImmutableSamplers: 0 })
-    let set_layout = keep(c.pad, SetLayoutCreateInfo { sType: 32, pNext: 0, flags: 0, bindingCount: 1, pBindings: entry })
+    // two storage buffers (7): the blocks, seen by the vertex and fragment stages, and the coats, by the vertex
+    let entry = keep(c.pad, [
+        SetLayoutBinding { binding: 0, descriptorType: 7, descriptorCount: 1, stageFlags: 17, pImmutableSamplers: 0 }
+        SetLayoutBinding { binding: 1, descriptorType: 7, descriptorCount: 1, stageFlags: 1, pImmutableSamplers: 0 }
+    ])
+    let set_layout = keep(c.pad, SetLayoutCreateInfo { sType: 32, pNext: 0, flags: 0, bindingCount: 2, pBindings: entry })
     if !c.made(Vk.create_set_layout(c.device, set_layout, 0, mut m.set_layout), "vkCreateDescriptorSetLayout") { return }
-    let size = keep(c.pad, DescriptorPoolSize { r#type: 7, descriptorCount: 1 })
+    let size = keep(c.pad, DescriptorPoolSize { r#type: 7, descriptorCount: 2 })
     let pool = keep(c.pad, DescriptorPoolCreateInfo { sType: 33, pNext: 0, flags: 0, maxSets: 1, poolSizeCount: 1, pPoolSizes: size })
     if !c.made(c.vk_pool(pool, mut m.pool), "vkCreateDescriptorPool") { return }
     let layouts = keep(c.pad, [m.set_layout])
@@ -100,6 +113,12 @@ fn Card.model_pipes(c: Card, mut m: Models) needs { Vk, Mem, std.sys.Stdio, std.
         pImageInfo: 0, pBufferInfo: blocks, pTexelBufferView: 0
     })
     Vk.update_sets(c.device, 1, write, 0, 0)
+    let coats = keep(c.pad, DescriptorBufferInfo { buffer: m.buffer, offset: coats_at(), range: MODEL_COAT_BYTES })
+    let second = keep(c.pad, WriteDescriptorSet {
+        sType: 35, pNext: 0, dstSet: m.set, dstBinding: 1, dstArrayElement: 0, descriptorCount: 1, descriptorType: 7
+        pImageInfo: 0, pBufferInfo: coats, pTexelBufferView: 0
+    })
+    Vk.update_sets(c.device, 1, second, 0, 0)
     // the desk's set, then the models'
     let both = keep(c.pad, [c.set_layout, m.set_layout])
     let whole = keep(c.pad, PipelineLayoutCreateInfo { sType: 30, pNext: 0, flags: 0, setLayoutCount: 2, pSetLayouts: both, pushConstantRangeCount: 0, pPushConstantRanges: 0 })
@@ -184,8 +203,8 @@ fn Card.write_block(mut c: Card, slot: u32, at: u64, words: [f32]) -> bool needs
     true
 }
 
-fn Card.write_mesh(mut c: Card, verts: [f32], index: [u32], skin: [f32]) -> bool needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
-    if verts.len() * 4 > MODEL_VERTEX_BYTES || index.len() * 4 > MODEL_INDEX_BYTES || skin.len() * 4 > MODEL_SKIN_BYTES || !c.ready_models() { return false }
+fn Card.write_mesh(mut c: Card, verts: [f32], index: [u32], skin: [f32], coat: [f32]) -> bool needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
+    if verts.len() * 4 > 40 * FIT_VERTEX || index.len() * 4 > 4 * FIT_INDEX || skin.len() * 4 > 12 * FIT_VERTEX || coat.len() * 4 > 40 * FIT_VERTEX || !c.ready_models() { return false }
     c.idle()
     // the sun's picture is of these
     c.sun_due = true
@@ -193,7 +212,35 @@ fn Card.write_mesh(mut c: Card, verts: [f32], index: [u32], skin: [f32]) -> bool
     c.models.shade_due = 0xffu32
     if !index.is_empty() { let _ = Mem.from_u32(c.models.mapped + BLOCK_BYTES + MODEL_VERTEX_BYTES, index, index.len() * 4) }
     if !skin.is_empty() { let _ = Mem.from_f32(c.models.mapped + BLOCK_BYTES + MODEL_VERTEX_BYTES + MODEL_INDEX_BYTES, skin, skin.len() * 4) }
+    if !coat.is_empty() { let _ = Mem.from_f32(c.models.mapped + coats_at(), coat, coat.len() * 4) }
     true
+}
+
+/// The fittings of the thing in `slot`, into its own stretch: no places in pictures, no coat.
+fn Card.write_fittings(mut c: Card, slot: u32, verts: [f32], index: [u32]) -> bool needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
+    let at = slot.to_u64()
+    if slot >= 8 || verts.len() > 10 * FIT_VERTICES || index.len() > FIT_INDICES { return false }
+    if c.models.buffer == 0 && (index.is_empty() || !c.ready_models()) { return index.is_empty() }
+    c.idle()
+    c.sun_due = true
+    c.models.shade_due |= 1u32 << slot
+    c.models.fit_n[at] = index.len().to_u32()
+    if index.is_empty() { return true }
+    let first = FIT_VERTEX + at * FIT_VERTICES
+    let n = verts.len() / 10
+    let _ = Mem.from_f32(c.models.mapped + BLOCK_BYTES + 40 * first, verts, verts.len() * 4)
+    let _ = Mem.from_u32(c.models.mapped + BLOCK_BYTES + MODEL_VERTEX_BYTES + 4 * (FIT_INDEX + at * FIT_INDICES), index, index.len() * 4)
+    let none = Vec.filled(n * 10, 0.0f32)
+    let _ = Mem.from_f32(c.models.mapped + BLOCK_BYTES + MODEL_VERTEX_BYTES + MODEL_INDEX_BYTES + 12 * first, none.view_of(), n * 12)
+    let _ = Mem.from_f32(c.models.mapped + coats_at() + 40 * first, none.view_of(), n * 40)
+    true
+}
+
+/// Body `i`'s fittings with the pipeline bound, as instance `first`.
+fn Card.draw_fittings(c: Card, i: u32, first: u32) needs { Vk } {
+    let slot = (c.draws_of(i, 0) - 1).to_u64()
+    if c.models.fit_n[slot] == 0 { return }
+    Vk.draw_indexed(c.cb, c.models.fit_n[slot], 1, (FIT_INDEX + slot * FIT_INDICES).to_u32(), (FIT_VERTEX + slot * FIT_VERTICES).to_i32(), first)
 }
 
 /// The numbers of `draws` for each body (thing_light.blood).
@@ -289,6 +336,7 @@ fn Card.draw_own(c: Card, i: u32) needs { Vk, Mem, std.Unsafe } {
         // the water's indices follow the others, and without surroundings are as they are
         let wet = c.draws_of(i, 15)
         Vk.draw_indexed(c.cb, c.draws_of(i, 3) + if rich { 0u32 } else { wet }, 1, c.draws_of(i, 2), c.draws_of(i, 4).to_i32(), first)
+        c.draw_fittings(i, first)
         if rich {
             c.draw_copies(i)
             if wet > 0 {
@@ -321,4 +369,5 @@ fn Card.cast_model(c: Card, i: u32) needs { Vk, Mem, std.Unsafe } {
     c.bind_models()
     Vk.bind_pipeline(c.cb, 0, c.models.cast)
     Vk.draw_indexed(c.cb, c.draws_of(i, 3), 1, c.draws_of(i, 2), c.draws_of(i, 4).to_i32(), c.instance_of(i) | (c.meshes + i))
+    c.draw_fittings(i, c.instance_of(i) | (c.meshes + i))
 }

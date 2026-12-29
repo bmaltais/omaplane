@@ -18,13 +18,19 @@ plays. A drag of the land moves the thing; the wheel over its ring sizes it.
 Settings (its menu and the search): °C or °F, km/h, mph or m/s, 12 or 24 hours (each "as the place has it" at
 first), seconds a turn, plays by itself.
 
+The land stands in its own light (`thing.kind.Surroundings`, `light.blood`): the sun of the hour where it truly is,
+warm and low in the evening, the moon by night, sky and ground light by hour and cloud, haze by fog and rain, lit
+windows and a village lamp after dusk. Single clouds shade it. Trees, bushes and houses are copies of eight shapes,
+each with its own size, height, turn and tint; lakes and sea are water. Over the land's triangles lies a small grain.
+
+A turn is the thing's matrix. The land is grown once (`Kind.keep`), and its model and copies are made once: snow,
+wet, frost, seasons and leaves are a few values the card puts on them (`thing.kind.Coat`, `paint.blood`). An hour
+step makes only the rim again (`Fittings`), about half a ms of the main loop.
+
 **Stepped into** (double click, Enter) its HUD says what the words before the land say, which are left out: the
 temperature in large with sky, wind, feels like, time and place; play or stop (Space); the next 24 hours as a line of
 time, temperature as a line, rain (snow: paler) as bars, the shown hour marked, to drag or wheel to a whole hour; and
 °C or °F. D and A are the hour after and before, as the arrows.
-
-A turn is the thing's matrix. The land is grown once (`Kind.keep`) and the model made again only when a step of
-the weather or the hour shows: 13 to 14 ms of the desk's main loop each time, 0.25 ms otherwise.
 
 ## The files
 
@@ -36,7 +42,8 @@ the weather or the hour shows: 13 to 14 ms of the desk's main loop each time, 0.
 | `read.blood`, `forecast.blood` | strict JSON in; whatever a server sends is read or refused |
 | `known.blood` | all that is known as plain values, written as one list of numbers and one short text |
 | `hour.blood`, `sky.blood`, `words.blood` | the weather of any moment, eased between the hours; sun, moon and phase; the words |
-| `heights.blood`, `land.blood`, `town.blood`, `paint.blood` | the land: shape, water, sides and base; village, roads and trees; the colours of a moment |
+| `heights.blood`, `land.blood`, `town.blood`, `paint.blood` | the land: shape, water, sides and base; roads and where houses and trees stand; what a moment makes of it |
+| `flora.blood`, `grain.blood`, `light.blood` | the shapes of trees and houses as copies; the ground's grain; the light and air of a moment |
 | `rim.blood`, `sunpath.blood` | the ring of 24 hours; the sun's way over the model and back from a ray to its hour |
 | `air.blood` | clouds, fog, rain and snow as lists |
 | `app.blood` | the app (`thing.kind`): messages, settings, versions and parts, the words |
@@ -49,7 +56,7 @@ the weather or the hour shows: 13 to 14 ms of the desk's main loop each time, 0.
 
 In the frame of a thing (`thing.kind`): half sizes, x east, **y down the plane, so north is -y**, z up, 0 at the
 foot. Ten numbers a vertex: place, normal, colour (linear), and `rough + 2 * round(8 * glow)`. The land's edge is at
-0.8, the rim between 0.85 and 0.995; 35,000 to 42,000 triangles with the rim. `Soft`, `Drops` and `Lamp` are the
+0.8, the rim between 0.85 and 0.995; 31,000 to 33,000 triangles for the land, the rim and the copies on top. `Soft`, `Drops` and `Lamp` are the
 desk's, field by field.
 
 The feed writes `Known.pack` behind four numbers (layout, time, what it waits for); the app reads it back. Nothing
@@ -62,7 +69,8 @@ How it is made:
 - **Height**: a range of `r` m stands `0.07 + 0.3 r / (r + 600)` half sizes tall, so flat country still has a
   shape and a mountain fits.
 - **The same place, the same land**: everything strewn comes from the place's coordinates.
-- **The moment** changes colours only (snow, wet, season, lamps), so a grown land is kept and painted again.
+- **The moment** is values on the card (snow, wet, ice, season, leaves), worked out from the hour; what each
+  vertex makes of them is made once with the model.
 
 ## What leaves the computer
 
@@ -74,13 +82,13 @@ Open-Meteo's geocoding. Without a place file `geo.omarchy.org` is asked, as Omar
 
 - The heights are a grid of 24 by 24 over 12 km: Open-Meteo takes 600 coordinates a minute.
 - A change of daylight saving within the eight days is not seen: the answer has one offset for all of them.
-- The land has no rivers, and its village and roads are made up.
+- The land has no rivers, and its village and roads are made up. Its colours are made up too (satellite pictures
+  are not fetched yet).
 
 ## Check
 
     blood test weather               # in prototype/: no network
     blood/tools/sample.sh            # in prototype/: part "weather" drives it in a hidden window, no network
-    tools/pictures.sh [SCENE...]     # here: made-up weather over three lands, rendered by Blender in build/pictures
     blood build weather.check.main -o build/check --release
     build/check time testdata
     build/check files DIR testdata SCENE   # a made-up place as the cache would hold it (DIR: a test's own)
