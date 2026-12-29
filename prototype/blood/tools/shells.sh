@@ -29,7 +29,7 @@ windows_outside() { swaymsg -t get_tree | jq -r '.. | objects | select(.pid? and
 
 part_kept() {
   local sock shell x y before
-  run --do 'app.start test-term' --do 'app.move slab.1 40 80' --do 'view.set 960 540'
+  run --do 'app.start test-term' --do 'app.move slab.1 40 80' --do 'view.set 960 540' --do 'group.new slab.1'
   until_ "a terminal" "slab.1 running"
   settle
   [ "$(sockets | wc -l)" = 1 ] || fail "no kept shell: $(sockets)"
@@ -61,6 +61,7 @@ part_kept() {
   kill -0 "$shell" 2>/dev/null || fail "the shell ended with the desk"
   run
   until_ "the shell's slab again" "slab.1 running"
+  until_ "not back in its group" "group 1: slab.1 at="
   holds "not where it was: $(place slab.1), was $before" eval '[ "$(place slab.1)" = "$before" ]'
   settle
   type_in "echo \$mark >$dir/mark"

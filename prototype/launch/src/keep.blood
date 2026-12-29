@@ -6,6 +6,7 @@
 ///     desktop id
 ///     title
 ///     the terminal, as a shell reads it
+///     the desk's number for its slab (0: none yet)
 namespace launch
 
 /// The settings the keeper's servers run with, never the person's own: no status line, no prefix, the wheel over
@@ -75,6 +76,8 @@ pub struct Shell {
     place: [i64; 4] = [0; 4]
     /// Its slab is a tile.
     parked: bool = false
+    /// The desk's number for its slab: what the desk keeps by number is the shell's again when it comes back.
+    of: u32 = 0
 }
 
 pub struct Keeper {
@@ -201,7 +204,7 @@ fn Keeper.note_path(k: Keeper, name: str) -> str { "${k.dir}/$name.${k.me}" }
 fn Keeper.client(k: Keeper, name: str) -> Vec<str> { [k.tmux.clone(), "-S", k.socket(name), "-f", k.conf.clone()] }
 
 fn Keeper.write(k: Keeper, s: Shell) needs { std.sys.Fs } {
-    let text = "${s.place[0]} ${s.place[1]} ${s.place[2]} ${s.place[3]}${if s.parked { " parked" } else { "" }}\n${s.id}\n${s.title}\n${s.terminal}\n"
+    let text = "${s.place[0]} ${s.place[1]} ${s.place[2]} ${s.place[3]}${if s.parked { " parked" } else { "" }}\n${s.id}\n${s.title}\n${s.terminal}\n${s.of}\n"
     // unwritten: the shell goes on, and the next workspace does not know of it
     let _ = written(k.note_path(s.name), text)
 }
@@ -381,13 +384,14 @@ fn Launcher.forget(mut l: Launcher, i: u64) needs { std.sys.Fs } {
 }
 
 /// Where the desk has the shell the terminal `pid` shows; written down when it is elsewhere than before.
-pub fn Launcher.placed(mut l: Launcher, pid: i32, place: [i64; 4], parked: bool) needs { std.sys.Fs } {
+pub fn Launcher.placed(mut l: Launcher, pid: i32, place: [i64; 4], parked: bool, of: u32) needs { std.sys.Fs } {
     for i in 0..l.keeper.shells.len() {
         if l.keeper.shells[i].pid != pid { continue }
         let was = l.keeper.shells[i].place
-        if was[0] == place[0] && was[1] == place[1] && was[2] == place[2] && was[3] == place[3] && l.keeper.shells[i].parked == parked { return }
+        if was[0] == place[0] && was[1] == place[1] && was[2] == place[2] && was[3] == place[3] && l.keeper.shells[i].parked == parked && l.keeper.shells[i].of == of { return }
         l.keeper.shells[i].place = place
         l.keeper.shells[i].parked = parked
+        l.keeper.shells[i].of = of
         l.keeper.write(l.keeper.shells[i])
     }
 }
@@ -423,6 +427,8 @@ pub struct Returned {
     title: str
     place: [i64; 4]
     parked: bool
+    /// The number its slab had.
+    was: u32
 }
 
 /// Opens a terminal on each shell a workspace that is gone left behind, as many as `most`.
@@ -437,7 +443,8 @@ pub fn Launcher.bring_back(mut l: Launcher, most: u64) -> Vec<Returned> needs { 
         if numbers.len() == 4 || parked {
             for i in 0..4u64 { place[i] = std.num.parse_i64(numbers[i]) catch { std.Malformed { .. } | std.Overflow { .. } => { 0i64 } } }
         }
-        let shell = Shell { name: found.0.clone(), pid: 0, id: lines[1].clone(), title: lines[2].clone(), terminal: lines[3].clone(), place, parked }
+        let was: u32 = if lines.len() < 5 { 0u32 } else { std.num.parse_u32(lines[4]) catch { std.Malformed { .. } | std.Overflow { .. } => { 0u32 } } }
+        let shell = Shell { name: found.0.clone(), pid: 0, id: lines[1].clone(), title: lines[2].clone(), terminal: lines[3].clone(), place, parked, of: was }
         let attach: Vec<str> = l.keeper.client(shell.name)
         attach.push("attach")
         let line = "exec ${shell.terminal} -e ${std.text.join(attach.map { w => quoted(w) }, " ")}"
@@ -454,7 +461,7 @@ pub fn Launcher.bring_back(mut l: Launcher, most: u64) -> Vec<Returned> needs { 
         }
         l.keeper.write(shell)
         l.children.push(Child { pid, id: shell.id.clone(), fd: Posix.pidfd(pid, 0u32), running: true })
-        out.push(Returned { pid, id: shell.id.clone(), title: shell.title.clone(), place, parked })
+        out.push(Returned { pid, id: shell.id.clone(), title: shell.title.clone(), place, parked, was })
         l.keeper.shells.push(move shell)
     }
     out

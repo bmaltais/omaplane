@@ -1204,7 +1204,11 @@ keys, any resize; a tile has no keys of its own (the menu closes it).
   in the group in use as an app does; fitting refuses when something foreign lies between the members.
 - Not covered: a member's window that grows by itself where the tray cannot (it sticks out, and may reach the
   name of another part of its own tray).
-- Belonging is `Plane.belong`, not a field of the object, so that a window its shell brings back later is still in.
+- Belonging is `Plane.belong`, not a field of the object, so that a window its shell brings back later is still
+  in: the shell's note carries the number its slab had, and `Plane.renumber` moves the belonging to the new one.
+- Driven by hand in a hidden session, which found: a member took no clicks (all tops are as high as the tray's,
+  and of two as near the later wins: `top_met` now takes mats first), a tray's sides did nothing (the hands called
+  it by a slab's name), and a kept shell came back out of its group.
 - **Left:** typing the name as a group is made, rename by menu and double click, undoable (the name is given by
   `group.name`); the tray as a plate in the dock's model; names when drawn back; several selected objects (there
   is no selection yet); the folded group.
