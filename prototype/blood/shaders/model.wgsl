@@ -486,7 +486,10 @@ fn thickness(s: u32, p: vec3f, b: Body, fine: bool) -> f32 {
     }
     var rough = 0.0;
     if billows > 0.01 {
-        var n = 0.62 * bumps(k * 14.0) + 0.38 * bumps(k * 33.0);
+        var n = 0.62 * bumps(k * 14.0);
+        // outside whatever the smaller ones add: they are not asked
+        if b.inside + billows * (n + 0.56 - 0.42) * 1.6 + 0.3 * (1.0 - billows) <= 0.0 { return 0.0; }
+        n += 0.38 * bumps(k * 33.0);
         if fine { n = 0.82 * n + 0.18 * bumps(k * 70.0); }
         rough = billows * (n - 0.42) * 1.6;
         // a flat base stays flat
@@ -561,14 +564,14 @@ struct C { @builtin(position) clip: vec4f, @location(0) world: vec3f, @location(
     // looked into against the light, thin edges shine
     let against = pow(max(dot(way, sunward), 0.0), 6.0);
     let down = smoothstep(0.15, 0.95, -way.z);
-    let step = 0.013;
+    let step = 0.014;
     // each pixel begins a different part of a step in, so that the steps are not seen as rings
     t = max(t, 0.0) + 0.7 * step * fract(52.9829189 * fract(dot(f.clip.xy, vec2f(0.06711056, 0.00583715))));
     var left = 1.0;
     var colour = vec3f(0.0);
     var deep = 0.0;
     for (var k = 0; k < 120; k++) {
-        if t > end || left < 0.05 { break; }
+        if t > end || left < 0.09 { break; }
         closes = 0;
         var next = end + 1.0;
         for (var i = 0; i < hits; i++) {
@@ -583,18 +586,18 @@ struct C { @builtin(position) clip: vec4f, @location(0) world: vec3f, @location(
         let p = eye + way * t;
         if p.z < slots[s].hi.z && all(p.xy > slots[s].lo.xy) && all(p.xy < slots[s].hi.xy) && p.z < ground(s, p.xy) { break; }
         let b = body_at(s, p);
-        // the deeper in, the less it shows: longer steps
-        let stride = step * (1.0 + 2.2 * (1.0 - left));
+        // the deeper in, the less it shows, and a thin mist has no detail to step over: longer steps
+        let stride = step * (1.0 + 2.2 * (1.0 - left)) * clamp(9.0 / (b.thick + 1.0), 1.0, 2.5);
         if b.inside < -0.55 {
             t += 2.5 * stride;
             continue;
         }
-        let d = thickness(s, p, b, true) * (1.0 - b.make.w * down);
+        // no one step hides too much, or where it happens to fall is seen as grain
+        let d = min(thickness(s, p, b, true), 32.0) * (1.0 - b.make.w * down);
         if d > 0.05 {
-            // the billow's own shade, from the bodies as they are here, and the shade of what is further off
-            let q = p + high_sun * 0.014;
-            let far = p + high_sun * 0.06;
-            let tau = thickness(s, q, b, false) * 0.04 + thickness(s, far, body_at(s, far), false) * 0.07;
+            // the billow's own shade, from the bodies as they are here (asking again where the light comes from
+            // costs as much as the march itself); what is further off shades by how high in them it is
+            let tau = thickness(s, p + high_sun * 0.016, b, false) * 0.065;
             // light that has been scattered more than once goes further
             let lit = max(exp(-tau * 1.3), 0.3 * exp(-tau * 0.3));
             // the flat underside is in the shade of all above it
@@ -611,7 +614,7 @@ struct C { @builtin(position) clip: vec4f, @location(0) world: vec3f, @location(
         t += stride;
     }
     // what little was left unmarched is taken to be more of the same
-    if left < 0.05 {
+    if left < 0.09 {
         colour /= 1.0 - left;
         deep /= 1.0 - left;
         left = 0.0;
