@@ -1,0 +1,338 @@
+/// The console as an app of the plane: where it was put, whether it is open and how it floats; taking it, moving
+/// it, closing it, its actions, and what is kept of it over restarts. desk.blood draws it, console.mix says what
+/// it shows and does to the sound, lift.blood says how high it goes.
+namespace desk.app
+
+/// Its number where apps are numbered: the search's rows.
+const CONSOLE_APP: u32 = 4294967295
+/// How far off what takes no room is said to be.
+const AWAY: f32 = -10000000.0
+
+/// The console on the plane.
+@derive(Copy)
+struct Consoled {
+    open: bool = true
+    /// Its place (desk.blood: first_place).
+    at: [f32; 2]
+    floats: bool = false
+    /// When it was used last, as a slab's `used`; 0 while it lies.
+    used: u32 = 0
+    z: f32 = 0.0
+    from_z: f32 = 0.0
+    to_z: f32 = 0.0
+    /// It trades places with a slab, up or down.
+    trades: bool = false
+    /// While a button holds it: where the pointer was on the plane, where its place was, and where the pointer was
+    /// on the window.
+    held: Option<[f32; 6]> = .None
+    /// It was dragged since.
+    dragged: bool = false
+}
+
+/// Whether it takes room on the plane: an open one that lies.
+fn Consoled.lies(c: Consoled) -> bool { c.open && !c.floats }
+
+/// The footprint of what takes no room.
+fn nowhere() -> desk.geom.Rect { desk.geom.rect(AWAY, AWAY, 0.0, 0.0) }
+
+/// What the console takes among the things that lie.
+fn Page.footprint(p: Page) -> desk.geom.Rect { if p.plane.console.lies() { desk.scene.desk_footprint(p.scene.stand) } else { nowhere() } }
+
+/// What the plane keeps free of slabs: the console, and the room its columns grow into.
+fn Plane.kept(pl: Plane, desk_at: desk.geom.Rect) -> desk.geom.Rect {
+    if pl.console.lies() { desk.scene.room_kept(desk_at, pl.console.at) } else { desk_at }
+}
+
+/// Where it is drawn; a closed one stands nowhere and has no width.
+fn Page.console_stand(p: Page) -> desk.scene.Stand {
+    let c = p.plane.console
+    if !c.open { return desk.scene.Stand { x: AWAY, y: AWAY, w: 0.0 } }
+    let s = desk.scene.stand(c.at, p.mixer.width(), p.mixer.lead)
+    desk.scene.Stand { z: c.z, ..s }
+}
+
+/// Whether the pointer is on its frame: on the console, not on a control and not on what lies over it.
+fn Page.console_frame(p: Page, x: f32, y: f32) -> bool {
+    if p.v.board || !p.plane.console.open || p.plane.large is .Some(_) { return false }
+    if !(p.under(x, y) is .Ground) { return false }
+    let hit = p.hit(x, y)
+    if hit != 0 && p.plane.parts[hit.to_u64() - 1].rank == 0 { return false }
+    desk.scene.console_seen(p.scene.stand, x, y, p.v.w.to_f32(), p.v.h.to_f32(), p.v.camera.at) is .Some(_)
+}
+
+fn Page.console_focused(p: Page) -> bool { p.v.seat.focus != 0 && p.v.seat.focus == p.id_of("console") }
+
+/// Everything that shows where it is, is old.
+fn Page.console_changed_place(mut p: Page) {
+    p.slabs_moved()
+    p.solid_old = true
+    p.things_old = true
+    p.globals_old = true
+    p.ink_old = true
+}
+
+/// It is selected: the keys are the desk's and the ring is round it.
+fn Page.take_console(mut p: Page) needs { host.wire.Wire, host.wire.Server } {
+    p.take_keys()
+    p.v.thing = 0
+    p.v.seat.focus = p.id_of("console")
+    p.ink_old = true
+    p.solid_old = true
+}
+
+/// Of the pointer's events, the ones that take, drag and let go of the console. False: not one of them.
+fn Page.console_event(mut p: Page, ev: desk.ffi.Event) -> bool needs { host.wire.Wire, host.wire.Server } {
+    let c = p.plane.console
+    if ev.kind == desk.ffi.DOWN {
+        if ev.mods & desk.ffi.CTRL != 0 || !(p.v.drag is .Free) || !(p.v.hands.hold is .Nothing) || !p.console_frame(ev.x, ev.y) { return false }
+        p.take_console()
+        let at = p.on_plane(ev.x, ev.y, p.v.camera.at)
+        p.plane.console.held = .Some([at.0, at.1, c.at[0], c.at[1], ev.x, ev.y])
+        p.plane.console.dragged = false
+        return true
+    }
+    let .Some(held) = c.held else { return false }
+    if ev.kind == desk.ffi.MOTION {
+        p.v.at = [ev.x, ev.y]
+        if !c.dragged {
+            if std.f32.hypot(ev.x - held[4], ev.y - held[5]) <= DRAG_PX { return true }
+            p.plane.console.dragged = true
+            p.v.hands.riders = p.console_riders()
+            p.plane.raise_console()
+        }
+        let at = p.on_plane(ev.x, ev.y, p.v.camera.at)
+        p.place_console([held[2] + std.f32.round(at.0 - held[0]), held[3] + std.f32.round(at.1 - held[1])], p.v.hands.riders)
+        return true
+    }
+    if ev.kind == desk.ffi.UP {
+        p.plane.console.held = .None
+        if c.dragged { p.drop_console() }
+        return true
+    }
+    false
+}
+
+/// The things that stand on the console.
+fn Page.console_riders(p: Page) -> Vec<u32> {
+    let out: Vec<u32> = []
+    let on = desk.scene.desk_footprint(p.scene.stand)
+    for t in p.plane.things { if on.has(t.x, t.y) && p.plane.bearer(t).is_none() { out.push(t.id) } }
+    out
+}
+
+/// Puts its place at `at`; the things on it (`riders`) go along.
+fn Page.place_console(mut p: Page, at: [f32; 2], riders: [u32]) {
+    let far = FAR.to_f32()
+    let to: [f32; 2] = [std.f32.clamp(at[0], -far, far), std.f32.clamp(at[1], -far, far)]
+    let was = p.plane.console.at
+    if to == was { return }
+    for id in riders {
+        let .Some(i) = p.plane.thing_index(id) else { continue }
+        p.plane.things[i].x += to[0] - was[0]
+        p.plane.things[i].y += to[1] - was[1]
+    }
+    p.plane.console.at = to
+    p.console_changed_place()
+}
+
+/// Of those that are up it rests on top: it was used last.
+fn Plane.raise_console(mut pl: Plane) {
+    pl.uses += 1
+    pl.console.used = pl.uses
+}
+
+/// Let go of: it lies down where there is room and else stays floating.
+fn Page.drop_console(mut p: Page) {
+    let taken = p.plane.ground(nowhere(), 0)
+    p.plane.console.floats = !desk.place.clear(taken, desk.scene.desk_footprint(p.scene.stand), 0.0)
+    if !p.plane.console.floats { p.plane.console.used = 0 }
+    p.console_changed_place()
+}
+
+/// The free place nearest to where its footprint is, among the slabs that lie; its own riders go along.
+fn Page.make_room_for_console(mut p: Page) {
+    let taken = p.plane.ground(nowhere(), 0)
+    let on = desk.scene.desk_footprint(p.scene.stand)
+    if desk.place.clear(taken, on, 0.0) { return }
+    let at = desk.place.free(taken, on.w, on.h, PUT_GAP.to_f32(), [on.cx(), on.cy()], 1.0)
+    let c = p.plane.console.at
+    p.place_console([c[0] + std.f32.round(at.0.to_f32() - on.x), c[1] + std.f32.round(at.1.to_f32() - on.y)], p.console_riders())
+}
+
+/// It came or went: its parts did with it, and what moves is told apart by their numbers.
+fn Page.console_shown(mut p: Page) {
+    p.heard.shape = ""
+    p.console_changed()
+    p.console_changed_place()
+}
+
+/// Opens or closes it. The connection to the sound follows (live.blood).
+fn Page.open_console(mut p: Page, open: bool) {
+    if p.plane.console.open == open { return }
+    p.plane.console.open = open
+    p.plane.console.held = .None
+    if !open && p.console_focused() { p.v.seat.focus = 0 }
+    // at once, and not after the next try
+    if open { p.heard.redial = 1 }
+    p.console_shown()
+    // what was lying where it was lies there now: then it floats over that
+    if open && !p.plane.console.floats { p.drop_console() }
+}
+
+fn Page.lift_console(mut p: Page, up: Option<bool>) -> desk.act.Answer {
+    if !p.plane.console.open { return desk.act.no(CLOSED) }
+    let want = up ?? !p.plane.console.floats
+    if want == p.plane.console.floats { return named_console() }
+    if want { p.plane.raise_console() } else {
+        p.make_room_for_console()
+        p.plane.console.used = 0
+    }
+    p.plane.console.floats = want
+    p.console_changed_place()
+    named_console()
+}
+
+/// As an undone or redone step has it.
+fn Page.put_console(mut p: Page, state: desk.history.State) {
+    let .Console { open, at, floats } = state else { return }
+    p.plane.console.open = open
+    p.plane.console.at = at
+    if floats && !p.plane.console.floats { p.plane.raise_console() }
+    if !floats { p.plane.console.used = 0 }
+    p.plane.console.floats = floats
+    if open { p.heard.redial = 1 }
+    p.console_shown()
+}
+
+const CLOSED: str = "the console is closed (app.start console)"
+
+fn named_console() -> desk.act.Answer { desk.act.Answer { done: true, name: "console" } }
+
+/// Straight down on it: with `fit` as close as shows all of it, and there already back to where the person was.
+fn Page.go_console(mut p: Page, fit: bool) -> desk.act.Answer needs { host.wire.Wire, host.wire.Server } {
+    if !p.plane.console.open { return desk.act.no(CLOSED) }
+    let was = p.here()
+    if p.v.board { p.show(false) }
+    let on = desk.scene.desk_footprint(p.scene.stand)
+    let w = p.v.w.to_f32()
+    let h = p.v.h.to_f32()
+    let zoom: f32 = if fit { desk.geom.zoom_kept(std.f32.min(w / on.w, h / on.h)) } else { 1.0 }
+    let to = desk.geom.View { pan_x: std.f32.floor(on.cx() - 0.5 * w), pan_y: std.f32.floor(on.cy() - 0.5 * h), zoom, ..home(false) }
+    if !was.board && same_view(to, p.v.camera.to) {
+        if fit { return p.go_back() }
+    } else {
+        p.trail.push(was)
+    }
+    p.take_console()
+    p.fly(to, .Nothing)
+    named_console()
+}
+
+fn is_console(name: str) -> bool { name == "console" || name == "Console" }
+
+/// Whether the call is about the console: by name, or with none named while it is the focused one.
+fn Page.means_console(p: Page, verb: desk.act.Verb, c: desk.act.Call) -> bool {
+    if verb == .AppStart { return is_console(c.text("what") ?? "") }
+    if c.text("app") is .Some(name) { return is_console(name) }
+    (verb == .AppClose || verb == .AppLift || verb == .AppFit) && p.console_focused()
+}
+
+/// An app's action on the console; none if the call is not about it.
+fn Page.for_console(mut p: Page, verb: desk.act.Verb, c: desk.act.Call) -> Option<desk.act.Answer> needs { host.wire.Wire, host.wire.Server } {
+    if !p.means_console(verb, c) { return .None }
+    match verb {
+        .AppStart => {
+            p.open_console(true)
+            .Some(p.go_console(false))
+        }
+        .AppGo => .Some(p.go_console(false))
+        .AppClose => {
+            if !p.plane.console.open { return .Some(desk.act.no(CLOSED)) }
+            p.open_console(false)
+            .Some(named_console())
+        }
+        .AppFit => .Some(p.go_console(true))
+        .AppLift => .Some(p.lift_console(c.is_on("up")))
+        // its footprint's corner there, or at the free place nearest to that
+        .AppMove => {
+            if !p.plane.console.open { return .Some(desk.act.no(CLOSED)) }
+            let on = desk.scene.desk_footprint(p.scene.stand)
+            let at = p.plane.console.at
+            let x = c.number("x") ?? on.x
+            let y = c.number("y") ?? on.y
+            p.place_console([at[0] + std.f32.round(x - on.x), at[1] + std.f32.round(y - on.y)], p.console_riders())
+            if !p.plane.console.floats { p.make_room_for_console() }
+            .Some(named_console())
+        }
+        .AppMaximize | .AppResize | .KeysGive => .Some(desk.act.no("the console is not a window: it takes no keys, fills no view and has its own size"))
+        _ => .None
+    }
+}
+
+/// The console on one line, for the checks: a place on its frame as it is seen, and how it is.
+fn Page.console_line(p: Page) -> str {
+    let c = p.plane.console
+    if !c.open { return "open false" }
+    let on = desk.scene.desk_footprint(p.scene.stand)
+    // the margin left of the first column, half way down the level panel
+    let seen = desk.geom.seen_at(desk.geom.level(), c.z, [on.x + 5.0, c.at[1] + 60.0, 0.0], p.v.w.to_f32(), p.v.h.to_f32(), p.v.camera.at)
+    "open true floats ${c.floats} at ${whole_px(c.at[0])},${whole_px(c.at[1])} z ${whole_px(c.to_z)} frame ${whole_px(seen.0)},${whole_px(seen.1)} focused ${p.console_focused()}"
+}
+
+/// Where what is kept of it over restarts is written.
+fn console_file() -> Option<str> needs { std.sys.Env } {
+    if std.sys.Env.var("XDG_STATE_HOME") is .Some(dir) && !dir.is_empty() { return .Some("$dir/omaplane/console") }
+    if std.sys.Env.var("HOME") is .Some(home) && !home.is_empty() { return .Some("$home/.local/state/omaplane/console") }
+    .None
+}
+
+/// What is kept of it: whether it opens at start, whether it was open, its place and whether it floats.
+fn Page.console_kept(p: Page) -> str {
+    let c = p.plane.console
+    "at_start ${p.settings.habit.console_starts}\nopen ${c.open}\nfloats ${c.floats}\nx ${whole_px(c.at[0])}\ny ${whole_px(c.at[1])}\n"
+}
+
+/// The console as it was left. With `console.at_start` off it starts closed. A line that is not understood keeps
+/// what it would be without it.
+fn Page.recall_console(mut p: Page, text: str) {
+    for line in std.text.split(text, "\n") {
+        let words = std.text.split(line, " ")
+        if words.len() != 2 { continue }
+        let key: str = words[0].clone()
+        let value: str = words[1].clone()
+        if key == "at_start" { p.settings.habit.console_starts = value != "false" }
+        if key == "open" { p.plane.console.open = value != "false" }
+        if key == "floats" { p.plane.console.floats = value == "true" }
+        if key == "x" || key == "y" {
+            let v = std.num.parse_f32(value) catch { std.Malformed { .. } => { continue } }
+            p.plane.console.at[if key == "x" { 0u64 } else { 1u64 }] = std.f32.clamp(v, -FAR.to_f32(), FAR.to_f32())
+        }
+    }
+    if !p.settings.habit.console_starts { p.plane.console.open = false }
+    if p.plane.console.floats { p.plane.raise_console() }
+}
+
+/// Reads what was kept, at the start.
+fn Page.read_console(mut p: Page) needs { std.sys.Env, std.sys.Fs } {
+    let .Some(file) = console_file() else { return }
+    let text: str = std.sys.Fs.read_text(file) catch { std.sys.IoError { .. } | std.Malformed { .. } => { return } }
+    p.recall_console(text)
+    p.layout()
+}
+
+/// Writes what is to be kept when it is not what `written` says was written last. Why it could not, else "";
+/// said once, as the same is not tried again.
+fn Page.keep_console(p: Page, mut written: str) -> str needs { std.sys.Env, std.os.Libc } {
+    let now = p.console_kept()
+    if now == written || p.plane.console.held.is_some() { return "" }
+    written = now.clone()
+    let .Some(file) = console_file() else { return "" }
+    let why: str = ""
+    try {
+        std.fs_ops.ensure_parent(file)?
+        std.fs_ops.write_atomic(file, std.bytes.of_str(now).view_of())?
+    } catch {
+        std.os.Errno { code } => { why = "$file: errno $code" }
+    }
+    why
+}

@@ -22,6 +22,7 @@ fn Page.event(mut p: Page, win: u64, ev: desk.ffi.Event) needs { std.sys.Net, de
     let kind = ev.kind
     // a thing takes what is done to it first (things_hands.blood)
     if p.thing_event(ev) { return }
+    if p.console_event(ev) { return }
     if kind == desk.ffi.MOTION {
         if !p.app_motion(ev.x, ev.y) { p.moved(ev.x, ev.y) }
     } else if kind == desk.ffi.DOWN {
@@ -75,7 +76,7 @@ fn Page.hear_sound(mut p: Page) needs { std.sys.Net, std.os.Libc } {
 
 /// The sound system, at the start: the first picture has what it says.
 fn Page.meet_sound(mut p: Page) needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock, std.os.Libc } {
-    p.mixer.connect()
+    if p.plane.console.open { p.mixer.connect() }
     let end = std.perf.now_ns() + FIRST_WORD_MS * 1000000
     while p.mixer.fd() >= 0 && std.perf.now_ns() < end {
         p.hear_sound()
@@ -134,9 +135,12 @@ fn live(mut p: Page, o: Opts, jobs: std.sync.Channel<str>, done: std.sync.Channe
     let said_things: str = ""
     let said_menu: str = ""
     let said_sound: str = ""
+    let said_console: str = ""
     // what the window watches of the sound system, and when it last asked for a frame
     let sound_fd: i32 = -2
     let asked_at: u64 = 0
+    p.read_console()
+    let kept_console = p.console_kept()
     p.meet_sound()
     // when the things next move (0: none does, or a picture is still on its way), and whether they just did
     let turning: u64 = 0
@@ -165,12 +169,17 @@ fn live(mut p: Page, o: Opts, jobs: std.sync.Channel<str>, done: std.sync.Channe
         let next = if next == 0 || (due != 0 && due < next) { due } else { next }
         let next = if next == 0 || (turning != 0 && turning < next) { turning } else { next }
         let next = if next == 0 || (again != 0 && again < next) { again } else { next }
+        // a closed console holds no connection
+        if !p.plane.console.open && p.mixer.fd() >= 0 {
+            p.mixer.shut()
+            p.console_changed()
+        }
         // another sound system, or none: what is waited on
         if p.mixer.fd() != sound_fd {
             sound_fd = p.mixer.fd()
             desk.ffi.Win.watch(win, [apps_fd, sound_fd])
         }
-        if p.mixer.demo || sound_fd >= 0 { p.heard.redial = 0 } else if p.heard.redial == 0 { p.heard.redial = std.perf.now_ns() + REDIAL_PERIOD }
+        if p.mixer.demo || sound_fd >= 0 || !p.plane.console.open { p.heard.redial = 0 } else if p.heard.redial == 0 { p.heard.redial = std.perf.now_ns() + REDIAL_PERIOD }
         let redial = p.heard.redial
         let next = if next == 0 || (redial != 0 && redial < next) { redial } else { next }
         // a frame that does not come: the meters are to be told
@@ -179,6 +188,7 @@ fn live(mut p: Page, o: Opts, jobs: std.sync.Channel<str>, done: std.sync.Channe
         // while icons are being loaded the loop comes round soon to take them
         let ms = wait_ms(next)
         let ms = if p.v.front.icons.waiting == 0 { ms } else if ms < 0 { ICON_WAIT } else { std.num.min(ms, ICON_WAIT) }
+        p.clip_out(win)
         desk.ffi.Win.next(win, ms, mut ev)
         if tick != 0 && std.perf.now_ns() >= tick {
             tick = 0
@@ -231,6 +241,8 @@ fn live(mut p: Page, o: Opts, jobs: std.sync.Channel<str>, done: std.sync.Channe
             // with no room for the new size the old one is shown until there is
             want = if p.window_size(g, w, h) { .None } else { .Some((w, h)) }
             dirty = true
+        } else if kind == desk.ffi.CLIP {
+            p.clip_in(win)
         } else if kind == desk.ffi.FRAME {
             waiting = false
             if times && p.v.pointing.drawn != 0 {
@@ -264,6 +276,8 @@ fn live(mut p: Page, o: Opts, jobs: std.sync.Channel<str>, done: std.sync.Channe
         p.point_shape(win, stats)?
         p.v.front.icons.pump(jobs, done)
         if p.changed(was, seat) || p.stale() || p.apps_old { dirty = true }
+        let unkept = p.keep_console(mut kept_console)
+        if !unkept.is_empty() { std.sys.Stdio.write_out("not kept: $unkept\n")? }
         // the console hears of the plane, and the sound system of what was done to the console
         p.tell_console()
         p.mixer.flush()
@@ -319,6 +333,11 @@ fn live(mut p: Page, o: Opts, jobs: std.sync.Channel<str>, done: std.sync.Channe
                     if now_sound != said_sound {
                         said_sound = now_sound
                         std.sys.Stdio.write_out("sound: $said_sound\n")?
+                    }
+                    let now_console = p.console_line()
+                    if now_console != said_console {
+                        said_console = now_console
+                        std.sys.Stdio.write_out("console: $said_console\n")?
                     }
                     let now_things = if p.plane.things.is_empty() && said_things.is_empty() { "" } else { p.things_line() }
                     if now_things != said_things {

@@ -17,7 +17,7 @@ mkdir -p build
 timeout 300 tools/build.sh >build/build.log 2>&1 || { cat build/build.log; exit 1; }
 own() { nice timeout 120 "$blood" test && nice timeout 120 "$blood" check && nice timeout 120 "$blood" lint; }
 # the long ones first, so that none is left alone at the end
-parts=(alive undo actions search slab front compare keeper icons things stand menus own lift lying card pointing memory)
+parts=(alive undo actions search slab front compare keeper icons things stand menus own lift console lying card pointing memory)
 run() { # part
   if [ "$1" = own ]; then own; else timeout 300 nice "tools/$1.sh"; fi >"build/$1.log" 2>&1
 }

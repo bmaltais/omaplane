@@ -43,6 +43,14 @@ first places), `parts` holds only the page shown, and `Plane.sync` answers one v
   `OMAPLANE_START`.
 - New slabs keep clear of the four columns' place too (`room_kept`), so the console always has room for two apps.
   What the user moves counts where it lies.
+- The console is an app (`console_app.blood`): `Plane.console` has its place (one value, `first_place` until it is
+  moved), open, floats and height. Its footprint is what it takes among lying things, nowhere when closed or
+  floating; `Scene.stand` is where it is drawn. Closed, the mixer is shut and the loop does not redial.
+- One rule for what is over what: `desk.place.clearance` over `Solid`s (outline, height, how high its top is as
+  built). Windows and the console use it (`heights`); "is there room here" is `desk.place.clear` over
+  `Plane.ground`. Not on it yet: the cube (`support_at`, which follows the console's slope by `console_height`, and
+  `highest_support`), the cube's own room (`things_taken`, `taken`) and `room_beside` (sounding.blood).
+- Settings are not kept over restarts (only presets are), so `console.at_start` is kept in the console's own file.
 - `tools/headless.sh` unsets `PULSE_*` and `PIPEWIRE_*`: no hidden desk reaches the person's sound. A check that
   wants sound starts a server of its own and hands it in (`tools/sound.sh`).
 - A part is found again by its name after a relayout: column parts change their numbers when a column comes.
@@ -710,3 +718,18 @@ drag no longer snaps to the nearest free place; `app.move` (the action) still do
 - Over the desk a floating app also rises by the panel's height there, so it cannot cut through it.
 - A drag takes the things that rode when it began, not those it passes over: a cube under a floating app is on it.
 - Left: scale per app, Fit here, Tidy, groups (not asked). `sight.blood` does not count a floating app as covering.
+
+## Copy and paste (2026-12-28, `prototype/blood-clip`)
+
+- Before: nothing went anywhere. No app was offered a selection, inside or from outside, and there was no primary
+  selection at all.
+- One message both ways, `host.api.Clip`: `Offer` (these types can be had) and `Take` (write that type into this
+  pipe). `src/clip.blood` carries it between host and window; `src/outer_clip.blood` speaks to the desktop.
+- **Our own offer comes back to us:** the source we set outside carries a type `application/x-omaplane-own;<time>`;
+  an offer outside that has it is ours and is not offered inside again.
+- A copy inside is checked against the last copy's serial, so a test must give the app input after anything was
+  copied outside (`poke` in `tools/clip.sh`).
+- Tried once by hand, not in the check: a GTK 4 app reads what another app and the desktop copied, and both read
+  what it copied. `wl-copy` and `wl-paste` in a terminal hang (`../host/NOTES.md`).
+- A terminal in a kept shell: plain double click copies to the clipboard (tmux by OSC 52); `Shift` and double
+  click selects in the terminal (primary); `Shift` and middle button pastes it.

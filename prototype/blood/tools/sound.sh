@@ -257,6 +257,21 @@ play 1 none
 until_ "the column goes with its app" 2 columns
 [ "$(slabs)" = "$(echo "$before" | sed 's/^slab\.1 [^;]*;//')" ] || fail "a window moved: $before -> $(slabs)"
 
+# closed by its menu, it holds no connection; opened again (undo), it has one
+connected() { pactl list clients | grep -c 'omaplane console' || true; }
+read -r x y <<<"$(last console | sed 's/.* frame \(-*[0-9]*\),\(-*[0-9]*\) .*/\1 \2/')"
+[ "$(connected)" = 1 ] || fail "the console's connections: $(connected)"
+point "to $x $y"
+point rdown
+point rup
+until_ "the console's menu" 1 sh -c "grep '^menu:' '$log' | tail -1 | grep -c 'row Close'"
+settle
+row=$(last menu | sed 's/.*\[row Close \([0-9]*,[0-9]*\)\].*/\1/')
+click "$row"
+until_ "closed: no connection" 0 connected
+key -M ctrl z -m ctrl
+until_ "opened again" 1 connected
+
 kill -0 "$desk" 2>/dev/null || fail "the desk ended: $(tail -5 "$log")"
 ! grep 'VUID-\|SYNC-\|Validation \(Error\|Warning\)' "$log" || fail "messages of the card"
 magick montage -label '%t' -tile 2x -geometry 960x540+4+4 "$out"/{2,4,6}-{day,night}.png "$out/montage.png"
