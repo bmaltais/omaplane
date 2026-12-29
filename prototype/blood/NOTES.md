@@ -1023,9 +1023,18 @@ Form 2 of issue 28 is the row; the model of the plane (form 1) and drawing back 
 - `bar.blood` `bar_at(scale)` is the one rule, for every object; `bar_view.blood` `Page.scale_of` gives it the
   scale an object's top edge is seen at (the least of the two ways, so a leaning bar is still tall enough).
   Solids, shadows, keys, ink, icons, pictures and the pick all ask that.
-- The bar is 38 px and a key 24 px at every scale from 0.35 up: 24 is the least target (WCAG 2.5.8) and was
-  already the size at rest, so farther out it cannot shrink. Nearer, the slab's top edge comes down to the app's;
-  farther, the bar grows over the app's top, whose picture is cut there.
+- A key is 24 px at every scale from 0.35 up: 24 is the least target (WCAG 2.5.8) and was already the size at
+  rest, so farther out it cannot shrink. Nearer, the bar stays 38 px and the slab's top edge comes down to the
+  app's. Farther, see below.
+- **Farther out the bar first gives up its slack** (2026-12-29). Kept 38 px on the screen it grew down over the
+  app from the first notch: half a terminal's first line was gone at 0.9, all of it at 0.75, a browser's tabs at
+  0.5, and the text seemed to jump while zooming. Now it is as tall as the room above the window is seen, down to
+  25.8 px (`LEAST_TALL`: the keys and 0.9 px round them), and only past 0.679 does it cover the app (13.6 units
+  at 0.5, was 38). 25.8 and not 26 so that four notches of the wheel (0.683) cover nothing. Icon, words and keys
+  keep their size about the bar's middle line (`BarAt.row`, what they are measured from). A key comes before the
+  rim in `slab_spot`: in a low bar it reaches up to 0.9 px under the edge, into the 6 px grip.
+- Not taken: growing up out of the outline instead, into the room above. It would lie in the neighbour's rim as a
+  second solid at the same height, and what is picked there would be a toss-up.
 - **Far view.** From 0.45 down to 0.35 an object's parts give way to its icon and name (`BarAt.away`, smooth):
   the parts' solids sink (`Scene.relief`), their ink fades (`Scene.veil`, the fraction of the ink's colour token,
   `../values` `ink.wgsl`), the app's picture and the icons fade by alpha. What is picked goes over once, at 0.4:
@@ -1044,6 +1053,10 @@ Form 2 of issue 28 is the row; the model of the plane (form 1) and drawing back 
   ground the keys can stand on in any view. The view does not change heights, so over the app near that corner a
   thing also rests that much higher when seen near. Keys grown farther out are no higher than at rest. Found by
   Blender's scene `console-on-window` (the console was 6.9 px into them).
+- **A terminal through a zoom** keeps its rows and text in place: it is drawn once, at twice its size, and told
+  no other scale by a zoom (checked once with a throwaway script: bash in foot, 12 x 48 throughout, out to 0.425
+  and back, the picture at zoom 1 the same to the pixel). Nor is any other app
+  asked a scale under 1 (`scale_for`), so zooming out from rest re-wraps nothing.
 - **Heights and room do not follow the view.** They are the plane's (stored, undone); a zoom that moved what rests
   on a bar would be the jumping the owner complained of. So what stands out of the console (`juts`) is measured
   only while it is seen near (once at full size if it never has been).
