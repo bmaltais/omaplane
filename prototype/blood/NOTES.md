@@ -46,7 +46,8 @@ first places), `parts` holds only the page shown, and `Plane.sync` answers one v
   built). Windows and the console use it (`heights`); "is there room here" is `desk.place.clear` over
   `Plane.ground`. Not on it yet: the cube (`support_at`, which follows the console's slope by `console_height`, and
   `highest_support`), the cube's own room (`things_taken`, `taken`) and `room_beside` (sounding.blood).
-- Settings are not kept over restarts (only presets are), so `console.at_start` is kept in the console's own file.
+- Settings are not kept over restarts (only presets are), so `console.at_start` is kept on the console's line of the
+  plane's file (keeping.blood).
 - `tools/headless.sh` unsets `PULSE_*` and `PIPEWIRE_*`: no hidden desk reaches the person's sound. A check that
   wants sound starts a server of its own and hands it in (`tools/sound.sh`).
 - A part is found again by its name after a relayout: column parts change their numbers when a column comes.
@@ -812,8 +813,15 @@ The owner's rule: the camera stays, the window comes to it; one movement, the sa
   wedge) and a stander's ball and ring; `Page.under` says what the part met does. Where it differs from before: what
   floats above a thing is met before it, as it is drawn; a thing's ring takes hold on the console too; a right
   click on a thing's ring or the ground beside it has the thing's menu (it had the ground's).
-- **Left:** undo and restart states (they do not record whether a floating one was lifted, so one put back floating
-  may later come to lie); menu rows, search and `app.*` still find each kind by name.
+- **One state for undo, one way to keep** (`prototype/blood-objects4`): a step holds place, size (the app's own),
+  floats, lifted, gone and order of use for any object, so what comes back is up again if it was. What has a card of
+  its own (no window) is kept over restarts by its name; an app makes it again if it is not there (`make_again`).
+- **By object, not by kind:** an object's card (name, app id, title, words, icon, whether it moves) and `hides` (the
+  desk keeps it on hand: closing puts it away) are all the list, the search, the menu and `app.*` look at. An app
+  hands over only what it alone has (`Page.handed_over`: the cube's rows).
+- Behaviour that changed with it: cubes are kept over restarts; the console is in `app.list` while open and takes
+  every `app.*` when it is focused; an app name may be any object's title or app id; a cube's menu is titled
+  "Glowing cube"; the console's Close row shows Ctrl+W.
 
 ## The transport keys (2026-12-28)
 

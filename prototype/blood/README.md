@@ -104,8 +104,8 @@ every 2 s. Only at the start does it end, saying how much it needs. To see it wi
 
 ## Undo
 
-One history of everything done to the plane, in the order it was done: an app or a thing moved or sized, an app
-filling the view and put back, a thing turned or given its next shape, the view panned, zoomed, turned, leaned or
+One history of everything done to the plane, in the order it was done: any object moved, sized, lifted or put down
+(what an undo brings back is up again if it was), an app filling the view and put back, a thing turned or given its next shape, the view panned, zoomed, turned, leaned or
 taken to an app, the desk and the board, a setting or a look (also those given with `--change`). Starting and
 closing apps are not undone; a step about an app that is gone is passed over.
 
@@ -163,8 +163,8 @@ The search finds it as Console (also by sound, mixer, volume). `app.start`, `app
 `app.fit` and `app.lift` take `console`; `Ctrl+Z` takes back a move and a closing. Closed, nothing of it is drawn,
 no connection to the sound system or the bus is held and its room is free.
 
-Its place, whether it is open and whether it floats are kept in `$XDG_STATE_HOME/omaplane/console` and are there
-again at the next start; with the setting `console.at_start` off it starts closed.
+Where it is, whether it is open and what holds it up are there again at the next start ("Kept over a restart");
+with the setting `console.at_start` off it starts closed.
 
 The three keys work the media player used last (MPRIS on the session bus): the one that plays, else the one that
 played last. The play key shows pause while something plays, and a key the player cannot do, or all three without a
@@ -284,6 +284,12 @@ to ring and back, and lights what is around it. Start it from the search (`/`, "
 
 With reduced motion it stands still and its light stays.
 
+## Kept over a restart
+
+`$XDG_STATE_HOME/omaplane/plane` (else under `~/.local/state`) has a line for each object the desk makes itself,
+here the console and the cubes: place, open, floats, lifted, a cube's size. Windows are brought back by their
+shells. The console's own file of before (`omaplane/console`) is read once, while there is no `plane`.
+
 ## The right-click menu
 
 Right click (pressed and let go without moving; a right drag still turns the view) on:
@@ -338,7 +344,8 @@ own parts, and the fading quad cut to the search's rectangle.
 | `tools/shells.sh`, `end-shells.sh` | their window check, with what is started inside; ending a check's shells |
 | `src/listing.blood`, `note.blood` | what is on the plane, as data; the words on an empty slab |
 | `src/input.blood`, `live.blood` | keys and pointer; the window's loop, which also waits for the apps |
-| `src/object.blood`, `on_the_plane.blood` | the rules of what is on the plane, one object for all (heights, room, riders); the stored list and what is done to any of them (take, move, let go, lift, place, close) |
+| `src/object.blood`, `on_the_plane.blood` | the rules of what is on the plane, one object for all (heights, room, riders); the stored list, what each object says of itself (its card), and what is done to any of them (take, move, let go, lift, place, close) |
+| `src/keeping.blood` | what is kept of the objects over a restart |
 | `src/pick.blood`, `hands.blood` | the one ray against every object; what the part it meets does, for the pointer |
 | `src/float.blood`, `lift.blood` | floating apps: the trade of places and the stop at a neighbour; lifting and dropping |
 | `tools/lift.sh` | their window check |
