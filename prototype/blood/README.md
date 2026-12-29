@@ -411,7 +411,8 @@ triangles, things, pictures, lights, camera, and the picture with its passes), r
 960x540, one render at a time, and lists in `build/ref/`:
 
 - `found.json`: per scene, where ours differs (which object is seen, sun shadow alone, lamps' shadows, brightness
-  all together), what is one in another (px deep, also in every step of the films) and what rests wrong;
+  all together), what is one in another (px deep, also in every step of the films) and what rests wrong (a thing's
+  gap is from its middle less half its size down to the highest surface under any of it);
 - `montage.png`: the largest differences, ours beside Cycles.
 
 `--only REGEX` runs some scenes, `--random N` (30) and `--seed N` the random ones; scenes are data in

@@ -152,8 +152,8 @@ def resting(data):
     ground = meshes["canvas"].v[:, 2].max()
     about = {o["name"]: o for o in frame["objects"] + frame["things"]}
     for name in now:
-        gap, held = solids.support(name, now, ground)
         o = about[name]
+        gap, held = solids.support(name, now, ground, o["at"][2] - o["half"] if o.get("stands") else None)
         # a thing floats 38 over what it stands on; a lifted window hovers
         want = 38.0 if o.get("stands") else 0.0
         if o.get("lifted") and not o.get("stands"):
