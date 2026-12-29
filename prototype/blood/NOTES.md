@@ -1486,6 +1486,19 @@ Not built: dimming or marking what is asked about; the dialog stays where it ope
   400 ms, which an app's pause would feel.
 - **The dock's D is the app's inside:** the dock is not there.
 
+## The weather looks photographed, step 2 (2026-12-29, prototype/blood-real)
+
+- The crispness comes from a picture painted over the ground's net and multiplied with its vertex colours, not from
+  more triangles: the coat still recolours the vertices by season, snow and wet. 768 texels over the land's circle,
+  about as fine as the sample land's; 240 to 280 ms once a land (release build), on the desk's loop.
+- Shared with the sample land through `thing.craft`: noise, `pictured`, the cut earth and wood pictures, the rain
+  streak and the cloud's three puffs. The ground painters stay apart: the sample's paints its own made-up heights.
+- The desk takes 16 copied shapes (`MOST_SHAPES`, and `MOST_HERDS` follows it); with 8 a ninth shape silently took
+  all copies away.
+- Measured, the weather playing (flat-turns, 30 s): card 0.9 ms a frame at the median (p99 2.7), processor 0.44 ms
+  (p99 1.5, worst 3.6). A first run on a loaded machine showed processor p99 5.8 ms.
+- The base is round all over, so the ring may turn by itself about it.
+
 ## The outline round what is selected or pointed at (2026-12-29, `prototype/blood-outline`)
 
 The ring was a circle on the ground with a radius from numbers the app stated: right for a low round disc and for

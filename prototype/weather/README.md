@@ -23,7 +23,10 @@ first), seconds a turn, plays by itself.
 The land stands in its own light (`thing.kind.Surroundings`, `light.blood`): the sun of the hour where it truly is,
 warm and low in the evening, the moon by night, sky and ground light by hour and cloud, haze by fog and rain, lit
 windows and a village lamp after dusk. Single clouds shade it. Trees, bushes and houses are copies of eight shapes,
-each with its own size, height, turn and tint; lakes and sea are water. Over the land's triangles lies a small grain.
+each with its own size, height, turn and tint; lakes and sea are water. It is made as a model maker's diorama: rock with
+ledges, strata and crevices where mountains are steep, scree and boulders under it, woods up to a ragged tree line;
+a few large trees near the rim; a painted detail over the ground (furrows and hedges, tufts, gravel); a cut side of
+earth with stones on a turned wooden base with a lip; in spring some trees blossom, in autumn leaves lie under them.
 
 The land's turn is the thing's matrix, the ring's is a turn of its fittings (`Look.swing`, its numbers words of the
 fittings). The land is grown once (`Kind.keep`), and its model and copies are made once: snow,
@@ -46,7 +49,7 @@ time, temperature as a line, rain (snow: paler) as bars, the shown hour marked, 
 | `known.blood` | all that is known as plain values, written as one list of numbers and one short text |
 | `hour.blood`, `sky.blood`, `words.blood` | the weather of any moment, eased between the hours; sun, moon and phase; the words |
 | `heights.blood`, `land.blood`, `town.blood`, `paint.blood` | the land: shape, water, sides and base; roads and where houses and trees stand; what a moment makes of it |
-| `flora.blood`, `grain.blood`, `light.blood` | the shapes of trees and houses as copies; the ground's grain; the light and air of a moment |
+| `flora.blood`, `picture.blood`, `light.blood` | the shapes of trees, houses and boulders as copies; the pictures (ground detail, cut earth, wood) and where each vertex lies in them; the light and air of a moment |
 | `rim.blood`, `sunpath.blood` | the ring of 24 hours; the sun's way over the model and back from a ray to its hour |
 | `air.blood` | clouds, fog, rain and snow as lists |
 | `app.blood` | the app (`thing.kind`): messages, settings, versions and parts, the words |
@@ -59,7 +62,9 @@ time, temperature as a line, rain (snow: paler) as bars, the shown hour marked, 
 
 In the frame of a thing (`thing.kind`): half sizes, x east, **y down the plane, so north is -y**, z up, 0 at the
 foot. Ten numbers a vertex: place, normal, colour (linear), and `rough + 2 * round(8 * glow)`. The land's edge is at
-0.8, the rim between 0.85 and 0.995; 31,000 to 33,000 triangles for the land, the rim and the copies on top. `Soft`, `Drops` and `Lamp` are the
+0.8, the rim between 0.85 and 0.995; 63,000 to 67,000 triangles for the land and the rim, the copies on top. The
+base reaches 0.845. Noise, the pictures of earth and wood, the rain streak and a cloud's make are `thing.craft`'s,
+shared with the desk's sample land. `Soft`, `Drops` and `Lamp` are the
 desk's, field by field.
 
 The feed writes `Known.pack` behind four numbers (layout, time, what it waits for); the app reads it back. Nothing
@@ -85,6 +90,7 @@ Open-Meteo's geocoding. Without a place file `geo.omarchy.org` is asked, as Omar
 
 - The heights are a grid of 24 by 24 over 12 km: Open-Meteo takes 600 coordinates a minute.
 - A change of daylight saving within the eight days is not seen: the answer has one offset for all of them.
+- The ground's picture is painted once for a land, about a quarter of a second in a release build.
 - The land has no rivers, and its village and roads are made up. Its colours are made up too (satellite pictures
   are not fetched yet).
 
