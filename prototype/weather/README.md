@@ -111,8 +111,8 @@ language's own decoder, at most 65536 pixels; curl takes at most 2 MB). The feed
 > follow the license conditions which are the attribution requirements for the corresponding year and
 > non-commercial usage (2018 - 2025).
 
-2016 is the only year taken with 2017 as CC BY 4.0; 2018 and later are CC BY-NC-SA 4.0, so 2016 it is. Required
-credit: "EOxCloudless https://cloudless.eox.at by EOX IT Services GmbH (Contains modified Copernicus Sentinel data
+The 2016 picture is CC BY 4.0 (the service's capabilities say the same of a 2017 layer); 2018 and later are
+CC BY-NC-SA 4.0, so 2016 it is. Required credit: "EOxCloudless https://cloudless.eox.at by EOX IT Services GmbH (Contains modified Copernicus Sentinel data
 2016 & 2017)". The service is offered without guarantee (<https://maps.eox.at>: "The demo service is provided as is
 without any guarantee. Content and availability may change without notice").
 
