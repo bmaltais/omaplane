@@ -78,9 +78,14 @@ pub struct Top { of: u32, sheet: u32, rect: desk.geom.Rect, z: f32, radius: f32 
 /// What an object takes of the room, for what it hides of the sky (sun.wgsl) and of the lamps (lamp.wgsl): one a
 /// solid object. A box over `rect` (x0 y0 x1 y1 of the plane) from `under` up to a flat top at `top`, corners
 /// `radius` round; from y = `knee` towards y0 the top rises to `far` (a leaning panel's; a flat one: its near
-/// edge and `top`). `round`: the ball inside it instead.
+/// edge and `top`). `tip`: underside and top rise by so much a px towards y0, `under` and `top` being those at y1.
+/// `round`: the ball inside it instead.
 @derive(Copy)
-pub struct Solid { rect: [f32; 4], under: f32, top: f32, far: f32, knee: f32, radius: f32, group: u32, round: bool }
+pub struct Solid { rect: [f32; 4], under: f32, top: f32, far: f32, knee: f32, radius: f32, group: u32, round: bool, tip: f32 = 0.0 }
+
+/// How a slab is posed (object.blood): the line across its middle, that middle's height over the ground, its tip.
+@derive(Copy)
+pub struct Lean { mid: f32, lift: f32, tip: f32 = 0.0 }
 
 pub struct Scene {
     mesh: desk.mesh.Mesh
@@ -133,7 +138,9 @@ pub struct Scene {
     slabs: Vec<desk.geom.Rect>
     /// Whose each of them is.
     ids: Vec<u32> = []
-    heights: Vec<f32> = []
+    leans: Vec<Lean> = []
+    /// What stands out of the console's faces, from the console's place, as built (object.blood).
+    studs: Vec<desk.app.Stud> = []
     /// What their bars' keys are made from, and where the tops of the keys built are: the sheet, the place, the
     /// ink's ground (bar.blood).
     keys: Vec<Keys> = []
@@ -347,7 +354,10 @@ pub fn Scene.solid(mut sc: Scene, look: desk.look.Look, parts: [Part], m: Model,
         }
     }
     sc.relief = 1.0
-    if sc.away == 0.0 { sc.juts = sc.protrusion() }
+    if sc.away == 0.0 {
+        sc.juts = sc.protrusion()
+        sc.studs = sc.console_studs()
+    }
     sc.slab_solids(look)
 }
 
@@ -372,6 +382,83 @@ fn Scene.protrusion(sc: Scene) -> [f32; 2] {
     }
     [std.f32.ceil(most), std.f32.ceil(sc.canvas.z - least)]
 }
+
+/// The most that stands out of a face in one cell of `STUD_CELL` px: its ground there (left, far, right, near on
+/// the face's sheet) and how far out.
+@derive(Copy)
+struct Raised { x0: f32 = 0.0, y0: f32 = 0.0, x1: f32 = 0.0, y1: f32 = 0.0, z: f32 = 0.0 }
+
+const STUD_CELL: f32 = 24.0
+/// Cells across and down a face, from `STUD_BEFORE` cells before the console's own corner.
+const STUD_CELLS: u64 = 40
+const STUD_BEFORE: f32 = 8.0
+
+/// The console's keys, dials and whatever else stands on its two faces, read off its mesh, which is what is drawn:
+/// each a box that what comes to lie on the console rests on, placed from the console's own place as it lies.
+fn Scene.console_studs(sc: Scene) -> Vec<desk.app.Stud> {
+    let out: Vec<desk.app.Stud> = []
+    let .Some(place) = sc.place else { return out }
+    let base = sc.stand.pose(sc.canvas.z)
+    let cells: Vec<Raised> = Vec.filled(2 * STUD_CELLS * STUD_CELLS, Raised {})
+    for i in 0..sc.mesh.index.len() / 3 {
+        let first = sc.mesh.verts[sc.mesh.index[3 * i].to_u64()]
+        if (first.obj >> GROUP_SHIFT) != (place.obj >> GROUP_SHIFT) { continue }
+        // in the console's own lying place, whichever sheet drew it
+        let q: [[f32; 3]; 3] = [[0.0; 3]; 3]
+        let middle: f32 = 0.0
+        for c in 0..3u64 {
+            let v = sc.mesh.verts[sc.mesh.index[3 * i + c].to_u64()]
+            q[c] = base.local(sc.sheets[((v.tag >> 8) & 255).to_u64()].surface.world(v.pos))
+            middle += q[c][1] / 3.0
+        }
+        // behind the crease it is the leaning face's, and as far out as it is over that
+        let lean = middle < sc.stand.y
+        let back = console_lean(sc.stand.x, sc.stand.y)
+        let tri = Raised { x0: std.f32.MAX, y0: std.f32.MAX, x1: -std.f32.MAX, y1: -std.f32.MAX, z: -std.f32.MAX }
+        for c in 0..3u64 {
+            let v = if lean { back.local(q[c]) } else { [q[c][0] - sc.stand.x, q[c][1] - sc.stand.y, q[c][2]] }
+            tri.x0 = std.f32.min(tri.x0, v[0])
+            tri.y0 = std.f32.min(tri.y0, v[1])
+            tri.x1 = std.f32.max(tri.x1, v[0])
+            tri.y1 = std.f32.max(tri.y1, v[1])
+            tri.z = std.f32.max(tri.z, v[2])
+        }
+        // the face itself is no stud
+        if tri.z <= 0.5 { continue }
+        let left = stud_cell(tri.x0)
+        let right = stud_cell(tri.x1)
+        let far = stud_cell(tri.y0)
+        let near = stud_cell(tri.y1)
+        for row in far..=near {
+            for col in left..=right {
+                let n = (if lean { STUD_CELLS * STUD_CELLS } else { 0 }) + row * STUD_CELLS + col
+                let x = (col.to_f32() - STUD_BEFORE) * STUD_CELL
+                let y = (row.to_f32() - STUD_BEFORE) * STUD_CELL
+                let cut = Raised { x0: std.f32.max(tri.x0, x), y0: std.f32.max(tri.y0, y), x1: std.f32.min(tri.x1, x + STUD_CELL), y1: std.f32.min(tri.y1, y + STUD_CELL), z: tri.z }
+                let is = cells[n]
+                cells[n] = if is.z == 0.0 { cut } else {
+                    Raised { x0: std.f32.min(is.x0, cut.x0), y0: std.f32.min(is.y0, cut.y0), x1: std.f32.max(is.x1, cut.x1), y1: std.f32.max(is.y1, cut.y1), z: std.f32.max(is.z, cut.z) }
+                }
+            }
+        }
+    }
+    for n in 0..cells.len() {
+        let r = cells[n]
+        if r.z == 0.0 || r.x1 - r.x0 < 0.5 || r.y1 - r.y0 < 0.5 { continue }
+        let level = desk.geom.Surface { origin: [sc.stand.x, sc.stand.y, 0.0], angle: 0.0 }
+        let lying = if n >= STUD_CELLS * STUD_CELLS { console_lean(sc.stand.x, sc.stand.y) } else { level }
+        let far = lying.world([r.x0, r.y0, r.z])
+        let near = lying.world([r.x0, r.y1, r.z])
+        let rise = far[2] - near[2]
+        let rect = desk.geom.rect(far[0] - sc.stand.x, far[1] - sc.stand.y, r.x1 - r.x0, near[1] - far[1])
+        let piece = desk.app.Piece { rect, top: near[2], ramp: if rise > 0.0 { rect.h } else { 0.0 }, rise }
+        out.push(desk.app.Stud { of: desk.app.CONSOLE_APP, piece, over: r.z })
+    }
+    out
+}
+
+/// The column or row of the cell `at` px from the console's corner is in.
+fn stud_cell(at: f32) -> u64 { std.f32.clamp(at / STUD_CELL + STUD_BEFORE, 0.0, (STUD_CELLS - 1).to_f32()).to_u64() }
 
 /// The part of the plane in the window, with `margin` px round it: left, top, right, bottom.
 fn Scene.seen(sc: Scene, margin: f32, w: f32, h: f32) -> [f32; 4] {
@@ -526,7 +613,8 @@ pub fn Scene.shade(mut sc: Scene, look: desk.look.Look, w: f32, h: f32) {
             // the second: it lies over everything
             p: [0.7 * surface.angle, if sc.over != 0 && si == sc.over.to_u64() { 1.0 } else { 0.0 }, 0.0, 0.0]
             grid
-            ids: [down, first_cell, sc.sheets[si].body, if has_wedge { 1 } else { 0 }]
+            // the second bit: its face is off the ground, floating or leaning
+            ids: [down, first_cell, sc.sheets[si].body, (if has_wedge { 1u32 } else { 0 }) | (if sc.sheets[si].lift > 0.0 || angle != 0.0 { 2u32 } else { 0 })]
         })
     }
 }

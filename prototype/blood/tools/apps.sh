@@ -149,7 +149,8 @@ part_term() {
   ((dx >= 28 && dx <= 35 && dy >= 122 && dy <= 129)) || fail "dragged from far: moved $dx,$dy of 31,125: $(view)"
   read -r x y <<<"$(seen 1 $((w / 2)) $((h / 2)))"
   click "$x" "$y"
-  until_ "a click from far goes to it" " zoom=1.0 "
+  # it floats with a strip over the console's side, so it leans and the camera squares to it
+  until_ "a click from far goes to it" " tilt=14.8"
   has "and gives it the keys" plane "keys=slab.1 "
   press -M ctrl -k Escape -m ctrl
   press -M ctrl 0 -m ctrl

@@ -41,6 +41,11 @@ pub struct Object {
     z: f32 = 0.0
     from_z: f32 = 0.0
     to_z: f32 = 0.0
+    /// How it is tipped about the line across its middle (radians, its far edge up), and from and to what. `z` is
+    /// that middle's height (`Object.pose`).
+    tip: f32 = 0.0
+    from_tip: f32 = 0.0
+    to_tip: f32 = 0.0
     /// While two trade places: the way it steps aside ([0 0]: it only goes up or down as they do).
     trade: Option<[f32; 2]> = .None
     floats: bool = false
@@ -101,17 +106,70 @@ fn Object.moved(o: Object, by: [f32; 2]) -> Object {
     out
 }
 
-/// How high the surface of a part is over its object's height at `y`, at its nearest point when `y` is beyond it.
-fn surface_of(piece: Piece, at: [f32; 2], y: f32) -> f32 {
-    if piece.ramp <= 0.0 { return piece.top }
-    piece.top + std.f32.clamp((at[1] + piece.rect.y + piece.ramp - y) / piece.ramp, 0.0, 1.0) * piece.rise
+/// Something that stands out of an object's top (a dial, a key): a part of it that holds what lies on it up, and
+/// how far out of the face it is.
+@derive(Copy)
+pub struct Stud { of: u32, piece: Piece, over: f32 }
+
+// Pose.
+
+/// Where an object is in the world, from where it would lie: `z` over the ground (at `floor`) and tipped by `tip`
+/// about the line across its middle. All that is drawn, lit, shadowed or picked of it goes through this.
+fn Object.posed(o: Object, floor: f32, z: f32, tip: f32) -> desk.geom.Surface { desk.geom.posed(o.drawn().cy(), floor, z, tip) }
+
+/// As it is now.
+fn Object.pose(o: Object, floor: f32) -> desk.geom.Surface { o.posed(floor, o.z, o.tip) }
+
+/// As it is going to be.
+fn Object.aim(o: Object, floor: f32) -> desk.geom.Surface { o.posed(floor, o.to_z, o.to_tip) }
+
+/// The point of an object posed by `z` and `tip`, its middle at `c`, that lies at (`y`, `h` over the ground): where
+/// it is along the depth, and how high over the ground.
+fn put(y: f32, h: f32, c: f32, z: f32, tip: f32) -> Peak {
+    let s = std.f32.sin(tip)
+    let k = std.f32.cos(tip)
+    Peak { y: c + (y - c) * k + h * s, h: z + h * k + (c - y) * s }
 }
 
-/// The same of the whole solid.
-fn Object.top_at(o: Object, y: f32) -> f32 {
-    let top = surface_of(o.solid[0], o.at, y)
-    if o.solid[1].rect.w <= 0.0 { return top }
-    std.f32.max(top, surface_of(o.solid[1], o.at, y))
+/// A run of a top as the depth sees it, with the ground it covers: what another's underside may meet.
+@derive(Copy)
+struct Edge { rect: desk.geom.Rect, reach: f32, run: Run }
+
+/// The run from `y0` to `y1` of a lying part, `h0` and `h1` over the ground there, as `b` is posed.
+fn edge(mut out: Vec<Edge>, x: f32, w: f32, c: f32, z: f32, tip: f32, y0: f32, h0: f32, y1: f32, h1: f32) {
+    let p = put(y0, std.f32.max(h0, HAIR), c, z, tip)
+    let q = put(y1, std.f32.max(h1, HAIR), c, z, tip)
+    out.push(Edge { rect: desk.geom.rect(x, p.y, w, std.f32.max(q.y - p.y, 0.0)), reach: 0.0, run: Run { a: p.y, ha: p.h, b: q.y, hb: q.h } })
+}
+
+/// The tops of `b`, its height `z` and tip `tip`, and of what stands out of it, over the ground at `floor`.
+/// `clear`: what the asker floats anyway, so that what stands out counts only past that. A stander floats and is
+/// as high as it is wide.
+fn tops_of(b: Object, studs: [Stud], z: f32, tip: f32, floor: f32, clear: f32) -> Vec<Edge> {
+    let out: Vec<Edge> = []
+    if b.gone { return out }
+    let at: [f32; 2] = [b.at[0] + b.off[0], b.at[1] + b.off[1]]
+    if b.stands {
+        let h = z + b.hover + 2.0 * b.half
+        out.push(Edge { rect: desk.geom.rect(at[0], at[1], 0.0, 0.0), reach: b.reach, run: Run { a: at[1] - b.reach, ha: h, b: at[1] + b.reach, hb: h } })
+        return out
+    }
+    let c = b.drawn().cy()
+    for piece in b.solid {
+        if piece.rect.w <= 0.0 { continue }
+        let r = placed(piece, at)
+        let knee = r.y + std.f32.min(piece.ramp, r.h)
+        if piece.ramp > 0.0 { edge(mut out, r.x, r.w, c, z, tip, r.y, piece.top + piece.rise - floor, knee, piece.top - floor) }
+        if r.y + r.h - knee > 0.0 { edge(mut out, r.x, r.w, c, z, tip, knee, piece.top - floor, r.y + r.h, piece.top - floor) }
+    }
+    for stud in studs {
+        if stud.of != b.id { continue }
+        let r = placed(stud.piece, at)
+        let less = std.f32.min(clear, stud.over)
+        let far = stud.piece.top + (if stud.piece.ramp > 0.0 { stud.piece.rise } else { 0.0 }) - floor - less
+        edge(mut out, r.x, r.w, c, z, tip, r.y, far, r.y + r.h, stud.piece.top - floor - less)
+    }
+    out
 }
 
 /// Part `k` of its body where it is drawn (two at most): a point for one with a reach, else a part of its solid.
@@ -123,15 +181,6 @@ fn Object.body(o: Object, k: u64) -> Option<desk.geom.Rect> {
     .Some(placed(o.solid[k], at))
 }
 
-/// How high over the ground, at `floor`, part `k` of it is where it meets one whose body begins at `y`, its
-/// height being 0: what stands out of it included, as far as that is more than `clear`, what the other floats
-/// anyway. A stander floats and is as high as it is wide.
-fn Object.crown(o: Object, k: u64, y: f32, floor: f32, clear: f32) -> f32 {
-    if o.stands { return o.hover + 2.0 * o.half }
-    let at: [f32; 2] = [o.at[0] + o.off[0], o.at[1] + o.off[1]]
-    std.f32.max(surface_of(o.solid[k], at, std.f32.max(y, at[1] + o.solid[k].rect.y)) + std.f32.max(o.stud - clear, 0.0) - floor, HAIR)
-}
-
 /// How far the outlines of two rectangles are apart; under 0 when they share ground.
 fn apart(a: desk.geom.Rect, b: desk.geom.Rect) -> f32 {
     let dx = std.f32.max(a.x - b.x - b.w, b.x - a.x - a.w)
@@ -140,35 +189,10 @@ fn apart(a: desk.geom.Rect, b: desk.geom.Rect) -> f32 {
     std.f32.hypot(std.f32.max(dx, 0.0), std.f32.max(dy, 0.0))
 }
 
-/// What one object has of another under it: how high over the ground that holds it, how much of the way onto it
-/// it is (0 to 1), and the object it is wholly on.
+/// What holds an object up: how high over the ground its middle is then and how it is tipped, how much of the way
+/// onto something it is (0 to 1), and the object it is wholly on.
 @derive(Copy)
-struct Footing { up: f32 = 0.0, share: f32 = 0.0, on: u32 = 0 }
-
-/// `o` over `b`, whose height is `high`. While one of the two is `moved` it comes up smoothly before their
-/// outlines meet, and is up when they do, so that its height follows from its place; at rest it is up or not.
-fn onto(o: Object, b: Object, high: f32, floor: f32, moved: bool) -> Footing {
-    let out = Footing {}
-    for j in 0..2u64 {
-        let .Some(r) = b.body(j) else { continue }
-        for k in 0..2u64 {
-            let .Some(q) = o.body(k) else { continue }
-            let top = high + b.crown(j, q.y - o.reach, floor, if o.stands { o.hover } else { 0.0 })
-            let d = apart(q, r) - o.reach - b.reach
-            let share: f32 = if moved {
-                let t = std.f32.clamp(d / (STRETCH * top), 0.0, 1.0)
-                1.0 - t * t * (3.0 - 2.0 * t)
-            } else if d < 0.0 {
-                1.0
-            } else {
-                0.0
-            }
-            out.up = std.f32.max(out.up, share * top)
-            out.share = std.f32.max(out.share, share)
-        }
-    }
-    out
-}
+struct Footing { up: f32 = 0.0, tip: f32 = 0.0, share: f32 = 0.0, on: u32 = 0 }
 
 fn object_index(all: [Object], id: u32) -> Option<u64> {
     for i in 0..all.len() { if all[i].id == id { return .Some(i) } }
@@ -281,24 +305,81 @@ fn ranks(all: [Object], held: u32, moved: Vec<u32>, using: u32, filled: u32) -> 
     Ranks { order: out, of }
 }
 
-/// What holds `o` up of those `under` it, their heights `z`: the highest of their tops. `but`: one that holds
-/// nothing up now.
-fn footing(all: [Object], o: Object, under: [u64], z: [f32], floor: f32, moved: Vec<u32>, but: u32) -> Footing {
+/// The ground `o` covers as it would lie, where it is drawn: a point for a stander, its body reaching round it.
+fn Object.bed(o: Object) -> desk.geom.Rect {
+    if o.stands { return desk.geom.rect(o.at[0] + o.off[0], o.at[1] + o.off[1], 0.0, 0.0) }
+    o.drawn()
+}
+
+/// The skyline under `o` along the depth from `y0` to `y1`: the ground and the tops of the `under` it, their
+/// heights `z` and tips `tips`. While one of the two is `moved` a top comes up smoothly before their outlines
+/// meet, and is up when they do, so that the pose follows from the place; at rest it is up or not. `but`: one that
+/// holds nothing up now.
+fn skyline(all: [Object], studs: [Stud], o: Object, under: [u64], z: [f32], tips: [f32], floor: f32, moved: Vec<u32>, but: u32, y0: f32, y1: f32) -> (Vec<Peak>, Footing) {
     let out = Footing {}
+    let marks: Vec<Peak> = [Peak { y: y0, h: 0.0 }, Peak { y: y1, h: 0.0 }]
+    // the ground it covers over that depth: tipped it is shorter than lying
+    let q = if o.stands { o.bed() } else { desk.geom.rect(o.bed().x, y0, o.bed().w, y1 - y0) }
     let full: f32 = 0.0
+    if o.gone { return (marks, out) }
     for j in under {
         let b = all[j]
         if b.id == o.id || b.id == but || (b.stands && !o.stands) { continue }
-        let f = onto(o, b, z[j], floor, moved.contains(o.id) || moved.contains(b.id))
-        if f.share <= 0.0 { continue }
-        out.up = std.f32.max(out.up, f.up)
-        out.share = std.f32.max(out.share, f.share)
-        if f.share >= 1.0 && f.up > full {
-            full = f.up
-            out.on = b.id
+        let gliding = moved.contains(o.id) || moved.contains(b.id)
+        for e in tops_of(b, studs, z[j], tips[j], floor, if o.stands { o.hover } else { 0.0 }) {
+            let top = std.f32.max(e.run.ha, e.run.hb)
+            let d = apart(q, e.rect) - o.reach - e.reach
+            let share: f32 = if gliding {
+                let t = std.f32.clamp(d / (STRETCH * std.f32.max(top, HAIR)), 0.0, 1.0)
+                1.0 - t * t * (3.0 - 2.0 * t)
+            } else if d < 0.0 {
+                1.0
+            } else {
+                0.0
+            }
+            if share <= 0.0 { continue }
+            // the run cut to the depth looked at; one beyond it counts at its end
+            let from = std.f32.clamp(e.run.a, y0, y1)
+            let to = std.f32.clamp(e.run.b, y0, y1)
+            let high = share * std.f32.max(e.run.at(from), e.run.at(to))
+            marks.push(Peak { y: from, h: share * e.run.at(from) })
+            marks.push(Peak { y: to, h: share * e.run.at(to) })
+            out.share = std.f32.max(out.share, share)
+            if share >= 1.0 && high > full {
+                full = high
+                out.on = b.id
+            }
         }
     }
+    (marks, out)
+}
+
+/// What holds `o` up of those `under` it. What stands is level on the highest top under its body. What lies or
+/// floats rests on two places of it, tipped as they say (skyline.blood); with `tip` that angle is given, and only
+/// the height is asked.
+fn footing(all: [Object], studs: [Stud], o: Object, under: [u64], z: [f32], tips: [f32], floor: f32, moved: Vec<u32>, but: u32, tip: Option<f32>) -> Footing {
+    let q = o.bed()
+    let c = q.cy()
+    let half = if o.stands { o.reach } else { 0.5 * q.h }
+    let angle: f32 = tip ?? 0.0
+    if tip.is_none() && !o.stands {
+        let first = tip_on(skyline(all, studs, o, under, z, tips, floor, moved, but, c - half, c + half).0, c)
+        // tipped it covers less of the depth: asked again over what it then covers
+        let k = std.f32.cos(first)
+        angle = tip_on(skyline(all, studs, o, under, z, tips, floor, moved, but, c - half * k, c + half * k).0, c)
+    }
+    if o.stands { angle = 0.0 }
+    let k = std.f32.cos(angle)
+    let (marks, out) = skyline(all, studs, o, under, z, tips, floor, moved, but, c - half * k, c + half * k)
+    out.tip = angle
+    out.up = height_on(marks, c, angle)
     out
+}
+
+/// How much of the way onto `b`, whose height is `z` and tip `tip`, the object `o` is, and how high it holds it,
+/// level.
+fn onto(o: Object, b: Object, studs: [Stud], z: f32, tip: f32, floor: f32, moved: Vec<u32>) -> Footing {
+    footing([b], studs, o, [0u64], [z], [tip], floor, moved, 0, .Some(0.0))
 }
 
 /// Those before place `k` of the order that are under the one there.
@@ -309,31 +390,42 @@ fn under_of(r: Ranks, k: u64) -> Vec<u64> {
     out
 }
 
-/// The height every object is to be at, the ground being at `floor`: a function of where all are, with no memory.
-/// One that is up comes down until its underside, as far over the ground as its height, meets the highest top of
-/// what it covers; they come to rest in the order they were used. Held, it is `hover` higher. Over nothing it rests
-/// on the ground when something is laid over it, and else hovers: it was lifted. A stander is as high as the
-/// highest top under its body (it floats over that). `moved`: those a hand moves now, with what rides on them.
-fn levels(all: [Object], held: u32, moved: Vec<u32>, using: u32, filled: u32, floor: f32) -> Vec<f32> {
+/// Where an object is to be: its height, its tip, and how much of that height is its own (the hover of one held
+/// or lifted, what is sunk into it) and not what holds it up.
+@derive(Copy)
+struct Level { z: f32 = 0.0, tip: f32 = 0.0, over: f32 = 0.0 }
+
+/// The height and tip every object is to be at, the ground being at `floor`: a function of where all are, with no
+/// memory. One that is up comes down until its underside meets the tops of what it covers, level or, with `slant`,
+/// at the angle two of them give it; they come to rest in the order they were used. Held, it is `hover` higher.
+/// Over nothing it rests on the ground when something is laid over it, and else hovers: it was lifted. A stander is
+/// as high as the highest top under its body (it floats over that). `moved`: those a hand moves now, with what
+/// rides on them.
+fn levels(all: [Object], studs: [Stud], held: u32, moved: Vec<u32>, using: u32, filled: u32, floor: f32, slant: bool) -> Vec<Level> {
     let r = ranks(all, held, moved, using, filled)
-    let out: Vec<f32> = Vec.filled(all.len(), 0.0f32)
+    let z: Vec<f32> = Vec.filled(all.len(), 0.0f32)
+    let tips: Vec<f32> = Vec.filled(all.len(), 0.0f32)
+    let out: Vec<Level> = []
+    for _ in all { out.push(Level {}) }
     for k in 0..r.order.len() {
         let i = r.order[k]
         let o = all[i]
         if r.of[i] == 0 { continue }
-        let f = footing(all, o, under_of(r, k), out, floor, moved, filled)
-        if o.stands {
-            out[i] = f.up
-        } else if o.id == held {
-            out[i] = f.up + o.hover
-        } else {
+        let f = footing(all, studs, o, under_of(r, k), z, tips, floor, moved, filled, if slant { .None } else { .Some(0.0) })
+        let over: f32 = 0.0
+        if o.id == held {
+            over = if o.stands { 0.0 } else { o.hover }
+        } else if !o.stands {
             let carries: f32 = 0.0
             for n in k + 1..r.order.len() {
                 let t = all[r.order[n]]
-                if r.of[r.order[n]] == 1 { carries = std.f32.max(carries, onto(t, o, o.hover, floor, moved.contains(t.id) || moved.contains(o.id)).share) }
+                if r.of[r.order[n]] == 1 { carries = std.f32.max(carries, onto(t, o, studs, o.hover, 0.0, floor, moved).share) }
             }
-            out[i] = f.up + o.sunk * f.share + (1.0 - f.share) * (1.0 - carries) * o.hover
+            over = o.sunk * f.share + (1.0 - f.share) * (1.0 - carries) * o.hover
         }
+        z[i] = f.up + over
+        tips[i] = f.tip
+        out[i] = Level { z: z[i], tip: f.tip, over }
     }
     out
 }
@@ -372,32 +464,42 @@ fn trade(all: [Object], want: [f32], held: u32) -> Trade {
 /// How far `x y` lies from the rectangle `r`; 0 in it.
 fn away(r: desk.geom.Rect, x: f32, y: f32) -> f32 { std.f32.max(apart(desk.geom.rect(x, y, 0.0, 0.0), r), 0.0) }
 
-/// What the stander `o` would have under it where it is, things being as high as they are now; `held`: with a
+/// What the stander `o` would have under it where it is, things being posed as they are now; `held`: with a
 /// hand moving it, else at rest. `but`: one that holds nothing up now.
-fn standing(all: [Object], but: u32, o: Object, floor: f32, held: bool) -> Footing {
+fn standing(all: [Object], studs: [Stud], but: u32, o: Object, floor: f32, held: bool) -> Footing {
     let under: Vec<u64> = []
     let z: Vec<f32> = []
+    let tips: Vec<f32> = []
     for i in 0..all.len() {
         z.push(all[i].z)
+        tips.push(all[i].tip)
         if !all[i].stands || held { under.push(i) }
     }
     let moved: Vec<u32> = []
     if held { moved.push(o.id) }
-    footing(all, o, under, z, floor, moved, but)
+    footing(all, studs, o, under, z, tips, floor, moved, but, .None)
 }
 
 /// No support of `o` is higher than this.
-fn highest_top(all: [Object], o: Object, floor: f32) -> f32 {
+fn highest_top(all: [Object], studs: [Stud], o: Object, floor: f32) -> f32 {
     let high: f32 = 0.0
     for b in all {
         if b.id == o.id { continue }
-        for j in 0..2u64 { if b.body(j).is_some() { high = std.f32.max(high, b.z + b.crown(j, -std.f32.MAX, floor, 0.0)) } }
+        for e in tops_of(b, studs, b.z, b.tip, floor, 0.0) { high = std.f32.max(high, std.f32.max(e.run.ha, e.run.hb)) }
     }
     high
 }
 
+/// How high over the ground the top of `o` is going to be at the plane's `y`, at its nearest point when `y` is
+/// beyond it.
+fn Object.top_at(o: Object, y: f32, floor: f32) -> f32 {
+    let out: f32 = 0.0
+    for e in tops_of(o, [], o.to_z, o.to_tip, floor, 0.0) { out = std.f32.max(out, e.run.at(y)) }
+    out
+}
+
 /// What the stander `s` rides on: the highest of those its body is over, and of those the nearest.
-fn bearer_of(all: [Object], s: Object) -> Option<u64> {
+fn bearer_of(all: [Object], s: Object, floor: f32) -> Option<u64> {
     let best = s.reach
     let high: f32 = 0.0
     let out: Option<u64> = .None
@@ -405,7 +507,7 @@ fn bearer_of(all: [Object], s: Object) -> Option<u64> {
         if all[i].stands { continue }
         let d = away(all[i].outline(), s.at[0], s.at[1])
         // whole units: tops a hair apart are one height
-        let z = std.f32.round(all[i].to_z + all[i].top_at(s.at[1]))
+        let z = std.f32.round(all[i].top_at(s.at[1], floor))
         if d < s.reach && (out.is_none() || z > high || (z == high && d <= best)) {
             best = d
             high = z
@@ -416,8 +518,8 @@ fn bearer_of(all: [Object], s: Object) -> Option<u64> {
 }
 
 /// The standers that ride on `id`.
-fn riders_of(all: [Object], id: u32) -> Vec<u32> {
+fn riders_of(all: [Object], id: u32, floor: f32) -> Vec<u32> {
     let out: Vec<u32> = []
-    for s in all { if s.stands && bearer_of(all, s) is .Some(i) && all[i].id == id { out.push(s.id) } }
+    for s in all { if s.stands && bearer_of(all, s, floor) is .Some(i) && all[i].id == id { out.push(s.id) } }
     out
 }

@@ -15,7 +15,8 @@ const LAMP_SIZE = 44.0;
 // the rising part of a box as the ray from q to l sees it at t of the way, in penumbra widths
 fn rising(s: Solid, rise: f32, q: vec3f, l: vec3f, t: f32) -> f32 {
     let p = mix(q, l, t);
-    let over = max(p.z - (s.z.y + rise * max(s.k.z - p.y, 0.0)), s.z.x - p.z);
+    let lean = s.k.w * (s.rect.w - p.y);
+    let over = max(p.z - (s.z.y + lean + rise * max(s.k.z - p.y, 0.0)), s.z.x + lean - p.z);
     let half = (s.rect.zw - s.rect.xy) * 0.5;
     return max(sd(p.xy - s.rect.xy - half, half, s.z.w), over) / (0.5 + LAMP_SIZE * t);
 }
@@ -37,21 +38,23 @@ fn hidden(s: Solid, q: vec3f, l: vec3f) -> f32 {
     let at = q.xy - s.rect.xy - half;
     let corner = s.z.w;
     let flat_top = s.z.y;
-    let rise = (s.z.z - s.z.y) / max(s.k.z - s.rect.y, 1.0);
+    let tip = s.k.w;
+    let rise = (s.z.z - s.z.y - tip * (s.rect.w - s.rect.y)) / max(s.k.z - s.rect.y, 1.0);
     let away = sd(at, half, corner);
     // what stands on it, and its own side, is not behind it; what lies under a floating one is
-    let bottom = s.z.x;
+    let bottom = s.z.x + tip * (s.rect.w - clamp(q.y, s.rect.y, s.rect.w));
     if away < 0.75 && q.z > bottom - 0.5 { return 0.0; }
     // a lamp under it shines past it
     if l.z <= bottom && q.z < bottom { return 0.0; }
-    let peak = max(s.z.y, s.z.z);
+    let peak = max(max(s.z.y, s.z.z), s.z.y + tip * (s.rect.w - s.k.z));
     if q.z >= peak - 0.5 { return 0.0; }
     let d = l.xy - q.xy;
     // past this share of the way the ray is higher than all of it
     let far = clamp((peak - q.z) / max(l.z - q.z, 1.0), 0.0, 1.0);
     if away > length(d) * far + LAMP_SIZE * far + 1.0 { return 0.0; }
     var cover = 0.0;
-    if q.z < flat_top - 0.5 {
+    // a box that leans is all searched, as the rising part is
+    if tip == 0.0 && q.z < flat_top - 0.5 {
         let flat_far = clamp((flat_top - q.z) / max(l.z - q.z, 1.0), 0.0, 1.0);
         // the share of the way at which the ray comes to its underside
         let enter = clamp((bottom - q.z) / max(l.z - q.z, 1.0), 0.0, flat_far);
@@ -61,7 +64,7 @@ fn hidden(s: Solid, q: vec3f, l: vec3f) -> f32 {
         let start = sd(at + d * enter, half, corner) / (0.5 + LAMP_SIZE * enter);
         cover = cov(min(min(near, end), start), 1.0);
     }
-    if rise > 0.0 {
+    if rise > 0.0 || tip != 0.0 {
         const GOLD = 0.618034;
         var lo = 0.0; var hi = far;
         var u = hi - GOLD * (hi - lo); var v = lo + GOLD * (hi - lo);
@@ -90,7 +93,7 @@ fn relief_before(t: u32, p_px: vec3f, lamp: vec3f) -> f32 {
     let to = l - p;
     // a lamp under the plane of a leaning or floating face lights none of it: the body under the face is between
     var under = 0.0;
-    if ((sf.ids.w & 1u) != 0u || sf.origin.z > 0.0) && p.z < 0.02 { under = 1.0 - smoothstep(-LAMP_SIZE / UNIT, 0.0, l.z); }
+    if (sf.ids.w & 3u) != 0u && p.z < 0.02 { under = 1.0 - smoothstep(-LAMP_SIZE / UNIT, 0.0, l.z); }
     if to.z <= 0.05 { return under; }
     let sl = to.xy / to.z;
     let grow = LAMP_SIZE / UNIT / to.z;
