@@ -54,6 +54,13 @@ started() { # what, how many feeds by now
 # whether process $1 runs (one that has ended and waits to be collected does not)
 runs() { [ -e "/proc/$1" ] && ! grep -q '^State:.*Z' "/proc/$1/status" 2>/dev/null; }
 
+# turns reduced motion on, or off again, by the search
+stand_still() {
+  wtype -s 300 -d 15 /
+  wtype -s 600 -d 15 'reduced motion' -k Return
+  sleep 2
+}
+
 part_feed() {
   local x y n pid
   export OMAPLANE_SAMPLE=1 OMAPLANE_SAMPLE_DIE=$dir/die OMAPLANE_SAMPLE_NONSENSE=$dir/nonsense
@@ -182,10 +189,7 @@ part_sample() {
   sleep 0.5
   [ $(($(frames) - n)) -ge 15 ] || fail "the rain does not fall: $(($(frames) - n)) frames in half a second"
   point "to 100 1000"
-  # the search finds the action
-  wtype -s 300 -d 15 /
-  wtype -s 600 -d 15 'reduced motion' -k Return
-  sleep 2
+  stand_still
   rests "reduced motion"
   alive
   # after a restart it stands where it was left, with its model and its sun
@@ -304,10 +308,9 @@ part_weather() {
   [ "$(thing edge)" != "$edge" ] || fail "the wheel over its ring did not size it: $(last things)"
 
   point "to 100 1000"
-  wtype m
-  sleep 1
+  stand_still
   rests "the weather under reduced motion"
-  wtype m
+  stand_still
   alive
 
   run --set 4 --do 'setting.set weather.temperature 2' --do 'setting.set weather.wind 3' --do 'setting.set weather.clock 2'
