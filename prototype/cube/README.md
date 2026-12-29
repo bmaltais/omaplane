@@ -38,13 +38,24 @@ this package and the desk take it.
 `Touch { spot, from, way }`: the named spot ("": none; while held, the one pressed on) and the ray from the eye
 through the pointer in the thing's own frame, so that the app can tell where on a path of its own that is.
 
-**The parts** (`thing.kind`: `Model`, `Soft`, `Drops`, `Lamp`, `Spot`, `Word`), all placed in the thing's own
+**The parts** (`thing.kind`: `Model`, `Picture`, `Copies`, `Soft`, `Drops`, `Lamp`, `Spot`, `Word`), all placed in the thing's own
 frame: half sizes, x right, y down the plane towards the person, z up, 0 at its foot. North is therefore -y.
 
 - `Model`: ten floats a vertex (place, normal, linear colour, `material(rough, glow)` = rough + 2 × eighths of
   glow) and `u32` indices, seen from both sides; at most 250,000 vertices and 750,000 indices. It replaces the
   desk's shape as the body; it is shaded by its own ground (from a height picture of it, 192 x 192), by every
   lamp and by what stands round it, and throws the sun's shadow.
+- `Model.skin` and `Picture`: three numbers a vertex, `u`, `v` and a picture's number from 1 (0: none; a triangle
+  takes its first vertex's). Up to 16 pictures a thing, 2048 a side, each with `colour` (sRGB RGBA) and, if it
+  has one, `surface` (the way the face points and how rough). A picture takes the place of the vertex colour,
+  which is what is seen with no room on the card; with `multiplies` it is multiplied with it (a grain for leaves,
+  stone). Filtered with all smaller sizes and anisotropy; pictures repeat. A feed hands one over with
+  `thing.kind.write_picture`, and the app finds it in `Known.pictures`.
+- `Copies`: up to 8 shapes (a `Model`, and a coarser `far` one if there is one) drawn at up to 20,000 places
+  altogether: `Place { at, turn, size, tint }`. They are lit like the model, their normals taken as given, and
+  with the model they shade each other by the desk's daylight. Small on screen they are drawn coarse, under a px
+  or two not at all (by the herd's usual size, so group by size). They cost by the shapes, not by rebuilding
+  them; the pointer passes through them; a thing without a model shows none.
 - `Soft`: up to 48 ellipsoids with optical depth and colour (clouds, fog), merged into one another, with a lit and
   a dark side; they shade the model softly.
 - `Drops`: up to 4 boxes of falling streaks or flakes, 2,000 in all, moved by a clock in the shader.

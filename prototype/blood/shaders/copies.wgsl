@@ -21,7 +21,8 @@ fn to_sun(s: u32, p: vec3f) -> vec3f {
     return vec3f(dot(r.cast_x.xyz, p) + r.cast_x.w, dot(r.cast_y.xyz, p) + r.cast_y.w, dot(r.cast_z.xyz, p) + r.cast_z.w);
 }
 @vertex fn vs_shade(@location(0) pos: vec3f) -> @builtin(position) vec4f { return vec4f(to_sun(slot_of(whose), pos), 1.0); }
-@vertex fn vs_shade_copy(@location(0) pos: vec3f, i: Placed) -> @builtin(position) vec4f {
-    return vec4f(to_sun(slot_of(whose), i.at.xyz + turned_by(pos, i.turn) * i.at.w), 1.0);
+// the sun sees no colour: the place and the turn are all it is given
+@vertex fn vs_shade_copy(@location(0) pos: vec3f, @location(5) at: vec4f, @location(6) turn: vec4f) -> @builtin(position) vec4f {
+    return vec4f(to_sun(slot_of(whose), at.xyz + turned_by(pos, turn) * at.w), 1.0);
 }
 @fragment fn fs_shade() {}

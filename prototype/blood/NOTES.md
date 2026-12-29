@@ -1388,3 +1388,22 @@ replaces "as a model" above. Arranging by hand, more components and an app's own
 - **A page on the card for each component** and one for the eight places, each with its own slice of the depth:
   sharing it, a plate drawn earlier showed through one drawn later.
 - **The order in a place is a number setting** (`*.order`), renumbered for the place on each move.
+
+## Pictures and copies on models (2026-12-29, `prototype/blood-real`)
+
+The aim is that an app's model can look photographed; the made-up land is the demo, the weather is unchanged.
+
+- **A picture replaces the vertex colour** unless it `multiplies`. Replacing keeps a fallback that looks right
+  with a full card (the colour at each vertex); a grain needs the colour under it.
+- **A model is drawn by a second pipeline only when it has pictures or copies** (`Own.rich`), so a plain one is
+  drawn as before, pixel for pixel.
+- **What the model's sun sees is a 2048 depth picture per thing** (`gpu_copies.blood`), drawn again only when the
+  model, the places or the way to the sun change; without copies the ground's height picture shades as before.
+  The sun is the desk's daylight, which is soft under a bright theme: a sun of the model's own is not built yet.
+- **Cost** (RTX 3090 at its idle clock, the land about a third of 1920x1080, raining): 3.3 to 3.8 ms of card time
+  a frame at the median, the copies about 0.3 of it, the sun's picture drawn anew every frame about 0.06. The old
+  made-up land at origin/main took 4.3 ms in the same run, so the 3 ms aimed at is not met and is not the
+  copies' doing: the rain keeps the whole thing drawn, with two lamps each marching the height picture.
+
+Not built (next): light from the sky and the ground (surroundings), haze, water, a sun of the model's own,
+sky seen by each point, a filmic curve, a setting for detail, and a comparison with Cycles.
