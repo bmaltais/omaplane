@@ -51,7 +51,7 @@ tools/clip.sh                                                      # copy and pa
 tools/card.sh                                                      # pictures on the card against test clients, and a full card
 tools/objects.sh                                                   # the glowing cube on a window, a floating window
 tools/sample.sh                                                    # what a thing's app brings: a made-up land, its feed, and the weather
-tools/sound.sh                                                     # the console's real sound, against a server of its own
+tools/sound.sh                                                     # the console's real sound and the apps' own, against a server of its own
 tools/console.sh                                                   # the console as an app
 tools/pointer.sh                                   # the pointer's shape, ours and an app's, also lying on the surface (needs foot)
 ```
