@@ -1,6 +1,7 @@
 /// The sky over the land at a moment, as plain lists: soft bodies (clouds and fog) and falling drops. Every cloud
 /// has its place and the cover it appears at, both from the seed, so that from hour to hour clouds gather, thin and
-/// drift with the wind instead of jumping.
+/// drift with the wind instead of jumping. All stay well above the highest ground; as the sky closes the heaps give
+/// way to a high thin even layer that leaves the land clear to see.
 namespace weather.air
 
 /// An ellipsoid of `radii` round `at`; `density` is how much it hides through its middle, as optical depth.
@@ -31,46 +32,59 @@ const AROUND: f32 = 0.95
 /// The sky at moment `h`. `hollows`: where fog gathers on the land. `seconds`: how long they have been
 /// on the screen, for what they do by themselves; after 3600 it may begin again. The wind of the moment is no part
 /// of where they are: times the seconds, each change of it would throw them across the land.
-pub fn air(h: weather.hour.Hour, hollows: [[f32; 3]], seed: u64, seconds: f32) -> Air {
+/// `ground`: the height of the land's highest point, which the clouds stay well above.
+pub fn air(h: weather.hour.Hour, hollows: [[f32; 3]], ground: f32, seed: u64, seconds: f32) -> Air {
     let soft: Vec<Soft> = []
-    clouds(mut soft, h, seed, seconds)
+    let base = std.f32.max(LOWEST, ground + CLEARANCE)
+    clouds(mut soft, h, base, seed, seconds)
+    layer(mut soft, h, base, seconds)
     fog(mut soft, h, hollows)
     Air { soft, drops: falls(h) }
 }
 
-/// The colour of the clouds: white, grey with rain, leaden in a storm, warm only when the sun
+/// The lowest a cloud's middle stands, and how far over the highest ground.
+const LOWEST: f32 = 0.7
+const CLEARANCE: f32 = 0.32
+
+/// How far the sky has closed into one layer, and how much it rains or snows, 0 to 1.
+fn closing(h: weather.hour.Hour) -> f32 { std.f32.smoothstep(0.62, 0.86, h.cloud) }
+fn falling(h: weather.hour.Hour) -> f32 { std.f32.smoothstep(0.02, 0.9, h.rain + h.snow) }
+
+/// The colour of the clouds: white, grey under a closed sky and with rain, leaden in a storm; warm only when the sun
 /// is low in a mostly clear sky, within about an hour of its rising and setting.
-fn cloud_colour(h: weather.hour.Hour) -> [f32; 3] {
+pub fn cloud_colour(h: weather.hour.Hour) -> [f32; 3] {
     let white: [f32; 3] = [0.86, 0.87, 0.9]
     let rain = std.f32.clamp(h.rain / 3.0 + h.snow / 4.0, 0.0, 1.0)
-    let c = weather.mesh.blend(white, [0.33, 0.36, 0.42], std.f32.sqrt(rain) * 0.85 + std.f32.max(h.cloud - 0.8, 0.0))
+    let c = weather.mesh.blend(white, [0.5, 0.55, 0.65], closing(h))
+    let c = weather.mesh.blend(c, [0.3, 0.33, 0.4], std.f32.sqrt(rain) * 0.85)
     let c = weather.mesh.blend(c, [0.17, 0.18, 0.25], h.thunder)
     let low = std.f32.smoothstep(-0.09, 0.0, h.sun.height) * std.f32.smoothstep(0.17, 0.05, h.sun.height)
     let clear = std.f32.smoothstep(0.75, 0.4, h.cloud)
     weather.mesh.blend(c, [0.92, 0.52, 0.34], low * clear * 0.65 * (1.0 - rain))
 }
 
-fn clouds(mut out: Vec<Soft>, h: weather.hour.Hour, seed: u64, seconds: f32) {
+fn clouds(mut out: Vec<Soft>, h: weather.hour.Hour, base: f32, seed: u64, seconds: f32) {
     let colour = cloud_colour(h)
-    // under a closed sky the land is still to be seen: the heaps thin out into a high grey, which the light says
-    let thins = 1.0 - 0.55 * std.f32.smoothstep(0.6, 1.0, h.cloud)
-    // eight low heaps, four flatter ones higher, two thin veils: cover, height, size, thickness, lobes
+    let rainy = falling(h)
+    // dry heaps go as the sky closes into the layer, and under thick fog none are seen; what rains stays a cloud
+    let left = (1.0 - closing(h) * (1.0 - rainy)) * std.f32.smoothstep(0.85, 0.35, h.fog)
+    // eight low heaps, three flatter ones higher, two thin veils: cover, height, size, thickness, lobes
     let layers: [(u64, f32, f32, f32, f32, u64); 3] = [
-        (8, std.f32.max(h.low, h.cloud * 0.9), 0.66, 0.115, 2.4, 3)
-        (4, std.f32.max(h.mid, h.cloud * 0.75), 0.76, 0.14, 1.5, 3)
-        (2, h.high, 0.9, 0.2, 0.45, 2)
+        (8, std.f32.max(h.low, h.cloud * 0.9), 0.0, 0.115, 2.4, 3)
+        (3, std.f32.max(h.mid, h.cloud * 0.75), 0.1, 0.14, 1.5, 3)
+        (2, h.high, 0.26, 0.2, 0.45, 2)
     ]
     let dx = h.drift[0] * CARRIED
     let dy = h.drift[1] * CARRIED
     let slot: u64 = 0
     for l in layers {
-        let (count, cover, height, size, thick, lobes) = l
+        let (count, cover, up, size, thick, lobes) = l
         for k in 0..count {
             slot += 1
             // each appears at a cover of its own, spread evenly
             let order = (k * 5 + 3) % count
             let at = (order.to_f32() + 0.45) / count.to_f32()
-            let here = std.f32.smoothstep(at - 0.14, at + 0.14, cover) * std.f32.min(cover * 12.0, 1.0)
+            let here = std.f32.smoothstep(at - 0.14, at + 0.14, cover) * std.f32.min(cover * 12.0, 1.0) * left
             if here <= 0.0 { continue }
             // spread over the square by golden steps, then carried
             let x = std.f32.rem_euclid(thing.noise.chance(1, 1, seed + 90) + slot.to_f32() * 0.7549 + dx / (2.0 * AROUND), 1.0) * 2.0 * AROUND - AROUND
@@ -91,14 +105,36 @@ fn clouds(mut out: Vec<Soft>, h: weather.hour.Hour, seed: u64, seconds: f32) {
                 let px = x + p.at[0] * size * grow + SWAY * swing
                 let py = y + p.at[1] * size * grow + (thing.noise.chance(slot.to_i64(), lobe.to_i64() + 8, seed + 92) - 0.5) * size
                 // high clouds are veils
-                let flat: f32 = if height > 0.85 { 0.25 } else { 1.0 }
+                let flat: f32 = if up > 0.2 { 0.25 } else { 1.0 }
+                // a rain cloud is a flat dark base with a lighter tower on it, each small enough to see past
+                let tower = p.at[2] > 0.0
+                let tall = p.at[2] * size * grow * flat + rainy * (if tower { 0.07 } else { -0.01 })
+                let wide = r * (1.0 - rainy * (if tower { 0.42 } else { 0.25 }))
+                let deep = r * flat * (1.0 - rainy * (if tower { 0.25 } else { 0.55 }))
+                let shade = p.grey / 0.92 * (1.0 + rainy * (if tower { 0.55 } else { -0.25 }))
                 out.push(Soft {
-                    at: [px, weather.mesh.NORTH * py, height + p.at[2] * size * grow * flat]
-                    radii: [r * p.radii[0] * (1.0 + SWELL * other), r * p.radii[1] * (1.0 - SWELL * swing), r * p.radii[2] * flat]
-                    density: thick * p.density * 0.5 * here * fade * thins, colour: weather.mesh.shade(colour, p.grey / 0.92), seed: 3.7 * own.to_f32() + BILLOWS * other
+                    at: [px, weather.mesh.NORTH * py, base + up + tall]
+                    radii: [wide * p.radii[0] * (1.0 + SWELL * other), wide * p.radii[1] * (1.0 - SWELL * swing), deep * p.radii[2]]
+                    density: thick * p.density * 0.5 * here * fade * (1.0 - 0.15 * rainy), colour: weather.mesh.shade(colour, shade), seed: 3.7 * own.to_f32() + BILLOWS * other
                 })
             }
         }
+    }
+}
+
+/// The high thin even layer of a closed sky: wide flat bodies that overlap, their billows slowly changing.
+fn layer(mut out: Vec<Soft>, h: weather.hour.Hour, base: f32, seconds: f32) {
+    let closed = closing(h)
+    if closed <= 0.0 { return }
+    let colour = cloud_colour(h)
+    let places: [[f32; 3]; 5] = [[0.0, 0.0, 0.62], [-0.45, -0.38, 0.48], [0.45, -0.38, 0.48], [-0.45, 0.38, 0.48], [0.45, 0.38, 0.48]]
+    for k in 0..5u64 {
+        let p = places[k]
+        let other = std.f32.sin(seconds * std.f32.TAU / 3600.0 * (40 + k * 7).to_f32() + k.to_f32())
+        out.push(Soft {
+            at: [p[0], p[1], base + 0.3], radii: [p[2] * (1.0 + SWELL * other), p[2] * 0.85, 0.035]
+            density: 0.17 * closed, colour, seed: 400.0 + 6.0 * k.to_f32() + BILLOWS * other
+        })
     }
 }
 
