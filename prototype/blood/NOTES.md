@@ -1209,3 +1209,33 @@ table, and nothing draws them).
 - Against main: 16 pictures (4 looks, day and night, board flat and desk leaning, velvet and glass in some) byte
   for byte; with a lit cube, day 1 of 255 at most, night the same.
 - Not measured: frame time. Not seen on a real screen.
+
+## Groups (2026-12-29, `prototype/blood-groups`, issue 30)
+
+- A tray is an `Object` with `mat`: it holds no room against others and nothing up, only against trays, and is not
+  in the heights at all. That is the one difference; drawing is a thin slab in one of eight palette slots (the
+  accents washed into the raised face), dragging is `goes_with` feeding the riders of any drag.
+- **Not by the rules of others:** members lie at height 0, inside the tray's 3 px (not raised by it); parking and
+  lifting are refused; `Close` removes the frame; the dock leaves it out; a rename is not undone; a removed group
+  is not offered by the search.
+- While a tray is dragged its members are up as a held window is. Where one would come down in something that
+  stays, or the tray on another tray, the whole group goes to the nearest place where none does.
+- **Room, one rule** (`Plane.grow_for`, `desk.place.stopped`): the tray becomes the rectangle round itself and the
+  newcomer with the name's strip over it, margins stopped short of what is not its own. `behind` turns each such
+  thing into forbidden ground for the newcomer (exact, as the tray is a rectangle round both), so that the free
+  place function finds where it may go. A frame moved alone keeps its strip off the members it leaves.
+- **Decided:** a window put under the name is not moved, the tray grows up (moved only when it cannot); a
+  non-member left half on a tray is set off it; `app.move` onto a tray joins it, as a drop does; a new cube opens
+  in the group in use as an app does; fitting refuses when something foreign lies between the members.
+- Not covered: a member's window that grows by itself where the tray cannot (it sticks out, and may reach the
+  name of another part of its own tray).
+- Belonging is `Plane.belong`, not a field of the object, so that a window its shell brings back later is still
+  in: the shell's note carries the number its slab had, and `Plane.renumber` moves the belonging to the new one.
+- Driven by hand in a hidden session, which found: a member took no clicks (all tops are as high as the tray's,
+  and of two as near the later wins: `top_met` now takes mats first), a tray's sides did nothing (the hands called
+  it by a slab's name), and a kept shell came back out of its group.
+- **The name** is typed in the front layer's field (`Front.naming`): whatever takes the field away keeps it, only
+  `Esc` does not. Asked only of a person (`Page.by_hand`: a menu or the search), never of `--do`. Undo holds an
+  object's number of the name (`Object.named`, `Plane.names`), as it holds its tint.
+- **Left:** the tray as a plate in the dock's model; names when drawn back; several selected objects (there
+  is no selection yet); the folded group.

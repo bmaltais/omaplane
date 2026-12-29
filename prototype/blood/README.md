@@ -338,6 +338,39 @@ The console, the menus and whatever else stands raised are of `panel.material`, 
 `well.material`, things that float of `floating.material`, the lining of the dials of `tray.material` (`V` takes
 velvet out of it). A gauge's `glass` is its cover, not a surface. Not by material yet: fills and dividers.
 
+## Groups
+
+A group is an area of the plane: a low tray with its own colour, number and name, and a list of what belongs to
+it. Make one by the right click menu ("New group", on a window it goes round it; on empty ground it lands empty)
+or `group.new`. Made from a menu or the search, it is asked its name at once: type it and `Enter`, or click
+elsewhere; `Esc` leaves it "Group N". Later: double click the name, or "Rename" in its menu. Drag it by its rim or bare ground and its members go along, with what rests on them, as one step
+of undo; `Ctrl` and drag moves the frame alone. Drop a window or cube on a tray and it belongs (the tray is ringed
+before you let go, and grows round it); drop it outside and it leaves. Nothing else changes belonging: not a
+window that resizes. An app started while a group is in use (the one of the
+object used last, or the one last gone to) opens in it; else nowhere on a tray.
+
+- The name has a strip along the top that is its own, at the size a title bar's words keep on the screen. What is
+  dropped or started there stays and the tray grows up over it; where it cannot, the newcomer goes below the name.
+- A tray never lies over another tray, nor under what is not its own: it grows, is made, moved and resized only
+  where the ground is free, and what is dropped half on a tray with its middle off it is set beside it. Nothing
+  else is ever pushed. With no room in or beside it, a newcomer stays out.
+- Its sides and corners resize it as a window's do, not smaller than what lies in it.
+
+- `Super` + `1`..`9` goes to the group of that number, also from inside an app; again goes back.
+  `Super` + `Shift` + number puts the app in use into it.
+- Right click a tray: go to it, fit to contents, rename, colour (the accents), remove (only the frame goes).
+- Actions: `group.new [app]`, `group.go [group]`, `group.add group [app]`, `group.remove`, `group.fit`,
+  `group.name [group] [NAME]` (without a name it is asked for), `group.colour [group] [colour]`, a group by number or name; `app.go`, `app.move`,
+  `app.resize` and `app.close` work on it as `group.N`. The listing says who is in it. The search finds it by name.
+- Kept over a restart with its members. The dock has no groups yet.
+
+**Omarchy's settings (not changed by omaplane).** `Super` + number is Omarchy's workspaces, so Hyprland takes it
+before omaplane sees it. To give it to omaplane while it has the focus, the same kind of rule as the one for
+`Super`+`Space` (the block `omaplane: start/end` in `~/.config/hypr/bindings.lua`) is needed for
+`SUPER + 1..9` and `SUPER + SHIFT + 1..9` (by key code `code:10`..`code:18`): pass the key to the window when the
+active window is omaplane, else run Omarchy's workspace action as before. Workspaces are then reached from inside
+omaplane with `Super` + `Tab` and `Super` + the wheel, which stay Omarchy's.
+
 ## Kept over a restart
 
 **Your settings** are there again at the next start, with no save to press:
@@ -485,6 +518,7 @@ real window is a step of `tools/front.sh search`.
 | `src/float.blood`, `lift.blood` | floating apps: the trade of places and the stop at a neighbour; lifting and dropping |
 | `src/console_app.blood` | the console as an app: select, move, float, close, its actions, what is kept of it |
 | `tools/console.sh` | its window check |
+| `src/groups.blood` | groups: the tray object, its members, what a drop and a new window do to them, its actions and menu |
 | `src/plane.blood` | the apps and their slabs: places, pictures to the card, what the camera sees of them |
 | `src/hands.blood` | this view's pointer and keys on the apps: focus, clicks, move, resize |
 | `src/dragging.blood` | a drag between two apps: where it points, its picture, the pointer's shape |

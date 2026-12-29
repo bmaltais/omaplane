@@ -1,0 +1,264 @@
+/// The rules of groups on plain data.
+namespace desk.app
+
+/// A plane with `n` windows in a row, well apart, and a cube.
+fn grouped_plane(n: u64) -> Plane {
+    let pl = new_plane(false)
+    for k in 0..n { let _ = window_at(mut pl, 900 * k.to_i64(), 0, 320, 220) }
+    pl
+}
+
+fn make_group(mut pl: Plane, members: [u32], near: [f32; 2]) -> u32 {
+    pl.last_id += 1
+    let g = pl.last_id
+    pl.add_group(g, "")
+    pl.open_group(g, members, near)
+    g
+}
+
+/// No member lies in another or in one of no group, and no lying window in a tray it does not belong to.
+fn nothing_in_another(pl: Plane) -> bool {
+    for a in pl.objects {
+        if a.mat || a.floats || a.gone || a.stands { continue }
+        for b in pl.objects { if b.id > a.id && !b.mat && !b.floats && !b.gone && !b.stands && desk.place.hits(a.outline(), b.outline()) { return false } }
+    }
+    true
+}
+
+fn offsets(pl: Plane, g: u32) -> Vec<[f32; 2]> {
+    let t = pl.object(g).at
+    pl.members(g).map { m => { let at = pl.object(m).at; [at[0] - t[0], at[1] - t[1]] } }
+}
+
+test "a group is made round a window and takes in only what is dropped or put there" {
+    let pl = grouped_plane(2)
+    let first = pl.slabs[0].id
+    let other = pl.slabs[1].id
+    let g = make_group(mut pl, [first], [0.0, 0.0])
+    assert pl.members(g).len() == 1 && pl.group_of(first) == g && pl.object(g).number == 1
+    let t = pl.object(g).outline()
+    let r = pl.object(first).outline()
+    assert r.x > t.x && r.y > t.y && r.x + r.w < t.x + t.w && r.y + r.h < t.y + t.h
+    // the tray growing over another, or another resting on it, is no belonging
+    pl.put(pl.object(g).covering(desk.geom.rect(t.x, t.y, 2000.0, t.h)))
+    assert pl.group_of(other) == 0 && pl.members(g).len() == 1
+    // a drop in, and the window lies, the tray under it holding no room
+    let riders = pl.take(other)
+    pl.move_to(other, [500.0, 40.0], riders)
+    pl.drop(other)
+    assert pl.group_of(other) == g && !pl.object(other).floats && pl.current == g
+    // a drop out
+    let riders = pl.take(other)
+    pl.move_to(other, [3000.0, 900.0], riders)
+    pl.drop(other)
+    assert pl.group_of(other) == 0 && pl.members(g).len() == 1 && pl.current == 0
+}
+
+test "a press on a member meets the member, though its tray was made after it" {
+    let pl = grouped_plane(1)
+    let first = pl.slabs[0].id
+    let g = make_group(mut pl, [first], [0.0, 0.0])
+    pl.settle()
+    let r = pl.object(first).outline()
+    let on = desk.geom.project([r.cx(), r.cy(), desk.scene.TOP], 1920.0, 1080.0, desk.geom.HOME)
+    assert top_met(pl.objects, [], 0, 0.0, sight(on.0, on.1)) is .Some(m) && m.id == first && g != first
+}
+
+test "an empty group lands on bare ground, numbers are the lowest free, removal takes only the frame" {
+    let pl = grouped_plane(1)
+    let w = pl.slabs[0].id
+    let a = make_group(mut pl, [], [100.0, 100.0])
+    assert !desk.place.hits(pl.object(a).outline(), pl.object(w).outline())
+    let b = make_group(mut pl, [w], [0.0, 0.0])
+    assert pl.object(b).number == 2 && pl.object(a).tint != pl.object(b).tint
+    let was = pl.object(w).at
+    pl.remove_group(b)
+    assert pl.group_of(w) == 0 && pl.object(w).at == was && !pl.object(w).gone
+    assert pl.object(make_group(mut pl, [w], [0.0, 0.0])).number == 2
+    assert pl.group_called("1") == .Some(a) && pl.group_called("Group 1") == .Some(a) && pl.group_called("7").is_none()
+}
+
+test "members keep their places in their tray through any drag, and nothing lies in another" {
+    verify.property(seed: 31, trials: 200) { mut t =>
+        let pl = grouped_plane(4)
+        let g = make_group(mut pl, [pl.slabs[0].id, pl.slabs[1].id], [0.0, 0.0])
+        let h = make_group(mut pl, [pl.slabs[3].id], [0.0, 0.0])
+        pl.add_thing(pl.last_id + 1, [0.0, 0.0], CUBE_HALF)
+        pl.drop(pl.last_id)
+        for _ in 0..6u64 {
+            let which = if t.pick(2) == 0 { g } else { h }
+            let had = offsets(pl, which)
+            let kept = pl.belong.clone()
+            let to: [f32; 2] = [t.pick(6000).to_i64().to_f32() - 3000.0, t.pick(3000).to_i64().to_f32() - 1500.0]
+            let riders = pl.take(which)
+            pl.move_to(which, to, riders)
+            pl.drop(which)
+            assert offsets(pl, which) == had
+            assert pl.belong == kept
+            assert nothing_in_another(pl)
+            assert !desk.place.hits(pl.object(g).outline(), pl.object(h).outline())
+        }
+        true
+    }
+}
+
+test "a new window opens in the group in use, inside its tray and on nothing; else on no tray" {
+    verify.property(seed: 37, trials: 200) { mut t =>
+        let pl = grouped_plane(2)
+        let g = make_group(mut pl, [pl.slabs[0].id], [0.0, 0.0])
+        for k in 0..4u64 {
+            let into = t.pick(2) == 0
+            pl.current = if into { g } else { 0 }
+            let s = pl.new_slab(1, LEAST_W + t.pick(900).to_i64(), LEAST_H + t.pick(600).to_i64())
+            let id = s.id
+            pl.add(move s, [t.pick(2000).to_i64().to_f32() - 500.0, t.pick(1000).to_i64().to_f32()], 1.78, PUT_GAP)
+            let r = pl.object(id).outline()
+            let tray = pl.object(g).outline()
+            assert nothing_in_another(pl)
+            // later the windows round it may leave no way to grow: then it opens on no tray
+            if into && (k == 0 || pl.group_of(id) == g) {
+                assert pl.group_of(id) == g
+                assert r.x >= tray.x && r.y >= tray.y && r.x + r.w <= tray.x + tray.w && r.y + r.h <= tray.y + tray.h
+            } else {
+                assert pl.group_of(id) == 0 && !desk.place.hits(r, tray)
+            }
+        }
+        true
+    }
+}
+
+test "a tray is moved alone when nothing goes with it, fits its contents, and is kept over a restart" {
+    let pl = grouped_plane(2)
+    let w = pl.slabs[0].id
+    let g = make_group(mut pl, [w], [0.0, 0.0])
+    pl.rename(g, "Mail and news 100%")
+    pl.put(pl.object(g).covering(desk.geom.rect(-100.0, -200.0, 1500.0, 900.0)))
+    let was = pl.object(w).at
+    pl.move_to(g, [-400.0, -500.0], [])
+    assert pl.object(w).at == was && pl.group_of(w) == g
+    pl.fit_group(g)
+    let t = pl.object(g).outline()
+    assert t.w < 500.0 && t.has(pl.object(w).outline().cx(), pl.object(w).outline().cy())
+    let text = pl.written()
+    let again = grouped_plane(0)
+    let habit = desk.editor.Habit.new()
+    again.recall(text, mut habit)
+    // the window is not there yet: it is a member when it comes
+    let back = again.object(g).outline()
+    assert back.x == t.x && back.y == t.y && back.w == t.w && back.h == t.h
+    assert again.card(g).title == "Mail and news 100%" && again.object(g).number == 1
+    assert again.object(g).tint == pl.object(g).tint && again.belong == pl.belong
+    assert again.last_id >= w
+}
+
+test "a name is a step's to put back, and is no other app's" {
+    let pl = grouped_plane(1)
+    let g = make_group(mut pl, [pl.slabs[0].id], [0.0, 0.0])
+    assert pl.card(g).title == "Group 1"
+    let o = pl.object(g)
+    pl.rename(g, "Asker")
+    assert pl.card(g).title == "Asker" && pl.called("Asker") != .Some(g) && pl.called("group.$g") == .Some(g)
+    let r = o.outline()
+    let was: desk.history.State = .Object { id: g, at: o.at, size: [r.w, r.h], floats: false, lifted: false, gone: false, used: o.used, parked: false, named: o.named }
+    let _ = pl.be_as([was])
+    assert pl.card(g).title == "Group 1"
+}
+
+fn inside(t: desk.geom.Rect, r: desk.geom.Rect) -> bool { r.x >= t.x && r.y >= t.y && r.x + r.w <= t.x + t.w && r.y + r.h <= t.y + t.h }
+
+/// No tray over another or under what is not its own, and nothing of a group under its name.
+fn trays_are_clear(pl: Plane) -> bool {
+    for t in pl.objects {
+        if !t.mat || t.gone { continue }
+        let own = pl.goes_with(t.id)
+        let r = t.outline()
+        for o in pl.objects { if o.id != t.id && !o.gone && !own.contains(o.id) && desk.place.hits(r, o.outline()) { return false } }
+        for m in pl.members(t.id) { if desk.place.hits(name_strip(r), pl.object(m).outline()) { return false } }
+    }
+    true
+}
+
+test "through any run of what a person does, no tray covers what is not its own and no name is covered" {
+    verify.property(seed: 41, trials: 120) { mut t =>
+        let pl = grouped_plane(6)
+        let _ = make_group(mut pl, [pl.slabs[0].id], [0.0, 0.0])
+        let _ = make_group(mut pl, [pl.slabs[3].id], [0.0, 0.0])
+        for _ in 0..10u64 {
+            let ids = pl.slabs.map { s => s.id }
+            let id = ids[t.pick(ids.len())]
+            let trays: Vec<u32> = []
+            for o in pl.objects { if o.mat && !o.gone { trays.push(o.id) } }
+            let g = trays[t.pick(trays.len())]
+            let to: [f32; 2] = [t.pick(5000).to_i64().to_f32() - 500.0, t.pick(1200).to_i64().to_f32() - 500.0]
+            let of = pl.object(g).outline()
+            match t.pick(6) {
+                0 => {
+                    // a window dragged and let go: near a tray as often as anywhere
+                    let at: [f32; 2] = if t.pick(2) == 0 { to } else { [of.x + std.f32.round(to[0] * 0.1), of.y + std.f32.round(to[1] * 0.2)] }
+                    let riders = pl.take(id)
+                    pl.move_to(id, at, riders)
+                    pl.drop(id)
+                }
+                1 => {
+                    let riders = pl.take(g)
+                    pl.move_to(g, to, riders)
+                    pl.drop(g)
+                }
+                2 => { let _ = pl.place_group(g, [of.x + std.f32.round(to[0] * 0.1), of.y + std.f32.round(to[1] * 0.2)], []) }
+                3 => {
+                    let dx = t.pick(1200).to_i64().to_f32() - 600.0
+                    let dy = t.pick(900).to_i64().to_f32() - 450.0
+                    let left = t.pick(2) == 0
+                    let top = t.pick(2) == 0
+                    let held: Vec<u32> = []
+                    for m in pl.members(g) { if inside(of, pl.object(m).outline()) { held.push(m) } }
+                    pl.size_tray(g, desk.geom.rect(if left { of.x + dx } else { of.x }, if top { of.y + dy } else { of.y }, if left { of.w - dx } else { of.w + dx }, if top { of.h - dy } else { of.h + dy }))
+                    // never smaller than what lies in it
+                    for m in held { assert inside(pl.object(g).outline(), pl.object(m).outline()) }
+                }
+                4 => {
+                    pl.current = g
+                    let s = pl.new_slab(1, LEAST_W + t.pick(900).to_i64(), LEAST_H + t.pick(600).to_i64())
+                    pl.add(move s, to, 1.78, PUT_GAP)
+                }
+                _ => { let _ = pl.fit_group(g) }
+            }
+            assert trays_are_clear(pl)
+        }
+        true
+    }
+}
+
+test "a window put right under the name stays, the tray growing up; boxed in above, it goes below the name" {
+    let pl = grouped_plane(3)
+    let first = pl.slabs[0].id
+    let g = make_group(mut pl, [first], [0.0, 0.0])
+    pl.size_tray(g, desk.geom.rect(pl.object(g).at[0], pl.object(g).at[1], 800.0, 800.0))
+    let t = pl.object(g).outline()
+    let other = pl.slabs[1].id
+    // its top where the name is
+    let riders = pl.take(other)
+    pl.move_to(other, [t.x + 450.0, t.y + 60.0], riders)
+    let was = pl.object(other).outline()
+    assert desk.place.hits(was, name_strip(t))
+    pl.drop(other)
+    let now = pl.object(other).outline()
+    assert pl.group_of(other) == g && now.x == was.x && now.y == was.y && pl.object(g).outline().y == now.y - TRAY_HEAD - TRAY_MARGIN
+    // with a window just above the tray there is no way up: the newcomer comes down
+    let riders = pl.take(other)
+    pl.move_to(other, [t.x, -3000.0], riders)
+    pl.drop(other)
+    let t2 = pl.object(g).outline()
+    let above = pl.slabs[2].id
+    let riders = pl.take(above)
+    let a = pl.object(above)
+    pl.move_to(above, [t2.x + 40.0 + a.at[0] - a.outline().x, a.at[1] + t2.y - a.outline().h - a.outline().y], riders)
+    pl.drop(above)
+    assert pl.group_of(above) == 0
+    let held = pl.object(above).outline()
+    let riders = pl.take(other)
+    pl.move_to(other, [held.x + 40.0, t2.y + 40.0], riders)
+    pl.drop(other)
+    assert pl.group_of(other) == g && pl.object(above).outline().y == held.y
+    assert pl.object(g).outline().y == t2.y && !desk.place.hits(pl.object(other).outline(), name_strip(pl.object(g).outline()))
+}
