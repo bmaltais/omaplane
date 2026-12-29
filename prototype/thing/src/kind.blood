@@ -1,6 +1,11 @@
 /// What a solid thing's app and the desktop say to each other: plain values both ways, so that it can become a
 /// protocol. An app is a `Kind`. The desktop keeps each thing's `State` and the values of the app's settings, and
 /// hands both back with every question; nothing of a desktop is named here, and no app.
+///
+/// A thing's body is one of the shapes the desktop knows (`State.from`, `to`), or a `Model` the app brings; either
+/// may carry soft bodies, falling drops, lamps, spots and words of the app's. Places in these are in the thing's
+/// own frame, in half sizes: x to the right, y down the plane (towards the person), z up, 0 at its foot. So a
+/// thing that is resized takes all of it along.
 namespace thing.kind
 
 /// A line from (a, b) to (c, d) in a box of 32 by 32, 3 of the box wide; else a filled rectangle at a, b, c wide
@@ -45,6 +50,8 @@ pub struct About {
     hover: f32
     foot: f32
     reach: f32
+    /// A drag of its body turns it (else it moves it).
+    turns: bool = true
     /// Its settings, in the order their values are handed over; the group they are filed under, and the two a
     /// closed group shows.
     settings: Vec<Setting>
@@ -71,7 +78,7 @@ pub enum Does {
 pub struct Row { group: u32 = 0, name: str, cap: str = "", does: Does = .Open, sub: Vec<Row> = [] }
 
 /// How one thing is: what the desktop draws of it, and what it keeps and sets.
-@derive(Copy)
+@derive(Copy, std.Eq)
 pub struct State {
     /// How it is turned (a quaternion x y z w), and how it spins beyond its own turning, rad/s.
     turned: [f32; 4]
@@ -89,8 +96,11 @@ pub struct State {
     picks: u32 = 0
 }
 
+/// The pointer on a thing: the spot it is on or, while held, was pressed on ("": the body, no spot), and the ray
+/// from the person's eye through the pointer, in the thing's own frame (`way` of length 1).
+pub struct Touch { spot: str, from: [f32; 3], way: [f32; 3] }
+
 /// What an app is told of a thing.
-@derive(Copy)
 pub enum Message {
     /// `dt` seconds have passed. Not `moving`, it stands still and has the shape it is to have at once.
     Step { dt: f32, moving: bool }
@@ -98,10 +108,26 @@ pub enum Message {
     Next { moving: bool }
     /// It is to have shape `to` again.
     Shape { to: u32, moving: bool }
+    /// The pointer came onto the thing or onto another of its spots; `Leave`: it left it.
+    Point { touch: Touch }
+    Leave
+    /// The button went down on the body. Passed, the whole gesture is the desktop's own.
+    Press { touch: Touch }
+    /// The held pointer moved, after `Press`. Passed, the desktop takes the drag over (turns or moves the thing).
+    Drag { touch: Touch }
+    /// The button was let go of, after `Press`.
+    Release { touch: Touch }
+    /// After `Release` when the pointer did not travel. Passed, the desktop asks for the next shape.
+    Click { touch: Touch }
+    /// Notches of the wheel over the body, positive away from the person. Passed, the desktop sizes the thing.
+    Wheel { touch: Touch, notches: f32 }
+    /// A key, while the thing is the focused one: its XKB keysym. Passed, it does what it does anywhere else.
+    Key { key: u32 }
 }
 
-/// The thing after a message; `set`: instead, setting number `.0` is to be `.1`.
-pub struct Reply { state: State, set: Option<(u64, f32)> = .None }
+/// The thing after a message. `set`: instead, setting number `.0` is to be `.1`. `passed`: a pointer or key
+/// message was not wanted, so the desktop does its own.
+pub struct Reply { state: State, set: Option<(u64, f32)> = .None, passed: bool = false }
 
 /// The colour of its body and light: the desktop's accent, or one of a turn of the hues (0 to 1).
 @derive(Copy)
@@ -118,7 +144,77 @@ pub struct Look {
     moves: bool
     /// The shape it has, or is to have next.
     chosen: u32
+    /// How much of the desktop's own daylight falls on a model, 0 to 1.
+    room: f32 = 1.0
+    /// The versions of what the app brings of its own.
+    own: Versions = Versions {}
 }
+
+/// A number for each part an app brings; 0: it has none. A number that differs from the last one seen: that part
+/// is asked for again (`Kind.bring`), and sent on to the card.
+@derive(Copy, std.Eq)
+pub struct Versions { model: u32 = 0, soft: u32 = 0, drops: u32 = 0, lamps: u32 = 0, spots: u32 = 0, words: u32 = 0 }
+
+@derive(Copy, std.Eq)
+pub enum Part { Model, Soft, Drops, Lamps, Spots, Words }
+
+/// A part as asked for. `Nothing`: the app has none.
+pub enum Brought {
+    Nothing
+    Model(Model)
+    Soft(Vec<Soft>)
+    Drops(Vec<Drops>)
+    Lamps(Vec<Lamp>)
+    Spots(Vec<Spot>)
+    Words(Vec<Word>)
+}
+
+/// The numbers of one vertex of a model: place x y z (half sizes), normal x y z (of length 1), colour r g b
+/// (linear), and `material`.
+pub const VERTEX: u64 = 10
+/// The most a model may have.
+pub const MOST_VERTICES: u64 = 250000
+pub const MOST_INDICES: u64 = 750000
+
+/// A body of the app's own: triangles. It is seen from both sides; which way round a triangle is given counts
+/// for nothing.
+pub struct Model { vertices: Vec<f32> = [], indices: Vec<u32> = [] }
+
+/// A vertex's tenth number: how rough it is (0 to 1) and how much it glows (0 not at all to 4, in steps of 1/8).
+pub fn material(rough: f32, glow: f32) -> f32 {
+    std.f32.clamp(rough, 0.0, 1.0) + 2.0 * std.f32.round(8.0 * std.f32.clamp(glow, 0.0, 4.0))
+}
+
+/// A soft body (a cloud, fog): an ellipsoid of `radii` round `at`. Those of one thing merge. `density`: how much
+/// it hides through its middle, as optical depth (1: about two thirds). At most `MOST_SOFT` a thing.
+@derive(Copy)
+pub struct Soft { at: [f32; 3], radii: [f32; 3], density: f32, colour: [f32; 3] }
+pub const MOST_SOFT: u64 = 48
+
+/// Falling drops or flakes in the box from `lo` to `hi`, moving by `fall` half sizes a second, round the box
+/// again. `length`: of a streak along the way it falls (0: a round flake); `size`: how wide. All in half sizes.
+/// The desktop moves them by its own clock, which stands while the thing does.
+@derive(Copy)
+pub struct Drops { lo: [f32; 3], hi: [f32; 3], count: u32, fall: [f32; 3], length: f32 = 0.0, size: f32, colour: [f32; 3] }
+pub const MOST_DROPS: u32 = 2000
+/// Kinds of drops a thing has at once.
+pub const MOST_FALLS: u64 = 4
+
+/// A lamp of the thing's, a lamp of the desktop's like any other. `colour` linear, its largest part 1;
+/// `strength` 1 is a thing's own glow as made; `reach` in half sizes; `ball`: the radius of the glowing ball
+/// drawn there, half sizes (0: none).
+@derive(Copy)
+pub struct Lamp { at: [f32; 3], colour: [f32; 3], strength: f32, reach: f32, ball: f32 = 0.0 }
+
+/// A named place the pointer can take: the ellipsoid (`round`) or box of half sides `half` round `at`.
+pub struct Spot { name: str, at: [f32; 3], half: [f32; 3], round: bool = true }
+pub const MOST_SPOTS: u64 = 64
+
+/// A line of words, centred on `at`, `size` half sizes to the em. `right` is the way it is read and `up` the way
+/// to the top of its letters, both of length 1: flat on the ground as made, `up: [0.0, 0.0, 1.0]` standing.
+pub struct Word { text: str, at: [f32; 3], size: f32, right: [f32; 3] = [1.0, 0.0, 0.0], up: [f32; 3] = [0.0, -1.0, 0.0], colour: [f32; 3] }
+/// The most letters of all a thing's words.
+pub const MOST_LETTERS: u64 = 512
 
 /// An app that brings solid things. The values it is handed are its settings', in `about.settings`' order.
 pub struct Kind {
@@ -127,9 +223,21 @@ pub struct Kind {
     new: fn(u32) -> State
     take: fn(State, [f32], Message) -> Reply
     look: fn(State, [f32]) -> Look
+    /// One part of its own, at the version `look` names. An app without parts: `nothing`.
+    bring: fn(State, [f32], Part) -> Brought
     /// The rows of its menu.
     rows: fn([f32]) -> Vec<Row>
 }
+
+/// `bring` of an app that brings no parts.
+pub fn nothing(state: State, values: [f32], part: Part) -> Brought { .Nothing }
+
+/// The keysyms of the keys that are no letters, for `Message.Key`.
+pub const KEY_SPACE: u32 = 32
+pub const KEY_LEFT: u32 = 65361
+pub const KEY_UP: u32 = 65362
+pub const KEY_RIGHT: u32 = 65363
+pub const KEY_DOWN: u32 = 65364
 
 pub fn unit3(v: [f32; 3]) -> [f32; 3] {
     let n = std.f32.max(std.f32.sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]), 0.000001)

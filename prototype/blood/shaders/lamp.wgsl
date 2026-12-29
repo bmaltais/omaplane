@@ -6,7 +6,7 @@
 struct Lamp { at: vec4f, colour: vec4f }
 // What stands between a lamp and what is behind it is every object's solid (sun.wgsl: `Solid`, a box or a ball),
 // and on the face asking the fine relief its elements tell of.
-struct Room { n: vec4f, lamps: array<Lamp, 4> }
+struct Room { n: vec4f, lamps: array<Lamp, 8> }
 @group(0) @binding(12) var<uniform> room: Room;
 
 // how wide a lamp is, px: the softness of its shadows
@@ -33,7 +33,9 @@ fn behind_ball(s: Solid, q: vec3f, l: vec3f) -> f32 {
 // How much of the lamp at l the solid s hides from q. A box is flat up to its near top, and above that a second
 // convex solid rises to its far one; the soft shadow of the two is the greater of theirs.
 fn hidden(s: Solid, q: vec3f, l: vec3f) -> f32 {
-    if s.k.y > 0.5 { return behind_ball(s, q, l); }
+    // the box round a model hides no lamp that is in it: its own are
+    if s.k.y > 1.5 && all(l.xy >= s.rect.xy) && all(l.xy <= s.rect.zw) && l.z <= s.z.y { return 0.0; }
+    if s.k.y > 0.5 && s.k.y < 1.5 { return behind_ball(s, q, l); }
     let half = (s.rect.zw - s.rect.xy) * 0.5;
     let at = q.xy - s.rect.xy - half;
     let corner = s.z.w;
@@ -141,7 +143,7 @@ fn lamps_at(q: vec3f, n: vec3f, own: vec3f, on: Lies) -> Shone {
     var out = Shone(vec3f(0.0), vec3f(0.0), 0.0);
     let v = g.eye.xyz;
     let a = max(g.mat.x * g.mat.x, 0.03);
-    let count = min(i32(room.n.x), 4);
+    let count = min(i32(room.n.x), 8);
     var open = 0.0;
     for (var i = 0; i < count; i++) {
         let l = room.lamps[i];
@@ -180,7 +182,7 @@ fn shine(c: vec3f, a: vec3f, s: Shone, open: f32) -> vec3f {
 // cost a third of the whole picture.
 fn mirrored(q: vec3f, n: vec3f, t: vec3f) -> vec3f {
     var out = vec3f(0.0);
-    let count = min(i32(room.n.x), 4);
+    let count = min(i32(room.n.x), 8);
     for (var i = 0; i < count; i++) {
         let l = room.lamps[i];
         let to = l.at.xyz - q;

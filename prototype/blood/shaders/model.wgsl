@@ -1,0 +1,369 @@
+// What a thing's app brings of its own (behind common.wgsl, sun.wgsl, lamp.wgsl and ../values' slug.wgsl): its
+// model, lit by the desk's daylight and by every lamp, shaded by its own ground; balls where its lamps are; its
+// words; its soft bodies; its falling drops. All in the thing's own frame, in half sizes (thing.kind).
+
+const HEIGHTS = 192;
+struct Ball { at: vec4f, colour: vec4f }        // at.w: its radius; colour.w: the lamp's strength
+struct Puff { at: vec4f, radii: vec4f, colour: vec4f } // at.w: density
+struct Fall { lo: vec4f, hi: vec4f, way: vec4f, colour: vec4f } // w: how many, the streak's length, the width
+struct Glyph { at: vec4f, right: vec4f, up: vec4f, box: vec4f, band: vec4f, colour: vec4f } // at.w: bands; right.w: where they start
+// brought_send.blood packs it. r0 r1 r2: the rows that take a world way into the thing's own. mid: its middle,
+// half its size. light: the desk's daylight on it, its clock, how many soft bodies. key: the brighter of that
+// daylight and its strongest lamp, a place (w 1) or a way of the world (w 0); key_colour.w: how many balls.
+// lo, hi: its model's bounds; hi.w: how many letters. eye: the viewer. cloud: the ball round its soft bodies.
+struct Slot {
+    r0: vec4f, r1: vec4f, r2: vec4f, mid: vec4f,
+    light: vec4f, key: vec4f, key_colour: vec4f, lo: vec4f, hi: vec4f, eye: vec4f, cloud: vec4f,
+    spare: array<vec4f, 5>,
+    balls: array<Ball, 8>,
+    soft: array<Puff, 48>,
+    falls: array<Fall, 4>,
+    glyphs: array<Glyph, 512>,
+    height: array<f32, 36864>,
+}
+// never loaded as a whole: a block is 200 kB
+@group(1) @binding(0) var<storage, read> slots: array<Slot, 8>;
+
+// an instance number: which body, the block it reads, and which of its letters, balls or drops
+fn body_of(id: u32) -> u32 { return id >> 24u; }
+fn slot_of(id: u32) -> u32 { return (id >> 16u) & 255u; }
+fn part_of(id: u32) -> u32 { return id & 65535u; }
+
+fn turned_out(s: u32, v: vec3f) -> vec3f { return slots[s].r0.xyz * v.x + slots[s].r1.xyz * v.y + slots[s].r2.xyz * v.z; }
+fn turned_in(s: u32, v: vec3f) -> vec3f { return vec3f(dot(slots[s].r0.xyz, v), dot(slots[s].r1.xyz, v), dot(slots[s].r2.xyz, v)); }
+fn to_world(s: u32, p: vec3f) -> vec3f { return slots[s].mid.xyz + turned_out(s, (p - vec3f(0.0, 0.0, 1.0)) * slots[s].mid.w); }
+fn to_own(s: u32, w: vec3f) -> vec3f { return turned_in(s, w - slots[s].mid.xyz) / slots[s].mid.w + vec3f(0.0, 0.0, 1.0); }
+// the way from p (own) to what models a soft body or a drop, own
+fn key_way(s: u32, p: vec3f) -> vec3f {
+    let k = slots[s].key;
+    if k.w > 0.5 { return normalize(k.xyz - p); }
+    return turned_in(s, normalize(k.xyz));
+}
+fn corner_of(v: u32) -> vec2f {
+    var corner = array<vec2f, 6>(vec2f(0.0, 0.0), vec2f(1.0, 0.0), vec2f(0.0, 1.0), vec2f(0.0, 1.0), vec2f(1.0, 0.0), vec2f(1.0, 1.0));
+    return corner[v];
+}
+// a square across the way to the viewer round `at` of the world, `r` to each side
+fn facing_square(s: u32, at: vec3f, r: f32, v: u32) -> vec3f {
+    let to = normalize(to_world(s, slots[s].eye.xyz) - at);
+    let right = normalize(cross(vec3f(0.0, 1.0, 0.0), to));
+    let up = cross(to, right);
+    let c = corner_of(v) * 2.0 - 1.0;
+    return at + (right * c.x + up * c.y) * r;
+}
+const NOTHING = vec4f(2.0, 2.0, 0.0, 1.0);
+
+// ---- the height picture, and what the ground of the model hides ----
+fn cell_height(s: u32, c: vec2i) -> f32 {
+    let q = vec2u(clamp(c, vec2i(0), vec2i(HEIGHTS - 1)));
+    return slots[s].height[q.y * u32(HEIGHTS) + q.x];
+}
+fn ground(s: u32, p: vec2f) -> f32 {
+    let lo = slots[s].lo.xy;
+    let c = (p - lo) / max(slots[s].hi.xy - lo, vec2f(0.001)) * f32(HEIGHTS) - 0.5;
+    let i = vec2i(floor(c));
+    let f = c - floor(c);
+    let a = cell_height(s, i);
+    let b = cell_height(s, i + vec2i(1, 0));
+    let d = cell_height(s, i + vec2i(0, 1));
+    let e = cell_height(s, i + vec2i(1, 1));
+    // beside a cell with nothing there is no slope to follow
+    if min(min(a, b), min(d, e)) < -999.0 { return cell_height(s, vec2i(floor(c + 0.5))); }
+    return mix(mix(a, b, f.x), mix(d, e, f.x), f.y);
+}
+fn cell_size(s: u32) -> f32 {
+    let span = slots[s].hi.xy - slots[s].lo.xy;
+    return max(span.x, span.y) / f32(HEIGHTS);
+}
+// how much of the light from `way` (own, of length 1) and no farther than `reach` the ground leaves to p
+fn over_ground(s: u32, p: vec3f, way: vec3f, reach: f32) -> f32 {
+    let lo = slots[s].lo.xyz;
+    let hi = slots[s].hi.xyz;
+    let cell = cell_size(s);
+    var t = 0.5 * cell;
+    var step = 1.2 * cell;
+    var open = 1.0;
+    // 48 growing steps reach past four half sizes
+    for (var k = 0; k < 48; k++) {
+        if t > reach { break; }
+        let q = p + way * t;
+        if q.z > hi.z || any(q.xy < lo.xy) || any(q.xy > hi.xy) { break; }
+        // the lamp has a size: the edge is the softer the longer the way
+        open = min(open, saturate((q.z - ground(s, q.xy)) / (0.01 + 0.05 * t) + 0.7));
+        if open <= 0.0 { break; }
+        t += step;
+        step *= 1.07;
+    }
+    return open;
+}
+// how much comes through the soft bodies to p from `way`
+fn through_soft(s: u32, p: vec3f, way: vec3f) -> f32 {
+    var tau = 0.0;
+    for (var i = 0u; i < u32(slots[s].light.z); i++) {
+        let at = slots[s].soft[i].at;
+        let radii = max(slots[s].soft[i].radii.xyz, vec3f(0.001));
+        let o = (p - at.xyz) / radii;
+        let d = way / radii;
+        let a = dot(d, d);
+        let t = -dot(o, d) / a;
+        let near = o + d * t;
+        // the share of it that lies on the way
+        tau += at.w * exp(-3.0 * dot(near, near)) * smoothstep(-1.0, 1.0, t * sqrt(a));
+    }
+    return exp(-tau);
+}
+
+// ---- the model ----
+struct Mv {
+    @builtin(position) clip: vec4f, @location(0) world: vec3f, @location(1) own: vec3f, @location(2) normal: vec3f,
+    @location(3) colour: vec3f, @location(4) stuff: vec2f, @location(5) shade: vec2f, @location(6) @interpolate(flat) id: u32,
+}
+// `material`: how rough, plus twice the eighths of its glow (thing.kind: `material`)
+@vertex fn vs_model(@location(0) pos: vec3f, @location(1) normal: vec3f, @location(2) colour: vec3f, @location(3) material: f32, @builtin(instance_index) id: u32) -> Mv {
+    let s = slot_of(id);
+    let world = to_world(s, pos);
+    let eighths = floor(material * 0.5);
+    let stuff = vec2f(material - 2.0 * eighths, eighths * 0.125);
+    // what the soft bodies leave of the daylight and of the key light: smooth enough to be asked at the corners
+    var shade = vec2f(1.0);
+    if slots[s].light.z > 0.0 {
+        shade = vec2f(through_soft(s, pos, turned_in(s, normalize(vec3f(sun.head.zw, 1.0)))), through_soft(s, pos, key_way(s, pos)));
+    }
+    return Mv(surfs[0].m * vec4f(world, 1.0), world, pos, normal, colour, stuff, shade, id);
+}
+// how much of the lamp at l the other objects leave to q
+fn past_others(q: vec3f, l: vec3f, mine: u32) -> f32 {
+    let group = f32(mine >> GROUP);
+    var seen = 1.0;
+    for (var i = 0; i < i32(sun.size.z); i++) {
+        if sun.solids[i].k.x == group { continue; }
+        seen *= 1.0 - hidden(sun.solids[i], q, l);
+    }
+    return seen;
+}
+@fragment fn fs_model(f: Mv) -> @location(0) vec4f {
+    let s = slot_of(f.id);
+    let mine = (64u + body_of(f.id)) << GROUP;
+    let half = slots[s].mid.w;
+    // seen from both sides: the normal is taken to the face that is seen
+    var face = cross(dpdx(f.own), dpdy(f.own));
+    if dot(face, slots[s].eye.xyz - f.own) < 0.0 { face = -face; }
+    var own_n = normalize(f.normal);
+    if dot(own_n, face) < 0.0 { own_n = -own_n; }
+    let n = turned_out(s, own_n);
+    let q = f.world;
+    let off = f.own + own_n * 1.5 * cell_size(s);
+    let albedo = f.colour;
+    let day = slots[s].light.x;
+    let v = normalize(to_world(s, slots[s].eye.xyz) - q);
+    let rough = f.stuff.x;
+    let a = max(rough * rough, 0.04);
+    // the desk's daylight, past the model's own ground, its soft bodies and the other objects
+    var open = OPEN;
+    if day > 0.0 {
+        open.sun = sun_through(q, mine) * over_ground(s, off, turned_in(s, normalize(vec3f(sun.head.zw, 1.0))), 100.0) * f.shade.x;
+        open.sky = sky_seen(q, mine);
+    }
+    var c = albedo * light(n, open) / light(vec3f(0.0, 0.0, 1.0), OPEN) * day;
+    var glint = g.sun_e.rgb * (open.sun * day * ggx(n, v, g.sun.xyz, a));
+    var shone = vec3f(0.0);
+    var much = 0.0;
+    for (var i = 0; i < min(i32(room.n.x), 8); i++) {
+        let l = room.lamps[i];
+        let to = l.at.xyz - q;
+        let d = length(to);
+        if d >= l.at.w { continue; }
+        let dir = to / max(d, 1e-3);
+        let facing = saturate((dot(n, dir) + 0.15) / 1.15);
+        if facing <= 0.0 { continue; }
+        // as lamps_at has it
+        let x = d / l.at.w;
+        let left = 1.0 - x * x;
+        var k = l.colour.w * left * left / (1.0 + 5.0 * x * x);
+        k *= over_ground(s, off, turned_in(s, dir), d / half - 0.05) * past_others(q, l.at.xyz, mine) * f.shade.y;
+        shone += l.colour.rgb * k * facing;
+        much += k * facing;
+        glint += l.colour.rgb * k * ggx(n, v, dir, a);
+    }
+    // the darker the daylight on it, the more a lamp adds
+    let adds = mix(1.9, 0.7, saturate(day));
+    c = c * (1.0 - 0.25 * min(much, 1.0) * saturate(day)) + (albedo + 0.015) * shone * adds + glint * (1.0 - rough) * 0.3;
+    // what glows shows its own colour, and what glows hard goes towards white
+    let glow = f.stuff.y;
+    c = mix(c, albedo * max(glow, 1.0), saturate(glow)) + vec3f(max(glow - 1.0, 0.0) * 0.12);
+    return vec4f(srgb(saturate(c)) + dither(f.clip.xy), 1.0);
+}
+// into its own tile of the sun's picture, as the mesh is (cast.wgsl)
+struct Cm { @builtin(position) clip: vec4f, @location(0) h: f32 }
+@vertex fn vs_cast_model(@location(0) pos: vec3f, @builtin(instance_index) id: u32) -> Cm {
+    let c = sun.casts[part_of(id)];
+    let w = to_world(slot_of(id), pos);
+    let t = c.tile.xy + (in_sun_plane(w) - c.at.xy) / c.at.z;
+    return Cm(vec4f(t / sun.size.xy * 2.0 - 1.0, 0.0, 1.0), w.z - sun.head.y);
+}
+@fragment fn fs_cast_model(f: Cm) -> @location(0) vec4f { return vec4f(1.0, max(f.h, 0.0), 0.0, 0.0); }
+
+// ---- a ball where a lamp is, with its glow ----
+struct Shot { @location(0) colour: vec4f, @builtin(frag_depth) depth: f32 }
+struct B { @builtin(position) clip: vec4f, @location(0) world: vec3f, @location(1) @interpolate(flat) id: u32 }
+const AROUND = 3.5;
+@vertex fn vs_ball(@builtin(vertex_index) v: u32, @builtin(instance_index) id: u32) -> B {
+    let s = slot_of(id);
+    let ball = slots[s].balls[part_of(id)];
+    let r = ball.at.w * slots[s].mid.w;
+    if r <= 0.0 { return B(NOTHING, vec3f(0.0), id); }
+    let world = facing_square(s, to_world(s, ball.at.xyz), r * AROUND, v);
+    return B(surfs[0].m * vec4f(world, 1.0), world, id);
+}
+@fragment fn fs_ball(f: B) -> Shot {
+    let s = slot_of(f.id);
+    let ball = slots[s].balls[part_of(f.id)];
+    let r = ball.at.w * slots[s].mid.w;
+    let at = to_world(s, ball.at.xyz);
+    let eye = to_world(s, slots[s].eye.xyz);
+    let way = normalize(f.world - eye);
+    let t = max(dot(at - eye, way), 0.0);
+    let miss = length(eye + way * t - at);
+    let px = max(length(fwidth(f.world)) * 0.7, 1e-3);
+    let cover = saturate(0.5 - (miss - r) / px);
+    let strong = saturate(ball.colour.w);
+    let colour = ball.colour.rgb * strong;
+    let far = miss / r;
+    let halo = 0.5 * strong * exp(-max(far - 1.0, 0.0) * 2.0) * (1.0 - smoothstep(0.6 * AROUND, AROUND, far)) * mix(1.0, 0.55, saturate(slots[s].light.x));
+    let alpha = cover + halo * (1.0 - cover);
+    if alpha <= 0.003 { discard; }
+    let core = mix(colour, vec3f(1.0), 0.7 * saturate(1.0 - far * far));
+    let rgb = (srgb(core) * cover + srgb(ball.colour.rgb) * halo * (1.0 - cover)) / alpha;
+    let clip = surfs[0].m * vec4f(eye + way * (t - sqrt(max(r * r - miss * miss, 0.0))), 1.0);
+    return Shot(vec4f(rgb + dither(f.clip.xy), alpha), clip.z / clip.w);
+}
+
+// ---- words: the desk's glyph outlines on a plane of the thing's ----
+struct W { @builtin(position) clip: vec4f, @location(0) em: vec2f, @location(1) @interpolate(flat) id: u32 }
+@vertex fn vs_word(@builtin(vertex_index) v: u32, @builtin(instance_index) id: u32) -> W {
+    let s = slot_of(id);
+    let k = slots[s].glyphs[part_of(id)];
+    // room for the edge's half pixel
+    let em = mix(k.box.xy - 0.08, k.box.zw + 0.08, corner_of(v));
+    let at = to_world(s, k.at.xyz + k.right.xyz * em.x + k.up.xyz * em.y);
+    // a hair towards the viewer, so that words lying on the ground are on it and not in it
+    let eye = to_world(s, slots[s].eye.xyz);
+    let world = at + normalize(eye - at) * 0.012 * slots[s].mid.w;
+    return W(surfs[0].m * vec4f(world, 1.0), em, id);
+}
+@fragment fn fs_word(f: W) -> @location(0) vec4f {
+    let s = slot_of(f.id);
+    let k = slots[s].glyphs[part_of(f.id)];
+    let per_em = 1.0 / max(fwidth(f.em), vec2f(1e-5));
+    let bands = u32(k.at.w);
+    let cover = pow(slug(f.em, per_em, k.band, u32(k.right.w), bands, bands), g.viewport.w);
+    if cover <= 0.0 { discard; }
+    return vec4f(srgb(k.colour.rgb) + dither(f.clip.xy), cover);
+}
+
+// ---- soft bodies: the ray through all of them at once, so that they merge ----
+fn hash13(p: vec3f) -> f32 {
+    var q = fract(p * 0.3183099 + vec3f(0.11, 0.23, 0.37));
+    q *= 17.0;
+    return fract(q.x * q.y * q.z * (q.x + q.y + q.z));
+}
+fn noise(p: vec3f) -> f32 {
+    let i = floor(p);
+    var f = p - i;
+    f = f * f * (3.0 - 2.0 * f);
+    return mix(mix(mix(hash13(i), hash13(i + vec3f(1.0, 0.0, 0.0)), f.x), mix(hash13(i + vec3f(0.0, 1.0, 0.0)), hash13(i + vec3f(1.0, 1.0, 0.0)), f.x), f.y),
+        mix(mix(hash13(i + vec3f(0.0, 0.0, 1.0)), hash13(i + vec3f(1.0, 0.0, 1.0)), f.x), mix(hash13(i + vec3f(0.0, 1.0, 1.0)), hash13(i + vec3f(1.0, 1.0, 1.0)), f.x), f.y), f.z);
+}
+struct C { @builtin(position) clip: vec4f, @location(0) world: vec3f, @location(1) @interpolate(flat) id: u32 }
+@vertex fn vs_soft(@builtin(vertex_index) v: u32, @builtin(instance_index) id: u32) -> C {
+    let s = slot_of(id);
+    let cloud = slots[s].cloud;
+    // the billows reach a little past the bodies
+    let world = facing_square(s, to_world(s, cloud.xyz), cloud.w * slots[s].mid.w * 1.3, v);
+    return C(surfs[0].m * vec4f(world, 1.0), world, id);
+}
+@fragment fn fs_soft(f: C) -> Shot {
+    let s = slot_of(f.id);
+    let eye = slots[s].eye.xyz;
+    let way = normalize(to_own(s, f.world) - eye);
+    var tau = 0.0;
+    var colour = vec3f(0.0);
+    var normal = vec3f(0.0);
+    var deep = 0.0;
+    for (var i = 0u; i < u32(slots[s].light.z); i++) {
+        let at = slots[s].soft[i].at;
+        let radii = max(slots[s].soft[i].radii.xyz, vec3f(0.001));
+        let o = (eye - at.xyz) / radii;
+        let d = way / radii;
+        let a = dot(d, d);
+        let t = -dot(o, d) / a;
+        let near = o + d * t;
+        let m = dot(near, near);
+        if m > 2.6 { continue; }
+        // billows that go where their body goes
+        let k = (eye + way * t - at.xyz) * 7.0 + f32(i) * 3.7;
+        let billow = 0.67 * noise(k) + 0.33 * noise(k * 2.3);
+        let w = at.w * smoothstep(1.25, 0.25, sqrt(m) + (billow - 0.5) * 0.9);
+        if w <= 0.0 { continue; }
+        // where the ray enters it
+        let front = t - sqrt(max(1.0 - m, 0.0) / a);
+        tau += w;
+        colour += w * slots[s].soft[i].colour.rgb;
+        normal += w * normalize((eye + way * front - at.xyz) / (radii * radii));
+        deep += w * front;
+    }
+    let alpha = 1.0 - exp(-1.6 * tau);
+    if alpha <= 0.004 { discard; }
+    let p = eye + way * (deep / tau);
+    let n = normalize(normal + vec3f(0.0, 0.0, 1e-4));
+    // a lit side and a dark one
+    let side = saturate(0.55 * dot(n, key_way(s, p)) + 0.45);
+    let day = slots[s].light.x;
+    let lit = vec3f(0.05 + 0.42 * day) + slots[s].key_colour.rgb * side * side * 0.75;
+    let c = colour / tau * lit;
+    let clip = surfs[0].m * vec4f(to_world(s, p), 1.0);
+    return Shot(vec4f(srgb(saturate(c)) + dither(f.clip.xy), alpha), clip.z / clip.w);
+}
+
+// ---- falling drops and flakes: each from its number and the clock ----
+struct D { @builtin(position) clip: vec4f, @location(0) u: vec2f, @location(1) @interpolate(flat) id: u32 }
+@vertex fn vs_drop(@builtin(vertex_index) v: u32, @builtin(instance_index) id: u32) -> D {
+    let s = slot_of(id);
+    let fall = slots[s].falls[part_of(id) >> 12u];
+    let n = f32(part_of(id) & 4095u);
+    let r = vec3f(hash13(vec3f(n, 1.7, 9.2)), hash13(vec3f(n, 8.3, 2.8)), hash13(vec3f(n, 4.1, 6.6)));
+    let size = max(fall.hi.xyz - fall.lo.xyz, vec3f(0.001));
+    // not all at one speed
+    let speed = 0.85 + 0.3 * hash13(vec3f(n, 5.5, 0.4));
+    let p = fall.lo.xyz + fract(r + fall.way.xyz * (slots[s].light.y * speed) / size) * size;
+    let long = fall.hi.w;
+    let a = to_world(s, p);
+    // at least a px wide
+    let wide = max(fall.way.w * slots[s].mid.w, 0.9);
+    let c = corner_of(v);
+    let u = vec2f(c.x * 2.0 - 1.0, c.y);
+    var world = vec3f(0.0);
+    if long > 0.0 {
+        let back = normalize(fall.way.xyz + vec3f(0.0, 0.0, -1e-4)) * long;
+        let b = to_world(s, p - back);
+        let side = normalize(cross(a - b, to_world(s, slots[s].eye.xyz) - a)) * 0.5 * wide;
+        world = mix(b, a, u.y) + side * u.x;
+    } else {
+        world = facing_square(s, a, 0.5 * wide, v);
+    }
+    return D(surfs[0].m * vec4f(world, 1.0), u, id);
+}
+@fragment fn fs_drop(f: D) -> @location(0) vec4f {
+    let s = slot_of(f.id);
+    let fall = slots[s].falls[part_of(f.id) >> 12u];
+    var alpha = 0.0;
+    if fall.hi.w > 0.0 {
+        // thin at its tail
+        alpha = 0.7 * (1.0 - f.u.x * f.u.x) * (0.25 + 0.75 * f.u.y);
+    } else {
+        alpha = 0.95 * (1.0 - smoothstep(0.4, 1.0, length(vec2f(f.u.x, f.u.y * 2.0 - 1.0))));
+    }
+    if alpha <= 0.004 { discard; }
+    let lit = vec3f(0.12 + 0.65 * slots[s].light.x) + slots[s].key_colour.rgb * 0.3;
+    return vec4f(srgb(saturate(fall.colour.rgb * lit)) + dither(f.clip.xy), alpha);
+}

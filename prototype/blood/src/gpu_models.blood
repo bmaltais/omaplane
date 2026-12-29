@@ -1,0 +1,228 @@
+/// What things' apps bring of their own, on the card (shaders/model.wgsl): one buffer for the blocks of the
+/// things and the triangles of their models, its pipelines, and what each body draws of it. Nothing of this
+/// exists until a thing brings something.
+namespace desk.ffi
+
+/// A thing's block, in words (brought_send.blood packs it), and as many blocks as there can be things.
+const SLOT_WORDS: u64 = 49920
+const BLOCK_BYTES: u64 = 4 * 8 * SLOT_WORDS
+/// The models' triangles (brought_send.blood's CARD_VERTICES and CARD_INDICES, ten floats a vertex).
+const MODEL_VERTEX_BYTES: u64 = 400000 * 40
+const MODEL_INDEX_BYTES: u64 = 1200000 * 4
+const MODEL_BYTES: u64 = BLOCK_BYTES + MODEL_VERTEX_BYTES + MODEL_INDEX_BYTES
+
+/// `buffer` 0: not made.
+@derive(Copy)
+struct Models {
+    buffer: u64 = 0
+    memory: u64 = 0
+    mapped: u64 = 0
+    set_layout: u64 = 0
+    pool: u64 = 0
+    set: u64 = 0
+    layout: u64 = 0
+    solid: u64 = 0
+    cast: u64 = 0
+    ball: u64 = 0
+    word: u64 = 0
+    soft: u64 = 0
+    drop: u64 = 0
+}
+
+/// Makes all of it, or when there is no room none of it.
+fn Card.ready_models(mut c: Card) -> bool needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
+    if c.models.buffer != 0 { return true }
+    if !c.may(MODELS, 0, 0) { return false }
+    c.idle()
+    reset(c.pad)
+    let m = Models {}
+    // storage (32), index (64), vertex (128)
+    if c.mapped_buffer(MODEL_BYTES, 224, 7, 6) is .Some(made) {
+        m.buffer = made.0
+        m.memory = made.1
+        m.mapped = made.2
+    }
+    if m.buffer != 0 { c.model_pipes(mut m) }
+    if m.drop == 0 {
+        c.destroy_models(m)
+        c.refuse(MODELS, 0, 0, "the things' models")
+        return false
+    }
+    c.models = m
+    c.ready_over()
+    true
+}
+
+/// The bindings and pipelines; `drop` stays 0 when any of them had no room.
+fn Card.model_pipes(c: Card, mut m: Models) needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
+    reset(c.pad)
+    // one storage buffer (7), seen by the vertex and fragment stages
+    let entry = keep(c.pad, SetLayoutBinding { binding: 0, descriptorType: 7, descriptorCount: 1, stageFlags: 17, pImmutableSamplers: 0 })
+    let set_layout = keep(c.pad, SetLayoutCreateInfo { sType: 32, pNext: 0, flags: 0, bindingCount: 1, pBindings: entry })
+    if !c.made(Vk.create_set_layout(c.device, set_layout, 0, mut m.set_layout), "vkCreateDescriptorSetLayout") { return }
+    let size = keep(c.pad, DescriptorPoolSize { r#type: 7, descriptorCount: 1 })
+    let pool = keep(c.pad, DescriptorPoolCreateInfo { sType: 33, pNext: 0, flags: 0, maxSets: 1, poolSizeCount: 1, pPoolSizes: size })
+    if !c.made(c.vk_pool(pool, mut m.pool), "vkCreateDescriptorPool") { return }
+    let layouts = keep(c.pad, [m.set_layout])
+    let allocate = keep(c.pad, SetAllocateInfo { sType: 34, pNext: 0, descriptorPool: m.pool, descriptorSetCount: 1, pSetLayouts: layouts })
+    if !c.made(Vk.allocate_sets(c.device, allocate, mut m.set), "vkAllocateDescriptorSets") { return }
+    let blocks = keep(c.pad, DescriptorBufferInfo { buffer: m.buffer, offset: 0, range: BLOCK_BYTES })
+    let write = keep(c.pad, WriteDescriptorSet {
+        sType: 35, pNext: 0, dstSet: m.set, dstBinding: 0, dstArrayElement: 0, descriptorCount: 1, descriptorType: 7
+        pImageInfo: 0, pBufferInfo: blocks, pTexelBufferView: 0
+    })
+    Vk.update_sets(c.device, 1, write, 0, 0)
+    // the desk's set, then the models'
+    let both = keep(c.pad, [c.set_layout, m.set_layout])
+    let whole = keep(c.pad, PipelineLayoutCreateInfo { sType: 30, pNext: 0, flags: 0, setLayoutCount: 2, pSetLayouts: both, pushConstantRangeCount: 0, pPushConstantRanges: 0 })
+    if !c.made(Vk.create_pipeline_layout(c.device, whole, 0, mut m.layout), "vkCreatePipelineLayout") { return }
+    reset(c.pad)
+    let module = c.shader(MODEL_SPV)
+    // place, normal, colour, and how rough and glowing (R32_SFLOAT), 40 bytes a vertex
+    let attributes = solid_attributes()
+    attributes[2] = VertexAttribute { location: 2, binding: 0, format: 106, offset: 24 }
+    let more: Option<VertexAttribute> = .Some(VertexAttribute { location: 3, binding: 0, format: 100, offset: 36 })
+    let shape = Shape { module, vs: c"vs_model".as_ptr(), fs: c"fs_model".as_ptr(), layout: m.layout, n: 4, attributes, blend: 0, write_depth: true, compare: 6, cover: false, stride: 40, more }
+    m.solid = c.pipeline(shape)
+    m.cast = c.pipeline(Shape { vs: c"vs_cast_model".as_ptr(), fs: c"fs_cast_model".as_ptr(), write_depth: false, most: RG16F, ..shape })
+    // what is made up in the shader and seen through: over what is there, tested against the depth
+    let over = Shape { n: 0, blend: 6, write_depth: false, stride: 32, more: .None, ..shape }
+    m.ball = c.pipeline(Shape { vs: c"vs_ball".as_ptr(), fs: c"fs_ball".as_ptr(), ..over })
+    m.word = c.pipeline(Shape { vs: c"vs_word".as_ptr(), fs: c"fs_word".as_ptr(), ..over })
+    m.soft = c.pipeline(Shape { vs: c"vs_soft".as_ptr(), fs: c"fs_soft".as_ptr(), ..over })
+    let drop = c.pipeline(Shape { vs: c"vs_drop".as_ptr(), fs: c"fs_drop".as_ptr(), ..over })
+    Vk.destroy_shader(c.device, module, 0)
+    if m.solid != 0 && m.cast != 0 && m.ball != 0 && m.word != 0 && m.soft != 0 {
+        m.drop = drop
+    } else if drop != 0 {
+        Vk.destroy_pipeline(c.device, drop, 0)
+    }
+}
+
+fn Card.destroy_models(c: Card, m: Models) needs { Vk } {
+    for pipeline in [m.solid, m.cast, m.ball, m.word, m.soft, m.drop] {
+        if pipeline != 0 { Vk.destroy_pipeline(c.device, pipeline, 0) }
+    }
+    if m.layout != 0 { Vk.destroy_pipeline_layout(c.device, m.layout, 0) }
+    if m.pool != 0 { Vk.destroy_descriptor_pool(c.device, m.pool, 0) }
+    if m.set_layout != 0 { Vk.destroy_set_layout(c.device, m.set_layout, 0) }
+    if m.buffer != 0 { Vk.destroy_buffer(c.device, m.buffer, 0) }
+    if m.memory != 0 { Vk.free_memory(c.device, m.memory, 0) }
+}
+
+fn Card.drop_models(mut c: Card) needs { Vk } {
+    c.destroy_models(c.models)
+    c.models = Models {}
+    c.drop_picture(c.over)
+    c.over = Picture { image: 0, memory: 0, view: 0 }
+    c.over_size = [0, 0]
+}
+
+fn Card.write_block(mut c: Card, slot: u32, at: u64, words: [f32]) -> bool needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
+    if words.is_empty() { return true }
+    if slot >= 8 || at + words.len() > SLOT_WORDS || !c.ready_models() { return false }
+    c.idle()
+    let _ = Mem.from_f32(c.models.mapped + 4 * (slot.to_u64() * SLOT_WORDS + at), words, words.len() * 4)
+    true
+}
+
+fn Card.write_mesh(mut c: Card, verts: [f32], index: [u32]) -> bool needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
+    if verts.len() * 4 > MODEL_VERTEX_BYTES || index.len() * 4 > MODEL_INDEX_BYTES || !c.ready_models() { return false }
+    c.idle()
+    // the sun's picture is of these
+    c.sun_due = true
+    if !verts.is_empty() { let _ = Mem.from_f32(c.models.mapped + BLOCK_BYTES, verts, verts.len() * 4) }
+    if !index.is_empty() { let _ = Mem.from_u32(c.models.mapped + BLOCK_BYTES + MODEL_VERTEX_BYTES, index, index.len() * 4) }
+    true
+}
+
+/// What body `i` draws of its own, word `k` of its twelve.
+fn Card.draws_of(c: Card, i: u32, k: u64) -> u32 {
+    let at = i.to_u64() * 12 + k
+    if at < c.draws.len() { c.draws[at] } else { 0 }
+}
+
+/// Whether body `i` is a model.
+fn Card.draws_model(c: Card, i: u32) -> bool { c.draws_of(i, 1) != 0 }
+
+/// Whether any body writes a depth of its own as it is drawn.
+fn Card.writes_depth(c: Card) -> bool {
+    for i in 0..c.n_things { if c.draws_model(i) { return c.models.solid != 0 } }
+    false
+}
+
+/// The depth models are drawn with, as large as the picture; there is none when there is no room for it, and
+/// then the plane is drawn each time.
+fn Card.ready_over(mut c: Card) needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
+    if c.over_size[0] == c.w && c.over_size[1] == c.h { return }
+    c.drop_picture(c.over)
+    c.over = Picture { image: 0, memory: 0, view: 0 }
+    c.over_size = [0, 0]
+    if !c.may(MODELS, c.w, c.h) { return }
+    reset(c.pad)
+    // depth (32), copied to (2)
+    if c.picture(DEPTH32, c.w, c.h, 1, 4, 34, DEPTH) is .Some(made) {
+        c.over = made
+        c.over_size = [c.w, c.h]
+    } else {
+        c.refuse(MODELS, c.w, c.h, "the depth models are drawn with")
+    }
+}
+
+/// The kept depth copied where the pass may write into it; false when there is no depth for that.
+fn Card.copy_depth(c: Card) -> bool needs { Vk, Mem, std.Unsafe } {
+    if c.over.image == 0 || c.over_size[0] != c.w || c.over_size[1] != c.h { return false }
+    reset(c.pad)
+    c.turn(c.depth.image, DEPTH, DEPTH_TARGET, COPY_FROM)
+    c.turn(c.over.image, DEPTH, UNDEFINED, COPY_TO)
+    let whole = keep(c.pad, ImageCopy { srcSubresource: [DEPTH, 0, 0, 1], srcOffset: [0, 0, 0], dstSubresource: [DEPTH, 0, 0, 1], dstOffset: [0, 0, 0], extent: [c.w, c.h, 1] })
+    Vk.copy_image(c.cb, c.depth.image, COPY_FROM, c.over.image, COPY_TO, 1, whole)
+    c.turn(c.depth.image, DEPTH, COPY_FROM, DEPTH_TARGET)
+    c.turn(c.over.image, DEPTH, COPY_TO, DEPTH_TARGET)
+    true
+}
+
+/// The blocks beside the desk's set, and the models' triangles.
+fn Card.bind_models(c: Card) needs { Vk, Mem, std.Unsafe } {
+    let set = keep(c.pad, [c.models.set])
+    Vk.bind_sets(c.cb, 0, c.models.layout, 1, 1, set, 0, 0)
+    let buffers = keep(c.pad, [c.models.buffer])
+    let offsets = keep(c.pad, [BLOCK_BYTES])
+    Vk.bind_vertices(c.cb, 0, 1, buffers, offsets)
+    Vk.bind_index(c.cb, c.models.buffer, BLOCK_BYTES + MODEL_VERTEX_BYTES, 1)
+}
+
+/// The instance numbers of body `i`'s draws start here: which body, and the block it reads (model.wgsl).
+fn Card.instance_of(c: Card, i: u32) -> u32 { (i << 24) | ((c.draws_of(i, 0) - 1) << 16) }
+
+/// What body `i` has of its own: its model, the balls of its lamps, its words, its soft bodies, its drops.
+fn Card.draw_own(c: Card, i: u32) needs { Vk, Mem, std.Unsafe } {
+    let m = c.models
+    if c.draws_of(i, 0) == 0 || m.solid == 0 { return }
+    c.bind_models()
+    let first = c.instance_of(i)
+    if c.draws_model(i) && c.draws_of(i, 3) > 0 {
+        Vk.bind_pipeline(c.cb, 0, m.solid)
+        Vk.draw_indexed(c.cb, c.draws_of(i, 3), 1, c.draws_of(i, 2), c.draws_of(i, 4).to_i32(), first)
+    }
+    let parts: [(u64, u32, u32); 3] = [(m.ball, c.draws_of(i, 5), 0), (m.word, c.draws_of(i, 7), 0), (m.soft, std.num.min(c.draws_of(i, 6), 1u32), 0)]
+    for part in parts {
+        if part.1 == 0 { continue }
+        Vk.bind_pipeline(c.cb, 0, part.0)
+        Vk.draw_instances(c.cb, 6, part.1, 0, first)
+    }
+    for fall in 0..4u32 {
+        let count = c.draws_of(i, 8 + fall.to_u64())
+        if count == 0 { continue }
+        Vk.bind_pipeline(c.cb, 0, m.drop)
+        Vk.draw_instances(c.cb, 6, count, 0, first | (fall << 12))
+    }
+}
+
+/// Body `i`'s model into its tile of the sun's picture: the low byte of the instance is the tile's place.
+fn Card.cast_model(c: Card, i: u32) needs { Vk, Mem, std.Unsafe } {
+    if c.models.cast == 0 || c.draws_of(i, 0) == 0 || c.draws_of(i, 3) == 0 { return }
+    c.bind_models()
+    Vk.bind_pipeline(c.cb, 0, c.models.cast)
+    Vk.draw_indexed(c.cb, c.draws_of(i, 3), 1, c.draws_of(i, 2), c.draws_of(i, 4).to_i32(), c.instance_of(i) | (c.meshes + i))
+}
