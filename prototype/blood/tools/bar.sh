@@ -17,11 +17,12 @@ entries() {
   entry test-term Terminal 'foot -o csd.preferred=none -o pad=0x0 -W 60x20 bash --norc'
   entry test-silent Silent 'sleep 60'
   entry test-asker Asker "python3 -I $here/tools/asker.py $out/asks/asker.log"
+  entry test-turner Turner "python3 -I $here/tools/asker.py $out/flight/asker.log"
   entry test-asker-max Asker "python3 -I $here/tools/asker.py $out/asks/max.log maximized"
 }
 
 # screen places in a view that fills 1920x1080 with an app: its bar, the key to fill, the key to close
-BAR_AT="200 18" FILL_AT="1866 18" CLOSE_AT="1892 18"
+BAR_AT="200 18" FILL_AT="1882 18" CLOSE_AT="1908 18"
 
 one_terminal() { # more options of the program
   run "$@" --do 'app.start test-term' --do 'app.go slab.1'
@@ -35,7 +36,7 @@ fill() {
   sleep 0.5
   double "$sx" "$sy"
   until_ "large" " large=slab.1 "
-  until_ "the app as large as the view" "size=1888x1026 "
+  until_ "the app as large as the view" "size=1920x1042 "
   settle
 }
 not_large() { [[ "$(plane)" != *"large="* ]] || fail "$1: still large: $(plane)"; }
@@ -65,6 +66,8 @@ part_drag() {
   # double click: it fills the view; again: all as before
   before=$(place slab.1) looked=$(view) neighbour=$(place slab.2)
   fill
+  [ "$(view)" = "$looked" ] || fail "maximize moved the view: $(view), was $looked"
+  [ "$(seen 1 0 0) $(seen 1 1920 1042)" = "0 38 1920 1080" ] || fail "not the screen: $(seen 1 0 0) $(seen 1 1920 1042)"
   grim "$dir/large.png"
   sleep 0.5
   double $BAR_AT
@@ -76,7 +79,7 @@ part_drag() {
   read -r sx sy <<<"$(on1 $(($(of slab.1 3) - 38)) -20)"
   click "$sx" "$sy"
   until_ "large by the key" " large=slab.1 "
-  until_ "the app as large as the view" "size=1888x1026 "
+  until_ "the app as large as the view" "size=1920x1042 "
   settle
   [ "$(place slab.2)" = "$neighbour" ] || fail "the neighbour moved: $(place slab.2), was $neighbour"
   read -r gx gy <<<"$(seen 2 10 10)"
@@ -123,8 +126,10 @@ part_drag() {
   sleep 0.5
   double "$sx" "$sy"
   until_ "large from a leaning view" " large=slab.1 "
-  until_ "straight on it" "tilt=0.0 turn=0.0 zoom=1.0 "
   settle
+  # the window is straight before the viewer and the view has not moved
+  [ "$(view)" = "$looked" ] && [ "$(seen 1 0 0) $(seen 1 1920 1042)" = "0 38 1920 1080" ] ||
+    fail "from a leaning view: $(seen 1 0 0) $(seen 1 1920 1042) $(view), was $looked"
   sleep 0.5
   double $BAR_AT
   settle
@@ -185,17 +190,23 @@ part_life() {
   is_as "reduced motion" "$before" "$looked"
   say "frames to fill the view: $slow moving, reduced motion at most 8"
 
+  # a place asked for before the window is there is where it lands, though the empty slab has no room there
+  run --do 'app.start test-term' --do 'app.move slab.1 60 80'
+  until_ "a terminal" "slab.1 running"
+  settle
+  [ "$(place slab.1)" = "60,80 360x300" ] || fail "asked to 60,80 before its window: $(place slab.1)"
+
   # the window resized while an app fills it
   one_terminal
   before=$(place slab.1) looked=$(view)
   fill
   swaymsg -q '[app_id=omaplane]' fullscreen disable, floating enable, resize set 1280 720
-  until_ "follows a smaller window" "size=1248x666 "
+  until_ "follows a smaller window" "size=1280x682 "
   settle
   grim "$dir/large-small.png"
-  [[ "$(plane)" == *" large=slab.1 "* && "$(seen 1 0 0)" == "16 38" ]] || fail "in 1280x720 its corner is at $(seen 1 0 0): $(plane)"
+  [[ "$(plane)" == *" large=slab.1 "* && "$(seen 1 0 0)" == "0 38" ]] || fail "in 1280x720 its corner is at $(seen 1 0 0): $(plane)"
   swaymsg -q '[app_id=omaplane]' fullscreen enable
-  until_ "follows the window back" "size=1888x1026 "
+  until_ "follows the window back" "size=1920x1042 "
   settle
   sleep 0.5
   double $BAR_AT
@@ -263,7 +274,7 @@ part_asks() {
   # maximize and full screen, asked by itself, and put back
   wtype -s 200 -k m
   until_ "asked to fill: large" " large=slab.1 "
-  logged "told it is maximized" "$log" '^configure 1888x1026 states=1(,|$)'
+  logged "told it is maximized" "$log" '^configure 1920x1042 states=1(,|$)'
   settle
   wtype -s 100 -k u
   settle
@@ -271,7 +282,7 @@ part_asks() {
   is_as "unset_maximized" "$x" "$looked"
   wtype -s 100 -k f
   until_ "asked for full screen: large" " large=slab.1 "
-  logged "told it is full screen" "$log" '^configure 1888x1026 states=2(,|$)'
+  logged "told it is full screen" "$log" '^configure 1920x1080 states=2(,|$)'
   settle
   wtype -s 100 -k g
   settle
@@ -314,7 +325,57 @@ part_asks() {
   # it asks to fill the view before its first picture
   run --do 'app.start test-asker-max'
   until_ "large on arrival" " large=slab.1 "
-  logged "told so" "$dir/max.log" '^configure 1888x1026 states=1(,|$)'
+  logged "told so" "$dir/max.log" '^configure 1920x1042 states=1(,|$)'
 }
 
-checks bar "$@" -- drag life ends asks
+# the flight to the front and back, pictured every 0.05 s or as fast as pictures are taken, and turned round
+# half way
+shots() { # name
+  local n
+  for n in $(seq -w 1 14); do
+    grim -t ppm -s 0.25 "$dir/$1-$n.ppm"
+    sleep 0.04
+  done
+}
+part_flight() {
+  local sx sy before looked x
+  run --change app.flight=1 --do 'app.start test-term' --do 'app.go slab.1'
+  until_ "a terminal" "slab.1 running"
+  settle
+  wtype -s 100 -d 15 'ls --color=always / /usr' -k Return
+  settle
+  before=$(place slab.1) looked=$(view)
+  read -r sx sy <<<"$(on1 100 -20)"
+  sleep 0.5
+  double "$sx" "$sy"
+  shots up
+  settle
+  grim "$dir/front.png"
+  sleep 0.5
+  double $BAR_AT
+  shots down
+  settle
+  is_as "flown there and back" "$before" "$looked"
+
+  # asked to go back on the way up, it turns round from where it is (the asker asks by its keys m and u)
+  run --change app.flight=1 --do 'app.start test-turner' --do 'app.go slab.1'
+  until_ "the asker" "slab.1 running"
+  logged "its first configure" "$dir/asker.log" '^configure'
+  settle
+  before=$(place slab.1) looked=$(view)
+  wtype -s 100 -k m
+  until_ "large again" " large=slab.1 "
+  sleep 0.4
+  x=$(seen 1 0 0)
+  wtype -s 10 -k u
+  sleep 0.1
+  not_large "turned round"
+  say "turned round with its corner at $x"
+  [ "$x" != "0 38" ] && [ "${x% *}" -gt 20 ] || fail "it was not on its way up when turned: $x"
+  settle
+  is_as "turned round half way" "$before" "$looked"
+  # it never arrived: its corner was never at the screen's
+  ! grep -qE '^apps: .* 1920x1042 .* seen 0,38 ' "$dir/desk.log" || fail "it arrived before it turned"
+}
+
+checks bar "$@" -- drag life ends asks flight

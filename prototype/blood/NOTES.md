@@ -322,9 +322,8 @@ ended by its number). On a shared machine run the checks with `JOBS=3` (the pict
   the icon tile and a 2 px line, and a slab with the keys has no ring (a focused one without them keeps it).
 - The rim's sides and corners resize (it moved the slab before there was a bar). A slab without a window has no
   size to change, so its rim moves it; the large one is neither moved nor resized.
-- `large.blood`: `app.maximize`, also the answer to `xdg_toplevel` maximize and fullscreen. The large slab has a
-  level sheet of its own that lies over everything; neighbours keep off its old place. A new window, or keys to a
-  covered app, puts it back.
+- `large.blood`: `app.maximize`, also the answer to `xdg_toplevel` maximize and fullscreen (rebuilt since: "The
+  window in front" below).
 - A drag that would overlap goes to the nearest free place (as `app.move` always has), so a drag into a
   neighbour ends elsewhere than the pointer.
 - Proven by `tools/bar.sh` (four parts side by side, about 25 s). Seen once by hand, not in the checks
@@ -733,3 +732,21 @@ drag no longer snaps to the nearest free place; `app.move` (the action) still do
   what it copied. `wl-copy` and `wl-paste` in a terminal hang (`../host/NOTES.md`).
 - A terminal in a kept shell: plain double click copies to the clipboard (tmux by OSC 52); `Shift` and double
   click selects in the terminal (primary); `Shift` and middle button pastes it.
+
+## The window in front (2026-12-28, `prototype/blood-large`, issue 25)
+
+The owner's rule: the camera stays, the window comes to it; one movement, the same backwards.
+
+- Off its place the window is not part of the plane: its slab has no solid and a matrix of its own
+  (`geom.between`: in view space from how the camera sees it to straight and 1:1), and it is drawn last in the
+  plane's pass, unlit. So search and menus lie over it through the front layer as they do over the plane. The
+  front layer's own parts were not used for it: they hold level panels, not an app's pictures under a matrix.
+- The app is told the new size at the start. Until its picture of that size is there, the old pictures are kept on
+  the card (`Shows.hold`: an import is aliased, a sent picture copied) and shown unwarped from the top left on the
+  colour of the app's edge, then the new one fades in (0.12 s). On the way home the large one stays until near home.
+- While it covers the view the plane is not drawn and other apps are paused (`sight.blood`); `Ctrl` with the wheel
+  or a drag goes to the app, as there is no view to move.
+- The shadow on the way is the search panel's, growing from nothing, gone once flat.
+- Proven by `tools/bar.sh` (`flight` also leaves pictures every 0.05 s there and back). Not in the checks: the
+  held picture of a GPU client (vkcube and mpv were looked at once).
+

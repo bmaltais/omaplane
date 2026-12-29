@@ -28,8 +28,9 @@ pub service Gpu {
     fn mesh(g: u64, verts: [desk.mesh.Vertex], index: [u32])
     /// what the shaders shade by: elements, surfaces, tile cells (2 words a cell), near list, covers
     fn shade(g: u64, elems: [desk.scene.Elem], surfs: [desk.scene.Surf], cells: [u32], near: [u32], covers: [desk.scene.Cover])
-    /// 32 words a quad
-    fn ink(g: u64, inks: [desk.scene.Ink])
+    /// 32 words a quad. The last `front` are the window off the plane's, drawn after everything of the plane, its
+    /// pictures over them; `covered`: that window covers the view, and nothing of the plane is drawn.
+    fn ink(g: u64, inks: [desk.scene.Ink], front: u32, covered: bool)
     /// Text's uploads. A rectangle of the atlas the ink shader reads: `which` 0 is coverage (1 byte a texel,
     /// 2048 square), 1 colour (4 bytes, 1024 square); levels 0 to 2; rows packed.
     fn atlas(g: u64, which: u32, level: u32, x: u32, y: u32, w: u32, h: u32, pixels: [u8])
@@ -89,10 +90,12 @@ pub layer Gpu.Vulkan: Gpu needs { Vk, VkDmabuf, Mem, std.sys.Stdio, std.Unsafe }
         let _ = Mem.from_covers(c.region(COVERS, 0, covers.len() * 32, true), covers, covers.len() * 32)
         let _ = std.hot.try_box_put(g, move c)
     }
-    fn ink(g: u64, inks: [desk.scene.Ink]) {
+    fn ink(g: u64, inks: [desk.scene.Ink], front: u32, covered: bool) {
         let .Some(c) = std.hot.try_box_take<Card>(g) else { return }
         let _ = Mem.from_inks(c.region(INKS, 0, inks.len() * 128, false), inks, inks.len() * 128)
         c.n_ink = inks.len().to_u32()
+        c.n_front = std.num.min(front, c.n_ink)
+        c.covered = covered
         let _ = std.hot.try_box_put(g, move c)
     }
     fn atlas(g: u64, which: u32, level: u32, x: u32, y: u32, w: u32, h: u32, pixels: [u8]) {
@@ -300,6 +303,9 @@ struct Card {
     staged: u64
     n_index: u32
     n_ink: u32
+    /// Of them the window off the plane's, at the end, and whether it covers the view.
+    n_front: u32 = 0
+    covered: bool = false
     solid_changed: bool
     still_ok: bool
     /// a submit is under way
@@ -1188,12 +1194,25 @@ fn Card.pass(c: Card, how: Pass) needs { Vk, Mem, std.Unsafe } {
         Vk.draw_indexed(c.cb, c.n_index, 1, 0, 0, 0)
     }
     if how.ink {
-        Vk.bind_pipeline(c.cb, 0, if c.lit() { c.lamp.ink } else { c.ink })
-        Vk.draw_instances(c.cb, 6, c.n_ink, 0, 0)
-        // and over the ink, the icons on the bars, then the apps, and over those the things
-        c.draw_badges()
-        c.draw_pictures()
-        c.draw_things()
+        let flat = c.n_ink - c.n_front
+        if !c.covered {
+            Vk.bind_pipeline(c.cb, 0, if c.lit() { c.lamp.ink } else { c.ink })
+            Vk.draw_instances(c.cb, 6, flat, 0, 0)
+            // and over the ink, the icons on the bars, then the apps, and over those the things
+            c.draw_badges()
+            c.draw_pictures(false)
+            c.draw_things()
+        }
+        // the window off the plane, over all of it and in no lamp's light
+        if c.n_front > 0 {
+            c.draw_lift_shadow()
+            let desk = keep(c.pad, [c.set])
+            Vk.bind_sets(c.cb, 0, c.layout, 0, 1, desk, 0, 0)
+            Vk.bind_pipeline(c.cb, 0, c.ink)
+            Vk.draw_instances(c.cb, 6, c.n_front, 0, flat)
+            c.draw_front_badge()
+            c.draw_pictures(true)
+        }
     }
     if how.front { c.draw_front() }
     Vk.end_rendering(c.cb)
@@ -1206,7 +1225,13 @@ fn Card.plane(mut c: Card, into: u64, canvas: [f32; 4], keep_samples: bool) need
     let samples = if keep_samples { STORE } else { DISCARD }
     c.lend_imports(true)
     reset(c.pad)
-    if c.solid_changed && c.n_things == 0 {
+    if c.covered {
+        // nothing of the plane is seen
+        c.still_ok = false
+        c.turn(c.msaa.image, COLOUR, UNDEFINED, COLOUR_TARGET)
+        c.turn(c.depth.image, DEPTH, UNDEFINED, DEPTH_TARGET)
+        c.pass(Pass { view: c.msaa.view, resolve: into, canvas, load: CLEAR, store: samples, depth_load: CLEAR, depth_store: DISCARD, solid: false, ink: true })
+    } else if c.solid_changed && c.n_things == 0 {
         // one pass, both layers, nothing kept: as cheap as it gets when everything changes
         c.still_ok = false
         c.turn(c.msaa.image, COLOUR, UNDEFINED, COLOUR_TARGET)

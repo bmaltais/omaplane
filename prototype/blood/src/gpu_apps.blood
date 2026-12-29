@@ -8,14 +8,16 @@ namespace desk.ffi
 pub struct ShowVertex { clip: [f32; 4], at: [f32; 2], how: [f32; 2] }
 
 /// Six vertices from `first` that show the picture `key`; `over` everything else when it is a menu; `lit` where
-/// a shadow can reach, the only part that pays for looking for one.
+/// a shadow can reach, the only part that pays for looking for one. `front`: it is of the window off the plane,
+/// drawn after the plane in the order given, `shown` of it, 0 to 1.
 @derive(Copy)
-pub struct Show { key: u64, first: u32, over: bool, lit: bool }
+pub struct Show { key: u64, first: u32, over: bool, lit: bool, front: bool, shown: f32 }
 
 /// An app's surface as a material, its colour being its picture: app.wgsl's AppSurface. `glow`: how much of
-/// the colour is its own light, 1 a lit screen on which no shadow shows, 0 a printed sheet.
+/// the colour is its own light, 1 a lit screen on which no shadow shows, 0 a printed sheet. `shown`: how much
+/// of the picture is there, 1 all.
 @repr(C) @derive(Copy)
-pub struct AppSurface { glow: f32 }
+pub struct AppSurface { glow: f32, shown: f32 }
 
 /// What became of a picture: shown, no room for it on the card (ask again later), or it cannot be shown.
 @derive(Copy, std.Eq)
@@ -25,6 +27,8 @@ pub service Shows {
     /// Sends the rectangle `x y w h` of `pixels` (the whole picture, `width` by `height`, `b g r a` with alpha
     /// multiplied in) to the picture `key`. A picture of a new size is sent whole.
     fn picture(g: u64, key: u64, width: u32, height: u32, pixels: [u8], x: u32, y: u32, w: u32, h: u32) -> Sent
+    /// Keeps the picture `key` as it is now under `kept` as well. False when there is none, or no room.
+    fn hold(g: u64, key: u64, kept: u64) -> bool
     /// Frees the pictures not named.
     fn keep_only(g: u64, keys: [u64])
     /// What is drawn from now on, bottom first, and what the apps' surfaces are made of.
@@ -41,6 +45,14 @@ pub layer Shows.Vulkan: Shows needs { Vk, Mem, ShowMem, std.sys.Stdio, std.Unsaf
         let _ = std.hot.try_box_put(g, move c)
         sent
     }
+    fn hold(g: u64, key: u64, kept: u64) -> bool {
+        let .Some(c) = std.hot.try_box_take<Card>(g) else { return false }
+        let a = c.app_layer()
+        let held = c.hold_picture(mut a, key, kept)
+        c.apps = .Some(move a)
+        let _ = std.hot.try_box_put(g, move c)
+        held
+    }
     fn keep_only(g: u64, keys: [u64]) {
         let .Some(c) = std.hot.try_box_take<Card>(g) else { return }
         let a = c.app_layer()
@@ -54,6 +66,10 @@ pub layer Shows.Vulkan: Shows needs { Vk, Mem, ShowMem, std.sys.Stdio, std.Unsaf
         let still: Vec<(u64, u64)> = []
         for s in a.imported.shown { for key in keys { if key == s.0 { still.push((s.0, s.1)) } } }
         a.imported.shown = move still
+        let named: Vec<u64> = []
+        for key in keys { named.push(key) }
+        a.imported.kept.retain { k => named.contains(k) }
+        for id in std.mem.take(mut a.imported.orphans) { c.drop_import(mut a, id) }
         c.apps = .Some(move a)
         let _ = std.hot.try_box_put(g, move c)
     }
@@ -172,7 +188,7 @@ fn Card.app_layer(mut c: Card) -> AppLayer needs { Vk, Mem, std.sys.Stdio, std.U
     // vertices (128)
     let verts = c.mapped_buffer(QUADS * 6 * 32, 128, 7, 6) ?? c.full_at_start((0u64, 0u64, 0u64))
     AppLayer {
-        set_layout, pool, layout, pipes, surface: AppSurface { glow: 1.0 }, stage: stage.0, stage_memory: stage.1, stage_at: stage.2, staged: 0
+        set_layout, pool, layout, pipes, surface: AppSurface { glow: 1.0, shown: 1.0 }, stage: stage.0, stage_memory: stage.1, stage_at: stage.2, staged: 0
         verts: verts.0, verts_memory: verts.1, verts_at: verts.2, slots: [], copies: [], shows: []
     }
 }
@@ -347,7 +363,8 @@ fn Card.copy_pictures(mut c: Card) needs { Vk, Mem, std.Unsafe } {
 }
 
 /// Inside the frame's pass, after the ink: the apps' windows where nothing is nearer, then their menus over all.
-fn Card.draw_pictures(c: Card) needs { Vk, Mem, std.Unsafe } {
+/// `front`: those of the window off the plane instead, one over another.
+fn Card.draw_pictures(c: Card, front: bool) needs { Vk, Mem, std.Unsafe } {
     if c.apps is .Some(a) {
         if a.shows.is_empty() { return }
         let buffers = keep(c.pad, [a.verts])
@@ -356,17 +373,25 @@ fn Card.draw_pictures(c: Card) needs { Vk, Mem, std.Unsafe } {
         let desk = keep(c.pad, [c.set])
         Vk.bind_sets(c.cb, 0, a.layout, 0, 1, desk, 0, 0)
         let surface = keep(c.pad, a.surface)
-        Vk.push_constants(c.cb, a.layout, 16, 0, std.mem.size_of<AppSurface>().to_u32(), surface)
+        let size = std.mem.size_of<AppSurface>().to_u32()
+        Vk.push_constants(c.cb, a.layout, 16, 0, size, surface)
+        let shown: f32 = 1.0
         for over in [false, true] {
             for s in a.shows {
-                if s.over != over { continue }
+                if s.front != front || s.over != over { continue }
                 // the app's own memory, else the picture sent to the card
                 let set = a.import_set(s.key)
                 if set == 0 {
                     for slot in a.slots { if slot.key == s.key && !slot.fresh { set = slot.set } }
                 }
                 if set == 0 { continue }
-                let p = if c.lit() { c.lamp.apps } else { a.pipes }
+                if s.shown != shown {
+                    shown = s.shown
+                    let part = keep(c.pad, AppSurface { shown, ..a.surface })
+                    Vk.push_constants(c.cb, a.layout, 16, 0, size, part)
+                }
+                // off the plane no lamp lights it
+                let p = if c.lit() && !front { c.lamp.apps } else { a.pipes }
                 Vk.bind_pipeline(c.cb, 0, if over { if s.lit { p.over_lit } else { p.over } } else if s.lit { p.under_lit } else { p.under })
                 let sets = keep(c.pad, [set])
                 Vk.bind_sets(c.cb, 0, a.layout, 1, 1, sets, 0, 0)
@@ -374,6 +399,41 @@ fn Card.draw_pictures(c: Card) needs { Vk, Mem, std.Unsafe } {
             }
         }
     }
+}
+
+/// The picture `key` as it is, under `kept` as well. The app's own memory is only named again: it stays while it
+/// is named, and an app that changes size draws into new memory. A picture that was sent is copied on the card
+/// at once, so that what comes for `key` next does not change it.
+fn Card.hold_picture(mut c: Card, mut a: AppLayer, key: u64, kept: u64) -> bool needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
+    a.imported.shown.retain { s => s.0 != kept }
+    for s in a.imported.shown {
+        if s.0 != key { continue }
+        a.imported.shown.push((kept, s.1))
+        a.imported.kept.push(kept)
+        return true
+    }
+    // what waits to be copied to the card goes first
+    c.flush_pictures(mut a)
+    let at: u64 = SLOTS
+    for i in 0..a.slots.len() { if a.slots[i].key == key { at = i } }
+    if at == SLOTS { return false }
+    let from = a.slots[at]
+    let .Some(to) = c.slot_for(mut a, kept, from.w, from.h) else { return false }
+    reset(c.pad)
+    c.start()
+    if a.slots[to.0].fresh {
+        c.turn(a.slots[to.0].picture.image, COLOUR, UNDEFINED, GENERAL)
+        a.slots[to.0].fresh = false
+    }
+    reset(c.pad)
+    let whole = keep(c.pad, ImageCopy { srcSubresource: [COLOUR, 0, 0, 1], srcOffset: [0, 0, 0], dstSubresource: [COLOUR, 0, 0, 1], dstOffset: [0, 0, 0], extent: [from.w, from.h, 1] })
+    Vk.copy_image(c.cb, from.picture.image, GENERAL, a.slots[to.0].picture.image, GENERAL, 1, whole)
+    c.after_all()
+    let _ = c.submit(0, 0)
+    c.idle()
+    // its smaller levels are made with the next picture
+    a.slots[to.0].changed = true
+    true
 }
 
 fn Card.drop_apps(mut c: Card) needs { Vk, Mem, std.Unsafe } {
