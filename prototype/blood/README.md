@@ -341,7 +341,10 @@ light stays). What a window does with these is fill the view; a thing has no fla
 stepped into. `Esc`, the **Back** button, `Ctrl+Z` or "Step out" come out, the camera exactly where it was;
 `Backspace`, going elsewhere, a new app, the board or the overview come out too.
 
-Inside, a drag beside the thing (or one its app has no use for) turns and leans the view about it; the wheel is the
+Inside, the view leans on past the desk's 50° to nearly level (85°, or what `About.inside.most` says), by the same
+drag, keys and actions; the other way it keeps the desk's 50°. The ground ends in the canvas's own colour, as in a
+photographer's studio. A drag beside the thing (or one its app has no use for) turns and leans the view about it;
+the wheel is the
 app's where it takes it, else it zooms. Clicks and keys are the app's; nothing is moved or resized; `Delete` asks
 about it as anywhere. Looking round is no step of undo, so `Ctrl+Z` takes back what was done to the thing and then
 the way in. A double click outside takes back what its first click did.
@@ -349,7 +352,8 @@ the way in. A double click outside takes back what its first click did.
 **An app's own HUD** is shown inside: `thing.kind.About.hud` names its panes (`key`, `name`, a place among the
 eight), `bring(.Hud)` says what each shows now (`thing.kind.Shows`: a row of buttons or a choice, a timeline, a
 reading), `look().own.hud` is another number when that is another, and a hand on one arrives as
-`Message.Hud { pane, value, held }`. `About.inside` is the lean and fill asked for; `State.inside` says it is
+`Message.Hud { pane, value, held }`. `About.inside` is the lean and fill asked for, how far it may be leaned
+(`most`) and how high what comes and goes over the model is framed (`sky`); `State.inside` says it is
 stepped into. They are components of the desk's HUD like any other: dragged, hidden, brought back and kept, per
 app (`weather.day.place` and the like).
 

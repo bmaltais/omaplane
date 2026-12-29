@@ -34,7 +34,8 @@ fittings). The land is grown once (`Kind.keep`), and its model and copies are ma
 wet, frost, seasons and leaves are a few values the card puts on them (`thing.kind.Coat`, `paint.blood`). An hour
 step makes only the rim again (`Fittings`), about half a ms of the main loop.
 
-**Stepped into** (double click, Enter) its HUD says what the words before the land say, which are left out: the
+**Stepped into** (double click, Enter) it is seen from low (68°), so that sun and clouds stand over the hills (lean
+it on to 85°, or back to straight down), and its HUD says what the words before the land say, which are left out: the
 temperature in large with sky, wind, feels like, time and place; play or stop (Space); the next 24 hours as a line of
 time, temperature as a line, rain (snow: paler) as bars, the shown hour marked, to drag or wheel to a whole hour; and
 °C or °F. D and A are the hour after and before, as the arrows.
