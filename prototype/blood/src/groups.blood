@@ -1,0 +1,352 @@
+/// Groups: a group is an object too, a low tray lying under the others (`Object.mat`). Its values are its colour,
+/// number and name (on its card) and its members, a kept list (`Plane.belong`) that changes only when an object is
+/// dropped in or out, or by an action: never by where things happen to be. Plain data but for the actions.
+namespace desk.app
+
+const TRAY_MARGIN: f32 = 24.0
+/// The bare strip along the top, for the name.
+const TRAY_HEAD: f32 = 36.0
+const TRAY_EMPTY: [f32; 2] = [640.0, 420.0]
+const TRAY_LEAST: [f32; 2] = [200.0, 140.0]
+const TRAY_MOST: f32 = 12000.0
+const GROUP_APP: str = "omaplane.group"
+/// The colours new groups take in turn: numbers of the accents (colour.blood).
+const TINTS: [u32; 8] = [1, 2, 3, 6, 5, 0, 4, 7]
+
+fn group_name(id: u32) -> str { "group.$id" }
+
+fn tray_object(id: u32, r: desk.geom.Rect) -> Object {
+    Object { id, at: [r.x, r.y], mat: true, solid: [Piece { rect: desk.geom.rect(0.0, 0.0, r.w, r.h), top: desk.scene.TOP }, no_piece()], hover: 0.0, hides: true }
+}
+
+fn Object.covering(o: Object, r: desk.geom.Rect) -> Object {
+    let out = o
+    out.at = [std.f32.round(r.x), std.f32.round(r.y)]
+    out.solid[0].rect = desk.geom.rect(0.0, 0.0, std.f32.round(std.f32.clamp(r.w, TRAY_LEAST[0], TRAY_MOST)), std.f32.round(std.f32.clamp(r.h, TRAY_LEAST[1], TRAY_MOST)))
+    out
+}
+
+fn joined(a: desk.geom.Rect, b: desk.geom.Rect) -> desk.geom.Rect {
+    let x = std.f32.min(a.x, b.x)
+    let y = std.f32.min(a.y, b.y)
+    desk.geom.rect(x, y, std.f32.max(a.x + a.w, b.x + b.w) - x, std.f32.max(a.y + a.h, b.y + b.h) - y)
+}
+
+/// The ground a tray needs round `r`: a margin, and the strip for the name.
+fn room_round(r: desk.geom.Rect) -> desk.geom.Rect {
+    desk.geom.rect(r.x - TRAY_MARGIN, r.y - TRAY_MARGIN - TRAY_HEAD, r.w + 2.0 * TRAY_MARGIN, r.h + 2.0 * TRAY_MARGIN + TRAY_HEAD)
+}
+
+/// Whether `id` is a tray that is on the plane.
+fn Plane.is_group(pl: Plane, id: u32) -> bool {
+    let o = pl.object(id)
+    o.mat && !o.gone
+}
+
+/// The group `id` belongs to, 0 for none.
+fn Plane.group_of(pl: Plane, id: u32) -> u32 {
+    for b in pl.belong { if b.0 == id { return if pl.is_group(b.1) { b.1 } else { 0u32 } } }
+    0
+}
+
+/// Puts `id` in group `g`, out of the one it was in; 0: in none. A tray belongs to none.
+fn Plane.join(mut pl: Plane, id: u32, g: u32) {
+    if pl.object(id).mat { return }
+    pl.belong.retain { b => b.0 != id }
+    if g != 0 { pl.belong.push((id, g)) }
+}
+
+/// The members of `g` that are on the plane.
+fn Plane.members(pl: Plane, g: u32) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for b in pl.belong { if b.1 == g && object_index(pl.objects, b.0) is .Some(i) && !pl.objects[i].gone { out.push(b.0) } }
+    out
+}
+
+/// What goes along when `id` is moved: of a tray its members and what rests on them, of another the standers on it.
+fn Plane.goes_with(pl: Plane, id: u32) -> Vec<u32> {
+    if !pl.object(id).mat { return riders_of(pl.objects, id, pl.floor) }
+    let out = pl.members(id)
+    let members = out.clone()
+    for m in members {
+        for r in riders_of(pl.objects, m, pl.floor) { if !out.contains(r) { out.push(r) } }
+        let under = pl.object(m)
+        for o in pl.objects { if o.floats && !o.gone && o.used > under.used && !out.contains(o.id) && desk.place.hits(under.outline(), o.outline()) { out.push(o.id) } }
+    }
+    out
+}
+
+/// The tray under the middle of `id`, 0 for none.
+fn Plane.tray_at(pl: Plane, id: u32) -> u32 {
+    let o = pl.object(id)
+    if o.mat || o.gone { return 0 }
+    let r = o.outline()
+    for t in pl.objects { if t.mat && !t.gone && t.outline().has(r.cx(), r.cy()) { return t.id } }
+    0
+}
+
+/// Makes tray `g` large enough to hold `id` as it lies.
+fn Plane.grow_for(mut pl: Plane, g: u32, id: u32) {
+    if !pl.is_group(g) { return }
+    let t = pl.object(g)
+    let r = pl.object(id).outline()
+    let was = t.outline()
+    if r.x >= was.x && r.y >= was.y && r.x + r.w <= was.x + was.w && r.y + r.h <= was.y + was.h { return }
+    pl.put(t.covering(joined(was, room_round(r))))
+}
+
+/// The tray just round its members; an empty one keeps its size.
+fn Plane.fit_group(mut pl: Plane, g: u32) {
+    let all: Option<desk.geom.Rect> = .None
+    for m in pl.members(g) {
+        let r = pl.object(m).outline()
+        all = .Some(if all is .Some(a) { joined(a, r) } else { r })
+    }
+    if all is .Some(a) { pl.put(pl.object(g).covering(room_round(a))) }
+}
+
+/// What a drop does to belonging: into the tray under it, which grows round it, or out of the one it was in.
+fn Plane.dropped(mut pl: Plane, id: u32) {
+    let g = pl.tray_at(id)
+    pl.join(id, g)
+    if g != 0 { pl.grow_for(g, id) }
+    pl.current = g
+}
+
+/// Puts tray `g` with its corner at `to`, all that goes with it at the same offsets; where one of them would lie in
+/// something that stays, or the tray on another, at the nearest place where none does. The corner it went to.
+fn Plane.place_group(mut pl: Plane, g: u32, to: [f32; 2]) -> [f32; 2] {
+    let movers = pl.goes_with(g)
+    pl.move_to(g, [std.f32.round(to[0]), std.f32.round(to[1])], movers)
+    let stays: Vec<desk.geom.Rect> = []
+    let trays: Vec<desk.geom.Rect> = []
+    for o in pl.objects {
+        if o.id == g || o.gone || o.floats || movers.contains(o.id) { continue }
+        if o.mat { trays.push(o.outline()) } else { stays.push(o.outline()) }
+    }
+    let tray = pl.object(g).outline()
+    let clear = desk.place.clear(trays, tray, 0.0)
+    let whole = tray
+    for m in movers {
+        let o = pl.object(m)
+        whole = joined(whole, o.outline())
+        if !o.floats && !o.stands && !desk.place.clear(stays, o.outline(), 0.0) { clear = false }
+    }
+    if !clear {
+        for t in trays { stays.push(t) }
+        let free = desk.place.free(stays, whole.w, whole.h, 1.0, [whole.cx(), whole.cy()], 1.0)
+        let now = pl.object(g).at
+        pl.move_to(g, [now[0] + std.f32.round(free.0.to_f32() - whole.x), now[1] + std.f32.round(free.1.to_f32() - whole.y)], movers)
+    }
+    pl.settle()
+    pl.object(g).at
+}
+
+/// The lowest number no group on the plane has.
+fn Plane.free_number(pl: Plane) -> u32 {
+    let n = 1u32
+    while true {
+        let taken = false
+        for o in pl.objects { if o.mat && !o.gone && o.number == n { taken = true } }
+        if !taken { return n }
+        n += 1
+    }
+    n
+}
+
+/// Tray `id` with its card, not on the plane yet (`open_group`): so that making a group is a step undo takes back.
+fn Plane.add_group(mut pl: Plane, id: u32, name: str) {
+    pl.last_id = std.num.max(pl.last_id, id)
+    let o = tray_object(id, desk.geom.rect(0.0, 0.0, TRAY_EMPTY[0], TRAY_EMPTY[1]))
+    o.gone = true
+    pl.put(o)
+    pl.cards.push(Card { id, name: group_name(id), app_id: GROUP_APP, title: name.clone() })
+}
+
+/// Puts the tray `g` on the plane: round `members`, or with none empty at the nearest bare ground to `near`.
+fn Plane.open_group(mut pl: Plane, g: u32, members: [u32], near: [f32; 2]) {
+    let n = pl.free_number()
+    let o = pl.object(g)
+    o.gone = false
+    o.number = n
+    o.tint = TINTS[((n - 1) % 8).to_u64()]
+    if members.is_empty() {
+        let taken: Vec<desk.geom.Rect> = []
+        for b in pl.objects { if b.id != g && !b.gone { taken.push(b.outline()) } }
+        let at = desk.place.free(taken, TRAY_EMPTY[0], TRAY_EMPTY[1], TRAY_MARGIN, near, 1.0)
+        o = o.covering(desk.geom.rect(at.0.to_f32(), at.1.to_f32(), TRAY_EMPTY[0], TRAY_EMPTY[1]))
+    }
+    pl.put(o)
+    for m in members { pl.join(m, g) }
+    pl.fit_group(g)
+    pl.current = g
+    for c in mut pl.cards { if c.id == g && c.title.is_empty() { c.title = "Group $n" } }
+}
+
+/// Takes the frame away; what was in it stays where it is.
+fn Plane.remove_group(mut pl: Plane, g: u32) {
+    let o = pl.object(g)
+    o.gone = true
+    pl.put(o)
+    pl.belong.retain { b => b.1 != g }
+    if pl.current == g { pl.current = 0 }
+    pl.settle()
+}
+
+/// The group a name means: its number, or its name.
+fn Plane.group_called(pl: Plane, which: str) -> Option<u32> {
+    for o in pl.objects { if o.mat && !o.gone && "${o.number}" == which { return .Some(o.id) } }
+    for o in pl.objects {
+        if !o.mat || o.gone { continue }
+        let c = pl.card(o.id)
+        if c.name == which || c.title == which { return .Some(o.id) }
+    }
+    .None
+}
+
+/// The corner for a new window of `w` by `h` that opens in the group in use: the free place in or nearest its tray.
+fn Plane.free_in_group(pl: Plane, g: u32, id: u32, w: i64, h: i64, aspect: f32, gap: i64) -> (i64, i64) {
+    let t = pl.object(g).outline()
+    let taken = taken_for(pl.objects, pl.object(id))
+    for o in pl.objects { if o.mat && !o.gone && o.id != g { taken.push(o.outline()) } }
+    let size = outline(0, 0, w, h)
+    let at = desk.place.free(taken, size.w, size.h, gap.to_f32(), [t.cx(), t.cy()], aspect)
+    (at.0 + desk.scene.RIM.to_i64(), at.1 + desk.scene.BAR.to_i64())
+}
+
+/// The tray a held object would go into if let go of now, 0 for none.
+fn Page.drop_target(p: Page) -> u32 {
+    if p.v.hands.hold is .Move { win, .. } { p.plane.tray_at(win) } else { 0u32 }
+}
+
+/// A tray's name, in the strip along its top, as large on the screen at any zoom out.
+fn Page.tray_face(mut p: Page, on: desk.scene.On, id: u32) needs { desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, std.Unsafe } {
+    let o = p.plane.object(id)
+    let r = o.drawn()
+    let size = std.f32.min(std.f32.max(15.0, 14.0 / std.f32.max(p.scale_of(o), 0.05)), 64.0)
+    let c = p.plane.card(id)
+    let said = "${o.number}  ${c.title}"
+    p.scene.bar_text(mut p.text, on, said, size, 700, r.x + TRAY_MARGIN, r.y + 8.0 + size, 1.0, desk.palette.INK)
+}
+
+/// A group on one line, for the listing: its number and who is in it.
+fn Plane.group_said(pl: Plane, g: u32) -> str {
+    let out = "group ${pl.object(g).number}:"
+    for m in pl.members(g) { out.push(" ${pl.card(m).name}") }
+    out
+}
+
+/// The rows of a tray's menu.
+fn Plane.group_rows(pl: Plane, g: u32) -> (str, str, Vec<desk.scene.MenuRow>) {
+    let c = pl.card(g)
+    let colours: Vec<desk.scene.MenuRow> = []
+    for i in 0..desk.colour.ACCENTS {
+        let r = desk.scene.row(0, desk.colour.accent_name(i), desk.act.call("group.colour").word("group", c.name).word("name", desk.colour.accent_name(i)))
+        r.mark = pl.object(g).tint == i
+        colours.push(r)
+    }
+    let rows: Vec<desk.scene.MenuRow> = [
+        desk.scene.row(0, "Go to it", desk.act.call("group.go").word("group", c.name))
+        desk.scene.row(0, "Fit to contents", desk.act.call("group.fit").word("group", c.name))
+        desk.scene.under(0, "Colour", colours)
+        desk.scene.row(1, "Remove group", desk.act.call("group.remove").word("group", c.name))
+    ]
+    ("group", c.title.clone(), rows)
+}
+
+/// Whether the view is where going to `g` takes it: then going there again goes back.
+fn Page.at_group(p: Page, g: u32) -> bool { same_view(p.view_on(g, true), p.v.camera.to) }
+
+fn Page.go_group(mut p: Page, g: u32) -> desk.act.Answer needs { host.wire.Wire, host.wire.Server, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    if p.at_group(g) { return p.go_back() }
+    p.plane.current = g
+    p.trail.push(p.here())
+    p.take_keys()
+    p.fly(p.view_on(g, true), .Nothing)
+    p.answer(g)
+}
+
+/// Super and a number key goes to that group, with Shift the app in use goes into it; also from inside an app.
+/// The keys by their place (`code`, evdev's: 2 is the key with 1), as Shift changes what they type.
+fn Page.group_key(mut p: Page, ev: desk.ffi.Event) -> bool needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    if ev.kind != desk.ffi.KEY || ev.mods & desk.ffi.SUPER == 0 || ev.mods & (desk.ffi.CTRL | desk.ffi.ALT) != 0 || ev.code < 2 || ev.code > 10 { return false }
+    let n = "${ev.code - 1}"
+    if p.plane.group_called(n).is_none() { return false }
+    if ev.mods & desk.ffi.REPEAT == 0 {
+        p.do_(desk.act.call(if ev.mods & desk.ffi.SHIFT != 0 { "group.add" } else { "group.go" }).word("group", n))
+    }
+    true
+}
+
+/// Where a new empty group goes: at the pointer, else at the middle of the view.
+fn Page.new_group_at(p: Page) -> [f32; 2] {
+    if p.past.inside && p.on_level(p.v.at[0], p.v.at[1], 0.0) is .Some(at) { return [at.0, at.1] }
+    p.middle()
+}
+
+fn Page.group_action(mut p: Page, verb: desk.act.Verb, c: desk.act.Call) -> desk.act.Answer needs { host.wire.Wire, host.wire.Server, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    if verb == .GroupNew {
+        let g = p.plane.last_id
+        let members: Vec<u32> = []
+        if c.text("app") is .Some(name) {
+            let .Some(m) = p.plane.called(name) else { return desk.act.no("there is no app called '$name' on the plane") }
+            if p.plane.object(m).mat { return desk.act.no("a group goes in no group") }
+            members.push(m)
+        }
+        p.plane.open_group(g, members, p.new_group_at())
+        p.folded_changed()
+        return p.answer(g)
+    }
+    let which: str = c.text("group") ?? ""
+    let g: u32 = if which.is_empty() { p.plane.current } else { p.plane.group_called(which) ?? 0u32 }
+    if !p.plane.is_group(g) { return desk.act.no(if which.is_empty() { "no group is in use" } else { "there is no group '$which'" }) }
+    if verb == .GroupGo { return p.go_group(g) }
+    if verb == .GroupAdd {
+        let m: u32 = match p.meant(c) {
+            .Ok(id) => id
+            .Err(why) => { return desk.act.no(why) }
+        }
+        if p.plane.object(m).mat { return desk.act.no("a group goes in no group") }
+        // one that is not in the tray yet is brought to a free place in it
+        if p.plane.tray_at(m) != g {
+            let o = p.plane.object(m)
+            let t = p.plane.object(g).outline()
+            let taken = taken_for(p.plane.objects, o)
+            let r = o.outline()
+            let to = desk.place.free(taken, r.w, r.h, TRAY_MARGIN, [t.cx(), t.cy()], t.w / std.f32.max(t.h, 1.0))
+            p.plane.move_to(m, [o.at[0] + to.0.to_f32() - r.x, o.at[1] + to.1.to_f32() - r.y], riders_of(p.plane.objects, m, p.plane.floor))
+        }
+        p.plane.join(m, g)
+        p.plane.grow_for(g, m)
+        p.plane.settle()
+        p.redraw(m)
+    }
+    if verb == .GroupRemove { p.plane.remove_group(g) }
+    if verb == .GroupFit { p.plane.fit_group(g) }
+    if verb == .GroupName {
+        let name: str = c.text("name") ?? ""
+        for card in mut p.plane.cards { if card.id == g { card.title = name.clone() } }
+    }
+    if verb == .GroupColour {
+        let o = p.plane.object(g)
+        let to = (o.tint + 1) % desk.colour.ACCENTS
+        if c.text("name") is .Some(name) {
+            let found = false
+            for i in 0..desk.colour.ACCENTS {
+                if desk.colour.accent_name(i) == name {
+                    to = i
+                    found = true
+                }
+            }
+            if !found { return desk.act.no("there is no accent colour called '$name'") }
+        }
+        o.tint = to
+        p.plane.put(o)
+    }
+    p.folded_changed()
+    let a = desk.act.done()
+    // a name has no way back yet
+    a.undoable = verb != .GroupName
+    a.name = group_name(g)
+    a
+}
