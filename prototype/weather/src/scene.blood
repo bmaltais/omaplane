@@ -1,0 +1,141 @@
+/// What the model shows, from what is known, the moment shown and the settings. Nothing is kept here: the same
+/// question, the same answer. The lists are the desk's own shapes, field by field (`thing.kind`).
+namespace weather.scene
+
+/// The moment shown, and how.
+@derive(Copy)
+pub struct Shown {
+    /// Hours from the forecast's first local midnight (`hours_at` turns a time into them).
+    t: f32
+    /// The time it is, seconds since 1970; 0: not told.
+    now: i64 = 0
+    /// Seconds the clouds have been drifting on the screen.
+    drifted: f32 = 0.0
+    /// The setting "Units": 0 as the place does, 1 metric, 2 imperial.
+    units: u32 = 0
+}
+
+/// The moment of `unix`, kept within the forecast; 0 without one.
+pub fn hours_at(k: weather.known.Known, unix: i64) -> f32 {
+    let .Some(f) = k.forecast else { return 0.0 }
+    weather.hour.moment(f, unix)
+}
+
+/// The last moment there is to show.
+pub fn last(k: weather.known.Known) -> f32 {
+    let .Some(f) = k.forecast else { return 0.0 }
+    weather.hour.last(f)
+}
+
+/// The weather of the moment shown; none without a place and a forecast.
+pub fn hour(k: weather.known.Known, v: Shown) -> Option<weather.hour.Hour> {
+    let .Some(p) = k.place else { return .None }
+    let .Some(f) = k.forecast else { return .None }
+    .Some(weather.hour.at(f, p, v.t))
+}
+
+/// The day of the forecast that is shown, 0 the first.
+fn day_of(f: weather.forecast.Forecast, v: Shown) -> u64 {
+    let t = if v.t >= 0.0 { std.f32.min(v.t, weather.hour.last(f)) } else { 0.0 }
+    std.f32.floor(t / 24.0).to_u64()
+}
+
+/// The land of the place; none before its heights are there. Growing it takes some 15 ms: a desk that keeps it
+/// paints it anew for every moment with `model_on`.
+pub fn land(k: weather.known.Known) -> Option<weather.land.Land> {
+    let .Some(p) = k.place else { return .None }
+    let .Some(h) = k.heights else { return .None }
+    .Some(weather.land.grow(h.clone(), p))
+}
+
+/// The model of the moment: the land under its weather and the rim of the day. Empty while nothing is known.
+pub fn model(k: weather.known.Known, v: Shown) -> weather.mesh.Mesh {
+    if land(k) is .Some(l) { return model_on(k, l, v) }
+    rim(k, v)
+}
+
+/// `model`, on a land grown before from the same `k`.
+pub fn model_on(k: weather.known.Known, ground: weather.land.Land, v: Shown) -> weather.mesh.Mesh {
+    let cover = weather.land.Cover {}
+    if hour(k, v) is .Some(h) && k.place is .Some(p) { cover = weather.land.cover(h, p) }
+    let out = ground.model(cover)
+    out.add(rim(k, v))
+    out
+}
+
+/// The rim of the day shown: the hour shown is lit, and today's has a notch at now.
+pub fn rim(k: weather.known.Known, v: Shown) -> weather.mesh.Mesh {
+    let .Some(p) = k.place else { return weather.mesh.Mesh {} }
+    let .Some(f) = k.forecast else { return weather.mesh.Mesh {} }
+    let d = day_of(f, v)
+    let start = d.to_f32() * 24.0
+    let chosen = std.num.min(std.f32.round(std.f32.max(v.t - start, 0.0)).to_u64(), 23).to_u32()
+    let since = (v.now - f.hours[0].at).to_f64() / 3600.0 - start.to_f64()
+    let now: Option<f32> = if v.now > 0 && since >= 0.0 && since < 24.0 { .Some(since.to_f32()) } else { .None }
+    weather.rim.mesh(f.day(d), .Some(chosen), now, p.southern())
+}
+
+/// Clouds and fog.
+pub fn soft(k: weather.known.Known, v: Shown) -> Vec<weather.air.Soft> {
+    let .Some(h) = hour(k, v) else { return [] }
+    let .Some(p) = k.place else { return [] }
+    let hollows: Vec<[f32; 3]> = []
+    // where fog lies takes the land's shape to say
+    if h.fog > 0.01 && k.heights is .Some(g) { hollows = weather.land.hollows_of(g.clone(), p) }
+    weather.air.air(h, hollows.view_of(), p.seed(), v.drifted).soft
+}
+
+/// Rain and snow.
+pub fn drops(k: weather.known.Known, v: Shown) -> Vec<weather.air.Drops> {
+    let .Some(h) = hour(k, v) else { return [] }
+    weather.air.falls(h)
+}
+
+/// The sun, or at night the moon.
+pub fn lamps(k: weather.known.Known, v: Shown) -> Vec<weather.hour.Lamp> {
+    let .Some(h) = hour(k, v) else { return [] }
+    let .Some(p) = k.place else { return [] }
+    [weather.hour.lamp(h, p)]
+}
+
+/// How much of the desk's own daylight falls on the model, 0 to 1 (`Look.room`).
+pub fn room(k: weather.known.Known, v: Shown) -> f32 {
+    let .Some(h) = hour(k, v) else { return 1.0 }
+    weather.hour.room(h)
+}
+
+/// The sun's way over the model on the day shown, a point each five minutes.
+pub fn sun_path(k: weather.known.Known, v: Shown) -> Vec<[f32; 3]> {
+    let .Some(p) = k.place else { return [] }
+    let .Some(f) = k.forecast else { return [] }
+    weather.sunpath.day(p, f.hours[0].at + day_of(f, v).to_i64() * 86400)
+}
+
+/// The moment a ray at the sun's path points at, on the day shown: the sun dragged.
+pub fn dragged_sun(k: weather.known.Known, v: Shown, from: [f32; 3], way: [f32; 3]) -> Option<f32> {
+    let .Some(f) = k.forecast else { return .None }
+    let path = sun_path(k, v)
+    if path.is_empty() { return .None }
+    let t = day_of(f, v).to_f32() * 24.0 + weather.sunpath.hour_of(path.view_of(), from, way)
+    .Some(std.f32.min(t, weather.hour.last(f)))
+}
+
+/// The moment of the rim's block under the point `(x, y)` of the model, on the day shown: a block clicked.
+pub fn picked(k: weather.known.Known, v: Shown, x: f32, y: f32) -> Option<f32> {
+    let .Some(p) = k.place else { return .None }
+    let .Some(f) = k.forecast else { return .None }
+    let .Some(h) = weather.rim.hour_at(x, y, p.southern()) else { return .None }
+    .Some(std.f32.min((day_of(f, v) * 24).to_f32() + h.to_f32(), weather.hour.last(f)))
+}
+
+/// Place, day and time, temperature, the word for the weather and the wind; and the forecast's age when it is over
+/// an hour old.
+pub fn headline(k: weather.known.Known, v: Shown) -> str {
+    let .Some(p) = k.place else { return "" }
+    let .Some(h) = hour(k, v) else { return p.name.clone() }
+    let imperial = if v.units == 0 { k.imperial } else { v.units == 2 }
+    let text: str = "${p.name} · ${weather.words.weekday(h.unix, h.offset)} ${weather.words.clock(h.unix, h.offset)}"
+    text.push(" · ${weather.words.degrees(h.temperature, imperial)} ${h.word.text()} · ${weather.words.wind(h.wind, imperial)}")
+    if k.age(v.now) is .Some(age) && age > 3600 { text.push(" · ${age / 3600} h old") }
+    text
+}

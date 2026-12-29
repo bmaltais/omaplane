@@ -1,0 +1,347 @@
+/// The weather kept fresh. `open` takes what is kept on disk at once; `poll` returns at once, every time, and does
+/// the next step when one is due: the place, then the heights round it (once for a place), then the forecast. A
+/// request is a `curl` of its own with a time limit, writing to a file of its own, which gets its name only when
+/// the whole answer is good. Again every 15 minutes; after a failure later each time, up to 15 minutes.
+namespace weather.live
+
+/// Seconds between asking, and the first wait after a failure.
+pub const EVERY: i64 = 900
+pub const FIRST_RETRY: i64 = 30
+
+/// What we are fetching.
+@derive(Copy, std.Eq)
+pub enum Job { Idle, Find, Heights, Forecast }
+
+pub struct Live {
+    /// The folder what is fetched is kept in, and the place file.
+    cache: str
+    place_file: str
+    /// The program that fetches, and what it is given before our own arguments.
+    command: Vec<str>
+    /// What is known so far; the desk takes a copy when a `poll` brought something.
+    known: weather.known.Known = weather.known.Known {}
+    job: Job = .Idle
+    failures: u32 = 0
+    /// When to start asking again.
+    due: i64 = 0
+    priv child: Option<launch.Child> = .None
+    priv chunk: u64 = 0
+}
+
+/// What a `poll` or `open` brought that was not there before.
+@derive(Copy)
+pub struct News { place: bool = false, heights: bool = false, forecast: bool = false }
+
+/// The folder for what is kept: `omaplane/weather` in `XDG_CACHE_HOME`, else in `HOME/.cache`.
+pub fn cache_folder() -> str needs { std.sys.Env } {
+    let base = std.sys.Env.var_non_empty("XDG_CACHE_HOME") ?? "${std.sys.Env.var("HOME") ?? ""}/.cache"
+    "$base/omaplane/weather"
+}
+
+/// Where Omarchy keeps the place its own weather is for.
+pub fn omarchy_place_file() -> str needs { std.sys.Env } {
+    "${std.sys.Env.var("HOME") ?? ""}/.local/state/omarchy/settings/weather.json"
+}
+
+/// The locale Omarchy picks units by when the place names no country.
+pub fn locale() -> str needs { std.sys.Env } {
+    std.sys.Env.var_non_empty("LC_ALL") ?? std.sys.Env.var_non_empty("LC_MEASUREMENT") ?? std.sys.Env.var("LANG") ?? ""
+}
+
+/// The seconds to wait after the `n`th failure in a row.
+pub fn retry_after(n: u32) -> i64 {
+    let wait = FIRST_RETRY
+    for _ in 1..n {
+        wait *= 2
+        if wait >= EVERY { return EVERY }
+    }
+    wait
+}
+
+/// The file's bytes; none when it is not there, cannot be read or is too long.
+fn read_file(path: str) -> Vec<u8> needs { std.sys.Fs } {
+    let size: u64 = try { std.sys.Fs.stat(path)?.len } catch { std.sys.IoError { .. } => { return [] } }
+    if size > weather.read.MOST { return [] }
+    try { std.sys.Fs.read(path)? } catch { std.sys.IoError { .. } => [] }
+}
+
+/// When the file was written, seconds since 1970; 0 when that cannot be told.
+fn written(path: str) -> i64 needs { std.sys.Fs } {
+    try { std.sys.Fs.stat(path)?.modified.ns / 1000000000 } catch { std.sys.IoError { .. } => 0 }
+}
+
+fn there(path: str) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => false }
+}
+
+/// Removes a file of ours. False: there was none, or it stays (and is written over another time).
+fn dropped(path: str) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.remove(path)?; true } catch { std.sys.IoError { .. } => false }
+}
+
+/// Writes a file whole or not at all. False: nothing is kept, and it is fetched again another time.
+fn kept_as(path: str, text: str) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.write_atomic(path, std.bytes.of_str(text))?; true } catch { std.sys.IoError { .. } => false }
+}
+
+fn keep(from: str, to: str) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.rename(from, to)?; true } catch { std.sys.IoError { .. } => false }
+}
+
+fn folder(path: str) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.make_dir_all(path)?; true } catch { std.sys.IoError { .. } => false }
+}
+
+fn Live.kept(l: Live, what: str, p: weather.place.Place) -> str { "${l.cache}/${what}_${p.lat}_${p.lon}.json" }
+
+/// The place the place file names, else the one found for it before.
+fn Live.stated(l: Live) -> (weather.place.Stated, Option<weather.place.Place>) needs { std.sys.Fs } {
+    let stated = weather.place.stated(read_file(l.place_file).view_of())
+    if stated.place() is .Some(p) { return (stated, .Some(p)) }
+    let found = weather.place.stated(read_file("${l.cache}/place.json").view_of())
+    // one found for another name, or by the network when a name is given now, does not count
+    if !stated.name.is_empty() && found.name != stated.name { return (stated, .None) }
+    (stated, found.place())
+}
+
+/// Takes what is kept, so that there is something at once, however old.
+pub fn open(cache: str, place_file: str) -> Live needs { std.sys.Fs, std.sys.Env } {
+    let l = Live { cache: cache.clone(), place_file: place_file.clone(), command: ["curl"] }
+    // without its folder every answer fails to be written, and counts as a failure
+    let _ = folder(l.cache)
+    let (_, place) = l.stated()
+    if move place is .Some(p) { let _ = settle(mut l, move p) }
+    l
+}
+
+/// Takes `p` as the place, with what is kept for it. Says whether it is another.
+fn settle(mut l: Live, move p: weather.place.Place) -> News needs { std.sys.Fs, std.sys.Env } {
+    let imperial = weather.place.imperial(p.country, locale())
+    if l.known.place is .Some(q) && q.lat == p.lat && q.lon == p.lon {
+        l.known.place = .Some(p)
+        l.known.imperial = imperial
+        return News {}
+    }
+    l.known = weather.known.Known { imperial }
+    l.due = 0
+    let news = News { place: true }
+    let kept = l.kept("forecast", p)
+    if weather.forecast.forecast(read_file(kept).view_of()) is .Some(f) {
+        l.known.forecast = .Some(f)
+        l.known.got = written(kept)
+        l.due = l.known.got + EVERY
+        news.forecast = true
+    }
+    if weather.forecast.elevations(read_file(l.kept("heights", p)).view_of()) is .Some(values) {
+        if weather.land.Heights.new(weather.land.GRID, move values) is .Some(h) {
+            l.known.heights = .Some(h)
+            news.heights = true
+        }
+    }
+    // without its land there is no waiting
+    if l.known.heights.is_none() { l.due = 0 }
+    l.known.place = .Some(p)
+    news
+}
+
+/// Asks again now.
+pub fn refresh(mut l: Live) { l.due = 0 }
+
+/// The next step, if there is one to take; never waits. `now`: seconds since 1970.
+pub fn poll(mut l: Live, now: i64) -> News needs { std.sys.Fs, std.sys.Env, launch.Posix } {
+    let news = News {}
+    if l.child is .Some(_) {
+        let child = std.mem.take(mut l.child)
+        let .Some(c) = move child else { return news }
+        let running = c
+        let .Some(ended) = launch.collect(mut running) else {
+            l.child = .Some(move running)
+            return news
+        }
+        if ended.code != 0 || !take_answer(mut l, mut news, now) {
+            // where we were found before will do when we cannot be found again
+            if l.job == .Find && l.known.place.is_some() {
+                l.job = .Heights
+            } else {
+                fail_job(mut l, now)
+                return news
+            }
+        }
+    } else if l.job == .Idle {
+        // a clock set back would else keep us waiting for long
+        if now < l.due && l.due - now <= EVERY { return news }
+        l.job = .Find
+    }
+    go_on(mut l, mut news, now)
+    news
+}
+
+fn fail_job(mut l: Live, now: i64) {
+    l.job = .Idle
+    if l.failures < 30 { l.failures += 1 }
+    l.due = now + retry_after(l.failures)
+}
+
+fn Live.part(l: Live) -> str needs { launch.Posix } { "${l.cache}/answer.${launch.Posix.getpid()}.part" }
+
+/// Takes the steps that need no request, and starts the next request.
+fn go_on(mut l: Live, mut news: News, now: i64) needs { std.sys.Fs, std.sys.Env, launch.Posix } {
+    if l.job == .Find {
+        let (stated, place) = l.stated()
+        // the network's idea of the place is asked anew each time; a name is looked up once
+        let file_says = stated.at.is_some() || !stated.name.is_empty()
+        match move place {
+            .Some(p) if file_says => {
+                let settled = settle(mut l, move p)
+                add(mut news, settled)
+                l.job = .Heights
+            }
+            _ => {
+                let url = if stated.name.is_empty() { geo_url() } else { geocode_url(stated.name) }
+                ask(mut l, url, now)
+                return
+            }
+        }
+    }
+    if l.job == .Heights {
+        let .Some(p) = l.known.place else {
+            fail_job(mut l, now)
+            return
+        }
+        if l.known.heights.is_none() {
+            let missing: u64 = chunks()
+            for k in 0..chunks() {
+                if !there(l.kept("heights$k", p)) {
+                    missing = k
+                    break
+                }
+            }
+            if missing < chunks() {
+                l.chunk = missing
+                let url = elevation_url(p, missing)
+                ask(mut l, url, now)
+                return
+            }
+            if !join_heights(mut l, p) {
+                fail_job(mut l, now)
+                return
+            }
+            news.heights = true
+        }
+        l.job = .Forecast
+    }
+    if l.job == .Forecast {
+        let .Some(p) = l.known.place else {
+            fail_job(mut l, now)
+            return
+        }
+        let url = forecast_url(p)
+        ask(mut l, url, now)
+    }
+}
+
+fn add(mut news: News, more: News) {
+    news.place = news.place || more.place
+    news.heights = news.heights || more.heights
+    news.forecast = news.forecast || more.forecast
+}
+
+/// Starts fetching `url` into the part file.
+fn ask(mut l: Live, url: str, now: i64) needs { std.sys.Fs, std.sys.Env, launch.Posix } {
+    let part = l.part()
+    let _ = dropped(part)
+    let env: Vec<str> = []
+    // the way out to the network, and nothing else of the person's
+    for name in ["http_proxy", "https_proxy", "HTTPS_PROXY", "ALL_PROXY", "all_proxy", "no_proxy", "NO_PROXY", "CURL_CA_BUNDLE", "SSL_CERT_FILE"] {
+        if std.sys.Env.var(name) is .Some(v) { env.push("$name=$v") }
+    }
+    let argv = l.command.clone()
+    // -q first: no curlrc, which could add who we are
+    for a in ["-q", "-sS", "-f", "-g", "--proto", "=https", "--connect-timeout", "10", "--max-time", "20", "--max-filesize", "2000000", "-A", AGENT, "-o"] {
+        argv.push(a.clone())
+    }
+    argv.push(part)
+    argv.push(url.clone())
+    try {
+        let pid = launch.spawn(launch.Run { program: argv[0].clone(), argv, env, dir: "", output: "" })?
+        l.child = .Some(launch.Child { pid, id: "curl", fd: -1, running: true })
+    } catch {
+        launch.NotStarted { .. } => { fail_job(mut l, now) }
+    }
+}
+
+/// Reads the answer of the request that ended. False: it is no good.
+fn take_answer(mut l: Live, mut news: News, now: i64) -> bool needs { std.sys.Fs, std.sys.Env, launch.Posix } {
+    let part = l.part()
+    let bytes = read_file(part)
+    let good = match l.job {
+        .Find => found(mut l, mut news, bytes.view_of())
+        .Heights => {
+            let .Some(p) = l.known.place else { return false }
+            let points = weather.land.GRID * weather.land.GRID
+            let want = std.num.min(CHUNK, points - l.chunk * CHUNK)
+            let whole = weather.forecast.elevations(bytes.view_of()) is .Some(v) && v.len() == want
+            whole && keep(part, l.kept("heights${l.chunk}", p))
+        }
+        .Forecast => {
+            let .Some(p) = l.known.place else { return false }
+            let .Some(f) = weather.forecast.forecast(bytes.view_of()) else { return false }
+            if !keep(part, l.kept("forecast", p)) { return false }
+            l.known.forecast = .Some(f)
+            l.known.got = written(l.kept("forecast", p))
+            news.forecast = true
+            // the round is done
+            l.job = .Idle
+            l.failures = 0
+            l.due = now + EVERY
+            true
+        }
+        .Idle => false
+    }
+    let _ = dropped(part)
+    good
+}
+
+/// The answer to where we are.
+fn found(mut l: Live, mut news: News, bytes: [u8]) -> bool needs { std.sys.Fs, std.sys.Env } {
+    let stated = weather.place.stated(read_file(l.place_file).view_of())
+    let place = if stated.name.is_empty() && stated.at.is_none() {
+        weather.place.stated(bytes).place()
+    } else if stated.at.is_some() {
+        stated.place()
+    } else {
+        weather.place.geocoded(bytes, stated)
+    }
+    let .Some(p) = move place else { return false }
+    // unkept, it is asked for again at the next start
+    let _ = kept_as("${l.cache}/place.json", p.json())
+    let settled = settle(mut l, move p)
+    add(mut news, settled)
+    l.job = .Heights
+    true
+}
+
+/// Puts the parts of the grid together into one kept file.
+fn join_heights(mut l: Live, p: weather.place.Place) -> bool needs { std.sys.Fs } {
+    let values: Vec<f32> = []
+    for k in 0..chunks() {
+        let .Some(v) = weather.forecast.elevations(read_file(l.kept("heights$k", p)).view_of()) else {
+            let _ = dropped(l.kept("heights$k", p))
+            return false
+        }
+        for x in v { values.push(x) }
+    }
+    let text: str = "{\"elevation\":["
+    for i in 0..values.len() {
+        if i > 0 { text.push(",") }
+        text.push("${values[i]}")
+    }
+    text.push("]}")
+    let .Some(h) = weather.land.Heights.new(weather.land.GRID, move values) else { return false }
+    if !kept_as(l.kept("heights", p), text) { return false }
+    for k in 0..chunks() {
+        let _ = dropped(l.kept("heights$k", p))
+    }
+    l.known.heights = .Some(h)
+    true
+}

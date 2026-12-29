@@ -1,0 +1,116 @@
+/// The forecast read from made-up answers, and from anything a server might send instead.
+namespace weather.forecast
+
+/// An answer of `days` days from 1800000000 minus an hour of offset: temperature the hour of the day, rain at
+/// noon, clouds growing.
+pub fn made_up(days: u64) -> str {
+    let n = days * 24
+    let start: i64 = 1799967600
+    let text: str = "{\"utc_offset_seconds\":3600,\"hourly\":{\"time\":["
+    for i in 0..n { text.push("${if i > 0 { "," } else { "" }}${start + i.to_i64() * 3600}") }
+    let lists: [str; 6] = ["temperature_2m", "apparent_temperature", "rain", "cloud_cover", "wind_speed_10m", "snow_depth"]
+    for l in 0..6u64 {
+        text.push("],\"${lists[l]}\":[")
+        for i in 0..n {
+            let comma = if i > 0 { "," } else { "" }
+            let v: str = if l == 0 { "${i % 24}" } else if l == 1 { "null" } else if l == 2 { if i % 24 == 12 { "2.0" } else { "0" } }
+                else if l == 3 { "${i % 101}" } else if l == 4 { "36" } else { "0" }
+            text.push("$comma$v")
+        }
+    }
+    text.push("]},\"daily\":{\"time\":[")
+    for d in 0..days { text.push("${if d > 0 { "," } else { "" }}${start + d.to_i64() * 86400}") }
+    text.push("]},\"current\":{\"time\":${start + 3600},\"temperature_2m\":7.5,\"weather_code\":3}}")
+    text
+}
+
+fn read(text: str) -> Option<Forecast> { forecast(std.bytes.of_str(text).view_of()) }
+
+test "hours, days and the reading are read; holes are filled from what there is" {
+    let .Some(f) = read(made_up(8)) else { assert false; return }
+    assert f.offset == 3600 && f.hours.len() == 192 && f.days.len() == 8
+    assert f.hours[25].temperature == 1.0 && f.hours[25].feels == 0.0 && f.hours[12].rain == 2.0 && f.hours[5].visibility == 24000.0
+    assert f.days[1].high == 23.0 && f.days[1].low == 0.0
+    assert f.now.is_some()
+    assert f.day(0).len() == 24 && f.day(7).len() == 24 && f.day(8).is_empty()
+    assert f.today(f.hours[0].at + 86400) == 1 && f.today(0) == 0 && f.today(9000000000) == 7
+}
+
+test "an answer that is cut off, of the wrong types or too short is refused" {
+    let whole = made_up(2)
+    assert read(whole).is_some()
+    for bad in ["", "{}", "[1,2]", "{\"hourly\":{\"time\":[1,2,3]}}", "{\"error\":true,\"reason\":\"no\"}"] { assert read(bad).is_none() }
+    assert read(whole[0..whole.len() / 2]).is_none()
+    assert read(whole.replace("\"temperature_2m\":[0", "\"temperature_2m\":\"x\",\"y\":[0")).is_none()
+    assert elevations(std.bytes.of_str("{\"elevation\":[1,null]}").view_of()).is_none()
+    assert elevations(std.bytes.of_str("{\"elevation\":[1,2e99]}").view_of()) is .Some(v) && v[1] == 9000.0
+}
+
+/// What a broken server might put anywhere.
+const SCRAPS: [str; 12] = ["null", "1e999", "-1e308", "\"x\"", "[[[[[[[[", "}}}}", "{}", ",", "99999999999999999999", "true", "-0", "\u{0}"]
+
+fn broken(mut t: std.Tape, whole: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for b in whole { out.push(b) }
+    for _ in 0..1 + t.pick(4) {
+        if out.is_empty() { break }
+        let at = t.pick(out.len())
+        let kind = t.pick(4)
+        if kind == 0 {
+            out.truncate(at)
+        } else if kind == 1 {
+            out[at] = t.pick(256).to_u8()
+        } else {
+            // a scrap instead of what stands there, or among it
+            let next: Vec<u8> = []
+            for i in 0..at { next.push(out[i]) }
+            for b in std.bytes.of_str(SCRAPS[t.pick(12)]) { next.push(b) }
+            let rest = if kind == 2 {
+                let j = at
+                while j < out.len() && out[j] != ',' && out[j] != ']' && out[j] != '}' { j += 1 }
+                j
+            } else { at }
+            for i in rest..out.len() { next.push(out[i]) }
+            out = next
+        }
+    }
+    out
+}
+
+test "whatever is sent, reading it and showing its weather ends and never traps" {
+    let answers: Vec<str> = [made_up(1), made_up(3), "{\"latitude\":46.02,\"longitude\":7.75,\"name\":\"Zermatt\"}", "{\"elevation\":[1,2,3]}", "{\"results\":[{\"latitude\":1,\"longitude\":2}]}"]
+    let place = weather.place.Place { name: "made up", lat: 4602, lon: 775 }
+    verify.property(seed: 7, trials: 600) { mut t =>
+        let bytes = broken(mut t, std.bytes.of_str(answers[t.pick(5)]).view_of())
+        let _ = weather.place.stated(bytes.view_of())
+        let _ = weather.place.geocoded(bytes.view_of(), weather.place.Stated { name: "x" })
+        let _ = elevations(bytes.view_of())
+        if forecast(bytes.view_of()) is .Some(f) {
+            let when: [f32; 6] = [-5.0, 0.0, 11.5, 23.999, 1000000.0, std.f32.NAN]
+            let h = weather.hour.at(f, place, when[t.pick(6)])
+            let _ = weather.rim.mesh(f.day(t.pick(4)), .Some(3), .Some(h.t), false)
+            let _ = weather.air.air(h, [[0.0, 0.0, 0.2]], 1, 2.0)
+            let _ = weather.words.degrees(h.temperature, true)
+            let _ = weather.words.wind(h.wind, false)
+            let _ = weather.words.clock(h.unix, h.offset)
+            let _ = weather.words.weekday(h.unix, h.offset)
+            let _ = weather.land.cover(h, place)
+            let k = weather.known.Known { place: .Some(place.clone()), forecast: .Some(f.clone()) }
+            let v = weather.scene.Shown { t: when[t.pick(6)], now: 1800000000 }
+            let _ = weather.scene.model(k, v)
+            let _ = weather.scene.headline(k, v)
+            let _ = weather.scene.lamps(k, v)
+        }
+        true
+    }
+}
+
+test "a huge answer is not read at all" {
+    let text: str = "{\"elevation\":[1"
+    for _ in 0..1100000 { text.push(",1") }
+    text.push("]}")
+    assert elevations(std.bytes.of_str(text).view_of()).is_none()
+    let deep: str = ""
+    for _ in 0..200000 { deep.push("[") }
+    assert elevations(std.bytes.of_str(deep).view_of()).is_none()
+}

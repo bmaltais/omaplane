@@ -1,0 +1,571 @@
+/// The HUD on the screen: every entry of `desk.hud.list` with its place, its "when", its coming and going and its
+/// picture, and arranging them by hand: a drag of a component by its plate, its menu, the eight places. No rule
+/// here names a component; what is in one is asked of its content.
+namespace desk.app
+
+/// How far a held key, block or plate goes before it is a drag, px.
+const DRAG_START: f32 = 6.0
+/// The row of the dock is made no narrower than this for what stands beside it, px.
+const ROW_LEAST: f32 = 180.0
+/// How much of the eight places is there: they show softly.
+const SOFT: f32 = 0.7
+
+/// Which content a component has, as a value to match on.
+@derive(Copy, Eq)
+enum Of { Dock, Map, Keys }
+
+/// A component taken: which, where in it the pointer is, and where it was taken. `held`: a button holds it (else
+/// it is in hand until the next click: the menu's Move). `going` once it has moved.
+@derive(Copy)
+struct Carry { i: u64, grab: [f32; 2], from: [f32; 2], held: bool, going: bool }
+
+struct Hud {
+    list: Vec<desk.hud.Entry>
+    /// One a component, as the list orders them, and one for the eight places.
+    trays: Vec<Tray>
+    slots: Tray
+    /// The place the carried one would settle in (8: none), and the places that have something.
+    near: u32 = 8
+    taken: [bool; 8] = [false; 8]
+    /// Nothing of it is ever drawn (the Blender check's pictures).
+    off: bool = false
+    arranging: bool = false
+    carry: Option<Carry> = .None
+    /// The component a menu is open for, and the one the right button went down on.
+    menu_of: Option<u64> = .None
+    right: Option<u64> = .None
+}
+
+fn Hud.new() -> Hud {
+    let list = desk.hud.list()
+    let trays: Vec<Tray> = []
+    for _ in 0..list.len() { trays.push(Tray.new()) }
+    let slots = Tray.new()
+    slots.full = SOFT
+    Hud { list, trays, slots }
+}
+
+fn Page.of(p: Page, i: u64) -> Of {
+    match p.v.hud.list[i].holds {
+        .Dock => .Dock
+        .Map => .Map
+        .Keys(_) => .Keys
+    }
+}
+
+/// The value `which` (`desk.hud.SHOW` and the like) of component `i`, as set.
+fn Page.hud_value(p: Page, i: u64, which: u64) -> u32 { p.settings.habit.hud[i][which].to_u32() }
+
+/// The components as the layout takes them, with their sizes now. One with nothing in it never shows.
+fn Page.hud_list(p: Page) -> Vec<desk.hud.Component> {
+    let w = p.v.w.to_f32()
+    let out: Vec<desk.hud.Component> = []
+    for i in 0..p.v.hud.list.len() {
+        // arranging shows what the settings have, whatever a key hid
+        let set = p.hud_value(i, desk.hud.SHOW)
+        let when = if p.v.hud.arranging { set } else { p.v.hud.trays[i].pin.over(set) }
+        let place = p.hud_value(i, desk.hud.PLACE)
+        let stays = p.hud_value(i, desk.hud.STAYS) == 1
+        let order = p.hud_value(i, desk.hud.ORDER)
+        let size: [f32; 3] = [0.0, 0.0, 0.0]
+        match p.v.hud.list[i].holds {
+            .Dock => {
+                let row = desk.dock.layout(w - 2.0 * desk.hud.MARGIN, p.v.dock.items.len(), p.v.dock.order.kept.len()).panel
+                size = [row.w, row.h, std.f32.min(row.w, ROW_LEAST)]
+                if p.v.dock.items.is_empty() { when = desk.hud.NEVER }
+            }
+            .Map => {
+                let map = desk.map.size(w, p.v.h.to_f32())
+                size = [map[0], map[1], map[0]]
+            }
+            .Keys(keys) => {
+                let row = desk.dock.layout(w - 2.0 * desk.hud.MARGIN, keys.len(), 0).panel
+                size = [row.w, row.h, row.w]
+            }
+        }
+        out.push(desk.hud.Component { name: "", place, when, stays, order, wide: size[0], tall: size[1], least: size[2] })
+    }
+    out
+}
+
+/// Takes in what has changed, for every component.
+fn Page.hud_mind(mut p: Page) {
+    if p.solid_old || p.ink_old || p.apps_old || p.things_old { p.dock_gather() }
+    for i in 0..p.v.hud.trays.len() {
+        let set = p.hud_value(i, desk.hud.SHOW)
+        if set != p.v.hud.trays[i].set {
+            p.v.hud.trays[i].set = set
+            p.v.hud.trays[i].pin = desk.hud.Pin.None
+        }
+    }
+    if !p.menu_open_now() { p.v.hud.menu_of = .None }
+    let away = p.v.hud.off || p.v.board || p.v.overview.up
+    if away { p.arrange_end() }
+    let list = p.hud_list()
+    let at = desk.hud.layout(p.v.w.to_f32(), p.v.h.to_f32(), list)
+    for i in 0..p.v.hud.trays.len() {
+        let spot = at[i]
+        // the carried one goes with the pointer
+        if p.v.hud.carry is .Some(c) && c.i == i && c.going { spot = .Some(desk.geom.rect(std.f32.round(p.v.at[0] - c.grab[0]), std.f32.round(p.v.at[1] - c.grab[1]), list[i].wide, list[i].tall)) }
+        p.v.hud.trays[i].place = list[i].place
+        p.component_mind(i, list[i], spot, away)
+    }
+    p.slots_mind(away)
+}
+
+/// One component: where it lies, what is in it and whether it is up. `at`: its place (none: no room, or it never
+/// shows). One rule for all.
+fn Page.component_mind(mut p: Page, i: u64, it: desk.hud.Component, at: Option<desk.geom.Rect>, away: bool) {
+    let when = it.when
+    let of = p.of(i)
+    match of {
+        .Dock => p.dock_mind()
+        .Map => p.map_mind()
+        .Keys => {}
+    }
+    if at is .Some(r) {
+        match of {
+            .Dock => p.row_mind(r)
+            .Map => p.panel_at(i, r)
+            .Keys => p.keys_place(i, r)
+        }
+    }
+    let filled = p.plane.large is .Some(_)
+    let now = std.perf.now_ns()
+    let pose = p.map_pose()
+    let pointed = p.v.hud.trays[i].over && p.v.hud.trays[i].shown
+    let held = p.component_held(i) || p.v.hud.menu_of == .Some(i) || (p.v.hud.carry is .Some(c) && c.i == i)
+    if away || filled { p.v.hud.trays[i].watch = desk.map.watch(pose) } else { p.v.hud.trays[i].watch.see(pose, now) }
+    if pointed || held { p.v.hud.trays[i].watch.last = now }
+    let moving = false
+    if when == desk.hud.MOVING {
+        if pointed && !filled {
+            moving = true
+        } else if p.v.hud.trays[i].watch.going && now < p.v.hud.trays[i].watch.last + desk.map.LINGER {
+            moving = !p.v.hud.list[i].unseen || !p.all_in_sight()
+        }
+    }
+    let now_is = desk.hud.Now { filled, asked: p.v.hud.trays[i].asked, held, moving }
+    let up = !away && at is .Some(_) && (p.v.hud.arranging || (p.v.hud.carry is .Some(c) && c.i == i) || desk.hud.up(when, it.stays, now_is))
+    if p.v.hud.trays[i].show(up) {
+        // a menu or the search may have to make room
+        p.v.front.old = true
+        p.dock_marked()
+    }
+    p.v.hud.trays[i].due = if up && when == desk.hud.MOVING && !pointed && !held { p.v.hud.trays[i].watch.last + desk.map.LINGER } else { 0 }
+    if of == .Map && p.v.hud.trays[i].there() { p.map_targets() }
+}
+
+fn Page.all_in_sight(p: Page) -> bool {
+    let rects: Vec<desk.geom.Rect> = []
+    for t in p.map_things() { rects.push(t.at) }
+    desk.map.all_in_sight(rects, desk.map.seen_quad(p.v.w.to_f32(), p.v.h.to_f32(), p.v.camera.at))
+}
+
+/// Whether the content itself has a hand or the keys on it.
+fn Page.component_held(p: Page, i: u64) -> bool {
+    match p.of(i) {
+        .Dock => p.v.dock.keys || p.v.dock.drag is .Some(_) || !p.v.dock.menu_of.is_empty()
+        .Map => p.v.map.held() || p.v.map.menu_of != 0
+        .Keys => false
+    }
+}
+
+fn Page.panel_at(mut p: Page, i: u64, r: desk.geom.Rect) {
+    if r.corners() == p.v.hud.trays[i].panel.corners() { return }
+    p.v.hud.trays[i].panel = r
+    p.v.hud.trays[i].old = true
+}
+
+/// How far off its place a component is drawn now.
+fn Page.hud_dy(p: Page, i: u64) -> f32 { p.v.hud.trays[i].offset(p.look.motion.curve).1 }
+
+fn Page.component_covers(p: Page, i: u64, x: f32, y: f32) -> bool { p.v.hud.trays[i].covers(x, y, p.hud_dy(i)) }
+
+/// The component under a window position.
+fn Page.hud_at(p: Page, x: f32, y: f32) -> Option<u64> {
+    for i in 0..p.v.hud.trays.len() { if p.component_covers(i, x, y) { return .Some(i) } }
+    .None
+}
+
+/// Whether a window position is on a component, or on a place shown while arranging.
+fn Page.hud_covers(p: Page, x: f32, y: f32) -> bool { p.hud_at(x, y) is .Some(_) || p.slot_at(x, y) is .Some(_) }
+
+// Arranging.
+
+fn Page.slot_at(p: Page, x: f32, y: f32) -> Option<u32> {
+    if !p.v.hud.slots.shown { return .None }
+    let slots = desk.hud.slots(p.v.w.to_f32(), p.v.h.to_f32())
+    for k in 0..8u64 { if slots[k].has(x, y) { return .Some(k.to_u32()) } }
+    .None
+}
+
+/// The eight places: up while arranging or while one is moved; the nearest to it is marked.
+fn Page.slots_mind(mut p: Page, away: bool) {
+    let moving = p.v.hud.carry is .Some(c) && c.going
+    let up = !away && (p.v.hud.arranging || moving)
+    let w = p.v.w.to_f32()
+    let h = p.v.h.to_f32()
+    if up {
+        let near = if moving { desk.hud.nearest(p.v.at[0], p.v.at[1], w, h) } else { 8u32 }
+        let taken: [bool; 8] = [false; 8]
+        for i in 0..p.v.hud.trays.len() {
+            if p.hud_value(i, desk.hud.SHOW) != desk.hud.NEVER && !(p.v.hud.carry is .Some(c) && c.i == i && c.going) { taken[std.num.min(p.hud_value(i, desk.hud.PLACE), 7).to_u64()] = true }
+        }
+        let panel = desk.hud.slots(w, h)[0]
+        if near != p.v.hud.near || taken != p.v.hud.taken || panel.corners() != p.v.hud.slots.panel.corners() {
+            p.v.hud.near = near
+            p.v.hud.taken = taken
+            p.v.hud.slots.panel = panel
+            p.v.hud.slots.old = true
+        }
+    }
+    let _ = p.v.hud.slots.show(up)
+}
+
+fn Page.slots_build(mut p: Page) needs { desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, std.Unsafe } {
+    let slots = desk.hud.slots(p.v.w.to_f32(), p.v.h.to_f32())
+    let also: Vec<desk.geom.Rect> = []
+    for k in 1..slots.len() { also.push(slots[k]) }
+    p.v.hud.slots.also = also
+    let parts = desk.scene.slot_parts(slots, p.v.hud.taken, p.v.hud.near)
+    let how = p.tray_look()
+    if p.v.hud.slots.build(p.look, p.plane.model, mut p.text, how, move parts, 8, 1, .None, .None, .None) { p.atlas_old() }
+}
+
+fn Page.arrange_end(mut p: Page) {
+    p.carry_back()
+    p.v.hud.arranging = false
+}
+
+/// What is carried is put back: nothing was changed yet.
+fn Page.carry_back(mut p: Page) {
+    if p.v.hud.carry is .None { return }
+    p.v.hud.carry = .None
+    p.let_go(LEFT_HELD)
+}
+
+/// The carried one is let go: it settles in the place it is nearest, among those there as the pointer says.
+fn Page.carry_drop(mut p: Page) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    let .Some(c) = p.v.hud.carry else { return }
+    let place = desk.hud.nearest(p.v.at[0], p.v.at[1], p.v.w.to_f32(), p.v.h.to_f32())
+    let list = p.hud_list()
+    let at = desk.hud.layout(p.v.w.to_f32(), p.v.h.to_f32(), list)
+    let k = desk.hud.passed(list, at, c.i, place, p.v.at[0], p.v.at[1])
+    p.v.hud.carry = .None
+    let id: str = p.v.hud.list[c.i].id.clone()
+    p.do_(desk.act.call("hud.put").word("component", id).num("place", place.to_f32()).num("at", k.to_f32()))
+}
+
+fn Page.component_named(p: Page, name: str) -> Option<u64> {
+    for i in 0..p.v.hud.list.len() { if p.v.hud.list[i].id == name { return .Some(i) } }
+    .None
+}
+
+/// The action `hud.put`: the component is shown at `place` (none: where it is), as the one at `at` of those there
+/// (none: last). One that was removed shows always, so that the person sees it come. All of it is one step of undo.
+fn Page.hud_put(mut p: Page, name: str, place: Option<f32>, at: Option<f32>) -> desk.act.Answer needs { std.sys.Fs } {
+    let .Some(i) = p.component_named(name) else { return desk.act.no("there is no component '$name'") }
+    let to = if place is .Some(v) { v.to_u32() } else { p.hud_value(i, desk.hud.PLACE) }
+    let k: u64 = if at is .Some(v) { v.to_u64() } else { p.v.hud.list.len() }
+    let order = desk.hud.placed(p.hud_list(), i, to, k)
+    let changes: Vec<(str, f32)> = [("$name.place", to.to_f32())]
+    if p.hud_value(i, desk.hud.SHOW) == desk.hud.NEVER { changes.push(("$name.show", desk.hud.ALWAYS.to_f32())) }
+    for n in 0..order.len() { changes.push(("${p.v.hud.list[order[n]].id}.order", n.to_f32())) }
+    p.v.hud.trays[i].pin = desk.hud.Pin.None
+    let answer = desk.act.done()
+    for c in changes {
+        let one = p.set_to(c.0, c.1)
+        if !one.done { return one }
+        if one.undoable { answer.undoable = true }
+    }
+    answer
+}
+
+/// The action `hud.arrange`: the places show until it is left. With `name` that component is in hand instead, and
+/// the places show until the click that puts it down.
+fn Page.hud_arrange(mut p: Page, name: Option<str>, on: Option<bool>) -> desk.act.Answer {
+    if p.v.board || p.v.hud.off { return desk.act.no("there is no HUD here") }
+    if name is .Some(n) {
+        let .Some(i) = p.component_named(n) else { return desk.act.no("there is no component '$n'") }
+        let panel = p.v.hud.trays[i].panel
+        p.v.hud.carry = .Some(Carry { i, grab: [panel.w * 0.5, panel.h * 0.5], from: p.v.at, held: false, going: true })
+        return desk.act.done()
+    }
+    if on ?? !p.v.hud.arranging { p.v.hud.arranging = true } else { p.arrange_end() }
+    desk.act.done()
+}
+
+/// The removed ones as (id, title).
+fn Page.hud_away(p: Page) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for i in 0..p.v.hud.list.len() {
+        if p.hud_value(i, desk.hud.SHOW) == desk.hud.NEVER { out.push((p.v.hud.list[i].id.clone(), p.v.hud.list[i].title.clone())) }
+    }
+    out
+}
+
+/// The menu of component `i`.
+fn Page.component_menu(mut p: Page, i: u64) needs { host.wire.Wire, host.wire.Server, desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, std.Unsafe } {
+    let id: str = p.v.hud.list[i].id.clone()
+    let title: str = p.v.hud.list[i].title.clone()
+    let rows = desk.scene.hud_rows(id, p.settings.habit.hud[i][desk.hud.SHOW], p.settings.habit.hud[i][desk.hud.PLACE], p.hud_away())
+    let panel = p.v.hud.trays[i].panel
+    let (_, down) = desk.hud.side(p.v.hud.trays[i].place)
+    p.v.hud.menu_of = .Some(i)
+    p.menu_show("hud", title, move rows, p.v.at[0], if down < 0.0 { panel.y + panel.h + 4.0 } else { panel.y - 4.0 })
+}
+
+/// The menu of an empty place while arranging: what can be added there.
+fn Page.place_menu(mut p: Page, place: u32) needs { host.wire.Wire, host.wire.Server, desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, std.Unsafe } {
+    let rows = desk.scene.add_rows(place.to_f32(), p.hud_away())
+    p.menu_show("hud", "Add here", move rows, p.v.at[0], p.v.at[1])
+}
+
+/// Whether a press on component `i` is its content's: what it leaves is the plate.
+fn Page.component_claims(p: Page, i: u64, button: u32, mods: u32) -> bool {
+    let x = p.v.at[0]
+    let y = p.v.at[1]
+    match p.of(i) {
+        .Dock => p.dock_hit(x, y) is .Some(_)
+        // the right button and Ctrl turn the view, the ground is the map's
+        .Map => button == desk.ffi.RIGHT_BUTTON || mods & desk.ffi.CTRL != 0 || p.map_hit(x, y) is .Some(_) || desk.map.ground_of(p.v.hud.trays[i].panel).has(x, y - p.hud_dy(i))
+        .Keys => button == desk.ffi.LEFT_BUTTON && p.spot_hit(i, x, y) is .Some(_)
+    }
+}
+
+/// What the pointer's shape says over component `i`: a plate can be taken.
+fn Page.component_shape(p: Page, i: u64, x: f32, y: f32) -> u32 {
+    if p.v.hud.arranging { return GRAB }
+    match p.of(i) {
+        .Dock => if p.v.dock.drag is .Some(d) && d.going { GRABBING } else if p.dock_hit(x, y) is .Some(_) { HAND } else { GRAB }
+        .Map => p.map_shape(i, x, y)
+        .Keys => if p.spot_hit(i, x, y) is .Some(_) { HAND } else { GRAB }
+    }
+}
+
+/// An event of the window, before the components' contents see it: true when arranging has taken it.
+fn Page.hud_event(mut p: Page, ev: desk.ffi.Event) -> bool needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc, desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, std.Unsafe } {
+    let kind = ev.kind
+    if p.v.hud.off || p.v.board { return false }
+    if kind == desk.ffi.KEY {
+        let carried = p.v.hud.carry is .Some(_)
+        if !carried && !p.v.hud.arranging { return false }
+        if ev.key == desk.ffi.XK_ESCAPE {
+            if carried { p.carry_back() } else { p.arrange_end() }
+            return true
+        }
+        if p.v.hud.arranging && (ev.key == desk.ffi.XK_ENTER || ev.key == desk.ffi.XK_KEYPAD_ENTER) {
+            p.arrange_end()
+            return true
+        }
+        return false
+    }
+    if kind == desk.ffi.MOTION {
+        p.v.at = [ev.x, ev.y]
+        if p.v.hud.carry is .Some(c) {
+            let going = c.going || std.f32.hypot(ev.x - c.from[0], ev.y - c.from[1]) > DRAG_START
+            p.v.hud.carry = .Some(Carry { going, ..c })
+            return true
+        }
+        if !p.plane_holds() {
+            for i in 0..p.v.hud.trays.len() {
+                if p.component_covers(i, ev.x, ev.y) { continue }
+                p.v.hud.trays[i].edge(ev.x, ev.y, p.v.w.to_f32(), p.v.h.to_f32(), p.hud_value(i, desk.hud.SHOW) != desk.hud.NEVER)
+            }
+        }
+        return p.v.hud.arranging && p.hud_covers(ev.x, ev.y)
+    }
+    if kind == desk.ffi.DOWN || kind == desk.ffi.RIGHT_DOWN || kind == desk.ffi.BUTTON_DOWN {
+        p.v.at = [ev.x, ev.y]
+        return p.hud_down(if kind == desk.ffi.DOWN { desk.ffi.LEFT_BUTTON } else if kind == desk.ffi.RIGHT_DOWN { desk.ffi.RIGHT_BUTTON } else { ev.code }, ev.mods)
+    }
+    if kind == desk.ffi.UP || kind == desk.ffi.RIGHT_UP {
+        p.v.at = [ev.x, ev.y]
+        if kind == desk.ffi.UP && p.v.hud.carry is .Some(c) && c.held {
+            if c.going { p.carry_drop() } else { p.v.hud.carry = .None }
+            return true
+        }
+        if kind == desk.ffi.RIGHT_UP && p.v.hud.right is .Some(i) {
+            p.v.hud.right = .None
+            if p.hud_at(ev.x, ev.y) == .Some(i) { p.component_menu(i) }
+            return true
+        }
+        return false
+    }
+    if kind == desk.ffi.LEAVE {
+        p.carry_back()
+        for i in 0..p.v.hud.trays.len() { p.v.hud.trays[i].left() }
+    }
+    false
+}
+
+fn Page.hud_down(mut p: Page, button: u32, mods: u32) -> bool needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc, desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, std.Unsafe } {
+    let at = p.v.at
+    // what is in hand is put down by a click, or back by another button
+    if p.v.hud.carry is .Some(c) && !c.held {
+        if button == desk.ffi.LEFT_BUTTON { p.carry_drop() } else { p.carry_back() }
+        return true
+    }
+    if p.plane_holds() { return false }
+    let .Some(i) = p.hud_at(at[0], at[1]) else {
+        if !p.v.hud.arranging { return false }
+        // an empty place offers what can be added; a press anywhere else is done arranging
+        if p.slot_at(at[0], at[1]) is .Some(k) { p.place_menu(k) } else { p.arrange_end() }
+        return true
+    }
+    let left = button == desk.ffi.LEFT_BUTTON
+    let right = button == desk.ffi.RIGHT_BUTTON
+    if !p.v.hud.arranging && (!(left || right) || p.component_claims(i, button, mods)) { return false }
+    let _ = p.dock_take_keys(false)
+    if left {
+        p.hold(LEFT_HELD)
+        let panel = p.v.hud.trays[i].panel
+        p.v.hud.carry = .Some(Carry { i, grab: [at[0] - panel.x, at[1] - panel.y], from: at, held: true, going: false })
+    }
+    if right { p.v.hud.right = .Some(i) }
+    true
+}
+
+// What all of them do alike.
+
+/// What is built anew when the atlas or the icons have changed.
+fn Page.trays_old(mut p: Page) {
+    for i in 0..p.v.hud.trays.len() { p.v.hud.trays[i].old = true }
+    p.v.hud.slots.old = true
+}
+
+/// The atlas ran full while a component was built: whatever was built with it is old.
+fn Page.atlas_old(mut p: Page) {
+    p.ink_old = true
+    p.v.front.old = true
+    p.v.overview.old = true
+    p.trays_old()
+}
+
+fn Page.tray_look(p: Page) -> TrayLook {
+    TrayLook { w: p.v.w.to_f32(), h: p.v.h.to_f32(), night: p.night, reduced: p.anim.reduced, accent: desk.colour.accent(p.accent, p.own, p.night), tint: p.settings.habit.tint / 100.0 }
+}
+
+/// Every component comes and goes alike.
+fn Page.hud_step(mut p: Page, dt: f32) {
+    let seconds = if p.anim.reduced { 0.0 } else { p.look.motion.seconds(desk.anim.REST, desk.anim.ON) }
+    for i in 0..p.v.hud.trays.len() { p.v.hud.trays[i].step(dt, seconds) }
+    p.v.hud.slots.step(dt, seconds)
+    p.map_step(dt)
+}
+
+fn Page.hud_moving(p: Page) -> bool {
+    for i in 0..p.v.hud.trays.len() { if p.v.hud.trays[i].moving() { return true } }
+    p.v.hud.slots.moving() || p.map_gliding()
+}
+
+fn Page.hud_stale(p: Page) -> bool {
+    let there = false
+    for i in 0..p.v.hud.trays.len() {
+        if p.v.hud.trays[i].stale() { return true }
+        if p.v.hud.trays[i].there() { there = true }
+    }
+    p.v.hud.slots.stale() || (there && !p.v.front.icons.came.is_empty())
+}
+
+fn Page.hud_used(p: Page) -> bool {
+    for i in 0..p.v.hud.trays.len() { if p.v.hud.trays[i].used { return true } }
+    p.v.hud.slots.used
+}
+
+/// When something of the HUD next happens by itself (std.perf ns; 0: nothing does).
+fn Page.hud_deadline(p: Page) -> u64 {
+    let next: u64 = 0
+    for i in 0..p.v.hud.trays.len() {
+        for due in [p.v.hud.trays[i].rest, p.v.hud.trays[i].due] { next = if next == 0 || (due != 0 && due < next) { due } else { next } }
+    }
+    next
+}
+
+/// What is due by time, and the menu a key or an action of the dock asked for.
+fn Page.hud_due(mut p: Page) needs { host.wire.Wire, host.wire.Server, desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, std.Unsafe } {
+    for i in 0..p.v.hud.trays.len() { p.v.hud.trays[i].due() }
+    if std.mem.replace(mut p.v.dock.wants, .None) is .Some(w) { p.dock_menu(w.0, w.1) }
+}
+
+fn Page.component_build(mut p: Page, i: u64) needs { desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, std.Unsafe } {
+    match p.of(i) {
+        .Dock => p.dock_build()
+        .Map => p.map_build()
+        .Keys => p.keys_build(i)
+    }
+}
+
+/// For a picture drawn once: each component in its place.
+fn Page.hud_ready(mut p: Page) needs { desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, std.Unsafe } {
+    for i in 0..p.v.hud.trays.len() {
+        if !p.v.hud.trays[i].shown { continue }
+        p.v.hud.trays[i].t = 1.0
+        p.component_build(i)
+    }
+}
+
+/// Builds a page if it is old, sends it as page `page` and says what the picture has of it. `i`: its component
+/// (past the last: the eight places).
+fn Page.hud_page(mut p: Page, g: u64, i: u64, mut quads: Vec<desk.ffi.FrontVertex>) -> desk.ffi.FrontPage needs { desk.ffi.Front, desk.ffi.Gpu, desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, std.Unsafe } {
+    let how = p.tray_look()
+    let curve = p.look.motion.curve
+    let radius = p.look.parts.panel_radius
+    let page = desk.ffi.HUD + i.to_u32()
+    if i == p.v.hud.trays.len() {
+        if p.v.hud.slots.there() && p.v.hud.slots.old { p.slots_build() }
+        if p.v.hud.slots.unsent { p.text.upload(g) }
+        return p.v.hud.slots.send(g, page, mut quads, how, curve, radius, [])
+    }
+    if p.v.hud.trays[i].there() && p.v.hud.trays[i].old { p.component_build(i) }
+    if p.v.hud.trays[i].unsent { p.text.upload(g) }
+    let beside: Vec<desk.geom.Rect> = []
+    for k in 0..p.v.hud.trays.len() { if k != i && p.v.hud.trays[k].there() { beside.push(p.v.hud.trays[k].panel) } }
+    p.v.hud.trays[i].send(g, page, mut quads, how, curve, radius, beside)
+}
+
+/// The HUD on the card, under the search and menus: the places, then the components, the carried one on top. The
+/// overview takes the dock's page while it is there. Each with its page, in the order they are drawn.
+fn Page.hud_send(mut p: Page, g: u64, mut quads: Vec<desk.ffi.FrontVertex>) -> Vec<(u32, desk.ffi.FrontPage)> needs { desk.ffi.Front, desk.ffi.Gpu, desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, std.Unsafe } {
+    let n = p.v.hud.trays.len()
+    let carried: u64 = if p.v.hud.carry is .Some(c) { c.i } else { n }
+    let order: Vec<u64> = [n]
+    for i in 0..n { if i != carried { order.push(i) } }
+    if carried < n { order.push(carried) }
+    let out: Vec<(u32, desk.ffi.FrontPage)> = []
+    for i in order {
+        let page = desk.ffi.HUD + i.to_u32()
+        if i == desk.hud.DOCK && p.v.overview.there() {
+            out.push((page, p.overview_send(g, mut quads)))
+            continue
+        }
+        // gone: the picture that says so is this one
+        if i == desk.hud.DOCK { p.v.overview.moved = false }
+        out.push((page, p.hud_page(g, i, mut quads)))
+    }
+    out
+}
+
+/// Where the fade of what lies over the components stops.
+fn Page.hud_stops(p: Page, mut clip: [u32; 4], of: desk.geom.Rect) {
+    for i in 0..p.v.hud.trays.len() { if p.v.hud.trays[i].shown { clip = stopped_at(clip, of, p.v.hud.trays[i].panel) } }
+}
+
+/// Arranging on one line, for the checks: whether it is, what is carried, and each place's middle.
+fn Page.hud_line(p: Page) -> str {
+    if !p.v.hud.slots.used && p.v.hud.carry is .None { return "" }
+    let carried: str = if p.v.hud.carry is .Some(c) { p.v.hud.list[c.i].id.clone() } else { "none" }
+    let out = "arranging ${p.v.hud.arranging} carried $carried"
+    for r in desk.hud.slots(p.v.w.to_f32(), p.v.h.to_f32()) { out.push(" ${r.cx().to_i32()},${r.cy().to_i32()}") }
+    out
+}
+
+/// Component `i` on one line, for the checks.
+fn Page.component_line(p: Page, i: u64) -> str {
+    match p.of(i) {
+        .Dock => p.dock_line()
+        .Map => p.map_line()
+        .Keys => p.keys_line(i)
+    }
+}

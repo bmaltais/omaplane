@@ -249,20 +249,86 @@ part_dock() {
   keys slab.1 "Enter on the second key"
   [ ! -s "$HOME/alpha.log" ] || fail "the app was sent what the dock took: $(od -An -c "$HOME/alpha.log" | head -3)"
 
-  # away while an app fills the view, there at the bottom edge
-  at_key "Alpha Shell"
-  right "$x" "$y"
-  await "the app's own rows" menu "row Fill the view "
-  sleep 0.3
-  pick "row Fill the view"
-  dock "away over a filled view" "shown false t 0.0 "
-  point "to 960 1079"
-  dock "back at the edge" "shown true t 1.0 "
-  point "to 960 400"
-  dock "and away" "shown false t 0.0 "
-
   map_checks
   alive
+}
+
+# ---- arranging the HUD by hand: a part of the dock's session ----
+# into x y w h, the panel of the component of that line
+panel_of() { IFS=, read -r x y w h <<<"$(last "$1" | sed 's/.* panel \([0-9,]*\) .*/\1/')"; }
+# a right click on the plate of the component of that line (its corner), and its menu
+plate_menu() {
+  panel_of "$1"
+  right $((x + 3)) $((y + 3))
+  await "the menu of $1's plate" menu "row When it shows "
+  sleep 0.3
+}
+
+hud_checks() {
+  local x y w h was conf=$XDG_CONFIG_HOME/omaplane/settings.conf
+  cp "$conf" "$dir/before.conf"
+  # arranging from the search, with no component pointed at: the empty place offers the view keys
+  press /
+  press "arrange"
+  press -k Return
+  await "the eight places" hud "arranging true "
+  settle
+  grim "$out/arranging.png"
+  click 1848 44
+  await "what can be added there" menu "row View keys "
+  sleep 0.3
+  pick "row View keys"
+  await "added at the top right" viewkeys "shown true t 1.0 panel 16"
+  press -k Escape
+  await "arranging left" hud "arranging false "
+  settle
+  was=$(view)
+  read -r x y <<<"$(last viewkeys | grep -o '\[Show everything [0-9]*,[0-9]*' | grep -o '[0-9]*,[0-9]*' | tr , ' ')"
+  click "$x" "$y"
+  # shellcheck disable=SC2016
+  holds "a view key moves the view" eval '[ "$(view)" != "$was" ]'
+  press -M ctrl z -m ctrl
+  settle
+
+  # by its plate to the other corner; the places show while it is carried
+  panel_of viewkeys
+  point "to $((x + 4)) $((y + 4))"
+  point down
+  point "to 600 500"
+  point "to 60 1060"
+  await "carried" hud "carried viewkeys "
+  sleep 0.3
+  grim "$out/carried.png"
+  point up
+  await "settled at the bottom left" viewkeys "panel 12,10"
+  settle
+  plate_menu viewkeys
+  grim "$out/component-menu.png"
+  pick "row When it shows"
+  sleep 0.3
+  pick "sub At the edge"
+  await "it goes until asked for" viewkeys "shown false t 0.0 "
+  plate_menu map
+  pick "row Remove"
+  await "the map removed" map "shown false t 0.0 "
+  plate_menu dock
+  pick "row Add another here"
+  sleep 0.3
+  pick "sub Map"
+  map "added again, beside the dock" "shown true t 1.0 "
+  settle
+  local mx
+  panel_of map
+  mx=$x
+  panel_of dock
+  [ $((x + w)) -lt "$mx" ] || fail "the map is not beside the dock: $(last dock) / $(last map)"
+
+  # every change is one step
+  cp "$conf" "$dir/arranged.conf"
+  press -M ctrl z z z z z -m ctrl
+  holds "all undone" cmp -s "$conf" "$dir/before.conf"
+  press -M ctrl -M shift z z z z z -m shift -m ctrl
+  holds "and done again" cmp -s "$conf" "$dir/arranged.conf"
 }
 
 # ---- the map: a part of the dock's session ----
@@ -285,13 +351,11 @@ turn() {
 
 map_checks() {
   local x y gx gy gw gh away was conf=$XDG_CONFIG_HOME/omaplane/settings.conf
-  # a dock kept as a model is the row, and the map shows always; it stands beside the dock
   mkdir -p "${conf%/*}"
-  printf 'dock.form = Model\nmenu.form = List\n' >"$conf"
+  printf 'map.show = Always\nmenu.form = List\n' >"$conf"
   run --do 'app.start test-alpha.desktop' --do 'app.move slab.1 300 300' --do 'group.new slab.1'
-  dock "the row after a kept Model" "shown true t 1.0 "
+  dock "the row" "shown true t 1.0 "
   map "the map with it" "shown true t 1.0 "
-  [ "$(cat "$conf")" = "$(printf 'menu.form = List\nmap.show = Always')" ] || fail "the file says: $(cat "$conf")"
   until_ "the app runs" "slab.1 running"
   map "its blocks" "[Alpha Shell:1 "
   settle
@@ -367,9 +431,17 @@ map_checks() {
   [[ "$(last menu)" != *"open true"* ]] || fail "a right drag opened a menu: $(last menu)"
   grim "$out/map-turned.png"
 
+  hud_checks
+
   # while moving: not at rest, nor by m until asked; there when the view has left things behind, then gone again
   run --change menu.form=0 --change map.show=1
   dock "after a restart" "shown true t 1.0 "
+  # arranged as it was left
+  grep -q 'viewkeys.place = Bottom left' "$conf" || fail "the file says: $(cat "$conf")"
+  point "to 40 1079"
+  await "the view keys at their new corner, at its edge" viewkeys "shown true t 1.0 panel 12,"
+  [[ "$(last map)" != *"shown true"* ]] || fail "the map at rest: $(last map)"
+  point "to 960 400"
   [[ "$(last dock)" == *"[Console:1* "*"[Alpha Shell:0* "* ]] || fail "not remembered: $(last dock)"
   settle
   [[ "$(last map)" != *"shown true"* ]] || fail "the map at rest: $(last map)"

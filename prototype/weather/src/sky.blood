@@ -1,0 +1,80 @@
+/// Where the sun and the moon stand, computed from the time and the place: the sun to about 0.02 degrees (the
+/// Astronomical Almanac's low-precision formulas), the moon to about half a degree.
+namespace weather.sky
+
+/// `azimuth` in radians clockwise from north, `height` in radians above the horizon.
+@derive(Copy)
+pub struct Spot { azimuth: f32 = 0.0, height: f32 = 0.0 }
+
+const RAD: f64 = 0.017453292519943295
+
+/// The direction to it: x east, y north, z up, of length 1.
+pub fn Spot.direction(s: Spot) -> [f32; 3] {
+    let flat = std.f32.cos(s.height)
+    [flat * std.f32.sin(s.azimuth), flat * std.f32.cos(s.azimuth), std.f32.sin(s.height)]
+}
+
+/// Days since 2000 January 1, 12:00 UTC.
+fn days(unix: f64) -> f64 { unix / 86400.0 - 10957.5 }
+
+fn sin_d(x: f64) -> f64 { std.f64.sin(std.f64.rem_euclid(x, 360.0) * RAD) }
+fn cos_d(x: f64) -> f64 { std.f64.cos(std.f64.rem_euclid(x, 360.0) * RAD) }
+
+/// The sun's and the moon's places on the sky: longitude and latitude against the ecliptic, degrees.
+fn sun_ecliptic(n: f64) -> (f64, f64) {
+    let g = 357.528 + 0.9856003 * n
+    (std.f64.rem_euclid(280.460 + 0.9856474 * n + 1.915 * sin_d(g) + 0.020 * sin_d(2.0 * g), 360.0), 0.0)
+}
+
+fn moon_ecliptic(n: f64) -> (f64, f64) {
+    let t = n / 36525.0
+    let longitude = 218.32 + 481267.881 * t
+        + 6.29 * sin_d(134.9 + 477198.85 * t)
+        - 1.27 * sin_d(259.2 - 413335.38 * t)
+        + 0.66 * sin_d(235.7 + 890534.23 * t)
+        + 0.21 * sin_d(269.9 + 954397.70 * t)
+        - 0.19 * sin_d(357.5 + 35999.05 * t)
+        - 0.11 * sin_d(186.6 + 966404.05 * t)
+    let latitude = 5.13 * sin_d(93.3 + 483202.03 * t)
+        + 0.28 * sin_d(228.2 + 960400.87 * t)
+        - 0.28 * sin_d(318.3 + 6003.18 * t)
+        - 0.17 * sin_d(217.6 - 407332.20 * t)
+    (std.f64.rem_euclid(longitude, 360.0), latitude)
+}
+
+/// From the ecliptic to the sky over `(lat, lon)` in degrees at `unix`.
+fn spot(unix: f64, lat: f64, lon: f64, at: (f64, f64)) -> Spot {
+    let n = days(unix)
+    let tilt = 23.439 - 0.0000004 * n
+    let x = cos_d(at.1) * cos_d(at.0)
+    let y = cos_d(tilt) * cos_d(at.1) * sin_d(at.0) - sin_d(tilt) * sin_d(at.1)
+    let z = sin_d(tilt) * cos_d(at.1) * sin_d(at.0) + cos_d(tilt) * sin_d(at.1)
+    let right_ascension = std.f64.atan2(y, x) / RAD
+    let declination = std.f64.asin(std.f64.clamp(z, -1.0, 1.0)) / RAD
+    // how far it is past the south: Greenwich sidereal time, less where it is
+    let hour = 280.46061837 + 360.98564736629 * n + lon - right_ascension
+    let height = std.f64.asin(std.f64.clamp(sin_d(lat) * sin_d(declination) + cos_d(lat) * cos_d(declination) * cos_d(hour), -1.0, 1.0))
+    let azimuth = std.f64.atan2(
+        0.0 - sin_d(hour) * cos_d(declination),
+        cos_d(lat) * sin_d(declination) - sin_d(lat) * cos_d(declination) * cos_d(hour),
+    )
+    Spot { azimuth: std.f64.rem_euclid(azimuth, 360.0 * RAD).to_f32(), height: height.to_f32() }
+}
+
+pub fn sun(unix: f64, lat: f64, lon: f64) -> Spot { spot(unix, lat, lon, sun_ecliptic(days(unix))) }
+
+/// The moon as seen from the ground: it is near enough to stand up to a degree lower than from the earth's middle.
+pub fn moon(unix: f64, lat: f64, lon: f64) -> Spot {
+    let s = spot(unix, lat, lon, moon_ecliptic(days(unix)))
+    s.height -= 0.0166 * std.f32.cos(s.height)
+    s
+}
+
+/// The moon's phase: 0 new, 0.25 first quarter, 0.5 full, 0.75 last quarter.
+pub fn phase(unix: f64) -> f32 {
+    let n = days(unix)
+    (std.f64.rem_euclid(moon_ecliptic(n).0 - sun_ecliptic(n).0, 360.0) / 360.0).to_f32()
+}
+
+/// How much of the moon's face is lit, 0 to 1.
+pub fn lit(phase: f32) -> f32 { 0.5 - 0.5 * std.f32.cos(phase * 2.0 * std.f32.PI) }
