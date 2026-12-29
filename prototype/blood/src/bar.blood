@@ -3,13 +3,21 @@
 ///
 /// Places on the slab are from the window's corner (x right, y down). Places in the bar are in its own units, one
 /// a screen px where the view shows it: x from the window's left edge, y < 0 up from the bar's foot.
+///
+/// Seen small, an object's parts give way to its icon and name and all of it is the handle (`BarAt.away`). That
+/// is one rule of the scale for every object; a slab's bar is one of the parts that give way.
 namespace desk.scene
 
 /// The slab's top edge above the window: the bar's height (the sides and the bottom have `RIM`).
 pub const BAR: f32 = 38.0
-/// Seen smaller than this (window px a plane unit) a slab has no keys: all of it is the handle, with its icon and
-/// name.
+/// Seen smaller than this (window px a plane unit) an object is all handle: its parts are not picked.
 pub const FAR: f32 = 0.4
+/// How it looks goes over from its parts to its icon and name between these two, round `FAR`. A bar keeps its
+/// size on the screen down to the lower one, so that a key is never smaller while it is there.
+const GOING: f32 = 0.45
+const GONE: f32 = 0.35
+/// How much of a name there has to be room for before a key worth less than the name is there.
+const NAME_LEAST: f32 = 32.0
 /// The strip along the slab's top edge where the top corners resize right across the bar's ends.
 const GRIP: f32 = 6.0
 /// A key of the bar is this high and wide (the least target); its top, and the step from one to the next.
@@ -34,19 +42,21 @@ const ROUND: f32 = 6.0
 const FAR_TILE: f32 = 44.0
 const FAR_WORDS: f32 = 15.0
 
-/// The bar of a slab as one view has it: `k` plane units to one of the bar's, its `foot` under the window's top
-/// edge (0, or over the app's picture far out) and whether it is seen from far.
+/// An object as one view has it: `k` plane units to one of a bar's, the bar's `foot` under the window's top
+/// edge (0, or over the app's picture far out), whether it is picked as seen from far, and how far its look has
+/// gone over to that (0 its parts, 1 its icon and name).
 @derive(Copy, std.Eq)
-pub struct BarAt { k: f32 = 1.0, foot: f32 = 0.0, far: bool = false }
+pub struct BarAt { k: f32 = 1.0, foot: f32 = 0.0, far: bool = false, away: f32 = 0.0 }
 
-/// The bar of a slab seen at `scale` window px a unit: nearer than at rest it keeps its size on the screen and
-/// comes down to the app's top edge; farther it keeps it too, so the outline stays and it grows down over the
-/// app. (A key is 24 px, the least a pointer is to have to hit, so it cannot shrink at all.)
+/// What an object seen at `scale` window px a unit is like. A bar nearer than at rest keeps its size on the
+/// screen and comes down to the app's top edge; farther it keeps it too, so the outline stays and it grows down
+/// over the app. (A key is 24 px, the least a pointer is to have to hit, so it cannot shrink at all.)
 pub fn bar_at(scale: f32) -> BarAt {
     // at rest exactly one, so that nothing moves off its pixels
     let s: f32 = if std.f32.abs(scale - 1.0) < 0.001 { 1.0 } else { scale }
-    let k = 1.0 / std.f32.max(s, FAR)
-    BarAt { k, foot: BAR * std.f32.max(k - 1.0, 0.0), far: s < FAR }
+    let k = 1.0 / std.f32.max(s, GONE)
+    let t = std.f32.clamp((GOING - s) / (GOING - GONE), 0.0, 1.0)
+    BarAt { k, foot: BAR * std.f32.max(k - 1.0, 0.0), far: s < FAR, away: t * t * (3.0 - 2.0 * t) }
 }
 
 /// The slab's top edge above the window: the outline stays where the bar grows down, and comes down with it
@@ -75,9 +85,6 @@ pub const FIT_SIGN: u32 = 3
 /// kept free for minimize, which comes with the dock.
 pub const BAR_KEYS: [(u32, str); 4] = [(CLOSE_SIGN, "app.close"), (FILL_SIGN, "app.maximize"), (FIT_SIGN, "app.fit"), (NO_SIGN, "")]
 
-/// Whether a bar has the key `sign`; `fills`: its slab has a window.
-fn has_key(sign: u32, fills: bool) -> bool { sign == CLOSE_SIGN || (sign != NO_SIGN && fills) }
-
 /// A side of the rim.
 @derive(Copy, std.Eq)
 pub enum Side { Left, Right, Top, Bottom }
@@ -94,10 +101,21 @@ pub enum Spot {
     Corner { left: bool, top: bool }
 }
 
-/// Where key `i` of a window `w` wide is; none when the window is too narrow for it.
-pub fn bar_key_rect(i: u64, w: f32) -> Option<desk.geom.Rect> {
-    let left = w - KEY_SIZE - i.to_f32() * KEY_STEP
-    if left < 0.0 { .None } else { .Some(desk.geom.rect(left, KEY_TOP, KEY_SIZE, KEY_SIZE)) }
+/// How many of the keys a bar `w` wide has, from its right end, by their worth: close, then maximize, then the
+/// name's room, then fit. `fills`: its slab has a window, without which there is only close.
+fn keys_on(w: f32, fills: bool) -> u64 {
+    if w < KEY_SIZE { return 0 }
+    if !fills || w < KEY_SIZE + KEY_STEP { return 1 }
+    if words_room(w, 3) { 3 } else { 2 }
+}
+
+/// Whether `places` keys leave the name its room.
+fn words_room(w: f32, places: u64) -> bool { w - places.to_f32() * KEY_STEP - 4.0 >= NAME_AT + NAME_LEAST }
+
+/// Where key `i` of a window `w` wide is; none when its bar does not have it.
+pub fn bar_key_rect(i: u64, w: f32, fills: bool) -> Option<desk.geom.Rect> {
+    if i >= keys_on(w, fills) { return .None }
+    .Some(desk.geom.rect(w - KEY_SIZE - i.to_f32() * KEY_STEP, KEY_TOP, KEY_SIZE, KEY_SIZE))
 }
 
 /// What lies at `ax ay` of the slab of a `w` by `h` window with the bar `at`, the point being on the slab.
@@ -118,8 +136,7 @@ pub fn slab_spot(ax: f32, ay: f32, w: f32, h: f32, fills: bool, at: BarAt) -> Sp
     if ax >= w { return .Rim(.Right) }
     if !at.far {
         for i in 0..4u64 {
-            if !has_key(BAR_KEYS[i].0, fills) { continue }
-            if bar_key_rect(i, w / at.k) is .Some(r) && r.has(ax / at.k, (ay - at.foot) / at.k) { return .Key(i) }
+            if bar_key_rect(i, w / at.k, fills) is .Some(r) && r.has(ax / at.k, (ay - at.foot) / at.k) { return .Key(i) }
         }
     }
     .Bar
@@ -151,40 +168,35 @@ pub struct Bar {
     at: BarAt
 }
 
-/// How many keys' places a bar of a window `w` wide has; the words end before them.
-fn key_places(w: f32) -> f32 {
-    let n: f32 = 0.0
-    for i in 0..4u64 {
-        if bar_key_rect(i, w) is .Some(_) { n += 1.0 }
-    }
-    n
+/// Where the words end in the bar of a window `w` wide: before its keys, and before the place kept for minimize
+/// too while the name keeps its room.
+fn words_end(w: f32, fills: bool) -> f32 {
+    let places = if words_room(w, 4) { 4u64 } else { keys_on(w, fills) }
+    w - places.to_f32() * KEY_STEP - 4.0
 }
 
-/// Where the words end in the bar of a window `w` wide.
-fn words_end(w: f32) -> f32 { w - key_places(w) * KEY_STEP - 4.0 }
-
 /// The tile an app is told by, from the window's corner; none when the bar is too narrow for it.
-fn tile_rect(w: f32) -> Option<desk.geom.Rect> {
-    if words_end(w) < ICON_SIDE + 4.0 { return .None }
+fn tile_rect(w: f32, fills: bool) -> Option<desk.geom.Rect> {
+    if words_end(w, fills) < ICON_SIDE + 4.0 { return .None }
     .Some(desk.geom.rect(4.0, MIDDLE - ICON_SIDE * 0.5, ICON_SIDE, ICON_SIDE))
 }
 
 /// Where the app's icon goes, in the middle of that tile, in whole units.
-pub fn bar_picture_rect(w: f32) -> Option<desk.geom.Rect> {
-    let .Some(t) = tile_rect(w) else { return .None }
+pub fn bar_picture_rect(w: f32, fills: bool) -> Option<desk.geom.Rect> {
+    let .Some(t) = tile_rect(w, fills) else { return .None }
     .Some(desk.geom.rect(t.cx() - PICTURE_SIDE * 0.5, t.cy() - PICTURE_SIDE * 0.5, PICTURE_SIDE, PICTURE_SIDE))
 }
 
-/// The first letter of the app's name on a tile, where there is no icon.
+/// The first letter of a name, a small Latin one made large.
+fn first_letter(name: str) -> str {
+    for c in name.chars() { return character(if c >= 97 && c <= 122 { c - 32 } else { c }) }
+    ""
+}
+
+/// That letter on a tile, where there is no icon.
 fn Scene.app_letter(mut sc: Scene, mut ty: desk.text.Type, on: On, at: desk.geom.Rect, k: f32, name: str, tile: u32, letter: u32) needs { desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, std.Unsafe } {
     sc.rect(on, at, 5.0 * k, tile)
-    let first: str = ""
-    for c in name.chars() {
-        let upper: u32 = if c >= 97 && c <= 122 { c - 32 } else { c }
-        first = character(upper)
-        break
-    }
-    let _ = sc.label(mut ty, on, first, 12.0 * k, 700, false, at.cx(), at.cy(), letter)
+    let _ = sc.label(mut ty, on, first_letter(name), 12.0 * k, 700, false, at.cx(), at.cy(), letter)
 }
 
 /// `text` on one line, cut with an ellipsis so that it is at most `room` px wide at the bar's size; "" when not
@@ -257,50 +269,59 @@ fn Scene.bar_text(mut sc: Scene, mut ty: desk.text.Type, on: On, text: str, size
     let _ = sc.glyphs(mut ty, on, run, size * k, if whole { std.f32.round(x) } else { x }, if whole { std.f32.round(y) } else { y }, colour)
 }
 
-/// Where the tile and the name of a slab seen from far go: in the middle of its `window`, both made smaller
+/// Where the tile and the name of an object seen from far go: in the middle of its `top`, both made smaller
 /// where it is too small for them.
-pub fn far_tile(window: desk.geom.Rect, at: BarAt) -> (desk.geom.Rect, f32) {
-    let k = std.f32.min(at.k, std.f32.min(window.w / (1.5 * FAR_TILE), window.h / (2.0 * FAR_TILE)))
+pub fn far_tile(top: desk.geom.Rect, at: BarAt) -> (desk.geom.Rect, f32) {
+    let k = std.f32.min(at.k, std.f32.min(top.w / (1.5 * FAR_TILE), top.h / (2.0 * FAR_TILE)))
     let side = FAR_TILE * k
-    (desk.geom.rect(window.cx() - side * 0.5, window.cy() - side * 0.75, side, side), k)
+    (desk.geom.rect(top.cx() - side * 0.5, top.cy() - side * 0.75, side, side), k)
 }
 
-/// A slab seen from far: its icon (badges.blood) or letter, and its name.
-fn Scene.far_bar(mut sc: Scene, mut ty: desk.text.Type, on: On, window: desk.geom.Rect, bar: Bar) needs { desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, std.Unsafe } {
-    let (tile, k) = far_tile(window, bar.at)
-    if !bar.pictured {
-        let fill: u32 = if bar.keys { desk.palette.FILL } else { desk.palette.WELL }
-        sc.rect(on, tile, 10.0 * k, fill)
-        let first: str = ""
-        for c in bar.name.chars() {
-            let upper: u32 = if c >= 97 && c <= 122 { c - 32 } else { c }
-            first = character(upper)
-            break
-        }
-        let _ = sc.label(mut ty, on, first, 24.0 * k, 700, false, tile.cx(), tile.cy(), if bar.keys { desk.palette.ON_FILL } else { desk.palette.INK })
+/// What an object is told by when seen from far: its name, whether its icon is there to be drawn
+/// (badges.blood) and whether it is in use.
+pub struct Told { name: str, pictured: bool, keys: bool }
+
+/// What an object seen from far shows on its `top`: its icon or letter, and its name.
+pub fn Scene.far_face(mut sc: Scene, mut ty: desk.text.Type, on: On, top: desk.geom.Rect, told: Told, at: BarAt) needs { desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, std.Unsafe } {
+    if at.away <= 0.0 { return }
+    sc.veil = 1.0 - at.away
+    let (tile, k) = far_tile(top, at)
+    if !told.pictured {
+        sc.rect(on, tile, 10.0 * k, if told.keys { desk.palette.FILL } else { desk.palette.WELL })
+        let _ = sc.label(mut ty, on, first_letter(told.name), 24.0 * k, 700, false, tile.cx(), tile.cy(), if told.keys { desk.palette.ON_FILL } else { desk.palette.INK })
     }
-    let name = cut(mut ty, bar.name, 700, (window.w - 8.0 * k) / (FAR_WORDS * k) * WORDS)
-    if name.is_empty() { return }
-    let style = ty.style(700, false)
-    let wide = ty.run(style, name).width * FAR_WORDS * k
-    sc.bar_text(mut ty, on, name, FAR_WORDS, 700, window.cx() - wide * 0.5, tile.y + tile.h + (8.0 + FAR_WORDS) * k, k, desk.palette.INK)
+    let said = cut(mut ty, told.name, 700, (top.w - 8.0 * k) / (FAR_WORDS * k) * WORDS)
+    if !said.is_empty() {
+        let style = ty.style(700, false)
+        let wide = ty.run(style, said).width * FAR_WORDS * k
+        sc.bar_text(mut ty, on, said, FAR_WORDS, 700, top.cx() - wide * 0.5, tile.y + tile.h + (8.0 + FAR_WORDS) * k, k, desk.palette.INK)
+    }
+    sc.veil = 0.0
 }
 
-/// The bar of the slab whose window is `window`. It stays the slab's own material; the app in use is told by
-/// a line of the accent where the bar meets the window, by its darker words, and where it has no icon by the
-/// accent on its letter's tile.
+/// The bar of the slab whose window is `window`, giving way to its far face as the view goes out. It stays the
+/// slab's own material; the app in use is told by a line of the accent where the bar meets the window, by its
+/// darker words, and where it has no icon by the accent on its letter's tile.
 pub fn Scene.slab_bar(mut sc: Scene, mut ty: desk.text.Type, on: On, window: desk.geom.Rect, bar: Bar) needs { desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, std.Unsafe } {
     sc.under = 0
-    if bar.at.far { return sc.far_bar(mut ty, on, window, bar) }
+    if bar.at.away < 1.0 {
+        sc.veil = bar.at.away
+        sc.near_bar(mut ty, on, window, bar)
+        sc.veil = 0.0
+    }
+    sc.far_face(mut ty, on, window, Told { name: bar.name.clone(), pictured: bar.pictured, keys: bar.keys }, bar.at)
+}
+
+/// The bar itself: its words and what is on its keys.
+fn Scene.near_bar(mut sc: Scene, mut ty: desk.text.Type, on: On, window: desk.geom.Rect, bar: Bar) needs { desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, std.Unsafe } {
     let k = bar.at.k
     let foot = window.y + bar.at.foot
     let ink: u32 = if bar.keys { desk.palette.INK } else { desk.palette.MUTE }
     if bar.keys { sc.rect(on, desk.geom.rect(window.x, foot - (LINE + 1.0) * k, window.w, LINE * k), LINE * 0.5 * k, desk.palette.FILL) }
     let w = window.w / k
-    // the words end before the keys, the free one included
-    let end = words_end(w)
+    let end = words_end(w, bar.fills)
     let baseline = foot + (MIDDLE + ty.cap * WORDS * 0.5) * k
-    if !bar.pictured && tile_rect(w) is .Some(t) {
+    if !bar.pictured && tile_rect(w, bar.fills) is .Some(t) {
         let tile: u32 = if bar.keys { desk.palette.FILL } else { desk.palette.WELL }
         let letter: u32 = if bar.keys { desk.palette.ON_FILL } else { desk.palette.MUTE }
         sc.app_letter(mut ty, on, bar.at.place(t, window.x, window.y), k, bar.name, tile, letter)
@@ -318,8 +339,7 @@ pub fn Scene.slab_bar(mut sc: Scene, mut ty: desk.text.Type, on: On, window: des
     }
     for i in 0..4u64 {
         let sign = BAR_KEYS[i].0
-        if !has_key(sign, bar.fills) { continue }
-        let .Some(place) = bar_key_rect(i, w) else { continue }
+        let .Some(place) = bar_key_rect(i, w, bar.fills) else { continue }
         let r = bar.at.place(place, window.x, window.y)
         // the key that fills the view stays down while it does
         let down = sign == FILL_SIGN && bar.large
@@ -345,20 +365,22 @@ pub struct Keys { at: BarAt = BarAt {}, fills: bool = false, large: bool = false
 /// The bar's keys as the look's small keys, standing on the slab's top `face` (the window's corner at `x y`, `w`
 /// wide): raised, down while pressed or on, and lit and shaded as every key. Their tops are kept for the signs.
 pub fn Scene.bar_keys(mut sc: Scene, look: desk.look.Look, keys: Keys, face: Face, x: f32, y: f32, w: f32) {
-    if keys.at.far { return }
+    // they sink into the bar as it gives way
+    sc.relief = 1.0 - keys.at.away
+    if sc.relief < FLAT { return }
     let k = keys.at.k
     let sec = look.parts.icon_key
     // the look's key at the bar's size; no slot round it, the bar being too narrow for one
     let part = desk.look.Part { radius: sec.radius * k, corner: std.f32.min(sec.corner, ROUND) * k, edge: sec.edge * k, fillet: 0.0, dome: sec.dome * k, gap: 0.0, ..sec }
     for i in 0..4u64 {
-        if !has_key(BAR_KEYS[i].0, keys.fills) { continue }
-        let .Some(place) = bar_key_rect(i, w / k) else { continue }
+        let .Some(place) = bar_key_rect(i, w / k, keys.fills) else { continue }
         let r = keys.at.place(place, x, y)
         let pointed = keys.pointed == .Some(i)
         let state = if (pointed && keys.held) || (BAR_KEYS[i].0 == FILL_SIGN && keys.large) { desk.anim.PRESSED } else if pointed { desk.anim.POINTED } else { desk.anim.REST }
         let made = sc.body(look, part, sec.height(state) * k, r, face, face.z, desk.palette.RAISED)
         sc.keytops.push((face.sheet, r, made.0))
     }
+    sc.relief = 1.0
 }
 
 /// Where a sign on the key at `r` is drawn: on its top; on the bar itself where it has no body.

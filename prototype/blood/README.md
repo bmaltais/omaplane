@@ -249,7 +249,9 @@ The desk's shadow falls on an app's picture as it does on the slab under it. "Sh
 outside a shadow changes. In full shadow at 50 % the worst case of text at 4.5 to 1 falls to about 3.6.
 
 A window's title bar and keys keep their size on the screen at any zoom and lean (a key is at least 24 px). Seen
-smaller than 0.4 a window shows its icon and name instead: click it to go there, drag it to move it.
+smaller than 0.4, windows and the console show their icon and name instead, and every object is all handle: click
+it to go there, drag it to move it, double click a window to fill the view with it. A narrow bar keeps close,
+then maximize, then the name, then "zoom to fit".
 
 ## The search
 

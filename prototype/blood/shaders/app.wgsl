@@ -13,7 +13,9 @@ var<immediate> surface: AppSurface;
 struct VIn {
     @location(0) clip: vec4f, // the corner as the camera sees it
     @location(1) at: vec2f,   // in texels
-    @location(2) how: vec2f,  // x: 1 read texel for texel; y: the height of the slab's top under it, px
+    // x: 1 read texel for texel, 0 not, less by 0.4 of what is left out of it (a fading icon); y: the height of
+    // the slab's top under it, px
+    @location(2) how: vec2f,
 }
 struct V {
     @builtin(position) clip: vec4f,
@@ -21,11 +23,13 @@ struct V {
     @location(1) @interpolate(flat) exact: f32,
     @location(2) plane: vec2f, // where on the plane (vs_app_lit only)
     @location(3) @interpolate(flat) level: f32,
+    @location(4) @interpolate(flat) kept: f32, // how much of this quad is there, 1 all
 }
 @group(1) @binding(0) var picture: texture_2d<f32>;
 @group(1) @binding(1) var smooth_one: sampler;
 
-@vertex fn vs_app(v: VIn) -> V { return V(v.clip, v.at, v.how.x, vec2f(0.0), 0.0); }
+fn kept(x: f32) -> f32 { return 1.0 - (round(x) - x) * 2.5; }
+@vertex fn vs_app(v: VIn) -> V { return V(v.clip, v.at, round(v.how.x), vec2f(0.0), 0.0, kept(v.how.x)); }
 // the same, and where the corner lies on the plane: the level sheet's matrix solved for x and y
 @vertex fn vs_app_lit(v: VIn) -> V {
     let m = surfs[0].m;
@@ -33,7 +37,7 @@ struct V {
     let r = v.clip.xy - m[3].xy - m[2].xy * max(v.how.y, 0.0);
     let det = m[0].x * m[1].y - m[1].x * m[0].y;
     let plane = vec2f(m[1].y * r.x - m[1].x * r.y, m[0].x * r.y - m[0].y * r.x) / det;
-    return V(v.clip, v.at, v.how.x, plane, v.how.y);
+    return V(v.clip, v.at, round(v.how.x), plane, v.how.y, kept(v.how.x));
 }
 fn colour_at(f: V) -> vec4f {
     let uv = f.at / vec2f(textureDimensions(picture, 0));
@@ -68,9 +72,9 @@ fn unshaded(c: vec4f) -> vec4f {
     if g.pile.y < 1.5 { discard; }
     return vec4f(1.0);
 }
-@fragment fn fs_app(f: V) -> @location(0) vec4f { return unshaded(colour_at(f)) * surface.shown; }
+@fragment fn fs_app(f: V) -> @location(0) vec4f { return unshaded(colour_at(f)) * surface.shown * f.kept; }
 @fragment fn fs_app_lit(f: V) -> @location(0) vec4f {
     let c = colour_at(f);
     // as the slab's own top at this point: no object of its own, no glow or edge line
-    return receive(c, surface, occlude(0u, vec3f(f.plane, f.level), 0u, false)) * surface.shown;
+    return receive(c, surface, occlude(0u, vec3f(f.plane, f.level), 0u, false)) * surface.shown * f.kept;
 }

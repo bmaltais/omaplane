@@ -27,8 +27,8 @@ fn lamped(c: vec4f, f: V) -> vec4f {
     }
     return vec4f(saturate(srgb(saturate(lin)) + dither(f.clip.xy)) * c.a, c.a);
 }
-@fragment fn fs_app_lamp(f: V) -> @location(0) vec4f { return lamped(unshaded(colour_at(f)), f); }
+@fragment fn fs_app_lamp(f: V) -> @location(0) vec4f { return lamped(unshaded(colour_at(f)), f) * surface.shown * f.kept; }
 @fragment fn fs_app_lit_lamp(f: V) -> @location(0) vec4f {
     let c = colour_at(f);
-    return lamped(receive(c, surface, occlude(0u, vec3f(f.plane, f.level), 0u, false)), f);
+    return lamped(receive(c, surface, occlude(0u, vec3f(f.plane, f.level), 0u, false)), f) * surface.shown * f.kept;
 }
