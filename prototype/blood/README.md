@@ -321,6 +321,9 @@ coding there (18 ms a picture, and 8 ms of conversion), not its drawing.
 prints `far key: N us` (a key to the desk taking the next picture) and each picture's size, whether it was video and
 how long the desk took to make it ready.
 
+Over Wi-Fi (3.6 ms away, 2026-12-29): a 1280 by 720 film at 30 a second came at 25, a scrolling terminal at 20. A surface
+past 4096 on a side or 8.3 million pixels always goes as it is.
+
 ## The search
 
 Press `/` (or `Super+Space`, also while an app has the keys; the app is told nothing of it) and type. One field

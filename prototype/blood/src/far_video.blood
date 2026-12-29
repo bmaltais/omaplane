@@ -11,6 +11,8 @@ struct Shot {
     motion: Motion = Motion {}
     encoder: Option<desk.ffi.Encoder> = .None
     whole: bool = true
+    /// A large change is in the picture on its way.
+    large: bool = false
     of: (u32, u32)
     alpha: Vec<u8> = []
 }
@@ -28,14 +30,22 @@ fn Film.drawn(mut f: Film, drawn: [(u64, u64)]) {
     if f.codec.is_none() { return }
     let now = std.perf.now_ns()
     for d in drawn {
-        if f.shot(d.0) is .Some(i) { f.shots[i].motion.drawn(d.1, now) }
+        let .Some(i) = f.shot(d.0) else { continue }
+        // one too large for the codec never becomes video
+        if desk.ffi.codable(f.shots[i].of.0.to_u64(), f.shots[i].of.1.to_u64()) { f.shots[i].motion.drawn(d.1, now) }
     }
 }
 
 /// The desk has window `win`'s pictures.
 fn Film.taken(mut f: Film, win: u32) {
     let now = std.perf.now_ns()
-    for i in 0..f.shots.len() { if f.shots[i].win == win { f.shots[i].motion.taken(now) } }
+    for i in 0..f.shots.len() {
+        // a small one (a spinner) does not keep it from resting
+        if f.shots[i].win == win && f.shots[i].large {
+            f.shots[i].large = false
+            f.shots[i].motion.taken(now)
+        }
+    }
 }
 
 /// Before `s` is made a message: the surfaces that are to go whole are forgotten as sent, so that they do. Those
@@ -103,6 +113,9 @@ fn Film.code_piece(mut f: Film, codec: desk.ffi.Codec, n: u64, mut p: host.far.P
     let all = w == pw && h == ph
     // the desk has the picture of another size no more
     let known = f.shots[n].of == (p.pw, p.ph)
+    if w * h >= LARGE { f.shots[n].large = true }
+    // whether the codec cannot do it: it is no video then, or it would be sent whole for ever
+    let failed = !desk.ffi.codable(pw, ph)
     if f.shots[n].motion.video && desk.ffi.codable(pw, ph) && known && desk.ffi.same_through(p.pixels, w, h, x, y, pw, f.shots[n].alpha) {
         if f.encoder(codec, n, desk.ffi.even(pw), desk.ffi.even(ph)) is .Some(made) {
             let e = move made
@@ -116,13 +129,17 @@ fn Film.code_piece(mut f: Film, codec: desk.ffi.Codec, n: u64, mut p: host.far.P
                     p.pixels = coded.0.clone()
                     return
                 }
-                // the codec gave up: a new one next time, which starts with a key frame
+                // the codec gave up: a new one when it moves again, which starts with a key frame
                 e.close()
+                failed = true
             } else {
                 f.shots[n].encoder = .Some(move e)
             }
+        } else {
+            failed = true
         }
     }
+    if failed { f.shots[n].motion = Motion {} }
     // it goes as it is
     f.shots[n].whole = true
     if all { f.shots[n].of = (p.pw, p.ph) }
@@ -132,6 +149,12 @@ fn Film.code_piece(mut f: Film, codec: desk.ffi.Codec, n: u64, mut p: host.far.P
 fn Film.forget(mut f: Film, i: u64) needs { desk.ffi.H264, std.Unsafe } {
     if std.mem.take(mut f.shots[i].encoder) is .Some(e) { e.close() }
     let _ = f.shots.swap_remove(i) catch { std.NotFound { .. } => { return } }
+}
+
+/// Window `win` is gone: so are its surfaces and their encoders.
+fn Film.gone(mut f: Film, win: u32) needs { desk.ffi.H264, std.Unsafe } {
+    let i: u64 = 0
+    while i < f.shots.len() { if f.shots[i].win == win { f.forget(i) } else { i += 1 } }
 }
 
 /// The desk did not understand a coded picture of `surface`: it goes whole and as it is, and coding starts anew.
