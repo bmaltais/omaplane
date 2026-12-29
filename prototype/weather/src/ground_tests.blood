@@ -1,0 +1,128 @@
+/// The ground from map tiles: what the colours say, what is no tile, and the land grown of it. Made-up pictures only.
+namespace weather.land
+
+fn zermatt() -> weather.place.Place { weather.place.Place { name: "", lat: 4602, lon: 775 } }
+
+/// A tile's pixels, each `of(x, y)`.
+fn painted(of: (u32, u32) -> u32) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity((4 * TILE * TILE).to_u64())
+    for y in 0..TILE {
+        for x in 0..TILE {
+            let c = of(x, y)
+            out.push_u32_le(c / 65536 + c / 256 % 256 * 256 + c % 256 * 65536 + 0xff000000)
+        }
+    }
+    out
+}
+
+/// The same tile for every one of a place's.
+fn layer(one: [u8]) -> Vec<Vec<u8>> { [one.to_vec() for _ in 0..tiles(zermatt()).count()] }
+
+/// Woods west of the middle of each tile, houses in the south-east quarter, fields in the north-east.
+fn parts() -> Vec<u8> {
+    painted({ x, y => if x < 128 { 0x006400 } else if y > 128 { 0xfa0000 } else { 0xf096ff } })
+}
+
+fn ground_of(one: [u8]) -> Ground {
+    match compose(zermatt(), [], layer(one).view_of()) {
+        .Some(g) => g.clone()
+        .None => Ground { cells: Vec.filled(CELLS * CELLS, 0u32) }
+    }
+}
+
+fn flat(high: f32) -> Heights {
+    Heights { n: GRID, values: [high + (i % GRID).to_f32() * 3.0 + (i / GRID).to_f32() * 0.7 for i in 0..GRID * GRID] }
+}
+
+test "the tiles of a place are few, cover it, and go round past the date line" {
+    let t = tiles(zermatt())
+    assert t.z == 12 && t.count() >= 4 && t.count() <= 9
+    assert t.at(0) == (t.x, t.y)
+    let far = tiles(weather.place.Place { name: "", lat: -1700, lon: 17999 })
+    let (first, _) = far.at(0)
+    let (last, _) = far.at((far.wide - 1).to_u64())
+    assert first > last && far.count() <= 9
+    for lat in [-6500i32, 0, 7800] {
+        let n = tiles(weather.place.Place { name: "", lat, lon: 0 }).count()
+        assert n >= 1 && n <= 9
+    }
+}
+
+test "the cover map's colours say what covers each cell; a narrow river is water; none says nothing" {
+    let g = ground_of(parts().view_of())
+    assert g.has(TREES) && g.has(BUILT) && g.has(CROP) && !g.has(WATER) && !g.has(GRASS)
+    // colour none: no picture of it was had
+    assert g.colour_at(0.0, 0.0).is_none()
+    // a river a third of a cell wide
+    let river = ground_of(painted({ x, _ => if x % 64 < 2 { 0x0064c8 } else { 0xffff4c } }).view_of())
+    assert river.has(WATER) && river.has(GRASS)
+    let strange = ground_of(painted({ _, _ => 0x123456 }).view_of())
+    assert strange.class_at(0.0, 0.0) == NONE
+    // only the colours: no classes; neither: no ground
+    let seen = painted({ _, _ => 0x40803c })
+    let only = compose(zermatt(), layer(seen.view_of()).view_of(), [])
+    assert only is .Some(o) && o.class_at(0.0, 0.0) == NONE && o.colour_at(0.0, 0.0) is .Some(c) && c[1] > c[0]
+    assert compose(zermatt(), [], []).is_none()
+    // a layer with a tile missing is left out
+    assert compose(zermatt(), [], [parts()]).is_none()
+}
+
+test "a broken, wrong or huge file is no tile" {
+    let whole = image.png.encode(image.Image { w: TILE, h: TILE, pixels: parts() }) catch { _ => { Vec<u8>.new() } }
+    assert tile(whole.view_of()) is .Some(p) && p == parts()
+    assert tile([]).is_none()
+    assert tile(std.bytes.of_str("<html>Service unavailable</html>")).is_none()
+    assert tile(whole.view_of()[0..whole.len() / 2]).is_none()
+    let other = image.png.encode(image.Image { w: 512, h: 512, pixels: Vec.filled(1048576, 9u8) }) catch { _ => { Vec<u8>.new() } }
+    assert !other.is_empty() && tile(other.view_of()).is_none()
+    // a header that says 60000 by 60000 is refused before anything of that size is made
+    let lying = whole.clone()
+    for at in [18u64, 22u64] {
+        lying[at] = 0xea
+        lying[at + 1] = 0x60
+    }
+    assert tile(lying.view_of()).is_none()
+}
+
+test "woods, houses, fields and water stand where the cover has them, the same every time" {
+    let g = ground_of(parts().view_of())
+    let l = grow(flat(400.0), zermatt(), .Some(g.clone()))
+    let again = grow(flat(400.0), zermatt(), .Some(g.clone())).model()
+    let first = l.model()
+    assert first.vertices == again.vertices && first.indices == again.indices
+    let trees: u64 = 0
+    let in_wood: u64 = 0
+    let houses: u64 = 0
+    let among: u64 = 0
+    for q in l.sown {
+        let e = q.at[0]
+        let north = weather.mesh.NORTH * q.at[1]
+        if q.what == OAK || q.what == BIRCH || q.what == SPRUCE || q.what == FIR {
+            trees += 1
+            if g.share(e, north, TREES) > 0.2 { in_wood += 1 }
+        }
+        if q.what == HOUSE || q.what == BARN {
+            houses += 1
+            if g.share(e, north, BUILT) > 0.0 { among += 1 }
+        }
+    }
+    assert trees > 200 && in_wood * 10 >= trees * 9
+    assert houses > 60 && houses <= 750 && among == houses
+
+    // water the heights do not show, and no house or road where nothing is built
+    assert grow(flat(400.0), zermatt()).lake.is_empty()
+    let wet = grow(flat(400.0), zermatt(), .Some(ground_of(painted({ x, _ => if x % 128 < 40 { 0x0064c8 } else { 0xffff4c } }).view_of())))
+    assert !wet.lake.is_empty()
+    for q in wet.sown { assert q.what != HOUSE && q.what != CHURCH }
+}
+
+test "a ground goes through the known block whole, and a cell that is none is refused" {
+    let k = weather.known.Known { ground: .Some(ground_of(parts().view_of())) }
+    let p = k.pack()
+    assert p.values.len() < thing.kind.MOST_NUMBERS - 8000
+    assert weather.known.Known.unpack(p.values.view_of(), p.text) == .Some(k.clone())
+    let bad = p.values.clone()
+    bad[bad.len() - 1] = 1.0e9
+    assert weather.known.Known.unpack(bad.view_of(), p.text).is_none()
+    assert weather.known.Known.unpack(p.values.view_of()[0..p.values.len() - 1], p.text).is_none()
+}

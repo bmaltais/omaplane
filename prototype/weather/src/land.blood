@@ -66,6 +66,8 @@ struct Terrain {
     /// How far this is mountain country, 0 to 1, and where its trees end, m.
     hilly: f32
     treeline: f32 = 100000.0
+    /// What really lies there; without it the woods, fields and village are made up.
+    ground: Option<Ground> = .None
     /// Where the village is, and the height it levels.
     village: [f32; 2]
     level: f32 = 0.0
@@ -123,6 +125,12 @@ fn Terrain.spot_at(s: Terrain, e: f32, north: f32) -> Spot {
     let wu = u + (thing.noise.smooth(e * 17.0, north * 17.0, s.seed + 7) - 0.5) * 0.9
     let wv = v + (thing.noise.smooth(e * 17.0, north * 17.0, s.seed + 8) - 0.5) * 0.9
     let water = between(n, s.wet, wu, wv)
+    // the cover says where water is far finer than the heights; where it says nothing, they do
+    if s.ground is .Some(g) {
+        let jx = (thing.noise.smooth(e * 70.0, north * 70.0, s.seed + 17) - 0.5) * 0.008
+        let jy = (thing.noise.smooth(e * 70.0, north * 70.0, s.seed + 18) - 0.5) * 0.008
+        water = g.share(e + jx, north + jy, WATER, if water > 0.5 { 1.0 } else { 0.0 })
+    }
     let surface: f32 = DRY
     let sea = false
     if water > 0.0 {
@@ -136,6 +144,9 @@ fn Terrain.spot_at(s: Terrain, e: f32, north: f32) -> Spot {
         }
     }
     let deep = std.f32.min(between(n, s.far, wu, wv) / 3.0, 1.0)
+    // water the heights do not show (a river, a small lake) lies on the ground as it is there
+    let runs = water > 0.0 && surface == DRY
+    if runs { surface = s.heights.smooth(u, v) }
 
     // finer than the grid: ridges where it is steep, hardly anything where it is flat
     let bumps = std.f32.min(steep * 170.0, 110.0) + 2.0
@@ -149,6 +160,11 @@ fn Terrain.spot_at(s: Terrain, e: f32, north: f32) -> Spot {
     let ragged = thing.noise.rough(e * 15.0, north * 15.0, s.seed + 9) - 0.5
     let high = std.f32.smoothstep(s.treeline - 500.0, s.treeline + 300.0, altitude)
     let stone = if water > 0.0 { 0.0 } else { (steep + ragged * 0.55 + high * 0.12 - 0.07) * s.hilly }
+    // what grows there is no bare rock, and what is bare is more of it
+    if s.ground is .Some(g) && water == 0.0 {
+        stone *= 1.0 - 0.75 * (g.share(e, north, TREES) + g.share(e, north, GRASS))
+        stone += 0.2 * s.hilly * g.share(e, north, STONY)
+    }
     let crag = std.f32.smoothstep(0.38, 0.56, stone)
     if crag > 0.0 {
         // ribs running downhill, broken rock over them, and ledges where the strata lie
@@ -168,7 +184,16 @@ fn Terrain.spot_at(s: Terrain, e: f32, north: f32) -> Spot {
     z = mix(z, s.level, 0.9 * (1.0 - std.f32.smoothstep(0.07, 0.17, away)))
     if surface != DRY {
         let line = s.z(surface)
-        if water > 0.5 {
+
+        if runs {
+            // a shallow bed where the ground is
+            if water > 0.5 {
+                line = z - 0.001
+                z = line - 0.004
+            } else {
+                z -= 0.0015 * std.f32.smoothstep(0.2, 0.5, water)
+            }
+        } else if water > 0.5 {
             // the bed, falling away from the shore
             z = line - 0.0015 - 0.016 * std.f32.smoothstep(0.5, 0.85, water) - 0.018 * deep
         } else {
@@ -187,12 +212,13 @@ priv fn ridge(n: f32) -> f32 { 1.0 - std.f32.abs(2.0 * n - 1.0) }
 
 /// Grows the land of `place` from the heights round it: its latitude decides where trees and snow end, its
 /// coordinates the chance by which the rest is strewn.
-pub fn grow(move heights: Heights, place: weather.place.Place) -> Land {
+pub fn grow(move heights: Heights, place: weather.place.Place, move ground_of: Option<Ground> = .None) -> Land {
     let latitude = place.latitude().to_f32()
     let seed = place.seed()
     let centre = heights.smooth((heights.n - 1).to_f32() * 0.5, (heights.n - 1).to_f32() * 0.5)
     let s = terrain(move heights, seed)
     s.treeline = treeline(latitude)
+    s.ground = move ground_of
     choose_village(mut s)
     let built = Build { mesh: weather.mesh.Mesh { vertices: Vec.with_capacity(600000), indices: Vec.with_capacity(150000) }, tags: Vec.with_capacity(60000) }
     let roads = roads(s)
@@ -304,9 +330,10 @@ pub fn Land.indices(l: Land) -> [u32] { l.built.mesh.indices.view_of() }
 pub fn Land.triangles(l: Land) -> u64 { l.built.mesh.triangles() }
 
 /// The hollows of the land `grow` makes of the same, without growing it: where fog lies.
-pub fn hollows_of(move heights: Heights, place: weather.place.Place) -> Vec<[f32; 3]> {
+pub fn hollows_of(move heights: Heights, place: weather.place.Place, move ground_of: Option<Ground> = .None) -> Vec<[f32; 3]> {
     let s = terrain(move heights, place.seed())
     s.treeline = treeline(place.latitude().to_f32())
+    s.ground = move ground_of
     choose_village(mut s)
     hollows(s)
 }
@@ -491,6 +518,10 @@ pub fn snowline(latitude: f32) -> f32 {
 /// How thick the woods are at a spot, 0 to 1: patches of them, on the flanks of mountains as high as trees grow,
 /// their upper edge ragged.
 priv fn wooded(s: Terrain, spot: Spot, e: f32, north: f32) -> f32 {
+    if s.ground is .Some(g) {
+        let ragged = (thing.noise.smooth(e * 40.0, north * 40.0, s.seed + 22) - 0.5) * 0.5
+        return std.f32.smoothstep(0.25, 0.75, g.share(e, north, TREES) + ragged)
+    }
     let n = thing.noise.rough(e * 4.3 + 3.1, north * 4.3, s.seed + 21)
     let flank = std.f32.smoothstep(0.12, 0.3, spot.steep) * s.hilly
     let ragged = (thing.noise.smooth(e * 26.0, north * 26.0, s.seed + 22) - 0.5) * 260.0
@@ -515,10 +546,15 @@ priv fn surface_colour(s: Terrain, spot: Spot, e: f32, north: f32, roads: [Vec<[
     colour = weather.mesh.blend(colour, weather.mesh.rgb(0x9c9266), straw * 0.7)
     let tussock = std.f32.smoothstep(0.62, 0.8, thing.noise.smooth(e * 48.0, north * 48.0, s.seed + 35))
     colour = weather.mesh.blend(colour, weather.mesh.rgb(0x4b5832), tussock * 0.8)
-    // fields round the village, on ground that a plough can work
-    if spot.steep < 0.16 && spot.altitude < treeline - 500.0 && spot.altitude < centre + 250.0 {
-        let (field, ploughed) = field(s, e, north, turn)
-        colour = weather.mesh.blend(colour, field, std.f32.smoothstep(0.16, 0.09, spot.steep))
+    // what the cover says stands there, its edges a little ragged
+    let class: u32 = NONE
+    if s.ground is .Some(g) {
+        class = g.class_at(e + (thing.noise.smooth(e * 55.0, north * 55.0, s.seed + 23) - 0.5) * 0.012, north + (thing.noise.smooth(e * 55.0, north * 55.0, s.seed + 24) - 0.5) * 0.012)
+    }
+    // fields: the true ones, or round the village on ground that a plough can work
+    if class == CROP || class == NONE && spot.steep < 0.16 && spot.altitude < treeline - 500.0 && spot.altitude < centre + 250.0 {
+        let (field, ploughed) = field(s, e, north, turn, if class == CROP { 0.85 } else { -1.0 })
+        colour = weather.mesh.blend(colour, field, if class == CROP { 1.0 } else { std.f32.smoothstep(0.16, 0.09, spot.steep) })
         if ploughed { of = .Field }
     }
     // forest floor under the woods
@@ -536,6 +572,7 @@ priv fn surface_colour(s: Terrain, spot: Spot, e: f32, north: f32, roads: [Vec<[
     let tongue = std.f32.smoothstep(0.46, 0.62, thing.noise.smooth(across * 30.0, along * 6.0, s.seed + 37))
     let above = std.f32.smoothstep(treeline + 300.0, treeline + 900.0, spot.altitude + (patch - 0.5) * 500.0)
     let scree = std.f32.max(std.f32.smoothstep(0.24, 0.38, spot.stone) * tongue * std.f32.smoothstep(treeline - 600.0, treeline, spot.altitude), above * s.hilly * (0.45 + 0.55 * tongue))
+    if class == TREES || class == GRASS { scree *= 0.25 }
     let gravel = weather.mesh.blend(weather.mesh.rgb(0x756d65), weather.mesh.rgb(0xb3aa9c), fine)
     colour = weather.mesh.blend(colour, gravel, scree)
     if scree > 0.5 { of = .Rock }
@@ -555,6 +592,25 @@ priv fn surface_colour(s: Terrain, spot: Spot, e: f32, north: f32, roads: [Vec<[
         stone = weather.mesh.blend(stone, weather.mesh.rgb(0x636b3e), moss * 0.8)
         colour = weather.mesh.blend(colour, stone, rock)
         if rock > 0.5 { of = .Rock }
+    }
+    // the other kinds of ground, and over all of it the colour seen from above
+    if s.ground is .Some(g) {
+        let built = g.share(e, north, BUILT)
+        // yards, streets and roofs' surroundings
+        colour = weather.mesh.blend(colour, weather.mesh.shade(weather.mesh.rgb(0x9c948a), 0.9 + speck * 0.5), built * 0.8)
+        colour = weather.mesh.blend(colour, weather.mesh.rgb(0x5d6b40), g.share(e, north, SHRUB) * 0.8)
+        colour = weather.mesh.blend(colour, weather.mesh.rgb(0x66704a), g.share(e, north, WETLAND) * 0.8)
+        colour = weather.mesh.blend(colour, weather.mesh.rgb(0x85835c), g.share(e, north, MOSS) * 0.7)
+        let bare = g.share(e, north, STONY)
+        if bare > 0.0 {
+            colour = weather.mesh.blend(colour, if s.hilly > 0.3 { gravel } else { weather.mesh.rgb(0xb5a482) }, bare * 0.85)
+            if bare > 0.5 && s.hilly > 0.3 { of = .Rock }
+        }
+        if g.colour_at(e, north) is .Some(seen) { colour = true_to(colour, seen, if of == .Rock { 0.45 } else if of == .Field { 0.4 } else { 0.65 }) }
+        // ice and the snow that stays: white the year round
+        let ice = g.share(e, north, SNOW)
+        colour = weather.mesh.blend(colour, weather.mesh.shade(weather.mesh.rgb(0xdfe8ef), 0.92 + speck * 0.2), ice)
+        if ice > 0.5 { of = .Fixed }
     }
     // a beach or a gravel shore
     if spot.surface != DRY {
@@ -586,11 +642,11 @@ priv fn plot(e: f32, north: f32, turn: f32, seed: u64) -> Plot {
 }
 
 /// The patchwork: long fields in strips of their own direction. Returns its colour and whether a plough turns it.
-priv fn field(s: Terrain, e: f32, north: f32, turn: f32) -> ([f32; 3], bool) {
+priv fn field(s: Terrain, e: f32, north: f32, turn: f32, ploughed: f32 = -1.0) -> ([f32; 3], bool) {
     let at = plot(e, north, turn, s.seed)
     let kind = thing.noise.chance(at.along, at.row, s.seed + 14)
     // hill country is mostly meadow, flat country grows crops
-    let crops = std.f32.smoothstep(900.0, 200.0, s.relief) * 0.55 + 0.1
+    let crops = if ploughed >= 0.0 { ploughed } else { std.f32.smoothstep(900.0, 200.0, s.relief) * 0.55 + 0.1 }
     if kind < crops * 0.45 { (weather.mesh.rgb(0xcbb065), true) }
     else if kind < crops * 0.7 { (weather.mesh.rgb(0x9a7b5a), true) }
     else if kind < crops { (weather.mesh.rgb(0xbdb96e), true) }
