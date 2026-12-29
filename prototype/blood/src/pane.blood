@@ -1,0 +1,163 @@
+/// What an app's pane shows (`thing.kind.Shows`): how large it is, its picture, and a hand on its timeline. A row
+/// of keys is drawn and pressed as the desk's own (keys_row.blood).
+namespace desk.app
+
+/// A reading's letters, px, and about how wide one is of its size.
+const BIG: f32 = 40.0
+const SMALL: f32 = 14.0
+const PER_LETTER: f32 = 0.56
+/// A timeline: how wide at most and at least, how tall, and from its edges to its ends.
+const LINE_WIDE: f32 = 960.0
+const LINE_LEAST: f32 = 380.0
+const LINE_TALL: f32 = 150.0
+const LINE_SIDE: f32 = 30.0
+
+/// The panel of what `s` shows in a window `w` wide: wide, tall, and how narrow it may be.
+fn pane_size(s: thing.kind.Shows, w: f32) -> [f32; 3] {
+    match s {
+        .Nothing => [0.0, 0.0, 0.0]
+        .Buttons(b) => {
+            let at = keys_layout(w, faces_of_buttons(b.view_of())).panel
+            [at.w, at.h, at.w]
+        }
+        .Reading(r) => {
+            let wide = r.big.len().to_f32() * BIG * PER_LETTER
+            for l in r.lines { wide = std.f32.max(wide, l.len().to_f32() * SMALL * PER_LETTER) }
+            wide = std.f32.min(std.f32.ceil(wide) + 40.0, w - 2.0 * desk.hud.MARGIN)
+            [wide, 66.0 + r.lines.len().to_f32() * 20.0, wide]
+        }
+        .Timeline(_) => {
+            let wide = std.f32.min(LINE_WIDE, w - 2.0 * desk.hud.MARGIN)
+            [wide, LINE_TALL, std.f32.min(LINE_LEAST, wide)]
+        }
+    }
+}
+
+/// The part of a timeline's panel where a press moves the mark; the rest is its plate.
+fn line_claim(panel: desk.geom.Rect) -> desk.geom.Rect { desk.geom.rect(panel.x + LINE_SIDE - 14.0, panel.y + 8.0, panel.w - 2.0 * (LINE_SIDE - 14.0), panel.h - 16.0) }
+
+/// Where position `at` of a timeline `steps` long lies across `panel`, and the position at `x`.
+fn line_x(panel: desk.geom.Rect, steps: f32, at: f32) -> f32 { panel.x + LINE_SIDE + (panel.w - 2.0 * LINE_SIDE) * std.f32.clamp(at / std.f32.max(steps, 0.001), 0.0, 1.0) }
+
+fn line_at(panel: desk.geom.Rect, steps: f32, x: f32) -> f32 { std.f32.clamp((x - panel.x - LINE_SIDE) / std.f32.max(panel.w - 2.0 * LINE_SIDE, 1.0), 0.0, 1.0) * steps }
+
+/// Words centred on `x y`, on the pane's plate.
+fn words_on(text: str, x: f32, y: f32, size: f32, weight: u32, colour: u32, room: f32) -> desk.scene.Part {
+    desk.scene.Part { text: text.clone(), size, weight, colour, at: [x, y], extra: room, ..desk.scene.part(desk.scene.TEXT, "", desk.geom.rect(0.0, 0.0, 0.0, 0.0), 1) }
+}
+
+/// The page of a pane that is no row of keys.
+fn Page.pane_build(mut p: Page, i: u64) needs { desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, std.Unsafe } {
+    let .App(pane) = p.v.hud.list[i].holds else { return }
+    let panel = p.v.hud.trays[i].panel
+    let shows = p.pane_of(pane)
+    // what has gone is slid away as it was
+    if shows is .Nothing { return }
+    let parts: Vec<desk.scene.Part> = [desk.scene.part(desk.scene.SLAB, "", panel, 0)]
+    match shows {
+        .Reading(r) => {
+            let room = panel.w - 24.0
+            parts.push(words_on(r.big, panel.cx(), panel.y + 34.0, BIG, 700, desk.palette.INK, room))
+            for n in 0..r.lines.len() { parts.push(words_on(r.lines[n], panel.cx(), panel.y + 68.0 + 20.0 * n.to_f32(), SMALL, if n == 0 { 700 } else { 400 }, if n == 0 { desk.palette.INK } else { desk.palette.MUTE }, room)) }
+        }
+        .Timeline(t) => {
+            for m in t.above { parts.push(words_on(m.text, line_x(panel, t.steps, m.at), panel.y + 22.0, SMALL, 700, desk.palette.INK, 0.0)) }
+            for m in t.below { parts.push(words_on(m.text, line_x(panel, t.steps, m.at), panel.y + panel.h - 17.0, 13.0, 400, desk.palette.MUTE, 0.0)) }
+        }
+        .Buttons(_) | .Nothing => {}
+    }
+    let how = p.tray_look()
+    if p.v.hud.trays[i].build(p.look, p.plane.model, mut p.text, how, move parts, 1, 1, .None, .None, .None) { p.atlas_old() }
+    if shows is .Timeline(t) { p.v.hud.trays[i].scene.timeline_ink(panel, t) }
+}
+
+/// How high on a timeline's panel value `v` of its line is, the line's values being `base` to `base + span`.
+fn line_y(panel: desk.geom.Rect, base: f32, span: f32, v: f32) -> f32 { panel.y + panel.h - 41.0 - (v - base) / span * (panel.h - 86.0) }
+
+/// A timeline's bars, line and mark, on the plate its words are on.
+fn desk.scene.Scene.timeline_ink(mut sc: desk.scene.Scene, panel: desk.geom.Rect, t: thing.kind.Timeline) {
+    if sc.faces.len() < 2 { return }
+    let on = sc.faces[1].on()
+    let top = panel.y + 40.0
+    let bottom = panel.y + panel.h - 36.0
+    for k in 0..t.bars.len() {
+        let bar = t.bars[k]
+        if bar.height <= 0.0 { continue }
+        let from = line_x(panel, t.steps, k.to_f32())
+        let wide = std.f32.max(line_x(panel, t.steps, k.to_f32() + 1.0) - from - 2.0, 1.0)
+        let tall = std.f32.max(std.f32.min(bar.height, 1.0) * (bottom - top) * 0.7, 3.0)
+        sc.rect(on, desk.geom.rect(from + 1.0, bottom - tall, wide, tall), 2.0, if bar.pale { desk.palette.MUTE } else { desk.palette.FILL })
+    }
+    sc.line(on, panel.x + LINE_SIDE, bottom + 1.0, panel.x + panel.w - LINE_SIDE, bottom + 1.0, 1.0, desk.palette.OUTLINE)
+    let least: f32 = std.f32.MAX
+    let most: f32 = -std.f32.MAX
+    for v in t.line {
+        least = std.f32.min(least, v)
+        most = std.f32.max(most, v)
+    }
+    // a day that hardly changes is not drawn as if it did
+    let span = std.f32.max(most - least, 6.0)
+    let base = (least + most - span) * 0.5
+    for k in 1..t.line.len() {
+        sc.line(on, line_x(panel, t.steps, (k - 1).to_f32()), line_y(panel, base, span, t.line[k - 1]), line_x(panel, t.steps, k.to_f32()), line_y(panel, base, span, t.line[k]), 2.5, desk.palette.INK)
+    }
+    let x = line_x(panel, t.steps, t.at)
+    sc.line(on, x, top - 4.0, x, bottom + 2.0, 2.0, desk.palette.ACCENT_TEXT)
+    sc.rect(on, desk.geom.round(x, bottom + 2.0, 8.0), 8.0, desk.palette.ACCENT_TEXT)
+    let n = t.line.len()
+    if n > 1 {
+        let at = std.f32.clamp(t.at, 0.0, (n - 1).to_f32())
+        let k = std.num.min(at.to_u64(), n - 2)
+        let v = t.line[k] + (t.line[k + 1] - t.line[k]) * (at - k.to_f32())
+        sc.rect(on, desk.geom.round(x, line_y(panel, base, span, v), 5.0), 5.0, desk.palette.ACCENT_TEXT)
+    }
+}
+
+/// The timeline of component `i`, if it shows one.
+fn Page.line_of(p: Page, i: u64) -> Option<thing.kind.Timeline> {
+    let .App(pane) = p.v.hud.list[i].holds else { return .None }
+    if !p.in_context(i) { return .None }
+    if p.pane_of(pane) is .Timeline(t) { .Some(t.clone()) } else { .None }
+}
+
+/// Whether a window position is on the part of component `i`'s timeline that a press moves the mark on.
+fn Page.on_line(p: Page, i: u64, x: f32, y: f32) -> bool { p.line_of(i) is .Some(_) && p.component_covers(i, x, y) && line_claim(p.v.hud.trays[i].panel).has(x, y - p.hud_dy(i)) }
+
+/// An event of the window: true when it was a timeline's and the plane should not have it. A press puts the mark
+/// under the pointer and it goes with it; the wheel moves it a step a notch.
+fn Page.line_event(mut p: Page, ev: desk.ffi.Event) -> bool needs { std.sys.Fs, std.os.Libc, host.wire.Wire, host.wire.Server, launch.Posix, desk.ffi.Proc } {
+    let kind = ev.kind
+    let taken = false
+    for i in 0..p.v.hud.trays.len() {
+        let .Some(t) = p.line_of(i) else { continue }
+        let .App(pane) = p.v.hud.list[i].holds else { continue }
+        let panel = p.v.hud.trays[i].panel
+        let held = p.v.hud.trays[i].pressed is .Some(_)
+        if kind == desk.ffi.MOTION {
+            let on = held || (!p.plane_holds() && p.component_covers(i, ev.x, ev.y))
+            if on && !p.v.hud.trays[i].over {
+                p.leave()
+                p.point_nowhere()
+            }
+            p.v.hud.trays[i].over = on
+            if held { p.pane_told(pane, line_at(panel, t.steps, ev.x), true) }
+            if on { taken = true }
+        } else if kind == desk.ffi.DOWN {
+            if p.plane_holds() || !p.on_line(i, ev.x, ev.y) { continue }
+            p.v.hud.trays[i].pressed = .Some((0, desk.ffi.LEFT_BUTTON))
+            p.pane_told(pane, line_at(panel, t.steps, ev.x), true)
+            taken = true
+        } else if kind == desk.ffi.UP && held {
+            p.v.hud.trays[i].pressed = .None
+            p.pane_told(pane, line_at(panel, t.steps, ev.x), false)
+            taken = true
+        } else if kind == desk.ffi.WHEEL || kind == desk.ffi.HWHEEL {
+            if !p.component_covers(i, p.v.at[0], p.v.at[1]) { continue }
+            // turned down, or swiped to the right, is later
+            let by = if kind == desk.ffi.HWHEEL { ev.y } else { -ev.y }
+            p.pane_told(pane, std.f32.clamp(t.at + by, 0.0, t.steps), false)
+            taken = true
+        }
+    }
+    taken
+}

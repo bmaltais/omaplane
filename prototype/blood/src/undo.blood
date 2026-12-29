@@ -54,7 +54,7 @@ fn size_of(s: Slab, now: u64) -> (i64, i64) {
 /// The plane as a step can change it.
 fn Page.shot(p: Page) -> Vec<desk.history.State> {
     let filled: u32 = if p.plane.large is .Some(l) { l.id } else { 0 }
-    let out: Vec<desk.history.State> = [.View(p.here()), .Large(filled), .Dock(p.v.dock.version)]
+    let out: Vec<desk.history.State> = [.View(p.here()), .Large(filled), .Dock(p.v.dock.version), .Inside(p.inside_id())]
     let now = std.perf.now_ns()
     for o in p.plane.objects {
         let at = o.at
@@ -103,6 +103,9 @@ fn Page.marked_too(mut p: Page, id: u32) {
 /// seconds back when the view did not move by itself. False when nothing was done.
 fn Page.note(mut p: Page, mark: Mark, run: str, glide: f32) -> bool {
     let changes = desk.history.diff(mark.states, p.shot())
+    // looking round from inside is no step: what is undone there is what was done to the thing, then the way in
+    let inside = p.inside_id()
+    if inside != 0 && mark.states.any({ s => s is .Inside(was) && was == inside }) { changes.retain { c => !(c.before is .View(_)) } }
     // the view following an app that came or went meanwhile is not something done
     if mark.apps != p.plane.slabs.len() + p.plane.things.len() || mark.last_id != p.plane.last_id {
         changes.retain { c => !(c.before is .View(_)) }
@@ -266,8 +269,14 @@ fn Page.step_back(mut p: Page, again: bool) -> desk.act.Answer needs { host.wire
 }
 
 /// Sets the plane as `targets` say, the view last; what is put back out of sight is gone to.
-fn Page.put_back(mut p: Page, targets: [desk.history.State], seconds: f32) needs { host.wire.Wire, host.wire.Server } {
+fn Page.put_back(mut p: Page, targets: [desk.history.State], seconds: f32) needs { std.sys.Fs, host.wire.Wire, host.wire.Server } {
+    // in or out again: the way there brings its own view
+    let stepped = false
     for t in targets {
+        if t is .Inside(id) {
+            if id == 0 { p.step_out() } else { p.step_in(id) }
+            stepped = true
+        }
         if t is .Large(id) { p.fill_with(id) }
         if t is .Dock(at) { p.dock_back(at) }
     }
@@ -297,7 +306,7 @@ fn Page.put_back(mut p: Page, targets: [desk.history.State], seconds: f32) needs
             }
             .View(stop) => { view = .Some(stop) }
             .Sound { id, volume, muted, .. } => p.put_sound(id, volume, muted)
-            .Large(_) | .Dock(_) => {}
+            .Large(_) | .Dock(_) | .Inside(_) => {}
         }
     }
     for id in moving {
@@ -305,7 +314,7 @@ fn Page.put_back(mut p: Page, targets: [desk.history.State], seconds: f32) needs
         p.plane.clear_under(id, moving)
         p.redraw(id)
     }
-    if view is .Some(stop) {
+    if view is .Some(stop) && !stepped {
         p.put_view(stop, seconds)
     } else if shown != 0 {
         p.show_put(shown)
@@ -385,7 +394,11 @@ fn Page.put_view(mut p: Page, stop: desk.trail.Stop, seconds: f32) needs { host.
 }
 
 /// Goes to `id`, put back or set down, when it cannot be seen where it is going. No step of its own.
-fn Page.show_put(mut p: Page, id: u32) needs { host.wire.Wire, host.wire.Server } {
+fn Page.show_put(mut p: Page, id: u32) needs { host.wire.Wire, host.wire.Server, std.sys.Fs } {
+    if p.v.inside.is_some() {
+        if p.inside_id() == id { return }
+        p.step_out()
+    }
     if p.v.board { p.show(false) }
     // an app that fills the view covers what it lies on
     if p.plane.thing_index(id) is .Some(_) { let _ = p.restore_large() } else { p.uncover(id) }

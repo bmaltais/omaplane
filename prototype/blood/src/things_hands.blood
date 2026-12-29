@@ -125,7 +125,8 @@ fn Page.object_event(mut p: Page, ev: desk.ffi.Event) -> bool needs { host.wire.
             .Body(id) | .Frame(id) => if p.is_far(id) { id } else { 0u32 }
             _ => 0u32
         }
-        if far != 0 {
+        if far != 0 && p.v.inside.is_none() {
+            p.tap_down(far, ev.x, ev.y)
             p.select(far)
             p.press_bar(far, ev.x, ev.y)
             return true
@@ -133,9 +134,10 @@ fn Page.object_event(mut p: Page, ev: desk.ffi.Event) -> bool needs { host.wire.
         match under {
             .Body(id) => {
                 p.select(id)
-                if shift {
+                if shift && p.v.inside.is_none() {
                     p.take_to_move(id, ev.x, ev.y, false)
                 } else {
+                    p.tap_down(id, ev.x, ev.y)
                     p.v.grip = .Press { id, x: ev.x, y: ev.y }
                     p.v.held_spot = p.spot_at(id, ev.x, ev.y)
                     let _ = p.told(id, .Press { touch: p.touched(id, p.v.held_spot, ev.x, ev.y) })
@@ -154,7 +156,7 @@ fn Page.object_event(mut p: Page, ev: desk.ffi.Event) -> bool needs { host.wire.
             }
             _ => {
                 // a press elsewhere lets go of the focused one
-                if p.v.thing != 0 {
+                if p.v.thing != 0 && p.v.inside.is_none() {
                     p.v.thing = 0
                     p.things_old = true
                 }
@@ -185,7 +187,7 @@ fn Page.object_event(mut p: Page, ev: desk.ffi.Event) -> bool needs { host.wire.
             .Press { id, .. } => {
                 let touch = p.touched(id, p.v.held_spot, ev.x, ev.y)
                 let _ = p.told(id, .Release { touch })
-                if p.told(id, .Click { touch: p.touched(id, p.v.held_spot, ev.x, ev.y) }) {
+                if !p.tap_up(id) && p.told(id, .Click { touch: p.touched(id, p.v.held_spot, ev.x, ev.y) }) {
                     let _ = p.act(desk.act.call("thing.next").word("thing", thing_name(id)))
                 }
             }
@@ -208,6 +210,8 @@ fn Page.object_event(mut p: Page, ev: desk.ffi.Event) -> bool needs { host.wire.
             let touch = p.touched(at, p.spot_at(at, p.v.at[0], p.v.at[1]), p.v.at[0], p.v.at[1])
             if !p.told(at, .Wheel { touch, notches: ev.y }) { return true }
         }
+        // from inside, what its app has no use for brings it nearer
+        if p.v.inside.is_some() { return false }
         let o = p.plane.object(at)
         let edge = 2.0 * o.half * std.f32.pow(NOTCH, ev.y)
         let _ = p.act(desk.act.call("thing.size").word("thing", thing_name(at)).num("edge", std.f32.clamp(std.f32.round(edge), 2.0 * o.sizing.least, 2.0 * o.sizing.most)))
@@ -219,6 +223,10 @@ fn Page.object_event(mut p: Page, ev: desk.ffi.Event) -> bool needs { host.wire.
         if p.v.hands.keys != 0 || p.does(p.v.seat.focus) == desk.scene.TYPE { return false }
         // the focused thing's app first
         if p.v.thing != 0 && !p.told(p.v.thing, .Key { key: ev.key }) { return true }
+        if (ev.key == desk.ffi.XK_ENTER || ev.key == desk.ffi.XK_KEYPAD_ENTER) && p.v.inside.is_none() && p.plane.thing_index(p.v.thing) is .Some(_) && ev.mods & desk.ffi.REPEAT == 0 {
+            let _ = p.act(desk.act.call("app.maximize").word("app", thing_name(p.v.thing)))
+            return true
+        }
         // a key of its menu's rows, for the thing pointed at or focused
         if ev.mods & desk.ffi.REPEAT != 0 { return false }
         let id = if p.v.over_thing != 0 { p.v.over_thing } else { p.v.thing }
@@ -265,6 +273,10 @@ fn Page.drag_thing(mut p: Page, x: f32, y: f32) needs { host.wire.Wire, host.wir
             } else if p.turns_by_drag(id) {
                 p.v.grip = .Turn { id, x, y, at: now, right: 0.0, down: 0.0 }
                 p.act_thing("thing.turn", id, x - from_x, y - from_y)
+            } else if p.v.inside.is_some() {
+                // from inside nothing is moved: the drag turns the view
+                p.v.grip = .Nothing
+                p.orbit(from_x, from_y, false)
             } else {
                 p.v.grip = .Nothing
                 p.take_to_move(id, from_x, from_y, false)
