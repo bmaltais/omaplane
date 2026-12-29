@@ -1,0 +1,379 @@
+/// The console as it is shown: a column for the computer's output and one for its input, and one for each app on
+/// the plane that has made sound. It is told what the desktop knows and what was done to it in `Message`s, and
+/// describes itself as `Element`s; nothing of drawing or of the desk is known here. The sound system is the truth
+/// (sound.blood); what is asked of it waits in a list until `flush` sends it.
+namespace console.mix
+
+/// Columns at most, and a column's width and the room beside the outer ones.
+pub const MOST: u64 = 12
+pub const STRIP_W: f32 = 145.0
+pub const SIDE: f32 = 10.0
+/// The computer's own two columns; those of apps are numbered on from them.
+pub const SPEAKERS: u32 = 1
+pub const MICROPHONE: u32 = 2
+
+/// An app on the plane: a number that stays its own (not 0), and its name as on its title bar.
+pub struct App { key: u64, name: str }
+
+/// What the console is told.
+pub enum Message {
+    /// The apps on the plane; which app each sounding process belongs to (those of `pids` that are of one); and
+    /// how many columns there is room for on each side of it.
+    Plane { apps: Vec<App>, owners: Vec<(i32, u64)>, left: u64, right: u64 }
+    /// A dial turned or a mute key pressed.
+    Volume { column: u32, to: f32 }
+    Mute { column: u32, on: bool }
+}
+
+pub struct Column {
+    id: u32
+    /// Its app's key; 0 for the computer's own.
+    app: u64
+    /// What names it in a message of the person: speakers, microphone, or its number.
+    word: str
+    name: str
+    /// Percent, whole.
+    volume: f32
+    muted: bool
+    /// What it puts out now, 0 to 1.
+    level: f32
+    /// Nothing to act on: no sound system, or no such device.
+    off: bool
+    /// How often a person has set it (undo tells their changes from those made elsewhere).
+    hands: u32 = 0
+    /// When it fell silent (ns); 0 while it sounds.
+    quiet_since: u64 = 0
+    /// The sound system's numbers of what it stands for.
+    ids: Vec<u32> = []
+    /// Set while its app played nothing: given to what it plays next.
+    held_volume: Option<f32> = .None
+    held_mute: Option<bool> = .None
+}
+
+/// Something to ask of the sound system.
+@derive(Copy)
+struct Ask { what: console.sound.What, id: u32, volume: Option<f32> = .None, mute: Option<bool> = .None }
+
+pub struct Mixer {
+    sound: console.sound.Sound
+    /// Left to right.
+    columns: Vec<Column> = []
+    /// How many columns it reaches left of where the computer's own two stand when they are alone.
+    lead: u64 = 0
+    /// Four made-up columns that stand for nothing, for pictures and checks.
+    demo: bool = false
+    /// Levels are wanted.
+    metering: bool = false
+    next: u32 = 3
+    apps: Vec<App> = []
+    owners: Vec<(i32, u64)> = []
+    left: u64 = 0
+    right: u64 = 0
+    asks: Vec<Ask> = []
+}
+
+/// What a `read` or `take` changed: the columns or their values, or only levels.
+@derive(Copy)
+pub struct Changed { columns: bool = false, levels: bool = false }
+
+fn column(id: u32, word: str, name: str) -> Column {
+    Column { id, app: 0, word: word.clone(), name: name.clone(), volume: 0.0, muted: false, level: 0.0, off: true }
+}
+
+/// Not connected: the computer's two columns, off.
+pub fn alone() -> Mixer {
+    Mixer { sound: console.sound.none(), columns: [column(SPEAKERS, "speakers", "Speakers"), column(MICROPHONE, "microphone", "Microphone")] }
+}
+
+/// The four columns of the made-up console; their values are whoever shows them's.
+pub fn demo() -> Mixer {
+    let names: [str; 4] = ["Browser", "Music", "Speakers", "Microphone"]
+    let columns: Vec<Column> = []
+    for i in 0..4u32 {
+        columns.push(Column { off: false, ..column(3 + i, "$i", names[i.to_u64()]) })
+    }
+    Mixer { sound: console.sound.none(), columns, lead: 1, demo: true }
+}
+
+pub fn Mixer.fd(m: Mixer) -> i32 { m.sound.fd() }
+
+/// Connects to the sound system, again after it was lost. Answers come through `read`.
+pub fn Mixer.connect(mut m: Mixer) needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.os.Libc } {
+    if m.demo || m.sound.fd() >= 0 { return }
+    m.sound = console.sound.open()
+    m.sound.meter(m.metering)
+}
+
+/// Takes in what the sound system has said. Never waits.
+pub fn Mixer.read(mut m: Mixer) -> Changed needs { std.sys.Net, std.os.Libc } {
+    if m.demo { return Changed {} }
+    let said = m.sound.read()
+    // with no sound system there is nothing of any app to act on: their columns go, until it is told anew
+    if m.sound.fd() < 0 { m.apps.clear() }
+    let out = Changed { levels: said.levels }
+    if said.sources { out.columns = m.arrange(m.sound.sources(), std.perf.now_ns()) }
+    if said.levels && m.take_levels(m.sound.sources()) { out.levels = true }
+    out
+}
+
+/// Sends what has been asked.
+pub fn Mixer.flush(mut m: Mixer) needs { std.sys.Net, std.os.Libc } {
+    for a in std.mem.take(mut m.asks) {
+        if a.volume is .Some(to) { m.sound.set_volume(a.what, a.id, to) }
+        if a.mute is .Some(on) { m.sound.set_mute(a.what, a.id, on) }
+    }
+}
+
+/// Levels are read from now on, or no longer.
+pub fn Mixer.meter(mut m: Mixer, on: bool) needs { std.sys.Net, std.os.Libc } {
+    if on == m.metering { return }
+    m.metering = on
+    m.sound.meter(on)
+}
+
+/// The processes that play, to be said whose they are.
+pub fn Mixer.pids(m: Mixer) -> Vec<i32> {
+    let out: Vec<i32> = []
+    for s in m.sound.sources() {
+        if s.what == .Stream && s.pid > 0 && !out.contains(s.pid) { out.push(s.pid) }
+    }
+    out
+}
+
+/// Does what it is told. True if a column or a value changed.
+pub fn Mixer.take(mut m: Mixer, told: Message) -> bool {
+    if m.demo { return false }
+    match told {
+        .Plane { apps, owners, left, right } => {
+            m.apps = apps.clone()
+            m.owners = owners.clone()
+            m.left = left
+            m.right = right
+            m.arrange(m.sound.sources(), std.perf.now_ns())
+        }
+        .Volume { column, to } => m.set(column, .Some(std.f32.round(std.f32.clamp(to, 0.0, 100.0))), .None)
+        .Mute { column, on } => m.set(column, .None, .Some(on))
+    }
+}
+
+fn kind_of(c: Column) -> console.sound.What {
+    if c.id == SPEAKERS { .Output } else if c.id == MICROPHONE { .Input } else { .Stream }
+}
+
+/// A person's change to column `id`.
+fn Mixer.set(mut m: Mixer, id: u32, volume: Option<f32>, mute: Option<bool>) -> bool {
+    let .Some(i) = m.index(id) else { return false }
+    if m.columns[i].off { return false }
+    let changed = (volume is .Some(v) && v != m.columns[i].volume) || (mute is .Some(on) && on != m.columns[i].muted)
+    if !changed { return false }
+    if volume is .Some(v) { m.columns[i].volume = v }
+    if mute is .Some(on) { m.columns[i].muted = on }
+    m.columns[i].hands += 1
+    let what = kind_of(m.columns[i])
+    if m.columns[i].ids.is_empty() {
+        if volume is .Some(v) { m.columns[i].held_volume = .Some(v) }
+        if mute is .Some(on) { m.columns[i].held_mute = .Some(on) }
+    }
+    for n in m.columns[i].ids { m.asks.push(Ask { what, id: n, volume, mute }) }
+    true
+}
+
+pub fn Mixer.index(m: Mixer, id: u32) -> Option<u64> {
+    for i in 0..m.columns.len() { if m.columns[i].id == id { return .Some(i) } }
+    .None
+}
+
+/// The column a person means: by its word, the key of its app, or its name; of several the newest.
+pub fn Mixer.find(m: Mixer, name: str) -> Option<u32> {
+    for c in m.columns { if c.word == name { return .Some(c.id) } }
+    let wanted = std.text.ascii_lower_str(name)
+    let found: Option<u32> = .None
+    for c in m.columns {
+        if std.text.ascii_lower_str(c.name) == wanted && (found.is_none() || c.id > (found ?? 0u32)) { found = .Some(c.id) }
+    }
+    found
+}
+
+/// The column of the app `key`.
+pub fn Mixer.of_app(m: Mixer, key: u64) -> Option<u32> {
+    for c in m.columns { if c.app == key && key != 0 { return .Some(c.id) } }
+    .None
+}
+
+fn Mixer.owner(m: Mixer, pid: i32) -> u64 {
+    for o in m.owners { if o.0 == pid { return o.1 } }
+    0
+}
+
+fn Mixer.name_of(m: Mixer, key: u64) -> Option<str> {
+    for a in m.apps { if a.key == key { return .Some(a.name.clone()) } }
+    .None
+}
+
+/// What an app's column takes from its streams; without any it keeps what it showed, and rests.
+fn Mixer.gather(mut m: Mixer, move c: Column, sources: [console.sound.Source], now: u64) -> Column {
+    let ids: Vec<u32> = []
+    let volume: f32 = 0.0
+    let muted = true
+    let level: f32 = 0.0
+    let sounding = false
+    for s in sources {
+        if s.what != .Stream || m.owner(s.pid) != c.app { continue }
+        ids.push(s.id)
+        volume = std.f32.max(volume, std.f32.round(s.volume))
+        muted = muted && s.muted
+        level = std.f32.max(level, s.level)
+        sounding = sounding || s.sounding
+    }
+    if !ids.is_empty() {
+        c.volume = c.held_volume ?? volume
+        c.muted = c.held_mute ?? muted
+        if c.held_volume.is_some() || c.held_mute.is_some() {
+            for n in ids { m.asks.push(Ask { what: .Stream, id: n, volume: c.held_volume, mute: c.held_mute }) }
+            c.held_volume = .None
+            c.held_mute = .None
+        }
+    }
+    c.ids = move ids
+    c.level = level
+    c.quiet_since = if sounding { 0u64 } else if c.quiet_since == 0 { now } else { c.quiet_since }
+    c
+}
+
+/// The computer's output or input as the sound system has it, off when it has none.
+fn device(move c: Column, sources: [console.sound.Source]) -> Column {
+    let what = kind_of(c)
+    c.off = true
+    c.ids.clear()
+    c.volume = 0.0
+    c.muted = false
+    c.level = 0.0
+    for s in sources {
+        if s.what != what { continue }
+        c.off = false
+        c.ids.push(s.id)
+        c.volume = std.f32.round(s.volume)
+        c.muted = s.muted
+        c.level = s.level
+    }
+    c
+}
+
+/// What is seen of the columns, to tell whether anything changed.
+fn Mixer.look(m: Mixer) -> str {
+    let out = "${m.lead}"
+    for c in m.columns { out.push("|${c.id} ${c.name} ${c.volume} ${c.muted} ${c.off} ${c.level}") }
+    out
+}
+
+/// Sets the columns by the plane and by `sources`: those of apps that are gone go, those of apps that newly
+/// sound come, and each shows what the sound system says.
+fn Mixer.arrange(mut m: Mixer, sources: [console.sound.Source], now: u64) -> bool {
+    let was = m.look()
+    let kept: Vec<Column> = []
+    let lead = m.lead
+    for i in 0..m.columns.len() {
+        let c = m.columns[i].clone()
+        if c.app == 0 {
+            kept.push(device(c, sources))
+        } else if m.name_of(c.app) is .Some(name) {
+            c.name = name
+            kept.push(m.gather(c, sources, now))
+        } else if i < m.lead {
+            // its app is gone
+            lead -= 1
+        }
+    }
+    m.columns = move kept
+    m.lead = lead
+    for s in sources {
+        if s.what != .Stream || !s.sounding { continue }
+        let key = m.owner(s.pid)
+        if key == 0 || m.of_app(key).is_some() { continue }
+        let .Some(name) = m.name_of(key) else { continue }
+        let new = Column { app: key, off: false, ..column(m.next, "${m.next}", name) }
+        if m.add(m.gather(new, sources, now)) { m.next += 1 }
+    }
+    was != m.look()
+}
+
+/// Puts a new column at the end that has room, the shorter side first; without room the one that has been
+/// silent longest gives way. False when all sound and there is no room.
+fn Mixer.add(mut m: Mixer, move c: Column) -> bool {
+    let beyond = m.columns.len() - std.num.min(m.lead + 2, m.columns.len())
+    let room = m.columns.len() < MOST
+    if room && m.left > 0 && (m.lead <= beyond || m.right == 0) {
+        let all: Vec<Column> = [c]
+        for old in m.columns { all.push(old.clone()) }
+        m.columns = move all
+        m.lead += 1
+        m.left -= 1
+        return true
+    }
+    if room && m.right > 0 {
+        m.columns.push(c)
+        m.right -= 1
+        return true
+    }
+    let quiet: Option<u64> = .None
+    for i in 0..m.columns.len() {
+        if m.columns[i].app == 0 || m.columns[i].quiet_since == 0 { continue }
+        if quiet is .Some(q) && m.columns[q].quiet_since <= m.columns[i].quiet_since { continue }
+        quiet = .Some(i)
+    }
+    let .Some(i) = quiet else { return false }
+    m.columns[i] = c
+    true
+}
+
+/// New levels; true if one that is shown moved.
+fn Mixer.take_levels(mut m: Mixer, sources: [console.sound.Source]) -> bool {
+    let moved = false
+    for i in 0..m.columns.len() {
+        let level: f32 = 0.0
+        for s in sources {
+            if s.what == kind_of(m.columns[i]) && m.columns[i].ids.contains(s.id) { level = std.f32.max(level, s.level) }
+        }
+        if level != m.columns[i].level { moved = true }
+        m.columns[i].level = level
+    }
+    moved
+}
+
+/// What an element is.
+@derive(Copy, Eq)
+pub enum Role { Title, Dial, Meter, Mute, Tray, Key }
+
+/// The faces of the console: the level panel, the leaning one, and the floor of the tray let into that one.
+@derive(Copy, Eq)
+pub enum Face { Level, Lean, Floor }
+
+/// One thing on the console. `x y w h`: its place on its face, from the console's left edge, and from the crease
+/// (the level panel) or from the far edge (the leaning one); a title's is its middle. `word`: its column's, or
+/// the key's number.
+pub struct Element { role: Role, word: str, name: str, face: Face, x: f32, y: f32, w: f32, h: f32, off: bool }
+
+pub fn Mixer.width(m: Mixer) -> f32 { 2.0 * SIDE + STRIP_W * m.columns.len().to_f32() }
+
+fn element(role: Role, word: str, face: Face, x: f32, y: f32, w: f32, h: f32) -> Element {
+    Element { role, word: word.clone(), name: "", face, x, y, w, h, off: false }
+}
+
+/// Every element, column by column from the left, then the tray and the transport keys.
+pub fn Mixer.elements(m: Mixer) -> Vec<Element> {
+    let out: Vec<Element> = []
+    for i in 0..m.columns.len() {
+        let word: str = m.columns[i].word.clone()
+        let off = m.columns[i].off
+        let mid = std.f32.floor(SIDE + STRIP_W * i.to_f32() + STRIP_W * 0.5)
+        out.push(Element { name: m.columns[i].name.clone(), off, ..element(.Title, word, .Lean, mid, 28.0, STRIP_W - 12.0, 0.0) })
+        out.push(Element { off, ..element(.Dial, word, .Floor, mid - 28.0, 71.0, 56.0, 56.0) })
+        out.push(Element { off, ..element(.Meter, word, .Lean, mid - 29.0, 188.0, 58.0, 146.0) })
+        out.push(Element { off, ..element(.Mute, word, .Level, mid - 36.0, 14.0, 72.0, 28.0) })
+    }
+    out.push(element(.Tray, "", .Lean, SIDE + 6.0, 50.0, m.width() - 2.0 * SIDE - 12.0, 119.0))
+    for k in 0..3u32 {
+        out.push(element(.Key, "$k", .Level, 20.0 + 48.0 * k.to_f32(), 56.0, 40.0, 28.0))
+    }
+    out
+}

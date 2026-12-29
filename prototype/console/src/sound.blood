@@ -13,6 +13,8 @@ const NONE_INDEX: u32 = 4294967295
 const CONTROL: u32 = 4294967295
 /// Levels a second.
 const RATE: u32 = 30
+/// What a recording of ours that only reads a level carries.
+const METER_MARK: str = "omaplane.meter"
 
 const ERROR: u32 = 0
 const REPLY: u32 = 2
@@ -110,6 +112,9 @@ fn cookie() -> Vec<u8> needs { std.sys.Env, std.sys.Fs } {
     if out.len() != 256 { out = Vec.filled(256, 0u8) }
     out
 }
+
+/// Not connected: no sources, and `fd` is -1.
+pub fn none() -> Sound { Sound {} }
 
 /// Connects. With no sound system there, the answer has no sources and `fd` is -1.
 pub fn open() -> Sound needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.os.Libc } {
@@ -411,13 +416,14 @@ fn recordings(mut r: In, us: u32) -> Vec<u32> {
         r.usec()
         let _ = r.str()
         let _ = r.str()
-        let _ = r.proplist()
+        // a meter is no use of the microphone: two desks would else hold it open for each other
+        let meter = !prop(r.proplist(), METER_MARK).is_empty()
         let corked = r.flag()
         let _ = r.volumes()
         for _ in 0..3u64 { let _ = r.flag() }
         r.format()
         if r.bad { break }
-        if client != us && !corked { out.push(source) }
+        if client != us && !meter && !corked { out.push(source) }
     }
     out
 }
@@ -492,7 +498,7 @@ fn Sound.record(mut s: Sound, what: What, id: u32, source: u32, stream: u32) nee
     for no in [false, false, false, false, false, true, false] { o.flag(no) }
     o.flag(true)
     o.flag(false)
-    o.proplist([("media.name", "level")])
+    o.proplist([("media.name", "level"), (METER_MARK, "1")])
     o.u32(stream)
     o.flag(false)
     o.flag(true)
@@ -537,7 +543,8 @@ pub fn Sound.meter(mut s: Sound, on: bool) needs { std.sys.Net, std.os.Libc } {
     s.meter_streams()
 }
 
-/// Gives a source a volume, keeping the balance of its channels. The server says when it has it.
+/// Gives a source a volume, keeping the balance of its channels. The server says when it has it; `sources` has
+/// it at once.
 pub fn Sound.set_volume(mut s: Sound, what: What, id: u32, to: f32) needs { std.sys.Net, std.os.Libc } {
     let have: Vec<u32> = []
     for t in s.streams { if what == .Stream && t.id == id { have = t.volumes.clone() } }
@@ -551,6 +558,9 @@ pub fn Sound.set_volume(mut s: Sound, what: What, id: u32, to: f32) needs { std.
     o.u32(id)
     if what != .Stream { o.none() }
     o.volumes(new)
+    for t in mut s.streams { if what == .Stream && t.id == id { t.volumes = new.clone() } }
+    for d in mut s.sinks { if what == .Output && d.id == id { d.volumes = new.clone() } }
+    for d in mut s.inputs { if what == .Input && d.id == id { d.volumes = new.clone() } }
     s.send(o)
 }
 
@@ -559,5 +569,8 @@ pub fn Sound.set_mute(mut s: Sound, what: What, id: u32, on: bool) needs { std.s
     o.u32(id)
     if what != .Stream { o.none() }
     o.flag(on)
+    for t in mut s.streams { if what == .Stream && t.id == id { t.muted = on } }
+    for d in mut s.sinks { if what == .Output && d.id == id { d.muted = on } }
+    for d in mut s.inputs { if what == .Input && d.id == id { d.muted = on } }
     s.send(o)
 }
