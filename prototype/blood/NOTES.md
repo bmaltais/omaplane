@@ -1009,3 +1009,22 @@ Form 2 of issue 28 is the row; the model of the plane (form 1) and drawing back 
 - A terminal's frame on the card, idle RTX 3090 (210 MHz, so only the ratio says much): 2.5 ms without the dock,
   3.5 ms with it. The plane is not redrawn; the extra is the kept picture of the plane laid over and the tray.
 
+
+## Title bars that keep their size (2026-12-28, `prototype/blood-bars`, issue 25)
+
+- `bar.blood` `bar_at(scale)` is the one rule; `bar_view.blood` `Page.bar_at(i)` asks it with the scale the window's
+  top edge is seen at (the least of the two ways, so a leaning bar is still tall enough). Solids, shadows, keys,
+  ink, icons, pictures and the pick all ask that.
+- The bar is 38 px and a key 24 px at every scale from 0.4 up: 24 is the least target (WCAG 2.5.8) and was already
+  the size at rest, so farther out it cannot shrink. Nearer, the slab's top edge comes down to the app's; farther,
+  the bar grows over the app's top, whose picture is cut there.
+- Below 0.4 ("far") a window has no keys and no picture: tile or icon and name; all inside the rim is the handle
+  (click: `app.go`, drag: move).
+- Keys are the look's small keys (`look.parts.icon_key`) as solids, down while pressed or on, without fillet or
+  slot (no room). Their heights change at once, not eased.
+- **Heights and room do not follow the view.** They are the plane's (stored, undone); a zoom that moved what rests
+  on a bar would be the jumping the owner complained of. A window over another's bar strip may, nearer, float over
+  the few units the bar has left.
+- Left: the far view of the console and cubes; icons larger than 32 px for the far view (shown at 32); a fade at
+  0.4 instead of the switch; easing of key heights; pictures of a second look; two quick clicks on a far window
+  go to it before the second can fill the view.

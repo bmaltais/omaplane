@@ -248,6 +248,9 @@ The desk's shadow falls on an app's picture as it does on the slab under it. "Sh
 (`build/desk --change app.shadows=20 --app foot`; it is yours, not a look's, and no preset holds it). Nothing
 outside a shadow changes. In full shadow at 50 % the worst case of text at 4.5 to 1 falls to about 3.6.
 
+A window's title bar and keys keep their size on the screen at any zoom and lean (a key is at least 24 px). Seen
+smaller than 0.4 a window shows its icon and name instead: click it to go there, drag it to move it.
+
 ## The search
 
 Press `/` (or `Super+Space`, also while an app has the keys; the app is told nothing of it) and type. One field
