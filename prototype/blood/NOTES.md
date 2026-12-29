@@ -954,8 +954,9 @@ go near an edge hung 51 to 96 px up: the smooth way down past an edge was also u
   directions: side by side the sum, one behind the other the greater. Against rays over eight pairs it was never
   darker than the truth (0.001) and missed by 0.03 in the mean; a product was up to 0.09 darker, the plain sum
   0.15.
-- **Strength:** "Shade around objects" (`light.surround`, in every set; 100 is as Cycles). At 75 it reads a
-  touch cleaner above the console's tall back edge and still passes the Blender check; 0 costs nothing.
+- **Strength:** "Shade around objects" (`light.surround`, in every set; 100 is as Cycles). At 75 the pale
+  canvas above the console's tall back edge stays a touch cleaner (tried by eye, not run against Cycles); 0 costs
+  nothing.
 - **Lamps** (lamp.wgsl): no picture per lamp. Every solid is asked along the ray to each lamp (boxes as before,
   balls by the ray's nearest pass), and the fine relief (knobs, keys, a tray's wall) by the same element sweep
   the sun uses, from the three tiles towards the lamp. A shadow map per lamp was weighed: what is above a lamp
@@ -972,3 +973,10 @@ go near an edge hung 51 to 96 px up: the smooth way down past an edge was also u
   the lamps' shadows about 0.23). On an idle clock both read about three times as much. No new images; the sun's
   block is 8 KB (3.5). Nothing is drawn at rest. A slower computer: "Around" at 0 drops the sky's cost, lamp
   brightness 0 the lamps'; choosing that by the measured time is not built.
+- **Against Cycles** (62 scenes, the check as corrected, the same for old and new): 53 places differed before,
+  28,000 pixels; 5 now, 3,400. All five differed before: two sun edges (random-23, -25) and, by day, lamp light
+  that the desk mixes into a pale face by design and Cycles adds (two-cubes, random-27, -29; the sky dim makes
+  the first two a little larger). Left, not of this work: windows and the console passing through each other
+  while dragged, and things' height over free ground ("at rest wrong").
+- **The check's ball and ring scenes showed cubes** (a new thing turns into the kept shape, and the picture was
+  taken first); they pause it now.
