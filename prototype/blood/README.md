@@ -208,8 +208,12 @@ floating app is moved and resized freely. To use an app that lies under a floati
 they trade places (the floating one steps aside, 0.65 s; with reduced motion at once), and the keys and the pointer
 are the wanted app's from the start. Things ride on floating apps. Undo takes a drag back, floating and all.
 
-A double click on the bar, the maximize key or `app.maximize` makes the app as
-large as the window and flies straight onto it; the same again puts app and view back. The fit key (the app's
+A double click on the bar, the maximize key or `app.maximize` maximizes the app: the view stays, and
+the window rises from its place, turns square to you and grows to the screen in one movement, then lies flat: bar on
+top, no rim, no shadow or light of the plane. The same again is that movement backwards; pressed on the way, it
+turns round from there. Its place on the plane stays its own. Other apps are paused while it covers everything, and
+going to one, or a new window, flies it back first. Full screen asked by the app (a video, `F11`) is the same
+without the bar. The time is a setting (Maximize time, 0.35 s; reduced motion: at once). The fit key (the app's
 shape between two edges), a middle click on the bar or `app.fit` changes only the view: as close as shows the whole
 app, its size and shape kept; the same again goes back. An app can ask for
 maximize, full screen, a move or a resize itself. `Backspace` is `view.back` when no app has the keys and no field
