@@ -1,0 +1,71 @@
+/// The sound module alone, for the checks (tools/sound.sh): prints the sources, does one change, or watches.
+///   probe list | volume WHAT ID PERCENT | mute WHAT ID on|off | watch MILLISECONDS
+/// WHAT is stream, output or input. `watch` reads the levels too and prints the sources whenever they change.
+namespace console.probe
+
+fn said(what: console.sound.What) -> str {
+    match what {
+        .Stream => "stream"
+        .Output => "output"
+        .Input => "input"
+    }
+}
+
+fn kind(word: str) -> console.sound.What {
+    if word == "output" { .Output } else if word == "input" { .Input } else { .Stream }
+}
+
+fn say(line: str) needs { std.sys.Stdio } {
+    try { std.sys.Stdio.write_out("$line\n")? } catch { std.sys.IoError { .. } => { std.sys.Stdio.eprintln("probe: could not write") } }
+}
+
+fn print(s: console.sound.Sound) needs { std.sys.Stdio } {
+    for x in s.sources() {
+        say("${said(x.what)} ${x.id} pid ${x.pid} volume ${std.f32.round(x.volume).to_i32()} muted ${x.muted} sounding ${x.sounding} level ${std.f32.round(x.level * 100.0).to_i32()} name ${x.name}")
+    }
+}
+
+/// Reads for so long; prints at each change when `tell`.
+fn wait(mut s: console.sound.Sound, ms: u64, tell: bool) needs { std.sys.Net, std.os.Libc, std.sys.Stdio, std.sys.Clock } {
+    let end = std.perf.now_ns() + ms * 1000000
+    while std.perf.now_ns() < end {
+        let c = s.read()
+        if tell && (c.sources || c.levels) {
+            say("-- ${std.f32.round(std.perf.now_ns().to_f32()).to_u64() / 1000000}")
+            print(s)
+        }
+        std.sys.Clock.sleep(std.time.millis(5))
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    provide { std.os.Libc } { run() }
+    0
+}
+
+fn run() needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Stdio, std.sys.Clock, std.os.Libc } {
+    let args = std.os.args()
+    let s = console.sound.open()
+    if s.fd() < 0 {
+        say("no sound system")
+        return
+    }
+    let how: str = if args.is_empty() { "list" } else { args[0].clone() }
+    if how == "watch" {
+        s.meter(true)
+        wait(mut s, std.num.parse_u64(if args.len() > 1 { args[1].clone() } else { "1000" }) catch { std.Malformed { .. } | std.Overflow => { 1000u64 } }, true)
+        return
+    }
+    wait(mut s, 200, false)
+    if (how == "volume" || how == "mute") && args.len() == 4 {
+        let id = std.num.parse_u64(args[2].clone()) catch { std.Malformed { .. } | std.Overflow => { 0u64 } }
+        if how == "mute" {
+            s.set_mute(kind(args[1].clone()), id.to_u32(), args[3] == "on")
+        } else {
+            let v = std.num.parse_f32(args[3].clone()) catch { std.Malformed { .. } => { 0.0 } }
+            s.set_volume(kind(args[1].clone()), id.to_u32(), v)
+        }
+        wait(mut s, 200, false)
+    }
+    print(s)
+}

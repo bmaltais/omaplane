@@ -119,7 +119,7 @@ part_quit() {
   shell=$(ask '#{pane_pid}')
 
   # a second desk beside it takes nothing
-  build/desk --stats >"$dir/second.log" 2>&1 &
+  build/desk --demo-sound --stats >"$dir/second.log" 2>&1 &
   first=$!
   logged "the second desk" "$dir/second.log" '^plane'
   sleep 1

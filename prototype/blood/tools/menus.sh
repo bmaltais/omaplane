@@ -91,7 +91,7 @@ inside() { # every spot of the open menu lies in the window
 
 args=(--stats --do 'app.start test-alpha' --do 'thing.start cube')
 [ "$part" = sun ] || args+=(--night --do 'setting.set menu.form 0')
-build/desk "${args[@]}" >"$dir/desk.log" 2>&1 &
+build/desk --demo-sound "${args[@]}" >"$dir/desk.log" 2>&1 &
 desk=$!
 until_ "the app is there" plane "slab.1 running"
 until_ "the cube is there" things "thing.2 at"

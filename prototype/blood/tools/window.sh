@@ -121,7 +121,7 @@ logged() { # what, file, extended regular expression
 run() {
   stop
   : >"$dir/desk.log"
-  build/desk --stats --app-wait 2 "$@" >"$dir/desk.log" 2>&1 &
+  build/desk --demo-sound --stats --app-wait 2 "$@" >"$dir/desk.log" 2>&1 &
   desk=$!
 }
 # field 1..4 (x, y, width, height) of slab $1

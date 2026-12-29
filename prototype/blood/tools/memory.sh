@@ -101,13 +101,13 @@ if [ "$part" = apps ]; then
   # at the start there is nothing to do without it: a plain sentence
   full
   status=0
-  timeout 30 build/desk --stats >"$out/start.log" 2>&1 || status=$?
+  timeout 30 build/desk --demo-sound --stats >"$out/start.log" 2>&1 || status=$?
   [ "$status" = 3 ] && grep -q 'graphics card is full: the desk needs about [0-9]* MB' "$out/start.log" ||
     fail "the start on a full card: exit $status, $(cat "$out/start.log")"
   say "at the start: $(grep -o 'the desk needs about [0-9]* MB' "$out/start.log" || true)"
   room
 
-  build/desk --stats --change app.shadows=0 --app "foot -o csd.preferred=none -o pad=0x0 -o colors-dark.background=0000ff -W 40x10 bash --norc" \
+  build/desk --demo-sound --stats --change app.shadows=0 --app "foot -o csd.preferred=none -o pad=0x0 -o colors-dark.background=0000ff -W 40x10 bash --norc" \
     --app "env -u VK_INSTANCE_LAYERS vkcube --wsi wayland" >"$out/desk.log" 2>&1 &
   desk=$!
   pointer_up
@@ -158,7 +158,7 @@ if [ "$part" = apps ]; then
   alive "the end"
   swaymsg -q kill
 else
-  build/desk --stats >"$out/desk.log" 2>&1 &
+  build/desk --demo-sound --stats >"$out/desk.log" 2>&1 &
   desk=$!
   pointer_up
   until_ "the desk" test -s "$out/desk.log"

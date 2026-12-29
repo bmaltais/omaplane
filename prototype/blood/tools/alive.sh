@@ -79,7 +79,7 @@ apart() {
 same() {
   local name=$1 d
   shift
-  build/desk "$@" --shot "$out/$name-offscreen.png" >/dev/null
+  build/desk --demo-sound "$@" --shot "$out/$name-offscreen.png" >/dev/null
   for _ in $(seq 25); do
     grim "$out/$name.png"
     d=$(apart "$out/$name.png" "$out/$name-offscreen.png")
@@ -108,7 +108,7 @@ rest() {
 ticks() { awk '{ print $14 + $15 }' "/proc/$desk/stat"; }
 rss() { awk '/^VmRSS/ { print $2 }' "/proc/$desk/status"; }
 # where a thing is, with these view options
-at() { local id=$1; shift; build/desk "$@" --where "$id"; }
+at() { local id=$1; shift; build/desk --demo-sound "$@" --where "$id"; }
 # the pointer goes to a part of the board; or clicks it
 over() { read -r x y <<<"$(at "$1" --view board)"; point "to $x $y"; }
 tap() { over "$1"; point down; point up; settle; }
@@ -119,7 +119,7 @@ rdrag() { point "to $1 $2"; right press; point "to $3 $4"; right release; settle
 value() { state | sed "s/.* $1 \([^ ]*\).*/\1/"; }
 
 # the pictures are held against offscreen ones, which have no pointer (tools/lying.sh checks the lying one)
-build/desk --stats --change pointer.lies=0 >"$out/desk.log" 2>&1 &
+build/desk --demo-sound --stats --change pointer.lies=0 >"$out/desk.log" 2>&1 &
 desk=$!
 pointer=
 trap 'kill "$desk" $pointer 2>/dev/null || true' EXIT
@@ -650,19 +650,6 @@ typing)
 turn)
   export SWAYSOCK
   SWAYSOCK=$(find "$OMAPLANE_HEADLESS" -maxdepth 1 -type s -name 'sway-ipc.*' | head -1)
-  # a right click is no drag: a few pixels do nothing, on the ground and on a key
-  read -r x y <<<"$(at desk.mute.0)"
-  for spot in "300 500" "$x $y"; do
-    point "to $spot"
-    [ "$spot" = "300 500" ] || has "hover desk.mute.0"
-    settle
-    a=$(frames)
-    right press
-    point "to $((${spot% *} + 2)) $((${spot#* } + 1))"
-    right release
-    settle
-    [ "$a" = "$(frames)" ] || fail "a right click at $spot drew $(($(frames) - a)) frames"
-  done
   point "to 1500 900"
   settle
   # sideways turns, up leans, both at once: 75 px left and 80 up are 30 degrees and 20
@@ -740,6 +727,23 @@ turn)
   before=$(value mute)
   click $((x2 - 80)) $((y2 - 60))
   [ "$before" != "$(value mute)" ] || fail "turned, the dragged desk is not where the pointer took it"
+  # last, since a menu on a key leaves the focus there
+  # a right click is no drag: a few pixels turn nothing, on the ground and on a key; the menu opens there
+  press -M ctrl -k 0 -m ctrl
+  read -r x y <<<"$(at desk.mute.0)"
+  for spot in "300 500" "$x $y"; do
+    point "to $spot"
+    [ "$spot" = "300 500" ] || has "hover desk.mute.0"
+    settle
+    right press
+    point "to $((${spot% *} + 2)) $((${spot#* } + 1))"
+    right release
+    settle
+    has "tilt 0.0 zoom 1.0 pan 0.0,0.0 turn 0.0"
+    grep '^menu:' "$out/desk.log" | tail -1 | grep -q 'open true' || fail "a right click at $spot opened no menu"
+    press -k Escape
+    grep '^menu:' "$out/desk.log" | tail -1 | grep -q 'open false' || fail "Esc left the menu of $spot"
+  done
   ;;
 turnhits)
   # clicks, a dial dragged and wheeled, turned and leaning, and zoomed too

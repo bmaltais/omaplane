@@ -28,7 +28,7 @@ part_outside() {
   for _ in $(seq 60); do [ -S "$(find "$XDG_CONFIG_HOME" -name SingletonSocket 2>/dev/null | head -1)" ] && break; sleep 0.1; done
   [ -n "$(find "$XDG_CONFIG_HOME" -name SingletonSocket | head -1)" ] || fail "no browser runs outside"
   : >"$dir/desk.log"
-  "${DESK:-build/desk}" --stats --do 'app.start google-chrome' >"$dir/desk.log" 2>&1 &
+  "${DESK:-build/desk}" --demo-sound --stats --do 'app.start google-chrome' >"$dir/desk.log" 2>&1 &
   desk=$!
   logged "the browser on a slab" "$dir/desk.log" '^plane.*slab\.1 running.*app_id=(google-chrome|chromium)'
   sleep 1

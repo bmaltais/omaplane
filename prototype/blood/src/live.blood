@@ -4,6 +4,12 @@ namespace desk.app
 
 /// Meters of the desk move at this rate while it plays.
 const METER_HZ: f32 = 30.0
+/// Between two tries for a sound system that is not there, ns.
+const REDIAL_PERIOD: u64 = 2000000000
+/// How long the first word of the sound system is waited for, so that the first picture has its columns, ms.
+const FIRST_WORD_MS: u64 = 200
+/// A window that has drawn no frame for this long is not on the screen: its meters rest, ns.
+const UNSEEN_NS: u64 = 1000000000
 
 fn wait_ms(until: u64) -> i32 {
     if until == 0 { return -1 }
@@ -12,7 +18,7 @@ fn wait_ms(until: u64) -> i32 {
 }
 
 /// What one event of the window does: to the apps when it is theirs, else to the page.
-fn Page.event(mut p: Page, win: u64, ev: desk.ffi.Event) needs { desk.ffi.Win, host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc, desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, std.Unsafe } {
+fn Page.event(mut p: Page, win: u64, ev: desk.ffi.Event) needs { std.sys.Net, desk.ffi.Win, host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc, desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, std.Unsafe } {
     let kind = ev.kind
     // a thing takes what is done to it first (things_hands.blood)
     if p.thing_event(ev) { return }
@@ -56,7 +62,29 @@ fn Page.event(mut p: Page, win: u64, ev: desk.ffi.Event) needs { desk.ffi.Win, h
     } else if kind == desk.ffi.WATCHED {
         if p.plane.apps is .Some(apps) { apps.serve() }
         p.plane.reap()
+        p.hear_sound()
     }
+}
+
+/// Takes in what the sound system has said.
+fn Page.hear_sound(mut p: Page) needs { std.sys.Net, std.os.Libc } {
+    let said = p.mixer.read()
+    if said.columns { p.console_changed() }
+    if said.levels { p.heard.fresh = true }
+}
+
+/// The sound system, at the start: the first picture has what it says.
+fn Page.meet_sound(mut p: Page) needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock, std.os.Libc } {
+    p.mixer.connect()
+    let end = std.perf.now_ns() + FIRST_WORD_MS * 1000000
+    while p.mixer.fd() >= 0 && std.perf.now_ns() < end {
+        p.hear_sound()
+        let all = false
+        for c in p.mixer.columns { if !c.off { all = true } }
+        if all { break }
+        std.sys.Clock.sleep(std.time.millis(5))
+    }
+    p.console_changed()
 }
 
 /// Between two pictures of a moving thing, ns.
@@ -65,7 +93,7 @@ const THING_PERIOD: u64 = 16000000
 const RETRY_PERIOD: u64 = 2000000000
 
 /// The loop, with the thread that loads the front layer's icons beside it.
-fn live_front(mut p: Page, o: Opts) needs { desk.ffi.Things, desk.ffi.Pointer, std.tasks.Tasks, std.sys.Env, desk.ffi.Front, desk.ffi.Svg, desk.ffi.Shows, desk.ffi.Imports, desk.ffi.Proc, host.wire.Wire, host.wire.Server, desk.ffi.Gpu, desk.ffi.Win, desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, std.Unsafe, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.os.Libc, launch.Posix } {
+fn live_front(mut p: Page, o: Opts) needs { std.sys.Unix, std.sys.Net, desk.ffi.Things, desk.ffi.Pointer, std.tasks.Tasks, std.sys.Env, desk.ffi.Front, desk.ffi.Svg, desk.ffi.Shows, desk.ffi.Imports, desk.ffi.Proc, host.wire.Wire, host.wire.Server, desk.ffi.Gpu, desk.ffi.Win, desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, std.Unsafe, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.os.Libc, launch.Posix } {
     let jobs: std.sync.Channel<str> = std.sync.Channel.new(0)
     let done: std.sync.Channel<Loaded> = std.sync.Channel.new(0)
     scope {
@@ -78,7 +106,7 @@ fn live_front(mut p: Page, o: Opts) needs { desk.ffi.Things, desk.ffi.Pointer, s
     std.sync.Channel.release(move done)
 }
 
-fn live(mut p: Page, o: Opts, jobs: std.sync.Channel<str>, done: std.sync.Channel<Loaded>) needs { desk.ffi.Things, desk.ffi.Pointer, std.sys.Env, desk.ffi.Front, desk.ffi.Shows, desk.ffi.Imports, desk.ffi.Proc, host.wire.Wire, host.wire.Server, desk.ffi.Gpu, desk.ffi.Win, desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, std.Unsafe, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.os.Libc, launch.Posix } fails { std.sys.IoError } {
+fn live(mut p: Page, o: Opts, jobs: std.sync.Channel<str>, done: std.sync.Channel<Loaded>) needs { std.sys.Unix, std.sys.Net, desk.ffi.Things, desk.ffi.Pointer, std.sys.Env, desk.ffi.Front, desk.ffi.Shows, desk.ffi.Imports, desk.ffi.Proc, host.wire.Wire, host.wire.Server, desk.ffi.Gpu, desk.ffi.Win, desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, std.Unsafe, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.os.Libc, launch.Posix } fails { std.sys.IoError } {
     let win = desk.ffi.Win.open(p.v.w, p.v.h)
     if win == 0 {
         std.sys.Stdio.eprintln("no Wayland compositor")
@@ -87,8 +115,9 @@ fn live(mut p: Page, o: Opts, jobs: std.sync.Channel<str>, done: std.sync.Channe
     let stats = o.stats
     let times = o.times
     // apps can be started at any time: our socket, and the installed apps
+    let apps_fd: i32 = -1
     if p.plane.open() {
-        if p.plane.apps is .Some(apps) { desk.ffi.Win.watch(win, apps.fd()) }
+        if p.plane.apps is .Some(apps) { apps_fd = apps.fd() }
         p.plane.equip()
         // the icons' files are found now, so that the first search does not wait for it
         p.find_icons()
@@ -104,6 +133,11 @@ fn live(mut p: Page, o: Opts, jobs: std.sync.Channel<str>, done: std.sync.Channe
     let said_list: str = ""
     let said_things: str = ""
     let said_menu: str = ""
+    let said_sound: str = ""
+    // what the window watches of the sound system, and when it last asked for a frame
+    let sound_fd: i32 = -2
+    let asked_at: u64 = 0
+    p.meet_sound()
     // when the things next move (0: none does, or a picture is still on its way), and whether they just did
     let turning: u64 = 0
     let turned = false
@@ -131,6 +165,17 @@ fn live(mut p: Page, o: Opts, jobs: std.sync.Channel<str>, done: std.sync.Channe
         let next = if next == 0 || (due != 0 && due < next) { due } else { next }
         let next = if next == 0 || (turning != 0 && turning < next) { turning } else { next }
         let next = if next == 0 || (again != 0 && again < next) { again } else { next }
+        // another sound system, or none: what is waited on
+        if p.mixer.fd() != sound_fd {
+            sound_fd = p.mixer.fd()
+            desk.ffi.Win.watch(win, [apps_fd, sound_fd])
+        }
+        if p.mixer.demo || sound_fd >= 0 { p.heard.redial = 0 } else if p.heard.redial == 0 { p.heard.redial = std.perf.now_ns() + REDIAL_PERIOD }
+        let redial = p.heard.redial
+        let next = if next == 0 || (redial != 0 && redial < next) { redial } else { next }
+        // a frame that does not come: the meters are to be told
+        let unseen = if waiting && p.mixer.metering { asked_at + UNSEEN_NS } else { 0u64 }
+        let next = if next == 0 || (unseen != 0 && unseen < next) { unseen } else { next }
         // while icons are being loaded the loop comes round soon to take them
         let ms = wait_ms(next)
         let ms = if p.v.front.icons.waiting == 0 { ms } else if ms < 0 { ICON_WAIT } else { std.num.min(ms, ICON_WAIT) }
@@ -139,8 +184,12 @@ fn live(mut p: Page, o: Opts, jobs: std.sync.Channel<str>, done: std.sync.Channe
             tick = 0
             p.tick_apps()
         }
+        if p.heard.redial != 0 && std.perf.now_ns() >= p.heard.redial {
+            p.heard.redial = 0
+            p.mixer.connect()
+        }
         if meters != 0 && std.perf.now_ns() >= meters {
-            p.plane.model.clock += 1.0 / METER_HZ
+            if p.mixer.demo { p.plane.model.clock += 1.0 / METER_HZ } else { p.show_levels() }
             p.ink_old = true
             dirty = true
             meters = 0
@@ -215,8 +264,14 @@ fn live(mut p: Page, o: Opts, jobs: std.sync.Channel<str>, done: std.sync.Channe
         p.point_shape(win, stats)?
         p.v.front.icons.pump(jobs, done)
         if p.changed(was, seat) || p.stale() || p.apps_old { dirty = true }
-        // the desk's meters move only while it plays
-        if p.v.board || p.plane.model.v[desk.scene.PLAYING.to_u64()] == 0.0 {
+        // the console hears of the plane, and the sound system of what was done to the console
+        p.tell_console()
+        p.mixer.flush()
+        // levels are read only while the console is seen
+        p.mixer.meter(!p.mixer.demo && p.console_in_view() && !(waiting && std.perf.now_ns() >= asked_at + UNSEEN_NS))
+        // made-up meters move only while it plays, real ones when a level has moved
+        let still = if p.mixer.demo { p.v.board || p.plane.model.v[desk.scene.PLAYING.to_u64()] == 0.0 } else { !p.heard.fresh }
+        if still {
             meters = 0
         } else if meters == 0 {
             meters = std.perf.now_ns() + (1000000000.0 / METER_HZ).to_u64()
@@ -234,6 +289,7 @@ fn live(mut p: Page, o: Opts, jobs: std.sync.Channel<str>, done: std.sync.Channe
             let dt = if last == 0 { 1.0 / 60.0 } else { std.f32.min((now - last).to_f32() / 1000000000.0, 0.05) }
             p.step(dt)
             desk.ffi.Win.frame(win)
+            asked_at = now
             if p.draw(g) {
                 frames += 1
                 waiting = true
@@ -258,6 +314,11 @@ fn live(mut p: Page, o: Opts, jobs: std.sync.Channel<str>, done: std.sync.Channe
                     if now_apps != said_apps {
                         said_apps = now_apps
                         std.sys.Stdio.write_out("apps: $said_apps\n")?
+                    }
+                    let now_sound = if p.mixer.demo { "" } else { p.sound_line() }
+                    if now_sound != said_sound {
+                        said_sound = now_sound
+                        std.sys.Stdio.write_out("sound: $said_sound\n")?
                     }
                     let now_things = if p.plane.things.is_empty() && said_things.is_empty() { "" } else { p.things_line() }
                     if now_things != said_things {
@@ -363,10 +424,13 @@ fn Page.resized(mut p: Page, w: u32, h: u32) needs { host.wire.Wire, host.wire.S
 fn Page.line(p: Page) -> str {
     let s = p.v.seat
     let v = p.plane.model.v
-    let at = desk.scene.VOLUME.to_u64()
-    let m = desk.scene.MUTED.to_u64()
-    let volume = "${v[at].to_i32()},${v[at + 1].to_i32()},${v[at + 2].to_i32()},${v[at + 3].to_i32()}"
-    let mute = "${v[m] != 0.0},${v[m + 1] != 0.0},${v[m + 2] != 0.0},${v[m + 3] != 0.0}"
+    let volume: str = ""
+    let mute: str = ""
+    for i in 0..p.mixer.columns.len() {
+        let comma = if i == 0 { "" } else { "," }
+        volume.push("$comma${v[desk.scene.VOLUME.to_u64() + i].to_i32()}")
+        mute.push("$comma${v[desk.scene.MUTED.to_u64() + i] != 0.0}")
+    }
     let playing = v[desk.scene.PLAYING.to_u64()] != 0.0
     let t = p.v.camera.to
     let page = if p.v.board { "board" } else { "desk" }

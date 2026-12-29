@@ -67,7 +67,7 @@ differ() {
 
 extra=()
 [ "$part" != term ] || extra=(--app "foot -o csd.preferred=none -o pad=0x0 -o font=monospace:size=12 -W 50x16 bash --norc")
-build/desk --stats --front-demo "${extra[@]}" >"$out/desk.log" 2>&1 &
+build/desk --demo-sound --stats --front-demo "${extra[@]}" >"$out/desk.log" 2>&1 &
 desk=$!
 pointer=
 # on every way out: the desk, the pointer and whatever the desk started, by process id
@@ -120,7 +120,7 @@ case $part in
 desk)
   point "to 100 1000"
   settle
-  timeout 60 build/desk --front-demo --shot "$out/offscreen.png" >/dev/null
+  timeout 60 build/desk --demo-sound --front-demo --shot "$out/offscreen.png" >/dev/null
   grim "$out/shown.png"
   d=$(differ "$out/shown.png" "$out/offscreen.png")
   [ "$d" = 0 ] || fail "$d pixels differ from the offscreen picture"
@@ -191,7 +191,7 @@ desk)
   until_ "and it goes" has front: "shown false t 0.0 "
   rest "hidden"
   grim "$out/hidden.png"
-  timeout 60 build/desk --shot "$out/bare.png" >/dev/null
+  timeout 60 build/desk --demo-sound --shot "$out/bare.png" >/dev/null
   d=$(differ "$out/hidden.png" "$out/bare.png")
   # the clicks left the plane's focus and view as they were
   [ "$d" = 0 ] || fail "gone, $d pixels differ from the plane alone"

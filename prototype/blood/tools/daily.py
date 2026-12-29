@@ -42,7 +42,7 @@ def check(ok, what):
 
 def start(*apps, do=(), program="build/desk"):
     global desk, pointer
-    args = [program, "--stats", "--times"]
+    args = [program, "--demo-sound", "--stats", "--times"]
     for a in apps:
         args += ["--app", a]
     for d in do:
