@@ -1405,5 +1405,23 @@ The aim is that an app's model can look photographed; the made-up land is the de
   made-up land at origin/main took 4.3 ms in the same run, so the 3 ms aimed at is not met and is not the
   copies' doing: the rain keeps the whole thing drawn, with two lamps each marching the height picture.
 
-Not built (next): light from the sky and the ground (surroundings), haze, water, a sun of the model's own,
-sky seen by each point, a filmic curve, a setting for detail, and a comparison with Cycles.
+Not built here; surroundings, haze, water and the rest followed (below).
+
+## Surroundings and water (2026-12-29, prototype/blood-real)
+
+- **Sun shadows** are read from the depth picture the copies and ground already draw from the sun: a search for what
+  stands between, then a disc as wide as that distance times the sun's size. So the sun and the daylight march no
+  height picture any more for such a model.
+- **Sky seen** is worked out on the processor once a model or its copies change: from the height picture how far the
+  horizon stands, and from how dense the copies are how dark it is between them, lighter towards their tops.
+- **Cost**, RTX 3090, sample land with rain, about a third of 1920x1080. The card's clock falls under so light a
+  load, and further the lighter the frame, so medians over a run mislead; the first seconds of a run are at full
+  clock and repeat within 0.5 %. There: 0.86 ms a frame against 1.99 ms before; of it copies 0.25 ms, sun shadows,
+  water, rain and lamps about 0.01 ms or less each. At the clocks it falls to: 4.5 against 5.1 ms straight down,
+  2.8 against 4.9 ms leaning.
+- **A dragged sun** stalled the main loop 32 ms a step: 11 ms because any setting redrew the whole desk (a thing's
+  own now redraws what shows it), 22 ms because the sample grew its height field to stand a lamp. Worst frame now
+  0.5 ms.
+
+Not built: a setting for how much detail is drawn (the shader has the plain path, `rich.sky.w`, nothing sets it),
+a comparison with Cycles, a check of shimmer on a turning land.
