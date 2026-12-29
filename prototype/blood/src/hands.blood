@@ -122,6 +122,8 @@ fn Page.under(p: Page, x: f32, y: f32) -> Under {
     let .Some(m) = met else { return control }
     if m.face == .Ball { return .Body(m.id) }
     if m.face == .Ring { return .Frame(m.id) }
+    // a tile is one handle
+    if p.plane.object(m.id).parked() { return if still { .Frame(m.id) } else { .Ground } }
     if p.plane.slab_index(m.id) is .Some(i) { return if m.face == .Over { .Slab { win: m.id, spot: .Window } } else { p.spot_of(i, (m.at[0], m.at[1])) } }
     if !(control is .Ground) { return control }
     if still { .Frame(m.id) } else { .Ground }
@@ -230,6 +232,8 @@ fn Page.release_keys(mut p: Page) needs { host.wire.Wire, host.wire.Server } {
 
 /// From now on every key goes to app `id` (its window, when that has come).
 fn Page.give_keys(mut p: Page, id: u32) needs { host.wire.Wire, host.wire.Server } {
+    // a parked one hears no key: what brings it back does so first (`Page.unpark`)
+    if p.plane.object(id).parked() { return }
     p.mark_asking(id, false)
     p.uncover(id)
     p.v.seat.focus = p.id_of(slab_name(id))
@@ -360,7 +364,7 @@ fn Page.again(p: Page, c: (u32, u64, [f32; 2], bool), x: f32, y: f32, now: u64) 
 /// under the pointer now does not say what was meant.
 fn Page.far_again(mut p: Page, x: f32, y: f32) -> bool needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
     let .Some(c) = p.v.hands.click else { return false }
-    if !(p.v.hands.hold is .Nothing) || !c.3 || !p.again(c, x, y, std.perf.now_ns()) || p.plane.slab_index(c.0).is_none() { return false }
+    if !(p.v.hands.hold is .Nothing) || !c.3 || !p.again(c, x, y, std.perf.now_ns()) || object_index(p.plane.objects, c.0).is_none() { return false }
     p.press_bar(c.0, x, y)
     true
 }
@@ -585,8 +589,12 @@ fn Page.app_wheel(mut p: Page, across: f32, down: f32, mods: u32) -> bool needs 
     true
 }
 
-/// Alt+E lifts an app or puts it down.
-fn is_lift(key: u32, mods: u32) -> bool { (key == 101 || key == 69) && mods & desk.ffi.ALT != 0 && mods & (desk.ffi.CTRL | desk.ffi.SUPER) == 0 }
+/// Alt+E lifts an app or puts it down; Alt+P minimises it or brings it back.
+/// The action Alt and `key` stand for on the object in hand ("": none).
+fn alt_act(key: u32, mods: u32) -> str {
+    if mods & desk.ffi.ALT == 0 || mods & (desk.ffi.CTRL | desk.ffi.SUPER) != 0 { return "" }
+    if key == 101 || key == 69 { "app.lift" } else if key == 112 || key == 80 { "app.park" } else { "" }
+}
 
 /// A key while an app has the keys goes to it, held keys included (it repeats them itself); Ctrl+Esc takes them
 /// back. An app whose window has not come hears nothing, and Ctrl+W closes its slab. False when the desk has
@@ -609,8 +617,9 @@ fn Page.app_key(mut p: Page, key: u32, code: u32, mods: u32) -> bool needs { hos
         p.do_(desk.act.call("keys.take"))
         return true
     }
-    if is_lift(key, mods) {
-        p.do_(desk.act.call("app.lift").word("app", slab_name(p.v.hands.keys)))
+    let alt = alt_act(key, mods)
+    if !alt.is_empty() {
+        p.do_(desk.act.call(alt).word("app", slab_name(p.v.hands.keys)))
         return true
     }
     // over bare ground, what was done last being the plane's, so is its undo
@@ -639,9 +648,11 @@ fn Page.page_key(mut p: Page, key: u32, mods: u32, character: u32) needs { host.
     let id = p.slab_of(p.v.seat.focus)
     let on = p.focused()
     if id != 0 && (key == desk.ffi.XK_ENTER || key == desk.ffi.XK_KEYPAD_ENTER) {
-        if mods & desk.ffi.REPEAT == 0 { p.do_(desk.act.call("keys.give").word("app", slab_name(id))) }
-    } else if on != 0 && is_lift(key, mods) {
-        if mods & desk.ffi.REPEAT == 0 { p.do_(desk.act.call("app.lift").word("app", p.plane.card(on).name)) }
+        // a tile is brought back, as by a click
+        let act: str = if p.plane.object(id).parked() { "app.go" } else { "keys.give" }
+        if mods & desk.ffi.REPEAT == 0 { p.do_(desk.act.call(act).word("app", p.plane.card(id).name)) }
+    } else if on != 0 && !alt_act(key, mods).is_empty() {
+        if mods & desk.ffi.REPEAT == 0 { p.do_(desk.act.call(alt_act(key, mods)).word("app", p.plane.card(on).name)) }
     } else {
         p.key(key, mods, character)
     }
@@ -786,10 +797,12 @@ fn Page.slab_ink(mut p: Page) needs { desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, std
     for i in 0..p.plane.parts.len() {
         let part = p.plane.parts[i]
         if part.kind != desk.scene.APP { continue }
-        let .Some(k) = p.plane.slab_index(part.item) else { continue }
-        if off == .Some(k) { continue }
+        let slab = p.plane.slab_index(part.item)
+        if slab is .Some(k) && off == .Some(k) { continue }
+        let tile = p.plane.object(part.item).folded()
+        let .Some(k) = if tile { p.tile_index(part.item) } else { slab } else { continue }
         let level = p.scene.slab_level(k)
-        p.slab_bar(k, level, desk.scene.window_in(p.plane.object(part.item).drawn()))
+        if tile { p.tile_face(level, part.item) } else { p.slab_bar(k, level, desk.scene.window_in(p.plane.object(part.item).drawn())) }
         if (p.v.hands.keys != part.item && p.v.seat.focus == (i + 1).to_u32()) || p.dock_marks(part.item) { p.scene.slab_ring(p.look, level, part.r) }
     }
     if !p.v.board { p.console_face() }
