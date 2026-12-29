@@ -376,6 +376,7 @@ own parts, and the fading quad cut to the search's rectangle.
 | `src/font.blood`, `atlas.blood`, `curves.blood` | faces and shaping; small level text as bitmaps; leaning text as outlines |
 | `src/clib.blood` | HarfBuzz, FreeType and fontconfig, called directly |
 | `src/main.blood` | options, the layers and what each needs sent again; offscreen pictures |
+| `src/ref.blood` | `--scene`: the plane written out as drawn, and the films, for `tools/blender` |
 | `src/gpu.blood`, `vk.blood` | the only way to the graphics card: the `Gpu` calls, straight on Vulkan |
 | `src/gpu_tests.blood` | the Vulkan structures against the headers |
 | `src/front.blood`, `front_parts.blood` | the front layer: its state, events and building; the search's parts |
@@ -391,6 +392,22 @@ own parts, and the fading quad cut to the search's rectangle.
 | `src/window.blood` | xdg toplevel, pointer, keys, straight on libwayland-client and libxkbcommon |
 | `src/window_tests.blood` | its C structs and protocol lists against the headers and `wayland-scanner` |
 | `tools/pointer.c`, `c/gen` | the checks' virtual pointer (a test tool, still C, with `wayland-scanner` output) |
+
+## Against Blender
+
+`tools/blender/compare.sh` (by hand, when the engine changes; not in `check.sh`; needs Blender and a card with
+OptiX, a few minutes) builds the desk, has it write each scene (`--scene FILE` with `--shot PNG`: every solid as
+triangles, things, pictures, lights, camera, and the picture with its passes), renders the same in Cycles at
+960x540, one render at a time, and lists in `build/ref/`:
+
+- `found.json`: per scene, where ours differs (which object is seen, sun shadow alone, lamps' shadows, brightness
+  all together), what is one in another (px deep, also in every step of the films) and what rests wrong;
+- `montage.png`: the largest differences, ours beside Cycles.
+
+`--only REGEX` runs some scenes, `--random N` (30) and `--seed N` the random ones; scenes are data in
+`tools/blender/scenes.py`. The comparison looks straight down from far off (no perspective), and Cycles has no
+velvet, no soft-element occlusion and no contact shade: a brightness difference alone is a thing to look at, not a
+fault.
 
 ## On another computer
 
