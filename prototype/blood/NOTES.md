@@ -6,14 +6,10 @@
   slabs beside the desk (`./start.sh --app foot`). `../launch` is in the workspace, not used yet.
 - Steps 1 (text), 2 (looks) and 3 (movement, keyboard, lean and zoom) of `PLAN.md` are done; settings (step 5)
   without their panel.
-- `tools/check.sh`: tests, check, lint, `compare.sh`, `alive.sh`, `slab.sh`, `front.sh`, `actions.sh`, `search.sh`,
-  `things.sh`, `pointing.sh`, `lying.sh`, then `card.sh`, two to five minutes by the machine's load. Apart:
-  `bar.sh`, `settings.sh`, `daily.sh`, `../host/tools/check.sh` and `../launch/tools/check.sh`.
-- `tools/compare.sh` (26 desk and 18 board cases against the Rust at 1920x1080): without lettering at most 1 of 255
-  apart (2 at 300 %), but for one edge sample on a rounded corner of the board (3 to 11 of 255; Keycaps and velvet).
-  With lettering what differs is in the letters: at rest the dot of "i" (desk: under 30 pixels more than 2 apart;
-  board: about 350); leaning and zoomed 1 to 2 apart. Left out: the line of keys (the programs name different keys)
-  and the ring of the board's sample "focused" tab (the Rust's stays where an unlifted tab would be).
+- The comparison with the Rust (`compare.sh`, `settings.sh`) is gone: it guarded the port, which is finished, and
+  every look the owner changes on purpose would differ. No saved pictures replace it: `alive.sh` holds the window
+  against the offscreen pictures, and looks are judged by eye. When last run: at most 1 of 255 apart without
+  lettering.
 - `tools/alive.sh` (injected keys and pointer, eleven hidden sways side by side): every key, hits and drags at rest,
   leaning, zoomed, panned and turned, on desk and board, text editing, undo, window pictures equal to the offscreen
   ones, no frame and no CPU tick once settled, memory steady, another size, close.
@@ -338,9 +334,7 @@ ended by its number). On a shared machine run the checks with `JOBS=3` (the pict
 
 The first half of step 5 of `PLAN.md`: the table, the look files, `edit` and undo, presets, search. The panel,
 the cards on things and the menus only show and call `desk.editor.Editor`; a setting is its place in the table.
-`tools/settings.sh` builds the Rust's own `settings.rs` and `look.rs` into a small program and holds Blood against
-it: 162 settings and 28 groups (words, ranges, defaults of the four looks), 27 searches, preset files byte for
-byte and loaded both ways, pictures after changes.
+Its table, searches and preset files matched the Rust's byte for byte while both were held side by side.
 
 Differences from the Rust, all on purpose or small:
 
