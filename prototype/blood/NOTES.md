@@ -39,13 +39,9 @@ first places), `parts` holds only the page shown, and `Plane.sync` answers one v
   `OMAPLANE_START`.
 - New slabs keep clear of the four columns' place too (`room_kept`), so the console always has room for two apps.
   What the user moves counts where it lies.
-- The console is an app (`console_app.blood`): `Plane.console` has its place (one value, `first_place` until it is
-  moved), open, floats and height. Its footprint is what it takes among lying things, nowhere when closed or
-  floating; `Scene.stand` is where it is drawn. Closed, the mixer is shut and the loop does not redial.
-- One rule for what is over what: `desk.place.clearance` over `Solid`s (outline, height, how high its top is as
-  built). Windows and the console use it (`heights`); "is there room here" is `desk.place.clear` over
-  `Plane.ground`. Not on it yet: the cube (`support_at`, which follows the console's slope by `console_height`, and
-  `highest_support`), the cube's own room (`things_taken`, `taken`) and `room_beside` (sounding.blood).
+- The console is an app (`console_app.blood`): where it is, whether it is open and floats and how high are its
+  object's (on_the_plane.blood), as any window's; `Scene.stand` is where it is drawn. Closed, the mixer is shut and
+  the loop does not redial.
 - Settings are not kept over restarts (only presets are), so `console.at_start` is kept on the console's line of the
   plane's file (keeping.blood).
 - `tools/headless.sh` unsets `PULSE_*` and `PIPEWIRE_*`: no hidden desk reaches the person's sound. A check that
@@ -509,8 +505,8 @@ Standing on windows (2026-12-28, `prototype/blood-stand`; src/stand.blood, `tool
 - On a window only the body and a ring that shows take the pointer; the ring shows while pointed at or focused.
 - While an app fills the view everything is on the ground, as before.
 - Not surfaces: menus that reach past their slab.
-- **The console too** (`prototype/blood-lift`): level panel and leaning one, one height function
-  (`console_height`, desk.blood). On the slope a thing stands as high as its body's far side needs (0.74 half
+- **The console too** (`prototype/blood-lift`): level panel and leaning one, one height function (now the
+  wedge of its solid, `console_solid`). On the slope a thing stands as high as its body's far side needs (0.74 half
   sizes up the slope), which with its 38 px of hover clears the dials and keys, so their heights are not asked.
   The ring's depth is taken 20 px nearer the eye on the console, so that it goes on across the raised parts.
 
