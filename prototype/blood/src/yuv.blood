@@ -9,15 +9,13 @@ pub fn even(n: u64) -> u64 { (n + 1) & ~1u64 }
 fn byte(v: i32) -> u8 { std.num.clamp(v, 0i32, 255i32).to_u8() }
 
 /// The planes' values of one 2x2 square, the slow way: for what is left at the end of a row.
-fn square(part: [u8], w: u64, top: u64, low: u64, col: u64, l: u64, ls: u64, c: u64, mut luma: [u8], mut cb: [u8], mut cr: [u8]) -> u32 {
+fn square(part: [u8], w: u64, top: u64, low: u64, col: u64, l: u64, ls: u64, c: u64, mut luma: [u8], mut cb: [u8], mut cr: [u8]) {
     let right = std.num.min(col + 1, w - 1)
-    let opaque: u32 = 0xffffffffu32
     let r: i32 = 0
     let g: i32 = 0
     let b: i32 = 0
     for k in 0..4u64 {
         let p = std.bytes.load_u32_le(part, (if k < 2 { top } else { low }) + (if (k & 1) == 0 { col } else { right }) * 4)
-        opaque &= p
         let pb = (p & 255u32).to_i32()
         let pg = ((p >> 8) & 255u32).to_i32()
         let pr = ((p >> 16) & 255u32).to_i32()
@@ -28,12 +26,11 @@ fn square(part: [u8], w: u64, top: u64, low: u64, col: u64, l: u64, ls: u64, c: 
     }
     cb[c + col / 2] = byte((-7509 * r - 25259 * g + 32768 * b + 33685504) >> 18)
     cr[c + col / 2] = byte((32768 * r - 29763 * g - 3005 * b + 33685504) >> 18)
-    opaque
 }
 
 /// Puts `part`, `w` by `h` pixels of a picture `pw` wide at `x y` (both even), into the picture's planes, whose
-/// rows are `even(pw)` and half of that long. False when a pixel of it lets what is under it through.
-pub fn to_i420(part: [u8], w: u64, h: u64, x: u64, y: u64, pw: u64, mut luma: [u8], mut cb: [u8], mut cr: [u8]) -> bool {
+/// rows are `even(pw)` and half of that long. What lets through is not looked at (`see_through`).
+pub fn to_i420(part: [u8], w: u64, h: u64, x: u64, y: u64, pw: u64, mut luma: [u8], mut cb: [u8], mut cr: [u8]) {
     let ls = even(pw)
     let cs = ls / 2
     let byte_of = std.simd.i32x4.splat(255)
@@ -41,9 +38,6 @@ pub fn to_i420(part: [u8], w: u64, h: u64, x: u64, y: u64, pw: u64, mut luma: [u
     let two_bytes = std.simd.i32x4.splat(16)
     let half = std.simd.i32x4.splat(32768)
     let (yr, yg, yb) = (std.simd.i32x4.splat(13933), std.simd.i32x4.splat(46871), std.simd.i32x4.splat(4732))
-    // every pixel's fourth byte and-ed together
-    let all = std.simd.i32x4.splat(-1)
-    let rest: u32 = 0xffffffffu32
     let row: u64 = 0
     while row < h {
         let top = row * w * 4
@@ -55,7 +49,6 @@ pub fn to_i420(part: [u8], w: u64, h: u64, x: u64, y: u64, pw: u64, mut luma: [u
         while col + 4 <= w && row + 1 < h {
             let p = std.simd.i32x4.load(part, top + col * 4)
             let q = std.simd.i32x4.load(part, low + col * 4)
-            all = all & p & q
             let (pb, pg, pr) = (p & byte_of, (p >> eight) & byte_of, (p >> two_bytes) & byte_of)
             let (qb, qg, qr) = (q & byte_of, (q >> eight) & byte_of, (q >> two_bytes) & byte_of)
             std.bytes.store_u32_le_slice(mut luma, l + col, packed((pr * yr + pg * yg + pb * yb + half) >> two_bytes))
@@ -74,13 +67,11 @@ pub fn to_i420(part: [u8], w: u64, h: u64, x: u64, y: u64, pw: u64, mut luma: [u
             col += 4
         }
         while col < w {
-            rest &= square(part, w, top, low, col, l, ls, c, mut luma, mut cb, mut cr)
+            square(part, w, top, low, col, l, ls, c, mut luma, mut cb, mut cr)
             col += 2
         }
         row += 2
     }
-    for lane in std.simd.i32x4.to_array((all >> two_bytes >> eight) & byte_of) { if lane != 255 { return false } }
-    (rest >> 24) == 255u32
 }
 
 /// Four values of 0 to 255, a byte each.
@@ -127,5 +118,31 @@ pub fn to_bgra(luma: [u8], cb: [u8], cr: [u8], ls: u64, cs: u64, x: u64, y: u64,
             std.bytes.store_u32_le_slice(mut out, at + col * 4, p)
             col += 1
         }
+    }
+}
+
+/// Whether `part`, `w` by `h` pixels at `x y` of a picture `pw` wide, lets through just what `alpha` says (a byte a
+/// pixel of the whole picture; empty: nothing does).
+pub fn same_through(part: [u8], w: u64, h: u64, x: u64, y: u64, pw: u64, alpha: [u8]) -> bool {
+    let none = alpha.len() == 0
+    for row in 0..h {
+        let at = (y + row) * pw + x
+        for col in 0..w {
+            if part[(row * w + col) * 4 + 3] != (if none { 255u8 } else { alpha[at + col] }) { return false }
+        }
+    }
+    true
+}
+
+/// Writes what `part` lets through into `alpha`, of a picture `pw` by `ph`. It stays empty while nothing does.
+pub fn note_through(part: [u8], w: u64, h: u64, x: u64, y: u64, pw: u64, ph: u64, mut alpha: Vec<u8>) {
+    if w == pw && h == ph { alpha.clear() }
+    if alpha.is_empty() {
+        if same_through(part, w, h, x, y, pw, alpha) { return }
+        alpha = Vec.filled(pw * ph, 255u8)
+    }
+    for row in 0..h {
+        let at = (y + row) * pw + x
+        for col in 0..w { alpha[at + col] = part[(row * w + col) * 4 + 3] }
     }
 }

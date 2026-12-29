@@ -3,14 +3,16 @@
 namespace desk.app
 
 /// One surface at the far end. `whole`: the planes are behind the picture, so the next coded one needs all of it.
-/// `clear`: it lets through what is under it, which video cannot say.
+/// `alpha`: what it lets through, as last sent as it is, at the size `of`; video cannot say it, so a picture is
+/// coded only while that is unchanged (the desk keeps it under what it decodes).
 struct Shot {
     win: u32
     surface: u64
     motion: Motion = Motion {}
     encoder: Option<desk.ffi.Encoder> = .None
     whole: bool = true
-    clear: (u32, u32)
+    of: (u32, u32)
+    alpha: Vec<u8> = []
 }
 
 /// The far end's coding: `codec` when both ends can.
@@ -76,7 +78,7 @@ fn Film.code(mut f: Film, mut w: host.far.Window) needs { desk.ffi.H264, std.Uns
         if here { i += 1 } else { f.forget(i) }
     }
     for l in w.scene.layers {
-        if f.shot(l.surface).is_none() { f.shots.push(Shot { win: w.win, surface: l.surface, clear: (0u32, 0u32) }) }
+        if f.shot(l.surface).is_none() { f.shots.push(Shot { win: w.win, surface: l.surface, of: (0u32, 0u32) }) }
     }
     for k in 0..w.pieces.len() {
         let .Some(n) = f.shot(w.pieces[k].surface) else { continue }
@@ -97,31 +99,34 @@ fn Film.encoder(mut f: Film, codec: desk.ffi.Codec, n: u64, w: u64, h: u64) -> O
 fn Film.code_piece(mut f: Film, codec: desk.ffi.Codec, n: u64, mut p: host.far.Piece) needs { desk.ffi.H264, std.Unsafe } {
     let pw = p.pw.to_u64()
     let ph = p.ph.to_u64()
-    let all = p.w == p.pw && p.h == p.ph
-    if !f.shots[n].motion.video || !desk.ffi.codable(pw, ph) || f.shots[n].clear == (p.pw, p.ph) {
-        f.shots[n].whole = true
-        return
+    let (w, h, x, y) = (p.w.to_u64(), p.h.to_u64(), p.x.to_u64(), p.y.to_u64())
+    let all = w == pw && h == ph
+    // the desk has the picture of another size no more
+    let known = f.shots[n].of == (p.pw, p.ph)
+    if f.shots[n].motion.video && desk.ffi.codable(pw, ph) && known && desk.ffi.same_through(p.pixels, w, h, x, y, pw, f.shots[n].alpha) {
+        if f.encoder(codec, n, desk.ffi.even(pw), desk.ffi.even(ph)) is .Some(made) {
+            let e = move made
+            if all || !f.shots[n].whole {
+                desk.ffi.to_i420(p.pixels, w, h, x, y, pw, mut e.luma, mut e.cb, mut e.cr)
+                if e.code() is .Some(coded) {
+                    f.shots[n].whole = false
+                    f.shots[n].encoder = .Some(move e)
+                    p.video = true
+                    p.key = coded.1
+                    p.pixels = coded.0.clone()
+                    return
+                }
+                // the codec gave up: a new one next time, which starts with a key frame
+                e.close()
+            } else {
+                f.shots[n].encoder = .Some(move e)
+            }
+        }
     }
-    let .Some(e) = f.encoder(codec, n, desk.ffi.even(pw), desk.ffi.even(ph)) else { return }
-    if f.shots[n].whole && !all {
-        f.shots[n].encoder = .Some(move e)
-        return
-    }
-    if !desk.ffi.to_i420(p.pixels, p.w.to_u64(), p.h.to_u64(), p.x.to_u64(), p.y.to_u64(), pw, mut e.luma, mut e.cb, mut e.cr) {
-        f.shots[n].clear = (p.pw, p.ph)
-        f.shots[n].whole = true
-    } else if e.code() is .Some(coded) {
-        f.shots[n].whole = false
-        p.video = true
-        p.key = coded.1
-        p.pixels = coded.0.clone()
-    } else {
-        // the codec gave up: a new one next time, which starts with a key frame
-        e.close()
-        f.shots[n].whole = true
-        return
-    }
-    f.shots[n].encoder = .Some(move e)
+    // it goes as it is
+    f.shots[n].whole = true
+    if all { f.shots[n].of = (p.pw, p.ph) }
+    if f.shots[n].of == (p.pw, p.ph) { desk.ffi.note_through(p.pixels, w, h, x, y, pw, ph, mut f.shots[n].alpha) }
 }
 
 fn Film.forget(mut f: Film, i: u64) needs { desk.ffi.H264, std.Unsafe } {
@@ -183,7 +188,7 @@ fn decode_piece(mut screens: Vec<Screen>, codec: desk.ffi.Codec, win: u32, mut p
     let h = p.h.to_u64()
     let out: Vec<u8> = Vec.filled(w * h * 4, 0u8)
     desk.ffi.to_bgra(screens[i].decoder.luma, screens[i].decoder.cb, screens[i].decoder.cr, screens[i].decoder.ls, screens[i].decoder.cs, p.x.to_u64(), p.y.to_u64(), w, h, mut out)
-    p.video = false
+    // `video` stays: the host keeps what the picture lets through
     p.pixels = move out
     true
 }
