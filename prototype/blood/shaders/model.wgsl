@@ -427,27 +427,32 @@ fn bumps(p: vec3f) -> f32 {
     var near = 4.0;
     for (var k = 0u; k < 8u; k++) {
         let c = i + vec3f(f32(k & 1u), f32((k >> 1u) & 1u), f32(k >> 2u));
-        let d = c + 0.2 + 0.6 * hash33(c) - p;
+        let d = c + 0.05 + 0.9 * hash33(c) - p;
         near = min(near, dot(d, d));
     }
     return saturate(1.0 - sqrt(near));
 }
 
-const HIT = 16;
+const HIT = 28;
+// the bodies the ray meets and the stretch of it each takes; `close_by`: those round the step it is at
 var<private> hit: array<u32, HIT>;
+var<private> spans: array<vec2f, HIT>;
 var<private> hits: i32;
+var<private> close_by: array<u32, HIT>;
+var<private> closes: i32;
 // what the soft bodies are at a point: `inside` is above 0 within them (1 at a middle), their colour and make
 // there, how high in them it is (-1 to 1), what their billows are counted from, and their optical depth through
-struct Body { inside: f32, colour: vec3f, make: vec4f, high: f32, origin: vec3f, thick: f32 }
+struct Body { inside: f32, colour: vec3f, make: vec4f, high: f32, origin: vec3f, seeded: vec3f, thick: f32 }
 fn body_at(s: u32, p: vec3f) -> Body {
     var sum = 0.0;
     var colour = vec3f(0.0);
     var make = vec4f(0.0);
     var high = 0.0;
     var origin = vec3f(0.0);
+    var seeded = vec3f(0.0);
     var thick = 0.0;
-    for (var k = 0; k < hits; k++) {
-        let b = hit[k];
+    for (var k = 0; k < closes; k++) {
+        let b = close_by[k];
         let at = slots[s].soft[b].at;
         let radii = max(slots[s].soft[b].radii.xyz, vec3f(0.001));
         let m = slots[s].soft[b].make;
@@ -460,31 +465,44 @@ fn body_at(s: u32, p: vec3f) -> Body {
         colour += w * slots[s].soft[b].colour.rgb;
         make += w * m;
         high += w * q.z;
-        origin += w * (slots[s].soft[b].pin.xyz + vec3f(0.037, 0.061, 0.029) * slots[s].soft[b].radii.w * (1.0 - m.y));
+        origin += w * slots[s].soft[b].pin.xyz;
+        seeded += w * vec3f(0.037, 0.061, 0.029) * slots[s].soft[b].radii.w;
         thick += w * at.w / radii.z;
     }
     let by = 1.0 / max(sum, 1e-9);
-    return Body(log(max(sum, 1e-9)) / 7.0, colour * by, make * by, high * by, origin * by, thick * by);
+    return Body(log(max(sum, 1e-9)) / 7.0, colour * by, make * by, high * by, origin * by, seeded * by, thick * by);
 }
 // how much it takes of the light a half size of way, at p; `fine`: with the smallest billows too
 fn thickness(s: u32, p: vec3f, b: Body, fine: bool) -> f32 {
     let billows = b.make.y;
     // nothing reaches further out than its billows do
     if b.inside < -0.55 { return 0.0; }
-    var k = (p - b.origin) * vec3f(1.0, 1.0, 1.0 - 0.9 * b.make.z);
+    let drawn = vec3f(1.0, 1.0, 1.0 - 0.9 * b.make.z);
+    var k = (p - b.origin) * drawn;
+    let edge = mix(0.75, 0.09, billows);
+    // deep inside or well outside, no noise changes it: not asked
+    if b.inside > edge + 0.6 {
+        return ground_fade(s, p, b.thick);
+    }
     var rough = 0.0;
     if billows > 0.01 {
-        var n = 0.66 * bumps(k * 14.0) + 0.34 * bumps(k * 32.0);
-        if fine { n = 0.82 * n + 0.18 * bumps(k * 68.0); }
+        var n = 0.62 * bumps(k * 14.0) + 0.38 * bumps(k * 33.0);
+        if fine { n = 0.82 * n + 0.18 * bumps(k * 70.0); }
         rough = billows * (n - 0.42) * 1.6;
         // a flat base stays flat
         if b.make.x < 0.99 { rough *= mix(0.2, 1.0, smoothstep(-b.make.x, 0.1, b.high)); }
     }
-    if billows < 0.99 { rough += (1.0 - billows) * (0.67 * noise(k * 7.0) + 0.33 * noise(k * 16.0) - 0.5) * 0.9; }
-    var d = smoothstep(0.0, mix(0.75, 0.09, billows), b.inside + rough) * b.thick;
-    // the ground is in the way, and fades what lies on it
+    // the seed moves the soft swell alone: counted from, it would smear the billows where bodies join
+    if billows < 0.8 {
+        let j = k + b.seeded * drawn;
+        rough += (0.8 - billows) * (0.67 * noise(j * 7.0) + 0.33 * noise(j * 16.0) - 0.5) * 1.1;
+    }
+    return ground_fade(s, p, smoothstep(0.0, edge, b.inside + rough) * b.thick);
+}
+// the ground is in the way, and fades what lies on it
+fn ground_fade(s: u32, p: vec3f, d: f32) -> f32 {
     if d > 0.0 && p.z < slots[s].hi.z && all(p.xy > slots[s].lo.xy) && all(p.xy < slots[s].hi.xy) {
-        d *= smoothstep(0.0, 0.025, p.z - ground(s, p.xy));
+        return d * smoothstep(0.0, 0.025, p.z - ground(s, p.xy));
     }
     return d;
 }
@@ -512,13 +530,14 @@ struct C { @builtin(position) clip: vec4f, @location(0) world: vec3f, @location(
         let d = way / radii;
         let a = dot(d, d);
         let mid = -dot(o, d) / a;
-        let near = o + d * mid;
-        let half = 2.1 - dot(near, near);
+        let near_at = o + d * mid;
+        let half = 1.9 - dot(near_at, near_at);
         if half <= 0.0 || hits >= HIT { continue; }
         hit[hits] = i;
+        spans[hits] = vec2f(mid - sqrt(half / a), mid + sqrt(half / a));
+        t = min(t, spans[hits].x);
+        end = max(end, spans[hits].y);
         hits++;
-        t = min(t, mid - sqrt(half / a));
-        end = max(end, mid + sqrt(half / a));
     }
     if hits == 0 { discard; }
     let around = slots[s].light.w > 0.5;
@@ -542,51 +561,60 @@ struct C { @builtin(position) clip: vec4f, @location(0) world: vec3f, @location(
     // looked into against the light, thin edges shine
     let against = pow(max(dot(way, sunward), 0.0), 6.0);
     let down = smoothstep(0.15, 0.95, -way.z);
-    let step = 0.008;
+    let step = 0.013;
     // each pixel begins a different part of a step in, so that the steps are not seen as rings
     t = max(t, 0.0) + 0.7 * step * fract(52.9829189 * fract(dot(f.clip.xy, vec2f(0.06711056, 0.00583715))));
     var left = 1.0;
     var colour = vec3f(0.0);
     var deep = 0.0;
-    for (var k = 0; k < 170; k++) {
-        if t > end || left < 0.02 { break; }
+    for (var k = 0; k < 120; k++) {
+        if t > end || left < 0.05 { break; }
+        closes = 0;
+        var next = end + 1.0;
+        for (var i = 0; i < hits; i++) {
+            if t < spans[i].x { next = min(next, spans[i].x); }
+            else if t <= spans[i].y { close_by[closes] = hit[i]; closes++; }
+        }
+        // between bodies: straight on to the next
+        if closes == 0 {
+            t = next + 0.7 * step * fract(52.9829189 * fract(dot(f.clip.xy, vec2f(0.06711056, 0.00583715))));
+            continue;
+        }
         let p = eye + way * t;
         if p.z < slots[s].hi.z && all(p.xy > slots[s].lo.xy) && all(p.xy < slots[s].hi.xy) && p.z < ground(s, p.xy) { break; }
         let b = body_at(s, p);
+        // the deeper in, the less it shows: longer steps
+        let stride = step * (1.0 + 2.2 * (1.0 - left));
         if b.inside < -0.55 {
-            t += 2.5 * step;
+            t += 2.5 * stride;
             continue;
         }
-        let clear = 1.0 - b.make.w * down;
-        let d = thickness(s, p, b, true) * clear;
+        let d = thickness(s, p, b, true) * (1.0 - b.make.w * down);
         if d > 0.05 {
-            var tau = 0.0;
-            var along = 0.0;
-            var reach = 0.012;
-            for (var j = 0; j < 4; j++) {
-                let q = p + high_sun * (along + 0.5 * reach);
-                tau += thickness(s, q, body_at(s, q), false) * reach;
-                along += reach;
-                reach *= 2.0;
-            }
-            // and of the sky: what stands over it
-            let q = p + vec3f(0.0, 0.0, 0.022);
-            let r2 = p + vec3f(0.0, 0.0, 0.065);
-            let over = thickness(s, q, body_at(s, q), false) * 0.035 + thickness(s, r2, body_at(s, r2), false) * 0.06;
+            // the billow's own shade, from the bodies as they are here, and the shade of what is further off
+            let q = p + high_sun * 0.014;
+            let far = p + high_sun * 0.06;
+            let tau = thickness(s, q, b, false) * 0.04 + thickness(s, far, body_at(s, far), false) * 0.07;
             // light that has been scattered more than once goes further
-            let lit = max(exp(-tau * 1.2), 0.45 * exp(-tau * 0.28));
+            let lit = max(exp(-tau * 1.3), 0.3 * exp(-tau * 0.3));
             // the flat underside is in the shade of all above it
             let up = smoothstep(-b.make.x, 0.75, b.high);
-            let open = exp(-over * 1.6);
             // broad light and dark through it, so that a wide one is no flat grey
-            let broad = 0.72 + 0.56 * noise((p - b.origin) * vec3f(5.0, 5.0, 9.0));
-            let shone = b.colour * broad * mix(0.72, 1.05, up) * (sky * (0.25 + 1.15 * open) + earth * (1.0 - open) + sun_colour * lit * (0.35 + 0.65 * open) * (1.0 + 2.0 * against * lit));
-            let a = 1.0 - exp(-d * step);
+            let broad = 0.74 + 0.52 * noise((p - b.origin) * vec3f(5.0, 5.0, 9.0));
+            // what is in the sun's way is in the sky's as well, in part: the creases are dark
+            let shone = b.colour * broad * (sky * (0.35 + 0.75 * up) * (0.6 + 0.55 * lit) + earth * (1.0 - up) + sun_colour * lit * (0.4 + 0.85 * up) * (1.0 + 2.0 * against * lit));
+            let a = 1.0 - exp(-d * stride);
             colour += left * a * shone;
             deep += left * a * t;
             left *= 1.0 - a;
         }
-        t += step;
+        t += stride;
+    }
+    // what little was left unmarched is taken to be more of the same
+    if left < 0.05 {
+        colour /= 1.0 - left;
+        deep /= 1.0 - left;
+        left = 0.0;
     }
     let alpha = 1.0 - left;
     if alpha <= 0.004 { discard; }
