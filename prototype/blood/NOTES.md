@@ -411,6 +411,37 @@ picture handed on under 3 ms; opening 6 to 10 ms (5 of them `/proc`), 24 ms once
 Left: nothing is seen on the owner's screen yet; `Super+Space` needs a rule in their Hyprland settings; a title
 that changes while the search is up is not redrawn; settings' rows show a letter, not an icon.
 
+## One shadow from the sun (2026-12-28, `prototype/blood-sun`, issue 46)
+
+One rule for every object's shadow on every other; `desk_shadow`, the things' own and the slabs' sweeps are gone.
+
+- **An object** is what carries a group number (the high bits of the mesh's object numbers: the console and
+  what stands on its faces, each slab) or a thing. The canvas and its relief are group 0 and throw none; its
+  raised parts still shade it by their elements. A new mesh casts by having a group; a new shape, by `shape_at`.
+- **The sun's picture** (2048x1024, two channels of 16 bits, 7 levels, 11 MB): each object in its own tile, at
+  1.5 px of the plane per texel (coarser when they do not all fit): how much is covered, and that times the
+  height. The mesh is one draw of all of it, the greatest kept where faces overlap; a thing is marched down the
+  sun's ray. sun.wgsl reads a tile at the mip level whose cubic spline is as wide as the penumbra, the height of
+  what is between from the same picture (two lookups), 24 taps an object that covers the point.
+- **Why this and not a depth picture:** a filtered depth picture (VSM, ESM, moments) leaks where two objects and
+  the ground share a filter (GPU Gems 3 ch. 8), and percentage-closer soft shadows cost many random taps, noisy
+  on large flat pale faces. A tile per object filters only that object: the soft shadow is its outline blurred
+  as wide as its distance says (Soler and Sillion, SIGGRAPH 1998), no noise, no bands, the same at every view.
+  Its errors: one mean height per point for an object's penumbra, and two part shadows multiply.
+- **Fine relief** (keys, dials, wells) keeps the elements' formula, which now falls on its own object only.
+  Contact shading is still the elements': a mesh without elements has none.
+- **Softness** is a value of the object: 1 for solids, 0.22 for things (they hang high; 1 makes every shape
+  the same oval).
+- **It looks different:** a lying window's shadow is narrower, as its sides slope (the old one swept the whole
+  outline down, as a box); a thing's is a little crisper; the light dashed line along the foot of a slab's
+  shaded side is gone.
+- **Cost** (RTX 3090, 1080p, card time of a picture): everything built anew 0.28 ms (0.37 before) for the desk,
+  0.50 (0.49) with things and a floating console; a dial turning unchanged. A turning cube now 0.69 ms a picture
+  (0.15 before): the whole picture, not the cube alone. Card memory 292 MiB (282).
+- **Lamps** still use `hidden`'s formula. A picture of their own would want, per lamp and object, a tile seen
+  from the lamp (a perspective onto the ground; what is above the lamp falls outside), drawn again when a lamp
+  moves, which is every frame a cube hops: left until a mesh of an app must hide a lamp.
+
 ## Shadows on apps (2026-12-28, `prototype/blood-shade`)
 
 - **The app's surface is a material:** its colour is the picture, and one number (`AppSurface.glow`) says how
@@ -419,16 +450,13 @@ that changes while the search is up is not redrawn; settings' rows show a letter
 - **The same shadow as the slab's top** because it is the same code: `fs_app_lit` calls common.wgsl's `occlude`
   at the slab top's height (cast and contact shadow), and dims the colour in linear light by what that leaves
   of a level face's light. No glint, no dither, no change where nothing is in the way. Shared WGSL untouched.
-- **Cost:** `Scene.casts` says where the desk can throw a shadow (footprint swept away from the sun); only that
-  part of a picture uses the shadow shader, the rest is the quad and shader of before. Anything new that stands
-  higher than a slab must be added there. Card time, 300 app frames, fast-clock 10th percentile, middle of 6
-  runs, before and after: 700x480 beside the desk 125 and 129 µs; a full screen away from it 124 and 127 µs;
-  a full screen beside it 144 and 143 µs. All within the noise (the card was shared; medians swung to 850 µs).
+- **Cost:** only the part of a picture where the sun's picture can darken it (`lit_rects`, sun.blood) uses the
+  shadow shader, the rest is the quad and shader of before.
 - **Readability:** full shadow leaves about 76 % of a screen's light at 50 % (73 % Recessed), 52 % (46 %) at
   100 %. Black on a mid grey at 4.5 falls to 3.5 to 3.7 at 50 %; 5.8 and more stays at 4.5 or more. Any
   darkening takes a pair that is just 4.5 below it, so 50 % stands as asked.
 - **Left:** an app's own menu casts no shadow (the host drops a popup's geometry, so a GTK menu would cast from
-  its invisible margin, over the shadow it draws itself). Slabs cast none on each other: they are one height.
+  its invisible margin, over the shadow it draws itself).
   The value is not kept between runs (no habit is). A person has not judged it on their screen.
 
 ## Search and title bars over apps' own pictures (2026-12-28, `prototype/blood-front` joined into `-dmabuf`)
@@ -450,12 +478,13 @@ that changes while the search is up is not redrawn; settings' rows show a letter
 - Things are their own list (`Plane.things`): things.blood (what one is, actions), things_hands.blood (pointer),
   thing_light.blood (what the card gets), gpu_things.blood. A new kind of thing wants a shape in
   shaders/thing.wgsl and a `Thing` field to say which.
-- A thing is marched in the fragment shader over a quad that holds its glow, drawn after the kept picture, so a
-  turning cube redraws nothing else. While things exist the plane is kept, even when the solid layer changes.
+- A thing is marched in the fragment shader over a quad that holds its glow, drawn after the kept picture. Its
+  shadow is in the kept picture (below), so a turning or moving one draws the whole picture again.
 - Lamps are a second set of shaders, patched from ../values' WGSL by tools/shaders.sh (it fails when the line
   is gone). Without a lamp the plain set draws: the same pictures, no cost. Colour that goes round changes in
   1/600 steps, so the solid layer is redrawn about 15 times a second, not 60.
-- Cast shadows from the desk and slabs only; things and parts throw none from a lamp.
+- Lamps throw shadows from the desk and slabs only (`hidden`, lamp.wgsl: an outline with a top and an
+  underside, so the ground under a floating one is dark); things and parts throw none from a lamp.
 - App pictures take a lamp at no more than x1.3 (lamp_app.wgsl). White clips and grey does not, so a lit white
   page loses some contrast: 4.5:1 grey falls to about 3.9:1 under a green lamp at full strength.
 - Card, offscreen full redraw of the desk at 1080p: 0 / 1 / 4 lamps 0.33 / 0.45 / 0.59 ms. Live beside two
@@ -469,16 +498,14 @@ Standing on windows (2026-12-28, `prototype/blood-stand`; src/stand.blood, `tool
   half-size more; reduced motion: a step.
 - A moved window carries the things on it, as part of the same undo step. A window keeps off only the things it
   does not already touch. A closed or shrunk window lets them down where they are, at once.
-- The shadow is one pass: per pixel it finds what the eye sees (ground, slab top, desk, out of the lamps' list of
-  solids) and takes that surface's height. On a window's picture it is as strong as "Shadows on apps".
+- Its ring lies on what it stands on and nowhere else (thing.wgsl `fs_ring`), cut where that ends.
 - On a window only the body and a ring that shows take the pointer; the ring shows while pointed at or focused.
 - While an app fills the view everything is on the ground, as before.
 - Not surfaces: menus that reach past their slab.
 - **The console too** (`prototype/blood-lift`): level panel and leaning one, one height function
   (`console_height`, desk.blood). On the slope a thing stands as high as its body's far side needs (0.74 half
   sizes up the slope), which with its 38 px of hover clears the dials and keys, so their heights are not asked.
-  The shadow's depth is taken 20 px nearer the eye on the console, so that it goes on across the raised parts
-  (the part of it on a dial is that of the panel below: off by a few px there).
+  The ring's depth is taken 20 px nearer the eye on the console, so that it goes on across the raised parts.
 
 ## The pointer (2026-12-28, `prototype/blood-actions`)
 
@@ -706,7 +733,7 @@ drag no longer snaps to the nearest free place; `app.move` (the action) still do
   `Plane.using`). Undo keeps only `floats`; the trade is the view's own.
 - **A floating app is not drawn larger.** A true lift scales it by perspective and blurs its pixels, so its sheet's
   matrix only moves it as the lean moves a height (`geom.lifted_matrix`); straight down it is texel for pixel. The
-  cube and lamps keep true perspective, so at a screen edge their shadows on it may be some 10 px off.
+  cube and lamps keep true perspective, so at a screen edge their light and ring on it may be some 10 px off.
 - Each height in use has a level sheet of its own, so `occlude` casts on all below; `gpu.blood` holds 72 sheets.
 - Over the desk a floating app also rises by the panel's height there, so it cannot cut through it.
 - A drag takes the things that rode when it began, not those it passes over: a cube under a floating app is on it.
