@@ -6,6 +6,8 @@
 # sound and nothing is drawn in silence; the column goes with its app; the server restarted; no window moved.
 # Pictures with 2, 4 and 6 columns by day and night go to OUT/montage.png.
 #   tools/sound.sh [OUT]
+# the parts and what they use are run by name
+# shellcheck disable=SC2329
 set -euo pipefail
 cd "$(dirname "$0")/.."
 here=$PWD
@@ -255,7 +257,7 @@ until_ "and its meter again" 1 sh -c "sleep 0.3; grep '^sound:' '$log' | tail -8
 rm "$dir/alive.1"
 play 1 none
 until_ "the column goes with its app" 2 columns
-[ "$(slabs)" = "$(echo "$before" | sed 's/^slab\.1 [^;]*;//')" ] || fail "a window moved: $before -> $(slabs)"
+[ "$(slabs)" = "${before#slab.1 *;}" ] || fail "a window moved: $before -> $(slabs)"
 
 # closed by its menu, it holds no connection; opened again (undo), it has one
 connected() { pactl list clients | grep -c 'omaplane console' || true; }

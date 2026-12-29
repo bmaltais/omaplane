@@ -834,3 +834,20 @@ where there is one. Gone: the lamp and lean matrix over picture kinds from the c
 source), the lying pointer's lag budget, the front layer's 500-show memory run (`alive.sh` keeps one of switching
 looks; no check shows the front layer 500 times now). Still to merge: `alive`, `slab`, `actions`, `icons`,
 `keeper`, `inside`.
+
+## A budget for the window scripts (2026-12-28)
+
+The owner: "you are overtesting". The rule now: all window scripts together may take 90 s at three hidden
+sessions at once and about 2,000 lines, filled by value: what would be noticed within a day, and what has really
+broken. `apps.sh` and `shells.sh` took the place of `alive`, `slab`, `actions`, `icons`, `keeper`, `inside`,
+`browser` and `daily`; `front`, `card` and `pointer` were trimmed; `--speed` is gone. No longer checked in a
+window: the board page's parts by pointer and keys; memory over look switching; the shadow on apps' pictures
+against the slab's; icons beyond one on one bar (letters, leaning, night, covered, under a menu); a terminal
+attached over ssh, a kept command's own folder and environment, shells without tmux or switched off; web app, link,
+GTK and Terminal=true starts, foot inside, the slab that says an app opened outside; `./start.sh`; rogue card
+clients (`host/tools/rogue_card.py rules` and `greedy` still run by hand); the front layer's demo page; the search's
+settings by arrows, history file, flights to a start out of sight; the menu as a list; large pictures, resize,
+swapchain and the cube on a full card. `things`, `undo`, `bar`, `console`, `stand`, `lift` and `clip` are not yet
+under the budget, which they exceed by themselves.
+
+Speed's many desks (`Scene.desks`, `columns`, `PITCH_*`) have no user now and are still in the drawing code.

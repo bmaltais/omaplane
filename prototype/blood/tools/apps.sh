@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # the parts are run by name (window.sh)
-# shellcheck disable=SC2329,SC2086
+# shellcheck disable=SC2329,SC2086,SC2016
 # The everyday: apps on the plane, in hidden sways. Pictures and logs go to OUT.
 #   tools/apps.sh [OUT]
 # start:    started from the search and late: no empty slab, one place, keys held; its icon; one with no window closed.
@@ -69,7 +69,7 @@ expect() { # wanted, what
 }
 
 part_term() {
-  local x y u v w h
+  local x y w h
   run --do 'app.start test-term' --do 'app.move slab.1 40 80' --do 'view.set 960 540'
   until_ "a terminal" "slab.1 running"
   settle
@@ -212,7 +212,7 @@ part_view() {
   press rr
   has "Space and R" state " tilt 32.0 zoom 0.92 pan 0.0,0.0 turn 30.0 "
   grim "$dir/turned.png"
-  seen_as=(--look 960,540,0.92 --tilt 32 --turn 30)
+  seen_as=(--look "960,540,0.92" --tilt 32 --turn 30)
   read -r x y <<<"$(build/desk --demo-sound "${seen_as[@]}" --where desk.mute.1)"
   before=$(last state | sed 's/.* mute \([a-z,]*\) .*/\1/')
   click "$x" "$y"

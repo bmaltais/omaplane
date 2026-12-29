@@ -44,20 +44,15 @@ tools/validate.sh build/desk --shot desk.png                       # with the Vu
 tools/headless.sh build/desk                                       # the window, in a hidden sway only
 ~/.local/share/omaplane-blood/blood/blood test                     # the rules on plain data, no window
 tools/check.sh                                                     # everything, before a release
-tools/daily.sh                                                     # real programs: video, browser, what lies over them, how the README starts them
-tools/alive.sh                                                     # the window, by injected keys and pointer
-tools/slab.sh                                                      # apps on slabs, and where each key goes (needs foot)
-tools/front.sh                                                     # the front layer, the search, the right-click menu (needs foot)
+tools/apps.sh                                                      # the everyday: starts, typing and clicks, a film, pictures, the view (needs foot, mpv, ffmpeg)
+tools/shells.sh                                                    # shells that stay, and what is started inside opens inside (Omarchy, ghostty, Chrome)
+tools/front.sh                                                     # the search and the right-click menu (needs foot)
 tools/clip.sh                                                      # copy and paste, inside and with the desktop (needs foot, wl-clipboard)
 tools/card.sh                                                      # pictures on the card against test clients, and a full card
 tools/stand.sh                                                     # the glowing cube on windows, on the console, beside them
 tools/sound.sh                                                     # the console's real sound, against a server of its own
-tools/actions.sh                                                   # starting, going, back, closing, the wheel
 tools/undo.sh                                                      # undo of everything done to the plane (needs foot)
 tools/bar.sh                                                       # title bars and the app that fills the view
-tools/icons.sh                                                     # the apps' icons on the bars, about half a minute
-tools/keeper.sh                                                    # shells that stay (needs foot and tmux)
-tools/inside.sh                                     # what is started inside opens inside (Omarchy, ghostty, Chrome)
 tools/pointer.sh                                   # the pointer's shape, ours and an app's, also lying on the surface (needs foot)
 ```
 
@@ -306,7 +301,7 @@ A long one is a list with the submenu beside it (`menu.form`: list, sun, or sun 
 `Esc` or a press elsewhere closes it and does nothing else; its rows' shortcuts work while it is open. Every row
 is an action, so `Ctrl+Z` takes back what it did. A new action needs one row in `src/menu_rows.blood`.
 
-`tools/front.sh` checks it (parts `menu` and `list`, needs foot); its rows, keys and place are unit tests.
+`tools/front.sh` checks it (part `menu`, needs foot); its rows, keys and place are unit tests.
 
 ## The front layer
 
@@ -317,7 +312,7 @@ layer, its keys and pointer; `src/searching.blood` for what it finds and does; `
 ```sh
 build/desk --front-demo      # twelve made-up rows with this machine's icons
 build/desk --front-icons     # loads every installed app's icon and reports
-tools/front.sh                                                     # the front layer, the search, the right-click menu (needs foot)
+tools/front.sh                                                     # the search and the right-click menu (needs foot)
 ```
 
 A dock is not built. It goes on the same page: its parts after the search's (`desk.scene.search_parts`), a second
@@ -340,7 +335,7 @@ own parts, and the fading quad cut to the search's rectangle.
 | `src/starts.blood`, `place.blood`, `trail.blood` | starting apps and their slabs; free space; the way back |
 | `src/coming.blood` | what is asked of an app that is not on the plane yet |
 | `src/kept.blood`, `../launch/src/keep.blood` | shells that stay: the slabs brought back; the tmux each one runs in |
-| `tools/keeper.sh`, `attach.py`, `end-shells.sh` | their window check; a terminal as over ssh; ending a check's shells |
+| `tools/shells.sh`, `end-shells.sh` | their window check, with what is started inside; ending a check's shells |
 | `src/listing.blood`, `note.blood` | what is on the plane, as data; the words on an empty slab |
 | `src/input.blood`, `live.blood` | keys and pointer; the window's loop, which also waits for the apps |
 | `src/object.blood`, `on_the_plane.blood` | the rules of what is on the plane, one object for all (heights, room, riders); the stored list and what is done to any of them (take, move, let go, lift, place, close) |
@@ -353,7 +348,7 @@ own parts, and the fading quad cut to the search's rectangle.
 | `src/hands.blood` | this view's pointer and keys on the apps: focus, clicks, move, resize |
 | `src/sight.blood` | which apps the camera can see, and so which are asked to draw |
 | `src/gpu_dmabuf.blood` | apps' pictures straight from the graphics card: import and drop |
-| `tools/card.sh`, `daily.sh` | card pictures against test clients; real programs, what lies over them, out of view |
+| `tools/card.sh`, `apps.sh` | card pictures against test clients and a full card; real programs: a player, its pictures out of view |
 | `src/things.blood`, `things_hands.blood` | solid things on the plane and their actions; the pointer on them |
 | `src/stand.blood`, `tools/stand.sh` | what a thing stands on, and what follows from its height; the check of it |
 | `src/thing_light.blood`, `gpu_things.blood`, `shaders/thing.wgsl` | things and lamps to the card; how a thing and its ring are drawn |
@@ -361,11 +356,10 @@ own parts, and the fading quad cut to the search's rectangle.
 | `shaders/common.wgsl` | Blood's own copy of `../values`' lighting, which asks the sun's picture |
 | `src/slab.blood`, `spawn.blood` | the slab's solid and rings; starting and ending apps |
 | `src/gpu_apps.blood`, `shaders/app.wgsl` | app pictures on the card: texel for pixel at rest, mip levels else; the shadow on them |
-| `tools/flat.py`, `shade.py` | the check's plain app, and its shadow held against the slab's own |
+| `tools/flat.py` | the checks' plain app (`undo.sh`) |
 | `src/bar.blood`, `large.blood` | the title bar and what lies under a point of a slab; the app that fills the view |
 | `src/badges.blood`, `gpu_badges.blood` | the apps' icons on the bars: their quads; drawn by the apps' pipelines from the front layer's sheet |
 | `tools/window.sh`, `bar.sh`, `asker.py` | window checks in parts side by side; the bars'; an app that asks by itself |
-| `tools/icons.sh`, `menu.py` | the icons on the bars, read off the pictures; a GTK 4 app whose menu lies over its bar |
 | `src/colour.blood`, `palette.blood` | theme colours and accents (OKLCH); the uniform block |
 | `src/geom.blood`, `mesh.blood` | camera and sheets; rounded profiles swept into vertices |
 | `src/scene.blood` | the solid layer's tools: mesh, elements, tiles, hit areas |
@@ -377,7 +371,6 @@ own parts, and the fading quad cut to the search's rectangle.
 | `src/font.blood`, `atlas.blood`, `curves.blood` | faces and shaping; small level text as bitmaps; leaning text as outlines |
 | `src/clib.blood` | HarfBuzz, FreeType and fontconfig, called directly |
 | `src/main.blood` | options, the layers and what each needs sent again; offscreen pictures |
-| `src/speed.blood` | `--speed`, a frame loop for measuring (nothing runs it now) |
 | `src/gpu.blood`, `vk.blood` | the only way to the graphics card: the `Gpu` calls, straight on Vulkan |
 | `src/gpu_tests.blood` | the Vulkan structures against the headers |
 | `src/front.blood`, `front_parts.blood` | the front layer: its state, events and building; the search's parts |
@@ -457,7 +450,7 @@ names), for the two places a start leaves by (`../launch/src/inside.blood`):
   the window to one already open), `footclient` as `foot`, the shell kept.
 - `systemd-run --user`: a service gets the desk's variables; the manager's would put it on your screen.
 
-So Omarchy's launchers, `xdg-terminal-exec`, `xdg-open` and `$BROWSER` need nothing of their own. `tools/inside.sh`
+So Omarchy's launchers, `xdg-terminal-exec`, `xdg-open` and `$BROWSER` need nothing of their own. `tools/shells.sh`
 proves it, with copies running outside.
 
 **Still opens outside** (or not at all). The empty slab says so when it can tell:
@@ -477,4 +470,4 @@ proves it, with copies running outside.
 Chrome, Chromium and their kin started from the desk keep profiles of their own, in
 `~/.local/share/omaplane/browsers` (`CHROME_CONFIG_HOME`; set it or `CHROME_USER_DATA_DIR` yourself to choose
 another). With the usual profile, a browser that already runs outside takes the start over and opens its window
-there, and Omarchy keeps one running without a window. So sign in once more inside. `tools/browser.sh` proves it.
+there, and Omarchy keeps one running without a window. So sign in once more inside. `tools/shells.sh` proves it.
