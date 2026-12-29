@@ -968,11 +968,12 @@ go near an edge hung 51 to 96 px up: the smooth way down past an edge was also u
   faces do not have (they show their own colour). Without it Cycles' canvas is 31 35 41, the desk's token. The
   check now also renders the lamps white where it asks what stands before them: with coloured ones the brightest
   channel hid the other lamp's shadow.
-- **Cost** (RTX 3090, 1920x1080, console, 3 windows, 2 turning cubes, `--times` live in a hidden session): 0.79
-  ms a picture at the card's full clock against 0.47 before (no lamps: 0.46 against 0.41; the sky about 0.1,
-  the lamps' shadows about 0.23). On an idle clock both read about three times as much. No new images; the sun's
-  block is 8 KB (3.5). Nothing is drawn at rest. A slower computer: "Around" at 0 drops the sky's cost, lamp
-  brightness 0 the lamps'; choosing that by the measured time is not built.
+- **Cost** (RTX 3090, 1920x1080, console, 3 windows, 2 turning cubes, `--times` live in a hidden session): the
+  whole picture 0.86 ms at the card's full clock (10th percentile of 530 frames) against 0.50 without this work;
+  the sky about 0.1, the lamps' shadows most of the rest. With the card idling at low clocks the median is about
+  3 ms against 2.3. No new images; the sun's block is 8 KB (was 3.5). Nothing is drawn at rest. A slower
+  computer: "Around" at 0 drops the sky's cost, lamp brightness 0 the lamps'; choosing that by the measured time
+  is not built.
 - **Against Cycles** (62 scenes, the check as corrected, the same for old and new, on this work's first base):
   53 places differed before, 28,000 pixels; 5 after, 3,400, all of which differed before: two sun edges
   (random-23, -25) and, by day, lamp light that the desk mixes into a pale face by design and Cycles adds
