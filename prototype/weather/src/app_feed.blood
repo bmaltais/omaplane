@@ -23,29 +23,83 @@ pub fn feed() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, lau
         let at = std.num.parse_u32(text) catch { std.Malformed { .. } | std.Overflow { .. } => { 0u32 } }
         fixed = .Some(at.to_i64())
     }
-    let live = weather.live.open(weather.live.cache_folder(), weather.live.omarchy_place_file())
+    let cache = weather.live.cache_folder()
+    let home = weather.live.open(cache, weather.live.omarchy_place_file())
+    // the land picked instead of home's, and those given up whose request is still out
+    let away: Option<weather.live.Live> = .None
+    let left: Vec<weather.live.Live> = []
+    let choice = weather.place.Choice {}
+    let told: str = ""
     let said: Vec<f32> = []
     let named: str = ""
     let painted: Option<[f32; 4]> = .None
+    let world = false
     while true {
         let now = std.sys.Clock.wall().ns / 1000000000
-        let _ = weather.live.poll(mut live, now)
-        let told = fixed ?? now
+        let heard = thing.kind.told()
+        if heard != told {
+            told = heard.clone()
+            choice = weather.place.choice(told)
+        }
+        let want: (i32, i32) = if choice.away is .Some(p) { (p.lat, p.lon) } else { (99999, 0) }
+        let has: (i32, i32) = if away is .Some(a) && a.given is .Some(p) { (p.lat, p.lon) } else { (99999, 0) }
+        if want.0 != has.0 || want.1 != has.1 {
+            if std.mem.replace(mut away, .None) is .Some(gone) { left.push(gone) }
+            if choice.away is .Some(p) { away = .Some(weather.live.open(cache, "", .Some(p.clone()))) }
+        }
+        let _ = weather.live.poll(mut home, now)
+        let busy = home.job != .Idle
+        let known = home.known.clone()
+        let state = status(home)
+        if std.mem.replace(mut away, .None) is .Some(a) {
+            let there = move a
+            let _ = weather.live.poll(mut there, now)
+            busy = busy || there.job != .Idle
+            known = beside(there.known, home.known, choice.from_home)
+            state = status(there)
+            away = .Some(move there)
+        }
+        let i: u64 = 0
+        while i < left.len() {
+            if weather.live.ended(mut left[i]) {
+                try { let _ = left.remove(i)? } catch { std.NotFound => {} }
+            } else {
+                i += 1
+            }
+        }
+        let told_at = fixed ?? now
         // a new land's pictures go before its block, so that the desk has them when it grows the land
-        let of = stamp(live.known)
-        if of != painted && live.known.place is .Some(p) && live.known.heights is .Some(h) {
-            let pictures = weather.land.grow(h.clone(), p, live.known.ground.clone()).pictures(p.seed())
+        let of = stamp(known)
+        if of != painted && known.place is .Some(p) && known.heights is .Some(h) {
+            let pictures = weather.land.grow(h.clone(), p, known.ground.clone()).pictures(p.seed())
             for i in 0..pictures.len() {
                 if !thing.kind.write_picture(i.to_u32(), pictures[i]) { return }
             }
             painted = of
         }
-        let (numbers, text) = block(live.known, told - told % 60, status(live))
+        if !world && home.world && weather.globe.picture(weather.live.world(mut home).view_of()) is .Some(earth) {
+            if !thing.kind.write_picture(PICTURES.to_u32(), earth) { return }
+            world = true
+        }
+        let (numbers, text) = block(known, told_at - told_at % 60, state)
         if numbers != said || text != named {
             if !thing.kind.write(numbers.view_of(), text) { return }
             said = move numbers
             named = move text
         }
-        std.sys.Clock.sleep(std.time.millis(if live.job == .Idle { IDLE_MS } else { BUSY_MS }))
+        std.sys.Clock.sleep(std.time.millis(if busy { BUSY_MS } else { IDLE_MS }))
     }
+}
+
+/// What is shown with another land: its own weather, or home's over it. The units stay the reader's.
+fn beside(there: weather.known.Known, home: weather.known.Known, from_home: bool) -> weather.known.Known {
+    let k = there.clone()
+    k.home = home.place.clone()
+    k.imperial = home.imperial
+    if from_home && k.home.is_some() && home.forecast.is_some() {
+        k.forecast = home.forecast.clone()
+        k.got = home.got
+        k.from_home = true
+    }
+    k
 }

@@ -1,0 +1,283 @@
+/// Picking another land: stepped into the weather, "Places" turns the thing into the Earth (globe.blood) in the
+/// same spot, lit as it is at the moment shown; a hand turns it, a click or a typed name picks a place, and the
+/// thing is that place's land again. What is picked is told to the feed (choice.blood).
+namespace weather.app
+
+/// The shape the thing has as the Earth (`State.to`).
+const EARTH: u32 = 1
+/// What `State.spin` says on it: `[1]` a hand has hold (`[0]`, `[2]`: where), else `[2]` it turns to the place.
+const TURNING: f32 = 1.0
+/// The picture of the Earth among the feed's pictures, after the land's.
+const EARTH_PICTURE: u64 = PICTURES
+const BACKSPACE: u32 = 65288
+const ENTER: u32 = 65293
+const HOME_KEY: u32 = 65360
+
+fn on_globe(s: thing.kind.State) -> bool { s.to == EARTH }
+
+/// The letters typed at it.
+fn typed(s: thing.kind.State) -> str {
+    let out: str = ""
+    for b in s.letters { if b != 0u8 { weather.place.push_char(mut out, b.to_u32()) } }
+    out
+}
+
+/// Takes a letter, or the last one back (0).
+fn type_letter(mut s: thing.kind.State, b: u8) {
+    let n: u64 = 0
+    while n < 16 && s.letters[n] != 0u8 { n += 1 }
+    if b != 0u8 && n < 16 { s.letters[n] = b }
+    if b == 0u8 && n > 0 { s.letters[n - 1] = 0u8 }
+}
+
+/// The first town the typed letters name.
+fn matched(s: thing.kind.State) -> Option<weather.globe.Town> {
+    if typed(s).is_empty() { return .None }
+    let towns = weather.globe.towns()
+    let found = weather.globe.found(towns.view_of(), typed(s), 1)
+    if found.is_empty() { return .None }
+    let t = towns[found[0]]
+    .Some(weather.globe.Town { name: t.name.clone(), plain: t.plain.clone(), lat: t.lat, lon: t.lon, country: t.country.clone(), marked: t.marked })
+}
+
+/// Where the shown land is on the Earth; 0° 0° while there is none.
+fn shown_at(k: weather.known.Known) -> (f32, f32) {
+    let .Some(p) = k.place else { return (0.0, 0.0) }
+    (p.latitude().to_f32(), p.longitude().to_f32())
+}
+
+/// The Earth in the thing's place, coming round to the place shown.
+fn to_globe(mut s: thing.kind.State, k: weather.known.Known) {
+    let (lat, lon) = shown_at(k)
+    s.to = EARTH
+    s.letters = [0u8; 16]
+    s.spin = [0.0, 0.0, TURNING]
+    s.turned = weather.globe.facing(lat, weather.globe.wrapped(lon - 70.0))
+}
+
+/// The land again, as it was spun.
+fn to_land(mut s: thing.kind.State, h: Heard) {
+    s.to = 0
+    s.letters = [0u8; 16]
+    s.spin = [0.0, 0.0, 0.0]
+    set_turn(mut s, weather.clock.STILL + s.own[0])
+    if h.known.forecast is .Some(f) { turn_to(mut s, moment_at(f, h.now, s)) }
+}
+
+/// Whether `p` is the owner's own place.
+fn is_home(h: Heard, c: weather.place.Choice, p: weather.place.Place) -> bool {
+    let home: Option<weather.place.Place> = if c.away.is_none() { h.known.place.clone() } else { h.known.home.clone() }
+    let .Some(q) = home else { return false }
+    p.lat == q.lat && p.lon == q.lon
+}
+
+/// What a change of the choice asks: the land, from now, and the feed told.
+fn chose(mut s: thing.kind.State, h: Heard, c: weather.place.Choice) -> thing.kind.Reply {
+    s.page = 0
+    s.phase = 0.0
+    to_land(mut s, h)
+    thing.kind.Reply { state: s, tell: .Some(c.text()) }
+}
+
+fn pick(mut s: thing.kind.State, h: Heard, told: str, p: weather.place.Place) -> thing.kind.Reply {
+    let c = weather.place.choice(told)
+    if is_home(h, c, p) { c.home() } else { c.pick(p) }
+    chose(mut s, h, c)
+}
+
+fn go_home(mut s: thing.kind.State, h: Heard, told: str) -> thing.kind.Reply {
+    let c = weather.place.choice(told)
+    c.home()
+    chose(mut s, h, c)
+}
+
+/// What a message means for the choice of a place; none: it is the land's.
+fn places_take(state: thing.kind.State, h: Heard, told: str, m: thing.kind.Message) -> Option<thing.kind.Reply> {
+    let s = state
+    if on_globe(s) && !s.inside {
+        // out of it the thing is a land
+        to_land(mut s, h)
+        return .Some(thing.kind.Reply { state: s })
+    }
+    if m is .Hud { pane, value, .. } {
+        let which = value.to_u64()
+        if pane == PLACES_PANE {
+            if which == 0 {
+                if on_globe(s) { to_land(mut s, h) } else { to_globe(mut s, h.known) }
+            } else if which == 1 {
+                return .Some(go_home(mut s, h, told))
+            } else {
+                let c = weather.place.choice(told)
+                c.from_home = !c.from_home
+                return .Some(chose(mut s, h, c))
+            }
+            return .Some(thing.kind.Reply { state: s })
+        }
+        if pane == RECENT_PANE {
+            let c = weather.place.choice(told)
+            if which < c.recent.len() { return .Some(pick(mut s, h, told, c.recent[which])) }
+            return .Some(thing.kind.Reply { state: s })
+        }
+    }
+    if m is .Key { key } && s.inside {
+        if key == HOME_KEY && weather.place.choice(told).away.is_some() { return .Some(go_home(mut s, h, told)) }
+        if !on_globe(s) && (key == 112 || key == 80) {
+            to_globe(mut s, h.known)
+            return .Some(thing.kind.Reply { state: s })
+        }
+    }
+    if !on_globe(s) { return .None }
+    .Some(globe_take(s, h, told, m))
+}
+
+fn globe_take(state: thing.kind.State, h: Heard, told: str, m: thing.kind.Message) -> thing.kind.Reply {
+    let s = state
+    let passed = false
+    match m {
+        .Step { dt, moving } => {
+            let target: Option<(f32, f32)> = if matched(s) is .Some(t) { .Some(t.spot()) } else if s.spin[1] == 0.0 && s.spin[2] == TURNING { .Some(shown_at(h.known)) } else { .None }
+            if target is .Some(to) {
+                let (lat, lon) = weather.globe.centre(s.turned)
+                let part = if moving { std.f32.min(dt * 4.0, 1.0) } else { 1.0 }
+                let over = weather.globe.wrapped(to.1 - lon)
+                if std.f32.abs(to.0 - lat) < 0.2 && std.f32.abs(over) < 0.2 || part >= 1.0 {
+                    s.turned = weather.globe.facing(to.0, to.1)
+                    s.spin[2] = 0.0
+                } else {
+                    s.turned = weather.globe.facing(lat + (to.0 - lat) * part, weather.globe.wrapped(lon + over * part))
+                }
+            }
+        }
+        .Press { touch } => {
+            let at = weather.globe.grabbed(s.turned, touch.from, touch.way)
+            s.spin = [at[0], 1.0, at[1]]
+            s.letters = [0u8; 16]
+        }
+        .Drag { touch } => {
+            let at = weather.globe.grabbed(s.turned, touch.from, touch.way)
+            if s.spin[1] == 1.0 {
+                s.turned = weather.globe.spun(s.turned, at[0] - s.spin[0], at[1] - s.spin[2])
+                s.spin = [at[0], 1.0, at[1]]
+            }
+        }
+        .Release { .. } => { s.spin = [0.0, 0.0, 0.0] }
+        .Click { touch } => {
+            if weather.globe.hit(touch.from, touch.way) is .Some(at) {
+                return pick(mut s, h, told, weather.globe.picked(at.0, at.1, weather.globe.towns().view_of()))
+            }
+        }
+        .Key { key } => {
+            if key >= 97 && key <= 122 || key >= 65 && key <= 90 || key == 45 || key == 46 || key == 39 || key == 32 && !typed(s).is_empty() {
+                type_letter(mut s, key.to_u8())
+                s.spin = [0.0, 0.0, TURNING]
+            } else if key == BACKSPACE {
+                if typed(s).is_empty() { to_land(mut s, h) } else { type_letter(mut s, 0u8) }
+            } else if key == ENTER {
+                if matched(s) is .Some(t) { return pick(mut s, h, told, t.place()) }
+            } else if key == thing.kind.KEY_LEFT || key == thing.kind.KEY_RIGHT || key == thing.kind.KEY_UP || key == thing.kind.KEY_DOWN {
+                let (lat, lon) = weather.globe.centre(s.turned)
+                let east: f32 = if key == thing.kind.KEY_RIGHT { 15.0 } else if key == thing.kind.KEY_LEFT { -15.0 } else { 0.0 }
+                let north: f32 = if key == thing.kind.KEY_UP { 10.0 } else if key == thing.kind.KEY_DOWN { -10.0 } else { 0.0 }
+                s.spin[2] = 0.0
+                s.turned = weather.globe.facing(std.f32.clamp(lat + north, -85.0, 85.0), weather.globe.wrapped(lon + east))
+            } else {
+                passed = true
+            }
+        }
+        // the wheel brings the view nearer
+        .Wheel { .. } => { passed = true }
+        .Next { .. } | .Shape { .. } | .Point { .. } | .Leave | .Hud { .. } => {}
+    }
+    thing.kind.Reply { state: s, passed }
+}
+
+// ---- how it looks ----
+
+/// The moment the Earth is lit at: the one the thing shows, else now.
+fn lit_at(h: Heard, state: thing.kind.State) -> i64 {
+    if moment(h, state) is .Some(m) { m.hour.unix } else { h.now }
+}
+
+/// Whether the Earth's picture has come.
+fn pictured(known: thing.kind.Known) -> bool { known.pictures.len() > EARTH_PICTURE && known.pictures[EARTH_PICTURE].width > 0 }
+
+/// The numbers of a text, for a version.
+fn marks_of(text: str) -> f32 {
+    let h: u64 = 7
+    for b in std.bytes.of_str(text) { h = (h * 131 + b.to_u64()) % 1000003 }
+    h.to_f32()
+}
+
+fn globe_look(state: thing.kind.State, v: [f32], known: thing.kind.Known) -> thing.kind.Look {
+    let h = heard(known)
+    let unix = lit_at(h, state)
+    let shown = shown_at(h.known)
+    let pins = marks_of("${typed(state)}|${known.told}") + (if h.known.home.is_some() { 1.0 } else { 0.0 })
+    let at = version([(unix / 600 % 100000).to_f32(), shown.0, shown.1, pins])
+    // the names stand upright, however the ball is turned
+    let names = version([at.to_f32(), std.f32.round(state.turned[0] * 500.0), std.f32.round(state.turned[1] * 500.0), std.f32.round(state.turned[2] * 500.0), std.f32.round(state.turned[3] * 500.0)])
+    let flying = state.spin[1] == 0.0 && state.spin[2] == TURNING
+    let own = thing.kind.Versions {
+        model: 2, pictures: if pictured(known) { 2 } else { 0 }, fittings: at, words: names
+        hud: version([at.to_f32(), pins, if pictured(known) { 1.0 } else { 0.0 }, state.own[1], v[CLOCK]])
+    }
+    // the sun from where it truly is; the night side keeps enough light to be read
+    let around = thing.kind.Surroundings {
+        sun: weather.globe.sun(unix), colour: [1.0, 0.94, 0.85], strength: 1.8
+        sky: [0.2, 0.26, 0.42], ground: [0.2, 0.26, 0.42], glow: 1.0
+    }
+    thing.kind.Look { colour: .Accent, glow: 0.0, reach: 0.0, moves: flying, chosen: 0, surroundings: .Some(around), own }
+}
+
+/// The marks over the Earth: the towns, home while another land is shown, the place shown and the typed one.
+fn pins(h: Heard, state: thing.kind.State) -> Vec<weather.globe.Pin> {
+    let out: Vec<weather.globe.Pin> = []
+    if h.known.home is .Some(p) { out.push(weather.globe.Pin { lat: p.latitude().to_f32(), lon: p.longitude().to_f32(), colour: weather.mesh.rgb(0x2f9bff) }) }
+    if h.known.place is .Some(p) { out.push(weather.globe.Pin { lat: p.latitude().to_f32(), lon: p.longitude().to_f32(), colour: weather.mesh.rgb(0xff5a2a) }) }
+    if matched(state) is .Some(t) {
+        let at = t.spot()
+        out.push(weather.globe.Pin { lat: at.0, lon: at.1, colour: weather.mesh.rgb(0xffd21f) })
+    }
+    out
+}
+
+/// A name over `(lat, lon)` on a ball turned `q`, upright as the person sees it, a little above and before the spot;
+/// none for a spot turned away, whose name the ball would not hide.
+fn label(mut out: Vec<thing.kind.Word>, q: [f32; 4], name: str, lat: f32, lon: f32) {
+    let seen = weather.globe.rotate(q, weather.globe.way(lat, lon))
+    let person = weather.globe.toward()
+    if seen[0] * person[0] + seen[1] * person[1] + seen[2] * person[2] < 0.25 { return }
+    let back: [f32; 4] = [0.0 - q[0], 0.0 - q[1], 0.0 - q[2], q[3]]
+    let up = weather.globe.rotate(back, weather.globe.upward())
+    let at = weather.globe.point(lat, lon, 1.05)
+    let over: [f32; 3] = [at[0] + 0.09 * up[0], at[1] + 0.09 * up[1], at[2] + 0.09 * up[2]]
+    out.push(thing.kind.Word { text: short(name), at: over, size: 0.075, right: weather.globe.rotate(back, [1.0, 0.0, 0.0]), up, colour: [1.0, 1.0, 1.0] })
+}
+
+fn globe_bring(state: thing.kind.State, v: [f32], known: thing.kind.Known, part: thing.kind.Part) -> thing.kind.Brought {
+    let h = heard(known)
+    match part {
+        .Model => {
+            let (mesh, skin) = weather.globe.model()
+            .Model(thing.kind.Model { vertices: std.mem.take(mut mesh.vertices), indices: std.mem.take(mut mesh.indices), skin })
+        }
+        .Fittings => {
+            let mesh = weather.globe.marks(weather.globe.towns().view_of(), weather.globe.sun(lit_at(h, state)), pins(h, state).view_of())
+            .Fittings(thing.kind.Model { vertices: std.mem.take(mut mesh.vertices), indices: std.mem.take(mut mesh.indices) })
+        }
+        .Pictures => if pictured(known) { .Pictures(known.pictures.view_of()[EARTH_PICTURE..EARTH_PICTURE + 1].to_vec()) } else { .Nothing }
+        .Words => {
+            let out: Vec<thing.kind.Word> = []
+            if matched(state) is .Some(t) {
+                let at = t.spot()
+                label(mut out, state.turned, t.name, at.0, at.1)
+            } else if h.known.place is .Some(p) {
+                label(mut out, state.turned, p.name, p.latitude().to_f32(), p.longitude().to_f32())
+            }
+            if h.known.home is .Some(p) { label(mut out, state.turned, "Home", p.latitude().to_f32(), p.longitude().to_f32()) }
+            .Words(out)
+        }
+        .Hud => .Hud(globe_hud(h, state, known))
+        .Soft | .Drops | .Lamps | .Spots | .Copies | .Sounds => .Nothing
+    }
+}

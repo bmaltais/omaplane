@@ -11,6 +11,8 @@ const DAY_PANE: u32 = 2
 const UNIT_PANE: u32 = 3
 const CREDIT_PANE: u32 = 4
 const WEEK_PANE: u32 = 5
+const PLACES_PANE: u32 = 6
+const RECENT_PANE: u32 = 7
 /// What a hand holds on the timeline (`State.spin[1]`, with `RIM` and `SUN`).
 const LINE: f32 = 3.0
 /// The hours the timeline spans.
@@ -25,6 +27,8 @@ fn panes() -> Vec<thing.kind.Pane> {
         thing.kind.Pane { key: "credit", name: "Map credit", place: thing.kind.BOTTOM_LEFT }
         // at the top, beside the reading, so that it takes no room from the land
         thing.kind.Pane { key: "week", name: "Week", place: thing.kind.TOP }
+        thing.kind.Pane { key: "places", name: "Places", place: thing.kind.LEFT }
+        thing.kind.Pane { key: "recent", name: "Places picked before", place: thing.kind.TOP }
     ]
 }
 
@@ -73,6 +77,8 @@ fn hud_version(h: Heard, m: Moment, state: thing.kind.State, v: [f32]) -> u32 {
     version([
         std.f32.round(state.phase * 8.0), std.f32.round(m.t), std.f32.floor(m.now_t * 4.0), (h.now / 60 % 65536).to_f32(), if playing(state, v) { 1.0 } else { 0.0 }
         v[TEMPERATURE], v[WIND], v[CLOCK], h.status.to_f32(), (h.known.got % 65536).to_f32(), if h.known.ground.is_some() { 1.0 } else { 0.0 }, state.own[1], state.page.to_f32()
+        // another land, or another sky over it
+        m.place.lat.to_f32(), m.place.lon.to_f32(), m.sky.lat.to_f32(), m.sky.lon.to_f32(), if h.known.home.is_some() { 1.0 } else { 0.0 }
     ])
 }
 
@@ -80,8 +86,11 @@ fn hud_version(h: Heard, m: Moment, state: thing.kind.State, v: [f32]) -> u32 {
 fn credited(state: thing.kind.State) -> bool { state.own[1] > 0.5 }
 
 /// What each pane shows, in the order of `panes`.
-fn hud(h: Heard, shown: Option<Moment>, state: thing.kind.State, v: [f32]) -> Vec<thing.kind.Shows> {
-    let .Some(m) = shown else { return [.Reading(thing.kind.Reading { big: "Weather", lines: [waiting(h)] })] }
+fn hud(h: Heard, shown: Option<Moment>, state: thing.kind.State, v: [f32], told: str = "") -> Vec<thing.kind.Shows> {
+    let choice = weather.place.choice(told)
+    let .Some(m) = shown else {
+        return [.Reading(thing.kind.Reading { big: "Weather", lines: [waiting(h)] }), .Nothing, .Nothing, .Nothing, .Nothing, .Nothing, places_keys(choice, false), .Nothing]
+    }
     let .Some(f) = h.known.forecast else { return [] }
     let imperial = fahrenheit(v, h.known)
     let going = playing(state, v)
@@ -100,6 +109,65 @@ fn hud(h: Heard, shown: Option<Moment>, state: thing.kind.State, v: [f32]) -> Ve
         ])
         if h.known.ground.is_some() { .Buttons([thing.kind.Button { name: "Whose pictures the ground is drawn after", text: "© EOX, ESA" }]) } else { .Nothing }
         .Buttons(week(f, h, m, imperial))
+        places_keys(choice, false)
+        .Nothing
+    ]
+}
+
+/// To the Earth and back; with another land shown, home, and home's weather over it.
+fn places_keys(c: weather.place.Choice, globe: bool) -> thing.kind.Shows {
+    let out: Vec<thing.kind.Button> = [thing.kind.Button { name: if globe { "Back to the land (Backspace)" } else { "Pick a place on the Earth (P)" }, text: if globe { "Land" } else { "Places" }, sign: earth_sign(), on: globe }]
+    if c.away.is_some() {
+        out.push(thing.kind.Button { name: "Back to your own place (Home)", text: "Home", sign: house_sign() })
+        if !globe { out.push(thing.kind.Button { name: "Show home's weather over this land", text: "Home weather", on: c.from_home }) }
+    }
+    .Buttons(out)
+}
+
+fn earth_sign() -> Vec<thing.kind.Stroke> {
+    let round: [(u8, u8); 8] = [(11, 4), (21, 4), (28, 11), (28, 21), (21, 28), (11, 28), (4, 21), (4, 11)]
+    let out: Vec<thing.kind.Stroke> = [drawn(4, 16, 28, 16), drawn(16, 4, 11, 16), drawn(11, 16, 16, 28), drawn(16, 4, 21, 16), drawn(21, 16, 16, 28)]
+    for i in 0..8u64 {
+        let (a, b) = round[i]
+        let (c, d) = round[(i + 1) % 8]
+        out.push(drawn(a, b, c, d))
+    }
+    out
+}
+
+fn house_sign() -> Vec<thing.kind.Stroke> { [drawn(4, 15, 16, 4), drawn(16, 4, 28, 15), drawn(8, 13, 8, 28), drawn(24, 13, 24, 28), drawn(8, 28, 24, 28)] }
+
+/// The panes over the Earth: where one is and what a hand can do, the places picked before, the way back.
+fn globe_hud(h: Heard, state: thing.kind.State, known: thing.kind.Known) -> Vec<thing.kind.Shows> {
+    let c = weather.place.choice(known.told)
+    let lines: Vec<str> = []
+    if h.known.place is .Some(p) {
+        lines.push(short(p.name))
+        lines.push(weather.globe.coordinates(p.lat, p.lon))
+    }
+    let letters = typed(state)
+    if letters.is_empty() {
+        lines.push("Click a place · drag to turn")
+        lines.push("or type a town's name")
+    } else {
+        lines.push("Typed: $letters")
+        lines.push(if matched(state) is .Some(t) { "Enter: ${short(t.name)}${if t.country.is_empty() { "" } else { ", " }}${t.country}" } else { "No town of that name" })
+    }
+    let credit = pictured(known)
+    if credit && credited(state) { for line in weather.land.CREDIT { lines.push(line.clone()) } }
+    let recent: Vec<thing.kind.Button> = []
+    for i in 0..c.recent.len() {
+        let p = c.recent[i]
+        let on = h.known.place is .Some(q) && q.lat == p.lat && q.lon == p.lon
+        recent.push(thing.kind.Button { name: "Go back to ${p.name}", text: short(p.name), on })
+    }
+    [
+        .Reading(thing.kind.Reading { big: "Earth", lines })
+        .Nothing, .Nothing, .Nothing
+        if credit { .Buttons([thing.kind.Button { name: "Whose picture of the Earth it is", text: "© EOX" }]) } else { .Nothing }
+        .Nothing
+        places_keys(c, true)
+        if recent.is_empty() { .Nothing } else { .Buttons(recent) }
     ]
 }
 
@@ -197,7 +265,7 @@ fn bar(x: u8) -> thing.kind.Stroke { thing.kind.Stroke { line: false, at: [x, 7,
 fn reading(h: Heard, m: Moment, v: [f32], credit: bool) -> thing.kind.Reading {
     // the weather of the hour the words name
     let told = m.hour
-    if h.known.forecast is .Some(f) && !now_shown(m) { told = weather.hour.at(f, m.place, std.f32.min(std.f32.round(m.t), weather.hour.last(f))) }
+    if h.known.forecast is .Some(f) && !now_shown(m) { told = weather.hour.at(f, m.sky, std.f32.min(std.f32.round(m.t), weather.hour.last(f))) }
     let unix = if now_shown(m) { h.now } else { told.unix }
     let imperial = fahrenheit(v, h.known)
     let clock = weather.words.time_of(unix, told.offset, twelve(v, h.known))
@@ -208,6 +276,7 @@ fn reading(h: Heard, m: Moment, v: [f32], credit: bool) -> thing.kind.Reading {
         "Feels like ${weather.words.degrees(told.feels, imperial)}"
         "$when · ${short(m.place.name)}"
     ]
+    if h.known.from_home && h.known.home is .Some(p) { lines.push("Home's weather, ${short(p.name)}") }
     let age = h.known.age(h.now) ?? 0
     if age > 3600 { lines.push("${age / 3600} h old${if h.status == NO_ANSWER { " · no network" } else { "" }}") }
     // whose pictures the ground is drawn after, as their licence asks
@@ -224,13 +293,13 @@ fn day_line(f: weather.forecast.Forecast, m: Moment, v: [f32], k: weather.known.
     let above: Vec<thing.kind.Mark> = []
     let bars: Vec<thing.kind.Bar> = []
     for i in 0..SPAN + 1 {
-        let hour = weather.hour.at(f, m.place, std.f32.min(at + i.to_f32(), weather.hour.last(f)))
+        let hour = weather.hour.at(f, m.sky, std.f32.min(at + i.to_f32(), weather.hour.last(f)))
         temperatures.push(hour.temperature)
         let degrees = if imperial { hour.temperature * 1.8 + 32.0 } else { hour.temperature }
         if i % 6 == 0 { above.push(thing.kind.Mark { at: i.to_f32(), text: "${std.f32.round(degrees).to_i64()}°" }) }
     }
     for i in 0..SPAN {
-        let hour = weather.hour.at(f, m.place, std.f32.min(at + i.to_f32() + 0.5, weather.hour.last(f)))
+        let hour = weather.hour.at(f, m.sky, std.f32.min(at + i.to_f32() + 0.5, weather.hour.last(f)))
         // a centimetre of snow is about a millimetre of water; the root, so that drizzle shows
         let water = hour.rain + hour.snow
         bars.push(thing.kind.Bar { height: if water > 0.05 { std.f32.min(std.f32.sqrt(water / 6.0), 1.0) } else { 0.0 }, pale: hour.snow > hour.rain })
@@ -250,7 +319,7 @@ fn clock_marks(f: weather.forecast.Forecast, m: Moment, v: [f32], k: weather.kno
         let h = t % 24
         if h % 3 != 0 || at < 1.5 { continue }
         let text = if h == 0 {
-            let hour = weather.hour.at(f, m.place, std.f32.min(t.to_f32(), weather.hour.last(f)))
+            let hour = weather.hour.at(f, m.sky, std.f32.min(t.to_f32(), weather.hour.last(f)))
             weather.words.weekday(hour.unix, hour.offset)
         } else if half_day {
             "${if h % 12 == 0 { 12u64 } else { h % 12 }}${if h < 12 { "am" } else { "pm" }}"

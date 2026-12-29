@@ -20,6 +20,8 @@ pub struct Live {
     /// The folder what is fetched is kept in, and the place file.
     cache: str
     place_file: str
+    /// A place picked by hand, instead of the place file's.
+    given: Option<weather.place.Place> = .None
     /// The program that fetches, and what it is given before our own arguments.
     command: Vec<str>
     /// What is known so far; the desk takes a copy when a `poll` brought something.
@@ -35,6 +37,8 @@ pub struct Live {
     priv rounds: u32 = 0
     /// Whether the ground is made of all its tiles.
     priv whole: bool = false
+    /// Whether all tiles of the Earth's picture are kept.
+    world: bool = false
 }
 
 /// What a `poll` or `open` brought that was not there before.
@@ -105,6 +109,7 @@ fn Live.kept(l: Live, what: str, p: weather.place.Place) -> str { "${l.cache}/${
 
 /// The place the place file names, else the one found for it before.
 fn Live.stated(l: Live) -> (weather.place.Stated, Option<weather.place.Place>) needs { std.sys.Fs } {
+    if l.given is .Some(p) { return (weather.place.Stated { at: .Some((p.lat, p.lon)) }, .Some(p.clone())) }
     let stated = weather.place.stated(read_file(l.place_file).view_of())
     if stated.place() is .Some(p) { return (stated, .Some(p)) }
     let found = weather.place.stated(read_file("${l.cache}/place.json").view_of())
@@ -114,8 +119,9 @@ fn Live.stated(l: Live) -> (weather.place.Stated, Option<weather.place.Place>) n
 }
 
 /// Takes what is kept, so that there is something at once, however old.
-pub fn open(cache: str, place_file: str) -> Live needs { std.sys.Fs, std.sys.Env } {
-    let l = Live { cache: cache.clone(), place_file: place_file.clone(), command: ["curl"] }
+pub fn open(cache: str, place_file: str, move given: Option<weather.place.Place> = .None) -> Live needs { std.sys.Fs, std.sys.Env } {
+    let l = Live { cache: cache.clone(), place_file: place_file.clone(), command: ["curl"], given }
+    l.world = l.world_kept()
     // without its folder every answer fails to be written, and counts as a failure
     let _ = folder(l.cache)
     let (_, place) = l.stated()
@@ -198,7 +204,49 @@ fn fail_job(mut l: Live, now: i64) {
     l.due = now + retry_after(l.failures)
 }
 
-fn Live.part(l: Live) -> str needs { launch.Posix } { "${l.cache}/answer.${launch.Posix.getpid()}.part" }
+// a file of its own for each, as a picked place is fetched beside home
+fn Live.part(l: Live) -> str needs { launch.Posix } {
+    let of: str = if l.given is .Some(p) { "${p.lat}_${p.lon}." } else { "" }
+    "${l.cache}/answer.${launch.Posix.getpid()}.${of}part"
+}
+
+/// Waits for nothing: true once no request of it is left running, for one that is given up.
+pub fn ended(mut l: Live) -> bool needs { launch.Posix } {
+    let child = std.mem.take(mut l.child)
+    let .Some(c) = move child else { return true }
+    let running = c
+    if launch.collect(mut running) is .Some(_) { return true }
+    l.child = .Some(move running)
+    false
+}
+
+/// The tiles of the Earth's picture, after those of the land.
+fn world_tiles() -> u64 { (weather.globe.WORLD_SIDE * weather.globe.WORLD_SIDE).to_u64() }
+
+fn Live.world_file(l: Live, i: u64) -> str {
+    let side = weather.globe.WORLD_SIDE.to_u64()
+    "${l.cache}/world_${weather.globe.WORLD_ZOOM}_${i % side}_${i / side}.jpg"
+}
+
+fn Live.world_kept(l: Live) -> bool needs { std.sys.Fs } {
+    for i in 0..world_tiles() { if !there(l.world_file(i)) { return false } }
+    true
+}
+
+/// The pixels of the Earth's tiles, in order; a spoilt one is dropped and they are none.
+pub fn world(mut l: Live) -> Vec<Vec<u8>> needs { std.sys.Fs } {
+    let out: Vec<Vec<u8>> = []
+    for i in 0..world_tiles() {
+        if weather.land.tile(read_file(l.world_file(i)).view_of()) is .Some(pixels) {
+            out.push(pixels.clone())
+        } else {
+            let _ = dropped(l.world_file(i))
+            l.world = false
+            return []
+        }
+    }
+    out
+}
 
 /// Takes the steps that need no request, and starts the next request.
 fn go_on(mut l: Live, mut news: News, now: i64) needs { std.sys.Fs, std.sys.Env, launch.Posix } {
@@ -259,6 +307,11 @@ fn go_on(mut l: Live, mut news: News, now: i64) needs { std.sys.Fs, std.sys.Env,
 
 /// The address of tile `i` of a place and the file it is kept in.
 fn Live.tile_of(l: Live, t: weather.land.Tiles, i: u64) -> (str, str) {
+    if i >= 2 * t.count() {
+        let k = (i - 2 * t.count()).to_u32()
+        let side = weather.globe.WORLD_SIDE
+        return (colour_url(weather.globe.WORLD_ZOOM, k % side, k / side), l.world_file(k.to_u64()))
+    }
     let (x, y) = t.at(i % t.count())
     if i < t.count() {
         (colour_url(t.z, x, y), "${l.cache}/colour_${t.z}_${x}_${y}.jpg")
@@ -284,7 +337,9 @@ fn next_tile(mut l: Live, now: i64) needs { std.sys.Fs, std.sys.Env, launch.Posi
         return
     }
     let t = weather.land.tiles(p)
-    while l.tile < 2 * t.count() {
+    // the Earth's picture is one for all places: home fetches it
+    let all = 2 * t.count() + if l.given.is_none() { world_tiles() } else { 0 }
+    while l.tile < all {
         let (url, file) = l.tile_of(t, l.tile)
         if !there(file) {
             ask(mut l, url, now)
@@ -293,6 +348,7 @@ fn next_tile(mut l: Live, now: i64) needs { std.sys.Fs, std.sys.Env, launch.Posi
         l.tile += 1
     }
     l.job = .Idle
+    l.world = l.world_kept()
     compose_ground(mut l, p)
 }
 
@@ -366,7 +422,8 @@ fn take_answer(mut l: Live, mut news: News, now: i64) -> bool needs { std.sys.Fs
             l.known.got = written(l.kept("forecast", p))
             news.forecast = true
             // the round is done, but for a ground still to be had
-            l.job = if !l.whole && l.rounds < TILE_ROUNDS { .Tiles } else { .Idle }
+            let wanting = !l.whole || l.given.is_none() && !l.world
+            l.job = if wanting && l.rounds < TILE_ROUNDS { .Tiles } else { .Idle }
             if l.job == .Tiles {
                 l.rounds += 1
                 l.tile = 0
