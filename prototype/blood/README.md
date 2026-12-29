@@ -387,6 +387,9 @@ before omaplane sees it. To give it to omaplane while it has the focus, the same
 active window is omaplane, else run Omarchy's workspace action as before. Workspaces are then reached from inside
 omaplane with `Super` + `Tab` and `Super` + the wheel, which stay Omarchy's.
 
+A closed app goes in no group. When undo puts a tray back, its members come onto it again, and what has come
+onto that ground since moves off.
+
 ## Kept over a restart
 
 **Your settings** are there again at the next start, with no save to press:

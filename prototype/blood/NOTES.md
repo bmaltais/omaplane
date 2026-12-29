@@ -1294,3 +1294,15 @@ The recipe is wired, and brushed metal with it (below).
 - Not seen on a real screen. A metal's lamp shadow is the average share of all lamps, not its own per lamp.
   More than 16 dials: the grain of the rest does not turn.
 
+## Random runs of actions (2026-12-29, `prototype/blood-hunt`)
+
+A throwaway driver ran random actions and pointer events on a `Page` without a window, about 1000 a second
+(not kept). Fixed from it: an empty menu trapped; a minimised app kept the keys after undo; a drag holding what
+had ended brought it back as an object of nothing; a closed app taken into a group sent the tray away; undo left
+members off their tray and newcomers on it; a thing grew onto its neighbour.
+
+- A newcomer keeps off the place a gliding one is bound for (`Plane.bound`), not only off where it is now.
+- Still seen in such runs, not yet traced: members off their tray or under its name, windows on a tray they do not
+  belong to, and, rarely, lying ones overlapping or two trays on one another; undo then redo not giving the same
+  tray size or window place. Some may be the driver's own.
+

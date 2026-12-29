@@ -91,6 +91,13 @@ fn Page.mark(mut p: Page) -> Mark {
     Mark { states: p.shot(), settings: p.settings.steps, apps: p.plane.slabs.len() + p.plane.things.len(), last_id: p.plane.last_id }
 }
 
+/// A tray made while a gesture is held is new to that gesture's mark too, so that its step takes it away again.
+fn Page.marked_too(mut p: Page, id: u32) {
+    let .Some(m) = std.mem.take(mut p.past.mark) else { return }
+    for s in p.shot() { if s is .Object { id: of, .. } && of == id { m.states.push(s) } }
+    p.past.mark = .Some(m)
+}
+
 /// Makes a step of what changed since `mark`; `run`: what a later one has to be to join it. `glide`: the
 /// seconds back when the view did not move by itself. False when nothing was done.
 fn Page.note(mut p: Page, mark: Mark, run: str, glide: f32) -> bool {
@@ -264,6 +271,8 @@ fn Page.put_back(mut p: Page, targets: [desk.history.State], seconds: f32) needs
         if t is .Dock(at) { p.dock_back(at) }
     }
     for id in p.plane.be_as(targets) { p.came_or_went(id) }
+    // one that is minimised again hears no key
+    p.settle_hands()
     // what this step puts back stood clear of one another as it was: none is in another's way
     let moving: Vec<u32> = []
     for t in targets { if t is .Object { id, .. } { moving.push(id) } }
@@ -289,6 +298,11 @@ fn Page.put_back(mut p: Page, targets: [desk.history.State], seconds: f32) needs
             .Sound { id, volume, muted, .. } => p.put_sound(id, volume, muted)
             .Large(_) | .Dock(_) => {}
         }
+    }
+    for id in moving {
+        p.plane.gather_in(id, moving)
+        p.plane.clear_under(id, moving)
+        p.redraw(id)
     }
     if view is .Some(stop) {
         p.put_view(stop, seconds)
@@ -411,6 +425,18 @@ fn Page.glide(mut p: Page, id: u32, from: Pose, to: Pose) {
     p.past.glides.push(Glide { id, from, to, t: 0.0 })
     // a first picture, and the layout for a change of size
     p.pose(id, from)
+    p.bind_glides()
+}
+
+/// Where the gliding ones are going, for the plane to keep newcomers off.
+fn Page.bind_glides(mut p: Page) {
+    let out: Vec<(u32, desk.geom.Rect)> = []
+    for g in p.past.glides {
+        let o = p.plane.object(g.id).sized(g.to.half)
+        o.at = [g.to.x, g.to.y]
+        out.push((g.id, o.outline()))
+    }
+    p.plane.bound = move out
 }
 
 fn between(a: f32, b: f32, e: f32) -> f32 { a + (b - a) * e }
@@ -433,9 +459,11 @@ fn Page.step_glides(mut p: Page, dt: f32) {
         p.pose(g.id, at)
     }
     p.past.glides.retain { g => g.t < 1.0 }
+    p.bind_glides()
 }
 
 /// What glides is where it goes, now.
 fn Page.land(mut p: Page) {
     for g in std.mem.take(mut p.past.glides) { p.pose(g.id, g.to) }
+    p.plane.bound.clear()
 }

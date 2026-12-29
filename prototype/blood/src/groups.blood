@@ -347,8 +347,56 @@ fn Plane.keep_off(mut pl: Plane, id: u32) {
     if desk.place.clear(trays, r, 0.0) { return }
     let taken = taken_for(pl.objects, o)
     for t in trays { taken.push(t) }
+    for b in pl.bound { if b.0 != id { taken.push(b.1) } }
     let at = desk.place.free(taken, r.w, r.h, 0.0, [r.cx(), r.cy()], 1.0)
     pl.move_to(id, [o.at[0] + std.f32.round(at.0.to_f32() - r.x), o.at[1] + std.f32.round(at.1.to_f32() - r.y)], riders_of(pl.objects, id, pl.floor))
+}
+
+/// Why `id` goes in no group, if it does not.
+fn Plane.stays_out(pl: Plane, id: u32) -> Option<str> {
+    let o = pl.object(id)
+    if o.mat { return .Some("a group goes in no group") }
+    // a closed one is nowhere: a tray round it would be too
+    if o.gone { return .Some("it is closed (app.start ${pl.card(id).name})") }
+    .None
+}
+
+/// Brings `id` to a free place in or beside tray `g`, which grows to hold it: it belongs to it. False where there
+/// is no room.
+fn Plane.take_in(mut pl: Plane, g: u32, id: u32) -> bool {
+    let t = pl.object(g).outline()
+    let .Some(to) = pl.place_in(g, id, [t.cx(), t.cy()]) else { return false }
+    pl.move_to(id, to, riders_of(pl.objects, id, pl.floor))
+    pl.join(id, g)
+    if !pl.grow_for(g, id) { pl.dropped(id) }
+    pl.settle()
+    true
+}
+
+/// A tray was put back from under members that came since (a new window): they are taken in again, or leave where
+/// there is no room. `but`: those put back with it.
+fn Plane.gather_in(mut pl: Plane, g: u32, but: [u32]) {
+    if !pl.is_group(g) { return }
+    for m in pl.members(g) {
+        let o = pl.object(m)
+        if among(but, m) || o.floats || (o.stands && bearer_of(pl.objects, o, pl.floor).is_some()) { continue }
+        let t = pl.object(g).outline()
+        let r = o.outline()
+        if desk.place.hits(t, r) && !desk.place.hits(name_strip(t), r) { continue }
+        if !pl.take_in(g, m) { pl.dropped(m) }
+    }
+}
+
+/// What came since onto the ground a put back tray takes again (a window, a newer tray) gives way to it: `but`,
+/// put back with it, stay.
+fn Plane.clear_under(mut pl: Plane, g: u32, but: [u32]) {
+    if !pl.is_group(g) { return }
+    let tray = pl.object(g).outline()
+    for i in 0..pl.objects.len() {
+        let o = pl.objects[i]
+        if o.id == g || o.gone || among(but, o.id) || !desk.place.hits(tray, o.outline()) { continue }
+        if o.mat { let _ = pl.place_group(o.id, o.at, pl.goes_with(o.id)) } else if !o.floats { pl.keep_off(o.id) }
+    }
 }
 
 /// Puts tray `g` with its corner at `to`, `movers` at the same offsets (all that goes with it; none: the frame
@@ -479,6 +527,7 @@ fn Plane.group_called(pl: Plane, which: str) -> Option<u32> {
 fn Plane.free_in_group(pl: Plane, g: u32, id: u32, w: i64, h: i64, near: [f32; 2], aspect: f32, gap: i64) -> Option<(i64, i64)> {
     let t = pl.object(g).outline()
     let taken = taken_for(pl.objects, pl.object(id))
+    for b in pl.bound { if b.0 != id { taken.push(b.1) } }
     for b in pl.shut_to(g, [id]) { taken.push(b) }
     taken.push(name_strip(t))
     let size = outline(0, 0, w, h)
@@ -594,7 +643,7 @@ fn Page.group_action(mut p: Page, verb: desk.act.Verb, c: desk.act.Call) -> desk
         let members: Vec<u32> = []
         if c.text("app") is .Some(name) {
             let .Some(m) = p.plane.called(name) else { return desk.act.no("there is no app called '$name' on the plane") }
-            if p.plane.object(m).mat { return desk.act.no("a group goes in no group") }
+            if p.plane.stays_out(m) is .Some(why) { return desk.act.no(why) }
             members.push(m)
         }
         p.plane.open_group(g, members, p.new_group_at())
@@ -612,15 +661,10 @@ fn Page.group_action(mut p: Page, verb: desk.act.Verb, c: desk.act.Call) -> desk
             .Ok(id) => id
             .Err(why) => { return desk.act.no(why) }
         }
-        if p.plane.object(m).mat { return desk.act.no("a group goes in no group") }
+        if p.plane.stays_out(m) is .Some(why) { return desk.act.no(why) }
         // one that is not in the group yet is brought to a free place in its tray
         if p.plane.group_of(m) != g {
-            let t = p.plane.object(g).outline()
-            let .Some(to) = p.plane.place_in(g, m, [t.cx(), t.cy()]) else { return desk.act.no("there is no room for it in or beside that group") }
-            p.plane.move_to(m, to, riders_of(p.plane.objects, m, p.plane.floor))
-            p.plane.join(m, g)
-            if !p.plane.grow_for(g, m) { p.plane.dropped(m) }
-            p.plane.settle()
+            if !p.plane.take_in(g, m) { return desk.act.no("there is no room for it in or beside that group") }
             p.redraw(m)
             // the tray may have grown up, out of sight: the one moved is seen again (the keys stay where they are)
             if !p.whole_in_view(m) { p.fly(p.view_on(m, false), .Nothing) }
