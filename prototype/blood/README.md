@@ -574,7 +574,9 @@ whatever its zoom: it is under the pointer what the pointer would press. The dra
 pointer, and the pointer says what letting go would do (copy, move, or nothing). `Ctrl` copies, `Shift` moves,
 `Esc` calls it off; let go over the bare plane or over something that takes nothing, the app keeps its thing. The
 wheel zooms about the pointer while you drag, and a parked window held over for a moment comes back. How the apps
-are told: [../host/NOTES.md](../host/NOTES.md). Not done: dragging to or from the desktop around the desk.
+are told: [../host/NOTES.md](../host/NOTES.md). A browser's tab pulled out of its
+window opens as a new window when you let go, where new windows go. Not done: dragging to or from the desktop around
+the desk.
 
 ## Copy and paste
 

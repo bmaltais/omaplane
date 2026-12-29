@@ -132,8 +132,17 @@ heard goes in (`Dnd.hear`), what is to be said comes out; `drag_wire.blood` spea
 - The icon surface (`Host.drag_icon`, placed from the pointer, moved by its commits' offsets) is the drawer's to
   draw. `tools/drag.sh` shows the lot on the wire.
 
+**Real apps** (tried by hand in a hidden session, 2026-12-29; Nemo 6.8, Chrome 159, zenity 4.2; nothing of ours
+failed): a file from Nemo onto a page (the page got its name and size); a link and a picture from a page into a GTK 4
+text field (the address arrives); a tab moved along Chrome's tab bar (Chrome does that itself, no drag); a tab pulled
+out. For that last one Chrome would use `xdg_toplevel_drag_v1`, which we do not offer: it falls back to an ordinary
+drag of its own type `chromium/x-window-drag` with a thumbnail, is told `cancelled` when let go over nothing, and then
+opens the tab in a new window (Chromium's `ShouldDragWindowUsingSystemDnD` and the wire). The new window is placed
+as any new window is, not where it was let go.
+
 **Not done:** drags to and from the desktop around the desk (that needs the desk's own `start_drag` and `enter` on
-the outer compositor), and `xdg_toplevel_drag_v1` (tearing a tab off into a window of its own).
+the outer compositor), and `xdg_toplevel_drag_v1` (the window itself following the pointer, and staying where it is
+let go).
 
 ## Scale (`src/scale.blood`)
 
