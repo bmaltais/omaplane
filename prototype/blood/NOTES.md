@@ -729,7 +729,13 @@ drag no longer snaps to the nearest free place; `app.move` (the action) still do
 - A copy inside is checked against the last copy's serial, so a test must give the app input after anything was
   copied outside (`poke` in `tools/clip.sh`).
 - Tried once by hand, not in the check: a GTK 4 app reads what another app and the desktop copied, and both read
-  what it copied. `wl-copy` and `wl-paste` in a terminal hang (`../host/NOTES.md`).
+  what it copied.
+- Data-control (`prototype/blood-data`): `wl-copy`, `wl-paste` and nvim are in `tools/clip.sh`, run as clients of
+  the desk's socket. Outward we still speak `wl_data_device`, whose `set_selection` needs a serial newer than the
+  desktop's last copy, so a program's copy made while the window has had no keys or input since then does not leave
+  the plane (tried in the hidden sway). Speaking data-control outward would lift that, and would hear the desktop's
+  copies without the keys; not done.
+- Chrome, scratch profile, tried once by hand: text both ways, with the desktop and with a program on the plane.
 - A terminal in a kept shell: plain double click copies to the clipboard (tmux by OSC 52); `Shift` and double
   click selects in the terminal (primary); `Shift` and middle button pastes it.
 
