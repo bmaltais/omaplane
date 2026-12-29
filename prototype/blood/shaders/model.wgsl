@@ -319,20 +319,45 @@ const AROUND = 3.5;
 // its edge and its glow go over everything, last
 @fragment fn fs_halo(f: B) -> Shot {
     let shot = ball_of(f);
+    let s = slot_of(f.id);
+    let ball = slots[s].balls[part_of(f.id)];
+    // a glowing ball (the sun) has no phase: with soft bodies over any of it, one even pale soft disc goes over
+    // all of it, so that what of them cuts across it is not read as a dark part
+    if slots[s].unlit[part_of(f.id) >> 2u][part_of(f.id) & 3u] == 0.0 && shot.far < 1.25 {
+        let veiled = smoothstep(0.15, 0.6, veiled_ball(s, ball.at.xyz, ball.at.w));
+        if veiled > 0.0 {
+            let pale = mix(vec3f(0.6, 0.62, 0.66), vec3f(1.0, 0.96, 0.86), saturate(ball.colour.w));
+            let disc = 0.86 * veiled * (1.0 - smoothstep(0.7, 1.25, shot.far));
+            // its glow goes on round the disc, so that there is no dark ring between them
+            let glow = shot.alpha * (1.0 - shot.cover);
+            let alpha = max(glow, disc + shot.alpha * shot.cover * (1.0 - veiled));
+            if alpha <= 0.003 { discard; }
+            // reversed depth: a hair nearer than its own, which the ball wrote
+            return Shot(vec4f(mix(shot.colour, pale, saturate(disc / alpha)), alpha), shot.depth + 1e-5);
+        }
+    }
     if shot.cover < 0.5 {
         if shot.alpha <= 0.003 { discard; }
         return Shot(vec4f(shot.colour, shot.alpha), shot.depth);
     }
     // behind soft bodies it stays to be found, as a pale disc: it may be a handle
-    let s = slot_of(f.id);
-    let at = slots[s].balls[part_of(f.id)].at.xyz;
-    let hidden = 1.0 - through_soft(s, at, normalize(slots[s].eye.xyz - at));
+    let hidden = 1.0 - through_soft(s, ball.at.xyz, normalize(slots[s].eye.xyz - ball.at.xyz));
     let pale = 0.5 * smoothstep(0.25, 0.8, hidden) * shot.cover;
     if pale <= 0.003 { discard; }
-    // reversed depth: a hair nearer than its own, which the ball wrote
     return Shot(vec4f(mix(shot.colour, vec3f(1.0), 0.55), pale), shot.depth + 1e-5);
 }
-struct Orb { colour: vec3f, alpha: f32, cover: f32, depth: f32 }
+// how much of a ball of radius r at `at` (own) soft bodies hide where they hide it most: its middle and four
+// points of its rim as the eye sees it
+fn veiled_ball(s: u32, at: vec3f, r: f32) -> f32 {
+    let dir = normalize(slots[s].eye.xyz - at);
+    let right = normalize(cross(dir, vec3f(0.0, 0.0, 1.0)) + vec3f(1e-6, 0.0, 0.0));
+    let up = cross(right, dir);
+    let rim = array<vec3f, 5>(vec3f(0.0), right, -right, up, -up);
+    var most = 0.0;
+    for (var k = 0; k < 5; k++) { most = max(most, 1.0 - through_soft(s, at + rim[k] * r * 0.8, dir)); }
+    return most;
+}
+struct Orb { colour: vec3f, alpha: f32, cover: f32, depth: f32, far: f32 }
 fn ball_of(f: B) -> Orb {
     let s = slot_of(f.id);
     let ball = slots[s].balls[part_of(f.id)];
@@ -365,7 +390,7 @@ fn ball_of(f: B) -> Orb {
     let shown = cover + glow * (1.0 - cover);
     let rgb = (skin * cover + srgb(ball.colour.rgb) * glow * (1.0 - cover)) / max(shown, 1e-4);
     let clip = surfs[0].m * vec4f(eye + way * (t - sqrt(max(r * r - miss * miss, 0.0))), 1.0);
-    return Orb(rgb + dither(f.clip.xy), shown, cover, clip.z / clip.w);
+    return Orb(rgb + dither(f.clip.xy), shown, cover, clip.z / clip.w, far);
 }
 
 // ---- words: the desk's glyph outlines on a plane of the thing's ----

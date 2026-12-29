@@ -1,0 +1,168 @@
+/// The Earth: a ray to a place and back, the turn that shows a place, towns and names, the date line and the poles.
+namespace weather.globe
+
+/// A ray from `far` out over `(lat, lon)` straight at the middle.
+fn down_at(lat: f32, lon: f32) -> ([f32; 3], [f32; 3]) {
+    let w = way(lat, lon)
+    (point(w, 4.0), [0.0 - w[0], 0.0 - w[1], 0.0 - w[2]])
+}
+
+test "a ray to a place finds it again, over the date line and at the poles; one past the ball is off it" {
+    for (lat, lon) in [(0.0f32, 0.0f32), (46.02, 7.75), (-33.87, 151.21), (64.14, -21.94), (10.0, 179.99), (10.0, -179.99), (89.9, 40.0), (-89.9, -120.0)] {
+        let (from, to) = down_at(lat, lon)
+        let (d, on) = under(from, to)
+        assert on && apart((lat, lon), of_way(d)) < 0.05
+    }
+    assert apart((0.0, 179.9), (0.0, -179.9)) < 0.21
+    let (_, on) = under([3.0, 0.0, 1.0], [0.0, 1.0, 0.0])
+    assert !on
+}
+
+test "a place turned to the person faces them with north up, and what is held stays under the hand, near and far" {
+    for (lat, lon) in [(0.0f32, 0.0f32), (46.0, 7.7), (-41.3, 174.8), (80.0, -179.5)] {
+        let q = facing(lat, lon)
+        assert apart(centre(q), (lat, lon)) < 0.05
+        let n = rotate(q, north(lat, lon))
+        // up the screen as seen from the lean it faces
+        let u = upward()
+        assert n[1] * u[1] + n[2] * u[2] > 0.999
+        // and east is to the right
+        assert rotate(q, east(lon))[0] > 0.999
+    }
+    // to the right and up of the middle, over the date line
+    let seen = from_screen([0.3, 0.2])
+    for m in [1.0f32, 8.0, 200.0] {
+        let q = facing(20.0, 179.9)
+        let held = seen_at(q, m, seen)
+        let at = on_screen(seen)
+        assert std.f32.abs(at[0] - 0.3) < 0.001 && std.f32.abs(at[1] - 0.2) < 0.001
+        // moved on the screen, it goes with the hand: less of the Earth the nearer one is
+        let on = from_screen([0.5, 0.2])
+        let turned = kept(q, m, on, held)
+        assert apart(seen_at(turned, m, on), held) < 0.2 / m
+        assert apart(centre(turned), (20.0, 179.9)) < 20.0 / m
+        // and nearer it goes on lying there
+        assert apart(seen_at(kept(turned, m * 2.0, on, held), m * 2.0, on), held) < 0.2 / m
+    }
+}
+
+test "a zoom goes towards what is under the pointer, notch by notch to the nearest" {
+    for (lat, lon) in [(38.72f32, -9.15f32), (-41.3, 179.99), (64.0, -22.0)] {
+        for seen in [from_screen([0.004, 0.0]), from_screen([0.45, -0.3])] {
+            let q = facing(lat, lon)
+            let first = seen_at(q, 1.0, seen)
+            let m: f32 = 1.0
+            for _ in 0..15u32 {
+                let at = seen_at(q, m, seen)
+                m = std.f32.min(m * 1.4142135, DEEPEST)
+                q = kept(q, m, seen, at)
+            }
+            // the same ground is still there, to a few pixels of the deepest view
+            assert apart(seen_at(q, m, seen), first) < 0.01
+        }
+    }
+}
+
+test "nearer, what faces the person grows on the ball, and where it is drawn leads back to it" {
+    let f = way(46.0, 7.7)
+    let near = way(46.1, 7.8)
+    let .Some(d) = drawn(f, 100.0, near) else { assert false; return }
+    let .Some(plain) = drawn(f, 1.0, near) else { assert false; return }
+    assert apart(of_way(plain), (46.1, 7.8)) < 0.01 && apart(of_way(d), (46.0, 7.7)) > 90.0 * apart((46.1, 7.8), (46.0, 7.7))
+    assert apart(of_way(ground(f, 100.0, d)), (46.1, 7.8)) < 0.01
+    // past what is seen at that nearness
+    assert drawn(f, 100.0, way(48.0, 7.7)).is_none() && drawn(f, 1.0, way(-30.0, 170.0)).is_none()
+    // at the nearest a click means the spot to about a kilometre, not the town beside it
+    let all = towns()
+    let spot = picked(48.9, 2.4, all.view_of(), DEEPEST)
+    assert spot.lat == 4890 && spot.lon == 240 && spot.name == "Paris"
+}
+
+test "the finer tiles cover the view, over the date line too, and only triangles wholly in them take their picture" {
+    assert block_for(46.0, 7.7, 1.0).is_none() && block(([3u32, 8, 0])).is_none()
+    for (lat, lon, m) in [(46.0f32, 7.7f32, 2.0f32), (-41.3, 179.99, 40.0), (84.9, -179.9, 200.0)] {
+        let .Some(b) = block_for(lat, lon, m) else { assert false; return }
+        let (u, v) = b.uv(mercator(lat, lon))
+        assert u > 0.2 && u < 0.8 && v >= 0.0 && v <= 1.0
+    }
+    let q = facing(-41.3, 179.99)
+    let near = block_for(-41.3, 179.99, 40.0)
+    let (m, skin) = model(q, 40.0, mask().view_of(), near)
+    assert skin.len() == 3 * m.count() && m.count() < 25000
+    let finer: u64 = 0
+    let f = toward()
+    let front = own(q, f)
+    let i: u64 = 0
+    while i < m.indices.len() {
+        let a = m.indices[i].to_u64()
+        // what is behind the ball is coarse and never seen
+        let at = a * weather.mesh.VERTEX
+        let near_side = m.vertices[at] * front[0] + m.vertices[at + 1] * front[1] + (m.vertices[at + 2] - MIDDLE) * front[2] > 0.2
+        let picture = skin[3 * a + 2]
+        for k in 1..3u64 {
+            let c = m.indices[i + k].to_u64()
+            // one picture a triangle, and no smear from one edge of the map to the other
+            assert skin[3 * c + 2] == picture
+            assert !near_side || std.f32.abs(skin[3 * c] - skin[3 * a]) < 0.5 || std.f32.abs(skin[3 * a + 1] - 0.5) > 0.4
+        }
+        if picture == 2.0 {
+            finer += 1
+            assert skin[3 * a] >= 0.0 && skin[3 * a] <= 1.0
+        }
+        i += 3
+    }
+    assert finer > 500
+}
+
+test "a click takes a marked town close by, else the spot, named after a town near it or by its coordinates" {
+    let all = towns()
+    assert all.len() > 1200 && all[0].marked
+    let paris = picked(48.6, 2.9, all.view_of())
+    assert paris.name == "Paris" && paris.country == "FR" && paris.lat == 4887 && paris.lon == 233
+    let sea = picked(-42.004, -130.006, all.view_of())
+    assert sea.name == "42.00° S 130.01° W" && sea.lat == -4200 && sea.lon == -13001
+    let pole = picked(89.95, 180.0, all.view_of())
+    assert pole.lat == 8995 && pole.lon == -18000
+}
+
+test "typed letters name towns, the largest first" {
+    let all = towns()
+    let f = found(all.view_of(), "par", 3)
+    assert f.len() > 0 && all[f[0]].name == "Paris"
+    assert found(all.view_of(), "REYK", 3).len() == 1
+    assert found(all.view_of(), "qqqq", 3).is_empty() && found(all.view_of(), "", 3).is_empty()
+}
+
+test "the mask has every degree, the ball takes it, and the marks keep within what a thing's fittings may have" {
+    let lies = mask()
+    assert lies.len() == 361 * 181
+    // the Sahara, the middle of the Pacific, Antarctica's middle and Greenland's
+    assert lies[(90 - 23) * 361 + 190] != 'a' && lies[90 * 361 + 40] == 'a' && lies[175 * 361 + 180] != 'a'
+    let (m, skin) = model(facing(10.0, 0.0), 1.0, lies.view_of(), .None)
+    assert skin.len() == 3 * m.count() && m.count() < 25000
+    for i in m.indices { assert i.to_u64() < m.count() }
+    for sun_at in [way(0.0, 0.0), way(0.0, 180.0)] {
+        for near in [1.0f32, 3.0, 200.0] {
+            let pins: Vec<Pin> = [Pin { lat: 0.0, lon: 0.0, colour: [1.0, 0.0, 0.0] }]
+            let k = marks(facing(50.0, 5.0), near, towns().view_of(), sun_at, (50.0, 5.0), pins.view_of())
+            assert k.count() < 8000 && k.indices.len() < 24000
+        }
+    }
+}
+
+test "the sun stands over Greenwich at its noon in March, and over the far side at midnight" {
+    // 2026-03-20 12:00 UTC
+    let noon = sun(1774008000)
+    assert noon[1] > 0.99 && sun(1774008000 + 43200)[1] < -0.99
+}
+
+test "a picture is made of sixteen tiles or none, four by four, the north at the top" {
+    let tiles: Vec<Vec<u8>> = []
+    for i in 0..16u64 { tiles.push(Vec.filled(4 * 256 * 256, (i * 10).to_u8())) }
+    let .Some(p) = mosaic(tiles.view_of()) else { assert false; return }
+    assert p.width == 1024 && p.height == 1024 && thing.kind.whole(p)
+    // the first tile's shade at the top left, its neighbour's after it, the last's at the bottom right
+    assert p.colour[0] == 0u8 && p.colour[4 * 256] == 10u8 && p.colour[p.colour.len() - 4] == 150u8
+    tiles[0] = []
+    assert mosaic(tiles.view_of()).is_none()
+}

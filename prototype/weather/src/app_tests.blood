@@ -40,3 +40,112 @@ test "from low the rim is taken on the blocks the viewer sees, not through the l
     // and a hand that goes to the right of it is earlier
     assert aside_angle(pointed(eye, [0.3, 0.9 * front, 0.1])) > aside_angle(pointed(eye, [0.0, 0.9 * front, 0.1]))
 }
+
+fn home() -> weather.place.Place { weather.place.Place { name: "Home town", lat: 5200, lon: 500, country: "NL" } }
+
+/// A thing stepped into with home shown.
+fn inside_at_home() -> (thing.kind.State, Heard) {
+    let s = new(0)
+    s.inside = true
+    let h = Heard { known: weather.known.Known { place: .Some(home()) }, now: 0, status: GOOD }
+    (s, h)
+}
+
+test "Places makes it the Earth, a click picks a place for the feed, and Home is one press back" {
+    let (s, h) = inside_at_home()
+    let .Some(r) = places_take(s, h, "", .Hud { pane: PLACES_PANE, value: 0.0, held: false }) else { assert false; return }
+    assert on_globe(r.state) && r.tell.is_none()
+    // straight at 48.85° N 2.35° E
+    let w = weather.globe.way(48.85, 2.35)
+    let click = thing.kind.Message.Click { touch: thing.kind.Touch { spot: "", from: weather.globe.point(w, 4.0), way: [0.0 - w[0], 0.0 - w[1], 0.0 - w[2]] } }
+    let .Some(picked) = places_take(r.state, h, "", click) else { assert false; return }
+    let .Some(told) = picked.tell else { assert false; return }
+    assert !on_globe(picked.state)
+    let c = weather.place.choice(told)
+    assert c.away is .Some(p) && p.name == "Paris" && c.recent.len() == 1 && !c.from_home
+
+    let .Some(back) = places_take(picked.state, h, told, .Key { key: HOME_KEY }) else { assert false; return }
+    let .Some(after) = back.tell else { assert false; return }
+    let c = weather.place.choice(after)
+    // home again, and the place picked is still there to go back to
+    assert c.away.is_none() && c.recent.len() == 1 && c.recent[0].name == "Paris"
+}
+
+test "the wheel brings the pointed ground nearer and it stays under the pointer; the feed hears which tiles" {
+    let (s, h) = inside_at_home()
+    let .Some(opened) = places_take(s, h, "", .Hud { pane: PLACES_PANE, value: 0.0, held: false }) else { assert false; return }
+    let .Some(there) = places_take(opened.state, h, "", .Step { dt: 0.0, moving: false }) else { assert false; return }
+    let state = there.state
+    // a ray that passes a little east and south of the middle of the ball, from before it
+    let eye = weather.globe.toward()
+    let from = weather.globe.own(state.turned, [eye[0] * 6.0, eye[1] * 6.0, eye[2] * 6.0])
+    let aim = weather.globe.own(state.turned, weather.globe.from_screen([0.3, -0.2]))
+    let ball: [f32; 3] = [aim[0] * 0.85, aim[1] * 0.85, 1.0 + aim[2] * 0.85]
+    let (seen, first, on) = seen_by(state, pointed([from[0], from[1], 1.0 + from[2]], ball))
+    assert on
+    let told: str = ""
+    for _ in 0..16u32 {
+        // the thing has turned under the eye: the same ray of the screen, in its frame now
+        let from = weather.globe.own(state.turned, [eye[0] * 6.0, eye[1] * 6.0, eye[2] * 6.0])
+        let d = weather.globe.own(state.turned, seen)
+        let ball: [f32; 3] = [d[0] * 0.85, d[1] * 0.85, 1.0 + d[2] * 0.85]
+        let .Some(r) = places_take(state, h, told, .Wheel { touch: pointed([from[0], from[1], 1.0 + from[2]], ball), notches: 1.0 }) else { assert false; return }
+        assert !r.passed
+        let .Some(step) = places_take(r.state, h, told, .Step { dt: 0.0, moving: false }) else { assert false; return }
+        state = step.state
+        if step.tell is .Some(t) { told = t.clone() }
+    }
+    // the screen's ray hits a little off the aim from so near; what it found first is still what it finds
+    assert nearness(state) > weather.globe.DEEPEST - 0.1
+    assert weather.globe.apart(weather.globe.seen_at(state.turned, nearness(state), seen), first) < 0.02
+    assert weather.place.choice(told).view is .Some(b) && b.z > 7
+    // and all the way out is the whole Earth again
+    let .Some(out) = places_take(state, h, told, .Wheel { touch: pointed([3.0, 3.0, 3.0], [4.0, 4.0, 4.0]), notches: -40.0 }) else { assert false; return }
+    let .Some(whole) = places_take(out.state, h, told, .Step { dt: 0.0, moving: false }) else { assert false; return }
+    assert nearness(whole.state) == 1.0
+    // back on the land the feed is told that nothing is looked at
+    let .Some(back) = places_take(state, h, told, .Hud { pane: PLACES_PANE, value: 0.0, held: false }) else { assert false; return }
+    let .Some(said) = back.tell else { assert false; return }
+    assert !on_globe(back.state) && weather.place.choice(said).view.is_none()
+}
+
+test "letters typed over the Earth name a town, Enter takes it, and out of it the thing is a land again" {
+    let (s, h) = inside_at_home()
+    let .Some(r) = places_take(s, h, "", .Key { key: 112 }) else { assert false; return }
+    let at = r.state
+    for letter in "tokyo".chars() {
+        let .Some(n) = places_take(at, h, "", .Key { key: letter }) else { assert false; return }
+        at = n.state
+    }
+    assert typed(at) == "tokyo"
+    let .Some(entered) = places_take(at, h, "", .Key { key: ENTER }) else { assert false; return }
+    let .Some(told) = entered.tell else { assert false; return }
+    assert weather.place.choice(told).away is .Some(p) && p.name == "Tokyo"
+
+    at.inside = false
+    let .Some(out) = places_take(at, h, "", .Step { dt: 0.0, moving: false }) else { assert false; return }
+    assert !on_globe(out.state) && typed(out.state).is_empty()
+}
+
+test "home's weather lies over another land, which keeps its own, and the reader keeps their units" {
+    let there = weather.known.Known { place: .Some(weather.place.Place { name: "Far", lat: -3387, lon: 15121 }), imperial: true }
+    there.got = 7
+    let here = weather.known.Known { place: .Some(home()), forecast: .Some(weather.forecast.Forecast { offset: 3600, hours: [], days: [], now: .None }), got: 9 }
+    let own = beside(there, here, false)
+    assert own.forecast.is_none() && own.got == 7 && own.home == .Some(home()) && !own.imperial
+    assert own.sky() == there.place
+    let over = beside(there, here, true)
+    assert over.from_home && over.got == 9 && over.sky() == .Some(home()) && over.place == there.place
+}
+
+test "a choice comes back from its text, the last five places newest first and each once" {
+    let c = weather.place.Choice {}
+    for i in [0i32, 1, 2, 3, 4, 5, 6] { c.pick(weather.place.Place { name: "Town $i", lat: i, lon: -i }) }
+    c.pick(weather.place.Place { name: "Town 4", lat: 4, lon: -4 })
+    c.from_home = true
+    let back = weather.place.choice(c.text())
+    assert back.from_home && back.recent.len() == 5 && back.recent[0].name == "Town 4" && back.recent[1].name == "Town 6"
+    assert back.away is .Some(p) && p.name == "Town 4" && p.lat == 4
+    assert weather.place.choice("junk\nat 1\nwas 99999 0 - Nowhere\nhome-weather").recent.is_empty()
+    assert !weather.place.choice("home-weather").from_home
+}

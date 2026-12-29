@@ -115,7 +115,8 @@ fn block(k: weather.known.Known, now: i64, status: u32) -> (Vec<f32>, str) {
 
 /// The moment a thing shows: `t` hours from the forecast's first midnight, `now_t` the present one, `after` hours
 /// into the hours `played`.
-struct Moment { place: weather.place.Place, hour: weather.hour.Hour, t: f32, now_t: f32, after: f32, played: weather.week.Loop }
+/// `place`: the land's; `sky`: whose weather and sun are over it, home's when asked for.
+struct Moment { place: weather.place.Place, sky: weather.place.Place, hour: weather.hour.Hour, t: f32, now_t: f32, after: f32, played: weather.week.Loop }
 
 /// The moment the thing is at, in hours from the forecast's first midnight.
 fn moment_at(f: weather.forecast.Forecast, now: i64, state: thing.kind.State) -> f32 {
@@ -127,7 +128,7 @@ fn moment(h: Heard, state: thing.kind.State) -> Option<Moment> {
     let .Some(p) = h.known.place else { return .None }
     let .Some(f) = h.known.forecast else { return .None }
     let t = moment_at(f, h.now, state)
-    .Some(Moment { place: p.clone(), hour: weather.hour.at(f, p, t), t, now_t: weather.hour.moment(f, h.now), after: state.phase, played: weather.week.played(f, h.now, state.page) })
+    .Some(Moment { place: p.clone(), sky: h.known.sky() ?? p.clone(), hour: weather.hour.at(f, h.known.sky() ?? p.clone(), t), t, now_t: weather.hour.moment(f, h.now), after: state.phase, played: weather.week.played(f, h.now, state.page) })
 }
 
 /// The turn the thing has.
@@ -211,6 +212,7 @@ fn lead(mut s: thing.kind.State, h: Heard, m: Moment, n: f32) {
 fn take(state: thing.kind.State, v: [f32], known: thing.kind.Known, m: thing.kind.Message) -> thing.kind.Reply {
     let s = state
     let h = heard(known)
+    if places_take(s, h, known.told, m) is .Some(r) { return r }
     let .Some(shown) = moment(h, s) else {
         // nothing to set yet: a click is no order for another shape
         let passed = !(m is .Click { .. })
@@ -358,13 +360,13 @@ fn ring_from(h: Heard, m: Moment) -> u64 {
 
 /// What the rim shows: its 24 hours, the one lit, and where now is.
 fn rim_version(h: Heard, m: Moment, front: bool) -> u32 {
-    version([(h.known.got % 65536).to_f32(), std.f32.floor(m.now_t), ring_from(h, m).to_f32(), chosen(m.t).to_f32(), m.place.lat.to_f32(), m.place.lon.to_f32(), if front { 1.0 } else { 0.0 }])
+    version([(h.known.got % 65536).to_f32(), std.f32.floor(m.now_t), ring_from(h, m).to_f32(), chosen(m.t).to_f32(), m.place.lat.to_f32(), m.place.lon.to_f32(), m.sky.lat.to_f32(), m.sky.lon.to_f32(), if front { 1.0 } else { 0.0 }])
 }
 
 /// What the moment has made of the land that is kept.
 fn coat_of(m: Moment, kept: thing.kind.Kept) -> thing.kind.Coat {
     if kept.numbers.len() > STAMP && weather.land.head_of(kept.numbers.view_of()[STAMP..kept.numbers.len()]) is .Some(l) {
-        return weather.land.coat(l.altitude, l.latitude, weather.land.cover(m.hour, m.place))
+        return weather.land.coat(l.altitude, l.latitude, weather.land.cover(m.hour, m.sky))
     }
     thing.kind.Coat {}
 }
@@ -376,11 +378,12 @@ fn snowy(hour: weather.hour.Hour) -> f32 { std.f32.clamp(hour.ground_snow * 10.0
 fn off(want: f32, has: f32) -> bool { std.f32.abs(weather.clock.short(want - has)) > 0.002 }
 
 fn look(state: thing.kind.State, v: [f32], known: thing.kind.Known) -> thing.kind.Look {
+    if on_globe(state) { return globe_look(state, v, known) }
     let h = heard(known)
     let still = thing.kind.Look { colour: .Accent, glow: 0.0, reach: 0.0, moves: false, chosen: 0 }
     let .Some(m) = moment(h, state) else {
-        let words = version([h.status.to_f32(), if h.known.place.is_some() { 1.0 } else { 0.0 }, turn_now(state), if state.inside { 1.0 } else { 0.0 }])
-        return thing.kind.Look { room: 0.8, own: thing.kind.Versions { model: 1, words, hud: h.status + 1 }, ..still }
+        let words = version([h.status.to_f32(), if h.known.place.is_some() { 1.0 } else { 0.0 }, turn_now(state), if state.inside { 1.0 } else { 0.0 }, marks_of(known.told)])
+        return thing.kind.Look { room: 0.8, own: thing.kind.Versions { model: 1, words, hud: words }, ..still }
     }
     let falls = m.hour.rain > 0.0 || m.hour.snow > 0.0
     let turning = off(weather.clock.ring_turn(std.f32.rem_euclid(m.t, weather.clock.DAY)), state.spin[2])
@@ -388,7 +391,7 @@ fn look(state: thing.kind.State, v: [f32], known: thing.kind.Known) -> thing.kin
     let moves = (plays(v) && state.held >= 0.0) || turning || falls || m.hour.thunder > 0.5
 
     // the sun or moon, and the handle on it
-    let lamps = version([std.f32.round(m.t * 200.0), m.place.lat.to_f32(), std.f32.round(m.hour.cloud * 20.0), known.kept.numbers.len().to_f32()])
+    let lamps = version([std.f32.round(m.t * 200.0), m.sky.lat.to_f32(), std.f32.round(m.hour.cloud * 20.0), known.kept.numbers.len().to_f32()])
     let soft = if m.hour.cloud > 0.01 || m.hour.fog > 0.01 {
         version([std.f32.round(m.t * 2000.0), std.f32.floor(state.age * 60.0), m.hour.cloud, known.kept.numbers.len().to_f32()])
     } else {
@@ -399,13 +402,13 @@ fn look(state: thing.kind.State, v: [f32], known: thing.kind.Known) -> thing.kin
         // the lines before the land stand still while it turns; the ring's numbers go with the ring
         if state.inside { 0.0 } else { turn_now(state) }, std.f32.round(m.t), (h.now % 65536).to_f32(), if now_shown(m) { 1.0 } else { 0.0 }
         v[TEMPERATURE], v[WIND], v[CLOCK], h.status.to_f32(), (h.known.got % 65536).to_f32(), if state.inside { 1.0 } else { 0.0 }
-        if state.lean >= FRONT_FROM { 1.0 } else { 0.0 }
+        if state.lean >= FRONT_FROM { 1.0 } else { 0.0 }, m.place.lat.to_f32(), m.sky.lat.to_f32(), m.sky.lon.to_f32()
     ])
     let grown = land_version(known.kept)
     let copies = if grown == 1 { 0u32 } else { grown }
     // the sea does not change with the hours, so the version goes without it
     let heard_as = weather.sounds.marks(weather.sounds.air(m.hour, .None, state.age))
-    let own = thing.kind.Versions { model: grown, soft, drops, lamps, spots: lamps, words, copies, pictures: if known.pictures.len() >= PICTURES { copies } else { 0 }, fittings: rim_version(h, m, state.lean >= FRONT_FROM), hud: hud_version(h, m, state, v), sounds: version(heard_as[0..10]) }
+    let own = thing.kind.Versions { model: grown, soft, drops, lamps, spots: lamps, words, copies, pictures: if painted(known) { copies } else { 0 }, fittings: rim_version(h, m, state.lean >= FRONT_FROM), hud: version([hud_version(h, m, state, v).to_f32(), marks_of(known.told)]), sounds: version(heard_as[0..10]) }
     let around = surroundings(m.hour, snowy(m.hour), coat_of(m, known.kept))
     weather.sounds.flash(mut around, m.hour.thunder, state.age)
     let swing: Option<thing.kind.Swing> = .Some(thing.kind.Swing { angle: swing_of(state) })
@@ -415,6 +418,7 @@ fn look(state: thing.kind.State, v: [f32], known: thing.kind.Known) -> thing.kin
 // ---- the parts ----
 
 fn bring(state: thing.kind.State, v: [f32], known: thing.kind.Known, part: thing.kind.Part) -> thing.kind.Brought {
+    if on_globe(state) { return globe_bring(state, v, known, part) }
     let h = heard(known)
     let shown = moment(h, state)
     match part {
@@ -434,7 +438,7 @@ fn bring(state: thing.kind.State, v: [f32], known: thing.kind.Known, part: thing
         .Words => .Words(words(h, shown, state, v))
         .Pictures => {
             // painted by the feed (app_feed.blood), so that the desk's loop does not stand for it
-            if known.pictures.len() >= PICTURES && known.kept.numbers.len() > STAMP { .Pictures(known.pictures.clone()) } else { .Nothing }
+            if painted(known) && known.kept.numbers.len() > STAMP { .Pictures(known.pictures.view_of()[0..PICTURES].to_vec()) } else { .Nothing }
         }
         .Copies => {
             if land(known.kept) is .Some(l) {
@@ -443,7 +447,7 @@ fn bring(state: thing.kind.State, v: [f32], known: thing.kind.Known, part: thing
                 .Nothing
             }
         }
-        .Hud => .Hud(hud(h, shown, state, v))
+        .Hud => .Hud(hud(h, shown, state, v, known.told))
         .Sounds => .Sounds(if shown is .Some(m) { weather.sounds.of(weather.sounds.air(m.hour, h.known.heights, state.age)) } else { [] })
     }
 }
@@ -513,7 +517,7 @@ fn soft(h: Heard, shown: Option<Moment>, state: thing.kind.State, kept: thing.ki
         let left = m.played.long - state.phase
         there = std.f32.smoothstep(0.0, CHANGE, std.f32.abs(left - CHANGE))
         // what comes then: the same day again, or on the desk now
-        if left < CHANGE && h.known.forecast is .Some(f) { m.hour = weather.hour.at(f, m.place, if state.inside { m.played.start } else { m.now_t }) }
+        if left < CHANGE && h.known.forecast is .Some(f) { m.hour = weather.hour.at(f, m.sky, if state.inside { m.played.start } else { m.now_t }) }
     }
     let hollows: Vec<[f32; 3]> = []
     if m.hour.fog > 0.01 && kept.numbers.len() > STAMP { hollows = weather.land.hollows_in(kept.numbers.view_of()[STAMP..kept.numbers.len()]) }
@@ -532,7 +536,7 @@ fn drops(shown: Option<Moment>) -> Vec<thing.kind.Drops> {
 /// village's lamp from dusk on. Both light the land alone: the desk has a light of its own.
 fn lamps(shown: Option<Moment>, kept: thing.kind.Kept) -> Vec<thing.kind.Lamp> {
     let .Some(m) = shown else { return [] }
-    let l = weather.hour.lamp(m.hour, m.place)
+    let l = weather.hour.lamp(m.hour, m.sky)
     let day = m.hour.sun.height > -0.02
     // a closed sky leaves a pale disc of it
     let clear: [f32; 3] = if day { [1.0, 0.56 + 0.12 * l.colour[1], 0.08] } else { [0.76, 0.69, 0.46] }
@@ -552,7 +556,7 @@ fn lamps(shown: Option<Moment>, kept: thing.kind.Kept) -> Vec<thing.kind.Lamp> {
 fn spots(shown: Option<Moment>) -> Vec<thing.kind.Spot> {
     let .Some(m) = shown else { return [] }
     if m.hour.sun.height <= -0.02 { return [] }
-    [thing.kind.Spot { name: "sun", at: weather.hour.lamp(m.hour, m.place).at, half: [0.1, 0.1, 0.1] }]
+    [thing.kind.Spot { name: "sun", at: weather.hour.lamp(m.hour, m.sky).at, half: [0.1, 0.1, 0.1] }]
 }
 
 // ---- the words ----
@@ -577,12 +581,13 @@ fn twelve(v: [f32], k: weather.known.Known) -> bool { if v[CLOCK] == 0.0 { k.imp
 fn lines(h: Heard, m: Moment, v: [f32]) -> [str; 3] {
     // the weather of the hour the words name
     let told = m.hour
-    if h.known.forecast is .Some(f) && !now_shown(m) { told = weather.hour.at(f, m.place, std.f32.min(std.f32.round(m.t), weather.hour.last(f))) }
+    if h.known.forecast is .Some(f) && !now_shown(m) { told = weather.hour.at(f, m.sky, std.f32.min(std.f32.round(m.t), weather.hour.last(f))) }
     let unix = if now_shown(m) { h.now } else { told.unix }
     let clock = weather.words.time_of(unix, told.offset, twelve(v, h.known))
     let first: str = "${if now_shown(m) { "Now " } else { "" }}$clock   ${weather.words.degrees(told.temperature, fahrenheit(v, h.known))}"
     let second: str = "${told.word.text()} · ${weather.words.wind_in(told.wind, wind_unit(v, h.known))}"
     let third: str = "${weather.words.weekday(unix, told.offset)} · ${short(m.place.name)}"
+    if h.known.from_home { third.push(" · home weather") }
     let age = h.known.age(h.now) ?? 0
     if age > 3600 { third.push(" · ${age / 3600} h old") }
     if age > 3600 && h.status == NO_ANSWER { third.push(" · no network") }
@@ -605,6 +610,7 @@ fn short(name: str) -> str {
 fn waiting(h: Heard) -> str {
     if h.status == NO_ANSWER { "No network yet — trying again" }
     else if h.status == PLACE { "Looking for where you are" }
+    else if h.status == GROUND && h.known.home.is_some() && h.known.place is .Some(p) { "Fetching the land of ${short(p.name)}" }
     else if h.status == GROUND { "Fetching the land around you" }
     else if h.status == FORECAST { "Fetching the forecast" }
     else { "Waiting for the weather" }
@@ -659,6 +665,13 @@ fn rows(v: [f32], known: thing.kind.Known) -> Vec<thing.kind.Row> {
 /// The pictures of a land (`Land.pictures`).
 const PICTURES: u64 = 3
 
+/// Whether the land's pictures have all come.
+fn painted(known: thing.kind.Known) -> bool {
+    if known.pictures.len() < PICTURES { return false }
+    for i in 0..PICTURES { if known.pictures[i].width == 0 { return false } }
+    true
+}
+
 /// What a land is grown of: the place, the heights and the ground; none before there are heights.
 fn stamp(k: weather.known.Known) -> Option<[f32; 4]> {
     let .Some(p) = k.place else { return .None }
@@ -675,7 +688,11 @@ fn stamp(k: weather.known.Known) -> Option<[f32; 4]> {
 fn keep(numbers: [f32], text: str, mut kept: thing.kind.Kept) {
     let h = heard(thing.kind.Known { numbers: numbers.to_vec(), text: text.clone() })
     let .Some(p) = h.known.place else { return }
-    let .Some(heights) = h.known.heights else { return }
+    let .Some(heights) = h.known.heights else {
+        // another place's land is not to stand under this one's name
+        if kept.numbers.len() > STAMP && (kept.numbers[0] != p.lat.to_f32() || kept.numbers[1] != p.lon.to_f32()) { kept = thing.kind.Kept {} }
+        return
+    }
     let .Some(stamp) = stamp(h.known) else { return }
     if kept.numbers.len() > STAMP && kept.numbers.view_of()[0..STAMP] == stamp { return }
     let out: Vec<f32> = [stamp[0], stamp[1], stamp[2], stamp[3]]

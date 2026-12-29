@@ -14,9 +14,21 @@ pub struct Known {
     got: i64 = 0
     /// Whether the place, or without a country the locale, tells temperatures in Fahrenheit.
     imperial: bool = false
+    /// The owner's place, while the land shown is another's.
+    home: Option<weather.place.Place> = .None
+    /// Whether the forecast is home's, over that other land.
+    from_home: bool = false
+    /// The finer tiles of the Earth that are among the pictures (globe.blood).
+    near: Option<weather.globe.Block> = .None
 }
 
-/// `text`: the country's two letters or nothing, a slash, and the place's name; empty without a place.
+/// The place whose sky and hours are shown: the land's own, else home.
+pub fn Known.sky(k: Known) -> Option<weather.place.Place> {
+    if k.from_home && k.home.is_some() { k.home.clone() } else { k.place.clone() }
+}
+
+/// `text`: the country's two letters or nothing, a slash, and the place's name; empty without a place. With home
+/// apart, its own such line under it.
 pub struct Packed { values: Vec<f32>, text: str }
 
 /// How old the forecast is, in seconds; none without one.
@@ -26,7 +38,7 @@ pub fn Known.age(k: Known, now: i64) -> Option<i64> {
 }
 
 /// Changes with the layout, so that values of another version are refused.
-const VERSION: f32 = 2.0
+const VERSION: f32 = 3.0
 
 /// The limits of a sample's numbers after its time, in the order they are written: those the forecast is read with.
 const SAMPLE: [[f32; 2]; 15] = [
@@ -51,16 +63,22 @@ fn put_sample(mut out: Vec<f32>, s: weather.forecast.Sample) {
 
 pub fn Known.pack(k: Known) -> Packed {
     let out: Vec<f32> = []
-    let has: u32 = (if k.place.is_some() { 1 } else { 0 }) + (if k.forecast.is_some() { 2 } else { 0 }) + (if k.heights.is_some() { 4 } else { 0 }) + (if k.ground.is_some() { 8 } else { 0 })
+    let has: u32 = (if k.place.is_some() { 1 } else { 0 }) + (if k.forecast.is_some() { 2 } else { 0 }) + (if k.heights.is_some() { 4 } else { 0 }) + (if k.ground.is_some() { 8 } else { 0 }) + (if k.home.is_some() { 16 } else { 0 }) + (if k.from_home { 32 } else { 0 }) + (if k.near.is_some() { 64 } else { 0 })
     out.push(VERSION)
     out.push(has.to_f32())
     out.push(if k.imperial { 1.0 } else { 0.0 })
     put_time(mut out, k.got)
+    if k.near is .Some(b) { for n in [b.z, b.x, b.y] { out.push(n.to_f32()) } }
     let text: str = ""
     if k.place is .Some(p) {
         out.push(p.lat.to_f32())
         out.push(p.lon.to_f32())
         text = "${p.country}/${p.name}"
+    }
+    if k.home is .Some(p) {
+        out.push(p.lat.to_f32())
+        out.push(p.lon.to_f32())
+        text.push("\n${p.country}/${p.name}")
     }
     if k.forecast is .Some(f) {
         out.push(f.offset.to_f32())
@@ -200,15 +218,31 @@ fn place(v: [f32], mut at: u64, text: str) -> Option<weather.place.Place> {
 pub fn Known.unpack(values: [f32], text: str) -> Option<Known> {
     let at: u64 = 0
     let .Some(_) = num(values, mut at, VERSION, VERSION) else { return .None }
-    let .Some(has) = whole(values, mut at, 0, 15) else { return .None }
+    let .Some(has) = whole(values, mut at, 0, 127) else { return .None }
     let .Some(imperial) = whole(values, mut at, 0, 1) else { return .None }
     let .Some(got) = time(values, mut at) else { return .None }
-    let k = Known { got, imperial: imperial == 1 }
+    let k = Known { got, imperial: imperial == 1, from_home: has / 32 % 2 == 1 }
+    if has / 64 % 2 == 1 {
+        let v: [u32; 3] = [0u32; 3]
+        for i in 0..3u64 {
+            let .Some(n) = whole(values, mut at, 0, 16383) else { return .None }
+            v[i] = n.to_u32()
+        }
+        let .Some(b) = weather.globe.block(v) else { return .None }
+        k.near = .Some(b)
+    }
+    let names = std.text.split(text, "\n")
+    let apart = has / 16 % 2 == 1
+    if names.len() != (if apart { 2u64 } else { 1u64 }) { return .None }
     if has % 2 == 1 {
-        let .Some(p) = place(values, mut at, text) else { return .None }
+        let .Some(p) = place(values, mut at, names[0]) else { return .None }
         k.place = .Some(p)
-    } else if !text.is_empty() {
+    } else if !names[0].is_empty() {
         return .None
+    }
+    if apart {
+        let .Some(p) = place(values, mut at, names[1]) else { return .None }
+        k.home = .Some(p)
     }
     if has / 2 % 2 == 1 {
         let .Some(f) = forecast(values, mut at) else { return .None }
@@ -218,7 +252,7 @@ pub fn Known.unpack(values: [f32], text: str) -> Option<Known> {
         let .Some(h) = heights(values, mut at) else { return .None }
         k.heights = .Some(h)
     }
-    if has / 8 == 1 {
+    if has / 8 % 2 == 1 {
         let .Some(g) = ground(values, mut at) else { return .None }
         k.ground = .Some(g)
     }

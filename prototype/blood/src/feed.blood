@@ -26,6 +26,39 @@ struct Feed {
     wait: u64 = 0
     /// The version `known.kept` was made of.
     made: u32 = 0
+    /// What the app told it (`known.told`): read from where it is kept, and not yet written there.
+    recalled: bool = false
+    unwritten: bool = false
+}
+
+/// The app of kind `k` has told its feed `text`: known to it at once, and written for its feed.
+fn Plane.told_feed(mut pl: Plane, k: u64, text: str) {
+    if k >= pl.feeds.len() || text == pl.feeds[k].known.told || text.len() > thing.kind.MOST_TOLD { return }
+    pl.feeds[k].known.told = text.clone()
+    pl.feeds[k].known.version += 1
+    pl.feeds[k].unwritten = true
+}
+
+/// Where what app `word` tells its feed is kept.
+fn told_file(word: str) -> Option<str> needs { std.sys.Env } { state_file("told.$word") }
+
+/// Reads what was told in an earlier run, once, and writes what has been told since.
+fn Plane.tell_on(mut pl: Plane, k: u64) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.os.Libc } {
+    if pl.feeds[k].recalled && !pl.feeds[k].unwritten { return }
+    let .Some(file) = told_file(pl.kinds[k].about.word) else { return }
+    if !pl.feeds[k].recalled && !pl.feeds[k].unwritten {
+        // none while nothing was ever told
+        let read: Option<str> = try { .Some(std.sys.Fs.read_text(file)?) } catch { std.sys.IoError { .. } | std.Malformed { .. } => .None }
+        if read is .Some(text) && text.len() <= thing.kind.MOST_TOLD && !text.is_empty() {
+            pl.feeds[k].known.told = text.clone()
+            pl.feeds[k].known.version += 1
+        }
+    }
+    pl.feeds[k].recalled = true
+    if !pl.feeds[k].unwritten { return }
+    pl.feeds[k].unwritten = false
+    let why = write_whole(file, pl.feeds[k].known.told)
+    if !why.is_empty() { std.sys.Stdio.eprintln("desk: not kept: $why") }
 }
 
 /// The wait before the next start, after the last wait `last` and a process that lasted `lived`.
@@ -58,6 +91,7 @@ fn Plane.start_feed(mut pl: Plane, k: u64) needs { desk.ffi.Proc, launch.Posix, 
     if pl.kinds[k].feed is .Some(feed) {
         for name in feed.env { if std.sys.Env.var(name) is .Some(value) { env.push("$name=$value") } }
     }
+    if told_file(word) is .Some(file) { env.push("${thing.kind.TOLD_FILE}=$file") }
     let now = std.perf.now_ns()
     let ends: Vec<i32> = [-1i32, -1]
     let why: str = "no pipe"
@@ -130,6 +164,7 @@ fn Plane.learn(mut pl: Plane, k: u64, move said: thing.kind.Known) -> bool {
     said.version = pl.feeds[k].known.version + 1
     said.kept = std.mem.replace(mut pl.feeds[k].known.kept, thing.kind.Kept {})
     said.pictures = std.mem.replace(mut pl.feeds[k].known.pictures, [])
+    said.told = std.mem.replace(mut pl.feeds[k].known.told, "")
     pl.feeds[k].known = move said
     true
 }
@@ -145,12 +180,13 @@ fn Plane.keep_up(mut pl: Plane, k: u64) {
 }
 
 /// Starts and ends the feeds as their things come and go, and takes in what they have said. Never waits.
-fn Page.feed_mind(mut p: Page) needs { desk.ffi.Proc, launch.Posix, std.sys.Env, std.sys.Stdio } {
+fn Page.feed_mind(mut p: Page) needs { desk.ffi.Proc, launch.Posix, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.os.Libc } {
     let left: Vec<i32> = []
     for pid in p.plane.uncollected { if desk.ffi.running(pid) { left.push(pid) } }
     p.plane.uncollected = move left
     for k in 0..p.plane.feeds.len() {
         let word: str = p.plane.kinds[k].about.word.clone()
+        p.plane.tell_on(k)
         if !p.plane.fed(k) {
             if p.plane.feeds[k].pid != 0 {
                 p.plane.end_feed(k)

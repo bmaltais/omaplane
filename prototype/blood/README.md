@@ -502,6 +502,10 @@ here the console and the things: place, open, floats, lifted, minimised, a thing
 to (`own`, its app's numbers, when any is not zero). Windows are brought back by
 their shells, a minimised one minimised. The console's own file of before (`omaplane/console`) is read once, while there is no `plane`.
 
+**What an app tells its feed** (`thing.kind.Reply.tell`, at most 4 KB, read by nothing in the desk) is kept in
+`omaplane/told.WORD` beside it, handed back to the app in `Known.told`, and read by the feed's process
+(`thing.kind.told`, the file named in `OMAPLANE_TOLD`), so that it survives a restart.
+
 ## The right-click menu
 
 Right click (pressed and let go without moving; a right drag still turns the view) on:
