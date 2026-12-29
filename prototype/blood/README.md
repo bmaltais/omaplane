@@ -922,6 +922,10 @@ apps are not asked for sharper pictures for it) and `--slow N`. Run it under `to
   `OMAPLANE_SLOW=N`, so that a player can run at 1/N speed. Pictures late for that are counted at the end.
 - **Cost** (RTX 3090): about 0.16 s a picture of 16 drawings at 1080p; 1 drawing when nothing is soft or moving.
 
+`desk --movie SCRIPT --live` plays the same script in the desk's ordinary window, on the machine's own time: one
+drawing a picture, nothing slowed down, for a screen recorder to film. `--out`, `--still` and what goes with them
+(samples, scale, slow, the lens and the shutter) are not for it. The person's settings and plane are left alone too.
+
 A script has a line `TIME WORDS` (`#`: comment). TIME is seconds, or after `tempo BPM` it is `BAR.BEAT`, both
 from 1 (the start is `1.1`; `3.2.5`: half a beat past bar 3's second). `for` is always seconds. A wrong line is
 said with its number before anything is drawn. The film ends where the last line's time and `for` end, or at `--to`.
