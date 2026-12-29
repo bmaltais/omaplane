@@ -15,7 +15,10 @@ struct Link {
     to: i32
     from: i32
     heard: host.far.Heard = host.far.Heard {}
-    out: Vec<u8> = []
+    out: Outbox = Outbox {}
+    /// For --times: when a key went that no picture has answered (ns; 0: none), and whether one has come since.
+    keyed: u64 = 0
+    answered: bool = false
 }
 
 /// Whether `name` may be given to ssh: a name, an address or `user@name`, and no option.
@@ -34,6 +37,8 @@ fn pipe(ours: u64) -> Option<(i32, i32)> needs { desk.ffi.Proc } {
     // O_CLOEXEC
     if desk.ffi.Proc.pipe2(mut ends, 524288) != 0 { return .None }
     let _ = desk.ffi.Proc.fcntl(ends[ours], 4, 2048u64)
+    // a picture is many megabytes: more of it a turn than the usual 64 KiB (F_SETPIPE_SZ)
+    let _ = desk.ffi.Proc.fcntl(ends[0], 1031, 1048576u64)
     .Some((ends[0], ends[1]))
 }
 
@@ -65,7 +70,7 @@ fn call_far(mut l: launch.Launcher, name: str, move env: Vec<str>) -> Result<(i3
 }
 
 /// Starts `what` on computer `name`; as `launch_app`, its slab is to come in the free place nearest to `near`.
-fn Plane.launch_far(mut pl: Plane, name: str, what: str, near: [f32; 2]) -> desk.act.Answer needs { std.sys.Fs, std.os.Libc, desk.ffi.Proc, launch.Posix, host.wire.Wire, host.wire.Server } {
+fn Plane.launch_far(mut pl: Plane, name: str, what: str, near: [f32; 2]) -> desk.act.Answer needs { std.os.Libc, desk.ffi.Proc, launch.Posix } {
     if pl.apps.is_none() || pl.launchers.is_empty() { return desk.act.no("apps can only be started in the window") }
     if pl.slabs.len() + pl.coming.len() >= SLABS { return desk.act.no("there are $SLABS apps on the plane; close one first") }
     if !host_ok(name) { return desk.act.no("'$name' is no computer's name: letters, digits and . - _ @ : , not starting with -") }
@@ -81,9 +86,9 @@ fn Plane.launch_far(mut pl: Plane, name: str, what: str, near: [f32; 2]) -> desk
         id = h.far_link()
         apps.put(move h)
     }
-    let out = host.far.bytes(.Hello)
-    let start = host.far.bytes(.Start { what: line.clone() })
-    out.push_bytes(start.view_of())
+    let out = Outbox {}
+    out.add(.Hello)
+    out.add(.Start { what: line.clone() })
     pl.links.push(Link { id, pid, to, from, out: move out })
     let words = std.text.split(line, " ")
     let title: str = words[0].clone()
@@ -117,34 +122,61 @@ fn hear(fd: i32, mut heard: host.far.Heard) -> bool needs { desk.ffi.Proc } {
     false
 }
 
-/// Writes what waits, as far as the pipe takes it; true while some is left. A closed pipe takes all: its end is
-/// heard on the other one.
-fn say(fd: i32, mut out: Vec<u8>) -> bool needs { desk.ffi.Proc } {
-    let at: u64 = 0
-    while at < out.len() {
-        let n = desk.ffi.Proc.write(fd, out.view_of()[at..out.len()], out.len() - at)
-        if n <= 0 { break }
-        at += n.to_u64()
+/// What waits to be written: the bytes and how many of them are gone. A picture is many times what a pipe takes,
+/// so what is left is not moved up at every write.
+struct Outbox { bytes: Vec<u8> = [], at: u64 = 0 }
+
+fn Outbox.is_empty(o: Outbox) -> bool { o.at == o.bytes.len() }
+
+fn Outbox.add(mut o: Outbox, m: host.far.Msg) {
+    if o.is_empty() {
+        o.bytes = host.far.bytes(m)
+        o.at = 0
+    } else {
+        let one = host.far.bytes(m)
+        o.bytes.push_bytes(one.view_of())
     }
-    if at > 0 { out = out.view_of()[at..out.len()].to_vec() }
-    !out.is_empty()
+}
+
+/// Writes as far as the pipe takes it; true while some is left. A closed pipe takes nothing: its end is heard on
+/// the other one.
+fn Outbox.say(mut o: Outbox, fd: i32) -> bool needs { desk.ffi.Proc } {
+    while !o.is_empty() {
+        let n = desk.ffi.Proc.write(fd, o.bytes.view_of()[o.at..o.bytes.len()], o.bytes.len() - o.at)
+        if n <= 0 { break }
+        o.at += n.to_u64()
+    }
+    !o.is_empty()
 }
 
 /// Sends the links what the host has for them. True while a pipe holds some of it back.
-fn Plane.far_flush(mut pl: Plane) -> bool needs { desk.ffi.Proc, host.wire.Wire, host.wire.Server } {
+fn Plane.far_flush(mut pl: Plane) -> bool needs { desk.ffi.Proc, std.sys.Stdio } {
     let left = false
     for i in 0..pl.links.len() {
         // taken only once what went before is gone, so that a motion that waits is replaced by the next
         if pl.links[i].out.is_empty() && pl.apps is .Some(apps) && apps.take() is .Some(h) {
             for m in h.far_out(pl.links[i].id) {
-                let one = host.far.bytes(m)
-                pl.links[i].out.push_bytes(one.view_of())
+                if pl.times { pl.clock(i, m) }
+                pl.links[i].out.add(m)
             }
             apps.put(move h)
         }
-        if say(pl.links[i].to, mut pl.links[i].out) { left = true }
+        if pl.links[i].out.say(pl.links[i].to) { left = true }
     }
     left
+}
+
+/// `--times`: how long from a key pressed to the desk having taken the picture that came after it.
+fn Plane.clock(mut pl: Plane, i: u64, m: host.far.Msg) needs { std.sys.Stdio } {
+    let .Command { c } = m else { return }
+    if c is .Key { down, .. } && down && pl.links[i].keyed == 0 {
+        pl.links[i].keyed = std.perf.now_ns()
+        pl.links[i].answered = false
+    } else if c is .Taken { .. } && pl.links[i].answered {
+        std.sys.Stdio.eprintln("far key: ${(std.perf.now_ns() - pl.links[i].keyed) / 1000} us")
+        pl.links[i].keyed = 0
+        pl.links[i].answered = false
+    }
 }
 
 /// Link `i` is over: its windows go. `kill`: ssh is still to be ended (else it ends by itself, and its code says
@@ -178,6 +210,12 @@ fn Plane.far_mind(mut pl: Plane) needs { desk.ffi.Proc, launch.Posix, std.sys.St
                     }
                     _ => {
                         let got: u32 = if m is .Window { w } { w.win } else { 0u32 }
+                        if pl.times && m is .Window { w } && !w.pieces.is_empty() {
+                            let bytes: u64 = 0
+                            for piece in w.pieces { bytes += piece.pixels.len() }
+                            std.sys.Stdio.eprintln("far picture: at ${std.perf.now_ns() / 1000} us, $bytes bytes")
+                            if pl.links[i].keyed != 0 { pl.links[i].answered = true }
+                        }
                         if pl.apps is .Some(apps) && apps.take() is .Some(h) {
                             try { h.far_heard(pl.links[i].id, pid, move m)? } catch {
                                 host.far.Bad { why } => { bad = why.clone() }
@@ -185,8 +223,7 @@ fn Plane.far_mind(mut pl: Plane) needs { desk.ffi.Proc, launch.Posix, std.sys.St
                             apps.put(move h)
                         }
                         if got != 0 {
-                            let answer = host.far.bytes(.Got { win: got })
-                            pl.links[i].out.push_bytes(answer.view_of())
+                            pl.links[i].out.add(.Got { win: got })
                         }
                     }
                 }
@@ -204,7 +241,7 @@ fn Plane.far_mind(mut pl: Plane) needs { desk.ffi.Proc, launch.Posix, std.sys.St
 
 fn Plane.far_name(pl: Plane, pid: i32) -> str { if pl.start_index(pid) is .Some(k) { pl.starts[k].host.clone() } else { "" } }
 
-fn Page.start_app_on(mut p: Page, name: str, what: str) -> desk.act.Answer needs { std.sys.Fs, std.os.Libc, desk.ffi.Proc, launch.Posix, host.wire.Wire, host.wire.Server } {
+fn Page.start_app_on(mut p: Page, name: str, what: str) -> desk.act.Answer needs { std.os.Libc, desk.ffi.Proc, launch.Posix } {
     let answer = p.plane.launch_far(name, what, p.middle())
     if answer.done { p.ink_old = true }
     answer

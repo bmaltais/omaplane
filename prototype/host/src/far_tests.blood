@@ -1,0 +1,95 @@
+/// The pointer and the keys between a window here and one of a far end, and the link's end.
+namespace host.core
+
+/// A host with one window here (number 1, surface 10) and one of a far end, whose number there is 7. Nothing is
+/// bound to Wayland, so nothing is sent.
+fn two() -> (Host, u32, u32) {
+    let boxes = host.wire.Boxes { state: 0u64, gone: std.hot.box_new(host.wire.Gone { ids: [] }) }
+    let h = Host.new(boxes, 0u64, "keys")
+    h.surfaces.push(Surface { id: 10u64, client: 1u64, pending: Pending {}, picture: Picture { w: 4, h: 4, pixels: Vec.filled(64u64, 0u8) }, held: Picture {}, stack: [0u64], order: [0u64] })
+    h.windows.push(Window { win: 1u32, surface: 10u64, xdg: 0u64, toplevel: 0u64, mapped: true })
+    h.next_win = 2
+    h.next_id = 11
+    let link = h.far_link()
+    let layers: Vec<host.api.Layer> = [host.api.Layer { surface: 3, x: 0, y: 0, w: 2, h: 1, popup: false, src: [0.0, 0.0, 2.0, 1.0] }]
+    let w = host.far.Window {
+        win: 7, app_id: "foot", scene: host.api.Scene { x: 0, y: 0, w: 2, h: 1, win_w: 2, win_h: 1, layers }
+        pieces: [host.far.Piece { surface: 3, pw: 2, ph: 1, x: 0, y: 0, w: 2, h: 1, pixels: [1u8, 2, 3, 4, 5, 6, 7, 8].to_vec() }]
+    }
+    try { h.far_heard(link, 99, .Window { w })? } catch { host.far.Bad { .. } => { assert false } }
+    let _ = h.far_out(link)
+    (h, link, 2u32)
+}
+
+/// What waits for the link, in a line.
+fn waiting(mut h: Host, link: u32) -> str {
+    let out: str = ""
+    for m in h.far_out(link) {
+        let word: str = if m is .Command { c } {
+            match c {
+                .Motion { win, x, .. } => "motion $win ${x.to_i64()}"
+                .Button { code, down } => "button $code $down"
+                .Key { code, down } => "key $code $down"
+                .Focus { win } => "focus $win"
+                .Repeat { .. } => "repeat"
+                .Mods { .. } => "mods"
+                .Taken { win } => "taken $win"
+                _ => "other"
+            }
+        } else {
+            "message"
+        }
+        out.push("$word; ")
+    }
+    out.trim()
+}
+
+test "a far window is a window like another, and goes with its link and nothing else" {
+    provide { std.Unsafe } {
+        provide { host.wire.Native } {
+            let (h, link, far) = two()
+            assert h.window_numbers() == [1u32, far]
+            let scene = h.scene(far)
+            assert scene.win_w == 2 && scene.layers.len() == 1
+            assert h.surface_index(scene.layers[0].surface) is .Some(s) && h.surfaces[s].picture.pixels[4] == 5 && h.surfaces[s].picture.changed.w == 2
+            h.far_unlink(link)
+            assert h.window_numbers() == [1u32]
+            assert h.surfaces.len() == 1
+        }
+    }
+}
+
+test "the pointer and the keys go to a far window and back" {
+    provide { std.Unsafe } {
+        provide { host.wire.Native } {
+            let (h, link, far) = two()
+            h.apply_command(.Motion { win: 1u32, x: 1.0, y: 1.0 })
+            assert h.pointer_on == 10 && waiting(mut h, link) == ""
+            // a motion that waits is replaced by the newer one
+            h.apply_command(.Motion { win: far, x: 1.0, y: 0.0 })
+            h.apply_command(.Motion { win: far, x: 2.0, y: 0.0 })
+            assert h.pointer_on == 0
+            h.apply_command(.Button { code: 272u32, down: true })
+            assert waiting(mut h, link) == "motion 7 2; button 272 true;"
+            // left with the button held: it is let go there first
+            h.apply_command(.Motion { win: 1u32, x: 1.0, y: 1.0 })
+            assert h.pointer_on == 10
+            assert waiting(mut h, link) == "button 272 false; motion 0 0;"
+            h.apply_command(.Focus { win: 1u32 })
+            assert h.keyboard_on == 10 && waiting(mut h, link) == ""
+            h.apply_command(.Focus { win: far })
+            assert h.keyboard_on == 0
+            h.apply_command(.Key { code: 30u32, down: true })
+            assert h.keys.is_empty()
+            assert waiting(mut h, link) == "repeat; mods; focus 7; key 30 true;"
+            h.apply_command(.Focus { win: 1u32 })
+            assert h.keyboard_on == 10
+            assert waiting(mut h, link) == "key 30 false; focus 0;"
+            // what is pressed here is not sent there
+            h.apply_command(.Key { code: 31u32, down: false })
+            h.apply_command(.Button { code: 272u32, down: false })
+            h.apply_command(.Taken { win: far })
+            assert waiting(mut h, link) == "taken 7;"
+        }
+    }
+}

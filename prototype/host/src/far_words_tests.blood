@@ -1,0 +1,147 @@
+/// The messages of the link: they come through whole, however they are cut, and what is none is refused.
+namespace host.far
+
+fn heard(b: [u8]) -> Heard {
+    let h = Heard { greeted: true }
+    h.buf.push_bytes(b)
+    h
+}
+
+/// Whether what came is refused as no message.
+fn refused(b: [u8]) -> bool {
+    let h = heard(b)
+    try { let _ = h.next()? } catch { Bad { why } => { return !why.is_empty() } }
+    false
+}
+
+fn window(move pixels: Vec<u8>) -> host.far.Window {
+    let layers: Vec<host.api.Layer> = [host.api.Layer { surface: 5000000000, x: -3, y: 4, w: 2, h: 1, popup: true, src: [0.0, 0.0, 2.0, 1.0] }]
+    host.far.Window {
+        win: 3, title: "é", app_id: "foot", asks: 1, moves: 2, move_edges: 8, calls: 4, maximized: true, answered: 2
+        scene: host.api.Scene { x: -3, y: 0, w: 12, h: 8, win_w: 9, win_h: 8, layers }
+        pieces: [Piece { surface: 5000000000, pw: 3, ph: 2, x: 1, y: 1, w: 2, h: 1, pixels }]
+    }
+}
+
+/// One of each kind, with numbers from the trial.
+fn one(k: u64, n: u32) -> Msg {
+    let code = n % 700
+    let c: host.api.Command = match k % 13 {
+        0 => .Motion { win: n, x: code.to_f32() - 300.0, y: 0.5 }
+        1 => .Button { code, down: n % 2 == 0 }
+        2 => .Wheel { dx: -(code.to_i32()), dy: code.to_i32() }
+        3 => .Key { code, down: true }
+        4 => .Mods { depressed: n, latched: 1, locked: 2, group: 3 }
+        5 => .Repeat { rate: 25, delay: n }
+        6 => .Focus { win: n }
+        7 => .Resize { win: n, w: 80, h: 48 }
+        8 => .Large { win: n, w: 0, h: 0, maximized: true, fullscreen: false }
+        9 => .Close { win: n }
+        10 => .Scale { win: n, scale: 180 }
+        11 => .Taken { win: n }
+        _ => .DragCancel
+    }
+    match k / 13 {
+        0 => .Command { c }
+        1 => .Start { what: "foot -e x $n é" }
+        2 => .Keymap { text: "xkb_keymap { $n }" }
+        3 => .Got { win: n }
+        4 => .Gone { win: n }
+        5 => .Failed { why: "no such app $n" }
+        _ => .Window { w: window([1u8, 2, 3, 4, 5, 6, 7, 8].to_vec()) }
+    }
+}
+
+test "messages are read back as they were written, however they are cut and joined" {
+    verify.property(seed: 33, trials: 300) { mut t =>
+        let stream: Vec<u8> = bytes(.Hello)
+        let wrote: Vec<Vec<u8>> = [bytes(.Hello)]
+        for _ in 0..1 + t.pick(5) {
+            let b = bytes(one(t.pick(91), t.pick(100000).to_u32()))
+            stream.push_bytes(b.view_of())
+            wrote.push(move b)
+        }
+        let h = Heard {}
+        let at: u64 = 0
+        let got: u64 = 0
+        let good = true
+        while at < stream.len() && good {
+            let n = std.num.min(1 + t.pick(40), stream.len() - at)
+            h.buf.push_bytes(stream.view_of()[at..at + n])
+            at += n
+            try {
+                while h.next()? is .Some(m) {
+                    good = good && got < wrote.len() && bytes(m) == wrote[got]
+                    got += 1
+                }
+            } catch {
+                Bad { .. } => { good = false }
+            }
+        }
+        good && got == wrote.len()
+    }
+}
+
+test "a message cut short waits; one that says more or less than it holds is refused" {
+    let b = bytes(.Window { w: window([0u8; 8].to_vec()) })
+    for n in 0..b.len() {
+        let h = heard(b.view_of()[0..n])
+        try { assert h.next()?.is_none() } catch { Bad { .. } => { assert false } }
+    }
+    // the same bytes with a length one short, and one long with a byte to spare
+    let short = b.clone()
+    short.put_u32_le(0, (b.len() - 5).to_u32())
+    assert refused(short)
+    let long = b.clone()
+    long.push(0u8)
+    long.put_u32_le(0, (b.len() - 3).to_u32())
+    assert refused(long)
+}
+
+test "what is too large or does not fit is refused" {
+    let huge: Vec<u8> = []
+    huge.push_u32_le((MOST + 1).to_u32())
+    assert refused(huge)
+    assert refused([0u8, 0, 0, 0])
+    let text = bytes(.Start { what: "ab" })
+    text.put_u32_le(5, 0xffffffffu32)
+    assert refused(text)
+    // a part of a picture outside it
+    let w = window([0u8; 8].to_vec())
+    w.pieces[0].x = 2
+    assert refused(bytes(.Window { w }))
+    assert refused([1u8, 0, 0, 0, 99])
+    verify.property(seed: 34, trials: 500) { mut t =>
+        // bytes changed anywhere are read or refused, never a trap
+        let b = bytes(one(t.pick(91), 7))
+        for _ in 0..1 + t.pick(6) { b[4 + t.pick(b.len() - 4)] = t.pick(256).to_u8() }
+        let h = heard(b.view_of())
+        try {
+            let _ = h.next()?
+            true
+        } catch {
+            Bad { why } => !why.is_empty()
+        }
+    }
+}
+
+test "what is not the far end is refused at its first bytes, and so is another version" {
+    let h = Heard {}
+    h.buf.push_bytes(std.bytes.of_str("Welc"))
+    try {
+        let _ = h.next()?
+        assert false
+    } catch {
+        Bad { why } => { assert why.contains("not the far end") && why.contains("Welc") }
+    }
+    let other = bytes(.Hello)
+    other.put_u32_le(9, VERSION + 1)
+    let h = Heard {}
+    h.buf.push_bytes(other.view_of())
+    try {
+        let _ = h.next()?
+        assert false
+    } catch {
+        Bad { why } => { assert why.contains("version") }
+    }
+}

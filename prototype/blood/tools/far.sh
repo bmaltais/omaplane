@@ -56,11 +56,12 @@ END
   # it got the folder the far end found or made, never the person's
   grep -qE "^($run_far/omaplane-far-|/run/user/$(id -u)\$)" "$dir/runtime" || fail "the far app's runtime folder: $(cat "$dir/runtime")"
 
-  # resized by its corner: the far app is asked, and its picture comes at the new size
+  # resized by its corner: the far app is asked, and its picture comes at the new size. Smaller: a side that grows
+  # may be stopped by a neighbour, and which one that is depends on which window came first
   w=$(of slab.2 3) h=$(of slab.2 4)
   read -r x y <<<"$(at $(($(of slab.2 1) + w + 6)) $(($(of slab.2 2) + h + 6)))"
-  drag "$x" "$y" $((x + 40)) $((y - 110))
-  until_ "the far window resized" "size=$((w + 40))x$((h - 110)) app_id=python3"
+  drag "$x" "$y" $((x - 40)) $((y - 110))
+  until_ "the far window resized" "size=$((w - 40))x$((h - 110)) app_id=python3"
   settle
 
   # its menu reaches past the window; an item is chosen with the pointer

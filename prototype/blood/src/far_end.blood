@@ -8,17 +8,12 @@ struct Guest {
     pid: i32 = 0
     groups: Vec<i32> = []
     sent: Vec<host.core.FarSent> = []
-    out: Vec<u8> = []
+    out: Outbox = Outbox {}
     heard: host.far.Heard = host.far.Heard {}
     ended: Option<(i32, i32)> = .None
     had_window: bool = false
     /// What the exit code is to be, once it is to end.
     over: Option<u8> = .None
-}
-
-fn Guest.tell(mut g: Guest, m: host.far.Msg) {
-    let one = host.far.bytes(m)
-    g.out.push_bytes(one.view_of())
 }
 
 /// Notes what the apps drew, before anything can forget it.
@@ -60,31 +55,33 @@ fn runtime_folder() -> Option<(str, bool)> needs { std.sys.Env, desk.ffi.Proc } 
 }
 
 /// Removes our own folder and what the app left in it.
-fn remove_folder(folder: str) needs { desk.ffi.Proc, launch.Posix } {
+fn remove_folder(folder: str) needs { desk.ffi.Proc, launch.Posix, std.sys.Stdio } {
     try {
         let pid = launch.spawn(launch.Run { program: "rm", argv: ["rm", "-rf", "--", folder.clone()], env: [], dir: "", output: "" })?
         let status: i32 = 0
         let _ = desk.ffi.Proc.waitpid(pid, mut status, 0)
     } catch {
-        launch.NotStarted { .. } => {}
+        launch.NotStarted { why } => { std.sys.Stdio.eprintln("omaplane --far: $folder is left: $why") }
     }
 }
 
 fn far_child() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.os.Libc, launch.Posix, desk.ffi.Proc, host.wire.Server, host.wire.Wire } {
     let g = Guest {}
-    g.tell(.Hello)
+    g.out.add(.Hello)
     // a desk that is gone is heard on the input (SIGPIPE ignored), and neither pipe is waited on (F_SETFL, O_NONBLOCK)
     let _ = desk.ffi.Proc.signal(13, 1u64)
     let _ = desk.ffi.Proc.fcntl(0, 4, 2048u64)
     let _ = desk.ffi.Proc.fcntl(1, 4, 2048u64)
+    // where it is a pipe, more of a picture a turn than the usual 64 KiB (F_SETPIPE_SZ)
+    let _ = desk.ffi.Proc.fcntl(1, 1031, 1048576u64)
     let socket: str = "omaplane-far-${launch.Posix.getpid()}"
     let folder = runtime_folder()
     let opened: Result<host.apps.Apps, str> = if folder.is_some() { host.apps.Apps.open(socket) } else { Result.Err("no folder for its socket") }
     let apps = match opened {
         .Ok(a) => a
         .Err(why) => {
-            g.tell(.Failed { why: "could not start there: $why" })
-            let _ = say(1, mut g.out)
+            g.out.add(.Failed { why: "could not start there: $why" })
+            let _ = g.out.say(1)
             if folder is .Some(made) && made.1 { remove_folder(made.0) }
             return 1
         }
@@ -117,7 +114,7 @@ fn far_child() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clo
                                 pidfd = launch.Posix.pidfd(made.pid, 0u32)
                             }
                             .Err(e) => {
-                                g.tell(.Failed { why: e.clone() })
+                                g.out.add(.Failed { why: e.clone() })
                                 g.over = .Some(1u8)
                             }
                         }
@@ -148,21 +145,21 @@ fn far_child() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clo
         for e in launchers[0].reap() { if e.pid == g.pid { g.ended = .Some((e.code, e.signal)) } }
         g.look(apps)
         if closed { g.over = .Some(0u8) }
-        let _ = say(1, mut g.out)
+        let _ = g.out.say(1)
     }
     // the last words go out whole, if the desk still reads (F_SETFL, waiting)
     let _ = desk.ffi.Proc.fcntl(1, 4, 0u64)
-    let _ = say(1, mut g.out)
+    let _ = g.out.say(1)
     apps.close()
     let running: Vec<i32> = []
     if g.pid != 0 && g.ended.is_none() { running.push(g.pid) }
-    desk.ffi.end_apps(g.groups.clone(), mut running)
+    desk.ffi.end_apps(g.groups, mut running)
     if folder is .Some(made) && made.1 { remove_folder(made.0) }
     g.over ?? 0u8
 }
 
 /// Says what became of the windows, and whether all is over.
-fn Guest.look(mut g: Guest, apps: host.apps.Apps) needs { desk.ffi.Proc, host.wire.Wire, host.wire.Server } {
+fn Guest.look(mut g: Guest, apps: host.apps.Apps) needs { desk.ffi.Proc, host.wire.Wire } {
     apps.settle_gone()
     let windows: u64 = 0
     if apps.take() is .Some(h) {
@@ -172,7 +169,7 @@ fn Guest.look(mut g: Guest, apps: host.apps.Apps) needs { desk.ffi.Proc, host.wi
         for s in g.sent { if !wins.contains(s.win) { gone.push(s.win) } }
         for win in gone {
             g.sent.retain { s => s.win != win }
-            g.tell(.Gone { win })
+            g.out.add(.Gone { win })
         }
         for win in wins {
             let known = false
@@ -184,7 +181,7 @@ fn Guest.look(mut g: Guest, apps: host.apps.Apps) needs { desk.ffi.Proc, host.wi
             for i in 0..g.sent.len() {
                 if h.far_message(mut g.sent[i]) is .Some(m) {
                     g.had_window = true
-                    g.tell(m)
+                    g.out.add(m)
                 }
             }
         }
