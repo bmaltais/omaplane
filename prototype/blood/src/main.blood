@@ -66,6 +66,9 @@ struct Opts {
     focus: str
     /// What is wrong with the arguments, if anything.
     bad: str
+    /// A film of the desk (film.blood): its script (`--movie`), and where it goes.
+    movie: str = ""
+    cut: Cut = Cut {}
 }
 
 /// An accent by its name in the list, or as `#rrggbb`: its number and, past the list, its colour.
@@ -117,6 +120,13 @@ fn options(args: [str]) -> Opts {
         } else if a == "--front-icons" {
             o.front_icons = true
             continue(i + 1)
+        } else if a == "--still" {
+            let at: str = if i + 2 < args.len() { args[i + 2].clone() } else { "" }
+            match number(next) {
+                .Some(s) if !at.is_empty() => { o.cut.stills.push((s, at)) }
+                _ => { o.bad = "--still takes a time and a file" }
+            }
+            continue(i + 3)
         } else if a == "--stats" {
             o.stats = true
             continue(i + 1)
@@ -170,6 +180,12 @@ fn options(args: [str]) -> Opts {
             o.shot = next
         } else if a == "--say" {
             o.say = next
+        } else if a == "--movie" {
+            o.movie = next
+        } else if a == "--out" {
+            o.cut.out = next
+        } else if a == "--rate" || a == "--samples" || a == "--scale" || a == "--from" || a == "--to" || a == "--slow" {
+            if !o.cut.number(a, next) { o.bad = "$a takes a number in its range" }
         } else {
             o.bad = "unknown argument $a"
         }
@@ -244,6 +260,8 @@ struct Page {
     moved_at: u64 = 0
     /// The film's time while one is made; 0: the machine's (film.blood).
     clock: u64 = 0
+    /// The desk's header line is left out (a film's `hide`).
+    bare: bool = false
     solid_old: bool
     ink_old: bool
     globals_old: bool
@@ -279,7 +297,7 @@ fn Page.follow(mut p: Page) {
 fn Page.head(p: Page) -> desk.scene.Header {
     let accent = if p.accent < desk.colour.ACCENTS { desk.colour.accent_name(p.accent) } else { "#${hex6(p.own)}" }
     let at: [f32; 2] = if p.v.board { [0.0, 0.0] } else { desk.scene.home_pan(p.v.w.to_f32(), p.v.h.to_f32()) }
-    desk.scene.Header { look: p.named.clone(), changed: p.edited, accent, reduced: p.anim.reduced, turn: desk.geom.short(p.v.camera.at.turn), at, bare: p.plane.aside }
+    desk.scene.Header { look: p.named.clone(), changed: p.edited, accent, reduced: p.anim.reduced, turn: desk.geom.short(p.v.camera.at.turn), at, bare: p.plane.aside || p.bare }
 }
 
 fn hex6(v: u32) -> str {
@@ -488,7 +506,7 @@ pub fn main() -> u8 needs { std.sys.Host } {
     }
     // `std.Unsafe` is for the files that read and write the C libraries' memory (the window, the text)
     provide { std.Unsafe } {
-        provide { desk.ffi.H264, desk.ffi.Graphics, desk.ffi.Window, desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, desk.ffi.Proc, host.wire.Native, std.tasks.PoolTasks } {
+        provide { desk.ffi.H264, desk.ffi.Graphics, desk.ffi.Window, desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, desk.ffi.Proc, host.wire.Native, std.tasks.PoolTasks, Pipes } {
             provide { std.os.Libc } {
             provide { launch.Posix, console.player.Sockets } {
             run() catch {
@@ -512,7 +530,7 @@ pub fn main() -> u8 needs { std.sys.Host } {
     }
 }
 
-fn run() needs { desk.ffi.H264, std.sys.Unix, std.sys.Net, desk.ffi.Things, desk.ffi.Pointer, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.os.Libc, launch.Posix, console.player.Sockets, host.wire.Server, host.wire.Wire, desk.ffi.Proc, desk.ffi.Shows, desk.ffi.Imports, desk.ffi.Front, desk.ffi.Svg, desk.ffi.Gpu, desk.ffi.Win, desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, std.Unsafe } fails { std.sys.IoError, std.Malformed, image.Error, desk.sets.Bad } {
+fn run() needs { Pipes, desk.ffi.H264, std.sys.Unix, std.sys.Net, desk.ffi.Things, desk.ffi.Pointer, std.tasks.Tasks, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.os.Libc, launch.Posix, console.player.Sockets, host.wire.Server, host.wire.Wire, desk.ffi.Proc, desk.ffi.Shows, desk.ffi.Imports, desk.ffi.Front, desk.ffi.Svg, desk.ffi.Gpu, desk.ffi.Win, desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, std.Unsafe } fails { std.sys.IoError, std.Malformed, image.Error, desk.sets.Bad } {
     let o = options(std.os.args())
     if !o.bad.is_empty() {
         std.sys.Stdio.eprintln("desk: ${o.bad}")
@@ -520,7 +538,8 @@ fn run() needs { desk.ffi.H264, std.sys.Unix, std.sys.Net, desk.ffi.Things, desk
     }
     // a window starts as the person left it; a picture is as shipped and as asked
     let window = o.shot.is_empty() && o.where_is.is_empty() && !o.front_demo && !o.front_icons
-    let kept: str = if window { settings_text() } else { "" }
+    // a film starts as shipped, so that the same script gives the same film
+    let kept: str = if window && o.movie.is_empty() { settings_text() } else { "" }
     let .Some(started) = settings(o, kept)? else { return }
     let (chosen, stood) = (started.0, started.1)
     let look = chosen.drawn()?
@@ -537,6 +556,16 @@ fn run() needs { desk.ffi.H264, std.sys.Unix, std.sys.Net, desk.ffi.Things, desk
     }
     p.plane.kinds = kinds_here()
     p.actions = desk.act.actions_of(p.plane.kinds)
+    let films: Vec<Movie> = []
+    if !o.movie.is_empty() {
+        match film_of(std.sys.Fs.read_text(o.movie)?, o.cut.clone(), p.actions) {
+            .Ok(f) => { films.push(f.clone()) }
+            .Err(why) => {
+                std.sys.Stdio.eprintln("desk: ${o.movie}: $why")
+                return
+            }
+        }
+    }
     p.follow()
     p.v.hud.off = !o.scene.is_empty()
     p.scene.say = o.say.clone()
@@ -585,7 +614,7 @@ fn run() needs { desk.ffi.H264, std.sys.Unix, std.sys.Net, desk.ffi.Things, desk
             .None => { std.sys.Stdio.eprintln("desk: no such thing") }
         }
     } else if o.shot.is_empty() {
-        live_front(mut p, o)
+        live_front(mut p, o, move films)
     } else if !o.scene.is_empty() {
         ref_shot(mut p, o)?
     } else {

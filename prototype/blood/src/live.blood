@@ -67,6 +67,17 @@ fn Page.event(mut p: Page, win: u64, ev: desk.ffi.Event) needs { std.sys.Net, de
     }
 }
 
+/// One event of the window, by whoever it is for.
+fn Page.window_event(mut p: Page, win: u64, ev: desk.ffi.Event) needs { std.sys.Stdio, std.sys.Net, desk.ffi.Win, host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc, desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, std.Unsafe } fails { std.sys.IoError } {
+    if !p.drag_event(ev) && !p.closing_event(ev) && !p.overview_event(ev) && !p.menu_event(ev) && !p.front_event(ev) && !p.group_key(ev) && !p.hud_event(ev) && !p.line_event(ev) && !p.keys_event(ev) && !p.map_event(ev) && !p.dock_event(ev) {
+        p.before_event(ev)
+        p.event(win, ev)
+    }
+    // a button let go of ends its gesture, wherever that is
+    p.after_event(ev)
+    p.front_done()?
+}
+
 /// Says `now` to the checks under `name` when it is not what was said there last.
 fn tell(mut said: Map<str, str>, name: str, move now: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
     if (said.lookup(name) ?? "") == now { return }
@@ -101,7 +112,7 @@ const THING_PERIOD: u64 = 16000000
 const RETRY_PERIOD: u64 = 2000000000
 
 /// The loop, with the thread that loads the front layer's icons beside it.
-fn live_front(mut p: Page, o: Opts) needs { desk.ffi.H264, std.sys.Unix, std.sys.Net, desk.ffi.Things, desk.ffi.Pointer, std.tasks.Tasks, std.sys.Env, desk.ffi.Front, desk.ffi.Svg, desk.ffi.Shows, desk.ffi.Imports, desk.ffi.Proc, host.wire.Wire, host.wire.Server, desk.ffi.Gpu, desk.ffi.Win, desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, std.Unsafe, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.os.Libc, launch.Posix, console.player.Sockets } {
+fn live_front(mut p: Page, o: Opts, move films: Vec<Movie>) needs { Pipes, desk.ffi.H264, std.sys.Unix, std.sys.Net, desk.ffi.Things, desk.ffi.Pointer, std.tasks.Tasks, std.sys.Env, desk.ffi.Front, desk.ffi.Svg, desk.ffi.Shows, desk.ffi.Imports, desk.ffi.Proc, host.wire.Wire, host.wire.Server, desk.ffi.Gpu, desk.ffi.Win, desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, std.Unsafe, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.os.Libc, launch.Posix, console.player.Sockets } {
     let jobs: std.sync.Channel<IconJob> = std.sync.Channel.new(0)
     let done: std.sync.Channel<Loaded> = std.sync.Channel.new(0)
     let voices: std.sync.Channel<Vec<Voiced>> = std.sync.Channel.new(0)
@@ -110,7 +121,7 @@ fn live_front(mut p: Page, o: Opts) needs { desk.ffi.H264, std.sys.Unix, std.sys
         let loader = fork { load_icons(jobs, done, found.home.clone(), found.data_dirs.clone(), found.icon_theme.clone()) }
         let server = console.sound.server()
         let player = fork { play_sounds(voices, server) }
-        try { live(mut p, o, jobs, done, voices)? } catch { std.sys.IoError { .. } => { std.sys.Stdio.eprintln("desk: the window's loop ended on an input or output error") } }
+        try { live(mut p, o, move films, jobs, done, voices)? } catch { std.sys.IoError { .. } => { std.sys.Stdio.eprintln("desk: the window's loop ended on an input or output error") } }
         std.sync.Channel.close(jobs)
         std.sync.Channel.close(voices)
         loader.join_ok()
@@ -121,7 +132,7 @@ fn live_front(mut p: Page, o: Opts) needs { desk.ffi.H264, std.sys.Unix, std.sys
     std.sync.Channel.release(move voices)
 }
 
-fn live(mut p: Page, o: Opts, jobs: std.sync.Channel<IconJob>, done: std.sync.Channel<Loaded>, voices: std.sync.Channel<Vec<Voiced>>) needs { desk.ffi.H264, std.sys.Unix, std.sys.Net, desk.ffi.Things, desk.ffi.Pointer, std.sys.Env, desk.ffi.Front, desk.ffi.Shows, desk.ffi.Imports, desk.ffi.Proc, host.wire.Wire, host.wire.Server, desk.ffi.Gpu, desk.ffi.Win, desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, std.Unsafe, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.os.Libc, launch.Posix, console.player.Sockets } fails { std.sys.IoError } {
+fn live(mut p: Page, o: Opts, move films: Vec<Movie>, jobs: std.sync.Channel<IconJob>, done: std.sync.Channel<Loaded>, voices: std.sync.Channel<Vec<Voiced>>) needs { Pipes, desk.ffi.H264, std.sys.Unix, std.sys.Net, desk.ffi.Things, desk.ffi.Pointer, std.sys.Env, desk.ffi.Front, desk.ffi.Shows, desk.ffi.Imports, desk.ffi.Proc, host.wire.Wire, host.wire.Server, desk.ffi.Gpu, desk.ffi.Win, desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, std.Unsafe, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.os.Libc, launch.Posix, console.player.Sockets } fails { std.sys.IoError } {
     let win = desk.ffi.Win.open(p.v.w, p.v.h)
     if win == 0 {
         std.sys.Stdio.eprintln("no Wayland compositor")
@@ -150,6 +161,8 @@ fn live(mut p: Page, o: Opts, jobs: std.sync.Channel<IconJob>, done: std.sync.Ch
     p.dock_read()
     let written = p.plane.written()
     p.meet_sound()
+    let filming = !films.is_empty()
+    if filming { p.film_opens(films[0]) }
     // when the things next move (0: none does, or a picture is still on its way), and whether they just did
     let turning: u64 = 0
     let turned = false
@@ -213,6 +226,8 @@ fn live(mut p: Page, o: Opts, jobs: std.sync.Channel<IconJob>, done: std.sync.Ch
         p.clip_out(win)
         // what the last turn queued for another computer goes now; what a full pipe kept back, soon
         let ms = if !p.plane.far_flush() { ms } else if ms < 0 { FAR_WAIT } else { std.num.min(ms, FAR_WAIT) }
+        // a film's pictures are taken at its own pace, whatever the desk waits for
+        let ms = if filming { films[0].wait() } else { ms }
         desk.ffi.Win.next(win, ms, mut ev)
         if tick != 0 && std.perf.now_ns() >= tick {
             tick = 0
@@ -222,13 +237,13 @@ fn live(mut p: Page, o: Opts, jobs: std.sync.Channel<IconJob>, done: std.sync.Ch
             p.heard.redial = 0
             p.mixer.connect()
         }
-        if meters != 0 && std.perf.now_ns() >= meters {
+        if !filming && meters != 0 && std.perf.now_ns() >= meters {
             if p.mixer.demo { p.plane.model.clock += 1.0 / METER_HZ } else { p.show_levels() }
             p.ink_old = true
             dirty = true
             meters = 0
         }
-        if turning != 0 && std.perf.now_ns() >= turning {
+        if !filming && turning != 0 && std.perf.now_ns() >= turning {
             let now = std.perf.now_ns()
             p.step_things(std.f32.min((now - p.moved_at).to_f32() / 1000000000.0, 0.05))
             p.moved_at = now
@@ -255,7 +270,18 @@ fn live(mut p: Page, o: Opts, jobs: std.sync.Channel<IconJob>, done: std.sync.Ch
         } else if kind == desk.ffi.SIZE {
             let w = ev.x.to_u32()
             let h = ev.y.to_u32()
-            if g == 0 {
+            if filming {
+                // the film's own size, drawn beside the window: what sway makes of that is no matter
+                if g == 0 {
+                    let _ = p.window_size(0, FILM_W, FILM_H)
+                    g = desk.ffi.Gpu.open(0, 0, FILM_W * o.cut.scale, FILM_H * o.cut.scale)
+                    if g == 0 {
+                        std.sys.Stdio.eprintln("no graphics device")
+                        break
+                    }
+                    if p.plane.apps is .Some(apps) && desk.ffi.Imports.card(g) is .Some(card) { apps.card(move card) }
+                }
+            } else if g == 0 {
                 let _ = p.window_size(0, w, h)
                 g = desk.ffi.Gpu.open(desk.ffi.Win.display(win), desk.ffi.Win.surface(win), p.v.w, p.v.h)
                 if g == 0 {
@@ -267,7 +293,7 @@ fn live(mut p: Page, o: Opts, jobs: std.sync.Channel<IconJob>, done: std.sync.Ch
                 if p.plane.apps is .Some(apps) && desk.ffi.Imports.card(g) is .Some(card) { apps.card(move card) }
             }
             // with no room for the new size the old one is shown until there is
-            want = if p.window_size(g, w, h) { .None } else { .Some((w, h)) }
+            want = if filming || p.window_size(g, w, h) { .None } else { .Some((w, h)) }
             dirty = true
         } else if kind == desk.ffi.CLIP {
             p.clip_in(win)
@@ -281,13 +307,8 @@ fn live(mut p: Page, o: Opts, jobs: std.sync.Channel<IconJob>, done: std.sync.Ch
             }
         } else {
             let t0 = std.perf.now_ns()
-            if !p.drag_event(ev) && !p.closing_event(ev) && !p.overview_event(ev) && !p.menu_event(ev) && !p.front_event(ev) && !p.group_key(ev) && !p.hud_event(ev) && !p.line_event(ev) && !p.keys_event(ev) && !p.map_event(ev) && !p.dock_event(ev) {
-                p.before_event(ev)
-                p.event(win, ev)
-            }
-            // a button let go of ends its gesture, wherever that is
-            p.after_event(ev)
-            p.front_done()?
+            // a film's input is its script's: the person's is not heard, only the apps
+            if !filming || kind == desk.ffi.WATCHED || kind == desk.ffi.CLIP { p.window_event(win, ev)? }
             if kind == desk.ffi.WATCHED { spent += std.perf.now_ns() - t0 }
             if p.quit { break }
         }
@@ -338,7 +359,17 @@ fn live(mut p: Page, o: Opts, jobs: std.sync.Channel<IconJob>, done: std.sync.Ch
         } else if turning == 0 && !waiting {
             turning = std.num.max(p.moved_at + THING_PERIOD, 1)
         }
-        if dirty && !waiting && g != 0 {
+        if filming {
+            if g != 0 && films[0].wait() == 0 {
+                if !started {
+                    started = true
+                    p.bring_back()
+                    for line in o.todo { p.run_line(line, stats) }
+                    p.front_done()?
+                }
+                if !p.film_picture(g, win, mut films[0])? { break }
+            }
+        } else if dirty && !waiting && g != 0 {
             let now = std.perf.now_ns()
             // the first picture of a movement counts as one screen frame, a late one as no more than 50 ms
             let dt = if last == 0 { 1.0 / 60.0 } else { std.f32.min((now - last).to_f32() / 1000000000.0, 0.05) }
