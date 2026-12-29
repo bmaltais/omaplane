@@ -71,6 +71,8 @@ struct Hands {
     click: Option<(u32, u64, [f32; 2])> = .None
     /// Where on the plane the button on an app went down.
     pressed_at: [f32; 2] = [0.0, 0.0]
+    /// The things that rode on the slab when its drag began.
+    riders: Vec<u32> = []
 }
 
 /// The app whose slab part number `id` is (0: not a slab).
@@ -91,14 +93,31 @@ fn Page.under(p: Page, x: f32, y: f32) -> Under {
         let s = p.plane.slabs[i]
         if outline(s.x, s.y, s.w, s.h).has(at.0, at.1) { return p.spot_of(i, at) }
     }
+    // what is up lies over the rest, the highest first
+    let ceiling = std.f32.MAX
+    loop {
+        let top: f32 = 0.0
+        for s in p.plane.slabs { if s.to_z < ceiling { top = std.f32.max(top, s.to_z) } }
+        if top == 0.0 { break }
+        for i in 0..p.plane.slabs.len() {
+            let s = p.plane.slabs[i]
+            if s.to_z != top { continue }
+            let here = p.on_slab(i, x, y)
+            if p.in_menu(i, here) { return .Slab { win: s.id, spot: .Window } }
+            if outline(s.x, s.y, s.w, s.h).has(here.0, here.1) { return p.spot_of(i, here) }
+        }
+        ceiling = top
+    }
     // menus lie over the other slabs, the last on top
     let n = p.plane.slabs.len()
     for k in 0..n {
         let i = n - 1 - k
-        if p.in_menu(i, at) { return .Slab { win: p.plane.slabs[i].id, spot: .Window } }
+        if p.plane.slabs[i].to_z == 0.0 && p.in_menu(i, at) { return .Slab { win: p.plane.slabs[i].id, spot: .Window } }
     }
     let win = p.slab_of(p.hit(x, y))
     let .Some(i) = p.plane.slab_index(win) else { return .Ground }
+    // one that is still on its way up or down is not where it is seen
+    if p.plane.slabs[i].to_z > 0.0 { return .Ground }
     p.spot_of(i, at)
 }
 
@@ -158,7 +177,7 @@ fn Page.point(mut p: Page, id: u32, x: f32, y: f32) needs { host.wire.Wire, host
         p.point_nowhere()
         return
     }
-    let at = p.on_plane(x, y, p.v.camera.at)
+    let at = p.on_slab(i, x, y)
     let ax = at.0 - p.plane.slabs[i].x.to_f32()
     let ay = at.1 - p.plane.slabs[i].y.to_f32()
     p.v.hands.over = id
@@ -188,6 +207,8 @@ fn Page.give_keys(mut p: Page, id: u32) needs { host.wire.Wire, host.wire.Server
     // who has them has been said since (coming.blood)
     p.wanted = .None
     p.tell_keys()
+    p.plane.using = id
+    p.plane.raise(id)
 }
 
 /// Puts the large app back when it covers app `id`, which is to be used.
@@ -228,7 +249,7 @@ fn Page.app_motion(mut p: Page, x: f32, y: f32) -> bool needs { host.wire.Wire, 
             // the large one is not dragged
             if std.f32.hypot(x - from[0], y - from[1]) > DRAG_PX && !p.plane.is_large(win) {
                 p.v.hands.click = .None
-                p.v.hands.hold = .Move { win, u, v, x: from_x, y: from_y }
+                p.take_move(win, u, v, from_x, from_y)
                 p.move_slab(win, x, y, [u, v], [from_x, from_y])
             }
         }
@@ -318,7 +339,15 @@ fn Page.drag_from_app(mut p: Page, id: u32, edges: u32) needs { host.wire.Wire, 
     }
     p.plane.slabs[i].right = .None
     p.plane.slabs[i].bottom = .None
-    p.v.hands.hold = .Move { win: id, u: took[0], v: took[1], x: p.plane.slabs[i].x, y: p.plane.slabs[i].y }
+    p.take_move(id, took[0], took[1], p.plane.slabs[i].x, p.plane.slabs[i].y)
+}
+
+/// Takes slab `id` up at the point `u v` of the plane, when its place is `x y`, to be dragged.
+fn Page.take_move(mut p: Page, id: u32, u: f32, v: f32, x: i64, y: i64) {
+    let .Some(i) = p.plane.slab_index(id) else { return }
+    p.v.hands.riders = p.plane.riders(i)
+    p.v.hands.hold = .Move { win: id, u, v, x, y }
+    p.plane.raise(id)
 }
 
 fn Page.hand_button(mut p: Page, code: u32) needs { host.wire.Wire, host.wire.Server } {
@@ -373,7 +402,7 @@ fn Page.app_press(mut p: Page, x: f32, y: f32, code: u32, mods: u32) -> bool nee
                     } else if grab == .Move && p.plane.slab_index(win) is .Some(i) {
                         p.plane.slabs[i].right = .None
                         p.plane.slabs[i].bottom = .None
-                        p.v.hands.hold = .Move { win, u: at.0, v: at.1, x: p.plane.slabs[i].x, y: p.plane.slabs[i].y }
+                        p.take_move(win, at.0, at.1, p.plane.slabs[i].x, p.plane.slabs[i].y)
                     } else if grab is .Size { dx, dy } {
                         p.take_size(win, dx, dy, [at.0, at.1])
                     }
@@ -415,7 +444,13 @@ fn Page.app_release(mut p: Page, x: f32, y: f32, code: u32) -> bool needs { host
                 let _ = p.app_motion(x, y)
             }
         }
-        .Move { .. } | .Size { .. } | .Bar { .. } | .Spent => {
+        .Move { win, .. } => {
+            if code == desk.ffi.LEFT_BUTTON {
+                p.v.hands.hold = .Nothing
+                p.drop_slab(win)
+            }
+        }
+        .Size { .. } | .Bar { .. } | .Spent => {
             if code == desk.ffi.LEFT_BUTTON { p.v.hands.hold = .Nothing }
         }
         .Key { win, key } => {
@@ -458,6 +493,9 @@ fn Page.app_wheel(mut p: Page, across: f32, down: f32, mods: u32) -> bool needs 
     true
 }
 
+/// Alt+E lifts an app or puts it down.
+fn is_lift(key: u32, mods: u32) -> bool { (key == 101 || key == 69) && mods & desk.ffi.ALT != 0 && mods & (desk.ffi.CTRL | desk.ffi.SUPER) == 0 }
+
 /// A key while an app has the keys goes to it, held keys included (it repeats them itself); Ctrl+Esc takes them
 /// back. An app whose window has not come hears nothing, and Ctrl+W closes its slab. False when the desk has
 /// them.
@@ -469,6 +507,10 @@ fn Page.app_key(mut p: Page, key: u32, code: u32, mods: u32) -> bool needs { hos
     let ctrl = mods & desk.ffi.CTRL != 0
     if key == desk.ffi.XK_ESCAPE && ctrl {
         p.do_(desk.act.call("keys.take"))
+        return true
+    }
+    if is_lift(key, mods) {
+        p.do_(desk.act.call("app.lift").word("app", slab_name(p.v.hands.keys)))
         return true
     }
     // over bare ground, what was done last being the plane's, so is its undo
@@ -497,17 +539,25 @@ fn Page.page_key(mut p: Page, key: u32, mods: u32, character: u32) needs { host.
     let id = p.slab_of(p.v.seat.focus)
     if id != 0 && (key == desk.ffi.XK_ENTER || key == desk.ffi.XK_KEYPAD_ENTER) {
         if mods & desk.ffi.REPEAT == 0 { p.do_(desk.act.call("keys.give").word("app", slab_name(id))) }
+    } else if id != 0 && is_lift(key, mods) {
+        if mods & desk.ffi.REPEAT == 0 { p.do_(desk.act.call("app.lift").word("app", slab_name(id))) }
     } else {
         p.key(key, mods, character)
     }
 }
 
-fn Page.move_slab(mut p: Page, win: u32, x: f32, y: f32, took: [f32; 2], from: [i64; 2]) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+fn Page.move_slab(mut p: Page, win: u32, x: f32, y: f32, took: [f32; 2], from: [i64; 2]) {
+    let .Some(i) = p.plane.slab_index(win) else { return }
     let at = p.on_plane(x, y, p.v.camera.at)
     // whole units, so that a pixel of the app stays one of the screen
     let nx = std.num.clamp(from[0] + std.f32.round(at.0 - took[0]).to_i64(), -FAR, FAR)
     let ny = std.num.clamp(from[1] + std.f32.round(at.1 - took[1]).to_i64(), -FAR, FAR)
-    p.do_(desk.act.call("app.move").word("app", slab_name(win)).num("x", nx.to_f32()).num("y", ny.to_f32()))
+    if nx == p.plane.slabs[i].x && ny == p.plane.slabs[i].y { return }
+    // held, it goes anywhere: where it may lie is asked when it is let go of
+    p.plane.slabs[i].near = .None
+    p.plane.carry(i, nx, ny, p.v.hands.riders)
+    p.slabs_moved()
+    p.things_old = true
 }
 
 priv fn Page.size_slab(mut p: Page, win: u32, x: f32, y: f32, took: [f32; 2], from: [i64; 2], edge_x: i64, edge_y: i64) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
@@ -516,6 +566,21 @@ priv fn Page.size_slab(mut p: Page, win: u32, x: f32, y: f32, took: [f32; 2], fr
     let dy = std.f32.round(at.1 - took[1]).to_i64()
     let w = std.num.clamp(from[0] + edge_x * dx, LEAST_W, MOST)
     let h = std.num.clamp(from[1] + edge_y * dy, LEAST_H, MOST)
+    let .Some(i) = p.plane.slab_index(win) else { return }
+    let s = p.plane.slabs[i].clone()
+    // a lying one stops short of its neighbours
+    if !s.floats {
+        let right = s.right ?? s.x + s.w
+        let bottom = s.bottom ?? s.y + s.h
+        let now = outline(s.x, s.y, s.w, s.h)
+        let want = outline(if edge_x < 0 { right - w } else { s.x }, if edge_y < 0 { bottom - h } else { s.y }, w, h)
+        let taken = p.plane.ground(p.footprint(), win)
+        for r in p.plane.off_things(win) { taken.push(r) }
+        let .Some(to) = desk.place.stopped(now, want, taken, PUT_GAP.to_f32()) else { return }
+        let rim = desk.scene.RIM
+        w = std.num.max(std.f32.floor(to.w - 2.0 * rim).to_i64(), LEAST_W)
+        h = std.num.max(std.f32.floor(to.h - desk.scene.BAR - rim).to_i64(), LEAST_H)
+    }
     if w == p.v.hands.asked[0] && h == p.v.hands.asked[1] { return }
     // not onto the desk or another slab: the size last asked stays
     let call = desk.act.call("app.resize").word("app", slab_name(win)).num("width", w.to_f32()).num("height", h.to_f32())
