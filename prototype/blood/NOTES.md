@@ -866,7 +866,7 @@ swapchain and the cube on a full card.
 
 ## Fewer window scripts, last part (2026-12-28)
 
-Under the budget: the window scripts are 1,650 lines and 227 session-seconds (76 s at three sessions), from 3,124
+Under the budget: the window scripts are 1,645 lines and 227 session-seconds (76 s at three sessions), from 3,124
 and 537 (179 s); `sound.sh` (281 lines, its own sound server, not in `check.sh`) is left as it was and not counted.
 `undo.sh` and `bar.sh` went into `apps.sh`, whose terminal already was their scene; `stand.sh`, `lift.sh` and
 `things.sh` are `objects.sh`; `clip.sh` has one desk. No rule needed a new unit test: what left the windows
