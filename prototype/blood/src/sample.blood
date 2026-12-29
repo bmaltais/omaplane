@@ -1,0 +1,333 @@
+/// A made-up land, to try and to check what a thing's app may bring (`thing.kind`): hills with a village, a pond
+/// and woods, two clouds, rain under one, a sun that can be dragged along its arc (where it was left it remembers),
+/// a street lamp, words, and a feed whose words stand over the hills. It is
+/// not one of the desk's apps: it is listed only when the environment variable OMAPLANE_SAMPLE is set (main.blood)
+/// and in tests.
+namespace desk.sample
+
+const RINGS: u64 = 26
+const SECTORS: u64 = 96
+const WATER: f32 = 0.11
+/// The sun's arc: half as wide, and as high.
+const ARC: f32 = 1.25
+const HEIGHT: f32 = 1.15
+/// How far a notch of the wheel and a press of an arrow move the sun, of its arc.
+const NOTCH: f32 = 0.03
+
+pub fn land() -> thing.kind.Kind {
+    let feed = thing.kind.Feed { env: ["OMAPLANE_SAMPLE_EVERY", "OMAPLANE_SAMPLE_DIE", "OMAPLANE_SAMPLE_NONSENSE"].to_vec() }
+    thing.kind.Kind { about: about(), new, take, look, bring, rows, feed: .Some(move feed) }
+}
+
+/// Its feed: a block every half second (or `OMAPLANE_SAMPLE_EVERY` ms) that names when it was written. To try the
+/// desk with a feed that fails: when the file `OMAPLANE_SAMPLE_DIE` names is there, it is taken away and the feed
+/// ends; with `OMAPLANE_SAMPLE_NONSENSE`'s it writes bytes that are no block.
+pub fn feed() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    let every = std.num.parse_u32(std.sys.Env.var("OMAPLANE_SAMPLE_EVERY") ?? "") catch { std.Malformed { .. } | std.Overflow { .. } => { 500u32 } }
+    let die = std.sys.Env.var("OMAPLANE_SAMPLE_DIE") ?? ""
+    let nonsense = std.sys.Env.var("OMAPLANE_SAMPLE_NONSENSE") ?? ""
+    while true {
+        if taken_away(die) {
+            std.sys.Stdio.eprintln("sample feed: told to die")
+            return
+        }
+        if taken_away(nonsense) {
+            std.sys.Stdio.write_out(std.bytes.of_str("this is no block\n").view_of()) catch { std.sys.IoError { .. } => { return } }
+        } else {
+            // the clock is the machine's, so a feed started again goes on counting
+            let n = std.perf.now_ns() / 500000000
+            if !thing.kind.write([n.to_f32()], "news:$n") { return }
+        }
+        std.sys.Clock.sleep(std.time.millis(every.to_i64()))
+    }
+}
+
+/// Whether that file was there; it is gone then.
+fn taken_away(file: str) -> bool needs { std.sys.Fs } {
+    if file.is_empty() { return false }
+    try { std.sys.Fs.remove(file)? } catch { std.sys.IoError { .. } => { return false } }
+    true
+}
+
+fn about() -> thing.kind.About {
+    thing.kind.About {
+        id: "sample.land", word: "sample", title: "Sample land", words: "model check 3d land", sign: [thing.kind.Stroke { line: true, at: [3, 26, 13, 10] }, thing.kind.Stroke { line: true, at: [13, 10, 29, 26] }].to_vec()
+        half: 150.0, least: 60.0, most: 400.0, hover: 6.0, foot: 1.15, reach: 1.1, turns: false
+        settings: [], under: "light", face: "", face2: ""
+    }
+}
+
+fn new(number: u32) -> thing.kind.State {
+    let _ = number
+    thing.kind.State { turned: [0.0, 0.0, 0.0, 1.0], spin: [0.0, 0.0, 0.0], from: 0, to: 0, morph: 1.0, phase: 0.3 }
+}
+
+/// Where the sun is at `phase` of its day (0 rises at the right, 1 sets at the left), and how high it stands.
+fn sun_at(phase: f32) -> [f32; 3] {
+    let a = std.f32.PI * phase
+    [ARC * std.f32.cos(a), 0.15, HEIGHT * std.f32.sin(a) + 0.15]
+}
+
+/// The sun's place on its arc: where it was last set (`own[0]`), else as the land starts.
+fn phase_of(state: thing.kind.State) -> f32 { if state.own[0] > 0.0 { state.own[0] } else { state.phase } }
+
+/// The phase whose place on the arc is nearest the pointer's ray.
+fn nearest(t: thing.kind.Touch) -> f32 {
+    let best: f32 = 0.5
+    let least: f32 = std.f32.MAX
+    for i in 0..=200u64 {
+        let phase = i.to_f32() / 200.0
+        let p = sun_at(phase)
+        let to: [f32; 3] = [p[0] - t.from[0], p[1] - t.from[1], p[2] - t.from[2]]
+        let along = std.f32.max(to[0] * t.way[0] + to[1] * t.way[1] + to[2] * t.way[2], 0.0)
+        let dx = to[0] - along * t.way[0]
+        let dy = to[1] - along * t.way[1]
+        let dz = to[2] - along * t.way[2]
+        let far = dx * dx + dy * dy + dz * dz
+        if far < least {
+            least = far
+            best = phase
+        }
+    }
+    std.f32.clamp(best, 0.02, 0.98)
+}
+
+fn take(state: thing.kind.State, v: [f32], known: thing.kind.Known, m: thing.kind.Message) -> thing.kind.Reply {
+    let _ = v
+    let _ = known
+    let t = state
+    let passed = false
+    match m {
+        .Step { dt, .. } => { t.age += dt }
+        .Press { touch } | .Drag { touch } => {
+            if touch.spot == "sun" { t.own[0] = nearest(touch) } else { passed = true }
+        }
+        .Click { touch } => { passed = touch.spot != "sun" }
+        .Wheel { touch, notches } => {
+            if touch.spot == "sun" { t.own[0] = std.f32.clamp(phase_of(t) + NOTCH * notches, 0.02, 0.98) } else { passed = true }
+        }
+        .Key { key } => {
+            if key == thing.kind.KEY_LEFT {
+                t.own[0] = std.f32.min(phase_of(t) + NOTCH, 0.98)
+            } else if key == thing.kind.KEY_RIGHT {
+                t.own[0] = std.f32.max(phase_of(t) - NOTCH, 0.02)
+            } else {
+                passed = true
+            }
+        }
+        _ => {}
+    }
+    thing.kind.Reply { state: t, passed }
+}
+
+/// How high the sun stands, 0 at the horizon to 1.
+fn day(phase: f32) -> f32 { std.f32.clamp(1.5 * std.f32.sin(std.f32.PI * phase), 0.0, 1.0) }
+
+fn hour(phase: f32) -> u32 { std.f32.round(6.0 + 12.0 * phase).to_u64().to_u32() }
+
+fn look(state: thing.kind.State, v: [f32], known: thing.kind.Known) -> thing.kind.Look {
+    let _ = v
+    let phase = phase_of(state)
+    let moved = 1u32 + std.f32.round(1000.0 * phase).to_u64().to_u32()
+    // the words change with the hour and with what the feed says
+    let own = thing.kind.Versions { model: 1, soft: 1, drops: 1, lamps: moved, spots: moved, words: 1 + hour(phase) + 32 * known.version }
+    thing.kind.Look { colour: .Accent, glow: 0.0, reach: 0.0, moves: true, chosen: 0, room: day(phase), own }
+}
+
+fn rows(v: [f32], known: thing.kind.Known) -> Vec<thing.kind.Row> {
+    let _ = v
+    let _ = known
+    []
+}
+
+fn bring(state: thing.kind.State, v: [f32], known: thing.kind.Known, part: thing.kind.Part) -> thing.kind.Brought {
+    let _ = v
+    match part {
+        .Model => .Model(model())
+        .Soft => .Soft(clouds())
+        .Drops => .Drops([rain()].to_vec())
+        .Lamps => .Lamps(lamps(phase_of(state)))
+        .Spots => .Spots([thing.kind.Spot { name: "sun", at: sun_at(phase_of(state)), half: [0.17, 0.17, 0.17] }].to_vec())
+        .Words => .Words(words(hour(phase_of(state)), known.text))
+    }
+}
+
+// ---- the land ----
+
+/// A round rise of height `tall` and width `wide` round `cx cy`.
+fn rise(x: f32, y: f32, cx: f32, cy: f32, wide: f32, tall: f32) -> f32 {
+    let dx = (x - cx) / wide
+    let dy = (y - cy) / wide
+    tall * std.f32.exp(-(dx * dx + dy * dy))
+}
+
+/// The ground at x y.
+fn ground(x: f32, y: f32) -> f32 {
+    let h = 0.16 + rise(x, y, -0.42, -0.28, 0.26, 0.5) + rise(x, y, 0.42, -0.45, 0.2, 0.34) + rise(x, y, -0.6, 0.35, 0.17, 0.2)
+    h = h + rise(x, y, 0.0, -0.66, 0.2, 0.16) - rise(x, y, 0.42, 0.3, 0.22, 0.13) + 0.012 * std.f32.sin(14.0 * x) * std.f32.sin(11.0 * y)
+    std.f32.max(h, WATER)
+}
+
+/// The colour and roughness of the ground at height `h` where it rises `steep`.
+fn cover(h: f32, steep: f32) -> ([f32; 3], f32) {
+    if h <= WATER + 0.0005 { return ([0.03, 0.14, 0.27], 0.12) }
+    if h > 0.52 { return ([0.75, 0.77, 0.8], 0.6) }
+    if steep > 1.1 || h > 0.4 { return ([0.17, 0.15, 0.13], 0.9) }
+    if h < WATER + 0.02 { return ([0.36, 0.28, 0.13], 0.9) }
+    ([0.09, 0.22, 0.04], 0.85)
+}
+
+fn vertex(mut m: thing.kind.Model, p: [f32; 3], n: [f32; 3], colour: [f32; 3], stuff: f32) -> u32 {
+    let at = (m.vertices.len() / thing.kind.VERTEX).to_u32()
+    for x in [p[0], p[1], p[2], n[0], n[1], n[2], colour[0], colour[1], colour[2], stuff] { m.vertices.push(x) }
+    at
+}
+
+fn ground_vertex(mut m: thing.kind.Model, x: f32, y: f32) -> u32 {
+    let e: f32 = 0.012
+    let h = ground(x, y)
+    let sx = (ground(x + e, y) - ground(x - e, y)) / (2.0 * e)
+    let sy = (ground(x, y + e) - ground(x, y - e)) / (2.0 * e)
+    let c = cover(h, std.f32.hypot(sx, sy))
+    vertex(mut m, [x, y, h], thing.kind.unit3([-sx, -sy, 1.0]), c.0, thing.kind.material(c.1, 0.0))
+}
+
+/// A flat face of three corners.
+fn face(mut m: thing.kind.Model, a: [f32; 3], b: [f32; 3], c: [f32; 3], colour: [f32; 3], stuff: f32) {
+    let u: [f32; 3] = [b[0] - a[0], b[1] - a[1], b[2] - a[2]]
+    let w: [f32; 3] = [c[0] - a[0], c[1] - a[1], c[2] - a[2]]
+    let n = thing.kind.unit3([u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0]])
+    for p in [a, b, c] {
+        let i = vertex(mut m, p, n, colour, stuff)
+        m.indices.push(i)
+    }
+}
+
+fn quad(mut m: thing.kind.Model, a: [f32; 3], b: [f32; 3], c: [f32; 3], d: [f32; 3], colour: [f32; 3], stuff: f32) {
+    face(mut m, a, b, c, colour, stuff)
+    face(mut m, a, c, d, colour, stuff)
+}
+
+/// A house with its windows lit, its front towards the person.
+fn house(mut m: thing.kind.Model, x: f32, y: f32) {
+    let w: f32 = 0.05
+    let d: f32 = 0.035
+    let z = ground(x, y) - 0.01
+    let top = z + 0.075
+    let ridge = top + 0.04
+    let wall: [f32; 3] = [0.6, 0.52, 0.4]
+    let roof: [f32; 3] = [0.35, 0.07, 0.04]
+    let a: [f32; 3] = [x - w, y - d, z]
+    let b: [f32; 3] = [x + w, y - d, z]
+    let c: [f32; 3] = [x + w, y + d, z]
+    let e: [f32; 3] = [x - w, y + d, z]
+    let plain = thing.kind.material(0.8, 0.0)
+    for side in [(a, b), (b, c), (c, e), (e, a)] {
+        let from = side.0
+        let to = side.1
+        quad(mut m, from, to, [to[0], to[1], top], [from[0], from[1], top], wall, plain)
+    }
+    quad(mut m, [x - w, y - d, top], [x + w, y - d, top], [x + w, y, ridge], [x - w, y, ridge], roof, plain)
+    quad(mut m, [x - w, y + d, top], [x + w, y + d, top], [x + w, y, ridge], [x - w, y, ridge], roof, plain)
+    face(mut m, [x - w, y - d, top], [x - w, y + d, top], [x - w, y, ridge], wall, plain)
+    face(mut m, [x + w, y - d, top], [x + w, y + d, top], [x + w, y, ridge], wall, plain)
+    let lit = thing.kind.material(0.3, 1.0)
+    for at in [-0.025f32, 0.025] {
+        quad(mut m, [x + at - 0.012, y + d + 0.002, z + 0.03], [x + at + 0.012, y + d + 0.002, z + 0.03], [x + at + 0.012, y + d + 0.002, z + 0.056], [x + at - 0.012, y + d + 0.002, z + 0.056], [1.0, 0.62, 0.22], lit)
+    }
+}
+
+fn tree(mut m: thing.kind.Model, x: f32, y: f32, tall: f32) {
+    let z = ground(x, y) - 0.01
+    let r = 0.32 * tall
+    let green: [f32; 3] = [0.02, 0.1, 0.035]
+    let top: [f32; 3] = [x, y, z + tall]
+    for i in 0..7u64 {
+        let a = i.to_f32() * 2.0 * std.f32.PI / 7.0
+        let b = a + 2.0 * std.f32.PI / 7.0
+        face(mut m, [x + r * std.f32.cos(a), y + r * std.f32.sin(a), z + 0.015], [x + r * std.f32.cos(b), y + r * std.f32.sin(b), z + 0.015], top, green, thing.kind.material(0.9, 0.0))
+    }
+}
+
+/// A round land of radius 1 with its sides down to the foot.
+pub fn model() -> thing.kind.Model {
+    let m = thing.kind.Model {}
+    let middle = ground_vertex(mut m, 0.0, 0.0)
+    let inner: Vec<u32> = []
+    for r in 1..=RINGS {
+        let far = r.to_f32() / RINGS.to_f32()
+        let ring: Vec<u32> = []
+        for s in 0..SECTORS {
+            let a = s.to_f32() * 2.0 * std.f32.PI / SECTORS.to_f32()
+            ring.push(ground_vertex(mut m, far * std.f32.cos(a), far * std.f32.sin(a)))
+        }
+        for s in 0..SECTORS {
+            let n = (s + 1) % SECTORS
+            if r == 1 {
+                for i in [middle, ring[s], ring[n]] { m.indices.push(i) }
+            } else {
+                for i in [inner[s], ring[s], ring[n], inner[s], ring[n], inner[n]] { m.indices.push(i) }
+            }
+        }
+        inner = ring
+    }
+    let earth: [f32; 3] = [0.1, 0.06, 0.035]
+    for s in 0..SECTORS {
+        let a = s.to_f32() * 2.0 * std.f32.PI / SECTORS.to_f32()
+        let b = (s + 1).to_f32() * 2.0 * std.f32.PI / SECTORS.to_f32()
+        let p: [f32; 2] = [std.f32.cos(a), std.f32.sin(a)]
+        let q: [f32; 2] = [std.f32.cos(b), std.f32.sin(b)]
+        quad(mut m, [p[0], p[1], 0.0], [q[0], q[1], 0.0], [q[0], q[1], ground(q[0], q[1])], [p[0], p[1], ground(p[0], p[1])], earth, thing.kind.material(0.95, 0.0))
+    }
+    for at in [(-0.05f32, 0.18f32), (0.1, 0.12), (0.0, 0.34), (-0.2, 0.3), (0.14, 0.42)] { house(mut m, at.0, at.1) }
+    for i in 0..60u64 {
+        // spread by the golden angle over the west and the north
+        let a = i.to_f32() * 2.399963
+        let far = 0.22 * std.f32.sqrt(i.to_f32() / 60.0)
+        let west = i % 2 == 0
+        let x = if west { -0.5f32 } else { 0.08 } + far * std.f32.cos(a) * 1.4
+        let y = if west { 0.12f32 } else { -0.45 } + far * std.f32.sin(a)
+        if ground(x, y) > WATER + 0.02 && ground(x, y) < 0.42 { tree(mut m, x, y, 0.07 + 0.005 * (i % 7).to_f32()) }
+    }
+    m
+}
+
+// ---- the sky ----
+
+fn puff(at: [f32; 3], radii: [f32; 3], density: f32, grey: f32) -> thing.kind.Soft {
+    thing.kind.Soft { at, radii, density, colour: [grey, grey * 1.02, grey * 1.06] }
+}
+
+fn clouds() -> Vec<thing.kind.Soft> {
+    [
+        puff([-0.62, -0.2, 1.0], [0.24, 0.18, 0.13], 1.4, 0.92), puff([-0.45, -0.22, 1.06], [0.2, 0.17, 0.15], 1.6, 0.95)
+        puff([-0.28, -0.18, 0.99], [0.2, 0.15, 0.1], 1.2, 0.9), puff([0.38, 0.22, 0.9], [0.22, 0.17, 0.11], 2.2, 0.5)
+        puff([0.55, 0.2, 0.96], [0.2, 0.17, 0.14], 2.4, 0.55), puff([0.7, 0.24, 0.88], [0.17, 0.14, 0.09], 1.8, 0.48)
+    ].to_vec()
+}
+
+fn rain() -> thing.kind.Drops {
+    thing.kind.Drops { lo: [0.3, 0.08, 0.12], hi: [0.76, 0.38, 0.86], count: 450, fall: [-0.08, 0.0, -1.1], length: 0.08, size: 0.006, colour: [0.55, 0.7, 0.9] }
+}
+
+fn lamps(phase: f32) -> Vec<thing.kind.Lamp> {
+    let high = day(phase)
+    // the street lamp in the village, and the sun: redder the lower it stands
+    let sun: [f32; 3] = [1.0, 0.42 + 0.52 * high, 0.14 + 0.68 * high]
+    [
+        thing.kind.Lamp { at: sun_at(phase), colour: sun, strength: 1.5, reach: 4.0, ball: 0.085 }
+        thing.kind.Lamp { at: [-0.12, 0.47, ground(-0.12, 0.47) + 0.11], colour: [1.0, 0.62, 0.25], strength: 0.55, reach: 0.8, ball: 0.016 }
+    ].to_vec()
+}
+
+fn words(hour: u32, news: str) -> Vec<thing.kind.Word> {
+    let z: f32 = 0.0
+    for x in [-0.22f32, -0.12, 0.0, 0.12, 0.22] { for y in [0.62f32, 0.7, 0.78] { z = std.f32.max(z, ground(x, y)) } }
+    let out: Vec<thing.kind.Word> = [
+        thing.kind.Word { text: "Samplton", at: [0.0, 1.04, 0.075], size: 0.13, up: [0.0, 0.0, 1.0], colour: [0.85, 0.85, 0.8] }
+        thing.kind.Word { text: "$hour:00", at: [0.0, 0.7, z + 0.012], size: 0.17, colour: [0.9, 0.92, 0.95] }
+    ].to_vec()
+    // what the feed says floats flat over the north, once it has said something
+    if !news.is_empty() { out.push(thing.kind.Word { text: news.clone(), at: [0.0, -0.5, 0.9], size: 0.15, colour: [0.97, 0.92, 0.7] }) }
+    out
+}

@@ -50,6 +50,7 @@ tools/front.sh                                                     # the search,
 tools/clip.sh                                                      # copy and paste, inside and with the desktop (needs foot, wl-clipboard)
 tools/card.sh                                                      # pictures on the card against test clients, and a full card
 tools/objects.sh                                                   # the glowing cube on a window, a floating window
+tools/sample.sh                                                    # what a thing's app brings: a made-up land, its sun dragged, its feed
 tools/sound.sh                                                     # the console's real sound, against a server of its own
 tools/console.sh                                                   # the console as an app
 tools/pointer.sh                                   # the pointer's shape, ours and an app's, also lying on the surface (needs foot)
@@ -270,10 +271,8 @@ asks for attention with a good token comes back. The tile is dragged like anythi
 else, has the menu, is at least 24 px to hit down to the least zoom, and is kept over a restart. Its dock key
 stands half way between flat and raised, with a dot.
 
-What is on a window's title bar (icon, words, keys) keeps its size on the screen at any zoom and lean (a key is at
-least 24 px). Zoomed out, the bar gets less tall until only the keys are left in it, so down to 0.68 (four notches
-of the wheel) nothing of an app is under it; farther out it covers a little of the app's top (the app's top 14 px
-at 0.5). Zoomed in, it keeps its 38 px on the screen. Seen
+A window's title bar, its icon, words and keys are parts of a solid thing: they have one size on the plane and are
+seen larger or smaller with it. From farther out, go nearer to hit a key, double click the bar, or use the menu. Seen
 smaller than 0.4, windows and the console show their icon and name instead, and every object is all handle: click
 it to go there, drag it to move it, double click a window to fill the view with it. A narrow bar keeps close,
 then maximize, then the icon, then minimise, then the name, then "zoom to fit".
@@ -320,15 +319,43 @@ draws it and moves it as it does any. Start it from the search (`/`, "glowing cu
 - wheel over it: size; click: next shape; `p` while pointing at it: pause;
 - `app.go`, `app.move`, `app.resize`, `app.close` work on it by its name (`thing.2`);
 - settings ("Glowing cube", in the search, with undo): colour, brightness, reach, speed, shape, pause;
-- `lamp.set PART` gives a part of the page a lamp too (brightness 0 takes it away). Four lamps light at once.
+- `lamp.set PART` gives a part of the page a lamp too (brightness 0 takes it away). Four parts have one at most,
+  and eight lamps light at once.
 
 With reduced motion it stands still and its light stays.
+
+## What a thing's app brings
+
+A thing's body may be its app's own model, with soft bodies, falling drops, lamps, spots and words; the interface
+is in `../cube/README.md`. The made-up app `src/sample.blood` (listed only when `OMAPLANE_SAMPLE` is set) tries
+all of it: `OMAPLANE_SAMPLE=1 build/desk --do 'thing.start sample'`, then drag its sun; its feed's words stand
+over the north.
+
+- A part is asked for when its version changes, and only that part is written to the card (`brought_send.blood`);
+  each thing has a block of its own in one buffer, the models' triangles lie together after them
+  (`gpu_models.blood`), and none of it exists until a thing brings something.
+- A model is in the desk's daylight by `room` (less on a dark desk) and in its lamps' light. Its own shadow is a
+  march over a height picture of it (192 x 192, made once a version on the processor), towards the sun and each
+  lamp; so an overhang throws the shadow of what is solid to the ground. Its sun shadow on the desk is drawn from
+  its triangles; for the sky and lamps it is a box.
+- Models write depth, the kept picture of the plane does not have them: it is drawn on a copy of the depth.
+- Made-up land (5,600 triangles, 6 soft bodies, 450 drops, 2 lamps), 1080p, RTX 3090: about 0.42 ms of card time
+  a frame while it moves; still, nothing is drawn.
+- A thing that is not seen (off the window, behind the board, minimised) is asked for no part until it is.
+
+**Feeds** (`src/feed.blood`; how to write one is in `../cube/README.md`). An app may know something from outside
+(a forecast, say). Its feed runs in a process of its own, `desk --feed WORD`, from the first thing of the app on
+the plane to the last; it ends with the desk however the desk ends (also `kill -9`). The desk reads its blocks in
+the loop's own wait and never waits for it. One that ends, or writes what is no block, is started again after 1 s,
+then 2, 4 and so on up to 5 minutes; a run of a minute starts the waits anew. What it said last stays. Starts,
+ends and refusals are said on standard error, where the feed's own errors go too. A block that says what the last
+one said changes nothing; a new one redraws only if a thing of the app is seen.
 
 ## Materials
 
 Every part is **made of** something, named in the look (`[dial] material = plastic`) and changeable as any setting
-(`dial.material`, in the search: "dial material"). Shipped: `plastic`, `velvet`, `rubber`, `brushed` (metal; the
-shipped preset **Brushed** is Moulded with brushed dials). A material is a small
+(`dial.material`, in the search: "dial material"). Shipped: `plastic`, `velvet`, `rubber`, `brushed` (metal; the dials
+of Moulded, the owner's choice). A material is a small
 file of numbers, `values/materials/NAME.toml`, one recipe for all; a new one needs no code. Your own files go in
 `$XDG_CONFIG_HOME/omaplane/materials/`: a new name is a new material, a shipped name changes the numbers you state.
 They are read at start. A broken file, or a name that is not there, is said and drawn as plastic.
@@ -359,7 +386,7 @@ before you let go, and grows round it); drop it outside and it leaves. Nothing e
 window that resizes. An app started while a group is in use (the one of the
 object used last, or the one last gone to) opens in it; else nowhere on a tray.
 
-- The name has a strip along the top that is its own, at the size a title bar's words keep on the screen. What is
+- The name has a strip along the top that is its own, of one size as a title bar's words. What is
   dropped or started there stays and the tray grows up over it; where it cannot, the newcomer goes below the name.
 - A window that grows or shrinks by itself (a terminal's cells, a video's size; the console's columns and a cube
   too) takes its tray's side with it, a margin off: out where it grew, and in where that side held it. A side you
@@ -410,7 +437,8 @@ while it runs.
   reads no file.
 
 **What is on the plane:** `$XDG_STATE_HOME/omaplane/plane` (else under `~/.local/state`) has a line for each object the desk makes itself,
-here the console and the cubes: place, open, floats, lifted, minimised, a cube's size. Windows are brought back by
+here the console and the things: place, open, floats, lifted, minimised, a thing's size, and what a thing is set
+to (`own`, its app's numbers, when any is not zero). Windows are brought back by
 their shells, a minimised one minimised. The console's own file of before (`omaplane/console`) is read once, while there is no `plane`.
 
 ## The right-click menu
@@ -554,6 +582,9 @@ real window is a step of `tools/front.sh search`.
 | `src/stand.blood` | what a thing stands on, and what follows from its height |
 | `tools/objects.sh` | the window check of what stands and floats |
 | `src/thing_light.blood`, `gpu_things.blood`, `shaders/thing.wgsl` | things and lamps to the card; how a thing and its ring are drawn |
+| `src/brought.blood`, `brought_send.blood`, `gpu_models.blood`, `shaders/model.wgsl` | what a thing's app brings: the data, what the ray meets of it, packing it for the card, drawing it |
+| `src/feed.blood`, `../thing/src/feed.blood` | apps' feeds: their processes, and the blocks they write |
+| `src/sample.blood`, `tools/sample.sh` | a made-up app that brings all of it, and its window check |
 | `src/sun.blood`, `sun_send.blood`, `shaders/sun.wgsl`, `cast.wgsl` | the one shadow from the sun: each object's tile, and what is lit asking it; each object's solid and the sky it hides |
 | `shaders/common.wgsl` | Blood's own copy of `../values`' lighting, which asks the sun's picture |
 | `src/slab.blood`, `spawn.blood` | the slab's solid and rings; starting and ending apps |

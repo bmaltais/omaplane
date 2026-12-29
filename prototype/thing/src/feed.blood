@@ -1,0 +1,60 @@
+/// A feed's blocks: what its process writes to its standard output and the desktop reads. A block is `MAGIC`, how
+/// many numbers, how many bytes of text (each a u32), the numbers (f32) and the text (UTF-8), all little-endian.
+namespace thing.kind
+
+/// What starts every block, so that something printed by mistake is not read as one ("KND1").
+const MAGIC: u32 = 0x31444e4b
+const HEAD: u64 = 12
+/// The most one block holds.
+pub const MOST_NUMBERS: u64 = 65536
+pub const MOST_TEXT: u64 = 65536
+
+/// The bytes are no block.
+pub struct NoBlock { why: str }
+
+/// The bytes of one block.
+pub fn block(numbers: [f32], text: str) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(HEAD + 4 * numbers.len() + text.len())
+    for v in [MAGIC, numbers.len().to_u32(), text.len().to_u32()] { out.push_u32_le(v) }
+    for x in numbers { out.push_u32_le(x.to_bits()) }
+    out.push_bytes(text)
+    out
+}
+
+/// In the feed's process: hands the desktop one block. False: the desktop is gone, and the feed is to end.
+pub fn write(numbers: [f32], text: str) -> bool needs { std.sys.Stdio } {
+    let bytes = block(numbers, text)
+    std.sys.Stdio.write_out(bytes.view_of()) catch { std.sys.IoError { .. } => { return false } }
+    true
+}
+
+/// Takes the whole blocks off the front of `heard` and answers the last of them; `.None` while none is whole. A
+/// block too large, with a number that is none or a text that is none is no block.
+pub fn taken(mut heard: Vec<u8>) -> Option<Known> fails { NoBlock } {
+    let at: u64 = 0
+    let last: Option<Known> = .None
+    while true {
+        let left = heard.len() - at
+        // the mark is looked at as soon as it is there
+        if left >= 4 && std.bytes.load_u32_le(heard.view_of(), at) != MAGIC { fail NoBlock { why: "no block starts so" } }
+        if left < HEAD { break }
+        let n = std.bytes.load_u32_le(heard.view_of(), at + 4).to_u64()
+        let letters = std.bytes.load_u32_le(heard.view_of(), at + 8).to_u64()
+        if n > MOST_NUMBERS || letters > MOST_TEXT { fail NoBlock { why: "too large" } }
+        let size = HEAD + 4 * n + letters
+        if left < size { break }
+        let numbers: Vec<f32> = Vec.with_capacity(n)
+        for i in 0..n {
+            let x = std.f32.from_bits(std.bytes.load_u32_le(heard.view_of(), at + HEAD + 4 * i))
+            if !std.f32.is_finite(x) { fail NoBlock { why: "a number that is none" } }
+            numbers.push(x)
+        }
+        let text: str = std.text.from_utf8_slice(heard.view_of()[at + size - letters..at + size]) catch {
+            std.Malformed { .. } => { fail NoBlock { why: "a text that is none" } }
+        }
+        last = .Some(Known { numbers, text })
+        at += size
+    }
+    if at > 0 { heard = heard.view_of()[at..heard.len()].to_vec() }
+    last
+}

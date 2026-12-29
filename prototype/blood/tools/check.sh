@@ -3,7 +3,8 @@
 # together keys, clicks and apps' starts come too late in the hidden sessions. Logs and pictures in build/.
 # own: tests, type check, lint. The rest is tools/PART.sh: the everyday apps, the view and undo (apps), kept shells
 # and what is started inside (shells), the search and the right-click menu (front), apps that draw on the card and a
-# full card (card), the pointer, copy and paste (clip), the console, what stands and floats (objects).
+# full card (card), the pointer, copy and paste (clip), the console, what stands and floats (objects), what a
+# thing's app brings (sample).
 # For a wide change before a release. While working, run only the tools/PART.sh a change touches.
 #   [AT_ONCE=n] tools/check.sh
 set -euo pipefail
@@ -15,10 +16,14 @@ timeout 300 tools/build.sh >build/build.log 2>&1 || { cat build/build.log; exit 
 # the plane's rules are for every object alike: they name no kind
 alike() { ! grep -n -i -E 'console|cube|slab|window|thing\b' src/{object,pick,history,keeping,menu_rows}.blood | grep -v -E ':\s*//'; }
 # the apps that come with the desk are named where they are listed (src/bundled.blood) and nowhere else
-unnamed() { ! grep -n -i cube $(ls src/*.blood | grep -v -e _tests -e src/bundled.blood) | grep -v -E ':\s*//'; }
+unnamed() {
+  local f files=()
+  for f in src/*.blood; do [[ $f == *_tests* || $f == src/bundled.blood ]] || files+=("$f"); done
+  ! grep -n -i cube "${files[@]}" | grep -v -E ':\s*//'
+}
 own() { alike && unnamed && nice timeout 120 "$blood" test && nice timeout 120 "$blood" check && nice timeout 120 "$blood" lint; }
 # the long ones first, so that none is left alone at the end
-parts=(apps own front card objects console shells pointer clip)
+parts=(apps own front card objects console shells pointer clip sample)
 run() { # part
   if [ "$1" = own ]; then own; else timeout 300 nice "tools/$1.sh"; fi >"build/$1.log" 2>&1
 }
