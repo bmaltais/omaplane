@@ -1009,9 +1009,6 @@ Form 2 of issue 28 is the row; the model of the plane (form 1) and drawing back 
 - A terminal's frame on the card, idle RTX 3090 (210 MHz, so only the ratio says much): 2.5 ms without the dock,
   3.5 ms with it. The plane is not redrawn; the extra is the kept picture of the plane laid over and the tray.
 
-
-## Title bars that keep their size (2026-12-28, `prototype/blood-bars`, issue 25)
-
 ## Title bars that keep their size, and the far view (2026-12-28, `prototype/blood-bars`, issue 25)
 
 - `bar.blood` `bar_at(scale)` is the one rule, for every object; `bar_view.blood` `Page.scale_of` gives it the
