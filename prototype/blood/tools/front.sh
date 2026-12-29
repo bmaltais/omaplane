@@ -179,6 +179,7 @@ part_dock() {
   settle
   [ "$(view)" != "$away" ] || fail "the view did not fly to it"
   tap_key "Alpha Shell"
+  # shellcheck disable=SC2016 # eval reads them each time it tries
   holds "a second press goes back" eval '[ "$(view)" = "$away" ]'
   settle
 
