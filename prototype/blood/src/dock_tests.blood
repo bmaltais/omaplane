@@ -1,0 +1,129 @@
+namespace desk.dock
+
+fn open(id: u32, key: str) -> Open { Open { id, key: key.clone(), name: key.clone(), title: "t$id", start: "app.start $key" } }
+
+fn keys(items: [Item]) -> str {
+    let out: str = ""
+    for i in items { out.push("${i.key}${i.open.len()}${if i.kept { "*" } else { "" }} ") }
+    out
+}
+
+fn at(o: Order, items: [Item], key: str) -> Item {
+    for i in 0..items.len() {
+        if items[i].key == key { return Item { key: items[i].key.clone(), name: items[i].name.clone(), icon: "", start: items[i].start.clone(), kept: items[i].kept, starting: false, open: [] } }
+    }
+    Item { key: key.clone(), name: key.clone(), icon: "", start: "", kept: false, starting: false, open: [] }
+}
+
+test "kept first then as they came" {
+    let o = Order { kept: [Kept { key: "mail", start: "app.start mail", name: "Mail" }] }
+    let all: Vec<Open> = [open(3, "foot"), open(1, "web"), open(4, "foot")]
+    let items = o.items(all)
+    assert keys(items) == "mail0* web1 foot2 "
+    assert items[0].name == "Mail"
+    // the oldest of an app closes: it stays where it came
+    let _ = o.items([open(1, "web"), open(3, "foot"), open(4, "foot")])
+    assert keys(o.items([open(4, "foot"), open(5, "web")])) == "mail0* web1 foot1 "
+    // one that is gone comes back at the end
+    assert keys(o.items([open(5, "web")])) == "mail0* web1 "
+    assert keys(o.items([open(5, "web"), open(6, "foot")])) == "mail0* web1 foot1 "
+}
+
+test "a drag among the kept keeps" {
+    let o = Order {}
+    let all: Vec<Open> = [open(1, "a"), open(2, "b"), open(3, "c")]
+    let items = o.items(all)
+    o.keep(at(o, items, "a"), true, 9)
+    o.keep(at(o, items, "b"), true, 9)
+    assert keys(o.items(all)) == "a1* b1* c1 "
+    o.put(at(o, items, "b"), 0)
+    assert keys(o.items(all)) == "b1* a1* c1 "
+    // past the kept it stays kept, at their end
+    o.put(at(o, items, "b"), 2)
+    assert keys(o.items(all)) == "a1* b1* c1 "
+    o.put(at(o, items, "c"), 1)
+    assert keys(o.items(all)) == "a1* c1* b1* "
+    o.keep(at(o, items, "a"), false, 0)
+    assert keys(o.items(all)) == "c1* b1* a1 "
+}
+
+test "a drag among the others orders them" {
+    let o = Order {}
+    let all: Vec<Open> = [open(1, "a"), open(2, "b"), open(3, "c")]
+    let items = o.items(all)
+    o.put(at(o, items, "c"), 0)
+    assert keys(o.items(all)) == "c1 a1 b1 "
+    assert o.kept.is_empty()
+}
+
+test "what a press means" {
+    let o = Order { kept: [Kept { key: "mail", start: "app.start mail", name: "Mail" }] }
+    let items = o.items([open(1, "web"), open(2, "foot"), open(3, "foot")])
+    assert press(items[0], 1, true) == .Start
+    assert press(items[1], 0, true) == .Go(1)
+    // in use but not in view: go there; in use and in view: back
+    assert press(items[1], 1, false) == .Go(1)
+    assert press(items[1], 1, true) == .Back
+    assert press(items[2], 2, true) == .Choose
+}
+
+test "when it is up" {
+    assert up(NEVER, true, false)
+    assert up(WHEN_FILLED, false, false)
+    assert !up(WHEN_FILLED, true, false)
+    assert up(WHEN_FILLED, true, true)
+    assert !up(2.0, false, false)
+    assert up(2.0, false, true)
+}
+
+test "the keys fit the window" {
+    for w in [1920.0f32, 900.0, 480.0, 200.0] {
+        for n in [1u64, 3, 15, 40] {
+            let l = layout(w, 1080.0, n, 2)
+            assert l.panel.x >= 0.0 && l.panel.x + l.panel.w <= w
+            assert l.more == (l.keys.len() < n)
+            for k in l.keys { assert k.x >= l.panel.x && k.x + k.w <= l.panel.x + l.panel.w && k.w >= 34.0 }
+        }
+    }
+    let l = layout(1920.0, 1080.0, 4, 2)
+    assert l.seam is .Some(_) && !l.more
+    assert l.place(0.0) == 0 && l.place(l.keys[2].x + l.keys[2].w + 1.0) == 3 && l.place(5000.0) == 3
+}
+
+test "kept apps as text" {
+    let kept: Vec<Kept> = [Kept { key: "a.desktop", start: "app.start a.desktop", name: "A Mail" }, Kept { key: "test.cube", start: "thing.start cube", name: "Glowing cube" }]
+    let back = read(written(kept))
+    assert back.len() == 2 && back[0] == kept[0] && back[1] == kept[1]
+    assert read("half a line\n\n").is_empty()
+}
+
+test "after any run of starts, closes, drags and keepings the kept come first, no app twice and none lost" {
+    verify.property(seed: 41, trials: 300) { mut t =>
+        let o = Order {}
+        let all: Vec<Open> = []
+        let next: u32 = 1
+        let names: [str; 4] = ["a", "b", "c", "d"]
+        let whole = true
+        for _ in 0..(1 + t.pick(40)) {
+            let key: str = names[t.pick(4)].clone()
+            let what = t.pick(4)
+            if what == 0 {
+                all.push(open(next, key))
+                next += 1
+            } else if what == 1 {
+                all.retain { x => x.key != key }
+            } else {
+                let items = o.items(all)
+                if what == 2 { o.put(at(o, items, key), t.pick(6)) } else { o.keep(at(o, items, key), o.kept_at(key) is .None, t.pick(3)) }
+            }
+            let items = o.items(all)
+            let seen: Vec<str> = []
+            for i in 0..items.len() {
+                if has(seen, items[i].key) || items[i].kept != (i < o.kept.len()) || (!items[i].kept && items[i].open.is_empty()) { whole = false }
+                seen.push(items[i].key.clone())
+            }
+            for x in all { if !has(seen, x.key) { whole = false } }
+        }
+        whole
+    }
+}

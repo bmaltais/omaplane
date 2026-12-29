@@ -1,0 +1,209 @@
+/// The dock's rules, on plain data: which keys it has and in what order, what a press means, when it is up and
+/// where its keys lie. An app is known by values only (what to group by, how it is opened): nothing here knows a
+/// kind of object. dock_row.blood draws it and acts.
+namespace desk.dock
+
+/// The values of the setting `dock.hide`.
+pub const NEVER: f32 = 0.0
+pub const WHEN_FILLED: f32 = 1.0
+
+/// An object on the plane as the dock sees it. Those of one `key` are one app. `start`: the action line that
+/// opens one.
+pub struct Open { id: u32, key: str, name: str, icon: str = "", start: str = "", title: str = "", starting: bool = false }
+
+/// An app kept in the dock: what it is known by, how it is opened and what it is called.
+@derive(Eq)
+pub struct Kept { key: str, start: str, name: str }
+
+/// One key of the dock. `open`: the objects of it on the plane, with their titles.
+pub struct Item { key: str, name: str, icon: str, start: str, kept: bool, starting: bool, open: Vec<(u32, str)> }
+
+/// The kept apps in their order (by hand), and the keys of the open ones in the order they came.
+pub struct Order { kept: Vec<Kept> = [], came: Vec<str> = [] }
+
+fn has(keys: [str], key: str) -> bool {
+    for k in keys { if k == key { return true } }
+    false
+}
+
+/// Where among the kept `key` is.
+pub fn Order.kept_at(o: Order, key: str) -> Option<u64> {
+    for i in 0..o.kept.len() { if o.kept[i].key == key { return .Some(i) } }
+    .None
+}
+
+/// The key of `of` with what is open of it.
+fn item(of: Kept, kept: bool, open: [Open]) -> Item {
+    let out = Item { key: of.key.clone(), name: of.name.clone(), icon: "", start: of.start.clone(), kept, starting: false, open: [] }
+    for x in open {
+        if x.key != of.key { continue }
+        if out.open.is_empty() {
+            out.name = x.name.clone()
+            out.icon = x.icon.clone()
+            if !x.start.is_empty() { out.start = x.start.clone() }
+        }
+        if x.starting { out.starting = true }
+        out.open.push((x.id, x.title.clone()))
+    }
+    out
+}
+
+/// The keys: the kept apps, then whatever else is open, in the order it came. `open` in any order.
+pub fn Order.items(mut o: Order, open: [Open]) -> Vec<Item> {
+    o.came.retain { k =>
+        let there = false
+        for x in open { if x.key == k { there = true } }
+        there
+    }
+    // the new ones, the oldest object first
+    let last: u32 = 0
+    loop {
+        let next: Option<u64> = .None
+        for i in 0..open.len() {
+            if open[i].id > last && (next.is_none() || (next is .Some(n) && open[i].id < open[n].id)) { next = .Some(i) }
+        }
+        let .Some(i) = next else { break }
+        last = open[i].id
+        if !has(o.came, open[i].key) { o.came.push(open[i].key.clone()) }
+    }
+    let out: Vec<Item> = []
+    for k in o.kept { out.push(item(k, true, open)) }
+    for key in o.came {
+        if o.kept_at(key) is .None { out.push(item(Kept { key: key.clone(), start: "", name: key.clone() }, false, open)) }
+    }
+    out
+}
+
+/// Keeps the app of `it` (at place `at` among the kept), or takes it out.
+pub fn Order.keep(mut o: Order, it: Item, on: bool, at: u64) {
+    if o.kept_at(it.key) is .Some(i) {
+        if on { return }
+        let _ = o.kept.remove(i) catch { std.NotFound { .. } => { return } }
+    } else if on {
+        o.insert(Kept { key: it.key.clone(), start: it.start.clone(), name: it.name.clone() }, at)
+    }
+}
+
+fn Order.insert(mut o: Order, move k: Kept, at: u64) {
+    let to = std.num.min(at, o.kept.len())
+    let out: Vec<Kept> = []
+    for i in 0..to { out.push(o.kept[i].clone()) }
+    out.push(move k)
+    for i in to..o.kept.len() { out.push(o.kept[i].clone()) }
+    o.kept = out
+}
+
+/// The key of `it` is put at place `at` of the row. A kept one moves among the kept; another one dropped among
+/// the kept is kept there, and past them moves among the rest.
+pub fn Order.put(mut o: Order, it: Item, at: u64) {
+    let kept = o.kept.len()
+    if o.kept_at(it.key) is .Some(_) {
+        o.keep(it, false, 0)
+        o.keep(it, true, at)
+    } else if at < kept {
+        o.keep(it, true, at)
+    } else {
+        let others: Vec<str> = []
+        for k in o.came { if k != it.key && o.kept_at(k) is .None { others.push(k.clone()) } }
+        let to = std.num.min(at - kept, others.len())
+        let out: Vec<str> = []
+        for k in o.came { if o.kept_at(k) is .Some(_) { out.push(k.clone()) } }
+        for i in 0..others.len() {
+            if i == to { out.push(it.key.clone()) }
+            out.push(others[i].clone())
+        }
+        if to == others.len() { out.push(it.key.clone()) }
+        o.came = out
+    }
+}
+
+/// What a press on a key does.
+@derive(Copy, Eq)
+pub enum Press {
+    /// Nothing of it is open: open one.
+    Start
+    Go(u32)
+    /// It is in use and in view: back to where one was.
+    Back
+    /// Several: choose among them.
+    Choose
+}
+
+/// `in_use`: the object with the keys or the focus (0: none); `in_view`: all of it is on the screen.
+pub fn press(it: Item, in_use: u32, in_view: bool) -> Press {
+    if it.open.is_empty() { return .Start }
+    if it.open.len() > 1 { return .Choose }
+    let id = it.open[0].0
+    if id == in_use && in_view { .Back } else { .Go(id) }
+}
+
+/// Whether the dock is up. `filled`: an app fills the view; `asked`: the pointer or the keys have asked for it.
+pub fn up(hide: f32, filled: bool, asked: bool) -> bool { asked || hide == NEVER || (hide == WHEN_FILLED && !filled) }
+
+/// A key's side, what is between keys, round them, and under the tray, px.
+const KEY: f32 = 44.0
+const SMALL: f32 = 34.0
+const GAP: f32 = 8.0
+const PAD: f32 = 10.0
+pub const MARGIN: f32 = 12.0
+/// The room of the line between the kept and the rest.
+const SEAM: f32 = 8.0
+
+/// Where the tray and its keys lie, window px. `shown`: how many keys have a place; when the row has more, the
+/// last place stands for the rest (`more`).
+pub struct Layout { panel: desk.geom.Rect, keys: Vec<desk.geom.Rect>, seam: Option<desk.geom.Rect>, more: bool = false }
+
+pub fn layout(w: f32, h: f32, count: u64, kept: u64) -> Layout {
+    let seam: f32 = if kept > 0 && kept < count { SEAM } else { 0.0 }
+    let room = w - 2.0 * (MARGIN + PAD) - seam
+    let side = KEY
+    let gap = GAP
+    let n = std.num.max(count, 1u64)
+    if n.to_f32() * (side + gap) - gap > room {
+        // closer and smaller, down to the icon's size
+        gap = 2.0
+        side = std.f32.clamp(std.f32.floor((room + gap) / n.to_f32()) - gap, SMALL, KEY)
+    }
+    let fits = std.f32.max(std.f32.floor((room + gap) / (side + gap)), 1.0).to_u64()
+    let shown = std.num.min(count, fits)
+    let row = shown.to_f32() * (side + gap) - gap + (if shown > kept { seam } else { 0.0 })
+    let wide = std.f32.max(row, side) + 2.0 * PAD
+    let tall = side + 2.0 * PAD
+    let panel = desk.geom.rect(std.f32.floor((w - wide) * 0.5), h - MARGIN - tall, wide, tall)
+    let keys: Vec<desk.geom.Rect> = []
+    let x = panel.x + PAD
+    let line: Option<desk.geom.Rect> = .None
+    for i in 0..shown {
+        if seam > 0.0 && i == kept {
+            line = .Some(desk.geom.rect(x - gap * 0.5 + SEAM * 0.5 - 1.0, panel.y + PAD + 4.0, 2.0, side - 8.0))
+            x += SEAM
+        }
+        keys.push(desk.geom.rect(x, panel.y + PAD, side, side))
+        x += side + gap
+    }
+    Layout { panel, keys, seam: line, more: shown < count }
+}
+
+/// The place in the row that a drag at `x` would drop on.
+pub fn Layout.place(l: Layout, x: f32) -> u64 {
+    let at: u64 = 0
+    for i in 0..l.keys.len() { if x > l.keys[i].x + l.keys[i].w { at = i + 1 } }
+    std.num.min(at, std.num.max(l.keys.len(), 1u64) - 1)
+}
+
+/// The kept apps as text, a line each: key, how it is opened, name, between tabs.
+pub fn written(kept: [Kept]) -> str {
+    let out: str = ""
+    for k in kept { out.push("${k.key}\t${k.start}\t${k.name}\n") }
+    out
+}
+
+pub fn read(text: str) -> Vec<Kept> {
+    let out: Vec<Kept> = []
+    for line in std.text.split(text, "\n") {
+        let words = std.text.split(line, "\t")
+        if words.len() != 3 || words[0].is_empty() { continue }
+        out.push(Kept { key: words[0].clone(), start: words[1].clone(), name: words[2].clone() })
+    }
+    out
+}
