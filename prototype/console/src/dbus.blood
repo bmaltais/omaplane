@@ -1,0 +1,281 @@
+/// D-Bus's words, as much of it as the player client speaks: a method call with strings to say, and any message to
+/// read. Each value stands at a multiple of its size from the message's start.
+namespace console.player
+
+// kinds of message
+const CALL: u8 = 1
+const RETURN: u8 = 2
+const FAILURE: u8 = 3
+const SIGNAL: u8 = 4
+
+// header fields
+const PATH: u8 = 1
+const INTERFACE: u8 = 2
+const MEMBER: u8 = 3
+const REPLY_SERIAL: u8 = 5
+const DESTINATION: u8 = 6
+const SENDER: u8 = 7
+const SIGNATURE: u8 = 8
+
+/// The longest message read; a longer one is passed over unread.
+const MOST_MESSAGE: u64 = 4194304
+/// How deep values may stand in values.
+const MOST_DEPTH: u32 = 32
+
+pub struct Out { bytes: Vec<u8> = [] }
+
+fn Out.pad(mut o: Out, to: u64) { while o.bytes.len() % to != 0 { o.bytes.push(0u8) } }
+
+fn Out.u32(mut o: Out, v: u32) {
+    o.pad(4)
+    for k in [0u32, 8, 16, 24] { o.bytes.push(((v >> k) & 255u32).to_u8()) }
+}
+
+fn Out.text(mut o: Out, s: str) {
+    for i in 0..s.len() { o.bytes.push(s.byte(i)) }
+    o.bytes.push(0u8)
+}
+
+fn Out.str(mut o: Out, s: str) {
+    o.u32(s.len().to_u32())
+    o.text(s)
+}
+
+fn Out.signature(mut o: Out, s: str) {
+    o.bytes.push(s.len().to_u8())
+    o.text(s)
+}
+
+/// One header field: its code, and its value with the value's kind (`s`, `o` or `g`).
+fn Out.field(mut o: Out, code: u8, kind: str, value: str) {
+    o.pad(8)
+    o.bytes.push(code)
+    o.signature(kind)
+    if kind == "g" { o.signature(value) } else { o.str(value) }
+}
+
+/// A message of `kind` with these header fields and this body.
+fn whole(kind: u8, flags: u8, serial: u32, fields: Out, body: Out) -> Vec<u8> {
+    let o = Out {}
+    for b in [108u8, kind, flags, 1u8] { o.bytes.push(b) }
+    o.u32(body.bytes.len().to_u32())
+    o.u32(serial)
+    o.u32(fields.bytes.len().to_u32())
+    for b in fields.bytes { o.bytes.push(b) }
+    o.pad(8)
+    for b in body.bytes { o.bytes.push(b) }
+    o.bytes.clone()
+}
+
+/// A method to call: of whom, on which of its objects and interfaces.
+pub struct Method { of: str, path: str, interface: str, member: str }
+
+/// A method call. Its arguments are strings: nothing else is ever said.
+pub fn call(serial: u32, flags: u8, to: Method, args: [str]) -> Vec<u8> {
+    let fields = Out {}
+    fields.field(PATH, "o", to.path)
+    fields.field(DESTINATION, "s", to.of)
+    fields.field(INTERFACE, "s", to.interface)
+    fields.field(MEMBER, "s", to.member)
+    let body = Out {}
+    let signature = ""
+    for a in args {
+        signature.push("s")
+        body.str(a)
+    }
+    if !signature.is_empty() { fields.field(SIGNATURE, "g", signature) }
+    whole(CALL, flags, serial, fields, body)
+}
+
+/// Values being read. `bad` stays once one was not there; what is read then is empty.
+pub struct In { bytes: Vec<u8>, at: u64 = 0, big: bool = false, bad: bool = false }
+
+fn In.stop(mut r: In) {
+    r.bad = true
+    r.at = r.bytes.len()
+}
+
+fn In.pass(mut r: In, n: u64) {
+    if n > r.bytes.len() - r.at { r.stop() } else { r.at += n }
+}
+
+fn In.align(mut r: In, to: u64) { r.pass((to - r.at % to) % to) }
+
+fn In.u8(mut r: In) -> u8 {
+    if r.at >= r.bytes.len() {
+        r.stop()
+        return 0u8
+    }
+    r.at += 1
+    r.bytes[r.at - 1]
+}
+
+fn In.u32(mut r: In) -> u32 {
+    r.align(4)
+    let v: u32 = 0
+    for k in 0..4u32 {
+        let b = r.u8().to_u32()
+        v = v | (b << (8u32 * if r.big { 3u32 - k } else { k }))
+    }
+    v
+}
+
+/// `n` bytes of text and the zero after them.
+fn In.text(mut r: In, n: u64) -> str {
+    if r.bad || n >= r.bytes.len() - r.at {
+        r.stop()
+        return ""
+    }
+    let b = std.bytes.Bytes.new()
+    for i in r.at..r.at + n { b.push_byte(r.bytes[i]) }
+    r.at += n + 1
+    try {
+        b.to_str()?
+    } catch {
+        std.Malformed { .. } => {
+            r.stop()
+            ""
+        }
+    }
+}
+
+fn In.str(mut r: In) -> str {
+    let n = r.u32().to_u64()
+    r.text(n)
+}
+
+fn In.signature(mut r: In) -> str {
+    let n = r.u8().to_u64()
+    r.text(n)
+}
+
+/// The bytes a value of this kind is aligned to (by its first letter).
+fn alignment(c: u8) -> u64 {
+    // b i u h s o a
+    if c == 98 || c == 105 || c == 117 || c == 104 || c == 115 || c == 111 || c == 97 { 4u64 }
+    // n q
+    else if c == 110 || c == 113 { 2u64 }
+    // x t d ( {
+    else if c == 120 || c == 116 || c == 100 || c == 40 || c == 123 { 8u64 }
+    else { 1u64 }
+}
+
+/// Where in the signature the type that starts at `at` ends.
+fn type_end(signature: str, at: u64, depth: u32) -> u64 {
+    if at >= signature.len() || depth > MOST_DEPTH { return signature.len() }
+    let c = signature.byte(at)
+    if c == 97 { return type_end(signature, at + 1, depth + 1) }
+    if c != 40 && c != 123 { return at + 1 }
+    let i = at + 1
+    while i < signature.len() && signature.byte(i) != 41 && signature.byte(i) != 125 { i = type_end(signature, i, depth + 1) }
+    i + 1
+}
+
+/// Passes over one value of the type at `at`; answers where the signature goes on.
+fn In.skip(mut r: In, signature: str, at: u64, depth: u32) -> u64 {
+    if r.bad || at >= signature.len() || depth > MOST_DEPTH {
+        r.stop()
+        return signature.len()
+    }
+    let c = signature.byte(at)
+    r.align(alignment(c))
+    // y
+    if c == 121 { r.pass(1) }
+    // b i u h
+    else if c == 98 || c == 105 || c == 117 || c == 104 { r.pass(4) }
+    // n q
+    else if c == 110 || c == 113 { r.pass(2) }
+    // x t d
+    else if c == 120 || c == 116 || c == 100 { r.pass(8) }
+    // s o
+    else if c == 115 || c == 111 { let _ = r.str() }
+    // g
+    else if c == 103 { let _ = r.signature() }
+    // v
+    else if c == 118 {
+        let inner = r.signature()
+        let _ = r.skip(inner, 0, depth + 1)
+    }
+    // a: its length in bytes says where it ends
+    else if c == 97 {
+        let n = r.u32().to_u64()
+        r.align(if at + 1 < signature.len() { alignment(signature.byte(at + 1)) } else { 1u64 })
+        r.pass(n)
+        return type_end(signature, at, depth)
+    }
+    // ( {
+    else if c == 40 || c == 123 {
+        let i = at + 1
+        while !r.bad && i < signature.len() && signature.byte(i) != 41 && signature.byte(i) != 125 { i = r.skip(signature, i, depth + 1) }
+        return i + 1
+    }
+    else { r.stop() }
+    at + 1
+}
+
+/// The start of an array of elements aligned to `to`: where it ends.
+fn In.array(mut r: In, to: u64) -> u64 {
+    let n = r.u32().to_u64()
+    r.align(to)
+    if n > r.bytes.len() - r.at {
+        r.stop()
+        return r.bytes.len()
+    }
+    r.at + n
+}
+
+pub struct Message {
+    kind: u8
+    reply_serial: u32 = 0
+    path: str = ""
+    interface: str = ""
+    member: str = ""
+    sender: str = ""
+    signature: str = ""
+    body: In
+}
+
+/// The whole length of the message these sixteen bytes and more start; none for what is no D-Bus message.
+pub fn length(head: [u8]) -> Option<u64> {
+    if head.len() < 16 || (head[0] != 108 && head[0] != 66) || head[3] != 1 { return .None }
+    let big = head[0] == 66
+    let n: [u64; 2] = [0, 0]
+    for which in 0..2u64 {
+        let from: u64 = if which == 0 { 4 } else { 12 }
+        for k in 0..4u64 {
+            let shift = 8 * if big { 3 - k } else { k }
+            n[which] = n[which] | (head[from + k].to_u64() << shift.to_u32())
+        }
+    }
+    let header = 16 + n[1]
+    .Some(header + (8 - header % 8) % 8 + n[0])
+}
+
+/// A whole message taken apart; none when its header does not hold.
+pub fn message(move bytes: Vec<u8>) -> Option<Message> {
+    if length(bytes) != .Some(bytes.len()) { return .None }
+    let big = bytes[0] == 66
+    let kind = bytes[1]
+    let r = In { bytes: move bytes, at: 12, big }
+    let end = r.array(8)
+    let m = Message { kind, body: In { bytes: [] } }
+    while r.at < end && !r.bad {
+        r.align(8)
+        let code = r.u8()
+        let of = r.signature()
+        if (of == "s" || of == "o") && (code == PATH || code == INTERFACE || code == MEMBER || code == SENDER) {
+            let value = r.str()
+            if code == PATH { m.path = value } else if code == INTERFACE { m.interface = value } else if code == MEMBER { m.member = value } else { m.sender = value }
+        } else if of == "g" && code == SIGNATURE {
+            m.signature = r.signature()
+        } else if of == "u" && code == REPLY_SERIAL {
+            m.reply_serial = r.u32()
+        } else {
+            let _ = r.skip(of, 0, 0)
+        }
+    }
+    r.align(8)
+    if r.bad { return .None }
+    m.body = r
+    .Some(m)
+}
