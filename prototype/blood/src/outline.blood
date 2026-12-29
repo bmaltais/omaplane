@@ -1,0 +1,148 @@
+/// The mark of a selected or pointed-at object: an outline of its silhouette as it is seen now, drawn by the card
+/// from the body itself (gpu_outline.blood, ../shaders/mark.wgsl), so that no app says anything for it. Here
+/// which objects are marked, and the hand on the outline of one that stands: the pointer is on it when it is off
+/// the body and a ray a few px round it is not, the same rays that meet bodies (pick.blood).
+namespace desk.app
+
+/// How near its body the pointer takes hold of a marked stander, px: the band (mark.wgsl) and a little more.
+const OUTLINE_GRAB: f32 = 12.0
+/// The ball that holds every shape of the desk's, in half sizes (thing.wgsl's BOUND).
+const SHAPE_BOUND: f32 = 1.32
+
+/// The objects marked: the selected one, and what is pointed at, with the pointer or from elsewhere (the dock, the
+/// map, a window held over a tray). In the overview only the chosen one. None on the board, and none while a
+/// window is off the plane: it lies over all of it.
+fn Page.marked(p: Page) -> Vec<u32> {
+    let out: Vec<u32> = []
+    if p.v.board || p.plane.lifted() is .Some(_) { return out }
+    let choosing = p.v.overview.up
+    let selected: u32 = if choosing { 0 } else { p.selected() }
+    let dropping = p.drop_target()
+    for o in p.plane.objects {
+        if o.gone { continue }
+        let pointed = !choosing && (o.id == p.v.over_thing || o.id == dropping)
+        if o.id == selected || pointed || p.dock_marks(o.id) { out.push(o.id) }
+    }
+    out
+}
+
+/// Sends the card which bodies are outlined; true if that changed.
+fn Page.marks_send(mut p: Page, g: u64) -> bool needs { desk.ffi.Things } {
+    let words: Vec<u32> = []
+    for id in p.marked() {
+        let group: u32 = 0
+        for of in p.scene.grouped { if of.0 == id { group = of.1 } }
+        let body: u32 = 0
+        for i in 0..p.sent_ids.len() { if p.sent_ids[i] == id { body = i.to_u32() + 1 } }
+        if group == 0 && body == 0 { continue }
+        words.push(group)
+        words.push(body)
+    }
+    if words == p.sent_marks { return false }
+    desk.ffi.Things.marks(g, words)
+    p.sent_marks = move words
+    true
+}
+
+/// The distance to the shape of the desk's `kind` (0 a cube with round edges, 1 a ball, 2 a ring) from `p` in its
+/// own frame, in half sizes: thing.wgsl's `form`, which is what is drawn.
+fn form(p: [f32; 3], kind: u32) -> f32 {
+    if kind == 0 {
+        let round: f32 = 0.22
+        let q: [f32; 3] = [std.f32.abs(p[0]) - (0.74 - round), std.f32.abs(p[1]) - (0.74 - round), std.f32.abs(p[2]) - (0.74 - round)]
+        let out: [f32; 3] = [std.f32.max(q[0], 0.0), std.f32.max(q[1], 0.0), std.f32.max(q[2], 0.0)]
+        return std.f32.sqrt(out[0] * out[0] + out[1] * out[1] + out[2] * out[2]) + std.f32.min(std.f32.max(q[0], std.f32.max(q[1], q[2])), 0.0) - round
+    }
+    if kind == 1 { return std.f32.sqrt(p[0] * p[0] + p[1] * p[1] + p[2] * p[2]) - 0.94 }
+    std.f32.hypot(std.f32.hypot(p[0], p[1]) - 0.72, p[2]) - 0.34
+}
+
+/// How far along the ray (of length 1) from `from`, both in half sizes from the thing's middle and in its frame,
+/// it meets the shape `morph` of the way from kind `a` to kind `b`.
+fn shape_met(from: [f32; 3], way: [f32; 3], a: u32, b: u32, morph: f32) -> Option<f32> {
+    let half = from[0] * way[0] + from[1] * way[1] + from[2] * way[2]
+    let q = half * half - (from[0] * from[0] + from[1] * from[1] + from[2] * from[2] - SHAPE_BOUND * SHAPE_BOUND)
+    if q < 0.0 { return .None }
+    let t = std.f32.max(-half - std.f32.sqrt(q), 0.0)
+    let end = -half + std.f32.sqrt(q)
+    let m = std.f32.clamp(morph, 0.0, 1.0)
+    let share = m * m * (3.0 - 2.0 * m)
+    for _ in 0..96 {
+        let at: [f32; 3] = [from[0] + way[0] * t, from[1] + way[1] * t, from[2] + way[2] * t]
+        let d = form(at, a) * (1.0 - share) + form(at, b) * share
+        if d < 0.005 { return .Some(t) }
+        t += std.f32.max(d * 0.75, 0.002)
+        if t > end { break }
+    }
+    .None
+}
+
+/// The depth (the smaller the nearer) at which the ray at `x y` meets the body of thing `t`. `drawn`: what is
+/// drawn of it alone, which its outline goes round; a model's spots (a sun beside its land) are not.
+fn Page.body_depth(p: Page, t: Thing, x: f32, y: f32, drawn: bool) -> Option<f32> {
+    let .Some(ray) = p.ray_on(t, x, y) else { return .None }
+    let far: Option<f32> = .None
+    let own = p.plane.own_of(t.id)
+    if own is .Some(k) && !p.plane.own[k].heights.is_empty() {
+        if drawn {
+            far = p.plane.own[k].ground_met(ray.0, ray.1)
+        } else if p.plane.own[k].met(ray.0, ray.1) is .Some(found) {
+            far = .Some(found.1)
+        }
+    } else {
+        // its own frame has 0 under the middle
+        far = shape_met([ray.0[0], ray.0[1], ray.0[2] - 1.0], ray.1, t.state.from, t.state.to, t.state.morph)
+    }
+    let .Some(along) = far else { return .None }
+    let at = p.frame_of(t).world([ray.0[0] + ray.1[0] * along, ray.0[1] + ray.1[1] * along, ray.0[2] + ray.1[2] * along])
+    let m = desk.geom.view(p.v.w.to_f32(), p.v.h.to_f32(), p.v.camera.at)
+    let w = m[3] * at[0] + m[7] * at[1] + m[11] * at[2] + m[15]
+    if w <= 0.0 { return .None }
+    .Some(-(m[2] * at[0] + m[6] * at[1] + m[10] * at[2] + m[14]) / w)
+}
+
+/// Every thing's body for the ray at `x y` (pick.blood): where it meets it, none where it misses. A tile is left
+/// to the ray's own ball.
+fn Page.bodies_met(p: Page, x: f32, y: f32) -> Vec<(u32, Option<f32>)> {
+    let out: Vec<(u32, Option<f32>)> = []
+    for t in p.plane.things {
+        if !p.plane.object(t.id).folded() { out.push((t.id, p.body_depth(t, x, y, false))) }
+    }
+    out
+}
+
+/// The marked stander whose outline is at `x y`, where the ray itself meets no body (0: none): one a ray a few px
+/// round it meets, nearer than what lies at `x y` (`behind`), which would hide the outline there.
+fn Page.outline_at(p: Page, x: f32, y: f32, behind: Option<f32>) -> u32 {
+    let marked = p.marked()
+    let found: u32 = 0
+    let nearest = behind ?? std.f32.MAX
+    for t in p.plane.things {
+        let o = p.plane.object(t.id)
+        if !marked.contains(t.id) || !o.stands || o.folded() { continue }
+        // far from it there is nothing to look for
+        let middle = desk.geom.project([o.at[0], o.at[1], p.thing_height(t)], p.v.w.to_f32(), p.v.h.to_f32(), p.v.camera.at)
+        if std.f32.hypot(x - middle.0, y - middle.1) > 2.6 * o.half * p.v.camera.at.zoom + OUTLINE_GRAB { continue }
+        for ring in 1..=3u32 {
+            let r = OUTLINE_GRAB * ring.to_f32() / 3.0
+            for k in 0..8u32 {
+                let a = k.to_f32() * 0.25 * std.f32.PI
+                if p.body_depth(t, x + r * std.f32.cos(a), y + r * std.f32.sin(a), true) is .Some(depth) && depth <= nearest {
+                    found = t.id
+                    nearest = depth
+                }
+            }
+        }
+    }
+    found
+}
+
+test "a shape is met where it is drawn: a cube in its corners' reach and not beside its face, a ring not through its hole" {
+    let down: [f32; 3] = [0.0, 0.0, -1.0]
+    assert shape_met([0.0, 0.0, 3.0], down, 0, 0, 1.0) is .Some(t) && std.f32.abs(t - 2.26) < 0.01
+    assert shape_met([0.72, 0.0, 3.0], down, 0, 0, 1.0).is_some() && shape_met([0.78, 0.0, 3.0], down, 0, 0, 1.0).is_none()
+    assert shape_met([0.9, 0.0, 3.0], down, 1, 1, 1.0).is_some() && shape_met([0.98, 0.0, 3.0], down, 1, 1, 1.0).is_none()
+    assert shape_met([0.0, 0.0, 3.0], down, 2, 2, 1.0).is_none() && shape_met([1.0, 0.0, 3.0], down, 2, 2, 1.0).is_some()
+    // half way from the ball to the ring the hole is not yet through
+    assert shape_met([0.0, 0.0, 3.0], down, 1, 2, 0.5).is_some() && shape_met([0.0, 0.0, 3.0], down, 1, 2, 1.0).is_none()
+}
