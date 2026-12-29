@@ -1312,3 +1312,17 @@ members off their tray and newcomers on it; a thing grew onto its neighbour.
   group on one; the console or a window lying in another, mostly after undo; two trays on one another; undo then
   redo giving another tray size or window place (some are the driver's: what opened or closed in between is no
   step, and undo does not bring it back).
+
+## What a thing's app brings (2026-12-29, `prototype/blood-models`, issue 85 step 1)
+
+- Models are triangles beside the distance-function shapes, not instead: the cube's path is untouched (its pictures
+  by day and night are pixel for pixel what they were).
+- A model's own shadow is a march over a height picture of it, made on the processor once a version: a shadow map
+  per lamp would cost a pass each and a model is mostly ground. Its limit: an overhang shades as if solid below.
+- Models write depth; the kept depth of the plane must not get it, so the pass draws on a copy of the depth.
+- **A float hash in a shader is not one value per place:** a corner of the noise came out differently from the two
+  cells beside it (the driver rearranges the arithmetic), which showed as squares in the clouds. In integers since.
+- **A call through a stored `fn` whose result owns its contents** is taken by Blood 0.0.25 to borrow from its
+  arguments (`view_escapes`); `.clone()` of the result is the way out (`Page.asked`).
+- Not done: an app that fetches or keeps data (its functions declare no effects, `State` is a few numbers and is
+  not kept over a restart); parts on a shape of the desk's are not hidden by that shape.
