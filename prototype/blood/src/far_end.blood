@@ -11,6 +11,7 @@ struct Guest {
     groups: Vec<i32> = []
     sent: Vec<host.core.FarSent> = []
     out: Outbox = Outbox {}
+    film: Film = Film {}
     heard: host.far.Heard = host.far.Heard {}
     ended: Option<(i32, i32)> = .None
     had_window: bool = false
@@ -21,7 +22,8 @@ struct Guest {
 /// Notes what the apps drew, before anything can forget it.
 fn Guest.collect(mut g: Guest, apps: host.apps.Apps) {
     if apps.take() is .Some(h) {
-        h.far_collect(mut g.sent)
+        let drawn = h.far_collect(mut g.sent)
+        g.film.drawn(drawn)
         apps.put(move h)
     }
 }
@@ -68,9 +70,11 @@ fn remove_folder(folder: str) needs { desk.ffi.Proc, launch.Posix, std.sys.Stdio
     }
 }
 
-fn far_child() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.os.Libc, launch.Posix, desk.ffi.Proc, host.wire.Server, host.wire.Wire } {
+fn far_child() -> u8 needs { desk.ffi.H264, std.Unsafe, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.os.Libc, launch.Posix, desk.ffi.Proc, host.wire.Server, host.wire.Wire } {
     let g = Guest {}
-    g.out.add(.Hello)
+    let codec = desk.ffi.codec()
+    if codec.is_none() { std.sys.Stdio.eprintln("omaplane --far: no libopenh264.so.8 here: pictures go as they are") }
+    g.out.add(.Hello { video: codec.is_some() })
     // a desk that is gone is heard on the input (SIGPIPE ignored), and neither pipe is waited on (F_SETFL, O_NONBLOCK)
     let _ = desk.ffi.Proc.signal(13, 1u64)
     let _ = desk.ffi.Proc.fcntl(0, 4, 2048u64)
@@ -98,15 +102,21 @@ fn far_child() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clo
         if writing == 1 { fds.push(1u64 | (4u64 << 32)) }
         if pidfd >= 0 && g.ended.is_none() { fds.push(pidfd.to_u64() | (1u64 << 32)) }
         let count = fds.len()
-        // once the program has ended, what it left behind is looked at now and then
-        let _ = desk.ffi.Proc.poll(mut fds, count, if g.ended.is_some() { 200 } else { -1 })
+        // once the program has ended, what it left behind is looked at now and then; a surface that rests is sent
+        // then, if the pipe is free
+        let ms: i32 = if g.ended.is_some() { 200 } else { -1 }
+        if writing == 0 {
+            let rest = g.film.wait(g.sent)
+            if rest >= 0 { ms = if ms < 0 { rest } else { std.num.min(ms, rest) } }
+        }
+        let _ = desk.ffi.Proc.poll(mut fds, count, ms)
         let closed = hear(0, mut g.heard)
         apps.serve()
         g.collect(apps)
         try {
             while g.heard.next()? is .Some(m) {
                 match m {
-                    .Hello => {}
+                    .Hello { video } => { if video { g.film.codec = codec } }
                     .Start { what } => {
                         if g.pid != 0 { continue }
                         let now = (std.sys.Clock.wall().ns / 1000000000i64).to_u64()
@@ -136,6 +146,10 @@ fn far_child() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clo
                     }
                     .Got { win } => {
                         for i in 0..g.sent.len() { if g.sent[i].win == win { g.sent[i].waiting = false } }
+                        g.film.taken(win)
+                    }
+                    .Again { win, surface } => {
+                        for i in 0..g.sent.len() { if g.sent[i].win == win { g.film.again(mut g.sent[i], surface) } }
                     }
                     _ => { fail host.far.Bad { why: "a message the far end does not take" } }
                 }
@@ -154,6 +168,7 @@ fn far_child() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clo
     // the last words go out whole, if the desk still reads (F_SETFL, waiting)
     let _ = desk.ffi.Proc.fcntl(1, 4, 0u64)
     let _ = g.out.say(1)
+    g.film.close()
     apps.close()
     let running: Vec<i32> = []
     if g.pid != 0 && g.ended.is_none() { running.push(g.pid) }
@@ -163,7 +178,7 @@ fn far_child() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clo
 }
 
 /// Says what became of the windows, and whether all is over.
-fn Guest.look(mut g: Guest, apps: host.apps.Apps) needs { std.sys.Fs, desk.ffi.Proc, host.wire.Wire } {
+fn Guest.look(mut g: Guest, apps: host.apps.Apps) needs { desk.ffi.H264, std.Unsafe, std.sys.Fs, desk.ffi.Proc, host.wire.Wire } {
     apps.settle_gone()
     let windows: u64 = 0
     if apps.take() is .Some(h) {
@@ -184,9 +199,14 @@ fn Guest.look(mut g: Guest, apps: host.apps.Apps) needs { std.sys.Fs, desk.ffi.P
         }
         if free {
             for i in 0..g.sent.len() {
+                g.film.due(mut g.sent[i])
                 if h.far_message(mut g.sent[i]) is .Some(m) {
                     g.had_window = true
-                    g.out.add(m)
+                    if m is .Window { w } {
+                        let coded = w.clone()
+                        g.film.code(mut coded)
+                        g.out.add(.Window { w: move coded })
+                    }
                 }
             }
         }

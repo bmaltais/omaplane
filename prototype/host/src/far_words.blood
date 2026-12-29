@@ -5,16 +5,19 @@ namespace host.far
 
 /// What a hello starts with ("OMF1"), and the version of this file's forms.
 const MAGIC: u32 = 0x31464d4f
-pub const VERSION: u32 = 1
+pub const VERSION: u32 = 2
 /// The most of one message (a window's pictures at their largest), of a text, of layers in a window and of a side.
 pub const MOST: u64 = 268500000
 pub const MOST_TEXT: u64 = 1048576
 pub const MOST_LAYERS: u64 = 512
 pub const MOST_SIDE: u64 = 8192
+/// The most of one coded picture.
+pub const MOST_VIDEO: u64 = 33554432
 
-/// A part of a surface's picture that changed: the picture is `pw` by `ph`, the part `w` by `h` at `x y`, four bytes
-/// a pixel.
-pub struct Piece { surface: u64, pw: u32, ph: u32, x: u32, y: u32, w: u32, h: u32, pixels: Vec<u8> }
+/// A part of a surface's picture that changed: the picture is `pw` by `ph`, the part `w` by `h` at `x y`. `pixels`
+/// is four bytes a pixel of that part; or, with `video`, one H.264 picture of the whole surface (its sides made
+/// even) after those before it, of which the part is what changed. A `key` one stands alone.
+pub struct Piece { surface: u64, pw: u32, ph: u32, x: u32, y: u32, w: u32, h: u32, video: bool = false, key: bool = false, pixels: Vec<u8> }
 
 /// One window as it now is there: what it is called and asks, its layers, and what was drawn since it was last
 /// sent. `answered`: how many of the desk's `Large` it has answered.
@@ -34,8 +37,8 @@ pub struct Window {
 }
 
 pub enum Msg {
-    /// The first from each side.
-    Hello
+    /// The first from each side. `video`: this side can do H.264; it is used only when both can.
+    Hello { video: bool }
     /// What to start there: a desktop id or a command line.
     Start { what: str }
     /// The desk's keyboard layout, as xkb's text.
@@ -48,6 +51,8 @@ pub enum Msg {
     Gone { win: u32 }
     /// The app could not be started.
     Failed { why: str }
+    /// A coded picture of this surface was not understood: it is to be sent again, whole and as it is.
+    Again { win: u32, surface: u64 }
 }
 
 /// What came is no message; the link ends.
@@ -94,9 +99,9 @@ pub fn bytes(m: Msg) -> Vec<u8> {
     let out: Vec<u8> = []
     out.push_u32_le(0u32)
     match m {
-        .Hello => {
+        .Hello { video } => {
             out.push(0u8)
-            words(mut out, [MAGIC, VERSION])
+            words(mut out, [MAGIC, VERSION, flag(video)])
         }
         .Start { what } => {
             out.push(1u8)
@@ -128,7 +133,8 @@ pub fn bytes(m: Msg) -> Vec<u8> {
             words(mut out, [w.pieces.len().to_u32()])
             for p in w.pieces {
                 out.push_u64_le(p.surface)
-                words(mut out, [p.pw, p.ph, p.x, p.y, p.w, p.h])
+                words(mut out, [p.pw, p.ph, p.x, p.y, p.w, p.h, flag(p.video), flag(p.key)])
+                if p.video { words(mut out, [p.pixels.len().to_u32()]) }
                 out.push_bytes(p.pixels.view_of())
             }
         }
@@ -139,6 +145,11 @@ pub fn bytes(m: Msg) -> Vec<u8> {
         .Failed { why } => {
             out.push(7u8)
             text(mut out, why)
+        }
+        .Again { win, surface } => {
+            out.push(8u8)
+            words(mut out, [win])
+            out.push_u64_le(surface)
         }
     }
     out.put_u32_le(0, (out.len() - 4).to_u32())
@@ -257,8 +268,12 @@ fn Reader.window(mut r: Reader) -> host.far.Window fails { Bad } {
         let cw = r.upto(MOST_SIDE)?
         let ch = r.upto(MOST_SIDE)?
         if pw == 0 || ph == 0 || px + cw > pw || py + ch > ph { fail Bad { why: "a part of a picture outside it" } }
-        let pixels = r.bytes(4 * cw * ch)?
-        pieces.push(Piece { surface, pw: pw.to_u32(), ph: ph.to_u32(), x: px.to_u32(), y: py.to_u32(), w: cw.to_u32(), h: ch.to_u32(), pixels })
+        let video = r.on()?
+        let key = r.on()?
+        let n = if video { r.upto(MOST_VIDEO)? } else { 4 * cw * ch }
+        if video && (n == 0 || cw == 0 || ch == 0) { fail Bad { why: "a coded picture of nothing" } }
+        let pixels = r.bytes(n)?
+        pieces.push(Piece { surface, pw: pw.to_u32(), ph: ph.to_u32(), x: px.to_u32(), y: py.to_u32(), w: cw.to_u32(), h: ch.to_u32(), video, key, pixels })
     }
     host.far.Window {
         win, title, app_id, asks, moves, move_edges, calls, maximized, fullscreen, answered
@@ -282,6 +297,8 @@ fn Reader.message(mut r: Reader) -> Msg fails { Bad } {
         Msg.Gone { win: r.word()? }
     } else if kind == 7 {
         Msg.Failed { why: r.text()? }
+    } else if kind == 8 {
+        Msg.Again { win: r.word()?, surface: r.long()? }
     } else {
         fail Bad { why: "no such message ($kind)" }
     }
@@ -304,17 +321,21 @@ fn shown(b: [u8]) -> str {
 pub fn Heard.next(mut h: Heard) -> Option<Msg> fails { Bad } {
     let have = h.buf.len() - h.at
     if !h.greeted {
-        // the hello is known from its start: a shell's greeting is refused at once
-        let hello = bytes(.Hello)
-        for i in 0..std.num.min(have, 9) {
+        // the hello is known from its start: a shell's greeting is refused at once. Its length (the first byte) has
+        // changed with the versions, so it is looked at after the version
+        let hello = bytes(.Hello { video: false })
+        for i in 1..std.num.min(have, 9) {
             if h.buf[h.at + i] != hello[i] { fail Bad { why: "that is not the far end of omaplane; it said: ${shown(h.buf.view_of()[h.at..h.buf.len()])}" } }
         }
-        if have < hello.len() { return .None }
+        if have < 13 { return .None }
         let version = std.bytes.load_u32_le(h.buf.view_of(), h.at + 9)
         if version != VERSION { fail Bad { why: "the omaplane there speaks version $version of this link, this one $VERSION: update the older" } }
+        if h.buf[h.at] != hello[0] { fail Bad { why: "that is not the far end of omaplane" } }
+        if have < hello.len() { return .None }
+        let video = std.bytes.load_u32_le(h.buf.view_of(), h.at + 13) != 0
         h.greeted = true
         h.at += hello.len()
-        return .Some(.Hello)
+        return .Some(.Hello { video })
     }
     if have < 4 { return h.rest() }
     let n = std.bytes.load_u32_le(h.buf.view_of(), h.at).to_u64()

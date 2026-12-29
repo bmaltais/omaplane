@@ -16,6 +16,9 @@ struct Link {
     from: i32
     heard: host.far.Heard = host.far.Heard {}
     out: Outbox = Outbox {}
+    /// What to start there, until the hello and it have gone.
+    start: str = ""
+    screens: Vec<Screen> = []
     /// For --times: when a key went that no picture has answered (ns; 0: none), and whether one has come since.
     keyed: u64 = 0
     answered: bool = false
@@ -86,10 +89,7 @@ fn Plane.launch_far(mut pl: Plane, name: str, what: str, near: [f32; 2]) -> desk
         id = h.far_link()
         apps.put(move h)
     }
-    let out = Outbox {}
-    out.add(.Hello)
-    out.add(.Start { what: line.clone() })
-    pl.links.push(Link { id, pid, to, from, out: move out })
+    pl.links.push(Link { id, pid, to, from, start: line.clone() })
     let words = std.text.split(line, " ")
     let title: str = words[0].clone()
     pl.starts.push(Start { pid, id: "", class: "", title: title.clone(), mark: "far.$pid", near, host: name.clone(), what: line.clone() })
@@ -149,10 +149,26 @@ fn Outbox.say(mut o: Outbox, fd: i32) -> bool needs { desk.ffi.Proc } {
     !o.is_empty()
 }
 
+/// The computer's codec, asked for when the first link is made.
+fn Plane.far_codec(mut pl: Plane) -> Option<desk.ffi.Codec> needs { desk.ffi.H264, std.sys.Stdio } {
+    if !pl.codec_asked {
+        pl.codec = desk.ffi.codec()
+        pl.codec_asked = true
+        if pl.codec.is_none() { std.sys.Stdio.eprintln("desk: no libopenh264.so.8 here: far pictures come as they are") }
+    }
+    pl.codec
+}
+
 /// Sends the links what the host has for them. True while a pipe holds some of it back.
-fn Plane.far_flush(mut pl: Plane) -> bool needs { desk.ffi.Proc, std.sys.Stdio } {
+fn Plane.far_flush(mut pl: Plane) -> bool needs { desk.ffi.H264, desk.ffi.Proc, std.sys.Stdio } {
     let left = false
     for i in 0..pl.links.len() {
+        if !pl.links[i].start.is_empty() {
+            let video = pl.far_codec().is_some()
+            pl.links[i].out.add(.Hello { video })
+            let what = std.mem.take(mut pl.links[i].start)
+            pl.links[i].out.add(.Start { what: move what })
+        }
         // taken only once what went before is gone, so that a motion that waits is replaced by the next
         if pl.links[i].out.is_empty() && pl.apps is .Some(apps) && apps.take() is .Some(h) {
             for m in h.far_out(pl.links[i].id) {
@@ -181,8 +197,9 @@ fn Plane.clock(mut pl: Plane, i: u64, m: host.far.Msg) needs { std.sys.Stdio } {
 
 /// Link `i` is over: its windows go. `kill`: ssh is still to be ended (else it ends by itself, and its code says
 /// why).
-fn Plane.end_link(mut pl: Plane, i: u64, kill: bool) needs { desk.ffi.Proc, launch.Posix } {
+fn Plane.end_link(mut pl: Plane, i: u64, kill: bool) needs { desk.ffi.H264, std.Unsafe, desk.ffi.Proc, launch.Posix } {
     let id = pl.links[i].id
+    while !pl.links[i].screens.is_empty() { close_screen(mut pl.links[i].screens, 0) }
     if pl.apps is .Some(apps) && apps.take() is .Some(h) {
         h.far_unlink(id)
         apps.put(move h)
@@ -205,7 +222,7 @@ fn Plane.far_uncollected(pl: Plane) -> bool {
 }
 
 /// Takes in what the far ends said.
-fn Plane.far_mind(mut pl: Plane) needs { desk.ffi.Proc, launch.Posix, std.sys.Stdio } {
+fn Plane.far_mind(mut pl: Plane) needs { desk.ffi.H264, std.Unsafe, desk.ffi.Proc, launch.Posix, std.sys.Stdio } {
     let i: u64 = 0
     while i < pl.links.len() {
         let pid = pl.links[i].pid
@@ -214,18 +231,19 @@ fn Plane.far_mind(mut pl: Plane) needs { desk.ffi.Proc, launch.Posix, std.sys.St
         try {
             while pl.links[i].heard.next()? is .Some(m) {
                 match m {
-                    .Hello => {}
+                    .Hello { .. } => {}
                     .Failed { why } => {
                         if pl.start_index(pid) is .Some(k) { pl.starts[k].why = why.clone() }
                         std.sys.Stdio.eprintln("desk: ${pl.far_name(pid)}: $why")
                     }
                     _ => {
                         let got: u32 = if m is .Window { w } { w.win } else { 0u32 }
-                        if pl.times && m is .Window { w } && !w.pieces.is_empty() {
-                            let bytes: u64 = 0
-                            for piece in w.pieces { bytes += piece.pixels.len() }
-                            std.sys.Stdio.eprintln("far picture: at ${std.perf.now_ns() / 1000} us, $bytes bytes")
-                            if pl.links[i].keyed != 0 { pl.links[i].answered = true }
+                        if m is .Window { w } {
+                            let shown = w.clone()
+                            pl.far_decode(i, mut shown)
+                            m = .Window { w: move shown }
+                        } else if m is .Gone { win } {
+                            keep_screens(mut pl.links[i].screens, win, [])
                         }
                         if pl.apps is .Some(apps) && apps.take() is .Some(h) {
                             try { h.far_heard(pl.links[i].id, pid, move m)? } catch {
@@ -247,6 +265,39 @@ fn Plane.far_mind(mut pl: Plane) needs { desk.ffi.Proc, launch.Posix, std.sys.St
             std.sys.Stdio.eprintln("desk: ${pl.far_name(pid)}: $bad")
         }
         if closed || !bad.is_empty() { pl.end_link(i, !bad.is_empty()) } else { i += 1 }
+    }
+}
+
+/// Turns the coded pieces of `w`, of link `i`, into pixels. One that is not understood is left out and asked for
+/// again, whole and as it is.
+fn Plane.far_decode(mut pl: Plane, i: u64, mut w: host.far.Window) needs { desk.ffi.H264, std.Unsafe, std.sys.Stdio } {
+    keep_screens(mut pl.links[i].screens, w.win, w.scene.layers)
+    if w.pieces.is_empty() { return }
+    let codec = pl.far_codec()
+    let began = std.perf.now_ns()
+    let bytes: u64 = 0
+    let video = false
+    let k: u64 = 0
+    while k < w.pieces.len() {
+        bytes += w.pieces[k].pixels.len()
+        if !w.pieces[k].video {
+            k += 1
+            continue
+        }
+        video = true
+        if codec is .Some(c) && decode_piece(mut pl.links[i].screens, c, w.win, mut w.pieces[k]) {
+            k += 1
+            continue
+        }
+        let surface = w.pieces[k].surface
+        std.sys.Stdio.eprintln("desk: a coded picture was not understood; asked again")
+        pl.links[i].out.add(.Again { win: w.win, surface })
+        let _ = w.pieces.remove(k) catch { std.NotFound { .. } => { break } }
+    }
+    if pl.times {
+        let now = std.perf.now_ns()
+        std.sys.Stdio.eprintln("far picture: at ${now / 1000} us, $bytes bytes, ${if video { "video" } else { "as it is" }}, ready in ${(now - began) / 1000} us")
+        if pl.links[i].keyed != 0 { pl.links[i].answered = true }
     }
 }
 

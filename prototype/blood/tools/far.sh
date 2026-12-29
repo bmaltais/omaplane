@@ -37,9 +37,21 @@ exec bwrap --die-with-parent --dev-bind / / --tmpfs /run/user \$own --unsetenv X
   -- $here/build/desk --far
 END
   chmod +x "$dir/bin/ssh"
-  printf 'echo "$XDG_RUNTIME_DIR" >>%s\nexec cat >%s\n' "$dir/runtime" "$dir/typed" >"$dir/cat.sh"
-  PATH=$dir/bin:$PATH run \
-    --do "app.start_on far foot -o csd.preferred=none -o pad=0x0 -o font=monospace:size=12 -W 40x8 sh $dir/cat.sh" \
+  # it writes down what is typed; `scroll` pours lines and then shows a coloured page, `again` draws all anew and
+  # shows the same page
+  cat >"$dir/cat.sh" <<'END'
+echo "$XDG_RUNTIME_DIR" >>"$1/runtime"
+page() { printf '\033[H\033[2J'; for i in 1 2 3 4 5 6; do printf '\033[3%smcoloured text that stays %s\033[0m \033[4%sm      \033[0m\n' $i $i $i; done; }
+while read -r line; do
+  case $line in
+    scroll) for i in $(seq 100); do seq "$i" $((i + 30)); sleep 0.01; done; page ;;
+    again) seq 30; sleep 0.5; page ;;
+    *) echo "$line" >>"$1/typed" ;;
+  esac
+done
+END
+  PATH=$dir/bin:$PATH run --times \
+    --do "app.start_on far foot -o csd.preferred=none -o pad=0x0 -o font=monospace:size=12 -W 40x8 sh $dir/cat.sh $dir" \
     --do "app.start_on other python3 -I $here/../host/tools/menu.py" \
     --do "app.start_on nowhere foot"
   until_ "the terminal from far" "slab.1 running"
@@ -83,6 +95,27 @@ END
   read -r x y <<<"$(at $(($(of slab.1 1) + 25)) $(($(of slab.1 2) + 8)))"
   click "$x" "$y"
   until_ "keys to the far terminal again" "focus=slab.1 "
+  # made large enough for it, it scrolls as video, and once it rests its page is exactly the one drawn without
+  w=$(of slab.1 3) h=$(of slab.1 4)
+  read -r x y <<<"$(at $(($(of slab.1 1) + w + 6)) $(($(of slab.1 2) + h + 6)))"
+  drag "$x" "$y" $((x + 360)) $((y + 240))
+  until_ "the far terminal resized" "size=$((w + 360))x$((h + 240)) app_id=foot"
+  settle
+  # the keys stay with it
+  wtype -s 120 -d 15 scroll -k Return
+  logged "the scrolling far terminal went as video" "$dir/desk.log" ' video, ready'
+  holds "no whole picture after it rested" eval 'sleep 0.5; grep "^far picture" "$dir/desk.log" | tail -1 | grep -q "as it is"'
+  settle
+  grim "$dir/rested.png"
+  wtype -s 120 -d 15 again -k Return
+  sleep 0.8
+  settle
+  grim "$dir/again.png"
+  local crop
+  read -r x y <<<"$(at "$(of slab.1 1)" "$(of slab.1 2)")"
+  crop=$(of slab.1 3)x$(of slab.1 4)+$x+$y
+  [ "$(differ "$dir/rested.png" "$dir/again.png" "$crop")" = 0 ] || fail "the rested far picture is not the exact one: $(differ "$dir/rested.png" "$dir/again.png" "$crop") pixels"
+
   wtype -s 120 -M ctrl d -m ctrl
   gone "the far terminal stayed" slab.1
   holds "its far end stayed" eval '[ "$(for p in $(pids); do kill -0 $p 2>/dev/null && echo $p; done | wc -l)" = 1 ]'
