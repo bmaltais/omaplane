@@ -133,7 +133,10 @@ fn rich_vertex(pos: vec3f, normal: vec3f, colour: vec3f, material: f32, skin: ve
     let world = to_world(s, pos);
     var shade = vec2f(1.0);
     if slots[s].light.z > 0.0 {
-        shade = vec2f(through_soft(s, pos, turned_in(s, normalize(vec3f(sun.head.zw, 1.0)))), through_soft(s, pos, key_way(s, pos)));
+        // among surroundings the clouds throw their shade from that sun
+        var lit_from = turned_in(s, normalize(vec3f(sun.head.zw, 1.0)));
+        if slots[s].light.w > 0.5 { lit_from = slots[s].rich.sun.xyz; }
+        shade = vec2f(through_soft(s, pos, lit_from), through_soft(s, pos, key_way(s, pos)));
     }
     return Rv(surfs[0].m * vec4f(world, 1.0), world, pos, normal, colour, stuff_of(material), shade, id, skin.xy, skin.z, vec3f(1.0));
 }
@@ -222,7 +225,7 @@ fn wavy(p: vec2f, t: f32, high: f32, px: f32) -> vec3f {
     let n = wavy(p.xy, slots[s].light.y, f.stuff.x, px);
     let sees = sky_share(s, p);
     var open = 0.0;
-    if r.sun.z > 0.0 { open = in_shade(s, p, vec3f(0.0, 0.0, 1.0), select(1, 2, r.sky.w > 0.5)); }
+    if r.sun.z > 0.0 { open = in_shade(s, p, vec3f(0.0, 0.0, 1.0), select(1, 2, r.sky.w > 0.5)) * f.shade.x; }
     // what it mirrors: the sky, paler low over the horizon, and the sun as a glint
     let back = reflect(-v, n);
     let pale = r.sky.rgb * 1.3 + r.ground.rgb * 0.25 + r.sunlight.rgb * 0.04;
