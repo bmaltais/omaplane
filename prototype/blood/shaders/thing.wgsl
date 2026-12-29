@@ -63,7 +63,7 @@ struct T { @builtin(position) clip: vec4f, @location(0) world: vec3f, @location(
     return T(surfs[0].m * vec4f(world, 1.0), world, i);
 }
 // the colour of a body at p (own frame), seen along `way`; miss: how near the ray passes its middle
-fn body_colour(b: Body, p: vec3f, way: vec3f, miss: f32, eps: f32) -> vec3f {
+fn body_colour(b: Body, p: vec3f, way: vec3f, miss: f32, eps: f32, mine: u32) -> vec3f {
     let s = b.at.w;
     let k = vec2f(1.0, -1.0);
     let local = normalize(k.xyy * shape_at(b, p + k.xyy * eps) + k.yyx * shape_at(b, p + k.yyx * eps)
@@ -74,7 +74,9 @@ fn body_colour(b: Body, p: vec3f, way: vec3f, miss: f32, eps: f32) -> vec3f {
     let c = b.colour.rgb;
     let albedo = mix(c, vec3f(0.5), 0.25) * 0.3;
     // the desktop's own light on it
-    var out = albedo * light(n, OPEN) / light(vec3f(0.0, 0.0, 1.0), OPEN);
+    var open = OPEN;
+    open.sun = sun_through(b.at.xyz + world_way(b, p), mine);
+    var out = albedo * light(n, open) / light(vec3f(0.0, 0.0, 1.0), OPEN);
     // its own glow is not the same on every face, so that its form shows as it turns
     let side = 0.66 + 0.5 * saturate(0.5 + 0.5 * dot(n, normalize(g.sun.xyz + vec3f(0.0, 0.0, 0.3))));
     // and its own glow: from within, brighter round the rim and along the cube's edges
@@ -93,7 +95,7 @@ fn body_colour(b: Body, p: vec3f, way: vec3f, miss: f32, eps: f32) -> vec3f {
     out += vec3f(max(glow - 0.75, 0.0) * 0.45);
     let shone = lamps_at(b.at.xyz + world_way(b, p), n, b.at.xyz);
     out += albedo * shone.light * 1.5;
-    out += g.sun_e.rgb * ggx(n, v, g.sun.xyz, 0.07) * 0.3 + shone.glint * 0.2;
+    out += g.sun_e.rgb * open.sun * ggx(n, v, g.sun.xyz, 0.07) * 0.3 + shone.glint * 0.2;
     return saturate(out);
 }
 struct Shot { @location(0) colour: vec4f, @builtin(frag_depth) depth: f32 }
@@ -128,7 +130,7 @@ struct Shot { @location(0) colour: vec4f, @builtin(frag_depth) depth: f32 }
         cover = saturate(0.5 - best / px);
         if cover > 0.0 {
             at = best_t;
-            body = body_colour(b, o + d * best_t, way, ray.miss, max(0.5 * px, 0.3));
+            body = body_colour(b, o + d * best_t, way, ray.miss, max(0.5 * px, 0.3), (64u + f.i) << GROUP);
         }
     }
     // the glow round it, none at the square's edge
@@ -169,13 +171,27 @@ const PARTS = 20.0;
 
 // The topmost surface the eye sees on its way to `ground`: that, or the top of a slab or of the desk (the lamps'
 // solids). at: just over it. window: it is on an app's picture. desk: it is on the console.
-struct Spot { at: vec3f, window: bool, desk: bool }
+// on: which of the lamps' solids it is, -1 the ground.
+struct Spot { at: vec3f, window: bool, desk: bool, on: i32 }
+// The one of the lamps' solids a thing at p stands on: the highest top under its middle, -1 the ground.
+fn under_it(p: vec3f) -> i32 {
+    var on = -1;
+    var high = -1e9;
+    let count = min(i32(room.n.y), 16) * i32(things.slab.w);
+    for (var i = 0; i < count; i++) {
+        let c = room.casters[i];
+        let top = c.k.y + c.k.z * max(c.k.w - p.y, 0.0);
+        if top > high && top <= p.z && sd(p.xy - c.rect.xy, c.rect.zw, c.k.x) < 0.0 { on = i; high = top; }
+    }
+    return on;
+}
 fn seen_on(ground: vec3f) -> Spot {
     let eye = things.eye.xyz;
     let way = normalize(ground - eye);
     var best = length(ground - eye);
     var window = false;
     var desk = false;
+    var on = -1;
     let count = min(i32(room.n.y), 16) * i32(things.slab.w);
     for (var i = 0; i < count; i++) {
         let c = room.casters[i];
@@ -190,13 +206,14 @@ fn seen_on(ground: vec3f) -> Spot {
         }
         if t <= 0.0 || t >= best || sd(p.xy - c.rect.xy, c.rect.zw, c.k.x) >= 0.0 { continue; }
         best = t;
+        on = i;
         desk = rise > 0.0;
         let q = p.xy - c.rect.xy;
         let rim = things.slab.x;
         // a slab's window lies inside its rim and under its bar
         window = rise <= 0.0 && abs(q.x) < c.rect.z - rim && q.y > things.slab.y - c.rect.w && q.y < c.rect.w - rim;
     }
-    return Spot(eye + way * best, window, desk);
+    return Spot(eye + way * best, window, desk, on);
 }
 @fragment fn fs_shadow(f: T) -> Shot {
     let b = things.b[f.i];
@@ -210,7 +227,8 @@ fn seen_on(ground: vec3f) -> Spot {
     let ray = passing(q, c, way);
     var cover = 0.0;
     let bound = BOUND * s + 0.3 * s;
-    if ray.miss < bound {
+    let old = sun.head.x < 0.0;
+    if old && ray.miss < bound {
         let half = sqrt(bound * bound - ray.miss * ray.miss);
         var t = max(ray.at - half, 0.0);
         let end = ray.at + half;
@@ -230,7 +248,7 @@ fn seen_on(ground: vec3f) -> Spot {
         cover *= smoothstep(0.0, 0.2 * s, bound - ray.miss);
     }
     let over = q.xy - c.xy;
-    let close = 0.16 * exp(-dot(over, over) / (0.9 * s * s));
+    let close = select(0.0, 0.16, old) * exp(-dot(over, over) / (0.9 * s * s));
     let up = vec3f(0.0, 0.0, 1.0);
     let open = dot(light(up, OPEN), LUMA);
     let left = dot(light(up, Occ(1.0 - cover, 1.0 - close, 1.0, 0.0, vec3f(0.0))), LUMA) / open;
@@ -242,7 +260,7 @@ fn seen_on(ground: vec3f) -> Spot {
     if spot.window { kept = mix(kept, 1.0, things.slab.z); }
     var a = 1.0 - pow(kept, 1.0 / 2.2);
     var rgb = vec3f(0.0);
-    if b.k.x > 0.0 {
+    if b.k.x > 0.0 && spot.on == under_it(c) {
         let ring = saturate(0.5 - (abs(length(over) - b.k.x) - 1.0) / max(pixel, 1e-3));
         let t = token(2u);
         rgb = t.rgb * ring / max(ring + a * (1.0 - ring), 1e-4);
@@ -253,4 +271,37 @@ fn seen_on(ground: vec3f) -> Spot {
     let closer = select(q, q + (things.eye.xyz - q) * (PARTS / (things.eye.z - q.z)), spot.desk);
     let clip = surfs[0].m * vec4f(closer, 1.0);
     return Shot(vec4f(rgb, a + dither(f.clip.xy)), clip.z / clip.w);
+}
+
+// ---- from the sun, into its own tile of the sun's picture (sun.wgsl) ----
+struct Cc { @builtin(position) clip: vec4f, @location(0) u: vec2f, @location(1) @interpolate(flat) i: u32 }
+// a square over the tile; the instance: which object
+@vertex fn vs_cast_thing(@builtin(vertex_index) v: u32, @builtin(instance_index) i: u32) -> Cc {
+    let c = sun.casts[i];
+    var corner = array<vec2f, 6>(vec2f(0.0, 0.0), vec2f(1.0, 0.0), vec2f(0.0, 1.0), vec2f(0.0, 1.0), vec2f(1.0, 0.0), vec2f(1.0, 1.0));
+    let t = corner[v] * c.tile.zw;
+    return Cc(vec4f((c.tile.xy + t) / sun.size.xy * 2.0 - 1.0, 0.0, 1.0), c.at.xy + t * c.at.z, i);
+}
+// down the sun's ray through this texel from over the thing: where it first meets it
+@fragment fn fs_cast_thing(f: Cc) -> @location(0) vec4f {
+    let c = sun.casts[f.i];
+    let b = things.b[u32(c.k.z)];
+    let bound = BOUND * b.at.w;
+    let top = b.at.z + bound;
+    let way = -normalize(vec3f(sun.head.zw, 1.0));
+    let start = vec3f(f.u + sun.head.zw * (top - sun.head.y), top);
+    let ray = passing(start, b.at.xyz, way);
+    if ray.miss >= bound { discard; }
+    let half = sqrt(bound * bound - ray.miss * ray.miss);
+    var t = max(ray.at - half, 0.0);
+    let end = ray.at + half;
+    let o = own_way(b, start - b.at.xyz);
+    let d = own_way(b, way);
+    for (var i = 0; i < 48; i++) {
+        let dist = shape_at(b, o + d * t);
+        if dist < 0.5 { return vec4f(1.0, start.z + way.z * t - sun.head.y, 0.0, 0.0); }
+        t += max(dist * 0.75, 0.5);
+        if t > end { break; }
+    }
+    discard;
 }

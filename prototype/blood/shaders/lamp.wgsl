@@ -5,8 +5,9 @@
 // at: its place in the world, px; w: how far it reaches. colour: linear, the largest part 1; w: its strength.
 struct Lamp { at: vec4f, colour: vec4f }
 // A large solid that stands between a lamp and what is behind it. rect: centre, half size. k: corner radius,
-// the height of its top, how much that rises a px towards -y past k.w (a desk's leaning panel).
-struct Caster { rect: vec4f, k: vec4f }
+// the height of its top, how much that rises a px towards -y past k.w (a desk's leaning panel). under.x: the
+// height of its underside (the canvas's for one that lies).
+struct Caster { rect: vec4f, k: vec4f, under: vec4f }
 struct Room { n: vec4f, lamps: array<Lamp, 4>, casters: array<Caster, 16> }
 @group(0) @binding(12) var<uniform> room: Room;
 
@@ -16,7 +17,7 @@ const LAMP_SIZE = 44.0;
 // the rising part of a solid as the ray from q to l sees it at t of the way, in penumbra widths
 fn rising(c: Caster, q: vec3f, l: vec3f, t: f32) -> f32 {
     let p = mix(q, l, t);
-    let over = p.z - (c.k.y + c.k.z * (c.k.w - p.y));
+    let over = max(p.z - (c.k.y + c.k.z * (c.k.w - p.y)), c.under.x - p.z);
     return max(sd(p.xy - c.rect.xy, c.rect.zw, c.k.x), over) / (0.5 + LAMP_SIZE * t);
 }
 // How much of the lamp at l the solid c hides from q. It is flat up to its top, and above that a second
@@ -25,8 +26,11 @@ fn hidden(c: Caster, q: vec3f, l: vec3f) -> f32 {
     let half = c.rect.zw;
     let at = q.xy - c.rect.xy;
     let away = sd(at, half, c.k.x);
-    // what stands on it, and its own side, is not behind it
-    if away < 0.75 { return 0.0; }
+    // what stands on it, and its own side, is not behind it; what lies under a floating one is
+    let bottom = c.under.x;
+    if away < 0.75 && q.z > bottom - 0.5 { return 0.0; }
+    // a lamp under it shines past it
+    if l.z <= bottom && q.z < bottom { return 0.0; }
     let peak = c.k.y + c.k.z * max(c.k.w - (c.rect.y - half.y), 0.0);
     if q.z >= peak - 0.5 { return 0.0; }
     let d = l.xy - q.xy;
@@ -36,10 +40,13 @@ fn hidden(c: Caster, q: vec3f, l: vec3f) -> f32 {
     var cover = 0.0;
     if q.z < c.k.y - 0.5 {
         let flat_far = clamp((c.k.y - q.z) / max(l.z - q.z, 1.0), 0.0, 1.0);
-        let t = clamp(-dot(at, d) / max(dot(d, d), 1e-3), 0.0, flat_far);
+        // the share of the way at which the ray comes to its underside
+        let enter = clamp((bottom - q.z) / max(l.z - q.z, 1.0), 0.0, flat_far);
+        let t = clamp(-dot(at, d) / max(dot(d, d), 1e-3), enter, flat_far);
         let near = sd(at + d * t, half, c.k.x) / (0.5 + LAMP_SIZE * t);
         let end = sd(at + d * flat_far, half, c.k.x) / (0.5 + LAMP_SIZE * flat_far);
-        cover = cov(min(near, end), 1.0);
+        let start = sd(at + d * enter, half, c.k.x) / (0.5 + LAMP_SIZE * enter);
+        cover = cov(min(min(near, end), start), 1.0);
     }
     if c.k.z > 0.0 {
         const GOLD = 0.618034;
