@@ -24,6 +24,7 @@ struct Models {
     solid: u64 = 0
     cast: u64 = 0
     ball: u64 = 0
+    halo: u64 = 0
     word: u64 = 0
     soft: u64 = 0
     drop: u64 = 0
@@ -87,12 +88,14 @@ fn Card.model_pipes(c: Card, mut m: Models) needs { Vk, Mem, std.sys.Stdio, std.
     m.cast = c.pipeline(Shape { vs: c"vs_cast_model".as_ptr(), fs: c"fs_cast_model".as_ptr(), write_depth: false, most: RG16F, ..shape })
     // what is made up in the shader and seen through: over what is there, tested against the depth
     let over = Shape { n: 0, blend: 6, write_depth: false, stride: 32, more: .None, ..shape }
-    m.ball = c.pipeline(Shape { vs: c"vs_ball".as_ptr(), fs: c"fs_ball".as_ptr(), ..over })
+    // a ball writes its depth, its glow goes over everything
+    m.ball = c.pipeline(Shape { vs: c"vs_ball".as_ptr(), fs: c"fs_ball".as_ptr(), write_depth: true, ..over })
+    m.halo = c.pipeline(Shape { vs: c"vs_ball".as_ptr(), fs: c"fs_halo".as_ptr(), ..over })
     m.word = c.pipeline(Shape { vs: c"vs_word".as_ptr(), fs: c"fs_word".as_ptr(), ..over })
     m.soft = c.pipeline(Shape { vs: c"vs_soft".as_ptr(), fs: c"fs_soft".as_ptr(), ..over })
     let drop = c.pipeline(Shape { vs: c"vs_drop".as_ptr(), fs: c"fs_drop".as_ptr(), ..over })
     Vk.destroy_shader(c.device, module, 0)
-    if m.solid != 0 && m.cast != 0 && m.ball != 0 && m.word != 0 && m.soft != 0 {
+    if m.solid != 0 && m.cast != 0 && m.ball != 0 && m.halo != 0 && m.word != 0 && m.soft != 0 {
         m.drop = drop
     } else if drop != 0 {
         Vk.destroy_pipeline(c.device, drop, 0)
@@ -100,7 +103,7 @@ fn Card.model_pipes(c: Card, mut m: Models) needs { Vk, Mem, std.sys.Stdio, std.
 }
 
 fn Card.destroy_models(c: Card, m: Models) needs { Vk } {
-    for pipeline in [m.solid, m.cast, m.ball, m.word, m.soft, m.drop] {
+    for pipeline in [m.solid, m.cast, m.ball, m.halo, m.word, m.soft, m.drop] {
         if pipeline != 0 { Vk.destroy_pipeline(c.device, pipeline, 0) }
     }
     if m.layout != 0 { Vk.destroy_pipeline_layout(c.device, m.layout, 0) }
@@ -195,7 +198,8 @@ fn Card.bind_models(c: Card) needs { Vk, Mem, std.Unsafe } {
 /// The instance numbers of body `i`'s draws start here: which body, and the block it reads (model.wgsl).
 fn Card.instance_of(c: Card, i: u32) -> u32 { (i << 24) | ((c.draws_of(i, 0) - 1) << 16) }
 
-/// What body `i` has of its own: its model, the balls of its lamps, its words, its soft bodies, its drops.
+/// What body `i` has of its own: its model, the balls of its lamps, its words, its soft bodies, its drops, the
+/// balls' glow; each over what was drawn before.
 fn Card.draw_own(c: Card, i: u32) needs { Vk, Mem, std.Unsafe } {
     let m = c.models
     if c.draws_of(i, 0) == 0 || m.solid == 0 { return }
@@ -205,18 +209,18 @@ fn Card.draw_own(c: Card, i: u32) needs { Vk, Mem, std.Unsafe } {
         Vk.bind_pipeline(c.cb, 0, m.solid)
         Vk.draw_indexed(c.cb, c.draws_of(i, 3), 1, c.draws_of(i, 2), c.draws_of(i, 4).to_i32(), first)
     }
-    let parts: [(u64, u32, u32); 3] = [(m.ball, c.draws_of(i, 5), 0), (m.word, c.draws_of(i, 7), 0), (m.soft, std.num.min(c.draws_of(i, 6), 1u32), 0)]
-    for part in parts {
-        if part.1 == 0 { continue }
-        Vk.bind_pipeline(c.cb, 0, part.0)
-        Vk.draw_instances(c.cb, 6, part.1, 0, first)
-    }
-    for fall in 0..4u32 {
-        let count = c.draws_of(i, 8 + fall.to_u64())
-        if count == 0 { continue }
-        Vk.bind_pipeline(c.cb, 0, m.drop)
-        Vk.draw_instances(c.cb, 6, count, 0, first | (fall << 12))
-    }
+    c.draw_parts(m.ball, c.draws_of(i, 5), first)
+    c.draw_parts(m.word, c.draws_of(i, 7), first)
+    c.draw_parts(m.soft, std.num.min(c.draws_of(i, 6), 1u32), first)
+    for fall in 0..4u32 { c.draw_parts(m.drop, c.draws_of(i, 8 + fall.to_u64()), first | (fall << 12)) }
+    c.draw_parts(m.halo, c.draws_of(i, 5), first)
+}
+
+/// `count` squares of pipeline `pipeline`, from instance `first`.
+fn Card.draw_parts(c: Card, pipeline: u64, count: u32, first: u32) needs { Vk } {
+    if count == 0 { return }
+    Vk.bind_pipeline(c.cb, 0, pipeline)
+    Vk.draw_instances(c.cb, 6, count, 0, first)
 }
 
 /// Body `i`'s model into its tile of the sun's picture: the low byte of the instance is the tile's place.

@@ -215,7 +215,20 @@ const AROUND = 3.5;
     let world = facing_square(s, to_world(s, ball.at.xyz), r * AROUND, v);
     return B(surfs[0].m * vec4f(world, 1.0), world, id);
 }
+// the ball itself hides what is behind it, so it is drawn first and writes its depth
 @fragment fn fs_ball(f: B) -> Shot {
+    let shot = ball_of(f);
+    if shot.cover < 0.5 { discard; }
+    return Shot(vec4f(shot.colour, 1.0), shot.depth);
+}
+// its edge and its glow go over everything, last
+@fragment fn fs_halo(f: B) -> Shot {
+    let shot = ball_of(f);
+    if shot.cover >= 0.5 || shot.alpha <= 0.003 { discard; }
+    return Shot(vec4f(shot.colour, shot.alpha), shot.depth);
+}
+struct Orb { colour: vec3f, alpha: f32, cover: f32, depth: f32 }
+fn ball_of(f: B) -> Orb {
     let s = slot_of(f.id);
     let ball = slots[s].balls[part_of(f.id)];
     let r = ball.at.w * slots[s].mid.w;
@@ -231,11 +244,10 @@ const AROUND = 3.5;
     let far = miss / r;
     let halo = 0.5 * strong * exp(-max(far - 1.0, 0.0) * 2.0) * (1.0 - smoothstep(0.6 * AROUND, AROUND, far)) * mix(1.0, 0.55, saturate(slots[s].light.x));
     let alpha = cover + halo * (1.0 - cover);
-    if alpha <= 0.003 { discard; }
     let core = mix(colour, vec3f(1.0), 0.7 * saturate(1.0 - far * far));
-    let rgb = (srgb(core) * cover + srgb(ball.colour.rgb) * halo * (1.0 - cover)) / alpha;
+    let rgb = (srgb(core) * cover + srgb(ball.colour.rgb) * halo * (1.0 - cover)) / max(alpha, 1e-4);
     let clip = surfs[0].m * vec4f(eye + way * (t - sqrt(max(r * r - miss * miss, 0.0))), 1.0);
-    return Shot(vec4f(rgb + dither(f.clip.xy), alpha), clip.z / clip.w);
+    return Orb(rgb + dither(f.clip.xy), alpha, cover, clip.z / clip.w);
 }
 
 // ---- words: the desk's glyph outlines on a plane of the thing's ----
@@ -262,10 +274,14 @@ struct W { @builtin(position) clip: vec4f, @location(0) em: vec2f, @location(1) 
 }
 
 // ---- soft bodies: the ray through all of them at once, so that they merge ----
+// 0 to 1 by the whole part of p, in integers: a float hash gave one corner of the noise two values from the two
+// cells beside it, which showed as squares in the soft bodies
 fn hash13(p: vec3f) -> f32 {
-    var q = fract(p * 0.3183099 + vec3f(0.11, 0.23, 0.37));
-    q *= 17.0;
-    return fract(q.x * q.y * q.z * (q.x + q.y + q.z));
+    let q = vec3u(vec3i(p));
+    var n = q.x * 1597334677u ^ q.y * 3812015801u ^ q.z * 2798796415u;
+    n = (n ^ (n >> 16u)) * 2246822519u;
+    n = (n ^ (n >> 13u)) * 3266489917u;
+    return f32((n ^ (n >> 16u)) >> 8u) / 16777216.0;
 }
 fn noise(p: vec3f) -> f32 {
     let i = floor(p);
@@ -326,7 +342,7 @@ struct C { @builtin(position) clip: vec4f, @location(0) world: vec3f, @location(
 }
 
 // ---- falling drops and flakes: each from its number and the clock ----
-struct D { @builtin(position) clip: vec4f, @location(0) u: vec2f, @location(1) @interpolate(flat) id: u32 }
+struct D { @builtin(position) clip: vec4f, @location(0) u: vec2f, @location(1) @interpolate(flat) id: u32, @location(2) seen: f32 }
 @vertex fn vs_drop(@builtin(vertex_index) v: u32, @builtin(instance_index) id: u32) -> D {
     let s = slot_of(id);
     let fall = slots[s].falls[part_of(id) >> 12u];
@@ -351,7 +367,9 @@ struct D { @builtin(position) clip: vec4f, @location(0) u: vec2f, @location(1) @
     } else {
         world = facing_square(s, a, 0.5 * wide, v);
     }
-    return D(surfs[0].m * vec4f(world, 1.0), u, id);
+    // soft bodies are drawn before: what is behind one is dimmed by it
+    let seen = through_soft(s, p, normalize(slots[s].eye.xyz - p));
+    return D(surfs[0].m * vec4f(world, 1.0), u, id, seen);
 }
 @fragment fn fs_drop(f: D) -> @location(0) vec4f {
     let s = slot_of(f.id);
@@ -363,6 +381,7 @@ struct D { @builtin(position) clip: vec4f, @location(0) u: vec2f, @location(1) @
     } else {
         alpha = 0.95 * (1.0 - smoothstep(0.4, 1.0, length(vec2f(f.u.x, f.u.y * 2.0 - 1.0))));
     }
+    alpha *= f.seen;
     if alpha <= 0.004 { discard; }
     let lit = vec3f(0.12 + 0.65 * slots[s].light.x) + slots[s].key_colour.rgb * 0.3;
     return vec4f(srgb(saturate(fall.colour.rgb * lit)) + dither(f.clip.xy), alpha);
