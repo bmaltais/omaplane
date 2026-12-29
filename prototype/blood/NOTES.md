@@ -1633,3 +1633,20 @@ anything for it.
   p90 12 ms). A terminal scrolling: 7 pictures a second with `ssh -C`, 17 without. A far terminal is asked for
   twice the pixels, as a local one (`GRID_SCALE`): 15 MB a picture, four times what scale 1 would send, and zlib
   is what takes the time.
+
+## Far apps as video (2026-12-29, `prototype/blood-video`)
+- **OpenH264 from Blood** (`src/openh264.blood`): `dlopen`, `dlsym` and `@indirect` calls through the C++ objects'
+  tables; structures written by their offsets (printed once from `/usr/include/wels` with `offsetof`). The library's
+  name (`.so.8`) stands for that layout.
+- **Screen content mode** codes a scroll in a few hundred bytes to 16 KB. Camera mode codes a little faster, but
+  30 times the bytes and 6 ms more to decode. Deblocking, background detection, adaptive quantization, scene
+  detection and the number of slices or threads make no difference to the coding time on mini2 (8 ms for a
+  synthetic scroll at 1080x780).
+- **Conversion** (`src/yuv.blood`): four pixels at a time with `std.simd.i32x4` takes a third to a half of the time of
+  one at a time.
+- **Transparency**: chromium and GTK windows have it at their shadow and corners. Video is used while it is what
+  was last sent as it is, and the host keeps it under the decoded colours (`host.core.colours`).
+- **A slow link**: "quick succession" counts from when the desk took the last picture too, or a picture that takes
+  0.2 s on its way would never let one follow another in time.
+- Not tried: a second picture on the way while the first is in flight. Coding and the trip then overlap, which is
+  what would take chromium from 15 to some 30.
