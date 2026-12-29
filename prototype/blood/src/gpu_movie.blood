@@ -66,6 +66,17 @@ fn Card.make_movie(mut c: Card) -> bool needs { Vk, Mem, std.sys.Stdio, std.Unsa
     let .Some(a) = c.apps else { return false }
     let apps_layout = a.layout
     c.idle()
+    // the pictures first: a full card says so before anything is compiled
+    // drawn into (16), sampled (4), copied level to level (1, 2); the depth (32)
+    let map = c.picture(RGBA16F, MAP_W, MAP_H, MAP_LEVELS, 1, 23, COLOUR)
+    let depth = c.picture(DEPTH32, MAP_W, MAP_H, 1, 1, 32, DEPTH)
+    let none = Picture { image: 0, memory: 0, view: 0 }
+    if map.is_none() || depth.is_none() {
+        c.drop_picture(map ?? none)
+        c.drop_picture(depth ?? none)
+        c.refuse(MOVIE, 0, 0, "the movie drawing")
+        return false
+    }
     let layers = c.layer_pipelines(SOLID_MOVIE_SPV, INK_MOVIE_SPV)
     reset(c.pad)
     let solid = c.shader(SOLID_MOVIE_SPV)
@@ -86,10 +97,6 @@ fn Card.make_movie(mut c: Card) -> bool needs { Vk, Mem, std.sys.Stdio, std.Unsa
     ]
     let top_app = c.pipeline(Shape { module: app, vs: c"vs_top_app".as_ptr(), fs: c"fs_top_app".as_ptr(), layout: apps_layout, attributes: corners, ..mesh })
     for module in [solid, ink, app] { Vk.destroy_shader(c.device, module, 0) }
-    // drawn into (16), sampled (4), copied level to level (1, 2); the depth (32)
-    let map = c.picture(RGBA16F, MAP_W, MAP_H, MAP_LEVELS, 1, 23, COLOUR)
-    let depth = c.picture(DEPTH32, MAP_W, MAP_H, 1, 1, 32, DEPTH)
-    let none = Picture { image: 0, memory: 0, view: 0 }
     let m = MovieLayer {
         solid: layers.0, ink: layers.1, top_mesh, top_ink, top_app, map: map ?? none, top: 0, depth: depth ?? none
         area: [], due: true
@@ -111,7 +118,12 @@ fn Card.make_movie(mut c: Card) -> bool needs { Vk, Mem, std.sys.Stdio, std.Unsa
     c.start()
     c.turn(image, COLOUR, UNDEFINED, GENERAL)
     c.after_all()
-    if !c.submit(0, 0) { return false }
+    if !c.submit(0, 0) {
+        c.wait_all()
+        c.drop_movie()
+        c.refuse(MOVIE, 0, 0, "the movie drawing")
+        return false
+    }
     c.idle()
     reset(c.pad)
     let info = keep(c.pad, DescriptorImageInfo { sampler: 0, imageView: view, imageLayout: GENERAL })
@@ -124,7 +136,8 @@ fn Card.make_movie(mut c: Card) -> bool needs { Vk, Mem, std.sys.Stdio, std.Unsa
 }
 
 /// The map, when it is due and the plane is seen: the mesh, the painted shapes over it and the apps' pictures,
-/// then each level half of the one before. The solid layer is drawn again after it.
+/// then each level half of the one before. The solid layer is drawn again after it. The apps' own pictures must
+/// have been taken from them (`Card.plane`).
 fn Card.draw_map(mut c: Card, canvas: [f32; 4]) needs { Vk, Mem, std.Unsafe } {
     let .Some(m) = std.mem.replace(mut c.movie, .None) else { return }
     if !m.due || c.covered {
@@ -209,4 +222,11 @@ fn Card.drop_movie(mut c: Card) needs { Vk } {
     if m.top != 0 { Vk.destroy_view(c.device, m.top, 0) }
     c.drop_picture(m.map)
     c.drop_picture(m.depth)
+}
+
+/// A picture that was recorded and never drawn left the map as it was.
+fn Card.map_undrawn(mut c: Card) {
+    let .Some(m) = std.mem.replace(mut c.movie, .None) else { return }
+    m.due = true
+    c.movie = .Some(move m)
 }

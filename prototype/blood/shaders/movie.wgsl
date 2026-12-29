@@ -85,7 +85,8 @@ fn movie_over(c: vec3f, albedo: vec3f, s: u32, p: vec3f, n_in: vec3f) -> vec3f {
     // (`luma` is of an sRGB colour; these are linear)
     let level = dot(bounce, LUMA);
     var change = (vec3f(max(level - share * dot(plain, LUMA) * movie.k.z, -0.04) * LIGHT * saturate(1.0 - n.z)) + (bounce - hue * level) * COLOUR) * movie.k.y;
-    change *= unsrgb(albedo) + select(0.0, 0.04, night);
+    let own = unsrgb(albedo);
+    change *= own + select(0.0, 0.04, night);
     // each ring twice as far as the one before, read from a level as coarse as it is wide
     var spill = vec3f(0.0);
     var r_s = 5.0;
@@ -102,11 +103,11 @@ fn movie_over(c: vec3f, albedo: vec3f, s: u32, p: vec3f, n_in: vec3f) -> vec3f {
         r_s *= 2.2;
         w_s *= 0.72;
     }
-    // a face with a strong colour of its own takes none: a coloured mat would light itself
-    let own = unsrgb(albedo);
+    // by day a face with a strong colour of its own takes none: a coloured mat would light itself. At night it
+    // may, as a lamp does
     spill *= 1.0 - smoothstep(0.15, 0.4, 1.0 - min(own.r, min(own.g, own.b)) / max(max(own.r, max(own.g, own.b)), 0.02)) * select(1.0, 0.0, night);
-    change += spill * movie.k.y * (unsrgb(albedo) + select(0.0, 0.09, night));
-    // light added never takes a face past white
+    change += spill * movie.k.y * (own + select(0.0, 0.09, night));
+    // light added counts less the nearer the face is to white; what still passes white is cut with the rest
     var out = max(c + select(change, change * saturate(1.15 - c), change > vec3f(0.0)), c * 0.45);
     // one mirror ray for faces that see sideways: the hue of what stands there, in the gloss (it only takes
     // colour away, so nothing washes out, and a white thing mirrored leaves a white face as it was)

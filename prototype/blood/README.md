@@ -109,7 +109,9 @@ The plane in view is kept as a map seen from above (colour and height, 1792 by 1
 when something but the camera changed or the view leaves it, and each lit pixel looks round in it
 (`shaders/movie.wgsl`). Lamps work with it. Everyday draws nothing of it and keeps no memory for it; Movie takes about
 32 MB of the card. The map holds one height a place: under a floating window nothing bounces, and a floating or
-slanted window counts as standing on the ground.
+slanted window counts as standing on the ground. The things (cube, lamp, weather) are not in it and are not lit by it,
+and the shadow of one that moves, or the light when the view turns, stays in it as it was until it is drawn again,
+which shows only as a faint tint.
 
 On an RTX 3090 at 1920x1080, shared with other programs, two videos playing and the camera moving (card time a
 picture, median / 95th; `--times`):
