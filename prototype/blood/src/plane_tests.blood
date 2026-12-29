@@ -1,0 +1,130 @@
+/// The rules of the apps on the plane, over any run of what a hand or an action can do to them.
+namespace desk.app
+
+fn desk_at() -> desk.geom.Rect { desk.geom.rect(660.0, 370.0, 600.0, 430.0) }
+
+fn outline_of(s: Slab) -> desk.geom.Rect { outline(s.x, s.y, s.w, s.h) }
+
+/// A start, a drag let go of, a resize by a corner, `app.move`, `app.resize`, lifting or putting down, use, or a
+/// close, of one app.
+fn do_one(mut pl: Plane, mut t: std.Tape) {
+    let what = if pl.slabs.is_empty() { 0u64 } else { t.pick(8) }
+    let x = t.pick(2000).to_i64() - 200
+    let y = t.pick(1400).to_i64() - 200
+    let w = LEAST_W + t.pick(500).to_i64()
+    let h = LEAST_H + t.pick(400).to_i64()
+    if what == 0 {
+        if pl.slabs.len() == 5 { return }
+        let s = pl.new_slab(1, w, h)
+        let at = pl.free_for(s.id, w, h, [x.to_f32(), y.to_f32()], desk_at(), 1.78, PUT_GAP)
+        s.x = at.0
+        s.y = at.1
+        pl.slabs.push(move s)
+        return
+    }
+    let i = t.pick(pl.slabs.len())
+    let id = pl.slabs[i].id
+    if what == 1 {
+        pl.move_slab(i, x, y)
+        pl.drop_slab(id, desk_at())
+    } else if what == 2 {
+        let edge_x: i64 = if t.pick(2) == 0 { -1 } else { 1 }
+        let edge_y: i64 = if t.pick(2) == 0 { -1 } else { 1 }
+        if pl.sized(i, edge_x, edge_y, w, h, desk_at()) is .Some(to) {
+            if edge_x < 0 { pl.slabs[i].x += pl.slabs[i].w - to.0 }
+            if edge_y < 0 { pl.slabs[i].y += pl.slabs[i].h - to.1 }
+            pl.slabs[i].w = to.0
+            pl.slabs[i].h = to.1
+        }
+    } else if what == 3 {
+        let to = pl.spot_for(i, x, y, desk_at())
+        pl.move_slab(i, to.0, to.1)
+    } else if what == 4 {
+        if !pl.overlaps(id, pl.slabs[i].x, pl.slabs[i].y, w, h, desk_at()) {
+            pl.slabs[i].w = w
+            pl.slabs[i].h = h
+        }
+    } else if what == 5 {
+        let _ = pl.set_floats(i, !pl.slabs[i].floats, desk_at())
+    } else if what == 6 {
+        pl.using = id
+        pl.raise(id)
+    } else {
+        let _ = pl.slabs.remove(i) catch { std.NotFound { .. } => { return } }
+    }
+}
+
+/// Lying ones keep off the desk and each other.
+fn lying_apart(pl: Plane) -> bool {
+    for i in 0..pl.slabs.len() {
+        if pl.slabs[i].floats { continue }
+        let r = outline_of(pl.slabs[i])
+        for o in pl.ground(desk_at(), pl.slabs[i].id) { if desk.place.hits(r, o) { return false } }
+    }
+    true
+}
+
+/// Of two that share ground one is higher: the floating one over the lying, the later used of two floating ones.
+fn one_higher(pl: Plane) -> bool {
+    for i in 0..pl.slabs.len() {
+        let a = pl.slabs[i]
+        for k in 0..pl.slabs.len() {
+            let b = pl.slabs[k]
+            if i == k || !desk.place.hits(outline_of(a), outline_of(b)) { continue }
+            if a.floats && !b.floats && (b.id != pl.using || a.used > b.used) && a.to_z <= b.to_z { return false }
+            if a.floats && b.floats && a.used > b.used && a.to_z <= b.to_z { return false }
+            if a.to_z == b.to_z { return false }
+        }
+    }
+    true
+}
+
+test "lying apps never overlap, and what shares ground with another is higher or lower than it" {
+    verify.property(seed: 7, trials: 300) { mut t =>
+        let pl = Plane { model: desk.scene.Model.new(), console: Consoled { open: false, at: desk.scene.first_place() } }
+        let good = true
+        for _ in 0..(1 + t.pick(24)) {
+            do_one(mut pl, mut t)
+            let _ = pl.relevel(0, true, desk_at(), 0.0)
+            if !lying_apart(pl) || !one_higher(pl) { good = false }
+        }
+        good
+    }
+}
+
+test "an app let go over another floats, and on free ground it lies" {
+    let pl = Plane { model: desk.scene.Model.new(), console: Consoled { open: false, at: desk.scene.first_place() } }
+    for at in [(0i64, 900i64), (1400, 900)] {
+        let s = pl.new_slab(1, 400, 300)
+        s.x = at.0
+        s.y = at.1
+        pl.slabs.push(move s)
+    }
+    pl.move_slab(1, 100, 950)
+    pl.drop_slab(2, desk_at())
+    assert pl.slabs[1].floats && pl.slabs[0].x == 0 && pl.slabs[0].y == 900
+    // put down, it goes to the nearest place with room, its gap kept
+    let to = pl.set_floats(1, false, desk_at())
+    assert to.is_some() && desk.place.clear([outline_of(pl.slabs[0])], outline_of(pl.slabs[1]), PUT_GAP.to_f32() - 1.0)
+    pl.move_slab(1, 1400, 900)
+    pl.drop_slab(2, desk_at())
+    assert !pl.slabs[1].floats
+}
+
+test "the console laid over the window in use rests on it, and the window comes up when it is used again" {
+    let pl = Plane { model: desk.scene.Model.new(), console: Consoled { open: true, floats: true, at: desk.scene.first_place() } }
+    let s = pl.new_slab(1, 700, 400)
+    s.x = 700
+    s.y = 400
+    let id = s.id
+    pl.slabs.push(move s)
+    pl.using = id
+    pl.raise(id)
+    pl.raise_console()
+    let _ = pl.relevel(0, true, desk_at(), 100.0)
+    assert(pl.slabs[0].to_z == 0.0)
+    assert(pl.console.to_z > 0.0)
+    pl.raise(id)
+    let _ = pl.relevel(0, true, desk_at(), 100.0)
+    assert(pl.slabs[0].to_z > pl.console.to_z + 100.0)
+}

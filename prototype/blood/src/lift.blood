@@ -31,15 +31,16 @@ fn Plane.ground(pl: Plane, desk_at: desk.geom.Rect, but: u32) -> Vec<desk.geom.R
 }
 
 /// Which slabs are up: those that float, the one being dragged (`held`), and the one in use while it lies under
-/// one of those (the console at `on` is one while it is `lifted`). The one that fills the view is not.
+/// one of those that was used before it (the console at `on` is one while it is `lifted`): what is laid over the
+/// one in use rests on it and does not lift it. The one that fills the view is not.
 fn Plane.up(pl: Plane, held: u32, on: desk.geom.Rect, lifted: bool) -> Vec<bool> {
     let out: Vec<bool> = []
     let filled: u32 = if pl.large is .Some(l) { l.id } else { 0 }
     for s in pl.slabs { out.push((s.floats || s.id == held) && s.id != filled) }
     if pl.slab_index(pl.using) is .Some(i) && !out[i] && pl.using != filled {
         let rects = pl.outlines_at()
-        for k in 0..pl.slabs.len() { if out[k] && desk.place.hits(rects[i], rects[k]) { out[i] = true } }
-        if lifted && desk.place.hits(rects[i], on) { out[i] = true }
+        for k in 0..pl.slabs.len() { if out[k] && pl.slabs[k].used < pl.slabs[i].used && desk.place.hits(rects[i], rects[k]) { out[i] = true } }
+        if lifted && pl.console.used < pl.slabs[i].used && desk.place.hits(rects[i], on) { out[i] = true }
     }
     out
 }
@@ -175,6 +176,26 @@ fn Page.on_slab(p: Page, i: u64, x: f32, y: f32) -> (f32, f32) {
     }
 }
 
+/// Lets slab `i` float, or puts it down, which moves it to the nearest place with room where its own is taken:
+/// then the corner it went to.
+fn Plane.set_floats(mut pl: Plane, i: u64, up: bool, desk_at: desk.geom.Rect) -> Option<(i64, i64)> {
+    let s = pl.slabs[i].clone()
+    pl.raise(s.id)
+    pl.slabs[i].floats = up
+    pl.slabs[i].right = .None
+    pl.slabs[i].bottom = .None
+    pl.slabs[i].near = .None
+    if up { return .None }
+    let taken = pl.ground(desk_at, s.id)
+    let size = outline(s.x, s.y, s.w, s.h)
+    if desk.place.clear(taken, size, 0.0) { return .None }
+    let at = desk.place.free(taken, size.w, size.h, PUT_GAP.to_f32(), [size.cx(), size.cy()], 1.0)
+    let x = at.0 + desk.scene.RIM.to_i64()
+    let y = at.1 + desk.scene.BAR.to_i64()
+    pl.move_slab(i, x, y)
+    .Some((x, y))
+}
+
 /// Lifts slab `i` to float, or puts it down on the nearest place with room; without `up`, the other one.
 fn Page.lift_app(mut p: Page, i: u64, up: Option<bool>) -> desk.act.Answer needs { host.wire.Wire, host.wire.Server } {
     let s = p.plane.slabs[i].clone()
@@ -182,22 +203,9 @@ fn Page.lift_app(mut p: Page, i: u64, up: Option<bool>) -> desk.act.Answer needs
     let want = up ?? !s.floats
     let answer = named(s.id)
     if want == s.floats { return answer }
-    p.plane.raise(s.id)
-    p.plane.slabs[i].floats = want
-    p.plane.slabs[i].right = .None
-    p.plane.slabs[i].bottom = .None
-    p.plane.slabs[i].near = .None
-    if !want {
-        let taken = p.plane.ground(p.footprint(), s.id)
-        let size = outline(s.x, s.y, s.w, s.h)
-        if !desk.place.clear(taken, size, 0.0) {
-            let at = desk.place.free(taken, size.w, size.h, PUT_GAP.to_f32(), [size.cx(), size.cy()], 1.0)
-            let x = at.0 + desk.scene.RIM.to_i64()
-            let y = at.1 + desk.scene.BAR.to_i64()
-            p.plane.move_slab(i, x, y)
-            answer.note = "at $x,$y"
-            p.show_put(s.id, (x + s.w / 2).to_f32(), (y + s.h / 2).to_f32())
-        }
+    if p.plane.set_floats(i, want, p.footprint()) is .Some(at) {
+        answer.note = "at ${at.0},${at.1}"
+        p.show_put(s.id, (at.0 + s.w / 2).to_f32(), (at.1 + s.h / 2).to_f32())
     }
     p.slabs_moved()
     p.things_old = true
@@ -206,10 +214,9 @@ fn Page.lift_app(mut p: Page, i: u64, up: Option<bool>) -> desk.act.Answer needs
 
 /// The dragged slab `id` is let go of: it lies down where there is room and else stays floating, and nothing else
 /// moves.
-fn Page.drop_slab(mut p: Page, id: u32) {
-    let .Some(i) = p.plane.slab_index(id) else { return }
-    if p.plane.is_large(id) { return }
-    let s = p.plane.slabs[i].clone()
-    p.plane.slabs[i].floats = !desk.place.clear(p.plane.ground(p.footprint(), id), outline(s.x, s.y, s.w, s.h), 0.0)
-    p.ink_old = true
+fn Plane.drop_slab(mut pl: Plane, id: u32, desk_at: desk.geom.Rect) {
+    let .Some(i) = pl.slab_index(id) else { return }
+    if pl.is_large(id) { return }
+    let s = pl.slabs[i].clone()
+    pl.slabs[i].floats = !desk.place.clear(pl.ground(desk_at, id), outline(s.x, s.y, s.w, s.h), 0.0)
 }

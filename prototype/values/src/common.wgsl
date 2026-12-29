@@ -241,6 +241,8 @@ fn leaning(d: Desk, h: f32) -> f32 {
     let far = length(max(vec2f(a, b), vec2f(0.0))) + min(max(a, b), 0.0);
     return far / spread(h);
 }
+// steps along the sweep of a solid's outline
+const SWEEP = 6;
 // how much of the sun the desk of sheet t hides from q, a point of the world
 fn desk_shadow(p: vec3f, t: Surf) -> f32 {
     // of a floating desk, seen as from one that lies
@@ -262,8 +264,14 @@ fn desk_shadow(p: vec3f, t: Surf) -> f32 {
     var a = 0.0;
     if level > low {
         let h = clamp(-dot(d.at - vec2f(d.size.x * 0.5, d.front * 0.5), d.sl) / max(dot(d.sl, d.sl), 1e-4), low, level);
-        let near = min(footprint(d, d.at + d.sl * h, d.size.y * cs.x) / spread(h), footprint(d, d.at + d.sl * level, d.size.y * cs.x) / spread(level));
-        a = cov(near, 1.0) * smoothstep(-0.5, 0.5, outline);
+        var near = footprint(d, d.at + d.sl * h, d.size.y * cs.x) / spread(h);
+        // steps between too: at a corner the nearest point of the sweep is not that of its middle
+        for (var i = 0; i <= SWEEP; i++) {
+            let k = mix(low, level, f32(i) / f32(SWEEP));
+            near = min(near, footprint(d, d.at + d.sl * k, d.size.y * cs.x) / spread(k));
+        }
+        // under a floating one there is no foot: the shadow goes on below it
+        a = cov(near, 1.0) * max(smoothstep(-0.5, 0.5, outline), smoothstep(0.5, 1.5, z0 - q.z));
     }
     // B: a golden section search, 16 steps: to a tenth of a px of height
     const GOLD = 0.618034;
@@ -376,6 +384,14 @@ fn occlude(s: u32, p_px: vec3f, self_obj: u32, styled: bool) -> Occ {
                     let h = clamp(-dot(at, sl) / max(dot(sl, sl), 1e-4), max(z0 - p.z, 0.0), dz);
                     var c = cov(sd(at + sl * h, half, r), soft(h, l));
                     c = max(c, cov(sd(at + sl * dz, half, r), soft(dz, l)));
+                    // near a corner of a tall sweep the nearest point is between; most points are far from one
+                    let foot_at = max(z0 - p.z, 0.0);
+                    if c < 0.999 && length(sl) * (dz - foot_at) * UNIT > 4.0 {
+                        for (var i = 1; i < SWEEP; i++) {
+                            let k = mix(foot_at, dz, f32(i) / f32(SWEEP));
+                            c = max(c, cov(sd(at + sl * k, half, r), soft(k, l)));
+                        }
+                    }
                     o.sun *= 1.0 - c * w;
                 }
                 let close = exp(-max(d, 0.0) / (dz * 0.7 * g.mat.w));
