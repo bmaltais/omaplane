@@ -211,11 +211,54 @@ fn Plane.rooms(pl: Plane, ids: [u32]) -> Option<(desk.geom.Rect, desk.geom.Rect)
     out
 }
 
-/// A member's window has come to its own place: its tray holds it there, and one that was made round its empty
-/// slab alone, and cannot grow to it, comes round it.
-fn Plane.follow(mut pl: Plane, id: u32) {
+/// How far out each side of `r` is, left, top, right, bottom: more is further out for all four.
+fn sides(r: desk.geom.Rect) -> [f32; 4] { [-r.x, -r.y, r.x + r.w, r.y + r.h] }
+
+/// The one rule for a member that changed by itself (a window's new size or own place, the console's columns, a
+/// thing's size): it was `was`. A side of it that moved takes the tray's side with it, a margin off, where it moved
+/// out, or where the tray's side held it (the other members stay held). The tray goes as far as the ground is free;
+/// where that leaves the member under the name, the member goes below it.
+fn Plane.follow(mut pl: Plane, id: u32, was: desk.geom.Rect) {
     let g = pl.group_of(id)
-    if g != 0 && !pl.grow_for(g, id) && pl.members(g).len() == 1 { let _ = pl.fit_group(g) }
+    let r = pl.object(id).outline()
+    if g == 0 || (r.x == was.x && r.y == was.y && r.w == was.w && r.h == was.h) { return }
+    let t = pl.object(g)
+    let has = t.outline()
+    let had = sides(headed(was))
+    let is = sides(headed(r))
+    let need = sides(room_round(r))
+    let out = sides(has)
+    // what the other members keep a side at
+    let others: [f32; 4] = [-ENDLESS, -ENDLESS, -ENDLESS, -ENDLESS]
+    for m in pl.members(g) {
+        if m == id { continue }
+        let held = sides(room_round(pl.object(m).outline()))
+        for i in 0..4u64 { others[i] = std.f32.max(others[i], held[i]) }
+    }
+    for i in 0..4u64 {
+        if is[i] > had[i] {
+            out[i] = std.f32.max(out[i], need[i])
+        } else if is[i] < had[i] && out[i] - had[i] <= TRAY_MARGIN {
+            out[i] = std.f32.min(out[i], std.f32.max(need[i], others[i]))
+        }
+    }
+    let want = from_to(-out[0], -out[1], std.f32.max(out[2], TRAY_LEAST[0] - out[0]), std.f32.max(out[3], TRAY_LEAST[1] - out[1]))
+    if desk.place.stopped(has, pl.holding(g, want), pl.not_of(g, [id]), 0.0) is .Some(to) { pl.put(t.covering(to)) }
+    let tray = pl.object(g).outline()
+    // one that was made round its empty slab alone, and could not grow to it, comes round it
+    if !tray.has(r.cx(), r.cy()) && pl.members(g).len() == 1 { let _ = pl.fit_group(g) }
+    if desk.place.hits(name_strip(pl.object(g).outline()), r) && pl.place_in(g, id, [r.cx(), r.cy()]) is .Some(to) {
+        pl.move_to(id, to, riders_of(pl.objects, id, pl.floor))
+        let _ = pl.grow_for(g, id)
+    }
+}
+
+/// The ground window `id` may not be sized over, or grow onto: what lies in its way, and the trays it is not of.
+fn Plane.against(pl: Plane, id: u32) -> Vec<desk.geom.Rect> {
+    let out = in_way(pl.objects, pl.object(id))
+    let own = pl.group_of(id)
+    for t in pl.objects { if t.mat && !t.gone && t.id != own { out.push(t.outline()) } }
+    out
 }
 
 /// The tray just round its members; an empty one keeps its size. False where that would cover what is not theirs.
@@ -409,15 +452,15 @@ fn Plane.group_called(pl: Plane, which: str) -> Option<u32> {
     .None
 }
 
-/// The corner for a new window of `w` by `h` that opens in the group in use: the free place in or nearest its tray
-/// where the tray can grow to hold it. None where there is none: it opens on no tray.
-fn Plane.free_in_group(pl: Plane, g: u32, id: u32, w: i64, h: i64, aspect: f32, gap: i64) -> Option<(i64, i64)> {
+/// The corner for a window of `w` by `h` in group `g`: the free place nearest to `near` in or beside its tray where
+/// the tray can grow to hold it. None where there is none.
+fn Plane.free_in_group(pl: Plane, g: u32, id: u32, w: i64, h: i64, near: [f32; 2], aspect: f32, gap: i64) -> Option<(i64, i64)> {
     let t = pl.object(g).outline()
     let taken = taken_for(pl.objects, pl.object(id))
     for b in pl.shut_to(g, [id]) { taken.push(b) }
     taken.push(name_strip(t))
     let size = outline(0, 0, w, h)
-    let .Some(at) = room_among(taken, size.w, size.h, gap.to_f32(), [t.cx(), t.cy()], aspect) else { return .None }
+    let .Some(at) = room_among(taken, size.w, size.h, gap.to_f32(), near, aspect) else { return .None }
     .Some((at.x.to_i64() + desk.scene.RIM.to_i64(), at.y.to_i64() + desk.scene.BAR.to_i64()))
 }
 

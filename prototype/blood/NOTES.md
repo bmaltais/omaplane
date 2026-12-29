@@ -1227,8 +1227,11 @@ table, and nothing draws them).
 - **Decided:** a window put under the name is not moved, the tray grows up (moved only when it cannot); a
   non-member left half on a tray is set off it; `app.move` onto a tray joins it, as a drop does; a new cube opens
   in the group in use as an app does; fitting refuses when something foreign lies between the members.
-- Not covered: a member's window that grows by itself where the tray cannot (it sticks out, and may reach the
-  name of another part of its own tray).
+- **A member that changes by itself** (`Plane.follow`, one function for a window, the console's columns and a cube):
+  the tray's side goes with the member's side that moved, out where it grew, in only where the tray's side held it
+  (within the margin), so nothing is remembered and a size set by hand stays. `desk.place.stopped` gives partial
+  growth; under the name the member goes below it. `Plane.against` (what lies, and foreign trays) is what a window
+  may not grow onto or be sized over.
 - Belonging is `Plane.belong`, not a field of the object, so that a window its shell brings back later is still
   in: the shell's note carries the number its slab had, and `Plane.renumber` moves the belonging to the new one.
 - Driven by hand in a hidden session, which found: a member took no clicks (all tops are as high as the tray's,

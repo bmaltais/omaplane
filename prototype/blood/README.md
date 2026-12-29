@@ -351,6 +351,10 @@ object used last, or the one last gone to) opens in it; else nowhere on a tray.
 
 - The name has a strip along the top that is its own, at the size a title bar's words keep on the screen. What is
   dropped or started there stays and the tray grows up over it; where it cannot, the newcomer goes below the name.
+- A window that grows or shrinks by itself (a terminal's cells, a video's size; the console's columns and a cube
+  too) takes its tray's side with it, a margin off: out where it grew, and in where that side held it. A side you
+  set wider stays. Where the ground is not free the tray stops and the member goes on over its rim, never under the
+  name; a window that would grow onto another tray makes way instead.
 - A tray never lies over another tray, nor under what is not its own: it grows, is made, moved and resized only
   where the ground is free, and what is dropped half on a tray with its middle off it is set beside it. Nothing
   else is ever pushed. With no room in or beside it, a newcomer stays out.
