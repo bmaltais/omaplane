@@ -295,7 +295,8 @@ with_app() { # arguments of the desk
   mkdir -p "$XDG_DATA_HOME/applications"
   : >"$dir/alpha.log"
   printf '[Desktop Entry]\nType=Application\nName=Alpha Shell\nExec=%s python3 -I %s/tools/termlog.py %s/alpha.log\n' "$term" "$here" "$dir" >"$XDG_DATA_HOME/applications/test-alpha.desktop"
-  run --do 'app.start test-alpha' --do 'thing.start cube' "$@"
+  # placed by hand: where a new one goes depends on how long it takes to start
+  run --do 'app.start test-alpha' --do 'app.move slab.1 296 446' --do 'thing.start cube' "$@"
   await "the app is there" plane "slab.1 running"
   await "the cube is there" things "thing.2 at"
   sleep 0.6
