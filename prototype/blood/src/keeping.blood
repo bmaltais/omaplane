@@ -1,0 +1,96 @@
+/// What is kept over a restart, a line an object in $XDG_STATE_HOME/omaplane/plane: where it is, what holds it up,
+/// whether it is there, a stander's size. Those with a card of their own; a window's shell brings it back (kept.blood).
+namespace desk.app
+
+/// What is to be written: `NAME app A id N KEY VALUE ...`, in the order of use, so that those that float come back
+/// stacked as they were. `NAME.at_start`, a setting, says whether it is there at a start.
+fn Plane.written(pl: Plane, habit: desk.editor.Habit) -> str {
+    let kept: Vec<Object> = []
+    for c in pl.cards { kept.push(pl.object(c.id)) }
+    kept.sort_by_key { o => o.used }
+    let out: str = ""
+    for o in kept {
+        let c = pl.card(o.id)
+        out.push("${c.name} app ${c.app_id} id ${o.id} open ${!o.gone} floats ${o.floats} lifted ${o.lifted} x ${whole_px(o.at[0])} y ${whole_px(o.at[1])}")
+        if o.stands { out.push(" half ${whole_px(o.half)}") }
+        if habit.get("${c.name}.at_start") is .Some(v) { out.push(" at_start ${v > 0.5}") }
+        out.push("\n")
+    }
+    out
+}
+
+/// The objects as they were left. A word that is not understood keeps what it would be without it.
+fn Plane.recall(mut pl: Plane, text: str, mut habit: desk.editor.Habit) {
+    for line in std.text.split(text, "\n") {
+        let words = std.text.split(line, " ")
+        if words.len() < 3 { continue }
+        let name: str = words[0].clone()
+        if pl.named(name).is_none() {
+            // its app makes it again, under its number
+            let app: str = if words[1] == "app" && words.len() > 4 { words[2].clone() } else { "" }
+            let number = std.num.parse_u32(if app.is_empty() { "" } else { words[4] }) catch { std.Malformed { .. } | std.Overflow { .. } => { continue } }
+            if !pl.make_again(app, number) { continue }
+        }
+        let .Some(id) = pl.named(name) else { continue }
+        let o = pl.object(id)
+        let k: u64 = 1
+        while k + 1 < words.len() {
+            let key: str = words[k].clone()
+            let value: str = words[k + 1].clone()
+            k += 2
+            if key == "open" { o.gone = value == "false" }
+            if key == "floats" {
+                o.floats = value == "true"
+                o.lifted = o.floats
+            }
+            if key == "lifted" { o.lifted = value == "true" }
+            if key == "at_start" { let _ = habit.put("$name.at_start", if value == "false" { 0.0 } else { 1.0 }) }
+            if key == "x" || key == "y" || key == "half" {
+                let v = std.num.parse_f32(value) catch { std.Malformed { .. } => { continue } }
+                if key == "half" { o = o.sized(v) } else { o.at[if key == "x" { 0u64 } else { 1u64 }] = std.f32.clamp(v, -FAR.to_f32(), FAR.to_f32()) }
+            }
+        }
+        if habit.get("$name.at_start") is .Some(v) && v < 0.5 { o.gone = true }
+        pl.put(o)
+        if o.floats { pl.raise(id) }
+    }
+}
+
+fn state_file(name: str) -> Option<str> needs { std.sys.Env } {
+    if std.sys.Env.var("XDG_STATE_HOME") is .Some(dir) && !dir.is_empty() { return .Some("$dir/omaplane/$name") }
+    if std.sys.Env.var("HOME") is .Some(home) && !home.is_empty() { return .Some("$home/.local/state/omaplane/$name") }
+    .None
+}
+
+/// Reads what was kept, at the start. Until there is that file, the one an object had to itself before is read:
+/// its lines make one of this one's.
+fn Page.read_kept(mut p: Page) needs { std.sys.Env, std.sys.Fs } {
+    let .Some(file) = state_file("plane") else { return }
+    let text: str = std.sys.Fs.read_text(file) catch {
+        std.sys.IoError { .. } | std.Malformed { .. } => {
+            let .Some(old) = state_file(KEPT_ALONE) else { return }
+            let lines: str = std.sys.Fs.read_text(old) catch { std.sys.IoError { .. } | std.Malformed { .. } => { return } }
+            "$KEPT_ALONE ${lines.replace("\n", " ")}"
+        }
+    }
+    p.plane.recall(text, mut p.settings.habit)
+    p.still_things()
+    p.layout()
+}
+
+/// Writes what is to be kept when it is not what `written` says was written last. Why it could not, else ""; said
+/// once, as the same is not tried again.
+fn Page.keep(p: Page, mut written: str) -> str needs { std.sys.Env, std.os.Libc } {
+    let now = p.plane.written(p.settings.habit)
+    if now == written || p.v.hands.hold is .Move { .. } { return "" }
+    written = now.clone()
+    let .Some(file) = state_file("plane") else { return "" }
+    let why: str = ""
+    try {
+        std.fs_ops.ensure_parent(file)?
+        std.fs_ops.write_atomic(file, std.bytes.of_str(now).view_of())?
+    } catch {
+        std.os.Errno { code } => { why = "$file: errno $code" }
+    }
+    why
+}

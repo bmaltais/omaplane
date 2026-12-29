@@ -39,14 +39,11 @@ first places), `parts` holds only the page shown, and `Plane.sync` answers one v
   `OMAPLANE_START`.
 - New slabs keep clear of the four columns' place too (`room_kept`), so the console always has room for two apps.
   What the user moves counts where it lies.
-- The console is an app (`console_app.blood`): `Plane.console` has its place (one value, `first_place` until it is
-  moved), open, floats and height. Its footprint is what it takes among lying things, nowhere when closed or
-  floating; `Scene.stand` is where it is drawn. Closed, the mixer is shut and the loop does not redial.
-- One rule for what is over what: `desk.place.clearance` over `Solid`s (outline, height, how high its top is as
-  built). Windows and the console use it (`heights`); "is there room here" is `desk.place.clear` over
-  `Plane.ground`. Not on it yet: the cube (`support_at`, which follows the console's slope by `console_height`, and
-  `highest_support`), the cube's own room (`things_taken`, `taken`) and `room_beside` (sounding.blood).
-- Settings are not kept over restarts (only presets are), so `console.at_start` is kept in the console's own file.
+- The console is an app (`console_app.blood`): where it is, whether it is open and floats and how high are its
+  object's (on_the_plane.blood), as any window's; `Scene.stand` is where it is drawn. Closed, the mixer is shut and
+  the loop does not redial.
+- Settings are not kept over restarts (only presets are), so `console.at_start` is kept on the console's line of the
+  plane's file (keeping.blood).
 - `tools/headless.sh` unsets `PULSE_*` and `PIPEWIRE_*`: no hidden desk reaches the person's sound. A check that
   wants sound starts a server of its own and hands it in (`tools/sound.sh`).
 - A part is found again by its name after a relayout: column parts change their numbers when a column comes.
@@ -442,11 +439,23 @@ One rule for every object's shadow on every other; `desk_shadow`, the things' ow
   from the lamp (a perspective onto the ground; what is above the lamp falls outside), drawn again when a lamp
   moves, which is every frame a cube hops: left until a mesh of an app must hide a lamp.
 
-**Open:** a thing's ring on a floating app is cut off along a line, at a leaning view (seen before and after this
-work). The app is drawn by `geom.lifted_matrix` (placed as if lying, depth a chord), the ring by the true
-perspective (`surfs[0].m`), so the ring's depth can fall behind the app's picture. Its depth wants the matrix of
-the sheet it lies on; whether the thing itself should be drawn by that matrix too (it moves some px against the
-picture under it, more towards the screen's edges) goes with it, and with the pointer's hit test.
+**A stander is seen where what carries it shows its place** (2026-12-28, `prototype/blood-seat`, issue 46). A
+floating object is drawn by `geom.lifted_matrix` (placed as if lying, depth a chord), a thing and its ring were
+drawn by the true perspective: the ring fell behind a high app's picture, and body and ring were not over the
+place where shadow and light fall. One rule for any object on any object:
+
+- `object.blood` `footing_of`: what a stander stands on, how high, and how high that floats (between two, coming
+  down off an edge, both go over smoothly).
+- The body is drawn with its foot moved to the point of the true level seen where the carrier's matrix shows the
+  place (`geom.stood_at`, `Sight.stander` in pick.blood, the same for drawing and pointer). Shadow and light keep
+  the true place. On what does not float it moves by nothing.
+- The ring is a mark on the carrier's top, a quad on that sheet by that sheet's matrix, cut at its outline
+  (`Scene.tops`, thing.wgsl `vs_ring`). Ground, slab and each panel of the console alike. What stands out of a
+  top (keys, dials) is now over the ring; before it was drawn across them. The pointer takes the ring only on the
+  carrier, so not where it is cut.
+- A held thing's place is sought from the highest height down (`Sight.held`): a bisection alone lost a high app
+  near its edge, where the low heights are off it.
+- The shadow that was cut at the same line was gone already with the one shadow from the sun.
 
 ## Shadows on apps (2026-12-28, `prototype/blood-shade`)
 
@@ -504,14 +513,13 @@ Standing on windows (2026-12-28, `prototype/blood-stand`; src/stand.blood, `tool
   half-size more; reduced motion: a step.
 - A moved window carries the things on it, as part of the same undo step. A window keeps off only the things it
   does not already touch. A closed or shrunk window lets them down where they are, at once.
-- Its ring lies on what it stands on and nowhere else (thing.wgsl `fs_ring`), cut where that ends.
+- Its ring lies on what it stands on and nowhere else (thing.wgsl `vs_ring`), cut where that ends.
 - On a window only the body and a ring that shows take the pointer; the ring shows while pointed at or focused.
 - While an app fills the view everything is on the ground, as before.
 - Not surfaces: menus that reach past their slab.
-- **The console too** (`prototype/blood-lift`): level panel and leaning one, one height function
-  (`console_height`, desk.blood). On the slope a thing stands as high as its body's far side needs (0.74 half
+- **The console too** (`prototype/blood-lift`): level panel and leaning one, one height function (now the
+  wedge of its solid, `console_solid`). On the slope a thing stands as high as its body's far side needs (0.74 half
   sizes up the slope), which with its 38 px of hover clears the dials and keys, so their heights are not asked.
-  The ring's depth is taken 20 px nearer the eye on the console, so that it goes on across the raised parts.
 
 ## The pointer (2026-12-28, `prototype/blood-actions`)
 
@@ -738,8 +746,8 @@ drag no longer snaps to the nearest free place; `app.move` (the action) still do
 - Up: the floating, the dragged, and the last app given the keys while it lies under one of those (`Slab.to_z`,
   `Plane.using`). Undo keeps only `floats`; the trade is the view's own.
 - **A floating app is not drawn larger.** A true lift scales it by perspective and blurs its pixels, so its sheet's
-  matrix only moves it as the lean moves a height (`geom.lifted_matrix`); straight down it is texel for pixel. The
-  cube and lamps keep true perspective, so at a screen edge their light and ring on it may be some 10 px off.
+  matrix only moves it as the lean moves a height (`geom.lifted_matrix`); straight down it is texel for pixel. What
+  stands on it is moved with it (above); lamps keep true perspective.
 - Each height in use has a level sheet of its own, so `occlude` casts on all below; `gpu.blood` holds 72 sheets.
 - Over the desk a floating app also rises by the panel's height there, so it cannot cut through it.
 - A drag takes the things that rode when it began, not those it passes over: a cube under a floating app is on it.
@@ -812,8 +820,15 @@ The owner's rule: the camera stays, the window comes to it; one movement, the sa
   wedge) and a stander's ball and ring; `Page.under` says what the part met does. Where it differs from before: what
   floats above a thing is met before it, as it is drawn; a thing's ring takes hold on the console too; a right
   click on a thing's ring or the ground beside it has the thing's menu (it had the ground's).
-- **Left:** undo and restart states (they do not record whether a floating one was lifted, so one put back floating
-  may later come to lie); menu rows, search and `app.*` still find each kind by name.
+- **One state for undo, one way to keep** (`prototype/blood-objects4`): a step holds place, size (the app's own),
+  floats, lifted, gone and order of use for any object, so what comes back is up again if it was. What has a card of
+  its own (no window) is kept over restarts by its name; an app makes it again if it is not there (`make_again`).
+- **By object, not by kind:** an object's card (name, app id, title, words, icon, whether it moves) and `hides` (the
+  desk keeps it on hand: closing puts it away) are all the list, the search, the menu and `app.*` look at. An app
+  hands over only what it alone has (`Page.handed_over`: the cube's rows).
+- Behaviour that changed with it: cubes are kept over restarts; the console is in `app.list` while open and takes
+  every `app.*` when it is focused; an app name may be any object's title or app id; a cube's menu is titled
+  "Glowing cube"; the console's Close row shows Ctrl+W.
 
 ## The transport keys (2026-12-28)
 

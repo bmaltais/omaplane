@@ -85,6 +85,8 @@ rests() {
   [ "$(frames)" = "$a" ] || fail "$1: $(($(frames) - a)) frames in half a second while it should rest"
 }
 run() {
+  # nothing of the run before: the cubes are kept now
+  rm -f "${XDG_STATE_HOME:?}/omaplane/plane"
   build/desk --demo-sound --stats "$@" >"$log" 2>&1 &
   desk=$!
 }
@@ -232,7 +234,8 @@ if [ "$part" = day ]; then
   # a long drag: the middle, high over the held point, is seen farther out or in by perspective
   [ "$offsets" -le 22 ] || fail "onto the console: the grabbed point left the pointer by $offsets px"
   IFS=, read -r x y <<<"$(of 1 seen)"
-  drag "$x" $((y + 68)) 0 -170 17 1
+  # by its ring at the side: in front it goes past the console's edge, where it is cut and takes no pointer
+  drag $((x + 78)) "$y" 0 -170 17 1
   high=$(of 1 lift)
   [ "${high%.*}" -ge 40 ] || fail "not up on the leaning panel: $(last things)"
   [ "$(tr ' ' '\n' <<<"$lifts" | sed '/^$/d' | sort -n -C && echo up)" = up ] || fail "up the leaning panel not rising all the way: $lifts"

@@ -124,7 +124,7 @@ part_day() {
   wtype -s 100 -d 20 'console at start'
   logged "no setting" "$dir/desk.log" '^search: .*\[Console at start\]'
   wtype -s 100 -k Return
-  logged "not kept" "$XDG_STATE_HOME/omaplane/console" '^at_start false'
+  logged "not kept" "$XDG_STATE_HOME/omaplane/plane" '^console .* at_start false'
   stop
   start
   is "with console.at_start off" "open false"

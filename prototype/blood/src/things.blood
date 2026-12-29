@@ -22,6 +22,7 @@ const MORPH: f32 = 1.6
 /// Degrees turned for a px dragged.
 const TURN_PER_DRAG: f32 = 0.55
 pub const MOST_THINGS: u64 = 8
+const CUBE_APP: str = "omaplane.cube"
 
 @derive(Copy)
 struct Thing {
@@ -163,19 +164,25 @@ fn Page.still_things(mut p: Page) {
     p.things_old = true
 }
 
+/// A cube of half size `half` at `at`, as object `id`.
+fn Plane.add_thing(mut pl: Plane, id: u32, at: [f32; 2], half: f32) {
+    pl.last_id = std.num.max(pl.last_id, id)
+    pl.put(thing_object(id, at, half))
+    pl.cards.push(Card { id, name: thing_name(id), app_id: CUBE_APP, title: "Glowing cube", moves: true })
+    pl.things.push(new_thing(id))
+}
+
+/// Object `id` of app `app_id` again, after a restart; false when that app makes none, or no more.
+fn Plane.make_again(mut pl: Plane, app_id: str, id: u32) -> bool {
+    if app_id != CUBE_APP || pl.things.len() >= MOST_THINGS || object_index(pl.objects, id).is_some() { return false }
+    pl.add_thing(id, [0.0, 0.0], CUBE_HALF)
+    true
+}
+
 fn Plane.thing_index(pl: Plane, id: u32) -> Option<u64> {
     for i in 0..pl.things.len() { if pl.things[i].id == id { return .Some(i) } }
     .None
 }
-
-/// The place in the list of the thing named thing.N.
-fn Plane.thing_called(pl: Plane, name: str) -> Option<u64> {
-    for i in 0..pl.things.len() { if thing_name(pl.things[i].id) == name { return .Some(i) } }
-    .None
-}
-
-/// The name of app `id` for the actions: a thing's, or a slab's.
-fn Page.app_name(p: Page, id: u32) -> str { if id == CONSOLE_APP { "console" } else if p.plane.thing_index(id) is .Some(_) { thing_name(id) } else { slab_name(id) } }
 
 /// The free place nearest to `near` for the square of a thing of half size `half`, clear of `taken`: its middle.
 fn free_square(taken: Vec<desk.geom.Rect>, half: f32, near: [f32; 2], aspect: f32, gap: f32) -> [f32; 2] {
@@ -193,12 +200,11 @@ fn Page.start_thing(mut p: Page, what: str) -> desk.act.Answer needs { host.wire
     let id = p.plane.last_id
     // a new one stands on free ground
     let o = thing_object(id, [0.0, 0.0], CUBE_HALF)
-    o.at = free_square(taken_for(p.plane.objects, o), CUBE_HALF, p.middle(), p.aspect(), 24.0)
-    p.plane.put(o)
-    p.plane.things.push(new_thing(id))
+    let at = free_square(taken_for(p.plane.objects, o), CUBE_HALF, p.middle(), p.aspect(), 24.0)
+    p.plane.add_thing(id, at, CUBE_HALF)
     p.still_things()
     // the view moves only if it could not be seen
-    let f = o.outline()
+    let f = p.plane.object(id).outline()
     let w = p.v.w.to_f32()
     let h = p.v.h.to_f32()
     let seen = true
@@ -212,24 +218,22 @@ fn Page.start_thing(mut p: Page, what: str) -> desk.act.Answer needs { host.wire
 
 /// Gives thing `id` a size: its edge, px.
 fn Page.size_thing(mut p: Page, id: u32, edge: f32) -> desk.act.Answer {
-    let o = p.plane.object(id)
-    let sized = thing_object(id, o.at, std.f32.clamp(edge * 0.5, HALF_LEAST, HALF_MOST))
-    o.half = sized.half
-    o.mark = sized.mark
-    o.solid = sized.solid
-    p.plane.put(o)
+    p.plane.put(p.plane.object(id).sized(edge * 0.5))
     p.things_old = true
     p.answer(id)
 }
 
-/// Turns a thing by a drag of `right down` px as seen.
-fn Page.turn_thing(mut p: Page, i: u64, right: f32, down: f32) -> desk.act.Answer {
-    // the screen's two ways as they lie on the plane
+/// What a drag of `right down` px as seen turns about, as long as the drag: across it turns about the screen's up
+/// and down, down about its across, so that the near side follows the hand.
+fn Page.drag_axis(p: Page, right: f32, down: f32) -> [f32; 3] {
     let across = desk.geom.into_plane(p.v.camera.at, [1.0, 0.0, 0.0])
     let along = desk.geom.into_plane(p.v.camera.at, [0.0, 1.0, 0.0])
-    // a drag across turns it about the screen's up and down, a drag down about its across: the near side
-    // follows the hand
-    let axis: [f32; 3] = [along[0] * right - across[0] * down, along[1] * right - across[1] * down, 0.0]
+    [along[0] * right - across[0] * down, along[1] * right - across[1] * down, 0.0]
+}
+
+/// Turns a thing by a drag of `right down` px as seen.
+fn Page.turn_thing(mut p: Page, i: u64, right: f32, down: f32) -> desk.act.Answer {
+    let axis = p.drag_axis(right, down)
     let far = std.f32.sqrt(axis[0] * axis[0] + axis[1] * axis[1])
     if far > 0.000001 {
         p.plane.things[i].turned = after(about(unit3(axis), far * TURN_PER_DRAG * std.f32.PI / 180.0), p.plane.things[i].turned)
@@ -242,10 +246,9 @@ fn Page.turn_thing(mut p: Page, i: u64, right: f32, down: f32) -> desk.act.Answe
 /// Lets a thing swing on at `right down` px a second of drag; nothing while it stands still.
 fn Page.swing_thing(mut p: Page, i: u64, right: f32, down: f32) -> desk.act.Answer {
     if p.things_move() {
-        let across = desk.geom.into_plane(p.v.camera.at, [1.0, 0.0, 0.0])
-        let along = desk.geom.into_plane(p.v.camera.at, [0.0, 1.0, 0.0])
         let k = TURN_PER_DRAG * std.f32.PI / 180.0
-        let spin: [f32; 3] = [(along[0] * right - across[0] * down) * k, (along[1] * right - across[1] * down) * k, 0.0]
+        let axis = p.drag_axis(right, down)
+        let spin: [f32; 2] = [axis[0] * k, axis[1] * k]
         let fast = std.f32.sqrt(spin[0] * spin[0] + spin[1] * spin[1])
         let held = std.f32.min(1.0, 14.0 / std.f32.max(fast, 0.001))
         p.plane.things[i].spin = [spin[0] * held, spin[1] * held, 0.0]
@@ -279,19 +282,11 @@ fn Page.next_thing(mut p: Page, i: u64) -> desk.act.Answer needs { std.sys.Fs } 
     p.answer(id)
 }
 
-/// The thing a call of an app's action means: the one named, or with no name the focused one, when no slab has
-/// the keys or is focused.
-fn Page.meant_thing(p: Page, c: desk.act.Call) -> Option<u64> {
-    if c.text("app") is .Some(name) { return p.plane.thing_called(name) }
-    if p.plane.slab_index(p.v.hands.keys).is_some() || p.plane.slab_index(p.slab_of(p.v.seat.focus)).is_some() { return .None }
-    p.plane.thing_index(p.v.thing)
-}
-
 /// The thing actions.
 fn Page.thing_action(mut p: Page, verb: desk.act.Verb, c: desk.act.Call) -> desk.act.Answer needs { host.wire.Wire, host.wire.Server, std.sys.Fs } {
     if verb == .ThingStart { return p.start_thing(c.text("what") ?? "cube") }
     let name: str = c.text("thing") ?? thing_name(p.v.thing)
-    let .Some(i) = p.plane.thing_called(name) else { return desk.act.no("there is no thing called '$name' on the plane") }
+    let .Some(i) = p.plane.thing_index(p.plane.named(name) ?? 0) else { return desk.act.no("there is no thing called '$name' on the plane") }
     match verb {
         .ThingTurn => p.turn_thing(i, c.number("right") ?? 0.0, c.number("down") ?? 0.0)
         .ThingSpin => p.swing_thing(i, c.number("right") ?? 0.0, c.number("down") ?? 0.0)
@@ -300,13 +295,30 @@ fn Page.thing_action(mut p: Page, verb: desk.act.Verb, c: desk.act.Call) -> desk
     }
 }
 
-/// The things among the apps of a listing: each by its square.
-fn Page.list_things(p: Page, mut apps: Vec<AppRow>) {
-    let state: str = if p.things_move() { "running" } else { "still" }
-    for t in p.plane.things {
-        let f = p.plane.object(t.id).outline()
-        apps.push(AppRow { name: thing_name(t.id), app_id: "omaplane.cube", title: "Glowing cube", x: std.f32.round(f.x).to_i64(), y: std.f32.round(f.y).to_i64(), w: std.f32.round(f.w).to_i64(), h: std.f32.round(f.h).to_i64(), state: state.clone(), floating: false })
-    }
+/// What an object's app hands over for its menu: the name its last choice is remembered by, and its rows.
+fn Page.handed_over(p: Page, id: u32) -> (str, Vec<desk.scene.MenuRow>) {
+    if p.plane.thing_index(id) is .None { return ("app", []) }
+    ("thing", cube_rows(thing_name(id), p.settings.habit))
+}
+
+/// A row that moves a setting of the cube's.
+fn step(group: u32, name: str, id: str, by: f32) -> desk.scene.MenuRow { desk.scene.row(group, name, desk.act.call("setting.step").word("id", id).num("by", by)) }
+
+/// The cube's own rows: its shapes, colours and light.
+fn cube_rows(name: str, habit: desk.editor.Habit) -> Vec<desk.scene.MenuRow> {
+    let glow: Vec<desk.scene.MenuRow> = [
+        step(0, "Brighter", "cube.brightness", 4.0), step(0, "Dimmer", "cube.brightness", -4.0)
+        step(1, "Farther", "cube.reach", 5.0), step(1, "Nearer", "cube.reach", -5.0)
+        step(2, "Faster", "cube.speed", 5.0), step(2, "Slower", "cube.speed", -5.0)
+    ]
+    let turn: str = if habit.cube_paused { "Resume" } else { "Pause" }
+    [
+        desk.scene.row(0, "Next shape", desk.act.call("thing.next").word("thing", name))
+        desk.scene.keyed(0, turn, "P", desk.act.call("setting.set").word("id", "cube.paused").num("value", if habit.cube_paused { 0.0 } else { 1.0 }))
+        desk.scene.under(1, "Colour", desk.scene.choices("cube.colour", ["Accent", "Goes round"], habit.cube_colour))
+        desk.scene.under(1, "Shape", desk.scene.choices("cube.shape", ["In turn", "Cube", "Ball", "Ring"], habit.cube_shape))
+        desk.scene.under(1, "Glow", glow)
+    ]
 }
 
 /// The things on one line, for the checks: where each is, how large, how high it stands, turned and shaped, and
@@ -316,7 +328,8 @@ fn Page.things_line(p: Page) -> str {
     for t in p.plane.things {
         let q = t.turned
         let o = p.plane.object(t.id)
-        let at = desk.geom.project([o.at[0], o.at[1], p.thing_height(t)], p.v.w.to_f32(), p.v.h.to_f32(), p.v.camera.at)
+        let drawn = p.drawn_at(t)
+        let at = desk.geom.project([drawn[0], drawn[1], p.thing_height(t)], p.v.w.to_f32(), p.v.h.to_f32(), p.v.camera.at)
         out.push(" | ${thing_name(t.id)} at ${std.f32.round(o.at[0])},${std.f32.round(o.at[1])} edge ${std.f32.round(2.0 * o.half)} lift ${std.f32.round(p.support(t))} seen ${std.f32.round(at.0)},${std.f32.round(at.1)} shape ${t.from}>${t.to} morph ${std.f32.round(t.morph * 100.0)} turned ${std.f32.round(q[0] * 100.0)},${std.f32.round(q[1] * 100.0)},${std.f32.round(q[2] * 100.0)},${std.f32.round(q[3] * 100.0)}")
     }
     out

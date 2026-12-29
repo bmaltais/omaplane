@@ -76,6 +76,8 @@ drag() { # from x y, by dx dy
 }
 run() {
   stop
+  # nothing of the run before: the cubes are kept now
+  rm -f "${XDG_STATE_HOME:?}/omaplane/plane"
   [ ! -f "$out/desk.log" ] || cat "$out/desk.log" >>"$out/earlier.log"
   : >"$out/desk.log"
   build/desk --demo-sound --stats --night "$@" >"$out/desk.log" 2>&1 &

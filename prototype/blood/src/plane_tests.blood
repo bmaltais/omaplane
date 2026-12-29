@@ -6,7 +6,7 @@ const FLOOR: f32 = -10.0
 
 /// A plane with its console, open or shut.
 fn new_plane(open: bool) -> Plane {
-    let pl = Plane { model: desk.scene.Model.new(), objects: [console_object(desk.scene.first_place())] }
+    let pl = Plane { model: desk.scene.Model.new(), objects: [console_object(desk.scene.first_place())], cards: [console_card()] }
     pl.objects[0].gone = !open
     pl
 }
@@ -23,9 +23,10 @@ fn window_at(mut pl: Plane, x: i64, y: i64, w: i64, h: i64) -> u32 {
 }
 
 /// A start, a drag let go of, a resize by a corner or by `app.resize`, `app.move`, lifting or putting down, use,
-/// or a close, of one of them.
-fn do_one(mut pl: Plane, mut t: std.Tape) {
+/// or a close, of one of them. Without `comings`, nothing starts or ends but what a step brings back.
+fn do_one(mut pl: Plane, mut t: std.Tape, comings: bool) {
     let what = if pl.objects.len() == 1 { 0u64 } else { t.pick(8) }
+    if !comings && (what == 0 || (what == 7 && pl.objects.len() == 1)) { return }
     let x = t.pick(2000).to_i64() - 200
     let y = t.pick(1400).to_i64() - 200
     let w = LEAST_W + t.pick(500).to_i64()
@@ -35,8 +36,7 @@ fn do_one(mut pl: Plane, mut t: std.Tape) {
         if pl.objects.len() == 7 { return }
         if t.pick(3) == 0 {
             pl.last_id += 1
-            pl.put(thing_object(pl.last_id, to, CUBE_HALF))
-            pl.things.push(new_thing(pl.last_id))
+            pl.add_thing(pl.last_id, to, CUBE_HALF)
             pl.drop(pl.last_id)
             return
         }
@@ -68,7 +68,12 @@ fn do_one(mut pl: Plane, mut t: std.Tape) {
     } else if what == 3 {
         let _ = pl.place(id, to)
     } else if what == 4 {
-        let .Some(i) = slab else { return }
+        let .Some(i) = slab else {
+            // a stander's size, where there is room for it
+            let sized = o.sized(w.to_f32() * 0.2)
+            if has_room(pl.objects, sized) { pl.put(sized) }
+            return
+        }
         let at = pl.corner(id)
         if pl.overlaps(id, at.0, at.1, w, h) { return }
         pl.slabs[i].w = w
@@ -83,7 +88,7 @@ fn do_one(mut pl: Plane, mut t: std.Tape) {
     } else if id == CONSOLE_APP {
         pl.objects[0].gone = true
         pl.settle()
-    } else {
+    } else if comings {
         pl.forget(id)
     }
 }
@@ -123,7 +128,7 @@ test "lying ones never overlap, what shares ground with another is higher or low
         let pl = new_plane(t.pick(2) == 0)
         let good = true
         for _ in 0..(1 + t.pick(24)) {
-            do_one(mut pl, mut t)
+            do_one(mut pl, mut t, true)
             let _ = pl.relevel(0, true, FLOOR)
             if !lying_apart(pl) || !one_higher(pl) || !none_hangs(pl) { good = false }
         }
@@ -195,4 +200,171 @@ test "the console laid over the window in use rests on it, and the window comes 
     let _ = pl.relevel(0, true, FLOOR)
     // and the window then meets the top of what stands out of the console
     assert(pl.object(id).to_z >= pl.object(CONSOLE_APP).to_z + 100.0 - FLOOR)
+}
+
+/// Every object as a step of undo has it, a window's size with it (undo.blood).
+fn states(pl: Plane) -> Vec<desk.history.State> {
+    let out: Vec<desk.history.State> = []
+    for o in pl.objects {
+        let size: [f32; 2] = if pl.slab_index(o.id) is .Some(i) { [pl.slabs[i].w.to_f32(), pl.slabs[i].h.to_f32()] } else { [2.0 * o.half, 2.0 * o.half] }
+        out.push(.Object { id: o.id, at: o.at, size, floats: o.floats, lifted: o.lifted, gone: o.gone, used: o.used })
+    }
+    out
+}
+
+/// What `Page.put_back` does to the plane.
+fn put_states(mut pl: Plane, targets: [desk.history.State]) {
+    let _ = pl.be_as(targets)
+    let moving: Vec<u32> = []
+    for t in targets { if t is .Object { id, .. } { moving.push(id) } }
+    for t in targets {
+        let .Object { id, at, size, .. } = t else { continue }
+        if pl.slab_index(id) is .Some(i) {
+            pl.slabs[i].w = size[0].to_i64()
+            pl.slabs[i].h = size[1].to_i64()
+            pl.shape(id, pl.slabs[i].w, pl.slabs[i].h)
+        }
+        pl.put(pl.back_to(id, at, size, moving))
+    }
+}
+
+fn all_as(want: [desk.history.State], pl: Plane) -> bool {
+    let is = states(pl)
+    for s in want {
+        let .Some(o) = desk.history.find(is, s.about()) else { return false }
+        if !s.same(o) { return false }
+    }
+    true
+}
+
+test "undoing any run of moves gives the plane it began with, what was lifted still up, and redoing the one it ended with" {
+    verify.property(seed: 23, trials: 300) { mut t =>
+        let pl = new_plane(true)
+        for _ in 0..(1 + t.pick(8)) { do_one(mut pl, mut t, true) }
+        let began = states(pl)
+        let h = desk.history.History {}
+        for k in 0..(1 + t.pick(16)) {
+            let before = states(pl)
+            do_one(mut pl, mut t, false)
+            h.add(desk.history.Step { changes: desk.history.diff(before, states(pl)), at: k }, false)
+        }
+        let ended = states(pl)
+        while h.take(false) is .Some(s) {
+            put_states(mut pl, desk.history.targets(s.changes, states(pl), false))
+            h.keep(false, move s)
+        }
+        let undone = all_as(began, pl)
+        while h.take(true) is .Some(s) {
+            put_states(mut pl, desk.history.targets(s.changes, states(pl), true))
+            h.keep(true, move s)
+        }
+        undone && all_as(ended, pl)
+    }
+}
+
+/// How high each object that is kept is, by name.
+fn heights(pl: Plane) -> Vec<(str, f32, f32)> {
+    let out: Vec<(str, f32, f32)> = []
+    let high = levels(pl.objects, 0, 0, 0, FLOOR)
+    for c in pl.cards {
+        if object_index(pl.objects, c.id) is .Some(i) { out.push((c.name.clone(), high[i], if pl.objects[i].stands { support_of(pl.objects, 0, pl.objects[i].at[0], pl.objects[i].at[1], pl.objects[i].half, FLOOR, true) } else { 0.0 })) }
+    }
+    out
+}
+
+test "what is kept gives the same plane at the next start" {
+    verify.property(seed: 29, trials: 300) { mut t =>
+        let pl = new_plane(true)
+        for _ in 0..(1 + t.pick(30)) { do_one(mut pl, mut t, true) }
+        // a window is its shell's to bring back
+        let windows: Vec<u32> = []
+        for s in pl.slabs { windows.push(s.id) }
+        for id in windows { pl.forget(id) }
+        let habit = desk.editor.Habit.new()
+        let again = new_plane(true)
+        again.recall(pl.written(habit), mut habit)
+        let good = again.objects.len() == pl.objects.len()
+        for c in pl.cards {
+            let .Some(id) = again.named(c.name) else { return false }
+            let o = pl.object(c.id)
+            let n = again.object(id)
+            if !(n.gone == o.gone && n.floats == o.floats && n.lifted == o.lifted && std.f32.abs(n.at[0] - o.at[0]) <= 0.5 && std.f32.abs(n.at[1] - o.at[1]) <= 0.5 && std.f32.abs(n.half - o.half) <= 0.5) { good = false }
+        }
+        let was = heights(pl)
+        let is = heights(again)
+        for w in was {
+            let found = false
+            for i in is { if i.0 == w.0 && std.f32.abs(i.1 - w.1) <= 1.0 && std.f32.abs(i.2 - w.2) <= 1.0 { found = true } }
+            if !found { good = false }
+        }
+        good
+    }
+}
+
+test "the console's file from before is read, and at start off it is closed" {
+    let habit = desk.editor.Habit.new()
+    let pl = new_plane(true)
+    // its lines, joined
+    pl.recall("console at_start true open true floats true x 120 y -40 ", mut habit)
+    let o = pl.object(CONSOLE_APP)
+    assert !o.gone && o.floats && o.lifted && o.at == [120.0, -40.0]
+    pl.recall("console at_start false open true floats false x 5 y 6 ", mut habit)
+    assert pl.object(CONSOLE_APP).gone && !habit.console_starts
+    // a line that is not understood changes nothing
+    pl.recall("nothing here at all\nconsole x nowhere\n", mut habit)
+    assert pl.object(CONSOLE_APP).at == [5.0, 6.0]
+}
+
+/// What a plane has at the start, and a lamp: no kind the program knows, an object made of its values alone.
+fn with_lamp() -> Plane {
+    let pl = new_plane(true)
+    pl.put(Object { id: 77, at: [1500.0, 900.0], solid: [Piece { rect: desk.geom.rect(0.0, 0.0, 200.0, 120.0), top: 30.0 }, no_piece()], hover: HOVER, hides: true })
+    pl.cards.push(Card { id: 77, name: "lamp.1", app_id: "test.lamp", title: "Desk lamp", words: "light" })
+    pl
+}
+
+test "an object given by its values alone is picked, moved, dropped, lifted, undone, kept, listed and has its menu" {
+    let pl = with_lamp()
+    assert face_at(pl.objects, [], 1600.0, 960.0, 20.0).0 == 77
+    // let go over a window it floats on that; put down it goes beside it, lifted it stays up
+    let _ = window_at(mut pl, 100, 500, 600, 400)
+    let before = states(pl)
+    drag(mut pl, 77, 200.0, 600.0)
+    assert pl.object(77).floats && pl.object(77).at == [200.0, 600.0]
+    assert pl.set_floats(77, false) && !pl.object(77).floats
+    let _ = pl.set_floats(77, true)
+    assert pl.object(77).floats && pl.object(77).lifted
+    // one step of undo brings it all back, and redo again
+    let after = states(pl)
+    let h = desk.history.History {}
+    h.add(desk.history.Step { changes: desk.history.diff(before, states(pl)), at: 0 }, false)
+    let .Some(step) = h.take(false) else { assert false; return }
+    put_states(mut pl, desk.history.targets(step.changes, states(pl), false))
+    assert all_as(before, pl)
+    put_states(mut pl, desk.history.targets(step.changes, states(pl), true))
+    assert all_as(after, pl)
+    let habit = desk.editor.Habit.new()
+    let again = with_lamp()
+    again.recall(pl.written(habit), mut habit)
+    assert again.object(77).at == pl.object(77).at && again.object(77).floats && again.object(77).lifted
+    // the search is made of the list's rows, and of what the desk keeps on hand, by its name, title or app
+    let rows: Vec<AppRow> = []
+    pl.own_rows(false, mut rows)
+    assert rows[rows.len() - 1].name == "lamp.1" && rows[rows.len() - 1].title == "Desk lamp" && rows[rows.len() - 1].floating
+    assert pl.called("Desk lamp") == .Some(77u32) && pl.called("test.lamp") == .Some(77u32)
+    let menu = pl.menu(77, ("app", []))
+    assert menu.1 == "Desk lamp" && menu.2.len() == 4
+    // shut, it is off the list and still on hand
+    pl.put(Object { gone: true, ..pl.object(77) })
+    let shut: Vec<AppRow> = []
+    pl.own_rows(false, mut shut)
+    assert shut.len() == rows.len() - 1 && pl.called("Desk lamp") == .Some(77u32)
+}
+
+test "every row the cube hands over is an action" {
+    let table = desk.act.actions()
+    for r in cube_rows("cube.1", desk.editor.Habit.new()) {
+        if r.sub.is_empty() { assert desk.act.check(table, r.call) is .Ok(_) }
+        for s in r.sub { assert desk.act.check(table, s.call) is .Ok(_) }
+    }
 }
