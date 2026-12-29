@@ -6,12 +6,19 @@
 // Sillion 1998: a soft shadow is the occluder's outline blurred as wide as its distance says).
 // An object is what carries a group number (scene.blood) or a thing; sun.blood packs them.
 const CASTERS = 72;
+// sun.blood's SKY_REACH
+const SKY_REACH = 5.0;
 // at: where the tile starts in the sun's plane (px), px per texel, softness (1: a panel's). tile: its place in the
 // picture in texels: x, y, width, height. k: its height over the canvas, its group, a thing: which, else -1
 struct Cast { at: vec4f, tile: vec4f, k: vec4f }
+// What an object takes of the room (scene.blood: `Solid`). rect: x0 y0 x1 y1 on the plane. z: its underside,
+// its top, the height the top rises to at y0, its corner radius. k: its group, 1: the ball inside it instead, the
+// y from which the top rises.
+struct Solid { rect: vec4f, z: vec4f, k: vec4f }
+const SOLIDS = 96;
 // head: how many objects, the canvas's height, how far the sun's ray goes sideways per px of height.
-// size: of the picture, in texels
-struct Sun { head: vec4f, size: vec4f, casts: array<Cast, CASTERS> }
+// size: of the picture, in texels; then how many solids
+struct Sun { head: vec4f, size: vec4f, casts: array<Cast, CASTERS>, solids: array<Solid, SOLIDS> }
 @group(0) @binding(14) var<uniform> sun: Sun;
 @group(0) @binding(15) var shade_map: texture_2d<f32>;
 @group(0) @binding(16) var shade_lin: sampler;
@@ -73,4 +80,93 @@ fn sun_through(w: vec3f, mine: u32) -> f32 {
         through *= 1.0 - saturate(m.x) * smoothstep(0.0, 2.0, h - z - 0.5);
     }
     return through;
+}
+
+// ---- the sky that objects hide from what is beside and under them ----
+// Each box's share of a level face's sky is its form factor: Lambert's sum over the edges of the faces seen,
+// exact for a box above the face's horizon, so no sample and no noise. Its direction comes with it.
+
+// what one edge adds to the vector form factor, the ends as directions (Heitz's fit of angle over sine)
+fn edge_part(a: vec3f, b: vec3f) -> vec3f {
+    let x = dot(a, b);
+    let y = abs(x);
+    var v = (0.8543985 + (0.4965155 + 0.0145206 * y) * y) / (3.417594 + (4.1616724 + y) * y);
+    if x <= 0.0 { v = 0.5 * inverseSqrt(max(1.0 - x * x, 1e-7)) - v; }
+    return cross(a, b) * v;
+}
+fn face_part(a: vec3f, b: vec3f, c: vec3f, d: vec3f) -> vec3f {
+    return edge_part(a, b) + edge_part(b, c) + edge_part(c, d) + edge_part(d, a);
+}
+// The vector form factor of solid s from the point w: its z is the share of a level face's sky it hides.
+fn hides_sky(s: Solid, w: vec3f) -> vec3f {
+    let centre = (s.rect.xy + s.rect.zw) * 0.5;
+    var half = (s.rect.zw - s.rect.xy) * 0.5;
+    let at = w.xy - centre;
+    let high = max(s.z.y, s.z.z) - w.z;
+    let away = length(max(abs(at) - half, vec2f(0.0)));
+    // nothing above its horizon, or too far off to be seen
+    if high < 0.5 || away > SKY_REACH * high { return vec3f(0.0); }
+    let fade = 1.0 - smoothstep(0.7 * SKY_REACH * high, SKY_REACH * high, away);
+    if s.k.y > 0.5 {
+        let r = half.x;
+        let to = vec3f(-at, 0.5 * (s.z.x + s.z.y) - w.z);
+        let far = max(length(to), r);
+        return to / far * ((r * r) / (far * far) * smoothstep(-r, r, to.z) * fade);
+    }
+    // rounded corners are pulled in where they are looked at across them
+    half -= 0.29 * s.z.w * saturate((abs(at) - half + s.z.w) / max(s.z.w, 1e-3)).yx;
+    let x0 = -half.x - at.x;
+    let x1 = half.x - at.x;
+    let y0 = -half.y - at.y;
+    let y1 = half.y - at.y;
+    // heights over the point, what is under its horizon cut off; seen from under it, never quite on it
+    let under = s.z.x - w.z;
+    let low = max(under, select(0.0, 0.5, under > -0.5));
+    let near = max(s.z.y - w.z, low);
+    let far = max(s.z.z - w.z, low);
+    // where the top starts to rise, and how much for each px towards y0
+    var knee = clamp(s.k.z - w.y, y0, y1);
+    let rise = (s.z.z - s.z.y) / max(s.k.z - s.rect.y, 1.0);
+    // a top that rises from under the horizon shows from where it crosses it
+    if rise > 0.0 && s.z.y - w.z < low { knee = max(y0, s.k.z - w.y - (low - (s.z.y - w.z)) / rise); }
+    let b00 = normalize(vec3f(x0, y0, low));
+    let b10 = normalize(vec3f(x1, y0, low));
+    let b01 = normalize(vec3f(x0, y1, low));
+    let b11 = normalize(vec3f(x1, y1, low));
+    let t00 = normalize(vec3f(x0, y0, far));
+    let t10 = normalize(vec3f(x1, y0, far));
+    let t01 = normalize(vec3f(x0, y1, near));
+    let t11 = normalize(vec3f(x1, y1, near));
+    let k0 = normalize(vec3f(x0, knee, near));
+    let k1 = normalize(vec3f(x1, knee, near));
+    var sum = vec3f(0.0);
+    if under > -0.5 { sum += face_part(b00, b01, b11, b10); }
+    // the two sides, their top's knee among their corners
+    if x0 > 0.0 { sum += edge_part(b00, t00) + edge_part(t00, k0) + edge_part(k0, t01) + edge_part(t01, b01) + edge_part(b01, b00); }
+    if x1 < 0.0 { sum += edge_part(b10, b11) + edge_part(b11, t11) + edge_part(t11, k1) + edge_part(k1, t10) + edge_part(t10, b10); }
+    if y0 > 0.0 { sum += face_part(b00, b10, t10, t00); }
+    if y1 < 0.0 { sum += face_part(b01, t01, t11, b11); }
+    // a rising top is also seen from above its plane
+    if rise > 0.0 && w.z > s.z.y + rise * (s.k.z - w.y) { sum += face_part(t00, t10, k1, k0); }
+    return -sum * fade;
+}
+// How much of the sky that other objects leave to a level face at w; `mine`: the object asking. Two objects
+// hide the sum of what each does, less where one lies behind the other, told by how near their directions are:
+// not more than they really hide (NOTES).
+fn sky_seen(w: vec3f, mine: u32) -> f32 {
+    if g.amb.w <= 0.0 { return 1.0; }
+    let group = f32(mine >> GROUP);
+    let count = i32(sun.size.z);
+    var hid = 0.0;
+    var way = vec3f(0.0);
+    for (var i = 0; i < count; i++) {
+        let s = sun.solids[i];
+        if s.k.x == group { continue; }
+        let one = hides_sky(s, w);
+        if one.z <= 1e-4 { continue; }
+        let same = max(dot(way, one) / max(length(way) * length(one), 1e-8), 0.0);
+        hid += one.z - min(hid, one.z) * same;
+        way += one;
+    }
+    return 1.0 - g.amb.w * saturate(hid);
 }

@@ -17,9 +17,10 @@ REST=10
 asker() { echo "python3 -I $here/tools/asker.py $dir/$1.log"; }
 # what follows the word $1 on the things line: at, edge, lift, seen, shape, turned
 thing() { last things | sed "s/.* $1 \([^ ]*\).*/\1/; s/\.0\b//g"; }
-# pixels of the rectangle x y w h of the screen that are not the askers' own colour
+# pixels of the rectangle x y w h of the screen that are not the askers' own colour; the faint grey of what stands
+# near (the sky it hides, a level or two) is no shadow
 shaded() {
-  grim -t ppm - | magick - -crop "$3x$4+$1+$2" +repage -fill black +opaque '#305070' -fill white -opaque '#305070' \
+  grim -t ppm - | magick - -crop "$3x$4+$1+$2" +repage -fuzz 2% -fill black +opaque '#305070' -fill white -opaque '#305070' \
     -format '%[fx:w*h-round(mean*w*h)]' info:
 }
 

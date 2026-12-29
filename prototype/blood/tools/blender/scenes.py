@@ -21,7 +21,8 @@ class Scene:
         if tilt:
             self.args += ["--tilt", str(tilt)]
         if shape:
-            self.args += ["--change", f"cube.shape={SHAPES[shape]}"]
+            # paused: a new thing has the kept shape at once, not after turning into it
+            self.args += ["--change", f"cube.shape={SHAPES[shape]}", "--change", "cube.paused=1"]
         for s in settings:
             self.args += ["--change", s]
 

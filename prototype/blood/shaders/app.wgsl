@@ -57,7 +57,7 @@ fn receive(c: vec4f, s: AppSurface, o: Occ) -> vec4f {
         return vec4f(vec3f(o.sun), 1.0);
     }
     // nothing in the way: the app's own bytes, not rounded through linear light
-    if (o.sun >= 1.0 && o.ao >= 1.0) || c.a <= 0.0 { return c; }
+    if (o.sun >= 1.0 && o.ao * o.sky >= 1.0) || c.a <= 0.0 { return c; }
     let up = vec3f(0.0, 0.0, 1.0);
     let left = mix(light(up, o) / light(up, OPEN), vec3f(1.0), s.glow);
     return vec4f(srgb(unsrgb(c.rgb / c.a) * left) * c.a, c.a);

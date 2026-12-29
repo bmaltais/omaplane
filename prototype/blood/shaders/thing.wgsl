@@ -81,6 +81,7 @@ fn body_colour(b: Body, p: vec3f, way: vec3f, miss: f32, eps: f32, mine: u32) ->
     // the desktop's own light on it
     var open = OPEN;
     open.sun = sun_through(b.at.xyz + world_way(b, p), mine);
+    open.sky = sky_seen(b.at.xyz + world_way(b, p), mine);
     var out = albedo * light(n, open) / light(vec3f(0.0, 0.0, 1.0), OPEN);
     // its own glow is not the same on every face, so that its form shows as it turns
     let side = 0.66 + 0.5 * saturate(0.5 + 0.5 * dot(n, normalize(g.sun.xyz + vec3f(0.0, 0.0, 0.3))));
@@ -98,7 +99,7 @@ fn body_colour(b: Body, p: vec3f, way: vec3f, miss: f32, eps: f32, mine: u32) ->
     out += c * glow;
     // what is very bright goes towards white
     out += vec3f(max(glow - 0.75, 0.0) * 0.45);
-    let shone = lamps_at(b.at.xyz + world_way(b, p), n, b.at.xyz);
+    let shone = lamps_at(b.at.xyz + world_way(b, p), n, b.at.xyz, NOWHERE);
     out += albedo * shone.light * 1.5;
     out += g.sun_e.rgb * open.sun * ggx(n, v, g.sun.xyz, 0.07) * 0.3 + shone.glint * 0.2;
     return saturate(out);

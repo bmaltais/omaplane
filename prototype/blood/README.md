@@ -368,7 +368,7 @@ own parts, and the fading quad cut to the search's rectangle.
 | `src/stand.blood` | what a thing stands on, and what follows from its height |
 | `tools/objects.sh` | the window check of what stands and floats |
 | `src/thing_light.blood`, `gpu_things.blood`, `shaders/thing.wgsl` | things and lamps to the card; how a thing and its ring are drawn |
-| `src/sun.blood`, `sun_send.blood`, `shaders/sun.wgsl`, `cast.wgsl` | the one shadow from the sun: each object's tile, and what is lit asking it |
+| `src/sun.blood`, `sun_send.blood`, `shaders/sun.wgsl`, `cast.wgsl` | the one shadow from the sun: each object's tile, and what is lit asking it; each object's solid and the sky it hides |
 | `shaders/common.wgsl` | Blood's own copy of `../values`' lighting, which asks the sun's picture |
 | `src/slab.blood`, `spawn.blood` | the slab's solid and rings; starting and ending apps |
 | `src/gpu_apps.blood`, `shaders/app.wgsl` | app pictures on the card: texel for pixel at rest, mip levels else; the shadow on them |
@@ -417,8 +417,8 @@ triangles, things, pictures, lights, camera, and the picture with its passes), r
 
 `--only REGEX` runs some scenes, `--random N` (30) and `--seed N` the random ones; scenes are data in
 `tools/blender/scenes.py`. The comparison looks straight down from far off (no perspective), and Cycles has no
-velvet, no soft-element occlusion and no contact shade: a brightness difference alone is a thing to look at, not a
-fault.
+velvet, no mirror layer and no element occlusion within an object: a brightness difference alone is a thing to look
+at, not a fault.
 
 ## On another computer
 
