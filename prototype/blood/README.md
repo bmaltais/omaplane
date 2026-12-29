@@ -51,7 +51,7 @@ tools/clip.sh                                                      # copy and pa
 tools/card.sh                                                      # pictures on the card against test clients, and a full card
 tools/objects.sh                                                   # the glowing cube on a window, a floating window
 tools/sample.sh                                                    # what a thing's app brings: a made-up land, its feed, and the weather
-tools/sound.sh                                                     # the console's real sound, against a server of its own
+tools/sound.sh                                                     # the console's real sound and the apps' own, against a server of its own
 tools/console.sh                                                   # the console as an app
 tools/pointer.sh                                   # the pointer's shape, ours and an app's, also lying on the surface (needs foot)
 ```
@@ -353,10 +353,32 @@ reading), `look().own.hud` is another number when that is another, and a hand on
 stepped into. They are components of the desk's HUD like any other: dragged, hidden, brought back and kept, per
 app (`weather.day.place` and the like).
 
+## Sounds
+
+An app says in plain values what its thing sounds like now (`thing.kind`: `look().own.sounds` is another number
+when it does, `bring(.Sounds)` gives a list): each `Sound` has a `name`, a `level` 0 to 1, a place `at` on the
+model (heard more to that side) and how it is `made`:
+
+| `Made` | what | for |
+|---|---|---|
+| `Noise { low high swell every surge }` | unbroken noise between two pitches that swells and sinks | wind, rain, surf, a fan |
+| `Patter { low high rate length }` | small separate hits | drops, hail, crackle |
+| `Calls { pitch slide length gap notes every voices vary }` | short sliding tones by a few callers | birds, crickets, a beep |
+| `Burst { low high length once after }` | one rumble each time `once` is another, `after` s later | thunder, a splash |
+
+The desk makes them as it goes (nothing is recorded, nothing loops) and plays them. They are heard **stepped into
+the thing**, and fade out on the way out. With the setting "Apps sound on the desk too" (off) also on the desk,
+the softer the less of the window the thing takes. "Apps' sound volume" (70 %) is over all of them. On the console
+each app that sounds has a column like any program's, under its name, with dial, meter and mute; muted there, or
+with nothing to sound, there is no stream. Without a sound system the apps are silent.
+
+To hear the weather's sounds without a desk, as files: `blood build desk.wavs.main -o build/wavs && build/wavs`
+(writes `build/sounds/*.wav`; nothing is played).
+
 ## What a thing's app brings
 
 A thing's body may be its app's own model, with pictures on it, copies of shapes, soft bodies, falling drops,
-lamps, spots and words; the interface
+lamps, spots, words and sounds; the interface
 is in `../cube/README.md`. The made-up app `src/sample.blood` (listed only when `OMAPLANE_SAMPLE` is set) tries
 all of it: `OMAPLANE_SAMPLE=1 build/desk --do 'thing.start sample'`, then drag its sun; its feed's words stand
 over the north.

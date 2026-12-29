@@ -1,0 +1,174 @@
+/// What the weather of a moment sounds like, as sound values for the desk to make (`thing.kind.Sound`): rain by
+/// its strength, wind by its speed with gusts, waves where the land has sea, thunder after the flash, birds on dry
+/// mild mornings, crickets on warm nights. Snow quietens.
+namespace weather.sounds
+
+/// The moment as the ear has it. Rain mm/h, snow cm/h, wind and gusts m/s, the sun's height in radians, `clock`
+/// the local hour, `sea` the share of the land that is sea and `shore` the middle of it in the model, `age` the
+/// thing's seconds of moving (the flashes go by it).
+@derive(Copy)
+pub struct Air {
+    rain: f32 = 0.0
+    snow: f32 = 0.0
+    lying: f32 = 0.0
+    wind: f32 = 0.0
+    gust: f32 = 0.0
+    thunder: f32 = 0.0
+    temperature: f32 = 12.0
+    sun: f32 = 0.5
+    clock: f32 = 12.0
+    sea: f32 = 0.0
+    shore: [f32; 3] = [0.0, 0.0, 0.0]
+    age: f32 = 0.0
+}
+
+/// The sea of the land's heights: its share of the round land, and its middle in the model.
+pub fn coast(h: weather.land.Heights) -> (f32, [f32; 3]) {
+    let top = (h.n - 1).to_f32()
+    let all: u32 = 0
+    let wet: u32 = 0
+    let sum: [f32; 2] = [0.0, 0.0]
+    for j in 0..h.n {
+        for i in 0..h.n {
+            let e = 2.0 * i.to_f32() / top - 1.0
+            let north = 2.0 * j.to_f32() / top - 1.0
+            if e * e + north * north > 1.0 { continue }
+            all += 1
+            if h.values[j * h.n + i] > 0.5 { continue }
+            wet += 1
+            sum = [sum[0] + e, sum[1] + north]
+        }
+    }
+    if wet == 0 { return (0.0, [0.0, 0.0, 0.0]) }
+    let r = weather.land.RADIUS / wet.to_f32()
+    (wet.to_f32() / all.to_f32(), [sum[0] * r, weather.mesh.NORTH * sum[1] * r, 0.0])
+}
+
+pub fn air(h: weather.hour.Hour, heights: Option<weather.land.Heights>, age: f32) -> Air {
+    let (sea, shore): (f32, [f32; 3]) = if heights is .Some(land) { coast(land) } else { (0.0, [0.0, 0.0, 0.0]) }
+    Air {
+        rain: h.rain, snow: h.snow, lying: h.ground_snow, wind: std.f32.hypot(h.wind[0], h.wind[1]), gust: h.gust, thunder: h.thunder
+        temperature: h.temperature, sun: h.sun.height, clock: (((h.unix + h.offset) % 86400 + 86400) % 86400 / 60).to_f32() / 60.0
+        sea, shore, age
+    }
+}
+
+// ---- lightning ----
+
+/// Seconds from one stroke's window to the next, and the windows of the hour the thing's age goes round.
+const WINDOW: f32 = 12.0
+const WINDOWS: u32 = 300
+
+/// A number from 0 to 1 for stroke `j`.
+fn chance(j: f32, by: f32) -> f32 {
+    let x = std.f32.sin(j * 12.9898 + by) * 43758.547
+    x - std.f32.floor(x)
+}
+
+/// The strokes of a storm by the thing's age: the number of the last one, the seconds since it (large before the
+/// first) and how long its thunder takes to come.
+pub fn stroke(age: f32) -> (u32, f32, f32) {
+    let j = std.f32.floor(std.f32.max(age, 0.0) / WINDOW)
+    let when = j * WINDOW + 7.0 * chance(j, 1.0)
+    let done = age >= when
+    let last = if done { j } else { j - 1.0 }
+    if last < 0.0 { return (0, 1000.0, 0.0) }
+    let since = age - (last * WINDOW + 7.0 * chance(last, 1.0))
+    ((last.to_u32() + 1) % WINDOWS, since, 0.4 + 3.2 * chance(last, 2.0))
+}
+
+/// Whether a flash of lightning is seen at this moment, 0 to 1: two quick ones and a fading third.
+pub fn lightning(thunder: f32, age: f32) -> f32 {
+    if thunder <= 0.5 { return 0.0 }
+    let (_, since, _) = stroke(age)
+    if since < 0.07 { 1.0 } else if since < 0.13 { 0.15 } else if since < 0.4 { 0.8 * (0.4 - since) / 0.27 } else { 0.0 }
+}
+
+/// The land lit by the flash of the moment.
+pub fn flash(mut s: thing.kind.Surroundings, thunder: f32, age: f32) {
+    let by = 0.6 * lightning(thunder, age)
+    s.sky = [s.sky[0] + 0.7 * by, s.sky[1] + 0.76 * by, s.sky[2] + 0.95 * by]
+    s.ground = [s.ground[0] + 0.25 * by, s.ground[1] + 0.27 * by, s.ground[2] + 0.34 * by]
+}
+
+// ---- what is heard ----
+
+fn calls(mut out: Vec<thing.kind.Sound>, name: str, level: f32, made: thing.kind.Made) {
+    if level > 0.01 { out.push(thing.kind.Sound { name: name.clone(), level: std.f32.min(level, 1.0), made }) }
+}
+
+fn rain(mut out: Vec<thing.kind.Sound>, a: Air) {
+    if a.rain <= 0.02 { return }
+    let k = std.f32.sqrt(std.f32.clamp(a.rain / 8.0, 0.0, 1.0))
+    calls(mut out, "rain", 0.12 + 0.8 * k * k, .Noise { low: 900.0, high: 4500.0 + 4500.0 * k, swell: 0.12, every: 2.5, surge: 0.0 })
+    calls(mut out, "pour", 0.7 * (k - 0.35), .Noise { low: 160.0, high: 1000.0, swell: 0.15, every: 4.0, surge: 0.0 })
+    calls(mut out, "drops", 0.3 + 0.35 * k, .Patter { low: 1600.0, high: 7000.0, rate: 8.0 + 240.0 * k * k, length: 0.014 })
+}
+
+/// `quiet`: what snow leaves of it.
+fn wind(mut out: Vec<thing.kind.Sound>, a: Air, quiet: f32) {
+    if a.wind <= 1.5 { return }
+    let w = std.f32.clamp((a.wind - 1.5) / 16.0, 0.0, 1.0)
+    let gusty = std.f32.clamp((a.gust - a.wind) / std.f32.max(a.gust, 1.0), 0.0, 1.0)
+    calls(mut out, "wind", (0.14 + 0.8 * w) * quiet, .Noise { low: 70.0, high: 300.0 + 900.0 * w, swell: 0.6 + 0.38 * gusty, every: 4.0, surge: 0.25 })
+    calls(mut out, "whistle", 0.55 * (w - 0.45) * quiet, .Noise { low: 620.0, high: 820.0, swell: 0.85, every: 3.5, surge: 0.0 })
+}
+
+/// Two beats that never come round together: the breakers, and the hiss of one running up.
+fn waves(mut out: Vec<thing.kind.Sound>, a: Air) {
+    let s = std.f32.clamp(a.sea * 4.0, 0.0, 1.0)
+    let w = std.f32.clamp(a.wind / 16.0, 0.0, 1.0)
+    if s <= 0.02 { return }
+    out.push(thing.kind.Sound { name: "surf", level: s * (0.55 + 0.4 * w), at: a.shore, made: .Noise { low: 80.0, high: 1300.0 + 900.0 * w, swell: 0.88, every: 9.0, surge: 0.9 } })
+    out.push(thing.kind.Sound { name: "backwash", level: s * (0.16 + 0.22 * w), at: a.shore, made: .Noise { low: 700.0, high: 4200.0, swell: 0.97, every: 12.5, surge: 0.7 } })
+}
+
+fn thunder(mut out: Vec<thing.kind.Sound>, a: Air) {
+    if a.thunder <= 0.3 { return }
+    let (once, _, after) = stroke(a.age)
+    let near = 1.0 - (after - 0.4) / 3.2
+    calls(mut out, "rumble", a.thunder * (0.6 + 0.4 * near), .Burst { low: 45.0, high: 420.0, length: 5.0, once, after })
+    // said even when far, so that a near one has a crack that was already there
+    out.push(thing.kind.Sound { name: "crack", level: std.f32.max(0.55 * a.thunder * near, 0.02), made: .Burst { low: 250.0, high: 2600.0, length: 0.9, once, after } })
+}
+
+/// Before noon, when it is light, mild, dry and not too windy.
+fn birds(mut out: Vec<thing.kind.Sound>, a: Air, dry: f32, quiet: f32) {
+    let morning = std.f32.smoothstep(-0.12, 0.03, a.sun) * std.f32.smoothstep(12.0, 9.5, a.clock) * std.f32.smoothstep(2.5, 4.0, a.clock)
+    let mild = std.f32.smoothstep(2.0, 9.0, a.temperature) * (1.0 - std.f32.smoothstep(26.0, 32.0, a.temperature))
+    let b = morning * mild * dry * (1.0 - std.f32.smoothstep(6.0, 11.0, a.wind)) * quiet
+    calls(mut out, "tit", 0.6 * b, .Calls { pitch: 3300.0, slide: 0.35, length: 0.09, gap: 0.075, notes: 3, every: 3.2, voices: 3, vary: 0.55 })
+    calls(mut out, "thrush", 0.55 * b, .Calls { pitch: 2100.0, slide: -0.28, length: 0.22, gap: 0.09, notes: 2, every: 5.5, voices: 2, vary: 0.7 })
+    calls(mut out, "finch", 0.35 * b, .Calls { pitch: 4700.0, slide: -0.5, length: 0.05, gap: 0.028, notes: 7, every: 8.0, voices: 2, vary: 0.45 })
+}
+
+/// On warm dry nights.
+fn crickets(mut out: Vec<thing.kind.Sound>, a: Air, dry: f32, quiet: f32) {
+    let c = std.f32.smoothstep(0.02, -0.09, a.sun) * std.f32.smoothstep(13.0, 19.0, a.temperature) * dry * (1.0 - std.f32.smoothstep(6.0, 11.0, a.wind)) * quiet
+    calls(mut out, "cricket", 0.5 * c, .Calls { pitch: 4500.0, slide: 0.0, length: 0.018, gap: 0.015, notes: 4, every: 0.55, voices: 4, vary: 0.09 })
+    calls(mut out, "tree-cricket", 0.22 * c, .Calls { pitch: 3000.0, slide: 0.0, length: 0.022, gap: 0.011, notes: 12, every: 1.4, voices: 2, vary: 0.12 })
+}
+
+/// Everything that sounds at this moment.
+pub fn of(a: Air) -> Vec<thing.kind.Sound> {
+    let dry = 1.0 - std.f32.smoothstep(0.0, 0.3, a.rain + a.snow)
+    // snow in the air and on the ground swallows sound
+    let quiet = 1.0 - 0.65 * std.f32.clamp(a.snow * 1.5 + a.lying * 10.0, 0.0, 1.0)
+    let out: Vec<thing.kind.Sound> = []
+    rain(mut out, a)
+    wind(mut out, a, quiet)
+    waves(mut out, a)
+    thunder(mut out, a)
+    birds(mut out, a, dry, quiet)
+    crickets(mut out, a, dry, quiet)
+    out
+}
+
+/// Another when what is heard is to be another: of the moment in steps fine enough to follow.
+pub fn marks(a: Air) -> [f32; 10] {
+    let (once, _, _) = stroke(a.age)
+    [
+        std.f32.round(a.rain * 8.0), std.f32.round(a.snow * 8.0), std.f32.round(a.lying * 50.0), std.f32.round(a.wind * 2.0), std.f32.round(a.gust * 2.0)
+        std.f32.round(a.temperature * 2.0), std.f32.round(a.sun * 60.0), std.f32.round(a.clock * 6.0), a.sea, if a.thunder > 0.3 { 1.0 + std.f32.round(a.thunder * 8.0) + 16.0 * once.to_f32() } else { 0.0 }
+    ]
+}

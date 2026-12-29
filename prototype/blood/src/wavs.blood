@@ -1,0 +1,105 @@
+/// Writes what the weather sounds like to WAV files, to be listened to: each sound by itself, and some whole
+/// moments, made as the desk makes them. Nothing is played.
+///
+///     blood build desk.wavs.main -o build/wavs && build/wavs [DIR]      (DIR: build/sounds)
+namespace desk.wavs
+
+/// The seconds of each file, and the step the moment moves on by.
+const LONG: f32 = 20.0
+const STEP: f32 = 0.1
+
+/// A file's name, the moment, and the one sound of it that is kept ("": all).
+struct Take { file: str, air: weather.sounds.Air, only: str = "" }
+
+fn takes() -> Vec<Take> {
+    let storm = weather.sounds.Air { rain: 7.0, wind: 11.0, gust: 19.0, thunder: 1.0, temperature: 17.0, sun: 0.3, clock: 16.0 }
+    let morning = weather.sounds.Air { wind: 2.5, gust: 4.0, temperature: 11.0, sun: 0.1, clock: 6.5 }
+    let coast = weather.sounds.Air { wind: 6.0, gust: 9.0, temperature: 18.0, sun: 0.6, clock: 14.0, sea: 0.35, shore: [0.6, 0.0, 0.0] }
+    let night = weather.sounds.Air { wind: 1.0, temperature: 21.0, sun: -0.4, clock: 23.0 }
+    let snow = weather.sounds.Air { snow: 1.5, lying: 0.2, wind: 8.0, gust: 13.0, temperature: -4.0, sun: 0.2, clock: 10.0 }
+    [
+        Take { file: "rain-drizzle", air: weather.sounds.Air { rain: 0.4 } }
+        Take { file: "rain-heavy", air: weather.sounds.Air { rain: 8.0 } }
+        Take { file: "wind-breeze", air: weather.sounds.Air { wind: 4.0, gust: 6.0 } }
+        Take { file: "wind-gale", air: weather.sounds.Air { wind: 16.0, gust: 27.0 } }
+        Take { file: "waves", air: coast, only: "surf" }
+        Take { file: "thunder", air: storm, only: "rumble" }
+        Take { file: "bird-tit", air: morning, only: "tit" }
+        Take { file: "bird-thrush", air: morning, only: "thrush" }
+        Take { file: "bird-finch", air: morning, only: "finch" }
+        Take { file: "crickets", air: night, only: "cricket" }
+        Take { file: "tree-crickets", air: night, only: "tree-cricket" }
+        Take { file: "storm-hour", air: storm }
+        Take { file: "spring-morning", air: morning }
+        Take { file: "coast", air: coast }
+        Take { file: "warm-night", air: night }
+        Take { file: "snowy-wind", air: snow }
+    ]
+}
+
+fn put(mut out: Vec<u8>, v: u32, bytes: u32) {
+    for k in 0..bytes { out.push(((v >> (8 * k)) & 255u32).to_u8()) }
+}
+
+/// Stereo samples as a WAV file of 16 bits.
+fn wav(samples: [f32]) -> Vec<u8> {
+    let data = samples.len().to_u32() * 2
+    let out: Vec<u8> = Vec.with_capacity(44 + samples.len() * 2)
+    for b in std.bytes.of_str("RIFF") { out.push(b) }
+    put(mut out, 36 + data, 4)
+    for b in std.bytes.of_str("WAVEfmt ") { out.push(b) }
+    put(mut out, 16, 4)
+    put(mut out, 1, 2)
+    put(mut out, 2, 2)
+    put(mut out, desk.synth.RATE, 4)
+    put(mut out, desk.synth.RATE * 4, 4)
+    put(mut out, 4, 2)
+    put(mut out, 16, 2)
+    for b in std.bytes.of_str("data") { out.push(b) }
+    put(mut out, data, 4)
+    for x in samples {
+        let v = std.f32.round(std.f32.clamp(x, -1.0, 1.0) * 32767.0).to_i32()
+        put(mut out, (if v < 0 { v + 65536 } else { v }).to_u32(), 2)
+    }
+    out
+}
+
+/// The take as it sounds stepped into at the volume as shipped.
+fn made(t: Take) -> Vec<f32> {
+    let player = desk.synth.Player {}
+    let all: Vec<f32> = []
+    let chunk: Vec<f32> = []
+    let age: f32 = 0.0
+    while age < LONG {
+        let air = weather.sounds.Air { age, ..t.air }
+        let wants: Vec<desk.synth.Want> = []
+        for s in weather.sounds.of(air) {
+            if !t.only.is_empty() && s.name != t.only { continue }
+            wants.push(desk.synth.Want { name: s.name.clone(), level: 0.7 * s.level, pan: std.f32.clamp(s.at[0], -1.0, 1.0), made: s.made })
+        }
+        player.want(wants.view_of())
+        player.render(mut chunk, (STEP * desk.synth.RATE.to_f32()).to_u64())
+        for x in chunk { all.push(x) }
+        age += STEP
+    }
+    all
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let args = std.os.args()
+    let dir: str = if args.len() > 1 { args[1].clone() } else { "build/sounds" }
+    try {
+        std.sys.Fs.make_dir_all(dir)?
+        for t in takes() {
+            let samples = made(t)
+            std.sys.Fs.write("$dir/${t.file}.wav", wav(samples.view_of()))?
+            std.sys.Stdio.write_out("$dir/${t.file}.wav\n")?
+        }
+    } catch {
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("wavs: could not write to $dir")
+            return 1
+        }
+    }
+    0
+}

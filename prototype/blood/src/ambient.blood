@@ -1,0 +1,174 @@
+/// The sounds of the apps' things (`thing.kind.Sound`). Here the desk says which are heard and how loud: stepped
+/// into a thing, its sounds are; on the desk they are not, unless `sounds.on_desk`, and then the softer the
+/// further off the view is. A thread of its own makes and plays them (synth.blood, console.sound.Playback), one
+/// stream an app, which the console has a column for like any program's. While nothing sounds there is no stream
+/// and the thread sleeps.
+namespace desk.app
+
+/// What one app is to sound like now. `key`: its number on the plane (console.mix).
+@derive(std.Eq)
+pub struct Voiced { key: u64, title: str, wants: Vec<desk.synth.Want> = [] }
+
+/// The loudest a thing is on the desk, where stepped into it is 1.
+const ON_DESK: f32 = 0.7
+
+/// How much of thing `t` is heard where the view is, 0 to 1.
+fn Page.nearness(p: Page, t: Thing) -> f32 {
+    if p.v.inside is .Some(i) { return if i.id == t.id { 1.0 } else { 0.0 } }
+    if !p.settings.habit.sounds_on_desk || p.plane.covered() || !p.thing_seen(t) { return 0.0 }
+    // by how much of the window it takes: a thing that half fills it is as loud as on the desk it gets
+    let near = std.f32.clamp(p.plane.object(t.id).half * p.v.camera.to.zoom / (0.5 * p.v.h.to_f32()), 0.0, 1.0)
+    ON_DESK * near * std.f32.sqrt(near)
+}
+
+/// -1 left to 1 right: where in the window place `at` of thing `t`'s model is seen.
+fn Page.side_of(p: Page, t: Thing, at: [f32; 3]) -> f32 {
+    let w = p.v.w.to_f32()
+    let seen = desk.geom.project(p.frame_of(t).world(at), w, p.v.h.to_f32(), p.v.camera.at)
+    std.f32.clamp(2.0 * seen.0 / w - 1.0, -1.0, 1.0)
+}
+
+/// Every app that is to be heard now, with what of it.
+fn Page.voiced(p: Page) -> Vec<Voiced> {
+    let out: Vec<Voiced> = []
+    let loud = p.settings.habit.sounds_volume / 100.0
+    for t in p.plane.things {
+        let .Some(k) = p.plane.own_of(t.id) else { continue }
+        if p.plane.own[k].sounds.is_empty() || loud <= 0.0 { continue }
+        let near = p.nearness(t)
+        if near <= 0.0 { continue }
+        let key = console.mix.OWN + t.kind
+        // muted at its column: nothing is made and its stream is closed
+        if p.mixer.of_app(key) is .Some(c) && p.mixer.index(c) is .Some(i) && p.mixer.columns[i].muted { continue }
+        let wants: Vec<desk.synth.Want> = []
+        for s in p.plane.own[k].sounds {
+            // in steps, so that the thread is told of what can be heard and no less
+            let level = std.f32.round(std.f32.clamp(s.level, 0.0, 1.0) * near * loud * 200.0) / 200.0
+            let pan = std.f32.round(p.side_of(t, s.at) * 20.0) / 20.0
+            if level > 0.0 { wants.push(desk.synth.Want { name: "${t.id}/${s.name}", level, pan, made: s.made }) }
+        }
+        if wants.is_empty() { continue }
+        let at: Option<u64> = .None
+        for i in 0..out.len() { if out[i].key == key { at = .Some(i) } }
+        if at is .Some(i) {
+            for w in wants { out[i].wants.push(w.clone()) }
+        } else {
+            out.push(Voiced { key, title: p.plane.kinds[t.kind].about.title.clone(), wants: move wants })
+        }
+    }
+    out
+}
+
+/// Tells the thread what is to be heard, when that is another than before.
+fn Page.ambient_mind(mut p: Page, jobs: std.sync.Channel<Vec<Voiced>>) {
+    let now = p.voiced()
+    if now == p.ambient { return }
+    p.ambient = now.clone()
+    let _ = jobs.try_send(move now)
+}
+
+// ---- the thread ----
+
+/// How often an open stream is seen to, and a sound system that is not there is tried, ns.
+const PUMP_NS: u64 = 10000000
+const DIAL_NS: u64 = 2000000000
+/// How long a stream stays after its last sound has faded, so that what the server holds is played out.
+const TAIL_NS: u64 = 300000000
+/// The most frames made at once.
+const MOST_FRAMES: u64 = 4096
+
+/// One app's sounds being made and played.
+struct Playing {
+    key: u64
+    title: str
+    player: desk.synth.Player = desk.synth.Player {}
+    out: console.sound.Playback = console.sound.Playback {}
+    wanted: bool = false
+    /// When the sound system is next tried, and when a silent stream is closed (0: not yet).
+    again: u64 = 0
+    until: u64 = 0
+    over: bool = false
+}
+
+/// Takes in what is to be heard from now on.
+fn heard_now(mut apps: Vec<Playing>, told: [Voiced]) {
+    for i in 0..apps.len() {
+        let is = false
+        for v in told { if v.key == apps[i].key { is = true } }
+        if !is {
+            apps[i].wanted = false
+            apps[i].player.want([])
+        }
+    }
+    for v in told {
+        let at: Option<u64> = .None
+        for i in 0..apps.len() { if apps[i].key == v.key { at = .Some(i) } }
+        if at.is_none() {
+            apps.push(Playing { key: v.key, title: v.title.clone() })
+            at = .Some(apps.len() - 1)
+        }
+        let .Some(i) = at else { continue }
+        apps[i].wanted = true
+        apps[i].player.want(v.wants.view_of())
+    }
+}
+
+/// The next samples of one app, into its stream, which is there only while something sounds. False: the app is
+/// over and can go.
+fn pump(mut a: Playing, server: console.sound.Server, mut samples: Vec<f32>) -> bool needs { std.sys.Unix, std.sys.Net, std.os.Libc } {
+    let now = std.perf.now_ns()
+    if a.out.fd() < 0 {
+        // without a stream nothing is made: what is no longer wanted is gone at once
+        if !a.wanted || a.player.silent() { return false }
+        if now < a.again { return true }
+        a.again = now + DIAL_NS
+        a.out.close()
+        a.out = console.sound.play(server, a.title, a.key, desk.synth.RATE)
+        if a.out.fd() < 0 { return true }
+    }
+    let frames = std.num.min(a.out.read(), MOST_FRAMES)
+    if a.player.silent() {
+        if a.until == 0 { a.until = now + TAIL_NS }
+        if now >= a.until {
+            a.out.close()
+            return a.wanted
+        }
+        return true
+    }
+    a.until = 0
+    if frames > 0 {
+        a.player.render(mut samples, frames)
+        a.out.write(samples.view_of())
+    }
+    true
+}
+
+/// The thread that plays. It ends when the channel is closed.
+pub fn play_sounds(jobs: std.sync.Channel<Vec<Voiced>>, server: console.sound.Server) needs { std.sys.Unix, std.sys.Net, std.os.Libc } {
+    let apps: Vec<Playing> = []
+    let samples: Vec<f32> = []
+    while true {
+        if apps.is_empty() {
+            // nothing sounds: sleep until something is to
+            let told: Vec<Voiced> = jobs.recv() catch { std.sync.ChannelClosed => { break } }
+            heard_now(mut apps, told.view_of())
+        } else {
+            let open = false
+            for i in 0..apps.len() { if apps[i].out.fd() >= 0 { open = true } }
+            match jobs.recv_timeout(if open { PUMP_NS } else { DIAL_NS }) {
+                .Ok(told) => { heard_now(mut apps, told.view_of()) }
+                .Err(e) => {
+                    if e == .Closed { break }
+                }
+            }
+        }
+        for i in 0..apps.len() {
+            if !pump(mut apps[i], server, mut samples) {
+                apps[i].out.close()
+                apps[i].over = true
+            }
+        }
+        apps.retain { a => !a.over }
+    }
+    for i in 0..apps.len() { apps[i].out.close() }
+}

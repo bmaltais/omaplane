@@ -1,0 +1,150 @@
+/// A stream of our own to the sound system: what the desk makes for an app, two channels of samples. It shows
+/// there as any program's stream does, named after the app, so a console has a column, a meter and a mute for it.
+/// Nothing waits: `read` says how much is asked for, `write` hands it over.
+namespace console.sound
+
+/// Samples of 32-bit floats, little end first.
+const FLOATS: u8 = 5
+/// How much the server holds ahead, s: what is heard is that far behind what is made.
+const AHEAD: f32 = 0.12
+
+/// Where the sound system is and what it knows us by: read once, by whoever may read the environment (a thread
+/// that plays may not).
+pub struct Server { path: str, cookie: Vec<u8> }
+
+pub fn server() -> Server needs { std.sys.Env, std.sys.Fs } { Server { path: socket(), cookie: cookie() } }
+
+pub struct Playback {
+    raw: i32 = -1
+    got: std.bytes.Bytes = std.bytes.Bytes.new()
+    tag: u32 = 0
+    /// The stream's number for its samples, once it is made.
+    channel: u32 = 4294967295
+    /// Bytes asked for and not written.
+    asked: u64 = 0
+    title: str = ""
+    app: u64 = 0
+    rate: u32 = 0
+}
+
+/// A stream to be, of `rate` frames a second, for the app numbered `app` on the plane. Without a sound system `fd`
+/// is -1.
+pub fn play(at: Server, title: str, app: u64, rate: u32) -> Playback needs { std.sys.Unix, std.sys.Net, std.os.Libc } {
+    let p = Playback { raw: connect(at.path), title: title.clone(), app, rate }
+    if p.raw < 0 { return p }
+    let o = p.command(AUTH)
+    o.u32(VERSION)
+    o.blob(at.cookie.view_of())
+    p.send(o)
+    p
+}
+
+/// -1 when there is no sound system, or no more.
+pub fn Playback.fd(p: Playback) -> i32 { p.raw }
+
+pub fn Playback.close(mut p: Playback) needs { std.os.Libc } {
+    if p.raw >= 0 { hang_up(p.raw) }
+    p.raw = -1
+    p.channel = NONE_INDEX
+    p.asked = 0
+}
+
+/// A request's start; its number says which reply is its own: 1 the greeting, 2 the name, 3 the stream.
+fn Playback.command(mut p: Playback, command: u32) -> Out {
+    p.tag += 1
+    let o = Out {}
+    o.u32(command)
+    o.u32(p.tag)
+    o
+}
+
+fn Playback.send(mut p: Playback, o: Out) needs { std.sys.Net, std.os.Libc } {
+    if p.raw >= 0 && !send_packet(mut p.raw, CONTROL, o.bytes.view_of()) { p.close() }
+}
+
+/// Takes in what the server has said and answers how many frames it asks for.
+pub fn Playback.read(mut p: Playback) -> u64 needs { std.sys.Net, std.os.Libc } {
+    let more = true
+    while p.raw >= 0 && more {
+        if !receive(mut p.raw, mut p.got, mut more) { p.close() }
+        let at: u64 = 0
+        while p.raw >= 0 && p.got.len() - at >= 20 {
+            let length = be(p.got, at).to_u64()
+            let channel = be(p.got, at + 4)
+            if p.got.len() - at - 20 < length { break }
+            let body: Vec<u8> = Vec.with_capacity(length)
+            for i in at + 20..at + 20 + length { body.push(p.got.byte(i)) }
+            at += 20 + length
+            if channel != CONTROL { continue }
+            let message = In { bytes: body }
+            p.message(mut message)
+        }
+        if at != 0 && p.raw >= 0 { p.got.consume(at) }
+    }
+    // two floats a frame
+    p.asked / 8
+}
+
+fn Playback.message(mut p: Playback, mut r: In) needs { std.sys.Net, std.os.Libc } {
+    let command = r.u32()
+    let tag = r.u32()
+    if command == REQUEST {
+        if r.u32() == p.channel { p.asked += r.u32().to_u64() }
+        return
+    }
+    if command == PLAYBACK_KILLED || command == ERROR {
+        p.close()
+        return
+    }
+    if command != REPLY { return }
+    if tag == 1 {
+        let name = p.command(SET_NAME)
+        name.proplist([("application.name", p.title.clone())])
+        p.send(name)
+        p.create()
+    } else if tag == 3 {
+        p.channel = r.u32()
+        let _ = r.u32()
+        p.asked = r.u32().to_u64()
+    }
+}
+
+fn Playback.create(mut p: Playback) needs { std.sys.Net, std.os.Libc } {
+    let o = p.command(CREATE_PLAYBACK)
+    o.spec(FLOATS, 2u8, p.rate)
+    // front left and front right
+    o.channels([1u8, 2u8])
+    o.u32(NONE_INDEX)
+    o.none()
+    let held = (p.rate.to_f32() * AHEAD).to_u32() * 8
+    // the longest it may hold, not corked, what it is to hold, when to start, the least it asks for, no group
+    o.u32(NONE_INDEX)
+    o.flag(false)
+    o.u32(held)
+    o.u32(NONE_INDEX)
+    o.u32(NONE_INDEX)
+    o.u32(0u32)
+    o.volumes([FULL.to_u32(), FULL.to_u32()])
+    // nothing of the format fixed or remapped, and it may move to another output
+    for _ in 0..7u64 { o.flag(false) }
+    // not muted, and the whole delay is to be what was asked
+    o.flag(false)
+    o.flag(true)
+    o.proplist([("media.name", "sounds"), (APP_MARK, "${p.app}")])
+    // the volume and the mute are the server's to say: it remembers them by the name
+    for _ in 0..7u64 { o.flag(false) }
+    o.byte(0u8)
+    p.send(o)
+}
+
+/// Hands over frames: left and right in turn.
+pub fn Playback.write(mut p: Playback, samples: [f32]) needs { std.sys.Net, std.os.Libc } {
+    if p.raw < 0 || p.channel == NONE_INDEX || samples.is_empty() { return }
+    let body: Vec<u8> = Vec.with_capacity(samples.len() * 4)
+    for v in samples {
+        let bits = v.to_bits()
+        for k in [0u32, 8, 16, 24] { body.push(((bits >> k) & 255u32).to_u8()) }
+    }
+    p.asked -= std.num.min(p.asked, body.len())
+    if !send_packet(mut p.raw, p.channel, body.view_of()) { p.close() }
+}

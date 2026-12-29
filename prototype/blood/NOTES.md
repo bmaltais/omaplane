@@ -1533,3 +1533,26 @@ anything for it.
 - Cost: about 0.3 ms of card time a frame for a shape and 0.4 ms for the weather's land, with one object marked;
   nothing exists or runs while nothing is marked, and nothing draws a frame for it.
 
+## Apps sound (2026-12-29, `prototype/blood-sounds`, issue 85)
+
+- **A part like any other** (`Versions.sounds`, `Part.Sounds`): the desk names no app. What is heard is the desk's
+  to say (`ambient.blood`), how it sounds is the app's values, how samples are made is `synth.blood` (pure, tested
+  on the samples).
+- **Four kinds of sound** (`thing.kind.Made`), not one noise with many numbers: noise, patter, calls, burst. The
+  plan's "noise shaped by a few numbers, and short calls" lacked drops and thunder's once.
+- **A thread of its own** plays (`play_sounds`), told over a channel only when what is heard changes. While
+  nothing sounds it sleeps in `recv` and no stream is open; while a stream is open it looks every 10 ms. It may
+  not read the environment (Blood's `Env` is not shareable), so the main thread finds the server once and hands it in.
+- **One stream an app**, named after it, marked `omaplane.app=N` (N = 2^32 + kind), which is how the console gives
+  it a column: the desk's own process is on no slab. A column whose stream closed keeps what was set on it and
+  gives it to the next. Muted at its column, the stream is closed.
+- **Not paused with the weather's clock:** a held hour keeps sounding, so that one can listen to it. Reduced
+  motion keeps the sounds; the flashes, and so the thunder, stand with the rest.
+- **Thunder by the thing's age:** a stroke in each 12 s of moving (`weather.sounds.stroke`), the flash and the
+  rumble read the same number.
+- **Measured** (weather in rain, stepped in, hidden session, private server, 1920x1080): the playing thread 3 to 5
+  ticks of 10 ms in 10 s (under 0.5 % of a core), none while nothing sounds; 607 and 608 frames in 10 s with sound,
+  591 and 607 without; frame loop 38 to 60 ticks in both. 8 s and 30 s captures of the server's monitor had no gap.
+- **Not heard by anyone yet:** levels, spectra and spectrograms were judged by numbers. Birds are plain sliding
+  tones with a second harmonic; if they sound false, short CC0 recordings are the next step (none were fetched).
+
