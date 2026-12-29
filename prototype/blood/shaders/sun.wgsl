@@ -102,7 +102,16 @@ fn face_part(a: vec3f, b: vec3f, c: vec3f, d: vec3f) -> vec3f {
 fn hides_sky(s: Solid, w: vec3f) -> vec3f {
     let centre = (s.rect.xy + s.rect.zw) * 0.5;
     var half = (s.rect.zw - s.rect.xy) * 0.5;
-    let at = w.xy - centre;
+    var at = w.xy - centre;
+    // a round body is as from its front from every side: a box of the same ground, turned to face the point
+    let is_round = s.z.w > 0.0 && s.z.w >= 0.95 * max(half.x, half.y) && s.k.w == 0.0 && (s.k.y < 0.5 || s.k.y > 1.5);
+    var turn = vec2f(1.0, 0.0);
+    if is_round {
+        let d = length(at);
+        if d > 1e-3 { turn = at / d; }
+        at = vec2f(d, 0.0);
+        half.y *= 0.785;
+    }
     let high = max(s.z.y, s.z.z) - w.z;
     let away = length(max(abs(at) - half, vec2f(0.0)));
     // nothing above its horizon, or too far off to be seen
@@ -115,7 +124,7 @@ fn hides_sky(s: Solid, w: vec3f) -> vec3f {
         return to / far * ((r * r) / (far * far) * smoothstep(-r, r, to.z) * fade);
     }
     // rounded corners are pulled in where they are looked at across them
-    half -= 0.29 * s.z.w * saturate((abs(at) - half + s.z.w) / max(s.z.w, 1e-3)).yx;
+    if !is_round { half -= 0.29 * s.z.w * saturate((abs(at) - half + s.z.w) / max(s.z.w, 1e-3)).yx; }
     let x0 = -half.x - at.x;
     let x1 = half.x - at.x;
     let y0 = -half.y - at.y;
@@ -130,7 +139,7 @@ fn hides_sky(s: Solid, w: vec3f) -> vec3f {
     let near = max(s.z.y - w.z, low);
     let far = max(s.z.z - w.z, low0);
     // where the top starts to rise more, how high it is there, and how much more for each px towards y0
-    var knee = clamp(s.k.z - w.y, y0, y1);
+    var knee = select(clamp(s.k.z - w.y, y0, y1), y1, is_round);
     let top_k = s.z.y + tip * (s.rect.w - s.k.z) - w.z;
     let low_k = max(under + tip * (s.rect.w - s.k.z), select(0.0, 0.5, under > -0.5));
     let rise = (s.z.z - s.z.y - tip * (s.rect.w - s.rect.y)) / max(s.k.z - s.rect.y, 1.0);
@@ -161,6 +170,7 @@ fn hides_sky(s: Solid, w: vec3f) -> vec3f {
     let plane = s.z.y + tip * (s.rect.w - w.y);
     if rise + tip > 0.0 && w.z > plane + rise * (s.k.z - w.y) { sum += face_part(t00, t10, k1, k0); }
     if tip != 0.0 && w.z > plane { sum += face_part(k0, k1, t11, t01); }
+    if is_round { sum = vec3f(sum.x * turn.x - sum.y * turn.y, sum.x * turn.y + sum.y * turn.x, sum.z); }
     return -sum * fade;
 }
 // How much of the sky that other objects leave to a level face at w; `mine`: the object asking. Two objects

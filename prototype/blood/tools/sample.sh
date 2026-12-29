@@ -215,7 +215,7 @@ turns() { local was; was=$(thing turned); sleep 1; [ "$(thing turned)" != "$was"
 stands() { local was; sleep 0.6; was=$(thing turned); sleep 1; [ "$(thing turned)" = "$was" ] || fail "$1: it turns: $(last things)"; }
 
 part_weather() {
-  local x y sx sy was h edge at wx=$dir/wx now
+  local x y sx sy was h by edge at wx=$dir/wx now
   # the made-up flat country and no network: what is in the cache is all there is
   now=$(../weather/build/check files "$wx" ../weather/testdata flat-summer)
   mkdir -p "$HOME/.local/state/omarchy/settings" "$XDG_CACHE_HOME/omaplane/weather"
@@ -251,17 +251,18 @@ part_weather() {
   shows "the wheel over the land" $(((h + 1) % 24))
   [ "$(thing edge)" = "$edge" ] || fail "the wheel over the land sized it: $(last things)"
 
-  # the sun under the pointer: the hour follows it and the land stands
+  # the sun under the pointer: to the right is later, as the land stands
   h=$(hour)
   IFS=, read -r sx sy <<<"$(sun)"
   sleep 0.5
   was=$(thing turned)
   point "to $sx $sy"
   point down
-  point "to $((sx - 70)) $((sy + 40))"
-  point "to $((sx - 150)) $((sy + 45))"
+  point "to $((sx + 60)) $((sy + 10))"
+  point "to $((sx + 120)) $((sy + 40))"
   sleep 0.3
-  [ "$(hour)" != "$h" ] || fail "the sun dragged: the hour stayed: $(last things)"
+  by=$((($(hour) - h + 24) % 24))
+  [ "$by" -ge 1 ] && [ "$by" -le 9 ] || fail "the sun dragged to the right: from $h, not later: $(last things)"
   [ "$(thing turned)" = "$was" ] || fail "the sun dragged: the land turned: $was $(last things)"
   point up
 
@@ -269,13 +270,13 @@ part_weather() {
   sleep 0.8
   h=$(hour) was=$(turn)
   drag "$x" $((y + 185)) $((x + 185)) "$y"
-  shows "the rim dragged a quarter" $(((h + 6) % 24)) $(((h + 18) % 24))
+  shows "the rim dragged a quarter" $(((h + 6) % 24))
   sleep 0.3
   awk -v a="$was" -v b="$(turn)" 'BEGIN { d = (b - a + 720) % 360; if (d > 180) d -= 360; exit !(d > -96 && d < -84) }' || fail "the rim did not follow the pointer: $was to $(turn)"
-  # a click on a block to the left of the front
+  # a click on a block a quarter to the left, six hours earlier
   h=$(hour)
   click $((x - 185)) "$y"
-  shows "a block clicked" $(((h + 6) % 24)) $(((h + 18) % 24))
+  shows "a block clicked" $(((h + 18) % 24))
   grim "$dir/weather-set.png"
 
   # Space lets it play; a touch holds it for some seconds, then it plays on

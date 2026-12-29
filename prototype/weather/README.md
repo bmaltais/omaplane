@@ -7,7 +7,8 @@ search finds it, also by "forecast", "rain", "temperature"). It knows only `../t
 ## On the desk
 
 **One turn is one day.** The rim is a clock: land and rim turn together so that the shown hour's block is at the
-front, with the hour, temperature, sky, wind, day and place flat on the desk before it. Untouched it plays the next
+far side under the sun, the hours running from left to right (in the southern half of the world, at the front), with
+the hour, temperature, sky, wind, day and place flat on the desk before it. Untouched it plays the next
 24 hours (90 s a turn), then starts again at now; sun and moon go over the land.
 
 To set the hour: drag the rim (what was taken stays under the pointer), drag the sun, click a block, wheel over the
