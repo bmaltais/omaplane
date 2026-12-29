@@ -106,9 +106,17 @@ part_search() {
   until_ "the second app runs" "slab.2 running"
   settle
   overview
+  # a group the search makes is asked its name; a press beside the field keeps it and closes the layer
   super_space
+  press "new gro"
+  press -k Return
+  front "its name is asked" "query [Group 1]"
+  press "Mail"
   click 40 500
   hidden "a press beside it"
+  await "the name typed" plane "title=Mail"
+  # the view has gone to it
+  press -M ctrl 0 -m ctrl
   overview_large
   alive
 }

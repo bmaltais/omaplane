@@ -24,7 +24,7 @@ struct G {
     glow: vec4f,     // the glow style: strength, width in px for a part 6 px high
     glow_rgb: vec4f,
     line: vec4f,     // the edge line round raised parts, with its strength
-    palette: array<vec4f, 39>,
+    palette: array<vec4f, 47>,
     mats: array<vec4f, 64>, // 16 materials of 4: colour and 1 if it has one; roughness, highlight gain, metal,
                             // aniso; glow, falloff, white, grain; px per grain, its length, a second, round
 }
