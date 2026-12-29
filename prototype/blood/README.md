@@ -84,7 +84,7 @@ In the window:
   `Ctrl+0` home. The wheel over anything but a dial, a slider or an app (and `Ctrl` and the wheel over anything)
   zooms about the pointer.
 - **Apps:** `Ctrl+W` closes the focused app.
-- **Settings:** `1` to `4` look, `N` night, `A` accent, `M` reduced motion, `G` glass, `V` velvet.
+- **Settings:** `1` to `4` look, `N` night, `A` accent, `M` the map, `G` glass, `V` velvet.
 - **Undo:** `Ctrl+Z` (or `Z`) back, `Ctrl+Shift+Z` (or `Ctrl+Y`) forward again; see "Undo".
 - **Search:** `/` or `Super+Space` (see "The search").
 - **Dock:** `d`, or `Super+d` also while an app has the keys (see "The dock").
@@ -449,10 +449,10 @@ over it. It has its own depth picture, so an app's frame under it does not redra
 
 ## The dock
 
-A tray at the bottom middle, level and still while the plane moves, in your look and light. It has two forms
-(`dock.form`: Off, Row, Model; Row is the default). As a row it is a tray of keys: in it are the
-apps you keep, in your order, then whatever else is open, in the order it came. Nothing in it knows a kind: the
-console and cubes are in it like any window, by their desktop entry, app id or name.
+A tray at the bottom middle, level and still while the plane moves, in your look and light (`dock.form`: Off,
+Row; Row is the default). It is a row of keys: in it are the apps you keep, in your order, then whatever else is
+open, in the order it came. Nothing in it knows a kind: the console and cubes are in it like any window, by their
+desktop entry, app id or name. It is one component of the HUD (below).
 
 - **Look.** A kept app that is not open lies flat on the tray; an open one stands up as a key; the one in use is
   that key pressed in, with an accent mark. One being started is half up, with a grey mark. Several windows of one
@@ -473,18 +473,6 @@ console and cubes are in it like any window, by their desktop entry, app id or n
   `dock.menu`; keeping and moving can be undone. The kept apps and their order are one line each in
   `$XDG_STATE_HOME/omaplane/dock`.
 
-**As a model** (`dock.form` = Model) it is a small model of the plane: every object a small block in its true
-place and proportion, with its icon, standing as high as its object does (less than true), and the part in view
-framed. Press a block to fly there, again to go back; middle press for one more of its app; right press for its
-menu; drag it to move the object (one step of undo, the plane's own rules of room and height). Press or drag the
-bare ground, or the frame, and the view goes there; the wheel zooms it. Kept apps that are not open are flat keys
-beside it (four; the last then opens the search). Keys and marks are as in the row, `Left` and `Right` going by
-place; a block has no order to change. The model holds all objects with some air, and at least a screen's worth of
-the plane. When the middle object would be under 20 px short, the farthest are left out of the fit and lie at the
-rim towards where they are. It keeps its scale and place until something leaves it or could be a third larger.
-Each group is a flat plate in its colour under its blocks, taking a press where no block does: a press goes to the
-group (again back), a right press is the tray's menu, a drag moves the group with its members.
-
 An app asks with
 `xdg_activation_v1`. Without a good token it is only marked. A good one comes from the app with the keys (a link
 opened from a terminal shows in the browser) or from a start of ours (`XDG_ACTIVATION_TOKEN`): the named app is
@@ -492,12 +480,49 @@ gone to, and the view moves only if it was not all in sight. A start answered by
 no empty slab behind. `attention.go` off: such asks are marked too (our starts are still gone to). The action is
 `app.attention`, and `p.list()` says `asks`.
 
-A window's picture on the key is for later. `tools/front.sh` checks the dock (part `dock`, both forms); its order,
-grouping, press meaning, hide rule, layout and the model's places and targets are unit tests.
+A window's picture on the key is for later. `tools/front.sh` checks the dock and the map (part `dock`); the dock's
+order, grouping, press meaning, hide rule and layout, the HUD's layout and the map's places, targets, frame and
+movement threshold are unit tests.
+
+## The map
+
+A small model of the plane, at the bottom right: the dock says which app, the map where you are, and takes you
+there. Every object is a small block in its true place and proportion, with its icon, standing as high as its
+object does (less than true); each group is a flat plate in its colour; an object that asks, is in use or is
+minimised is marked as on a key. The frame in it is the view: the four corners of what is seen, so it shows turn
+and lean, and where the horizon is in the window it goes to the farthest ground under it.
+
+- **When** (`map.show`: Never, While moving, At the edge, Always; While moving is the default). While moving: it
+  comes when the view has moved 40 px, zoomed 8 %, or turned or leaned 4 degrees since it rested, and something is
+  out of sight; it stays while the pointer is on it or a drag from it goes on, and fades 1.5 s after the last move
+  (with reduced motion it comes and goes at once). It never comes over an app that fills the view. Where it is not
+  drawn it takes no input.
+- **`m`** shows it and keeps it, and puts it away again; the action is `map`, found in the search as map, minimap,
+  overview or navigator.
+- **Drag the frame** to move the view; press bare ground to go there, or drag it to take the view along. The wheel
+  zooms the view about the point of the plane under the pointer. A right drag (or Ctrl and left) turns and leans
+  the view as on the plane. One drag is one step of undo.
+- **Blocks:** press to fly there, again to go back; middle press for one more of its app; right press for its
+  menu; drag to move the object (the plane's rules of room and height, one step of undo). A plate is pressed where
+  no block is.
+- The map holds all objects with some air, and at least a screen's worth of the plane. When the middle object would
+  be under 14 px short, the farthest are left out of the fit and lie at the rim towards where they are; a view off
+  the map shows as a dot at the rim. It keeps its scale until something leaves it or could be a third larger.
+- Its size follows the window (ground from 160 by 96 to 240 by 150 px).
+
+## The HUD
+
+The dock and the map are two entries of one list (`src/hud.blood`), each with a name, one of eight places (the
+corners and the middles of the edges), when it shows (never, while moving, at the edge, always) and a size. One
+function lays them out: several in one place stand side by side, none over another, inside the window; a middle one
+gets the width the corners leave (the dock's row then shows fewer keys, the last opening the search), and where
+there is none it stands clear above or below them. One rule hides them while an app fills the view, one brings them
+when the pointer rests at their edge, one fades them. Places are `dock.place` and `map.place`; both are settings,
+kept over a restart, with undo. The dock at the left or right middle stays a level row.
 
 ## Drawn back
 
-The plane as the switcher, whatever `dock.form` is. Hold `Alt` and press the key above `Tab`: the view draws back,
+The plane as the switcher, whatever the dock is. Hold `Alt` and press the key above `Tab`: the view draws back,
 straight on, until every open object is in sight, each with its icon and name; the dock is away meanwhile.
 
 - **Choose** by pointing (a press goes at once), by the arrows, by typing the first letters of a name, or by
@@ -580,7 +605,8 @@ real window is a step of `tools/front.sh search`.
 | `src/dock.blood`, `dock_row.blood`, `dock_draw.blood` | the dock: its rules on plain data; its state, events and page; how its keys look |
 | `src/overview.blood`, `overview_view.blood`, `overview_draw.blood` | drawn back: its rules on plain data; the key, the view and the choice; the names |
 | `src/attention.blood`, `../host/src/activation.blood` | windows that ask for attention; the tokens that say the person asked |
-| `src/dock_model.blood`, `dock_model_page.blood`, `dock_model_draw.blood` | the model: places, scale and targets on plain data; blocks, drags and the view; how they look |
+| `src/map.blood`, `map_page.blood`, `map_draw.blood` | the map: places, scale, targets, the frame and when the view has moved on plain data; blocks, drags and the view; how they look |
+| `src/hud.blood`, `tray.blood` | the HUD: its components as a list, where they lie and when they are up; a component's page |
 | `src/menu.blood`, `menu_rows.blood` | the right-click menu: opening, pointer, wheel, keys; its rows, as data |
 | `src/menu_draw.blood`, `menu_fan.blood`, `menu_mesh.blood` | its sun, ring and list; the fan's geometry; the slices |
 | `src/gpu_front.blood`, `shaders/front.wgsl` | the front layer on the card: over a kept picture of the plane, shadow, icons |

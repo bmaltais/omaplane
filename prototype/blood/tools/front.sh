@@ -192,7 +192,7 @@ part_menu() {
   alive
 }
 
-# ---- the dock: start from it, go there and back, keep, hide, survive a restart ----
+# ---- the dock: start from it, go there and back, keep, hide, survive a restart; then the map ----
 # where the key of an app is: "Alpha Shell", "Console"
 key() { last dock | grep -o "\[$1:[0-9]*\*\? [0-9]*,[0-9]*\]" | grep -o '[0-9]*,[0-9]*\]' | tr ',]' '  '; }
 dock() { await "$1" dock "$2"; }
@@ -261,57 +261,127 @@ part_dock() {
   point "to 960 400"
   dock "and away" "shown false t 0.0 "
 
-  # after a restart, as a model of the plane: a block an object, a kept app that is shut a flat key
-  run --change menu.form=0 --change dock.form=2
-  dock "after a restart" "shown true t 1.0 "
-  [[ "$(last dock)" == *" ground "*"[Console:1* "*"[Alpha Shell:0* "* ]] || fail "not remembered, or no model: $(last dock)"
-  settle
-  rests "with the model up"
+  map_checks
+  alive
+}
 
-  # away, a press on a block goes there and a second one back
-  click 300 500
-  drag 300 500 700 500
+# ---- the map: a part of the dock's session ----
+map() { await "$1" map "$2"; }
+# the middle of a block of the map, into x and y
+at_block() {
+  read -r x y <<<"$(last map | grep -o "\[$1:[0-9]* [0-9]*,[0-9]*\]" | grep -o '[0-9]*,[0-9]*\]' | tr ',]' '  ')"
+  [ -n "$y" ] || { fail "no block '$1' in: $(last map)"; x=0 y=0; }
+}
+mid_x() { local m; m=$(middle); echo "${m%,*}"; }
+# a right drag, as `drag`
+turn() {
+  point "to $1 $2"
+  point rdown
+  point "to $((($1 + $3) / 2)) $((($2 + $4) / 2))"
+  point "to $3 $4"
+  sleep 0.25
+  point rup
+}
+
+map_checks() {
+  local x y gx gy gw gh away was conf=$XDG_CONFIG_HOME/omaplane/settings.conf
+  # a dock kept as a model is the row, and the map shows always; it stands beside the dock
+  mkdir -p "${conf%/*}"
+  printf 'dock.form = Model\nmenu.form = List\n' >"$conf"
+  run --do 'app.start test-alpha.desktop' --do 'app.move slab.1 300 300' --do 'group.new slab.1'
+  dock "the row after a kept Model" "shown true t 1.0 "
+  map "the map with it" "shown true t 1.0 "
+  [ "$(cat "$conf")" = "$(printf 'menu.form = List\nmap.show = Always')" ] || fail "the file says: $(cat "$conf")"
+  until_ "the app runs" "slab.1 running"
+  map "its blocks" "[Alpha Shell:1 "
   settle
-  local away x y
+  local dx dw mx
+  IFS=, read -r dx _ dw _ <<<"$(last dock | sed 's/.* panel \([0-9,]*\) .*/\1/')"
+  IFS=, read -r mx _ <<<"$(last map | sed 's/.* panel \([0-9,]*\) .*/\1/')"
+  [ $((dx + dw)) -lt "$mx" ] || fail "the map lies over the dock: $(last dock) / $(last map)"
+  grim "$out/map-day.png"
+  press n
+  settle
+  grim "$out/map-night.png"
+  press n
+  settle
+  rests "with the map up"
+
+  # away: a press on a block goes there, a second one back
+  drag 300 800 900 800
+  settle
   away=$(view)
-  tap_key Console
+  at_block Console
+  click "$x" "$y"
   # shellcheck disable=SC2016 # eval reads them each time it tries
   holds "a block: the view flies to it" eval '[ "$(view)" != "$away" ]'
   settle
-  tap_key Console
+  at_block Console
+  click "$x" "$y"
   # shellcheck disable=SC2016
   holds "pressed again: back" eval '[ "$(view)" = "$away" ]'
   settle
-  at_key Console
+  at_block Console
   right "$x" "$y"
   await "a block's menu is its object's" menu "open true kind dock"
   press -k Escape
 
   # a block dragged takes its object along, one step of undo
-  at_key Console
+  at_block Console
   # shellcheck disable=SC2034 # read by eval
   local bx=$x
-  drag "$x" "$y" $((x - 30)) "$y"
+  drag "$x" "$y" $((x + 24)) "$y"
   # shellcheck disable=SC2016
-  holds "the object went with its block" eval 'at_key Console; [ $((bx - x)) -ge 25 ]'
+  holds "the object went with its block" eval 'at_block Console; [ $((x - bx)) -ge 18 ]'
   press -M ctrl z -m ctrl
   # shellcheck disable=SC2016
-  holds "undone" eval 'at_key Console; [ $((x - bx)) -ge -3 ] && [ $((bx - x)) -ge -3 ]'
-
-  # the bare ground moves the view, the wheel over it zooms
-  local gx gy gh
-  IFS=, read -r gx gy _ gh <<<"$(last dock | sed 's/.* ground \([0-9,]*\) .*/\1/')"
-  away=$(view)
-  drag $((gx + 8)) $((gy + gh - 8)) $((gx + 48)) $((gy + gh - 8))
-  # shellcheck disable=SC2016
-  holds "the ground moves the view" eval '[ "$(view)" != "$away" ]'
+  holds "undone" eval 'at_block Console; [ $((x - bx)) -ge -3 ] && [ $((bx - x)) -ge -3 ]'
   settle
-  # shellcheck disable=SC2034 # read by eval
-  away=$(view)
-  point "wheel -1"
+
+  # the frame dragged takes the view along, one step of undo; its corner is inside it and off the blocks
+  local fx fy
+  IFS=, read -r gx gy gw gh <<<"$(last map | sed 's/.* ground \([0-9,]*\) .*/\1/')"
+  read -r fx fy <<<"$(last map | sed 's/.* frame \(-*[0-9]*\),\(-*[0-9]*\) .*/\1 \2/')"
+  fx=$((fx + 6 > gx + 4 ? fx + 6 : gx + 4)) fy=$((fy + 6 > gy + 4 ? fy + 6 : gy + 4))
+  was=$(view)
+  local from
+  from=$(mid_x)
+  drag "$fx" "$fy" $((fx + 30)) "$fy"
   # shellcheck disable=SC2016
-  holds "the wheel zooms" eval '[ "${away##*zoom=}" != "$(view | sed "s/.*zoom=//")" ]'
-  alive
+  holds "the view followed the frame" eval '[ "$(mid_x)" -gt $((from + 100)) ]'
+  settle
+  press -M ctrl z -m ctrl
+  # shellcheck disable=SC2016
+  holds "one step of undo" eval '[ "$(view)" = "$was" ]'
+  settle
+
+  # the wheel zooms, the right button turns and leans and opens nothing
+  point "to $((gx + gw / 2)) $((gy + gh / 2))"
+  point "wheel 2"
+  # shellcheck disable=SC2016
+  holds "the wheel zooms" eval '[ "${was##*zoom=}" != "$(view | sed "s/.*zoom=//")" ]'
+  settle
+  turn $((gx + 6)) $((gy + 6)) $((gx + 86)) $((gy + 90))
+  settle
+  [[ "$(view)" != *"tilt=0 turn=0 "* ]] || fail "a right drag on the map did not turn: $(view)"
+  [[ "$(last menu)" != *"open true"* ]] || fail "a right drag opened a menu: $(last menu)"
+  grim "$out/map-turned.png"
+
+  # while moving: not at rest, nor by m until asked; there when the view has left things behind, then gone again
+  run --change menu.form=0 --change map.show=1
+  dock "after a restart" "shown true t 1.0 "
+  [[ "$(last dock)" == *"[Console:1* "*"[Alpha Shell:0* "* ]] || fail "not remembered: $(last dock)"
+  settle
+  [[ "$(last map)" != *"shown true"* ]] || fail "the map at rest: $(last map)"
+  drag 300 850 1500 850
+  map "it comes while the view moves" "shown true"
+  map "and goes after" "shown false t 0.0 "
+  press m
+  map "m shows it" "shown true t 1.0 "
+  sleep 2
+  has "and keeps it" map "shown true t 1.0 "
+  press m
+  map "m puts it away" "shown false t 0.0 "
 }
 
 checks front "$@" -- search menu dock
