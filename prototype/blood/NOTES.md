@@ -1361,10 +1361,12 @@ replaces "as a model" above. Arranging by hand, more components and an app's own
 
 ## The weather on the desk (2026-12-29, `prototype/blood-weather`, issue 85)
 
-- **One turn is one day, by the thing's own matrix** (`State.turned`): no new interface, and nothing is built for
-  turning. The hour shown is at the far side in the north, at the front in the south: seen the other way round the
-  sun and the hours ran from right to left (the owner saw it). The words are counter-turned in the model's frame so that they stay flat before it. The rim shows the
-  next 24 hours, each in the block of its hour of the day.
+- **One turn is one day.** The land turns by the thing's own matrix (`State.turned`), as the sun goes, so that the
+  sun stays where it is seen: far side in the north, front in the south. First the rim was part of it, the hour
+  shown under the sun; the owner wanted it in front, time running left to right, so the ring now turns by itself
+  (`Look.swing`, against the land in the north, with it in the south). The words before the land are counter-turned
+  in the model's frame so that they stay flat there. The rim shows the next 24 hours, each in the block of its
+  hour of the day.
 - **The land is kept, not grown by the feed** (`Kind.keep`): the desk has the cost once per new heights (13 to 17
   ms) and only for a seen thing; grown in the feed it would be 540,000 numbers, and a block takes 65,536.
 - **A step of the hour builds the model again, 13 to 14 ms of the main loop** (flat country, 54,000 vertices):
@@ -1514,6 +1516,12 @@ anything for it.
   distance from the mask. One object at a time, so a thing standing on a marked window keeps its own.
 - **Hidden parts** are drawn at 35 %. That is what Blender does (`overlay_outline.hh`, alpha_occlu 0.35): it does
   not leave them out, and a selected thing behind another would else be lost.
+- **Fittings turn of their own** (`Look.swing`: an angle about a line, read each frame; `Word.fitted`; the weather's
+  ring of hours, a gauge's hand). The card has one quaternion and point a thing (model.wgsl `swing`), put on the
+  fittings' vertices by the vertex shaders (the draw, the desk's sun, the model's own sun, the outline's mask: all
+  through `draw_fittings`, whose instance number says `FITTED`) and on fitted words. Picking turns the ray back
+  instead (`Own.unswung`). Bounds take the whole circle each vertex goes (`swept`), so that a turn moves no bounds
+  and makes no ground picture anew; so the axis and its point are not for what moves.
 - Words, lamps, spots (a sun beside its land), soft bodies, drops, balls and glow are not part of the body.
 - No band in a gap too narrow to hold it clear of both sides (under about 8 px): there it came out as dashes.
 - **The hand**: off every body, rays 4, 8 and 12 px round the pointer are asked of each marked stander, the same

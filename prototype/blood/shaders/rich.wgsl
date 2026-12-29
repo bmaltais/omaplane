@@ -156,9 +156,12 @@ struct Rv {
     // how far its first other colour has gone: water past half of it is a face
     @location(10) @interpolate(flat) gone: f32,
 }
-@vertex fn vs_rich(@location(0) pos: vec3f, @location(1) normal: vec3f, @location(2) colour: vec3f, @location(3) material: f32, @location(4) skin: vec3f, @builtin(vertex_index) v: u32, @builtin(instance_index) id: u32) -> Rv {
+@vertex fn vs_rich(@location(0) at: vec3f, @location(1) face: vec3f, @location(2) colour: vec3f, @location(3) material: f32, @location(4) skin: vec3f, @builtin(vertex_index) v: u32, @builtin(instance_index) id: u32) -> Rv {
     let s = slot_of(id);
     let k = coats[v];
+    var pos = at;
+    var normal = face;
+    if (id & FITTED) != 0u { pos = swung(s, at); normal = swung_way(s, face); }
     let now = settled(s, turned_colour(s, k, colour), stuff_of(material), k.hold, lies_on(s, k));
     var out = rich_vertex(moved(s, k, pos), normal, now[0], now[1], skin, id);
     out.gone = share(s, k.b >> 24u);
