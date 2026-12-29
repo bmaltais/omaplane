@@ -100,9 +100,10 @@ With `--stats` each picture handed to the screen prints `frame N` and what chang
 ## Drawing: Everyday or Movie
 
 A setting (`/`, "Drawing"; or `--change app.drawing=1`), Everyday as shipped. Movie adds light that bounces between
-things: what stands beside a face gives it some of its colour (an orange knob mark or key, another app's bright
-picture), and one mirror ray puts that hue into faces seen sideways. It is the reference's "Full" (issue 8) without
-its noise and blur.
+things: what stands beside a face gives it some of its colour, and one mirror ray puts that hue into faces seen
+sideways. It follows the reference's "Full" (issue 8) without its noise and blur. So far it is faint: the desk's walls
+are a few pixels deep and its orange marks are flat ink, so it shows as a slight tint at the foot of the knobs seen
+close, and an app's picture, which lies flat on its slab, hardly tints anything.
 
 The plane in view is kept as a map seen from above (colour and height, 2560 by 1728, `movie.blood`), drawn again only
 when something but the camera changed or the view leaves it, and each lit pixel looks round in it
@@ -115,10 +116,10 @@ On an RTX 3090 at 1920x1080, shared with other programs (card time a picture, me
 | | Everyday | Movie |
 |---|---|---|
 | standing, a thing turning | 0.8 / 0.9 ms | 1.7 / 2.1 ms |
-| camera moving | 1.4 / 1.9 ms | 1.8 / 2.6 ms |
-| camera moving, at night | | 2.0 / 2.9 ms |
-| a 720p video playing | 0.5 / 0.5 ms | 4.5 / 4.8 ms |
-| video and camera moving | 1.6 / 2.3 ms | 4.0 / 6.7 ms |
+| camera moving | 1.4 / 1.9 ms | 1.8 / 2.5 ms |
+| camera moving, at night | | 2.3 / 3.4 ms |
+| a 720p video playing | 0.5 / 0.5 ms | 4.6 / 5.1 ms |
+| video and camera moving | 1.6 / 2.3 ms | 4.1 / 5.3 ms |
 
 ## A full graphics card
 

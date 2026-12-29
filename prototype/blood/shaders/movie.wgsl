@@ -9,7 +9,7 @@ var<private> mapping: bool = false;
 
 const WAYS = 8;
 const LOOKS = 10;
-const LIGHT = 0.15;
+const LIGHT = 0.6;
 const COLOUR = 3.0;
 
 fn top_at(q: vec2f, far: f32) -> vec4f {
@@ -72,18 +72,19 @@ fn movie_over(c: vec3f, albedo: vec3f, s: u32, p: vec3f, n_in: vec3f) -> vec3f {
         share *= 2.0 / f32(WAYS);
     }
     let night = g.viewport.z > 0.5;
-    // Light: what a plain face half in shade beside it would send is taken, so that grooves come up a little and
-    // white by white stays. Colour: how the hue seen differs from a plain face's, more of it than of the light,
+    // Light: walls only, so that the shade round a thing on flat ground stays; what a plain face half in shade
+    // beside it would send is taken, so that white by white stays. Colour: how the hue seen differs from a plain face's, more of it than of the light,
     // so that orange tints what is beside it
     let plain = unsrgb(token(10u).rgb);
-    let hue = plain / max(luma(plain), 0.02);
-    let level = luma(bounce);
-    var change = (vec3f(max(level - share * luma(plain) * movie.k.z, -0.04) * LIGHT) + (bounce - hue * level) * COLOUR) * movie.k.y;
+    let hue = plain / max(dot(plain, LUMA), 0.02);
+    // (`luma` is of an sRGB colour; these are linear)
+    let level = dot(bounce, LUMA);
+    var change = (vec3f(max(level - share * dot(plain, LUMA) * movie.k.z, -0.04) * LIGHT * saturate(1.0 - n.z)) + (bounce - hue * level) * COLOUR) * movie.k.y;
     change *= unsrgb(albedo) + select(0.0, 0.04, night);
     // light added never takes a face past white
     var out = max(c + select(change, change * saturate(1.15 - c), change > vec3f(0.0)), c * 0.45);
-    // one mirror ray for faces that see sideways: the hue of what stands there, in the gloss (a white thing
-    // mirrored leaves a white face as it was)
+    // one mirror ray for faces that see sideways: the hue of what stands there, in the gloss (it only takes
+    // colour away, so nothing washes out, and a white thing mirrored leaves a white face as it was)
     let v = g.eye.xyz;
     let way = reflect(-v, n);
     if way.z < 0.9 {
@@ -94,8 +95,8 @@ fn movie_over(c: vec3f, albedo: vec3f, s: u32, p: vec3f, n_in: vec3f) -> vec3f {
             let in_it = h.a - at.z;
             if in_it > 0.3 {
                 let gloss = movie.k.w * (0.3 + 0.6 * pow(1.0 - saturate(dot(n, v)), 3.0)) * saturate(in_it / 3.0) * (1.0 - t / 90.0);
-                let seen = clamp(h.rgb * side(in_it) / max(luma(unsrgb(token(10u).rgb)), 0.02), vec3f(0.0), vec3f(1.3));
-                out = mix(out, min(out * seen, vec3f(1.0)), saturate(gloss));
+                let seen = clamp(h.rgb * side(in_it) / max(dot(unsrgb(token(10u).rgb), LUMA), 0.02), vec3f(0.0), vec3f(1.0));
+                out = mix(out, out * seen, saturate(gloss));
                 break;
             }
             t *= 1.35;
