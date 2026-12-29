@@ -6,6 +6,7 @@
 struct Lamp { at: vec4f, colour: vec4f }
 // What stands between a lamp and what is behind it is every object's solid (sun.wgsl: `Solid`, a box or a ball),
 // and on the face asking the fine relief its elements tell of.
+// n: how many lamps, then where the viewer is in the world
 struct Room { n: vec4f, lamps: array<Lamp, 4> }
 @group(0) @binding(12) var<uniform> room: Room;
 
@@ -132,17 +133,45 @@ fn past_solids(q: vec3f, l: vec3f) -> f32 {
 // what a point lies on: a sheet and the point on it, or none
 struct Lies { sheet: i32, p: vec3f }
 const NOWHERE = Lies(-1, vec3f(0.0));
-// light: what the lamps give a face, to be taken by its colour; glint: what it mirrors; much: how much of
-// them it has at all, 0 none
-struct Shone { light: vec3f, glint: vec3f, much: f32 }
+// How a face mirrors, by its material's values. f0: the share it mirrors seen head on (0: a matte face, as
+// velvet and an app's screen are); spread: how wide the lobe of its mirrored ray is, rad.
+struct Gloss { f0: f32, spread: f32 }
+const MATTE = Gloss(0.0, 1.0);
+fn plastic() -> Gloss { return Gloss(g.amb.z, max(g.mat.x * g.mat.x, 0.03)); }
+// a cover is a pane with two faces to mirror in; its highlight's size says how wide its lobe is
+fn pane() -> Gloss { return Gloss(2.0 * g.amb.z, max(0.5 * g.gloss.y, 0.03)); }
+// lamp.wgsl's lamps at full brightness (thing_light.blood: STRENGTH) show their own colour in a mirror
+const LAMP_FULL = 1.5;
+// The share of a mirrored ray `r` that ends on a lamp `to` from here, seen in a lobe `spread` wide: a lamp is a
+// ball LAMP_SIZE across its middle, so a small or far one is spread thin over the lobe. Never over 1.
+fn ball_in(r: vec3f, to: vec3f, spread: f32) -> f32 {
+    let d = max(length(to), 1e-3);
+    let size = asin(min(LAMP_SIZE / d, 1.0));
+    let off = acos(clamp(dot(r, to / d), -1.0, 1.0));
+    return size * size / (size * size + spread * spread) * (1.0 - smoothstep(size - spread, size + spread, off));
+}
+// light: what the lamps give a face, to be taken by its colour; glint: the point highlight of them; mirror:
+// their own selves seen in it (g.pile.z: how strongly, "Reflections"), never more than they are; much: how much
+// of them it has at all, 0 none
+struct Shone { light: vec3f, glint: vec3f, mirror: vec3f, much: f32 }
 // q: a point of the world, n: its face's way there, and what it lies on. `own`: the middle of a thing whose own
 // lamp does not count.
-fn lamps_at(q: vec3f, n: vec3f, own: vec3f, on: Lies) -> Shone {
-    var out = Shone(vec3f(0.0), vec3f(0.0), 0.0);
+fn lamps_at(q: vec3f, n: vec3f, own: vec3f, on: Lies, gloss: Gloss) -> Shone {
+    var out = Shone(vec3f(0.0), vec3f(0.0), vec3f(0.0), 0.0);
     let v = g.eye.xyz;
     let a = max(g.mat.x * g.mat.x, 0.03);
     let count = min(i32(room.n.x), 4);
     var open = 0.0;
+    // What is mirrored is seen along the true way to the viewer, so it moves as the view pans and leans. Schlick,
+    // with the strength in what is mirrored head on; none of this without it.
+    let f0 = min(gloss.f0 * g.pile.z, 1.0);
+    var f = 0.0;
+    var ray = vec3f(0.0);
+    if f0 > 0.0 {
+        let back = normalize(room.n.yzw - q);
+        f = f0 + (1.0 - f0) * pow(1.0 - saturate(dot(n, back)), 5.0);
+        ray = reflect(-back, n);
+    }
     for (var i = 0; i < count; i++) {
         let l = room.lamps[i];
         let to = l.at.xyz - q;
@@ -164,24 +193,50 @@ fn lamps_at(q: vec3f, n: vec3f, own: vec3f, on: Lies) -> Shone {
         out.light += l.colour.rgb * k * facing;
         out.much += k * facing;
         out.glint += l.colour.rgb * k * ggx(n, v, dir, a);
+        // a mirror shows the lamp as bright from anywhere, only smaller; it fades where the lamp's light ends
+        if f0 > 0.0 {
+            out.mirror += l.colour.rgb * (saturate(l.colour.w / LAMP_FULL) * f * seen * ball_in(ray, to, gloss.spread) * (1.0 - smoothstep(0.7, 1.0, x)));
+        }
     }
     seen_lamps = vec2f(out.much, select(1.0, out.much / open, open > 1e-4));
     return out;
 }
 // A face of linear colour `c` and albedo `a` with the lamps' light on it. At night light adds; by day, when a
 // pale face has no room to get brighter, it takes the lamp's colour.
+// The mirrored lamps take the place of the point highlight as "Reflections" comes up.
 fn shine(c: vec3f, a: vec3f, s: Shone, open: f32) -> vec3f {
-    if g.viewport.z > 0.5 { return c + ((a + 0.025) * s.light * 2.2 + s.glint * 0.15) * open; }
+    let night = g.viewport.z > 0.5;
+    let back = mix(s.glint * select(0.08, 0.15, night), s.mirror, saturate(g.pile.z));
+    if night { return c + ((a + 0.025) * s.light * 2.2 + back) * open; }
     let much = min(s.much * open, 1.0);
-    return c * (1.0 - 0.42 * much) + (a * s.light * 0.5 + s.glint * 0.08) * open;
+    return c * (1.0 - 0.42 * much) + (a * s.light * 0.5 + back) * open;
+}
+// A glass cover's colour and how much it covers what is under, with what it mirrors of the lamps over it, `most`
+// where words lie under it. A cover is one quad blended over its content, so the light is added (as light, not as
+// a colour) to how the cover looks over a well's floor (palette.blood: WELL), which is what it mostly lies on:
+// exact there, and nothing gets darker.
+fn over_pane(c: vec4f, mirrored: vec3f, most: f32) -> vec4f {
+    let base = mix(token(11u).rgb, c.rgb, c.a);
+    let rise = srgb(saturate(unsrgb(base) + mirrored)) - base;
+    let share = rise / max(vec3f(1.0) - base, vec3f(1e-3));
+    let top = max(share.r, max(share.g, share.b));
+    if top <= 1e-4 { return c; }
+    let m = min(top, most);
+    let a = 1.0 - (1.0 - c.a) * (1.0 - m);
+    return vec4f((c.rgb * c.a * (1.0 - m) + saturate(base + rise / top) * m) / a, a);
+}
+// what the cover at q with the normal n (world) mirrors of the lamps; nothing is asked of them without "Reflections"
+fn pane_lamps(q: vec3f, n: vec3f) -> vec3f {
+    if g.pile.z <= 0.0 { return vec3f(0.0); }
+    return lamps_at(q, n, vec3f(1e9), NOWHERE, pane()).mirror;
 }
 // What common.wgsl's `lit` and surface.wgsl's `velvet` call: the face at p of sheet s.
-fn lamps_over(c: vec3f, albedo: vec3f, s: u32, p: vec3f, n: vec3f, o: Occ) -> vec3f {
+fn lamps_over(c: vec3f, albedo: vec3f, s: u32, p: vec3f, n: vec3f, o: Occ, gloss: Gloss) -> vec3f {
     let me = surfs[s];
     let q = me.origin.xyz + rot(p, me.origin.w);
     // what lies over everything is in no lamp's shadow of what is under it
     let on = select(i32(s), -1, me.p.y > 0.5);
-    let shone = lamps_at(q, rot(n, me.origin.w), vec3f(1e9), Lies(on, p));
+    let shone = lamps_at(q, rot(n, me.origin.w), vec3f(1e9), Lies(on, p), gloss);
     if shone.much <= 0.0 { return c; }
     return shine(c, unsrgb(albedo), shone, mix(1.0, o.ao, 0.7));
 }

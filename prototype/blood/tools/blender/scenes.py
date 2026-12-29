@@ -13,8 +13,10 @@ SHAPES = {"cube": 1, "ball": 2, "ring": 3}
 
 
 class Scene:
-    def __init__(self, name, *, night=False, tilt=0, shape=None, settings=()):
+    def __init__(self, name, *, night=False, tilt=0, shape=None, settings=(), mirror=False):
         self.name, self.args, self.film, self.render = name, [], [], True
+        # what is mirrored in faces and glass is also pictured, the desk's and Cycles'
+        self.mirror = mirror
         self.count = 0
         if night:
             self.args += ["--night"]
@@ -111,6 +113,11 @@ def owner():
     s.thing(960, 560)
     s = scene("cube-beside-console-night", night=True)
     s.thing(1360, 540)
+    # a thing and a floating window beside the console's glass: what is mirrored in it, by night, leaning, by day
+    for word, night, tilt in (("night", True, 0), ("lean", True, 25), ("day", False, 0)):
+        s = scene(f"glass-{word}", night=night, tilt=tilt, settings=["cube.paused=1"], mirror=True)
+        s.window(300, 220, 310, 520, lift=True)
+        s.thing(1340, 600)
     # a window resting at a slant: its lower edge on the console's front, its middle, its back, over its side
     for name, x, y in (("front", 750, 440), ("middle", 750, 380), ("back", 750, 300), ("side", 1000, 420)):
         scene(f"slant-{name}").window(420, 260, x, y, lift=True)

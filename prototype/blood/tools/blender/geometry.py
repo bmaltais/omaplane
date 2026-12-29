@@ -46,6 +46,27 @@ def rounded(cx, cy, hw, hh, r, n=8):
     return out
 
 
+def cover_mesh(cover, n=10):
+    """A glass cover (ref.blood: `say_covers`) as ink.wgsl's `glass` turns its normal: flat in the middle, its
+    rim curving down to the edge over `band` by `dome`."""
+    ox, oy, oz, angle, z, cx, cy, hw, hh, corner, band, dome = cover
+    v, t = [], []
+    for i in range(n + 1):
+        d = band * i / n
+        ring = rounded(cx, cy, hw - d, hh - d, max(max(corner, band) - d, 0.0))
+        v += [(x, y, z + dome * (1 - (1 - i / n) ** 2)) for x, y in ring]
+        k = len(ring)
+        if i:
+            a, b = (i - 1) * k, i * k
+            for j in range(k):
+                t += [(a + j, a + (j + 1) % k, b + (j + 1) % k), (a + j, b + (j + 1) % k, b + j)]
+    middle = len(v)
+    v.append((cx, cy, z + dome))
+    t += [(n * k + j, n * k + (j + 1) % k, middle) for j in range(k)]
+    world = turn(np.array(v), angle) + np.array([ox, oy, oz])
+    return Mesh(world, np.array(t), np.zeros(len(t), int))
+
+
 def inside_rounded(p, h):
     cx, cy, hw, hh, r = h
     qx, qy = abs(p[0] - cx) - hw + r, abs(p[1] - cy) - hh + r

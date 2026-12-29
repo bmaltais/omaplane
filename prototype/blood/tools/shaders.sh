@@ -17,17 +17,31 @@ cat "$tmp/common.wgsl" "$wgsl"/{slug,ink}.wgsl >"$tmp/ink.wgsl"
 cat "$tmp/common.wgsl" shaders/app.wgsl >"$tmp/app.wgsl"
 cat "$tmp/common.wgsl" shaders/cast.wgsl >"$tmp/cast.wgsl"
 cp shaders/front.wgsl "$tmp/"
-# The set that draws while a lamp is on (shaders/lamp.wgsl): a copy of common and surface with one call added
-# where a face is lit. It fails when the line it goes after is no longer there.
-with_lamps() { # file, the line after which the call goes
-  awk -v at="$2" '{ print } index($0, at) { print "    c = lamps_over(c, albedo, s, p, n, o);"; n++ } END { exit n != 1 }' "$1" ||
-    { echo "shaders: the lamps' call has no place in $1: '$2' is not there once" >&2; exit 1; }
+# The set that draws while a lamp is on (shaders/lamp.wgsl): copies of common, surface and ink with the lamps
+# written in where a face is lit and where a cover mirrors. It fails when a line it goes by is no longer there.
+with_lamps() { # file, then pairs: a text that is there once, and what takes its place
+  local file=$1 out
+  out=$(<"$file")
+  shift
+  while (($#)); do
+    [ "$(grep -cF -- "$1" "$file")" = 1 ] || { echo "shaders: the lamps have no place in $file: '$1' is not there once" >&2; exit 1; }
+    out=${out/"$1"/"$2"}
+    shift 2
+  done
+  printf '%s\n' "$out"
 }
-with_lamps shaders/common.wgsl 'c += max(glint, vec3f(0.0)) * g.mat.y;' >"$tmp/common_lamp.wgsl"
-with_lamps "$wgsl/surface.wgsl" 'c += sheen * g.velvet.x * away * side' >"$tmp/surface_lamp.wgsl"
+lit='c += max(glint, vec3f(0.0)) * g.mat.y;'
+with_lamps shaders/common.wgsl "$lit" "$lit"$'\n    c = lamps_over(c, albedo, s, p, n, o, plastic());' >"$tmp/common_lamp.wgsl"
+napped='c += sheen * g.velvet.x * away * side * mix(0.4, 1.0, o.ao) * (1.0 + 1.2 * nap);'
+with_lamps "$wgsl/surface.wgsl" "$napped" "$napped"$'\n    c = lamps_over(c, albedo, s, p, n, o, MATTE);' >"$tmp/surface_lamp.wgsl"
+ray='let mirrored = 2.0 * dot(n, v) * n - v;'
+covered='return vec4f(rgb, a * inside);'
+with_lamps "$wgsl/ink.wgsl" \
+  "$ray" "$ray"$'\n    let lamps = pane_lamps(me.origin.xyz + rot(vec3f(p, z), me.origin.w), rot(n, me.p.x));' \
+  "$covered" 'return over_pane(vec4f(rgb, a * inside), lamps, most * inside);' >"$tmp/ink_lamp_body.wgsl"
 cat "$tmp/common_lamp.wgsl" shaders/{sun,lamp}.wgsl >"$tmp/lamps.wgsl"
 cat "$tmp"/{lamps,surface_lamp}.wgsl >"$tmp/solid_lamp.wgsl"
-cat "$tmp/lamps.wgsl" "$wgsl"/{slug,ink}.wgsl >"$tmp/ink_lamp.wgsl"
+cat "$tmp/lamps.wgsl" "$wgsl"/slug.wgsl "$tmp/ink_lamp_body.wgsl" >"$tmp/ink_lamp.wgsl"
 cat "$tmp/lamps.wgsl" shaders/{app,lamp_app}.wgsl >"$tmp/app_lamp.wgsl"
 cat "$tmp/lamps.wgsl" shaders/thing.wgsl >"$tmp/thing.wgsl"
 {

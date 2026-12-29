@@ -20,7 +20,7 @@ struct G {
     seat: vec4f,     // glass: the dark line inside the rim, the second mirroring, the highlight's stretch
     tint: vec4f,     // glass: its colour
     velvet: vec4f,   // glow, falloff, nap, px per grain
-    pile: vec4f,     // velvet: how far its glow is towards white
+    pile: vec4f,     // x: velvet, how far its glow is towards white; y: the check's pass; z: "Reflections"
     glow: vec4f,     // the glow style: strength, width in px for a part 6 px high
     glow_rgb: vec4f,
     line: vec4f,     // the edge line round raised parts, with its strength

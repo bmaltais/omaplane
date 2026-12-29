@@ -81,17 +81,18 @@ def ours(path):
     return (a[0::2, 0::2] + a[1::2, 0::2] + a[0::2, 1::2] + a[1::2, 1::2]) / 4
 
 
-def desk(s, out):
+def desk(s, out, more=(), name=None):
     env = {k: v for k, v in os.environ.items() if k not in ("DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY")}
     env["XDG_STATE_HOME"] = os.path.join(out, "state")
-    args = [os.path.join(ROOT, "build", "desk"), "--demo-sound", *s.args,
-            "--scene", os.path.join(out, s.name + ".json"), "--shot", os.path.join(out, s.name + ".png")]
+    name = name or s.name
+    args = [os.path.join(ROOT, "build", "desk"), "--demo-sound", *s.args, *more,
+            "--scene", os.path.join(out, name + ".json"), "--shot", os.path.join(out, name + ".png")]
     for f in s.film:
         args += ["--film", f]
     got = subprocess.run(args, cwd=ROOT, env=env, capture_output=True, text=True, timeout=120, check=False)
     if got.returncode:
         raise RuntimeError(f"{s.name}: desk ended {got.returncode}: {got.stderr}")
-    with open(os.path.join(out, s.name + ".json")) as f:
+    with open(os.path.join(out, name + ".json")) as f:
         return json.load(f), [line for line in got.stderr.splitlines() if line.startswith("desk:")]
 
 
@@ -224,6 +225,39 @@ def picture(s, data, out):
     return out_
 
 
+def mirrors(s, data, out):
+    """The glass scenes' pairs: what each mirrors alone (four times as bright, to be seen) and Cycles' picture
+    with its mirrors in."""
+    base = os.path.join(out, s.name)
+    frame = data["frames"][0]
+    meshes = {n: geometry.cut_faces(m, frame["holes"]) for n, m in geometry.meshes(frame, {}).items()}
+    things = {t["name"]: (geometry.thing_mesh(t), t) for t in frame["things"]}
+    theirs = render.World(data, meshes, things).mirrored(base + ".c-mirror.exr", data)
+    desk(s, out, ["--change", "light.reflect=0"], s.name + ".still")
+    mine = render.linear(render.load(base + ".png")) - render.linear(render.load(base + ".still.png"))
+    colour(base + ".mirror.png", srgb(4 * mine))
+    colour(base + ".c-mirror.png", srgb(4 * theirs))
+    cycles = render.linear(render.load(base + ".cycles.png"))
+    colour(base + ".cycles-mirror.png", srgb(cycles + theirs[0:H, 0:W]))
+
+
+def srgb(a):
+    a = np.clip(a, 0, 1)
+    return np.where(a <= 0.0031308, a * 12.92, 1.055 * a ** (1 / 2.4) - 0.055)
+
+
+def colour(path, a):
+    """A colour picture (0 to 1), rows from the top."""
+    h, w = a.shape[:2]
+    img = render.bpy.data.images.new("out", w, h, alpha=True)
+    px = np.ones((h, w, 4), np.float32)
+    px[..., :3] = a[::-1]
+    img.pixels.foreach_set(px.ravel())
+    img.filepath_raw, img.file_format = path, "PNG"
+    img.save()
+    render.bpy.data.images.remove(img)
+
+
 def write(path, a):
     """A grey picture (0 to 1), rows from the top."""
     h, w = a.shape
@@ -324,6 +358,8 @@ def main():
         if s.render:
             got["differs"] = picture(s, data, out)
             got.update(resting(data))
+            if s.mirror:
+                mirrors(s, data, out)
         else:
             got["in"], (frame, raw) = moving(data)
             if frame:
