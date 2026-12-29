@@ -7,8 +7,8 @@
 # term:     keys and clicks on the right cell straight, leaning and turned, the wheel; dragged by its bar leaning and
 #           from far (and gone to by a click), filled from the leaning view by a double click and back, resized,
 #           rest; whose Ctrl+Z it is; ended while it fills the view.
-# film:     mpv beside a terminal fills the view to whole pixels and back, its close key there; nothing is drawn out
-#           of sight.
+# film:     mpv beside a terminal fills the view to whole pixels and back; nothing is drawn out of sight, or
+#           minimised, and a minimised terminal keeps its columns.
 # pictures: each pixel of an app and its menu on the screen, memory over its frames, the window closed.
 # view:     the desk itself: the window is the offscreen picture; lean, turn, zoom, pan and back; hits while turned.
 set -euo pipefail
@@ -264,16 +264,37 @@ part_film() {
   n=$(rate)
   [ "$n" -ge 20 ] || fail "back in sight: $n pictures a second"
   grim "$dir/back.png"
-  # its close key while it fills the view
-  was=$(view)
-  read -r x y <<<"$(seen "$(win_of slab.1)" 602 -20)"
+  # minimised by the key on its bar: a tile where it stands that draws nothing, and a click on it brings it back
+  read -r x y <<<"$(seen "$(win_of slab.1)" 576 -20)"
   click "$x" "$y"
-  until_ "large again" " large=slab.1 "
-  sleep 0.8
-  click 1908 18
-  gone "the close key did not close it" slab.1
+  await "minimised by its key" apps " parked"
   sleep 0.5
-  [[ "$(plane)" != *"large="* && "$(view)" == "$was" ]] || fail "after closing it: $(plane)"
+  n=$(rate)
+  [ "$n" -le 1 ] || fail "minimised it still draws $n pictures a second"
+  grim "$dir/parked.png"
+  read -r x y <<<"$(seen "$(win_of slab.1)" 48 10)"
+  click "$x" "$y"
+  await "back to its size and place" apps "$was"
+  sleep 1
+  n=$(rate)
+  [ "$n" -ge 20 ] || fail "back from its tile: $n pictures a second"
+  # a terminal by Alt+P: its keys go to the one used before, and back it has the columns it had
+  home_() { tap -M ctrl -k Escape -m ctrl; tap -M ctrl 0 -m ctrl; sleep 0.8; }
+  home_
+  read -r x y <<<"$(seen "$(win_of slab.2)" 100 100)"
+  click "$x" "$y"
+  until_ "keys to the terminal" " keys=slab.2 "
+  tap "stty size >>$dir/size" -k Return
+  tap -M alt p -m alt
+  until_ "its keys to the one used before" " keys=slab.1 "
+  sleep 0.5
+  read -r x y <<<"$(seen "$(win_of slab.2)" 48 10)"
+  click "$x" "$y"
+  until_ "a click on the tile brings it back" " keys=slab.2 "
+  sleep 0.8
+  tap "stty size >>$dir/size" -k Return
+  sleep 0.3
+  [ "$(wc -l <"$dir/size")" = 2 ] && [ "$(sort -u "$dir/size" | wc -l)" = 1 ] || fail "columns: $(tr '\n' ';' <"$dir/size")"
 }
 
 part_pictures() {
