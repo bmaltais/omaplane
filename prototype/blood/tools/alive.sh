@@ -118,7 +118,7 @@ rdrag() { point "to $1 $2"; right press; point "to $3 $4"; right release; settle
 # the number after this word in the state line
 value() { state | sed "s/.* $1 \([^ ]*\).*/\1/"; }
 
-# the pictures are held against offscreen ones, which have no pointer (tools/lying.sh checks the lying one)
+# the pictures are held against offscreen ones, which have no pointer (tools/pointer.sh checks the lying one)
 build/desk --demo-sound --stats --change pointer.lies=0 >"$out/desk.log" 2>&1 &
 desk=$!
 pointer=

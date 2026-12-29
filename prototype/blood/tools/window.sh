@@ -1,5 +1,5 @@
 # shellcheck shell=bash
-# What the window checks share (tools/bar.sh, tools/pointer.sh): each part of a check runs in a hidden sway of
+# What the window checks share (tools/front.sh and the like): each part of a check runs in a hidden sway of
 # its own, the parts side by side. A check sources this, defines `part_NAME` functions and `entries` (the
 # desktop entries its apps are started by), and ends with:  checks NAME "$@" -- PART...
 # Sourced, not run.
@@ -117,6 +117,44 @@ logged() { # what, file, extended regular expression
     sleep 0.1
   done
   fail "$1: no '$3' in $(tail -5 "$2" 2>/dev/null | tr '\n' ';')"
+}
+# the last line of one kind the program printed (plane, state, front, search, menu, things, apps)
+last() { grep "^$1:" "$dir/desk.log" | tail -1; }
+await() { # what, kind of line, text it has
+  for _ in $(seq 250); do
+    [[ "$(last "$2") " == *"$3"* ]] && return 0
+    sleep 0.1
+  done
+  fail "$1: $(last "$2")"
+}
+has() { [[ "$(last "$2") " == *"$3"* ]] || fail "$1: $(last "$2")"; }
+# keys, and the picture at rest again
+press() { wtype -s 100 -d 20 "$@"; settle; }
+gone() { # what, the plane's name of an app or thing
+  for _ in $(seq 100); do
+    [[ "$(plane)" == *"$2 "* ]] || return 0
+    sleep 0.1
+  done
+  fail "$1: $(plane)"
+}
+ticks() { awk '{ print $14 + $15 }' "/proc/$desk/stat"; }
+resident() { awk '/^VmRSS/ { print $2 }' "/proc/$desk/status"; }
+rests() { # what: no frame and no processor time while nothing happens
+  local a t
+  sleep 0.4
+  a=$(frames) t=$(ticks)
+  sleep 1
+  [ "$(frames)" = "$a" ] || fail "$1: frames at rest: $a -> $(frames)"
+  [ $(($(ticks) - t)) -le 2 ] || fail "$1: $(($(ticks) - t)) ticks of processor time at rest"
+}
+# how many pixels of two pictures differ, within a crop if one is given
+differ() { # picture, picture, crop
+  local crop=()
+  [ -z "${3:-}" ] || crop=(-crop "$3" +repage)
+  magick \( "$1" "${crop[@]}" \) \( "$2" "${crop[@]}" \) -alpha off -compose difference -composite -separate -evaluate-sequence max -threshold 0 -format '%[fx:round(mean*w*h)]' info:
+}
+alive() {
+  kill -0 "$desk" 2>/dev/null || fail "the program ended: $(tail -5 "$dir/desk.log")"
 }
 run() {
   stop
