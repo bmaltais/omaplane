@@ -50,7 +50,7 @@ while playing took 47 ms (which change causes them is not measured). Not yet cut
 
 In the frame of a thing (`thing.kind`): half sizes, x east, **y down the plane, so north is -y**, z up, 0 at the
 foot. Ten numbers a vertex: place, normal, colour (linear), and `rough + 2 * round(8 * glow)`. The land's edge is at
-0.8, the rim between 0.85 and 0.995; 33,000 to 40,000 triangles with the rim, and the copies. `Soft`, `Drops` and `Lamp` are the
+0.8, the rim between 0.85 and 0.995; 31,000 to 33,000 triangles for the land, the rim and the copies on top. `Soft`, `Drops` and `Lamp` are the
 desk's, field by field.
 
 The feed writes `Known.pack` behind four numbers (layout, time, what it waits for); the app reads it back. Nothing
