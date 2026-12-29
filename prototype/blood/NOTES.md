@@ -1501,6 +1501,12 @@ anything for it.
   distance from the mask. One object at a time, so a thing standing on a marked window keeps its own.
 - **Hidden parts** are drawn at 35 %. That is what Blender does (`overlay_outline.hh`, alpha_occlu 0.35): it does
   not leave them out, and a selected thing behind another would else be lost.
+- **Fittings turn of their own** (`Look.swing`: an angle about a line, read each frame; `Word.fitted`; the weather's
+  ring of hours, a gauge's hand). The card has one quaternion and point a thing (model.wgsl `swing`), put on the
+  fittings' vertices by the vertex shaders (the draw, the desk's sun, the model's own sun, the outline's mask: all
+  through `draw_fittings`, whose instance number says `FITTED`) and on fitted words. Picking turns the ray back
+  instead (`Own.unswung`). Bounds take the whole circle each vertex goes (`swept`), so that a turn moves no bounds
+  and makes no ground picture anew; so the axis and its point are not for what moves.
 - Words, lamps, spots (a sun beside its land), soft bodies, drops, balls and glow are not part of the body.
 - No band in a gap too narrow to hold it clear of both sides (under about 8 px): there it came out as dashes.
 - **The hand**: off every body, rays 4, 8 and 12 px round the pointer are asked of each marked stander, the same

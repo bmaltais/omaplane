@@ -6,10 +6,12 @@ search finds it, also by "forecast", "rain", "temperature"). It knows only `../t
 
 ## On the desk
 
-**One turn is one day.** The rim is a clock: land and rim turn together so that the shown hour's block is at the
-far side under the sun, the hours running from left to right (in the southern half of the world, at the front), with
-the hour, temperature, sky, wind, day and place flat on the desk before it. Untouched it plays the next
-24 hours (90 s a turn), then starts again at now; sun and moon go over the land.
+**One turn is one day.** The rim is a clock with the shown hour's block at the front, nearest you, over the hour,
+temperature, sky, wind, day and place flat on the desk: earlier hours to its left, later ones to its right, and as
+time passes the ring slides to the left. The land turns the other way, as the sun goes, so that sun and moon cross
+it over the far side. South of the equator ring and land turn as one, the sun at the front (the sun there goes the
+other way round, so the same turn serves both). Untouched it plays the next 24 hours (90 s a turn), then starts
+again at now.
 
 To set the hour: drag the rim (what was taken stays under the pointer), drag the sun, click a block, wheel over the
 land, or the left and right keys. It plays on 4 s after the last touch. A click on the land, or Space, holds and
@@ -23,7 +25,8 @@ warm and low in the evening, the moon by night, sky and ground light by hour and
 windows and a village lamp after dusk. Single clouds shade it. Trees, bushes and houses are copies of eight shapes,
 each with its own size, height, turn and tint; lakes and sea are water. Over the land's triangles lies a small grain.
 
-A turn is the thing's matrix. The land is grown once (`Kind.keep`), and its model and copies are made once: snow,
+The land's turn is the thing's matrix, the ring's is a turn of its fittings (`Look.swing`, its numbers words of the
+fittings). The land is grown once (`Kind.keep`), and its model and copies are made once: snow,
 wet, frost, seasons and leaves are a few values the card puts on them (`thing.kind.Coat`, `paint.blood`). An hour
 step makes only the rim again (`Fittings`), about half a ms of the main loop.
 
