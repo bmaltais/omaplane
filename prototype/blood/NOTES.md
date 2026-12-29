@@ -442,6 +442,12 @@ One rule for every object's shadow on every other; `desk_shadow`, the things' ow
   from the lamp (a perspective onto the ground; what is above the lamp falls outside), drawn again when a lamp
   moves, which is every frame a cube hops: left until a mesh of an app must hide a lamp.
 
+**Open:** a thing's ring on a floating app is cut off along a line, at a leaning view (seen before and after this
+work). The app is drawn by `geom.lifted_matrix` (placed as if lying, depth a chord), the ring by the true
+perspective (`surfs[0].m`), so the ring's depth can fall behind the app's picture. Its depth wants the matrix of
+the sheet it lies on; whether the thing itself should be drawn by that matrix too (it moves some px against the
+picture under it, more towards the screen's edges) goes with it, and with the pointer's hit test.
+
 ## Shadows on apps (2026-12-28, `prototype/blood-shade`)
 
 - **The app's surface is a material:** its colour is the picture, and one number (`AppSurface.glow`) says how
