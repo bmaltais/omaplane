@@ -94,6 +94,17 @@ fn tile(t: u32, q: vec2f) -> vec2u {
     return cells[sf.ids.y + u32(c.y) * u32(sf.grid.w) + u32(c.x)];
 }
 
+// The passes the Blender check reads (tools/blender): g.pile.y 0 none, 1 which object, 2 how much of the sun
+// comes, 3 how much of the lamps (their light halved, and the share that nothing hides).
+var<private> seen_obj: u32 = 0u;
+var<private> seen_sun: f32 = 1.0;
+var<private> seen_lamps: vec2f = vec2f(0.0);
+fn pass_colour() -> vec3f {
+    if g.pile.y < 1.5 { return vec3f(f32(seen_obj >> GROUP) * 3.0 / 255.0); }
+    if g.pile.y < 2.5 { return vec3f(seen_sun); }
+    return vec3f(seen_lamps.x * 0.5, seen_lamps.y, 0.0);
+}
+
 // Where the eye really looks when it looks at q through cover number i (0: none): a convex rim magnifies, so
 // further in. Zero outside the cover and in its flat middle.
 fn bent(i: u32, q: vec2f) -> vec2f {
@@ -135,6 +146,7 @@ fn words_at(s: u32, q: vec2f) -> f32 {
 // shades, lights or glows there. A level face in plain light shows its token and is never changed, and words
 // that have no 4.5 by design (a disabled control) get nothing.
 fn readable(c: vec3f, albedo: vec3f, words: vec3f) -> vec3f {
+    if g.pile.y > 0.5 { return pass_colour(); }
     if words.y <= 0.0 { return c; }
     let ink = luma(token(u32(words.x)).rgb);
     let own = luma(albedo);
@@ -320,6 +332,8 @@ fn occlude(s: u32, p_px: vec3f, self_obj: u32, styled: bool) -> Occ {
     }
     // what lies over everything is shaded by nothing under it
     if me.p.y < 0.5 { o.sun *= sun_through(world, self_obj); }
+    seen_obj = self_obj;
+    seen_sun = o.sun;
     return o;
 }
 fn ggx(n: vec3f, v: vec3f, l: vec3f, a: f32) -> f32 {

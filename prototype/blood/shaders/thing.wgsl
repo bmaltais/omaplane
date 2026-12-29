@@ -116,6 +116,7 @@ struct Shot { @location(0) colour: vec4f, @builtin(frag_depth) depth: f32 }
     var cover = 0.0;
     var at = ray.at;
     var body = vec3f(0.0);
+    var own = vec3f(0.0);
     let bound = BOUND * s;
     if ray.miss < bound {
         let half = sqrt(bound * bound - ray.miss * ray.miss);
@@ -135,8 +136,18 @@ struct Shot { @location(0) colour: vec4f, @builtin(frag_depth) depth: f32 }
         cover = saturate(0.5 - best / px);
         if cover > 0.0 {
             at = best_t;
-            body = body_colour(b, o + d * best_t, way, ray.miss, max(0.5 * px, 0.3), (64u + f.i) << GROUP);
+            own = o + d * best_t;
+            body = body_colour(b, own, way, ray.miss, max(0.5 * px, 0.3), (64u + f.i) << GROUP);
         }
+    }
+    // the check's passes: the body alone, no glow
+    if g.pile.y > 0.5 {
+        if cover < 0.5 { discard; }
+        seen_obj = (64u + f.i) << GROUP;
+        seen_sun = sun_through(c + world_way(b, own), seen_obj);
+        // (body_colour asked the lamps last, at this point)
+        let p_clip = surfs[0].m * vec4f(things.eye.xyz + way * at, 1.0);
+        return Shot(vec4f(pass_colour(), 1.0), p_clip.z / p_clip.w);
     }
     // the glow round it, none at the square's edge
     let r = ray.miss / s;
@@ -179,7 +190,7 @@ struct Shot { @location(0) colour: vec4f, @builtin(frag_depth) depth: f32 }
     let half = 0.5 * (face.rect.zw - face.rect.xy);
     let inside = saturate(0.5 - sd(f.world.xy - face.rect.xy - half, half, face.k.z) / pixel);
     let ring = saturate(0.5 - (abs(length(q.xy - b.at.xy) - b.k.x) - 1.0) / pixel) * inside;
-    if b.k.x <= 0.0 || ring <= 0.002 { discard; }
+    if g.pile.y > 0.5 || b.k.x <= 0.0 || ring <= 0.002 { discard; }
     return vec4f(token(2u).rgb, ring + dither(f.clip.xy));
 }
 

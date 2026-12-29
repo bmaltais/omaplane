@@ -51,13 +51,24 @@ fn colour_at(f: V) -> vec4f {
 // The surface's colour `c` (premultiplied) where the slab's top has the occlusion `o`: the light left of a level
 // face's, as far as the colour is not the surface's own light.
 fn receive(c: vec4f, s: AppSurface, o: Occ) -> vec4f {
+    // the check's passes: the slab under it says which object it is
+    if g.pile.y > 0.5 {
+        if g.pile.y < 1.5 { discard; }
+        return vec4f(vec3f(o.sun), 1.0);
+    }
     // nothing in the way: the app's own bytes, not rounded through linear light
     if (o.sun >= 1.0 && o.ao >= 1.0) || c.a <= 0.0 { return c; }
     let up = vec3f(0.0, 0.0, 1.0);
     let left = mix(light(up, o) / light(up, OPEN), vec3f(1.0), s.glow);
     return vec4f(srgb(unsrgb(c.rgb / c.a) * left) * c.a, c.a);
 }
-@fragment fn fs_app(f: V) -> @location(0) vec4f { return colour_at(f) * surface.shown; }
+// (in the check's passes a picture that asks for no shadow counts as lit)
+fn unshaded(c: vec4f) -> vec4f {
+    if g.pile.y < 0.5 { return c; }
+    if g.pile.y < 1.5 { discard; }
+    return vec4f(1.0);
+}
+@fragment fn fs_app(f: V) -> @location(0) vec4f { return unshaded(colour_at(f)) * surface.shown; }
 @fragment fn fs_app_lit(f: V) -> @location(0) vec4f {
     let c = colour_at(f);
     // as the slab's own top at this point: no object of its own, no glow or edge line
