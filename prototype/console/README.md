@@ -35,6 +35,11 @@ Once the server is gone there are no sources; the desk dials again every 2 s.
 Our own meters are marked (`omaplane.meter`) and do not count as "another program records": two desks would else
 hold each other's microphone open.
 
+`play(server, title, app, rate)` (`play.blood`) is the other way: a stream of our own, two channels of floats,
+marked with the app's number (`omaplane.app`), which `sources()` gives back as `Source.app`. The desk plays its
+apps' sounds through it (`../blood/src/ambient.blood`). `server()` reads where the sound system is, for a thread
+that may not read the environment.
+
 ## Players (`console.player`)
 
 The three transport keys work the media player used last: the one that plays (of several, the one begun last), else

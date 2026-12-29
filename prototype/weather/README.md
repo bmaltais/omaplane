@@ -103,3 +103,20 @@ Open-Meteo's geocoding. Without a place file `geo.omarchy.org` is asked, as Omar
     build/check time testdata
     build/check files DIR testdata SCENE   # a made-up place as the cache would hold it (DIR: a test's own)
     build/check fetch PLACEFILE CACHE   # fetches for real; use a public place (Zermatt: testdata is of it)
+
+## Sounds
+
+`src/sounds.blood` says what the hour sounds like, as `thing.kind.Sound` values the desk makes and plays (stepped
+into the thing; "Sounds" in `../blood/README.md`):
+
+| heard | when |
+|---|---|
+| rain: hiss, drops, and a low pour when heavy | by mm/h |
+| wind, gusting; a whistle from about 9 m/s | by speed and gusts, from 1.5 m/s |
+| waves, from the side where the sea is | the land has points at sea level |
+| thunder | a thunderstorm hour; the land flashes first, the further off the later the rumble |
+| birds | light, before noon, 2 to 30 °C, dry, not windy |
+| crickets | dark, from about 15 °C, dry |
+
+Snow falling or lying makes wind and calls quieter. Listen without a desk: see `desk.wavs` in `../blood/README.md`.
+
