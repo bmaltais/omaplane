@@ -11,6 +11,8 @@
 # film:     mpv beside a terminal fills the view to whole pixels and back; nothing is drawn out of sight, or
 #           minimised, and a minimised terminal keeps its columns.
 # pictures: each pixel of an app and its menu on the screen, memory over its frames, the window closed.
+# border:   a Shift double click fills the view with a border round the window: its size, its text as sharp, nothing
+#           drawn at rest, nothing done from the border; to the screen's edges and back, undone, left and returned to.
 # view:     the desk itself: the window is the offscreen picture; lean, turn, zoom, pan and back; hits while turned.
 set -euo pipefail
 # shellcheck source=window.sh
@@ -406,4 +408,104 @@ part_view() {
   holds "closed by the compositor" bash -c "! kill -0 $desk"
 }
 
-checks apps "$@" -- start term film pictures view
+part_border() {
+  local x y was normal n d
+  run --do 'app.start test-term' --do 'thing.start cube' --do 'app.move slab.1 40 80' --do 'app.move thing.2 1300 440' --do 'view.set 960 540'
+  until_ "a terminal" "slab.1 running"
+  holds "the cube" eval '[[ "$(plane)" == *"thing.2 "* ]]'
+  sleep 1
+  # the point U V of the terminal's window, wherever it is seen
+  spot() { seen 1 "$1" "$2"; }
+  # a double click with Shift held
+  shifted() {
+    wtype -M shift -s 900 -m shift &
+    sleep 0.3
+    double "$1" "$2"
+    wait $!
+  }
+  read -r x y <<<"$(spot 100 100)"
+  click "$x" "$y"
+  await "a click on the slab gives the keys" apps "keys 1 "
+  wtype -s 100 -d 15 "clear; exec python3 -I $here/tools/termlog.py $dir/term.log" -k Return
+  holds "the logger" test -f "$dir/term.log"
+  sleep 0.5
+  n=$(frames)
+  sleep 1
+  [ "$(frames)" -gt "$n" ] || fail "the cube does not turn: nothing to rest"
+
+  read -r x y <<<"$(spot 200 -20)"
+  normal="$(place slab.1) $(view)"
+  sleep 0.5
+  shifted "$x" "$y"
+  until_ "filled" " large=slab.1 "
+  until_ "the view less border, rim and bar" "size=1872x1010 "
+  settle
+  [ "$(spot 0 0) $(spot 1872 1010)" = "24 46 1896 1056" ] || fail "bordered at: $(spot 0 0) $(spot 1872 1010)"
+  grim "$dir/bordered.png"
+  rests "a bordered window over a turning cube"
+  forget
+  point "to 25 47"
+  point down
+  point up
+  expect '\x1b[<0;1;1M\x1b[<0;1;1m' "a click in the app's first corner"
+
+  # the border and the rim: no press, wheel or drag does anything, nor reaches the app
+  was="$(place slab.1) $(view)"
+  click 3 700
+  double 1916 300
+  drag 3 700 900 500
+  point "to 3 700"
+  point "wheel -1"
+  double 14 500
+  sleep 0.5
+  [ "$(place slab.1) $(view)" = "$was" ] && [[ "$(plane)" == *"keys=slab.1 "*"large=slab.1 "* ]] || fail "the border did something: $(plane), was $was"
+  expect '' "nothing from the border"
+
+  # to the screen's edges and back, by plain and Shift
+  sleep 0.5
+  double 200 26
+  until_ "to the screen's edges" "size=1920x1042 "
+  settle
+  [ "$(spot 0 0)" = "0 38" ] || fail "covering at $(spot 0 0)"
+  grim "$dir/covering.png"
+  # the same words, the same pixels
+  d=$(differ <(magick "$dir/bordered.png" -crop 600x200+24+46 +repage png:-) <(magick "$dir/covering.png" -crop 600x200+0+38 +repage png:-))
+  [ "$d" = 0 ] || fail "$d pixels of the bordered window's text are not the covering one's"
+  sleep 0.5
+  shifted 200 18
+  until_ "with a border again" "size=1872x1010 "
+  settle
+  sleep 0.5
+  shifted 200 26
+  until_ "put back" "size=$(cut -d' ' -f2 <<<"$normal") "
+  # the cube is seen again and turns: there is no rest to wait for
+  sleep 0.8
+  [[ "$(plane)" != *"large="* && "$(place slab.1) $(view)" == "$normal" ]] || fail "back: $(plane), was $normal"
+
+  # undone step by step: the put back, then the change of shape
+  wtype -s 100 -M ctrl -k Escape -m ctrl
+  sleep 0.3
+  wtype -s 100 -M ctrl -k z -m ctrl
+  until_ "undone, filled with its border" "size=1872x1010 "
+  settle
+  wtype -s 100 -M ctrl -k z -m ctrl
+  until_ "undone, covering" "size=1920x1042 "
+  settle
+  wtype -s 100 -M ctrl -k z -m ctrl
+  until_ "undone, with its border" "size=1872x1010 "
+  settle
+
+  # left for a new app it lies small; gone to, it is filled with its border again
+  wtype -s 300 -d 15 /
+  wtype -s 600 -d 15 Silent -k Return
+  until_ "it is left" "slab.3 silent"
+  sleep 1
+  [[ "$(plane)" != *"large="* ]] || fail "still filled beside a new app: $(plane)"
+  wtype -s 300 -M ctrl -k Escape -m ctrl
+  wtype -s 300 -d 15 /
+  wtype -s 600 -d 15 Terminal -k Return
+  until_ "gone to, filled again" " large=slab.1 "
+  until_ "with its border" "size=1872x1010 "
+}
+
+checks apps "$@" -- start term film pictures view border

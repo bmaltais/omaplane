@@ -7,8 +7,9 @@ namespace desk.app
 /// What is kept of a maximised window: the size it is restored to, the size its app has, and `back`: restored,
 /// and its app has not said so yet. `lent`: not maximised by the person (an app's own full screen), and kept only
 /// while a view is filled with it, so that the others have the size it goes back to and can show it at that.
+/// `framed`: it fills a view with a border round it.
 @derive(Copy)
-struct Maxed { w: i64, h: i64, aw: i64, ah: i64, back: bool = false, lent: bool = false }
+struct Maxed { w: i64, h: i64, aw: i64, ah: i64, back: bool = false, lent: bool = false, framed: bool = false }
 
 /// `aw` by `ah` made to fit inside `w` by `h` in its own proportions; never made larger.
 fn fitted_in(aw: i64, ah: i64, w: i64, h: i64) -> (i64, i64) {
@@ -87,6 +88,41 @@ fn Page.keep_maxed(mut p: Page, i: u64) {
     p.plane.slabs[i].maxed = .Some(Maxed { w: home.0, h: home.1, aw: s.w, ah: s.h })
 }
 
+/// `app.maximize` of window `i`; `on`, `border`: as asked, left out: by what it is now and the setting.
+fn Page.maximize_app(mut p: Page, i: u64, on: Option<bool>, border: Option<bool>) -> desk.act.Answer needs { host.wire.Wire, host.wire.Server } {
+    let id = p.plane.slabs[i].id
+    let large = p.v.of_plane.is_large(id)
+    let how = Filled { maximized: true, fullscreen: false, framed: border ?? p.settings.habit.bordered }
+    // left out: put back when it fills the view that way already, else filled that way (an app's full screen is
+    // put back either way); `on` false also ends the maximise of one that lies
+    let so = p.v.of_plane.large is .Some(l) && l.id == id && (l.how.fullscreen || l.how.framed == how.framed)
+    let to = on ?? !so
+    if !to {
+        if large || p.plane.maxed(id) || p.holder(id) is .Some(_) { p.unmaximise(id) }
+        return p.answer(id)
+    }
+    // from another view than the one it fills, it comes here
+    if p.take_over(id) {
+        p.reframe(i, how)
+        p.give_keys(id)
+        return p.answer(id)
+    }
+    if large {
+        p.keep_maxed(i)
+        p.reframe(i, how)
+    } else if p.plane.slabs[i].win == 0 {
+        return desk.act.no("${p.plane.slabs[i].name} shows no window yet")
+    } else if over(p.plane.slabs[i].phase) {
+        return desk.act.no("${p.plane.slabs[i].name} has ended")
+    } else {
+        p.unpark(id)
+        p.keep_maxed(i)
+        p.enlarge(i, how)
+        p.give_keys(id)
+    }
+    p.answer(id)
+}
+
 /// Ends the maximise of `id`: the app gets its normal size.
 fn Page.unmaximise(mut p: Page, id: u32) needs { host.wire.Wire, host.wire.Server } {
     let .Some(i) = p.plane.slab_index(id) else { return }
@@ -106,19 +142,29 @@ fn Page.unmaximise(mut p: Page, id: u32) needs { host.wire.Wire, host.wire.Serve
     p.slabs_moved()
 }
 
-/// Undo and redo: `id` is maximised or not; what fills the view is put back by itself.
-fn Page.set_maxed(mut p: Page, id: u32, on: bool) needs { host.wire.Wire, host.wire.Server } {
-    if on == p.plane.maxed(id) { return }
-    if !on {
-        p.unmaximise(id)
+/// Undo and redo: `id` is maximised, with a border or without, or (none) it is not; what fills the view is put
+/// back by itself.
+fn Page.set_maxed(mut p: Page, id: u32, to: Option<bool>) needs { host.wire.Wire, host.wire.Server } {
+    let .Some(framed) = to else {
+        if p.plane.maxed(id) { p.unmaximise(id) }
         return
     }
     let .Some(i) = p.plane.slab_index(id) else { return }
     if p.plane.slabs[i].win == 0 { return }
+    let lies = !p.plane.maxed(id)
     p.keep_maxed(i)
-    if p.v.of_plane.is_large(id) || p.holder(id) is .Some(_) { return }
-    let size = p.front_size(false)
-    p.plane.tell_large(i, size.0, size.1, Filled { maximized: true, fullscreen: false })
+    if p.plane.slabs[i].maxed is .Some(m) { p.plane.slabs[i].maxed = .Some(Maxed { framed, ..m }) }
+    let how = Filled { maximized: true, fullscreen: false, framed }
+    // the view that is filled with it takes the other shape
+    if p.v.of_plane.is_large(id) || p.holder(id) is .Some(_) {
+        let back = p.turn_to_holder(id)
+        p.reframe(i, how)
+        p.turn_to(back)
+        return
+    }
+    if !lies { return }
+    let size = p.front_size(how)
+    p.plane.tell_large(i, size.0, size.1, how)
     p.slabs_moved()
 }
 
