@@ -11,6 +11,7 @@ at the window's edge) and nothing of the desk or the space; the compiler and `..
 |---|---|
 | `src/shelf.blood` | the looks there are: the shipped ones and a person's own over them, and what a change of a file means |
 | `src/sets.blood` | a set file of `../looks/sets` into its numbers and the materials its parts name |
+| `src/wallpaper.blood` | what a ground's wallpaper is: a look's line, who wins over it, a wash's file |
 | `src/materials.blood` | material files, the shipped ones and a person's own, and the pane of glass |
 | `src/look.blood`, `look_parts.blood` | a set's numbers resolved into one `Look` |
 | `src/globals.blood` | a look, a theme and an accent as the engine's light and materials |

@@ -61,6 +61,7 @@ tools/screens.sh                                   # the window layer with three
 tools/views.sh                                     # a window on each of three screens: the setting on and off, a camera each, keys, undo, a screen goes, a restart
 tools/reach.sh                                     # a shadow and a lamp that reach into a view from outside, and a far view that draws nothing
 tools/looks.sh                                     # looks and materials edited, broken and mended while the desk runs
+tools/wallpaper.sh                                 # the ground's wallpaper: a look's, a broken one, your own over it
 ```
 
 `desk --check-views` (the window checks run with it) builds every resting view anew and names what differs from
@@ -586,6 +587,25 @@ number the base does not have is said and skipped, so a file outlives numbers th
 desk, presets and undo lie on top of a look and stay when its file changes; a preset may be based on your own look.
 Remove the file of the look in use and its base is shown. The shipped files are taken up the same way (inotify, no
 polling: at rest nothing is read or drawn). `tools/looks.sh` checks it.
+
+## Wallpaper
+
+The ground can show a wash of colour or a picture of your own in place of its one colour. It is fixed to the screen
+(each screen fits it for itself) and does not move with the camera; shadows fall on it and panes of glass blur it.
+
+- **Choose:** the setting "Wallpaper" (search it): As the look, None, Wash or Picture, taken up at once. Your
+  picture, PNG or JPEG, is named when the desk starts, by `build/desk --do 'wallpaper.set ~/Pictures/hills.jpg'` or
+  the line `wallpaper.file = PATH` in `settings.conf` (with `wallpaper.show = Picture`; edit it while the desk is
+  not running). To name one while it runs, put it in a look of your own (below). It fills the screen, centred,
+  never stretched; one that is missing or broken is said once and the plain ground is shown.
+- **A look brings one:** under `[day]` and `[night]` apart, `wallpaper = none`, `wash`, a picture, or a wash of its
+  own (`NAME.toml`), a path being taken from the look's own folder. A wash's file must not lie in `looks/` itself,
+  where every `.toml` is a look. Your setting wins over the look. No shipped look states one.
+- **The wash** is up to eight soft areas by day and by night, numbers in `../looks/wash.toml`; your own
+  `$XDG_CONFIG_HOME/omaplane/wash.toml` goes in its place.
+
+A changed look or setting shows at once; a picture or wash file of its own that is edited in place is read again
+with the next change of a look's file. `tools/wallpaper.sh` checks it.
 
 ## Materials
 

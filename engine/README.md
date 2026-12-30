@@ -118,5 +118,6 @@ so run it before `blood check` or `blood test`; `../desk/tools/build.sh` does. T
 | `src/gpu_movie.blood`, `shaders/movie.wgsl` | the Movie drawing: bounced light over a map of the plane; a face mirrors what stands beside it by its material's roughness, in full up to 0.6, not at all from 0.85 |
 | `src/gpu_outline.blood`, `shaders/mark.wgsl` | the outline round what is marked |
 | `src/gpu_badges.blood`, `icon_load.blood` | icons: files to pictures by size; drawn on the title bars |
+| `src/wallpaper.blood`, `gpu_wallpaper.blood`, `shaders/wallpaper.wgsl` | the ground's wallpaper: a picture's fit and reading, its place on the card, and the wash or picture drawn |
 | `src/lists.blood`, `palette.blood` | what the card draws and its tiles; the places in the uniform block |
 | `src/yuv.blood` | pictures to I420 and back |
