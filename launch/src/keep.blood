@@ -252,7 +252,7 @@ pub fn Launcher.keep_shells(mut l: Launcher) needs { Posix, std.sys.Fs } {
     l.keeper.dir = dir
     l.keeper.conf = conf
     l.keeper.tmux = tmux
-    l.keeper.me = Posix.getpid()
+    l.keeper.me = l.owner()
 }
 
 fn taken(path: str) -> bool needs { std.sys.Fs } {
@@ -314,7 +314,7 @@ pub fn Launcher.keeping(mut l: Launcher, on: bool) needs { std.sys.Fs } {
     l.keeper.told = .Some(on)
     let file = "${l.s.runtime}/omaplane/${l.s.wayland}.desk"
     if on {
-        let _ = written(file, "${l.keeper.me}\n${(comm("self") ?? "").trim()}\n")
+        let _ = written(file, "${l.keeper.me}\n${(comm("${l.keeper.me}") ?? "").trim()}\n")
     } else {
         let _ = gone(file)
     }
@@ -374,6 +374,20 @@ pub fn Launcher.tidy(mut l: Launcher, pid: i32) needs { Posix, std.sys.Fs } {
         if !ran(move argv, l.environment()) { l.forget(i) }
         return
     }
+}
+
+/// Shell `i` has no terminal of ours: noted as left, when it lives, so that a later start opens one on it.
+fn Launcher.leave(mut l: Launcher, i: u64) needs { Posix, std.sys.Fs } {
+    let name: str = l.keeper.shells[i].name.clone()
+    let argv = l.keeper.client(name)
+    argv.push("has-session")
+    if !ran(move argv, l.environment()) {
+        l.forget(i)
+        return
+    }
+    let text: str = std.sys.Fs.read_text(l.keeper.note_path(name)) catch { std.sys.IoError { .. } | std.Malformed { .. } => { return } }
+    if written("${l.keeper.dir}/$name.0", text) { let _ = gone(l.keeper.note_path(name)) }
+    let _ = l.keeper.shells.remove(i) catch { std.NotFound { .. } => { return } }
 }
 
 fn Launcher.forget(mut l: Launcher, i: u64) needs { std.sys.Fs } {
@@ -452,9 +466,10 @@ pub fn Launcher.bring_back(mut l: Launcher, most: u64) -> Vec<Returned> needs { 
         let line = "exec ${shell.terminal} -e ${std.text.join(attach.map { w => quoted(w) }, " ")}"
         // one too many, or a terminal that does not start: noted again, for the next one
         let pid: i32 = if started >= most { 0i32 } else {
-            spawn(Run { program: "/bin/sh", argv: ["/bin/sh", "-c", line], env: l.environment(), dir: l.s.home.clone(), output: l.s.output.clone() }) catch {
-                NotStarted { .. } => { 0i32 }
+            let made = l.child(Run { program: "/bin/sh", argv: ["/bin/sh", "-c", line], env: l.environment(), dir: l.s.home.clone(), output: l.s.output.clone() }, shell.id.clone()) catch {
+                NotStarted { .. } => { (0i32, -1i32) }
             }
+            made.0
         }
         shell.pid = pid
         if pid == 0 {
@@ -464,7 +479,6 @@ pub fn Launcher.bring_back(mut l: Launcher, most: u64) -> Vec<Returned> needs { 
         }
         started += 1
         l.keeper.write(shell)
-        l.children.push(Child { pid, id: shell.id.clone(), fd: Posix.pidfd(pid, 0u32), running: true })
         out.push(Returned { pid, id: shell.id.clone(), title: shell.title.clone(), place, parked, was })
         l.keeper.shells.push(move shell)
     }

@@ -6,7 +6,7 @@ namespace host.apps
 /// The server's handles; its state is in a box that libwayland's callbacks take it from.
 @derive(Copy)
 /// `mirror` (-1: none): the socket of the host this is the mirror of, in place of a server of its own.
-pub struct Apps { display: u64, boxes: host.wire.Boxes, xkb: u64, mirror: i32 }
+pub struct Apps { display: u64, boxes: host.wire.Boxes, xkb: u64, mirror: i32, host: i32 = 0 }
 
 /// Listens on `socket` in XDG_RUNTIME_DIR; apps find it by WAYLAND_DISPLAY. The reason when it cannot.
 pub fn Apps.open(socket: str) -> Result<Apps, str> needs { host.wire.Server } {
@@ -33,10 +33,14 @@ pub fn Apps.connect(path: str) -> Result<(Apps, str), str> needs { host.wire.Ser
     let reads: Vec<i32> = [fd]
     host.wire.Server.link_wait(reads.view_of(), -1i32, 1000i32)
     let socket: str = ""
+    let owner: i32 = 0
     if host.wire.Server.link_recv(fd) is .Packet { data, fds } {
         for passed in fds { host.wire.Server.link_close(passed) }
         try {
-            if host.far.parse(data.view_of())? is .HostHello { socket: theirs } { socket = theirs.clone() }
+            if host.far.parse(data.view_of())? is .HostHello { socket: theirs, pid } {
+                socket = theirs.clone()
+                owner = pid
+            }
         } catch { host.far.Bad { why } => { host.wire.Server.say("desk: the host: $why\n") } }
     }
     if socket.is_empty() {
@@ -50,7 +54,70 @@ pub fn Apps.connect(path: str) -> Result<(Apps, str), str> needs { host.wire.Ser
         h.boxes = boxes
         h.mirror_of(fd)
     } })
-    .Ok((Apps { display: 0u64, boxes, xkb: 0u64, mirror: fd }, socket))
+    .Ok((Apps { display: 0u64, boxes, xkb: 0u64, mirror: fd, host: owner }, socket))
+}
+
+/// The process of the host this is the mirror of, which is then to start the apps (`start`); 0: none, they are
+/// the drawer's to start.
+pub fn Apps.owner(a: Apps) -> i32 { a.host }
+
+/// Asks the host to start a program (`Local.Start`); why it is not asked, when it cannot be said to it. What
+/// becomes of it is heard by `start_news`.
+pub fn Apps.start(a: Apps, m: host.far.Local) -> Option<str> {
+    let packet = host.far.packet(m)
+    if packet.len() > host.wire.MOST_PACKET {
+        return .Some("its command and environment are too long (${packet.len() / 1024} KB; ${host.wire.MOST_PACKET / 1024} can be said)")
+    }
+    try { let _ = host.far.parse(packet.view_of())? } catch { host.far.Bad { why } => { return .Some(why.clone()) } }
+    a.say(move packet)
+    .None
+}
+
+/// Asks the host to end the process group `pid`, one it started.
+pub fn Apps.end(a: Apps, pid: i32) { a.say(host.far.packet(.End { pid })) }
+
+/// Queues a message for the host: it leaves when the drawer next flushes, before it sleeps.
+fn Apps.say(a: Apps, move packet: Vec<u8>) {
+    if a.take() is .Some(h) {
+        // a host that reads nothing is not saved up for
+        if h.mirror.out.len() < 512 { h.mirror.out.push((move packet, -1i32)) }
+        a.put(move h)
+    }
+}
+
+/// What the host has said of the starts since this was last asked: `Started`, `NotStarted`, `Ended`.
+pub fn Apps.start_news(a: Apps) -> Vec<host.far.Local> {
+    let news: Vec<host.far.Local> = []
+    if a.take() is .Some(h) {
+        news = std.mem.take(mut h.mirror.starts)
+        a.put(move h)
+    }
+    news
+}
+
+/// Tells the host to end its apps and itself, and waits, at most three seconds, until it has: for a drawer that
+/// ends.
+pub fn Apps.quit(a: Apps) needs { host.wire.Wire, host.wire.Server } {
+    if a.mirror < 0 { return }
+    let greeted = false
+    if a.take() is .Some(h) {
+        h.mirror.quitting = true
+        greeted = h.mirror.greeted
+        a.put(move h)
+    }
+    // a host that has had no hello takes nothing from us
+    if !greeted { return }
+    a.say(host.far.packet(.Quit))
+    for _ in 0..300 {
+        a.serve()
+        if a.take() is .Some(h) {
+            let lost = h.mirror.lost
+            a.put(move h)
+            if lost { return }
+        }
+        let reads: Vec<i32> = [a.mirror]
+        host.wire.Server.link_wait(reads.view_of(), -1i32, 10i32)
+    }
 }
 
 /// Readable when an app has sent something.

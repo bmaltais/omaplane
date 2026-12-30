@@ -5,7 +5,7 @@
 namespace host.far
 
 /// The version of these forms; each side's hello says it.
-pub const APART_VERSION: u32 = 3
+pub const APART_VERSION: u32 = 4
 /// The most of a title or an app id, and of the kinds of picture a card takes.
 const MOST_NAME: u64 = 4096
 const MOST_FORMATS: u64 = 256
@@ -16,6 +16,10 @@ const MOST_KEPT: u64 = 4096
 /// The most a side of a pointer's picture: an app may make a larger one, which is not sent (the arrow stands for
 /// it, as for a desk that serves the apps itself).
 pub const MOST_CURSOR: u64 = 1024
+/// The most words and variables of a program to start, and the bytes of one of its paths. All of it goes in one
+/// packet, which holds less.
+const MOST_WORDS: u64 = 4096
+const MOST_PATH: u64 = 4096
 
 /// A surface and what its picture is now in: a card buffer, or a file, of which `x y w h` was drawn since it was
 /// last told (none of them for a card buffer).
@@ -39,7 +43,8 @@ pub struct Hand {
 
 pub enum Local {
     /// The host's first: the socket its apps connect to.
-    HostHello { socket: str }
+    /// `pid`: the host's process, whose number marks starts and kept shells.
+    HostHello { socket: str, pid: i32 }
     /// The desk's first: its graphics card.
     DeskHello { card: host.api.Card }
     /// A buffer of the card, once a desk and before a window names it; `b.fd` is -1, the descriptor comes beside.
@@ -71,6 +76,56 @@ pub enum Local {
     Refused { id: u64 }
     /// The drag's icon was shown.
     IconShown
+    /// Start `program` (an absolute path) with these words and this whole environment, in `dir` ("" for where the
+    /// host is), its output added to the file `output` ("" for nowhere). `seq` is the desk's number for it.
+    Start { seq: u32, program: str, argv: Vec<str>, env: Vec<str>, dir: str, output: str }
+    /// Ask the process group `pid`, one the host started, to end.
+    End { pid: i32 }
+    /// End the apps and yourself.
+    Quit
+    Started { seq: u32, pid: i32 }
+    NotStarted { seq: u32, why: str }
+    /// A program the host started has ended: its exit code (-1: none), or the signal that ended it.
+    Ended { pid: i32, code: i32, signal: i32 }
+}
+
+fn texts(mut out: Vec<u8>, list: [str]) {
+    words(mut out, [list.len().to_u32()])
+    for s in list { text(mut out, s) }
+}
+
+/// A text that a C program can be given: no NUL in it.
+fn Reader.arg(mut r: Reader, most: u64) -> str fails { Bad } {
+    let t = r.text()?
+    if t.len() > most { fail Bad { why: "a word too long" } }
+    for i in 0..t.len() { if t.byte(i) == 0 { fail Bad { why: "a word with a NUL in it" } } }
+    t
+}
+
+fn Reader.args(mut r: Reader) -> Vec<str> fails { Bad } {
+    let out: Vec<str> = []
+    for _ in 0..r.upto(MOST_WORDS)? { out.push(r.arg(MOST_TEXT)?) }
+    out
+}
+
+/// A process number: more than 1, which is no program of anybody's to end.
+fn Reader.process(mut r: Reader) -> i32 fails { Bad } {
+    let pid = r.signed()?
+    if pid <= 1 { fail Bad { why: "no process" } }
+    pid.to_i32()
+}
+
+fn Reader.start(mut r: Reader) -> Local fails { Bad } {
+    let seq = r.word()?
+    let program = r.arg(MOST_PATH)?
+    let argv = r.args()?
+    let env = r.args()?
+    let dir = r.arg(MOST_PATH)?
+    let output = r.arg(MOST_PATH)?
+    if !program.starts_with("/") || argv.is_empty() { fail Bad { why: "no program" } }
+    if (!dir.is_empty() && !dir.starts_with("/")) || (!output.is_empty() && !output.starts_with("/")) { fail Bad { why: "a path that is not whole" } }
+    for v in env { if v.starts_with("=") || !v.contains("=") { fail Bad { why: "a variable with no name or no value" } } }
+    .Start { seq, program, argv, env, dir, output }
 }
 
 fn shown_put(mut out: Vec<u8>, s: Shown) {
@@ -99,10 +154,11 @@ fn cut(s: str, most: u64) -> str {
 pub fn packet(m: Local) -> Vec<u8> {
     let out: Vec<u8> = []
     match m {
-        .HostHello { socket } => {
+        .HostHello { socket, pid } => {
             out.push(1u8)
             words(mut out, [MAGIC, APART_VERSION])
             text(mut out, socket)
+            words(mut out, [signed(pid.to_i64())])
         }
         .DeskHello { card } => {
             out.push(2u8)
@@ -203,6 +259,34 @@ pub fn packet(m: Local) -> Vec<u8> {
             out.push_u64_le(id)
         }
         .IconShown => out.push(16u8)
+        // nothing is cut: one too long for a packet is refused before it is sent
+        .Start { seq, program, argv, env, dir, output } => {
+            out.push(17u8)
+            words(mut out, [seq])
+            text(mut out, program)
+            texts(mut out, argv)
+            texts(mut out, env)
+            text(mut out, dir)
+            text(mut out, output)
+        }
+        .End { pid } => {
+            out.push(18u8)
+            words(mut out, [signed(pid.to_i64())])
+        }
+        .Quit => out.push(19u8)
+        .Started { seq, pid } => {
+            out.push(20u8)
+            words(mut out, [seq, signed(pid.to_i64())])
+        }
+        .NotStarted { seq, why } => {
+            out.push(21u8)
+            words(mut out, [seq])
+            text(mut out, cut(why, MOST_NAME))
+        }
+        .Ended { pid, code, signal } => {
+            out.push(22u8)
+            words(mut out, [signed(pid.to_i64()), signed(code.to_i64()), signed(signal.to_i64())])
+        }
     }
     out
 }
@@ -291,7 +375,8 @@ fn Reader.local(mut r: Reader) -> Local fails { Bad } {
     let kind = r.byte()?
     let m: Local = if kind == 1 {
         r.version()?
-        Local.HostHello { socket: r.text()? }
+        let socket = r.text()?
+        Local.HostHello { socket, pid: r.process()? }
     } else if kind == 2 {
         r.version()?
         Local.DeskHello { card: r.card()? }
@@ -338,6 +423,22 @@ fn Reader.local(mut r: Reader) -> Local fails { Bad } {
         Local.Refused { id: r.long()? }
     } else if kind == 16 {
         Local.IconShown
+    } else if kind == 17 {
+        r.start()?
+    } else if kind == 18 {
+        Local.End { pid: r.process()? }
+    } else if kind == 19 {
+        Local.Quit
+    } else if kind == 20 {
+        let seq = r.word()?
+        Local.Started { seq, pid: r.process()? }
+    } else if kind == 21 {
+        let seq = r.word()?
+        Local.NotStarted { seq, why: r.text()? }
+    } else if kind == 22 {
+        let pid = r.process()?
+        let code = r.signed()?.to_i32()
+        Local.Ended { pid, code, signal: r.signed()?.to_i32() }
     } else {
         fail Bad { why: "no such message ($kind)" }
     }
