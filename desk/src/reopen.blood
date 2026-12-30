@@ -1,0 +1,469 @@
+/// *Reopen apps*: the open apps and where their windows are, kept on disk in
+/// $XDG_STATE_HOME/omaplane/open-apps, and opened again by the next start, as after a restart of the computer.
+/// Apps that a waiting host still has are not opened: they are there.
+///
+/// The file: `apps1 boot ID desk PID host PID` (the numbers mean nothing after another start of the computer), a line a window (a note, noted.blood, with `set` for the start it is of,
+/// `entry` or `line` for what was started, `dir`, `win` for its app id and `shell` for its kept shell), and
+/// `end N`, the number of those lines. One that is not all of that is not read.
+///
+/// The list does not shrink as apps end before the desk at a logout: a window that goes stays listed for 20 s,
+/// and leaves then if the desk is still there. One the person closed leaves at once, and so does one that ends
+/// within 5 s of being opened again.
+namespace desk.app
+
+const OPEN_FORM: str = "apps1"
+const OPEN_FILE: str = "open-apps"
+/// The longest command line and folder kept; a longer one is not opened again.
+const OPEN_LONG: u64 = 4096
+/// How long a window that is gone stays listed, and how soon after a reopening start the desk must not end, ms.
+const OPEN_GRACE_MS: u64 = 20000
+const OPEN_GUARD_MS: u64 = 20000
+/// How long a window is waited for, and how soon one that ends again is not opened another time, ns.
+const OPEN_WAIT_NS: u64 = 60000000000
+const OPEN_QUICK_NS: u64 = 5000000000
+/// Between a change and its writing, and between one app's start and the next's, ns.
+const OPEN_SOON_NS: u64 = 500000000
+const OPEN_APART_NS: u64 = 150000000
+/// The view that fills it is not flown to before this much after the last window came, ns.
+const OPEN_FILL_NS: u64 = 700000000
+
+/// One window of the list.
+struct Open {
+    /// Where and how it was; `at.id` is the number its slab had.
+    at: Noted
+    /// The start it is of: the windows of one are opened by one start.
+    set: u32 = 0
+    /// The desktop id, else the command line.
+    entry: str = ""
+    line: str = ""
+    dir: str = ""
+    /// Its app id.
+    win: str = ""
+    /// The name of the kept shell it shows.
+    shell: str = ""
+    screen: str = ""
+}
+
+/// What the file says.
+struct OpenFile { boot: str, desk: i32, host: i32, list: Vec<Open> }
+
+/// A window gone and still listed, until `until`.
+struct Left { open: Open, until: u64 }
+
+/// A window of an app that was started again and is not there yet.
+struct Awaited {
+    /// The start's mark, "" for a kept shell's terminal (known by `open.shell`).
+    mark: str
+    /// The empty slab the start made, 0 for none.
+    slab: u32
+    open: Open
+    until: u64
+}
+
+/// What this desk does about the list.
+struct Reopen {
+    /// Whether it writes the list: not a script's desk, nor a second one.
+    writes: bool = false
+    file: str = ""
+    /// The numbers of the windows when last looked, those listed then, and those gone and still listed.
+    looked: Vec<(u32, Noted)> = []
+    listed: Vec<Open> = []
+    left: Vec<Left> = []
+    /// Slabs the person has closed since the last writing.
+    closed: Vec<u32> = []
+    /// Starts still to be made, and windows waited for.
+    queue: Vec<Vec<Open>> = []
+    awaited: Vec<Awaited> = []
+    /// Windows opened again and when they came, and those that are to fill their view, once all have come.
+    came: Vec<(u32, u64)> = []
+    fill: Vec<(u32, bool, str)> = []
+    /// Kept shells: name, the shell's process, its folder.
+    folders: Vec<(str, i32, str)> = []
+    /// When the list is next written, the next app started, the fills made, and the start counted as survived.
+    due: u64 = 0
+    next: u64 = 0
+    fill_at: u64 = 0
+    settled: u64 = 0
+    grace: u64 = 0
+    was_on: bool = true
+    written: str = ""
+}
+
+/// The list's line of one window.
+fn open_line(o: Open) -> str {
+    let note = note_said(Note { at: o.at, screen: o.screen.clone() })
+    "${note[0..note.len() - 4]} set ${o.set} entry ${as_word(o.entry)} line ${as_word(o.line)} dir ${as_word(o.dir)} win ${as_word(o.win)} shell ${as_word(o.shell)} end"
+}
+
+fn open_said(list: [Open], boot: str, desk: i32, host: i32) -> str {
+    let out = "$OPEN_FORM boot $boot desk $desk host $host\n"
+    for o in list { out.push("${open_line(o)}\n") }
+    out.push("end ${list.len()}\n")
+    out
+}
+
+fn open_of(line: str) -> Option<Open> {
+    let .Some(note) = note_read(line) else { return .None }
+    let out = Open { at: note.at, screen: note.screen.clone() }
+    let words = std.text.split(line, " ")
+    let k: u64 = 1
+    while k + 1 < words.len() {
+        let key: str = words[k].clone()
+        let value: str = words[k + 1].clone()
+        k += 2
+        if key == "set" { out.set = std.num.parse_u32(value) catch { std.Malformed { .. } | std.Overflow { .. } => { return .None } } }
+        if key == "entry" { out.entry = from_word(value) }
+        if key == "line" { out.line = from_word(value) }
+        if key == "dir" { out.dir = from_word(value) }
+        if key == "win" { out.win = from_word(value) }
+        if key == "shell" { out.shell = from_word(value) }
+    }
+    if out.entry.is_empty() && out.line.is_empty() { return .None }
+    .Some(out)
+}
+
+/// What `text` says; none when it is not a whole list.
+fn open_read(text: str) -> Option<OpenFile> {
+    let lines = std.text.split(text, "\n")
+    let n = lines.len()
+    if n < 3 || !lines[n - 1].is_empty() { return .None }
+    let head = std.text.split(lines[0], " ")
+    if head.len() != 7 || head[0] != OPEN_FORM || head[1] != "boot" || head[3] != "desk" || head[5] != "host" || lines[n - 2] != "end ${n - 3}" { return .None }
+    let desk = std.num.parse_u32(head[4]) catch { std.Malformed { .. } | std.Overflow { .. } => { return .None } }
+    let host = std.num.parse_u32(head[6]) catch { std.Malformed { .. } | std.Overflow { .. } => { return .None } }
+    let list: Vec<Open> = []
+    for i in 1..n - 2 {
+        let .Some(o) = open_of(lines[i]) else { return .None }
+        list.push(o)
+    }
+    .Some(OpenFile { boot: head[2].clone(), desk: desk.to_i32(), host: host.to_i32(), list })
+}
+
+/// The windows gone and still listed, after those of `was` became `is`: one of `closed` (the person's doing) or
+/// `quick` (ended as soon as it was opened again) leaves at once, another after `grace`.
+fn left_after(move left: Vec<Left>, was: [Open], is: [Open], closed: [u32], quick: [u32], now: u64, grace: u64) -> Vec<Left> {
+    let ids: Vec<u32> = []
+    for o in is { ids.push(o.at.id) }
+    for o in was {
+        let id = o.at.id
+        if !ids.contains(id) && !among(closed, id) && !among(quick, id) { left.push(Left { open: o.clone(), until: now + grace }) }
+    }
+    left.retain { l => l.until > now && !ids.contains(l.open.at.id) && !among(closed, l.open.at.id) }
+    left
+}
+
+/// One entry a start to make, its windows in the order their slabs had.
+fn open_sets(list: [Open]) -> Vec<Vec<Open>> {
+    let sorted: Vec<Open> = []
+    for o in list { sorted.push(o.clone()) }
+    sorted.sort_by_key { o => o.at.id }
+    let out: Vec<Vec<Open>> = []
+    for o in sorted {
+        let found = for set in mut out {
+            if set[0].set != o.set || set[0].entry != o.entry || set[0].line != o.line { continue }
+            set.push(o.clone())
+            break true
+        } else { false }
+        if !found { out.push([o.clone()]) }
+    }
+    out
+}
+
+/// Which of those waited for a new window of the start `mark` (or of the kept shell `shell`), of app `win`, is:
+/// the first of its start and its app. A window of another start is none, so that one the person opens meanwhile
+/// is given no old place.
+fn claimed(awaited: [Awaited], mark: str, shell: str, win: str) -> Option<u64> {
+    for i in 0..awaited.len() {
+        let a = awaited[i].clone()
+        let ours = if a.mark.is_empty() { !shell.is_empty() && a.open.shell == shell } else { a.mark == mark }
+        if ours && (a.open.win.is_empty() || a.open.win == win) { return .Some(i) }
+    }
+    .None
+}
+
+fn open_ms(name: str, usual: u64) -> u64 needs { std.sys.Env } {
+    let ms = match std.sys.Env.var(name) {
+        // for the checks
+        .Some(text) => std.num.parse_u64_radix(text, 10) catch { std.Malformed { .. } | std.Overflow => { usual } }
+        .None => usual
+    }
+    ms * 1000000
+}
+
+/// Whether process `pid` is an apps' host that runs.
+fn host_runs(pid: i32) -> bool needs { std.sys.Fs } {
+    if pid <= 1 { return false }
+    let line: str = std.sys.Fs.read_text("/proc/$pid/cmdline") catch { std.sys.IoError { .. } | std.Malformed { .. } => { return false } }
+    for word in std.text.split(line, "\0") { if word == host.apart.OWN || word == "--host" { return true } }
+    false
+}
+
+/// This start of the computer ("-" where the system does not say).
+fn boot_id() -> str needs { std.sys.Fs } {
+    let id: str = if open_text("/proc/sys/kernel/random/boot_id") is .Some(t) { t.trim().clone() } else { "" }
+    if id.is_empty() { "-" } else { id }
+}
+
+fn open_text(file: str) -> Option<str> needs { std.sys.Fs } {
+    let text: str = std.sys.Fs.read_text(file) catch { std.sys.IoError { .. } | std.Malformed { .. } => { return .None } }
+    .Some(text)
+}
+
+/// Reads the list and, once the first picture is up, queues what is to be opened again. `scripted`: a film's
+/// desk, which leaves the list alone unless OMAPLANE_REOPEN=1; with 0 none does anything.
+fn Page.reopen_start(mut p: Page, scripted: bool) needs { std.sys.Env, std.sys.Fs, std.os.Libc, std.sys.Stdio, launch.Posix } {
+    let on = match std.sys.Env.var("OMAPLANE_REOPEN") {
+        .Some(v) => v == "1"
+        .None => !scripted
+    }
+    let .Some(file) = state_file(OPEN_FILE) else { return }
+    if !on || p.plane.apps.is_none() { return }
+    let text = open_text(file)
+    let said: Option<OpenFile> = if text is .Some(t) { open_read(t) } else { .None }
+    let me = launch.Posix.getpid()
+    let boot = boot_id()
+    if said is .Some(f) && f.boot == boot && f.desk != me && launch.comm("${f.desk}") is .Some(theirs) && launch.comm("self") is .Some(ours) && theirs == ours { return }
+    p.reopen.writes = true
+    p.reopen.file = file.clone()
+    p.reopen.grace = open_ms("OMAPLANE_REOPEN_GRACE_MS", OPEN_GRACE_MS)
+    // left by a desk that ended just after it began to open apps again
+    let ended_early = cleared("$file.trying")
+    let .Some(f) = said else { return }
+    p.reopen.written = text ?? ""
+    if !p.settings.habit.reopen || (f.boot == boot && host_runs(f.host)) || f.list.is_empty() { return }
+    if ended_early {
+        std.sys.Stdio.eprintln("desk: not reopening apps: omaplane ended just after it last did")
+        p.say_words("Not reopening apps: omaplane ended just after it last did")
+        return
+    }
+    let now = std.perf.now_ns()
+    let _ = write_whole("$file.trying", "\n")
+    p.reopen.settled = now + open_ms("OMAPLANE_REOPEN_GUARD_MS", OPEN_GUARD_MS)
+    p.reopen.queue = open_sets(f.list)
+    p.reopen.next = now
+    // the list is this desk's from now on
+    p.reopen.due = now
+}
+
+/// The folder of the shell kept as `name`, as last known.
+fn Page.shell_folder(mut p: Page, name: str) -> str needs { std.sys.Fs, launch.Posix } {
+    let k = for i in 0..p.reopen.folders.len() { if p.reopen.folders[i].0 == name { break i } } else { p.reopen.folders.len() }
+    if k == p.reopen.folders.len() { p.reopen.folders.push((name.clone(), 0i32, "")) }
+    if p.reopen.folders[k].1 == 0 { p.reopen.folders[k].1 = p.plane.launchers[0].shell_process(name) }
+    let pid = p.reopen.folders[k].1
+    if pid != 0 {
+        // one that is ending keeps the folder it had
+        let dir: str = std.sys.Fs.read_link("/proc/$pid/cwd") catch { std.sys.IoError { .. } => { return p.reopen.folders[k].2.clone() } }
+        p.reopen.folders[k].2 = dir
+    }
+    p.reopen.folders[k].2.clone()
+}
+
+/// The windows there are that can be opened again, as they are.
+fn Page.open_now(mut p: Page) -> Vec<Open> needs { std.sys.Fs, launch.Posix } {
+    let out: Vec<Open> = []
+    if p.plane.launchers.is_empty() { return out }
+    for i in 0..p.plane.slabs.len() {
+        let s = p.plane.slabs[i].clone()
+        if s.win == 0 { continue }
+        let at = p.noted(i, 0)
+        // focus and the order of use are not kept
+        let o = Open { at: Noted { used: 0, keys: false, start: 0, ..at }, win: s.app_id.clone() }
+        if at.view != 0 { o.screen = p.views[at.view - 1].screen.clone() }
+        let start = p.plane.start_index(s.start)
+        if start is .Some(k) {
+            // programs of other computers are not opened again
+            if !p.plane.starts[k].host.is_empty() { continue }
+            o.entry = p.plane.starts[k].id.clone()
+            o.line = if o.entry.is_empty() { p.plane.starts[k].what.clone() } else { "" }
+            o.set = s.start.to_u32()
+        }
+        if p.plane.launchers[0].kept_shell(terminal_of(s)) is .Some(kept) {
+            // a kept terminal is one start of its own, wherever it was started from
+            o.set = terminal_of(s).to_u32()
+            o.entry = kept.1.clone()
+            o.line = if o.entry.is_empty() { kept.2.clone() } else { "" }
+            o.shell = kept.0.clone()
+            o.dir = p.shell_folder(o.shell)
+        } else if start.is_none() || p.plane.launchers[0].kept_shell(s.start).is_some() {
+            // what was started inside a terminal or by nothing of ours cannot be started again
+            continue
+        }
+        if (o.entry.is_empty() && o.line.is_empty()) || o.line.len() > OPEN_LONG || o.line.contains("\n") || o.dir.len() > OPEN_LONG || o.dir.contains("\n") { continue }
+        out.push(o)
+    }
+    out
+}
+
+fn Page.write_open(mut p: Page) needs { std.sys.Fs, std.os.Libc, launch.Posix } {
+    p.reopen.due = 0
+    if !p.reopen.writes { return }
+    if !p.settings.habit.reopen {
+        let _ = cleared(p.reopen.file)
+        p.reopen.written = ""
+        return
+    }
+    let now = std.perf.now_ns()
+    let is = p.open_now()
+    let quick: Vec<u32> = []
+    for c in p.reopen.came { if now < c.1 + OPEN_QUICK_NS { quick.push(c.0) } }
+    let was = std.mem.replace(mut p.reopen.listed, [])
+    let left = std.mem.replace(mut p.reopen.left, [])
+    p.reopen.left = left_after(move left, was, is, p.reopen.closed, quick, now, p.reopen.grace)
+    // one that has not gone yet is still the person's to have closed
+    p.reopen.closed.retain { id => is.any { o => o.at.id == id } }
+    let all: Vec<Open> = []
+    for o in is { all.push(o.clone()) }
+    for l in p.reopen.left { all.push(l.open.clone()) }
+    for a in p.reopen.awaited { all.push(a.open.clone()) }
+    for set in p.reopen.queue { for o in set { all.push(o.clone()) } }
+    p.reopen.listed = move is
+    let host: i32 = if p.plane.apps is .Some(apps) { apps.owner() } else { 0i32 }
+    let text = open_said(all, boot_id(), launch.Posix.getpid(), host)
+    if text == p.reopen.written { return }
+    p.reopen.written = text.clone()
+    let _ = write_whole(p.reopen.file, text)
+}
+
+/// Starts the app of one set of windows, or, for a shell that is kept, waits for the terminal it gets anyway.
+fn Page.open_again(mut p: Page, set: [Open]) needs { std.sys.Fs, std.os.Libc, std.sys.Stdio, launch.Posix } {
+    if set.is_empty() || p.plane.launchers.is_empty() { return }
+    let first = set[0].clone()
+    let until = std.perf.now_ns() + OPEN_WAIT_NS
+    if !first.shell.is_empty() && p.plane.launchers[0].shell_lives(first.shell) {
+        for o in set { p.reopen.awaited.push(Awaited { mark: "", slab: 0, open: o.clone(), until }) }
+        return
+    }
+    let what: str = if first.entry.is_empty() { first.line.clone() } else { first.entry.clone() }
+    let near: [f32; 2] = [(first.at.x + first.at.w / 2).to_f32(), (first.at.y + first.at.h / 2).to_f32()]
+    p.plane.launchers[0].from = first.dir.clone()
+    let answer = p.plane.launch_app(what, near)
+    p.plane.launchers[0].from = ""
+    if !answer.done || p.plane.starts.is_empty() || p.plane.coming.is_empty() {
+        std.sys.Stdio.eprintln("desk: not reopened: $what")
+        return
+    }
+    let k = p.plane.starts.len() - 1
+    p.plane.starts[k].resize = .Some((first.at.w, first.at.h))
+    let mark: str = p.plane.starts[k].mark.clone()
+    let slab = p.plane.coming[p.plane.coming.len() - 1].id
+    for o in set { p.reopen.awaited.push(Awaited { mark: mark.clone(), slab, open: o.clone(), until }) }
+    p.v.ink_old = true
+}
+
+/// Puts the window of slab `i` where and how `o` says.
+fn Page.place_again(mut p: Page, i: u64, o: Open) needs { host.wire.Wire, host.wire.Server } {
+    let s = p.plane.slabs[i].clone()
+    let a = o.at
+    let id = s.id
+    let large = !a.parked && (a.maxed || a.view != 0)
+    let now = p.plane.object(id)
+    now.floats = a.floats
+    now.lifted = a.lifted
+    p.plane.put(now)
+    // one the person has put something in the place of meanwhile stays where it came
+    if a.parked || a.floats || has_room(p.plane.objects, Object { at: [a.x.to_f32(), a.y.to_f32()], ..window_object(id, a.w, a.h) }) { p.plane.move_window(id, a.x, a.y) }
+    if a.group != 0 && p.plane.is_group(a.group) { p.plane.join(id, a.group) }
+    if !large && (s.w != a.w || s.h != a.h) {
+        p.plane.slabs[i].asked = .Some(Asked { w: a.w, h: a.h, at: p.now() })
+        p.plane.command(.Resize { win: s.win, w: a.w.to_u64().to_u32(), h: a.h.to_u64().to_u32() })
+    }
+    if a.parked {
+        p.park(id)
+    } else if large {
+        p.plane.slabs[i].maxed = .Some(Maxed { w: a.w, h: a.h, aw: s.w, ah: s.h, framed: a.framed })
+        if a.view != 0 {
+            p.reopen.fill.push((id, a.bordered, o.screen.clone()))
+        } else {
+            let how = Filled { maximized: true, fullscreen: false, framed: a.framed }
+            let size = p.front_size(how)
+            p.plane.tell_large(i, size.0, size.1, how)
+        }
+    }
+    p.slabs_moved()
+}
+
+/// Once a turn of the loop: the next app to start, windows that have come, and the list when it has changed.
+fn Page.reopen_mind(mut p: Page) needs { std.sys.Fs, std.os.Libc, std.sys.Stdio, launch.Posix, host.wire.Wire, host.wire.Server } {
+    if !p.reopen.writes { return }
+    let now = std.perf.now_ns()
+    if !p.reopen.queue.is_empty() && now >= p.reopen.next {
+        let set: Vec<Open> = []
+        for o in p.reopen.queue[0] { set.push(o.clone()) }
+        let _ = p.reopen.queue.remove(0) catch { std.NotFound { .. } => { return } }
+        p.open_again(set)
+        p.reopen.next = now + OPEN_APART_NS
+        p.reopen.due = now + OPEN_SOON_NS
+    }
+    if !p.reopen.awaited.is_empty() {
+        for i in 0..p.plane.slabs.len() {
+            let s = p.plane.slabs[i].clone()
+            if s.win == 0 || (p.reopen.came.any { c => c.0 == s.id }) { continue }
+            let mark: str = if p.plane.start_index(s.start) is .Some(k) { p.plane.starts[k].mark.clone() } else { "" }
+            let shell: str = if !p.plane.launchers.is_empty() && p.plane.launchers[0].kept_shell(terminal_of(s)) is .Some(kept) { kept.0.clone() } else { "" }
+            let .Some(k) = claimed(p.reopen.awaited, mark, shell, s.app_id) else { continue }
+            let open = p.reopen.awaited[k].open.clone()
+            let _ = p.reopen.awaited.remove(k) catch { std.NotFound { .. } => { continue } }
+            p.reopen.came.push((s.id, now))
+            p.place_again(i, open)
+            p.reopen.fill_at = now + OPEN_FILL_NS
+        }
+        // one whose app ended without a window, or whose empty slab the person closed, is given up
+        let over_now: Vec<u32> = []
+        for s in p.plane.waiting() { if over(s.phase) { over_now.push(s.id) } }
+        let before = p.reopen.awaited.len()
+        p.reopen.awaited.retain { a => a.until > now && !over_now.contains(a.slab) && !p.reopen.closed.contains(a.slab) }
+        if p.reopen.awaited.len() != before { p.reopen.due = now }
+    }
+    // a window that comes puts the large one back: those that fill a view do so once no more come
+    if !p.reopen.fill.is_empty() && p.reopen.queue.is_empty() && now >= p.reopen.fill_at {
+        let here = p.at
+        let fill = std.mem.replace(mut p.reopen.fill, [])
+        for f in fill {
+            let .Some(i) = p.plane.slab_index(f.0) else { continue }
+            p.turn_to(here)
+            for v in 0..p.views.len() { if p.views[v].screen == f.2 { p.turn_to(v) } }
+            let _ = p.maximize_app(i, .Some(true), .Some(f.1))
+        }
+        p.turn_to(here)
+    }
+    if p.settings.habit.reopen != p.reopen.was_on {
+        p.reopen.was_on = p.settings.habit.reopen
+        p.reopen.due = now
+    }
+    let keys: u32 = 0
+    let looked: Vec<(u32, Noted)> = []
+    for i in 0..p.plane.slabs.len() {
+        if p.plane.slabs[i].win == 0 { continue }
+        looked.push((p.plane.slabs[i].win, Noted { used: 0, keys: false, ..p.noted(i, keys) }))
+    }
+    let same = looked.len() == p.reopen.looked.len() && for i in 0..looked.len() { if !(looked[i].0 == p.reopen.looked[i].0 && looked[i].1 == p.reopen.looked[i].1) { break false } } else { true }
+    if !same {
+        p.reopen.looked = move looked
+        if p.reopen.due == 0 { p.reopen.due = now + OPEN_SOON_NS }
+    }
+    for l in p.reopen.left { if now >= l.until { p.reopen.due = now } }
+    if p.reopen.settled != 0 && now >= p.reopen.settled {
+        p.reopen.settled = 0
+        let _ = cleared("${p.reopen.file}.trying")
+    }
+    if p.reopen.due != 0 && now >= p.reopen.due { p.write_open() }
+}
+
+/// When `reopen_mind` is next to run though nothing happens (0: never).
+fn Page.reopen_due(p: Page) -> u64 {
+    if !p.reopen.writes { return 0 }
+    let out = sooner(p.reopen.due, p.reopen.settled)
+    if !p.reopen.queue.is_empty() { out = sooner(out, p.reopen.next) } else if !p.reopen.fill.is_empty() { out = sooner(out, p.reopen.fill_at) }
+    for l in p.reopen.left { out = sooner(out, l.until) }
+    for a in p.reopen.awaited { out = sooner(out, a.until) }
+    out
+}
+
+/// The desk ends: the list is written as things are, before the apps are closed.
+fn Page.reopen_end(mut p: Page) needs { std.sys.Fs, std.os.Libc, launch.Posix } {
+    if !p.reopen.writes { return }
+    p.write_open()
+    // ended by the person's doing: no crash
+    if p.quit { let _ = cleared("${p.reopen.file}.trying") }
+}
