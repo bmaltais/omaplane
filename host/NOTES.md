@@ -382,7 +382,7 @@ Words are version 4; the host's hello says its process number.
   gets a number that is no process's (`launch.UNBORN` up) and waits in `Launcher.orders`. `Start` carries program,
   words, environment, folder and log file; `src/apart_procs.blood` spawns it and says `Started` (the process) or
   `NotStarted`, before any window. The desk then puts the process in the number's place (`desk/src/ordered.blood`).
-- **The desk never waits:** nothing is read for an answer; one that has not come after a second, looked at by the
+- **The desk never waits:** nothing is read for an answer; one that has not come after five seconds, looked at by the
   desk's timer, is "could not start", and what is started late is ended. A slab closed before its answer is the same.
 - **A command too long for one packet** (64 KB), or with something a C program cannot take, is not sent: the person
   is told, the link stays. Neither environment nor words are logged.
