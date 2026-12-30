@@ -127,7 +127,7 @@ mkfifo "$dir/pointer.fifo"
 "$out/pointer" <"$dir/pointer.fifo" &
 pointer=$!
 exec 3>"$dir/pointer.fifo"
-build/desk --stats --do 'app.close console' >"$log" 2>&1 &
+build/desk --stats --check-views --do 'app.close console' >"$log" 2>&1 &
 desk=$!
 trap 'kill "$desk" "$pointer" 2>/dev/null || true; wait "$desk" 2>/dev/null || true' EXIT
 
@@ -219,7 +219,8 @@ say "processor closed: $(($(ticks) - was)) hundredths of a second in 7 s"
 
 # by night
 kill "$desk" && wait "$desk" 2>/dev/null || true
-build/desk --stats --do 'app.close console' --do 'night on' >"$log" 2>&1 &
+log=$out/desk-night.log
+build/desk --stats --check-views --do 'app.close console' --do 'night on' >"$log" 2>&1 &
 desk=$!
 until_ "the closed tab by night" 1 has 'shown true t 1.0 '
 until_ "and its mark" 1 has 'lit true'
@@ -255,7 +256,8 @@ until_ "closed again" 0 has ' open true '
 
 # hidden by its setting: no tab, and nothing asked
 kill "$desk" && wait "$desk" 2>/dev/null || true
-build/desk --stats --do 'app.close console' --do 'setting.set models.show 0' >"$log" 2>&1 &
+log=$out/desk-hidden.log
+build/desk --stats --check-views --do 'app.close console' --do 'setting.set models.show 0' >"$log" 2>&1 &
 desk=$!
 sleep 2
 before=$(asked status)
@@ -265,6 +267,7 @@ sleep 6
 [ $(($(ticks) - was)) -lt 100 ] || fail "busy while hidden: $(($(ticks) - was)) hundredths of a second in 6 s"
 [ "$(has 'shown true')" = 0 ] || fail "shown though hidden"
 kill -0 "$desk" 2>/dev/null || fail "the desk ended: $(tail -5 "$log")"
-! grep 'VUID-\|SYNC-\|Validation \(Error\|Warning\)' "$log" || fail "messages of the card"
+! grep 'VUID-\|SYNC-\|Validation \(Error\|Warning\)' "$out"/desk*.log || fail "messages of the card"
+! grep -m 3 'views differ' "$out"/desk*.log || fail "a view shows a stale picture"
 [ "$failed" = 0 ] && say ok
 exit "$failed"
