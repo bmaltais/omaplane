@@ -110,6 +110,7 @@ so run it before `blood check` or `blood test`; `../desk/tools/build.sh` does. T
 | `src/gpu_target.blood` | what of it is one window's (`Target`): made and dropped while the card goes on |
 | `src/gpu_tests.blood` | the Vulkan structures against the headers |
 | `src/gpu_front.blood`, `shaders/front.wgsl` | the front layer on the card: over a kept picture of the plane, shadow, icons |
+| `src/gpu_glass.blood`, `shaders/glass.wgsl` | see-through panes on the front layer: the plane under them softened, and the pane drawn |
 | `tools/shaders.sh` | the WGSL of `shaders/` to SPIR-V inside the program |
 | `src/gpu_models.blood`, `gpu_things.blood`, `gpu_copies.blood`, `gpu_dress.blood` | things and what their apps bring, on the card |
 | `src/brought_send.blood`, `own.blood`, `shaders/model.wgsl` | what a thing's app brings: packed for the card, and what the ray meets of it |

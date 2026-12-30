@@ -864,6 +864,10 @@ machines `startdgx` knows, and the paid subscriptions, as one piece that folds (
   inside a tab that keeps its height. Still, it draws nothing.
 - **Keys:** `Up` and `Down` through cards, headings and the lines of the open section, `Enter` or `Space` presses or
   folds, `Right` opens and `Left` shuts a section, `Esc` closes the tab.
+- **Glass (a trial, off):** the setting "Glass AI models tab" (`/`, or `--change models.glass=1`; undo takes it back)
+  makes the tab see-through, closed and open: what lies under it blurred, lightly tinted and a little more saturated,
+  bent in at a curved rim with a bright line where the light falls. The small words take more ink to stay readable.
+  Only as a tab of the top edge; placed elsewhere it is the plate it was.
 
 A dot on the chip and on a card says that something runs. It is a face over Omarchy's own commands and no more
 (`omarchy-local-ai status`, `omarchy models start|stop`, `startdgx hosts|status|start|stop`), each in a process of
