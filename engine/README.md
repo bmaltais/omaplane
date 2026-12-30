@@ -78,8 +78,8 @@ drawn (`open`, `arm` before a `draw`, `arrived` afterwards, `close`) and never w
 plain rectangles after the copy, seen on the screen and not in the picture taken. `engine.record.writer`, run in a
 thread of its own, takes orders over a channel and writes an mp4 by ffmpeg: each picture with the time it came (a
 still one costs next to nothing when `Again` is sent a few times a second), the pointer laid on it, the sound of a
-PulseAudio source beside it. Also provide `engine.film.Pipes` and `engine.record.Tape`. `../desk/src/record.blood`
-is the one user.
+PulseAudio source beside it. Also provide `engine.record.Tape` and `engine.record.Programs`: the caller starts and
+ends ffmpeg, and no wait for it is without end. `../desk/src/record.blood` is the one user.
 
 ## Build
 

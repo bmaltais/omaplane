@@ -38,6 +38,8 @@ struct Recorder {
     missed: bool = false
     again: u64 = 0
     dropped: u64 = 0
+    /// The pointer has changed, and the writer is too far behind to be told yet.
+    held_back: bool = false
     /// The pointer as the writer has it: place and shape.
     seen_x: f32 = 0.0
     seen_y: f32 = 0.0
@@ -237,7 +239,8 @@ fn Page.record_turn(mut p: Page, g: u64, over: u32, orders: std.sync.Channel<eng
     let now = std.perf.now_ns()
     if now >= p.rec.again {
         p.rec.again = now + STILL_EVERY
-        let _ = orders.try_send(.Again)
+        // none is put behind one the writer has not come to
+        if std.sync.Channel.len(orders) == 0 { let _ = orders.try_send(.Again) }
     }
     let .Some(i) = at else { return }
     // one that was let go by is drawn again, once its time has come
@@ -258,8 +261,10 @@ fn Page.record_words_go(mut p: Page) needs { engine.ffi.Hb, engine.ffi.Ft, engin
 }
 
 /// Tells the writer where the compositor's pointer is and how it looks, when that has changed. The one the desk
-/// draws itself is in the picture.
+/// draws itself is in the picture. A writer that is behind is told the newest one later, so that they do not pile up.
 fn Page.record_pointer(mut p: Page, over: u32, i: u64, orders: std.sync.Channel<engine.record.Order>) needs { std.sys.Env, std.sys.Fs } {
+    p.rec.held_back = std.sync.Channel.len(orders) != 0
+    if p.rec.held_back { return }
     let back = p.at
     p.turn_to(i)
     let art = desk.ffi.Art {}
@@ -327,7 +332,7 @@ fn Page.record_drawn(mut p: Page, i: u64) {
 fn Page.record_wait(p: Page, ms: i32) -> i32 {
     let most: i32 = -1
     if p.rec.on {
-        most = if p.rec.stopping { 20 } else if p.rec.flying { 2 } else if p.rec.missed { 8 } else { 100 }
+        most = if p.rec.stopping { 20 } else if p.rec.flying { 2 } else if p.rec.missed || p.rec.held_back { 8 } else { 100 }
     } else if p.rec.said != 0 {
         most = 30
     }
@@ -352,6 +357,8 @@ fn Page.record_event(mut p: Page, ev: desk.ffi.Event) -> bool {
 /// At the desk's end: the film is closed, and waited for, before the card's buffers go.
 fn Page.record_end(mut p: Page, g: u64, orders: std.sync.Channel<engine.record.Order>, notes: std.sync.Channel<engine.record.Note>) needs { engine.ffi.Gpu, engine.ffi.Takes, std.sys.Stdio } fails { std.sys.IoError } {
     p.record_stop(g, "omaplane closed", orders)
+    // which also tells the writer to be quick about what is left
+    std.sync.Channel.close(orders)
     while p.rec.on {
         let note: engine.record.Note = notes.recv() catch { std.sync.ChannelClosed => { break } }
         p.record_note(g, move note)?

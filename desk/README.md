@@ -1004,6 +1004,10 @@ ends it, and the desk says where the file is (on the screen and on its output).
   `../engine/src/record.blood` (the writer's thread). When ffmpeg is behind, pictures are left out and counted.
 - **It ends by itself,** with a word, when the window changes size or goes, the desk closes, ffmpeg is missing or
   stops, or the disk is full. Without a sound system the film has no sound, which is said at its end.
+- **A stuck ffmpeg** (a hung sound server or disk) is killed once it has taken nothing, or not ended, for 5 s; what
+  was written can be played, without the last seconds. Closing the desk gives a film 4 s at most.
+- **Limit:** a sound server that ends during a film leaves the sound ending there, and until then the file may lag
+  some seconds behind; nothing says so.
 
 ## A film of the desk
 
