@@ -1,0 +1,139 @@
+/// A set file of ../looks/sets: every number of a look and the materials its parts name. Only `[section]`,
+/// `name = number` and `material = name` lines, so not quite TOML (`material = glass` is bare): read by hand,
+/// as the Rust version does.
+namespace desk.sets
+
+/// What is wrong with a file, said so that the user can mend it.
+pub struct Bad { what: str }
+
+pub struct Num { section: str, key: str, v: f32 }
+
+pub struct Set {
+    /// The numbers in the file's order.
+    nums: Vec<Num>
+    /// `section.key` to its place in `nums`; of a key written twice the first counts.
+    at: Map<str, u64>
+    /// Section to the material it names.
+    materials: Map<str, str>
+    /// The names of the materials there are, by their number (materials.blood); empty as read from a file.
+    names: Vec<str> = []
+}
+
+/// The set files have the Rust's words for a material's grain.
+pub fn word(key: str) -> str { if key == "nap" { "grain" } else if key == "nap_size" { "grain_size" } else { key.clone() } }
+
+/// The text before the first `mark`.
+fn before(text: str, mark: str) -> str {
+    let end = text.find(mark) catch {
+        NotFound => { return text.clone() }
+    }
+    let cut: str = text[0..end].clone()
+    cut
+}
+
+/// The set that `text`, the file at `path`, describes.
+pub fn Set.parse(text: str, path: str) -> Set fails { Bad } {
+    let set = Set { nums: Vec.with_capacity(320), at: Map.new(), materials: Map.new() }
+    let section: str = ""
+    let sections: u64 = 0
+    let n: u64 = 0
+    for line in text.lines() {
+        n += 1
+        let code: str = before(line, "#").trim()
+        if code.is_empty() { continue }
+        if code.len() >= 2 && code.starts_with("[") && code.ends_with("]") {
+            section = code[1..code.len() - 1].clone()
+            sections += 1
+            continue
+        }
+        let wrong = "$path:$n: not a section or a number: $line"
+        if sections == 0 { fail Bad { what: wrong } }
+        let eq = code.find("=") catch {
+            NotFound => { fail Bad { what: wrong.clone() } }
+        }
+        let key = word(code[0..eq].trim())
+        let value: str = code[eq + 1..code.len()].trim()
+        if key == "material" {
+            if !set.materials.contains(section.clone()) { set.materials.insert(section.clone(), value) }
+        } else {
+            let v = std.num.parse_f32(value) catch {
+                _ => { fail Bad { what: wrong.clone() } }
+            }
+            if !std.f32.is_finite(v) { fail Bad { what: wrong } }
+            let id = "$section.$key"
+            if !set.at.contains(id.clone()) { set.at.insert(id, set.nums.len()) }
+            set.nums.push(Num { section: section.clone(), key, v })
+        }
+    }
+    set
+}
+
+pub fn Set.load(path: str) -> Set needs { std.sys.Fs } fails { Bad } {
+    let text = std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { kind, .. } => { fail Bad { what: "$path: $kind" } }
+        std.Malformed { .. } => { fail Bad { what: "$path: not text (UTF-8)" } }
+    }
+    Set.parse(text, path)?
+}
+
+/// The number `section.key`, if the set has it.
+pub fn Set.get(set: Set, id: str) -> Option<f32> {
+    match set.at.lookup(id.clone()) {
+        .Some(i) => .Some(set.nums[i].v)
+        .None => .None
+    }
+}
+
+/// `section.key` set to `v`, gained if the set lacks it: only the materials' numbers are.
+pub fn Set.add(mut set: Set, section: str, key: str, v: f32) {
+    let id = "$section.$key"
+    match set.at.lookup(id.clone()) {
+        .Some(i) => { set.nums[i].v = v }
+        .None => {
+            set.at.insert(id, set.nums.len())
+            set.nums.push(Num { section: section.clone(), key: key.clone(), v })
+        }
+    }
+}
+
+/// Changes a number the set has; a set never gains one here.
+pub fn Set.put(mut set: Set, id: str, v: f32) {
+    if set.at.lookup(id.clone()) is .Some(i) { set.nums[i].v = v }
+}
+
+/// The number of the material called `name`.
+pub fn Set.names_place(set: Set, name: str) -> Option<u64> {
+    for i in 0..set.names.len() {
+        if set.names[i] == name { return .Some(i) }
+    }
+    .None
+}
+
+/// Every number, in the file's order: what a snapshot keeps.
+pub fn Set.values(set: Set) -> Vec<f32> {
+    let out: Vec<f32> = Vec.with_capacity(set.nums.len())
+    for num in set.nums { out.push(num.v) }
+    out
+}
+
+/// Puts back what `values` took from a set of the same shape.
+pub fn Set.restore(mut set: Set, values: Vec<f32>) {
+    for i in 0..std.num.min(set.nums.len(), values.len()) { set.nums[i].v = values[i] }
+}
+
+/// Names every number and material that `like` has and this set lacks, or the other way round.
+pub fn Set.differs(set: Set, like: Set) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    missing(like, set, mut out)
+    missing(set, like, mut out)
+    out
+}
+
+fn missing(from: Set, of: Set, mut out: Vec<str>) {
+    for num in from.nums {
+        if !of.at.contains("${num.section}.${num.key}") { out.push("[${num.section}] ${num.key}") }
+    }
+    for section in from.materials.keys_view() {
+        if !of.materials.contains(section.clone()) { out.push("[$section] material") }
+    }
+}

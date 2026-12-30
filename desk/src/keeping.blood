@@ -1,0 +1,223 @@
+/// What is kept over a restart, a line an object in $XDG_STATE_HOME/omaplane/plane: where it is, what holds it up,
+/// whether it is there, a stander's size. Those with a card of their own; a window's shell brings it back (kept.blood).
+/// And the settings' file (settings_file.blood), which is the person's and lies with their configuration.
+namespace desk.app
+
+/// What is to be written: `NAME app A id N KEY VALUE ...`, in the order of use, so that those that float come back
+/// stacked as they were.
+fn Plane.written(pl: Plane) -> str {
+    let kept: Vec<Object> = []
+    for c in pl.cards { kept.push(pl.object(c.id)) }
+    kept.sort_by_key { o => o.used }
+    let out: str = ""
+    for o in kept {
+        let c = pl.card(o.id)
+        out.push("${c.name} app ${c.app_id} id ${o.id} open ${!o.gone} floats ${o.floats} lifted ${o.lifted} x ${whole_px(o.at[0])} y ${whole_px(o.at[1])}")
+        if o.whole().stands { out.push(" half ${whole_px(o.half)}") }
+        if pl.thing_index(o.id) is .Some(i) && pl.things[i].state.own != [0.0; 8] {
+            out.push(" own ")
+            for k in 0..8u64 {
+                if k > 0 { out.push(",") }
+                out.push("${pl.things[i].state.own[k]}")
+            }
+        }
+        if o.parked() { out.push(" parked true") }
+        if o.mat {
+            let r = o.outline()
+            out.push(" number ${o.number} tint ${o.tint} w ${whole_px(r.w)} h ${whole_px(r.h)} title ${c.title.replace("%", "%25").replace(" ", "%20")}")
+            // a window's shell may bring it back after this is read: it is kept whether it is there or not
+            let members: str = ""
+            for b in pl.belong { if b.1 == o.id { members.push("${b.0},") } }
+            if !members.is_empty() { out.push(" members $members") }
+        }
+        out.push("\n")
+    }
+    out
+}
+
+/// The objects as they were left. A word that is not understood keeps what it would be without it. With the
+/// setting `NAME.at_start` off an object starts closed.
+fn Plane.recall(mut pl: Plane, text: str, mut habit: desk.editor.Habit) {
+    for line in std.text.split(text, "\n") {
+        let words = std.text.split(line, " ")
+        if words.len() < 3 { continue }
+        let name: str = words[0].clone()
+        if pl.named(name).is_none() {
+            // its app makes it again, under its number
+            let app: str = if words[1] == "app" && words.len() > 4 { words[2].clone() } else { "" }
+            let number = std.num.parse_u32(if app.is_empty() { "" } else { words[4] }) catch { std.Malformed { .. } | std.Overflow { .. } => { continue } }
+            if !pl.make_again(app, number) { continue }
+        }
+        let .Some(id) = pl.named(name) else { continue }
+        let o = pl.object(id)
+        let parked = false
+        let k: u64 = 1
+        while k + 1 < words.len() {
+            let key: str = words[k].clone()
+            let value: str = words[k + 1].clone()
+            k += 2
+            if key == "open" { o.gone = value == "false" }
+            if key == "floats" {
+                o.floats = value == "true"
+                o.lifted = o.floats
+            }
+            if key == "lifted" { o.lifted = value == "true" }
+            if key == "own" && pl.thing_index(id) is .Some(i) {
+                let numbers = std.text.split(value, ",")
+                for n in 0..std.num.min(numbers.len(), 8) {
+                    let v = std.num.parse_f32(numbers[n]) catch { std.Malformed { .. } => { continue } }
+                    if std.f32.is_finite(v) { pl.things[i].state.own[n] = v }
+                }
+            }
+            if key == "parked" { parked = value == "true" }
+            // said here before settings were kept: it goes into their file
+            if key == "at_start" && value == "false" { let _ = habit.put("$name.at_start", 0.0) }
+            if o.mat && key == "title" {
+                let title: str = value.replace("%20", " ").replace("%25", "%")
+                o.named = pl.name_at(title)
+                for card in mut pl.cards { if card.id == id { card.title = title.clone() } }
+            }
+            if o.mat && key == "members" {
+                for part in std.text.split(value, ",") {
+                    let member = std.num.parse_u32(part) catch { std.Malformed { .. } | std.Overflow { .. } => { continue } }
+                    pl.last_id = std.num.max(pl.last_id, member)
+                    pl.belong.push((member, id))
+                }
+            }
+            if o.mat && (key == "number" || key == "tint" || key == "w" || key == "h") {
+                let v = std.num.parse_f32(value) catch { std.Malformed { .. } => { continue } }
+                if key == "number" { o.number = v.to_u32() }
+                if key == "tint" { o.tint = v.to_u32() % desk.colour.ACCENTS }
+                if key == "w" { o.solid[0].rect.w = std.f32.clamp(v, TRAY_LEAST[0], TRAY_MOST) }
+                if key == "h" { o.solid[0].rect.h = std.f32.clamp(v, TRAY_LEAST[1], TRAY_MOST) }
+            }
+            if key == "x" || key == "y" || key == "half" {
+                let v = std.num.parse_f32(value) catch { std.Malformed { .. } => { continue } }
+                if key == "half" { o = o.sized(v) } else { o.at[if key == "x" { 0u64 } else { 1u64 }] = std.f32.clamp(v, -FAR.to_f32(), FAR.to_f32()) }
+            }
+        }
+        if habit.get("$name.at_start") is .Some(v) && v < 0.5 { o.gone = true }
+        if parked {
+            o = o.as_tile()
+            // it was a tile already: nothing shrinks at the start
+            o.fold = 1.0
+        }
+        pl.put(o)
+        if o.floats { pl.raise(id) }
+    }
+}
+
+fn state_file(name: str) -> Option<str> needs { std.sys.Env } {
+    if std.sys.Env.var("XDG_STATE_HOME") is .Some(dir) && !dir.is_empty() { return .Some("$dir/omaplane/$name") }
+    if std.sys.Env.var("HOME") is .Some(home) && !home.is_empty() { return .Some("$home/.local/state/omaplane/$name") }
+    .None
+}
+
+/// Reads what was kept, at the start. Until there is that file, the one an object had to itself before is read:
+/// its lines make one of this one's.
+fn Page.read_kept(mut p: Page) needs { std.sys.Env, std.sys.Fs } {
+    let .Some(file) = state_file("plane") else { return }
+    let text: str = std.sys.Fs.read_text(file) catch {
+        std.sys.IoError { .. } | std.Malformed { .. } => {
+            let .Some(old) = state_file(KEPT_ALONE) else { return }
+            let lines: str = std.sys.Fs.read_text(old) catch { std.sys.IoError { .. } | std.Malformed { .. } => { return } }
+            "$KEPT_ALONE ${lines.replace("\n", " ")}"
+        }
+    }
+    p.plane.recall(text, mut p.settings.habit)
+    p.still_things()
+    p.layout()
+}
+
+/// Writes what is to be kept when it is not what `written` says was written last. Why it could not, else ""; said
+/// once, as the same is not tried again.
+fn Page.keep(p: Page, mut written: str) -> str needs { std.sys.Env, std.os.Libc } {
+    let now = p.plane.written()
+    // not in the middle of a drag, of an object or on a thing
+    if now == written || p.v.hands.hold is .Move { .. } || !(p.v.grip is .Nothing) { return "" }
+    written = now.clone()
+    let .Some(file) = state_file("plane") else { return "" }
+    write_whole(file, now)
+}
+
+/// The text in place of the file, whole or not at all; why it could not, else "".
+fn write_whole(file: str, text: str) -> str needs { std.os.Libc } {
+    let why: str = ""
+    try {
+        std.fs_ops.ensure_parent(file)?
+        std.fs_ops.write_atomic(file, std.bytes.of_str(text).view_of())?
+    } catch {
+        std.os.Errno { code } => { why = "$file: errno $code" }
+    }
+    why
+}
+
+/// Where the person's own files are: $XDG_CONFIG_HOME/omaplane.
+pub fn config_dir() -> Option<str> needs { std.sys.Env } {
+    if std.sys.Env.var("XDG_CONFIG_HOME") is .Some(dir) && !dir.is_empty() { return .Some("$dir/omaplane") }
+    if std.sys.Env.var("HOME") is .Some(home) && !home.is_empty() { return .Some("$home/.config/omaplane") }
+    .None
+}
+
+/// Where the person's own presets are: $XDG_DATA_HOME/omaplane/presets. Not beside the program, which may belong
+/// to the system.
+pub fn presets_dir() -> Option<str> needs { std.sys.Env } {
+    if std.sys.Env.var("XDG_DATA_HOME") is .Some(dir) && !dir.is_empty() { return .Some("$dir/omaplane/presets") }
+    if std.sys.Env.var("HOME") is .Some(home) && !home.is_empty() { return .Some("$home/.local/share/omaplane/presets") }
+    .None
+}
+
+fn settings_path() -> Option<str> needs { std.sys.Env } {
+    match desk.app.config_dir() {
+        .Some(dir) => .Some("$dir/settings.conf")
+        .None => .None
+    }
+}
+
+/// The settings' file, "" while there is none. One that cannot be read is said and left alone.
+fn settings_text() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.os.Libc } {
+    let .Some(file) = settings_path() else { return "" }
+    try {
+        if !std.sys.Fs.exists(file)? { return "" }
+        let text: str = std.sys.Fs.read_text(file)?
+        // once: the file then says it as it is said now
+        match desk.editor.brought_up(text) {
+            .Some(now) => {
+                let why = write_whole(std.sys.Fs.resolve(file)?, now)
+                if !why.is_empty() { std.sys.Stdio.eprintln("desk: not kept: $why") }
+                now
+            }
+            .None => text
+        }
+    } catch {
+        std.sys.IoError { kind, .. } => {
+            std.sys.Stdio.eprintln("desk: $file: $kind")
+            ""
+        }
+        std.Malformed { .. } => {
+            std.sys.Stdio.eprintln("desk: $file: not text (UTF-8)")
+            ""
+        }
+    }
+}
+
+/// Writes the settings that changed since `filed` says they were written, into the file as it is now. Why it
+/// could not, else ""; said once. Not in the middle of a drag.
+fn Page.keep_settings(p: Page, mut filed: Vec<(str, str)>) -> str needs { std.sys.Env, std.sys.Fs, std.os.Libc } {
+    if p.settings.gesture.is_some() { return "" }
+    let now = p.settings.lines()
+    if now == filed { return "" }
+    let changes = p.settings.changed_lines(filed, now)
+    filed = now.clone()
+    let .Some(path) = settings_path() else { return "" }
+    try {
+        // a file the person made a link stays one: what it points to is written
+        let file: str = std.sys.Fs.resolve(path)?
+        let was: str = if std.sys.Fs.exists(file)? { std.sys.Fs.read_text(file)? } else { "" }
+        write_whole(file, desk.editor.patch(was, changes))
+    } catch {
+        std.sys.IoError { kind, .. } => "$path: $kind"
+        // never written over
+        std.Malformed { .. } => "$path: not text (UTF-8)"
+    }
+}

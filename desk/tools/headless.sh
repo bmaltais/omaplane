@@ -1,0 +1,55 @@
+#!/usr/bin/env bash
+# Runs a command inside its own headless sway, so that nothing can reach the real screen, pointer or
+# session bus. From the Rust version's, with a marker that tools which inject input insist on.
+#   tools/headless.sh COMMAND...
+set -euo pipefail
+# Only so many of these at once on the whole machine, whichever worktree they come from: a desk takes about 290 MB of
+# the card, and with some dozens of them it was full: desks quit, and the person's own programs share that card.
+slots=${XDG_CACHE_HOME:-$HOME/.cache}/omaplane-headless
+mkdir -p "$slots"
+room() { # is there space on the card (or no way to tell)
+  local free
+  free=$(nvidia-smi --query-gpu=memory.free --format=csv,noheader,nounits 2>/dev/null | head -1) || return 0
+  [ "${free:-9999}" -ge 3000 ]
+}
+slot=
+for _ in $(seq 1200); do
+  for n in $(seq "${OMAPLANE_SESSIONS:-6}"); do
+    exec {slot}>"$slots/$n"
+    if flock -n "$slot"; then
+      if room; then break 2; fi
+    fi
+    exec {slot}>&-
+    slot=
+  done
+  sleep 0.2
+done
+[ -n "$slot" ] || { echo "headless: no free session for minutes, or the card is full"; exit 1; }
+dir=$(mktemp -d "${TMPDIR:-/tmp}/desk-sway.XXXXXX")
+chmod 700 "$dir"
+printf 'xwayland disable\ndefault_border none\noutput * resolution %s\n' "${LOOK_OUTPUT:-1920x1080}" >"$dir/sway.config"
+unset DISPLAY WAYLAND_DISPLAY XAUTHORITY SWAYSOCK HYPRLAND_INSTANCE_SIGNATURE
+# nor the person's sound: the desk controls what it finds there (a check with sound of its own sets these again)
+unset PULSE_SERVER PULSE_RUNTIME_PATH PIPEWIRE_REMOTE PIPEWIRE_RUNTIME_DIR
+export XDG_RUNTIME_DIR="$dir" DBUS_SESSION_BUS_ADDRESS=disabled:
+# shellcheck source=../../host/tools/sweep.sh
+source "$(dirname "$0")/../../host/tools/sweep.sh"
+# what is remembered of started apps stays in here, and the person's settings and presets are neither read nor written
+export XDG_STATE_HOME="$dir/state" XDG_CONFIG_HOME="$dir/config" XDG_DATA_HOME="$dir/data"
+WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 sway --unsupported-gpu -c "$dir/sway.config" >"$dir/sway.log" 2>&1 &
+sway=$!
+# whatever the command started ends with it, also the apps of a desk that was killed
+# (sway itself by its number: it has a capability, so what it was given cannot be read)
+trap 'sweep "$dir"; kill "$sway" 2>/dev/null || true; wait "$sway" 2>/dev/null || true; rm -rf "$dir"' EXIT
+for _ in $(seq 200); do
+  sock=$(find "$dir" -maxdepth 1 -type s -name 'wayland-*' | head -1)
+  [ -n "$sock" ] && break
+  sleep 0.1
+done
+[ -n "${sock:-}" ] || { cat "$dir/sway.log"; exit 1; }
+# A keyboard that stays: each wtype plugs in its own, and a first one that came while a program was busy starting
+# lost its key (8 of 8 times). It only waits; its key is never pressed.
+WAYLAND_DISPLAY=$(basename "$sock") wtype -s 3600000 -k Shift_L &
+keyboard=$!
+trap 'sweep "$dir"; kill "$keyboard" "$sway" 2>/dev/null || true; wait "$sway" 2>/dev/null || true; rm -rf "$dir"' EXIT
+OMAPLANE_HEADLESS=$dir WAYLAND_DISPLAY=$(basename "$sock") "$@"

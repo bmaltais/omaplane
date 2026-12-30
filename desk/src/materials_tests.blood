@@ -1,0 +1,113 @@
+namespace desk.materials
+
+/// The shipped looks, found from desk/, from an app's folder and from the root: tests are run from any of them.
+pub fn looks_here() -> str needs { std.sys.Fs } {
+    for at in ["../looks", "../../looks"] {
+        let there = try { std.sys.Fs.exists(at)? } catch { std.sys.IoError { .. } => false }
+        if there { return at.clone() }
+    }
+    "looks"
+}
+
+fn shipped(mut said: Vec<str>) -> Library needs { std.sys.Fs } { Library.open(looks_here(), "", mut said) }
+
+fn told(text: str) -> str {
+    try {
+        let _ = Material.parse(text, "m.toml")?
+        ""
+    } catch {
+        desk.sets.Bad { what } => what
+    }
+}
+
+test "every shipped file parses to the recipe" {
+    provide { std.sys.Host } {
+        let said: Vec<str> = []
+        let lib = shipped(mut said)
+        assert said.is_empty()
+        assert lib.names == ["plastic", "velvet", "brushed", "rubber"]
+        for i in 0..lib.names.len() { assert lib.material(i, plain()).stated != 0 }
+    }
+}
+
+test "on every shipped material lettering has 4.5 and the focus ring 3, by day and at night" {
+    provide { std.sys.Host } {
+        let said: Vec<str> = []
+        let lib = shipped(mut said)
+        for i in 0..lib.names.len() {
+            let m = lib.material(i, plain())
+            if !m.coloured() { continue }
+            for night in [false, true] {
+                // lettering and ring are one ink
+                let at: u64 = if night { 3 } else { 0 }
+                let ground: [f32; 3] = [m.v[at], m.v[at + 1], m.v[at + 2]]
+                assert desk.colour.contrast(m.ink(night).colour(night), ground) >= 4.49
+            }
+        }
+    }
+}
+
+test "any grey a file may state gets an ink of 4.5" {
+    for step in 0..=20u64 {
+        let g = step.to_f32() / 20.0
+        let m = Material.parse("day_r=$g\nday_g=$g\nday_b=$g\nnight_r=$g\nnight_g=$g\nnight_b=$g", "grey")?
+        for night in [false, true] { assert desk.colour.contrast(m.ink(night).colour(night), [g, g, g]) >= 4.5 }
+    }
+}
+
+test "a broken material file says what is wrong" {
+    assert told("shine = 1") == "m.toml:1: not a number of a material: shine = 1"
+    assert told("\nroughness = 7").starts_with("m.toml:2: roughness goes from")
+    assert told("day_r = 0.5").starts_with("m.toml: a colour is")
+    assert told("roughness = nan") != ""
+}
+
+test "a look tunes the shipped file and a person's file goes over both" {
+    let file = Material.parse("roughness = 0.5\ngloss = 0.2\ngrain = 0.1", "file")?
+    let look = Material.parse("gloss = 0.6\nnap = 0.2", "look")?
+    let own = Material.parse("grain = 0.05", "own")?
+    let got = file.under(look).under(own)
+    assert got.get("roughness") == 0.5 && got.get("gloss") == 0.6 && got.get("grain") == 0.05
+}
+
+test "a person's own files and material choices reach the look; a broken file and an unknown name are said" {
+    provide { std.sys.Host } {
+        let tmp = std.r#test.TempDir.with_prefix("desk-materials")?.keep()
+        let own = "$tmp/materials"
+        std.sys.Fs.create_dir(own)?
+        std.sys.Fs.write("$own/leather.toml", std.bytes.of_str("day_r=0.3\nday_g=0.2\nday_b=0.1\nnight_r=0.2\nnight_g=0.15\nnight_b=0.1\ngrain=0.05\n"))?
+        std.sys.Fs.write("$own/plastic.toml", std.bytes.of_str("gloss = 0.9\n"))?
+        std.sys.Fs.write("$own/mud.toml", std.bytes.of_str("shine = 1\n"))?
+        let said: Vec<str> = []
+        let e = desk.editor.Editor.open(looks_here(), "$tmp/presets", own, desk.app.bundled(), mut said)?
+        assert said.len() == 1 && said[0].ends_with("mud.toml:1: not a number of a material: shine = 1: left out")
+        assert e.work.get("plastic.gloss") == .Some(0.9)
+        assert e.work.get("dial.material") == .Some(2.0) && e.work.get("tray.material") == .Some(1.0)
+        // the tray's row says what is seen: velvet, and plastic while velvet is off
+        let tray = e.table.find("tray.material") ?? 0
+        let off = e.table.find("use.velvet") ?? 0
+        let _ = e.set_value(off, 0.0)
+        assert e.table.rows[tray].shown(e.seen(tray)) == "plastic" && e.value(tray) == 1.0
+        let _ = e.set_value(off, 1.0)
+        assert e.table.rows[tray].shown(e.seen(tray)) == "velvet"
+        assert e.pick_look("Keycaps") && e.work.get("dial.material") == .Some(0.0)
+        assert e.pick_look("Moulded") && e.work.get("dial.material") == .Some(2.0)
+        // a choice is kept by its name, in the settings' file and in a preset's
+        let none: Vec<str> = []
+        e.read_lines("dial.material = leather\nvelvet.nap = 0.2", mut none)
+        assert none.is_empty()
+        assert e.work.get("dial.material") == .Some(4.0) && e.work.get("velvet.grain") == .Some(0.2)
+        let look = desk.look.Look.of(e.work)?
+        assert look.dial.mat == 4 && look.key.mat == 0 && look.letters & (1u32 << 4) != 0
+        assert e.lines().contains(("dial.material", "leather"))
+        assert e.save_as("Hide")
+        let text = std.sys.Fs.read_text("$tmp/presets/hide.toml")?
+        assert text.contains("material = leather")
+        // the file is gone: said, and drawn as plastic
+        std.sys.Fs.remove("$own/leather.toml")?
+        let again: Vec<str> = []
+        let after = desk.editor.Editor.open(looks_here(), "$tmp/presets", own, desk.app.bundled(), mut again)?
+        assert again.contains("hide.toml: no material leather, drawn as plastic")
+        assert after.preset("Hide").is_some()
+    }
+}
