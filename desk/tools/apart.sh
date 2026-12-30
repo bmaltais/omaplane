@@ -509,7 +509,16 @@ part_popup() {
   read -r x y <<<"$(seen 1 250 150)"
   click "$x" "$y"
   await "a press outside leaves the menu" apps " menus 0 "
-  say "a popup menu: opened, an item chosen, closed by a press outside"
+  # one that is open as the desk dies is closed: its app hears that no one holds it
+  open_menu
+  kill -9 "$desk"
+  wait "$desk" 2>/dev/null || true
+  desk_up
+  one_slab "no GTK window after the new desk"
+  await "a menu stays open without a desk" apps " menus 0 "
+  stands "the GTK window again"
+  open_menu
+  say "a popup menu: opened, an item chosen, closed by a press outside and by the desk's death"
   ended
 }
 
