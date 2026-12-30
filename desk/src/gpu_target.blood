@@ -1,0 +1,132 @@
+/// What is one window's on the card: its surface and swapchain, the pictures drawn into at its size, what is built
+/// from the camera that looks into it (vertices, inks, tiles, quads, the sun's picture, the pages over it), and the
+/// commands and fence of its frame. The card draws to one of them at a time, `Card.t`; everything else it has is
+/// read by all of them.
+namespace desk.ffi
+
+struct Target {
+    /// the window's, to make `surface` from; 0 offscreen
+    display: u64 = 0
+    wl_surface: u64 = 0
+    surface: u64 = 0
+    swapchain: u64 = 0
+    images: Vec<u64> = []
+    views: Vec<u64> = []
+    /// signalled by an acquired picture; by a finished one, one for each of the swapchain's
+    acquired: u64 = 0
+    finished: Vec<u64> = []
+    /// the swapchain has to be made again before the next picture; `lost`: the surface under it too
+    stale: bool = false
+    lost: bool = false
+    w: u32 = 0
+    h: u32 = 0
+    msaa: Picture = Picture {}
+    /// the solid layer kept as a finished picture, its depth in `depth`, for frames where only ink changed
+    still: Picture = Picture {}
+    depth: Picture = Picture {}
+    off: Picture = Picture {}
+    readback: u64 = 0
+    readback_memory: u64 = 0
+    readback_at: u64 = 0
+    /// A depth of its own for the pass models write theirs in (gpu_models.blood).
+    over: Picture = Picture {}
+    over_size: [u32; 2] = [0, 0]
+    /// The regions of the card's buffers that are this target's (`shared`), and its set of bindings.
+    buffer: u64 = 0
+    memory: u64 = 0
+    mapped: u64 = 0
+    descriptors: u64 = 0
+    set: u64 = 0
+    n_index: u32 = 0
+    /// and after those, the ones of the window off the plane
+    n_lift: u32 = 0
+    n_ink: u32 = 0
+    /// Of them the window off the plane's, at the end, and whether it covers the view.
+    n_front: u32 = 0
+    covered: bool = false
+    solid_changed: bool = false
+    still_ok: bool = false
+    /// A lamp is on; how many things are drawn, and what of the models each body draws (gpu_things.blood).
+    lamps: bool = false
+    n_things: u32 = 0
+    draws: Vec<u32> = []
+    /// The sun's picture (sun.blood), a view of its first level to draw into; how many objects of the mesh and
+    /// things it has; to be drawn; drawn since the solid layer was.
+    shade: Picture = Picture {}
+    shade_top: u64 = 0
+    meshes: u32 = 0
+    things_cast: u32 = 0
+    sun_due: bool = false
+    sun_new: bool = false
+    /// What is outlined (gpu_things.blood `marks`), the mask it is outlined by, and the view of the depth the plane
+    /// was drawn with last.
+    marks: Vec<u32> = []
+    mask: Mask = Mask {}
+    last_depth: u64 = 0
+    /// The apps' quads, the icons on the bars, the pages over the plane, and the movie drawing's map (none while
+    /// the drawing is the everyday one).
+    quads: Quads = Quads {}
+    badges: BadgeQuads = BadgeQuads {}
+    front: TargetFront = TargetFront {}
+    movie: Option<MovieMap> = .None
+    commands: u64 = 0
+    cb: u64 = 0
+    fence: u64 = 0
+    queries: u64 = 0
+    /// a submit is under way
+    flight: bool = false
+}
+
+/// A target for the window `wl_surface` (0: offscreen, for `read`) of `w` by `h`, beside the one drawn to, which
+/// stays that. `surface`: the window's, when it is made already (0: not). None when there is no room.
+fn Card.make_target(mut c: Card, display: u64, wl_surface: u64, surface: u64, w: u32, h: u32) -> Option<Target> needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
+    let drawn_to = std.mem.replace(mut c.t, Target { display, wl_surface, surface })
+    let ok = c.ready_target(w, h)
+    let made = std.mem.replace(mut c.t, move drawn_to)
+    if ok { return .Some(move made) }
+    c.drop_target(move made)
+    .None
+}
+
+/// All of the new target drawn to; false when there is no room, and what was made stays to be dropped.
+fn Card.ready_target(mut c: Card, w: u32, h: u32) -> bool needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
+    let windowed = c.t.wl_surface != 0
+    if windowed && c.t.surface == 0 {
+        reset(c.pad)
+        c.t.surface = new_surface(c.pad, c.instance, c.t.display, c.t.wl_surface)
+        if c.t.surface == 0 { return false }
+        // Vulkan wants to have been asked, of each surface; one compositor's answer is the same for all
+        let presents: u32 = 0
+        check(Vk.surface_support(c.physical, c.family, c.t.surface, mut presents), "vkGetPhysicalDeviceSurfaceSupportKHR")
+        if presents == 0 { return false }
+    }
+    c.ready_commands() && c.ready_buffer() && c.ready_sun() && c.ready_bindings() && c.ready_front() && c.ready_quads() && c.ready_badges() && c.targets(w, h) && (!windowed || c.make_swapchain())
+}
+
+/// Everything of `t` goes; the surface before the window it shows. The one drawn to stays that.
+fn Card.drop_target(mut c: Card, move t: Target) needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
+    let drawn_to = std.mem.replace(mut c.t, move t)
+    c.wait_all()
+    c.drop_targets()
+    c.drop_picture(c.t.over)
+    let swapchain = c.t.swapchain
+    c.drop_swapchain(swapchain)
+    c.drop_movie()
+    c.drop_mask(c.t.mask)
+    Vk.destroy_descriptor_pool(c.device, c.t.mask.pool, 0)
+    c.drop_target_front(c.t.front)
+    for buffer in [(c.t.quads.verts, c.t.quads.memory), (c.t.badges.verts, c.t.badges.memory), (c.t.buffer, c.t.memory)] {
+        Vk.destroy_buffer(c.device, buffer.0, 0)
+        Vk.free_memory(c.device, buffer.1, 0)
+    }
+    if c.t.shade_top != 0 { Vk.destroy_view(c.device, c.t.shade_top, 0) }
+    c.drop_picture(c.t.shade)
+    Vk.destroy_descriptor_pool(c.device, c.t.descriptors, 0)
+    Vk.destroy_query_pool(c.device, c.t.queries, 0)
+    Vk.destroy_fence(c.device, c.t.fence, 0)
+    Vk.destroy_semaphore(c.device, c.t.acquired, 0)
+    for semaphore in c.t.finished { Vk.destroy_semaphore(c.device, semaphore, 0) }
+    Vk.destroy_command_pool(c.device, c.t.commands, 0)
+    if c.t.surface != 0 { Vk.destroy_surface(c.instance, c.t.surface, 0) }
+    c.t = move drawn_to
+}

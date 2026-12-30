@@ -56,7 +56,7 @@ pub layer Shows.Vulkan: Shows needs { Vk, Mem, ShowMem, std.sys.Stdio, std.Unsaf
     fn keep_only(g: u64, keys: [u64]) {
         let .Some(c) = std.hot.try_box_take<Card>(g) else { return }
         let a = c.app_layer()
-        c.idle()
+        c.idle_all()
         for i in 0..a.slots.len() {
             let held = a.slots[i].key
             let named = false
@@ -75,14 +75,12 @@ pub layer Shows.Vulkan: Shows needs { Vk, Mem, ShowMem, std.sys.Stdio, std.Unsaf
     }
     fn quads(g: u64, shows: [Show], vertices: [ShowVertex], surface: AppSurface) {
         let .Some(c) = std.hot.try_box_take<Card>(g) else { return }
-        let a = c.app_layer()
         c.idle()
         let n = std.num.min(vertices.len(), QUADS * 6)
-        let _ = ShowMem.vertices(a.verts_at, vertices, n * 32)
-        a.surface = surface
-        a.shows.clear()
-        for s in shows { if s.first.to_u64() + 6 <= n { a.shows.push(s) } }
-        c.apps = .Some(move a)
+        let _ = ShowMem.vertices(c.t.quads.mapped, vertices, n * 32)
+        c.t.quads.surface = surface
+        c.t.quads.shows.clear()
+        for s in shows { if s.first.to_u64() + 6 <= n { c.t.quads.shows.push(s) } }
         let _ = std.hot.try_box_put(g, move c)
     }
 }
@@ -135,22 +133,37 @@ fn Card.app_pipelines(c: Card, code: [u32], layout: u64, entries: [u64; 4]) -> A
     AppPipes { under, over, under_lit, over_lit }
 }
 
+/// A target's quads that show apps' pictures, and what the apps' surfaces are made of in them.
+struct Quads {
+    verts: u64 = 0
+    memory: u64 = 0
+    mapped: u64 = 0
+    surface: AppSurface = AppSurface { glow: 1.0, shown: 1.0 }
+    shows: Vec<Show> = []
+}
+
+/// False when there is no room.
+fn Card.ready_quads(mut c: Card) -> bool needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
+    reset(c.pad)
+    // vertices (128)
+    let .Some(made) = c.mapped_buffer(QUADS * 6 * 32, 128, 7, 6) else { return false }
+    c.t.quads.verts = made.0
+    c.t.quads.memory = made.1
+    c.t.quads.mapped = made.2
+    true
+}
+
 struct AppLayer {
     set_layout: u64
     pool: u64
     layout: u64
     pipes: AppPipes
-    surface: AppSurface
     stage: u64
     stage_memory: u64
     stage_at: u64
     staged: u64
-    verts: u64
-    verts_memory: u64
-    verts_at: u64
     slots: Vec<Slot>
     copies: Vec<PictureCopy>
-    shows: Vec<Show>
     /// Apps' pictures shown from their own memory (gpu_dmabuf.blood).
     imported: Imported = Imported {}
 }
@@ -184,12 +197,8 @@ fn Card.app_layer(mut c: Card) -> AppLayer needs { Vk, Mem, std.sys.Stdio, std.U
     reset(c.pad)
     // copied from (1); mappable and coherent (6)
     let stage = c.mapped_buffer(STAGE, 1, 6, 6) ?? c.full_at_start((0u64, 0u64, 0u64))
-    reset(c.pad)
-    // vertices (128)
-    let verts = c.mapped_buffer(QUADS * 6 * 32, 128, 7, 6) ?? c.full_at_start((0u64, 0u64, 0u64))
     AppLayer {
-        set_layout, pool, layout, pipes, surface: AppSurface { glow: 1.0, shown: 1.0 }, stage: stage.0, stage_memory: stage.1, stage_at: stage.2, staged: 0
-        verts: verts.0, verts_memory: verts.1, verts_at: verts.2, slots: [], copies: [], shows: []
+        set_layout, pool, layout, pipes, stage: stage.0, stage_memory: stage.1, stage_at: stage.2, staged: 0, slots: [], copies: []
     }
 }
 
@@ -217,7 +226,7 @@ fn Card.slot_for(mut c: Card, mut a: AppLayer, key: u64, w: u32, h: u32) -> Opti
     }
     if at < SLOTS { a.slots[at].whole = true }
     if !c.may(key, w, h) { return .None }
-    c.idle()
+    c.idle_all()
     if at == SLOTS {
         for i in 0..a.slots.len() {
             if a.slots[i].key == 0 {
@@ -288,7 +297,7 @@ fn Card.send_picture(mut c: Card, mut a: AppLayer, key: u64, width: u32, height:
         }
         let rows = std.num.min(room, h.to_u64() - done)
         // the card may still be reading what the last submit copied from here
-        c.idle()
+        c.idle_all()
         for r in 0..rows {
             let from = ((y.to_u64() + done + r) * width.to_u64() + x.to_u64()) * 4
             let _ = ShowMem.pixels(a.stage_at + a.staged + r * line, pixels[from..from + line], line)
@@ -319,7 +328,7 @@ fn Card.record_pictures(c: Card, mut a: AppLayer) needs { Vk, Mem, std.Unsafe } 
     for p in a.copies {
         reset(c.pad)
         let part = keep(c.pad, p.copy)
-        Vk.copy_buffer_to_image(c.cb, a.stage, a.slots[p.slot].picture.image, GENERAL, 1, part)
+        Vk.copy_buffer_to_image(c.t.cb, a.stage, a.slots[p.slot].picture.image, GENERAL, 1, part)
         c.after_all()
     }
     a.copies.clear()
@@ -336,7 +345,7 @@ fn Card.record_pictures(c: Card, mut a: AppLayer) needs { Vk, Mem, std.Unsafe } 
                 dstSubresource: [COLOUR, level, 0, 1], dstOffsets: [0, 0, 0, to[0].to_i32(), to[1].to_i32(), 1]
             })
             // linear (1)
-            Vk.blit_image(c.cb, s.picture.image, GENERAL, s.picture.image, GENERAL, 1, blit, 1)
+            Vk.blit_image(c.t.cb, s.picture.image, GENERAL, s.picture.image, GENERAL, 1, blit, 1)
             c.after_all()
         }
         a.slots[i].changed = false
@@ -345,7 +354,7 @@ fn Card.record_pictures(c: Card, mut a: AppLayer) needs { Vk, Mem, std.Unsafe } 
 
 /// The waiting rows now, when the staging buffer is full.
 fn Card.flush_pictures(mut c: Card, mut a: AppLayer) needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
-    c.idle()
+    c.idle_all()
     reset(c.pad)
     c.start()
     c.record_pictures(mut a)
@@ -366,18 +375,18 @@ fn Card.copy_pictures(mut c: Card) needs { Vk, Mem, std.Unsafe } {
 /// `front`: those of the window off the plane instead, one over another.
 fn Card.draw_pictures(c: Card, front: bool) needs { Vk, Mem, std.Unsafe } {
     if c.apps is .Some(a) {
-        if a.shows.is_empty() { return }
-        let buffers = keep(c.pad, [a.verts])
+        if c.t.quads.shows.is_empty() { return }
+        let buffers = keep(c.pad, [c.t.quads.verts])
         let offsets = keep(c.pad, [0u64])
-        Vk.bind_vertices(c.cb, 0, 1, buffers, offsets)
-        let desk = keep(c.pad, [c.set])
-        Vk.bind_sets(c.cb, 0, a.layout, 0, 1, desk, 0, 0)
-        let surface = keep(c.pad, a.surface)
+        Vk.bind_vertices(c.t.cb, 0, 1, buffers, offsets)
+        let desk = keep(c.pad, [c.t.set])
+        Vk.bind_sets(c.t.cb, 0, a.layout, 0, 1, desk, 0, 0)
+        let surface = keep(c.pad, c.t.quads.surface)
         let size = std.mem.size_of<AppSurface>().to_u32()
-        Vk.push_constants(c.cb, a.layout, 16, 0, size, surface)
+        Vk.push_constants(c.t.cb, a.layout, 16, 0, size, surface)
         let shown: f32 = 1.0
         for over in [false, true] {
-            for s in a.shows {
+            for s in c.t.quads.shows {
                 if s.front != front || s.over != over { continue }
                 // the app's own memory, else the picture sent to the card
                 let set = a.import_set(s.key)
@@ -387,15 +396,15 @@ fn Card.draw_pictures(c: Card, front: bool) needs { Vk, Mem, std.Unsafe } {
                 if set == 0 { continue }
                 if s.shown != shown {
                     shown = s.shown
-                    let part = keep(c.pad, AppSurface { shown, ..a.surface })
-                    Vk.push_constants(c.cb, a.layout, 16, 0, size, part)
+                    let part = keep(c.pad, AppSurface { shown, ..c.t.quads.surface })
+                    Vk.push_constants(c.t.cb, a.layout, 16, 0, size, part)
                 }
                 // off the plane no lamp lights it
                 let p = if c.lit() && !front { c.lamp.apps } else { a.pipes }
-                Vk.bind_pipeline(c.cb, 0, if over { if s.lit { p.over_lit } else { p.over } } else if s.lit { p.under_lit } else { p.under })
+                Vk.bind_pipeline(c.t.cb, 0, if over { if s.lit { p.over_lit } else { p.over } } else if s.lit { p.under_lit } else { p.under })
                 let sets = keep(c.pad, [set])
-                Vk.bind_sets(c.cb, 0, a.layout, 1, 1, sets, 0, 0)
-                Vk.draw_instances(c.cb, 6, 1, s.first, 0)
+                Vk.bind_sets(c.t.cb, 0, a.layout, 1, 1, sets, 0, 0)
+                Vk.draw_instances(c.t.cb, 6, 1, s.first, 0)
             }
         }
     }
@@ -427,7 +436,7 @@ fn Card.hold_picture(mut c: Card, mut a: AppLayer, key: u64, kept: u64) -> bool 
     }
     reset(c.pad)
     let whole = keep(c.pad, ImageCopy { srcSubresource: [COLOUR, 0, 0, 1], srcOffset: [0, 0, 0], dstSubresource: [COLOUR, 0, 0, 1], dstOffset: [0, 0, 0], extent: [from.w, from.h, 1] })
-    Vk.copy_image(c.cb, from.picture.image, GENERAL, a.slots[to.0].picture.image, GENERAL, 1, whole)
+    Vk.copy_image(c.t.cb, from.picture.image, GENERAL, a.slots[to.0].picture.image, GENERAL, 1, whole)
     c.after_all()
     let _ = c.submit(0, 0)
     c.idle()
@@ -447,7 +456,5 @@ fn Card.drop_apps(mut c: Card) needs { Vk, Mem, std.Unsafe } {
         Vk.destroy_set_layout(c.device, a.set_layout, 0)
         Vk.destroy_buffer(c.device, a.stage, 0)
         Vk.free_memory(c.device, a.stage_memory, 0)
-        Vk.destroy_buffer(c.device, a.verts, 0)
-        Vk.free_memory(c.device, a.verts_memory, 0)
     }
 }

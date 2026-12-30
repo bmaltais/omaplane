@@ -12,17 +12,31 @@ struct Badges {
     /// The sheet as the apps' shader reads a picture.
     pool: u64 = 0
     set: u64 = 0
+    /// The shadow of the window off the plane: the front layer's way of drawing one.
+    shadow: u64 = 0
+    shadow_layout: u64 = 0
+}
+
+/// A target's icons' quads; the shadow's six corners lie after the last icon's.
+@derive(Copy)
+struct BadgeQuads {
     verts: u64 = 0
     memory: u64 = 0
     mapped: u64 = 0
     n: u32 = 0
     lifted: bool = false
-    /// The shadow of the window off the plane: the front layer's way of drawing one, whose six corners lie after
-    /// the last icon's.
-    shadow: u64 = 0
-    shadow_layout: u64 = 0
-    shadow_set: u64 = 0
     shaded: bool = false
+}
+
+/// False when there is no room.
+fn Card.ready_badges(mut c: Card) -> bool needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
+    reset(c.pad)
+    // vertices (128)
+    let .Some(made) = c.mapped_buffer((BADGES + 1) * 6 * 32, 128, 7, 6) else { return false }
+    c.t.badges.verts = made.0
+    c.t.badges.memory = made.1
+    c.t.badges.mapped = made.2
+    true
 }
 
 /// Made with the card, after the two layers: the apps' has the pipelines and the shape of a picture's
@@ -36,57 +50,47 @@ fn Card.make_badges(mut c: Card) needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
     let pooled = keep(c.pad, DescriptorPoolCreateInfo { sType: 33, pNext: 0, flags: 0, maxSets: 1, poolSizeCount: 2, pPoolSizes: sizes })
     check(c.vk_pool(pooled, mut b.pool), "vkCreateDescriptorPool")
     b.set = c.new_set(b.pool, a.set_layout)
+    if b.set == 0 { c.full_at_start(()) }
     c.point_image(b.set, 0, f.icons.view)
     b.shadow = f.shadow
     b.shadow_layout = f.layout
-    b.shadow_set = f.own_set
     c.apps = .Some(move a)
     c.front = .Some(move f)
     reset(c.pad)
     let sampler = keep(c.pad, DescriptorImageInfo { sampler: c.sampler, imageView: 0, imageLayout: UNDEFINED })
     let write = keep(c.pad, WriteDescriptorSet { sType: 35, pNext: 0, dstSet: b.set, dstBinding: 1, dstArrayElement: 0, descriptorCount: 1, descriptorType: 0, pImageInfo: sampler, pBufferInfo: 0, pTexelBufferView: 0 })
     Vk.update_sets(c.device, 1, write, 0, 0)
-    reset(c.pad)
-    // vertices (128)
-    let verts = c.mapped_buffer((BADGES + 1) * 6 * 32, 128, 7, 6) ?? c.full_at_start((0u64, 0u64, 0u64))
-    b.verts = verts.0
-    b.memory = verts.1
-    b.mapped = verts.2
     c.badges = b
 }
 
 fn Card.set_badges(mut c: Card, vertices: [ShowVertex], lifted: bool) needs { Vk, Mem, ShowMem, std.sys.Stdio, std.Unsafe } {
     let n = std.num.min(vertices.len() / 6, BADGES)
-    let b = c.badges
     c.idle()
-    if n > 0 { let _ = ShowMem.vertices(b.mapped, vertices, n * 6 * 32) }
-    b.n = n.to_u32()
-    b.lifted = lifted && n > 0
-    c.badges = b
+    if n > 0 { let _ = ShowMem.vertices(c.t.badges.mapped, vertices, n * 6 * 32) }
+    c.t.badges.n = n.to_u32()
+    c.t.badges.lifted = lifted && n > 0
 }
 
 fn Card.set_lift_shadow(mut c: Card, quad: [FrontVertex]) needs { Vk, Mem, FrontMem, std.sys.Stdio, std.Unsafe } {
-    let b = c.badges
-    b.shaded = quad.len() == 6
-    if b.shaded {
+    c.t.badges.shaded = quad.len() == 6
+    if c.t.badges.shaded {
         c.idle()
-        let _ = FrontMem.quads(b.mapped + BADGES * 6 * 32, quad, 6 * 32)
+        let _ = FrontMem.quads(c.t.badges.mapped + BADGES * 6 * 32, quad, 6 * 32)
     }
-    c.badges = b
 }
 
 /// Inside the frame's pass, after everything of the plane and before the window off it.
 fn Card.draw_lift_shadow(c: Card) needs { Vk, Mem, std.Unsafe } {
     let b = c.badges
-    if !b.shaded { return }
+    if !c.t.badges.shaded { return }
     reset(c.pad)
-    let set = keep(c.pad, [b.shadow_set])
-    Vk.bind_sets(c.cb, 0, b.shadow_layout, 0, 1, set, 0, 0)
-    Vk.bind_pipeline(c.cb, 0, b.shadow)
-    let buffers = keep(c.pad, [b.verts])
+    let set = keep(c.pad, [c.t.front.own_set])
+    Vk.bind_sets(c.t.cb, 0, b.shadow_layout, 0, 1, set, 0, 0)
+    Vk.bind_pipeline(c.t.cb, 0, b.shadow)
+    let buffers = keep(c.pad, [c.t.badges.verts])
     let offsets = keep(c.pad, [BADGES * 6 * 32])
-    Vk.bind_vertices(c.cb, 0, 1, buffers, offsets)
-    Vk.draw_instances(c.cb, 6, 1, 0, 0)
+    Vk.bind_vertices(c.t.cb, 0, 1, buffers, offsets)
+    Vk.draw_instances(c.t.cb, 6, 1, 0, 0)
 }
 
 /// Icons that wait go to the card with any picture, whether it has the front layer or not.
@@ -102,43 +106,41 @@ fn Card.copy_icons(mut c: Card) needs { Vk, Mem, std.Unsafe } {
 fn Card.bind_badges(c: Card) -> AppPipes needs { Vk, Mem, std.Unsafe } {
     let .Some(a) = c.apps else { return AppPipes {} }
     reset(c.pad)
-    let buffers = keep(c.pad, [c.badges.verts])
+    let buffers = keep(c.pad, [c.t.badges.verts])
     let offsets = keep(c.pad, [0u64])
-    Vk.bind_vertices(c.cb, 0, 1, buffers, offsets)
-    let desk = keep(c.pad, [c.set])
-    Vk.bind_sets(c.cb, 0, a.layout, 0, 1, desk, 0, 0)
+    Vk.bind_vertices(c.t.cb, 0, 1, buffers, offsets)
+    let desk = keep(c.pad, [c.t.set])
+    Vk.bind_sets(c.t.cb, 0, a.layout, 0, 1, desk, 0, 0)
     let sheet = keep(c.pad, [c.badges.set])
-    Vk.bind_sets(c.cb, 0, a.layout, 1, 1, sheet, 0, 0)
+    Vk.bind_sets(c.t.cb, 0, a.layout, 1, 1, sheet, 0, 0)
     // an icon is printed on the slab: none of its colour is its own light
     let printed = keep(c.pad, AppSurface { glow: 0.0, shown: 1.0 })
-    Vk.push_constants(c.cb, a.layout, 16, 0, std.mem.size_of<AppSurface>().to_u32(), printed)
+    Vk.push_constants(c.t.cb, a.layout, 16, 0, std.mem.size_of<AppSurface>().to_u32(), printed)
     a.pipes
 }
 
 /// Inside the frame's pass, after the ink and before the apps' pictures, so that what covers a bar covers its
 /// icon: a nearer slab by depth, menus by coming later.
 fn Card.draw_badges(c: Card) needs { Vk, Mem, std.Unsafe } {
-    let b = c.badges
+    let b = c.t.badges
     let level = b.n - if b.lifted { 1u32 } else { 0 }
     if level == 0 { return }
     let flat = c.bind_badges()
     let p = if c.lit() { c.lamp.apps } else { flat }
-    Vk.bind_pipeline(c.cb, 0, p.under_lit)
-    Vk.draw_instances(c.cb, 6 * level, 1, 0, 0)
+    Vk.bind_pipeline(c.t.cb, 0, p.under_lit)
+    Vk.draw_instances(c.t.cb, 6 * level, 1, 0, 0)
 }
 
 /// The icon of the window off the plane, after its bar: drawn whatever is there.
 fn Card.draw_front_badge(c: Card) needs { Vk, Mem, std.Unsafe } {
-    let b = c.badges
+    let b = c.t.badges
     if !b.lifted { return }
     let pipes = c.bind_badges()
-    Vk.bind_pipeline(c.cb, 0, pipes.over)
-    Vk.draw_instances(c.cb, 6, 1, 6 * (b.n - 1), 0)
+    Vk.bind_pipeline(c.t.cb, 0, pipes.over)
+    Vk.draw_instances(c.t.cb, 6, 1, 6 * (b.n - 1), 0)
 }
 
 fn Card.drop_badges(c: Card) needs { Vk } {
     let b = c.badges
     Vk.destroy_descriptor_pool(c.device, b.pool, 0)
-    Vk.destroy_buffer(c.device, b.verts, 0)
-    Vk.free_memory(c.device, b.memory, 0)
 }

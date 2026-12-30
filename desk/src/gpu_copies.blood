@@ -51,7 +51,7 @@ fn Card.depth_picture(c: Card, side: u32) -> Option<Picture> needs { Vk, Mem, st
 fn Card.write_places(mut c: Card, slot: u32, words: [f32]) -> bool needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
     if words.is_empty() { return true }
     if slot >= 8 || words.len() * 4 > SLOT_PLACE_BYTES || !c.ready_models() { return false }
-    c.idle()
+    c.idle_all()
     c.models.shade_due |= 1u32 << slot
     let _ = Mem.from_f32(c.models.mapped + places_at() + slot.to_u64() * SLOT_PLACE_BYTES, words, words.len() * 4)
     true
@@ -71,14 +71,14 @@ fn Card.write_herds(mut c: Card, slot: u32, words: [u32]) -> bool {
 fn Card.tell_whose(c: Card, i: u32) needs { Vk, Mem, std.Unsafe } {
     let word = keep(c.pad, [c.instance_of(i)])
     // the vertex stage (1)
-    Vk.push_constants(c.cb, c.models.rich_layout, 1, 0, 4, word)
+    Vk.push_constants(c.t.cb, c.models.rich_layout, 1, 0, 4, word)
 }
 
 /// The places of body `i`'s slot as the third stream.
 fn Card.bind_places(c: Card, slot: u64) needs { Vk, Mem, std.Unsafe } {
     let buffers = keep(c.pad, [c.models.buffer])
     let offsets = keep(c.pad, [places_at() + slot * SLOT_PLACE_BYTES])
-    Vk.bind_vertices(c.cb, 2, 1, buffers, offsets)
+    Vk.bind_vertices(c.t.cb, 2, 1, buffers, offsets)
 }
 
 /// Draws the shapes of `slot` with the pipeline bound. `half_px`: how many px a half size is on screen (0: all
@@ -94,7 +94,7 @@ fn Card.draw_herds(c: Card, slot: u64, half_px: u32) needs { Vk } {
         if half_px != 0 && tall < NONE_UNDER { continue }
         let coarse = h[at + 4] > 0 && tall < COARSE_UNDER
         let tri: u64 = if coarse { at + 3 } else { at }
-        Vk.draw_indexed(c.cb, h[tri + 1], count, h[tri], h[tri + 2].to_i32(), h[at + 6])
+        Vk.draw_indexed(c.t.cb, h[tri + 1], count, h[tri], h[tri + 2].to_i32(), h[at + 6])
     }
 }
 
@@ -102,7 +102,7 @@ fn Card.draw_herds(c: Card, slot: u64, half_px: u32) needs { Vk } {
 fn Card.draw_copies(c: Card, i: u32) needs { Vk, Mem, std.Unsafe } {
     let slot = (c.draws_of(i, 0) - 1).to_u64()
     if c.models.herd_n[slot] == 0 { return }
-    Vk.bind_pipeline(c.cb, 0, c.models.copy)
+    Vk.bind_pipeline(c.t.cb, 0, c.models.copy)
     c.tell_whose(i)
     c.bind_places(slot)
     c.draw_herds(slot, c.draws_of(i, 13))
@@ -110,11 +110,13 @@ fn Card.draw_copies(c: Card, i: u32) needs { Vk, Mem, std.Unsafe } {
 
 /// The depth picture of what each model's sun sees, for those that are due.
 fn Card.draw_shades(mut c: Card) needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
-    for i in 0..c.n_things {
+    for i in 0..c.t.n_things {
         if c.draws_of(i, 14) == 0 || !c.draws_model(i) || c.models.shade == 0 { continue }
         let slot = (c.draws_of(i, 0) - 1).to_u64()
         let bit = 1u32 << slot.to_u32()
         if c.models.shade_due & bit == 0 && c.models.shades[slot].image != 0 { continue }
+        // every target's frame reads these
+        c.idle_all()
         if !c.ready_shade(slot) { continue }
         c.draw_shade(i, slot)
         c.models.shade_due &= ~bit
@@ -150,26 +152,26 @@ fn Card.draw_shade(c: Card, i: u32, slot: u64) needs { Vk, Mem, std.Unsafe } {
         colorAttachmentCount: 0, pColorAttachments: 0, pDepthAttachment: depth, pStencilAttachment: 0
     })
     c.after_all()
-    Vk.begin_rendering(c.cb, info)
+    Vk.begin_rendering(c.t.cb, info)
     let side = SHADE_SIDE.to_f32()
     let viewport = keep(c.pad, Viewport { x: 0.0, y: 0.0, width: side, height: side, minDepth: 0.0, maxDepth: 1.0 })
     let scissor = keep(c.pad, Scissor { offset: [0, 0], extent: [SHADE_SIDE, SHADE_SIDE] })
-    Vk.set_viewport(c.cb, 0, 1, viewport)
-    Vk.set_scissor(c.cb, 0, 1, scissor)
+    Vk.set_viewport(c.t.cb, 0, 1, viewport)
+    Vk.set_scissor(c.t.cb, 0, 1, scissor)
     let set = keep(c.pad, [c.models.set])
-    Vk.bind_sets(c.cb, 0, c.models.rich_layout, 1, 1, set, 0, 0)
+    Vk.bind_sets(c.t.cb, 0, c.models.rich_layout, 1, 1, set, 0, 0)
     c.bind_streams()
     c.tell_whose(i)
-    Vk.bind_pipeline(c.cb, 0, c.models.shade)
-    Vk.draw_indexed(c.cb, c.draws_of(i, 3), 1, c.draws_of(i, 2), c.draws_of(i, 4).to_i32(), 0)
+    Vk.bind_pipeline(c.t.cb, 0, c.models.shade)
+    Vk.draw_indexed(c.t.cb, c.draws_of(i, 3), 1, c.draws_of(i, 2), c.draws_of(i, 4).to_i32(), 0)
     if c.models.herd_n[slot] > 0 {
-        Vk.bind_pipeline(c.cb, 0, c.models.shade_copy)
+        Vk.bind_pipeline(c.t.cb, 0, c.models.shade_copy)
         c.bind_places(slot)
         c.draw_herds(slot, 0)
     }
-    Vk.bind_pipeline(c.cb, 0, c.models.shade)
+    Vk.bind_pipeline(c.t.cb, 0, c.models.shade)
     c.draw_fittings(i, 0)
-    Vk.end_rendering(c.cb)
+    Vk.end_rendering(c.t.cb)
     c.after_all()
 }
 
