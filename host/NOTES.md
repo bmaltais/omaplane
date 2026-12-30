@@ -354,4 +354,11 @@ Words are version 3.
 
 **Tried:** `desk/tools/clip.sh` (now with drag, a drag called off by Esc and by the desk's death, and a successor's
 offers) and `desk/tools/card.sh`, both with and without the host (`OMAPLANE_APART=1`, `tools/window.sh`);
-`host/tools/standin.py keep` in `desk/tools/apart.sh`.
+`host/tools/standin.py keep` in `desk/tools/apart.sh`. 100 copies, each pasted outside: descriptors desk 57 and 57,
+host 22 and 22. Also passed: `pointer.sh` with and without the host; `apart.sh`, `apps.sh`, `views.sh`, `targets.sh`,
+`far.sh` and `host/tools/check.sh`. Commit to desk (ms, median / 95th / 99th): card 0.044/0.070/0.093 and
+0.044/0.067/0.077, shared memory 0.047/0.116/0.158 and 0.045/0.125/0.195: as at 3.3b.
+
+**Not tried:** an app asking for the front and a refused buffer through the host; a fault of one app with a second
+running; synchronised subsurfaces through the host; `apart.sh` under `tools/validate.sh`; 100 drags; a key to
+foot's next picture.

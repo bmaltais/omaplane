@@ -283,11 +283,30 @@ part_drag() {
   wtype -s 100 -k Escape
   heard "Esc calls it off" a "$a" "cancelled clipboard"
   point up
+  # nothing is left open after 100 copies, each pasted outside
+  fds() { local n least=100000; for _ in 1 2 3 4 5; do n=$(find "/proc/$1/fd" -mindepth 1 | wc -l); [ "$n" -ge "$least" ] || least=$n; sleep 0.05; done; echo "$least"; }
+  # a press is what an app copies by; a has the keys already
+  poke 1
+  sleep 0.3
+  local d h=0 h1=0 i d1
+  tell a copy clipboard "$TEXT=0"
+  holds "the first copy is not outside" is 0 outside wl-paste
+  d=$(fds "$desk")
+  [ -z "$hostd" ] || h=$(fds "$hostd")
+  for i in $(seq 100); do
+    tell a copy clipboard "$TEXT=$i"
+    holds "copy $i is not outside" is "$i" outside wl-paste
+  done
+  sleep 0.3
+  d1=$(fds "$desk")
+  [ -z "$hostd" ] || h1=$(fds "$hostd")
+  say "descriptors before and after 100 copies and pastes: desk $d, $d1; host $h, $h1"
+  [ "$d1" -le $((d + 1)) ] && [ "$h1" -le $((h + 1)) ] || fail "descriptors are left open"
   [ -n "$hostd" ] || return 0
   # a desk that is killed calls off what is dragged; what an app has copied, its successor offers outside. The
   # apps the desk started end with it: this one is started beside it, on the host's socket
   app c
-  env -u DISPLAY WAYLAND_DISPLAY="$(sed -n 's/.*apps at //p' "$dir/host.log")" $clipper "$dir/c.log" "$dir/c.fifo" >"$dir/c.out" 2>&1 &
+  env -u DISPLAY WAYLAND_DISPLAY="$(sed -n 's/.*apps at //p' "$dir/host.log")" python3 -I "$here/../host/tools/clipper.py" "$dir/c.log" "$dir/c.fifo" >"$dir/c.out" 2>&1 &
   local c=$!
   until_ "a third app" "slab.3 running"
   settle
