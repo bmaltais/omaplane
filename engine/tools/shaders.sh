@@ -12,7 +12,7 @@ tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
 # common.wgsl with the shadow between objects made one for all (sun.wgsl)
 cat shaders/{common,sun}.wgsl >"$tmp/common.wgsl"
-cat "$tmp/common.wgsl" shaders/surface.wgsl >"$tmp/solid.wgsl"
+cat "$tmp/common.wgsl" shaders/{wallpaper,surface}.wgsl >"$tmp/solid.wgsl"
 cat "$tmp/common.wgsl" "$wgsl"/{slug,ink}.wgsl >"$tmp/ink.wgsl"
 cat "$tmp/common.wgsl" shaders/app.wgsl >"$tmp/app.wgsl"
 cat "$tmp/common.wgsl" shaders/cast.wgsl >"$tmp/cast.wgsl"
@@ -27,7 +27,7 @@ with_lamps() { # file, the line after which the call goes
 with_lamps shaders/common.wgsl 'c += max(glint, vec3f(0.0)) * g.mat.y;' >"$tmp/common_lamp.wgsl"
 with_lamps shaders/surface.wgsl '// the lamps are added here' >"$tmp/surface_lamp.wgsl"
 cat "$tmp/common_lamp.wgsl" shaders/{sun,lamp}.wgsl >"$tmp/lamps.wgsl"
-cat "$tmp"/{lamps,surface_lamp}.wgsl >"$tmp/solid_lamp.wgsl"
+cat "$tmp/lamps.wgsl" shaders/wallpaper.wgsl "$tmp/surface_lamp.wgsl" >"$tmp/solid_lamp.wgsl"
 cat "$tmp/lamps.wgsl" "$wgsl"/{slug,ink}.wgsl >"$tmp/ink_lamp.wgsl"
 cat "$tmp/lamps.wgsl" shaders/{app,lamp_app}.wgsl >"$tmp/app_lamp.wgsl"
 cat "$tmp/lamps.wgsl" shaders/thing.wgsl >"$tmp/thing.wgsl"
@@ -48,7 +48,7 @@ with_movie "$tmp/surface_lamp.wgsl" >"$tmp/surface_marked.wgsl"
 renamed "$tmp/surface_marked.wgsl" fs_surface surface_colour >"$tmp/surface_movie.wgsl"
 renamed "$wgsl"/ink.wgsl fs_ink ink_colour >"$tmp/ink_only_movie.wgsl"
 cat "$tmp/common_movie.wgsl" shaders/{sun,lamp,movie_map,movie}.wgsl >"$tmp/movie.wgsl"
-cat "$tmp"/{movie,surface_movie}.wgsl shaders/movie_top.wgsl >"$tmp/solid_movie.wgsl"
+cat "$tmp/movie.wgsl" shaders/wallpaper.wgsl "$tmp/surface_movie.wgsl" shaders/movie_top.wgsl >"$tmp/solid_movie.wgsl"
 cat "$tmp/movie.wgsl" "$wgsl"/slug.wgsl "$tmp/ink_only_movie.wgsl" shaders/movie_ink.wgsl >"$tmp/ink_movie.wgsl"
 sed 's/^@vertex fn vs_app_lit(v: VIn) -> V {/fn lit_corner(v: VIn) -> V {/' shaders/app.wgsl | cat "$tmp/common.wgsl" - shaders/{movie_map,movie_app}.wgsl >"$tmp/app_map.wgsl"
 {

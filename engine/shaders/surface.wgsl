@@ -115,8 +115,13 @@ fn held(c: vec3f) -> vec3f {
 // The face of material `m` at p of sheet s, its colour `albedo`. Every part of the recipe a material does not
 // state is nothing: plastic is its light and its highlight, velvet has no highlight but a grain and a glow.
 fn made(m: u32, albedo: vec3f, n: vec3f, p: vec3f, self_obj: u32, s: u32, px: f32) -> vec3f {
-    let surface = g.mats[m * 4u + 1u]; // roughness, highlight gain, metal, aniso
-    let soft = g.mats[m * 4u + 2u];    // glow, falloff, white, grain
+    var surface = g.mats[m * 4u + 1u]; // roughness, highlight gain, metal, aniso
+    var soft = g.mats[m * 4u + 2u];    // glow, falloff, white, grain
+    // a wallpaper is a picture, not a material: no grain, highlight, metal or glow of one
+    if pictured {
+        surface = vec4f(1.0, 0.0, 0.0, 0.0);
+        soft = vec4f(0.0);
+    }
     let pile = g.mats[m * 4u + 3u];    // px per grain, its length, a second grain across, round
     let o = occlude(s, p, self_obj, true);
     face_rough = surface.x;
@@ -155,6 +160,8 @@ fn made(m: u32, albedo: vec3f, n: vec3f, p: vec3f, self_obj: u32, s: u32, px: f3
     }
     // the lamps are added here
     var ground = albedo;
+    // over a wallpaper, words are held against the ground's own colour, which their ink is made for
+    if pictured { ground = token(9u).rgb; }
     if metal {
         c = held(c);
         // a metal is not of its colour: words on it are held against the far end from their ink
@@ -193,12 +200,16 @@ struct V {
     // a material with a colour of its own keeps it, whatever the face would have had
     let m = f.tag.y >> 24u;
     let own = g.mats[m * 4u];
-    let albedo = select(token(f.tag.y & 63u).rgb, own.rgb, own.w > 0.5);
+    var albedo = select(token(f.tag.y & 63u).rgb, own.rgb, own.w > 0.5);
+    // the ground (object 0, the canvas's colour) with a wallpaper
+    pictured = g.wall.x > 0.5 && f.tag.x == 0u && (f.tag.y & 63u) == 9u;
+    if pictured { albedo = wallpaper_at(albedo, p, s); }
     var c = made(m, albedo, normalize(f.n), p, f.tag.x, s, max(fw.x, fw.y));
     // inside a thing the ground ends as in a photographer's studio: far off it is the canvas's own colour, which
     // is also what is behind it, so that no edge and no horizon shows
     if f.tag.x == 0u && g.backdrop.w > 0.0 {
-        c = mix(c, token(f.tag.y & 63u).rgb, smoothstep(g.backdrop.z, g.backdrop.w, distance(p.xy, g.backdrop.xy)));
+        let far = select(token(f.tag.y & 63u).rgb, albedo, pictured);
+        c = mix(c, far, smoothstep(g.backdrop.z, g.backdrop.w, distance(p.xy, g.backdrop.xy)));
     }
     return vec4f(c + dither(f.clip.xy), alpha);
 }

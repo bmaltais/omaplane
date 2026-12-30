@@ -28,6 +28,8 @@ struct G {
     mats: array<vec4f, 64>, // 16 materials of 4: colour and 1 if it has one; roughness, highlight gain, metal,
                             // aniso; glow, falloff, white, grain; px per grain, its length, a second, round
     turns: array<vec4f, 8>, // 16 dials of 2: object (0: none) and the angle its pointer stands at
+    wall: vec4f,      // the ground's wallpaper: x 0 none, 1 a wash, 2 a picture; y: the wash's areas
+    washes: array<vec4f, 16>, // 8 areas of 2: x y (shares of the window), size, strength; the colour
 }
 // rect: centre, half size. rz: corner radius, z0, z1, how far round it its face is cut away (< -1000: not).
 // id: kind, object, own fade (1/16 px), level of the face it is cut in (1/16 px, signed)

@@ -1,0 +1,105 @@
+/// The picture the ground shows in place of its one colour (../shaders/wallpaper.wgsl), one for all targets,
+/// each fitting it to itself. A card with no picture binds one of a single pixel.
+namespace engine.ffi
+
+pub service Wallpaper {
+    /// The picture, `r g b a`, `w` by `h`; none (`w` 0) takes it away. False when the card has no room: then it
+    /// has none.
+    fn picture(g: u64, w: u32, h: u32, rgba: [u8]) -> bool
+}
+
+pub layer Wallpaper.Vulkan: Wallpaper needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
+    fn picture(g: u64, w: u32, h: u32, rgba: [u8]) -> bool {
+        let .Some(c) = std.hot.try_box_take<Card>(g) else { return false }
+        let ok = c.set_wall(w, h, rgba)
+        let _ = std.hot.try_box_put(g, move c)
+        ok
+    }
+}
+
+/// A picture of one empty pixel, for a card with no wallpaper.
+fn Card.no_wall(mut c: Card) -> Picture needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
+    let none = Picture { image: 0, memory: 0, view: 0 }
+    // copied to (2), sampled (4)
+    c.picture(RGBA8, 1, 1, 1, 1, 6, COLOUR) ?? c.full_at_start(none)
+}
+
+fn Card.set_wall(mut c: Card, w: u32, h: u32, rgba: [u8]) -> bool needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
+    let n = w.to_u64() * h.to_u64() * 4
+    if w > 0 && rgba.len() != n { return false }
+    let next = Picture { image: 0, memory: 0, view: 0 }
+    let from: u64 = 0
+    let staging: u64 = 0
+    let held: u64 = 0
+    if w > 0 {
+        reset(c.pad)
+        // copied from (1); mappable and coherent
+        let .Some(made) = c.mapped_buffer(n, 1, 6, 6) else { return false }
+        staging = made.0
+        held = made.1
+        from = made.2
+        next = c.picture(RGBA8, w, h, 1, 1, 6, COLOUR) ?? next
+    }
+    let ok = w == 0 || next.image != 0
+    if next.image == 0 { next = c.no_wall() }
+    // nothing that reads the old one is still being drawn
+    c.wait_all()
+    reset(c.pad)
+    c.start()
+    if w > 0 && ok {
+        let _ = Mem.from_bytes(from, rgba, n)
+        c.turn(next.image, COLOUR, UNDEFINED, GENERAL)
+        let part = keep(c.pad, BufferImageCopy {
+            bufferOffset: 0, bufferRowLength: 0, bufferImageHeight: 0
+            imageSubresource: [COLOUR, 0, 0, 1], imageOffset: [0, 0, 0], imageExtent: [w, h, 1]
+        })
+        Vk.copy_buffer_to_image(c.t.cb, staging, next.image, GENERAL, 1, part)
+    } else {
+        c.clear_new(next.image, 1)
+    }
+    c.after_all()
+    let sent = c.submit(0, 0)
+    c.idle()
+    if staging != 0 {
+        Vk.destroy_buffer(c.device, staging, 0)
+        Vk.free_memory(c.device, held, 0)
+    }
+    c.drop_picture(c.wall)
+    c.wall = next
+    c.point_walls()
+    c.wall_changed()
+    ok && sent
+}
+
+/// Every set of the two layers' bindings, at the picture as it is now.
+fn Card.point_walls(c: Card) needs { Vk, Mem, std.Unsafe } {
+    c.point_wall(c.t.set)
+    for page in c.t.front.pages { c.point_wall(page.set) }
+    for t in c.rest {
+        c.point_wall(t.set)
+        for page in t.front.pages { c.point_wall(page.set) }
+    }
+}
+
+fn Card.point_wall(c: Card, set: u64) needs { Vk, Mem, std.Unsafe } {
+    if set == 0 { return }
+    reset(c.pad)
+    let image = keep(c.pad, DescriptorImageInfo { sampler: 0, imageView: c.wall.view, imageLayout: GENERAL })
+    let write = keep(c.pad, WriteDescriptorSet {
+        sType: 35, pNext: 0, dstSet: set, dstBinding: WALL_BINDING, dstArrayElement: 0, descriptorCount: 1, descriptorType: 2
+        pImageInfo: image, pBufferInfo: 0, pTexelBufferView: 0
+    })
+    Vk.update_sets(c.device, 1, write, 0, 0)
+}
+
+/// What every target has kept of the plane shows the old ground.
+fn Card.wall_changed(mut c: Card) {
+    c.t.solid_changed = true
+    c.t.still_ok = false
+    c.t.front.base_ok = false
+    for t in mut c.rest {
+        t.solid_changed = true
+        t.still_ok = false
+        t.front.base_ok = false
+    }
+}

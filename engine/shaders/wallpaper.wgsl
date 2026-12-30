@@ -1,0 +1,29 @@
+// What the ground shows in place of its one colour (src/gpu_wallpaper.blood; palette.blood: `wallpaper`): a
+// wash of a few soft areas, computed here, or a picture. It lies on the window, not on the plane: every place
+// of the ground takes the colour of where it is seen, and is lit and shadowed as the ground is.
+@group(0) @binding(20) var wall_picture: texture_2d<f32>;
+
+// this face is the wallpaper: no material of it shows (surface.wgsl: `made`)
+var<private> pictured: bool = false;
+
+// The ground's colour (sRGB) at place p of sheet s; `plain`: the colour it has without a wallpaper.
+fn wallpaper_at(plain: vec3f, p: vec3f, s: u32) -> vec3f {
+    // where it is seen, px of the window from the top left (the movie drawing's map asks from above)
+    let at = surfs[s].m * vec4f(p, 1.0);
+    let q = (vec2f(0.5, -0.5) * (at.xy / at.w) + 0.5) * g.viewport.xy;
+    if g.wall.x > 1.5 {
+        // covering the window, in the middle of it, never stretched
+        let size = vec2f(textureDimensions(wall_picture));
+        let fit = max(g.viewport.x / size.x, g.viewport.y / size.y);
+        let c = textureSampleLevel(wall_picture, shade_lin, (q - 0.5 * g.viewport.xy) / (size * fit) + 0.5, 0.0);
+        return mix(plain, c.rgb, c.a);
+    }
+    var c = plain;
+    let long = max(g.viewport.x, g.viewport.y);
+    for (var i = 0u; i < u32(g.wall.y); i++) {
+        let area = g.washes[i * 2u];
+        let off = (q - area.xy * g.viewport.xy) / (area.z * long);
+        c = mix(c, g.washes[i * 2u + 1u].rgb, area.w * exp(-4.0 * dot(off, off)));
+    }
+    return c;
+}

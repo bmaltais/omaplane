@@ -1,0 +1,128 @@
+/// The wallpaper of the ground: given what is wanted (kit.wallpaper) it reads the wash's file or has the picture
+/// read in a thread of its own, hands the card what it shows and writes the shaders' numbers. It knows nothing
+/// of the desk: who holds it says what is wanted and for how large a window (wallpaper_here.blood).
+namespace desk.app
+
+/// What the loader is asked: the picture at `path` for screens that need `w` by `h`.
+struct WallJob { path: str, w: u32, h: u32 }
+
+/// Its answer.
+struct Walled { job: WallJob, picture: engine.wallpaper.Picture }
+
+struct Wall {
+    /// What was last asked for, and the size a picture was asked for.
+    wants: kit.wallpaper.Source = .None
+    box: [u32; 2] = [0, 0]
+    /// What is shown: 0 the plain ground, 1 the wash, 2 the card's picture.
+    kind: u32 = 0
+    wash: kit.wallpaper.Wash = kit.wallpaper.Wash.none()
+    /// Asked anew though the same is wanted: a file may have changed.
+    stale: bool = false
+    /// A picture is on its way.
+    loading: bool = false
+    /// What was last said of a file that would not do, so that it is said once.
+    said: str = ""
+}
+
+/// What came of a call: whether the ground looks different now, words for the person ("": none), and a picture
+/// that is to be read.
+struct WallNews { changed: bool = false, say: str = "", read: Option<WallJob> = .None }
+
+/// The loader's thread: until the jobs' channel is closed.
+fn load_walls(jobs: std.sync.Channel<WallJob>, done: std.sync.Channel<Walled>) needs { std.sys.Fs } {
+    while true {
+        let job: WallJob = jobs.recv() catch { std.sync.ChannelClosed => { break } }
+        let picture = engine.wallpaper.load(job.path, job.w, job.h)
+        let _ = done.try_send(Walled { job: move job, picture: move picture })
+    }
+}
+
+/// Whether there is something to do for what is wanted now, and a window of `box`.
+fn Wall.due(w: Wall, wants: kit.wallpaper.Source, box: [u32; 2]) -> bool {
+    if w.stale || wants != w.wants { return true }
+    // a picture was read for a smaller screen than there is now
+    wants is .Picture(_) && (box[0] > w.box[0] || box[1] > w.box[1])
+}
+
+/// The plain ground, and why.
+fn Wall.fails_with(mut w: Wall, g: u64, what: str) -> WallNews needs { engine.ffi.Wallpaper } {
+    let news = WallNews { changed: w.kind != 0 }
+    if w.kind == 2 { let _ = engine.ffi.Wallpaper.picture(g, 0, 0, []) }
+    w.kind = 0
+    let words = "wallpaper: $what: the plain ground is shown"
+    if words != w.said {
+        w.said = words.clone()
+        news.say = words
+    }
+    news
+}
+
+/// Takes up what is wanted. A wash is read at once; for a picture the answer says what to have read, and the
+/// ground stays until `came` is given it. `shipped`: the files the word `wash` stands for, the first that is there.
+fn Wall.ask(mut w: Wall, g: u64, move wants: kit.wallpaper.Source, box: [u32; 2], shipped: [str]) -> WallNews needs { std.sys.Fs, engine.ffi.Wallpaper } {
+    let same = wants == w.wants
+    w.wants = wants.clone()
+    w.box = box
+    w.stale = false
+    w.loading = false
+    match wants {
+        .None => {
+            let news = WallNews { changed: w.kind != 0 }
+            if w.kind == 2 { let _ = engine.ffi.Wallpaper.picture(g, 0, 0, []) }
+            w.kind = 0
+            w.said = ""
+            news
+        }
+        .Wash(named) => {
+            let path: str = named.clone()
+            if path == "wash" {
+                for file in shipped {
+                    path = file.clone()
+                    let there = try { std.sys.Fs.exists(file)? } catch { std.sys.IoError { .. } => false }
+                    if there { break }
+                }
+            }
+            let text = std.sys.Fs.read_text(path) catch {
+                std.sys.IoError { kind, .. } => { return w.fails_with(g, "$path: $kind") }
+                std.Malformed { .. } => { return w.fails_with(g, "$path: not text (UTF-8)") }
+            }
+            try {
+                let wash = kit.wallpaper.Wash.parse(text, path)?
+                let changed = w.kind != 1 || wash != w.wash
+                if w.kind == 2 { let _ = engine.ffi.Wallpaper.picture(g, 0, 0, []) }
+                w.kind = 1
+                w.wash = wash
+                w.said = ""
+                WallNews { changed }
+            } catch {
+                // while a wash is edited the last one that was whole stays
+                kit.sets.Bad { what } => if same && w.kind == 1 { WallNews { say: "wallpaper: $what" } } else { w.fails_with(g, what) }
+            }
+        }
+        .Picture(path) => {
+            w.loading = true
+            WallNews { read: .Some(WallJob { path: path.clone(), w: box[0], h: box[1] }) }
+        }
+    }
+}
+
+/// A picture the loader has read, if it is still the one wanted.
+fn Wall.came(mut w: Wall, g: u64, move loaded: Walled) -> WallNews needs { engine.ffi.Wallpaper } {
+    if w.wants != .Picture(loaded.job.path.clone()) || w.box != [loaded.job.w, loaded.job.h] { return WallNews {} }
+    w.loading = false
+    let p = loaded.picture
+    if p.pixels.is_empty() { return w.fails_with(g, "${loaded.job.path}: ${p.why}") }
+    if !engine.ffi.Wallpaper.picture(g, p.w, p.h, p.pixels.view_of()) {
+        w.kind = 0
+        return w.fails_with(g, "${loaded.job.path}: the graphics card has no room for it")
+    }
+    w.kind = 2
+    w.said = ""
+    WallNews { changed: true }
+}
+
+/// The shaders' numbers for it, into a window's block.
+fn Wall.write(w: Wall, mut globals: Vec<f32>, night: bool) {
+    let areas: [[f32; 8]] = if w.kind != 1 { [] } else if night { w.wash.night.view_of() } else { w.wash.day.view_of() }
+    engine.palette.wallpaper(mut globals, w.kind, areas)
+}
