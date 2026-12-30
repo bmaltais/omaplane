@@ -7,14 +7,20 @@ namespace desk.models
 pub const MOST: u64 = 2000000
 /// No machine has more models than this.
 const MOST_MODELS: u64 = 64
-/// What fits in one line of the tab: a name, and a state under it.
+/// What fits in one line of the tab: a name, a state under it, a machine's name and why it gives nothing.
 const NAME_CHARS: u64 = 34
 const STATE_CHARS: u64 = 42
+const HOST_CHARS: u64 = 16
+const TROUBLE_CHARS: u64 = 22
+/// From so much of its memory used on, a machine's meter is marked.
+const FULL: f32 = 0.8
+/// What a machine's section is named by: this and its host. This computer's, the one open at first, is this alone.
+pub const SECTION: str = "m:"
 
 pub struct Model { recipe: str, name: str, kind: str, unit: str, fits: bool = true, fit_reason: str = "", error: str = "" }
 
 /// One machine's answer.
-pub struct Reading { models: Vec<Model> = [], free_gib: Option<f64> = .None }
+pub struct Reading { models: Vec<Model> = [], free_gib: Option<f64> = .None, total_gib: Option<f64> = .None }
 
 /// A start or stop asked for: it stands until a status read after it ended has come.
 pub struct Doing {
@@ -122,6 +128,8 @@ pub fn read(text: str) -> Result<Reading, str> {
     }
     let shared = number_of(doc, "ram_available_gib")
     out.free_gib = if shared is .Some(_) { shared } else { number_of(doc, "vram_free_gib") }
+    // of the memory the free part is of
+    out.total_gib = number_of(doc, if shared is .Some(_) { "ram_total_gib" } else { "vram_total_gib" })
     .Ok(move out)
 }
 
@@ -183,36 +191,112 @@ fn called(host: str) -> str {
     parts[parts.len() - 1].clone()
 }
 
-/// The lines of the tab: a section a machine. A key's word is `start` or `stop`, the machine's number and the
-/// recipe.
-pub fn lines(machines: [Machine]) -> Vec<desk.panel.Line> {
+/// Whether a model has a card on top: it runs, or is on its way to or from that.
+fn is_live(m: Model, doing: Option<bool>) -> bool { doing is .Some(_) || m.unit == "active" || m.unit == "activating" || m.unit == "deactivating" }
+
+fn doing_of(m: Machine, recipe: str) -> Option<bool> {
+    let out: Option<bool> = .None
+    for d in m.doing { if d.recipe == recipe { out = .Some(d.start) } }
+    out
+}
+
+fn failed_of(m: Machine, recipe: str) -> str {
+    let out: str = ""
+    for f in m.failed { if f.0 == recipe { out = f.1.clone() } }
+    out
+}
+
+/// The top of the tab: a card for each model that runs, starts or stops, on whichever machine; with no machine
+/// known, a line saying so. A key's word is `start` or `stop`, the machine's number and the recipe, and a line's
+/// name for the keys is the last two.
+pub fn live(machines: [Machine]) -> Vec<desk.panel.Line> {
     let out: Vec<desk.panel.Line> = []
     if machines.is_empty() { out.push(.Note { text: "No machine known yet" }) }
     for k in 0..machines.len() {
-        let free: str = ""
-        if machines[k].trouble.is_empty() && machines[k].reading is .Some(r) && r.free_gib is .Some(g) { free = "${std.f64.round(g).to_i64()} GiB free" }
-        out.push(.Head { title: desk.panel.cut(called(machines[k].host), NAME_CHARS - 8), right: free })
-        if !machines[k].trouble.is_empty() { out.push(.Note { text: desk.panel.cut(machines[k].trouble, STATE_CHARS) }) }
-        let .Some(reading) = machines[k].reading else {
-            if machines[k].trouble.is_empty() { out.push(.Note { text: "Asking…" }) }
-            continue
-        }
         // a machine that no longer answers has no keys that could be trusted
         if !machines[k].trouble.is_empty() { continue }
-        if reading.models.is_empty() { out.push(.Note { text: "No model set up" }) }
+        let .Some(reading) = machines[k].reading else { continue }
         for i in 0..reading.models.len() {
             let recipe: str = reading.models[i].recipe.clone()
-            let doing: Option<bool> = .None
-            for d in machines[k].doing { if d.recipe == recipe { doing = .Some(d.start) } }
-            let failed: str = ""
-            for f in machines[k].failed { if f.0 == recipe { failed = f.1.clone() } }
-            let (state, lit, key, rest) = state_of(reading.models[i], doing, failed)
-            let kind = said_kind(reading.models[i].kind)
-            // the kind is left out of a state that needs the room
-            let under = if kind.is_empty() || state.starts_with("Failed") || state.starts_with("Does not") { state } else { "$kind · $state" }
-            let verb: str = if key == "Stop" { "stop" } else { "start" }
-            out.push(.Item { name: desk.panel.cut(reading.models[i].name, NAME_CHARS), state: desk.panel.cut(under, STATE_CHARS), lit, key, rest, act: "$verb $k $recipe" })
+            let doing = doing_of(machines[k], recipe)
+            if !is_live(reading.models[i], doing) { continue }
+            let (state, lit, _, rest) = state_of(reading.models[i], doing, "")
+            if out.is_empty() { out.push(.Head { title: "Running" }) }
+            let under = "${called(machines[k].host)} · $state"
+            out.push(.Card {
+                id: "$k $recipe", name: desk.panel.cut(reading.models[i].name, NAME_CHARS), under: desk.panel.cut(under, STATE_CHARS)
+                lit, key: "Stop", rest: doing is .Some(_) || rest, act: "stop $k $recipe"
+            })
         }
+    }
+    out
+}
+
+/// A machine's section in a few words, beside its name: how many run there and failed, and its free memory; with
+/// trouble, that. With them, how much of its memory is used (under 0: not said) and whether something failed.
+fn summed(m: Machine) -> (str, f32, bool) {
+    if !m.trouble.is_empty() { return (desk.panel.cut(m.trouble, TROUBLE_CHARS), -1.0, false) }
+    let .Some(r) = m.reading else { return ("Asking…", -1.0, false) }
+    let runs: u64 = 0
+    let failed: u64 = 0
+    for model in r.models {
+        let doing = doing_of(m, model.recipe)
+        if model.unit == "active" { runs += 1 }
+        if !is_live(model, doing) && (model.unit == "failed" || !model.error.is_empty() || !failed_of(m, model.recipe).is_empty()) { failed += 1 }
+    }
+    let said: Vec<str> = []
+    if runs > 0 { said.push("$runs running") }
+    if failed > 0 { said.push("$failed failed") }
+    let used: f32 = -1.0
+    if r.free_gib is .Some(free) {
+        // the words have no room for all three
+        if said.len() < 2 { said.push("${std.f64.round(free).to_i64()} GiB free") }
+        if r.total_gib is .Some(total) && total > 0.0 { used = (1.0 - std.f64.clamp(free / total, 0.0, 1.0)).to_f32() }
+    }
+    (std.text.join(said, " · "), used, failed > 0)
+}
+
+/// A flat line's small words at its right: its kind, or why it cannot be started.
+fn small_of(m: Model, state: str) -> str {
+    if state.starts_with("Does not fit") {
+        // the free memory is on the heading
+        let why = std.text.split(short_reason(m.fit_reason), ",")[0].clone()
+        return "Does not fit · ${desk.panel.cut(why, 16)}"
+    }
+    if state == "Being set up…" || state == "Being removed…" { return state.clone() }
+    said_kind(m.kind)
+}
+
+/// The sections of the tab, one a machine, with what of its models has no card. A heading is marked for a failure
+/// in it.
+pub fn lines(machines: [Machine]) -> Vec<desk.panel.Line> {
+    let out: Vec<desk.panel.Line> = []
+    for k in 0..machines.len() {
+        let (right, used, failed) = summed(machines[k])
+        let name: str = desk.panel.cut(called(machines[k].host), HOST_CHARS)
+        out.push(.Fold { key: "$SECTION${machines[k].host}", name, right, full: used, high: failed })
+        if !machines[k].trouble.is_empty() {
+            out.push(.Note { text: desk.panel.cut(machines[k].trouble, STATE_CHARS) })
+            continue
+        }
+        let .Some(reading) = machines[k].reading else {
+            out.push(.Note { text: "Asking…" })
+            continue
+        }
+        if reading.models.is_empty() { out.push(.Note { text: "No model set up" }) }
+        let rows: u64 = 0
+        for i in 0..reading.models.len() {
+            let recipe: str = reading.models[i].recipe.clone()
+            let doing = doing_of(machines[k], recipe)
+            if is_live(reading.models[i], doing) { continue }
+            rows += 1
+            let (state, _, _, rest) = state_of(reading.models[i], doing, failed_of(machines[k], recipe))
+            let bad: str = if state.starts_with("Failed") { desk.panel.cut(state, STATE_CHARS) } else { "" }
+            // a key that would rest for ever says nothing the words do not
+            let key: str = if rest { "" } else { "Start" }
+            out.push(.Row { id: "$k $recipe", name: desk.panel.cut(reading.models[i].name, NAME_CHARS), small: small_of(reading.models[i], state), bad, key, rest, act: "start $k $recipe" })
+        }
+        if rows == 0 && !reading.models.is_empty() { out.push(.Note { text: "All of them are under Running" }) }
     }
     out
 }
@@ -251,7 +335,7 @@ pub fn Machine.heard(mut m: Machine, move answer: Result<Reading, str>, since: u
             }
             m.failed = move failed
             m.trouble = ""
-            m.reading = .Some(Reading { models: copied(r.models), free_gib: r.free_gib })
+            m.reading = .Some(Reading { models: copied(r.models), free_gib: r.free_gib, total_gib: r.total_gib })
         }
         .Err(why) => { m.trouble = why.clone() }
     }
