@@ -15,6 +15,7 @@ Commands (BOARD is `clipboard` or `primary`):
   drag [ACTIONS TEXT]      starts a drag of TEXT with the last serial (no ACTIONS: of nothing much, copy)
   take ACTIONS PREFERRED   from now on accepts text/plain of a drag, and on a drop reads it and says `finish`
   twice BOARD              sets its source a second time, which data-control forbids
+  front TOKEN              asks for the front (xdg-activation) with TOKEN, `@FILE` for the one in it: logs `asked`
   quit
 
 Logged: `keys on`, `keys off`, `offer BOARD TYPES` (or `offer BOARD none`), `cancelled BOARD`, `send BOARD TYPE`,
@@ -272,6 +273,10 @@ def command(words):
         copy(board, {k: b"hostile" for k in kinds_}, serial)
     elif what == "twice":
         set_source(BOARDS[args[0]], serial)
+    elif what == "front":
+        activation = bind("xdg_activation_v1", 1)
+        send(activation, 2, spec(args[0]).decode().strip(), window)
+        log("asked")
     elif what == "take":
         wish = (int(args[0]), int(args[1]))
     elif what == "drag":

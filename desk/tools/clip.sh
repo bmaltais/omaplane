@@ -3,7 +3,7 @@
 # shellcheck disable=SC2329
 # Copy and paste, in a hidden sway, between apps on the plane (../../host/tools/clipper.py, and foot): one app to
 # another, the primary selection and a terminal's middle click, an app without the keys, an app that never answers,
-# the app that copied closing; and with the sway outside, whose clipboard is its own: what it had when the desk
+# the app that copied closing; an app asking for the front with a start's token and without; and with the sway outside, whose clipboard is its own: what it had when the desk
 # started, and copies both ways while the desk has no keys (data-control; sway has ext's). Pictures and logs go to
 # OUT.
 #   tools/clip.sh [OUT]
@@ -343,4 +343,24 @@ part_drag() {
   kill "$c" 2>/dev/null || true
 }
 
-checks clip "$@" -- apps drag
+# ---- an app that asks for the front gets it with a start's token, and is only marked without ----
+part_front() {
+  app a
+  app b
+  # a start of ours that shows no window: its token is handed to an app that runs, as a browser's second start does
+  printf 'echo "$XDG_ACTIVATION_TOKEN" >%s\n' "$dir/token" >"$dir/token.sh"
+  run --app "$clipper $dir/a.log $dir/a.fifo" --app "$clipper $dir/b.log $dir/b.fifo" --app "sh $dir/token.sh"
+  until_ "two apps" "slab.2 running"
+  logged "a start was given no token" "$dir/token" .
+  settle
+  keys_to b 2
+  tell a front made-up
+  heard "it asks" a 0 asked
+  until_ "an ask without a good token is not marked" " title=Clipper asks "
+  sleep 0.5
+  [[ "$(plane)" == *" keys=slab.2 "* ]] || fail "an ask without a good token took the keys: $(plane)"
+  tell a front "@$dir/token"
+  until_ "an ask with a start's token does not take the keys" " keys=slab.1 "
+}
+
+checks clip "$@" -- apps drag front
