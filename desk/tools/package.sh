@@ -15,7 +15,7 @@ lib=$OMAPLANE_STAGE/usr/lib/omaplane
 notices=$OMAPLANE_STAGE/usr/share/licenses/omaplane
 mkdir -p "$lib/looks" "$notices/blood" "$PKGDEST" "$BUILDDIR" "$tmp/recipe"
 install -m755 build/desk "$lib/omaplane"
-cp -r ../looks/sets ../looks/materials "$lib/looks/"
+cp -R ../looks/sets ../looks/materials "$lib/looks/"
 install -Dm755 tools/package/omaplane "$OMAPLANE_STAGE/usr/bin/omaplane"
 install -Dm644 tools/package/omaplane.desktop -t "$OMAPLANE_STAGE/usr/share/applications"
 install -Dm644 tools/package/omaplane.svg -t "$OMAPLANE_STAGE/usr/share/icons/hicolor/scalable/apps"
