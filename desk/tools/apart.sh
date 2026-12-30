@@ -309,6 +309,28 @@ part_swap() {
   ended
 }
 
+# ---- a synchronised subsurface changes with its parent's commit, not before ----
+part_subs() {
+  started=$(date +%s)
+  host_up
+  desk_up --host-apart
+  sleep 0.3
+  app python3 -I "$here/../host/tools/shm.py" subs "$dir/subs.log"
+  local n=0 colour
+  for colour in 0000FF 0000FF 00FF00 00FF00 FFFF00 FFFF00 0000FF 0000FF 00FF00; do
+    touch "$dir/subs.log.$n"
+    logged "step $n was not taken" "$dir/subs.log" "showed $n"
+    [ "$n" != 0 ] || { one_slab "no window" && stands "the window"; }
+    # an odd step commits to the child alone: time for it to be shown, if it wrongly were
+    [ $((n % 2)) = 0 ] || sleep 0.4
+    holds "step $n: the subsurface is not $colour" eval "grim -g \"\$(spot)\" $dir/subs.png && [ \$(magick $dir/subs.png -format '%[hex:p{80,80}]' info:) = $colour ]"
+    [[ "$(magick "$dir/subs.png" -format '%[hex:p{5,5}]' info:)" == F[C-F]0000 ]] || fail "step $n: the window behind is not red"
+    n=$((n + 1))
+  done
+  say "a synchronised subsurface in shared memory and on the card changed with its parent only"
+  ended
+}
+
 # ---- 300 sizes: one file for the one surface, and none once the app is gone ----
 part_resize() {
   started=$(date +%s)
@@ -415,6 +437,6 @@ part_time() {
 if [ -n "${OMAPLANE_HEADLESS:-}" ]; then checks apart "$@"; fi
 out=${1:-build/apart} status=0
 if [ $# -gt 1 ]; then shift; checks apart "$out" -- "$@"; fi
-(checks apart "$out" -- cube release faults churn foot tear swap resize starved popup) || status=1
+(checks apart "$out" -- cube release faults churn foot tear swap subs resize starved popup) || status=1
 (checks apart "$out-time" -- time) || status=1
 exit "$status"
