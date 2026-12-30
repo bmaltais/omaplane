@@ -92,7 +92,7 @@ they stay put for the viewer and shadows fall to the lower right at every turn.
 
 - Untouched: the four WGSL files and the four set files, read from `../looks` at run time.
 - Rewritten in Blood: everything else (about 3 800 lines with tests). No C of ours in the program.
-- A set's numbers become one struct in `src/look.blood` (the board's parts in `look_parts.blood`), at start and
+- A set's numbers become one struct in `../kit/src/look.blood` (the board's parts in `look_parts.blood`), at start and
   after a change of a setting.
 - Picking a look sets its own materials again, as in the Rust; after G or V the title says `(changed)`.
   `--no-glass` and `--velvet` are not changes, as there.
@@ -1928,10 +1928,10 @@ byte for byte, and nothing of it is made on the card.
 How: the front layer keeps the plane without the HUD as a picture already (`base`). Under a pane it is halved twice
 and blurred across and down at a quarter of the size, again only when `base` was drawn anew or the pane reaches past
 what was made (64 px round it). The pane is triangles from the tab's outline, rows of them inward from the edge, each
-corner with its depth and the way out (`src/glass.blood`); the tab's face gets no solid, what stands on it and is let
+corner with its depth and the way out (`../kit/src/glass.blood`); the tab's face gets no solid, what stands on it and is let
 into it is drawn as before. The material's numbers are the constants of `../engine/shaders/glass.wgsl` (blur, tint and
 its share by day and night, saturation, the edge's bend and how clear it is, the line, the glow, the light) and of
-`src/glass.blood` (the rim's width, how far the muted and accent words go towards the ink).
+`../kit/src/glass.blood` (the rim's width, how far the muted and accent words go towards the ink).
 
 - Words, worst case over white, black, a colourful picture and the bare plane (nominal word colour against the median
   of its box): by day 5.4:1 or more, at night 4.7:1 or more. The muted words need 65 % of the way to the ink for it.
