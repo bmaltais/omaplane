@@ -988,7 +988,8 @@ there, and Omarchy keeps one running without a window. So sign in once more insi
 ## A film of the desk
 
 `desk --movie SCRIPT --out FILE.mp4` runs the desk itself (its loop, real apps, real input) on a clock of its
-own and writes a film of it: 1920x1080, h264, bt709, crf 14. Also `--rate 60`, `--samples 16`, `--from S --to S`,
+own and writes a film of it: 1920x1080, h264, bt709, crf 14 (the blending and the writer are the engine's,
+`../engine/src/film.blood`). Also `--rate 60`, `--samples 16`, `--from S --to S`,
 `--still S FILE.png` (as often as wanted; no `--out` needed), `--scale 2` (3840x2160 with the layout of 1080p;
 apps are not asked for sharper pictures for it) and `--slow N`. Run it under `tools/headless.sh`, with
 `tools/build.sh --release`.

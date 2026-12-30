@@ -1,0 +1,150 @@
+/// Film output: several drawings of one picture, each at another point inside the pixel, on the lens and of the
+/// time the shutter is open, blended in linear light; and the writer, ffmpeg by a pipe. The caller keeps the
+/// loop and moves its own world.
+namespace engine.film
+
+/// What the writer calls of C; a program that writes provides it.
+pub extern service Pipes {
+    fn popen(@ptr command: [u8], mode: std.ffi.CStr) -> u64 = "popen"
+    fn pclose(file: u64) -> i32 = "pclose"
+    fn fwrite(@ptr from: [u8], size: u64, n: u64, file: u64) -> u64 = "fwrite"
+    fn signal(number: i32, handler: u64) -> u64 = "signal"
+}
+
+/// Where a drawing is taken: inside the pixel (-0.5 to 0.5), on the lens (inside the unit circle), and at what
+/// share of the time the shutter is open.
+@derive(Copy)
+pub struct Tap { pixel: [f32; 2], lens: [f32; 2], moment: f32 }
+
+/// The `i`th number of the Halton sequence of `base`: in (0, 1), evenly spread however many are taken.
+fn halton(i: u64, base: u64) -> f32 {
+    let f: f32 = 1.0
+    let r: f32 = 0.0
+    let n = i + 1
+    while n > 0 {
+        f = f / base.to_f32()
+        r += f * (n % base).to_f32()
+        n = n / base
+    }
+    r
+}
+
+/// Where drawing `i` of `n` is taken. The same for every picture, so nothing flickers.
+pub fn drawing(i: u64, n: u64) -> Tap {
+    // the lens's rings in another order than time, or the blur of a movement would be one with the focus's
+    let far = std.f32.sqrt(halton(i, 5))
+    // the golden angle, rad
+    let round = i.to_f32() * 2.3999632
+    Tap {
+        pixel: [halton(i, 2) - 0.5, halton(i, 3) - 0.5]
+        lens: [far * std.f32.cos(round), far * std.f32.sin(round)]
+        // evenly, and in order: a world that only steps forwards can be drawn
+        moment: (i.to_f32() + 0.5) / n.to_f32()
+    }
+}
+
+/// The view `v` for the drawing `t` of a picture `w` by `h` px: moved inside the pixel, and with `lens` over 0
+/// the eye that far off its place, what is at `focus` (`depth`) staying sharp.
+pub fn tapped(v: engine.geom.View, t: Tap, w: u32, h: u32, lens: f32, focus: f32) -> engine.geom.View {
+    let out = v
+    out.pixel = [t.pixel[0] * 2.0 / w.to_f32(), t.pixel[1] * 2.0 / h.to_f32()]
+    if lens > 0.0 {
+        out.focus = focus
+        out.lens = [lens * t.lens[0], lens * t.lens[1]]
+    }
+    out
+}
+
+/// How far from the eye the point `p` of the world is, as `View.focus` counts it, in a window `w` by `h`.
+pub fn depth(w: f32, h: f32, v: engine.geom.View, p: [f32; 3]) -> f32 {
+    let m = engine.geom.view(w, h, v)
+    let d = m[15]
+    for c in 0..3u64 { d += m[4 * c + 3] * p[c] }
+    std.f32.max(d, 0.05)
+}
+
+fn linear_of(c: f32) -> f32 { if c <= 0.04045 { c / 12.92 } else { std.f32.pow((c + 0.055) / 1.055, 2.4) } }
+fn srgb_of(c: f32) -> f32 { if c <= 0.0031308 { c * 12.92 } else { 1.055 * std.f32.pow(c, 1.0 / 2.4) - 0.055 } }
+
+/// Drawings summed in linear light (16 bits a channel), and the way back to sRGB.
+pub struct Blend {
+    linear: Vec<u32> = []
+    shown: Vec<u8> = []
+    sum: Vec<u32> = []
+    count: u32 = 0
+}
+
+/// Starts a picture of `bytes` bytes, with nothing in it.
+pub fn Blend.start(mut b: Blend, bytes: u64) {
+    if b.linear.is_empty() {
+        for c in 0..256u64 { b.linear.push((linear_of(c.to_f32() / 255.0) * 65535.0 + 0.5).to_u32()) }
+        b.shown = Vec.with_capacity(65536)
+        for c in 0..65536u64 { b.shown.push((srgb_of(c.to_f32() / 65535.0) * 255.0 + 0.5).to_u8()) }
+    }
+    if b.sum.len() != bytes { b.sum = Vec.filled(bytes, 0u32) } else { for j in 0..bytes { b.sum[j] = 0 } }
+    b.count = 0
+}
+
+/// One drawing more, of the size the picture was started with; at most 65536 of them.
+pub fn Blend.add(mut b: Blend, rgba: [u8]) {
+    for j in 0..b.sum.len() { b.sum[j] += b.linear[rgba[j].to_u64()] }
+    b.count += 1
+}
+
+/// The mean of what was added, into `rgba`.
+pub fn Blend.mean(b: Blend, mut rgba: [u8]) {
+    if b.count == 0 { return }
+    for j in 0..b.sum.len() { rgba[j] = b.shown[(b.sum[j] / b.count).to_u64()] }
+}
+
+/// ffmpeg, taking raw RGBA pictures; `Writer {}`: none.
+pub struct Writer { pipe: u64 = 0 }
+pub fn Writer.is_open(w: Writer) -> bool { w.pipe != 0 }
+
+/// A film at `path`: h264 in bt709 (crf 14), `rate` pictures a second of `w` by `h` px (both even). Not open
+/// when ffmpeg could not be started.
+pub fn film(path: str, w: u32, h: u32, rate: u64) -> Writer needs { Pipes } {
+    writer(path, w, h, "-framerate $rate", "-vf \"scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709\" -c:v libx264 -crf 14 -colorspace bt709 -color_primaries bt709 -color_trc bt709 -color_range tv -movflags +faststart")
+}
+
+/// One picture of `w` by `h` px at `path`, of the kind its name says.
+pub fn still(path: str, w: u32, h: u32) -> Writer needs { Pipes } { writer(path, w, h, "", "-frames:v 1") }
+
+fn writer(path: str, w: u32, h: u32, input: str, output: str) -> Writer needs { Pipes } {
+    // a writer that is gone is said by `put`, not a signal that ends the program (SIGPIPE, SIG_IGN)
+    let _ = Pipes.signal(13, 1)
+    // -nostdin only says ffmpeg reads no keys: the pictures come by `pipe:0`
+    let command = "ffmpeg -nostdin -loglevel error -y -f rawvideo -pixel_format rgba -video_size ${w}x$h $input -i pipe:0 $output ${shell_word(path)}"
+    Writer { pipe: Pipes.popen(c_bytes(command), c"w") }
+}
+
+/// Text as C reads it, with its NUL.
+pub fn c_bytes(text: str) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(text.len() + 1)
+    for i in 0..text.len() { out.push(text.byte(i)) }
+    out.push(0u8)
+    out
+}
+
+/// One picture more; false when ffmpeg takes no more, or is not there.
+pub fn Writer.put(w: Writer, rgba: [u8]) -> bool needs { Pipes } {
+    w.pipe != 0 && Pipes.fwrite(rgba, 1, rgba.len(), w.pipe) == rgba.len()
+}
+
+/// The end of it: ffmpeg is waited for. False when it failed. Nothing to do on one that is not open.
+pub fn Writer.close(mut w: Writer) -> bool needs { Pipes } {
+    if w.pipe == 0 { return true }
+    let ok = Pipes.pclose(w.pipe) == 0
+    w.pipe = 0
+    ok
+}
+
+/// A path as one word of the shell.
+fn shell_word(path: str) -> str {
+    let out: str = "'"
+    for i in 0..path.len() {
+        if path.byte(i) == 39 { out.push("'\\''") } else { out.push(path[i..i + 1]) }
+    }
+    out.push("'")
+    out
+}
