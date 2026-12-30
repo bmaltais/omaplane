@@ -1,0 +1,206 @@
+/// The feed: the client of the player's socket. It starts the player when none answers, passes on what the app
+/// asks for and writes a block when something is new.
+namespace music.app
+
+/// Between looks while the player plays, and while it does not, ms.
+const BUSY_MS: i64 = 33
+const IDLE_MS: i64 = 60
+/// At the least between two blocks while nothing but the level is new, ns: at most 15 pictures a second.
+const BLOCK_NS: u64 = 66000000
+/// A block at least this often, so that a desk that is gone is noticed.
+const BEAT_NS: u64 = 1000000000
+/// Between two tries to connect, and two starts of the player, ns.
+const TRY_NS: u64 = 250000000
+const START_NS: u64 = 5000000000
+/// How long a started player may take to answer before it is said that there is none, ns.
+const PATIENCE_NS: u64 = 3000000000
+
+/// The talk with the player.
+struct Talk {
+    fd: i32 = -1
+    got: std.bytes.Bytes = std.bytes.Bytes.new()
+    /// The list as it is being sent.
+    coming: Vec<Item> = []
+}
+
+fn socket_path() -> str needs { std.sys.Env } {
+    if std.sys.Env.var("OMAPLANE_MUSIC_SOCKET") is .Some(p) && !p.is_empty() { return p.clone() }
+    "${std.sys.Env.var("XDG_RUNTIME_DIR") ?? "/tmp"}/musicd.sock"
+}
+
+fn socket_of(path: str) -> Option<std.os.Fd> needs { std.sys.Unix } {
+    try {
+        return .Some(std.sys.Unix.connect(path)?)
+    } catch {
+        std.sys.IoError { .. } => { return .None }
+    }
+}
+
+/// The socket connected, not to be waited for; -1 when nothing answers.
+fn connected(path: str) -> i32 needs { std.sys.Unix, std.sys.Net, std.os.Libc } {
+    let .Some(fd) = socket_of(path) else { return -1i32 }
+    let set: Result<(), std.sys.IoError> = try { std.sys.Net.set_nonblocking(fd, true)? }
+    let raw = std.os.into_raw(move fd)
+    if set is .Err(_) {
+        let _closed: Result<(), std.os.Errno> = try { std.os.close(std.os.from_raw(raw))? }
+        return -1i32
+    }
+    raw
+}
+
+fn Talk.drop_it(mut t: Talk) needs { std.os.Libc } {
+    if t.fd >= 0 {
+        let _closed: Result<(), std.os.Errno> = try { std.os.close(std.os.from_raw(t.fd))? }
+    }
+    t.fd = -1
+    t.got = std.bytes.Bytes.new()
+    t.coming = []
+}
+
+fn Talk.send(mut t: Talk, line: str) needs { std.sys.Net, std.os.Libc } {
+    if t.fd < 0 { return }
+    let bytes: Vec<u8> = []
+    for i in 0..line.len() { bytes.push(line.byte(i)) }
+    bytes.push(10u8)
+    let fd = std.os.from_raw(t.fd)
+    let sent: Result<(), std.sys.IoError> = try { std.sys.Net.send(fd, bytes)? }
+    t.fd = std.os.into_raw(move fd)
+    if sent is .Err(_) { t.drop_it() }
+}
+
+/// Takes in one line of the player's.
+fn line_in(line: str, mut h: Heard, mut coming: Vec<Item>) {
+    let f = std.text.split(line, "\t")
+    let n = f.len()
+    let word: str = f[0].clone()
+    if word == "item" && n >= 4 {
+        let under: str = if n > 4 { f[4].clone() } else { "" }
+        let quality: str = if n > 5 { f[5].clone() } else { "" }
+        coming.push(Item { source: f[1].clone(), id: f[2].clone(), title: f[3].clone(), under, quality })
+    } else if word == "items" {
+        h.items = std.mem.replace(mut coming, [])
+    } else if word == "state" && n >= 2 {
+        let how: str = f[1].clone()
+        h.play = if how == "playing" { PLAYING } else if how == "connecting" { CONNECTING } else if how == "failed" { FAILED } else { STOPPED }
+        h.id = if n > 2 { f[2].clone() } else { "" }
+        h.why = if n > 3 && h.play == FAILED { f[3].clone() } else { "" }
+        if h.play != PLAYING { h.left = 0.0; h.right = 0.0 }
+        if h.play == STOPPED || h.play == FAILED { h.track = "" }
+    } else if word == "track" {
+        h.track = if n > 1 { f[1].clone() } else { "" }
+    } else if word == "volume" && n >= 2 {
+        h.volume = number(f[1]).to_f32()
+    } else if word == "level" && n >= 3 {
+        h.left = number(f[1]).to_f32()
+        h.right = number(f[2]).to_f32()
+    }
+}
+
+/// Reads what the player has sent; never waits.
+fn Talk.hear(mut t: Talk, mut h: Heard) needs { std.sys.Net, std.os.Libc } {
+    for _ in 0..64u64 {
+        if t.fd < 0 { return }
+        let fd = std.os.from_raw(t.fd)
+        let got: Result<u64, std.sys.IoError> = try { std.sys.Net.recv_upto(fd, mut t.got, 65536)? }
+        t.fd = std.os.into_raw(move fd)
+        match got {
+            .Ok(n) => {
+                if n == 0 { t.drop_it(); return }
+            }
+            .Err(e) => {
+                if !(e.kind is .WouldBlock) { t.drop_it() }
+                return
+            }
+        }
+        // the whole lines; the rest waits
+        let bytes: Vec<u8> = []
+        for i in 0..t.got.len() { bytes.push(t.got.byte(i)) }
+        let from: u64 = 0
+        for i in 0..bytes.len() {
+            if bytes[i] != 10u8 { continue }
+            let start = from
+            from = i + 1
+            // a line that is no text is passed over
+            let line: str = std.text.from_utf8_slice(bytes.view_of()[start..i]) catch { std.Malformed { .. } => { continue } }
+            line_in(line, mut h, mut t.coming)
+        }
+        let rest = std.bytes.Bytes.new()
+        for i in from..bytes.len() { rest.push_byte(bytes[i]) }
+        t.got = move rest
+    }
+}
+
+/// Starts the player in a session of its own, so that it outlives this process and the desk. False: not started.
+fn start_player() -> bool needs { std.sys.Env, std.sys.Stdio, launch.Posix } {
+    let program: str = std.sys.Env.var("OMAPLANE_MUSICD") ?? "musicd"
+    let env: Vec<str> = []
+    for name in ENV { if std.sys.Env.var(name) is .Some(value) { env.push("$name=$value") } }
+    try {
+        let _ = launch.spawn(launch.Run { program: program.clone(), argv: [program.clone()], env: move env, dir: "", output: "" })?
+        true
+    } catch {
+        launch.NotStarted { why: said } => {
+            std.sys.Stdio.eprintln("music: $program: not started: $said")
+            false
+        }
+    }
+}
+
+/// What the feed and the player are given of the environment.
+const ENV: [str; 13] = ["PATH", "HOME", "LANG", "LC_ALL", "XDG_RUNTIME_DIR", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME", "XDG_CACHE_HOME", "PULSE_SERVER", "PULSE_RUNTIME_PATH", "OMAPLANE_MUSICD", "OMAPLANE_MUSIC_SOCKET"]
+
+/// Runs until the desk is gone.
+pub fn feed() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.sys.Unix, std.sys.Net, std.os.Libc, launch.Posix } {
+    let path = socket_path()
+    // what was asked for in an earlier run is not done again
+    let done = asked(thing.kind.told() ?? "")
+    let talk = Talk {}
+    let h = Heard {}
+    let began = std.perf.now_ns()
+    let tried: u64 = 0
+    let started: u64 = 0
+    let failed_start = false
+    let was_there = false
+    let said: Vec<f32> = []
+    let named: str = ""
+    let wrote: u64 = 0
+    while true {
+        let now = std.perf.now_ns()
+        if talk.fd < 0 && (tried == 0 || now - tried >= TRY_NS) {
+            tried = now
+            talk.fd = connected(path)
+            if talk.fd < 0 && (started == 0 || now - started >= START_NS) {
+                started = now
+                failed_start = !start_player()
+            }
+        }
+        talk.hear(mut h)
+        if talk.fd >= 0 {
+            h.link = THERE
+            was_there = true
+        } else {
+            h.link = if was_there { GONE } else if failed_start || now - began > PATIENCE_NS { NONE } else { STARTING }
+            h.play = STOPPED
+            h.left = 0.0
+            h.right = 0.0
+            h.track = ""
+        }
+        let want = asked(thing.kind.told() ?? "")
+        if talk.fd >= 0 && want.play != done.play {
+            done.play = want.play
+            talk.send(if want.id.is_empty() { "stop" } else { "play\t${want.source}\t${want.id}" })
+        }
+        if talk.fd >= 0 && want.sound != done.sound {
+            done.sound = want.sound
+            talk.send("volume\t${want.volume}")
+        }
+        let (numbers, text) = block(h)
+        if (numbers != said || text != named || now - wrote >= BEAT_NS) && now - wrote >= BLOCK_NS {
+            if !thing.kind.write(numbers.view_of(), text) { return }
+            said = move numbers
+            named = move text
+            wrote = now
+        }
+        std.sys.Clock.sleep(std.time.millis(if h.play == PLAYING { BUSY_MS } else { IDLE_MS }))
+    }
+}
