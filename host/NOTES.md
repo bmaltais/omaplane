@@ -89,11 +89,11 @@ levels: soft only down to about half size.
 
 ## A process of its own (`desk --host`, step 3.3a of the workbench's design-host.md)
 
-`desk --host` is the apps' Wayland server without a desk; `desk --host-apart` shows what a running one has. That is
-a host started by hand: it answers at a socket, and a desk that ends tells it to end (`Quit`), apps and all; one
-that is killed leaves both. A desk starts its own host since step 3.3e, below.
+`desk --host` is the apps' Wayland server without a desk: a host started by hand, which waits for one. A desk
+starts its own since step 3.3e and takes a waiting one over since 3.4a, both below (`--host-apart`, the option of
+a desk that showed a hand-started host, is gone: that is the ordinary way now).
 
-- **Words:** `src/apart_words.blood`, one SEQPACKET packet a message, over `$XDG_RUNTIME_DIR/omaplane/host`
+- **Words:** `src/apart_words.blood`, one SEQPACKET packet a message, over a socket in `$XDG_RUNTIME_DIR/omaplane/`
   (folder 0700, `SO_PEERCRED`). Unsafe code: `src/wire_sock.blood`, and `src/wire_shared.blood` for the files below.
 - **The desk's side is a mirror**: a `Host` behind the same `Apps` handle, filled as windows of another computer
   are (`far.blood`), so `plane.blood` and the hands know no difference. A card buffer's descriptor crosses once.
@@ -102,10 +102,8 @@ that is killed leaves both. A desk starts its own host since step 3.3e, below.
   is built again later from what it is by then, and nothing is tagged for release until all has been said.
 - **Without a desk** every replaced picture goes back at once, keys and buttons held are let go, and the apps get no
   frame callbacks, as out of sight.
-- **Not there yet:** places and groups kept over a restart, a new desk knowing the kept shells of the apps it
-  finds (closing such a slab ends the terminal, its shell goes on in tmux and comes back once the host is gone),
-  a desk that ends without ending the host's apps, taking over from a stuck desk, a new host when one started by
-  hand is gone, and such a host ending by itself. (The hand crosses since 3.3c, and the host starts the apps since 3.3d, below.)
+- **Not there then:** the hand (since 3.3c), the host starting the apps (3.3d), and a desk that ends without them
+  (3.4a), all below.
 
 **Tried** (`../desk/tools/apart.sh`, about a minute; RTX 3090, hidden sway, 2026-12-30): vkcube through the host
 turns; its desk killed with SIGKILL, a new one shows the same cube turning, five times; no Xid, no validation message
@@ -408,22 +406,17 @@ A desk with a window has its apps served by a host of its own. `--host-here` ser
 as they were.
 
 - **Link:** the desk makes a socket pair and starts itself as `desk --host-own NAME` with one end as standard input.
-  No name is looked up, so a desk cannot attach to another's host and two desks need nothing from each other. The
-  program is `/proc/self/exe`, so a second host is the same build as the first.
+  No name is looked up, so a desk cannot attach to another's living host and two desks need nothing from each
+  other. The program is `/proc/self/exe`, so a second host is the same build as the first.
 - **Name:** the host takes the desk's process name (NAME): a kept shell's owner counts as alive only under that
   name (`launch/src/keep.blood`).
 - **Time:** the host is started first thing, and comes up while the window does.
-- **End:** the host ends when its link closes, however the desk ended.
 - **A host that is gone:** its apps are gone with it. The desk says so on the plane, starts another, tells it the
-  card, keymap, modifiers and layout, key repeat and the desktop's clipboard, and kept shells come back in their groups. After three in a
-  row that lived under 30 s the desk serves the apps itself; while programs of another computer are shown it cannot,
-  and says to restart. One that cannot be started, or does not answer: the desk serves the apps itself.
-  `OMAPLANE_NO_HOST` makes a host end at once, for the check.
-- **Not there yet:** the host does not outlive its desk (3.4a). Shells that come back have new slabs, so their
-  numbers are not the old ones'.
+  card, keymap, modifiers and layout, key repeat and the desktop's clipboard, and kept shells come back in their
+  groups. After three in a row that lived under 30 s the desk serves the apps itself; while programs of another
+  computer are shown it cannot, and says to restart. One that cannot be started, or does not answer: the desk
+  serves the apps itself. `OMAPLANE_NO_HOST` makes a host end at once, for the check.
 
-**Tried** (`../desk/tools/apart.sh`, parts `own lost`): two desks have each their own host and apps, and neither
-outlives its desk; two killed hosts are followed by new ones with the kept shell, after the third the desk serves.
 The window checks run this way by default, `OMAPLANE_HERE=1` the old way (`desk/tools/window.sh`).
 
 **Cost** (RTX 3090, hidden sway, 2026-12-30, two warm runs each way; ms, median / 95th / 99th):
@@ -441,3 +434,45 @@ The limit was 1 ms more at the median and at the 95th: kept. In the drag the thr
 has next to nothing to do (0.0 % of a core; the desk 27 % either way). The first picture comes after 1178 ms with a
 host of its own, 1172 ms with `--host-here`, 1162 ms in the build before (medians of 8 warm starts; min to max
 1142-1217, 1162-1218, 1141-1191).
+
+## The host outlives its desk (step 3.4a, 2026-12-30)
+
+A desk that is killed, crashes or ends by SIGTERM leaves its host and apps; closing the last window and the quit
+action end them, as before. No new message: the words are still version 4.
+
+- **Waiting:** without a desk the host listens at `$XDG_RUNTIME_DIR/omaplane/host-PID`; with one it does not, so a
+  host with a living desk can be dialled by nobody. It lets go of keys, buttons and modifiers, takes pointer and
+  keyboard focus away, calls a drag off, closes menus, gives replaced buffers back and sends no frame callbacks.
+- **Ends:** a desk's own host, when it has neither desk nor app (a window, or a program it started that still runs),
+  or on `Quit`; it takes its socket, the apps' socket and `omaplane-N.desk` with it. One started by hand only on
+  `Quit`.
+- **Its error output** is still the first desk's; writing to a pipe nobody reads must not end it (SIGPIPE ignored,
+  and started programs get the default again).
+- **A new desk** (`desk/src/hosting.blood`) dials the waiting sockets before it starts a host of its own. The first
+  to be let in has the host (it stops listening); the other sees the link close and takes the next, or starts its
+  own. A socket whose process is gone is removed. A host of another version of the words hears nothing and is
+  said on the error output.
+- It draws nothing of the apps before the host's `All`, or 2 s. Keymap, modifiers, repeat, card, focus and the
+  outside clipboard reach the host as at any start.
+- **Kept shells:** their notes now end with the terminal's process, so the new desk knows which window shows which
+  (closing the slab ends the shell). One whose terminal ended meanwhile is left, and opened anew.
+- **A browser told to end while no desk is there** took 5.6 s to go (Chrome, once measured); why is not known.
+
+**Not yet** (3.4b, 3.4c): places, groups and maximised over a restart (windows lie where new ones do, an app that
+was made large still believes it is); *Restart omaplane*; logout; a desk that is stuck; what the person reads about
+another version. With several hosts waiting, one desk takes one; the others wait for more desks. A desk killed in
+the millisecond between asking for a terminal and hearing of it leaves a note without the process, and the next
+opens a second terminal on that shell.
+
+**How Omarchy starts programs** (read, not tried): `omarchy-launch-app` (the menu's launcher and the key bindings)
+runs `systemd-run --user --scope --slice=app-graphical.slice`, `uwsm-app` makes a scope too unless told otherwise,
+and a uwsm service has `ExitType=cgroup` (`/usr/share/uwsm/modules/uwsm/main.py`). A scope is not bound to one
+process (systemd.scope(5)), so a killed desk does not take its host along. Two things do end both: logout, since
+`app-graphical.slice` is `PartOf=graphical-session.target`, and probably the kernel running out of memory in that
+scope (`OOMPolicy`, default `stop`), which a host in a scope of its own would escape. Neither is mended.
+
+**Tried** (`../desk/tools/apart.sh`, parts `own other left stays popup`; RTX 3090, hidden sway): foot, Chrome and
+mpv through six ends of the desk (SIGKILL and SIGTERM by turns): the same three processes and host, three windows,
+each takes keys; a terminal that printed meanwhile shows its last state; descriptors the same after the sixth as
+after the second (host 31, desk 58); no Xid, no validation message. Not tried: the desktop entry itself (nothing
+was started in a real session), hours without a desk.
