@@ -340,6 +340,13 @@ sleep 10
 say "processor open: $(($(ticks) - was)) hundredths of a second in 10 s, $(($(asked status) - reads)) reads"
 until_ "the host that never answers is given up" 1 has '{sleepybox; Does not answer; shut'
 shot silent
+# at rest nothing is drawn but for what a minute that passes changes
+sleep 1
+frames=$(grep -c '^frame ' "$log")
+sleep 6
+drawn=$(($(grep -c '^frame ' "$log") - frames))
+say "pictures drawn at rest with the tab open: $drawn in 6 s"
+[ "$drawn" -le 2 ] || fail "drawn at rest: $drawn pictures in 6 s"
 key -k Escape
 until_ "Esc closes" 0 has ' open true '
 point "to 700 600"
@@ -377,6 +384,20 @@ for n in 1 2 3 4 5 6; do
   sleep 0.07
 done
 still
+[ "$(grep -c ' stir 0\.' "$log")" != 0 ] || fail "no movement was seen on its way"
+
+# with reduced motion all is where it goes at once
+kill "$desk" && wait "$desk" 2>/dev/null || true
+log=$out/desk-reduced.log
+build/desk --stats --check-views --do 'app.close console' --do 'setting.set app.reduced 1' >"$log" 2>&1 &
+desk=$!
+until_ "the closed tab, with reduced motion" 1 has 'shown true t 1.0 '
+click "$x" 12
+until_ "it is open" 1 has 'open true far 1.0 '
+until_ "and lists what runs" 1 has '[Tiny Voice; '
+fold Subscriptions
+[ "$(opened)" = 'Subscriptions,' ] || fail "with reduced motion: $(opened)"
+[ "$(grep -c ' stir 0\.' "$log")" = 0 ] || fail "it moved, with reduced motion"
 
 # by night
 kill "$desk" && wait "$desk" 2>/dev/null || true
