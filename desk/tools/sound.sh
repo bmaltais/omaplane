@@ -301,13 +301,14 @@ kill -0 "$desk" 2>/dev/null || fail "the desk ended: $(tail -5 "$log")"
 ! grep 'VUID-\|SYNC-\|Validation \(Error\|Warning\)' "$log" || fail "messages of the card"
 
 # two screens, and one of the two windows is hidden, so that it gets no frames while the console's meters run in the
-# other: the desk still sleeps between two events (it once span at a whole core). Only a wide limit: what is spent
-# at 60 pictures a second is some 5 % of a core.
+# other: the desk still sleeps between two events (it once span at a whole core), and the one seen, where a cube turns,
+# does not build all it shows anew for each picture (12 % of a core). It is some 3 %, of the processor's time and not
+# the clock's; the limit is 8. The hidden one is the first, which hears what is of no window.
 kill "$desk" && wait "$desk" 2>/dev/null || true
 SWAYSOCK=$(find "$OMAPLANE_HEADLESS" -maxdepth 1 -type s -name 'sway-ipc.*' | head -1)
 export SWAYSOCK
 swaymsg -q create_output
-build/desk --stats --change app.screens=1 >"$log" 2>&1 &
+build/desk --stats --change app.screens=1 --do 'thing.start cube' >"$log" 2>&1 &
 desk=$!
 of_window() { grep -c "^frame .* of window $1\$" "$log" || true; }
 spent() { awk '{ print $14 + $15 }' "/proc/$desk/stat"; }
@@ -318,14 +319,14 @@ until_ "the console is metered" 1 sh -c "pactl list source-outputs | grep -c 'ap
 hidden=$(swaymsg -t get_tree | python3 -c 'import json, sys
 def windows(n):
     return [n["id"]] * (n.get("app_id") == "omaplane") + [w for c in n["nodes"] + n["floating_nodes"] for w in windows(c)]
-print(windows(json.load(sys.stdin))[-1])')
+print(windows(json.load(sys.stdin))[0])')
 swaymsg -q "[con_id=$hidden] fullscreen disable, move container to workspace 9"
 sleep 1.5
 read -r a b c <<<"$(spent) $(of_window 2) $(of_window 3)"
 sleep 2
 ticks=$(($(spent) - a)) b=$(($(of_window 2) - b)) c=$(($(of_window 3) - c))
-[ $((b * c)) = 0 ] && [ $((b + c)) -ge 20 ] || fail "not one window hidden and the other metering: $b and $c pictures"
-[ "$ticks" -lt $(($(getconf CLK_TCK) * 2 * 2 / 5)) ] || fail "with a hidden window the desk spends $((ticks * 50 / $(getconf CLK_TCK))) % of a core"
+[ "$b" = 0 ] && [ "$c" -ge 20 ] || fail "not the first window hidden and the other drawn: $b and $c pictures"
+[ "$ticks" -lt $(($(getconf CLK_TCK) * 2 * 8 / 100)) ] || fail "with a hidden window the desk spends $((ticks * 50 / $(getconf CLK_TCK))) % of a core"
 kill "$outside"
 magick montage -label '%t' -tile 2x -geometry 960x540+4+4 "$out"/{2,4,6}-{day,night}.png "$out/montage.png"
 [ "$failed" = 0 ] && say ok
