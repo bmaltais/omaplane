@@ -5,7 +5,7 @@
 # a popup menu; a host short of descriptors; the host is the apps' parent, so that a killed one leaves none, and a
 # start it cannot or does not make is told; 100 starts and ends leave nothing; a host outlives its desk and the
 # next desk takes it over, a desk restarts from within and tells of a new program file, a terminal, a browser and a player as they were and every window where it was; one of another version of the words is
-# left alone; a killed host is followed by another, a few times; and the time from a commit to the desk having it,
+# left alone; a quit asks what becomes of the open apps; a killed host is followed by another, a few times; and the time from a commit to the desk having it,
 # without and with.
 # About two minutes. Run it under tools/validate.sh to have the Vulkan layer watch the desks.
 #   tools/apart.sh [OUT [PART...]]
@@ -1095,6 +1095,135 @@ part_restart() {
   ended
 }
 
+# ---- a quit asks what becomes of the open apps ----
+quit_card() { await "$1: no question" front 'asks [Quit omaplane?]'; }
+card_gone() { holds "$1: the card stays" no_notice; }
+# Q, on the desk: the keys are taken from the app first
+quit_key() { wtype -s 100 -M ctrl -k Escape -m ctrl; wtype -s 300 q; }
+desk_gone() { # what
+  holds "$1: the desk goes on" eval "! kill -0 $desk 2>/dev/null"
+  local s=0
+  wait "$desk" || s=$?
+  [ "$s" = 0 ] || fail "$1: the desk's exit: $s, $(tail -5 "$dir/desk.log")"
+  desk=
+}
+kept() { # what: the host waits with the same apps
+  desk_gone "$1"
+  holds "$1: the host does not wait" eval '[ "$(waiting)" = 1 ]'
+  same_apps "$1"
+}
+all_gone() { # what
+  desk_gone "$1"
+  local p
+  for p in $host $apps; do ends "$1" "$p"; done
+}
+three_windows() { holds "$1: not three windows" eval '[ "$(slabs)" = 3 ]'; listed_still "$1"; }
+part_quit() {
+  started=$(date +%s)
+  export XDG_STATE_HOME=$dir/state
+  local host apps
+  listed() { plane | sed 's/^plane: //;s/ middle=[^ ]* tilt=[^ ]* turn=[^ ]* zoom=[^ ]*//' | tr '|' '\n' | sed 's/^ *//;s/ *$//' | sort; }
+  desk_up --do 'app.start test-term' --do 'app.start test-term' --do 'app.start test-cube'
+  holds "not two terminals" eval '[ "$(slabs)" = 3 ] && [ "$(shells | wc -l)" = 2 ]'
+  host=$(own_host)
+  apps=$(children "$host")
+  [ "$(wc -w <<<"$apps")" = 3 ] || fail "not three apps: $apps"
+  kill -9 "$desk"
+  wait "$desk" 2>/dev/null || true
+  desk_up --do 'app.move slab.1 -900 -600' --do 'group.new slab.1'
+  three_windows "arranged"
+  listed >"$dir/before"
+  # asked by Q; Q again and the window closed leave it; Esc stays in omaplane
+  quit_key
+  quit_card "Q"
+  wtype -s 100 q
+  swaymsg -q '[app_id=omaplane]' kill
+  sleep 1
+  alive
+  quit_card "asked again"
+  grim "$dir/quit-day.png"
+  wtype -s 100 -k Escape
+  card_gone "Esc"
+  alive
+  same_apps "Esc"
+  same_list "Esc"
+  # the compositor's close asks too; a press beside the card stays
+  swaymsg -q '[app_id=omaplane]' kill
+  quit_card "the compositor's close"
+  sleep 0.6
+  click 200 150
+  card_gone "a press beside it"
+  alive
+  same_apps "a press beside it"
+  # Enter keeps them running
+  quit_key
+  quit_card "to keep"
+  wtype -s 300 -k Return
+  kept "Enter"
+  desk_up --night
+  three_windows "the next desk"
+  same_list "the next desk"
+  same_apps "the next desk"
+  no_notice || fail "asked at the start: $(last front)"
+  # the right key, by the pointer, keeps them too
+  ask 'quit the desk'
+  quit_card "from the search"
+  sleep 0.6
+  grim "$dir/quit-night.png"
+  click 1059 573
+  kept "Keep them running"
+  # the values of the action ask nothing
+  timeout 30 build/desk --demo-sound --stats --do 'quit keep' >>"$dir/desk.log" 2>&1 || fail "quit keep: $(tail -5 "$dir/desk.log")"
+  holds "quit keep: the host does not wait" eval '[ "$(waiting)" = 1 ]'
+  same_apps "quit keep"
+  desk_up
+  three_windows "after quit keep"
+  same_list "after quit keep"
+  # Close them: by the pointer
+  quit_key
+  quit_card "to close"
+  sleep 0.6
+  click 889 573
+  all_gone "Close them"
+  [ "$(waiting)" = 0 ] || fail "a host waits after Close them"
+  say "asked by Q, the search and the compositor; Esc and a press beside stay; Keep brought three windows back, Close them left nothing"
+  # the terminals' shells are kept through a quit as before, and would come back: they are ended here
+  tools/end-shells.sh
+  # a script is not asked
+  export XDG_STATE_HOME=$dir/state2
+  desk_up --do 'app.start test-term'
+  holds "no terminal" eval '[ "$(slabs)" = 1 ]'
+  host=$(own_host) apps=$(children "$host")
+  kill -9 "$desk"
+  wait "$desk" 2>/dev/null || true
+  timeout 30 build/desk --demo-sound --stats --do quit >>"$dir/desk.log" 2>&1 || fail "--do quit: $(tail -5 "$dir/desk.log")"
+  desk=
+  for p in $host $apps; do ends "--do quit" "$p"; done
+  # no app window: gone at once
+  tools/end-shells.sh
+  export XDG_STATE_HOME=$dir/state3
+  desk_up
+  wtype -s 300 q
+  desk_gone "no app"
+  # apps the desk serves itself cannot outlive it: said, and Enter quits
+  : >"$dir/desk.log"
+  build/desk --demo-sound --stats --host-here --do 'app.start test-term' >>"$dir/desk.log" 2>&1 &
+  desk=$!
+  holds "no terminal of its own" eval '[ "$(slabs)" = 1 ] && [ -n "$(children "$desk")" ]'
+  apps=$(children "$desk")
+  others="$others $apps"
+  listed_still "served here"
+  quit_key
+  quit_card "served here"
+  sleep 0.6
+  grim "$dir/quit-here.png"
+  wtype -s 100 -k Return
+  desk_gone "served here"
+  for p in $apps; do ends "served here" "$p"; done
+  say "a script is not asked; no app, no question; apps served here are said to close"
+  ended
+}
+
 # ---- a host that ends under its desk: another, with the kept shells; after a few, the desk itself ----
 part_lost() {
   started=$(date +%s)
@@ -1148,6 +1277,6 @@ part_lost() {
 if [ -n "${OMAPLANE_HEADLESS:-}" ]; then checks apart "$@"; fi
 out=${1:-build/apart} status=0
 if [ $# -gt 1 ]; then shift; checks apart "$out" -- "$@"; fi
-(checks apart "$out" -- cube release faults churn foot tear swap subs resize starved popup parent fails starts own other left stays places restart lost) || status=1
+(checks apart "$out" -- cube release faults churn foot tear swap subs resize starved popup parent fails starts own other left stays places restart quit lost) || status=1
 (checks apart "$out-time" -- time) || status=1
 exit "$status"

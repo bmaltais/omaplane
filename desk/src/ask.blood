@@ -19,7 +19,14 @@ struct Closing {
     notice: u32 = 0
     no: str = "Keep"
     yes: str = "Close"
+    /// The question is about quitting (0: it is not): `QUIT_KEEPS` or `QUIT_ENDS`.
+    quit: u32 = 0
 }
+
+/// The two questions before a quit with app windows open, by their keys, left and right; the right one is
+/// Enter's. "Close them" and "Keep them running"; and where nothing would outlive the desk, "Cancel" and "Quit".
+const QUIT_KEEPS: u32 = 1
+const QUIT_ENDS: u32 = 2
 
 /// What the person said to it.
 @derive(Copy, std.Eq)
@@ -143,14 +150,31 @@ fn Page.ask_close(mut p: Page, id: u32) -> desk.act.Answer needs { host.wire.Wir
     p.point_nowhere()
     p.v.seat.hover = 0
     p.v.front.menu = Menu {}
-    p.v.front.closing = Closing { of: id, near: p.seen_box(id), question: "Close ${p.plane.known_as(id)}?", means: p.plane.closing_means(id) }
+    p.put_question(Closing { of: id, near: p.seen_box(id), question: "Close ${p.plane.known_as(id)}?", means: p.plane.closing_means(id) })
+    p.answer(id)
+}
+
+/// Puts `c` up on the front layer of the view at hand, in place of what was on it.
+fn Page.put_question(mut p: Page, move c: Closing) {
+    p.v.front.closing = move c
     p.v.front.shown = true
     p.v.front.used = true
     p.v.front.keys = false
     p.v.front.old = true
     p.v.front.hover = 0
     p.v.front.pressed = 0
-    p.answer(id)
+}
+
+/// A key of the question before a quit: the right one, or the left one.
+fn Page.quit_answer(mut p: Page, right: bool) {
+    let asked = p.v.front.closing.quit
+    p.closing_close()
+    if asked == QUIT_KEEPS {
+        p.restarting.keep = right
+        p.quit = true
+    } else if right {
+        p.quit = true
+    }
 }
 
 /// The question goes; the page that fades is the one already built.
@@ -165,13 +189,17 @@ fn Page.closing_close(mut p: Page) {
 
 /// Whether what was asked about is gone meanwhile: then there is nothing to ask.
 fn Page.closing_mind(mut p: Page) {
-    if !p.closing_up() || p.v.front.closing.notice != 0 { return }
+    if !p.closing_up() || p.v.front.closing.notice != 0 || p.v.front.closing.quit != 0 { return }
     let id = p.v.front.closing.of
     if object_index(p.plane.objects, id).is_none() || p.plane.object(id).gone { p.closing_close() }
 }
 
 fn Page.closing_answer(mut p: Page, said: Said) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
     if said == .Nothing { return }
+    if p.v.front.closing.quit != 0 {
+        p.quit_answer(said == .Close)
+        return
+    }
     let id = p.v.front.closing.of
     p.closing_close()
     if said != .Close || object_index(p.plane.objects, id).is_none() { return }
@@ -204,6 +232,11 @@ fn Page.closing_event(mut p: Page, ev: outside.Event) -> bool needs { host.wire.
         if ev.mods & outside.SUPER != 0 {
             p.closing_close()
             return false
+        }
+        // Esc stays in omaplane: it is not the left key's answer, which closes the apps
+        if p.v.front.closing.quit != 0 && ev.key == outside.XK_ESCAPE && ev.mods & outside.REPEAT == 0 {
+            p.closing_close()
+            return true
         }
         let said = p.v.front.closing.key(ev.key, ev.mods)
         p.v.front.old = true

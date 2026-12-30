@@ -166,6 +166,7 @@ part_full() {
   told "an app's picture on the card"
   kill "$client" 2>/dev/null || true
   swaymsg -q kill
+  close_them
   status=0
   wait "$desk" || status=$?
   [ "$status" = 0 ] || fail "the desk's exit: $status, $(tail -5 "$dir/desk.log")"
