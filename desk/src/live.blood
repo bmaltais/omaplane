@@ -118,8 +118,12 @@ fn Page.meet_sound(mut p: Page) needs { std.sys.Env, std.sys.Fs, std.sys.Unix, s
     p.console_changed()
 }
 
-/// Between two pictures of a moving thing, ns.
+/// Between two pictures of a thing that moves by itself, ns, while the person is at it or the picture moves
+/// anyway, and for how long after; else it is as `things_pace` says.
 const THING_PERIOD: u64 = 16000000
+/// A second at a pace of one picture, a little short, so that a picture is not a screen's turn late.
+const THING_SECOND: f32 = 960000000.0
+const THING_LINGER: u64 = 3000000000
 /// Between two tries at what the card had no room for, ns.
 const RETRY_PERIOD: u64 = 2000000000
 
@@ -197,6 +201,9 @@ fn live(mut p: Page, o: Opts, move films: Vec<Movie>, jobs: std.sync.Channel<Ico
     // when the things next move (0: none does, or a picture is still on its way), and whether they just did
     let turning: u64 = 0
     let turned = false
+    // until when they move at their quickest, and the time from one picture of them to the next
+    let lively: u64 = 0
+    let beat: u64 = THING_PERIOD
     let frames: u64 = 0
     // when the plane was last moved on, and when the meters next move
     let plane_at: u64 = 0
@@ -277,7 +284,7 @@ fn live(mut p: Page, o: Opts, move films: Vec<Movie>, jobs: std.sync.Channel<Ico
         }
         if !filming && turning != 0 && std.perf.now_ns() >= turning {
             let now = std.perf.now_ns()
-            p.step_things(std.f32.min((now - p.moved_at).to_f32() / 1000000000.0, 0.05))
+            p.step_things(std.f32.min((now - p.moved_at).to_f32() / 1000000000.0, std.f32.max(2.0 * beat.to_f32() / 1000000000.0, 0.05)))
             p.moved_at = now
             p.things_mark()
             turning = 0
@@ -435,6 +442,7 @@ fn live(mut p: Page, o: Opts, move films: Vec<Movie>, jobs: std.sync.Channel<Ico
         // and whether a sound tab is open in one: then the microphone's level is read
         let listening = false
         let running = false
+        let pace: f32 = 0.0
         let free = false
         for i in 0..p.views.len() {
             p.turn_to(i)
@@ -456,6 +464,8 @@ fn live(mut p: Page, o: Opts, move films: Vec<Movie>, jobs: std.sync.Channel<Ico
             if !unseen && p.console_in_view() { heard = true }
             if !unseen && p.v.hud.open == .Some(desk.hud.SOUND) { listening = true }
             if p.things_running() { running = true }
+            if !unseen { pace = std.f32.max(pace, p.things_pace()) }
+            if !unseen && (p.things_in_hand() || p.moving()) { lively = std.perf.now_ns() + THING_LINGER }
             if !p.views[i].waiting { free = true }
         }
         p.turn_to(p.keys_at)
@@ -493,12 +503,14 @@ fn live(mut p: Page, o: Opts, move films: Vec<Movie>, jobs: std.sync.Channel<Ico
         } else if meters == 0 {
             meters = std.perf.now_ns() + (1000000000.0 / METER_HZ).to_u64()
         }
-        // a thing that moves where it is seen asks for a picture some sixty times a second, each once the last
-        // one has been taken; else nothing is drawn for it
+        // a thing that moves where it is seen asks for as many pictures a second as it wants (`things_pace`), sixty while the
+        // person is at it, each once the last one has been taken; else nothing is drawn for it
+        let quick = playing || p.rec.on || std.perf.now_ns() < lively
         if !running {
             turning = 0
-        } else if turning == 0 && free {
-            turning = std.num.max(p.moved_at + THING_PERIOD, 1)
+        } else if turning != 0 || free {
+            beat = if quick || pace <= 0.0 { THING_PERIOD } else { (THING_SECOND / pace).to_u64() }
+            turning = std.num.max(p.moved_at + beat, 1)
         }
         held_back = false
         if filming {

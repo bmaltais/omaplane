@@ -1861,3 +1861,8 @@ with the keys says some 3 to 7 ms: it is wall-clock time, with the wait for the 
 A thing that moves (the weather, the cube) had every view draw 60 pictures a second, also one that shows neither it
 nor its light. Now only those that do (`things_mark`, `things_shown`; `views.sh` counts them). Seen on three real
 screens, two of them over USB, where each picture also costs the USB driver.
+
+And what moves by itself is drawn 20 times a second, not 60, or as often as its app says (`Look.pace`, 1 to 60;
+owner, 2026-12-30): 60 while a thing is
+in hand or entered, while its view moves, for 3 s after, and in a recording or a film. Apps keep their own rate: they
+send a picture only when something in them changed, and none while no view shows them.
