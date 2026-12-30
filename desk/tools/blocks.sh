@@ -8,7 +8,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 blood=${OMAPLANE_BLOOD:-$HOME/.local/share/omaplane-blood}/blood/blood
 # src/spv.blood is generated, and a file that names what is in it does not load without it
-[ -f src/spv.blood ] || tools/shaders.sh
+[ -f ../engine/src/spv.blood ] || ../engine/tools/shaders.sh
 "$blood" pkg fetch >/dev/null
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
@@ -18,7 +18,7 @@ unloaded() { # what blood said
   exit 1
 }
 # (blood takes these from the workspace's root)
-"$blood" map desk/src host/src launch/src thing/src apps --all --format=json >"$tmp/symbols" 2>"$tmp/err" ||
+"$blood" map desk/src engine/src host/src launch/src thing/src apps --all --format=json >"$tmp/symbols" 2>"$tmp/err" ||
   unloaded "$tmp/symbols"
 # shellcheck disable=SC2046 # a name per word: only tests' names have spaces, and they are left out
 "$blood" show --callers --kind all --format=json $(python3 -I -c '

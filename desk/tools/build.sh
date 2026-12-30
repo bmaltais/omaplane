@@ -3,7 +3,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 blood=${OMAPLANE_BLOOD:-$HOME/.local/share/omaplane-blood}/blood/blood
-tools/shaders.sh
+../engine/tools/shaders.sh
 mkdir -p build
 # the Blood packages package.lock names, into ~/.cache/blood; nothing to do once they are there
 "$blood" pkg fetch >/dev/null

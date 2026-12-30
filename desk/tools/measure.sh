@@ -14,8 +14,8 @@ rm -rf "$out"
 mkdir -p "$out/home/.local/state/omarchy/settings" "$out/cache/omaplane/weather" "$out/wx"
 # a clean build: the shaders, and Blood with nothing kept
 start=$(date +%s%N)
-rm src/spv.blood
-tools/shaders.sh
+rm ../engine/src/spv.blood
+../engine/tools/shaders.sh
 "$blood" build desk.app.main -o "$out/desk-clean" --db "$out/db" >/dev/null
 echo "$((($(date +%s%N) - start) / 1000000))" >"$out/clean-build-ms"
 rm -rf "$out/db" "$out/desk-clean"
