@@ -51,6 +51,9 @@ pub struct Picture {
     changed: Rect = Rect { x: 0, y: 0, w: 0, h: 0 }
     /// Set for a picture the app keeps on the card (buffers.blood): `pixels` is then empty.
     hold: Option<Hold> = .None
+    /// Not 0 for a picture in a file shared with a desk in another process (shared.blood): `pixels` is then
+    /// empty. In such a desk's mirror it is that file's number.
+    file: u64 = 0
 }
 
 /// What the next commit will apply.
@@ -120,6 +123,8 @@ pub struct Surface {
     viewport: u64 = 0
     asked: View = View {}
     view: View = View {}
+    /// Its picture's file, in a host of its own (shared.blood).
+    share: Share = Share {}
 }
 
 pub struct Window {
@@ -234,6 +239,10 @@ pub struct Host {
     far: Far = Far {}
     /// Set in a desk's mirror of a host in another process (apart.blood).
     mirror: Mirror = Mirror {}
+    /// This is that host: shared memory pictures go into files the desk maps, and `read` is the number of the
+    /// last message the desk has read past (shared.blood).
+    apart: bool = false
+    read: u64 = 0
 }
 
 pub fn Host.new(boxes: host.wire.Boxes, xkb: u64, move keymap: str) -> Host {
@@ -423,6 +432,7 @@ fn Host.surface_request(mut h: Host, id: u64, r: host.api.Request) needs { host.
     let client = h.surfaces[s].client
     let op = r.opcode
     if op == 0 {
+        h.share_give_back(s)
         h.destroy(r.id)
     } else if op == 1 {
         h.surfaces[s].pending.attached = true
@@ -494,6 +504,7 @@ fn Host.commit_now(mut h: Host, id: u64, move card: Option<Picture>) needs { hos
     let dy = std.mem.replace(mut h.surfaces[s].pending.dy, 0i64)
     let drew = card.is_some() || h.surfaces[s].pending.attached
     if card is .Some(picture) {
+        h.share_give_back(s)
         h.show(id, wait, picture)
     } else if drew {
         if !h.take_buffer(id, wait) { return }
@@ -523,6 +534,7 @@ fn Host.take_buffer(mut h: Host, id: u64, wait: bool) -> bool needs { host.wire.
     let b = host.wire.Wire.shm(res)
     if wl == 0 || b.w == 0 {
         // no buffer, or one destroyed before the commit: the surface shows nothing
+        h.share_give_back(s)
         h.show(id, wait, Picture {})
         return true
     }
@@ -535,6 +547,9 @@ fn Host.take_buffer(mut h: Host, id: u64, wait: bool) -> bool needs { host.wire.
         h.fail_client(id, 3u32, "buffer attached before the first configure")
         return false
     }
+    // a pointer's and a dragged picture are read here, not by the desk
+    let role = h.surfaces[s].role
+    if h.apart && role != ROLE_CURSOR && role != ROLE_ICON { return h.share_buffer(id, wait, wl.to_u32(), res, b, damaged, in_buffer) }
     let w = b.w.to_u64()
     let hgt = b.h.to_u64()
     let bytes = w * hgt * 4
@@ -550,7 +565,8 @@ fn Host.take_buffer(mut h: Host, id: u64, wait: bool) -> bool needs { host.wire.
         target = Picture {}
     }
     let rects: Vec<Rect> = []
-    let fresh = wait || target.w != w || target.h != hgt
+    // one that was in a file (a surface that has become the pointer's) has no pixels here
+    let fresh = wait || target.w != w || target.h != hgt || target.file != 0
     if fresh {
         rects.push(Rect { x: 0, y: 0, w: b.w, h: b.h })
     } else {
@@ -559,7 +575,7 @@ fn Host.take_buffer(mut h: Host, id: u64, wait: bool) -> bool needs { host.wire.
         for d in damaged { rects.push(Rect { x: d.x * scale, y: d.y * scale, w: d.w * scale, h: d.h * scale }) }
         for d in in_buffer { rects.push(d) }
     }
-    if target.w != w || target.h != hgt { target = Picture { w, h: hgt, pixels: Vec.filled(bytes, 0u8) } }
+    if target.w != w || target.h != hgt || target.file != 0 { target = Picture { w, h: hgt, pixels: Vec.filled(bytes, 0u8) } }
     for d in rects {
         let x0 = std.num.clamp(d.x, 0i64, b.w)
         let y0 = std.num.clamp(d.y, 0i64, b.h)
@@ -783,6 +799,7 @@ fn Host.drop_surface(mut h: Host, id: u64) needs { host.wire.Wire } {
     }
     if h.surface_index(id) is .Some(k) {
         h.drop_waiting(k)
+        h.share_free(k)
         let picture = std.mem.replace(mut h.surfaces[k].picture, Picture {})
         h.retire(picture)
         let held = std.mem.replace(mut h.surfaces[k].held, Picture {})

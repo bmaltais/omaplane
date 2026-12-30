@@ -1,13 +1,14 @@
 /// The host in a process of its own (`desk --host`, `--host-apart`), both sides of it on `Host`; the words are
 /// apart_words.blood.
 ///
-/// The host's side tells the one desk each window as it now is, a card buffer's descriptor once and then its
-/// number, and applies the desk's commands. Fences and release points stay here: a picture that was replaced is
-/// held until the desk has read the message that came after it (`Got`). It never waits for the desk: what a full
+/// The host's side tells the one desk each window as it now is, the descriptor of a card buffer or of a shared
+/// memory picture's file (shared.blood) once and then its number, and applies the desk's commands. Fences and
+/// release points stay here: a picture that was replaced is held until the desk has read the message that came
+/// after it (`Got`), and a file the desk may read is not written. It never waits for the desk: what a full
 /// socket does not take is built again later, from what the window is by then.
 ///
 /// The desk's side is its mirror: a `Host` without a Wayland server, filled from those messages as windows of
-/// another computer are (far.blood), with card pictures in place of pixels.
+/// another computer are (far.blood), with card pictures and files in place of pixels.
 namespace host.core
 
 /// The most buffers a desk keeps (every one of 64 apps may hold `MAX_HELD`), and windows.
@@ -38,8 +39,6 @@ pub struct Told {
     held: Vec<(u64, Vec<Hold>)> = []
     /// Buttons it holds down.
     down: Vec<u32> = []
-    /// Some app gave a picture that is not on the card.
-    other: bool = false
 }
 
 fn Told.send(mut t: Told, bytes: [u8], pass: i32) -> bool needs { host.wire.Server } {
@@ -67,6 +66,7 @@ pub fn Host.apart_collect(mut h: Host, mut t: Told) {
         let k = t.said(win)
         for l in h.scene(win).layers {
             let .Some(s) = h.surface_index(l.surface) else { continue }
+            if h.surfaces[s].share.unsent.w > 0 { t.wins[k].drawn = true }
             if h.surfaces[s].picture.changed.w > 0 {
                 t.wins[k].drawn = true
                 h.surfaces[s].picture.changed = Rect { x: 0, y: 0, w: 0, h: 0 }
@@ -81,6 +81,7 @@ pub fn Host.apart_heard(mut h: Host, mut t: Told, m: host.far.Local) needs { hos
         .Got { n } => {
             if n > t.n { fail host.far.Bad { why: "a message that was never sent is said to be read" } }
             t.got = std.num.max(t.got, n)
+            h.share_read(t.got)
         }
         .Command { c } => {
             if c is .Large { win, .. } {
@@ -101,12 +102,12 @@ pub fn Host.apart_heard(mut h: Host, mut t: Told, m: host.far.Local) needs { hos
 /// has said hello) every replaced picture goes back at once. Never waits.
 pub fn Host.apart_tell(mut h: Host, mut t: Told) needs { host.wire.Server, host.wire.Wire } {
     t.full = false
+    h.share_flush()
     if !t.greeted {
         h.released()
         let _ = h.gone_buffers()
         return
     }
-    h.apart_gone(mut t)
     let wins = h.window_numbers()
     // one that went is said, unless the desk never heard of it
     let went: Vec<u32> = []
@@ -117,6 +118,8 @@ pub fn Host.apart_tell(mut h: Host, mut t: Told) needs { host.wire.Server, host.
     }
     t.wins.retain { s => !went.contains(s.win) }
     for win in wins { h.apart_window_tell(mut t, win) }
+    // after the windows: a file that was replaced is told gone when the desk has heard of the new one
+    h.apart_gone(mut t)
     if !t.all && t.send(host.far.packet(.All).view_of(), -1i32) { t.all = true }
     // all there is to say has been said: the desk that reads up to here reads nothing that was replaced
     if !t.full && !t.lost && !h.retired.is_empty() { t.held.push((t.n, std.mem.take(mut h.retired))) }
@@ -144,7 +147,8 @@ fn Host.apart_gone(mut h: Host, mut t: Told) needs { host.wire.Server } {
     }
 }
 
-/// Window `win`, when it is not what the desk was last told: first the buffers it has not had, then the window.
+/// Window `win`, when it is not what the desk was last told: first the buffers and files it has not had, then the
+/// window. One with a picture that waits for its file is told when that is written.
 fn Host.apart_window_tell(mut h: Host, mut t: Told, win: u32) needs { host.wire.Server } {
     let .Some(k) = h.window(win) else { return }
     let i = t.said(win)
@@ -152,16 +156,27 @@ fn Host.apart_window_tell(mut h: Host, mut t: Told, win: u32) needs { host.wire.
     let frame = t.wins[i].frame
     let layers: Vec<host.api.Layer> = []
     let shown: Vec<host.far.Shown> = []
+    let files: Vec<(u64, ShmFile)> = []
     for l in scene.layers {
         let .Some(s) = h.surface_index(l.surface) else { continue }
-        let .Some(hold) = h.surfaces[s].picture.hold else {
-            t.other = true
-            continue
-        }
         // held to what the desk takes, so that one app's windows cannot end the link
         if layers.len() >= host.far.MOST_LAYERS { break }
+        if h.surfaces[s].picture.hold is .Some(hold) {
+            shown.push(host.far.Shown { surface: l.surface, buffer: hold.buffer })
+        } else if h.surfaces[s].picture.file != 0 {
+            match h.shared(s) {
+                .File { file } => {
+                    let c = h.surfaces[s].share.unsent
+                    shown.push(host.far.Shown { surface: l.surface, buffer: file.id, x: c.x.to_u32(), y: c.y.to_u32(), w: c.w.to_u32(), h: c.h.to_u32() })
+                    files.push((s, file))
+                }
+                .Waits => return
+                .None => continue
+            }
+        } else {
+            continue
+        }
         layers.push(host.api.Layer { w: std.num.min(l.w, host.far.MOST_SIDE), h: std.num.min(l.h, host.far.MOST_SIDE), ..l })
-        shown.push(host.far.Shown { surface: l.surface, buffer: hold.buffer })
         for f in h.surfaces[s].frames { frame = std.num.max(frame, f) }
     }
     if shown.is_empty() {
@@ -171,23 +186,35 @@ fn Host.apart_window_tell(mut h: Host, mut t: Told, win: u32) needs { host.wire.
     }
     if h.windows[k].large_serial == 0 { t.wins[i].answered = t.wins[i].large }
     let w = h.windows[k]
-    let said = host.far.packet(.Window {
-        pid: w.pid, shown: shown.clone()
-        w: host.far.Window {
-            win, title: w.title.clone(), app_id: w.app_id.clone(), asks: w.asks, moves: w.moves, move_edges: w.move_edges
-            calls: w.calls, maximized: w.wants_maximized, fullscreen: w.wants_fullscreen, answered: t.wins[i].answered
-            scene: host.api.Scene { x: scene.x, y: scene.y, w: scene.w, h: scene.h, win_w: scene.win_w, win_h: scene.win_h, layers }
-        }
-    })
-    if !t.wins[i].drawn && frame == t.wins[i].frame && said == t.wins[i].state { return }
+    let told = host.far.Window {
+        win, title: w.title.clone(), app_id: w.app_id.clone(), asks: w.asks, moves: w.moves, move_edges: w.move_edges
+        calls: w.calls, maximized: w.wants_maximized, fullscreen: w.wants_fullscreen, answered: t.wins[i].answered
+        scene: host.api.Scene { x: scene.x, y: scene.y, w: scene.w, h: scene.h, win_w: scene.win_w, win_h: scene.win_h, layers }
+    }
+    // what stays of it: the drawn parts are news once, not something to say again when they are no longer
+    let still: Vec<host.far.Shown> = []
+    for s in shown { still.push(host.far.Shown { surface: s.surface, buffer: s.buffer }) }
+    let state = host.far.packet(.Window { pid: w.pid, w: told.clone(), shown: still })
+    if !t.wins[i].drawn && frame == t.wins[i].frame && state == t.wins[i].state { return }
     for s in shown {
         if t.buffers.contains(s.buffer) { continue }
         let .Some(b) = h.buffer(s.buffer) else { continue }
         if !t.send(host.far.packet(.Buffer { b, flipped: h.flipped(s.buffer) }).view_of(), b.fd) { return }
         t.buffers.push(s.buffer)
     }
-    if !t.send(said.view_of(), -1i32) { return }
-    t.wins[i].state = said
+    for f in files {
+        let file = f.1
+        if t.buffers.contains(file.id) { continue }
+        if !t.send(host.far.packet(.File { id: file.id, w: file.w.to_u32(), h: file.h.to_u32() }).view_of(), file.fd) { return }
+        t.buffers.push(file.id)
+    }
+    if !t.send(host.far.packet(.Window { pid: w.pid, w: told, shown }).view_of(), -1i32) { return }
+    // the desk reads these until it says it has read this message
+    for f in files {
+        h.surfaces[f.0].share.file.named = t.n
+        h.surfaces[f.0].share.unsent = Rect { x: 0, y: 0, w: 0, h: 0 }
+    }
+    t.wins[i].state = state
     t.wins[i].frame = frame
     t.wins[i].drawn = false
 }
@@ -200,10 +227,17 @@ pub fn Host.apart_lost(mut h: Host, mut t: Told) needs { host.wire.Server, host.
     h.apply_command(.Focus { win: 0u32 })
     for e in std.mem.take(mut t.held) { for hold in e.1 { h.retired.push(hold) } }
     h.released()
+    // none of the files is read now: what waited is copied, so that no app waits for a desk to come
+    h.share_unread()
+    h.share_flush()
     host.wire.Server.link_close(t.fd)
 }
 
 // The desk's side.
+
+/// A file of the host's as the mirror knows it.
+@derive(Copy)
+pub struct Seen { id: u64, fd: i32, w: u32, h: u32 }
 
 /// A `Host` as the mirror of one behind a socket: `link` (0: this is no mirror) is that host as a far end.
 pub struct Mirror {
@@ -217,6 +251,7 @@ pub struct Mirror {
     heard: u64 = 0
     settled: u64 = 0
     told: u64 = 0
+    files: Vec<Seen> = []
     /// What the socket has not taken yet.
     out: Vec<Vec<u8>> = []
 }
@@ -256,7 +291,7 @@ pub fn Host.mirror_hear(mut h: Host) needs { host.wire.Server, host.wire.Wire } 
 
 /// One message; true when its descriptor was kept.
 fn Host.mirror_take(mut h: Host, m: host.far.Local, fds: [i32]) -> bool needs { host.wire.Wire } fails { host.far.Bad } {
-    let with = if m is .Buffer { .. } { 1u64 } else { 0u64 }
+    let with = if m is .Buffer { .. } || m is .File { .. } { 1u64 } else { 0u64 }
     if fds.len() != with { fail host.far.Bad { why: "a message with ${fds.len()} descriptors" } }
     let kept = false
     match m {
@@ -266,6 +301,16 @@ fn Host.mirror_take(mut h: Host, m: host.far.Local, fds: [i32]) -> bool needs { 
             if size < 0 || size.to_u64() < b.size || !host.wire.Wire.is_dmabuf(fds[0]) { fail host.far.Bad { why: "a descriptor that is not that buffer" } }
             h.buffers.push(Buf { id: b.id, res: 0, client: 0, w: b.w, h: b.h, fourcc: b.fourcc, modifier: b.modifier, fd: fds[0], size: b.size, offset: b.offset, stride: b.stride, flipped })
             kept = true
+        }
+        .File { id, w, h: height } => {
+            if h.seen(id).is_some() || h.buffer_index(id).is_some() || h.mirror.files.len() >= MOST_BUFFERS { fail host.far.Bad { why: "a file too many" } }
+            if !host.wire.Wire.file_safe(fds[0], w.to_u64() * height.to_u64() * 4) { fail host.far.Bad { why: "a descriptor that is not that file" } }
+            h.mirror.files.push(Seen { id, fd: fds[0], w, h: height })
+            kept = true
+        }
+        .BufferGone { id } if h.seen(id).is_some() => {
+            if h.seen(id) is .Some(f) { host.wire.Wire.close(f.fd) }
+            h.mirror.files.retain { f => f.id != id }
         }
         .BufferGone { id } => {
             let .Some(i) = h.buffer_index(id) else { fail host.far.Bad { why: "a buffer that is not there is gone" } }
@@ -284,8 +329,24 @@ fn Host.mirror_take(mut h: Host, m: host.far.Local, fds: [i32]) -> bool needs { 
     kept
 }
 
-/// The card picture in buffer `id` is what surface `s` of the mirror shows.
-fn Host.mirror_picture(mut h: Host, s: u64, id: u64) fails { host.far.Bad } {
+/// File `id` of the host's.
+pub fn Host.seen(h: Host, id: u64) -> Option<Seen> {
+    for f in h.mirror.files { if f.id == id { return .Some(f) } }
+    .None
+}
+
+/// What surface `s` of the mirror shows: the card buffer or the file it was told.
+fn Host.mirror_picture(mut h: Host, s: u64, shown: host.far.Shown) fails { host.far.Bad } {
+    let id = shown.buffer
+    if h.seen(id) is .Some(f) {
+        if shown.x > f.w || shown.w > f.w - shown.x || shown.y > f.h || shown.h > f.h - shown.y { fail host.far.Bad { why: "a part that is not in its picture" } }
+        let old = h.surfaces[s].picture.changed
+        let part = Rect { x: shown.x.to_i64(), y: shown.y.to_i64(), w: shown.w.to_i64(), h: shown.h.to_i64() }
+        // what the card has of another file, or of none, is not this one's beginning
+        let changed = if h.surfaces[s].picture.file == id { union(old, part) } else { Rect { x: 0, y: 0, w: f.w.to_i64(), h: f.h.to_i64() } }
+        h.surfaces[s].picture = Picture { w: f.w.to_u64(), h: f.h.to_u64(), file: id, changed }
+        return
+    }
     let .Some(i) = h.buffer_index(id) else { fail host.far.Bad { why: "a picture in a buffer that was not sent" } }
     let b = h.buffers[i]
     h.surfaces[s].picture = Picture {
@@ -337,6 +398,8 @@ fn Host.mirror_lost(mut h: Host, why: str) needs { host.wire.Server, host.wire.W
         h.dead.push(b.id)
     }
     h.buffers.clear()
+    for f in h.mirror.files { host.wire.Wire.close(f.fd) }
+    h.mirror.files.clear()
     h.mirror.out.clear()
     host.wire.Server.link_deaden(h.mirror.fd)
     h.changes += 1
@@ -346,5 +409,7 @@ fn Host.mirror_lost(mut h: Host, why: str) needs { host.wire.Server, host.wire.W
 pub fn Host.mirror_close(mut h: Host) needs { host.wire.Server } {
     for b in h.buffers { host.wire.Server.link_close(b.fd) }
     h.buffers.clear()
+    for f in h.mirror.files { host.wire.Server.link_close(f.fd) }
+    h.mirror.files.clear()
     host.wire.Server.link_close(h.mirror.fd)
 }

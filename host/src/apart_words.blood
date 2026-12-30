@@ -5,14 +5,15 @@
 namespace host.far
 
 /// The version of these forms; each side's hello says it.
-pub const APART_VERSION: u32 = 1
+pub const APART_VERSION: u32 = 2
 /// The most of a title or an app id, and of the kinds of picture a card takes.
 const MOST_NAME: u64 = 4096
 const MOST_FORMATS: u64 = 256
 
-/// A surface and the card buffer that is its picture now.
+/// A surface and what its picture is now in: a card buffer, or a file, of which `x y w h` was drawn since it was
+/// last told (none of them for a card buffer).
 @derive(Copy)
-pub struct Shown { surface: u64, buffer: u64 }
+pub struct Shown { surface: u64, buffer: u64, x: u32 = 0, y: u32 = 0, w: u32 = 0, h: u32 = 0 }
 
 pub enum Local {
     /// The host's first: the socket its apps connect to.
@@ -21,6 +22,7 @@ pub enum Local {
     DeskHello { card: host.api.Card }
     /// A buffer of the card, once a desk and before a window names it; `b.fd` is -1, the descriptor comes beside.
     Buffer { b: host.api.Buffer, flipped: bool }
+    /// A buffer or a file that is gone.
     BufferGone { id: u64 }
     /// A window as it now is (no `pieces`), its app's process, and the buffer of each of its surfaces.
     Window { pid: i32, w: host.far.Window, shown: Vec<Shown> }
@@ -30,6 +32,9 @@ pub enum Local {
     Command { c: host.api.Command }
     /// The host has said all there is.
     All
+    /// A file of `w` by `h` pixels of shared memory (`b g r a`, rows packed), once a desk and before a window
+    /// names it; its descriptor comes beside.
+    File { id: u64, w: u32, h: u32 }
 }
 
 /// The start of `s`, at most `most` bytes, not cut inside a character.
@@ -78,6 +83,7 @@ pub fn packet(m: Local) -> Vec<u8> {
             for s in shown {
                 out.push_u64_le(s.surface)
                 out.push_u64_le(s.buffer)
+                words(mut out, [s.x, s.y, s.w, s.h])
             }
             let window = w.clone()
             window.title = cut(window.title, MOST_NAME)
@@ -100,6 +106,11 @@ pub fn packet(m: Local) -> Vec<u8> {
             command(mut out, c)
         }
         .All => out.push(9u8)
+        .File { id, w, h } => {
+            out.push(10u8)
+            out.push_u64_le(id)
+            words(mut out, [w, h])
+        }
     }
     out
 }
@@ -158,7 +169,11 @@ fn Reader.local(mut r: Reader) -> Local fails { Bad } {
         let shown: Vec<Shown> = []
         for _ in 0..r.upto(MOST_LAYERS)? {
             let surface = r.long()?
-            shown.push(Shown { surface, buffer: r.long()? })
+            let buffer = r.long()?
+            let x = r.word()?
+            let y = r.word()?
+            let w = r.word()?
+            shown.push(Shown { surface, buffer, x, y, w, h: r.word()? })
         }
         let w = r.window()?
         if !w.pieces.is_empty() { fail Bad { why: "pixels where there are none" } }
@@ -171,6 +186,12 @@ fn Reader.local(mut r: Reader) -> Local fails { Bad } {
         Local.Command { c: r.command()? }
     } else if kind == 9 {
         Local.All
+    } else if kind == 10 {
+        let id = r.long()?
+        let w = r.upto(MOST_SIDE)?
+        let h = r.upto(MOST_SIDE)?
+        if w == 0 || h == 0 { fail Bad { why: "a file of no picture" } }
+        Local.File { id, w: w.to_u32(), h: h.to_u32() }
     } else {
         fail Bad { why: "no such message ($kind)" }
     }

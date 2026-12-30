@@ -1,0 +1,58 @@
+/// The memory files a desk maps (shared.blood, apart.blood): the host makes, writes and seals them, and the desk
+/// checks one before it maps it. Unsafe, like wire.blood.
+namespace host.wire
+
+/// A new file of `size` bytes mapped for writing, that can neither shrink nor grow: (descriptor, address), and
+/// (-1, 0) when there is none to be had.
+fn file_make(size: u64) -> (i32, u64) needs { DevC } {
+    let none = (-1i32, 0u64)
+    // MFD_CLOEXEC | MFD_ALLOW_SEALING
+    let fd = DevC.memfd(c"host-picture", 3u32)
+    if fd < 0 { return none }
+    if DevC.ftruncate(fd, size.to_i64()) != 0 {
+        let _ = DevC.shut(fd)
+        return none
+    }
+    // PROT_READ | PROT_WRITE, MAP_SHARED
+    let at = DevC.mmap(0u64, size, 3, 1, fd, 0i64)
+    // F_ADD_SEALS: no more seals, shrinking or growing
+    if at == std.u64.MAX || DevC.fcntl(fd, 1033, 7u64) != 0 {
+        if at != std.u64.MAX { let _ = DevC.munmap(at, size) }
+        let _ = DevC.shut(fd)
+        return none
+    }
+    (fd, at)
+}
+
+fn file_free(fd: i32, at: u64, size: u64) needs { DevC } {
+    let _ = DevC.munmap(at, size)
+    let _ = DevC.shut(fd)
+}
+
+/// Whether `fd` is a memory file of at least `size` bytes that stays so: mapping it cannot end in SIGBUS.
+fn file_safe(fd: i32, size: u64) -> bool needs { DevC } {
+    // F_GET_SEALS: F_SEAL_SEAL and F_SEAL_SHRINK; then its size (SEEK_END)
+    let seals = DevC.fcntl(fd, 1034, 0u64)
+    seals >= 0 && seals & 3 == 3 && DevC.lseek(fd, 0i64, 2) >= size.to_i64()
+}
+
+/// Whether the rectangle `x y w h` lies in a buffer of `bw` by `bh` pixels with rows `stride` apart, and that
+/// picture, its rows packed, in `size` bytes.
+fn rect_fits(bw: u64, bh: u64, stride: u64, size: u64, x: u64, y: u64, w: u64, h: u64) -> bool {
+    bw > 0 && bh > 0 && bw <= 65536 && bh <= 65536 && stride >= bw * 4 && bw * bh * 4 <= size
+        && x <= bw && w <= bw - x && y <= bh && h <= bh - y
+}
+
+/// Copies the rectangle from `from` (rows `stride` apart) to `to` (rows of `bw` pixels packed); `opaque`: the
+/// fourth byte of each pixel is set (XRGB says nothing there). The caller has asked `rect_fits`.
+fn rect_copy(to: u64, from: u64, bw: u64, stride: u64, x: u64, y: u64, w: u64, h: u64, opaque: bool) needs { DevC, std.Unsafe } {
+    let line = bw * 4
+    for row in y..y + h {
+        let at = to + row * line + x * 4
+        let _ = DevC.copy_mem(at, from + row * stride + x * 4, w * 4)
+        if opaque {
+            let pixels: std.ffi.MutPtr<u32> = std.ffi.MutPtr.from_raw(at)
+            for col in 0..w { pixels.write_at(col, pixels.read_at(col) | 4278190080u32) }
+        }
+    }
+}

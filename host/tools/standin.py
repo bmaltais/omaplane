@@ -1,0 +1,82 @@
+#!/usr/bin/env python3
+"""standin.py MODE LOG [SECONDS]: what a desk says to `desk --host`, without a desk (apart_words.blood). A test
+tool.
+  greet      connects and says in LOG when the host has said hello
+  read SECONDS  says hello and reads every picture it is told of, twice, taking its time, before it says it has:
+             one that changes under the reading, or is of two colours, fails. LOG says `read N pictures of K
+             colours` at the end"""
+import array, mmap, os, random, select, socket, struct, sys, time
+
+MAGIC, VERSION = 0x31464D4F, 2
+mode, log = sys.argv[1], sys.argv[2]
+
+
+def say(*words):
+    with open(log, "a") as out:
+        print(*words, file=out)
+
+
+host = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+host.connect(os.path.join(os.environ["XDG_RUNTIME_DIR"], "omaplane/host"))
+
+
+def receive():
+    data, extra, _, _ = host.recvmsg(65536, socket.CMSG_SPACE(64))
+    fds = array.array("i")
+    for level, kind, body in extra:
+        if level == socket.SOL_SOCKET and kind == socket.SCM_RIGHTS:
+            fds.frombytes(body[: len(body) // 4 * 4])
+    assert data, "the host closed the link"
+    return data, list(fds)
+
+
+hello, _ = receive()
+assert hello[0] == 1, "no hello"
+say("greeted")
+if mode == "greet":
+    sys.exit(0)
+
+node = b"/dev/dri/renderD128"
+host.send(struct.pack("<BIIQI", 2, MAGIC, VERSION, os.stat(node).st_rdev, len(node)) + node + struct.pack("<I", 0))
+files, heard, pictures, colours = {}, 0, 0, set()
+until = time.monotonic() + float(sys.argv[3])
+while time.monotonic() < until:
+    if not select.select([host], [], [], 0.1)[0]:
+        continue
+    read = []
+    while select.select([host], [], [], 0)[0]:
+        data, fds = receive()
+        heard += 1
+        if data[0] == 10:
+            ident, w, h = struct.unpack_from("<QII", data, 1)
+            assert os.fstat(fds[0]).st_size >= w * h * 4
+            files[ident] = mmap.mmap(fds[0], w * h * 4, prot=mmap.PROT_READ)
+            os.close(fds[0])
+        elif data[0] == 4:
+            gone = files.pop(struct.unpack_from("<Q", data, 1)[0], None)
+            if gone:
+                gone.close()
+        elif data[0] == 5:
+            for i in range(struct.unpack_from("<I", data, 5)[0]):
+                ident = struct.unpack_from("<Q", data, 9 + i * 32 + 8)[0]
+                if ident in files:
+                    read.append(ident)
+        else:
+            for fd in fds:
+                os.close(fd)
+    for ident in read:
+        if ident not in files:
+            continue
+        first = files[ident][:]
+        # long enough for the app to commit again
+        time.sleep(random.uniform(0.001, 0.004))
+        if files[ident][:] != first:
+            say("FAILED: a picture was written while it was read")
+            sys.exit(1)
+        if first != first[:4] * (len(first) // 4):
+            say("FAILED: a half picture")
+            sys.exit(1)
+        pictures += 1
+        colours.add(first[:4])
+    host.send(struct.pack("<BQ", 7, heard))
+say("read", pictures, "pictures of", len(colours), "colours")
