@@ -118,7 +118,7 @@ fn movie_over(c: vec3f, albedo: vec3f, s: u32, p: vec3f, n_in: vec3f) -> vec3f {
     let v = g.eye.xyz;
     let way = reflect(-v, n);
     let polish = 1.0 - smoothstep(0.6, 0.85, face_rough);
-    if way.z < 0.9 && polish > 0.0 {
+    if above && way.z < 0.9 && polish > 0.0 {
         var t = 1.5;
         var short = 0.0;
         for (var i = 0; i < 24; i++) {
