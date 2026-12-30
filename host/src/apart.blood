@@ -17,7 +17,7 @@ const MOST_MIRRORED: u64 = 4096
 
 /// What the desk was last told of a window: the message, the newest frame callback it covered, whether something
 /// was drawn since, and the `Large` it was sent and has answered.
-pub struct Said { win: u32, state: Vec<u8> = [], frame: u64 = 0, drawn: bool = false, large: u32 = 0, answered: u32 = 0 }
+pub struct Said { win: u32, state: Vec<u8> = [], files: Vec<u64> = [], frame: u64 = 0, drawn: bool = false, large: u32 = 0, answered: u32 = 0 }
 
 /// The desk there is (`fd` -1: none), as the host knows it.
 pub struct Told {
@@ -75,9 +75,18 @@ pub fn Host.apart_collect(mut h: Host, mut t: Told) {
     }
 }
 
-/// A message of the desk's, after its hello.
-pub fn Host.apart_heard(mut h: Host, mut t: Told, m: host.far.Local) needs { host.wire.Wire } fails { host.far.Bad } {
+/// A message of the desk's, after its hello, with the descriptors that came beside it, which stay the caller's.
+pub fn Host.apart_heard(mut h: Host, mut t: Told, m: host.far.Local, passed: [i32]) needs { host.wire.Wire } fails { host.far.Bad } {
+    let with = if m is .Keymap { .. } { 1u64 } else { 0u64 }
+    if passed.len() != with { fail host.far.Bad { why: "a message with ${passed.len()} descriptors" } }
     match m {
+        .Keymap { size } => {
+            let n = size.to_u64()
+            if !host.wire.Wire.file_safe(passed[0], n) { fail host.far.Bad { why: "a descriptor that is not that keymap" } }
+            let bytes = host.wire.Wire.file_bytes(passed[0], n)
+            let text = std.text.from_utf8_slice(bytes.view_of()) catch { std.Malformed { .. } => { fail host.far.Bad { why: "a text that is none" } } }
+            h.set_keymap(text)
+        }
         .Got { n } => {
             if n > t.n { fail host.far.Bad { why: "a message that was never sent is said to be read" } }
             t.got = std.num.max(t.got, n)
@@ -181,7 +190,10 @@ fn Host.apart_window_tell(mut h: Host, mut t: Told, win: u32) needs { host.wire.
     }
     if shown.is_empty() {
         // nothing to show of it, or nothing any more
-        if !t.wins[i].state.is_empty() && t.send(host.far.packet(.Gone { win }).view_of(), -1i32) { t.wins[i].state.clear() }
+        if !t.wins[i].state.is_empty() && t.send(host.far.packet(.Gone { win }).view_of(), -1i32) {
+            t.wins[i].state.clear()
+            t.wins[i].files.clear()
+        }
         return
     }
     if h.windows[k].large_serial == 0 { t.wins[i].answered = t.wins[i].large }
@@ -209,11 +221,15 @@ fn Host.apart_window_tell(mut h: Host, mut t: Told, win: u32) needs { host.wire.
         t.buffers.push(file.id)
     }
     if !t.send(host.far.packet(.Window { pid: w.pid, w: told, shown }).view_of(), -1i32) { return }
-    // the desk reads these until it says it has read this message
+    // the desk reads a file for what was drawn in it, and whole when the window did not have it: until it says it
+    // has read this message. A window told for its title alone holds up no app
+    let named: Vec<u64> = []
     for f in files {
-        h.surfaces[f.0].share.file.named = t.n
+        if h.surfaces[f.0].share.unsent.w > 0 || !t.wins[i].files.contains(f.1.id) { h.surfaces[f.0].share.file.named = t.n }
         h.surfaces[f.0].share.unsent = Rect { x: 0, y: 0, w: 0, h: 0 }
+        named.push(f.1.id)
     }
+    t.wins[i].files = move named
     t.wins[i].state = state
     t.wins[i].frame = frame
     t.wins[i].drawn = false
@@ -253,7 +269,7 @@ pub struct Mirror {
     told: u64 = 0
     files: Vec<Seen> = []
     /// What the socket has not taken yet.
-    out: Vec<Vec<u8>> = []
+    out: Vec<(Vec<u8>, i32)> = []
 }
 
 pub fn Host.mirror_of(mut h: Host, fd: i32) {
@@ -265,7 +281,7 @@ pub fn Host.mirror_of(mut h: Host, fd: i32) {
 pub fn Host.mirror_greet(mut h: Host, move card: host.api.Card) {
     if h.mirror.greeted { return }
     h.mirror.greeted = true
-    h.mirror.out.push(host.far.packet(.DeskHello { card: move card }))
+    h.mirror.out.push((host.far.packet(.DeskHello { card: move card }), -1i32))
 }
 
 /// Lays what the host has said into this one. Never waits.
@@ -369,22 +385,36 @@ fn Host.mirror_command(mut h: Host, c: host.api.Command) {
 }
 
 /// Sends the host what waits for it: how far we have read, and the commands. Never waits.
-pub fn Host.mirror_say(mut h: Host) needs { host.wire.Server } {
+pub fn Host.mirror_say(mut h: Host) needs { host.wire.Server, host.wire.Wire } {
     if h.mirror.lost || !h.mirror.greeted { return }
     if h.mirror.settled > h.mirror.told {
-        h.mirror.out.push(host.far.packet(.Got { n: h.mirror.settled }))
+        h.mirror.out.push((host.far.packet(.Got { n: h.mirror.settled }), -1i32))
         h.mirror.told = h.mirror.settled
     }
-    let none: Vec<i32> = []
     for _turn in 0..2 {
         let sent: u64 = 0
-        while sent < h.mirror.out.len() && host.wire.Server.link_send(h.mirror.fd, h.mirror.out[sent].view_of(), none.view_of()) == host.wire.SENT { sent += 1 }
-        let rest: Vec<Vec<u8>> = []
+        while sent < h.mirror.out.len() {
+            let fd = h.mirror.out[sent].1
+            let fds: Vec<i32> = []
+            if fd >= 0 { fds.push(fd) }
+            if host.wire.Server.link_send(h.mirror.fd, h.mirror.out[sent].0.view_of(), fds.view_of()) != host.wire.SENT { break }
+            if fd >= 0 { host.wire.Wire.close(fd) }
+            sent += 1
+        }
+        let rest: Vec<(Vec<u8>, i32)> = []
         for i in sent..h.mirror.out.len() { rest.push(h.mirror.out[i].clone()) }
         h.mirror.out = move rest
         if !h.mirror.out.is_empty() { return }
         // taken only when the socket took all before: a motion that waits is replaced by a newer one
-        for m in h.far_out(h.mirror.link) { if m is .Command { c } { h.mirror.out.push(host.far.packet(.Command { c })) } }
+        for m in h.far_out(h.mirror.link) {
+            if m is .Command { c } {
+                h.mirror.out.push((host.far.packet(.Command { c }), -1i32))
+            } else if m is .Keymap { text } && !text.is_empty() {
+                let bytes: [u8] = text
+                let fd = host.wire.Wire.table(bytes)
+                if fd >= 0 { h.mirror.out.push((host.far.packet(.Keymap { size: bytes.len().to_u32() }), fd)) }
+            }
+        }
     }
 }
 
@@ -400,6 +430,7 @@ fn Host.mirror_lost(mut h: Host, why: str) needs { host.wire.Server, host.wire.W
     h.buffers.clear()
     for f in h.mirror.files { host.wire.Wire.close(f.fd) }
     h.mirror.files.clear()
+    for m in h.mirror.out { if m.1 >= 0 { host.wire.Wire.close(m.1) } }
     h.mirror.out.clear()
     host.wire.Server.link_deaden(h.mirror.fd)
     h.changes += 1
@@ -411,5 +442,7 @@ pub fn Host.mirror_close(mut h: Host) needs { host.wire.Server } {
     h.buffers.clear()
     for f in h.mirror.files { host.wire.Server.link_close(f.fd) }
     h.mirror.files.clear()
+    for m in h.mirror.out { if m.1 >= 0 { host.wire.Server.link_close(m.1) } }
+    h.mirror.out.clear()
     host.wire.Server.link_close(h.mirror.fd)
 }
