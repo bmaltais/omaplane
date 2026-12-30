@@ -17,7 +17,7 @@ const MOST_MIRRORED: u64 = 4096
 
 /// What the desk was last told of a window: the message, the newest frame callback it covered, whether something
 /// was drawn since, and the `Large` it was sent and has answered.
-pub struct Said { win: u32, state: Vec<u8> = [], files: Vec<u64> = [], cards: Vec<u64> = [], frame: u64 = 0, drawn: bool = false, large: u32 = 0, answered: u32 = 0 }
+pub struct Said { win: u32, state: Vec<u8> = [], files: Vec<u64> = [], cards: Vec<u64> = [], frame: u64 = 0, drawn: bool = false, large: u32 = 0, answered: u32 = 0, owed: bool = false }
 
 /// The desk there is (`fd` -1: none), as the host knows it.
 pub struct Told {
@@ -114,6 +114,9 @@ pub fn Host.apart_heard(mut h: Host, mut t: Told, m: host.far.Local, passed: [i3
         .Token { name } => h.tokens.keep(name, std.perf.now_ns())
         .Refused { id } => h.import_failed(id)
         .IconShown => h.drag_shown()
+        .Note { win, text } => {
+            if h.window(win) is .Some(k) { h.windows[k].note = if text.len() <= host.far.MOST_NOTE { text.clone() } else { "" } }
+        }
         .Command { c } => {
             if c is .Large { win, .. } {
                 let k = t.said(win)
@@ -180,8 +183,14 @@ pub fn Host.apart_tell(mut h: Host, mut t: Told) needs { host.wire.Server, host.
     h.apart_gone(mut t)
 }
 
-/// A desk that has just said hello is offered what the apps hold.
-pub fn Host.apart_greeted(mut h: Host) needs { host.wire.Wire } {
+/// A desk that has just said hello is offered what the apps hold, and is owed the notes of the desk before: of
+/// the windows there are now, each said before its window.
+pub fn Host.apart_greeted(mut h: Host, mut t: Told) needs { host.wire.Wire } {
+    for w in h.windows {
+        if w.note.is_empty() { continue }
+        let i = t.said(w.win)
+        t.wins[i].owed = true
+    }
     h.clips_dropped()
     for b in 0..2u64 {
         if h.clips.boards[b].source == 0 || h.clips.boards[b].types.is_empty() { continue }
@@ -364,6 +373,10 @@ fn Host.apart_window_tell(mut h: Host, mut t: Told, win: u32) needs { host.wire.
         if !t.send(host.far.packet(.File { id: file.id, w: file.w.to_u32(), h: file.h.to_u32() }).view_of(), file.fd) { return }
         t.buffers.push(file.id)
     }
+    if t.wins[i].owed {
+        if !t.send(host.far.packet(.Note { win, text: w.note.clone() }).view_of(), -1i32) { return }
+        t.wins[i].owed = false
+    }
     if !t.send(host.far.packet(.Window { pid: w.pid, w: told, shown, called: w.called.clone() }).view_of(), -1i32) { return }
     // the desk reads a file for what was drawn in it, and whole when the window did not have it: until it says it
     // has read this message. A window told for its title alone holds up no app
@@ -451,6 +464,8 @@ pub struct Mirror {
     out: Vec<(Vec<u8>, i32)> = []
     /// What the host has said of the starts, until the desk asks.
     starts: Vec<host.far.Local> = []
+    /// The notes said, by the host's window, until that window is.
+    notes: Vec<(u32, str)> = []
     /// We told it to end: its going is no news.
     quitting: bool = false
 }
@@ -532,11 +547,18 @@ fn Host.mirror_take(mut h: Host, m: host.far.Local, fds: [i32]) -> bool needs { 
         .Window { pid, w, shown, called } => {
             h.far_window(h.mirror.link, pid, w.clone(), shown.view_of())?
             for f in h.far.wins {
-                if f.link == h.mirror.link && f.theirs == w.win && h.window(f.win) is .Some(k) { h.windows[k].called = called.clone() }
+                if f.link == h.mirror.link && f.theirs == w.win && h.window(f.win) is .Some(k) {
+                    h.windows[k].called = called.clone()
+                    for n in h.mirror.notes { if n.0 == w.win { h.windows[k].note = n.1.clone() } }
+                }
             }
+            h.mirror.notes.retain { n => n.0 != w.win }
         }
         .Gone { win } => h.far_heard(h.mirror.link, 0i32, .Gone { win })?
         .All => h.mirror.all = true
+        .Note { win, text } => {
+            if text.len() <= host.far.MOST_NOTE && h.mirror.notes.len() < MOST_MIRRORED { h.mirror.notes.push((win, text.clone())) }
+        }
         // one for every start and every end: a desk that asks at each turn is never this far behind
         .Started { .. } | .NotStarted { .. } | .Ended { .. } => { if h.mirror.starts.len() < 1024 { h.mirror.starts.push(m.clone()) } }
         .Hand { h: hand } => h.mirror_hand(hand.clone())?
