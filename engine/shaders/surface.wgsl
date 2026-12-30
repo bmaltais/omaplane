@@ -119,6 +119,7 @@ fn made(m: u32, albedo: vec3f, n: vec3f, p: vec3f, self_obj: u32, s: u32, px: f3
     let soft = g.mats[m * 4u + 2u];    // glow, falloff, white, grain
     let pile = g.mats[m * 4u + 3u];    // px per grain, its length, a second grain across, round
     let o = occlude(s, p, self_obj, true);
+    face_rough = surface.x;
     let me = surfs[s];
     // true light: the normal as it is in the world. Evened: as on a level sheet. Between: part way.
     let nr = rot(n, me.origin.w - me.p.x);

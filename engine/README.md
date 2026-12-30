@@ -113,7 +113,7 @@ so run it before `blood check` or `blood test`; `../desk/tools/build.sh` does. T
 | `src/gpu_models.blood`, `gpu_things.blood`, `gpu_copies.blood`, `gpu_dress.blood` | things and what their apps bring, on the card |
 | `src/brought_send.blood`, `own.blood`, `shaders/model.wgsl` | what a thing's app brings: packed for the card, and what the ray meets of it |
 | `src/sun.blood`, `shaders/sun.wgsl`, `cast.wgsl` | the one shadow from the sun: the room each object has in its picture |
-| `src/gpu_movie.blood`, `shaders/movie.wgsl` | the Movie drawing: bounced light over a map of the plane |
+| `src/gpu_movie.blood`, `shaders/movie.wgsl` | the Movie drawing: bounced light over a map of the plane; a face mirrors what stands beside it by its material's roughness, in full up to 0.6, not at all from 0.85 |
 | `src/gpu_outline.blood`, `shaders/mark.wgsl` | the outline round what is marked |
 | `src/gpu_badges.blood`, `icon_load.blood` | icons: files to pictures by size; drawn on the title bars |
 | `src/lists.blood`, `palette.blood` | what the card draws and its tiles; the places in the uniform block |
