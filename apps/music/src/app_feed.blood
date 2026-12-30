@@ -2,11 +2,11 @@
 /// asks for and writes a block when something is new.
 namespace music.app
 
-/// Between looks while the player plays, and while it does not, ms.
-const BUSY_MS: i64 = 33
+/// Between looks while the player plays or bars still fall, and while not, ms.
+const BUSY_MS: i64 = 34
 const IDLE_MS: i64 = 60
-/// At the least between two blocks while nothing but the level is new, ns: at most 15 pictures a second.
-const BLOCK_NS: u64 = 66000000
+/// At the least between two blocks, ns: at most 30 pictures a second.
+const BLOCK_NS: u64 = 33000000
 /// A block at least this often, so that a desk that is gone is noticed.
 const BEAT_NS: u64 = 1000000000
 /// Between two tries to connect, and two starts of the player, ns.
@@ -21,6 +21,7 @@ struct Talk {
     got: std.bytes.Bytes = std.bytes.Bytes.new()
     /// The list as it is being sent.
     coming: Vec<Item> = []
+    spectrum: Spectrum = Spectrum {}
 }
 
 fn socket_path() -> str needs { std.sys.Env } {
@@ -69,7 +70,7 @@ fn Talk.send(mut t: Talk, line: str) needs { std.sys.Net, std.os.Libc } {
 }
 
 /// Takes in one line of the player's.
-fn line_in(line: str, mut h: Heard, mut coming: Vec<Item>) {
+fn line_in(line: str, mut h: Heard, mut coming: Vec<Item>, mut spectrum: Spectrum) {
     let f = std.text.split(line, "\t")
     let n = f.len()
     let word: str = f[0].clone()
@@ -84,15 +85,14 @@ fn line_in(line: str, mut h: Heard, mut coming: Vec<Item>) {
         h.play = if how == "playing" { PLAYING } else if how == "connecting" { CONNECTING } else if how == "failed" { FAILED } else { STOPPED }
         h.id = if n > 2 { f[2].clone() } else { "" }
         h.why = if n > 3 && h.play == FAILED { f[3].clone() } else { "" }
-        if h.play != PLAYING { h.left = 0.0; h.right = 0.0 }
+        if h.play != PLAYING { spectrum.hush() }
         if h.play == STOPPED || h.play == FAILED { h.track = "" }
     } else if word == "track" {
         h.track = if n > 1 { f[1].clone() } else { "" }
     } else if word == "volume" && n >= 2 {
         h.volume = number(f[1]).to_f32()
-    } else if word == "level" && n >= 3 {
-        h.left = number(f[1]).to_f32()
-        h.right = number(f[2]).to_f32()
+    } else if levels_of(f.view_of()) is .Some(levels) && h.play == PLAYING {
+        spectrum.hear(levels.clone())
     }
 }
 
@@ -122,7 +122,7 @@ fn Talk.hear(mut t: Talk, mut h: Heard) needs { std.sys.Net, std.os.Libc } {
             from = i + 1
             // a line that is no text is passed over
             let line: str = std.text.from_utf8_slice(bytes.view_of()[start..i]) catch { std.Malformed { .. } => { continue } }
-            line_in(line, mut h, mut t.coming)
+            line_in(line, mut h, mut t.coming, mut t.spectrum)
         }
         let rest = std.bytes.Bytes.new()
         for i in from..bytes.len() { rest.push_byte(bytes[i]) }
@@ -164,6 +164,7 @@ pub fn feed() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std
     let said: Vec<f32> = []
     let named: str = ""
     let wrote: u64 = 0
+    let stepped: u64 = 0
     while true {
         let now = std.perf.now_ns()
         if talk.fd < 0 && (tried == 0 || now - tried >= TRY_NS) {
@@ -181,9 +182,8 @@ pub fn feed() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std
         } else {
             h.link = if was_there { GONE } else if failed_start || now - began > PATIENCE_NS { NONE } else { STARTING }
             h.play = STOPPED
-            h.left = 0.0
-            h.right = 0.0
             h.track = ""
+            talk.spectrum.hush()
         }
         let want = asked(thing.kind.told() ?? "")
         if talk.fd >= 0 && want.play != done.play {
@@ -194,6 +194,12 @@ pub fn feed() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std
             done.sound = want.sound
             talk.send("volume\t${want.volume}")
         }
+        if now - stepped >= BLOCK_NS {
+            stepped = now
+            talk.spectrum.step()
+            h.bars = talk.spectrum.bars
+            h.peaks = talk.spectrum.peaks
+        }
         let (numbers, text) = block(h)
         if (numbers != said || text != named || now - wrote >= BEAT_NS) && now - wrote >= BLOCK_NS {
             if !thing.kind.write(numbers.view_of(), text) { return }
@@ -201,6 +207,8 @@ pub fn feed() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std
             named = move text
             wrote = now
         }
-        std.sys.Clock.sleep(std.time.millis(if h.play == PLAYING { BUSY_MS } else { IDLE_MS }))
+        let busy = h.play == PLAYING
+        for x in h.peaks { if x > 0.0 { busy = true } }
+        std.sys.Clock.sleep(std.time.millis(if busy { BUSY_MS } else { IDLE_MS }))
     }
 }

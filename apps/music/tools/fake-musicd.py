@@ -103,4 +103,5 @@ while True:
         state["how"] = "playing"
         tell(state_line(), "track\tNina Simone - Sinnerman")
     if state["how"] == "playing":
-        tell(f"level\t{int(55 + 35 * math.sin(now * 5))}\t{int(55 + 35 * math.sin(now * 7))}")
+        levels = (60 - i + 25 * math.sin(now * 5 + i * 0.55) + 14 * math.sin(now * 2.3 - i * 0.9) for i in range(32))
+        tell("level\t" + "\t".join(str(int(max(0, min(100, v)))) for v in levels))
