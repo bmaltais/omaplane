@@ -387,7 +387,7 @@ part_front() {
   app a
   app b
   # a start of ours that shows no window: its token is handed to an app that runs, as a browser's second start does
-  printf 'echo "$XDG_ACTIVATION_TOKEN" >%s\n' "$dir/token" >"$dir/token.sh"
+  echo "echo \"\$XDG_ACTIVATION_TOKEN\" >$dir/token" >"$dir/token.sh"
   run --app "$clipper $dir/a.log $dir/a.fifo" --app "$clipper $dir/b.log $dir/b.fifo" --app "sh $dir/token.sh"
   until_ "two apps" "slab.2 running"
   logged "a start was given no token" "$dir/token" .
@@ -414,7 +414,7 @@ part_killed() {
   # the app that writes this log, not the desk, whose words have it too
   end() {
     local pid
-    pid=$(pgrep -f -- "^python3 -I [^ ]*clipper.py $dir/$1.log") && kill -9 "$pid" || fail "app $1 was not there"
+    if pid=$(pgrep -f -- "^python3 -I [^ ]*clipper.py $dir/$1.log"); then kill -9 "$pid"; else fail "app $1 was not there"; fi
   }
   tell b take 3 1
   keys_to a 1
