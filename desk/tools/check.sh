@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Everything: build, then the parts below side by side, but only so many at once (AT_ONCE, 3): with all of them
+# Everything: build, then the parts below side by side, but only so many at once (AT_ONCE, 3; 1 while a published omaplane runs): with all of them
 # together keys, clicks and apps' starts come too late in the hidden sessions. Logs and pictures in build/.
 # own: the blocks' borders (tools/blocks.sh), tests, type check, lint. The rest is tools/PART.sh: the everyday apps, the view and undo (apps), kept shells
 # and what is started inside (shells), the search and the right-click menu (front), apps that draw on the card and a
@@ -38,8 +38,11 @@ one_done() {
   [ "$status" = 0 ] || { echo "FAILED: ${part_of[$pid]} (exit $status)"; bad=1; }
   unset "part_of[$pid]"
 }
+# while someone works on this card with a published omaplane, one after another
+usual=3
+if pgrep -x omaplane >/dev/null; then usual=1; fi
 for part in "${parts[@]}"; do
-  [ "${#part_of[@]}" -lt "${AT_ONCE:-3}" ] || one_done
+  [ "${#part_of[@]}" -lt "${AT_ONCE:-$usual}" ] || one_done
   run "$part" &
   part_of[$!]=$part
 done
