@@ -12,7 +12,7 @@ const SOFT: f32 = 0.7
 
 /// Which content a component has, as a value to match on.
 @derive(Copy, Eq)
-enum Of { Dock, Map, Keys, Pane }
+enum Of { Dock, Map, Keys, Pane, Clock }
 
 /// A component taken: which, where in it the pointer is, and where it was taken. `held`: a button holds it (else
 /// it is in hand until the next click: the menu's Move). `going` once it has moved.
@@ -30,6 +30,7 @@ struct Hud {
     /// Nothing of it is ever drawn (the Blender check's pictures).
     off: bool = false
     arranging: bool = false
+    clock: Clock = Clock {}
     carry: Option<Carry> = .None
     /// A film's: its words (none: none yet), and what it hides (`HIDE_*`).
     words: Option<Words> = .None
@@ -53,6 +54,7 @@ fn Page.of(p: Page, i: u64) -> Of {
         .Dock => .Dock
         .Map => .Map
         .Keys(_) => .Keys
+        .Clock => .Clock
         .App(pane) => if p.pane_of(pane) is .Buttons(_) { .Keys } else { .Pane }
     }
 }
@@ -72,7 +74,12 @@ fn Page.hud_list(p: Page) -> Vec<desk.hud.Component> {
         let stays = p.hud_value(i, desk.hud.STAYS) == 1
         let order = p.hud_value(i, desk.hud.ORDER)
         let size: [f32; 3] = [0.0, 0.0, 0.0]
+        let flush = false
         match p.v.hud.list[i].holds {
+            .Clock => {
+                size = p.clock_size(place)
+                flush = true
+            }
             .Dock => {
                 let row = desk.dock.layout(w - 2.0 * desk.hud.MARGIN, p.v.dock.items.len(), p.v.dock.order.kept.len()).panel
                 size = [row.w, row.h, std.f32.min(row.w, ROW_LEAST)]
@@ -93,7 +100,7 @@ fn Page.hud_list(p: Page) -> Vec<desk.hud.Component> {
                 if shows is .Nothing { when = desk.hud.NEVER }
             }
         }
-        out.push(desk.hud.Component { name: "", place, when, stays, order, wide: size[0], tall: size[1], least: size[2] })
+        out.push(desk.hud.Component { name: "", place, when, stays, order, wide: size[0], tall: size[1], least: size[2], flush })
     }
     out
 }
@@ -120,6 +127,7 @@ fn Page.hud_mind(mut p: Page) {
         p.v.hud.trays[i].place = list[i].place
         p.component_mind(i, list[i], spot, away || p.film_hides(i))
     }
+    p.clock_titles()
     p.slots_mind(away)
 }
 
@@ -132,13 +140,14 @@ fn Page.component_mind(mut p: Page, i: u64, it: desk.hud.Component, at: Option<d
         .Dock => p.dock_mind()
         .Map => p.map_mind()
         .Keys | .Pane => {}
+        .Clock => p.clock_lies(if p.v.hud.carry is .Some(c) && c.i == i && c.going { .None } else { at })
     }
     if at is .Some(r) {
         match of {
             .Dock => p.row_mind(r)
             .Map => p.panel_at(i, r)
             .Keys => p.keys_place(i, r)
-            .Pane => p.panel_at(i, r)
+            .Pane | .Clock => p.panel_at(i, r)
         }
     }
     let filled = p.v.of_plane.large is .Some(_)
@@ -157,7 +166,9 @@ fn Page.component_mind(mut p: Page, i: u64, it: desk.hud.Component, at: Option<d
         }
     }
     let now_is = desk.hud.Now { filled, asked: p.v.hud.trays[i].asked, held, moving }
-    let up = !away && at is .Some(_) && (p.v.hud.arranging || (p.v.hud.carry is .Some(c) && c.i == i) || desk.hud.up(when, it.stays, now_is))
+    // over an app's own full screen (a video) the time is gone
+    let covered = of == .Clock && p.v.of_plane.large is .Some(l) && l.how.fullscreen
+    let up = !away && !covered && at is .Some(_) && (p.v.hud.arranging || (p.v.hud.carry is .Some(c) && c.i == i) || desk.hud.up(when, it.stays, now_is))
     if p.v.hud.trays[i].show(up) {
         // a menu or the search may have to make room
         p.v.front.old = true
@@ -180,6 +191,7 @@ fn Page.component_held(p: Page, i: u64) -> bool {
         .Map => p.v.map.held() || p.v.map.menu_of != 0
         .Keys => false
         .Pane => p.v.hud.trays[i].pressed is .Some(_)
+        .Clock => false
     }
 }
 
@@ -344,6 +356,8 @@ fn Page.component_claims(p: Page, i: u64, button: u32, mods: u32) -> bool {
         .Map => button == desk.ffi.RIGHT_BUTTON || mods & desk.ffi.CTRL != 0 || p.map_hit(x, y) is .Some(_) || desk.map.ground_of(p.v.hud.trays[i].panel).has(x, y - p.hud_dy(i))
         .Keys => button == desk.ffi.LEFT_BUTTON && p.spot_hit(i, x, y) is .Some(_)
         .Pane => button == desk.ffi.LEFT_BUTTON && p.on_line(i, x, y)
+        // the middle and side buttons are not the plate's: the clock keeps them from what is under it
+        .Clock => button != desk.ffi.LEFT_BUTTON && button != desk.ffi.RIGHT_BUTTON
     }
 }
 
@@ -355,6 +369,7 @@ fn Page.component_shape(p: Page, i: u64, x: f32, y: f32) -> u32 {
         .Map => p.map_shape(i, x, y)
         .Keys => if p.spot_hit(i, x, y) is .Some(_) { HAND } else { GRAB }
         .Pane => if p.on_line(i, x, y) { HAND } else { GRAB }
+        .Clock => GRAB
     }
 }
 
@@ -513,6 +528,7 @@ fn Page.component_build(mut p: Page, i: u64) needs { desk.ffi.Hb, desk.ffi.Ft, d
         .Map => p.map_build()
         .Keys => p.keys_build(i)
         .Pane => p.pane_build(i)
+        .Clock => p.clock_build(i)
     }
 }
 
@@ -591,6 +607,7 @@ fn Page.component_line(p: Page, i: u64) -> str {
         .Dock => p.dock_line()
         .Map => p.map_line()
         .Keys => p.keys_line(i)
+        .Clock => p.clock_line(i)
         .Pane => {
             let r = p.v.hud.trays[i].panel
             if p.v.hud.trays[i].used { "shown ${p.v.hud.trays[i].shown} t ${p.v.hud.trays[i].t} panel ${r.x.to_i32()},${r.y.to_i32()},${r.w.to_i32()},${r.h.to_i32()} ${if p.line_of(i) is .Some(t) { "at ${t.at}" } else { "" }}" } else { "" }

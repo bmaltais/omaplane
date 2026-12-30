@@ -350,9 +350,10 @@ part_pictures() {
 
 part_view() {
   local x y v seen_as before
-  build/desk --demo-sound --shot "$dir/offscreen.png" >/dev/null
+  # no clock: the two pictures may be a minute apart
+  build/desk --demo-sound --change clock.show=0 --shot "$dir/offscreen.png" >/dev/null
   # no lying pointer: the offscreen picture has none
-  run --change pointer.lies=0
+  run --change pointer.lies=0 --change clock.show=0
   # a frame handed over is not yet a window on the screen: until sway shows it, it has no keyboard either
   holds "no window" eval '[ "$(grim -t ppm - | magick - -format "%[fx:mean>0]" info:)" = 1 ]'
   point "to 1500 900"

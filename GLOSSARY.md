@@ -5,7 +5,7 @@
 - **Resting view**: the still, straight-on view in which work is done.
 - **View profile**: a named set of view settings (tilt, travel, dock, how an app is opened). It changes how the plane is seen, never where apps are.
 - **Dock**: the row of apps fixed to the bottom of the screen, not part of the plane; choosing one goes to that app.
-- **HUD**: what is held to the window over the plane, not part of it: a list of components (the dock, the map), each
+- **HUD**: what is held to the window over the plane, not part of it: a list of components (the dock, the map, the clock), each
   with a place (one of eight), when it shows and a size.
 - **Map**: the small model of the plane in the HUD; its frame is the view, and dragging it moves the view.
 - **Stepping into** a thing: the camera goes to it until it fills the window and the desk gives way; what is
