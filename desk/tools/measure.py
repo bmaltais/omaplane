@@ -11,7 +11,10 @@ still waiting. A picture's processor time is from before it is built to after it
 (`--times`, without `--stats`, whose lines would be in the time); its card time is between the card's own two
 time stamps. The card changes its own clock with the load, so the clock in the middle of the drag is beside it.
 
+Then, in a session of its own for each number of views, a window dragged and keys typed (`hands`).
+
     measure.py one OUT RUN DRAWING VIEWS    inside tools/headless.sh
+    measure.py hands OUT RUN VIEWS          inside tools/headless.sh
     measure.py table OUT
 """
 import json
@@ -27,6 +30,7 @@ import time
 PICTURES = 320  # the first ones, as the drag begins, are dropped
 DROPPED = 10
 GRAB = (150, 150)  # bare plane on the first screen
+BAR = (1450, 308)  # the bar of the window right of the console, wherever the third terminal comes to stand
 
 
 def lines_of(process, into):
@@ -155,6 +159,81 @@ def one(out, run, drawing, views):
     pathlib.Path(f"{out}/{drawing}-{views}-{run}.json").write_text(json.dumps(result))
 
 
+def hands(out, run, views):
+    """A window dragged by its bar to and fro, then keys typed into it at some 17 a second: the console and three
+    terminals that only sleep, nothing turning. Of each view the pictures a second and their processor time, and of
+    the whole desk the share of one core."""
+    here = pathlib.Path(os.environ["OMAPLANE_HEADLESS"])
+    env = dict(os.environ, HOME=f"{out}/home", XDG_CACHE_HOME=f"{out}/cache", XDG_STATE_HOME=str(here / "state"))
+    for _ in range(int(views) - 1):
+        subprocess.run(["swaymsg", "-s", str(next(here.glob("sway-ipc.*"))), "-q", "create_output"], check=True)
+    # leant as in the other rows, so that the desk draws the pointer
+    args = ["--times", "--demo-sound", "--change", f"app.screens={int(int(views) > 1)}", "--do", "lean 20"]
+    args += ["--do", "app.start foot sleep 600"] * 3
+    pointer = subprocess.Popen([f"{out}/pointer"], stdin=subprocess.PIPE, text=True)
+    process, said, _ = desk(out, args, env)
+
+    def point(line):
+        pointer.stdin.write(line + "\n")
+        pointer.stdin.flush()
+
+    def core_seconds():
+        fields = pathlib.Path(f"/proc/{process.pid}/stat").read_text().rsplit(")", 1)[1].split()
+        return (int(fields[11]) + int(fields[12])) / os.sysconf("SC_CLK_TCK")
+
+    def stretch(do):
+        since, used, start = len(said), core_seconds(), time.monotonic()
+        do()
+        took, used = time.monotonic() - start, core_seconds() - used
+        by_view = {}
+        for _, line in list(said)[since:]:
+            if line.startswith("picture:"):
+                by_view.setdefault(line.split("window ")[1], []).append(int(line.split("processor ")[1].split()[0]))
+        return {"seconds": took, "core": 100 * used / took, "views": [by_view[n] for n in sorted(by_view, key=int)]}
+
+    def drag():
+        x, y, wide = BAR[0] // int(views), BAR[1], 240 // int(views)
+        point(f"to {x} {y}")
+        point("down")
+        # the pointer's step is as many pixels as there are screens: so many more to and fros
+        for _ in range(3 * int(views)):
+            point(f"sweep {x} {y} {wide}")
+            point(f"to {x} {y}")
+        # the pointer ends when it has done all of this
+        point("sleep 1")
+        time.sleep(3.2)
+        point("up")
+
+    def keys():
+        subprocess.run(["wtype", "-d", "58", "the quick brown fox jumps over the lazy dog " + "and on " * 2], check=True, timeout=20)
+
+    try:
+        wait_for("no terminals", process, said, lambda line: line.startswith("app frame:"), 10)
+        time.sleep(2.5)
+        subprocess.run(["grim", "-o", "HEADLESS-1", f"{out}/hands-{views}.png"], check=False, timeout=10)
+        result = {"dragged": stretch(drag)}
+        time.sleep(0.7)
+        result["typing"] = stretch(keys)
+    finally:
+        pathlib.Path(f"{out}/hands-{views}-{run}.log").write_text("\n".join(line for _, line in said) + "\n")
+        pointer.kill()
+        end(process)
+    pathlib.Path(f"{out}/hands-{views}-{run}.json").write_text(json.dumps(result))
+
+
+def hands_table(out):
+    print("\n| row, views | run | pictures/s of each view | processor us a picture, median of each | processor ms a second in all views | desk, % of a core |")
+    print("|---|---|---|---|---|---|")
+    for row, name in (("dragged", "window dragged"), ("typing", "typing")):
+        for views in (1, 3):
+            for run in (1, 2):
+                r = json.loads(pathlib.Path(f"{out}/hands-{views}-{run}.json").read_text())[row]
+                rate = " ".join(f"{len(v) / r['seconds']:.0f}" for v in r["views"])
+                median = " ".join(f"{statistics.median(v):.0f}" for v in r["views"])
+                total = sum(sum(v) for v in r["views"]) / 1000 / r["seconds"]
+                print(f"| {name}, {views} | {run} | {rate} | {median} | {total:.0f} | {r['core']:.0f} |")
+
+
 def middle_and_95th(values):
     return statistics.median(values), statistics.quantiles(values, n=20)[-1]
 
@@ -187,5 +266,8 @@ def table(out):
 if __name__ == "__main__":
     if sys.argv[1] == "one":
         one(*sys.argv[2:])
+    elif sys.argv[1] == "hands":
+        hands(*sys.argv[2:])
     else:
         table(sys.argv[2])
+        hands_table(sys.argv[2])

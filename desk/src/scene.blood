@@ -12,14 +12,14 @@ const DESK_SOLID: u32 = 6
 const GLASS: u32 = 10
 const SWEEP_FROM: f32 = 2.3561945
 const SWEEP_TO: f32 = 7.0685835
-@derive(Copy)
+@derive(Copy, std.Eq)
 pub struct Hot { id: u32, sheet: u32, rect: engine.geom.Rect, z: f32, round: bool, rank: u32 }
 
 @derive(Copy)
 pub struct Gauge { inside: engine.scene.Face, cover: u32, glass: engine.geom.Rect }
 
 /// Where a desk stands: the hinge's left end, and its leaning sheet with its own left end on it.
-@derive(Copy)
+@derive(Copy, std.Eq)
 pub struct Place { x: f32, y: f32, lean: u32, obj: u32 = 0 }
 
 /// How a slab is posed (object.blood): the line across its middle, that middle's height over the ground, its tip.
@@ -71,6 +71,9 @@ pub struct Scene {
     /// none), how it is seen (large.blood), and how many of the last quads of ink are its.
     lifted: Option<u64>
     lift: Lift = Lift {}
+    /// The console's part as last built (still.blood), and the light and materials as last packed (globals.blood).
+    still: Still = no_still()
+    packed: Option<desk.look.Packed> = .None
 }
 
 pub fn Scene.new() -> Scene {
@@ -117,51 +120,74 @@ pub fn Scene.solid(mut sc: Scene, look: desk.look.Look, parts: [Part], m: Model,
         sc.solid(look, parts, m, seat, mut anim, w, h)
         sc.away = away
     }
-    sc.card.start(w, h)
-    sc.card.mesh.panel = look.made.panel
-    sc.card.mesh.well = look.made.well
-    sc.card.letters = look.letters
-    sc.card.mesh.detail = std.f32.max(sc.card.view.zoom, 1.0)
-    sc.hots.clear()
-    sc.faces.clear()
-    sc.anchors.clear()
-    sc.keytops.clear()
+    // the console's parts are first, the apps' after them
+    let own: u64 = 0
+    while own < parts.len() && parts[own].kind != APP { own += 1 }
     let below = look.panel.rest
-    sc.grouped.clear()
     // none of it where the front layer's page lies over the plane
     let ground = engine.geom.rect(0.0, 0.0, 0.0, 0.0)
     if !sc.bare {
         let seen = sc.seen(600.0, w, h)
         ground = engine.geom.rect(seen[0], seen[1], seen[2] - seen[0], seen[3] - seen[1])
     }
-    let canvas = sc.card.ground(ground, below)
-    sc.faces.push(canvas)
-    if sc.bare {
-        // a face under each panel, so that no sample at a seam of its mesh shows what lies under the layer
-        for p in parts {
-            if p.kind == SLAB {
-                sc.card.mesh.of(0, 0, engine.palette.RAISED)
-                sc.card.mesh.face(p.r.grow(-2.0), std.f32.max(look.parts.panel_radius - 2.0, 0.0), -below)
+    let may = !sc.bare && sc.place.is_some() && !anim.moving()
+    sc.card.w = w
+    sc.card.h = h
+    let kept = false
+    if may { kept = sc.cut_back(sc.from(look, parts[0..own], m, seat, w, h)) }
+    if kept {
+        sc.ground_again(ground, below)
+    } else {
+        sc.card.start(w, h)
+        sc.card.mesh.panel = look.made.panel
+        sc.card.mesh.well = look.made.well
+        sc.card.letters = look.letters
+        sc.card.mesh.detail = std.f32.max(sc.card.view.zoom, 1.0)
+        sc.hots.clear()
+        sc.faces.clear()
+        sc.anchors.clear()
+        sc.keytops.clear()
+        sc.grouped.clear()
+        let canvas = sc.card.ground(ground, below)
+        sc.faces.push(canvas)
+        if sc.bare {
+            // a face under each panel, so that no sample at a seam of its mesh shows what lies under the layer
+            for p in parts {
+                if p.kind == SLAB {
+                    sc.card.mesh.of(0, 0, engine.palette.RAISED)
+                    sc.card.mesh.face(p.r.grow(-2.0), std.f32.max(look.parts.panel_radius - 2.0, 0.0), -below)
+                }
             }
         }
-    }
-    for i in 0..parts.len() {
-        sc.card.relief = 1.0 - sc.given_way(parts[i])
-        if sc.card.relief < FLAT {
-            let on = sc.faces[parts[i].face.to_u64()]
-            sc.anchors.push(anchor(on, parts[i].r, 0.0))
-            // the faces are numbered as they are made: a tray's floor keeps its number
-            if parts[i].kind == TRAY { sc.faces.push(on) }
-        } else {
-            sc.build_part(look, parts[i], (i + 1).to_u32(), m, seat, mut anim)
+        for i in 0..own { sc.build_on(look, parts[i], (i + 1).to_u32(), m, seat, mut anim) }
+        sc.card.relief = 1.0
+        if sc.away == 0.0 {
+            sc.juts = sc.protrusion()
+            sc.studs = sc.console_studs()
         }
+        // one that moves is another the next time
+        let from: Option<From> = if sc.bare || sc.place.is_none() || anim.moving() { .None } else { .Some(sc.from(look, parts[0..own], m, seat, w, h)) }
+        sc.hold_still(move from)
     }
+    for i in own..parts.len() { sc.build_on(look, parts[i], (i + 1).to_u32(), m, seat, mut anim) }
     sc.card.relief = 1.0
-    if sc.away == 0.0 {
-        sc.juts = sc.protrusion()
-        sc.studs = sc.console_studs()
-    }
+    // the sun keeps the outline of what it has seen before
+    sc.card.same = engine.scene.Same { build: sc.still.builds, verts: sc.still.verts, groups: sc.still.groups }
     sc.slab_solids(look)
+    if kept && sc.card.check { sc.check_still(look, parts, m, seat, mut anim, w, h) }
+}
+
+/// Part number `id` onto its face, or, when it has given way, only the place where it was.
+fn Scene.build_on(mut sc: Scene, look: desk.look.Look, p: Part, id: u32, m: Model, seat: Seat, mut anim: engine.anim.Anim) {
+    sc.card.relief = 1.0 - sc.given_way(p)
+    if sc.card.relief < FLAT {
+        let on = sc.faces[p.face.to_u64()]
+        sc.anchors.push(anchor(on, p.r, 0.0))
+        // the faces are numbered as they are made: a tray's floor keeps its number
+        if p.kind == TRAY { sc.faces.push(on) }
+    } else {
+        sc.build_part(look, p, id, m, seat, mut anim)
+    }
 }
 
 /// Parts this flat are as good as gone.

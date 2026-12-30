@@ -1819,3 +1819,41 @@ A normal window opened on the workspace of a full screen desk takes its place in
 `misc.on_focus_under_fullscreen = 1`: it is full screen itself, and the desk's window is told a tile's size and no
 `fullscreen` state. It stays a tile when the other closes. A floating one leaves the desk full screen. The desk now reads
 the state, so that `F` brings full screen back at the first press; it does not ask by itself.
+
+## A change costs less in every view (2026-12-30, step 4.1, `tools/measure.sh`)
+
+Kept from one picture to the next, each only while what it is made from is equal:
+
+- **The console's part of the scene** and its studs (`still.blood`): first in every list, the lists cut back to where
+  it ended. Made from its parts as laid out, the look, where it stands, the model (not the meters' levels), the
+  hover, press and focus on its own parts, how far it has given way, the zoom's detail and the window's size; not
+  kept while a part of it is moving. The ground under it follows the outermost window and is written each time.
+- **The sun's outlines** of it (`Scene.send`): until it is built again or the way to the sun in the plane turns. A
+  view that only slides measures nothing.
+- **The packed materials** (`globals_kept`): until look, night or accent differ.
+
+And marks: a window dragged, rising or gliding leaves the other views' trays (they compare what they show of places;
+the dock now also compares which window has its key pressed, which only those marks had covered). What an app takes
+(a key, the wheel, a drag inside it, a press on the window that has the keys) marks no other view.
+
+`desk --check-kept` builds the kept things anew beside the kept ones and names what differs. It was silent over
+dragging, typing, camera, day and night, accent, look, Movie, the console moved, sizes, screens and undo,
+and it names the ground when that is not written again.
+
+Before (main) and after, two runs each. The camera rows are the old ones; "dragged" is the window right of the
+console, to and fro, and "typing" some 15 keys a second into a terminal, both with the console and three terminals.
+
+| What | views | before | after |
+|---|---|---|---|
+| camera, processor us a picture, Everyday | 1 | 1207, 1238 | 621, 625 |
+| camera, processor us a picture, Movie | 1 | 1250, 1226 | 642, 639 |
+| dragged, processor us a picture in each view | 1 | 4317, 4346 | 791, 737 |
+| dragged, processor us a picture in each view | 3 | 4830 to 4940 | 546 to 659 |
+| dragged, pictures a second in each view | 3 | 58 | 60 |
+| dragged, % of a core | 3 | 88, 89 | 21, 21 |
+| typing, % of a core | 1 | 1, 1 | 1, 1 |
+| typing, % of a core | 3 | 19, 19 | 3, 3 |
+
+The camera is just over the 0.6 ms aimed at: a view that moves still paints all its ink and tiles again. With three
+views a key makes one picture in each, of 0.1 ms in the views the app is not typed in. (A typing picture of the view
+with the keys says some 3 to 7 ms: it is wall-clock time, with the wait for the screen in it.)

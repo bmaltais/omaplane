@@ -63,6 +63,8 @@ struct Hands {
     /// The window that was told it has the keys.
     told: u32 = 0
     hold: Hold = .Nothing
+    /// The event at hand was an app's and left the plane as it was (live.blood: `touched_plane`).
+    took: bool = false
     /// All objects as they were when the hand took one: Esc puts them back.
     taken: Vec<Object> = []
     /// The buttons and keys the apps have been told are down.
@@ -344,7 +346,12 @@ fn Page.app_motion(mut p: Page, x: f32, y: f32) -> bool needs { host.wire.Wire, 
     p.v.at = [x, y]
     match p.v.hands.hold {
         // a drag's pointer is on whatever is under it (dragging.blood)
-        .App { win } => { if p.v.dnd.now.is_none() { p.point(win, x, y) } }
+        .App { win } => {
+            if p.v.dnd.now.is_none() {
+                p.point(win, x, y)
+                p.v.hands.took = true
+            }
+        }
         .Bar { win, from } => {
             // the one off the plane is not dragged
             if std.f32.hypot(x - from[0], y - from[1]) > DRAG_PX && !(p.v.of_plane.flight is .Some(f) && f.id == win) {
@@ -529,6 +536,7 @@ fn Page.app_press(mut p: Page, x: f32, y: f32, code: u32, mods: u32) -> bool nee
     match p.v.hands.hold {
         .App { .. } => {
             p.hand_button(code)
+            p.v.hands.took = true
             return true
         }
         .Move { .. } | .Size { .. } | .Bar { .. } | .Key { .. } | .Spent => { return true }
@@ -539,7 +547,11 @@ fn Page.app_press(mut p: Page, x: f32, y: f32, code: u32, mods: u32) -> bool nee
     if !(p.v.drag is .Free) || (turns && mods & outside.CTRL != 0 && !p.v.of_plane.covered()) { return false }
     match p.under(x, y) {
         .Slab { win, spot: .Window } => {
+            // a press on the window that has the keys already changes nothing on the plane
+            let had = p.v.hands.keys == win
+            let stood = p.plane.stamps(0, [], 0)
             p.pick(win)
+            p.v.hands.took = had && stood == p.plane.stamps(0, [], 0)
             p.point(win, x, y)
             if p.plane.win_of(win) != 0 {
                 p.v.hands.pressed_at = [x, y]
@@ -604,6 +616,7 @@ fn Page.app_release(mut p: Page, x: f32, y: f32, code: u32) -> bool needs { host
     }
     match p.v.hands.hold {
         .App { .. } => {
+            p.v.hands.took = true
             if p.v.hands.buttons.is_empty() {
                 p.v.hands.hold = .Nothing
                 let _ = p.app_motion(x, y)
@@ -653,7 +666,7 @@ fn Page.app_wheel(mut p: Page, across: f32, down: f32, mods: u32) -> bool needs 
     // while an app covers the view there is nothing to zoom: Ctrl goes to it
     if p.plane.apps.is_none() || (mods & outside.CTRL != 0 && !p.v.of_plane.covered()) || !(p.v.drag is .Free) { return false }
     match p.v.hands.hold {
-        .App { .. } => {}
+        .App { .. } => { p.v.hands.took = true }
         .Move { .. } | .Size { .. } | .Bar { .. } | .Key { .. } | .Spent => { return true }
         .Nothing => {
             let x = p.v.at[0]
@@ -699,7 +712,10 @@ fn Page.app_key(mut p: Page, key: u32, code: u32, mods: u32) -> bool needs { hos
     // an app on its way that is to have them takes them as its empty slab would
     let keys = p.keys_app()
     if keys == 0 { return false }
-    if mods & outside.REPEAT != 0 { return true }
+    if mods & outside.REPEAT != 0 {
+        p.v.hands.took = true
+        return true
+    }
     let ctrl = mods & outside.CTRL != 0
     if key == outside.XK_ESCAPE && ctrl {
         p.do_(desk.act.call("keys.take"))
@@ -720,6 +736,7 @@ fn Page.app_key(mut p: Page, key: u32, code: u32, mods: u32) -> bool needs { hos
         p.v.hands.down.push(code)
         p.plane.command(.Key { code, down: true })
         p.typed_into_app(key)
+        p.v.hands.took = true
     }
     true
 }
@@ -728,6 +745,7 @@ fn Page.app_key_up(mut p: Page, code: u32) needs { host.wire.Wire, host.wire.Ser
     if !p.v.hands.down.contains(code) { return }
     p.v.hands.down.retain { c => c != code }
     p.plane.command(.Key { code, down: false })
+    p.v.hands.took = true
 }
 
 /// A key while no app has the keys: Enter on a focused slab goes into it; the rest is the page's (or its focused

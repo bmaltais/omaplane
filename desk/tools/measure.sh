@@ -2,7 +2,8 @@
 # The numbers to hold the desk against itself across a change of its insides (NOTES.md, "Numbers before the
 # blocks"): the time of a picture on the processor and on the card, memory, the start, the binary and a clean
 # build. Everyday and Movie, one view and three, at 1920x1080 in hidden sessions (tools/measure.py says the scene
-# and the movement), each twice. About a minute and a half. A table to the screen and to build/measure/table.md.
+# and the movement), each twice; and of a window dragged and of typing into one, 1 view and 3. About two and a
+# half minutes. A table to the screen and to build/measure/table.md.
 # The card is the machine's own: whatever else uses it is in the numbers.
 #   tools/measure.sh
 set -euo pipefail
@@ -30,6 +31,9 @@ for run in 1 2; do
     for views in 1 3; do
       timeout 45 tools/headless.sh python3 -I "$PWD/tools/measure.py" one "$out" "$run" "$drawing" "$views"
     done
+  done
+  for views in 1 3; do
+    timeout 45 tools/headless.sh python3 -I "$PWD/tools/measure.py" hands "$out" "$run" "$views"
   done
 done
 python3 -I tools/measure.py table "$out" | tee "$out/table.md"
