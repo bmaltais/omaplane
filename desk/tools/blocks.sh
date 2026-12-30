@@ -5,7 +5,7 @@
 # are not counted: they ship in no block's program, and a new test would move the numbers.
 # engine/ is a package of its own, and Blood 0.0.26 does not refuse it a use of another package of the workspace:
 # any use from engine/, its tests too, of what is neither the engine's nor thing's fails, and none is kept. The
-# same for reel/, the program that depends on the engine alone.
+# same for reel/, the program that depends on the engine alone, and for outside/, which may use only its own.
 #   tools/blocks.sh [-v]     -v: every use across a border, not only those of a pair that grew
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -21,7 +21,7 @@ unloaded() { # what blood said
   exit 1
 }
 # (blood takes these from the workspace's root)
-"$blood" map desk/src engine/src host/src launch/src thing/src apps reel/src --all --format=json >"$tmp/symbols" 2>"$tmp/err" ||
+"$blood" map desk/src engine/src outside/src host/src launch/src thing/src apps reel/src --all --format=json >"$tmp/symbols" 2>"$tmp/err" ||
   unloaded "$tmp/symbols"
 # shellcheck disable=SC2046 # a name per word: only tests' names have spaces, and they are left out
 "$blood" show --callers --kind all --format=json $(python3 -I -c '
@@ -54,6 +54,9 @@ src = {p.stem for p in pathlib.Path("src").glob("*.blood") if not p.stem.endswit
 bad += [f"src/{f}.blood has no block" for f in sorted(src - set(files))]
 bad += [f"{f} is listed in {files[f]}, and there is no src/{f}.blood" for f in sorted(set(files) - src)]
 
+# the packages nothing is kept for, and what each may use
+alone = {"engine": ("engine/", "thing/"), "reel": ("engine/", "thing/", "reel/"), "outside": ("outside/",)}
+
 def home(path):
     """(block, file without .blood) of a file as Blood names it; no block: not ours, or a test."""
     stem = pathlib.Path(path).stem
@@ -72,10 +75,11 @@ for item in found["items"]:
     to, stem = home(where[item["target"]])
     for c in item["callers"]:
         user, path = home(c["file"])[0], c["file"]
-        if path.startswith(("engine/", "reel/")):
+        package = path.split("/")[0]
+        if package in alone:
             target = where[item["target"]]
-            if not target.startswith(("engine/", "thing/", "reel/")):
-                uses[path.split("/")[0], to or target].add((path.split("/src/")[-1], item["target"]))
+            if not target.startswith(alone[package]):
+                uses[package, to or target].add((path.split("/src/")[-1], item["target"]))
             continue
         # beside it only desk/src can reach up: the other packages have their own lists of what they depend on
         if not (path.startswith("desk/src/") and user and to) or c["kind"] == "test" or user == to:
@@ -85,8 +89,8 @@ for item in found["items"]:
 kept = {}
 for line in open("tools/blocks-kept.txt"):
     if m := re.match(r"(\S+) -> (\S+) (\d+)\s*(#|$)", line):
-        if m[1] in ("engine", "reel"):
-            bad.append(f"tools/blocks-kept.txt: nothing is kept for the engine: {line.strip()}")
+        if m[1] in alone:
+            bad.append(f"tools/blocks-kept.txt: nothing is kept for {m[1]}: {line.strip()}")
         else:
             kept[m[1], m[2]] = int(m[3])
 lower = []

@@ -1,15 +1,42 @@
-/// The clipboard and the primary selection of the outer compositor, as offers (`host.api.Clip`): what it says
+/// The clipboard and the primary selection of the outer compositor, as offers (`Clip`): what it says
 /// is selected there, its wishes for bytes of ours, and our two ways to answer. Only types and the ends of
 /// pipes pass here, never the bytes.
 ///
 /// Where the compositor offers data-control (ext, else wlr; Hyprland and sway have both) it is spoken: what is
 /// selected is said, and a copy of ours taken, at any time, so copy and paste works while the window has no keys.
-/// Nothing is claimed there until an app here copies. Else the core's `wl_data_device` and the primary selection,
+/// Nothing is claimed there until something is offered. Else the core's `wl_data_device` and the primary selection,
 /// which do both only while the window has the keys.
-namespace desk.ffi
+namespace outside
+
+/// The boards: 0 the clipboard, 1 the primary selection (the middle button's). An offer is the types its bytes
+/// can be had in and a source that gives them when asked: `Take` hands whoever has it the end of a pipe to write
+/// them into and close. The same two messages go both ways: what the desktop outside says (`Win.clips`), and what
+/// is said to it (`Win.clip`).
+pub enum Clip {
+    /// What `board` now holds, in these types; none for nothing.
+    Offer { board: u32, types: Vec<str> }
+    /// The bytes of type `kind` are wanted in `fd`, which is closed after: the taker's to close.
+    Take { board: u32, kind: str, fd: i32 }
+}
+
+// The client's side of the primary selection and data-control, which libwayland does not carry: a message is its
+// name and its signature, in opcode order (src/outer_clip_tests.blood compares them with `wayland-scanner`'s).
+// Data-control's offer, source and, but for `finished` and the two selections, device are as the primary
+// selection's and each other's, so wlr's and ext's share these.
+// https://gitlab.freedesktop.org/wayland/wayland-protocols/-/tree/main/unstable/primary-selection
+const PRIMARY_MANAGER_REQUESTS: [(std.ffi.CStr, std.ffi.CStr); 3] = [(c"create_source", c"n"), (c"get_device", c"no"), (c"destroy", c"")]
+const PRIMARY_DEVICE_REQUESTS: [(std.ffi.CStr, std.ffi.CStr); 2] = [(c"set_selection", c"?ou"), (c"destroy", c"")]
+const PRIMARY_DEVICE_EVENTS: [(std.ffi.CStr, std.ffi.CStr); 2] = [(c"data_offer", c"n"), (c"selection", c"?o")]
+const PRIMARY_SOURCE_REQUESTS: [(std.ffi.CStr, std.ffi.CStr); 2] = [(c"offer", c"s"), (c"destroy", c"")]
+const PRIMARY_SOURCE_EVENTS: [(std.ffi.CStr, std.ffi.CStr); 2] = [(c"send", c"sh"), (c"cancelled", c"")]
+const PRIMARY_OFFER_REQUESTS: [(std.ffi.CStr, std.ffi.CStr); 2] = [(c"receive", c"sh"), (c"destroy", c"")]
+const PRIMARY_OFFER_EVENTS: [(std.ffi.CStr, std.ffi.CStr); 1] = [(c"offer", c"s")]
+const CONTROL_MANAGER_REQUESTS: [(std.ffi.CStr, std.ffi.CStr); 3] = [(c"create_data_source", c"n"), (c"get_data_device", c"no"), (c"destroy", c"")]
+const CONTROL_DEVICE_REQUESTS: [(std.ffi.CStr, std.ffi.CStr); 3] = [(c"set_selection", c"?o"), (c"destroy", c""), (c"set_primary_selection", c"?o")]
+const CONTROL_DEVICE_EVENTS: [(std.ffi.CStr, std.ffi.CStr); 4] = [(c"data_offer", c"n"), (c"selection", c"?o"), (c"finished", c""), (c"primary_selection", c"?o")]
 
 /// A type of our own in what we offer outside: an offer that has it, while our source lives, is that source.
-/// Told apart by the start, one of another instance is not handed to the apps either.
+/// Told apart by the start, one of another instance is not told of either.
 const OWN: str = "application/x-omaplane-own"
 const MAX_TYPES: u64 = 128
 const MAX_TYPE: u64 = 255
@@ -68,23 +95,13 @@ struct OuterClip {
     /// Of the last key or button: what setting a selection is allowed by.
     serial: u32 = 0
     mark: str = ""
-    news: Vec<host.api.Clip> = []
+    news: Vec<Clip> = []
 }
 
 extern service ClipTables {
     @c_symbol("wl_data_device_manager_interface") fn manager() -> std.ffi.CFn<u64>
     @c_symbol("wl_data_source_interface") fn source() -> std.ffi.CFn<u64>
     @c_symbol("wl_data_device_interface") fn device() -> std.ffi.CFn<u64>
-}
-
-/// An interface from the host's lists, for what libwayland does not carry. `types`: what an event makes (its
-/// offer).
-priv fn lists(name: std.ffi.CStr, requests: [(std.ffi.CStr, std.ffi.CStr, str)], events: [(std.ffi.CStr, std.ffi.CStr, str)], types: u64) -> u64 needs { Sys, std.Unsafe } {
-    let r: Vec<(std.ffi.CStr, std.ffi.CStr)> = []
-    let e: Vec<(std.ffi.CStr, std.ffi.CStr)> = []
-    for m in requests { r.push((m.0, m.1)) }
-    for m in events { e.push((m.0, m.1)) }
-    interface(name, r, e, types)
 }
 
 /// The array of interfaces for a device's events, which make offers of `offer`.
@@ -103,17 +120,17 @@ fn Wayland.clip_global(mut w: Wayland, registry: u64, name: u32, named: u64, ver
         return true
     }
     if Sys.strcmp(named, c"zwp_primary_selection_device_manager_v1") == 0 {
-        let table = lists(c"zwp_primary_selection_device_manager_v1", host.wire.PRIMARY_MANAGER_REQUESTS, [], Sys.calloc(8, 8))
+        let table = interface(c"zwp_primary_selection_device_manager_v1", PRIMARY_MANAGER_REQUESTS, [], Sys.calloc(8, 8))
         w.clip.boards[1].manager = bind(registry, name, table, c"zwp_primary_selection_device_manager_v1", 1)
         return true
     }
     if Sys.strcmp(named, c"ext_data_control_manager_v1") == 0 {
-        let table = lists(c"ext_data_control_manager_v1", host.wire.CONTROL_MANAGER_REQUESTS, [], Sys.calloc(8, 8))
+        let table = interface(c"ext_data_control_manager_v1", CONTROL_MANAGER_REQUESTS, [], Sys.calloc(8, 8))
         w.clip.ext = bind(registry, name, table, c"ext_data_control_manager_v1", 1)
         return true
     }
     if Sys.strcmp(named, c"zwlr_data_control_manager_v1") == 0 {
-        let table = lists(c"zwlr_data_control_manager_v1", host.wire.CONTROL_MANAGER_REQUESTS, [], Sys.calloc(8, 8))
+        let table = interface(c"zwlr_data_control_manager_v1", CONTROL_MANAGER_REQUESTS, [], Sys.calloc(8, 8))
         w.clip.wlr = bind(registry, name, table, c"zwlr_data_control_manager_v1", std.num.min(version, 2))
         return true
     }
@@ -124,9 +141,9 @@ fn Wayland.clip_global(mut w: Wayland, registry: u64, name: u32, named: u64, ver
 fn Wayland.control_device(mut w: Wayland, win: u64, seat: u64) needs { Wl, Sys, WlTables, std.Unsafe } {
     let ext = w.clip.ext != 0
     let manager = if ext { w.clip.ext } else { w.clip.wlr }
-    let offers = lists(if ext { c"ext_data_control_offer_v1" } else { c"zwlr_data_control_offer_v1" }, host.wire.PRIMARY_OFFER_REQUESTS, host.wire.PRIMARY_OFFER_EVENTS, Sys.calloc(8, 8))
-    let devices = lists(if ext { c"ext_data_control_device_v1" } else { c"zwlr_data_control_device_v1" }, host.wire.CONTROL_DEVICE_REQUESTS, host.wire.CONTROL_DEVICE_EVENTS, making(offers))
-    let sources = lists(if ext { c"ext_data_control_source_v1" } else { c"zwlr_data_control_source_v1" }, host.wire.PRIMARY_SOURCE_REQUESTS, host.wire.PRIMARY_SOURCE_EVENTS, Sys.calloc(8, 8))
+    let offers = interface(if ext { c"ext_data_control_offer_v1" } else { c"zwlr_data_control_offer_v1" }, PRIMARY_OFFER_REQUESTS, PRIMARY_OFFER_EVENTS, Sys.calloc(8, 8))
+    let devices = interface(if ext { c"ext_data_control_device_v1" } else { c"zwlr_data_control_device_v1" }, CONTROL_DEVICE_REQUESTS, CONTROL_DEVICE_EVENTS, making(offers))
+    let sources = interface(if ext { c"ext_data_control_source_v1" } else { c"zwlr_data_control_source_v1" }, PRIMARY_SOURCE_REQUESTS, PRIMARY_SOURCE_EVENTS, Sys.calloc(8, 8))
     // get_data_device
     let device = request(manager, 1, devices, [0u64, seat])
     listen(device, CLIP_CONTROL, win)
@@ -147,8 +164,8 @@ fn Wayland.clip_devices(mut w: Wayland, win: u64, seat: u64) needs { Wl, Sys, Wl
         let (devices, sources) = if board == 0 {
             (ClipTables.device().raw(), ClipTables.source().raw())
         } else {
-            let offers = lists(c"zwp_primary_selection_offer_v1", host.wire.PRIMARY_OFFER_REQUESTS, host.wire.PRIMARY_OFFER_EVENTS, Sys.calloc(8, 8))
-            (lists(c"zwp_primary_selection_device_v1", host.wire.PRIMARY_DEVICE_REQUESTS, host.wire.PRIMARY_DEVICE_EVENTS, making(offers)), lists(c"zwp_primary_selection_source_v1", host.wire.PRIMARY_SOURCE_REQUESTS, host.wire.PRIMARY_SOURCE_EVENTS, Sys.calloc(8, 8)))
+            let offers = interface(c"zwp_primary_selection_offer_v1", PRIMARY_OFFER_REQUESTS, PRIMARY_OFFER_EVENTS, Sys.calloc(8, 8))
+            (interface(c"zwp_primary_selection_device_v1", PRIMARY_DEVICE_REQUESTS, PRIMARY_DEVICE_EVENTS, making(offers)), interface(c"zwp_primary_selection_source_v1", PRIMARY_SOURCE_REQUESTS, PRIMARY_SOURCE_EVENTS, Sys.calloc(8, 8)))
         }
         // get_data_device, get_device
         let device = request(b.manager, 1, devices, [0u64, seat])
@@ -208,7 +225,7 @@ fn Wayland.describe(mut w: Wayland, win: u64, offer: u64) needs { Wl, WlTables }
     w.clip.coming.push(Coming { offer })
 }
 
-fn Wayland.tell(mut w: Wayland, move c: host.api.Clip) {
+fn Wayland.tell(mut w: Wayland, move c: Clip) {
     w.clip.news.push(move c)
     // wakes the loop
     w.push(CLIP, 0, 0.0, 0.0)
@@ -290,12 +307,12 @@ fn Wayland.take_outside(mut w: Wayland, board: u64, kind: str, fd: i32) needs { 
     let _ = Sys.close(fd)
 }
 
-fn clip_news(win: u64) -> Vec<host.api.Clip> {
-    std.hot.with_box_mut<Wayland, Vec<host.api.Clip>>(win, { (mut w: Wayland) -> Vec<host.api.Clip> => std.mem.take(mut w.clip.news) })
+fn clip_news(win: u64) -> Vec<Clip> {
+    std.hot.with_box_mut<Wayland, Vec<Clip>>(win, { (mut w: Wayland) -> Vec<Clip> => std.mem.take(mut w.clip.news) })
 }
 
-/// What the apps have copied (`Offer`) or want of what is selected outside (`Take`).
-fn clip_say(win: u64, move c: host.api.Clip) needs { Wl, Sys, WlTables, std.Unsafe } {
+/// What to offer outside (`Offer`), or what is wanted of what is selected there (`Take`).
+fn clip_say(win: u64, move c: Clip) needs { Wl, Sys, WlTables, std.Unsafe } {
     let .Some(w) = std.hot.try_box_take<Wayland>(win) else { return }
     match c {
         .Offer { board, types } => { if board < 2 { w.offer_outside(win, board.to_u64(), types) } }

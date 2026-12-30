@@ -179,7 +179,7 @@ part_apps() {
 
 # what is selected, asked by this command, is these words
 is() { [ "$("${@:2}" --no-newline 2>/dev/null)" = "$1" ]; }
-offers_picture() { inside wl-paste --list-types 2>/dev/null | grep -qx image/png; }
+offers_picture() { grep -qx image/png < <(inside wl-paste --list-types 2>/dev/null); }
 
 # The sway outside and the desk while it has no keys: another workspace there, which hides it
 around() {
@@ -199,6 +199,7 @@ around() {
 
   # a program outside that says when it is asked for bytes: a picture nobody pastes is not read
   app around
+  # shellcheck disable=SC2086 # a command and its arguments
   LIMIT=40 outside $clipper "$dir/around.log" "$dir/around.fifo" control >"$dir/around.out" 2>&1 &
   tell around copy clipboard "image/png=@$dir/big"
   holds "the picture's type did not arrive" offers_picture
@@ -211,6 +212,7 @@ around() {
   # it ends while a paste waits for it: neither that nor the desk hangs
   n=$(lines around)
   tell around copy clipboard "$TEXT=never"
+  # shellcheck disable=SC2016 # eval expands it
   holds "the type did not arrive" eval 'inside wl-paste --list-types 2>/dev/null | grep -qxF "$TEXT"'
   inside wl-paste -t "$TEXT" >"$dir/waited" 2>&1 &
   waiting=$!

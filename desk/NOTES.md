@@ -200,7 +200,7 @@ wrapping, a text field, the atlas's smaller levels and the cross-fade for a movi
 
 ## The window and the graphics card
 
-`src/window.blood` calls libwayland-client, libxkbcommon and libc directly (with key repeat, the wheel and a time
+`../outside/src/window.blood` calls libwayland-client, libxkbcommon and libc directly (with key repeat, the wheel and a time
 limit on the wait, about 470 lines and 75 of tests); protocol tables are data in Blood, held against `wayland-scanner`
 by a test; one dispatcher takes every event. Awkward: no `offset_of`; a Blood value has no address to give C, so
 what C keeps is `calloc`ed; `std.Unsafe` can only be provided at `main`, in a test or a needs-free export.
@@ -785,7 +785,7 @@ drag no longer snaps to the nearest free place; `app.move` (the action) still do
 - Before: nothing went anywhere. No app was offered a selection, inside or from outside, and there was no primary
   selection at all.
 - One message both ways, `host.api.Clip`: `Offer` (these types can be had) and `Take` (write that type into this
-  pipe). `src/clip.blood` carries it between host and window; `src/outer_clip.blood` speaks to the desktop.
+  pipe). `src/clip.blood` carries it between host and window; `../outside/src/outer_clip.blood` speaks to the desktop.
 - **Our own offer comes back to us:** the source we set outside carries a type `application/x-omaplane-own;<time>`;
   an offer outside that has it is ours and is not offered inside again.
 - A copy inside is checked against the last copy's serial, so a test must give the app input after anything was
