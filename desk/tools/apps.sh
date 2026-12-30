@@ -13,6 +13,8 @@
 # pictures: each pixel of an app and its menu on the screen, memory over its frames, the window closed.
 # border:   a Shift double click fills the view with a border round the window: its size, its text as sharp, nothing
 #           drawn at rest, nothing done from the border; to the screen's edges and back, undone, left and returned to.
+# second:   a window that comes from the one in use: beside it, with keys and view, and back when it closes; only
+#           placed while another app is in use; resting on it where the desk is crowded.
 # view:     the desk itself: the window is the offscreen picture; lean, turn, zoom, pan and back; hits while turned.
 set -euo pipefail
 # shellcheck source=window.sh
@@ -509,4 +511,58 @@ part_border() {
   until_ "with its border" "size=1872x1010 "
 }
 
-checks apps "$@" -- start term film pictures view border
+part_second() {
+  local two other x y before
+  two="python3 -I $here/../host/tools/view.py two $dir/more"
+  other="python3 -I $here/../host/tools/view.py crop"
+  run --app "$two" --app "$other" --do 'app.move slab.1 1100 200' --do 'app.move slab.2 200 600' --do 'view.set 400 300'
+  until_ "the first window" "slab.1 running at=1100,200 size=200x100"
+  until_ "another app" "slab.2 running at=200,600 "
+  settle
+  read -r x y <<<"$(on1_of slab.1 100 50)"
+  click "$x" "$y"
+  await "the first has the keys" apps "keys 1 "
+  settle
+  before=$(view)
+  touch "$dir/more"
+  until_ "its second window beside it" "slab.3 running at=1380,200 "
+  await "which has the keys" apps "keys 3 "
+  settle
+  [ "$(view)" != "$before" ] || fail "the view did not go to the new window: $(view)"
+  grim "$dir/beside.png"
+  rm "$dir/more"
+  gone "the second window did not close" slab.3
+  await "closed: the keys are back" apps "keys 1 "
+  settle
+  [ "$(view)" = "$before" ] || fail "closed: the view is $(view), was $before"
+
+  read -r x y <<<"$(on1_of slab.2 100 50)"
+  click "$x" "$y"
+  await "another app has the keys" apps "keys 2 "
+  settle
+  before=$(view)
+  touch "$dir/more"
+  until_ "placed beside all the same" "slab.4 running at=1380,200 "
+  settle
+  has "the keys were taken from the app in use" apps "keys 2 "
+  [ "$(view)" = "$before" ] || fail "the view left the app in use: $(view), was $before"
+  rm "$dir/more"
+  gone "the second window did not close" slab.4
+
+  # a cube on each side of it: no free ground right next to it
+  run --app "$two" --do 'app.move slab.1 1100 200' \
+    --do 'thing.start cube' --do 'app.move thing.2 1400 160' --do 'thing.start cube' --do 'app.move thing.3 880 160' \
+    --do 'thing.start cube' --do 'app.move thing.4 1120 380' --do 'thing.start cube' --do 'app.move thing.5 1120 -90' \
+    --do 'view.set 1200 300'
+  until_ "the window among cubes" "slab.1 running at=1100,200 "
+  read -r x y <<<"$(on1_of slab.1 100 50)"
+  click "$x" "$y"
+  await "it has the keys" apps "keys 1 "
+  touch "$dir/more"
+  until_ "resting on the first, down and right" "slab.6 running at=1154,254 "
+  await "with the keys" apps "keys 6 "
+  [[ "$(plane)" =~ \|\ slab\.6\ [^|]*\ floating ]] || fail "it does not rest on the first: $(plane)"
+  grim "$dir/crowded.png"
+}
+
+checks apps "$@" -- start term film pictures view border second
