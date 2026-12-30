@@ -16,8 +16,64 @@ struct Looking {
     /// When the last picture of a movement was drawn (0: at rest), and when a frame was last asked for.
     last: u64 = 0
     asked_at: u64 = 0
-    /// The window's size, when the card has had no room for it.
+    /// The window's size, when the card has had no room for it; whether it has said a size at all.
     want: Option<(u32, u32)> = .None
+    sized: bool = false
+}
+
+/// Where a screen's view looked, kept under the screen's name while the desk runs.
+struct Looked { screen: str, camera: desk.geom.Camera, w: u32, h: u32 }
+
+/// The screens that are to get a window: those with no view and none closed by the person.
+fn unviewed(screens: Vec<str>, viewed: Vec<str>, shut: Vec<str>) -> Vec<str> {
+    let out: Vec<str> = []
+    for s in screens { if !s.is_empty() && !viewed.contains(s) && !shut.contains(s) { out.push(s.clone()) } }
+    out
+}
+
+/// A window and a view for the screen `name`, looking as the one it had before, or else as the one at hand.
+fn Page.view_on_screen(mut p: Page, win: u64, name: str) needs { desk.ffi.Win } {
+    let n = desk.ffi.Win.add(win, p.v.w, p.v.h, name, true)
+    if n == 0 { return }
+    let view = p.new_view()
+    for k in p.looked {
+        if k.screen != name { continue }
+        view.w = k.w
+        view.h = k.h
+        view.camera = k.camera
+        view.framed = true
+    }
+    p.views.push(Looking { n, screen: name.clone(), view })
+    p.see_away()
+}
+
+/// Keeps where view `i` looks, under its screen's name.
+fn Page.keep_looked(mut p: Page, i: u64) {
+    if i >= p.views.len() || p.views[i].screen.is_empty() { return }
+    let name = p.views[i].screen.clone()
+    let back = p.at
+    p.turn_to(i)
+    let k = Looked { screen: name.clone(), camera: p.v.camera, w: p.v.w, h: p.v.h }
+    p.turn_to(back)
+    p.looked.retain { x => x.screen != name }
+    p.looked.push(move k)
+}
+
+/// The screens are others: each new one gets a window, and then each gone one's view ends.
+fn Page.screens_changed(mut p: Page, win: u64, g: u64, names: Vec<str>) needs { desk.ffi.Win, desk.ffi.Gpu, host.wire.Wire, host.wire.Server, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    // one gone and back is new
+    p.shut.retain { s => names.contains(s) }
+    let viewed: Vec<str> = []
+    for w in p.views { viewed.push(w.screen.clone()) }
+    // without a screen's name at the start there is one window, of whichever: no other is added to it
+    if p.all_screens && !(p.views.len() == 1 && p.views[0].screen.is_empty()) { for name in unviewed(names, viewed, p.shut) { p.view_on_screen(win, name) } }
+    let i: u64 = 0
+    while i < p.views.len() {
+        if p.views.len() > 1 && !p.views[i].screen.is_empty() && !names.contains(p.views[i].screen) {
+            p.keep_looked(i)
+            p.end_view(win, g, i)
+        } else { i += 1 }
+    }
 }
 
 /// Works on the view of window `i` from now.
@@ -27,6 +83,78 @@ fn Page.turn_to(mut p: Page, i: u64) {
     std.mem.swap(mut p.v, mut p.views[at].view)
     std.mem.swap(mut p.v, mut p.views[i].view)
     p.at = i
+    p.see_away()
+}
+
+/// Tells the plane what the views but this one do with windows, and gives each window the size it has in this one.
+fn Page.see_away(mut p: Page) {
+    let away = Away {}
+    for i in 0..p.views.len() {
+        if i == p.at { continue }
+        away.views += 1
+        if p.views[i].view.of_plane.large is .Some(l) {
+            away.filled.push(l.id)
+            if !p.views[i].view.of_plane.covered() { away.rising.push(l.id) }
+        }
+        for layer in p.views[i].view.of_plane.held { away.held.push(layer.surface) }
+    }
+    p.plane.away = move away
+    p.plane.shrink(p.v.of_plane)
+}
+
+/// The view but this one that is filled with `id`.
+fn Page.holder(p: Page, id: u32) -> Option<u64> {
+    for i in 0..p.views.len() { if i != p.at && p.views[i].view.of_plane.is_large(id) { return .Some(i) } }
+    .None
+}
+
+/// Works on the view that is filled with `id`, when that is another than this; answers the one to turn back to.
+fn Page.turn_to_holder(mut p: Page, id: u32) -> u64 {
+    let back = p.at
+    if !p.v.of_plane.is_large(id) && p.holder(id) is .Some(i) { p.turn_to(i) }
+    back
+}
+
+/// Fills this view with what fills another, as it filled that: maximised, or in its own full screen.
+fn Page.take_over(mut p: Page, id: u32) -> bool needs { host.wire.Wire, host.wire.Server } {
+    if p.v.of_plane.is_large(id) { return false }
+    let .Some(k) = p.holder(id) else { return false }
+    let .Some(l) = p.views[k].view.of_plane.large else { return false }
+    let .Some(i) = p.plane.slab_index(id) else { return false }
+    p.enlarge(i, l.how)
+    true
+}
+
+/// Every view but this one lets go of `id`, which fills it.
+fn Page.free_elsewhere(mut p: Page, id: u32) {
+    let back = p.at
+    for i in 0..p.views.len() {
+        if i == back || !p.views[i].view.of_plane.is_large(id) { continue }
+        p.turn_to(i)
+        p.release_large()
+        p.views[i].dirty = true
+        p.turn_to(back)
+    }
+}
+
+/// Whether another view than this is inside thing `id`.
+fn Page.stepped_elsewhere(p: Page, id: u32) -> bool {
+    for i in 0..p.views.len() { if i != p.at && p.views[i].view.inside is .Some(t) && t.id == id { return true } }
+    false
+}
+
+/// The views but this one that are inside thing `id` step out.
+fn Page.step_out_elsewhere(mut p: Page, id: u32) needs { std.sys.Fs } {
+    let back = p.at
+    for i in 0..p.views.len() {
+        if i == back { continue }
+        p.turn_to(i)
+        if p.inside_id() == id {
+            p.step_out()
+            p.views[i].dirty = true
+        }
+    }
+    p.turn_to(back)
 }
 
 /// The place in the list of window `n`.
@@ -64,6 +192,14 @@ fn Page.others_old(mut p: Page) {
     p.turn_to(back)
 }
 
+/// What all views show has changed, on whichever of them: all build and draw again.
+fn Page.tell_all(mut p: Page) {
+    if !std.mem.replace(mut p.all_changed, false) || p.views.len() < 2 { return }
+    p.others_old()
+    p.all_old()
+    p.views[p.at].dirty = true
+}
+
 /// After the plane has heard of the apps: the other views let go of what is gone, and do what waited for an app.
 fn Page.others_settle(mut p: Page) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
     if p.views.len() < 2 { return }
@@ -89,6 +225,33 @@ fn Page.in_sight_anywhere(mut p: Page) -> Vec<u32> {
         if i == back { continue }
         p.turn_to(i)
         for win in p.in_sight() { if !out.contains(win) { out.push(win) } }
+    }
+    p.turn_to(back)
+    out
+}
+
+/// The things any view shows.
+fn Page.things_seen_anywhere(mut p: Page) -> Vec<u32> {
+    let back = p.at
+    let out: Vec<u32> = []
+    for i in 0..std.num.max(p.views.len(), 1) {
+        p.turn_to(i)
+        for t in p.plane.things { if !out.contains(t.id) && p.thing_seen(t) { out.push(t.id) } }
+    }
+    p.turn_to(back)
+    out
+}
+
+/// How much of each thing is heard: the most any view has it. Where from is the view's with the keyboard, which
+/// is the one at hand (ambient.blood).
+fn Page.nearest(mut p: Page) -> Vec<f32> {
+    let back = p.at
+    let out: Vec<f32> = []
+    for t in p.plane.things { out.push(p.nearness(t)) }
+    for i in 0..p.views.len() {
+        if i == back { continue }
+        p.turn_to(i)
+        for k in 0..p.plane.things.len() { out[k] = std.f32.max(out[k], p.nearness(p.plane.things[k])) }
     }
     p.turn_to(back)
     out
@@ -141,6 +304,7 @@ fn Page.end_view(mut p: Page, win: u64, g: u64, i: u64) needs { desk.ffi.Win, de
     p.let_fall()
     p.app_leave()
     let _ = p.restore_large()
+    p.leave_inside()
     p.turn_to(other)
     // the card lets go of the window before it goes
     if g != 0 && p.views[i].target != 0 {
@@ -149,6 +313,8 @@ fn Page.end_view(mut p: Page, win: u64, g: u64, i: u64) needs { desk.ffi.Win, de
     }
     let n = p.views[i].n
     desk.ffi.Win.close(win, n)
+    // what it holds outside: its clock's timer
+    if p.views[i].view.hud.clock.timer >= 0 { let _ = launch.Posix.close(p.views[i].view.hud.clock.timer) }
     p.views.retain { v => v.n != n }
     if p.at > i { p.at -= 1 }
     if p.keys_at == i {
@@ -158,6 +324,7 @@ fn Page.end_view(mut p: Page, win: u64, g: u64, i: u64) needs { desk.ffi.Win, de
     } else if p.keys_at > i {
         p.keys_at -= 1
     }
+    p.see_away()
     p.all_old()
     p.views[p.at].dirty = true
     p.others_old()

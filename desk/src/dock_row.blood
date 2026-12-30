@@ -12,7 +12,6 @@ struct DockDrag { key: str, from: [f32; 2], x: f32, going: bool }
 struct Target { item: desk.dock.Item, r: desk.geom.Rect, object: u32 = 0, high: f32 = 0.0, more: bool = false, under: bool = false }
 
 struct Dock {
-    order: desk.dock.Order = desk.dock.Order {},
     /// What is open, as last read, and the keys made of it.
     open: Vec<desk.dock.Open> = [],
     items: Vec<desk.dock.Item> = [],
@@ -29,6 +28,11 @@ struct Dock {
     menu_of: str = ""
     wants: Option<(str, bool)> = .None
     layout: desk.dock.Layout
+}
+
+/// The apps kept in the dock and their order: one for all views (`Page.pins`).
+struct Pins {
+    order: desk.dock.Order = desk.dock.Order {},
     /// The orders it has had, for undo, and which is in use.
     versions: Vec<desk.dock.Order> = []
     version: u32 = 0
@@ -88,7 +92,7 @@ fn Page.dock_open(p: Page) -> Vec<desk.dock.Open> {
 /// Reads the plane again: the keys follow.
 fn Page.dock_gather(mut p: Page) {
     p.v.dock.open = p.dock_open()
-    let items = p.v.dock.order.items(p.v.dock.open)
+    let items = p.pins.order.items(p.v.dock.open)
     // a kept app that is not open is as installed, or as the object it was (a closed one keeps its card)
     for it in mut items {
         if !it.open.is_empty() { continue }
@@ -154,7 +158,7 @@ fn Page.dock_mind(mut p: Page) {
 /// Where the row's keys lie in `at`, as what can be pressed: a row narrower than it stands to its corner's side,
 /// or in its middle.
 fn Page.row_mind(mut p: Page, at: desk.geom.Rect) {
-    let kept: u64 = p.v.dock.order.kept.len()
+    let kept: u64 = p.pins.order.kept.len()
     let row = desk.dock.layout(at.w, p.v.dock.items.len(), kept)
     let (sx, sy) = desk.hud.side(p.v.hud.trays[desk.hud.DOCK].place)
     let layout = row.clone().at(std.f32.floor(at.x + (at.w - row.panel.w) * 0.5 * (1.0 + sx)), if sy < 0.0 { at.y } else { at.y + at.h - row.panel.h })
@@ -238,7 +242,7 @@ fn Page.dock_open_one(mut p: Page, it: desk.dock.Item) -> desk.act.Answer needs 
 fn Page.dock_press(mut p: Page, it: desk.dock.Item) -> desk.act.Answer needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
     let one: u32 = if it.open.len() == 1 { it.open[0].0 } else { 0u32 }
     // a miniature is not all of it in view: its key fills the view with it rather than going back
-    let seen = one != 0 && p.plane.coming_index(one) is .None && p.whole_in_view(one) && (p.v.of_plane.is_large(one) || !p.plane.maxed(one))
+    let seen = one != 0 && p.plane.coming_index(one) is .None && p.whole_in_view(one) && (p.v.of_plane.is_large(one) || !p.plane.maxed(one)) && p.holder(one) is .None
     match desk.dock.press(it, p.dock_in_use(), seen) {
         .Start => p.dock_open_one(it)
         .Go(id) => {
@@ -259,25 +263,27 @@ fn Page.dock_press(mut p: Page, it: desk.dock.Item) -> desk.act.Answer needs { h
 
 /// A change of the order by hand: a step of undo.
 fn Page.dock_changed(mut p: Page, move was: desk.dock.Order) -> desk.act.Answer {
-    if desk.dock.written(was.kept) == desk.dock.written(p.v.dock.order.kept) && was.came == p.v.dock.order.came { return desk.act.done() }
-    let at = p.v.dock.version.to_u64()
-    if at >= p.v.dock.versions.len() { p.v.dock.versions.push(move was) } else { p.v.dock.versions[at] = move was }
-    p.v.dock.versions.truncate(at + 1)
-    p.v.dock.versions.push(p.v.dock.order.clone())
-    p.v.dock.version = (p.v.dock.versions.len() - 1).to_u32()
+    if desk.dock.written(was.kept) == desk.dock.written(p.pins.order.kept) && was.came == p.pins.order.came { return desk.act.done() }
+    let at = p.pins.version.to_u64()
+    if at >= p.pins.versions.len() { p.pins.versions.push(move was) } else { p.pins.versions[at] = move was }
+    p.pins.versions.truncate(at + 1)
+    p.pins.versions.push(p.pins.order.clone())
+    p.pins.version = (p.pins.versions.len() - 1).to_u32()
     p.dock_gather()
     p.dock_marked()
+    p.all_changed = true
     undoable()
 }
 
 /// The order as it was at version `at` (undo and redo).
 fn Page.dock_back(mut p: Page, at: u32) {
-    if at.to_u64() >= p.v.dock.versions.len() || at == p.v.dock.version { return }
-    p.v.dock.versions[p.v.dock.version.to_u64()] = p.v.dock.order.clone()
-    p.v.dock.order = p.v.dock.versions[at.to_u64()].clone()
-    p.v.dock.version = at
+    if at.to_u64() >= p.pins.versions.len() || at == p.pins.version { return }
+    p.pins.versions[p.pins.version.to_u64()] = p.pins.order.clone()
+    p.pins.order = p.pins.versions[at.to_u64()].clone()
+    p.pins.version = at
     p.dock_gather()
     p.dock_marked()
+    p.all_changed = true
 }
 
 fn Page.dock_action(mut p: Page, verb: desk.act.Verb, c: desk.act.Call) -> desk.act.Answer needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
@@ -291,13 +297,13 @@ fn Page.dock_action(mut p: Page, verb: desk.act.Verb, c: desk.act.Call) -> desk.
         .DockPress => p.dock_press(it)
         .DockNew => p.dock_open_one(it)
         .DockKeep => {
-            let was = p.v.dock.order.clone()
-            p.v.dock.order.keep(it, c.is_on("on") ?? !it.kept, p.v.dock.order.kept.len())
+            let was = p.pins.order.clone()
+            p.pins.order.keep(it, c.is_on("on") ?? !it.kept, p.pins.order.kept.len())
             p.dock_changed(move was)
         }
         .DockMove => {
-            let was = p.v.dock.order.clone()
-            p.v.dock.order.put(it, (c.number("place") ?? 0.0).to_u64())
+            let was = p.pins.order.clone()
+            p.pins.order.put(it, (c.number("place") ?? 0.0).to_u64())
             p.dock_changed(move was)
         }
         _ => {
@@ -548,7 +554,7 @@ fn Page.dock_event(mut p: Page, ev: desk.ffi.Event) -> bool needs { host.wire.Wi
 /// The keys as drawn: during a drag, as they would be with the dragged one dropped where the pointer is.
 fn Page.dock_row(p: Page) -> (Vec<desk.dock.Item>, Option<u64>) {
     if p.v.dock.drag is .Some(d) && d.going && p.dock_item(d.key) is .Some(it) {
-        let order = p.v.dock.order.clone()
+        let order = p.pins.order.clone()
         order.put(it, p.v.dock.layout.place(d.x))
         let row = order.items(p.v.dock.open)
         for i in 0..row.len() { if row[i].key == d.key { return (row, .Some(i)) } }
@@ -609,15 +615,15 @@ fn Page.dock_key_face(mut p: Page, it: desk.dock.Item, more: bool, in_use: u32, 
 fn Page.dock_read(mut p: Page) needs { std.sys.Env, std.sys.Fs } {
     let .Some(file) = state_file("dock") else { return }
     let text: str = std.sys.Fs.read_text(file) catch { std.sys.IoError { .. } | std.Malformed { .. } => { return } }
-    p.v.dock.order.kept = desk.dock.read(text)
-    p.v.dock.saved = desk.dock.written(p.v.dock.order.kept)
+    p.pins.order.kept = desk.dock.read(text)
+    p.pins.saved = desk.dock.written(p.pins.order.kept)
 }
 
 /// Writes the kept apps when they are not as written last. Why it could not, else "".
 fn Page.dock_keep(mut p: Page) -> str needs { std.sys.Env, std.os.Libc } {
-    let now = desk.dock.written(p.v.dock.order.kept)
-    if now == p.v.dock.saved { return "" }
-    p.v.dock.saved = now.clone()
+    let now = desk.dock.written(p.pins.order.kept)
+    if now == p.pins.saved { return "" }
+    p.pins.saved = now.clone()
     let .Some(file) = state_file("dock") else { return "" }
     let why: str = ""
     try {

@@ -177,7 +177,8 @@ fn live(mut p: Page, o: Opts, move films: Vec<Movie>, jobs: std.sync.Channel<Ico
     let written = p.plane.written()
     p.meet_sound()
     if filming { p.film_opens(films[0]) }
-    p.open_views(win, o.all_screens && !scripted)
+    p.all_screens = o.all_screens && !scripted
+    p.open_views(win, p.all_screens)
     // when the things next move (0: none does, or a picture is still on its way), and whether they just did
     let turning: u64 = 0
     let turned = false
@@ -281,6 +282,10 @@ fn live(mut p: Page, o: Opts, move films: Vec<Movie>, jobs: std.sync.Channel<Ico
             p.plane.retry()
             for i in 0..p.views.len() {
                 p.turn_to(i)
+                // a window the card had no room for
+                if g != 0 && p.views[i].target == 0 && p.views[i].sized {
+                    if !p.add_target(g, win, i) { again = std.perf.now_ns() + RETRY_PERIOD }
+                }
                 if p.views[i].want is .Some(size) && desk.ffi.Gpu.choose(g, p.views[i].target) && p.window_size(g, size.0, size.1) { p.views[i].want = .None }
                 p.views[i].dirty = true
             }
@@ -292,11 +297,15 @@ fn live(mut p: Page, o: Opts, move films: Vec<Movie>, jobs: std.sync.Channel<Ico
         let kind = if of.is_none() { desk.ffi.TIMER } else { ev.kind }
         if kind == desk.ffi.CLOSE {
             if p.views.len() < 2 { break }
+            // closed by the person: its screen gets none again until it has been away
+            p.shut.push(p.views[at].screen.clone())
+            p.keep_looked(at)
             p.end_view(win, g, at)
         } else if kind == desk.ffi.SIZE {
             let w = ev.x.to_u32()
             let h = ev.y.to_u32()
             let n = p.views[at].n
+            p.views[at].sized = true
             if filming {
                 // the film's own size, drawn beside the window: what sway makes of that is no matter
                 if g == 0 {
@@ -322,8 +331,10 @@ fn live(mut p: Page, o: Opts, move films: Vec<Movie>, jobs: std.sync.Channel<Ico
                 if p.plane.apps is .Some(apps) && desk.ffi.Imports.card(g) is .Some(card) { apps.card(move card) }
             } else if p.views[at].target == 0 {
                 let _ = p.window_size(0, w, h)
-                p.views[at].target = desk.ffi.Gpu.add(g, desk.ffi.Win.display(win), desk.ffi.Win.surface_of(win, n), p.v.w, p.v.h)
-                if p.views[at].target == 0 { std.sys.Stdio.eprintln("desk: no room on the card for the window of ${p.views[at].screen}") }
+                if !p.add_target(g, win, at) {
+                    std.sys.Stdio.eprintln("desk: no room on the card for the window of ${p.views[at].screen}")
+                    if again == 0 { again = std.perf.now_ns() + RETRY_PERIOD }
+                }
             }
             // with several windows none waits for another to give a picture back
             if !filming && desk.ffi.Gpu.choose(g, p.views[at].target) && p.views.len() > 1 && !desk.ffi.Gpu.paced(g, true) {
@@ -335,13 +346,10 @@ fn live(mut p: Page, o: Opts, move films: Vec<Movie>, jobs: std.sync.Channel<Ico
         } else if kind == desk.ffi.SCREENS || kind == desk.ffi.SCALE {
             let screens = desk.ffi.Win.screens(win)
             if stats { tell(mut said, "screens", desk.ffi.screens_line(screens))? }
-            // a screen that is gone takes its view with it; one that comes gets none yet
+            // a screen that is gone takes its view with it; one that comes, or comes back, gets one
             let names: Vec<str> = []
             for s in screens { names.push(s.name.clone()) }
-            let i: u64 = 0
-            while i < p.views.len() {
-                if p.views.len() > 1 && !p.views[i].screen.is_empty() && !names.contains(p.views[i].screen) { p.end_view(win, g, i) } else { i += 1 }
-            }
+            p.screens_changed(win, g, names)
         } else if kind == desk.ffi.CLIP {
             p.clip_in(win)
         } else if kind == desk.ffi.FRAME {
@@ -382,7 +390,8 @@ fn live(mut p: Page, o: Opts, move films: Vec<Movie>, jobs: std.sync.Channel<Ico
         }
         // their feeds come and go with the things, and what they have said is taken in
         p.feed_mind()
-        if p.v.things_old { p.others_old() }
+        // a look, a setting, the dock or what a feed said is shown on all views
+        p.tell_all()
         p.icons.pump(jobs, done, if p.plane.launchers.is_empty() { 0 } else { p.plane.launchers[0].generation })
         if playing && started && !p.live_turn(win, mut films[0])? { break }
         p.ambient_mind(voices)
@@ -550,7 +559,7 @@ fn live(mut p: Page, o: Opts, move films: Vec<Movie>, jobs: std.sync.Channel<Ico
             p.turn_to(p.keys_at)
         }
         if again == 0 && g != 0 && desk.ffi.Gpu.short(g) { again = std.perf.now_ns() + RETRY_PERIOD }
-        p.plane.note_places(p.v.of_plane)
+        p.plane.note_places()
     }
     // however it ended, ffmpeg is waited for: the file is whole then
     if filming { films[0].close(p.clock)? }
@@ -559,8 +568,19 @@ fn live(mut p: Page, o: Opts, move films: Vec<Movie>, jobs: std.sync.Channel<Ico
     if g != 0 { desk.ffi.Gpu.close(g) }
 }
 
+/// A target on the card for the window of view `i`, the one at hand; false when there is no room for it now.
+fn Page.add_target(mut p: Page, g: u64, win: u64, i: u64) -> bool needs { desk.ffi.Gpu, desk.ffi.Win, std.sys.Stdio } {
+    let n = p.views[i].n
+    p.views[i].target = desk.ffi.Gpu.add(g, desk.ffi.Win.display(win), desk.ffi.Win.surface_of(win, n), p.v.w, p.v.h)
+    if p.views[i].target == 0 { return false }
+    // with several windows none waits for another to give a picture back
+    if desk.ffi.Gpu.choose(g, p.views[i].target) && !desk.ffi.Gpu.paced(g, true) { std.sys.Stdio.eprintln("desk: the window of ${p.views[i].screen} may hold the others up") }
+    p.views[i].dirty = true
+    true
+}
+
 /// The window the desk starts with, or with `all` one full screen on each screen (the first one closed).
-fn Page.open_views(mut p: Page, win: u64, all: bool) needs { desk.ffi.Win, std.sys.Env, std.sys.Fs } {
+fn Page.open_views(mut p: Page, win: u64, all: bool) needs { desk.ffi.Win } {
     let screens: Vec<desk.ffi.OuterScreen> = if all { desk.ffi.Win.screens(win) } else { [] }
     for s in screens {
         let n = desk.ffi.Win.add(win, p.v.w, p.v.h, s.name, true)
@@ -574,11 +594,8 @@ fn Page.open_views(mut p: Page, win: u64, all: bool) needs { desk.ffi.Win, std.s
         return
     }
     desk.ffi.Win.close(win, desk.ffi.FIRST)
-    for i in 1..p.views.len() {
-        p.turn_to(i)
-        p.dock_read()
-    }
     p.turn_to(0)
+    p.see_away()
 }
 
 /// Whether an event of kind `kind` may have changed the plane, and not this view alone.

@@ -162,6 +162,10 @@ struct Plane {
     uses: u32 = 0
     /// What a hand or an undo moves now (lift.blood).
     moved: Vec<u32> = []
+    /// Slabs put back from filling a view whose app has not answered yet (large.blood).
+    leaving: Vec<u32> = []
+    /// What the views but the one at hand do with windows (views.blood, `see_away`).
+    away: Away = Away {}
     /// Where those on their way are going (undo.blood): a newcomer keeps off that too.
     bound: Vec<(u32, desk.geom.Rect)> = []
     /// How far the rise or the trade of places under way is, 0 to 1, and its seconds (0: none).
@@ -174,10 +178,9 @@ struct Plane {
 
 /// What of the plane's drawing is one view's own (`Viewer.of_plane`), handed to what of `Plane` needs it.
 struct OfPlane {
-    /// The app that fills the view, the slab just put back whose app has not answered yet (0: none), and the
-    /// window that is off the plane for either (large.blood).
+    /// The app that fills the view, and the window that is off the plane for it or for one just put back
+    /// (large.blood).
     large: Option<Large> = .None
-    leaving: u32 = 0
     flight: Option<Flight> = .None
     held: Vec<Layer> = []
     /// Something is stepped into (inside.blood): the desk's windows and trays have given way.
@@ -187,6 +190,10 @@ struct OfPlane {
     /// Where the pointer is that carries the drag's icon (dragging.blood).
     icon_at: [f32; 2] = [0.0, 0.0]
 }
+
+/// The windows the other views fill themselves with: how many those views are, the slabs they hold, those of
+/// them still on their way there, and the pictures kept for their flights. Nothing with one view.
+struct Away { views: u64 = 0, filled: Vec<u32> = [], rising: Vec<u32> = [], held: Vec<u64> = [] }
 
 /// What a change of the apps asks of the view.
 @derive(Copy)
@@ -293,7 +300,7 @@ fn Plane.move_window(mut pl: Plane, id: u32, x: i64, y: i64) { pl.move_to(id, [x
 
 /// Reads the apps' windows: makes and drops slabs, sends what was drawn to the card. `near` and `aspect`: what
 /// the view looks at and its width over height, for the place of a new slab.
-fn Plane.sync(mut pl: Plane, mut of: OfPlane, g: u64, near: [f32; 2], aspect: f32) -> Changed needs { desk.ffi.Shows, desk.ffi.Imports, std.sys.Fs, launch.Posix, host.wire.Wire, host.wire.Server } {
+fn Plane.sync(mut pl: Plane, of: OfPlane, g: u64, near: [f32; 2], aspect: f32) -> Changed needs { desk.ffi.Shows, desk.ffi.Imports, std.sys.Fs, launch.Posix, host.wire.Wire, host.wire.Server } {
     let out = Changed {}
     let .Some(apps) = pl.apps else { return out }
     let .Some(h) = apps.take() else { return out }
@@ -369,9 +376,9 @@ fn Plane.sync(mut pl: Plane, mut of: OfPlane, g: u64, near: [f32; 2], aspect: f3
             pl.dragged.push((id, h.windows[n].move_edges))
         }
         // put back, and its app has said what it does about that
-        let answered = of.leaving == id && h.windows[n].large_serial == 0
+        let answered = pl.leaving.contains(id) && h.windows[n].large_serial == 0
         if answered {
-            of.leaving = 0
+            pl.leaving.retain { x => x != id }
             out.solid = true
         }
         // a maximised one has its app's size, whatever it is shown at; its object keeps the normal one
@@ -382,7 +389,7 @@ fn Plane.sync(mut pl: Plane, mut of: OfPlane, g: u64, near: [f32; 2], aspect: f3
             pl.slabs[at].maxed = if maxed { .Some(Maxed { aw: w, ah: height, ..m }) } else { .None }
             if !maxed { out.solid = true }
         }
-        let large = of.is_large(id) || of.leaving == id || maxed
+        let large = of.is_large(id) || pl.away.filled.contains(id) || pl.leaving.contains(id) || maxed
         // where an empty slab stands, which its window takes
         let was = pl.object(id).outline()
         let stood: Option<[f32; 2]> = if pl.slabs[at].near.is_some() { .Some([was.cx(), was.cy()]) } else { .None }
@@ -471,6 +478,7 @@ fn Plane.sync(mut pl: Plane, mut of: OfPlane, g: u64, near: [f32; 2], aspect: f3
     h.drag_shown()
     for buffer in refused { h.import_failed(buffer) }
     for key in of.held_keys() { keys.push(key) }
+    for key in pl.away.held { keys.push(key) }
     desk.ffi.Shows.keep_only(g, keys)
     // what was replaced is read by no frame after this: the apps may have it back
     desk.ffi.Imports.settle(g)
@@ -490,7 +498,7 @@ fn Plane.sync(mut pl: Plane, mut of: OfPlane, g: u64, near: [f32; 2], aspect: f3
         if s.win == 0 || shown.contains(s.win) {
             kept.push(s.clone())
         } else {
-            pl.remember_place(of, s)
+            pl.remember_place(s)
             pl.tidy_shell(s)
             left.push(s.id)
         }
