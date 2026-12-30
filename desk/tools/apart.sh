@@ -587,7 +587,7 @@ part_own() {
   wait "$first" "$second" 2>/dev/null || true
   holds "the hosts of two killed desks do not wait" eval '[ "$(waiting)" = 2 ]'
   [ "$(stat -c %a "$XDG_RUNTIME_DIR/omaplane")" = 700 ] || fail "the folder is not the person's alone"
-  { kill -0 "$h1" "$h2" $a1 $a2; } 2>/dev/null || fail "a host or an app ended with its desk"
+  { kill -0 "$h1" "$h2" "$a1" "$a2"; } 2>/dev/null || fail "a host or an app ended with its desk"
   # two at once: each takes one, and none starts another
   build/desk --demo-sound --stats >"$dir/third.log" 2>&1 &
   third=$!
@@ -617,7 +617,7 @@ part_own() {
   kill "$desk"
   wait "$desk" 2>/dev/null || true
   holds "the host does not wait" eval '[ "$(waiting)" = 1 ]'
-  kill $a1
+  kill "$a1"
   ends "a host with neither desk nor app" "$h1"
   no_trace "$s1"
   # the socket a killed host left is taken away by the next desk
@@ -641,7 +641,7 @@ part_own() {
 part_other() {
   started=$(date +%s)
   export XDG_STATE_HOME=$dir/state
-  mkdir -m 700 -p "$XDG_RUNTIME_DIR/omaplane"
+  mkdir -m 700 "$XDG_RUNTIME_DIR/omaplane"
   timeout 40 python3 -I - "$XDG_RUNTIME_DIR/omaplane" "$dir/other.log" <<'PY' &
 import os, socket, struct, sys
 folder, log = sys.argv[1], sys.argv[2]
@@ -748,7 +748,8 @@ part_stays() {
 <body><script>let n=0;addEventListener('keydown',()=>{document.body.style.background=++n%2?'#0f0':'#00f'})</script>
 HTML
   # its profile holds links, which a build in this folder would trip over: in the session's own, gone with it
-  local browser="$(command -v chromium || command -v google-chrome-stable) --user-data-dir=$OMAPLANE_HEADLESS/chrome --ozone-platform=wayland --password-store=basic --no-first-run --no-default-browser-check --disable-background-networking --disable-component-update --proxy-server=http://127.0.0.1:9 --mute-audio --window-size=800,600 file://$dir/page.html"
+  local browser
+  browser="$(command -v chromium || command -v google-chrome-stable) --user-data-dir=$OMAPLANE_HEADLESS/chrome --ozone-platform=wayland --password-store=basic --no-first-run --no-default-browser-check --disable-background-networking --disable-component-update --proxy-server=http://127.0.0.1:9 --mute-audio --window-size=800,600 file://$dir/page.html"
   local player="$here/tools/ours.sh mpv --no-config --vo=gpu-next --gpu-context=waylandvk --ao=null --hwdec=auto-safe --loop-file=inf --autofit=640x360 --input-conf=$dir/input.conf $dir/film.mp4"
   # from afar, so that all three are in sight wherever a desk puts them
   local far='view.set 960 540 0 0 0.5'
