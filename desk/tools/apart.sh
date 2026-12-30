@@ -929,6 +929,17 @@ part_places() {
   holds "the newcomer is not there" eval '[ "$(slabs)" = 8 ]'
   listed_still "a newcomer"
   [ -z "$(comm -23 <(sort "$dir/before") <(listed | sort))" ] || fail "a newcomer moved others: $(comm -23 <(sort "$dir/before") <(listed | sort) | tr '\n' ';')"
+  # the last thing the person did is kept, though no app has said anything since
+  local x y
+  read -r x y <<<"$(seen "$(win_of slab.6)" 100 -20)"
+  listed >"$dir/before"
+  drag "$x" "$y" $((x + 60)) $((y + 40))
+  holds "slab.6 not dragged" eval '[[ "$(listed)" != *"$(grep "^slab\.6 " "$dir/before")"* ]]'
+  listed_still "dragged"
+  listed >"$dir/before"
+  gone_desk KILL
+  desk_up --do "$view"
+  same_list "dragged by its bar, then killed"
   others="$others $(children "$host")"
   stop
   say "seven windows through kills and ends of the desk: where and how they were, one terminal a shell"
