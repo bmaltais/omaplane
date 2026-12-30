@@ -100,7 +100,7 @@ part_day() {
   # the search finds it by its words
   wtype -s 100 -d 20 /
   logged "no search" "$dir/desk.log" '^front: shown true'
-  wtype -s 100 -d 20 volume
+  wtype -s 100 -d 20 mixer
   logged "not found" "$dir/desk.log" '^search: .*\[Console\] Open'
   wtype -s 100 -k Return
   is "opened by the search" "open true floats true at 1405,690"
@@ -131,7 +131,7 @@ part_day() {
   # opened in a desk that never drew it
   wtype -s 100 -d 20 /
   logged "no search" "$dir/desk.log" '^front: shown true'
-  wtype -s 100 -d 20 volume
+  wtype -s 100 -d 20 mixer
   logged "not found" "$dir/desk.log" '^search: .*\[Console\] Open'
   wtype -s 100 -k Return
   is "opened in a desk that started without it" "open true"
