@@ -36,6 +36,8 @@ struct Reel {
     sound: bool = false
     /// The earliest moment the next picture of a moved pointer may go, ns.
     due: u64 = 0
+    /// When the first picture was written, ns.
+    from: u64 = 0
     /// Whether a picture has come.
     have: bool = false
 }
@@ -146,6 +148,7 @@ fn Reel.put(mut r: Reel) -> bool needs { engine.film.Pipes, Tape } {
     let ok = engine.film.Pipes.fwrite(r.last, 1, n, r.pipe) == n && Tape.fflush(r.pipe) == 0
     restore(mut r.last, r.w, r.h, r.cursor, under)
     if ok { r.written += 1 }
+    if r.from == 0 { r.from = std.perf.now_ns() }
     r.due = std.num.max(r.due + 16666667, std.perf.now_ns())
     ok
 }
@@ -191,12 +194,14 @@ fn restore(mut picture: Vec<u8>, w: u64, h: u64, c: Cursor, under: Vec<u8>) {
 fn finish(mut r: Reel, notes: std.sync.Channel<Note>) needs { engine.film.Pipes, Tape } {
     if r.pipe == 0 { return }
     let took = r.put()
+    // the sound goes on a moment past the last picture: cut there
+    let length = (std.perf.now_ns() - r.from) / 1000000 + 50
     let ok = engine.film.Pipes.pclose(r.pipe) == 0 && took
     r.pipe = 0
     if ok {
         let path = engine.film.shell_word(r.film.path)
         let whole = engine.film.shell_word("${r.film.path}.whole")
-        let _ = runs("ffmpeg -nostdin -loglevel error -n -i $path -c copy -movflags +faststart -f mp4 $whole && mv -f $whole $path; rm -f $whole")
+        let _ = runs("ffmpeg -nostdin -loglevel error -n -i $path -c copy -t ${length}ms -movflags +faststart -f mp4 $whole && mv -f $whole $path; rm -f $whole")
     }
     let why = if ok { "" } else { "ffmpeg ended with an error (is the disk full?)" }
     let _ = notes.try_send(.Ended(why, r.written))

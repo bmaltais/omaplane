@@ -206,6 +206,8 @@ length=$(probe v stream=duration "$first")
 clock=$(awk -v a="$t1" -v b="$t0" 'BEGIN { printf "%.3f", a - b }')
 awk -v a="$length" -v b="$clock" 'BEGIN { d = a - b; exit !(d < 0.2 && d > -0.2) }' || fail "length $length s, by the clock $clock s"
 say "length $length s, by the clock $clock s"
+sound=$(probe a stream=duration "$first")
+awk -v a="$sound" -v b="$length" 'BEGIN { d = a - b; exit !(d < 0.25 && d > -0.25) }' || fail "the sound is $sound s, the pictures $length s"
 ffprobe -v error -select_streams v -show_entries packet=pts_time -of csv=p=0 "$first" | sort -n >"$out/times"
 rate=$(awk 'NR == 1 { a = $1 } { b = $1; n++ } END { printf "%.1f", (n - 1) / (b - a) }' "$out/times")
 # the most pictures in any one second
