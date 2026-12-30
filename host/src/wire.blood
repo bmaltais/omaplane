@@ -84,6 +84,10 @@ pub service Wire {
     /// Copies the rectangle of shared memory buffer `res` into a file of `size` bytes mapped at `at`, whose rows
     /// are the buffer's width, the fourth byte of XRGB set; false when the rectangle lies not in both.
     fn file_copy(res: u64, at: u64, size: u64, x: u64, y: u64, w: u64, h: u64) -> bool
+    /// Writes `data`, pixels of the file mapped at `at`, which is that large; `opaque` as `file_copy`'s.
+    fn file_put(at: u64, data: [u8], opaque: bool)
+    /// Has `Host.buffer_destroyed` called when the app destroys the buffer `res` (once, however often asked).
+    fn watch_buffer(boxes: Boxes, res: u64)
     fn readable(fd: i32) -> bool
     fn drm_open(path: str) -> i32
     fn timeline(drm: i32, fd: i32) -> u32
@@ -165,6 +169,16 @@ pub layer Wire.Libwayland: Wire needs { Wls, Xkb, Sys, Tables, DevC, std.Unsafe 
     fn file_free(fd: i32, at: u64, size: u64) { file_free(fd, at, size) }
     fn file_safe(fd: i32, size: u64) -> bool { file_safe(fd, size) }
     fn file_bytes(fd: i32, size: u64) -> Vec<u8> { file_bytes(fd, size) }
+    fn file_put(at: u64, data: [u8], opaque: bool) {
+        let _ = Sys.copy_out(at, data, data.len())
+        if opaque { set_alpha(at, data.len() / 4) }
+    }
+    fn watch_buffer(boxes: Boxes, res: u64) {
+        if Wls.destroy_listener(res, Tables.buffer_destroyed()) != 0 { return }
+        let listener: std.ffi.MutPtr<Listener> = std.ffi.MutPtr.from_raw(Sys.calloc(1, std.mem.size_of<Listener>()))
+        listener.write(Listener { prev: 0, next: 0, notify: Tables.buffer_destroyed(), state: boxes.state })
+        Wls.add_destroy_listener(res, listener.raw())
+    }
     fn file_copy(res: u64, at: u64, size: u64, x: u64, y: u64, w: u64, h: u64) -> bool {
         let buffer = if res == 0 { 0u64 } else { Wls.shm_get(res) }
         if buffer == 0 || at == 0 { return false }
@@ -312,6 +326,8 @@ priv extern service Wls {
     fn resource_create(client: u64, interface: u64, version: i32, id: u32) -> u64 = "wl_resource_create"
     fn set_dispatcher(res: u64, dispatcher: std.ffi.CFn<u64>, implementation: u64, data: u64, destroy: std.ffi.CFn<u64>) = "wl_resource_set_dispatcher"
     fn resource_destroy(res: u64) = "wl_resource_destroy"
+    fn add_destroy_listener(res: u64, listener: u64) = "wl_resource_add_destroy_listener"
+    fn destroy_listener(res: u64, notify: std.ffi.CFn<u64>) -> u64 = "wl_resource_get_destroy_listener"
     fn user_data(res: u64) -> u64 = "wl_resource_get_user_data"
     fn resource_id(res: u64) -> u32 = "wl_resource_get_id"
     fn post_event(res: u64, opcode: u32, @ptr mut args: [u64]) = "wl_resource_post_event_array"
@@ -375,6 +391,7 @@ priv extern service Tables {
     @c_symbol("wl_buffer_interface") fn buffer() -> std.ffi.CFn<u64>
     @c_symbol("host_wl_request") fn request() -> std.ffi.CFn<u64>
     @c_symbol("host_wl_destroyed") fn destroyed() -> std.ffi.CFn<u64>
+    @c_symbol("host_wl_buffer_destroyed") fn buffer_destroyed() -> std.ffi.CFn<u64>
     @c_symbol("host_wl_bound") fn bound() -> std.ffi.CFn<u64>
 }
 
@@ -633,6 +650,28 @@ priv fn destroyed(res: u64) {
             let r = record.read()
             std.hot.with_box_mut<Gone, ()>(r.gone, { (mut g: Gone) -> () => { g.ids.push(r.id) } })
             Sys.free(record.raw())
+        }
+    }
+}
+
+/// `struct wl_listener` of wayland-server-core.h, and the box it is to reach.
+@repr(C) @derive(Copy)
+priv struct Listener { prev: u64, next: u64, notify: std.ffi.CFn<u64>, state: u64 }
+
+/// A shared memory buffer we watch goes; libwayland has taken the listener off its list before it calls.
+@c_fn("host_wl_buffer_destroyed")
+priv fn buffer_destroyed(listener: u64, res: u64) {
+    provide { std.Unsafe } {
+        provide { Wls, Xkb, Sys, Tables, DevC } {
+            provide { Wire.Libwayland } {
+                let l: std.ffi.Ptr<Listener> = std.ffi.Ptr.from_raw(listener)
+                let state = l.read().state
+                if std.hot.try_box_take<host.core.Host>(state) is .Some(h) {
+                    h.buffer_destroyed(res)
+                    let _ = std.hot.try_box_put(state, move h)
+                }
+                Sys.free(listener)
+            }
         }
     }
 }

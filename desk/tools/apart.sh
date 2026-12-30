@@ -241,6 +241,12 @@ part_tear() {
   grep -qx 'kept, then written' "$dir/keep.log" || fail "$(cat "$dir/keep.log")"
   say "$(tail -1 "$dir/keep.log")"
   kill "$flood"
+  # a buffer destroyed while its copy is owed: its picture is shown all the same
+  app python3 -I "$here/../host/tools/shm.py" drop "$dir/drop.log" "$dir/dropped.log"
+  local dropper=$appp
+  timeout 20 python3 -I "$here/../host/tools/standin.py" drop "$dir/dropped.log" "$dir/drop.log" || fail "$(cat "$dir/dropped.log")"
+  say "$(tail -1 "$dir/dropped.log")"
+  kill "$dropper"
   # and on the screen
   desk_up --host-apart
   sleep 0.3

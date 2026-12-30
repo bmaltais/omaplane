@@ -5,7 +5,9 @@ tool.
   read SECONDS  says hello and reads every picture it is told of, twice, taking its time, before it says it has:
              one that changes under the reading, or is of two colours, fails. LOG says `read N pictures of K
              colours` at the end
-  keep SECONDS  says it will read its files again, for SECONDS: none may change. Then lets them go: one must"""
+  keep SECONDS  says it will read its files again, for SECONDS: none may change. Then lets them go: one must
+  drop APPLOG  says nothing is read until the app's log says `destroyed`, then that it is: the file must have been
+             red until then, and be green after (shm.py drop). LOG says `window` when it has the window"""
 import array, mmap, os, random, select, socket, struct, sys, time
 
 MAGIC, VERSION = 0x31464D4F, 3
@@ -75,6 +77,40 @@ if mode == "keep":
                 say("kept, then written")
                 sys.exit(0)
     say("FAILED: never written after it was let go")
+    sys.exit(1)
+
+if mode == "drop":
+    red, green = b"\x00\x00\xff\xff", b"\x00\xff\x00\xff"
+    until, told, seen = time.monotonic() + 8, False, False
+    while time.monotonic() < until:
+        if select.select([host], [], [], 0.05)[0]:
+            data, fds = receive()
+            heard += 1
+            if data[0] == 10:
+                ident, w, h = struct.unpack_from("<QII", data, 1)
+                files[ident] = mmap.mmap(fds[0], w * h * 4, prot=mmap.PROT_READ)
+            for fd in fds:
+                os.close(fd)
+            if data[0] == 5 and files and not seen:
+                seen = True
+                say("window")
+            if told:
+                got()
+        if not files:
+            continue
+        (m,) = files.values()
+        if not told:
+            if seen and m[:] != red * (len(m) // 4):
+                say("FAILED: written before it was read")
+                sys.exit(1)
+            if os.path.exists(sys.argv[3]) and "destroyed" in open(sys.argv[3]).read():
+                time.sleep(0.2)
+                told = True
+                got()
+        elif m[:] == green * (len(m) // 4):
+            say("the destroyed buffer's picture was shown")
+            sys.exit(0)
+    say("FAILED: the destroyed buffer's picture was lost")
     sys.exit(1)
 
 until = time.monotonic() + float(sys.argv[3])

@@ -3,6 +3,8 @@
 test tool.
   flood SECONDS  whole pictures of one colour each, the next as soon as a buffer is free: never a frame callback.
                  LOG says `committed N` at the end, and the app stays
+  drop FILE      red, then, once FILE says `window`, green in a buffer that is destroyed at once, and stays: LOG says
+                 `destroyed`
   resize         300 pictures, each of a new size: LOG says `warm` after the first 100, then it waits for the file
                  LOG.go and says `resized` when all were shown, and stays
   swap           a card picture and a shared memory one by turns, each when the file LOG.N is there: red on the
@@ -94,6 +96,23 @@ if mode == "flood":
         used[p.id] = p
         n += 1
     say("committed", n)
+    stay()
+elif mode == "drop":
+    def commit(p):
+        send(window.surface, 1, p.id, 0, 0)
+        send(window.surface, 9, 0, 0, W, H)
+        send(window.surface, 6)
+        hear()
+
+    first, second = Picture(), Picture()
+    first.fill(RED)
+    second.fill(GREEN)
+    commit(first)
+    wait_for(lambda: os.path.exists(sys.argv[3]) and "window" in open(sys.argv[3]).read(), 10)
+    commit(second)
+    second.destroy()
+    hear()
+    say("destroyed")
     stay()
 elif mode == "resize":
     last = None
