@@ -536,18 +536,52 @@ part_second() {
   settle
   [ "$(view)" = "$before" ] || fail "closed: the view is $(view), was $before"
 
+  # opened while the button is still down on the first: it waits for the release
+  read -r x y <<<"$(on1_of slab.1 100 50)"
+  point "to $x $y"
+  point down
+  touch "$dir/more"
+  until_ "one opened by a press" "slab.4 running at=1380,200 "
+  settle
+  has "the keys were taken from a held press" apps "keys 1 "
+  [ "$(view)" = "$before" ] || fail "the view moved under a held press: $(view)"
+  point up
+  await "let go of: the new one has the keys" apps "keys 4 "
+  settle
+  [ "$(view)" != "$before" ] || fail "let go of: the view did not go to the new window"
+  rm "$dir/more"
+  gone "the window of a press did not close" slab.4
+  await "closed again: the keys are back" apps "keys 1 "
+  settle
+
   read -r x y <<<"$(on1_of slab.2 100 50)"
   click "$x" "$y"
   await "another app has the keys" apps "keys 2 "
   settle
   before=$(view)
   touch "$dir/more"
-  until_ "placed beside all the same" "slab.4 running at=1380,200 "
+  until_ "placed beside all the same" "slab.5 running at=1380,200 "
   settle
   has "the keys were taken from the app in use" apps "keys 2 "
   [ "$(view)" = "$before" ] || fail "the view left the app in use: $(view), was $before"
   rm "$dir/more"
-  gone "the second window did not close" slab.4
+  gone "the second window did not close" slab.5
+
+  # one that fills the view: put back for the new window, and filling it again once that closes
+  run --app "$two" --do 'app.move slab.1 1100 200' --do 'view.set 400 300'
+  until_ "the window to be large" "slab.1 running at=1100,200 "
+  settle
+  read -r x y <<<"$(on1_of slab.1 50 -20)"
+  double "$x" "$y"
+  until_ "the window filling the view" "large=slab.1 "
+  settle
+  touch "$dir/more"
+  await "from a large one: the new one has the keys" apps "keys 2 "
+  settle
+  [[ "$(plane)" != *"large=slab"* ]] || fail "the large one hides the new window: $(plane)"
+  rm "$dir/more"
+  gone "the window of a large one did not close" slab.2
+  until_ "it fills the view again" "large=slab.1 "
 
   # a cube on each side of it: no free ground right next to it
   run --app "$two" --do 'app.move slab.1 1100 200' \
