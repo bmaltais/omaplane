@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# The desk on three screens (`--screens all`), in a hidden sway: a view on each with its own camera, an app seen
+# The desk on three screens, in a hidden sway: started with one window and the setting `screens` turned to all in
+# the search, then a view on each screen with its own camera, an app seen
 # in all of them that is typed into from the one with the keyboard, a window moved and maximised in one and seen
-# so in the others, undo from each, nothing drawn while nothing changes, a window closed by the compositor, a
-# screen that goes and comes back to the camera it had, and a restart with all three cameras as they were.
-# Pictures of the screens go to build/views/. About a minute.
+# so in the others, undo from each, nothing drawn while nothing changes, the setting turned to one and back, a window closed by the compositor, a screen that goes and comes back to the camera it had, and
+# a restart, the setting kept, with all three cameras as they were. Pictures of the screens go to build/views/.
+# About a minute.
 #   tools/views.sh [LOG]
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -19,7 +20,7 @@ SWAYSOCK=$(find "$OMAPLANE_HEADLESS" -maxdepth 1 -type s -name 'sway-ipc.*' | he
 export SWAYSOCK
 swaymsg -q create_output
 swaymsg -q create_output
-build/desk --screens all --stats --do "app.start foot -e tee $PWD/build/views/typed" >"$log" 2>&1 &
+build/desk --stats --do "app.start foot -e tee $PWD/build/views/typed" >"$log" 2>&1 &
 desk=$!
 mkfifo "$OMAPLANE_HEADLESS/pointer.fifo"
 build/views/pointer <"$OMAPLANE_HEADLESS/pointer.fifo" &
@@ -31,7 +32,8 @@ fail() { echo "views: $1"; failed=1; }
 pictures() { grep -c '^frame ' "$log" || true; }
 of() { grep -c "of window $1\$" "$log" || true; }
 turn() { grep "^$1\.state:" "$log" | tail -1 | grep -o 'turn [0-9-]*' || true; }
-camera() { grep "^$1\.state:" "$log" | tail -1 | grep -o 'tilt [^ ]* zoom [^ ]* pan [^ ]* turn [^ ]*' | sed 's/\.[0-9]*//g' || true; }
+camera() { grep "^${1:+$1\\.}state:" "$log" | tail -1 | grep -o 'tilt [^ ]* zoom [^ ]* pan [^ ]* turn [^ ]*' | sed 's/\.[0-9]*//g' || true; }
+desk_windows() { swaymsg -t get_tree | grep -c '"app_id": "omaplane"' || true; }
 turns_now() { for n in "${w[@]}"; do turn "$n"; done | tr '\n' ' '; }
 sizes() { echo "$(size_in "${w[0]}") $(size_in "${w[1]}") $(size_in "${w[2]}")"; }
 undo() { # on screen $1; with `again` after it, redo
@@ -73,7 +75,23 @@ type_into() { # screen, view, word
   sleep 0.5
   grep -qx "$3" build/views/typed || fail "typed on screen $1, the app did not get $3"
 }
-sleep 5
+# `screens` turned to its other value in the search of screen $1
+toggle() {
+  swaymsg -q focus output "HEADLESS-$1"
+  sleep 0.2
+  wtype /
+  sleep 0.3
+  wtype -d 10 screens
+  sleep 0.3
+  wtype -k Return
+  sleep 0.5
+  wtype -k Escape
+  sleep 0.8
+}
+sleep 3
+[ "$(desk_windows)" = 1 ] || fail "not one window at the start: $(desk_windows)"
+toggle 1
+sleep 1
 windows=$(grep -o 'of window [0-9]*$' "$log" | sort -u | grep -o '[0-9]*$' | tr '\n' ' ')
 read -r -a w <<<"$windows"
 [ "${#w[@]}" = 3 ] || fail "not three views: $windows"
@@ -151,6 +169,27 @@ shots undone
 undo 1 again
 [ "$(sizes)" = "$normal $normal $normal" ] && [ "$(turns_now)" = "$turns" ] || fail "redo on screen 1: $(sizes), $(turns_now)"
 still "after undo"
+# turned to one from screen 2: that view stays as it looks, the others close, the app is as it was
+mine=$(camera "${w[1]}")
+one=$(camera "${w[0]}")
+three=$(camera "${w[2]}")
+app="$(size_in "${w[1]}") at $(at_in "${w[1]}")"
+toggle 2
+[ "$(camera '')" = "$mine" ] && [ "$(sed -n 's/^apps:.* | [^ ]* \([0-9]*x[0-9]*\) at \([^ ]*\) menus .*/\1 at \2/p' "$log" | tail -1)" = "$app" ] ||
+  fail "turned to one: $(camera ''), was $mine, $app"
+[ "$(desk_windows)" = 1 ] || fail "turned to one: $(desk_windows) windows"
+still "turned to one"
+# and to all again: a view on each other screen, each with the camera it had
+toggle 2
+new=$(grep -o 'of window [0-9]*$' "$log" | grep -o '[0-9]*$' | sort -un | tail -2 | tr '\n' ' ')
+for n in $new; do
+  [ "$n" -gt "${w[2]}" ] || fail "turned to all: no new window, $new"
+  if [ "$(camera "$n")" = "$one" ]; then w[0]=$n; elif [ "$(camera "$n")" = "$three" ]; then w[2]=$n; else fail "turned to all: window $n looks $(camera "$n"), not $one or $three"; fi
+done
+[ "$(camera "${w[1]}")" = "$mine" ] && [ "$(size_in "${w[0]}") at $(at_in "${w[0]}")" = "$app" ] ||
+  fail "turned to all: $(camera "${w[1]}"), was $mine; app $(size_in "${w[0]}") at $(at_in "${w[0]}"), was $app"
+grep -qx 'app.screens = All' "$XDG_CONFIG_HOME/omaplane/settings.conf" || fail "the setting is not kept"
+[ "$(desk_windows)" = 3 ] || fail "turned to all: $(desk_windows) windows"
 kept=$(turn "${w[1]}")
 swaymsg -q output HEADLESS-2 disable
 sleep 1.5
@@ -195,7 +234,7 @@ filed=$(grep -c '^@screen ' "$XDG_STATE_HOME/omaplane/plane" || true)
 [ "$filed" = 3 ] || fail "$filed screens in the plane's file"
 first=$log
 log=$first.again
-build/desk --screens all --stats >"$log" 2>&1 &
+build/desk --stats >"$log" 2>&1 &
 desk=$!
 sleep 3
 read -r -a again <<<"$(grep -o 'of window [0-9]*$' "$log" | sort -u | grep -o '[0-9]*$' | tr '\n' ' ')"
