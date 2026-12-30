@@ -753,13 +753,13 @@ and lean, and where the horizon is in the window it goes to the farthest ground 
 ## The HUD
 
 Small level things held to the view, one list of them (`src/hud_list.blood`): the dock, the map, the **clock**, the
-**sound** tab and the **view
+**sound** tab, the **AI models** tab and the **view
 keys** (show everything, straight and level, home, zoom in, zoom out; not shown until you put them there); inside a
 thing, the back button and its app's panes instead ("Stepping into a thing"). Each has
 one of eight places (the corners and the middles of the edges), when it shows (never, while moving, at the edge,
 always), whether it stays over an app that fills the view, and its order among those of one place. These are
-settings (`dock.show`, `dock.place`, `dock.stays`, `dock.order`, and the same for `map`, `viewkeys`, `clock` and
-`audio`, the sound tab), in the
+settings (`dock.show`, `dock.place`, `dock.stays`, `dock.order`, and the same for `map`, `viewkeys`, `clock`,
+`audio`, the sound tab, and `models`), in the
 settings app and the file like any other.
 
 **The clock** says the day and the time (`clock.hours`: 24, as shipped, or 12; names in English), in the machine's
@@ -802,6 +802,20 @@ microphone is listened to only while the tab is open or the console is in view (
 program records). Without a sound system, or without an output or an input, the tab says so, and it finds a sound
 system that comes or restarts.
 `tools/sound-tab.sh` checks it in a hidden session against a sound server of its own.
+
+**The AI models tab** (`models`, a chip, right of the speaker) shows the models set up on this computer and on the
+machines `startdgx` knows, a section a machine with its free memory: each model's name, its kind and state, and one
+key, **Start** or **Stop**. A dot on the chip and on a line says that something runs. The key rests while a start or
+stop is under way, and for a model that does not fit, which says why; one that failed says so until it runs. It is a
+face over Omarchy's own commands and no more (`omarchy-local-ai status`, `omarchy models start|stop`, `startdgx
+hosts|status|start|stop`), each in a process of its own that the desk never waits for. There is a tab only where
+they are found (`src/models_run.blood`). Open, every machine is asked every 5 seconds; closed, this computer at the
+start and every 5 minutes, and no other; hidden by `models.show`, nothing. A read is given up after 20 s ("Does not
+answer"), a stop after 200 s, a start after 25 minutes. A long list scrolls by the wheel; keys: `Up` and `Down`,
+`Enter` or `Space`, `Esc`. A press is not a step of undo, and the search does not start models. A start or stop
+under way goes on when you quit, but where Start at login runs the desk, systemd ends its command with it.
+`OMAPLANE_MODELS=0` leaves it all out, as the hidden sessions do; `tools/models-tab.sh` checks the tab against
+made-up commands, the real ones hidden and without a network.
 
 **Arranging**, by hand:
 

@@ -1,0 +1,296 @@
+/// The processes behind the "AI models" tab (models.blood): Omarchy's own commands, each in a process of its own,
+/// read when readable and never waited for. Closed, this computer is asked once at the start, every few minutes and
+/// after what we did; open, every machine every few seconds. `OMAPLANE_MODELS=0` leaves all of it out, as the
+/// hidden test sessions do unless they bring commands of their own.
+namespace desk.app
+
+/// Between two reads, ns: with the tab open, and closed (this computer only).
+const MODELS_OPEN_NS: u64 = 5000000000
+const MODELS_CLOSED_NS: u64 = 300000000000
+/// When a command that does not end is ended, ns: a read, a stop, and a start (a large model loads for minutes).
+const MODELS_READ_NS: u64 = 20000000000
+const MODELS_STOP_NS: u64 = 200000000000
+const MODELS_START_NS: u64 = 1500000000000
+/// How soon one that closed its pipe and has not ended is looked at again, ns.
+const MODELS_COLLECT_NS: u64 = 50000000
+
+@derive(Copy, Eq)
+enum ModelsRead { Hosts, Status, Start, Stop }
+
+/// A command running: whose (`host`, "" for this computer) and what for.
+struct ModelsJob {
+    what: ModelsRead
+    host: str
+    recipe: str
+    pid: i32
+    /// Our end of its pipe (-1: closed).
+    fd: i32
+    since: u64
+    heard: Vec<u8> = []
+}
+
+struct Models {
+    /// Whether the commands have been looked for; whether this computer's are there; where startdgx is ("": nowhere).
+    looked: bool = false
+    local: bool = false
+    far: str = ""
+    machines: Vec<desk.models.Machine> = []
+    jobs: Vec<ModelsJob> = []
+    /// Starts and stops pressed that are not yet running: whether it starts, the host and the recipe.
+    wanted: Vec<(bool, str, str)> = []
+    /// A view has the tab open (said anew each turn of the loop), and it had then.
+    seen: bool = false
+    open: bool = false
+    /// When the last round was asked (std.perf ns).
+    asked: u64 = 0
+}
+
+/// Whether there is anything to ask: else there is no tab.
+fn Models.there(m: Models) -> bool { m.local || !m.far.is_empty() }
+
+fn can_run(path: str) -> bool needs { desk.ffi.Proc } {
+    let bytes = std.bytes.of_str(path)
+    bytes.push(0u8)
+    // X_OK
+    desk.ffi.Proc.access(bytes, 1) == 0
+}
+
+/// Where `name` is on PATH ("": nowhere).
+fn path_of(name: str) -> str needs { desk.ffi.Proc, std.sys.Env } {
+    for dir in std.text.split(std.sys.Env.var("PATH") ?? "", ":") {
+        if dir.is_empty() { continue }
+        let at = "$dir/$name"
+        if can_run(at) { return at }
+    }
+    ""
+}
+
+fn Page.models_look(mut p: Page) needs { desk.ffi.Proc, std.sys.Env } {
+    p.models.looked = true
+    if std.sys.Env.var("OMAPLANE_MODELS") == .Some("0") { return }
+    p.models.local = !path_of("omarchy-local-ai").is_empty() && !path_of("omarchy").is_empty()
+    p.models.far = path_of("startdgx")
+    if p.models.far.is_empty() {
+        let kept = "${std.sys.Env.var("HOME") ?? ""}/.config/omarchy/plugins/io.github.bmaltais.startdgx/bin/startdgx"
+        if can_run(kept) { p.models.far = kept }
+    }
+    if p.models.local { p.models.machines.push(desk.models.Machine { host: "" }) }
+}
+
+/// Starts `argv` with its output and errors on a pipe of ours; false when it could not be. A start or stop keeps
+/// what it says to itself until it ends, so that the desk's end does not break its pipe.
+fn Page.models_start(mut p: Page, what: ModelsRead, host: str, recipe: str, move argv: Vec<str>) -> bool needs { desk.ffi.Proc, launch.Posix, std.sys.Env, std.sys.Stdio } {
+    let script: str = if what == .Start || what == .Stop {
+        "out=$$(\"$$@\" 2>&1); rc=$$?; printf '%s\\n' \"$$out\" | tail -n 5; exit $$rc"
+    } else {
+        "exec \"$$@\" 2>&1"
+    }
+    let full: Vec<str> = ["sh", "-c", script, "sh"]
+    for a in argv { full.push(a.clone()) }
+    let env: Vec<str> = []
+    for v in std.sys.Env.vars() { env.push("${v.0}=${v.1}") }
+    let ends: Vec<i32> = [-1i32, -1]
+    let pid: i32 = 0
+    // O_CLOEXEC
+    if desk.ffi.Proc.pipe2(mut ends, 524288) == 0 {
+        // our end alone does not wait (F_SETFL, O_NONBLOCK)
+        let _ = desk.ffi.Proc.fcntl(ends[0], 4, 2048u64)
+        try {
+            pid = launch.spawn(launch.Run { program: "/bin/sh", argv: move full, env: move env, dir: "", output: "", out: ends[1] })?
+        } catch {
+            launch.NotStarted { why } => { std.sys.Stdio.eprintln("desk: models: $why") }
+        }
+        let _ = launch.Posix.close(ends[1])
+        if pid == 0 { let _ = launch.Posix.close(ends[0]) }
+    }
+    if pid == 0 { return false }
+    p.models.jobs.push(ModelsJob { what, host: host.clone(), recipe: recipe.clone(), pid, fd: ends[0], since: std.perf.now_ns() })
+    true
+}
+
+fn Page.models_busy(p: Page, what: ModelsRead, host: str) -> bool {
+    for j in p.models.jobs { if j.what == what && j.host == host { return true } }
+    false
+}
+
+/// Asks a machine for its models, unless it is being asked.
+fn Page.models_read(mut p: Page, host: str) needs { desk.ffi.Proc, launch.Posix, std.sys.Env, std.sys.Stdio } {
+    if p.models_busy(.Status, host) { return }
+    let argv: Vec<str> = if host.is_empty() { ["omarchy-local-ai", "status", "--json"] } else { [p.models.far.clone(), "status", "--timeout", "15", host.clone()] }
+    let _ = p.models_start(.Status, host, "", move argv)
+}
+
+/// A round of reads: this computer, and with the tab open the hosts there are.
+fn Page.models_round(mut p: Page, open: bool) needs { desk.ffi.Proc, launch.Posix, std.sys.Env, std.sys.Stdio } {
+    p.models.asked = std.perf.now_ns()
+    if p.models.local { p.models_read("") }
+    if !open { return }
+    let hosts: Vec<str> = []
+    for m in p.models.machines { if !m.host.is_empty() { hosts.push(m.host.clone()) } }
+    for h in hosts { p.models_read(h) }
+}
+
+/// The hosts startdgx knows are these: what was heard of those that stay is kept.
+fn Page.models_hosts(mut p: Page, hosts: [str]) {
+    let next: Vec<desk.models.Machine> = []
+    if p.models.local && !p.models.machines.is_empty() { p.models_keep_machine(0, mut next) }
+    for h in hosts {
+        if p.models_machine(h) is .Some(i) {
+            p.models_keep_machine(i, mut next)
+        } else {
+            next.push(desk.models.Machine { host: h.clone() })
+        }
+    }
+    p.models.machines = move next
+}
+
+fn Page.models_keep_machine(mut p: Page, i: u64, mut to: Vec<desk.models.Machine>) {
+    let kept = try { p.models.machines.remove(i)? } catch { std.NotFound { .. } => { return } }
+    to.push(move kept)
+}
+
+fn Page.models_machine(p: Page, host: str) -> Option<u64> {
+    for i in 0..p.models.machines.len() { if p.models.machines[i].host == host { return .Some(i) } }
+    .None
+}
+
+/// How a command ended: `Late` when it was ended for taking too long.
+@derive(Copy, Eq)
+enum ModelsEnd { Fine, Failed, Late }
+
+/// A command has ended, or was ended.
+fn Page.models_done(mut p: Page, what: ModelsRead, host: str, recipe: str, since: u64, said: str, end: ModelsEnd) needs { desk.ffi.Proc, launch.Posix, std.sys.Env, std.sys.Stdio } {
+    if what == .Hosts {
+        if desk.models.hosts(said) is .Ok(hosts) {
+            p.models_hosts(hosts.view_of())
+            if p.models.open { for h in hosts { p.models_read(h) } }
+        } else {
+            std.sys.Stdio.eprintln("desk: models: startdgx hosts: ${desk.models.first_line(said)}")
+        }
+        return
+    }
+    let .Some(k) = p.models_machine(host) else { return }
+    if what == .Status {
+        let answer: Result<desk.models.Reading, str> = if end == .Late { .Err("Does not answer") } else { desk.models.read(said) }
+        p.models.machines[k].heard(move answer, since)
+        // one that began before a start or stop ended does not settle it
+        for d in p.models.machines[k].doing {
+            if d.done != 0 {
+                p.models_read(host)
+                break
+            }
+        }
+        return
+    }
+    p.models.machines[k].ended(recipe, end == .Fine, if end == .Late { "it took too long" } else { said }, std.perf.now_ns())
+    p.models_read(host)
+}
+
+fn Page.models_hidden(p: Page) -> bool { p.hud_value(desk.hud.MODELS, desk.hud.SHOW) == desk.hud.NEVER }
+
+/// Takes in what the commands have said and starts what is due. Never waits.
+fn Page.models_mind(mut p: Page) needs { desk.ffi.Proc, launch.Posix, std.sys.Env, std.sys.Stdio, std.os.Libc } {
+    let opened = p.models.seen && !p.models.open
+    p.models.open = p.models.seen
+    p.models.seen = false
+    let first = !p.models.looked
+    if first { p.models_look() }
+    if !p.models.there() { return }
+    let wanted: Vec<(bool, str, str)> = std.mem.replace(mut p.models.wanted, [])
+    for w in wanted { p.models_run(w.0, w.1, w.2) }
+    let now = std.perf.now_ns()
+    // hidden by its setting nothing is asked; what runs is still heard to its end
+    let hidden = p.models_hidden()
+    if !hidden && !p.models.far.is_empty() && (opened || (first && !p.models.local)) && !p.models_busy(.Hosts, "") {
+        let _ = p.models_start(.Hosts, "", "", [p.models.far.clone(), "hosts", "--json"])
+    }
+    let every = if p.models.open { MODELS_OPEN_NS } else { MODELS_CLOSED_NS }
+    if !hidden && (first || opened || now >= p.models.asked + every) { p.models_round(p.models.open) }
+    let i: u64 = 0
+    while i < p.models.jobs.len() {
+        if p.models.jobs[i].fd >= 0 {
+            let chunk: Vec<u8> = Vec.filled(8192, 0u8)
+            for _ in 0..64 {
+                let got = desk.ffi.Proc.read(p.models.jobs[i].fd, mut chunk, 8192u64)
+                if got < 0 { break }
+                if got == 0 {
+                    let _ = launch.Posix.close(p.models.jobs[i].fd)
+                    p.models.jobs[i].fd = -1
+                    break
+                }
+                if p.models.jobs[i].heard.len() <= desk.models.MOST { p.models.jobs[i].heard.push_bytes(chunk[0..got.to_u64()]) }
+            }
+        }
+        let what = p.models.jobs[i].what
+        let longest = if what == .Start { MODELS_START_NS } else if what == .Stop { MODELS_STOP_NS } else { MODELS_READ_NS }
+        let late = now >= p.models.jobs[i].since + longest
+        if late {
+            let _ = desk.ffi.Proc.kill(-p.models.jobs[i].pid, 9)
+        } else if p.models.jobs[i].fd >= 0 {
+            i += 1
+            continue
+        }
+        let status: i32 = 0
+        // WNOHANG (1), unless it was just killed
+        if desk.ffi.Proc.waitpid(p.models.jobs[i].pid, mut status, if late { 0 } else { 1 }) == 0 {
+            i += 1
+            continue
+        }
+        let job = try { p.models.jobs.remove(i)? } catch { std.NotFound { .. } => { break } }
+        if job.fd >= 0 { let _ = launch.Posix.close(job.fd) }
+        let said = std.text.from_utf8_lossy(job.heard)
+        let end: ModelsEnd = if late { .Late } else if status == 0 { .Fine } else { .Failed }
+        p.models_done(job.what, job.host, job.recipe, job.since, said, end)
+    }
+}
+
+/// When the loop has to come round though nothing is heard (0: never).
+fn Page.models_due(p: Page) -> u64 {
+    if !p.models.looked { return 1 }
+    if !p.models.there() { return 0 }
+    if !p.models.wanted.is_empty() || (p.models.seen && !p.models.open) { return 1 }
+    // a time gone by that nothing answers would spin the loop: hidden, no round is due
+    let next: u64 = if p.models_hidden() { 0 } else { p.models.asked + if p.models.open { MODELS_OPEN_NS } else { MODELS_CLOSED_NS } }
+    for j in p.models.jobs {
+        let longest = if j.what == .Start { MODELS_START_NS } else if j.what == .Stop { MODELS_STOP_NS } else { MODELS_READ_NS }
+        let due = if j.fd < 0 { std.perf.now_ns() + MODELS_COLLECT_NS } else { j.since + longest }
+        next = if next == 0 { due } else { std.num.min(next, due) }
+    }
+    next
+}
+
+/// The key of a line was pressed: the row says so at once, and the loop starts the command (`models_mind`).
+fn Page.models_press(mut p: Page, act: str) {
+    let .Some(it) = desk.models.asked(act) else { return }
+    let (start, k, recipe) = it
+    if k >= p.models.machines.len() { return }
+    for d in p.models.machines[k].doing { if d.recipe == recipe && d.done == 0 { return } }
+    let host: str = p.models.machines[k].host.clone()
+    p.models.machines[k].asks(recipe, start)
+    p.models.wanted.push((start, host, recipe.clone()))
+}
+
+fn Page.models_run(mut p: Page, start: bool, host: str, recipe: str) needs { desk.ffi.Proc, launch.Posix, std.sys.Env, std.sys.Stdio } {
+    let verb: str = if start { "start" } else { "stop" }
+    let argv: Vec<str> = if !host.is_empty() {
+        [p.models.far.clone(), verb, host.clone(), recipe.clone()]
+    } else {
+        ["omarchy", "models", verb, recipe.clone()]
+    }
+    if p.models_start(if start { .Start } else { .Stop }, host, recipe, move argv) { return }
+    // else the row would say for ever that it starts or stops
+    if p.models_machine(host) is .Some(k) { p.models.machines[k].ended(recipe, false, "it could not be run", std.perf.now_ns()) }
+}
+
+/// As the desk ends: the reads end with it; a start or stop is left to go on by itself. Where the desk is the unit
+/// of Start at login, systemd ends what is left of it with the unit.
+fn Page.models_end(mut p: Page) needs { desk.ffi.Proc } {
+    for j in p.models.jobs {
+        if j.what == .Hosts || j.what == .Status {
+            let _ = desk.ffi.Proc.kill(-j.pid, 9)
+            let status: i32 = 0
+            let _ = desk.ffi.Proc.waitpid(j.pid, mut status, 0)
+        }
+    }
+    p.models.jobs = []
+}

@@ -1,0 +1,283 @@
+/// The AI models of this computer and of others, on plain data: what `omarchy-local-ai status --json` and
+/// `startdgx` answer, what was asked of them, and the lines the tab shows of it (panel.blood). Whatever an answer
+/// lacks or has wrong counts as not there.
+namespace desk.models
+
+/// No answer is near this; a longer one is not read.
+pub const MOST: u64 = 2000000
+/// No machine has more models than this.
+const MOST_MODELS: u64 = 64
+/// What fits in one line of the tab: a name, and a state under it.
+const NAME_CHARS: u64 = 34
+const STATE_CHARS: u64 = 42
+
+pub struct Model { recipe: str, name: str, kind: str, unit: str, fits: bool = true, fit_reason: str = "", error: str = "" }
+
+/// One machine's answer.
+pub struct Reading { models: Vec<Model> = [], free_gib: Option<f64> = .None }
+
+/// A start or stop asked for: it stands until a status read after it ended has come.
+pub struct Doing {
+    recipe: str
+    start: bool
+    /// When it ended (std.perf ns); 0: it runs.
+    done: u64 = 0
+}
+
+/// A machine: `host` as startdgx names it, "" for this computer. `trouble`: why its last read gave nothing.
+pub struct Machine {
+    host: str
+    reading: Option<Reading> = .None
+    trouble: str = ""
+    doing: Vec<Doing> = []
+    /// Recipes whose last start or stop failed, and why.
+    failed: Vec<(str, str)> = []
+}
+
+fn field(at: std.json.Cursor, key: str) -> Option<std.json.Cursor> {
+    try { at.get_field(key)? } catch { std.json.Bad { .. } => .None }
+}
+
+fn text_of(at: std.json.Cursor, key: str) -> str {
+    let .Some(v) = field(at, key) else { return "" }
+    (try { Option.Some(v.as_str()?) } catch { std.json.Bad { .. } => .None }) ?? ""
+}
+
+/// A field's key ("": it is not a word).
+fn key_of(f: std.json.Field) -> str {
+    (try { Option.Some(f.key_str()?) } catch { std.json.Bad { .. } => .None }) ?? ""
+}
+
+fn number_of(at: std.json.Cursor, key: str) -> Option<f64> {
+    let .Some(v) = field(at, key) else { return .None }
+    let n: f64 = try { v.as_f64()? } catch { std.json.Bad { .. } => { return .None } }
+    if std.f64.is_finite(n) { .Some(n) } else { .None }
+}
+
+/// The first line that says something, without "Error: ".
+pub fn first_line(text: str) -> str {
+    for line in std.text.split(text, "\n") {
+        let l = std.text.trim(line)
+        if l.is_empty() { continue }
+        return if l.starts_with("Error: ") { l[7..l.len()].clone() } else { l.clone() }
+    }
+    ""
+}
+
+/// The last line that says something, without "Error: ".
+pub fn last_line(text: str) -> str {
+    let all = std.text.split(text, "\n")
+    for k in 0..all.len() {
+        let l = first_line(all[all.len() - 1 - k])
+        if !l.is_empty() { return l }
+    }
+    ""
+}
+
+fn strict(bytes: [u8]) -> bool {
+    let c = std.json.Cursor.new(bytes)
+    let _ = try { c.raw()? } catch { std.json.Bad { .. } => { return false } }
+    true
+}
+
+/// The object in an answer, from the first line that opens one (warnings may stand before it); the answer must end
+/// with it, and be strict JSON.
+fn document(text: str) -> Option<Vec<u8>> {
+    if text.len() > MOST { return .None }
+    let from: u64 = 0
+    while from < text.len() && !(text.byte(from).to_u32() == 123 && (from == 0 || text.byte(from - 1).to_u32() == 10)) { from += 1 }
+    if from >= text.len() { return .None }
+    let body: str = text[from..text.len()].clone()
+    let bytes = std.bytes.of_str(body)
+    if !strict(bytes.view_of()) { return .None }
+    .Some(move bytes)
+}
+
+/// Why an answer could not be read, in a few words: its own first line when it is words, not data.
+fn why_not(text: str) -> str {
+    let l = first_line(text)
+    if l.is_empty() { "No answer" } else if l.starts_with("{") || l.starts_with("[") { "Answer not understood" } else { l }
+}
+
+/// What a status answer says, or why it says nothing.
+pub fn read(text: str) -> Result<Reading, str> {
+    let .Some(bytes) = document(text) else { return .Err(why_not(text)) }
+    let doc = std.json.Cursor.new(bytes.view_of())
+    let .Some(found) = field(doc, "models") else { return .Err("Answer not understood") }
+    let models = found
+    let out = Reading {}
+    while out.models.len() < MOST_MODELS {
+        let next: Option<std.json.Field> = try { models.next_field()? } catch { std.json.Bad { .. } => .None }
+        let .Some(f) = next else { break }
+        let recipe: str = key_of(f)
+        if recipe.is_empty() || recipe.starts_with("-") { continue }
+        let m = f.value
+        let name = text_of(m, "name")
+        let fits = if field(m, "fits") is .Some(v) { try { v.as_bool()? } catch { std.json.Bad { .. } => true } } else { true }
+        out.models.push(Model {
+            name: if name.is_empty() { recipe.clone() } else { name }
+            kind: text_of(m, "kind"), unit: text_of(m, "unit"), fits, fit_reason: text_of(m, "fit_reason"), error: text_of(m, "error")
+            recipe
+        })
+    }
+    let shared = number_of(doc, "ram_available_gib")
+    out.free_gib = if shared is .Some(_) { shared } else { number_of(doc, "vram_free_gib") }
+    .Ok(move out)
+}
+
+/// The machines `startdgx hosts --json` knows: the keys of its object.
+pub fn hosts(text: str) -> Result<Vec<str>, str> {
+    let .Some(bytes) = document(text) else { return .Err(why_not(text)) }
+    let at = std.json.Cursor.new(bytes.view_of())
+    let out: Vec<str> = []
+    while out.len() < 8 {
+        let next: Option<std.json.Field> = try { at.next_field()? } catch { std.json.Bad { .. } => .None }
+        let .Some(f) = next else { break }
+        let host: str = key_of(f)
+        if !host.is_empty() && !host.starts_with("-") { out.push(host) }
+    }
+    .Ok(move out)
+}
+
+/// "Needs 18.6 GiB GPU memory (only 15.4 GiB free)" as "needs 18.6 GiB, 15.4 free"; else what stands before a
+/// bracket or a second sentence.
+pub fn short_reason(why: str) -> str {
+    let words = std.text.split(why, " ")
+    if words.len() > 3 && words[0] == "Needs" && words[2] == "GiB" {
+        for i in 3..words.len() {
+            if words[i] == "(only" && i + 1 < words.len() { return "needs ${words[1]} GiB, ${words[i + 1]} free" }
+        }
+    }
+    let head = std.text.split(std.text.split(why, " (")[0], ". ")[0].clone()
+    if head.is_empty() { "too large" } else { head }
+}
+
+fn said_kind(kind: str) -> str {
+    if kind.is_empty() { return "" }
+    let first: str = kind[0..1].clone()
+    let rest: str = kind[1..kind.len()].clone()
+    "${first.upper()}${rest}"
+}
+
+/// A model's state in words, whether it runs, and its key with whether that waits.
+fn state_of(m: Model, doing: Option<bool>, failed: str) -> (str, bool, str, bool) {
+    if doing is .Some(start) { return if start { ("Starting…", false, "Start", true) } else { ("Stopping…", false, "Stop", true) } }
+    if m.unit == "active" { return ("Running", true, "Stop", false) }
+    if m.unit == "activating" { return ("Starting…", false, "Stop", false) }
+    if m.unit == "deactivating" { return ("Stopping…", false, "Stop", true) }
+    if m.unit == "installing" { return ("Being set up…", false, "Start", true) }
+    if m.unit == "removing" { return ("Being removed…", false, "Start", true) }
+    if !failed.is_empty() { return ("Failed: $failed", false, "Start", false) }
+    if m.unit == "failed" || !m.error.is_empty() {
+        let why = first_line(m.error)
+        return (if why.is_empty() { "Failed" } else { "Failed: $why" }, false, "Start", false)
+    }
+    if !m.fits { return ("Does not fit: ${short_reason(m.fit_reason)}", false, "Start", true) }
+    ("Stopped", false, "Start", false)
+}
+
+/// A host without the user it is reached as.
+fn called(host: str) -> str {
+    if host.is_empty() { return "This computer" }
+    let parts = std.text.split(host, "@")
+    parts[parts.len() - 1].clone()
+}
+
+/// The lines of the tab: a section a machine. A key's word is `start` or `stop`, the machine's number and the
+/// recipe.
+pub fn lines(machines: [Machine]) -> Vec<desk.panel.Line> {
+    let out: Vec<desk.panel.Line> = []
+    if machines.is_empty() { out.push(.Note { text: "No machine known yet" }) }
+    for k in 0..machines.len() {
+        let free: str = ""
+        if machines[k].trouble.is_empty() && machines[k].reading is .Some(r) && r.free_gib is .Some(g) { free = "${std.f64.round(g).to_i64()} GiB free" }
+        out.push(.Head { title: desk.panel.cut(called(machines[k].host), NAME_CHARS - 8), right: free })
+        if !machines[k].trouble.is_empty() { out.push(.Note { text: desk.panel.cut(machines[k].trouble, STATE_CHARS) }) }
+        let .Some(reading) = machines[k].reading else {
+            if machines[k].trouble.is_empty() { out.push(.Note { text: "Asking…" }) }
+            continue
+        }
+        // a machine that no longer answers has no keys that could be trusted
+        if !machines[k].trouble.is_empty() { continue }
+        if reading.models.is_empty() { out.push(.Note { text: "No model set up" }) }
+        for i in 0..reading.models.len() {
+            let recipe: str = reading.models[i].recipe.clone()
+            let doing: Option<bool> = .None
+            for d in machines[k].doing { if d.recipe == recipe { doing = .Some(d.start) } }
+            let failed: str = ""
+            for f in machines[k].failed { if f.0 == recipe { failed = f.1.clone() } }
+            let (state, lit, key, rest) = state_of(reading.models[i], doing, failed)
+            let kind = said_kind(reading.models[i].kind)
+            // the kind is left out of a state that needs the room
+            let under = if kind.is_empty() || state.starts_with("Failed") || state.starts_with("Does not") { state } else { "$kind · $state" }
+            let verb: str = if key == "Stop" { "stop" } else { "start" }
+            out.push(.Item { name: desk.panel.cut(reading.models[i].name, NAME_CHARS), state: desk.panel.cut(under, STATE_CHARS), lit, key, rest, act: "$verb $k $recipe" })
+        }
+    }
+    out
+}
+
+/// A key's word taken apart: whether it starts, the machine and the recipe.
+pub fn asked(act: str) -> Option<(bool, u64, str)> {
+    let words = std.text.split(act, " ")
+    if words.len() != 3 || (words[0] != "start" && words[0] != "stop") { return .None }
+    let k = std.num.parse_u64(words[1].clone()) catch { std.Malformed { .. } | std.Overflow => { return .None } }
+    .Some((words[0] == "start", k, words[2].clone()))
+}
+
+/// Whether a model runs anywhere, as far as was last heard.
+pub fn running(machines: [Machine]) -> bool {
+    for m in machines {
+        if !m.trouble.is_empty() { continue }
+        let .Some(r) = m.reading else { continue }
+        for model in r.models { if model.unit == "active" { return true } }
+    }
+    false
+}
+
+/// A status answer read by a process started at `since`: what had ended before it is done with, and a failure is
+/// forgotten once its model runs.
+pub fn Machine.heard(mut m: Machine, move answer: Result<Reading, str>, since: u64) {
+    let left: Vec<Doing> = []
+    for d in m.doing { if d.done == 0 || d.done > since { left.push(Doing { recipe: d.recipe.clone(), start: d.start, done: d.done }) } }
+    m.doing = move left
+    match answer {
+        .Ok(r) => {
+            let failed: Vec<(str, str)> = []
+            for f in m.failed {
+                let runs = false
+                for model in r.models { if model.recipe == f.0 && model.unit == "active" { runs = true } }
+                if !runs { failed.push((f.0.clone(), f.1.clone())) }
+            }
+            m.failed = move failed
+            m.trouble = ""
+            m.reading = .Some(Reading { models: copied(r.models), free_gib: r.free_gib })
+        }
+        .Err(why) => { m.trouble = why.clone() }
+    }
+}
+
+fn copied(all: [Model]) -> Vec<Model> {
+    let out: Vec<Model> = []
+    for m in all {
+        out.push(Model { recipe: m.recipe.clone(), name: m.name.clone(), kind: m.kind.clone(), unit: m.unit.clone(), fits: m.fits, fit_reason: m.fit_reason.clone(), error: m.error.clone() })
+    }
+    out
+}
+
+/// A start or stop of `recipe` was asked for.
+pub fn Machine.asks(mut m: Machine, recipe: str, start: bool) {
+    let failed: Vec<(str, str)> = []
+    for f in m.failed { if f.0 != recipe { failed.push((f.0.clone(), f.1.clone())) } }
+    m.failed = move failed
+    m.doing.push(Doing { recipe: recipe.clone(), start })
+}
+
+/// Its command ended at `now`; `why`: what it said when it failed.
+pub fn Machine.ended(mut m: Machine, recipe: str, ok: bool, why: str, now: u64) {
+    for i in 0..m.doing.len() { if m.doing[i].recipe == recipe && m.doing[i].done == 0 { m.doing[i].done = now } }
+    if !ok {
+        let said = last_line(why)
+        m.failed.push((recipe.clone(), if said.is_empty() { "the command failed" } else { said }))
+    }
+}

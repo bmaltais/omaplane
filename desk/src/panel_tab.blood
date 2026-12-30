@@ -1,0 +1,179 @@
+/// A tab of lines as a component of the HUD (panel.blood, drawn by panel_draw.blood): its size, its scroll, the
+/// wheel, the keys and a press. What the lines say and what a press does are the adapter's: the AI models
+/// (models.blood, models_run.blood), the only one so far.
+namespace desk.app
+
+/// The most of the window's height the lines of an open one take.
+const PANEL_MOST: f32 = 0.7
+
+/// One view's: what it shows besides what the adapter says.
+struct Sheet {
+    from: u64 = 0
+    /// The item the keys are on, and whether a key has been used, which shows it.
+    on: u64 = 0
+    keys: bool = false
+    wheel: f32 = 0.0
+    /// What was last drawn, to tell when there is something new.
+    said: str = ""
+}
+
+fn Page.sheet_lines(p: Page) -> Vec<desk.panel.Line> { desk.models.lines(p.models.machines) }
+
+fn Page.sheet_room(p: Page) -> f32 { std.f32.floor(p.v.h.to_f32() * PANEL_MOST) }
+
+fn Page.sheet_shown(p: Page) -> desk.scene.PanelShown {
+    let all = p.sheet_lines()
+    let room = p.sheet_room()
+    let from = std.num.min(p.v.hud.sheet.from, desk.panel.last_from(all, room))
+    let n = desk.panel.fit(all, from, room)
+    let lines: Vec<desk.panel.Line> = []
+    for i in from..from + n { lines.push(all[i].clone()) }
+    desk.scene.PanelShown { title: "AI models", lines, from, count: all.len(), lit: desk.models.running(p.models.machines) }
+}
+
+fn Page.sheet_size(p: Page, i: u64) -> [f32; 2] {
+    let s = p.sheet_shown()
+    [desk.scene.PANEL_BODY + p.v.hud.trays[i].shoulder, desk.scene.panel_tall(s)]
+}
+
+/// Takes in what has changed: it is drawn anew only when it says something else.
+fn Page.sheet_mind(mut p: Page, i: u64) {
+    let open = p.v.hud.open == .Some(i)
+    if open { p.models.seen = true }
+    let said = "${desk.models.running(p.models.machines)}"
+    if p.v.hud.trays[i].unfold.there() {
+        said.push(" ${p.v.hud.sheet.from}")
+        for l in p.sheet_lines() {
+            match l {
+                .Head { title, right } => said.push("|$title $right")
+                .Note { text } => said.push("|$text")
+                .Item { name, state, key, rest, .. } => said.push("|$name $state $key $rest")
+            }
+        }
+    }
+    if said == p.v.hud.sheet.said { return }
+    p.v.hud.sheet.said = said
+    p.v.hud.trays[i].old = true
+    // it is as high as what it lists
+    if open {
+        p.v.hud.trays[i].unfold.size = p.sheet_size(i)
+        p.v.hud.trays[i].moved = true
+        p.panel_at(i, p.v.hud.trays[i].unfold.closed)
+    }
+}
+
+fn Page.sheet_spots(p: Page, i: u64) -> Vec<engine.geom.Rect> {
+    let t = p.v.hud.trays[i]
+    desk.scene.panel_spots(t.unfold.full(t.place, p.v.w.to_f32(), p.v.h.to_f32()), t.shoulder, p.sheet_shown())
+}
+
+fn Page.sheet_opened(mut p: Page) {
+    p.v.hud.sheet = Sheet {}
+}
+
+fn Page.sheet_build(mut p: Page, i: u64) needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+    let t = p.v.hud.trays[i]
+    let parts: Vec<desk.scene.Part> = []
+    let targets: u64 = 0
+    let focused: Option<u64> = .None
+    if t.unfold.there() {
+        let full = t.unfold.full(t.place, p.v.w.to_f32(), p.v.h.to_f32())
+        let shown = p.sheet_shown()
+        let c = t.unfold.closed
+        parts = desk.scene.panel_open_parts(t.panel, full, t.shoulder, [c.cx(), c.y + 0.5 * desk.tab.DEEP], shown)
+        if t.unfold.far >= 1.0 {
+            targets = desk.scene.panel_spots(full, t.shoulder, shown).len()
+            if p.v.hud.sheet.keys {
+                let at = desk.panel.items(p.sheet_lines())
+                let before: u64 = 0
+                for k in at { if k < shown.from { before += 1 } }
+                if p.v.hud.sheet.on >= before && p.v.hud.sheet.on - before + 1 < targets { focused = .Some(p.v.hud.sheet.on - before) }
+            }
+        }
+    } else {
+        parts = desk.scene.panel_parts(t.panel, t.shoulder, desk.models.running(p.models.machines))
+    }
+    let how = p.tray_look()
+    if p.v.hud.trays[i].build(p.look, p.plane.model, mut p.text, how, move parts, targets, 1, .None, focused, .None) { p.atlas_old() }
+}
+
+/// What the closed tab's size is in the layout: a tab at the top middle, elsewhere a plate.
+fn sheet_closed(place: u32) -> [f32; 3] {
+    let wide = if place == desk.hud.TOP { desk.scene.PANEL_FLAT + 2.0 * desk.tab.SHOULDER } else { desk.scene.PANEL_PLATE }
+    [wide, if place == desk.hud.TOP { desk.tab.DEEP } else { desk.scene.BAR }, wide]
+}
+
+/// The wheel over the open one goes through a long list.
+fn Page.sheet_wheel(mut p: Page, notches: f32) {
+    p.v.hud.sheet.wheel += notches
+    let whole = std.f32.trunc(p.v.hud.sheet.wheel)
+    p.v.hud.sheet.wheel -= whole
+    if whole == 0.0 { return }
+    p.v.hud.sheet.from = desk.panel.scrolled(p.sheet_lines(), p.v.hud.sheet.from, -whole.to_i64(), p.sheet_room())
+}
+
+/// Presses the key of line `at`, unless it waits.
+fn Page.sheet_press(mut p: Page, lines: [desk.panel.Line], at: u64) {
+    if at >= lines.len() { return }
+    let .Item { rest, act, .. } = lines[at].clone() else { return }
+    if !rest { p.models_press(act) }
+}
+
+/// What a press on spot `k` of the open one does.
+fn Page.sheet_take(mut p: Page, i: u64, k: u64) {
+    let shown = p.sheet_shown()
+    // the header closes it
+    if k + 1 == p.sheet_spots(i).len() {
+        p.fold()
+        return
+    }
+    let at = desk.panel.items(shown.lines)
+    if k >= at.len() { return }
+    p.v.hud.sheet.keys = false
+    p.sheet_press(shown.lines, at[k])
+}
+
+/// Up and Down go through the keys, Enter takes. True when it was one of these.
+fn Page.sheet_key(mut p: Page, i: u64, key: u32) -> bool {
+    let lines = p.sheet_lines()
+    let at = desk.panel.items(lines)
+    let on = std.num.min(p.v.hud.sheet.on, std.num.max(at.len(), 1) - 1)
+    if key == outside.XK_UP || key == outside.XK_DOWN {
+        // the first press only shows where the keys are
+        if p.v.hud.sheet.keys { on = if key == outside.XK_UP { std.num.max(on, 1u64) - 1 } else { std.num.min(on + 1, std.num.max(at.len(), 1) - 1) } }
+        if on < at.len() { p.v.hud.sheet.from = desk.panel.showing(lines, p.v.hud.sheet.from, at[on], p.sheet_room()) }
+    } else if key == outside.XK_ENTER || key == outside.XK_KEYPAD_ENTER || key == 32 {
+        if p.v.hud.sheet.keys && on < at.len() { p.sheet_press(lines, at[on]) }
+    } else {
+        return false
+    }
+    p.v.hud.sheet.on = on
+    p.v.hud.sheet.keys = true
+    p.v.hud.trays[i].old = true
+    true
+}
+
+/// The tab on one line, for the checks: its items with their states, keys and where the keys are seen.
+fn Page.sheet_line(p: Page, i: u64) -> str {
+    let t = p.v.hud.trays[i]
+    if !t.used { return "" }
+    let r = t.panel
+    let out = "shown ${t.shown} t ${t.t} panel ${r.x.to_i32()},${r.y.to_i32()},${r.w.to_i32()},${r.h.to_i32()} tab ${t.shoulder > 0.0} lit ${desk.models.running(p.models.machines)}"
+    if !t.unfold.there() { return out }
+    out.push(" open ${t.unfold.open} far ${t.unfold.far}")
+    let shown = p.sheet_shown()
+    let spots = desk.scene.panel_spots(t.unfold.full(t.place, p.v.w.to_f32(), p.v.h.to_f32()), t.shoulder, shown)
+    out.push(" from ${shown.from} of ${shown.count}")
+    let k: u64 = 0
+    for l in shown.lines {
+        match l.clone() {
+            .Head { title, right } => out.push(" {$title; $right}")
+            .Note { text } => out.push(" {$text}")
+            .Item { name, state, key, rest, .. } => {
+                out.push(" [$name; $state; $key${if rest { " rests" } else { "" }} ${spots[k].cx().to_i32()},${spots[k].cy().to_i32()}]")
+                k += 1
+            }
+        }
+    }
+    out
+}
