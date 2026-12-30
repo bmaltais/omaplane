@@ -287,6 +287,31 @@ for n in 1 2 3; do
     fail "screen $n after a restart: ${before[${at:-0}]:-none}, was ${had[$((n - 1))]}"
 done
 shots again
+# a thing that turns is drawn by the views that show it, and by no other
+kill "$desk" 2>/dev/null || true
+wait "$desk" 2>/dev/null || true
+cat >"$XDG_STATE_HOME/omaplane/plane" <<'PLANE'
+thing.2 app omaplane.cube id 2 open true floats false lifted false x 1600 y 400 half 200
+@screen HEADLESS-1 x 1600 y 400 tilt 0.0 zoom 0.7 turn 0.0
+@screen HEADLESS-2 x 1300 y 400 tilt 0.0 zoom 0.7 turn 0.0
+@screen HEADLESS-3 x 9000 y 400 tilt 0.0 zoom 0.7 turn 0.0
+PLANE
+log=$first.cube
+build/desk --stats "${apart[@]}" >"$log" 2>&1 &
+desk=$!
+# past the seconds it moves quicker for after a start
+sleep 6
+read -r -a c <<<"$(grep -o 'of window [0-9]*$' "$log" | sort -u | grep -o '[0-9]*$' | sort -n | tr '\n' ' ')"
+[ "$(date +%-S)" -lt 57 ] || sleep 4
+a=("$(of "${c[0]}")" "$(of "${c[1]}")" "$(of "${c[2]}")")
+sleep 1
+b=("$(of "${c[0]}")" "$(of "${c[1]}")" "$(of "${c[2]}")")
+moved=$(for n in 0 1 2; do echo $((b[n] - a[n])); done | sort -n | tr '\n' ' ')
+read -r -a moved <<<"$moved"
+# some twenty a second when nobody is at it, each step drawn once
+if [ "${moved[0]}" != 0 ] || [ "${moved[1]}" -lt 5 ] || [ "${moved[2]}" -gt 30 ]; then
+  fail "a turning cube two of three views show: ${moved[*]} pictures"
+fi
 kill "$desk" 2>/dev/null || true
 wait "$desk" 2>/dev/null || true
 kill "$pointer" $hostd 2>/dev/null || true

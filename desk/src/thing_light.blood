@@ -17,6 +17,23 @@ fn Page.colour_of(p: Page, colour: thing.kind.Colour) -> [f32; 3] {
     }
 }
 
+/// What thing `t` lights: its own glow, and the lamps its app brought.
+fn Page.thing_lamps(p: Page, t: Thing) -> Vec<engine.ffi.Lamp> {
+    let out: Vec<engine.ffi.Lamp> = []
+    let look = p.look_of(t)
+    if look.glow > 0.0 {
+        let at = p.plane.object(t.id).at
+        out.push(engine.ffi.Lamp { at: [at[0], at[1], p.thing_height(t)], colour: desk.colour.light_of(p.colour_of(look.colour)), strength: engine.ffi.LAMP_STRENGTH * look.glow, reach: look.reach })
+    }
+    let .Some(k) = p.plane.own_of(t.id) else { return out }
+    let f = p.frame_of(t)
+    for l in p.plane.own[k].lamps {
+        if l.strength <= 0.0 || l.alone { continue }
+        out.push(engine.ffi.Lamp { at: f.world(l.at), colour: l.colour, strength: engine.ffi.LAMP_STRENGTH * l.strength, reach: l.reach * f.half })
+    }
+    out
+}
+
 /// The lamps that are lit: the things', then the parts'. None on the board.
 fn Page.lamps(p: Page) -> Vec<engine.ffi.Lamp> {
     let out: Vec<engine.ffi.Lamp> = []
@@ -24,17 +41,9 @@ fn Page.lamps(p: Page) -> Vec<engine.ffi.Lamp> {
     for t in p.plane.things {
         if out.len() == engine.ffi.MOST_LAMPS { break }
         if p.plane.object(t.id).folded() || !p.shown_here(t.id) { continue }
-        let look = p.look_of(t)
-        if look.glow > 0.0 {
-            let at = p.plane.object(t.id).at
-            out.push(engine.ffi.Lamp { at: [at[0], at[1], p.thing_height(t)], colour: desk.colour.light_of(p.colour_of(look.colour)), strength: engine.ffi.LAMP_STRENGTH * look.glow, reach: look.reach })
-        }
-        // and those its app brought
-        let .Some(k) = p.plane.own_of(t.id) else { continue }
-        let f = p.frame_of(t)
-        for l in p.plane.own[k].lamps {
-            if out.len() == engine.ffi.MOST_LAMPS || l.strength <= 0.0 || l.alone { continue }
-            out.push(engine.ffi.Lamp { at: f.world(l.at), colour: l.colour, strength: engine.ffi.LAMP_STRENGTH * l.strength, reach: l.reach * f.half })
+        for l in p.thing_lamps(t) {
+            if out.len() == engine.ffi.MOST_LAMPS { break }
+            out.push(l)
         }
     }
     for l in p.plane.lamps {
@@ -177,15 +186,19 @@ fn Page.own_send(mut p: Page, g: u64) -> bool needs { engine.ffi.Things, engine.
 
 /// Sends the card what is new of the lamps and the things; true if the picture of the plane changes by it.
 fn Page.things_send(mut p: Page, g: u64) -> bool needs { std.sys.Stdio, engine.ffi.Things, engine.ffi.Gpu, engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
-    p.v.things_old = false
     // nothing has ever been lit or stood here: the card hears of nothing
-    if p.plane.things.is_empty() && p.plane.lamps.is_empty() && p.v.sent_room.is_empty() && p.v.scene.card.bodies.is_empty() { return false }
+    if p.plane.things.is_empty() && p.plane.lamps.is_empty() && p.v.sent_room.is_empty() && p.v.scene.card.bodies.is_empty() {
+        p.v.things_old = false
+        return false
+    }
     // one that is not seen is asked for nothing until it is
     for i in 0..p.plane.things.len() {
         if !p.thing_seen(p.plane.things[i]) { continue }
         p.plane.keep_up(p.plane.things[i].kind)
         p.bring(i)
     }
+    // only now: what an app has just brought marks them old, and is in this picture
+    p.v.things_old = false
     let changed = p.own_send(g)
     let room = engine.ffi.room_words(p.lamps().view_of())
     if room != p.v.sent_room {
