@@ -3,7 +3,8 @@
 # person's folder of its own: a look of one's own is edited, a material is replaced by a rename as an editor
 # saves, a look is broken and mended, the pane of glass is changed under the AI models tab (against stand-in
 # commands), a look is removed, and all rests afterwards. Then: a look with colours of its own, a shipped look's
-# file taken away, and no look file at all. What a change means is unit tests (kit/src/shelf_tests, theme_tests).
+# file taken away, and no look file at all. Beside it, a material's folder of made pictures: shown, changed,
+# broken, mended, removed. What a change means is unit tests (kit/src/shelf_tests, theme_tests, pictured_tests).
 #   tools/looks.sh [OUT]
 # shellcheck disable=SC2329  # the part is run by name, by window.sh's checks
 set -euo pipefail
@@ -163,6 +164,75 @@ STAND
   files_case "$looks" "$own"
 }
 
+# the ground at the left alone, which the material covers too: what is said of a broken one comes in the middle
+side() { sleep 0.4; grim -g "0,80 600x700" "$dir/$1.png"; }
+
+# a material's folder of small pictures, made here: stripes, their normals and their roughness
+material() { # folder
+  python3 -I - "$1" <<'PNG'
+import struct, sys, zlib
+w, h = 64, 64
+def png(path, pixel):
+    rows = b"".join(b"\0" + bytes(c for x in range(w) for c in pixel(x, y)) for y in range(h))
+    def chunk(t, d):
+        return struct.pack(">I", len(d)) + t + d + struct.pack(">I", zlib.crc32(t + d))
+    open(path, "wb").write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", w, h, 8, 2, 0, 0, 0)) + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b""))
+png(sys.argv[1] + "/planks_diff_1k.png", lambda x, y: (190, 120, 60) if x // 8 % 2 else (90, 50, 20))
+png(sys.argv[1] + "/planks_nor_gl_1k.png", lambda x, y: (200, 128, 220) if x // 8 % 2 else (56, 128, 220))
+png(sys.argv[1] + "/planks_rough_1k.png", lambda x, y: (90, 90, 90))
+PNG
+}
+
+part_pictured() {
+  local own=$XDG_CONFIG_HOME/omaplane looks=$dir/looks at
+  cp -R ../looks "$looks"
+  mkdir -p "$own/looks" "$own/materials"
+  export XDG_STATE_HOME=$dir/state
+  printf 'base = moulded\n[panel]\nmaterial = planks\n[ground]\nmaterial = planks\n' >"$own/looks/wood.toml"
+  printf 'look = Wood\n' >"$own/settings.conf"
+  build/desk --stats --check-views --values "$looks" >"$dir/desk.log" 2>&1 &
+  desk=$!
+  await "the start" state "look Wood "
+  point "to 1500 700"
+  settle
+  side plain
+
+  # a folder put there is taken up
+  mkdir "$own/materials/planks"
+  material "$own/materials/planks"
+  holds "the material is shown" eval 'side pictured; ! cmp -s "$dir/plain.png" "$dir/pictured.png"'
+  settle
+  side pictured
+
+  # its file beside it, and a picture written anew, change it live
+  saved "$own/materials/planks.toml" 'size = 160\nturn = 90\ncalm = 0.2\n'
+  holds "its numbers are taken up" eval 'side turned; ! cmp -s "$dir/pictured.png" "$dir/turned.png"'
+  settle
+  side turned
+  cp "$own/materials/planks/planks_rough_1k.png" "$own/materials/planks/planks_diff_1k.png"
+  holds "a changed picture is taken up" eval 'side repainted; ! cmp -s "$dir/turned.png" "$dir/repainted.png"'
+  settle
+
+  # broken: said once, and drawn plain
+  printf 'not a picture' >"$own/materials/planks/planks_diff_1k.png"
+  logged "a broken picture is not said" "$dir/desk.log" 'material planks: .*planks_diff_1k.png: .*drawn plain'
+  holds "a broken one is drawn plain" eval 'side broken; cmp -s "$dir/plain.png" "$dir/broken.png"'
+  settle
+  touch "$own/materials/planks/planks_nor_gl_1k.png"
+  sleep 0.8
+  at=$(grep -c 'material planks:' "$dir/desk.log")
+  [ "$at" = 1 ] || fail "said $at times"
+
+  # mended, then removed
+  material "$own/materials/planks"
+  holds "mended" eval 'side mended; cmp -s "$dir/turned.png" "$dir/mended.png"'
+  settle
+  rm -r "$own/materials/planks" "$own/materials/planks.toml"
+  holds "removed" eval 'side gone; cmp -s "$dir/plain.png" "$dir/gone.png"'
+  settle
+  rests "at rest with a look that named pictures"
+}
+
 # a start on the files as they are, with these settings
 again() { # settings.conf's text
   stop
@@ -221,4 +291,4 @@ files_case() { # the shipped folder's copy, the person's
   settle
 }
 
-checks looks "$@" -- live
+checks looks "$@" -- live pictured
