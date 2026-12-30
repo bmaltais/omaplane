@@ -3,9 +3,9 @@
 # name it uses, per pair of blocks. More than blocks-kept.txt has fails, and so does a file of desk/src with no
 # block. The uses are the compiler's (`blood show --callers`), so comments and strings are not among them. Tests
 # are not counted: they ship in no block's program, and a new test would move the numbers.
-# engine/ is a package of its own, and Blood 0.0.26 does not refuse it a use of another package of the workspace:
-# any use from engine/, its tests too, of what is neither the engine's nor thing's fails, and none is kept. The
-# same for reel/, the program that depends on the engine alone, and for outside/, which may use only its own.
+# engine/, space/, outside/ and reel/ are apart: any use from one of them, its tests too, of what is not its own
+# (`alone` below) fails, and none is kept. The compiler refuses a package what its manifest does not list; this also
+# holds space/ to the engine's plain geometry, which it takes the whole engine for.
 #   tools/blocks.sh [-v]     -v: every use across a border, not only those of a pair that grew
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -21,7 +21,7 @@ unloaded() { # what blood said
   exit 1
 }
 # (blood takes these from the workspace's root)
-"$blood" map desk/src engine/src outside/src host/src launch/src thing/src apps reel/src --all --format=json >"$tmp/symbols" 2>"$tmp/err" ||
+"$blood" map desk/src engine/src outside/src host/src launch/src space/src thing/src apps reel/src --all --format=json >"$tmp/symbols" 2>"$tmp/err" ||
   unloaded "$tmp/symbols"
 # shellcheck disable=SC2046 # a name per word: only tests' names have spaces, and they are left out
 "$blood" show --callers --kind all --format=json $(python3 -I -c '
@@ -55,7 +55,7 @@ bad += [f"src/{f}.blood has no block" for f in sorted(src - set(files))]
 bad += [f"{f} is listed in {files[f]}, and there is no src/{f}.blood" for f in sorted(set(files) - src)]
 
 # the packages nothing is kept for, and what each may use
-alone = {"engine": ("engine/", "thing/"), "reel": ("engine/", "thing/", "reel/"), "outside": ("outside/",)}
+alone = {"engine": ("engine/", "thing/"), "space": ("space/", "thing/", "engine/src/geom."), "reel": ("engine/", "thing/", "reel/"), "outside": ("outside/",)}
 
 def home(path):
     """(block, file without .blood) of a file as Blood names it; no block: not ours, or a test."""
