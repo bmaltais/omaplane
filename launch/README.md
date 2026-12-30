@@ -1,6 +1,6 @@
 # launch: the installed apps, found as one types, and started
 
-In Blood 0.0.25, no C of ours, no display. `../desk/tools/setup.sh` installs the compiler.
+In Blood 0.0.26, no C of ours, no display. `../desk/tools/setup.sh` installs the compiler.
 
     tools/check.sh       # build, tests, check, lint, a start of tools/probe.py, this machine's apps (read only)
     build/launch --find TEXT | --list | --show ID | --start ID | --skipped | --time    [--wayland NAME]
