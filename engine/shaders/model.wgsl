@@ -36,7 +36,7 @@ struct Slot {
     balls: array<Ball, 8>,
     soft: array<Puff, 48>,
     falls: array<Fall, 4>,
-    glyphs: array<Glyph, 512>,
+    glyphs: array<Glyph, 1024>,
     height: array<f32, 36864>,
     was_rich: array<vec4f, 16>,
     // what hides the sky from the model (own.blood: `sky_picture`)
