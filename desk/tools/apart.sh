@@ -901,12 +901,19 @@ part_places() {
   holds "back from full screen: $(size_in 6), was $old6" is_size 6 "$old6"
   # the other fills the view again, with its border, and is put back
   gone_desk KILL
-  desk_up --do "$view" --do 'app.go slab.5'
+  desk_up --do 'app.go slab.5' --do "$view"
   holds "not filled again" eval '[[ "$(plane)" == *" large=slab.5 "* ]]'
   listed_still "gone to"
   local framed
   framed=$(size_in 5)
   [ "${framed%x*}" -lt 1920 ] && [ "${framed#*x}" -lt 1042 ] || fail "no border round it: $framed"
+  # a maximised one that fills the view as the desk ends fills it so again
+  listed >"$dir/before"
+  grim "$dir/framed-before.png"
+  gone_desk KILL
+  desk_up --do "$view"
+  same_list "filled with a border"
+  grim "$dir/framed-after.png"
   gone_desk TERM
   desk_up --do "$view" --do 'app.maximize slab.5 off'
   holds "put back: $(size_in 5), was $old5" is_size 5 "$old5"
