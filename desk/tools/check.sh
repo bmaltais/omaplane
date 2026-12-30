@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
-# Everything: build, then the parts below side by side, but only so many at once (AT_ONCE, 3): with all of them
+# Everything: build, then the parts below side by side, but only so many at once (AT_ONCE, 3; 1 while a published omaplane runs): with all of them
 # together keys, clicks and apps' starts come too late in the hidden sessions. Logs and pictures in build/.
 # own: the blocks' borders (tools/blocks.sh), tests, type check, lint. The rest is tools/PART.sh: the everyday apps, the view and undo (apps), kept shells
 # and what is started inside (shells), the search and the right-click menu (front), apps that draw on the card and a
 # full card (card), the pointer, copy and paste (clip), the console, what stands and floats (objects), what a
-# thing's app brings (sample), windows on several screens (screens), the desk with a view on each (views).
+# thing's app brings (sample), windows on several screens (screens), the desk with a view on each (views), what
+# reaches into a view from outside it (reach).
 # For a wide change before a release. While working, run only the tools/PART.sh a change touches.
 #   [AT_ONCE=n] tools/check.sh
 set -euo pipefail
@@ -23,7 +24,7 @@ unnamed() {
 }
 own() { alike && unnamed && nice timeout 60 tools/blocks.sh && nice timeout 120 "$blood" test && nice timeout 120 "$blood" check && nice timeout 120 "$blood" lint; }
 # the long ones first, so that none is left alone at the end
-parts=(apps own front card objects console shells pointer clip sample screens views record)
+parts=(apps own front card objects console shells pointer clip sample screens views record reach)
 run() { # part
   if [ "$1" = own ]; then own; else timeout 300 nice "tools/$1.sh"; fi >"build/$1.log" 2>&1
 }
@@ -37,8 +38,11 @@ one_done() {
   [ "$status" = 0 ] || { echo "FAILED: ${part_of[$pid]} (exit $status)"; bad=1; }
   unset "part_of[$pid]"
 }
+# while someone works on this card with a published omaplane, one after another
+usual=3
+if pgrep -x omaplane >/dev/null; then usual=1; fi
 for part in "${parts[@]}"; do
-  [ "${#part_of[@]}" -lt "${AT_ONCE:-3}" ] || one_done
+  [ "${#part_of[@]}" -lt "${AT_ONCE:-$usual}" ] || one_done
   run "$part" &
   part_of[$!]=$part
 done

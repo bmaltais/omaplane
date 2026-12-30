@@ -1,0 +1,223 @@
+/// What a view is about to show of the things all views share, as plain values, compared with what it took in last:
+/// a change of them costs only the views that show it. Nobody marks another view. What is the view's own (camera,
+/// pointer, selection, menu, search) it marks itself.
+namespace desk.app
+
+/// How far past its own outline an object throws, besides its shadow by its height, px of the plane; and in the
+/// movie drawing how far past the view the map of bounced light reaches (engine.scene: `MAP_MARGIN`).
+const THROW: f32 = 64.0
+const BOUNCED: f32 = 160.0
+
+/// An object that concerns the view: as it stands, and what is written and drawn on it.
+@derive(std.Eq)
+struct Near { at: Object, card: Card, w: i64, h: i64, said: str, shrunk: f32, moved: bool }
+
+/// A thing that concerns it: how it is, and how often its app's feed has told something.
+@derive(std.Eq)
+struct Thinged { id: u32, state: thing.kind.State, clock: f32, version: thing.kind.Versions, news: u64 }
+
+/// The pictures of a window that concerns it (0: the drag's icon).
+@derive(std.Eq)
+struct Pictured { id: u32, layers: Vec<Layer>, drawn: u32 }
+
+@derive(std.Eq)
+struct Showing {
+    /// What all views show alike: the number raised for settings, look and the shared text and icon pictures,
+    /// the console's columns and the parts' lamps.
+    said: u64 = 0
+    columns: str = ""
+    lamps: str = ""
+    /// The whole plane, for the map, the dock and the overview: where every object is, and its words.
+    places: Vec<Object> = []
+    words: Vec<str> = []
+    /// Those that concern the view, and the ground they stand on.
+    near: Vec<Near> = []
+    floor: f32 = 0.0
+    pictures: Vec<Pictured> = []
+    things: Vec<Thinged> = []
+    /// The console's values, as they were when it last concerned the view.
+    console: Vec<f32> = []
+}
+
+/// How far from a thing its lamps light, px of the plane.
+fn Page.lamp_reach(p: Page, t: Thing) -> f32 {
+    let at = p.plane.object(t.id).at
+    let reach: f32 = 0.0
+    for l in p.thing_lamps(t) { reach = std.f32.max(reach, std.f32.hypot(l.at[0] - at[0], l.at[1] - at[1]) + l.reach) }
+    reach
+}
+
+/// Whether object `o`, or what it throws (its shadow, `reach` px of light, bounced light), meets what the view
+/// sees. A window that covers the view hides the rest.
+fn Page.concerns(p: Page, o: Object, reach: f32) -> bool {
+    if p.v.board || o.gone { return false }
+    if p.v.of_plane.aside { return o.id == p.inside_id() }
+    if p.plane.lifted(p.v.of_plane) is .Some(i) && p.plane.slabs[i].id == o.id { return true }
+    if p.v.of_plane.hides_plane() { return false }
+    let w = p.v.w.to_f32()
+    let h = p.v.h.to_f32()
+    let m = engine.geom.view(w, h, p.v.camera.at)
+    let sun = engine.geom.into_plane(p.v.camera.at, p.look.light.sun)
+    let slant = std.f32.hypot(sun[0], sun[1]) / std.f32.max(sun[2], 0.2)
+    let top = o.z + if o.stands { 2.0 * o.half } else { desk.scene.TOP + p.look.panel.rest + o.stud }
+    let bounced: f32 = if p.settings.habit.movie { BOUNCED } else { 0.0 }
+    let grow = top * slant + THROW + 40.0 * std.f32.max(p.look.light.contact_reach, 0.05) + bounced + reach
+    let r = o.drawn().grow(grow)
+    shows(engine.geom.sheet_matrix(m, o.pose(p.plane.floor)), r, w, h) || shows(m, r, w, h)
+}
+
+/// What of the shared things the view is about to show, and the slabs and tiles it has no need to build.
+fn Page.showing(p: Page) -> (Showing, Vec<u32>) {
+    let now = Showing { said: p.said, columns: p.heard.shape.clone(), floor: p.plane.floor }
+    // how far the parts' lamps light: a part is not looked up, each may have one
+    let lit: f32 = 0.0
+    for l in p.plane.lamps {
+        lit = std.f32.max(lit, l.reach)
+        now.lamps.push("${l.part} ${l.accent} ${l.brightness} ${l.reach}|")
+    }
+    let far: Vec<u32> = []
+    for o in p.plane.objects {
+        now.places.push(o)
+        let slab = p.plane.slab_index(o.id)
+        let card = p.plane.card(o.id)
+        let said: str = ""
+        let w: i64 = 0
+        let h: i64 = 0
+        let shrunk: f32 = 1.0
+        let reach = lit
+        if slab is .Some(i) {
+            let s = p.plane.slabs[i]
+            said = "${s.name}\n${s.title}\n${s.icon}\n${s.wants} ${s.full} ${s.win} ${p.plane.said_of(s)}"
+            w = s.w
+            h = s.h
+            shrunk = p.plane.shrunk_by(i)
+            // a menu may reach past its window
+            for l in s.layers { if l.popup { reach = std.f32.max(reach, std.num.max(l.w, l.h).to_f32()) } }
+        }
+        now.words.push("${o.id} ${card.name}\n${card.title}\n$said ${p.plane.current} ${p.plane.using}")
+        let thing = p.plane.thing_index(o.id)
+        let near = false
+        if thing is .Some(k) {
+            let t = p.plane.things[k]
+            let around = std.f32.max(p.lamp_reach(t), 2.6 * o.half) + if p.settings.habit.movie { BOUNCED } else { 0.0f32 }
+            near = p.thing_near(t, around) || p.concerns(o, around)
+            // a tile shows nothing of it
+            if near && !o.folded() {
+                let version = if p.plane.own_of(t.id) is .Some(n) { p.plane.own[n].have } else { thing.kind.Versions {} }
+                let news = if t.kind < p.plane.feeds.len() { p.plane.feeds[t.kind].news } else { 0u64 }
+                now.things.push(Thinged { id: t.id, state: t.state, clock: t.clock, version, news })
+            }
+        } else if o.id == CONSOLE_APP {
+            // it stands up from its place as far as its leaning face is deep
+            near = p.concerns(o, lit + desk.scene.BACK)
+        } else {
+            near = p.concerns(o, reach)
+        }
+        if !near {
+            far.push(o.id)
+            continue
+        }
+        now.near.push(Near { at: o, card, w, h, said, shrunk, moved: p.plane.moved.contains(o.id) })
+        if slab is .Some(i) { now.pictures.push(Pictured { id: o.id, layers: p.plane.slabs[i].layers.clone(), drawn: p.plane.slabs[i].drawn }) }
+    }
+    // on its way: only the dock and the search show it
+    for s in p.plane.coming { now.words.push("${s.id} ${s.name}\n${s.title}\n${s.icon}\n${p.plane.said_of(s)}") }
+    if !p.plane.icon.is_empty() { now.pictures.push(Pictured { id: 0, layers: p.plane.icon.clone(), drawn: p.plane.icon_drawn }) }
+    // the board shows the values too
+    if p.v.board || !far.contains(CONSOLE_APP) {
+        for i in 0..desk.scene.SLOTS { now.console.push(p.plane.model.v[i]) }
+        // made-up meters are worked out from it
+        if p.mixer.demo { now.console.push(p.plane.model.clock) }
+    } else {
+        now.console = p.v.last.console.clone()
+    }
+    (now, far)
+}
+
+/// Takes in what the shared things are now, and marks what of the view at hand is old by it; true if anything is.
+fn Page.look_anew(mut p: Page) -> bool {
+    let (now, far) = p.showing()
+    if far != p.v.far {
+        p.v.far = move far
+        // one that is built anew anyway leaves them out from its parts on
+        if p.v.solid_old { p.v.parts_old = true }
+    }
+    if now == p.v.last { return false }
+    let was = std.mem.replace(mut p.v.last, move now)
+    let old = false
+    if p.v.last.said != was.said || p.v.last.columns != was.columns || p.v.last.lamps != was.lamps {
+        p.all_old()
+        p.v.anim.reduced = p.settings.habit.reduced
+        old = true
+    }
+    if p.v.last.near != was.near || p.v.last.floor != was.floor {
+        p.v.mark_all()
+        old = true
+    }
+    if p.v.last.pictures != was.pictures {
+        p.v.apps_old = true
+        p.v.map_old = true
+        old = true
+    }
+    if p.v.last.things != was.things {
+        p.v.things_old = true
+        // what an app shows of its thing from inside it
+        if p.v.inside.is_some() { p.trays_old() }
+        old = true
+    }
+    if p.v.last.console != was.console {
+        p.v.ink_old = true
+        for i in 0..std.num.min(desk.scene.SLOTS, std.num.min(p.v.last.console.len(), was.console.len())) {
+            if p.v.last.console[i] != was.console[i] && desk.scene.moves(i.to_u32()) { p.v.solid_old = true }
+        }
+        old = true
+    }
+    // these compare for themselves what they show of the whole plane
+    if p.v.last.places != was.places || p.v.last.words != was.words {
+        p.v.rows_new = true
+        if p.v.last.words != was.words { p.v.front.old = true }
+    }
+    old
+}
+
+/// `--check-views`: builds all of the view at hand anew and holds it against what it last sent. A difference is a
+/// picture that was not drawn and should have been; its name goes to standard error.
+fn Page.check_view(mut p: Page) needs { std.sys.Stdio, engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+    let verts = p.v.scene.card.mesh.verts.clone()
+    let index = p.v.scene.card.mesh.index.len()
+    let elems: Vec<Vec<engine.lists.Elem>> = []
+    for s in p.v.scene.card.sheets { elems.push(s.elems.clone()) }
+    let inks = p.v.scene.card.inks.clone()
+    let solids = p.v.scene.card.solids.clone()
+    let globals = p.v.globals.clone()
+    let now = p.plane.model
+    // a console out of the view is as it was built
+    if !p.v.board && p.v.far.contains(CONSOLE_APP) { p.plane.model = p.v.built_model }
+    p.layout()
+    p.v.view_old = false
+    p.v.solid_old = true
+    p.v.ink_old = true
+    p.v.globals_old = true
+    let _ = p.build()
+    let found: Vec<str> = []
+    // the ground follows the outermost window, seen or not
+    if p.v.scene.card.mesh.index.len() != index || p.v.scene.card.mesh.verts.len() != verts.len() {
+        found.push("vertices")
+    } else {
+        for i in 0..verts.len() { if verts[i].obj != 0 && verts[i] != p.v.scene.card.mesh.verts[i] { found.push("vertices"); break } }
+    }
+    let again: Vec<Vec<engine.lists.Elem>> = []
+    for s in p.v.scene.card.sheets { again.push(s.elems.clone()) }
+    if again != elems { found.push("elements") }
+    if p.v.scene.card.inks != inks { found.push("ink") }
+    if p.v.scene.card.solids != solids { found.push("sun") }
+    if p.v.globals != globals { found.push("block") }
+    if p.plane.pictured() {
+        let (shows, verts) = p.quads_now()
+        if shows != p.v.sent_shows || verts != p.v.sent_verts { found.push("quads") }
+    }
+    if p.v.scene.card.bodies != p.bodies().words && !p.v.scene.card.bodies.is_empty() { found.push("things") }
+    p.plane.model = now
+    p.v.apps_old = false
+    for what in found { std.sys.Stdio.eprintln("desk: views differ: $what (view ${p.at + 1})") }
+}

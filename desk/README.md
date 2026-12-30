@@ -57,7 +57,11 @@ tools/console.sh                                                   # the console
 tools/pointer.sh                                   # the pointer's shape, ours and an app's, also lying on the surface (needs foot)
 tools/screens.sh                                   # the window layer with three screens: unplug, plug in, the pointer across
 tools/views.sh                                     # a window on each of three screens: the setting on and off, a camera each, keys, undo, a screen goes, a restart
+tools/reach.sh                                     # a shadow and a lamp that reach into a view from outside, and a far view that draws nothing
 ```
+
+`desk --check-views` (the window checks run with it) builds every resting view anew and names what differs from
+what it last sent: a picture that should have been drawn.
 
 **How to test.** A rule about places, heights, order, snapping, sizes, undo, search, menus, camera or settings is a
 unit test in Blood (`src/*_tests.blood`, `blood test`, no window); where it has to hold after any run of moves, a
@@ -614,6 +618,26 @@ finds it there.
 **What an app tells its feed** (`thing.kind.Reply.tell`, at most 4 KB, read by nothing in the desk) is kept in
 `omaplane/told.WORD` beside it, handed back to the app in `Known.told`, and read by the feed's process
 (`thing.kind.told`, the file named in `OMAPLANE_TOLD`), so that it survives a restart.
+
+## Start at login
+
+**Start at login** (search; off as shipped) writes `$XDG_CONFIG_HOME/systemd/user/omaplane.service` and enables it
+for the graphical session; off disables and removes it. The switch shows whether the unit is enabled, also when that
+was changed outside; an `omaplane.service` that omaplane did not write is left alone. Turning it on starts nothing.
+It starts the program, published copy's `start.sh` or package this desk was started from (`src/at_login.blood`):
+after that has moved, turn it off and on. Check: `tools/login.sh`, with a systemd of its own.
+
+- **Way back:** *Quit* ends it until the next login, and Omarchy is there underneath. After a crash it comes back
+  with the apps that were running; three starts within a minute and it stays down
+  (`systemctl --user reset-failed omaplane` lets it start again).
+- **Omarchy's bars** come up after omaplane and stay under it: Hyprland is told so for the running session
+  (`../outside/src/hyprland.blood`, `tools/bars.sh`). `hyprctl reload` forgets it: a shell started again after that
+  shows its bars until omaplane leaves full screen and comes back (`F` twice).
+- **From a text console** (Ctrl+Alt+F3, log in): `systemctl --user disable --now omaplane`.
+- **A desk that runs already** is left to run: the unit's start ends at once. Started by hand beside the unit's, a
+  second desk opens, as two started by hand do.
+- **The apps** are kept by their host in a scope of its own, as for a desk started by hand: a crash, *Restart
+  omaplane* and *Quit* with "Keep them running" leave them. Logout ends them, with user lingering on or off.
 
 ## The right-click menu
 
