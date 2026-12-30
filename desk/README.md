@@ -626,7 +626,9 @@ file again and the desk shows it at once. A broken file is said with its line, a
   changes; a preset may be based on any look). A look that lies over itself is refused and said once. With no look
   file that can be read, the program shows a plain grey look of its own and says so.
 
-The files are taken up with inotify, no polling: at rest nothing is read or drawn. `tools/looks.sh` checks it.
+Your own files are taken up while the desk runs. The shipped ones are too when their folder is named
+(`build/desk --values ../looks`, for work on them); else the desk keeps those it started with, since an update puts
+files there that are for the next start. This is done with inotify, no polling: at rest nothing is read or drawn. `tools/looks.sh` checks it.
 
 ## Wallpaper
 
