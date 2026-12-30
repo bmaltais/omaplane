@@ -3,7 +3,7 @@
 # (`blood_version`) from its release, naga (WGSL to SPIR-V) through cargo, and the Vulkan validation layer. Run again any time.
 set -euo pipefail
 root=${OMAPLANE_BLOOD:-$HOME/.local/share/omaplane-blood}
-blood_version=0.0.26
+blood_version=0.0.28
 blood_url=https://github.com/anomalyco/blood/releases/download/v$blood_version
 # Arch's validation layer, for tools/validate.sh only, unpacked and not installed (it uses the system's
 # spirv-tools); the digest is the one in Arch's package database
