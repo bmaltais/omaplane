@@ -1,0 +1,296 @@
+/// A drag over a screen's edge goes on in the view of the screen the pointer is then on: what is moved lies under
+/// the pointer as that view's camera sees the plane, held at the same point of it, and what is dragged from one
+/// app to another is told to the windows as that view has them.
+///
+/// While a button is held the compositor sends the pointer to the window it was pressed on, with places past its
+/// edges: the screens' places say which screen that is. The press stays that view's, with its gesture and so its
+/// one step of undo; only the hand goes, with what it holds, to the view it is in.
+namespace desk.app
+
+/// A held drag that has gone over its screen's edge.
+@derive(Copy)
+struct Crossed {
+    /// The window whose button is held, which gets the pointer's events, and the window whose view the drag is in.
+    from: u32
+    to: u32
+    /// The pointer is over a view that takes the drag; else what is dragged stays where it was.
+    here: bool = true
+}
+
+/// Where an app's drag icon is put in the views it is not in: out of sight.
+const NOT_HERE: [f32; 2] = [-1000000.0, -1000000.0]
+
+/// The screen under the point `x y` of screen `from`, past whose edges it may be, and the point as that screen has
+/// it: in the compositor's logical units, which are those of a window's surface at every scale. None: between the
+/// screens, or past them all.
+fn screen_over(screens: [desk.ffi.OuterScreen], from: str, x: f32, y: f32) -> Option<(str, f32, f32)> {
+    for s in screens {
+        if s.name != from { continue }
+        let gx = s.x.to_f32() + x
+        let gy = s.y.to_f32() + y
+        for t in screens {
+            if gx >= t.x.to_f32() && gy >= t.y.to_f32() && gx < (t.x + t.w).to_f32() && gy < (t.y + t.h).to_f32() {
+                return .Some((t.name.clone(), gx - t.x.to_f32(), gy - t.y.to_f32()))
+            }
+        }
+    }
+    .None
+}
+
+/// Where an object lying at height `z` goes, so that the point of it `off` from its place is seen at `x y` of a
+/// window `w` by `h` looked at by `camera`; whole units, so that a pixel of an app stays one of the screen.
+fn held_to(camera: desk.geom.View, w: f32, h: f32, x: f32, y: f32, off: [f32; 2], z: f32) -> Option<[f32; 2]> {
+    let .Some(at) = desk.geom.meet(desk.geom.level(), z, x, y, w, h, camera) else { return .None }
+    .Some([std.f32.round(at.1 - off[0]), std.f32.round(at.2 - off[1])])
+}
+
+/// Whether a drag from another screen goes on in this view: only where the plane is seen.
+fn Viewer.takes_drag(v: Viewer) -> bool { !v.board && !v.overview.up && !v.of_plane.covered() && !v.of_plane.aside && v.inside.is_none() }
+
+/// The screen that the window of view `i` fills, so that its place among the screens is known.
+fn Page.filled_screen(p: Page, win: u64, screens: [desk.ffi.OuterScreen], i: u64) -> Option<str> needs { desk.ffi.Win } {
+    let name = desk.ffi.Win.screen_of(win, p.views[i].n)
+    if name.is_empty() { name = p.views[i].screen.clone() }
+    let (w, h, full) = if i == p.at { (p.v.w, p.v.h, p.v.fullscreen) } else { (p.views[i].view.w, p.views[i].view.h, p.views[i].view.fullscreen) }
+    for s in screens {
+        // a fractional scale may round a pixel away
+        if full && s.name == name && s.w - w.to_i32() <= 1 && w.to_i32() - s.w <= 1 && s.h - h.to_i32() <= 1 && h.to_i32() - s.h <= 1 { return .Some(name) }
+    }
+    .None
+}
+
+/// The view a drag pressed on view `from` is in when the pointer is at `x y` of that one's window, and where in
+/// it. None: on no view that takes it.
+fn Page.view_under(p: Page, win: u64, from: u64, x: f32, y: f32) -> Option<(u64, f32, f32)> needs { desk.ffi.Win } {
+    let screens = desk.ffi.Win.screens(win)
+    let .Some(name) = p.filled_screen(win, screens, from) else { return .None }
+    let .Some((on, at_x, at_y)) = screen_over(screens, name, x, y) else { return .None }
+    if on == name { return .Some((from, at_x, at_y)) }
+    for i in 0..p.views.len() {
+        if i == from { continue }
+        if !(p.filled_screen(win, screens, i) is .Some(n) && n == on) { continue }
+        let takes = if i == p.at { p.v.takes_drag() } else { p.views[i].view.takes_drag() }
+        return if takes { .Some((i, at_x, at_y)) } else { .None }
+    }
+    .None
+}
+
+/// Whether what an app drags is in this view.
+fn Page.drag_here(p: Page) -> bool {
+    if p.views.len() < 2 { return true }
+    if p.crossed is .Some(c) { return c.here && p.views[p.at].n == c.to }
+    p.v.hands.hold is .App
+}
+
+/// The drag leaves the view at hand: nothing of it stays there.
+fn Page.drag_leaves(mut p: Page) {
+    p.v.hands.over = 0
+    p.v.dnd.tile = 0
+    p.v.dnd.due = 0
+    p.v.of_plane.icon_at = NOT_HERE
+    p.v.pointing.told = .None
+    p.v.pointing.due = 0
+    p.lay_down(false)
+    p.v.things_old = true
+    p.v.ink_old = true
+    p.v.apps_old = true
+}
+
+/// The hand, and what it holds, go from view `i` to view `k`, which is then the one at hand.
+fn Page.hand_over(mut p: Page, i: u64, k: u64) {
+    p.turn_to(i)
+    let hold = p.v.hands.hold
+    let moving = hold is .Move
+    let taken: Vec<Object> = []
+    let riders: Vec<u32> = []
+    let alone = p.v.hands.frame_only
+    if moving {
+        p.v.hands.hold = .Nothing
+        taken = std.mem.take(mut p.v.hands.taken)
+        riders = std.mem.take(mut p.v.hands.riders)
+    }
+    p.drag_leaves()
+    p.views[i].dirty = true
+    p.turn_to(k)
+    if moving {
+        p.v.hands.hold = hold
+        p.v.hands.taken = move taken
+        p.v.hands.riders = move riders
+        p.v.hands.frame_only = alone
+    }
+    p.v.pointing.told = .None
+}
+
+/// The pointer of a held drag, pressed on view `from`, is at `x y` of that view's window: the drag goes to the view
+/// under it, and follows the pointer there. Answers with view `from` at hand.
+fn Page.cross_to(mut p: Page, win: u64, from: u64, x: f32, y: f32) needs { desk.ffi.Win, host.wire.Wire, host.wire.Server } {
+    let pressed = p.views[from].n
+    let held: u64 = from
+    if p.crossed is .Some(c) && p.window_at(c.to) is .Some(k) { held = k }
+    p.turn_to(held)
+    let moving = p.v.hands.hold is .Move
+    if p.view_under(win, from, x, y) is .Some((k, at_x, at_y)) {
+        if k != held { p.hand_over(held, k) }
+        p.turn_to(k)
+        p.crossed = if k == from { .None } else { .Some(Crossed { from: pressed, to: p.views[k].n }) }
+        p.v.at = [at_x, at_y]
+        p.v.front.at = [at_x, at_y]
+        if moving { p.drag_held(at_x, at_y) } else if p.v.dnd.now.is_some() { p.drag_to(at_x, at_y) }
+        p.views[k].dirty = true
+        p.others_old()
+    } else {
+        if p.crossed is .Some(c) { p.crossed = .Some(Crossed { here: false, ..c }) }
+        // nothing under the pointer takes what an app drags
+        if !moving { p.point_nowhere() }
+    }
+    p.turn_to(from)
+}
+
+/// A drag over a screen's edge is over without its release: what was moved stays where it was last, and its step
+/// is made. `gone`: the pressed window has lost the pointer too.
+fn Page.cross_end(mut p: Page, gone: bool) needs { std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    let .Some(c) = p.crossed else { return }
+    p.crossed = .None
+    let back = p.at
+    if p.window_at(c.to) is .Some(k) {
+        p.turn_to(k)
+        p.let_fall()
+        p.drag_leaves()
+        p.others_old()
+    }
+    if p.window_at(c.from) is .Some(a) {
+        p.turn_to(a)
+        p.let_go(LEFT_HELD)
+        // the button may still be down
+        if !(p.v.hands.hold is .App) { p.v.hands.hold = if gone { .Nothing } else { .Spent } }
+    }
+    p.turn_to(back)
+}
+
+/// The view with number `n` has the keys, as when the person clicks there on `id` (0: on nothing). The compositor
+/// may leave its keyboard in the pressed window: what is typed there is that view's until it says otherwise.
+fn Page.keys_go(mut p: Page, from: u32, n: u32, id: u32) needs { host.wire.Wire, host.wire.Server } {
+    let .Some(k) = p.window_at(n) else { return }
+    let back = p.at
+    p.keys_to(k)
+    p.turn_to(k)
+    if id != 0 && object_index(p.plane.objects, id).is_some() { p.select(id) }
+    p.keys_lent = .Some((from, n))
+    p.turn_to(back)
+}
+
+/// The view an event of window `ev.window` is for, when the keys have gone to another than its own.
+fn Page.event_view(mut p: Page, ev: desk.ffi.Event) -> Option<u64> {
+    let kind = ev.kind
+    if kind == desk.ffi.DOWN || kind == desk.ffi.RIGHT_DOWN { p.keys_lent = .None }
+    if ev.window == 0 { return .Some(p.keys_at) }
+    if p.keys_lent is .Some((from, to)) && from == ev.window && (kind == desk.ffi.KEY || kind == desk.ffi.KEY_UP || kind == desk.ffi.MODS || kind == desk.ffi.KEYS_GONE) {
+        if kind == desk.ffi.KEYS_GONE { p.keys_lent = .None }
+        if p.window_at(to) is .Some(k) { return .Some(k) }
+    }
+    p.window_at(ev.window)
+}
+
+/// An event while a held drag is over its screen's edge, or going there. True when it has been seen to.
+fn Page.cross_event(mut p: Page, win: u64, ev: desk.ffi.Event) -> bool needs { desk.ffi.Win, host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    let kind = ev.kind
+    let .Some(c) = p.crossed else {
+        return if kind == desk.ffi.MOTION && p.views.len() > 1 { p.cross_from(win, ev.x, ev.y) } else { false }
+    }
+    if kind == desk.ffi.KEY && ev.key == desk.ffi.XK_ESCAPE {
+        let back = p.at
+        let .Some(k) = p.window_at(c.to) else { return false }
+        p.turn_to(k)
+        // what an app drags is called off as ever (dragging.blood)
+        if !(p.v.hands.hold is .Move) {
+            p.turn_to(back)
+            return false
+        }
+        let .Move { win: id, .. } = p.v.hands.hold else { return true }
+        p.plane.put_back(p.v.hands.taken)
+        p.v.hands.hold = .Nothing
+        p.redraw(id)
+        p.drag_leaves()
+        p.others_old()
+        if p.window_at(c.from) is .Some(a) {
+            p.turn_to(a)
+            p.v.hands.hold = .Spent
+        }
+        p.crossed = .None
+        p.turn_to(back)
+        return true
+    }
+    if ev.window != c.from { return false }
+    if kind == desk.ffi.MOTION {
+        p.cross_to(win, p.at, ev.x, ev.y)
+        return true
+    }
+    if kind == desk.ffi.UP || kind == desk.ffi.RIGHT_UP || kind == desk.ffi.BUTTON_UP {
+        let code = if kind == desk.ffi.UP { desk.ffi.LEFT_BUTTON } else if kind == desk.ffi.RIGHT_UP { desk.ffi.RIGHT_BUTTON } else { ev.code }
+        p.cross_release(win, ev.x, ev.y, code)
+        return true
+    }
+    if kind == desk.ffi.LEAVE {
+        p.cross_end(true)
+        return false
+    }
+    // a press while the button is held: its release was lost
+    if kind == desk.ffi.DOWN { p.cross_end(true) }
+    kind == desk.ffi.WHEEL || kind == desk.ffi.HWHEEL
+}
+
+/// The pointer moved while a button of the view at hand is held, which may have gone past its screen. True when it
+/// has: what is dragged follows it there.
+fn Page.cross_from(mut p: Page, win: u64, x: f32, y: f32) -> bool needs { desk.ffi.Win, host.wire.Wire, host.wire.Server } {
+    if x >= 0.0 && y >= 0.0 && x < p.v.w.to_f32() && y < p.v.h.to_f32() { return false }
+    let from = p.at
+    let dragged = match p.v.hands.hold {
+        .Move { .. } => true
+        .App { .. } => p.v.dnd.now.is_some()
+        // a bar not yet dragged: as `app_motion` has it
+        .Bar { win: id, .. } => !p.v.of_plane.is_large(id) && !(p.v.of_plane.flight is .Some(f) && f.id == id)
+        _ => false
+    }
+    if !dragged || p.filled_screen(win, desk.ffi.Win.screens(win), from).is_none() { return false }
+    if p.v.hands.hold is .Bar { win: id, from: at } {
+        p.v.hands.click = .None
+        p.take_window(id, at)
+    }
+    p.cross_to(win, from, x, y)
+    true
+}
+
+/// A button let go of while the drag is in another view than the one it was pressed on.
+fn Page.cross_release(mut p: Page, win: u64, x: f32, y: f32, code: u32) needs { desk.ffi.Win, host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    let from = p.at
+    p.cross_to(win, from, x, y)
+    let .Some(c) = p.crossed else {
+        // back on its own screen: as ever
+        let _ = p.app_release(x, y, code)
+        return
+    }
+    let .Some(k) = p.window_at(c.to) else { return }
+    p.turn_to(k)
+    if p.v.hands.hold is .Move { win: id, .. } {
+        if code != desk.ffi.LEFT_BUTTON {
+            p.turn_to(from)
+            return
+        }
+        p.let_fall()
+        p.drag_leaves()
+        p.others_old()
+        p.crossed = .None
+        p.turn_to(from)
+        if c.here { p.keys_go(c.from, c.to, id) }
+        return
+    }
+    let over = p.v.hands.over
+    p.turn_to(from)
+    let _ = p.app_release(x, y, code)
+    if !p.v.hands.buttons.is_empty() { return }
+    p.turn_to(k)
+    p.drag_leaves()
+    p.turn_to(from)
+    p.crossed = .None
+    if c.here { p.keys_go(c.from, c.to, over) }
+}
