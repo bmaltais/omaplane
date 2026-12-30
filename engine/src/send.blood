@@ -13,6 +13,18 @@ pub enum Drawing { Everyday, Movie }
 @derive(Copy)
 pub struct New { shapes: bool = true, tiles: bool = true, ink: bool = true, block: bool = true, turned: bool = false, map: bool = true }
 
+/// How a scene is brought, where `How {}` does not do: all of it new, the everyday drawing, tiles for what the
+/// window sees, nothing lying over everything that covers the view.
+@derive(Copy)
+pub struct How {
+    new: New = New {}
+    drawing: Drawing = .Everyday
+    /// The part of the plane that needs tiles (left, top, right, bottom); none: what the window sees of it.
+    in_view: Option<[f32; 4]> = .None
+    /// What lies over everything covers the view.
+    covered: bool = false
+}
+
 /// What one target was last told of the sun.
 pub struct Told {
     /// The mesh's objects as the sun sees them.
@@ -21,28 +33,45 @@ pub struct Told {
     sun: Vec<f32> = []
 }
 
-/// Brings the scene to the chosen target of `g`, as seen in `sc.view`. `light`: the sun; `in_view`: the part of the plane that needs tiles (left, top, right,
-/// bottom); `block`: the shaders' numbers (light.blood); `covered`: what lies over everything covers the view;
-/// `bodies`, `boxes`: the things the sun also sees (sun.blood: `thing_casts`), none without things. Returns the
-/// sun's picture when it is drawn again.
-pub fn Scene.send(mut sc: Scene, g: u64, mut ty: engine.text.Type, mut told: Told, new: New, drawing: Drawing, light: engine.light.Light, in_view: [f32; 4], block: [f32], covered: bool, bodies: [f32], boxes: [Option<[f32; 6]>]) -> Option<engine.sun.Picture> needs { engine.ffi.Gpu } {
+/// Brings the scene to the chosen target of `g`, as seen in `sc.view`. `light`: the sun; `block`: the shaders'
+/// numbers (light.blood). Returns the sun's picture when it is drawn again.
+pub fn Scene.send(mut sc: Scene, g: u64, mut ty: engine.text.Type, mut told: Told, light: engine.light.Light, block: [f32], how: How) -> Option<engine.sun.Picture> needs { engine.ffi.Gpu } {
     ty.upload(g)
+    let new = how.new
     if new.shapes { engine.ffi.Gpu.mesh(g, sc.mesh.verts, sc.mesh.index, sc.front_index) }
     if new.tiles {
+        let in_view = how.in_view ?? sc.seen()
         sc.shade(light, in_view, sc.w, sc.h)
         engine.ffi.Gpu.shade(g, sc.elems, sc.surfs, sc.cells, sc.near, sc.covers)
     }
-    if new.ink { engine.ffi.Gpu.ink(g, sc.inks, sc.front_inks, covered) }
+    if new.ink { engine.ffi.Gpu.ink(g, sc.inks, sc.front_inks, how.covered) }
     if new.block || new.turned { engine.ffi.Gpu.globals(g, block) }
     let map: Vec<f32> = []
-    if drawing == .Movie { map = engine.ffi.map_seen(sc.canvas.z, sc.w, sc.h, sc.view) }
+    if how.drawing == .Movie { map = engine.ffi.map_seen(sc.canvas.z, sc.w, sc.h, sc.view) }
     engine.ffi.Gpu.movie(g, map, new.map)
     // the objects of the mesh are measured again with the mesh or the sun, which the view's turn moves
     let sun = engine.geom.into_plane(sc.view, light.sun)
     if new.shapes || new.block { told.casts = engine.sun.casters(sc.mesh.verts.view_of(), sc.sheets.view_of(), sc.groups, sc.over, engine.sun.slant(sun), sc.base) }
-    let picture = engine.sun.picture(told.casts, sc.solids, bodies, boxes, sun, light.penumbra, sc.base)
+    let picture = engine.sun.picture(told.casts, sc.solids, sc.bodies, sc.body_boxes, sun, light.penumbra, sc.base)
     if picture.now == told.sun && !new.shapes { return .None }
     engine.ffi.Gpu.sun(g, picture.words, told.casts.len().to_u32(), picture.things)
     told.sun = picture.now.clone()
     .Some(move picture)
+}
+
+/// The part of the plane a window of this scene sees, at the ground's height and well over it, with a margin.
+fn Scene.seen(sc: Scene) -> [f32; 4] {
+    let out: [f32; 4] = [std.f32.MAX, std.f32.MAX, -std.f32.MAX, -std.f32.MAX]
+    for i in 0..8u64 {
+        let x = if i & 1 == 0 { 0.0 } else { sc.w }
+        let y = if i & 2 == 0 { 0.0 } else { sc.h }
+        let z = if i & 4 == 0 { sc.base } else { sc.base + 240.0 }
+        // over the horizon: as far as anything is built
+        let (px, py) = match engine.geom.meet(engine.geom.level(), z, x, y, sc.w, sc.h, sc.view) {
+            .Some(q) => (q.1, q.2)
+            .None => (if i & 1 == 0 { -8000.0f32 } else { 8000.0f32 }, -8000.0f32)
+        }
+        out = [std.f32.min(out[0], px), std.f32.min(out[1], py), std.f32.max(out[2], px), std.f32.max(out[3], py)]
+    }
+    [out[0] - 240.0, out[1] - 240.0, out[2] + 240.0, out[3] + 240.0]
 }
