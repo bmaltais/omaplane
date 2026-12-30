@@ -1857,3 +1857,7 @@ console, to and fro, and "typing" some 15 keys a second into a terminal, both wi
 The camera is just over the 0.6 ms aimed at: a view that moves still paints all its ink and tiles again. With three
 views a key makes one picture in each, of 0.1 ms in the views the app is not typed in. (A typing picture of the view
 with the keys says some 3 to 7 ms: it is wall-clock time, with the wait for the screen in it.)
+
+A thing that moves (the weather, the cube) had every view draw 60 pictures a second, also one that shows neither it
+nor its light. Now only those that do (`things_mark`, `things_shown`; `views.sh` counts them). Seen on three real
+screens, two of them over USB, where each picture also costs the USB driver.
