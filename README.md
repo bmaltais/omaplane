@@ -82,6 +82,10 @@ command line says it for one run only.
 - Closing one window closes that screen's view; the screen gets one again when it is plugged back in or the setting
   is turned to One and then All.
 
+To have omaplane open when you log in, and come back with its apps after a crash, type "login" in the search and turn
+on **Start at login**. **Quit** leaves you in Omarchy underneath until the next login
+([more](desk/README.md#start-at-login)).
+
 ## Recording the screen
 
 Type "record" in the search, or press `Alt+Shift+R`: what the screen with the keyboard shows is saved to a video
