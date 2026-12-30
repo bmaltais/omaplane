@@ -57,7 +57,11 @@ tools/console.sh                                                   # the console
 tools/pointer.sh                                   # the pointer's shape, ours and an app's, also lying on the surface (needs foot)
 tools/screens.sh                                   # the window layer with three screens: unplug, plug in, the pointer across
 tools/views.sh                                     # a window on each of three screens: the setting on and off, a camera each, keys, undo, a screen goes, a restart
+tools/reach.sh                                     # a shadow and a lamp that reach into a view from outside, and a far view that draws nothing
 ```
+
+`desk --check-views` (the window checks run with it) builds every resting view anew and names what differs from
+what it last sent: a picture that should have been drawn.
 
 **How to test.** A rule about places, heights, order, snapping, sizes, undo, search, menus, camera or settings is a
 unit test in Blood (`src/*_tests.blood`, `blood test`, no window); where it has to hold after any run of moves, a
@@ -935,10 +939,31 @@ On the main computer the same `start.sh` starts the published version, whichever
 ## Apps that stay
 
 The apps run under a process of their own, not under the desk. A desk that crashes or is killed leaves them
-running, and the next one shows the same windows, their pictures as they are now; where they lie, their groups and
-their sizes on the plane are not kept yet. The quit action and closing the last window ask, when app windows are
+running, and the next one shows the same windows, their pictures as they are now, where and as they were. The quit action and closing the last window ask, when app windows are
 open, whether to keep them running (as a restart does, without starting again) or to close them; `--do quit` closes
 them without asking, `quit keep` keeps them. `--host-here` has the desk run them itself, so that they end with it.
+
+## Apps opened again
+
+With "Reopen apps" on (`app.reopen`), the start after a restart of the computer, a power cut or **Close them**
+opens the apps that were open, one after another, each window at its old place, size and group, maximised and
+bordered as it was. Apps that a waiting host still has are there already and are not opened.
+
+The list is `$XDG_STATE_HOME/omaplane/open-apps` (mode 600, written whole, half a second after a change and not at
+rest): for each window, where it was, the desktop entry or command line that started it, and a kept terminal's
+folder. No environment, nothing of what a window showed.
+
+- An app closed with its close key or `app.close` leaves the list. One that ends by itself leaves it 20 s later,
+  if the desk is still there: at a logout the apps end before the desk, and they stay listed.
+- Not opened: apps of another computer; what was started from inside a terminal; one that ended within 5 s of
+  being opened again; and nothing when the desk itself ended within 20 s of opening them (it says so).
+- One start opens once, however many windows it had: an app with several windows brings them back itself (a
+  browser, with its own "continue where you left off"), and they get the old places in order. A place no window
+  takes within a minute is forgotten.
+- What is inside is the app's own matter: tabs, documents, scroll positions. A terminal gets a new shell in the
+  old folder (a kept shell, while it lives, is the old one: "Shells that stay").
+- Films do not write the list or open from it; `OMAPLANE_REOPEN=0` stops any desk from doing either, `1` makes a
+  film's desk do both.
 
 ## Shells that stay
 

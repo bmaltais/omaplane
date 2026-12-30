@@ -16,7 +16,7 @@ const WAKE_NS: u64 = 500000000
 
 /// A surface of a window as it was last sent: its place from the window's corner, its size, its picture's size,
 /// and `src`, the part of the picture stretched over it (`x y w h` in the picture's pixels).
-@derive(Copy)
+@derive(Copy, std.Eq)
 struct Layer { surface: u64, x: i64, y: i64, w: i64, h: i64, popup: bool, pw: u32, ph: u32, src: [f32; 4], flipped: bool = false }
 
 /// The texel under the point `cx cy` (from the window's corner). `inset`: a cropped part is being filtered, so
@@ -72,6 +72,8 @@ struct Slab {
     since: u64
     /// The group that was in use when it was started: it opens in it (0: none).
     into: u32 = 0
+    /// How often its app has drawn: the number of its picture.
+    drawn: u32 = 0
     /// Its picture found no room on the card: the last one stays, and it says so.
     full: bool = false
     /// The person maximised it and has not ended that (maxed.blood).
@@ -138,8 +140,9 @@ struct Plane {
     /// Seconds since 1970 at std.perf time `born`.
     epoch: u64 = 0
     born: u64 = 0
-    /// The drag's icon (dragging.blood): its pictures.
+    /// The drag's icon (dragging.blood): its pictures, and how often it has been drawn.
     icon: Vec<Layer> = []
+    icon_drawn: u32 = 0
     /// The host's count of changes when it was last read.
     seen: u64 = 0
     /// Something of an app was sent to the card that no frame has shown yet.
@@ -193,6 +196,8 @@ struct Plane {
     /// What the heights were last worked out for (lift.blood).
     stamp: Vec<Stamp> = []
     passing: Vec<Pass> = []
+    /// A held one's tip has not yet come to what its place asks: the view that holds it draws on until it has.
+    following: bool = false
     /// Heights are to be there at once, for what came back over a restart (noted.blood).
     at_once: bool = false
 }
@@ -476,6 +481,7 @@ fn Plane.sync(mut pl: Plane, of: OfPlane, g: u64, near: [f32; 2], aspect: f32) -
         let layers: Vec<Layer> = []
         let full = false
         for l in scene.layers {
+            if h.surface_index(l.surface) is .Some(k) && h.surfaces[k].picture.changed.w > 0 { pl.slabs[at].drawn += 1 }
             let (sent, layer) = pl.upload(mut h, g, l, mut refused, mut wanted)
             if sent == .No { continue }
             keys.push(l.surface)
@@ -498,6 +504,7 @@ fn Plane.sync(mut pl: Plane, of: OfPlane, g: u64, near: [f32; 2], aspect: f32) -
     // the drag's icon goes to the card with the windows' pictures
     let icon: Vec<Layer> = []
     for l in h.drag_icon() {
+        if h.surface_index(l.surface) is .Some(k) && h.surfaces[k].picture.changed.w > 0 { pl.icon_drawn += 1 }
         let (sent, layer) = pl.upload(mut h, g, l, mut refused, mut wanted)
         if sent == .No { continue }
         keys.push(l.surface)
@@ -573,9 +580,9 @@ fn Plane.upload(mut pl: Plane, mut h: host.core.Host, g: u64, l: host.api.Layer,
         let px: [u8] = h.surfaces[k].picture.pixels
         sent = engine.ffi.Shows.picture(g, l.surface, pw, ph, px, part[0], part[1], part[2], part[3])
     }
-    if sent == .Yes && h.surfaces[k].picture.hold.is_none() {
-        pl.sent += part[2].to_u64() * part[3].to_u64() * 4
-        // it is on the card: not sent again while its app, out of sight, is not told so
+    if sent == .Yes {
+        if h.surfaces[k].picture.hold.is_none() { pl.sent += part[2].to_u64() * part[3].to_u64() * 4 }
+        // it is on the card: not sent again while its app, out of sight, is not told so; and new only once
         h.surfaces[k].picture.changed = host.core.Rect { x: 0, y: 0, w: 0, h: 0 }
     }
     (sent, Layer { pw, ph, flipped, ..layer })
@@ -661,15 +668,15 @@ fn reached(casts: Vec<(engine.geom.Rect, f32)>, over: f32, r: [i64; 4], ox: i64,
 /// The quads of every picture as this view sees them. A picture that the view shows straight at its own size is
 /// put on whole pixels and read texel for texel, so that a pixel of the app is one of the screen. One that reaches into `casts`
 /// is cut into the part that looks for a shadow and up to eight round it that do not, all sharing corners.
-fn Plane.quads(pl: Plane, of: OfPlane, g: u64, m: [f32; 16], front: [f32; 16], w: f32, h: f32, casts: Vec<(engine.geom.Rect, f32)>, on: [(u32, u32)], bars: [desk.scene.BarAt], surface: engine.ffi.AppSurface) needs { engine.ffi.Shows } {
+fn Plane.quads(pl: Plane, of: OfPlane, far: Vec<u32>, m: [f32; 16], front: [f32; 16], w: f32, h: f32, casts: Vec<(engine.geom.Rect, f32)>, on: [(u32, u32)], bars: [desk.scene.BarAt]) -> (Vec<engine.ffi.Show>, Vec<engine.ffi.ShowVertex>) {
     let shows: Vec<engine.ffi.Show> = []
     let verts: Vec<engine.ffi.ShowVertex> = []
     let lifted = pl.lifted(of)
     // nothing of the plane is seen under a window that covers the view, or from inside a thing
     let under = if of.hides_plane() || of.aside { 0u64 } else { pl.slabs.len() }
     for i in 0..under {
-        if lifted == .Some(i) { continue }
         let slab = pl.slabs[i]
+        if lifted == .Some(i) || far.contains(slab.id) { continue }
         // its picture goes as the far face comes
         let shown = 1.0 - bars[i].away
         if shown <= 0.0 { continue }
@@ -698,15 +705,15 @@ fn Plane.quads(pl: Plane, of: OfPlane, g: u64, m: [f32; 16], front: [f32; 16], w
             let at: [[f32; 2]; 4] = [[0.0; 2]; 4]
             let sx: [f32; 4] = [0.0; 4]
             let sy: [f32; 4] = [0.0; 4]
-            let far: [f32; 4] = [0.0; 4]
+            let depths: [f32; 4] = [0.0; 4]
             for i in 0..4u64 {
                 let p = seen_at(seen, grown(mx, fit, ox + cx[i].to_f32()), grown(my, fit, oy + cy[i].to_f32()), w, h)
                 sx[i] = p.1
                 sy[i] = p.2
-                far[i] = p.0[3]
+                depths[i] = p.0[3]
                 at[i] = l.texel(cx[i], cy[i], false)
             }
-            let lies = on_pixels(sx, sy, far, at, of.slack())
+            let lies = on_pixels(sx, sy, depths, at, of.slack())
             let exact = lies.is_some()
             // a leaning one asks as itself, and looks for shadows everywhere: it is low in one place and high in another
             let (sheet, group) = if i < on.len() { on[i] } else { (0u32, 0u32) }
@@ -734,7 +741,7 @@ fn Plane.quads(pl: Plane, of: OfPlane, g: u64, m: [f32; 16], front: [f32; 16], w
     }
     pl.front_quads(of, if lifted is .Some(i) { bars[i] } else { desk.scene.BarAt {} }, front, w, h, mut shows, mut verts)
     pl.icon_quads(of, w, h, mut shows, mut verts)
-    engine.ffi.Shows.quads(g, shows, verts, surface)
+    (shows, verts)
 }
 
 /// Whether slab `id`, lying at this place, would be on what it may not be on. A floating one may be anywhere.

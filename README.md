@@ -41,6 +41,9 @@ With app windows open, quitting asks first, whether by `Q`, the search, the menu
 **Close them** ends them; the shell in a terminal is kept, and comes back at the next start. `Esc` stays. Apps from
 another computer, and a thing's own player, end with omaplane either way.
 
+**Reopen apps** (a setting, on): after a restart of the computer, a power cut or **Close them**, the next start opens
+the apps that were open, each window where and as it was.
+
 It is early: things change and break.
 
 ## Build it
