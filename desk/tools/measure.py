@@ -30,7 +30,7 @@ import time
 PICTURES = 320  # the first ones, as the drag begins, are dropped
 DROPPED = 10
 GRAB = (150, 150)  # bare plane on the first screen
-BAR = (800, 876)  # the bar of the window in the middle below, when three terminals have started
+BAR = (1450, 308)  # the bar of the window right of the console, wherever the third terminal comes to stand
 
 
 def lines_of(process, into):
@@ -195,7 +195,8 @@ def hands(out, run, views):
         x, y, wide = BAR[0] // int(views), BAR[1], 240 // int(views)
         point(f"to {x} {y}")
         point("down")
-        for _ in range(3):
+        # the pointer's step is as many pixels as there are screens: so many more to and fros
+        for _ in range(3 * int(views)):
             point(f"sweep {x} {y} {wide}")
             point(f"to {x} {y}")
         # the pointer ends when it has done all of this
