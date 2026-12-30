@@ -7,7 +7,8 @@
 # behind a stuck sound server); without the card's encoder and a sound server at an odd size that then changes;
 # recording the second of two screens, which then goes. From here (`record.here`): a film of 1080p from an odd
 # window size stands still but for the app while the view flies, without the HUD or the dock; one of 4K; one goes
-# on after its screen is gone. Films and pictures go to OUT. `minute` instead records a minute at 1080p and says the time of a picture with and without.
+# on after its screen is gone, showing what a screen with its camera shows. One asked for at the start has the
+# window's size, one stopped before its first picture leaves no file. Films and pictures go to OUT. `minute` instead records a minute at 1080p and says the time of a picture with and without.
 #   tools/record.sh [OUT] [minute]
 # the parts and what they use are run by name
 # shellcheck disable=SC2329
@@ -360,8 +361,8 @@ printf '#!/bin/sh\ncase "$*" in *h264_nvenc*) exit 1 ;; esac\nexec %s "$@"\n' "$
 chmod +x "$dir/nonv/ffmpeg"
 swaymsg -q output HEADLESS-1 resolution 1279x719
 wrap=(env "PATH=$dir/nonv:$PATH" "PULSE_SERVER=unix:$dir/none")
-start_desk --do "app.start foot -o csd.preferred=none -o colors.background=c86432 -W 60x12"
-record_key
+# (asked at the desk's start, before the window has its size, which the film is to have)
+start_desk --do "app.start foot -o csd.preferred=none -o colors.background=c86432 -W 60x12" --do record
 wait_for '^recording: .*without sound' 1
 small=$(film)
 sleep 1
@@ -462,6 +463,11 @@ wait_for '^record: Recorded' 1
 [ "$(probe v stream=width,height "$four")" = 38402160 ] || fail "4K size $(probe v stream=width,height "$four")"
 readable "$four" 1
 say "from here: 4K, $(probe v stream=duration "$four") s; $(grep 'pictures written' "$log" | tail -1)"
+# the key twice at once: stopped before its first picture, which leaves no file
+films=$(find "$HOME/Videos" -name '*.mp4' | wc -l)
+wtype -s 60 -M alt -M shift -k r -k r -m shift -m alt
+wait_for '^record: Not recorded: it was stopped before its first picture' 1
+[ "$(find "$HOME/Videos" -name '*.mp4' | wc -l)" = "$films" ] || fail "a film without a picture left a file"
 end_desk
 
 # two screens: the second one is filmed, its dot only there, and then it goes
@@ -492,10 +498,12 @@ awk -v a="$(apart "$out/screen2-film.png" "$out/screen2.png")" -v b="$(apart "$o
 say "second of two screens filmed, then unplugged"
 end_desk
 
-# from here on the second screen, which then goes: the film goes on, its dot on the screen that is left
+# from here on the second screen, which then goes: the film goes on, its dot on the screen that is left. The
+# first screen's camera is the film's: through a new picture of the app, and the app minimised and brought back
+# on the second, the film ends as the first shows
 swaymsg -q output HEADLESS-2 enable
 fresh
-start_desk --screens all
+start_desk --screens all --change app.record_size=1 --change app.reduced=1 "${term[@]}"
 sleep 1
 swaymsg -q focus output HEADLESS-2
 sleep 0.3
@@ -503,7 +511,17 @@ wtype -s 100 "/record from here" -s 300 -k Return
 wait_for '^recording: ' 1
 on=$(film)
 dot=$(grep '^recording: ' "$log" | sed -n 's/.* dot \([0-9,]*\).*/\1/p')
-sleep 0.5
+read -r x y <<<"$(grep '^[0-9]*\.apps:' "$log" | tail -1 | grep -o 'seen -*[0-9]*[.0-9]*,-*[0-9]*' | head -1 | sed 's/seen //;s/\.[0-9]*//g;s/,/ /')"
+# (the two screens side by side are the pointer's range)
+point "to $(((1920 + x + 120) / 2)) $((y + 80))"
+point down
+point up
+touch "$dir/move"
+sleep 0.7
+rm "$dir/move"
+wtype -s 100 -M alt -k p -m alt -s 700
+wtype -s 100 -M ctrl -k Escape -m ctrl -s 200 "/bring back" -s 300 -k Return -s 1000
+grim -o HEADLESS-1 "$out/beside.png"
 swaymsg -q output HEADLESS-2 disable
 sleep 1.5
 grep -q '^record: Record' "$log" && fail "from here, ended with its screen: $(grep '^record: Record' "$log" | tail -1)"
@@ -517,6 +535,12 @@ point down
 point up
 wait_for '^record: Recorded' 1
 readable "$on" 1.5
+last_shot "$on" "$out/beside-film.png"
+# without the HUD above and below
+for f in beside beside-film; do magick "$out/$f.png" -crop 1920x860+0+80 +repage "$out/$f-mid.png"; done
+differ=$(apart "$out/beside-mid.png" "$out/beside-film-mid.png")
+awk -v a="$differ" 'BEGIN { exit !(a < 0.015) }' || fail "from here, not as the screen with its camera shows: $differ"
+say "from here: ends as the screen with its camera shows, $differ apart"
 say "from here: went on after its screen was unplugged, $(probe v stream=duration "$on") s"
 end_desk
 
