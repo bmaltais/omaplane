@@ -133,7 +133,7 @@ one line at the end of `~/.config/hypr/bindings.lua`, in place of the block `oma
 one (it binds `Super+Space` too):
 
 ```lua
-pcall(dofile, "/path/to/omaplane/desk/hypr/omaplane.lua")
+pcall(dofile, "/usr/share/omaplane/hypr/omaplane.lua")   -- installed; from source: desk/hypr/omaplane.lua in your copy
 ```
 
 To undo it, delete the line. A key you bound to a command of your own does Omarchy's thing again unless you say
@@ -614,7 +614,7 @@ object used last, or the one last gone to) opens in it; else nowhere on a tray.
 
 **Omarchy's settings (not changed by omaplane).** `Super` + number is Omarchy's workspaces, so Hyprland takes it
 before omaplane sees it. To give it to omaplane while it has the focus, the same kind of rule as the one for
-`Super`+`Space` (the block `omaplane: start/end` in `~/.config/hypr/bindings.lua`) is needed for
+the other `Super` keys (`hypr/omaplane.lua`, see "Omarchy's window and app keys") is needed for
 `SUPER + 1..9` and `SUPER + SHIFT + 1..9` (by key code `code:10`..`code:18`): pass the key to the window when the
 active window is omaplane, else run the action bound there before (the owner's has it:
 `omaplane groups: start/end`). Workspaces are then reached from inside omaplane with `Super` + `Tab` and `Super` + the wheel, which stay Omarchy's.
