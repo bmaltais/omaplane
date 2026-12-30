@@ -961,7 +961,8 @@ notice_key() { sleep 0.6; click $((965 + 126 * $1)) 126; }
 # the file at the desk's path becomes another, as a publish does it
 replaced_by() { cp "$1" "$dir/next" && chmod +x "$dir/next" && mv "$dir/next" "$dir/omaplane"; }
 own_desk() { # arguments of the desk, run from a copy of the program that is this part's to replace
-  "$dir/omaplane" --demo-sound --stats "$@" >>"$dir/desk.log" 2>&1 &
+  # started as start.sh does it: from its own folder, by a path from there
+  (cd "$dir" && exec ./omaplane --demo-sound --stats "$@") >>"$dir/desk.log" 2>&1 &
   desk=$!
 }
 same_apps() { # what
@@ -992,6 +993,7 @@ part_restart() {
   # the list without where the view looks: a single window's view is not kept (../../host/NOTES.md, Places)
   listed() { plane | sed 's/^plane: //;s/ middle=[^ ]* tilt=[^ ]* turn=[^ ]* zoom=[^ ]*//' | tr '|' '\n' | sed 's/^ *//;s/ *$//' | sort; }
   cp build/desk "$dir/omaplane"
+  mkdir -p "$dir/../looks" && cp -R ../looks/. "$dir/../looks/"
   : >"$dir/desk.log"
   own_desk --do 'app.start test-term' --do 'app.start test-term' --do 'app.start test-cube'
   holds "not three windows" eval '[ "$(slabs)" = 3 ] && [ "$(shells | wc -l)" = 2 ]'
