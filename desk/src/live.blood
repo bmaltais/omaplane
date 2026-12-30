@@ -75,7 +75,7 @@ fn Page.event(mut p: Page, win: u64, ev: desk.ffi.Event) needs { std.sys.Net, de
 
 /// One event of the window, by whoever it is for.
 fn Page.window_event(mut p: Page, win: u64, ev: desk.ffi.Event) needs { std.sys.Stdio, std.sys.Net, desk.ffi.Win, host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc, engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } fails { std.sys.IoError } {
-    if !p.cross_event(win, ev) && !p.drag_event(ev) && !p.closing_event(ev) && !p.overview_event(ev) && !p.menu_event(ev) && !p.front_event(ev) && !p.group_key(ev) && !p.hud_event(ev) && !p.line_event(ev) && !p.keys_event(ev) && !p.map_event(ev) && !p.dock_event(ev) {
+    if !p.record_event(ev) && !p.cross_event(win, ev) && !p.drag_event(ev) && !p.closing_event(ev) && !p.overview_event(ev) && !p.menu_event(ev) && !p.front_event(ev) && !p.group_key(ev) && !p.hud_event(ev) && !p.line_event(ev) && !p.keys_event(ev) && !p.map_event(ev) && !p.dock_event(ev) {
         p.before_event(ev)
         p.event(win, ev)
     }
@@ -124,30 +124,37 @@ const THING_PERIOD: u64 = 16000000
 const RETRY_PERIOD: u64 = 2000000000
 
 /// The loop, with the thread that loads the front layer's icons beside it.
-fn live_front(mut p: Page, o: Opts, move films: Vec<Movie>) needs { engine.film.Pipes, desk.ffi.H264, std.sys.Unix, std.sys.Net, engine.ffi.Things, desk.ffi.Pointer, std.tasks.Tasks, std.sys.Env, engine.ffi.Front, engine.ffi.Svg, engine.ffi.Shows, engine.ffi.Imports, desk.ffi.Proc, host.wire.Wire, host.wire.Server, engine.ffi.Gpu, desk.ffi.Win, engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.os.Libc, launch.Posix, console.player.Sockets, Zone } {
+fn live_front(mut p: Page, o: Opts, move films: Vec<Movie>) needs { engine.film.Pipes, engine.record.Tape, engine.ffi.Takes, desk.ffi.H264, std.sys.Unix, std.sys.Net, engine.ffi.Things, desk.ffi.Pointer, std.tasks.Tasks, std.sys.Env, engine.ffi.Front, engine.ffi.Svg, engine.ffi.Shows, engine.ffi.Imports, desk.ffi.Proc, host.wire.Wire, host.wire.Server, engine.ffi.Gpu, desk.ffi.Win, engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.os.Libc, launch.Posix, console.player.Sockets, Zone } {
     let jobs: std.sync.Channel<IconJob> = std.sync.Channel.new(0)
     let done: std.sync.Channel<Loaded> = std.sync.Channel.new(0)
     let voices: std.sync.Channel<Vec<Voiced>> = std.sync.Channel.new(0)
+    let orders: std.sync.Channel<engine.record.Order> = std.sync.Channel.new(0)
+    let notes: std.sync.Channel<engine.record.Note> = std.sync.Channel.new(0)
     scope {
+        let writer = fork { engine.record.writer(orders, notes) }
         let found = launch.settings_from(std.sys.Env.vars())
         let loader = fork { load_icons(jobs, done, found.home.clone(), found.data_dirs.clone(), found.icon_theme.clone()) }
         let server = console.sound.server()
         let player = fork { play_sounds(voices, server) }
-        try { live(mut p, o, move films, jobs, done, voices)? } catch { std.sys.IoError { .. } => { std.sys.Stdio.eprintln("desk: the window's loop ended on an input or output error") } }
+        try { live(mut p, o, move films, jobs, done, voices, orders, notes)? } catch { std.sys.IoError { .. } => { std.sys.Stdio.eprintln("desk: the window's loop ended on an input or output error") } }
         std.sync.Channel.close(jobs)
         std.sync.Channel.close(voices)
+        std.sync.Channel.close(orders)
+        writer.join_ok()
         loader.join_ok()
         player.join_ok()
     }
     std.sync.Channel.release(move jobs)
     std.sync.Channel.release(move done)
     std.sync.Channel.release(move voices)
+    std.sync.Channel.release(move orders)
+    std.sync.Channel.release(move notes)
 }
 
 /// While a script is played live the loop comes round this soon for what is due, ms.
 const LIVE_WAIT: i32 = 4
 
-fn live(mut p: Page, o: Opts, move films: Vec<Movie>, jobs: std.sync.Channel<IconJob>, done: std.sync.Channel<Loaded>, voices: std.sync.Channel<Vec<Voiced>>) needs { engine.film.Pipes, desk.ffi.H264, std.sys.Unix, std.sys.Net, engine.ffi.Things, desk.ffi.Pointer, std.sys.Env, engine.ffi.Front, engine.ffi.Shows, engine.ffi.Imports, desk.ffi.Proc, host.wire.Wire, host.wire.Server, engine.ffi.Gpu, desk.ffi.Win, engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.os.Libc, launch.Posix, console.player.Sockets, Zone } fails { std.sys.IoError } {
+fn live(mut p: Page, o: Opts, move films: Vec<Movie>, jobs: std.sync.Channel<IconJob>, done: std.sync.Channel<Loaded>, voices: std.sync.Channel<Vec<Voiced>>, orders: std.sync.Channel<engine.record.Order>, notes: std.sync.Channel<engine.record.Note>) needs { engine.film.Pipes, engine.ffi.Takes, desk.ffi.H264, std.sys.Unix, std.sys.Net, engine.ffi.Things, desk.ffi.Pointer, std.sys.Env, engine.ffi.Front, engine.ffi.Shows, engine.ffi.Imports, desk.ffi.Proc, host.wire.Wire, host.wire.Server, engine.ffi.Gpu, desk.ffi.Win, engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.os.Libc, launch.Posix, console.player.Sockets, Zone } fails { std.sys.IoError } {
     let win = desk.ffi.Win.open(p.v.w, p.v.h)
     if win == 0 {
         std.sys.Stdio.eprintln("no Wayland compositor")
@@ -245,6 +252,7 @@ fn live(mut p: Page, o: Opts, move films: Vec<Movie>, jobs: std.sync.Channel<Ico
         let ms = if !p.plane.far_flush() { ms } else if ms < 0 { FAR_WAIT } else { std.num.min(ms, FAR_WAIT) }
         // a film's pictures are taken at its own pace, whatever the desk waits for
         let ms = if filming { films[0].wait() } else if playing { if ms < 0 { LIVE_WAIT } else { std.num.min(ms, LIVE_WAIT) } } else { ms }
+        let ms = p.record_wait(ms)
         desk.ffi.Win.next(win, ms, mut ev)
         // the view an event is of; one of no window is for the view with the keyboard, one of a window closed
         // since is for none
@@ -434,6 +442,10 @@ fn live(mut p: Page, o: Opts, move films: Vec<Movie>, jobs: std.sync.Channel<Ico
             if !p.views[i].waiting { free = true }
         }
         p.turn_to(p.keys_at)
+        if !filming {
+            p.record_turn(g, pointer, orders, notes)?
+            p.turn_to(p.keys_at)
+        }
         if !scripted {
             p.note_looked()
             let unkept = p.keep(mut written, false)
@@ -491,7 +503,9 @@ fn live(mut p: Page, o: Opts, move films: Vec<Movie>, jobs: std.sync.Channel<Ico
                 p.v.of_plane.gliding = p.v.camera.moving() || p.flight_moving() || (playing && films[0].moving_now())
                 desk.ffi.Win.frame_of(win, n)
                 p.views[i].asked_at = now
+                p.record_before(g, i)
                 let drawn = p.draw_now(g)
+                if drawn == 1 { p.record_drawn(i) }
                 if drawn == 1 {
                     frames += 1
                     p.views[i].waiting = true
@@ -586,6 +600,7 @@ fn live(mut p: Page, o: Opts, move films: Vec<Movie>, jobs: std.sync.Channel<Ico
     }
     // however it ended, ffmpeg is waited for: the file is whole then
     if filming { films[0].close(p.clock)? }
+    p.record_end(g, orders, notes)?
     p.plane.end_feeds()
     p.plane.close()
     if g != 0 { engine.ffi.Gpu.close(g) }
