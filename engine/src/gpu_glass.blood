@@ -1,0 +1,211 @@
+/// See-through panes on the front layer (../shaders/glass.wgsl): what of the kept picture of the plane lies under
+/// them is made soft in two small pictures, again only when the plane was drawn anew or a pane reaches past what
+/// was made, and the panes are drawn over a page's shadows and under its solids. Nothing of it is made until a
+/// page has a pane.
+namespace engine.ffi
+
+/// How far past a pane the soft pictures are made, px: the blur's reach and the edge's bend.
+const GLASS_REACH: u32 = 64
+/// How far past the panes what was made still serves, px.
+const GLASS_KEEPS: u32 = 8
+
+/// The card's: the passes' pipelines.
+@derive(Copy)
+struct GlassKit { set_layout: u64, layout: u64, half: u64, quarter: u64, across: u64, down: u64, pane: u64 }
+
+/// A target's: the halved picture, the two quarters, and a set for each pass and one for the panes.
+struct GlassSheets {
+    half: Picture
+    soft: Picture
+    other: Picture
+    /// The window's size they are made for.
+    size: [u32; 2]
+    pool: u64
+    /// Reading `base`, the half, the quarter, the other quarter; and the panes'.
+    sets: Vec<u64>
+}
+
+fn Card.glass_kit(mut c: Card) -> GlassKit needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
+    reset(c.pad)
+    let bindings = keep(c.pad, [
+        SetLayoutBinding { binding: 0, descriptorType: 2, descriptorCount: 1, stageFlags: 16, pImmutableSamplers: 0 }
+        SetLayoutBinding { binding: 1, descriptorType: 0, descriptorCount: 1, stageFlags: 16, pImmutableSamplers: 0 }
+        SetLayoutBinding { binding: 2, descriptorType: 2, descriptorCount: 1, stageFlags: 16, pImmutableSamplers: 0 }
+    ])
+    let info = keep(c.pad, SetLayoutCreateInfo { sType: 32, pNext: 0, flags: 0, bindingCount: 3, pBindings: bindings })
+    let set_layout: u64 = 0
+    check(Vk.create_set_layout(c.device, info, 0, mut set_layout), "vkCreateDescriptorSetLayout")
+    reset(c.pad)
+    let layouts = keep(c.pad, [set_layout])
+    let whole = keep(c.pad, PipelineLayoutCreateInfo { sType: 30, pNext: 0, flags: 0, setLayoutCount: 1, pSetLayouts: layouts, pushConstantRangeCount: 0, pPushConstantRanges: 0 })
+    let layout: u64 = 0
+    check(Vk.create_pipeline_layout(c.device, whole, 0, mut layout), "vkCreatePipelineLayout")
+    let module = c.shader(GLASS_SPV)
+    // R32G32B32A32_SFLOAT twice
+    let attributes: [VertexAttribute; 3] = [
+        VertexAttribute { location: 0, binding: 0, format: 109, offset: 0 }
+        VertexAttribute { location: 1, binding: 0, format: 109, offset: 16 }
+        VertexAttribute { location: 1, binding: 0, format: 109, offset: 16 }
+    ]
+    let soften = Shape { module, vs: c"vs_full".as_ptr(), fs: c"fs_half".as_ptr(), layout, n: 0, attributes, blend: 0, write_depth: false, compare: 7, cover: false, target: c.format, flat: true }
+    let half = c.pipeline(soften)
+    let across = c.pipeline(Shape { fs: c"fs_across".as_ptr(), ..soften })
+    let down = c.pipeline(Shape { fs: c"fs_down".as_ptr(), ..soften })
+    let pane = c.pipeline(Shape { module, vs: c"vs_pane".as_ptr(), fs: c"fs_pane".as_ptr(), layout, n: 2, attributes, blend: 6, write_depth: false, compare: 7, cover: false })
+    Vk.destroy_shader(c.device, module, 0)
+    if half == 0 || across == 0 || down == 0 || pane == 0 { c.full_at_start(()) }
+    // the quarter is halved as the half is
+    GlassKit { set_layout, layout, half, quarter: half, across, down, pane }
+}
+
+/// The sheets for a window of this size; none when there is no room.
+fn Card.glass_sheets(mut c: Card, kit: GlassKit, base: u64) -> Option<GlassSheets> needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
+    let w = c.t.w
+    let h = c.t.h
+    let none = Picture { image: 0, memory: 0, view: 0 }
+    // drawn into (16), sampled (4)
+    let half = c.picture(c.format, (w + 1) / 2, (h + 1) / 2, 1, 1, 20, COLOUR) ?? none
+    let soft = c.picture(c.format, (w + 3) / 4, (h + 3) / 4, 1, 1, 20, COLOUR) ?? none
+    let other = c.picture(c.format, (w + 3) / 4, (h + 3) / 4, 1, 1, 20, COLOUR) ?? none
+    reset(c.pad)
+    let sizes = keep(c.pad, [DescriptorPoolSize { r#type: 2, descriptorCount: 10 }, DescriptorPoolSize { r#type: 0, descriptorCount: 5 }])
+    let pooled = keep(c.pad, DescriptorPoolCreateInfo { sType: 33, pNext: 0, flags: 0, maxSets: 5, poolSizeCount: 2, pPoolSizes: sizes })
+    let pool: u64 = 0
+    let made = half.image != 0 && soft.image != 0 && other.image != 0 && c.made(c.vk_pool(pooled, mut pool), "vkCreateDescriptorPool")
+    let sets: Vec<u64> = []
+    if made {
+        for reads in [(base, base), (half.view, half.view), (soft.view, soft.view), (other.view, other.view), (soft.view, half.view)] {
+            let set = c.new_set(pool, kit.set_layout)
+            if set == 0 { break }
+            c.point_image(set, 0, reads.0)
+            c.point_sampler(set, 1)
+            c.point_image(set, 2, reads.1)
+            sets.push(set)
+        }
+    }
+    let sheets = GlassSheets { half, soft, other, size: [w, h], pool, sets }
+    if sheets.sets.len() < 5 {
+        c.drop_glass_sheets(sheets)
+        return .None
+    }
+    .Some(move sheets)
+}
+
+fn Card.point_sampler(c: Card, set: u64, binding: u32) needs { Vk, Mem, std.Unsafe } {
+    reset(c.pad)
+    let image = keep(c.pad, DescriptorImageInfo { sampler: c.sampler, imageView: 0, imageLayout: UNDEFINED })
+    let write = keep(c.pad, WriteDescriptorSet { sType: 35, pNext: 0, dstSet: set, dstBinding: binding, dstArrayElement: 0, descriptorCount: 1, descriptorType: 0, pImageInfo: image, pBufferInfo: 0, pTexelBufferView: 0 })
+    Vk.update_sets(c.device, 1, write, 0, 0)
+}
+
+/// The part of the window the panes of the next picture lie over (x, y, right, below), if there are any.
+fn Card.glass_under(c: Card) -> Option<[u32; 4]> {
+    let out: Option<[u32; 4]> = .None
+    for at in c.t.front.how.pages {
+        let p = at.1
+        if !p.there || p.glass == 0 || p.under[2] == 0 || p.under[3] == 0 { continue }
+        let r: [u32; 4] = [std.num.min(p.under[0], c.t.w), std.num.min(p.under[1], c.t.h), std.num.min(p.under[0] + p.under[2], c.t.w), std.num.min(p.under[1] + p.under[3], c.t.h)]
+        out = .Some(if out is .Some(o) { [std.num.min(o[0], r[0]), std.num.min(o[1], r[1]), std.num.max(o[2], r[2]), std.num.max(o[3], r[3])] } else { r })
+    }
+    out
+}
+
+/// Makes what the panes of the next picture show, in the commands, if it is not made of `base` as it is.
+/// `redrawn`: `base` was just drawn anew.
+fn Card.glass_ready(mut c: Card, redrawn: bool) needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
+    if redrawn { c.t.front.glass_made = .None }
+    let .Some(over) = c.glass_under() else { return }
+    if c.t.front.base.image == 0 { return }
+    let kit = c.glass ?? c.glass_kit()
+    c.glass = .Some(kit)
+    let sheets = std.mem.replace(mut c.t.front.glass, .None)
+    // new ones when the window's size is another; `base` is another then too
+    if sheets is .Some(s) && (s.size[0] != c.t.w || s.size[1] != c.t.h) {
+        c.drop_glass_sheets(s)
+        sheets = .None
+    }
+    if sheets is .None && c.may(GLASS, c.t.w, c.t.h) {
+        sheets = c.glass_sheets(kit, c.t.front.base.view)
+        if sheets is .None { c.refuse(GLASS, c.t.w, c.t.h, "the soft pictures under the glass") }
+        c.t.front.glass_fresh = true
+        c.t.front.glass_made = .None
+    }
+    if sheets is .Some(s) {
+        let serves = c.t.front.glass_made is .Some(m) && m[0] <= over[0] && m[1] <= over[1] && m[2] >= over[2] && m[3] >= over[3]
+        if !serves {
+            if c.t.front.glass_fresh {
+                for image in [s.half.image, s.soft.image, s.other.image] {
+                    reset(c.pad)
+                    c.clear_new(image, 1)
+                }
+                c.t.front.glass_fresh = false
+            }
+            c.after_all()
+            let from: [u32; 4] = [over[0] - std.num.min(over[0], GLASS_REACH), over[1] - std.num.min(over[1], GLASS_REACH), std.num.min(over[2] + GLASS_REACH, c.t.w), std.num.min(over[3] + GLASS_REACH, c.t.h)]
+            c.glass_pass(kit, kit.half, s.sets[0], s.half, from, 2)
+            c.glass_pass(kit, kit.quarter, s.sets[1], s.soft, from, 4)
+            c.glass_pass(kit, kit.across, s.sets[2], s.other, from, 4)
+            c.glass_pass(kit, kit.down, s.sets[3], s.soft, from, 4)
+            c.t.front.glass_made = .Some([over[0] - std.num.min(over[0], GLASS_KEEPS), over[1] - std.num.min(over[1], GLASS_KEEPS), std.num.min(over[2] + GLASS_KEEPS, c.t.w), std.num.min(over[3] + GLASS_KEEPS, c.t.h)])
+        }
+    }
+    c.t.front.glass = move sheets
+}
+
+/// One pass into `to`, `by` times smaller than the window, over the window's `part` alone.
+fn Card.glass_pass(c: Card, kit: GlassKit, pipeline: u64, set: u64, to: Picture, part: [u32; 4], by: u32) needs { Vk, Mem, std.Unsafe } {
+    let w = (c.t.w + by - 1) / by
+    let h = (c.t.h + by - 1) / by
+    let x = part[0] / by
+    let y = part[1] / by
+    let wide = std.num.min((part[2] + by - 1) / by, w) - std.num.min(x, w)
+    let high = std.num.min((part[3] + by - 1) / by, h) - std.num.min(y, h)
+    if wide == 0 || high == 0 { return }
+    reset(c.pad)
+    let colour = keep(c.pad, AttachmentInfo {
+        sType: 1000044001, pNext: 0, imageView: to.view, imageLayout: GENERAL, resolveMode: 0, resolveImageView: 0
+        resolveImageLayout: UNDEFINED, loadOp: LOAD, storeOp: STORE, clearValue: [0.0, 0.0, 0.0, 0.0]
+    })
+    let info = keep(c.pad, RenderingInfo {
+        sType: 1000044000, pNext: 0, flags: 0, renderArea: [x, y, wide, high], layerCount: 1, viewMask: 0
+        colorAttachmentCount: 1, pColorAttachments: colour, pDepthAttachment: 0, pStencilAttachment: 0
+    })
+    Vk.begin_rendering(c.t.cb, info)
+    let viewport = keep(c.pad, Viewport { x: 0.0, y: 0.0, width: w.to_f32(), height: h.to_f32(), minDepth: 0.0, maxDepth: 1.0 })
+    let scissor = keep(c.pad, Scissor { offset: [x.to_i32(), y.to_i32()], extent: [wide, high] })
+    Vk.set_viewport(c.t.cb, 0, 1, viewport)
+    Vk.set_scissor(c.t.cb, 0, 1, scissor)
+    let sets = keep(c.pad, [set])
+    Vk.bind_sets(c.t.cb, 0, kit.layout, 0, 1, sets, 0, 0)
+    Vk.bind_pipeline(c.t.cb, 0, pipeline)
+    Vk.draw_instances(c.t.cb, 3, 1, 0, 0)
+    Vk.end_rendering(c.t.cb)
+    c.after_all()
+}
+
+/// Inside the front layer's pass: a page's panes, `n` corners from `first` of the layer's quads.
+fn Card.draw_glass(c: Card, first: u32, n: u32) needs { Vk, Mem, std.Unsafe } {
+    let .Some(kit) = c.glass else { return }
+    let .Some(s) = c.t.front.glass else { return }
+    if c.t.front.glass_made is .None { return }
+    let sets = keep(c.pad, [s.sets[4]])
+    let buffers = keep(c.pad, [c.t.front.pages[0].buffer])
+    let quads = keep(c.pad, [c.t.front.pages[0].at[F_QUADS]])
+    Vk.bind_sets(c.t.cb, 0, kit.layout, 0, 1, sets, 0, 0)
+    Vk.bind_pipeline(c.t.cb, 0, kit.pane)
+    Vk.bind_vertices(c.t.cb, 0, 1, buffers, quads)
+    Vk.draw_instances(c.t.cb, n, 1, first, 0)
+}
+
+fn Card.drop_glass_sheets(c: Card, s: GlassSheets) needs { Vk } {
+    c.drop_picture(s.half)
+    c.drop_picture(s.soft)
+    c.drop_picture(s.other)
+    Vk.destroy_descriptor_pool(c.device, s.pool, 0)
+}
+
+fn Card.drop_glass_kit(c: Card, kit: GlassKit) needs { Vk } {
+    for pipeline in [kit.half, kit.across, kit.down, kit.pane] { Vk.destroy_pipeline(c.device, pipeline, 0) }
+    Vk.destroy_pipeline_layout(c.device, kit.layout, 0)
+    Vk.destroy_set_layout(c.device, kit.set_layout, 0)
+}
