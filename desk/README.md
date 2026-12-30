@@ -107,7 +107,7 @@ In the window:
 - **Omarchy's keys:** `Super+Enter` and the like, while omaplane has the focus (see "Omarchy's window and app
   keys").
 - **The board's text field** takes every letter (none of the keys above); arrows, `Home`, `End` move (`Shift`
-  selects), `Backspace`, `Delete`, `Ctrl` and `A C X V` (its own clipboard).
+  selects), `Backspace`, `Delete`, `Ctrl` and `A C X V`.
 
 With `--stats` each picture handed to the screen prints `frame N` and what changed.
 
@@ -448,6 +448,9 @@ word before the middle of one, forgives one slip, and remembers what you picked 
 
 With one hand on the mouse: `Tab` and `Shift+Tab` move down and up, `Space` takes the chosen row while nothing is
 typed, a click takes a row, the wheel scrolls. `Ctrl+W` or `Ctrl+Backspace` empties the field.
+
+The field copies and pastes with the same clipboard as the apps and the desktop ("Copy and paste"), and a copied
+file pastes as its path.
 
 **A video:** start the player with the desk: `./start.sh --app 'mpv FILE'`. The search has no row for mpv on
 Omarchy, whose launcher hides it.
@@ -1043,7 +1046,8 @@ colours, and the tab with its glass pane, are a fourth: [`../kit/README.md`](../
 | `src/part.blood` | what a part is: its kind, the values (`Model`), the pointer and focus (`Seat`), what pressing, sliding and nudging do |
 | `src/parts.blood` | each kind of part built (`build_part`: solid and hit area) and painted (`paint_part`: ink; `paint_ring`) |
 | `src/board.blood`, `desk.blood` | the two pages, as lists of parts |
-| `src/field.blood` | the text field: caret, selection, editing |
+| `src/field.blood` | the text field: caret, selection, editing, what is taken of a paste |
+| `src/clip.blood` | copy and paste: between the apps and the desktop, and for the desk's own fields |
 | `src/ink.blood` | the ink layer's tools: painted shapes and text |
 | `src/main.blood` | options, the layers and what each needs sent again; offscreen pictures |
 | `src/ref.blood` | `--scene`: the plane written out as drawn, and the films, for `tools/blender` |
@@ -1163,6 +1167,12 @@ apps: text, pictures, files, any type, clipboard and primary selection (the midd
 someone pastes. An app is offered it only while it has the keys; the desktop around is told and heard at any time,
 also while our window has no keys (Hyprland and sway offer data-control; where a compositor does not, only while it
 has them). Rules and what drag and drop needs: `../host/NOTES.md`.
+
+- The desk's own fields (the search, a group's name) use it too: `Ctrl+C X V`, `Ctrl+Insert` and `Shift+Insert`
+  (so Omarchy's `Super+C` and `Super+V`). A paste takes the first line, without control characters, as much as the
+  field takes; in the search a `file://` address becomes its path. One that has not come in two seconds is given
+  up, and a field left meanwhile gets nothing. What the desk copied is gone when it quits, unless a clipboard
+  manager took it.
 
 - `wl-copy`, `wl-paste` (also `--watch`), nvim's clipboard and clipboard managers work in a terminal on the plane,
   with no window. As on Hyprland, **every app on the plane can read and set both selections that way**, with or

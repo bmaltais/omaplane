@@ -1,5 +1,5 @@
-/// A text field of one line: the text, the caret and the selection, and its drawing. The clipboard is its own
-/// (the system's and input methods are not done).
+/// A text field of one line: the text, the caret and the selection, what is taken of a paste, and its drawing.
+/// Its clipboard keys are the page's (clip.blood); input methods are not done.
 namespace desk.scene
 
 /// The most characters a field takes, if it is not told otherwise, and one that takes a file's path.
@@ -11,11 +11,12 @@ pub struct Editor {
     text: str
     caret: u64
     anchor: u64
-    clip: str
+    /// The number of the paste this field waits for (0: none; clip.blood).
+    waiting: u64 = 0
     most: u64 = MOST
 }
 
-pub fn Editor.new() -> Editor { Editor { text: "", caret: 0, anchor: 0, clip: "" } }
+pub fn Editor.new() -> Editor { Editor { text: "", caret: 0, anchor: 0 } }
 
 fn width_of(c: u32) -> u64 { if c < 128 { 1 } else if c < 2048 { 2 } else if c < 65536 { 3 } else { 4 } }
 
@@ -129,17 +130,73 @@ pub fn Editor.select_all(mut e: Editor) {
     e.caret = e.text.len()
 }
 
-pub fn Editor.yank(mut e: Editor) {
-    if e.caret != e.anchor { e.clip = e.selected() }
+/// What a copy takes: the selection, which a cut also takes out. Nothing without one.
+pub fn Editor.take(mut e: Editor, cut: bool) -> str {
+    let out = e.selected()
+    if cut && !out.is_empty() { e.insert("") }
+    out
 }
-pub fn Editor.cut(mut e: Editor) {
-    if e.caret == e.anchor { return }
-    e.yank()
-    e.insert("")
+
+/// The types of text a paste asks for, the best first; a field's own copy is offered in all of them.
+pub const TEXT_TYPES: [str; 5] = ["text/plain;charset=utf-8", "UTF8_STRING", "text/plain", "STRING", "TEXT"]
+/// A copied file's address, which the search takes when there is no plain text.
+pub const URI_TYPE: str = "text/uri-list"
+
+/// Which of the offered `types` a paste asks for.
+pub fn paste_type(types: [str], search: bool) -> Option<str> {
+    for t in TEXT_TYPES {
+        for had in types { if had == t { return .Some(t.clone()) } }
+    }
+    if search {
+        for had in types { if had == URI_TYPE { return .Some(had.clone()) } }
+    }
+    .None
 }
-pub fn Editor.paste(mut e: Editor) {
-    let what = e.clip.clone()
-    if !what.is_empty() { e.insert(what) }
+
+/// The first line of what has come, once its end is there. Of a list of addresses (`uris`), empty lines and those
+/// that start with `#` are not one.
+pub fn first_line(text: str, uris: bool) -> Option<str> {
+    let line: str = ""
+    for c in text.chars() {
+        if c == 10 {
+            if !uris || !(line.is_empty() || line.starts_with("#")) { return .Some(line) }
+            line = ""
+        } else {
+            line.push(character(c))
+        }
+    }
+    .None
+}
+
+fn hex(b: u8) -> Option<u8> {
+    if b >= 48 && b <= 57 { .Some(b - 48) } else if b >= 65 && b <= 70 { .Some(b - 55) } else if b >= 97 && b <= 102 { .Some(b - 87) } else { .None }
+}
+
+/// The path a `file:` address of this computer names, its percent codes decoded; any other line as it is.
+pub fn plain_path(line: str) -> str {
+    let rest: str = if line.starts_with("file:///") {
+        piece(line, 7, line.len())
+    } else if line.starts_with("file://localhost/") {
+        piece(line, 16, line.len())
+    } else {
+        return line.clone()
+    }
+    let from: [u8] = rest
+    let out: Vec<u8> = Vec.with_capacity(from.len())
+    let i: u64 = 0
+    while i < from.len() {
+        if from[i] == 37 && i + 2 < from.len() && hex(from[i + 1]) is .Some(high) && hex(from[i + 2]) is .Some(low) {
+            out.push(high * 16 + low)
+            i += 3
+        } else {
+            out.push(from[i])
+            i += 1
+        }
+    }
+    // a code may stand for a control character, which no field takes
+    let clean: str = ""
+    for c in std.text.from_utf8_lossy(out.view_of()).chars() { clean.push(character(c)) }
+    clean
 }
 
 fn wide(mut ty: engine.text.Type, text: str, size: f32) -> f32 needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
@@ -154,12 +211,6 @@ pub fn Editor.key(mut e: Editor, key: u32, mods: u32, ch: u32) -> bool {
         let c = if key >= 65 && key <= 90 { key + 32 } else { key }
         if c == 97 {
             e.select_all()
-        } else if c == 99 {
-            e.yank()
-        } else if c == 120 {
-            e.cut()
-        } else if c == 118 {
-            e.paste()
         } else {
             return false
         }
