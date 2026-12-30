@@ -234,7 +234,7 @@ what is looked at is known to it to about a tile. Typing a name sends nothing.
 
     blood test weather               # at the root: no network
     desk/tools/sample.sh             # at the root: part "weather" drives it in a hidden window, no network
-    blood build weather.check.main -o build/check --release
+    blood build programs.weather.main -o build/check --release
     build/check time testdata
     python3 -I tools/earth.py DIR        # earth_data.blood again, from Natural Earth's GeoJSON in DIR
     build/check files DIR testdata SCENE [UNIX]  # a made-up place as the cache would hold it (DIR: a test's own)

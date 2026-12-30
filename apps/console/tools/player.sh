@@ -9,7 +9,7 @@ here=$PWD
 
 if [ -z "${PLAYER_INSIDE:-}" ]; then
   mkdir -p build
-  nice "${BLOOD:-$HOME/.local/share/omaplane-blood/blood/blood}" build console.probe.main -o build/probe >/dev/null
+  nice "${BLOOD:-$HOME/.local/share/omaplane-blood/blood/blood}" build programs.console.main -o build/probe >/dev/null
   dir=$(mktemp -d /tmp/desk-player.XXXXXX)
   trap 'rm -rf "$dir"' EXIT
   start=$SECONDS

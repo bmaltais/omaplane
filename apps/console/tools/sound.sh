@@ -9,7 +9,7 @@ here=$PWD
 
 if [ -z "${SOUND_INSIDE:-}" ]; then
   mkdir -p build
-  nice "${BLOOD:-$HOME/.local/share/omaplane-blood/blood/blood}" build console.probe.main -o build/probe >/dev/null
+  nice "${BLOOD:-$HOME/.local/share/omaplane-blood/blood/blood}" build programs.console.main -o build/probe >/dev/null
   dir=$(mktemp -d /tmp/desk-sound.XXXXXX)
   trap 'rm -rf "$dir"' EXIT
   mkdir -p "$dir/config/wireplumber/wireplumber.conf.d" "$dir/run" "$dir/state" "$dir/home"
