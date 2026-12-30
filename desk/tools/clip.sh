@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# the parts are run by name (window.sh)
-# shellcheck disable=SC2329
+# the parts are run by name (window.sh), and what `holds` is given to eval is expanded then
+# shellcheck disable=SC2329,SC2016
 # Copy and paste, in a hidden sway, between apps on the plane (../../host/tools/clipper.py, and foot): one app to
 # another, the primary selection and a terminal's middle click, an app without the keys, an app that never answers,
 # the app that copied closing; an app asking for the front with a start's token and without; and with the sway outside, whose clipboard is its own: what it had when the desk
@@ -279,6 +279,58 @@ part_drags() {
   [ "$d1" -le $((d + 1)) ] && [ "$h1" -le $((h + 1)) ] || fail "descriptors are left open"
 }
 
+# ---- over the screens' edge onto a window that fills the other screen, and onto one that lies there ----
+part_across() {
+  swaymsg -q create_output
+  app a
+  app b
+  run --screens all --app "$clipper $dir/a.log $dir/a.fifo" --app "$clipper $dir/b.log $dir/b.fifo"
+  local one two a b x y how
+  # the views by their numbers, that of the left screen first
+  holds "no two views with two apps" eval '[ "$(grep -oE "^[0-9]+\.apps: .* seen .* seen " "$dir/desk.log" | cut -d. -f1 | sort -u | wc -l)" = 2 ]'
+  sleep 1
+  read -r one two <<<"$(grep -oE '^[0-9]+\.apps:' "$dir/desk.log" | cut -d. -f1 | sort -un | tr '\n' ' ')"
+  # the point $3 $4 of window $2 as view $1 sees it; the pointer is over both screens side by side
+  window() { python3 -I tools/seen.py "$(grep "^$1\.apps:" "$dir/desk.log" | tail -1 | sed 's/^[0-9]*\.//')" "$2" "$3" "$4"; }
+  over() { point "to $(((1920 * ($1 - 1) + $2) / 2)) $3"; }
+  a=$(lines a)
+  read -r x y <<<"$(window "$one" 1 80 50)"
+  over 1 "$x" "$y"
+  point down
+  point up
+  heard "a click on a gives it the keys" a "$a" "keys on"
+  tell b take 3 1
+  for how in lies fills; do
+    if [ "$how" = fills ]; then
+      read -r x y <<<"$(window "$two" 2 30 -16)"
+      over 2 "$x" "$y"
+      point down
+      point up
+      point down
+      point up
+      holds "b does not fill screen 2" eval '[[ "$(plane)" == *" large=slab."* ]]'
+      sleep 1
+    fi
+    a=$(lines a) b=$(lines b)
+    read -r x y <<<"$(window "$one" 1 80 50)"
+    over 1 "$x" "$y"
+    point down
+    heard "$how: the press" a "$a" press
+    tell a "drag 3 $how"
+    heard "$how: the drag takes the pointer" a "$a" "pointer out"
+    over 1 $((x + 8)) "$y"
+    read -r x y <<<"$(window "$two" 2 80 50)"
+    over 2 "$x" "$y"
+    over 2 $((x + 4)) $((y + 4))
+    heard "$how: enter" b "$b" "dnd enter"
+    sleep 0.3
+    point up
+    heard "$how: the data" b "$b" "got clipboard text/plain ${#how} $(printf %s "$how" | sha1sum | cut -c1-40)"
+    heard "$how: finished" a "$a" finished
+    sleep 0.3
+  done
+}
+
 # ---- what one app drags is dropped on another; the pointer says so on the way ----
 part_drag() {
   app a
@@ -471,4 +523,4 @@ part_killed() {
   [ -z "$hostd" ] || { kill -0 "$hostd" 2>/dev/null && ! grep -q 'desk is dropped' "$dir/host.log"; } || fail "the host or its link is gone: $(cat "$dir/host.log")"
 }
 
-checks clip "$@" -- apps drag drags front killed
+checks clip "$@" -- apps across drag drags front killed
