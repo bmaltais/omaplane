@@ -59,7 +59,7 @@ pub struct Column {
 
 /// Something to ask of the sound system.
 @derive(Copy)
-struct Ask { what: console.sound.What, id: u32, volume: Option<f32> = .None, mute: Option<bool> = .None }
+struct Ask { what: console.sound.What, id: u32, volume: Option<f32> = .None, mute: Option<bool> = .None, chosen: bool = false }
 
 pub struct Mixer {
     sound: console.sound.Sound
@@ -113,26 +113,34 @@ pub fn Mixer.player_fd(m: Mixer) -> i32 { m.player.fd() }
 pub fn Mixer.connect(mut m: Mixer) needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, console.player.Sockets, std.os.Libc } {
     if m.demo { return }
     m.player.connect()
-    if m.sound.fd() >= 0 { return }
+    m.dial()
+}
+
+/// The sound system alone, for who shows it with the console closed.
+pub fn Mixer.dial(mut m: Mixer) needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.os.Libc } {
+    if m.demo || m.sound.fd() >= 0 { return }
     m.sound = console.sound.open()
     m.sound.meter(m.metering)
 }
 
 /// Whether there is anything `shut` lets go of.
-pub fn Mixer.holds(m: Mixer) -> bool { m.sound.fd() >= 0 || m.player.tried }
+pub fn Mixer.holds(m: Mixer) -> bool { m.player.tried }
 
 /// What the transport keys can do.
 pub fn Mixer.keys(m: Mixer) -> console.player.Keys { m.player.keys() }
 
-/// The console is closed: the sound system and the bus are let go of and the apps' columns go. Their numbers are
-/// not used again.
-pub fn Mixer.shut(mut m: Mixer) needs { std.os.Libc } {
+/// The console is closed: the bus is let go of, no level is read and the apps' columns go. Their numbers are not
+/// used again. The connection to the sound system stays, and with it the computer's two columns.
+pub fn Mixer.shut(mut m: Mixer) needs { std.sys.Net, std.os.Libc } {
     if m.demo { return }
-    m.sound.close()
+    m.sound.meter(false)
     m.player.close()
     let next = m.next
+    let sound = std.mem.replace(mut m.sound, console.sound.none())
     m = alone()
+    m.sound = move sound
     m.next = next
+    let _ = m.arrange(m.sound.sources(), std.perf.now_ns())
 }
 
 /// Takes in what the sound system and the players have said. Never waits.
@@ -147,11 +155,15 @@ pub fn Mixer.read(mut m: Mixer) -> Changed needs { std.sys.Net, std.os.Libc } {
     out
 }
 
+/// Makes output or input `id` the one in use, once `flush` sends it.
+pub fn Mixer.choose(mut m: Mixer, what: console.sound.What, id: u32) { m.asks.push(Ask { what, id, chosen: true }) }
+
 /// Sends what has been asked.
 pub fn Mixer.flush(mut m: Mixer) needs { std.sys.Net, std.os.Libc } {
     for a in std.mem.take(mut m.asks) {
         if a.volume is .Some(to) { m.sound.set_volume(a.what, a.id, to) }
         if a.mute is .Some(on) { m.sound.set_mute(a.what, a.id, on) }
+        if a.chosen { m.sound.choose(a.what, a.id) }
     }
     m.player.flush()
 }
