@@ -57,10 +57,18 @@ fn size_of(s: Slab, now: u64) -> (i64, i64) {
     if s.asked is .Some(a) && now - a.at < ASKED_NS { (a.w, a.h) } else { (s.w, s.h) }
 }
 
+/// What fills the view and what it is inside of, as a step can change it.
+fn Viewer.filled(v: Viewer, mut out: Vec<desk.history.State>) {
+    out.push(.Large { of: v.key, id: if v.of_plane.large is .Some(l) { l.id } else { 0u32 } })
+    out.push(.Inside { of: v.key, id: if v.inside is .Some(i) { i.id } else { 0u32 } })
+}
+
 /// The plane as a step can change it.
 fn Page.shot(p: Page) -> Vec<desk.history.State> {
-    let filled: u32 = if p.v.of_plane.large is .Some(l) { l.id } else { 0 }
-    let out: Vec<desk.history.State> = [.View(p.here()), .Large(filled), .Dock(p.pins.version), .Inside(p.inside_id())]
+    let out: Vec<desk.history.State> = [.View { of: p.v.key, stop: p.here() }, .Dock(p.pins.version)]
+    // what fills each view and what each is inside of: a gesture in one may take another's
+    p.v.filled(mut out)
+    for i in 0..p.views.len() { if i != p.at { p.views[i].view.filled(mut out) } }
     let now = p.now()
     for s in p.plane.slabs { out.push(.Maximised { id: s.id, on: p.plane.maxed(s.id) }) }
     for o in p.plane.objects {
@@ -112,10 +120,11 @@ fn Page.note(mut p: Page, mark: Mark, run: str, glide: f32) -> bool {
     let changes = desk.history.diff(mark.states, p.shot())
     // looking round from inside is no step: what is undone there is what was done to the thing, then the way in
     let inside = p.inside_id()
-    if inside != 0 && mark.states.any({ s => s is .Inside(was) && was == inside }) { changes.retain { c => !(c.before is .View(_)) } }
+    let view = p.v.key
+    if inside != 0 && mark.states.any({ s => s is .Inside { of, id: was } && of == view && was == inside }) { changes.retain { c => !(c.before is .View { .. }) } }
     // the view following an app that came or went meanwhile is not something done
     if mark.apps != p.plane.slabs.len() + p.plane.things.len() || mark.last_id != p.plane.last_id {
-        changes.retain { c => !(c.before is .View(_)) }
+        changes.retain { c => !(c.before is .View { .. }) }
     }
     let settings: u64 = if p.settings.steps > mark.settings { p.settings.steps - mark.settings } else { 0u64 }
     if changes.is_empty() && settings == 0 { return false }
@@ -124,13 +133,13 @@ fn Page.note(mut p: Page, mark: Mark, run: str, glide: f32) -> bool {
     let cancelled = false
     let kept = settings
     // a run of one key on a setting is one step of the editor's too
-    if settings == 1 && p.past.history.joins(run, now) && p.past.history.last_settings() == 1 {
+    if settings == 1 && p.past.history.joins(run, now, view) && p.past.history.last_settings() == 1 {
         cancelled = !p.settings.join()
         kept = 0
     }
     // another move ends the editor's run, so that it cannot join a step before this one
     if settings == 0 { p.settings.break_run() }
-    p.past.history.add(desk.history.Step { changes, settings: kept, seconds, run: run.clone(), at: now }, cancelled)
+    p.past.history.add(desk.history.Step { view, changes, settings: kept, seconds, run: run.clone(), at: now }, cancelled)
     p.past.on_plane()
     true
 }
@@ -240,7 +249,7 @@ fn Page.over_ground(p: Page) -> bool {
 /// pointer over bare ground, when the last thing done was done to the plane; Delete as ask.blood says.
 fn Page.plane_takes(p: Page, key: u32, mods: u32) -> bool {
     if key == desk.ffi.XK_DELETE { return mods & (desk.ffi.SHIFT | desk.ffi.CTRL | desk.ffi.ALT | desk.ffi.SUPER) == 0 && p.delete_goes() != .App }
-    (key == 122 || key == 90) && mods & desk.ffi.CTRL != 0 && mods & desk.ffi.SUPER == 0 && p.past.last != .App && !p.past.history.is_empty() && p.over_ground()
+    (key == 122 || key == 90) && mods & desk.ffi.CTRL != 0 && mods & desk.ffi.SUPER == 0 && p.past.last != .App && (p.past.history.can(false, p.v.key) || p.past.history.can(true, p.v.key)) && p.over_ground()
 }
 
 /// `undo`, or with `again` `redo`: the last step that has something left to do, shown where it can be seen.
@@ -251,7 +260,7 @@ fn Page.step_back(mut p: Page, again: bool) -> desk.act.Answer needs { host.wire
     p.land()
     let answer = desk.act.no(if again { "there is nothing to do again" } else { "there is nothing to undo" })
     while true {
-        let taken = p.past.history.take(again)
+        let taken = p.past.history.take(again, p.v.key)
         let .Some(step) = move taken else { break }
         let targets = desk.history.targets(step.changes, p.shot(), again)
         let settings: u64 = 0
@@ -282,13 +291,22 @@ fn Page.put_back(mut p: Page, targets: [desk.history.State], seconds: f32) needs
     let stepped = false
     // before what fills the view: one that is restored from it gets its size by that
     for t in targets { if t is .Maximised { id, on } { p.set_maxed(id, on) } }
-    for t in targets {
-        if t is .Inside(id) {
-            if id == 0 { p.step_out() } else { p.step_in(id) }
-            stepped = true
+    for t in targets { if t is .Dock(at) { p.dock_back(at) } }
+    // each in its own view; what fills one first, which takes it from the view it is in
+    let back = p.at
+    let here = p.v.key
+    for fills in [true, false] {
+        for t in targets {
+            if t is .Inside { of, id } && (id != 0) == fills && p.turn_to_keyed(of) {
+                if id == 0 { p.step_out() } else { p.step_in(id) }
+                if of == here { stepped = true }
+                p.turn_to(back)
+            }
+            if t is .Large { of, id } && (id != 0) == fills && p.turn_to_keyed(of) {
+                p.fill_with(id)
+                p.turn_to(back)
+            }
         }
-        if t is .Large(id) { p.fill_with(id) }
-        if t is .Dock(at) { p.dock_back(at) }
     }
     for id in p.plane.be_as(targets) { p.came_or_went(id) }
     // one that is minimised again hears no key
@@ -314,9 +332,9 @@ fn Page.put_back(mut p: Page, targets: [desk.history.State], seconds: f32) needs
                 p.put_shape(id, shape)
                 if shown == 0 { shown = id }
             }
-            .View(stop) => { view = .Some(stop) }
+            .View { stop, .. } => { view = .Some(stop) }
             .Sound { id, volume, muted, .. } => p.put_sound(id, volume, muted)
-            .Large(_) | .Dock(_) | .Inside(_) | .Maximised { .. } => {}
+            .Large { .. } | .Dock(_) | .Inside { .. } | .Maximised { .. } => {}
         }
     }
     for id in moving {
@@ -397,7 +415,7 @@ fn Page.put_view(mut p: Page, stop: desk.trail.Stop, seconds: f32) needs { host.
     let turns_page = stop.board != p.v.board
     if turns_page { p.show(stop.board) }
     p.v.aim = .Nothing
-    p.go(p.view_of(stop), if turns_page { 0.0 } else { seconds })
+    p.go(p.v.view_of(stop), if turns_page { 0.0 } else { seconds })
     if stop.keys != p.v.hands.keys {
         if p.plane.slab_index(stop.keys).is_some() && !stop.board { p.give_keys(stop.keys) } else { p.take_keys() }
     }

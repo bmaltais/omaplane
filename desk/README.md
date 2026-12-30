@@ -55,7 +55,7 @@ tools/sound.sh                                                     # the console
 tools/console.sh                                                   # the console as an app
 tools/pointer.sh                                   # the pointer's shape, ours and an app's, also lying on the surface (needs foot)
 tools/screens.sh                                   # the window layer with three screens: unplug, plug in, the pointer across
-tools/views.sh                                     # --screens all on three screens: a camera each, keys, one screen goes
+tools/views.sh                                     # --screens all on three screens: a camera each, keys, undo, a screen goes, a restart
 ```
 
 **How to test.** A rule about places, heights, order, snapping, sizes, undo, search, menus, camera or settings is a
@@ -147,6 +147,9 @@ closing apps are not undone; a step about an app that is gone is passed over.
 - The board's text field keeps `Ctrl+Z` to itself. In the search it takes back the last step, as on the desk.
 - A script asks with `--do undo` and `--do redo`, and what an action did is a step as what a hand did.
 - The last 200 steps are kept, for as long as the program runs.
+- With a view on every screen (`--screens all`), what was done to the plane is taken back from any of them, in the
+  order done; a view panned, turned, leaned or zoomed only from its own screen. What fills a view, or what it is
+  inside of, is put back in that view.
 
 ## The pointer
 
@@ -585,6 +588,8 @@ start). It is read when the desk starts, not while it runs.
 here the console and the things: place, open, floats, lifted, minimised, a thing's size, and what a thing is set
 to (`own`, its app's numbers, when any is not zero). Windows are brought back by
 their shells, a minimised one minimised. The console's own file of before (`omaplane/console`) is read once, while there is no `plane`.
+With `--screens all` it also says where each screen's view looked (`@screen NAME x y tilt zoom turn`), and a restart
+finds it there.
 
 **What an app tells its feed** (`thing.kind.Reply.tell`, at most 4 KB, read by nothing in the desk) is kept in
 `omaplane/told.WORD` beside it, handed back to the app in `Known.told`, and read by the feed's process

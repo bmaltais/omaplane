@@ -21,8 +21,76 @@ struct Looking {
     sized: bool = false
 }
 
-/// Where a screen's view looked, kept under the screen's name while the desk runs.
-struct Looked { screen: str, camera: desk.geom.Camera, w: u32, h: u32 }
+/// A screen that has had a view, and where that looked (`.None`: not said yet): kept under the screen's name while
+/// the desk runs and, in the plane's file, over a restart. Its place in the list, from 1, is its view's key.
+struct Looked { screen: str, at: Option<desk.trail.Stop> = .None }
+
+/// The screens' lines of the plane's file, `@screen NAME x X y Y tilt T zoom Z turn U`. An omaplane from before
+/// them passes such a line over, as it is no object of its plane.
+fn screens_written(looked: [Looked]) -> str {
+    let out: str = ""
+    for k in looked {
+        let .Some(s) = k.at else { continue }
+        out.push("@screen ${as_word(k.screen)} x ${s.x} y ${s.y} tilt ${s.tilt} zoom ${s.zoom} turn ${s.turn}\n")
+    }
+    out
+}
+
+/// The screens a plane's file says were looked from. A number that is not one leaves what it would be without it.
+fn looked_in(text: str) -> Vec<Looked> {
+    let out: Vec<Looked> = []
+    for line in std.text.split(text, "\n") {
+        let words = std.text.split(line, " ")
+        if words.len() < 2 || words[0] != "@screen" { continue }
+        let name = from_word(words[1])
+        let s = desk.trail.Stop { board: false, x: 0.0, y: 0.0, tilt: 0.0, zoom: 1.0, turn: 0.0, keys: 0 }
+        let k: u64 = 2
+        while k + 1 < words.len() {
+            let key: str = words[k].clone()
+            let v = std.num.parse_f32(words[k + 1]) catch { std.Malformed { .. } => { std.f32.NAN } }
+            k += 2
+            if !std.f32.is_finite(v) { continue }
+            if key == "x" { s.x = std.f32.clamp(v, -FAR.to_f32(), FAR.to_f32()) }
+            if key == "y" { s.y = std.f32.clamp(v, -FAR.to_f32(), FAR.to_f32()) }
+            if key == "tilt" { s.tilt = v }
+            if key == "zoom" { s.zoom = std.f32.clamp(v, 0.25, 4.0) }
+            if key == "turn" { s.turn = v }
+        }
+        out.retain { x => x.screen != name }
+        out.push(Looked { screen: name, at: .Some(s) })
+    }
+    out
+}
+
+/// The key of the view on screen `name` (0: of no screen) and where it looked last; a new screen is noted.
+fn Page.seat_of(mut p: Page, name: str) -> (u32, Option<desk.trail.Stop>) {
+    if name.is_empty() { return (0u32, .None) }
+    for i in 0..p.looked.len() { if p.looked[i].screen == name { return ((i + 1).to_u32(), p.looked[i].at) } }
+    p.looked.push(Looked { screen: name.clone() })
+    (p.looked.len().to_u32(), .None)
+}
+
+/// Gives the view its screen's key and where that screen looked; one never seen stays as the view is.
+fn Viewer.sit(mut v: Viewer, seat: (u32, Option<desk.trail.Stop>)) {
+    v.key = seat.0
+    let .Some(stop) = seat.1 else { return }
+    v.camera.go(v.view_of(stop), 0.0)
+    v.zoom_want = v.camera.to.zoom
+    v.framed = true
+}
+
+/// Where the view looks, as it is kept: not from inside a thing or drawn back, but where it goes back to then.
+/// Nothing on the board's page.
+fn Viewer.looks(v: Viewer) -> Option<desk.trail.Stop> {
+    if v.board { return .None }
+    let to = v.camera.to
+    if v.inside is .Some(i) { to = i.from }
+    if v.overview.before is .Some(b) { to = b.view }
+    .Some(desk.trail.Stop { board: false, x: to.pan_x + (v.w / 2).to_f32(), y: to.pan_y + (v.h / 2).to_f32(), tilt: to.tilt, zoom: to.zoom, turn: to.turn, keys: 0 })
+}
+
+/// Nothing is held by a button: the view is not in the middle of being moved.
+fn Viewer.rests(v: Viewer) -> bool { v.drag is .Free && v.holding == 0 }
 
 /// The screens that are to get a window: those with no view and none closed by the person.
 fn unviewed(screens: Vec<str>, viewed: Vec<str>, shut: Vec<str>) -> Vec<str> {
@@ -36,27 +104,25 @@ fn Page.view_on_screen(mut p: Page, win: u64, name: str) needs { desk.ffi.Win } 
     let n = desk.ffi.Win.add(win, p.v.w, p.v.h, name, true)
     if n == 0 { return }
     let view = p.new_view()
-    for k in p.looked {
-        if k.screen != name { continue }
-        view.w = k.w
-        view.h = k.h
-        view.camera = k.camera
-        view.framed = true
-    }
+    view.sit(p.seat_of(name))
     p.views.push(Looking { n, screen: name.clone(), view })
     p.see_away()
 }
 
-/// Keeps where view `i` looks, under its screen's name.
+/// Keeps where view `i` looks, under its screen's name; on the board's page what was kept stays.
 fn Page.keep_looked(mut p: Page, i: u64) {
     if i >= p.views.len() || p.views[i].screen.is_empty() { return }
+    let at = if i == p.at { p.v.looks() } else { p.views[i].view.looks() }
+    if at.is_none() { return }
     let name = p.views[i].screen.clone()
-    let back = p.at
-    p.turn_to(i)
-    let k = Looked { screen: name.clone(), camera: p.v.camera, w: p.v.w, h: p.v.h }
-    p.turn_to(back)
-    p.looked.retain { x => x.screen != name }
-    p.looked.push(move k)
+    for k in 0..p.looked.len() { if p.looked[k].screen == name { p.looked[k].at = at } }
+}
+
+/// Keeps where each view that is at rest looks.
+fn Page.note_looked(mut p: Page) {
+    for i in 0..p.views.len() {
+        if if i == p.at { p.v.rests() } else { p.views[i].view.rests() } { p.keep_looked(i) }
+    }
 }
 
 /// The screens are others: each new one gets a window, and then each gone one's view ends.
@@ -100,6 +166,18 @@ fn Page.see_away(mut p: Page) {
     }
     p.plane.away = move away
     p.plane.shrink(p.v.of_plane)
+}
+
+/// Works on the view with that key; false when it is gone.
+fn Page.turn_to_keyed(mut p: Page, key: u32) -> bool {
+    if p.v.key == key { return true }
+    for i in 0..p.views.len() {
+        if i == p.at || p.views[i].view.key != key { continue }
+        p.turn_to(i)
+        p.views[i].dirty = true
+        return true
+    }
+    false
 }
 
 /// The view but this one that is filled with `id`.
