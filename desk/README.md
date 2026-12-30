@@ -359,7 +359,7 @@ Not yet: joining an app that already runs, finding other computers' apps in the 
 the clipboard, drag and drop, sound, coding on a graphics card, and picking a link up again. The app draws without
 the card there.
 
-From mini2 (a small old computer, 3 to 7 ms away, 2026-12-30), foot 1180x836 with lines scrolling and chromium
+From a small old computer, 3 to 7 ms away (2026-12-30): foot 1180x836 with lines scrolling and chromium
 1080x780 with a page scrolling, before and after pictures were made small and two were let be on the way:
 
 | | pictures a second | key to picture, scrolling | key to picture, at rest |

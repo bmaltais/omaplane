@@ -1705,7 +1705,7 @@ anything for it.
 - Video at the first large difference, not after three large damages: the two whole pictures before it are gone.
   Only the coded box is inexact on the desk, and only it is sent again at rest.
 - What costs most now: a wheel notch's exact picture at rest (450 KB, after the video one), and coding, 7 to 9 ms
-  of 12 ms of building a picture on mini2 (convert 2).
+  of 12 ms of building a picture on the old computer (convert 2).
 
 ## Screens and several windows (2026-12-29)
 
