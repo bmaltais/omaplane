@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
-# The apps in a process of their own (`desk --host`, `--host-apart`): a cube turns through it, desks are killed and
-# new ones show it again, replaced pictures go back to their app, nothing is left after 300 buffers; in shared
+# The apps in a process of their own (a desk's own host; `desk --host`, `--host-apart` for one started by hand):
+# a cube turns through it, desks are killed and new ones show it again, replaced pictures go back to their app, nothing is left after 300 buffers; in shared
 # memory a terminal is typed into, scrolled, resized and closed, no half picture is read, 300 sizes leave nothing;
 # a popup menu; a host short of descriptors; the host is the apps' parent, so that a killed one leaves none, and a
-# start it cannot or does not make is told; 100 starts and ends leave nothing; and the time from a commit to the
-# desk having it, without and with.
+# start it cannot or does not make is told; 100 starts and ends leave nothing; two desks have a host each, none
+# outliving its desk; a killed host is followed by another, a few times; and the time from a commit to the desk
+# having it, without and with.
 # About a minute. Run it under tools/validate.sh to have the Vulkan layer watch the desks.
 #   tools/apart.sh [OUT [PART...]]
 # the parts are run by name, by window.sh's checks, and what `holds` is given to eval is expanded then
@@ -16,6 +17,8 @@ export PYTHONDONTWRITEBYTECODE=1
 entries() {
   entry test-cube Cube 'vkcube --wsi wayland'
   entry test-still Still 'sleep 600'
+  entry test-more More 'sleep 601'
+  entry test-last Last 'sleep 602'
   entry test-fails Fails "sh -c 'exit 3'"
   entry test-term Terminal 'foot -o csd.preferred=none bash --norc --noprofile'
   entry test-long Long "true $(head -c 70000 /dev/zero | tr '\0' x)"
@@ -512,13 +515,12 @@ part_popup() {
 # median, 95th and 99th of the `had` lines, ms, and how many
 figures() { grep '^had ' "$dir/desk.log" | cut -d' ' -f2 | sort -n | awk '{a[NR]=$1} END {if (NR==0) exit 1; printf "%.3f %.3f %.3f of %d\n", a[int(NR*0.5)]/1e6, a[int(NR*0.95)]/1e6, a[int(NR*0.99)]/1e6, NR}'; }
 timed() { # label, `shm` or `card`, arguments of the desk
-  local label=$1 where=$socket what=$2 how=()
+  local label=$1 where what=$2 how=()
   shift 2
   [ "$what" = card ] || how=(shm)
   desk_up --times "$@"
   sleep 0.3
-  # without the option the desk's own socket
-  [ "$*" ] || where=$(sed -n 's/^socket //p' "$dir/desk.log" | tail -1)
+  where=$(sed -n 's/^socket //p' "$dir/desk.log" | tail -1)
   env -u DISPLAY -u VK_INSTANCE_LAYERS WAYLAND_DISPLAY="$where" timeout 30 python3 -I "$here/../host/tools/stamp.py" 150 "${how[@]}" >>"$dir/app.log" 2>&1 || fail "$label: the stamping app failed"
   sleep 0.2
   say "$label: median, 95th, 99th ms: $(figures)"
@@ -526,14 +528,101 @@ timed() { # label, `shm` or `card`, arguments of the desk
 }
 part_time() {
   started=$(date +%s)
-  host_up
   local run what
   for what in card shm; do
     for run in 1 2; do
-      timed "$what-without-$run" "$what"
-      timed "$what-with-$run" "$what" --host-apart
+      timed "$what-without-$run" "$what" --host-here
+      timed "$what-with-$run" "$what"
     done
   done
+  ended
+}
+
+# ---- a desk's own host, as any desk has it: two desks, each with its own, and none outlives its desk ----
+socket_in() { sed -n 's/^socket //p' "$1" | tail -1; }
+part_own() {
+  started=$(date +%s)
+  export XDG_STATE_HOME=$dir/state
+  desk_up --do 'app.start test-still'
+  local first=$desk h1 a1 second h2 a2 s2
+  h1=$(own_host)
+  [ -n "$h1" ] || fail "the desk has no host of its own"
+  holds "the first desk has no app" eval "[ -n \"\$(children $h1)\" ]"
+  a1=$(children "$h1")
+  build/desk --demo-sound --stats --do 'app.start test-still' >"$dir/second.log" 2>&1 &
+  second=$!
+  others="$others $first $second $a1"
+  logged "the second desk did not start" "$dir/second.log" '^socket '
+  h2=$(own_host "$second")
+  [ -n "$h2" ] && [ "$h2" != "$h1" ] || fail "the second desk has no host of its own: $h1, $h2"
+  holds "the second desk has no app" eval "[ -n \"\$(children $h2)\" ]"
+  a2=$(children "$h2")
+  others="$others $a2"
+  s2=$(socket_in "$dir/second.log")
+  [ "$(socket_in "$dir/desk.log")" != "$s2" ] || fail "one socket for two hosts: $s2"
+  [ ! -e "$XDG_RUNTIME_DIR/omaplane/host" ] || fail "a host that any desk could dial"
+  kill -9 "$first"
+  wait "$first" 2>/dev/null || true
+  holds "the host of a killed desk goes on" eval "! kill -0 $h1 2>/dev/null"
+  holds "its app goes on" eval "! kill -0 $a1 2>/dev/null"
+  { kill -0 "$h2" && kill -0 "$a2"; } 2>/dev/null || fail "the other desk lost its apps"
+  # a quit leaves nothing: no process, no socket
+  swaymsg -q '[app_id=omaplane]' kill
+  holds "closing the window does not end the desk" eval "! kill -0 $second 2>/dev/null"
+  holds "its host goes on" eval "! kill -0 $h2 2>/dev/null"
+  holds "its app goes on after a quit" eval "! kill -0 $a2 2>/dev/null"
+  [ ! -e "$XDG_RUNTIME_DIR/$s2" ] && [ ! -e "$XDG_RUNTIME_DIR/$s2.lock" ] || fail "the socket stayed"
+  desk=
+  say "two desks, each with its host and app; neither outlives its desk"
+  ended
+}
+
+# ---- a host that ends under its desk: another, with the kept shells; after a few, the desk itself ----
+part_lost() {
+  started=$(date +%s)
+  export XDG_STATE_HOME=$dir/state
+  desk_up --do 'app.start test-term' --do 'app.move slab.1 40 80' --do 'view.set 960 540' --do 'group.new slab.1'
+  until_ "a terminal" "slab.1 running"
+  holds "no kept shell" eval '[ "$(shells | wc -l)" = 1 ]'
+  local shell host old n
+  shell=$(tmux -S "$(shells)" display -p '#{pane_pid}')
+  ask Still
+  host=$(own_host)
+  holds "not two apps" eval "[ \"\$(children $host | wc -w)\" = 2 ]"
+  for n in 1 2; do
+    host=$(own_host) old=$(children "$host")
+    others="$others $old"
+    kill -9 "$host"
+    holds "loss $n: no new host" eval "h=\$(own_host); [ -n \"\$h\" ] && [ \"\$h\" != $host ]"
+    holds "loss $n: an app outlives its host" eval "! kill -0 $old 2>/dev/null"
+    until_ "loss $n: the shell is not back in its group" "group 1: slab."
+    holds "loss $n: the shell is not back" eval '[ -n "$(children "$(own_host)")" ]'
+    holds "loss $n: the shell is not shown once" eval '[ "$(tmux -S "$(shells)" list-clients | wc -l)" = 1 ]'
+    kill -0 "$shell" 2>/dev/null || fail "loss $n: the kept shell ended"
+    alive
+  done
+  logged "the loss is not told" "$dir/desk.log" 'A new one runs'
+  grim "$dir/lost.png"
+  ask More
+  holds "no start on the new host" eval '[ -n "$(pgrep -P "$(own_host)" -x sleep)" ]'
+  others="$others $(children "$(own_host)")"
+  # the third host that ends at once: no more are started
+  kill -9 "$(own_host)"
+  logged "the desk goes on starting hosts" "$dir/desk.log" 'Apps are run by omaplane itself now'
+  holds "the shell is not the desk's to show" eval '[ -n "$(pgrep -P "$desk" -x foot)" ]'
+  [ -z "$(own_host)" ] || fail "a fourth host"
+  ask Last
+  holds "no start by the desk itself" eval '[ -n "$(pgrep -P "$desk" -x sleep)" ]'
+  others="$others $(pgrep -P "$desk" | tr '\n' ' ')"
+  alive
+  stop
+  # and one that cannot be had at all
+  export OMAPLANE_NO_HOST=1
+  desk_up --do 'app.start test-still'
+  logged "no word of a host that cannot be had" "$dir/desk.log" 'the apps are served here'
+  holds "no start without a host" eval '[ -n "$(pgrep -P "$desk" -x sleep)" ]'
+  others="$others $(pgrep -P "$desk" | tr '\n' ' ')"
+  say "two hosts followed a killed one with the kept shell, the third did not; none to be had: served here"
   ended
 }
 
@@ -541,6 +630,6 @@ part_time() {
 if [ -n "${OMAPLANE_HEADLESS:-}" ]; then checks apart "$@"; fi
 out=${1:-build/apart} status=0
 if [ $# -gt 1 ]; then shift; checks apart "$out" -- "$@"; fi
-(checks apart "$out" -- cube release faults churn foot tear swap subs resize starved popup parent fails starts) || status=1
+(checks apart "$out" -- cube release faults churn foot tear swap subs resize starved popup parent fails starts own lost) || status=1
 (checks apart "$out-time" -- time) || status=1
 exit "$status"

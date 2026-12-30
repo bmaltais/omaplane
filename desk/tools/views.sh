@@ -4,7 +4,8 @@
 # in all of them that is typed into from the one with the keyboard, a window moved and maximised in one and seen
 # so in the others, undo from each, a window dragged over the screens' edges, nothing drawn while nothing changes, the setting turned to one and back, a window closed by the compositor, a screen that goes and comes back to the camera it had, and
 # a restart, the setting kept, with all three cameras as they were. Pictures of the screens go to build/views/.
-# About a minute. With OMAPLANE_APART=1 the desks show the apps of a host in a process of its own.
+# About a minute. Each desk starts a host for its apps; with OMAPLANE_HERE=1 it serves them itself, and with
+# OMAPLANE_APART=1 it shows those of a host started by hand.
 #   tools/views.sh [LOG]
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -20,15 +21,16 @@ SWAYSOCK=$(find "$OMAPLANE_HEADLESS" -maxdepth 1 -type s -name 'sway-ipc.*' | he
 export SWAYSOCK
 swaymsg -q create_output
 swaymsg -q create_output
-apart=()
+way=()
 hostd=
+[ -z "${OMAPLANE_HERE:-}" ] || way=(--host-here)
 if [ -n "${OMAPLANE_APART:-}" ]; then
   build/desk --host >"$OMAPLANE_HEADLESS/host.log" 2>&1 &
   hostd=$!
-  apart=(--host-apart)
+  way=(--host-apart)
   for _ in $(seq 100); do ! grep -q 'apps at ' "$OMAPLANE_HEADLESS/host.log" || break; sleep 0.1; done
 fi
-build/desk --stats "${apart[@]}" --do "app.start foot -e tee $PWD/build/views/typed" >"$log" 2>&1 &
+build/desk --stats "${way[@]}" --do "app.start foot -e tee $PWD/build/views/typed" >"$log" 2>&1 &
 desk=$!
 mkfifo "$OMAPLANE_HEADLESS/pointer.fifo"
 build/views/pointer <"$OMAPLANE_HEADLESS/pointer.fifo" &
@@ -268,7 +270,7 @@ filed=$(grep -c '^@screen ' "$XDG_STATE_HOME/omaplane/plane" || true)
 [ "$filed" = 3 ] || fail "$filed screens in the plane's file"
 first=$log
 log=$first.again
-build/desk --stats "${apart[@]}" >"$log" 2>&1 &
+build/desk --stats "${way[@]}" >"$log" 2>&1 &
 desk=$!
 sleep 2
 read -r -a again <<<"$(grep -o 'of window [0-9]*$' "$log" | sort -u | grep -o '[0-9]*$' | tr '\n' ' ')"
@@ -297,7 +299,7 @@ thing.2 app omaplane.cube id 2 open true floats false lifted false x 1600 y 400 
 @screen HEADLESS-3 x 9000 y 400 tilt 0.0 zoom 0.7 turn 0.0
 PLANE
 log=$first.cube
-build/desk --stats "${apart[@]}" >"$log" 2>&1 &
+build/desk --stats "${way[@]}" >"$log" 2>&1 &
 desk=$!
 # past the seconds it moves quicker for after a start
 sleep 6

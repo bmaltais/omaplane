@@ -2,7 +2,8 @@
 # What the window checks share (tools/front.sh and the like): each part of a check runs in a hidden sway of
 # its own, the parts side by side. A check sources this, defines `part_NAME` functions and `entries` (the
 # desktop entries its apps are started by), and ends with:  checks NAME "$@" -- PART...
-# Sourced, not run. With OMAPLANE_APART=1 every desk shows the apps of a host in a process of its own
+# Sourced, not run. Every desk starts a host of its own for its apps, as it does in use. With OMAPLANE_HERE=1
+# it serves them itself (`--host-here`), and with OMAPLANE_APART=1 it shows those of a host started by hand
 # (`desk --host`, `--host-apart`).
 cd "$(dirname "${BASH_SOURCE[0]}")/.." || exit 1
 here=$PWD
@@ -10,7 +11,7 @@ failed=0
 desk=
 pointer=
 hostd=
-apart=()
+way=()
 
 say() { echo "$check: $*"; }
 fail() { say "FAILED ($part): $*"; failed=1; }
@@ -52,14 +53,20 @@ checks() {
   exit "$status"
 }
 
-# with OMAPLANE_APART, a host of its own for the desk about to start, and the option that takes it
+# the options of the desk about to start; with OMAPLANE_APART, the host started by hand that it takes
 host_first() {
+  [ -z "${OMAPLANE_HERE:-}" ] || way=(--host-here)
   [ -n "${OMAPLANE_APART:-}" ] || return 0
   build/desk --host >"$dir/host.log" 2>&1 &
   hostd=$!
-  apart=(--host-apart)
+  way=(--host-apart)
   logged "the host did not start" "$dir/host.log" 'apps at '
 }
+# the host a desk started for itself; nothing when it has none
+own_host() { pgrep -P "${1:-$desk}" -f -- '--host-own' || true; }
+# the host of the desk there is, whoever started it, and the process whose children its apps are
+its_host() { echo "${hostd:-$(own_host)}"; }
+apps_parent() { local h; h=$(its_host); echo "${h:-$desk}"; }
 host_end() {
   [ -n "$hostd" ] || return 0
   kill "$hostd" 2>/dev/null || true
@@ -72,11 +79,17 @@ host_end() {
 stop() {
   # a host whose desk was killed is ended too, and its apps with it
   [ -n "$desk" ] || { host_end; return 0; }
-  local kids k
+  local kids k own
+  own=$(own_host)
   # with a host the apps are its children
-  kids=$(pgrep -P "$desk${hostd:+,$hostd}" || true)
+  kids=$(pgrep -P "$desk${hostd:+,$hostd}${own:+,$own}" || true)
   kill "$desk" 2>/dev/null || true
   wait "$desk" 2>/dev/null || true
+  # the desk's own host ends by itself
+  if [ -n "$own" ]; then
+    for _ in $(seq 50); do kill -0 "$own" 2>/dev/null || break; sleep 0.1; done
+    ! kill -0 "$own" 2>/dev/null || fail "the desk's host outlived it"
+  fi
   for k in $kids; do kill -- "-$k" 2>/dev/null || true; done
   tools/end-shells.sh || true
   desk=
@@ -208,7 +221,7 @@ run() {
   stop
   : >"$dir/desk.log"
   host_first
-  build/desk --demo-sound --stats --app-wait 2 "${apart[@]}" "$@" >"$dir/desk.log" 2>&1 &
+  build/desk --demo-sound --stats --app-wait 2 "${way[@]}" "$@" >"$dir/desk.log" 2>&1 &
   desk=$!
 }
 # field 1..4 (x, y, width, height) of slab $1

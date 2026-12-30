@@ -30,8 +30,17 @@ pub fn Apps.open(socket: str) -> Result<Apps, str> needs { host.wire.Server } {
 pub fn Apps.connect(path: str) -> Result<(Apps, str), str> needs { host.wire.Server } {
     let fd = host.wire.Server.link_connect(path)
     if fd < 0 { return .Err("no host listens at $path (desk --host)") }
+    match Apps.join(fd, 1000i32) {
+        .Ok(both) => .Ok(both)
+        .Err(why) => .Err("$why: does the one at $path serve another desk?")
+    }
+}
+
+/// The hello of the host at the other end of `fd`: the socket its apps connect to, and its process. Waits `ms`;
+/// `fd` is closed when there is none.
+fn hello(fd: i32, ms: i32) -> Result<(str, i32), str> needs { host.wire.Server } {
     let reads: Vec<i32> = [fd]
-    host.wire.Server.link_wait(reads.view_of(), -1i32, 1000i32)
+    host.wire.Server.link_wait(reads.view_of(), -1i32, ms)
     let socket: str = ""
     let owner: i32 = 0
     if host.wire.Server.link_recv(fd) is .Packet { data, fds } {
@@ -45,8 +54,14 @@ pub fn Apps.connect(path: str) -> Result<(Apps, str), str> needs { host.wire.Ser
     }
     if socket.is_empty() {
         host.wire.Server.link_close(fd)
-        return .Err("the host at $path does not answer: does it serve another desk?")
+        return .Err("the host does not answer")
     }
+    .Ok((socket, owner))
+}
+
+/// `connect`, for a host already linked to by `fd` (a desk's own, apart_run.blood).
+pub fn Apps.join(fd: i32, ms: i32) -> Result<(Apps, str), str> needs { host.wire.Server } {
+    let said = hello(fd, ms)?
     let gone = std.hot.box_new(host.wire.Gone { ids: [] })
     let state = std.hot.box_new(host.core.Host.new(host.wire.Boxes { state: 0u64, gone }, 0u64, ""))
     let boxes = host.wire.Boxes { state, gone }
@@ -54,7 +69,27 @@ pub fn Apps.connect(path: str) -> Result<(Apps, str), str> needs { host.wire.Ser
         h.boxes = boxes
         h.mirror_of(fd)
     } })
-    .Ok((Apps { display: 0u64, boxes, xkb: 0u64, mirror: fd, host: owner }, socket))
+    .Ok((Apps { display: 0u64, boxes, xkb: 0u64, mirror: fd, host: said.1 }, said.0.clone()))
+}
+
+/// This mirror's host is gone: the same handle, with what it holds of other computers, for a new one linked to
+/// by `fd`. Greet it with `card`.
+pub fn Apps.again(a: Apps, fd: i32, ms: i32) -> Result<(Apps, str), str> needs { host.wire.Server } {
+    let said = hello(fd, ms)?
+    if a.take() is .Some(h) {
+        h.mirror_again(fd)
+        a.put(move h)
+    }
+    host.wire.Server.link_close(a.mirror)
+    .Ok((Apps { display: 0u64, boxes: a.boxes, xkb: 0u64, mirror: fd, host: said.1 }, said.0.clone()))
+}
+
+/// Whether the host this is the mirror of is gone.
+pub fn Apps.lost(a: Apps) -> bool {
+    let .Some(h) = a.take() else { return false }
+    let lost = h.mirror.lost
+    a.put(move h)
+    lost
 }
 
 /// The process of the host this is the mirror of, which is then to start the apps (`start`); 0: none, they are

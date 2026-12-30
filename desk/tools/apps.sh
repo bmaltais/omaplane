@@ -42,7 +42,7 @@ part_start() {
   press -M ctrl w -m ctrl
   gone "Ctrl+W did not close it" slab.1
   # with a host the apps are its children
-  holds "the closed app's process goes on" bash -c "! pgrep -P ${hostd:-$desk} sleep >/dev/null"
+  holds "the closed app's process goes on" bash -c "! pgrep -P $(apps_parent) sleep >/dev/null"
 
   # late: nothing on the plane until the window comes, the pointer says it, and the keys are the app's already
   point "to 300 900"
@@ -332,7 +332,7 @@ part_pictures() {
   [ "$d" = 0 ] || fail "$d pixels of the menu are not the app's"
 
   socket=$(sed -n 's/^socket //p' "$dir/desk.log")
-  pattern=$(pgrep -P "${hostd:-$desk}")
+  pattern=$(pgrep -P "$(apps_parent)")
   kill -USR1 "$pattern"
   # past the first ones, which fill what is kept
   sleep 2

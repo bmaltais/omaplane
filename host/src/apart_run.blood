@@ -1,21 +1,72 @@
 /// `desk --host`: the apps' Wayland server in a process of its own, for one desk at a time (apart.blood). It opens
 /// no window and no graphics card (only the card's sync objects) and sleeps until an app, the desk, a picture's
-/// fence or the end of a program it started has something. It ends when its desk says so (`Quit`).
+/// fence or the end of a program it started has something.
+///
+/// A desk starts one of its own (`start`), which ends when the desk says so (`Quit`) or is gone. One started by
+/// hand listens for desks and ends only when one says so.
 namespace host.apart
 
-/// The socket a desk finds the host at, in XDG_RUNTIME_DIR.
+/// The socket a desk finds a host started by hand at, in XDG_RUNTIME_DIR.
 pub const SOCKET: str = "omaplane/host"
 
-/// Serves until it is ended. `held`: how many descriptors the apps together may have us hold.
-pub fn run(held: u64) -> u8 needs { std.sys.Env, std.sys.Stdio, host.wire.Server, host.wire.Wire, launch.Posix } {
+/// The argument of a desk's own host; the name its process is to have follows.
+pub const OWN: str = "--host-own"
+
+/// Starts the host of one desk, this same program even if its file has been replaced. Its standard input is its
+/// end of a link without a name: no other desk can take it, and there is nothing to wait for or to clear away.
+/// Answers its process and our end.
+pub fn start() -> Result<(i32, i32), str> needs { std.sys.Env, std.sys.Fs, host.wire.Server, launch.Posix } {
+    let pair = host.wire.Server.link_pair()
+    if pair.0 < 0 { return .Err("no socket for it") }
+    let name: str = (launch.comm("self") ?? "desk").trim().clone()
+    let env: Vec<str> = []
+    for v in std.sys.Env.vars() { env.push("${v.0}=${v.1}") }
+    let pid: i32 = 0
+    let why: str = ""
+    try {
+        // `out`: what it says goes where our errors go
+        pid = launch.spawn(launch.Run { program: "/proc/self/exe", argv: [name.clone(), OWN, name], env, dir: "", output: "", out: 2, input: pair.1 })?
+    } catch { launch.NotStarted { why: said } => { why = said.clone() } }
+    host.wire.Server.link_close(pair.1)
+    if pid != 0 { return .Ok((pid, pair.0)) }
+    host.wire.Server.link_close(pair.0)
+    .Err(why)
+}
+
+/// The hello to a desk that has just come.
+fn greet(fd: i32, socket: str) -> host.core.Told needs { host.wire.Server, launch.Posix } {
+    let t = host.core.Told { fd }
+    let none: Vec<i32> = []
+    if host.wire.Server.link_send(fd, host.far.packet(.HostHello { socket: socket.clone(), pid: launch.Posix.getpid() }).view_of(), none.view_of()) != host.wire.SENT { t.lost = true }
+    t
+}
+
+/// Serves until it is ended. `held`: how many descriptors the apps together may have us hold. `own`: for the
+/// desk that started us, under this name of its processes (`start`).
+pub fn run(held: u64, own: Option<str>) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, host.wire.Server, host.wire.Wire, launch.Posix } {
     let .Some(runtime) = std.sys.Env.var("XDG_RUNTIME_DIR") else {
         std.sys.Stdio.eprintln("omaplane --host: no XDG_RUNTIME_DIR")
         return 1
     }
-    let listener = host.wire.Server.link_listen("$runtime/omaplane", "$runtime/$SOCKET")
-    if listener < 0 {
-        std.sys.Stdio.eprintln("omaplane --host: a host runs here already, or $runtime/$SOCKET cannot be made")
-        return 1
+    let listener: i32 = -1i32
+    if own is .Some(name) {
+        // for the checks: a host that cannot be had
+        if std.sys.Env.var("OMAPLANE_NO_HOST") is .Some(_) { return 1 }
+        // who keeps a shell is told by the name of the process (../../launch/src/keep.blood): a desk's
+        // (appended to: the kernel's file is not one to be made anew, as `write` does)
+        try {
+            let comm = std.sys.Fs.open("/proc/self/comm", .Append)?
+            defer std.sys.Fs.close_quiet(move comm)
+            std.sys.Fs.write_all(comm, std.bytes.of_str(name))?
+        } catch {
+            std.sys.IoError { .. } => { std.sys.Stdio.eprintln("omaplane --host: cannot take the name $name") }
+        }
+    } else {
+        listener = host.wire.Server.link_listen("$runtime/omaplane", "$runtime/$SOCKET")
+        if listener < 0 {
+            std.sys.Stdio.eprintln("omaplane --host: a host runs here already, or $runtime/$SOCKET cannot be made")
+            return 1
+        }
     }
     let opened: Option<(host.apps.Apps, str)> = .None
     for n in 0..16u64 {
@@ -35,7 +86,8 @@ pub fn run(held: u64) -> u8 needs { std.sys.Env, std.sys.Stdio, host.wire.Server
         apps.put(move h)
     }
     std.sys.Stdio.eprintln("omaplane --host: apps at ${open.1}")
-    let t = host.core.Told {}
+    // our own desk is at the other end of our standard input
+    let t = if own.is_some() { greet(0i32, open.1) } else { host.core.Told {} }
     let procs = Procs {}
     let quit = false
     let carded = false
@@ -98,25 +150,25 @@ pub fn run(held: u64) -> u8 needs { std.sys.Env, std.sys.Stdio, host.wire.Server
             if t.fd >= 0 && t.lost {
                 h.apart_lost(mut t)
                 t = host.core.Told {}
+                // our own desk is gone, and no other can come
+                if own.is_some() { quit = true }
             }
             apps.put(move h)
         }
         apps.flush()
         // after the one there is has been heard: a desk that was killed makes room for the next
-        let other = host.wire.Server.link_accept(listener)
+        let other = if listener >= 0 { host.wire.Server.link_accept(listener) } else { -1i32 }
         starved = other == host.wire.NO_ROOM
         if other >= 0 {
             // one desk at a time
             if t.fd >= 0 {
                 host.wire.Server.link_close(other)
             } else {
-                t = host.core.Told { fd: other }
-                let none: Vec<i32> = []
-                if host.wire.Server.link_send(other, host.far.packet(.HostHello { socket: open.1.clone(), pid: launch.Posix.getpid() }).view_of(), none.view_of()) != host.wire.SENT { t.lost = true }
+                t = greet(other, open.1)
             }
         }
     }
-    // told to end: the apps lose their server, then whatever goes on is ended; the desk's link closes with us,
+    // told to end, or left by our desk: the apps lose their server, then whatever goes on is ended; the desk's link closes with us,
     // which is how it knows that all is done
     apps.close()
     procs.end_all()
