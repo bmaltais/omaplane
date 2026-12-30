@@ -4,7 +4,8 @@
 # block. The uses are the compiler's (`blood show --callers`), so comments and strings are not among them. Tests
 # are not counted: they ship in no block's program, and a new test would move the numbers.
 # engine/ is a package of its own, and Blood 0.0.26 does not refuse it a use of another package of the workspace:
-# any use from engine/, its tests too, of what is neither the engine's nor thing's fails, and none is kept.
+# any use from engine/, its tests too, of what is neither the engine's nor thing's fails, and none is kept. The
+# same for still/, the program that depends on the engine alone.
 #   tools/blocks.sh [-v]     -v: every use across a border, not only those of a pair that grew
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -20,7 +21,7 @@ unloaded() { # what blood said
   exit 1
 }
 # (blood takes these from the workspace's root)
-"$blood" map desk/src engine/src host/src launch/src thing/src apps --all --format=json >"$tmp/symbols" 2>"$tmp/err" ||
+"$blood" map desk/src engine/src host/src launch/src thing/src apps still/src --all --format=json >"$tmp/symbols" 2>"$tmp/err" ||
   unloaded "$tmp/symbols"
 # shellcheck disable=SC2046 # a name per word: only tests' names have spaces, and they are left out
 "$blood" show --callers --kind all --format=json $(python3 -I -c '
@@ -71,10 +72,10 @@ for item in found["items"]:
     to, stem = home(where[item["target"]])
     for c in item["callers"]:
         user, path = home(c["file"])[0], c["file"]
-        if path.startswith("engine/"):
+        if path.startswith(("engine/", "still/")):
             target = where[item["target"]]
-            if not target.startswith(("engine/", "thing/")):
-                uses["engine", to or target].add((path.removeprefix("engine/src/"), item["target"]))
+            if not target.startswith(("engine/", "thing/", "still/")):
+                uses[path.split("/")[0], to or target].add((path.split("/src/")[-1], item["target"]))
             continue
         # beside it only desk/src can reach up: the other packages have their own lists of what they depend on
         if not (path.startswith("desk/src/") and user and to) or c["kind"] == "test" or user == to:
@@ -84,7 +85,7 @@ for item in found["items"]:
 kept = {}
 for line in open("tools/blocks-kept.txt"):
     if m := re.match(r"(\S+) -> (\S+) (\d+)\s*(#|$)", line):
-        if m[1] == "engine":
+        if m[1] in ("engine", "still"):
             bad.append(f"tools/blocks-kept.txt: nothing is kept for the engine: {line.strip()}")
         else:
             kept[m[1], m[2]] = int(m[3])

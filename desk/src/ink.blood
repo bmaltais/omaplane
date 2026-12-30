@@ -3,170 +3,12 @@
 /// leaning sheet, and all text while the view is leaning or zoomed, is drawn from its outlines.
 namespace desk.scene
 
-fn Scene.push_ink(mut sc: Scene, on: engine.lists.On, kind: u32, quad: [f32; 4], colour: u32, extra: f32, em: [f32; 4], band: [f32; 4]) {
-    sc.inks.push(engine.lists.Ink {
-        quad, atlas: [0.0, 0.0, 0.0, 0.0], size: [0.0, 0.0, 0.0, 0.0], em, band
-        ids: [0, 0, 0, kind | (on.sheet << 8) | (sc.under << 16)]
-        turn: [1.0, 0.0, 0.0, 0.0]
-        misc: [on.z, on.obj.to_f32(), veiled(lettered(colour, on.mat, sc.letters), sc.veil), extra]
-    })
-}
-/// `colour` on a face of material `mat`: lettering and marks on a material with a colour of its own take its ink.
-fn lettered(colour: u32, mat: u32, letters: u32) -> u32 {
-    let lettering = colour == engine.palette.INK || colour == engine.palette.MUTE || colour == engine.palette.ACCENT_TEXT || colour == engine.palette.SHADE_MUTE || colour == engine.palette.SHADE_ACCENT
-    if lettering && letters & (1u32 << mat) != 0 { engine.palette.INK_ON + mat } else { colour }
-}
-/// A colour token with how much of the ink is left out, as its fraction (ink.wgsl).
-fn veiled(colour: u32, veil: f32) -> f32 { colour.to_f32() + std.f32.clamp(veil, 0.0, 0.99) }
-
-fn Scene.rect(mut sc: Scene, on: engine.lists.On, r: engine.geom.Rect, radius: f32, colour: u32) {
-    if colour == engine.palette.TINT { sc.tinted.push((on.sheet, r)) }
-    sc.push_ink(on, 5, r.corners(), colour, std.f32.max(std.f32.min(radius, r.half_least()), 0.0), [0.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 0.0])
-}
-/// A ring inside the edge of `r`, `width` wide.
-fn Scene.ring(mut sc: Scene, on: engine.lists.On, r: engine.geom.Rect, radius: f32, width: f32, colour: u32) {
-    sc.push_ink(on, 6, r.corners(), colour, std.f32.max(std.f32.min(radius, r.half_least()), 0.0), [width, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 0.0])
-}
-fn Scene.arc(mut sc: Scene, on: engine.lists.On, cx: f32, cy: f32, radius: f32, width: f32, from: f32, to: f32, colour: u32) {
-    sc.push_ink(on, 7, engine.geom.round(cx, cy, radius + width * 0.5 + 1.0).corners(), colour, width, [from, to, radius, 0.0], [0.0, 0.0, 0.0, 0.0])
-}
-fn Scene.line(mut sc: Scene, on: engine.lists.On, ax: f32, ay: f32, bx: f32, by: f32, width: f32, colour: u32) {
-    let q: [f32; 4] = [std.f32.min(ax, bx) - width, std.f32.min(ay, by) - width, std.f32.max(ax, bx) + width, std.f32.max(ay, by) + width]
-    sc.push_ink(on, 8, q, colour, width * 0.5, [ax, ay, bx, by], [0.0, 0.0, 0.0, 0.0])
-}
-fn Scene.triangle(mut sc: Scene, on: engine.lists.On, ax: f32, ay: f32, bx: f32, by: f32, cx: f32, cy: f32, colour: u32) {
-    let q: [f32; 4] = [
-        std.f32.min(std.f32.min(ax, bx), cx) - 1.0, std.f32.min(std.f32.min(ay, by), cy) - 1.0
-        std.f32.max(std.f32.max(ax, bx), cx) + 1.0, std.f32.max(std.f32.max(ay, by), cy) + 1.0
-    ]
-    sc.push_ink(on, 9, q, colour, 0.0, [ax, ay, bx, by], [cx, cy, 0.0, 0.0])
-}
 /// The size of all the interface's text, px (the title and key lines').
 const HEAD_SIZE: f32 = 13.0
 
-/// The token a text is written in: what lies under the panel's face is in the shade of its walls.
-fn shaded(on: engine.lists.On, colour: u32) -> u32 {
-    if colour == engine.palette.MUTE && on.z < -0.5 {
-        engine.palette.SHADE_MUTE
-    } else if colour == engine.palette.ACCENT_TEXT && on.z < -8.0 {
-        engine.palette.SHADE_ACCENT
-    } else {
-        colour
-    }
-}
-
-/// Whether a wash lies over text there: the pointer's tint, or the glass cover it is under.
-fn Scene.washed(sc: Scene, sheet: u32, b: [f32; 4]) -> bool {
-    if sc.under != 0 { return true }
-    for t in sc.tinted {
-        let r = t.1
-        if t.0 == sheet && r.x < b[2] && b[0] < r.x + r.w && r.y < b[3] && b[1] < r.y + r.h { return true }
-    }
-    false
-}
-
-/// The text just drawn, from ink `from` on, as an element the shaders hold the ground under.
-fn Scene.word(mut sc: Scene, on: engine.lists.On, from: u64, colour: u32) -> [f32; 4] {
-    let x0: f32 = std.f32.MAX
-    let y0: f32 = std.f32.MAX
-    let x1: f32 = -std.f32.MAX
-    let y1: f32 = -std.f32.MAX
-    for i in from..sc.inks.len() {
-        let q = sc.inks[i].quad
-        x0 = std.f32.min(x0, q[0])
-        y0 = std.f32.min(y0, q[1])
-        x1 = std.f32.max(x1, q[2])
-        y1 = std.f32.max(y1, q[3])
-    }
-    if x0 >= x1 { return [0.0, 0.0, 0.0, 0.0] }
-    let washed: u32 = if sc.washed(on.sheet, [x0, y0, x1, y1]) { 1 } else { 0 }
-    let w = x1 - x0
-    let h = y1 - y0
-    sc.words.push(engine.lists.Word {
-        sheet: on.sheet
-        e: engine.lists.Elem { rect: [x0 + w * 0.5, y0 + h * 0.5, w * 0.5 + 1.0, h * 0.5 + 1.0], rz: [4.0, on.z, on.z, NO_HOLE], id: [engine.lists.LETTERING, on.obj, colour, washed] }
-    })
-    [x0, y0, x1, y1]
-}
-
-/// One quad a glyph, from the pen at (x, baseline). Returns the box of what is drawn (all zero: nothing).
-fn Scene.glyphs(mut sc: Scene, mut ty: engine.text.Type, on: engine.lists.On, run: engine.text.Run, size: f32, x: f32, baseline: f32, colour_in: u32) -> [f32; 4] needs { engine.ffi.Ft, std.Unsafe } {
-    if !sc.lettering { return [0.0, 0.0, 0.0, 0.0] }
-    let colour = lettered(shaded(on, colour_in), on.mat, sc.letters)
-    // text on a leaning sheet is drawn from its outlines; level text from its pictures at rest, and from
-    // outlines while the view is away, with both mixed as it comes back
-    let share = if sc.sheets[on.sheet.to_u64()].surface.angle != 0.0 { 1.0 } else { sc.mix }
-    // how much larger than on the plane a thing at this height is seen from straight above
-    let k = sc.view.eye / (sc.view.eye - on.z)
-    let cx = std.f32.floor(sc.w * 0.5)
-    let cy = std.f32.floor(sc.h * 0.5)
-    // the point of the plane at the window's middle
-    let lx = cx + sc.view.pan_x
-    let ly = cy + sc.view.pan_y
-    let xh = ty.xheight * size
-    let sy = size * (std.f32.round(xh) / xh)
-    let from = sc.inks.len()
-    for i in run.first..run.first + run.len {
-        let g = ty.glyphs[i.to_u64()]
-        let px = x + g.x * size
-        let py = baseline + g.y * size
-        let ink = engine.lists.Ink {
-            quad: [std.f32.MAX, std.f32.MAX, -std.f32.MAX, -std.f32.MAX]
-            atlas: [0.0, 0.0, 0.0, 0.0], size: [0.0, 0.0, 0.0, 0.0], em: [0.0, 0.0, 0.0, 0.0], band: [0.0, 0.0, 0.0, 0.0]
-            ids: [0, 0, 0, 0], turn: [1.0, 0.0, 0.0, 0.0], misc: [on.z, on.obj.to_f32(), veiled(colour, sc.veil), 0.0]
-        }
-        let kind: u32 = 1
-        if share < 1.0 {
-            // the pen on a quarter of a screen pixel across and on a whole row, and back onto the plane
-            let q = std.f32.round((cx + (px - lx) * k) * 4.0) * 0.25
-            let column = std.f32.floor(q)
-            let a = ty.slot(g.face, g.id, size, ((q - column) * 4.0).to_u32())
-            if a.w != 0 {
-                let row = std.f32.round(cy + (py - ly) * k)
-                let x0 = lx + (column + a.left.to_f32() - cx) / k
-                let y0 = ly + (row - a.top.to_f32() - cy) / k
-                ink.quad = [x0, y0, x0 + a.w.to_f32() / k, y0 + a.h.to_f32() / k]
-                ink.atlas = [x0, y0, a.x.to_f32(), a.y.to_f32()]
-                ink.size = [a.w.to_f32(), a.h.to_f32(), k, share]
-                kind = 0
-            }
-        }
-        if share > 0.0 {
-            let c = ty.outline(g.face, g.id)
-            if c.bands != 0 {
-                ink.em = [px, py, size, sy]
-                ink.band = c.band
-                ink.ids = [c.start, c.bands, c.bands, 0]
-                ink.size[3] = share
-                kind = if kind == 0 { 3 } else { 2 }
-                let q: [f32; 4] = [px + c.bbox[0] * size, py - c.bbox[3] * sy, px + c.bbox[2] * size, py - c.bbox[1] * sy]
-                ink.quad = [std.f32.min(ink.quad[0], q[0]), std.f32.min(ink.quad[1], q[1]), std.f32.max(ink.quad[2], q[2]), std.f32.max(ink.quad[3], q[3])]
-            }
-        }
-        if ink.quad[0] > ink.quad[2] { continue }
-        ink.ids[3] = kind | (on.sheet << 8) | (sc.under << 16)
-        sc.inks.push(ink)
-    }
-    sc.word(on, from, colour)
-}
-
-/// Text from the left end of its baseline.
-fn Scene.text(mut sc: Scene, mut ty: engine.text.Type, on: engine.lists.On, text: str, size: f32, weight: u32, x: f32, y: f32, colour: u32) -> [f32; 4] needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
-    let style = ty.style(weight, false)
-    let run = ty.run(style, text)
-    sc.glyphs(mut ty, on, run, size, std.f32.round(x), std.f32.round(y), colour)
-}
-
-/// Centred on (x, y), across by its width and up and down by the capitals' height.
-fn Scene.label(mut sc: Scene, mut ty: engine.text.Type, on: engine.lists.On, text: str, size: f32, weight: u32, figures: bool, x: f32, y: f32, colour: u32) -> [f32; 4] needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
-    let style = ty.style(weight, figures)
-    let run = ty.run(style, text)
-    sc.glyphs(mut ty, on, run, size, std.f32.round(x - run.width * size * 0.5), std.f32.round(y + ty.cap * size * 0.5), colour)
-}
-
 /// The ring round the focused thing's footprint.
 fn Scene.focus_ring(mut sc: Scene, look: desk.look.Look, on: engine.lists.On, r: engine.geom.Rect, radius: f32, by: f32, colour: u32) {
-    sc.ring(on, r.grow(by), radius + by, look.lines.ring, colour)
+    sc.card.ring(on, r.grow(by), radius + by, look.lines.ring, colour)
 }
 
 /// What the title and the key line say besides the page itself.
@@ -178,11 +20,11 @@ const KEYS: str = "Tab focus   arrows value (Shift x5)   Enter press   B board  
 
 /// The painted layer: the title and key lines, then every part's ink in the order of the list.
 pub fn Scene.ink(mut sc: Scene, mut ty: engine.text.Type, look: desk.look.Look, parts: [Part], m: Model, s: Seat, edit: Editor, night: bool, head: Header) needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
-    sc.inks.clear()
-    sc.words.clear()
-    sc.turns.clear()
-    sc.tinted.clear()
-    sc.under = 0
+    sc.card.inks.clear()
+    sc.card.words.clear()
+    sc.card.turns.clear()
+    sc.card.tinted.clear()
+    sc.card.under = 0
     let changed = if head.changed { " (changed)" } else { "" }
     let theme = if night { "night" } else { "day" }
     let reduced = if head.reduced { "   reduced motion" } else { "" }
@@ -195,21 +37,21 @@ pub fn Scene.ink(mut sc: Scene, mut ty: engine.text.Type, look: desk.look.Look, 
     let x = head.at[0] + 24.0
     let y = head.at[1] + 22.0
     if !head.bare {
-        let _ = sc.text(mut ty, sc.canvas, title, HEAD_SIZE, 700, x, y, engine.palette.INK)
+        let _ = sc.card.text(mut ty, sc.card.canvas, title, HEAD_SIZE, 700, x, y, engine.palette.INK)
         // the keys make room for a long title
-        let _ = sc.text(mut ty, sc.canvas, KEYS, HEAD_SIZE, 400, head.at[0] + std.f32.max(400.0, width + 48.0), y, engine.palette.MUTE)
+        let _ = sc.card.text(mut ty, sc.card.canvas, KEYS, HEAD_SIZE, 400, head.at[0] + std.f32.max(400.0, width + 48.0), y, engine.palette.MUTE)
     }
     if !sc.say.is_empty() {
         let say = sc.say.clone()
-        let _ = sc.text(mut ty, sc.canvas, say, HEAD_SIZE, 500, x, if head.bare { y } else { y + 22.0 }, engine.palette.INK)
+        let _ = sc.card.text(mut ty, sc.card.canvas, say, HEAD_SIZE, 500, x, if head.bare { y } else { y + 22.0 }, engine.palette.INK)
     }
     for i in 0..parts.len() {
-        sc.veil = sc.given_way(parts[i])
-        if sc.veil < 1.0 - FLAT { sc.paint_part(mut ty, look, parts[i], (i + 1).to_u32(), m, s, edit) }
+        sc.card.veil = sc.given_way(parts[i])
+        if sc.card.veil < 1.0 - FLAT { sc.paint_part(mut ty, look, parts[i], (i + 1).to_u32(), m, s, edit) }
     }
     for i in 0..parts.len() {
-        sc.veil = sc.given_way(parts[i])
-        if sc.veil < 1.0 - FLAT { sc.paint_ring(look, parts[i], (i + 1).to_u32(), m, s) }
+        sc.card.veil = sc.given_way(parts[i])
+        if sc.card.veil < 1.0 - FLAT { sc.paint_ring(look, parts[i], (i + 1).to_u32(), m, s) }
     }
-    sc.veil = 0.0
+    sc.card.veil = 0.0
 }
