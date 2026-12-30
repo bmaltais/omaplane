@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Everything: build, then the parts below side by side, but only so many at once (AT_ONCE, 3): with all of them
 # together keys, clicks and apps' starts come too late in the hidden sessions. Logs and pictures in build/.
-# own: tests, type check, lint. The rest is tools/PART.sh: the everyday apps, the view and undo (apps), kept shells
+# own: the blocks' borders (tools/blocks.sh), tests, type check, lint. The rest is tools/PART.sh: the everyday apps, the view and undo (apps), kept shells
 # and what is started inside (shells), the search and the right-click menu (front), apps that draw on the card and a
 # full card (card), the pointer, copy and paste (clip), the console, what stands and floats (objects), what a
 # thing's app brings (sample), windows on several screens (screens), the desk with a view on each (views).
@@ -21,7 +21,7 @@ unnamed() {
   for f in src/*.blood; do [[ $f == *_tests* || $f == src/bundled.blood ]] || files+=("$f"); done
   ! grep -n -i cube "${files[@]}" | grep -v -E ':\s*//'
 }
-own() { alike && unnamed && nice timeout 120 "$blood" test && nice timeout 120 "$blood" check && nice timeout 120 "$blood" lint; }
+own() { alike && unnamed && nice timeout 60 tools/blocks.sh && nice timeout 120 "$blood" test && nice timeout 120 "$blood" check && nice timeout 120 "$blood" lint; }
 # the long ones first, so that none is left alone at the end
 parts=(apps own front card objects console shells pointer clip sample screens views)
 run() { # part
