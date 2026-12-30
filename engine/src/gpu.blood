@@ -73,7 +73,7 @@ pub service Gpu {
     fn close(g: u64)
 }
 
-pub bundle Graphics = { Gpu.Vulkan, Takes.Vulkan, Shows.Vulkan, Imports.Vulkan, Front.Vulkan, Things.Vulkan, Vk, VkDmabuf, Mem, ShowMem, FrontMem, Svg }
+pub bundle Graphics = { Gpu.Vulkan, Takes.Vulkan, Shows.Vulkan, Imports.Vulkan, Front.Vulkan, Things.Vulkan, Wallpaper.Vulkan, Vk, VkDmabuf, Mem, ShowMem, FrontMem, Svg }
 
 pub layer Gpu.Vulkan: Gpu needs { Vk, VkDmabuf, Mem, std.sys.Stdio, std.Unsafe } {
     fn open(display: u64, wl_surface: u64, w: u32, h: u32, components: u64) -> u64 { open_card(display, wl_surface, w, h, components) }
@@ -361,6 +361,8 @@ struct Card {
     at: Vec<u64>
     cap: Vec<u64>
     atlas: Vec<Picture>
+    /// What the ground shows (gpu_wallpaper.blood), one empty pixel when nothing.
+    wall: Picture = Picture {}
     sampler: u64
     set_layout: u64
     layout: u64
@@ -627,6 +629,7 @@ priv fn open_card(display: u64, wl_surface: u64, w: u32, h: u32, components: u64
     if windowed { c.pick_format(surface) }
     c.make_buffer()
     c.make_atlas()
+    c.wall = c.no_wall()
     c.make_bindings()
     c.make_pipelines()
     // the two layers are made now, so that nothing has to be left out for want of them later
@@ -647,6 +650,8 @@ priv fn open_card(display: u64, wl_surface: u64, w: u32, h: u32, components: u64
         c.full_at_start(())
     }
     c.clear_atlas()
+    // the empty wallpaper to its layout
+    let _ = c.set_wall(0, 0, [])
     match std.hot.try_box_new(move c) {
         .Ok(g) => g
         .Err(_) => 0
@@ -914,8 +919,10 @@ fn Card.ready_sun(mut c: Card) -> bool needs { Vk, Mem, std.sys.Stdio, std.Unsaf
 }
 
 /// By binding: a region of the buffer, or the mask (100), the colour atlas (101), the sampler (102, 104), the
-/// sun's picture (103), the movie drawing's map (105, written when there is one).
-const BINDINGS: [u64; 20] = [GLOBALS, ELEMS, INKS, CURVES, BANDS, 100, 101, 102, SURFS, CELLS, NEAR, COVERS, ROOM, BODIES, SUN, 103, 104, 105, MAP, SEEN]
+/// sun's picture (103), the movie drawing's map (105, written when there is one), the wallpaper (106).
+const BINDINGS: [u64; 21] = [GLOBALS, ELEMS, INKS, CURVES, BANDS, 100, 101, 102, SURFS, CELLS, NEAR, COVERS, ROOM, BODIES, SUN, 103, 104, 105, MAP, SEEN, 106]
+/// The wallpaper's place in them (gpu_wallpaper.blood).
+const WALL_BINDING: u32 = 20
 
 /// The kind of binding `i`: uniform 6, storage 7, sampled image 2, sampler 0.
 fn binding_kind(i: u64) -> u32 {
@@ -927,7 +934,7 @@ fn binding_kind(i: u64) -> u32 {
 fn Card.binding_pool(c: Card) -> u64 needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
     let sizes = keep(c.pad, [
         DescriptorPoolSize { r#type: 6, descriptorCount: 5 }, DescriptorPoolSize { r#type: 7, descriptorCount: 9 }
-        DescriptorPoolSize { r#type: 2, descriptorCount: 4 }, DescriptorPoolSize { r#type: 0, descriptorCount: 2 }
+        DescriptorPoolSize { r#type: 2, descriptorCount: 5 }, DescriptorPoolSize { r#type: 0, descriptorCount: 2 }
     ])
     let pool = keep(c.pad, DescriptorPoolCreateInfo { sType: 33, pNext: 0, flags: 0, maxSets: 1, poolSizeCount: 4, pPoolSizes: sizes })
     let out: u64 = 0
@@ -938,18 +945,18 @@ fn Card.binding_pool(c: Card) -> u64 needs { Vk, Mem, std.sys.Stdio, std.Unsafe 
 /// Writes `set`: `parts` by binding the buffer, the place in it and the size; the atlases, the samplers and the
 /// sun's picture are the same in every set. A binding with no buffer (0) is left unwritten: its shaders use none.
 fn Card.point_bindings(c: Card, set: u64, parts: [(u64, u64, u64)]) needs { Vk, Mem, std.Unsafe } {
-    for i in 0..parts.len() {
+    for i in 0..21u64 {
         reset(c.pad)
         let from = BINDINGS[i]
         let buffer: u64 = 0
         let image: u64 = 0
-        if (from < 100 && parts[i].0 == 0) || from == 105 { continue }
+        if (from < 100 && (i >= parts.len() || parts[i].0 == 0)) || from == 105 { continue }
         if from < 100 {
             buffer = keep(c.pad, DescriptorBufferInfo { buffer: parts[i].0, offset: parts[i].1, range: parts[i].2 })
         } else if from == 102 || from == 104 {
             image = keep(c.pad, DescriptorImageInfo { sampler: c.sampler, imageView: 0, imageLayout: UNDEFINED })
         } else {
-            let view = if from == 103 { c.t.shade.view } else { c.atlas[from - 100].view }
+            let view = if from == 103 { c.t.shade.view } else if from == 106 { c.wall.view } else { c.atlas[from - 100].view }
             image = keep(c.pad, DescriptorImageInfo { sampler: 0, imageView: view, imageLayout: GENERAL })
         }
         let write = keep(c.pad, WriteDescriptorSet {
@@ -963,13 +970,13 @@ fn Card.point_bindings(c: Card, set: u64, parts: [(u64, u64, u64)]) needs { Vk, 
 /// The bindings of common.wgsl, ink.wgsl and slug.wgsl, then the lamps' and the things'.
 fn Card.make_bindings(mut c: Card) needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
     reset(c.pad)
-    let entries = space(c.pad, 20 * std.mem.size_of<SetLayoutBinding>())
+    let entries = space(c.pad, 21 * std.mem.size_of<SetLayoutBinding>())
     let entry: std.ffi.MutPtr<SetLayoutBinding> = std.ffi.MutPtr.from_raw(entries)
-    for i in 0..20u64 {
+    for i in 0..21u64 {
         // seen by the vertex and fragment stages
         entry.write_at(i, SetLayoutBinding { binding: i.to_u32(), descriptorType: binding_kind(i), descriptorCount: 1, stageFlags: 17, pImmutableSamplers: 0 })
     }
-    let layout = keep(c.pad, SetLayoutCreateInfo { sType: 32, pNext: 0, flags: 0, bindingCount: 20, pBindings: entries })
+    let layout = keep(c.pad, SetLayoutCreateInfo { sType: 32, pNext: 0, flags: 0, bindingCount: 21, pBindings: entries })
     check(Vk.create_set_layout(c.device, layout, 0, mut c.set_layout), "vkCreateDescriptorSetLayout")
     reset(c.pad)
     let layouts = keep(c.pad, [c.set_layout])
@@ -985,7 +992,7 @@ fn Card.ready_bindings(mut c: Card) -> bool needs { Vk, Mem, std.sys.Stdio, std.
     c.t.set = c.new_set(c.t.descriptors, c.set_layout)
     if c.t.set == 0 { return false }
     let parts: Vec<(u64, u64, u64)> = []
-    for i in 0..20u64 {
+    for i in 0..21u64 {
         let which = BINDINGS[i]
         parts.push(if which < 100 { (c.buffer_of(which), c.at[which], c.cap[which]) } else { (0u64, 0u64, 0u64) })
     }
@@ -1715,6 +1722,7 @@ fn Card.destroy(move c: Card) needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
     c.drop_movie_pipes()
     let device = c.device
     for picture in c.atlas { c.drop_picture(picture) }
+    c.drop_picture(c.wall)
     Vk.destroy_pipeline(device, c.cast, 0)
     Vk.destroy_sampler(device, c.sampler, 0)
     Vk.destroy_pipeline(device, c.solid, 0)

@@ -1,0 +1,131 @@
+/// A picture for the ground (gpu_wallpaper.blood shows it): the part of a file that is kept for the screens and
+/// at what size, and reading it, a PNG or a JPEG, by Blood's image package. Slow for a large photo: who calls
+/// does it in a thread of its own.
+namespace engine.wallpaper
+
+/// What is read at most: bytes of a file, and pixels of a picture.
+const MOST_BYTES: u64 = 67108864
+const MOST_PIXELS: u64 = 80000000
+
+/// A picture `w` by `h` px, `r g b a`; or, with no pixels, `why` there is none, in words for a person.
+pub struct Picture { w: u32, h: u32, pixels: Vec<u8>, why: str = "" }
+
+/// What of a picture is kept: the middle `crop` of it (x, y, width, height), made `w` by `h`.
+@derive(Copy, std.Eq)
+pub struct Fit { crop: [u32; 4], w: u32, h: u32 }
+
+/// For a picture of `pw` by `ph` and screens that together need `bw` by `bh`: it covers that box, never
+/// stretched and never made larger, and what lies outside the box is left off, evenly from both sides. So what
+/// is kept is never more than the box.
+pub fn fit(pw: u32, ph: u32, bw: u32, bh: u32) -> Fit {
+    let scale = std.f32.min(std.f32.max(bw.to_f32() / pw.to_f32(), bh.to_f32() / ph.to_f32()), 1.0)
+    let w = std.num.min(std.num.max(std.f32.round(pw.to_f32() * scale).to_u32(), 1u32), bw)
+    let h = std.num.min(std.num.max(std.f32.round(ph.to_f32() * scale).to_u32(), 1u32), bh)
+    let cw = std.num.min(std.num.max(std.f32.round(w.to_f32() / scale).to_u32(), 1u32), pw)
+    let ch = std.num.min(std.num.max(std.f32.round(h.to_f32() / scale).to_u32(), 1u32), ph)
+    Fit { crop: [(pw - cw) / 2, (ph - ch) / 2, cw, ch], w, h }
+}
+
+fn two(b: [u8], i: u64, little: bool) -> u64 {
+    if little { b[i].to_u64() | (b[i + 1].to_u64() << 8u64) } else { (b[i].to_u64() << 8u64) | b[i + 1].to_u64() }
+}
+fn four(b: [u8], i: u64, little: bool) -> u64 {
+    if little { two(b, i, little) | (two(b, i + 2, little) << 16u64) } else { (two(b, i, little) << 16u64) | two(b, i + 2, little) }
+}
+
+/// Which way up a camera held a JPEG, 1 to 8 as Exif says it; 1 when the file says nothing.
+fn turned(b: [u8]) -> u32 {
+    let n = b.len()
+    if n < 4 || b[0] != 255 || b[1] != 216 { return 1 }
+    let at: u64 = 2
+    while at + 4 <= n && b[at] == 255 {
+        let len = (b[at + 2].to_u64() << 8u64) | b[at + 3].to_u64()
+        // the picture itself begins: no Exif before it
+        if b[at + 1] == 218 || len < 2 || at + 2 + len > n { break }
+        if b[at + 1] == 225 && len >= 16 && b[at + 4] == 'E' && b[at + 5] == 'x' && b[at + 6] == 'i' && b[at + 7] == 'f' {
+            // the TIFF block in it, in either byte order
+            let tiff = at + 10
+            let end = at + 2 + len
+            let little = b[tiff] == 'I'
+            if tiff + 8 > end { break }
+            let dir = tiff + four(b, tiff + 4, little)
+            if dir + 2 > end { break }
+            for i in 0..two(b, dir, little) {
+                let entry = dir + 2 + i * 12
+                if entry + 12 > end { break }
+                if two(b, entry, little) == 274 {
+                    let way = two(b, entry + 8, little).to_u32()
+                    return if way >= 1 && way <= 8 { way } else { 1 }
+                }
+            }
+            break
+        }
+        at += 2 + len
+    }
+    1
+}
+
+/// The picture the right way up for Exif's `way`.
+fn upright(move source: image.Image, way: u32) -> image.Image {
+    if way <= 1 { return source }
+    let sw = source.w.to_u64()
+    let sh = source.h.to_u64()
+    let w = if way >= 5 { sh } else { sw }
+    let h = if way >= 5 { sw } else { sh }
+    let out: Vec<u8> = Vec.filled(w * h * 4, 0u8)
+    for y in 0..h {
+        for x in 0..w {
+            // where this pixel is in the file
+            let (fx, fy) = match way {
+                2 => (sw - 1 - x, y)
+                3 => (sw - 1 - x, sh - 1 - y)
+                4 => (x, sh - 1 - y)
+                5 => (y, x)
+                6 => (y, sh - 1 - x)
+                7 => (sw - 1 - y, sh - 1 - x)
+                _ => (sw - 1 - y, x)
+            }
+            let from = (fy * sw + fx) * 4
+            let to = (y * w + x) * 4
+            for c in 0..4u64 { out[to + c] = source.pixels[from + c] }
+        }
+    }
+    image.Image { w: w.to_u32(), h: h.to_u32(), pixels: out }
+}
+
+fn none(why: str) -> Picture { Picture { w: 0, h: 0, pixels: [], why: why.clone() } }
+
+/// The picture at `path` for screens that need `bw` by `bh` px.
+pub fn load(path: str, bw: u32, bh: u32) -> Picture needs { std.sys.Fs } {
+    let st = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) catch { std.sys.IoError { .. } => { return none("there is no file") } }
+    if st.kind != .File { return none("it is not a file") }
+    if st.len == 0 || st.len > MOST_BYTES { return none("it is empty or over 64 MB") }
+    let bytes = std.sys.Fs.read(path) catch { std.sys.IoError { .. } => { return none("it cannot be read") } }
+    let caps = image.Caps { max_pixels: MOST_PIXELS }
+    let decoded = image.decode(bytes, caps) catch {
+        image.Error.Malformed => { return none("it is broken, or not a PNG or JPEG") }
+        image.Error.Unsupported => { return none("it is a kind of picture that cannot be read") }
+        image.Error.PixelLimit { .. } => { return none("it is over 80 million pixels") }
+    }
+    if decoded.w == 0 || decoded.h == 0 || bw == 0 || bh == 0 { return none("it is empty") }
+    let whole = upright(move decoded, turned(bytes))
+    let f = fit(whole.w, whole.h, bw, bh)
+    let cut = if f.crop == [0, 0, whole.w, whole.h] {
+        whole
+    } else {
+        let row = f.crop[2].to_u64() * 4
+        let out: Vec<u8> = Vec.with_capacity(row * f.crop[3].to_u64())
+        for y in 0..f.crop[3].to_u64() {
+            let from = ((f.crop[1].to_u64() + y) * whole.w.to_u64() + f.crop[0].to_u64()) * 4
+            for x in 0..row { out.push(whole.pixels[from + x]) }
+        }
+        image.Image { w: f.crop[2], h: f.crop[3], pixels: out }
+    }
+    let kept = if cut.w == f.w && cut.h == f.h {
+        cut
+    } else {
+        let made = image.resize(cut, f.w, f.h) catch { image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => { return none("it cannot be made smaller") } }
+        made
+    }
+    Picture { w: kept.w, h: kept.h, pixels: kept.pixels.clone() }
+}

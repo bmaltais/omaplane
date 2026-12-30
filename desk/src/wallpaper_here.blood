@@ -1,0 +1,71 @@
+/// The desk's side of the wallpaper (wallpaper.blood): what the person's setting and the look in use want now,
+/// the largest window it is for, and every view drawn anew when the ground changes.
+namespace desk.app
+
+/// What is wanted: the person's setting over the line of the look, by day or at night.
+fn Page.wall_wants(p: Page) -> kit.wallpaper.Source needs { std.sys.Env } {
+    let habit = p.settings.habit
+    let own: str = p.settings.store.shelf.folders.own.clone()
+    let file = kit.wallpaper.rooted(kit.wallpaper.homed(habit.wall_file, std.sys.Env.var("HOME") ?? ""), own)
+    let line: str = p.settings.work.walls.lookup(if p.night { "night" } else { "day" }) ?? ""
+    let home: str = std.sys.Env.var("HOME") ?? ""
+    kit.wallpaper.wins(habit.wall_show.to_u32(), file, kit.wallpaper.homed(line, home), "wash")
+}
+
+/// The largest width and height any window has.
+fn Page.wall_box(p: Page) -> [u32; 2] {
+    let box: [u32; 2] = [p.v.w, p.v.h]
+    for i in 0..p.views.len() {
+        if i == p.at { continue }
+        box = [std.num.max(box[0], p.views[i].view.w), std.num.max(box[1], p.views[i].view.h)]
+    }
+    box
+}
+
+/// Takes up what is wanted now, if that is not what there is; the picture to be read, when one is.
+fn Page.wall_look(mut p: Page, g: u64) -> Option<WallJob> needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, engine.ffi.Wallpaper } {
+    if g == 0 { return .None }
+    let wants = p.wall_wants()
+    let box = p.wall_box()
+    if !p.wall.due(wants, box) { return .None }
+    let folders = p.settings.store.shelf.folders.clone()
+    // the person's own wash.toml goes in place of the shipped one
+    let shipped: Vec<str> = if folders.own.is_empty() { ["${folders.values}/wash.toml"] } else { ["${folders.own}/wash.toml", "${folders.values}/wash.toml"] }
+    let news = p.wall.ask(g, move wants, box, shipped.view_of())
+    p.wall_news(news)
+    news.read.clone()
+}
+
+/// Once a turn of the loop: what the loader has read goes to the card, and it is asked for what is wanted now.
+fn Page.wall_mind(mut p: Page, g: u64, jobs: std.sync.Channel<WallJob>, done: std.sync.Channel<Walled>) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, engine.ffi.Wallpaper } {
+    while true {
+        match done.try_recv() {
+            .Ok(loaded) => {
+                let news = p.wall.came(g, move loaded)
+                p.wall_news(news)
+            }
+            .Err(_) => { break }
+        }
+    }
+    if p.wall_look(g) is .Some(job) { let _ = jobs.try_send(job.clone()) }
+}
+
+/// For a picture that is drawn once, with no loader: all of it here and now.
+fn Page.wall_now(mut p: Page, g: u64) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, engine.ffi.Wallpaper } {
+    if p.wall_look(g) is .Some(job) {
+        let picture = engine.wallpaper.load(job.path, job.w, job.h)
+        let news = p.wall.came(g, Walled { job: job.clone(), picture: move picture })
+        p.wall_news(news)
+    }
+}
+
+fn Page.wall_news(mut p: Page, news: WallNews) needs { std.sys.Stdio } {
+    if news.changed {
+        p.v.globals_old = true
+        p.all_changed = true
+    }
+    if news.say.is_empty() { return }
+    std.sys.Stdio.eprintln("desk: ${news.say}")
+    // (a picture drawn once has no window to say it in)
+    if !p.views.is_empty() { p.looks_show([news.say.clone()]) }
+}
