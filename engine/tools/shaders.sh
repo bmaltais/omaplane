@@ -38,9 +38,10 @@ with_movie() { # file with the lamps' call
   awk '/c = lamps_over\(/ { print "    c = movie_over(c, albedo, s, p, n);"; print "    if !mapping { " $0 " }"; next } { print }' "$1"
 }
 renamed() { # file entry name: the fragment entry point as a plain function
-  sed "s/^@fragment fn $2(f: \([A-Z]\)) -> @location(0) vec4f {/fn $3(f: \1) -> vec4f {/" "$1" | grep -q "^fn $3(" ||
-    { echo "shaders: $2 is not in $1" >&2; exit 1; }
-  sed "s/^@fragment fn $2(f: \([A-Z]\)) -> @location(0) vec4f {/fn $3(f: \1) -> vec4f {/" "$1"
+  local out
+  out=$(sed "s/^@fragment fn $2(f: \([A-Z]\)) -> @location(0) vec4f {/fn $3(f: \1) -> vec4f {/" "$1")
+  grep -q "^fn $3(" <<<"$out" || { echo "shaders: $2 is not in $1" >&2; exit 1; }
+  printf '%s\n' "$out"
 }
 with_movie "$tmp/common_lamp.wgsl" >"$tmp/common_movie.wgsl"
 with_movie "$tmp/surface_lamp.wgsl" >"$tmp/surface_marked.wgsl"
