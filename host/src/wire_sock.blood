@@ -49,6 +49,10 @@ pub const SENT: i32 = 0
 pub const FULL: i32 = 1
 pub const BROKEN: i32 = 2
 
+/// What `sock_accept` says when there is no descriptor or memory for the one that waits: it stays waiting, so
+/// the listener stays readable.
+pub const NO_ROOM: i32 = -2i32
+
 /// What `sock_recv` found: a packet with its descriptors (now the caller's), nothing yet, a packet that was cut
 /// short (its descriptors are closed), or the other side gone.
 pub enum Came {
@@ -84,11 +88,13 @@ fn sock_new() -> i32 needs { SockC } { SockC.socket(1, 5 | 524288 | 2048, 0) }
 /// Listens at `path`, whose folder is made for us alone; a file left there by one that is gone is taken away.
 /// -1 when it cannot, and when another listens there.
 fn sock_listen(folder: str, path: str) -> i32 needs { SockC, std.Unsafe } {
-    let other = sock_connect(path)
-    if other >= 0 {
-        let _ = SockC.shut(other)
+    let other = sock_dial(path)
+    if other.0 >= 0 {
+        let _ = SockC.shut(other.0)
         return -1i32
     }
+    // only ECONNREFUSED and ENOENT say that nobody is there: a living one whose backlog is full answers EAGAIN
+    if other.1 != 111 && other.1 != 2 { return -1i32 }
     let bytes: [u8] = folder
     let c = SockC.alloc(bytes.len() + 1, 1)
     let _ = SockC.copy_out(c, bytes, bytes.len())
@@ -107,10 +113,14 @@ fn sock_listen(folder: str, path: str) -> i32 needs { SockC, std.Unsafe } {
     fd
 }
 
-/// The next one that wants in, when it is of this user; -1 for none.
+/// The next one that wants in, when it is of this user; -1 for none, `NO_ROOM` when it cannot be taken now.
 fn sock_accept(listener: i32) -> i32 needs { SockC, std.Unsafe } {
     let fd = SockC.accept4(listener, 0u64, 0u64, 524288 | 2048)
-    if fd < 0 { return -1i32 }
+    if fd < 0 {
+        // ENFILE, EMFILE, ENOMEM, ENOBUFS
+        let e = sock_errno()
+        return if e == 23 || e == 24 || e == 12 || e == 105 { NO_ROOM } else { -1i32 }
+    }
     if sock_peer(fd) != SockC.getuid() {
         let _ = SockC.shut(fd)
         return -1i32
@@ -129,18 +139,20 @@ fn sock_peer(fd: i32) -> u32 needs { SockC, std.Unsafe } {
     user
 }
 
-/// A connection to what listens at `path`; -1 when nothing does.
-fn sock_connect(path: str) -> i32 needs { SockC, std.Unsafe } {
+/// A connection to what listens at `path`; -1 when none is to be had.
+fn sock_connect(path: str) -> i32 needs { SockC, std.Unsafe } { sock_dial(path).0 }
+
+/// A connection to what listens at `path` and 0, or -1 and the errno that says why not.
+fn sock_dial(path: str) -> (i32, i32) needs { SockC, std.Unsafe } {
     let address = sock_address(path)
-    if address == 0 { return -1i32 }
+    // ENAMETOOLONG
+    if address == 0 { return (-1i32, 36i32) }
     let fd = sock_new()
-    if fd >= 0 && SockC.connect(fd, address, 110u32) != 0 {
-        let _ = SockC.shut(fd)
-        SockC.release(address)
-        return -1i32
-    }
+    let why = if fd < 0 || SockC.connect(fd, address, 110u32) != 0 { sock_errno() } else { 0i32 }
     SockC.release(address)
-    fd
+    if why == 0 { return (fd, 0i32) }
+    if fd >= 0 { let _ = SockC.shut(fd) }
+    (-1i32, why)
 }
 
 /// Sends `data` as one packet with `fds`, which stay the caller's: the other side gets its own.
