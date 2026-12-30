@@ -902,8 +902,7 @@ On the main computer the same `start.sh` starts the published version, whichever
 
 The apps run under a process of their own, not under the desk. A desk that crashes or is killed leaves them
 running, and the next one shows the same windows, their pictures as they are now; where they lie, their groups and
-their sizes on the plane are not kept yet. Closing the last window and the quit action end the apps, and so does
-logging out. `--host-here` has the desk run them itself, so that they end with it.
+their sizes on the plane are not kept yet. Closing the last window and the quit action still end the apps. `--host-here` has the desk run them itself, so that they end with it.
 
 ## Shells that stay
 

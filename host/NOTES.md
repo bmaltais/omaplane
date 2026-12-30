@@ -459,7 +459,8 @@ action end them, as before. No new message: the words are still version 4.
 - **A browser told to end while no desk is there** took 5.6 s to go (Chrome, once measured); why is not known.
 
 **Not yet** (3.4b, 3.4c): places, groups and maximised over a restart (windows lie where new ones do, an app that
-was made large still believes it is); *Restart omaplane*; logout; a desk that is stuck; what the person reads about
+was made large still believes it is); a newer build reaching a host that is taken over (it runs the one it started
+with until its last app ends); *Restart omaplane*; logout; a desk that is stuck; what the person reads about
 another version. With several hosts waiting, one desk takes one; the others wait for more desks. A desk killed in
 the millisecond between asking for a terminal and hearing of it leaves a note without the process, and the next
 opens a second terminal on that shell.
@@ -467,7 +468,8 @@ opens a second terminal on that shell.
 **How Omarchy starts programs** (read, not tried): `omarchy-launch-app` (the menu's launcher and the key bindings)
 runs `systemd-run --user --scope --slice=app-graphical.slice`, `uwsm-app` makes a scope too unless told otherwise,
 and a uwsm service has `ExitType=cgroup` (`/usr/share/uwsm/modules/uwsm/main.py`). A scope is not bound to one
-process (systemd.scope(5)), so a killed desk does not take its host along. Two things do end both: logout, since
+process (systemd.scope(5)), so a killed desk does not take its host along; and the host is started in a session of
+its own (`launch/src/spawn.blood`), so a hang-up or Ctrl+C in the desk's terminal does not reach it. Two things do end both: logout, since
 `app-graphical.slice` is `PartOf=graphical-session.target`, and probably the kernel running out of memory in that
 scope (`OOMPolicy`, default `stop`), which a host in a scope of its own would escape. Neither is mended.
 
