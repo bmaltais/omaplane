@@ -36,6 +36,8 @@ export XDG_RUNTIME_DIR="$dir" DBUS_SESSION_BUS_ADDRESS=disabled:
 source "$(dirname "$0")/../../host/tools/sweep.sh"
 # what is remembered of started apps stays in here, and the person's settings and presets are neither read nor written
 export XDG_STATE_HOME="$dir/state" XDG_CONFIG_HOME="$dir/config" XDG_DATA_HOME="$dir/data"
+# no desk here opens the apps of the one before: the check of that asks for it
+export OMAPLANE_REOPEN="${OMAPLANE_REOPEN:-0}"
 WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 sway --unsupported-gpu -c "$dir/sway.config" >"$dir/sway.log" 2>&1 &
 sway=$!
 # whatever the command started ends with it, also the apps of a desk that was killed

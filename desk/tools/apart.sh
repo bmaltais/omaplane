@@ -5,7 +5,7 @@
 # a popup menu; a host short of descriptors; the host is the apps' parent, so that a killed one leaves none, and a
 # start it cannot or does not make is told; 100 starts and ends leave nothing; a host outlives its desk and the
 # next desk takes it over, a desk restarts from within and tells of a new program file, a terminal, a browser and a player as they were and every window where it was; one of another version of the words is
-# left alone; a killed host is followed by another, a few times; and the time from a commit to the desk having it,
+# left alone; a quit asks what becomes of the open apps; a killed host is followed by another, a few times; and the time from a commit to the desk having it,
 # without and with.
 # About two minutes. Run it under tools/validate.sh to have the Vulkan layer watch the desks.
 #   tools/apart.sh [OUT [PART...]]
@@ -1095,6 +1095,135 @@ part_restart() {
   ended
 }
 
+# ---- a quit asks what becomes of the open apps ----
+quit_card() { await "$1: no question" front 'asks [Quit omaplane?]'; }
+card_gone() { holds "$1: the card stays" no_notice; }
+# Q, on the desk: the keys are taken from the app first
+quit_key() { wtype -s 100 -M ctrl -k Escape -m ctrl; wtype -s 300 q; }
+desk_gone() { # what
+  holds "$1: the desk goes on" eval "! kill -0 $desk 2>/dev/null"
+  local s=0
+  wait "$desk" || s=$?
+  [ "$s" = 0 ] || fail "$1: the desk's exit: $s, $(tail -5 "$dir/desk.log")"
+  desk=
+}
+kept() { # what: the host waits with the same apps
+  desk_gone "$1"
+  holds "$1: the host does not wait" eval '[ "$(waiting)" = 1 ]'
+  same_apps "$1"
+}
+all_gone() { # what
+  desk_gone "$1"
+  local p
+  for p in $host $apps; do ends "$1" "$p"; done
+}
+three_windows() { holds "$1: not three windows" eval '[ "$(slabs)" = 3 ]'; listed_still "$1"; }
+part_quit() {
+  started=$(date +%s)
+  export XDG_STATE_HOME=$dir/state
+  local host apps
+  listed() { plane | sed 's/^plane: //;s/ middle=[^ ]* tilt=[^ ]* turn=[^ ]* zoom=[^ ]*//' | tr '|' '\n' | sed 's/^ *//;s/ *$//' | sort; }
+  desk_up --do 'app.start test-term' --do 'app.start test-term' --do 'app.start test-cube'
+  holds "not two terminals" eval '[ "$(slabs)" = 3 ] && [ "$(shells | wc -l)" = 2 ]'
+  host=$(own_host)
+  apps=$(children "$host")
+  [ "$(wc -w <<<"$apps")" = 3 ] || fail "not three apps: $apps"
+  kill -9 "$desk"
+  wait "$desk" 2>/dev/null || true
+  desk_up --do 'app.move slab.1 -900 -600' --do 'group.new slab.1'
+  three_windows "arranged"
+  listed >"$dir/before"
+  # asked by Q; Q again and the window closed leave it; Esc stays in omaplane
+  quit_key
+  quit_card "Q"
+  wtype -s 100 q
+  swaymsg -q '[app_id=omaplane]' kill
+  sleep 1
+  alive
+  quit_card "asked again"
+  grim "$dir/quit-day.png"
+  wtype -s 100 -k Escape
+  card_gone "Esc"
+  alive
+  same_apps "Esc"
+  same_list "Esc"
+  # the compositor's close asks too; a press beside the card stays
+  swaymsg -q '[app_id=omaplane]' kill
+  quit_card "the compositor's close"
+  sleep 0.6
+  click 200 150
+  card_gone "a press beside it"
+  alive
+  same_apps "a press beside it"
+  # Enter keeps them running
+  quit_key
+  quit_card "to keep"
+  wtype -s 300 -k Return
+  kept "Enter"
+  desk_up --night
+  three_windows "the next desk"
+  same_list "the next desk"
+  same_apps "the next desk"
+  no_notice || fail "asked at the start: $(last front)"
+  # the right key, by the pointer, keeps them too
+  ask 'quit the desk'
+  quit_card "from the search"
+  sleep 0.6
+  grim "$dir/quit-night.png"
+  click 1059 573
+  kept "Keep them running"
+  # the values of the action ask nothing
+  timeout 30 build/desk --demo-sound --stats --do 'quit keep' >>"$dir/desk.log" 2>&1 || fail "quit keep: $(tail -5 "$dir/desk.log")"
+  holds "quit keep: the host does not wait" eval '[ "$(waiting)" = 1 ]'
+  same_apps "quit keep"
+  desk_up
+  three_windows "after quit keep"
+  same_list "after quit keep"
+  # Close them: by the pointer
+  quit_key
+  quit_card "to close"
+  sleep 0.6
+  click 889 573
+  all_gone "Close them"
+  [ "$(waiting)" = 0 ] || fail "a host waits after Close them"
+  say "asked by Q, the search and the compositor; Esc and a press beside stay; Keep brought three windows back, Close them left nothing"
+  # the terminals' shells are kept through a quit as before, and would come back: they are ended here
+  tools/end-shells.sh
+  # a script is not asked
+  export XDG_STATE_HOME=$dir/state2
+  desk_up --do 'app.start test-term'
+  holds "no terminal" eval '[ "$(slabs)" = 1 ]'
+  host=$(own_host) apps=$(children "$host")
+  kill -9 "$desk"
+  wait "$desk" 2>/dev/null || true
+  timeout 30 build/desk --demo-sound --stats --do quit >>"$dir/desk.log" 2>&1 || fail "--do quit: $(tail -5 "$dir/desk.log")"
+  desk=
+  for p in $host $apps; do ends "--do quit" "$p"; done
+  # no app window: gone at once
+  tools/end-shells.sh
+  export XDG_STATE_HOME=$dir/state3
+  desk_up
+  wtype -s 300 q
+  desk_gone "no app"
+  # apps the desk serves itself cannot outlive it: said, and Enter quits
+  : >"$dir/desk.log"
+  build/desk --demo-sound --stats --host-here --do 'app.start test-term' >>"$dir/desk.log" 2>&1 &
+  desk=$!
+  holds "no terminal of its own" eval '[ "$(slabs)" = 1 ] && [ -n "$(children "$desk")" ]'
+  apps=$(children "$desk")
+  others="$others $apps"
+  listed_still "served here"
+  quit_key
+  quit_card "served here"
+  sleep 0.6
+  grim "$dir/quit-here.png"
+  wtype -s 100 -k Return
+  desk_gone "served here"
+  for p in $apps; do ends "served here" "$p"; done
+  say "a script is not asked; no app, no question; apps served here are said to close"
+  ended
+}
+
 # ---- a host that ends under its desk: another, with the kept shells; after a few, the desk itself ----
 part_lost() {
   started=$(date +%s)
@@ -1144,10 +1273,150 @@ part_lost() {
   ended
 }
 
+# ---- the open apps are opened again at the next start, as after a restart of the computer ----
+open_list() { echo "$dir/state/omaplane/open-apps"; }
+listed_windows() { grep -c '^place1 ' "$(open_list)" 2>/dev/null || true; }
+# the windows as they lie, whatever their slabs' numbers
+shape() { listed | grep -E '^slab\.' | sed 's/^slab\.[0-9]* //;s/ title=.*//' | sort; }
+# whether the window in group 1 is the one at this place
+grouped() { local n; n=$(plane | grep -oE 'group 1: slab\.[0-9]+' | grep -oE '[0-9]+$'); [ -n "$n" ] && [ "$(of "slab.$n" 1),$(of "slab.$n" 2)" = "$1" ]; }
+# host, desk, apps and kept shells end at once, and what only memory holds is gone
+power_cut() {
+  local hosts h p apps=
+  hosts=$(hosts_here)
+  for h in $hosts; do apps="$apps $(children "$h" || true)"; done
+  [ -z "$desk" ] || { kill -9 "$desk" 2>/dev/null || true; wait "$desk" 2>/dev/null || true; }
+  desk=
+  for h in $hosts; do kill -9 "$h" 2>/dev/null || true; done
+  for p in $apps; do kill -9 -- "-$p" 2>/dev/null || true; done
+  tools/end-shells.sh
+  for p in $hosts $apps; do ends "the power cut" "$p"; done
+  rm -rf "$XDG_RUNTIME_DIR/omaplane"
+}
+three_back() { # what
+  holds "$1: not three windows: $(plane)" eval '[ "$(slabs)" = 3 ]'
+  holds "$1: not as they were: $(shape | tr '\n' ';')" eval "[ \"\$(shape)\" = \"\$(cat $dir/shape)\" ]"
+  sleep 1
+  [ "$(slabs)" = 3 ] && [ "$(shells | wc -l)" = 2 ] || fail "$1: more than were there: $(slabs) windows, $(shells | wc -l) shells"
+}
+folders() { local s; for s in $(shells); do tmux -S "$s" display -p '#{pane_current_path}'; done; }
+part_reopen() {
+  started=$(date +%s)
+  export XDG_STATE_HOME=$dir/state OMAPLANE_REOPEN=1 OMAPLANE_REOPEN_GRACE_MS=3000 OMAPLANE_REOPEN_GUARD_MS=300
+  local host apps p view='view.set 960 540 0 0 0.5'
+  listed() { plane | sed 's/^plane: //;s/ middle=[^ ]* tilt=[^ ]* turn=[^ ]* zoom=[^ ]*//' | tr '|' '\n' | sed 's/^ *//;s/ *$//' | sort; }
+  mkdir -p "$dir/a folder"
+  desk_up --do 'app.start test-term' --do 'app.start test-term' --do 'app.start test-cube' --do 'app.start test-cube' --do "$view"
+  holds "not four windows" eval '[ "$(slabs)" = 4 ] && [ "$(shells | wc -l)" = 2 ]'
+  listed_still "the first desk"
+  keys_at 1
+  type_ "cd '$dir/a folder'"
+  holds "the shell did not move" eval '[[ "$(folders)" == *"a folder"* ]]'
+  kill -9 "$desk"
+  wait "$desk" 2>/dev/null || true
+  local in_group
+  desk_up --do 'app.resize slab.1 500 300' --do 'app.move slab.1 -900 -600' --do 'group.new slab.2' \
+    --do 'app.maximize slab.3 on on' --do 'app.close slab.4' --do "$view"
+  holds "not arranged" eval '[ "$(slabs)" = 3 ] && [[ "$(plane)" == *"large=slab.3 "* ]]'
+  listed_still "arranged"
+  shape >"$dir/shape"
+  in_group="$(of slab.2 1),$(of slab.2 2)"
+  grouped "$in_group" || fail "no group: $(plane)"
+  holds "not three on the list: $(cat "$(open_list)")" eval '[ "$(listed_windows)" = 3 ]'
+  [ "$(stat -c %a "$(open_list)")" = 600 ] || fail "the list's mode: $(stat -c %a "$(open_list)")"
+  sleep 1
+  grep -q 'dir .*a%20folder ' "$(open_list)" || fail "no folder: $(cat "$(open_list)")"
+  cp "$(open_list)" "$dir/open-apps.example"
+  local was
+  was=$(stat -c %y "$(open_list)")
+  sleep 1
+  [ "$(stat -c %y "$(open_list)")" = "$was" ] || fail "written at rest"
+  grim "$dir/reopen-before.png"
+
+  power_cut
+  # as after another start of the computer, where the host's number is another program's that looks like one
+  bash -c 'sleep 60; :' stand-in --host &
+  local stand_in=$!
+  sed -i "1s/ boot [^ ]* / boot before /;1s/ host [0-9]*/ host $stand_in/" "$(open_list)"
+  desk_up --do "$view"
+  three_back "after a power cut"
+  kill "$stand_in"
+  wait "$stand_in" 2>/dev/null || true
+  holds "not in its group: $(plane)" grouped "$in_group"
+  [[ "$(folders)" == *"a folder"* ]] || fail "not in its folder: $(folders | tr '\n' ' ')"
+  grim "$dir/reopen-after.png"
+  say "a power cut: three windows as they were, the closed one stayed closed"
+
+  # Restart, and a quit that keeps them: the host has them, nothing is opened twice
+  host=$(own_host) apps=$(children "$host")
+  ask 'restart omaplane'
+  holds "no new desk" eval '[ "$(grep -c "^socket " "$dir/desk.log")" = 2 ]'
+  three_back "restarted"
+  same_apps "restarted"
+  kill -9 "$desk"
+  wait "$desk" 2>/dev/null || true
+  desk_up --do "$view"
+  three_back "taken over"
+  same_apps "taken over"
+  say "Restart and a desk that takes the host over: nothing twice"
+
+  # a quit that closes them: the kept shells' terminals come back by themselves, the other app is started
+  ask 'quit the desk'
+  close_them
+  holds "the desk goes on after Close them" eval "! kill -0 $desk 2>/dev/null"
+  wait "$desk" 2>/dev/null || true
+  desk=
+  for p in $host $apps; do ends "Close them" "$p"; done
+  desk_up --do "$view"
+  three_back "after Close them"
+  holds "Close them: not in its group: $(plane)" grouped "$in_group"
+  say "Close them: the three again, one terminal a shell"
+  host=$(own_host) apps=$(children "$host")
+
+  # apps end one by one, then the desk: as at a logout. Not within the 5 s in which an end counts against one
+  # that was opened again
+  sleep 5
+  for p in $apps; do kill -9 -- "-$p" 2>/dev/null || true; sleep 0.2; done
+  holds "windows stay" eval '[ "$(slabs)" = 0 ]'
+  sleep 0.8
+  [ "$(listed_windows)" = 3 ] || fail "the list shrank at once: $(cat "$(open_list)")"
+  power_cut
+  desk_up --do "$view"
+  three_back "after a logout"
+  say "apps that ended just before the desk came back"
+  # and one that ends as it was opened again leaves the list
+  host=$(own_host)
+  kill -9 -- "-$(pgrep -P "$host" -x vkcube)"
+  holds "an app that ended stays on the list" eval '[ "$(listed_windows)" = 2 ]'
+
+  # a desk that ended just after it began to open apps again opens none the next time
+  power_cut
+  export OMAPLANE_REOPEN_GUARD_MS=600000
+  desk_up --do "$view"
+  holds "not two back" eval '[ "$(slabs)" = 2 ]'
+  power_cut
+  desk_up --do "$view"
+  logged "no word of the loop" "$dir/desk.log" 'not reopening apps'
+  sleep 1
+  [ "$(slabs)" = 0 ] || fail "opened again in a loop: $(plane)"
+  power_cut
+  desk_up --do "$view"
+  holds "not two back the time after" eval '[ "$(slabs)" = 2 ]'
+  power_cut
+  export OMAPLANE_REOPEN_GUARD_MS=300
+  desk_up --change app.reopen=0
+  sleep 2
+  [ "$(slabs)" = 0 ] || fail "opened with the setting off: $(plane)"
+  [ ! -e "$(open_list)" ] || [ "$(listed_windows)" = 2 ] || fail "written with the setting off"
+  stop
+  say "no loop of crashes, and nothing with the setting off"
+  ended
+}
+
 # the measure alone, so that the other parts do not run into its figures
 if [ -n "${OMAPLANE_HEADLESS:-}" ]; then checks apart "$@"; fi
 out=${1:-build/apart} status=0
 if [ $# -gt 1 ]; then shift; checks apart "$out" -- "$@"; fi
-(checks apart "$out" -- cube release faults churn foot tear swap subs resize starved popup parent fails starts own other left stays places restart lost) || status=1
+(checks apart "$out" -- cube release faults churn foot tear swap subs resize starved popup parent fails starts own other left stays places restart quit lost reopen) || status=1
 (checks apart "$out-time" -- time) || status=1
 exit "$status"
