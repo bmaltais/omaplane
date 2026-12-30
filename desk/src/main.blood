@@ -1,5 +1,5 @@
 /// desk [--app COMMAND]... [--do 'ACTION VALUES']... [--app-wait SECONDS] [--times] [--values DIR] [--view desk|board] [--set 1-4] [--night] [--accent NAME|#rrggbb] [--no-glass] [--velvet] [--reduced]
-///      [--tilt DEG] [--look X,Y,ZOOM] [--turn DEG] [--hover ID] [--press ID] [--where ID] [--focus ID] [--keys KEYS] [--shot FILE.png] [--scene FILE] [--window 'W H']... [--film STEP]... [--stats] [--check-kept] [--say TEXT] [--no-text] [--demo-sound], and the settings' options (cli.blood)
+///      [--tilt DEG] [--look X,Y,ZOOM] [--turn DEG] [--hover ID] [--press ID] [--where ID] [--focus ID] [--keys KEYS] [--shot FILE.png] [--scene FILE] [--window 'W H']... [--film STEP]... [--stats] [--check-kept] [--check-views] [--say TEXT] [--no-text] [--demo-sound], and the settings' options (cli.blood)
 ///
 /// Every key and click does one of the actions of act.blood; --do asks for one by name, in the order given (and
 /// --app COMMAND is --do 'app.start COMMAND'), once the window is up.
@@ -62,6 +62,7 @@ struct Opts {
     film: Vec<str> = []
     stats: bool
     check_kept: bool = false
+    check_views: bool = false
     say: str
     /// The settings' options, in order.
     ops: Vec<Op>
@@ -155,6 +156,10 @@ fn options(args: [str]) -> Opts {
             continue(i + 3)
         } else if a == "--check-kept" {
             o.check_kept = true
+            continue(i + 1)
+        } else if a == "--check-views" {
+            o.check_views = true
+            continue(i + 1)
         } else if a == "--stats" {
             o.stats = true
             continue(i + 1)
@@ -263,9 +268,10 @@ struct Page {
     /// What was done to the plane, to undo it (undo.blood).
     past: Past = Past {}
     v: Viewer
-    /// The dock's kept apps (dock_row.blood), and whether something all views show has changed since the others were
-    /// told (views.blood).
+    /// The dock's kept apps (dock_row.blood), and whether something all views show has changed, and the number
+    /// each view sees that by (views.blood, showing.blood).
     pins: Pins = Pins {}
+    said: u64 = 0
     /// A view is on every screen, as `app.screens` asks (views.blood); what each screen that has had a view looked
     /// at, and those whose window the person closed.
     all_screens: bool = false
@@ -386,10 +392,7 @@ fn Page.build(mut p: Page) -> Built needs { engine.ffi.Hb, engine.ffi.Ft, engine
         // the atlas ran full and was emptied while this was built: once more, onto the empty one
         if p.text.refilled() {
             p.paint()
-            p.v.front.old = true
-            p.trays_old()
-            p.v.overview.old = true
-            p.others_old()
+            p.pictures_old()
         }
         // the ground is held under the words, so the tiles follow where they stand
         if p.v.scene.card.words_moved() { built.shade = true }
@@ -407,6 +410,7 @@ fn Page.build(mut p: Page) -> Built needs { engine.ffi.Hb, engine.ffi.Ft, engine
     if built.globals { engine.palette.backdrop(mut p.v.globals, p.backdrop()) }
     // a turned dial takes its grain with it: the card's block goes again, and nothing else
     if built.ink || built.globals { built.turned = engine.palette.turns(mut p.v.globals, p.v.scene.card.turns.view_of()) }
+    if built.solid || built.ink { p.v.built_model = p.plane.model }
     p.v.solid_old = false
     p.v.ink_old = false
     p.v.globals_old = false
@@ -417,12 +421,11 @@ fn Page.build(mut p: Page) -> Built needs { engine.ffi.Hb, engine.ffi.Ft, engine
 fn Page.send(mut p: Page, g: u64) needs { std.sys.Stdio, engine.ffi.Things, engine.ffi.Front, engine.ffi.Gpu, engine.ffi.Shows, engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
     // icons that have arrived go to the card; what waited for one is painted again, without its letter
     if p.icons.upload(g) {
-        p.v.front.old = true
-        p.trays_old()
-        p.v.overview.old = true
         p.v.ink_old = true
-        p.others_old()
+        p.pictures_old()
     }
+    // again here: a step taken for this picture may have changed what is shown
+    let _ = p.look_anew()
     p.hold_pictures(g)
     let built = p.build()
     // the things first: the sun's picture is made of them too
@@ -441,25 +444,29 @@ fn Page.send(mut p: Page, g: u64) needs { std.sys.Stdio, engine.ffi.Things, engi
     // (and the sheets they are on)
     let quads = p.plane.pictured() && (p.v.apps_old || built.globals || built.solid)
     if quads {
-        if p.v.board {
-            // the slabs are not seen there; their apps go on
-            engine.ffi.Shows.quads(g, [], [], p.surface)
-        } else {
-            let w = p.v.w.to_f32()
-            let h = p.v.h.to_f32()
-            // a screen that shows no shadow need not look for one
-            let casts: Vec<(engine.geom.Rect, f32)> = []
-            if p.surface.glow < 1.0 { for c in p.v.lit { casts.push(c) } }
-            let bars: Vec<desk.scene.BarAt> = []
-            for i in 0..p.plane.slabs.len() { bars.push(p.bar_at(i)) }
-            let on: Vec<(u32, u32)> = []
-            for i in 0..std.num.min(p.v.scene.on_sheet.len(), p.v.scene.on_group.len()) { on.push((p.v.scene.on_sheet[i], p.v.scene.on_group[i] >> engine.sun.GROUP_SHIFT)) }
-            p.plane.quads(p.v.of_plane, g, engine.geom.view(w, h, p.v.camera.at), p.flight_matrix(), w, h, casts, on, bars, p.surface)
-        }
+        let (shows, verts) = p.quads_now()
+        p.v.sent_shows = shows.clone()
+        p.v.sent_verts = verts.clone()
+        engine.ffi.Shows.quads(g, shows, verts, p.surface)
     }
     p.v.apps_old = false
     // the front layer is drawn over a picture of the plane, which is drawn again only if one of these
     p.front_send(g, built.solid || built.shade || built.ink || built.globals || quads || things || sun || marks)
+}
+
+/// The quads of the apps' pictures as the view at hand sees them now; none on the board, which shows no slab.
+fn Page.quads_now(p: Page) -> (Vec<engine.ffi.Show>, Vec<engine.ffi.ShowVertex>) {
+    if p.v.board { return ([], []) }
+    let w = p.v.w.to_f32()
+    let h = p.v.h.to_f32()
+    // a screen that shows no shadow need not look for one
+    let casts: Vec<(engine.geom.Rect, f32)> = []
+    if p.surface.glow < 1.0 { for c in p.v.lit { casts.push(c) } }
+    let bars: Vec<desk.scene.BarAt> = []
+    for i in 0..p.plane.slabs.len() { bars.push(p.bar_at(i)) }
+    let on: Vec<(u32, u32)> = []
+    for i in 0..std.num.min(p.v.scene.on_sheet.len(), p.v.scene.on_group.len()) { on.push((p.v.scene.on_sheet[i], p.v.scene.on_group[i] >> engine.sun.GROUP_SHIFT)) }
+    p.plane.quads(p.v.of_plane, p.v.far, engine.geom.view(w, h, p.v.camera.at), p.flight_matrix(), w, h, casts, on, bars)
 }
 
 fn Page.draw(mut p: Page, g: u64) -> bool needs { std.sys.Stdio, engine.ffi.Things, engine.ffi.Front, engine.ffi.Gpu, engine.ffi.Shows, engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } { p.draw_now(g) == 1 }

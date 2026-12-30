@@ -30,7 +30,7 @@ if [ -n "${OMAPLANE_APART:-}" ]; then
   way=()
   for _ in $(seq 100); do ! grep -q 'apps at ' "$OMAPLANE_HEADLESS/host.log" || break; sleep 0.1; done
 fi
-build/desk --stats "${way[@]}" --do "app.start foot -e tee $PWD/build/views/typed" >"$log" 2>&1 &
+build/desk --stats --check-views "${way[@]}" --do "app.start foot -e tee $PWD/build/views/typed" >"$log" 2>&1 &
 desk=$!
 mkfifo "$OMAPLANE_HEADLESS/pointer.fifo"
 build/views/pointer <"$OMAPLANE_HEADLESS/pointer.fifo" &
@@ -270,7 +270,7 @@ filed=$(grep -c '^@screen ' "$XDG_STATE_HOME/omaplane/plane" || true)
 [ "$filed" = 3 ] || fail "$filed screens in the plane's file"
 first=$log
 log=$first.again
-build/desk --stats "${way[@]}" >"$log" 2>&1 &
+build/desk --stats --check-views "${way[@]}" >"$log" 2>&1 &
 desk=$!
 sleep 2
 read -r -a again <<<"$(grep -o 'of window [0-9]*$' "$log" | sort -u | grep -o '[0-9]*$' | tr '\n' ' ')"
@@ -299,7 +299,7 @@ thing.2 app omaplane.cube id 2 open true floats false lifted false x 1600 y 400 
 @screen HEADLESS-3 x 9000 y 400 tilt 0.0 zoom 0.7 turn 0.0
 PLANE
 log=$first.cube
-build/desk --stats "${way[@]}" >"$log" 2>&1 &
+build/desk --stats --check-views "${way[@]}" >"$log" 2>&1 &
 desk=$!
 # past the seconds it moves quicker for after a start
 sleep 6
@@ -318,6 +318,7 @@ kill "$desk" 2>/dev/null || true
 wait "$desk" 2>/dev/null || true
 kill "$pointer" $hostd 2>/dev/null || true
 trap - EXIT
+! grep -h -m 3 'views differ' "$first" "$first.again" "$log" || fail "a view shows a stale picture"
 grep -h -i -E 'panic|^desk:' "$first" "$log" | grep -v ': done ' | head -5 || true
 [ "$failed" = 0 ] && echo "views: ok, turns $turns, pictures $(log=$first; for n in "${w[@]}"; do of "$n"; done | tr '\n' ' ')"
 exit "$failed"
