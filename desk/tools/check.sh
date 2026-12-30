@@ -4,7 +4,7 @@
 # own: tests, type check, lint. The rest is tools/PART.sh: the everyday apps, the view and undo (apps), kept shells
 # and what is started inside (shells), the search and the right-click menu (front), apps that draw on the card and a
 # full card (card), the pointer, copy and paste (clip), the console, what stands and floats (objects), what a
-# thing's app brings (sample), windows on several screens (screens).
+# thing's app brings (sample), windows on several screens (screens), the desk with a view on each (views).
 # For a wide change before a release. While working, run only the tools/PART.sh a change touches.
 #   [AT_ONCE=n] tools/check.sh
 set -euo pipefail
@@ -23,7 +23,7 @@ unnamed() {
 }
 own() { alike && unnamed && nice timeout 120 "$blood" test && nice timeout 120 "$blood" check && nice timeout 120 "$blood" lint; }
 # the long ones first, so that none is left alone at the end
-parts=(apps own front card objects console shells pointer clip sample screens)
+parts=(apps own front card objects console shells pointer clip sample screens views)
 run() { # part
   if [ "$1" = own ]; then own; else timeout 300 nice "tools/$1.sh"; fi >"build/$1.log" 2>&1
 }

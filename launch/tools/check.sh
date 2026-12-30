@@ -12,7 +12,7 @@ mkdir -p build/tmp build/state
 # nothing here may reach the screen or the person's own history
 unset DISPLAY WAYLAND_DISPLAY XAUTHORITY
 export TMPDIR=$PWD/build/tmp XDG_STATE_HOME=$PWD/build/state
-nice timeout 120 "$blood" build launch.cli.main -o build/launch >build/build.log 2>&1 || { cat build/build.log; exit 1; }
+nice timeout 120 "$blood" build programs.launch.main -o build/launch >build/build.log 2>&1 || { cat build/build.log; exit 1; }
 own() { nice timeout 120 "$blood" test && nice timeout 60 "$blood" check && nice timeout 60 "$blood" lint; }
 declare -A job
 own >build/own.log 2>&1 &

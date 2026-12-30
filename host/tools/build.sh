@@ -4,4 +4,4 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 blood=${OMAPLANE_BLOOD:-$HOME/.local/share/omaplane-blood}/blood/blood
 mkdir -p build
-exec nice "$blood" build host.app.main -o build/host "$@"
+exec nice "$blood" build programs.host.main -o build/host "$@"
