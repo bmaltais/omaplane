@@ -15,6 +15,10 @@ struct Guest {
     heard: host.far.Heard = host.far.Heard {}
     ended: Option<(i32, i32)> = .None
     had_window: bool = false
+    /// The windows whose app is to be told to draw as soon as there is room on the way, and when the desk last said
+    /// it shows one (ns).
+    owed: Vec<u32> = []
+    seen: u64 = 0
     /// What the exit code is to be, once it is to end.
     over: Option<u8> = .None
     /// OMAPLANE_FAR_TIMES: where the time of a picture goes, a line a step on standard error.
@@ -34,10 +38,12 @@ fn Guest.collect(mut g: Guest, apps: host.apps.Apps) {
             g.last = std.perf.now_ns()
             if g.drew == 0 { g.drew = g.last }
         }
-        g.film.drawn(drawn)
         apps.put(move h)
     }
 }
+
+/// How long after the desk last showed a picture the app still counts as in sight.
+const SEEN: u64 = 500000000
 
 /// The exit code for an app that ended without a window: its own, or 128 and the signal.
 fn far_code(how: (i32, i32)) -> u8 {
@@ -154,7 +160,10 @@ fn far_child() -> u8 needs { desk.ffi.H264, std.Unsafe, std.sys.Env, std.sys.Fs,
                             g.keys += 1
                             std.sys.Stdio.eprintln("F key ${g.keys} at ${std.perf.now_ns() / 1000}")
                         }
-                        if g.times && c is .Taken { .. } { std.sys.Stdio.eprintln("F taken at ${std.perf.now_ns() / 1000}") }
+                        if c is .Taken { .. } {
+                            g.seen = std.perf.now_ns()
+                            if g.times { std.sys.Stdio.eprintln("F taken at ${g.seen / 1000}") }
+                        }
                         if c is .Large { win, .. } {
                             for i in 0..g.sent.len() { if g.sent[i].win == win { g.sent[i].large += 1 } }
                         }
@@ -180,6 +189,7 @@ fn far_child() -> u8 needs { desk.ffi.H264, std.Unsafe, std.sys.Env, std.sys.Fs,
         }
         for e in launchers[0].reap() { if e.pid == g.pid { g.ended = .Some((e.code, e.signal)) } }
         g.look(apps)
+        g.release(apps)
         if closed { g.over = .Some(0u8) }
         let left = g.out.say(1)
         if g.times && g.unsent != 0 && !left {
@@ -199,6 +209,26 @@ fn far_child() -> u8 needs { desk.ffi.H264, std.Unsafe, std.sys.Env, std.sys.Fs,
     g.over ?? 0u8
 }
 
+/// An app is told to draw its next picture while the one before is still on its way, not only once the desk has
+/// shown that one: drawing, coding and the trip then go side by side. Only while the desk shows the app.
+fn Guest.release(mut g: Guest, apps: host.apps.Apps) needs { host.wire.Server, host.wire.Wire } {
+    if std.perf.now_ns() > g.seen + SEEN { return }
+    let i: u64 = 0
+    while i < g.owed.len() {
+        let room = false
+        for s in g.sent { if s.win == g.owed[i] && s.flying < host.core.MOST_FLYING { room = true } }
+        if !room {
+            i += 1
+            continue
+        }
+        let win = g.owed[i]
+        let _ = g.owed.remove(i) catch { std.NotFound { .. } => { return } }
+        g.collect(apps)
+        apps.command(.Taken { win })
+        g.collect(apps)
+    }
+}
+
 /// Says what became of the windows, and whether all is over.
 fn Guest.look(mut g: Guest, apps: host.apps.Apps) needs { desk.ffi.H264, std.Unsafe, std.sys.Fs, std.sys.Stdio, desk.ffi.Proc, host.wire.Wire } {
     apps.settle_gone()
@@ -213,6 +243,7 @@ fn Guest.look(mut g: Guest, apps: host.apps.Apps) needs { desk.ffi.H264, std.Uns
         for win in gone {
             g.sent.retain { s => s.win != win }
             g.film.gone(win)
+            g.owed.retain { o => o != win }
             g.out.add(.Gone { win })
         }
         for win in wins {
@@ -231,6 +262,7 @@ fn Guest.look(mut g: Guest, apps: host.apps.Apps) needs { desk.ffi.H264, std.Uns
                         g.film.convert_ns = 0
                         g.film.code_ns = 0
                         g.film.code(mut coded)
+                        if !g.owed.contains(coded.win) { g.owed.push(coded.win) }
                         if g.times && !coded.pieces.is_empty() {
                             let bytes: u64 = 0
                             let video = false
