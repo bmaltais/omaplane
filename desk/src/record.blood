@@ -166,11 +166,14 @@ fn Page.record_stop(mut p: Page, g: u64, why: str, orders: std.sync.Channel<engi
     p.rec.why = why.clone()
     let _ = orders.try_send(.Stop)
     // the dot goes at once
-    if engine.ffi.Gpu.choose(g, p.rec.target) {
-        let none: Vec<engine.ffi.Mark> = []
-        engine.ffi.Takes.mark(g, none)
-        for i in 0..p.views.len() { if p.views[i].n == p.rec.n { p.views[i].dirty = true } }
-    }
+    p.record_unmark(g)
+}
+
+/// The dot goes from the screen, also when its window is gone already.
+fn Page.record_unmark(mut p: Page, g: u64) needs { engine.ffi.Takes } {
+    let none: Vec<engine.ffi.Mark> = []
+    engine.ffi.Takes.mark(g, none)
+    for i in 0..p.views.len() { if p.views[i].n == p.rec.n { p.views[i].dirty = true } }
 }
 
 /// What the writer has said.
@@ -194,6 +197,8 @@ fn Page.record_note(mut p: Page, g: u64, move note: engine.record.Note) needs { 
         }
         .Freed(slot) => { p.rec.free[slot.to_u64()] = true }
         .Ended(why, written) => {
+            // the writer may have ended it by itself, with the dot still on the screen
+            p.record_unmark(g)
             engine.ffi.Takes.close(g)
             p.rec.on = false
             std.sys.Stdio.write_out("record: $written pictures written, ${p.rec.dropped} left out\n")?
@@ -209,7 +214,8 @@ fn Page.record_note(mut p: Page, g: u64, move note: engine.record.Note) needs { 
 /// pointer was last heard in.
 fn Page.record_turn(mut p: Page, g: u64, over: u32, orders: std.sync.Channel<engine.record.Order>, notes: std.sync.Channel<engine.record.Note>) needs { engine.ffi.Gpu, engine.ffi.Takes, engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
     p.record_hear(g, notes)?
-    if p.rec.asked {
+    // asked while the last film is still being closed: taken once that is done
+    if p.rec.asked && !(p.rec.on && p.rec.stopping) {
         p.rec.asked = false
         if !p.rec.on {
             p.record_words_go()
@@ -248,6 +254,8 @@ fn Page.record_turn(mut p: Page, g: u64, over: u32, orders: std.sync.Channel<eng
         p.rec.missed = false
         p.views[i].dirty = true
     }
+    // a drag over a screen's edge has the pointer in the view it is in, if in any
+    let over = if p.crossed is .Some(c) { if c.here { c.to } else { 0u32 } } else { over }
     p.record_pointer(over, i, orders)
 }
 
@@ -342,7 +350,7 @@ fn Page.record_wait(p: Page, ms: i32) -> i32 {
 /// The key that records, and a press on the dot: true when the event is taken.
 fn Page.record_event(mut p: Page, ev: desk.ffi.Event) -> bool {
     if ev.kind == desk.ffi.KEY && (ev.key == 82 || ev.key == 114) && ev.mods & (desk.ffi.ALT | desk.ffi.SHIFT | desk.ffi.CTRL | desk.ffi.SUPER) == desk.ffi.ALT | desk.ffi.SHIFT {
-        if ev.mods & desk.ffi.REPEAT == 0 { p.rec.asked = true }
+        if ev.mods & desk.ffi.REPEAT == 0 { p.rec.asked = !p.rec.asked }
         return true
     }
     if !p.rec.on || p.rec.stopping || ev.kind != desk.ffi.DOWN || p.views[p.at].n != p.rec.n { return false }
@@ -350,7 +358,7 @@ fn Page.record_event(mut p: Page, ev: desk.ffi.Event) -> bool {
     let dx = ev.x - at[0]
     let dy = ev.y - at[1]
     if dx * dx + dy * dy > (RING + 4.0) * (RING + 4.0) { return false }
-    p.rec.asked = true
+    p.rec.asked = !p.rec.asked
     true
 }
 
