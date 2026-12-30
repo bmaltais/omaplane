@@ -88,7 +88,8 @@ In the window:
   zooms about the pointer.
 - **Apps:** `Ctrl+W` closes the focused app. `Delete` asks whether to close the selected object (see "Close,
   asked first").
-- **Settings:** `1` to `4` look, `N` night, `A` accent, `M` the map, `G` glass, `V` velvet.
+- **Settings:** `1` to `4` look, `N` night, `A` accent, `M` the map, `G` glass, `V` velvet. The look's name and these
+  keys are written along the top of the desk only if asked for (`app.keys_line`, "Show the keys along the top").
 - **Undo:** `Ctrl+Z` (or `Z`) back, `Ctrl+Shift+Z` (or `Ctrl+Y`) forward again; see "Undo".
 - **Search:** `/` or `Super+Space` (see "The search").
 - **Dock:** `d`, or `Super+d` also while an app has the keys (see "The dock").
@@ -702,13 +703,22 @@ and lean, and where the horizon is in the window it goes to the farthest ground 
 
 ## The HUD
 
-Small level things held to the view, one list of them (`src/hud_list.blood`): the dock, the map and the **view
+Small level things held to the view, one list of them (`src/hud_list.blood`): the dock, the map, the **clock** and the **view
 keys** (show everything, straight and level, home, zoom in, zoom out; not shown until you put them there); inside a
 thing, the back button and its app's panes instead ("Stepping into a thing"). Each has
 one of eight places (the corners and the middles of the edges), when it shows (never, while moving, at the edge,
 always), whether it stays over an app that fills the view, and its order among those of one place. These are
-settings (`dock.show`, `dock.place`, `dock.stays`, `dock.order`, and the same for `map` and `viewkeys`), in the
+settings (`dock.show`, `dock.place`, `dock.stays`, `dock.order`, and the same for `map`, `viewkeys` and `clock`), in the
 settings app and the file like any other.
+
+**The clock** says the day and the time (`clock.hours`: 24, as shipped, or 12; names in English), in the machine's
+time zone. Shipped shown always at the top middle, also over a maximised app. There it is a **tab**: the screen's
+top edge pushed down, as high as a title bar, with the material and light of the look (`src/clock_draw.blood`;
+its outline and words are `src/clock.blood`). The title of a maximised window is cut before it, the bar's keys
+stay free, and presses beside its shoulders go to what is under. In another place it is a plate. Over an app's own
+full screen it is gone. A timer on the machine's clock wakes the desk when the minute turns, for one picture, and
+only while the clock is up; it is right after sleep and when the time is set (a new time zone: from the next
+minute).
 
 **Arranging**, by hand:
 
@@ -985,7 +995,7 @@ said with its number before anything is drawn. The film ends where the last line
 | `type "TEXT" for S` | to whoever has the keyboard: click an app (or `app.go`) first, else the desk takes the letters |
 | `caption "TEXT" [for S]` | one line on a plate, low in the middle, 34 px, 3.5 s unless said; a later one takes its place |
 | `title "TEXT" [for S]` | the same without a plate, 120 px, in the middle |
-| `hide`, `hide header\|map\|dock` | the desk's header line, the map and the dock (and the HUD's other parts), or one of the three |
+| `hide`, `hide header\|map\|dock` | the desk's header line (there only with `app.keys_line` on), the map and the dock (and the HUD's other parts), or one of the three |
 | `show`, `show header\|map\|dock` | what was hidden, again |
 
 A NAME is what an action calls a thing (`slab.1`, a title, an app id), or a part's name.
