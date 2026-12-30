@@ -2,10 +2,12 @@
 /// 4x MSAA pass into an sRGB-encoded (unorm) target; the shaders are WGSL as SPIR-V
 /// (tools/shaders.sh). Nothing above this file and vk.blood knows which API draws.
 ///
-/// Needs of the driver: Vulkan 1.3 with dynamicRendering, synchronization2 and robustBufferAccess, 8 storage
+/// Needs of the driver: Vulkan 1.3 with dynamicRendering, synchronization2 and robustBufferAccess, 11 storage
 /// buffers a shader stage, and for a window VK_KHR_wayland_surface and VK_KHR_swapchain.
 ///
-/// What is one window's is in its `Target` (gpu_target.blood), the rest in the `Card`. One frame of a target is on
+/// What is one window's is in its `Target` (gpu_target.blood), the rest in the `Card`. The card has one target or
+/// more; every call that is about a window acts on the chosen one (`choose`; at the start the one `open` made,
+/// number 1). One frame of a target is on
 /// its way at a time: whatever writes memory the card reads waits for the last submit first, of this target
 /// (`Card.idle`) or, for what all of them read, of every target (`Card.idle_all`). The buffers stay mapped, so an
 /// upload is a copy; a rectangle for the atlas waits in the staging region and is copied by the next submit.
@@ -42,8 +44,23 @@ pub service Gpu {
     /// Glyph outlines: words written from word `at` of the curve or band buffer (16 MiB each).
     fn curves(g: u64, at: u32, data: [f32])
     fn bands(g: u64, at: u32, data: [u32])
-    /// 1 drawn (and presented, with a window), 0 nothing could be drawn now
+    /// 1 drawn (and presented, with a window), 0 nothing could be drawn now, 2 (a `paced` target alone) not now:
+    /// its last picture is still being drawn or the compositor has given none back, and nothing was done
     fn draw(g: u64, r: f32, gr: f32, b: f32) -> u32
+    /// For a loop that draws several windows, each when its frame is due (`on`): nothing about the chosen target
+    /// waits for its window. `draw` answers 2 where it would have waited, and a picture goes out at once, taking
+    /// the place of one not yet shown (MAILBOX), so the caller sets the pace by the window's frames. Without it
+    /// (the start) a picture is shown a refresh, and for a window that is not shown the driver waits in `draw`
+    /// until it is, with everything else. False, and it stays as it was, when the window cannot do this.
+    fn paced(g: u64, on: bool) -> bool
+    /// Another target, for the window `wl_surface` (0: offscreen) of `w` by `h`: its number, never given before;
+    /// 0 when there is no room, or `open` was offscreen and this is a window. The chosen one stays chosen.
+    fn add(g: u64, display: u64, wl_surface: u64, w: u32, h: u32) -> u32
+    /// Target `n` goes, before its window does. The last one stays. When it was the chosen one, the oldest of
+    /// the others is chosen.
+    fn remove(g: u64, n: u32)
+    /// The calls that follow are about target `n`; false, and the choice stays, when there is none.
+    fn choose(g: u64, n: u32) -> bool
     /// offscreen only: the last picture, 4 bytes a pixel, rows packed
     fn read(g: u64, mut rgba: [u8])
     /// for `--times`: while on, every draw is timed on the card and nothing is copied back
@@ -147,7 +164,30 @@ pub layer Gpu.Vulkan: Gpu needs { Vk, VkDmabuf, Mem, std.sys.Stdio, std.Unsafe }
         let .Some(c) = std.hot.try_box_take<Card>(g) else { return 0 }
         let drawn = c.draw([r, gr, b, 1.0])
         let _ = std.hot.try_box_put(g, move c)
-        if drawn { 1 } else { 0 }
+        drawn
+    }
+    fn paced(g: u64, on: bool) -> bool {
+        let .Some(c) = std.hot.try_box_take<Card>(g) else { return false }
+        let ok = c.set_paced(on)
+        let _ = std.hot.try_box_put(g, move c)
+        ok
+    }
+    fn add(g: u64, display: u64, wl_surface: u64, w: u32, h: u32) -> u32 {
+        let .Some(c) = std.hot.try_box_take<Card>(g) else { return 0 }
+        let n = c.add_target(display, wl_surface, w, h)
+        let _ = std.hot.try_box_put(g, move c)
+        n
+    }
+    fn remove(g: u64, n: u32) {
+        let .Some(c) = std.hot.try_box_take<Card>(g) else { return }
+        c.remove_target(n)
+        let _ = std.hot.try_box_put(g, move c)
+    }
+    fn choose(g: u64, n: u32) -> bool {
+        let .Some(c) = std.hot.try_box_take<Card>(g) else { return false }
+        let ok = c.choose_target(n)
+        let _ = std.hot.try_box_put(g, move c)
+        ok
     }
     fn read(g: u64, mut rgba: [u8]) {
         let .Some(c) = std.hot.try_box_take<Card>(g) else { return }
@@ -258,11 +298,17 @@ const NOSUN: u64 = 15
 const SUN_BYTES: u64 = 4 * desk.scene.SUN_WORDS
 /// Where the movie drawing's map lies (movie_map.wgsl).
 const MAP: u64 = 16
+/// The head and the rich words of each thing's block, which hold what its target's camera sees (model.wgsl's
+/// `Seen`), and their bytes.
+const SEEN: u64 = 17
+const SEEN_WORDS: u64 = 128
+const SEEN_BYTES: u64 = 8 * SEEN_WORDS * 4
 const RG16F: u32 = 83
 /// Down to texels of 64 (sun.wgsl).
 const SHADE_LEVELS: u32 = 7
 
-// What can be refused for want of memory, besides apps' pictures, which go by their surface's number.
+// What can be refused for want of memory, besides apps' pictures, which go by their surface's number. What is
+// refused one target is another number for each (`Card.mine`).
 const TARGETS: u64 = std.u64.MAX
 const WINDOW: u64 = std.u64.MAX - 1
 const BASE: u64 = std.u64.MAX - 2
@@ -272,6 +318,9 @@ const MODELS: u64 = std.u64.MAX - 5
 const MARKS: u64 = std.u64.MAX - 30
 /// Less the thing's place: the pictures of its model.
 const DRESSES: u64 = std.u64.MAX - 6
+/// The sets those are read by, and another target.
+const SETS: u64 = std.u64.MAX - 15
+const ADDED: u64 = std.u64.MAX - 16
 const SHADES: u64 = std.u64.MAX - 20
 /// The same refusal is not said again for this long, ns.
 const SAID_NS: u64 = 60000000000
@@ -289,8 +338,12 @@ struct Upload { which: u32, copy: BufferImageCopy }
 struct Pass { view: u64, resolve: u64, canvas: [f32; 4], load: u32, store: u32, depth_load: u32, depth_store: u32, solid: bool, ink: bool, front: bool = false, depth: u64 = 0 }
 
 struct Card {
-    /// What is drawn to now.
+    /// The chosen target, which the calls about a window act on, and the others; the last number given to one.
     t: Target = Target {}
+    rest: Vec<Target> = []
+    numbered: u32 = 0
+    /// `open` was given a window: windows can be added.
+    windowed: bool = false
     /// scratch for structures, reset by whoever starts to use it
     pad: u64
     instance: u64
@@ -415,6 +468,9 @@ fn Card.full_at_start<T>(c: Card, move unused: T) -> T needs { Mem, std.sys.Stdi
     Mem.exit(3)
     unused
 }
+
+/// `what` as it is refused the chosen target alone.
+fn Card.mine(c: Card, what: u64) -> u64 { what - 64 * c.t.id.to_u64() }
 
 /// Whether `what` may be asked for now.
 fn Card.may(c: Card, what: u64, w: u32, h: u32) -> bool {
@@ -559,7 +615,7 @@ priv fn open_card(display: u64, wl_surface: u64, w: u32, h: u32) -> u64 needs { 
         aniso, pad, instance, physical, device, queue, buffer: 0, memory: 0, mapped: 0, at: [], cap: [], atlas: []
         sampler: 0, set_layout: 0, layout: 0, solid: 0, ink: 0, period, format: RGBA8, uploads: [], staged: 0
         timing: false, apps: .None, family, dmabuf: extensions.2
-        full_file: Mem.getenv(c"OMAPLANE_CARD_FULL"), let_through: Mem.calloc(1, 8)
+        full_file: Mem.getenv(c"OMAPLANE_CARD_FULL"), let_through: Mem.calloc(1, 8), windowed
     }
     if windowed { c.pick_format(surface) }
     c.make_buffer()
@@ -576,7 +632,7 @@ priv fn open_card(display: u64, wl_surface: u64, w: u32, h: u32) -> u64 needs { 
     c.t.w = w
     c.t.h = h
     if c.make_target(display, wl_surface, surface, w, h) is .Some(t) {
-        c.t = t
+        c.t = move t
     } else {
         c.full_at_start(())
     }
@@ -692,9 +748,9 @@ fn Card.make_buffer(mut c: Card) needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
     reset(c.pad)
     let mib: u64 = 1048576
     // globals, elements, inks, curves, bands, surfaces, cells, near list, covers, vertices, indices, staging, the
-    // lamps, the things, the sun's two blocks, the movie drawing's map
+    // lamps, the things, the sun's two blocks, the movie drawing's map, what each camera sees of the things
     // staging: the largest single upload, a whole atlas
-    let cap: Vec<u64> = [desk.palette.WORDS * 4, 2048 * 48, 32768 * 128, 16 * mib, 16 * mib, 72 * 128, 65536 * 8, 1048576 * 4, 255 * 32, 32 * mib, 32 * mib, 4 * mib, ROOM_BYTES, BODIES_BYTES, SUN_BYTES, SUN_BYTES, MAP_BYTES]
+    let cap: Vec<u64> = [desk.palette.WORDS * 4, 2048 * 48, 32768 * 128, 16 * mib, 16 * mib, 72 * 128, 65536 * 8, 1048576 * 4, 255 * 32, 32 * mib, 32 * mib, 4 * mib, ROOM_BYTES, BODIES_BYTES, SUN_BYTES, SUN_BYTES, MAP_BYTES, SEEN_BYTES]
     let size: [u64; 2] = [0, 0]
     for i in 0..cap.len() {
         let of: u64 = if shared(i) { 1 } else { 0 }
@@ -849,7 +905,7 @@ fn Card.ready_sun(mut c: Card) -> bool needs { Vk, Mem, std.sys.Stdio, std.Unsaf
 
 /// By binding: a region of the buffer, or the mask (100), the colour atlas (101), the sampler (102, 104), the
 /// sun's picture (103), the movie drawing's map (105, written when there is one).
-const BINDINGS: [u64; 19] = [GLOBALS, ELEMS, INKS, CURVES, BANDS, 100, 101, 102, SURFS, CELLS, NEAR, COVERS, ROOM, BODIES, SUN, 103, 104, 105, MAP]
+const BINDINGS: [u64; 20] = [GLOBALS, ELEMS, INKS, CURVES, BANDS, 100, 101, 102, SURFS, CELLS, NEAR, COVERS, ROOM, BODIES, SUN, 103, 104, 105, MAP, SEEN]
 
 /// The kind of binding `i`: uniform 6, storage 7, sampled image 2, sampler 0.
 fn binding_kind(i: u64) -> u32 {
@@ -860,7 +916,7 @@ fn binding_kind(i: u64) -> u32 {
 /// A pool for one set of the two layers' bindings; 0 when there is no memory for it.
 fn Card.binding_pool(c: Card) -> u64 needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
     let sizes = keep(c.pad, [
-        DescriptorPoolSize { r#type: 6, descriptorCount: 5 }, DescriptorPoolSize { r#type: 7, descriptorCount: 8 }
+        DescriptorPoolSize { r#type: 6, descriptorCount: 5 }, DescriptorPoolSize { r#type: 7, descriptorCount: 9 }
         DescriptorPoolSize { r#type: 2, descriptorCount: 4 }, DescriptorPoolSize { r#type: 0, descriptorCount: 2 }
     ])
     let pool = keep(c.pad, DescriptorPoolCreateInfo { sType: 33, pNext: 0, flags: 0, maxSets: 1, poolSizeCount: 4, pPoolSizes: sizes })
@@ -897,13 +953,13 @@ fn Card.point_bindings(c: Card, set: u64, parts: [(u64, u64, u64)]) needs { Vk, 
 /// The bindings of common.wgsl, ink.wgsl and slug.wgsl, then the lamps' and the things'.
 fn Card.make_bindings(mut c: Card) needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
     reset(c.pad)
-    let entries = space(c.pad, 19 * std.mem.size_of<SetLayoutBinding>())
+    let entries = space(c.pad, 20 * std.mem.size_of<SetLayoutBinding>())
     let entry: std.ffi.MutPtr<SetLayoutBinding> = std.ffi.MutPtr.from_raw(entries)
-    for i in 0..19u64 {
+    for i in 0..20u64 {
         // seen by the vertex and fragment stages
         entry.write_at(i, SetLayoutBinding { binding: i.to_u32(), descriptorType: binding_kind(i), descriptorCount: 1, stageFlags: 17, pImmutableSamplers: 0 })
     }
-    let layout = keep(c.pad, SetLayoutCreateInfo { sType: 32, pNext: 0, flags: 0, bindingCount: 19, pBindings: entries })
+    let layout = keep(c.pad, SetLayoutCreateInfo { sType: 32, pNext: 0, flags: 0, bindingCount: 20, pBindings: entries })
     check(Vk.create_set_layout(c.device, layout, 0, mut c.set_layout), "vkCreateDescriptorSetLayout")
     reset(c.pad)
     let layouts = keep(c.pad, [c.set_layout])
@@ -919,7 +975,7 @@ fn Card.ready_bindings(mut c: Card) -> bool needs { Vk, Mem, std.sys.Stdio, std.
     c.t.set = c.new_set(c.t.descriptors, c.set_layout)
     if c.t.set == 0 { return false }
     let parts: Vec<(u64, u64, u64)> = []
-    for i in 0..19u64 {
+    for i in 0..20u64 {
         let which = BINDINGS[i]
         parts.push(if which < 100 { (c.buffer_of(which), c.at[which], c.cap[which]) } else { (0u64, 0u64, 0u64) })
     }
@@ -1116,10 +1172,10 @@ fn Card.targets(mut c: Card, w: u32, h: u32) -> bool needs { Vk, Mem, std.sys.St
 /// The window has another size. False, and the old one stays, when there is no room.
 fn Card.resize(mut c: Card, w: u32, h: u32) -> bool needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
     if w == c.t.w && h == c.t.h { return true }
-    if !c.may(TARGETS, w, h) { return false }
+    if !c.may(c.mine(TARGETS), w, h) { return false }
     c.wait_all()
     if !c.targets(w, h) {
-        c.refuse(TARGETS, w, h, "a window of $w x $h (the old size stays)")
+        c.refuse(c.mine(TARGETS), w, h, "a window of $w x $h (the old size stays)")
         return false
     }
     // the next picture makes the swapchain anew
@@ -1127,7 +1183,28 @@ fn Card.resize(mut c: Card, w: u32, h: u32) -> bool needs { Vk, Mem, std.sys.Std
     true
 }
 
-/// Three pictures or more, shown one a refresh (FIFO). False when there is no room; the old one is gone then.
+/// `Gpu.paced`.
+fn Card.set_paced(mut c: Card, on: bool) -> bool needs { Vk, Mem, std.Unsafe } {
+    if on == c.t.paced { return true }
+    if on && c.t.surface != 0 && !c.mailbox() { return false }
+    c.t.paced = on
+    // the next picture makes the swapchain anew
+    c.t.stale = c.t.wl_surface != 0
+    true
+}
+
+/// Whether the target's surface takes pictures without holding them a refresh each (MAILBOX, 1).
+fn Card.mailbox(c: Card) -> bool needs { Vk, Mem, std.Unsafe } {
+    reset(c.pad)
+    let count: u32 = 16
+    let list = space(c.pad, 16 * 4)
+    let got = Vk.surface_present_modes(c.physical, c.t.surface, mut count, list)
+    if got < 0 { return false }
+    for i in 0..count.to_u64() { if read_u32(list + i * 4) == 1 { return true } }
+    false
+}
+
+/// Three pictures or more, shown one a refresh (FIFO), or for a paced target the newest at each refresh. False when there is no room; the old one is gone then.
 fn Card.make_swapchain(mut c: Card) -> bool needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
     reset(c.pad)
     let out = space(c.pad, std.mem.size_of<SurfaceCapabilities>())
@@ -1142,7 +1219,7 @@ fn Card.make_swapchain(mut c: Card) -> bool needs { Vk, Mem, std.sys.Stdio, std.
     let info = keep(c.pad, SwapchainCreateInfo {
         sType: 1000001000, pNext: 0, flags: 0, surface: c.t.surface, minImageCount: count, imageFormat: c.format, imageColorSpace: 0
         imageExtent: [c.t.w, c.t.h], imageArrayLayers: 1, imageUsage: 16, imageSharingMode: 0, queueFamilyIndexCount: 0
-        pQueueFamilyIndices: 0, preTransform: caps.currentTransform, compositeAlpha: 1, presentMode: 2, clipped: 1, oldSwapchain: old
+        pQueueFamilyIndices: 0, preTransform: caps.currentTransform, compositeAlpha: 1, presentMode: if c.t.paced { 1 } else { 2 }, clipped: 1, oldSwapchain: old
     })
     let new: u64 = 0
     let result = c.vk_swapchain(info, mut new)
@@ -1182,18 +1259,41 @@ fn Card.drop_swapchain(mut c: Card, swapchain: u64) needs { Vk } {
 /// Waits for this target's last submit: after this the card reads nothing of what is the target's.
 fn Card.idle(mut c: Card) needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
     if !c.t.flight { return }
+    c.await_fence(c.t.fence)
+    c.t.flight = false
+}
+
+/// The same for every target: before what all of them read is written or freed.
+fn Card.idle_all(mut c: Card) needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
+    c.idle()
+    for i in 0..c.rest.len() {
+        if !c.rest[i].flight { continue }
+        c.await_fence(c.rest[i].fence)
+        c.rest[i].flight = false
+    }
+}
+
+/// Waits for the submit that `fence` is of, and makes it ready for the next.
+fn Card.await_fence(c: Card, fence: u64) needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
     // its own word: the pad may be in use
     let fences = Mem.calloc(1, 8)
-    write_u64(fences, c.t.fence)
+    write_u64(fences, fence)
     // no time limit: the driver reports a lost card
     if !c.made(Vk.wait_fences(c.device, 1, fences, 1, std.u64.MAX), "waiting for the card") { c.wait_device() }
     let _ = c.made(Vk.reset_fences(c.device, 1, fences), "vkResetFences")
     Mem.free(fences)
-    c.t.flight = false
 }
 
-/// The same for every target: before what all of them read is written or freed. There is one target so far.
-fn Card.idle_all(mut c: Card) needs { Vk, Mem, std.sys.Stdio, std.Unsafe } { c.idle() }
+/// Whether the target's last submit is still being drawn.
+fn Card.busy(c: Card) -> bool needs { Vk, Mem, std.Unsafe } {
+    if !c.t.flight { return false }
+    let fences = Mem.calloc(1, 8)
+    write_u64(fences, c.t.fence)
+    // TIMEOUT (2) with no time to wait
+    let result = Vk.wait_fences(c.device, 1, fences, 1, 0)
+    Mem.free(fences)
+    result == 2
+}
 
 /// Also waits for what was presented, before the swapchain or the targets go.
 fn Card.wait_all(mut c: Card) needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
@@ -1458,6 +1558,7 @@ fn Card.record(mut c: Card, target: u64, view: u64, canvas: [f32; 4]) needs { Vk
     reset(c.pad)
     c.start()
     c.ready_lamps()
+    c.ready_dress()
     c.copy_uploads()
     c.copy_pictures()
     c.copy_icons()
@@ -1518,7 +1619,7 @@ fn Card.skip_frame(mut c: Card, left: u64) -> u64 needs { Vk, Mem, std.sys.Stdio
     c.map_undrawn()
     c.t.stale = c.t.wl_surface != 0
     Vk.destroy_semaphore(c.device, left, 0)
-    c.refuse(PICTURE, 0, 0, "a picture of the desk")
+    c.refuse(c.mine(PICTURE), 0, 0, "a picture of the desk")
     reset(c.pad)
     c.semaphore()
 }
@@ -1532,36 +1633,38 @@ fn Card.outdated(mut c: Card, result: i32) -> bool {
 }
 
 /// Draws, and presents in a window. When the surface or its swapchain no longer serves, they are made again
-/// and the picture drawn once more; false when nothing could be drawn now.
-fn Card.draw(mut c: Card, canvas: [f32; 4]) -> bool needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
+/// and the picture drawn once more. `Gpu.draw`'s answers.
+fn Card.draw(mut c: Card, canvas: [f32; 4]) -> u32 needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
+    let wait = !c.t.paced
+    if !wait && c.busy() { return 2 }
     c.idle()
     if c.t.wl_surface == 0 {
         c.record(c.t.off.image, c.t.off.view, canvas)
-        return c.submit(0, 0)
+        return if c.submit(0, 0) { 1 } else { 0 }
     }
     let full = false
     for _ in 0..2u64 {
         // a second try at once: the old swapchain's memory is free by then
         if c.t.stale {
-            if !c.may(WINDOW, c.t.w, c.t.h) { return false }
+            if !c.may(c.mine(WINDOW), c.t.w, c.t.h) { return 0 }
             full = !c.renew()
             if full { continue }
         }
         let index: u32 = 0
         // a second: the compositor gives a picture back long before, unless the window is not shown
-        let got = Vk.acquire(c.device, c.t.swapchain, 1000000000, c.t.acquired, 0, mut index)
+        let got = Vk.acquire(c.device, c.t.swapchain, if wait { 1000000000 } else { 0 }, c.t.acquired, 0, mut index)
         if c.outdated(got) { continue }
         // TIMEOUT, NOT_READY
-        if got == 2 || got == 1 { return false }
+        if got == 2 || got == 1 { return if wait { 0 } else { 2 } }
         if !c.made(got, "vkAcquireNextImageKHR") {
-            c.refuse(PICTURE, 0, 0, "a picture of the desk")
-            return false
+            c.refuse(c.mine(PICTURE), 0, 0, "a picture of the desk")
+            return 0
         }
         let i = index.to_u64()
         c.record(c.t.images[i], c.t.views[i], canvas)
         if !c.submit(c.t.acquired, c.t.finished[i]) {
             c.t.acquired = c.skip_frame(c.t.acquired)
-            return false
+            return 0
         }
         reset(c.pad)
         let waits = keep(c.pad, [c.t.finished[i]])
@@ -1573,17 +1676,18 @@ fn Card.draw(mut c: Card, canvas: [f32; 4]) -> bool needs { Vk, Mem, std.sys.Std
         if c.outdated(shown) { continue }
         if !c.made(shown, "vkQueuePresentKHR") {
             c.t.finished[i] = c.skip_frame(c.t.finished[i])
-            return false
+            return 0
         }
-        return true
+        return 1
     }
-    if full { c.refuse(WINDOW, c.t.w, c.t.h, "the window's pictures") }
-    false
+    if full { c.refuse(c.mine(WINDOW), c.t.w, c.t.h, "the window's pictures") }
+    0
 }
 
 /// Everything goes, in the order Vulkan wants; the surface before the window it shows.
 fn Card.destroy(move c: Card) needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
     c.wait_all()
+    while !c.rest.is_empty() { c.drop_target(c.rest.pop() ?? Target {}) }
     let t = std.mem.replace(mut c.t, Target {})
     c.drop_target(move t)
     c.drop_apps()

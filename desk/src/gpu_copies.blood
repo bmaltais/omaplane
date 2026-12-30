@@ -52,7 +52,7 @@ fn Card.write_places(mut c: Card, slot: u32, words: [f32]) -> bool needs { Vk, M
     if words.is_empty() { return true }
     if slot >= 8 || words.len() * 4 > SLOT_PLACE_BYTES || !c.ready_models() { return false }
     c.idle_all()
-    c.models.shade_due |= 1u32 << slot
+    c.shade_all(1u32 << slot)
     let _ = Mem.from_f32(c.models.mapped + places_at() + slot.to_u64() * SLOT_PLACE_BYTES, words, words.len() * 4)
     true
 }
@@ -63,7 +63,7 @@ fn Card.write_herds(mut c: Card, slot: u32, words: [u32]) -> bool {
     let at = slot.to_u64()
     c.models.herd_n[at] = (words.len() / HERD).to_u32()
     for i in 0..words.len() { c.models.herds[at * HERD * MOST_HERDS + i] = words[i] }
-    c.models.shade_due |= 1u32 << slot
+    c.shade_all(1u32 << slot)
     true
 }
 
@@ -114,29 +114,28 @@ fn Card.draw_shades(mut c: Card) needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
         if c.draws_of(i, 14) == 0 || !c.draws_model(i) || c.models.shade == 0 { continue }
         let slot = (c.draws_of(i, 0) - 1).to_u64()
         let bit = 1u32 << slot.to_u32()
-        if c.models.shade_due & bit == 0 && c.models.shades[slot].image != 0 { continue }
-        // every target's frame reads these
-        c.idle_all()
+        if c.t.shade_due & bit == 0 && c.t.shades[slot].image != 0 { continue }
         if !c.ready_shade(slot) { continue }
         c.draw_shade(i, slot)
-        c.models.shade_due &= ~bit
+        c.t.shade_due &= ~bit
     }
 }
 
 /// The depth picture of `slot`, made when it is first needed; false when there is no room, and then the model has
 /// its ground's own shade alone.
 fn Card.ready_shade(mut c: Card, slot: u64) -> bool needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
-    if c.models.shades[slot].image != 0 { return true }
-    let what = SHADES - slot
+    if c.t.shades[slot].image != 0 { return true }
+    if c.t.dress_pool == 0 { return false }
+    let what = c.mine(SHADES - slot)
     if !c.may(what, SHADE_SIDE, SHADE_SIDE) { return false }
     let .Some(made) = c.depth_picture(SHADE_SIDE) else {
         c.refuse(what, SHADE_SIDE, SHADE_SIDE, "the shadows a model's copies throw")
         return false
     }
-    c.models.shades[slot] = made
-    // nothing is in flight that reads the set: this is the only frame being made
+    c.t.shades[slot] = made
+    // nothing is in flight that reads the set: it is this target's, and its frame is being made
     c.turn(made.image, DEPTH, UNDEFINED, GENERAL)
-    c.write_dress(c.models, slot)
+    c.write_dress(slot)
     true
 }
 
@@ -144,7 +143,7 @@ fn Card.draw_shade(c: Card, i: u32, slot: u64) needs { Vk, Mem, std.Unsafe } {
     reset(c.pad)
     // loaded cleared to 0, which is as far from the sun as there is
     let depth = keep(c.pad, AttachmentInfo {
-        sType: 1000044001, pNext: 0, imageView: c.models.shades[slot].view, imageLayout: GENERAL, resolveMode: 0, resolveImageView: 0
+        sType: 1000044001, pNext: 0, imageView: c.t.shades[slot].view, imageLayout: GENERAL, resolveMode: 0, resolveImageView: 0
         resolveImageLayout: UNDEFINED, loadOp: CLEAR, storeOp: STORE, clearValue: [0.0, 0.0, 0.0, 0.0]
     })
     let info = keep(c.pad, RenderingInfo {
@@ -158,8 +157,9 @@ fn Card.draw_shade(c: Card, i: u32, slot: u64) needs { Vk, Mem, std.Unsafe } {
     let scissor = keep(c.pad, Scissor { offset: [0, 0], extent: [SHADE_SIDE, SHADE_SIDE] })
     Vk.set_viewport(c.t.cb, 0, 1, viewport)
     Vk.set_scissor(c.t.cb, 0, 1, scissor)
-    let set = keep(c.pad, [c.models.set])
-    Vk.bind_sets(c.t.cb, 0, c.models.rich_layout, 1, 1, set, 0, 0)
+    // the desk's for the rich words
+    let sets = keep(c.pad, [c.t.set, c.models.set])
+    Vk.bind_sets(c.t.cb, 0, c.models.rich_layout, 0, 2, sets, 0, 0)
     c.bind_streams()
     c.tell_whose(i)
     Vk.bind_pipeline(c.t.cb, 0, c.models.shade)
@@ -176,7 +176,6 @@ fn Card.draw_shade(c: Card, i: u32, slot: u64) needs { Vk, Mem, std.Unsafe } {
 }
 
 fn Card.destroy_copies(c: Card, m: Models) needs { Vk } {
-    for p in m.shades { c.drop_picture(p) }
     for pipeline in [m.copy, m.shade, m.shade_copy] {
         if pipeline != 0 { Vk.destroy_pipeline(c.device, pipeline, 0) }
     }

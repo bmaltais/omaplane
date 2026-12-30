@@ -15,23 +15,30 @@ struct Glyph { at: vec4f, right: vec4f, up: vec4f, box: vec4f, band: vec4f, colo
 // strength, w: the haze. sky, ground: their light. shares, settles, lying: what the moment has made of the
 // surfaces (thing.kind.Coat): the shares; what settles (colour, how much); the line, what lies on copies, wet.
 struct Rich { pics: vec4f, cast_x: vec4f, cast_y: vec4f, cast_z: vec4f, sunway: vec4f, sun: vec4f, sunlight: vec4f, sky: vec4f, ground: vec4f, shares: array<vec4f, 2>, settles: vec4f, lying: vec4f, spare: array<vec4f, 3> }
-// brought_send.blood packs it. r0 r1 r2: the rows that take a world way into the thing's own. mid: its middle,
+// brought_send.blood packs it, and the head and the rich words go apart (`Seen`, gpu_models.blood). r0 r1 r2: the rows that take a world way into the thing's own. mid: its middle,
 // half its size. light: the desk's daylight on it, its clock, how many soft bodies. key: the brighter of that
 // daylight and its strongest lamp, a place (w 1) or a way of the world (w 0); key_colour.w: how many balls.
 // lo, hi: its model's bounds; hi.w: how many letters. light.w: 1 when it has surroundings. eye: the viewer. cloud: the ball round its soft bodies.
 // ink: the desk's colour for text, for the letters that take it (their colour.w is 1). alone: the lamps that light
 // this model only (at.w their reach, colour.w their strength, 0: none).
-struct Slot {
+// what of a block holds what a camera sees, each target's own
+struct Seen {
     r0: vec4f, r1: vec4f, r2: vec4f, mid: vec4f,
     light: vec4f, key: vec4f, key_colour: vec4f, lo: vec4f, hi: vec4f, eye: vec4f, cloud: vec4f,
     ink: vec4f,
     alone: array<Ball, 2>,
+    rich: Rich,
+}
+@group(0) @binding(19) var<storage, read> seen: array<Seen, 8>;
+struct Slot {
+    // where the head would be: it is in `Seen`, as the rich words are
+    head: array<vec4f, 16>,
     balls: array<Ball, 8>,
     soft: array<Puff, 48>,
     falls: array<Fall, 4>,
     glyphs: array<Glyph, 512>,
     height: array<f32, 36864>,
-    rich: Rich,
+    was_rich: array<vec4f, 16>,
     // what hides the sky from the model (brought.blood: `sky_picture`)
     around: array<f32, 49152>,
     // how the fittings are turned (a quaternion) and what about (thing.kind.Swing)
@@ -56,13 +63,13 @@ fn swung_way(s: u32, v: vec3f) -> vec3f {
     return v + 2.0 * cross(q.xyz, cross(q.xyz, v) + q.w * v);
 }
 fn swung(s: u32, p: vec3f) -> vec3f { return slots[s].about.xyz + swung_way(s, p - slots[s].about.xyz); }
-fn turned_out(s: u32, v: vec3f) -> vec3f { return slots[s].r0.xyz * v.x + slots[s].r1.xyz * v.y + slots[s].r2.xyz * v.z; }
-fn turned_in(s: u32, v: vec3f) -> vec3f { return vec3f(dot(slots[s].r0.xyz, v), dot(slots[s].r1.xyz, v), dot(slots[s].r2.xyz, v)); }
-fn to_world(s: u32, p: vec3f) -> vec3f { return slots[s].mid.xyz + turned_out(s, (p - vec3f(0.0, 0.0, 1.0)) * slots[s].mid.w); }
-fn to_own(s: u32, w: vec3f) -> vec3f { return turned_in(s, w - slots[s].mid.xyz) / slots[s].mid.w + vec3f(0.0, 0.0, 1.0); }
+fn turned_out(s: u32, v: vec3f) -> vec3f { return seen[s].r0.xyz * v.x + seen[s].r1.xyz * v.y + seen[s].r2.xyz * v.z; }
+fn turned_in(s: u32, v: vec3f) -> vec3f { return vec3f(dot(seen[s].r0.xyz, v), dot(seen[s].r1.xyz, v), dot(seen[s].r2.xyz, v)); }
+fn to_world(s: u32, p: vec3f) -> vec3f { return seen[s].mid.xyz + turned_out(s, (p - vec3f(0.0, 0.0, 1.0)) * seen[s].mid.w); }
+fn to_own(s: u32, w: vec3f) -> vec3f { return turned_in(s, w - seen[s].mid.xyz) / seen[s].mid.w + vec3f(0.0, 0.0, 1.0); }
 // the way from p (own) to what models a soft body or a drop, own
 fn key_way(s: u32, p: vec3f) -> vec3f {
-    let k = slots[s].key;
+    let k = seen[s].key;
     if k.w > 0.5 { return normalize(k.xyz - p); }
     return turned_in(s, normalize(k.xyz));
 }
@@ -72,7 +79,7 @@ fn corner_of(v: u32) -> vec2f {
 }
 // a square across the way to the viewer round `at` of the world, `r` to each side
 fn facing_square(s: u32, at: vec3f, r: f32, v: u32) -> vec3f {
-    let to = normalize(to_world(s, slots[s].eye.xyz) - at);
+    let to = normalize(to_world(s, seen[s].eye.xyz) - at);
     let right = normalize(cross(vec3f(0.0, 1.0, 0.0), to));
     let up = cross(to, right);
     let c = corner_of(v) * 2.0 - 1.0;
@@ -86,8 +93,8 @@ fn cell_height(s: u32, c: vec2i) -> f32 {
     return slots[s].height[q.y * u32(HEIGHTS) + q.x];
 }
 fn ground(s: u32, p: vec2f) -> f32 {
-    let lo = slots[s].lo.xy;
-    let c = (p - lo) / max(slots[s].hi.xy - lo, vec2f(0.001)) * f32(HEIGHTS) - 0.5;
+    let lo = seen[s].lo.xy;
+    let c = (p - lo) / max(seen[s].hi.xy - lo, vec2f(0.001)) * f32(HEIGHTS) - 0.5;
     let i = vec2i(floor(c));
     let f = c - floor(c);
     let a = cell_height(s, i);
@@ -99,13 +106,13 @@ fn ground(s: u32, p: vec2f) -> f32 {
     return mix(mix(a, b, f.x), mix(d, e, f.x), f.y);
 }
 fn cell_size(s: u32) -> f32 {
-    let span = slots[s].hi.xy - slots[s].lo.xy;
+    let span = seen[s].hi.xy - seen[s].lo.xy;
     return max(span.x, span.y) / f32(HEIGHTS);
 }
 // how much of the light from `way` (own, of length 1) and no farther than `reach` the ground leaves to p
 fn over_ground(s: u32, p: vec3f, way: vec3f, reach: f32) -> f32 {
-    let lo = slots[s].lo.xyz;
-    let hi = slots[s].hi.xyz;
+    let lo = seen[s].lo.xyz;
+    let hi = seen[s].hi.xyz;
     let cell = cell_size(s);
     var t = 0.5 * cell;
     var step = 1.2 * cell;
@@ -126,7 +133,7 @@ fn over_ground(s: u32, p: vec3f, way: vec3f, reach: f32) -> f32 {
 // how much comes through the soft bodies to p from `way`
 fn through_soft(s: u32, p: vec3f, way: vec3f) -> f32 {
     var tau = 0.0;
-    for (var i = 0u; i < u32(slots[s].light.z); i++) {
+    for (var i = 0u; i < u32(seen[s].light.z); i++) {
         let at = slots[s].soft[i].at;
         let radii = max(slots[s].soft[i].radii.xyz, vec3f(0.001));
         let o = (p - at.xyz) / radii;
@@ -150,11 +157,11 @@ fn toned(c: vec3f) -> vec3f {
 // the colour c of what is at p (own), as seen through the model's air: the more of it the further the point is
 // behind the model's near edge
 fn aired(s: u32, p: vec3f, c: vec3f) -> vec3f {
-    let haze = slots[s].rich.sunlight.w;
+    let haze = seen[s].rich.sunlight.w;
     if haze <= 0.0 { return c; }
-    let eye = slots[s].eye.xyz;
+    let eye = seen[s].eye.xyz;
     let far = max(length(eye - p) - length(eye - vec3f(0.0, 0.0, 1.0)) + 1.0, 0.0);
-    return mix(c, slots[s].rich.sky.rgb, 1.0 - exp(-haze * far));
+    return mix(c, seen[s].rich.sky.rgb, 1.0 - exp(-haze * far));
 }
 
 // ---- the model ----
@@ -177,7 +184,7 @@ fn stuff_of(material: f32) -> vec3f {
     let world = to_world(s, pos);
     // what the soft bodies leave of the daylight and of the key light: smooth enough to be asked at the corners
     var shade = vec2f(1.0);
-    if slots[s].light.z > 0.0 {
+    if seen[s].light.z > 0.0 {
         shade = vec2f(through_soft(s, pos, turned_in(s, normalize(vec3f(sun.head.zw, 1.0)))), through_soft(s, pos, key_way(s, pos)));
     }
     return Mv(surfs[0].m * vec4f(world, 1.0), world, pos, normal, colour, stuff_of(material), shade, id);
@@ -199,7 +206,7 @@ struct Point { s: u32, mine: u32, world: vec3f, own: vec3f, own_n: vec3f, albedo
 // seen from both sides: the normal is taken to the face that is seen
 fn seen_normal(s: u32, own: vec3f, normal: vec3f) -> vec3f {
     var face = cross(dpdx(own), dpdy(own));
-    if dot(face, slots[s].eye.xyz - own) < 0.0 { face = -face; }
+    if dot(face, seen[s].eye.xyz - own) < 0.0 { face = -face; }
     var own_n = normalize(normal);
     if dot(own_n, face) < 0.0 { own_n = -own_n; }
     return own_n;
@@ -211,7 +218,7 @@ struct Lit { shone: vec3f, much: f32, glint: vec3f }
 fn lamps_on(p: Point, n: vec3f, v: vec3f, a: f32, off: vec3f) -> Lit {
     let s = p.s;
     let q = p.world;
-    let half = slots[s].mid.w;
+    let half = seen[s].mid.w;
     var out = Lit(vec3f(0.0), 0.0, vec3f(0.0));
     let desks = min(i32(room.n.x), 8);
     for (var i = 0; i < desks + 2; i++) {
@@ -221,7 +228,7 @@ fn lamps_on(p: Point, n: vec3f, v: vec3f, a: f32, off: vec3f) -> Lit {
             at = room.lamps[i].at;
             colour = room.lamps[i].colour;
         } else {
-            let own = slots[s].alone[i - desks];
+            let own = seen[s].alone[i - desks];
             at = vec4f(to_world(s, own.at.xyz), own.at.w * half);
             colour = own.colour;
         }
@@ -256,8 +263,8 @@ fn desk_lit(p: Point) -> vec3f {
     let q = p.world;
     let off = p.own + p.own_n * 1.5 * cell_size(s);
     let albedo = p.albedo;
-    let day = slots[s].light.x;
-    let v = normalize(to_world(s, slots[s].eye.xyz) - q);
+    let day = seen[s].light.x;
+    let v = normalize(to_world(s, seen[s].eye.xyz) - q);
     let rough = p.rough;
     let a = max(rough * rough, 0.04);
     // the desk's daylight, past the model's own ground, its soft bodies and the other objects
@@ -305,7 +312,7 @@ const AROUND = 3.5;
 @vertex fn vs_ball(@builtin(vertex_index) v: u32, @builtin(instance_index) id: u32) -> B {
     let s = slot_of(id);
     let ball = slots[s].balls[part_of(id)];
-    let r = ball.at.w * slots[s].mid.w;
+    let r = ball.at.w * seen[s].mid.w;
     if r <= 0.0 { return B(NOTHING, vec3f(0.0), id); }
     let world = facing_square(s, to_world(s, ball.at.xyz), r * AROUND, v);
     return B(surfs[0].m * vec4f(world, 1.0), world, id);
@@ -341,7 +348,7 @@ const AROUND = 3.5;
         return Shot(vec4f(shot.colour, shot.alpha), shot.depth);
     }
     // behind soft bodies it stays to be found, as a pale disc: it may be a handle
-    let hidden = 1.0 - through_soft(s, ball.at.xyz, normalize(slots[s].eye.xyz - ball.at.xyz));
+    let hidden = 1.0 - through_soft(s, ball.at.xyz, normalize(seen[s].eye.xyz - ball.at.xyz));
     let pale = 0.5 * smoothstep(0.25, 0.8, hidden) * shot.cover;
     if pale <= 0.003 { discard; }
     return Shot(vec4f(mix(shot.colour, vec3f(1.0), 0.55), pale), shot.depth + 1e-5);
@@ -349,7 +356,7 @@ const AROUND = 3.5;
 // how much of a ball of radius r at `at` (own) soft bodies hide where they hide it most: its middle and four
 // points of its rim as the eye sees it
 fn veiled_ball(s: u32, at: vec3f, r: f32) -> f32 {
-    let dir = normalize(slots[s].eye.xyz - at);
+    let dir = normalize(seen[s].eye.xyz - at);
     let right = normalize(cross(dir, vec3f(0.0, 0.0, 1.0)) + vec3f(1e-6, 0.0, 0.0));
     let up = cross(right, dir);
     let rim = array<vec3f, 5>(vec3f(0.0), right, -right, up, -up);
@@ -361,9 +368,9 @@ struct Orb { colour: vec3f, alpha: f32, cover: f32, depth: f32, far: f32 }
 fn ball_of(f: B) -> Orb {
     let s = slot_of(f.id);
     let ball = slots[s].balls[part_of(f.id)];
-    let r = ball.at.w * slots[s].mid.w;
+    let r = ball.at.w * seen[s].mid.w;
     let at = to_world(s, ball.at.xyz);
-    let eye = to_world(s, slots[s].eye.xyz);
+    let eye = to_world(s, seen[s].eye.xyz);
     let way = normalize(f.world - eye);
     let t = max(dot(at - eye, way), 0.0);
     let miss = length(eye + way * t - at);
@@ -372,7 +379,7 @@ fn ball_of(f: B) -> Orb {
     let strong = saturate(ball.colour.w);
     let colour = ball.colour.rgb * strong;
     let far = miss / r;
-    let halo = 0.5 * strong * exp(-max(far - 1.0, 0.0) * 2.0) * (1.0 - smoothstep(0.6 * AROUND, AROUND, far)) * mix(1.0, 0.55, saturate(slots[s].light.x));
+    let halo = 0.5 * strong * exp(-max(far - 1.0, 0.0) * 2.0) * (1.0 - smoothstep(0.6 * AROUND, AROUND, far)) * mix(1.0, 0.55, saturate(seen[s].light.x));
     // a ball lit from one side: its light comes from that side of the screen, however the view is turned
     let unlit = slots[s].unlit[part_of(f.id) >> 2u][part_of(f.id) & 3u];
     let right = normalize(dpdx(f.world));
@@ -405,8 +412,8 @@ struct W { @builtin(position) clip: vec4f, @location(0) em: vec2f, @location(1) 
     if k.up.w > 0.5 { own = swung(s, own); }
     let at = to_world(s, own);
     // a hair towards the viewer, so that words lying on the ground are on it and not in it
-    let eye = to_world(s, slots[s].eye.xyz);
-    let world = at + normalize(eye - at) * 0.012 * slots[s].mid.w;
+    let eye = to_world(s, seen[s].eye.xyz);
+    let world = at + normalize(eye - at) * 0.012 * seen[s].mid.w;
     return W(surfs[0].m * vec4f(world, 1.0), em, id);
 }
 @fragment fn fs_word(f: W) -> @location(0) vec4f {
@@ -416,7 +423,7 @@ struct W { @builtin(position) clip: vec4f, @location(0) em: vec2f, @location(1) 
     let bands = u32(k.at.w);
     let cover = pow(slug(f.em, per_em, k.band, u32(k.right.w), bands, bands), g.viewport.w);
     if cover <= 0.0 { discard; }
-    let colour = select(k.colour.rgb, slots[s].ink.rgb, k.colour.w > 0.5);
+    let colour = select(k.colour.rgb, seen[s].ink.rgb, k.colour.w > 0.5);
     return vec4f(srgb(colour) + dither(f.clip.xy), cover);
 }
 
@@ -530,7 +537,7 @@ fn thickness(s: u32, p: vec3f, b: Body, fine: bool) -> f32 {
 }
 // the ground is in the way, and fades what lies on it
 fn ground_fade(s: u32, p: vec3f, d: f32) -> f32 {
-    if d > 0.0 && p.z < slots[s].hi.z && all(p.xy > slots[s].lo.xy) && all(p.xy < slots[s].hi.xy) {
+    if d > 0.0 && p.z < seen[s].hi.z && all(p.xy > seen[s].lo.xy) && all(p.xy < seen[s].hi.xy) {
         return d * smoothstep(0.0, 0.025, p.z - ground(s, p.xy));
     }
     return d;
@@ -539,20 +546,20 @@ fn ground_fade(s: u32, p: vec3f, d: f32) -> f32 {
 struct C { @builtin(position) clip: vec4f, @location(0) world: vec3f, @location(1) @interpolate(flat) id: u32 }
 @vertex fn vs_soft(@builtin(vertex_index) v: u32, @builtin(instance_index) id: u32) -> C {
     let s = slot_of(id);
-    let cloud = slots[s].cloud;
+    let cloud = seen[s].cloud;
     // the billows reach a little past the bodies
-    let world = facing_square(s, to_world(s, cloud.xyz), cloud.w * slots[s].mid.w * 1.3, v);
+    let world = facing_square(s, to_world(s, cloud.xyz), cloud.w * seen[s].mid.w * 1.3, v);
     return C(surfs[0].m * vec4f(world, 1.0), world, id);
 }
 // a march from the eye through the bodies the ray meets, lit from the sun (or the key light) past what is between
 @fragment fn fs_soft(f: C) -> Shot {
     let s = slot_of(f.id);
-    let eye = slots[s].eye.xyz;
+    let eye = seen[s].eye.xyz;
     let way = normalize(to_own(s, f.world) - eye);
     hits = 0;
     var t = 1e9;
     var end = -1e9;
-    for (var i = 0u; i < u32(slots[s].light.z); i++) {
+    for (var i = 0u; i < u32(seen[s].light.z); i++) {
         if slots[s].soft[i].at.w <= 0.0 { continue; }
         let radii = max(slots[s].soft[i].radii.xyz, vec3f(0.001));
         let o = (eye - slots[s].soft[i].at.xyz) / radii;
@@ -569,8 +576,8 @@ struct C { @builtin(position) clip: vec4f, @location(0) world: vec3f, @location(
         hits++;
     }
     if hits == 0 { discard; }
-    let around = slots[s].light.w > 0.5;
-    let r = slots[s].rich;
+    let around = seen[s].light.w > 0.5;
+    let r = seen[s].rich;
     var sunward: vec3f;
     var sun_colour: vec3f;
     var sky: vec3f;
@@ -581,9 +588,9 @@ struct C { @builtin(position) clip: vec4f, @location(0) world: vec3f, @location(
         sky = r.sky.rgb * 1.3;
         earth = r.ground.rgb * 0.5;
     } else {
-        sunward = key_way(s, slots[s].cloud.xyz);
-        sun_colour = slots[s].key_colour.rgb * 0.75;
-        sky = vec3f(0.05 + 0.42 * slots[s].light.x);
+        sunward = key_way(s, seen[s].cloud.xyz);
+        sun_colour = seen[s].key_colour.rgb * 0.75;
+        sky = vec3f(0.05 + 0.42 * seen[s].light.x);
     }
     // its shade is taken from a sun a little higher than it is: the tops are what is lit
     let high_sun = normalize(sunward + vec3f(0.0, 0.0, 0.6));
@@ -610,7 +617,7 @@ struct C { @builtin(position) clip: vec4f, @location(0) world: vec3f, @location(
             continue;
         }
         let p = eye + way * t;
-        if p.z < slots[s].hi.z && all(p.xy > slots[s].lo.xy) && all(p.xy < slots[s].hi.xy) && p.z < ground(s, p.xy) { break; }
+        if p.z < seen[s].hi.z && all(p.xy > seen[s].lo.xy) && all(p.xy < seen[s].hi.xy) && p.z < ground(s, p.xy) { break; }
         let b = body_at(s, p);
         // the deeper in, the less it shows, and a thin mist has no detail to step over: longer steps
         let stride = step * (1.0 + 2.2 * (1.0 - left)) * clamp(9.0 / (b.thick + 1.0), 1.0, 2.5);
@@ -664,27 +671,27 @@ struct D { @builtin(position) clip: vec4f, @location(0) u: vec2f, @location(1) @
     let size = max(fall.hi.xyz - fall.lo.xyz, vec3f(0.001));
     // not all at one speed
     let speed = 0.85 + 0.3 * hash13(vec3f(n, 5.5, 0.4));
-    let p = fall.lo.xyz + fract(r + fall.way.xyz * (slots[s].light.y * speed) / size) * size;
+    let p = fall.lo.xyz + fract(r + fall.way.xyz * (seen[s].light.y * speed) / size) * size;
     let long = fall.hi.w;
     let a = to_world(s, p);
     // at least a px wide
-    let true_wide = fall.way.w * slots[s].mid.w;
+    let true_wide = fall.way.w * seen[s].mid.w;
     let wide = max(true_wide, 0.9);
     // among surroundings a drop is as faint as it is thinner than what is drawn of it
-    let thin = select(1.0, saturate(true_wide / wide), slots[s].light.w > 0.5);
+    let thin = select(1.0, saturate(true_wide / wide), seen[s].light.w > 0.5);
     let c = corner_of(v);
     let u = vec2f(c.x * 2.0 - 1.0, c.y);
     var world = vec3f(0.0);
     if long > 0.0 {
         let back = normalize(fall.way.xyz + vec3f(0.0, 0.0, -1e-4)) * long;
         let b = to_world(s, p - back);
-        let side = normalize(cross(a - b, to_world(s, slots[s].eye.xyz) - a)) * 0.5 * wide;
+        let side = normalize(cross(a - b, to_world(s, seen[s].eye.xyz) - a)) * 0.5 * wide;
         world = mix(b, a, u.y) + side * u.x;
     } else {
         world = facing_square(s, a, 0.5 * wide, v);
     }
     // soft bodies are drawn before: what is behind one is dimmed by it
-    let seen = through_soft(s, p, normalize(slots[s].eye.xyz - p));
+    let seen = through_soft(s, p, normalize(seen[s].eye.xyz - p));
     return D(surfs[0].m * vec4f(world, 1.0), u, id, seen, thin);
 }
 @fragment fn fs_drop(f: D) -> @location(0) vec4f {
@@ -698,10 +705,10 @@ struct D { @builtin(position) clip: vec4f, @location(0) u: vec2f, @location(1) @
         alpha = 0.95 * (1.0 - smoothstep(0.4, 1.0, length(vec2f(f.u.x, f.u.y * 2.0 - 1.0))));
     }
     alpha *= f.seen;
-    var c = fall.colour.rgb * (vec3f(0.12 + 0.65 * slots[s].light.x) + slots[s].key_colour.rgb * 0.3);
-    if slots[s].light.w > 0.5 {
+    var c = fall.colour.rgb * (vec3f(0.12 + 0.65 * seen[s].light.x) + seen[s].key_colour.rgb * 0.3);
+    if seen[s].light.w > 0.5 {
         // water and ice show what light there is round them; a streak of rain is mostly seen through
-        let r = slots[s].rich;
+        let r = seen[s].rich;
         c = toned(fall.colour.rgb * (r.sky.rgb * 1.3 + r.ground.rgb * 0.5 + r.sunlight.rgb * 0.3));
         alpha *= f.thin * select(1.0, 0.7, fall.hi.w > 0.0);
     }

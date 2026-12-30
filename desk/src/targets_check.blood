@@ -1,0 +1,225 @@
+/// The graphics card with several targets, checked without a window (`--targets-check VIEWS[m]:DIR`, with `--shot`'s
+/// options, tools/targets.sh). VIEWS: which of three views are drawn ("012" all, "1" the second alone), each with
+/// its own camera and size, all from one card and one plane, in turns, over changes; `m`: the movie drawing. Every
+/// picture goes to DIR as v<view>-f<frame>.png. `t`: nothing is checked; the views are all 1920x1080, the time
+/// of their pictures is said, and the card is held 4 s for its memory to be read. A view drawn alone, by a card with one target, is what the same
+/// view among others has to be, byte for byte.
+namespace desk.app
+
+/// A view, its number among the three, and its target on the card.
+struct Looker { n: u64, target: u32, view: Viewer }
+
+/// The camera of view `n` before and after the cameras move.
+fn checked_camera(n: u64, moved: bool) -> desk.geom.View {
+    let by: f32 = if moved { 1.0 } else { 0.0 }
+    if n == 0 { desk.geom.View { tilt: 0.0 + 20.0 * by, turn: 15.0 * by, ..desk.geom.HOME } } else if n == 1 { desk.geom.View { tilt: 35.0, turn: 40.0 - 60.0 * by, zoom: 1.3, ..desk.geom.HOME } } else { desk.geom.View { tilt: 50.0 - 30.0 * by, turn: -30.0, zoom: 0.8, pan_x: 120.0, pan_y: 40.0, ..desk.geom.HOME } }
+}
+
+/// An app's picture that was never an app's, on a quad of each view's own, in front of all that lies on the plane.
+fn checked_picture(g: u64, n: u64, round: u8) needs { desk.ffi.Shows } {
+    let side: u64 = 64
+    let pixels: Vec<u8> = Vec.with_capacity(side * side * 4)
+    for i in 0..side * side {
+        let dark = (i % side / 8 + i / side / 8) % 2 == 0
+        pixels.push(if dark { 40u8 } else { 200u8 })
+        pixels.push(round * 90)
+        pixels.push(255u8 - round * 90)
+        pixels.push(255u8)
+    }
+    let _ = desk.ffi.Shows.picture(g, 77, 64, 64, pixels, 0, 0, 64, 64)
+    let left = -0.9 + 0.3 * n.to_f32()
+    let verts: Vec<desk.ffi.ShowVertex> = []
+    for c in [[0.0f32, 0.0], [1.0, 0.0], [0.0, 1.0], [0.0, 1.0], [1.0, 0.0], [1.0, 1.0]] {
+        verts.push(desk.ffi.ShowVertex { clip: [left + 0.4 * c[0], 0.8 - 0.4 * c[1], 0.9, 1.0], at: [64.0 * c[0], 64.0 * c[1]], how: [0.0, 0.0] })
+    }
+    let shows: Vec<desk.ffi.Show> = [desk.ffi.Show { key: 77, first: 0, over: false, lit: false, front: false, shown: 1.0 }].to_vec()
+    desk.ffi.Shows.quads(g, shows, verts, desk.ffi.AppSurface { glow: 1.0, shown: 1.0 })
+}
+
+/// What a change of what all see makes old in a view.
+fn Page.all_old(mut p: Page) {
+    p.v.parts_old = true
+    p.v.solid_old = true
+    p.v.ink_old = true
+    p.v.globals_old = true
+    p.v.apps_old = true
+    p.v.map_old = true
+    p.v.front.old = true
+    p.trays_old()
+}
+
+fn targets_check(mut p: Page, asked: str) needs { host.wire.Wire, host.wire.Server, std.os.Libc, launch.Posix, desk.ffi.Proc, desk.ffi.Things, desk.ffi.Front, desk.ffi.Svg, desk.ffi.Gpu, desk.ffi.Shows, desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, std.Unsafe, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError, image.Error } {
+    let parts = asked.split(":")
+    if parts.len() != 2 {
+        std.sys.Stdio.eprintln("desk: --targets-check takes VIEWS[m]:DIR")
+        return
+    }
+    let movie = parts[0].ends_with("m")
+    let timed = parts[0].contains("t")
+    let which = parts[0].replace("m", "").replace("t", "")
+    let dir: str = parts[1].clone()
+    let sizes: [[u32; 2]; 3] = if timed { [[1920, 1080], [1920, 1080], [1920, 1080]] } else { [[1920, 1080], [1280, 720], [1600, 900]] }
+    p.settings.habit.movie = movie
+    let g: u64 = 0
+    let seen: Vec<Looker> = []
+    let other = std.mem.replace(mut p.v, fresh_view(p.v.board))
+    for n in 0..3u64 {
+        if !which.contains("$n") { continue }
+        let w = sizes[n][0]
+        let h = sizes[n][1]
+        let target: u32 = 1
+        if g == 0 {
+            g = desk.ffi.Gpu.open(0, 0, w, h)
+            if g == 0 {
+                std.sys.Stdio.eprintln("no graphics device")
+                return
+            }
+        } else {
+            target = desk.ffi.Gpu.add(g, 0, 0, w, h)
+            if target == 0 { std.sys.Stdio.eprintln("desk: no target for view $n") }
+        }
+        let view = fresh_view(other.board)
+        view.w = w
+        view.h = h
+        seen.push(Looker { n, target, view })
+    }
+    // each view is readied as a picture's is, at its own size and camera
+    for i in 0..seen.len() {
+        p.look_from(mut seen, i)
+        let _ = desk.ffi.Gpu.choose(g, seen[i].target)
+        let _ = p.window_size(0, p.v.w, p.v.h)
+        p.v.camera.go(checked_camera(seen[i].n, false), 0.0)
+        p.v.mix = p.mix_target()
+        p.front_ready()
+        p.dock_gather()
+        p.inside_mind()
+        p.hud_mind()
+        p.hud_due()
+        p.stand_still(g)
+        checked_picture(g, seen[i].n, 0)
+        p.look_back(mut seen, i)
+    }
+    if timed {
+        p.timed(g, mut seen)?
+        desk.ffi.Gpu.close(g)
+        return
+    }
+    for frame in 0..7u32 {
+        // what changes, once for all of them
+        if frame == 1 {
+            p.run_line("thing.turn thing.2 180 60", false)
+            p.run_line("thing.turn thing.3 90 30", false)
+        }
+        if frame == 1 || frame == 6 { p.step_things(0.25) }
+        if frame == 3 { p.night = true }
+        if frame == 6 {
+            p.night = false
+            p.run_line("thing.turn thing.2 -70 110", false)
+        }
+        for i in 0..seen.len() {
+            p.look_from(mut seen, i)
+            let chosen = desk.ffi.Gpu.choose(g, seen[i].target)
+            // frame 5: nothing changed, and what was kept is drawn from
+            // what the loop asks of a view after a change
+            p.dock_gather()
+            p.hud_mind()
+            if frame != 5 && frame != 4 { p.all_old() }
+            if frame == 2 {
+                p.v.camera.go(checked_camera(seen[i].n, true), 0.0)
+                p.v.mix = p.mix_target()
+            }
+            if frame == 4 { checked_picture(g, seen[i].n, 1) }
+            // a new picture of an app: the plane as this view keeps it is old
+            if frame == 4 {
+                p.v.map_old = true
+                p.v.ink_old = true
+            }
+            let drawn = chosen && p.draw(g)
+            let rgba: Vec<u8> = Vec.filled(p.v.w.to_u64() * p.v.h.to_u64() * 4, 0u8)
+            desk.ffi.Gpu.read(g, mut rgba)
+            let picture = image.Image { w: p.v.w, h: p.v.h, pixels: rgba }
+            let n = seen[i].n
+            std.sys.Fs.write("$dir/v$n-f$frame.png", image.png.encode(picture)?)?
+            if !drawn { std.sys.Stdio.eprintln("desk: view $n, frame $frame: not drawn") }
+            p.look_back(mut seen, i)
+        }
+    }
+    // a target dropped and another made: the rest draw on
+    if seen.len() > 1 {
+        let gone = seen[0].target
+        desk.ffi.Gpu.remove(g, gone)
+        let w = seen[0].view.w
+        let h = seen[0].view.h
+        seen[0].target = desk.ffi.Gpu.add(g, 0, 0, w, h)
+        let again = seen[0].target
+        std.sys.Stdio.write_out("target $gone dropped, $again made\n")?
+    }
+    // the new target has nothing yet: its view sends all again
+    for i in 0..seen.len() {
+        p.look_from(mut seen, i)
+        let _ = desk.ffi.Gpu.choose(g, seen[i].target)
+        if i == 0 {
+            p.v.sent_room = []
+            p.v.sent_bodies = []
+            p.v.sent_draws = []
+            p.v.sent_marks = []
+            p.v.sent_sun = []
+            p.v.heads = []
+            p.v.riches = []
+            checked_picture(g, seen[i].n, 1)
+        }
+        p.all_old()
+        p.stand_still(g)
+        let _ = p.draw(g)
+        let rgba: Vec<u8> = Vec.filled(p.v.w.to_u64() * p.v.h.to_u64() * 4, 0u8)
+        desk.ffi.Gpu.read(g, mut rgba)
+        let picture = image.Image { w: p.v.w, h: p.v.h, pixels: rgba }
+        let n = seen[i].n
+        std.sys.Fs.write("$dir/v$n-f7.png", image.png.encode(picture)?)?
+        p.look_back(mut seen, i)
+    }
+    let views = seen.len()
+    std.sys.Stdio.write_out("targets check: $views views drawn, movie $movie\n")?
+    desk.ffi.Gpu.close(g)
+}
+
+/// Puts view `i` where the plane's functions look.
+fn Page.look_from(mut p: Page, mut seen: Vec<Looker>, i: u64) {
+    let spare = std.mem.replace(mut seen[i].view, fresh_view(false))
+    let _ = std.mem.replace(mut p.v, move spare)
+}
+
+fn Page.look_back(mut p: Page, mut seen: Vec<Looker>, i: u64) {
+    let mine = std.mem.replace(mut p.v, fresh_view(false))
+    seen[i].view = move mine
+}
+
+/// The time of each view's pictures on the card, and of a round of all of them, waiting included.
+fn Page.timed(mut p: Page, g: u64, mut seen: Vec<Looker>) needs { desk.ffi.Things, desk.ffi.Front, desk.ffi.Gpu, desk.ffi.Shows, desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, std.Unsafe, std.sys.Stdio } fails { std.sys.IoError } {
+    let rounds: u64 = 120
+    let whole: u64 = 0
+    let changed: u64 = 0
+    desk.ffi.Gpu.timing(g, 1)
+    for _ in 0..rounds {
+        for i in 0..seen.len() {
+            p.look_from(mut seen, i)
+            let _ = desk.ffi.Gpu.choose(g, seen[i].target)
+            // everything is drawn anew, as while the camera moves
+            p.v.solid_old = true
+            let _ = p.draw(g)
+            whole += desk.ffi.Gpu.time(g)
+            // and only what lies over the kept plane
+            p.v.ink_old = true
+            let _ = p.draw(g)
+            changed += desk.ffi.Gpu.time(g)
+            p.look_back(mut seen, i)
+        }
+    }
+    let views = seen.len()
+    let all = whole / (rounds * views) / 1000
+    let ink = changed / (rounds * views) / 1000
+    std.sys.Stdio.write_out("timed: $views targets, a picture on the card: all anew $all us, ink anew $ink us\n")?
+    let until = std.perf.now_ns() + 4000000000
+    std.sys.Stdio.write_out("holding\n")?
+    while std.perf.now_ns() < until {}
+}

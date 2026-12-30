@@ -18,7 +18,7 @@ fn spiral(at: vec2f) -> vec2f { return vec2f(-0.737 * at.x - 0.676 * at.y, 0.676
 // round about, so that edges are soft and even. how: 0 an edge of one width, 1 an edge the wider the further off
 // what throws it is, 2 a plain one for weak cards.
 fn in_shade(s: u32, p: vec3f, n: vec3f, how: i32) -> f32 {
-    let r = slots[s].rich;
+    let r = seen[s].rich;
     // a texel in the own frame's half sizes
     let texel = 2.0 / (SHADE_SIDE * max(length(r.cast_x.xyz), 1e-4));
     // the point is moved off its face, so that the face does not shade itself
@@ -70,8 +70,8 @@ fn around_cell(s: u32, c: vec2i) -> vec3f {
 }
 // how much of the sky's light reaches p (own), from 0 to 1
 fn sky_share(s: u32, p: vec3f) -> f32 {
-    let lo = slots[s].lo.xy;
-    let c = (p.xy - lo) / max(slots[s].hi.xy - lo, vec2f(0.001)) * f32(AROUND_SIDE) - 0.5;
+    let lo = seen[s].lo.xy;
+    let c = (p.xy - lo) / max(seen[s].hi.xy - lo, vec2f(0.001)) * f32(AROUND_SIDE) - 0.5;
     let i = vec2i(floor(c));
     let f = c - floor(c);
     let a = around_cell(s, i);
@@ -92,11 +92,11 @@ fn sky_share(s: u32, p: vec3f) -> f32 {
 // its colour in the light of its surroundings and by every lamp
 fn around_lit(p: Point, face: vec3f, through: f32) -> vec3f {
     let s = p.s;
-    let r = slots[s].rich;
+    let r = seen[s].rich;
     let n = p.own_n;
     let way = r.sun.xyz;
     let facing = dot(n, way);
-    let v = normalize(slots[s].eye.xyz - p.own);
+    let v = normalize(seen[s].eye.xyz - p.own);
     let a = max(p.rough * p.rough, 0.04);
     var open = 0.0;
     // nothing is asked of the sun's picture where its light could not be seen
@@ -124,7 +124,7 @@ fn around_lit(p: Point, face: vec3f, through: f32) -> vec3f {
 struct CoatOf { b: u32, c: u32, mx: f32, my: f32, mz: f32, by: f32, reach: f32, offset: f32, level: f32, hold: f32 }
 @group(1) @binding(1) var<storage, read> coats: array<CoatOf>;
 
-fn share(s: u32, k: u32) -> f32 { return slots[s].rich.shares[(k >> 2u) & 1u][k & 3u]; }
+fn share(s: u32, k: u32) -> f32 { return seen[s].rich.shares[(k >> 2u) & 1u][k & 3u]; }
 fn moved(s: u32, k: CoatOf, p: vec3f) -> vec3f { return p + vec3f(k.mx, k.my, k.mz) * share(s, u32(k.by)); }
 fn gone_to(s: u32, c: vec3f, word: u32) -> vec3f {
     let to = unpack4x8unorm(word).rgb;
@@ -133,15 +133,15 @@ fn gone_to(s: u32, c: vec3f, word: u32) -> vec3f {
 fn turned_colour(s: u32, k: CoatOf, c: vec3f) -> vec3f { return gone_to(s, gone_to(s, c, k.b), k.c); }
 // how much of what settles lies on a vertex of a model
 fn lies_on(s: u32, k: CoatOf) -> f32 {
-    let amount = slots[s].rich.settles.w;
+    let amount = seen[s].rich.settles.w;
     let here = select(0.0, smoothstep(0.0, 0.25, amount * k.reach + k.offset), amount > 0.0);
-    return max(here, smoothstep(-0.4, 0.6, k.level - slots[s].rich.lying.x)) * k.hold;
+    return max(here, smoothstep(-0.4, 0.6, k.level - seen[s].rich.lying.x)) * k.hold;
 }
 // wet and what lies (`white` of it) on a colour and roughness of what is open to the air; `stuff` as stuff_of
 fn settled(s: u32, c: vec3f, stuff: vec3f, open: f32, white: f32) -> array<vec3f, 2> {
     if open <= 0.0 { return array<vec3f, 2>(c, stuff); }
-    let wet = slots[s].rich.lying.z;
-    let colour = mix(c * (1.0 - 0.34 * wet), slots[s].rich.settles.rgb, white);
+    let wet = seen[s].rich.lying.z;
+    let colour = mix(c * (1.0 - 0.34 * wet), seen[s].rich.settles.rgb, white);
     let shine = wet * (1.0 - 0.7 * white);
     let rough = stuff.x + (0.3 - stuff.x) * shine + (0.7 - stuff.x) * white;
     return array<vec3f, 2>(colour, vec3f(rough, stuff.yz));
@@ -171,10 +171,10 @@ fn rich_vertex(pos: vec3f, normal: vec3f, colour: vec3f, stuff: vec3f, skin: vec
     let s = slot_of(id);
     let world = to_world(s, pos);
     var shade = vec2f(1.0);
-    if slots[s].light.z > 0.0 {
+    if seen[s].light.z > 0.0 {
         // among surroundings the clouds throw their shade from that sun
         var lit_from = turned_in(s, normalize(vec3f(sun.head.zw, 1.0)));
-        if slots[s].light.w > 0.5 { lit_from = slots[s].rich.sun.xyz; }
+        if seen[s].light.w > 0.5 { lit_from = seen[s].rich.sun.xyz; }
         shade = vec2f(through_soft(s, pos, lit_from), through_soft(s, pos, key_way(s, pos)));
     }
     return Rv(surfs[0].m * vec4f(world, 1.0), world, pos, normal, colour, stuff, shade, id, skin.xy, skin.z, vec3f(1.0), 0.0);
@@ -207,11 +207,11 @@ fn rich_colour(f: Rv, face: vec3f) -> vec4f {
     let du1 = dpdx(f.uv);
     let du2 = dpdy(f.uv);
     let pic = i32(f.pic + 0.5);
-    if pic >= 1 && pic <= i32(slots[s].rich.pics.x) {
+    if pic >= 1 && pic <= i32(seen[s].rich.pics.x) {
         // a grain multiplies the vertex colour, which a copy has tinted; any other picture takes its place
-        let grain = (u32(slots[s].rich.pics.z) & (1u << u32(pic - 1))) != 0u;
+        let grain = (u32(seen[s].rich.pics.z) & (1u << u32(pic - 1))) != 0u;
         albedo = textureSampleGrad(pics, pic_samp, f.uv, pic - 1, du1, du2).rgb * select(f.tint, f.colour, grain);
-        if slots[s].rich.pics.y > 0.5 {
+        if seen[s].rich.pics.y > 0.5 {
             let t = textureSampleGrad(lies, pic_samp, f.uv, pic - 1, du1, du2);
             let m = t.xyz * 2.0 - 1.0;
             let long = max(length(m), 0.001);
@@ -223,9 +223,9 @@ fn rich_colour(f: Rv, face: vec3f) -> vec4f {
             }
         }
     }
-    let which = slots[s].rich.sunway.w;
+    let which = seen[s].rich.sunway.w;
     var sunlit = vec2f(-1.0, 1.0);
-    let round = slots[s].light.w > 0.5;
+    let round = seen[s].light.w > 0.5;
     if which >= 0.0 && !round { sunlit = vec2f(which, in_shade(s, f.own, face, 0)); }
     let point = Point(s, mine, f.world, f.own, own_n, albedo, rough, f.stuff.y, f.shade, sunlit);
     var c = vec3f(0.0);
@@ -254,15 +254,15 @@ fn wavy(p: vec2f, t: f32, high: f32, px: f32) -> vec3f {
 @fragment fn fs_water(f: Rv) -> @location(0) vec4f {
     let s = slot_of(f.id);
     // as any face without surroundings, or gone over to something else: frozen
-    if slots[s].light.w <= 0.5 || f.gone > 0.5 { return rich_colour(f, seen_normal(s, f.own, f.normal)); }
+    if seen[s].light.w <= 0.5 || f.gone > 0.5 { return rich_colour(f, seen_normal(s, f.own, f.normal)); }
     let px = length(fwidth(f.own.xy));
     let deep = f.own.z - ground(s, f.own.xy);
     if deep <= 0.0 { discard; }
-    let r = slots[s].rich;
+    let r = seen[s].rich;
     let p = f.own;
-    let v = normalize(slots[s].eye.xyz - p);
+    let v = normalize(seen[s].eye.xyz - p);
     // rain roughens it
-    let n = wavy(p.xy, slots[s].light.y, f.stuff.x + 0.3 * r.lying.z, px);
+    let n = wavy(p.xy, seen[s].light.y, f.stuff.x + 0.3 * r.lying.z, px);
     let sees = sky_share(s, p);
     var open = 0.0;
     if r.sun.z > 0.0 { open = in_shade(s, p, vec3f(0.0, 0.0, 1.0), select(1, 2, r.sky.w > 0.5)) * f.shade.x; }
