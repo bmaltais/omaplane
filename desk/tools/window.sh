@@ -166,6 +166,8 @@ resident() { awk '/^VmRSS/ { print $2 }' "/proc/$desk/status"; }
 rests() { # what: no frame and no processor time while nothing happens
   local a t
   sleep 0.4
+  # the clock draws one picture as the minute turns: not while that is near
+  [ "$(date +%-S)" -lt 58 ] || sleep 3
   a=$(frames) t=$(ticks)
   sleep 1
   [ "$(frames)" = "$a" ] || fail "$1: frames at rest: $a -> $(frames)"

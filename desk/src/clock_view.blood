@@ -1,0 +1,108 @@
+/// The clock as a component of the HUD: the local time as last read, and the timer that wakes the desk when the
+/// minute turns. The timer is set only while the clock is up, and on the machine's own clock, so that it is right
+/// after sleep and when the time is set; nothing else wakes for it.
+namespace desk.app
+
+const CLOCK_REALTIME: i32 = 0
+/// TFD_CLOEXEC and TFD_NONBLOCK.
+const TIMER_FLAGS: i32 = 526336
+/// TFD_TIMER_ABSTIME, and to wake also when the time is set (TFD_TIMER_CANCEL_ON_SET).
+const AT_THAT_TIME: i32 = 3
+/// Between the tab and the title cut short before it, px.
+const TITLE_GAP: f32 = 4.0
+
+extern service Zone {
+    /// Reads the system's time zone again if it has changed: `localtime_r` alone never does.
+    fn tzset() = "tzset"
+    fn timer_create(clock: i32, flags: i32) -> i32 = "timerfd_create"
+    fn timer_set(fd: i32, flags: i32, @ptr to: [i64], was: u64) -> i32 = "timerfd_settime"
+}
+
+struct Clock {
+    /// The timer (-1: none yet), and whether it is set.
+    timer: i32 = -1
+    armed: bool = false
+    /// What it says, when that is over (seconds after 1970) and with how many hours it was said.
+    day: str = ""
+    time: str = ""
+    next: i64 = 0
+    twelve: bool = false
+    /// Where the words of a maximised window's title bar stop for the tab, from the window's left side.
+    until: f32 = std.f32.MAX
+}
+
+/// The time is read when the minute it says is over. This and `clock_arm` are the main loop's: laying the HUD
+/// out needs no clock.
+fn Page.clock_mind(mut p: Page) needs { std.sys.Clock, Zone } {
+    let now = std.sys.Clock.wall()
+    let next = desk.clock.next_minute(std.i64.div_floor(now.ns, 1000000000))
+    let twelve = p.settings.habit.clock_twelve
+    if next == p.v.hud.clock.next && twelve == p.v.hud.clock.twelve { return }
+    Zone.tzset()
+    // no zone to be had: better the old words than another zone's time
+    let local = std.time.local(now) catch { std.sys.IoError { .. } => return }
+    let (day, time) = desk.clock.said(local, twelve)
+    p.v.hud.clock.next = next
+    p.v.hud.clock.twelve = twelve
+    if day == p.v.hud.clock.day && time == p.v.hud.clock.time { return }
+    p.v.hud.clock.day = move day
+    p.v.hud.clock.time = move time
+    p.v.hud.trays[desk.hud.CLOCK].old = true
+}
+
+/// Sets the timer for the next minute while the clock is up, and stops it else. Set anew each time, so that one
+/// that has gone off is quiet again.
+fn Page.clock_arm(mut p: Page) needs { Zone } {
+    let up = p.v.hud.trays[desk.hud.CLOCK].shown
+    if !up && !p.v.hud.clock.armed { return }
+    if p.v.hud.clock.timer < 0 { p.v.hud.clock.timer = Zone.timer_create(CLOCK_REALTIME, TIMER_FLAGS) }
+    if p.v.hud.clock.timer < 0 { return }
+    // struct itimerspec: no repeating, then when (0: never)
+    let when: [i64; 4] = [0, 0, if up { p.v.hud.clock.next } else { 0 }, 0]
+    let set = Zone.timer_set(p.v.hud.clock.timer, AT_THAT_TIME, when, 0)
+    p.v.hud.clock.armed = up && set == 0
+}
+
+/// The file the main loop waits on for the next minute (-1: none).
+fn Page.clock_file(p: Page) -> i32 { if p.v.hud.clock.armed { p.v.hud.clock.timer } else { -1 } }
+
+/// Where the title of slab `id` has to stop for the tab: only that of the maximised window, under the tab.
+fn Page.title_until(p: Page, id: u32) -> f32 {
+    if p.v.of_plane.large is .Some(l) && l.id == id && !l.how.fullscreen { p.v.hud.clock.until } else { std.f32.MAX }
+}
+
+/// What the clock's size is in the layout: a tab at the top middle, elsewhere a plate.
+fn Page.clock_size(p: Page, place: u32) -> [f32; 3] {
+    let flat = if p.settings.habit.clock_twelve { desk.clock.FLAT_12 } else { desk.clock.FLAT_24 }
+    let wide = flat + if place == desk.hud.TOP { 2.0 * desk.clock.SHOULDER } else { 16.0f32 }
+    [wide, desk.scene.BAR, wide]
+}
+
+/// Whether it lies as the tab (against the screen's edge) or as a plate, and where a title under it stops.
+fn Page.clock_lies(mut p: Page, at: Option<desk.geom.Rect>) {
+    let tab = at is .Some(r) && r.y == 0.0
+    p.v.hud.trays[desk.hud.CLOCK].shoulder = if tab { desk.clock.SHOULDER } else { 0.0 }
+}
+
+fn Page.clock_titles(mut p: Page) {
+    let t = p.v.hud.trays[desk.hud.CLOCK]
+    let until = if t.shown && t.shoulder > 0.0 { t.panel.x - TITLE_GAP } else { std.f32.MAX }
+    if until == p.v.hud.clock.until { return }
+    p.v.hud.clock.until = until
+    if p.v.of_plane.large is .Some(_) { p.v.ink_old = true }
+}
+
+fn Page.clock_build(mut p: Page, i: u64) needs { desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, std.Unsafe } {
+    let panel = p.v.hud.trays[i].panel
+    let parts = desk.scene.clock_parts(panel, p.v.hud.trays[i].shoulder, p.v.hud.clock.day, p.v.hud.clock.time)
+    let how = p.tray_look()
+    if p.v.hud.trays[i].build(p.look, p.plane.model, mut p.text, how, move parts, 0, 0, .None, .None, .None) { p.atlas_old() }
+}
+
+/// The clock on one line, for the checks.
+fn Page.clock_line(p: Page, i: u64) -> str {
+    let t = p.v.hud.trays[i]
+    if !t.used { return "" }
+    let r = t.panel
+    "shown ${t.shown} t ${t.t} panel ${r.x.to_i32()},${r.y.to_i32()},${r.w.to_i32()},${r.h.to_i32()} tab ${t.shoulder > 0.0} says [${p.v.hud.clock.day} ${p.v.hud.clock.time}]"
+}
