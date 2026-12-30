@@ -257,7 +257,17 @@ A double click on the bar, the maximize key or `app.maximize` maximizes the app:
 the window rises from its place, turns square to you and grows to the screen in one movement, then lies flat: bar on
 top, no rim, no shadow or light of the plane. The same again is that movement backwards; pressed on the way, it
 turns round from there. Its place on the plane stays its own. Other apps are paused while it covers everything, and
-going to one, or a new window, flies it back first. Full screen asked by the app (a video, `F11`) is the same
+going to one, or a new window, flies it back first.
+
+**A maximised window stays maximised** until you end it: its key or a double click on its bar while it fills the
+view, "Put it back" in its menu, `app.maximize`, or the app's own key for it; minimising keeps it. Left for another
+app, it is not resized: it lies at its place as a denser window of the same shape, its whole picture scaled down,
+fitted inside the outline it has at its normal size and centred, so nothing around it moves. It is used there like
+any window (pointer, wheel, keys, menus) under a bar of the usual size; a press does not fill the view with it, and
+it is not resized by its rim. Its app is asked for no other size or scale, so from nearer it is as sharp as that one
+picture. Going to it fills the view with it again: the dock, the search, the Alt overview, going back, `app.go`, an
+activation you asked for, its maximise key or a double click on its bar. "Put it back" gives it its normal size at
+its place. It is not kept over a restart. Full screen asked by the app (a video, `F11`) is the same
 without the bar. The time is a setting (Maximize time, 0.35 s; reduced motion: at once). The fit key (the app's
 shape between two edges), a middle click on the bar or `app.fit` changes only the view: as close as shows the whole
 app, its size and shape kept; the same again goes back. An app can ask for
@@ -291,7 +301,7 @@ rest again. The app is not resized and does not know: its pictures are paused as
 keys go to the object used before. The minimise key on the title bar, Minimise in any object's menu (also the
 dock's), `Alt+P` and `app.park` (toggles; by name) do it; one `Ctrl+Z` takes it back. It comes back in the same
 place by a click on the tile, its dock key, Go to it, the search or an app's activation, all through one path. A
-double click fills the view. Where its place was taken meanwhile it rests on top, but a tile under it goes to the nearest free place. The search and the dock's choice
+double click fills the view, and one that was maximised comes back maximised. Where its place was taken meanwhile it rests on top, but a tile under it goes to the nearest free place. The search and the dock's choice
 among several say which one is minimised. An app that asks for full screen meanwhile is told it has none; one that
 asks for attention with a good token comes back. The tile is dragged like anything
 else, has the menu, is at least 24 px to hit down to the least zoom, and is kept over a restart. Its dock key
@@ -637,8 +647,8 @@ desktop entry, app id or name. It is one component of the HUD (below).
   app are one key with a count. Flat against raised says running or not without a row of dots.
 - **Asking:** an app that asks for attention and is not in use has a plate of the accent under its icon, and a
   dot on its bar. It stays still, until it has the keys.
-- **Press:** not open: starts it, as the search does. Open: the view flies to it and it gets the keys. Already in
-  use and all in view: back to where you were. Several windows: the menu lists them by title.
+- **Press:** not open: starts it, as the search does. Open: the view flies to it and it gets the keys; a maximised
+  one fills the view again. Already in use and all in view: back to where you were. Several windows: the menu lists them by title.
 - **Middle press:** one more. **Right press:** the object's own menu rows, then New window and Keep in dock or
   Remove from dock.
 - **Drag** a key to order the row; drop an open app among the kept ones to keep it.
