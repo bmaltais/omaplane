@@ -341,7 +341,8 @@ part_drag() {
   [ -z "$(its_host)" ] || h1=$(fds "$(its_host)")
   say "descriptors before and after 100 copies and pastes: desk $d, $d1; host $h, $h1"
   [ "$d1" -le $((d + 1)) ] && [ "$h1" -le $((h + 1)) ] || fail "descriptors are left open"
-  [ -n "$hostd" ] || return 0
+  # the apps' host outlives its desk, when there is one
+  [ -n "$(its_host)" ] || return 0
   # a desk that is killed calls off what is dragged; what an app has copied, its successor offers outside. The
   # apps the desk started end with it: this one is started beside it, on the host's socket
   app c

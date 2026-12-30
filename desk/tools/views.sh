@@ -5,7 +5,7 @@
 # so in the others, undo from each, a window dragged over the screens' edges, nothing drawn while nothing changes, the setting turned to one and back, a window closed by the compositor, a screen that goes and comes back to the camera it had, and
 # a restart, the setting kept, with all three cameras as they were. Pictures of the screens go to build/views/.
 # About a minute. Each desk starts a host for its apps; with OMAPLANE_HERE=1 it serves them itself, and with
-# OMAPLANE_APART=1 it shows those of a host started by hand.
+# OMAPLANE_APART=1 those of a host started by hand.
 #   tools/views.sh [LOG]
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -27,7 +27,7 @@ hostd=
 if [ -n "${OMAPLANE_APART:-}" ]; then
   build/desk --host >"$OMAPLANE_HEADLESS/host.log" 2>&1 &
   hostd=$!
-  way=(--host-apart)
+  way=()
   for _ in $(seq 100); do ! grep -q 'apps at ' "$OMAPLANE_HEADLESS/host.log" || break; sleep 0.1; done
 fi
 build/desk --stats "${way[@]}" --do "app.start foot -e tee $PWD/build/views/typed" >"$log" 2>&1 &

@@ -7,6 +7,7 @@
 ///     title
 ///     the terminal, as a shell reads it
 ///     the desk's number for its slab (0: none yet)
+///     the terminal's process, for a desk that takes the owner's apps over (a stand-in's is in its name)
 namespace launch
 
 /// The settings the keeper's servers run with, never the person's own: no status line, no prefix, the wheel over
@@ -204,7 +205,7 @@ fn Keeper.note_path(k: Keeper, name: str) -> str { "${k.dir}/$name.${k.me}" }
 fn Keeper.client(k: Keeper, name: str) -> Vec<str> { [k.tmux.clone(), "-S", k.socket(name), "-f", k.conf.clone()] }
 
 fn Keeper.write(k: Keeper, s: Shell) needs { std.sys.Fs } {
-    let text = "${s.place[0]} ${s.place[1]} ${s.place[2]} ${s.place[3]}${if s.parked { " parked" } else { "" }}\n${s.id}\n${s.title}\n${s.terminal}\n${s.of}\n"
+    let text = "${s.place[0]} ${s.place[1]} ${s.place[2]} ${s.place[3]}${if s.parked { " parked" } else { "" }}\n${s.id}\n${s.title}\n${s.terminal}\n${s.of}\n${s.pid}\n"
     // unwritten: the shell goes on, and the next workspace does not know of it
     let _ = written(k.note_path(s.name), text)
 }
@@ -320,8 +321,8 @@ pub fn Launcher.keeping(mut l: Launcher, on: bool) needs { std.sys.Fs } {
     }
 }
 
-/// Takes up the shells that stand-ins have started for us: their notes carry our number, and the terminal's
-/// process is in their name, `<ours>-p<theirs>`.
+/// Takes up the shells that others have noted as ours: those of stand-ins, whose names end in the terminal's
+/// process (`<ours>-p<theirs>`), and those that the desk we took over started, whose notes say it.
 pub fn Launcher.adopt(mut l: Launcher) needs { std.sys.Fs } {
     if l.keeper.dir.is_empty() { return }
     let entries = std.sys.Fs.list(l.keeper.dir) catch { std.sys.IoError { .. } => { return } }
@@ -331,15 +332,26 @@ pub fn Launcher.adopt(mut l: Launcher) needs { std.sys.Fs } {
         let name: str = parts[0].clone()
         let known = false
         for s in l.keeper.shells { if s.name == name { known = true } }
-        let of = std.text.split(name, "-p")
-        if known || of.len() != 2 { continue }
-        let digits: str = of[1].clone()
-        while digits.ends_with("x") { digits = digits[0..digits.len() - 1].clone() }
-        let pid = std.num.parse_u64(digits) catch { std.Malformed { .. } | std.Overflow => { continue } }
+        if known { continue }
         let text: str = std.sys.Fs.read_text("${l.keeper.dir}/${e.name}") catch { std.sys.IoError { .. } | std.Malformed { .. } => { continue } }
         let lines = std.text.split(text, "\n")
         if lines.len() < 4 { continue }
+        let of = std.text.split(name, "-p")
+        let digits: str = if of.len() == 2 { of[1].clone() } else if lines.len() > 5 { lines[5].clone() } else { "" }
+        while digits.ends_with("x") { digits = digits[0..digits.len() - 1].clone() }
+        let pid = std.num.parse_u64(digits) catch { std.Malformed { .. } | std.Overflow => { continue } }
         l.keeper.shells.push(Shell { name, pid: pid.to_u32().to_i32(), id: lines[1].clone(), title: lines[2].clone(), terminal: lines[3].clone() })
+    }
+}
+
+/// For a desk that takes over the apps of one that is gone, whose owner it has: the shells of the terminals that
+/// run are ours; those whose terminal ended meanwhile are left, to be brought back.
+pub fn Launcher.take_over(mut l: Launcher) needs { Posix, std.sys.Fs } {
+    l.adopt()
+    let i = l.keeper.shells.len()
+    while i > 0 {
+        i -= 1
+        if Posix.kill(l.keeper.shells[i].pid, 0) != 0 { l.leave(i) }
     }
 }
 

@@ -8,7 +8,7 @@ tool.
   keep SECONDS  says it will read its files again, for SECONDS: none may change. Then lets them go: one must
   drop APPLOG  says nothing is read until the app's log says `destroyed`, then that it is: the file must have been
              red until then, and be green after (shm.py drop). LOG says `window` when it has the window"""
-import array, mmap, os, random, select, socket, struct, sys, time
+import array, glob, mmap, os, random, select, socket, struct, sys, time
 
 MAGIC, VERSION = 0x31464D4F, 4
 mode, log = sys.argv[1], sys.argv[2]
@@ -20,7 +20,13 @@ def say(*words):
 
 
 host = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
-host.connect(os.path.join(os.environ["XDG_RUNTIME_DIR"], "omaplane/host"))
+# the one host there is without a desk; it may not have seen yet that its last one is gone
+for _ in range(200):
+    waits = glob.glob(os.path.join(os.environ["XDG_RUNTIME_DIR"], "omaplane/host-*"))
+    if waits:
+        break
+    time.sleep(0.01)
+host.connect(waits[0])
 
 
 def receive():
