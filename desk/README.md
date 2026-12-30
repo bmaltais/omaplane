@@ -593,11 +593,11 @@ polling: at rest nothing is read or drawn). `tools/looks.sh` checks it.
 The ground can show a wash of colour or a picture of your own in place of its one colour. It is fixed to the screen
 (each screen fits it for itself) and does not move with the camera; shadows fall on it and panes of glass blur it.
 
-- **Choose:** the setting "Wallpaper" (search it): As the look, None, Wash or Picture, taken up at once. Your
-  picture, PNG or JPEG, is named when the desk starts, by `build/desk --do 'wallpaper.set ~/Pictures/hills.jpg'` or
-  the line `wallpaper.file = PATH` in `settings.conf` (with `wallpaper.show = Picture`; edit it while the desk is
-  not running). To name one while it runs, put it in a look of your own (below). It fills the screen, centred,
-  never stretched; one that is missing or broken is said once and the plain ground is shown.
+- **Choose:** the setting "Wallpaper" (search it): As the look, None, Wash or Picture, taken up at once. For a
+  picture of yours, PNG or JPEG, type its path in the search (`~/Pictures/hills.jpg`) and press Enter. By
+  hand: `wallpaper.show = Picture` and `wallpaper.file = PATH` in `settings.conf` while the desk is not running, or
+  `build/desk --do 'wallpaper.set PATH'`. It fills the screen, centred, never stretched; one that is missing or
+  broken is said once and the plain ground is shown.
 - **A look brings one:** under `[day]` and `[night]` apart, `wallpaper = none`, `wash`, a picture, or a wash of its
   own (`NAME.toml`), a path being taken from the look's own folder. A wash's file must not lie in `looks/` itself,
   where every `.toml` is a look. Your setting wins over the look. No shipped look states one.

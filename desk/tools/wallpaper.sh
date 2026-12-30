@@ -83,6 +83,10 @@ part_live() {
   start_desk
   until_same plain "none over the look's wash" none
 
+  # its path typed in the search, over that none
+  press / -s 300 "$own/looks/bands.png" -s 300 -k Return
+  until_same bands "the picture whose path is typed" typed
+
   # at rest nothing is drawn, with a wallpaper up
   stop
   printf 'look = Mine\nwallpaper.show = Wash\n' >"$own/settings.conf"
