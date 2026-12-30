@@ -867,7 +867,8 @@ real window is a step of `tools/front.sh search`.
 ## Layout
 
 The drawing is the engine's, a package of its own: [`../engine/README.md`](../engine/README.md). What speaks to the
-compositor outside is another: [`../outside/README.md`](../outside/README.md).
+compositor outside is another: [`../outside/README.md`](../outside/README.md). The objects on the plane, groups, undo
+and the plane's file are a third: [`../space/README.md`](../space/README.md).
 
 | File | What |
 |---|---|
@@ -881,24 +882,20 @@ compositor outside is another: [`../outside/README.md`](../outside/README.md).
 | `src/editor.blood` | the settings as you have them: `edit`, drags, undo, put back, compare, habits; the page keeps it |
 | `src/cli.blood` | those from the command line, until there is a panel |
 | `src/settings_file.blood` | what of them is kept over a restart: the file's text |
-| `src/park.blood` | minimising: the tile, the way back, the shrinking and growing |
-| `src/history.blood`, `undo.blood` | the one history: what a step is; reading the plane into it, putting it back |
+| `src/undo.blood` | the one history (`../space/src/history.blood`): reading the plane into it, putting it back |
 | `src/act.blood`, `doing.blood` | the table of actions; the one function that does them |
-| `src/starts.blood`, `place.blood`, `trail.blood` | starting apps and their slabs; free space; the way back |
+| `src/starts.blood` | starting apps and their slabs |
 | `src/coming.blood` | what is asked of an app that is not on the plane yet |
 | `src/kept.blood`, `../launch/src/keep.blood` | shells that stay: the slabs brought back; the tmux each one runs in |
 | `tools/shells.sh`, `end-shells.sh` | their window check, with what is started inside; ending a check's shells |
 | `src/listing.blood`, `note.blood` | what is on the plane, as data; the words on an empty slab |
 | `src/input.blood`, `live.blood` | keys and pointer; the window's loop, which also waits for the apps |
-| `src/space.blood` | the space (`Plane.space`): the objects and all that is true of them whatever apps there are; it uses nothing of the program above it |
-| `src/object.blood`, `on_the_plane.blood` | the rules of what is on the plane, one object for all (heights, room, riders); the stored list, what each object says of itself (its card), and what is done to any of them (take, move, let go, lift, place, close) |
 | `src/made.blood` | what each kind of object is made of; what needs both the space and the apps (a window's size, its card) |
-| `src/plane_file.blood`, `keeping.blood` | the plane's file: what the space writes of the objects and reads back; when it is written, what of a line is the apps' or a setting's, and the settings' file |
+| `src/keeping.blood` | when the plane's file is written, what of a line is the apps' or a setting's, and the settings' file |
 | `src/pick.blood`, `hands.blood` | the one ray against every object; what the part it meets does, for the pointer |
-| `src/float.blood`, `lift.blood` | floating apps: the trade of places and the stop at a neighbour; lifting and dropping |
 | `src/console_app.blood` | the console as an app: select, move, float, close, its actions, what is kept of it |
 | `tools/console.sh` | its window check |
-| `src/groups.blood` | groups: the tray object, its members, what a drop and a new window do to them, its actions and menu |
+| `src/group_hands.blood` | groups in the program: the name field, keys, menus, going to one, the tray's face |
 | `src/plane.blood` | the apps and their slabs: places, pictures to the card, what the camera sees of them |
 | `src/hands.blood` | this view's pointer and keys on the apps: focus, clicks, move, resize |
 | `src/dragging.blood` | a drag between two apps: where it points, its picture, the pointer's shape |

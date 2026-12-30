@@ -964,7 +964,7 @@ go near an edge hung 51 to 96 px up: the smooth way down past an edge was also u
   1.5 times the height to climb (never steeper than one to one); at rest it is up or not. No clock in it.
 - **Eased** only after something else changed (picked up, let go, lifted, used, one came or went, a size): then
   `z = max(what is under it needs, the eased way there)`. A `Stamp` of those things says when, so moving what is
-  held never starts the ease again (lift.blood `Plane.level`). Reduced motion: at once, the same function.
+  held never starts the ease again (lift_hands.blood `Plane.level`). Reduced motion: at once, the same function.
 - **A stander's body** is a disc of 0.94 of its half size (`Object.reach`), one value for all shapes and turns, so
   that a turning thing does not bob at an edge: a ball exactly; a cube reaches 0.74 face on to 1.12 on a corner, a
   ring 1.06. A thing now stores its height (`z`).
@@ -1285,7 +1285,7 @@ The recipe is wired, and brushed metal with it (below).
   is not offered by the search.
 - While a tray is dragged its members are up as a held window is. Where one would come down in something that
   stays, or the tray on another tray, the whole group goes to the nearest place where none does.
-- **Room, one rule** (`Plane.grow_for`, `desk.place.stopped`): the tray becomes the rectangle round itself and the
+- **Room, one rule** (`Plane.grow_for`, `space.place.stopped`): the tray becomes the rectangle round itself and the
   newcomer with the name's strip over it, margins stopped short of what is not its own. `behind` turns each such
   thing into forbidden ground for the newcomer (exact, as the tray is a rectangle round both), so that the free
   place function finds where it may go. A frame moved alone keeps its strip off the members it leaves.
@@ -1297,7 +1297,7 @@ The recipe is wired, and brushed metal with it (below).
   gives 18 to move by (`tray_edges`; `Page.under` asks for bare ground only, so a neighbour wins).
 - **A member that changes by itself** (`Plane.follow`, one function for a window, the console's columns and a cube):
   the tray's side goes with the member's side that moved, out where it grew, in only where the tray's side held it
-  (within the margin), so nothing is remembered and a size set by hand stays. `desk.place.stopped` gives partial
+  (within the margin), so nothing is remembered and a size set by hand stays. `space.place.stopped` gives partial
   growth; under the name the member goes below it. `Plane.against` (what lies, and foreign trays) is what a window
   may not grow onto or be sized over.
 - Belonging is `Plane.belong`, not a field of the object, so that a window its shell brings back later is still
