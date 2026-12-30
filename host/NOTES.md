@@ -87,6 +87,41 @@ Intel and AMD (read, not tried): they give implicit fences, so the polling path 
 syncobj; their modifiers may have several planes (compression), which are not offered. Card pictures have no mip
 levels: soft only down to about half size.
 
+## A process of its own (`desk --host`, step 3.3a of the workbench's design-host.md)
+
+`desk --host` is the apps' Wayland server without a desk; `desk --host-apart` shows what a running one has. **Off by
+default**, and started by hand: the desk does not start a host, and serves the apps itself when none answers.
+
+- **Words:** `src/apart_words.blood`, one SEQPACKET packet a message, over `$XDG_RUNTIME_DIR/omaplane/host`
+  (folder 0700, `SO_PEERCRED`). Unsafe code: `src/wire_sock.blood` only.
+- **The desk's side is a mirror**: a `Host` behind the same `Apps` handle, filled as windows of another computer
+  are (`far.blood`), so `plane.blood` and the hands know no difference. A card buffer's descriptor crosses once.
+- **Release:** fences and release points stay in the host. A replaced picture is held until the desk says it has
+  read the message that came after it (`Got`, sent after `Imports.settle`). A full socket is not waited on: a window
+  is built again later from what it is by then, and nothing is tagged for release until all has been said.
+- **Without a desk** every replaced picture goes back at once, keys and buttons held are let go, and the apps get no
+  frame callbacks, as out of sight.
+- **Only card pictures.** An app with shared memory pictures is not shown (said once). Not there yet: keymap,
+  pointer pictures, clipboard, drag, refused buffers, starting apps in the host (those the desk starts still end with
+  it), places kept over a restart, taking over from a stuck desk, and the host ending by itself.
+
+**Tried** (`../desk/tools/apart.sh`, about a minute; RTX 3090, hidden sway, 2026-12-30): vkcube through the host
+turns; its desk killed with SIGKILL, a new one shows the same cube turning, five times; no Xid, no validation message
+(`tools/validate.sh tools/apart.sh`). `late.py`'s buffer is given back once the desk has read past it. 300 new
+buffers: the host's descriptors 17 after 100 and after 300, the desk's 52 and 52; back to 14 and 51 when the app is
+gone.
+
+**Commit to the desk having it** (`tools/stamp.py`, 300 commits a run, one a frame, two warm runs each; ms; the point
+measured is where `plane.blood` takes the window in):
+
+| | median | 95th | 99th |
+| --- | --- | --- | --- |
+| apps served by the desk | 0.025, 0.026 | 0.037, 0.036 | 0.096, 0.098 |
+| through `desk --host` | 0.045, 0.044 | 0.061, 0.061 | 0.070, 0.081 |
+
+So the second process adds about 0.02 ms at the median and at the 95th; the limit was 1 ms. Not measured: key to
+foot's next picture, three views while a window is dragged, the memory of both processes (design, section 6).
+
 ## Copy and paste (`src/clipboard.blood`, check `tools/clip.sh`)
 
 A selection is an **offer**: a list of types and a source that gives the bytes when a reader asks. The source is an

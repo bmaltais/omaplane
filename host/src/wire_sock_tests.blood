@@ -1,0 +1,101 @@
+/// The descriptor link of wire_sock.blood. A descriptor passed here is the writing end of a pipe: the reading end
+/// ends only when every copy of it is closed.
+namespace host.wire
+
+extern service PipeC {
+    fn pipe(out: u64, flags: i32) -> i32 = "pipe2"
+    fn read(fd: i32, at: u64, n: u64) -> i64 = "read"
+}
+
+/// (reading end, writing end), neither blocking.
+fn pipe() -> (i32, i32) needs { PipeC, SockC, std.Unsafe } {
+    let out = SockC.alloc(2, 4)
+    assert PipeC.pipe(out, 524288 | 2048) == 0
+    let a: std.ffi.Ptr<i32> = std.ffi.Ptr.from_raw(out)
+    let ends = (a.read(), a.add(1).read())
+    SockC.release(out)
+    ends
+}
+
+/// Whether no copy of the writing end is open any more.
+fn ended(fd: i32) -> bool needs { PipeC, SockC, std.Unsafe } {
+    let at = SockC.alloc(1, 8)
+    let n = PipeC.read(fd, at, 8u64)
+    SockC.release(at)
+    n == 0
+}
+
+/// Sends `data` with `count` copies of one pipe's end and receives it with room for `most` bytes: what came, and
+/// whether every copy was closed once the caller's were.
+fn passed(data: [u8], count: u64, most: u64) -> (bool, u64) needs { PipeC, SockC, std.Unsafe } {
+    let link = sock_pair()
+    let ends = pipe()
+    let fds: Vec<i32> = []
+    for _ in 0..count { fds.push(ends.1) }
+    assert sock_send(link.0, data, fds.view_of()) == SENT
+    sock_close(ends.1)
+    let cut = false
+    let got: u64 = 0
+    match sock_recv_into(link.1, most) {
+        .Packet { data: came, fds: theirs } => {
+            assert came.len() == data.len() && came[0] == data[0]
+            got = theirs.len()
+            // open for as long as the receiver keeps one
+            assert ended(ends.0) == (count == 0)
+            for fd in theirs { sock_close(fd) }
+        }
+        .Cut => { cut = true }
+        _ => { assert false }
+    }
+    assert ended(ends.0)
+    sock_close(ends.0)
+    sock_close(link.0)
+    sock_close(link.1)
+    (cut, got)
+}
+
+test "a descriptor passed is received once and is the receiver's to close" {
+    provide { std.Unsafe } {
+        provide { SockC, PipeC } {
+            let data: Vec<u8> = [7u8, 8u8, 9u8]
+            assert passed(data.view_of(), 1, MOST_PACKET) == (false, 1u64)
+            assert passed(data.view_of(), 4, MOST_PACKET) == (false, 4u64)
+            assert passed(data.view_of(), 0, MOST_PACKET) == (false, 0u64)
+        }
+    }
+}
+
+test "a packet cut short is refused and its descriptors are closed" {
+    provide { std.Unsafe } {
+        provide { SockC, PipeC } {
+            let data: Vec<u8> = Vec.filled(100, 5u8)
+            // more bytes than there is room for (MSG_TRUNC)
+            assert passed(data.view_of(), 2, 10u64) == (true, 0u64)
+            // more descriptors than there is room for (MSG_CTRUNC)
+            assert passed(data.view_of(), 7, MOST_PACKET) == (true, 0u64)
+        }
+    }
+}
+
+test "nothing yet, a full socket and a side gone are told apart" {
+    provide { std.Unsafe } {
+        provide { SockC } {
+            let link = sock_pair()
+            assert sock_recv(link.0) is .Nothing
+            let data: Vec<u8> = Vec.filled(4096, 1u8)
+            let none: Vec<i32> = []
+            let did = SENT
+            let n = 0u64
+            while did == SENT && n < 100000 {
+                did = sock_send(link.0, data.view_of(), none.view_of())
+                n += 1
+            }
+            assert did == FULL
+            sock_close(link.0)
+            while sock_recv(link.1) is .Packet { .. } {}
+            assert sock_recv(link.1) is .Over
+            assert sock_send(link.1, data.view_of(), none.view_of()) == BROKEN
+            sock_close(link.1)
+        }
+    }
+}

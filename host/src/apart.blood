@@ -1,0 +1,350 @@
+/// The host in a process of its own (`desk --host`, `--host-apart`), both sides of it on `Host`; the words are
+/// apart_words.blood.
+///
+/// The host's side tells the one desk each window as it now is, a card buffer's descriptor once and then its
+/// number, and applies the desk's commands. Fences and release points stay here: a picture that was replaced is
+/// held until the desk has read the message that came after it (`Got`). It never waits for the desk: what a full
+/// socket does not take is built again later, from what the window is by then.
+///
+/// The desk's side is its mirror: a `Host` without a Wayland server, filled from those messages as windows of
+/// another computer are (far.blood), with card pictures in place of pixels.
+namespace host.core
+
+/// The most buffers a desk keeps (every one of 64 apps may hold `MAX_HELD`), and windows.
+const MOST_BUFFERS: u64 = 16384
+const MOST_MIRRORED: u64 = 4096
+
+/// What the desk was last told of a window: the message, the newest frame callback it covered, whether something
+/// was drawn since, and the `Large` it was sent and has answered.
+pub struct Said { win: u32, state: Vec<u8> = [], frame: u64 = 0, drawn: bool = false, large: u32 = 0, answered: u32 = 0 }
+
+/// The desk there is (`fd` -1: none), as the host knows it.
+pub struct Told {
+    fd: i32 = -1i32
+    /// Its hello came: it has a card and may be told.
+    greeted: bool = false
+    /// Messages sent after the hello, and the number the desk has read past.
+    n: u64 = 0
+    got: u64 = 0
+    /// The socket did not take a message; or it is broken.
+    full: bool = false
+    lost: bool = false
+    all: bool = false
+    /// The buffers it has, and those of them it is still to hear are gone.
+    buffers: Vec<u64> = []
+    gone: Vec<u64> = []
+    wins: Vec<Said> = []
+    /// Replaced pictures, by the number of the message after which the desk does not read them.
+    held: Vec<(u64, Vec<Hold>)> = []
+    /// Buttons it holds down.
+    down: Vec<u32> = []
+    /// Some app gave a picture that is not on the card.
+    other: bool = false
+}
+
+fn Told.send(mut t: Told, bytes: [u8], pass: i32) -> bool needs { host.wire.Server } {
+    if t.full || t.lost { return false }
+    let fds: Vec<i32> = []
+    if pass >= 0 { fds.push(pass) }
+    let did = host.wire.Server.link_send(t.fd, bytes, fds.view_of())
+    if did == host.wire.SENT {
+        t.n += 1
+        return true
+    }
+    if did == host.wire.FULL { t.full = true } else { t.lost = true }
+    false
+}
+
+fn Told.said(mut t: Told, win: u32) -> u64 {
+    for i in 0..t.wins.len() { if t.wins[i].win == win { return i } }
+    t.wins.push(Said { win })
+    t.wins.len() - 1
+}
+
+/// Notes what was drawn, after the apps were heard and before any `Taken` forgets it.
+pub fn Host.apart_collect(mut h: Host, mut t: Told) {
+    for win in h.window_numbers() {
+        let k = t.said(win)
+        for l in h.scene(win).layers {
+            let .Some(s) = h.surface_index(l.surface) else { continue }
+            if h.surfaces[s].picture.changed.w > 0 {
+                t.wins[k].drawn = true
+                h.surfaces[s].picture.changed = Rect { x: 0, y: 0, w: 0, h: 0 }
+            }
+        }
+    }
+}
+
+/// A message of the desk's, after its hello.
+pub fn Host.apart_heard(mut h: Host, mut t: Told, m: host.far.Local) needs { host.wire.Wire } fails { host.far.Bad } {
+    match m {
+        .Got { n } => {
+            if n > t.n { fail host.far.Bad { why: "a message that was never sent is said to be read" } }
+            t.got = std.num.max(t.got, n)
+        }
+        .Command { c } => {
+            if c is .Large { win, .. } {
+                let k = t.said(win)
+                t.wins[k].large += 1
+            }
+            if c is .Button { code, down } {
+                t.down.retain { b => b != code }
+                if down && t.down.len() < 32 { t.down.push(code) }
+            }
+            h.apply_command(c)
+        }
+        _ => { fail host.far.Bad { why: "a message the host does not take" } }
+    }
+}
+
+/// Tells the desk what is new, and gives the apps back the pictures it has read past. With no desk (or none that
+/// has said hello) every replaced picture goes back at once. Never waits.
+pub fn Host.apart_tell(mut h: Host, mut t: Told) needs { host.wire.Server, host.wire.Wire } {
+    t.full = false
+    if !t.greeted {
+        h.released()
+        let _ = h.gone_buffers()
+        return
+    }
+    h.apart_gone(mut t)
+    let wins = h.window_numbers()
+    // one that went is said, unless the desk never heard of it
+    let went: Vec<u32> = []
+    for i in 0..t.wins.len() {
+        let win = t.wins[i].win
+        let heard = !t.wins[i].state.is_empty()
+        if !wins.contains(win) && (!heard || t.send(host.far.packet(.Gone { win }).view_of(), -1i32)) { went.push(win) }
+    }
+    t.wins.retain { s => !went.contains(s.win) }
+    for win in wins { h.apart_window_tell(mut t, win) }
+    if !t.all && t.send(host.far.packet(.All).view_of(), -1i32) { t.all = true }
+    // all there is to say has been said: the desk that reads up to here reads nothing that was replaced
+    if !t.full && !t.lost && !h.retired.is_empty() { t.held.push((t.n, std.mem.take(mut h.retired))) }
+    let due: Vec<Hold> = []
+    for e in t.held { if e.0 <= t.got { for hold in e.1 { due.push(hold) } } }
+    if due.is_empty() { return }
+    let got = t.got
+    t.held.retain { e => e.0 > got }
+    let newer = std.mem.replace(mut h.retired, move due)
+    h.released()
+    h.retired = move newer
+    h.apart_gone(mut t)
+}
+
+/// Says which of the desk's buffers are gone.
+fn Host.apart_gone(mut h: Host, mut t: Told) needs { host.wire.Server } {
+    for id in h.gone_buffers() {
+        if !t.buffers.contains(id) { continue }
+        t.buffers.retain { b => b != id }
+        t.gone.push(id)
+    }
+    while !t.gone.is_empty() && t.send(host.far.packet(.BufferGone { id: t.gone[0] }).view_of(), -1i32) {
+        let said = t.gone[0]
+        t.gone.retain { g => g != said }
+    }
+}
+
+/// Window `win`, when it is not what the desk was last told: first the buffers it has not had, then the window.
+fn Host.apart_window_tell(mut h: Host, mut t: Told, win: u32) needs { host.wire.Server } {
+    let .Some(k) = h.window(win) else { return }
+    let i = t.said(win)
+    let scene = h.scene(win)
+    let frame = t.wins[i].frame
+    let layers: Vec<host.api.Layer> = []
+    let shown: Vec<host.far.Shown> = []
+    for l in scene.layers {
+        let .Some(s) = h.surface_index(l.surface) else { continue }
+        let .Some(hold) = h.surfaces[s].picture.hold else {
+            t.other = true
+            continue
+        }
+        // held to what the desk takes, so that one app's windows cannot end the link
+        if layers.len() >= host.far.MOST_LAYERS { break }
+        layers.push(host.api.Layer { w: std.num.min(l.w, host.far.MOST_SIDE), h: std.num.min(l.h, host.far.MOST_SIDE), ..l })
+        shown.push(host.far.Shown { surface: l.surface, buffer: hold.buffer })
+        for f in h.surfaces[s].frames { frame = std.num.max(frame, f) }
+    }
+    if shown.is_empty() {
+        // nothing to show of it, or nothing any more
+        if !t.wins[i].state.is_empty() && t.send(host.far.packet(.Gone { win }).view_of(), -1i32) { t.wins[i].state.clear() }
+        return
+    }
+    if h.windows[k].large_serial == 0 { t.wins[i].answered = t.wins[i].large }
+    let w = h.windows[k]
+    let said = host.far.packet(.Window {
+        pid: w.pid, shown: shown.clone()
+        w: host.far.Window {
+            win, title: w.title.clone(), app_id: w.app_id.clone(), asks: w.asks, moves: w.moves, move_edges: w.move_edges
+            calls: w.calls, maximized: w.wants_maximized, fullscreen: w.wants_fullscreen, answered: t.wins[i].answered
+            scene: host.api.Scene { x: scene.x, y: scene.y, w: scene.w, h: scene.h, win_w: scene.win_w, win_h: scene.win_h, layers }
+        }
+    })
+    if !t.wins[i].drawn && frame == t.wins[i].frame && said == t.wins[i].state { return }
+    for s in shown {
+        if t.buffers.contains(s.buffer) { continue }
+        let .Some(b) = h.buffer(s.buffer) else { continue }
+        if !t.send(host.far.packet(.Buffer { b, flipped: h.flipped(s.buffer) }).view_of(), b.fd) { return }
+        t.buffers.push(s.buffer)
+    }
+    if !t.send(said.view_of(), -1i32) { return }
+    t.wins[i].state = said
+    t.wins[i].frame = frame
+    t.wins[i].drawn = false
+}
+
+/// The desk is gone: what it held down is let go, focus and pointer leave, and every replaced picture goes back.
+pub fn Host.apart_lost(mut h: Host, mut t: Told) needs { host.wire.Server, host.wire.Wire } {
+    for code in std.mem.take(mut t.down) { h.apply_command(.Button { code, down: false }) }
+    for code in h.keys.clone() { h.apply_command(.Key { code, down: false }) }
+    h.apply_command(.Motion { win: 0u32, x: 0.0, y: 0.0 })
+    h.apply_command(.Focus { win: 0u32 })
+    for e in std.mem.take(mut t.held) { for hold in e.1 { h.retired.push(hold) } }
+    h.released()
+    host.wire.Server.link_close(t.fd)
+}
+
+// The desk's side.
+
+/// A `Host` as the mirror of one behind a socket: `link` (0: this is no mirror) is that host as a far end.
+pub struct Mirror {
+    fd: i32 = -1i32
+    link: u32 = 0
+    /// Our hello is queued, or gone: nothing goes before it.
+    greeted: bool = false
+    /// The host is gone.
+    lost: bool = false
+    /// Messages read after the hello, how far what they replaced is read by no frame, and how far that was said.
+    heard: u64 = 0
+    settled: u64 = 0
+    told: u64 = 0
+    /// What the socket has not taken yet.
+    out: Vec<Vec<u8>> = []
+}
+
+pub fn Host.mirror_of(mut h: Host, fd: i32) {
+    h.mirror.fd = fd
+    h.mirror.link = h.far_link()
+}
+
+/// Our hello, once: the card the apps are to draw for. Commands wait until it is queued.
+pub fn Host.mirror_greet(mut h: Host, move card: host.api.Card) {
+    if h.mirror.greeted { return }
+    h.mirror.greeted = true
+    h.mirror.out.push(host.far.packet(.DeskHello { card: move card }))
+}
+
+/// Lays what the host has said into this one. Never waits.
+pub fn Host.mirror_hear(mut h: Host) needs { host.wire.Server, host.wire.Wire } {
+    while !h.mirror.lost {
+        match host.wire.Server.link_recv(h.mirror.fd) {
+            .Nothing => return
+            .Packet { data, fds } => {
+                let kept = false
+                let why: str = ""
+                try {
+                    kept = h.mirror_take(host.far.parse(data.view_of())?, fds.view_of())?
+                } catch { host.far.Bad { why: bad } => { why = bad } }
+                // a descriptor nobody has taken is closed here, once
+                if !kept { for fd in fds { host.wire.Wire.close(fd) } }
+                if !why.is_empty() { h.mirror_lost("the host said something else: $why") }
+            }
+            .Cut => h.mirror_lost("the host sent more than is taken")
+            .Over => h.mirror_lost("the host is gone")
+        }
+    }
+}
+
+/// One message; true when its descriptor was kept.
+fn Host.mirror_take(mut h: Host, m: host.far.Local, fds: [i32]) -> bool needs { host.wire.Wire } fails { host.far.Bad } {
+    let with = if m is .Buffer { .. } { 1u64 } else { 0u64 }
+    if fds.len() != with { fail host.far.Bad { why: "a message with ${fds.len()} descriptors" } }
+    let kept = false
+    match m {
+        .Buffer { b, flipped } => {
+            if h.buffer_index(b.id).is_some() || h.buffers.len() >= MOST_BUFFERS { fail host.far.Bad { why: "a buffer too many" } }
+            let size = host.wire.Wire.size(fds[0])
+            if size < 0 || size.to_u64() < b.size || !host.wire.Wire.is_dmabuf(fds[0]) { fail host.far.Bad { why: "a descriptor that is not that buffer" } }
+            h.buffers.push(Buf { id: b.id, res: 0, client: 0, w: b.w, h: b.h, fourcc: b.fourcc, modifier: b.modifier, fd: fds[0], size: b.size, offset: b.offset, stride: b.stride, flipped })
+            kept = true
+        }
+        .BufferGone { id } => {
+            let .Some(i) = h.buffer_index(id) else { fail host.far.Bad { why: "a buffer that is not there is gone" } }
+            host.wire.Wire.close(h.buffers[i].fd)
+            h.buffers.retain { b => b.id != id }
+            h.dead.push(id)
+        }
+        .Window { pid, w, shown } => h.far_window(h.mirror.link, pid, w.clone(), shown.view_of())?
+        .Gone { win } => h.far_heard(h.mirror.link, 0i32, .Gone { win })?
+        .All => {}
+        _ => { fail host.far.Bad { why: "a message the desk does not take" } }
+    }
+    h.mirror.heard += 1
+    // whoever draws looks, and so says how far it has read, also for a message that changes no window
+    h.changes += 1
+    kept
+}
+
+/// The card picture in buffer `id` is what surface `s` of the mirror shows.
+fn Host.mirror_picture(mut h: Host, s: u64, id: u64) fails { host.far.Bad } {
+    let .Some(i) = h.buffer_index(id) else { fail host.far.Bad { why: "a picture in a buffer that was not sent" } }
+    let b = h.buffers[i]
+    h.surfaces[s].picture = Picture {
+        w: b.w.to_u64(), h: b.h.to_u64(), hold: .Some(Hold { buffer: id, release: Point {} })
+        changed: Rect { x: 0, y: 0, w: b.w.to_i64(), h: b.h.to_i64() }
+    }
+}
+
+/// What concerns no window of the host's goes to it too: the apps and their keyboard are there.
+fn Host.mirror_command(mut h: Host, c: host.api.Command) {
+    let said: host.api.Command = match c {
+        // over, or keys for, no window of the host's
+        .Motion { .. } => .Motion { win: 0u32, x: 0.0, y: 0.0 }
+        .Focus { .. } => .Focus { win: 0u32 }
+        // a window that is gone by now
+        .Resize { .. } | .Large { .. } | .Close { .. } | .Scale { .. } | .Taken { .. } => return
+        _ => c
+    }
+    h.far_queue(h.mirror.link, .Command { c: said })
+}
+
+/// Sends the host what waits for it: how far we have read, and the commands. Never waits.
+pub fn Host.mirror_say(mut h: Host) needs { host.wire.Server } {
+    if h.mirror.lost || !h.mirror.greeted { return }
+    if h.mirror.settled > h.mirror.told {
+        h.mirror.out.push(host.far.packet(.Got { n: h.mirror.settled }))
+        h.mirror.told = h.mirror.settled
+    }
+    let none: Vec<i32> = []
+    for _turn in 0..2 {
+        let sent: u64 = 0
+        while sent < h.mirror.out.len() && host.wire.Server.link_send(h.mirror.fd, h.mirror.out[sent].view_of(), none.view_of()) == host.wire.SENT { sent += 1 }
+        let rest: Vec<Vec<u8>> = []
+        for i in sent..h.mirror.out.len() { rest.push(h.mirror.out[i].clone()) }
+        h.mirror.out = move rest
+        if !h.mirror.out.is_empty() { return }
+        // taken only when the socket took all before: a motion that waits is replaced by a newer one
+        for m in h.far_out(h.mirror.link) { if m is .Command { c } { h.mirror.out.push(host.far.packet(.Command { c })) } }
+    }
+}
+
+/// The host is gone: its windows and buffers go. The socket's number stays, quiet, for the loop that waits on it.
+fn Host.mirror_lost(mut h: Host, why: str) needs { host.wire.Server, host.wire.Wire } {
+    h.mirror.lost = true
+    host.wire.Server.say("desk: $why; its apps are not shown\n")
+    h.far_unlink(h.mirror.link)
+    for b in h.buffers {
+        host.wire.Wire.close(b.fd)
+        h.dead.push(b.id)
+    }
+    h.buffers.clear()
+    h.mirror.out.clear()
+    host.wire.Server.link_deaden(h.mirror.fd)
+    h.changes += 1
+}
+
+/// Closes the link and what came over it.
+pub fn Host.mirror_close(mut h: Host) needs { host.wire.Server } {
+    for b in h.buffers { host.wire.Server.link_close(b.fd) }
+    h.buffers.clear()
+    host.wire.Server.link_close(h.mirror.fd)
+}

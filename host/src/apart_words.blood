@@ -1,0 +1,185 @@
+/// What a desk and `desk --host` on the same computer say to each other (`--host-apart`), as plain data: no I/O
+/// here. One packet is one message: its kind, then its body, in far_words.blood's forms, and every number and
+/// size is checked in the same way. A card buffer's descriptor travels beside its `Buffer` (wire_sock.blood).
+/// The messages from the host are numbered by their order, from 1.
+namespace host.far
+
+/// The version of these forms; each side's hello says it.
+pub const APART_VERSION: u32 = 1
+/// The most of a title or an app id, and of the kinds of picture a card takes.
+const MOST_NAME: u64 = 4096
+const MOST_FORMATS: u64 = 256
+
+/// A surface and the card buffer that is its picture now.
+@derive(Copy)
+pub struct Shown { surface: u64, buffer: u64 }
+
+pub enum Local {
+    /// The host's first: the socket its apps connect to.
+    HostHello { socket: str }
+    /// The desk's first: its graphics card.
+    DeskHello { card: host.api.Card }
+    /// A buffer of the card, once a desk and before a window names it; `b.fd` is -1, the descriptor comes beside.
+    Buffer { b: host.api.Buffer, flipped: bool }
+    BufferGone { id: u64 }
+    /// A window as it now is (no `pieces`), its app's process, and the buffer of each of its surfaces.
+    Window { pid: i32, w: host.far.Window, shown: Vec<Shown> }
+    Gone { win: u32 }
+    /// The desk reads nothing older than the host's message `n` any more.
+    Got { n: u64 }
+    Command { c: host.api.Command }
+    /// The host has said all there is.
+    All
+}
+
+/// The start of `s`, at most `most` bytes, not cut inside a character.
+fn cut(s: str, most: u64) -> str {
+    let n = std.num.min(s.len(), most)
+    while !s.is_char_boundary(n) { n -= 1 }
+    s[0..n].clone()
+}
+
+/// The bytes of one packet.
+pub fn packet(m: Local) -> Vec<u8> {
+    let out: Vec<u8> = []
+    match m {
+        .HostHello { socket } => {
+            out.push(1u8)
+            words(mut out, [MAGIC, APART_VERSION])
+            text(mut out, socket)
+        }
+        .DeskHello { card } => {
+            out.push(2u8)
+            words(mut out, [MAGIC, APART_VERSION])
+            out.push_u64_le(card.device)
+            text(mut out, card.node)
+            let n = std.num.min(card.formats.len(), MOST_FORMATS)
+            words(mut out, [n.to_u32()])
+            for i in 0..n {
+                let f = card.formats[i]
+                words(mut out, [f.fourcc, f.planes])
+                out.push_u64_le(f.modifier)
+            }
+        }
+        .Buffer { b, flipped } => {
+            out.push(3u8)
+            out.push_u64_le(b.id)
+            out.push_u64_le(b.size)
+            out.push_u64_le(b.modifier)
+            words(mut out, [b.w, b.h, b.fourcc, b.offset, b.stride, flag(flipped)])
+        }
+        .BufferGone { id } => {
+            out.push(4u8)
+            out.push_u64_le(id)
+        }
+        .Window { pid, w, shown } => {
+            out.push(5u8)
+            words(mut out, [signed(pid.to_i64()), shown.len().to_u32()])
+            for s in shown {
+                out.push_u64_le(s.surface)
+                out.push_u64_le(s.buffer)
+            }
+            let window = w.clone()
+            window.title = cut(window.title, MOST_NAME)
+            window.app_id = cut(window.app_id, MOST_NAME)
+            window.pieces = []
+            // as far_words says a window, without its length and kind
+            let said = bytes(.Window { w: move window })
+            out.push_bytes(said.view_of()[5..said.len()])
+        }
+        .Gone { win } => {
+            out.push(6u8)
+            words(mut out, [win])
+        }
+        .Got { n } => {
+            out.push(7u8)
+            out.push_u64_le(n)
+        }
+        .Command { c } => {
+            out.push(8u8)
+            command(mut out, c)
+        }
+        .All => out.push(9u8)
+    }
+    out
+}
+
+fn Reader.version(mut r: Reader) fails { Bad } {
+    if r.word()? != MAGIC { fail Bad { why: "that is not omaplane" } }
+    let version = r.word()?
+    if version != APART_VERSION { fail Bad { why: "the other side speaks version $version of this link, this one $APART_VERSION" } }
+}
+
+fn Reader.card(mut r: Reader) -> host.api.Card fails { Bad } {
+    let device = r.long()?
+    let node = r.text()?
+    // it is opened: nothing but a graphics card's render node
+    if !node.starts_with("/dev/dri/") || node.contains("..") || node.len() > 64 { fail Bad { why: "a card that is none" } }
+    let formats: Vec<host.api.Format> = []
+    for _ in 0..r.upto(MOST_FORMATS)? {
+        let fourcc = r.word()?
+        let planes = r.word()?
+        formats.push(host.api.Format { fourcc, planes, modifier: r.long()? })
+    }
+    host.api.Card { device, node, formats }
+}
+
+fn Reader.buffer(mut r: Reader) -> Local fails { Bad } {
+    let id = r.long()?
+    let size = r.long()?
+    let modifier = r.long()?
+    let w = r.upto(MOST_SIDE)?
+    let h = r.upto(MOST_SIDE)?
+    let fourcc = r.word()?
+    let offset = r.word()?
+    let stride = r.word()?
+    let flipped = r.on()?
+    // as the host holds an app to (buffers.blood): one plane of four bytes a pixel inside its file
+    if w == 0 || h == 0 || stride.to_u64() < w * 4 || stride > 1048576 || offset.to_u64() + stride.to_u64() * h > size {
+        fail Bad { why: "a buffer that does not fit its file" }
+    }
+    .Buffer { b: host.api.Buffer { id, fd: -1i32, size, w: w.to_u32(), h: h.to_u32(), fourcc, modifier, offset, stride }, flipped }
+}
+
+fn Reader.local(mut r: Reader) -> Local fails { Bad } {
+    let kind = r.byte()?
+    let m: Local = if kind == 1 {
+        r.version()?
+        Local.HostHello { socket: r.text()? }
+    } else if kind == 2 {
+        r.version()?
+        Local.DeskHello { card: r.card()? }
+    } else if kind == 3 {
+        r.buffer()?
+    } else if kind == 4 {
+        Local.BufferGone { id: r.long()? }
+    } else if kind == 5 {
+        let pid = r.signed()?.to_i32()
+        let shown: Vec<Shown> = []
+        for _ in 0..r.upto(MOST_LAYERS)? {
+            let surface = r.long()?
+            shown.push(Shown { surface, buffer: r.long()? })
+        }
+        let w = r.window()?
+        if !w.pieces.is_empty() { fail Bad { why: "pixels where there are none" } }
+        Local.Window { pid, w, shown }
+    } else if kind == 6 {
+        Local.Gone { win: r.word()? }
+    } else if kind == 7 {
+        Local.Got { n: r.long()? }
+    } else if kind == 8 {
+        Local.Command { c: r.command()? }
+    } else if kind == 9 {
+        Local.All
+    } else {
+        fail Bad { why: "no such message ($kind)" }
+    }
+    if r.left() != 0 { fail Bad { why: "a message longer than what it says" } }
+    m
+}
+
+/// The message of one packet.
+pub fn parse(packet: [u8]) -> Local fails { Bad } {
+    let r = Reader { b: packet.to_vec() }
+    r.local()?
+}
