@@ -57,7 +57,11 @@ tools/console.sh                                                   # the console
 tools/pointer.sh                                   # the pointer's shape, ours and an app's, also lying on the surface (needs foot)
 tools/screens.sh                                   # the window layer with three screens: unplug, plug in, the pointer across
 tools/views.sh                                     # a window on each of three screens: the setting on and off, a camera each, keys, undo, a screen goes, a restart
+tools/reach.sh                                     # a shadow and a lamp that reach into a view from outside, and a far view that draws nothing
 ```
+
+`desk --check-views` (the window checks run with it) builds every resting view anew and names what differs from
+what it last sent: a picture that should have been drawn.
 
 **How to test.** A rule about places, heights, order, snapping, sizes, undo, search, menus, camera or settings is a
 unit test in Blood (`src/*_tests.blood`, `blood test`, no window); where it has to hold after any run of moves, a
