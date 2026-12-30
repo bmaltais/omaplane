@@ -14,7 +14,7 @@ start=$SECONDS
 mkdir -p build
 timeout 300 tools/build.sh >build/build.log 2>&1 || { cat build/build.log; exit 1; }
 # the plane's rules are for every object alike: they name no kind
-alike() { ! grep -n -i -E 'console|cube|slab|window|thing\b' src/{object,pick,history,keeping,menu_rows}.blood | grep -v -E ':\s*//'; }
+alike() { ! grep -n -i -E 'console|cube|slab|window|(^|[^oe])thing\b' src/{object,pick,history,keeping,menu_rows}.blood | grep -v -E ':\s*//'; }
 # the apps that come with the desk are named where they are listed (src/bundled.blood) and nowhere else
 unnamed() {
   local f files=()
