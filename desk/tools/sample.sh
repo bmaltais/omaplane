@@ -16,7 +16,7 @@ source "$(dirname "$0")/window.sh"
 
 entries() {
   # it writes the made-up places the weather part reads
-  [ -x ../apps/weather/build/check ] || (cd ../apps/weather && "${OMAPLANE_BLOOD:-$HOME/.local/share/omaplane-blood}/blood/blood" build weather.check.main -o build/check --release)
+  [ -x ../apps/weather/build/check ] || (cd ../apps/weather && "${OMAPLANE_BLOOD:-$HOME/.local/share/omaplane-blood}/blood/blood" build programs.weather.main -o build/check --release)
 }
 # what follows the word $1 on the things line, and the place of the sun's spot
 thing() { last things | sed "s/.* $1 \([^ ]*\).*/\1/; s/\.0\b//g"; }

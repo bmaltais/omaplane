@@ -1,0 +1,164 @@
+/// The desk's windows, one on each screen, and their views. The view being worked on is `p.v`, so that all that is
+/// about one view reads it there; its place in the list holds a blank meanwhile, so that each view is there once.
+namespace desk.app
+
+/// A window, and what the loop keeps for its view.
+struct Looking {
+    /// Its number, its target on the card (0: none yet) and the screen it was opened on ("": whichever).
+    n: u32
+    target: u32 = 0
+    screen: str = ""
+    view: Viewer
+    /// A picture is wanted; one is on its way and its frame has not come.
+    dirty: bool = false
+    waiting: bool = false
+    fullscreen: bool = true
+    /// When the last picture of a movement was drawn (0: at rest), and when a frame was last asked for.
+    last: u64 = 0
+    asked_at: u64 = 0
+    /// The window's size, when the card has had no room for it.
+    want: Option<(u32, u32)> = .None
+}
+
+/// Works on the view of window `i` from now.
+fn Page.turn_to(mut p: Page, i: u64) {
+    if i == p.at || i >= p.views.len() { return }
+    let at = p.at
+    std.mem.swap(mut p.v, mut p.views[at].view)
+    std.mem.swap(mut p.v, mut p.views[i].view)
+    p.at = i
+}
+
+/// The place in the list of window `n`.
+fn Page.window_at(p: Page, n: u32) -> Option<u64> {
+    for i in 0..p.views.len() { if p.views[i].n == n { return .Some(i) } }
+    .None
+}
+
+/// What a change of what all see makes old in a view.
+fn Page.all_old(mut p: Page) {
+    p.v.parts_old = true
+    p.v.solid_old = true
+    p.v.ink_old = true
+    p.v.globals_old = true
+    p.v.apps_old = true
+    p.v.map_old = true
+    p.v.things_old = true
+    p.v.front.old = true
+    p.v.overview.old = true
+    p.trays_old()
+}
+
+/// Something on the plane, or in what all views show, has changed: the other views build and draw again.
+fn Page.others_old(mut p: Page) {
+    if p.views.len() < 2 { return }
+    let back = p.at
+    let reduced = p.v.anim.reduced
+    for i in 0..p.views.len() {
+        if i == back { continue }
+        p.turn_to(i)
+        p.v.anim.reduced = reduced
+        p.all_old()
+        p.views[i].dirty = true
+    }
+    p.turn_to(back)
+}
+
+/// After the plane has heard of the apps: the other views let go of what is gone, and do what waited for an app.
+fn Page.others_settle(mut p: Page) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    if p.views.len() < 2 { return }
+    let back = p.at
+    for i in 0..p.views.len() {
+        if i == back { continue }
+        p.turn_to(i)
+        let still = p.view_left_alone()
+        p.settle_large()
+        p.settle_hands()
+        p.frame_first()
+        p.serve_wanted(still)
+    }
+    p.turn_to(back)
+    p.others_old()
+}
+
+/// What any view shows.
+fn Page.in_sight_anywhere(mut p: Page) -> Vec<u32> {
+    let back = p.at
+    let out = p.in_sight()
+    for i in 0..p.views.len() {
+        if i == back { continue }
+        p.turn_to(i)
+        for win in p.in_sight() { if !out.contains(win) { out.push(win) } }
+    }
+    p.turn_to(back)
+    out
+}
+
+/// What a hand of one view holds and moves.
+fn held_by(hands: Hands, mut held: u32, mut moved: Vec<u32>) {
+    if hands.hold is .Move { win, .. } {
+        if held == 0 { held = win }
+        moved.push(win)
+        for id in hands.riders { moved.push(id) }
+    }
+    if hands.hold is .Size { win, .. } { moved.push(win) }
+}
+
+/// The keyboard is in window `i`: keys held for the view that had it are let go, and the apps hear who has them
+/// from this one.
+fn Page.keys_to(mut p: Page, i: u64) needs { host.wire.Wire, host.wire.Server } {
+    if i == p.keys_at || i >= p.views.len() { return }
+    let back = p.at
+    p.turn_to(p.keys_at)
+    p.release_keys()
+    p.turn_to(i)
+    p.keys_at = i
+    p.v.hands.told = std.u32.MAX
+    p.tell_keys()
+    p.turn_to(back)
+}
+
+/// Another view like the one at hand, to be moved on its own.
+fn Page.new_view(p: Page) -> Viewer {
+    let view = fresh_view(p.v.board)
+    view.w = p.v.w
+    view.h = p.v.h
+    view.camera = p.v.camera
+    view.framed = p.v.framed
+    view.anim.reduced = p.v.anim.reduced
+    view.scene.say = p.v.scene.say.clone()
+    view.scene.lettering = p.v.scene.lettering
+    view.hud.off = p.v.hud.off
+    view
+}
+
+/// Closes window `i` and ends its view; never the last one.
+fn Page.end_view(mut p: Page, win: u64, g: u64, i: u64) needs { desk.ffi.Win, desk.ffi.Gpu, host.wire.Wire, host.wire.Server, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    if p.views.len() < 2 || i >= p.views.len() { return }
+    let other: u64 = if i == 0 { 1 } else { 0 }
+    p.turn_to(i)
+    p.release_keys()
+    p.let_fall()
+    p.app_leave()
+    let _ = p.restore_large()
+    p.turn_to(other)
+    // the card lets go of the window before it goes
+    if g != 0 && p.views[i].target != 0 {
+        let _ = desk.ffi.Gpu.choose(g, p.views[other].target)
+        desk.ffi.Gpu.remove(g, p.views[i].target)
+    }
+    let n = p.views[i].n
+    desk.ffi.Win.close(win, n)
+    p.views.retain { v => v.n != n }
+    if p.at > i { p.at -= 1 }
+    if p.keys_at == i {
+        p.keys_at = p.at
+        p.v.hands.told = std.u32.MAX
+        p.tell_keys()
+    } else if p.keys_at > i {
+        p.keys_at -= 1
+    }
+    p.all_old()
+    p.views[p.at].dirty = true
+    p.others_old()
+}

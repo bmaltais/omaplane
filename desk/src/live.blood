@@ -11,6 +11,12 @@ const FIRST_WORD_MS: u64 = 200
 /// A window that has drawn no frame for this long is not on the screen: its meters rest, ns.
 const UNSEEN_NS: u64 = 1000000000
 
+/// Between two tries of a paced window that could not take its picture, ms.
+const PACE_WAIT: i32 = 2
+
+/// The earlier of two moments; 0 is none.
+fn sooner(a: u64, b: u64) -> u64 { if a == 0 || (b != 0 && b < a) { b } else { a } }
+
 fn wait_ms(until: u64) -> i32 {
     if until == 0 { return -1 }
     let now = std.perf.now_ns()
@@ -155,9 +161,8 @@ fn live(mut p: Page, o: Opts, move films: Vec<Movie>, jobs: std.sync.Channel<Ico
     let g: u64 = 0
     // what was last said of what the program holds, by name (--stats, for the checks)
     let said: Map<str, str> = Map.new()
-    // the files the window wakes for, and when it last asked for a frame
+    // the files the window wakes for
     let watched: Vec<i32> = []
-    let asked_at: u64 = 0
     // before what is kept of the objects, which may still say a setting (keeping.blood)
     let filed = p.settings.lines()
     // a film starts from the desk as shipped and leaves the person's own as it was
@@ -172,43 +177,35 @@ fn live(mut p: Page, o: Opts, move films: Vec<Movie>, jobs: std.sync.Channel<Ico
     let written = p.plane.written()
     p.meet_sound()
     if filming { p.film_opens(films[0]) }
+    p.open_views(win, o.all_screens && !scripted)
     // when the things next move (0: none does, or a picture is still on its way), and whether they just did
     let turning: u64 = 0
     let turned = false
-    let fullscreen = true
-    let dirty = false
-    let waiting = false
     let frames: u64 = 0
-    // when the last picture of a movement was drawn (0: at rest), and when the meters next move
-    let last: u64 = 0
+    // when the plane was last moved on, and when the meters next move
+    let plane_at: u64 = 0
     let meters: u64 = 0
+    // the window the pointer was last heard in, and whether a picture could not be taken just now
+    let pointer: u32 = 0
+    let held_back = false
     // when a slab without a window is next looked at (0: there is none)
     let tick: u64 = 0
-    // when what the card had no room for is next asked for (0: nothing), and the window's size when that is it
+    // when what the card had no room for is next asked for (0: nothing)
     let again: u64 = 0
-    let want: Option<(u32, u32)> = .None
     // processor time spent on the apps' pictures since the last frame that showed one, ns
     let spent: u64 = 0
     let ev = desk.ffi.Event { kind: 0, key: 0, ch: 0, code: 0, mods: 0, x: 0.0, y: 0.0 }
     while true {
         if tick == 0 { tick = p.plane.due() }
-        let next = if meters == 0 || (tick != 0 && tick < meters) { tick } else { meters }
-        let due = p.v.pointing.due
-        let next = if next == 0 || (due != 0 && due < next) { due } else { next }
-        let due = p.menu_deadline()
-        let next = if next == 0 || (due != 0 && due < next) { due } else { next }
-        let due = p.v.dnd.due
-        let next = if next == 0 || (due != 0 && due < next) { due } else { next }
-        let due = p.hud_deadline()
-        let next = if next == 0 || (due != 0 && due < next) { due } else { next }
-        let due = p.v.overview.due
-        let next = if next == 0 || (due != 0 && due < next) { due } else { next }
-        let due = p.v.sharp.due
-        let next = if next == 0 || (due != 0 && due < next) { due } else { next }
-        let due = p.plane.feed_due()
-        let next = if next == 0 || (due != 0 && due < next) { due } else { next }
-        let next = if next == 0 || (turning != 0 && turning < next) { turning } else { next }
-        let next = if next == 0 || (again != 0 && again < next) { again } else { next }
+        let next = sooner(tick, meters)
+        // what each view waits for, and a frame that does not come: the meters are to be told
+        for i in 0..p.views.len() {
+            p.turn_to(i)
+            let unseen = if p.views[i].waiting && p.mixer.metering { p.views[i].asked_at + UNSEEN_NS } else { 0u64 }
+            for due in [p.v.pointing.due, p.menu_deadline(), p.v.dnd.due, p.hud_deadline(), p.v.overview.due, unseen] { next = sooner(next, due) }
+        }
+        p.turn_to(p.keys_at)
+        for due in [p.sharp.due, p.plane.feed_due(), turning, again] { next = sooner(next, due) }
         // a closed console holds no connection
         if !p.plane.console_open() && p.mixer.holds() {
             p.mixer.shut()
@@ -216,8 +213,13 @@ fn live(mut p: Page, o: Opts, move films: Vec<Movie>, jobs: std.sync.Channel<Ico
         }
         // another sound system, bus or feed, or none: what is waited on
         let sound_fd = p.mixer.fd()
-        // the last: the clock's next minute
-        let files: Vec<i32> = [apps_fd, sound_fd, p.mixer.player_fd(), p.clock_file()]
+        let files: Vec<i32> = [apps_fd, sound_fd, p.mixer.player_fd()]
+        // and each view's clock: its next minute
+        for i in 0..p.views.len() {
+            p.turn_to(i)
+            files.push(p.clock_file())
+        }
+        p.turn_to(p.keys_at)
         for feed in p.plane.feeds { if feed.fd >= 0 { files.push(feed.fd) } }
         for link in p.plane.links { files.push(link.from) }
         if files != watched {
@@ -225,23 +227,25 @@ fn live(mut p: Page, o: Opts, move films: Vec<Movie>, jobs: std.sync.Channel<Ico
             desk.ffi.Win.watch(win, watched)
         }
         if p.mixer.demo || sound_fd >= 0 || !p.plane.console_open() { p.heard.redial = 0 } else if p.heard.redial == 0 { p.heard.redial = std.perf.now_ns() + REDIAL_PERIOD }
-        let redial = p.heard.redial
-        let next = if next == 0 || (redial != 0 && redial < next) { redial } else { next }
-        // a frame that does not come: the meters are to be told
-        let unseen = if waiting && p.mixer.metering { asked_at + UNSEEN_NS } else { 0u64 }
-        let next = if next == 0 || (unseen != 0 && unseen < next) { unseen } else { next }
+        next = sooner(next, p.heard.redial)
         // while icons are being loaded the loop comes round soon to take them
         let ms = wait_ms(next)
-        let ms = if p.v.front.icons.waiting == 0 { ms } else if ms < 0 { ICON_WAIT } else { std.num.min(ms, ICON_WAIT) }
+        let ms = if p.icons.waiting == 0 { ms } else if ms < 0 { ICON_WAIT } else { std.num.min(ms, ICON_WAIT) }
+        // a paced window that could not take its picture is tried again soon
+        let ms = if !held_back { ms } else if ms < 0 { PACE_WAIT } else { std.num.min(ms, PACE_WAIT) }
         p.clip_out(win)
         // what the last turn queued for another computer goes now; what a full pipe kept back, soon
         let ms = if !p.plane.far_flush() { ms } else if ms < 0 { FAR_WAIT } else { std.num.min(ms, FAR_WAIT) }
         // a film's pictures are taken at its own pace, whatever the desk waits for
         let ms = if filming { films[0].wait() } else if playing { if ms < 0 { LIVE_WAIT } else { std.num.min(ms, LIVE_WAIT) } } else { ms }
         desk.ffi.Win.next(win, ms, mut ev)
+        // the view an event is of; one of no window is for the view with the keyboard, one of a window closed
+        // since is for none
+        let of: Option<u64> = if ev.window == 0 { .Some(p.keys_at) } else { p.window_at(ev.window) }
         if tick != 0 && std.perf.now_ns() >= tick {
             tick = 0
             p.tick_apps()
+            if p.stale() { p.others_settle() }
         }
         if p.heard.redial != 0 && std.perf.now_ns() >= p.heard.redial {
             p.heard.redial = 0
@@ -250,36 +254,49 @@ fn live(mut p: Page, o: Opts, move films: Vec<Movie>, jobs: std.sync.Channel<Ico
         if !filming && meters != 0 && std.perf.now_ns() >= meters {
             if p.mixer.demo { p.plane.model.clock += 1.0 / METER_HZ } else { p.show_levels() }
             p.v.ink_old = true
-            dirty = true
+            p.views[p.keys_at].dirty = true
+            p.others_old()
             meters = 0
         }
         if !filming && turning != 0 && std.perf.now_ns() >= turning {
             let now = std.perf.now_ns()
             p.step_things(std.f32.min((now - p.moved_at).to_f32() / 1000000000.0, 0.05))
             p.moved_at = now
+            p.others_old()
             turning = 0
             turned = true
         }
-        p.menu_due()
-        p.drag_due()
-        p.hud_due()
-        p.overview_due()
+        for i in 0..p.views.len() {
+            p.turn_to(i)
+            p.menu_due()
+            p.drag_due()
+            p.hud_due()
+            p.overview_due()
+        }
+        p.turn_to(p.keys_at)
         p.sharpen(times)
         if again != 0 && std.perf.now_ns() >= again {
             again = 0
             desk.ffi.Gpu.again(g)
             p.plane.retry()
-            if want is .Some(size) && p.window_size(g, size.0, size.1) { want = .None }
-            dirty = true
+            for i in 0..p.views.len() {
+                p.turn_to(i)
+                if p.views[i].want is .Some(size) && desk.ffi.Gpu.choose(g, p.views[i].target) && p.window_size(g, size.0, size.1) { p.views[i].want = .None }
+                p.views[i].dirty = true
+            }
         }
+        p.turn_to(of ?? p.keys_at)
+        let at = p.at
         let was = p.plane.model
         let seat = p.v.seat
-        let kind = ev.kind
+        let kind = if of.is_none() { desk.ffi.TIMER } else { ev.kind }
         if kind == desk.ffi.CLOSE {
-            break
+            if p.views.len() < 2 { break }
+            p.end_view(win, g, at)
         } else if kind == desk.ffi.SIZE {
             let w = ev.x.to_u32()
             let h = ev.y.to_u32()
+            let n = p.views[at].n
             if filming {
                 // the film's own size, drawn beside the window: what sway makes of that is no matter
                 if g == 0 {
@@ -289,67 +306,110 @@ fn live(mut p: Page, o: Opts, move films: Vec<Movie>, jobs: std.sync.Channel<Ico
                         std.sys.Stdio.eprintln("no graphics device")
                         break
                     }
+                    p.views[at].target = 1
                     if p.plane.apps is .Some(apps) && desk.ffi.Imports.card(g) is .Some(card) { apps.card(move card) }
                 }
             } else if g == 0 {
                 let _ = p.window_size(0, w, h)
-                g = desk.ffi.Gpu.open(desk.ffi.Win.display(win), desk.ffi.Win.surface(win), p.v.w, p.v.h)
+                g = desk.ffi.Gpu.open(desk.ffi.Win.display(win), desk.ffi.Win.surface_of(win, n), p.v.w, p.v.h)
                 if g == 0 {
                     std.sys.Stdio.eprintln("no graphics device")
                     break
                 }
+                p.views[at].target = 1
                 if times { desk.ffi.Gpu.timing(g, 1) }
                 // apps may keep their pictures on this card; said before any app is started
                 if p.plane.apps is .Some(apps) && desk.ffi.Imports.card(g) is .Some(card) { apps.card(move card) }
+            } else if p.views[at].target == 0 {
+                let _ = p.window_size(0, w, h)
+                p.views[at].target = desk.ffi.Gpu.add(g, desk.ffi.Win.display(win), desk.ffi.Win.surface_of(win, n), p.v.w, p.v.h)
+                if p.views[at].target == 0 { std.sys.Stdio.eprintln("desk: no room on the card for the window of ${p.views[at].screen}") }
+            }
+            // with several windows none waits for another to give a picture back
+            if !filming && desk.ffi.Gpu.choose(g, p.views[at].target) && p.views.len() > 1 && !desk.ffi.Gpu.paced(g, true) {
+                std.sys.Stdio.eprintln("desk: the window of ${p.views[at].screen} may hold the others up")
             }
             // with no room for the new size the old one is shown until there is
-            want = if filming || p.window_size(g, w, h) { .None } else { .Some((w, h)) }
-            dirty = true
+            p.views[at].want = if filming || (desk.ffi.Gpu.choose(g, p.views[at].target) && p.window_size(g, w, h)) { .None } else { .Some((w, h)) }
+            p.views[at].dirty = true
         } else if kind == desk.ffi.SCREENS || kind == desk.ffi.SCALE {
-            // one window on whichever screen: nothing to do yet but to say it
-            if stats { tell(mut said, "screens", desk.ffi.screens_line(desk.ffi.Win.screens(win)))? }
+            let screens = desk.ffi.Win.screens(win)
+            if stats { tell(mut said, "screens", desk.ffi.screens_line(screens))? }
+            // a screen that is gone takes its view with it; one that comes gets none yet
+            let names: Vec<str> = []
+            for s in screens { names.push(s.name.clone()) }
+            let i: u64 = 0
+            while i < p.views.len() {
+                if p.views.len() > 1 && !p.views[i].screen.is_empty() && !names.contains(p.views[i].screen) { p.end_view(win, g, i) } else { i += 1 }
+            }
         } else if kind == desk.ffi.CLIP {
             p.clip_in(win)
         } else if kind == desk.ffi.FRAME {
-            waiting = false
+            p.views[at].waiting = false
             if times && p.v.pointing.drawn != 0 {
                 let lag = (std.perf.now_ns() - p.v.pointing.drawn) / 1000
                 let first = (std.perf.now_ns() - p.v.pointing.drawn_first) / 1000
                 std.sys.Stdio.write_out("pointer frame: shown $lag us after the newest move it holds, $first us after the first, processor ${p.v.pointing.cost} us, card ${desk.ffi.Gpu.time(g) / 1000} us\n")?
                 p.v.pointing.drawn = 0
             }
-        } else {
+        } else if of.is_some() {
+            if ev.window != 0 {
+                if kind == desk.ffi.KEY || kind == desk.ffi.KEY_UP || kind == desk.ffi.MODS || kind == desk.ffi.DOWN || kind == desk.ffi.RIGHT_DOWN { p.keys_to(at) }
+                if kind == desk.ffi.MOTION || kind == desk.ffi.DOWN { pointer = ev.window }
+            }
             let t0 = std.perf.now_ns()
             // a film's input is its script's: the person's is not heard, only the apps
             if !scripted || kind == desk.ffi.WATCHED || kind == desk.ffi.CLIP { p.window_event(win, ev)? }
             if kind == desk.ffi.WATCHED { spent += std.perf.now_ns() - t0 }
             if p.quit { break }
-        }
-        if p.v.fullscreen != fullscreen {
-            fullscreen = p.v.fullscreen
-            desk.ffi.Win.fullscreen(win, fullscreen)
+            // what the pointer drew on the plane goes as it leaves for another window
+            if kind == desk.ffi.LEAVE && p.views.len() > 1 {
+                p.v.pointing.told = .None
+                p.v.pointing.due = 0
+                p.lay_down(false)
+                p.views[at].dirty = true
+            }
+            if p.views.len() > 1 && kind != desk.ffi.TIMER && p.touched_plane(kind, was) { p.others_old() }
         }
         p.plane.far_mind()
+        p.turn_to(p.keys_at)
         // after anything that may have read from the apps: their pictures go to the card before a frame
         if g != 0 && p.plane.stale() {
             let t0 = std.perf.now_ns()
-            p.sync_apps(g)
+            p.apps_heard(g)
             spent += std.perf.now_ns() - t0
             if times { p.tell_sharp()? }
         }
         // their feeds come and go with the things, and what they have said is taken in
         p.feed_mind()
-        p.point_shape(win, stats)?
-        p.v.front.icons.pump(jobs, done, if p.plane.launchers.is_empty() { 0 } else { p.plane.launchers[0].generation })
+        if p.v.things_old { p.others_old() }
+        p.icons.pump(jobs, done, if p.plane.launchers.is_empty() { 0 } else { p.plane.launchers[0].generation })
         if playing && started && !p.live_turn(win, mut films[0])? { break }
-        p.drag_mind()
-        p.inside_mind()
-        p.clock_mind()
-        p.hud_mind()
-        p.clock_arm()
-        p.overview_mind()
         p.ambient_mind(voices)
-        if p.changed(was, seat) || p.stale() || p.v.apps_old { dirty = true }
+        // whether the console is seen anywhere, a thing moves anywhere, and some window can take a picture
+        let heard = false
+        let running = false
+        let free = false
+        for i in 0..p.views.len() {
+            p.turn_to(i)
+            if p.v.fullscreen != p.views[i].fullscreen {
+                p.views[i].fullscreen = p.v.fullscreen
+                desk.ffi.Win.fullscreen_of(win, p.views[i].n, p.v.fullscreen, p.views[i].screen)
+            }
+            if p.views.len() < 2 || p.views[i].n == pointer { p.point_shape(win, stats)? }
+            p.drag_mind()
+            p.inside_mind()
+            p.clock_mind()
+            p.hud_mind()
+            p.clock_arm()
+            p.overview_mind()
+            if p.changed(was, if i == at { seat } else { p.v.seat }) || p.stale() || p.v.apps_old { p.views[i].dirty = true }
+            let unseen = p.views[i].waiting && std.perf.now_ns() >= p.views[i].asked_at + UNSEEN_NS
+            if !unseen && p.console_in_view() { heard = true }
+            if p.things_running() { running = true }
+            if !p.views[i].waiting { free = true }
+        }
+        p.turn_to(p.keys_at)
         if !scripted {
             let unkept = p.keep(mut written)
             if !unkept.is_empty() { std.sys.Stdio.write_out("not kept: $unkept\n")? }
@@ -362,7 +422,7 @@ fn live(mut p: Page, o: Opts, move films: Vec<Movie>, jobs: std.sync.Channel<Ico
         p.tell_console()
         p.mixer.flush()
         // levels are read only while the console is seen
-        p.mixer.meter(!p.mixer.demo && p.console_in_view() && !(waiting && std.perf.now_ns() >= asked_at + UNSEEN_NS))
+        p.mixer.meter(!p.mixer.demo && heard)
         // made-up meters move only while it plays, real ones when a level has moved
         let still = if p.mixer.demo { p.v.board || p.plane.model.v[desk.scene.PLAYING.to_u64()] == 0.0 } else { !p.heard.fresh }
         if still {
@@ -372,11 +432,12 @@ fn live(mut p: Page, o: Opts, move films: Vec<Movie>, jobs: std.sync.Channel<Ico
         }
         // a thing that moves where it is seen asks for a picture some sixty times a second, each once the last
         // one has been taken; else nothing is drawn for it
-        if !p.things_running() {
+        if !running {
             turning = 0
-        } else if turning == 0 && !waiting {
+        } else if turning == 0 && free {
             turning = std.num.max(p.moved_at + THING_PERIOD, 1)
         }
+        held_back = false
         if filming {
             if g != 0 && films[0].wait() == 0 {
                 if !started {
@@ -386,87 +447,107 @@ fn live(mut p: Page, o: Opts, move films: Vec<Movie>, jobs: std.sync.Channel<Ico
                 }
                 if !p.film_picture(g, win, mut films[0])? { break }
             }
-        } else if dirty && !waiting && g != 0 {
-            let now = std.perf.now_ns()
-            // the first picture of a movement counts as one screen frame, a late one as no more than 50 ms
-            let dt = if last == 0 { 1.0 / 60.0 } else { std.f32.min((now - last).to_f32() / 1000000000.0, 0.05) }
-            p.step(dt)
-            p.v.of_plane.gliding = p.v.camera.moving() || p.flight_moving() || (playing && films[0].moving_now())
-            desk.ffi.Win.frame(win)
-            asked_at = now
-            if p.draw(g) {
-                frames += 1
-                waiting = true
-                if stats {
-                    std.sys.Stdio.write_out("frame $frames\n")?
-                    tell(mut said, "state", p.line())?
-                    tell(mut said, "front", p.front_line())?
-                    tell(mut said, "search", p.search_line())?
-                    for i in 0..p.v.hud.list.len() { tell(mut said, p.v.hud.list[i].id, p.component_line(i))? }
-                    tell(mut said, "hud", p.hud_line())?
-                    tell(mut said, "overview", p.overview_line())?
-                    tell(mut said, "apps", p.apps_line())?
-                    tell(mut said, "sound", if p.mixer.demo { "" } else { p.sound_line() })?
-                    tell(mut said, "console", p.console_line())?
-                    tell(mut said, "things", if p.plane.things.is_empty() && !said.contains_str("things") { "" } else { p.things_line() })?
-                    tell(mut said, "menu", if !p.v.front.menu.up && !said.contains_str("menu") { "" } else { p.menu_line() })?
-                    tell(mut said, "plane", p.list().apps_text())?
-                }
-                if p.plane.pending {
-                    if times {
-                        let cpu = (spent + std.perf.now_ns() - now) / 1000
-                        let card = desk.ffi.Gpu.time(g) / 1000
-                        std.sys.Stdio.write_out("app frame: processor $cpu us, card $card us, ${p.plane.sent} bytes sent\n")?
+        } else if g != 0 {
+            for i in 0..p.views.len() {
+                if !p.views[i].dirty || p.views[i].waiting { continue }
+                p.turn_to(i)
+                if !desk.ffi.Gpu.choose(g, p.views[i].target) { continue }
+                let n = p.views[i].n
+                // which view a line is of, when there are several
+                let of_view: str = if p.views.len() > 1 { "$n." } else { "" }
+                let now = std.perf.now_ns()
+                // the first picture of a movement counts as one screen frame, a late one as no more than 50 ms
+                let last = p.views[i].last
+                let dt = if last == 0 { 1.0 / 60.0 } else { std.f32.min((now - last).to_f32() / 1000000000.0, 0.05) }
+                let since = if p.views.len() < 2 { dt } else if plane_at == 0 { 1.0 / 60.0 } else { std.f32.min((now - plane_at).to_f32() / 1000000000.0, 0.05) }
+                plane_at = now
+                p.step_both(dt, since)
+                p.v.of_plane.gliding = p.v.camera.moving() || p.flight_moving() || (playing && films[0].moving_now())
+                desk.ffi.Win.frame_of(win, n)
+                p.views[i].asked_at = now
+                let drawn = p.draw_now(g)
+                if drawn == 1 {
+                    frames += 1
+                    p.views[i].waiting = true
+                    if stats {
+                        std.sys.Stdio.write_out(if of_view.is_empty() { "frame $frames\n" } else { "frame $frames of window $n\n" })?
+                        tell(mut said, "${of_view}state", p.line())?
+                        tell(mut said, "${of_view}front", p.front_line())?
+                        tell(mut said, "${of_view}search", p.search_line())?
+                        for c in 0..p.v.hud.list.len() { tell(mut said, "$of_view${p.v.hud.list[c].id}", p.component_line(c))? }
+                        tell(mut said, "${of_view}hud", p.hud_line())?
+                        tell(mut said, "${of_view}overview", p.overview_line())?
+                        tell(mut said, "${of_view}apps", p.apps_line())?
+                        tell(mut said, "sound", if p.mixer.demo { "" } else { p.sound_line() })?
+                        tell(mut said, "${of_view}console", p.console_line())?
+                        tell(mut said, "things", if p.plane.things.is_empty() && !said.contains_str("things") { "" } else { p.things_line() })?
+                        tell(mut said, "${of_view}menu", if !p.v.front.menu.up && !said.contains_str("menu") { "" } else { p.menu_line() })?
+                        tell(mut said, "plane", p.list().apps_text())?
                     }
-                    spent = 0
-                    p.plane.sent = 0
+                    if p.plane.pending {
+                        if times {
+                            let cpu = (spent + std.perf.now_ns() - now) / 1000
+                            let card = desk.ffi.Gpu.time(g) / 1000
+                            std.sys.Stdio.write_out("app frame: processor $cpu us, card $card us, ${p.plane.sent} bytes sent\n")?
+                        }
+                        spent = 0
+                        p.plane.sent = 0
+                    }
+                    if times && p.v.camera.moving() {
+                        std.sys.Stdio.write_out("camera frame: card ${desk.ffi.Gpu.time(g) / 1000} us\n")?
+                    }
+                    if times && turned {
+                        let cpu = (std.perf.now_ns() - now) / 1000
+                        let card = desk.ffi.Gpu.time(g) / 1000
+                        std.sys.Stdio.write_out("thing frame: processor $cpu us, card $card us\n")?
+                    }
+                    turned = false
+                    if p.v.pointing.moved != 0 {
+                        p.v.pointing.drawn = p.v.pointing.newest
+                        p.v.pointing.drawn_first = p.v.pointing.moved
+                        p.v.pointing.cost = (std.perf.now_ns() - now) / 1000
+                        p.v.pointing.moved = 0
+                    }
+                    if times && p.v.front.searched != 0 {
+                        let all = (std.perf.now_ns() - p.v.front.searched) / 1000
+                        std.sys.Stdio.write_out("search: ${p.v.front.entries.len()} rows for [${p.v.front.query.text}], found in ${p.v.front.found_in / 1000} us, on screen's way after $all us\n")?
+                    }
+                    p.v.front.searched = 0
+                    // while something moves the next picture is due, built anew; else nothing more is drawn
+                    let moving = p.moving()
+                    p.views[i].dirty = moving
+                    if p.v.anim.moving() { p.v.solid_old = true }
+                    p.views[i].last = if moving { now } else { 0 }
+                    // the apps may draw again; what they had sent meanwhile is next
+                    let shows = p.in_sight()
+                    let seen = p.in_sight_anywhere()
+                    p.plane.shown(shows, move seen)
+                    if p.plane.stale() {
+                        p.apps_heard(g)
+                        if times { p.tell_sharp()? }
+                    }
+                    if p.stale() || p.v.apps_old { p.views[i].dirty = true }
+                    if !(playing && films[0].moving_now()) { p.sharp_look() }
+                    // apps start once there is a desk to stand beside
+                    if !started {
+                        started = true
+                        p.turn_to(p.keys_at)
+                        if p.plane.apps.is_some() && stats { std.sys.Stdio.write_out("socket ${p.plane.socket}\n")? }
+                        if !scripted { p.bring_back() }
+                        for line in o.todo { p.run_line(line, stats) }
+                        p.front_done()?
+                        // what they changed is drawn next
+                        if p.stale() || p.v.apps_old { p.views[p.at].dirty = true }
+                        p.others_old()
+                    }
+                } else if drawn == 2 {
+                    held_back = true
+                } else if desk.ffi.Gpu.short(g) {
+                    // nothing could be drawn for want of room: not before the next try
+                    p.views[i].dirty = false
                 }
-                if times && p.v.camera.moving() {
-                    std.sys.Stdio.write_out("camera frame: card ${desk.ffi.Gpu.time(g) / 1000} us\n")?
-                }
-                if times && turned {
-                    let cpu = (std.perf.now_ns() - now) / 1000
-                    let card = desk.ffi.Gpu.time(g) / 1000
-                    std.sys.Stdio.write_out("thing frame: processor $cpu us, card $card us\n")?
-                }
-                turned = false
-                if p.v.pointing.moved != 0 {
-                    p.v.pointing.drawn = p.v.pointing.newest
-                    p.v.pointing.drawn_first = p.v.pointing.moved
-                    p.v.pointing.cost = (std.perf.now_ns() - now) / 1000
-                    p.v.pointing.moved = 0
-                }
-                if times && p.v.front.searched != 0 {
-                    let all = (std.perf.now_ns() - p.v.front.searched) / 1000
-                    std.sys.Stdio.write_out("search: ${p.v.front.entries.len()} rows for [${p.v.front.query.text}], found in ${p.v.front.found_in / 1000} us, on screen's way after $all us\n")?
-                }
-                p.v.front.searched = 0
-                // while something moves the next picture is due, built anew; else nothing more is drawn
-                dirty = p.moving()
-                if p.v.anim.moving() { p.v.solid_old = true }
-                last = if dirty { now } else { 0 }
-                // the apps may draw again; what they had sent meanwhile is next
-                p.plane.shown(p.in_sight())
-                if p.plane.stale() {
-                    p.sync_apps(g)
-                    if times { p.tell_sharp()? }
-                }
-                if p.stale() || p.v.apps_old { dirty = true }
-                if !(playing && films[0].moving_now()) { p.sharp_look() }
-                // apps start once there is a desk to stand beside
-                if !started {
-                    started = true
-                    if p.plane.apps.is_some() && stats { std.sys.Stdio.write_out("socket ${p.plane.socket}\n")? }
-                    if !scripted { p.bring_back() }
-                    for line in o.todo { p.run_line(line, stats) }
-                    p.front_done()?
-                    // what they changed is drawn next
-                    if p.stale() || p.v.apps_old { dirty = true }
-                }
-            } else if desk.ffi.Gpu.short(g) {
-                // nothing could be drawn for want of room: not before the next try
-                dirty = false
             }
+            p.turn_to(p.keys_at)
         }
         if again == 0 && g != 0 && desk.ffi.Gpu.short(g) { again = std.perf.now_ns() + RETRY_PERIOD }
         p.plane.note_places(p.v.of_plane)
@@ -476,6 +557,46 @@ fn live(mut p: Page, o: Opts, move films: Vec<Movie>, jobs: std.sync.Channel<Ico
     p.plane.end_feeds()
     p.plane.close()
     if g != 0 { desk.ffi.Gpu.close(g) }
+}
+
+/// The window the desk starts with, or with `all` one full screen on each screen (the first one closed).
+fn Page.open_views(mut p: Page, win: u64, all: bool) needs { desk.ffi.Win, std.sys.Env, std.sys.Fs } {
+    let screens: Vec<desk.ffi.OuterScreen> = if all { desk.ffi.Win.screens(win) } else { [] }
+    for s in screens {
+        let n = desk.ffi.Win.add(win, p.v.w, p.v.h, s.name, true)
+        if n == 0 { continue }
+        // the first view is the one at hand, so a blank holds its place
+        let view = if p.views.is_empty() { fresh_view(false) } else { p.new_view() }
+        p.views.push(Looking { n, screen: s.name.clone(), view })
+    }
+    if p.views.is_empty() {
+        p.views.push(Looking { n: desk.ffi.FIRST, view: fresh_view(false) })
+        return
+    }
+    desk.ffi.Win.close(win, desk.ffi.FIRST)
+    for i in 1..p.views.len() {
+        p.turn_to(i)
+        p.dock_read()
+    }
+    p.turn_to(0)
+}
+
+/// Whether an event of kind `kind` may have changed the plane, and not this view alone.
+fn Page.touched_plane(p: Page, kind: u32, was: desk.scene.Model) -> bool {
+    if kind == desk.ffi.FRAME { return false }
+    if kind == desk.ffi.DOWN || kind == desk.ffi.UP || kind == desk.ffi.RIGHT_DOWN || kind == desk.ffi.RIGHT_UP || kind == desk.ffi.BUTTON_DOWN || kind == desk.ffi.BUTTON_UP || kind == desk.ffi.KEY { return true }
+    if !(p.v.hands.hold is .Nothing) || !(p.v.grip is .Nothing) || p.v.drag is .Turn(_) || p.v.drag is .Slide(_) || p.v.things_old { return true }
+    for i in 0..desk.scene.SLOTS { if p.plane.model.v[i] != was.v[i] { return true } }
+    false
+}
+
+/// The apps are heard by the view with the keyboard, which new ones open beside, and then by the rest.
+fn Page.apps_heard(mut p: Page, g: u64) needs { desk.ffi.Shows, desk.ffi.Imports, host.wire.Wire, host.wire.Server, std.sys.Fs, launch.Posix, std.os.Libc, desk.ffi.Proc } {
+    let back = p.at
+    p.turn_to(p.keys_at)
+    p.sync_apps(g)
+    p.others_settle()
+    p.turn_to(back)
 }
 
 /// The window's size, taken when the card has room for pictures of it (`g` 0: the card is not open yet).
