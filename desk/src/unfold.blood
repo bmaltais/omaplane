@@ -1,0 +1,160 @@
+/// A component of the HUD that opens (tab.blood), for any of them: a click opens it; it has the keys and the
+/// pointer while open; a click on its header, anywhere beside it, or Esc closes it, and the app that had the keys
+/// has them again. What it shows and what its spots do are its content's (the clock's: clock_view.blood).
+namespace desk.app
+
+/// Keys: Shift_L to Hyper_R, ISO_Level3_Shift, Num_Lock are no word of their own.
+fn a_modifier(key: u32) -> bool { (key >= 65505 && key <= 65518) || key == 65027 || key == 65407 }
+
+/// How large component `i` is open, if it opens at all.
+fn Page.open_size(p: Page, i: u64) -> Option<[f32; 2]> {
+    match p.of(i) {
+        .Clock => .Some([desk.scene.CLOCK_BODY + p.v.hud.trays[i].shoulder, desk.scene.CLOCK_TALL])
+        _ => .None
+    }
+}
+
+/// Where what can be pressed on it lies, open.
+fn Page.open_spots(p: Page, i: u64) -> Vec<desk.geom.Rect> {
+    let t = p.v.hud.trays[i]
+    match p.of(i) {
+        .Clock => desk.scene.clock_spots(t.unfold.full(t.place, p.v.w.to_f32(), p.v.h.to_f32()), t.shoulder)
+        _ => []
+    }
+}
+
+/// The spot of an open one under `x y`: none before it is all the way open.
+fn Page.spot_under(p: Page, i: u64, x: f32, y: f32) -> Option<u64> {
+    if p.v.hud.trays[i].unfold.far < 1.0 { return .None }
+    let spots = p.open_spots(i)
+    for k in 0..spots.len() { if spots[k].has(x, y) { return .Some(k) } }
+    .None
+}
+
+/// Opens component `i`, if it can; it takes the keys.
+fn Page.unfold(mut p: Page, i: u64) needs { host.wire.Wire, host.wire.Server } {
+    let .Some(size) = p.open_size(i) else { return }
+    let had = p.keys_app()
+    p.take_keys()
+    p.v.hud.back = had
+    p.v.hud.open = .Some(i)
+    p.v.hud.down_on_open = false
+    // the month of today, each time
+    p.v.hud.clock.shift = 0
+    p.v.hud.trays[i].unfold.size = size
+    p.v.hud.trays[i].unfold.open = true
+    p.v.hud.trays[i].old = true
+}
+
+/// Closes the open one. The keys go back with `keys_return`.
+fn Page.fold(mut p: Page) {
+    let .Some(i) = p.v.hud.open else { return }
+    p.v.hud.open = .None
+    p.v.hud.trays[i].unfold.open = false
+    p.v.hud.trays[i].hover = .None
+    p.v.hud.trays[i].pressed = .None
+    p.v.hud.trays[i].over = false
+    p.v.hud.trays[i].old = true
+}
+
+/// The app that had the keys before it opened has them again, unless something else has them by now.
+fn Page.keys_return(mut p: Page) needs { host.wire.Wire, host.wire.Server } {
+    if p.v.hud.open.is_some() { return }
+    // a menu or the search over it has them first
+    if p.v.front.shown { return }
+    let back = p.v.hud.back
+    p.v.hud.back = 0
+    if back == 0 || p.v.hands.keys != 0 { return }
+    if p.plane.slab_index(back).is_some() { p.give_keys(back) }
+    if p.plane.coming_index(back).is_some() { p.want(back, .Keys) }
+}
+
+fn Page.fold_now(mut p: Page) needs { host.wire.Wire, host.wire.Server } {
+    p.fold()
+    p.keys_return()
+}
+
+/// What is left to do after a turn of the loop: something else took the keys or came over it, or closed it.
+fn Page.unfold_due(mut p: Page) needs { host.wire.Wire, host.wire.Server } {
+    if p.v.hud.open.is_some() && (p.v.hands.keys != 0 || p.v.front.shown || p.v.hud.arranging || p.v.hud.carry.is_some()) { p.fold() }
+    p.keys_return()
+}
+
+/// An event while one is open: true when it was the open one's and nothing else is to see it.
+fn Page.open_event(mut p: Page, ev: desk.ffi.Event) -> bool needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    let kind = ev.kind
+    let .Some(i) = p.v.hud.open else { return false }
+    if kind == desk.ffi.KEY {
+        if a_modifier(ev.key) { return true }
+        // undo and the desktop's keys go their way, with it open
+        if ev.mods & (desk.ffi.CTRL | desk.ffi.SUPER | desk.ffi.ALT) != 0 { return false }
+        if ev.key == desk.ffi.XK_ESCAPE {
+            p.fold_now()
+            return true
+        }
+        if p.clock_key(ev.key) { return true }
+        // any other leaves, and is what it would have been
+        p.fold_now()
+        return false
+    }
+    if kind == desk.ffi.MOTION {
+        p.v.at = [ev.x, ev.y]
+        let on = !p.plane_holds() && p.component_covers(i, ev.x, ev.y)
+        if on && !p.v.hud.trays[i].over {
+            // the pointer is no longer on the plane or an app
+            p.leave()
+            p.point_nowhere()
+        }
+        p.v.hud.trays[i].over = on
+        p.open_hover(i, if on { p.spot_under(i, ev.x, ev.y) } else { .None })
+        return on || p.v.hud.down_on_open
+    }
+    if kind == desk.ffi.DOWN || kind == desk.ffi.RIGHT_DOWN || kind == desk.ffi.BUTTON_DOWN {
+        p.v.at = [ev.x, ev.y]
+        if p.plane_holds() { return false }
+        if !p.component_covers(i, ev.x, ev.y) {
+            // as a menu: the press beside it only closes it
+            p.fold_now()
+            if kind == desk.ffi.DOWN { p.v.front.eats_up = true }
+            if kind == desk.ffi.RIGHT_DOWN { p.v.front.eats_right_up = true }
+            return true
+        }
+        if kind == desk.ffi.DOWN {
+            p.v.hud.down_on_open = true
+            if p.spot_under(i, ev.x, ev.y) is .Some(k) {
+                p.v.hud.trays[i].pressed = .Some((k, desk.ffi.LEFT_BUTTON))
+                p.v.hud.trays[i].old = true
+            }
+        }
+        return true
+    }
+    if kind == desk.ffi.UP {
+        if !p.v.hud.down_on_open { return false }
+        p.v.hud.down_on_open = false
+        let .Some(down) = p.v.hud.trays[i].pressed else { return true }
+        p.v.hud.trays[i].pressed = .None
+        p.v.hud.trays[i].old = true
+        if p.spot_under(i, ev.x, ev.y) == .Some(down.0) {
+            p.clock_take(down.0)
+            p.keys_return()
+        }
+        return true
+    }
+    if kind == desk.ffi.RIGHT_UP || kind == desk.ffi.BUTTON_UP { return p.component_covers(i, ev.x, ev.y) }
+    if kind == desk.ffi.WHEEL || kind == desk.ffi.HWHEEL {
+        if p.plane_holds() || !p.component_covers(i, p.v.at[0], p.v.at[1]) { return false }
+        if kind == desk.ffi.WHEEL { p.clock_wheel(ev.y) }
+        return true
+    }
+    if kind == desk.ffi.LEAVE {
+        p.v.hud.trays[i].over = false
+        p.open_hover(i, .None)
+    }
+    false
+}
+
+fn Page.open_hover(mut p: Page, i: u64, k: Option<u64>) {
+    if p.v.hud.trays[i].hover == k { return }
+    p.v.hud.trays[i].hover = k
+    p.v.hud.trays[i].old = true
+}

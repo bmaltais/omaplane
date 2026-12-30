@@ -31,6 +31,11 @@ struct Hud {
     off: bool = false
     arranging: bool = false
     clock: Clock = Clock {}
+    /// The component that is open (unfold.blood), whether the button that is down went down on it, and the window
+    /// that is to have the keys back (0: none).
+    open: Option<u64> = .None
+    down_on_open: bool = false
+    back: u32 = 0
     carry: Option<Carry> = .None
     /// A film's: its words (none: none yet), and what it hides (`HIDE_*`).
     words: Option<Words> = .None
@@ -154,7 +159,7 @@ fn Page.component_mind(mut p: Page, i: u64, it: desk.hud.Component, at: Option<d
     let now = p.now()
     let pose = p.map_pose()
     let pointed = p.v.hud.trays[i].over && p.v.hud.trays[i].shown
-    let held = p.component_held(i) || p.v.hud.menu_of == .Some(i) || (p.v.hud.carry is .Some(c) && c.i == i)
+    let held = p.component_held(i) || p.v.hud.menu_of == .Some(i) || p.v.hud.open == .Some(i) || (p.v.hud.carry is .Some(c) && c.i == i)
     if away || filled { p.v.hud.trays[i].watch = desk.map.watch(pose) } else { p.v.hud.trays[i].watch.see(pose, now) }
     if pointed || held { p.v.hud.trays[i].watch.last = now }
     let moving = false
@@ -169,6 +174,8 @@ fn Page.component_mind(mut p: Page, i: u64, it: desk.hud.Component, at: Option<d
     // over an app's own full screen (a video) the time is gone
     let covered = of == .Clock && p.v.of_plane.large is .Some(l) && l.how.fullscreen
     let up = !away && !covered && at is .Some(_) && (p.v.hud.arranging || (p.v.hud.carry is .Some(c) && c.i == i) || desk.hud.up(when, it.stays, now_is))
+    // gone for what takes the whole window: it does not come back open
+    if !up && p.v.hud.open == .Some(i) { p.fold() }
     if p.v.hud.trays[i].show(up) {
         // a menu or the search may have to make room
         p.v.front.old = true
@@ -195,9 +202,12 @@ fn Page.component_held(p: Page, i: u64) -> bool {
     }
 }
 
+/// Component `i` lies at `r` closed; open it is where its opening has it now.
 fn Page.panel_at(mut p: Page, i: u64, r: desk.geom.Rect) {
-    if r.corners() == p.v.hud.trays[i].panel.corners() { return }
-    p.v.hud.trays[i].panel = r
+    p.v.hud.trays[i].unfold.closed = r
+    let to = p.v.hud.trays[i].unfold.now(p.v.hud.trays[i].place, p.v.w.to_f32(), p.v.h.to_f32(), p.look.motion.curve)
+    if to.corners() == p.v.hud.trays[i].panel.corners() { return }
+    p.v.hud.trays[i].panel = to
     p.v.hud.trays[i].old = true
 }
 
@@ -206,8 +216,9 @@ fn Page.hud_dy(p: Page, i: u64) -> f32 { p.v.hud.trays[i].offset(p.look.motion.c
 
 fn Page.component_covers(p: Page, i: u64, x: f32, y: f32) -> bool { p.v.hud.trays[i].covers(x, y, p.hud_dy(i)) }
 
-/// The component under a window position.
+/// The component under a window position, an open one first.
 fn Page.hud_at(p: Page, x: f32, y: f32) -> Option<u64> {
+    if p.v.hud.open is .Some(i) && p.component_covers(i, x, y) { return .Some(i) }
     for i in 0..p.v.hud.trays.len() { if p.component_covers(i, x, y) { return .Some(i) } }
     .None
 }
@@ -369,7 +380,7 @@ fn Page.component_shape(p: Page, i: u64, x: f32, y: f32) -> u32 {
         .Map => p.map_shape(i, x, y)
         .Keys => if p.spot_hit(i, x, y) is .Some(_) { HAND } else { GRAB }
         .Pane => if p.on_line(i, x, y) { HAND } else { GRAB }
-        .Clock => GRAB
+        .Clock => if p.v.hud.open != .Some(i) { HAND } else if p.spot_under(i, x, y) is .Some(_) { HAND } else { ARROW }
     }
 }
 
@@ -377,6 +388,7 @@ fn Page.component_shape(p: Page, i: u64, x: f32, y: f32) -> u32 {
 fn Page.hud_event(mut p: Page, ev: desk.ffi.Event) -> bool needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc, desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, std.Unsafe } {
     let kind = ev.kind
     if p.v.hud.off || p.v.board { return false }
+    if p.open_event(ev) { return true }
     if kind == desk.ffi.KEY {
         let carried = p.v.hud.carry is .Some(_)
         if !carried && !p.v.hud.arranging { return false }
@@ -412,7 +424,13 @@ fn Page.hud_event(mut p: Page, ev: desk.ffi.Event) -> bool needs { host.wire.Wir
     if kind == desk.ffi.UP || kind == desk.ffi.RIGHT_UP {
         p.v.at = [ev.x, ev.y]
         if kind == desk.ffi.UP && p.v.hud.carry is .Some(c) && c.held {
-            if c.going { p.carry_drop() } else { p.v.hud.carry = .None }
+            if c.going {
+                p.carry_drop()
+            } else {
+                // a click, not a drag: what can open does
+                p.v.hud.carry = .None
+                if !p.v.hud.arranging { p.unfold(c.i) }
+            }
             return true
         }
         if kind == desk.ffi.RIGHT_UP && p.v.hud.right is .Some(i) {
@@ -483,7 +501,16 @@ fn Page.tray_look(p: Page) -> TrayLook {
 /// Every component comes and goes alike.
 fn Page.hud_step(mut p: Page, dt: f32) {
     let seconds = if p.v.anim.reduced { 0.0 } else { p.look.motion.seconds(desk.anim.REST, desk.anim.ON) }
-    for i in 0..p.v.hud.trays.len() { p.v.hud.trays[i].step(dt, seconds) }
+    // an opening is a flight, and takes a flight's time
+    let flight = if p.v.anim.reduced { 0.0 } else { p.settings.habit.flight }
+    for i in 0..p.v.hud.trays.len() {
+        p.v.hud.trays[i].step(dt, seconds)
+        if !p.v.hud.trays[i].unfold.moving() { continue }
+        p.v.hud.trays[i].unfold.step(dt, flight)
+        p.panel_at(i, p.v.hud.trays[i].unfold.closed)
+        p.v.hud.trays[i].old = true
+        p.v.hud.trays[i].moved = true
+    }
     p.v.hud.slots.step(dt, seconds)
     p.map_step(dt)
 }
@@ -519,6 +546,7 @@ fn Page.hud_deadline(p: Page) -> u64 {
 /// What is due by time, and the menu a key or an action of the dock asked for.
 fn Page.hud_due(mut p: Page) needs { host.wire.Wire, host.wire.Server, desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, std.Unsafe } {
     for i in 0..p.v.hud.trays.len() { p.v.hud.trays[i].due(p.now()) }
+    p.unfold_due()
     if std.mem.replace(mut p.v.dock.wants, .None) is .Some(w) { p.dock_menu(w.0, w.1) }
 }
 
@@ -564,7 +592,8 @@ fn Page.hud_page(mut p: Page, g: u64, i: u64, mut quads: Vec<desk.ffi.FrontVerte
 /// overview takes the dock's page while it is there. Each with its page, in the order they are drawn.
 fn Page.hud_send(mut p: Page, g: u64, mut quads: Vec<desk.ffi.FrontVertex>) -> Vec<(u32, desk.ffi.FrontPage)> needs { desk.ffi.Front, desk.ffi.Gpu, desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, std.Unsafe } {
     let n = p.v.hud.trays.len()
-    let carried: u64 = if p.v.hud.carry is .Some(c) { c.i } else { n }
+    // the one in hand or open lies over the others
+    let carried: u64 = if p.v.hud.carry is .Some(c) { c.i } else { p.v.hud.open ?? n }
     let order: Vec<u64> = [n]
     for i in 0..n { if i != carried { order.push(i) } }
     if carried < n { order.push(carried) }
