@@ -1,0 +1,175 @@
+/// Apps' shared memory pictures in a host of its own (`desk --host`, `Host.apart`): one memory file a surface,
+/// which the desk maps and reads. The app's own memory never leaves the host, and its buffer goes back as soon
+/// as it is copied. A file is written only when the desk reads it no more (`Host.read`): a commit that comes
+/// before is owed, its buffer held, and a newer one takes its place.
+namespace host.core
+
+/// Rectangles one owed picture may be of; past that it is copied whole.
+const MOST_RECTS: u64 = 32
+
+/// A surface's file (`fd` -1: none) and where it is mapped. `named`: the number of the last message to the desk
+/// that named it.
+@derive(Copy)
+pub struct ShmFile { id: u64 = 0, fd: i32 = -1i32, at: u64 = 0, w: u64 = 0, h: u64 = 0, named: u64 = 0 }
+
+/// A committed buffer whose pixels are not in the file yet: the number the app knows it by, its address then,
+/// and what of it to copy. `held`: a synchronised subsurface's, not current before its parent's commit.
+pub struct Owed { wl: u32, res: u64, rects: Vec<Rect>, held: bool }
+
+/// A surface's file, what is owed to it, and what of it the desk has not been told.
+pub struct Share { file: ShmFile = ShmFile {}, owed: Option<Owed> = .None, unsent: Rect = Rect { x: 0, y: 0, w: 0, h: 0 } }
+
+/// What can be told of a surface whose picture is in its file.
+@derive(Copy)
+pub enum Shared {
+    File { file: ShmFile }
+    /// Its newest picture waits for the desk to have read the one before.
+    Waits
+    /// There is none to show.
+    None
+}
+
+/// Whether `b` is a buffer a picture of ours can be taken from.
+fn takeable(b: host.wire.Shm) -> bool { b.w >= 1 && b.h >= 1 && b.w <= MAX_SIDE && b.h <= MAX_SIDE && b.stride >= b.w * 4 && b.format <= 1 }
+
+fn ShmFile.bytes(f: ShmFile) -> u64 { f.w * f.h * 4 }
+
+/// The buffer owed to surface `s` is not going to be copied: the app gets it back, when it still has it. Only
+/// for an app that lives.
+fn Host.share_give_back(mut h: Host, s: u64) needs { host.wire.Wire } {
+    let .Some(owed) = std.mem.replace(mut h.surfaces[s].share.owed, .None) else { return }
+    let res = host.wire.Wire.resource(h.surfaces[s].client, owed.wl.to_u64())
+    // wl_buffer.release
+    if res == owed.res && host.wire.Wire.shm(res).w != 0 { host.wire.Wire.send(res, 0u32, []) }
+}
+
+/// A commit of a shared memory buffer `res`, which the app calls `wl`: what `take_buffer` does in a host of its
+/// own. False when the app was ended for it.
+fn Host.share_buffer(mut h: Host, id: u64, wait: bool, wl: u32, res: u64, b: host.wire.Shm, damaged: Vec<Rect>, in_buffer: Vec<Rect>) -> bool needs { host.wire.Wire } {
+    let .Some(s) = h.surface_index(id) else { return false }
+    let client = h.surfaces[s].client
+    let w = b.w.to_u64()
+    let height = b.h.to_u64()
+    let own: u64 = 0u64
+    for other in h.surfaces { if other.client == client && other.id != id { own += other.share.file.bytes() + other.picture.pixels.len() + other.held.pixels.len() } }
+    if own + w * height * 4 > MAX_BYTES {
+        h.fail_client(id, 2u32, "too much surface memory")
+        return false
+    }
+    let target = if wait { std.mem.replace(mut h.surfaces[s].held, Picture {}) } else { std.mem.replace(mut h.surfaces[s].picture, Picture {}) }
+    // what the file has, and what is owed to it, is the picture before this one
+    let fresh = wait || target.file == 0 || target.w != w || target.h != height
+    h.retire(target)
+    let rects: Vec<Rect> = []
+    if fresh {
+        rects.push(Rect { x: 0, y: 0, w: b.w, h: b.h })
+    } else {
+        // under a viewport the surface's units are not the buffer's: what was damaged in them counts as all
+        if h.surfaces[s].viewport != 0 && !damaged.is_empty() { rects.push(Rect { x: 0, y: 0, w: b.w, h: b.h }) }
+        let scale = h.surfaces[s].scale
+        for d in damaged { rects.push(Rect { x: d.x * scale, y: d.y * scale, w: d.w * scale, h: d.h * scale }) }
+        for d in in_buffer { rects.push(d) }
+    }
+    // a newer buffer has all an older one had: what was owed of that is copied from this one
+    if h.surfaces[s].share.owed is .Some(o) {
+        if !fresh { for d in o.rects { rects.push(d) } }
+        if o.res != res { h.share_give_back(s) }
+    }
+    if rects.len() > MOST_RECTS {
+        rects.clear()
+        rects.push(Rect { x: 0, y: 0, w: b.w, h: b.h })
+    }
+    h.surfaces[s].share.owed = .Some(Owed { wl, res, rects, held: wait })
+    h.show(id, wait, Picture { w, h: height, file: id })
+    if !wait { h.share_copy(s) }
+    true
+}
+
+/// Copies what surface `s` is owed into its file and gives the buffer back, unless the desk still reads the file.
+/// A picture of a new size has a new file, which nobody reads yet.
+fn Host.share_copy(mut h: Host, s: u64) needs { host.wire.Wire } {
+    if h.surfaces[s].share.owed is .None { return }
+    let .Some(owed) = std.mem.replace(mut h.surfaces[s].share.owed, .None) else { return }
+    let w = h.surfaces[s].picture.w
+    let height = h.surfaces[s].picture.h
+    let client = h.surfaces[s].client
+    let res = host.wire.Wire.resource(client, owed.wl.to_u64())
+    let b = host.wire.Wire.shm(res)
+    // gone, or another by now: the file keeps what it has
+    if res != owed.res || h.surfaces[s].picture.file == 0 || !takeable(b) || b.w.to_u64() != w || b.h.to_u64() != height {
+        h.surfaces[s].share.owed = .Some(owed)
+        h.share_give_back(s)
+        return
+    }
+    let file = h.surfaces[s].share.file
+    let new = file.w != w || file.h != height
+    if !new && file.named > h.read {
+        h.surfaces[s].share.owed = .Some(owed)
+        return
+    }
+    if new {
+        if file.fd < 0 && (h.held(client) >= MAX_HELD || h.held(0) >= h.most_held) {
+            h.fail_client(h.surfaces[s].id, 2u32, "too many descriptors held")
+            return
+        }
+        h.share_free(s)
+        let made = host.wire.Wire.file_make(w * height * 4)
+        if made.0 < 0 {
+            h.fail_client(h.surfaces[s].id, 2u32, "no memory for the picture")
+            return
+        }
+        h.surfaces[s].share.file = ShmFile { id: h.next_id, fd: made.0, at: made.1, w, h: height }
+        h.next_id += 1
+        file = h.surfaces[s].share.file
+    }
+    let rects: Vec<Rect> = if new { [Rect { x: 0, y: 0, w: b.w, h: b.h }] } else { owed.rects.clone() }
+    for d in rects {
+        let x0 = std.num.clamp(d.x, 0i64, b.w)
+        let y0 = std.num.clamp(d.y, 0i64, b.h)
+        let x1 = std.num.clamp(d.x + d.w, x0, b.w)
+        let y1 = std.num.clamp(d.y + d.h, y0, b.h)
+        if x1 <= x0 || y1 <= y0 { continue }
+        if host.wire.Wire.file_copy(res, file.at, file.bytes(), x0.to_u64(), y0.to_u64(), (x1 - x0).to_u64(), (y1 - y0).to_u64()) {
+            h.surfaces[s].share.unsent = union(h.surfaces[s].share.unsent, Rect { x: x0, y: y0, w: x1 - x0, h: y1 - y0 })
+        }
+    }
+    host.wire.Wire.send(res, 0u32, [])
+    h.changes += 1
+}
+
+/// The file of surface `s` goes; the desk is to hear of it, as of a buffer.
+fn Host.share_free(mut h: Host, s: u64) needs { host.wire.Wire } {
+    let file = h.surfaces[s].share.file
+    if file.fd < 0 { return }
+    host.wire.Wire.file_free(file.fd, file.at, file.bytes())
+    h.dead.push(file.id)
+    h.surfaces[s].share.file = ShmFile {}
+}
+
+/// Copies what is owed and may be now, and frees the files of surfaces that show none any more.
+pub fn Host.share_flush(mut h: Host) needs { host.wire.Wire } {
+    // an app that died since it was last heard must not be asked for anything
+    h.settle_gone()
+    for s in 0..h.surfaces.len() {
+        let held = if h.surfaces[s].share.owed is .Some(o) { o.held } else { false }
+        if held { continue }
+        h.share_copy(s)
+        if h.surfaces[s].picture.file == 0 && h.surfaces[s].held.file == 0 { h.share_free(s) }
+    }
+}
+
+/// The desk has read up to its message `n`.
+pub fn Host.share_read(mut h: Host, n: u64) { h.read = n }
+
+/// There is no desk any more: none of the files is read.
+pub fn Host.share_unread(mut h: Host) {
+    h.read = 0
+    for s in 0..h.surfaces.len() { h.surfaces[s].share.file.named = 0 }
+}
+
+/// What can be told of surface `s`, whose picture is in its file.
+pub fn Host.shared(h: Host, s: u64) -> Shared {
+    let waits = if h.surfaces[s].share.owed is .Some(o) { !o.held } else { false }
+    let file = h.surfaces[s].share.file
+    if waits { .Waits } else if file.fd >= 0 && file.w == h.surfaces[s].picture.w && file.h == h.surfaces[s].picture.h { .File { file } } else { .None }
+}

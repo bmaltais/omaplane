@@ -308,7 +308,7 @@ fn Plane.move_window(mut pl: Plane, id: u32, x: i64, y: i64) { pl.move_to(id, [x
 
 /// Reads the apps' windows: makes and drops slabs, sends what was drawn to the card. `near` and `aspect`: what
 /// the view looks at and its width over height, for the place of a new slab.
-fn Plane.sync(mut pl: Plane, of: OfPlane, g: u64, near: [f32; 2], aspect: f32) -> Changed needs { engine.ffi.Shows, engine.ffi.Imports, std.sys.Fs, launch.Posix, host.wire.Wire, host.wire.Server } {
+fn Plane.sync(mut pl: Plane, of: OfPlane, g: u64, near: [f32; 2], aspect: f32) -> Changed needs { engine.ffi.Shows, engine.ffi.Imports, std.sys.Fs, std.os.Libc, launch.Posix, host.wire.Wire, host.wire.Server } {
     let out = Changed {}
     let .Some(apps) = pl.apps else { return out }
     let .Some(h) = apps.take() else { return out }
@@ -529,7 +529,7 @@ fn say_had(title: str) needs { host.wire.Server } {
 
 /// Sends the picture of the app's surface `l` to the card: how that went (`.No`: there is none, or the card
 /// takes it not), and the layer it is from now. `refused`: the card's buffers it would not take.
-fn Plane.upload(mut pl: Plane, mut h: host.core.Host, g: u64, l: host.api.Layer, mut refused: Vec<u64>) -> (engine.ffi.Sent, Layer) needs { engine.ffi.Shows, engine.ffi.Imports } {
+fn Plane.upload(mut pl: Plane, mut h: host.core.Host, g: u64, l: host.api.Layer, mut refused: Vec<u64>) -> (engine.ffi.Sent, Layer) needs { engine.ffi.Shows, engine.ffi.Imports, std.os.Libc } {
     let layer = Layer { surface: l.surface, x: l.x, y: l.y, w: l.w.to_i64(), h: l.h.to_i64(), popup: l.popup, pw: 0, ph: 0, src: l.src }
     let .Some(k) = h.surface_index(l.surface) else { return (.No, layer) }
     let pw = h.surfaces[k].picture.w.to_u32()
@@ -544,6 +544,9 @@ fn Plane.upload(mut pl: Plane, mut h: host.core.Host, g: u64, l: host.api.Layer,
         flipped = h.flipped(hold.buffer)
         sent = engine.ffi.Imports.show(g, l.surface, engine.ffi.DmaBuffer { id: buffer.id, fd: buffer.fd, size: buffer.size, w: buffer.w, h: buffer.h, fourcc: buffer.fourcc, modifier: buffer.modifier, offset: buffer.offset, stride: buffer.stride })
         if sent == .No { refused.push(hold.buffer) }
+    } else if h.surfaces[k].picture.file != 0 {
+        // in a file of the host's. One that is gone by now leaves what the card has until the window is told anew
+        if h.buffer(h.surfaces[k].picture.file) is .Some(file) { sent = send_file(g, l.surface, file.fd, file.w, file.h, part) }
     } else {
         let px: [u8] = h.surfaces[k].picture.pixels
         sent = engine.ffi.Shows.picture(g, l.surface, pw, ph, px, part[0], part[1], part[2], part[3])
@@ -554,6 +557,22 @@ fn Plane.upload(mut pl: Plane, mut h: host.core.Host, g: u64, l: host.api.Layer,
         h.surfaces[k].picture.changed = host.core.Rect { x: 0, y: 0, w: 0, h: 0 }
     }
     (sent, Layer { pw, ph, flipped, ..layer })
+}
+
+/// Sends the rectangle `part` of the picture of `w` by `h` in the host's file `raw` to the card. The file is
+/// mapped, to be read, only for as long as that copy takes; that it is as long as the picture, and stays so, was
+/// checked when it came (apart.blood).
+fn send_file(g: u64, key: u64, raw: i32, w: u32, h: u32, part: [u32; 4]) -> engine.ffi.Sent needs { engine.ffi.Shows, std.os.Libc } {
+    let fd = std.os.from_raw(raw)
+    let sent: engine.ffi.Sent = .No
+    try {
+        let map = std.os.mmap_ro_fd(fd.borrow(), w.to_u64() * h.to_u64() * 4)?
+        sent = engine.ffi.Shows.picture(g, key, w, h, map.view_of(), part[0], part[1], part[2], part[3])
+        map.close()?
+    } catch { std.os.Errno { .. } => { sent = .No } }
+    // the descriptor stays the mirror's
+    let _ = std.os.into_raw(move fd)
+    sent
 }
 
 /// The pictures there was no room for are asked for again by the next `sync`.

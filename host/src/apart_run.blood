@@ -30,13 +30,18 @@ pub fn run(held: u64) -> u8 needs { std.sys.Env, std.sys.Stdio, host.wire.Server
     }
     let apps = open.0
     apps.allow_held(held)
+    if apps.take() is .Some(h) {
+        h.apart = true
+        apps.put(move h)
+    }
     std.sys.Stdio.eprintln("omaplane --host: apps at ${open.1}")
     let t = host.core.Told {}
     let carded = false
-    let warned = false
+    // no descriptor for the one that waits to be let in: it is not watched, and tried again after a while
+    let starved = false
     while true {
-        let reads: Vec<i32> = [apps.fd(), listener, t.fd]
-        host.wire.Server.link_wait(reads.view_of(), if t.full { t.fd } else { -1i32 }, -1i32)
+        let reads: Vec<i32> = [apps.fd(), if starved { -1i32 } else { listener }, t.fd]
+        host.wire.Server.link_wait(reads.view_of(), if t.full { t.fd } else { -1i32 }, if starved { 200i32 } else { -1i32 })
         apps.serve()
         let card: Option<host.api.Card> = .None
         if apps.take() is .Some(h) {
@@ -45,25 +50,23 @@ pub fn run(held: u64) -> u8 needs { std.sys.Env, std.sys.Stdio, host.wire.Server
                 match host.wire.Server.link_recv(t.fd) {
                     .Nothing => break
                     .Packet { data, fds } => {
-                        // the desk sends none
-                        for fd in fds { host.wire.Server.link_close(fd) }
                         try {
                             let m = host.far.parse(data.view_of())?
-                            if !fds.is_empty() { fail host.far.Bad { why: "a descriptor nobody asked for" } }
                             if !t.greeted {
-                                if m is .DeskHello { card: theirs } {
+                                if m is .DeskHello { card: theirs } && fds.is_empty() {
                                     t.greeted = true
                                     card = .Some(theirs.clone())
                                 } else {
                                     fail host.far.Bad { why: "no hello" }
                                 }
                             } else {
-                                h.apart_heard(mut t, m)?
+                                h.apart_heard(mut t, m, fds.view_of())?
                             }
                         } catch { host.far.Bad { why } => {
                             std.sys.Stdio.eprintln("omaplane --host: the desk is dropped: $why")
                             t.lost = true
                         } }
+                        for fd in fds { host.wire.Server.link_close(fd) }
                     }
                     .Cut | .Over => { t.lost = true }
                 }
@@ -83,15 +86,12 @@ pub fn run(held: u64) -> u8 needs { std.sys.Env, std.sys.Stdio, host.wire.Server
                 h.apart_lost(mut t)
                 t = host.core.Told {}
             }
-            if t.other && !warned {
-                warned = true
-                std.sys.Stdio.eprintln("omaplane --host: an app's pictures are not on the card: not shown in this mode")
-            }
             apps.put(move h)
         }
         apps.flush()
         // after the one there is has been heard: a desk that was killed makes room for the next
         let other = host.wire.Server.link_accept(listener)
+        starved = other == host.wire.NO_ROOM
         if other >= 0 {
             // one desk at a time
             if t.fd >= 0 {

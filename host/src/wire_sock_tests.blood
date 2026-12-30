@@ -5,6 +5,8 @@ namespace host.wire
 extern service PipeC {
     fn pipe(out: u64, flags: i32) -> i32 = "pipe2"
     fn read(fd: i32, at: u64, n: u64) -> i64 = "read"
+    fn getpid() -> i32 = "getpid"
+    fn rmdir(path: u64) -> i32 = "rmdir"
 }
 
 /// (reading end, writing end), neither blocking.
@@ -96,6 +98,52 @@ test "nothing yet, a full socket and a side gone are told apart" {
             assert sock_recv(link.1) is .Over
             assert sock_send(link.1, data.view_of(), none.view_of()) == BROKEN
             sock_close(link.1)
+        }
+    }
+}
+
+fn remove(folder: str) needs { PipeC, SockC, std.Unsafe } {
+    let bytes: [u8] = folder
+    let c = SockC.alloc(bytes.len() + 1, 1)
+    let _ = SockC.copy_out(c, bytes, bytes.len())
+    let address = sock_address("$folder/link")
+    let _ = SockC.unlink(address + 2)
+    let _ = PipeC.rmdir(c)
+    SockC.release(address)
+    SockC.release(c)
+}
+
+test "a living listener with a full backlog is not taken for a gone one" {
+    provide { std.Unsafe } {
+        provide { SockC, PipeC } {
+            let folder = "/tmp/omaplane-sock-test-${PipeC.getpid()}"
+            let path = "$folder/link"
+            let listener = sock_listen(folder, path)
+            assert listener >= 0
+            let waiting: Vec<i32> = []
+            let dialled = sock_dial(path)
+            while dialled.0 >= 0 && waiting.len() < 64 {
+                waiting.push(dialled.0)
+                dialled = sock_dial(path)
+            }
+            // EAGAIN
+            assert dialled == (-1i32, 11i32)
+            assert sock_listen(folder, path) == -1
+            // it is still the one at that path
+            let taken = sock_accept(listener)
+            assert taken >= 0
+            let late = sock_connect(path)
+            assert late >= 0
+            sock_close(late)
+            sock_close(taken)
+            for fd in waiting { sock_close(fd) }
+            sock_close(listener)
+            // gone now: its file is taken away
+            assert sock_dial(path) == (-1i32, 111i32)
+            let next = sock_listen(folder, path)
+            assert next >= 0
+            sock_close(next)
+            remove(folder)
         }
     }
 }

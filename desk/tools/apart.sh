@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
 # The apps in a process of their own (`desk --host`, `--host-apart`): a cube turns through it, desks are killed and
-# new ones show it again, replaced pictures go back to their app, nothing is left after 300 buffers, and the time
-# from a commit to the desk having it, without and with. Under a minute. Run it under tools/validate.sh to have the
-# Vulkan layer watch the desks.
-#   tools/apart.sh [OUT]
-# shellcheck disable=SC2329  # the parts are run by name, by window.sh's checks
+# new ones show it again, replaced pictures go back to their app, nothing is left after 300 buffers; in shared
+# memory a terminal is typed into, scrolled, resized and closed, no half picture is read, 300 sizes leave nothing;
+# a popup menu; a host short of descriptors; and the time from a commit to the desk having it, without and with.
+# About a minute. Run it under tools/validate.sh to have the Vulkan layer watch the desks.
+#   tools/apart.sh [OUT [PART...]]
+# the parts are run by name, by window.sh's checks, and what `holds` is given to eval is expanded then
+# shellcheck disable=SC2329,SC2016
 set -euo pipefail
 # shellcheck source=window.sh
 source "$(dirname "$0")/window.sh"
@@ -130,17 +132,229 @@ part_churn() {
   ended
 }
 
+# ---- a terminal: typed into, scrolled, resized, large, full screen, the same after a new desk, closed ----
+foot='foot -o csd.preferred=none -o pad=0x0 -o resize-by-cells=no -o font=monospace:size=12 -o key-bindings.fullscreen=F11 -W 60x20 bash --norc --noprofile'
+# the window's size as the desk has it, and the picture of what is in it
+size_of() { last apps | grep -oE '[0-9]+x[0-9]+ at ' | head -1 | cut -d' ' -f1; }
+content() { local x y s; read -r x y <<<"$(seen 1 0 0)"; s=$(size_of); grim -g "$x,$y $s" "$1"; }
+settled_picture() { local was; for _ in $(seq 40); do content "$1"; was=$(sha256sum <"$1"); sleep 0.25; content "$1"; [ "$(sha256sum <"$1")" != "$was" ] || return 0; done; fail "the picture never stood still"; }
+inside() { local x y; read -r x y <<<"$(seen 1 "$1" "$2")"; point "to $x $y"; }
+type_() { wtype -s 100 -d 10 "$1" -k Return; }
+mapped() { grep -c 'memfd:host-picture' "/proc/$1/maps" || true; }
+part_foot() {
+  started=$(date +%s)
+  host_up
+  desk_up --host-apart
+  sleep 0.3
+  # shellcheck disable=SC2086  # a command line
+  app $foot
+  local term=$appp x y was
+  one_slab "no terminal on the plane"
+  stands "the terminal"
+  inside 300 200
+  point down
+  point up
+  until_ "a click gives it the keys" " keys=slab.1 "
+  type_ "echo Hi >$dir/typed; seq 300"
+  holds "the shell did not get the keys" grep -qx Hi "$dir/typed"
+  settled_picture "$dir/bottom.png"
+  inside 300 200
+  point "wheel 3"
+  settled_picture "$dir/scrolled.png"
+  [ "$(differ "$dir/bottom.png" "$dir/scrolled.png")" -gt 100 ] || fail "the wheel moved nothing"
+  point "wheel -3"
+  # resized by a corner, and the shell hears of it
+  was=$(size_of)
+  read -r x y <<<"$(seen 1 $((${was%x*} + 8)) $((${was#*x} + 8)))"
+  drag "$x" "$y" $((x + 60)) $((y + 40))
+  holds "not resized from $was" eval "[ \"\$(size_of)\" != $was ]"
+  stands "after the resize"
+  local small
+  small=$(size_of)
+  inside 100 100
+  type_ "clear; stty size >$dir/size"
+  holds "the shell's size" test -s "$dir/size"
+  [ "$(cat "$dir/size")" != "20 60" ] || fail "the terminal kept its cells"
+  # large by a double click on its bar, typed into, and back
+  sleep 0.4
+  read -r x y <<<"$(seen 1 100 -20)"
+  double "$x" "$y"
+  until_ "large" " large=slab.1 "
+  holds "as large as the view: $(size_of)" eval '[ "$(size_of)" = 1920x1042 ]'
+  stands "large"
+  type_ "echo large >$dir/large"
+  holds "no keys when large" grep -qx large "$dir/large"
+  sleep 0.5
+  double 200 18
+  holds "put back: $(size_of)" eval "[ \"\$(size_of)\" = $small ]"
+  stands "put back"
+  # full screen by the terminal's own key, and back
+  wtype -s 100 -k F11
+  holds "full screen: $(size_of)" eval '[ "$(size_of)" = 1920x1080 ]'
+  sleep 0.5
+  grim "$dir/full.png"
+  wtype -s 100 -k F11
+  holds "back from full screen: $(size_of)" eval "[ \"\$(size_of)\" = $small ]"
+  stands "back from full screen"
+  # a killed desk's successor shows the same terminal with its text
+  type_ "clear; seq 7"
+  settled_picture "$dir/before.png"
+  [ "$(mapped "$hostp")" = 1 ] || fail "$(mapped "$hostp") files mapped for one terminal"
+  kill -9 "$desk"
+  wait "$desk" 2>/dev/null || true
+  desk_up --host-apart
+  one_slab "no terminal after the new desk"
+  stands "the second desk"
+  inside 300 200
+  point down
+  point up
+  until_ "keys again" " keys=slab.1 "
+  settled_picture "$dir/after.png"
+  # the same but for what shade falls on it, the view being the new desk's
+  local n
+  n=$(magick compare -fuzz 6% -metric AE "$dir/before.png" "$dir/after.png" null: 2>&1 | cut -d' ' -f1) || true
+  [ "${n%%.*}" = 0 ] || fail "not the same terminal: $n pixels differ"
+  # closed by the button on its bar
+  read -r x y <<<"$(seen 1 $((${small%x*} - 11)) -21)"
+  click "$x" "$y"
+  holds "the close button" eval "! kill -0 $term 2>/dev/null"
+  holds "its slab goes" eval '[ "$(slabs)" = 0 ]'
+  holds "a file of a closed terminal stays mapped" eval '[ "$(mapped "$hostp")" = 0 ]'
+  ended
+}
+
+# ---- no half picture: an app that draws as fast as its buffers come back ----
+part_tear() {
+  started=$(date +%s)
+  host_up
+  # read by a slow stand-in for a desk, which sees a picture that is written while it is read
+  app python3 -I "$here/../host/tools/shm.py" flood "$dir/flood.log" 2.5
+  local flood=$appp
+  timeout 20 python3 -I "$here/../host/tools/standin.py" read "$dir/standin.log" 2 || fail "$(cat "$dir/standin.log")"
+  grep -qE '^read [1-9][0-9]+ pictures of 4 colours' "$dir/standin.log" || fail "$(cat "$dir/standin.log")"
+  say "$(tail -1 "$dir/standin.log")"
+  kill "$flood"
+  # and on the screen
+  desk_up --host-apart
+  sleep 0.3
+  app python3 -I "$here/../host/tools/shm.py" flood "$dir/screen.log" 4
+  one_slab "no window"
+  stands "the window"
+  local n colours=
+  for n in $(seq 12); do
+    grim -g "$(spot)" "$dir/tear-$n.png"
+    # one colour, but for the last bit of the drawing
+    [ "$(magick "$dir/tear-$n.png" -posterize 2 -format %k info:)" = 1 ] || fail "two colours in one picture: $dir/tear-$n.png"
+    colours="$colours $(magick "$dir/tear-$n.png" -posterize 2 -format '%[hex:p{0,0}]' info:)"
+  done
+  [ "$(tr ' ' '\n' <<<"$colours" | sort -u | grep -c .)" -gt 1 ] || fail "the picture never changed: $colours"
+  ended
+}
+
+# ---- an app that goes from the card to shared memory and back ----
+part_swap() {
+  started=$(date +%s)
+  host_up
+  desk_up --host-apart
+  sleep 0.3
+  app python3 -I "$here/../host/tools/shm.py" swap "$dir/swap.log"
+  local n=0 colour
+  for colour in FF0000 00FF00 0000FF FFFF00; do
+    touch "$dir/swap.log.$n"
+    logged "picture $n was not shown" "$dir/swap.log" "showed $n"
+    [ "$n" != 0 ] || { one_slab "no window" && stands "the window"; }
+    holds "picture $n is not $colour" eval "grim -g \"\$(spot)\" $dir/swap.png && [ \$(magick $dir/swap.png -format '%[hex:p{80,80}]' info:) = $colour ]"
+    n=$((n + 1))
+  done
+  say "card, shared memory, card, shared memory: each shown"
+  ended
+}
+
+# ---- 300 sizes: one file for the one surface, and none once the app is gone ----
+part_resize() {
+  started=$(date +%s)
+  host_up
+  desk_up --host-apart
+  sleep 0.5
+  local host0 desk0 host1 desk1
+  host0=$(fewest "$hostp") desk0=$(fewest "$desk")
+  app python3 -I "$here/../host/tools/shm.py" resize "$dir/resize.log"
+  logged "no warm sizes" "$dir/resize.log" '^warm'
+  host1=$(fewest "$hostp") desk1=$(fewest "$desk")
+  touch "$dir/resize.log.go"
+  logged "the sizes were not all shown" "$dir/resize.log" '^resized'
+  sleep 0.3
+  say "descriptors: host $host0 before, $host1 after 100 sizes, $(fewest "$hostp") after 300; desk $desk0, $desk1, $(fewest "$desk")"
+  say "memory kB: host $(memory "$hostp"), desk $(memory "$desk"); files mapped: host $(mapped "$hostp"), desk $(mapped "$desk")"
+  [ "$(fewest "$hostp")" -le "$host1" ] && [ "$(fewest "$desk")" -le $((desk1 + 2)) ] || fail "descriptors grow with sizes"
+  [ "$(mapped "$hostp")" = 1 ] && [ "$(mapped "$desk")" = 0 ] || fail "mappings stay"
+  kill -9 "$appp"
+  sleep 0.7
+  [ "$(fewest "$hostp")" -le $((host0 + 1)) ] && [ "$(fewest "$desk")" -le $((desk0 + 1)) ] || fail "descriptors stay: host $(fewest "$hostp"), desk $(fewest "$desk")"
+  [ "$(mapped "$hostp")" = 0 ] || fail "the file of a dead app stays mapped"
+  ended
+}
+memory() { awk '/^VmRSS/ { print $2 }' "/proc/$1/status"; }
+
+# ---- a host with no descriptor to spare waits, and then serves ----
+part_starved() {
+  started=$(date +%s)
+  host_up
+  local free=0 t
+  while [ -e "/proc/$hostp/fd/$free" ]; do free=$((free + 1)); done
+  prlimit --pid "$hostp" --nofile="$free":
+  timeout 20 python3 -I "$here/../host/tools/standin.py" greet "$dir/greet.log" &
+  local waits=$!
+  sleep 0.3
+  [ ! -s "$dir/greet.log" ] || fail "let in without a descriptor"
+  t=$(awk '{ print $14 + $15 }' "/proc/$hostp/stat")
+  sleep 1
+  t=$(($(awk '{ print $14 + $15 }' "/proc/$hostp/stat") - t))
+  [ "$t" -le 10 ] || fail "$t ticks of processor time in a second of waiting"
+  prlimit --pid "$hostp" --nofile=1024:
+  wait "$waits" || fail "not served after"
+  grep -qx greeted "$dir/greet.log" || fail "not greeted"
+  say "without a descriptor: $t ticks a second, then served"
+  : >"$dir/desk.log"
+  ended
+}
+
+part_popup() {
+  started=$(date +%s)
+  host_up
+  desk_up --host-apart
+  sleep 0.3
+  # a GTK app drawing in shared memory, with a menu
+  app env GSK_RENDERER=cairo GDK_BACKEND=wayland GTK_USE_PORTAL=0 python3 -I "$here/../host/tools/menu.py"
+  one_slab "no GTK window"
+  stands "the GTK window"
+  open_menu() { local x y; read -r x y <<<"$(seen 1 40 16)"; click "$x" "$y"; await "no menu" apps " menus 1 "; sleep 0.5; }
+  open_menu
+  local x y
+  read -r x y <<<"$(seen 1 41 97)"
+  click "$x" "$y"
+  logged "the menu's item was not taken" "$dir/app.log" 'chose save'
+  await "the menu stays" apps " menus 0 "
+  open_menu
+  read -r x y <<<"$(seen 1 250 150)"
+  click "$x" "$y"
+  await "a press outside leaves the menu" apps " menus 0 "
+  say "a popup menu: opened, an item chosen, closed by a press outside"
+  ended
+}
+
 # ---- commit to the desk having it ----
 # median, 95th and 99th of the `had` lines, ms, and how many
 figures() { grep '^had ' "$dir/desk.log" | cut -d' ' -f2 | sort -n | awk '{a[NR]=$1} END {if (NR==0) exit 1; printf "%.3f %.3f %.3f of %d\n", a[int(NR*0.5)]/1e6, a[int(NR*0.95)]/1e6, a[int(NR*0.99)]/1e6, NR}'; }
-timed() { # label, arguments of the desk
-  local label=$1 where=$socket
-  shift
+timed() { # label, `shm` or `card`, arguments of the desk
+  local label=$1 where=$socket what=$2 how=()
+  shift 2
+  [ "$what" = card ] || how=(shm)
   desk_up --times "$@"
   sleep 0.3
   # without the option the desk's own socket
   [ "$*" ] || where=$(sed -n 's/^socket //p' "$dir/desk.log" | tail -1)
-  env -u DISPLAY -u VK_INSTANCE_LAYERS WAYLAND_DISPLAY="$where" timeout 30 python3 -I "$here/../host/tools/stamp.py" 300 >>"$dir/app.log" 2>&1 || fail "$label: the stamping app failed"
+  env -u DISPLAY -u VK_INSTANCE_LAYERS WAYLAND_DISPLAY="$where" timeout 30 python3 -I "$here/../host/tools/stamp.py" 150 "${how[@]}" >>"$dir/app.log" 2>&1 || fail "$label: the stamping app failed"
   sleep 0.2
   say "$label: median, 95th, 99th ms: $(figures)"
   stop
@@ -148,10 +362,12 @@ timed() { # label, arguments of the desk
 part_time() {
   started=$(date +%s)
   host_up
-  local run
-  for run in 1 2; do
-    timed "without-$run"
-    timed "with-$run" --host-apart
+  local run what
+  for what in card shm; do
+    for run in 1 2; do
+      timed "$what-without-$run" "$what"
+      timed "$what-with-$run" "$what" --host-apart
+    done
   done
   ended
 }
@@ -159,6 +375,7 @@ part_time() {
 # the measure alone, so that the other parts do not run into its figures
 if [ -n "${OMAPLANE_HEADLESS:-}" ]; then checks apart "$@"; fi
 out=${1:-build/apart} status=0
-(checks apart "$out" -- cube release churn) || status=1
+if [ $# -gt 1 ]; then shift; checks apart "$out" -- "$@"; fi
+(checks apart "$out" -- cube release churn foot tear swap resize starved popup) || status=1
 (checks apart "$out-time" -- time) || status=1
 exit "$status"
