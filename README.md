@@ -33,8 +33,13 @@ pacman adds the libraries that are missing, and omaplane is in the app menu (or 
 **From source:** see [Build it](#build-it). `desk/start.sh` does it all: it sets up the compiler the first time, builds
 and opens the window.
 
-`/` searches apps and actions, a right click opens a menu, `Q` closes. "Drawing" in the search switches to the movie
+`/` searches apps and actions, a right click opens a menu, `Q` quits. "Drawing" in the search switches to the movie
 drawing, where strong colours light what is round them.
+
+With app windows open, quitting asks first, whether by `Q`, the search, the menu or closing the window.
+**Keep them running** (Enter) leaves the apps running and the next start shows their windows where they were.
+**Close them** ends them; the shell in a terminal is kept, and comes back at the next start. `Esc` stays. Apps from
+another computer, and a thing's own player, end with omaplane either way.
 
 It is early: things change and break.
 

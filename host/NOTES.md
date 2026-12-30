@@ -437,8 +437,9 @@ host of its own, 1172 ms with `--host-here`, 1162 ms in the build before (median
 
 ## The host outlives its desk (step 3.4a, 2026-12-30)
 
-A desk that is killed, crashes or ends by SIGTERM leaves its host and apps; closing the last window and the quit
-action end them, as before. No new message: the words are still version 4.
+A desk that is killed, crashes or ends by SIGTERM leaves its host and apps. No new message: the words are still
+version 4. Closing the last window and the quit action ask, when app windows are open, whether to leave them so
+too (`../desk/src/ask.blood`, check part `quit`); else, and when closing is chosen, they end them.
 
 - **Waiting:** without a desk the host listens at `$XDG_RUNTIME_DIR/omaplane/host-PID`; with one it does not, so a
   host with a living desk can be dialled by nobody. It lets go of keys, buttons and modifiers, takes pointer and
