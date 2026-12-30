@@ -386,7 +386,8 @@ draws it and moves it as it does any. Start it from the search (`/`, "glowing cu
 - drag its body to spin it (it swings on when you let go); drag the ground beside it, or Shift-drag, to move it;
 - moved onto an app's window or the console it rises onto it and casts its shadow and light on it; on a window it
   goes where the window goes; up there only the cube and its outline take the pointer (drag the outline to move
-  it), the rest is the app's or the desk's. New things and windows are still put beside the console;
+  it), the rest is the app's or the desk's. New things and windows are still put beside the console,
+  a thing also off the ground that the console's raised edge hides once the view leans;
 - what is selected or pointed at (a thing, a window, a tile, a tray, the console) has a thin outline round it, round
   what is drawn of it as it is seen; where something nearer hides it the outline is faint. It is also a thing's
   handle: just off its body a drag moves it, the wheel sizes it and a right click opens its menu;
