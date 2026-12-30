@@ -2,7 +2,7 @@
 # The desk on three screens, in a hidden sway: started with one window and the setting `screens` turned to all in
 # the search, then a view on each screen with its own camera, an app seen
 # in all of them that is typed into from the one with the keyboard, a window moved and maximised in one and seen
-# so in the others, undo from each, nothing drawn while nothing changes, the setting turned to one and back, a window closed by the compositor, a screen that goes and comes back to the camera it had, and
+# so in the others, undo from each, a window dragged over the screens' edges, nothing drawn while nothing changes, the setting turned to one and back, a window closed by the compositor, a screen that goes and comes back to the camera it had, and
 # a restart, the setting kept, with all three cameras as they were. Pictures of the screens go to build/views/.
 # About a minute.
 #   tools/views.sh [LOG]
@@ -40,13 +40,13 @@ undo() { # on screen $1; with `again` after it, redo
   swaymsg -q focus output "HEADLESS-$1"
   sleep 0.2
   if [ -n "${2:-}" ]; then wtype -M ctrl -M shift -k z -m shift -m ctrl; else wtype -M ctrl -k z -m ctrl; fi
-  sleep 1
+  sleep 0.6
 }
 still() { # nothing is drawn while nothing happens; asked twice, for the clock's minute
   local before
   for _ in 1 2; do
     before=$(pictures)
-    sleep 1.5
+    sleep 1
     [ "$(pictures)" != "$before" ] || return 0
   done
   fail "$1: $(($(pictures) - before)) pictures of a still desk"
@@ -61,7 +61,7 @@ point() { echo "$*" >&3; sleep 0.07; }
 to() { point "to $(((1920 * ($1 - 1) + $2) / 3)) $3"; }
 # the bar of the app's window as view $2 on screen $1 sees it
 bar() { local x y; read -r x y <<<"$(seen_in "$2")"; to "$1" $((x + 90)) $((y - 16)); }
-double() { point down; point up; point down; point up; sleep 1.2; }
+double() { point down; point up; point down; point up; sleep 0.8; }
 shots() { for n in 1 2 3; do timeout 10 grim -o "HEADLESS-$n" "build/views/$1-$n.png" 2>/dev/null || true; done; }
 type_into() { # screen, view, word
   local x y
@@ -91,7 +91,6 @@ toggle() {
 sleep 3
 [ "$(desk_windows)" = 1 ] || fail "not one window at the start: $(desk_windows)"
 toggle 1
-sleep 1
 windows=$(grep -o 'of window [0-9]*$' "$log" | sort -u | grep -o '[0-9]*$' | tr '\n' ' ')
 read -r -a w <<<"$windows"
 [ "${#w[@]}" = 3 ] || fail "not three views: $windows"
@@ -105,7 +104,7 @@ bar 1 "${w[0]}"
 point down
 for _ in 1 2 3; do read -r x y <<<"$(seen_in "${w[0]}")"; to 1 $((x + 190)) $((y + 40)); sleep 0.2; done
 point up
-sleep 1.5
+sleep 0.8
 [ "$(at_in "${w[1]}")" != "$was" ] && [ "$(at_in "${w[1]}")" = "$(at_in "${w[0]}")" ] || fail "moved on screen 1: at $(at_in "${w[0]}") there, $(at_in "${w[1]}") on screen 2, was $was"
 still "after the move"
 shots moved
@@ -144,7 +143,7 @@ for n in 2 3; do
   sleep 0.3
   for _ in $(seq $((n - 1))); do wtype e; sleep 0.4; done
 done
-sleep 1.5
+sleep 1
 turns=$(for n in "${w[@]}"; do turn "$n"; done | tr '\n' ' ')
 [ "$(for n in "${w[@]}"; do turn "$n"; done | sort -u | wc -l)" = 3 ] || fail "not three cameras: $turns"
 still "with three cameras"
@@ -169,6 +168,30 @@ shots undone
 undo 1 again
 [ "$(sizes)" = "$normal $normal $normal" ] && [ "$(turns_now)" = "$turns" ] || fail "redo on screen 1: $(sizes), $(turns_now)"
 still "after undo"
+# a drag by the bar goes on over the screens' edges, seen by three cameras: Esc puts it back; let go on screen 3 it
+# lies there under the pointer, and one undo from screen 1 takes it back
+was=$(at_in "${w[0]}")
+for end in Escape drop; do
+  bar 1 "${w[0]}"
+  point down
+  read -r x y <<<"$(seen_in "${w[0]}")"
+  to 1 $((x + 120)) $((y - 16))
+  to 2 960 400
+  to 3 960 400
+  sleep 0.2
+  [ "$(at_in "${w[0]}")" != "$was" ] || fail "not dragged to screen 3"
+  [ "$end" = drop ] || { wtype -k Escape; sleep 0.3; }
+  point up
+  sleep 0.4
+  [ "$end" = drop ] || { [ "$(at_in "${w[0]}")" = "$was" ] || fail "Esc on screen 3: at $(at_in "${w[0]}"), was $was"; }
+done
+grep '^pointer:' "$log" | tail -1 | grep -q grab || fail "let go on screen 3, the bar is not under the pointer: $(grep '^pointer:' "$log" | tail -1)"
+shots dragged
+swaymsg -q focus output HEADLESS-1
+wtype -M ctrl -k Escape -m ctrl
+sleep 0.3
+undo 1
+[ "$(at_in "${w[0]}")" = "$was" ] && [ "$(turns_now)" = "$turns" ] || fail "undone after the drag: at $(at_in "${w[0]}"), was $was, $(turns_now)"
 # turned to one from screen 2: that view stays as it looks, the others close, the app is as it was
 mine=$(camera "${w[1]}")
 one=$(camera "${w[0]}")
@@ -192,7 +215,7 @@ grep -qx 'app.screens = All' "$XDG_CONFIG_HOME/omaplane/settings.conf" || fail "
 [ "$(desk_windows)" = 3 ] || fail "turned to all: $(desk_windows) windows"
 kept=$(turn "${w[1]}")
 swaymsg -q output HEADLESS-2 disable
-sleep 1.5
+sleep 1
 kill -0 "$desk" 2>/dev/null || fail "gone with a screen"
 # sway leaves the gone screen's workspace in front of the other's, where the desk's window then gets no frames:
 # the others are still nevertheless
@@ -206,7 +229,7 @@ wtype e
 sleep 1
 [ "$(pictures)" -gt "$a" ] || fail "nothing drawn after a screen went"
 swaymsg -q output HEADLESS-2 enable
-sleep 2
+sleep 1.5
 kill -0 "$desk" 2>/dev/null || fail "gone as the screen came back"
 back=$(grep -o 'of window [0-9]*$' "$log" | tail -40 | sort -u | grep -o '[0-9]*$' | sort -n | tail -1)
 [ "$back" -gt "${w[2]}" ] && [ "$(turn "$back")" = "$kept" ] || fail "the screen came back to window $back, $(turn "$back"), was $kept"
@@ -216,7 +239,7 @@ shots back
 swaymsg -q focus output HEADLESS-3
 sleep 0.3
 swaymsg -q kill
-sleep 1.5
+sleep 1
 kill -0 "$desk" 2>/dev/null || fail "gone with a closed window"
 a=$(of "${w[2]}")
 swaymsg -q focus output HEADLESS-1
@@ -236,7 +259,7 @@ first=$log
 log=$first.again
 build/desk --stats >"$log" 2>&1 &
 desk=$!
-sleep 3
+sleep 2
 read -r -a again <<<"$(grep -o 'of window [0-9]*$' "$log" | sort -u | grep -o '[0-9]*$' | tr '\n' ' ')"
 [ "${#again[@]}" = 3 ] || fail "not three views after a restart: ${again[*]}"
 # which window is on which screen: the one a turn on that screen moves
