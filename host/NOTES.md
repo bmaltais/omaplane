@@ -90,7 +90,8 @@ levels: soft only down to about half size.
 ## A process of its own (`desk --host`, step 3.3a of the workbench's design-host.md)
 
 `desk --host` is the apps' Wayland server without a desk; `desk --host-apart` shows what a running one has. **Off by
-default**, and started by hand: the desk does not start a host, and serves the apps itself when none answers.
+default**, and started by hand: the desk does not start a host, and serves the apps itself when none answers. A
+desk that ends tells the host to end (`Quit`), apps and all; one that is killed leaves both.
 
 - **Words:** `src/apart_words.blood`, one SEQPACKET packet a message, over `$XDG_RUNTIME_DIR/omaplane/host`
   (folder 0700, `SO_PEERCRED`). Unsafe code: `src/wire_sock.blood`, and `src/wire_shared.blood` for the files below.
@@ -101,8 +102,10 @@ default**, and started by hand: the desk does not start a host, and serves the a
   is built again later from what it is by then, and nothing is tagged for release until all has been said.
 - **Without a desk** every replaced picture goes back at once, keys and buttons held are let go, and the apps get no
   frame callbacks, as out of sight.
-- **Not there yet:** starting apps in the host (those the desk starts still end with it), places kept over a
-  restart, taking over from a stuck desk, and the host ending by itself. (The hand crosses since 3.3c, below.)
+- **Not there yet:** places and groups kept over a restart, a new desk knowing the kept shells of the apps it
+  finds (closing such a slab ends the terminal, its shell goes on in tmux and comes back once the host is gone),
+  a desk that ends without ending the host's apps, taking over from a stuck desk, a new host when one is gone, and
+  the host ending by itself. (The hand crosses since 3.3c, and the host starts the apps since 3.3d, below.)
 
 **Tried** (`../desk/tools/apart.sh`, about a minute; RTX 3090, hidden sway, 2026-12-30): vkcube through the host
 turns; its desk killed with SIGKILL, a new one shows the same cube turning, five times; no Xid, no validation message
@@ -369,7 +372,31 @@ the option changes nothing there.
 0.671/0.743, through the host 0.774/0.889 and 0.771/0.874: as at 3.3b. Commit to desk (median / 95th / 99th): card
 0.048/0.077/0.102 and 0.045/0.065/0.076, shared memory 0.047/0.102/0.163 and 0.046/0.128/0.222.
 
-**Until step 3.3d** (the desk still starts the apps): they end with their desk, so a successor has only what was
-started on the host's socket by hand; the host's socket stays when its desk is closed (`apps.sh` does not ask
-there); exit notes, start marks and shells are the desk's numbers, not the host's, and `shells.sh` was not tried
-with a host.
+(Until step 3.3d, below, the desk started the apps itself.)
+
+## Apps are the host's children (step 3.3d, 2026-12-30)
+
+Words are version 4; the host's hello says its process number.
+
+- **A start:** the desk builds the command as before (`launch`), but with an owner set it spawns nothing: the start
+  gets a number that is no process's (`launch.UNBORN` up) and waits in `Launcher.orders`. `Start` carries program,
+  words, environment, folder and log file; `src/apart_procs.blood` spawns it and says `Started` (the process) or
+  `NotStarted`, before any window. The desk then puts the process in the number's place (`desk/src/ordered.blood`).
+- **The desk never waits:** nothing is read for an answer; one that has not come after a second, looked at by the
+  desk's timer, is "could not start", and what is started late is ended. A slab closed before its answer is the same.
+- **A command too long for one packet** (64 KB), or with something a C program cannot take, is not sent: the person
+  is told, the link stays. Neither environment nor words are logged.
+- **An end:** `Ended` (code or signal) comes from the host, which collects; `End` asks it to end a group. It does
+  so only for one it started and whose number no other process has since taken. A group is forgotten when empty.
+- **The host's number** marks starts and shell notes and stands in `omaplane-N.desk`, so a new desk on the same
+  host does not open the living shells a second time.
+- **Quit:** the host disconnects the apps, ends their groups (SIGTERM, after a second SIGKILL) and ends. The desk
+  waits for the link to close, at most three seconds. A killed host takes its apps with it (`setpriv --pdeathsig`);
+  kept shells live on in tmux.
+- Terminals brought back and command lines start the same way; the link to another computer and the shells' own
+  `tmux` calls stay the desk's.
+
+**Tried** (`desk/tools/apart.sh`, parts `parent fails starts`): a cube, a terminal and a `sleep` are the host's
+children, a new desk opens none anew, a killed host leaves none; a start too long, one whose log cannot be opened
+and one a stopped host does not answer are each told; 100 starts and ends: descriptors host 14 and 14, desk 51 and
+51, mappings as before, no zombie. `apps.sh` and `shells.sh` pass with and without the host.

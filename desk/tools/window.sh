@@ -70,9 +70,11 @@ host_end() {
 # ends the program and every app it started, each the leader of a group of its own: a program that is killed
 # does not end them itself
 stop() {
-  [ -n "$desk" ] || return 0
+  # a host whose desk was killed is ended too, and its apps with it
+  [ -n "$desk" ] || { host_end; return 0; }
   local kids k
-  kids=$(pgrep -P "$desk" || true)
+  # with a host the apps are its children
+  kids=$(pgrep -P "$desk${hostd:+,$hostd}" || true)
   kill "$desk" 2>/dev/null || true
   wait "$desk" 2>/dev/null || true
   for k in $kids; do kill -- "-$k" 2>/dev/null || true; done
