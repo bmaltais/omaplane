@@ -1,0 +1,306 @@
+/// What the host keeps of each window for the desk after this one (../../host/src/apart.blood), and the slabs made
+/// of it again. A note is one line, `place1` first and `end` last, `KEY VALUE` pairs between; a key a reader does
+/// not know is passed over. A line that is not all of that, or lacks a number, a place or a size, is no note.
+namespace desk.app
+
+const NOTE_FORM: str = "place1"
+/// The most bytes of one of a note's words.
+const NOTE_WORD: u64 = 256
+/// How far off and how large what a note says may be.
+const NOTE_FAR: i64 = 1000000
+const NOTE_SIDE: i64 = 8192
+
+/// What a note says in numbers; compared each turn, so that one is written only when something of it changed.
+/// `x y`: the window's corner; `w h`: the size it goes back to. `over`: it floated before it was parked. `view` (0:
+/// none): the view filled with it, by its place from 1, and what it was told (`full`, `large`) and has
+/// (`bordered`) there. `maxed`, `framed`: the person maximised it (maxed.blood).
+@derive(Copy, std.Eq)
+struct Noted {
+    id: u32 = 0
+    x: i64 = 0
+    y: i64 = 0
+    w: i64 = 0
+    h: i64 = 0
+    floats: bool = false
+    lifted: bool = false
+    over: bool = false
+    used: u32 = 0
+    parked: bool = false
+    group: u32 = 0
+    maxed: bool = false
+    framed: bool = false
+    view: u64 = 0
+    full: bool = false
+    large: bool = false
+    bordered: bool = false
+    keys: bool = false
+    start: i32 = 0
+}
+
+/// A note: the numbers, the screen of the view filled with it, and what its start was.
+struct Note { at: Noted, screen: str = "", app: str = "", class: str = "", title: str = "", mark: str = "", program: str = "" }
+
+/// A window that came back and is to fill the view of `screen` again, or have the keys.
+struct Back { id: u32, screen: str, how: Option<Filled>, keys: bool }
+
+fn note_word(text: str) -> str {
+    let n = std.num.min(text.len(), NOTE_WORD)
+    while !text.is_char_boundary(n) { n -= 1 }
+    as_word(text[0..n].clone())
+}
+
+fn note_said(n: Note) -> str {
+    let a = n.at
+    let out: str = "$NOTE_FORM id ${a.id} x ${a.x} y ${a.y} w ${a.w} h ${a.h} used ${a.used} group ${a.group}"
+    let flags: [(str, bool); 9] = [("floats", a.floats), ("lifted", a.lifted), ("over", a.over), ("parked", a.parked), ("maxed", a.maxed), ("framed", a.framed), ("full", a.full), ("large", a.large), ("bordered", a.bordered)]
+    for i in 0..9u64 { if flags[i].1 { out.push(" ${flags[i].0} true") } }
+    if a.keys { out.push(" keys true") }
+    if a.view != 0 { out.push(" view ${a.view} screen ${note_word(n.screen)}") }
+    if a.start != 0 { out.push(" start ${a.start} app ${note_word(n.app)} class ${note_word(n.class)} title ${note_word(n.title)} mark ${note_word(n.mark)} program ${note_word(n.program)}") }
+    out.push(" end")
+    out
+}
+
+/// A whole number of a note between `least` and `most`.
+fn note_number(value: str, least: i64, most: i64) -> Option<i64> {
+    let v = std.num.parse_i64(value) catch { std.Malformed { .. } | std.Overflow { .. } => { return .None } }
+    if v < least || v > most { .None } else { .Some(v) }
+}
+
+/// What `text` says; none when it is no note.
+fn note_read(text: str) -> Option<Note> {
+    let words = std.text.split(text, " ")
+    let n = words.len()
+    if n < 2 || n % 2 != 0 || words[0] != NOTE_FORM || words[n - 1] != "end" { return .None }
+    let out = Note { at: Noted {} }
+    let placed: u32 = 0
+    let k: u64 = 1
+    while k + 1 < n {
+        let key: str = words[k].clone()
+        let value: str = words[k + 1].clone()
+        k += 2
+        let on = value == "true"
+        if key == "floats" { out.at.floats = on }
+        if key == "lifted" { out.at.lifted = on }
+        if key == "over" { out.at.over = on }
+        if key == "parked" { out.at.parked = on }
+        if key == "maxed" { out.at.maxed = on }
+        if key == "framed" { out.at.framed = on }
+        if key == "full" { out.at.full = on }
+        if key == "large" { out.at.large = on }
+        if key == "bordered" { out.at.bordered = on }
+        if key == "keys" { out.at.keys = on }
+        if key == "screen" { out.screen = from_word(value) }
+        if key == "app" { out.app = from_word(value) }
+        if key == "class" { out.class = from_word(value) }
+        if key == "title" { out.title = from_word(value) }
+        if key == "mark" { out.mark = from_word(value) }
+        if key == "program" { out.program = from_word(value) }
+        if key == "x" || key == "y" {
+            let .Some(v) = note_number(value, -NOTE_FAR, NOTE_FAR) else { return .None }
+            if key == "x" { out.at.x = v } else { out.at.y = v }
+            placed += 1
+        }
+        if key == "w" || key == "h" {
+            let .Some(v) = note_number(value, 1, NOTE_SIDE) else { return .None }
+            if key == "w" { out.at.w = v } else { out.at.h = v }
+        }
+        if key == "id" || key == "used" || key == "group" || key == "view" || key == "start" {
+            // the last number is the console's
+            let .Some(v) = note_number(value, 0, std.u32.MAX.to_i64() - 1) else { return .None }
+            if key == "id" { out.at.id = v.to_u64().to_u32() }
+            if key == "used" { out.at.used = v.to_u64().to_u32() }
+            if key == "group" { out.at.group = v.to_u64().to_u32() }
+            if key == "view" { out.at.view = v.to_u64() }
+            if key == "start" { out.at.start = std.num.min(v, 2147483647).to_i32() }
+        }
+    }
+    if out.at.id == 0 || out.at.w == 0 || out.at.h == 0 || placed < 2 { return .None }
+    .Some(out)
+}
+
+/// Makes the slabs of the windows the desk before had as their notes say, with their numbers, before any other
+/// window is placed. What they asked of that desk is not asked again. True when there were such.
+fn Plane.come_back(mut pl: Plane, h: host.core.Host, wins: [u32]) -> bool {
+    let found: Vec<(u64, Note)> = []
+    for n in 0..wins.len() {
+        if h.windows[n].note.is_empty() || pl.index_of_win(wins[n]).is_some() { continue }
+        if note_read(h.windows[n].note) is .Some(note) { found.push((n, note)) }
+    }
+    if found.is_empty() { return false }
+    // what is numbered or used from here on comes after them
+    for f in found {
+        pl.last_id = std.num.max(pl.last_id, f.1.at.id)
+        pl.uses = std.num.max(pl.uses, f.1.at.used)
+    }
+    found.sort_by_key { f => f.1.at.id }
+    for f in found {
+        let n = f.0
+        let scene = h.scene(wins[n])
+        // one without a picture yet comes by a later look
+        if scene.win_w == 0 || scene.win_h == 0 || pl.slabs.len() + pl.coming.len() >= SLABS { continue }
+        let a = f.1.at
+        let w = std.num.min(scene.win_w, MOST.to_u64()).to_i64()
+        let height = std.num.min(scene.win_h, MOST.to_u64()).to_i64()
+        let filled = a.view != 0 && !a.parked
+        // the size it goes back to is its own only while it is large
+        let keeps = a.maxed || filled
+        let before = pl.last_id
+        let s = pl.new_slab(wins[n], w, height)
+        if pl.slab_index(a.id).is_none() && object_index(pl.objects, a.id).is_none() {
+            s.id = a.id
+            pl.last_id = before
+        }
+        s.pid = h.windows[n].pid
+        s.start = a.start
+        s.title = f.1.title.clone()
+        s.asks = h.windows[n].asks
+        s.moves = h.windows[n].moves
+        s.calls = h.windows[n].calls
+        s.into = 0
+        if keeps { s.maxed = .Some(Maxed { w: a.w, h: a.h, aw: w, ah: height, lent: !a.maxed, framed: a.framed }) }
+        let id = s.id
+        let o = window_object(id, if keeps { a.w } else { w }, if keeps { a.h } else { height })
+        o.at = [a.x.to_f32(), a.y.to_f32()]
+        o.used = a.used
+        if a.parked {
+            o.floats = a.over
+            o = o.as_tile()
+            // it was a tile already: nothing shrinks
+            o.fold = 1.0
+        }
+        o.floats = a.floats
+        o.lifted = a.lifted
+        pl.put(o)
+        pl.slabs.push(move s)
+        pl.join(id, if pl.is_group(a.group) { a.group } else { 0u32 })
+        if a.start > 0 && a.start < launch.UNBORN && pl.start_index(a.start).is_none() {
+            let near: [f32; 2] = [(a.x + a.w / 2).to_f32(), (a.y + a.h / 2).to_f32()]
+            pl.starts.push(Start { pid: a.start, id: f.1.app.clone(), class: f.1.class.clone(), title: f.1.title.clone(), mark: f.1.mark.clone(), program: f.1.program.clone(), near })
+        }
+        let how: Option<Filled> = if filled { .Some(Filled { maximized: a.large, fullscreen: a.full, framed: a.bordered }) } else { .None }
+        pl.back.push(Back { id, screen: f.1.screen.clone(), how, keys: a.keys })
+        pl.at_once = true
+    }
+    true
+}
+
+/// Slab `id` fills this view again as `how` says, arrived and at rest.
+fn Page.fill_at_once(mut p: Page, id: u32, how: Filled) {
+    let .Some(i) = p.plane.slab_index(id) else { return }
+    let .Some(m) = p.plane.slabs[i].maxed else { return }
+    if p.v.board || p.v.of_plane.large.is_some() {
+        // there is no view for it: one lent for the fill goes with that
+        if m.lent { p.plane.slabs[i].maxed = .None }
+        return
+    }
+    let size = p.front_size(how)
+    let small: (i64, i64) = if m.lent { (m.w, m.h) } else { fitted_in(m.aw, m.ah, m.w, m.h) }
+    let shrinks = !m.lent && (m.aw != m.w || m.ah != m.h)
+    // told the size it has: a view of another size tells it anew (`large_mind`)
+    p.v.of_plane.large = .Some(Large { id, w: m.w, h: m.h, tw: m.aw, th: m.ah, how })
+    p.v.of_plane.held.clear()
+    p.v.of_plane.flight = .Some(Flight { id, t: 1.0, w0: small.0, h0: small.1, w1: size.0, h1: size.1, full: how.fullscreen, border: p.border(), framed: how.framed, flat: if how.framed { 0.0 } else { 1.0 }, shrinks, hold: false, new: 1.0 })
+    p.see_away()
+}
+
+/// Gives slab `id` the keys again; it keeps its place in the order of use.
+fn Page.keys_again(mut p: Page, id: u32) needs { host.wire.Wire, host.wire.Server } {
+    if p.plane.object(id).parked() { return }
+    p.v.seat.focus = p.id_of(slab_name(id))
+    p.v.hands.keys = id
+    p.v.ink_old = true
+    p.plane.using = id
+    p.plane.current = p.plane.group_of(id)
+    p.search.use_app(id)
+    p.tell_keys()
+}
+
+/// What the windows that came back did in the views, done again with nothing on its way.
+fn Page.settle_back(mut p: Page) needs { host.wire.Wire, host.wire.Server } {
+    if p.plane.back.is_empty() { return }
+    let back = std.mem.take(mut p.plane.back)
+    p.slabs_moved()
+    let here = p.at
+    // a view with no place of its own is at once where the first window would have flown it
+    for i in 0..p.views.len() {
+        p.turn_to(i)
+        if p.v.framed || p.v.board { continue }
+        p.v.framed = true
+        if !same_view(p.v.camera.to, p.base_view()) { continue }
+        p.go(p.home(), 0.0)
+    }
+    for b in back {
+        p.turn_to(here)
+        if b.how is .Some(how) {
+            for i in 0..p.views.len() { if p.views[i].screen == b.screen { p.turn_to(i) } }
+            p.fill_at_once(b.id, how)
+        }
+        if b.keys {
+            p.turn_to(p.keys_at)
+            p.keys_again(b.id)
+        }
+    }
+    p.turn_to(here)
+    p.folded_changed()
+    p.slabs_moved()
+    p.others_old()
+}
+
+/// What a note would say in numbers of slab `i` now, `keys` being the slab that has them.
+fn Page.noted(p: Page, i: u64, keys: u32) -> Noted {
+    let s = p.plane.slabs[i]
+    let o = p.plane.object(s.id)
+    let at = p.plane.corner(s.id)
+    // one put back that has not answered goes to the size it was told
+    let size: (i64, i64) = if p.plane.leaving.contains(s.id) && s.asked is .Some(a) { (a.w, a.h) } else { s.home() }
+    let over = if o.aside is .Some(f) { f.floats } else { false }
+    let start: i32 = if s.start < launch.UNBORN { s.start } else { 0i32 }
+    let n = Noted { id: s.id, x: at.0, y: at.1, w: size.0, h: size.1, floats: o.floats, lifted: o.lifted, over, used: o.used, parked: o.parked(), group: p.plane.group_of(s.id), keys: keys == s.id, start }
+    if s.maxed is .Some(m) && !m.back && !m.lent {
+        n.maxed = true
+        n.framed = m.framed
+    }
+    for k in 0..p.views.len() {
+        let large = if k == p.at { p.v.of_plane.large } else { p.views[k].view.of_plane.large }
+        if large is .Some(l) && l.id == n.id {
+            n.view = k + 1
+            n.full = l.how.fullscreen
+            n.large = l.how.maximized
+            n.bordered = l.how.framed
+        }
+    }
+    n
+}
+
+/// The whole note of what `at` says.
+fn Page.note_of(p: Page, at: Noted) -> str {
+    let n = Note { at }
+    if at.view != 0 { n.screen = p.views[at.view - 1].screen.clone() }
+    if p.plane.start_index(at.start) is .Some(k) {
+        let s = p.plane.starts[k]
+        n.app = s.id.clone()
+        n.class = s.class.clone()
+        n.title = s.title.clone()
+        n.mark = s.mark.clone()
+        n.program = s.program.clone()
+    }
+    note_said(n)
+}
+
+/// Says to the host what has changed of the windows' slabs, for the desk after this one.
+fn Page.note_windows(mut p: Page) {
+    let .Some(apps) = p.plane.apps else { return }
+    if apps.owner() == 0 { return }
+    let keys = if p.keys_at == p.at { p.v.hands.keys } else { p.views[p.keys_at].view.hands.keys }
+    let noted: Vec<(u32, Noted)> = []
+    for i in 0..p.plane.slabs.len() {
+        let win = p.plane.slabs[i].win
+        if win == 0 { continue }
+        let now = p.noted(i, keys)
+        let said = false
+        for n in p.plane.noted { if n.0 == win && n.1 == now { said = true } }
+        if said || apps.note(win, p.note_of(now)) { noted.push((win, now)) }
+    }
+    p.plane.noted = noted
+}
