@@ -5,12 +5,25 @@
 /// https://registry.khronos.org/vulkan/specs/latest/man/html/VkImageDrmFormatModifierExplicitCreateInfoEXT.html
 namespace desk.ffi
 
+/// A kind of picture the card takes: a DRM format code, a layout modifier, and its number of memory planes.
+@derive(Copy)
+pub struct DmaFormat { fourcc: u32, modifier: u64, planes: u32 }
+
+/// The card as whoever draws pictures for it is told: its device number (`dev_t`), the path of its render node,
+/// what it takes.
+pub struct DmaCard { device: u64, node: str, formats: Vec<DmaFormat> }
+
+/// A picture an app keeps on the card, as its buffer object describes it: one plane. `fd` stays the giver's:
+/// whoever keeps it past the call copies it.
+@derive(Copy)
+pub struct DmaBuffer { id: u64, fd: i32, size: u64, w: u32, h: u32, fourcc: u32, modifier: u64, offset: u32, stride: u32 }
+
 pub service Imports {
     /// What the card takes of apps' pictures, or none when it cannot take any.
-    fn card(g: u64) -> Option<host.api.Card>
+    fn card(g: u64) -> Option<DmaCard>
     /// Shows the app's buffer as picture `key`, imported when first seen. With no room for that, `key` goes on
     /// showing what it did.
-    fn show(g: u64, key: u64, buffer: host.api.Buffer) -> Sent
+    fn show(g: u64, key: u64, buffer: DmaBuffer) -> Sent
     /// Frees what was made of buffers that are gone.
     fn forget(g: u64, ids: [u64])
     /// Waits for the last frame: no replaced picture is read after this.
@@ -18,13 +31,13 @@ pub service Imports {
 }
 
 pub layer Imports.Vulkan: Imports needs { Vk, VkDmabuf, Mem, std.sys.Stdio, std.Unsafe } {
-    fn card(g: u64) -> Option<host.api.Card> {
+    fn card(g: u64) -> Option<DmaCard> {
         let .Some(c) = std.hot.try_box_take<Card>(g) else { return .None }
         let out = c.dmabuf_card()
         let _ = std.hot.try_box_put(g, move c)
         out
     }
-    fn show(g: u64, key: u64, buffer: host.api.Buffer) -> Sent {
+    fn show(g: u64, key: u64, buffer: DmaBuffer) -> Sent {
         let .Some(c) = std.hot.try_box_take<Card>(g) else { return .No }
         let a = c.app_layer()
         let sent = c.show_import(mut a, key, buffer)
@@ -128,7 +141,7 @@ fn device_extensions(pad: u64, physical: u64, windowed: bool) -> (u64, u32, bool
 }
 
 /// The card's device number, its render node and the format and modifier pairs it samples from a dmabuf.
-fn Card.dmabuf_card(c: Card) -> Option<host.api.Card> needs { Vk, VkDmabuf, Mem, std.Unsafe } {
+fn Card.dmabuf_card(c: Card) -> Option<DmaCard> needs { Vk, VkDmabuf, Mem, std.Unsafe } {
     if !c.dmabuf { return .None }
     reset(c.pad)
     let drm = keep(c.pad, DrmProperties { sType: 1000353000, pNext: 0, hasPrimary: 0, hasRender: 0, primaryMajor: 0, primaryMinor: 0, renderMajor: 0, renderMinor: 0 })
@@ -144,12 +157,12 @@ fn Card.dmabuf_card(c: Card) -> Option<host.api.Card> needs { Vk, VkDmabuf, Mem,
     let minor = found.renderMinor.to_u64()
     // glibc's makedev
     let device = ((major & 4095) << 8) | ((major >> 12) << 44) | (minor & 255) | ((minor >> 8) << 20)
-    let formats: Vec<host.api.Format> = []
+    let formats: Vec<DmaFormat> = []
     for f in FORMATS {
-        for m in c.modifiers(f.1) { formats.push(host.api.Format { fourcc: f.0, modifier: m, planes: 1 }) }
+        for m in c.modifiers(f.1) { formats.push(DmaFormat { fourcc: f.0, modifier: m, planes: 1 }) }
     }
     if formats.is_empty() { return .None }
-    .Some(host.api.Card { device, node: "/dev/dri/renderD$minor", formats })
+    .Some(DmaCard { device, node: "/dev/dri/renderD$minor", formats })
 }
 
 /// The modifiers of one plane with which the card imports and samples a picture of `format`.
@@ -202,7 +215,7 @@ fn vk_format(fourcc: u32) -> Option<(u32, bool)> {
     .None
 }
 
-fn Card.show_import(mut c: Card, mut a: AppLayer, key: u64, b: host.api.Buffer) -> Sent needs { Vk, VkDmabuf, Mem, std.sys.Stdio, std.Unsafe } {
+fn Card.show_import(mut c: Card, mut a: AppLayer, key: u64, b: DmaBuffer) -> Sent needs { Vk, VkDmabuf, Mem, std.sys.Stdio, std.Unsafe } {
     let have = false
     for i in a.imported.all { if i.id == b.id { have = true } }
     if !have {
@@ -240,7 +253,7 @@ fn AppLayer.import_set(a: AppLayer, key: u64) -> u64 {
 fn refused(result: i32) -> Sent { if no_room(result) { .Full } else { .No } }
 
 /// An image over the app's memory, its view and descriptor set. Everything made is taken back when a step fails.
-fn Card.import(mut c: Card, mut a: AppLayer, b: host.api.Buffer) -> Sent needs { Vk, VkDmabuf, Mem, std.sys.Stdio, std.Unsafe } {
+fn Card.import(mut c: Card, mut a: AppLayer, b: DmaBuffer) -> Sent needs { Vk, VkDmabuf, Mem, std.sys.Stdio, std.Unsafe } {
     let .Some(format) = vk_format(b.fourcc) else { return .No }
     reset(c.pad)
     let plane = keep(c.pad, SubresourceLayout { offset: b.offset.to_u64(), size: 0, rowPitch: b.stride.to_u64(), arrayPitch: 0, depthPitch: 0 })

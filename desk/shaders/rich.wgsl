@@ -60,7 +60,7 @@ fn in_shade(s: u32, p: vec3f, n: vec3f, how: i32) -> f32 {
     return open / f32(taps);
 }
 
-// ---- what hides the sky: the model's hills and the copies that stand round (brought.blood: `sky_picture`) ----
+// ---- what hides the sky: the model's hills and the copies that stand round (own.blood: `sky_picture`) ----
 const AROUND_SIDE = 128;
 // the three numbers of the cell at c: the ground's share of the sky, the copies' height and how close they stand
 fn around_cell(s: u32, c: vec2i) -> vec3f {
