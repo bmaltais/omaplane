@@ -42,9 +42,11 @@ undo() { # on screen $1; with `again` after it, redo
   if [ -n "${2:-}" ]; then wtype -M ctrl -M shift -k z -m shift -m ctrl; else wtype -M ctrl -k z -m ctrl; fi
   sleep 0.6
 }
-still() { # nothing is drawn while nothing happens; asked twice, for the clock's minute
+still() { # nothing is drawn while nothing happens; asked twice, for what is still settling
   local before
   for _ in 1 2; do
+    # each view draws one picture as the clock's minute turns: not while that is near
+    [ "$(date +%-S)" -lt 58 ] || sleep 3
     before=$(pictures)
     sleep 1
     [ "$(pictures)" != "$before" ] || return 0
@@ -185,7 +187,8 @@ for end in Escape drop; do
   sleep 0.4
   [ "$end" = drop ] || { [ "$(at_in "${w[0]}")" = "$was" ] || fail "Esc on screen 3: at $(at_in "${w[0]}"), was $was"; }
 done
-grep '^pointer:' "$log" | tail -1 | grep -q grab || fail "let go on screen 3, the bar is not under the pointer: $(grep '^pointer:' "$log" | tail -1)"
+last=$(grep '^pointer:' "$log" | tail -1 || true)
+[[ $last == *grab* ]] || fail "let go on screen 3, the bar is not under the pointer: $last"
 shots dragged
 swaymsg -q focus output HEADLESS-1
 wtype -M ctrl -k Escape -m ctrl
