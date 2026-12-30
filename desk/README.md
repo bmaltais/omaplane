@@ -992,6 +992,10 @@ The action `record` ("Record the screen" in the search, `Alt+Shift+R` also while
 starts a film of the view that has the keyboard; the same again, or a click on the red dot left of the clock's tab,
 ends it, and the desk says where the file is (on the screen and on its output).
 
+`record.here` ("Record from here" in the search) films from a camera of its own instead, which stays where the view
+is while the view goes on: the plane without the HUD, search and dock, at the size of the setting "Film size,
+recording from here" (`src/record_here.blood`). It goes on when its window changes size or goes.
+
 - **In the film:** the view as shown, at the size omaplane draws it (on a scaled screen the logical size, not the
   panel's; an odd last row or column left out), at most 60 pictures a second, the pointer, and the sound of the default output (its monitor, never a microphone). Not the dot.
 - **The file:** `omaplane-DATE_TIME.mp4` in the folder the XDG user folders name for videos, else `~/Videos`; never

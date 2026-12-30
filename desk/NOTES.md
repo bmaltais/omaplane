@@ -1760,10 +1760,29 @@ median / 95th.
 | Everyday, 3, 4K at 30 | 52.7, 52.0 | 4956 / 9267 | 1744 / 2002 | 32 | 2102 |
 | Everyday, 1, `record` | 61.1 | 1304 / 1619 | 2036 / 2177 | 63 | 628 |
 
-So: a film of more than 4 million px has 30 pictures a second. Still short of 60: Movie at 4K (20 a second did not
-mend it) and three screens (the same at 1080p as at 4K). The film's view is built anew for each of its pictures,
-as another screen's view is (about 4.3 ms of the processor at 4K in this scene): building only what changed is the
-next thing to try. The card takes 4.8 ms for a 4K picture of it, 9 ms with the Movie drawing.
+So: a film of more than 4 million px has 30 pictures a second. The table was still short of 60 with Movie at 4K
+and with three screens: the film's view, and every other screen's, built its mesh and words anew for each new app
+picture, thing step or moved level. They now get the marks the view at hand gets (`others_mark`, views.blood).
+The same runs after that, two each where a range is given:
+
+| drawing, screens, film | person's pictures/s | processor us | card us | film's pictures/s |
+|---|---|---|---|---|
+| Everyday, 1, 1080p | 60.0, 60.1 | 1266..1312 / 1642..1926 | 1953 / 2101 | 62.5 |
+| Everyday, 1, 4K at 30 | 60.0 | 1414 / 2255 | 1886 / 2071 | 32 |
+| Movie, 1, 4K at 30 | 60.0, 60.0 | 1426..1490 / 1951..2364 | 2852 / 3163 | 32 |
+| Everyday, 3, none | 61.6, 61.6 | 243..248 / 290..312 | 1645 / 1690 | |
+| Everyday, 3, 1080p | 60.0, 60.2 | 244..1216 / 434..1602 | 1440..1830 | 62 |
+| Everyday, 3, 4K at 30 | 60.1, 60.0 | 1318..1397 / 3068..3776 | 1810 / 2000 | 31 |
+| Everyday, 1, `record` | 61.2 | 1343 / 1585 | 1950 / 2095 | 62 |
+
+A 4K film's one hole is at its start: 250 to 300 ms while ffmpeg takes the first picture (about 8 pictures at 30).
+After it none is missing, but for single turns of 17 ms late; "left out" counts turns that went by waiting.
+
+A step that moves the plane (a fold, a glide, the float) must tell the other views itself: the view that takes the
+last step leaves them nothing to step. A fold did not, and a second screen kept an empty tile.
+
+The first size a window hears is the one it asked with (1920x1080), and the screen's comes after the first frame
+callback, so a film waits until the window has had its size for 0.4 s.
 
 The card's encoder refuses a 4K picture when its input is said to come at 1000 a second (no H.264 level holds
 that), which also broke `record` on a 4K screen: large pictures are now said at 120.
