@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # The desk on three screens (`--screens all`), in a hidden sway: a view on each with its own camera, an app seen
 # in all of them that is typed into from the one with the keyboard, a window moved and maximised in one and seen
-# so in the others, nothing drawn while nothing changes, a window closed by the compositor, and a screen that
-# goes and comes back to the camera it had. Pictures of the screens go to build/views/. About 40 s.
+# so in the others, undo from each, nothing drawn while nothing changes, a window closed by the compositor, a
+# screen that goes and comes back to the camera it had, and a restart with all three cameras as they were.
+# Pictures of the screens go to build/views/. About a minute.
 #   tools/views.sh [LOG]
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -11,7 +12,7 @@ if [ -z "${OMAPLANE_HEADLESS:-}" ]; then
   mkdir -p build/views
   rm -f build/views/*.png build/views/typed
   clang -O1 -I c/gen tools/pointer.c c/gen/wlr-virtual-pointer-protocol.c -lwayland-client -o build/views/pointer
-  exec timeout 90 tools/headless.sh tools/views.sh "$@"
+  exec timeout 120 tools/headless.sh tools/views.sh "$@"
 fi
 log=${1:-build/views/log}
 SWAYSOCK=$(find "$OMAPLANE_HEADLESS" -maxdepth 1 -type s -name 'sway-ipc.*' | head -1)
@@ -30,6 +31,15 @@ fail() { echo "views: $1"; failed=1; }
 pictures() { grep -c '^frame ' "$log" || true; }
 of() { grep -c "of window $1\$" "$log" || true; }
 turn() { grep "^$1\.state:" "$log" | tail -1 | grep -o 'turn [0-9-]*' || true; }
+camera() { grep "^$1\.state:" "$log" | tail -1 | grep -o 'tilt [^ ]* zoom [^ ]* pan [^ ]* turn [^ ]*' | sed 's/\.[0-9]*//g' || true; }
+turns_now() { for n in "${w[@]}"; do turn "$n"; done | tr '\n' ' '; }
+sizes() { echo "$(size_in "${w[0]}") $(size_in "${w[1]}") $(size_in "${w[2]}")"; }
+undo() { # on screen $1; with `again` after it, redo
+  swaymsg -q focus output "HEADLESS-$1"
+  sleep 0.2
+  if [ -n "${2:-}" ]; then wtype -M ctrl -M shift -k z -m shift -m ctrl; else wtype -M ctrl -k z -m ctrl; fi
+  sleep 1
+}
 still() { # nothing is drawn while nothing happens; asked twice, for the clock's minute
   local before
   for _ in 1 2; do
@@ -121,6 +131,26 @@ turns=$(for n in "${w[@]}"; do turn "$n"; done | tr '\n' ' ')
 [ "$(for n in "${w[@]}"; do turn "$n"; done | sort -u | wc -l)" = 3 ] || fail "not three cameras: $turns"
 still "with three cameras"
 shots turned
+# from screens 2 and 3 their own camera moves, the other screens' passed over
+for n in 2 3; do
+  i=$((n - 1))
+  o=$((4 - n))
+  was=$(turn "${w[$i]}")
+  other=$(turn "${w[$o]}")
+  undo "$n"
+  [ "$(turn "${w[$i]}")" != "$was" ] && [ "$(turn "${w[$o]}")" = "$other" ] && [ "$(sizes)" = "$normal $normal $normal" ] ||
+    fail "undo on screen $n: $(turns_now), was $turns, $(sizes)"
+  undo "$n" again
+  [ "$(turns_now)" = "$turns" ] || fail "redo on screen $n: $(turns_now), was $turns"
+done
+# from screen 1 the others' camera moves are passed over to the last thing done to the plane, the restore done on
+# screen 2: it fills that one again, and no camera moves
+undo 1
+[ "$(sizes)" = "$mini $large $mini" ] && [ "$(turns_now)" = "$turns" ] || fail "undo on screen 1: $(sizes), $(turns_now)"
+shots undone
+undo 1 again
+[ "$(sizes)" = "$normal $normal $normal" ] && [ "$(turns_now)" = "$turns" ] || fail "redo on screen 1: $(sizes), $(turns_now)"
+still "after undo"
 kept=$(turn "${w[1]}")
 swaymsg -q output HEADLESS-2 disable
 sleep 1.5
@@ -157,10 +187,37 @@ sleep 1
 [ "$(of "${w[2]}")" = "$a" ] || fail "the closed window is still drawn"
 still "at the end"
 shots closed
+# started again, each screen looks as it did, the closed one too
+had=("$(camera "${w[0]}")" "$(camera "$back")" "$(camera "${w[2]}")")
+kill "$desk" 2>/dev/null || true
+wait "$desk" 2>/dev/null || true
+filed=$(grep -c '^@screen ' "$XDG_STATE_HOME/omaplane/plane" || true)
+[ "$filed" = 3 ] || fail "$filed screens in the plane's file"
+first=$log
+log=$first.again
+build/desk --screens all --stats >"$log" 2>&1 &
+desk=$!
+sleep 3
+read -r -a again <<<"$(grep -o 'of window [0-9]*$' "$log" | sort -u | grep -o '[0-9]*$' | tr '\n' ' ')"
+[ "${#again[@]}" = 3 ] || fail "not three views after a restart: ${again[*]}"
+# which window is on which screen: the one a turn on that screen moves
+for n in 1 2 3; do
+  before=()
+  for k in "${again[@]}"; do before+=("$(camera "$k")"); done
+  swaymsg -q focus output "HEADLESS-$n"
+  sleep 0.3
+  wtype e
+  sleep 0.8
+  at=
+  for i in "${!again[@]}"; do [ "$(camera "${again[$i]}")" = "${before[$i]}" ] || at="$at$i"; done
+  [ "${#at}" = 1 ] && [ "${before[$at]}" = "${had[$((n - 1))]}" ] ||
+    fail "screen $n after a restart: ${before[${at:-0}]:-none}, was ${had[$((n - 1))]}"
+done
+shots again
 kill "$desk" 2>/dev/null || true
 wait "$desk" 2>/dev/null || true
 kill "$pointer" 2>/dev/null || true
 trap - EXIT
-grep -i -E 'panic|^desk:' "$log" | grep -v ': done ' | head -5 || true
-[ "$failed" = 0 ] && echo "views: ok, turns $turns, pictures $(for n in "${w[@]}"; do of "$n"; done | tr '\n' ' ')"
+grep -h -i -E 'panic|^desk:' "$first" "$log" | grep -v ': done ' | head -5 || true
+[ "$failed" = 0 ] && echo "views: ok, turns $turns, pictures $(log=$first; for n in "${w[@]}"; do of "$n"; done | tr '\n' ' ')"
 exit "$failed"
