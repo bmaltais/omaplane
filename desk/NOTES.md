@@ -141,6 +141,33 @@ Ideas not tried: redraw only a scissor round what changed; on hover or press reb
 keep the runs' strings and profile lists; write into mapped buffers; a cheaper shadow loop (helps the Rust too).
 Tried, no gain: `--lto thin`, `BLOOD_CPU=native`, `--pgo`, indices pushed as triples.
 
+## Numbers before the blocks (2026-12-29, `tools/measure.sh`)
+
+To compare with after the split (step 2.7). `tools/measure.sh` again, about 100 s; it says the scene and the
+movement (`tools/measure.py`). Ryzen 5 5600X, RTX 3090 (driver 620.85.02), Blood 0.0.26, the desk of
+`tools/build.sh`, 1920x1080 a view, in hidden sessions, the desktop idle with its own omaplane open.
+
+| Drawing, views | run | pictures | processor us, median / 95th | card us, median / 95th | card MHz | memory MiB | card MiB | start ms |
+|---|---|---|---|---|---|---|---|---|
+| Everyday, 1 | 1 | 310 | 1255 / 1418 | 3526 / 7427 | 1080 | 360 | 628 | 245 |
+| Everyday, 1 | 2 | 310 | 1243 / 1506 | 3021 / 7280 | 765 | 314 | 628 | 236 |
+| Everyday, 3 | 1 | 310 | 4918 / 5108 | 1823 / 2168 | 1530 | 318 | 1380 | 254 |
+| Everyday, 3 | 2 | 310 | 4858 / 5217 | 1692 / 2015 | 1515 | 318 | 1380 | 246 |
+| Movie, 1 | 1 | 310 | 1265 / 1498 | 3843 / 5367 | 1065 | 316 | 664 | 242 |
+| Movie, 1 | 2 | 310 | 1257 / 1448 | 4525 / 8355 | 1035 | 317 | 664 | 244 |
+| Movie, 3 | 1 | 310 | 1250 / 3408 | 2843 / 3247 | 1905 | 320 | 1482 | 255 |
+| Movie, 3 | 2 | 310 | 1247 / 3375 | 2839 / 3233 | 1905 | 321 | 1482 | 250 |
+
+The two runs differ by at most: processor median 1 %, processor 95th 6 %, card median 15 %, card 95th 36 %, memory 13 %, card memory 0 %, start 4 %.
+Binary 7.18 MB. Clean build (shaders and Blood) 6.5 s.
+
+How far to believe them. The processor medians of the two runs agree within 1 %. The card's do not: it changes
+its clock with the load (765 to 1905 MHz here), and the same picture took up to 15 % longer at the median and
+36 % at the 95th. So a card difference of less than that says nothing; run it again. A processor time has in it
+any wait for the card to be done with the picture before, which is why it is higher in some rows than in
+others (which view's picture goes first decides who waits). With three views the pictures are those of the
+view that is dragged. The first session of a run holds some 45 MiB more in memory.
+
 ## Before the project moves over
 
 The plane hosts ordinary Linux apps, so the program must be a Wayland compositor. Rust has Smithay; no counterpart
