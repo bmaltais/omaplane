@@ -26,8 +26,8 @@ tidy() {
 trap tidy EXIT
 trap 'exit 130' INT TERM HUP
 cd "$here"
-# --demo-sound leaves your mixer alone; the console is closed so that the music panel is what you see
+# the sound tab and the console are your real ones; the console is closed so that the music panel is what you see
 env -u DISPLAY -u XAUTHORITY -u SWAYSOCK -u HYPRLAND_INSTANCE_SIGNATURE -u OMAPLANE_MUSIC_SOCKET \
   XDG_RUNTIME_DIR="$dir" XDG_CONFIG_HOME="$dir/config" XDG_STATE_HOME="$dir/state" XDG_DATA_HOME="$dir/data" \
   WAYLAND_DISPLAY="$wayland" PULSE_SERVER="$pulse" DBUS_SESSION_BUS_ADDRESS=disabled: \
-  build/desk --demo-sound --do 'app.close console' --do 'thing.start music' "$@"
+  build/desk --do 'app.close console' --do 'thing.start music' "$@"
