@@ -1,0 +1,270 @@
+#!/usr/bin/env bash
+# The HUD's "AI models" tab by real pointer and keys, in one hidden session, against made-up commands:
+# `omarchy-local-ai`, `omarchy` and `startdgx` stand-ins that keep a small state, one of their hosts never
+# answering. The computer's own commands are hidden, the home is a scratch folder and there is no network, so
+# that no real model or machine can be reached. Checked: the closed tab and its mark, what is asked while closed,
+# open, a start that goes from Starting to Running, a stop, a start on another host, a start that fails, the
+# keys, Esc, that nothing is asked once it is closed again, a long list and the setting that hides it. Pictures by
+# day and by night.
+#   tools/models-tab.sh [OUT]
+# shellcheck disable=SC2329
+set -euo pipefail
+cd "$(dirname "$0")/.."
+here=$PWD
+
+# ---- outside: the real commands out of reach
+if [ -z "${MODELS_INSIDE:-}" ]; then
+  out=$(realpath -m "${1:-build/models-tab}")
+  rm -rf "$out"
+  mkdir -p "$out"
+  [ -x build/desk ] || tools/build.sh
+  clang -O1 -I c/gen tools/pointer.c c/gen/wlr-virtual-pointer-protocol.c -lwayland-client -o "$out/pointer"
+  dir=$(mktemp -d /tmp/desk-models.XXXXXX)
+  trap 'rm -rf "$dir"' EXIT
+  hide=()
+  for name in omarchy-local-ai omarchy omarchy-models startdgx; do
+    for at in "/usr/bin/$name" "/usr/local/bin/$name"; do
+      if [ -e "$at" ] && [ ! -L "$at" ]; then hide+=(--ro-bind /dev/null "$at"); fi
+    done
+  done
+  [ -d /usr/share/omarchy-local-ai ] && hide+=(--tmpfs /usr/share/omarchy-local-ai)
+  for at in "$HOME/omarchy" "$HOME/.config/omarchy" "$HOME/.config/startdgx" "$HOME/.ssh"; do
+    [ -d "$at" ] && hide+=(--tmpfs "$at")
+  done
+  start=$SECONDS
+  status=0
+  timeout 120 bwrap --dev-bind / / "${hide[@]}" --unshare-net --unshare-pid --proc /proc --die-with-parent \
+    env -u DISPLAY -u WAYLAND_DISPLAY -u XAUTHORITY MODELS_INSIDE="$dir" "$here/tools/models-tab.sh" "$out" || status=$?
+  echo "models tab: in $((SECONDS - start)) s, pictures in $out"
+  exit "$status"
+fi
+
+dir=$MODELS_INSIDE
+out=$1
+
+# ---- inside, first: the stand-ins, then the hidden session
+if [ -z "${OMAPLANE_HEADLESS:-}" ]; then
+  mkdir -p "$dir/bin" "$dir/home" "$dir/state"
+  : >"$dir/calls"
+  cat >"$dir/bin/stand-in" <<'STAND'
+#!/usr/bin/env bash
+# omarchy-local-ai, omarchy and startdgx of a made-up world, by the name it is called
+state=$MODELS_STATE
+me=$(basename "$0")
+echo "$me $*" >>"$state/../calls"
+unit() { cat "$state/$1" 2>/dev/null || echo inactive; }
+model() { # recipe name kind fits reason
+  printf '"%s": {"recipe": "%s", "name": "%s", "kind": "%s", "unit": "%s", "fits": %s, "fit_reason": "%s", "error": ""}' \
+    "$1" "$1" "$2" "$3" "$(unit "$1")" "$4" "$5"
+}
+change() { # recipe verb
+  if [ "$1" = picture-maker ]; then
+    sleep 1
+    echo "Loading the weights"
+    echo "Error: the image is missing" >&2
+    exit 1
+  fi
+  if [ "$2" = start ]; then
+    echo activating >"$state/$1"
+    sleep 3
+    echo active >"$state/$1"
+  else
+    echo deactivating >"$state/$1"
+    sleep 2
+    echo inactive >"$state/$1"
+  fi
+}
+case "$me $1" in
+  "omarchy-local-ai status")
+    printf '{"models": {%s, %s, %s, %s}, "vram_free_gib": 15.4}\n' \
+      "$(model big-thinker 'Big Thinker 70B' text false 'Needs 48.0 GiB GPU memory (only 15.4 GiB free)')" \
+      "$(model picture-maker 'Picture Maker XL' image true '')" \
+      "$(model small-talker 'Small Talker 4B' text true '')" \
+      "$(model tiny-voice 'Tiny Voice' voice true '')"
+    ;;
+  "omarchy models") change "$3" "$2" ;;
+  "startdgx hosts") echo '{"someone@crunchbox": {}, "someone@sleepybox": {}}' ;;
+  "startdgx status")
+    host=${*: -1}
+    if [ "$host" = someone@sleepybox ]; then exec sleep 100; fi
+    more=
+    if [ -e "$state/many" ]; then
+      for n in $(seq 12); do more="$more, $(model "spare-$n" "Spare Model $n" text true '')"; done
+    fi
+    printf '{"models": {%s, %s%s}, "ram_available_gib": 91.6}\n' \
+      "$(model giant-coder 'Giant Coder 120B with a name long enough to be cut' text true '')" \
+      "$(model far-seer 'Far Seer 27B' text true '')" "$more"
+    ;;
+  "startdgx start" | "startdgx stop") change "$3" "$2" ;;
+  *) echo "Error: the stand-in knows no $me $*" >&2; exit 1 ;;
+esac
+STAND
+  chmod +x "$dir/bin/stand-in"
+  for name in omarchy-local-ai omarchy startdgx; do ln -s stand-in "$dir/bin/$name"; done
+  echo active >"$dir/state/far-seer"
+  export HOME=$dir/home PATH="$dir/bin:$PATH" MODELS_STATE=$dir/state
+  # proof that only the stand-ins can be reached
+  for name in omarchy-local-ai omarchy startdgx; do
+    [ "$(command -v "$name")" = "$dir/bin/$name" ] || { echo "models tab: $name is not the stand-in"; exit 1; }
+    for at in $(type -ap "$name" | tail -n +2); do
+      if [ -s "$at" ] && [ -x "$at" ]; then echo "models tab: the real $at can be run"; exit 1; fi
+    done
+  done
+  status=0
+  OMAPLANE_MODELS=1 timeout 110 tools/headless.sh "$here/tools/models-tab.sh" "$out" || status=$?
+  cp "$dir/calls" "$out/calls"
+  exit "$status"
+fi
+
+# ---- inside the hidden session
+failed=0
+say() { echo "models tab: $*"; }
+fail() { say "FAILED: $*"; failed=1; }
+log=$out/desk.log
+export XDG_CACHE_HOME=$dir/cache
+
+mkfifo "$dir/pointer.fifo"
+"$out/pointer" <"$dir/pointer.fifo" &
+pointer=$!
+exec 3>"$dir/pointer.fifo"
+build/desk --stats --do 'app.close console' >"$log" 2>&1 &
+desk=$!
+trap 'kill "$desk" "$pointer" 2>/dev/null || true; wait "$desk" 2>/dev/null || true' EXIT
+
+point() { echo "$*" >&3; sleep 0.07; }
+click() { point "to $1 $2"; point down; point up; }
+key() { wtype -s 100 -d 20 "$@"; }
+tab() { grep "^models:" "$log" | tail -1; }
+has() { tab | grep -cF -- "$1" || true; }
+until_() { # what, wanted, command...
+  local got=
+  for _ in $(seq 80); do
+    got=$("${@:3}")
+    [ "$got" = "$2" ] && return 0
+    sleep 0.1
+  done
+  fail "$1: '$got', not '$2': $(tab)"
+}
+# where the key of the model whose name starts so is
+keyed() { tab | grep -o "\[$1[^]]*\]" | head -1 | grep -o '[0-9]*,[0-9]*]' | tr ',]' '  '; }
+press_key() {
+  local x y
+  read -r x y <<<"$(keyed "$1")"
+  [ -n "${y:-}" ] || { fail "no key for $1: $(tab)"; return 0; }
+  click "$x" "$y"
+}
+asked() { grep -c "$1" "$dir/calls" || true; }
+# the desk's processor time so far, in hundredths of a second
+ticks() { awk '{ print $14 + $15 }' "/proc/$desk/stat"; }
+shot() { sleep 0.5; grim "$out/$1.png"; }
+
+until_ "the closed tab" 1 has 'shown true t 1.0 '
+until_ "this computer asked once at the start" 1 asked 'omarchy-local-ai status'
+[ "$(asked startdgx)" = 0 ] || fail "hosts asked while closed"
+read -r px pw <<<"$(tab | sed -n 's/.* panel \([0-9]*\),[0-9]*,\([0-9]*\),.*/\1 \2/p')"
+x=$((px + pw / 2))
+point "to 700 600"
+shot closed-idle
+
+click "$x" 12
+until_ "it opens" 1 has 'open true far 1.0 '
+until_ "this computer's models" 1 has '[Small Talker 4B; Text · Stopped; Start '
+until_ "the other host's, while one never answers" 1 has '[Far Seer 27B; Text · Running; Stop '
+until_ "the silent one is still asked" 1 has '{sleepybox; } {Asking…}'
+[ "$(has 'Does not fit: needs 48.0 GiB, 15.4 free; Start rests')" = 1 ] || fail "no reason for what does not fit: $(tab)"
+[ "$(has '{This computer; 15 GiB free}')" = 1 ] && [ "$(has '{crunchbox; 92 GiB free}')" = 1 ] || fail "free memory: $(tab)"
+point "to 700 600"
+shot open
+
+press_key "Small Talker"
+until_ "it says it starts, its key at rest" 1 has '[Small Talker 4B; Text · Starting…; Start rests '
+shot starting
+press_key "Small Talker"
+press_key "Big Thinker"
+until_ "and then that it runs" 1 has '[Small Talker 4B; Text · Running; Stop '
+[ "$(asked 'omarchy models start small-talker')" = 1 ] || fail "started $(asked 'omarchy models start') times"
+[ "$(asked 'start big-thinker')" = 0 ] || fail "a resting key started something"
+press_key "Small Talker"
+until_ "it says it stops" 1 has '[Small Talker 4B; Text · Stopping…; Stop rests '
+until_ "and then that it is stopped" 1 has '[Small Talker 4B; Text · Stopped; Start '
+press_key "Picture Maker"
+until_ "a start that fails says why" 1 has '[Picture Maker XL; Failed: the image is missing; Start '
+press_key "Far Seer"
+until_ "a stop on the other host" 1 has '[Far Seer 27B; Text · Stopped; Start '
+[ "$(asked 'startdgx stop someone@crunchbox far-seer')" = 1 ] || fail "no stop on the host: $(cat "$dir/calls")"
+
+# the keys: the first arrow shows where they are, then down to the voice model
+key -k Down -k Down -k Down -k Down
+key -k Return
+until_ "Enter presses the key the keys are on" 1 has '[Tiny Voice; Voice · Running; Stop '
+point "to 700 600"
+shot keys
+was=$(ticks)
+reads=$(asked status)
+sleep 10
+say "processor open: $(($(ticks) - was)) hundredths of a second in 10 s, $(($(asked status) - reads)) reads"
+until_ "the host that never answers is given up" 1 has '{sleepybox; } {Does not answer}'
+shot silent
+key -k Escape
+until_ "Esc closes" 0 has ' open true '
+point "to 700 600"
+until_ "closed, the mark of a running model" 1 has 'lit true'
+shot closed-running
+before=$(asked status)
+was=$(ticks)
+sleep 7
+[ "$(asked status)" = "$before" ] || fail "asked while closed: $before, then $(asked status)"
+say "processor closed: $(($(ticks) - was)) hundredths of a second in 7 s"
+[ $(($(ticks) - was)) -lt 100 ] || fail "busy while closed"
+
+# by night
+kill "$desk" && wait "$desk" 2>/dev/null || true
+build/desk --stats --do 'app.close console' --do 'night on' >"$log" 2>&1 &
+desk=$!
+until_ "the closed tab by night" 1 has 'shown true t 1.0 '
+until_ "and its mark" 1 has 'lit true'
+point "to 700 600"
+shot night-closed
+click "$x" 12
+until_ "open by night" 1 has 'open true far 1.0 '
+until_ "with its models" 1 has '[Far Seer 27B;'
+press_key "Big Thinker"
+point "to 700 600"
+shot night-open
+
+# a list longer than the window: the wheel over it goes through it, and Down brings the keys' line into sight
+touch "$dir/state/many"
+until_ "a long list" 1 has '[Spare Model 3;'
+[ "$(has ' from 0 of ')" = 1 ] || fail "not at the top: $(tab)"
+read -r px py <<<"$(keyed "Picture Maker")"
+point "to $((px - 150)) $py"
+for _ in 1 2 3; do point "wheel -1"; done
+until_ "the wheel scrolls it" 1 has ' from 3 of '
+point "to 700 600"
+shot long
+point "to $((px - 150)) $py"
+for _ in 1 2 3; do point "wheel 1"; done
+until_ "and back" 1 has ' from 0 of '
+[ "$(has '[Spare Model 12;')" = 0 ] || fail "the list is not long: $(tab)"
+for _ in $(seq 19); do key -k Down; done
+until_ "the keys bring the last into sight" 1 has '[Spare Model 12;'
+point "to 700 600"
+shot long-end
+key -k Escape
+until_ "closed again" 0 has ' open true '
+
+# hidden by its setting: no tab, and nothing asked
+kill "$desk" && wait "$desk" 2>/dev/null || true
+build/desk --stats --do 'app.close console' --do 'setting.set models.show 0' >"$log" 2>&1 &
+desk=$!
+sleep 2
+before=$(asked status)
+was=$(ticks)
+sleep 6
+[ "$(asked status)" = "$before" ] || fail "asked while hidden"
+[ $(($(ticks) - was)) -lt 100 ] || fail "busy while hidden: $(($(ticks) - was)) hundredths of a second in 6 s"
+[ "$(has 'shown true')" = 0 ] || fail "shown though hidden"
+kill -0 "$desk" 2>/dev/null || fail "the desk ended: $(tail -5 "$log")"
+! grep 'VUID-\|SYNC-\|Validation \(Error\|Warning\)' "$log" || fail "messages of the card"
+[ "$failed" = 0 ] && say ok
+exit "$failed"
