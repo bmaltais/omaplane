@@ -358,7 +358,7 @@ ended by its number). On a shared machine run the checks with `JOBS=3` (the pict
   window in front" below).
 - A drag that would overlap goes to the nearest free place (as `app.move` always has), so a drag into a
   neighbour ends elsewhere than the pointer.
-- Proven by `tools/bar.sh` (four parts side by side, about 25 s). Seen once by hand, not in the checks
+- Proven by `tools/apps.sh`. Seen once by hand, not in the checks
   (Chromium 159, Papers, a bare GTK 4.24 window): Chromium asks `xdg-decoration` for client side and draws its
   close key although answered server side; with `custom_chrome_frame` false in a scratch profile it asks for
   server side and draws none. GTK 4 never asks `xdg-decoration`; it asks KDE's older protocol, which the host
@@ -829,7 +829,7 @@ The owner's rule: the camera stays, the window comes to it; one movement, the sa
   plane is drawn behind (`covered`: the rest rests; `hides_plane`: nothing of it is drawn). `flat` moves to 1 or
   back when the other shape is asked for. The body is grown a little (`lift_now`): its foot lies below its top, and
   perspective would show the rim about 2 px inside the border set.
-- Proven by `tools/bar.sh` (`flight` also leaves pictures every 0.05 s there and back). Not in the checks: the
+- Proven by `tools/apps.sh` (with a border: its `border` part). Not in the checks: the
   held picture of a GPU client (vkcube and mpv were looked at once).
 
 ## One kind of object (2026-12-28, `prototype/blood-objects`, issue 46)
