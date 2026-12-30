@@ -8,11 +8,11 @@ const BALLS_AT: u64 = 64
 const SOFT_AT: u64 = 128
 const FALLS_AT: u64 = 1088
 const GLYPHS_AT: u64 = 1152
-const HEIGHTS_AT: u64 = 13440
-pub const RICH_AT: u64 = 50304
-const AROUND_AT: u64 = 50368
-pub const SWING_AT: u64 = 99520
-const UNLIT_AT: u64 = 99528
+const HEIGHTS_AT: u64 = 25728
+pub const RICH_AT: u64 = 62592
+const AROUND_AT: u64 = 62656
+pub const SWING_AT: u64 = 111808
+const UNLIT_AT: u64 = 111816
 /// The room the card has for the triangles of all models together, and of the fittings of each thing after them
 /// (gpu_models.blood).
 const CARD_VERTICES: u64 = 336000
@@ -87,21 +87,55 @@ fn unlit_words(lamps: [thing.kind.Lamp]) -> Vec<f32> {
     filled(move out, engine.ffi.MOST_LAMPS)
 }
 
+/// The glyphs of a line as it is shown, and its width in ems.
+struct Line { glyphs: Vec<engine.text.Glyph>, width: f32 }
+
+/// The line of `text`, ended with "…" when it is wider than `most` ems (0: any width).
+fn fitted_line(mut ty: engine.text.Type, style: u64, text: str, most: f32) -> Line needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+    let run = ty.run(style, text)
+    let out: Vec<engine.text.Glyph> = []
+    for i in run.first..run.first + run.len { out.push(ty.glyphs[i.to_u64()]) }
+    if most <= 0.0 || run.width <= most { return Line { glyphs: out, width: run.width } }
+    // shaped after the text's glyphs were copied: shaping may forget what was shaped before
+    let mark = ty.run(style, "…")
+    let marks: Vec<engine.text.Glyph> = []
+    for i in mark.first..mark.first + mark.len { marks.push(ty.glyphs[i.to_u64()]) }
+    let keep = kept([g.x for g in out].view_of(), most - mark.width)
+    // no space before the mark
+    while keep > 0 && ty.outline(out[keep - 1].face, out[keep - 1].id).bands == 0 { keep -= 1 }
+    let end: f32 = if keep < out.len() { out[keep].x } else { run.width }
+    out.truncate(keep)
+    for g in marks { out.push(engine.text.Glyph { face: g.face, id: g.id, x: end + g.x, y: g.y }) }
+    Line { glyphs: out, width: end + mark.width }
+}
+
+/// How many of the letters that start at `starts` end within `room`: each ends where the next starts.
+fn kept(starts: [f32], room: f32) -> u64 {
+    let n: u64 = 0
+    while n + 1 < starts.len() && starts[n + 1] <= room { n += 1 }
+    n
+}
+
 /// One record a letter of the words: where its pen is, its two ways (half sizes a em), its outline's box and
-/// bands, and its colour. Words are centred on their place, by their width and the capitals' height.
+/// bands, and its colour. A line stands on its place by the end it names (its middle as made) and by half the
+/// capitals' height; one too wide for its `most` is ended with "…".
 fn glyph_words(mut ty: engine.text.Type, words: [thing.kind.Word]) -> Vec<f32> needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
     let out: Vec<f32> = []
     let n: u64 = 0
-    let style = ty.style(WORD_WEIGHT, false)
     for w in words {
-        let run = ty.run(style, w.text)
-        for i in run.first..run.first + run.len {
-            let g = ty.glyphs[i.to_u64()]
+        let style = ty.style(if w.weight == 0 { WORD_WEIGHT } else { std.num.min(std.num.max(w.weight, 100u32), 900u32) }, false)
+        let line = fitted_line(mut ty, style, w.text, if w.size > 0.0 { w.most / w.size } else { 0.0 })
+        let start: f32 = match w.align {
+            .Left => 0.0
+            .Centre => -0.5 * line.width
+            .Right => -line.width
+        }
+        for g in line.glyphs {
             let c = ty.outline(g.face, g.id)
             if c.bands == 0 || n == thing.kind.MOST_LETTERS { continue }
             n += 1
             // in ems from the place, x along the reading and y up
-            let x = g.x - 0.5 * run.width
+            let x = g.x + start
             let y = -g.y - 0.5 * ty.cap
             let right: [f32; 3] = [w.right[0] * w.size, w.right[1] * w.size, w.right[2] * w.size]
             let up: [f32; 3] = [w.up[0] * w.size, w.up[1] * w.size, w.up[2] * w.size]
