@@ -1,0 +1,255 @@
+/// Descriptors over a local socket, on libc: the link between `desk --host` and its desk. Unsafe, like wire.blood.
+/// A SEQPACKET socket, so that one packet is one message with its descriptors. No call ever waits (but
+/// `sock_wait`, for as long as it is told).
+/// Who receives a descriptor closes it: `sock_recv` hands them out only with a whole packet, and closes them
+/// itself when it refuses one. A layout here is Linux's on a 64-bit machine (unix(7), cmsg(3)).
+namespace host.wire
+
+extern service SockC {
+    fn socket(domain: i32, kind: i32, protocol: i32) -> i32 = "socket"
+    fn socketpair(domain: i32, kind: i32, protocol: i32, out: u64) -> i32 = "socketpair"
+    fn bind(fd: i32, address: u64, n: u32) -> i32 = "bind"
+    fn listen(fd: i32, backlog: i32) -> i32 = "listen"
+    fn accept4(fd: i32, address: u64, n: u64, flags: i32) -> i32 = "accept4"
+    fn connect(fd: i32, address: u64, n: u32) -> i32 = "connect"
+    fn sendmsg(fd: i32, message: u64, flags: i32) -> i64 = "sendmsg"
+    fn recvmsg(fd: i32, message: u64, flags: i32) -> i64 = "recvmsg"
+    fn getsockopt(fd: i32, level: i32, name: i32, value: u64, n: u64) -> i32 = "getsockopt"
+    fn getuid() -> u32 = "getuid"
+    fn mkdir(path: u64, mode: u32) -> i32 = "mkdir"
+    fn unlink(path: u64) -> i32 = "unlink"
+    fn dup2(from: i32, to: i32) -> i32 = "dup2"
+    fn eventfd(initial: u32, flags: i32) -> i32 = "eventfd"
+    fn poll(@ptr mut fds: [u64], n: u64, timeout: i32) -> i32 = "poll"
+    fn shut(fd: i32) -> i32 = "close"
+    fn alloc(n: u64, size: u64) -> u64 = "calloc"
+    fn release(at: u64) = "free"
+    fn copy_in(@ptr mut to: [u8], from: u64, n: u64) -> u64 = "memcpy"
+    fn copy_out(to: u64, @ptr from: [u8], n: u64) -> u64 = "memmove"
+    fn errno_at() -> u64 = "__errno_location"
+}
+
+/// `struct msghdr` and `struct iovec`.
+@repr(C) @derive(Copy)
+priv struct MsgHdr { name: u64, namelen: u32, pad: u32, iov: u64, iovlen: u64, control: u64, controllen: u64, flags: u32, pad2: u32 }
+
+@repr(C) @derive(Copy)
+priv struct IoVec { base: u64, len: u64 }
+
+/// The head of `struct cmsghdr`: its length with the head, SOL_SOCKET, SCM_RIGHTS.
+@repr(C) @derive(Copy)
+priv struct CmsgHdr { len: u64, level: i32, kind: i32 }
+
+/// The most one packet may hold, and the descriptors there is room to receive beside one.
+pub const MOST_PACKET: u64 = 65536
+const MOST_FDS: u64 = 4
+
+/// What `sock_send` did.
+pub const SENT: i32 = 0
+pub const FULL: i32 = 1
+pub const BROKEN: i32 = 2
+
+/// What `sock_recv` found: a packet with its descriptors (now the caller's), nothing yet, a packet that was cut
+/// short (its descriptors are closed), or the other side gone.
+pub enum Came {
+    Packet { data: Vec<u8>, fds: Vec<i32> }
+    Nothing
+    Cut
+    Over
+}
+
+fn sock_errno() -> i32 needs { SockC, std.Unsafe } {
+    let p: std.ffi.Ptr<i32> = std.ffi.Ptr.from_raw(SockC.errno_at())
+    p.read()
+}
+
+/// EINTR, EAGAIN, ENOBUFS, ETOOMANYREFS: there will be room later.
+fn sock_later(e: i32) -> bool { e == 4 || e == 11 || e == 105 || e == 109 }
+
+/// `struct sockaddr_un` of `path`, 110 bytes to be freed; 0 when the path is too long.
+fn sock_address(path: str) -> u64 needs { SockC, std.Unsafe } {
+    let bytes: [u8] = path
+    if bytes.len() == 0 || bytes.len() > 107 { return 0u64 }
+    let at = SockC.alloc(1, 110)
+    // AF_UNIX
+    let family: std.ffi.MutPtr<u16> = std.ffi.MutPtr.from_raw(at)
+    family.write(1u16)
+    let _ = SockC.copy_out(at + 2, bytes, bytes.len())
+    at
+}
+
+/// AF_UNIX, SOCK_SEQPACKET with SOCK_CLOEXEC and SOCK_NONBLOCK.
+fn sock_new() -> i32 needs { SockC } { SockC.socket(1, 5 | 524288 | 2048, 0) }
+
+/// Listens at `path`, whose folder is made for us alone; a file left there by one that is gone is taken away.
+/// -1 when it cannot, and when another listens there.
+fn sock_listen(folder: str, path: str) -> i32 needs { SockC, std.Unsafe } {
+    let other = sock_connect(path)
+    if other >= 0 {
+        let _ = SockC.shut(other)
+        return -1i32
+    }
+    let bytes: [u8] = folder
+    let c = SockC.alloc(bytes.len() + 1, 1)
+    let _ = SockC.copy_out(c, bytes, bytes.len())
+    let _ = SockC.mkdir(c, 448u32)
+    SockC.release(c)
+    let address = sock_address(path)
+    if address == 0 { return -1i32 }
+    let _ = SockC.unlink(address + 2)
+    let fd = sock_new()
+    if fd >= 0 && (SockC.bind(fd, address, 110u32) != 0 || SockC.listen(fd, 4) != 0) {
+        let _ = SockC.shut(fd)
+        SockC.release(address)
+        return -1i32
+    }
+    SockC.release(address)
+    fd
+}
+
+/// The next one that wants in, when it is of this user; -1 for none.
+fn sock_accept(listener: i32) -> i32 needs { SockC, std.Unsafe } {
+    let fd = SockC.accept4(listener, 0u64, 0u64, 524288 | 2048)
+    if fd < 0 { return -1i32 }
+    if sock_peer(fd) != SockC.getuid() {
+        let _ = SockC.shut(fd)
+        return -1i32
+    }
+    fd
+}
+
+/// The user at the other end (SOL_SOCKET, SO_PEERCRED: `struct ucred` is pid, uid, gid).
+fn sock_peer(fd: i32) -> u32 needs { SockC, std.Unsafe } {
+    let out = SockC.alloc(1, 16)
+    let n: std.ffi.MutPtr<u32> = std.ffi.MutPtr.from_raw(out + 12)
+    n.write(12u32)
+    let uid: std.ffi.Ptr<u32> = std.ffi.Ptr.from_raw(out + 4)
+    let user = if SockC.getsockopt(fd, 1, 17, out, out + 12) == 0 { uid.read() } else { std.u32.MAX }
+    SockC.release(out)
+    user
+}
+
+/// A connection to what listens at `path`; -1 when nothing does.
+fn sock_connect(path: str) -> i32 needs { SockC, std.Unsafe } {
+    let address = sock_address(path)
+    if address == 0 { return -1i32 }
+    let fd = sock_new()
+    if fd >= 0 && SockC.connect(fd, address, 110u32) != 0 {
+        let _ = SockC.shut(fd)
+        SockC.release(address)
+        return -1i32
+    }
+    SockC.release(address)
+    fd
+}
+
+/// Sends `data` as one packet with `fds`, which stay the caller's: the other side gets its own.
+fn sock_send(fd: i32, data: [u8], fds: [i32]) -> i32 needs { SockC, std.Unsafe } {
+    let n = data.len()
+    let count = fds.len()
+    if n == 0 || n > MOST_PACKET || count > MOST_FDS + 4 { return BROKEN }
+    // the header, the vector, the control message (a head of 16 and the descriptors, up to 8 bytes), the data
+    let room: u64 = if count == 0 { 0u64 } else { 16 + (4 * count + 7) / 8 * 8 }
+    let at = SockC.alloc(1, 72 + room + n)
+    let control = at + 72
+    let body = control + room
+    let _ = SockC.copy_out(body, data, n)
+    let vector: std.ffi.MutPtr<IoVec> = std.ffi.MutPtr.from_raw(at + 56)
+    vector.write(IoVec { base: body, len: n })
+    if count > 0 {
+        let head: std.ffi.MutPtr<CmsgHdr> = std.ffi.MutPtr.from_raw(control)
+        head.write(CmsgHdr { len: 16 + 4 * count, level: 1, kind: 1 })
+        let out: std.ffi.MutPtr<i32> = std.ffi.MutPtr.from_raw(control + 16)
+        for i in 0..count { out.add(i).write(fds[i]) }
+    }
+    let header: std.ffi.MutPtr<MsgHdr> = std.ffi.MutPtr.from_raw(at)
+    header.write(MsgHdr { name: 0, namelen: 0, pad: 0, iov: at + 56, iovlen: 1, control: if count > 0 { control } else { 0u64 }, controllen: room, flags: 0, pad2: 0 })
+    // MSG_DONTWAIT | MSG_NOSIGNAL
+    let did = if SockC.sendmsg(fd, at, 64 | 16384) >= 0 { SENT } else if sock_later(sock_errno()) { FULL } else { BROKEN }
+    SockC.release(at)
+    did
+}
+
+/// The next packet, never waiting.
+fn sock_recv(fd: i32) -> Came needs { SockC, std.Unsafe } { sock_recv_into(fd, MOST_PACKET) }
+
+/// `sock_recv` with room for `most` bytes.
+fn sock_recv_into(fd: i32, most: u64) -> Came needs { SockC, std.Unsafe } {
+    let room = 16 + MOST_FDS * 4
+    let at = SockC.alloc(1, 72 + room + most)
+    let control = at + 72
+    let body = control + room
+    let vector: std.ffi.MutPtr<IoVec> = std.ffi.MutPtr.from_raw(at + 56)
+    vector.write(IoVec { base: body, len: most })
+    let header: std.ffi.MutPtr<MsgHdr> = std.ffi.MutPtr.from_raw(at)
+    header.write(MsgHdr { name: 0, namelen: 0, pad: 0, iov: at + 56, iovlen: 1, control, controllen: room, flags: 0, pad2: 0 })
+    // MSG_DONTWAIT | MSG_CMSG_CLOEXEC
+    let n = SockC.recvmsg(fd, at, 64 | 1073741824)
+    if n < 0 {
+        let e = sock_errno()
+        SockC.release(at)
+        return if sock_later(e) { .Nothing } else { .Over }
+    }
+    let got: std.ffi.Ptr<MsgHdr> = std.ffi.Ptr.from_raw(at)
+    let said = got.read()
+    // every descriptor that came, whatever else is wrong with the packet
+    let fds: Vec<i32> = []
+    let next: u64 = 0
+    while next + 16 <= said.controllen {
+        let head: std.ffi.Ptr<CmsgHdr> = std.ffi.Ptr.from_raw(control + next)
+        let c = head.read()
+        if c.len < 16 || c.len > said.controllen - next { break }
+        if c.level == 1 && c.kind == 1 {
+            let from: std.ffi.Ptr<i32> = std.ffi.Ptr.from_raw(control + next + 16)
+            for i in 0..(c.len - 16) / 4 { fds.push(from.add(i).read()) }
+        }
+        next += (c.len + 7) / 8 * 8
+    }
+    // MSG_CTRUNC | MSG_TRUNC
+    if said.flags & (8 | 32) != 0 {
+        for passed in fds { let _ = SockC.shut(passed) }
+        SockC.release(at)
+        return .Cut
+    }
+    if n == 0 {
+        for passed in fds { let _ = SockC.shut(passed) }
+        SockC.release(at)
+        return .Over
+    }
+    let data: Vec<u8> = Vec.filled(n.to_u64(), 0u8)
+    let _ = SockC.copy_in(mut data.slice_mut(0, n.to_u64()), body, n.to_u64())
+    SockC.release(at)
+    .Packet { data, fds }
+}
+
+/// Waits `timeout` ms (-1: for ever) until one of `reads` can be read, or `write` (-1: none) can be written.
+fn sock_wait(reads: [i32], write: i32, timeout: i32) needs { SockC } {
+    // pollfd: the descriptor, then what is waited for: POLLIN 1, POLLOUT 4
+    let fds: Vec<u64> = []
+    for fd in reads { if fd >= 0 { fds.push(fd.to_u32().to_u64() + (1u64 << 32)) } }
+    if write >= 0 { fds.push(write.to_u32().to_u64() + (4u64 << 32)) }
+    let n = fds.len()
+    let _ = SockC.poll(mut fds, n, timeout)
+}
+
+/// The connection behind `fd` is closed and the number stays, never readable: a loop that waits on it goes on
+/// sleeping.
+fn sock_deaden(fd: i32) needs { SockC } {
+    // EFD_CLOEXEC | EFD_NONBLOCK
+    let quiet = SockC.eventfd(0u32, 526336)
+    if quiet < 0 { return }
+    let _ = SockC.dup2(quiet, fd)
+    let _ = SockC.shut(quiet)
+}
+
+fn sock_close(fd: i32) needs { SockC } { if fd >= 0 { let _ = SockC.shut(fd) } }
+
+/// Two ends that are connected, for the tests.
+fn sock_pair() -> (i32, i32) needs { SockC, std.Unsafe } {
+    let out = SockC.alloc(2, 4)
+    let ok = SockC.socketpair(1, 5 | 524288 | 2048, 0, out) == 0
+    let a: std.ffi.Ptr<i32> = std.ffi.Ptr.from_raw(out)
+    let pair = if ok { (a.read(), a.add(1).read()) } else { (-1i32, -1i32) }
+    SockC.release(out)
+    pair
+}
