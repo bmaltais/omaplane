@@ -305,7 +305,16 @@ until_ "the wheel scrolls it" 1 has ' from 3 of '
 point "to 700 600"
 shot long
 point "to $((px - 150)) $py"
-for _ in 1 2 3; do point "wheel 1"; done
+# as high wherever it is scrolled to, though its lines are not
+tall() { tab | sed -n 's/.* panel [0-9]*,[0-9]*,[0-9]*,\([0-9]*\).*/\1/p'; }
+steady=$(tall)
+for step in '-1 4' '-1 5' '1 4' '1 3' '1 2' '1 1' '1 0'; do
+  n=${step#* }
+  point "wheel ${step% *}"
+  until_ "scrolled to $n" 1 has " from $n of "
+  sleep 0.2
+  [ "$(tall)" = "$steady" ] || fail "at line $n it is $(tall) high, not $steady"
+done
 until_ "and back" 1 has ' from 0 of '
 [ "$(has '[Spare Model 12;')" = 0 ] || fail "the list is not long: $(tab)"
 for _ in $(seq 19); do key -k Down; done
