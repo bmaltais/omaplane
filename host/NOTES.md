@@ -36,7 +36,7 @@ Lines of Blood, without blanks and comments: the host 1 930 (of it the `wire*.bl
 ## Pictures from the card (dmabuf), branch `prototype/blood-dmabuf`
 
 Tried (2026-12-28, RTX 3090, NVIDIA 620.85.02, `vkcube --wsi wayland` 256x256): `zwp_linux_dmabuf_v1` version 4
-with feedback (`src/buffers.blood`), the import without a copy (`../desk/src/gpu_dmabuf.blood`), the cube
+with feedback (`src/buffers.blood`), the import without a copy (`../engine/src/gpu_dmabuf.blood`), the cube
 on a slab; 0 bytes sent per frame, no validation message from the desk, no Xid; after the app was killed its
 descriptors were gone (dmabufs 3 to 0) and card memory had not grown (267 MiB). Device extensions used:
 external_memory_fd, external_memory_dma_buf, image_drm_format_modifier, queue_family_foreign,

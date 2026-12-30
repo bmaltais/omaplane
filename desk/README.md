@@ -2,7 +2,7 @@
 
 A first try at [Blood](https://github.com/anomalyco/blood) 0.0.26 (findings in `NOTES.md`).
 It draws the Rust version's mixing desk (its columns now the computer's real sound, "The console" below) and the board of every part in every state (`B`, or `--view board`) in the
-four looks, with the WGSL of `shaders/` (built in) and the set files of `../looks` (read at run time).
+four looks, with the WGSL of `../engine/shaders/` (built in) and the set files of `../looks` (read at run time).
 
 ## Repeat
 
@@ -14,7 +14,7 @@ and the Vulkan headers. No sudo.
 ```sh
 cd desk
 tools/setup.sh     # Blood, naga and the validation layer into ~/.local/share/omaplane-blood
-tools/build.sh     # build/desk; makes the shaders first (src/spv.blood, not in git)
+tools/build.sh     # build/desk; makes the shaders first (../engine/src/spv.blood, not in git)
 ```
 
 `setup.sh` checks Blood against the release's `SHA256SUMS.txt` and the layer against Arch's digest, and runs no
@@ -108,9 +108,9 @@ sideways. It follows the reference's "Full" (issue 8) without its noise and blur
 flat, so that this alone would hardly show. They are therefore taken to glow, which is a choice and not physics: by
 day a strong colour tints the faces round it, at night it lights them.
 
-The plane in view is kept as a map seen from above (colour and height, 1792 by 1216, `gpu_movie.blood`), drawn again only
+The plane in view is kept as a map seen from above (colour and height, 1792 by 1216, `../engine/src/gpu_movie.blood`), drawn again only
 when something but the camera changed or the view leaves it, and each lit pixel looks round in it
-(`shaders/movie.wgsl`). Lamps work with it. Everyday draws nothing of it and keeps no memory for it; Movie takes about
+(`../engine/shaders/movie.wgsl`). Lamps work with it. Everyday draws nothing of it and keeps no memory for it; Movie takes about
 32 MB of the card. The map holds one height a place: under a floating window nothing bounces, and a floating or
 slanted window counts as standing on the ground. The things (cube, lamp, weather) are not in it and are not lit by it,
 and the shadow of one that moves, or the light when the view turns, stays in it as it was until it is drawn again,
@@ -798,6 +798,8 @@ real window is a step of `tools/front.sh search`.
 
 ## Layout
 
+The drawing is the engine's, a package of its own: [`../engine/README.md`](../engine/README.md).
+
 | File | What |
 |---|---|
 | `hud.blood`, `hud_list.blood` | where components lie, when one is up, where a dragged one settles; the list of them |
@@ -810,7 +812,6 @@ real window is a step of `tools/front.sh search`.
 | `src/editor.blood` | the settings as you have them: `edit`, drags, undo, put back, compare, habits; the page keeps it |
 | `src/cli.blood` | those from the command line, until there is a panel |
 | `src/settings_file.blood` | what of them is kept over a restart: the file's text |
-| `src/anim.blood` | movement between states |
 | `src/park.blood` | minimising: the tile, the way back, the shrinking and growing |
 | `src/history.blood`, `undo.blood` | the one history: what a step is; reading the plane into it, putting it back |
 | `src/act.blood`, `doing.blood` | the table of actions; the one function that does them |
@@ -832,38 +833,29 @@ real window is a step of `tools/front.sh search`.
 | `src/dragging.blood` | a drag between two apps: where it points, its picture, the pointer's shape |
 | `src/sight.blood` | which apps the camera can see, and so which are asked to draw |
 | `src/sharp.blood` | the scale each app is asked to draw at, and when; where a picture lies texel for pixel |
-| `src/gpu_dmabuf.blood` | apps' pictures straight from the graphics card: import and drop |
 | `tools/card.sh`, `apps.sh` | card pictures against test clients and a full card; real programs: a player, its pictures out of view |
 | `src/things.blood`, `things_hands.blood` | solid things on the plane and their actions; the pointer on them |
 | `src/stand.blood` | what a thing stands on, and what follows from its height |
 | `tools/objects.sh` | the window check of what stands and floats |
-| `src/thing_light.blood`, `gpu_things.blood` (packs them), `shaders/thing.wgsl` | things and lamps to the card; how a thing is drawn |
-| `src/outline.blood`, `gpu_outline.blood`, `shaders/mark.wgsl` | the outline round what is selected or pointed at, and the pointer on it |
-| `src/brought.blood`, `own.blood`, `brought_send.blood`, `gpu_models.blood`, `shaders/model.wgsl` | what a thing's app brings: the data, what the ray meets of it, packing it for the card, drawing it |
+| `src/thing_light.blood`, `../engine/src/gpu_things.blood` (packs them), `../engine/shaders/thing.wgsl` | things and lamps to the card; how a thing is drawn |
+| `src/outline.blood`, `../engine/src/gpu_outline.blood`, `../engine/shaders/mark.wgsl` | the outline round what is selected or pointed at, and the pointer on it |
+| `src/brought.blood`, `../engine/src/own.blood`, `../engine/src/brought_send.blood`, `../engine/src/gpu_models.blood`, `../engine/shaders/model.wgsl` | what a thing's app brings: the data, what the ray meets of it, packing it for the card, drawing it |
 | `src/feed.blood`, `../thing/src/feed.blood` | apps' feeds: their processes, and the blocks they write |
 | `src/sample.blood`, `tools/sample.sh` | a made-up app that brings all of it, and its window check |
-| `src/sun.blood`, `sun_send.blood`, `shaders/sun.wgsl`, `cast.wgsl` | the one shadow from the sun: each object's tile, and what is lit asking it; each object's solid and the sky it hides |
-| `shaders/common.wgsl` | Blood's own copy of the Rust version's lighting, which asks the sun's picture |
+| `../engine/src/sun.blood`, `sun_send.blood`, `../engine/shaders/sun.wgsl`, `../engine/shaders/cast.wgsl` | the one shadow from the sun: each object's tile, and what is lit asking it; each object's solid and the sky it hides |
 | `src/slab.blood`, `spawn.blood` | the slab's solid; starting and ending apps |
-| `src/gpu_apps.blood`, `shaders/app.wgsl` | app pictures on the card: texel for pixel at rest, mip levels else; the shadow on them |
 | `src/bar.blood`, `large.blood` | the title bar and what lies under a point of a slab; the app that fills the view |
-| `src/badges.blood`, `gpu_badges.blood` | the apps' icons on the bars: their quads; drawn by the apps' pipelines from the front layer's sheet |
+| `src/badges.blood`, `../engine/src/gpu_badges.blood` | the apps' icons on the bars: their quads; drawn by the apps' pipelines from the front layer's sheet |
 | `tools/window.sh`, `asker.py` | what the window checks share: parts side by side, pointer, waits; their plain app |
-| `src/colour.blood`, `palette.blood`, `globals.blood` | theme colours and accents (OKLCH); the uniform block's layout, and filling it from a look |
-| `src/geom.blood`, `mesh.blood` | camera and sheets; rounded profiles swept into vertices |
-| `src/scene.blood`, `lists.blood` | the solid layer's tools: mesh, elements, hit areas; the lists the card draws, and their tiles |
+| `src/colour.blood`, `../engine/src/palette.blood`, `globals.blood` | theme colours and accents (OKLCH); the uniform block's layout, and filling it from a look |
+| `src/scene.blood`, `../engine/src/lists.blood` | the solid layer's tools: mesh, elements, hit areas; the lists the card draws, and their tiles |
 | `src/part.blood` | what a part is: its kind, the values (`Model`), the pointer and focus (`Seat`), what pressing, sliding and nudging do |
 | `src/parts.blood` | each kind of part built (`build_part`: solid and hit area) and painted (`paint_part`: ink; `paint_ring`) |
 | `src/board.blood`, `desk.blood` | the two pages, as lists of parts |
 | `src/field.blood` | the text field: caret, selection, editing |
 | `src/ink.blood` | the ink layer's tools: painted shapes and text |
-| `src/font.blood`, `atlas.blood`, `curves.blood` | faces and shaping; small level text as bitmaps; leaning text as outlines |
-| `src/clib.blood` | HarfBuzz, FreeType and fontconfig, called directly |
 | `src/main.blood` | options, the layers and what each needs sent again; offscreen pictures |
 | `src/ref.blood` | `--scene`: the plane written out as drawn, and the films, for `tools/blender` |
-| `src/gpu.blood`, `vk.blood` | the only way to the graphics card: the `Gpu` calls, straight on Vulkan |
-| `src/gpu_target.blood` | what of it is one window's (`Target`): made and dropped while the card goes on |
-| `src/gpu_tests.blood` | the Vulkan structures against the headers |
 | `src/front.blood`, `front_parts.blood` | the front layer: its state, events and building; the search's parts |
 | `src/searching.blood`, `search.blood` | what the search finds and does; the order of its rows |
 | `src/dock.blood`, `dock_row.blood`, `dock_draw.blood` | the dock: its rules on plain data; its state, events and page; how its keys look |
@@ -874,9 +866,7 @@ real window is a step of `tools/front.sh search`.
 | `src/ask.blood` | Delete's question before a close: who gets the key, what it says, how it is answered |
 | `src/menu.blood`, `menu_rows.blood` | the right-click menu: opening, pointer, wheel, keys; its rows, as data |
 | `src/menu_draw.blood`, `menu_fan.blood`, `menu_mesh.blood` | its sun, ring and list; the fan's geometry; the slices |
-| `src/gpu_front.blood`, `shaders/front.wgsl` | the front layer on the card: over a kept picture of the plane, shadow, icons |
-| `src/icon_load.blood`, `front_icons.blood`, `sign.blood` | PNG and SVG files to pictures by size, loaded by a thread; the store of them; icons drawn in ink |
-| `tools/shaders.sh` | the WGSL of `shaders/` to SPIR-V inside the program |
+| `../engine/src/icon_load.blood`, `front_icons.blood`, `sign.blood` | PNG and SVG files to pictures by size, loaded by a thread; the store of them; icons drawn in ink |
 | `src/pointing.blood` | the pointer's shape, and the one lying on the surface |
 | `src/outer_pointer.blood`, `xcursor.blood` | the shape told to the outer compositor; the cursor theme's files |
 | `../host/src/cursor.blood` | what an app asks its pointer to be (`set_cursor`, cursor-shape) |

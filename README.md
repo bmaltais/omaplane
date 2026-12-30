@@ -54,6 +54,7 @@ command line says it for one run only.
 | Folder | |
 |---|---|
 | `desk` | the program: the plane, its look, windows, things, search, menus, undo. Written in [Blood](https://github.com/anomalyco/blood) |
+| `engine` | the drawing: a scene in, a picture out, the shaders; a library of the program ([engine/README.md](engine/README.md)) |
 | `host` | the Wayland server for the apps on it, a library of the program |
 | `launch` | finds and starts installed apps, and keeps terminals' shells |
 | `apps` | the apps that come with it: the mixing console, the weather, the glowing cube |
@@ -72,4 +73,4 @@ Text is drawn with a port of Eric Lengyel's [Slug](https://github.com/EricLengye
 
 ## Licence
 
-[MIT](LICENSE). The Slug port keeps its own notice, in `desk/shaders/slug.wgsl`.
+[MIT](LICENSE). The Slug port keeps its own notice, in `engine/shaders/slug.wgsl`.

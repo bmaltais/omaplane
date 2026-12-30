@@ -9,7 +9,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 blood=${OMAPLANE_BLOOD:-$HOME/.local/share/omaplane-blood}/blood/blood
-# src/spv.blood is generated, and a file that names what is in it does not load without it
+# ../engine/src/spv.blood is generated, and a file that names what is in it does not load without it
 [ -f ../engine/src/spv.blood ] || ../engine/tools/shaders.sh
 "$blood" pkg fetch >/dev/null
 tmp=$(mktemp -d)

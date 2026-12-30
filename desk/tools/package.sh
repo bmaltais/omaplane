@@ -22,7 +22,7 @@ install -Dm644 tools/package/omaplane.svg -t "$OMAPLANE_STAGE/usr/share/icons/hi
 install -m644 ../LICENSE "$notices/"
 install -m644 "$root"/blood/{LICENSE,THIRD-PARTY-NOTICES.md,UNICODE-LICENSE.txt} "$notices/blood/"
 # the text shaders' notice, which their licence asks to go along
-sed -n '1,/^$/p' shaders/slug.wgsl | sed 's|^// \{0,1\}||' >"$notices/slug.txt"
+sed -n '1,/^$/p' ../engine/shaders/slug.wgsl | sed 's|^// \{0,1\}||' >"$notices/slug.txt"
 grep -q 'Copyright (c) 2017 Eric Lengyel' "$notices/slug.txt" || { echo "package: the notice of slug.wgsl is not found" >&2; exit 1; }
 cp tools/package/PKGBUILD "$tmp/recipe/"
 as=()

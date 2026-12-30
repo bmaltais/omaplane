@@ -112,8 +112,8 @@ assume it has run before. `OMAPLANE_SAMPLE`'s land has one (`../../desk/src/samp
 
 The desk does for every such thing alike (`../../desk/src/things*.blood`, `thing_light.blood`, `brought*.blood`): place, picking,
 dragging, turning and flinging by hand, lifting, minimising, groups, keeping, shadows, lamps, drawing. The shapes
-are drawn by `../../desk/shaders/thing.wgsl`: `from` and `to` are 0 a cube with round edges, 1 a ball, 2 a ring.
-What an app brings is drawn by `../../desk/shaders/model.wgsl`; `../../desk/src/sample.blood` is a made-up app with all
+are drawn by `../../engine/shaders/thing.wgsl`: `from` and `to` are 0 a cube with round edges, 1 a ball, 2 a ring.
+What an app brings is drawn by `../../engine/shaders/model.wgsl`; `../../desk/src/sample.blood` is a made-up app with all
 of it.
 
 The apps that come with the desk are listed in `../../desk/src/bundled.blood`. Another is a package like this one, its
