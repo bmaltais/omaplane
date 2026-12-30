@@ -2,6 +2,8 @@
 /// read when readable and never waited for. Closed, this computer is asked once at the start, every few minutes and
 /// after what we did; open, every machine every few seconds. `OMAPLANE_MODELS=0` leaves all of it out, as the
 /// hidden test sessions do unless they bring commands of their own.
+/// The subscriptions (usage.blood) are Omarchy's records, read as the machines are asked, with the tab open; old
+/// ones have Omarchy's command that writes them run once as it opens.
 namespace desk.app
 
 /// Between two reads, ns: with the tab open, and closed (this computer only).
@@ -13,9 +15,12 @@ const MODELS_STOP_NS: u64 = 200000000000
 const MODELS_START_NS: u64 = 1500000000000
 /// How soon one that closed its pipe and has not ended is looked at again, ns.
 const MODELS_COLLECT_NS: u64 = 50000000
+/// When the command that writes the usage records is given up, ns, and how many records are read.
+const MODELS_USAGE_NS: u64 = 120000000000
+const MODELS_RECORDS: u64 = 64
 
 @derive(Copy, Eq)
-enum ModelsRead { Hosts, Status, Start, Stop }
+enum ModelsRead { Hosts, Status, Start, Stop, Usage }
 
 /// A command running: whose (`host`, "" for this computer) and what for.
 struct ModelsJob {
@@ -29,7 +34,17 @@ struct ModelsJob {
     heard: Vec<u8> = []
 }
 
+/// The subscriptions' records: the folder ("": there is none), whether it has been read, what it said when it was
+/// last read and when the newest record was written (s).
+struct Usage {
+    dir: str = ""
+    read: bool = false
+    lines: Vec<desk.panel.Line> = []
+    newest: i64 = 0
+}
+
 struct Models {
+    usage: Usage = Usage {}
     /// Whether the commands have been looked for; whether this computer's are there; where startdgx is ("": nowhere).
     looked: bool = false
     local: bool = false
@@ -46,7 +61,7 @@ struct Models {
 }
 
 /// Whether there is anything to ask: else there is no tab.
-fn Models.there(m: Models) -> bool { m.local || !m.far.is_empty() }
+fn Models.there(m: Models) -> bool { m.local || !m.far.is_empty() || !m.usage.dir.is_empty() }
 
 fn can_run(path: str) -> bool needs { desk.ffi.Proc } {
     let bytes = std.bytes.of_str(path)
@@ -65,7 +80,7 @@ fn path_of(name: str) -> str needs { desk.ffi.Proc, std.sys.Env } {
     ""
 }
 
-fn Page.models_look(mut p: Page) needs { desk.ffi.Proc, std.sys.Env } {
+fn Page.models_look(mut p: Page) needs { desk.ffi.Proc, std.sys.Env, std.sys.Fs } {
     p.models.looked = true
     if std.sys.Env.var("OMAPLANE_MODELS") == .Some("0") { return }
     p.models.local = !path_of("omarchy-local-ai").is_empty() && !path_of("omarchy").is_empty()
@@ -75,12 +90,48 @@ fn Page.models_look(mut p: Page) needs { desk.ffi.Proc, std.sys.Env } {
         if can_run(kept) { p.models.far = kept }
     }
     if p.models.local { p.models.machines.push(desk.models.Machine { host: "" }) }
+    let state = std.sys.Env.var_non_empty("XDG_STATE_HOME") ?? "${std.sys.Env.var("HOME") ?? ""}/.local/state"
+    let dir = "$state/omarchy/agents/usage"
+    if std.sys.Fs.exists(dir) catch { std.sys.IoError { .. } => false } { p.models.usage.dir = dir }
 }
 
-/// Starts `argv` with its output and errors on a pipe of ours; false when it could not be. A start or stop keeps
-/// what it says to itself until it ends, so that the desk's end does not break its pipe.
+/// Reads the records anew, in the order of their names.
+fn Page.usage_read(mut p: Page) needs { std.sys.Fs, std.sys.Clock } {
+    if p.models.usage.dir.is_empty() { return }
+    let dir: str = p.models.usage.dir.clone()
+    let entries = std.sys.Fs.list(dir) catch { std.sys.IoError { .. } => [] }
+    let names: Vec<str> = []
+    for e in entries {
+        if names.len() < MODELS_RECORDS && e.kind is .File && e.name.ends_with(".json") && !e.name.starts_with(".") { names.push(e.name.clone()) }
+    }
+    names.sort()
+    let now = std.i64.div_floor(std.sys.Clock.wall().ns, 1000000000)
+    let records: Vec<desk.usage.Record> = []
+    for name in names {
+        let text = std.sys.Fs.read_text("$dir/$name") catch {
+            std.sys.IoError { .. } => { continue }
+            std.Malformed { .. } => { continue }
+        }
+        let file: str = name[0..name.len() - 5].clone()
+        if desk.usage.read(text, file, now) is .Some(r) { records.push(move r) }
+    }
+    p.models.usage.lines = desk.usage.lines(records.view_of(), now)
+    p.models.usage.newest = desk.usage.newest(records.view_of())
+    p.models.usage.read = true
+}
+
+/// As the tab opens: figures that are old have Omarchy write them anew, since its bar, which does, may not run.
+fn Page.usage_renew(mut p: Page) needs { desk.ffi.Proc, launch.Posix, std.sys.Env, std.sys.Stdio, std.sys.Clock } {
+    if p.models.usage.dir.is_empty() || p.models_busy(.Usage, "") { return }
+    let now = std.i64.div_floor(std.sys.Clock.wall().ns, 1000000000)
+    if now - p.models.usage.newest <= desk.usage.OLD || path_of("omarchy-agent-usage-update").is_empty() { return }
+    let _ = p.models_start(.Usage, "", "", ["omarchy-agent-usage-update"])
+}
+
+/// Starts `argv` with its output and errors on a pipe of ours; false when it could not be. A start, a stop and the
+/// usage update keep what they say to themselves until they end, so that the desk's end does not break their pipe.
 fn Page.models_start(mut p: Page, what: ModelsRead, host: str, recipe: str, move argv: Vec<str>) -> bool needs { desk.ffi.Proc, launch.Posix, std.sys.Env, std.sys.Stdio } {
-    let script: str = if what == .Start || what == .Stop {
+    let script: str = if what == .Start || what == .Stop || what == .Usage {
         "out=$$(\"$$@\" 2>&1); rc=$$?; printf '%s\\n' \"$$out\" | tail -n 5; exit $$rc"
     } else {
         "exec \"$$@\" 2>&1"
@@ -121,10 +172,11 @@ fn Page.models_read(mut p: Page, host: str) needs { desk.ffi.Proc, launch.Posix,
 }
 
 /// A round of reads: this computer, and with the tab open the hosts there are.
-fn Page.models_round(mut p: Page, open: bool) needs { desk.ffi.Proc, launch.Posix, std.sys.Env, std.sys.Stdio } {
+fn Page.models_round(mut p: Page, open: bool) needs { desk.ffi.Proc, launch.Posix, std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock } {
     p.models.asked = std.perf.now_ns()
     if p.models.local { p.models_read("") }
     if !open { return }
+    p.usage_read()
     let hosts: Vec<str> = []
     for m in p.models.machines { if !m.host.is_empty() { hosts.push(m.host.clone()) } }
     for h in hosts { p.models_read(h) }
@@ -159,7 +211,12 @@ fn Page.models_machine(p: Page, host: str) -> Option<u64> {
 enum ModelsEnd { Fine, Failed, Late }
 
 /// A command has ended, or was ended.
-fn Page.models_done(mut p: Page, what: ModelsRead, host: str, recipe: str, since: u64, said: str, end: ModelsEnd) needs { desk.ffi.Proc, launch.Posix, std.sys.Env, std.sys.Stdio } {
+fn Page.models_done(mut p: Page, what: ModelsRead, host: str, recipe: str, since: u64, said: str, end: ModelsEnd) needs { desk.ffi.Proc, launch.Posix, std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock } {
+    if what == .Usage {
+        if end != .Fine { std.sys.Stdio.eprintln("desk: models: omarchy-agent-usage-update: ${if end == .Late { "it took too long" } else { desk.models.last_line(said) }}") }
+        p.usage_read()
+        return
+    }
     if what == .Hosts {
         if desk.models.hosts(said) is .Ok(hosts) {
             p.models_hosts(hosts.view_of())
@@ -188,8 +245,13 @@ fn Page.models_done(mut p: Page, what: ModelsRead, host: str, recipe: str, since
 
 fn Page.models_hidden(p: Page) -> bool { p.hud_value(desk.hud.MODELS, desk.hud.SHOW) == desk.hud.NEVER }
 
+/// How long a command may take, ns.
+fn models_longest(what: ModelsRead) -> u64 {
+    if what == .Start { MODELS_START_NS } else if what == .Stop { MODELS_STOP_NS } else if what == .Usage { MODELS_USAGE_NS } else { MODELS_READ_NS }
+}
+
 /// Takes in what the commands have said and starts what is due. Never waits.
-fn Page.models_mind(mut p: Page) needs { desk.ffi.Proc, launch.Posix, std.sys.Env, std.sys.Stdio, std.os.Libc } {
+fn Page.models_mind(mut p: Page) needs { desk.ffi.Proc, launch.Posix, std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.os.Libc } {
     let opened = p.models.seen && !p.models.open
     p.models.open = p.models.seen
     p.models.seen = false
@@ -206,6 +268,7 @@ fn Page.models_mind(mut p: Page) needs { desk.ffi.Proc, launch.Posix, std.sys.En
     }
     let every = if p.models.open { MODELS_OPEN_NS } else { MODELS_CLOSED_NS }
     if !hidden && (first || opened || now >= p.models.asked + every) { p.models_round(p.models.open) }
+    if !hidden && opened { p.usage_renew() }
     let i: u64 = 0
     while i < p.models.jobs.len() {
         if p.models.jobs[i].fd >= 0 {
@@ -222,7 +285,7 @@ fn Page.models_mind(mut p: Page) needs { desk.ffi.Proc, launch.Posix, std.sys.En
             }
         }
         let what = p.models.jobs[i].what
-        let longest = if what == .Start { MODELS_START_NS } else if what == .Stop { MODELS_STOP_NS } else { MODELS_READ_NS }
+        let longest = models_longest(what)
         let late = now >= p.models.jobs[i].since + longest
         if late {
             let _ = desk.ffi.Proc.kill(-p.models.jobs[i].pid, 9)
@@ -252,7 +315,7 @@ fn Page.models_due(p: Page) -> u64 {
     // a time gone by that nothing answers would spin the loop: hidden, no round is due
     let next: u64 = if p.models_hidden() { 0 } else { p.models.asked + if p.models.open { MODELS_OPEN_NS } else { MODELS_CLOSED_NS } }
     for j in p.models.jobs {
-        let longest = if j.what == .Start { MODELS_START_NS } else if j.what == .Stop { MODELS_STOP_NS } else { MODELS_READ_NS }
+        let longest = models_longest(j.what)
         let due = if j.fd < 0 { std.perf.now_ns() + MODELS_COLLECT_NS } else { j.since + longest }
         next = if next == 0 { due } else { std.num.min(next, due) }
     }

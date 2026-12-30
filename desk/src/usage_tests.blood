@@ -1,0 +1,105 @@
+/// Usage records, made up: what is read of them, the words for a time and an amount, and the lines of the tab.
+namespace desk.usage
+
+const NOW: i64 = 1900000000
+
+fn said(l: desk.panel.Line) -> str {
+    match l {
+        .Head { title, .. } => "{$title}"
+        .Sub { name, plan } => "<$name; $plan>"
+        .Meter { name, figure, left, high, .. } => "($name; $figure; $left${if high { " high" } else { "" }})"
+        .Note { text } => "{$text}"
+        .Item { .. } => "[]"
+    }
+}
+
+fn all(records: [Record], now: i64) -> str {
+    let out: Vec<str> = []
+    for l in lines(records, now) { out.push(said(l)) }
+    std.text.join(out, " ")
+}
+
+fn at(secs: i64) -> str { std.time.format_rfc3339(std.time.Timestamp { ns: secs * 1000000000 }) }
+
+test "a time is read with any zone and fraction, and one without a zone is UTC" {
+    let want: Option<i64> = .Some(1900000000)
+    assert instant("2030-03-17T17:46:40Z") == want
+    assert instant("2030-03-17T17:46:40+00:00") == want
+    assert instant("2030-03-17T17:46:40.123456+00:00") == want
+    assert instant("2030-03-17T12:46:40-05:00") == want
+    assert instant("2030-03-17T12:46:40-0500") == want
+    assert instant("2030-03-17T18:46:40+0100") == want
+    assert instant("2030-03-17T17:46:40") == want
+    assert instant("") == .None
+    assert instant("next Tuesday at noon") == .None
+    assert instant("a long text that ends +é12") == .None
+}
+
+test "a record's plan and windows, the near-full marked and the passed reset untouched" {
+    let soon = at(NOW + 7800)
+    let later = at(NOW + 3 * 86400 + 4 * 3600)
+    let gone = at(NOW - 5)
+    let text = "{\"name\": \"Robo\", \"tierLabel\": \"max\", \"updatedAt\": \"${at(NOW)}\", \"limits\": [{\"label\": \"5h limit\", \"percent\": 0.26, \"resetsAt\": \"$soon\"}, {\"label\": \"Weekly (all)\", \"percent\": 0.8, \"resetsAt\": \"$later\"}, {\"label\": \"x\", \"title\": \"Big Weekly\", \"percent\": 0.9, \"resetsAt\": \"$gone\"}, {\"label\": \"Broken\"}]}"
+    let .Some(r) = read(text, "robo", NOW) else {
+        assert false
+        return
+    }
+    assert r.updated == NOW
+    assert all([r], NOW) == "{Subscriptions} <Robo; Max> (Session; 26 %; 2 h 10 min) (Weekly; 80 %; 3 d 4 h high) (Big Weekly; 0 %; )"
+}
+
+test "what has nothing to show is left out, and a lapsed one that was in use says so" {
+    let .Some(never) = read("{\"name\": \"Never\", \"ready\": false, \"limits\": [], \"tierLabel\": \"\", \"usageStatusText\": \"Waiting for auth\"}", "never", NOW) else {
+        assert false
+        return
+    }
+    assert all([never], NOW) == ""
+    let .Some(was) = read("{\"name\": \"Was\", \"tierLabel\": \"Pro\", \"usageStatusText\": \"Sign-in expired\", \"limitsStale\": true}", "was", NOW) else {
+        assert false
+        return
+    }
+    assert all([was], NOW) == "{Subscriptions} <Was; Pro> {Sign in again}"
+    assert read("not a record", "x", NOW).is_none()
+}
+
+test "old figures say their age" {
+    let ms = (NOW - 3 * 3600) * 1000
+    let .Some(r) = read("{\"name\": \"Old\", \"tierLabel\": \"Pro\", \"limitsStale\": true, \"limitsFetchedAt\": $ms}", "old", NOW) else {
+        assert false
+        return
+    }
+    assert all([r], NOW) == "{Subscriptions} <Old; Pro> {Figures from 3 h ago}"
+}
+
+test "several accounts each have their lines, by name and never by address" {
+    let text = "{\"name\": \"Robo\", \"tierLabel\": \"Max\", \"accounts\": [{\"id\": \"main\", \"label\": \"Main\", \"email\": \"a@example.com\", \"plan\": \"Max\", \"limits\": [{\"label\": \"Weekly\", \"percent\": 0.5, \"resetsAt\": \"\"}]}, {\"id\": \"b\", \"label\": \"b@example.com\", \"plan\": \"Pro\", \"limits\": []}]}"
+    let .Some(r) = read(text, "robo", NOW) else {
+        assert false
+        return
+    }
+    let got = all([r], NOW)
+    assert got == "{Subscriptions} <Robo · Main; Max> (Weekly; 50 %; ) <Robo · Account 2; Pro>"
+    assert !got.contains("@")
+}
+
+test "a balance, with a meter when what was bought is said" {
+    let .Some(a) = read("{\"name\": \"Credit\", \"balance\": {\"remaining\": 1.5, \"funded\": 10, \"currency\": \"USD\"}}", "a", NOW) else {
+        assert false
+        return
+    }
+    let .Some(b) = read("{\"name\": \"Other\", \"balance\": {\"remaining\": 12.405, \"currency\": \"EUR\"}}", "b", NOW) else {
+        assert false
+        return
+    }
+    assert all([a, b], NOW) == "{Subscriptions} <Credit; > (Balance; ; $$1.50 left high) <Other; > (Balance; ; €12.41 left)"
+    assert money(3.0, "CNY") == "CNY 3.00"
+}
+
+test "a time to go, and the newest record" {
+    assert until(0) == "1 min"
+    assert until(59 * 60) == "59 min"
+    assert until(7200) == "2 h"
+    assert until(86400 + 59) == "1 d"
+    assert newest([Record { updated: 5 }, Record { updated: 9 }, Record {}]) == 9
+    assert newest([]) == 0
+}
