@@ -14,17 +14,6 @@ struct Search {
     demo: bool = false
     /// The apps' slabs, the one that had the keys last first.
     used: Vec<u32> = []
-    /// What each row shown does, in the rows' order.
-    rows: Vec<desk.find.What> = []
-    /// The programs that hand a window over (search.blood) and run already, not on the plane.
-    outside: Set<str> = Set.new()
-    /// The slabs there were when the rows were made: how many, and the number of the last made.
-    seen_count: u64 = 0
-    seen_last: u32 = 0
-    /// When the rows were last made for another text (std.perf, ns), until a picture showed them; and the time
-    /// the making took.
-    asked: u64 = 0
-    found_in: u64 = 0
 }
 
 /// Slab `id` has the keys now.
@@ -83,7 +72,7 @@ fn Page.entry_of(p: Page, start: i32, app_id: str) -> Option<u64> {
 
 /// Which of the programs that hand windows over run already and were not started by us.
 fn Page.look_outside(mut p: Page) needs { std.sys.Fs, launch.Posix } {
-    p.search.outside = Set.new()
+    p.v.front.outside = Set.new()
     let wanted = desk.find.single_names()
     let entries = std.sys.Fs.list("/proc") catch { std.sys.IoError { .. } => { return } }
     for e in entries {
@@ -93,7 +82,7 @@ fn Page.look_outside(mut p: Page) needs { std.sys.Fs, launch.Posix } {
         if !wanted.contains(name) || pid > 2147483647u64 { continue }
         let ours = launch.mark_of(pid.to_i32()).starts_with("${launch.Posix.getpid()}.")
         for group in p.plane.groups { if launch.of_start(pid.to_i32(), group) { ours = true } }
-        if !ours { p.search.outside.insert(name) }
+        if !ours { p.v.front.outside.insert(name) }
     }
 }
 
@@ -212,15 +201,15 @@ fn Page.search_rows(mut p: Page, keep: Option<desk.find.What>) {
         entries.push(p.entry_row(what, name, open))
         rows.push(what)
     }
-    p.search.rows = rows
-    p.search.seen_count = p.plane.objects.len() + p.plane.coming.len()
-    p.search.seen_last = p.plane.last_id
+    p.v.front.rows = rows
+    p.v.front.seen_count = p.plane.objects.len() + p.plane.coming.len()
+    p.v.front.seen_last = p.plane.last_id
     if keep.is_none() {
         p.v.front.set_results(move entries)
     } else {
         p.v.front.renew_results(move entries, chosen)
     }
-    p.search.found_in = std.perf.now_ns() - t0
+    p.v.front.found_in = std.perf.now_ns() - t0
 }
 
 /// The installed app's icon.
@@ -264,7 +253,7 @@ fn Page.entry_row(p: Page, what: desk.find.What, name: str, open: [OpenApp]) -> 
                 if k != i && p.plane.launchers[0].apps[k].name == name { second = p.plane.launchers[0].apps[i].id.clone() }
             }
             if p.plane.launchers[0].apps[i].terminal { second = if second.is_empty() { "in a terminal" } else { "$second · in a terminal" } }
-            if desk.find.runs_outside(launch.command_of(p.plane.launchers[0].apps[i].exec), p.search.outside) {
+            if desk.find.runs_outside(launch.command_of(p.plane.launchers[0].apps[i].exec), p.v.front.outside) {
                 // an app's own action ("New window") keeps saying whose it is
                 second = if of.is_empty() { "Runs outside already: opens there" } else { "$of · runs outside already: opens there" }
             }
@@ -334,8 +323,8 @@ fn Page.search_start(mut p: Page, i: u64) needs { host.wire.Wire, host.wire.Serv
 
 /// The row at `at` was taken, by Enter or a click; `again`: with Shift, another copy of an open app.
 fn Page.search_take(mut p: Page, at: u64, again: bool) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc, std.sys.Stdio } {
-    if at >= p.search.rows.len() { return }
-    let what = p.search.rows[at]
+    if at >= p.v.front.rows.len() { return }
+    let what = p.v.front.rows[at]
     match what {
         .Open(slab) => {
             let shut = p.plane.object(slab).gone
@@ -406,8 +395,8 @@ fn Page.search_take(mut p: Page, at: u64, again: bool) needs { host.wire.Wire, h
 
 /// Left or Right on a setting with more than two values.
 fn Page.search_step(mut p: Page, at: u64, by: i32) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc, std.sys.Stdio } {
-    if at >= p.search.rows.len() { return }
-    let what = p.search.rows[at]
+    if at >= p.v.front.rows.len() { return }
+    let what = p.v.front.rows[at]
     let .Setting(i) = what else { return }
     let id: str = p.settings.table.rows[i].id.clone()
     let answer = p.act(desk.act.call("setting.step").word("id", id).num("by", by.to_f32()))
@@ -439,21 +428,21 @@ fn Page.front_done(mut p: Page) needs { host.wire.Wire, host.wire.Server, std.sy
     if !p.v.front.shown || p.v.front.menu.up { return }
     let typed = p.v.front.take_query()
     if p.v.front.take_opened() {
-        p.search.asked = std.perf.now_ns()
+        p.v.front.searched = std.perf.now_ns()
         p.search_fill()
     } else if typed.is_some() {
-        p.search.asked = std.perf.now_ns()
+        p.v.front.searched = std.perf.now_ns()
         p.search_rows(.None)
-    } else if p.search.seen_count != p.plane.objects.len() + p.plane.coming.len() || p.search.seen_last != p.plane.last_id {
+    } else if p.v.front.seen_count != p.plane.objects.len() + p.plane.coming.len() || p.v.front.seen_last != p.plane.last_id {
         // an app came or went meanwhile
-        let keep: Option<desk.find.What> = if p.v.front.chosen < p.search.rows.len() { .Some(p.search.rows[p.v.front.chosen]) } else { .None }
+        let keep: Option<desk.find.What> = if p.v.front.chosen < p.v.front.rows.len() { .Some(p.v.front.rows[p.v.front.chosen]) } else { .None }
         p.search_rows(keep)
     }
     match ask {
         .Some(.Take(at, again)) => p.search_take(at, again)
         .Some(.Step(at, by)) => p.search_step(at, by)
         .Some(.Undo(again)) => {
-            let what: Option<desk.find.What> = if p.v.front.chosen < p.search.rows.len() { .Some(p.search.rows[p.v.front.chosen]) } else { .None }
+            let what: Option<desk.find.What> = if p.v.front.chosen < p.v.front.rows.len() { .Some(p.v.front.rows[p.v.front.chosen]) } else { .None }
             let answer = p.act(desk.act.call(if again { "redo" } else { "undo" }))
             p.search_rows(what)
             if !answer.done { p.v.front.say(answer.why) }

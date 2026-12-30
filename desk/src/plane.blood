@@ -1,5 +1,5 @@
-/// The plane: its values and parts, and its apps and their slabs: which apps run, where each window's slab
-/// lies, and its picture's way to the card. Nothing here belongs to one view of the plane (that is hands.blood).
+/// The plane: its values, and its apps and their slabs: which apps run, where each window's slab lies, and its
+/// picture's way to the card. Nothing here belongs to one view of the plane (that is `Viewer`, input.blood).
 namespace desk.app
 
 /// Room between slabs, and between a slab and the desk.
@@ -79,14 +79,10 @@ struct Slab {
 struct Plane {
     /// What the parts show and change.
     model: desk.scene.Model
-    /// The parts of the page shown, then one for each slab (input.blood's `layout`).
-    parts: Vec<desk.scene.Part> = []
     /// None outside the window: then there is no socket and nothing can be started.
     apps: Option<host.apps.Apps> = .None
     socket: str = ""
     slabs: Vec<Slab> = []
-    /// Something is stepped into (inside.blood): the desk's windows and trays have given way.
-    aside: bool = false
     /// All there is on the plane (on_the_plane.blood): where each is, how high, whether it floats. A slab, a
     /// thing and the console are tied to theirs by their number.
     objects: Vec<Object>
@@ -121,16 +117,15 @@ struct Plane {
     /// Seconds since 1970 at std.perf time `born`.
     epoch: u64 = 0
     born: u64 = 0
-    /// The drag's icon (dragging.blood): its pictures, and where the pointer is that carries it.
+    /// The drag's icon (dragging.blood): its pictures.
     icon: Vec<Layer> = []
-    icon_at: [f32; 2] = [0.0, 0.0]
     /// The host's count of changes when it was last read.
     seen: u64 = 0
     /// Something of an app was sent to the card that no frame has shown yet.
     pending: bool = false
     /// A picture of some app found no room on the card.
     waiting: bool = false
-    /// The windows that were in sight when a frame was last shown (sight.blood).
+    /// The windows that were in sight, in any view, when a frame was last shown (sight.blood).
     sighted: Vec<u32> = []
     /// The windows out of sight that get callbacks for a moment, and until when (std.perf time, ns).
     woken: Vec<(u32, u64)> = []
@@ -146,12 +141,6 @@ struct Plane {
     ssh_env: Vec<str> = []
     /// --times: the links say how long they take.
     times: bool = false
-    /// The app that fills the view, the slab just put back whose app has not answered yet (0: none), and the
-    /// window that is off the plane for either (large.blood).
-    large: Option<Large> = .None
-    leaving: u32 = 0
-    flight: Option<Flight> = .None
-    held: Vec<Layer> = []
     /// What apps asked since the last look, by slab; and those to be dragged.
     asked: Vec<(u32, Filled)> = []
     /// Slab and the edges it resizes by (0: it moves).
@@ -167,8 +156,6 @@ struct Plane {
     /// The last app given the keys, and the count of uses (lift.blood).
     using: u32 = 0
     uses: u32 = 0
-    /// The camera or the large window is on its way: a picture is not stepped onto the pixels (sharp.blood).
-    gliding: bool = false
     /// What a hand or an undo moves now (lift.blood).
     moved: Vec<u32> = []
     /// Where those on their way are going (undo.blood): a newcomer keeps off that too.
@@ -179,6 +166,22 @@ struct Plane {
     /// What the heights were last worked out for (lift.blood).
     stamp: Vec<Stamp> = []
     passing: Vec<Pass> = []
+}
+
+/// What of the plane's drawing is one view's own (`Viewer.of_plane`), handed to what of `Plane` needs it.
+struct OfPlane {
+    /// The app that fills the view, the slab just put back whose app has not answered yet (0: none), and the
+    /// window that is off the plane for either (large.blood).
+    large: Option<Large> = .None
+    leaving: u32 = 0
+    flight: Option<Flight> = .None
+    held: Vec<Layer> = []
+    /// Something is stepped into (inside.blood): the desk's windows and trays have given way.
+    aside: bool = false
+    /// The camera or the large window is on its way: a picture is not stepped onto the pixels (sharp.blood).
+    gliding: bool = false
+    /// Where the pointer is that carries the drag's icon (dragging.blood).
+    icon_at: [f32; 2] = [0.0, 0.0]
 }
 
 /// What a change of the apps asks of the view.
@@ -263,8 +266,8 @@ fn outline(x: i64, y: i64, w: i64, h: i64) -> desk.geom.Rect {
 
 /// The outlines as they are drawn: aside while two trade places. The one off the plane has no size on it: no
 /// solid, no shadow and nothing to point at.
-fn Plane.outlines(pl: Plane) -> Vec<desk.geom.Rect> {
-    let off = pl.lifted()
+fn Plane.outlines(pl: Plane, of: OfPlane) -> Vec<desk.geom.Rect> {
+    let off = pl.lifted(of)
     let out: Vec<desk.geom.Rect> = []
     for i in 0..pl.slabs.len() {
         let r = pl.object(pl.slabs[i].id).drawn()
@@ -286,7 +289,7 @@ fn Plane.move_window(mut pl: Plane, id: u32, x: i64, y: i64) { pl.move_to(id, [x
 
 /// Reads the apps' windows: makes and drops slabs, sends what was drawn to the card. `near` and `aspect`: what
 /// the view looks at and its width over height, for the place of a new slab.
-fn Plane.sync(mut pl: Plane, g: u64, near: [f32; 2], aspect: f32) -> Changed needs { desk.ffi.Shows, desk.ffi.Imports, std.sys.Fs, launch.Posix, host.wire.Wire, host.wire.Server } {
+fn Plane.sync(mut pl: Plane, mut of: OfPlane, g: u64, near: [f32; 2], aspect: f32) -> Changed needs { desk.ffi.Shows, desk.ffi.Imports, std.sys.Fs, launch.Posix, host.wire.Wire, host.wire.Server } {
     let out = Changed {}
     let .Some(apps) = pl.apps else { return out }
     let .Some(h) = apps.take() else { return out }
@@ -361,12 +364,12 @@ fn Plane.sync(mut pl: Plane, g: u64, near: [f32; 2], aspect: f32) -> Changed nee
             pl.dragged.push((id, h.windows[n].move_edges))
         }
         // put back, and its app has said what it does about that
-        let answered = pl.leaving == id && h.windows[n].large_serial == 0
+        let answered = of.leaving == id && h.windows[n].large_serial == 0
         if answered {
-            pl.leaving = 0
+            of.leaving = 0
             out.solid = true
         }
-        let large = pl.is_large(id) || pl.leaving == id
+        let large = of.is_large(id) || of.leaving == id
         // where an empty slab stands, which its window takes
         let was = pl.object(id).outline()
         let stood: Option<[f32; 2]> = if pl.slabs[at].near.is_some() { .Some([was.cx(), was.cy()]) } else { .None }
@@ -453,7 +456,7 @@ fn Plane.sync(mut pl: Plane, g: u64, near: [f32; 2], aspect: f32) -> Changed nee
     pl.icon = move icon
     h.drag_shown()
     for buffer in refused { h.import_failed(buffer) }
-    for key in pl.held_keys() { keys.push(key) }
+    for key in of.held_keys() { keys.push(key) }
     desk.ffi.Shows.keep_only(g, keys)
     // what was replaced is read by no frame after this: the apps may have it back
     desk.ffi.Imports.settle(g)
@@ -473,7 +476,7 @@ fn Plane.sync(mut pl: Plane, g: u64, near: [f32; 2], aspect: f32) -> Changed nee
         if s.win == 0 || shown.contains(s.win) {
             kept.push(s.clone())
         } else {
-            pl.remember_place(s)
+            pl.remember_place(of, s)
             pl.tidy_shell(s)
             left.push(s.id)
         }
@@ -572,12 +575,12 @@ fn reached(casts: Vec<(desk.geom.Rect, f32)>, over: f32, r: [i64; 4], ox: i64, o
 /// The quads of every picture as this view sees them. A picture that the view shows straight at its own size is
 /// put on whole pixels and read texel for texel, so that a pixel of the app is one of the screen. One that reaches into `casts`
 /// is cut into the part that looks for a shadow and up to eight round it that do not, all sharing corners.
-fn Plane.quads(pl: Plane, g: u64, m: [f32; 16], front: [f32; 16], w: f32, h: f32, casts: Vec<(desk.geom.Rect, f32)>, on: [(u32, u32)], bars: [desk.scene.BarAt], surface: desk.ffi.AppSurface) needs { desk.ffi.Shows } {
+fn Plane.quads(pl: Plane, of: OfPlane, g: u64, m: [f32; 16], front: [f32; 16], w: f32, h: f32, casts: Vec<(desk.geom.Rect, f32)>, on: [(u32, u32)], bars: [desk.scene.BarAt], surface: desk.ffi.AppSurface) needs { desk.ffi.Shows } {
     let shows: Vec<desk.ffi.Show> = []
     let verts: Vec<desk.ffi.ShowVertex> = []
-    let lifted = pl.lifted()
+    let lifted = pl.lifted(of)
     // nothing of the plane is seen under a window that covers the view, or from inside a thing
-    let under = if pl.covered() || pl.aside { 0u64 } else { pl.slabs.len() }
+    let under = if of.covered() || of.aside { 0u64 } else { pl.slabs.len() }
     for i in 0..under {
         if lifted == .Some(i) { continue }
         let slab = pl.slabs[i]
@@ -591,7 +594,7 @@ fn Plane.quads(pl: Plane, g: u64, m: [f32; 16], front: [f32; 16], w: f32, h: f32
         let ox = o.at[0] + o.off[0]
         let oy = o.at[1] + o.off[1]
         // its pictures may be shown at their own size (sharp.blood)
-        let fit = pl.fit(i, seen, w)
+        let fit = pl.fit(of, i, seen, w)
         let mx = ox + 0.5 * slab.w.to_f32()
         let my = oy + 0.5 * slab.h.to_f32()
         for l in slab.layers {
@@ -615,7 +618,7 @@ fn Plane.quads(pl: Plane, g: u64, m: [f32; 16], front: [f32; 16], w: f32, h: f32
                 far[i] = p.0[3]
                 at[i] = l.texel(cx[i], cy[i], false)
             }
-            let lies = on_pixels(sx, sy, far, at, pl.slack())
+            let lies = on_pixels(sx, sy, far, at, of.slack())
             let exact = lies.is_some()
             // a leaning one asks as itself, and looks for shadows everywhere: it is low in one place and high in another
             let (sheet, group) = if i < on.len() { on[i] } else { (0u32, 0u32) }
@@ -641,8 +644,8 @@ fn Plane.quads(pl: Plane, g: u64, m: [f32; 16], front: [f32; 16], w: f32, h: f32
             }
         }
     }
-    pl.front_quads(if lifted is .Some(i) { bars[i] } else { desk.scene.BarAt {} }, front, w, h, mut shows, mut verts)
-    pl.icon_quads(w, h, mut shows, mut verts)
+    pl.front_quads(of, if lifted is .Some(i) { bars[i] } else { desk.scene.BarAt {} }, front, w, h, mut shows, mut verts)
+    pl.icon_quads(of, w, h, mut shows, mut verts)
     desk.ffi.Shows.quads(g, shows, verts, surface)
 }
 
@@ -653,7 +656,7 @@ fn Plane.overlaps(pl: Plane, id: u32, x: i64, y: i64, w: i64, h: i64) -> bool {
 
 /// What the program holds of the apps, on one line, for the checks: each window's size, its place on the plane,
 /// where the view sees its four corners, how many of its layers are menus and, of one that is up, how high.
-fn Plane.line(pl: Plane, m: [f32; 16], front: [f32; 16], w: f32, h: f32) -> str {
+fn Plane.line(pl: Plane, of: OfPlane, m: [f32; 16], front: [f32; 16], w: f32, h: f32) -> str {
     let out: str = ""
     for k in 0..pl.slabs.len() {
         let s = pl.slabs[k]
@@ -665,9 +668,9 @@ fn Plane.line(pl: Plane, m: [f32; 16], front: [f32; 16], w: f32, h: f32) -> str 
         out.push(" | ${s.id} ${s.w}x${s.h} at ${at.0},${at.1} menus $menus seen")
         let cx: [i64; 4] = [0, s.w, s.w, 0]
         let cy: [i64; 4] = [0, 0, s.h, s.h]
-        let off = pl.lifted() is .Some(k) && pl.slabs[k].id == s.id
+        let off = pl.lifted(of) is .Some(k) && pl.slabs[k].id == s.id
         let seen = if off { front } else { desk.geom.sheet_matrix(m, o.pose(pl.floor)) }
-        let fit = pl.fit(k, seen, w)
+        let fit = pl.fit(of, k, seen, w)
         let ox = o.at[0] + o.off[0]
         let oy = o.at[1] + o.off[1]
         for i in 0..4u64 {
