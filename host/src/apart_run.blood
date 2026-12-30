@@ -1,0 +1,107 @@
+/// `desk --host`: the apps' Wayland server in a process of its own, for one desk at a time (apart.blood). It opens
+/// no window and no graphics card (only the card's sync objects) and sleeps until an app, the desk or a picture's
+/// fence has something.
+namespace host.apart
+
+/// The socket a desk finds the host at, in XDG_RUNTIME_DIR.
+pub const SOCKET: str = "omaplane/host"
+
+/// Serves until it is ended. `held`: how many descriptors the apps together may have us hold.
+pub fn run(held: u64) -> u8 needs { std.sys.Env, std.sys.Stdio, host.wire.Server, host.wire.Wire } {
+    let .Some(runtime) = std.sys.Env.var("XDG_RUNTIME_DIR") else {
+        std.sys.Stdio.eprintln("omaplane --host: no XDG_RUNTIME_DIR")
+        return 1
+    }
+    let listener = host.wire.Server.link_listen("$runtime/omaplane", "$runtime/$SOCKET")
+    if listener < 0 {
+        std.sys.Stdio.eprintln("omaplane --host: a host runs here already, or $runtime/$SOCKET cannot be made")
+        return 1
+    }
+    let opened: Option<(host.apps.Apps, str)> = .None
+    for n in 0..16u64 {
+        if host.apps.Apps.open("omaplane-$n") is .Ok(apps) {
+            opened = .Some((apps, "omaplane-$n"))
+            break
+        }
+    }
+    let .Some(open) = opened else {
+        std.sys.Stdio.eprintln("omaplane --host: no socket for the apps")
+        return 1
+    }
+    let apps = open.0
+    apps.allow_held(held)
+    std.sys.Stdio.eprintln("omaplane --host: apps at ${open.1}")
+    let t = host.core.Told {}
+    let carded = false
+    let warned = false
+    while true {
+        let reads: Vec<i32> = [apps.fd(), listener, t.fd]
+        host.wire.Server.link_wait(reads.view_of(), if t.full { t.fd } else { -1i32 }, -1i32)
+        apps.serve()
+        let card: Option<host.api.Card> = .None
+        if apps.take() is .Some(h) {
+            h.apart_collect(mut t)
+            while t.fd >= 0 && !t.lost && card.is_none() {
+                match host.wire.Server.link_recv(t.fd) {
+                    .Nothing => break
+                    .Packet { data, fds } => {
+                        // the desk sends none
+                        for fd in fds { host.wire.Server.link_close(fd) }
+                        try {
+                            let m = host.far.parse(data.view_of())?
+                            if !fds.is_empty() { fail host.far.Bad { why: "a descriptor nobody asked for" } }
+                            if !t.greeted {
+                                if m is .DeskHello { card: theirs } {
+                                    t.greeted = true
+                                    card = .Some(theirs.clone())
+                                } else {
+                                    fail host.far.Bad { why: "no hello" }
+                                }
+                            } else {
+                                h.apart_heard(mut t, m)?
+                            }
+                        } catch { host.far.Bad { why } => {
+                            std.sys.Stdio.eprintln("omaplane --host: the desk is dropped: $why")
+                            t.lost = true
+                        } }
+                    }
+                    .Cut | .Over => { t.lost = true }
+                }
+            }
+            apps.put(move h)
+        }
+        // the first desk's card is the one the apps are told of; what follows its hello is read next
+        if card is .Some(c) && !carded {
+            carded = true
+            apps.card(c.clone())
+        }
+        apps.serve()
+        if apps.take() is .Some(h) {
+            h.apart_collect(mut t)
+            h.apart_tell(mut t)
+            if t.fd >= 0 && t.lost {
+                h.apart_lost(mut t)
+                t = host.core.Told {}
+            }
+            if t.other && !warned {
+                warned = true
+                std.sys.Stdio.eprintln("omaplane --host: an app's pictures are not on the card: not shown in this mode")
+            }
+            apps.put(move h)
+        }
+        apps.flush()
+        // after the one there is has been heard: a desk that was killed makes room for the next
+        let other = host.wire.Server.link_accept(listener)
+        if other >= 0 {
+            // one desk at a time
+            if t.fd >= 0 {
+                host.wire.Server.link_close(other)
+            } else {
+                t = host.core.Told { fd: other }
+                let none: Vec<i32> = []
+                if host.wire.Server.link_send(other, host.far.packet(.HostHello { socket: open.1.clone() }).view_of(), none.view_of()) != host.wire.SENT { t.lost = true }
+            }
+        }
+    }
+    0
+}
