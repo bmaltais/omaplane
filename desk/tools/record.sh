@@ -5,7 +5,9 @@
 # pictures move, the dot not in the film, nothing drawn while the desk is still, sound in step with what is
 # seen, a second film beside the first, ffmpeg killed or hung, ffmpeg missing, a full disk, the desk closed (also
 # behind a stuck sound server); without the card's encoder and a sound server at an odd size that then changes;
-# recording the second of two screens, which then goes. Films and pictures go to OUT. `minute` instead records a minute at 1080p and says the time of a picture with and without.
+# recording the second of two screens, which then goes. From here (`record.here`): a film of 1080p from an odd
+# window size stands still but for the app while the view flies, without the HUD or the dock; one of 4K; one goes
+# on after its screen is gone. Films and pictures go to OUT. `minute` instead records a minute at 1080p and says the time of a picture with and without.
 #   tools/record.sh [OUT] [minute]
 # the parts and what they use are run by name
 # shellcheck disable=SC2329
@@ -28,7 +30,7 @@ if [ -z "${RECORD_INSIDE:-}" ]; then
     >"$dir/config/wireplumber/wireplumber.conf.d/no-devices.conf"
   start=$SECONDS
   status=0
-  timeout 240 bwrap --dev-bind / / --tmpfs /dev/snd --size 40000 --tmpfs "$dir/small" --unshare-pid --proc /proc --die-with-parent \
+  timeout 260 bwrap --dev-bind / / --tmpfs /dev/snd --size 40000 --tmpfs "$dir/small" --unshare-pid --proc /proc --die-with-parent \
     env -u PULSE_RUNTIME_PATH -u PIPEWIRE_REMOTE -u PIPEWIRE_RUNTIME_DIR -u DISPLAY -u WAYLAND_DISPLAY -u XAUTHORITY \
     PULSE_SERVER="unix:$dir/run/pulse/native" RECORD_INSIDE="$dir" GIO_USE_VFS=local dbus-run-session -- "$here/tools/record.sh" "$out" "${2:-}" || status=$?
   echo "record: in $((SECONDS - start)) s, films in $out"
@@ -48,7 +50,7 @@ if [ -z "${OMAPLANE_HEADLESS:-}" ]; then
   for _ in $(seq 50); do timeout 2 pactl load-module module-null-sink sink_name=test_out >/dev/null 2>&1 && break; sleep 0.1; done
   for _ in $(seq 50); do timeout 2 pactl set-default-sink test_out >/dev/null 2>&1 && break; sleep 0.1; done
   status=0
-  timeout 220 tools/headless.sh env PULSE_SERVER="unix:$dir/run/pulse/native" "$here/tools/record.sh" "$out" "${2:-}" || status=$?
+  timeout 240 tools/headless.sh env PULSE_SERVER="unix:$dir/run/pulse/native" "$here/tools/record.sh" "$out" "${2:-}" || status=$?
   exit "$status"
 fi
 
@@ -377,8 +379,90 @@ for at in "$((x + 200)) $((y + 100))" "20 690" "640 360"; do
 done
 say "odd size, libx264, no sound server: $(probe v stream=duration "$small") s, resized"
 end_desk
-swaymsg -q output HEADLESS-1 resolution 1920x1080
 wrap=()
+
+# from here, at 1080p from a window of 1279x719: the camera stays while the view flies and the app is typed into
+# (the plane as it starts: the terminals earlier parts left are ended, and the desk gets a state folder of its own)
+fresh() {
+  tools/end-shells.sh
+  wrap=(env "XDG_STATE_HOME=$OMAPLANE_HEADLESS/state-$starts")
+}
+# the pointer to a place of a screen of 1279x719: the tool speaks in 1920x1080
+odd_to() { point "to $(($1 * 1920 / 1279)) $(($2 * 1080 / 719))"; }
+swaymsg -q output HEADLESS-1 resolution 1279x719
+fresh
+start_desk --change app.record_size=1 "${term[@]}"
+sleep 1
+# where the app's window is, as the film's camera will have it
+read -r ax ay bx2 by2 <<<"$(grep '^apps:' "$log" | tail -1 | sed 's/.* seen //' | python3 -c 'import re, sys
+n = [float(v) for v in re.findall(r"-?[0-9.]+", sys.stdin.readline())][:8]
+print(int(min(n[0::2])), int(min(n[1::2])), int(max(n[0::2])), int(max(n[1::2])))')"
+grim "$out/here-before.png"
+# the pointer is over the dock, where the film has none, so that in the film it shows only over the app
+odd_to 640 690
+wtype -s 100 "/record from here" -s 300 -k Return
+wait_for '^recording: ' 1
+t0=$(now)
+here_film=$(film)
+dot=$(grep '^recording: ' "$log" | sed -n 's/.* dot \([0-9,]*\).*/\1/p')
+sleep 1
+# the view flies off and turns; the app is given the keys by a click and typed into
+wtype e -s 100 e -s 100 e -s 600
+read -r x y <<<"$(grep '^apps:' "$log" | tail -1 | grep -o 'seen -*[0-9]*[.0-9]*,-*[0-9]*' | head -1 | sed 's/seen //;s/\.[0-9]*//g;s/,/ /')"
+odd_to $((x + 120)) $((y + 80))
+point down
+point up
+wtype -s 100 -d 30 'typed from here'
+touch "$dir/move"
+sleep 1
+rm "$dir/move"
+sleep 0.5
+grim "$out/here-after.png"
+took=$(awk -v a="$(now)" -v b="$t0" 'BEGIN { printf "%.3f", a - b }')
+odd_to "${dot%,*}" "${dot#*,}"
+point down
+point up
+wait_for '^record: Recorded' 1
+[ "$(probe v stream=width,height "$here_film")" = 19201080 ] || fail "from here, size $(probe v stream=width,height "$here_film")"
+length=$(probe v stream=duration "$here_film")
+awk -v a="$length" -v b="$took" 'BEGIN { d = a - b; exit !(d < 0.3 && d > -0.3) }' || fail "from here, length $length s, by the clock $took s"
+shot "$here_film" 0.5 "$out/here-a.png"
+last_shot "$here_film" "$out/here-z.png"
+magick "$out/here-z.png" -write "$out/camera.png" null:
+# what changed between its first and last pictures: only inside the app, which is right of the middle
+# (without single specks of the packing)
+box=$(magick "$out/here-a.png" "$out/here-z.png" -compose difference -composite -colorspace gray -threshold 6% -morphology Open Square:1 -format '%@' info:)
+IFS='x+' read -r bw bh bx by <<<"$box"
+# (the film is 1920/1279 of the window)
+{ [ "$bw" -gt 20 ] && [ "$bx" -ge $((ax * 1920 / 1279 - 12)) ] && [ "$by" -ge $((ay * 1920 / 1279 - 12)) ] \
+  && [ $((bx + bw)) -le $((bx2 * 1920 / 1279 + 12)) ] && [ $((by + bh)) -le $((by2 * 1920 / 1279 + 12)) ]; } \
+  || fail "from here, the film changed in $box, the app is at $ax,$ay to $bx2,$by2 of the window"
+moved=$(apart "$out/here-before.png" "$out/here-after.png")
+awk -v a="$moved" 'BEGIN { exit !(a > 0.01) }' || fail "the view did not move: $moved"
+# neither the clock's tab at the top nor the dock at the bottom: the film is bare there, the screen is not
+for at in "640 8" "640 690"; do
+  read -r px py <<<"$at"
+  awk -v a="$(colour "$out/here-a.png" $((px * 3 / 2)) $((py * 3 / 2)))" -v b="$(colour "$out/here-a.png" $((px * 3 / 2 + 300)) $((py * 3 / 2)))" \
+    'BEGIN { split(a, p); split(b, q); for (i = 1; i <= 3; i++) if (p[i] - q[i] > 6 || q[i] - p[i] > 6) exit 1 }' || fail "from here, something of the HUD at $at"
+done
+say "from here: 1080p from 1279x719, $length s, changed only in $box"
+end_desk
+swaymsg -q output HEADLESS-1 resolution 1920x1080
+
+# 4K from here, stopped by the key
+fresh
+start_desk --change app.record_size=2 --do record.here "${term[@]}"
+wait_for '^recording: ' 1
+four=$(film)
+touch "$dir/move"
+sleep 2
+rm "$dir/move"
+record_key
+wait_for '^record: Recorded' 1
+[ "$(probe v stream=width,height "$four")" = 38402160 ] || fail "4K size $(probe v stream=width,height "$four")"
+readable "$four" 1
+say "from here: 4K, $(probe v stream=duration "$four") s; $(grep 'pictures written' "$log" | tail -1)"
+end_desk
 
 # two screens: the second one is filmed, its dot only there, and then it goes
 swaymsg -q create_output
@@ -406,6 +490,34 @@ last_shot "$two" "$out/screen2-film.png"
 awk -v a="$(apart "$out/screen2-film.png" "$out/screen2.png")" -v b="$(apart "$out/screen2-film.png" "$out/screen1.png")" \
   'BEGIN { exit !(a < 0.02 && b > 2 * a) }' || fail "the film is not of the second screen"
 say "second of two screens filmed, then unplugged"
+end_desk
+
+# from here on the second screen, which then goes: the film goes on, its dot on the screen that is left
+swaymsg -q output HEADLESS-2 enable
+fresh
+start_desk --screens all
+sleep 1
+swaymsg -q focus output HEADLESS-2
+sleep 0.3
+wtype -s 100 "/record from here" -s 300 -k Return
+wait_for '^recording: ' 1
+on=$(film)
+dot=$(grep '^recording: ' "$log" | sed -n 's/.* dot \([0-9,]*\).*/\1/p')
+sleep 0.5
+swaymsg -q output HEADLESS-2 disable
+sleep 1.5
+grep -q '^record: Record' "$log" && fail "from here, ended with its screen: $(grep '^record: Record' "$log" | tail -1)"
+# (sway has moved the gone screen's empty workspace here: back to the window that is left)
+swaymsg -q '[app_id="omaplane"] focus'
+sleep 0.5
+grim "$out/left.png"
+red "$(colour "$out/left.png" "${dot%,*}" "${dot#*,}")" || fail "no dot on the screen that is left"
+point "to ${dot%,*} ${dot#*,}"
+point down
+point up
+wait_for '^record: Recorded' 1
+readable "$on" 1.5
+say "from here: went on after its screen was unplugged, $(probe v stream=duration "$on") s"
 end_desk
 
 ! grep 'VUID-\|SYNC-\|Validation \(Error\|Warning\)' "$out"/*.log || fail "messages of the card"

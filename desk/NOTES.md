@@ -1738,3 +1738,33 @@ What ffmpeg does when the sound server goes wrong (tried with a private one, 202
 - Ended: ffmpeg goes on with the pictures and the film is whole at the end, its sound short; meanwhile the file
   lags up to some 10 s.
 - The shell that ends a film with sound must close its own copy of the pipe after SIGINT, else ffmpeg never ends.
+
+## Recording from here (2026-12-30, RTX 3090, sway headless)
+
+`record.here` films from a camera of its own (`src/record_here.blood`). Measured on `tools/measure.sh`'s scene (the
+first view dragged, the cube and weather moving, so the film is drawn each time they move), 410 pictures of the
+person's view a run, on a card that also had the desktop on it. Processor and card: a picture of the person's view,
+median / 95th.
+
+| drawing, screens, film | person's pictures/s | processor us | card us | film's pictures/s | card MiB |
+|---|---|---|---|---|---|
+| Everyday, 1, none | 60.7, 60.8 | 1232 / 1370 | 3383..3952 / 7480 | | 628 |
+| Everyday, 1, 1080p | 60.0, 60.0 | 1282 / 1772 | 1958 / 2105 | 63.8 | 941 |
+| Everyday, 1, 4K at 60 | 56.3, 57.2 | 1528..1893 / 8240 | 1807 / 1971 | 43 (the writer cannot) | 1349 |
+| Everyday, 1, 4K at 30 | 60.0, 60.0 | 1464 / 2656..3703 | 1818 / 2023 | 32 | 1349 |
+| Movie, 1, none | 60.8 | 1259 / 1432 | 4619 / 8152 | | 664 |
+| Movie, 1, 1080p | 60.0 | 1382 / 1818 | 2928 / 3212 | 63.5 | 1012 |
+| Movie, 1, 4K at 30 | 56.4, 57.5, 57.3 | 1422..2096 / 12000..13000 | 2940 / 3244 | 31 | 1418 |
+| Everyday, 3, none | 57.3, 57.7 | 4873 / 5142 | 1733 / 2290 | | 1380 |
+| Everyday, 3, 1080p | 53.1, 52.5 | 5047 / 5649 | 1529 / 1745 | 62 | 1694 |
+| Everyday, 3, 4K at 30 | 52.7, 52.0 | 4956 / 9267 | 1744 / 2002 | 32 | 2102 |
+| Everyday, 1, `record` | 61.1 | 1304 / 1619 | 2036 / 2177 | 63 | 628 |
+
+So: a film of more than 4 million px has 30 pictures a second. Still short of 60: Movie at 4K (20 a second did not
+mend it) and three screens (the same at 1080p as at 4K). The film's view is built anew for each of its pictures,
+as another screen's view is (about 4.3 ms of the processor at 4K in this scene): building only what changed is the
+next thing to try. The card takes 4.8 ms for a 4K picture of it, 9 ms with the Movie drawing.
+
+The card's encoder refuses a 4K picture when its input is said to come at 1000 a second (no H.264 level holds
+that), which also broke `record` on a 4K screen: large pictures are now said at 120.
+
