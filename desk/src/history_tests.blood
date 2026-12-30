@@ -3,20 +3,42 @@ namespace desk.history
 
 fn stop(x: f32, keys: u32) -> desk.trail.Stop { desk.trail.Stop { board: false, x, y: 0.0, tilt: 0.0, zoom: 1.0, turn: 0.0, keys } }
 
-fn view(x: f32) -> State { .View(stop(x, 0)) }
+fn view(x: f32) -> State { .View { of: 0, stop: stop(x, 0) } }
+
+/// Where view `of` looks, and what fills it.
+fn seen(of: u32, x: f32) -> State { .View { of, stop: stop(x, 0) } }
+
+fn filled(of: u32, id: u32) -> State { .Large { of, id } }
 
 fn slab(id: u32, x: i64, w: i64) -> State { .Object { id, at: [x.to_f32(), 0.0], size: [w.to_f32(), 100.0], floats: false, lifted: false, gone: false, used: 0, parked: false } }
 
-fn large(id: u32) -> State { .Large(id) }
+fn large(id: u32) -> State { .Large { of: 0, id } }
 
 fn step(before: [State], after: [State], run: str, at: u64) -> Step { Step { changes: diff(before, after), run: run.clone(), at } }
+
+/// A step made in view `view`.
+fn made(view: u32, before: [State], after: [State]) -> Step { Step { view, changes: diff(before, after) } }
+
+/// Takes the step `view` is to undo (with `again`, do again), puts it on the other side and answers its changes,
+/// each as (what it is about, whose, the x it had before).
+fn took(mut h: History, again: bool, view: u32) -> Vec<(u32, u32, f32)> {
+    let out: Vec<(u32, u32, f32)> = []
+    let .Some(s) = h.take(again, view) else { return out }
+    for c in s.changes {
+        let about = c.before.about()
+        let x: f32 = if c.before is .View { stop: v, .. } { v.x } else if c.before is .Object { at, .. } { at[0] } else { 0.0 }
+        out.push((about.0, about.1, x))
+    }
+    h.keep(again, move s)
+    out
+}
 
 /// The views the history goes back through, each as its x.
 fn way(mut h: History) -> Vec<f32> {
     let out: Vec<f32> = []
-    while h.take(false) is .Some(s) {
+    while h.take(false, 0) is .Some(s) {
         for c in s.changes {
-            if c.before is .View(v) { out.push(v.x) }
+            if c.before is .View { stop: v, .. } { out.push(v.x) }
         }
     }
     out
@@ -28,7 +50,7 @@ test "only what differs is a change, and only of what was there before and after
 }
 
 test "who has the keys is no change by itself" {
-    assert diff([.View(stop(0.0, 0))], [.View(stop(0.0, 3))]).is_empty()
+    assert diff([.View { of: 0, stop: stop(0.0, 0) }], [.View { of: 0, stop: stop(0.0, 3) }]).is_empty()
 }
 
 test "a turn or a shape counts only when a hand did it" {
@@ -59,15 +81,15 @@ test "steps come back in the order they were done, and can be done again" {
     h.add(step([view(0.0)], [view(1.0)], "", 0), false)
     h.add(step([slab(1, 0, 10)], [slab(1, 9, 10)], "", 0), false)
     h.add(step([view(1.0)], [view(2.0)], "", 0), false)
-    let first = h.take(false)
+    let first = h.take(false, 0)
     let .Some(s) = move first else { assert false }
     assert s.changes[0].before.same(view(1.0))
     h.keep(false, move s)
-    let second = h.take(false)
+    let second = h.take(false, 0)
     let .Some(t) = move second else { assert false }
     assert t.changes[0].before.same(slab(1, 0, 10))
     h.keep(false, move t)
-    let back = h.take(true)
+    let back = h.take(true, 0)
     let .Some(u) = move back else { assert false }
     assert u.changes[0].after.same(slab(1, 9, 10))
 }
@@ -99,7 +121,7 @@ test "another move, or none that joins, is a step of its own" {
 test "a step that changes nothing is none, and leaves what was undone" {
     let h = History {}
     h.add(step([view(0.0)], [view(1.0)], "", 0), false)
-    let taken = h.take(false)
+    let taken = h.take(false, 0)
     let .Some(s) = move taken else { assert false }
     h.keep(false, move s)
     h.add(step([view(0.0)], [view(0.0)], "", 0), false)
@@ -112,7 +134,7 @@ test "nothing joins the step under one that was undone" {
     let h = History {}
     h.add(step([view(0.0)], [view(1.0)], "zoom", 0), false)
     h.add(step([view(1.0)], [view(2.0)], "lean", 1), false)
-    let _ = h.take(false)
+    let _ = h.take(false, 0)
     h.add(step([view(1.0)], [view(3.0)], "zoom", 2), false)
     assert h.done.len() == 2
 }
@@ -120,7 +142,7 @@ test "nothing joins the step under one that was undone" {
 test "a setting run that ends where it began takes its step along" {
     let h = History {}
     h.add(Step { settings: 1, run: "night", at: 0 }, false)
-    assert h.joins("night", 1) && h.last_settings() == 1
+    assert h.joins("night", 1, 0) && h.last_settings() == 1
     h.add(Step { run: "night", at: 1 }, true)
     assert h.done.is_empty()
 }
@@ -145,12 +167,13 @@ test "what is about an app that is gone, or is so already, is left out" {
 }
 
 test "the keys go back only when the step moved them" {
-    let went = diff([.View(stop(0.0, 0))], [.View(stop(5.0, 2))])
-    let t = targets(went, [.View(stop(5.0, 2))], false)
-    assert t[0] is .View(v) && v.keys == 0
-    let panned = diff([.View(stop(0.0, 2))], [.View(stop(5.0, 2))])
-    let u = targets(panned, [.View(stop(5.0, 0))], false)
-    assert u[0] is .View(w) && w.keys == 0
+    let at: fn(f32, u32) -> State = { x, keys => .View { of: 0, stop: stop(x, keys) } }
+    let went = diff([at(0.0, 0)], [at(5.0, 2)])
+    let t = targets(went, [at(5.0, 2)], false)
+    assert t[0] is .View { stop: v, .. } && v.keys == 0
+    let panned = diff([at(0.0, 2)], [at(5.0, 2)])
+    let u = targets(panned, [at(5.0, 0)], false)
+    assert u[0] is .View { stop: w, .. } && w.keys == 0
 }
 
 test "an app that would not take a size is already as before" {
@@ -210,13 +233,13 @@ test "undoing all of any run of steps gives the plane it began with, and redoing
         }
         let ended = any_plane(v, x, w, tx)
         let plane = any_plane(v, x, w, tx)
-        while h.take(false) is .Some(s) {
+        while h.take(false, 0) is .Some(s) {
             let to = targets(s.changes, plane, false)
             set(mut plane, to)
             h.keep(false, move s)
         }
         let undone = alike(began, plane)
-        while h.take(true) is .Some(s) {
+        while h.take(true, 0) is .Some(s) {
             let to = targets(s.changes, plane, true)
             set(mut plane, to)
             h.keep(true, move s)
@@ -226,8 +249,119 @@ test "undoing all of any run of steps gives the plane it began with, and redoing
 }
 
 test "stepping in is a step, and undoing it steps out" {
-    let changes = diff([view(0.0), .Inside(0)], [view(300.0), .Inside(4)])
+    let inside: fn(u32) -> State = { id => .Inside { of: 0, id } }
+    let changes = diff([view(0.0), inside(0)], [view(300.0), inside(4)])
     assert changes.len() == 2
-    let back = targets(changes, [view(300.0), .Inside(4)], false)
-    assert back.any({ s => s is .Inside(id) && id == 0 }) && back.any({ s => s is .View(v) && v.x == 0.0 })
+    let back = targets(changes, [view(300.0), inside(4)], false)
+    assert back.any({ s => s is .Inside { id, .. } && id == 0 }) && back.any({ s => s is .View { stop: v, .. } && v.x == 0.0 })
+}
+
+test "a camera move is undone only in its view, and things from any, in the order done" {
+    let h = History {}
+    h.add(made(1, [slab(1, 0, 10)], [slab(1, 5, 10)]), false)
+    h.add(made(1, [seen(1, 0.0)], [seen(1, 100.0)]), false)
+    h.add(made(2, [slab(2, 0, 10)], [slab(2, 5, 10)]), false)
+    h.add(made(2, [seen(2, 0.0)], [seen(2, 200.0)]), false)
+    // view 1 passes over view 2's camera: view 2's thing, then its own camera, then its thing
+    assert took(mut h, false, 1)[0].1 == 2
+    assert took(mut h, false, 1)[0] == (0u32, 1u32, 0.0)
+    assert took(mut h, false, 1)[0].1 == 1
+    assert !h.can(false, 1) && h.can(false, 2)
+    assert took(mut h, false, 2)[0] == (0u32, 2u32, 0.0)
+    assert !h.can(false, 2)
+}
+
+test "a camera move in a step with a thing stays for its own view when another takes the thing back" {
+    let h = History {}
+    h.add(made(1, [seen(1, 0.0), slab(1, 0, 10)], [seen(1, 100.0), slab(1, 5, 10)]), false)
+    let thing = took(mut h, false, 2)
+    assert thing.len() == 1 && thing[0].1 == 1 && thing[0].0 == 2
+    assert !h.can(false, 2)
+    assert took(mut h, true, 2).len() == 1
+    let _ = took(mut h, false, 2)
+    // its own view still has its camera to take back
+    let camera = took(mut h, false, 1)
+    assert camera.len() == 1 && camera[0] == (0u32, 1u32, 0.0)
+}
+
+test "a step into a thing takes its view's camera along wherever it is undone" {
+    let h = History {}
+    h.add(made(1, [seen(1, 0.0), .Inside { of: 1, id: 0 }], [seen(1, 9.0), .Inside { of: 1, id: 4 }]), false)
+    assert took(mut h, false, 2).len() == 2
+    assert h.done.is_empty()
+}
+
+test "a take-over undone from either view gives the app back to the first" {
+    let h = History {}
+    // view 2 takes what fills view 1
+    h.add(made(2, [filled(2, 0), filled(1, 7), slab(7, 0, 10)], [filled(2, 7), filled(1, 0), slab(7, 0, 900)]), false)
+    let taken = h.take(false, 1)
+    let .Some(s) = move taken else { assert false }
+    let now: Vec<State> = [filled(1, 0), filled(2, 7), slab(7, 0, 10)]
+    let t = targets(s.changes, now, false)
+    assert t.len() == 2 && t[0] is .Large { of, id } && of == 2 && id == 0
+    assert t[1] is .Large { of: first, id: back } && first == 1 && back == 7
+}
+
+test "a view that is gone leaves its camera steps for it and does not stand in the way of others" {
+    let h = History {}
+    h.add(made(1, [slab(1, 0, 10)], [slab(1, 5, 10)]), false)
+    h.add(made(2, [seen(2, 0.0), filled(2, 0)], [seen(2, 1.0), filled(2, 1)]), false)
+    // view 2 is gone: what filled it has nothing to be put back in, and the next step is taken
+    let gone = h.take(false, 1)
+    let .Some(s) = move gone else { assert false }
+    assert targets(s.changes, [seen(1, 0.0), filled(1, 0), slab(1, 5, 10)], false).is_empty()
+    assert took(mut h, false, 1)[0].0 == 2
+    assert !h.can(false, 1)
+    // back again, it has its camera still
+    assert took(mut h, false, 2)[0] == (0u32, 2u32, 0.0)
+}
+
+test "a new step takes away what its view could do again, not where another view looked" {
+    let h = History {}
+    h.add(made(1, [seen(1, 0.0)], [seen(1, 1.0)]), false)
+    let _ = took(mut h, false, 1)
+    h.add(made(2, [seen(2, 0.0)], [seen(2, 1.0)]), false)
+    assert h.can(true, 1) && !h.can(true, 2)
+    h.add(made(1, [slab(1, 0, 10)], [slab(1, 5, 10)]), false)
+    assert !h.can(true, 1)
+}
+
+test "a run of one view is not joined by another's" {
+    let h = History {}
+    h.add(Step { view: 1, changes: diff([seen(1, 0.0)], [seen(1, 1.0)]), run: "zoom", at: 0 }, false)
+    h.add(Step { view: 2, changes: diff([seen(2, 0.0)], [seen(2, 1.0)]), run: "zoom", at: 1 }, false)
+    assert h.done.len() == 2
+}
+
+test "undoing from either view all of any run of steps of two views gives back the plane and both cameras" {
+    verify.property(seed: 12, trials: 300) { mut t =>
+        let h = History {}
+        let cameras: [f32; 2] = [0.0, 0.0]
+        let x: i64 = 0
+        let plane: Vec<State> = [seen(1, 0.0), seen(2, 0.0), slab(1, 0, 10)]
+        for _ in 0..(1 + t.pick(20)) {
+            let k = t.pick(2)
+            let view = k.to_u32() + 1
+            let before: Vec<State> = [seen(view, cameras[k]), slab(1, x, 10)]
+            // a camera move, a thing moved, or both at once
+            let what = t.pick(3)
+            if what != 1 { cameras[k] += 10.0 }
+            if what != 0 { x += 1 }
+            h.add(made(view, before, [seen(view, cameras[k]), slab(1, x, 10)]), false)
+        }
+        set(mut plane, [seen(1, cameras[0]), seen(2, cameras[1]), slab(1, x, 10)])
+        // any order of who presses undo, until neither has a step
+        while h.can(false, 1) || h.can(false, 2) {
+            let view = t.pick(2).to_u32() + 1
+            let taken = h.take(false, view)
+            let .Some(s) = move taken else { continue }
+            // a view sees itself only
+            let now: Vec<State> = []
+            for state in plane { if !(state is .View { of, .. } && of != view) { now.push(state) } }
+            set(mut plane, targets(s.changes, now, false))
+            h.keep(false, move s)
+        }
+        alike([seen(1, 0.0), seen(2, 0.0), slab(1, 0, 10)], plane)
+    }
 }

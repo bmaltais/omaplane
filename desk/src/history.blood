@@ -6,6 +6,10 @@
 /// A step holds what changed and nothing else, so taking it back leaves the rest as it is. The settings' old
 /// values stay with the editor (editor.blood), which has its own steps in the same order; a step here says how
 /// many of those belong to it.
+///
+/// Several views may look at the one plane (views.blood). What is of one of them says which by its key (`of`; 0
+/// with one window), and a step the view it was made in. Where a view looked is taken back only from that view;
+/// all else from any, and what fills a view or what it is inside of is put back in that view.
 namespace desk.history
 
 /// Steps kept.
@@ -16,10 +20,10 @@ pub const RUN_NS: u64 = 800000000
 /// One thing about the plane that a step can change.
 @derive(Copy)
 pub enum State {
-    /// Where the view is and how it looks, and who has the keys.
-    View(desk.trail.Stop)
-    /// The app that fills the view (0: none).
-    Large(u32)
+    /// Where a view is and how it looks, and who has the keys.
+    View { of: u32, stop: desk.trail.Stop }
+    /// The app that fills a view (0: none).
+    Large { of: u32, id: u32 }
     /// An object (object.blood): place, what holds it up, whether it is there, order of use; `size`: its app's.
     Object { id: u32, at: [f32; 2], size: [f32; 2], floats: bool, lifted: bool, gone: bool, used: u32, parked: bool, group: u32 = 0, tint: u32 = 0, named: u32 = 0 }
     /// How a thing is turned, and how often a hand has turned it (it also turns by itself).
@@ -30,8 +34,8 @@ pub enum State {
     Sound { id: u32, by_hand: u32, volume: f32, muted: bool }
     /// The dock's order, by its number among those it has had (dock_row.blood).
     Dock(u32)
-    /// The thing stepped into (0: none).
-    Inside(u32)
+    /// The thing a view is stepped into (0: none).
+    Inside { of: u32, id: u32 }
     /// Whether a window is maximised, which it stays also while it does not fill the view (maxed.blood).
     Maximised { id: u32, on: bool }
 }
@@ -39,29 +43,32 @@ pub enum State {
 /// What a state is about: two states of the same are a before and an after.
 pub fn State.about(s: State) -> (u32, u32) {
     match s {
-        .View(_) => (0u32, 0u32)
-        .Large(_) => (1u32, 0u32)
+        .View { of, .. } => (0u32, of)
+        .Large { of, .. } => (1u32, of)
         .Object { id, .. } => (2u32, id)
         .Turned { id, .. } => (3u32, id)
         .Shape { id, .. } => (4u32, id)
         .Sound { id, .. } => (5u32, id)
         .Dock(_) => (6u32, 0u32)
-        .Inside(_) => (7u32, 0u32)
+        .Inside { of, .. } => (7u32, of)
         .Maximised { id, .. } => (8u32, id)
     }
 }
 
 fn near(a: f32, b: f32, by: f32) -> bool { std.f32.abs(a - b) <= by }
 
-/// Whether two states of the same subject look the same. Who has the keys does not count: that alone is not
-/// something done to the plane.
+/// Whether two views look the same. Who has the keys does not count: that alone is not something done to the
+/// plane.
+pub fn same_stop(p: desk.trail.Stop, q: desk.trail.Stop) -> bool {
+    let turn = desk.geom.short(p.turn - q.turn)
+    p.board == q.board && near(p.x, q.x, 0.6) && near(p.y, q.y, 0.6) && near(p.tilt, q.tilt, 0.01) && near(p.zoom, q.zoom, 0.001) && near(turn, 0.0, 0.01)
+}
+
+/// Whether two states of the same subject look the same.
 pub fn State.same(a: State, b: State) -> bool {
     match (a, b) {
-        (.View(p), .View(q)) => {
-            let turn = desk.geom.short(p.turn - q.turn)
-            p.board == q.board && near(p.x, q.x, 0.6) && near(p.y, q.y, 0.6) && near(p.tilt, q.tilt, 0.01) && near(p.zoom, q.zoom, 0.001) && near(turn, 0.0, 0.01)
-        }
-        (.Large(p), .Large(q)) => p == q
+        (.View { stop: p, .. }, .View { stop: q, .. }) => same_stop(p, q)
+        (.Large { id: p, .. }, .Large { id: q, .. }) => p == q
         (.Object { at, size, floats, lifted, gone, parked, group, tint, named, .. }, .Object { at: a2, size: s2, floats: f2, lifted: l2, gone: g2, parked: p2, group: m2, tint: t2, named: n2, .. }) => {
             group == m2 && tint == t2 && named == n2 &&
             near(at[0], a2[0], 0.5) && near(at[1], a2[1], 0.5) && near(size[0], s2[0], 0.5) && near(size[1], s2[1], 0.5) && floats == f2 && lifted == l2 && gone == g2 && parked == p2
@@ -70,7 +77,7 @@ pub fn State.same(a: State, b: State) -> bool {
         (.Shape { shape: p, .. }, .Shape { shape: q, .. }) => p == q
         (.Sound { volume: p, muted: m, .. }, .Sound { volume: q, muted: n, .. }) => p == q && m == n
         (.Dock(p), .Dock(q)) => p == q
-        (.Inside(p), .Inside(q)) => p == q
+        (.Inside { id: p, .. }, .Inside { id: q, .. }) => p == q
         (.Maximised { on: p, .. }, .Maximised { on: q, .. }) => p == q
         _ => false
     }
@@ -108,8 +115,8 @@ pub fn diff(before: [State], after: [State]) -> Vec<Change> {
     // an app that came to fill the view, or stopped, has its size from that and not from a resize
     let filled: Vec<u32> = []
     for c in out {
-        if c.before is .Large(id) { filled.push(id) }
-        if c.after is .Large(id) { filled.push(id) }
+        if c.before is .Large { id, .. } { filled.push(id) }
+        if c.after is .Large { id, .. } { filled.push(id) }
     }
     if !filled.is_empty() {
         out.retain { c => if c.before is .Object { id, .. } { !filled.contains(id) } else { true } }
@@ -119,6 +126,8 @@ pub fn diff(before: [State], after: [State]) -> Vec<Change> {
 
 /// One step: all that one gesture did.
 pub struct Step {
+    /// The view it was made in.
+    view: u32 = 0
     changes: Vec<Change> = []
     /// The editor's steps that are part of it.
     settings: u64 = 0
@@ -131,23 +140,29 @@ pub struct Step {
 
 pub struct History { done: Vec<Step> = [], undone: Vec<Step> = [] }
 
-/// Whether a step of `run` made at `at` would be part of the last one.
-pub fn History.joins(h: History, run: str, at: u64) -> bool {
+/// Whether view `view` may take the step: it holds more than where another view looked.
+pub fn Step.for_view(s: Step, view: u32) -> bool {
+    s.settings > 0 || s.changes.any({ c => !(c.before is .View { of, .. } && of != view) })
+}
+
+/// Whether a step of `run` made in `view` at `at` would be part of the last one.
+pub fn History.joins(h: History, run: str, at: u64, view: u32) -> bool {
     if run.is_empty() || h.done.is_empty() { return false }
     let last = h.done.len() - 1
-    h.done[last].run == run && at >= h.done[last].at && at - h.done[last].at < RUN_NS
+    h.done[last].run == run && h.done[last].view == view && at >= h.done[last].at && at - h.done[last].at < RUN_NS
 }
 
 /// The editor's steps of the last step.
 pub fn History.last_settings(h: History) -> u64 { if h.done.is_empty() { 0u64 } else { h.done[h.done.len() - 1].settings } }
 
 /// Puts a step in, or into the last one when it goes on a run; `cancelled`: it took the last one's setting
-/// back to what it was. A run that ends where it began is no step. What was undone cannot be done again after
-/// this.
+/// back to what it was. A run that ends where it began is no step. What its view had undone cannot be done again
+/// after this.
 pub fn History.add(mut h: History, move s: Step, cancelled: bool) {
-    let joins = h.joins(s.run, s.at)
+    let joins = h.joins(s.run, s.at, s.view)
     if s.changes.is_empty() && s.settings == 0 && !(joins && cancelled) { return }
-    h.undone.clear()
+    let view = s.view
+    h.undone.retain { x => !x.for_view(view) }
     if !joins {
         h.done.push(move s)
         if h.done.len() > KEPT {
@@ -177,19 +192,39 @@ pub fn History.add(mut h: History, move s: Step, cancelled: bool) {
     }
 }
 
-/// The step to undo, or with `again` to do again; `keep` puts it on the other side.
-pub fn History.take(mut h: History, again: bool) -> Option<Step> {
-    let step = if again {
-        h.undone.pop() catch { std.NotFound { .. } => { return .None } }
-    } else {
-        h.done.pop() catch { std.NotFound { .. } => { return .None } }
+/// Whether a change stays behind when `view` takes its step: where another view looked. Not when the step also
+/// took that view into a thing or out of it, which brings its own view.
+fn Change.stays(c: Change, view: u32, all: [Change]) -> bool {
+    let .View { of, .. } = c.before else { return false }
+    of != view && !all.any({ x => x.before is .Inside { of: at, .. } && at == of })
+}
+
+/// The last of `steps` that `view` may take, without where other views looked: that stays in its place, for them.
+fn last_for(mut steps: Vec<Step>, view: u32) -> Option<Step> {
+    let i = steps.len()
+    while i > 0 {
+        i -= 1
+        if !steps[i].for_view(view) { continue }
+        let step = steps.remove(i) catch { std.NotFound { .. } => { return .None } }
+        let taken: Vec<Change> = []
+        let left: Vec<Change> = []
+        for c in step.changes { if c.stays(view, step.changes) { left.push(c) } else { taken.push(c) } }
+        step.changes = move taken
+        if !left.is_empty() { steps.insert(i, Step { view: step.view, changes: move left, seconds: step.seconds, at: step.at }) catch { std.NotFound { .. } => { return .None } } }
+        return .Some(move step)
     }
+    .None
+}
+
+/// The step `view` is to undo, or with `again` to do again; `keep` puts it on the other side.
+pub fn History.take(mut h: History, again: bool, view: u32) -> Option<Step> {
+    let step = if again { last_for(mut h.undone, view) } else { last_for(mut h.done, view) }
     // nothing joins what was there before an undo
-    if !h.done.is_empty() {
+    if step.is_some() && !h.done.is_empty() {
         let last = h.done.len() - 1
         h.done[last].run = ""
     }
-    .Some(move step)
+    move step
 }
 
 /// A step that was taken and put back: undone, or with `again` done.
@@ -198,10 +233,16 @@ pub fn History.keep(mut h: History, again: bool, move s: Step) {
     if again { h.done.push(move s) } else { h.undone.push(move s) }
 }
 
-/// Whether there is a step to undo, or with `again` to do again.
-pub fn History.can(h: History, again: bool) -> bool { if again { !h.undone.is_empty() } else { !h.done.is_empty() } }
+/// Whether `view` has a step to undo, or with `again` to do again.
+pub fn History.can(h: History, again: bool, view: u32) -> bool {
+    if again { h.undone.any({ s => s.for_view(view) }) } else { h.done.any({ s => s.for_view(view) }) }
+}
 
-pub fn History.is_empty(h: History) -> bool { h.done.is_empty() && h.undone.is_empty() }
+/// Whether `view` has a step to undo beyond the first `steps`.
+pub fn History.can_since(h: History, steps: u64, view: u32) -> bool {
+    for i in steps..h.done.len() { if h.done[i].for_view(view) { return true } }
+    false
+}
 
 /// What has to be set, on the plane as it is `now`, to take these changes back (`again`: to do them again).
 /// Left out: what is about an app that is gone, and what is that way already. Empty: the step has nothing left
@@ -212,11 +253,11 @@ pub fn targets(changes: [Change], now: [State], again: bool) -> Vec<State> {
         let want = if again { c.after } else { c.before }
         let .Some(is) = find(now, want.about()) else { continue }
         // the keys go back only when the step moved them
-        if want is .View(w) && is is .View(n) && c.before is .View(b) && c.after is .View(a) && b.keys == a.keys {
-            want = .View(desk.trail.Stop { keys: n.keys, ..w })
+        if want is .View { of, stop: w } && is is .View { stop: n, .. } && c.before is .View { stop: b, .. } && c.after is .View { stop: a, .. } && b.keys == a.keys {
+            want = .View { of, stop: desk.trail.Stop { keys: n.keys, ..w } }
         }
         // the app that is to fill the view is gone
-        if want is .Large(id) && id != 0 && find(now, (2u32, id)).is_none() { continue }
+        if want is .Large { id, .. } && id != 0 && find(now, (2u32, id)).is_none() { continue }
         if is.same(want) { continue }
         out.push(want)
     }
