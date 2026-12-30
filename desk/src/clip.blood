@@ -1,26 +1,217 @@
 /// Copy and paste: the clipboard the apps share (../../host/src/clipboard.blood) and that of the desktop outside
 /// (../../outside/src/outer_clip.blood), kept as one. What an app copies is offered outside and the other way
-/// round, in the same two messages, each block's own; only types and the ends of pipes pass here.
+/// round, in the same two messages, each block's own; only types and the ends of pipes pass between them.
+///
+/// The desk's own fields (field.blood) use the same clipboard. What one copies the desk offers to both sides and
+/// writes to whoever asks. What one pastes is asked of whoever holds it, through a pipe that is never waited on:
+/// its first line, as long as the field takes; a holder that is slow or silent is given up.
 namespace desk.app
 
+/// How long a paste is waited for, ns, and how much of it is read: a path of a field's most characters, every
+/// byte of it in percent codes.
+const PASTE_NS: u64 = 2000000000
+const PASTE_BYTES: u64 = 16384
+
+/// Who holds the clipboard, as last heard.
+@derive(Copy, Eq)
+enum ClipBy { Outside, Apps, Desk }
+
+/// The clipboard as the fields see it: who holds it, in what types, and the text when the desk does; and the one
+/// paste waited for.
+struct FieldClip {
+    by: ClipBy = .Outside
+    types: Vec<str> = []
+    text: str = ""
+    /// The read end of its pipe (-1: none), what has come, whether it is a list of addresses, its number and when
+    /// it is given up.
+    fd: i32 = -1
+    heard: Vec<u8> = []
+    uris: bool = false
+    ticket: u64 = 0
+    until: u64 = 0
+}
+
 /// What the desktop outside has said, to the apps.
-fn Page.clip_in(mut p: Page, win: u64) needs { outside.Win, host.wire.Wire, host.wire.Server } {
+fn Page.clip_in(mut p: Page, win: u64) needs { outside.Win, host.wire.Wire, host.wire.Server, desk.ffi.Proc, launch.Posix } {
     // taken also with no apps to tell, or it would pile up
     let news = outside.Win.clips(win)
-    for c in news { if c is .Offer { board, types } && board.to_u64() < p.plane.selected.len() { p.plane.selected[board.to_u64()] = types.clone() } }
-    let .Some(apps) = p.plane.apps else { return }
-    for c in move news { apps.clip(to_host(move c)) }
+    for c in move news {
+        if c is .Take { board, fd, .. } && board == 0 && p.clip.by == .Desk {
+            give(fd, p.clip.text)
+            continue
+        }
+        if c is .Offer { board, types } {
+            if board.to_u64() < p.plane.selected.len() { p.plane.selected[board.to_u64()] = types.clone() }
+            if board == 0 { p.clip_held(.Outside, types.clone(), "") }
+        }
+        if p.plane.apps is .Some(apps) { apps.clip(to_host(move c)) }
+    }
 }
 
 /// What the apps have said, outside. Looked at before every sleep: whatever reads from the apps can bring news.
-fn Page.clip_out(mut p: Page, win: u64) needs { outside.Win, host.wire.Wire, host.wire.Server } {
+fn Page.clip_out(mut p: Page, win: u64) needs { outside.Win, host.wire.Wire, host.wire.Server, desk.ffi.Proc, launch.Posix } {
     // what outside has said by now first: a host's desk drops what the apps held when outside holds something
     p.clip_in(win)
     let .Some(apps) = p.plane.apps else { return }
     let news = apps.clips()
-    for c in move news { outside.Win.clip(win, to_outside(move c)) }
+    for c in move news {
+        if c is .Take { board, fd, .. } && board == 0 && p.clip.by == .Desk {
+            give(fd, p.clip.text)
+            continue
+        }
+        if c is .Offer { board, types } {
+            // a new host is not to be told of what an app has taken over
+            if board.to_u64() < p.plane.selected.len() { p.plane.selected[board.to_u64()] = [] }
+            if board == 0 { p.clip_held(.Apps, types.clone(), "") }
+        }
+        outside.Win.clip(win, to_outside(move c))
+    }
     // what waits for a host goes before the sleep
     apps.flush()
+}
+
+fn Page.clip_held(mut p: Page, by: ClipBy, move types: Vec<str>, move text: str) {
+    p.clip.by = by
+    p.clip.types = move types
+    p.clip.text = move text
+}
+
+/// The bytes of a field's copy, into a reader's pipe: never waited on (F_SETFL, O_NONBLOCK; a field's most fits
+/// in an empty pipe), and a reader that is gone is none (SIGPIPE ignored).
+fn give(fd: i32, text: str) needs { desk.ffi.Proc, launch.Posix } {
+    let _ = desk.ffi.Proc.signal(13, 1u64)
+    let _ = desk.ffi.Proc.fcntl(fd, 4, 2048u64)
+    let bytes: [u8] = text
+    let _ = desk.ffi.Proc.write(fd, bytes, bytes.len())
+    let _ = launch.Posix.close(fd)
+}
+
+/// Which of the desk's fields has the keys: true the search's, false the board's.
+fn Page.field_with_keys(p: Page) -> Option<bool> {
+    if p.v.front.shown && p.v.front.closing.notice == 0 && p.v.front.keys { return .Some(true) }
+    if p.keys_app() == 0 && p.does(p.v.seat.focus) == desk.scene.TYPE { return .Some(false) }
+    .None
+}
+
+/// The clipboard's keys in a field: Ctrl+C, X and V, Ctrl+Insert and Shift+Insert (as which Omarchy's Super+C and
+/// Super+V come, ../hypr/omaplane.lua). True when the event was one.
+fn Page.clip_key(mut p: Page, win: u64, ev: outside.Event) -> bool needs { outside.Win, host.wire.Wire, host.wire.Server, desk.ffi.Proc, launch.Posix } {
+    if ev.kind != outside.KEY || ev.mods & outside.SUPER != 0 { return false }
+    let ctrl = ev.mods & outside.CTRL != 0
+    let c = if ev.key >= 65 && ev.key <= 90 { ev.key + 32 } else { ev.key }
+    let insert = ev.key == outside.XK_INSERT
+    let copy = ctrl && (c == 99 || c == 120 || insert)
+    let paste = (ctrl && c == 118) || (!ctrl && insert && ev.mods & outside.SHIFT != 0)
+    if !copy && !paste { return false }
+    let .Some(search) = p.field_with_keys() else { return false }
+    if paste {
+        p.field_paste(win, search)
+        return true
+    }
+    let text: str = ""
+    if search {
+        let before: str = p.v.front.query.text.clone()
+        text = p.v.front.query.take(c == 120)
+        p.front_edited(before)
+    } else {
+        text = p.v.edit.take(c == 120)
+        p.v.ink_old = true
+    }
+    if !text.is_empty() { p.field_copy(win, move text) }
+    true
+}
+
+fn Page.field_copy(mut p: Page, win: u64, move text: str) needs { outside.Win, host.wire.Wire, host.wire.Server, desk.ffi.Proc, launch.Posix } {
+    // what was copied before this and is not yet heard of is older
+    p.clip_out(win)
+    let types: Vec<str> = []
+    for t in desk.scene.TEXT_TYPES { types.push(t.clone()) }
+    p.clip_held(.Desk, types.clone(), move text)
+    if !p.plane.selected.is_empty() { p.plane.selected[0] = types.clone() }
+    outside.Win.clip(win, .Offer { board: 0, types: types.clone() })
+    if p.plane.apps is .Some(apps) {
+        apps.clip(.Offer { board: 0, types })
+        apps.flush()
+    }
+}
+
+/// Asks the clipboard for the field that has the keys (`search`: the search's, else the board's).
+fn Page.field_paste(mut p: Page, win: u64, search: bool) needs { outside.Win, host.wire.Wire, host.wire.Server, desk.ffi.Proc, launch.Posix } {
+    p.paste_drop()
+    p.clip_out(win)
+    p.clip.ticket += 1
+    if search { p.v.front.query.waiting = p.clip.ticket } else { p.v.edit.waiting = p.clip.ticket }
+    if p.clip.by == .Desk {
+        let text: str = p.clip.text.clone()
+        text.push("\n")
+        p.paste_put(text)
+        return
+    }
+    let .Some(kind) = desk.scene.paste_type(p.clip.types.view_of(), search && p.v.front.naming == 0) else { return }
+    if p.clip.by == .Apps && p.plane.apps.is_none() { return }
+    let ends: Vec<i32> = [-1i32, -1]
+    // O_CLOEXEC
+    if desk.ffi.Proc.pipe2(mut ends, 524288) != 0 { return }
+    // our end alone does not wait (F_SETFL, O_NONBLOCK)
+    let _ = desk.ffi.Proc.fcntl(ends[0], 4, 2048u64)
+    p.clip.fd = ends[0]
+    p.clip.uris = kind == desk.scene.URI_TYPE
+    p.clip.until = std.perf.now_ns() + PASTE_NS
+    // either takes the other end, and closes it
+    if p.clip.by == .Outside {
+        outside.Win.clip(win, .Take { board: 0, kind, fd: ends[1] })
+    } else if p.plane.apps is .Some(apps) {
+        apps.clip(.Take { board: 0, kind, fd: ends[1] })
+        apps.flush()
+    }
+}
+
+/// Reads what has come of a paste, without waiting. It ends with its first line, with its holder, with as much as
+/// is read at all, or with its time, which gives nothing.
+fn Page.paste_read(mut p: Page) needs { desk.ffi.Proc, launch.Posix } {
+    if p.clip.fd < 0 { return }
+    let chunk: Vec<u8> = Vec.filled(4096, 0u8)
+    let over = false
+    while !over && p.clip.heard.len() < PASTE_BYTES {
+        let got = desk.ffi.Proc.read(p.clip.fd, mut chunk, 4096u64)
+        // nothing more for now
+        if got < 0 { break }
+        if got == 0 { over = true } else { p.clip.heard.push_bytes(chunk[0..got.to_u64()]) }
+    }
+    if p.clip.heard.len() >= PASTE_BYTES { over = true }
+    let text = std.text.from_utf8_lossy(p.clip.heard.view_of())
+    // with no more to come the line has its end
+    if over { text.push("\n") }
+    if desk.scene.first_line(text, p.clip.uris).is_none() {
+        if over { p.paste_drop() }
+        return
+    }
+    p.paste_put(text)
+    p.paste_drop()
+}
+
+/// Gives up what is waited for.
+fn Page.paste_drop(mut p: Page) needs { launch.Posix } {
+    if p.clip.fd >= 0 { let _ = launch.Posix.close(p.clip.fd) }
+    p.clip.fd = -1
+    p.clip.heard = []
+    p.clip.uris = false
+}
+
+/// What was pasted, into the field that asked, if it still has the keys.
+fn Page.paste_put(mut p: Page, text: str) {
+    let .Some(line) = desk.scene.first_line(text, p.clip.uris) else { return }
+    let .Some(search) = p.field_with_keys() else { return }
+    if search && p.v.front.query.waiting == p.clip.ticket {
+        p.v.front.query.waiting = 0
+        let before: str = p.v.front.query.text.clone()
+        p.v.front.query.insert(if p.v.front.naming == 0 { desk.scene.plain_path(line) } else { line })
+        p.front_edited(before)
+    } else if !search && p.v.edit.waiting == p.clip.ticket {
+        p.v.edit.waiting = 0
+        p.v.edit.insert(line)
+        p.v.ink_old = true
+    }
 }
 
 /// The message from outside as the host's: moved over, nothing copied.

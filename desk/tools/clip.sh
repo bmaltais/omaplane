@@ -439,6 +439,69 @@ part_drag() {
   kill "$c" 2>/dev/null || true
 }
 
+# ---- the desk's own fields, by the search: what another program copied is pasted there, what is copied there is
+# pasted elsewhere, a copied file is its path, and a holder that never answers holds up nothing ----
+part_field() {
+  app a
+  run --app "$clipper $dir/a.log $dir/a.fifo"
+  until_ "an app" "slab.1 running"
+  settle
+  local socket a
+  socket=$(sed -n 's/^socket //p' "$dir/desk.log")
+  inside() { on "$socket" "$@"; }
+  search() { press -M logo -k space -m logo; await "the search is not up" front "shown true t 1.0 "; }
+  leave() { press -k Escape; await "the search did not go" front "shown false t 0.0 "; }
+
+  printf 'from another\nsecond line' | outside wl-copy >/dev/null 2>&1
+  search
+  press -M ctrl v -m ctrl
+  await "another program's text is not pasted" front "query [from another]"
+
+  press -M ctrl a -m ctrl
+  press "from the search"
+  press -M ctrl a c -m ctrl
+  holds "copied in the search, not on the desktop" is "from the search" outside wl-paste
+  holds "copied in the search, not for the apps" is "from the search" inside wl-paste
+  # Ctrl+Insert, as Super+C sends
+  press -M ctrl a -m ctrl
+  press "by insert"
+  press -M ctrl a -k Insert -m ctrl
+  holds "Ctrl+Insert in the search does not copy" is "by insert" outside wl-paste
+  press "from the search"
+  press -M ctrl a c -m ctrl
+  press -M ctrl x -m ctrl
+  await "not cut" front "query []"
+  press -M shift -k Insert -m shift
+  await "its own copy is not pasted" front "query [from the search]"
+  leave
+
+  # an app's copy of a file, and no plain text: Shift+Insert, as Super+V sends
+  poke 1
+  sleep 0.3
+  a=$(lines a)
+  tell a copy clipboard "text/uri-list=file:///tmp/My%20things/a.png"
+  heard "an app copies a file" a "$a" "offer clipboard text/uri-list"
+  search
+  press -M shift -k Insert -m shift
+  await "a copied file is not its path" front "query [/tmp/My things/a.png]"
+  leave
+
+  poke 1
+  sleep 0.3
+  a=$(lines a)
+  tell a copy clipboard "$TEXT=never"
+  heard "a source that will not answer" a "$a" "offer clipboard $TEXT"
+  search
+  press -M ctrl v -m ctrl
+  heard "asked" a "$a" "send clipboard $TEXT"
+  press "typed"
+  await "the desk stands while a field's paste waits" front "query [typed]"
+  # past its time
+  sleep 2.5
+  has "an unanswered paste changed the field" front "query [typed]"
+  alive
+}
+
 # ---- an app that asks for the front gets it with a start's token, and is only marked without ----
 part_front() {
   app a
@@ -528,4 +591,4 @@ part_killed() {
   [ -z "$hostd" ] || { kill -0 "$hostd" 2>/dev/null && ! grep -q 'desk is dropped' "$dir/host.log"; } || fail "the host or its link is gone: $(cat "$dir/host.log")"
 }
 
-checks clip "$@" -- apps across drag drags front killed
+checks clip "$@" -- apps across drag drags field front killed

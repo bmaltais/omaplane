@@ -83,11 +83,14 @@ pub struct View { tilt: f32, zoom: f32, pan_x: f32, pan_y: f32, turn: f32, eye: 
 pub const HOME: View = View { tilt: 0.0, zoom: 1.0, pan_x: 0.0, pan_y: 0.0, turn: 0.0, eye: EYE, high: 0.0 }
 
 /// The view now, and the movement it is on: eased, or at an even speed (`even`, for a key held). `beat`: when
-/// a held key last stepped with reduced motion, ns.
+/// a held key last stepped with reduced motion, ns. `carry`: the speed the movement began with, for one that was
+/// sent on in mid-flight (tilt, the zoom's logarithm, pan, turn, height; by the movement's time); nought from rest.
 @derive(Copy)
-pub struct Camera { at: View, from: View, to: View, t: f32, dur: f32, even: bool, beat: u64 }
+pub struct Camera { at: View, from: View, to: View, t: f32, dur: f32, even: bool, beat: u64, carry: [f32; 6] }
 
-pub fn camera() -> Camera { Camera { at: HOME, from: HOME, to: HOME, t: 1.0, dur: 1.0, even: false, beat: 0 } }
+const STILL: [f32; 6] = [0.0, 0.0, 0.0, 0.0, 0.0, 0.0]
+
+pub fn camera() -> Camera { Camera { at: HOME, from: HOME, to: HOME, t: 1.0, dur: 1.0, even: false, beat: 0, carry: STILL } }
 pub fn Camera.moving(c: Camera) -> bool { c.t < c.dur }
 /// Straight down at one unit a pixel and not turned, wherever it looks: level text is then a picture on the
 /// pixel grid.
@@ -123,13 +126,36 @@ pub fn zoom_for(v: View) -> f32 {
     if short(v.turn) == 0.0 { std.f32.round(zoom * 120.0) / 120.0 } else { zoom }
 }
 
+/// How far it is from `a` to `b`, as a movement counts it: the zoom by its logarithm.
+fn way(a: View, b: View) -> [f32; 6] { [b.tilt - a.tilt, std.f32.ln(b.zoom / a.zoom), b.pan_x - a.pan_x, b.pan_y - a.pan_y, b.turn - a.turn, b.high - a.high] }
+
+/// How fast the view is changing, a second.
+fn Camera.speed(c: Camera) -> [f32; 6] {
+    if !c.moving() { return STILL }
+    let d = way(c.from, c.to)
+    let x = c.t / c.dur
+    let out: [f32; 6] = STILL
+    for k in 0..6u64 {
+        out[k] = if c.even { d[k] / c.dur } else { (d[k] * 6.0 * x * (1.0 - x) + c.carry[k] * (1.0 - x) * (1.0 - 3.0 * x)) / c.dur }
+    }
+    out
+}
+
 /// Goes to `to` in `seconds`, or is there at once; the turn goes the short way. Tilt and zoom are kept in
-/// their ranges, and the view is about the plane: the desk's way there.
+/// their ranges, and the view is about the plane: the desk's way there. A view on its way is sent on at the
+/// speed it has, but never so fast that it would pass its aim: at most three times the way left in the time
+/// given, which is also the most it then carries the other way before it turns back.
 pub fn Camera.go(mut c: Camera, to: View, seconds: f32) {
     let zoom = zoom_for(to)
     let turn = c.at.turn + short(to.turn - c.at.turn)
+    let speed = c.speed()
     c.from = c.at
     c.to = View { tilt: std.f32.clamp(to.tilt, -LEAN_MOST, LEAN_MOST), zoom, turn, high: 0.0, ..to }
+    let d = way(c.from, c.to)
+    for k in 0..6u64 {
+        let most = 3.0 * std.f32.abs(d[k])
+        c.carry[k] = std.f32.clamp(speed[k] * seconds, -most, most)
+    }
     c.t = 0.0
     c.dur = seconds
     c.even = false
@@ -143,6 +169,7 @@ pub fn Camera.head(mut c: Camera, to: View, seconds: f32) {
     // the short way round, counted from where it goes
     c.from = View { turn: to.turn + short(c.at.turn - to.turn), ..c.at }
     c.to = to
+    c.carry = STILL
     c.t = 0.0
     c.dur = seconds
     c.even = false
@@ -173,6 +200,14 @@ pub fn Camera.step(mut c: Camera, dt: f32) {
         turn: c.from.turn + (c.to.turn - c.from.turn) * e
         eye: c.to.eye
         high: c.from.high + (c.to.high - c.from.high) * e
+    }
+    // what is left of the speed it was sent on with: the cubic with that speed at the start and none at the end
+    if !c.even && c.carry != STILL {
+        let w = x * (1.0 - x) * (1.0 - x)
+        // one carried the other way stops at the end of a range
+        let tilt = std.f32.clamp(c.at.tilt + c.carry[0] * w, std.f32.min(-LEAN_MOST, std.f32.min(c.from.tilt, c.to.tilt)), std.f32.max(LEAN_MOST, std.f32.max(c.from.tilt, c.to.tilt)))
+        let zoom = std.f32.clamp(c.at.zoom * std.f32.exp(c.carry[1] * w), std.f32.min(0.25, std.f32.min(c.from.zoom, c.to.zoom)), std.f32.max(4.0, std.f32.max(c.from.zoom, c.to.zoom)))
+        c.at = View { tilt, zoom, pan_x: c.at.pan_x + c.carry[2] * w, pan_y: c.at.pan_y + c.carry[3] * w, turn: c.at.turn + c.carry[4] * w, high: std.f32.max(c.at.high + c.carry[5] * w, 0.0), ..c.at }
     }
 }
 
