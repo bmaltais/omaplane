@@ -4,9 +4,10 @@
 # answering, and made-up usage records with a stand-in `omarchy-agent-usage-update`. The computer's own commands
 # and records are hidden, the home and the state folder are scratch folders and there is no network, so that no
 # real model, machine or account can be reached. Checked: the closed tab and its mark, what is asked while closed,
-# open, a start that goes from Starting to Running, a stop, a start on another host, a start that fails, the
-# keys, the subscriptions' lines and their update, Esc, that nothing is asked once it is closed again, a long list and the setting that hides it. Pictures by
-# day and by night.
+# open, what runs on top, the sections folding by click and by keys with one open at a time, the movement of one as
+# it opens, a start that goes from Starting to Running, a stop, a stop on another host, a start that fails, the
+# keys, the subscriptions' lines and their update, Esc, that nothing is asked and no picture drawn once all is
+# still, a long list that keeps its height and the setting that hides it. Pictures by day and by night.
 #   tools/models-tab.sh [OUT]
 # shellcheck disable=SC2329
 set -euo pipefail
@@ -40,7 +41,7 @@ if [ -z "${MODELS_INSIDE:-}" ]; then
   done
   start=$SECONDS
   status=0
-  timeout 140 bwrap --dev-bind / / "${hide[@]}" --unshare-net --unshare-pid --proc /proc --die-with-parent \
+  timeout 240 bwrap --dev-bind / / "${hide[@]}" --unshare-net --unshare-pid --proc /proc --die-with-parent \
     env -u DISPLAY -u WAYLAND_DISPLAY -u XAUTHORITY MODELS_INSIDE="$dir" "$here/tools/models-tab.sh" "$out" || status=$?
   echo "models tab: in $((SECONDS - start)) s, pictures in $out"
   exit "$status"
@@ -117,7 +118,7 @@ change() { # recipe verb
 }
 case "$me $1" in
   "omarchy-local-ai status")
-    printf '{"models": {%s, %s, %s, %s}, "vram_free_gib": 15.4}\n' \
+    printf '{"models": {%s, %s, %s, %s}, "vram_free_gib": 15.4, "vram_total_gib": 24.0}\n' \
       "$(model big-thinker 'Big Thinker 70B' text false 'Needs 48.0 GiB GPU memory (only 15.4 GiB free)')" \
       "$(model picture-maker 'Picture Maker XL' image true '')" \
       "$(model small-talker 'Small Talker 4B' text true '')" \
@@ -130,9 +131,9 @@ case "$me $1" in
     if [ "$host" = someone@sleepybox ]; then exec sleep 100; fi
     more=
     if [ -e "$state/many" ]; then
-      for n in $(seq 12); do more="$more, $(model "spare-$n" "Spare Model $n" text true '')"; done
+      for n in $(seq 30); do more="$more, $(model "spare-$n" "Spare Model $n" text true '')"; done
     fi
-    printf '{"models": {%s, %s%s}, "ram_available_gib": 91.6}\n' \
+    printf '{"models": {%s, %s%s}, "ram_available_gib": 91.6, "ram_total_gib": 121.6}\n' \
       "$(model giant-coder 'Giant Coder 120B with a name long enough to be cut' text true '')" \
       "$(model far-seer 'Far Seer 27B' text true '')" "$more"
     ;;
@@ -154,7 +155,7 @@ STAND
     done
   done
   status=0
-  OMAPLANE_MODELS=1 timeout 130 tools/headless.sh "$here/tools/models-tab.sh" "$out" || status=$?
+  OMAPLANE_MODELS=1 timeout 230 tools/headless.sh "$here/tools/models-tab.sh" "$out" || status=$?
   cp "$dir/calls" "$out/calls"
   exit "$status"
 fi
@@ -194,12 +195,35 @@ until_() { # what, wanted, command...
 }
 # where the key of the model whose name starts so is
 keyed() { tab | grep -o "\[$1[^]]*\]" | head -1 | grep -o '[0-9]*,[0-9]*]' | tr ',]' '  '; }
+# where the heading of the section of that name is
+headed() { tab | grep -o "{$1;[^}]*}" | head -1 | grep -o '[0-9]*,[0-9]*}' | tr ',}' '  '; }
 press_key() {
   local x y
   read -r x y <<<"$(keyed "$1")"
   [ -n "${y:-}" ] || { fail "no key for $1: $(tab)"; return 0; }
   click "$x" "$y"
 }
+# a section's heading is pressed, and the movement waited for
+fold() {
+  local x y
+  read -r x y <<<"$(headed "$1")"
+  [ -n "${y:-}" ] || { fail "no heading for $1: $(tab)"; return 0; }
+  click "$x" "$y"
+  sleep 0.1
+  still
+}
+still() { until_ "it comes to rest" 1 has ' stir 1.0 '; }
+# how a section stands: open or shut
+stands() { tab | grep -o "{$1;[^}]*}" | grep -o 'open\|shut' || true; }
+opened() { # the one that is open, of those named
+  local n out=
+  for n in Subscriptions 'This computer' crunchbox sleepybox; do
+    [ "$(stands "$n")" = open ] && out="$out$n,"
+  done
+  echo "$out"
+}
+tall() { tab | sed -n 's/.* panel [0-9]*,[0-9]*,[0-9]*,\([0-9]*\).*/\1/p'; }
+scrolled() { tab | sed -n 's/.* scroll \([0-9]*\) of .*/\1/p'; }
 asked() { grep -c "$1" "$dir/calls" || true; }
 # the desk's processor time so far, in hundredths of a second
 ticks() { awk '{ print $14 + $15 }' "/proc/$desk/stat"; }
@@ -216,51 +240,105 @@ shot closed-idle
 [ "$(asked omarchy-agent-usage)" = 0 ] || fail "usage updated while closed"
 click "$x" 12
 until_ "it opens" 1 has 'open true far 1.0 '
-until_ "a plan and its windows, the near-full marked" 1 has '{Subscriptions; } <Plain Agent; Max 20x> (Session; 26 %; 2 h'
+until_ "this computer's models" 1 has '[Small Talker 4B; Text; Start '
+until_ "what runs on the other host has a card, while one never answers" 1 has '[Far Seer 27B; crunchbox · Running; Stop '
+until_ "the silent one is still asked" 1 has '{sleepybox; Asking…; shut'
+[ "$(opened)" = 'This computer,' ] || fail "at first open: $(opened) $(tab)"
+[ "$(has '[Big Thinker 70B; Does not fit · needs 48.0 GiB; ')" = 1 ] || fail "no reason for what does not fit: $(tab)"
+[ "$(has '{This computer; 15 GiB free; open')" = 1 ] && [ "$(has '{crunchbox; 1 running · 92 GiB free; shut')" = 1 ] || fail "headings: $(tab)"
+until_ "the fullest limit on the shut subscriptions" 1 has '{Subscriptions; 85 % high; shut'
+[ "$(has 'Plain Agent')" = 0 ] || fail "a shut section shows its lines: $(tab)"
+until_ "old figures are written anew" 1 asked omarchy-agent-usage-update
+sleep 3
+point "to 700 600"
+shot first-open
+
+fold Subscriptions
+[ "$(opened)" = 'Subscriptions,' ] || fail "one open at a time: $(opened)"
+[ "$(has '<Plain Agent; Max 20x> (Session; 31 %; 2 h')" = 1 ] || fail "a plan and its windows: $(tab)"
 [ "$(has '(Weekly; 85 %; 3 d 4 h high)')" = 1 ] || fail "not marked: $(tab)"
 [ "$(has '<Twin · Main; Plus> (Weekly; 41 %; 1 d')" = 1 ] && [ "$(has '<Twin · Work; Team> (Weekly; 7 %; ) {Sign in again}')" = 1 ] || fail "accounts: $(tab)"
 [ "$(has '(Monthly; 62 %; 12 d')" = 1 ] && [ "$(has '{Figures from 3 h ago}')" = 1 ] || fail "stale: $(tab)"
 [ "$(has "<Prepaid Router; Prepaid> (Balance; ; \$12.40 left)")" = 1 ] || fail "the balance: $(tab)"
 [ "$(has 'Never Signed In')" = 0 ] && [ "$(has '@')" = 0 ] || fail "shows what it should not: $(tab)"
-until_ "old figures are written anew, and read" 1 has '(Session; 31 %;'
-[ "$(asked omarchy-agent-usage-update)" = 1 ] || fail "updated $(asked omarchy-agent-usage-update) times"
 [ "$(grep -c -- --force "$dir/calls" || true)" = 0 ] || fail "updated by force"
-until_ "this computer's models" 1 has '[Small Talker 4B; Text · Stopped; Start '
-until_ "the other host's, while one never answers" 1 has '[Far Seer 27B; Text · Running; Stop '
-until_ "the silent one is still asked" 1 has '{sleepybox; } {Asking…}'
-[ "$(has 'Does not fit: needs 48.0 GiB, 15.4 free; Start rests')" = 1 ] || fail "no reason for what does not fit: $(tab)"
-[ "$(has '{This computer; 15 GiB free}')" = 1 ] && [ "$(has '{crunchbox; 92 GiB free}')" = 1 ] || fail "free memory: $(tab)"
 point "to 700 600"
-shot open
+shot subscriptions
+fold crunchbox
+[ "$(opened)" = 'crunchbox,' ] || fail "one open at a time: $(opened)"
+[ "$(has '[Giant Coder 120B')" = 1 ] || fail "the host's lines: $(tab)"
+point "to 700 600"
+shot remote-open
+fold crunchbox
+[ "$(opened)" = '' ] || fail "a press on the open one shuts it: $(opened)"
+point "to 700 600"
+shot all-shut
+fold 'This computer'
+[ "$(opened)" = 'This computer,' ] || fail "not open again: $(opened)"
 
+read -r kx ky <<<"$(keyed "Small Talker")"
+point "to $((kx - 120)) $ky"
+shot pointed
+read -r kx ky <<<"$(keyed "Big Thinker")"
+click "$((kx - 40))" "$ky"
+shot pointed-no-key
 press_key "Small Talker"
-until_ "it says it starts, its key at rest" 1 has '[Small Talker 4B; Text · Starting…; Start rests '
+until_ "it says it starts, its key at rest" 1 has '[Small Talker 4B; This computer · Starting…; Stop rests '
+still
+point "to 700 600"
 shot starting
 press_key "Small Talker"
-press_key "Big Thinker"
-until_ "and then that it runs" 1 has '[Small Talker 4B; Text · Running; Stop '
+until_ "and then that it runs" 1 has '[Small Talker 4B; This computer · Running; Stop '
 [ "$(asked 'omarchy models start small-talker')" = 1 ] || fail "started $(asked 'omarchy models start') times"
-[ "$(asked 'start big-thinker')" = 0 ] || fail "a resting key started something"
-press_key "Small Talker"
-until_ "it says it stops" 1 has '[Small Talker 4B; Text · Stopping…; Stop rests '
-until_ "and then that it is stopped" 1 has '[Small Talker 4B; Text · Stopped; Start '
-press_key "Picture Maker"
-until_ "a start that fails says why" 1 has '[Picture Maker XL; Failed: the image is missing; Start '
-press_key "Far Seer"
-until_ "a stop on the other host" 1 has '[Far Seer 27B; Text · Stopped; Start '
-[ "$(asked 'startdgx stop someone@crunchbox far-seer')" = 1 ] || fail "no stop on the host: $(cat "$dir/calls")"
-
-# the keys: the first arrow shows where they are, then down to the voice model
-key -k Down -k Down -k Down -k Down
-key -k Return
-until_ "Enter presses the key the keys are on" 1 has '[Tiny Voice; Voice · Running; Stop '
+[ "$(asked 'stop small-talker')" = 0 ] || fail "a resting key stopped something"
+[ "$(asked 'start big-thinker')" = 0 ] || fail "a line with no key started something"
+[ "$(has '[Small Talker 4B; Text;')" = 0 ] || fail "listed twice: $(tab)"
 point "to 700 600"
+shot running
+press_key "Small Talker"
+until_ "it says it stops" 1 has '[Small Talker 4B; This computer · Stopping…; Stop rests '
+until_ "and then that it is stopped" 1 has '[Small Talker 4B; Text; Start '
+press_key "Picture Maker"
+until_ "a start that fails says why" 1 has '[Picture Maker XL; Image; Failed: the image is missing; Start '
+[ "$(has '1 failed')" = 1 ] || fail "the heading does not say so: $(tab)"
+point "to 700 600"
+shot failed
+press_key "Far Seer"
+until_ "a stop on the other host" 1 asked 'startdgx stop someone@crunchbox far-seer'
+until_ "its card goes" 0 has '{Running}'
+
+# the keys: the first arrow shows where they are, on the first heading; then down to the voice model
+key -k Down -k Down -k Down -k Down -k Down -k Down
+still
+[ "$(has '[Tiny Voice; Voice; Start keys ')" = 1 ] || fail "the keys are not on the voice model: $(tab)"
 shot keys
+key -k Return
+until_ "Enter presses the key of the line the keys are on, which they stay with" 1 has '[Tiny Voice; This computer · Running; Stop keys '
+# on to the subscriptions' heading: Right opens, Left shuts, and Enter both
+key -k Down
+key -k Right
+still
+[ "$(opened)" = 'Subscriptions,' ] || fail "Right does not open: $(opened)"
+key -k Left
+still
+[ "$(opened)" = '' ] || fail "Left does not shut: $(opened)"
+key -k Down
+key -k Return
+still
+[ "$(opened)" = 'This computer,' ] || fail "Enter does not open: $(opened)"
+key -k Down
+key -k Left
+still
+[ "$(opened)" = '' ] && [ "$(has '{This computer; 1 running · 1 failed high; shut keys')" = 1 ] || fail "Left on a line does not shut its section: $(tab)"
+shot keys-heading
+key -k Right
+still
+point "to 700 600"
 was=$(ticks)
 reads=$(asked status)
 sleep 10
 say "processor open: $(($(ticks) - was)) hundredths of a second in 10 s, $(($(asked status) - reads)) reads"
-until_ "the host that never answers is given up" 1 has '{sleepybox; } {Does not answer}'
+until_ "the host that never answers is given up" 1 has '{sleepybox; Does not answer; shut'
 shot silent
 key -k Escape
 until_ "Esc closes" 0 has ' open true '
@@ -273,6 +351,32 @@ sleep 7
 [ "$(asked status)" = "$before" ] || fail "asked while closed: $before, then $(asked status)"
 say "processor closed: $(($(ticks) - was)) hundredths of a second in 7 s"
 [ $(($(ticks) - was)) -lt 100 ] || fail "busy while closed"
+click "$x" 12
+until_ "it opens again" 1 has 'open true far 1.0 '
+[ "$(opened)" = 'This computer,' ] || fail "what was open is not remembered: $(opened)"
+key -k Escape
+until_ "closed" 0 has ' open true '
+
+# a section on its way: a slow flight, and pictures of it
+kill "$desk" && wait "$desk" 2>/dev/null || true
+log=$out/desk-slow.log
+build/desk --stats --check-views --do 'app.close console' --do 'setting.set app.flight 1' >"$log" 2>&1 &
+desk=$!
+until_ "the closed tab, slow" 1 has 'shown true t 1.0 '
+click "$x" 12
+until_ "open, slowly" 1 has 'open true far 1.0 '
+until_ "and its headings" 1 has '{Subscriptions; '
+until_ "and what runs" 1 has '[Tiny Voice; '
+sleep 1
+read -r hx hy <<<"$(headed Subscriptions)"
+point "to $hx $hy"
+point down
+point up
+for n in 1 2 3 4 5 6; do
+  grim "$out/moving-$n.png"
+  sleep 0.07
+done
+still
 
 # by night
 kill "$desk" && wait "$desk" 2>/dev/null || true
@@ -286,39 +390,48 @@ shot night-closed
 click "$x" 12
 until_ "open by night" 1 has 'open true far 1.0 '
 [ "$(asked omarchy-agent-usage-update)" = 1 ] || fail "fresh figures were updated"
-until_ "with its models" 1 has '[Far Seer 27B;'
-press_key "Big Thinker"
+until_ "with its models" 1 has '[Small Talker 4B;'
+until_ "and what runs" 1 has '[Tiny Voice; '
 point "to 700 600"
 shot night-open
+read -r kx ky <<<"$(keyed "Small Talker")"
+point "to $((kx - 120)) $ky"
+shot night-pointed
+fold Subscriptions
+point "to 700 600"
+shot night-subscriptions
 
 # a list longer than the window: the wheel over it goes through it, and Down brings the keys' line into sight
 # (without the subscriptions, which would take the room of the lines looked for)
 rm "$XDG_STATE_HOME"/omarchy/agents/usage/*.json
-until_ "no subscription, no section" 0 has '{Subscriptions; }'
+until_ "no subscription, no section" 0 has '{Subscriptions; '
 touch "$dir/state/many"
+until_ "the other host's heading" 1 has '{crunchbox; '
+fold crunchbox
 until_ "a long list" 1 has '[Spare Model 3;'
-[ "$(has ' from 0 of ')" = 1 ] || fail "not at the top: $(tab)"
-read -r px py <<<"$(keyed "Picture Maker")"
-point "to $((px - 150)) $py"
+[ "$(scrolled)" = 0 ] || fail "not at the top: $(tab)"
+read -r kx ky <<<"$(keyed "Spare Model 3")"
+point "to $((kx - 150)) $ky"
 for _ in 1 2 3; do point "wheel -1"; done
-until_ "the wheel scrolls it" 1 has ' from 3 of '
+until_ "the wheel scrolls it, by px" 156 scrolled
+still
 point "to 700 600"
 shot long
-point "to $((px - 150)) $py"
-# as high wherever it is scrolled to, though its lines are not
-tall() { tab | sed -n 's/.* panel [0-9]*,[0-9]*,[0-9]*,\([0-9]*\).*/\1/p'; }
+point "to $((kx - 150)) $ky"
+# as high wherever it is scrolled to, though its lines are not, and on the way
 steady=$(tall)
-for step in '-1 4' '-1 5' '1 4' '1 3' '1 2' '1 1' '1 0'; do
-  n=${step#* }
+for step in '-1 208' '-1 260' '1 208' '1 156' '1 104' '1 52' '1 0'; do
   point "wheel ${step% *}"
-  until_ "scrolled to $n" 1 has " from $n of "
-  sleep 0.2
-  [ "$(tall)" = "$steady" ] || fail "at line $n it is $(tall) high, not $steady"
+  [ "$(tall)" = "$steady" ] || fail "on the way to ${step#* } it is $(tall) high, not $steady"
+  until_ "scrolled to ${step#* }" "${step#* }" scrolled
+  still
+  [ "$(tall)" = "$steady" ] || fail "at ${step#* } it is $(tall) high, not $steady"
 done
-until_ "and back" 1 has ' from 0 of '
-[ "$(has '[Spare Model 12;')" = 0 ] || fail "the list is not long: $(tab)"
-for _ in $(seq 19); do key -k Down; done
-until_ "the keys bring the last into sight" 1 has '[Spare Model 12;'
+[ "$(has '[Spare Model 30;')" = 0 ] || fail "the list is not long: $(tab)"
+for _ in $(seq 40); do wtype -d 10 -k Down; done
+still
+until_ "the keys bring the last into sight" 1 has '{sleepybox; '
+[ "$(has '[Spare Model 30;')" = 1 ] || fail "not at the end: $(tab)"
 point "to 700 600"
 shot long-end
 key -k Escape
@@ -333,7 +446,8 @@ build/desk --stats --check-views --do 'app.close console' >"$log" 2>&1 &
 desk=$!
 until_ "a tab for the subscriptions alone" 1 has 'shown true t 1.0 '
 click "$x" 12
-until_ "which shows them" 1 has '{Subscriptions; } <Plain Agent; Max 20x>'
+until_ "which shows them, open" 1 has '{Subscriptions; 85 % high; open'
+until_ "and their plans" 1 has '<Plain Agent; Max 20x>'
 [ "$(has '{This computer')" = 0 ] && [ "$(has 'No machine')" = 0 ] || fail "machines without tools: $(tab)"
 point "to 700 600"
 shot usage-alone

@@ -1,42 +1,103 @@
-/// A tab's lines on plain data: what is seen, how far it scrolls, and words cut short.
+/// A tab's lines on plain data: where each lies as sections fold, how far it scrolls, what the keys go through, and
+/// words cut short.
 namespace desk.panel
 
+fn row(id: str) -> Line { .Row { id: id.clone(), name: "n", small: "s", bad: "", key: "Start", rest: false, act: "a" } }
+
+fn fold(key: str) -> Line { .Fold { key: key.clone(), name: key.clone(), right: "", full: -1.0, high: false } }
+
+/// A card under a word, then section `a` of `n` rows and section `b` of two.
 fn some(n: u64) -> Vec<Line> {
-    let out: Vec<Line> = [.Head { title: "h", right: "" }]
-    for i in 0..n { out.push(.Item { name: "n$i", state: "s", lit: false, key: "Start", rest: false, act: "a" }) }
+    let out: Vec<Line> = [.Head { title: "h" }, .Card { id: "c", name: "n", under: "u", lit: true, key: "Stop", rest: false, act: "a" }, fold("a")]
+    for i in 0..n { out.push(row("a$i")) }
+    out.push(fold("b"))
+    out.push(row("b0"))
+    out.push(.Row { id: "b1", name: "n", small: "s", bad: "", key: "", rest: false, act: "a" })
     out
 }
 
-test "what is shown fits the room, and the last line can be reached" {
-    let all = some(10)
-    assert fit(all, 0, 1000.0) == 11
-    assert fit(all, 0, HEAD + 3.0 * ITEM) == 4
-    assert fit(all, 0, 1.0) == 1
-    assert last_from(all, 1000.0) == 0
-    assert last_from(all, 3.0 * ITEM) == 8
-    assert scrolled(all, 0, 99, 3.0 * ITEM) == 8
-    assert scrolled(all, 3, -99, 3.0 * ITEM) == 0
-    assert last_from([], 100.0) == 0
-    assert items(all).len() == 10
+test "a shut section is its heading alone, an open one has its lines and a little room under them" {
+    let (_, shut) = placed(some(3), [0.0, 0.0])
+    assert shut == HEAD + CARD + 2.0 * FOLD
+    let (places, all) = placed(some(3), [1.0, 0.0])
+    assert all == shut + 3.0 * ROW + PAD
+    assert places[2].open == 1.0
+    assert places[3].y == HEAD + CARD + FOLD && places[3].bottom == places[3].y + ROW
+    // the heading after it stands under all of it
+    assert places[6].y == HEAD + CARD + FOLD + 3.0 * ROW + PAD
+    // nothing of a shut one is seen
+    assert places[7].bottom == places[7].top
 }
 
-test "showing a line keeps it in sight, and brings the heading over the first item" {
-    verify.property(seed: 5, trials: 500) { mut t =>
-        let all = some(1 + t.pick(20))
-        let room = 60.0 + t.pick(600).to_f32()
-        let at = 1 + t.pick(all.len() - 1)
-        let from = showing(all, t.pick(all.len()), at, room)
-        at >= from && at < from + fit(all, from, room) && (at != 1 || room < HEAD + ITEM || from == 0)
+test "a folding section shows a part of its lines from the top, and what is under it moves with that" {
+    let (places, all) = placed(some(3), [0.5, 0.0])
+    let half = std.f32.round((3.0 * ROW + PAD) * 0.5)
+    assert all == HEAD + CARD + 2.0 * FOLD + half
+    let first = places[3]
+    assert first.top == first.y && first.bottom == first.y + ROW
+    let second = places[4]
+    assert second.bottom == first.y + half
+    assert places[5].bottom == places[5].top
+    assert places[6].y == HEAD + CARD + FOLD + half
+}
+
+test "two sections that fold against each other move as one: the whole changes evenly" {
+    verify.property(seed: 3, trials: 200) { mut t =>
+        let all = some(1 + t.pick(12))
+        let way = t.pick(101).to_f32() / 100.0
+        let (_, from) = placed(all, [1.0, 0.0])
+        let (_, to) = placed(all, [0.0, 1.0])
+        let (_, now) = placed(all, [1.0 - way, way])
+        std.f32.abs(now - (from + (to - from) * way)) <= 1.0
     }
 }
 
-test "the keys on the last item show what stands under it" {
-    let all = some(10)
-    all.push(.Head { title: "other", right: "" })
-    all.push(.Note { text: "Does not answer" })
-    let room = 3.0 * ITEM + HEAD + NOTE
-    assert showing(all, 0, 10, room) == last_from(all, room)
-    assert 10 >= last_from(all, room)
+test "a longer list has all the room however far it is scrolled, and the scroll stays within it" {
+    assert height(100.0, 500.0) == 100.0
+    assert height(900.0, 500.0) == 500.0
+    assert kept(-5.0, 900.0, 500.0) == 0.0
+    assert kept(999.0, 900.0, 500.0) == 400.0
+    assert kept(30.0, 100.0, 500.0) == 0.0
+}
+
+test "showing a stretch scrolls as little as it takes, and of a higher one shows the top" {
+    assert shown(0.0, 100.0, 126.0, 200.0) == 0.0
+    assert shown(0.0, 300.0, 326.0, 200.0) == 126.0
+    assert shown(200.0, 100.0, 126.0, 200.0) == 100.0
+    assert shown(0.0, 100.0, 900.0, 200.0) == 100.0
+}
+
+fn ids(open: str) -> str {
+    let out: Vec<str> = []
+    for s in stops(some(2), open) { out.push(s.1.clone()) }
+    std.text.join(out, " ")
+}
+
+test "the keys go through the cards, the headings and the rows of the open section only" {
+    assert ids("a") == "c a a0 a1 b"
+    assert ids("b") == "c a b b0 b1"
+    assert ids("") == "c a b"
+    assert section_of(some(2), 4) == "a"
+    assert section_of(some(2), 1) == ""
+}
+
+test "a card has one spot, a row its key's before its own, a heading one, and words none" {
+    let out: Vec<str> = []
+    for p in presses(some(1)) { out.push("${p.0}${if p.1 { "k" } else { "" }}") }
+    assert std.text.join(out, " ") == "1k 2 3k 3 4 5k 5 6"
+}
+
+test "the section asked for is open, else the first wished for, else the first" {
+    assert opened(some(1), .None, "b") == "b"
+    assert opened(some(1), .None, "z") == "a"
+    assert opened(some(1), .Some(""), "b") == ""
+    assert opened(some(1), .Some("b"), "a") == "b"
+    assert opened([], .None, "a") == ""
+}
+
+test "a value on its way" {
+    let g = Glide { from: 10.0, to: 20.0 }
+    assert g.at(0.0) == 10.0 && g.at(0.5) == 15.0 && g.at(1.0) == 20.0
 }
 
 test "words are cut at whole characters" {
@@ -45,20 +106,4 @@ test "words are cut at whole characters" {
     assert cut("ééééé", 5) == "ééééé"
     assert cut("éééééé", 4) == "ééé…"
     assert cut("one two three", 5) == "one…"
-}
-
-test "the keys on the first item show what stands over it, when it fits" {
-    let all: Vec<Line> = [.Head { title: "Subscriptions", right: "" }, .Sub { name: "s", plan: "p" }, .Meter { name: "w", full: 0.5, figure: "50 %", left: "", high: false }]
-    for l in some(10) { all.push(l.clone()) }
-    assert items(all).len() == 10
-    assert showing(all, 5, 4, HEAD + SUB + METER + HEAD + 3.0 * ITEM) == 0
-    assert showing(all, 0, 4, ITEM) == 4
-}
-
-test "a list that fits has its own height, a longer one all the room wherever it is scrolled to" {
-    let few: Vec<Line> = [.Head { title: "a", right: "" }, .Note { text: "b" }]
-    assert height(few, 500.0) == HEAD + NOTE
-    let many: Vec<Line> = []
-    for i in 0..20 { many.push(if i % 3 == 0 { .Note { text: "n" } } else { .Head { title: "h", right: "" } }) }
-    assert height(many, 200.0) == 200.0
 }

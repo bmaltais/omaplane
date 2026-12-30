@@ -1,27 +1,34 @@
-/// A tab of lines as a component of the HUD (panel.blood, drawn by panel_draw.blood): its size, its scroll, the
-/// wheel, the keys and a press. What the lines say and what a press does are the adapter's: the AI models
-/// (models.blood, models_run.blood), with the subscriptions' meters (usage.blood) over them.
+/// A tab of lines as a component of the HUD (panel.blood, drawn by panel_draw.blood): its size, its folding and
+/// scroll, the wheel, the keys and a press. What the lines say and what a press does are the adapter's: the AI
+/// models (models.blood, models_run.blood), with the subscriptions' meters (usage.blood) among them.
 namespace desk.app
 
 /// The most of the window's height the lines of an open one take.
 const PANEL_MOST: f32 = 0.7
+/// How far a notch of the wheel scrolls, px.
+const PANEL_STEP: f32 = 52.0
 
 /// One view's: what it shows besides what the adapter says.
 struct Sheet {
-    from: u64 = 0
-    /// The item the keys are on, and whether a key has been used, which shows it.
-    on: u64 = 0
+    /// The section that was opened or shut last, which stays so while the desk runs (None: none yet; "": none).
+    open: Option<str> = .None
+    /// Each section's way as it folds, and the scroll's, in px: how far along they are is the tab's `stir`.
+    folds: Vec<(str, desk.panel.Glide)> = []
+    scroll: desk.panel.Glide = desk.panel.Glide {}
+    /// The line the keys are on, by its name for them, and whether a key has been used, which shows it.
+    on: str = ""
     keys: bool = false
-    wheel: f32 = 0.0
     /// What was last drawn, to tell when there is something new.
     said: str = ""
 }
 
-/// The subscriptions, then the machines; without the commands for models, the subscriptions alone.
+/// What runs, the subscriptions, then the machines; without the commands for models, the subscriptions alone.
 fn Page.sheet_lines(p: Page) -> Vec<desk.panel.Line> {
     let out: Vec<desk.panel.Line> = []
+    let tools = p.models.local || !p.models.far.is_empty()
+    if tools { for l in desk.models.live(p.models.machines) { out.push(l.clone()) } }
     for l in p.models.usage.lines { out.push(l.clone()) }
-    if p.models.local || !p.models.far.is_empty() {
+    if tools {
         for l in desk.models.lines(p.models.machines) { out.push(l.clone()) }
     } else if out.is_empty() {
         out.push(.Note { text: if p.models.usage.read { "No subscription to show" } else { "Reading…" } })
@@ -31,19 +38,81 @@ fn Page.sheet_lines(p: Page) -> Vec<desk.panel.Line> {
 
 fn Page.sheet_room(p: Page) -> f32 { std.f32.floor(p.v.h.to_f32() * PANEL_MOST) }
 
-fn Page.sheet_shown(p: Page) -> desk.scene.PanelShown {
-    let all = p.sheet_lines()
+fn Page.sheet_open(p: Page, lines: [desk.panel.Line]) -> str { desk.panel.opened(lines, p.v.hud.sheet.open, desk.models.SECTION) }
+
+/// How far the movement in the open one has come, eased as the look moves.
+fn Page.sheet_far(p: Page, i: u64) -> f32 { desk.tab.eased(p.v.hud.trays[i].unfold.stir, p.look.motion.curve) }
+
+/// How far each section is open, in their order, `far` of the way.
+fn Page.sheet_ways(p: Page, lines: [desk.panel.Line], far: f32) -> Vec<f32> {
+    let open = p.sheet_open(lines)
+    let out: Vec<f32> = []
+    for key in desk.panel.folds(lines) {
+        let way: f32 = if key == open { 1.0 } else { 0.0 }
+        for f in p.v.hud.sheet.folds { if f.0 == key { way = f.1.at(far) } }
+        out.push(way)
+    }
+    out
+}
+
+/// The places of the lines once all is still with section `open` open.
+fn sheet_still(lines: [desk.panel.Line], open: str) -> (Vec<desk.panel.Place>, f32) {
+    let ways: Vec<f32> = []
+    for key in desk.panel.folds(lines) { ways.push(if key == open { 1.0f32 } else { 0.0 }) }
+    desk.panel.placed(lines, ways)
+}
+
+fn Page.sheet_shown(p: Page, i: u64) -> desk.scene.PanelShown {
+    let lines = p.sheet_lines()
+    let far = p.sheet_far(i)
+    let (places, all) = desk.panel.placed(lines, p.sheet_ways(lines, far))
     let room = p.sheet_room()
-    let from = std.num.min(p.v.hud.sheet.from, desk.panel.last_from(all, room))
-    let n = desk.panel.fit(all, from, room)
-    let lines: Vec<desk.panel.Line> = []
-    for i in from..from + n { lines.push(all[i].clone()) }
-    desk.scene.PanelShown { title: "AI models", lines, from, count: all.len(), tall: desk.panel.height(all, room), lit: desk.models.running(p.models.machines) }
+    let scroll = desk.panel.kept(p.v.hud.sheet.scroll.at(far), all, room)
+    let on: str = if p.v.hud.sheet.keys { p.v.hud.sheet.on.clone() } else { "" }
+    desk.scene.PanelShown { title: "AI models", lines, places, scroll, all, tall: desk.panel.height(all, room), lit: desk.models.running(p.models.machines), on }
 }
 
 fn Page.sheet_size(p: Page, i: u64) -> [f32; 2] {
-    let s = p.sheet_shown()
+    let s = p.sheet_shown(i)
     [desk.scene.PANEL_BODY + p.v.hud.trays[i].shoulder, desk.scene.panel_tall(s)]
+}
+
+/// Sets out from where all is now for section `open` and the scroll `to`, as one movement.
+fn Page.sheet_go(mut p: Page, i: u64, open: str, to: f32) {
+    let lines = p.sheet_lines()
+    let far = p.sheet_far(i)
+    let now = p.sheet_ways(lines, far)
+    let (_, all) = desk.panel.placed(lines, now)
+    let from = desk.panel.kept(p.v.hud.sheet.scroll.at(far), all, p.sheet_room())
+    let keys = desk.panel.folds(lines)
+    let folds: Vec<(str, desk.panel.Glide)> = []
+    for k in 0..keys.len() { folds.push((keys[k].clone(), desk.panel.Glide { from: now[k], to: if keys[k] == open { 1.0 } else { 0.0 } })) }
+    p.v.hud.sheet.folds = move folds
+    p.v.hud.sheet.scroll = desk.panel.Glide { from, to }
+    p.v.hud.sheet.open = .Some(open.clone())
+    // where nothing is to move, it is there at once
+    p.v.hud.trays[i].unfold.stir = if p.v.anim.reduced { 1.0 } else { 0.0 }
+    p.v.hud.trays[i].old = true
+    p.v.hud.trays[i].moved = true
+}
+
+/// Opens section `key`, which shuts the open one, or shuts it; what has opened is brought into sight.
+fn Page.sheet_fold(mut p: Page, i: u64, key: str) {
+    let lines = p.sheet_lines()
+    let next: str = if p.sheet_open(lines) == key { "" } else { key.clone() }
+    let (places, all) = sheet_still(lines, next)
+    let room = p.sheet_room()
+    let to = desk.panel.kept(p.v.hud.sheet.scroll.to, all, room)
+    for k in 0..lines.len() {
+        let .Fold { key: named, .. } = lines[k].clone() else { continue }
+        if named != key { continue }
+        // its heading and, when it has opened, all up to the next one
+        let end = k + 1
+        while end < lines.len() && !(lines[end] is .Fold { .. }) { end += 1 }
+        let bottom = if next != key { places[k].y + desk.panel.FOLD } else if end < lines.len() { places[end].y } else { all }
+        to = desk.panel.kept(desk.panel.shown(to, places[k].y, bottom, std.f32.min(all, room)), all, room)
+    }
+    p.sheet_go(i, next, to)
 }
 
 /// Takes in what has changed: it is drawn anew only when it says something else.
@@ -52,12 +121,14 @@ fn Page.sheet_mind(mut p: Page, i: u64) {
     if open { p.models.seen = true }
     let said = "${desk.models.running(p.models.machines)}"
     if p.v.hud.trays[i].unfold.there() {
-        said.push(" ${p.v.hud.sheet.from}")
+        said.push(" ${p.v.hud.sheet.scroll.to} ${p.v.hud.sheet.open ?? "-"}")
         for l in p.sheet_lines() {
             match l {
-                .Head { title, right } => said.push("|$title $right")
+                .Fold { name, right, full, .. } => said.push("|$name $right $full")
+                .Head { title } => said.push("|$title")
+                .Card { name, under, rest, .. } => said.push("|$name $under $rest")
+                .Row { name, small, bad, key, .. } => said.push("|$name $small $bad $key")
                 .Note { text } => said.push("|$text")
-                .Item { name, state, key, rest, .. } => said.push("|$name $state $key $rest")
                 .Sub { name, plan } => said.push("|$name $plan")
                 .Meter { name, full, figure, left, .. } => said.push("|$name $full $figure $left")
             }
@@ -76,37 +147,52 @@ fn Page.sheet_mind(mut p: Page, i: u64) {
 
 fn Page.sheet_spots(p: Page, i: u64) -> Vec<engine.geom.Rect> {
     let t = p.v.hud.trays[i]
-    desk.scene.panel_spots(t.unfold.full(t.place, p.v.w.to_f32(), p.v.h.to_f32()), t.shoulder, p.sheet_shown())
+    desk.scene.panel_spots(t.unfold.full(t.place, p.v.w.to_f32(), p.v.h.to_f32()), t.shoulder, p.sheet_shown(i))
 }
 
+/// As the tab opens: all lies still, and the section that was open is.
 fn Page.sheet_opened(mut p: Page) {
-    p.v.hud.sheet = Sheet {}
+    let open = p.v.hud.sheet.open.clone()
+    p.v.hud.sheet = Sheet { open }
 }
 
 fn Page.sheet_build(mut p: Page, i: u64) needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
-    let t = p.v.hud.trays[i]
     let parts: Vec<desk.scene.Part> = []
     let targets: u64 = 0
-    let focused: Option<u64> = .None
-    if t.unfold.there() {
-        let full = t.unfold.full(t.place, p.v.w.to_f32(), p.v.h.to_f32())
-        let shown = p.sheet_shown()
-        let c = t.unfold.closed
-        parts = desk.scene.panel_open_parts(t.panel, full, t.shoulder, [c.cx(), c.y + 0.5 * desk.tab.DEEP], shown)
-        if t.unfold.far >= 1.0 {
-            targets = desk.scene.panel_spots(full, t.shoulder, shown).len()
-            if p.v.hud.sheet.keys {
-                let at = desk.panel.items(p.sheet_lines())
-                let before: u64 = 0
-                for k in at { if k < shown.from { before += 1 } }
-                if p.v.hud.sheet.on >= before && p.v.hud.sheet.on - before + 1 < targets { focused = .Some(p.v.hud.sheet.on - before) }
+    let first: u64 = 1
+    if p.v.hud.trays[i].unfold.there() {
+        // as high as what it lists has come to, on its way or not
+        if p.v.hud.open == .Some(i) {
+            p.v.hud.trays[i].unfold.size = p.sheet_size(i)
+            p.panel_at(i, p.v.hud.trays[i].unfold.closed)
+        }
+        let (place, shoulder, far, over) = (p.v.hud.trays[i].place, p.v.hud.trays[i].shoulder, p.v.hud.trays[i].unfold.far, p.v.hud.trays[i].over)
+        let full = p.v.hud.trays[i].unfold.full(place, p.v.w.to_f32(), p.v.h.to_f32())
+        let shown = p.sheet_shown(i)
+        let c = p.v.hud.trays[i].unfold.closed
+        // what the pointer is on is found anew: the lines may have moved under it
+        if far >= 1.0 {
+            let spots = desk.scene.panel_spots(full, shoulder, shown)
+            targets = spots.len()
+            if over {
+                for k in 0..spots.len() {
+                    if spots[k].has(p.v.at[0], p.v.at[1]) {
+                        shown.hot = .Some(k)
+                        break
+                    }
+                }
+                p.v.hud.trays[i].hover = shown.hot
             }
         }
+        let panel = p.v.hud.trays[i].panel
+        let (made, from) = desk.scene.panel_open_parts(panel, full, shoulder, [c.cx(), c.y + 0.5 * desk.tab.DEEP], shown)
+        parts = move made
+        first = from
     } else {
-        parts = desk.scene.panel_parts(t.panel, t.shoulder, desk.models.running(p.models.machines))
+        parts = desk.scene.panel_parts(p.v.hud.trays[i].panel, p.v.hud.trays[i].shoulder, desk.models.running(p.models.machines))
     }
     let how = p.tray_look()
-    if p.v.hud.trays[i].build(p.look, p.plane.model, mut p.text, how, move parts, targets, 1, .None, focused, .None) { p.atlas_old() }
+    if p.v.hud.trays[i].build(p.look, p.plane.model, mut p.text, how, move parts, targets, first, .None, .None, .None) { p.atlas_old() }
 }
 
 /// What the closed tab's size is in the layout: a tab at the top middle, elsewhere a plate.
@@ -115,79 +201,144 @@ fn sheet_closed(place: u32) -> [f32; 3] {
     [wide, if place == desk.hud.TOP { desk.tab.DEEP } else { desk.scene.BAR }, wide]
 }
 
-/// The wheel over the open one goes through a long list.
+/// The wheel over the open one glides through a long list.
 fn Page.sheet_wheel(mut p: Page, notches: f32) {
-    p.v.hud.sheet.wheel += notches
-    let whole = std.f32.trunc(p.v.hud.sheet.wheel)
-    p.v.hud.sheet.wheel -= whole
-    if whole == 0.0 { return }
-    p.v.hud.sheet.from = desk.panel.scrolled(p.sheet_lines(), p.v.hud.sheet.from, -whole.to_i64(), p.sheet_room())
+    let .Some(i) = p.v.hud.open else { return }
+    let lines = p.sheet_lines()
+    let open = p.sheet_open(lines)
+    let (_, all) = sheet_still(lines, open)
+    let room = p.sheet_room()
+    let was = desk.panel.kept(p.v.hud.sheet.scroll.to, all, room)
+    let to = desk.panel.kept(was - notches * PANEL_STEP, all, room)
+    if to != was { p.sheet_go(i, open, to) }
 }
 
-/// Presses the key of line `at`, unless it waits.
-fn Page.sheet_press(mut p: Page, lines: [desk.panel.Line], at: u64) {
-    if at >= lines.len() { return }
-    let .Item { rest, act, .. } = lines[at].clone() else { return }
-    if !rest { p.models_press(act) }
+/// Presses line `at`: a heading folds, a card's or a flat line's key does its work, unless it waits.
+fn Page.sheet_press(mut p: Page, i: u64, lines: [desk.panel.Line], at: u64) {
+    match lines[at].clone() {
+        .Fold { key, .. } => p.sheet_fold(i, key)
+        .Card { rest, act, .. } => if !rest { p.models_press(act) }
+        .Row { key, rest, act, .. } => if !rest && !key.is_empty() { p.models_press(act) }
+        _ => {}
+    }
 }
 
 /// What a press on spot `k` of the open one does.
 fn Page.sheet_take(mut p: Page, i: u64, k: u64) {
-    let shown = p.sheet_shown()
+    let lines = p.sheet_lines()
+    let presses = desk.panel.presses(lines)
     // the header closes it
-    if k + 1 == p.sheet_spots(i).len() {
+    if k >= presses.len() {
         p.fold()
         return
     }
-    let at = desk.panel.items(shown.lines)
-    if k >= at.len() { return }
+    let (at, key) = presses[k]
     p.v.hud.sheet.keys = false
-    p.sheet_press(shown.lines, at[k])
+    p.v.hud.trays[i].old = true
+    // a flat line starts by its key alone
+    if key || lines[at] is .Fold { .. } { p.sheet_press(i, lines, at) }
 }
 
-/// Up and Down go through the keys, Enter takes. True when it was one of these.
+/// Up and Down go through headings, cards and lines, Enter takes, Left and Right shut and open. True when it was
+/// one of these.
 fn Page.sheet_key(mut p: Page, i: u64, key: u32) -> bool {
+    // X numbers its arrows in a row: Left, Up, Right, Down
+    let left = key == outside.XK_UP - 1
+    let right = key == outside.XK_UP + 1
+    let up = key == outside.XK_UP
+    let down = key == outside.XK_DOWN
+    let take = key == outside.XK_ENTER || key == outside.XK_KEYPAD_ENTER || key == 32
+    if !(left || right || up || down || take) { return false }
     let lines = p.sheet_lines()
-    let at = desk.panel.items(lines)
-    let on = std.num.min(p.v.hud.sheet.on, std.num.max(at.len(), 1) - 1)
-    if key == outside.XK_UP || key == outside.XK_DOWN {
-        // the first press only shows where the keys are
-        if p.v.hud.sheet.keys { on = if key == outside.XK_UP { std.num.max(on, 1u64) - 1 } else { std.num.min(on + 1, std.num.max(at.len(), 1) - 1) } }
-        if on < at.len() { p.v.hud.sheet.from = desk.panel.showing(lines, p.v.hud.sheet.from, at[on], p.sheet_room()) }
-    } else if key == outside.XK_ENTER || key == outside.XK_KEYPAD_ENTER || key == 32 {
-        if p.v.hud.sheet.keys && on < at.len() { p.sheet_press(lines, at[on]) }
-    } else {
-        return false
-    }
-    p.v.hud.sheet.on = on
+    let open = p.sheet_open(lines)
+    let stops = desk.panel.stops(lines, open)
+    let used = p.v.hud.sheet.keys
     p.v.hud.sheet.keys = true
     p.v.hud.trays[i].old = true
+    if stops.is_empty() { return true }
+    let at: u64 = 0
+    for k in 0..stops.len() { if stops[k].1 == p.v.hud.sheet.on { at = k } }
+    // the first press only shows where the keys are
+    if used && up && at > 0 { at -= 1 }
+    if used && down && at + 1 < stops.len() { at += 1 }
+    let line = stops[at].0
+    p.v.hud.sheet.on = stops[at].1.clone()
+    if used && take { p.sheet_press(i, lines, line) }
+    if used && (left || right) {
+        if lines[line] is .Fold { .. } {
+            if right != (stops[at].1 == open) { p.sheet_fold(i, stops[at].1) }
+        } else if left && lines[line] is .Row { .. } {
+            // shut from within, the keys go to its heading
+            let section = desk.panel.section_of(lines, line)
+            p.v.hud.sheet.on = section.clone()
+            p.sheet_fold(i, section)
+        }
+    }
+    if up || down || !used { p.sheet_reveal(i, lines, open, stops, at) }
     true
 }
 
-/// The tab on one line, for the checks: its items with their states, keys and where the keys are seen.
+/// Scrolls as little as it takes to show the line the keys are on; at the first and the last of them, all there is.
+fn Page.sheet_reveal(mut p: Page, i: u64, lines: [desk.panel.Line], open: str, stops: [(u64, str)], at: u64) {
+    let (places, all) = sheet_still(lines, open)
+    let room = p.sheet_room()
+    let was = desk.panel.kept(p.v.hud.sheet.scroll.to, all, room)
+    let line = stops[at].0
+    let to = if at == 0 {
+        0.0
+    } else if at + 1 == stops.len() {
+        desk.panel.kept(all, all, room)
+    } else {
+        desk.panel.kept(desk.panel.shown(was, places[line].y, places[line].y + desk.panel.tall(lines[line].clone()), std.f32.min(all, room)), all, room)
+    }
+    if to != was { p.sheet_go(i, open, to) }
+}
+
+/// The tab on one line, for the checks: what is seen of it, with each line's key or middle, where the pointer
+/// presses.
 fn Page.sheet_line(p: Page, i: u64) -> str {
     let t = p.v.hud.trays[i]
     if !t.used { return "" }
     let r = t.panel
     let out = "shown ${t.shown} t ${t.t} panel ${r.x.to_i32()},${r.y.to_i32()},${r.w.to_i32()},${r.h.to_i32()} tab ${t.shoulder > 0.0} lit ${desk.models.running(p.models.machines)}"
     if !t.unfold.there() { return out }
-    out.push(" open ${t.unfold.open} far ${t.unfold.far}")
-    let shown = p.sheet_shown()
-    let spots = desk.scene.panel_spots(t.unfold.full(t.place, p.v.w.to_f32(), p.v.h.to_f32()), t.shoulder, shown)
-    out.push(" from ${shown.from} of ${shown.count}")
-    let k: u64 = 0
-    for l in shown.lines {
-        match l.clone() {
-            .Head { title, right } => out.push(" {$title; $right}")
+    out.push(" open ${t.unfold.open} far ${t.unfold.far} stir ${t.unfold.stir}")
+    let full = t.unfold.full(t.place, p.v.w.to_f32(), p.v.h.to_f32())
+    let shown = p.sheet_shown(i)
+    out.push(" scroll ${std.f32.round(shown.scroll).to_i64()} of ${shown.all.to_i64()}")
+    let presses = desk.panel.presses(shown.lines)
+    let spots = desk.scene.panel_spots(full, t.shoulder, shown)
+    let top = shown.scroll
+    for n in 0..shown.lines.len() {
+        // only what is all there is told of
+        let place = shown.places[n]
+        let h = desk.panel.tall(shown.lines[n].clone())
+        if place.y < place.top - 0.5 || place.y + h > place.bottom + 0.5 || place.y < top - 0.5 || place.y + h > top + shown.tall + 0.5 { continue }
+        // its key's middle, or its own
+        let at: str = ""
+        for k in 0..presses.len() {
+            if presses[k].0 == n && at.is_empty() { at = " ${spots[k].cx().to_i32()},${spots[k].cy().to_i32()}" }
+        }
+        let ring: str = if !shown.on.is_empty() && sheet_named(shown.lines[n].clone()) == shown.on { " keys" } else { "" }
+        match shown.lines[n].clone() {
+            .Fold { name, right, high, .. } => out.push(" {$name; $right${if high { " high" } else { "" }}; ${if place.open > 0.5 { "open" } else { "shut" }}$ring$at}")
+            .Head { title } => out.push(" {$title}")
+            .Card { name, under, key, rest, .. } => out.push(" [$name; $under; $key${if rest { " rests" } else { "" }}$ring$at]")
+            .Row { name, small, bad, key, .. } => out.push(" [$name; $small${if bad.is_empty() { "" } else { "; " }}$bad; $key$ring$at]")
             .Note { text } => out.push(" {$text}")
             .Sub { name, plan } => out.push(" <$name; $plan>")
             .Meter { name, figure, left, high, .. } => out.push(" ($name; $figure; $left${if high { " high" } else { "" }})")
-            .Item { name, state, key, rest, .. } => {
-                out.push(" [$name; $state; $key${if rest { " rests" } else { "" }} ${spots[k].cx().to_i32()},${spots[k].cy().to_i32()}]")
-                k += 1
-            }
         }
     }
     out
+}
+
+/// A line's name for the keys ("": it takes none).
+fn sheet_named(l: desk.panel.Line) -> str {
+    match l {
+        .Fold { key, .. } => key.clone()
+        .Card { id, .. } => id.clone()
+        .Row { id, .. } => id.clone()
+        _ => ""
+    }
 }
