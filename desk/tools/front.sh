@@ -12,6 +12,15 @@ entries() {
   # each part's home is its own, and so is what its terminal was sent
   entry test-alpha 'Alpha Shell' "$term sh -c 'exec python3 -I $here/tools/termlog.py \$HOME/alpha.log'"
   entry test-bravo 'Bravo Notes' "$term bash --norc"
+  # an app of several windows, each with a title of its own and an ending they share
+  cat >"$out/mail.sh" <<'END'
+for t in 'Inbox - MailApp' 'Invoice for October - MailApp' 'Re: a very long subject about the garden party on Saturday and what to bring - MailApp'; do
+  mkdir "$HOME/mail.${t%% *}" 2>/dev/null && break
+done
+printf '\033]0;%s\007' "$t"
+exec sleep 600
+END
+  entry test-mail 'Mail App' "$term sh $out/mail.sh"
 }
 
 front() { await "$1" front "$2"; }
@@ -144,7 +153,7 @@ cube="1366 540" title="446 426" window="446 550" ground="300 800"
 
 part_menu() {
   # placed by hand: where a new one goes depends on how long it takes to start
-  # as suns wherever they fit: the cube's is too long for one by itself
+  # the ring is chosen here (as shipped a menu is a list: part list), wherever it fits: the cube's is too long by itself
   run --change menu.form=1 --do 'app.start test-alpha' --do 'app.move slab.1 296 446' --do 'thing.start cube'
   await "the app is there" plane "slab.1 running"
   await "the cube is there" things "thing.2 at"
@@ -189,6 +198,54 @@ part_menu() {
   rests "with the menu open"
   pick "row Close"
   gone "Close did not close the cube" thing.2
+  alive
+}
+
+# the list a dock key of several windows opens: a row goes, the close key closes one, Esc and the key shut it
+part_list() {
+  local x y
+  mkdir -p "$XDG_STATE_HOME/omaplane"
+  printf 'test-mail.desktop\tapp.start test-mail.desktop\tMail App\n' >"$XDG_STATE_HOME/omaplane/dock"
+  run --do 'app.start test-mail' --do 'app.start test-mail' --do 'app.start test-mail'
+  await "three windows" dock "[Mail App:3*"
+  until_ "they run" "slab.3 running"
+  sleep 1
+  settle
+  tap_key "Mail App"
+  await "a list" menu "open true kind dock form list"
+  has "a row by its title, the shared ending gone" menu "[row Inbox "
+  has "and one more" menu "[row New window "
+  sleep 0.5
+  rests "with the list open"
+  grim "$dir/list.png"
+  tap_key "Mail App"
+  closed "the key pressed again"
+  tap_key "Mail App"
+  await "again" menu "open true"
+  sleep 0.45
+  tap -k Escape
+  closed "Esc"
+  tap_key "Mail App"
+  await "again" menu "open true"
+  sleep 0.45
+  pick "close Invoice for October"
+  await "the close key closes it" dock "[Mail App:2*"
+  has "the list stays" menu "open true kind dock"
+  [[ "$(last menu)" != *"row Invoice"* ]] || fail "the closed one is still listed: $(last menu)"
+  sleep 0.45
+  pick "row Inbox"
+  closed "a row"
+  await "a row goes to its window" plane "keys=slab."
+  settle
+  # by keys: the dock's, then the list's
+  press -M logo -k d -m logo
+  await "the dock has the keys" dock "keys true"
+  tap -k Return
+  await "Enter: the list" menu "open true kind dock form list"
+  sleep 0.45
+  tap -k Down
+  tap -k Return
+  closed "Enter on a row"
   alive
 }
 
@@ -547,4 +604,4 @@ part_clock() {
   rests "with the clock closed again"
 }
 
-checks front "$@" -- search menu dock kept clock
+checks front "$@" -- search menu list dock kept clock

@@ -690,10 +690,11 @@ Right click (pressed and let go without moving; a right drag still turns the vie
 - empty ground: look, night or day, undo, redo, search apps, home view, lean, full screen.
 
 A right click inside an app's window is the app's. The `Menu` key or `Shift+F10` opens one while no app has the
-keys. A short menu is a **sun**: rows as rays, the chosen one level at the right; wheel, arrows and `Tab` turn
-it, `Enter`, the centre or a second click where you asked takes it. A submenu is a ring slice lying over the
-rim: it comes when its row rests level or under the pointer; `Right` or a click goes in, `Left` or `Esc` out.
-A long one is a list with the submenu beside it (`menu.form`: list, sun, or sun while it stays readable).
+keys. A menu is a **list**, its submenus beside their rows: `↑` `↓`, the wheel or the pointer choose, `Enter`
+or a click takes, `Right` goes into a submenu, `Left` or `Esc` out. The setting `menu.form` makes it a **sun**
+instead (`Sun`; `Auto`: while it stays readable): rows as rays, the chosen one level at the right, turned by
+wheel, arrows and `Tab`, taken by `Enter`, the centre or a second click where you asked, submenus as ring
+slices over the rim.
 `Esc` or a press elsewhere closes it and does nothing else; its rows' shortcuts work while it is open. Every row
 is an action, so `Ctrl+Z` takes back what it did. A new action needs one row in `src/menu_rows.blood`.
 
@@ -741,7 +742,9 @@ desktop entry, app id or name. It is one component of the HUD (below).
 - **Asking:** an app that asks for attention and is not in use has a plate of the accent under its icon, and a
   dot on its bar. It stays still, until it has the keys.
 - **Press:** not open: starts it, as the search does. Open: the view flies to it and it gets the keys; a maximised
-  one fills the view again. Already in use and all in view: back to where you were. Several windows: the menu lists them by title.
+  one fills the view again. Already in use and all in view: back to where you were. Several windows: a list over the key, a row a window by its title (without the ending they all share, as the app's
+  name), the one in use ticked, a minimised one said; the close key at the end of the row pointed at closes that
+  window and the list stays; then "New window". The key pressed again shuts it.
 - **Middle press:** one more. **Right press:** the object's own menu rows, then New window and Keep in dock or
   Remove from dock.
 - **Drag** a key to order the row; drop an open app among the kept ones to keep it.

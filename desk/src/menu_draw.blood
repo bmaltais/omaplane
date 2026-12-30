@@ -4,6 +4,15 @@ namespace desk.scene
 
 const MENU_EDGE: f32 = 8.0
 const MENU_TEXT: f32 = 13.0
+/// The most a list is wide: a longer title or row is cut.
+const LIST_WIDE: f32 = 320.0
+/// The room of a row's close key, and how far a list opened from a key of the HUD stands off its component.
+const CLOSE_ROOM: f32 = 22.0
+/// The hub's lines: how far apart, and how wide the outer ones and the middle one may be inside its face.
+const HUB_LINE: f32 = 17.0
+const HUB_WIDE: f32 = 82.0
+const HUB_ONE: f32 = 92.0
+const OVER_GAP: f32 = 8.0
 /// The list's row, head and line between groups.
 const LIST_ROW: f32 = 28.0
 const LIST_HEAD: f32 = 34.0
@@ -24,6 +33,8 @@ pub const AT_SUB: u32 = 1
 pub const AT_DISK: u32 = 2
 pub const AT_SUB_DISK: u32 = 3
 pub const AT_CENTRE: u32 = 4
+/// The close key at a row's end.
+pub const AT_CLOSE: u32 = 5
 
 /// Where something of the menu is, for the pointer: a box turned about its middle, or a slice of a ring.
 @derive(Copy)
@@ -71,6 +82,10 @@ pub struct MenuShown {
     pointed: Option<(u32, u64)> = .None
     night: bool = false
     tinted: bool = true
+    /// Opened from a key of this component of the HUD: a list stands centred on `at`, clear of it.
+    over: Option<engine.geom.Rect> = .None
+    /// The pointer is on the close key of the row it points at.
+    on_close: bool = false
 }
 
 fn width(mut ty: engine.text.Type, text: str, size: f32, weight: u32) -> f32 needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
@@ -193,10 +208,16 @@ fn list_size(mut ty: engine.text.Type, title: str, rows: [MenuRow]) -> (f32, f32
     let names: f32 = 0.0
     for i in 0..rows.len() {
         let key = width(mut ty, rows[i].cap, MENU_TEXT, 600)
-        names = std.f32.max(names, width(mut ty, rows[i].name, MENU_TEXT, 700) + std.f32.max(key, 10.0))
+        names = std.f32.max(names, width(mut ty, rows[i].name, MENU_TEXT, 700) + std.f32.max(key, 10.0) + end_of(mut ty, rows[i]))
     }
-    let w = std.f32.ceil(std.f32.max(std.f32.max(names + 74.0, width(mut ty, title, MENU_TEXT, 700) + 40.0), 190.0))
+    let w = std.f32.ceil(std.f32.min(std.f32.max(std.f32.max(names + 74.0, width(mut ty, title, MENU_TEXT, 700) + 40.0), 190.0), LIST_WIDE))
     (w, LIST_HEAD + row_at(rows, rows.len() - 1) + LIST_ROW + 8.0)
+}
+
+/// The room a row's note and close key take at its end.
+fn end_of(mut ty: engine.text.Type, r: MenuRow) -> f32 needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+    let note: f32 = if r.note.is_empty() { 0.0 } else { width(mut ty, r.note, MENU_TEXT, 500) + 10.0 }
+    note + if r.closes.is_empty() { 0.0 } else { CLOSE_ROOM }
 }
 
 /// One list: its title and rows, the groups apart.
@@ -206,16 +227,9 @@ fn Scene.column(mut sc: Scene, mut ty: engine.text.Type, look: desk.look.Look, r
     let face = sc.card.slab(under, r, radius, 0.0, -under.z, look.panel.edge, engine.palette.RAISED, look.made.panel)
     let on = face.on()
     out.shades.push(Shade { r, radius, slice: .None })
-    let _ = sc.card.text(mut ty, on, title, MENU_TEXT, 700, r.x + 14.0, r.y + 22.0, engine.palette.MUTE)
+    let head: str = cut_to(mut ty, title, MENU_TEXT, 700, r.w - 28.0)
+    let _ = sc.card.text(mut ty, on, head, MENU_TEXT, 700, r.x + 14.0, r.y + 22.0, engine.palette.MUTE)
     sc.card.rect(on, engine.geom.rect(r.x + 10.0, r.y + LIST_HEAD - 4.0, r.w - 20.0, 1.0), 0.0, engine.palette.LINE)
-    let groups = spans(rows)
-    if v.tinted && groups.len() > 1 {
-        for g in 0..groups.len() {
-            let top = r.y + LIST_HEAD + row_at(rows, groups[g].0)
-            let tall = row_at(rows, groups[g].1) + LIST_ROW - row_at(rows, groups[g].0)
-            sc.card.rect(on, engine.geom.rect(r.x + 4.0, top, r.w - 8.0, tall), 9.0, engine.palette.SECTION + (g % 3).to_u32())
-        }
-    }
     for i in 0..rows.len() {
         let line = engine.geom.rect(r.x + 6.0, r.y + LIST_HEAD + row_at(rows, i), r.w - 12.0, LIST_ROW)
         let cy = line.cy()
@@ -224,21 +238,45 @@ fn Scene.column(mut sc: Scene, mut ty: engine.text.Type, look: desk.look.Look, r
         }
         let here = lit is .Some(k) && k == i
         if here || (v.pointed is .Some(p) && p.0 == what && p.1 == i) {
-            // on the bare face, not on a group's colour, which accent text is not read on
             sc.card.rect(on, line, 7.0, engine.palette.RAISED)
             sc.card.rect(on, line, 7.0, engine.palette.TINT)
         }
         if here { sc.card.rect(on, engine.geom.rect(line.x + 1.0, cy - 8.0, 3.0, 16.0), 1.5, engine.palette.ACCENT_TEXT) }
-        let colour = if !rows[i].on { engine.palette.DISABLED } else if here { engine.palette.ACCENT_TEXT } else { engine.palette.INK }
+        let colour = if !rows[i].on { engine.palette.DISABLED } else if here { engine.palette.ACCENT_TEXT } else if rows[i].quiet { engine.palette.MUTE } else { engine.palette.INK }
         if rows[i].mark { sc.tick(on, line.x + 14.0, cy) }
         let weight: u32 = if here { 700 } else { 500 }
-        let _ = sc.card.text(mut ty, on, rows[i].name, MENU_TEXT, weight, line.x + 26.0, cy + 4.5, colour)
+        let right = line.x + line.w
+        let tail: f32 = if !rows[i].sub.is_empty() { 24.0 } else if !rows[i].cap.is_empty() { cap_of(mut ty, rows[i]) + 6.0 } else { end_of(mut ty, rows[i]) + 8.0 }
+        let name: str = cut_to(mut ty, rows[i].name, MENU_TEXT, weight, line.w - 26.0 - tail)
+        let _ = sc.card.text(mut ty, on, name, MENU_TEXT, weight, line.x + 26.0, cy + 4.5, colour)
+        let closes = !rows[i].closes.is_empty()
+        if !rows[i].note.is_empty() {
+            let end = right - if closes { CLOSE_ROOM + 8.0 } else { 8.0 }
+            let from = end - width(mut ty, rows[i].note, MENU_TEXT, 500)
+            let _ = sc.card.text(mut ty, on, rows[i].note, MENU_TEXT, 500, from, cy + 4.5, engine.palette.MUTE)
+        }
         if !rows[i].sub.is_empty() {
             sc.arrow(on, line.x + line.w - 10.0, cy, colour)
         } else if !rows[i].cap.is_empty() {
             sc.key_on(mut ty, on, rows[i].cap, line.x + line.w - 6.0, cy, if rows[i].on { engine.palette.INK } else { engine.palette.DISABLED })
         }
         out.spots.push(MenuSpot { what, row: i, x: line.cx(), y: cy, hw: line.w * 0.5, hh: LIST_ROW * 0.5 })
+        // over its row, so the pointer finds it first
+        if closes {
+            let x = right - 14.0
+            let pointed = v.pointed is .Some(p) && p.0 == what && p.1 == i
+            if here || pointed {
+                if pointed && v.on_close {
+                    let disc = engine.geom.round(x, cy, 10.0)
+                    sc.card.rect(on, disc, 10.0, engine.palette.RAISED)
+                    sc.card.ring(on, disc, 10.0, 1.0, engine.palette.OUTLINE)
+                }
+                let ink = if pointed && v.on_close { engine.palette.INK } else { engine.palette.MUTE }
+                sc.card.line(on, x - 3.5, cy - 3.5, x + 3.5, cy + 3.5, 1.5, ink)
+                sc.card.line(on, x - 3.5, cy + 3.5, x + 3.5, cy - 3.5, 1.5, ink)
+            }
+            out.spots.push(MenuSpot { what: AT_CLOSE, row: i, x, y: cy, hw: 11.0, hh: 11.0 })
+        }
     }
 }
 
@@ -253,6 +291,14 @@ fn list_place(at: [f32; 2], size: (f32, f32), w: f32, h: f32) -> engine.geom.Rec
     let down = at[1] - LIST_HEAD - LIST_ROW * 0.5
     let y = if down + size.1 <= h - MENU_EDGE { down } else { at[1] + LIST_ROW * 0.5 + 8.0 - size.1 }
     engine.geom.rect(std.f32.round(kept_in(x, size.0, w)), std.f32.round(kept_in(y, size.1, h)), size.0, size.1)
+}
+
+/// Where a list goes that is opened from a key of the component `panel`: centred on `x`, above it, or under it
+/// where there is no room above.
+pub fn over_place(x: f32, panel: engine.geom.Rect, size: (f32, f32), w: f32, h: f32) -> engine.geom.Rect {
+    let above = panel.y - OVER_GAP - size.1
+    let y = if above >= MENU_EDGE { above } else { panel.y + panel.h + OVER_GAP }
+    engine.geom.rect(std.f32.round(kept_in(x - size.0 * 0.5, size.0, w)), std.f32.round(kept_in(y, size.1, h)), size.0, size.1)
 }
 
 /// Where the submenu of the list `r` goes: beside it, level with its row `down` px under the top.
@@ -270,7 +316,8 @@ fn sun_centre(at: [f32; 2], room: [f32; 4], w: f32, h: f32) -> [f32; 2] {
 
 /// The plain list just beside the pointer, a submenu beside its row.
 fn Scene.lists(mut sc: Scene, mut ty: engine.text.Type, look: desk.look.Look, rows: [MenuRow], v: MenuShown, w: f32, h: f32, mut out: MenuDrawn) needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
-    let r = list_place(v.at, list_size(mut ty, v.title, rows), w, h)
+    let size = list_size(mut ty, v.title, rows)
+    let r = if v.over is .Some(panel) { over_place(v.at[0], panel, size, w, h) } else { list_place(v.at, size, w, h) }
     let lit = if v.sub is .Some(s) { s.of } else { v.lit }
     sc.column(mut ty, look, r, v.title, rows, .Some(lit), AT_ROW, v, mut out)
     let .Some(s) = v.sub else { return }
@@ -444,17 +491,37 @@ fn Scene.centre(mut sc: Scene, mut ty: engine.text.Type, look: desk.look.Look, c
         let _ = sc.card.label(mut ty, on, shown, MENU_TEXT, 700, false, cx, cy + 25.0, engine.palette.INK)
         return
     }
-    if width(mut ty, shown, MENU_TEXT, 700) <= 84.0 {
-        let _ = sc.card.label(mut ty, on, shown, MENU_TEXT, 700, false, cx, cy, engine.palette.INK)
-        return
+    let lines = hub_lines(mut ty, shown)
+    for i in 0..lines.len() {
+        let y = cy + (i.to_f32() - (lines.len() - 1).to_f32() * 0.5) * HUB_LINE
+        let _ = sc.card.label(mut ty, on, lines[i], MENU_TEXT, 700, false, cx, y, engine.palette.INK)
     }
-    // two lines, cut at the last space that lets the first one in
-    let cut = 0u64
-    for i in 0..shown.len() {
-        if shown.byte(i) == 32 && width(mut ty, shown[0..i].clone(), MENU_TEXT, 700) <= 90.0 { cut = i }
+}
+
+/// `text` as the hub's lines: at most three, each inside the round face, the last one cut.
+fn hub_lines(mut ty: engine.text.Type, text: str) -> Vec<str> needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+    if width(mut ty, text, MENU_TEXT, 700) <= HUB_ONE { return [text.clone()] }
+    let out: Vec<str> = []
+    let rest: str = text.trim().clone()
+    while !rest.is_empty() && out.len() < 3 {
+        let room = if out.len() == 1 { HUB_ONE } else { HUB_WIDE }
+        if out.len() == 2 || width(mut ty, rest, MENU_TEXT, 700) <= room {
+            out.push(cut_to(mut ty, rest, MENU_TEXT, 700, room))
+            break
+        }
+        // at the last space that lets the line in, else after the last letter that does
+        let space = 0u64
+        for i in 0..rest.len() { if rest.byte(i) == 32 && width(mut ty, rest[0..i].clone(), MENU_TEXT, 700) <= room { space = i } }
+        let at = space
+        if at == 0 {
+            at = rest.len()
+            while at > 0 && width(mut ty, rest[0..at].clone(), MENU_TEXT, 700) > room { at = before(rest, at) }
+        }
+        if at == 0 { break }
+        out.push(rest[0..at].clone())
+        rest = rest[at..rest.len()].trim().clone()
     }
-    let _ = sc.card.label(mut ty, on, shown[0..cut].clone(), MENU_TEXT, 700, false, cx, cy - 8.0, engine.palette.INK)
-    let _ = sc.card.label(mut ty, on, shown[cut..shown.len()].trim().clone(), MENU_TEXT, 700, false, cx, cy + 10.0, engine.palette.INK)
+    out
 }
 
 fn Scene.suns(mut sc: Scene, mut ty: engine.text.Type, look: desk.look.Look, rows: [MenuRow], v: MenuShown, lift: f32, overlap: f32, w: f32, h: f32, mut out: MenuDrawn) needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
@@ -512,7 +579,7 @@ pub fn Scene.menu(mut sc: Scene, mut ty: engine.text.Type, look: desk.look.Look,
         // placed above the floor; the page itself is the window's
         sc.suns(mut ty, look, rows, v, lift, overlap, w, low(v, h), mut out)
     } else {
-        sc.lists(mut ty, look, rows, v, w, low(v, h), mut out)
+        sc.lists(mut ty, look, rows, v, w, if v.over.is_some() { h } else { low(v, h) }, mut out)
     }
     sc.shade(look, w, h)
     out

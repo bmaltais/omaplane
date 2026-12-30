@@ -40,6 +40,10 @@ struct Menu {
     /// Where it was asked for, window px, and how far down the window it may lie (0: all of it).
     at: [f32; 2] = [0.0, 0.0]
     floor: f32 = 0.0
+    /// The component of the HUD whose key opened it, for a list to stand over.
+    over: Option<engine.geom.Rect> = .None
+    /// The pointer is on a row's close key.
+    on_close: bool = false
     sun: bool = false
     /// Running: the lit row is this modulo the rows.
     turn: i64 = 0
@@ -221,6 +225,8 @@ fn Page.menu_show(mut p: Page, kind: str, title: str, move rows: Vec<desk.scene.
     let h = p.above_dock()
     let habit = p.settings.habit
     let sun = desk.scene.suits_sun(mut p.text, rows, habit.form, habit.overlap, w, h)
+    // a ray has no end to say it at
+    if sun { for r in mut rows { if !r.note.is_empty() { r.name = "${r.name} · ${r.note}" } } }
     let turn = 0u64
     // the sun opens with the last choice for this kind of thing at the right
     if sun {
@@ -287,6 +293,19 @@ fn Page.menu_take_lit(mut p: Page) needs { host.wire.Wire, host.wire.Server, std
 }
 
 fn is_key(cap: str, typed: (u32, u32)) -> bool { !cap.is_empty() && desk.scene.key_of(cap) == typed }
+
+/// Closes the window of row `i` as its bar's key does; the list stays with the other windows.
+fn Page.menu_shut(mut p: Page, i: u64) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    if i >= p.v.front.menu.rows.len() || p.v.front.menu.rows[i].closes.is_empty() { return }
+    let name: str = p.v.front.menu.rows[i].closes.clone()
+    p.v.front.menu.rows.retain { r => r.closes != name }
+    p.v.front.menu.pointed = .None
+    p.v.front.menu.on_close = false
+    p.v.front.menu.turn = 0
+    if !p.v.front.menu.rows.any({ r => r.closes != "" }) { p.menu_close() }
+    p.by_hand(desk.act.call("app.close").word("app", name))
+    p.v.front.old = p.v.front.shown
+}
 
 /// The row whose shortcut this is, submenus and all; true if it was one.
 fn Page.menu_shortcut(mut p: Page, key: u32, mods: u32) -> bool needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
@@ -367,15 +386,20 @@ fn Menu.point(mut m: Menu, at: Option<(u32, u64)>, x: f32, y: f32, now: u64) -> 
         if !far(m.at, x, y, SPOT) { return false }
         m.moved = true
     }
-    let row: Option<(u32, u64)> = if at is .Some(s) && (s.0 == desk.scene.AT_ROW || s.0 == desk.scene.AT_SUB) { .Some(s) } else { .None }
+    // a row's close key is of its row
+    let on_close = at is .Some(s) && s.0 == desk.scene.AT_CLOSE
+    let turned_on = on_close != m.on_close
+    m.on_close = on_close
+    let spot: Option<(u32, u64)> = if at is .Some(s) && s.0 == desk.scene.AT_CLOSE { .Some((desk.scene.AT_ROW, s.1)) } else { at }
+    let row: Option<(u32, u64)> = if spot is .Some(s) && (s.0 == desk.scene.AT_ROW || s.0 == desk.scene.AT_SUB) { .Some(s) } else { .None }
     let fresh = m.pointed != row
     let rests = !fresh && !far(m.rest, x, y, STILL)
     if !rests { m.rest = [x, y] }
-    let changed = fresh
+    let changed = fresh || turned_on
     m.pointed = row
     let by_pointer = m.wait is .Some(w) && w.by_pointer
-    let part = if at is .Some(s) { s.0 } else { desk.scene.AT_CENTRE }
-    let i = if at is .Some(s) { s.1 } else { 0u64 }
+    let part = if spot is .Some(s) { s.0 } else { desk.scene.AT_CENTRE }
+    let i = if spot is .Some(s) { s.1 } else { 0u64 }
     if part == desk.scene.AT_ROW {
         // coming onto the first disk gives it the wheel back
         if m.inside() && fresh { m.sub.back = true }
@@ -421,7 +445,9 @@ fn Page.menu_click(mut p: Page, x: f32, y: f32) needs { host.wire.Wire, host.wir
     }
     let .Some(s) = at else { return }
     if pressed != .Some(s) { return }
-    if s.0 == desk.scene.AT_ROW {
+    if s.0 == desk.scene.AT_CLOSE {
+        p.menu_shut(s.1)
+    } else if s.0 == desk.scene.AT_ROW {
         // a click on the first disk behind a ring that was gone into goes back
         if p.v.front.menu.sun && p.v.front.menu.inside() {
             let of = p.v.front.menu.sub.of
@@ -553,7 +579,7 @@ fn Page.menu_build(mut p: Page, w: f32, h: f32) -> engine.geom.Rect needs { engi
         .None
     }
     let m = p.v.front.menu
-    let shown = desk.scene.MenuShown { title: m.title.clone(), sun: m.sun, at: m.at, floor: m.floor, lit: m.lit(), turned: m.turned, sub, pointed: m.pointed, night: p.night, tinted: habit.tint > 0.0 }
+    let shown = desk.scene.MenuShown { title: m.title.clone(), sun: m.sun, at: m.at, floor: m.floor, lit: m.lit(), turned: m.turned, sub, pointed: m.pointed, night: p.night, tinted: habit.tint > 0.0, over: m.over, on_close: m.on_close }
     let lift = habit.lift
     let overlap = habit.overlap
     p.v.front.menu.drawn = p.v.front.scene.menu(mut p.text, look, p.v.front.menu.rows, shown, p.plane.model, seat, mut p.v.front.anim, lift, overlap, w, h)
@@ -579,6 +605,8 @@ fn Page.menu_line(p: Page) -> str {
             "row ${p.v.front.menu.rows[s.row].name}"
         } else if s.what == desk.scene.AT_SUB && p.v.front.menu.sub.up && s.row < p.v.front.menu.rows[p.v.front.menu.sub.of].sub.len() {
             "sub ${p.v.front.menu.rows[p.v.front.menu.sub.of].sub[s.row].name}"
+        } else if s.what == desk.scene.AT_CLOSE {
+            "close ${p.v.front.menu.rows[s.row].name}"
         } else if s.what == desk.scene.AT_CENTRE {
             "centre"
         } else {
