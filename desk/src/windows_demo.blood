@@ -1,0 +1,85 @@
+/// The window layer alone, for checks (`--windows-demo`, tools/screens.sh): a grey window full screen on each
+/// screen, closed when its screen goes and opened again when it comes back, and later a second one over the first.
+/// What the windows hear is said with their numbers. It ends by itself.
+namespace desk.app
+
+const DEMO_NS: u64 = 16000000000
+const COVER_AFTER_NS: u64 = 11000000000
+
+struct DemoWindow { n: u32, screen: str, frames: u64 = 0 }
+
+fn windows_demo() needs { desk.ffi.Win, std.sys.Stdio } fails { std.sys.IoError } {
+    let win = desk.ffi.Win.open(640, 360)
+    if win == 0 {
+        std.sys.Stdio.eprintln("no Wayland compositor")
+        return
+    }
+    // the first window goes: each screen gets one of its own, by name
+    desk.ffi.Win.close(win, desk.ffi.FIRST)
+    let shown: Vec<DemoWindow> = []
+    let began = std.perf.now_ns()
+    let second: u64 = 1
+    let covered = false
+    let ev = desk.ffi.Event { kind: 0, key: 0, ch: 0, code: 0, mods: 0, x: 0.0, y: 0.0 }
+    while std.perf.now_ns() < began + DEMO_NS {
+        desk.ffi.Win.next(win, 100, mut ev)
+        let kind = ev.kind
+        if kind == desk.ffi.SCREENS { demo_screens(win, mut shown)? }
+        for i in 0..shown.len() {
+            let n = shown[i].n
+            if n != ev.window { continue }
+            if kind == desk.ffi.SIZE {
+                std.sys.Stdio.write_out("window $n size ${ev.x.to_u32()}x${ev.y.to_u32()}\n")?
+                desk.ffi.Win.frame_of(win, n)
+                desk.ffi.Win.paint(win, n, 60u8 + (n % 8).to_u8() * 20)
+            } else if kind == desk.ffi.FRAME {
+                shown[i].frames += 1
+                desk.ffi.Win.frame_of(win, n)
+                desk.ffi.Win.paint(win, n, 0u8)
+            } else {
+                let what = if kind == desk.ffi.MOTION { "motion" } else if kind == desk.ffi.LEAVE { "leave" } else if kind == desk.ffi.DOWN { "down" } else if kind == desk.ffi.UP { "up" } else if kind == desk.ffi.CLOSE { "close" } else if kind == desk.ffi.SCALE { "scale" } else { "event $kind" }
+                std.sys.Stdio.write_out("$what: window $n at ${ev.x.to_i32()},${ev.y.to_i32()}\n")?
+            }
+        }
+        let now = std.perf.now_ns()
+        if now >= began + second * 1000000000 {
+            let line: str = ""
+            for i in 0..shown.len() {
+                line.push(" ${shown[i].n}(${shown[i].screen})=${shown[i].frames}")
+                shown[i].frames = 0
+            }
+            std.sys.Stdio.write_out("frames in second $second:$line\n")?
+            second += 1
+        }
+        if !covered && now >= began + COVER_AFTER_NS && !shown.is_empty() {
+            covered = true
+            let screen = shown[0].screen.clone()
+            let n = desk.ffi.Win.add(win, 640, 360, screen, true)
+            std.sys.Stdio.write_out("window $n covers $screen\n")?
+            shown.push(DemoWindow { n, screen })
+        }
+    }
+}
+
+/// A window for each screen that has none, and none for a screen that is gone.
+fn demo_screens(win: u64, mut shown: Vec<DemoWindow>) needs { desk.ffi.Win, std.sys.Stdio } fails { std.sys.IoError } {
+    let screens = desk.ffi.Win.screens(win)
+    std.sys.Stdio.write_out("screens: ${desk.ffi.screens_line(screens)}\n")?
+    let names: Vec<str> = []
+    for i in 0..screens.len() { names.push(screens[i].name.clone()) }
+    for i in 0..shown.len() {
+        if names.contains(shown[i].screen) { continue }
+        desk.ffi.Win.close(win, shown[i].n)
+        std.sys.Stdio.write_out("window ${shown[i].n} closed: ${shown[i].screen} is gone\n")?
+    }
+    shown.retain { s => names.contains(s.screen) }
+    for name in names {
+        let there = false
+        for i in 0..shown.len() { if shown[i].screen == name { there = true } }
+        if there { continue }
+        let n = desk.ffi.Win.add(win, 640, 360, name, true)
+        if n == 0 { continue }
+        std.sys.Stdio.write_out("window $n opened on $name\n")?
+        shown.push(DemoWindow { n, screen: name.clone() })
+    }
+}
