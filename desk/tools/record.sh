@@ -145,7 +145,7 @@ red() { read -r r g b <<<"$1" && [ "$r" -gt 190 ] && [ "$g" -lt 100 ] && [ "$b" 
 ours_left() {
   local p
   for p in $(pgrep -x ffmpeg -r R,S,D,T || true); do
-    ! { grep -qzxF "XDG_RUNTIME_DIR=$dir/run" "/proc/$p/environ"; } 2>/dev/null || return 0
+    ! { grep -qzxF "XDG_RUNTIME_DIR=$OMAPLANE_HEADLESS" "/proc/$p/environ"; } 2>/dev/null || return 0
   done
   return 1
 }
