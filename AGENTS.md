@@ -7,6 +7,7 @@ A plan (the map below) and a working prototype in daily use by the owner. Issues
 - `main` holds what works. Branch off it, open a PR, merge once the checks a change touches pass.
 - Test little. A rule on plain data (places, order, sizes, undo, search, menus, camera, settings) is a unit test in Blood, `verify.property` when it must hold after any run of moves; a window script only for drawing, real apps, outside input, processes or card memory. Run only the `tools/PART.sh` a change touches, once, on the final code. `tools/check.sh` is for a wide change before a release.
 - Windows in tests only through `prototype/blood/tools/headless.sh`, never on the real screen.
+- A release: push a tag `vX.Y.Z` on `main` (README, "Making a release"). The repo is public: nothing private in code, issues or pictures.
 - After a merge that the owner should have: `prototype/blood/tools/publish.sh` puts it where `start.sh` on their computers finds it.
 
 ## Wayfinding operations
