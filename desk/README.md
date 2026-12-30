@@ -582,6 +582,14 @@ onto that ground since moves off.
 
 ## Kept over a restart
 
+***Restart omaplane*** (search, `--do restart`) starts the desk again from the program file as it now is, in the
+same process, with every app and window kept; *Quit* closes the apps as before. When the file at the path the desk
+was started from is another and has been still for a few seconds (looked at once a minute), a notice offers
+*Restart* or *Later*; it says so when the new version cannot keep the apps. The new program is asked for its
+version first (`--words`): one that cannot be run leaves the desk as it is. A notice takes clicks only. Apps left
+in an omaplane of another version are told of at the start, to be closed or left. A restart keeps what a new start
+keeps: not where a single window's view looked, and no window of another computer.
+
 **Your settings** are there again at the next start, with no save to press:
 `$XDG_CONFIG_HOME/omaplane/settings.conf` (else under `~/.config`) holds `look = NAME` when the look is not Moulded,
 and an `id = value` line for each thing you changed, by the ids of `build/desk --list`. A text file: edit it, or
