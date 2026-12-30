@@ -280,6 +280,11 @@ and `Enter` goes into it. A key goes to one place: the app that has the keys, el
 the page's keys. A slab is a part like the others, named `slab.N` (its window's number), pointed at and focused
 as they are. The board's page does not show the slabs; their apps run on and are there again on the desk.
 
+A further window of an app that is on the plane (a message opened in a mail program) comes right beside the window it
+was opened from (that of its process with the keys, else used last), else resting on it, its title bar left in reach.
+If that one had the keys, the new one gets them and the view goes to it, and back when it is closed; with another app
+in use it is only placed.
+
 Every slab has a title bar: the app's icon, name, window title, the keys zoom to fit, minimise and maximize (once
 it has a window) and a close key. The bar is the slab's own material, and the icon is printed on it: it leans, turns, zooms and is covered with
 the bar. Icons are loaded at the size they are seen at (up to 128 px, from the theme's larger file or the SVG),
