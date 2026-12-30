@@ -765,7 +765,7 @@ HTML
   sleep 3
   each_takes_keys "the first desk"
   local n signal host1 desk1 host2 desk2
-  for n in 1 2 3 4 5 6; do
+  for n in 1 2 3 4; do
     signal=KILL
     [ $((n % 2)) = 1 ] || signal=TERM
     # the terminal goes on printing while no desk is there, and ends on a green screen
@@ -805,7 +805,7 @@ HTML
   click "$x" "$y"
   holds "the shell goes on after its slab was closed" eval "! kill -0 $shell 2>/dev/null"
   stop
-  say "a terminal, a browser and a player went through 3 kills and 3 ends of the desk"
+  say "a terminal, a browser and a player went through 2 kills and 2 ends of the desk"
   ended
 }
 

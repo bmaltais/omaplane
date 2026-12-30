@@ -472,7 +472,7 @@ process (systemd.scope(5)), so a killed desk does not take its host along. Two t
 scope (`OOMPolicy`, default `stop`), which a host in a scope of its own would escape. Neither is mended.
 
 **Tried** (`../desk/tools/apart.sh`, parts `own other left stays popup`; RTX 3090, hidden sway): foot, Chrome and
-mpv through six ends of the desk (SIGKILL and SIGTERM by turns): the same three processes and host, three windows,
-each takes keys; a terminal that printed meanwhile shows its last state; descriptors the same after the sixth as
+mpv through four ends of the desk (SIGKILL and SIGTERM by turns): the same three processes and host, three windows,
+each takes keys; a terminal that printed meanwhile shows its last state; descriptors the same after the fourth as
 after the second (host 31, desk 58); no Xid, no validation message. Not tried: the desktop entry itself (nothing
 was started in a real session), hours without a desk.
