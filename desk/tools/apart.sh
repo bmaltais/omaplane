@@ -4,7 +4,7 @@
 # memory a terminal is typed into, scrolled, resized and closed, no half picture is read, 300 sizes leave nothing;
 # a popup menu; a host short of descriptors; the host is the apps' parent, so that a killed one leaves none, and a
 # start it cannot or does not make is told; 100 starts and ends leave nothing; a host outlives its desk and the
-# next desk takes it over, a terminal, a browser and a player as they were and every window where it was; one of another version of the words is
+# next desk takes it over, a desk restarts from within and tells of a new program file, a terminal, a browser and a player as they were and every window where it was; one of another version of the words is
 # left alone; a killed host is followed by another, a few times; and the time from a commit to the desk having it,
 # without and with.
 # About two minutes. Run it under tools/validate.sh to have the Vulkan layer watch the desks.
@@ -946,6 +946,151 @@ part_places() {
   ended
 }
 
+# ---- restarted from within: everything stays; a changed program file and an older host are told of ----
+desks() { grep -c '^socket ' "$dir/desk.log" || true; }
+# until a desk has started after the first $2, and its list stands
+again() { # what, how many there were
+  holds "$1: no new desk: $(tail -3 "$dir/desk.log")" eval "[ \"\$(desks)\" -gt $2 ]"
+  listed_still "$1"
+}
+told() { grep -c 'a new version of omaplane is ready' "$dir/desk.log" || true; }
+asks() { [[ "$(last front)" == *"shown true"*"asks [$1]"* ]]; }
+no_notice() { [[ "$(last front)" != *"shown true"* ]]; }
+# a key of the notice, which is at the top middle: 0 the left one, 1 the right one
+notice_key() { sleep 0.6; click $((965 + 126 * $1)) 126; }
+# the file at the desk's path becomes another, as a publish does it
+replaced_by() { cp "$1" "$dir/next" && chmod +x "$dir/next" && mv "$dir/next" "$dir/omaplane"; }
+own_desk() { # arguments of the desk, run from a copy of the program that is this part's to replace
+  "$dir/omaplane" --demo-sound --stats "$@" >>"$dir/desk.log" 2>&1 &
+  desk=$!
+}
+same_apps() { # what
+  [ "$(hosts_here | tr '\n' ' ')" = "$host " ] || fail "$1: not the same host: $(hosts_here), was $host"
+  [ "$(children "$host")" = "$apps" ] || fail "$1: the apps are others: $(children "$host"), were $apps"
+}
+older_host() { # log
+  [ -d "$XDG_RUNTIME_DIR/omaplane" ] || mkdir -m 700 "$XDG_RUNTIME_DIR/omaplane"
+  timeout 60 python3 -I - "$XDG_RUNTIME_DIR/omaplane" "$1" --host-own fake <<'PY' &
+import os, socket, struct, subprocess, sys
+folder, log = sys.argv[1], sys.argv[2]
+app = subprocess.Popen(["sleep", "600"], start_new_session=True)
+listener = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+listener.bind(f"{folder}/host-{os.getpid()}")
+listener.listen()
+print("listens", app.pid, os.getpid(), file=open(log, "a"))
+while True:
+    desk, _ = listener.accept()
+    desk.send(bytes([1]) + struct.pack("<II", 0x31464D4F, 99) + bytes(8))
+    desk.recv(65536)
+PY
+  others="$others $!"
+}
+part_restart() {
+  started=$(date +%s)
+  export XDG_STATE_HOME=$dir/state OMAPLANE_LOOK_MS=300
+  local host apps n i s
+  cp build/desk "$dir/omaplane"
+  : >"$dir/desk.log"
+  own_desk --do 'app.start test-term' --do 'app.start test-term' --do 'app.start test-cube'
+  holds "not three windows" eval '[ "$(slabs)" = 3 ] && [ "$(shells | wc -l)" = 2 ]'
+  listed_still "the first desk"
+  host=$(own_host)
+  apps=$(children "$host")
+  [ "$(wc -w <<<"$apps")" = 3 ] || fail "not three apps: $apps"
+  # restarted by the desk that started the host itself
+  n=$(desks)
+  ask 'restart omaplane'
+  again "the first restart" "$n"
+  same_apps "the first restart"
+  # arranged by the next desk: one maximised with a border, the keys in it
+  gone_desk KILL
+  own_desk --do 'app.move slab.1 -900 -600' --do 'group.new slab.1' --do 'app.maximize slab.2 on on' --do 'keys.give slab.2'
+  holds "not arranged" eval '[[ "$(plane)" == *" keys=slab.2 "*"large=slab.2 "* ]]'
+  listed_still "arranged"
+  listed >"$dir/before"
+  grim "$dir/restart-before.png"
+  for i in 1 2 3 4 5; do
+    n=$(desks)
+    # the search from inside the app, which has the keys again as it goes
+    wtype -s 300 -M logo -k space -m logo
+    wtype -s 600 -d 15 'restart omaplane' -k Return
+    again "restart $i" "$n"
+    same_list "restart $i"
+    same_apps "restart $i"
+    kill -0 "$desk" 2>/dev/null || fail "restart $i: not the same process"
+    for s in $(shells); do [ "$(tmux -S "$s" list-clients | wc -l)" = 1 ] || fail "restart $i: a shell with other than one terminal"; done
+  done
+  grim "$dir/restart-after.png"
+  ! grep -qzx -- '--do' "/proc/$desk/cmdline" || fail "a one-time argument stays: $(tr '\0' ' ' <"/proc/$desk/cmdline")"
+  say "five restarts: host $host, apps $apps, $(wc -l <"$dir/before") rows as before"
+  # the program file is replaced under the desk: told once, Later keeps it away
+  replaced_by build/desk
+  holds "no notice: $(last front)" asks 'A new version of omaplane is ready'
+  sleep 1
+  grim "$dir/notice.png"
+  notice_key 0
+  holds "Later: still there" no_notice
+  sleep 2
+  [ "$(told)" = 1 ] || fail "told $(told) times"
+  no_notice || fail "told again: $(last front)"
+  replaced_by build/desk
+  holds "no notice for the next file" asks 'A new version of omaplane is ready'
+  n=$(desks)
+  notice_key 1
+  again "the notice's Restart" "$n"
+  same_list "the notice's Restart"
+  same_apps "the notice's Restart"
+  [ "$(stat -Lc %i "/proc/$desk/exe")" = "$(stat -c %i "$dir/omaplane")" ] || fail "not the new file"
+  say "told once, Later kept it away; Restart brought the new file, the apps still open"
+  # one of other words: the notice says that a restart closes the apps
+  printf '#!/bin/sh\necho omaplane words 99\n' >"$dir/script"
+  replaced_by "$dir/script"
+  holds "no notice for other words" asks 'A new version of omaplane is ready'
+  sleep 1
+  grim "$dir/notice-closes.png"
+  notice_key 0
+  # a file that is no program: the old desk stays, and says so
+  echo 'no program' >"$dir/text"
+  replaced_by "$dir/text"
+  sleep 1.5
+  n=$(desks)
+  ask 'restart omaplane'
+  logged "no word of a file that is no program" "$dir/desk.log" 'cannot restart: .*not a program'
+  sleep 1
+  grim "$dir/cannot.png"
+  alive
+  [ "$(desks)" = "$n" ] || fail "a new desk of a file that is no program"
+  same_apps "no program"
+  say "a file that is no program: the desk stays, and says why"
+  others="$others $apps"
+  stop
+  # a waiting host of other words: told of, left when asked, closed when asked
+  older_host "$dir/older.log"
+  logged "the older host does not listen" "$dir/older.log" listens
+  local its app
+  read -r _ app its <"$dir/older.log"
+  others="$others $app"
+  desk_up
+  holds "no word of the older one: $(last front)" asks '1 app still runs in an older omaplane'
+  sleep 0.5
+  grim "$dir/older.png"
+  notice_key 0
+  holds "Leave: still there" no_notice
+  sleep 0.5
+  kill -0 "$its" "$app" || fail "left, but ended"
+  kill "$desk"
+  wait "$desk" 2>/dev/null || true
+  desk_up
+  holds "no word of the older one: $(last front)" asks '1 app still runs in an older omaplane'
+  notice_key 1
+  holds "its app goes on" eval "! kill -0 $app 2>/dev/null"
+  holds "it goes on" eval "! kill -0 $its 2>/dev/null"
+  alive
+  stop
+  say "an older host: told of with its one app, left when asked, closed when asked"
+  ended
+}
+
 # ---- a host that ends under its desk: another, with the kept shells; after a few, the desk itself ----
 part_lost() {
   started=$(date +%s)
@@ -999,6 +1144,6 @@ part_lost() {
 if [ -n "${OMAPLANE_HEADLESS:-}" ]; then checks apart "$@"; fi
 out=${1:-build/apart} status=0
 if [ $# -gt 1 ]; then shift; checks apart "$out" -- "$@"; fi
-(checks apart "$out" -- cube release faults churn foot tear swap subs resize starved popup parent fails starts own other left stays places lost) || status=1
+(checks apart "$out" -- cube release faults churn foot tear swap subs resize starved popup parent fails starts own other left stays places restart lost) || status=1
 (checks apart "$out-time" -- time) || status=1
 exit "$status"
