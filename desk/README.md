@@ -630,6 +630,9 @@ after that has moved, turn it off and on. Check: `tools/login.sh`, with a system
 - **Way back:** *Quit* ends it until the next login, and Omarchy is there underneath. After a crash it comes back
   with the apps that were running; three starts within a minute and it stays down
   (`systemctl --user reset-failed omaplane` lets it start again).
+- **Omarchy's bars** come up after omaplane and stay under it: Hyprland is told so for the running session
+  (`../outside/src/hyprland.blood`, `tools/bars.sh`). `hyprctl reload` forgets it: a shell started again after that
+  shows its bars until omaplane leaves full screen and comes back (`F` twice).
 - **From a text console** (Ctrl+Alt+F3, log in): `systemctl --user disable --now omaplane`.
 - **A desk that runs already** is left to run: the unit's start ends at once. Started by hand beside the unit's, a
   second desk opens, as two started by hand do.

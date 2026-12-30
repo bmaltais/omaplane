@@ -44,8 +44,9 @@ there is no layer for it. It would have to give:
 | `src/window.blood` | the connection, xdg-shell, events, pointer and keys |
 | `src/outer_windows.blood`, `outer_screens.blood` | the windows as a list; each `wl_output`, placed by `xdg_output` |
 | `src/outer_pointer.blood`, `xcursor.blood` | the shape or picture told to the compositor; the cursor theme's files |
+| `src/hyprland.blood` | what only Hyprland is told, at `Win.open`: a bar that comes later stays under our windows |
 | `src/outer_clip.blood` | clipboard and primary selection: data-control, else the core's and primary-selection |
 
 Its tests (`src/*_tests.blood`) need no compositor: the rules on made-up objects, the protocol lists against
 `wayland-scanner` and the C structs against the headers. With a compositor it is `../desk/tools/screens.sh`,
-`window.sh`, `clip.sh`. The tests run with the workspace's (`blood test`).
+`window.sh`, `clip.sh`, `bars.sh` (in a Hyprland). The tests run with the workspace's (`blood test`).

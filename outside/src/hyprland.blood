@@ -1,0 +1,37 @@
+/// What only Hyprland has to be told, on its own socket.
+///
+/// Its full screen windows cover the bars (layer-shell's "top") that are there when they become full screen, but a bar
+/// that comes later is drawn over them, as shipped: at login the session's shell is slower than we are, and it may
+/// be started again at any time. Hyprland has an option for that, set here for the running session alone: no
+/// file of the person's is written, and reading its configuration again (`hyprctl reload`) forgets it.
+namespace outside
+
+const COVER_BARS: str = "eval hl.config({ layers = { allow_new_top_layers_over_existing_fullscreen = false } })"
+/// A Hyprland that is busy is not waited for longer, ms.
+const HYPRLAND_WAIT: i32 = 300
+
+/// Where the Hyprland we run in listens; none under another compositor.
+priv fn hyprland_socket(folder: Option<str>, signature: Option<str>) -> Option<str> {
+    let .Some(run) = folder else { return .None }
+    let .Some(which) = signature else { return .None }
+    if run.is_empty() || which.is_empty() { return .None }
+    .Some("$run/hypr/$which/.socket.sock")
+}
+
+/// Bars that come after our windows stay under them. To be called before the first window; nothing under another
+/// compositor, or a Hyprland without the option.
+priv fn cover_bars() needs { Sys, std.sys.Env, std.sys.Unix, std.sys.Net } {
+    let .Some(path) = hyprland_socket(std.sys.Env.var("XDG_RUNTIME_DIR"), std.sys.Env.var("HYPRLAND_INSTANCE_SIGNATURE")) else { return }
+    let _told: Result<(), std.sys.IoError> = try { tell_hyprland(path, COVER_BARS)? }
+}
+
+/// One command. It is read and done when its answer comes; what that says is no matter.
+priv fn tell_hyprland(path: str, command: str) needs { Sys, std.sys.Unix, std.sys.Net } fails { std.sys.IoError } {
+    let fd = std.sys.Unix.connect(path)?
+    let sent: Result<(), std.sys.IoError> = try { std.sys.Net.send(fd, std.bytes.of_str(command))? }
+    let raw = std.os.into_raw(move fd)
+    // struct pollfd: the socket, then POLLIN
+    let fds: Vec<u64> = [raw.to_u32().to_u64() | (1u64 << 32)]
+    if sent is .Ok(_) { let _ = Sys.poll(mut fds, 1, HYPRLAND_WAIT) }
+    let _ = Sys.close(raw)
+}
