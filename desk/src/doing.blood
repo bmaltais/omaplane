@@ -254,7 +254,7 @@ fn Page.for_app(mut p: Page, id: u32, verb: desk.act.Verb, c: desk.act.Call) -> 
     let slab = p.plane.slab_index(id)
     let no_window: str = "only a window takes keys and has its size asked of it"
     match verb {
-        .AppGo => if o.mat { p.go_group(id) } else { p.visit(id, false) }
+        .AppGo => if o.mat { p.go_group(id) } else if c.is_on("in_place") ?? false { p.visit(id, false) } else { p.go_to(id) }
         .AppFit => p.visit(id, true)
         .AppPark => {
             if c.is_on("on") ?? !o.parked() { p.park(id) } else { p.unpark(id) }
@@ -329,7 +329,7 @@ fn Page.perform(mut p: Page, verb: desk.act.Verb, c: desk.act.Call) -> desk.act.
             // one the desk keeps on hand comes back; anything else is started
             let .Some(id) = p.on_hand(what) else { return p.start_app(what) }
             p.set_open(id, true)
-            p.visit(id, false)
+            p.go_to(id)
         }
         .AppStartOn => p.start_app_on(c.text("host") ?? "", c.text("what") ?? "")
         .AppGo | .KeysGive | .AppClose | .AppAskClose | .AppMaximize | .AppLift | .AppPark | .AppFit | .AppMove | .AppResize | .AppAttention => match p.meant(c) {
@@ -529,15 +529,21 @@ fn Page.take_look(mut p: Page, which: str) -> desk.act.Answer needs { std.sys.Fs
 fn Page.maximize_app(mut p: Page, i: u64, on: Option<bool>) -> desk.act.Answer needs { host.wire.Wire, host.wire.Server } {
     let id = p.plane.slabs[i].id
     let large = p.v.of_plane.is_large(id)
-    if (on ?? !large) == large { return p.answer(id) }
+    // left out: the other of filling the view and not; `on` false also ends the maximise of one that lies
+    let to = on ?? !large
+    if !to {
+        if large || p.plane.maxed(id) { p.unmaximise(id) }
+        return p.answer(id)
+    }
     if large {
-        let _ = p.restore_large()
+        p.keep_maxed(i)
     } else if p.plane.slabs[i].win == 0 {
         return desk.act.no("${p.plane.slabs[i].name} shows no window yet")
     } else if over(p.plane.slabs[i].phase) {
         return desk.act.no("${p.plane.slabs[i].name} has ended")
     } else {
         p.unpark(id)
+        p.keep_maxed(i)
         p.enlarge(i, Filled { maximized: true, fullscreen: false })
         p.give_keys(id)
     }
@@ -586,6 +592,13 @@ fn Page.visit(mut p: Page, id: u32, fit: bool) -> desk.act.Answer needs { std.sy
     p.answer(id)
 }
 
+/// Going to `id`: there, and a maximised window fills the view again.
+fn Page.go_to(mut p: Page, id: u32) -> desk.act.Answer needs { std.sys.Fs, host.wire.Wire, host.wire.Server } {
+    let answer = p.visit(id, false)
+    p.fill_again(id)
+    answer
+}
+
 /// The camera a stop was, in this window.
 fn Page.view_of(p: Page, stop: desk.trail.Stop) -> desk.geom.View {
     let pan_x = stop.x - (p.v.w / 2).to_f32()
@@ -615,7 +628,11 @@ fn Page.go_back(mut p: Page) -> desk.act.Answer needs { std.sys.Fs, host.wire.Wi
     }
     if stop.board != p.v.board { p.show(stop.board) }
     p.fly(p.view_of(stop), .Nothing)
-    if p.plane.slab_index(stop.keys).is_some() && !stop.board { p.give_keys(stop.keys) } else { p.take_keys() }
+    if p.plane.slab_index(stop.keys).is_some() && !stop.board {
+        // going back to another app is going to it
+        if stop.keys != here.keys { p.fill_again(stop.keys) }
+        p.give_keys(stop.keys)
+    } else { p.take_keys() }
     desk.act.done()
 }
 
@@ -682,6 +699,7 @@ priv fn Page.size_app(mut p: Page, i: u64, w: i64, h: i64, from_left: bool, from
     let s = p.plane.slabs[i].clone()
     if s.win == 0 { return desk.act.no("it has no window yet") }
     if p.v.of_plane.is_large(s.id) { return desk.act.no("it fills the view: put it back first (app.maximize)") }
+    if p.plane.maxed(s.id) { return desk.act.no("it is maximised: put it back first (app.maximize)") }
     let at = p.plane.corner(s.id)
     let right = s.right ?? at.0 + s.w
     let bottom = s.bottom ?? at.1 + s.h
