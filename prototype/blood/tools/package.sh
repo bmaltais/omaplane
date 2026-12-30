@@ -19,6 +19,7 @@ cp -r ../values/sets ../values/materials "$lib/values/"
 install -Dm755 tools/package/omaplane "$OMAPLANE_STAGE/usr/bin/omaplane"
 install -Dm644 tools/package/omaplane.desktop -t "$OMAPLANE_STAGE/usr/share/applications"
 install -Dm644 tools/package/omaplane.svg -t "$OMAPLANE_STAGE/usr/share/icons/hicolor/scalable/apps"
+install -m644 ../../LICENSE "$notices/"
 install -m644 "$root"/blood/{LICENSE,THIRD-PARTY-NOTICES.md,UNICODE-LICENSE.txt} "$notices/blood/"
 # the text shaders' notice, which their licence asks to go along
 sed -n '1,/^$/p' ../values/src/slug.wgsl | sed 's|^// \{0,1\}||' >"$notices/slug.txt"

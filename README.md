@@ -53,3 +53,7 @@ Push a tag `vX.Y.Z` on `main`: `.github/workflows/release.yml` builds in an Arch
 ## Credits
 
 Text is drawn with a port of Eric Lengyel's [Slug](https://github.com/EricLengyel/Slug) shaders (MIT). The weather's land is from EOxCloudless 2016 and ESA WorldCover 2021; terms and credits are in [prototype/weather/README.md](prototype/weather/README.md).
+
+## Licence
+
+[MIT](LICENSE). The Slug port keeps its own notice, in `prototype/values/src/slug.wgsl`.
