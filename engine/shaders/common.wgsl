@@ -371,6 +371,8 @@ fn ggx(n: vec3f, v: vec3f, l: vec3f, a: f32) -> f32 {
 // the roughness along and across it, and the highlight's gain. Gain 0: no brushed metal.
 struct Brush { t: vec3f, along: f32, across: f32, gain: f32 }
 var<private> brush: Brush;
+// the roughness of the face being lit (surface.wgsl: `made`), for the movie drawing's mirror; 0: not said
+var<private> face_rough: f32;
 // GGX wider across the grain than along it (`at`, `ab`), the Fresnel term left to the caller.
 fn ggx_brushed(n: vec3f, t: vec3f, v: vec3f, l: vec3f, at: f32, ab: f32) -> f32 {
     let nl = dot(n, l);
