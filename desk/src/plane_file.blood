@@ -1,0 +1,155 @@
+/// The plane's file, a line an object and a line a screen: what the space writes there and reads back.
+namespace desk.app
+
+/// A text with spaces as one word of the file, and back.
+fn as_word(text: str) -> str { text.replace("%", "%25").replace(" ", "%20") }
+
+fn from_word(word: str) -> str { word.replace("%20", " ").replace("%25", "%") }
+
+/// What is to be written: `NAME app A id N KEY VALUE ...`, in the order of use, so that those that float come back
+/// stacked as they were.
+fn Space.written(sp: Space, own: [(u32, [f32; 8])]) -> str {
+    let kept: Vec<Object> = []
+    for c in sp.cards { if !c.window { kept.push(sp.object(c.id)) } }
+    kept.sort_by_key { o => o.used }
+    let out: str = ""
+    for o in kept {
+        let c = sp.card(o.id)
+        out.push("${c.name} app ${c.app_id} id ${o.id} open ${!o.gone} floats ${o.floats} lifted ${o.lifted} x ${whole_px(o.at[0])} y ${whole_px(o.at[1])}")
+        if o.whole().stands { out.push(" half ${whole_px(o.half)}") }
+        for t in own {
+            if t.0 != o.id || t.1 == [0.0; 8] { continue }
+            out.push(" own ")
+            for k in 0..8u64 {
+                if k > 0 { out.push(",") }
+                out.push("${t.1[k]}")
+            }
+        }
+        if o.parked() { out.push(" parked true") }
+        if o.mat {
+            let r = o.outline()
+            out.push(" number ${o.number} tint ${o.tint} w ${whole_px(r.w)} h ${whole_px(r.h)} title ${as_word(c.title)}")
+            // a window's shell may bring it back after this is read: it is kept whether it is there or not
+            let members: str = ""
+            for b in sp.belong { if b.1 == o.id { members.push("${b.0},") } }
+            if !members.is_empty() { out.push(" members $members") }
+        }
+        out.push("\n")
+    }
+    out
+}
+
+/// What a line of the file says that is not the space's to act on: whether it says the object starts closed (from
+/// before settings were kept), and the numbers of its own that an app keeps.
+struct LineSaid { name: str, id: u32, off: bool = false, own: Vec<(u64, f32)> = [] }
+
+/// The objects as they were left. A word that is not understood keeps what it would be without it. What is
+/// not the space's is given back for each line.
+fn Space.recall(mut sp: Space, text: str, tints: u32) -> Vec<LineSaid> {
+    let said: Vec<LineSaid> = []
+    for line in std.text.split(text, "\n") {
+        let words = std.text.split(line, " ")
+        if words.len() < 3 { continue }
+        let name: str = words[0].clone()
+        let .Some(id) = sp.named(name) else { continue }
+        let o = sp.object(id)
+        let parked = false
+        let line_said = LineSaid { name: name.clone(), id }
+        let k: u64 = 1
+        while k + 1 < words.len() {
+            let key: str = words[k].clone()
+            let value: str = words[k + 1].clone()
+            k += 2
+            if key == "open" { o.gone = value == "false" }
+            if key == "floats" {
+                o.floats = value == "true"
+                o.lifted = o.floats
+            }
+            if key == "lifted" { o.lifted = value == "true" }
+            if key == "own" {
+                let numbers = std.text.split(value, ",")
+                for n in 0..std.num.min(numbers.len(), 8) {
+                    let v = std.num.parse_f32(numbers[n]) catch { std.Malformed { .. } => { continue } }
+                    if std.f32.is_finite(v) { line_said.own.push((n, v)) }
+                }
+            }
+            if key == "parked" { parked = value == "true" }
+            // said here before settings were kept: it goes into their file
+            if key == "at_start" && value == "false" { line_said.off = true }
+            if o.mat && key == "title" {
+                let title: str = from_word(value)
+                o.named = sp.name_at(title)
+                for card in mut sp.cards { if card.id == id { card.title = title.clone() } }
+            }
+            if o.mat && key == "members" {
+                for part in std.text.split(value, ",") {
+                    let member = std.num.parse_u32(part) catch { std.Malformed { .. } | std.Overflow { .. } => { continue } }
+                    sp.last_id = std.num.max(sp.last_id, member)
+                    sp.belong.push((member, id))
+                }
+            }
+            if o.mat && (key == "number" || key == "tint" || key == "w" || key == "h") {
+                let v = std.num.parse_f32(value) catch { std.Malformed { .. } => { continue } }
+                if key == "number" { o.number = v.to_u32() }
+                if key == "tint" { o.tint = v.to_u32() % tints }
+                if key == "w" { o.solid[0].rect.w = std.f32.clamp(v, TRAY_LEAST[0], TRAY_MOST) }
+                if key == "h" { o.solid[0].rect.h = std.f32.clamp(v, TRAY_LEAST[1], TRAY_MOST) }
+            }
+            if key == "x" || key == "y" || key == "half" {
+                let v = std.num.parse_f32(value) catch { std.Malformed { .. } => { continue } }
+                if key == "half" { o = o.sized(v) } else { o.at[if key == "x" { 0u64 } else { 1u64 }] = std.f32.clamp(v, -FAR.to_f32(), FAR.to_f32()) }
+            }
+        }
+        if parked {
+            o = o.as_tile()
+            // it was a tile already: nothing shrinks at the start
+            o.fold = 1.0
+        }
+        sp.put(o)
+        if o.floats { sp.raise(id) }
+        said.push(move line_said)
+    }
+    said
+}
+/// A screen that has had a view, and where that looked (`.None`: not said yet): kept under the screen's name while
+/// the desk runs and, in the plane's file, over a restart. Its place in the list, from 1, is its view's key.
+struct Looked { screen: str, at: Option<desk.trail.Stop> = .None }
+
+/// The screens' lines of the plane's file, `@screen NAME x X y Y tilt T zoom Z turn U`. An omaplane from before
+/// them passes such a line over, as it is no object of its plane.
+fn screens_written(looked: [Looked]) -> str {
+    let out: str = ""
+    for k in looked {
+        let .Some(s) = k.at else { continue }
+        out.push("@screen ${as_word(k.screen)} x ${s.x} y ${s.y} tilt ${s.tilt} zoom ${s.zoom} turn ${s.turn}\n")
+    }
+    out
+}
+
+/// The screens a plane's file says were looked from. A number that is not one leaves what it would be without it.
+fn looked_in(text: str) -> Vec<Looked> {
+    let out: Vec<Looked> = []
+    for line in std.text.split(text, "\n") {
+        let words = std.text.split(line, " ")
+        if words.len() < 2 || words[0] != "@screen" { continue }
+        let name = from_word(words[1])
+        let s = desk.trail.Stop { board: false, x: 0.0, y: 0.0, tilt: 0.0, zoom: 1.0, turn: 0.0, keys: 0 }
+        let k: u64 = 2
+        while k + 1 < words.len() {
+            let key: str = words[k].clone()
+            let v = std.num.parse_f32(words[k + 1]) catch { std.Malformed { .. } => { std.f32.NAN } }
+            k += 2
+            if !std.f32.is_finite(v) { continue }
+            if key == "x" { s.x = std.f32.clamp(v, -FAR.to_f32(), FAR.to_f32()) }
+            if key == "y" { s.y = std.f32.clamp(v, -FAR.to_f32(), FAR.to_f32()) }
+            if key == "tilt" { s.tilt = v }
+            if key == "zoom" { s.zoom = std.f32.clamp(v, 0.25, 4.0) }
+            if key == "turn" { s.turn = v }
+        }
+        out.retain { x => x.screen != name }
+        out.push(Looked { screen: name, at: .Some(s) })
+    }
+    out
+}
+
+fn whole_px(v: f32) -> i32 { std.f32.round(v).to_i32() }

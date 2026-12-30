@@ -1,0 +1,152 @@
+/// What each kind of object is made of, and what of the plane needs both the space and the apps: the console's
+/// shape, the windows' keys, a window's size, a name that means an object.
+namespace desk.app
+
+/// A window of `w` by `h` on its slab: the rim round it, the bar above.
+fn window_object(id: u32, w: i64, h: i64) -> Object {
+    Object { id, at: [0.0, 0.0], solid: [Piece { rect: outline(0, 0, w, h), top: desk.scene.TOP }, no_piece()], hover: HOVER, base: desk.scene.TOP }
+}
+
+/// A new thing of the app that says `about` of itself, with its middle at `at`: it stands, on the square it
+/// keeps.
+fn thing_object(id: u32, at: [f32; 2], about: thing.kind.About) -> Object {
+    let o = Object { id, at, solid: [no_piece(), no_piece()], hover: about.hover, base: desk.scene.TOP, stands: true, sizing: Sizing { least: about.least, most: about.most, foot: about.foot, reach: about.reach } }
+    o.built(about.half)
+}
+
+/// The console with its place at `at`, its columns those it starts with.
+fn console_object(at: [f32; 2]) -> Object { console_as(Object { id: CONSOLE_APP, at, solid: [no_piece(), no_piece()], hover: HOVER, base: desk.scene.TOP, hides: true }, desk.scene.first_stand(at)) }
+
+/// The console's object as `on` has it: its solid, and the room it keeps for more columns.
+fn console_as(o: Object, on: desk.scene.Stand) -> Object {
+    let r = desk.scene.desk_footprint(on)
+    let room = desk.scene.room_kept(r, o.at)
+    let solid = desk.scene.console_solid(r)
+    for i in 0..2u64 { solid[i].rect.x += r.x - o.at[0] }
+    let out = o
+    out.solid = solid
+    out.mark = [r.x - o.at[0], r.y - o.at[1]]
+    out.grows = [r.x - room.x, room.x + room.w - r.x - r.w]
+    out
+}
+
+/// The console as its columns are now; a closed one has none.
+fn Plane.shape_console(mut pl: Plane, on: desk.scene.Stand) {
+    let o = pl.space.object(CONSOLE_APP)
+    // a tile keeps what it grows back into as it was
+    if o.gone || o.folded() { return }
+    pl.space.put(console_as(o, on))
+    pl.space.follow(o.id, o.outline())
+}
+
+/// The keys of the windows' bars stand `rise` out of their slabs: what is laid over them rests on those.
+fn Plane.stud_bars(mut pl: Plane, rise: f32) {
+    for i in 0..pl.slabs.len() {
+        let id = pl.slabs[i].id
+        let o = pl.space.object(id)
+        // a tile has no keys
+        if o.parked() { continue }
+        // a maximised one keeps its normal size on the plane, whatever its app has
+        let wide = pl.slabs[i].home().0
+        o.solid[1] = Piece { rect: desk.scene.keys_ground(wide.to_f32()), top: desk.scene.TOP + rise }
+        pl.space.put(o)
+    }
+}
+
+/// Window `id` is `w` by `h` now.
+fn Plane.shape(mut pl: Plane, id: u32, w: i64, h: i64) {
+    let o = pl.space.object(id)
+    let to = o.whole()
+    let slab = window_object(id, w, h).solid[0]
+    // the bar's keys stay while it is as wide: taken and put back they would look like a change of it
+    if to.solid[0].rect.w != slab.rect.w { to.solid[1] = no_piece() }
+    to.solid[0] = slab
+    pl.space.put(o.reshaped(to))
+}
+
+/// Let go of (`Space.drop`); not one that fills the view.
+fn Plane.drop(mut pl: Plane, of: OfPlane, id: u32) { if !of.is_large(id) { pl.space.drop(id) } }
+
+/// The tray `id` (`Space.add_group`), as high as a slab.
+fn Plane.add_group(mut pl: Plane, id: u32, name: str) { pl.space.add_group(id, name, desk.scene.TOP) }
+
+/// Takes `id` off the plane: it, and what there is of its app.
+fn Plane.forget(mut pl: Plane, id: u32) {
+    pl.slabs.retain { s => s.id != id }
+    pl.things.retain { t => t.id != id }
+    pl.own.retain { o => o.id != id }
+    pl.space.forget(id)
+}
+
+/// The object a name means: the one the actions call so, else one with that title or app id, a window's also by
+/// what started it: of several the one the desk keeps on hand, else the newest.
+fn Plane.called(pl: Plane, name: str) -> Option<u32> {
+    if pl.space.named(name) is .Some(id) { return .Some(id) }
+    let out: Option<u32> = .None
+    let kept = false
+    for o in pl.space.objects {
+        // a tray answers to `group.N` alone here: its name is the person's and may be an app's
+        if o.mat { continue }
+        let c = pl.space.card(o.id)
+        let started: str = if pl.slab_index(o.id) is .Some(i) && pl.start_index(pl.slabs[i].start) is .Some(s) { pl.starts[s].id.clone() } else { "" }
+        if (c.title == name || c.app_id == name || started == name || started == "$name.desktop") && (o.hides || !kept) {
+            out = .Some(o.id)
+            kept = o.hides
+        }
+    }
+    out
+}
+
+/// Copies what each window says of itself into the space's cards, and drops the cards of those that are gone.
+/// Called wherever a slab comes or goes, or its title, icon or app changes.
+fn Plane.card_slabs(mut pl: Plane) {
+    let slabs: Vec<u32> = pl.slabs.map { s => s.id }
+    pl.space.cards.retain { c => !c.window || slabs.contains(c.id) }
+    for s in pl.slabs {
+        let card = Card { id: s.id, name: slab_name(s.id), app_id: s.app_id.clone(), title: s.title.clone(), icon: s.icon.clone(), window: true }
+        let found = false
+        for i in 0..pl.space.cards.len() {
+            if pl.space.cards[i].id != s.id { continue }
+            found = true
+            if pl.space.cards[i] != card { pl.space.cards[i] = card.clone() }
+        }
+        if !found { pl.space.cards.push(move card) }
+    }
+}
+
+/// Object `id` as it was: at `at` with that size, or at the nearest free place when something that is not put back
+/// with it (`moving`) has come to lie there.
+fn Plane.back_to(pl: Plane, id: u32, at: [f32; 2], size: [f32; 2], moving: Vec<u32>) -> Object {
+    let o = pl.space.object(id).sized(size[0] * 0.5)
+    if pl.slab_index(id) is .Some(_) {
+        let to = o.whole()
+        to.solid = window_object(id, std.f32.round(size[0]).to_i64(), std.f32.round(size[1]).to_i64()).solid
+        o = o.reshaped(to)
+    }
+    o.at = at
+    if o.gone || o.floats { return o }
+    let others: Vec<Object> = []
+    for b in pl.space.objects { if b.id == id || !moving.contains(b.id) { others.push(b) } }
+    if has_room(others, o) { return o }
+    o.moved(way_among(o, if o.stands { ground_for(others, o) } else { taken_for(others, o) }, 0.0))
+}
+
+/// The corner for a window of `w` by `h` in group `g`: the free place nearest to `near` in or beside its tray where
+/// the tray can grow to hold it. None where there is none.
+fn Plane.free_in_group(pl: Plane, g: u32, id: u32, w: i64, h: i64, near: [f32; 2], aspect: f32, gap: i64) -> Option<(i64, i64)> {
+    let t = pl.space.object(g).outline()
+    let taken = taken_for(pl.space.objects, pl.space.object(id))
+    for b in pl.space.bound { if b.0 != id { taken.push(b.1) } }
+    for b in pl.space.shut_to(g, [id]) { taken.push(b) }
+    taken.push(name_strip(t))
+    let size = outline(0, 0, w, h)
+    let .Some(at) = room_among(taken, size.w, size.h, gap.to_f32(), near, aspect) else { return .None }
+    .Some((at.x.to_i64() + desk.scene.RIM.to_i64(), at.y.to_i64() + desk.scene.BAR.to_i64()))
+}
+
+/// What is drawn as a slab: the windows', and after them the tiles of the other objects.
+fn Plane.slab_ids(pl: Plane) -> Vec<u32> {
+    let out: Vec<u32> = pl.slabs.map { s => s.id }
+    for o in pl.space.objects { if (o.folded() || o.mat) && !o.gone && pl.slab_index(o.id).is_none() { out.push(o.id) } }
+    out
+}

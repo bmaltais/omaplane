@@ -8,9 +8,8 @@ const GAP: i64 = 48
 const LEAST_W: i64 = 80
 const LEAST_H: i64 = 48
 const MOST: i64 = 4096
-/// Windows that get a slab; more wait unseen. And how far from the desk a slab may be taken.
+/// Windows that get a slab; more wait unseen.
 const SLABS: u64 = 64
-const FAR: i64 = 6000
 /// How long a window out of sight gets frame callbacks after it was asked something.
 const WAKE_NS: u64 = 500000000
 
@@ -91,6 +90,8 @@ pub struct Hosted { pid: i32 = 0, link: i32 = -1i32, since: u64 = 0, at_once: u3
 struct Plane {
     /// What the parts show and change.
     model: desk.scene.Model
+    /// The objects and all that is true of them whatever apps there are (space.blood).
+    space: Space
     /// None outside the window: then there is no socket and nothing can be started.
     apps: Option<host.apps.Apps> = .None
     socket: str = ""
@@ -104,16 +105,6 @@ struct Plane {
     mods: Option<(u32, u32, u32, u32)> = .None
     selected: Vec<Vec<str>> = [[], []]
     slabs: Vec<Slab> = []
-    /// All there is on the plane (on_the_plane.blood): where each is, how high, whether it floats. A slab, a
-    /// thing and the console are tied to theirs by their number.
-    objects: Vec<Object>
-    /// What stands out of their tops as a view last built them (lift.blood), the ground they rest on, and whether
-    /// they come to rest at a slant (`rest.form`).
-    studs: Vec<Stud> = []
-    floor: f32 = 0.0
-    slant: bool = true
-    /// What those without a window say of themselves (a window's says its slab).
-    cards: Vec<Card> = []
     /// Apps started that are not on the plane yet: nothing draws or hits them, or keeps room for them.
     coming: Vec<Slab> = []
     /// The apps that are solid things (things.blood), and the lamps given to parts (thing_light.blood).
@@ -132,8 +123,6 @@ struct Plane {
     /// Starts the host did not make, still to be said on standard error.
     complaints: Vec<str> = []
     starts: Vec<Start> = []
-    /// The number of the last slab made.
-    last_id: u32 = 0
     wait_ns: u64 = WAIT_NS
     /// Whether terminals started from now on keep their shells (`app.shells`).
     keeps: bool = true
@@ -173,31 +162,10 @@ struct Plane {
     dragged: Vec<(u32, u32)> = []
     /// Windows that asked for attention, each with the good token it came with, else "" (attention.blood).
     called: Vec<(u32, str)> = []
-    /// Who belongs to which group, `(object, tray)`, kept even while the object is not there yet; and the group
-    /// in use, where a new window opens (0: none; groups.blood).
-    belong: Vec<(u32, u32)> = []
-    current: u32 = 0
-    /// Every name a tray has had, for undo; the first is none (groups.blood).
-    names: Vec<str> = [""]
-    /// The last app given the keys, and the count of uses (lift.blood).
-    using: u32 = 0
-    uses: u32 = 0
-    /// What a hand or an undo moves now (lift.blood).
-    moved: Vec<u32> = []
     /// Slabs put back from filling a view whose app has not answered yet (large.blood).
     leaving: Vec<u32> = []
     /// What the views but the one at hand do with windows (views.blood, `see_away`).
     away: Away = Away {}
-    /// Where those on their way are going (undo.blood): a newcomer keeps off that too.
-    bound: Vec<(u32, engine.geom.Rect)> = []
-    /// How far the rise or the trade of places under way is, 0 to 1, and its seconds (0: none).
-    turn: f32 = 0.0
-    span: f32 = 0.0
-    /// What the heights were last worked out for (lift.blood).
-    stamp: Vec<Stamp> = []
-    passing: Vec<Pass> = []
-    /// A held one's tip has not yet come to what its place asks: the view that holds it draws on until it has.
-    following: bool = false
     /// Heights are to be there at once, for what came back over a restart (noted.blood).
     at_once: bool = false
 }
@@ -312,7 +280,7 @@ fn Plane.outlines(pl: Plane, of: OfPlane) -> Vec<engine.geom.Rect> {
     let off = pl.lifted(of)
     let out: Vec<engine.geom.Rect> = []
     for i in 0..pl.slabs.len() {
-        let r = pl.object(pl.slabs[i].id).drawn()
+        let r = pl.space.object(pl.slabs[i].id).drawn()
         if off == .Some(i) { out.push(engine.geom.rect(r.x, r.y, 0.0, 0.0)) } else { out.push(r) }
     }
     out
@@ -327,7 +295,7 @@ fn Plane.unpin(mut pl: Plane, id: u32) {
 }
 
 /// Puts window `id` with its corner at `x y`, what rides on it along.
-fn Plane.move_window(mut pl: Plane, id: u32, x: i64, y: i64) { pl.move_to(id, [x.to_f32(), y.to_f32()], riders_of(pl.objects, id, pl.floor)) }
+fn Plane.move_window(mut pl: Plane, id: u32, x: i64, y: i64) { pl.space.move_to(id, [x.to_f32(), y.to_f32()], riders_of(pl.space.objects, id, pl.space.floor)) }
 
 /// Reads the apps' windows: makes and drops slabs, sends what was drawn to the card. `near` and `aspect`: what
 /// the view looks at and its width over height, for the place of a new slab.
@@ -425,7 +393,7 @@ fn Plane.sync(mut pl: Plane, of: OfPlane, g: u64, near: [f32; 2], aspect: f32) -
         }
         let large = of.is_large(id) || pl.away.filled.contains(id) || pl.leaving.contains(id) || maxed
         // where an empty slab stands, which its window takes
-        let was = pl.object(id).outline()
+        let was = pl.space.object(id).outline()
         let stood: Option<[f32; 2]> = if pl.slabs[at].near.is_some() { .Some([was.cx(), was.cy()]) } else { .None }
         let grew = !maxed && (pl.slabs[at].w != w || pl.slabs[at].h != height)
         if grew {
@@ -435,18 +403,18 @@ fn Plane.sync(mut pl: Plane, of: OfPlane, g: u64, near: [f32; 2], aspect: f32) -
         }
         let held = pl.slabs[at].right.is_some() || pl.slabs[at].bottom.is_some()
         // the large one's object keeps the size it goes back to
-        let outlined = pl.object(id).outline()
+        let outlined = pl.space.object(id).outline()
         if !large {
             pl.shape(id, w, height)
             // what has shrunk from under a floating one
-            if grew { pl.settle() }
+            if grew { pl.space.settle() }
         }
         // a window that came to an empty slab takes its place, by its own size; one that has grown onto
         // something moves off it; one asked for before it came lands there, or as near as there is room
         let want = stood
         let wish = std.mem.replace(mut pl.slabs[at].wish, .None)
-        let corner = pl.corner(id)
-        let parked = pl.object(id).parked()
+        let corner = pl.space.corner(id)
+        let parked = pl.space.object(id).parked()
         if wish is .Some(asked) && asked.1.0 == corner.0 && asked.1.1 == corner.1 {
             let to = asked.0
             pl.slabs[at].near = .None
@@ -470,14 +438,14 @@ fn Plane.sync(mut pl: Plane, of: OfPlane, g: u64, near: [f32; 2], aspect: f32) -
             out.solid = true
         }
         // the edges said to stay
-        let now = pl.corner(id)
+        let now = pl.space.corner(id)
         let stay: (i64, i64) = (if pl.slabs[at].right is .Some(right) { right - w } else { now.0 }, if pl.slabs[at].bottom is .Some(bottom) { bottom - height } else { now.1 })
         if stay.0 != now.0 || stay.1 != now.1 {
-            pl.move_to(id, [stay.0.to_f32(), stay.1.to_f32()], [])
+            pl.space.move_to(id, [stay.0.to_f32(), stay.1.to_f32()], [])
             out.solid = true
         }
         // a tile's room is its own, and a large one comes back to what it was
-        if !large && !parked { pl.follow(id, outlined) }
+        if !large && !parked { pl.space.follow(id, outlined) }
         let layers: Vec<Layer> = []
         let full = false
         for l in scene.layers {
@@ -542,6 +510,7 @@ fn Plane.sync(mut pl: Plane, of: OfPlane, g: u64, near: [f32; 2], aspect: f32) -
     if !left.is_empty() { out.solid = true }
     pl.slabs = move kept
     for id in left { pl.forget(id) }
+    pl.card_slabs()
     out
 }
 
@@ -680,10 +649,10 @@ fn Plane.quads(pl: Plane, of: OfPlane, far: Vec<u32>, m: [f32; 16], front: [f32;
         // its picture goes as the far face comes
         let shown = 1.0 - bars[i].away
         if shown <= 0.0 { continue }
-        let o = pl.object(slab.id)
+        let o = pl.space.object(slab.id)
         let z = o.z
-        let seen = engine.geom.sheet_matrix(m, o.pose(pl.floor))
-        let corner = pl.corner(slab.id)
+        let seen = engine.geom.sheet_matrix(m, o.pose(pl.space.floor))
+        let corner = pl.space.corner(slab.id)
         let ox = o.origin()[0] + o.off[0]
         let oy = o.origin()[1] + o.off[1]
         // its pictures may be shown at their own size (sharp.blood)
@@ -746,7 +715,7 @@ fn Plane.quads(pl: Plane, of: OfPlane, far: Vec<u32>, m: [f32; 16], front: [f32;
 
 /// Whether slab `id`, lying at this place, would be on what it may not be on. A floating one may be anywhere.
 fn Plane.overlaps(pl: Plane, id: u32, x: i64, y: i64, w: i64, h: i64) -> bool {
-    !pl.object(id).floats && !desk.place.clear(pl.against(id), outline(x, y, w, h), 0.0)
+    !pl.space.object(id).floats && !desk.place.clear(pl.space.against(id), outline(x, y, w, h), 0.0)
 }
 
 /// What the program holds of the apps, on one line, for the checks: each window's size, its place on the plane,
@@ -758,13 +727,13 @@ fn Plane.line(pl: Plane, of: OfPlane, m: [f32; 16], front: [f32; 16], w: f32, h:
         if s.win == 0 { continue }
         let menus: u64 = 0
         for l in s.layers { if l.popup { menus += 1 } }
-        let o = pl.object(s.id)
-        let at = pl.corner(s.id)
+        let o = pl.space.object(s.id)
+        let at = pl.space.corner(s.id)
         out.push(" | ${s.id} ${s.w}x${s.h} at ${at.0},${at.1} menus $menus seen")
         let cx: [i64; 4] = [0, s.w, s.w, 0]
         let cy: [i64; 4] = [0, 0, s.h, s.h]
         let off = pl.lifted(of) is .Some(k) && pl.slabs[k].id == s.id
-        let seen = if off { front } else { engine.geom.sheet_matrix(m, o.pose(pl.floor)) }
+        let seen = if off { front } else { engine.geom.sheet_matrix(m, o.pose(pl.space.floor)) }
         let fit = pl.fit(of, k, seen, w)
         let ox = o.origin()[0] + o.off[0]
         let oy = o.origin()[1] + o.off[1]

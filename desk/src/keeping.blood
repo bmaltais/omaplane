@@ -3,10 +3,32 @@
 /// And the settings' file (settings_file.blood), which is the person's and lies with their configuration.
 namespace desk.app
 
-/// A text with spaces as one word of the file, and back.
-fn as_word(text: str) -> str { text.replace("%", "%25").replace(" ", "%20") }
+/// `Space.written`, with the numbers the things keep.
+fn Plane.written(pl: Plane) -> str { pl.space.written(pl.things.map { t => (t.id, t.state.own) }) }
 
-fn from_word(word: str) -> str { word.replace("%20", " ").replace("%25", "%") }
+/// The objects as they were left: first those an app makes again, then what the space reads of them, then what of
+/// each line is the apps' and the settings'. With the setting `NAME.at_start` off an object starts closed.
+fn Plane.recall(mut pl: Plane, text: str, mut habit: desk.editor.Habit) {
+    for line in std.text.split(text, "\n") {
+        let words = std.text.split(line, " ")
+        if words.len() < 3 { continue }
+        if pl.space.named(words[0]).is_some() { continue }
+        // its app makes it again, under its number
+        let app: str = if words[1] == "app" && words.len() > 4 { words[2].clone() } else { "" }
+        let number = std.num.parse_u32(if app.is_empty() { "" } else { words[4] }) catch { std.Malformed { .. } | std.Overflow { .. } => { continue } }
+        let _ = pl.make_again(app, number)
+    }
+    for line in pl.space.recall(text, desk.colour.ACCENTS) {
+        if pl.thing_index(line.id) is .Some(i) { for n in line.own { pl.things[i].state.own[n.0] = n.1 } }
+        // said here before settings were kept: it goes into their file
+        if line.off { let _ = habit.put("${line.name}.at_start", 0.0) }
+        if habit.get("${line.name}.at_start") is .Some(v) && v < 0.5 {
+            let o = pl.space.object(line.id)
+            o.gone = true
+            pl.space.put(o)
+        }
+    }
+}
 
 /// What of the plane's file was last written: the plane's lines and the screens' (views.blood), and since when
 /// only the screens' have been other than that (0: they are not).
@@ -18,111 +40,7 @@ const LOOKED_WAIT: u64 = 1000000000
 /// When the file is next to be written though nothing happens (0: never).
 fn Written.due(w: Written) -> u64 { if w.since == 0 { 0u64 } else { w.since + LOOKED_WAIT } }
 
-fn Page.kept_now(p: Page) -> Written { Written { plane: p.plane.written(), screens: screens_written(p.looked) } }
-
-/// What is to be written: `NAME app A id N KEY VALUE ...`, in the order of use, so that those that float come back
-/// stacked as they were.
-fn Plane.written(pl: Plane) -> str {
-    let kept: Vec<Object> = []
-    for c in pl.cards { kept.push(pl.object(c.id)) }
-    kept.sort_by_key { o => o.used }
-    let out: str = ""
-    for o in kept {
-        let c = pl.card(o.id)
-        out.push("${c.name} app ${c.app_id} id ${o.id} open ${!o.gone} floats ${o.floats} lifted ${o.lifted} x ${whole_px(o.at[0])} y ${whole_px(o.at[1])}")
-        if o.whole().stands { out.push(" half ${whole_px(o.half)}") }
-        if pl.thing_index(o.id) is .Some(i) && pl.things[i].state.own != [0.0; 8] {
-            out.push(" own ")
-            for k in 0..8u64 {
-                if k > 0 { out.push(",") }
-                out.push("${pl.things[i].state.own[k]}")
-            }
-        }
-        if o.parked() { out.push(" parked true") }
-        if o.mat {
-            let r = o.outline()
-            out.push(" number ${o.number} tint ${o.tint} w ${whole_px(r.w)} h ${whole_px(r.h)} title ${as_word(c.title)}")
-            // a window's shell may bring it back after this is read: it is kept whether it is there or not
-            let members: str = ""
-            for b in pl.belong { if b.1 == o.id { members.push("${b.0},") } }
-            if !members.is_empty() { out.push(" members $members") }
-        }
-        out.push("\n")
-    }
-    out
-}
-
-/// The objects as they were left. A word that is not understood keeps what it would be without it. With the
-/// setting `NAME.at_start` off an object starts closed.
-fn Plane.recall(mut pl: Plane, text: str, mut habit: desk.editor.Habit) {
-    for line in std.text.split(text, "\n") {
-        let words = std.text.split(line, " ")
-        if words.len() < 3 { continue }
-        let name: str = words[0].clone()
-        if pl.named(name).is_none() {
-            // its app makes it again, under its number
-            let app: str = if words[1] == "app" && words.len() > 4 { words[2].clone() } else { "" }
-            let number = std.num.parse_u32(if app.is_empty() { "" } else { words[4] }) catch { std.Malformed { .. } | std.Overflow { .. } => { continue } }
-            if !pl.make_again(app, number) { continue }
-        }
-        let .Some(id) = pl.named(name) else { continue }
-        let o = pl.object(id)
-        let parked = false
-        let k: u64 = 1
-        while k + 1 < words.len() {
-            let key: str = words[k].clone()
-            let value: str = words[k + 1].clone()
-            k += 2
-            if key == "open" { o.gone = value == "false" }
-            if key == "floats" {
-                o.floats = value == "true"
-                o.lifted = o.floats
-            }
-            if key == "lifted" { o.lifted = value == "true" }
-            if key == "own" && pl.thing_index(id) is .Some(i) {
-                let numbers = std.text.split(value, ",")
-                for n in 0..std.num.min(numbers.len(), 8) {
-                    let v = std.num.parse_f32(numbers[n]) catch { std.Malformed { .. } => { continue } }
-                    if std.f32.is_finite(v) { pl.things[i].state.own[n] = v }
-                }
-            }
-            if key == "parked" { parked = value == "true" }
-            // said here before settings were kept: it goes into their file
-            if key == "at_start" && value == "false" { let _ = habit.put("$name.at_start", 0.0) }
-            if o.mat && key == "title" {
-                let title: str = from_word(value)
-                o.named = pl.name_at(title)
-                for card in mut pl.cards { if card.id == id { card.title = title.clone() } }
-            }
-            if o.mat && key == "members" {
-                for part in std.text.split(value, ",") {
-                    let member = std.num.parse_u32(part) catch { std.Malformed { .. } | std.Overflow { .. } => { continue } }
-                    pl.last_id = std.num.max(pl.last_id, member)
-                    pl.belong.push((member, id))
-                }
-            }
-            if o.mat && (key == "number" || key == "tint" || key == "w" || key == "h") {
-                let v = std.num.parse_f32(value) catch { std.Malformed { .. } => { continue } }
-                if key == "number" { o.number = v.to_u32() }
-                if key == "tint" { o.tint = v.to_u32() % desk.colour.ACCENTS }
-                if key == "w" { o.solid[0].rect.w = std.f32.clamp(v, TRAY_LEAST[0], TRAY_MOST) }
-                if key == "h" { o.solid[0].rect.h = std.f32.clamp(v, TRAY_LEAST[1], TRAY_MOST) }
-            }
-            if key == "x" || key == "y" || key == "half" {
-                let v = std.num.parse_f32(value) catch { std.Malformed { .. } => { continue } }
-                if key == "half" { o = o.sized(v) } else { o.at[if key == "x" { 0u64 } else { 1u64 }] = std.f32.clamp(v, -FAR.to_f32(), FAR.to_f32()) }
-            }
-        }
-        if habit.get("$name.at_start") is .Some(v) && v < 0.5 { o.gone = true }
-        if parked {
-            o = o.as_tile()
-            // it was a tile already: nothing shrinks at the start
-            o.fold = 1.0
-        }
-        pl.put(o)
-        if o.floats { pl.raise(id) }
-    }
-}
+fn Page.kept_now(p: Page) -> Written { Written { plane: p.plane.written(), screens: screens_written(p.plane.space.looked) } }
 
 fn state_file(name: str) -> Option<str> needs { std.sys.Env } {
     if std.sys.Env.var("XDG_STATE_HOME") is .Some(dir) && !dir.is_empty() { return .Some("$dir/omaplane/$name") }
@@ -142,7 +60,7 @@ fn Page.read_kept(mut p: Page) needs { std.sys.Env, std.sys.Fs } {
         }
     }
     p.plane.recall(text, mut p.settings.habit)
-    p.looked = looked_in(text)
+    p.plane.space.looked = looked_in(text)
     p.still_things()
     p.layout()
 }

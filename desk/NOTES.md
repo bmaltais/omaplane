@@ -42,7 +42,7 @@ first places), `parts` holds only the page shown, and `Plane.sync` answers one v
 - The console is an app (`console_app.blood`): where it is, whether it is open and floats and how high are its
   object's (on_the_plane.blood), as any window's; `Scene.stand` is where it is drawn. Closed, the mixer is shut and
   the loop does not redial.
-- `console.at_start` off: the console starts closed (keeping.blood).
+- `console.at_start` off: the console starts closed (keeping.blood, `Plane.recall`).
 - `tools/headless.sh` unsets `PULSE_*` and `PIPEWIRE_*`: no hidden desk reaches the person's sound. A check that
   wants sound starts a server of its own and hands it in (`tools/sound.sh`).
 - A part is found again by its name after a relayout: column parts change their numbers when a column comes.
@@ -838,7 +838,7 @@ The owner's rule: the camera stays, the window comes to it; one movement, the sa
   (`tools/check.sh` looks).
 - **Stored** (`prototype/blood-objects2`): `Plane.objects` is the one place for where each is, how high, whether it
   floats and whether it was lifted on purpose. A slab keeps its window, a thing its turn and shape, the console only
-  its sound; all tied by number. `on_the_plane.blood` makes the three kinds and holds the one take, move, let go,
+  its sound; all tied by number. `made.blood` makes the kinds and `on_the_plane.blood` holds the one take, move, let go,
   lift, place and close; a kind branches only where its app has something of its own (a window's resize, keys and
   large view). A closed console stays in the list, `gone`. A large window's object keeps the size it goes back to.
 - **Heights:** the underside of every solid is as far over the ground as its height, so one at rest is at the top of
