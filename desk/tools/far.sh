@@ -104,6 +104,7 @@ END
   # the keys stay with it
   wtype -s 120 -d 15 scroll -k Return
   logged "the scrolling far terminal went as video" "$dir/desk.log" ' video, ready'
+  # shellcheck disable=SC2016 # eval expands it
   holds "no whole picture after it rested" eval 'sleep 0.5; grep "^far picture" "$dir/desk.log" | tail -1 | grep -q "as it is"'
   settle
   grim "$dir/rested.png"
@@ -118,6 +119,7 @@ END
 
   wtype -s 120 -M ctrl d -m ctrl
   gone "the far terminal stayed" slab.1
+  # shellcheck disable=SC2016 # eval expands it
   holds "its far end stayed" eval '[ "$(for p in $(pids); do kill -0 $p 2>/dev/null && echo $p; done | wc -l)" = 1 ]'
 
   # the other far end is killed: its window goes, the desk goes on
