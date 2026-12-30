@@ -113,10 +113,12 @@ fn movie_over(c: vec3f, albedo: vec3f, s: u32, p: vec3f, n_in: vec3f) -> vec3f {
     // light added counts less the nearer the face is to white; what still passes white is cut with the rest
     var out = max(c + select(change, change * saturate(1.15 - c), change > vec3f(0.0)), c * 0.45);
     // one mirror ray for faces that see sideways: the hue of what stands there, in the gloss (it only takes
-    // colour away, so nothing washes out, and a white thing mirrored leaves a white face as it was)
+    // colour away, so nothing washes out, and a white thing mirrored leaves a white face as it was). A rough
+    // face has no mirror image
     let v = g.eye.xyz;
     let way = reflect(-v, n);
-    if way.z < 0.9 {
+    let polish = 1.0 - smoothstep(0.6, 0.85, face_rough);
+    if way.z < 0.9 && polish > 0.0 {
         var t = 1.5;
         var short = 0.0;
         for (var i = 0; i < 24; i++) {
@@ -132,7 +134,7 @@ fn movie_over(c: vec3f, albedo: vec3f, s: u32, p: vec3f, n_in: vec3f) -> vec3f {
                 let past = max(t * 1.18, 1.5);
                 let at = start + way * past;
                 let in_it = mirror_in(at);
-                let gloss = movie.k.w * (0.3 + 0.6 * pow(1.0 - saturate(dot(n, v)), 3.0)) * saturate(in_it / 3.0) * (1.0 - past / 90.0);
+                let gloss = polish * movie.k.w * (0.3 + 0.6 * pow(1.0 - saturate(dot(n, v)), 3.0)) * saturate(in_it / 3.0) * (1.0 - past / 90.0);
                 let seen = clamp(top_at(at.xy, 0.0).rgb * side(in_it) / max(dot(unsrgb(token(10u).rgb), LUMA), 0.02), vec3f(0.0), vec3f(1.0));
                 out = mix(out, out * seen, saturate(gloss));
                 break;
