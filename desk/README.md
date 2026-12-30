@@ -713,7 +713,7 @@ settings app and the file like any other.
 
 **The clock** says the day and the time (`clock.hours`: 24, as shipped, or 12; names in English), in the machine's
 time zone, with `clock.seconds` also the seconds. Shipped shown always at the top middle, also over a maximised app. There it is a **tab**: the screen's
-top edge pushed down, as high as a title bar, with the material and light of the look (`src/clock_draw.blood`;
+top edge pushed down, 26 px high, with the material and light of the look (`src/clock_draw.blood`;
 its outline is `src/tab.blood`, its words and calendar `src/clock.blood`). The title of a maximised window is cut before it, the bar's keys
 stay free, and presses beside its shoulders go to what is under. In another place it is a plate. Over an app's own
 full screen it is gone. A timer on the machine's clock wakes the desk when the minute (or second) turns, for one
