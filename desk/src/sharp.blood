@@ -122,8 +122,8 @@ fn on_pixels(sx: [f32; 4], sy: [f32; 4], w: [f32; 4], at: [[f32; 2]; 4], slack: 
 /// and while it moves only as it falls there, so that it does not step against its slab.
 fn OfPlane.slack(of: OfPlane) -> f32 { if of.gliding { 0.01 } else { 0.5 } }
 
-/// What each window in view is to be asked for, where that is not what it was asked last.
-fn Page.scales(p: Page) -> Vec<(u32, u32)> {
+/// What this view would have each of its windows asked for: the window, that scale, and what it was asked last.
+fn Page.scales(p: Page) -> Vec<(u32, u32, u32)> {
     if p.v.board { return [] }
     let .Some(apps) = p.plane.apps else { return [] }
     let w = p.v.w.to_f32()
@@ -133,7 +133,7 @@ fn Page.scales(p: Page) -> Vec<(u32, u32)> {
     let in_sight = p.in_sight()
     let lifted = p.plane.lifted(p.v.of_plane)
     let .Some(held) = apps.take() else { return [] }
-    let out: Vec<(u32, u32)> = []
+    let out: Vec<(u32, u32, u32)> = []
     for i in 0..p.plane.slabs.len() {
         let slab = p.plane.slabs[i]
         let off = lifted == .Some(i)
@@ -146,7 +146,7 @@ fn Page.scales(p: Page) -> Vec<(u32, u32)> {
         if slab.grid {
             let want = std.num.min(GRID_SCALE, most_scale(slab.w, slab.h))
             // not another for its size either, once it has one
-            if had == host.core.SCALE_ONE && want != had { out.push((slab.win, want)) }
+            out.push((slab.win, if had == host.core.SCALE_ONE { want } else { had }, had))
             continue
         }
         let o = p.plane.object(slab.id)
@@ -158,38 +158,76 @@ fn Page.scales(p: Page) -> Vec<(u32, u32)> {
             seen = seen_scale(desk.geom.sheet_matrix(m, o.pose(p.plane.floor)), desk.geom.rect(at.0.to_f32() + o.off[0], at.1.to_f32() + o.off[1], slab.w.to_f32(), slab.h.to_f32()), w, h)
         }
         // a strip of it at the window's edge, between the points looked at: as it is
-        if seen == 0.0 && in_sight.contains(slab.win) { continue }
+        if seen == 0.0 && in_sight.contains(slab.win) {
+            out.push((slab.win, had, had))
+            continue
+        }
         // straight: the view and the face, or a view square to a leaning one
         let flat = off || (seen != 0.0 && desk.geom.level_in(desk.geom.sheet_matrix(m, o.pose(p.plane.floor))))
         let want = scale_for(had, seen, flat, most_scale(slab.w, slab.h))
-        if want != had { out.push((slab.win, want)) }
+        out.push((slab.win, want, had))
     }
     apps.put(move held)
+    out
+}
+
+/// What one view would have a window asked for: the window, that scale, what it was asked last, and whether the
+/// view shows it.
+@derive(Copy)
+struct Wish { win: u32, scale: u32, had: u32, seen: bool }
+
+/// Takes one more view's wish: a view that shows the window counts over one that does not, and of two alike the
+/// larger scale.
+fn wish_for(mut got: Vec<Wish>, wish: Wish) {
+    for i in 0..got.len() {
+        let old = got[i]
+        if old.win != wish.win { continue }
+        if (wish.seen && !old.seen) || (wish.seen == old.seen && wish.scale > old.scale) { got[i] = wish }
+        return
+    }
+    got.push(wish)
+}
+
+/// What each window is to be asked for over all views, where that is not what it was asked last: the largest
+/// scale of the views that show it (of all views when none does). Nothing while something moves in any of them.
+fn Page.wished(mut p: Page) -> Vec<(u32, u32)> {
+    let back = p.at
+    let busy = false
+    let got: Vec<Wish> = []
+    for v in 0..std.num.max(p.views.len(), 1) {
+        p.turn_to(v)
+        // a window in the hand changes height with its place: it is asked for once it is let go of
+        // nor while drawn back: the apps would draw small for a moment's look
+        if p.moving() || p.v.overview.up || p.v.hands.hold is .Move { .. } { busy = true }
+        let seen = p.in_sight()
+        for s in p.scales() { wish_for(mut got, Wish { win: s.0, scale: s.1, had: s.2, seen: seen.contains(s.0) }) }
+    }
+    p.turn_to(back)
+    let out: Vec<(u32, u32)> = []
+    if !busy { for g in got { if g.scale != g.had { out.push((g.win, g.scale)) } } }
     out
 }
 
 /// After a picture has gone to the screen: what is to be asked is noted, and asked once it has stayed the same
 /// for a moment. While something moves nothing is.
 fn Page.sharp_look(mut p: Page) {
-    // a window in the hand changes height with its place: it is asked for once it is let go of
-    // nor while drawn back: the apps would draw small for a moment's look
-    let want: Vec<(u32, u32)> = if p.moving() || p.v.overview.up || p.v.hands.hold is .Move { .. } { [] } else { p.scales() }
-    let same = want.len() == p.v.sharp.want.len()
-    if same { for i in 0..want.len() { if want[i].0 != p.v.sharp.want[i].0 || want[i].1 != p.v.sharp.want[i].1 { same = false } } }
+    let want = p.wished()
+    let same = want.len() == p.sharp.want.len()
+    if same { for i in 0..want.len() { if want[i].0 != p.sharp.want[i].0 || want[i].1 != p.sharp.want[i].1 { same = false } } }
     if same { return }
-    p.v.sharp.due = if want.is_empty() { 0 } else { p.now() + REST_NS }
-    p.v.sharp.want = move want
+    p.sharp.due = if want.is_empty() { 0 } else { p.now() + REST_NS }
+    p.sharp.want = move want
 }
 
 /// Asks the windows, when it is time.
 fn Page.sharpen(mut p: Page, times: bool) needs { host.wire.Wire, host.wire.Server } {
-    if p.v.sharp.due == 0 || p.now() < p.v.sharp.due { return }
-    let rested = p.v.sharp.due - REST_NS
-    p.v.sharp.due = 0
-    for asked in std.mem.take(mut p.v.sharp.want) {
+    if p.sharp.due == 0 || p.now() < p.sharp.due { return }
+    let rested = p.sharp.due - REST_NS
+    p.sharp.due = 0
+    for asked in std.mem.take(mut p.sharp.want) {
         if times && p.plane.index_of_win(asked.0) is .Some(i) && !p.plane.slabs[i].layers.is_empty() {
-            p.v.sharp.asked.retain { a => a.0 != asked.0 }
-            p.v.sharp.asked.push((asked.0, p.plane.slabs[i].layers[0].pw, rested))
+            p.sharp.asked.retain { a => a.0 != asked.0 }
+            p.sharp.asked.push((asked.0, p.plane.slabs[i].layers[0].pw, rested))
         }
         p.plane.command(.Scale { win: asked.0, scale: asked.1 })
     }
@@ -198,7 +236,7 @@ fn Page.sharpen(mut p: Page, times: bool) needs { host.wire.Wire, host.wire.Serv
 /// For --times: says of each window asked whose new picture has come how long that was from the view's rest.
 fn Page.tell_sharp(mut p: Page) needs { std.sys.Stdio } fails { std.sys.IoError } {
     let still: Vec<(u32, u32, u64)> = []
-    for a in std.mem.take(mut p.v.sharp.asked) {
+    for a in std.mem.take(mut p.sharp.asked) {
         let .Some(i) = p.plane.index_of_win(a.0) else { continue }
         if p.plane.slabs[i].layers.is_empty() || p.plane.slabs[i].layers[0].pw == a.1 {
             still.push(a)
@@ -207,5 +245,5 @@ fn Page.tell_sharp(mut p: Page) needs { std.sys.Stdio } fails { std.sys.IoError 
         let l = p.plane.slabs[i].layers[0]
         std.sys.Stdio.write_out("sharp: slab.${p.plane.slabs[i].id} ${l.pw}x${l.ph} for ${l.w}x${l.h}, ${(std.perf.now_ns() - a.2) / 1000000} ms after rest\n")?
     }
-    p.v.sharp.asked = move still
+    p.sharp.asked = move still
 }
