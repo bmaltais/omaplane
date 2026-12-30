@@ -809,13 +809,24 @@ key, **Start** or **Stop**. A dot on the chip and on a line says that something 
 stop is under way, and for a model that does not fit, which says why; one that failed says so until it runs. It is a
 face over Omarchy's own commands and no more (`omarchy-local-ai status`, `omarchy models start|stop`, `startdgx
 hosts|status|start|stop`), each in a process of its own that the desk never waits for. There is a tab only where
-they are found (`src/models_run.blood`). Open, every machine is asked every 5 seconds; closed, this computer at the
+they are found (`src/models_run.blood`), or Omarchy's usage records (below). Open, every machine is asked every 5
+seconds; closed, this computer at the
 start and every 5 minutes, and no other; hidden by `models.show`, nothing. A read is given up after 20 s ("Does not
 answer"), a stop after 200 s, a start after 25 minutes. A long list scrolls by the wheel; keys: `Up` and `Down`,
 `Enter` or `Space`, `Esc`. A press is not a step of undo, and the search does not start models. A start or stop
 under way goes on when you quit, but where Start at login runs the desk, systemd ends its command with it.
 `OMAPLANE_MODELS=0` leaves it all out, as the hidden sessions do; `tools/models-tab.sh` checks the tab against
 made-up commands, the real ones hidden and without a network.
+
+Its first section, **Subscriptions**, shows the paid ones as Omarchy's agents panel does, and only shows them: each
+one's name and plan, and for each limit window a meter, how much is used and how long until it resets. From 80 %
+used the meter and the figure take the look's accent. A prepaid balance has its own line, several accounts each
+their lines (by the account's name, never its address), kept figures say how old they are, and a lapsed sign-in
+says **Sign in again**; signing in and switching stay in Omarchy. The figures are Omarchy's records
+(`~/.local/state/omarchy/agents/usage`, or under `XDG_STATE_HOME`; `src/usage.blood`), read every 5 seconds while
+the tab is open. When it opens and the newest is older than 5 minutes, `omarchy-agent-usage-update` runs once, given
+up after 2 minutes. Without that folder there is no such section; with it and no tools for local models, the tab
+shows the subscriptions alone.
 
 **Arranging**, by hand:
 
