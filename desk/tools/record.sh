@@ -141,6 +141,14 @@ probe() { ffprobe -v error -select_streams "$1" -show_entries "$2" -of csv=p=0 "
 shot() { ffmpeg -nostdin -loglevel error -y -ss "$2" -i "$1" -frames:v 1 "$3"; }
 colour() { magick "$1" -format "%[fx:int(255*p{$2,$3}.r)] %[fx:int(255*p{$2,$3}.g)] %[fx:int(255*p{$2,$3}.b)]" info:; }
 red() { read -r r g b <<<"$1" && [ "$r" -gt 190 ] && [ "$g" -lt 100 ] && [ "$b" -lt 100 ]; }
+# whether an ffmpeg of this session still runs: other checks and the person have theirs
+ours_left() {
+  local p
+  for p in $(pgrep -x ffmpeg -r R,S,D,T || true); do
+    ! { grep -qzxF "XDG_RUNTIME_DIR=$OMAPLANE_HEADLESS" "/proc/$p/environ"; } 2>/dev/null || return 0
+  done
+  return 1
+}
 # the colours of two pictures at a point, no channel more than 5 apart
 alike() {
   awk -v a="$(colour "$1" "$3" "$4")" -v b="$(colour "$2" "$3" "$4")" \
@@ -301,7 +309,7 @@ wait "$desk" 2>/dev/null || true
 sleep 2
 left=$(probe v stream=duration "$fourth")
 awk -v a="$left" 'BEGIN { exit !(a >= 1.5) }' || fail "after the desk was killed the film has $left s"
-pgrep -x ffmpeg >/dev/null && fail "ffmpeg is left running"
+ours_left && fail "ffmpeg is left running"
 say "desk killed while recording: $left s can be played"
 
 # no ffmpeg
@@ -352,7 +360,7 @@ kill -CONT "$pulse"
 awk -v a="$took" 'BEGIN { exit !(a < 5.5) }' || fail "closing took $took s behind a stuck sound server"
 say "closed behind a stuck sound server in $took s"
 end_desk
-pgrep -x ffmpeg -r R,S,D,T >/dev/null && fail "ffmpeg is left running"
+ours_left && fail "ffmpeg is left running"
 readable "$stuck" 1
 
 # no encoder on the card (an ffmpeg that refuses it) and no sound server, at an odd size that then changes
