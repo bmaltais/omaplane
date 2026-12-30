@@ -13,6 +13,58 @@ const MAP_BYTES: u64 = 32
 const RGBA16F: u32 = 97
 const MOVIE: u64 = std.u64.MAX - 40
 
+/// px of the plane kept beyond the view: what is that near can still light what is seen.
+const MAP_MARGIN: f32 = 160.0
+/// The bounce's gain, how much of a plain face's light it takes first, the mirror's share.
+const BOUNCE_GAIN: f32 = 1.5
+const BOUNCE_TAKE: f32 = 0.6
+const BOUNCE_MIRROR: f32 = 0.9
+
+/// The eight numbers for the card, of the box `lo` to `hi` of the plane, for a map of `w` by `h` texels.
+pub fn map_area(lo: [f32; 2], hi: [f32; 2], w: f32, h: f32) -> [f32; 8] {
+    let wide = hi[0] - lo[0] + 2.0 * MAP_MARGIN
+    let high = hi[1] - lo[1] + 2.0 * MAP_MARGIN
+    // a few sizes of texel, so that zooming changes it now and then, not at each step
+    let texel: f32 = 0.25
+    while wide > (w - 128.0) * texel || high > (h - 128.0) * texel { texel *= 1.4142135 }
+    let snap = 64.0 * texel
+    let x = std.f32.floor((0.5 * (lo[0] + hi[0]) - 0.5 * w * texel) / snap) * snap
+    let y = std.f32.floor((0.5 * (lo[1] + hi[1]) - 0.5 * h * texel) / snap) * snap
+    [x, y, w * texel, h * texel, texel, BOUNCE_GAIN, BOUNCE_TAKE, BOUNCE_MIRROR]
+}
+
+/// The area of a map of this card's size that holds what a window `w` by `h` px sees, through `view`, of the plane
+/// at height `z`; none when it sees none of it.
+pub fn map_seen(z: f32, w: f32, h: f32, view: desk.geom.View) -> Vec<f32> {
+    let ground = desk.geom.at_height(z)
+    let lo: [f32; 2] = [std.f32.MAX, std.f32.MAX]
+    let hi: [f32; 2] = [-std.f32.MAX, -std.f32.MAX]
+    for i in 0..4u64 {
+        let at = desk.geom.meet(ground, 0.0, if i & 1 == 0 { 0.0 } else { w }, if i & 2 == 0 { 0.0 } else { h }, w, h, view)
+        if at is .Some(q) {
+            lo = [std.f32.min(lo[0], q.1), std.f32.min(lo[1], q.2)]
+            hi = [std.f32.max(hi[0], q.1), std.f32.max(hi[1], q.2)]
+        }
+    }
+    if lo[0] > hi[0] { return [] }
+    let a = map_area(lo, hi, MAP_W.to_f32(), MAP_H.to_f32())
+    a.to_vec()
+}
+
+test "the map holds the view and what is near it, and a small move leaves it where it was" {
+    let w = MAP_W.to_f32()
+    let h = MAP_H.to_f32()
+    let a = map_area([0.0, 0.0], [1920.0, 1080.0], w, h)
+    assert a[4] < 1.5 && a[0] <= -MAP_MARGIN && a[1] <= -MAP_MARGIN && a[0] + a[2] >= 1920.0 + MAP_MARGIN && a[1] + a[3] >= 1080.0 + MAP_MARGIN
+    let b = map_area([3.0, 2.0], [1923.0, 1082.0], w, h)
+    assert b[0] == a[0] && b[1] == a[1] && b[4] == a[4]
+    // far out the texels are larger, and it still holds all of it
+    let far = map_area([-4000.0, -2000.0], [6000.0, 4000.0], w, h)
+    assert far[4] > a[4] && far[0] <= -4000.0 - MAP_MARGIN && far[0] + far[2] >= 6000.0 + MAP_MARGIN
+    // on whole steps of 64 texels
+    assert std.f32.abs(far[0] / (64.0 * far[4]) - std.f32.round(far[0] / (64.0 * far[4]))) < 0.001
+}
+
 /// The pipelines that stand in for the plain ones, and those that draw into the map; 0: not made.
 @derive(Copy)
 struct MoviePipes {
@@ -43,7 +95,7 @@ fn Card.ink_now(c: Card) -> u64 {
     if c.lit() { c.lamp.ink } else { c.ink }
 }
 
-/// `area`: where the map lies (movie.blood), none to go without; `changed`: what it shows is not what it was.
+/// `area`: where the map lies (`map_seen`), none to go without; `changed`: what it shows is not what it was.
 fn Card.set_movie(mut c: Card, area: [f32], changed: bool) needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
     if area.len() < 8 {
         if c.t.movie.is_some() {
