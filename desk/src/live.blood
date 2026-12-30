@@ -91,16 +91,22 @@ fn tell(mut said: Map<str, str>, name: str, move now: str) needs { std.sys.Stdio
     let _ = said.insert(name.clone(), move now)
 }
 
+/// Connects what is not: the sound system always, for the tab on the HUD, the players for an open console.
+fn Page.reach_sound(mut p: Page) needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, console.player.Sockets, std.os.Libc } {
+    if p.plane.console_open() { p.mixer.connect() } else { p.mixer.dial() }
+}
+
 /// Takes in what the sound system and the players have said.
 fn Page.hear_sound(mut p: Page) needs { std.sys.Net, std.os.Libc } {
     let said = p.mixer.read()
     if said.columns { p.console_changed() }
-    if said.levels { p.heard.fresh = true }
+    // levels of the console's meters; the tab's own microphone level is its page's alone
+    if said.levels && p.mixer.metering { p.heard.fresh = true }
 }
 
 /// The sound system, at the start: the first picture has what it says.
 fn Page.meet_sound(mut p: Page) needs { std.sys.Env, std.sys.Fs, std.sys.Unix, std.sys.Net, std.sys.Clock, console.player.Sockets, std.os.Libc } {
-    if p.plane.console_open() { p.mixer.connect() }
+    p.reach_sound()
     let end = std.perf.now_ns() + FIRST_WORD_MS * 1000000
     while p.mixer.fd() >= 0 && std.perf.now_ns() < end {
         p.hear_sound()
@@ -207,7 +213,7 @@ fn live(mut p: Page, o: Opts, move films: Vec<Movie>, jobs: std.sync.Channel<Ico
         }
         p.turn_to(p.keys_at)
         for due in [p.sharp.due, p.plane.feed_due(), turning, again, written.due()] { next = sooner(next, due) }
-        // a closed console holds no connection
+        // a closed console holds no connection to the players, and no app's column
         if !p.plane.console_open() && p.mixer.holds() {
             p.mixer.shut()
             p.console_changed()
@@ -227,7 +233,7 @@ fn live(mut p: Page, o: Opts, move films: Vec<Movie>, jobs: std.sync.Channel<Ico
             watched = move files
             desk.ffi.Win.watch(win, watched)
         }
-        if p.mixer.demo || sound_fd >= 0 || !p.plane.console_open() { p.heard.redial = 0 } else if p.heard.redial == 0 { p.heard.redial = std.perf.now_ns() + REDIAL_PERIOD }
+        if p.mixer.demo || sound_fd >= 0 { p.heard.redial = 0 } else if p.heard.redial == 0 { p.heard.redial = std.perf.now_ns() + REDIAL_PERIOD }
         next = sooner(next, p.heard.redial)
         // while icons are being loaded the loop comes round soon to take them
         let ms = wait_ms(next)
@@ -250,7 +256,7 @@ fn live(mut p: Page, o: Opts, move films: Vec<Movie>, jobs: std.sync.Channel<Ico
         }
         if p.heard.redial != 0 && std.perf.now_ns() >= p.heard.redial {
             p.heard.redial = 0
-            p.mixer.connect()
+            p.reach_sound()
         }
         if !filming && meters != 0 && std.perf.now_ns() >= meters {
             if p.mixer.demo { p.plane.model.clock += 1.0 / METER_HZ } else { p.show_levels() }
@@ -401,6 +407,8 @@ fn live(mut p: Page, o: Opts, move films: Vec<Movie>, jobs: std.sync.Channel<Ico
         p.ambient_mind(voices)
         // whether the console is seen anywhere, a thing moves anywhere, and some window can take a picture
         let heard = false
+        // and whether a sound tab is open in one: then the microphone's level is read
+        let listening = false
         let running = false
         let free = false
         for i in 0..p.views.len() {
@@ -419,6 +427,7 @@ fn live(mut p: Page, o: Opts, move films: Vec<Movie>, jobs: std.sync.Channel<Ico
             if p.changed(was, if i == at { seat } else { p.v.seat }) || p.stale() || p.v.apps_old { p.views[i].dirty = true }
             let unseen = p.views[i].waiting && std.perf.now_ns() >= p.views[i].asked_at + UNSEEN_NS
             if !unseen && p.console_in_view() { heard = true }
+            if !unseen && p.v.hud.open == .Some(desk.hud.SOUND) { listening = true }
             if p.things_running() { running = true }
             if !p.views[i].waiting { free = true }
         }
@@ -437,6 +446,7 @@ fn live(mut p: Page, o: Opts, move films: Vec<Movie>, jobs: std.sync.Channel<Ico
         p.mixer.flush()
         // levels are read only while the console is seen
         p.mixer.meter(!p.mixer.demo && heard)
+        p.mixer.sound.listen(listening)
         // made-up meters move only while it plays, real ones when a level has moved
         let still = if p.mixer.demo { p.v.board || p.plane.model.v[desk.scene.PLAYING.to_u64()] == 0.0 } else { !p.heard.fresh }
         if still {

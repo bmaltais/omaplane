@@ -831,7 +831,7 @@ The owner's rule: the camera stays, the window comes to it; one movement, the sa
 
 `console.player` (../apps/console) works the player used last; the desk only greys the keys, shows pause and hands a press
 on. Decisions, all cheap to undo:
-- "Used last" is what was seen since the console was opened: a closed console holds no connection, so it forgets.
+- "Used last" is what was seen since the console was opened: a closed console holds no connection to the bus, so it forgets.
 - The bus is tried once each time the console is opened; a session bus that went is not dialled again.
 - The track's title is not read: the console says nothing on hover, so there is no place for it.
 - A player's `Position` and `Metadata` are passed over unread; nothing of them is in a log.

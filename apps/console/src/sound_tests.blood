@@ -1,0 +1,111 @@
+/// The lists of outputs and inputs, and choosing one, on plain data.
+namespace console.sound
+
+/// A source (or output) as the server lists it; `of`: the output it only hears, else none.
+fn listed(mut o: Out, id: u32, name: str, title: str, of: u32) {
+    o.u32(id)
+    o.str(name)
+    o.str(title)
+    o.spec(3u8, 2u8, 48000u32)
+    o.channels([1u8, 2u8])
+    o.u32(NONE_INDEX)
+    o.volumes([32768u32, 32768u32])
+    o.flag(false)
+    o.u32(of)
+    o.str("")
+    usec(mut o)
+    o.str("driver")
+    o.u32(0u32)
+    o.proplist([])
+    usec(mut o)
+    // the base volume
+    o.tag(86u8)
+    for _ in 0..4u64 { o.bytes.push(0u8) }
+    for _ in 0..3u64 { o.u32(0u32) }
+    // no ports, no active one, no formats
+    o.u32(0u32)
+    o.str("")
+    o.byte(0u8)
+}
+
+fn usec(mut o: Out) {
+    o.tag(85u8)
+    for _ in 0..8u64 { o.bytes.push(0u8) }
+}
+
+test "the inputs are what records: a source that only hears an output is left out" {
+    let o = Out {}
+    listed(mut o, 4u32, "speakers.monitor", "Monitor of Speakers", 2u32)
+    listed(mut o, 5u32, "mic.usb", "Desk microphone", NONE_INDEX)
+    listed(mut o, 6u32, "mic.bare", "", NONE_INDEX)
+    let r = In { bytes: o.bytes.clone() }
+    let found = devices(mut r, false)
+    assert !r.bad && found.len() == 2
+    assert found[0].id == 5u32 && found[0].title == "Desk microphone" && percent(found[0].volumes) == 50.0
+    // one without a description is called by its name
+    assert found[1].title == "mic.bare"
+    // an output keeps the source that hears it
+    let out = Out {}
+    listed(mut out, 2u32, "out.speakers", "Speakers", 4u32)
+    let sinks = devices(mut In { bytes: out.bytes.clone() }, true)
+    assert sinks.len() == 1 && sinks[0].monitor == 4u32
+}
+
+fn device(id: u32, name: str) -> Device { Device { id, name: name.clone(), title: name.clone(), volumes: [65536u32], muted: false, monitor: NONE_INDEX } }
+fn on(id: u32, sink: u32) -> Stream { Stream { id, sink, name: "x", pid: 0, app: 0u64, volumes: [65536u32], muted: false, corked: false } }
+
+/// The command of a message and, after its number, what it says.
+fn sent(o: Out) -> (u32, In) {
+    let r = In { bytes: o.bytes.clone() }
+    let command = r.u32()
+    let _ = r.u32()
+    (command, r)
+}
+
+test "choosing an output makes it the default first and moves what was on the one before, nothing else" {
+    let s = none()
+    s.sinks = [device(1u32, "a"), device(2u32, "b"), device(3u32, "c")]
+    s.default_sink = "a"
+    // the second one was put on c on purpose
+    s.streams = [on(10u32, 1u32), on(11u32, 3u32)]
+    let out = s.choosing(.Output, 2u32)
+    assert out.len() == 2
+    let (command, r) = sent(out[0].clone())
+    assert command == DEFAULT_SINK && r.str() == "b" && !r.more()
+    let (second, m) = sent(out[1].clone())
+    assert second == MOVE_PLAYING && m.u32() == 10u32 && m.u32() == NONE_INDEX && m.str() == "b" && !m.more()
+    assert s.streams[0].sink == 2u32 && s.streams[1].sink == 3u32
+    let now = s.choices(.Output)
+    assert now.len() == 3 && now[1].used && !now[0].used
+}
+
+test "choosing an input moves the recordings of the one before; one that is not there sends nothing" {
+    let s = none()
+    s.inputs = [device(5u32, "desk"), device(6u32, "head")]
+    s.default_source = "desk"
+    s.recorded = [Recording { id: 20u32, source: 5u32 }]
+    assert s.choosing(.Input, 99u32).len() == 0 && s.choosing(.Stream, 6u32).len() == 0
+    let out = s.choosing(.Input, 6u32)
+    assert out.len() == 2
+    let (command, r) = sent(out[0].clone())
+    assert command == DEFAULT_SOURCE && r.str() == "head"
+    let (second, m) = sent(out[1].clone())
+    assert second == MOVE_RECORDING && m.u32() == 20u32
+    assert s.records(6u32) && !s.records(5u32)
+}
+
+test "the microphone is listened to only when asked for or when another records from it" {
+    let s = none()
+    s.raw = 3
+    s.inputs = [device(5u32, "desk")]
+    s.default_source = "desk"
+    assert s.wanted().len() == 0
+    s.metering = true
+    assert s.wanted().len() == 0
+    s.recorded = [Recording { id: 20u32, source: 5u32 }]
+    assert s.wanted().len() == 1
+    s.recorded = []
+    s.metering = false
+    s.listening = true
+    assert s.wanted().len() == 1
+}
