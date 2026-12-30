@@ -342,41 +342,38 @@ version of the link: a published one (`tools/publish.sh`'s folder, `~/.local/sha
 installed package's `omaplane`; no screen or session is needed there.
 
 ssh runs `omaplane --far` there: no window and no card, only our host and the app. The two talk over ssh's input
-and output (`../host/src/far_words.blood`): pictures as the parts that changed or as video, one a window on the way
-at most.
+and output (`../host/src/far_words.blood`): pictures as the box that differs from what the desk has, made small without
+loss (`../host/src/far_pack.blood`), or as video, two a window on the way at most.
 Closing the window ends the app there; a link that ends takes its windows and nothing else, and a start that came
 to nothing says why on its slab. A network that is cut is noticed after some 15 s here; there the app lives on until
 that computer's sshd notices too. The dock starts it there again, or not at all.
 
-**What moves goes as video.** A surface that had large parts (100,000 pixels or more) change three times in quick
-succession goes as H.264 from the system's `libopenh264.so.8` (`openh264` on Arch), coded on the processor; once it
-has rested for 0.2 s it is sent once as it is, whole, so that text and colour are exact. Typing, a caret and a menu
-never go as video. It is used when both computers have the library; without it pictures go as they are, and the log
-says so. A surface's transparency (a window's shadow and round corners) stays as last sent as it is; one whose
-transparency changes is sent as it is.
+**What moves goes as video.** A picture of which 100,000 pixels or more differ goes as H.264 from the system's
+`libopenh264.so.8` (`openh264` on Arch), coded on the processor; 0.3 s after the last such one, what video made of the
+surface is sent once as it is, so that text and colour are exact. Typing, a caret and a menu never go as video. It is
+used when both computers have the library; without it pictures go as they are, and the log says so. A surface's
+transparency (a window's shadow and round corners) stays as last sent as it is; one whose transparency changes is
+sent as it is. While the desk shows an app, it is told to draw its next picture while the one before is on its way.
 
 Not yet: joining an app that already runs, finding other computers' apps in the search, the pointer's shape,
 the clipboard, drag and drop, sound, coding on a graphics card, and picking a link up again. The app draws without
 the card there.
 
-From mini2 (a small old computer, 5 ms away over Tailscale, 2026-12-29), pictures a second, before and with video:
+From mini2 (a small old computer, 3 to 7 ms away, 2026-12-30), foot 1180x836 with lines scrolling and chromium
+1080x780 with a page scrolling, before and after pictures were made small and two were let be on the way:
 
-| | before | with video | on the wire before → with |
+| | pictures a second | key to picture, scrolling | key to picture, at rest |
 |---|---|---|---|
-| foot 1080x858, lines scrolling | 5.4 | 34 | 21 MB/s → 0.24 MB/s |
-| foot, all new at each picture | 4.9 | 38 | 18 MB/s → 0.03 MB/s |
-| chromium 913x1018, paging | 5.4 | 15 to 17 | 21 MB/s → 0.27 MB/s |
-
-A key to its picture is 14 ms either way. A picture as it is takes some 4 MB and 0.2 s there (Tailscale's ssh does
-not compress), so a burst of scrolling starts with two slow pictures and ends with one. What holds chromium back is
-coding there (18 ms a picture, and 8 ms of conversion), not its drawing.
+| foot | 43 → 62 | 32 → 15 ms | 7 → 7 ms |
+| chromium | 35 → 59 | 38 → 32 ms | 212 → 18 ms |
+| chromium, one wheel notch | | | 209 → 50 ms |
 
 `tools/far.sh` checks it with a stand-in `ssh` (needs bwrap, foot, PyGObject with GTK 4 and ImageMagick). `--times`
 prints `far key: N us` (a key to the desk taking the next picture) and each picture's size, whether it was video and
-how long the desk took to make it ready.
+how long the desk took to make it ready. `OMAPLANE_FAR_TIMES=1` in the far end's surroundings prints, for each
+picture, when it was drawn, converted, coded, written and taken (lines that start with `F `).
 
-Over Wi-Fi (3.6 ms away, 2026-12-29): a 1280 by 720 film at 30 a second came at 25, a scrolling terminal at 20. A surface
-past 4096 on a side or 8.3 million pixels always goes as it is.
+A surface past 4096 on a side or 8.3 million pixels always goes as it is.
 
 ## The search
 

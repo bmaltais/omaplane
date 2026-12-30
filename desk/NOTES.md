@@ -1695,6 +1695,18 @@ anything for it.
 - Not tried: a second picture on the way while the first is in flight. Coding and the trip then overlap, which is
   what would take chromium from 15 to some 30.
 
+## Far apps, smoother (2026-12-30, `far-smooth`)
+- **It was the pictures sent as they are.** An app that damages its whole window (chromium, for a counter) sent
+  3.4 MB a key, 0.3 s on the way. `ssh -C` made it worse: zlib on the old computer is slower than the link. Now the far
+  end keeps each surface as it last was, sends only the box that differs, and makes it small itself (`far_pack.blood`:
+  a page of text to about an eighth).
+- **Two on the way did nothing alone:** the app draws only when told (`Taken`), and the desk said so only after it
+  had shown a picture. The far end now tells it itself while there is room (`Guest.release`).
+- Video at the first large difference, not after three large damages: the two whole pictures before it are gone.
+  Only the coded box is inexact on the desk, and only it is sent again at rest.
+- What costs most now: a wheel notch's exact picture at rest (450 KB, after the video one), and coding, 7 to 9 ms
+  of 12 ms of building a picture on mini2 (convert 2).
+
 ## Screens and several windows (2026-12-29)
 
 The layer to the outer compositor (`window.blood`, `outer_windows.blood`, `outer_screens.blood`) knows the screens
