@@ -690,8 +690,15 @@ part_left() {
   holds "no terminal on the shell: $(last apps)" eval '[ "$(slabs)" = 1 ] && [ "$(tmux -S "$(shells)" list-clients | wc -l)" = 1 ]'
   [ "$(own_host)" = "" ] && [ "$(hosts_here | tr '\n' ' ')" = "$host " ] || fail "not the same host: $(hosts_here)"
   kill -0 "$shell" 2>/dev/null || fail "the shell ended"
+  # and the host that was taken over ends under its new desk: another, with the kept shell
+  others="$others $(children "$host")"
+  kill -9 "$host"
+  holds "no new host after one that was taken over" eval '[ -n "$(own_host)" ]'
+  holds "no terminal on the shell of the host that ended" eval '[ -n "$(pgrep -P "$(own_host)" -x foot)" ] && [ "$(tmux -S "$(shells)" list-clients | wc -l)" = 1 ]'
+  kill -0 "$shell" 2>/dev/null || fail "the shell ended with the host"
+  alive
   stop
-  say "a terminal that ended without a desk: a new one on the same shell"
+  say "a terminal that ended without a desk: a new one on the same shell, and on the next host"
   ended
 }
 
@@ -740,7 +747,8 @@ part_stays() {
 <!doctype html><title>keys</title><style>html,body{margin:0;height:100%;background:#f00}</style>
 <body><script>let n=0;addEventListener('keydown',()=>{document.body.style.background=++n%2?'#0f0':'#00f'})</script>
 HTML
-  local browser="$(command -v chromium || command -v google-chrome-stable) --user-data-dir=$dir/chrome --ozone-platform=wayland --password-store=basic --no-first-run --no-default-browser-check --disable-background-networking --disable-component-update --proxy-server=http://127.0.0.1:9 --mute-audio --window-size=800,600 file://$dir/page.html"
+  # its profile holds links, which a build in this folder would trip over: in the session's own, gone with it
+  local browser="$(command -v chromium || command -v google-chrome-stable) --user-data-dir=$OMAPLANE_HEADLESS/chrome --ozone-platform=wayland --password-store=basic --no-first-run --no-default-browser-check --disable-background-networking --disable-component-update --proxy-server=http://127.0.0.1:9 --mute-audio --window-size=800,600 file://$dir/page.html"
   local player="$here/tools/ours.sh mpv --no-config --vo=gpu-next --gpu-context=waylandvk --ao=null --hwdec=auto-safe --loop-file=inf --autofit=640x360 --input-conf=$dir/input.conf $dir/film.mp4"
   # from afar, so that all three are in sight wherever a desk puts them
   local far='view.set 960 540 0 0 0.5'
