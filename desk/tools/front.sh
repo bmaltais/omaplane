@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# The search, the right-click menu and the dock, in hidden sways. What the search finds in which order, what a menu
+# The search, the right-click menu, the dock and the clock, in hidden sways. What the search finds in which order, what a menu
 # holds and where it lies, and the dock's rules are unit tests (src/search_tests.blood, menu_state_tests, dock_tests).
 #   tools/front.sh [OUT]
 # shellcheck disable=SC2329  # the parts are run by name, by window.sh's checks
@@ -499,4 +499,52 @@ edge_key() {
   settle
 }
 
-checks front "$@" -- search menu dock kept
+# ---- the clock: its tab opens over a large app, goes to another month and back, sets, and gives the keys back ----
+clock_spot() { last clock | grep -o "\[$1 [0-9]*,[0-9]*\]" | grep -o '[0-9]*,[0-9]*' | tr , ' '; }
+tap_spot() { local x y; read -r x y <<<"$(clock_spot "$1")"; click "$x" "$y"; settle; }
+part_clock() {
+  : >"$HOME/alpha.log"
+  run --app-wait 5 --do 'app.start test-alpha.desktop'
+  until_ "the app runs" "slab.1 running"
+  settle
+  local x y
+  read -r x y <<<"$(at $(($(of slab.1 1) + $(of slab.1 3) - 37)) $(($(of slab.1 2) - 20)))"
+  click "$x" "$y"
+  await "maximised" plane "large=slab.1 "
+  keys slab.1 "it has the keys"
+  settle
+  click 960 18
+  await "open" clock "open true far 1.0 "
+  keys "" "the clock has the keys"
+  settle
+  grim "$out/clock.png"
+  local month
+  month=$(last clock | sed 's/.* month \[\([^]]*\)\].*/\1/')
+  tap_spot after
+  [[ "$(last clock)" != *"month [$month]"* ]] || fail "another month: $(last clock)"
+  tap_spot today
+  has "today's month again" clock "month [$month]"
+  press -k Next
+  [[ "$(last clock)" != *"month [$month]"* ]] || fail "Page Down: $(last clock)"
+  press -k Home
+  has "Home" clock "month [$month]"
+  tap_spot weeks
+  has "a setting" clock "set false false true false "
+  press -k Escape
+  await "Esc closes it" clock "tab true says "
+  [[ "$(last clock)" != *" open "* ]] || fail "still open: $(last clock)"
+  keys slab.1 "the app has the keys again"
+  has "still large" plane "large=slab.1 "
+  press "z"
+  logged "and what is typed" "$HOME/alpha.log" z
+  [ "$(od -An -c "$HOME/alpha.log" | tr -d ' \n')" = z ] || fail "it was sent $(od -An -c "$HOME/alpha.log" | head -3)"
+  # a press beside it only closes it; closed and still, nothing is drawn
+  click 960 18
+  await "open again" clock "open true far 1.0 "
+  click 300 700
+  await "closed by a press beside it" plane "keys=slab.1 "
+  settle
+  rests "with the clock closed again"
+}
+
+checks front "$@" -- search menu dock kept clock

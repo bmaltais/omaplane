@@ -710,13 +710,21 @@ settings (`dock.show`, `dock.place`, `dock.stays`, `dock.order`, and the same fo
 settings app and the file like any other.
 
 **The clock** says the day and the time (`clock.hours`: 24, as shipped, or 12; names in English), in the machine's
-time zone. Shipped shown always at the top middle, also over a maximised app. There it is a **tab**: the screen's
+time zone, with `clock.seconds` also the seconds. Shipped shown always at the top middle, also over a maximised app. There it is a **tab**: the screen's
 top edge pushed down, as high as a title bar, with the material and light of the look (`src/clock_draw.blood`;
-its outline and words are `src/clock.blood`). The title of a maximised window is cut before it, the bar's keys
+its outline is `src/tab.blood`, its words and calendar `src/clock.blood`). The title of a maximised window is cut before it, the bar's keys
 stay free, and presses beside its shoulders go to what is under. In another place it is a plate. Over an app's own
-full screen it is gone. A timer on the machine's clock wakes the desk when the minute turns, for one picture, and
-only while the clock is up; it is right after sleep and when the time is set (a new time zone: from the next
+full screen it is gone. A timer on the machine's clock wakes the desk when the minute (or second) turns, for one
+picture, and only while the clock is up; it is right after sleep and when the time is set (a new time zone: from the next
 minute).
+
+**Open.** A click on the clock stretches it down (as a plate elsewhere: away from its edge), in the time of a
+flight (`app.flight`; at once with reduced motion), over a large app too: the day and time written out with the
+zone's name, a month with today in the accent, and the settings 24 or 12 hours, seconds, week numbers
+(`clock.weeks`, ISO 8601, a row's Thursday) and the week's first day (`clock.week_starts`). The month's keys, the
+wheel, the arrows and Page Up/Down go to other months; a press on its name or Home comes back to today. A click on
+the header, beside it or `Esc` closes it and the app that had the keys has them again. No appointments.
+Opening is the HUD's (`src/unfold.blood`): another component that opens says its size, spots and content.
 
 **Arranging**, by hand:
 
@@ -760,6 +768,7 @@ real window is a step of `tools/front.sh search`.
 |---|---|
 | `hud.blood`, `hud_list.blood` | where components lie, when one is up, where a dragged one settles; the list of them |
 | `hud_view.blood`, `hud_draw.blood`, `tray.blood`, `keys_row.blood` | the HUD on screen and arranging it; a component's page; a row of action keys |
+| `tab.blood`, `unfold.blood` | a tab's outline and how a component opens; an open one's keys and pointer |
 | `inside.blood`, `pane.blood` | stepping into a thing and the view of it; drawing an app's reading and timeline |
 | `src/settings.blood` | the one table of settings: ids, words, ranges, groups; search |
 | `src/sets.blood`, `look.blood`, `look_parts.blood` | a set file into its numbers; those into one struct of resolved numbers |
