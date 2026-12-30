@@ -42,16 +42,12 @@ fn Past.on_plane(mut past: Past) {
 /// What was there when a gesture or an action began.
 struct Mark { states: Vec<desk.history.State>, settings: u64, apps: u64, last_id: u32 }
 
-/// The page's side of the history.
+/// The page's side of the history: what is the plane's and the person's. The gesture under way is the view's
+/// (`Viewer.mark`).
 struct Past {
     history: desk.history.History = desk.history.History {}
-    /// The gesture under way, and what holds it.
-    mark: Option<Mark> = .None
-    held: u32 = 0
     /// The last thing done, as far as a key that apps and the plane both use asks.
     last: Last = .Plane
-    /// The pointer is in the window.
-    inside: bool = false
     /// What is still on its way back to where it was.
     glides: Vec<Glide> = []
 }
@@ -104,9 +100,9 @@ fn Page.mark(mut p: Page) -> Mark {
 
 /// A tray made while a gesture is held is new to that gesture's mark too, so that its step takes it away again.
 fn Page.marked_too(mut p: Page, id: u32) {
-    let .Some(m) = std.mem.take(mut p.past.mark) else { return }
+    let .Some(m) = std.mem.take(mut p.v.mark) else { return }
     for s in p.shot() { if s is .Object { id: of, .. } && of == id { m.states.push(s) } }
-    p.past.mark = .Some(m)
+    p.v.mark = .Some(m)
 }
 
 /// Makes a step of what changed since `mark`; `run`: what a later one has to be to join it. `glide`: the
@@ -163,7 +159,7 @@ fn run_of(verb: desk.act.Verb, c: desk.act.Call) -> str {
 fn Page.recorded(mut p: Page, verb: desk.act.Verb, c: desk.act.Call) -> desk.act.Answer needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
     // one the desk keeps on hand is closed and opened by a step, as other apps are not
     let stays = (verb == .AppStart && p.on_hand(c.text("what") ?? "").is_some()) || (verb == .AppClose && p.meant(c) is .Ok(id) && p.plane.object(id).hides)
-    if p.past.mark.is_some() || !(records(verb) || stays) { return p.perform(verb, c) }
+    if p.v.mark.is_some() || !(records(verb) || stays) { return p.perform(verb, c) }
     let run = run_of(verb, c)
     // a step of the focused dial: of that one
     if verb == .PartStep && c.text("part").is_none() { run.push(p.name_of(p.v.seat.focus)) }
@@ -175,15 +171,15 @@ fn Page.recorded(mut p: Page, verb: desk.act.Verb, c: desk.act.Call) -> desk.act
 
 /// A button (or a key that does two things) went down: until it is let go of, all is one step.
 fn Page.hold(mut p: Page, by: u32) {
-    if p.past.held == 0 { p.past.mark = .Some(p.mark()) }
-    p.past.held = p.past.held | by
+    if p.v.holding == 0 { p.v.mark = .Some(p.mark()) }
+    p.v.holding = p.v.holding | by
 }
 
 fn Page.let_go(mut p: Page, by: u32) {
-    if p.past.held & by == 0 { return }
-    p.past.held = p.past.held ^ by
-    if p.past.held != 0 { return }
-    if std.mem.take(mut p.past.mark) is .Some(m) { let _ = p.note(m, "", GLIDE) }
+    if p.v.holding & by == 0 { return }
+    p.v.holding = p.v.holding ^ by
+    if p.v.holding != 0 { return }
+    if std.mem.take(mut p.v.mark) is .Some(m) { let _ = p.note(m, "", GLIDE) }
 }
 
 /// The steps the settings have already (from the command line) are the history's first.
@@ -197,12 +193,12 @@ fn Page.seed_history(mut p: Page) {
 fn Page.before_event(mut p: Page, ev: desk.ffi.Event) {
     let kind = ev.kind
     if kind == desk.ffi.LEAVE {
-        p.past.inside = false
+        p.v.pointer_in = false
         // no button is held over a window the pointer has left: what was is over
         p.let_go(LEFT_HELD)
         p.let_go(RIGHT_HELD)
     }
-    if kind == desk.ffi.MOTION || kind == desk.ffi.DOWN || kind == desk.ffi.RIGHT_DOWN { p.past.inside = true }
+    if kind == desk.ffi.MOTION || kind == desk.ffi.DOWN || kind == desk.ffi.RIGHT_DOWN { p.v.pointer_in = true }
     if kind == desk.ffi.DOWN { p.hold(LEFT_HELD) }
     if kind == desk.ffi.RIGHT_DOWN { p.hold(RIGHT_HELD) }
 }
@@ -217,7 +213,7 @@ fn Page.after_event(mut p: Page, ev: desk.ffi.Event) {
 /// What apps asked of their windows: a step when the person has just done something in an app (its own
 /// maximize key), not one it asks by itself.
 fn Page.apps_asked(mut p: Page) needs { host.wire.Wire, host.wire.Server } {
-    if p.plane.asked.is_empty() || p.past.mark.is_some() || p.past.last != .App {
+    if p.plane.asked.is_empty() || p.v.mark.is_some() || p.past.last != .App {
         p.app_requests()
         return
     }
@@ -235,7 +231,7 @@ fn Page.typed_into_app(mut p: Page, key: u32) {
 
 /// Whether the pointer is over bare ground: no app, thing or part under it.
 fn Page.over_ground(p: Page) -> bool {
-    if !p.past.inside { return false }
+    if !p.v.pointer_in { return false }
     p.under(p.v.at[0], p.v.at[1]) is .Ground
 }
 
@@ -249,8 +245,8 @@ fn Page.plane_takes(p: Page, key: u32, mods: u32) -> bool {
 /// `undo`, or with `again` `redo`: the last step that has something left to do, shown where it can be seen.
 fn Page.step_back(mut p: Page, again: bool) -> desk.act.Answer needs { host.wire.Wire, host.wire.Server, std.sys.Fs } {
     // in the middle of a gesture: what it did so far is a step of its own
-    let held = p.past.held != 0
-    if std.mem.take(mut p.past.mark) is .Some(m) { let _ = p.note(m, "", GLIDE) }
+    let held = p.v.holding != 0
+    if std.mem.take(mut p.v.mark) is .Some(m) { let _ = p.note(m, "", GLIDE) }
     p.land()
     let answer = desk.act.no(if again { "there is nothing to do again" } else { "there is nothing to undo" })
     while true {
@@ -275,7 +271,7 @@ fn Page.step_back(mut p: Page, again: bool) -> desk.act.Answer needs { host.wire
         answer.undoable = true
         break
     }
-    if held { p.past.mark = .Some(p.mark()) }
+    if held { p.v.mark = .Some(p.mark()) }
     answer
 }
 
