@@ -113,7 +113,7 @@ stop() {
     went "$h" || { fail "a host does not end"; kill -9 "$h"; }
   done
   host_end
-  ! grep 'VUID-\|SYNC-\|Validation \(Error\|Warning\)' "$dir/desk.log" || fail "validation messages"
+  ! grep -s 'VUID-\|SYNC-\|Validation \(Error\|Warning\)' "$dir/desk.log" || fail "validation messages"
   return 0
 }
 

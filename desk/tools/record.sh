@@ -149,12 +149,20 @@ ours_left() {
   done
   return 1
 }
-# the question a quit asks when app windows are open, answered so that they end too: its left key
+# the question a quit asks when app windows are open, answered so that they end too (its left key); a close that
+# is timed starts then. No question: until the desk is gone.
 close_them() {
-  sleep 0.5
-  local last
-  last=$(grep '^front:' "$log" | tail -1 || true)
-  [[ "$last" != *'shown true'*'asks [Quit omaplane?]'* ]] || wtype -s 100 -k Left -k Return
+  local _ last
+  for _ in $(seq 100); do
+    kill -0 "$desk" 2>/dev/null || return 0
+    last=$(grep '^front:' "$log" | tail -1 || true)
+    if [[ "$last" == *'shown true'*'asks [Quit omaplane?]'* ]]; then
+      wtype -s 100 -k Left -k Return
+      t0=$(now)
+      return 0
+    fi
+    sleep 0.1
+  done
 }
 # the colours of two pictures at a point, no channel more than 5 apart
 alike() {
