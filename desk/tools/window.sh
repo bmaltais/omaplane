@@ -170,7 +170,8 @@ rests() { # what: no frame and no processor time while nothing happens
   [ "$(date +%-S)" -lt 58 ] || sleep 3
   a=$(frames) t=$(ticks)
   sleep 1
-  [ "$(frames)" = "$a" ] || fail "$1: frames at rest: $a -> $(frames)"
+  # what each of them changed: seen twice under load (three pictures), the cause not known
+  [ "$(frames)" = "$a" ] || { awk -v a="$a" '/^frame/ { n++ } n > a' "$dir/desk.log" | cut -c1-300; fail "$1: frames at rest: $a -> $(frames)"; }
   [ $(($(ticks) - t)) -le 2 ] || fail "$1: $(($(ticks) - t)) ticks of processor time at rest"
 }
 # how many pixels of two pictures differ, within a crop if one is given
