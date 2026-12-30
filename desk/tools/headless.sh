@@ -12,9 +12,12 @@ room() { # is there space on the card (or no way to tell)
   free=$(nvidia-smi --query-gpu=memory.free --format=csv,noheader,nounits 2>/dev/null | head -1) || return 0
   [ "${free:-9999}" -ge 3000 ]
 }
+# While a published omaplane runs someone works on this card: fewer, or their desk stutters.
+usual=6
+if pgrep -x omaplane >/dev/null; then usual=2; fi
 slot=
 for _ in $(seq 1200); do
-  for n in $(seq "${OMAPLANE_SESSIONS:-6}"); do
+  for n in $(seq "${OMAPLANE_SESSIONS:-$usual}"); do
     exec {slot}>"$slots/$n"
     if flock -n "$slot"; then
       if room; then break 2; fi

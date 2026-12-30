@@ -472,6 +472,10 @@ its own (`launch/src/spawn.blood`), so a hang-up or Ctrl+C in the desk's termina
 `app-graphical.slice` is `PartOf=graphical-session.target`, and probably the kernel running out of memory in that
 scope (`OOMPolicy`, default `stop`), which a host in a scope of its own would escape. Neither is mended.
 
+A desk started by *Start at login* (`omaplane.service`) starts its host with `systemd-run --scope` in
+`app-graphical.slice`, as a desk started by hand is placed: a crash ends the unit's processes and not the host's,
+and logout ends the slice (`../desk/tools/login.sh`, with a systemd of its own).
+
 **Tried** (`../desk/tools/apart.sh`, parts `own other left stays popup`; RTX 3090, hidden sway): foot, Chrome and
 mpv through four ends of the desk (SIGKILL and SIGTERM by turns): the same three processes and host, three windows,
 each takes keys; a terminal that printed meanwhile shows its last state; descriptors the same after the fourth as

@@ -619,6 +619,23 @@ finds it there.
 `omaplane/told.WORD` beside it, handed back to the app in `Known.told`, and read by the feed's process
 (`thing.kind.told`, the file named in `OMAPLANE_TOLD`), so that it survives a restart.
 
+## Start at login
+
+**Start at login** (search; off as shipped) writes `$XDG_CONFIG_HOME/systemd/user/omaplane.service` and enables it
+for the graphical session; off disables and removes it. The switch shows whether the unit is enabled, also when that
+was changed outside; an `omaplane.service` that omaplane did not write is left alone. Turning it on starts nothing.
+It starts the program, published copy's `start.sh` or package this desk was started from (`src/at_login.blood`):
+after that has moved, turn it off and on. Check: `tools/login.sh`, with a systemd of its own.
+
+- **Way back:** *Quit* ends it until the next login, and Omarchy is there underneath. After a crash it comes back
+  with the apps that were running; three starts within a minute and it stays down
+  (`systemctl --user reset-failed omaplane` lets it start again).
+- **From a text console** (Ctrl+Alt+F3, log in): `systemctl --user disable --now omaplane`.
+- **A desk that runs already** is left to run: the unit's start ends at once. Started by hand beside the unit's, a
+  second desk opens, as two started by hand do.
+- **The apps** are kept by their host in a scope of its own, as for a desk started by hand: a crash, *Restart
+  omaplane* and *Quit* with "Keep them running" leave them. Logout ends them, with user lingering on or off.
+
 ## The right-click menu
 
 Right click (pressed and let go without moving; a right drag still turns the view) on:
