@@ -1,0 +1,195 @@
+/// Taking the chosen window's pictures while it is drawn, for a film: a few buffers in the processor's reach, one
+/// armed for the next picture, taken when its fence is done; nothing waits for the card. And a mark drawn on the
+/// window after the picture is taken, so that the screen shows it and the film does not.
+namespace engine.ffi
+
+/// How many pictures may be on their way.
+pub const TAKE_SLOTS: u64 = 3
+
+/// A plain rectangle of the window, px, in one colour.
+@derive(Copy)
+pub struct Mark { x: u32, y: u32, w: u32, h: u32, colour: [f32; 3] }
+
+pub service Takes {
+    /// Buffers for pictures of the chosen window, which is drawn so that it can be read from the next picture on.
+    /// The address of each, and whether the bytes are b g r a. None: no room, or the window cannot be read.
+    fn open(g: u64) -> Option<([u64; 3], bool)>
+    /// The next picture of that window, if it is of the size it had, is copied into buffer `slot`.
+    fn arm(g: u64, slot: u32)
+    /// The buffer whose picture has arrived, else -1. Each is said once.
+    fn arrived(g: u64) -> i32
+    /// The buffers go: only when nothing reads them any more.
+    fn close(g: u64)
+    /// What is drawn on the chosen window after its picture is taken (nothing: none). Kept until called again.
+    fn mark(g: u64, marks: [Mark])
+}
+
+struct TakeState {
+    /// The target whose pictures are taken (0: none), and their size.
+    target: u32 = 0
+    w: u32 = 0
+    h: u32 = 0
+    buffers: Vec<(u64, u64, u64)> = []
+    /// Buffer armed for the next picture, the one on its way, and the one that has come (-1: none).
+    armed: i32 = -1
+    flying: i32 = -1
+    come: i32 = -1
+    marked: u32 = 0
+    marks: Vec<Mark> = []
+}
+
+pub layer Takes.Vulkan: Takes needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
+    fn open(g: u64) -> Option<([u64; 3], bool)> {
+        let .Some(c) = std.hot.try_box_take<Card>(g) else { return .None }
+        let got = c.open_take()
+        let _ = std.hot.try_box_put(g, move c)
+        got
+    }
+    fn arm(g: u64, slot: u32) {
+        let .Some(c) = std.hot.try_box_take<Card>(g) else { return }
+        if slot.to_u64() < c.take.buffers.len() { c.take.armed = slot.to_i32() }
+        let _ = std.hot.try_box_put(g, move c)
+    }
+    fn arrived(g: u64) -> i32 {
+        let .Some(c) = std.hot.try_box_take<Card>(g) else { return -1 }
+        c.take_look()
+        let slot = c.take.come
+        c.take.come = -1
+        let _ = std.hot.try_box_put(g, move c)
+        slot
+    }
+    fn close(g: u64) {
+        let .Some(c) = std.hot.try_box_take<Card>(g) else { return }
+        c.close_take()
+        let _ = std.hot.try_box_put(g, move c)
+    }
+    fn mark(g: u64, marks: [Mark]) {
+        let .Some(c) = std.hot.try_box_take<Card>(g) else { return }
+        c.take.marked = if marks.is_empty() { 0u32 } else { c.t.id }
+        c.take.marks.clear()
+        for m in marks { c.take.marks.push(m) }
+        let _ = std.hot.try_box_put(g, move c)
+    }
+}
+
+fn Card.open_take(mut c: Card) -> Option<([u64; 3], bool)> needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
+    c.close_take()
+    if c.t.surface == 0 || (c.format != BGRA8 && c.format != RGBA8) { return .None }
+    reset(c.pad)
+    let out = space(c.pad, std.mem.size_of<SurfaceCapabilities>())
+    if Vk.surface_capabilities(c.physical, c.t.surface, out) < 0 { return .None }
+    let p: std.ffi.Ptr<SurfaceCapabilities> = std.ffi.Ptr.from_raw(out)
+    // copied from (1)
+    if p.read().supportedUsageFlags & 1 == 0 { return .None }
+    let at: [u64; 3] = [0, 0, 0]
+    for i in 0..TAKE_SLOTS {
+        reset(c.pad)
+        // copied to (2); cached memory, since the processor reads it
+        let .Some(made) = c.mapped_buffer(c.t.w.to_u64() * c.t.h.to_u64() * 4, 2, 14, 6) else {
+            c.close_take()
+            return .None
+        }
+        c.take.buffers.push(made)
+        at[i] = made.2
+    }
+    c.take.target = c.t.id
+    c.take.w = c.t.w
+    c.take.h = c.t.h
+    // the next picture makes the swapchain anew, readable
+    c.t.stale = true
+    .Some((at, c.format == BGRA8))
+}
+
+fn Card.close_take(mut c: Card) needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
+    let id = c.take.target
+    if !c.take.buffers.is_empty() {
+        c.idle_all()
+        for b in c.take.buffers {
+            Vk.destroy_buffer(c.device, b.0, 0)
+            Vk.free_memory(c.device, b.1, 0)
+        }
+    }
+    c.take.buffers.clear()
+    c.take.target = 0
+    c.take.armed = -1
+    c.take.flying = -1
+    c.take.come = -1
+    if id != 0 && c.t.id == id { c.t.stale = c.t.wl_surface != 0 }
+    for i in 0..c.rest.len() {
+        if id != 0 && c.rest[i].id == id { c.rest[i].stale = c.rest[i].wl_surface != 0 }
+    }
+}
+
+/// Whether the chosen target's swapchain has to be readable.
+fn Card.takes_this(c: Card) -> bool { c.take.target != 0 && c.take.target == c.t.id }
+
+/// A picture on its way has arrived when its target's submit is done. Asks, never waits.
+fn Card.take_look(mut c: Card) needs { Vk, Mem, std.Unsafe } {
+    if c.take.flying < 0 { return }
+    let flight = false
+    let fence: u64 = 0
+    if c.t.id == c.take.target {
+        flight = c.t.flight
+        fence = c.t.fence
+    }
+    for i in 0..c.rest.len() {
+        if c.rest[i].id != c.take.target { continue }
+        flight = c.rest[i].flight
+        fence = c.rest[i].fence
+    }
+    if flight {
+        let fences = Mem.calloc(1, 8)
+        write_u64(fences, fence)
+        // TIMEOUT (2) with no time to wait
+        let result = Vk.wait_fences(c.device, 1, fences, 1, 0)
+        Mem.free(fences)
+        if result == 2 { return }
+    }
+    c.take_done()
+}
+
+/// The picture on its way is there (the caller has seen its submit done).
+fn Card.take_done(mut c: Card) {
+    if c.take.flying < 0 { return }
+    c.take.come = c.take.flying
+    c.take.flying = -1
+}
+
+/// Into the command buffer, after the picture is drawn into `target` (in the colour target layout): the copy
+/// for a film, then the mark. `view`: the same picture.
+fn Card.record_take(mut c: Card, target: u64, view: u64) needs { Vk, Mem, std.Unsafe } {
+    if c.takes_this() && c.take.armed >= 0 && c.t.w == c.take.w && c.t.h == c.take.h {
+        let buffer = c.take.buffers[c.take.armed.to_u64()].0
+        reset(c.pad)
+        c.turn(target, COLOUR, COLOUR_TARGET, COPY_FROM)
+        let part = keep(c.pad, BufferImageCopy {
+            bufferOffset: 0, bufferRowLength: 0, bufferImageHeight: 0, imageSubresource: [COLOUR, 0, 0, 1]
+            imageOffset: [0, 0, 0], imageExtent: [c.t.w, c.t.h, 1]
+        })
+        Vk.copy_image_to_buffer(c.t.cb, target, COPY_FROM, buffer, 1, part)
+        c.after_all()
+        c.turn(target, COLOUR, COPY_FROM, COLOUR_TARGET)
+        c.take.flying = c.take.armed
+        c.take.armed = -1
+    }
+    if c.take.marked != c.t.id || c.take.marks.is_empty() { return }
+    c.after_all()
+    reset(c.pad)
+    let colour = keep(c.pad, AttachmentInfo {
+        sType: 1000044001, pNext: 0, imageView: view, imageLayout: COLOUR_TARGET, resolveMode: 0, resolveImageView: 0
+        resolveImageLayout: UNDEFINED, loadOp: LOAD, storeOp: STORE, clearValue: [0.0, 0.0, 0.0, 0.0]
+    })
+    let info = keep(c.pad, RenderingInfo {
+        sType: 1000044000, pNext: 0, flags: 0, renderArea: [0, 0, c.t.w, c.t.h], layerCount: 1, viewMask: 0
+        colorAttachmentCount: 1, pColorAttachments: colour, pDepthAttachment: 0, pStencilAttachment: 0
+    })
+    Vk.begin_rendering(c.t.cb, info)
+    for m in c.take.marks {
+        if m.x >= c.t.w || m.y >= c.t.h || m.w == 0 || m.h == 0 { continue }
+        // VkClearAttachment: aspect, attachment, colour; VkClearRect: offset, extent, first layer, layers
+        let what = keep(c.pad, [COLOUR, 0, m.colour[0].to_bits(), m.colour[1].to_bits(), m.colour[2].to_bits(), 1.0f32.to_bits()])
+        let where_ = keep(c.pad, [m.x, m.y, std.num.min(m.w, c.t.w - m.x), std.num.min(m.h, c.t.h - m.y), 0, 1])
+        Vk.clear_rect(c.t.cb, 1, what, 1, where_)
+    }
+    Vk.end_rendering(c.t.cb)
+}

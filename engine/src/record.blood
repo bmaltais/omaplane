@@ -1,0 +1,203 @@
+/// A film of what is shown, made while the program goes on: a thread of its own takes the pictures and writes
+/// them to ffmpeg with the time each came, so a still picture costs next to nothing (the caller sends `Again` a
+/// few times a second). The caller keeps the loop; nothing here waits on its side.
+namespace engine.record
+
+/// What the writer calls of C beside `engine.film.Pipes`.
+pub shareable extern service Tape {
+    fn into_bytes(@ptr mut to: [u8], from: u64, n: u64) -> u64 = "memcpy"
+    fn fflush(file: u64) -> i32 = "fflush"
+}
+
+/// The pointer to lay into the pictures: its pixels (b g r a, premultiplied) from `x y` of the picture.
+/// No pixels: none.
+pub struct Cursor { x: i64 = 0, y: i64 = 0, w: u32 = 0, h: u32 = 0, pixels: Vec<u8> = [] }
+
+/// A film to be made: at `path` (which must not exist), of pictures of `w` by `h` px (an odd last row or column
+/// is left out), their bytes b g r a or r g b a, with the sound of the PulseAudio source `sound` ("": none).
+pub struct Film { path: str, w: u32, h: u32, bgra: bool, sound: str }
+
+/// What the writer is told. `Picture`: one has arrived at `at` in memory; `Freed` says when it is read.
+pub enum Order { Start(Film), Picture(u32, u64), Point(Cursor), Again, Stop }
+
+/// What the writer says back. `Began`: the first picture is written; with sound or not, and why not.
+/// `Ended`: the film is closed, or was never begun; `why` is empty when all is well.
+pub enum Note { Began(bool), Freed(u32), Ended(str, u64) }
+
+/// One film's state in the thread.
+struct Reel {
+    film: Film
+    pipe: u64 = 0
+    w: u64 = 0
+    h: u64 = 0
+    last: Vec<u8> = []
+    cursor: Cursor = Cursor {}
+    written: u64 = 0
+    sound: bool = false
+    /// The earliest moment the next picture of a moved pointer may go, ns.
+    due: u64 = 0
+    /// Whether a picture has come.
+    have: bool = false
+}
+
+/// The writer's thread: until the orders' channel is closed, which ends a film that is under way.
+pub fn writer(orders: std.sync.Channel<Order>, notes: std.sync.Channel<Note>) needs { engine.film.Pipes, Tape, std.sys.Clock } {
+    // the film under way; none while it has no pipe
+    let reel = none()
+    while true {
+        let order: Order = orders.recv() catch { std.sync.ChannelClosed => { break } }
+        match move order {
+            .Start(film) => {
+                finish(mut reel, notes)
+                opened(mut reel, move film, notes)
+            }
+            .Picture(slot, at) => {
+                if reel.pipe != 0 { reel.take(at) }
+                let _ = notes.try_send(.Freed(slot))
+                let first = reel.written == 0
+                say(mut reel, notes)
+                if first && reel.written != 0 { let _ = notes.try_send(.Began(reel.sound)) }
+            }
+            .Point(cursor) => {
+                reel.cursor = move cursor
+                // the pointer alone makes no more than 60 pictures a second; else the next picture carries it
+                if std.perf.now_ns() + 4000000 >= reel.due { say(mut reel, notes) }
+            }
+            .Again => { say(mut reel, notes) }
+            .Stop => { finish(mut reel, notes) }
+        }
+    }
+    finish(mut reel, notes)
+}
+
+fn none() -> Reel { Reel { film: Film { path: "", w: 0, h: 0, bgra: true, sound: "" } } }
+
+/// The last picture once more; a film that takes no more ends.
+fn say(mut r: Reel, notes: std.sync.Channel<Note>) needs { engine.film.Pipes, Tape } {
+    if r.pipe == 0 || r.put() { return }
+    let _ = engine.film.Pipes.pclose(r.pipe)
+    r.pipe = 0
+    let _ = notes.try_send(.Ended("ffmpeg stopped taking pictures (is the disk full?)", r.written))
+}
+
+/// Whether a shell command ends well. Its output goes nowhere.
+fn runs(command: str) -> bool needs { engine.film.Pipes } {
+    let pipe = engine.film.Pipes.popen(engine.film.c_bytes("$command >/dev/null 2>&1"), c"w")
+    pipe != 0 && engine.film.Pipes.pclose(pipe) == 0
+}
+
+/// ffmpeg started for `film`, or none and why.
+fn opened(mut r: Reel, move film: Film, notes: std.sync.Channel<Note>) needs { engine.film.Pipes, std.sys.Clock } {
+    // a writer that is gone is said by the write, not a signal that ends the program (SIGPIPE, SIG_IGN)
+    let _ = engine.film.Pipes.signal(13, 1)
+    let w = (film.w & ~1u32).to_u64()
+    let h = (film.h & ~1u32).to_u64()
+    if w == 0 || h == 0 || !runs("command -v ffmpeg") {
+        let _ = notes.try_send(.Ended("ffmpeg is not there", 0))
+        return
+    }
+    // the card's encoder, when ffmpeg has it and the card takes this size; else the processor's
+    let card = runs("ffmpeg -nostdin -loglevel quiet -f lavfi -i color=s=${w}x$h -frames:v 1 -c:v h264_nvenc -f null -")
+    let video = if card { "-c:v h264_nvenc -preset p4 -rc vbr -cq 21 -b:v 0 -color_range tv -delay 0 -bf 0 -rc-lookahead 0 -zerolatency 1" } else {
+        "-vf 'scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709' -c:v libx264 -preset veryfast -tune zerolatency -crf 20"
+    }
+    let source = engine.film.shell_word(film.sound)
+    let sound = !film.sound.is_empty() && runs("timeout 3 ffmpeg -nostdin -loglevel quiet -f pulse -i $source -t 0.05 -f null -")
+    // both inputs are stamped with the machine's clock, from the same start, which keeps them in step
+    let start = std.i64.div_floor(std.sys.Clock.wall().ns, 1000000000)
+    let heard = if sound { "-itsoffset -$start -f pulse -fragment_size 3840 -i $source" } else { "" }
+    let packed = if sound { "-c:a aac -b:a 160k" } else { "" }
+    let format = if film.bgra { "bgra" } else { "rgba" }
+    let level = if w * h <= 2228224 { "4.2" } else { "5.2" }
+    // in fragments, so that what there is can be played if this ends badly
+    let ffmpeg = "ffmpeg -nostdin -loglevel error -n -probesize 32 -analyzeduration 0 -use_wallclock_as_timestamps 1 -itsoffset -$start -f rawvideo -pixel_format $format -video_size ${w}x$h -framerate 1000 -i pipe:0 $heard -copyts -fps_mode passthrough $video -bsf:v h264_metadata=level=$level -forced-idr 1 -force_key_frames 'expr:gte(t,n_forced*2)' $packed -movflags +frag_keyframe+empty_moov+default_base_moof -flush_packets 1 ${engine.film.shell_word(film.path)}"
+    // the sound never ends by itself (`-shortest` would hold every fragment back): when the pictures do, also
+    // because this program is gone, ffmpeg is told to finish, which it says by the status 255
+    let command = if !sound { "exec $ffmpeg" } else {
+        "{ cat 2>/dev/null; sleep 0.2; pkill -INT -P $$$$ -x ffmpeg; } | $ffmpeg; s=$$?; [ $$s = 255 ] && exit 0; exit $$s"
+    }
+    let pipe = engine.film.Pipes.popen(engine.film.c_bytes(command), c"w")
+    if pipe == 0 {
+        let _ = notes.try_send(.Ended("ffmpeg could not be started", 0))
+        return
+    }
+    r = Reel { film: move film, pipe, w, h, last: Vec.filled(w * h * 4, 0u8), sound }
+}
+
+/// The picture at `at`, `film.w` wide, kept as the last one.
+fn Reel.take(mut r: Reel, at: u64) needs { Tape } {
+    r.have = true
+    let row = r.w * 4
+    let from = r.film.w.to_u64() * 4
+    if from == row {
+        let _ = Tape.into_bytes(mut r.last, at, row * r.h)
+    } else {
+        for y in 0..r.h { let _ = Tape.into_bytes(mut r.last[y * row..(y + 1) * row], at + y * from, row) }
+    }
+}
+
+/// The last picture to ffmpeg, with the pointer on it; false when ffmpeg takes no more. Nothing before the
+/// first picture has come.
+fn Reel.put(mut r: Reel) -> bool needs { engine.film.Pipes, Tape } {
+    if !r.have { return true }
+    let under: Vec<u8> = []
+    blend(mut r.last, r.w, r.h, r.cursor, r.film.bgra, mut under)
+    let n = r.last.len()
+    let ok = engine.film.Pipes.fwrite(r.last, 1, n, r.pipe) == n && Tape.fflush(r.pipe) == 0
+    restore(mut r.last, r.w, r.h, r.cursor, under)
+    if ok { r.written += 1 }
+    r.due = std.num.max(r.due + 16666667, std.perf.now_ns())
+    ok
+}
+
+/// The cursor over `picture`; what it covers is put in `under`.
+fn blend(mut picture: Vec<u8>, w: u64, h: u64, c: Cursor, bgra: bool, mut under: Vec<u8>) {
+    if c.pixels.len() < c.w.to_u64() * c.h.to_u64() * 4 { return }
+    for row in 0..c.h.to_u64() {
+        for col in 0..c.w.to_u64() {
+            let x = c.x + col.to_i64()
+            let y = c.y + row.to_i64()
+            if x < 0 || y < 0 || x.to_u64() >= w || y.to_u64() >= h { continue }
+            let at = (y.to_u64() * w + x.to_u64()) * 4
+            let from = (row * c.w.to_u64() + col) * 4
+            let through = 255u32 - c.pixels[from + 3].to_u32()
+            for k in 0..3u64 {
+                let old = picture[at + k]
+                under.push(old)
+                let new = c.pixels[from + if bgra { k } else { 2 - k }].to_u32() + old.to_u32() * through / 255
+                picture[at + k] = std.num.min(new, 255u32).to_u8()
+            }
+        }
+    }
+}
+
+fn restore(mut picture: Vec<u8>, w: u64, h: u64, c: Cursor, under: Vec<u8>) {
+    if under.is_empty() { return }
+    let next: u64 = 0
+    for row in 0..c.h.to_u64() {
+        for col in 0..c.w.to_u64() {
+            let x = c.x + col.to_i64()
+            let y = c.y + row.to_i64()
+            if x < 0 || y < 0 || x.to_u64() >= w || y.to_u64() >= h { continue }
+            let at = (y.to_u64() * w + x.to_u64()) * 4
+            for k in 0..3u64 { picture[at + k] = under[next + k] }
+            next += 3
+        }
+    }
+}
+
+/// The film ends at this moment: the last picture once more, ffmpeg waited for, and the fragments made into one
+/// whole file where there is room for that.
+fn finish(mut r: Reel, notes: std.sync.Channel<Note>) needs { engine.film.Pipes, Tape } {
+    if r.pipe == 0 { return }
+    let took = r.put()
+    let ok = engine.film.Pipes.pclose(r.pipe) == 0 && took
+    r.pipe = 0
+    if ok {
+        let path = engine.film.shell_word(r.film.path)
+        let whole = engine.film.shell_word("${r.film.path}.whole")
+        let _ = runs("ffmpeg -nostdin -loglevel error -n -i $path -c copy -movflags +faststart -f mp4 $whole && mv -f $whole $path; rm -f $whole")
+    }
+    let why = if ok { "" } else { "ffmpeg ended with an error (is the disk full?)" }
+    let _ = notes.try_send(.Ended(why, r.written))
+}
