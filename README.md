@@ -46,6 +46,33 @@ the apps that were open, each window where and as it was.
 
 It is early: things change and break.
 
+## Omarchy's keys
+
+omaplane needs no setup, but Hyprland takes Omarchy's `Super` keys before omaplane sees them. So, as installed,
+`Super+Enter` opens a terminal over omaplane instead of in it, `Super+W` closes omaplane and `Super+F` takes it out of
+full screen. To have these keys act on omaplane's plane while it has the focus, and do what they always did
+everywhere else, add one line at the end of `~/.config/hypr/bindings.lua`:
+
+```lua
+pcall(dofile, "/usr/share/omaplane/hypr/omaplane.lua")
+```
+
+The file comes with releases after v0.1.1; from source, it is `desk/hypr/omaplane.lua` in your copy of this
+repository. Delete the line to undo it.
+
+| Keys | In omaplane |
+|---|---|
+| `Super+Space` | the search |
+| `Super+Enter` | a new terminal |
+| `Super+Shift+Enter` or `B`, `F`, `N` | the browser, the file manager, the editor |
+| `Super+W` or `Q`, `F`, `M` | close, maximise, minimise the app in use |
+| `Super+arrows` | go to the nearest app that way |
+| `Super+C`, `Super+V` | copy and paste, in terminals too |
+
+If you gave one of these keys another job yourself, say so first, or it gets Omarchy's back
+([how](desk/README.md#omarchys-window-and-app-keys)). Workspaces, volume, lock, screenshots and Omarchy's menus stay
+Omarchy's.
+
 ## Build it
 
 What the machine needs first is in [desk/README.md](desk/README.md#repeat). Then, from the root of this repository:
