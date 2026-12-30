@@ -244,20 +244,24 @@ fds() { local n least=100000; for _ in 1 2 3 4 5; do n=$(find "/proc/$1/fd" -min
 
 # ---- 100 drags, each dropped and read: nothing is left open ----
 part_drags() {
+  local ax ay bx by i a d=0 h=0 d1 h1=0
   app a
   app b
   run --app "$clipper $dir/a.log $dir/a.fifo" --app "$clipper $dir/b.log $dir/b.fifo"
   until_ "two apps" "slab.2 running"
   settle
+  a=$(lines a)
   keys_to a 1
+  heard "the click is over" a "$a" release
   tell b take 3 1
-  local ax ay bx by i a d=0 h=0 d1 h1=0
   read -r ax ay <<<"$(at $(($(of slab.1 1) + 80)) $(($(of slab.1 2) + 50)))"
   read -r bx by <<<"$(at $(($(of slab.2 1) + 80)) $(($(of slab.2 2) + 50)))"
   for i in $(seq 102); do
     a=$(lines a)
     point "to $ax $ay"
     point down
+    # its own: started on the click before, whose release may still come, it is called off by that
+    heard "drag $i: the press" a "$a" press
     tell a "drag 3 $i"
     heard "drag $i takes the pointer" a "$a" "pointer out"
     point "to $bx $by"
