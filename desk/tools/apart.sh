@@ -5,7 +5,8 @@
 # a popup menu; a host short of descriptors; and the time from a commit to the desk having it, without and with.
 # About a minute. Run it under tools/validate.sh to have the Vulkan layer watch the desks.
 #   tools/apart.sh [OUT [PART...]]
-# shellcheck disable=SC2329  # the parts are run by name, by window.sh's checks
+# the parts are run by name, by window.sh's checks, and what `holds` is given to eval is expanded then
+# shellcheck disable=SC2329,SC2016
 set -euo pipefail
 # shellcheck source=window.sh
 source "$(dirname "$0")/window.sh"

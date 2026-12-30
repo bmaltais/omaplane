@@ -93,7 +93,7 @@ levels: soft only down to about half size.
 default**, and started by hand: the desk does not start a host, and serves the apps itself when none answers.
 
 - **Words:** `src/apart_words.blood`, one SEQPACKET packet a message, over `$XDG_RUNTIME_DIR/omaplane/host`
-  (folder 0700, `SO_PEERCRED`). Unsafe code: `src/wire_sock.blood` only.
+  (folder 0700, `SO_PEERCRED`). Unsafe code: `src/wire_sock.blood`, and `src/wire_shared.blood` for the files below.
 - **The desk's side is a mirror**: a `Host` behind the same `Apps` handle, filled as windows of another computer
   are (`far.blood`), so `plane.blood` and the hands know no difference. A card buffer's descriptor crosses once.
 - **Release:** fences and release points stay in the host. A replaced picture is held until the desk says it has
@@ -101,9 +101,9 @@ default**, and started by hand: the desk does not start a host, and serves the a
   is built again later from what it is by then, and nothing is tagged for release until all has been said.
 - **Without a desk** every replaced picture goes back at once, keys and buttons held are let go, and the apps get no
   frame callbacks, as out of sight.
-- **Only card pictures.** An app with shared memory pictures is not shown (said once). Not there yet: keymap,
-  pointer pictures, clipboard, drag, refused buffers, starting apps in the host (those the desk starts still end with
-  it), places kept over a restart, taking over from a stuck desk, and the host ending by itself.
+- **Not there yet:** pointer pictures, clipboard, drag, activation, refused buffers, starting apps in the host (those
+  the desk starts still end with it), places kept over a restart, taking over from a stuck desk, and the host ending
+  by itself.
 
 **Tried** (`../desk/tools/apart.sh`, about a minute; RTX 3090, hidden sway, 2026-12-30): vkcube through the host
 turns; its desk killed with SIGKILL, a new one shows the same cube turning, five times; no Xid, no validation message
@@ -294,3 +294,39 @@ beyond foot's title bar; many windows (lookups are linear); the Apps calls drive
 taken and not asked: a token is good when its client has the keys, or when the drawer makes it (`Host.token`, for a
 start). `activate` only counts (`Window.calls`, `Window.called`); what is done is the drawer's. `check.sh` asks
 with no token, a good one, one of a client without the keys and a used one (`tools/activate.py`).
+
+## Shared memory pictures through the host (step 3.3b, 2026-12-30)
+
+- **One memory file a surface** (`src/shared.blood`), sealed against shrinking and growing. The host copies what the
+  app drew into it and gives the app's buffer back; the desk checks seals and size, keeps the descriptor and maps
+  the file only while it uploads (`std.ReadMap`: it is the way to a `[u8]`). A new size is a new file. The app's
+  own pool never crosses.
+- **No half picture:** a file is written only when the desk has read past the last message that named it for
+  something drawn (`Got`). A commit before that is *owed*: its buffer is held, a newer one takes its place (the
+  older goes back at once), and the window is told when the copy is made. So an app that does not wait for frames
+  never queues up and is never held below its old rate. A synchronised subsurface's commit is owed until its
+  parent's.
+- **Keymap** crosses as a sealed file (`Keymap`): the host typed with its own layout before, which with a virtual
+  keyboard made every key another.
+- Words are version 2: a desk and a host of 3.3a refuse each other.
+- **Limits:** a desk that reads a picture again by itself (its card was full) does not mark the file busy, so that
+  one picture can be half until the app draws there again. An app that destroys an owed buffer keeps the older
+  picture.
+
+**Tried** (`tools/apart.sh`, about 70 s): foot typed into, scrolled by the wheel, resized by a corner, maximised,
+full screen, the same text in a new desk after SIGKILL, closed by its button; a GTK menu; card and shared memory
+pictures by turns; 300 sizes (descriptors 17 and 52 throughout, one file mapped in the host, none in the desk or
+after the app). A slow stand-in for a desk (`tools/standin.py`) read about 240 whole pictures of an app that never
+waits, none torn or changed under it.
+
+**Measured** (RTX 3090, hidden sway, two warm runs; ms, median / 95th / 99th):
+
+| | desk serves | through `desk --host` |
+| --- | --- | --- |
+| a key to foot's next picture, 200 keys | 0.693/0.778/0.896, 0.685/0.790/0.870 | 0.778/0.874/0.928, 0.780/0.875/0.974 |
+| commit (shared memory) to desk, 150 commits | 0.023/0.032/0.119, 0.025/0.117/0.182 | 0.047/0.118/0.138, 0.043/0.098/0.140 |
+| whole pictures taken in 3 s, never waiting (400x300) | 8821, 8614 | 11657, 11591 |
+
+The key's figure was taken with two lines printed for it (the key in `Apps.command`, the upload in `plane.upload`),
+not kept. Memory with one foot (100x30): desk 310 MB serving itself; desk 305 MB and host 25 MB apart. A 1920x1080
+XRGB copy takes 1.2 ms in the host (9.8 ms with the fourth byte set pixel by pixel).
