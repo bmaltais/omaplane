@@ -2,7 +2,8 @@
 # Looks and materials taken up while the desk runs, in one hidden sway, on copies of the shipped files and a
 # person's folder of its own: a look of one's own is edited, a material is replaced by a rename as an editor
 # saves, a look is broken and mended, the pane of glass is changed under the AI models tab (against stand-in
-# commands), a look is removed, and all rests afterwards. What a change means is unit tests (kit/src/shelf_tests).
+# commands), a look is removed, and all rests afterwards. Then: a look with colours of its own, a shipped look's
+# file taken away, and no look file at all. What a change means is unit tests (kit/src/shelf_tests, theme_tests).
 #   tools/looks.sh [OUT]
 # shellcheck disable=SC2329  # the part is run by name, by window.sh's checks
 set -euo pipefail
@@ -158,6 +159,66 @@ STAND
   saved "$own/looks/mine.toml" 'base = moulded\n[day]\nambient = 0.3\n'
   read_anew 1
   grim "$dir/mended-start.png"
+
+  files_case "$looks" "$own"
+}
+
+# a start on the files as they are, with these settings
+again() { # settings.conf's text
+  stop
+  printf '%b' "$1" >"$XDG_CONFIG_HOME/omaplane/settings.conf"
+  build/desk --stats --check-views --values "$dir/looks" >"$dir/desk.log" 2>&1 &
+  desk=$!
+}
+
+files_case() { # the shipped folder's copy, the person's
+  local looks=$1 own=$2
+  # without the red plastic of above, which lies over every ground
+  rm "$own/looks/mine.toml" "$own"/materials/*.toml
+
+  # a look of one's own with its own colours: a few lines
+  mkdir -p "$own/colours"
+  again ''
+  await "a start on the first look" state "look Moulded "
+  settle
+  shot plain-colours
+  printf 'base = moulded\ncolours = dusk\n' >"$own/looks/dusk.toml"
+  printf '[day]\ncanvas = "#c9b6e4"\nraised = "#d6c6ee"\nwell = "#c9b6e4"\nface_hi = "#d8c9ef"\nface_lo = "#c1add9"\n' >"$own/colours/dusk.toml"
+  again 'look = Dusk\n'
+  await "a start on one's own colours" state "look Dusk "
+  settle
+  shot dusk
+  differ plain-colours dusk "a look with its own colours"
+  # words that cannot be read are mended and said, and a changed colour shows at once
+  saved "$own/colours/dusk.toml" '[day]\ncanvas = "#e8d0c0"\nraised = "#efdcd0"\nink = "#eeeeee"\n'
+  logged "unreadable words are not said" "$dir/desk.log" 'colours/dusk.toml: by day ink cannot be read on its grounds'
+  settle
+  shot mended-words
+  differ dusk mended-words "changed colours"
+
+  # a shipped file taken away while its look is in use: the next one of the shelf
+  again ''
+  await "a start on the first look" state "look Moulded "
+  settle
+  rm "$looks/sets/moulded.toml"
+  logged "a removed shipped look is not said" "$dir/desk.log" 'the look Moulded is gone: Low is shown'
+  settle
+  await "the next look is shown" state "look Low "
+  # and at a start it is simply not there
+  again 'look = Moulded\n'
+  await "a start without it" state "look Low "
+  logged "not said at the start" "$dir/desk.log" 'there is no preset called Moulded'
+
+  # no look files at all: the program's plain look, said; a file that comes back is taken up
+  rm "$looks"/sets/*.toml "$own"/looks/*.toml
+  again ''
+  await "a start with no looks" state "look Plain "
+  logged "the plain look is not said" "$dir/desk.log" "the program's plain look is shown"
+  settle
+  grim "$dir/no-files.png"
+  cp ../looks/sets/low.toml "$looks/sets/low.toml"
+  logged "a look that comes is not taken up" "$dir/desk.log" 'the look Plain is gone: Low is shown'
+  settle
 }
 
 checks looks "$@" -- live

@@ -2,7 +2,7 @@
 
 The program itself, in [Blood](https://github.com/anomalyco/blood) 0.0.28 (findings in `NOTES.md`).
 It draws the Rust version's mixing desk (its columns now the computer's real sound, "The console" below) and the board of every part in every state (`B`, or `--view board`) in the
-four looks, with the WGSL of `../engine/shaders/` (built in) and the set files of `../looks` (read at run time).
+four looks, with the WGSL of `../engine/shaders/` (built in) and the files of `../looks` (read at run time).
 
 ## Repeat
 
@@ -567,29 +567,68 @@ one said changes nothing; a new one redraws only if a thing of the app is seen.
 
 ## Looks
 
-A look is a file of numbers. Four are shipped (`../looks/sets`: Moulded, Keycaps, Low, Recessed). Your own:
+A look is a file. The program names none: the shelf is what the folders hold. Shipped are `../looks/sets`
+(Moulded, Keycaps, Low, Recessed). Lines at the top of a look's file, above its first section:
 
-1. Make `$XDG_CONFIG_HOME/omaplane/looks/NAME.toml` (under `~/.config` if unset). Its name, with a first capital, is the look's.
-2. Put `base = moulded` (or `keycaps`, `low`, `recessed`) on the first line.
-3. Below it write only what differs, under the section names of the base's file.
-4. Pick it where looks are: search "Look: NAME", the ground's right-click menu, or `build/desk --preset NAME`.
-5. Edit and save: the desk shows it at once. A broken file is said with its line, and the last good one stays.
+| line | |
+| --- | --- |
+| `base = NAME` | the look it lies over (any look); the file then states only what differs |
+| `order = N` | its place on the shelf, the lowest first; without it, after those that have one, by name |
+| `offered = no` | not on the shelf; it keeps its key and can be asked for by name |
+| `colours = NAME` | the colours file it takes, `looks/colours/NAME.toml` |
+| `accent = NAME` | the accent it starts with (one of the eight), until you choose one |
+
+The first four looks of the shelf are on the keys 1 to 4. The first that is offered is the one the desk starts on
+and goes back to. A person's choice (accent, day or night, glass, wallpaper) wins over the look's.
+
+**A theme of your own with its own colours**, in `$XDG_CONFIG_HOME/omaplane` (under `~/.config` if unset):
 
 ```toml
+# looks/dusk.toml: the look is called Dusk
 base = moulded
-[day]
-ambient = 0.45
-[dial]
-material = rubber
-[glass-pane]
-blur = 20
+colours = dusk
+accent = indigo
 ```
 
-A file named as a shipped look (`moulded.toml`) changes that look; its `base` line may be left out. A line naming a
-number the base does not have is said and skipped, so a file outlives numbers that go. Your changes made in the
-desk, presets and undo lie on top of a look and stay when its file changes; a preset may be based on your own look.
-Remove the file of the look in use and its base is shown. The shipped files are taken up the same way (inotify, no
-polling: at rest nothing is read or drawn). `tools/looks.sh` checks it.
+```toml
+# colours/dusk.toml: what it leaves out is grey
+[accents]
+indigo = "#7a5cff"
+[day]
+canvas = "#c9b6e4"
+raised = "#d6c6ee"
+well = "#c9b6e4"
+face_hi = "#d8c9ef"
+face_lo = "#c1add9"
+[night]
+canvas = "#221b33"
+raised = "#2c2442"
+```
+
+Pick it where looks are: search "Look: Dusk", the ground's right-click menu, or `build/desk --preset Dusk`. Save a
+file again and the desk shows it at once. A broken file is said with its line, and the last good one stays.
+
+- **A look's own numbers:** write only what differs, under the section names of the base's file (`[day]` and
+  `ambient = 0.45`, `[dial]` and `material = rubber`, `[glass-pane]` and `blur = 20`). A line naming a number the
+  base does not have is said and skipped, so a file outlives numbers that go.
+- **Colours:** `[day]` and `[night]` hold `canvas raised well face_hi face_lo ink mute disabled line outline thumb
+  info edge edge_share warm cool` and, for an accent, `NAME`, `NAME_ink`, `NAME_text`; `[accents]` holds the
+  eight by name (`orange indigo emerald amber yellow navy pink grey`: the places keep these names whatever colour
+  a theme gives them). A look may also state any of these in sections of its own, over its colours file; your own
+  `colours/NAME.toml` goes over both. Words stay readable whatever is written: ink, muted words, news and accents
+  are held to 4.5 to 1 on their grounds (controls that are off to 2), mended where they fail, and that is said.
+- **See-through panes:** `[see-through]` and `models = 1` makes the AI models tab glass. The setting "Glass AI
+  models tab" (As the look, Off, On) wins. No shipped look states it.
+- **Without a base:** a file in `looks/sets` without `base` states every number; one that does not is said and left
+  out. A file of yours named as a shipped look (`moulded.toml`) changes that look; it needs no `base`.
+- **Gone or broken:** take a look's file away and the look is gone; if it was in use, its base is shown, else the
+  first of the shelf, with your changes (which, with presets and undo, lie on top of a look and stay when its file
+  changes; a preset may be based on any look). A look that lies over itself is refused and said once. With no look
+  file that can be read, the program shows a plain grey look of its own and says so.
+
+Your own files are taken up while the desk runs. The shipped ones are too when their folder is named
+(`build/desk --values ../looks`, for work on them); else the desk keeps those it started with, since an update puts
+files there that are for the next start. This is done with inotify, no polling: at rest nothing is read or drawn. `tools/looks.sh` checks it.
 
 ## Wallpaper
 
@@ -635,7 +674,7 @@ The console, the menus and whatever else stands raised are of `panel.material`, 
 velvet out of it). On a metal, lettering keeps the theme's ink, the metal is held back from that ink, and a dial's
 pointer is in the ink too. A gauge's `glass` is its cover, not a surface. Not by material yet: fills and dividers.
 
-**The pane of see-through glass** (the AI models tab with `models.glass`) is a material file of its own kind,
+**The pane of see-through glass** (the AI models tab, when the look or `models.glass` says so) is a material file of its own kind,
 `materials/glass-pane.toml`: blur, tint by day and night, saturation, rim, bend, bright line, glow, shade and the
 word inks, each explained in the shipped file. Your own file of that name goes over it, and so does a `[glass-pane]`
 section of a look. It is not the gauges' `glass` cover above, whose numbers are a look's `[glass]` section.
@@ -928,8 +967,8 @@ machines `startdgx` knows, and the paid subscriptions, as one piece that folds (
   inside a tab that keeps its height. Still, it draws nothing.
 - **Keys:** `Up` and `Down` through cards, headings and the lines of the open section, `Enter` or `Space` presses or
   folds, `Right` opens and `Left` shuts a section, `Esc` closes the tab.
-- **Glass (a trial, off):** the setting "Glass AI models tab" (`/`, or `--change models.glass=1`; undo takes it back)
-  makes the tab see-through, closed and open: what lies under it blurred, lightly tinted and a little more saturated,
+- **Glass (a trial):** the setting "Glass AI models tab" (As the look, Off, On; `/`, or `--change models.glass=2`; undo
+  takes it back), or a look that says `[see-through]` `models = 1`, makes the tab see-through, closed and open: what lies under it blurred, lightly tinted and a little more saturated,
   bent in at a curved rim with a bright line where the light falls. The small words take more ink to stay readable.
   Only as a tab of the top edge; placed elsewhere it is the plate it was.
 
@@ -1041,7 +1080,7 @@ colours, and the tab with its glass pane, are a fourth: [`../kit/README.md`](../
 | `src/bar.blood`, `large.blood` | the title bar and what lies under a point of a slab; the app that fills the view |
 | `src/badges.blood`, `../engine/src/gpu_badges.blood` | the apps' icons on the bars: their quads; drawn by the apps' pipelines from the front layer's sheet |
 | `tools/window.sh`, `asker.py` | what the window checks share: parts side by side, pointer, waits; their plain app |
-| `../kit/src/colour.blood`, `../engine/src/palette.blood`, `../kit/src/globals.blood`, `../engine/src/light.blood` | theme colours and accents (OKLCH); the uniform block's layout, the look as light and materials, and packing them into it |
+| `../kit/src/colour.blood`, `paint.blood`, `../engine/src/palette.blood`, `../kit/src/globals.blood`, `../engine/src/light.blood` | a look's colours and accents and their contrast rules (OKLCH), out of the colours files; the uniform block's layout, the look as light and materials, and packing them into it |
 | `src/scene.blood`, `../engine/src/lists.blood` | the solid layer's tools: mesh, elements, hit areas; the lists the card draws, and their tiles |
 | `src/part.blood` | what a part is: its kind, the values (`Model`), the pointer and focus (`Seat`), what pressing, sliding and nudging do |
 | `src/parts.blood` | each kind of part built (`build_part`: solid and hit area) and painted (`paint_part`: ink; `paint_ring`) |

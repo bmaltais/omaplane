@@ -1,6 +1,7 @@
-/// A set file of ../looks/sets: every number of a look and the materials its parts name. Only `[section]`,
-/// `name = number` and `material = name` lines, so not quite TOML (`material = glass` is bare): read by hand,
-/// as the Rust version does.
+/// A look's file, and the files of materials, washes and colours: `[section]`, `name = number`,
+/// `name = "#rrggbb"` (a colour, kept as the number 0xrrggbb) and `material = name` lines, so not quite TOML
+/// (`material = glass` is bare): read by hand, as the Rust version does. Above the first section a look may say
+/// words about itself (`Head`).
 namespace kit.sets
 
 /// What is wrong with a file, said so that the user can mend it.
@@ -9,7 +10,53 @@ pub struct Bad { what: str }
 /// `line`: where the file has it (0: not from a file).
 pub struct Num { section: str, key: str, v: f32, line: u64 = 0 }
 
+/// What a look says of itself above its first section; "" and none: not said. `base`: the look it lies over.
+/// `colours`: the colours file it takes. `accent`: the accent it starts with, by its place. `order`: where it
+/// stands on the shelf, the lowest first. `offered`: false keeps it off the shelf.
+@derive(std.Eq)
+pub struct Head { base: str = "", colours: str = "", accent: Option<u32> = .None, order: Option<f32> = .None, offered: Option<bool> = .None }
+
+/// Takes one line above the first section; false if it says nothing a look can.
+fn Head.line(mut h: Head, key: str, value: str) -> bool {
+    if value.is_empty() { return key == "base" }
+    if key == "base" {
+        h.base = value.clone()
+    } else if key == "colours" {
+        h.colours = value.clone()
+    } else if key == "accent" {
+        for i in 0..kit.colour.ACCENTS {
+            if kit.colour.accent_name(i) == value { h.accent = .Some(i) }
+        }
+        return h.accent.is_some()
+    } else if key == "order" {
+        let v = std.num.parse_f32(value) catch { std.Malformed { .. } => { return false } }
+        if !std.f32.is_finite(v) { return false }
+        h.order = .Some(v)
+    } else if key == "offered" {
+        if value != "yes" && value != "no" { return false }
+        h.offered = .Some(value == "yes")
+    } else {
+        return false
+    }
+    true
+}
+
+/// `line` with a colour `"#rrggbb"` written as its number, so that its `#` starts no comment.
+fn coloured(line: str) -> str {
+    let at = line.find("\"#") catch { NotFound => { return line.clone() } }
+    if line.len() < at + 9 || line.byte(at + 8) != '"' || before(line[0..at].clone(), "#").len() != at { return line.clone() }
+    let digits: str = line[at + 2..at + 8].clone()
+    let v = std.num.parse_u64_radix(digits, 16) catch {
+        std.Malformed { .. } | std.Overflow => { return line.clone() }
+    }
+    let head: str = line[0..at].clone()
+    let tail: str = line[at + 9..line.len()].clone()
+    "$head$v$tail"
+}
+
 pub struct Set {
+    /// What the look says of itself.
+    head: Head = Head {}
     /// The numbers in the file's order.
     nums: Vec<Num>
     /// `section.key` to its place in `nums`; of a key written twice the first counts.
@@ -73,7 +120,7 @@ pub fn Set.parse(text: str, path: str) -> Set fails { Bad } {
     let n: u64 = 0
     for line in text.lines() {
         n += 1
-        let code: str = before(line, "#").trim()
+        let code: str = before(coloured(line), "#").trim()
         if code.is_empty() { continue }
         if code.len() >= 2 && code.starts_with("[") && code.ends_with("]") {
             section = code[1..code.len() - 1].clone()
@@ -81,13 +128,14 @@ pub fn Set.parse(text: str, path: str) -> Set fails { Bad } {
             continue
         }
         let wrong = "$path:$n: not a section or a number: $line"
-        if sections == 0 { fail Bad { what: wrong } }
         let eq = code.find("=") catch {
             NotFound => { fail Bad { what: wrong.clone() } }
         }
         let key = word(code[0..eq].trim())
         let value: str = code[eq + 1..code.len()].trim()
-        if key == "wallpaper" {
+        if sections == 0 {
+            if !set.head.line(key, value) { fail Bad { what: wrong } }
+        } else if key == "wallpaper" {
             if !set.walls.contains(section.clone()) { set.walls.insert(section.clone(), value) }
         } else if key == "material" {
             if !set.materials.contains(section.clone()) { set.materials.insert(section.clone(), value) }
@@ -157,19 +205,25 @@ pub fn Set.restore(mut set: Set, values: Vec<f32>) {
     for i in 0..std.num.min(set.nums.len(), values.len()) { set.nums[i].v = values[i] }
 }
 
-/// Names every number and material that `like` has and this set lacks, or the other way round.
-pub fn Set.differs(set: Set, like: Set) -> Vec<str> {
-    let out: Vec<str> = Vec.new()
-    missing(like, set, mut out)
-    missing(set, like, mut out)
+/// The set without the numbers `drop` picks.
+pub fn Set.without(set: Set, drop: (str, str) -> bool) -> Set {
+    let out = set.clone()
+    out.nums.clear()
+    out.at = Map.new()
+    for n in set.nums {
+        if !drop(n.section, n.key) { out.add(n.section, n.key, n.v) }
+    }
     out
 }
 
-fn missing(from: Set, of: Set, mut out: Vec<str>) {
+/// Names every number and material that `from` has and `of` lacks.
+pub fn missing(from: Set, of: Set) -> Vec<str> {
+    let out: Vec<str> = []
     for num in from.nums {
         if !of.at.contains("${num.section}.${num.key}") { out.push("[${num.section}] ${num.key}") }
     }
     for section in from.materials.keys_view() {
         if !of.materials.contains(section.clone()) { out.push("[$section] material") }
     }
+    out
 }

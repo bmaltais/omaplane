@@ -1,0 +1,157 @@
+/// A look's colours out of its files. A colours file (../../looks/colours) says `[day]` and `[night]` grounds and
+/// inks and `[accents]`; a look names one (`colours = NAME`) and may state any of them in sections of its own,
+/// which go over the file; the person's own colours file of that name goes over both. What nobody states is the
+/// program's plain grey. Words that cannot be read on their grounds are mended, and said.
+namespace kit.paint
+
+/// The sections that hold colours.
+pub const SECTIONS: [str; 3] = ["accents", "day", "night"]
+/// The colours of a time, then how much of what is under it the line round raised parts covers.
+const GROUND: [str; 16] = ["canvas", "raised", "well", "face_hi", "face_lo", "ink", "mute", "disabled", "line", "outline", "thumb", "info", "edge", "warm", "cool", "edge_share"]
+const SHARE: u64 = 15
+const WHITE: f32 = 16777215.0
+
+/// The accent's place `key` is about, and what of it: 0 its colour, 1 the ink on it, 2 it as text.
+fn accent_key(key: str) -> Option<(u32, u32)> {
+    for i in 0..kit.colour.ACCENTS {
+        let name = kit.colour.accent_name(i)
+        if key == name { return .Some((i, 0)) }
+        if key == "${name}_ink" { return .Some((i, 1)) }
+        if key == "${name}_text" { return .Some((i, 2)) }
+    }
+    .None
+}
+
+/// Whether `[section] key` is a colour's number, and if so whether `v` is one it can be.
+pub fn fits(section: str, key: str, v: f32) -> Option<bool> {
+    let time = section == "day" || section == "night"
+    let ground = false
+    for k in GROUND { if time && k == key { ground = true } }
+    let accent = accent_key(key)
+    if !ground && !(accent is .Some(a) && (time || (section == "accents" && a.1 == 0))) { return .None }
+    let most: f32 = if time && key == GROUND[SHARE] { 1.0 } else { WHITE }
+    .Some(v >= 0.0 && v <= most)
+}
+
+fn is_colour(section: str, key: str) -> bool { fits(section, key, 0.0).is_some() }
+
+/// The colours that `text`, the file at `path`, states.
+pub fn parse(text: str, path: str) -> kit.sets.Set fails { kit.sets.Bad } {
+    let set = kit.sets.Set.parse(text, path)?
+    for n in set.nums {
+        match fits(n.section, n.key, n.v) {
+            .None => { fail kit.sets.Bad { what: "$path:${n.line}: there is no colour [${n.section}] ${n.key}" } }
+            .Some(false) => { fail kit.sets.Bad { what: "$path:${n.line}: a colour is \"#rrggbb\", edge_share goes from 0 to 1" } }
+            .Some(true) => {}
+        }
+    }
+    set
+}
+
+/// Lays the colours `over` states over those in `under`: a layer that says what an accent's colour is takes
+/// with it what a lower one said of that accent's words.
+fn lay(under: kit.sets.Set, over: kit.sets.Set) -> kit.sets.Set {
+    let out = under.without { (section: str, key: str) -> bool =>
+        let found = accent_key(key)
+        let .Some(a) = found else { return false }
+        let name = kit.colour.accent_name(a.0)
+        // said for every time, or for this one
+        over.get("accents.$name").is_some() || (section != "accents" && over.get("$section.$name").is_some())
+    }
+    for n in over.nums {
+        if is_colour(n.section, n.key) { out.add(n.section, n.key, n.v) }
+    }
+    out
+}
+
+/// Puts the colours of a look into its set: the colours file `file` it names, the look's own lines over that,
+/// the person's file `own` over both; and the accent it starts with as `accents.first`.
+pub fn into_set(mut set: kit.sets.Set, file: Option<kit.sets.Set>, own: Option<kit.sets.Set>) {
+    let said = set.clone()
+    let mine = said.without { (section: str, key: str) -> bool => !is_colour(section, key) }
+    let all = if file is .Some(f) { lay(f, mine) } else { mine }
+    if own is .Some(o) { all = lay(all, o) }
+    let out = set.without { (section: str, key: str) -> bool => is_colour(section, key) || (section == "accents" && key == "first") }
+    // in one order in every set: undo puts a set's numbers back by their places
+    for section in SECTIONS {
+        for key in GROUND {
+            if all.get("$section.$key") is .Some(v) { out.add(section, key, v) }
+        }
+        for i in 0..kit.colour.ACCENTS {
+            let name = kit.colour.accent_name(i)
+            for key in [name.clone(), "${name}_ink", "${name}_text"] {
+                if all.get("$section.$key") is .Some(v) { out.add(section, key, v) }
+            }
+        }
+    }
+    out.add("accents", "first", (out.head.accent ?? 0).to_f32())
+    set = out
+}
+
+fn rgb(v: f32) -> [f32; 3] { kit.colour.hex(std.f32.clamp(v, 0.0, WHITE).to_u32()) }
+
+fn ground(set: kit.sets.Set, time: str, key: str, plain: [f32; 3]) -> [f32; 3] {
+    if set.get("$time.$key") is .Some(v) { rgb(v) } else { plain }
+}
+
+/// The theme `time` states over the plain one, its words mended if they cannot be read; what was mended goes
+/// into `mended` as "by TIME: KEY".
+fn theme(set: kit.sets.Set, time: str, plain: kit.colour.Theme, mut mended: Vec<str>) -> kit.colour.Theme {
+    let share: f32 = set.get("$time.${GROUND[SHARE]}") ?? plain.edge_share
+    let t = kit.colour.Theme {
+        canvas: ground(set, time, "canvas", plain.canvas), raised: ground(set, time, "raised", plain.raised), well: ground(set, time, "well", plain.well)
+        face_hi: ground(set, time, "face_hi", plain.face_hi), face_lo: ground(set, time, "face_lo", plain.face_lo)
+        ink: ground(set, time, "ink", plain.ink), mute: ground(set, time, "mute", plain.mute), disabled: ground(set, time, "disabled", plain.disabled)
+        line: ground(set, time, "line", plain.line), outline: ground(set, time, "outline", plain.outline), thumb: ground(set, time, "thumb", plain.thumb)
+        info: ground(set, time, "info", plain.info), edge: ground(set, time, "edge", plain.edge), edge_share: std.f32.clamp(share, 0.0, 1.0)
+        warm: ground(set, time, "warm", plain.warm), cool: ground(set, time, "cool", plain.cool)
+    }
+    // grounds so far apart that no ink reads on all of them: the plain ones in their place
+    if kit.colour.mended(t.ink, t, kit.colour.READ_MIN) is .None {
+        mended.push("by $time no words can be read on its grounds, so the plain grounds are shown")
+        t.canvas = plain.canvas
+        t.raised = plain.raised
+        t.well = plain.well
+        t.face_hi = plain.face_hi
+        t.face_lo = plain.face_lo
+    }
+    t.ink = word(t.ink, t, kit.colour.READ_MIN, time, "ink", mut mended)
+    t.mute = word(t.mute, t, kit.colour.READ_MIN, time, "mute", mut mended)
+    t.info = word(t.info, t, kit.colour.READ_MIN, time, "info", mut mended)
+    t.disabled = word(t.disabled, t, kit.colour.FAINT_MIN, time, "disabled", mut mended)
+    t
+}
+
+fn word(c: [f32; 3], t: kit.colour.Theme, least: f32, time: str, key: str, mut mended: Vec<str>) -> [f32; 3] {
+    let out = kit.colour.mended(c, t, least) ?? t.ink
+    if out != c { mended.push("by $time $key cannot be read on its grounds and is mended") }
+    out
+}
+
+fn slots(set: kit.sets.Set, time: str, plain: [kit.colour.Slot; 8]) -> [kit.colour.Slot; 8] {
+    let out = plain
+    for i in 0..kit.colour.ACCENTS {
+        let name = kit.colour.accent_name(i)
+        let k = i.to_u64()
+        if set.get("accents.$name") is .Some(v) { out[k].colour = rgb(v) }
+        if set.get("$time.$name") is .Some(v) { out[k].colour = rgb(v) }
+        if set.get("$time.${name}_ink") is .Some(v) {
+            out[k].ink = rgb(v)
+            out[k].stated |= 1u32
+        }
+        if set.get("$time.${name}_text") is .Some(v) {
+            out[k].text = rgb(v)
+            out[k].stated |= 2u32
+        }
+    }
+    out
+}
+
+/// The colours a set states, over the plain ones; what had to be mended goes into `mended`.
+pub fn of_set(set: kit.sets.Set, mut mended: Vec<str>) -> kit.colour.Paint {
+    let plain = kit.colour.plain()
+    kit.colour.Paint {
+        day: theme(set, "day", plain.day, mut mended), night: theme(set, "night", plain.night, mut mended)
+        day_accents: slots(set, "day", plain.day_accents), night_accents: slots(set, "night", plain.night_accents)
+    }
+}
