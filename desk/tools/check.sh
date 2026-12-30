@@ -19,7 +19,7 @@ alike() { ! grep -n -i -E 'console|cube|slab|window|(^|[^oe])thing\b' ../space/s
 # the apps that come with the desk are named where they are listed (src/bundled.blood) and nowhere else
 unnamed() {
   local f files=()
-  for f in src/*.blood ../space/src/*.blood ../engine/src/*.blood ../outside/src/*.blood; do [[ $f == *_tests* || $f == src/bundled.blood ]] || files+=("$f"); done
+  for f in src/*.blood ../space/src/*.blood ../kit/src/*.blood ../engine/src/*.blood ../outside/src/*.blood; do [[ $f == *_tests* || $f == src/bundled.blood ]] || files+=("$f"); done
   ! grep -n -i cube "${files[@]}" | grep -v -E ':\s*//'
 }
 own() { alike && unnamed && nice timeout 60 tools/blocks.sh && nice timeout 120 "$blood" test && nice timeout 120 "$blood" check && nice timeout 120 "$blood" lint; }
