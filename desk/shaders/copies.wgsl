@@ -15,7 +15,7 @@ fn turned_by(v: vec3f, turn: vec4f) -> vec3f { return vec3f(v.x * turn.x - v.y *
     // the tint goes over to the other by the share numbered turn.w, each copy in its own time
     let tint = mix(i.tint.rgb, i.other.rgb, saturate(share(s, u32(i.turn.w)) * 1.6 - i.other.w));
     // what settles lies on what looks up
-    let white = slots[s].rich.lying.y * smoothstep(0.05, 0.7, normal.z) * 0.8;
+    let white = seen[s].rich.lying.y * smoothstep(0.05, 0.7, normal.z) * 0.8;
     let now = settled(s, turned_colour(s, k, colour) * tint, stuff_of(material), k.hold, white);
     let own = i.at.xyz + turned_by(moved(s, k, pos) * vec3f(1.0, 1.0, tall), i.turn) * i.at.w;
     var out = rich_vertex(own, turned_by(normal * vec3f(1.0, 1.0, 1.0 / tall), i.turn), now[0], now[1], skin, whose);
@@ -26,7 +26,7 @@ fn turned_by(v: vec3f, turn: vec4f) -> vec3f { return vec3f(v.x * turn.x - v.y *
 
 // ---- what the sun sees: the depth of what is nearest to it, the greater the nearer ----
 fn to_sun(s: u32, p: vec3f) -> vec3f {
-    let r = slots[s].rich;
+    let r = seen[s].rich;
     return vec3f(dot(r.cast_x.xyz, p) + r.cast_x.w, dot(r.cast_y.xyz, p) + r.cast_y.w, dot(r.cast_z.xyz, p) + r.cast_z.w);
 }
 @vertex fn vs_shade(@location(0) at: vec3f, @builtin(vertex_index) v: u32, @builtin(instance_index) id: u32) -> @builtin(position) vec4f {
