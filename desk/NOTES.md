@@ -1837,7 +1837,7 @@ the dock now also compares which window has its key pressed, which only those ma
 (a key, the wheel, a drag inside it, a press on the window that has the keys) marks no other view.
 
 `desk --check-kept` builds the kept things anew beside the kept ones and names what differs. It was silent over
-dragging, typing, camera, day and night, accent, set, Movie, the console moved and closed, sizes, screens and undo,
+dragging, typing, camera, day and night, accent, look, Movie, the console moved, sizes, screens and undo,
 and it names the ground when that is not written again.
 
 Before (main) and after, two runs each. The camera rows are the old ones; "dragged" is the window right of the
