@@ -39,7 +39,7 @@ struct Slot {
     glyphs: array<Glyph, 512>,
     height: array<f32, 36864>,
     was_rich: array<vec4f, 16>,
-    // what hides the sky from the model (brought.blood: `sky_picture`)
+    // what hides the sky from the model (own.blood: `sky_picture`)
     around: array<f32, 49152>,
     // how the fittings are turned (a quaternion) and what about (thing.kind.Swing)
     swing: vec4f,

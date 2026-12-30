@@ -63,7 +63,7 @@ first places), `parts` holds only the page shown, and `Plane.sync` answers one v
   hinted, the outlines are not. Leaving rest it is covered by the movement; not judged by a person.
 
 The Rust's element kind of lettering is 8 since 64b0520 (6 was both lettering and the leaning desk's solid);
-`src/scene.blood` follows.
+`src/lists.blood` follows.
 
 Board, beyond the Rust: menu items show a focus ring; the live field's text starts at the left, scrolls, and has a
 selection; `B` switches (the Rust's `b`), `N` stays night.
@@ -985,7 +985,7 @@ shifted, as a thing of that height is. A test holds drawn, picked and lit to one
 
 ## Shade beside objects, and lamps past every object (2026-12-28, `prototype/blood-contact`, issue 55)
 
-- **One solid an object** (scene.blood `Solid`, after the tiles in the sun's uniform block): a box over its
+- **One solid an object** (sun.blood `Solid`, after the tiles in the sun's uniform block): a box over its
   outline from its underside to its top, the top rising past a knee (the console's leaning panel); a thing: the
   ball that hides as much. The console and the slabs push theirs where they are built. A new mesh that should
   hide the sky and lamps pushes one.

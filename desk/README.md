@@ -108,7 +108,7 @@ sideways. It follows the reference's "Full" (issue 8) without its noise and blur
 flat, so that this alone would hardly show. They are therefore taken to glow, which is a choice and not physics: by
 day a strong colour tints the faces round it, at night it lights them.
 
-The plane in view is kept as a map seen from above (colour and height, 1792 by 1216, `movie.blood`), drawn again only
+The plane in view is kept as a map seen from above (colour and height, 1792 by 1216, `gpu_movie.blood`), drawn again only
 when something but the camera changed or the view leaves it, and each lit pixel looks round in it
 (`shaders/movie.wgsl`). Lamps work with it. Everyday draws nothing of it and keeps no memory for it; Movie takes about
 32 MB of the card. The map holds one height a place: under a floating window nothing bounces, and a floating or
@@ -837,9 +837,9 @@ real window is a step of `tools/front.sh search`.
 | `src/things.blood`, `things_hands.blood` | solid things on the plane and their actions; the pointer on them |
 | `src/stand.blood` | what a thing stands on, and what follows from its height |
 | `tools/objects.sh` | the window check of what stands and floats |
-| `src/thing_light.blood`, `gpu_things.blood`, `shaders/thing.wgsl` | things and lamps to the card; how a thing is drawn |
+| `src/thing_light.blood`, `gpu_things.blood` (packs them), `shaders/thing.wgsl` | things and lamps to the card; how a thing is drawn |
 | `src/outline.blood`, `gpu_outline.blood`, `shaders/mark.wgsl` | the outline round what is selected or pointed at, and the pointer on it |
-| `src/brought.blood`, `brought_send.blood`, `gpu_models.blood`, `shaders/model.wgsl` | what a thing's app brings: the data, what the ray meets of it, packing it for the card, drawing it |
+| `src/brought.blood`, `own.blood`, `brought_send.blood`, `gpu_models.blood`, `shaders/model.wgsl` | what a thing's app brings: the data, what the ray meets of it, packing it for the card, drawing it |
 | `src/feed.blood`, `../thing/src/feed.blood` | apps' feeds: their processes, and the blocks they write |
 | `src/sample.blood`, `tools/sample.sh` | a made-up app that brings all of it, and its window check |
 | `src/sun.blood`, `sun_send.blood`, `shaders/sun.wgsl`, `cast.wgsl` | the one shadow from the sun: each object's tile, and what is lit asking it; each object's solid and the sky it hides |
@@ -849,9 +849,9 @@ real window is a step of `tools/front.sh search`.
 | `src/bar.blood`, `large.blood` | the title bar and what lies under a point of a slab; the app that fills the view |
 | `src/badges.blood`, `gpu_badges.blood` | the apps' icons on the bars: their quads; drawn by the apps' pipelines from the front layer's sheet |
 | `tools/window.sh`, `asker.py` | what the window checks share: parts side by side, pointer, waits; their plain app |
-| `src/colour.blood`, `palette.blood` | theme colours and accents (OKLCH); the uniform block |
+| `src/colour.blood`, `palette.blood`, `globals.blood` | theme colours and accents (OKLCH); the uniform block's layout, and filling it from a look |
 | `src/geom.blood`, `mesh.blood` | camera and sheets; rounded profiles swept into vertices |
-| `src/scene.blood` | the solid layer's tools: mesh, elements, tiles, hit areas |
+| `src/scene.blood`, `lists.blood` | the solid layer's tools: mesh, elements, hit areas; the lists the card draws, and their tiles |
 | `src/part.blood` | what a part is: its kind, the values (`Model`), the pointer and focus (`Seat`), what pressing, sliding and nudging do |
 | `src/parts.blood` | each kind of part built (`build_part`: solid and hit area) and painted (`paint_part`: ink; `paint_ring`) |
 | `src/board.blood`, `desk.blood` | the two pages, as lists of parts |

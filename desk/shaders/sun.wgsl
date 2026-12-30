@@ -11,7 +11,7 @@ const SKY_REACH = 5.0;
 // at: where the tile starts in the sun's plane (px), px per texel, softness (1: a panel's). tile: its place in the
 // picture in texels: x, y, width, height. k: its height over the canvas, its group, a thing: which, else -1
 struct Cast { at: vec4f, tile: vec4f, k: vec4f }
-// What an object takes of the room (scene.blood: `Solid`). rect: x0 y0 x1 y1 on the plane. z: its underside,
+// What an object takes of the room (sun.blood: `Solid`). rect: x0 y0 x1 y1 on the plane. z: its underside,
 // its top, the height the top rises to at y0, its corner radius. k: its group, 1: the ball inside it instead (2:
 // the box round a model, lamp.wgsl), the
 // y from which the top rises, and by how much underside and top rise a px towards y0 (they are given at y1).
