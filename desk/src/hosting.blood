@@ -1,0 +1,138 @@
+/// The apps' host the desk starts for itself (../../host/src/apart_run.blood): each desk has its own, which ends
+/// with it. One that ends under the desk is followed by another, and the shells it kept come back; after a few
+/// that end at once the desk serves the apps itself, as it does when none can be started.
+namespace desk.app
+
+/// A host that ends before this has ended at once; after this many of those in a row no more are started.
+const AT_ONCE_NS: u64 = 30000000000
+const TRIES: u32 = 3
+/// How long a host has for its hello: it takes some tens of ms, but a busy computer may stall it.
+const HELLO_MS: i32 = 5000
+
+fn Plane.start_host(mut pl: Plane) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, host.wire.Server, launch.Posix } {
+    match host.apart.start() {
+        .Ok(made) => {
+            pl.hosted = Hosted { pid: made.0, link: made.1, since: std.perf.now_ns(), at_once: pl.hosted.at_once }
+        }
+        .Err(why) => std.sys.Stdio.eprintln("desk: the apps' part could not be started: $why; the apps are served here")
+    }
+}
+
+/// Ends the host we started, if it goes on, and collects it: a process that is not collected still has a name,
+/// and the shells it kept would not be taken for left ones.
+fn Plane.end_host(mut pl: Plane) needs { desk.ffi.Proc } {
+    if pl.hosted.pid == 0 { return }
+    let _ = desk.ffi.Proc.kill(pl.hosted.pid, 9)
+    let status: i32 = 0
+    let _ = desk.ffi.Proc.waitpid(pl.hosted.pid, mut status, 0)
+    pl.hosted.pid = 0
+}
+
+/// Takes up the host just started, in place of the one before if there was one. False, and it is ended, when it
+/// cannot be had.
+fn Plane.join_host(mut pl: Plane) -> bool needs { std.sys.Stdio, host.wire.Server, desk.ffi.Proc } {
+    let link = std.mem.replace(mut pl.hosted.link, -1i32)
+    if link < 0 { return false }
+    let joined = match pl.apps {
+        .Some(apps) => apps.again(link, HELLO_MS)
+        .None => host.apps.Apps.join(link, HELLO_MS)
+    }
+    match joined {
+        .Ok(both) => {
+            pl.apps = .Some(both.0)
+            pl.socket = both.1.clone()
+            true
+        }
+        .Err(why) => {
+            std.sys.Stdio.eprintln("desk: the apps' part: $why; the apps are served here")
+            pl.end_host()
+            false
+        }
+    }
+}
+
+/// What the apps' file descriptor is now; -1 with none.
+fn Plane.apps_fd(pl: Plane) -> i32 needs { host.wire.Server } {
+    if pl.apps is .Some(apps) { apps.fd() } else { -1i32 }
+}
+
+/// What the host that is gone had started, or was to start, is over. A slab that still waits says so, but one
+/// whose shell is kept goes, to come back with it.
+fn Plane.forsake_starts(mut pl: Plane) {
+    let waiting: Vec<(u32, i32)> = []
+    for s in pl.waiting() { if s.win == 0 { waiting.push((s.id, s.start)) } }
+    for i in 0..pl.starts.len() {
+        if !pl.starts[i].host.is_empty() || pl.starts[i].ended.is_some() { continue }
+        let pid = pl.starts[i].pid
+        pl.starts[i].ended = .Some((127i32, 0i32))
+        pl.starts[i].given_up = true
+        pl.starts[i].why = "${pl.starts[i].title} ended with the apps' part"
+        if pl.launchers.is_empty() || pl.launchers[0].shell_of(pid).is_empty() { continue }
+        for w in waiting {
+            if w.1 != pid { continue }
+            pl.forget(w.0)
+            pl.coming.retain { s => s.id != w.0 }
+        }
+    }
+}
+
+/// The apps are served by the desk itself from now on, the host's mirror gone. Not while programs of another
+/// computer are shown: their windows are in that mirror.
+fn Plane.serve_here(mut pl: Plane) -> bool needs { host.wire.Server, std.sys.Stdio, desk.ffi.Proc } {
+    if !pl.links.is_empty() { return false }
+    if pl.apps is .Some(apps) { apps.close() }
+    pl.apps = .None
+    if !pl.open() { return false }
+    if pl.apps is .Some(apps) {
+        let files = desk.ffi.raise_files(SLABS * host.core.MAX_HELD * 2 + 1024)
+        apps.allow_held((files.1 - std.num.min(files.1, 512)) / 2)
+    }
+    // numbers of windows start again
+    pl.sighted.clear()
+    pl.told.clear()
+    pl.woken.clear()
+    true
+}
+
+/// A host for the one that ended, or the desk itself after too many. What the person is told.
+fn Plane.follow_host(mut pl: Plane) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, host.wire.Server, desk.ffi.Proc, launch.Posix } {
+    pl.hosted.at_once = if std.perf.now_ns() < pl.hosted.since + AT_ONCE_NS { pl.hosted.at_once + 1 } else { 1u32 }
+    pl.end_host()
+    pl.forsake_starts()
+    if pl.hosted.at_once < TRIES {
+        pl.start_host()
+        if pl.join_host() { return "The apps' part ended and its apps are closed. A new one runs." }
+    }
+    if pl.serve_here() { return "The apps' part keeps ending. Apps are run by omaplane itself now." }
+    "The apps' part keeps ending. Restart omaplane to start apps again."
+}
+
+/// The host we started has ended under us: what it held is gone, and another takes its place.
+fn Page.host_mind(mut p: Page, win: u64, g: u64) needs { engine.ffi.Shows, engine.ffi.Imports, outside.Win, host.wire.Wire, host.wire.Server, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    if p.plane.hosted.pid == 0 { return }
+    let .Some(before) = p.plane.apps else { return }
+    if !before.lost() { return }
+    // which slab is in which group, for the shells that come back: going, a slab leaves its group
+    let belonged = p.plane.belong.clone()
+    // first what the loss leaves: the slabs of its windows go, their buffers on the card, and its offers outside
+    if g != 0 { p.apps_heard(g) }
+    p.clip_out(win)
+    let what = p.plane.follow_host()
+    std.sys.Stdio.eprintln("desk: $what")
+    p.say_words(what)
+    let .Some(apps) = p.plane.apps else { return }
+    if apps.lost() { return }
+    if !p.plane.launchers.is_empty() { p.plane.launchers[0].new_owner(apps.owner(), p.plane.socket) }
+    // what a start of the desk tells its apps' part, told anew
+    if g != 0 && engine.ffi.Imports.card(g) is .Some(card) { apps.card(for_apps(card)) }
+    let keymap: str = outside.Win.keymap(win)
+    if !keymap.is_empty() { apps.keymap(keymap) }
+    if p.plane.repeat is .Some(r) { p.plane.command(.Repeat { rate: r.0, delay: r.1 }) }
+    for board in 0..p.plane.selected.len() {
+        if !p.plane.selected[board].is_empty() { apps.clip(.Offer { board: board.to_u32(), types: p.plane.selected[board].clone() }) }
+    }
+    p.v.hands.told = 0
+    p.plane.seen = std.u64.MAX
+    p.plane.belong = belonged
+    p.bring_back()
+}

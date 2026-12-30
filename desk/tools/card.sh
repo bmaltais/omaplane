@@ -15,7 +15,7 @@ start() { # arguments of the desk
   stop
   : >"$dir/desk.log"
   host_first
-  build/desk --demo-sound --stats "${apart[@]}" "$@" >"$dir/desk.log" 2>&1 &
+  build/desk --demo-sound --stats "${way[@]}" "$@" >"$dir/desk.log" 2>&1 &
   desk=$!
 }
 wait_for() { # what, command; a desk that has ended ends the part

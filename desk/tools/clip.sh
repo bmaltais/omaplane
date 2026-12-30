@@ -269,12 +269,12 @@ part_drags() {
     if [ "$i" = 2 ]; then
       sleep 0.3
       d=$(fds "$desk")
-      [ -z "$hostd" ] || h=$(fds "$hostd")
+      [ -z "$(its_host)" ] || h=$(fds "$(its_host)")
     fi
   done
   sleep 0.3
   d1=$(fds "$desk")
-  [ -z "$hostd" ] || h1=$(fds "$hostd")
+  [ -z "$(its_host)" ] || h1=$(fds "$(its_host)")
   say "descriptors before and after 100 drags: desk $d, $d1; host $h, $h1"
   [ "$d1" -le $((d + 1)) ] && [ "$h1" -le $((h + 1)) ] || fail "descriptors are left open"
 }
@@ -331,14 +331,14 @@ part_drag() {
   tell a copy clipboard "$TEXT=0"
   holds "the first copy is not outside" is 0 outside wl-paste
   d=$(fds "$desk")
-  [ -z "$hostd" ] || h=$(fds "$hostd")
+  [ -z "$(its_host)" ] || h=$(fds "$(its_host)")
   for i in $(seq 100); do
     tell a copy clipboard "$TEXT=$i"
     holds "copy $i is not outside" is "$i" outside wl-paste
   done
   sleep 0.3
   d1=$(fds "$desk")
-  [ -z "$hostd" ] || h1=$(fds "$hostd")
+  [ -z "$(its_host)" ] || h1=$(fds "$(its_host)")
   say "descriptors before and after 100 copies and pastes: desk $d, $d1; host $h, $h1"
   [ "$d1" -le $((d + 1)) ] && [ "$h1" -le $((h + 1)) ] || fail "descriptors are left open"
   [ -n "$hostd" ] || return 0
@@ -366,7 +366,7 @@ part_drag() {
   heard "the desk's death calls it off" c "$a" "cancelled clipboard"
   outside wl-copy --clear >/dev/null 2>&1
   : >"$dir/desk.log"
-  build/desk --demo-sound --stats "${apart[@]}" >"$dir/desk.log" 2>&1 &
+  build/desk --demo-sound --stats "${way[@]}" >"$dir/desk.log" 2>&1 &
   desk=$!
   holds "the new desk does not offer outside what the app holds" is kept-by-c outside wl-paste
   # and what the desktop holds wins over it
@@ -374,7 +374,7 @@ part_drag() {
   wait "$desk" 2>/dev/null || true
   printf from-outside | outside wl-copy >/dev/null 2>&1
   : >"$dir/desk.log"
-  build/desk --demo-sound --stats "${apart[@]}" >"$dir/desk.log" 2>&1 &
+  build/desk --demo-sound --stats "${way[@]}" >"$dir/desk.log" 2>&1 &
   desk=$!
   logged "no second new desk" "$dir/desk.log" '^socket '
   sleep 1
