@@ -354,13 +354,22 @@ Words are version 3.
 - **Known, not mended:** an app and the desktop outside copying at the same moment can each come to believe the
   other holds the selection, until the next copy.
 
-**Tried:** `desk/tools/clip.sh` (now with drag, a drag called off by Esc and by the desk's death, and a successor's
-offers) and `desk/tools/card.sh`, both with and without the host (`OMAPLANE_APART=1`, `tools/window.sh`);
-`host/tools/standin.py keep` in `desk/tools/apart.sh`. 100 copies, each pasted outside: descriptors desk 57 and 57,
-host 22 and 22. Also passed: `pointer.sh` with and without the host; `apart.sh`, `apps.sh`, `views.sh`, `targets.sh`,
-`far.sh` and `host/tools/check.sh`. Commit to desk (ms, median / 95th / 99th): card 0.044/0.070/0.093 and
-0.044/0.067/0.077, shared memory 0.047/0.116/0.158 and 0.045/0.125/0.195: as at 3.3b.
+**Tried** (2026-12-30): `desk/tools/clip.sh` (drag; a drag called off by Esc and by the desk's death; a successor's
+offers; an app asking for the front with a start's token and without; an app killed while it pastes, while it is
+pasted from and while it drags, the others and the link going on) and `desk/tools/card.sh`, both with and without
+the host (`OMAPLANE_APART=1`, `tools/window.sh`). `desk/tools/apart.sh`: `standin.py keep` and `drop`; a broken
+rule and a buffer the card refuses each end their app while vkcube turns on; synchronised subsurfaces in shared
+memory and on the card; 0 validation messages over all of it (`tools/validate.sh tools/apart.sh`). What the host
+says and a desk takes, at its edges: `src/apart_tests.blood`. 100 copies, each pasted outside: descriptors desk 57
+and 57, host 22 and 22; 100 drags, each dropped and read: the same. Also passed: `apps.sh` and `views.sh` with the
+host; `pointer.sh` with and without; `far.sh` and `host/tools/check.sh`. `targets.sh` has no window and no app, so
+the option changes nothing there.
 
-**Not tried:** an app asking for the front and a refused buffer through the host; a fault of one app with a second
-running; synchronised subsurfaces through the host; `apart.sh` under `tools/validate.sh`; 100 drags; a key to
-foot's next picture.
+**Measured** (two warm runs; ms, median / 95th): a key to foot's next picture, 200 keys, desk serves 0.675/0.756 and
+0.671/0.743, through the host 0.774/0.889 and 0.771/0.874: as at 3.3b. Commit to desk (median / 95th / 99th): card
+0.048/0.077/0.102 and 0.045/0.065/0.076, shared memory 0.047/0.102/0.163 and 0.046/0.128/0.222.
+
+**Until step 3.3d** (the desk still starts the apps): they end with their desk, so a successor has only what was
+started on the host's socket by hand; the host's socket stays when its desk is closed (`apps.sh` does not ask
+there); exit notes, start marks and shells are the desk's numbers, not the host's, and `shells.sh` was not tried
+with a host.
