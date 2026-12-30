@@ -44,7 +44,7 @@ echo "$XDG_RUNTIME_DIR" >>"$1/runtime"
 page() { printf '\033[H\033[2J'; for i in 1 2 3 4 5 6; do printf '\033[3%smcoloured text that stays %s\033[0m \033[4%sm      \033[0m\n' $i $i $i; done; }
 while read -r line; do
   case $line in
-    scroll) for i in $(seq 100); do seq "$i" $((i + 30)); sleep 0.01; done; page ;;
+    scroll) for i in $(seq 100); do printf '%s a line wide enough to count as video\n' $(seq "$i" $((i + 30))); sleep 0.01; done; page ;;
     again) seq 30; sleep 0.5; page ;;
     *) echo "$line" >>"$1/typed" ;;
   esac

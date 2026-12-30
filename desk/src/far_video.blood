@@ -1,39 +1,47 @@
-/// Far surfaces that move go as H.264 (openh264.blood), and whole and as they are once they rest (motion.blood).
-/// The far end codes (`Film`), the desk decodes (`Screens`); the host at either end knows pictures only.
+/// What a far surface's picture is sent as: cut to what differs from what the desk has, then made small as it is
+/// (far_pack.blood), or, when much differs, coded as H.264 (openh264.blood) and sent exact once it rests
+/// (motion.blood). The far end does that (`Film`), the desk decodes (`Screens`); the host at either end knows
+/// pictures only.
 namespace desk.app
 
-/// One surface at the far end. `whole`: the planes are behind the picture, so the next coded one needs all of it.
-/// `alpha`: what it lets through, as last sent as it is, at the size `of`; video cannot say it, so a picture is
-/// coded only while that is unchanged (the desk keeps it under what it decodes).
+/// A part of a picture: left, top, right, bottom, the last two outside it.
+@derive(Copy)
+struct Box { x0: u64 = 0, y0: u64 = 0, x1: u64 = 0, y1: u64 = 0 }
+
+fn Box.is_empty(b: Box) -> bool { b.x1 <= b.x0 || b.y1 <= b.y0 }
+
+fn Box.area(b: Box) -> u64 { if b.is_empty() { 0 } else { (b.x1 - b.x0) * (b.y1 - b.y0) } }
+
+fn Box.joined(a: Box, b: Box) -> Box {
+    if a.is_empty() { return b }
+    if b.is_empty() { return a }
+    Box { x0: std.num.min(a.x0, b.x0), y0: std.num.min(a.y0, b.y0), x1: std.num.max(a.x1, b.x1), y1: std.num.max(a.y1, b.y1) }
+}
+
+/// One surface at the far end. `had`: its picture as it last was, of the size `of`; the desk has that, but for
+/// `lossy`, which it has as video made it. `alpha`: what it lets through, as last sent as it is; video cannot say
+/// it, so a part is coded only while that is unchanged (the desk keeps it under what it decodes).
 struct Shot {
     win: u32
     surface: u64
     motion: Motion = Motion {}
     encoder: Option<desk.ffi.Encoder> = .None
-    whole: bool = true
     /// A large change is in the picture on its way.
     large: bool = false
+    /// It has rested: the next picture of it says `lossy` as it is.
+    sharpen: bool = false
     of: (u32, u32)
     alpha: Vec<u8> = []
+    had: Vec<u8> = []
+    lossy: Box = Box {}
 }
 
 /// The far end's coding: `codec` when both ends can.
-struct Film { codec: Option<desk.ffi.Codec> = .None, shots: Vec<Shot> = [] }
+struct Film { codec: Option<desk.ffi.Codec> = .None, shots: Vec<Shot> = [], convert_ns: u64 = 0, code_ns: u64 = 0 }
 
 fn Film.shot(f: Film, surface: u64) -> Option<u64> {
     for i in 0..f.shots.len() { if f.shots[i].surface == surface { return .Some(i) } }
     .None
-}
-
-/// What was drawn since the last time (`Host.far_collect`).
-fn Film.drawn(mut f: Film, drawn: [(u64, u64)]) {
-    if f.codec.is_none() { return }
-    let now = std.perf.now_ns()
-    for d in drawn {
-        let .Some(i) = f.shot(d.0) else { continue }
-        // one too large for the codec never becomes video
-        if desk.ffi.codable(f.shots[i].of.0.to_u64(), f.shots[i].of.1.to_u64()) { f.shots[i].motion.drawn(d.1, now) }
-    }
 }
 
 /// The desk has window `win`'s pictures.
@@ -48,18 +56,15 @@ fn Film.taken(mut f: Film, win: u32) {
     }
 }
 
-/// Before `s` is made a message: the surfaces that are to go whole are forgotten as sent, so that they do. Those
-/// that have rested, and those to be coded whose planes are behind.
+/// Before `s` is made a message: the surfaces that have rested are forgotten as sent, so that they are said again.
 fn Film.due(mut f: Film, mut s: host.core.FarSent) {
-    if s.waiting { return }
+    if s.flying >= host.core.MOST_FLYING { return }
     let now = std.perf.now_ns()
     for i in 0..f.shots.len() {
-        if f.shots[i].win != s.win { continue }
-        let rested = f.shots[i].motion.rested(now)
-        if rested || (f.shots[i].motion.video && f.shots[i].whole) {
-            let surface = f.shots[i].surface
-            s.surfaces.retain { t => t.0 != surface }
-        }
+        if f.shots[i].win != s.win || !f.shots[i].motion.rested(now) { continue }
+        f.shots[i].sharpen = true
+        let surface = f.shots[i].surface
+        s.surfaces.retain { t => t.0 != surface }
     }
 }
 
@@ -70,7 +75,7 @@ fn Film.wait(f: Film, sent: [host.core.FarSent]) -> i32 {
     for shot in f.shots {
         let .Some(at) = shot.motion.rests_at() else { continue }
         let free = false
-        for s in sent { if s.win == shot.win && !s.waiting { free = true } }
+        for s in sent { if s.win == shot.win && s.flying < host.core.MOST_FLYING { free = true } }
         if !free { continue }
         let left = if at > now { std.num.min((at - now) / 1000000 + 1, 1000) } else { 0 }
         ms = if ms < 0 { left.to_i32() } else { std.num.min(ms, left.to_i32()) }
@@ -78,9 +83,8 @@ fn Film.wait(f: Film, sent: [host.core.FarSent]) -> i32 {
     ms
 }
 
-/// Window `w` as it is about to be sent: what moves is coded. The surfaces it no longer has are forgotten.
+/// Window `w` as it is about to be sent: each piece cut and coded. The surfaces it no longer has are forgotten.
 fn Film.code(mut f: Film, mut w: host.far.Window) needs { desk.ffi.H264, std.Unsafe } {
-    let .Some(codec) = f.codec else { return }
     let i: u64 = 0
     while i < f.shots.len() {
         let here = f.shots[i].win != w.win
@@ -90,10 +94,132 @@ fn Film.code(mut f: Film, mut w: host.far.Window) needs { desk.ffi.H264, std.Uns
     for l in w.scene.layers {
         if f.shot(l.surface).is_none() { f.shots.push(Shot { win: w.win, surface: l.surface, of: (0u32, 0u32) }) }
     }
-    for k in 0..w.pieces.len() {
-        let .Some(n) = f.shot(w.pieces[k].surface) else { continue }
-        f.code_piece(codec, n, mut w.pieces[k])
+    let k: u64 = 0
+    while k < w.pieces.len() {
+        if f.shot(w.pieces[k].surface) is .Some(n) && !f.piece(n, mut w.pieces[k]) {
+            // the desk has it as it is
+            let _ = w.pieces.remove(k) catch { std.NotFound { .. } => { break } }
+            continue
+        }
+        k += 1
     }
+}
+
+/// The box of what differs between piece `p` and the picture `had`, as wide as the piece is in it.
+fn differs(p: host.far.Piece, had: [u8]) -> Box {
+    let pw = p.pw.to_u64()
+    let (w, h, x, y) = (p.w.to_u64(), p.h.to_u64(), p.x.to_u64(), p.y.to_u64())
+    let (x0, y0, x1, y1) = (w, h, 0u64, 0u64)
+    for row in 0..h {
+        let at = ((y + row) * pw + x) * 4
+        let from = row * w * 4
+        // most rows of a picture said again are the same
+        if p.pixels[from..from + w * 4] == had[at..at + w * 4] { continue }
+        let left: u64 = 0
+        while left < w && std.bytes.load_u32_le(p.pixels.view_of(), from + left * 4) == std.bytes.load_u32_le(had, at + left * 4) { left += 1 }
+        let right = w
+        while right > left && std.bytes.load_u32_le(p.pixels.view_of(), from + (right - 1) * 4) == std.bytes.load_u32_le(had, at + (right - 1) * 4) { right -= 1 }
+        x0 = std.num.min(x0, left)
+        x1 = std.num.max(x1, right)
+        y0 = std.num.min(y0, row)
+        y1 = row + 1
+    }
+    if x1 <= x0 { return Box {} }
+    Box { x0: x + x0, y0: y + y0, x1: x + x1, y1: y + y1 }
+}
+
+/// The part `b` of a picture `pw` wide.
+fn cut(picture: [u8], pw: u64, b: Box) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity(b.area() * 4)
+    for row in b.y0..b.y1 { out.push_bytes(picture[(row * pw + b.x0) * 4..(row * pw + b.x1) * 4]) }
+    out
+}
+
+fn place(mut p: host.far.Piece, b: Box) {
+    p.x = b.x0.to_u32()
+    p.y = b.y0.to_u32()
+    p.w = (b.x1 - b.x0).to_u32()
+    p.h = (b.y1 - b.y0).to_u32()
+}
+
+/// Makes piece `p` of shot `n` what is to be sent. False when there is nothing to say.
+fn Film.piece(mut f: Film, n: u64, mut p: host.far.Piece) -> bool needs { desk.ffi.H264, std.Unsafe } {
+    let pw = p.pw.to_u64()
+    let ph = p.ph.to_u64()
+    let all = p.w == p.pw && p.h == p.ph
+    let sharpen = f.shots[n].sharpen
+    f.shots[n].sharpen = false
+    let known = f.shots[n].of == (p.pw, p.ph) && f.shots[n].had.len() == pw * ph * 4
+    let b = Box { x0: p.x.to_u64(), y0: p.y.to_u64(), x1: p.x.to_u64() + p.w.to_u64(), y1: p.y.to_u64() + p.h.to_u64() }
+    if known {
+        b = differs(p, f.shots[n].had.view_of())
+        for row in 0..p.h.to_u64() {
+            f.shots[n].had.copy_from_slice(((p.y.to_u64() + row) * pw + p.x.to_u64()) * 4, p.pixels, row * p.w.to_u64() * 4, p.w.to_u64() * 4)
+        }
+    } else {
+        f.shots[n].had = []
+        f.shots[n].lossy = Box {}
+        // a part of a picture that was never whole here goes as it is
+        if all {
+            f.shots[n].had = p.pixels.clone()
+            f.shots[n].of = (p.pw, p.ph)
+        }
+    }
+    if sharpen {
+        b = b.joined(f.shots[n].lossy)
+        f.shots[n].lossy = Box {}
+    }
+    if b.is_empty() { return false }
+    let whole_here = f.shots[n].had.len() == pw * ph * 4
+    if known && !sharpen && b.area() >= LARGE && desk.ffi.codable(pw, ph) && f.coded(n, b, mut p) { return true }
+    if whole_here {
+        p.pixels = cut(f.shots[n].had.view_of(), pw, b)
+        place(mut p, b)
+        engine.ffi.note_through(p.pixels, b.x1 - b.x0, b.y1 - b.y0, b.x0, b.y0, pw, ph, mut f.shots[n].alpha)
+        // said as it is: nothing of video is left in it
+        let l = f.shots[n].lossy
+        if b.joined(l).area() == b.area() { f.shots[n].lossy = Box {} }
+    }
+    let small = host.far.pack(p.pixels.view_of(), p.w.to_u64())
+    if small.len() < p.pixels.len() {
+        p.packed = true
+        p.pixels = move small
+    }
+    true
+}
+
+/// Codes the surface's picture and makes `p` say that box `b` of it changed; false when it is to go as it is.
+fn Film.coded(mut f: Film, n: u64, b: Box, mut p: host.far.Piece) -> bool needs { desk.ffi.H264, std.Unsafe } {
+    let .Some(codec) = f.codec else { return false }
+    let pw = p.pw.to_u64()
+    let ph = p.ph.to_u64()
+    // even sides: a coded picture keeps one colour for two pixels each way
+    let e_box = Box { x0: b.x0 & ~1u64, y0: b.y0 & ~1u64, x1: std.num.min(engine.ffi.even(b.x1), pw), y1: std.num.min(engine.ffi.even(b.y1), ph) }
+    let part = cut(f.shots[n].had.view_of(), pw, e_box)
+    let (w, h) = (e_box.x1 - e_box.x0, e_box.y1 - e_box.y0)
+    if !engine.ffi.same_through(part, w, h, e_box.x0, e_box.y0, pw, f.shots[n].alpha) { return false }
+    let .Some(made) = f.encoder(codec, n, engine.ffi.even(pw), engine.ffi.even(ph)) else { return false }
+    let e = move made
+    let began = std.perf.now_ns()
+    engine.ffi.to_i420(f.shots[n].had.view_of(), pw, ph, 0, 0, pw, mut e.luma, mut e.cb, mut e.cr)
+    let turned = std.perf.now_ns()
+    let out = e.code()
+    f.convert_ns += turned - began
+    f.code_ns += std.perf.now_ns() - turned
+    let .Some(coded) = out else {
+        // the codec gave up: a new one next time, which starts with a key frame
+        e.close()
+        return false
+    }
+    f.shots[n].encoder = .Some(move e)
+    f.shots[n].large = true
+    f.shots[n].motion.moved(std.perf.now_ns())
+    f.shots[n].lossy = f.shots[n].lossy.joined(e_box)
+    p.video = true
+    p.key = coded.1
+    p.pixels = coded.0.clone()
+    place(mut p, e_box)
+    true
 }
 
 /// The surface's encoder of this size, taken: the one it has, or a new one, whose planes are empty.
@@ -102,48 +228,7 @@ fn Film.encoder(mut f: Film, codec: desk.ffi.Codec, n: u64, w: u64, h: u64) -> O
         if had.w == w && had.h == h { return .Some(move had) }
         had.close()
     }
-    f.shots[n].whole = true
     desk.ffi.encoder(codec, w, h)
-}
-
-fn Film.code_piece(mut f: Film, codec: desk.ffi.Codec, n: u64, mut p: host.far.Piece) needs { desk.ffi.H264, std.Unsafe } {
-    let pw = p.pw.to_u64()
-    let ph = p.ph.to_u64()
-    let (w, h, x, y) = (p.w.to_u64(), p.h.to_u64(), p.x.to_u64(), p.y.to_u64())
-    let all = w == pw && h == ph
-    // the desk has the picture of another size no more
-    let known = f.shots[n].of == (p.pw, p.ph)
-    if w * h >= LARGE { f.shots[n].large = true }
-    // whether the codec cannot do it: it is no video then, or it would be sent whole for ever
-    let failed = !desk.ffi.codable(pw, ph)
-    if f.shots[n].motion.video && desk.ffi.codable(pw, ph) && known && engine.ffi.same_through(p.pixels, w, h, x, y, pw, f.shots[n].alpha) {
-        if f.encoder(codec, n, engine.ffi.even(pw), engine.ffi.even(ph)) is .Some(made) {
-            let e = move made
-            if all || !f.shots[n].whole {
-                engine.ffi.to_i420(p.pixels, w, h, x, y, pw, mut e.luma, mut e.cb, mut e.cr)
-                if e.code() is .Some(coded) {
-                    f.shots[n].whole = false
-                    f.shots[n].encoder = .Some(move e)
-                    p.video = true
-                    p.key = coded.1
-                    p.pixels = coded.0.clone()
-                    return
-                }
-                // the codec gave up: a new one when it moves again, which starts with a key frame
-                e.close()
-                failed = true
-            } else {
-                f.shots[n].encoder = .Some(move e)
-            }
-        } else {
-            failed = true
-        }
-    }
-    if failed { f.shots[n].motion = Motion {} }
-    // it goes as it is
-    f.shots[n].whole = true
-    if all { f.shots[n].of = (p.pw, p.ph) }
-    if f.shots[n].of == (p.pw, p.ph) { engine.ffi.note_through(p.pixels, w, h, x, y, pw, ph, mut f.shots[n].alpha) }
 }
 
 fn Film.forget(mut f: Film, i: u64) needs { desk.ffi.H264, std.Unsafe } {

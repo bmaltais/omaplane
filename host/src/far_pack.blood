@@ -1,0 +1,84 @@
+/// A picture of four bytes a pixel, made small without loss and quickly, for what screens show: rows that are like
+/// the one above, runs of one colour, and the rest as it is. Each part is a u32, `count * 4 + kind`, and then what the
+/// kind needs: 0 `count` pixels as they are, 1 one pixel said `count` times, 2 nothing (`count` pixels as in the row
+/// above).
+namespace host.far
+
+fn pixel(p: [u8], i: u64) -> u32 { std.bytes.load_u32_le(p, i * 4) }
+
+fn literals(mut out: Vec<u8>, p: [u8], from: u64, to: u64) {
+    if to == from { return }
+    out.push_u32_le(((to - from) * 4).to_u32())
+    out.push_bytes(p[from * 4..to * 4])
+}
+
+/// `p`, whose rows are `w` pixels, made small.
+pub fn pack(p: [u8], w: u64) -> Vec<u8> {
+    let n = p.len() / 4
+    let out: Vec<u8> = Vec.with_capacity(p.len() / 8)
+    let i: u64 = 0
+    let from: u64 = 0
+    while i < n {
+        let v = pixel(p, i)
+        let above: u64 = 0
+        if w > 0 && i >= w {
+            while i + above < n && pixel(p, i + above) == pixel(p, i + above - w) { above += 1 }
+        }
+        let run: u64 = 1
+        // a long run of the row above needs no look for a longer one of one colour
+        if above < 64 { while i + run < n && pixel(p, i + run) == v { run += 1 } }
+        if above >= 2 && above >= run {
+            literals(mut out, p, from, i)
+            out.push_u32_le((above * 4 + 2).to_u32())
+            i += above
+            from = i
+        } else if run >= 3 {
+            literals(mut out, p, from, i)
+            out.push_u32_le((run * 4 + 1).to_u32())
+            out.push_u32_le(v)
+            i += run
+            from = i
+        } else {
+            i += 1
+        }
+    }
+    literals(mut out, p, from, n)
+    out
+}
+
+/// The picture of `w` by `h` that `packed` holds; `.None` when it holds no such thing.
+pub fn unpack(packed: [u8], w: u64, h: u64) -> Option<Vec<u8>> {
+    let n = w * h
+    let out: Vec<u8> = Vec.filled(n * 4, 0u8)
+    let i: u64 = 0
+    let at: u64 = 0
+    while at + 4 <= packed.len() {
+        let head = std.bytes.load_u32_le(packed, at).to_u64()
+        at += 4
+        let count = head / 4
+        let kind = head % 4
+        if count == 0 || count > n - i { return .None }
+        if kind == 0 {
+            if packed.len() - at < count * 4 { return .None }
+            out.copy_from_slice(i * 4, packed, at, count * 4)
+            at += count * 4
+        } else if kind == 1 {
+            if packed.len() - at < 4 { return .None }
+            let v = std.bytes.load_u32_le(packed, at)
+            at += 4
+            for k in i..i + count { std.bytes.store_u32_le_slice(mut out, k * 4, v) }
+        } else if kind == 2 {
+            if i < w { return .None }
+            // one at a time: it may go on into what it has just written
+            for k in i..i + count {
+                let v = std.bytes.load_u32_le(out.view_of(), (k - w) * 4)
+                std.bytes.store_u32_le_slice(mut out, k * 4, v)
+            }
+        } else {
+            return .None
+        }
+        i += count
+    }
+    if i != n || at != packed.len() { return .None }
+    .Some(out)
+}

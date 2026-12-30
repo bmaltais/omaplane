@@ -15,18 +15,39 @@ struct Guest {
     heard: host.far.Heard = host.far.Heard {}
     ended: Option<(i32, i32)> = .None
     had_window: bool = false
+    /// The windows whose app is to be told to draw as soon as there is room on the way, and when the desk last said
+    /// it shows one (ns).
+    owed: Vec<u32> = []
+    seen: u64 = 0
+    /// Window and when its app was last told so.
+    told: Vec<(u32, u64)> = []
     /// What the exit code is to be, once it is to end.
     over: Option<u8> = .None
+    /// OMAPLANE_FAR_TIMES: where the time of a picture goes, a line a step on standard error.
+    times: bool = false
+    pictures: u64 = 0
+    keys: u64 = 0
+    drew: u64 = 0
+    last: u64 = 0
+    unsent: u64 = 0
 }
 
 /// Notes what the apps drew, before anything can forget it.
 fn Guest.collect(mut g: Guest, apps: host.apps.Apps) {
     if apps.take() is .Some(h) {
         let drawn = h.far_collect(mut g.sent)
-        g.film.drawn(drawn)
+        if g.times && !drawn.is_empty() {
+            g.last = std.perf.now_ns()
+            if g.drew == 0 { g.drew = g.last }
+        }
         apps.put(move h)
     }
 }
+
+/// How long after the desk last showed a picture the app still counts as in sight, and the least between two words
+/// to it to draw: a screen shows no more, and a small animation on a near link would run at hundreds a second.
+const SEEN: u64 = 500000000
+const DRAW_PACE: u64 = 15000000
 
 /// The exit code for an app that ended without a window: its own, or 128 and the signal.
 fn far_code(how: (i32, i32)) -> u8 {
@@ -72,6 +93,7 @@ fn remove_folder(folder: str) needs { desk.ffi.Proc, launch.Posix, std.sys.Stdio
 
 fn far_child() -> u8 needs { desk.ffi.H264, std.Unsafe, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock, std.os.Libc, launch.Posix, desk.ffi.Proc, host.wire.Server, host.wire.Wire } {
     let g = Guest {}
+    g.times = std.sys.Env.var("OMAPLANE_FAR_TIMES").is_some()
     let codec = desk.ffi.codec()
     if codec.is_none() { std.sys.Stdio.eprintln("omaplane --far: no libopenh264.so.8 here: pictures go as they are") }
     g.out.add(.Hello { video: codec.is_some() })
@@ -109,6 +131,12 @@ fn far_child() -> u8 needs { desk.ffi.H264, std.Unsafe, std.sys.Env, std.sys.Fs,
             let rest = g.film.wait(g.sent)
             if rest >= 0 { ms = if ms < 0 { rest } else { std.num.min(ms, rest) } }
         }
+        let now = std.perf.now_ns()
+        for win in g.owed {
+            let .Some(left) = g.due_in(win, now) else { continue }
+            let soon = std.num.min(left / 1000000 + 1, 16).to_u32().to_i32()
+            ms = if ms < 0 { soon } else { std.num.min(ms, soon) }
+        }
         let _ = desk.ffi.Proc.poll(mut fds, count, ms)
         let closed = hear(0, mut g.heard)
         apps.serve()
@@ -138,6 +166,14 @@ fn far_child() -> u8 needs { desk.ffi.H264, std.Unsafe, std.sys.Env, std.sys.Fs,
                         g.collect(apps)
                     }
                     .Command { c } => {
+                        if g.times && c is .Key { down, .. } && down {
+                            g.keys += 1
+                            std.sys.Stdio.eprintln("F key ${g.keys} at ${std.perf.now_ns() / 1000}")
+                        }
+                        if c is .Taken { .. } {
+                            g.seen = std.perf.now_ns()
+                            if g.times { std.sys.Stdio.eprintln("F taken at ${g.seen / 1000}") }
+                        }
                         if c is .Large { win, .. } {
                             for i in 0..g.sent.len() { if g.sent[i].win == win { g.sent[i].large += 1 } }
                         }
@@ -145,7 +181,8 @@ fn far_child() -> u8 needs { desk.ffi.H264, std.Unsafe, std.sys.Env, std.sys.Fs,
                         g.collect(apps)
                     }
                     .Got { win } => {
-                        for i in 0..g.sent.len() { if g.sent[i].win == win { g.sent[i].waiting = false } }
+                        if g.times { std.sys.Stdio.eprintln("F got at ${std.perf.now_ns() / 1000}") }
+                        for i in 0..g.sent.len() { if g.sent[i].win == win && g.sent[i].flying > 0 { g.sent[i].flying -= 1 } }
                         g.film.taken(win)
                     }
                     .Again { win, surface } => {
@@ -162,8 +199,13 @@ fn far_child() -> u8 needs { desk.ffi.H264, std.Unsafe, std.sys.Env, std.sys.Fs,
         }
         for e in launchers[0].reap() { if e.pid == g.pid { g.ended = .Some((e.code, e.signal)) } }
         g.look(apps)
+        g.release(apps)
         if closed { g.over = .Some(0u8) }
-        let _ = g.out.say(1)
+        let left = g.out.say(1)
+        if g.times && g.unsent != 0 && !left {
+            std.sys.Stdio.eprintln("F written ${g.unsent} at ${std.perf.now_ns() / 1000}")
+            g.unsent = 0
+        }
     }
     // the last words go out whole, if the desk still reads (F_SETFL, waiting)
     let _ = desk.ffi.Proc.fcntl(1, 4, 0u64)
@@ -177,8 +219,38 @@ fn far_child() -> u8 needs { desk.ffi.H264, std.Unsafe, std.sys.Env, std.sys.Fs,
     g.over ?? 0u8
 }
 
+/// How long until window `win`'s app may be told to draw, ns; `.None` while there is no room on the way.
+fn Guest.due_in(g: Guest, win: u32, now: u64) -> Option<u64> {
+    let room = false
+    for f in g.sent { if f.win == win && f.flying < host.core.MOST_FLYING { room = true } }
+    if !room || now > g.seen + SEEN { return .None }
+    let at: u64 = 0
+    for t in g.told { if t.0 == win { at = t.1 + DRAW_PACE } }
+    .Some(if at > now { at - now } else { 0u64 })
+}
+
+/// An app is told to draw its next picture while the one before is still on its way, not only once the desk has
+/// shown that one: drawing, coding and the trip then go side by side. Only while the desk shows the app.
+fn Guest.release(mut g: Guest, apps: host.apps.Apps) needs { host.wire.Server, host.wire.Wire } {
+    let now = std.perf.now_ns()
+    let i: u64 = 0
+    while i < g.owed.len() {
+        let win = g.owed[i]
+        if g.due_in(win, now) != .Some(0u64) {
+            i += 1
+            continue
+        }
+        let _ = g.owed.remove(i) catch { std.NotFound { .. } => { return } }
+        g.told.retain { t => t.0 != win }
+        g.told.push((win, now))
+        g.collect(apps)
+        apps.command(.Taken { win })
+        g.collect(apps)
+    }
+}
+
 /// Says what became of the windows, and whether all is over.
-fn Guest.look(mut g: Guest, apps: host.apps.Apps) needs { desk.ffi.H264, std.Unsafe, std.sys.Fs, desk.ffi.Proc, host.wire.Wire } {
+fn Guest.look(mut g: Guest, apps: host.apps.Apps) needs { desk.ffi.H264, std.Unsafe, std.sys.Fs, std.sys.Stdio, desk.ffi.Proc, host.wire.Wire } {
     apps.settle_gone()
     let windows: u64 = 0
     if apps.take() is .Some(h) {
@@ -191,6 +263,8 @@ fn Guest.look(mut g: Guest, apps: host.apps.Apps) needs { desk.ffi.H264, std.Uns
         for win in gone {
             g.sent.retain { s => s.win != win }
             g.film.gone(win)
+            g.owed.retain { o => o != win }
+            g.told.retain { t => t.0 != win }
             g.out.add(.Gone { win })
         }
         for win in wins {
@@ -205,7 +279,23 @@ fn Guest.look(mut g: Guest, apps: host.apps.Apps) needs { desk.ffi.H264, std.Uns
                     g.had_window = true
                     if m is .Window { w } {
                         let coded = w.clone()
+                        let began = std.perf.now_ns()
+                        g.film.convert_ns = 0
+                        g.film.code_ns = 0
                         g.film.code(mut coded)
+                        if !g.owed.contains(coded.win) { g.owed.push(coded.win) }
+                        if g.times && !coded.pieces.is_empty() {
+                            let bytes: u64 = 0
+                            let video = false
+                            for p in coded.pieces {
+                                bytes += p.pixels.len()
+                                if p.video { video = true }
+                            }
+                            g.pictures += 1
+                            g.unsent = g.pictures
+                            std.sys.Stdio.eprintln("F pic ${g.pictures} drew ${g.drew / 1000} last ${g.last / 1000} began ${began / 1000} built ${std.perf.now_ns() / 1000} convert ${g.film.convert_ns / 1000} code ${g.film.code_ns / 1000} bytes $bytes video $video keys ${g.keys}")
+                            g.drew = 0
+                        }
                         g.out.add(.Window { w: move coded })
                     }
                 }
