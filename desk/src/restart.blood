@@ -52,6 +52,12 @@ fn stamp(path: str) -> str needs { std.sys.Fs } {
     "${st.inode} ${st.len} ${st.modified}"
 }
 
+/// Removes a file of ours; false when there was none.
+fn cleared(path: str) -> bool needs { std.sys.Fs } {
+    std.sys.Fs.remove(path) catch { std.sys.IoError { .. } => { return false } }
+    true
+}
+
 /// The words of the program at `path`, asked of it: so one that cannot be run here is found before we are gone.
 fn program_words(path: str) -> Result<u32, str> needs { std.sys.Env, std.sys.Fs, desk.ffi.Proc, launch.Posix } {
     let st = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) catch { std.sys.IoError { .. } => { return .Err("there is no program at $path") } }
@@ -61,23 +67,19 @@ fn program_words(path: str) -> Result<u32, str> needs { std.sys.Env, std.sys.Fs,
     // whatever it is, it gets no screen to open a window on
     for v in std.sys.Env.vars() { if v.0 != "WAYLAND_DISPLAY" && v.0 != "DISPLAY" { env.push("${v.0}=${v.1}") } }
     let out = "${std.sys.Env.var("XDG_RUNTIME_DIR") ?? "/tmp"}/omaplane-words-${launch.Posix.getpid()}"
-    std.sys.Fs.remove(out) catch { std.sys.IoError { .. } => {} }
+    let _ = cleared(out)
     let pid = launch.spawn(launch.Run { program: path.clone(), argv: [path.clone(), "--words"], env, dir: "", output: out.clone() }) catch { launch.NotStarted { .. } => { return .Err(none) } }
-    let ended = false
-    for _ in 0..WORDS_MS / 5 {
-        if desk.ffi.reap(pid) {
-            ended = true
-            break
-        }
+    let ended = for _ in 0..WORDS_MS / 5 {
+        if desk.ffi.reap(pid) { break true }
         let _ = desk.ffi.Proc.usleep(5000u32)
-    }
+    } else { false }
     if !ended {
         let _ = desk.ffi.Proc.kill(-pid, 9)
         let status: i32 = 0
         let _ = desk.ffi.Proc.waitpid(pid, mut status, 0)
     }
-    let said: str = std.sys.Fs.read_text(out) catch { std.sys.IoError { .. } | std.Malformed { .. } => { "" } }
-    std.sys.Fs.remove(out) catch { std.sys.IoError { .. } => {} }
+    let said: str = std.sys.Fs.read_text(out) catch { std.sys.IoError { .. } | std.Malformed { .. } => { return .Err(none) } }
+    let _ = cleared(out)
     for line in std.text.split(said, "\n") {
         if !line.starts_with(WORDS_SAID) { continue }
         let number: str = line[WORDS_SAID.len()..line.len()].clone()
@@ -236,7 +238,7 @@ fn Page.watch_program(mut p: Page) needs { std.sys.Env, std.sys.Fs, std.sys.Stdi
 }
 
 /// Puts up what is still to be told, once the front layer is free.
-fn Page.tell_versions(mut p: Page) needs { std.sys.Env, std.sys.Fs, desk.ffi.Proc } {
+fn Page.tell_versions(mut p: Page) needs { std.sys.Fs, desk.ffi.Proc } {
     if p.v.front.shown || p.v.board || p.plane_holds() { return }
     let card = if p.restarting.newer is .Some(words) {
         let closes = words != host.far.APART_VERSION && p.plane.has_windows()
