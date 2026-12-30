@@ -23,7 +23,7 @@ unnamed() {
 }
 own() { alike && unnamed && nice timeout 60 tools/blocks.sh && nice timeout 120 "$blood" test && nice timeout 120 "$blood" check && nice timeout 120 "$blood" lint; }
 # the long ones first, so that none is left alone at the end
-parts=(apps own front card objects console shells pointer clip sample screens views)
+parts=(apps own front card objects console shells pointer clip sample screens views record)
 run() { # part
   if [ "$1" = own ]; then own; else timeout 300 nice "tools/$1.sh"; fi >"build/$1.log" 2>&1
 }

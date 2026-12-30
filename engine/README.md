@@ -71,6 +71,16 @@ The writer takes any pictures of one size, drawn or not: blending is not needed 
 HarfBuzz, FreeType, fontconfig, librsvg, cairo). Nothing else of omaplane: `../desk/tools/blocks.sh` fails on any
 other use, its tests' too.
 
+## Recording a window while it is used
+
+`engine.ffi.Takes` (provided by `Graphics`) copies the chosen window's picture into one of three buffers as it is
+drawn (`open`, `arm` before a `draw`, `arrived` afterwards, `close`) and never waits for the card; `mark` draws
+plain rectangles after the copy, seen on the screen and not in the picture taken. `engine.record.writer`, run in a
+thread of its own, takes orders over a channel and writes an mp4 by ffmpeg: each picture with the time it came (a
+still one costs next to nothing when `Again` is sent a few times a second), the pointer laid on it, the sound of a
+PulseAudio source beside it. Also provide `engine.record.Tape` and `engine.record.Programs`: the caller starts and
+ends ffmpeg, and no wait for it is without end. `../desk/src/record.blood` is the one user.
+
 ## Build
 
 The WGSL of `shaders/` goes into the program as SPIR-V: `tools/shaders.sh` writes `src/spv.blood` (not in git),
@@ -83,6 +93,8 @@ so run it before `blood check` or `blood test`; `../desk/tools/build.sh` does. T
 |---|---|
 | `src/anim.blood` | movement between states |
 | `src/film.blood` | drawings blended into one picture, and the writer: ffmpeg by a pipe |
+| `src/record.blood` | a film made while the program goes on: the writer's thread |
+| `src/gpu_take.blood` | the window's picture read back without waiting, and the mark that is not in it |
 | `src/scene.blood` | what the card draws: faces, dents, bodies, plates, and the tiles |
 | `src/words.blood` | painted shapes and text on those faces |
 | `src/light.blood` | light and materials as plain numbers, and the shaders' block from them |

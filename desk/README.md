@@ -52,6 +52,7 @@ tools/card.sh                                                      # pictures on
 tools/objects.sh                                                   # the glowing cube on a window, a floating window
 tools/sample.sh                                                    # what a thing's app brings: a made-up land, its feed, and the weather
 tools/sound.sh                                                     # the console's real sound and the apps' own, against a server of its own
+tools/record.sh                                                    # recording the screen: the film, its sound, and how it ends
 tools/console.sh                                                   # the console as an app
 tools/pointer.sh                                   # the pointer's shape, ours and an app's, also lying on the surface (needs foot)
 tools/screens.sh                                   # the window layer with three screens: unplug, plug in, the pointer across
@@ -984,6 +985,30 @@ Chrome, Chromium and their kin started from the desk keep profiles of their own,
 `~/.local/share/omaplane/browsers` (`CHROME_CONFIG_HOME`; set it or `CHROME_USER_DATA_DIR` yourself to choose
 another). With the usual profile, a browser that already runs outside takes the start over and opens its window
 there, and Omarchy keeps one running without a window. So sign in once more inside. `tools/shells.sh` proves it.
+
+## Recording the screen
+
+The action `record` ("Record the screen" in the search, `Alt+Shift+R` also while an app has the keys, `--do record`)
+starts a film of the view that has the keyboard; the same again, or a click on the red dot left of the clock's tab,
+ends it, and the desk says where the file is (on the screen and on its output).
+
+- **In the film:** the view as shown, at the size omaplane draws it (on a scaled screen the logical size, not the
+  panel's; an odd last row or column left out), at most 60 pictures a second, the pointer, and the sound of the default output (its monitor, never a microphone). Not the dot.
+- **The file:** `omaplane-DATE_TIME.mp4` in the folder the XDG user folders name for videos, else `~/Videos`; never
+  an existing one. h264 (`h264_nvenc` when the card takes it, else `libx264`) and aac. While it is written it is in
+  fragments of 2 s, so what there is can be played if something ends badly; at the end it is made a plain mp4.
+- **Time:** each picture carries the moment it was written, so a still desk is not drawn for the film and costs
+  next to nothing (the last picture is said again four times a second). The rate is therefore not fixed; an editor
+  that wants a fixed one needs `ffmpeg -vf fps=60` first.
+- **How:** `src/record.blood` here, `../engine/src/gpu_take.blood` (the picture read back without waiting) and
+  `../engine/src/record.blood` (the writer's thread). When ffmpeg is behind, pictures are left out and counted.
+- **It ends by itself,** with a word, when the window changes size or goes, the desk closes, ffmpeg is missing or
+  stops, or the disk is full. Without a sound system the film has no sound, which is said at its end.
+- **A stuck ffmpeg** (a hung sound server or disk) is killed once it has taken nothing, or not ended, for 5 s; what
+  was written can be played, without the last seconds. Closing the desk gives a film 4 s at most.
+- **Limits:** a held drag of something other than a window or an app's own drag, gone onto another screen, is not
+  followed there by the pointer. A sound server that ends during a film leaves the sound ending there, and until then the file may lag
+  some seconds behind; nothing says so.
 
 ## A film of the desk
 

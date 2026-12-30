@@ -1,0 +1,57 @@
+/// The programs a film is made with (../../engine/src/record.blood), on libc: each started as ../../launch starts
+/// an app, in a session of its own, so that ending its process group ends all that it started.
+namespace desk.ffi
+
+/// What of libc the film's writer calls on its own thread; each of these may be called beside any other.
+shareable extern service Worker {
+    fn pipe2(@ptr mut ends: [i32], flags: i32) -> i32 = "pipe2"
+    fn fcntl(fd: i32, cmd: i32, ...arg: u64) -> i32 = "fcntl"
+    fn poll(@ptr mut fds: [u64], n: u64, timeout: i32) -> i32 = "poll"
+    fn write(fd: i32, @ptr from: [u8], n: u64) -> i64 = "write"
+    fn waitpid(pid: i32, mut status: i32, options: i32) -> i32 = "waitpid"
+    fn kill(pid: i32, signal: i32) -> i32 = "kill"
+    fn signal(number: i32, handler: u64) -> u64 = "signal"
+}
+
+pub layer engine.record.Programs.Own: engine.record.Programs needs { launch.Posix, Worker } {
+    fn start(command: str, env: [str], fed: bool) -> Option<(i32, i32)> {
+        // a reader that is gone is said by the write, not by a signal that ends the program (SIGPIPE, SIG_IGN)
+        let _ = Worker.signal(13, 1u64)
+        let ends: [i32; 2] = [-1, -1]
+        if fed {
+            // O_CLOEXEC, so that no app started meanwhile keeps the pipe open
+            if Worker.pipe2(mut ends, 524288) != 0 { return .None }
+            // F_SETFL, O_NONBLOCK: for the end that is written to
+            let _ = Worker.fcntl(ends[1], 4, 2048u64)
+        }
+        let all: Vec<str> = []
+        for v in env { all.push(v.clone()) }
+        // what it prints goes where our errors go
+        let pid: i32 = try {
+            launch.spawn(launch.Run { program: "/bin/sh", argv: ["sh", "-c", command.clone()], env: move all, dir: "", output: "", out: 2, input: ends[0] })?
+        } catch { launch.NotStarted { .. } => -1 }
+        if fed { let _ = launch.Posix.close(ends[0]) }
+        if pid < 0 {
+            if fed { let _ = launch.Posix.close(ends[1]) }
+            return .None
+        }
+        .Some((pid, ends[1]))
+    }
+    fn give(pipe: i32, from: [u8], ms: i32) -> i64 {
+        // struct pollfd: the descriptor, then what is asked (POLLOUT, 4) and what is answered
+        let fds: [u64; 1] = [pipe.to_u64() | (4u64 << 32)]
+        if Worker.poll(mut fds, 1, ms) <= 0 { return 0 }
+        let got = fds[0] >> 48
+        // POLLERR, POLLHUP, POLLNVAL: nobody reads
+        if got & 56 != 0 { return -1 }
+        std.num.max(Worker.write(pipe, from, from.len()), 0i64)
+    }
+    fn shut(pipe: i32) { let _ = launch.Posix.close(pipe) }
+    fn ended(pid: i32) -> Option<bool> {
+        let status: i32 = 0
+        // WNOHANG (1)
+        let got = Worker.waitpid(pid, mut status, 1)
+        if got == 0 { .None } else { .Some(got == pid && status == 0) }
+    }
+    fn kill(pid: i32) { let _ = Worker.kill(-pid, 9) }
+}

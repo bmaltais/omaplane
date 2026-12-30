@@ -49,6 +49,12 @@ command line says it for one run only.
 - Closing one window closes that screen's view; the screen gets one again when it is plugged back in or the setting
   is turned to One and then All.
 
+## Recording the screen
+
+Type "record" in the search, or press `Alt+Shift+R`: what the screen with the keyboard shows is saved to a video
+file in your videos folder, with the pointer and what the computer plays (never the microphone), until you do the
+same again or click the red dot by the clock. It needs `ffmpeg`; no screen recorder.
+
 ## What is where
 
 | Folder | |

@@ -1707,3 +1707,34 @@ devices, through a relay that says `xdg_wm_base` 6 for sway's 5):
 - A window on a screen where nothing changes (commits without damage) gets frames at the screen's rate. One under
   another full screen window gets none. In Hyprland the one under also loses full screen and is told a new size.
 - A screen unplugged goes from the list; plugged in it is back under its name, perhaps at another place.
+
+## Recording the screen (2026-12-30, RTX 3090, 1920x1080, sway headless)
+
+`tools/record.sh OUT minute`: a terminal printing 20 lines a second, a minute recorded with nvenc. 2642 pictures,
+4.5 MB, 13 left out. Time of a picture (`--times`, "app frame"):
+
+| | processor, median | processor, 95th | card, median | card, 95th |
+|---|---|---|---|---|
+| not recording (460 pictures) | 376 us | 945 us | 2.7 ms | 4.7 ms |
+| recording (2472 pictures) | 610 us | 1278 us | 0.21 ms | 0.22 ms |
+
+The card's time is lower while recording, most likely because the encoder keeps its clocks up; it does not include
+the copy. The processor's extra quarter millisecond is at most the draw waiting for the copy of the picture before.
+
+What goes through the pipe, measured with 600 pictures of 1080p60 (processor time of ffmpeg a picture): raw b g r a
+straight into `h264_nvenc` 4.9 ms; converted to yuv420p by ffmpeg first 12.6 ms; given as yuv420p 2.3 ms, before
+the cost of converting. So b g r a, no converting of ours; nvenc tags its colours bt470bg. With `libx264 veryfast`:
+40 ms with ffmpeg's converting, 25 ms from yuv420p (a moving test picture; a desk is far easier).
+
+- `-shortest` with a live sound source holds every fragment back until the end. So a shell tells ffmpeg to finish
+  (SIGINT) when the pictures end, which also serves a desk that was killed.
+- The encoders must not hold pictures back (`-delay 0`, `-tune zerolatency`), with forced keyframes as IDR, or a
+  film of a still desk has no fragment for many seconds.
+
+What ffmpeg does when the sound server goes wrong (tried with a private one, 2026-12-30):
+
+- Stalled (`SIGSTOP`): ffmpeg soon takes no more pictures and does not end at SIGINT. Only a kill ends it, so
+  every wait for it is bounded; the film loses the last seconds, which the muxer had not written.
+- Ended: ffmpeg goes on with the pictures and the film is whole at the end, its sound short; meanwhile the file
+  lags up to some 10 s.
+- The shell that ends a film with sound must close its own copy of the pipe after SIGINT, else ffmpeg never ends.

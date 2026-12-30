@@ -1,0 +1,375 @@
+/// Recording the screen (`record`): the pictures of the view that had the keyboard go to the engine's writer
+/// (engine/src/record.blood), with the pointer and the computer's sound, into a file in the person's videos
+/// folder. A dot by the clock shows it on the screen, not in the film; clicking it, the action again or
+/// Alt+Shift+R stops it.
+namespace desk.app
+
+/// Between two pictures of a film at most, ns, and how much sooner one may come than that.
+const TAKE_EVERY: u64 = 16666667
+const TAKE_EARLY: u64 = 4000000
+/// A still picture is said again this often, ns: it keeps the file growing and the sound beside it.
+const STILL_EVERY: u64 = 250000000
+/// The dot's radius, and that of the dark ring round it, px.
+const DOT: f32 = 6.0
+const RING: f32 = 8.0
+/// How long what became of a film is said, s.
+const SAID_FOR: f32 = 5.0
+
+/// The one film there can be at a time.
+struct Recorder {
+    /// The action was asked for; the loop takes it.
+    asked: bool = false
+    /// Under way: from the writer's `Start` until it says `Ended`. `stopping`: `Stop` is sent.
+    on: bool = false
+    stopping: bool = false
+    /// The view's window, its target on the card and its size.
+    n: u32 = 0
+    target: u32 = 0
+    w: u32 = 0
+    h: u32 = 0
+    path: str = ""
+    /// The card's buffers and which are free; the one armed, and whether it is on its way.
+    at: [u64; 3] = [0; 3]
+    free: [bool; 3] = [true; 3]
+    armed: i32 = -1
+    flying: bool = false
+    /// When the next picture may be taken; one was let go by; when the last is said again.
+    due: u64 = 0
+    missed: bool = false
+    again: u64 = 0
+    dropped: u64 = 0
+    /// The pointer has changed, and the writer is too far behind to be told yet.
+    held_back: bool = false
+    /// The pointer as the writer has it: place and shape.
+    seen_x: f32 = 0.0
+    seen_y: f32 = 0.0
+    seen_shape: u64 = 0
+    sound: bool = false
+    /// Why it was stopped, when that is not the person's wish.
+    why: str = ""
+    /// When what is said on the screen began (0: nothing is).
+    said: u64 = 0
+}
+
+/// The folder for videos that the file `dirs` of the XDG user folders names, in `home`; "" when it names none.
+fn videos_of(dirs: str, home: str) -> str {
+    let key: str = "XDG_VIDEOS_DIR=\""
+    let out: str = ""
+    for line in dirs.lines() {
+        let l = line.trim()
+        if !l.starts_with(key) || !l.ends_with("\"") || l.len() <= key.len() { continue }
+        let value = l[key.len()..l.len() - 1]
+        out = if value.starts_with("$$HOME") { "$home${value[5..value.len()]}" } else if value.starts_with("/") { value.clone() } else { "" }
+    }
+    out
+}
+
+/// The person's videos folder: as the XDG user folders say, else `Videos` at home. "" with no home.
+fn videos_dir() -> str needs { std.sys.Env, std.sys.Fs } {
+    let home = std.sys.Env.var_non_empty("HOME") ?? ""
+    if home.is_empty() { return "" }
+    let config = std.sys.Env.var_non_empty("XDG_CONFIG_HOME") ?? "$home/.config"
+    // no such file, or one that cannot be read: the folder every such system starts with
+    let named: str = try { videos_of(std.sys.Fs.read_text("$config/user-dirs.dirs")?, home) } catch { std.sys.IoError { .. } | std.Malformed { .. } => "$home/Videos" }
+    if named.is_empty() { "$home/Videos" } else { named }
+}
+
+/// A film's name in `dir` for the moment `t`; `k` tells apart two of one second (the first is 1).
+fn film_name(dir: str, t: std.time.DateTime, k: u64) -> str {
+    let more: str = if k < 2 { "" } else { "-$k" }
+    "$dir/omaplane-${t.date.year}-${desk.clock.two(t.date.month.to_u32())}-${desk.clock.two(t.date.day.to_u32())}_${desk.clock.two(t.time.hour.to_u32())}-${desk.clock.two(t.time.minute.to_u32())}-${desk.clock.two(t.time.second.to_u32())}$more.mp4"
+}
+
+/// A path that no file has, in the videos folder, made if need be; or why there is none.
+fn free_film() -> Result<str, str> needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    let dir = videos_dir()
+    if dir.is_empty() { return .Err("there is no home folder") }
+    let made = try {
+        std.sys.Fs.make_dir_all(dir)?
+        true
+    } catch { std.sys.IoError { .. } => false }
+    if !made { return .Err("$dir cannot be made") }
+    let now = std.sys.Clock.wall()
+    let local = std.time.local(now) catch { std.sys.IoError { .. } => return .Err("the time cannot be read") }
+    for k in 1..1000u64 {
+        let path = film_name(dir, local, k)
+        let there = try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => false }
+        if !there { return .Ok(path) }
+    }
+    .Err("$dir is full of films")
+}
+
+/// The dot's centre: left of the clock's tab, or at the top middle without one.
+fn Page.dot_at(p: Page) -> [f32; 2] {
+    let t = p.v.hud.trays[desk.hud.CLOCK]
+    if t.shown { [t.unfold.closed.x - RING - 4.0, t.unfold.closed.y + 0.5 * t.unfold.closed.h] } else { [0.5 * p.v.w.to_f32(), RING + 4.0] }
+}
+
+/// A round spot as rows of the card's plain rectangles.
+fn disc(mut out: Vec<engine.ffi.Mark>, at: [f32; 2], r: f32, colour: [f32; 3]) {
+    let n = (2.0 * r).to_u64()
+    for i in 0..n {
+        let dy = i.to_f32() + 0.5 - r
+        let half = std.f32.sqrt(std.f32.max(r * r - dy * dy, 0.0))
+        let x = std.f32.round(at[0] - half)
+        let y = std.f32.round(at[1]) + i.to_f32() - r
+        if x < 0.0 || y < 0.0 { continue }
+        out.push(engine.ffi.Mark { x: x.to_u32(), y: y.to_u32(), w: std.f32.round(2.0 * half).to_u32(), h: 1, colour })
+    }
+}
+
+/// What the person is told, on the screen and on the output.
+fn Page.record_say(mut p: Page, what: str) needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out("record: $what\n")?
+    p.words_say(what.clone(), 18.0, 0.0, SAID_FOR)
+    p.rec.said = std.perf.now_ns()
+}
+
+/// The words on the screen come and go by their own time.
+fn Page.record_words(mut p: Page) needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+    if p.rec.said == 0 { return }
+    let t = ((std.perf.now_ns() - p.rec.said).to_f64() / 1000000000.0).to_f32()
+    let back = p.at
+    p.turn_to(p.keys_at)
+    p.words_at(t)
+    if p.words_stale() { p.views[p.at].dirty = true }
+    p.turn_to(back)
+    if t > SAID_FOR { p.rec.said = 0 }
+}
+
+fn Page.record_start(mut p: Page, g: u64, orders: std.sync.Channel<engine.record.Order>) needs { engine.ffi.Gpu, engine.ffi.Takes, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    if g == 0 || !engine.ffi.Gpu.choose(g, p.views[p.keys_at].target) {
+        p.record_say("Not recording: there is no window to record")?
+        return
+    }
+    let path = match free_film() {
+        .Ok(path) => path
+        .Err(why) => {
+            p.record_say("Not recording: $why")?
+            return
+        }
+    }
+    let .Some(taken) = engine.ffi.Takes.open(g) else {
+        p.record_say("Not recording: the graphics card does not give the picture")?
+        return
+    }
+    // the size of the card's pictures, not the view's say: they are read by it
+    p.rec = Recorder { on: true, n: p.views[p.keys_at].n, target: p.views[p.keys_at].target, w: taken.2[0], h: taken.2[1], path: path.clone(), at: taken.0 }
+    p.views[p.keys_at].dirty = true
+    let _ = orders.try_send(.Start(engine.record.Film { path, w: p.rec.w, h: p.rec.h, bgra: taken.1, sound: "@DEFAULT_MONITOR@" }))
+}
+
+/// The film is to end; `why` when the person did not ask for it.
+fn Page.record_stop(mut p: Page, g: u64, why: str, orders: std.sync.Channel<engine.record.Order>) needs { engine.ffi.Takes } {
+    if !p.rec.on || p.rec.stopping { return }
+    p.rec.stopping = true
+    p.rec.why = why.clone()
+    let _ = orders.try_send(.Stop)
+    // the dot goes at once
+    p.record_unmark(g)
+}
+
+/// The dot goes from the screen, also when its window is gone already.
+fn Page.record_unmark(mut p: Page, g: u64) needs { engine.ffi.Takes } {
+    let none: Vec<engine.ffi.Mark> = []
+    engine.ffi.Takes.mark(g, none)
+    for i in 0..p.views.len() { if p.views[i].n == p.rec.n { p.views[i].dirty = true } }
+}
+
+/// What the writer has said.
+fn Page.record_hear(mut p: Page, g: u64, notes: std.sync.Channel<engine.record.Note>) needs { engine.ffi.Takes, std.sys.Stdio } fails { std.sys.IoError } {
+    while true {
+        match notes.try_recv() {
+            .Ok(note) => p.record_note(g, move note)?
+            .Err(_) => { break }
+        }
+    }
+}
+
+fn Page.record_note(mut p: Page, g: u64, move note: engine.record.Note) needs { engine.ffi.Takes, std.sys.Stdio } fails { std.sys.IoError } {
+    match move note {
+        .Began(sound) => {
+            p.rec.sound = sound
+            // what was let go by while ffmpeg was starting is no loss of the film
+            p.rec.dropped = 0
+            let dot = p.dot_at()
+            std.sys.Stdio.write_out("recording: ${p.rec.path} dot ${dot[0].to_i32()},${dot[1].to_i32()}${if sound { "" } else { " without sound" }}\n")?
+        }
+        .Freed(slot) => { p.rec.free[slot.to_u64()] = true }
+        .Ended(why, written) => {
+            // the writer may have ended it by itself, with the dot still on the screen
+            p.record_unmark(g)
+            engine.ffi.Takes.close(g)
+            p.rec.on = false
+            std.sys.Stdio.write_out("record: $written pictures written, ${p.rec.dropped} left out\n")?
+            let why = if p.rec.why.is_empty() { why } else if why.is_empty() { p.rec.why.clone() } else { "${p.rec.why}; $why" }
+            let silent: str = if p.rec.sound { "" } else { " (without sound)" }
+            let what = if written == 0 { "Not recorded: $why" } else if why.is_empty() { "Recorded: ${p.rec.path}$silent" } else { "Recording ended, $why: ${p.rec.path}$silent" }
+            p.record_say(what)?
+        }
+    }
+}
+
+/// The loop's turn: what was asked and said, a picture that has arrived, the pointer. `over`: the window the
+/// pointer was last heard in.
+fn Page.record_turn(mut p: Page, g: u64, over: u32, orders: std.sync.Channel<engine.record.Order>, notes: std.sync.Channel<engine.record.Note>) needs { engine.ffi.Gpu, engine.ffi.Takes, engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
+    p.record_hear(g, notes)?
+    // asked while the last film is still being closed: taken once that is done
+    if p.rec.asked && !(p.rec.on && p.rec.stopping) {
+        p.rec.asked = false
+        if !p.rec.on {
+            p.record_words_go()
+            p.record_start(g, orders)?
+        } else {
+            p.record_stop(g, "", orders)
+        }
+    }
+    p.record_words()
+    if !p.rec.on { return }
+    let at: Option<u64> = .None
+    for i in 0..p.views.len() { if p.views[i].n == p.rec.n { at = .Some(i) } }
+    if !p.rec.stopping {
+        if at is .Some(i) {
+            // the view at hand is not the one kept beside its window
+            let size = if i == p.at { [p.v.w, p.v.h] } else { [p.views[i].view.w, p.views[i].view.h] }
+            if p.views[i].target != p.rec.target || size[0] != p.rec.w || size[1] != p.rec.h { p.record_stop(g, "the window changed its size", orders) }
+        } else {
+            p.record_stop(g, "its window is gone", orders)
+        }
+    }
+    let slot = engine.ffi.Takes.arrived(g)
+    if slot >= 0 {
+        p.rec.flying = false
+        if !p.rec.stopping { let _ = orders.try_send(.Picture(slot.to_u32(), p.rec.at[slot.to_u64()])) }
+    }
+    if p.rec.stopping { return }
+    let now = std.perf.now_ns()
+    if now >= p.rec.again {
+        p.rec.again = now + STILL_EVERY
+        // none is put behind one the writer has not come to
+        if std.sync.Channel.len(orders) == 0 { let _ = orders.try_send(.Again) }
+    }
+    let .Some(i) = at else { return }
+    // one that was let go by is drawn again, once its time has come
+    if p.rec.missed && now >= p.rec.due && !p.views[i].dirty {
+        p.rec.missed = false
+        p.views[i].dirty = true
+    }
+    // a drag over a screen's edge has the pointer in the view it is in, if in any
+    let shaped = if p.crossed is .Some(c) { if c.here { c.to } else { 0u32 } } else { over }
+    p.record_pointer(shaped, i, orders)
+}
+
+/// The words of the last film go before another is taken.
+fn Page.record_words_go(mut p: Page) needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+    if p.rec.said == 0 { return }
+    p.rec.said = 0
+    p.turn_to(p.keys_at)
+    p.words_at(2.0 * SAID_FOR)
+    p.views[p.at].dirty = true
+}
+
+/// Tells the writer where the compositor's pointer is and how it looks, when that has changed. The one the desk
+/// draws itself is in the picture. A writer that is behind is told the newest one later, so that they do not pile up.
+fn Page.record_pointer(mut p: Page, over: u32, i: u64, orders: std.sync.Channel<engine.record.Order>) needs { std.sys.Env, std.sys.Fs } {
+    p.rec.held_back = std.sync.Channel.len(orders) != 0
+    if p.rec.held_back { return }
+    let back = p.at
+    p.turn_to(i)
+    let art = desk.ffi.Art {}
+    let x = p.v.front.at[0]
+    let y = p.v.front.at[1]
+    let shown = over == p.rec.n && !p.v.pointing.lies && p.v.pointing.told is .Some(_)
+    let shape: u64 = 0
+    if shown && p.v.pointing.told is .Some(t) {
+        match t.0 {
+            .Shape(code) | .AppShape(code) => {
+                shape = 1 + code.to_u64()
+                if p.rec.seen_shape != shape || p.rec.seen_x != x || p.rec.seen_y != y { art = p.theme_art(code, p.theme_size()) }
+            }
+            .AppPicture => {
+                shape = 1000 + p.v.pointing.said
+                if p.rec.seen_shape != shape || p.rec.seen_x != x || p.rec.seen_y != y { art = p.v.pointing.art.clone() }
+            }
+            .AppHidden => {}
+        }
+    }
+    if p.rec.seen_shape != shape || p.rec.seen_x != x || p.rec.seen_y != y {
+        p.rec.seen_shape = shape
+        p.rec.seen_x = x
+        p.rec.seen_y = y
+        let left = x.to_i64() - art.hot_x
+        let top = y.to_i64() - art.hot_y
+        let _ = orders.try_send(.Point(engine.record.Cursor { x: left, y: top, w: art.w, h: art.h, pixels: art.pixels.clone() }))
+    }
+    p.turn_to(back)
+}
+
+/// Before view `i` is drawn: the dot, and whether this picture is taken.
+fn Page.record_before(mut p: Page, g: u64, i: u64) needs { engine.ffi.Takes } {
+    if !p.rec.on || p.rec.stopping || p.views[i].n != p.rec.n { return }
+    let at = p.dot_at()
+    let marks: Vec<engine.ffi.Mark> = []
+    disc(mut marks, at, RING, [0.1, 0.1, 0.1])
+    disc(mut marks, at, DOT, [0.92, 0.2, 0.18])
+    engine.ffi.Takes.mark(g, marks)
+    if p.rec.armed >= 0 { return }
+    let now = std.perf.now_ns()
+    let slot: i32 = -1
+    for k in 0..3u64 { if p.rec.free[k] { slot = k.to_i32() } }
+    if now + TAKE_EARLY < p.rec.due || slot < 0 {
+        // left out; the writer behind, it is counted
+        if slot < 0 { p.rec.dropped += 1 }
+        p.rec.missed = true
+        return
+    }
+    engine.ffi.Takes.arm(g, slot.to_u32())
+    p.rec.armed = slot
+    p.rec.free[slot.to_u64()] = false
+    p.rec.due = std.num.max(p.rec.due + TAKE_EVERY, now)
+    p.rec.missed = false
+}
+
+/// After view `i` was drawn: what was armed is on its way.
+fn Page.record_drawn(mut p: Page, i: u64) {
+    if !p.rec.on || p.views[i].n != p.rec.n || p.rec.armed < 0 { return }
+    p.rec.armed = -1
+    p.rec.flying = true
+}
+
+/// How long the loop may sleep while a film is made or its end is said, ms.
+fn Page.record_wait(p: Page, ms: i32) -> i32 {
+    let most: i32 = -1
+    if p.rec.on {
+        most = if p.rec.stopping { 20 } else if p.rec.flying { 2 } else if p.rec.missed || p.rec.held_back { 8 } else { 100 }
+    } else if p.rec.said != 0 {
+        most = 30
+    }
+    if most < 0 { ms } else if ms < 0 { most } else { std.num.min(ms, most) }
+}
+
+/// The key that records, and a press on the dot: true when the event is taken.
+fn Page.record_event(mut p: Page, ev: desk.ffi.Event) -> bool {
+    if ev.kind == desk.ffi.KEY && (ev.key == 82 || ev.key == 114) && ev.mods & (desk.ffi.ALT | desk.ffi.SHIFT | desk.ffi.CTRL | desk.ffi.SUPER) == desk.ffi.ALT | desk.ffi.SHIFT {
+        if ev.mods & desk.ffi.REPEAT == 0 { p.rec.asked = !p.rec.asked }
+        return true
+    }
+    if !p.rec.on || p.rec.stopping || ev.kind != desk.ffi.DOWN || p.views[p.at].n != p.rec.n { return false }
+    let at = p.dot_at()
+    let dx = ev.x - at[0]
+    let dy = ev.y - at[1]
+    if dx * dx + dy * dy > (RING + 4.0) * (RING + 4.0) { return false }
+    p.rec.asked = !p.rec.asked
+    true
+}
+
+/// At the desk's end: the film is closed, and waited for, before the card's buffers go.
+fn Page.record_end(mut p: Page, g: u64, orders: std.sync.Channel<engine.record.Order>, notes: std.sync.Channel<engine.record.Note>) needs { engine.ffi.Takes, std.sys.Stdio } fails { std.sys.IoError } {
+    p.record_stop(g, "omaplane closed", orders)
+    // which also tells the writer to be quick about what is left
+    std.sync.Channel.close(orders)
+    while p.rec.on {
+        let note: engine.record.Note = notes.recv() catch { std.sync.ChannelClosed => { break } }
+        p.record_note(g, move note)?
+    }
+}
