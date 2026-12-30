@@ -56,7 +56,8 @@ fn call_far(mut l: launch.Launcher, name: str, move env: Vec<str>) -> Result<(i3
     }
     // a write to a link that has ended says so, instead of ending us (SIGPIPE ignored)
     let _ = desk.ffi.Proc.signal(13, 1u64)
-    let argv: Vec<str> = ["ssh", "-C", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=3", "-T", "--", name.clone(), FAR_END]
+    // no -C: pictures are made small before (far_pack.blood, H.264), and zlib held them up
+    let argv: Vec<str> = ["ssh", "-o", "BatchMode=yes", "-o", "ConnectTimeout=5", "-o", "ServerAliveInterval=5", "-o", "ServerAliveCountMax=3", "-T", "--", name.clone(), FAR_END]
     let result: Result<(i32, i32, i32), str> = .Err("")
     try {
         let started = l.run_child(launch.Run { program: "ssh", argv: move argv, env: move env, dir: "", output: "", out: back.1, input: out.0 })?
@@ -186,6 +187,8 @@ fn Plane.far_flush(mut pl: Plane) -> bool needs { desk.ffi.H264, desk.ffi.Proc, 
 /// `--times`: how long from a key pressed to the desk having taken the picture that came after it.
 fn Plane.clock(mut pl: Plane, i: u64, m: host.far.Msg) needs { std.sys.Stdio } {
     let .Command { c } = m else { return }
+    if c is .Key { down, .. } && down { std.sys.Stdio.eprintln("far keysent at ${std.perf.now_ns() / 1000}") }
+    if c is .Taken { .. } { std.sys.Stdio.eprintln("far taken at ${std.perf.now_ns() / 1000}") }
     if c is .Key { down, .. } && down && pl.links[i].keyed == 0 {
         pl.links[i].keyed = std.perf.now_ns()
         pl.links[i].answered = false
@@ -269,7 +272,7 @@ fn Plane.far_mind(mut pl: Plane) needs { desk.ffi.H264, std.Unsafe, desk.ffi.Pro
     }
 }
 
-/// Turns the coded pieces of `w`, of link `i`, into pixels. One that is not understood is left out and asked for
+/// Turns the coded and packed pieces of `w`, of link `i`, into pixels. One that is not understood is left out and asked for
 /// again, whole and as it is.
 fn Plane.far_decode(mut pl: Plane, i: u64, mut w: host.far.Window) needs { desk.ffi.H264, std.Unsafe, std.sys.Stdio } {
     keep_screens(mut pl.links[i].screens, w.win, w.scene.layers)
@@ -281,14 +284,22 @@ fn Plane.far_decode(mut pl: Plane, i: u64, mut w: host.far.Window) needs { desk.
     let k: u64 = 0
     while k < w.pieces.len() {
         bytes += w.pieces[k].pixels.len()
-        if !w.pieces[k].video {
+        if w.pieces[k].packed && !w.pieces[k].video {
+            if host.far.unpack(w.pieces[k].pixels.view_of(), w.pieces[k].w.to_u64(), w.pieces[k].h.to_u64()) is .Some(full) {
+                w.pieces[k].pixels = move full
+                w.pieces[k].packed = false
+                k += 1
+                continue
+            }
+        } else if !w.pieces[k].video {
             k += 1
             continue
-        }
-        video = true
-        if codec is .Some(c) && decode_piece(mut pl.links[i].screens, c, w.win, mut w.pieces[k]) {
-            k += 1
-            continue
+        } else {
+            video = true
+            if codec is .Some(c) && decode_piece(mut pl.links[i].screens, c, w.win, mut w.pieces[k]) {
+                k += 1
+                continue
+            }
         }
         let surface = w.pieces[k].surface
         std.sys.Stdio.eprintln("desk: a coded picture was not understood; asked again")
