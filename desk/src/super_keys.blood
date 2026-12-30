@@ -1,0 +1,151 @@
+/// Omarchy's window and app keys while omaplane has the focus: Hyprland hands them to us (../hypr/omaplane.lua),
+/// and they act on the plane. Each is an action of the table (act.blood), taken before the app that has the
+/// keys, which sees neither the press nor the release.
+namespace desk.app
+
+/// The action a key with the logo key held stands for, and its value: the program to start, the way to go.
+/// ("", "") for a key that is none of these. Exactly what is held with it counts.
+fn super_action(key: u32, mods: u32) -> (str, str) {
+    let held = mods & (outside.SUPER | outside.SHIFT | outside.CTRL | outside.ALT)
+    let c = if key >= 65 && key <= 90 { key + 32 } else { key }
+    if held == outside.SUPER {
+        if c == outside.XK_ENTER { return ("app.start", "omarchy-launch-terminal") }
+        if c == 119 || c == 113 { return ("app.close", "") }
+        if c == 102 { return ("app.maximize", "") }
+        if c == 109 { return ("app.park", "") }
+        if c == outside.XK_LEFT { return ("app.go", "left") }
+        if c == outside.XK_RIGHT { return ("app.go", "right") }
+        if c == outside.XK_UP { return ("app.go", "up") }
+        if c == outside.XK_DOWN { return ("app.go", "down") }
+    }
+    if held == outside.SUPER | outside.SHIFT {
+        if c == outside.XK_ENTER || c == 98 { return ("app.start", "omarchy-launch-browser") }
+        // the person's own for folders, which need not be Omarchy's
+        if c == 102 { return ("app.start", "xdg-open \"$$HOME\"") }
+        if c == 110 { return ("app.start", "omarchy-launch-editor") }
+    }
+    ("", "")
+}
+
+/// Of places on the plane, the one nearest from `from` that way. What lies to the side counts twice, and what is
+/// more to the side than along does not lie that way.
+fn nearest_that_way(from: [f32; 2], places: [(u32, [f32; 2])], way: str) -> Option<u32> {
+    let best: Option<u32> = .None
+    let least: f32 = 0.0
+    for p in places {
+        let dx = p.1[0] - from[0]
+        let dy = p.1[1] - from[1]
+        let along: f32 = if way == "left" { -dx } else if way == "right" { dx } else if way == "up" { -dy } else { dy }
+        let aside: f32 = std.f32.abs(if way == "left" || way == "right" { dy } else { dx })
+        if along <= 0.0 || aside > 2.0 * along { continue }
+        let far = along + 2.0 * aside
+        if best.is_none() || far < least {
+            best = .Some(p.0)
+            least = far
+        }
+    }
+    best
+}
+
+/// The app in use (0: none); a group's tray is no app.
+fn Page.app_in_use(p: Page) -> u32 {
+    let id = if p.inside_id() != 0 { p.inside_id() } else { p.selected() }
+    if id == 0 || p.plane.space.object(id).mat || p.plane.space.object(id).gone { return 0 }
+    id
+}
+
+/// One of the keys above, also from inside an app: true when the event was one.
+fn Page.super_key(mut p: Page, ev: outside.Event) -> bool needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    if ev.kind != outside.KEY || ev.mods & outside.SUPER == 0 { return false }
+    let (action, value) = super_action(ev.key, ev.mods)
+    if action.is_empty() { return false }
+    let again = ev.mods & outside.REPEAT != 0
+    if action == "app.start" {
+        if !again {
+            if p.v.front.shown && p.v.front.closing.notice == 0 { p.search_hide() }
+            if value == "omarchy-launch-terminal" { p.start_terminal() } else { p.start_to_use(value) }
+        }
+        return true
+    }
+    // the search keeps the others, as it does every key with the logo key held
+    if p.v.front.shown && p.v.front.closing.notice == 0 { return false }
+    if again { return true }
+    if action == "app.go" {
+        p.go_that_way(value)
+    } else if action == "app.park" {
+        p.minimise_or_back()
+    } else {
+        let id = p.app_in_use()
+        if id != 0 { p.do_(desk.act.call(action).word("app", p.plane.space.card(id).name)) }
+    }
+    true
+}
+
+/// Starts `what`; its window comes with the keys, as a new window does on the desktop. One that fills the view
+/// would hide it: the view goes to the new one.
+fn Page.start_to_use(mut p: Page, what: str) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    let last = p.plane.space.last_id
+    if !p.act(desk.act.call("app.start").word("what", what)).done { return }
+    if p.plane.space.last_id != last && p.plane.coming_index(p.plane.space.last_id) is .Some(_) { p.want(p.plane.space.last_id, if p.v.of_plane.large.is_some() { .Go } else { .Seen }) }
+}
+
+/// A terminal, in the folder of the terminal in use. Omarchy's launcher finds that from the window's process;
+/// a kept shell is not below its window, so its folder is given (the launcher's own is the home folder).
+fn Page.start_terminal(mut p: Page) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    if p.plane.launchers.is_empty() { return }
+    let line: str = "omarchy-launch-terminal --dir=\"$$PWD\""
+    let folder: str = ""
+    if p.plane.slab_index(p.app_in_use()) is .Some(i) {
+        let pid = terminal_of(p.plane.slabs[i])
+        if p.plane.launchers[0].kept_shell(pid) is .Some(kept) {
+            folder = p.shell_folder(kept.0)
+        } else if pid != 0 && p.plane.slabs[i].win != 0 {
+            line = "omarchy-launch-terminal --pid=$pid"
+        }
+    }
+    p.plane.launchers[0].from = folder
+    p.start_to_use(line)
+    p.plane.launchers[0].from = ""
+}
+
+/// Minimises the app in use. One that is a tile comes back, and so does the one minimised last when nothing
+/// else is in use.
+fn Page.minimise_or_back(mut p: Page) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    let used = p.app_in_use()
+    let id = if used != 0 { used } else { p.v.minimised }
+    if space.object_index(p.plane.space.objects, id).is_none() { return }
+    let o = p.plane.space.object(id)
+    if o.gone || (used == 0 && !o.parked()) { return }
+    let name: str = p.plane.space.card(id).name.clone()
+    if !o.parked() {
+        p.v.minimised = id
+        p.do_(desk.act.call("app.park").word("app", name).flag("on", true))
+    } else if p.plane.slab_index(id).is_some() {
+        // a window comes back with the keys
+        p.do_(desk.act.call("keys.give").word("app", name))
+    } else {
+        p.do_(desk.act.call("app.park").word("app", name).flag("on", false))
+    }
+}
+
+/// The nearest app that way is used; the view goes there if not all of it is seen, or if the one in use fills
+/// the view and would hide it.
+fn Page.go_that_way(mut p: Page, way: str) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    if p.v.board || p.v.inside.is_some() { return }
+    let used = p.app_in_use()
+    let from = p.middle()
+    let places: Vec<(u32, [f32; 2])> = []
+    for o in p.plane.space.objects {
+        if o.mat || o.gone || o.parked() { continue }
+        let at = o.outline()
+        if o.id == used { from = [at.cx(), at.cy()] } else { places.push((o.id, [at.cx(), at.cy()])) }
+    }
+    let .Some(id) = nearest_that_way(from, places, way) else { return }
+    let name: str = p.plane.space.card(id).name.clone()
+    let large = used != 0 && p.v.of_plane.is_large(used)
+    if !large && p.whole_in_view(id) && p.plane.slab_index(id).is_some() {
+        p.do_(desk.act.call("keys.give").word("app", name))
+    } else {
+        p.do_(desk.act.call("app.go").word("app", name))
+    }
+}

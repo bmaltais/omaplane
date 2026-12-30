@@ -45,6 +45,8 @@ tools/headless.sh build/desk                                       # the window,
 ~/.local/share/omaplane-blood/blood/blood test                     # the rules on plain data, no window
 tools/check.sh                                                     # everything, before a release
 tools/apps.sh                                                      # the everyday: starts, typing, clicks, title bars, filling the view, Ctrl+Z, a film, pictures, the view (needs foot, mpv, ffmpeg)
+tools/superkeys.sh                                                 # Omarchy's window and app keys on the plane (needs foot)
+tools/hyprkeys.sh                                                  # hypr/omaplane.lua in a Hyprland of the check's own (Omarchy, foot)
 tools/shells.sh                                                    # shells that stay, and what is started inside opens inside (Omarchy, ghostty, Chrome)
 tools/front.sh                                                     # the search, the right-click menu and the dock (needs foot)
 tools/clip.sh                                                      # copy and paste, inside and with the desktop (needs foot, wl-clipboard)
@@ -100,10 +102,49 @@ In the window:
 - **Dock:** `d`, or `Super+d` also while an app has the keys (see "The dock").
 - **Switch:** hold `Alt` and press the key above `Tab`, also while an app has the keys (see "Drawn back").
 - **Window:** `B` board or desk (the other page starts straight), `F` full screen, `Q` close.
+- **Omarchy's keys:** `Super+Enter` and the like, while omaplane has the focus (see "Omarchy's window and app
+  keys").
 - **The board's text field** takes every letter (none of the keys above); arrows, `Home`, `End` move (`Shift`
   selects), `Backspace`, `Delete`, `Ctrl` and `A C X V` (its own clipboard).
 
 With `--stats` each picture handed to the screen prints `frame N` and what changed.
+
+### Omarchy's window and app keys
+
+While omaplane has the focus, these act on its plane, also from inside an app, which is told nothing of them.
+With another window active they do what they did. "The app in use" is the one with the keys, else the focused one;
+with none, the keys for it do nothing.
+
+| key | on the plane |
+|---|---|
+| `Super+Space` | the search |
+| `Super+Enter` | a new terminal, in the folder of the terminal in use |
+| `Super+Shift+Enter`, `Super+Shift+B` | the browser |
+| `Super+Shift+F` | the file manager (your default for folders) |
+| `Super+Shift+N` | the editor |
+| `Super+W`, `Super+Q` | close the app in use |
+| `Super+F` | the app in use maximised, or back |
+| `Super+M` | minimise the app in use; with a tile in use, or nothing, bring it (the last one) back |
+| `Super+arrows` | use the nearest app that way; the view goes there if it is out of sight |
+| `Super+C`, `Super+V` | copy and paste, by `Ctrl+Insert` and `Shift+Insert` (no `Ctrl+C` to a terminal) |
+
+Hyprland takes a bound key before any window sees it, so `hypr/omaplane.lua` binds these again. Load it with
+one line at the end of `~/.config/hypr/bindings.lua`, in place of the block `omaplane: start/end` if you have
+one (it binds `Super+Space` too):
+
+```lua
+pcall(dofile, "/path/to/omaplane/desk/hypr/omaplane.lua")
+```
+
+To undo it, delete the line. A key you bound to a command of your own does Omarchy's thing again unless you say
+what it is to do elsewhere, before that line; `false` leaves the key alone, so omaplane does not get it:
+
+```lua
+omaplane_elsewhere = { ["SUPER + SHIFT + F"] = "my-file-manager", ["SUPER + M"] = false }
+```
+
+Inside omaplane the browser and editor are the ones Omarchy starts (`omarchy-launch-browser` and so on). One that
+hands new windows to a copy of itself that already runs opens its window there, outside.
 
 ## Drawing: Everyday or Movie
 
