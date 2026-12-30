@@ -11,15 +11,13 @@ const GLASS_KEEPS: u32 = 8
 
 /// The card's: the passes' pipelines.
 @derive(Copy)
-struct GlassKit { set_layout: u64, layout: u64, half: u64, quarter: u64, across: u64, down: u64, pane: u64 }
+struct GlassKit { set_layout: u64, layout: u64, half: u64, quarter: u64, across: u64, down: u64, pane: u64, plain: u64 }
 
 /// A target's: the halved picture, the two quarters, and a set for each pass and one for the panes.
 struct GlassSheets {
     half: Picture
     soft: Picture
     other: Picture
-    /// The window's size they are made for.
-    size: [u32; 2]
     pool: u64
     /// Reading `base`, the half, the quarter, the other quarter; and the panes'.
     sets: Vec<u64>
@@ -51,11 +49,13 @@ fn Card.glass_kit(mut c: Card) -> GlassKit needs { Vk, Mem, std.sys.Stdio, std.U
     let half = c.pipeline(soften)
     let across = c.pipeline(Shape { fs: c"fs_across".as_ptr(), ..soften })
     let down = c.pipeline(Shape { fs: c"fs_down".as_ptr(), ..soften })
-    let pane = c.pipeline(Shape { module, vs: c"vs_pane".as_ptr(), fs: c"fs_pane".as_ptr(), layout, n: 2, attributes, blend: 6, write_depth: false, compare: 7, cover: false })
+    let panes = Shape { module, vs: c"vs_pane".as_ptr(), fs: c"fs_pane".as_ptr(), layout, n: 2, attributes, blend: 6, write_depth: false, compare: 7, cover: false }
+    let pane = c.pipeline(panes)
+    let plain = c.pipeline(Shape { fs: c"fs_plain".as_ptr(), ..panes })
     Vk.destroy_shader(c.device, module, 0)
-    if half == 0 || across == 0 || down == 0 || pane == 0 { c.full_at_start(()) }
+    if half == 0 || across == 0 || down == 0 || pane == 0 || plain == 0 { c.full_at_start(()) }
     // the quarter is halved as the half is
-    GlassKit { set_layout, layout, half, quarter: half, across, down, pane }
+    GlassKit { set_layout, layout, half, quarter: half, across, down, pane, plain }
 }
 
 /// The sheets for a window of this size; none when there is no room.
@@ -83,7 +83,7 @@ fn Card.glass_sheets(mut c: Card, kit: GlassKit, base: u64) -> Option<GlassSheet
             sets.push(set)
         }
     }
-    let sheets = GlassSheets { half, soft, other, size: [w, h], pool, sets }
+    let sheets = GlassSheets { half, soft, other, pool, sets }
     if sheets.sets.len() < 5 {
         c.drop_glass_sheets(sheets)
         return .None
@@ -115,15 +115,10 @@ fn Card.glass_under(c: Card) -> Option<[u32; 4]> {
 fn Card.glass_ready(mut c: Card, redrawn: bool) needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
     if redrawn { c.t.front.glass_made = .None }
     let .Some(over) = c.glass_under() else { return }
-    if c.t.front.base.image == 0 { return }
     let kit = c.glass ?? c.glass_kit()
     c.glass = .Some(kit)
+    if c.t.front.base.image == 0 { return }
     let sheets = std.mem.replace(mut c.t.front.glass, .None)
-    // new ones when the window's size is another; `base` is another then too
-    if sheets is .Some(s) && (s.size[0] != c.t.w || s.size[1] != c.t.h) {
-        c.drop_glass_sheets(s)
-        sheets = .None
-    }
     if sheets is .None && c.may(GLASS, c.t.w, c.t.h) {
         sheets = c.glass_sheets(kit, c.t.front.base.view)
         if sheets is .None { c.refuse(GLASS, c.t.w, c.t.h, "the soft pictures under the glass") }
@@ -184,16 +179,19 @@ fn Card.glass_pass(c: Card, kit: GlassKit, pipeline: u64, set: u64, to: Picture,
     c.after_all()
 }
 
-/// Inside the front layer's pass: a page's panes, `n` corners from `first` of the layer's quads.
+/// Inside the front layer's pass: a page's panes, `n` corners from `first` of the layer's quads. Without the soft
+/// pictures (a full card) they are plain, not see-through.
 fn Card.draw_glass(c: Card, first: u32, n: u32) needs { Vk, Mem, std.Unsafe } {
     let .Some(kit) = c.glass else { return }
-    let .Some(s) = c.t.front.glass else { return }
-    if c.t.front.glass_made is .None { return }
-    let sets = keep(c.pad, [s.sets[4]])
     let buffers = keep(c.pad, [c.t.front.pages[0].buffer])
     let quads = keep(c.pad, [c.t.front.pages[0].at[F_QUADS]])
-    Vk.bind_sets(c.t.cb, 0, kit.layout, 0, 1, sets, 0, 0)
-    Vk.bind_pipeline(c.t.cb, 0, kit.pane)
+    let pipeline = kit.plain
+    if c.t.front.glass is .Some(s) && c.t.front.glass_made is .Some(_) {
+        let sets = keep(c.pad, [s.sets[4]])
+        Vk.bind_sets(c.t.cb, 0, kit.layout, 0, 1, sets, 0, 0)
+        pipeline = kit.pane
+    }
+    Vk.bind_pipeline(c.t.cb, 0, pipeline)
     Vk.bind_vertices(c.t.cb, 0, 1, buffers, quads)
     Vk.draw_instances(c.t.cb, n, 1, first, 0)
 }
@@ -206,7 +204,7 @@ fn Card.drop_glass_sheets(c: Card, s: GlassSheets) needs { Vk } {
 }
 
 fn Card.drop_glass_kit(c: Card, kit: GlassKit) needs { Vk } {
-    for pipeline in [kit.half, kit.across, kit.down, kit.pane] { Vk.destroy_pipeline(c.device, pipeline, 0) }
+    for pipeline in [kit.half, kit.across, kit.down, kit.pane, kit.plain] { Vk.destroy_pipeline(c.device, pipeline, 0) }
     Vk.destroy_pipeline_layout(c.device, kit.layout, 0)
     Vk.destroy_set_layout(c.device, kit.set_layout, 0)
 }

@@ -61,6 +61,11 @@ struct VIn { @location(0) a: vec4f, @location(1) b: vec4f }
 struct V { @builtin(position) clip: vec4f, @location(0) depth: f32, @location(1) out_way: vec2f, @location(2) @interpolate(flat) rim_night: vec2f }
 @vertex fn vs_pane(v: VIn) -> V { return V(vec4f(v.a.xy, 0.0, 1.0), v.a.z, v.b.xy, vec2f(v.a.w, v.b.z)); }
 
+// with no room on the card for the soft pictures: the tint alone
+@fragment fn fs_plain(f: V) -> @location(0) vec4f {
+    return vec4f(select(TINT_DAY, TINT_NIGHT, f.rim_night.y > 0.5), saturate(f.depth + 0.5));
+}
+
 @fragment fn fs_pane(f: V) -> @location(0) vec4f {
     let inside = saturate(f.depth + 0.5);
     if inside <= 0.0 { discard; }
