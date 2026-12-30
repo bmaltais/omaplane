@@ -54,6 +54,7 @@ tools/sample.sh                                                    # what a thin
 tools/sound.sh                                                     # the console's real sound and the apps' own, against a server of its own
 tools/console.sh                                                   # the console as an app
 tools/pointer.sh                                   # the pointer's shape, ours and an app's, also lying on the surface (needs foot)
+tools/screens.sh                                   # the window layer with three screens: unplug, plug in, the pointer across
 ```
 
 **How to test.** A rule about places, heights, order, snapping, sizes, undo, search, menus, camera or settings is a
@@ -618,6 +619,7 @@ layer, its keys and pointer; `src/searching.blood` for what it finds and does; `
 ```sh
 build/desk --front-demo      # twelve made-up rows with this machine's icons
 build/desk --front-icons     # loads every installed app's icon and reports
+build/desk --windows-demo    # a grey window on every screen for 16 s, what each hears (tools/screens.sh)
 tools/front.sh                                                     # the search and the right-click menu (needs foot)
 ```
 

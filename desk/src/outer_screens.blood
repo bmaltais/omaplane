@@ -1,0 +1,186 @@
+/// The screens of the outer compositor: each `wl_output`, and where `xdg_output` puts it among the others.
+/// One that comes, changes or goes is told with a `SCREENS` event.
+///
+/// https://gitlab.freedesktop.org/wayland/wayland-protocols/-/blob/main/unstable/xdg-output/xdg-output-unstable-v1.xml
+namespace desk.ffi
+
+const XDG_OUTPUT_MANAGER_REQUESTS: [(std.ffi.CStr, std.ffi.CStr); 2] = [(c"destroy", c""), (c"get_xdg_output", c"no")]
+const XDG_OUTPUT_REQUESTS: [(std.ffi.CStr, std.ffi.CStr); 1] = [(c"destroy", c"")]
+const XDG_OUTPUT_EVENTS: [(std.ffi.CStr, std.ffi.CStr); 5] = [(c"logical_position", c"ii"), (c"logical_size", c"ii"), (c"done", c""), (c"name", c"2s"), (c"description", c"2s")]
+
+/// One screen. `id` is its number while it is there; its `name` ("DP-1") is what it is known by after it was
+/// away. Position and size are in the compositor's logical units, the mode in pixels, `refresh` in mHz.
+pub struct OuterScreen {
+    id: u32
+    /// Its `wl_output`, and its `zxdg_output_v1` (0: the compositor has none).
+    proxy: u64 = 0
+    placed: u64 = 0
+    name: str = ""
+    description: str = ""
+    x: i32 = 0
+    y: i32 = 0
+    w: i32 = 0
+    h: i32 = 0
+    mode_w: i32 = 0
+    mode_h: i32 = 0
+    refresh: i32 = 0
+    scale: i32 = 1
+    /// All of it has been said.
+    ready: bool = false
+}
+
+/// The screens, in the order they came.
+struct Screens {
+    list: Vec<OuterScreen> = []
+    /// zxdg_output_manager_v1 (0: none).
+    manager: u64 = 0
+    /// What was last told of them.
+    said: str = ""
+}
+
+priv fn screen_come(mut s: Screens, id: u32, proxy: u64) { s.list.push(OuterScreen { id, proxy }) }
+
+/// The screen whose `wl_output` or `zxdg_output_v1` is `proxy`.
+priv fn screen_at(s: Screens, proxy: u64) -> Option<u64> {
+    for i in 0..s.list.len() {
+        if proxy != 0 && (s.list[i].proxy == proxy || s.list[i].placed == proxy) { return .Some(i) }
+    }
+    .None
+}
+
+/// All that was said of screen `i` holds now. Where nothing places it, its size is its mode by its scale.
+priv fn screen_done(mut s: Screens, i: u64) {
+    if s.list[i].placed == 0 {
+        let scale = std.num.max(s.list[i].scale, 1)
+        s.list[i].w = s.list[i].mode_w / scale
+        s.list[i].h = s.list[i].mode_h / scale
+    }
+    s.list[i].ready = true
+}
+
+/// Takes screen `id` out of the list; what it was, when it was there.
+priv fn screen_go(mut s: Screens, id: u32) -> Option<OuterScreen> {
+    for i in 0..s.list.len() {
+        if s.list[i].id != id { continue }
+        let gone = s.list[i].clone()
+        s.list.retain { x => x.id != id }
+        return .Some(move gone)
+    }
+    .None
+}
+
+/// The screens that are told of.
+priv fn screens_told(s: Screens) -> Vec<OuterScreen> {
+    let out: Vec<OuterScreen> = []
+    for i in 0..s.list.len() { if s.list[i].ready { out.push(s.list[i].clone()) } }
+    out
+}
+
+/// Whether a screen came, changed or went since last asked; the compositor says "done" also when nothing did.
+priv fn screens_news(mut s: Screens) -> bool {
+    let line = screens_line(screens_told(s))
+    if line == s.said { return false }
+    s.said = move line
+    true
+}
+
+/// The `wl_output` of the screen of this name (0: there is none).
+priv fn screen_named(s: Screens, name: str) -> u64 {
+    for i in 0..s.list.len() { if s.list[i].ready && s.list[i].name == name { return s.list[i].proxy } }
+    0
+}
+
+/// The screens on one line, for the checks.
+pub fn screens_line(list: [OuterScreen]) -> str {
+    let out: str = ""
+    for i in 0..list.len() {
+        if i != 0 { out.push("; ") }
+        out.push("${list[i].name} ${list[i].w}x${list[i].h} at ${list[i].x},${list[i].y} scale ${list[i].scale} mode ${list[i].mode_w}x${list[i].mode_h} at ${list[i].refresh} mHz")
+    }
+    out
+}
+
+/// wl_registry.global: true when `named` was a screen or what places screens.
+fn Wayland.screen_global(mut w: Wayland, win: u64, registry: u64, id: u32, named: u64, version: u32) -> bool needs { Wl, Sys, WlTables, std.Unsafe } {
+    if Sys.strcmp(named, c"wl_output") == 0 {
+        // 4 says the name
+        let proxy = bind(registry, id, WlTables.output().raw(), c"wl_output", std.num.min(version, 4))
+        listen(proxy, OUTPUT, win)
+        screen_come(mut w.screens, id, proxy)
+    } else if Sys.strcmp(named, c"zxdg_output_manager_v1") == 0 {
+        let table = interface(c"zxdg_output_manager_v1", XDG_OUTPUT_MANAGER_REQUESTS, [], Sys.calloc(8, 8))
+        w.screens.manager = bind(registry, id, table, c"zxdg_output_manager_v1", std.num.min(version, 3))
+    } else {
+        return false
+    }
+    w.place_screens(win)
+    true
+}
+
+/// Asks where each screen is, once there is who says it; the two come in either order.
+fn Wayland.place_screens(mut w: Wayland, win: u64) needs { Wl, Sys, WlTables, std.Unsafe } {
+    if w.screens.manager == 0 { return }
+    for i in 0..w.screens.list.len() {
+        if w.screens.list[i].placed != 0 { continue }
+        let table = interface(c"zxdg_output_v1", XDG_OUTPUT_REQUESTS, XDG_OUTPUT_EVENTS, Sys.calloc(8, 8))
+        // get_xdg_output
+        let placed = request(w.screens.manager, 1, table, [0u64, w.screens.list[i].proxy])
+        listen(placed, XDG_OUTPUT, win)
+        w.screens.list[i].placed = placed
+    }
+}
+
+/// wl_registry.global_remove: the screen of this number goes, when it was one.
+fn Wayland.screen_gone(mut w: Wayland, id: u32) needs { Wl } {
+    let .Some(gone) = screen_go(mut w.screens, id) else { return }
+    if gone.placed != 0 {
+        let _ = request(gone.placed, 0, 0, [])
+        Wl.destroy(gone.placed)
+    }
+    // wl_output.release, from version 3
+    if Wl.version(gone.proxy) >= 3 { let _ = request(gone.proxy, 0, 0, []) }
+    Wl.destroy(gone.proxy)
+    w.windows.on.retain { o => o.1 != gone.proxy }
+    w.rescale()
+    if screens_news(mut w.screens) { w.push(SCREENS, 0, 0.0, 0.0) }
+}
+
+/// The events of a `wl_output` and of its `zxdg_output_v1`.
+fn Wayland.screen_event(mut w: Wayland, kind: u64, proxy: u64, opcode: u32, args: std.ffi.Ptr<u64>) needs { Sys, std.Unsafe } {
+    let .Some(i) = screen_at(w.screens, proxy) else { return }
+    let done = false
+    if kind == OUTPUT {
+        // geometry, mode, done, scale, name, description
+        if opcode == 0 && w.screens.list[i].placed == 0 {
+            w.screens.list[i].x = int(args, 0)
+            w.screens.list[i].y = int(args, 1)
+        } else if opcode == 1 && uint(args, 0) % 2 == 1 {
+            // the mode in use
+            w.screens.list[i].mode_w = int(args, 1)
+            w.screens.list[i].mode_h = int(args, 2)
+            w.screens.list[i].refresh = int(args, 3)
+        } else if opcode == 2 {
+            done = true
+        } else if opcode == 3 {
+            w.screens.list[i].scale = int(args, 0)
+        } else if opcode == 4 {
+            w.screens.list[i].name = c_text(word(args, 0))
+        } else if opcode == 5 {
+            w.screens.list[i].description = c_text(word(args, 0))
+        }
+    } else if opcode == 0 {
+        w.screens.list[i].x = int(args, 0)
+        w.screens.list[i].y = int(args, 1)
+    } else if opcode == 1 {
+        w.screens.list[i].w = int(args, 0)
+        w.screens.list[i].h = int(args, 1)
+    } else if opcode == 2 {
+        // only before version 3; later wl_output.done ends this too
+        done = w.screens.list[i].ready
+    }
+    if done {
+        screen_done(mut w.screens, i)
+        w.rescale()
+        if screens_news(mut w.screens) { w.push(SCREENS, 0, 0.0, 0.0) }
+    }
+}

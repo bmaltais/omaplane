@@ -1650,3 +1650,20 @@ anything for it.
   0.2 s on its way would never let one follow another in time.
 - Not tried: a second picture on the way while the first is in flight. Coding and the trip then overlap, which is
   what would take chromium from 15 to some 30.
+
+## Screens and several windows (2026-12-29)
+
+The layer to the outer compositor (`window.blood`, `outer_windows.blood`, `outer_screens.blood`) knows the screens
+and a list of numbered windows; every event names its window. The desk still opens one. `tools/screens.sh` tries it
+in a hidden sway with three screens.
+
+Found, the same in sway and in Hyprland 0.57.2 (nested in the hidden sway, sandboxed without card or input
+devices, through a relay that says `xdg_wm_base` 6 for sway's 5):
+
+- `set_fullscreen(output)` before the first commit puts each of three windows on its own screen. The first size a
+  window is told may be another one; the screen's size comes after the first buffer.
+- With the button held and the pointer on the next screen, the motion stays with the window pressed, in its own
+  coordinates, past its width. The release goes there too; then it is left and the other one entered.
+- A window on a screen where nothing changes (commits without damage) gets frames at the screen's rate. One under
+  another full screen window gets none. In Hyprland the one under also loses full screen and is told a new size.
+- A screen unplugged goes from the list; plugged in it is back under its name, perhaps at another place.
