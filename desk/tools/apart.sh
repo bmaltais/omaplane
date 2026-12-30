@@ -706,9 +706,9 @@ part_left() {
   kill -9 "$desk"
   wait "$desk" 2>/dev/null || true
   holds "the host does not wait for a desk of another name" eval '[ "$(waiting)" = 1 ]'
-  ln -sf "$PWD/build/desk" "$dir/othername"
+  ln -sf "$PWD/build/desk" "$OMAPLANE_HEADLESS/othername"
   : >"$dir/desk.log"
-  "$dir/othername" --demo-sound --stats >>"$dir/desk.log" 2>&1 &
+  "$OMAPLANE_HEADLESS/othername" --demo-sound --stats >>"$dir/desk.log" 2>&1 &
   desk=$!
   logged "the desk of another name did not start" "$dir/desk.log" '^socket '
   holds "no window under a desk of another name: $(last apps)" eval '[ "$(slabs)" = 1 ]'
