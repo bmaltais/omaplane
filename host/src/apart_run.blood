@@ -1,19 +1,57 @@
 /// `desk --host`: the apps' Wayland server in a process of its own, for one desk at a time (apart.blood). It opens
-/// no window and no graphics card (only the card's sync objects) and sleeps until an app, the desk, a picture's
+/// no window and no graphics card (only the card's sync objects) and sleeps until an app, a desk, a picture's
 /// fence or the end of a program it started has something.
 ///
-/// A desk starts one of its own (`start`), which ends when the desk says so (`Quit`) or is gone. One started by
-/// hand listens for desks and ends only when one says so.
+/// A desk starts one of its own (`start`). It outlives that desk while it has an app: it then listens at a socket
+/// of its own, where the next desk finds it (`waiting`, `dial`), and ends when it has neither desk nor app, or
+/// when a desk says so (`Quit`). One started by hand listens at once and ends only when a desk says so.
 namespace host.apart
-
-/// The socket a desk finds a host started by hand at, in XDG_RUNTIME_DIR.
-pub const SOCKET: str = "omaplane/host"
 
 /// The argument of a desk's own host; the name its process is to have follows.
 pub const OWN: str = "--host-own"
 
+/// The folder, in XDG_RUNTIME_DIR, of the sockets of the hosts that have no desk, and what their names begin
+/// with; the process's number follows.
+const FOLDER: str = "omaplane"
+const SOCKET: str = "host-"
+
+/// How often a host without a desk looks whether there is still a reason to be, ms: nothing wakes it when the
+/// last of a group ends.
+const LOOK_MS: i32 = 500
+/// How long a host with no desk and no app waits for either: a program that was just started and has let go of its
+/// starter may still come, ns.
+const IDLE_NS: u64 = 5000000000
+
+/// The hosts that wait for a desk, in `runtime`: each one's process and the path of its socket. A socket left by a
+/// host that was killed is among them until it is dialled.
+pub fn waiting(runtime: str) -> Vec<(i32, str)> needs { std.sys.Fs } {
+    let found: Vec<(i32, str)> = []
+    let entries = std.sys.Fs.list("$runtime/$FOLDER") catch { std.sys.IoError { .. } => { return found } }
+    for e in entries {
+        if !e.name.starts_with(SOCKET) { continue }
+        let number: str = e.name[SOCKET.len()..e.name.len()].clone()
+        let pid = std.num.parse_u32(number) catch { std.Malformed { .. } | std.Overflow { .. } => { continue } }
+        found.push((pid.to_i32(), "$runtime/$FOLDER/${e.name}"))
+    }
+    found
+}
+
+/// A connection to the host `pid` at `path`; -1 when there is none. A socket whose process is gone is taken away:
+/// a host listens from before it can be seen to run, so one that runs is never taken for gone.
+pub fn dial(pid: i32, path: str) -> i32 needs { std.sys.Fs, host.wire.Server, launch.Posix } {
+    let fd = host.wire.Server.link_connect(path)
+    if fd < 0 && launch.Posix.kill(pid, 0) != 0 { let _ = removed(path) }
+    fd
+}
+
+/// Removes a file of ours; whether it was there to be removed.
+fn removed(path: str) -> bool needs { std.sys.Fs } {
+    std.sys.Fs.remove(path) catch { std.sys.IoError { .. } => { return false } }
+    true
+}
+
 /// Starts the host of one desk, this same program even if its file has been replaced. Its standard input is its
-/// end of a link without a name: no other desk can take it, and there is nothing to wait for or to clear away.
+/// end of a link without a name: no other desk can take it, and there is nothing to wait for.
 /// Answers its process and our end.
 pub fn start() -> Result<(i32, i32), str> needs { std.sys.Env, std.sys.Fs, host.wire.Server, launch.Posix } {
     let pair = host.wire.Server.link_pair()
@@ -48,7 +86,11 @@ pub fn run(held: u64, own: Option<str>) -> u8 needs { std.sys.Env, std.sys.Fs, s
         std.sys.Stdio.eprintln("omaplane --host: no XDG_RUNTIME_DIR")
         return 1
     }
+    let folder = "$runtime/$FOLDER"
+    let path = "$folder/$SOCKET${launch.Posix.getpid()}"
+    host.wire.Server.link_unpiped()
     let listener: i32 = -1i32
+    let desk: i32 = -1i32
     if own is .Some(name) {
         // for the checks: a host that cannot be had
         if std.sys.Env.var("OMAPLANE_NO_HOST") is .Some(_) { return 1 }
@@ -61,10 +103,13 @@ pub fn run(held: u64, own: Option<str>) -> u8 needs { std.sys.Env, std.sys.Fs, s
         } catch {
             std.sys.IoError { .. } => { std.sys.Stdio.eprintln("omaplane --host: cannot take the name $name") }
         }
+        // our own desk is at the other end of our standard input: moved, so that 0 stays taken for good
+        desk = host.wire.Wire.dup(0i32)
+        host.wire.Server.link_deaden(0i32)
     } else {
-        listener = host.wire.Server.link_listen("$runtime/omaplane", "$runtime/$SOCKET")
+        listener = host.wire.Server.link_listen(folder, path)
         if listener < 0 {
-            std.sys.Stdio.eprintln("omaplane --host: a host runs here already, or $runtime/$SOCKET cannot be made")
+            std.sys.Stdio.eprintln("omaplane --host: $path cannot be made")
             return 1
         }
     }
@@ -86,18 +131,21 @@ pub fn run(held: u64, own: Option<str>) -> u8 needs { std.sys.Env, std.sys.Fs, s
         apps.put(move h)
     }
     std.sys.Stdio.eprintln("omaplane --host: apps at ${open.1}")
-    // our own desk is at the other end of our standard input
-    let t = if own.is_some() { greet(0i32, open.1) } else { host.core.Told {} }
+    let t = if desk >= 0 { greet(desk, open.1) } else { host.core.Told {} }
     let procs = Procs {}
     let quit = false
     let carded = false
     // no descriptor for the one that waits to be let in: it is not watched, and tried again after a while
     let starved = false
+    // since when there is neither desk nor app (0: there is)
+    let idle: u64 = 0
     while !quit {
+        // without a desk we are there to be found
+        if t.fd < 0 && listener < 0 { listener = host.wire.Server.link_listen(folder, path) }
         let reads: Vec<i32> = [apps.fd(), if starved { -1i32 } else { listener }, t.fd]
         // and when a program of ours ends
         for c in procs.children { if c.fd >= 0 { reads.push(c.fd) } }
-        host.wire.Server.link_wait(reads.view_of(), if t.full { t.fd } else { -1i32 }, if starved { 200i32 } else { -1i32 })
+        host.wire.Server.link_wait(reads.view_of(), if t.full { t.fd } else { -1i32 }, if starved { 200i32 } else if t.fd < 0 { LOOK_MS } else { -1i32 })
         procs.collect(mut t)
         apps.serve()
         let card: Option<host.api.Card> = .None
@@ -144,32 +192,46 @@ pub fn run(held: u64, own: Option<str>) -> u8 needs { std.sys.Env, std.sys.Fs, s
         }
         if quit { break }
         apps.serve()
+        let used = false
         if apps.take() is .Some(h) {
             h.apart_collect(mut t)
             h.apart_tell(mut t)
             if t.fd >= 0 && t.lost {
                 h.apart_lost(mut t)
                 t = host.core.Told {}
-                // our own desk is gone, and no other can come
-                if own.is_some() { quit = true }
             }
+            // also a program with no window (yet) that has left the one we started
+            used = !h.windows.is_empty() || !h.objects.is_empty()
             apps.put(move h)
         }
         apps.flush()
         // after the one there is has been heard: a desk that was killed makes room for the next
-        let other = if listener >= 0 { host.wire.Server.link_accept(listener) } else { -1i32 }
-        starved = other == host.wire.NO_ROOM
-        if other >= 0 {
-            // one desk at a time
-            if t.fd >= 0 {
-                host.wire.Server.link_close(other)
-            } else {
+        if listener >= 0 && t.fd < 0 {
+            let other = host.wire.Server.link_accept(listener)
+            starved = other == host.wire.NO_ROOM
+            if other >= 0 {
                 t = greet(other, open.1)
+                // one desk at a time: a host with a desk is not there to be found
+                host.wire.Server.link_close(listener)
+                listener = -1i32
+                let _ = removed(path)
             }
         }
+        // our desk is gone, and no app is left for another, nor on its way
+        if own.is_none() || t.fd >= 0 || used || !procs.children.is_empty() {
+            idle = 0
+        } else if idle == 0 {
+            idle = std.perf.now_ns()
+        } else if std.perf.now_ns() >= idle + IDLE_NS { quit = true }
     }
-    // told to end, or left by our desk: the apps lose their server, then whatever goes on is ended; the desk's link closes with us,
-    // which is how it knows that all is done
+    // told to end, or left with nothing: no desk finds us from here on; the apps lose their server, then whatever
+    // goes on is ended; the desk's link closes with us, which is how it knows that all is done
+    if listener >= 0 {
+        host.wire.Server.link_close(listener)
+        let _ = removed(path)
+    }
+    // what says whose the kept shells of our terminals are (../../launch/src/keep.blood), before the name is free
+    let _ = removed("$folder/${open.1}.desk")
     apps.close()
     procs.end_all()
     0

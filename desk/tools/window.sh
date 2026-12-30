@@ -2,9 +2,9 @@
 # What the window checks share (tools/front.sh and the like): each part of a check runs in a hidden sway of
 # its own, the parts side by side. A check sources this, defines `part_NAME` functions and `entries` (the
 # desktop entries its apps are started by), and ends with:  checks NAME "$@" -- PART...
-# Sourced, not run. Every desk starts a host of its own for its apps, as it does in use. With OMAPLANE_HERE=1
-# it serves them itself (`--host-here`), and with OMAPLANE_APART=1 it shows those of a host started by hand
-# (`desk --host`, `--host-apart`).
+# Sourced, not run. Every desk has a host for its apps, as it does in use: one that has lost its desk, else one of
+# its own. With OMAPLANE_HERE=1 it serves them itself (`--host-here`), and with OMAPLANE_APART=1 one started by
+# hand (`desk --host`) waits for it.
 cd "$(dirname "${BASH_SOURCE[0]}")/.." || exit 1
 here=$PWD
 failed=0
@@ -59,11 +59,25 @@ host_first() {
   [ -n "${OMAPLANE_APART:-}" ] || return 0
   build/desk --host >"$dir/host.log" 2>&1 &
   hostd=$!
-  way=(--host-apart)
+  way=()
   logged "the host did not start" "$dir/host.log" 'apps at '
 }
+# where the host of the desk there is takes apps: a host says it on its error output, a desk's own on its desk's
+apps_socket() { cat "$dir/host.log" "$dir/desk.log" 2>/dev/null | sed -n 's/.*apps at //p' | head -1; }
 # the host a desk started for itself; nothing when it has none
 own_host() { pgrep -P "${1:-$desk}" -f -- '--host-own' || true; }
+# every host of this session, whoever started it: by what it was given, so never one of the person's
+hosts_here() {
+  local p
+  for p in $(pgrep -f -- ' --host(-own [^ ]*)?$' || true); do
+    ! { grep -qzxF "XDG_RUNTIME_DIR=$OMAPLANE_HEADLESS" "/proc/$p/environ"; } 2>/dev/null || echo "$p"
+  done
+}
+# until no process $1; whether it went
+went() {
+  for _ in $(seq 50); do kill -0 "$1" 2>/dev/null || return 0; sleep 0.1; done
+  return 1
+}
 # the host of the desk there is, whoever started it, and the process whose children its apps are
 its_host() { echo "${hostd:-$(own_host)}"; }
 apps_parent() { local h; h=$(its_host); echo "${h:-$desk}"; }
@@ -74,27 +88,32 @@ host_end() {
   hostd=
 }
 
-# ends the program and every app it started, each the leader of a group of its own: a program that is killed
-# does not end them itself
+# ends the program, the hosts and every app they started, each the leader of a group of its own: neither a killed
+# desk nor its host, which outlives it, ends them
 stop() {
-  # a host whose desk was killed is ended too, and its apps with it
-  [ -n "$desk" ] || { host_end; return 0; }
-  local kids k own
-  own=$(own_host)
+  local hosts h p k kids=
+  hosts=$(hosts_here)
+  # a desk that was killed without a host leaves nothing for us
+  [ -n "$desk$hosts" ] || { host_end; return 0; }
   # with a host the apps are its children
-  kids=$(pgrep -P "$desk${hostd:+,$hostd}${own:+,$own}" || true)
-  kill "$desk" 2>/dev/null || true
-  wait "$desk" 2>/dev/null || true
-  # the desk's own host ends by itself
-  if [ -n "$own" ]; then
-    for _ in $(seq 50); do kill -0 "$own" 2>/dev/null || break; sleep 0.1; done
-    ! kill -0 "$own" 2>/dev/null || fail "the desk's host outlived it"
+  for p in $desk $hosts; do
+    for k in $(pgrep -P "$p" || true); do grep -qx "$k" <<<"$hosts" || kids="$kids $k"; done
+  done
+  if [ -n "$desk" ]; then
+    kill "$desk" 2>/dev/null || true
+    wait "$desk" 2>/dev/null || true
   fi
   for k in $kids; do kill -- "-$k" 2>/dev/null || true; done
   tools/end-shells.sh || true
   desk=
+  # a host outlives its desk while it has an app, and one that was started inside an app is none of the groups
+  # above: the host is ended, and its apps lose their server
+  for h in $hosts; do
+    kill "$h" 2>/dev/null || true
+    went "$h" || { fail "a host does not end"; kill -9 "$h"; }
+  done
   host_end
-  grep 'VUID-\|SYNC-\|Validation \(Error\|Warning\)' "$dir/desk.log" && fail "validation messages"
+  ! grep 'VUID-\|SYNC-\|Validation \(Error\|Warning\)' "$dir/desk.log" || fail "validation messages"
   return 0
 }
 
@@ -230,6 +249,8 @@ of() { plane | sed "s/.*| $1 [a-z]* at=\(-*[0-9]*\),\(-*[0-9]*\) size=\([0-9]*\)
 place() { echo "$(of "$1" 1),$(of "$1" 2) $(of "$1" 3)x$(of "$1" 4)"; }
 middle() { plane | sed 's/.* middle=\([^ ]*\) .*/\1/'; }
 view() { plane | sed 's/.* \(middle=[^ ]* tilt=[^ ]* turn=[^ ]* zoom=[^ ]*\).*/\1/'; }
+# the number of the window of slab $1: the one at the slab's place in the line of the windows
+win_of() { last apps | grep -oE "[0-9]+ [0-9]+x[0-9]+ at $(of "$1" 1),$(of "$1" 2) " | cut -d' ' -f1; }
 # a point of the screen for a point of the plane, straight at zoom 1
 at() {
   local m
