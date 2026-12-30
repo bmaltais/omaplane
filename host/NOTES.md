@@ -443,8 +443,8 @@ action end them, as before. No new message: the words are still version 4.
 - **Waiting:** without a desk the host listens at `$XDG_RUNTIME_DIR/omaplane/host-PID`; with one it does not, so a
   host with a living desk can be dialled by nobody. It lets go of keys, buttons and modifiers, takes pointer and
   keyboard focus away, calls a drag off, closes menus, gives replaced buffers back and sends no frame callbacks.
-- **Ends:** a desk's own host, when it has neither desk nor app (a window, or a program it started that still runs),
-  or on `Quit`; it takes its socket, the apps' socket and `omaplane-N.desk` with it. One started by hand only on
+- **Ends:** a desk's own host, 5 s after it has neither desk nor app (a program that is connected, with a window or
+  not, or one it started that still runs), or at once on `Quit`; it takes its socket, the apps' socket and `omaplane-N.desk` with it. One started by hand only on
   `Quit`.
 - **Its error output** is still the first desk's; writing to a pipe nobody reads must not end it (SIGPIPE ignored,
   and started programs get the default again).

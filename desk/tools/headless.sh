@@ -40,7 +40,21 @@ WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 sway --unsupported-gpu -c "$dir/
 sway=$!
 # whatever the command started ends with it, also the apps of a desk that was killed
 # (sway itself by its number: it has a capability, so what it was given cannot be read)
-trap 'sweep "$dir"; kill "$sway" 2>/dev/null || true; wait "$sway" 2>/dev/null || true; rm -rf "$dir"' EXIT
+keyboard=
+tidy() {
+  sweep "$dir"
+  # shellcheck disable=SC2086 # no keyboard yet: no word
+  kill $keyboard "$sway" 2>/dev/null || true
+  wait "$sway" 2>/dev/null || true
+  # one that was still ending may write once more while its folder goes
+  for _ in 1 2 3 4 5; do
+    rm -rf "$dir" 2>/dev/null && return 0
+    sleep 0.2
+    sweep "$dir"
+  done
+  echo "headless: $dir stays" >&2
+}
+trap tidy EXIT
 for _ in $(seq 200); do
   sock=$(find "$dir" -maxdepth 1 -type s -name 'wayland-*' | head -1)
   [ -n "$sock" ] && break
@@ -51,5 +65,4 @@ done
 # lost its key (8 of 8 times). It only waits; its key is never pressed.
 WAYLAND_DISPLAY=$(basename "$sock") wtype -s 3600000 -k Shift_L &
 keyboard=$!
-trap 'sweep "$dir"; kill "$keyboard" "$sway" 2>/dev/null || true; wait "$sway" 2>/dev/null || true; rm -rf "$dir"' EXIT
 OMAPLANE_HEADLESS=$dir WAYLAND_DISPLAY=$(basename "$sock") "$@"

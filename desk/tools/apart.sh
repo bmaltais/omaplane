@@ -620,6 +620,18 @@ part_own() {
   kill "$a1"
   ends "a host with neither desk nor app" "$h1"
   no_trace "$s1"
+  # nor does it go while an app that has let go of its starter is on its way
+  desk_up
+  h1=$(own_host) s1=$(socket_in "$dir/desk.log")
+  env -u DISPLAY WAYLAND_DISPLAY="$s1" setsid -f sh -c 'sleep 2; exec foot sleep 60' >>"$dir/app.log" 2>&1
+  kill -9 "$desk"
+  wait "$desk" 2>/dev/null || true
+  sleep 3
+  kill -0 "$h1" 2>/dev/null || fail "the host went before the app that was on its way came"
+  desk_up
+  holds "the app that came without a desk is not there" eval '[ "$(slabs)" = 1 ]'
+  stop
+  ends "after a quit" "$h1"
   # the socket a killed host left is taken away by the next desk
   desk_up --do 'app.start test-still'
   h1=$(own_host)
@@ -690,6 +702,18 @@ part_left() {
   holds "no terminal on the shell: $(last apps)" eval '[ "$(slabs)" = 1 ] && [ "$(tmux -S "$(shells)" list-clients | wc -l)" = 1 ]'
   [ "$(own_host)" = "" ] && [ "$(hosts_here | tr '\n' ' ')" = "$host " ] || fail "not the same host: $(hosts_here)"
   kill -0 "$shell" 2>/dev/null || fail "the shell ended"
+  # a desk of another name (the published one, after this) takes it over: the shell has its one terminal still
+  kill -9 "$desk"
+  wait "$desk" 2>/dev/null || true
+  holds "the host does not wait for a desk of another name" eval '[ "$(waiting)" = 1 ]'
+  ln -sf "$PWD/build/desk" "$dir/othername"
+  : >"$dir/desk.log"
+  "$dir/othername" --demo-sound --stats >>"$dir/desk.log" 2>&1 &
+  desk=$!
+  logged "the desk of another name did not start" "$dir/desk.log" '^socket '
+  holds "no window under a desk of another name: $(last apps)" eval '[ "$(slabs)" = 1 ]'
+  sleep 1
+  [ "$(slabs)" = 1 ] && [ "$(tmux -S "$(shells)" list-clients | wc -l)" = 1 ] || fail "a second terminal on the shell under a desk of another name: $(last apps)"
   # and the host that was taken over ends under its new desk: another, with the kept shell
   others="$others $(children "$host")"
   kill -9 "$host"

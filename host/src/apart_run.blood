@@ -18,6 +18,9 @@ const SOCKET: str = "host-"
 /// How often a host without a desk looks whether there is still a reason to be, ms: nothing wakes it when the
 /// last of a group ends.
 const LOOK_MS: i32 = 500
+/// How long a host with no desk and no app waits for either: a program that was just started and has let go of its
+/// starter may still come, ns.
+const IDLE_NS: u64 = 5000000000
 
 /// The hosts that wait for a desk, in `runtime`: each one's process and the path of its socket. A socket left by a
 /// host that was killed is among them until it is dialled.
@@ -134,6 +137,8 @@ pub fn run(held: u64, own: Option<str>) -> u8 needs { std.sys.Env, std.sys.Fs, s
     let carded = false
     // no descriptor for the one that waits to be let in: it is not watched, and tried again after a while
     let starved = false
+    // since when there is neither desk nor app (0: there is)
+    let idle: u64 = 0
     while !quit {
         // without a desk we are there to be found
         if t.fd < 0 && listener < 0 { listener = host.wire.Server.link_listen(folder, path) }
@@ -187,7 +192,7 @@ pub fn run(held: u64, own: Option<str>) -> u8 needs { std.sys.Env, std.sys.Fs, s
         }
         if quit { break }
         apps.serve()
-        let windows = false
+        let used = false
         if apps.take() is .Some(h) {
             h.apart_collect(mut t)
             h.apart_tell(mut t)
@@ -195,7 +200,8 @@ pub fn run(held: u64, own: Option<str>) -> u8 needs { std.sys.Env, std.sys.Fs, s
                 h.apart_lost(mut t)
                 t = host.core.Told {}
             }
-            windows = !h.windows.is_empty()
+            // also a program with no window (yet) that has left the one we started
+            used = !h.windows.is_empty() || !h.objects.is_empty()
             apps.put(move h)
         }
         apps.flush()
@@ -211,8 +217,12 @@ pub fn run(held: u64, own: Option<str>) -> u8 needs { std.sys.Env, std.sys.Fs, s
                 let _ = removed(path)
             }
         }
-        // our desk is gone, and no app is left for another
-        if own.is_some() && t.fd < 0 && !windows && procs.children.is_empty() { quit = true }
+        // our desk is gone, and no app is left for another, nor on its way
+        if own.is_none() || t.fd >= 0 || used || !procs.children.is_empty() {
+            idle = 0
+        } else if idle == 0 {
+            idle = std.perf.now_ns()
+        } else if std.perf.now_ns() >= idle + IDLE_NS { quit = true }
     }
     // told to end, or left with nothing: no desk finds us from here on; the apps lose their server, then whatever
     // goes on is ended; the desk's link closes with us, which is how it knows that all is done
