@@ -458,10 +458,8 @@ action end them, as before. No new message: the words are still version 4.
   (closing the slab ends the shell). One whose terminal ended meanwhile is left, and opened anew.
 - **A browser told to end while no desk is there** took 5.6 s to go (Chrome, once measured); why is not known.
 
-**Not yet** (3.4b, 3.4c): places, groups and maximised over a restart (windows lie where new ones do, an app that
-was made large still believes it is); a newer build reaching a host that is taken over (it runs the one it started
-with until its last app ends); *Restart omaplane*; logout; a desk that is stuck; what the person reads about
-another version. With several hosts waiting, one desk takes one; the others wait for more desks. A desk killed in
+**Not yet** (3.4c): a newer build reaching a host that is taken over (it runs the one it started
+with until its last app ends); logout; a desk that is stuck. With several hosts waiting, one desk takes one; the others wait for more desks. A desk killed in
 the millisecond between asking for a terminal and hearing of it leaves a note without the process, and the next
 opens a second terminal on that shell.
 
@@ -478,3 +476,23 @@ mpv through four ends of the desk (SIGKILL and SIGTERM by turns): the same three
 each takes keys; a terminal that printed meanwhile shows its last state; descriptors the same after the fourth as
 after the second (host 31, desk 58); no Xid, no validation message. Not tried: the desktop entry itself (nothing
 was started in a real session), hours without a desk.
+
+**Restart and versions** (`../desk/src/restart.blood`, check `../desk/tools/apart.sh` part `restart`): the desk
+shuts its link for writing and waits for the host to close before it replaces itself. Closed outright, a picture
+on its way ended the link with the last note unread, and the keys were lost.
+
+## Places (step 3.4b, 2026-12-30)
+
+Each window comes back as it was: number, place, size, floating, tile, group, maximised (with its border or
+without), the view it filled, keys, and the start it came from.
+
+- **Note:** the desk writes one line of text a window (`desk/src/noted.blood`) when something of it changes; the
+  host keeps it on the window, does not read it, and says it to the next desk before the window. At most 4096 bytes;
+  one that is longer, cut, or of another form (`place1`) is none. A reader passes over keys it does not know.
+- **Words are version 5** (the `Note` message). An addition could not keep the number: a message of an unknown kind
+  drops the link, and a hello's version must be equal. A host of version 4 that waits is left alone, as any other.
+- **The note wins:** what a window had asked of the old desk (to be large, moved, seen) is not asked again.
+- A window without a note (it came while no desk was there) is placed as a new one, after the others.
+- **Not kept:** where a view of no named screen looks (it looks where a first window would have flown it), the
+  focus of a desk thing, a mark of asking for attention, and a window on another computer (it ends with the desk).
+

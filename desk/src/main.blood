@@ -41,6 +41,8 @@ struct Opts {
     times: bool
     /// The apps are served by this desk itself, not by a host.
     here: bool = false
+    /// The host left by the desk this one is a restart of (0: none).
+    restarted: i32 = 0
     values: str
     board: bool
     set: u64
@@ -172,6 +174,9 @@ fn options(args: [str]) -> Opts {
             o.scene = next
         } else if a == "--film" {
             o.film.push(next)
+        } else if a == "--restarted" {
+            let pid = std.num.parse_u32(next) catch { std.Malformed { .. } | std.Overflow { .. } => { 0u32 } }
+            o.restarted = pid.to_i32()
         } else if a == "--app-wait" {
             let seconds = std.num.parse_u64_radix(next, 10) catch { std.Malformed { .. } | std.Overflow => { 0 } }
             if seconds == 0 { o.bad = "--app-wait takes whole seconds" } else { o.app_wait = seconds }
@@ -265,6 +270,8 @@ struct Page {
     /// at, and those whose window the person closed.
     all_screens: bool = false
     looked: Vec<Looked> = []
+    /// What the host was last told of each window, for the desk after this one (noted.blood).
+    noted_said: Vec<(u32, Noted)> = []
     shut: Vec<str> = []
     all_changed: bool = false
     /// The desk's windows, and which of them `v` is the view of and which has the keyboard (views.blood). Empty
@@ -281,6 +288,8 @@ struct Page {
     sharp: Sharp = Sharp {}
     text: engine.text.Type
     quit: bool
+    /// The watch on the program file, and a restart asked for (restart.blood).
+    restarting: Restart = Restart {}
     /// What the apps' surfaces are made of.
     surface: engine.ffi.AppSurface
     /// The models as they lie in the card's buffer (brought_send.blood): thing and version.
@@ -521,6 +530,11 @@ pub fn main() -> u8 needs { std.sys.Host } {
         }
     }
     let args = std.os.args()
+    // asked by a running desk before it restarts into this program (restart.blood)
+    if args.len() == 1 && args[0] == "--words" {
+        try { std.sys.Stdio.write_out("$WORDS_SAID${host.far.APART_VERSION}\n")? } catch { std.sys.IoError { .. } => { return 1 } }
+        return 0
+    }
     if args.len() == 1 && args[0] == "--far" {
         provide { std.Unsafe } {
             provide { desk.ffi.H264, desk.ffi.Proc, host.wire.Native } {
@@ -612,12 +626,15 @@ fn run() needs { engine.film.Pipes, engine.record.Tape, engine.record.Programs, 
         plane: Plane { model: desk.scene.Model.new(), objects: [console_object(desk.scene.first_place())], cards: [console_card()] }, search: Search {}
         mixer: if o.demo_sound { console.mix.demo() } else { console.mix.alone() }, actions: desk.act.actions(), v: view
         text: engine.text.Type.new(), surface: engine.ffi.AppSurface { glow: 1.0, shown: 1.0 }, quit: false
+        restarting: restart_from(std.os.args())
     }
     p.plane.kinds = kinds_here()
     if window && o.movie.is_empty() && !o.here {
         // the apps of a desk that is gone, else a host of our own: started at once, it comes up while the window
         // does (live.blood asks for its hello)
-        if !p.plane.find_host() { p.plane.start_host() }
+        if o.restarted > 1 { p.plane.find_left(o.restarted) }
+        if p.plane.apps.is_none() && !p.plane.find_host(0) { p.plane.start_host() }
+        p.restarting.older = p.plane.older_pid != 0
     }
     p.actions = desk.act.actions_of(p.plane.kinds)
     let films: Vec<Movie> = []
@@ -682,6 +699,10 @@ fn run() needs { engine.film.Pipes, engine.record.Tape, engine.record.Programs, 
         }
     } else if o.shot.is_empty() {
         live_front(mut p, o, move films)
+        if p.restarting.go != 0 {
+            p.restarting.replace(if p.restarting.go == 1 { p.plane.hosted.pid } else { 0 })
+            std.sys.Stdio.eprintln("desk: could not restart")
+        }
     } else if !o.scene.is_empty() {
         ref_shot(mut p, o)?
     } else {

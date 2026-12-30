@@ -10,7 +10,7 @@ tool.
              red until then, and be green after (shm.py drop). LOG says `window` when it has the window"""
 import array, glob, mmap, os, random, select, socket, struct, sys, time
 
-MAGIC, VERSION = 0x31464D4F, 4
+MAGIC, VERSION = 0x31464D4F, 5
 mode, log = sys.argv[1], sys.argv[2]
 
 
