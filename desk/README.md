@@ -667,9 +667,27 @@ left out); a name that is not there, and a material whose file was removed, is d
 | `grain_round` | 0 or 1 | the metal's grain runs round the middle of its body (and turns with a dial), else straight |
 | `glow`, `falloff`, `white` | 0 to 1.5, 0.1 to 8, 0 to 1 | velvet's edge glow: strength, how fast it dies, how white |
 | `grain`, `grain_size`, `grain_long`, `grain_cross` | 0 to 0.3, 1 to 8 px, 1 to 64, 0 or 1 | the grain: strength, size, how long, a second across |
+| `size`, `turn` | 16 to 8192 px (512), -180 to 180 | pictures: the width on the plane of one repeat, and its turn in degrees |
+| `tint_r tint_g tint_b` | 0 to 4 (1) | pictures: their colour times this (in light), to dye or brighten them |
+| `relief`, `calm` | 0 to 4 (1), 0 to 1 (0) | pictures: how strong the light catches them; how far the pattern fades to its mean colour, so that words read |
+| `night_light` | 0 to 1 (0.2) | pictures: how much of their light is left at night |
+
+**A downloaded material** (wood, leather, cloth, stone, from Poly Haven, ambientCG or the like):
+1. Download it as JPG or PNG, 1K or 2K, and put its files in a folder `$XDG_CONFIG_HOME/omaplane/materials/oak/`.
+2. Name it in a look: `[panel] material = oak` (panels, window frames, menus, bars), `[floating]`, `[key]`, `[ground]`.
+3. To tune it, write `materials/oak.toml` beside the folder: `size`, `turn`, `tint_*`, `relief`, `calm`, `night_light`.
+4. It shows at once, and again when a file changes; a broken or missing picture is said once and it is drawn plain.
+5. Colour, normal (OpenGL or DirectX), roughness, metalness, height and occlusion are told by the libraries' names.
+
+A pictured material takes its colour from the pictures (the `day_*` and `night_*` numbers do not apply), and its
+roughness and metal where there are pictures of those; every other number applies. Words on it take the ink that
+reads on its mean colour. Each repeat is kept at 1024 x 1024 texels, 11 MB of the card a material the look in use
+names. The pictures lie on the plane, not on the window: a window that is moved slides over its grain. Your own
+colours file (`looks/colours/NAME.toml`, `colours = NAME` in the look) makes keys and hollows go with it.
 
 On a material with a colour of its own, lettering, marks and the focus ring take whichever ink has 4.5:1 on it.
-The console, the menus and whatever else stands raised are of `panel.material`, grooves and fields of
+The console, the menus, window frames with their bars and whatever else stands raised are of `panel.material`, the
+ground (when no wallpaper lies on it) of `ground.material`, grooves and fields of
 `well.material`, things that float of `floating.material`, the lining of the dials of `tray.material` (`V` takes
 velvet out of it). On a metal, lettering keeps the theme's ink, the metal is held back from that ink, and a dial's
 pointer is in the ink too. A gauge's `glass` is its cover, not a surface. Not by material yet: fills and dividers.
