@@ -107,6 +107,7 @@ the Movie drawing, or with three screens, your own view may drop a few pictures 
 | Folder | |
 |---|---|
 | `desk` | the program: the plane, its look, windows, things, search, menus, undo. Written in [Blood](https://github.com/anomalyco/blood) |
+| `space` | the objects on the plane: places, groups, undo and the plane's file; a library of the program ([space/README.md](space/README.md)) |
 | `engine` | the drawing: a scene in, a picture out, the shaders; a library of the program ([engine/README.md](engine/README.md)) |
 | `outside` | what speaks to the compositor the program runs in ([outside/README.md](outside/README.md)) |
 | `host` | the Wayland server for the apps on it, a library of the program |

@@ -80,7 +80,7 @@ own scene, as this one does, would need:
 
 - **Scene:** elements with a role, a name, a value and a state, each on a named face, and the faces' shapes (here:
   a level panel and one leaning from it). A role the desk does not know would need a way to bring its own solid.
-- **Solid:** its outline, and how high its top is as built (`desk.place.Solid`), so that others clear it.
+- **Solid:** its outline, and how high its top is as built (`space.Piece`), so that others clear it.
 - **Place and size:** where it stands, how wide it is, which way it may grow, and whether it floats.
 - **Events back:** a key pressed, a dial turned to a value; never raw pointer positions.
 - **Menu rows and actions:** named calls with typed arguments, so that the menu, the search and `--do` share them.
