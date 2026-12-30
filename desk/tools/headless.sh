@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Runs a command inside its own headless sway, so that nothing can reach the real screen, pointer or
-# session bus. From ../values/tools/headless.sh, with a marker that tools which inject input insist on.
+# session bus. From the Rust version's, with a marker that tools which inject input insist on.
 #   tools/headless.sh COMMAND...
 set -euo pipefail
 # Only so many of these at once on the whole machine, whichever worktree they come from: a desk takes about 290 MB of

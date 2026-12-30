@@ -1,5 +1,5 @@
 // Lamps: small coloured lights that things on the plane carry, and any part may. Only this program has them:
-// tools/shaders.sh puts this behind ../values' common.wgsl with one call added where a face is lit, for a second
+// tools/shaders.sh puts this behind common.wgsl with one call added where a face is lit, for a second
 // set of shaders that draws only while a lamp is on. Without one the first set draws, and none of this runs.
 
 // at: its place in the world, px; w: how far it reaches. colour: linear, the largest part 1; w: its strength.

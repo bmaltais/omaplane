@@ -24,10 +24,10 @@ sudo pacman -U ~/Downloads/omaplane-*-x86_64.pkg.tar.zst
 
 pacman adds the libraries that are missing, and omaplane is in the app menu (or type `omaplane`). The mixing console, the weather and the glowing cube are part of it; the weather needs the internet and no account. A new version installs the same way; `sudo pacman -R omaplane` removes it.
 
-**From source** (what the machine needs is in [prototype/blood/README.md](prototype/blood/README.md)):
+**From source** (what the machine needs is in [desk/README.md](desk/README.md)):
 
 ```sh
-prototype/blood/start.sh        # sets up the compiler the first time, builds, opens the window
+desk/start.sh        # sets up the compiler the first time, builds, opens the window
 ```
 
 `/` searches apps and actions, a right click opens a menu, `Q` closes. "Drawing" in the search switches to the movie
@@ -39,21 +39,23 @@ It is early: things change and break.
 
 | Folder | |
 |---|---|
-| `prototype/blood` | the program: the plane, its look, windows, things, search, menus, undo. Written in [Blood](https://github.com/anomalyco/blood) |
-| `prototype/host` | the Wayland server for the apps on it, a library of the program |
-| `prototype/launch` | finds and starts installed apps, and keeps terminals' shells |
-| `prototype/values` | the finished Rust version, frozen: the reference for the look; its shaders and looks are still used |
+| `desk` | the program: the plane, its look, windows, things, search, menus, undo. Written in [Blood](https://github.com/anomalyco/blood) |
+| `host` | the Wayland server for the apps on it, a library of the program |
+| `launch` | finds and starts installed apps, and keeps terminals' shells |
+| `apps` | the apps that come with it: the mixing console, the weather, the glowing cube |
+| `thing` | what such an app and the program say to each other |
+| `looks` | the looks and materials, read at run time |
 
-Earlier trials (light, text, navigation, menus, materials, hosting) stay on their `prototype/...` branches.
+Earlier trials (light, text, navigation, menus, materials, hosting) stay on their `prototype/...` branches. The finished Rust version, once the reference for the look, is in git history and the tag `v0.1.0`.
 
 ## Making a release
 
-Push a tag `vX.Y.Z` on `main`: `.github/workflows/release.yml` builds in an Arch container, runs the unit tests and makes the release with the package. `prototype/blood/tools/package.sh VERSION` makes the same package here.
+Push a tag `vX.Y.Z` on `main`: `.github/workflows/release.yml` builds in an Arch container, runs the unit tests and makes the release with the package. `desk/tools/package.sh VERSION` makes the same package here.
 
 ## Credits
 
-Text is drawn with a port of Eric Lengyel's [Slug](https://github.com/EricLengyel/Slug) shaders (MIT). The weather's land is from EOxCloudless 2016 and ESA WorldCover 2021; terms and credits are in [prototype/weather/README.md](prototype/weather/README.md).
+Text is drawn with a port of Eric Lengyel's [Slug](https://github.com/EricLengyel/Slug) shaders (MIT). The weather's land is from EOxCloudless 2016 and ESA WorldCover 2021; terms and credits are in [apps/weather/README.md](apps/weather/README.md).
 
 ## Licence
 
-[MIT](LICENSE). The Slug port keeps its own notice, in `prototype/values/src/slug.wgsl`.
+[MIT](LICENSE). The Slug port keeps its own notice, in `desk/shaders/slug.wgsl`.

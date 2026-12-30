@@ -1,4 +1,4 @@
-// Blood's own copy of ../values' common.wgsl: the shadow between objects is sun.wgsl's (`sun_through`).
+// Blood's own copy of the Rust version's common.wgsl: the shadow between objects is sun.wgsl's (`sun_through`).
 // Lighting and shadows, in units of 60 px. A point is taken to the world, then into each sheet's own frame,
 // and that sheet's elements near it (a grid of tiles) are tested with the sun as seen from it. The light is
 // divided by that on a flat unshadowed level face, so such a face shows its token colour at any setting.

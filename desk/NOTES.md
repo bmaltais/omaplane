@@ -4,7 +4,7 @@
 
 - One program with everything: the desk and the board of parts, looks and undo, turning, and ordinary apps on
   slabs beside the desk (`./start.sh --app foot`). `../launch` is in the workspace, not used yet.
-- Steps 1 (text), 2 (looks) and 3 (movement, keyboard, lean and zoom) of `PLAN.md` are done; settings (step 5)
+- Steps 1 (text), 2 (looks) and 3 (movement, keyboard, lean and zoom) of the plan are done; settings (step 5)
   without their panel.
 - The comparison with the Rust (`compare.sh`, `settings.sh`) is gone: it guarded the port, which is finished, and
   every look the owner changes on purpose would differ. No saved pictures replace it: `alive.sh` holds the window
@@ -54,7 +54,7 @@ first places), `parts` holds only the page shown, and `Plane.sync` answers one v
 - Tab goes through the 7 keys and 4 dials; the Rust also stops on the lining and the meters, with no ring.
   Pressing those does not move the focus here.
 - Shift with an arrow turns a dial 5 steps (the Rust's desk view: 1).
-- Zoom and pan come from `../lean` (`../values` has only the lean key): O and L, I and K, dragging bare canvas.
+- Zoom and pan come from `prototype/lean` (the Rust version has only the lean key): O and L, I and K, dragging bare canvas.
   New here: Ctrl and the wheel, Ctrl and the arrows; a drag keeps the taken point under the pointer.
 - Ctrl+0 brings the view home and leaves the look alone (since 2026-12-29; `look.reset` picks Moulded): straight down, with a slab beside the desk
   both in the window. Esc looks straight down and keeps the pan.
@@ -90,7 +90,7 @@ they stay put for the viewer and shadows fall to the lower right at every turn.
 
 ## What is carried over, rewritten, left out
 
-- Untouched: the four WGSL files and the four set files, read from `../values` at run time.
+- Untouched: the four WGSL files and the four set files, read from `../looks` at run time.
 - Rewritten in Blood: everything else (about 3 800 lines with tests). No C of ours in the program.
 - A set's numbers become one struct in `src/look.blood` (the board's parts in `look_parts.blood`), at start and
   after a change of a setting.
@@ -211,7 +211,7 @@ extension, so Intel (ANV), AMD (RADV) and NVIDIA drivers of the last years shoul
 
 **How:** one buffer, always mapped, a region for each use; one frame on its way at a time (a write waits for the
 last submit); atlas rectangles go through a staging region into the next submit; barriers are the coarse kind.
-The shaders are `../values`' WGSL, made SPIR-V by naga 30.0.2 (the Rust's) at build time and put into the
+The shaders are the Rust version's WGSL, made SPIR-V by naga 30.0.2 (the Rust's) at build time and put into the
 program (`tools/shaders.sh` writes `src/spv.blood`, so run it, or `tools/build.sh`, before `blood check`).
 
 **Checked:** offscreen pictures are pixel for pixel wgpu's by day and night (the Rust comparison is unchanged:
@@ -328,7 +328,7 @@ ended by its number). On a shared machine run the checks with `JOBS=3` (the pict
 
 ## Settings without their display (2026-12-28, `prototype/blood-settings`, against the Rust at ff3a81a)
 
-The first half of step 5 of `PLAN.md`: the table, the look files, `edit` and undo, presets, search. The panel,
+The first half of step 5 of the plan: the table, the look files, `edit` and undo, presets, search. The panel,
 the cards on things and the menus only show and call `desk.editor.Editor`; a setting is its place in the table.
 Its table, searches and preset files matched the Rust's byte for byte while both were held side by side.
 
@@ -481,13 +481,13 @@ stays:
 
 - Things are their own list (`Plane.things`): things.blood (what holds for any, actions), things_hands.blood
   (pointer), thing_light.blood (what the card gets), gpu_things.blood.
-- What a thing is belongs to its app (2026-12-29, issue 46): `../cube`, a package that knows nothing of the desk,
+- What a thing is belongs to its app (2026-12-29, issue 46): `../apps/cube`, a package that knows nothing of the desk,
   speaking `../thing` (plain values both ways). The desk keeps each thing's state and the app's setting values and
   asks. Listed in `src/bundled.blood`, which alone names an app (`tools/check.sh` holds it to that). A new kind of
   thing is a package and a line there; a new shape still wants its case in shaders/thing.wgsl.
 - A thing is marched in the fragment shader over a quad that holds its glow, drawn after the kept picture. Its
   shadow is in the kept picture (below), so a turning or moving one draws the whole picture again.
-- Lamps are a second set of shaders, patched from ../values' WGSL by tools/shaders.sh (it fails when the line
+- Lamps are a second set of shaders, patched from the WGSL by tools/shaders.sh (it fails when the line
   is gone). Without a lamp the plain set draws: the same pictures, no cost. Colour that goes round changes in
   1/600 steps, so the solid layer is redrawn about 15 times a second, not 60.
 - Lamps throw shadows from every object's solid and from the fine relief (below).
@@ -586,7 +586,7 @@ All held in the program; figures from one run on this machine, other work beside
   differs. So a new action or drag is undone with no code of its own, and what moves by itself (the view going to a
   new app, `sync`) or is only pointed at is never a step. New state a step should cover goes into `shot` and
   `put_back`.
-- **Settings** keep their old values in the editor, which has its own steps in the same order (`settings.rs` is its
+- **Settings** keep their old values in the editor, which has its own steps in the same order (the Rust version's `settings.rs` is its
   counterpart); a step of the plane says how many belong to it.
 - **A step is absolute,** not an inverse action: it sets places and sizes as they were. A thing's turn and shape
   change by themselves too, so only a hand's counts (`turns`, `picks`).
@@ -627,7 +627,7 @@ All held in the program; figures from one run on this machine, other work beside
 
 ## The right-click menu (2026-12-28, `prototype/blood-menus`)
 
-Ported from the Rust's (`../values/src/menu.rs`, `menuview.rs`, `fan.rs`, `body.rs`); NOTES "Menus" there has the
+Ported from the Rust's (`menu.rs`, `menuview.rs`, `fan.rs`, `body.rs`); NOTES "Menus" there (git history, tag v0.1.0) has the
 why of the sun, the ring and the list. Decisions of this port:
 
 - **It lies on the front layer**, level and sharp, as the Rust's menu faces the camera over everything: it stays
@@ -729,7 +729,7 @@ real window came with another size and the camera moved again.
 
 ## Floating apps (2026-12-28, `prototype/blood-lift2`)
 
-"Solid: lift it to cross" of `prototype/navigation.html` (issue 10), ported with its numbers: a level is 26 px, a
+"Solid: lift it to cross" of `navigation.html` on `prototype/navigation` (issue 10), ported with its numbers: a level is 26 px, a
 trade 650 ms (aside until .4, heights .4 to .6, back), 12 px past the edge, 24 px kept by Put down and resize. A
 drag no longer snaps to the nearest free place; `app.move` (the action) still does for a lying app.
 
@@ -829,7 +829,7 @@ The owner's rule: the camera stays, the window comes to it; one movement, the sa
 
 ## The transport keys (2026-12-28)
 
-`console.player` (../console) works the player used last; the desk only greys the keys, shows pause and hands a press
+`console.player` (../apps/console) works the player used last; the desk only greys the keys, shows pause and hands a press
 on. Decisions, all cheap to undo:
 - "Used last" is what was seen since the console was opened: a closed console holds no connection, so it forgets.
 - The bus is tried once each time the console is opened; a session bus that went is not dialled again.
@@ -1039,7 +1039,7 @@ Form 2 of issue 28 is the row; the model of the plane (form 1) and drawing back 
   second solid at the same height, and what is picked there would be a toss-up.
 - **Far view.** From 0.45 down to 0.35 an object's parts give way to its icon and name (`BarAt.away`, smooth):
   the parts' solids sink (`Scene.relief`), their ink fades (`Scene.veil`, the fraction of the ink's colour token,
-  `../values` `ink.wgsl`), the app's picture and the icons fade by alpha. What is picked goes over once, at 0.4:
+  `shaders/ink.wgsl`), the app's picture and the icons fade by alpha. What is picked goes over once, at 0.4:
   below it all of an object is the handle (click: `app.go`, drag: move, double click: a window fills the view,
   wheel: the view's zoom). Windows and the console show icon (or letter) and name; a thing has no flat top and
   keeps its look. One stretch for all: at 0.4 the console's mute keys are 11 px high. They are under 24 px

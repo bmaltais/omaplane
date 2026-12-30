@@ -9,7 +9,7 @@ blood_url=https://github.com/anomalyco/blood/releases/download/v0.0.25
 vvl=vulkan-validation-layers-1.4.370.0-1-x86_64.pkg.tar.zst
 vvl_url=https://archive.archlinux.org/packages/v/vulkan-validation-layers
 vvl_sha=9601d0e3afed463c1bc5e2bfdc6868116eaaf7d7c9fb810e6dc26dd1e4b3288c
-# the Rust prototype's naga (../values/Cargo.lock)
+# the Rust version's naga
 naga_version=30.0.2
 mkdir -p "$root/dl"
 if [ ! -x "$root/blood/blood" ]; then

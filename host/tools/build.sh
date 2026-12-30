@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# build/host. Extra arguments go to `blood build`. Blood comes from ../blood/tools/setup.sh.
+# build/host. Extra arguments go to `blood build`. Blood comes from ../desk/tools/setup.sh.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 blood=${OMAPLANE_BLOOD:-$HOME/.local/share/omaplane-blood}/blood/blood

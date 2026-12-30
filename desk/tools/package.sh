@@ -13,16 +13,16 @@ trap 'rm -rf "$tmp"' EXIT
 export OMAPLANE_STAGE=$tmp/stage PKGDEST=$tmp/out BUILDDIR=$tmp/build
 lib=$OMAPLANE_STAGE/usr/lib/omaplane
 notices=$OMAPLANE_STAGE/usr/share/licenses/omaplane
-mkdir -p "$lib/values" "$notices/blood" "$PKGDEST" "$BUILDDIR" "$tmp/recipe"
+mkdir -p "$lib/looks" "$notices/blood" "$PKGDEST" "$BUILDDIR" "$tmp/recipe"
 install -m755 build/desk "$lib/omaplane"
-cp -r ../values/sets ../values/materials "$lib/values/"
+cp -r ../looks/sets ../looks/materials "$lib/looks/"
 install -Dm755 tools/package/omaplane "$OMAPLANE_STAGE/usr/bin/omaplane"
 install -Dm644 tools/package/omaplane.desktop -t "$OMAPLANE_STAGE/usr/share/applications"
 install -Dm644 tools/package/omaplane.svg -t "$OMAPLANE_STAGE/usr/share/icons/hicolor/scalable/apps"
-install -m644 ../../LICENSE "$notices/"
+install -m644 ../LICENSE "$notices/"
 install -m644 "$root"/blood/{LICENSE,THIRD-PARTY-NOTICES.md,UNICODE-LICENSE.txt} "$notices/blood/"
 # the text shaders' notice, which their licence asks to go along
-sed -n '1,/^$/p' ../values/src/slug.wgsl | sed 's|^// \{0,1\}||' >"$notices/slug.txt"
+sed -n '1,/^$/p' shaders/slug.wgsl | sed 's|^// \{0,1\}||' >"$notices/slug.txt"
 grep -q 'Copyright (c) 2017 Eric Lengyel' "$notices/slug.txt" || { echo "package: the notice of slug.wgsl is not found" >&2; exit 1; }
 cp tools/package/PKGBUILD "$tmp/recipe/"
 as=()

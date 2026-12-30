@@ -9,7 +9,7 @@ GTK 4, GTK 3 and libadwaita).
 - In `check.sh`: foot (keys, shift, selection, wheel, resize, close, what changed), two apps with one killed, seven
   badly behaved clients, a GTK 4 menu (under its button, a click chooses, Esc and a click outside close it),
   nothing left afterwards, no CPU tick at rest. It passes with `--asan` too.
-- In `../blood/tools/daily.sh`: mpv and **Chromium 159** drawing on the card (figures in `../blood/NOTES.md`).
+- In the daily check (`daily.sh`, since gone): mpv and **Chromium 159** drawing on the card (figures in `../desk/NOTES.md`).
   GTK 4 with its default renderer draws its window (tried once, by hand).
 - Also there, by `tools/bars.sh`: a bare GTK 4 or GTK 3 window draws no title bar; one that brings a header bar
   (GTK 4, GTK 3, libadwaita) keeps it. Two decoration protocols are offered, both answering "server side":
@@ -36,7 +36,7 @@ Lines of Blood, without blanks and comments: the host 1 930 (of it the `wire*.bl
 ## Pictures from the card (dmabuf), branch `prototype/blood-dmabuf`
 
 Tried (2026-12-28, RTX 3090, NVIDIA 620.85.02, `vkcube --wsi wayland` 256x256): `zwp_linux_dmabuf_v1` version 4
-with feedback (`src/buffers.blood`), the import without a copy (`prototype/blood/src/gpu_dmabuf.blood`), the cube
+with feedback (`src/buffers.blood`), the import without a copy (`../desk/src/gpu_dmabuf.blood`), the cube
 on a slab; 0 bytes sent per frame, no validation message from the desk, no Xid; after the app was killed its
 descriptors were gone (dmabufs 3 to 0) and card memory had not grown (267 MiB). Device extensions used:
 external_memory_fd, external_memory_dma_buf, image_drm_format_modifier, queue_family_foreign,
@@ -48,7 +48,7 @@ finished picture stays and nothing of ours blocks. With `linux-drm-syncobj` the 
 event loop (`drmSyncobjEventfd`) and the release point signalled once the drawer no longer reads the buffer.
 Without it the dmabuf descriptor is polled for its write fence.
 
-- Tried: `../blood/tools/card.sh` (in `check.sh`): a client that signals late on purpose (red while
+- Tried: `../desk/tools/card.sh` (in `check.sh`): a client that signals late on purpose (red while
   unfinished never shows, the old picture stays, the desk draws meanwhile, the old buffer's release point is
   signalled only after) and one whose point never comes, killed while waited for. The check fails when the wait is
   taken out. No validation message from the desk. `vkcube` sets both points every frame (233 in 4 s).
@@ -76,10 +76,10 @@ sends each SIGTERM when the desk is killed or crashes (vkcube went on for ever, 
 children's: those end with their parents as a rule.
 
 **Frame callbacks** are the drawer's to send (`apps.taken`): the desk sends them only to windows in view
-(`../blood/NOTES.md`). A new title or app id counts as a change, so a drawer hears of it though nothing is drawn.
+(`../desk/NOTES.md`). A new title or app id counts as a change, so a drawer hears of it though nothing is drawn.
 
 **mpv in a test:** only `--vo=gpu-next --gpu-context=waylandvk` (or `--vo=dmabuf-wayland`), `--ao=null`, our
-socket answering (`../blood/tools/ours.sh`): else it takes the real screen.
+socket answering (`../desk/tools/ours.sh`): else it takes the real screen.
 
 **Left:** the same figures with shared memory, to compare; `--vo=dmabuf-wayland` (NV12) is untried.
 
@@ -168,7 +168,7 @@ keeps its size in units.
   type through an input method, touch.
 - Buffer transforms (ignored).
 - Make an app draw no title bar of its own when it insists: "server side" may be ignored (Chromium with its own
-  frame, see `../blood/NOTES.md`; any header bar). Also not done:
+  frame, see `../desk/NOTES.md`; any header bar). Also not done:
   `set_minimized`, the window menu, the `resizing` state while an app's `resize` is followed.
 - Have a popup kept on screen or moved (xdg-shell version 2; constraints ignored).
 - Get the user's keyboard layout: the host reads `XKB_DEFAULT_*`, not the compositor's keymap.

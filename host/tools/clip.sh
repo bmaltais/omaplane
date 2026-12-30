@@ -2,7 +2,7 @@
 # Copy and paste between two apps (tools/clipper.py) on the wire: what an app is offered and when, pipes handed
 # on, serials and types an app has no business with, drags, nothing held after 200 copies and pastes, and programs
 # without a window (data-control: clipper.py and wl-clipboard) or with one of one pixel. The outer desktop's side
-# is ../blood/tools/clip.sh. Run by check.sh, or alone.
+# is ../desk/tools/clip.sh. Run by check.sh, or alone.
 #   tools/clip.sh [HOST]     (default build/host)
 set -euo pipefail
 cd "$(dirname "$0")/.."

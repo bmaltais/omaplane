@@ -6,7 +6,7 @@
 # at rest under reduced motion nothing is drawn. Its feed, in a second session: the word it says appears and
 # changes, comes again after the feed's process dies, is not taken from bytes that are no block, costs no frame
 # while nothing sees it, and no process is left after the thing is closed or the desk is killed. In a third, the
-# weather (prototype/weather) in a made-up place without network: started from the search it plays; its rim, sun,
+# weather (apps/weather) in a made-up place without network: started from the search it plays; its rim, sun,
 # blocks, the wheel and the keys set the hour; a click holds it; a double click steps into it; its body moves it; its settings change what it
 # says; with an old forecast or none it says so. Pictures go to OUT.
 #   tools/sample.sh [OUT]
@@ -16,7 +16,7 @@ source "$(dirname "$0")/window.sh"
 
 entries() {
   # it writes the made-up places the weather part reads
-  [ -x ../weather/build/check ] || (cd ../weather && "${OMAPLANE_BLOOD:-$HOME/.local/share/omaplane-blood}/blood/blood" build weather.check.main -o build/check --release)
+  [ -x ../apps/weather/build/check ] || (cd ../apps/weather && "${OMAPLANE_BLOOD:-$HOME/.local/share/omaplane-blood}/blood/blood" build weather.check.main -o build/check --release)
 }
 # what follows the word $1 on the things line, and the place of the sun's spot
 thing() { last things | sed "s/.* $1 \([^ ]*\).*/\1/; s/\.0\b//g"; }
@@ -218,7 +218,7 @@ stands() { local was; sleep 0.6; was=$(sun); sleep 1; [ "$(sun)" = "$was" ] || f
 part_weather() {
   local x y sx sy was h by edge at wx=$dir/wx now
   # the made-up flat country and no network: what is in the cache is all there is
-  now=$(../weather/build/check files "$wx" ../weather/testdata flat-summer)
+  now=$(../apps/weather/build/check files "$wx" ../apps/weather/testdata flat-summer)
   mkdir -p "$HOME/.local/state/omarchy/settings" "$XDG_CACHE_HOME/omaplane/weather"
   cp "$wx/weather.json" "$HOME/.local/state/omarchy/settings/"
   cp "$wx"/forecast_* "$wx"/heights_* "$XDG_CACHE_HOME/omaplane/weather/"

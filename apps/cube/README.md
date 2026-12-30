@@ -7,7 +7,7 @@ Linked into the desk's binary until there is an interface between processes. Ver
 `src/solid.blood` has all of it: its sizes and how it stands, how it turns, swings and changes from cube to ball to
 ring, its colours over time, its light, its menu rows and its settings.
 
-## The interface (`../thing`)
+## The interface (`../../thing`)
 
 Plain values both ways: no callbacks into the desk and no pointers into it. `thing.kind` is the whole of it; both
 this package and the desk take it.
@@ -102,21 +102,21 @@ network say; no code of the app's waits inside the desk. To write one:
    (the desk's log); nothing else may go to standard output.
 2. `feed: .Some(thing.kind.Feed { env: ["HOME", ..] })` in its `Kind`: the process has these variables and no
    others.
-3. A line in `bundled_feed` (`../blood/src/bundled.blood`) calling it by the app's word, and what it needs added
+3. A line in `bundled_feed` (`../../desk/src/bundled.blood`) calling it by the app's word, and what it needs added
    to that function's `needs`. (A function kept in a value may need nothing in Blood, so it cannot be a field.)
 
 A block holds up to 65,536 numbers (all finite) and 65,536 bytes of text (`thing/src/feed.blood` has its bytes).
 The process runs while a thing of the app is on the plane, seen or not; it is ended with the last one and with the
 desk. When it ends on its own or writes what is no block, it is started again after a growing wait, so it must not
-assume it has run before. `OMAPLANE_SAMPLE`'s land has one (`../blood/src/sample.blood`, `feed`).
+assume it has run before. `OMAPLANE_SAMPLE`'s land has one (`../../desk/src/sample.blood`, `feed`).
 
-The desk does for every such thing alike (`../blood/src/things*.blood`, `thing_light.blood`, `brought*.blood`): place, picking,
+The desk does for every such thing alike (`../../desk/src/things*.blood`, `thing_light.blood`, `brought*.blood`): place, picking,
 dragging, turning and flinging by hand, lifting, minimising, groups, keeping, shadows, lamps, drawing. The shapes
-are drawn by `../blood/shaders/thing.wgsl`: `from` and `to` are 0 a cube with round edges, 1 a ball, 2 a ring.
-What an app brings is drawn by `../blood/shaders/model.wgsl`; `../blood/src/sample.blood` is a made-up app with all
+are drawn by `../../desk/shaders/thing.wgsl`: `from` and `to` are 0 a cube with round edges, 1 a ball, 2 a ring.
+What an app brings is drawn by `../../desk/shaders/model.wgsl`; `../../desk/src/sample.blood` is a made-up app with all
 of it.
 
-The apps that come with the desk are listed in `../blood/src/bundled.blood`. Another is a package like this one, its
+The apps that come with the desk are listed in `../../desk/src/bundled.blood`. Another is a package like this one, its
 line there, and a `Dep` in the desk's `package.blood` (and a workspace member).
 
 ## Not there yet
@@ -133,5 +133,5 @@ To load an app while the desk runs, or run it as a process of its own:
 
 ## Check
 
-    blood test cube.solid        # in prototype/: how it moves and changes, its settings and rows
-    blood test desk.app          # in prototype/: the desk takes it, and a made-up second app, by the list alone
+    blood test cube.solid        # at the root: how it moves and changes, its settings and rows
+    blood test desk.app          # at the root: the desk takes it, and a made-up second app, by the list alone

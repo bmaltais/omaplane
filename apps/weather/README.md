@@ -2,7 +2,7 @@
 
 Your own land on the plane, with its weather (issue #85): a round cut of the real terrain round you, with water,
 trees and houses, under the sky of any hour of the coming week. An app of its own, on the desk as **Weather** (the
-search finds it, also by "forecast", "rain", "temperature"). It knows only `../thing`. Version in `package.blood`.
+search finds it, also by "forecast", "rain", "temperature"). It knows only `../../thing`. Version in `package.blood`.
 
 ## On the desk
 
@@ -232,8 +232,8 @@ what is looked at is known to it to about a tile. Typing a name sends nothing.
 
 ## Check
 
-    blood test weather               # in prototype/: no network
-    blood/tools/sample.sh            # in prototype/: part "weather" drives it in a hidden window, no network
+    blood test weather               # at the root: no network
+    desk/tools/sample.sh             # at the root: part "weather" drives it in a hidden window, no network
     blood build weather.check.main -o build/check --release
     build/check time testdata
     python3 -I tools/earth.py DIR        # earth_data.blood again, from Natural Earth's GeoJSON in DIR
@@ -243,7 +243,7 @@ what is looked at is known to it to about a tile. Typing a name sends nothing.
 ## Sounds
 
 `src/sounds.blood` says what the hour sounds like, as `thing.kind.Sound` values the desk makes and plays (stepped
-into the thing; "Sounds" in `../blood/README.md`):
+into the thing; "Sounds" in `../../desk/README.md`):
 
 | heard | when |
 |---|---|
@@ -254,5 +254,5 @@ into the thing; "Sounds" in `../blood/README.md`):
 | birds | light, before noon, 2 to 30 °C, dry, not windy |
 | crickets | dark, from about 15 °C, dry |
 
-Snow falling or lying makes wind and calls quieter. Listen without a desk: see `desk.wavs` in `../blood/README.md`.
+Snow falling or lying makes wind and calls quieter. Listen without a desk: see `desk.wavs` in `../../desk/README.md`.
 

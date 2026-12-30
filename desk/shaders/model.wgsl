@@ -1,4 +1,4 @@
-// What a thing's app brings of its own (behind common.wgsl, sun.wgsl, lamp.wgsl and ../values' slug.wgsl): its
+// What a thing's app brings of its own (behind common.wgsl, sun.wgsl, lamp.wgsl and slug.wgsl): its
 // model, lit by the desk's daylight and by every lamp, shaded by its own ground; balls where its lamps are; its
 // words; its soft bodies; its falling drops. All in the thing's own frame, in half sizes (thing.kind).
 

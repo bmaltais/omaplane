@@ -37,7 +37,7 @@ hold each other's microphone open.
 
 `play(server, title, app, rate)` (`play.blood`) is the other way: a stream of our own, two channels of floats,
 marked with the app's number (`omaplane.app`), which `sources()` gives back as `Source.app`. The desk plays its
-apps' sounds through it (`../blood/src/ambient.blood`). `server()` reads where the sound system is, for a thread
+apps' sounds through it (`../../desk/src/ambient.blood`). `server()` reads where the sound system is, for a thread
 that may not read the environment.
 
 ## Players (`console.player`)
@@ -68,13 +68,13 @@ Plain values only; no callbacks, no pointers into the desk, so that it can becom
 - `fd`, `player_fd`, `read`, `flush`, `meter(on)`: the desk waits on the descriptors and says when levels are wanted.
   `keys()`: what the transport keys can do.
 
-The desk's side is `../blood/src/desk.blood` (elements to parts) and `sounding.blood` (the rest). The actions
+The desk's side is `../../desk/src/desk.blood` (elements to parts) and `sounding.blood` (the rest). The actions
 `sound.volume` and `sound.mute` are in the desk's table. `shut()`: the console is closed, so the sound system and
 the bus are let go of and only the computer's two columns are left.
 
 ## The console as an app
 
-It is selected, moved, lifted, closed, found and remembered as an app of the plane: `../blood/src/console_app.blood`,
+It is selected, moved, lifted, closed, found and remembered as an app of the plane: `../../desk/src/console_app.blood`,
 which this package knows nothing of. That file is written for this one app. An interface for apps that bring their
 own scene, as this one does, would need:
 
@@ -92,7 +92,7 @@ own scene, as this one does, would need:
     tools/sound.sh            # about 10 s: the module against a private PipeWire with null devices (bwrap hides /dev/snd)
     tools/player.sh           # about 2 s: the keys' client against a private dbus-daemon and made-up players
     blood test                # both protocols' words, the columns, which player
-    ../blood/tools/sound.sh   # about 20 s: the console in the desk, against a server of its own
+    ../../desk/tools/sound.sh   # about 20 s: the console in the desk, against a server of its own
 
 `build/probe list | volume WHAT ID PERCENT | mute WHAT ID on|off | watch MS | player ORDERS MS` uses the sound
 system and the bus of the environment it is run in: the real ones outside the checks.

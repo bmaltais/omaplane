@@ -1,4 +1,4 @@
-// Blood's own copy of ../values' surface.wgsl: one recipe for every material (materials.blood, `g.mats`).
+// Blood's own copy of the Rust version's surface.wgsl: one recipe for every material (materials.blood, `g.mats`).
 // The solid things: canvas, panels, wells, keys, knobs, dials.
 
 // A grain is noise fixed to the surface, a few px long and wide, faded out before it gets smaller than the

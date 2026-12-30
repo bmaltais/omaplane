@@ -1,8 +1,8 @@
 # The mixing desk in Blood
 
-A first try at [Blood](https://github.com/anomalyco/blood) 0.0.25 (see `BRIEF.md`; findings in `NOTES.md`).
-It draws the mixing desk of `../values` (its columns now the computer's real sound, "The console" below) and the board of every part in every state (`B`, or `--view board`) in the
-four looks, with that folder's WGSL (built in) and set files (read at run time).
+A first try at [Blood](https://github.com/anomalyco/blood) 0.0.25 (findings in `NOTES.md`).
+It draws the Rust version's mixing desk (its columns now the computer's real sound, "The console" below) and the board of every part in every state (`B`, or `--view board`) in the
+four looks, with the WGSL of `shaders/` (built in) and the set files of `../looks` (read at run time).
 
 ## Repeat
 
@@ -12,7 +12,7 @@ libraries, Adwaita Sans, a Vulkan 1.3 driver and loader, `cargo`, `curl`, `bsdta
 and the Vulkan headers. No sudo.
 
 ```sh
-cd prototype/blood
+cd desk
 tools/setup.sh     # Blood, naga and the validation layer into ~/.local/share/omaplane-blood
 tools/build.sh     # build/desk; makes the shaders first (src/spv.blood, not in git)
 ```
@@ -32,11 +32,11 @@ $blood new /tmp/hello && cd /tmp/hello && $blood build hello.main -o hello && ./
 ## Run
 
 ```sh
-prototype/blood/start.sh            # builds and opens the desk; B shows the board (start.sh --view board)
-prototype/blood/start.sh --app foot # the same with a terminal on a slab beside the desk
+desk/start.sh            # builds and opens the desk; B shows the board (start.sh --view board)
+desk/start.sh --app foot # the same with a terminal on a slab beside the desk
 ```
 
-The rest from `prototype/blood` (or say `--values DIR`).
+The rest from `desk` (or say `--values DIR`).
 
 ```sh
 build/desk --shot desk.png [OPTIONS]                              # offscreen
@@ -65,7 +65,7 @@ these, not a new script. Run only what a change touches.
 Options, for the window and offscreen: `--view desk|board`, `--set 1-4` (the look), `--night`, `--accent NAME|#rrggbb`, `--no-glass`,
 `--velvet`, `--reduced`, `--keys KEYS` (presses them first), `--no-text`, `--say TEXT`, `--stats`, `--app COMMAND`
 (any number of times), `--do 'ACTION VALUES'` (any number of times), `--app-wait SECONDS`, `--times` and `--demo-sound`
-(the console's four made-up columns, for pictures and checks that are held against them); as `../values`:
+(the console's four made-up columns, for pictures and checks that are held against them); as the Rust version had:
 `--tilt DEG`, `--look X,Y,ZOOM`, `--turn DEG`, `--hover ID`, `--press ID`, `--focus ID`; and `--where ID`.
 
 The settings have no panel yet; these try them (`src/cli.blood` lists them all), taken in the order written:
@@ -175,7 +175,7 @@ action with a `title` in the table is offered in it. For a **dock:** `p.list().a
 
 ## The console
 
-The mixing desk is the console of `../console` on the computer's real sound: Speakers and Microphone, and a column
+The mixing desk is the console of `../apps/console` on the computer's real sound: Speakers and Microphone, and a column
 for every app on the plane that makes sound (a program outside the desk gets none). The dial is the volume, the
 mute key mutes, the meter is the level; all three follow changes made elsewhere. From `--do`, or right click a
 dial or key: `sound.volume APP PERCENT` and `sound.mute APP [on|off]`, APP being an app's name, `speakers` or
@@ -379,7 +379,7 @@ running (a film plays on) but draws nothing until it is seen again.
 ## The glowing cube
 
 A thing is an app that is not a window: it stands on the plane, here a cube that turns, goes from cube to ball
-to ring and back, and lights what is around it. What it is lives in `../cube`, a package of its own; the desk
+to ring and back, and lights what is around it. What it is lives in `../apps/cube`, a package of its own; the desk
 draws it and moves it as it does any. Start it from the search (`/`, "glowing cube", Enter) or with
 `build/desk --do 'thing.start cube'`.
 
@@ -402,7 +402,7 @@ With reduced motion it stands still and its light stays.
 ## The weather
 
 Start it from the search (`/`, "weather" or "forecast", Enter) or with `build/desk --do 'thing.start weather'`: the
-land round you with the next 24 hours' weather. Its controls and settings are in `../weather/README.md`.
+land round you with the next 24 hours' weather. Its controls and settings are in `../apps/weather/README.md`.
 
 ## Stepping into a thing
 
@@ -454,7 +454,7 @@ To hear the weather's sounds without a desk, as files: `blood build desk.wavs.ma
 
 A thing's body may be its app's own model, with pictures on it, copies of shapes, soft bodies, falling drops,
 lamps, spots, words and sounds; the interface
-is in `../cube/README.md`. The made-up app `src/sample.blood` (listed only when `OMAPLANE_SAMPLE` is set) tries
+is in `../apps/cube/README.md`. The made-up app `src/sample.blood` (listed only when `OMAPLANE_SAMPLE` is set) tries
 all of it: `OMAPLANE_SAMPLE=1 build/desk --do 'thing.start sample'`, then drag its sun; its feed's words stand
 over the north.
 
@@ -475,7 +475,7 @@ over the north.
   a frame while it moves; still, nothing is drawn.
 - A thing that is not seen (off the window, behind the board, minimised) is asked for no part until it is.
 
-**Feeds** (`src/feed.blood`; how to write one is in `../cube/README.md`). An app may know something from outside
+**Feeds** (`src/feed.blood`; how to write one is in `../apps/cube/README.md`). An app may know something from outside
 (a forecast, say). Its feed runs in a process of its own, `desk --feed WORD`, from the first thing of the app on
 the plane to the last; it ends with the desk however the desk ends (also `kill -9`). The desk reads its blocks in
 the loop's own wait and never waits for it. One that ends, or writes what is no block, is started again after 1 s,
@@ -488,7 +488,7 @@ one said changes nothing; a new one redraws only if a thing of the app is seen.
 Every part is **made of** something, named in the look (`[dial] material = plastic`) and changeable as any setting
 (`dial.material`, in the search: "dial material"). Shipped: `plastic`, `velvet`, `rubber`, `brushed` (metal; the dials
 of Moulded, the owner's choice). A material is a small
-file of numbers, `values/materials/NAME.toml`, one recipe for all; a new one needs no code. Your own files go in
+file of numbers, `looks/materials/NAME.toml`, one recipe for all; a new one needs no code. Your own files go in
 `$XDG_CONFIG_HOME/omaplane/materials/`: a new name is a new material, a shipped name changes the numbers you state.
 They are read at start. A broken file, or a name that is not there, is said and drawn as plastic.
 
@@ -778,7 +778,7 @@ real window is a step of `tools/front.sh search`.
 | `src/feed.blood`, `../thing/src/feed.blood` | apps' feeds: their processes, and the blocks they write |
 | `src/sample.blood`, `tools/sample.sh` | a made-up app that brings all of it, and its window check |
 | `src/sun.blood`, `sun_send.blood`, `shaders/sun.wgsl`, `cast.wgsl` | the one shadow from the sun: each object's tile, and what is lit asking it; each object's solid and the sky it hides |
-| `shaders/common.wgsl` | Blood's own copy of `../values`' lighting, which asks the sun's picture |
+| `shaders/common.wgsl` | Blood's own copy of the Rust version's lighting, which asks the sun's picture |
 | `src/slab.blood`, `spawn.blood` | the slab's solid; starting and ending apps |
 | `src/gpu_apps.blood`, `shaders/app.wgsl` | app pictures on the card: texel for pixel at rest, mip levels else; the shadow on them |
 | `src/bar.blood`, `large.blood` | the title bar and what lies under a point of a slab; the app that fills the view |
@@ -810,7 +810,7 @@ real window is a step of `tools/front.sh search`.
 | `src/menu_draw.blood`, `menu_fan.blood`, `menu_mesh.blood` | its sun, ring and list; the fan's geometry; the slices |
 | `src/gpu_front.blood`, `shaders/front.wgsl` | the front layer on the card: over a kept picture of the plane, shadow, icons |
 | `src/icon_load.blood`, `front_icons.blood`, `sign.blood` | PNG and SVG files to pictures by size, loaded by a thread; the store of them; icons drawn in ink |
-| `tools/shaders.sh` | `../values`' WGSL and `shaders/` to SPIR-V inside the program |
+| `tools/shaders.sh` | the WGSL of `shaders/` to SPIR-V inside the program |
 | `src/pointing.blood` | the pointer's shape, and the one lying on the surface |
 | `src/outer_pointer.blood`, `xcursor.blood` | the shape told to the outer compositor; the cursor theme's files |
 | `../host/src/cursor.blood` | what an app asks its pointer to be (`set_cursor`, cursor-shape) |

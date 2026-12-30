@@ -2,7 +2,7 @@
 // multiplied in, as it comes) and AppSurface says the rest. It takes the slab top's cast and contact shadow and
 // nothing else of the light: no gloss, no slope, no change of colour outside a shadow. At rest a pixel of the
 // app is one of the screen, read as it is; leaning or zoomed it is filtered over the screen pixel's footprint,
-// so that nothing shimmers. Follows ../values/src/common.wgsl (tools/shaders.sh), whose `occlude` gives the
+// so that nothing shimmers. Follows common.wgsl (tools/shaders.sh), whose `occlude` gives the
 // shadow; fs_app, for where no shadow can reach, uses none of it.
 struct AppSurface {
     glow: f32, // how much of the colour is its own light: 1 a lit screen, on which no shadow shows; 0 a printed sheet
