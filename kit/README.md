@@ -13,6 +13,7 @@ at the window's edge) and nothing of the desk or the space; the compiler and `..
 | `src/sets.blood` | a look's file into its numbers, the materials its parts name and the lines it says about itself |
 | `src/wallpaper.blood` | what a ground's wallpaper is: a look's line, who wins over it, a wash's file |
 | `src/materials.blood` | material files, the shipped ones and a person's own, and the pane of glass |
+| `src/pictured.blood` | a material's folder of pictures: which file is what, and what colour they give the material |
 | `src/look.blood`, `look_parts.blood` | a set's numbers resolved into one `Look` |
 | `src/globals.blood` | a look, day or night and an accent as the engine's light and materials |
 | `src/colour.blood`, `paint.blood` | accents, contrast and the rules that keep words readable; a look's colours out of its files |

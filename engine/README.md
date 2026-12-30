@@ -119,5 +119,6 @@ so run it before `blood check` or `blood test`; `../desk/tools/build.sh` does. T
 | `src/gpu_outline.blood`, `shaders/mark.wgsl` | the outline round what is marked |
 | `src/gpu_badges.blood`, `icon_load.blood` | icons: files to pictures by size; drawn on the title bars |
 | `src/wallpaper.blood`, `gpu_wallpaper.blood`, `shaders/wallpaper.wgsl` | the ground's wallpaper: a picture's fit and reading, its place on the card, and the wash or picture drawn |
+| `src/skin.blood`, `gpu_skin.blood`, `shaders/skin.wgsl` | a material's pictures: made into two layers, their stacks on the card, and drawn repeating with their relief |
 | `src/lists.blood`, `palette.blood` | what the card draws and its tiles; the places in the uniform block |
 | `src/yuv.blood` | pictures to I420 and back |
