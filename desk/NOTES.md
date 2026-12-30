@@ -1919,3 +1919,25 @@ the words are in `../host/NOTES.md`). Those are made first, with their numbers, 
 them. One that filled a view is there at once, arrived; heights are there at once; a view with no screen's name is at
 once where a first window would have flown it. None of it is an undo step. The keys are with the window that had
 them. Tried: `tools/apart.sh`, part `places`.
+
+## Glass: a trial on the AI models tab (2026-12-30, RTX 3090, sway headless)
+See-through glass after macOS's Liquid Glass, to see whether it looks right and what it costs before phase 5 gives
+looks a material of it. The setting `models.glass`, off as shipped; with it off the pictures are those of before,
+byte for byte, and nothing of it is made on the card.
+
+How: the front layer keeps the plane without the HUD as a picture already (`base`). Under a pane it is halved twice
+and blurred across and down at a quarter of the size, again only when `base` was drawn anew or the pane reaches past
+what was made (64 px round it). The pane is triangles from the tab's outline, rows of them inward from the edge, each
+corner with its depth and the way out (`src/glass.blood`); the tab's face gets no solid, what stands on it and is let
+into it is drawn as before. The material's numbers are the constants of `../engine/shaders/glass.wgsl` (blur, tint and
+its share by day and night, saturation, the edge's bend and how clear it is, the line, the glow, the light) and of
+`src/glass.blood` (the rim's width, how far the muted and accent words go towards the ink).
+
+- Words, worst case over white, black, a colourful picture and the bare plane (nominal word colour against the median
+  of its box): by day 5.4:1 or more, at night 4.7:1 or more. The muted words need 65 % of the way to the ink for it.
+- Cost at 1920x1080, one view, two runs in turn (card at 1000 to 1900 MHz): card and processor time a picture with
+  glass are within the spread of the runs without, both while a terminal scrolls behind the open tab and while the
+  camera moves. At rest nothing is drawn.
+- The rim is as wide as the outline's tightest corner (15 px); wider, its inner rows cross there and leave a seam.
+- Keys and cards throw no shadow on the glass (the face that took it is gone).
+- With no room for `base` or the soft pictures on a full card, the tab has no face at all.

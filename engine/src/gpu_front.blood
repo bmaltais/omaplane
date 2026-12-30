@@ -18,9 +18,10 @@ pub const HUD: u32 = 1
 
 /// What a picture has of one page. `dy`: how far below its place it is, whole px; `seen`: how much of it, 0 to
 /// 1; `clip`: the part of the window it and its shadows take (x, y, width, height), for the fade. Its quads are
-/// `shadows` shadows and then `icons` icons.
+/// `shadows` shadows, then `glass` corners of see-through panes (gpu_glass.blood), then `icons` icons; `under`: the
+/// part of the window the panes lie over.
 @derive(Copy)
-pub struct FrontPage { there: bool = false, dy: f32 = 0.0, seen: f32 = 0.0, shadows: u32 = 0, icons: u32 = 0, clip: [u32; 4] = [0, 0, 0, 0] }
+pub struct FrontPage { there: bool = false, dy: f32 = 0.0, seen: f32 = 0.0, shadows: u32 = 0, icons: u32 = 0, clip: [u32; 4] = [0, 0, 0, 0], glass: u32 = 0, under: [u32; 4] = [0, 0, 0, 0] }
 
 /// What a picture has of the front layer. `plane_changed`: the plane is not as it was last drawn under the
 /// layer. `pages`: the HUD's, each with its number, in the order they are drawn. The quads are theirs in that
@@ -262,6 +263,12 @@ struct TargetFront {
     base_size: [u32; 2] = [0, 0]
     base_ok: bool = false
     how: FrontFrame = FrontFrame { shown: false, plane_changed: false, over: FrontPage {}, points: 0 }
+    /// The soft pictures under the see-through panes; none until there is a pane.
+    glass: Option<GlassSheets> = .None
+    /// Those pictures have no layout yet; and the part of the window the soft one serves (x, y, right, below),
+    /// none while it is not made of `base` as it is.
+    glass_fresh: bool = true
+    glass_made: Option<[u32; 4]> = .None
 }
 
 /// Where `n` bytes of a region of a page's buffer are written to, once the card is done.
@@ -316,7 +323,7 @@ fn Card.component_page(mut c: Card, plates: u64) -> Option<PageBuf> needs { Vk, 
 fn Card.ready_front(mut c: Card) -> bool needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
     let mib: u64 = 1048576
     // globals, elements, inks, surfaces, cells, near list, covers, vertices, indices, quads
-    let .Some(over) = c.front_page([engine.palette.WORDS * 4, 1024 * 48, 8192 * 128, 8 * 128, 4096 * 8, 65536 * 4, 32 * 32, 4 * mib, 4 * mib, 512 * 6 * 32]) else { return false }
+    let .Some(over) = c.front_page([engine.palette.WORDS * 4, 1024 * 48, 8192 * 128, 8 * 128, 4096 * 8, 65536 * 4, 32 * 32, 4 * mib, 4 * mib, 1024 * 6 * 32]) else { return false }
     c.t.front.pages.push(move over)
     // the dock's page has the overview's names too, the map's a block for every object of the plane; their quads
     // are with the other's. The last is the eight places', with a plate each
@@ -443,6 +450,9 @@ fn Card.under_front(mut c: Card, view: u64, canvas: [f32; 4]) needs { Vk, Mem, s
         // the card is idle: a picture is drawn only then
         c.drop_picture(c.t.front.base)
         c.drop_picture(c.t.front.depth)
+        // the soft pictures are made of it, and read it
+        if std.mem.replace(mut c.t.front.glass, .None) is .Some(s) { c.drop_glass_sheets(s) }
+        c.t.front.glass_made = .None
         c.t.front.depth = c.picture(DEPTH32, c.t.w, c.t.h, 1, 4, 32, DEPTH) ?? Picture {}
         c.t.front.base = Picture {}
         c.t.front.base_size = [0, 0]
@@ -459,13 +469,15 @@ fn Card.under_front(mut c: Card, view: u64, canvas: [f32; 4]) needs { Vk, Mem, s
         }
     }
     let kept = c.t.front.base.image != 0
-    if kept && (!c.t.front.base_ok || c.t.solid_changed) {
+    let redrawn = kept && (!c.t.front.base_ok || c.t.solid_changed)
+    if redrawn {
         reset(c.pad)
         c.turn(c.t.front.base.image, COLOUR, UNDEFINED, COLOUR_TARGET)
         c.plane(c.t.front.base.view, canvas, false)
         c.turn(c.t.front.base.image, COLOUR, COLOUR_TARGET, GENERAL)
         c.t.front.base_ok = true
     }
+    c.glass_ready(redrawn)
     c.front = .Some(move f)
     if kept {
         c.turn(c.t.msaa.image, COLOUR, UNDEFINED, COLOUR_TARGET)
@@ -499,7 +511,7 @@ fn Card.draw_front(c: Card) needs { Vk, Mem, std.Unsafe } {
     let n: u32 = 0
     for at in c.t.front.how.pages {
         c.draw_page(f, at.0, at.1, first, [n.to_f32() * slice, (n + 1).to_f32() * slice])
-        first += 6 * (at.1.shadows + at.1.icons)
+        first += 6 * (at.1.shadows + at.1.icons) + at.1.glass
         n += 1
     }
     c.draw_page(f, OVER, c.t.front.how.over, first, [n.to_f32() * slice, 1.0])
@@ -526,6 +538,7 @@ fn Card.draw_page(c: Card, f: FrontLayer, page: u32, how: FrontPage, first: u32,
         Vk.bind_vertices(c.t.cb, 0, 1, buffers, quads)
         Vk.draw_instances(c.t.cb, 6 * how.shadows, 1, first, 0)
     }
+    if how.glass > 0 { c.draw_glass(first + 6 * how.shadows, how.glass) }
     // its solids and ink, `dy` px lower than their place
     let lowered = keep(c.pad, Viewport { x: 0.0, y: c.t.h.to_f32() + how.dy, width: c.t.w.to_f32(), height: -c.t.h.to_f32(), minDepth: depth[0], maxDepth: depth[1] })
     Vk.set_viewport(c.t.cb, 0, 1, lowered)
@@ -545,7 +558,7 @@ fn Card.draw_page(c: Card, f: FrontLayer, page: u32, how: FrontPage, first: u32,
     if how.icons > 0 {
         Vk.bind_pipeline(c.t.cb, 0, f.icon)
         Vk.bind_vertices(c.t.cb, 0, 1, buffers, quads)
-        Vk.draw_instances(c.t.cb, 6 * how.icons, 1, first + 6 * how.shadows, 0)
+        Vk.draw_instances(c.t.cb, 6 * how.icons, 1, first + 6 * how.shadows + how.glass, 0)
     }
     // rising or settling: the plane over it again, as much as the page is not there yet
     if c.t.front.base.image != 0 && how.seen < 1.0 && how.clip[2] > 0 && how.clip[3] > 0 {
@@ -572,11 +585,13 @@ fn Card.drop_front(mut c: Card) needs { Vk, Mem, std.Unsafe } {
         Vk.destroy_buffer(c.device, f.stage, 0)
         Vk.free_memory(c.device, f.stage_memory, 0)
     }
+    if std.mem.replace(mut c.glass, .None) is .Some(kit) { c.drop_glass_kit(kit) }
 }
 
 fn Card.drop_target_front(c: Card, f: TargetFront) needs { Vk } {
     c.drop_picture(f.base)
     c.drop_picture(f.depth)
+    if f.glass is .Some(s) { c.drop_glass_sheets(s) }
     Vk.destroy_descriptor_pool(c.device, f.own_pool, 0)
     for p in f.pages {
         Vk.destroy_descriptor_pool(c.device, p.pool, 0)
