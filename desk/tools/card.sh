@@ -14,7 +14,8 @@ hostapp() { echo "python3 -I $here/../host/tools/$1"; }
 start() { # arguments of the desk
   stop
   : >"$dir/desk.log"
-  build/desk --demo-sound --stats "$@" >"$dir/desk.log" 2>&1 &
+  host_first
+  build/desk --demo-sound --stats "${apart[@]}" "$@" >"$dir/desk.log" 2>&1 &
   desk=$!
 }
 wait_for() { # what, command; a desk that has ended ends the part

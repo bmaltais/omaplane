@@ -101,9 +101,8 @@ default**, and started by hand: the desk does not start a host, and serves the a
   is built again later from what it is by then, and nothing is tagged for release until all has been said.
 - **Without a desk** every replaced picture goes back at once, keys and buttons held are let go, and the apps get no
   frame callbacks, as out of sight.
-- **Not there yet:** pointer pictures, clipboard, drag, activation, refused buffers, starting apps in the host (those
-  the desk starts still end with it), places kept over a restart, taking over from a stuck desk, and the host ending
-  by itself.
+- **Not there yet:** starting apps in the host (those the desk starts still end with it), places kept over a
+  restart, taking over from a stuck desk, and the host ending by itself. (The hand crosses since 3.3c, below.)
 
 **Tried** (`../desk/tools/apart.sh`, about a minute; RTX 3090, hidden sway, 2026-12-30): vkcube through the host
 turns; its desk killed with SIGKILL, a new one shows the same cube turning, five times; no Xid, no validation message
@@ -330,3 +329,29 @@ waits, none torn or changed under it.
 The key's figure was taken with two lines printed for it (the key in `Apps.command`, the upload in `plane.upload`),
 not kept. Memory with one foot (100x30): desk 310 MB serving itself; desk 305 MB and host 25 MB apart. A 1920x1080
 XRGB copy takes 1.2 ms in the host (9.8 ms with the fourth byte set pixel by pixel).
+
+## The hand through the host (step 3.3c, 2026-12-30)
+
+Words are version 3.
+
+- **Pointer:** `Hand` says the shape or the app's picture, whether it waits for a frame, what is dragged and the
+  layers of its icon. Cursor and icon pictures are in sealed files as windows' are (card icons as buffers; a card
+  cursor is the arrow, as before). The mirror copies the cursor's bytes out when it reads the message.
+- **Copy and paste:** `Clip` is `host.api.Clip` both ways, a `Take`'s pipe beside it. The host never waits: what a
+  full socket does not take stays in the host's news, under the old limits; with no desk a reader's pipe is closed.
+  A new desk is offered what the apps hold; what its desktop holds wins. A desktop that holds nothing does not empty
+  an app's selection, and what the old desk's desktop had selected is dropped with that desk.
+- **Drag:** all in the host; the mirror keeps its button down from window to window. A desk that dies calls the drag
+  off before its buttons are let go. Drags to and from the desktop outside are still done by neither way.
+- **Activation:** the desk makes the token and tells the host (`Token`) before it sleeps; `Window` carries `called`.
+- **A refused card buffer:** `Refused`, and the host ends that app.
+- **A file the card had no room for** is named in `Got` (`keep`): the host does not write it until a later `Got`
+  leaves it out.
+- **Still a limit:** an app that destroys a buffer whose copy is owed keeps the older picture. The protocol lets it
+  (`wl_surface.attach`: destroying before `release` is allowed while the storage is not re-used), so the newest
+  could be asked for: it needs a destroy listener on the `wl_shm` buffer, which is libwayland's own resource and
+  tells us nothing today.
+
+**Tried:** `desk/tools/clip.sh` (now with drag, a drag called off by Esc and by the desk's death, and a successor's
+offers) and `desk/tools/card.sh`, both with and without the host (`OMAPLANE_APART=1`, `tools/window.sh`);
+`host/tools/standin.py keep` in `desk/tools/apart.sh`.

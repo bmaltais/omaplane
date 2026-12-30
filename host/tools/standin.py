@@ -4,10 +4,11 @@ tool.
   greet      connects and says in LOG when the host has said hello
   read SECONDS  says hello and reads every picture it is told of, twice, taking its time, before it says it has:
              one that changes under the reading, or is of two colours, fails. LOG says `read N pictures of K
-             colours` at the end"""
+             colours` at the end
+  keep SECONDS  says it will read its files again, for SECONDS: none may change. Then lets them go: one must"""
 import array, mmap, os, random, select, socket, struct, sys, time
 
-MAGIC, VERSION = 0x31464D4F, 2
+MAGIC, VERSION = 0x31464D4F, 3
 mode, log = sys.argv[1], sys.argv[2]
 
 
@@ -39,6 +40,43 @@ if mode == "greet":
 node = b"/dev/dri/renderD128"
 host.send(struct.pack("<BIIQI", 2, MAGIC, VERSION, os.stat(node).st_rdev, len(node)) + node + struct.pack("<I", 0))
 files, heard, pictures, colours = {}, 0, 0, set()
+
+
+def got(keep=()):
+    host.send(struct.pack("<BQI", 7, heard, len(keep)) + b"".join(struct.pack("<Q", k) for k in keep))
+
+
+if mode == "keep":
+    wait = float(sys.argv[3])
+    held, start, kept = {}, None, True
+    until = time.monotonic() + wait * 2 + 3
+    while time.monotonic() < until:
+        if select.select([host], [], [], 0.05)[0]:
+            data, fds = receive()
+            heard += 1
+            if data[0] == 10:
+                ident, w, h = struct.unpack_from("<QII", data, 1)
+                files[ident] = mmap.mmap(fds[0], w * h * 4, prot=mmap.PROT_READ)
+            for fd in fds:
+                os.close(fd)
+            got(tuple(files) if kept else ())
+        if files and start is None:
+            start = time.monotonic()
+            held = {k: m[:] for k, m in files.items()}
+        if start is not None:
+            changed = any(files[k][:] != held[k] for k in held)
+            if kept and changed:
+                say("FAILED: a file the desk still wants was written")
+                sys.exit(1)
+            if kept and time.monotonic() - start > wait:
+                kept = False
+                got()
+            elif not kept and changed:
+                say("kept, then written")
+                sys.exit(0)
+    say("FAILED: never written after it was let go")
+    sys.exit(1)
+
 until = time.monotonic() + float(sys.argv[3])
 while time.monotonic() < until:
     if not select.select([host], [], [], 0.1)[0]:
@@ -78,5 +116,5 @@ while time.monotonic() < until:
             sys.exit(1)
         pictures += 1
         colours.add(first[:4])
-    host.send(struct.pack("<BQ", 7, heard))
+    got()
 say("read", pictures, "pictures of", len(colours), "colours")

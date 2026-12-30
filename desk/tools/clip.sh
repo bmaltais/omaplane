@@ -239,4 +239,89 @@ around() {
   holds "an app's copy did not reach the desktop" is hi-outside outside wl-paste
 }
 
-checks clip "$@" -- apps
+# ---- what one app drags is dropped on another; the pointer says so on the way ----
+part_drag() {
+  app a
+  app b
+  run --app "$clipper $dir/a.log $dir/a.fifo" --app "$clipper $dir/b.log $dir/b.fifo"
+  until_ "two apps" "slab.2 running"
+  settle
+  keys_to a 1
+  tell b take 3 1
+  local a b x y n
+  # twice: the second finds nothing left of the first
+  for n in one two; do
+    a=$(lines a) b=$(lines b)
+    poke 1
+    read -r x y <<<"$(at $(($(of slab.1 1) + 80)) $(($(of slab.1 2) + 50)))"
+    point "to $x $y"
+    point down
+    heard "the press" a "$a" press
+    tell a "drag 3 $n"
+    heard "the drag takes the pointer" a "$a" "pointer out"
+    point "to $((x + 8)) $y"
+    read -r x y <<<"$(at $(($(of slab.2 1) + 80)) $(($(of slab.2 2) + 50)))"
+    point "to $x $y"
+    point "to $((x + 4)) $((y + 4))"
+    heard "enter" b "$b" "dnd enter"
+    logged "the pointer does not say copy" "$dir/desk.log" '^pointer: copy'
+    point up
+    heard "drop" b "$b" "dnd drop"
+    heard "the data" b "$b" "got clipboard text/plain 3 $(printf %s "$n" | sha1sum | cut -c1-40)"
+    heard "finished" a "$a" finished
+    sleep 0.3
+  done
+  # called off by Esc
+  a=$(lines a)
+  read -r x y <<<"$(at $(($(of slab.1 1) + 80)) $(($(of slab.1 2) + 50)))"
+  point "to $x $y"
+  point down
+  tell a "drag 3 off"
+  heard "the drag takes the pointer" a "$a" "pointer out"
+  point "to $((x + 8)) $y"
+  sleep 0.3
+  wtype -s 100 -k Escape
+  heard "Esc calls it off" a "$a" "cancelled clipboard"
+  point up
+  [ -n "$hostd" ] || return 0
+  # a desk that is killed calls off what is dragged; what an app has copied, its successor offers outside. The
+  # apps the desk started end with it: this one is started beside it, on the host's socket
+  app c
+  env -u DISPLAY WAYLAND_DISPLAY="$(sed -n 's/.*apps at //p' "$dir/host.log")" $clipper "$dir/c.log" "$dir/c.fifo" >"$dir/c.out" 2>&1 &
+  local c=$!
+  until_ "a third app" "slab.3 running"
+  settle
+  keys_to c 3
+  a=$(lines c)
+  # (the clipper's drag keeps its bytes where the copy's are: the same words and type for both)
+  tell c copy clipboard "text/plain=kept-by-c"
+  heard "c hears of its own copy" c "$a" "offer clipboard text/plain"
+  read -r x y <<<"$(at $(($(of slab.3 1) + 80)) $(($(of slab.3 2) + 50)))"
+  point "to $x $y"
+  point down
+  tell c "drag 3 kept-by-c"
+  heard "a drag under way" c "$a" "pointer out"
+  a=$(lines c)
+  kill -9 "$desk"
+  wait "$desk" 2>/dev/null || true
+  point up
+  heard "the desk's death calls it off" c "$a" "cancelled clipboard"
+  outside wl-copy --clear >/dev/null 2>&1
+  : >"$dir/desk.log"
+  build/desk --demo-sound --stats "${apart[@]}" >"$dir/desk.log" 2>&1 &
+  desk=$!
+  holds "the new desk does not offer outside what the app holds" is kept-by-c outside wl-paste
+  # and what the desktop holds wins over it
+  kill -9 "$desk"
+  wait "$desk" 2>/dev/null || true
+  printf from-outside | outside wl-copy >/dev/null 2>&1
+  : >"$dir/desk.log"
+  build/desk --demo-sound --stats "${apart[@]}" >"$dir/desk.log" 2>&1 &
+  desk=$!
+  logged "no second new desk" "$dir/desk.log" '^socket '
+  sleep 1
+  is from-outside outside wl-paste || fail "the apps' copy took the desktop's selection: $(outside wl-paste | head -c 60)"
+  kill "$c" 2>/dev/null || true
+}
+
+checks clip "$@" -- apps drag

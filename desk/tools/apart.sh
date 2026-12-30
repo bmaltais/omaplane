@@ -234,6 +234,13 @@ part_tear() {
   grep -qE '^read [1-9][0-9]+ pictures of 4 colours' "$dir/standin.log" || fail "$(cat "$dir/standin.log")"
   say "$(tail -1 "$dir/standin.log")"
   kill "$flood"
+  # a file the desk says it will read again is left alone
+  app python3 -I "$here/../host/tools/shm.py" flood "$dir/flood-keep.log" 6
+  flood=$appp
+  timeout 20 python3 -I "$here/../host/tools/standin.py" keep "$dir/keep.log" 1 || fail "$(cat "$dir/keep.log")"
+  grep -qx 'kept, then written' "$dir/keep.log" || fail "$(cat "$dir/keep.log")"
+  say "$(tail -1 "$dir/keep.log")"
+  kill "$flood"
   # and on the screen
   desk_up --host-apart
   sleep 0.3
