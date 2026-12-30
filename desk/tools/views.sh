@@ -4,7 +4,7 @@
 # in all of them that is typed into from the one with the keyboard, a window moved and maximised in one and seen
 # so in the others, undo from each, a window dragged over the screens' edges, nothing drawn while nothing changes, the setting turned to one and back, a window closed by the compositor, a screen that goes and comes back to the camera it had, and
 # a restart, the setting kept, with all three cameras as they were. Pictures of the screens go to build/views/.
-# About a minute.
+# About a minute. With OMAPLANE_APART=1 the desks show the apps of a host in a process of its own.
 #   tools/views.sh [LOG]
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -20,13 +20,21 @@ SWAYSOCK=$(find "$OMAPLANE_HEADLESS" -maxdepth 1 -type s -name 'sway-ipc.*' | he
 export SWAYSOCK
 swaymsg -q create_output
 swaymsg -q create_output
-build/desk --stats --do "app.start foot -e tee $PWD/build/views/typed" >"$log" 2>&1 &
+apart=()
+hostd=
+if [ -n "${OMAPLANE_APART:-}" ]; then
+  build/desk --host >"$OMAPLANE_HEADLESS/host.log" 2>&1 &
+  hostd=$!
+  apart=(--host-apart)
+  for _ in $(seq 100); do ! grep -q 'apps at ' "$OMAPLANE_HEADLESS/host.log" || break; sleep 0.1; done
+fi
+build/desk --stats "${apart[@]}" --do "app.start foot -e tee $PWD/build/views/typed" >"$log" 2>&1 &
 desk=$!
 mkfifo "$OMAPLANE_HEADLESS/pointer.fifo"
 build/views/pointer <"$OMAPLANE_HEADLESS/pointer.fifo" &
 pointer=$!
 exec 3>"$OMAPLANE_HEADLESS/pointer.fifo"
-trap 'kill "$desk" "$pointer" 2>/dev/null || true' EXIT
+trap 'kill "$desk" "$pointer" $hostd 2>/dev/null || true' EXIT
 failed=0
 fail() { echo "views: $1"; failed=1; }
 pictures() { grep -c '^frame ' "$log" || true; }
@@ -260,7 +268,7 @@ filed=$(grep -c '^@screen ' "$XDG_STATE_HOME/omaplane/plane" || true)
 [ "$filed" = 3 ] || fail "$filed screens in the plane's file"
 first=$log
 log=$first.again
-build/desk --stats >"$log" 2>&1 &
+build/desk --stats "${apart[@]}" >"$log" 2>&1 &
 desk=$!
 sleep 2
 read -r -a again <<<"$(grep -o 'of window [0-9]*$' "$log" | sort -u | grep -o '[0-9]*$' | tr '\n' ' ')"
@@ -281,7 +289,7 @@ done
 shots again
 kill "$desk" 2>/dev/null || true
 wait "$desk" 2>/dev/null || true
-kill "$pointer" 2>/dev/null || true
+kill "$pointer" $hostd 2>/dev/null || true
 trap - EXIT
 grep -h -i -E 'panic|^desk:' "$first" "$log" | grep -v ': done ' | head -5 || true
 [ "$failed" = 0 ] && echo "views: ok, turns $turns, pictures $(log=$first; for n in "${w[@]}"; do of "$n"; done | tr '\n' ' ')"
