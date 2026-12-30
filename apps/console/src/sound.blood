@@ -506,6 +506,13 @@ fn Sound.wanted(s: Sound) -> Vec<(What, u32, u32, u32)> {
     out
 }
 
+fn Sound.stop_record(mut s: Sound, channel: u32) needs { std.sys.Net, std.os.Libc } {
+    s.meters.retain { m => m.channel != channel }
+    let o = s.command(DELETE_RECORD)
+    o.u32(channel)
+    s.send(o)
+}
+
 /// Starts and ends the recordings the meters need.
 fn Sound.meter_streams(mut s: Sound) needs { std.sys.Net, std.os.Libc } {
     let want = s.wanted()
@@ -518,12 +525,7 @@ fn Sound.meter_streams(mut s: Sound) needs { std.sys.Net, std.os.Libc } {
             if m.level != 0 { s.changed.levels = true }
         }
     }
-    for channel in gone {
-        s.meters.retain { m => m.channel != channel }
-        let o = s.command(DELETE_RECORD)
-        o.u32(channel)
-        s.send(o)
-    }
+    for channel in gone { s.stop_record(channel) }
     for w in want {
         let have = false
         for m in s.meters { if m.what == w.0 && m.id == w.1 && m.source == w.2 { have = true } }
@@ -532,7 +534,7 @@ fn Sound.meter_streams(mut s: Sound) needs { std.sys.Net, std.os.Libc } {
     }
 }
 
-/// A recording that gets the peaks only, RATE a second, and does not keep the output awake.
+/// A recording that gets the peaks only, RATE a second, and does not keep the device awake (see below).
 fn Sound.record(mut s: Sound, what: What, id: u32, source: u32, stream: u32) needs { std.sys.Net, std.os.Libc } {
     let o = s.command(CREATE_RECORD)
     s.making.push((s.tag, what, id, source))
@@ -551,7 +553,9 @@ fn Sound.record(mut s: Sound, what: What, id: u32, source: u32, stream: u32) nee
     o.proplist([("media.name", "level"), (METER_MARK, "1")])
     o.u32(stream)
     o.flag(false)
-    o.flag(true)
+    // it does not keep the device awake, but a microphone that is listened to on request is woken: asleep it
+    // would say nothing, and the server would not even answer
+    o.flag(!(what == .Input && s.listening))
     o.flag(false)
     o.byte(0u8)
     o.volumes([FULL.to_u32()])
@@ -600,6 +604,10 @@ pub fn Sound.meter(mut s: Sound, on: bool) needs { std.sys.Net, std.os.Libc } {
 pub fn Sound.listen(mut s: Sound, on: bool) needs { std.sys.Net, std.os.Libc } {
     if on == s.listening { return }
     s.listening = on
+    // the input's meter is made anew: it wakes the microphone or not by this
+    let had: Vec<u32> = []
+    for m in s.meters { if m.what == .Input { had.push(m.channel) } }
+    for channel in had { s.stop_record(channel) }
     s.meter_streams()
 }
 
