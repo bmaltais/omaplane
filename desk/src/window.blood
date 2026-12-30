@@ -8,7 +8,8 @@ namespace desk.ffi
 
 @derive(Copy)
 /// `key`: a keysym (the character, for Latin letters and digits). `mods`: what is held. `x`, `y`: the pointer;
-/// for `WHEEL`, `y` is the notches turned, upwards positive; for `SIZE` the new size. `ch`: the character a key
+/// for `WHEEL`, `y` is the notches turned, upwards positive; for `SIZE` the new size, and `key` is 1 when it is
+/// full screen. `ch`: the character a key
 /// types; `code`: the evdev code of a key or a button, for what hands input on to another program. `window`: the
 /// number of the window it is of (0: of none in particular).
 pub struct Event { kind: u32, key: u32, ch: u32, code: u32, mods: u32, x: f32, y: f32, window: u32 = 0 }
@@ -518,6 +519,15 @@ priv fn int(args: std.ffi.Ptr<u64>, i: u64) -> i32 needs { std.Unsafe } { args.r
 /// A `wl_fixed_t`: 24 bits and 8 bits of fraction.
 priv fn fixed(args: std.ffi.Ptr<u64>, i: u64) -> f32 needs { std.Unsafe } { int(args, i).to_f32() / 256.0 }
 
+/// Whether a `wl_array` of 32 bit words (its bytes, its room, where they are) holds `state`.
+priv fn has_state(array: u64, state: u32) -> bool needs { std.Unsafe } {
+    if array == 0 { return false }
+    let head: std.ffi.Ptr<u64> = std.ffi.Ptr.from_raw(array)
+    let states: std.ffi.Ptr<u32> = std.ffi.Ptr.from_raw(head.read_at(2))
+    for i in 0..head.read_at(0) / 4 { if states.read_at(i) == state { return true } }
+    false
+}
+
 fn Wayland.event(mut w: Wayland, win: u64, kind: u64, proxy: u64, opcode: u32, args: std.ffi.Ptr<u64>) needs { Wl, Xkb, Sys, WlTables, ShmTables, ClipTables, std.Unsafe } {
     // the key or button a selection may be set by: keyboard enter and key, button
     if (kind == KEYBOARD && (opcode == 1 || opcode == 3)) || (kind == POINTER && opcode == 3) { w.clip.serial = uint(args, 0) }
@@ -540,14 +550,17 @@ fn Wayland.event(mut w: Wayland, win: u64, kind: u64, proxy: u64, opcode: u32, a
         if numbered(w.windows, owner_of(w.windows, proxy)) is .Some(i) {
             w.windows.list[i].configured = true
             let window = w.windows.list[i]
-            w.push_on(window.n, SIZE, 0, window.w.to_f32(), window.h.to_f32())
+            w.push_on(window.n, SIZE, if window.full { 1 } else { 0 }, window.w.to_f32(), window.h.to_f32())
         }
     } else if kind == TOPLEVEL && opcode == 0 {
         let width = int(args, 0)
         let height = int(args, 1)
-        if width > 0 && height > 0 && numbered(w.windows, owner_of(w.windows, proxy)) is .Some(i) {
-            w.windows.list[i].w = width.to_u32()
-            w.windows.list[i].h = height.to_u32()
+        if numbered(w.windows, owner_of(w.windows, proxy)) is .Some(i) {
+            w.windows.list[i].full = has_state(word(args, 2), 2)
+            if width > 0 && height > 0 {
+                w.windows.list[i].w = width.to_u32()
+                w.windows.list[i].h = height.to_u32()
+            }
         }
     } else if kind == TOPLEVEL && opcode == 1 {
         w.push_on(owner_of(w.windows, proxy), CLOSE, 0, 0.0, 0.0)

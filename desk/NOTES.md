@@ -1787,3 +1787,35 @@ callback, so a film waits until the window has had its size for 0.4 s.
 The card's encoder refuses a 4K picture when its input is said to come at 1000 a second (no H.264 level holds
 that), which also broke `record` on a 4K screen: large pictures are now said at 120.
 
+## A window that gets no frames (2026-12-30, RTX 3090, three screens of 1920x1080)
+
+A desk on three screens used 50 to 99 % of a core. Both causes need one of its windows to be without frames: behind
+another full screen window, or on a workspace not shown. The pictures a second were right all the time. No picture was
+held back (`PACE_WAIT`): 0 of some 180 a second, in sway and in Hyprland.
+
+- The moment at which the meters are to hear that a window is not seen was waited for again after it had gone by, so
+  the loop never slept: 2300 to 15000 turns a second. Any deadline the loop waits for must be cleared or moved by the
+  turn that finds it past.
+- `touched_plane` took marks that were there before an event for the event's doing. A hidden window is never drawn, so
+  its marks stay; when it is the one that hears what is of no window (sound, apps), every such event had the other
+  views build all their meshes and words: 3 ms a picture and not 0.1.
+
+Weather, cube, vkcube and moving meters; processor in % of a core, turns of the loop a second, pictures a second of
+each window seen (nested Hyprland 0.57.2 as above):
+
+| | before | after |
+|---|---|---|
+| sway, 1 window | 5.5 %, 279, 61 | 5.3 %, 275, 61 |
+| Hyprland, 1 | 5.2 %, 249, 60 | 5.0 %, 259, 61 |
+| sway, 3 | 13.5 %, 424, 61 | 15.5 %, 586, 61 (its vkcube drew nearly twice as often) |
+| Hyprland, 3 | 13.8 %, 560, 60 | 12.3 %, 393, 60 |
+| sway, 3, one hidden | 86 %, 4069, 60 | 11.3 %, 450, 60 |
+| Hyprland, 3, one hidden | 64 %, 2268, 60 | 11.0 %, 394, 60 |
+
+With only the weather and meters a hidden window cost 99.7 % in sway, and 66 % in Hyprland, where the loop spends more
+of its time waiting for the card.
+
+A normal window opened on the workspace of a full screen desk takes its place in Hyprland with
+`misc.on_focus_under_fullscreen = 1`: it is full screen itself, and the desk's window is told a tile's size and no
+`fullscreen` state. It stays a tile when the other closes. A floating one leaves the desk full screen. The desk now reads
+the state, so that `F` brings full screen back at the first press; it does not ask by itself.
