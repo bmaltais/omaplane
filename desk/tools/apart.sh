@@ -989,6 +989,8 @@ part_restart() {
   started=$(date +%s)
   export XDG_STATE_HOME=$dir/state OMAPLANE_LOOK_MS=300
   local host apps n i s
+  # the list without where the view looks: a single window's view is not kept (../../host/NOTES.md, Places)
+  listed() { plane | sed 's/^plane: //;s/ middle=[^ ]* tilt=[^ ]* turn=[^ ]* zoom=[^ ]*//' | tr '|' '\n' | sed 's/^ *//;s/ *$//' | sort; }
   cp build/desk "$dir/omaplane"
   : >"$dir/desk.log"
   own_desk --do 'app.start test-term' --do 'app.start test-term' --do 'app.start test-cube'
