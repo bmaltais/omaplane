@@ -567,7 +567,8 @@ object used last, or the one last gone to) opens in it; else nowhere on a tray.
 - Actions: `group.new [app]`, `group.go [group]`, `group.add group [app]`, `group.remove`, `group.fit`,
   `group.name [group] [NAME]` (without a name it is asked for), `group.colour [group] [colour]`, a group by number or name; `app.go`, `app.move`,
   `app.resize` and `app.close` work on it as `group.N`. The listing says who is in it. The search finds it by name.
-- Kept over a restart with its members. A window that is no kept shell ends with the desk and is forgotten.
+- Kept over a restart with its members. A window that is closed, or ends with the desk, is forgotten; one that
+  stays through a restart ("Apps that stay") is not yet put back into its group.
 
 **Omarchy's settings (not changed by omaplane).** `Super` + number is Omarchy's workspaces, so Hyprland takes it
 before omaplane sees it. To give it to omaplane while it has the focus, the same kind of rule as the one for
@@ -909,11 +910,18 @@ that folder on another x86-64 Omarchy computer runs with `start.sh`, which first
 (`update.sh` alone does only that, `start.sh --no-update` skips it).
 On the main computer the same `start.sh` starts the published version, whichever branch it came from.
 
+## Apps that stay
+
+The apps run under a process of their own, not under the desk. A desk that crashes or is killed leaves them
+running, and the next one shows the same windows, their pictures as they are now; where they lie, their groups and
+their sizes on the plane are not kept yet. Closing the last window and the quit action still end the apps. `--host-here` has the desk run them itself, so that they end with it.
+
 ## Shells that stay
 
 Every terminal started here (foot, ghostty, Alacritty, kitty, and `Terminal=true` apps) runs its shell in a tmux
 server of its own, with the program's settings, never yours. Closing its slab (close key, `Ctrl+W`) ends the
-shell; closing or killing the desk leaves it, and the next desk brings it back at its place and size. Without tmux,
+shell; closing the desk leaves it, and the next desk brings it back at its place and size. (A desk that is killed
+leaves the terminal running too: "Apps that stay".) Without tmux,
 or with "Shells outlive the desk" off (`--change app.shells=0`), a terminal is as before. A second desk takes only
 shells whose desk is gone. A terminal started by something inside (a script, an app, Omarchy's launchers) is kept
 too.

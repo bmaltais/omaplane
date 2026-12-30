@@ -1,6 +1,6 @@
-/// The apps' host the desk starts for itself (../../host/src/apart_run.blood): each desk has its own, which ends
-/// with it. One that ends under the desk is followed by another, and the shells it kept come back; after a few
-/// that end at once the desk serves the apps itself, as it does when none can be started.
+/// The apps' host (../../host/src/apart_run.blood): each desk has its own, which it takes up from a desk that is
+/// gone, apps and all, or else starts. One that ends under the desk is followed by another, and the shells it kept
+/// come back; after a few that end at once the desk serves the apps itself, as it does when none can be started.
 namespace desk.app
 
 /// A host that ends before this has ended at once; after this many of those in a row no more are started.
@@ -8,6 +8,44 @@ const AT_ONCE_NS: u64 = 30000000000
 const TRIES: u32 = 3
 /// How long a host has for its hello: it takes some tens of ms, but a busy computer may stall it.
 const HELLO_MS: i32 = 5000
+/// How long a host that was found has for its hello, and then for all it has to say.
+const FOUND_MS: i32 = 2000
+
+/// Takes up a host that has lost its desk, with its apps; false when there is none to be had. One that another desk
+/// takes first, or of another version of the words, is left as it is.
+fn Plane.find_host(mut pl: Plane) -> bool needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, host.wire.Server, launch.Posix } {
+    let .Some(runtime) = std.sys.Env.var("XDG_RUNTIME_DIR") else { return false }
+    for found in host.apart.waiting(runtime) {
+        let fd = host.apart.dial(found.0, found.1)
+        if fd < 0 { continue }
+        match host.apps.Apps.join(fd, FOUND_MS) {
+            .Ok(both) => {
+                pl.hosted = Hosted { pid: both.0.owner(), since: std.perf.now_ns(), found: true }
+                pl.apps = .Some(both.0)
+                pl.socket = both.1.clone()
+                return true
+            }
+            .Err(why) => std.sys.Stdio.eprintln("desk: the apps' part at ${found.1} is left alone: $why")
+        }
+    }
+    false
+}
+
+/// The card, told to whoever serves the apps. Of a host that was found, its windows are all heard of before
+/// anything of them is drawn.
+fn Plane.tell_card(mut pl: Plane, move card: host.api.Card) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, launch.Posix } {
+    let .Some(apps) = pl.apps else { return }
+    apps.card(move card)
+    if !pl.hosted.found { return }
+    apps.await_all(FOUND_MS)
+    // not before: only from now on are we told of a terminal that ends
+    pl.take_shells()
+}
+
+/// The shells that the terminals of a host that was found show are ours to keep and end.
+fn Plane.take_shells(mut pl: Plane) needs { std.sys.Fs, launch.Posix } {
+    if pl.hosted.found && !pl.launchers.is_empty() { pl.launchers[0].take_over() }
+}
 
 fn Plane.start_host(mut pl: Plane) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, host.wire.Server, launch.Posix } {
     match host.apart.start() {
@@ -19,12 +57,20 @@ fn Plane.start_host(mut pl: Plane) needs { std.sys.Env, std.sys.Fs, std.sys.Stdi
 }
 
 /// Ends the host we started, if it goes on, and collects it: a process that is not collected still has a name,
-/// and the shells it kept would not be taken for left ones.
+/// and the shells it kept would not be taken for left ones. One that was found is not ours to end or collect, and
+/// its number may be another's by now: it is only waited for, a moment, to be gone.
 fn Plane.end_host(mut pl: Plane) needs { desk.ffi.Proc } {
     if pl.hosted.pid == 0 { return }
-    let _ = desk.ffi.Proc.kill(pl.hosted.pid, 9)
-    let status: i32 = 0
-    let _ = desk.ffi.Proc.waitpid(pl.hosted.pid, mut status, 0)
+    if pl.hosted.found {
+        for _ in 0..100 {
+            if desk.ffi.Proc.kill(pl.hosted.pid, 0) != 0 { break }
+            let _ = desk.ffi.Proc.usleep(2000u32)
+        }
+    } else {
+        let _ = desk.ffi.Proc.kill(pl.hosted.pid, 9)
+        let status: i32 = 0
+        let _ = desk.ffi.Proc.waitpid(pl.hosted.pid, mut status, 0)
+    }
     pl.hosted.pid = 0
 }
 
@@ -124,7 +170,7 @@ fn Page.host_mind(mut p: Page, win: u64, g: u64) needs { engine.ffi.Shows, engin
     if apps.lost() { return }
     if !p.plane.launchers.is_empty() { p.plane.launchers[0].new_owner(apps.owner(), p.plane.socket) }
     // what a start of the desk tells its apps' part, told anew
-    if g != 0 && engine.ffi.Imports.card(g) is .Some(card) { apps.card(for_apps(card)) }
+    if g != 0 && engine.ffi.Imports.card(g) is .Some(card) { p.plane.tell_card(for_apps(card)) }
     let keymap: str = outside.Win.keymap(win)
     if !keymap.is_empty() { apps.keymap(keymap) }
     if p.plane.mods is .Some(m) { p.plane.command(.Mods { depressed: m.0, latched: m.1, locked: m.2, group: m.3 }) }

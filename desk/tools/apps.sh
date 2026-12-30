@@ -29,8 +29,6 @@ entries() {
   entry test-film Film "$here/tools/ours.sh mpv --no-config --vo=gpu-next --gpu-context=waylandvk --ao=null --hwdec=auto-safe --cursor-autohide=no --loop-file=inf --autofit=640x360 $out/data/film.mp4"
 }
 
-# the number of the window of slab $1: the one at the slab's place in the line of the windows
-win_of() { last apps | grep -oE "[0-9]+ [0-9]+x[0-9]+ at $(of "$1" 1),$(of "$1" 2) " | cut -d' ' -f1; }
 # wtype's arguments, without waiting for rest: a film never rests
 tap() { wtype -s 150 -d 15 "$@"; sleep 0.2; }
 

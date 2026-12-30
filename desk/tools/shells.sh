@@ -54,7 +54,10 @@ part_kept() {
   settle
   before=$(place slab.1)
 
-  kill -9 "$desk"
+  # the desk and the apps' host both die, so that the shell is all that is left (a desk that dies alone leaves its
+  # terminals running: apart.sh)
+  # shellcheck disable=SC2046  # none or one number
+  kill -9 "$desk" $(its_host)
   wait "$desk" 2>/dev/null || true
   desk=
   sleep 0.3

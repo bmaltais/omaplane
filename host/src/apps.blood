@@ -24,25 +24,14 @@ pub fn Apps.open(socket: str) -> Result<Apps, str> needs { host.wire.Server } {
     .Ok(Apps { display, boxes, xkb, mirror: -1i32 })
 }
 
-/// The apps of the host that listens at `path` (`desk --host`), behind the same handle: what is read is the
-/// mirror it fills, what is commanded goes to it. Also the socket its apps connect to. Waits at most a second for
-/// the host's hello.
-pub fn Apps.connect(path: str) -> Result<(Apps, str), str> needs { host.wire.Server } {
-    let fd = host.wire.Server.link_connect(path)
-    if fd < 0 { return .Err("no host listens at $path (desk --host)") }
-    match Apps.join(fd, 1000i32) {
-        .Ok(both) => .Ok(both)
-        .Err(why) => .Err("$why: does the one at $path serve another desk?")
-    }
-}
-
 /// The hello of the host at the other end of `fd`: the socket its apps connect to, and its process. Waits `ms`;
-/// `fd` is closed when there is none.
+/// `fd` is closed when there is none, and why says so.
 fn hello(fd: i32, ms: i32) -> Result<(str, i32), str> needs { host.wire.Server } {
     let reads: Vec<i32> = [fd]
     host.wire.Server.link_wait(reads.view_of(), -1i32, ms)
     let socket: str = ""
     let owner: i32 = 0
+    let why: str = "it does not answer"
     if host.wire.Server.link_recv(fd) is .Packet { data, fds } {
         for passed in fds { host.wire.Server.link_close(passed) }
         try {
@@ -50,16 +39,18 @@ fn hello(fd: i32, ms: i32) -> Result<(str, i32), str> needs { host.wire.Server }
                 socket = theirs.clone()
                 owner = pid
             }
-        } catch { host.far.Bad { why } => { host.wire.Server.say("desk: the host: $why\n") } }
+        } catch { host.far.Bad { why: bad } => { why = bad.clone() } }
     }
     if socket.is_empty() {
         host.wire.Server.link_close(fd)
-        return .Err("the host does not answer")
+        return .Err(why)
     }
     .Ok((socket, owner))
 }
 
-/// `connect`, for a host already linked to by `fd` (a desk's own, apart_run.blood).
+/// The apps of the host at the other end of `fd` (a desk's own, or one that was found: apart_run.blood), behind
+/// the same handle: what is read is the mirror it fills, what is commanded goes to it. Also the socket its apps
+/// connect to. Waits `ms` for the host's hello; `fd` is closed when there is none.
 pub fn Apps.join(fd: i32, ms: i32) -> Result<(Apps, str), str> needs { host.wire.Server } {
     let said = hello(fd, ms)?
     let gone = std.hot.box_new(host.wire.Gone { ids: [] })
@@ -143,12 +134,23 @@ pub fn Apps.quit(a: Apps) needs { host.wire.Wire, host.wire.Server } {
     // a host that has had no hello takes nothing from us
     if !greeted { return }
     a.say(host.far.packet(.Quit))
-    for _ in 0..300 {
+    a.hear_until(3000, false)
+}
+
+/// Waits, at most `ms`, until the host has said all it had: for a drawer that comes to a host with apps, so that
+/// it shows them all at once.
+pub fn Apps.await_all(a: Apps, ms: i32) needs { host.wire.Wire, host.wire.Server } {
+    if a.mirror >= 0 { a.hear_until(ms, true) }
+}
+
+/// Serves the link until the host is gone or, with `all`, has said all; at most `ms`.
+fn Apps.hear_until(a: Apps, ms: i32, all: bool) needs { host.wire.Wire, host.wire.Server } {
+    for _ in 0..ms / 10 {
         a.serve()
         if a.take() is .Some(h) {
-            let lost = h.mirror.lost
+            let done = h.mirror.lost || (all && h.mirror.all)
             a.put(move h)
-            if lost { return }
+            if done { return }
         }
         let reads: Vec<i32> = [a.mirror]
         host.wire.Server.link_wait(reads.view_of(), -1i32, 10i32)
