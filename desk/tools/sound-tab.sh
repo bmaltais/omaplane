@@ -3,7 +3,8 @@
 # with three made-up outputs and two inputs in a private runtime folder, and no sound device in sight, so the
 # computer's sound cannot be reached. Checked: the wheel and the right click on the closed speaker (its menu with
 # Shift), open, a slider drag, another output while something plays, an input, the microphone listened to only
-# while it is open, a device that goes, the keys, Esc, the mixer's key, the two tabs and a maximised window.
+# while it is open, a device that goes, the keys, Esc, seven outputs, no microphone, the sound system gone and
+# back, a `--do` at the start, the mixer's key, the two tabs and a maximised window.
 #   tools/sound-tab.sh [OUT]
 # the parts and what they use are run by name
 # shellcheck disable=SC2329
@@ -50,12 +51,13 @@ if [ -z "${OMAPLANE_HEADLESS:-}" ]; then
   "${private[@]}" pipewire >"$dir/pipewire.log" 2>&1 &
   "${private[@]}" wireplumber >"$dir/wireplumber.log" 2>&1 &
   "${private[@]}" pipewire-pulse >"$dir/pulse.log" 2>&1 &
+  echo $! >"$dir/pulse.pid"
   for _ in $(seq 100); do pactl info >/dev/null 2>&1 && break; sleep 0.1; done
   device output spk "Test speakers" >/dev/null
   device output head "Test headphones" >/dev/null
   device output room "Test conference speaker of the large meeting room on the third floor" >"$dir/room"
-  device input mic "Test desk microphone" >/dev/null
-  device input cam "Test camera microphone" >/dev/null
+  device input mic "Test desk microphone" >"$dir/mic"
+  device input cam "Test camera microphone" >"$dir/cam"
   pactl set-default-sink spk
   pactl set-default-source mic
   # the headless session cuts off every sound system; this one, our own, is given back to it
@@ -76,9 +78,9 @@ mkfifo "$dir/pointer.fifo"
 "$out/pointer" <"$dir/pointer.fifo" &
 pointer=$!
 exec 3>"$dir/pointer.fifo"
-pacat --client-name=Tone --rate=48000 --channels=1 /dev/zero &
+pacat --client-name=Tone --rate=48000 --channels=1 /dev/zero 2>/dev/null &
 tone=$!
-build/desk --stats --do 'app.close console' >"$log" 2>&1 &
+build/desk --stats --do 'app.close console' --do 'sound.mute speakers on' >"$log" 2>&1 &
 desk=$!
 trap 'kill "$desk" "$pointer" "$tone" 2>/dev/null || true; wait "$desk" 2>/dev/null || true' EXIT
 
@@ -98,6 +100,8 @@ press_spot() {
   click "$x" "$y"
 }
 volume() { pactl get-sink-volume "${1:-spk}" | grep -o '[0-9]*%' | head -1 | tr -d '%'; }
+# the colour of a point of picture $1
+pixel() { magick "$out/$1.png" -format "%[fx:int(255*p{$2,$3}.r)] %[fx:int(255*p{$2,$3}.b)]" info:; }
 muted() { pactl "get-${2:-sink}-mute" "${1:-spk}" | awk '{ print $2 }'; }
 # the output the tone plays on
 tone_on() {
@@ -130,6 +134,11 @@ read -r cx cy cw <<<"$(last clock | sed -n 's/.* panel \([0-9]*\),\([0-9]*\),\([
 [ $((2 * cx + cw)) = 1920 ] && [ "$cy" = 0 ] || fail "the clock is not in the middle: $(last clock)"
 [ "$px" -ge $((cx + cw)) ] || fail "the two tabs lie on each other: $(last clock) / $(tab)"
 [ "$(listening)" = 0 ] || fail "something records with the tab closed"
+
+# asked in the same turn that closed the console: it is still sent
+until_ "a --do at the start" yes muted
+pactl set-sink-mute spk 0
+until_ "and unmuted again" 5 of icon
 
 # closed: the wheel over it, never past 100; a right click mutes and unmutes; with Shift it is the menu
 v=$(volume)
@@ -229,6 +238,68 @@ until_ "closed, nothing records" 0 listening
 # the tone still follows a default chosen elsewhere: nothing tied it down
 pactl set-default-sink spk
 until_ "it follows the default" spk tone_on
+
+# seven outputs: the one in use is scrolled to, the wheel over the list and its bar scrolls it, the keys reach
+# the last, the row under the pointer is tinted, and the slider on the tab shows how full it is
+click "$x" 12
+opened "open for the long list"
+for n in 3 4 5 6 7; do device output "o$n" "Test output $n" >/dev/null; done
+until_ "seven outputs" 1 has 'out.4 '
+pactl set-sink-volume o7 50%
+pactl set-default-sink o7
+until_ "the one in use is scrolled to" 1 has 'out.6 used Test output 7'
+until_ "at its volume" 50 of volume
+read -r rx ry <<<"$(spot out.3)"
+read -r sx sy <<<"$(spot out.volume)"
+read -r mx _ <<<"$(spot out.mute)"
+point "to 700 600"
+sleep 0.4
+grim "$out/seven.png"
+point "to $rx $ry"
+sleep 0.4
+grim "$out/pointed.png"
+[ "$(pixel seven $((rx + 60)) "$ry")" != "$(pixel pointed $((rx + 60)) "$ry")" ] || fail "no mark on the row under the pointer"
+read -r red blue <<<"$(pixel seven $((sx - 80)) "$sy")"
+[ "$red" -gt $((blue + 60)) ] || fail "the slider on the tab is not filled: red $red blue $blue"
+point "to $((mx + 27)) $ry"
+for _ in 1 2 3; do point "wheel 1"; done
+until_ "the wheel over the list's bar scrolls it" 1 has 'out.0 Test speakers'
+[ "$(volume o7)" = 50 ] || fail "the wheel over the bar changed the volume"
+pactl set-default-sink spk
+until_ "the speakers again" 1 has 'out.0 used Test speakers'
+# the keys are where they were at opening, on the speakers
+for _ in 1 2 3 4 5 6; do key -k Down; done
+until_ "the keys scroll to the last" 1 has 'out.6 '
+key -k Return
+until_ "and take it" o7 pactl get-default-sink
+
+# no microphone: the wheel where its side is leaves the output alone
+pactl unload-module "$(cat "$dir/mic")"
+pactl unload-module "$(cat "$dir/cam")"
+until_ "no microphone" 0 has 'in.mute'
+read -r kx ky <<<"$(spot mixer)"
+point "to $kx $((ky - 45))"
+point "wheel -1"
+sleep 0.4
+[ "$(volume o7)" = 50 ] || fail "the wheel over no microphone moved the output to $(volume o7)"
+
+# the sound system gone, and back: said in the tab, nothing to act on, and found again by itself
+kill "$(cat "$dir/pulse.pid")"
+until_ "no sound system" 0 of icon
+until_ "nothing to press but the mixer" 0 has 'out.'
+# on its words, "No sound system"
+point "to $kx 42"
+point "wheel -1"
+point rdown
+point rup
+key -k m -k Left
+"${private[@]}" pipewire-pulse >>"$dir/pulse.log" 2>&1 &
+for _ in $(seq 100); do pactl info >/dev/null 2>&1 && break; sleep 0.1; done
+device output spk "Test speakers" >/dev/null
+pactl set-default-sink spk
+until_ "it is found again" 1 has 'out.0 used Test speakers'
+key -k Escape
+closed "Esc closes it again"
 
 # the clock open, a press on the speaker's tab gives way to it; the mixer's key opens the console
 click 960 12
