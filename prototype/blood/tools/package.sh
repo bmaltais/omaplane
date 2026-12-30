@@ -1,24 +1,35 @@
 #!/usr/bin/env bash
-# The package of a release: builds the desk and packs it with what it reads at run time and the notices of what it
-# is made with, as build/omaplane-VERSION-x86_64.tar.gz and its .sha256. Needs what README.md's "Repeat" says.
-#   tools/package.sh VERSION
+# The Arch package of a release: builds the desk and packs it with what it reads at run time and the notices of what
+# it is made with, as build/omaplane-VERSION-1-x86_64.pkg.tar.zst and its .sha256. Needs what README.md's "Repeat"
+# says, and makepkg.
+#   tools/package.sh VERSION      # 0.1.0
 set -euo pipefail
 cd "$(dirname "$0")/.."
-version=${1:?tools/package.sh VERSION}
+export OMAPLANE_VERSION=${1:?tools/package.sh VERSION}
 root=${OMAPLANE_BLOOD:-$HOME/.local/share/omaplane-blood}
 tools/build.sh --release
-name=omaplane-$version-x86_64
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-to=$tmp/$name
-mkdir -p "$to/blood" "$to/values" "$to/notices/blood"
-install -m755 build/desk "$to/blood/omaplane"
-cp -r ../values/sets ../values/materials "$to/values/"
-install -m755 tools/package-start.sh "$to/omaplane"
-cp "$root"/blood/{LICENSE,THIRD-PARTY-NOTICES.md,UNICODE-LICENSE.txt} "$to/notices/blood/"
+export OMAPLANE_STAGE=$tmp/stage PKGDEST=$tmp/out BUILDDIR=$tmp/build
+lib=$OMAPLANE_STAGE/usr/lib/omaplane
+notices=$OMAPLANE_STAGE/usr/share/licenses/omaplane
+mkdir -p "$lib/values" "$notices/blood" "$PKGDEST" "$BUILDDIR" "$tmp/recipe"
+install -m755 build/desk "$lib/omaplane"
+cp -r ../values/sets ../values/materials "$lib/values/"
+install -Dm755 tools/package/omaplane "$OMAPLANE_STAGE/usr/bin/omaplane"
+install -Dm644 tools/package/omaplane.desktop -t "$OMAPLANE_STAGE/usr/share/applications"
+install -Dm644 tools/package/omaplane.svg -t "$OMAPLANE_STAGE/usr/share/icons/hicolor/scalable/apps"
+install -m644 "$root"/blood/{LICENSE,THIRD-PARTY-NOTICES.md,UNICODE-LICENSE.txt} "$notices/blood/"
 # the text shaders' notice, which their licence asks to go along
-sed -n '1,/^$/p' ../values/src/slug.wgsl | sed 's|^// \{0,1\}||' >"$to/notices/slug.txt"
-grep -q 'Copyright (c) 2017 Eric Lengyel' "$to/notices/slug.txt" || { echo "package: the notice of slug.wgsl is not found" >&2; exit 1; }
-echo "$version ($(git log -1 --format=%h))" >"$to/VERSION"
-tar -C "$tmp" --owner=0 --group=0 --sort=name -czf "build/$name.tar.gz" "$name"
-(cd build && sha256sum "$name.tar.gz" >"$name.tar.gz.sha256" && cat "$name.tar.gz.sha256")
+sed -n '1,/^$/p' ../values/src/slug.wgsl | sed 's|^// \{0,1\}||' >"$notices/slug.txt"
+grep -q 'Copyright (c) 2017 Eric Lengyel' "$notices/slug.txt" || { echo "package: the notice of slug.wgsl is not found" >&2; exit 1; }
+cp tools/package/PKGBUILD "$tmp/recipe/"
+as=()
+if [ "$(id -u)" = 0 ]; then # makepkg refuses root, which a container's build is
+  chown -R nobody "$tmp"
+  as=(runuser -u nobody --)
+fi
+(cd "$tmp/recipe" && "${as[@]}" env HOME="$tmp" PKGEXT=.pkg.tar.zst makepkg --force --nodeps)
+name=omaplane-$OMAPLANE_VERSION-1-x86_64.pkg.tar.zst
+cp "$PKGDEST/$name" build/
+(cd build && sha256sum "$name" >"$name.sha256" && cat "$name.sha256")

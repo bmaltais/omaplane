@@ -16,13 +16,13 @@ Working name. A real-time UI engine that draws interface elements as lit 3D obje
 
 Made for [Omarchy](https://omarchy.org) (Arch Linux, Hyprland), with a Vulkan 1.3 card. Other systems are not supported.
 
-**The release:** take `omaplane-VERSION-x86_64.tar.gz` from the [releases](https://github.com/bmaltais/omaplane/releases), then
+**Install:** download `omaplane-VERSION-1-x86_64.pkg.tar.zst` from the [latest release](https://github.com/bmaltais/omaplane/releases/latest), then
 
 ```sh
-sha256sum -c omaplane-*.tar.gz.sha256
-tar -xzf omaplane-*.tar.gz
-omaplane-*-x86_64/omaplane
+sudo pacman -U ~/Downloads/omaplane-*-x86_64.pkg.tar.zst
 ```
+
+pacman adds the libraries that are missing, and omaplane is in the app menu (or type `omaplane`). The mixing console, the weather and the glowing cube are part of it; the weather needs the internet and no account. A new version installs the same way; `sudo pacman -R omaplane` removes it.
 
 **From source** (what the machine needs is in [prototype/blood/README.md](prototype/blood/README.md)):
 
