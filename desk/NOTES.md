@@ -168,6 +168,19 @@ any wait for the card to be done with the picture before, which is why it is hig
 others (which view's picture goes first decides who waits). With three views the pictures are those of the
 view that is dragged. The first session of a run holds some 45 MiB more in memory.
 
+## Numbers after the engine's move (2026-12-30, `tools/measure.sh`)
+
+The same scene, computer and settings, with `engine/` a package of its own and the desk drawing by `Scene.send`.
+
+| Drawing, views | processor us, median, runs 1 and 2 | before | card memory MiB | start ms |
+|---|---|---|---|---|
+| Everyday, 1 | 1258, 1218 | 1255, 1243 | 628 | 234, 238 |
+| Everyday, 3 | 4889, 4890 | 4918, 4858 | 1380 | 240, 245 |
+| Movie, 1 | 1244, 1224 | 1265, 1257 | 664 | 243, 248 |
+| Movie, 3 | 1258, 1255 | 1250, 1247 | 1482 | 250, 254 |
+
+No slower: all within what two runs differ by. Binary 7.17 MB (7.18), clean build 7.2 s (6.5; one build each).
+
 ## Before the project moves over
 
 The plane hosts ordinary Linux apps, so the program must be a Wayland compositor. Rust has Smithay; no counterpart
