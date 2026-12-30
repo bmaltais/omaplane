@@ -1,0 +1,182 @@
+/// Many copies of a thing's shapes on the card (shaders/copies.wgsl), and what a model's sun sees: a depth
+/// picture for each thing that has one, drawn anew when the model, its copies or the way to that sun change.
+namespace engine.ffi
+
+/// The places of one thing's copies, twelve floats each (brought_send.blood packs them), and of all things.
+const SLOT_PLACE_BYTES: u64 = 20000 * 64
+const PLACE_BYTES: u64 = 8 * SLOT_PLACE_BYTES
+/// Words of one shape's record: its triangles (first index, how many, first vertex), its coarse ones the same,
+/// its first place, how many, and how tall a usual copy of it is (thousandths of a half size).
+const HERD: u64 = 9
+const MOST_HERDS: u64 = thing.kind.MOST_SHAPES
+/// Texels across and down what a model's sun sees (rich.wgsl's SHADE_SIDE), 16 bits a texel.
+const SHADE_SIDE: u32 = 2048
+const DEPTH16: u32 = 124
+/// Copies no taller than this on screen are drawn coarse; not at all under the second (tenths of a px).
+const COARSE_UNDER: u64 = 200
+const NONE_UNDER: u64 = 15
+
+fn places_at() -> u64 { BLOCK_BYTES + MODEL_VERTEX_BYTES + MODEL_INDEX_BYTES + MODEL_SKIN_BYTES }
+/// Where the coats start: after all the places.
+fn coats_at() -> u64 { places_at() + PLACE_BYTES }
+
+/// The pipelines of the copies and of what a model's sun sees; `rich_layout` and the module are the models'.
+/// False when there is no room for one.
+fn Card.copy_pipes(c: Card, mut m: Models, module: u64) -> bool needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
+    reset(c.pad)
+    let attributes = solid_attributes()
+    attributes[2] = VertexAttribute { location: 2, binding: 0, format: 106, offset: 24 }
+    let more: Option<VertexAttribute> = .Some(VertexAttribute { location: 3, binding: 0, format: 100, offset: 36 })
+    let shape = Shape { module, vs: c"vs_copy".as_ptr(), fs: c"fs_copy".as_ptr(), layout: m.rich_layout, n: 9, attributes, blend: 0, write_depth: true, compare: 6, cover: false, stride: 40, more, streams: [12, 64], instanced: 2 }
+    shape.rest[0] = VertexAttribute { location: 4, binding: 1, format: 106, offset: 0 }
+    // R32G32B32A32_SFLOAT
+    for k in 0..4u64 { shape.rest[1 + k] = VertexAttribute { location: 5 + k.to_u32(), binding: 2, format: 109, offset: 16 * k.to_u32() } }
+    m.copy = c.pipeline(shape)
+    m.marked[2] = c.mark_pipes(shape)
+    let bare = Shape { vs: c"vs_shade".as_ptr(), fs: c"fs_shade".as_ptr(), n: 1, depth_only: DEPTH16, ..shape }
+    m.shade = c.pipeline(bare)
+    let placed = solid_attributes()
+    placed[1] = VertexAttribute { location: 5, binding: 2, format: 109, offset: 0 }
+    placed[2] = VertexAttribute { location: 6, binding: 2, format: 109, offset: 16 }
+    m.shade_copy = c.pipeline(Shape { vs: c"vs_shade_copy".as_ptr(), n: 3, attributes: placed, ..bare })
+    m.copy != 0 && m.shade != 0 && m.shade_copy != 0
+}
+
+/// A depth picture `side` across that is drawn into (32) and read (4).
+fn Card.depth_picture(c: Card, side: u32) -> Option<Picture> needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
+    c.image(DEPTH16, [side, side], 1, 0, 1, 36, DEPTH)
+}
+
+/// The places of the copies of the thing in `slot`, and where its shapes' triangles lie.
+fn Card.write_places(mut c: Card, slot: u32, words: [f32]) -> bool needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
+    if words.is_empty() { return true }
+    if slot >= 8 || words.len() * 4 > SLOT_PLACE_BYTES || !c.ready_models() { return false }
+    c.idle_all()
+    c.shade_all(1u32 << slot)
+    let _ = Mem.from_f32(c.models.mapped + places_at() + slot.to_u64() * SLOT_PLACE_BYTES, words, words.len() * 4)
+    true
+}
+
+fn Card.write_herds(mut c: Card, slot: u32, words: [u32]) -> bool {
+    if slot >= 8 || words.len() > HERD * MOST_HERDS { return false }
+    if c.models.buffer == 0 { return words.is_empty() }
+    let at = slot.to_u64()
+    c.models.herd_n[at] = (words.len() / HERD).to_u32()
+    for i in 0..words.len() { c.models.herds[at * HERD * MOST_HERDS + i] = words[i] }
+    c.shade_all(1u32 << slot)
+    true
+}
+
+/// Says which body the shapes that follow are of (copies.wgsl's `whose`).
+fn Card.tell_whose(c: Card, i: u32) needs { Vk, Mem, std.Unsafe } {
+    let word = keep(c.pad, [c.instance_of(i)])
+    // the vertex stage (1)
+    Vk.push_constants(c.t.cb, c.models.rich_layout, 1, 0, 4, word)
+}
+
+/// The places of body `i`'s slot as the third stream.
+fn Card.bind_places(c: Card, slot: u64) needs { Vk, Mem, std.Unsafe } {
+    let buffers = keep(c.pad, [c.models.buffer])
+    let offsets = keep(c.pad, [places_at() + slot * SLOT_PLACE_BYTES])
+    Vk.bind_vertices(c.t.cb, 2, 1, buffers, offsets)
+}
+
+/// Draws the shapes of `slot` with the pipeline bound. `half_px`: how many px a half size is on screen (0: all
+/// coarse, as the sun sees them).
+fn Card.draw_herds(c: Card, slot: u64, half_px: u32) needs { Vk } {
+    for k in 0..c.models.herd_n[slot].to_u64() {
+        let at = slot * HERD * MOST_HERDS + k * HERD
+        let h = c.models.herds
+        let count = h[at + 7]
+        if count == 0 { continue }
+        // tenths of a px
+        let tall = h[at + 8].to_u64() * half_px.to_u64() / 100
+        if half_px != 0 && tall < NONE_UNDER { continue }
+        let coarse = h[at + 4] > 0 && tall < COARSE_UNDER
+        let tri: u64 = if coarse { at + 3 } else { at }
+        Vk.draw_indexed(c.t.cb, h[tri + 1], count, h[tri], h[tri + 2].to_i32(), h[at + 6])
+    }
+}
+
+/// Body `i`'s copies, after its model (whose rich pipeline's sets stay bound).
+fn Card.draw_copies(c: Card, i: u32) needs { Vk, Mem, std.Unsafe } {
+    let slot = (c.draws_of(i, 0) - 1).to_u64()
+    if c.models.herd_n[slot] == 0 { return }
+    Vk.bind_pipeline(c.t.cb, 0, c.models.copy)
+    c.tell_whose(i)
+    c.bind_places(slot)
+    c.draw_herds(slot, c.draws_of(i, 13))
+}
+
+/// The depth picture of what each model's sun sees, for those that are due.
+fn Card.draw_shades(mut c: Card) needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
+    for i in 0..c.t.n_things {
+        if c.draws_of(i, 14) == 0 || !c.draws_model(i) || c.models.shade == 0 { continue }
+        let slot = (c.draws_of(i, 0) - 1).to_u64()
+        let bit = 1u32 << slot.to_u32()
+        if c.t.shade_due & bit == 0 && c.t.shades[slot].image != 0 { continue }
+        if !c.ready_shade(slot) { continue }
+        c.draw_shade(i, slot)
+        c.t.shade_due &= ~bit
+    }
+}
+
+/// The depth picture of `slot`, made when it is first needed; false when there is no room, and then the model has
+/// its ground's own shade alone.
+fn Card.ready_shade(mut c: Card, slot: u64) -> bool needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
+    if c.t.shades[slot].image != 0 { return true }
+    if c.t.dress_pool == 0 { return false }
+    let what = c.mine(SHADES - slot)
+    if !c.may(what, SHADE_SIDE, SHADE_SIDE) { return false }
+    let .Some(made) = c.depth_picture(SHADE_SIDE) else {
+        c.refuse(what, SHADE_SIDE, SHADE_SIDE, "the shadows a model's copies throw")
+        return false
+    }
+    c.t.shades[slot] = made
+    // nothing is in flight that reads the set: it is this target's, and its frame is being made
+    c.turn(made.image, DEPTH, UNDEFINED, GENERAL)
+    c.write_dress(slot)
+    true
+}
+
+fn Card.draw_shade(c: Card, i: u32, slot: u64) needs { Vk, Mem, std.Unsafe } {
+    reset(c.pad)
+    // loaded cleared to 0, which is as far from the sun as there is
+    let depth = keep(c.pad, AttachmentInfo {
+        sType: 1000044001, pNext: 0, imageView: c.t.shades[slot].view, imageLayout: GENERAL, resolveMode: 0, resolveImageView: 0
+        resolveImageLayout: UNDEFINED, loadOp: CLEAR, storeOp: STORE, clearValue: [0.0, 0.0, 0.0, 0.0]
+    })
+    let info = keep(c.pad, RenderingInfo {
+        sType: 1000044000, pNext: 0, flags: 0, renderArea: [0, 0, SHADE_SIDE, SHADE_SIDE], layerCount: 1, viewMask: 0
+        colorAttachmentCount: 0, pColorAttachments: 0, pDepthAttachment: depth, pStencilAttachment: 0
+    })
+    c.after_all()
+    Vk.begin_rendering(c.t.cb, info)
+    let side = SHADE_SIDE.to_f32()
+    let viewport = keep(c.pad, Viewport { x: 0.0, y: 0.0, width: side, height: side, minDepth: 0.0, maxDepth: 1.0 })
+    let scissor = keep(c.pad, Scissor { offset: [0, 0], extent: [SHADE_SIDE, SHADE_SIDE] })
+    Vk.set_viewport(c.t.cb, 0, 1, viewport)
+    Vk.set_scissor(c.t.cb, 0, 1, scissor)
+    // the desk's for the rich words
+    let sets = keep(c.pad, [c.t.set, c.models.set])
+    Vk.bind_sets(c.t.cb, 0, c.models.rich_layout, 0, 2, sets, 0, 0)
+    c.bind_streams()
+    c.tell_whose(i)
+    Vk.bind_pipeline(c.t.cb, 0, c.models.shade)
+    Vk.draw_indexed(c.t.cb, c.draws_of(i, 3), 1, c.draws_of(i, 2), c.draws_of(i, 4).to_i32(), 0)
+    if c.models.herd_n[slot] > 0 {
+        Vk.bind_pipeline(c.t.cb, 0, c.models.shade_copy)
+        c.bind_places(slot)
+        c.draw_herds(slot, 0)
+    }
+    Vk.bind_pipeline(c.t.cb, 0, c.models.shade)
+    c.draw_fittings(i, 0)
+    Vk.end_rendering(c.t.cb)
+    c.after_all()
+}
+
+fn Card.destroy_copies(c: Card, m: Models) needs { Vk } {
+    for pipeline in [m.copy, m.shade, m.shade_copy] {
+        if pipeline != 0 { Vk.destroy_pipeline(c.device, pipeline, 0) }
+    }
+}

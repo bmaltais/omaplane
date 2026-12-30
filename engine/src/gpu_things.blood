@@ -1,0 +1,199 @@
+/// Lamps and things on the card: what they are sent (shaders/lamp.wgsl's Room, shaders/thing.wgsl's Bodies), the
+/// second set of pipelines that draws while a lamp is on, and the things themselves, over the two layers and the
+/// apps. Nothing of this exists until a lamp or a thing does, and without a lamp the first pipelines draw; so
+/// they do when there is no room for these, and the things are not seen.
+namespace engine.ffi
+
+/// As many things and lamps as the card has room for.
+pub const MOST_THINGS: u64 = 8
+pub const MOST_LAMPS: u64 = 8
+/// The strength of a lamp at 100 % brightness.
+pub const LAMP_STRENGTH: f32 = 1.5
+/// A body's words in shaders/thing.wgsl's `Bodies`, after a head of eight.
+const BODY_WORDS: u64 = 28
+
+/// A lamp as it lights: `colour` is linear with its largest part 1.
+@derive(Copy)
+pub struct Lamp { at: [f32; 3], colour: [f32; 3], strength: f32, reach: f32 }
+
+/// shaders/lamp.wgsl's Room: the lamps. What stands before them is every object's solid (sun.blood).
+pub fn room_words(lamps: [Lamp]) -> Vec<f32> {
+    let out: Vec<f32> = [lamps.len().to_f32(), 0.0, 0.0, 0.0]
+    for i in 0..MOST_LAMPS {
+        let l = if i < lamps.len() { lamps[i] } else { Lamp { at: [0.0, 0.0, 0.0], colour: [0.0, 0.0, 0.0], strength: 0.0, reach: 0.0 } }
+        for v in [l.at[0], l.at[1], l.at[2], l.reach, l.colour[0], l.colour[1], l.colour[2], l.strength] { out.push(v) }
+    }
+    out
+}
+
+/// The head of shaders/thing.wgsl's `Bodies`: the eye and how many bodies follow, the farthest first.
+pub fn bodies_head(eye: [f32; 3], n: u64) -> Vec<f32> { [eye[0], eye[1], eye[2], 0.0, n.to_f32(), 0.0, 0.0, 0.0].to_vec() }
+
+/// One body: the rows that take a way of the world into its own, its middle and half its size, eight numbers of
+/// its form (a shape: from, to, how far between, pointed, its colour and glow; a model: its version, two 0,
+/// pointed, four 0), its block (the thing's slot and one; 0: it has none), whether a model is there (1), and how
+/// far that reaches from its upright axis (0: it is not upright).
+pub fn body_push(mut out: Vec<f32>, rows: [f32; 9], at: [f32; 3], half: f32, form: [f32; 8], block: u32, model: u32, wide: f32) {
+    for r in 0..3u64 { for v in [rows[3 * r], rows[3 * r + 1], rows[3 * r + 2], 0.0] { out.push(v) } }
+    for v in [at[0], at[1], at[2], half] { out.push(v) }
+    for v in form { out.push(v) }
+    for v in [0.0f32, block.to_f32(), model.to_f32(), wide] { out.push(v) }
+}
+
+/// The words filled up to the whole block.
+pub fn bodies_whole(move out: Vec<f32>) -> Vec<f32> {
+    let size = 8 + MOST_THINGS * BODY_WORDS
+    out.reserve(size - out.len())
+    while out.len() < size { out.push(0.0) }
+    out
+}
+
+/// The bytes of the two blocks (`room_words`, `bodies_head`).
+const ROOM_BYTES: u64 = 68 * 4
+const BODIES_BYTES: u64 = 232 * 4
+
+pub service Things {
+    fn room(g: u64, words: [f32])
+    /// `draws`: sixteen numbers a body (thing_light.blood), what it draws of its own.
+    fn bodies(g: u64, words: [f32], draws: [u32], count: u32)
+    /// What is outlined, two numbers each (outline.blood): the group of its triangles in the mesh and its place
+    /// among the bodies, plus one; 0 for none of either.
+    fn marks(g: u64, words: [u32])
+    /// All models' vertices (ten numbers each), indices, places in pictures and coats; false when there is no
+    /// room for them.
+    fn model_mesh(g: u64, verts: [f32], index: [u32], skin: [f32], coat: [f32]) -> bool
+    /// The fittings of the thing in `slot`, apart from the models, so that they are new at little cost.
+    fn fittings(g: u64, slot: u32, verts: [f32], index: [u32]) -> bool
+    /// The pictures of the thing in `slot` (none: those it had are freed): `colour` is layer after layer of `w`
+    /// by `h`, `lies` the same or empty. False when there is no room.
+    fn pictures(g: u64, slot: u32, w: u32, h: u32, colour: [u8], lies: [u8]) -> bool
+    /// The places of the copies of the thing in `slot` (sixteen floats each), and its shapes' records
+    /// (gpu_copies.blood); false when there is no room.
+    fn places(g: u64, slot: u32, words: [f32]) -> bool
+    fn herds(g: u64, slot: u32, words: [u32]) -> bool
+    /// Words of the block of the thing in `slot`, from word `at`; false when there is no room for the blocks.
+    fn block(g: u64, slot: u32, at: u64, words: [f32]) -> bool
+}
+
+pub layer Things.Vulkan: Things needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
+    fn room(g: u64, words: [f32]) {
+        let .Some(c) = std.hot.try_box_take<Card>(g) else { return }
+        let _ = Mem.from_f32(c.region(ROOM, 0, words.len() * 4, true), words, words.len() * 4)
+        c.t.lamps = words.len() > 0 && words[0] > 0.5
+        let _ = std.hot.try_box_put(g, move c)
+    }
+    fn bodies(g: u64, words: [f32], draws: [u32], count: u32) {
+        let .Some(c) = std.hot.try_box_take<Card>(g) else { return }
+        // the picture of the plane under them stays as it is
+        let _ = Mem.from_f32(c.region(BODIES, 0, words.len() * 4, false), words, words.len() * 4)
+        c.t.n_things = count
+        c.t.draws.clear()
+        for w in draws { c.t.draws.push(w) }
+        let _ = std.hot.try_box_put(g, move c)
+    }
+    fn pictures(g: u64, slot: u32, w: u32, h: u32, colour: [u8], lies: [u8]) -> bool {
+        let .Some(c) = std.hot.try_box_take<Card>(g) else { return false }
+        let ok = c.wear(slot, w, h, colour, lies)
+        let _ = std.hot.try_box_put(g, move c)
+        ok
+    }
+    fn marks(g: u64, words: [u32]) {
+        let .Some(c) = std.hot.try_box_take<Card>(g) else { return }
+        c.t.marks.clear()
+        for w in words { c.t.marks.push(w) }
+        let _ = std.hot.try_box_put(g, move c)
+    }
+    fn fittings(g: u64, slot: u32, verts: [f32], index: [u32]) -> bool {
+        let .Some(c) = std.hot.try_box_take<Card>(g) else { return false }
+        let ok = c.write_fittings(slot, verts, index)
+        let _ = std.hot.try_box_put(g, move c)
+        ok
+    }
+    fn model_mesh(g: u64, verts: [f32], index: [u32], skin: [f32], coat: [f32]) -> bool {
+        let .Some(c) = std.hot.try_box_take<Card>(g) else { return false }
+        let ok = c.write_mesh(verts, index, skin, coat)
+        let _ = std.hot.try_box_put(g, move c)
+        ok
+    }
+    fn places(g: u64, slot: u32, words: [f32]) -> bool {
+        let .Some(c) = std.hot.try_box_take<Card>(g) else { return false }
+        let ok = c.write_places(slot, words)
+        let _ = std.hot.try_box_put(g, move c)
+        ok
+    }
+    fn herds(g: u64, slot: u32, words: [u32]) -> bool {
+        let .Some(c) = std.hot.try_box_take<Card>(g) else { return false }
+        let ok = c.write_herds(slot, words)
+        let _ = std.hot.try_box_put(g, move c)
+        ok
+    }
+    fn block(g: u64, slot: u32, at: u64, words: [f32]) -> bool {
+        let .Some(c) = std.hot.try_box_take<Card>(g) else { return false }
+        let ok = c.write_block(slot, at, words)
+        let _ = std.hot.try_box_put(g, move c)
+        ok
+    }
+}
+
+/// The pipelines beside the plain ones; 0: not made.
+@derive(Copy)
+struct LampPipes { solid: u64 = 0, ink: u64 = 0, body: u64 = 0, cast: u64 = 0, apps: AppPipes = AppPipes {} }
+
+/// Whether the lamps' pipelines draw.
+fn Card.lit(c: Card) -> bool { c.t.lamps && c.lamp.solid != 0 }
+
+/// Makes what this picture needs and does not have: all of it or, when there is no room, none.
+fn Card.ready_lamps(mut c: Card) needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
+    if (!c.t.lamps && c.t.n_things == 0) || c.lamp.solid != 0 || !c.may(LAMPS, 0, 0) { return }
+    let .Some(a) = c.apps else { return }
+    let layout = a.layout
+    let layers = c.layer_pipelines(SOLID_LAMP_SPV, INK_LAMP_SPV)
+    reset(c.pad)
+    let module = c.shader(THING_SPV)
+    // over what is there, tested against the solid layer's depth, which they leave as it is
+    let shape = Shape { module, vs: c"vs_thing".as_ptr(), fs: c"fs_thing".as_ptr(), layout: c.layout, n: 0, attributes: solid_attributes(), blend: 6, write_depth: false, compare: 6, cover: false }
+    let body = c.pipeline(shape)
+    let cast = c.pipeline(Shape { vs: c"vs_cast_thing".as_ptr(), fs: c"fs_cast_thing".as_ptr(), blend: 0, most: RG16F, ..shape })
+    Vk.destroy_shader(c.device, module, 0)
+    let lit = c"vs_app_lit".as_ptr()
+    let apps = c.app_pipelines(APP_LAMP_SPV, layout, [lit, c"fs_app_lamp".as_ptr(), lit, c"fs_app_lit_lamp".as_ptr()])
+    let made = LampPipes { solid: layers.0, ink: layers.1, body, cast, apps }
+    for pipeline in made.all() {
+        if pipeline == 0 {
+            c.destroy_pipes(made)
+            c.refuse(LAMPS, 0, 0, "the lamps and the things")
+            return
+        }
+    }
+    c.lamp = made
+    // the others' kept pictures were drawn without them
+    for i in 0..c.rest.len() { c.rest[i].still_ok = false }
+}
+
+fn LampPipes.all(p: LampPipes) -> [u64; 8] { [p.solid, p.ink, p.body, p.cast, p.apps.under, p.apps.over, p.apps.under_lit, p.apps.over_lit] }
+
+fn Card.destroy_pipes(c: Card, p: LampPipes) needs { Vk } {
+    for pipeline in p.all() {
+        if pipeline != 0 { Vk.destroy_pipeline(c.device, pipeline, 0) }
+    }
+}
+
+/// The things that are seen, the farthest first, each: its body, a shape of the desk's or a model, and what
+/// else it has of its own.
+fn Card.draw_things(c: Card) needs { Vk, Mem, std.Unsafe } {
+    if c.t.n_things == 0 || c.lamp.body == 0 { return }
+    let desk = keep(c.pad, [c.t.set])
+    Vk.bind_sets(c.t.cb, 0, c.layout, 0, 1, desk, 0, 0)
+    for i in 0..c.t.n_things {
+        if !c.draws_model(i) {
+            Vk.bind_pipeline(c.t.cb, 0, c.lamp.body)
+            Vk.draw_instances(c.t.cb, 6, 1, 0, i)
+        }
+        c.draw_own(i)
+    }
+}
+
+fn Card.drop_lamps(mut c: Card) needs { Vk } {
+    c.destroy_pipes(c.lamp)
+    c.lamp = LampPipes {}
+}

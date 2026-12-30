@@ -1,0 +1,258 @@
+/// Any part is a profile (height against distance inward from its outline) swept round a rounded rectangle,
+/// with normals from the profile. Vertices and indices go into two flat lists that are kept and refilled.
+namespace engine.mesh
+
+/// common.wgsl's VIn: position, normal, object, colour token (+64 cut) + sheet * 256 + cover * 65536 +
+/// material * 2^24.
+@repr(C) @derive(Copy)
+pub struct Vertex { pos: [f32; 3], normal: [f32; 3], obj: u32, tag: u32 }
+
+/// One ring of a profile: inward from the outline, height over the base, slope (radians, rising inward).
+@derive(Copy)
+pub struct Ring { s: f32, z: f32, a: f32 }
+
+pub struct Profile {
+    /// From the face it starts flush with to where the top begins.
+    side: Vec<Ring>
+    /// The domed or dished top, empty for a flat one.
+    top: Vec<Ring>
+}
+
+/// The highest point over the base.
+pub fn Profile.highest(p: Profile) -> f32 {
+    let z: f32 = std.f32.NEG_INFINITY
+    for g in p.side { z = std.f32.max(z, g.z) }
+    for g in p.top { z = std.f32.max(z, g.z) }
+    z
+}
+/// How far outside the outline it starts.
+pub fn Profile.out(p: Profile) -> f32 { -p.side[0].s }
+/// How far inside the outline its turned edge ends.
+pub fn Profile.inward(p: Profile) -> f32 { p.side[p.side.len() - 1].s }
+
+const QUARTER: f32 = 1.5707964
+
+fn turn_height(f: f32, e: f32, peak: f32, a: f32) -> f32 {
+    f * std.f32.signum(a) * (1.0 - std.f32.cos(a)) + e * std.f32.signum(peak - a) * (std.f32.cos(a) - std.f32.cos(peak))
+}
+
+/// `rise` over the base (negative: below), concave `fillet` at the foot, rounding of the `edge`, `dome` of the
+/// middle against the rim (negative: dished), `half` the outline's lesser half size. `n` steps per arc.
+pub fn profile(rise: f32, fillet: f32, edge: f32, dome_in: f32, half: f32, n: u64) -> Profile {
+    let high = std.f32.abs(rise)
+    let e = std.f32.max(std.f32.min(std.f32.min(edge, high), half * 0.9), 0.0)
+    let f = std.f32.max(std.f32.min(std.f32.min(fillet, high), half), 0.0)
+    let dome = std.f32.max(std.f32.min(dome_in, high * 0.8), -high * 0.8)
+    let dished = dome < 0.0 && rise > 0.0
+    let span = std.f32.max(half - e * 0.7, 2.0)
+    let hollow = dome
+    let phi = std.f32.atan(2.0 * dome / span)
+    if dished {
+        for _ in 0..3 {
+            hollow = std.f32.min(dome + e * (1.0 - std.f32.cos(phi)), 0.0)
+            phi = std.f32.atan(2.0 * hollow / span)
+        }
+    }
+    // the slope at which the edge hands over to the dome is `phi`; the rise is reached at the crest
+    let peak = if dished { 0.0 } else { phi }
+    let a: f32 = 0.0
+    let straight: f32 = 0.0
+    if f + e < 0.001 {
+        a = std.f32.copysign(QUARTER, rise)
+        straight = high
+    } else if rise >= turn_height(f, e, peak, QUARTER) {
+        a = QUARTER
+        straight = rise - turn_height(f, e, peak, QUARTER)
+    } else if rise <= turn_height(f, e, peak, -QUARTER) {
+        a = -QUARTER
+        straight = turn_height(f, e, peak, -QUARTER) - rise
+    } else {
+        let lo = -QUARTER
+        let hi = QUARTER
+        for _ in 0..30 {
+            let mid = (lo + hi) * 0.5
+            if turn_height(f, e, peak, mid) < rise { lo = mid } else { hi = mid }
+        }
+        a = (lo + hi) * 0.5
+    }
+    let side: Vec<Ring> = Vec.with_capacity(2 * n + 2)
+    let start = -f * std.f32.abs(std.f32.sin(a))
+    for k in 0..=n {
+        let t = a * k.to_f32() / n.to_f32()
+        side.push(Ring { s: start + f * std.f32.abs(std.f32.sin(t)), z: f * std.f32.signum(a) * (1.0 - std.f32.cos(t)), a: t })
+    }
+    let foot = side[n].z + straight * std.f32.signum(a)
+    side.push(Ring { s: 0.0, z: foot, a })
+    for k in 1..=n {
+        let t = a + (phi - a) * k.to_f32() / n.to_f32()
+        side.push(Ring { s: e * std.f32.abs(std.f32.sin(t) - std.f32.sin(a)), z: foot + e * std.f32.signum(phi - a) * (std.f32.cos(a) - std.f32.cos(t)), a: t })
+    }
+    let join = side[side.len() - 1]
+    let top: Vec<Ring> = []
+    if std.f32.abs(hollow) > 0.01 && half - join.s > 0.5 {
+        let len = half - join.s
+        for k in 0..=n {
+            let u = k.to_f32() / n.to_f32()
+            top.push(Ring { s: join.s + len * u, z: join.z + hollow * (1.0 - (1.0 - u) * (1.0 - u)), a: std.f32.atan(2.0 * hollow * (1.0 - u) / len) })
+        }
+    }
+    Profile { side, top }
+}
+
+/// The outline at `s` inward. Offsets outward are exact; inward the corners stay round, fading.
+pub fn contour(r: engine.geom.Rect, radius_in: f32, s_in: f32) -> (engine.geom.Rect, f32) {
+    let s = std.f32.min(s_in, r.half_least())
+    let radius = std.f32.max(std.f32.min(radius_in, r.half_least()), 0.0)
+    let inner = r.grow(-s)
+    let at = if s <= 0.0 { radius - s } else if radius > 0.0 { radius * std.f32.exp(-s / radius) } else { 0.0 }
+    (inner, std.f32.max(std.f32.min(at, inner.half_least()), 0.0))
+}
+
+/// The centre of corner `c` of a rounded rectangle.
+@inline
+fn corner(r: engine.geom.Rect, radius: f32, c: u64) -> (f32, f32) {
+    (if c < 2 { r.x + r.w - radius } else { r.x + radius }, if c == 1 || c == 2 { r.y + r.h - radius } else { r.y + radius })
+}
+
+pub struct Mesh {
+    verts: Vec<Vertex>
+    index: Vec<u32>
+    obj: u32
+    tag: u32
+    /// The glass cover what is built now lies under, and the number of the material it is made of.
+    under: u32
+    mat: u32
+    /// The materials of a raised face and of a groove, where nothing else is said (look.blood).
+    panel: u32 = 0
+    well: u32 = 0
+    /// The directions round an outline cut in `n` steps a corner, (cos, sin), four corners of n + 1; by n,
+    /// filled when first asked for and kept.
+    turns: Vec<Vec<[f32; 2]>>
+    /// Screen pixels a unit, for how finely curves are cut (at least 1).
+    detail: f32
+}
+
+pub fn Mesh.new() -> Mesh {
+    let turns: Vec<Vec<[f32; 2]>> = []
+    for _ in 0..=MOST_STEPS { turns.push([]) }
+    Mesh { verts: Vec.with_capacity(32768), index: Vec.with_capacity(131072), obj: 0, tag: 0, under: 0, mat: 0, turns, detail: 1.0 }
+}
+fn Mesh.table(mut m: Mesh, n: u64) {
+    if !m.turns[n].is_empty() { return }
+    for c in 0..4u64 {
+        for k in 0..=n {
+            let from = c.to_f32() * 90.0 - 90.0
+            let rad = (from + k.to_f32() * 90.0 / n.to_f32()) * std.f32.PI / 180.0
+            let at: [f32; 2] = [std.f32.cos(rad), std.f32.sin(rad)]
+            m.turns[n].push(at)
+        }
+    }
+}
+pub fn Mesh.clear(mut m: Mesh) {
+    m.verts.clear()
+    m.index.clear()
+    m.under = 0
+    m.mat = 0
+}
+pub fn Mesh.of(mut m: Mesh, sheet: u32, obj: u32, token: u32) {
+    m.obj = obj
+    m.tag = token | (sheet << 8)
+    m.mat = m.made(token)
+}
+/// The material of a face of colour `token` that names none.
+pub fn Mesh.made(m: Mesh, token: u32) -> u32 { if token == engine.palette.RAISED { m.panel } else if token == engine.palette.WELL { m.well } else { 0 } }
+/// Cut away where things sit in this face.
+pub fn Mesh.cut(mut m: Mesh) { m.tag |= 64 }
+
+/// How finely a corner is cut.
+pub fn Mesh.corners_for(m: Mesh, radius: f32) -> u64 { std.f32.clamp(std.f32.sqrt(radius * m.detail) * 3.0, 6.0, MOST_STEPS.to_f32()).to_u64() }
+/// Steps of an arc of a profile.
+pub fn Mesh.steps(m: Mesh) -> u64 { std.f32.clamp(6.0 * std.f32.sqrt(m.detail), 6.0, 14.0).to_u64() }
+const MOST_STEPS: u64 = 48
+
+pub fn Mesh.push(mut m: Mesh, pos: [f32; 3], normal: [f32; 3]) -> u32 {
+    let tag = m.tag | (m.under << 16) | (m.mat << 24)
+    m.verts.push(Vertex { pos, normal, obj: m.obj, tag })
+    (m.verts.len() - 1).to_u32()
+}
+pub fn Mesh.tri_index(mut m: Mesh, a: u32, b: u32, c: u32) {
+    m.index.push(a)
+    m.index.push(b)
+    m.index.push(c)
+}
+/// A four-cornered piece with a normal at each corner.
+pub fn Mesh.quad(mut m: Mesh, p: [[f32; 3]; 4], n: [[f32; 3]; 4]) {
+    let i = m.push(p[0], n[0])
+    m.push(p[1], n[1])
+    m.push(p[2], n[2])
+    m.push(p[3], n[3])
+    m.tri_index(i, i + 1, i + 2)
+    m.tri_index(i, i + 2, i + 3)
+}
+/// A flat face.
+pub fn Mesh.face(mut m: Mesh, r: engine.geom.Rect, radius: f32, z: f32) {
+    let n = m.corners_for(radius)
+    m.table(n)
+    let rad = std.f32.max(std.f32.min(radius, r.half_least()), 0.0)
+    let mid = m.push([r.cx(), r.cy(), z], [0.0, 0.0, 1.0])
+    let first = mid + 1
+    for c in 0..4u64 {
+        let at = corner(r, rad, c)
+        for k in 0..=n {
+            let t = m.turns[n][c * (n + 1) + k]
+            m.push([at.0 + rad * t[0], at.1 + rad * t[1], z], [0.0, 0.0, 1.0])
+        }
+    }
+    let count = (4 * (n + 1)).to_u32()
+    for i in 0..count { m.tri_index(mid, first + i, first + (i + 1) % count) }
+}
+/// The bands between rings of a profile swept round an outline, over `base`.
+pub fn Mesh.sweep(mut m: Mesh, r: engine.geom.Rect, radius: f32, base: f32, rings: [Ring]) {
+    if rings.len() == 0 { return }
+    let n = m.corners_for(radius + std.f32.max(-rings[0].s, 0.0))
+    m.table(n)
+    let count = (4 * (n + 1)).to_u32()
+    let prev: u32 = 0
+    for at in 0..rings.len() {
+        let g = rings[at]
+        let ring = contour(r, radius, g.s)
+        let sin = std.f32.sin(g.a)
+        let cos = std.f32.cos(g.a)
+        let first = m.verts.len().to_u32()
+        let tag = m.tag | (m.under << 16) | (m.mat << 24)
+        let obj = m.obj
+        m.verts.reserve(count.to_u64())
+        let turns = m.turns[n].view_of()
+        for c in 0..4u64 {
+            let mid = corner(ring.0, ring.1, c)
+            let from = c * (n + 1)
+            for t in turns[from..from + n + 1] {
+                m.verts.push(Vertex { pos: [mid.0 + ring.1 * t[0], mid.1 + ring.1 * t[1], base + g.z], normal: [t[0] * sin, t[1] * sin, cos], obj, tag })
+            }
+        }
+        if at > 0 {
+            for i in 0..count {
+                let j = (i + 1) % count
+                m.tri_index(prev + i, prev + j, first + i)
+                m.tri_index(first + i, prev + j, first + j)
+            }
+        }
+        prev = first
+    }
+}
+/// A level band from the outline grown by `out` to the outline grown by `inner`.
+pub fn Mesh.band(mut m: Mesh, r: engine.geom.Rect, radius: f32, z: f32, out: f32, inner: f32) {
+    let rings: [Ring; 2] = [Ring { s: -out, z: 0.0, a: 0.0 }, Ring { s: -inner, z: 0.0, a: 0.0 }]
+    m.sweep(r, radius, z, rings)
+}
+/// The sides and top of a body.
+pub fn Mesh.body(mut m: Mesh, r: engine.geom.Rect, radius: f32, base: f32, p: Profile) {
+    m.sweep(r, radius, base, p.side.view_of())
+    if p.top.is_empty() {
+        let end = p.side[p.side.len() - 1]
+        let flat = contour(r, radius, end.s)
+        m.face(flat.0, flat.1, base + end.z)
+    } else {
+        m.sweep(r, radius, base, p.top.view_of())
+    }
+}

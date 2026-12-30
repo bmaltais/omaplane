@@ -1,0 +1,524 @@
+/// What the card has of each thing's own parts, packed (shaders/model.wgsl's `Slot`): a block for each thing,
+/// written part by part as versions change, and all their triangles in one stretch.
+namespace engine.brought
+
+/// Where each part of a block starts, in words (model.wgsl's `Slot`, gpu_models.blood's SLOT_WORDS).
+pub const HEAD_AT: u64 = 0
+const BALLS_AT: u64 = 64
+const SOFT_AT: u64 = 128
+const FALLS_AT: u64 = 1088
+const GLYPHS_AT: u64 = 1152
+const HEIGHTS_AT: u64 = 13440
+pub const RICH_AT: u64 = 50304
+const AROUND_AT: u64 = 50368
+pub const SWING_AT: u64 = 99520
+const UNLIT_AT: u64 = 99528
+/// The room the card has for the triangles of all models together, and of the fittings of each thing after them
+/// (gpu_models.blood).
+const CARD_VERTICES: u64 = 336000
+const CARD_INDICES: u64 = 1008000
+/// The weight words are written in.
+const WORD_WEIGHT: u32 = 600
+/// How long a refused picture is not asked of the card again, ns.
+const PICTURES_AGAIN: u64 = 2000000000
+
+/// Where a thing is and how it is lit in a picture: which of the own parts are its, where its frame lies, its
+/// clock, which its falling drops go by, and how much of the daylight its model gets (0 to 1).
+@derive(Copy)
+pub struct Posed { own: u64, frame: Frame, clock: f32, day: f32 }
+
+/// What a picture is lit and seen by: the way to the sun in the plane, the eye, and the ink that words are written
+/// in (linear).
+@derive(Copy)
+pub struct Light { sun: [f32; 3], eye: [f32; 3], ink: [f32; 3] }
+
+fn filled(move words: Vec<f32>, to: u64) -> Vec<f32> {
+    words.reserve(to - std.num.min(words.len(), to))
+    while words.len() < to { words.push(0.0) }
+    words
+}
+
+fn soft_words(soft: [thing.kind.Soft]) -> Vec<f32> {
+    let out: Vec<f32> = []
+    for s in soft {
+        for v in [s.at[0], s.at[1], s.at[2], s.density, s.radii[0], s.radii[1], s.radii[2], s.seed, s.colour[0], s.colour[1], s.colour[2], 0.0, s.base, s.billows, s.streaks, s.clears, s.pin[0], s.pin[1], s.pin[2], 0.0] { out.push(v) }
+    }
+    filled(move out, thing.kind.MOST_SOFT * 20)
+}
+
+/// The middle and radius of the ball round all the soft bodies.
+fn around_soft(soft: [thing.kind.Soft]) -> [f32; 4] {
+    if soft.is_empty() { return [0.0, 0.0, 0.0, 0.0] }
+    let lo: [f32; 3] = [std.f32.MAX, std.f32.MAX, std.f32.MAX]
+    let hi: [f32; 3] = [-std.f32.MAX, -std.f32.MAX, -std.f32.MAX]
+    for s in soft {
+        for k in 0..3u64 {
+            lo[k] = std.f32.min(lo[k], s.at[k] - s.radii[k])
+            hi[k] = std.f32.max(hi[k], s.at[k] + s.radii[k])
+        }
+    }
+    let mid: [f32; 3] = [0.5 * (lo[0] + hi[0]), 0.5 * (lo[1] + hi[1]), 0.5 * (lo[2] + hi[2])]
+    let r: f32 = 0.0
+    for s in soft {
+        let d = std.f32.hypot(std.f32.hypot(s.at[0] - mid[0], s.at[1] - mid[1]), s.at[2] - mid[2])
+        r = std.f32.max(r, d + std.f32.max(s.radii[0], std.f32.max(s.radii[1], s.radii[2])))
+    }
+    [mid[0], mid[1], mid[2], r]
+}
+
+fn fall_words(drops: [thing.kind.Drops]) -> Vec<f32> {
+    let out: Vec<f32> = []
+    for d in drops {
+        for v in [d.lo[0], d.lo[1], d.lo[2], d.count.to_f32(), d.hi[0], d.hi[1], d.hi[2], d.length, d.fall[0], d.fall[1], d.fall[2], d.size, d.colour[0], d.colour[1], d.colour[2], 0.0] { out.push(v) }
+    }
+    filled(move out, thing.kind.MOST_FALLS * 16)
+}
+
+fn ball_words(lamps: [thing.kind.Lamp]) -> Vec<f32> {
+    let out: Vec<f32> = []
+    for l in lamps { for v in [l.at[0], l.at[1], l.at[2], l.ball, l.colour[0], l.colour[1], l.colour[2], l.strength] { out.push(v) } }
+    filled(move out, engine.ffi.MOST_LAMPS * 8)
+}
+
+/// Of each ball the share that is not lit, below 0 when the light is on its left: 0 is a full ball.
+fn unlit_words(lamps: [thing.kind.Lamp]) -> Vec<f32> {
+    let out: Vec<f32> = []
+    for l in lamps { out.push((1.0 - std.f32.clamp(l.lit, 0.0, 1.0)) * if l.from_left { -1.0 } else { 1.0 }) }
+    filled(move out, engine.ffi.MOST_LAMPS)
+}
+
+/// One record a letter of the words: where its pen is, its two ways (half sizes a em), its outline's box and
+/// bands, and its colour. Words are centred on their place, by their width and the capitals' height.
+fn glyph_words(mut ty: engine.text.Type, words: [thing.kind.Word]) -> Vec<f32> needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+    let out: Vec<f32> = []
+    let n: u64 = 0
+    let style = ty.style(WORD_WEIGHT, false)
+    for w in words {
+        let run = ty.run(style, w.text)
+        for i in run.first..run.first + run.len {
+            let g = ty.glyphs[i.to_u64()]
+            let c = ty.outline(g.face, g.id)
+            if c.bands == 0 || n == thing.kind.MOST_LETTERS { continue }
+            n += 1
+            // in ems from the place, x along the reading and y up
+            let x = g.x - 0.5 * run.width
+            let y = -g.y - 0.5 * ty.cap
+            let right: [f32; 3] = [w.right[0] * w.size, w.right[1] * w.size, w.right[2] * w.size]
+            let up: [f32; 3] = [w.up[0] * w.size, w.up[1] * w.size, w.up[2] * w.size]
+            for k in 0..3u64 { out.push(w.at[k] + right[k] * x + up[k] * y) }
+            out.push(c.bands.to_f32())
+            for v in [right[0], right[1], right[2], c.start.to_f32(), up[0], up[1], up[2], if w.fitted { 1.0 } else { 0.0 }] { out.push(v) }
+            for v in c.bbox { out.push(v) }
+            for v in c.band { out.push(v) }
+            for v in [w.colour[0], w.colour[1], w.colour[2], if w.ink { 1.0 } else { 0.0 }] { out.push(v) }
+        }
+    }
+    out
+}
+
+/// The head of the block of thing `o`: its frame, the light that models its soft bodies and drops, its model's
+/// bounds.
+fn head_words(o: Own, at: Posed, light: Light) -> Vec<f32> {
+    let f = at.frame
+    let r = f.rows
+    let out: Vec<f32> = [r[0], r[1], r[2], 0.0, r[3], r[4], r[5], 0.0, r[6], r[7], r[8], 0.0, f.mid[0], f.mid[1], f.mid[2], f.half]
+    let day = at.day
+    let lit: f32 = if o.surroundings.is_some() { 1.0 } else { 0.0 }
+    for v in [day, at.clock, o.soft.len().to_f32(), lit] { out.push(v) }
+    // the brighter of the daylight and its strongest lamp
+    let strongest: Option<u64> = .None
+    let most = day
+    for i in 0..o.lamps.len() {
+        let l = o.lamps[i]
+        // one that reaches no further than its ball is only to be seen: it models nothing
+        if l.strength > most && l.reach > l.ball {
+            most = l.strength
+            strongest = .Some(i)
+        }
+    }
+    if strongest is .Some(i) {
+        let l = o.lamps[i]
+        for v in [l.at[0], l.at[1], l.at[2], 1.0, l.colour[0] * l.strength, l.colour[1] * l.strength, l.colour[2] * l.strength] { out.push(v) }
+    } else {
+        let sun = light.sun
+        for v in [sun[0], sun[1], sun[2], 0.0, day, day, day] { out.push(v) }
+    }
+    out.push(std.num.min(o.lamps.len(), engine.ffi.MOST_LAMPS).to_f32())
+    let lo = o.lo
+    let hi = o.hi
+    for v in [lo[0], lo[1], lo[2], 0.0, hi[0], hi[1], hi[2], o.glyphs.to_f32()] { out.push(v) }
+    let eye = f.own(light.eye)
+    for v in [eye[0], eye[1], eye[2], 0.0] { out.push(v) }
+    for v in around_soft(o.soft) { out.push(v) }
+    // the desk's ink, for the words that are written in it
+    for c in light.ink { out.push(c) }
+    out.push(0.0)
+    // the lamps that light this model alone (the desk's Room has the others)
+    let alone: u64 = 0
+    for l in o.lamps {
+        if !l.alone || l.strength <= 0.0 || alone == thing.kind.MOST_ALONE { continue }
+        alone += 1
+        for v in [l.at[0], l.at[1], l.at[2], l.reach, l.colour[0], l.colour[1], l.colour[2], engine.ffi.LAMP_STRENGTH * l.strength] { out.push(v) }
+    }
+    filled(move out, BALLS_AT - HEAD_AT)
+}
+
+/// A picture's bytes as a layer `w` by `h`: itself, or filtered between its texels to that size. `surface`: its
+/// surface instead of its colour; one without has a flat one that leaves the roughness to the vertex (alpha 0).
+fn layer(mut out: Vec<u8>, p: thing.kind.Picture, w: u32, h: u32, surface: bool) {
+    let n = w.to_u64() * h.to_u64()
+    if surface && p.surface.is_empty() {
+        for _ in 0..n { out.push_bytes([128u8, 128, 255, 0]) }
+        return
+    }
+    let from = if surface { p.surface.view_of() } else { p.colour.view_of() }
+    if p.width == w && p.height == h {
+        out.push_bytes(from)
+        return
+    }
+    // in whole numbers, and where each column comes from worked out once: this is millions of texels
+    let pw = p.width.to_u64()
+    let columns: Vec<(u64, u64, u32)> = Vec.with_capacity(w.to_u64())
+    for x in 0..w.to_u64() {
+        let (x0, x1, fx) = texels_round(x, w, p.width)
+        columns.push((4 * x0, 4 * x1, fx))
+    }
+    for y in 0..h.to_u64() {
+        let (y0, y1, fy) = texels_round(y, h, p.height)
+        let (top, bottom) = (4 * y0 * pw, 4 * y1 * pw)
+        for (x0, x1, fx) in columns {
+            let texel: [u8; 4] = [0u8; 4]
+            for c in 0..4u64 {
+                let above = from[top + x0 + c].to_u32() * (256 - fx) + from[top + x1 + c].to_u32() * fx
+                let below = from[bottom + x0 + c].to_u32() * (256 - fx) + from[bottom + x1 + c].to_u32() * fx
+                texel[c] = ((above * (256 - fy) + below * fy + 32768) / 65536).to_u8()
+            }
+            out.push_bytes(texel)
+        }
+    }
+}
+
+/// The two of `of` texels that texel `i` of `to` lies between, and how far from the first, in 256ths.
+fn texels_round(i: u64, to: u32, of: u32) -> (u64, u64, u32) {
+    let at = std.f32.max((i.to_f32() + 0.5) * of.to_f32() / to.to_f32() - 0.5, 0.0)
+    let first = std.num.min(at.to_u64(), of.to_u64() - 1)
+    (first, std.num.min(first + 1, of.to_u64() - 1), std.f32.round((at - first.to_f32()) * 256.0).to_u64().to_u32())
+}
+
+/// The pictures as the card takes them: all as large as the largest, one after the other; their surfaces the same
+/// way, none when none has one.
+struct Stack { w: u32 = 1, h: u32 = 1, colour: Vec<u8> = [], lies: Vec<u8> = [] }
+
+fn stacked(pictures: [thing.kind.Picture]) -> Stack {
+    let w: u32 = 1
+    let h: u32 = 1
+    let any = false
+    for p in pictures {
+        w = std.num.max(w, p.width)
+        h = std.num.max(h, p.height)
+        if !p.surface.is_empty() { any = true }
+    }
+    let colour: Vec<u8> = []
+    let lies: Vec<u8> = []
+    if pictures.is_empty() { return Stack {} }
+    colour.reserve(pictures.len() * 4 * w.to_u64() * h.to_u64())
+    for p in pictures { layer(mut colour, p, w, h, false) }
+    if any {
+        lies.reserve(colour.len())
+        for p in pictures { layer(mut lies, p, w, h, true) }
+    }
+    Stack { w, h, colour, lies }
+}
+
+/// rich.wgsl's words of what a moment has made of the surfaces.
+fn coat_words(c: thing.kind.Coat) -> [f32; 16] {
+    let s = c.shares
+    [0.0, s[1], s[2], s[3], s[4], s[5], s[6], s[7], c.colour[0], c.colour[1], c.colour[2], c.amount, c.line, c.heaped, c.wet, 0.0]
+}
+
+/// model.wgsl's words of how the fittings are turned: the turn and what it is about.
+fn swing_words(swing: Option<thing.kind.Swing>) -> [f32; 8] {
+    let .Some(s) = swing else { return [0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0] }
+    let q = thing.kind.turn(thing.kind.unit3(s.axis), s.angle)
+    [q[0], q[1], q[2], q[3], s.about[0], s.about[1], s.about[2], 0.0]
+}
+
+/// What rich.wgsl is told of thing `o` beside its head (`Rich`). `to_sun`: the way to the sun in the plane.
+fn rich_words(o: Own, frame: Frame, to_sun: [f32; 3]) -> Vec<f32> {
+    let out: Vec<f32> = [o.held.to_f32(), if o.lies { 1.0 } else { 0.0 }, o.grains.to_f32(), 0.0].to_vec()
+    // the sun whose shadows the copies and the model throw on each other: its surroundings' own, else the desk's
+    // daylight, seen in the own frame, so that it turns as the thing turns
+    let sun = engine.sun.slant(to_sun)
+    let way = thing.kind.unit3(frame.own_way([sun[0], sun[1], 1.0]))
+    let round = o.surroundings
+    if round is .Some(s) { way = thing.kind.unit3(s.sun) }
+    let coat = coat_words(if round is .Some(s) { s.coat } else { thing.kind.Coat {} })
+    if o.copies.is_empty() && round.is_none() {
+        for v in sun_view(way, [0.0, 0.0, 0.0], 1.0, -1.0) { out.push(v) }
+        for _ in 0..16 { out.push(0.0) }
+        for v in coat { out.push(v) }
+        return out
+    }
+    let lo = o.lo
+    let top = o.hi
+    let hi: [f32; 3] = [top[0], top[1], o.copies_top(top[2])]
+    let mid: [f32; 3] = [0.5 * (lo[0] + hi[0]), 0.5 * (lo[1] + hi[1]), 0.5 * (lo[2] + hi[2])]
+    let reach = 0.5 * std.f32.hypot(std.f32.hypot(hi[0] - lo[0], hi[1] - lo[1]), hi[2] - lo[2])
+    for v in sun_view(way, mid, std.f32.max(reach, 0.01), 0.0) { out.push(v) }
+    if round is .Some(s) { for v in light_words(s, way, o.model.clear) { out.push(v) } }
+    for _ in out.len()..36 { out.push(0.0) }
+    for v in coat { out.push(v) }
+    out
+}
+
+/// rich.wgsl's words of the light round a model, `way` the way to its sun.
+fn light_words(s: thing.kind.Surroundings, way: [f32; 3], clear: f32) -> [f32; 16] {
+    let k = std.f32.max(s.strength, 0.0)
+    [
+        way[0], way[1], way[2], std.f32.max(s.glow, 0.0)
+        k * s.colour[0], k * s.colour[1], k * s.colour[2], std.f32.max(s.haze, 0.0)
+        s.sky[0], s.sky[1], s.sky[2], 0.0
+        s.ground[0], s.ground[1], s.ground[2], std.f32.max(clear, 0.001)
+    ]
+}
+
+/// A row of `sun_view`: `a` times `k`, and what brings `mid` to `to`.
+fn view_row(a: [f32; 3], k: f32, mid: [f32; 3], to: f32) -> [f32; 4] {
+    [a[0] * k, a[1] * k, a[2] * k, to - k * (a[0] * mid[0] + a[1] * mid[1] + a[2] * mid[2])]
+}
+
+/// The rows that take an own place into what a sun along `way` sees of the ball of radius `reach` round `mid`
+/// (copies.wgsl), and the way with which light it is (`which`).
+fn sun_view(way: [f32; 3], mid: [f32; 3], reach: f32, which: f32) -> [f32; 16] {
+    let aside: [f32; 3] = if std.f32.abs(way[2]) > 0.99 { [1.0, 0.0, 0.0] } else { [0.0, 0.0, 1.0] }
+    let right = thing.kind.unit3([aside[1] * way[2] - aside[2] * way[1], aside[2] * way[0] - aside[0] * way[2], aside[0] * way[1] - aside[1] * way[0]])
+    let up: [f32; 3] = [way[1] * right[2] - way[2] * right[1], way[2] * right[0] - way[0] * right[2], way[0] * right[1] - way[1] * right[0]]
+    let x = view_row(right, 1.0 / reach, mid, 0.0)
+    let y = view_row(up, 1.0 / reach, mid, 0.0)
+    // the nearer to the sun the greater, 0 to 1 over the ball
+    let z = view_row(way, 0.5 / reach, mid, 0.5)
+    [x[0], x[1], x[2], x[3], y[0], y[1], y[2], y[3], z[0], z[1], z[2], z[3], way[0], way[1], way[2], which]
+}
+
+/// One shape's record for the card (gpu_copies.blood's HERD words).
+@derive(Copy)
+struct Herd { tri: [u32; 3] = [0, 0, 0], far: [u32; 3] = [0, 0, 0], first: u32 = 0, count: u32 = 0, tall: u32 = 0 }
+
+/// A colour and a share's number in one word: each part's square root in a byte, so that dark ones keep their
+/// steps, the number in the fourth.
+fn packed_colour(c: [f32; 3], share: f32) -> f32 {
+    let word: u32 = std.f32.clamp(share, 0.0, 7.0).to_u64().to_u32() << 24
+    for k in 0..3u64 { word |= std.f32.round(std.f32.sqrt(std.f32.clamp(c[k], 0.0, 1.0)) * 255.0).to_u64().to_u32() << (8 * k).to_u32() }
+    f32.from_bits(word)
+}
+
+/// Words of a vertex's coat on the card (rich.wgsl's `CoatOf`).
+const COAT_WORDS: u64 = 10
+
+/// The coat of each vertex of `m` as the card has it, after `out`; nothing on a model without one.
+fn coated(mut out: Vec<f32>, m: thing.kind.Model) {
+    for i in 0..m.coat.len() / thing.kind.COAT {
+        let c = m.coat.view_of()[i * thing.kind.COAT..(i + 1) * thing.kind.COAT]
+        out.push(packed_colour([c[0], c[1], c[2]], c[3]))
+        out.push(packed_colour([c[4], c[5], c[6]], c[7]))
+        for v in [c[8], c[9], c[10], std.f32.clamp(c[11], 0.0, 7.0), c[12], c[13], c[14], c[15]] { out.push(v) }
+    }
+}
+
+/// The triangles of `m` added to all of them: first index, how many, first vertex; none when there is no room.
+/// `skinned`: every vertex has a place in a picture or none.
+fn packed(mut verts: Vec<f32>, mut index: Vec<u32>, mut skin: Vec<f32>, mut coat: Vec<f32>, m: thing.kind.Model, skinned: bool) -> Option<[u32; 3]> {
+    let n = m.vertices.len() / thing.kind.VERTEX
+    let k = m.indices.len()
+    let all = k + m.water.len()
+    let first = verts.len() / thing.kind.VERTEX
+    if n == 0 || k == 0 || first + n > CARD_VERTICES || index.len() + all > CARD_INDICES { return .None }
+    let at = [index.len().to_u32(), k.to_u32(), first.to_u32()]
+    verts.reserve(m.vertices.len())
+    for v in m.vertices { verts.push(v) }
+    index.reserve(all)
+    for v in m.indices { index.push(v) }
+    // water follows, and is drawn last
+    for v in m.water { index.push(v) }
+    if skinned {
+        skin.reserve((first + n) * thing.kind.SKIN - skin.len())
+        for v in m.skin { skin.push(v) }
+        skin = filled(move skin, (first + n) * thing.kind.SKIN)
+        // one without a coat has none over it
+        coated(mut coat, m)
+        coat = filled(move coat, (first + n) * COAT_WORDS)
+    }
+    .Some(at)
+}
+
+/// The copies of one thing, shape after shape, as the card reads them: place and size, the turn's two ways and
+/// how much of the sky the copy sees, and its tint.
+fn place_words(o: Own) -> Vec<f32> {
+    let out: Vec<f32> = []
+    for c in o.copies {
+        out.reserve(c.places.len() * 16)
+        for q in c.places {
+            let by = std.num.min(q.by, 7u32).to_f32()
+            for v in [q.at[0], q.at[1], q.at[2], q.size, std.f32.cos(q.turn), std.f32.sin(q.turn), q.stretch, by, q.tint[0], q.tint[1], q.tint[2], 0.0, q.other[0], q.other[1], q.other[2], q.late] { out.push(v) }
+        }
+    }
+    out
+}
+
+fn herd_words(herds: [Herd]) -> Vec<u32> {
+    let out: Vec<u32> = []
+    for h in herds { for v in [h.tri[0], h.tri[1], h.tri[2], h.far[0], h.far[1], h.far[2], h.first, h.count, h.tall] { out.push(v) } }
+    out
+}
+
+/// The triangles of all models and of the shapes copied on them, one after the other, when the set of them has
+/// changed.
+fn mesh_send(g: u64, mut own: Vec<Own>, mut meshed: Vec<(u32, u32, u32, bool)>) -> bool needs { engine.ffi.Things } {
+    let want: Vec<(u32, u32, u32, bool)> = []
+    for o in own { if !o.heights.is_empty() { want.push((o.id, o.have.model, o.have.copies, o.rich())) } }
+    if want == meshed { return false }
+    let verts: Vec<f32> = []
+    let index: Vec<u32> = []
+    let skin: Vec<f32> = []
+    let skinned = false
+    for o in own { if o.rich() { skinned = true } }
+    let coat: Vec<f32> = []
+    for i in 0..own.len() {
+        let mesh: [u32; 3] = [0, 0, 0]
+        let wet: u32 = 0
+        let herds: Vec<Herd> = []
+        if !own[i].heights.is_empty() {
+            // one for which there is no room is not drawn
+            if packed(mut verts, mut index, mut skin, mut coat, own[i].model, skinned) is .Some(tri) {
+                mesh = tri
+                wet = own[i].model.water.len().to_u32()
+            }
+            let first: u32 = 0
+            for c in 0..own[i].copies.len() {
+                let h = Herd { first, count: own[i].copies[c].places.len().to_u32() }
+                first += h.count
+                if packed(mut verts, mut index, mut skin, mut coat, own[i].copies[c].shape, skinned) is .Some(tri) {
+                    h.tri = tri
+                    h.far = packed(mut verts, mut index, mut skin, mut coat, own[i].copies[c].far, skinned) ?? h.far
+                    // how tall a usual copy of it is
+                    let sizes: f32 = 0.0
+                    for q in own[i].copies[c].places { sizes += q.size }
+                    h.tall = (1000.0 * extent(own[i].copies[c].shape) * sizes / std.num.max(h.count, 1u32).to_f32()).to_u64().to_u32()
+                } else {
+                    h.count = 0
+                }
+                herds.push(h)
+            }
+        }
+        own[i].mesh = mesh
+        own[i].wet = wet
+        own[i].herds = herds
+    }
+    if engine.ffi.Things.model_mesh(g, verts, index, skin, coat) {
+        meshed = want
+        for o in own { let _ = engine.ffi.Things.herds(g, o.slot, herd_words(o.herds)) }
+    }
+    true
+}
+
+/// Sends the card what is new of the things' own parts; true if the picture changes by it. `posed`: the things
+/// that have any, as this picture has them. `meshed`: whose triangles the card holds; `dressed`: the blocks whose
+/// pictures it holds; `heads` and `riches`: what this picture's target was last told of each block.
+pub fn send(g: u64, mut own: Vec<Own>, posed: [Posed], light: Light, mut meshed: Vec<(u32, u32, u32, bool)>, mut dressed: Vec<u32>, mut heads: Vec<Vec<f32>>, mut riches: Vec<Vec<f32>>, mut ty: engine.text.Type) -> bool needs { engine.ffi.Things, engine.ffi.Gpu, engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+    let changed = mesh_send(g, mut own, mut meshed)
+    let lettered = false
+    // a thing that is gone takes its pictures with it
+    let still: Vec<u32> = []
+    for slot in dressed {
+        let used = false
+        for o in own { if o.slot == slot { used = true } }
+        if used || !engine.ffi.Things.pictures(g, slot, 1, 1, [], []) { still.push(slot) }
+    }
+    dressed = move still
+    for t in posed {
+        let k = t.own
+        let slot = own[k].slot
+        let have = own[k].have
+        let sent = own[k].sent
+        if have != sent {
+            let ok = true
+            if have.copies != sent.copies { ok = engine.ffi.Things.places(g, slot, place_words(own[k])) && ok }
+            if have.fittings != sent.fittings { ok = engine.ffi.Things.fittings(g, slot, own[k].fittings.vertices, own[k].fittings.indices) && ok }
+            if have.soft != sent.soft { ok = engine.ffi.Things.block(g, slot, SOFT_AT, soft_words(own[k].soft)) && ok }
+            if have.drops != sent.drops { ok = engine.ffi.Things.block(g, slot, FALLS_AT, fall_words(own[k].drops)) && ok }
+            if have.lamps != sent.lamps { ok = engine.ffi.Things.block(g, slot, BALLS_AT, ball_words(own[k].lamps)) && ok }
+            if have.lamps != sent.lamps { ok = engine.ffi.Things.block(g, slot, UNLIT_AT, unlit_words(own[k].lamps)) && ok }
+            if have.words != sent.words {
+                let words = glyph_words(mut ty, own[k].words)
+                own[k].glyphs = (words.len() / 24).to_u32()
+                ok = engine.ffi.Things.block(g, slot, GLYPHS_AT, words) && ok
+                lettered = true
+            }
+            // the pictures are apart: with no room for them the rest is shown, and they are asked again later
+            let worn = sent.pictures
+            if have.pictures != worn && std.perf.now_ns() >= own[k].refused {
+                let stack = stacked(own[k].pictures)
+                if engine.ffi.Things.pictures(g, slot, stack.w, stack.h, stack.colour, stack.lies) {
+                    worn = have.pictures
+                    own[k].held = own[k].pictures.len().to_u32()
+                    own[k].lies = !stack.lies.is_empty()
+                    let grains: u32 = 0
+                    for n in 0..own[k].pictures.len() { if own[k].pictures[n].multiplies { grains |= 1u32 << n.to_u32() } }
+                    own[k].grains = grains
+                    if own[k].held > 0 && !dressed.contains(slot) { dressed.push(slot) }
+                    changed = true
+                } else {
+                    own[k].held = 0
+                    // as the card asks again (`refuse`): the pictures are not put together for every frame
+                    own[k].refused = std.perf.now_ns() + PICTURES_AGAIN
+                }
+            }
+            if ok {
+                own[k].sent = have
+                own[k].sent.pictures = worn
+            }
+            if have.model != sent.model || have.fittings != sent.fittings || have.copies != sent.copies || have.soft != sent.soft || have.drops != sent.drops || have.lamps != sent.lamps || have.spots != sent.spots || have.words != sent.words { changed = true }
+        }
+        // the ground's picture goes by the model, and by fittings that reach past its sides
+        let mark = own[k].ground_mark
+        if mark != own[k].grounded && engine.ffi.Things.block(g, slot, HEIGHTS_AT, own[k].heights) {
+            own[k].grounded = mark
+            changed = true
+        }
+        // a turn of the fittings is these few words alone
+        let swung = swing_words(own[k].swing).to_vec()
+        if swung != own[k].swung && engine.ffi.Things.block(g, slot, SWING_AT, swung.view_of()) {
+            own[k].swung = swung
+            changed = true
+        }
+        // made only for a model that is lit so, and once for its shape and what stands on it
+        let made = (own[k].ground_mark, own[k].have.copies)
+        if own[k].surroundings.is_some() && own[k].skied != .Some(made) && !own[k].heights.is_empty() {
+            if engine.ffi.Things.block(g, slot, AROUND_AT, own[k].sky_picture()) {
+                own[k].skied = .Some(made)
+                changed = true
+            }
+        }
+        // these two hold what this view's camera sees, and are its target's alone
+        let at = slot.to_u64()
+        while heads.len() <= at {
+            heads.push([])
+            riches.push([])
+        }
+        if own[k].rich() {
+            let rich = rich_words(own[k], t.frame, light.sun)
+            if rich != riches[at] && engine.ffi.Things.block(g, slot, RICH_AT, rich) {
+                riches[at] = rich
+                changed = true
+            }
+        }
+        let head = head_words(own[k], t, light)
+        if head != heads[at] && engine.ffi.Things.block(g, slot, HEAD_AT, head) {
+            heads[at] = head
+            changed = true
+        }
+    }
+    // the letters' outlines go with what else text has new
+    if lettered { ty.upload(g) }
+    changed
+}

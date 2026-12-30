@@ -1,0 +1,171 @@
+/// The camera's movement against the Rust version's, and the pointer's ray against what is drawn.
+namespace engine.geom
+
+fn near(a: f32, b: f32, by: f32) -> bool { std.f32.abs(a - b) < by }
+
+test "the lean moves along the Rust's curve and lands exactly" {
+    let c = camera()
+    c.go(View { tilt: 32.0, zoom: 0.92, ..HOME }, 0.6)
+    assert c.moving() && c.at_rest()
+    c.step(0.06)
+    // a tenth of the time: 0.028 of the way
+    assert near(c.at.tilt, 32.0 * 0.028, 0.0001)
+    assert near(c.at.zoom, 0.997668, 0.000001)
+    c.step(0.24)
+    assert near(c.at.tilt, 16.0, 0.0001) && near(c.at.zoom, 0.9591663, 0.000001)
+    c.step(1.0)
+    assert !c.moving() && c.at.tilt == 32.0 && c.at.zoom == 0.92
+    // back: rest is exact, so level text is on its pixels again
+    c.go(HOME, 0.6)
+    c.step(1.0)
+    assert c.at_rest() && c.at.tilt == 0.0
+    // a step that lands near 1 is 1
+    c.go(View { zoom: 1.02, ..HOME }, 0.0)
+    assert c.at_rest()
+}
+
+test "the pointer's ray meets what is seen there, at every lean, zoom and pan" {
+    let leaning = Surface { origin: [660.0, 320.0, 120.0], angle: 0.349 }
+    let surfaces: [Surface; 2] = [level(), leaning]
+    for f in surfaces {
+        for tilt in [-50.0f32, -20.0, 0.0, 5.0, 32.0, 50.0] {
+            for zoom in [0.25f32, 0.5, 1.0, 1.5, 3.0, 4.0] {
+                let v = View { tilt, zoom, pan_x: 80.0, pan_y: -60.0, turn: 0.0, eye: EYE }
+                let at = project(f.world([300.0, 100.0, 6.0]), 1920.0, 1080.0, v)
+                let got = meet(f, 6.0, at.0, at.1, 1920.0, 1080.0, v)
+                assert got.is_some()
+                if got is .Some(p) { assert near(p.1, 300.0, 0.05) && near(p.2, 100.0, 0.05) }
+            }
+        }
+    }
+}
+
+/// A number in [lo, hi], the next of a fixed row.
+fn draw(mut seed: u64, lo: f32, hi: f32) -> f32 {
+    seed = (seed * 75 + 74) % 65537
+    lo + (hi - lo) * seed.to_f32() / 65536.0
+}
+
+fn mixed(mut seed: u64) -> View {
+    let tilt = draw(mut seed, -50.0, 50.0)
+    let zoom = draw(mut seed, 0.25, 4.0)
+    let pan_x = draw(mut seed, -300.0, 300.0)
+    let pan_y = draw(mut seed, -300.0, 300.0)
+    let turn = draw(mut seed, -180.0, 180.0)
+    // as far off as the desk's viewer, or the board's
+    View { tilt, zoom, pan_x, pan_y, turn, eye: if draw(mut seed, 0.0, 1.0) < 0.5 { EYE } else { EYE_BOARD } }
+}
+
+test "project and the pointer's ray agree at 200 mixed views, and the looked-at point stays at the middle" {
+    let leaning = Surface { origin: [660.0, 320.0, 120.0], angle: 0.349 }
+    let surfaces: [Surface; 2] = [level(), leaning]
+    let seed: u64 = 1
+    for n in 0..200u64 {
+        let v = mixed(mut seed)
+        let lx = 960.0 + v.pan_x
+        let ly = 540.0 + v.pan_y
+        let middle = project([lx, ly, 0.0], 1920.0, 1080.0, v)
+        assert near(middle.0, 960.0, 0.01) && near(middle.1, 540.0, 0.01)
+        // a point of a sheet near what is looked at, so that it is before the eye
+        let f = surfaces[n % 2]
+        let u = lx + draw(mut seed, -200.0, 200.0)
+        let w = ly + draw(mut seed, -200.0, 200.0)
+        let p: [f32; 3] = if n % 2 == 0 { [u, w, 6.0] } else { [u - f.origin[0], draw(mut seed, 0.0, BACK_LENGTH), 6.0] }
+        let at = project(f.world(p), 1920.0, 1080.0, v)
+        let got = meet(f, 6.0, at.0, at.1, 1920.0, 1080.0, v)
+        assert got.is_some()
+        if got is .Some(q) { assert near(q.1, p[0], 0.1) && near(q.2, p[1], 0.1) }
+    }
+}
+
+const BACK_LENGTH: f32 = 352.0
+
+test "a turn goes the short way round and lands exactly" {
+    assert short(190.0) == -170.0 && short(-190.0) == 170.0 && short(180.0) == 180.0 && short(-180.0) == 180.0 && short(-15.0) == -15.0 && short(720.0) == 0.0
+    let c = camera()
+    c.go(View { turn: 170.0, ..HOME }, 0.0)
+    assert !c.at_rest()
+    c.go(View { turn: -170.0, ..HOME }, 1.0)
+    c.step(0.5)
+    // through 180, not back through nought
+    assert near(c.at.turn, 180.0, 0.001)
+    c.step(1.0)
+    assert c.at.turn == -170.0 && c.to.turn == -170.0
+    // there and back by steps is rest again
+    c.go(HOME, 0.0)
+    c.go(View { turn: 15.0, ..c.to }, 0.2)
+    c.go(View { turn: c.to.turn - 15.0, ..c.to }, 0.2)
+    c.step(1.0)
+    assert c.at.turn == 0.0 && c.at_rest()
+    // a key held goes at an even speed
+    c.go(View { turn: 90.0, ..HOME }, 1.0)
+    c.even = true
+    c.step(0.25)
+    assert near(c.at.turn, 22.5, 0.001)
+}
+
+test "the light stays where it is for the viewer while the plane turns" {
+    let sun: [f32; 3] = [-0.5, -0.5, 0.7]
+    for turn in [0.0f32, 30.0, 90.0, 135.0, 180.0, -45.0] {
+        let v = View { turn, ..HOME }
+        let l = into_plane(v, sun)
+        // a shadow runs from a point away from the sun: seen on the window, always to the lower right
+        let from = project([960.0, 540.0, 0.0], 1920.0, 1080.0, v)
+        let to = project([960.0 - 40.0 * l[0], 540.0 - 40.0 * l[1], 0.0], 1920.0, 1080.0, v)
+        assert near(to.0 - from.0, 20.0, 0.01) && near(to.1 - from.1, 20.0, 0.01)
+    }
+}
+
+test "a card between two views starts as the first shows it and ends as the second does" {
+    let a = View { tilt: 32.0, zoom: 0.6, pan_x: 140.0, pan_y: -60.0, turn: -30.0, eye: EYE }
+    let b = View { pan_x: 900.0, pan_y: 340.0, ..HOME }
+    let w: f32 = 1920.0
+    let h: f32 = 1080.0
+    // the card's middle on the plane at each end, and a place on it from the middle
+    let p: [f32; 2] = [1500.0, 500.0]
+    let q: [f32; 2] = [1860.0, 880.0]
+    let at: [f32; 2] = [-200.0, 90.0]
+    let ends: [(f32, View, [f32; 2]); 2] = [(0.0, a, p), (1.0, b, q)]
+    for end in ends {
+        let got = meet_matrix(between(w, h, a, p, b, q, end.0), 0.0, 400.0, 300.0, w, h)
+        let want = meet_matrix(view(w, h, end.1), 0.0, 400.0, 300.0, w, h)
+        let .Some(g) = got else { assert false; return }
+        let .Some(v) = want else { assert false; return }
+        assert near(g.1 + end.2[0], v.1, 0.01) && near(g.2 + end.2[1], v.2, 0.01)
+    }
+    // half way it is between: its middle on the straight line in front of the viewer
+    let m = from_place(between(w, h, a, p, b, q, 0.5), -at[0], -at[1])
+    assert meet_matrix(m, 0.0, 960.0, 540.0, w, h) is .Some(_)
+}
+
+test "about a point over the plane, to nearly level: it stays at the middle, the viewer stays over the ground, the ray goes where it is seen, and over the horizon there is no ground" {
+    let (w, h): (f32, f32) = (1920.0, 1080.0)
+    for tilt in [-50.0f32, 0.0, 50.0, 70.0, 85.0, 88.0] {
+        let v = View { tilt, zoom: 2.0, turn: 30.0, pan_x: 40.0, pan_y: -20.0, high: 150.0, ..HOME }
+        let middle = project([1000.0, 520.0, 150.0], w, h, v)
+        assert near(middle.0, 960.0, 0.01) && near(middle.1, 540.0, 0.01)
+        let eye = eye_at(w, h, v)
+        assert eye[2] > 150.0
+        let to: [f32; 3] = [1060.0, 480.0, 260.0]
+        let at = project(to, w, h, v)
+        let way = ray(at.0, at.1, w, h, v)
+        let d: [f32; 3] = [to[0] - eye[0], to[1] - eye[1], to[2] - eye[2]]
+        // the same way: the cross product is as nothing beside the two
+        let cross: [f32; 3] = [way[1] * d[2] - way[2] * d[1], way[2] * d[0] - way[0] * d[2], way[0] * d[1] - way[1] * d[0]]
+        let long = std.f32.hypot(std.f32.hypot(way[0], way[1]), way[2]) * std.f32.hypot(std.f32.hypot(d[0], d[1]), d[2])
+        assert std.f32.hypot(std.f32.hypot(cross[0], cross[1]), cross[2]) < 0.0001 * long
+        // moved in its own picture: from nearly level down is height, and never under the ground
+        assert v.moved(0.0, 100.0).high >= 0.0 && v.moved(0.0, 10000.0).high >= 0.0
+    }
+    let low = View { tilt: 85.0, ..HOME }
+    assert meet(level(), 0.0, 960.0, 10.0, w, h, low) is .None
+    assert meet(level(), 0.0, 960.0, 1000.0, w, h, low).is_some()
+    // the desk's way is about the plane, and leans no further than the desk does
+    let c = camera()
+    c.go(View { tilt: 85.0, high: 150.0, ..HOME }, 0.0)
+    assert c.at.tilt == LEAN_MOST && c.at.high == 0.0
+    // the way from inside is kept as it is, to the height
+    c.head(View { tilt: 85.0, high: 150.0, ..HOME }, 1.0)
+    c.step(0.5)
+    assert near(c.at.high, 75.0, 0.01) && near(c.at.tilt, 67.5, 0.01)
+}

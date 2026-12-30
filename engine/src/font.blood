@@ -1,0 +1,222 @@
+/// Faces and shaping: fontconfig chooses files, HarfBuzz turns a string into glyphs, and each string is shaped
+/// once. A character the interface's font lacks takes a face that has it.
+///
+/// Not yet: mixed directions in one string (FriBidi; a string of one direction comes out right), colour glyphs
+/// (emoji), fake italic and bold, cutting with an ellipsis, wrapping.
+namespace engine.text
+
+/// A glyph of a shaped string: from the left end of the baseline, in ems, y down.
+@derive(Copy)
+pub struct Glyph { face: u32, id: u32, x: f32, y: f32 }
+
+/// A shaped string: its glyphs in `Type.glyphs`, and its width in ems.
+@derive(Copy)
+pub struct Run { first: u32, len: u32, width: f32 }
+
+/// One file at one weight.
+pub struct Face {
+    path: Vec<u8>
+    index: u32
+    weight: u32
+    ft: u64
+    hb: u64
+    upem: f32
+    /// The size FreeType stands at, px.
+    size: f32
+}
+
+/// A weight, and whether figures have one width, with the strings shaped so.
+pub struct Style { weight: u32, figures: bool, face: u32, runs: Map<str, Run> }
+
+pub struct Type {
+    library: u64
+    buffer: u64
+    faces: Vec<Face>
+    styles: Vec<Style>
+    glyphs: Vec<Glyph>
+    /// Face for a character the interface's font lacks: by weight and character.
+    fallbacks: Map<u64, u32>
+    /// Height of capitals and of x above the baseline, ems, of the interface's font.
+    cap: f32
+    xheight: f32
+    atlas: Atlas
+    curves: Curves
+}
+
+/// Past this many glyphs the shaped strings are forgotten.
+const KEPT: u64 = 60000
+/// The HarfBuzz tags wght, tnum, cpht, xhgt.
+const WGHT: u32 = 2003265652
+const TNUM: u32 = 1953396077
+const CAP_HEIGHT: u32 = 1668311156
+const X_HEIGHT: u32 = 2020108148
+
+pub fn Type.new() -> Type needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+    let library: u64 = 0
+    let err = engine.ffi.Ft.init(mut library)
+    assert err == 0
+    let t = Type {
+        library, buffer: engine.ffi.Hb.buffer_create(), faces: [], styles: [], glyphs: Vec.with_capacity(4096), fallbacks: Map.new()
+        cap: 0.0, xheight: 0.0, atlas: Atlas.new(), curves: Curves.new()
+    }
+    let main = t.open(400, 0)
+    let hb = t.faces[main.to_u64()].hb
+    let upem = t.faces[main.to_u64()].upem
+    let cap: i32 = 0
+    let x: i32 = 0
+    engine.ffi.Hb.metric(hb, CAP_HEIGHT, mut cap)
+    engine.ffi.Hb.metric(hb, X_HEIGHT, mut x)
+    t.cap = cap.to_f32() / upem
+    t.xheight = x.to_f32() / upem
+    t
+}
+
+fn c_string(at: u64) -> Vec<u8> needs { std.Unsafe } {
+    let out: Vec<u8> = []
+    loop (p: u64 = at) {
+        let b: u8 = engine.ffi.load(p)
+        if b == 0 { break }
+        out.push(b)
+        continue(p + 1)
+    }
+    out
+}
+
+/// The face of `weight` that fontconfig chooses for the interface's family, or for a character (0: none) that
+/// it lacks.
+fn Type.open(mut t: Type, weight: u32, character: u32) -> u32 needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+    let want = engine.ffi.Fc.pattern()
+    engine.ffi.Fc.add_string(want, c"family", c"Adwaita Sans")
+    engine.ffi.Fc.add_int(want, c"weight", engine.ffi.Fc.weight(weight.to_i32()))
+    if character != 0 {
+        let set = engine.ffi.Fc.charset()
+        engine.ffi.Fc.charset_add(set, character)
+        engine.ffi.Fc.add_charset(want, c"charset", set)
+        engine.ffi.Fc.charset_destroy(set)
+    }
+    engine.ffi.Fc.substitute(0, want, 0)
+    engine.ffi.Fc.defaults(want)
+    let result: i32 = 0
+    let found = engine.ffi.Fc.matched(0, want, mut result)
+    assert found != 0
+    let file: u64 = 0
+    let index: i32 = 0
+    engine.ffi.Fc.get_string(found, c"file", 0, mut file)
+    engine.ffi.Fc.get_int(found, c"index", 0, mut index)
+    assert file != 0
+    // the high half names one of a variable font's instances; the weight is set below instead
+    let face = index.to_u32() & 65535
+    let path = c_string(file)
+    for i in 0..t.faces.len() {
+        if t.faces[i].path == path && t.faces[i].index == face && t.faces[i].weight == weight {
+            engine.ffi.Fc.destroy(found)
+            engine.ffi.Fc.destroy(want)
+            return i.to_u32()
+        }
+    }
+    let blob = engine.ffi.Hb.blob_from_file(file)
+    assert blob != 0
+    let hb_face = engine.ffi.Hb.face_create(blob, face)
+    let upem = engine.ffi.Hb.face_upem(hb_face)
+    let hb = engine.ffi.Hb.font_create(hb_face)
+    engine.ffi.Hb.blob_destroy(blob)
+    let wght: [engine.ffi.Variation; 1] = [engine.ffi.Variation { tag: WGHT, value: weight.to_f32() }]
+    engine.ffi.Hb.font_variations(hb, wght, 1)
+    let ft: u64 = 0
+    let err = engine.ffi.Ft.new_face(t.library, file, face.to_i64(), mut ft)
+    assert err == 0
+    // HarfBuzz knows the variations by name; FreeType takes the same point of the font's space from it
+    let n: u32 = 0
+    let at = engine.ffi.Hb.font_coords(hb, mut n)
+    let coords: Vec<i64> = []
+    let off = false
+    for i in 0..n.to_u64() {
+        let v: i32 = engine.ffi.load(at + i * 4)
+        if v != 0 { off = true }
+        coords.push(v.to_i64() * 4)
+    }
+    if off { engine.ffi.Ft.set_coords(ft, n, coords) }
+    engine.ffi.Fc.destroy(found)
+    engine.ffi.Fc.destroy(want)
+    t.faces.push(Face { path, index: face, weight, ft, hb, upem: upem.to_f32(), size: 0.0 })
+    (t.faces.len() - 1).to_u32()
+}
+
+/// The number of the style of `weight`, with figures of one width or not.
+pub fn Type.style(mut t: Type, weight: u32, figures: bool) -> u64 needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+    for i in 0..t.styles.len() {
+        if t.styles[i].weight == weight && t.styles[i].figures == figures { return i }
+    }
+    let face = t.open(weight, 0)
+    t.styles.push(Style { weight, figures, face, runs: Map.new() })
+    t.styles.len() - 1
+}
+
+fn Type.has(t: Type, face: u32, c: u32) -> bool needs { engine.ffi.Hb } {
+    let glyph: u32 = 0
+    engine.ffi.Hb.font_glyph(t.faces[face.to_u64()].hb, c, mut glyph) != 0
+}
+
+/// The face a character is written in. A space stays with the face before it, so that a run of one direction
+/// is not broken at its spaces.
+fn Type.face_for(mut t: Type, c: u32, main: u32, before: u32, weight: u32) -> u32 needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+    if c == 32 && t.has(before, c) { return before }
+    if t.has(main, c) { return main }
+    let key = (weight.to_u64() << 32) | c.to_u64()
+    if t.fallbacks.get_view(key) is .Some(f) { return f }
+    let f = t.open(weight, c)
+    t.fallbacks.insert(key, f)
+    f
+}
+
+/// The glyphs of `text` in a style. Shaped the first time only.
+pub fn Type.run(mut t: Type, style: u64, text: str) -> Run needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+    if t.styles[style].runs.get_view_str(text) is .Some(r) { return r.to_owned() }
+    if t.glyphs.len() > KEPT {
+        t.glyphs.clear()
+        for s in mut t.styles { s.runs.clear() }
+    }
+    let first = t.glyphs.len()
+    let main = t.styles[style].face
+    let weight = t.styles[style].weight
+    let face = main
+    let from: u64 = 0
+    let at: u64 = 0
+    let pen: f32 = 0.0
+    for c in text.chars() {
+        let f = t.face_for(c, main, face, weight)
+        if f != face && at > from {
+            pen = t.shape(style, face, text, from, at, pen)
+            from = at
+        }
+        face = f
+        at += if c < 128 { 1 } else if c < 2048 { 2 } else if c < 65536 { 3 } else { 4 }
+    }
+    if at > from { pen = t.shape(style, face, text, from, at, pen) }
+    let run = Run { first: first.to_u32(), len: (t.glyphs.len() - first).to_u32(), width: pen }
+    t.styles[style].runs.insert(text.clone(), run)
+    run
+}
+
+/// Shapes bytes `from..to` of `text` in one face, from `pen` ems; returns the pen after it.
+fn Type.shape(mut t: Type, style: u64, face: u32, text: str, from: u64, to: u64, pen_in: f32) -> f32 needs { engine.ffi.Hb, std.Unsafe } {
+    let buf = t.buffer
+    let bytes: [u8] = text
+    engine.ffi.Hb.buffer_clear(buf)
+    engine.ffi.Hb.buffer_add(buf, bytes, bytes.len().to_i32(), from.to_u32(), (to - from).to_i32())
+    engine.ffi.Hb.buffer_guess(buf)
+    let tnum: [engine.ffi.Feature; 1] = [engine.ffi.Feature { tag: TNUM, value: 1, start: 0, end: std.u32.MAX }]
+    engine.ffi.Hb.shape(t.faces[face.to_u64()].hb, buf, tnum, if t.styles[style].figures { 1 } else { 0 })
+    let n: u32 = 0
+    let infos = engine.ffi.Hb.infos(buf, mut n)
+    let positions = engine.ffi.Hb.positions(buf, mut n)
+    let upem = t.faces[face.to_u64()].upem
+    let pen = pen_in
+    for i in 0..n.to_u64() {
+        let info: engine.ffi.GlyphInfo = engine.ffi.load(infos + i * 20)
+        let p: engine.ffi.GlyphPosition = engine.ffi.load(positions + i * 20)
+        t.glyphs.push(Glyph { face, id: info.glyph, x: pen + p.x_offset.to_f32() / upem, y: -p.y_offset.to_f32() / upem })
+        pen += p.x_advance.to_f32() / upem
+    }
+    pen
+}

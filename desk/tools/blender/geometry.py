@@ -132,7 +132,7 @@ def cut_faces(mesh, holes):
 
 
 def thing_mesh(thing, n=24):
-    """A thing's body (shaders/thing.wgsl's `form`; a change of shape half way is taken as its end)."""
+    """A thing's body (engine/shaders/thing.wgsl's `form`; a change of shape half way is taken as its end)."""
     s, kind = thing["half"], thing["to"]
     v, t = [], []
 

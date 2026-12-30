@@ -14,7 +14,7 @@
   leaning, zoomed, panned and turned, on desk and board, text editing, undo, window pictures equal to the offscreen
   ones, no frame and no CPU tick once settled, memory steady, another size, close.
 - Movement cannot be compared as pictures (the Rust cannot be stopped at a time): the curve, the times and an
-  interrupted movement are tested against the Rust's numbers (`src/anim_tests.blood`).
+  interrupted movement are tested against the Rust's numbers (`../engine/src/anim_tests.blood`).
 
 ## The shape (what the next step builds on)
 
@@ -63,7 +63,7 @@ first places), `parts` holds only the page shown, and `Plane.sync` answers one v
   hinted, the outlines are not. Leaving rest it is covered by the movement; not judged by a person.
 
 The Rust's element kind of lettering is 8 since 64b0520 (6 was both lettering and the leaning desk's solid);
-`src/lists.blood` follows.
+`../engine/src/lists.blood` follows.
 
 Board, beyond the Rust: menu items show a focus ring; the live field's text starts at the left, scrolls, and has a
 selection; `B` switches (the Rust's `b`), `N` stays night.
@@ -72,7 +72,7 @@ selection; `B` switches (the Rust's `b`), `N` stays night.
 
 The view has a turn beside tilt, zoom and pan (`View.turn`, degrees clockwise): the plane turns about the point
 at the window's middle, then leans away from the viewer. No shader and no uniform layout changed: the sun, the
-fill light and the way to the eye are turned against the plane on the processor (`desk.geom.into_plane`), so
+fill light and the way to the eye are turned against the plane on the processor (`engine.geom.into_plane`), so
 they stay put for the viewer and shadows fall to the lower right at every turn.
 
 - Right drag, or `Ctrl` and left drag: 0.4° a px across, 0.25° a px up. The near side follows the hand (drag
@@ -100,7 +100,7 @@ they stay put for the viewer and shadows fall to the lower right at every turn.
   window. On the board: the cards and menus only as drawn (a
   press chooses a menu item; nothing opens or closes); the system clipboard, input methods and dead keys in the
   field, double click and `Ctrl` with arrows by words.
-- Only the parts that move are tweened (`src/anim.blood`); the solid layer is rebuilt each frame of a movement,
+- Only the parts that move are tweened (`../engine/src/anim.blood`); the solid layer is rebuilt each frame of a movement,
   a lean rebuilds tiles and globals, a zoom past 100 % also the meshes (finer curves).
 - Design, not translation (these would help the Rust too): two layers, so a drag rebuilds and sends only
   about 75 quads plus text (and, when a value's box changes, the tiles), while the Rust rebuilds the whole page
@@ -228,7 +228,7 @@ Gaps and surprises met (none needed more than a small way round; nothing reporte
 
 ## The graphics card: Vulkan straight from Blood (2026-12-28)
 
-`src/gpu.blood` (what it does) and `src/vk.blood` (functions and structures) replace `c/gpu_wgpu.c`, `c/gpu.h`
+`../engine/src/gpu.blood` (what it does) and `../engine/src/vk.blood` (functions and structures) replace `c/gpu_wgpu.c`, `c/gpu.h`
 and wgpu-native. No C of ours is left in the program (`tools/pointer.c` and `c/gen` are the checks' pointer).
 
 **Needs of the driver:** Vulkan 1.3 with `dynamicRendering`, `synchronization2` and `robustBufferAccess`, 8
@@ -239,7 +239,7 @@ extension, so Intel (ANV), AMD (RADV) and NVIDIA drivers of the last years shoul
 **How:** one buffer, always mapped, a region for each use; one frame on its way at a time (a write waits for the
 last submit); atlas rectangles go through a staging region into the next submit; barriers are the coarse kind.
 The shaders are the Rust version's WGSL, made SPIR-V by naga 30.0.2 (the Rust's) at build time and put into the
-program (`tools/shaders.sh` writes `src/spv.blood`, so run it, or `tools/build.sh`, before `blood check`).
+program (`../engine/tools/shaders.sh` writes `../engine/src/spv.blood`, so run it, or `tools/build.sh`, before `blood check`).
 
 **Checked:** offscreen pictures are pixel for pixel wgpu's by day and night (the Rust comparison is unchanged:
 largest difference 1 of 255, text masked); `tools/alive.sh` gives the same five pictures and frame counts. A
@@ -278,7 +278,7 @@ the staging region filling up (`Card.flush` never ran); scale other than 1.
 
 ## Apps' pictures on the card (2026-12-28)
 
-`src/gpu_dmabuf.blood` imports them; a picture reaches the desk only once the app has drawn it (the host waits).
+`../engine/src/gpu_dmabuf.blood` imports them; a picture reaches the desk only once the app has drawn it (the host waits).
 `tools/card.sh`, parts side by side in hidden sways, about 80 s: a late and a never finished drawing, a client
 that breaks every rule, 1000 pictures and a kill (no descriptor or card memory stays), eight greedy clients, a
 cropped and stretched picture, also in the desk's shadow, straight and leaning (a card picture gets shadows like
@@ -328,7 +328,7 @@ ended by its number). On a shared machine run the checks with `JOBS=3` (the pict
 - **Own copy:** `ghostty` is started with `--gtk-single-instance=false` (`launch.OWN_COPY`, a data list). A running
   browser takes a start over and opens its window outside: the slab says it ended. So can apps started over D-Bus.
 - **Undo** takes back everything done to the plane ("Undo", below).
-- **Left:** the card holds 256 app surfaces sent from memory (`gpu_apps.blood` `SLOTS`; those on the card are not
+- **Left:** the card holds 256 app surfaces sent from memory (`../engine/src/gpu_apps.blood` `SLOTS`; those on the card are not
   counted); the empty slab is 720x480 whatever the app will be; asked in one go
   (`--do`), `view.back` returns to the framing of a slab still empty.
 
@@ -511,10 +511,10 @@ stays:
 - What a thing is belongs to its app (2026-12-29, issue 46): `../apps/cube`, a package that knows nothing of the desk,
   speaking `../thing` (plain values both ways). The desk keeps each thing's state and the app's setting values and
   asks. Listed in `src/bundled.blood`, which alone names an app (`tools/check.sh` holds it to that). A new kind of
-  thing is a package and a line there; a new shape still wants its case in shaders/thing.wgsl.
+  thing is a package and a line there; a new shape still wants its case in ../engine/shaders/thing.wgsl.
 - A thing is marched in the fragment shader over a quad that holds its glow, drawn after the kept picture. Its
   shadow is in the kept picture (below), so a turning or moving one draws the whole picture again.
-- Lamps are a second set of shaders, patched from the WGSL by tools/shaders.sh (it fails when the line
+- Lamps are a second set of shaders, patched from the WGSL by ../engine/tools/shaders.sh (it fails when the line
   is gone). Without a lamp the plain set draws: the same pictures, no cost. Colour that goes round changes in
   1/600 steps, so the solid layer is redrawn about 15 times a second, not 60.
 - Lamps throw shadows from every object's solid and from the fine relief (below).
@@ -588,7 +588,7 @@ All held in the program; figures from one run on this machine, other work beside
 
 ## Icons on the title bars (2026-12-28, `prototype/blood-actions`)
 
-- **One store, one sheet.** The search's loader and sheet (`front_icons.blood`, `gpu_front.blood`) serve the bars
+- **One store, one sheet.** The search's loader and sheet (`front_icons.blood`, `../engine/src/gpu_front.blood`) serve the bars
   too. An icon is a quad on the slab's top drawn by the apps' own pipelines (`app.wgsl`): depth, filtering over
   the pixel's footprint and the slab's shadow come with them; no shader or pipeline is new. Drawn after the ink
   and before the apps, so menus and the large app cover it; the lifted slab's own is drawn without the depth test.
@@ -762,7 +762,7 @@ drag no longer snaps to the nearest free place; `app.move` (the action) still do
 
 - Up: the floating, the dragged, and the last app given the keys while it lies under one of those (`Slab.to_z`,
   `Plane.using`). Undo keeps only `floats`; the trade is the view's own.
-- Each height in use has a level sheet of its own, so `occlude` casts on all below; `gpu.blood` holds 72 sheets.
+- Each height in use has a level sheet of its own, so `occlude` casts on all below; `../engine/src/gpu.blood` holds 72 sheets.
 - Over the desk a floating app also rises by the panel's height there, so it cannot cut through it.
 - A drag takes the things that rode when it began, not those it passes over: a cube under a floating app is on it.
 - Left: scale per app, Fit here, Tidy, groups (not asked). `sight.blood` does not count a floating app as covering.
@@ -1066,7 +1066,7 @@ Form 2 of issue 28 is the row; the model of the plane (form 1) and drawing back 
   second solid at the same height, and what is picked there would be a toss-up.
 - **Far view.** From 0.45 down to 0.35 an object's parts give way to its icon and name (`BarAt.away`, smooth):
   the parts' solids sink (`Scene.relief`), their ink fades (`Scene.veil`, the fraction of the ink's colour token,
-  `shaders/ink.wgsl`), the app's picture and the icons fade by alpha. What is picked goes over once, at 0.4:
+  `../engine/shaders/ink.wgsl`), the app's picture and the icons fade by alpha. What is picked goes over once, at 0.4:
   below it all of an object is the handle (click: `app.go`, drag: move, double click: a window fills the view,
   wheel: the view's zoom). Windows and the console show icon (or letter) and name; a thing has no flat top and
   keeps its look. One stretch for all: at 0.4 the console's mute keys are 11 px high. They are under 24 px
@@ -1248,7 +1248,7 @@ the cube minimised); the kept file kept the numbers of members whose apps had en
 
 The recipe is wired, and brushed metal with it (below).
 
-- One function draws every surface (`shaders/surface.wgsl`, `made`); a vertex carries its material's number.
+- One function draws every surface (`../engine/shaders/surface.wgsl`, `made`); a vertex carries its material's number.
 - The library's numbers go into each look's set as section NAME, so settings, presets and undo needed no new path.
 - A face that names no material is of the panel's (raised) or the grooves' (well), by its colour token
   (`Mesh.made`); a floor lined with another than the grooves' is a face like any other (dials are cut into it).
@@ -1426,7 +1426,7 @@ The aim is that an app's model can look photographed; the made-up land is the de
   with a full card (the colour at each vertex); a grain needs the colour under it.
 - **A model is drawn by a second pipeline only when it has pictures or copies** (`Own.rich`), so a plain one is
   drawn as before, pixel for pixel.
-- **What the model's sun sees is a 2048 depth picture per thing** (`gpu_copies.blood`), drawn again only when the
+- **What the model's sun sees is a 2048 depth picture per thing** (`../engine/src/gpu_copies.blood`), drawn again only when the
   model, the places or the way to the sun change; without copies the ground's height picture shades as before.
   The sun is the desk's daylight, which is soft under a bright theme: a sun of the model's own is not built yet.
 - **Cost** (RTX 3090 at its idle clock, the land about a third of 1920x1080, raining): 3.3 to 3.8 ms of card time
@@ -1529,8 +1529,8 @@ Not built: dimming or marking what is asked about; the dialog stays where it ope
 ## The outline round what is selected or pointed at (2026-12-29, `prototype/blood-outline`)
 
 The ring was a circle on the ground with a radius from numbers the app stated: right for a low round disc and for
-no other shape. Now the mark is the silhouette of what is drawn (`outline.blood`, `gpu_outline.blood`,
-`shaders/mark.wgsl`), 3 px out and 2 px wide at every zoom and tilt, in the ink of the focus ring. No app states
+no other shape. Now the mark is the silhouette of what is drawn (`outline.blood`, `../engine/src/gpu_outline.blood`,
+`../engine/shaders/mark.wgsl`), 3 px out and 2 px wide at every zoom and tilt, in the ink of the focus ring. No app states
 anything for it.
 
 - **One way for all objects.** The console's ring, the slabs' and trays' rings and the thing's ring are gone; each
@@ -1669,7 +1669,7 @@ anything for it.
   30 times the bytes and 6 ms more to decode. Deblocking, background detection, adaptive quantization, scene
   detection and the number of slices or threads make no difference to the coding time on mini2 (8 ms for a
   synthetic scroll at 1080x780).
-- **Conversion** (`src/yuv.blood`): four pixels at a time with `std.simd.i32x4` takes a third to a half of the time of
+- **Conversion** (`../engine/src/yuv.blood`): four pixels at a time with `std.simd.i32x4` takes a third to a half of the time of
   one at a time.
 - **Transparency**: chromium and GTK windows have it at their shadow and corners. Video is used while it is what
   was last sent as it is, and the host keeps it under the decoded colours (`host.core.colours`).
