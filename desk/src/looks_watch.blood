@@ -1,0 +1,105 @@
+/// Look and material files are taken up while the desk runs: the kernel says when a file of their folders is
+/// written, renamed or removed (inotify), and a moment after its last such word the files are read
+/// (kit.shelf says what a change means). Nothing wakes for it while nothing happens.
+namespace desk.app
+
+/// How long the folders are still before they are read, ns: an editor writes a file in several moves.
+const LOOKS_STILL_NS: u64 = 150000000
+/// IN_CLOSE_WRITE, IN_MOVED_FROM, IN_MOVED_TO, IN_CREATE, IN_DELETE, IN_DELETE_SELF and IN_MOVE_SELF.
+const LOOK_CHANGES: u32 = 3976
+/// IN_NONBLOCK and IN_CLOEXEC.
+const LOOK_WATCH_FLAGS: i32 = 526336
+/// IN_ISDIR, of an event.
+const IS_DIR: u32 = 1073741824
+
+/// The watch on the folders (-1: none), and when they are to be read (0: nothing happened).
+@derive(Copy)
+struct LookFiles { fd: i32 = -1, due: u64 = 0 }
+
+fn word_at(bytes: [u8], at: u64) -> u32 {
+    bytes[at].to_u32() | (bytes[at + 1].to_u32() << 8u32) | (bytes[at + 2].to_u32() << 16u32) | (bytes[at + 3].to_u32() << 24u32)
+}
+
+/// Whether the kernel's words in `events` (struct inotify_event, one after another) are about a look's files:
+/// one of a `.toml` name, a folder, or a watched folder itself.
+fn looks_concerned(events: [u8]) -> bool {
+    let at: u64 = 0
+    while at + 16 <= events.len() {
+        let mask = word_at(events, at + 4)
+        let len = word_at(events, at + 12).to_u64()
+        if len == 0 || mask & IS_DIR != 0 { return true }
+        if at + 16 + len > events.len() { return true }
+        // the name, without the zeros that fill it up
+        let end = at + 16 + len
+        while end > at + 16 && events[end - 1] == 0 { end -= 1 }
+        if end >= at + 21 && events[end - 5] == '.' && events[end - 4] == 't' && events[end - 3] == 'o' && events[end - 2] == 'm' && events[end - 1] == 'l' { return true }
+        at += 16 + len
+    }
+    false
+}
+
+/// `dir` if it is there, else the nearest folder over it, where it will be made.
+fn nearest(dir: str) -> str needs { std.sys.Fs } {
+    let at: str = dir.clone()
+    while !at.is_empty() {
+        let there = try { std.sys.Fs.exists(at)? } catch { std.sys.IoError { .. } => false }
+        if there { break }
+        let cut: u64 = 0
+        for i in 0..at.len() { if at.byte(i) == '/' { cut = i } }
+        let over: str = at[0..cut].clone()
+        at = over
+    }
+    at
+}
+
+/// Watches the folders of the looks, the shipped and the person's; again after a change, for folders made since
+/// (one watched already stays as it is).
+fn Page.looks_watch(mut p: Page) needs { desk.ffi.Proc, std.sys.Fs, std.sys.Stdio } {
+    if p.looking.fd < 0 { p.looking.fd = desk.ffi.Proc.inotify_init(LOOK_WATCH_FLAGS) }
+    if p.looking.fd < 0 {
+        std.sys.Stdio.eprintln("desk: a changed look will not be seen until a restart: no watch on its files")
+        return
+    }
+    let folders = p.settings.store.shelf.folders.clone()
+    let dirs: Vec<str> = [folders.values.clone(), folders.path(.Sets), folders.path(.Materials), folders.own.clone(), folders.path(.OwnLooks), folders.path(.OwnMaterials)]
+    for dir in dirs {
+        let at = nearest(dir)
+        if at.is_empty() { continue }
+        let bytes = std.bytes.of_str(at)
+        bytes.push(0u8)
+        let _ = desk.ffi.Proc.inotify_add(p.looking.fd, bytes, LOOK_CHANGES)
+    }
+}
+
+/// What is wrong with a file, on the screen.
+fn Page.looks_show(mut p: Page, said: Vec<str>) {
+    if said.is_empty() { return }
+    let back = p.at
+    p.turn_to(p.keys_at)
+    p.say_words(if said.len() == 1 { said[0].clone() } else { "${said[0]} (and ${said.len() - 1} more)" })
+    p.views[p.at].dirty = true
+    p.turn_to(back)
+}
+
+/// Once a turn of the loop: hears the kernel, and reads the files once their folders are still.
+fn Page.looks_mind(mut p: Page) needs { desk.ffi.Proc, std.sys.Fs, std.sys.Stdio } {
+    if p.looking.fd < 0 { return }
+    let heard: Vec<u8> = Vec.filled(4096, 0u8)
+    while true {
+        let n = desk.ffi.Proc.read(p.looking.fd, mut heard, 4096)
+        if n <= 0 { break }
+        let events: Vec<u8> = Vec.with_capacity(n.to_u64())
+        for i in 0..n.to_u64() { events.push(heard[i]) }
+        if looks_concerned(events) { p.looking.due = std.perf.now_ns() + LOOKS_STILL_NS }
+    }
+    if p.looking.due == 0 || std.perf.now_ns() < p.looking.due { return }
+    p.looking.due = 0
+    p.looks_watch()
+    let files = p.settings.store.shelf.folders.read()
+    let said: Vec<str> = []
+    if !p.settings.files_changed(move files, mut said) { return }
+    std.sys.Stdio.eprintln("desk: the looks were read anew")
+    p.follow()
+    for line in said { std.sys.Stdio.eprintln("desk: $line") }
+    p.looks_show(said)
+}

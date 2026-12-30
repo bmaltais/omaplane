@@ -1,0 +1,349 @@
+/// The looks and materials there are, as their files have them, and what a change of a file means. The shipped
+/// looks are the set files of `VALUES/sets`; a person's own are `looks/NAME.toml` in their folder
+/// ($XDG_CONFIG_HOME/omaplane), each lying over a shipped one. A look is known by its name: its file's, with a
+/// first capital. What a broken file held before is kept, and a look whose file is removed stays for what still
+/// uses it, though it is offered no more.
+namespace kit.shelf
+
+/// The shipped looks every installation has, first on the shelf and on the keys 1 to 4.
+pub const SHIPPED: [str; 4] = ["moulded", "keycaps", "low", "recessed"]
+
+/// Which folder a file lies in.
+@derive(Copy, std.Eq)
+pub enum Folder { Sets, Materials, OwnLooks, OwnMaterials }
+
+/// A file as read: its name without `.toml`, its text, or why it has none.
+@derive(std.Eq)
+pub struct File { at: Folder, stem: str, text: str, why: str = "" }
+
+/// The file as it is named to the person.
+pub fn File.short(f: File) -> str {
+    let folder = match f.at {
+        .Sets => "sets"
+        .Materials | .OwnMaterials => "materials"
+        .OwnLooks => "looks"
+    }
+    if f.stem.is_empty() { folder.clone() } else { "$folder/${f.stem}.toml" }
+}
+
+/// The file of `stem` in folder `at`, if there is one.
+pub fn file(files: Vec<File>, at: Folder, stem: str) -> Option<File> {
+    for f in files {
+        if f.at == at && f.stem == stem { return .Some(f.clone()) }
+    }
+    .None
+}
+
+/// Where the files are: the shipped looks, and the person's own folder ("": none).
+@derive(std.Eq)
+pub struct Folders { values: str, own: str }
+
+pub fn Folders.path(d: Folders, at: Folder) -> str {
+    match at {
+        .Sets => "${d.values}/sets"
+        .Materials => "${d.values}/materials"
+        .OwnLooks => if d.own.is_empty() { "" } else { "${d.own}/looks" }
+        .OwnMaterials => if d.own.is_empty() { "" } else { "${d.own}/materials" }
+    }
+}
+
+/// Every `.toml` file of the folders, those of a folder by name. A hidden one is an editor's own.
+pub fn Folders.read(d: Folders) -> Vec<File> needs { std.sys.Fs } {
+    let out: Vec<File> = []
+    let folders: [Folder; 4] = [.Sets, .Materials, .OwnLooks, .OwnMaterials]
+    for at in folders {
+        let dir = d.path(at)
+        if dir.is_empty() { continue }
+        let names: Vec<str> = []
+        try {
+            if std.sys.Fs.exists(dir)? {
+                for entry in std.sys.Fs.list(dir)? {
+                    if entry.name.len() > 5 && entry.name.ends_with(".toml") && !entry.name.starts_with(".") { names.push(entry.name.clone()) }
+                }
+            }
+        } catch {
+            std.sys.IoError { kind, .. } => { out.push(File { at, stem: "", text: "", why: "the folder could not be listed: $kind" }) }
+        }
+        names.sort()
+        for name in names {
+            let stem: str = name[0..name.len() - 5].clone()
+            try {
+                let text = std.sys.Fs.read_text("$dir/$name")?
+                out.push(File { at, stem, text })
+            } catch {
+                std.sys.IoError { kind, .. } => { out.push(File { at, stem: stem.clone(), text: "", why: "$kind" }) }
+                std.Malformed { .. } => { out.push(File { at, stem: stem.clone(), text: "", why: "not text (UTF-8)" }) }
+            }
+        }
+    }
+    out
+}
+
+/// A look's name: its file's stem with a first capital.
+pub fn title(stem: str) -> str {
+    if stem.is_empty() || stem.byte(0) >= 128 { return stem.clone() }
+    let first: str = stem[0..1].clone()
+    let rest: str = stem[1..stem.len()].clone()
+    "${first.upper()}$rest"
+}
+
+/// What a person's look file names as the look it lies over (`base = NAME` above its first section; "" for
+/// none), and the file without that line, its lines numbered as before.
+pub fn base_of(text: str) -> (str, str) {
+    let base: str = ""
+    let rest: str = ""
+    let sections = false
+    for raw in text.lines() {
+        let mark = raw.find("#") catch { NotFound => { raw.len() } }
+        let code: str = raw[0..mark].trim()
+        if code.starts_with("[") { sections = true }
+        let line: str = raw.clone()
+        if !sections {
+            let eq = code.find("=") catch { NotFound => { 0 } }
+            if eq > 0 && code[0..eq].trim() == "base" {
+                base = code[eq + 1..code.len()].trim()
+                line = ""
+            }
+        }
+        rest.push(line)
+        rest.push("\n")
+    }
+    (base, rest)
+}
+
+/// A look file's numbers over its base: `plain` with those `text` states in their place. A line naming what a
+/// look does not have is said in `skipped`, so that a file outlives numbers that go; one that cannot be read,
+/// or a material's number outside its range, makes the file broken. `materials`: the names of the materials,
+/// whose sections may hold any number of theirs.
+pub fn over(plain: kit.sets.Set, text: str, path: str, materials: Vec<str>, limits: Vec<kit.range.Limit>, mut skipped: Vec<str>) -> kit.sets.Set fails { kit.sets.Bad } {
+    let own = kit.sets.Set.parse(text, path)?
+    let out = plain.clone()
+    let sections: Vec<str> = []
+    for num in plain.nums { if !sections.contains(num.section) { sections.push(num.section.clone()) } }
+    for num in own.nums {
+        let id = "${num.section}.${num.key}"
+        let glass: Option<bool> = if num.section == kit.glass.FILE { kit.glass.fits(num.key, num.v) } else { .None }
+        let material = materials.contains(num.section) && kit.materials.fits(num.key, num.v).is_some()
+        if glass == .Some(false) || (material && kit.materials.fits(num.key, num.v) == .Some(false)) {
+            fail kit.sets.Bad { what: "$path:${num.line}: ${num.key} is outside its range" }
+        }
+        if out.get(id).is_none() && glass.is_none() && !material {
+            skipped.push("$path:${num.line}: a look has no [${num.section}] ${num.key}: skipped")
+            continue
+        }
+        let v = num.v
+        for l in limits {
+            if l.id == id { v = std.f32.clamp(v, l.range.lo, l.range.hi) }
+        }
+        out.add(num.section, num.key, v)
+    }
+    let named: Vec<str> = []
+    for section in own.materials.keys_view() { named.push(section.clone()) }
+    named.sort()
+    for section in named {
+        if !sections.contains(section) {
+            skipped.push("$path: a look has no [$section] that takes a material: skipped")
+            continue
+        }
+        out.materials.insert(section.clone(), own.materials.lookup(section.clone()) ?? "plastic")
+    }
+    out
+}
+
+/// One look on the shelf.
+pub struct Entry {
+    name: str
+    stem: str
+    /// The stem of the shipped look to show if this one goes: a person's own lies over it.
+    base: str
+    /// The shipped file's numbers as last read whole; none for a person's own look.
+    shipped: Option<kit.sets.Set>
+    /// The numbers as last read whole, the person's file over them.
+    raw: kit.sets.Set
+    /// Those with the materials in: what the desk draws from.
+    set: kit.sets.Set
+    /// Its files are gone: not offered, but still there for what uses it.
+    gone: bool
+}
+
+pub struct Shelf {
+    folders: Folders
+    /// As last read.
+    files: Vec<File>
+    limits: Vec<kit.range.Limit>
+    lib: kit.materials.Library
+    /// The shipped ones first, in their order, then the person's own by name; new ones come after.
+    looks: Vec<Entry>
+    /// What is wrong with the files as they are: each is said once.
+    wrong: Vec<str>
+}
+
+/// The shelf with nothing read.
+pub fn Shelf.empty(move folders: Folders, move limits: Vec<kit.range.Limit>) -> Shelf {
+    Shelf { folders, files: [], limits, lib: kit.materials.Library.empty(), looks: [], wrong: [] }
+}
+
+/// The shelf as the folders have it. The shipped looks must load; anything else that is broken is said.
+pub fn Shelf.open(move folders: Folders, move limits: Vec<kit.range.Limit>, mut said: Vec<str>) -> Shelf needs { std.sys.Fs } fails { kit.sets.Bad } {
+    let files = folders.read()
+    let shelf = Shelf.empty(move folders, move limits)
+    let _ = shelf.take(move files, mut said)
+    for stem in SHIPPED {
+        if shelf.stem(stem).is_none() {
+            let what = if shelf.wrong.is_empty() { "${shelf.folders.values}/sets/$stem.toml is missing" } else { std.text.join(shelf.wrong, "; ") }
+            fail kit.sets.Bad { what }
+        }
+    }
+    shelf
+}
+
+/// The place of the look whose file has `stem`.
+pub fn Shelf.stem(s: Shelf, stem: str) -> Option<u64> {
+    for i in 0..s.looks.len() {
+        if s.looks[i].stem == stem { return .Some(i) }
+    }
+    .None
+}
+
+/// The place of the look called `name`.
+pub fn Shelf.find(s: Shelf, name: str) -> Option<u64> {
+    for i in 0..s.looks.len() {
+        if s.looks[i].name == name { return .Some(i) }
+    }
+    .None
+}
+
+/// The names of the looks there are.
+pub fn Shelf.names(s: Shelf) -> Vec<str> {
+    let out: Vec<str> = []
+    for l in s.looks { if !l.gone { out.push(l.name.clone()) } }
+    out
+}
+
+/// A shipped look's numbers as its file has them now; none if it cannot be read, or lacks what `like` has.
+fn read_set(f: File, like: Option<kit.sets.Set>, mut wrong: Vec<str>) -> Option<kit.sets.Set> {
+    if !f.why.is_empty() {
+        wrong.push("${f.short()}: ${f.why}")
+        return .None
+    }
+    try {
+        let set = kit.sets.Set.parse(f.text, f.short())?
+        if like is .Some(other) {
+            let d = set.differs(other)
+            if !d.is_empty() {
+                wrong.push("${f.short()} and sets/${SHIPPED[0]}.toml do not have the same numbers: ${std.text.join(d, ", ")}")
+                return .None
+            }
+        }
+        .Some(move set)
+    } catch {
+        kit.sets.Bad { what } => {
+            wrong.push(what)
+            .None
+        }
+    }
+}
+
+/// Takes the files as they are now. What became wrong since the last time goes into `said`, and what each
+/// broken file held before stays. False when nothing has changed.
+pub fn Shelf.take(mut s: Shelf, move files: Vec<File>, mut said: Vec<str>) -> bool {
+    if files == s.files { return false }
+    s.files = move files
+    let wrong: Vec<str> = []
+    for f in s.files { if f.stem.is_empty() { wrong.push("${f.short()}: ${f.why}") } }
+    s.lib = s.lib.after(s.files, mut wrong)
+    // the shipped looks: the four first, then any other there is or was
+    let stems: Vec<str> = []
+    for stem in SHIPPED { stems.push(stem.clone()) }
+    for l in s.looks { if l.shipped.is_some() && !stems.contains(l.stem) { stems.push(l.stem.clone()) } }
+    for f in s.files { if f.at == .Sets && !f.stem.is_empty() && !stems.contains(f.stem) { stems.push(f.stem.clone()) } }
+    let looks: Vec<Entry> = []
+    let like: Option<kit.sets.Set> = .None
+    for stem in stems {
+        let was = s.stem(stem)
+        let found = file(s.files, .Sets, stem)
+        let shipped: Option<kit.sets.Set> = if found is .Some(f) { read_set(f, like, mut wrong) } else { .None }
+        if shipped is .None && was is .Some(i) { shipped = s.looks[i].shipped.clone() }
+        let .Some(plain) = shipped else { continue }
+        if like is .None { like = .Some(plain.clone()) }
+        let raw = plain.clone()
+        if file(s.files, .OwnLooks, stem) is .Some(f) {
+            // a person's file of a shipped name changes the numbers it states
+            let kept = if was is .Some(i) { s.looks[i].raw.clone() } else { plain.clone() }
+            raw = if !f.why.is_empty() {
+                wrong.push("${f.short()}: ${f.why}")
+                kept
+            } else {
+                try { over(plain, base_of(f.text).1, f.short(), s.lib.names, s.limits, mut wrong)? } catch {
+                    kit.sets.Bad { what } => {
+                        wrong.push("$what: ${if was is .None { "the shipped look is shown until it is mended" } else { "the last good one stays" }}")
+                        kept
+                    }
+                }
+            }
+        }
+        looks.push(Entry { name: title(stem), stem: stem.clone(), base: SHIPPED[0].clone(), shipped: .Some(plain.clone()), raw, set: plain.clone(), gone: found.is_none() })
+    }
+    // the person's own, by name; those whose files are gone stay where they were
+    let own: Vec<str> = []
+    for l in s.looks { if l.shipped.is_none() { own.push(l.stem.clone()) } }
+    for f in s.files { if f.at == .OwnLooks && !f.stem.is_empty() && !own.contains(f.stem) { own.push(f.stem.clone()) } }
+    for stem in own {
+        if stems.contains(stem) { continue }
+        let was = s.stem(stem)
+        let found = file(s.files, .OwnLooks, stem)
+        let kept: Option<kit.sets.Set> = if was is .Some(i) { .Some(s.looks[i].raw.clone()) } else { .None }
+        let raw: Option<kit.sets.Set> = kept.clone()
+        let gone = found.is_none()
+        let lies_over: str = if was is .Some(i) { s.looks[i].base.clone() } else { SHIPPED[0].clone() }
+        if found is .Some(f) {
+            if same_name(looks, stem) {
+                wrong.push("${f.short()}: there is a look of this name already")
+                continue
+            }
+            let (named, rest) = base_of(f.text)
+            let base: Option<kit.sets.Set> = .None
+            for l in looks {
+                if l.shipped is .Some(plain) && !l.gone && same_but_case(l.stem, named) {
+                    base = .Some(plain.clone())
+                    lies_over = l.stem.clone()
+                }
+            }
+            if !f.why.is_empty() {
+                wrong.push("${f.short()}: ${f.why}")
+            } else if base is .Some(plain) {
+                raw = .Some(try { over(plain, rest, f.short(), s.lib.names, s.limits, mut wrong)? } catch {
+                    kit.sets.Bad { what } => {
+                        wrong.push("$what: ${if was is .None { "its base is shown until it is mended" } else { "the last good one stays" }}")
+                        // never read whole: its base as it is
+                        kept ?? plain.clone()
+                    }
+                })
+            } else {
+                let what = if named.is_empty() { "names no look it lies over" } else { "lies over '$named', which is no shipped look" }
+                wrong.push("${f.short()}: $what (a line at its top: base = ${SHIPPED[0]})")
+            }
+        }
+        let .Some(numbers) = raw else { continue }
+        looks.push(Entry { name: title(stem), stem: stem.clone(), base: lies_over, shipped: .None, raw: numbers.clone(), set: numbers.clone(), gone })
+    }
+    for look in mut looks {
+        look.set = look.raw.clone()
+        s.lib.into_set(mut look.set, mut wrong)
+    }
+    s.looks = looks
+    for what in wrong {
+        if !s.wrong.contains(what) && !said.contains(what) { said.push(what.clone()) }
+    }
+    s.wrong = wrong
+    true
+}
+
+fn same_but_case(a: str, b: str) -> bool { a.lower() == b.lower() }
+
+fn same_name(looks: Vec<Entry>, stem: str) -> bool {
+    for l in looks {
+        if same_but_case(l.stem, stem) { return true }
+    }
+    false
+}

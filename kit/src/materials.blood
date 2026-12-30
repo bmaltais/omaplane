@@ -1,5 +1,6 @@
 /// A material is a small file of numbers, one recipe for every surface (issue 20): `VALUES/materials/NAME.toml`,
-/// and a person's own in $XDG_CONFIG_HOME/omaplane/materials/. `name = number` lines, `#` comments.
+/// and a person's own in $XDG_CONFIG_HOME/omaplane/materials/. `name = number` lines, `#` comments. The pane
+/// of glass is such a file too, `glass-pane.toml`, with numbers of its own (glass.blood).
 namespace kit.materials
 
 /// The recipe: every number a file may state, what it is when not stated, and its range. Colours are sRGB; a
@@ -60,27 +61,9 @@ pub fn Material.under(m: Material, over: Material) -> Material {
 /// The material that `text`, the file at `path`, describes.
 pub fn Material.parse(text: str, path: str) -> Material fails { kit.sets.Bad } {
     let m = plain()
-    let n: u64 = 0
-    for line in text.lines() {
-        n += 1
-        let mark = line.find("#") catch { NotFound => { line.len() } }
-        let code: str = line[0..mark].trim()
-        if code.is_empty() { continue }
-        let wrong = "$path:$n: not a number of a material: $line"
-        let eq = code.find("=") catch {
-            NotFound => { fail kit.sets.Bad { what: wrong.clone() } }
-        }
-        let key: str = code[0..eq].trim()
-        let value: str = code[eq + 1..code.len()].trim()
-        let .Some(i) = place(key) else { fail kit.sets.Bad { what: wrong } }
-        let v = std.num.parse_f32(value) catch {
-            _ => { fail kit.sets.Bad { what: wrong.clone() } }
-        }
-        if !(v >= LEAST[i] && v <= MOST[i]) {
-            fail kit.sets.Bad { what: "$path:$n: ${KEYS[i]} goes from ${LEAST[i]} to ${MOST[i]}: $line" }
-        }
-        m.v[i] = v
-        m.stated |= 1u32 << i.to_u32()
+    for number in kit.sets.recipe(text, path, KEYS, LEAST, MOST)? {
+        m.v[number.0] = number.1
+        m.stated |= 1u32 << number.0.to_u32()
     }
     let colour = m.stated & COLOUR
     if colour != 0 && colour != COLOUR { fail kit.sets.Bad { what: "$path: a colour is day_r day_g day_b night_r night_g night_b, all six" } }
@@ -113,72 +96,93 @@ pub fn Material.ink(m: Material, night: bool) -> Ink {
     if kit.colour.contrast(Ink.Black.colour(night), colour) > kit.colour.contrast(Ink.White.colour(night), colour) { .Black } else { .White }
 }
 
-/// The materials there are, by name: plastic, velvet, then the rest by name. A part names one by its place.
-pub struct Library { names: Vec<str>, all: Vec<Material>, own: Vec<Material> }
+/// The materials there are, by name: plastic, velvet, then the rest by name, and the pane of glass, which is
+/// no surface of the card's table and has numbers of its own (glass.blood). A part names a material by its
+/// place, which stays while the program runs: a file added later comes after, and one removed keeps its place
+/// (`gone`) and is drawn as plastic, so that what holds its number finds it again when the file is back.
+pub struct Library {
+    names: Vec<str>
+    all: Vec<Material>
+    own: Vec<Material>
+    gone: Vec<bool>
+    pane: kit.glass.Recipe
+    own_pane: kit.glass.Recipe
+}
 
-/// The files of `dir` by material name. A broken one is said and left out.
-fn read(dir: str, mut said: Vec<str>) -> Vec<(str, Material)> needs { std.sys.Fs } {
-    let files: Vec<str> = []
-    try {
-        if std.sys.Fs.exists(dir)? {
-            for entry in std.sys.Fs.list(dir)? {
-                if entry.name.len() > 5 && entry.name.ends_with(".toml") { files.push(entry.name.clone()) }
-            }
-        }
-    } catch {
-        std.sys.IoError { kind, .. } => { said.push("$dir: the materials could not be listed: $kind") }
+/// No file read yet.
+pub fn Library.empty() -> Library {
+    Library { names: ["plastic", "velvet"], all: [plain(), plain()], own: [plain(), plain()], gone: [false, false], pane: kit.glass.plain(), own_pane: kit.glass.plain() }
+}
+
+/// What a file of the materials' folders says, or else `last`: a broken one is said and changes nothing.
+fn read_material(file: Option<kit.shelf.File>, last: Material, mut wrong: Vec<str>) -> Material {
+    let .Some(f) = file else { return plain() }
+    if !f.why.is_empty() {
+        wrong.push("${f.short()}: ${f.why}")
+        return last
     }
-    files.sort()
-    let out: Vec<(str, Material)> = []
+    try { Material.parse(f.text, f.short())? } catch {
+        kit.sets.Bad { what } => {
+            wrong.push("$what: ${if last.stated == 0 { "left out" } else { "the last good one stays" }}")
+            last
+        }
+    }
+}
+
+fn read_pane(file: Option<kit.shelf.File>, last: kit.glass.Recipe, mut wrong: Vec<str>) -> kit.glass.Recipe {
+    let .Some(f) = file else { return kit.glass.plain() }
+    if !f.why.is_empty() {
+        wrong.push("${f.short()}: ${f.why}")
+        return last
+    }
+    try { kit.glass.Recipe.parse(f.text, f.short())? } catch {
+        kit.sets.Bad { what } => {
+            wrong.push("$what: ${if last.stated == 0 { "left out" } else { "the last good one stays" }}")
+            last
+        }
+    }
+}
+
+/// The library of the materials' files among `files`, after `last`. What is wrong with one goes into `wrong`.
+pub fn Library.after(last: Library, files: Vec<kit.shelf.File>, mut wrong: Vec<str>) -> Library {
+    let lib = Library { names: last.names.clone(), all: last.all.clone(), own: last.own.clone(), gone: last.gone.clone(), pane: last.pane, own_pane: last.own_pane }
     for file in files {
-        let name: str = file[0..file.len() - 5].clone()
-        try {
-            let text = std.sys.Fs.read_text("$dir/$file")?
-            out.push((name, Material.parse(text, "$dir/$file")?))
-        } catch {
-            std.sys.IoError { kind, .. } => { said.push("$file left out: $kind") }
-            std.Malformed { .. } => { said.push("$file left out: not text (UTF-8)") }
-            kit.sets.Bad { what } => { said.push("$what: left out") }
+        if file.at != .Materials && file.at != .OwnMaterials { continue }
+        if file.stem == kit.glass.FILE || lib.names.contains(file.stem) { continue }
+        if lib.names.len() == MOST_MATERIALS {
+            wrong.push("material ${file.stem} left out: there is room for $MOST_MATERIALS")
+            continue
         }
+        // a new one that cannot be read gets no place
+        let new = read_material(.Some(file.clone()), plain(), mut wrong)
+        if new.stated == 0 { continue }
+        lib.names.push(file.stem.clone())
+        lib.all.push(plain())
+        lib.own.push(plain())
+        lib.gone.push(false)
     }
-    out
-}
-
-fn Library.add(mut lib: Library, move name: str, mut said: Vec<str>) -> Option<u64> {
     for i in 0..lib.names.len() {
-        if lib.names[i] == name { return .Some(i) }
+        let shipped = kit.shelf.file(files, .Materials, lib.names[i])
+        let own = kit.shelf.file(files, .OwnMaterials, lib.names[i])
+        lib.gone[i] = i >= 2 && shipped.is_none() && own.is_none()
+        lib.all[i] = read_material(shipped, lib.all[i], mut wrong)
+        lib.own[i] = read_material(own, lib.own[i], mut wrong)
     }
-    if lib.names.len() == MOST_MATERIALS {
-        said.push("material $name left out: there is room for $MOST_MATERIALS")
-        return .None
-    }
-    lib.names.push(name)
-    lib.all.push(plain())
-    lib.own.push(plain())
-    .Some(lib.names.len() - 1)
+    lib.pane = read_pane(kit.shelf.file(files, .Materials, kit.glass.FILE), lib.pane, mut wrong)
+    lib.own_pane = read_pane(kit.shelf.file(files, .OwnMaterials, kit.glass.FILE), lib.own_pane, mut wrong)
+    lib
 }
 
-/// The shipped materials of `values` and the person's from `own` ("": none). A person's file of a shipped
-/// name changes the numbers it states.
+/// The shipped materials of `values` and the person's from `own` (their folder, "": none). A person's file of a
+/// shipped name changes the numbers it states.
 pub fn Library.open(values: str, own: str, mut said: Vec<str>) -> Library needs { std.sys.Fs } {
-    let lib = Library { names: [], all: [], own: [] }
-    let _ = lib.add("plastic", mut said)
-    let _ = lib.add("velvet", mut said)
-    for file in read("$values/materials", mut said) {
-        if lib.add(move file.0.clone(), mut said) is .Some(i) { lib.all[i] = file.1 }
-    }
-    if !own.is_empty() {
-        for file in read(own, mut said) {
-            if lib.add(move file.0.clone(), mut said) is .Some(i) { lib.own[i] = file.1 }
-        }
-    }
-    lib
+    Library.empty().after(kit.shelf.Folders { values: values.clone(), own: own.clone() }.read(), mut said)
 }
 
 /// The place of the material called `name`.
 pub fn Library.place(lib: Library, name: str) -> Option<u64> {
     for i in 0..lib.names.len() {
-        if lib.names[i] == name { return .Some(i) }
+        if lib.names[i] == name && !lib.gone[i] { return .Some(i) }
     }
     .None
 }
@@ -196,15 +200,21 @@ pub fn of_set(set: kit.sets.Set, name: str) -> Material {
 }
 
 /// The library's numbers into a look's set, each material in the section of its name: the look's own section
-/// over the shipped file, the person's file over both. And every `material = name` line as the number
-/// `section.material`, so that settings, presets and undo take a material as any other number.
+/// over the shipped file, the person's file over both; the pane of glass likewise in `[glass-pane]`. And every
+/// `material = name` line as the number `section.material`, so that settings, presets and undo take a material
+/// as any other number.
 pub fn Library.into_set(lib: Library, mut set: kit.sets.Set, mut said: Vec<str>) {
     for i in 0..lib.names.len() {
         let name: str = lib.names[i].clone()
-        let m = lib.material(i, of_set(set, name))
+        let m = if lib.gone[i] { lib.material(0, of_set(set, "plastic")) } else { lib.material(i, of_set(set, name)) }
         for k in 0..KEYS.len() {
             if m.stated & (1u32 << k.to_u32()) != 0 { set.add(name, KEYS[k], m.v[k]) }
         }
+    }
+    for k in 0..kit.glass.KEYS.len() {
+        let key: str = kit.glass.KEYS[k]
+        let tuned = set.get("${kit.glass.FILE}.$key") ?? lib.pane.v[k]
+        set.add(kit.glass.FILE, key, if lib.own_pane.states(k) { lib.own_pane.v[k] } else { tuned })
     }
     // in one order in every set: undo puts a set's numbers back by their places
     let sections: Vec<str> = []
@@ -229,3 +239,11 @@ pub fn Library.into_set(lib: Library, mut set: kit.sets.Set, mut said: Vec<str>)
 
 /// Material `i` as the files have it; `tuned` is what a look says of it, which a person's file goes over.
 pub fn Library.material(lib: Library, i: u64, tuned: Material) -> Material { lib.all[i].under(tuned).under(lib.own[i]) }
+
+/// Whether `key` is a material's number, and if so whether `v` is in its range.
+pub fn fits(key: str, v: f32) -> Option<bool> {
+    match place(key) {
+        .Some(i) => .Some(v >= LEAST[i] && v <= MOST[i])
+        .None => .None
+    }
+}

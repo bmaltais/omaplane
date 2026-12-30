@@ -4,7 +4,12 @@
 /// not made until a page has a pane.
 namespace engine.ffi
 
-/// How far past a pane the soft pictures are made, px: the blur's reach and the edge's bend.
+/// The numbers of a pane's material, as glass.wgsl takes them (the last four are not the shader's, and
+/// harmless there), and the places of the two that say how far past a pane is read.
+const PANE_BYTES: u32 = 100
+const PANE_BLUR: u64 = 0
+const PANE_BEND: u64 = 12
+/// How far past a pane the soft pictures are made at least, px: the shipped blur's reach and edge's bend.
 const GLASS_REACH: u32 = 64
 /// How far past the panes what was made still serves, px.
 const GLASS_KEEPS: u32 = 8
@@ -35,7 +40,9 @@ fn Card.glass_kit(mut c: Card) -> GlassKit needs { Vk, Mem, std.sys.Stdio, std.U
     check(Vk.create_set_layout(c.device, info, 0, mut set_layout), "vkCreateDescriptorSetLayout")
     reset(c.pad)
     let layouts = keep(c.pad, [set_layout])
-    let whole = keep(c.pad, PipelineLayoutCreateInfo { sType: 30, pNext: 0, flags: 0, setLayoutCount: 1, pSetLayouts: layouts, pushConstantRangeCount: 0, pPushConstantRanges: 0 })
+    // the material's numbers are pushed, to the fragment shaders (16)
+    let pushed = keep(c.pad, PushConstantRange { stageFlags: 16, offset: 0, size: PANE_BYTES })
+    let whole = keep(c.pad, PipelineLayoutCreateInfo { sType: 30, pNext: 0, flags: 0, setLayoutCount: 1, pSetLayouts: layouts, pushConstantRangeCount: 1, pPushConstantRanges: pushed })
     let layout: u64 = 0
     check(Vk.create_pipeline_layout(c.device, whole, 0, mut layout), "vkCreatePipelineLayout")
     let module = c.shader(GLASS_SPV)
@@ -98,6 +105,14 @@ fn Card.point_sampler(c: Card, set: u64, binding: u32) needs { Vk, Mem, std.Unsa
     Vk.update_sets(c.device, 1, write, 0, 0)
 }
 
+/// The material of the next picture's panes: all have the look's.
+fn Card.glass_numbers(c: Card) -> Option<[f32; 25]> {
+    for at in c.t.front.how.pages {
+        if at.1.there && at.1.glass > 0 { return .Some(at.1.pane) }
+    }
+    .None
+}
+
 /// The part of the window the panes of the next picture lie over (x, y, right, below), if there are any.
 fn Card.glass_under(c: Card) -> Option<[u32; 4]> {
     let out: Option<[u32; 4]> = .None
@@ -115,7 +130,15 @@ fn Card.glass_under(c: Card) -> Option<[u32; 4]> {
 fn Card.glass_ready(mut c: Card, redrawn: bool) needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
     if redrawn { c.t.front.glass_made = .None }
     let .Some(over) = c.glass_under() else { return }
+    let .Some(numbers) = c.glass_numbers() else { return }
     if c.t.front.base.image == 0 { return }
+    let blur = numbers[PANE_BLUR]
+    // another blur: what was made soft is stale
+    if blur != c.t.front.glass_blur {
+        c.t.front.glass_made = .None
+        c.t.front.glass_blur = blur
+    }
+    let reach = std.num.max(GLASS_REACH, (std.f32.ceil(blur / 3.0) * 8.0 + numbers[PANE_BEND] + 2.0).to_u32())
     let .Some(kit) = c.glass else { return }
     let sheets = std.mem.replace(mut c.t.front.glass, .None)
     if sheets is .None && c.may(GLASS, c.t.w, c.t.h) {
@@ -136,11 +159,11 @@ fn Card.glass_ready(mut c: Card, redrawn: bool) needs { Vk, Mem, std.sys.Stdio, 
                 c.t.front.glass_fresh = false
             }
             c.after_all()
-            let from: [u32; 4] = [over[0] - std.num.min(over[0], GLASS_REACH), over[1] - std.num.min(over[1], GLASS_REACH), std.num.min(over[2] + GLASS_REACH, c.t.w), std.num.min(over[3] + GLASS_REACH, c.t.h)]
-            c.glass_pass(kit, kit.half, s.sets[0], s.half, from, 2)
-            c.glass_pass(kit, kit.quarter, s.sets[1], s.soft, from, 4)
-            c.glass_pass(kit, kit.across, s.sets[2], s.other, from, 4)
-            c.glass_pass(kit, kit.down, s.sets[3], s.soft, from, 4)
+            let from: [u32; 4] = [over[0] - std.num.min(over[0], reach), over[1] - std.num.min(over[1], reach), std.num.min(over[2] + reach, c.t.w), std.num.min(over[3] + reach, c.t.h)]
+            c.glass_pass(kit, kit.half, s.sets[0], s.half, from, 2, numbers)
+            c.glass_pass(kit, kit.quarter, s.sets[1], s.soft, from, 4, numbers)
+            c.glass_pass(kit, kit.across, s.sets[2], s.other, from, 4, numbers)
+            c.glass_pass(kit, kit.down, s.sets[3], s.soft, from, 4, numbers)
             c.t.front.glass_made = .Some([over[0] - std.num.min(over[0], GLASS_KEEPS), over[1] - std.num.min(over[1], GLASS_KEEPS), std.num.min(over[2] + GLASS_KEEPS, c.t.w), std.num.min(over[3] + GLASS_KEEPS, c.t.h)])
         }
     }
@@ -148,7 +171,7 @@ fn Card.glass_ready(mut c: Card, redrawn: bool) needs { Vk, Mem, std.sys.Stdio, 
 }
 
 /// One pass into `to`, `by` times smaller than the window, over the window's `part` alone.
-fn Card.glass_pass(c: Card, kit: GlassKit, pipeline: u64, set: u64, to: Picture, part: [u32; 4], by: u32) needs { Vk, Mem, std.Unsafe } {
+fn Card.glass_pass(c: Card, kit: GlassKit, pipeline: u64, set: u64, to: Picture, part: [u32; 4], by: u32, numbers: [f32; 25]) needs { Vk, Mem, std.Unsafe } {
     let w = (c.t.w + by - 1) / by
     let h = (c.t.h + by - 1) / by
     let x = part[0] / by
@@ -172,15 +195,22 @@ fn Card.glass_pass(c: Card, kit: GlassKit, pipeline: u64, set: u64, to: Picture,
     Vk.set_scissor(c.t.cb, 0, 1, scissor)
     let sets = keep(c.pad, [set])
     Vk.bind_sets(c.t.cb, 0, kit.layout, 0, 1, sets, 0, 0)
+    c.push_pane(kit, numbers)
     Vk.bind_pipeline(c.t.cb, 0, pipeline)
     Vk.draw_instances(c.t.cb, 3, 1, 0, 0)
     Vk.end_rendering(c.t.cb)
     c.after_all()
 }
 
+/// The material's numbers for the draws that follow. The pad is not reset: who calls keeps things in it.
+fn Card.push_pane(c: Card, kit: GlassKit, numbers: [f32; 25]) needs { Vk, Mem, std.Unsafe } {
+    let values = keep(c.pad, numbers)
+    Vk.push_constants(c.t.cb, kit.layout, 16, 0, PANE_BYTES, values)
+}
+
 /// Inside the front layer's pass: a page's panes, `n` corners from `first` of the layer's quads. Without the soft
 /// pictures (a full card) they are plain, not see-through.
-fn Card.draw_glass(c: Card, first: u32, n: u32) needs { Vk, Mem, std.Unsafe } {
+fn Card.draw_glass(c: Card, first: u32, n: u32, numbers: [f32; 25]) needs { Vk, Mem, std.Unsafe } {
     let .Some(kit) = c.glass else { return }
     let buffers = keep(c.pad, [c.t.front.pages[0].buffer])
     let quads = keep(c.pad, [c.t.front.pages[0].at[F_QUADS]])
@@ -190,6 +220,7 @@ fn Card.draw_glass(c: Card, first: u32, n: u32) needs { Vk, Mem, std.Unsafe } {
         Vk.bind_sets(c.t.cb, 0, kit.layout, 0, 1, sets, 0, 0)
         pipeline = kit.pane
     }
+    c.push_pane(kit, numbers)
     Vk.bind_pipeline(c.t.cb, 0, pipeline)
     Vk.bind_vertices(c.t.cb, 0, 1, buffers, quads)
     Vk.draw_instances(c.t.cb, n, 1, first, 0)

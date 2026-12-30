@@ -3,7 +3,7 @@
 namespace desk.editor
 
 fn open_in(dir: str, mut said: Vec<str>) -> Editor needs { std.sys.Fs } fails { kit.sets.Bad } {
-    Editor.open(kit.materials.looks_here(), dir, "$dir/materials", desk.app.bundled(), mut said)?
+    Editor.open(kit.materials.looks_here(), dir, "$dir/own", desk.app.bundled(), mut said)?
 }
 
 fn at(e: Editor, id: str) -> u64 {
@@ -204,7 +204,7 @@ test "a damaged preset is said, left alone and never written over" {
         let said: Vec<str> = Vec.new()
         let e = open_in(dir, mut said)?
         assert e.user.len() == 1
-        assert said.contains("a.toml left out: no built-in look is named as its base")
+        assert said.contains("a.toml left out: no look is named as its base")
         assert said.contains("hand.toml: skipped the line 'nonsense'")
         assert said.contains("hand.toml: skipped unknown [key] radius = many")
         assert said.contains("hand.toml: skipped unknown [key] wings = 2")
@@ -317,7 +317,7 @@ test "whatever is changed, the next start has it: every setting, by one rule" {
                     let steps = std.f32.round((r.hi - r.lo) / r.step).to_u64()
                     let act = t.pick(20)
                     if act == 0 {
-                        let _ = e.pick_look(kit.look.name(t.pick(kit.look.LOOKS)))
+                        let _ = e.pick_look(kit.shelf.title(kit.shelf.SHIPPED[t.pick(kit.shelf.SHIPPED.len())]))
                     } else if act == 1 {
                         let _ = e.undo()
                     } else if act == 2 {
@@ -441,7 +441,7 @@ test "a setting of an app added at run time is written too" {
         let said: Vec<str> = Vec.new()
         let kinds = desk.app.bundled()
         kinds.push(desk.sample.land())
-        let e = Editor.open(kit.materials.looks_here(), "$tmp/presets", "$tmp/materials", kinds, mut said)?
+        let e = Editor.open(kit.materials.looks_here(), "$tmp/presets", "$tmp/own", kinds, mut said)?
         let hour = at(e, "sample.hour")
         assert e.lines().is_empty()
         assert e.set_value(hour, 17.0)
@@ -463,5 +463,56 @@ test "the glass tab is off as shipped, turns on, is kept over a change of look, 
         assert e.habit.glass_tab
         assert e.undo()
         assert !e.habit.glass_tab
+    }
+}
+
+/// The files as they are, with one of the person's own looks in them.
+fn with_look(e: Editor, stem: str, text: str) -> Vec<kit.shelf.File> {
+    let out: Vec<kit.shelf.File> = []
+    for f in e.store.shelf.files { if f.at != .OwnLooks || f.stem != stem { out.push(f.clone()) } }
+    if !text.is_empty() { out.push(kit.shelf.File { at: .OwnLooks, stem: stem.clone(), text: text.clone() }) }
+    out
+}
+
+test "a look changed while running keeps the person's changes, in what is shown, its presets and undo" {
+    provide { std.sys.Host } {
+        let tmp = scratch()?
+        std.sys.Fs.make_dir_all("$tmp/presets/own/looks")?
+        write_text("$tmp/presets/own/looks/tall.toml", "base = low\n[key]\nrest = 11\n")?
+        let said: Vec<str> = []
+        let e = open_in("$tmp/presets", mut said)?
+        assert said.is_empty() && e.pick_look("Tall")
+        let rest = at(e, "key.rest")
+        let pressed = at(e, "key.pressed")
+        assert e.value(rest) == 11.0 && e.set_value(rest, 14.0) && e.save_as("Mine")
+        assert e.set_value(pressed, 1.0)
+        // the file changes both numbers
+        assert e.files_changed(with_look(e, "tall", "base = low\n[key]\nrest = 12\npressed = 3\n"), mut said)
+        assert said.is_empty()
+        // the person's stay on top, the other follows the file
+        assert e.value(rest) == 14.0 && e.value(pressed) == 1.0 && e.changes() == 1
+        assert e.undo()
+        assert e.value(rest) == 14.0 && e.value(pressed) == 3.0 && e.look == "Mine"
+        // back over the saving and the change before it, on the look itself
+        assert e.undo() && e.undo()
+        assert e.look == "Tall" && e.value(rest) == 12.0 && e.value(pressed) == 3.0
+        assert e.redo() && e.redo()
+        assert e.look == "Mine" && e.value(rest) == 14.0
+        // a material that is added and one that goes leave the numbers in their places
+        let more: Vec<kit.shelf.File> = e.store.shelf.files.clone()
+        more.push(kit.shelf.File { at: .OwnMaterials, stem: "amber", text: "gloss = 0.4\n" })
+        assert e.files_changed(more, mut said)
+        assert said.is_empty() && e.value(rest) == 14.0 && e.changes() == 0
+        // the file of the look in use goes: its base is shown, and the preset on it stays
+        assert e.pick_look("Tall") && e.set_value(pressed, 1.0)
+        assert e.files_changed(with_look(e, "tall", ""), mut said)
+        assert said == ["the look Tall is gone: Low is shown, with your changes"]
+        assert e.look == "Low" && e.value(pressed) == 1.0
+        assert e.preset("Mine").is_some() && e.shelf().len() == 4 && e.shelf()[3].name == "Mine"
+        assert e.pick_look("Mine") && e.value(rest) == 14.0
+        // a look that comes with a preset's name: the preset gives way, and its file is left as it is
+        let file = std.sys.Fs.read_text("$tmp/presets/mine.toml")?
+        assert e.files_changed(with_look(e, "mine", "base = moulded\n"), mut said)
+        assert e.look == "Mine 2" && e.value(rest) == 14.0 && std.sys.Fs.read_text("$tmp/presets/mine.toml")? == file
     }
 }
