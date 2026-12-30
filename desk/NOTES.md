@@ -1738,3 +1738,52 @@ What ffmpeg does when the sound server goes wrong (tried with a private one, 202
 - Ended: ffmpeg goes on with the pictures and the film is whole at the end, its sound short; meanwhile the file
   lags up to some 10 s.
 - The shell that ends a film with sound must close its own copy of the pipe after SIGINT, else ffmpeg never ends.
+
+## Recording from here (2026-12-30, RTX 3090, sway headless)
+
+`record.here` films from a camera of its own (`src/record_here.blood`). Measured on `tools/measure.sh`'s scene (the
+first view dragged, the cube and weather moving, so the film is drawn each time they move), 410 pictures of the
+person's view a run, on a card that also had the desktop on it. Processor and card: a picture of the person's view,
+median / 95th.
+
+| drawing, screens, film | person's pictures/s | processor us | card us | film's pictures/s | card MiB |
+|---|---|---|---|---|---|
+| Everyday, 1, none | 60.7, 60.8 | 1232 / 1370 | 3383..3952 / 7480 | | 628 |
+| Everyday, 1, 1080p | 60.0, 60.0 | 1282 / 1772 | 1958 / 2105 | 63.8 | 941 |
+| Everyday, 1, 4K at 60 | 56.3, 57.2 | 1528..1893 / 8240 | 1807 / 1971 | 43 (the writer cannot) | 1349 |
+| Everyday, 1, 4K at 30 | 60.0, 60.0 | 1464 / 2656..3703 | 1818 / 2023 | 32 | 1349 |
+| Movie, 1, none | 60.8 | 1259 / 1432 | 4619 / 8152 | | 664 |
+| Movie, 1, 1080p | 60.0 | 1382 / 1818 | 2928 / 3212 | 63.5 | 1012 |
+| Movie, 1, 4K at 30 | 56.4, 57.5, 57.3 | 1422..2096 / 12000..13000 | 2940 / 3244 | 31 | 1418 |
+| Everyday, 3, none | 57.3, 57.7 | 4873 / 5142 | 1733 / 2290 | | 1380 |
+| Everyday, 3, 1080p | 53.1, 52.5 | 5047 / 5649 | 1529 / 1745 | 62 | 1694 |
+| Everyday, 3, 4K at 30 | 52.7, 52.0 | 4956 / 9267 | 1744 / 2002 | 32 | 2102 |
+| Everyday, 1, `record` | 61.1 | 1304 / 1619 | 2036 / 2177 | 63 | 628 |
+
+So: a film of more than 4 million px has 30 pictures a second. The table was still short of 60 with Movie at 4K
+and with three screens: the film's view, and every other screen's, built its mesh and words anew for each new app
+picture, thing step or moved level. They now get the marks the view at hand gets (`others_mark`, views.blood).
+The same runs after that, two each where a range is given:
+
+| drawing, screens, film | person's pictures/s | processor us | card us | film's pictures/s |
+|---|---|---|---|---|
+| Everyday, 1, 1080p | 60.0, 60.1 | 1266..1312 / 1642..1926 | 1953 / 2101 | 62.5 |
+| Everyday, 1, 4K at 30 | 60.0 | 1414 / 2255 | 1886 / 2071 | 32 |
+| Movie, 1, 4K at 30 | 60.0, 60.0 | 1426..1490 / 1951..2364 | 2852 / 3163 | 32 |
+| Everyday, 3, none | 61.6, 61.6 | 243..248 / 290..312 | 1645 / 1690 | |
+| Everyday, 3, 1080p | 60.0, 60.2 | 244..1216 / 434..1602 | 1440..1830 | 62 |
+| Everyday, 3, 4K at 30 | 60.1, 60.0 | 1318..1397 / 3068..3776 | 1810 / 2000 | 31 |
+| Everyday, 1, `record` | 61.2 | 1343 / 1585 | 1950 / 2095 | 62 |
+
+A 4K film's one hole is at its start: 250 to 300 ms while ffmpeg takes the first picture (about 8 pictures at 30).
+After it none is missing, but for single turns of 17 ms late; "left out" counts turns that went by waiting.
+
+A step that moves the plane (a fold, a glide, the float) must tell the other views itself: the view that takes the
+last step leaves them nothing to step. A fold did not, and a second screen kept an empty tile.
+
+The first size a window hears is the one it asked with (1920x1080), and the screen's comes after the first frame
+callback, so a film waits until the window has had its size for 0.4 s.
+
+The card's encoder refuses a 4K picture when its input is said to come at 1000 a second (no H.264 level holds
+that), which also broke `record` on a 4K screen: large pictures are now said at 120.
+

@@ -38,8 +38,9 @@ const CLOSING_NS: u64 = 4000000000
 pub struct Cursor { x: i64 = 0, y: i64 = 0, w: u32 = 0, h: u32 = 0, pixels: Vec<u8> = [] }
 
 /// A film to be made: at `path` (which must not exist), of pictures of `w` by `h` px (an odd last row or column
-/// is left out), their bytes b g r a or r g b a, with the sound of the PulseAudio source `sound` ("": none).
-pub struct Film { path: str, w: u32, h: u32, bgra: bool, sound: str }
+/// is left out), their bytes b g r a or r g b a, with the sound of the PulseAudio source `sound` ("": none). A
+/// moved pointer alone makes a picture no sooner than `every` ns after the last one.
+pub struct Film { path: str, w: u32, h: u32, bgra: bool, sound: str, every: u64 = 16666667 }
 
 /// What the writer is told. `Picture`: one has arrived at `at` in memory; `Freed` says when it is read.
 pub enum Order { Start(Film), Picture(u32, u64), Point(Cursor), Again, Stop }
@@ -94,7 +95,7 @@ pub fn writer(orders: std.sync.Channel<Order>, notes: std.sync.Channel<Note>, en
             }
             .Point(cursor) => {
                 reel.cursor = move cursor
-                // the pointer alone makes no more than 60 pictures a second; else the next picture carries it
+                // the pointer alone makes no more pictures than the film is to have; else the next one carries it
                 if std.perf.now_ns() + 4000000 >= reel.due { say(mut reel, orders, notes) }
             }
             .Again => { say(mut reel, orders, notes) }
@@ -168,9 +169,13 @@ fn opened(mut r: Reel, move film: Film, orders: std.sync.Channel<Order>, notes: 
     let heard = if sound { "-itsoffset -$start -f pulse -fragment_size 3840 -i $source" } else { "" }
     let packed = if sound { "-c:a aac -b:a 160k" } else { "" }
     let format = if film.bgra { "bgra" } else { "rgba" }
-    let level = if w * h <= 2228224 { "4.2" } else { "5.2" }
+    let large = w * h > 2228224
+    let level = if large { "5.2" } else { "4.2" }
+    // the input's rate only says how finely its stamps go; the card's encoder reads it as the film's own, and
+    // refuses a large picture at 1000 a second (no H.264 level holds that)
+    let fine = if large { "120" } else { "1000" }
     // in fragments, so that what there is can be played if this ends badly
-    let ffmpeg = "ffmpeg -nostdin -loglevel error -n -probesize 32 -analyzeduration 0 -use_wallclock_as_timestamps 1 -itsoffset -$start -f rawvideo -pixel_format $format -video_size ${w}x$h -framerate 1000 -i pipe:0 $heard -copyts -fps_mode passthrough $video -bsf:v h264_metadata=level=$level -forced-idr 1 -force_key_frames 'expr:gte(t,n_forced*2)' $packed -movflags +frag_keyframe+empty_moov+default_base_moof -flush_packets 1 ${engine.film.shell_word(film.path)}"
+    let ffmpeg = "ffmpeg -nostdin -loglevel error -n -probesize 32 -analyzeduration 0 -use_wallclock_as_timestamps 1 -itsoffset -$start -f rawvideo -pixel_format $format -video_size ${w}x$h -framerate $fine -i pipe:0 $heard -copyts -fps_mode passthrough $video -bsf:v h264_metadata=level=$level -forced-idr 1 -force_key_frames 'expr:gte(t,n_forced*2)' $packed -movflags +frag_keyframe+empty_moov+default_base_moof -flush_packets 1 ${engine.film.shell_word(film.path)}"
     // the sound never ends by itself (`-shortest` would hold every fragment back): when the pictures do, also
     // because this program is gone, ffmpeg is told to finish, which it says by the status 255. One that hangs on a
     // stuck sound server takes no pictures either, so that `cat` never comes to their end: the program's end is
@@ -225,7 +230,7 @@ fn Reel.put(mut r: Reel, orders: std.sync.Channel<Order>) -> str needs { Program
     restore(mut r.last, r.w, r.h, r.cursor, under)
     if done == n { r.written += 1 }
     if r.from == 0 { r.from = std.perf.now_ns() }
-    r.due = std.num.max(r.due + 16666667, std.perf.now_ns())
+    r.due = std.num.max(r.due + r.film.every, std.perf.now_ns())
     why
 }
 

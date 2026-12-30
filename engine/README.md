@@ -73,7 +73,8 @@ other use, its tests' too.
 
 ## Recording a window while it is used
 
-`engine.ffi.Takes` (provided by `Graphics`) copies the chosen window's picture into one of three buffers as it is
+`engine.ffi.Takes` (provided by `Graphics`) copies the chosen target's picture (a window's, or an offscreen
+one's, for a film from a camera of its own) into one of three buffers as it is
 drawn (`open`, `arm` before a `draw`, `arrived` afterwards, `close`) and never waits for the card; `mark` draws
 plain rectangles after the copy, seen on the screen and not in the picture taken. `engine.record.writer`, run in a
 thread of its own, takes orders over a channel and writes an mp4 by ffmpeg: each picture with the time it came (a

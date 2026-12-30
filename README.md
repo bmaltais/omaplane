@@ -55,6 +55,13 @@ Type "record" in the search, or press `Alt+Shift+R`: what the screen with the ke
 file in your videos folder, with the pointer and what the computer plays (never the microphone), until you do the
 same again or click the red dot by the clock. It needs `ffmpeg`; no screen recorder.
 
+**Record from here** (in the search) leaves a camera where the view is and films from it while you go on: fly off,
+use your apps, search. The film shows the plane and what is on it, with the pointer where it points at the plane,
+not the clock, dock, menus or search. It stops the same way. Its size is the setting *Film size, recording from
+here*: that of your window, 1080p or 4K. An app far from that camera looks as soft in the film as it was drawn for
+you. A 4K film has 30 pictures a second, the others up to 60. Recording this way draws the plane twice: with 4K and
+the Movie drawing, or with three screens, your own view may drop a few pictures a second.
+
 ## What is where
 
 | Folder | |

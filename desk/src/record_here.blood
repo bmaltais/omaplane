@@ -1,0 +1,195 @@
+/// Recording from here (`record.here`): a camera of its own stays where the view was and films what it sees
+/// while the person goes on. It is one more view, without a window, and among `p.views` only while it is worked
+/// on, so that the keyboard, the screens, the kept cameras and undo know nothing of it. It draws the plane and
+/// what is on it, not the HUD, search, menus, dock or line of keys, to a target of the card of the size asked for,
+/// after the person's views, only when what it shows has changed, and never waiting for the card.
+/// The film itself is record.blood's.
+namespace desk.app
+
+/// The size of the film, px: `which` is the setting `app.record_size`, `win` the window's.
+fn film_size(which: f32, win: [u32; 2]) -> [u32; 2] {
+    if which > 1.5 { [3840, 2160] } else if which > 0.5 { [1920, 1080] } else { win }
+}
+
+/// The view's size for a film of `size` from a window of `win`: of the film's shape, and with all that the window
+/// shows in it.
+fn framed_in(win: [u32; 2], size: [u32; 2]) -> [u32; 2] {
+    let wide = win[0].to_u64() * size[1].to_u64()
+    let tall = win[1].to_u64() * size[0].to_u64()
+    if wide >= tall {
+        [win[0], ((wide + size[0].to_u64() / 2) / size[0].to_u64()).to_u32()]
+    } else {
+        [((tall + size[1].to_u64() / 2) / size[1].to_u64()).to_u32(), win[1]]
+    }
+}
+
+/// `v` with the same point of the plane in the middle of a view of size `to` as of one of size `from`.
+fn centred(v: engine.geom.View, from: [u32; 2], to: [u32; 2]) -> engine.geom.View {
+    engine.geom.View { pan_x: v.pan_x + (from[0] / 2).to_f32() - (to[0] / 2).to_f32(), pan_y: v.pan_y + (from[1] / 2).to_f32() - (to[1] / 2).to_f32(), ..v }
+}
+
+/// A film from here is under way: its view is to be kept up.
+fn Page.eyeing(p: Page) -> bool { p.rec.on && p.rec.here && !p.rec.stopping }
+
+/// The film's own view, made where the view with the keyboard is, on a new target of the card, and how many px of
+/// the film one of the view's is. None: the card has no room. That target is left chosen.
+fn Page.eye_new(mut p: Page, g: u64) -> Option<(Looking, f32)> needs { engine.ffi.Gpu } {
+    p.turn_to(p.keys_at)
+    let win: [u32; 2] = [p.v.w, p.v.h]
+    let size = film_size(p.settings.habit.record_size, win)
+    let seen = framed_in(win, size)
+    let target = engine.ffi.Gpu.add(g, 0, 0, size[0], size[1])
+    if target == 0 { return .None }
+    let _ = engine.ffi.Gpu.choose(g, target)
+    // its draw never waits for the card
+    let _ = engine.ffi.Gpu.paced(g, true)
+    // where the view is going to; from inside a thing or drawn back, where it goes back to
+    let to = p.v.camera.to
+    if p.v.inside is .Some(i) { to = i.from }
+    if p.v.overview.before is .Some(b) { to = b.view }
+    let view = p.new_view()
+    view.w = seen[0]
+    view.h = seen[1]
+    view.camera.go(centred(to, win, seen), 0.0)
+    view.framed = true
+    view.hud.off = true
+    view.bare = true
+    view.of_plane.soft = seen[0] != size[0] || seen[1] != size[1]
+    // at another size its words are outlines, sharp at any; else as in a view at rest
+    view.mix = if view.of_plane.soft || !view.camera.at_rest() { 1.0 } else { 0.0 }
+    view.mark(.All)
+    .Some((Looking { n: 0, target, view }, size[0].to_f32() / seen[0].to_f32()))
+}
+
+/// The film's view and its target go.
+fn Page.eye_drop(mut p: Page, g: u64, move eye: Vec<Looking>) needs { engine.ffi.Gpu } {
+    for e in eye { engine.ffi.Gpu.remove(g, e.target) }
+    let _ = engine.ffi.Gpu.choose(g, p.views[p.keys_at].target)
+}
+
+/// Puts the film's view among the views and works on it; answers the one to turn back to.
+fn Page.eye_in(mut p: Page) -> u64 {
+    let back = p.at
+    if !p.rec.eye.is_empty() {
+        let eye = p.rec.eye.pop() ?? Looking { n: 0, view: fresh_view(false) }
+        p.views.push(move eye)
+        p.turn_to(p.views.len() - 1)
+    }
+    back
+}
+
+/// Takes it out again.
+fn Page.eye_out(mut p: Page, back: u64) {
+    p.turn_to(back)
+    let eye = p.views.pop() ?? Looking { n: 0, view: fresh_view(false) }
+    p.rec.eye.push(move eye)
+    p.see_away()
+}
+
+/// The loop's turn for the film's view, after the person's: a picture when what it shows has changed, one at
+/// most each `rec.every`.
+fn Page.eye_turn(mut p: Page, g: u64, stats: bool) needs { std.sys.Stdio, engine.ffi.Takes, engine.ffi.Things, engine.ffi.Front, engine.ffi.Gpu, engine.ffi.Shows, engine.ffi.Imports, host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc, engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } fails { std.sys.IoError } {
+    if !p.eyeing() || p.rec.eye.is_empty() { return }
+    let now = std.perf.now_ns()
+    if !p.rec.old || now + TAKE_EARLY < p.rec.due { return }
+    if p.rec.armed < 0 {
+        let slot: i32 = -1
+        for k in 0..3u64 { if p.rec.free[k] { slot = k.to_i32() } }
+        if slot < 0 {
+            // the writer is behind
+            if !p.rec.missed { p.rec.behind = now }
+            p.rec.missed = true
+            return
+        }
+        p.rec.armed = slot
+        p.rec.free[slot.to_u64()] = false
+    }
+    let back = p.eye_in()
+    let drawn: u32 = 0
+    if engine.ffi.Gpu.choose(g, p.views[p.at].target) {
+        // said again while it is drawn (an icon that came), it is drawn again
+        p.rec.old = false
+        let last = p.views[p.at].last
+        p.views[p.at].last = now
+        p.v.anim.now += if last == 0 { 1.0 / 60.0 } else { std.f32.min((now - last).to_f32() / 1000000000.0, 0.05) }
+        // as for every view, a dial or a level that has moved since its last picture (`others_mark` tells the rest)
+        let was = p.rec.model
+        p.rec.model = p.plane.model
+        let _ = p.changed(was, p.v.seat)
+        engine.ffi.Takes.arm(g, p.rec.armed.to_u32())
+        drawn = p.draw_now(g)
+        if p.v.anim.moving() {
+            p.v.solid_old = true
+            p.rec.old = true
+        }
+        p.rec.sight = p.in_sight()
+        p.rec.runs = p.things_running()
+        p.rec.heard = p.console_in_view()
+        p.rec.things.clear()
+        for t in p.plane.things { if p.thing_seen(t) { p.rec.things.push(t.id) } }
+    }
+    p.eye_out(back)
+    let _ = engine.ffi.Gpu.choose(g, p.views[p.keys_at].target)
+    if drawn != 1 {
+        // the last one is still on the card, or there was no room: a little later
+        p.rec.old = true
+        p.rec.due = now + if drawn == 2 { 2000000u64 } else { 200000000u64 }
+        return
+    }
+    p.rec.armed = -1
+    p.rec.flying = true
+    // left out are the turns that went by waiting for it; one that only came late is in the film
+    if p.rec.missed { p.rec.dropped += (now - p.rec.behind) / p.rec.every }
+    p.rec.missed = false
+    p.rec.due = std.num.max(p.rec.due + p.rec.every, now)
+    if stats { std.sys.Stdio.write_out("film frame\n")? }
+    // the apps it sees may draw again, also those no view of the person's shows
+    let seen = p.in_sight_anywhere()
+    p.plane.shown(p.rec.sight.clone(), move seen)
+    if p.plane.stale() { p.apps_heard(g) }
+}
+
+/// The point of the plane, or of a window or tray on it, under `x y` of this view; none over what is before the
+/// person, over the sky, and while a window fills the view or something is stepped into.
+fn Page.pointer_world(p: Page, x: f32, y: f32) -> Option<[f32; 3]> {
+    if p.v.board || p.v.of_plane.large.is_some() || p.v.inside.is_some() { return .None }
+    if (p.v.front.there() && p.front_covers(x, y)) || p.hud_at(x, y).is_some() { return .None }
+    let w = p.v.w.to_f32()
+    let h = p.v.h.to_f32()
+    let on: u32 = match p.under(x, y) {
+        .Slab { win, .. } => win
+        .Frame(id) => id
+        _ => 0u32
+    }
+    if on != 0 {
+        let pose = p.plane.object(on).pose(p.plane.floor)
+        let at = engine.geom.meet(pose, desk.scene.TOP, x, y, w, h, p.v.camera.at)?
+        return .Some(pose.world([at.1, at.2, desk.scene.TOP]))
+    }
+    let at = engine.geom.meet(engine.geom.level(), 0.0, x, y, w, h, p.v.camera.at)?
+    .Some([at.1, at.2, 0.0])
+}
+
+/// The pointer in a film from here: where it is on the plane in the window it is in, as the film's camera sees
+/// that place; else none. The writer is told as in record.blood's `record_pointer`.
+fn Page.eye_pointer(mut p: Page, over: u32, orders: std.sync.Channel<engine.record.Order>) needs { std.sys.Env, std.sys.Fs } {
+    p.rec.held_back = std.sync.Channel.len(orders) != 0
+    if p.rec.held_back || p.rec.eye.is_empty() { return }
+    let back = p.at
+    let look: Option<Look> = .None
+    let at: [f32; 2] = [0.0, 0.0]
+    if p.window_at(over) is .Some(i) {
+        p.turn_to(i)
+        let x = p.v.front.at[0]
+        let y = p.v.front.at[1]
+        if p.pointer_world(x, y) is .Some(point) {
+            let camera = p.rec.eye[0].view.camera.at
+            let seen = engine.geom.project(point, p.rec.eye[0].view.w.to_f32(), p.rec.eye[0].view.h.to_f32(), camera)
+            at = [std.f32.round(seen.0 * p.rec.scale), std.f32.round(seen.1 * p.rec.scale)]
+            look = .Some(p.look_at(x, y))
+        }
+    }
+    let size = std.f32.round(p.theme_size().to_f32() * p.rec.scale).to_u32()
+    p.record_cursor(look, at[0], at[1], size, orders)
+    p.turn_to(back)
+}

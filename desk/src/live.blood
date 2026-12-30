@@ -262,7 +262,7 @@ fn live(mut p: Page, o: Opts, move films: Vec<Movie>, jobs: std.sync.Channel<Ico
         if tick != 0 && std.perf.now_ns() >= tick {
             tick = 0
             p.tick_apps()
-            if p.stale() { p.others_settle() }
+            if p.stale() { p.others_settle(.All) }
         }
         if p.heard.redial != 0 && std.perf.now_ns() >= p.heard.redial {
             p.heard.redial = 0
@@ -272,14 +272,14 @@ fn live(mut p: Page, o: Opts, move films: Vec<Movie>, jobs: std.sync.Channel<Ico
             if p.mixer.demo { p.plane.model.clock += 1.0 / METER_HZ } else { p.show_levels() }
             p.v.ink_old = true
             p.views[p.keys_at].dirty = true
-            p.others_old()
+            p.others_mark(.Ink)
             meters = 0
         }
         if !filming && turning != 0 && std.perf.now_ns() >= turning {
             let now = std.perf.now_ns()
             p.step_things(std.f32.min((now - p.moved_at).to_f32() / 1000000000.0, 0.05))
             p.moved_at = now
-            p.others_old()
+            p.others_mark(.Things)
             turning = 0
             turned = true
         }
@@ -322,6 +322,7 @@ fn live(mut p: Page, o: Opts, move films: Vec<Movie>, jobs: std.sync.Channel<Ico
             let h = ev.y.to_u32()
             let n = p.views[at].n
             p.views[at].sized = true
+            if p.views[at].steady != 0 { p.views[at].steady = std.perf.now_ns() }
             if filming {
                 // the film's own size, drawn beside the window: what sway makes of that is no matter
                 if g == 0 {
@@ -372,6 +373,7 @@ fn live(mut p: Page, o: Opts, move films: Vec<Movie>, jobs: std.sync.Channel<Ico
             p.clip_in(win)
         } else if kind == desk.ffi.FRAME {
             p.views[at].waiting = false
+            if p.views[at].steady == 0 { p.views[at].steady = std.perf.now_ns() }
             if times && p.v.pointing.drawn != 0 {
                 let lag = (std.perf.now_ns() - p.v.pointing.drawn) / 1000
                 let first = (std.perf.now_ns() - p.v.pointing.drawn_first) / 1000
@@ -395,7 +397,7 @@ fn live(mut p: Page, o: Opts, move films: Vec<Movie>, jobs: std.sync.Channel<Ico
                 p.lay_down(false)
                 p.views[at].dirty = true
             }
-            if p.views.len() > 1 && kind != desk.ffi.TIMER && p.touched_plane(kind, was) { p.others_old() }
+            if (p.views.len() > 1 || p.eyeing()) && kind != desk.ffi.TIMER && p.touched_plane(kind, was) is .Some(what) { p.others_mark(what) }
         }
         p.plane.far_mind()
         p.turn_to(p.keys_at)
@@ -444,6 +446,14 @@ fn live(mut p: Page, o: Opts, move films: Vec<Movie>, jobs: std.sync.Channel<Ico
             if !p.views[i].waiting { free = true }
         }
         p.turn_to(p.keys_at)
+        // what the film's own view sees counts too
+        if p.eyeing() {
+            if p.rec.heard { heard = true }
+            if p.rec.runs {
+                running = true
+                free = true
+            }
+        }
         if !filming {
             p.record_turn(g, pointer, orders, notes)?
             p.turn_to(p.keys_at)
@@ -590,6 +600,8 @@ fn live(mut p: Page, o: Opts, move films: Vec<Movie>, jobs: std.sync.Channel<Ico
                 }
             }
             p.turn_to(p.keys_at)
+            // the film's own view after the person's
+            p.eye_turn(g, stats)?
         }
         if again == 0 && g != 0 && engine.ffi.Gpu.short(g) { again = std.perf.now_ns() + RETRY_PERIOD }
         p.plane.note_places()
@@ -646,21 +658,23 @@ fn Page.open_views(mut p: Page, win: u64, all: bool) needs { desk.ffi.Win } {
     p.see_away()
 }
 
-/// Whether an event of kind `kind` may have changed the plane, and not this view alone.
-fn Page.touched_plane(p: Page, kind: u32, was: desk.scene.Model) -> bool {
-    if kind == desk.ffi.FRAME { return false }
-    if kind == desk.ffi.DOWN || kind == desk.ffi.UP || kind == desk.ffi.RIGHT_DOWN || kind == desk.ffi.RIGHT_UP || kind == desk.ffi.BUTTON_DOWN || kind == desk.ffi.BUTTON_UP || kind == desk.ffi.KEY { return true }
-    if !(p.v.hands.hold is .Nothing) || !(p.v.grip is .Nothing) || p.v.drag is .Turn(_) || p.v.drag is .Slide(_) || p.v.things_old { return true }
-    for i in 0..desk.scene.SLOTS { if p.plane.model.v[i] != was.v[i] { return true } }
-    false
+/// What an event of kind `kind` may have changed of the plane, and not of this view alone; none: nothing.
+fn Page.touched_plane(p: Page, kind: u32, was: desk.scene.Model) -> Option<Old> {
+    if kind == desk.ffi.FRAME { return .None }
+    if kind == desk.ffi.DOWN || kind == desk.ffi.UP || kind == desk.ffi.RIGHT_DOWN || kind == desk.ffi.RIGHT_UP || kind == desk.ffi.BUTTON_DOWN || kind == desk.ffi.BUTTON_UP || kind == desk.ffi.KEY { return .Some(.All) }
+    if !(p.v.hands.hold is .Nothing) || !(p.v.grip is .Nothing) || p.v.drag is .Turn(_) || p.v.drag is .Slide(_) { return .Some(.All) }
+    for i in 0..desk.scene.SLOTS { if p.plane.model.v[i] != was.v[i] { return .Some(.All) } }
+    // the things as they stand, unless a new mesh waits here too
+    if p.v.things_old { return .Some(if p.v.parts_old || p.v.solid_old { .All } else { .Things }) }
+    .None
 }
 
 /// The apps are heard by the view with the keyboard, which new ones open beside, and then by the rest.
 fn Page.apps_heard(mut p: Page, g: u64) needs { engine.ffi.Shows, engine.ffi.Imports, host.wire.Wire, host.wire.Server, std.sys.Fs, launch.Posix, std.os.Libc, desk.ffi.Proc } {
     let back = p.at
     p.turn_to(p.keys_at)
-    p.sync_apps(g)
-    p.others_settle()
+    let what = p.sync_apps(g)
+    p.others_settle(what)
     p.turn_to(back)
 }
 

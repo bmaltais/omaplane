@@ -7,8 +7,13 @@ namespace desk.app
 /// Between two pictures of a film at most, ns, and how much sooner one may come than that.
 const TAKE_EVERY: u64 = 16666667
 const TAKE_EARLY: u64 = 4000000
+/// A film from here of more px than this has 30 pictures a second: at 4K and 60 the person's own view fell
+/// under 60 (NOTES.md).
+const HALF_RATE_OVER: u64 = 4000000
 /// A still picture is said again this often, ns: it keeps the file growing and the sound beside it.
 const STILL_EVERY: u64 = 250000000
+/// How long the window has had its size before a film of it starts, ns.
+const STEADY_NS: u64 = 400000000
 /// The dot's radius, and that of the dark ring round it, px.
 const DOT: f32 = 6.0
 const RING: f32 = 8.0
@@ -17,8 +22,24 @@ const SAID_FOR: f32 = 5.0
 
 /// The one film there can be at a time.
 struct Recorder {
-    /// The action was asked for; the loop takes it.
+    /// The action was asked for; the loop takes it. `wants_here`: the one that records from here.
     asked: bool = false
+    wants_here: bool = false
+    /// Under way from a camera of its own (record_here.blood): that view, between its pictures; whether what it
+    /// shows has changed; the size of its picture to a px of its view; when it was drawn last; and what it sees,
+    /// for the apps, the things and the sound.
+    here: bool = false
+    eye: Vec<Looking> = []
+    old: bool = false
+    /// The model as that view last drew it.
+    model: desk.scene.Model = desk.scene.Model.new()
+    scale: f32 = 1.0
+    sight: Vec<u32> = []
+    things: Vec<u32> = []
+    runs: bool = false
+    heard: bool = false
+    /// Between two pictures at least, ns.
+    every: u64 = 0
     /// Under way: from the writer's `Start` until it says `Ended`. `stopping`: `Stop` is sent.
     on: bool = false
     stopping: bool = false
@@ -36,6 +57,8 @@ struct Recorder {
     /// When the next picture may be taken; one was let go by; when the last is said again.
     due: u64 = 0
     missed: bool = false
+    /// Since when a film from here waits for the writer.
+    behind: u64 = 0
     again: u64 = 0
     dropped: u64 = 0
     /// The pointer has changed, and the writer is too far behind to be told yet.
@@ -149,14 +172,30 @@ fn Page.record_start(mut p: Page, g: u64, orders: std.sync.Channel<engine.record
             return
         }
     }
+    let here = p.rec.wants_here
+    let eye: Vec<Looking> = []
+    let scale: f32 = 1.0
+    if here {
+        let .Some(made) = p.eye_new(g) else {
+            let _ = engine.ffi.Gpu.choose(g, p.views[p.keys_at].target)
+            p.record_say("Not recording: the graphics card has no room for the film's pictures")?
+            return
+        }
+        scale = made.1
+        eye.push(made.0)
+    }
+    let target = if here { eye[0].target } else { p.views[p.keys_at].target }
     let .Some(taken) = engine.ffi.Takes.open(g) else {
+        if here { p.eye_drop(g, eye) }
         p.record_say("Not recording: the graphics card does not give the picture")?
         return
     }
     // the size of the card's pictures, not the view's say: they are read by it
-    p.rec = Recorder { on: true, n: p.views[p.keys_at].n, target: p.views[p.keys_at].target, w: taken.2[0], h: taken.2[1], path: path.clone(), at: taken.0 }
+    let every = if here && taken.2[0].to_u64() * taken.2[1].to_u64() > HALF_RATE_OVER { 2 * TAKE_EVERY } else { TAKE_EVERY }
+    p.rec = Recorder { on: true, n: p.views[p.keys_at].n, target, w: taken.2[0], h: taken.2[1], path: path.clone(), at: taken.0, here, eye, old: here, scale, every }
+    let _ = engine.ffi.Gpu.choose(g, p.views[p.keys_at].target)
     p.views[p.keys_at].dirty = true
-    let _ = orders.try_send(.Start(engine.record.Film { path, w: p.rec.w, h: p.rec.h, bgra: taken.1, sound: "@DEFAULT_MONITOR@" }))
+    let _ = orders.try_send(.Start(engine.record.Film { path, w: p.rec.w, h: p.rec.h, bgra: taken.1, sound: "@DEFAULT_MONITOR@", every }))
 }
 
 /// The film is to end; `why` when the person did not ask for it.
@@ -177,7 +216,7 @@ fn Page.record_unmark(mut p: Page, g: u64) needs { engine.ffi.Takes } {
 }
 
 /// What the writer has said.
-fn Page.record_hear(mut p: Page, g: u64, notes: std.sync.Channel<engine.record.Note>) needs { engine.ffi.Takes, std.sys.Stdio } fails { std.sys.IoError } {
+fn Page.record_hear(mut p: Page, g: u64, notes: std.sync.Channel<engine.record.Note>) needs { engine.ffi.Gpu, engine.ffi.Takes, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError } {
     while true {
         match notes.try_recv() {
             .Ok(note) => p.record_note(g, move note)?
@@ -186,7 +225,7 @@ fn Page.record_hear(mut p: Page, g: u64, notes: std.sync.Channel<engine.record.N
     }
 }
 
-fn Page.record_note(mut p: Page, g: u64, move note: engine.record.Note) needs { engine.ffi.Takes, std.sys.Stdio } fails { std.sys.IoError } {
+fn Page.record_note(mut p: Page, g: u64, move note: engine.record.Note) needs { engine.ffi.Gpu, engine.ffi.Takes, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError } {
     match move note {
         .Began(sound) => {
             p.rec.sound = sound
@@ -200,9 +239,15 @@ fn Page.record_note(mut p: Page, g: u64, move note: engine.record.Note) needs { 
             // the writer may have ended it by itself, with the dot still on the screen
             p.record_unmark(g)
             engine.ffi.Takes.close(g)
+            if p.rec.here { p.eye_drop(g, std.mem.take(mut p.rec.eye)) }
             p.rec.on = false
             std.sys.Stdio.write_out("record: $written pictures written, ${p.rec.dropped} left out\n")?
+            // stopped before its first picture, what ffmpeg left is no film: it goes (the path was a free one)
+            if written == 0 {
+                try { if std.sys.Fs.exists(p.rec.path)? { std.sys.Fs.remove(p.rec.path)? } } catch { std.sys.IoError { .. } => { std.sys.Stdio.eprintln("desk: ${p.rec.path} cannot be removed") } }
+            }
             let why = if p.rec.why.is_empty() { why } else if why.is_empty() { p.rec.why.clone() } else { "${p.rec.why}; $why" }
+            let why = if written == 0 && why.is_empty() { "it was stopped before its first picture" } else { why }
             let silent: str = if p.rec.sound { "" } else { " (without sound)" }
             let what = if written == 0 { "Not recorded: $why" } else if why.is_empty() { "Recorded: ${p.rec.path}$silent" } else { "Recording ended, $why: ${p.rec.path}$silent" }
             p.record_say(what)?
@@ -214,8 +259,10 @@ fn Page.record_note(mut p: Page, g: u64, move note: engine.record.Note) needs { 
 /// pointer was last heard in.
 fn Page.record_turn(mut p: Page, g: u64, over: u32, orders: std.sync.Channel<engine.record.Order>, notes: std.sync.Channel<engine.record.Note>) needs { engine.ffi.Gpu, engine.ffi.Takes, engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe, std.sys.Env, std.sys.Fs, std.sys.Clock, std.sys.Stdio } fails { std.sys.IoError } {
     p.record_hear(g, notes)?
-    // asked while the last film is still being closed: taken once that is done
-    if p.rec.asked && !(p.rec.on && p.rec.stopping) {
+    // asked while the last film is still being closed: taken once that is done. Asked at the desk's start
+    // (--do): once the window has had its size for a moment (views.blood, `steady`), which the film takes
+    let steady = p.views[p.keys_at].steady
+    if p.rec.asked && !(p.rec.on && p.rec.stopping) && (p.rec.on || (steady != 0 && std.perf.now_ns() >= steady + STEADY_NS)) {
         p.rec.asked = false
         if !p.rec.on {
             p.record_words_go()
@@ -226,9 +273,14 @@ fn Page.record_turn(mut p: Page, g: u64, over: u32, orders: std.sync.Channel<eng
     }
     p.record_words()
     if !p.rec.on { return }
+    // a film from here goes on without the window it was asked in: its dot moves to the one with the keyboard
+    if p.rec.here && p.window_at(p.rec.n).is_none() {
+        p.rec.n = p.views[p.keys_at].n
+        p.views[p.keys_at].dirty = true
+    }
     let at: Option<u64> = .None
     for i in 0..p.views.len() { if p.views[i].n == p.rec.n { at = .Some(i) } }
-    if !p.rec.stopping {
+    if !p.rec.stopping && !p.rec.here {
         if at is .Some(i) {
             // the view at hand is not the one kept beside its window
             let size = if i == p.at { [p.v.w, p.v.h] } else { [p.views[i].view.w, p.views[i].view.h] }
@@ -257,7 +309,7 @@ fn Page.record_turn(mut p: Page, g: u64, over: u32, orders: std.sync.Channel<eng
     }
     // a drag over a screen's edge has the pointer in the view it is in, if in any
     let shaped = if p.crossed is .Some(c) { if c.here { c.to } else { 0u32 } } else { over }
-    p.record_pointer(shaped, i, orders)
+    if p.rec.here { p.eye_pointer(shaped, orders) } else { p.record_pointer(shaped, i, orders) }
 }
 
 /// The words of the last film go before another is taken.
@@ -276,16 +328,24 @@ fn Page.record_pointer(mut p: Page, over: u32, i: u64, orders: std.sync.Channel<
     if p.rec.held_back { return }
     let back = p.at
     p.turn_to(i)
-    let art = desk.ffi.Art {}
     let x = p.v.front.at[0]
     let y = p.v.front.at[1]
     let shown = over == p.rec.n && !p.v.pointing.lies && p.v.pointing.told is .Some(_)
+    let look: Option<Look> = if shown && p.v.pointing.told is .Some(t) { .Some(t.0) } else { .None }
+    p.record_cursor(look, x, y, p.theme_size(), orders)
+    p.turn_to(back)
+}
+
+/// The writer is told of a pointer with that look (none: no pointer) at `x y` of the film, when that has changed;
+/// a theme's shape at `size` px or the next above. `p.v` is the view the pointer is in.
+fn Page.record_cursor(mut p: Page, look: Option<Look>, x: f32, y: f32, size: u32, orders: std.sync.Channel<engine.record.Order>) needs { std.sys.Env, std.sys.Fs } {
+    let art = desk.ffi.Art {}
     let shape: u64 = 0
-    if shown && p.v.pointing.told is .Some(t) {
-        match t.0 {
+    if look is .Some(seen) {
+        match seen {
             .Shape(code) | .AppShape(code) => {
                 shape = 1 + code.to_u64()
-                if p.rec.seen_shape != shape || p.rec.seen_x != x || p.rec.seen_y != y { art = p.theme_art(code, p.theme_size()) }
+                if p.rec.seen_shape != shape || p.rec.seen_x != x || p.rec.seen_y != y { art = p.theme_art(code, size) }
             }
             .AppPicture => {
                 shape = 1000 + p.v.pointing.said
@@ -302,7 +362,6 @@ fn Page.record_pointer(mut p: Page, over: u32, i: u64, orders: std.sync.Channel<
         let top = y.to_i64() - art.hot_y
         let _ = orders.try_send(.Point(engine.record.Cursor { x: left, y: top, w: art.w, h: art.h, pixels: art.pixels.clone() }))
     }
-    p.turn_to(back)
 }
 
 /// Before view `i` is drawn: the dot, and whether this picture is taken.
@@ -313,7 +372,8 @@ fn Page.record_before(mut p: Page, g: u64, i: u64) needs { engine.ffi.Takes } {
     disc(mut marks, at, RING, [0.1, 0.1, 0.1])
     disc(mut marks, at, DOT, [0.92, 0.2, 0.18])
     engine.ffi.Takes.mark(g, marks)
-    if p.rec.armed >= 0 { return }
+    // a film from here takes its own view's pictures
+    if p.rec.here || p.rec.armed >= 0 { return }
     let now = std.perf.now_ns()
     let slot: i32 = -1
     for k in 0..3u64 { if p.rec.free[k] { slot = k.to_i32() } }
@@ -332,7 +392,7 @@ fn Page.record_before(mut p: Page, g: u64, i: u64) needs { engine.ffi.Takes } {
 
 /// After view `i` was drawn: what was armed is on its way.
 fn Page.record_drawn(mut p: Page, i: u64) {
-    if !p.rec.on || p.views[i].n != p.rec.n || p.rec.armed < 0 { return }
+    if !p.rec.on || p.rec.here || p.views[i].n != p.rec.n || p.rec.armed < 0 { return }
     p.rec.armed = -1
     p.rec.flying = true
 }
@@ -342,6 +402,13 @@ fn Page.record_wait(p: Page, ms: i32) -> i32 {
     let most: i32 = -1
     if p.rec.on {
         most = if p.rec.stopping { 20 } else if p.rec.flying { 2 } else if p.rec.missed || p.rec.held_back { 8 } else { 100 }
+        // a picture of the film's own view that waits for its time (not for the writer: that is `missed`)
+        if p.rec.here && p.rec.old && !p.rec.stopping && !p.rec.missed {
+            most = std.num.min(most, std.num.max(wait_ms(std.num.max(p.rec.due, TAKE_EARLY + 1) - TAKE_EARLY), 1))
+        }
+    } else if p.rec.asked {
+        // a film that waits for its window
+        most = 50
     } else if p.rec.said != 0 {
         most = 30
     }
@@ -351,7 +418,10 @@ fn Page.record_wait(p: Page, ms: i32) -> i32 {
 /// The key that records, and a press on the dot: true when the event is taken.
 fn Page.record_event(mut p: Page, ev: desk.ffi.Event) -> bool {
     if ev.kind == desk.ffi.KEY && (ev.key == 82 || ev.key == 114) && ev.mods & (desk.ffi.ALT | desk.ffi.SHIFT | desk.ffi.CTRL | desk.ffi.SUPER) == desk.ffi.ALT | desk.ffi.SHIFT {
-        if ev.mods & desk.ffi.REPEAT == 0 { p.rec.asked = !p.rec.asked }
+        if ev.mods & desk.ffi.REPEAT == 0 {
+            p.rec.asked = !p.rec.asked
+            p.rec.wants_here = false
+        }
         return true
     }
     if !p.rec.on || p.rec.stopping || ev.kind != desk.ffi.DOWN || p.views[p.at].n != p.rec.n { return false }
@@ -364,7 +434,7 @@ fn Page.record_event(mut p: Page, ev: desk.ffi.Event) -> bool {
 }
 
 /// At the desk's end: the film is closed, and waited for, before the card's buffers go.
-fn Page.record_end(mut p: Page, g: u64, orders: std.sync.Channel<engine.record.Order>, notes: std.sync.Channel<engine.record.Note>) needs { engine.ffi.Takes, std.sys.Stdio } fails { std.sys.IoError } {
+fn Page.record_end(mut p: Page, g: u64, orders: std.sync.Channel<engine.record.Order>, notes: std.sync.Channel<engine.record.Note>) needs { engine.ffi.Gpu, engine.ffi.Takes, std.sys.Stdio, std.sys.Fs } fails { std.sys.IoError } {
     p.record_stop(g, "omaplane closed", orders)
     // which also tells the writer to be quick about what is left
     std.sync.Channel.close(orders)
