@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+# The window layer with several screens, in a hidden sway with three: a window on each, closed with its screen and
+# opened again with it, and the pointer from one to the next with the button held. No graphics card. About 20 s.
+#   tools/screens.sh [LOG]
+set -euo pipefail
+cd "$(dirname "$0")/.."
+if [ -z "${OMAPLANE_HEADLESS:-}" ]; then
+  [ -x build/desk ] || tools/build.sh
+  mkdir -p build/screens
+  clang -O1 -I c/gen tools/pointer.c c/gen/wlr-virtual-pointer-protocol.c -lwayland-client -o build/screens/pointer
+  exec timeout 60 tools/headless.sh tools/screens.sh "$@"
+fi
+log=${1:-build/screens/log}
+SWAYSOCK=$(find "$OMAPLANE_HEADLESS" -maxdepth 1 -type s -name 'sway-ipc.*' | head -1)
+export SWAYSOCK
+swaymsg -q create_output
+swaymsg -q create_output
+build/desk --windows-demo >"$log" 2>&1 &
+desk=$!
+trap 'kill "$desk" 2>/dev/null || true' EXIT
+sleep 3
+swaymsg -q output HEADLESS-2 disable
+sleep 1.5
+swaymsg -q output HEADLESS-2 enable
+sleep 1.5
+swaymsg -q output HEADLESS-1 pos 0 0 || true
+swaymsg -q output HEADLESS-2 pos 1920 0 || true
+swaymsg -q output HEADLESS-3 pos 3840 0 || true
+sleep 1
+echo "--- the pointer" >>"$log"
+# its 1920 wide range covers all three screens: a third of the place in the whole
+printf 'to 320 540\nsleep 300\ndown\nsleep 300\nto 960 540\nsleep 300\nto 960 180\nsleep 300\nup\nsleep 300\nto 1600 540\n' | build/screens/pointer
+echo "--- the pointer done" >>"$log"
+wait "$desk"
+trap - EXIT
+cat "$log"
+failed=0
+expect() { grep -q -- "$1" "$log" || { echo "screens: not said: $1"; failed=1; }; }
+for n in 1 2 3; do expect "opened on HEADLESS-$n\$"; done
+expect 'closed: HEADLESS-2 is gone'
+[ "$(grep -c 'opened on HEADLESS-2$' "$log")" = 2 ] || { echo "screens: HEADLESS-2 not opened again"; failed=1; }
+[ "$(grep -c 'size 1920x1080' "$log")" -ge 4 ] || { echo "screens: windows not full screen"; failed=1; }
+expect '^down: window'
+expect '^up: window'
+[ "$failed" = 0 ] && echo "screens: ok"
+exit "$failed"
