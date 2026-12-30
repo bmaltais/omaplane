@@ -845,21 +845,37 @@ system that comes or restarts.
 `tools/sound-tab.sh` checks it in a hidden session against a sound server of its own.
 
 **The AI models tab** (`models`, a chip, right of the speaker) shows the models set up on this computer and on the
-machines `startdgx` knows, a section a machine with its free memory: each model's name, its kind and state, and one
-key, **Start** or **Stop**. A dot on the chip and on a line says that something runs. The key rests while a start or
-stop is under way, and for a model that does not fit, which says why; one that failed says so until it runs. It is a
-face over Omarchy's own commands and no more (`omarchy-local-ai status`, `omarchy models start|stop`, `startdgx
-hosts|status|start|stop`), each in a process of its own that the desk never waits for. There is a tab only where
-they are found (`src/models_run.blood`), or Omarchy's usage records (below). Open, every machine is asked every 5
-seconds; closed, this computer at the
-start and every 5 minutes, and no other; hidden by `models.show`, nothing. A read is given up after 20 s ("Does not
-answer"), a stop after 200 s, a start after 25 minutes. A long list scrolls by the wheel; keys: `Up` and `Down`,
-`Enter` or `Space`, `Esc`. A press is not a step of undo, and the search does not start models. A start or stop
-under way goes on when you quit, but where Start at login runs the desk, systemd ends its command with it.
-`OMAPLANE_MODELS=0` leaves it all out, as the hidden sessions do; `tools/models-tab.sh` checks the tab against
-made-up commands, the real ones hidden and without a network.
+machines `startdgx` knows, and the paid subscriptions, as one piece that folds (`src/panel.blood`).
 
-Its first section, **Subscriptions**, shows the paid ones as Omarchy's agents panel does, and only shows them: each
+- **Running**, on top: each model that runs, starts or stops, on whichever machine, on a raised card with its name,
+  its machine, its state and its **Stop** key (at rest while a start or stop we asked for is under way). Nothing
+  runs: no such part. It is not listed again in its machine's section.
+- **Sections that fold**, one for the subscriptions and one a machine; opening one shuts the others, and a press on
+  the open one shuts it. Shut, a section is one line: chevron, name and, at the right, how many run there and how
+  many failed, its free memory or why it gives nothing, with a meter of the memory used where the machine says its
+  total; for the subscriptions, the fullest of their limits. At first this computer's is open; which one is open is
+  kept while omaplane runs.
+- **Models that are stopped** are flat lines: the name, and its kind at the right. Pointed at, or reached by the
+  keys, a line takes a tint and shows its **Start** key there. One that does not fit says what it needs and has no
+  key; one that failed says why under its name until it runs.
+- **Motion:** a section slides open and shut, what is under it and the tab's own edge moving with it, the chevron
+  turning; the wheel glides the list by px. Lines are cut at the edge they pass under. It takes the time and curve
+  of the tab's opening, and with reduced motion none. A list longer than 70 % of the window's height scrolls
+  inside a tab that keeps its height. Still, it draws nothing.
+- **Keys:** `Up` and `Down` through cards, headings and the lines of the open section, `Enter` or `Space` presses or
+  folds, `Right` opens and `Left` shuts a section, `Esc` closes the tab.
+
+A dot on the chip and on a card says that something runs. It is a face over Omarchy's own commands and no more
+(`omarchy-local-ai status`, `omarchy models start|stop`, `startdgx hosts|status|start|stop`), each in a process of
+its own that the desk never waits for. There is a tab only where they are found (`src/models_run.blood`), or
+Omarchy's usage records (below). Open, every machine is asked every 5 seconds; closed, this computer at the start
+and every 5 minutes, and no other; hidden by `models.show`, nothing. A read is given up after 20 s ("Does not
+answer"), a stop after 200 s, a start after 25 minutes. A press is not a step of undo, and the search does not
+start models. A start or stop under way goes on when you quit, but where Start at login runs the desk, systemd ends
+its command with it. `OMAPLANE_MODELS=0` leaves it all out, as the hidden sessions do; `tools/models-tab.sh` checks
+the tab against made-up commands, the real ones hidden and without a network.
+
+The section **Subscriptions** shows the paid ones as Omarchy's agents panel does, and only shows them: each
 one's name and plan, and for each limit window a meter, how much is used and how long until it resets. From 80 %
 used the meter and the figure take the look's accent. A prepaid balance has its own line, several accounts each
 their lines (by the account's name, never its address), kept figures say how old they are, and a lapsed sign-in
