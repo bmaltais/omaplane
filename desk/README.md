@@ -60,6 +60,7 @@ tools/pointer.sh                                   # the pointer's shape, ours a
 tools/screens.sh                                   # the window layer with three screens: unplug, plug in, the pointer across
 tools/views.sh                                     # a window on each of three screens: the setting on and off, a camera each, keys, undo, a screen goes, a restart
 tools/reach.sh                                     # a shadow and a lamp that reach into a view from outside, and a far view that draws nothing
+tools/looks.sh                                     # looks and materials edited, broken and mended while the desk runs
 ```
 
 `desk --check-views` (the window checks run with it) builds every resting view anew and names what differs from
@@ -560,6 +561,32 @@ then 2, 4 and so on up to 5 minutes; a run of a minute starts the waits anew. Wh
 ends and refusals are said on standard error, where the feed's own errors go too. A block that says what the last
 one said changes nothing; a new one redraws only if a thing of the app is seen.
 
+## Looks
+
+A look is a file of numbers. Four are shipped (`../looks/sets`: Moulded, Keycaps, Low, Recessed). Your own:
+
+1. Make `$XDG_CONFIG_HOME/omaplane/looks/NAME.toml` (under `~/.config` if unset). Its name, with a first capital, is the look's.
+2. Put `base = moulded` (or `keycaps`, `low`, `recessed`) on the first line.
+3. Below it write only what differs, under the section names of the base's file.
+4. Pick it where looks are: search "Look: NAME", the ground's right-click menu, or `build/desk --preset NAME`.
+5. Edit and save: the desk shows it at once. A broken file is said with its line, and the last good one stays.
+
+```toml
+base = moulded
+[day]
+ambient = 0.45
+[dial]
+material = rubber
+[glass-pane]
+blur = 20
+```
+
+A file named as a shipped look (`moulded.toml`) changes that look; its `base` line may be left out. A line naming a
+number the base does not have is said and skipped, so a file outlives numbers that go. Your changes made in the
+desk, presets and undo lie on top of a look and stay when its file changes; a preset may be based on your own look.
+Remove the file of the look in use and its base is shown. The shipped files are taken up the same way (inotify, no
+polling: at rest nothing is read or drawn). `tools/looks.sh` checks it.
+
 ## Materials
 
 Every part is **made of** something, named in the look (`[dial] material = plastic`) and changeable as any setting
@@ -567,7 +594,8 @@ Every part is **made of** something, named in the look (`[dial] material = plast
 of Moulded, the owner's choice). A material is a small
 file of numbers, `looks/materials/NAME.toml`, one recipe for all; a new one needs no code. Your own files go in
 `$XDG_CONFIG_HOME/omaplane/materials/`: a new name is a new material, a shipped name changes the numbers you state.
-They are read at start. A broken file, or a name that is not there, is said and drawn as plastic.
+A changed, new or removed file shows at once. A broken one is said and the last good one stays (a new broken one is
+left out); a name that is not there, and a material whose file was removed, is drawn as plastic.
 
 | number | range | |
 | --- | --- | --- |
@@ -583,6 +611,11 @@ The console, the menus and whatever else stands raised are of `panel.material`, 
 `well.material`, things that float of `floating.material`, the lining of the dials of `tray.material` (`V` takes
 velvet out of it). On a metal, lettering keeps the theme's ink, the metal is held back from that ink, and a dial's
 pointer is in the ink too. A gauge's `glass` is its cover, not a surface. Not by material yet: fills and dividers.
+
+**The pane of see-through glass** (the AI models tab with `models.glass`) is a material file of its own kind,
+`materials/glass-pane.toml`: blur, tint by day and night, saturation, rim, bend, bright line, glow, shade and the
+word inks, each explained in the shipped file. Your own file of that name goes over it, and so does a `[glass-pane]`
+section of a look. It is not the gauges' `glass` cover above, whose numbers are a look's `[glass]` section.
 
 ## Groups
 
@@ -638,12 +671,12 @@ in an omaplane of another version are told of at the start, to be closed or left
 keeps: not where a single window's view looked, and no window of another computer.
 
 **Your settings** are there again at the next start, with no save to press:
-`$XDG_CONFIG_HOME/omaplane/settings.conf` (else under `~/.config`) holds `look = NAME` when the look is not Moulded,
+`$XDG_CONFIG_HOME/omaplane/settings.conf` (else under `~/.config`) holds `look = NAME` when the look (or preset) is not Moulded,
 and an `id = value` line for each thing you changed, by the ids of `build/desk --list`. A text file: edit it, or
 copy it to another computer (a preset of your own is a file of its own, in `$XDG_DATA_HOME/omaplane/presets`,
 else under `~/.local/share`). It is written at once, whole or not at all, and only the lines of what you changed
 are touched: your comments, ids this build does not know and lines it cannot read stay (the last two are said at
-start). It is read when the desk starts, not while it runs.
+start). It is read when the desk starts, not while it runs (looks and materials are: see "Looks").
 
 - Choosing a preset puts away your changes to the look (`Ctrl+Z` brings them back); what you change after it is
   kept as the difference from it; "reset to the preset" drops that again.

@@ -9,14 +9,25 @@ at the window's edge) and nothing of the desk or the space; the compiler and `..
 
 | File | What |
 |---|---|
+| `src/shelf.blood` | the looks there are: the shipped ones and a person's own over them, and what a change of a file means |
 | `src/sets.blood` | a set file of `../looks/sets` into its numbers and the materials its parts name |
-| `src/materials.blood` | material files, the shipped ones and a person's own |
+| `src/materials.blood` | material files, the shipped ones and a person's own, and the pane of glass |
 | `src/look.blood`, `look_parts.blood` | a set's numbers resolved into one `Look` |
 | `src/globals.blood` | a look, a theme and an accent as the engine's light and materials |
 | `src/colour.blood` | the themes' colours, the accents, contrast |
-| `src/presets.blood` | presets' files: a built-in look and the numbers that differ |
+| `src/presets.blood` | presets' files: a look's name and the numbers that differ |
 | `src/range.blood` | the range of each number of a set, and how a number is written |
 | `src/tab.blood`, `glass.blood` | a tab's outline and how it opens; its pane as see-through glass |
+
+## A look of your own
+
+1. Make `$XDG_CONFIG_HOME/omaplane/looks/NAME.toml`; the name, with a first capital, is the look's.
+2. First line: `base = moulded` (or another shipped look).
+3. Then only what differs, for example `[day]` and `ambient = 0.45`, or `[dial]` and `material = rubber`.
+4. Choose it in the desk where looks are chosen.
+5. Save the file again and the desk shows it at once; a broken file is said with its line and changes nothing.
+
+More, and the glass pane's file: [`../desk/README.md`](../desk/README.md#looks).
 
 ## Using it
 
