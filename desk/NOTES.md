@@ -1730,3 +1730,11 @@ the cost of converting. So b g r a, no converting of ours; nvenc tags its colour
   (SIGINT) when the pictures end, which also serves a desk that was killed.
 - The encoders must not hold pictures back (`-delay 0`, `-tune zerolatency`), with forced keyframes as IDR, or a
   film of a still desk has no fragment for many seconds.
+
+What ffmpeg does when the sound server goes wrong (tried with a private one, 2026-12-30):
+
+- Stalled (`SIGSTOP`): ffmpeg soon takes no more pictures and does not end at SIGINT. Only a kill ends it, so
+  every wait for it is bounded; the film loses the last seconds, which the muxer had not written.
+- Ended: ffmpeg goes on with the pictures and the film is whole at the end, its sound short; meanwhile the file
+  lags up to some 10 s.
+- The shell that ends a film with sound must close its own copy of the pipe after SIGINT, else ffmpeg never ends.

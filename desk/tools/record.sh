@@ -3,8 +3,9 @@
 # null output in a private runtime folder, no sound device in sight) and a home of its own: the person's videos,
 # settings and sound cannot be reached. Checked by ffprobe: size, length against the clock, rate, that the
 # pictures move, the dot not in the film, nothing drawn while the desk is still, sound in step with what is
-# seen, a second film beside the first, ffmpeg killed, ffmpeg missing, a full disk, the desk closed. Films and
-# pictures go to OUT. `minute` instead records a minute at 1080p and says the time of a picture with and without.
+# seen, a second film beside the first, ffmpeg killed or hung, ffmpeg missing, a full disk, the desk closed (also
+# behind a stuck sound server); without the card's encoder and a sound server at an odd size that then changes;
+# recording the second of two screens, which then goes. Films and pictures go to OUT. `minute` instead records a minute at 1080p and says the time of a picture with and without.
 #   tools/record.sh [OUT] [minute]
 # the parts and what they use are run by name
 # shellcheck disable=SC2329
@@ -27,7 +28,7 @@ if [ -z "${RECORD_INSIDE:-}" ]; then
     >"$dir/config/wireplumber/wireplumber.conf.d/no-devices.conf"
   start=$SECONDS
   status=0
-  timeout 200 bwrap --dev-bind / / --tmpfs /dev/snd --size 40000 --tmpfs "$dir/small" --unshare-pid --proc /proc --die-with-parent \
+  timeout 240 bwrap --dev-bind / / --tmpfs /dev/snd --size 40000 --tmpfs "$dir/small" --unshare-pid --proc /proc --die-with-parent \
     env -u PULSE_RUNTIME_PATH -u PIPEWIRE_REMOTE -u PIPEWIRE_RUNTIME_DIR -u DISPLAY -u WAYLAND_DISPLAY -u XAUTHORITY \
     PULSE_SERVER="unix:$dir/run/pulse/native" RECORD_INSIDE="$dir" GIO_USE_VFS=local dbus-run-session -- "$here/tools/record.sh" "$out" "${2:-}" || status=$?
   echo "record: in $((SECONDS - start)) s, films in $out"
@@ -47,7 +48,7 @@ if [ -z "${OMAPLANE_HEADLESS:-}" ]; then
   for _ in $(seq 50); do timeout 2 pactl load-module module-null-sink sink_name=test_out >/dev/null 2>&1 && break; sleep 0.1; done
   for _ in $(seq 50); do timeout 2 pactl set-default-sink test_out >/dev/null 2>&1 && break; sleep 0.1; done
   status=0
-  timeout 180 tools/headless.sh env PULSE_SERVER="unix:$dir/run/pulse/native" "$here/tools/record.sh" "$out" "${2:-}" || status=$?
+  timeout 220 tools/headless.sh env PULSE_SERVER="unix:$dir/run/pulse/native" "$here/tools/record.sh" "$out" "${2:-}" || status=$?
   exit "$status"
 fi
 
@@ -137,6 +138,20 @@ probe() { ffprobe -v error -select_streams "$1" -show_entries "$2" -of csv=p=0 "
 shot() { ffmpeg -nostdin -loglevel error -y -ss "$2" -i "$1" -frames:v 1 "$3"; }
 colour() { magick "$1" -format "%[fx:int(255*p{$2,$3}.r)] %[fx:int(255*p{$2,$3}.g)] %[fx:int(255*p{$2,$3}.b)]" info:; }
 red() { read -r r g b <<<"$1" && [ "$r" -gt 190 ] && [ "$g" -lt 100 ] && [ "$b" -lt 100 ]; }
+# the colours of two pictures at a point, no channel more than 5 apart
+alike() {
+  awk -v a="$(colour "$1" "$3" "$4")" -v b="$(colour "$2" "$3" "$4")" \
+    'BEGIN { split(a, p); split(b, q); for (i = 1; i <= 3; i++) if (p[i] - q[i] > 5 || q[i] - p[i] > 5) exit 1 }'
+}
+# the mean difference of two pictures, of 1
+apart() { magick compare -metric MAE "$1" "$2" null: 2>&1 | sed 's/.*(\(.*\)).*/\1/' || true; }
+last_shot() { ffmpeg -nostdin -loglevel error -y -sseof -0.4 -i "$1" -update 1 -frames:v 1 "$2"; }
+# the film can be read to its end and holds at least $2 s
+readable() {
+  local s
+  s=$(ffprobe -v error -select_streams v -show_entries packet=pts_time -of csv=p=0 "$1" | sort -n | awk 'NR == 1 { a = $1 } { b = $1 } END { printf "%.1f", b - a }')
+  awk -v a="$s" -v b="$2" 'BEGIN { exit !(a >= b) }' || fail "only $s s of $1 can be read"
+}
 
 term=(--do "app.start foot -o csd.preferred=none -W 90x24 python3 $dir/app.py $dir")
 
@@ -246,9 +261,22 @@ rm "$dir/move"
 left=$(ffprobe -v error -select_streams v -show_entries packet=pts_time -of csv=p=0 "$second" | sort -n | awk 'NR == 1 { a = $1 } { b = $1 } END { printf "%.1f", b - a }')
 awk -v a="$left" 'BEGIN { exit !(a >= 1.5) }' || fail "only $left s of the killed film can be read"
 say "readable after ffmpeg was killed 4.5 s in: $left s"
-# the desk closed (from its search, after a click on bare ground) while it records: the film is whole
+# one that hangs (stopped here): noticed, killed, said, the dot gone
 record_key
 wait_for '^recording: ' 3
+hung=$(film)
+sleep 3
+kill -STOP "$(pgrep -P "$(pgrep -P "$desk" -x sh)" -x ffmpeg)"
+since=$SECONDS
+wait_for '^record: Recording ended, ffmpeg hung' 1 && say "ffmpeg hung: noticed within $((SECONDS - since)) s"
+kill -0 "$desk" 2>/dev/null || fail "the desk ended with a hung ffmpeg"
+sleep 0.5
+grim "$out/hung.png"
+red "$(colour "$out/hung.png" "$dx" "$dy")" && fail "the dot stays after the film ended by itself"
+readable "$hung" 1.5
+# the desk closed (from its search, after a click on bare ground) while it records: the film is whole
+record_key
+wait_for '^recording: ' 4
 third=$(film)
 sleep 1.5
 point "to 250 850"
@@ -290,6 +318,94 @@ record_key
 wait_for '^record: Recording ended\|^record: Not record' 1 && say "full disk: $(grep '^record: R\|^record: N' "$log" | tail -1)"
 rm "$dir/move"
 kill -0 "$desk" 2>/dev/null || fail "the desk ended on a full disk"
+end_desk
+
+# a sound server that hangs, then the desk closed by the compositor: not held up, the film playable
+SWAYSOCK=$(find "$OMAPLANE_HEADLESS" -maxdepth 1 -type s -name 'sway-ipc.*' | head -1)
+[ -n "$SWAYSOCK" ] || { say "FAILED: no hidden sway to talk to"; exit 1; }
+export SWAYSOCK
+# (our own: inside there is no other)
+pulse=$(pgrep -x pipewire-pulse)
+wrap=()
+start_desk
+record_key
+wait_for '^recording: ' 1
+# stopped and asked for again while that one is being closed: the press is not lost
+record_key
+record_key
+wait_for '^recording: ' 2
+stuck=$(film)
+sleep 3
+kill -STOP "$pulse"
+sleep 1
+t0=$(now)
+swaymsg -q '[app_id="omaplane"] kill'
+for _ in $(seq 200); do
+  kill -0 "$desk" 2>/dev/null || break
+  sleep 0.05
+done
+took=$(awk -v a="$(now)" -v b="$t0" 'BEGIN { printf "%.1f", a - b }')
+kill -CONT "$pulse"
+awk -v a="$took" 'BEGIN { exit !(a < 5.5) }' || fail "closing took $took s behind a stuck sound server"
+say "closed behind a stuck sound server in $took s"
+end_desk
+pgrep -x ffmpeg -r R,S,D,T >/dev/null && fail "ffmpeg is left running"
+readable "$stuck" 1
+
+# no encoder on the card (an ffmpeg that refuses it) and no sound server, at an odd size that then changes
+mkdir -p "$dir/nonv"
+printf '#!/bin/sh\ncase "$*" in *h264_nvenc*) exit 1 ;; esac\nexec %s "$@"\n' "$(command -v ffmpeg)" >"$dir/nonv/ffmpeg"
+chmod +x "$dir/nonv/ffmpeg"
+swaymsg -q output HEADLESS-1 resolution 1279x719
+wrap=(env "PATH=$dir/nonv:$PATH" "PULSE_SERVER=unix:$dir/none")
+start_desk --do "app.start foot -o csd.preferred=none -o colors.background=c86432 -W 60x12"
+record_key
+wait_for '^recording: .*without sound' 1
+small=$(film)
+sleep 1
+grim "$out/odd.png"
+read -r x y <<<"$(grep '^apps:' "$log" | tail -1 | grep -o 'seen -*[0-9]*[.0-9]*,-*[0-9]*' | head -1 | sed 's/seen //;s/\.[0-9]*//;s/,/ /')"
+sleep 0.5
+swaymsg -q output HEADLESS-1 resolution 1100x700
+wait_for '^record: Recording ended, the window changed its size.*(without sound)' 1
+[ "$(probe v stream=width,height "$small")" = 1278718 ] || fail "odd size: $(probe v stream=width,height "$small")"
+[ "$(probe v stream=codec_name,color_space "$small")" = h264bt709 ] || fail "not by libx264: $(probe v stream=codec_name,color_space "$small")"
+last_shot "$small" "$out/odd-film.png"
+for at in "$((x + 200)) $((y + 100))" "20 690" "640 360"; do
+  # shellcheck disable=SC2086
+  alike "$out/odd.png" "$out/odd-film.png" $at || fail "colours at $at: $(colour "$out/odd.png" $at) on the screen, $(colour "$out/odd-film.png" $at) in the film"
+done
+say "odd size, libx264, no sound server: $(probe v stream=duration "$small") s, resized"
+end_desk
+swaymsg -q output HEADLESS-1 resolution 1920x1080
+wrap=()
+
+# two screens: the second one is filmed, its dot only there, and then it goes
+swaymsg -q create_output
+start_desk --screens all "${term[@]}"
+sleep 1
+swaymsg -q focus output HEADLESS-2
+sleep 0.3
+wtype -M ctrl -k Escape -m ctrl
+sleep 0.3
+wtype e
+sleep 1
+record_key
+wait_for '^recording: ' 1
+two=$(film)
+dot=$(grep '^recording: ' "$log" | sed -n 's/.* dot \([0-9,]*\).*/\1/p')
+sleep 1.5
+grim -o HEADLESS-1 "$out/screen1.png"
+grim -o HEADLESS-2 "$out/screen2.png"
+red "$(colour "$out/screen2.png" "${dot%,*}" "${dot#*,}")" || fail "no dot on the filmed screen"
+red "$(colour "$out/screen1.png" "${dot%,*}" "${dot#*,}")" && fail "a dot on the other screen"
+swaymsg -q output HEADLESS-2 disable
+wait_for '^record: Recording ended, its window is gone' 1
+kill -0 "$desk" 2>/dev/null || fail "the desk ended with a screen"
+last_shot "$two" "$out/screen2-film.png"
+awk -v a="$(apart "$out/screen2-film.png" "$out/screen2.png")" -v b="$(apart "$out/screen2-film.png" "$out/screen1.png")" \
+  'BEGIN { exit !(a < 0.02 && b > 2 * a) }' || fail "the film is not of the second screen"
+say "second of two screens filmed, then unplugged"
 end_desk
 
 ! grep 'VUID-\|SYNC-\|Validation \(Error\|Warning\)' "$out"/*.log || fail "messages of the card"

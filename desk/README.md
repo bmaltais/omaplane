@@ -992,8 +992,8 @@ The action `record` ("Record the screen" in the search, `Alt+Shift+R` also while
 starts a film of the view that has the keyboard; the same again, or a click on the red dot left of the clock's tab,
 ends it, and the desk says where the file is (on the screen and on its output).
 
-- **In the film:** the view as shown, at its own size (an odd last row or column left out), at most 60 pictures a
-  second, the pointer, and the sound of the default output (its monitor, never a microphone). Not the dot.
+- **In the film:** the view as shown, at the size omaplane draws it (on a scaled screen the logical size, not the
+  panel's; an odd last row or column left out), at most 60 pictures a second, the pointer, and the sound of the default output (its monitor, never a microphone). Not the dot.
 - **The file:** `omaplane-DATE_TIME.mp4` in the folder the XDG user folders name for videos, else `~/Videos`; never
   an existing one. h264 (`h264_nvenc` when the card takes it, else `libx264`) and aac. While it is written it is in
   fragments of 2 s, so what there is can be played if something ends badly; at the end it is made a plain mp4.
@@ -1006,7 +1006,8 @@ ends it, and the desk says where the file is (on the screen and on its output).
   stops, or the disk is full. Without a sound system the film has no sound, which is said at its end.
 - **A stuck ffmpeg** (a hung sound server or disk) is killed once it has taken nothing, or not ended, for 5 s; what
   was written can be played, without the last seconds. Closing the desk gives a film 4 s at most.
-- **Limit:** a sound server that ends during a film leaves the sound ending there, and until then the file may lag
+- **Limits:** a held drag of something other than a window or an app's own drag, gone onto another screen, is not
+  followed there by the pointer. A sound server that ends during a film leaves the sound ending there, and until then the file may lag
   some seconds behind; nothing says so.
 
 ## A film of the desk
