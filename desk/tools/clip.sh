@@ -239,6 +239,46 @@ around() {
   holds "an app's copy did not reach the desktop" is hi-outside outside wl-paste
 }
 
+# the fewest descriptors of process $1 over a few looks
+fds() { local n least=100000; for _ in 1 2 3 4 5; do n=$(find "/proc/$1/fd" -mindepth 1 | wc -l); [ "$n" -ge "$least" ] || least=$n; sleep 0.05; done; echo "$least"; }
+
+# ---- 100 drags, each dropped and read: nothing is left open ----
+part_drags() {
+  app a
+  app b
+  run --app "$clipper $dir/a.log $dir/a.fifo" --app "$clipper $dir/b.log $dir/b.fifo"
+  until_ "two apps" "slab.2 running"
+  settle
+  keys_to a 1
+  tell b take 3 1
+  local ax ay bx by i a d=0 h=0 d1 h1=0
+  read -r ax ay <<<"$(at $(($(of slab.1 1) + 80)) $(($(of slab.1 2) + 50)))"
+  read -r bx by <<<"$(at $(($(of slab.2 1) + 80)) $(($(of slab.2 2) + 50)))"
+  for i in $(seq 102); do
+    a=$(lines a)
+    point "to $ax $ay"
+    point down
+    tell a "drag 3 $i"
+    heard "drag $i takes the pointer" a "$a" "pointer out"
+    point "to $bx $by"
+    point "to $((bx + 4)) $((by + 4))"
+    point up
+    heard "drag $i is finished" a "$a" finished
+    [ "$failed" = 0 ] || return 0
+    # counted when two have been through: what is made once is there
+    if [ "$i" = 2 ]; then
+      sleep 0.3
+      d=$(fds "$desk")
+      [ -z "$hostd" ] || h=$(fds "$hostd")
+    fi
+  done
+  sleep 0.3
+  d1=$(fds "$desk")
+  [ -z "$hostd" ] || h1=$(fds "$hostd")
+  say "descriptors before and after 100 drags: desk $d, $d1; host $h, $h1"
+  [ "$d1" -le $((d + 1)) ] && [ "$h1" -le $((h + 1)) ] || fail "descriptors are left open"
+}
+
 # ---- what one app drags is dropped on another; the pointer says so on the way ----
 part_drag() {
   app a
@@ -284,7 +324,6 @@ part_drag() {
   heard "Esc calls it off" a "$a" "cancelled clipboard"
   point up
   # nothing is left open after 100 copies, each pasted outside
-  fds() { local n least=100000; for _ in 1 2 3 4 5; do n=$(find "/proc/$1/fd" -mindepth 1 | wc -l); [ "$n" -ge "$least" ] || least=$n; sleep 0.05; done; echo "$least"; }
   # a press is what an app copies by; a has the keys already
   poke 1
   sleep 0.3
@@ -432,4 +471,4 @@ part_killed() {
   [ -z "$hostd" ] || { kill -0 "$hostd" 2>/dev/null && ! grep -q 'desk is dropped' "$dir/host.log"; } || fail "the host or its link is gone: $(cat "$dir/host.log")"
 }
 
-checks clip "$@" -- apps drag front killed
+checks clip "$@" -- apps drag drags front killed
