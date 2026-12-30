@@ -1,7 +1,8 @@
 /// The graphics card with several targets, checked without a window (`--targets-check VIEWS[m]:DIR`, with `--shot`'s
 /// options, tools/targets.sh). VIEWS: which of three views are drawn ("012" all, "1" the second alone), each with
 /// its own camera and size, all from one card and one plane, in turns, over changes; `m`: the movie drawing. Every
-/// picture goes to DIR as v<view>-f<frame>.png. A view drawn alone, by a card with one target, is what the same
+/// picture goes to DIR as v<view>-f<frame>.png. `t`: nothing is checked; the views are all 1920x1080, the time
+/// of their pictures is said, and the card is held 4 s for its memory to be read. A view drawn alone, by a card with one target, is what the same
 /// view among others has to be, byte for byte.
 namespace desk.app
 
@@ -54,9 +55,10 @@ fn targets_check(mut p: Page, asked: str) needs { host.wire.Wire, host.wire.Serv
         return
     }
     let movie = parts[0].ends_with("m")
-    let which = parts[0].replace("m", "")
+    let timed = parts[0].contains("t")
+    let which = parts[0].replace("m", "").replace("t", "")
     let dir: str = parts[1].clone()
-    let sizes: [[u32; 2]; 3] = [[1920, 1080], [1280, 720], [1600, 900]]
+    let sizes: [[u32; 2]; 3] = if timed { [[1920, 1080], [1920, 1080], [1920, 1080]] } else { [[1920, 1080], [1280, 720], [1600, 900]] }
     p.settings.habit.movie = movie
     let g: u64 = 0
     let seen: Vec<Looker> = []
@@ -96,6 +98,11 @@ fn targets_check(mut p: Page, asked: str) needs { host.wire.Wire, host.wire.Serv
         p.stand_still(g)
         checked_picture(g, seen[i].n, 0)
         p.look_back(mut seen, i)
+    }
+    if timed {
+        p.timed(g, mut seen)?
+        desk.ffi.Gpu.close(g)
+        return
     }
     for frame in 0..7u32 {
         // what changes, once for all of them
@@ -185,4 +192,34 @@ fn Page.look_from(mut p: Page, mut seen: Vec<Looker>, i: u64) {
 fn Page.look_back(mut p: Page, mut seen: Vec<Looker>, i: u64) {
     let mine = std.mem.replace(mut p.v, fresh_view(false))
     seen[i].view = move mine
+}
+
+/// The time of each view's pictures on the card, and of a round of all of them, waiting included.
+fn Page.timed(mut p: Page, g: u64, mut seen: Vec<Looker>) needs { desk.ffi.Things, desk.ffi.Front, desk.ffi.Gpu, desk.ffi.Shows, desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, std.Unsafe, std.sys.Stdio } fails { std.sys.IoError } {
+    let rounds: u64 = 120
+    let whole: u64 = 0
+    let changed: u64 = 0
+    desk.ffi.Gpu.timing(g, 1)
+    for _ in 0..rounds {
+        for i in 0..seen.len() {
+            p.look_from(mut seen, i)
+            let _ = desk.ffi.Gpu.choose(g, seen[i].target)
+            // everything is drawn anew, as while the camera moves
+            p.v.solid_old = true
+            let _ = p.draw(g)
+            whole += desk.ffi.Gpu.time(g)
+            // and only what lies over the kept plane
+            p.v.ink_old = true
+            let _ = p.draw(g)
+            changed += desk.ffi.Gpu.time(g)
+            p.look_back(mut seen, i)
+        }
+    }
+    let views = seen.len()
+    let all = whole / (rounds * views) / 1000
+    let ink = changed / (rounds * views) / 1000
+    std.sys.Stdio.write_out("timed: $views targets, a picture on the card: all anew $all us, ink anew $ink us\n")?
+    let until = std.perf.now_ns() + 4000000000
+    std.sys.Stdio.write_out("holding\n")?
+    while std.perf.now_ns() < until {}
 }
