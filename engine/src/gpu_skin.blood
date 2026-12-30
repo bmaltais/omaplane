@@ -1,0 +1,108 @@
+/// The pictures of the materials on the card (shaders/skin.wgsl), one for all targets: two stacks, a layer a
+/// pictured material (skin.blood has what is in them), with every smaller size. A card with none binds stacks of
+/// one white, level texel.
+namespace engine.ffi
+
+pub service Skins {
+    /// `layers` layers of each stack, one after the other in `colour` and in `bumps`; 0 takes them away. False
+    /// when the card has no room: then it has none.
+    fn wear(g: u64, layers: u32, colour: [u8], bumps: [u8]) -> bool
+}
+
+pub layer Skins.Vulkan: Skins needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
+    fn wear(g: u64, layers: u32, colour: [u8], bumps: [u8]) -> bool {
+        let .Some(c) = std.hot.try_box_take<Card>(g) else { return false }
+        let ok = c.set_skins(layers, colour, bumps)
+        let _ = std.hot.try_box_put(g, move c)
+        ok
+    }
+}
+
+/// The two stacks of `n` layers from their bytes; none when there is no room.
+fn Card.skin_stacks(mut c: Card, side: u32, n: u32, colour: [u8], bumps: [u8]) -> Option<(Picture, Picture)> needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
+    let levels = levels_of(side, side)
+    let a = c.layers(SRGB8, side, side, levels, n)
+    let b = c.layers(UNORM8, side, side, levels, n)
+    let ok = false
+    if a is .Some(x) && b is .Some(y) { ok = c.fill_layers(x.image, side, side, levels, n, colour) && c.fill_layers(y.image, side, side, levels, n, bumps) }
+    if ok {
+        if a is .Some(x) && b is .Some(y) { return .Some((x, y)) }
+    }
+    if a is .Some(x) { c.drop_picture(x) }
+    if b is .Some(y) { c.drop_picture(y) }
+    .None
+}
+
+/// At the start, before any binding names them: the blank stacks and the sampler the pictures repeat with.
+fn Card.make_skins(mut c: Card) needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
+    reset(c.pad)
+    // linear between texels and levels, repeating, and sharp when seen leaning
+    let info = keep(c.pad, SamplerCreateInfo {
+        sType: 31, pNext: 0, flags: 0, magFilter: 1, minFilter: 1, mipmapMode: 1, addressModeU: 0, addressModeV: 0, addressModeW: 0
+        mipLodBias: 0.0, anisotropyEnable: if c.aniso { 1 } else { 0 }, maxAnisotropy: if c.aniso { ANISOTROPY } else { 1.0 }, compareEnable: 0, compareOp: 0, minLod: 0.0, maxLod: 32.0
+        borderColor: 0, unnormalizedCoordinates: 0
+    })
+    check(Vk.create_sampler(c.device, info, 0, mut c.weave), "vkCreateSampler")
+    let none = Picture { image: 0, memory: 0, view: 0 }
+    c.skin = c.layers(SRGB8, 1, 1, 1, 1) ?? c.full_at_start(none)
+    c.skin_bumps = c.layers(UNORM8, 1, 1, 1, 1) ?? c.full_at_start(none)
+}
+
+/// The blank stacks' texel, once there is a target whose commands can write it.
+fn Card.fill_blank_skins(mut c: Card) -> bool needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
+    let white: [u8; 4] = [255u8, 255u8, 255u8, 255u8]
+    let level: [u8; 4] = [128u8, 128u8, 128u8, 0u8]
+    c.fill_layers(c.skin.image, 1, 1, 1, 1, white) && c.fill_layers(c.skin_bumps.image, 1, 1, 1, 1, level)
+}
+
+fn Card.set_skins(mut c: Card, n: u32, colour: [u8], bumps: [u8]) -> bool needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
+    let bytes = n.to_u64() * engine.skin.BYTES
+    if n > 0 && (colour.len() != bytes || bumps.len() != bytes) { return false }
+    // nothing that reads the old ones is still being drawn
+    c.wait_all()
+    let made: Option<(Picture, Picture)> = if n == 0 { .None } else { c.skin_stacks(engine.skin.SIDE, n, colour, bumps) }
+    let ok = n == 0 || made.is_some()
+    let old: (Picture, Picture) = (c.skin, c.skin_bumps)
+    match made {
+        .Some(both) => {
+            c.skin = both.0
+            c.skin_bumps = both.1
+        }
+        .None => {
+            let none = Picture { image: 0, memory: 0, view: 0 }
+            c.skin = c.layers(SRGB8, 1, 1, 1, 1) ?? none
+            c.skin_bumps = c.layers(UNORM8, 1, 1, 1, 1) ?? none
+            let _ = c.fill_blank_skins()
+        }
+    }
+    c.wait_all()
+    c.drop_picture(old.0)
+    c.drop_picture(old.1)
+    c.point_skins()
+    c.wall_changed()
+    ok
+}
+
+/// Every set of the two layers' bindings, at the stacks as they are now.
+fn Card.point_skins(c: Card) needs { Vk, Mem, std.Unsafe } {
+    c.point_skin(c.t.set)
+    for page in c.t.front.pages { c.point_skin(page.set) }
+    for t in c.rest {
+        c.point_skin(t.set)
+        for page in t.front.pages { c.point_skin(page.set) }
+    }
+}
+
+fn Card.point_skin(c: Card, set: u64) needs { Vk, Mem, std.Unsafe } {
+    if set == 0 { return }
+    let views: [u64; 2] = [c.skin.view, c.skin_bumps.view]
+    for n in 0..2u64 {
+        reset(c.pad)
+        let image = keep(c.pad, DescriptorImageInfo { sampler: 0, imageView: views[n], imageLayout: GENERAL })
+        let write = keep(c.pad, WriteDescriptorSet {
+            sType: 35, pNext: 0, dstSet: set, dstBinding: SKIN_BINDING + n.to_u32(), dstArrayElement: 0, descriptorCount: 1, descriptorType: 2
+            pImageInfo: image, pBufferInfo: 0, pTexelBufferView: 0
+        })
+        Vk.update_sets(c.device, 1, write, 0, 0)
+    }
+}

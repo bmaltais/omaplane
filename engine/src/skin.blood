@@ -1,0 +1,139 @@
+/// A material's pictures made ready for the card (gpu_skin.blood): all of them one size, in two layers. The
+/// colour, with the occlusion in its fourth byte, and what else lies there: the way the face points (two bytes,
+/// as OpenGL has it), how rough it is and how much metal. Slow: who calls does it in a thread of its own.
+namespace engine.skin
+
+/// The side of a layer, texels: one repeat of a picture, which lies 512 px wide on the plane unless its material
+/// says another size. Both layers with every smaller size take 11 MB.
+pub const SIDE: u32 = 1024
+pub const BYTES: u64 = 4194304
+/// How steep the normals made from a height picture are, when there is no picture of normals.
+const STEEP: f32 = 12.0
+
+/// The pictures' paths; "": none. `flip`: the normals are DirectX's.
+pub struct Paths { colour: str, normal: str = "", flip: bool = false, rough: str = "", metal: str = "", height: str = "", occlusion: str = "", packed: str = "" }
+
+/// The two layers, or `why` there are none. `mean`: the colour on the whole, linear light. `aspect`: the colour
+/// picture's height to its width, before it was made square.
+pub struct Layer {
+    colour: Vec<u8> = []
+    bumps: Vec<u8> = []
+    mean: [f32; 3] = [0.0, 0.0, 0.0]
+    aspect: f32 = 1.0
+    rough_map: bool = false
+    metal_map: bool = false
+    /// Mostly metal.
+    metal: bool = false
+    why: str = ""
+}
+
+/// The picture at `path` at a layer's size, as `r g b a`.
+fn read(path: str) -> engine.wallpaper.Decoded needs { std.sys.Fs } {
+    let from = engine.wallpaper.decode(path)
+    if !from.why.is_empty() || (from.picture.w == SIDE && from.picture.h == SIDE) { return from }
+    let made = image.resize(from.picture, SIDE, SIDE) catch { image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => {
+        return engine.wallpaper.Decoded { picture: image.Image { w: 0, h: 0, pixels: [] }, bytes: [], why: "it cannot be made that size" }
+    } }
+    engine.wallpaper.Decoded { picture: move made, bytes: [] }
+}
+
+/// Channel `from` of the picture at `path` into channel `to` of `out`; false, and `why` is said, if it cannot be
+/// read. With no path nothing happens.
+fn put(mut out: Vec<u8>, path: str, from: u64, to: u64, mut why: str) -> bool needs { std.sys.Fs } {
+    if path.is_empty() { return false }
+    let p = read(path)
+    if !p.why.is_empty() {
+        why = "$path: ${p.why}"
+        return false
+    }
+    for i in 0..BYTES / 4 { out[i * 4 + to] = p.picture.pixels[i * 4 + from] }
+    true
+}
+
+fn byte(v: f32) -> u8 { std.f32.clamp(v * 127.5 + 128.0, 0.0, 255.0).to_u32().to_u8() }
+
+/// Normals from the heights in `p` (`r g b a`, the height in red), which repeats.
+fn slopes(mut bumps: Vec<u8>, p: Vec<u8>) {
+    let side = SIDE.to_u64()
+    for y in 0..side {
+        for x in 0..side {
+            let dx = (p[(y * side + (x + 1) % side) * 4].to_f32() - p[(y * side + (x + side - 1) % side) * 4].to_f32()) / 255.0
+            // up in the picture is up
+            let dy = (p[((y + side - 1) % side * side + x) * 4].to_f32() - p[((y + 1) % side * side + x) * 4].to_f32()) / 255.0
+            let nx = -dx * STEEP
+            let ny = -dy * STEEP
+            let n = std.f32.sqrt(nx * nx + ny * ny + 1.0)
+            let at = (y * side + x) * 4
+            bumps[at] = byte(nx / n)
+            bumps[at + 1] = byte(ny / n)
+        }
+    }
+}
+
+/// The mean of the colours of `rgba`, in linear light.
+pub fn mean(rgba: [u8]) -> [f32; 3] {
+    let light: Vec<f32> = Vec.with_capacity(256)
+    for i in 0..256u32 {
+        let c = i.to_f32() / 255.0
+        light.push(if c <= 0.04045 { c / 12.92 } else { std.f32.pow((c + 0.055) / 1.055, 2.4) })
+    }
+    let sum: [f64; 3] = [0.0, 0.0, 0.0]
+    let n = rgba.len() / 4
+    for i in 0..n {
+        for k in 0..3u64 { sum[k] += light[rgba[i * 4 + k].to_u64()].to_f64() }
+    }
+    if n == 0 { return [0.0, 0.0, 0.0] }
+    [(sum[0] / n.to_f64()).to_f32(), (sum[1] / n.to_f64()).to_f32(), (sum[2] / n.to_f64()).to_f32()]
+}
+
+pub fn load(paths: Paths) -> Layer needs { std.sys.Fs } {
+    let base = engine.wallpaper.decode(paths.colour)
+    if !base.why.is_empty() { return Layer { why: "${paths.colour}: ${base.why}" } }
+    let aspect = base.picture.h.to_f32() / base.picture.w.to_f32()
+    let colour: Vec<u8> = if base.picture.w == SIDE && base.picture.h == SIDE {
+        base.picture.pixels.clone()
+    } else {
+        let made = image.resize(base.picture, SIDE, SIDE) catch { image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => { return Layer { why: "${paths.colour}: it cannot be made that size" } } }
+        made.pixels.clone()
+    }
+    // level, neither rough nor smooth, no metal
+    let bumps: Vec<u8> = Vec.filled(BYTES, 0u8)
+    for i in 0..BYTES / 4 {
+        colour[i * 4 + 3] = 255u8
+        bumps[i * 4] = 128u8
+        bumps[i * 4 + 1] = 128u8
+        bumps[i * 4 + 2] = 128u8
+    }
+    let why: str = ""
+    // one picture of the three, then each one of its own over it
+    let rough_map = false
+    let metal_map = false
+    if !paths.packed.is_empty() {
+        if paths.occlusion.is_empty() { let _ = put(mut colour, paths.packed, 0, 3, mut why) }
+        if paths.rough.is_empty() { rough_map = put(mut bumps, paths.packed, 1, 2, mut why) }
+        if paths.metal.is_empty() { metal_map = put(mut bumps, paths.packed, 2, 3, mut why) }
+    }
+    let _ = put(mut colour, paths.occlusion, 0, 3, mut why)
+    if put(mut bumps, paths.rough, 0, 2, mut why) { rough_map = true }
+    if put(mut bumps, paths.metal, 0, 3, mut why) { metal_map = true }
+    if !paths.normal.is_empty() {
+        let n = read(paths.normal)
+        if !n.why.is_empty() {
+            why = "${paths.normal}: ${n.why}"
+        } else {
+            for i in 0..BYTES / 4 {
+                bumps[i * 4] = n.picture.pixels[i * 4]
+                bumps[i * 4 + 1] = if paths.flip { 255u8 - n.picture.pixels[i * 4 + 1] } else { n.picture.pixels[i * 4 + 1] }
+            }
+        }
+    } else if !paths.height.is_empty() {
+        let h = read(paths.height)
+        if !h.why.is_empty() { why = "${paths.height}: ${h.why}" } else { slopes(mut bumps, h.picture.pixels) }
+    }
+    // a broken picture of any kind: the material is shown plain, so that it is noticed
+    if !why.is_empty() { return Layer { why } }
+    let metal: u64 = 0
+    if metal_map { for i in 0..BYTES / 4 { if bumps[i * 4 + 3] > 127u8 { metal += 1 } } }
+    let average = mean(colour.view_of())
+    Layer { colour: move colour, bumps: move bumps, mean: average, aspect, rough_map, metal_map, metal: metal > BYTES / 8 }
+}

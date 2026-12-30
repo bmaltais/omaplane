@@ -17,9 +17,11 @@ const NO_ORDER: f32 = 1000000.0
 @derive(Copy, std.Eq)
 pub enum Folder { Sets, Materials, Colours, OwnLooks, OwnMaterials, OwnColours }
 
-/// A file as read: its name without `.toml`, its text, or why it has none.
+/// A file as read: its name without `.toml`, its text, or why it has none. `pictures`: a material's folder of
+/// pictures, its name, and as text its path and then a line a picture: name, size and time, so that a picture
+/// changed is a file changed.
 @derive(std.Eq)
-pub struct File { at: Folder, stem: str, text: str, why: str = "" }
+pub struct File { at: Folder, stem: str, text: str, why: str = "", pictures: bool = false }
 
 /// The file as it is named to the person.
 pub fn File.short(f: File) -> str {
@@ -29,15 +31,59 @@ pub fn File.short(f: File) -> str {
         .Colours | .OwnColours => "colours"
         .OwnLooks => "looks"
     }
-    if f.stem.is_empty() { folder.clone() } else { "$folder/${f.stem}.toml" }
+    if f.stem.is_empty() { folder.clone() } else if f.pictures { "$folder/${f.stem}/" } else { "$folder/${f.stem}.toml" }
 }
 
 /// The file of `stem` in folder `at`, if there is one.
 pub fn file(files: Vec<File>, at: Folder, stem: str) -> Option<File> {
     for f in files {
-        if f.at == at && f.stem == stem { return .Some(f.clone()) }
+        if f.at == at && f.stem == stem && !f.pictures { return .Some(f.clone()) }
     }
     .None
+}
+
+/// The folder of pictures of the material `stem`: the person's own before the shipped one.
+pub fn pictures(files: Vec<File>, stem: str) -> Option<File> {
+    for at in [Folder.OwnMaterials, Folder.Materials] {
+        for f in files {
+            if f.at == at && f.stem == stem && f.pictures { return .Some(f.clone()) }
+        }
+    }
+    .None
+}
+
+/// The paths of the pictures' folders among `files`, for who watches them.
+pub fn picture_folders(files: Vec<File>) -> Vec<str> {
+    let out: Vec<str> = []
+    for f in files {
+        if !f.pictures { continue }
+        for line in f.text.lines() {
+            out.push(line.clone())
+            break
+        }
+    }
+    out
+}
+
+/// The folder `dir`, if it holds pictures of a material.
+fn pictured(at: Folder, stem: str, dir: str) -> Option<File> needs { std.sys.Fs } {
+    let names: Vec<str> = []
+    try {
+        for entry in std.sys.Fs.list(dir)? {
+            if !entry.name.starts_with(".") && kit.pictured.role(entry.name) is .Some(_) { names.push(entry.name.clone()) }
+        }
+    } catch {
+        std.sys.IoError { kind, .. } => { return .Some(File { at, stem: stem.clone(), text: dir.clone(), why: "it cannot be listed: $kind", pictures: true }) }
+    }
+    if names.is_empty() { return .None }
+    names.sort()
+    let text: str = dir.clone()
+    for name in names {
+        let st = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str("$dir/$name")) catch { std.sys.IoError { .. } => { continue } }
+        text = "$text\n$name\t${st.len}\t${st.modified.ns}"
+    }
+    let why: str = if kit.pictured.Maps.of(names).colour.is_empty() { "there is no colour picture in it" } else { "" }
+    .Some(File { at, stem: stem.clone(), text, why, pictures: true })
 }
 
 /// Where the files are: what comes with the program, and the person's own folder ("": none).
@@ -63,9 +109,18 @@ pub fn Folders.read(d: Folders) -> Vec<File> needs { std.sys.Fs } {
         let dir = d.path(at)
         if dir.is_empty() { continue }
         let names: Vec<str> = []
+        let inner: Vec<str> = []
         try {
             if std.sys.Fs.exists(dir)? {
                 for entry in std.sys.Fs.list(dir)? {
+                    if (at == .Materials || at == .OwnMaterials) && !entry.name.starts_with(".") {
+                        // a link to a folder counts as one
+                        let st = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str("$dir/${entry.name}")) catch { std.sys.IoError { .. } => { continue } }
+                        if st.kind == .Dir {
+                            inner.push(entry.name.clone())
+                            continue
+                        }
+                    }
                     if entry.name.len() > 5 && entry.name.ends_with(".toml") && !entry.name.starts_with(".") { names.push(entry.name.clone()) }
                 }
             }
@@ -73,6 +128,10 @@ pub fn Folders.read(d: Folders) -> Vec<File> needs { std.sys.Fs } {
             std.sys.IoError { kind, .. } => { out.push(File { at, stem: "", text: "", why: "the folder could not be listed: $kind" }) }
         }
         names.sort()
+        inner.sort()
+        for name in inner {
+            if pictured(at, name, "$dir/$name") is .Some(f) { out.push(f.clone()) }
+        }
         for name in names {
             let stem: str = name[0..name.len() - 5].clone()
             try {
@@ -131,6 +190,8 @@ pub fn over(plain: kit.sets.Set, text: str, path: str, dir: str, materials: Vec<
     let out = if own.head.colours.is_empty() { plain.clone() } else { plain.without { (section: str, key: str) -> bool => is_colour(section, key) } }
     let sections: Vec<str> = []
     for num in plain.nums { if !sections.contains(num.section) { sections.push(num.section.clone()) } }
+    // the ground has no number of a look's own, only what it is made of
+    sections.push("ground")
     for num in own.nums {
         let id = "${num.section}.${num.key}"
         let glass: Option<bool> = if num.section == kit.glass.FILE { kit.glass.fits(num.key, num.v) } else { .None }

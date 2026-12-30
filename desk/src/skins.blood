@@ -1,0 +1,139 @@
+/// The materials' pictures in use: given what is wanted (the folders of the materials the look names) it has
+/// them read in a thread of its own, hands the card the two stacks and writes the shaders' numbers. It knows
+/// nothing of the desk: who holds it says what is wanted (skins_here.blood).
+namespace desk.app
+
+/// A pictured material in use: its place among the materials, and its folder as read (kit.shelf.File: the path,
+/// then a line a picture, so that a picture changed is another want).
+@derive(std.Eq)
+struct Worn { place: u64, name: str, folder: str }
+
+/// What the loader is asked and answers.
+struct SkinJob { wants: Vec<Worn> }
+struct Skinned { wants: Vec<Worn>, layers: Vec<engine.skin.Layer> }
+
+/// A material whose pictures are on the card: on layer `layer`.
+struct Skin {
+    worn: Worn
+    mean: [f32; 3]
+    aspect: f32
+    rough: bool
+    metal_map: bool
+    metal: bool
+}
+
+struct Skins {
+    /// What was last asked for.
+    wants: Vec<Worn> = []
+    /// What is on the card, a layer each, in order.
+    on: Vec<Skin> = []
+    /// What was said of folders that would not do, so that it is said once.
+    said: Vec<str> = []
+}
+
+/// The pictures of a folder's text.
+fn skin_paths(folder: str) -> engine.skin.Paths {
+    let dir: str = ""
+    let names: Vec<str> = []
+    for line in folder.lines() {
+        if dir.is_empty() {
+            dir = line.clone()
+            continue
+        }
+        let end = line.find("\t") catch { NotFound => { line.len() } }
+        let name: str = line[0..end].clone()
+        names.push(name)
+    }
+    let m = kit.pictured.Maps.of(names)
+    engine.skin.Paths { colour: in_folder(dir, m.colour), normal: in_folder(dir, m.normal), flip: m.flip, rough: in_folder(dir, m.rough), metal: in_folder(dir, m.metal), height: in_folder(dir, m.height), occlusion: in_folder(dir, m.occlusion), packed: in_folder(dir, m.packed) }
+}
+
+fn in_folder(dir: str, name: str) -> str { if name.is_empty() { "" } else { "$dir/$name" } }
+
+fn read_skins(job: SkinJob) -> Skinned needs { std.sys.Fs } {
+    let layers: Vec<engine.skin.Layer> = []
+    for w in job.wants { layers.push(engine.skin.load(skin_paths(w.folder))) }
+    Skinned { wants: job.wants.clone(), layers }
+}
+
+/// The loader's thread: until the jobs' channel is closed. Of jobs that have piled up only the last is read.
+fn load_skins(jobs: std.sync.Channel<SkinJob>, done: std.sync.Channel<Skinned>) needs { std.sys.Fs } {
+    while true {
+        let job: SkinJob = jobs.recv() catch { std.sync.ChannelClosed => { break } }
+        while true {
+            match jobs.try_recv() {
+                .Ok(later) => { job = later }
+                .Err(_) => { break }
+            }
+        }
+        let _ = done.try_send(read_skins(job))
+    }
+}
+
+/// Takes up what is wanted: the job to have read, if it is not what is there. Until it has come, a material
+/// whose folder is as it was keeps its pictures and another is drawn plain.
+fn Skins.ask(mut s: Skins, move wants: Vec<Worn>) -> Option<SkinJob> {
+    if wants == s.wants { return .None }
+    s.wants = wants.clone()
+    .Some(SkinJob { wants: move wants })
+}
+
+/// Whether material `place` as wanted now has its pictures: then its layer.
+fn Skins.layer(s: Skins, i: u64) -> bool { s.wants.contains(s.on[i].worn) }
+
+/// Pictures the loader has read, if they are still the ones wanted: onto the card. Words for the person ("":
+/// none), and whether anything looks different.
+fn Skins.came(mut s: Skins, g: u64, move loaded: Skinned) -> (bool, str) needs { engine.ffi.Skins } {
+    if loaded.wants != s.wants { return (false, "") }
+    let say: str = ""
+    let on: Vec<Skin> = []
+    let colour: Vec<u8> = []
+    let bumps: Vec<u8> = []
+    for i in 0..loaded.layers.len() {
+        let l = loaded.layers[i]
+        let w = loaded.wants[i]
+        if !l.why.is_empty() {
+            let what = "material ${w.name}: ${l.why}: drawn plain"
+            if !s.said.contains(what.clone()) {
+                s.said.push(what.clone())
+                say = what
+            }
+            continue
+        }
+        for b in l.colour { colour.push(b) }
+        for b in l.bumps { bumps.push(b) }
+        on.push(Skin { worn: w.clone(), mean: l.mean, aspect: l.aspect, rough: l.rough_map, metal_map: l.metal_map, metal: l.metal })
+    }
+    let changed = !on.is_empty() || !s.on.is_empty()
+    if changed && !engine.ffi.Skins.wear(g, on.len().to_u32(), colour.view_of(), bumps.view_of()) {
+        on.clear()
+        say = "the materials' pictures: the graphics card has no room for them: drawn plain"
+    }
+    s.on = on
+    (changed, say)
+}
+
+/// Gives the look's pictured materials the colour of their pictures.
+fn Skins.dress(s: Skins, mut look: kit.look.Look) {
+    for i in 0..s.on.len() {
+        if !s.layer(i) { continue }
+        let skin = s.on[i]
+        kit.pictured.wear(mut look, skin.worn.place, skin.mean, skin.metal)
+    }
+}
+
+/// The shaders' numbers for them, into a window's block.
+fn Skins.write(s: Skins, look: kit.look.Look, mut globals: Vec<f32>) {
+    for place in 0..kit.materials.MOST_MATERIALS {
+        engine.palette.skin(mut globals, place, [0.0, 0.0, 0.0, 0.0], [0.0, 0.0, 0.0, 0.0])
+    }
+    for i in 0..s.on.len() {
+        if !s.layer(i) { continue }
+        let skin = s.on[i]
+        let m = look.materials[skin.worn.place]
+        let across = 1.0 / m.get("size")
+        engine.palette.skin(mut globals, skin.worn.place,
+            [(i + 1).to_f32(), across, across / skin.aspect, m.get("turn") * std.f32.PI / 180.0],
+            [m.get("relief"), m.get("calm"), if skin.rough { 1.0 } else { 0.0 }, if skin.metal_map { 1.0 } else { 0.0 }])
+    }
+}

@@ -122,6 +122,11 @@ fn made(m: u32, albedo: vec3f, n: vec3f, p: vec3f, self_obj: u32, s: u32, px: f3
         surface = vec4f(1.0, 0.0, 0.0, 0.0);
         soft = vec4f(0.0);
     }
+    // what a material's pictures say goes over its numbers (skin.wgsl)
+    if worn.on {
+        if worn.rough >= 0.0 { surface.x = worn.rough; }
+        if worn.metal >= 0.0 { surface.z = worn.metal; }
+    }
     let pile = g.mats[m * 4u + 3u];    // px per grain, its length, a second grain across, round
     let o = occlude(s, p, self_obj, true);
     face_rough = surface.x;
@@ -162,6 +167,9 @@ fn made(m: u32, albedo: vec3f, n: vec3f, p: vec3f, self_obj: u32, s: u32, px: f3
     var ground = albedo;
     // over a wallpaper, words are held against the ground's own colour, which their ink is made for
     if pictured { ground = token(9u).rgb; }
+    // and words on a pictured material against its colour on the whole, so that a dark vein under a dark word is
+    // held back
+    if worn.on { ground = g.mats[m * 4u].rgb; }
     if metal {
         c = held(c);
         // a metal is not of its colour: words on it are held against the far end from their ink
@@ -204,7 +212,16 @@ struct V {
     // the ground (object 0, the canvas's colour) with a wallpaper
     pictured = g.wall.x > 0.5 && f.tag.x == 0u && (f.tag.y & 63u) == 9u;
     if pictured { albedo = wallpaper_at(albedo, p, s); }
-    var c = made(m, albedo, normalize(f.n), p, f.tag.x, s, max(fw.x, fw.y));
+    var n = normalize(f.n);
+    if !pictured {
+        // gradients of the face itself: what glass bends is not what the picture is filtered by
+        wear(m, p.xy, dpdx(f.p.xy), dpdy(f.p.xy));
+    }
+    if worn.on {
+        albedo = srgb(clamp(unsrgb(albedo) * worn.colour, vec3f(0.0), vec3f(1.0)));
+        n = normalize(n + vec3f(worn.slope, 0.0));
+    }
+    var c = made(m, albedo, n, p, f.tag.x, s, max(fw.x, fw.y));
     // inside a thing the ground ends as in a photographer's studio: far off it is the canvas's own colour, which
     // is also what is behind it, so that no edge and no horizon shows
     if f.tag.x == 0u && g.backdrop.w > 0.0 {
