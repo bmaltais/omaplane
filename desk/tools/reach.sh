@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # What a view does not show still reaches into it: two screens side by side on the plane, a shadow and then a lamp's
 # light coming in from outside the second one. It must draw when they change, and `--check-views` says if a view
-# keeps a stale picture. The third screen is far off and must draw nothing. About 20 s.
+# keeps a stale picture. The third screen is far off and must draw nothing. About 35 s.
 #   tools/reach.sh
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -78,6 +78,21 @@ shot lamp-2
 went=$(differ lamp-1 lamp-2)
 [ "$went" -gt 1000 ] || fail "lamp: its light was not in the view ($went pixels changed)"
 echo "reach: lamp, $went pixels changed"
+# an app on its way comes into every dock, also that of the view far off, and what becomes of it is seen there too
+mkdir -p "$XDG_DATA_HOME/applications"
+printf '[Desktop Entry]\nType=Application\nName=Slowcoach\nExec=sleep 2\n' >"$XDG_DATA_HOME/applications/slowcoach.desktop"
+start 300 100 1500 coming --change cube.paused=1
+# the keys of a view's dock
+keys_of() { local line; line=$(grep "^$1\.dock: " "$log" | tail -1); echo "[${line#*\[}"; }
+wtype -s 300 -d 15 /slowcoach -s 500 -k Return
+for _ in $(seq 30); do
+  [[ "$(keys_of "${w[2]}")" != *Slowcoach* ]] || break
+  sleep 0.1
+done
+[[ "$(keys_of "${w[2]}")" == *Slowcoach* ]] || fail "coming: the dock far off has no key for it: $(keys_of "${w[2]}")"
+sleep 4
+[ "$(keys_of "${w[0]}")" = "$(keys_of "${w[2]}")" ] || fail "coming: the docks differ: $(keys_of "${w[0]}") and $(keys_of "${w[2]}")"
+[ "$failed" = 1 ] || echo "reach: an app on its way is in the dock far off, and the docks agree"
 kill "$desk" "$pointer" 2>/dev/null || true
 wait "$desk" 2>/dev/null || true
 trap - EXIT
