@@ -71,9 +71,9 @@ hosts_here() {
     ! { grep -qzxF "XDG_RUNTIME_DIR=$OMAPLANE_HEADLESS" "/proc/$p/environ"; } 2>/dev/null || echo "$p"
   done
 }
-# until no process $1 (a browser told to end may take some seconds); whether it went
+# until no process $1; whether it went
 went() {
-  for _ in $(seq 150); do kill -0 "$1" 2>/dev/null || return 0; sleep 0.1; done
+  for _ in $(seq 50); do kill -0 "$1" 2>/dev/null || return 0; sleep 0.1; done
   return 1
 }
 # the host of the desk there is, whoever started it, and the process whose children its apps are
@@ -104,12 +104,13 @@ stop() {
   for k in $kids; do kill -- "-$k" 2>/dev/null || true; done
   tools/end-shells.sh || true
   desk=
-  host_end
-  # a desk's own host ends by itself once it has neither desk nor app; one started by hand is told nothing
+  # a host outlives its desk while it has an app, and one that was started inside an app is none of the groups
+  # above: the host is ended, and its apps lose their server
   for h in $hosts; do
-    ! { grep -qzx -- --host "/proc/$h/cmdline"; } 2>/dev/null || kill "$h" 2>/dev/null || true
-    went "$h" || { fail "a host goes on with neither desk nor app"; kill "$h"; }
+    kill "$h" 2>/dev/null || true
+    went "$h" || { fail "a host does not end"; kill -9 "$h"; }
   done
+  host_end
   ! grep 'VUID-\|SYNC-\|Validation \(Error\|Warning\)' "$dir/desk.log" || fail "validation messages"
   return 0
 }
