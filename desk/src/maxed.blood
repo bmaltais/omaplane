@@ -5,9 +5,10 @@
 namespace desk.app
 
 /// What is kept of a maximised window: the size it is restored to, the size its app has, and `back`: restored,
-/// and its app has not said so yet.
+/// and its app has not said so yet. `lent`: not maximised by the person (an app's own full screen), and kept only
+/// while a view is filled with it, so that the others have the size it goes back to and can show it at that.
 @derive(Copy)
-struct Maxed { w: i64, h: i64, aw: i64, ah: i64, back: bool = false }
+struct Maxed { w: i64, h: i64, aw: i64, ah: i64, back: bool = false, lent: bool = false }
 
 /// `aw` by `ah` made to fit inside `w` by `h` in its own proportions; never made larger.
 fn fitted_in(aw: i64, ah: i64, w: i64, h: i64) -> (i64, i64) {
@@ -39,10 +40,12 @@ fn Plane.shrunk_by(pl: Plane, i: u64) -> f32 {
 /// Whether `id` is maximised.
 fn Plane.maxed(pl: Plane, id: u32) -> bool {
     let .Some(i) = pl.slab_index(id) else { return false }
-    pl.slabs[i].maxed is .Some(m) && !m.back
+    pl.slabs[i].maxed is .Some(m) && !m.back && !m.lent
 }
 
-/// Gives each maximised window the size it has here: the app's when it fills the view, else the miniature's.
+/// Gives each maximised window the size it has in the view `of`: the app's when it fills it, else the
+/// miniature's. A slab has one size, so it is that of the view at hand (`turn_to`); where the miniature lies is
+/// the plane's, the same from every view.
 fn Plane.shrink(mut pl: Plane, of: OfPlane) {
     for i in 0..pl.slabs.len() {
         let id = pl.slabs[i].id
@@ -50,11 +53,11 @@ fn Plane.shrink(mut pl: Plane, of: OfPlane) {
         let o = pl.object(id)
         let cut = o.cut
         if maxed is .Some(m) && !o.parked() {
-            let size = if of.is_large(id) { (m.aw, m.ah) } else { fitted_in(m.aw, m.ah, m.w, m.h) }
+            let lying = fitted_in(m.aw, m.ah, m.w, m.h)
+            let size = if of.is_large(id) { (m.aw, m.ah) } else { lying }
             pl.slabs[i].w = size.0
             pl.slabs[i].h = size.1
-            // while it fills the view its flight starts where the miniature lay
-            if !of.is_large(id) { cut = [std.num.max(m.w - size.0, 0).to_f32(), std.num.max(m.h - size.1, 0).to_f32()] }
+            if pl.lies_anew(of, id) { cut = [std.num.max(m.w - lying.0, 0).to_f32(), std.num.max(m.h - lying.1, 0).to_f32()] }
         } else if !of.is_large(id) {
             cut = [0.0, 0.0]
         }
@@ -65,23 +68,34 @@ fn Plane.shrink(mut pl: Plane, of: OfPlane) {
     }
 }
 
+/// Whether where the miniature of `id` lies is to be worked out anew. A view on its way to being filled starts
+/// where the miniature lay, so it stays until that view is there; and while every view is filled with it (the one
+/// view there is) none shows it lying.
+fn Plane.lies_anew(pl: Plane, of: OfPlane, id: u32) -> bool {
+    if pl.away.rising.contains(id) { return false }
+    !of.is_large(id) || (pl.away.views > 0 && of.covered())
+}
+
 /// The person has maximised slab `i`: its size now is the one to restore.
 fn Page.keep_maxed(mut p: Page, i: u64) {
     let s = p.plane.slabs[i]
     if s.maxed is .Some(m) {
-        p.plane.slabs[i].maxed = .Some(Maxed { back: false, ..m })
+        p.plane.slabs[i].maxed = .Some(Maxed { back: false, lent: false, ..m })
         return
     }
-    let home = if p.v.of_plane.large is .Some(l) && l.id == s.id { (l.w, l.h) } else { size_of(s, p.now()) }
+    let home = size_of(s, p.now())
     p.plane.slabs[i].maxed = .Some(Maxed { w: home.0, h: home.1, aw: s.w, ah: s.h })
 }
 
 /// Ends the maximise of `id`: the app gets its normal size.
 fn Page.unmaximise(mut p: Page, id: u32) needs { host.wire.Wire, host.wire.Server } {
     let .Some(i) = p.plane.slab_index(id) else { return }
+    // the view that is filled with it lets it go
+    let back = p.turn_to_holder(id)
     if p.v.of_plane.is_large(id) {
         p.plane.slabs[i].maxed = .None
         let _ = p.restore_large()
+        p.turn_to(back)
         return
     }
     let .Some(m) = p.plane.slabs[i].maxed else { return }
@@ -102,14 +116,20 @@ fn Page.set_maxed(mut p: Page, id: u32, on: bool) needs { host.wire.Wire, host.w
     let .Some(i) = p.plane.slab_index(id) else { return }
     if p.plane.slabs[i].win == 0 { return }
     p.keep_maxed(i)
-    if p.v.of_plane.is_large(id) { return }
+    if p.v.of_plane.is_large(id) || p.holder(id) is .Some(_) { return }
     let size = p.front_size(false)
     p.plane.tell_large(i, size.0, size.1, Filled { maximized: true, fullscreen: false })
     p.slabs_moved()
 }
 
-/// Going to `id`: a maximised one fills the view again.
-fn Page.fill_again(mut p: Page, id: u32) needs { host.wire.Wire, host.wire.Server } {
+/// Going to `id`: a maximised one fills the view again, and what another view is filled with or stepped into
+/// comes to this one.
+fn Page.fill_again(mut p: Page, id: u32) needs { host.wire.Wire, host.wire.Server, std.sys.Fs } {
+    if p.take_over(id) { return }
+    if p.stepped_elsewhere(id) {
+        p.step_in(id)
+        return
+    }
     if !p.plane.maxed(id) || p.v.of_plane.is_large(id) || p.plane.object(id).parked() { return }
     // one just back from its tile is whole at once: it does not grow while it flies
     let o = p.plane.object(id)

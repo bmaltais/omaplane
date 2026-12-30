@@ -196,8 +196,10 @@ fn Page.enlarge(mut p: Page, app: u64, how: Filled) needs { host.wire.Wire, host
     let id = p.plane.slabs[app].id
     if p.v.board { p.show(false) }
     if !p.v.of_plane.is_large(id) { let _ = p.restore_large() }
+    // it fills one view at a time: any other lets it go first
+    p.free_elsewhere(id)
     let .Some(i) = p.plane.slab_index(id) else { return }
-    p.v.of_plane.leaving = 0
+    p.plane.leaving.retain { x => x != id }
     // a button held on a window ends here: what was moved lies down, not left where the hand had it
     p.let_fall()
     if p.v.hands.hold is .Size { .. } { p.v.hands.hold = .Nothing }
@@ -212,6 +214,7 @@ fn Page.enlarge(mut p: Page, app: u64, how: Filled) needs { host.wire.Wire, host
     if flight.shrinks { flight = Flight { hold: false, new: 1.0, ..flight } }
     // the size it goes back to when it is restored
     let home = if s.maxed is .Some(m) { (m.w, m.h) } else { (flight.w0, flight.h0) }
+    if s.maxed is .None { p.plane.slabs[i].maxed = .Some(Maxed { w: home.0, h: home.1, aw: s.w, ah: s.h, lent: true }) }
     p.v.of_plane.large = .Some(Large { id, w: home.0, h: home.1, tw: size.0, th: size.1, how })
     p.v.of_plane.flight = .Some(flight)
     p.plane.slabs[i].right = .None
@@ -234,7 +237,10 @@ fn Page.restore_large(mut p: Page) -> bool needs { host.wire.Wire, host.wire.Ser
         let win = p.plane.slabs[i].win
         // it stays off the plane until its app has its size again, so that it does not cut into its neighbours
         let resized = p.plane.slabs[i].w != l.w || p.plane.slabs[i].h != l.h || !p.plane.answered(win)
-        p.v.of_plane.leaving = if win != 0 && resized { l.id } else { 0 }
+        p.plane.leaving.retain { x => x != l.id }
+        if win != 0 && resized { p.plane.leaving.push(l.id) }
+        // what was lent for the fill goes with it; other views keep their miniature until the app has answered
+        if p.plane.slabs[i].maxed is .Some(m) { p.plane.slabs[i].maxed = if p.plane.away.views > 0 && win != 0 && resized { .Some(Maxed { back: true, ..m }) } else { .None } }
         p.plane.slabs[i].asked = .Some(Asked { w: l.w, h: l.h, at: p.now() })
         p.plane.tell_large(i, l.w, l.h, Filled { maximized: false, fullscreen: false })
         if p.v.of_plane.flight is .Some(f) { p.v.of_plane.flight = .Some(Flight { hold: true, ..f }) }
@@ -254,11 +260,25 @@ fn Page.leave_maxed(mut p: Page, i: u64, l: Large) needs { host.wire.Wire, host.
         p.plane.tell_large(i, size.0, size.1, Filled { maximized: true, fullscreen: false })
     }
     p.plane.slabs[i].maxed = .Some(Maxed { aw: size.0, ah: size.1, ..m })
-    if p.v.of_plane.leaving == l.id { p.v.of_plane.leaving = 0 }
+    p.plane.leaving.retain { x => x != l.id }
     p.plane.shrink(p.v.of_plane)
     let to: (i64, i64) = (p.plane.slabs[i].w, p.plane.slabs[i].h)
     if p.v.of_plane.flight is .Some(f) { p.v.of_plane.flight = .Some(Flight { w0: to.0, h0: to.1, hold: false, new: 1.0, shrinks: true, ..f }) }
     p.v.of_plane.held.clear()
+}
+
+/// Another view is to be filled with what fills this one: this one lets it go, and it flies home here to lie as a
+/// miniature. Its app is told nothing: the view that takes it says what size it is.
+fn Page.release_large(mut p: Page) {
+    let .Some(l) = p.v.of_plane.large else { return }
+    p.v.of_plane.large = .None
+    p.v.of_plane.held.clear()
+    let .Some(i) = p.plane.slab_index(l.id) else { return }
+    if p.plane.slabs[i].maxed is .Some(m) && p.v.of_plane.flight is .Some(f) {
+        let to = fitted_in(m.aw, m.ah, m.w, m.h)
+        p.v.of_plane.flight = .Some(Flight { w0: to.0, h0: to.1, hold: false, new: 1.0, shrinks: true, ..f })
+    }
+    p.slabs_moved()
 }
 
 /// Ends what is large or in flight when its app has ended or is gone, and the flight that has come home.
@@ -274,7 +294,7 @@ fn Page.settle_large(mut p: Page) needs { host.wire.Wire, host.wire.Server } {
         }
     }
     let .Some(f) = p.v.of_plane.flight else { return }
-    let home = p.v.of_plane.large.is_none() && f.t <= 0.0 && p.v.of_plane.leaving != f.id
+    let home = p.v.of_plane.large.is_none() && f.t <= 0.0 && !p.plane.leaving.contains(f.id)
     if home || p.plane.slab_index(f.id).is_none() {
         p.v.of_plane.flight = .None
         p.slabs_moved()
@@ -295,8 +315,12 @@ fn Page.resize_large(mut p: Page) needs { host.wire.Wire, host.wire.Server } {
 /// What the apps have asked of their windows: to be large or not (answered either way), or to be moved or
 /// resized by the pointer that is down on their own title bar or border.
 fn Page.app_requests(mut p: Page) needs { host.wire.Wire, host.wire.Server } {
+    let here = p.at
     for asked in std.mem.take(mut p.plane.asked) {
+        p.turn_to(here)
         let .Some(i) = p.plane.slab_index(asked.0) else { continue }
+        // one that fills a view is asked for there
+        let _ = p.turn_to_holder(asked.0)
         let how = asked.1
         let want = how.maximized || how.fullscreen
         if p.v.of_plane.is_large(asked.0) {
@@ -330,6 +354,7 @@ fn Page.app_requests(mut p: Page) needs { host.wire.Wire, host.wire.Server } {
             p.plane.tell_large(i, 0, 0, Filled { maximized: false, fullscreen: false })
         }
     }
+    p.turn_to(here)
     for asked in std.mem.take(mut p.plane.dragged) { p.drag_from_app(asked.0, asked.1) }
 }
 
@@ -363,6 +388,8 @@ fn Page.flight_step(mut p: Page, dt: f32) needs { host.wire.Wire, host.wire.Serv
     }
     p.v.apps_old = true
     p.v.of_plane.flight = .Some(Flight { t, new: shows, ..f })
+    // once it is there the others see it lie as its new size has it
+    if t >= 1.0 && f.t < 1.0 { p.others_old() }
     p.settle_large()
 }
 
