@@ -3,12 +3,73 @@
 /// edge. And the small words on it, which need more ink than on a solid face.
 namespace kit.glass
 
-/// How wide the curved rim of a pane is, px, and of a low one at most this share of its height.
-const PANE_RIM: f32 = 14.5
-const PANE_RIM_SHARE: f32 = 0.45
-/// How far the muted words and the accent's go towards the ink (by day), or white (the accent's at night).
-const MUTE_INK: f32 = 0.65
-const ACCENT_INK: f32 = 0.45
+/// The material of a pane, `materials/glass-pane.toml`: the numbers glass.wgsl draws with, in its order, and
+/// after them the two only this file needs. Colours as the picture has them (sRGB).
+pub const FILE: str = "glass-pane"
+pub const KEYS: [str; 25] = [
+    "blur", "day_r", "day_g", "day_b", "night_r", "night_g", "night_b"
+    "day_share", "day_share_against", "night_share", "night_share_against", "saturation"
+    "bend", "clear_rim", "rim_through", "line_lit", "line_far", "line_all", "glow", "shade", "night_shine"
+    "rim", "rim_share", "mute_ink", "accent_ink"
+]
+/// What a number is that no file states: the shipped file's, so that a broken one still draws glass.
+const PLAIN: [f32; 25] = [
+    12.0, 0.945, 0.953, 0.970, 0.150, 0.168, 0.205
+    0.42, 0.76, 0.46, 0.79, 1.45
+    30.0, 1.0, 0.7, 0.95, 0.60, 0.16, 0.22, 0.10, 0.55
+    14.5, 0.45, 0.65, 0.45
+]
+const LEAST: [f32; 25] = [
+    1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0
+    0.0, 0.0, 0.0, 0.0, 0.0
+    0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0
+    1.0, 0.0, 0.0, 0.0
+]
+const MOST: [f32; 25] = [
+    48.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0
+    1.0, 1.0, 1.0, 1.0, 3.0
+    120.0, 1.0, 1.0, 2.0, 2.0, 2.0, 2.0, 1.0, 1.0
+    60.0, 0.5, 1.0, 1.0
+]
+const RIM: u64 = 21
+const RIM_SHARE: u64 = 22
+const MUTE_INK: u64 = 23
+const ACCENT_INK: u64 = 24
+
+/// The numbers of a pane, and which of them its file states (a bit each).
+@derive(Copy, Eq)
+pub struct Recipe { v: [f32; 25], stated: u32 }
+
+pub fn plain() -> Recipe { Recipe { v: PLAIN, stated: 0 } }
+
+pub fn Recipe.states(r: Recipe, k: u64) -> bool { r.stated & (1u32 << k.to_u32()) != 0 }
+
+/// The pane that `text`, the file at `path`, describes.
+pub fn Recipe.parse(text: str, path: str) -> Recipe fails { kit.sets.Bad } {
+    let r = plain()
+    for number in kit.sets.recipe(text, path, KEYS, LEAST, MOST)? {
+        r.v[number.0] = number.1
+        r.stated |= 1u32 << number.0.to_u32()
+    }
+    r
+}
+
+/// The place of `key` among the numbers, and whether `v` is in its range.
+pub fn fits(key: str, v: f32) -> Option<bool> {
+    for i in 0..KEYS.len() {
+        if KEYS[i] == key { return .Some(v >= LEAST[i] && v <= MOST[i]) }
+    }
+    .None
+}
+
+/// A look's pane: the numbers of its `[glass-pane]` section, each inside its range.
+pub fn of_set(set: kit.sets.Set) -> [f32; 25] {
+    let out = PLAIN
+    for i in 0..KEYS.len() {
+        if set.get("$FILE.${KEYS[i]}") is .Some(v) { out[i] = std.f32.clamp(v, LEAST[i], MOST[i]) }
+    }
+    out
+}
 
 /// What all corners of a pane share: the window's size, the rim and whether it is night.
 @derive(Copy)
@@ -25,10 +86,10 @@ fn Pane.up(p: Pane, q: kit.tab.Point, y: f32) -> engine.ffi.FrontVertex {
 }
 
 /// Puts the pane of a tab over `r` with shoulders `shoulder` across into `quads`; how many corners it took.
-pub fn quads(mut quads: Vec<engine.ffi.FrontVertex>, w: f32, h: f32, r: engine.geom.Rect, shoulder: f32, night: bool) -> u32 {
+pub fn quads(mut quads: Vec<engine.ffi.FrontVertex>, numbers: [f32; 25], w: f32, h: f32, r: engine.geom.Rect, shoulder: f32, night: bool) -> u32 {
     let before = quads.len()
     let line = kit.tab.outline(r, shoulder)
-    let rim = std.f32.min(PANE_RIM, r.h * PANE_RIM_SHARE)
+    let rim = std.f32.min(numbers[RIM], r.h * numbers[RIM_SHARE])
     let dark: f32 = if night { 1.0 } else { 0.0 }
     // from just outside, for the soft edge, in to where the rim ends
     let rows: [f32; 6] = [-1.0, 0.8, 2.0, 0.3 * rim, 0.6 * rim, rim]
@@ -48,12 +109,13 @@ pub fn quads(mut quads: Vec<engine.ffi.FrontVertex>, w: f32, h: f32, r: engine.g
     (quads.len() - before).to_u32()
 }
 
-/// The words of a page on glass, over the theme's in its shaders' numbers.
-pub fn words(mut globals: Vec<f32>, night: bool, accent: kit.colour.Accent) {
+/// The words of a page on glass, over the theme's in its shaders' numbers: the muted ones and the accent's go
+/// towards the ink (by day), the accent's towards white at night, by the file's shares.
+pub fn words(mut globals: Vec<f32>, numbers: [f32; 25], night: bool, accent: kit.colour.Accent) {
     let t = kit.colour.theme(night)
     let inks: [(u32, [f32; 3]); 2] = [
-        (engine.palette.MUTE, kit.colour.mix(t.mute, t.ink, MUTE_INK))
-        (engine.palette.ACCENT_TEXT, kit.colour.mix(accent.text, t.ink, ACCENT_INK))
+        (engine.palette.MUTE, kit.colour.mix(t.mute, t.ink, numbers[MUTE_INK]))
+        (engine.palette.ACCENT_TEXT, kit.colour.mix(accent.text, t.ink, numbers[ACCENT_INK]))
     ]
     for word in inks { engine.palette.set4(mut globals, engine.palette.PALETTE + word.0.to_u64(), word.1, 1.0) }
 }

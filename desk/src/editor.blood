@@ -209,16 +209,17 @@ pub struct Editor {
     held_look: Option<(str, str)> = .None
 }
 
-/// The editor over the sets of `values` and the presets folder `dir`, started on Moulded. What had to be
-/// said about preset files goes into `said`.
-/// `own`: the folder of a person's own materials ("": none). `kinds`: the apps there are, for their settings.
+/// The editor over the looks of `values` and the presets folder `dir`, started on Moulded. What had to be
+/// said about files goes into `said`.
+/// `own`: the person's folder, with their own looks and materials ("": none). `kinds`: the apps there are, for
+/// their settings.
 pub fn Editor.open(values: str, dir: str, own: str, kinds: [thing.kind.Kind], mut said: Vec<str>) -> Editor needs { std.sys.Fs } fails { kit.sets.Bad } {
     let table = desk.settings.Table.of(kinds)
     let user: Vec<kit.presets.Preset> = Vec.new()
-    let lib = kit.materials.Library.open(values, own, mut said)
-    table.name_materials(lib.names)
-    let store = kit.presets.Store.open(table.limits(), lib, values, dir, mut user, mut said)?
-    let start = kit.presets.built_in(0)
+    let shelf = kit.shelf.Shelf.open(kit.shelf.Folders { values: values.clone(), own: own.clone() }, table.limits(), mut said)?
+    table.name_materials(shelf.lib.names)
+    let store = kit.presets.Store.open(table.limits(), move shelf, dir, mut user, mut said)
+    let start = kit.presets.built_in(FIRST)
     let kept = store.numbers(start)
     let work = kept.clone()
     let note: str = std.text.join(said, "; ")
@@ -230,9 +231,12 @@ pub fn Editor.open(values: str, dir: str, own: str, kinds: [thing.kind.Kind], mu
 
 // ---- presets ----
 
-/// A preset by name.
+/// The look the desk starts on.
+const FIRST: str = kit.shelf.SHIPPED[0]
+
+/// A look or a preset by name.
 pub fn Editor.preset(e: Editor, name: str) -> Option<kit.presets.Preset> {
-    if kit.presets.built_in_called(name) is .Some(i) { return .Some(kit.presets.built_in(i)) }
+    if e.store.shelf.find(name) is .Some(i) { return .Some(kit.presets.built_in(e.store.shelf.looks[i].stem)) }
     for p in e.user {
         if p.name == name { return .Some(p.clone()) }
     }
@@ -242,15 +246,15 @@ pub fn Editor.preset(e: Editor, name: str) -> Option<kit.presets.Preset> {
 pub fn Editor.current(e: Editor) -> kit.presets.Preset {
     match e.preset(e.look) {
         .Some(p) => p
-        .None => kit.presets.built_in(0)
+        .None => kit.presets.built_in(FIRST)
     }
 }
 
 /// What the shelf shows.
 pub fn Editor.shelf(e: Editor) -> Vec<kit.presets.Preset> {
     let out: Vec<kit.presets.Preset> = Vec.new()
-    for i in 0..kit.look.LOOKS {
-        if kit.look.name(i) != kit.presets.OFF_SHELF { out.push(kit.presets.built_in(i)) }
+    for l in e.store.shelf.looks {
+        if !l.gone && l.name != kit.presets.OFF_SHELF { out.push(kit.presets.built_in(l.stem)) }
     }
     for p in e.user { out.push(p.clone()) }
     out
@@ -280,11 +284,12 @@ pub fn Editor.pick_look(mut e: Editor, name: str) -> bool needs { std.sys.Fs } {
     changed
 }
 
-/// The nth built-in (Keycaps too), then the user's first: the keys 1 to 5.
+/// The nth shipped look (Keycaps too), then the user's first preset: the keys 1 to 5.
 pub fn Editor.pick_nth(mut e: Editor, i: u64) -> bool needs { std.sys.Fs } {
-    if i < kit.look.LOOKS { return e.pick_look(kit.look.name(i)) }
-    if i - kit.look.LOOKS < e.user.len() {
-        let name = e.user[i - kit.look.LOOKS].name.clone()
+    let shipped = kit.shelf.SHIPPED.len()
+    if i < shipped { return e.pick_look(kit.shelf.title(kit.shelf.SHIPPED[i])) }
+    if i - shipped < e.user.len() {
+        let name = e.user[i - shipped].name.clone()
         return e.pick_look(name)
     }
     e.note = "no preset of your own yet"
@@ -294,7 +299,7 @@ pub fn Editor.pick_nth(mut e: Editor, i: u64) -> bool needs { std.sys.Fs } {
 /// Back to the start: Moulded and no changes.
 pub fn Editor.home(mut e: Editor) -> bool needs { std.sys.Fs } {
     e.note = ""
-    e.pick_look(kit.look.name(0))
+    e.pick_look(kit.shelf.title(FIRST))
 }
 
 pub fn Editor.save_as(mut e: Editor, name: str) -> bool needs { std.sys.Fs } {
@@ -303,7 +308,7 @@ pub fn Editor.save_as(mut e: Editor, name: str) -> bool needs { std.sys.Fs } {
         e.note = "a preset needs a name"
         return false
     }
-    let free = kit.presets.free_name(trimmed, e.user, "")
+    let free = kit.presets.free_name(trimmed, e.store.shelf.names(), e.user, "")
     let file = e.store.free_file(free, e.user)
     let changed = e.edit { (mut e: Editor) -> () =>
         let base = e.current().base
@@ -337,7 +342,7 @@ pub fn Editor.rename(mut e: Editor, name: str) -> bool needs { std.sys.Fs } {
     let p = e.current()
     let trimmed: str = name.trim()
     if p.built_in() || trimmed.is_empty() { return false }
-    let free = kit.presets.free_name(trimmed, e.user, p.file)
+    let free = kit.presets.free_name(trimmed, e.store.shelf.names(), e.user, p.file)
     e.edit { (mut e: Editor) -> () =>
         for old in mut e.user {
             if old.file == p.file { old.name = free.clone() }
@@ -349,10 +354,10 @@ pub fn Editor.rename(mut e: Editor, name: str) -> bool needs { std.sys.Fs } {
 /// A preset of the user's own like the one in use; it is then the one in use, the changes as they were.
 pub fn Editor.duplicate(mut e: Editor) -> bool needs { std.sys.Fs } {
     let p = e.current()
-    let name = kit.presets.free_name("${p.name} copy", e.user, "")
+    let name = kit.presets.free_name("${p.name} copy", e.store.shelf.names(), e.user, "")
     let file = e.store.free_file(name, e.user)
     let changed = e.edit { (mut e: Editor) -> () =>
-        e.user.push(kit.presets.Preset { name: name.clone(), base: p.base, diff: p.diff.clone(), file: file.clone() })
+        e.user.push(kit.presets.Preset { name: name.clone(), base: p.base.clone(), diff: p.diff.clone(), file: file.clone() })
         e.look = name.clone()
     }
     if changed && !e.unsaved() { e.note = "copied to $name" }
@@ -370,11 +375,80 @@ pub fn Editor.delete(mut e: Editor) -> bool needs { std.sys.Fs } {
     let changed = e.edit { (mut e: Editor) -> () =>
         e.user.retain { (u: kit.presets.Preset) -> bool => u.file != p.file }
         let work = e.work.clone()
-        e.take(kit.look.name(p.base))
+        e.take(kit.shelf.title(p.base))
         e.work = work
     }
     if changed && !e.unsaved() { e.note = "${p.name} deleted: Ctrl+Z brings it back" }
     changed
+}
+
+// ---- files changed while running (looks_watch.blood) ----
+
+/// What the person had changed of a look: the numbers of `work` that are not the look's own.
+fn changes_of(of: kit.sets.Set, work: Vec<f32>) -> Vec<(str, f32)> {
+    let now = of.clone()
+    now.restore(work)
+    let out: Vec<(str, f32)> = []
+    for i in 0..now.nums.len() {
+        if std.f32.abs(now.nums[i].v - of.nums[i].v) > 0.0001 { out.push(("${now.nums[i].section}.${now.nums[i].key}", now.nums[i].v)) }
+    }
+    out
+}
+
+/// A look's numbers with those changes on top, as a step of undo keeps them.
+fn with_changes(of: kit.sets.Set, changes: Vec<(str, f32)>) -> Vec<f32> {
+    let now = of.clone()
+    for c in changes { now.put(c.0, c.1) }
+    now.values()
+}
+
+/// The set of the preset or look called `name`, with these presets of the person's.
+fn Editor.numbers_of(e: Editor, name: str, user: Vec<kit.presets.Preset>) -> kit.sets.Set {
+    if e.store.shelf.find(name) is .Some(i) { return e.store.shelf.looks[i].set.clone() }
+    for p in user {
+        if p.name == name { return e.store.numbers(p) }
+    }
+    e.store.look(FIRST)
+}
+
+/// Takes the look and material files as they are now. The person's changes stay on top, in what is shown and in
+/// every step of undo. What is wrong with a file, or gone, goes into `said`. False when nothing has changed.
+pub fn Editor.files_changed(mut e: Editor, move files: Vec<kit.shelf.File>, mut said: Vec<str>) -> bool {
+    if files == e.store.shelf.files { return false }
+    e.end()
+    // what was changed, against the files as they were
+    let mine = changes_of(e.kept, e.work.values())
+    let undone: Vec<Vec<(str, f32)>> = []
+    for s in e.undos { undone.push(changes_of(e.numbers_of(s.look, s.user), s.work)) }
+    let redone: Vec<Vec<(str, f32)>> = []
+    for s in e.redos { redone.push(changes_of(e.numbers_of(s.look, s.user), s.work)) }
+    let _ = e.store.shelf.take(move files, mut said)
+    e.table.name_materials(e.store.shelf.lib.names)
+    // a new look may have the name of a preset: the preset gives way
+    let names = e.store.shelf.names()
+    for i in 0..e.user.len() {
+        let was: str = e.user[i].name.clone()
+        let free = kit.presets.free_name(was, names, e.user, e.user[i].file)
+        if free != was {
+            // as at a start, the file is left as it is until the preset is changed
+            for old in mut e.store.synced { if old.file == e.user[i].file { old.name = free.clone() } }
+            e.user[i].name = free.clone()
+            if e.look == was { e.look = free }
+        }
+    }
+    for i in 0..e.undos.len() { e.undos[i].work = with_changes(e.numbers_of(e.undos[i].look, e.undos[i].user), undone[i]) }
+    for i in 0..e.redos.len() { e.redos[i].work = with_changes(e.numbers_of(e.redos[i].look, e.redos[i].user), redone[i]) }
+    if e.store.shelf.find(e.look) is .Some(i) && e.store.shelf.looks[i].gone {
+        let base = kit.shelf.title(e.store.shelf.looks[i].base)
+        said.push("the look ${e.look} is gone: $base is shown, with your changes")
+        e.look = base
+    }
+    e.kept = e.numbers_of(e.look, e.user)
+    e.hold_materials()
+    e.work = e.kept.clone()
+    for c in mine { e.work.put(c.0, c.1) }
+    e.nudged = .None
+    true
 }
 
 // ---- changes: every one goes through `edit` ----

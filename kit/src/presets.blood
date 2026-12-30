@@ -1,9 +1,9 @@
-/// Presets, as in the Rust version: a name, the built-in look it is based on and only the numbers that
-/// differ from it, so that a file still loads when the built-in gains numbers. Both programs read and write
-/// the same files. The built-ins are the set files.
+/// Presets, as in the Rust version: a name, the look it is based on (by its file's stem) and only the numbers
+/// that differ from it, so that a file still loads when the look gains numbers. Both programs read and write
+/// the same files. A built-in is a look (shelf.blood) taken as it is.
 namespace kit.presets
 
-/// The built-in the shelf leaves out.
+/// The look the shelf leaves out.
 pub const OFF_SHELF: str = "Keycaps"
 pub const NAME_MAX: u64 = 28
 
@@ -13,49 +13,30 @@ pub struct Diff { section: str, key: str, v: f32 }
 @derive(Eq)
 pub struct Preset {
     name: str
-    /// The built-in it is based on, by its place (`kit.look.name`).
-    base: u64
+    /// The look it is based on, by its file's stem.
+    base: str
     /// Where it differs from its base.
     diff: Vec<Diff>
-    /// Its file in the presets folder; empty for a built-in.
+    /// Its file in the presets folder; empty for a look as it is.
     file: str
 }
 
 pub fn Preset.built_in(p: Preset) -> bool { p.file.is_empty() }
 
-pub fn built_in(base: u64) -> Preset { Preset { name: kit.look.name(base).clone(), base, diff: Vec.new(), file: "" } }
+pub fn built_in(base: str) -> Preset { Preset { name: kit.shelf.title(base), base: base.clone(), diff: Vec.new(), file: "" } }
 
-/// The built-in called `name`, by its place.
-pub fn built_in_called(name: str) -> Option<u64> {
-    for i in 0..kit.look.LOOKS {
-        if kit.look.name(i) == name { return .Some(i) }
-    }
-    .None
-}
-
-/// The built-in sets and the user's files.
+/// The looks and the user's files.
 pub struct Store {
     dir: str
-    bases: Vec<kit.sets.Set>
+    shelf: kit.shelf.Shelf
     /// The user's presets as their files have them.
     synced: Vec<Preset>
 }
 
-/// The store of the presets folder `dir` over the sets of `values`, the user's presets into `user`, and what
+/// The store of the presets folder `dir` over the looks of `shelf`, the user's presets into `user`, and what
 /// had to be said about their files into `said`. A number of a preset with a range in `limits` is kept inside it.
-pub fn Store.open(limits: Vec<kit.range.Limit>, lib: kit.materials.Library, values: str, dir: str, mut user: Vec<Preset>, mut said: Vec<str>) -> Store needs { std.sys.Fs } fails { kit.sets.Bad } {
-    let bases: Vec<kit.sets.Set> = Vec.with_capacity(kit.look.LOOKS)
-    for i in 0..kit.look.LOOKS {
-        bases.push(kit.sets.Set.load("$values/sets/${kit.look.file(i)}.toml")?)
-    }
-    for i in 1..kit.look.LOOKS {
-        let d = bases[i].differs(bases[0])
-        if !d.is_empty() {
-            fail kit.sets.Bad { what: "set ${kit.look.file(i)} and moulded do not have the same numbers: ${std.text.join(d, ", ")}" }
-        }
-    }
-    for base in mut bases { lib.into_set(mut base, mut said) }
-    let store = Store { dir: dir.clone(), bases, synced: Vec.new() }
+pub fn Store.open(limits: Vec<kit.range.Limit>, move shelf: kit.shelf.Shelf, dir: str, mut user: Vec<Preset>, mut said: Vec<str>) -> Store needs { std.sys.Fs } {
+    let store = Store { dir: dir.clone(), shelf, synced: Vec.new() }
     let files: Vec<str> = Vec.new()
     try {
         if std.sys.Fs.exists(dir)? {
@@ -71,7 +52,7 @@ pub fn Store.open(limits: Vec<kit.range.Limit>, lib: kit.materials.Library, valu
         try {
             let text = std.sys.Fs.read_text("$dir/$file")?
             let p = store.parse(limits, file, text, mut said)?
-            p.name = free_name(p.name, user, "")
+            p.name = free_name(p.name, store.shelf.names(), user, "")
             user.push(p)
         } catch {
             std.sys.IoError { kind, .. } => { said.push("$file left out: $kind") }
@@ -85,7 +66,7 @@ pub fn Store.open(limits: Vec<kit.range.Limit>, lib: kit.materials.Library, valu
 
 fn Store.parse(store: Store, limits: Vec<kit.range.Limit>, file: str, text: str, mut said: Vec<str>) -> Preset fails { kit.sets.Bad } {
     let name: str = ""
-    let base: Option<u64> = .None
+    let base: Option<str> = .None
     let section: str = ""
     let numbers: Vec<(str, str, str)> = Vec.new()
     for raw in text.lines() {
@@ -106,29 +87,27 @@ fn Store.parse(store: Store, limits: Vec<kit.range.Limit>, file: str, text: str,
         if section == "" && k == "name" {
             name = v
         } else if section == "" && k == "base" {
-            base = .None
-            for i in 0..kit.look.LOOKS {
-                if kit.look.file(i) == v { base = .Some(i) }
-            }
+            base = if store.shelf.stem(v).is_some() { .Some(v.clone()) } else { .None }
         } else if section != "menu" {
             // presets from before held how menus are shown; that is the person's habit now, not a look's
             numbers.push((section.clone(), kit.sets.word(k), v))
         }
     }
-    let .Some(at) = base else {
-        fail kit.sets.Bad { what: "no built-in look is named as its base" }
+    let .Some(stem) = base else {
+        fail kit.sets.Bad { what: "no look is named as its base" }
     }
+    let of = store.shelf.stem(stem) ?? 0
     let diff: Vec<Diff> = Vec.new()
     for n in numbers {
         let number: Option<f32> = if n.1 == "material" {
             // a material is written by its name; one that is gone is drawn as plastic
-            let at: Option<u64> = store.bases[at].names_place(n.2)
+            let at: Option<u64> = store.shelf.looks[of].set.names_place(n.2)
             if at.is_none() { said.push("$file: no material ${n.2}, drawn as plastic") }
             .Some((at ?? 0).to_f32())
         } else {
             try { Option.Some(std.num.parse_f32(n.2)?) } catch { std.Malformed { .. } => Option.None }
         }
-        if number is .Some(v) && std.f32.is_finite(v) && store.bases[at].get("${n.0}.${n.1}").is_some() {
+        if number is .Some(v) && std.f32.is_finite(v) && store.shelf.looks[of].set.get("${n.0}.${n.1}").is_some() {
             let kept = within(limits, "${n.0}.${n.1}", v)
             diff.push(Diff { section: n.0.clone(), key: n.1.clone(), v: kept })
         } else {
@@ -142,7 +121,7 @@ fn Store.parse(store: Store, limits: Vec<kit.range.Limit>, file: str, text: str,
             name = cut
         }
     }
-    Preset { name: short(name), base: at, diff, file: file.clone() }
+    Preset { name: short(name), base: stem, diff, file: file.clone() }
 }
 
 /// `v` kept inside the range `limits` has for `id`, if it has one.
@@ -153,22 +132,26 @@ fn within(limits: Vec<kit.range.Limit>, id: str, v: f32) -> f32 {
     v
 }
 
+/// The set of the look whose file has `stem`, the first look's if none has.
+pub fn Store.look(store: Store, stem: str) -> kit.sets.Set { store.shelf.looks[store.shelf.stem(stem) ?? 0].set.clone() }
+
 /// Every number of a preset.
 pub fn Store.numbers(store: Store, p: Preset) -> kit.sets.Set {
-    let set = store.bases[p.base].clone()
+    let set = store.look(p.base)
     for d in p.diff { set.put("${d.section}.${d.key}", d.v) }
     set
 }
 
 /// A preset holding `set`, which is based on `base`.
-pub fn Store.preset(store: Store, name: str, base: u64, set: kit.sets.Set, file: str) -> Preset {
+pub fn Store.preset(store: Store, name: str, base: str, set: kit.sets.Set, file: str) -> Preset {
+    let from = store.look(base)
     let diff: Vec<Diff> = Vec.new()
     for n in set.nums {
-        if store.bases[base].get("${n.section}.${n.key}") is .Some(from) && std.f32.abs(from - n.v) > 0.0001 {
+        if from.get("${n.section}.${n.key}") is .Some(was) && std.f32.abs(was - n.v) > 0.0001 {
             diff.push(Diff { section: n.section.clone(), key: n.key.clone(), v: n.v })
         }
     }
-    Preset { name: name.clone(), base, diff, file: file.clone() }
+    Preset { name: name.clone(), base: base.clone(), diff, file: file.clone() }
 }
 
 fn has_file(presets: Vec<Preset>, file: str) -> bool {
@@ -202,7 +185,7 @@ pub fn Store.free_file(store: Store, name: str, user: Vec<Preset>) -> str needs 
 
 /// The text of a preset's file; `names` are the materials', which are written by name.
 pub fn Preset.text(p: Preset, names: Vec<str>) -> str {
-    let out = "# omaplane preset: a built-in look and the numbers that differ from it\nname = ${p.name}\nbase = ${kit.look.file(p.base)}\n"
+    let out = "# omaplane preset: a built-in look and the numbers that differ from it\nname = ${p.name}\nbase = ${p.base}\n"
     let section: str = ""
     for d in p.diff {
         if d.section != section {
@@ -232,7 +215,7 @@ pub fn Store.sync(mut store: Store, user: Vec<Preset>) needs { std.sys.Fs } fail
                 at = p.file.clone()
                 // a file the person made a link stays one, as in the Rust: what it points to is replaced
                 let path: str = std.sys.Fs.resolve("${store.dir}/${p.file}")?
-                std.sys.Fs.write(path, std.bytes.of_str(p.text(store.bases[0].names)))?
+                std.sys.Fs.write(path, std.bytes.of_str(p.text(store.shelf.lib.names)))?
             }
         }
         for old in store.synced {
@@ -267,9 +250,9 @@ fn same_but_case(a: str, b: str) -> bool {
     true
 }
 
-fn taken(name: str, user: Vec<Preset>, not: str) -> bool {
-    for i in 0..kit.look.LOOKS {
-        if same_but_case(kit.look.name(i), name) { return true }
+fn taken(name: str, looks: Vec<str>, user: Vec<Preset>, not: str) -> bool {
+    for look in looks {
+        if same_but_case(look, name) { return true }
     }
     for p in user {
         if p.file != not && same_but_case(p.name, name) { return true }
@@ -277,15 +260,15 @@ fn taken(name: str, user: Vec<Preset>, not: str) -> bool {
     false
 }
 
-/// `name`, or with a number if a built-in or another of the user's presets (but the one in the file `not`)
-/// has it.
-pub fn free_name(name: str, user: Vec<Preset>, not: str) -> str {
+/// `name`, or with a number if a look (`looks`) or another of the user's presets (but the one in the file
+/// `not`) has it.
+pub fn free_name(name: str, looks: Vec<str>, user: Vec<Preset>, not: str) -> str {
     let first = short(name)
-    if !taken(first, user, not) { return first }
+    if !taken(first, looks, user, not) { return first }
     let n: u64 = 2
     while true {
         let numbered = "$first $n"
-        if !taken(numbered, user, not) { return numbered }
+        if !taken(numbered, looks, user, not) { return numbered }
         n += 1
     }
     first
