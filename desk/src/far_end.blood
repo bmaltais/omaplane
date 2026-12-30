@@ -19,6 +19,8 @@ struct Guest {
     /// it shows one (ns).
     owed: Vec<u32> = []
     seen: u64 = 0
+    /// Window and when its app was last told so.
+    told: Vec<(u32, u64)> = []
     /// What the exit code is to be, once it is to end.
     over: Option<u8> = .None
     /// OMAPLANE_FAR_TIMES: where the time of a picture goes, a line a step on standard error.
@@ -42,8 +44,10 @@ fn Guest.collect(mut g: Guest, apps: host.apps.Apps) {
     }
 }
 
-/// How long after the desk last showed a picture the app still counts as in sight.
+/// How long after the desk last showed a picture the app still counts as in sight, and the least between two words
+/// to it to draw: a screen shows no more, and a small animation on a near link would run at hundreds a second.
 const SEEN: u64 = 500000000
+const DRAW_PACE: u64 = 15000000
 
 /// The exit code for an app that ended without a window: its own, or 128 and the signal.
 fn far_code(how: (i32, i32)) -> u8 {
@@ -127,6 +131,12 @@ fn far_child() -> u8 needs { desk.ffi.H264, std.Unsafe, std.sys.Env, std.sys.Fs,
             let rest = g.film.wait(g.sent)
             if rest >= 0 { ms = if ms < 0 { rest } else { std.num.min(ms, rest) } }
         }
+        let now = std.perf.now_ns()
+        for win in g.owed {
+            let .Some(left) = g.due_in(win, now) else { continue }
+            let soon = std.num.min(left / 1000000 + 1, 16).to_u32().to_i32()
+            ms = if ms < 0 { soon } else { std.num.min(ms, soon) }
+        }
         let _ = desk.ffi.Proc.poll(mut fds, count, ms)
         let closed = hear(0, mut g.heard)
         apps.serve()
@@ -209,20 +219,30 @@ fn far_child() -> u8 needs { desk.ffi.H264, std.Unsafe, std.sys.Env, std.sys.Fs,
     g.over ?? 0u8
 }
 
+/// How long until window `win`'s app may be told to draw, ns; `.None` while there is no room on the way.
+fn Guest.due_in(g: Guest, win: u32, now: u64) -> Option<u64> {
+    let room = false
+    for f in g.sent { if f.win == win && f.flying < host.core.MOST_FLYING { room = true } }
+    if !room || now > g.seen + SEEN { return .None }
+    let at: u64 = 0
+    for t in g.told { if t.0 == win { at = t.1 + DRAW_PACE } }
+    .Some(if at > now { at - now } else { 0u64 })
+}
+
 /// An app is told to draw its next picture while the one before is still on its way, not only once the desk has
 /// shown that one: drawing, coding and the trip then go side by side. Only while the desk shows the app.
 fn Guest.release(mut g: Guest, apps: host.apps.Apps) needs { host.wire.Server, host.wire.Wire } {
-    if std.perf.now_ns() > g.seen + SEEN { return }
+    let now = std.perf.now_ns()
     let i: u64 = 0
     while i < g.owed.len() {
-        let room = false
-        for s in g.sent { if s.win == g.owed[i] && s.flying < host.core.MOST_FLYING { room = true } }
-        if !room {
+        let win = g.owed[i]
+        if g.due_in(win, now) != .Some(0u64) {
             i += 1
             continue
         }
-        let win = g.owed[i]
         let _ = g.owed.remove(i) catch { std.NotFound { .. } => { return } }
+        g.told.retain { t => t.0 != win }
+        g.told.push((win, now))
         g.collect(apps)
         apps.command(.Taken { win })
         g.collect(apps)
@@ -244,6 +264,7 @@ fn Guest.look(mut g: Guest, apps: host.apps.Apps) needs { desk.ffi.H264, std.Uns
             g.sent.retain { s => s.win != win }
             g.film.gone(win)
             g.owed.retain { o => o != win }
+            g.told.retain { t => t.0 != win }
             g.out.add(.Gone { win })
         }
         for win in wins {
