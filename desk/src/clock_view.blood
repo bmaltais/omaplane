@@ -1,6 +1,7 @@
 /// The clock as a component of the HUD: the local time as last read, and the timer that wakes the desk when the
-/// minute turns. The timer is set only while the clock is up, and on the machine's own clock, so that it is right
-/// after sleep and when the time is set; nothing else wakes for it.
+/// minute turns (with seconds shown, the second). The timer is set only while the clock is up, and on the
+/// machine's own clock, so that it is right after sleep and when the time is set; nothing else wakes for it. Open
+/// (unfold.blood) it shows a month and its settings.
 namespace desk.app
 
 const CLOCK_REALTIME: i32 = 0
@@ -14,6 +15,7 @@ const TITLE_GAP: f32 = 4.0
 extern service Zone {
     /// Reads the system's time zone again if it has changed: `localtime_r` alone never does.
     fn tzset() = "tzset"
+    fn read_link(path: std.ffi.CStr, @ptr mut to: [u8], n: u64) -> i64 = "readlink"
     fn timer_create(clock: i32, flags: i32) -> i32 = "timerfd_create"
     fn timer_set(fd: i32, flags: i32, @ptr to: [i64], was: u64) -> i32 = "timerfd_settime"
 }
@@ -26,31 +28,60 @@ struct Clock {
     day: str = ""
     time: str = ""
     next: i64 = 0
-    twelve: bool = false
+    /// Its settings as shown: a bit each for 12 hours, seconds, week numbers and Sunday first.
+    set: u32 = 0
+    /// Today (days after 1970) and the time zone's name.
+    today: i64 = 0
+    zone: str = ""
+    /// The month the open clock shows, months after today's, and notches of the wheel not yet one.
+    shift: i64 = 0
+    wheel: f32 = 0.0
     /// Where the words of a maximised window's title bar stop for the tab, from the window's left side.
     until: f32 = std.f32.MAX
 }
 
+fn Page.clock_set(p: Page) -> u32 {
+    let h = p.settings.habit
+    (if h.clock_twelve { 1u32 } else { 0u32 }) + (if h.clock_seconds { 2u32 } else { 0u32 }) + (if h.clock_weeks { 4u32 } else { 0u32 }) + (if h.clock_sunday { 8u32 } else { 0u32 })
+}
+
+/// The system's zone file points at a file named after the zone.
+fn zone_link() -> str needs { Zone } {
+    let to: [u8; 256] = [0; 256]
+    let n = Zone.read_link(c"/etc/localtime", mut to, 256)
+    if n <= 0 { return "" }
+    let read: Vec<u8> = []
+    for i in 0..n.to_u64() { read.push(to[i]) }
+    std.text.from_utf8(read) ?? ""
+}
+
 /// The time is read when the minute it says is over. This and `clock_arm` are the main loop's: laying the HUD
 /// out needs no clock.
-fn Page.clock_mind(mut p: Page) needs { std.sys.Clock, Zone } {
+fn Page.clock_mind(mut p: Page) needs { std.sys.Clock, std.sys.Env, Zone } {
     let now = std.sys.Clock.wall()
-    let next = desk.clock.next_minute(std.i64.div_floor(now.ns, 1000000000))
-    let twelve = p.settings.habit.clock_twelve
-    if next == p.v.hud.clock.next && twelve == p.v.hud.clock.twelve { return }
+    let secs = std.i64.div_floor(now.ns, 1000000000)
+    let next = desk.clock.next_after(secs, if p.settings.habit.clock_seconds { 1 } else { 60 })
+    let set = p.clock_set()
+    if next == p.v.hud.clock.next && set == p.v.hud.clock.set { return }
     Zone.tzset()
     // no zone to be had: better the old words than another zone's time
     let local = std.time.local(now) catch { std.sys.IoError { .. } => return }
-    let (day, time) = desk.clock.said(local, twelve)
+    let form = desk.clock.Form { twelve: p.settings.habit.clock_twelve, seconds: p.settings.habit.clock_seconds }
+    let (day, time) = desk.clock.said(local, form)
+    let zone = desk.clock.zone_name(std.sys.Env.var_non_empty("TZ") ?? "", zone_link())
+    let today = std.time.days_from_civil(local.date)
+    let same = set == p.v.hud.clock.set && day == p.v.hud.clock.day && time == p.v.hud.clock.time && zone == p.v.hud.clock.zone && today == p.v.hud.clock.today
     p.v.hud.clock.next = next
-    p.v.hud.clock.twelve = twelve
-    if day == p.v.hud.clock.day && time == p.v.hud.clock.time { return }
+    p.v.hud.clock.set = set
+    if same { return }
     p.v.hud.clock.day = move day
     p.v.hud.clock.time = move time
+    p.v.hud.clock.zone = move zone
+    p.v.hud.clock.today = today
     p.v.hud.trays[desk.hud.CLOCK].old = true
 }
 
-/// Sets the timer for the next minute while the clock is up, and stops it else. Set anew each time, so that one
+/// Sets the timer for the next minute or second while the clock is up, and stops it else. Set anew each time, so that one
 /// that has gone off is quiet again.
 fn Page.clock_arm(mut p: Page) needs { Zone } {
     let up = p.v.hud.trays[desk.hud.CLOCK].shown
@@ -63,7 +94,7 @@ fn Page.clock_arm(mut p: Page) needs { Zone } {
     p.v.hud.clock.armed = up && set == 0
 }
 
-/// The file the main loop waits on for the next minute (-1: none).
+/// The file the main loop waits on for that (-1: none).
 fn Page.clock_file(p: Page) -> i32 { if p.v.hud.clock.armed { p.v.hud.clock.timer } else { -1 } }
 
 /// Where the title of slab `id` has to stop for the tab: only that of the maximised window, under the tab.
@@ -73,30 +104,105 @@ fn Page.title_until(p: Page, id: u32) -> f32 {
 
 /// What the clock's size is in the layout: a tab at the top middle, elsewhere a plate.
 fn Page.clock_size(p: Page, place: u32) -> [f32; 3] {
-    let flat = if p.settings.habit.clock_twelve { desk.clock.FLAT_12 } else { desk.clock.FLAT_24 }
-    let wide = flat + if place == desk.hud.TOP { 2.0 * desk.clock.SHOULDER } else { 16.0f32 }
+    let h = p.settings.habit
+    let flat = (if h.clock_twelve { desk.clock.FLAT_12 } else { desk.clock.FLAT_24 }) + if h.clock_seconds { desk.clock.SECONDS_WIDE } else { 0.0 }
+    let wide = flat + if place == desk.hud.TOP { 2.0 * desk.tab.SHOULDER } else { 16.0f32 }
     [wide, desk.scene.BAR, wide]
 }
 
 /// Whether it lies as the tab (against the screen's edge) or as a plate, and where a title under it stops.
 fn Page.clock_lies(mut p: Page, at: Option<desk.geom.Rect>) {
     let tab = at is .Some(r) && r.y == 0.0
-    p.v.hud.trays[desk.hud.CLOCK].shoulder = if tab { desk.clock.SHOULDER } else { 0.0 }
+    p.v.hud.trays[desk.hud.CLOCK].shoulder = if tab { desk.tab.SHOULDER } else { 0.0 }
 }
 
 fn Page.clock_titles(mut p: Page) {
     let t = p.v.hud.trays[desk.hud.CLOCK]
-    let until = if t.shown && t.shoulder > 0.0 { t.panel.x - TITLE_GAP } else { std.f32.MAX }
+    // open it lies over the titles: they stay cut for the closed one
+    let until = if t.shown && t.shoulder > 0.0 { t.unfold.closed.x - TITLE_GAP } else { std.f32.MAX }
     if until == p.v.hud.clock.until { return }
     p.v.hud.clock.until = until
     if p.v.of_plane.large is .Some(_) { p.v.ink_old = true }
 }
 
+fn Page.clock_shown(p: Page) -> desk.scene.ClockShown {
+    let h = p.settings.habit
+    let today = std.time.civil_from_days(p.v.hud.clock.today)
+    desk.scene.ClockShown {
+        day: p.v.hud.clock.day.clone(), time: p.v.hud.clock.time.clone(), date: desk.clock.date_said(today), zone: p.v.hud.clock.zone.clone()
+        month: desk.clock.month(today, p.v.hud.clock.shift, h.clock_sunday), today, twelve: h.clock_twelve, seconds: h.clock_seconds, weeks: h.clock_weeks, sunday: h.clock_sunday
+    }
+}
+
 fn Page.clock_build(mut p: Page, i: u64) needs { desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, std.Unsafe } {
-    let panel = p.v.hud.trays[i].panel
-    let parts = desk.scene.clock_parts(panel, p.v.hud.trays[i].shoulder, p.v.hud.clock.day, p.v.hud.clock.time)
+    let t = p.v.hud.trays[i]
+    let parts: Vec<desk.scene.Part> = []
+    let targets: u64 = 0
+    if t.unfold.there() {
+        let full = t.unfold.full(t.place, p.v.w.to_f32(), p.v.h.to_f32())
+        parts = desk.scene.clock_open_parts(t.panel, full, t.shoulder, p.clock_shown())
+        if t.unfold.far >= 1.0 { targets = desk.scene.PRESS_CLOSE + 1 }
+    } else {
+        parts = desk.scene.clock_parts(t.panel, t.shoulder, p.v.hud.clock.day, p.v.hud.clock.time)
+    }
     let how = p.tray_look()
-    if p.v.hud.trays[i].build(p.look, p.plane.model, mut p.text, how, move parts, 0, 0, .None, .None, .None) { p.atlas_old() }
+    if p.v.hud.trays[i].build(p.look, p.plane.model, mut p.text, how, move parts, targets, 1, .None, .None, .None) { p.atlas_old() }
+}
+
+/// Sets one of the clock's settings, as the settings app would.
+fn Page.clock_put(mut p: Page, id: str, on: bool) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    p.do_(desk.act.call("setting.set").word("id", id).num("value", if on { 1.0 } else { 0.0 }))
+}
+
+/// What a press on spot `k` of the open clock does.
+fn Page.clock_take(mut p: Page, k: u64) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    let h = p.settings.habit
+    if k == desk.scene.PRESS_BEFORE {
+        p.clock_turn(-1)
+    } else if k == desk.scene.PRESS_AFTER {
+        p.clock_turn(1)
+    } else if k == desk.scene.PRESS_24 || k == desk.scene.PRESS_12 {
+        p.clock_put("clock.hours", k == desk.scene.PRESS_12)
+    } else if k == desk.scene.PRESS_SECONDS {
+        p.clock_put("clock.seconds", !h.clock_seconds)
+    } else if k == desk.scene.PRESS_WEEKS {
+        p.clock_put("clock.weeks", !h.clock_weeks)
+    } else if k == desk.scene.PRESS_MONDAY || k == desk.scene.PRESS_SUNDAY {
+        p.clock_put("clock.week_starts", k == desk.scene.PRESS_SUNDAY)
+    } else if k == desk.scene.PRESS_TODAY {
+        p.clock_turn(-p.v.hud.clock.shift)
+    } else {
+        p.fold()
+    }
+}
+
+/// `by` months further.
+fn Page.clock_turn(mut p: Page, by: i64) {
+    // no calendar needs more than a few thousand years
+    p.v.hud.clock.shift = std.num.clamp(p.v.hud.clock.shift + by, -12000i64, 12000i64)
+    p.v.hud.trays[desk.hud.CLOCK].old = true
+}
+
+/// A key of the open clock: true when it was one of the month's.
+fn Page.clock_key(mut p: Page, key: u32) -> bool {
+    if key == desk.ffi.XK_LEFT || key == desk.ffi.XK_UP || key == desk.ffi.XK_PAGE_UP {
+        p.clock_turn(-1)
+    } else if key == desk.ffi.XK_RIGHT || key == desk.ffi.XK_DOWN || key == desk.ffi.XK_PAGE_DOWN {
+        p.clock_turn(1)
+    } else if key == desk.ffi.XK_HOME {
+        p.clock_turn(-p.v.hud.clock.shift)
+    } else {
+        return false
+    }
+    true
+}
+
+/// The wheel over the open clock: up is back.
+fn Page.clock_wheel(mut p: Page, notches: f32) {
+    p.v.hud.clock.wheel += notches
+    let whole = std.f32.trunc(p.v.hud.clock.wheel)
+    p.v.hud.clock.wheel -= whole
+    if whole != 0.0 { p.clock_turn(-whole.to_i64()) }
 }
 
 /// The clock on one line, for the checks.
@@ -104,5 +210,12 @@ fn Page.clock_line(p: Page, i: u64) -> str {
     let t = p.v.hud.trays[i]
     if !t.used { return "" }
     let r = t.panel
-    "shown ${t.shown} t ${t.t} panel ${r.x.to_i32()},${r.y.to_i32()},${r.w.to_i32()},${r.h.to_i32()} tab ${t.shoulder > 0.0} says [${p.v.hud.clock.day} ${p.v.hud.clock.time}]"
+    let line = "shown ${t.shown} t ${t.t} panel ${r.x.to_i32()},${r.y.to_i32()},${r.w.to_i32()},${r.h.to_i32()} tab ${t.shoulder > 0.0} says [${p.v.hud.clock.day} ${p.v.hud.clock.time}]"
+    if !t.unfold.there() { return line }
+    let shown = p.clock_shown()
+    let out = "$line open ${t.unfold.open} far ${t.unfold.far} month [${shown.month.title}] set ${shown.twelve} ${shown.seconds} ${shown.weeks} ${shown.sunday}"
+    let names: [str; 10] = ["before", "after", "24", "12", "seconds", "weeks", "monday", "sunday", "today", "close"]
+    let spots = desk.scene.clock_spots(t.unfold.full(t.place, p.v.w.to_f32(), p.v.h.to_f32()), t.shoulder)
+    for k in 0..spots.len() { out.push(" [${names[k]} ${spots[k].cx().to_i32()},${spots[k].cy().to_i32()}]") }
+    out
 }
