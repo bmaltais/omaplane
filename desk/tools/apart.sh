@@ -670,6 +670,31 @@ PY
   ended
 }
 
+# ---- a terminal that ends while no desk is there: the next desk opens one on its shell ----
+part_left() {
+  started=$(date +%s)
+  export XDG_STATE_HOME=$dir/state
+  desk_up --do 'app.start test-term' --do 'app.start test-still'
+  holds "no kept shell" eval '[ "$(shells | wc -l)" = 1 ]'
+  holds "no terminal" eval '[ "$(slabs)" = 1 ]'
+  local host shell term
+  host=$(own_host)
+  term=$(pgrep -P "$host" -x foot)
+  shell=$(tmux -S "$(shells)" display -p '#{pane_pid}')
+  kill -9 "$desk"
+  wait "$desk" 2>/dev/null || true
+  holds "the host does not wait" eval '[ "$(waiting)" = 1 ]'
+  kill -9 "$term"
+  holds "the terminal goes on" eval "! kill -0 $term 2>/dev/null"
+  desk_up
+  holds "no terminal on the shell: $(last apps)" eval '[ "$(slabs)" = 1 ] && [ "$(tmux -S "$(shells)" list-clients | wc -l)" = 1 ]'
+  [ "$(own_host)" = "" ] && [ "$(hosts_here | tr '\n' ' ')" = "$host " ] || fail "not the same host: $(hosts_here)"
+  kill -0 "$shell" 2>/dev/null || fail "the shell ended"
+  stop
+  say "a terminal that ended without a desk: a new one on the same shell"
+  ended
+}
+
 # ---- the apps stay: a terminal, a browser and a player through killed desks ----
 # gives the keys to the window of slab $1
 keys_at() {
@@ -828,6 +853,6 @@ part_lost() {
 if [ -n "${OMAPLANE_HEADLESS:-}" ]; then checks apart "$@"; fi
 out=${1:-build/apart} status=0
 if [ $# -gt 1 ]; then shift; checks apart "$out" -- "$@"; fi
-(checks apart "$out" -- cube release faults churn foot tear swap subs resize starved popup parent fails starts own other stays lost) || status=1
+(checks apart "$out" -- cube release faults churn foot tear swap subs resize starved popup parent fails starts own other left stays lost) || status=1
 (checks apart "$out-time" -- time) || status=1
 exit "$status"
