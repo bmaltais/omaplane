@@ -806,7 +806,7 @@ settings app and the file like any other.
 **The clock** says the day and the time (`clock.hours`: 24, as shipped, or 12; names in English), in the machine's
 time zone, with `clock.seconds` also the seconds. Shipped shown always at the top middle, also over a maximised app. There it is a **tab**: the screen's
 top edge pushed down, 26 px high, with the material and light of the look (`src/clock_draw.blood`;
-its outline is `src/tab.blood`, its words and calendar `src/clock.blood`). The title of a maximised window is cut before it, the bar's keys
+its outline is `../kit/src/tab.blood`, its words and calendar `src/clock.blood`). The title of a maximised window is cut before it, the bar's keys
 stay free, and presses beside its shoulders go to what is under. In another place it is a plate. Over an app's own
 full screen it is gone. A timer on the machine's clock wakes the desk when the minute (or second) turns, for one
 picture, and only while the clock is up; it is right after sleep and when the time is set (a new time zone: from the next
@@ -929,17 +929,18 @@ real window is a step of `tools/front.sh search`.
 
 The drawing is the engine's, a package of its own: [`../engine/README.md`](../engine/README.md). What speaks to the
 compositor outside is another: [`../outside/README.md`](../outside/README.md). The objects on the plane, groups, undo
-and the plane's file are a third: [`../space/README.md`](../space/README.md).
+and the plane's file are a third: [`../space/README.md`](../space/README.md). The looks, materials, presets and
+colours, and the tab with its glass pane, are a fourth: [`../kit/README.md`](../kit/README.md).
 
 | File | What |
 |---|---|
 | `hud.blood`, `hud_list.blood` | where components lie, when one is up, where a dragged one settles; the list of them |
 | `hud_view.blood`, `hud_draw.blood`, `tray.blood`, `keys_row.blood` | the HUD on screen and arranging it; a component's page; a row of action keys |
-| `tab.blood`, `unfold.blood` | a tab's outline and how a component opens; an open one's keys and pointer |
+| `../kit/src/tab.blood`, `unfold.blood` | a tab's outline and how a component opens; an open one's keys and pointer |
 | `inside.blood`, `pane.blood` | stepping into a thing and the view of it; drawing an app's reading and timeline |
-| `src/settings.blood` | the one table of settings: ids, words, ranges, groups; search |
-| `src/sets.blood`, `look.blood`, `look_parts.blood` | a set file into its numbers; those into one struct of resolved numbers |
-| `src/presets.blood` | your presets' files: a built-in and what differs, the same as the Rust's |
+| `src/settings.blood`, `../kit/src/range.blood` | the one table of settings: ids, words, ranges, groups; search. The ranges of a set's numbers |
+| `../kit/src/sets.blood`, `look.blood`, `look_parts.blood`, `materials.blood` | a set file into its numbers; those into one struct of resolved numbers |
+| `../kit/src/presets.blood` | your presets' files: a built-in and what differs, the same as the Rust's |
 | `src/editor.blood` | the settings as you have them: `edit`, drags, undo, put back, compare, habits; the page keeps it |
 | `src/cli.blood` | those from the command line, until there is a panel |
 | `src/settings_file.blood` | what of them is kept over a restart: the file's text |
@@ -976,7 +977,7 @@ and the plane's file are a third: [`../space/README.md`](../space/README.md).
 | `src/bar.blood`, `large.blood` | the title bar and what lies under a point of a slab; the app that fills the view |
 | `src/badges.blood`, `../engine/src/gpu_badges.blood` | the apps' icons on the bars: their quads; drawn by the apps' pipelines from the front layer's sheet |
 | `tools/window.sh`, `asker.py` | what the window checks share: parts side by side, pointer, waits; their plain app |
-| `src/colour.blood`, `../engine/src/palette.blood`, `globals.blood`, `../engine/src/light.blood` | theme colours and accents (OKLCH); the uniform block's layout, the look as light and materials, and packing them into it |
+| `../kit/src/colour.blood`, `../engine/src/palette.blood`, `../kit/src/globals.blood`, `../engine/src/light.blood` | theme colours and accents (OKLCH); the uniform block's layout, the look as light and materials, and packing them into it |
 | `src/scene.blood`, `../engine/src/lists.blood` | the solid layer's tools: mesh, elements, hit areas; the lists the card draws, and their tiles |
 | `src/part.blood` | what a part is: its kind, the values (`Model`), the pointer and focus (`Seat`), what pressing, sliding and nudging do |
 | `src/parts.blood` | each kind of part built (`build_part`: solid and hit area) and painted (`paint_part`: ink; `paint_ring`) |
