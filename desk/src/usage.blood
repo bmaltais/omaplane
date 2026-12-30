@@ -1,0 +1,232 @@
+/// The paid subscriptions, on plain data: the records `omarchy-agent-usage-update` writes, one an agent, and the lines
+/// the "AI models" tab shows of them (panel.blood). Whatever a record lacks or has wrong counts as not there.
+namespace desk.usage
+
+/// From so much of a window used on, its meter is marked, percent.
+const HIGH: i64 = 80
+/// Figures older than this have Omarchy's command run as the tab opens, s.
+pub const OLD: i64 = 300
+/// No agent has more accounts, and no account more windows, than these.
+const MOST_ACCOUNTS: u64 = 8
+const MOST_WINDOWS: u64 = 8
+const NAME_CHARS: u64 = 28
+const PLAN_CHARS: u64 = 16
+const WINDOW_CHARS: u64 = 17
+
+/// A limit window: `full` is the part used, 0 to 1; `resets` the second it starts anew.
+pub struct Window { name: str, full: f64, resets: Option<i64> = .None }
+
+/// Prepaid credit: what is left of what was bought (0: not said).
+pub struct Balance { left: f64, funded: f64, currency: str }
+
+/// One subscription: an agent, or one of its accounts.
+pub struct Sub {
+    name: str
+    plan: str
+    windows: Vec<Window> = []
+    balance: Option<Balance> = .None
+    /// The figures are kept from a check at `fetched` (s; 0: unknown).
+    stale: bool = false
+    fetched: i64 = 0
+    /// Its sign-in has lapsed.
+    lapsed: bool = false
+}
+
+/// One agent's record: when it was written (s; 0: not said) and its subscriptions that have something to show.
+pub struct Record { updated: i64 = 0, subs: Vec<Sub> = [] }
+
+/// The second an ISO 8601 time names; one without a zone is UTC.
+pub fn instant(text: str) -> Option<i64> {
+    if text.len() < 19 { return .None }
+    // "+0000" as "+00:00"
+    let all = if bare_offset(text) { "${text[0..text.len() - 2]}:${text[text.len() - 2..text.len()]}" } else { text.clone() }
+    if parsed(all) is .Some(s) { return .Some(s) }
+    parsed("${all}Z")
+}
+
+/// Whether it ends in an offset written without its colon: a sign and four digits.
+fn bare_offset(text: str) -> bool {
+    let n = text.len()
+    let sign = text.byte(n - 5).to_u32()
+    if sign != 43 && sign != 45 { return false }
+    for i in n - 4..n { if text.byte(i).to_u32() < 48 || text.byte(i).to_u32() > 57 { return false } }
+    true
+}
+
+fn parsed(text: str) -> Option<i64> {
+    let t = std.time.parse_rfc3339(text) catch { std.Malformed { .. } => return .None }
+    .Some(std.i64.div_floor(t.ns, 1000000000))
+}
+
+fn items(at: std.json.Cursor, key: str, most: u64) -> Vec<std.json.Cursor> {
+    let out: Vec<std.json.Cursor> = []
+    let .Some(found) = desk.models.field(at, key) else { return move out }
+    while out.len() < most {
+        let next: Option<std.json.Cursor> = try { Option.Some(found.index(out.len())?) } catch { std.json.Bad { .. } => .None }
+        let .Some(it) = next else { break }
+        out.push(it)
+    }
+    out
+}
+
+fn flag(at: std.json.Cursor, key: str) -> bool {
+    let .Some(v) = desk.models.field(at, key) else { return false }
+    try { v.as_bool()? } catch { std.json.Bad { .. } => false }
+}
+
+/// What a window is called: the record's own title, else read from its label, as Omarchy's panel does.
+pub fn window_name(label: str, title: str) -> str {
+    if !title.is_empty() { return desk.panel.cut(title, WINDOW_CHARS) }
+    let l = std.text.ascii_lower_str(label)
+    if l.contains("month") || l.contains("30-day") { return "Monthly" }
+    if l.contains("week") || l.contains("7-day") || l.contains("seven") { return "Weekly" }
+    if l.contains("session") || l.contains("hour") || l.contains("5h") || l.contains("5-h") { return "Session" }
+    let head = std.text.trim(std.text.split(label, "(")[0]).clone()
+    if head.is_empty() { "Limit" } else { desk.panel.cut(head, WINDOW_CHARS) }
+}
+
+/// The windows of `at`; one whose reset has passed by `now` is untouched again.
+fn windows(at: std.json.Cursor, now: i64) -> Vec<Window> {
+    let out: Vec<Window> = []
+    for w in items(at, "limits", MOST_WINDOWS) {
+        let .Some(full) = desk.models.number_of(w, "percent") else { continue }
+        // one far past full is no figure
+        if full < 0.0 || full > 10.0 { continue }
+        let name = window_name(desk.models.text_of(w, "label"), desk.models.text_of(w, "title"))
+        let resets = instant(desk.models.text_of(w, "resetsAt"))
+        if resets is .Some(r) && r <= now {
+            out.push(Window { name, full: 0.0 })
+        } else {
+            out.push(Window { name, full, resets })
+        }
+    }
+    out
+}
+
+fn lapsed(at: std.json.Cursor) -> bool {
+    let status = desk.models.text_of(at, "usageStatusText")
+    status == "Sign-in expired" || status == "Waiting for auth"
+}
+
+/// `fetched` as the records have it, ms, in seconds.
+fn seconds(at: std.json.Cursor, key: str) -> i64 {
+    let ms = desk.models.number_of(at, key) ?? 0.0
+    if ms > 0.0 && ms < 100000000000000.0 { (ms / 1000.0).to_i64() } else { 0 }
+}
+
+fn plan_said(plan: str) -> str {
+    if plan.is_empty() { return "" }
+    let p = desk.panel.cut(plan, PLAN_CHARS)
+    let first = p.floor_char_boundary(1)
+    if first == 0 { return p }
+    let head: str = p[0..first].clone()
+    let rest: str = p[first..p.len()].clone()
+    "${head.upper()}$rest"
+}
+
+fn balance(at: std.json.Cursor) -> Option<Balance> {
+    let .Some(b) = desk.models.field(at, "balance") else { return .None }
+    let .Some(left) = desk.models.number_of(b, "remaining") else { return .None }
+    if left < 0.0 || left > 1000000000.0 { return .None }
+    let funded = desk.models.number_of(b, "funded") ?? 0.0
+    .Some(Balance { left, funded: std.f64.max(funded, 0.0), currency: desk.models.text_of(b, "currency") })
+}
+
+fn something(s: Sub) -> bool { !s.plan.is_empty() || !s.windows.is_empty() || s.balance is .Some(_) }
+
+/// What a record says, read at `now`; `file`: its name, for one that says none. None: it is no record.
+pub fn read(text: str, file: str, now: i64) -> Option<Record> {
+    let .Some(bytes) = desk.models.document(text) else { return .None }
+    let doc = std.json.Cursor.new(bytes.view_of())
+    let said = desk.models.text_of(doc, "name")
+    let name: str = if said.is_empty() { file.clone() } else { said }
+    let out = Record { updated: instant(desk.models.text_of(doc, "updatedAt")) ?? 0 }
+    let accounts = items(doc, "accounts", MOST_ACCOUNTS)
+    if accounts.len() < 2 {
+        let s = Sub {
+            name: desk.panel.cut(name, NAME_CHARS), plan: plan_said(desk.models.text_of(doc, "tierLabel")), windows: windows(doc, now), balance: balance(doc)
+            stale: flag(doc, "limitsStale"), fetched: seconds(doc, "limitsFetchedAt"), lapsed: lapsed(doc)
+        }
+        if something(s) { out.subs.push(move s) }
+        return .Some(move out)
+    }
+    for i in 0..accounts.len() {
+        let a = accounts[i]
+        let label = desk.models.text_of(a, "label")
+        // never an address
+        let called: str = if label.is_empty() || label.contains("@") { "Account ${i + 1}" } else { label }
+        let s = Sub {
+            name: desk.panel.cut("$name · $called", NAME_CHARS), plan: plan_said(desk.models.text_of(a, "plan")), windows: windows(a, now)
+            stale: flag(a, "stale"), fetched: seconds(a, "fetchedAt"), lapsed: lapsed(a)
+        }
+        // an account that is there was signed in once, so a lapsed one says so
+        if something(s) || s.lapsed { out.subs.push(move s) }
+    }
+    .Some(move out)
+}
+
+/// A time to go, at least a minute: "3 d 4 h", "2 h 10 min", "5 min".
+pub fn until(secs: i64) -> str {
+    let m = std.num.max(secs / 60, 1i64)
+    if m >= 1440 {
+        let h = m % 1440 / 60
+        return if h == 0 { "${m / 1440} d" } else { "${m / 1440} d $h h" }
+    }
+    if m >= 60 { return if m % 60 == 0 { "${m / 60} h" } else { "${m / 60} h ${m % 60} min" } }
+    "$m min"
+}
+
+/// An amount of money, to the cent.
+pub fn money(amount: f64, currency: str) -> str {
+    let cents = std.f64.round(amount * 100.0).to_i64()
+    let c = cents % 100
+    let number = "${cents / 100}.${c / 10}${c % 10}"
+    if currency.is_empty() || currency == "USD" { "$$$number" } else if currency == "EUR" { "€$number" } else if currency == "GBP" { "£$number" } else { "${desk.panel.cut(currency, 4)} $number" }
+}
+
+fn meter(name: str, full: f64, figure: str, left: str) -> desk.panel.Line {
+    let part = std.f64.max(std.f64.min(full, 1.0), 0.0)
+    let high = std.f64.round(full * 100.0).to_i64() >= HIGH
+    .Meter { name: name.clone(), full: part.to_f32(), figure: figure.clone(), left: left.clone(), high }
+}
+
+fn note(s: Sub, now: i64) -> str {
+    if s.lapsed { return "Sign in again" }
+    if !s.stale { return "" }
+    if s.fetched <= 0 || s.fetched > now - 60 { return "Not up to date" }
+    "Figures from ${until(now - s.fetched)} ago"
+}
+
+/// The section of the tab, in the records' order; empty when none has anything to show.
+pub fn lines(records: [Record], now: i64) -> Vec<desk.panel.Line> {
+    let out: Vec<desk.panel.Line> = []
+    for r in 0..records.len() {
+        for i in 0..records[r].subs.len() {
+            if out.is_empty() { out.push(.Head { title: "Subscriptions", right: "" }) }
+            out.push(.Sub { name: records[r].subs[i].name.clone(), plan: records[r].subs[i].plan.clone() })
+            for w in records[r].subs[i].windows {
+                let left: str = if w.resets is .Some(at) { until(at - now) } else { "" }
+                out.push(meter(w.name, w.full, "${std.f64.round(w.full * 100.0).to_i64()} %", left))
+            }
+            if records[r].subs[i].balance is .Some(b) {
+                let used = if b.funded > 0.0 { 1.0 - b.left / b.funded } else { -1.0 }
+                let left = "${money(b.left, b.currency)} left"
+                if b.funded > 0.0 {
+                    out.push(meter("Balance", std.f64.max(used, 0.0), "", left))
+                } else {
+                    out.push(.Meter { name: "Balance", full: -1.0, figure: "", left, high: false })
+                }
+            }
+            let says = note(records[r].subs[i], now)
+            if !says.is_empty() { out.push(.Note { text: says }) }
+        }
+    }
+    out
+}
+
+/// When the newest record was written (0: none says).
+pub fn newest(records: [Record]) -> i64 {
+    let at: i64 = 0
+    for r in records { at = std.num.max(at, r.updated) }
+    at
+}

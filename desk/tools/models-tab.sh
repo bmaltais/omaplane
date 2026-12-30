@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # The HUD's "AI models" tab by real pointer and keys, in one hidden session, against made-up commands:
 # `omarchy-local-ai`, `omarchy` and `startdgx` stand-ins that keep a small state, one of their hosts never
-# answering. The computer's own commands are hidden, the home is a scratch folder and there is no network, so
-# that no real model or machine can be reached. Checked: the closed tab and its mark, what is asked while closed,
+# answering, and made-up usage records with a stand-in `omarchy-agent-usage-update`. The computer's own commands
+# and records are hidden, the home and the state folder are scratch folders and there is no network, so that no
+# real model, machine or account can be reached. Checked: the closed tab and its mark, what is asked while closed,
 # open, a start that goes from Starting to Running, a stop, a start on another host, a start that fails, the
-# keys, Esc, that nothing is asked once it is closed again, a long list and the setting that hides it. Pictures by
+# keys, the subscriptions' lines and their update, Esc, that nothing is asked once it is closed again, a long list and the setting that hides it. Pictures by
 # day and by night.
 #   tools/models-tab.sh [OUT]
 # shellcheck disable=SC2329
@@ -22,18 +23,24 @@ if [ -z "${MODELS_INSIDE:-}" ]; then
   dir=$(mktemp -d /tmp/desk-models.XXXXXX)
   trap 'rm -rf "$dir"' EXIT
   hide=()
-  for name in omarchy-local-ai omarchy omarchy-models startdgx; do
+  names=(omarchy-local-ai omarchy omarchy-models startdgx)
+  for at in /usr/bin/omarchy-agent-usage-* /usr/local/bin/omarchy-agent-usage-*; do
+    if [ -e "$at" ]; then names+=("$(basename "$at")"); fi
+  done
+  for name in "${names[@]}"; do
     for at in "/usr/bin/$name" "/usr/local/bin/$name"; do
       if [ -e "$at" ] && [ ! -L "$at" ]; then hide+=(--ro-bind /dev/null "$at"); fi
     done
   done
   [ -d /usr/share/omarchy-local-ai ] && hide+=(--tmpfs /usr/share/omarchy-local-ai)
-  for at in "$HOME/omarchy" "$HOME/.config/omarchy" "$HOME/.config/startdgx" "$HOME/.ssh"; do
+  state=${XDG_STATE_HOME:-$HOME/.local/state}
+  for at in "$HOME/omarchy" "$HOME/.config/omarchy" "$HOME/.config/startdgx" "$HOME/.ssh" "$HOME/.claude" "$HOME/.codex" \
+    "$state/omarchy" "$HOME/.local/state/omarchy"; do
     [ -d "$at" ] && hide+=(--tmpfs "$at")
   done
   start=$SECONDS
   status=0
-  timeout 120 bwrap --dev-bind / / "${hide[@]}" --unshare-net --unshare-pid --proc /proc --die-with-parent \
+  timeout 140 bwrap --dev-bind / / "${hide[@]}" --unshare-net --unshare-pid --proc /proc --die-with-parent \
     env -u DISPLAY -u WAYLAND_DISPLAY -u XAUTHORITY MODELS_INSIDE="$dir" "$here/tools/models-tab.sh" "$out" || status=$?
   echo "models tab: in $((SECONDS - start)) s, pictures in $out"
   exit "$status"
@@ -46,6 +53,40 @@ out=$1
 if [ -z "${OMAPLANE_HEADLESS:-}" ]; then
   mkdir -p "$dir/bin" "$dir/home" "$dir/state"
   : >"$dir/calls"
+  # made-up usage records, written an hour ago
+  records=$dir/xdg/omarchy/agents/usage
+  mkdir -p "$records"
+  now=$(date +%s)
+  at() { date -u -d "@$((now + $1))" +%Y-%m-%dT%H:%M:%S.000000+00:00; }
+  cat >"$records/claude.json" <<EOF
+{"id": "claude", "name": "Plain Agent", "tierLabel": "max 20x", "updatedAt": "$(at -3600)", "limits": [
+  {"label": "Session (5h)", "percent": 0.26, "resetsAt": "$(at 7830)"}, {"label": "Weekly", "percent": 0.85, "resetsAt": "$(at 273900)"}]}
+EOF
+  cat >"$records/codex.json" <<EOF
+{"id": "codex", "name": "Twin", "updatedAt": "$(at -3600)", "limits": [], "accounts": [
+  {"id": "main", "label": "Main", "email": "nobody@example.com", "plan": "plus", "limits": [{"label": "Weekly", "percent": 0.41, "resetsAt": "$(at 90000)"}]},
+  {"id": "work", "label": "Work", "email": "nobody@example.org", "plan": "team", "usageStatusText": "Sign-in expired", "stale": true,
+   "limits": [{"label": "Weekly", "percent": 0.07, "resetsAt": ""}]}]}
+EOF
+  cat >"$records/grok.json" <<EOF
+{"id": "grok", "name": "Old Figures", "tierLabel": "Pro", "updatedAt": "$(at -3600)", "limitsStale": true,
+ "limitsFetchedAt": $(((now - 10830) * 1000)), "limits": [{"label": "Monthly", "percent": 0.62, "resetsAt": "$(at 1040000)"}]}
+EOF
+  cat >"$records/openrouter.json" <<EOF
+{"id": "openrouter", "name": "Prepaid Router", "tierLabel": "Prepaid", "updatedAt": "$(at -3600)", "limits": [],
+ "balance": {"remaining": 12.4, "funded": 50, "currency": "USD"}}
+EOF
+  echo '{"id": "none", "name": "Never Signed In", "ready": false, "tierLabel": "", "limits": []}' >"$records/none.json"
+  cat >"$dir/bin/omarchy-agent-usage-update" <<'UPDATE'
+#!/usr/bin/env bash
+# the stand-in writes one record anew, after a while
+echo "omarchy-agent-usage-update $*" >>"$MODELS_STATE/../calls"
+file=$XDG_STATE_HOME/omarchy/agents/usage/claude.json
+sleep 2
+sed "s/\"percent\": 0.26/\"percent\": 0.31/; s/\"updatedAt\": \"[^\"]*\"/\"updatedAt\": \"$(date -u +%Y-%m-%dT%H:%M:%SZ)\"/" "$file" >"$file.new"
+mv "$file.new" "$file"
+UPDATE
+  chmod +x "$dir/bin/omarchy-agent-usage-update"
   cat >"$dir/bin/stand-in" <<'STAND'
 #!/usr/bin/env bash
 # omarchy-local-ai, omarchy and startdgx of a made-up world, by the name it is called
@@ -102,16 +143,18 @@ STAND
   chmod +x "$dir/bin/stand-in"
   for name in omarchy-local-ai omarchy startdgx; do ln -s stand-in "$dir/bin/$name"; done
   echo active >"$dir/state/far-seer"
-  export HOME=$dir/home PATH="$dir/bin:$PATH" MODELS_STATE=$dir/state
+  unset OMARCHY_PATH
+  export HOME=$dir/home XDG_STATE_HOME=$dir/xdg PATH="$dir/bin:$PATH" MODELS_STATE=$dir/state
+  case "$HOME:$XDG_STATE_HOME" in "$dir"/*:"$dir"/*) ;; *) echo "models tab: the home or state folder is not a scratch one"; exit 1 ;; esac
   # proof that only the stand-ins can be reached
-  for name in omarchy-local-ai omarchy startdgx; do
+  for name in omarchy-local-ai omarchy startdgx omarchy-agent-usage-update; do
     [ "$(command -v "$name")" = "$dir/bin/$name" ] || { echo "models tab: $name is not the stand-in"; exit 1; }
     for at in $(type -ap "$name" | tail -n +2); do
       if [ -s "$at" ] && [ -x "$at" ]; then echo "models tab: the real $at can be run"; exit 1; fi
     done
   done
   status=0
-  OMAPLANE_MODELS=1 timeout 110 tools/headless.sh "$here/tools/models-tab.sh" "$out" || status=$?
+  OMAPLANE_MODELS=1 timeout 130 tools/headless.sh "$here/tools/models-tab.sh" "$out" || status=$?
   cp "$dir/calls" "$out/calls"
   exit "$status"
 fi
@@ -122,6 +165,10 @@ say() { echo "models tab: $*"; }
 fail() { say "FAILED: $*"; failed=1; }
 log=$out/desk.log
 export XDG_CACHE_HOME=$dir/cache
+# the hidden session has a state folder of its own: the made-up records go there
+case "$XDG_STATE_HOME" in "$XDG_RUNTIME_DIR"/*) ;; *) echo "models tab: the state folder is not the session's own"; exit 1 ;; esac
+mkdir -p "$XDG_STATE_HOME/omarchy/agents"
+cp -R "$dir/xdg/omarchy/agents/usage" "$XDG_STATE_HOME/omarchy/agents/"
 
 mkfifo "$dir/pointer.fifo"
 "$out/pointer" <"$dir/pointer.fifo" &
@@ -166,8 +213,18 @@ x=$((px + pw / 2))
 point "to 700 600"
 shot closed-idle
 
+[ "$(asked omarchy-agent-usage)" = 0 ] || fail "usage updated while closed"
 click "$x" 12
 until_ "it opens" 1 has 'open true far 1.0 '
+until_ "a plan and its windows, the near-full marked" 1 has '{Subscriptions; } <Plain Agent; Max 20x> (Session; 26 %; 2 h'
+[ "$(has '(Weekly; 85 %; 3 d 4 h high)')" = 1 ] || fail "not marked: $(tab)"
+[ "$(has '<Twin · Main; Plus> (Weekly; 41 %; 1 d')" = 1 ] && [ "$(has '<Twin · Work; Team> (Weekly; 7 %; ) {Sign in again}')" = 1 ] || fail "accounts: $(tab)"
+[ "$(has '(Monthly; 62 %; 12 d')" = 1 ] && [ "$(has '{Figures from 3 h ago}')" = 1 ] || fail "stale: $(tab)"
+[ "$(has "<Prepaid Router; Prepaid> (Balance; ; \$12.40 left)")" = 1 ] || fail "the balance: $(tab)"
+[ "$(has 'Never Signed In')" = 0 ] && [ "$(has '@')" = 0 ] || fail "shows what it should not: $(tab)"
+until_ "old figures are written anew, and read" 1 has '(Session; 31 %;'
+[ "$(asked omarchy-agent-usage-update)" = 1 ] || fail "updated $(asked omarchy-agent-usage-update) times"
+[ "$(grep -c -- --force "$dir/calls" || true)" = 0 ] || fail "updated by force"
 until_ "this computer's models" 1 has '[Small Talker 4B; Text · Stopped; Start '
 until_ "the other host's, while one never answers" 1 has '[Far Seer 27B; Text · Running; Stop '
 until_ "the silent one is still asked" 1 has '{sleepybox; } {Asking…}'
@@ -228,12 +285,16 @@ point "to 700 600"
 shot night-closed
 click "$x" 12
 until_ "open by night" 1 has 'open true far 1.0 '
+[ "$(asked omarchy-agent-usage-update)" = 1 ] || fail "fresh figures were updated"
 until_ "with its models" 1 has '[Far Seer 27B;'
 press_key "Big Thinker"
 point "to 700 600"
 shot night-open
 
 # a list longer than the window: the wheel over it goes through it, and Down brings the keys' line into sight
+# (without the subscriptions, which would take the room of the lines looked for)
+rm "$XDG_STATE_HOME"/omarchy/agents/usage/*.json
+until_ "no subscription, no section" 0 has '{Subscriptions; }'
 touch "$dir/state/many"
 until_ "a long list" 1 has '[Spare Model 3;'
 [ "$(has ' from 0 of ')" = 1 ] || fail "not at the top: $(tab)"
@@ -253,6 +314,22 @@ point "to 700 600"
 shot long-end
 key -k Escape
 until_ "closed again" 0 has ' open true '
+
+# without the tools for models: the tab is there for the subscriptions alone
+kill "$desk" && wait "$desk" 2>/dev/null || true
+log=$out/desk-usage.log
+rm "$dir/bin/omarchy-local-ai" "$dir/bin/startdgx"
+cp "$dir"/xdg/omarchy/agents/usage/*.json "$XDG_STATE_HOME/omarchy/agents/usage/"
+build/desk --stats --check-views --do 'app.close console' >"$log" 2>&1 &
+desk=$!
+until_ "a tab for the subscriptions alone" 1 has 'shown true t 1.0 '
+click "$x" 12
+until_ "which shows them" 1 has '{Subscriptions; } <Plain Agent; Max 20x>'
+[ "$(has '{This computer')" = 0 ] && [ "$(has 'No machine')" = 0 ] || fail "machines without tools: $(tab)"
+point "to 700 600"
+shot usage-alone
+ln -s stand-in "$dir/bin/omarchy-local-ai"
+ln -s stand-in "$dir/bin/startdgx"
 
 # hidden by its setting: no tab, and nothing asked
 kill "$desk" && wait "$desk" 2>/dev/null || true
