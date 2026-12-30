@@ -120,7 +120,7 @@ with none, the keys for it do nothing.
 | `Super+Space` | the search |
 | `Super+Enter` | a new terminal, in the folder of the terminal in use |
 | `Super+Shift+Enter`, `Super+Shift+B` | the browser |
-| `Super+Shift+F` | the file manager |
+| `Super+Shift+F` | the file manager (your default for folders) |
 | `Super+Shift+N` | the editor |
 | `Super+W`, `Super+Q` | close the app in use |
 | `Super+F` | the app in use maximised, or back |
@@ -143,7 +143,7 @@ what it is to do elsewhere, before that line; `false` leaves the key alone, so o
 omaplane_elsewhere = { ["SUPER + SHIFT + F"] = "my-file-manager", ["SUPER + M"] = false }
 ```
 
-Inside omaplane the browser, file manager and editor are Omarchy's (`omarchy-launch-browser` and so on). One that
+Inside omaplane the browser and editor are the ones Omarchy starts (`omarchy-launch-browser` and so on). One that
 hands new windows to a copy of itself that already runs opens its window there, outside.
 
 ## Drawing: Everyday or Movie

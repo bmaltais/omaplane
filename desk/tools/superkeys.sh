@@ -17,10 +17,11 @@ entries() {
   local name
   mkdir -p "$out/there"
   for name in terminal browser files editor; do
-    printf '#!/bin/sh\necho "%s $PWD $*" >>"%s"\nexec foot -o csd.preferred=none -T %s sleep 100\n' \
-      "$name" "$out/launched" "$name" >"$out/bin/omarchy-launch-$name"
+    printf '#!/bin/sh\necho "%s $PWD $*" >>"$HOME/launched"\nexec foot -o csd.preferred=none -T %s sleep 100\n' \
+      "$name" "$name" >"$out/bin/omarchy-launch-$name"
     [ "$name" != terminal ] || sed -i "s|^exec foot|cd '$out/there'\nexec foot|" "$out/bin/omarchy-launch-$name"
   done
+  mv "$out/bin/omarchy-launch-files" "$out/bin/xdg-open"
   chmod +x "$out/bin/"*
 }
 
@@ -37,12 +38,12 @@ super() {
 # nothing runs on: what was pressed had its effect, or none, by now
 started() { # what, how many launches there are to be
   local what=$1 n=$2
-  holds "$what" eval "[ \"\$(wc -l <'$out/launched')\" = $n ]"
+  holds "$what" eval "[ \"\$(wc -l <'$dir/home/launched')\" = $n ]"
 }
 parked() { [[ "$(plane)" == *"| $1 parked "* ]]; }
 
 part_keys() {
-  : >"$out/launched"
+  : >"$dir/home/launched"
   export PATH="$out/bin:$PATH"
   run --do 'app.start test-listen'
   until_ "the listener" "slab.1 running"
@@ -56,7 +57,7 @@ part_keys() {
 
   super Return
   started "Super+Enter starts a terminal" 1
-  grep -qE '^terminal .* --(dir|pid)=' "$out/launched" || fail "no folder asked: $(cat "$out/launched")"
+  grep -qE '^terminal .* --(dir|pid)=' "$dir/home/launched" || fail "no folder asked: $(cat "$dir/home/launched")"
   until_ "a terminal on the plane, with the keys" " keys=slab.2 "
   settle
   # minimised, and back: the keys go to the listener meanwhile
@@ -81,7 +82,7 @@ part_keys() {
   press -M logo -k Return -m logo
   started "a second terminal" 2
   # the first one's shell went elsewhere: the second starts there (by the folder, or by the window's process)
-  grep -qE " $out/there |--pid=" <<<"$(tail -1 "$out/launched")" || fail "not in the folder of the terminal in use: $(tail -1 "$out/launched")"
+  grep -qE " $out/there |--pid=" <<<"$(tail -1 "$dir/home/launched")" || fail "not in the folder of the terminal in use: $(tail -1 "$dir/home/launched")"
   until_ "a second terminal" " keys=slab.3 "
   settle
   super shift b
@@ -129,4 +130,29 @@ part_keys() {
   [ "$(plane)" = "$before" ] || fail "with no app in use something happened: $(plane)"
 }
 
-checks superkeys "$@" -- keys
+# an app that fills the view does not hide one started over it
+part_filled() {
+  export PATH="$out/bin:$PATH"
+  run --do 'app.start test-listen'
+  until_ "the listener" "slab.1 running"
+  settle
+  local x y
+  read -r x y <<<"$(on1 100 100)"
+  click "$x" "$y"
+  until_ "keys to the listener" " keys=slab.1 "
+  local size
+  size=$(of slab.1 3)x$(of slab.1 4)
+  super f
+  holds "it fills the view" eval '[ "$(of slab.1 3)x$(of slab.1 4)" != "'"$size"'" ]'
+  settle
+  super Return
+  until_ "a terminal over it, with the keys" " keys=slab.2 "
+  settle
+  # as a small one of the shape it keeps
+  holds "the filled one is back in its place" eval '[ "$(of slab.1 3)" = "'"${size%x*}"'" ]'
+  say "plane: $(plane)"
+  grim "$dir/started-over-filled.png"
+  alive
+}
+
+checks superkeys "$@" -- keys filled
