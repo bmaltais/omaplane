@@ -114,6 +114,8 @@ stop() {
   done
   host_end
   ! grep -s 'VUID-\|SYNC-\|Validation \(Error\|Warning\)' "$dir/desk.log" || fail "validation messages"
+  # every desk runs with --check-views: a picture that was not drawn and should have been
+  ! grep -s -m 3 'views differ' "$dir/desk.log" || fail "a view shows a stale picture"
   return 0
 }
 
@@ -247,7 +249,7 @@ run() {
   stop
   : >"$dir/desk.log"
   host_first
-  build/desk --demo-sound --stats --app-wait 2 "${way[@]}" "$@" >"$dir/desk.log" 2>&1 &
+  build/desk --demo-sound --stats --check-views --app-wait 2 "${way[@]}" "$@" >"$dir/desk.log" 2>&1 &
   desk=$!
 }
 # field 1..4 (x, y, width, height) of slab $1

@@ -11,6 +11,9 @@ const FIRST_WORD_MS: u64 = 200
 /// A window that has drawn no frame for this long is not on the screen: its meters rest, ns.
 const UNSEEN_NS: u64 = 1000000000
 
+/// How long an app that drew nothing new waits for its frame's answer, ns.
+const FRAME_OWED: u64 = 16000000
+
 /// Between two tries of a paced window that could not take its picture, ms.
 const PACE_WAIT: i32 = 2
 
@@ -217,6 +220,10 @@ fn live(mut p: Page, o: Opts, move films: Vec<Movie>, jobs: std.sync.Channel<Ico
     let tick: u64 = 0
     // when what the card had no room for is next asked for (0: nothing)
     let again: u64 = 0
+    // when an app that waits for its frame is answered with no picture drawn (0: none does)
+    let owed: u64 = 0
+    // the apps' last change that was answered so
+    let answered: u64 = 0
     // processor time spent on the apps' pictures since the last frame that showed one, ns
     let spent: u64 = 0
     let ev = outside.Event { kind: 0, key: 0, ch: 0, code: 0, mods: 0, x: 0.0, y: 0.0 }
@@ -230,7 +237,7 @@ fn live(mut p: Page, o: Opts, move films: Vec<Movie>, jobs: std.sync.Channel<Ico
             for due in [p.v.pointing.due, p.menu_deadline(), p.v.dnd.due, p.hud_deadline(), p.v.overview.due, unseen] { next = sooner(next, due) }
         }
         p.turn_to(p.keys_at)
-        for due in [p.sharp.due, p.plane.feed_due(), turning, again, written.due(), p.reopen_due(), if scripted { 0u64 } else { p.restarting.due }] { next = sooner(next, due) }
+        for due in [p.sharp.due, p.plane.feed_due(), turning, again, owed, written.due(), p.reopen_due(), if scripted { 0u64 } else { p.restarting.due }] { next = sooner(next, due) }
         // a closed console holds no connection to the players, and no app's column
         if !p.plane.console_open() && p.mixer.holds() {
             p.mixer.shut()
@@ -274,7 +281,7 @@ fn live(mut p: Page, o: Opts, move films: Vec<Movie>, jobs: std.sync.Channel<Ico
         if tick != 0 && std.perf.now_ns() >= tick {
             tick = 0
             p.tick_apps()
-            if p.stale() { p.others_settle(.All) }
+            if p.stale() { p.others_settle() }
         }
         if p.heard.redial != 0 && std.perf.now_ns() >= p.heard.redial {
             p.heard.redial = 0
@@ -282,16 +289,12 @@ fn live(mut p: Page, o: Opts, move films: Vec<Movie>, jobs: std.sync.Channel<Ico
         }
         if !filming && meters != 0 && std.perf.now_ns() >= meters {
             if p.mixer.demo { p.plane.model.clock += 1.0 / METER_HZ } else { p.show_levels() }
-            p.v.ink_old = true
-            p.views[p.keys_at].dirty = true
-            p.others_mark(.Ink)
             meters = 0
         }
         if !filming && turning != 0 && std.perf.now_ns() >= turning {
             let now = std.perf.now_ns()
             p.step_things(std.f32.min((now - p.moved_at).to_f32() / 1000000000.0, std.f32.max(2.0 * beat.to_f32() / 1000000000.0, 0.05)))
             p.moved_at = now
-            p.things_mark()
             turning = 0
             turned = true
         }
@@ -320,7 +323,6 @@ fn live(mut p: Page, o: Opts, move films: Vec<Movie>, jobs: std.sync.Channel<Ico
         }
         p.turn_to(of ?? p.keys_at)
         let at = p.at
-        let was = p.plane.model
         let seat = p.v.seat
         let kind = if of.is_none() { outside.TIMER } else { ev.kind }
         if kind == outside.CLOSE && p.views.len() < 2 {
@@ -395,6 +397,8 @@ fn live(mut p: Page, o: Opts, move films: Vec<Movie>, jobs: std.sync.Channel<Ico
             p.clip_in(win)
         } else if kind == outside.FRAME {
             p.views[at].waiting = false
+            // covered until now: apps that only it shows have not been told to go on
+            if p.views[at].unseen && p.plane.pending { p.views[at].dirty = true }
             if p.views[at].steady == 0 { p.views[at].steady = std.perf.now_ns() }
             if times && p.v.pointing.drawn != 0 {
                 let lag = (std.perf.now_ns() - p.v.pointing.drawn) / 1000
@@ -403,17 +407,11 @@ fn live(mut p: Page, o: Opts, move films: Vec<Movie>, jobs: std.sync.Channel<Ico
                 p.v.pointing.drawn = 0
             }
         } else if of.is_some() {
-            let keys_were = p.keys_at
             if ev.window != 0 {
                 if kind == outside.KEY || kind == outside.KEY_UP || kind == outside.MODS || kind == outside.DOWN || kind == outside.RIGHT_DOWN { p.keys_to(at) }
                 if kind == outside.MOTION || kind == outside.DOWN { pointer = ev.window }
             }
             let t0 = std.perf.now_ns()
-            // set by what goes to an app and leaves the plane as it was (hands.blood)
-            p.v.hands.took = false
-            // things that were old before the event are not its doing: a window that gets no frames keeps them old
-            // for hours, and each event would have the other views build all they show anew
-            let waited = std.mem.replace(mut p.v.things_old, false)
             // a film's input is its script's: the person's is not heard, only the apps
             if !scripted || kind == outside.WATCHED || kind == outside.CLIP { p.window_event(win, ev)? }
             if kind == outside.WATCHED { spent += std.perf.now_ns() - t0 }
@@ -425,8 +423,6 @@ fn live(mut p: Page, o: Opts, move films: Vec<Movie>, jobs: std.sync.Channel<Ico
                 p.lay_down(false)
                 p.views[at].dirty = true
             }
-            if (p.views.len() > 1 || p.eyeing()) && kind != outside.TIMER && p.touched_plane(kind, was, p.v.hands.took && keys_were == p.keys_at) is .Some(what) { p.others_mark(what) }
-            if waited { p.v.things_old = true }
         }
         p.plane.far_mind()
         p.turn_to(p.keys_at)
@@ -470,10 +466,12 @@ fn live(mut p: Page, o: Opts, move films: Vec<Movie>, jobs: std.sync.Channel<Ico
             p.inside_mind()
             p.large_mind()
             p.clock_mind()
+            let _ = p.look_anew()
             p.hud_mind()
             p.clock_arm()
             p.overview_mind()
-            if p.changed(was, if i == at { seat } else { p.v.seat }) || p.stale() || p.v.apps_old { p.views[i].dirty = true }
+            p.v.rows_new = false
+            if p.changed(if i == at { seat } else { p.v.seat }) || p.stale() || p.v.apps_old { p.views[i].dirty = true }
             let unseen = p.views[i].look_unseen(std.perf.now_ns())
             if !unseen && p.console_in_view() { heard = true }
             if !unseen && p.v.hud.open == .Some(desk.hud.SOUND) { listening = true }
@@ -483,6 +481,19 @@ fn live(mut p: Page, o: Opts, move films: Vec<Movie>, jobs: std.sync.Channel<Ico
             if !p.views[i].waiting { free = true }
         }
         p.turn_to(p.keys_at)
+        // a frame an app waits for where nothing is drawn (it drew nothing new) is answered a screen's turn later,
+        // once: what is only in a view with a picture to come waits for that picture
+        if !p.plane.pending || p.plane.seen == answered {
+            owed = 0
+        } else if owed == 0 {
+            owed = std.perf.now_ns() + FRAME_OWED
+        } else if std.perf.now_ns() >= owed {
+            owed = 0
+            answered = p.plane.seen
+            let rested = p.in_sight_at_rest()
+            let seen = p.in_sight_anywhere()
+            p.plane.shown(rested, move seen)
+        }
         // what the film's own view sees counts too
         if p.eyeing() {
             if p.rec.heard { heard = true }
@@ -594,7 +605,7 @@ fn live(mut p: Page, o: Opts, move films: Vec<Movie>, jobs: std.sync.Channel<Ico
                     }
                     turned = false
                     // every picture and whose it is (tools/measure.py: the dragged window and the typing)
-                    if times { std.sys.Stdio.write_out("picture: processor ${(std.perf.now_ns() - now) / 1000} us, window $n\n")? }
+                    if times { std.sys.Stdio.write_out("picture: processor ${(std.perf.now_ns() - now) / 1000} us, card ${engine.ffi.Gpu.time(g) / 1000} us, window $n\n")? }
                     if p.v.pointing.moved != 0 {
                         p.v.pointing.drawn = p.v.pointing.newest
                         p.v.pointing.drawn_first = p.v.pointing.moved
@@ -632,7 +643,6 @@ fn live(mut p: Page, o: Opts, move films: Vec<Movie>, jobs: std.sync.Channel<Ico
                         p.front_done()?
                         // what they changed is drawn next
                         if p.stale() || p.v.apps_old { p.views[p.at].dirty = true }
-                        p.others_old()
                     }
                 } else if drawn == 2 {
                     held_back = true
@@ -644,6 +654,7 @@ fn live(mut p: Page, o: Opts, move films: Vec<Movie>, jobs: std.sync.Channel<Ico
             p.turn_to(p.keys_at)
             // the film's own view after the person's
             p.eye_turn(g, stats)?
+            if o.check_views && !filming { p.check_views() }
         }
         if again == 0 && g != 0 && engine.ffi.Gpu.short(g) { again = std.perf.now_ns() + RETRY_PERIOD }
         p.plane.note_places()
@@ -689,7 +700,6 @@ fn Page.open_views(mut p: Page, win: u64, all: bool) needs { outside.Win } {
     for s in screens {
         let n = outside.Win.add(win, p.v.w, p.v.h, s.name, true)
         if n == 0 { continue }
-        // the first view is the one at hand, so a blank holds its place
         let seat = p.seat_of(s.name)
         // the first view is the one at hand, so a blank holds its place
         if p.views.is_empty() {
@@ -710,28 +720,21 @@ fn Page.open_views(mut p: Page, win: u64, all: bool) needs { outside.Win } {
     p.see_away()
 }
 
-/// What an event of kind `kind` may have changed of the plane, and not of this view alone; none: nothing.
-/// `took`: it was an app's, not the desk's.
-fn Page.touched_plane(p: Page, kind: u32, was: desk.scene.Model, took: bool) -> Option<Old> {
-    if kind == outside.FRAME { return .None }
-    for i in 0..desk.scene.SLOTS { if p.plane.model.v[i] != was.v[i] { return .Some(.All) } }
-    if !took {
-        if kind == outside.DOWN || kind == outside.UP || kind == outside.RIGHT_DOWN || kind == outside.RIGHT_UP || kind == outside.BUTTON_DOWN || kind == outside.BUTTON_UP || kind == outside.KEY { return .Some(.All) }
-        // a window dragged or sized by the pointer's motion: the trays see that for themselves
-        if kind == outside.MOTION && (p.v.hands.hold is .Move || p.v.hands.hold is .Size) { return .Some(.Moved) }
-        if !(p.v.hands.hold is .Nothing) || !(p.v.grip is .Nothing) || p.v.drag is .Turn(_) || p.v.drag is .Slide(_) { return .Some(.All) }
+/// Each view that has nothing to draw is built anew and held against what it sent (`--check-views`).
+fn Page.check_views(mut p: Page) needs { std.sys.Stdio, engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+    for i in 0..p.views.len() {
+        p.turn_to(i)
+        if !p.views[i].dirty && !p.stale() && !p.v.apps_old && !p.v.map_old && !p.moving() && !p.look_anew() { p.check_view() }
     }
-    // the things as they stand, unless a new mesh waits here too
-    if p.v.things_old { return .Some(if p.v.parts_old || p.v.solid_old { .All } else { .Things }) }
-    .None
+    p.turn_to(p.keys_at)
 }
 
 /// The apps are heard by the view with the keyboard, which new ones open beside, and then by the rest.
 fn Page.apps_heard(mut p: Page, g: u64) needs { engine.ffi.Shows, engine.ffi.Imports, host.wire.Wire, host.wire.Server, std.sys.Fs, launch.Posix, std.os.Libc, desk.ffi.Proc } {
     let back = p.at
     p.turn_to(p.keys_at)
-    let what = p.sync_apps(g)
-    p.others_settle(what)
+    p.sync_apps(g)
+    p.others_settle()
     p.turn_to(back)
 }
 

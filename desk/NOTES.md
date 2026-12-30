@@ -1883,6 +1883,35 @@ owner, 2026-12-30): 60 while a thing is
 in hand or entered, while its view moves, for 3 s after, and in a recording or a film. Apps keep their own rate: they
 send a picture only when something in them changed, and none while no view shows them.
 
+## A view draws only when what it shows changed (2026-12-30, step 4.2)
+
+Before, a change told the other views what to build anew (`others_mark`), and a drag or an app's picture drew all of
+them. Now each view takes what it is about to show of the shared things as plain values (`Showing`,
+`showing.blood`), compares it with what it took last, and builds from that list only. An object counts when its
+outline meets what the view sees, grown by its shadow, a lamp's reach and in Movie the bounced light. The map, dock
+and overview compare the whole plane's places and words. Only the text atlas and the icons are still told (a number).
+`desk --check-views` holds every resting view against a build of all of it.
+
+Three screens of 1920x1080, cameras far apart, RTX 3090 with the desktop on it, Everyday; pictures a second in
+each view, the card's time a second over all three:
+
+| what | before | ms of the card a second | after | ms of the card a second |
+|---|---|---|---|---|
+| a window dragged | 61, 61, 61 | 183 to 207 | 58, 0, 0 | 144 to 183 |
+| an app draws | 20, 20, 20 | 69 to 78 | 20, 0, 0 | 40 to 47 |
+| the cube turns | 20, 0, 0 | 72 | 20, 0, 0 | 67 |
+| the weather moves | 20, 0, 0 | 110 | 21, 0, 0 | 112 |
+| at rest | 0, 0, 0 | 0 | 0, 0, 0 | 0 |
+
+The cube and the weather already cost the others nothing (4.1). A picture of the view that does draw costs what it
+did: 2 to 6 ms of the card, whose clock is low at this load, so it swings.
+
+Three things that only showed here: a window's sync took its bar's keys off and put them back, which looked like a
+change of it (`Plane.shape`); a frame an app waits for where nothing was drawn was answered only because every view
+drew (a resting view's windows are now answered 16 ms later, `FRAME_OWED`); and a held window's tip eased after the
+pointer stopped only because the views kept waking each other, so on one screen it stopped halfway
+(`Plane.following`).
+
 ## Windows that come back where they were (2026-12-30, step 3.4b)
 
 A desk that takes over a host makes each window's slab from the note the last desk left with it (`src/noted.blood`;

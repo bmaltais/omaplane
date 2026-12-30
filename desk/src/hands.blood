@@ -65,8 +65,6 @@ struct Hands {
     hold: Hold = .Nothing
     /// Shift was held as the last left button went down.
     shift: bool = false
-    /// The event at hand was an app's and left the plane as it was (live.blood: `touched_plane`).
-    took: bool = false
     /// All objects as they were when the hand took one: Esc puts them back.
     taken: Vec<Object> = []
     /// The buttons and keys the apps have been told are down.
@@ -374,7 +372,6 @@ fn Page.app_motion(mut p: Page, x: f32, y: f32) -> bool needs { host.wire.Wire, 
         .App { win } => {
             if p.v.dnd.now.is_none() {
                 p.point(win, x, y)
-                p.v.hands.took = true
             }
         }
         .Bar { win, from } => {
@@ -567,7 +564,6 @@ fn Page.app_press(mut p: Page, x: f32, y: f32, code: u32, mods: u32) -> bool nee
     match p.v.hands.hold {
         .App { .. } => {
             p.hand_button(code)
-            p.v.hands.took = true
             return true
         }
         .Move { .. } | .Size { .. } | .Bar { .. } | .Key { .. } | .Spent => { return true }
@@ -578,11 +574,7 @@ fn Page.app_press(mut p: Page, x: f32, y: f32, code: u32, mods: u32) -> bool nee
     if !(p.v.drag is .Free) || (turns && mods & outside.CTRL != 0 && !p.v.of_plane.covered()) { return false }
     match p.under(x, y) {
         .Slab { win, spot: .Window } => {
-            // a press on the window that has the keys already changes nothing on the plane
-            let had = p.v.hands.keys == win
-            let stood = p.plane.stamps(0, [], 0)
             p.pick(win)
-            p.v.hands.took = had && stood == p.plane.stamps(0, [], 0)
             p.point(win, x, y)
             if p.plane.win_of(win) != 0 {
                 p.v.hands.pressed_at = [x, y]
@@ -647,7 +639,6 @@ fn Page.app_release(mut p: Page, x: f32, y: f32, code: u32) -> bool needs { host
     }
     match p.v.hands.hold {
         .App { .. } => {
-            p.v.hands.took = true
             if p.v.hands.buttons.is_empty() {
                 p.v.hands.hold = .Nothing
                 let _ = p.app_motion(x, y)
@@ -698,7 +689,7 @@ fn Page.app_wheel(mut p: Page, across: f32, down: f32, mods: u32) -> bool needs 
     // while an app covers the view there is nothing to zoom: Ctrl goes to it
     if p.plane.apps.is_none() || (mods & outside.CTRL != 0 && !p.v.of_plane.covered()) || !(p.v.drag is .Free) { return false }
     match p.v.hands.hold {
-        .App { .. } => { p.v.hands.took = true }
+        .App { .. } => {}
         .Move { .. } | .Size { .. } | .Bar { .. } | .Key { .. } | .Spent => { return true }
         .Nothing => {
             let x = p.v.at[0]
@@ -745,7 +736,6 @@ fn Page.app_key(mut p: Page, key: u32, code: u32, mods: u32) -> bool needs { hos
     let keys = p.keys_app()
     if keys == 0 { return false }
     if mods & outside.REPEAT != 0 {
-        p.v.hands.took = true
         return true
     }
     let ctrl = mods & outside.CTRL != 0
@@ -768,7 +758,6 @@ fn Page.app_key(mut p: Page, key: u32, code: u32, mods: u32) -> bool needs { hos
         p.v.hands.down.push(code)
         p.plane.command(.Key { code, down: true })
         p.typed_into_app(key)
-        p.v.hands.took = true
     }
     true
 }
@@ -777,7 +766,6 @@ fn Page.app_key_up(mut p: Page, code: u32) needs { host.wire.Wire, host.wire.Ser
     if !p.v.hands.down.contains(code) { return }
     p.v.hands.down.retain { c => c != code }
     p.plane.command(.Key { code, down: false })
-    p.v.hands.took = true
 }
 
 /// A key while no app has the keys: Enter on a focused slab goes into it; the rest is the page's (or its focused
@@ -880,8 +868,8 @@ fn Page.settle_hands(mut p: Page) needs { host.wire.Wire, host.wire.Server } {
     if p.v.hands.over != 0 && p.plane.slab_index(p.v.hands.over).is_none() { p.v.hands.over = 0 }
 }
 
-/// What the apps have new: slabs, pictures, places. Answers how much of the other views is old by it.
-fn Page.sync_apps(mut p: Page, g: u64) -> Old needs { engine.ffi.Shows, engine.ffi.Imports, host.wire.Wire, host.wire.Server, std.sys.Fs, launch.Posix, std.os.Libc, desk.ffi.Proc } {
+/// What the apps have new: slabs, pictures, places. Each view sees for itself what of that it shows.
+fn Page.sync_apps(mut p: Page, g: u64) needs { engine.ffi.Shows, engine.ffi.Imports, host.wire.Wire, host.wire.Server, std.sys.Fs, launch.Posix, std.os.Libc, desk.ffi.Proc } {
     let still = p.view_left_alone()
     // before the windows: one may be of a process just named
     p.plane.hear_starts()
@@ -889,18 +877,13 @@ fn Page.sync_apps(mut p: Page, g: u64) -> Old needs { engine.ffi.Shows, engine.f
     let back = p.plane.come_back()
     let changed = p.plane.sync(p.v.of_plane, g, p.middle(), p.aspect())
     if !back.is_empty() { changed.solid = true }
-    // a new picture and no more moves nothing on the plane and writes nothing
-    let shapes = changed.words || changed.solid || changed.arrived || !p.plane.asked.is_empty() || !p.plane.called.is_empty() || !p.plane.dragged.is_empty()
-    p.v.map_old = true
     // a new window is not to open unseen under the large one
     if changed.arrived { let _ = p.restore_large() }
-    if changed.words { p.v.ink_old = true }
     if changed.solid {
         p.slabs_moved()
         p.settle_hands()
         p.aim_again()
     }
-    if changed.quads { p.v.apps_old = true }
     // after what arrived has had the view to itself: these are as they were
     p.settle_back(move back)
     p.settle_large()
@@ -909,7 +892,6 @@ fn Page.sync_apps(mut p: Page, g: u64) -> Old needs { engine.ffi.Shows, engine.f
     p.tell_keys()
     p.frame_first()
     p.serve_wanted(still)
-    if shapes { .All } else { .Pictures }
 }
 
 /// Time has passed: what an app without a window says may be another thing now, or it is to say it at all.
@@ -960,7 +942,7 @@ fn Page.slab_ink(mut p: Page) needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.F
         let part = p.v.parts[i]
         if part.kind != desk.scene.APP { continue }
         let slab = p.plane.slab_index(part.item)
-        if slab is .Some(k) && off == .Some(k) { continue }
+        if (slab is .Some(k) && off == .Some(k)) || p.v.far.contains(part.item) { continue }
         if p.plane.object(part.item).mat {
             let .Some(k) = p.tile_index(part.item) else { continue }
             let level = p.v.scene.slab_level(k)
