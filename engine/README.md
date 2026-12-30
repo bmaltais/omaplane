@@ -1,7 +1,7 @@
 # The engine
 
-The drawing engine of omaplane, a Blood package of its own: a scene in, a picture out, straight on Vulkan. Its users are
-the desk and `../still`, a program that draws one picture with the engine alone.
+The drawing engine of omaplane, a Blood package of its own: a scene in, a picture or a film out, straight on Vulkan. Its
+users are the desk and `../reel`, a program that films one scene with the engine alone.
 
 **It takes** the page's lists (`src/lists.blood`: elements, surfaces, covers, ink), a mesh (`src/mesh.blood`), the
 block of numbers the shaders read (`src/palette.blood` says the places), a camera (`src/geom.blood`), text
@@ -9,11 +9,12 @@ block of numbers the shaders read (`src/palette.blood` says the places), a camer
 and, to draw in a window, the handles of a Wayland surface.
 
 **It gives** that picture on a window's swapchain or read back as pixels, how long the card took, and the parts a
-caller needs beside it: where a ray meets the plane or a model, text shaped and measured, pictures to I420.
+caller needs beside it: where a ray meets the plane or a model, text shaped and measured, pictures to I420,
+drawings blended into one picture and a writer of films (`src/film.blood`).
 
 ## Drawing with it
 
-`../still/src/main.blood` is the whole of it. Under `provide { std.Unsafe }` and then
+`../reel/src/main.blood` is the whole of it. Under `provide { std.Unsafe }` and then
 `provide { engine.ffi.Graphics, engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc }`:
 
 ```
@@ -31,15 +32,40 @@ let light = engine.light.Shading {}                 // `paint` the colour tokens
 let block: Vec<f32> = []
 light.block(mut block, w, h, sc.view, sc.sheets.len())
 let told = engine.scene.Told {}                     // per target: what it was last told
-let _ = sc.send(g, mut ty, mut told, engine.scene.New {}, .Everyday, light.light, in_view, block, false, [], [])
+let _ = sc.send(g, mut ty, mut told, light.light, block, engine.scene.How {})
 let _ = engine.ffi.Gpu.draw(g, red, green, blue)    // behind everything
 engine.ffi.Gpu.read(g, mut rgba)                    // offscreen: the pixels
 engine.ffi.Gpu.close(g)
 ```
 
-Further pictures: change the scene or `sc.view`, pack the block again, and say in `New` what is new. `Gpu.add`,
-`choose` and `remove` draw to more targets. What only the desk uses (`Front`, `Shows`, `Things`, `Imports`)
-stands beside this; `Graphics` provides them all.
+`How {}` is all of it new, the everyday drawing and tiles for what the window sees; name `new`, `drawing`
+(`.Movie`), `in_view` or `covered` where that does not do. Things the sun also sees go in `sc.bodies` and
+`sc.body_boxes`. Further pictures: change the scene or `sc.view`, pack the block again, and say in `How.new` what
+is new (or nothing: all of it goes again). `Gpu.add`, `choose` and `remove` draw to more targets. What only the
+desk uses (`Front`, `Shows`, `Things`, `Imports`) stands beside this; `Graphics` provides them all.
+
+## Saving a film
+
+Also provide `engine.film.Pipes`; `ffmpeg` is what writes. The loop and the world's movement are the caller's.
+
+```
+let out = engine.film.film("a.mp4", w, h, 60)       // h264, bt709, crf 14; w and h even. `still` for one picture
+if !out.is_open() { /* ffmpeg did not start */ }
+let blend = engine.film.Blend {}
+for each picture:
+    blend.start(rgba.len())
+    for i in 0..n:
+        let tap = engine.film.drawing(i, n)         // in the pixel, on the lens, in the shutter's time
+        // move the world to (picture + shutter * tap.moment) / 60 s, and the camera: `view`
+        sc.view = engine.film.tapped(view, tap, w, h, lens, engine.film.depth(sc.w, sc.h, view, sharp_point))
+        // block, send, draw, read(mut rgba) as above
+        blend.add(rgba)
+    blend.mean(mut rgba)                            // the mean in linear light
+    if !out.put(rgba) { /* ffmpeg takes no more */ }
+if !out.close() { /* ffmpeg failed */ }
+```
+
+The writer takes any pictures of one size, drawn or not: blending is not needed to record.
 
 **It may depend on** `thing`, Blood's own `image` and `abi`, and the C libraries `package.blood` names (Vulkan,
 HarfBuzz, FreeType, fontconfig, librsvg, cairo). Nothing else of omaplane: `../desk/tools/blocks.sh` fails on any
@@ -56,6 +82,7 @@ so run it before `blood check` or `blood test`; `../desk/tools/build.sh` does. T
 | File | What |
 |---|---|
 | `src/anim.blood` | movement between states |
+| `src/film.blood` | drawings blended into one picture, and the writer: ffmpeg by a pipe |
 | `src/scene.blood` | what the card draws: faces, dents, bodies, plates, and the tiles |
 | `src/words.blood` | painted shapes and text on those faces |
 | `src/light.blood` | light and materials as plain numbers, and the shaders' block from them |

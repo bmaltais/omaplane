@@ -1,0 +1,115 @@
+/// `reel FILE.mp4` saves the film of scene.blood; `reel FILE.png --at S` the picture at S seconds of it.
+/// `--drawings N` (12) draws each picture N times over: inside the pixel, on the lens and through the time the
+/// shutter is open, blended (engine.film).
+namespace reel.app
+
+const RATE: u64 = 60
+const PICTURES: u64 = 300
+/// How much of a picture's time the shutter is open, and how far the eye moves on the lens, px.
+const SHUTTER: f32 = 0.5
+const LENS: f32 = 5.0
+
+fn save(path: str, at: Option<f32>, drawings: u64) -> bool needs { engine.ffi.Gpu, engine.film.Pipes, engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe, std.sys.Stdio } {
+    // no window: 0 and 0; no components of a front layer
+    let g = engine.ffi.Gpu.open(0, 0, W, H, 0)
+    if g == 0 {
+        std.sys.Stdio.eprintln("reel: no graphics device")
+        return false
+    }
+    let out = if at.is_none() { engine.film.film(path, W, H, RATE) } else { engine.film.still(path, W, H) }
+    if !out.is_open() {
+        std.sys.Stdio.eprintln("reel: ffmpeg could not be started")
+        engine.ffi.Gpu.close(g)
+        return false
+    }
+    let ty = engine.text.Type.new()
+    let sc = engine.scene.Scene.new()
+    // text from outlines, for a view that leans
+    sc.mix = 1.0
+    let shading = shading()
+    let told = engine.scene.Told {}
+    let block: Vec<f32> = []
+    let blend = engine.film.Blend {}
+    let rgba: Vec<u8> = Vec.filled(W.to_u64() * H.to_u64() * 4, 0u8)
+    let canvas = shading.colours[engine.palette.CANVAS.to_u64()]
+    let first: u64 = 0
+    let last: u64 = PICTURES
+    if at is .Some(s) {
+        first = (s * RATE.to_f32()).to_u64()
+        last = first + 1
+    }
+    let ok = true
+    for picture in first..last {
+        if !ok { break }
+        blend.start(rgba.len())
+        for i in 0..drawings {
+            let tap = engine.film.drawing(i, drawings)
+            let t = (picture.to_f32() + SHUTTER * tap.moment) / RATE.to_f32()
+            build(mut sc, mut ty, t)
+            let view = camera(t)
+            // what is at the window's middle stays sharp
+            let middle: [f32; 3] = [(W / 2).to_f32() + view.pan_x, (H / 2).to_f32() + view.pan_y, 0.0]
+            sc.view = engine.film.tapped(view, tap, W, H, LENS, engine.film.depth(sc.w, sc.h, view, middle))
+            shading.block(mut block, sc.w, sc.h, sc.view, sc.sheets.len())
+            let _ = engine.palette.turns(mut block, sc.turns.view_of())
+            let _ = sc.send(g, mut ty, mut told, shading.light, block, engine.scene.How {})
+            if engine.ffi.Gpu.draw(g, canvas[0], canvas[1], canvas[2]) != 1 {
+                std.sys.Stdio.eprintln("reel: the card could not draw picture $picture")
+                ok = false
+                break
+            }
+            engine.ffi.Gpu.read(g, mut rgba)
+            blend.add(rgba)
+        }
+        if !ok { break }
+        blend.mean(mut rgba)
+        if !out.put(rgba) {
+            std.sys.Stdio.eprintln("reel: ffmpeg takes no more")
+            ok = false
+        }
+    }
+    if !out.close() {
+        std.sys.Stdio.eprintln("reel: ffmpeg failed")
+        ok = false
+    }
+    engine.ffi.Gpu.close(g)
+    ok
+}
+
+pub fn main() -> u8 needs { std.sys.Host } {
+    let args = std.os.args()
+    let path: str = ""
+    let at: Option<f32> = .None
+    let drawings: u64 = 12
+    let bad = false
+    let i: u64 = 0
+    while i < args.len() {
+        if args[i] == "--at" && i + 1 < args.len() {
+            i += 1
+            let s = std.num.parse_f32(args[i]) catch { std.Malformed => -1.0f32 }
+            bad = bad || !(s >= 0.0)
+            at = .Some(s)
+        } else if args[i] == "--drawings" && i + 1 < args.len() {
+            i += 1
+            drawings = std.num.parse_u64(args[i]) catch { std.Malformed => 0u64, std.Overflow => 0u64 }
+            bad = bad || drawings == 0 || drawings > 64
+        } else if path.is_empty() && !args[i].starts_with("--") {
+            path = args[i].clone()
+        } else {
+            bad = true
+        }
+        i += 1
+    }
+    if bad || path.is_empty() {
+        std.sys.Stdio.eprintln("reel: FILE.mp4 [--drawings 1..64], or FILE.png --at SECONDS")
+        return 2
+    }
+    let ok = false
+    // `std.Unsafe` is for the engine's files that read and write the C libraries' memory
+    provide { std.Unsafe } {
+        provide { engine.ffi.Graphics, engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, engine.film.Pipes } {
+            ok = save(path, at, drawings)
+        }
+    }
+    if ok { 0 } else { 1 }
+}

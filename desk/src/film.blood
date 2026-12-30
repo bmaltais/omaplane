@@ -10,14 +10,6 @@ const FILM_H: u32 = 1080
 /// Real seconds a film second takes unless `--slow` says: what a picture of 16 drawings needs.
 const SLOW: f32 = 12.0
 
-extern service Pipes {
-    fn popen(@ptr command: [u8], mode: std.ffi.CStr) -> u64 = "popen"
-    fn pclose(file: u64) -> i32 = "pclose"
-    fn fwrite(@ptr from: [u8], size: u64, n: u64, file: u64) -> u64 = "fwrite"
-    fn setenv(name: std.ffi.CStr, @ptr value: [u8], over: i32) -> i32 = "setenv"
-    fn signal(number: i32, handler: u64) -> u64 = "signal"
-}
-
 /// The desk's time, ns: the film's while one is made, else the machine's. What measures how long something
 /// took, and what waits for a real program, asks the machine.
 fn Page.now(p: Page) -> u64 { if p.clock != 0 { p.clock } else { std.perf.now_ns() } }
@@ -52,9 +44,10 @@ struct Movie {
     end: f32
     picture: u64 = 0
     base: u64 = 0
-    /// When the next picture is taken (the machine's ns), and ffmpeg's pipe (0: none yet).
+    /// When the next picture is taken (the machine's ns), ffmpeg (not open: not yet), and the drawings' sum.
     due: u64 = 0
-    pipe: u64 = 0
+    writer: engine.film.Writer = engine.film.Writer {}
+    blend: engine.film.Blend = engine.film.Blend {}
     focus: Way = Way { from: .Named(""), to: .Named("") }
     lens_from: f32 = 0.0
     lens_to: f32 = 0.0
@@ -101,11 +94,9 @@ fn film_of(text: str, move cut: Cut, actions: [desk.act.Spec]) -> Result<Movie, 
 }
 
 /// Before anything is started: the apps learn how slowly the film goes.
-fn Page.film_opens(mut p: Page, f: Movie) needs { Pipes } {
+fn Page.film_opens(mut p: Page, f: Movie) needs { desk.ffi.Proc } {
     let slow = if f.cut.slow > 0.0 { f.cut.slow } else { SLOW }
-    let _ = Pipes.setenv(c"OMAPLANE_SLOW", c_bytes("$slow"), 1)
-    // a writer that is gone ends the film with a word, not the desk with a signal (SIGPIPE, SIG_IGN)
-    let _ = Pipes.signal(13, 1)
+    let _ = desk.ffi.Proc.setenv(engine.film.c_bytes("OMAPLANE_SLOW"), engine.film.c_bytes("$slow"), 1)
 }
 
 /// How long the loop may sleep before the next picture, ms.
@@ -294,10 +285,8 @@ fn Page.film_focus(p: Page, f: Movie, t: f32) -> f32 {
     let e = if f.focus.dur > 0.0 { ease((t - f.focus.t) / f.focus.dur) } else { 1.0 }
     let a = p.film_mark(f.focus.from, middle)
     let b = p.film_mark(f.focus.to, middle)
-    let m = engine.geom.view(p.v.w.to_f32(), p.v.h.to_f32(), v)
-    let w = m[15]
-    for c in 0..3u64 { w += m[4 * c + 3] * (a[c] + (b[c] - a[c]) * e) }
-    std.f32.max(w, 0.05)
+    let at: [f32; 3] = [a[0] + (b[0] - a[0]) * e, a[1] + (b[1] - a[1]) * e, a[2] + (b[2] - a[2]) * e]
+    engine.film.depth(p.v.w.to_f32(), p.v.h.to_f32(), v, at)
 }
 
 /// The script's camera at `t`, if it holds it.
@@ -333,7 +322,7 @@ fn Page.live_turn(mut p: Page, win: u64, mut f: Movie) -> bool needs { std.sys.N
 }
 
 /// Takes the film's next picture; false once the last is taken.
-fn Page.film_picture(mut p: Page, g: u64, win: u64, mut f: Movie) -> bool needs { engine.ffi.Imports, Pipes, std.sys.Net, desk.ffi.Win, host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc, std.sys.Env, engine.ffi.Things, engine.ffi.Front, engine.ffi.Gpu, engine.ffi.Shows, engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe, std.sys.Stdio } fails { std.sys.IoError } {
+fn Page.film_picture(mut p: Page, g: u64, win: u64, mut f: Movie) -> bool needs { engine.ffi.Imports, engine.film.Pipes, std.sys.Net, desk.ffi.Win, host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc, std.sys.Env, engine.ffi.Things, engine.ffi.Front, engine.ffi.Gpu, engine.ffi.Shows, engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe, std.sys.Stdio } fails { std.sys.IoError } {
     let began = std.perf.now_ns()
     if f.base == 0 { f.base = began }
     let rate = f.cut.rate
@@ -381,15 +370,13 @@ fn Page.film_picture(mut p: Page, g: u64, win: u64, mut f: Movie) -> bool needs 
     let n: u64 = if taken && (fine || lens > 0.0 || shutter > 0.0 && (p.moving() || p.things_running() || f.moves(t))) { f.cut.samples } else { 1 }
     let bytes = FILM_W.to_u64() * FILM_H.to_u64() * (f.cut.scale * f.cut.scale).to_u64() * 4
     let rgba: Vec<u8> = Vec.filled(if taken { bytes } else { 0u64 }, 0u8)
-    let sum: Vec<u32> = Vec.filled(if n > 1 { bytes } else { 0u64 }, 0u32)
-    let linear: Vec<u32> = []
-    if n > 1 { for c in 0..256u64 { linear.push((linear_of(c.to_f32() / 255.0) * 65535.0 + 0.5).to_u32()) } }
+    if n > 1 { f.blend.start(bytes) }
     let gone: f32 = 0.0
     // the script's camera lands at each picture, but moves all the same
     let moves = f.moves(t)
     p.v.of_plane.gliding = moves || p.v.camera.moving() || p.flight_moving()
     for i in 0..n {
-        let spot = drawing(i, n)
+        let spot = engine.film.drawing(i, n)
         let moment = shutter * spot.moment
         p.clock = film_ns(f.base, k, rate, moment)
         p.movie_advance((moment - gone) / rate.to_f32())
@@ -397,11 +384,8 @@ fn Page.film_picture(mut p: Page, g: u64, win: u64, mut f: Movie) -> bool needs 
         p.film_view(mut f, t + moment / rate.to_f32())
         let base = p.v.camera.at
         if fine || lens > 0.0 {
-            p.v.camera.at.pixel = [spot.pixel[0] * 2.0 / (FILM_W * f.cut.scale).to_f32(), spot.pixel[1] * 2.0 / (FILM_H * f.cut.scale).to_f32()]
-        }
-        if lens > 0.0 {
-            p.v.camera.at.focus = p.film_focus(f, t)
-            p.v.camera.at.lens = [lens * spot.lens[0], lens * spot.lens[1]]
+            let focus = if lens > 0.0 { p.film_focus(f, t) } else { 0.0f32 }
+            p.v.camera.at = engine.film.tapped(base, spot, FILM_W * f.cut.scale, FILM_H * f.cut.scale, lens, focus)
         }
         if n > 1 {
             p.v.view_old = true
@@ -413,23 +397,22 @@ fn Page.film_picture(mut p: Page, g: u64, win: u64, mut f: Movie) -> bool needs 
             return false
         }
         if taken { engine.ffi.Gpu.read(g, mut rgba) }
-        if n > 1 {
-            for j in 0..bytes { sum[j] += linear[rgba[j].to_u64()] }
-        }
+        if n > 1 { f.blend.add(rgba) }
         p.v.camera.at = base
     }
     if n > 1 {
-        let shown: Vec<u8> = Vec.with_capacity(65536)
-        for c in 0..65536u64 { shown.push((srgb_of(c.to_f32() / 65535.0) * 255.0 + 0.5).to_u8()) }
-        for j in 0..bytes { rgba[j] = shown[(sum[j] / n.to_u32()).to_u64()] }
+        f.blend.mean(mut rgba)
         // what the desk keeps of where things are seen is of the eye itself again
         p.v.view_old = true
         p.v.globals_old = true
         p.send(g)
     }
     if filmed {
-        if f.pipe == 0 { f.pipe = f.writer(f.cut.out, false) }
-        if f.pipe == 0 || Pipes.fwrite(rgba, 1, bytes, f.pipe) != bytes {
+        if !f.writer.is_open() {
+            f.writer = engine.film.film(f.cut.out, FILM_W * f.cut.scale, FILM_H * f.cut.scale, rate)
+            if !f.writer.is_open() { std.sys.Stdio.eprintln("desk: ffmpeg could not be started") }
+        }
+        if !f.writer.put(rgba) {
             std.sys.Stdio.eprintln("desk: ffmpeg takes no more")
             return false
         }
@@ -437,10 +420,10 @@ fn Page.film_picture(mut p: Page, g: u64, win: u64, mut f: Movie) -> bool needs 
         f.spent += std.perf.now_ns() - began
     }
     if !still.is_empty() {
-        let pipe = f.writer(still, true)
-        if pipe != 0 {
-            let _ = Pipes.fwrite(rgba, 1, bytes, pipe)
-            let _ = Pipes.pclose(pipe)
+        let one = engine.film.still(still, FILM_W * f.cut.scale, FILM_H * f.cut.scale)
+        if !one.is_open() { std.sys.Stdio.eprintln("desk: ffmpeg could not be started") } else {
+            let _ = one.put(rgba)
+            let _ = one.close()
             std.sys.Stdio.write_out("still $t s: $still ($n drawings, ${(std.perf.now_ns() - began) / 1000000} ms)\n")?
         }
     }
@@ -473,48 +456,9 @@ fn Movie.moves(f: Movie, t: f32) -> bool {
     false
 }
 
-fn linear_of(c: f32) -> f32 { if c <= 0.04045 { c / 12.92 } else { std.f32.pow((c + 0.055) / 1.055, 2.4) } }
-fn srgb_of(c: f32) -> f32 { if c <= 0.0031308 { c * 12.92 } else { 1.055 * std.f32.pow(c, 1.0 / 2.4) - 0.055 } }
-
-/// Text as C reads it, with its NUL.
-fn c_bytes(text: str) -> Vec<u8> {
-    let out: Vec<u8> = Vec.with_capacity(text.len() + 1)
-    for i in 0..text.len() { out.push(text.byte(i)) }
-    out.push(0u8)
-    out
-}
-
-/// A path as one word of the shell.
-fn shell_word(path: str) -> str {
-    let out: str = "'"
-    for i in 0..path.len() {
-        if path.byte(i) == 39 { out.push("'\\''") } else { out.push(path[i..i + 1]) }
-    }
-    out.push("'")
-    out
-}
-
-/// ffmpeg, taking raw pictures for `out`: a film, or with `still` one picture.
-fn Movie.writer(f: Movie, out: str, still: bool) -> u64 needs { Pipes, std.sys.Stdio } {
-    let s = f.cut.scale
-    let size = "${FILM_W * s}x${FILM_H * s}"
-    let filter = if still { "-frames:v 1" } else {
-        "-vf \"scale=out_color_matrix=bt709:out_range=tv,format=yuv420p,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709\" -c:v libx264 -crf 14 -colorspace bt709 -color_primaries bt709 -color_trc bt709 -color_range tv -movflags +faststart"
-    }
-    let command = "ffmpeg -nostdin -loglevel error -y -f rawvideo -pixel_format rgba -video_size $size -framerate ${f.cut.rate} -i pipe:0 $filter ${shell_word(out)}"
-    let pipe: u64 = 0
-    // -nostdin only says ffmpeg reads no keys: the pictures come by `pipe:0`
-    pipe = Pipes.popen(c_bytes(command), c"w")
-    if pipe == 0 { std.sys.Stdio.eprintln("desk: ffmpeg could not be started") }
-    pipe
-}
-
 /// The film is whole: the writer is waited for, and what it took is said.
-fn Movie.close(mut f: Movie, clock: u64) needs { Pipes, std.sys.Stdio } fails { std.sys.IoError } {
-    if f.pipe != 0 {
-        if Pipes.pclose(f.pipe) != 0 { std.sys.Stdio.eprintln("desk: ffmpeg failed") }
-        f.pipe = 0
-    }
+fn Movie.close(mut f: Movie, clock: u64) needs { engine.film.Pipes, std.sys.Stdio } fails { std.sys.IoError } {
+    if !f.writer.close() { std.sys.Stdio.eprintln("desk: ffmpeg failed") }
     if f.written > 0 {
         std.sys.Stdio.write_out("film: ${f.cut.out}, ${f.written} pictures, ${f.spent / f.written / 1000000} ms each, ${f.late} took longer than their share\n")?
     }
