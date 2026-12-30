@@ -1,14 +1,22 @@
 /// The window layer alone, for checks (`--windows-demo`, tools/screens.sh): a grey window full screen on each
 /// screen, closed when its screen goes and opened again when it comes back, and later a second one over the first.
 /// What the windows hear is said with their numbers. It ends by itself.
+///
+/// With `OMAPLANE_DEMO_CARD` the graphics card draws them, a paced target a window (`Gpu.paced`), each when its
+/// frame is due; the covered one is drawn at every turn all the same, which must not hold up the others.
 namespace desk.app
 
 const DEMO_NS: u64 = 16000000000
 const COVER_AFTER_NS: u64 = 11000000000
 
-struct DemoWindow { n: u32, screen: str, frames: u64 = 0 }
+/// `target`: the card's for it, 0 none; `due`: a picture is to be drawn; `pushed`: one is, frame or no frame.
+struct DemoWindow { n: u32, screen: str, frames: u64 = 0, target: u32 = 0, due: bool = false, pushed: bool = false }
 
-fn windows_demo() needs { desk.ffi.Win, std.sys.Stdio } fails { std.sys.IoError } {
+/// The card's answers over the whole run: not ready, failed, and the longest a draw took, us.
+struct DemoCard { on: bool, g: u64 = 0, unready: u64 = 0, failed: u64 = 0, longest: u64 = 0, pictures: u64 = 0 }
+
+fn windows_demo() needs { desk.ffi.Win, desk.ffi.Gpu, std.sys.Env, std.sys.Stdio } fails { std.sys.IoError } {
+    let card = DemoCard { on: std.sys.Env.var("OMAPLANE_DEMO_CARD") is .Some(_) }
     let win = desk.ffi.Win.open(640, 360)
     if win == 0 {
         std.sys.Stdio.eprintln("no Wayland compositor")
@@ -22,25 +30,36 @@ fn windows_demo() needs { desk.ffi.Win, std.sys.Stdio } fails { std.sys.IoError 
     let covered = false
     let ev = desk.ffi.Event { kind: 0, key: 0, ch: 0, code: 0, mods: 0, x: 0.0, y: 0.0 }
     while std.perf.now_ns() < began + DEMO_NS {
-        desk.ffi.Win.next(win, 100, mut ev)
+        let waits = false
+        for i in 0..shown.len() { if shown[i].due || shown[i].pushed { waits = true } }
+        desk.ffi.Win.next(win, if waits { 4 } else { 100 }, mut ev)
         let kind = ev.kind
-        if kind == desk.ffi.SCREENS { demo_screens(win, mut shown)? }
+        if kind == desk.ffi.SCREENS { demo_screens(win, card.g, mut shown)? }
         for i in 0..shown.len() {
             let n = shown[i].n
             if n != ev.window { continue }
             if kind == desk.ffi.SIZE {
                 std.sys.Stdio.write_out("window $n size ${ev.x.to_u32()}x${ev.y.to_u32()}\n")?
-                desk.ffi.Win.frame_of(win, n)
-                desk.ffi.Win.paint(win, n, 60u8 + (n % 8).to_u8() * 20)
+                if card.on {
+                    demo_target(win, mut card, mut shown, i, ev.x.to_u32(), ev.y.to_u32())?
+                } else {
+                    desk.ffi.Win.frame_of(win, n)
+                    desk.ffi.Win.paint(win, n, 60u8 + (n % 8).to_u8() * 20)
+                }
             } else if kind == desk.ffi.FRAME {
-                shown[i].frames += 1
-                desk.ffi.Win.frame_of(win, n)
-                desk.ffi.Win.paint(win, n, 0u8)
+                if card.on {
+                    shown[i].due = true
+                } else {
+                    shown[i].frames += 1
+                    desk.ffi.Win.frame_of(win, n)
+                    desk.ffi.Win.paint(win, n, 0u8)
+                }
             } else {
                 let what = if kind == desk.ffi.MOTION { "motion" } else if kind == desk.ffi.LEAVE { "leave" } else if kind == desk.ffi.DOWN { "down" } else if kind == desk.ffi.UP { "up" } else if kind == desk.ffi.CLOSE { "close" } else if kind == desk.ffi.SCALE { "scale" } else { "event $kind" }
                 std.sys.Stdio.write_out("$what: window $n at ${ev.x.to_i32()},${ev.y.to_i32()}\n")?
             }
         }
+        for i in 0..shown.len() { demo_draw(win, mut card, mut shown, i) }
         let now = std.perf.now_ns()
         if now >= began + second * 1000000000 {
             let line: str = ""
@@ -56,19 +75,69 @@ fn windows_demo() needs { desk.ffi.Win, std.sys.Stdio } fails { std.sys.IoError 
             let screen = shown[0].screen.clone()
             let n = desk.ffi.Win.add(win, 640, 360, screen, true)
             std.sys.Stdio.write_out("window $n covers $screen\n")?
+            if card.on { shown[0].pushed = true }
             shown.push(DemoWindow { n, screen })
         }
+    }
+    if card.g != 0 {
+        let pictures = card.pictures
+        let unready = card.unready
+        let failed = card.failed
+        let longest = card.longest
+        std.sys.Stdio.write_out("card: $pictures pictures, $unready times not ready, $failed failed, longest draw $longest us\n")?
+        desk.ffi.Gpu.close(card.g)
+    }
+}
+
+/// A target for window `i` at the size it now has: the card's first with the card.
+fn demo_target(win: u64, mut card: DemoCard, mut shown: Vec<DemoWindow>, i: u64, w: u32, h: u32) needs { desk.ffi.Win, desk.ffi.Gpu, std.sys.Stdio } fails { std.sys.IoError } {
+    let n = shown[i].n
+    let surface = desk.ffi.Win.surface_of(win, n)
+    if card.g == 0 {
+        card.g = desk.ffi.Gpu.open(desk.ffi.Win.display(win), surface, w, h)
+        if card.g != 0 { shown[i].target = 1 }
+    } else if shown[i].target == 0 {
+        shown[i].target = desk.ffi.Gpu.add(card.g, desk.ffi.Win.display(win), surface, w, h)
+    } else if desk.ffi.Gpu.choose(card.g, shown[i].target) {
+        let _ = desk.ffi.Gpu.resize(card.g, w, h)
+    }
+    let target = shown[i].target
+    if desk.ffi.Gpu.choose(card.g, target) && !desk.ffi.Gpu.paced(card.g, true) { card.failed += 1 }
+    std.sys.Stdio.write_out("window $n is target $target\n")?
+    shown[i].due = true
+}
+
+/// Window `i`'s picture, when one is due and the card can take it now.
+fn demo_draw(win: u64, mut card: DemoCard, mut shown: Vec<DemoWindow>, i: u64) needs { desk.ffi.Win, desk.ffi.Gpu } {
+    if shown[i].target == 0 || !(shown[i].due || shown[i].pushed) { return }
+    if !desk.ffi.Gpu.choose(card.g, shown[i].target) { return }
+    // it goes out with the picture's present
+    desk.ffi.Win.frame_of(win, shown[i].n)
+    let shade = (card.pictures % 100).to_f32() / 200.0
+    let from = std.perf.now_ns()
+    let answer = desk.ffi.Gpu.draw(card.g, 0.2 + shade, 0.3, 0.2 + 0.1 * (shown[i].n % 4).to_f32())
+    card.longest = std.num.max(card.longest, (std.perf.now_ns() - from) / 1000)
+    if answer == 1 {
+        shown[i].due = false
+        shown[i].frames += 1
+        card.pictures += 1
+    } else if answer == 2 {
+        card.unready += 1
+    } else {
+        card.failed += 1
     }
 }
 
 /// A window for each screen that has none, and none for a screen that is gone.
-fn demo_screens(win: u64, mut shown: Vec<DemoWindow>) needs { desk.ffi.Win, std.sys.Stdio } fails { std.sys.IoError } {
+fn demo_screens(win: u64, g: u64, mut shown: Vec<DemoWindow>) needs { desk.ffi.Win, desk.ffi.Gpu, std.sys.Stdio } fails { std.sys.IoError } {
     let screens = desk.ffi.Win.screens(win)
     std.sys.Stdio.write_out("screens: ${desk.ffi.screens_line(screens)}\n")?
     let names: Vec<str> = []
     for i in 0..screens.len() { names.push(screens[i].name.clone()) }
     for i in 0..shown.len() {
         if names.contains(shown[i].screen) { continue }
+        // the card's surface goes before the window it shows
+        if g != 0 { desk.ffi.Gpu.remove(g, shown[i].target) }
         desk.ffi.Win.close(win, shown[i].n)
         std.sys.Stdio.write_out("window ${shown[i].n} closed: ${shown[i].screen} is gone\n")?
     }

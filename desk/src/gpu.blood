@@ -44,12 +44,15 @@ pub service Gpu {
     /// Glyph outlines: words written from word `at` of the curve or band buffer (16 MiB each).
     fn curves(g: u64, at: u32, data: [f32])
     fn bands(g: u64, at: u32, data: [u32])
-    /// 1 drawn (and presented, with a window), 0 nothing could be drawn now
+    /// 1 drawn (and presented, with a window), 0 nothing could be drawn now, 2 (a `paced` target alone) not now:
+    /// its last picture is still being drawn or the compositor has given none back, and nothing was done
     fn draw(g: u64, r: f32, gr: f32, b: f32) -> u32
-    /// The same without waiting for the window: 2 when the chosen target cannot take a picture now (its last one
-    /// is still being drawn, or the compositor has given none back), and nothing was done. For a loop that draws
-    /// several windows, each when its frame is due.
-    fn draw_now(g: u64, r: f32, gr: f32, b: f32) -> u32
+    /// For a loop that draws several windows, each when its frame is due (`on`): nothing about the chosen target
+    /// waits for its window. `draw` answers 2 where it would have waited, and a picture goes out at once, taking
+    /// the place of one not yet shown (MAILBOX), so the caller sets the pace by the window's frames. Without it
+    /// (the start) a picture is shown a refresh, and for a window that is not shown the driver waits in `draw`
+    /// until it is, with everything else. False, and it stays as it was, when the window cannot do this.
+    fn paced(g: u64, on: bool) -> bool
     /// Another target, for the window `wl_surface` (0: offscreen) of `w` by `h`: its number, never given before;
     /// 0 when there is no room, or `open` was offscreen and this is a window. The chosen one stays chosen.
     fn add(g: u64, display: u64, wl_surface: u64, w: u32, h: u32) -> u32
@@ -159,15 +162,15 @@ pub layer Gpu.Vulkan: Gpu needs { Vk, VkDmabuf, Mem, std.sys.Stdio, std.Unsafe }
     }
     fn draw(g: u64, r: f32, gr: f32, b: f32) -> u32 {
         let .Some(c) = std.hot.try_box_take<Card>(g) else { return 0 }
-        let drawn = c.draw([r, gr, b, 1.0], true)
+        let drawn = c.draw([r, gr, b, 1.0])
         let _ = std.hot.try_box_put(g, move c)
         drawn
     }
-    fn draw_now(g: u64, r: f32, gr: f32, b: f32) -> u32 {
-        let .Some(c) = std.hot.try_box_take<Card>(g) else { return 0 }
-        let drawn = c.draw([r, gr, b, 1.0], false)
+    fn paced(g: u64, on: bool) -> bool {
+        let .Some(c) = std.hot.try_box_take<Card>(g) else { return false }
+        let ok = c.set_paced(on)
         let _ = std.hot.try_box_put(g, move c)
-        drawn
+        ok
     }
     fn add(g: u64, display: u64, wl_surface: u64, w: u32, h: u32) -> u32 {
         let .Some(c) = std.hot.try_box_take<Card>(g) else { return 0 }
@@ -1180,7 +1183,28 @@ fn Card.resize(mut c: Card, w: u32, h: u32) -> bool needs { Vk, Mem, std.sys.Std
     true
 }
 
-/// Three pictures or more, shown one a refresh (FIFO). False when there is no room; the old one is gone then.
+/// `Gpu.paced`.
+fn Card.set_paced(mut c: Card, on: bool) -> bool needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
+    if on == c.t.paced { return true }
+    if on && c.t.surface != 0 && !c.mailbox() { return false }
+    c.t.paced = on
+    // the next picture makes the swapchain anew
+    c.t.stale = c.t.wl_surface != 0
+    true
+}
+
+/// Whether the target's surface takes pictures without holding them a refresh each (MAILBOX, 1).
+fn Card.mailbox(c: Card) -> bool needs { Vk, Mem, std.Unsafe } {
+    reset(c.pad)
+    let count: u32 = 16
+    let list = space(c.pad, 16 * 4)
+    let got = Vk.surface_present_modes(c.physical, c.t.surface, mut count, list)
+    if got < 0 { return false }
+    for i in 0..count.to_u64() { if read_u32(list + i * 4) == 1 { return true } }
+    false
+}
+
+/// Three pictures or more, shown one a refresh (FIFO), or for a paced target the newest at each refresh. False when there is no room; the old one is gone then.
 fn Card.make_swapchain(mut c: Card) -> bool needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
     reset(c.pad)
     let out = space(c.pad, std.mem.size_of<SurfaceCapabilities>())
@@ -1195,7 +1219,7 @@ fn Card.make_swapchain(mut c: Card) -> bool needs { Vk, Mem, std.sys.Stdio, std.
     let info = keep(c.pad, SwapchainCreateInfo {
         sType: 1000001000, pNext: 0, flags: 0, surface: c.t.surface, minImageCount: count, imageFormat: c.format, imageColorSpace: 0
         imageExtent: [c.t.w, c.t.h], imageArrayLayers: 1, imageUsage: 16, imageSharingMode: 0, queueFamilyIndexCount: 0
-        pQueueFamilyIndices: 0, preTransform: caps.currentTransform, compositeAlpha: 1, presentMode: 2, clipped: 1, oldSwapchain: old
+        pQueueFamilyIndices: 0, preTransform: caps.currentTransform, compositeAlpha: 1, presentMode: if c.t.paced { 1 } else { 2 }, clipped: 1, oldSwapchain: old
     })
     let new: u64 = 0
     let result = c.vk_swapchain(info, mut new)
@@ -1609,9 +1633,9 @@ fn Card.outdated(mut c: Card, result: i32) -> bool {
 }
 
 /// Draws, and presents in a window. When the surface or its swapchain no longer serves, they are made again
-/// and the picture drawn once more. 1 drawn, 0 nothing could be drawn, 2 not now and `wait` was not asked for
-/// (`Gpu.draw_now`).
-fn Card.draw(mut c: Card, canvas: [f32; 4], wait: bool) -> u32 needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
+/// and the picture drawn once more. `Gpu.draw`'s answers.
+fn Card.draw(mut c: Card, canvas: [f32; 4]) -> u32 needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
+    let wait = !c.t.paced
     if !wait && c.busy() { return 2 }
     c.idle()
     if c.t.wl_surface == 0 {

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # The window layer with several screens, in a hidden sway with three: a window on each, closed with its screen and
-# opened again with it, and the pointer from one to the next with the button held. No graphics card. About 20 s.
+# opened again with it, and the pointer from one to the next with the button held. About 20 s a run: one without
+# the graphics card, one with a card drawing all the windows (a target each).
 #   tools/screens.sh [LOG]
 set -euo pipefail
 cd "$(dirname "$0")/.."
@@ -8,7 +9,9 @@ if [ -z "${OMAPLANE_HEADLESS:-}" ]; then
   [ -x build/desk ] || tools/build.sh
   mkdir -p build/screens
   clang -O1 -I c/gen tools/pointer.c c/gen/wlr-virtual-pointer-protocol.c -lwayland-client -o build/screens/pointer
-  exec timeout 60 tools/headless.sh tools/screens.sh "$@"
+  timeout 60 tools/headless.sh tools/screens.sh "$@"
+  OMAPLANE_DEMO_CARD=1 timeout 60 tools/headless.sh tools/screens.sh "${1:-build/screens/log}.card"
+  exit
 fi
 log=${1:-build/screens/log}
 SWAYSOCK=$(find "$OMAPLANE_HEADLESS" -maxdepth 1 -type s -name 'sway-ipc.*' | head -1)
@@ -42,5 +45,13 @@ expect 'closed: HEADLESS-2 is gone'
 [ "$(grep -c 'size 1920x1080' "$log")" -ge 4 ] || { echo "screens: windows not full screen"; failed=1; }
 expect '^down: window'
 expect '^up: window'
-[ "$failed" = 0 ] && echo "screens: ok"
+if [ -n "${OMAPLANE_DEMO_CARD:-}" ]; then
+  expect '^window . is target [1-9]'
+  grep -q 'is target 0' "$log" && { echo "screens: a window without a target"; failed=1; }
+  expect ' 0 failed'
+  # the covered window, pushed all the while, holds up none of the others (a wide limit: the machine is shared)
+  others=$(grep '^frames in second 15:' "$log" | grep -o '[0-9]*([A-Z0-9-]*)=[0-9]*' | sed 1d)
+  [ "$(echo "$others" | awk -F= '$2 >= 10' | wc -l)" = 3 ] || { echo "screens: held up: $others"; failed=1; }
+fi
+[ "$failed" = 0 ] && echo "screens: ok${OMAPLANE_DEMO_CARD:+ with the card}"
 exit "$failed"
