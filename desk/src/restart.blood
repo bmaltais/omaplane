@@ -1,0 +1,347 @@
+/// *Restart omaplane*, and what the person is told about versions. A restart is this process replaced by the
+/// program file as it now lies where we were started from: the apps' host goes on meanwhile, and the new desk takes
+/// it up again (`--restarted HOST`). The notices are a card that takes clicks only, so that nothing typed answers
+/// them.
+namespace desk.app
+
+/// What a program says to `--words`, before its version of the words to a host.
+pub const WORDS_SAID: str = "omaplane words "
+/// The `closing.of` of a notice: no object's number.
+const NOTICE: u32 = 4294967295
+const NEWER: u32 = 1
+const OLDER: u32 = 2
+/// How often the program file is looked at, and for how long it must be still, ms.
+const LOOK_EVERY_MS: u64 = 60000
+const LOOK_STILL_MS: u64 = 5000
+/// How long a new program has to say its words, ms.
+const WORDS_MS: u32 = 3000
+/// How long a restarted desk looks for the host it left, ns.
+const AFTER_RESTART_NS: u64 = 1000000000
+/// Arguments of one start only, each with its value.
+const ONCE: [str; 13] = ["--restarted", "--do", "--app", "--keys", "--window", "--view", "--tilt", "--look", "--turn", "--hover", "--press", "--focus", "--say"]
+
+/// How the program file is watched, and what a restart is to do.
+struct Restart {
+    /// The path we were started from, the name we were called by, the arguments to start with again, and the
+    /// environment as it was.
+    from: str = ""
+    called: str = ""
+    args: Vec<str> = []
+    env: Vec<str> = []
+    /// 0: none asked; else 1, the apps stay, or 2, they are closed.
+    go: u32 = 0
+    /// The action or the notice has asked: 1, or 2 when the person has read what it closes.
+    asked: u32 = 0
+    /// What the file is like (`stamp`): the running one, the newest seen, the one told of, the one put off.
+    running: str = ""
+    seen: str = ""
+    told: str = ""
+    later: str = ""
+    every: u64 = 0
+    /// When the file is next looked at (0: never).
+    due: u64 = 0
+    /// A new version to tell of, and its words.
+    newer: Option<u32> = .None
+    /// A host of another version waits: it is still to be told of.
+    older: bool = false
+}
+
+/// What tells one file from another ("": there is none).
+fn stamp(path: str) -> str needs { std.sys.Fs } {
+    let st = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) catch { std.sys.IoError { .. } => { return "" } }
+    "${st.inode} ${st.len} ${st.modified}"
+}
+
+/// The words of the program at `path`, asked of it: so one that cannot be run here is found before we are gone.
+fn program_words(path: str) -> Result<u32, str> needs { std.sys.Env, std.sys.Fs, desk.ffi.Proc, launch.Posix } {
+    let st = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) catch { std.sys.IoError { .. } => { return .Err("there is no program at $path") } }
+    let none = "$path is not a program that runs here"
+    if st.kind != .File || (st.mode & 73u16) == 0u16 { return .Err(none) }
+    let env: Vec<str> = []
+    // whatever it is, it gets no screen to open a window on
+    for v in std.sys.Env.vars() { if v.0 != "WAYLAND_DISPLAY" && v.0 != "DISPLAY" { env.push("${v.0}=${v.1}") } }
+    let out = "${std.sys.Env.var("XDG_RUNTIME_DIR") ?? "/tmp"}/omaplane-words-${launch.Posix.getpid()}"
+    std.sys.Fs.remove(out) catch { std.sys.IoError { .. } => {} }
+    let pid = launch.spawn(launch.Run { program: path.clone(), argv: [path.clone(), "--words"], env, dir: "", output: out.clone() }) catch { launch.NotStarted { .. } => { return .Err(none) } }
+    let ended = false
+    for _ in 0..WORDS_MS / 5 {
+        if desk.ffi.reap(pid) {
+            ended = true
+            break
+        }
+        let _ = desk.ffi.Proc.usleep(5000u32)
+    }
+    if !ended {
+        let _ = desk.ffi.Proc.kill(-pid, 9)
+        let status: i32 = 0
+        let _ = desk.ffi.Proc.waitpid(pid, mut status, 0)
+    }
+    let said: str = std.sys.Fs.read_text(out) catch { std.sys.IoError { .. } | std.Malformed { .. } => { "" } }
+    std.sys.Fs.remove(out) catch { std.sys.IoError { .. } => {} }
+    for line in std.text.split(said, "\n") {
+        if !line.starts_with(WORDS_SAID) { continue }
+        let number: str = line[WORDS_SAID.len()..line.len()].clone()
+        let n = std.num.parse_u32(number) catch { std.Malformed { .. } | std.Overflow { .. } => { break } }
+        return .Ok(n)
+    }
+    .Err(none)
+}
+
+/// The path this program was started from: the name it was called by, or for a bare one where `PATH` has it.
+fn started_from(called: str) -> str needs { std.sys.Env, std.sys.Fs } {
+    if called.contains("/") { return called.clone() }
+    for folder in std.text.split(std.sys.Env.var("PATH") ?? "", ":") {
+        let file = "$folder/$called"
+        if !stamp(file).is_empty() { return file }
+    }
+    "/proc/self/exe"
+}
+
+/// What a start remembers for a restart, before anything changes the environment.
+fn restart_from(args: [str]) -> Restart needs { std.sys.Env, std.sys.Fs } {
+    let called: str = if std.os.argv0_bytes() is .Some(raw) { std.text.from_utf8_lossy(raw) } else { "" }
+    let kept: Vec<str> = []
+    let skip = false
+    for a in args {
+        if skip {
+            skip = false
+            continue
+        }
+        let once = false
+        for o in ONCE { if a == o { once = true } }
+        if once { skip = true } else { kept.push(a.clone()) }
+    }
+    let env: Vec<str> = []
+    for v in std.sys.Env.vars() { env.push("${v.0}=${v.1}") }
+    let ms = match std.sys.Env.var("OMAPLANE_LOOK_MS") {
+        // for the checks
+        .Some(text) => std.num.parse_u64_radix(text, 10) catch { std.Malformed { .. } | std.Overflow => { LOOK_EVERY_MS } }
+        .None => LOOK_EVERY_MS
+    }
+    let every = ms * 1000000
+    let running = stamp("/proc/self/exe")
+    Restart { from: started_from(called), called: called.clone(), args: kept, env, running, every, due: std.perf.now_ns() + every }
+}
+
+/// This process becomes the program at the path we were started from; `host`: the apps' host we leave to it
+/// (0: none). Comes back only when not even the program that runs now can be started again.
+fn Restart.replace(r: Restart, host: i32) needs { desk.ffi.Proc, launch.Posix } {
+    let argv: Vec<str> = [if r.called.is_empty() { r.from.clone() } else { r.called.clone() }]
+    for a in r.args { argv.push(a.clone()) }
+    if host != 0 {
+        argv.push("--restarted")
+        argv.push("$host")
+    }
+    // nothing of ours goes with us: the host sees its desk gone by this
+    desk.ffi.Proc.closefrom(3)
+    launch.become(r.from, argv, r.env)
+    // the file has gone bad since it was asked: the one that runs still does
+    launch.become("/proc/self/exe", argv, r.env)
+}
+
+/// Whether there are apps of a host that a restart would take along or close.
+fn Plane.has_windows(pl: Plane) -> bool {
+    for s in pl.slabs { if s.win != 0 { return true } }
+    false
+}
+
+/// The host a restarted desk left: looked for until it has seen that desk gone, at most a second.
+fn Plane.find_left(mut pl: Plane, host: i32) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, host.wire.Server, desk.ffi.Proc, launch.Posix } {
+    let end = std.perf.now_ns() + AFTER_RESTART_NS
+    while !pl.find_host(host) && std.perf.now_ns() < end && desk.ffi.Proc.kill(host, 0) == 0 {
+        let _ = desk.ffi.Proc.usleep(5000u32)
+    }
+}
+
+/// The desk goes on without its host, which keeps the apps for the next: what was said to it is sent first.
+fn Plane.leave_host(mut pl: Plane) needs { host.wire.Server, host.wire.Wire, desk.ffi.Proc, launch.Posix } {
+    if pl.apps is .Some(apps) {
+        apps.flush()
+        // closed for writing only, and then until it has read us out and closed: closed outright, a picture it
+        // sends meanwhile would end the link with what the person did last still unread
+        let _ = desk.ffi.Proc.shutdown(apps.fd(), 1)
+        let gone: [u64; 1] = [apps.fd().to_u64()]
+        let _ = desk.ffi.Proc.poll(mut gone, 1u64, 500)
+        apps.close()
+    }
+    pl.apps = .None
+    // programs of other computers end with this desk
+    let running: Vec<i32> = []
+    for s in pl.starts { if s.ended.is_none() && !s.host.is_empty() { running.push(s.pid) } }
+    desk.ffi.end_apps([], mut running)
+}
+
+/// The action `restart`, or the notice's key, asked for: the new program is asked first, so that the old desk
+/// stays when it cannot be run. `told`: the person has read that the apps will close.
+fn Page.restart(mut p: Page, told: bool) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, desk.ffi.Proc, launch.Posix } {
+    let hosted = p.plane.apps is .Some(apps) && apps.owner() != 0
+    if !hosted && p.plane.has_windows() {
+        p.restart_not("omaplane runs these apps itself, so a restart would close them")
+        return
+    }
+    let words = match program_words(p.restarting.from) {
+        .Ok(n) => n
+        .Err(why) => {
+            p.restart_not(why)
+            return
+        }
+    }
+    let same = words == host.far.APART_VERSION
+    if !same && !told && p.plane.has_windows() {
+        // it would close them: the person is asked first
+        p.restarting.newer = .Some(words)
+        p.restarting.later = ""
+        return
+    }
+    // apps served here end with us: there are none of them now, or the person has read that they will
+    p.restarting.go = if same && hosted { 1u32 } else { 2u32 }
+    p.quit = true
+}
+
+fn Page.restart_not(mut p: Page, why: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("desk: cannot restart: $why")
+    p.say_words("Cannot restart: $why")
+}
+
+/// Once a turn of the loop: a restart that was asked for, the program file, and what is still to be told.
+fn Page.versions_mind(mut p: Page) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, desk.ffi.Proc, launch.Posix } {
+    let asked = std.mem.replace(mut p.restarting.asked, 0u32)
+    if asked != 0 { p.restart(asked == 2) }
+    p.watch_program()
+    p.tell_versions()
+}
+
+/// Looks at the program file when it is time: another one that has been still is told of.
+fn Page.watch_program(mut p: Page) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, desk.ffi.Proc, launch.Posix } {
+    let now = std.perf.now_ns()
+    if p.restarting.due == 0 || now < p.restarting.due { return }
+    p.restarting.due = now + p.restarting.every
+    let found = stamp(p.restarting.from)
+    if found.is_empty() || found == p.restarting.running || found == p.restarting.later {
+        p.restarting.seen = ""
+    } else if found != p.restarting.seen {
+        p.restarting.seen = found
+        // looked at again once it has been still
+        p.restarting.due = now + std.num.min(2 * p.restarting.every, LOOK_STILL_MS * 1000000)
+    } else if found != p.restarting.told {
+        p.restarting.told = found
+        match program_words(p.restarting.from) {
+            .Ok(n) => {
+                std.sys.Stdio.eprintln("desk: a new version of omaplane is ready")
+                p.restarting.newer = .Some(n)
+            }
+            .Err(why) => std.sys.Stdio.eprintln("desk: the program has changed: $why")
+        }
+    }
+}
+
+fn Page.notice_up(p: Page) -> bool { p.v.front.shown && p.v.front.closing.of == NOTICE }
+/// Whether the front layer is the search's, a menu's or a question's: a notice gives way to all of them.
+fn Page.front_taken(p: Page) -> bool { p.v.front.shown && !p.notice_up() }
+
+/// Puts up what is still to be told, once the front layer is free.
+fn Page.tell_versions(mut p: Page) needs { std.sys.Env, std.sys.Fs, desk.ffi.Proc } {
+    if p.v.front.shown || p.v.board || p.plane_holds() { return }
+    let card = if p.restarting.newer is .Some(words) {
+        let closes = words != host.far.APART_VERSION && p.plane.has_windows()
+        Closing { notice: NEWER, question: "A new version of omaplane is ready", means: if closes { "Restarting closes the open apps." } else { "Your apps and windows stay." }, no: "Later", yes: "Restart" }
+    } else if p.restarting.older {
+        let ours = p.plane.older_ours()
+        let n = if ours { apps_of(p.plane.older_pid).len() } else { 0u64 }
+        let question = if n == 0 { "Apps still run in an older omaplane" } else if n == 1 { "1 app still runs in an older omaplane" } else { "$n apps still run in an older omaplane" }
+        let means: str = if ours { "They are not shown here." } else { "They cannot be closed from here." }
+        Closing { notice: OLDER, question, means, no: "Leave", yes: if ours { "Close them" } else { "" } }
+    } else {
+        return
+    }
+    card.of = NOTICE
+    p.v.front.menu = Menu {}
+    p.v.front.closing = move card
+    p.v.front.back = 0
+    p.v.front.shown = true
+    p.v.front.used = true
+    p.v.front.keys = false
+    p.v.front.old = true
+    p.v.front.hover = 0
+    p.v.front.pressed = 0
+    p.views[p.at].dirty = true
+}
+
+fn Page.notice_answer(mut p: Page, yes: bool) needs { std.sys.Fs, desk.ffi.Proc } {
+    let notice = p.v.front.closing.notice
+    p.closing_close()
+    if notice == NEWER {
+        p.restarting.newer = .None
+        // the file may have changed again since it was told of: that one is told of anew
+        if yes { p.restarting.asked = 2 } else { p.restarting.later = p.restarting.told.clone() }
+    } else {
+        p.restarting.older = false
+        if yes { p.plane.close_older() }
+    }
+}
+
+/// A notice takes the pointer that is on it, and nothing else.
+fn Page.notice_event(mut p: Page, ev: outside.Event) -> bool needs { std.sys.Fs, desk.ffi.Proc } {
+    let kind = ev.kind
+    let held = p.v.front.closing.held
+    if held == 0 && p.plane_holds() { return false }
+    if kind == outside.MOTION {
+        p.v.front.at = [ev.x, ev.y]
+        p.closing_point(ev.x, ev.y)
+        return held != 0 || p.front_covers(ev.x, ev.y)
+    }
+    if kind == outside.DOWN {
+        if !p.front_covers(ev.x, ev.y) { return false }
+        p.v.front.closing.held = p.front_pointed(ev.x, ev.y)
+        p.closing_point(ev.x, ev.y)
+        p.v.front.eats_up = true
+        return true
+    }
+    if kind == outside.UP && held != 0 {
+        p.v.front.closing.held = 0
+        p.v.front.eats_up = false
+        p.closing_point(ev.x, ev.y)
+        if p.front_pointed(ev.x, ev.y) == held { p.notice_answer(p.v.front.parts[held.to_u64() - 1].name == "ask.close") }
+        return true
+    }
+    (kind == outside.RIGHT_DOWN || kind == outside.BUTTON_DOWN || kind == outside.WHEEL) && p.front_covers(p.v.front.at[0], p.v.front.at[1])
+}
+
+/// A waiting host that is surely ours: this person's process, at a socket of our own folder, started as a desk's.
+fn Plane.older_ours(pl: Plane) -> bool needs { std.sys.Fs, desk.ffi.Proc } {
+    let pid = pl.older_pid
+    if pid <= 1 { return false }
+    let status: str = std.sys.Fs.read_text("/proc/$pid/status") catch { std.sys.IoError { .. } | std.Malformed { .. } => { return false } }
+    if !status.contains("\nUid:\t${desk.ffi.Proc.getuid()}\t") { return false }
+    let line: str = std.sys.Fs.read_text("/proc/$pid/cmdline") catch { std.sys.IoError { .. } | std.Malformed { .. } => { return false } }
+    for word in std.text.split(line, "\0") { if word == host.apart.OWN { return true } }
+    false
+}
+
+/// The processes the host `host` started that run still: its apps. A shell's keeper is none.
+fn apps_of(host: i32) -> Vec<i32> needs { std.sys.Fs } {
+    let found: Vec<i32> = []
+    let entries = std.sys.Fs.list("/proc") catch { std.sys.IoError { .. } => { return found } }
+    for e in entries {
+        let pid = std.num.parse_u32(e.name) catch { std.Malformed { .. } | std.Overflow { .. } => { continue } }
+        let stat: str = std.sys.Fs.read_text("/proc/$pid/stat") catch { std.sys.IoError { .. } | std.Malformed { .. } => { continue } }
+        // `pid (name) state parent ...`, and a name may hold anything
+        let parts = std.text.split(stat, ") ")
+        if parts.len() < 2 || parts[0].contains("(tmux") { continue }
+        let rest = std.text.split(parts[parts.len() - 1], " ")
+        if rest.len() < 2 || rest[0] == "Z" || rest[1] != "$host" { continue }
+        found.push(pid.to_i32())
+    }
+    found
+}
+
+/// Asks the older host's apps to end, and it too: its words are not ours, so by signal, as it asks them itself.
+fn Plane.close_older(mut pl: Plane) needs { std.sys.Fs, desk.ffi.Proc } {
+    if !pl.older_ours() { return }
+    for app in apps_of(pl.older_pid) {
+        // each leads a group of its own (../launch/src/spawn.blood)
+        if desk.ffi.Proc.kill(-app, 15) != 0 { let _ = desk.ffi.Proc.kill(app, 15) }
+    }
+    let _ = desk.ffi.Proc.kill(pl.older_pid, 15)
+    pl.older_pid = 0
+}

@@ -459,8 +459,7 @@ action end them, as before. No new message: the words are still version 4.
 - **A browser told to end while no desk is there** took 5.6 s to go (Chrome, once measured); why is not known.
 
 **Not yet** (3.4c): a newer build reaching a host that is taken over (it runs the one it started
-with until its last app ends); *Restart omaplane*; logout; a desk that is stuck; what the person reads about
-another version. With several hosts waiting, one desk takes one; the others wait for more desks. A desk killed in
+with until its last app ends); logout; a desk that is stuck. With several hosts waiting, one desk takes one; the others wait for more desks. A desk killed in
 the millisecond between asking for a terminal and hearing of it leaves a note without the process, and the next
 opens a second terminal on that shell.
 
@@ -477,6 +476,10 @@ mpv through four ends of the desk (SIGKILL and SIGTERM by turns): the same three
 each takes keys; a terminal that printed meanwhile shows its last state; descriptors the same after the fourth as
 after the second (host 31, desk 58); no Xid, no validation message. Not tried: the desktop entry itself (nothing
 was started in a real session), hours without a desk.
+
+**Restart and versions** (`../desk/src/restart.blood`, check `../desk/tools/apart.sh` part `restart`): the desk
+shuts its link for writing and waits for the host to close before it replaces itself. Closed outright, a picture
+on its way ended the link with the last note unread, and the keys were lost.
 
 ## Places (step 3.4b, 2026-12-30)
 
