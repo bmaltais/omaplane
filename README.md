@@ -1,5 +1,7 @@
 # omaplane
 
+[![Listed on blood.so](https://blood.so/badges/anomalyco--blood-watch.svg)](https://blood.so/project/bmaltais--omaplane/?utm_source=github&utm_medium=badge)
+
 <p align="center">
   <picture>
     <img alt="Two minutes of omaplane in use: apps opened from the search on an empty desk, the mixing console by day and night, a terminal thrown across the desk, a glowing cube, the looks, the weather from inside and a web page" src="docs/hero.avif" width="100%" />
@@ -26,7 +28,7 @@ Made for [Omarchy](https://omarchy.org) (Arch Linux, Hyprland), with a Vulkan 1.
 sudo pacman -U ~/Downloads/omaplane-*-x86_64.pkg.tar.zst
 ```
 
-pacman adds the libraries that are missing, and omaplane is in the app menu (or type `omaplane`). The mixing console, the weather and the glowing cube are part of it; the weather needs the internet and no account. A new version installs the same way; `sudo pacman -R omaplane` removes it.
+pacman adds the libraries that are missing, and omaplane is in the app menu (or type `omaplane`). The mixing console, the weather and the glowing cube are part of it; the weather needs the internet and no account. Music (internet radio) is there too, but its player, `musicd`, is not in the package yet. A new version installs the same way; `sudo pacman -R omaplane` removes it.
 
 **From source:** see [Build it](#build-it). `desk/start.sh` does it all: it sets up the compiler the first time, builds
 and opens the window.
@@ -97,7 +99,7 @@ the Movie drawing, or with three screens, your own view may drop a few pictures 
 | `outside` | what speaks to the compositor the program runs in ([outside/README.md](outside/README.md)) |
 | `host` | the Wayland server for the apps on it, a library of the program |
 | `launch` | finds and starts installed apps, and keeps terminals' shells |
-| `apps` | the apps that come with it: the mixing console, the weather, the glowing cube |
+| `apps` | the apps that come with it: the mixing console, the weather, music, the glowing cube |
 | `thing` | what such an app and the program say to each other |
 | `programs` | small programs that try one part by itself |
 | `reel` | an example: a film of one scene, with the engine alone |
