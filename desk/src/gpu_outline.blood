@@ -14,21 +14,26 @@ const MASK_LEVELS: u32 = 4
 @derive(Copy)
 struct MarkPipes { whole: u64 = 0, seen: u64 = 0 }
 
-/// `band` 0: not made.
+/// What draws an outline; `band` 0: not made.
 @derive(Copy)
 struct Marking {
     mesh: MarkPipes = MarkPipes {}
     thing: MarkPipes = MarkPipes {}
     erase: u64 = 0
     set_layout: u64 = 0
-    pool: u64 = 0
-    set: u64 = 0
     layout: u64 = 0
     band: u64 = 0
+}
+
+/// A target's mask and the set the band reads it by.
+@derive(Copy)
+struct Mask {
+    pool: u64 = 0
+    set: u64 = 0
     /// The mask with four samples, what they are averaged into (a multiple of 8 each way, so that a coarse
     /// texel is 8 px), a view of its first level, and the window's size they are for.
-    many: Picture = Picture { image: 0, memory: 0, view: 0 }
-    mask: Picture = Picture { image: 0, memory: 0, view: 0 }
+    many: Picture = Picture {}
+    mask: Picture = Picture {}
     top: u64 = 0
     size: [u32; 2] = [0, 0]
 }
@@ -60,12 +65,6 @@ fn Card.marking_pipes(c: Card, mut k: Marking) needs { Vk, Mem, std.sys.Stdio, s
     let entry = keep(c.pad, SetLayoutBinding { binding: 0, descriptorType: 2, descriptorCount: 1, stageFlags: 16, pImmutableSamplers: 0 })
     let set_layout = keep(c.pad, SetLayoutCreateInfo { sType: 32, pNext: 0, flags: 0, bindingCount: 1, pBindings: entry })
     if !c.made(Vk.create_set_layout(c.device, set_layout, 0, mut k.set_layout), "vkCreateDescriptorSetLayout") { return }
-    let size = keep(c.pad, DescriptorPoolSize { r#type: 2, descriptorCount: 1 })
-    let pool = keep(c.pad, DescriptorPoolCreateInfo { sType: 33, pNext: 0, flags: 0, maxSets: 1, poolSizeCount: 1, pPoolSizes: size })
-    if !c.made(c.vk_pool(pool, mut k.pool), "vkCreateDescriptorPool") { return }
-    let layouts = keep(c.pad, [k.set_layout])
-    let allocate = keep(c.pad, SetAllocateInfo { sType: 34, pNext: 0, descriptorPool: k.pool, descriptorSetCount: 1, pSetLayouts: layouts })
-    if !c.made(Vk.allocate_sets(c.device, allocate, mut k.set), "vkAllocateDescriptorSets") { return }
     // the desk's set, for the ink, then the mask's
     let both = keep(c.pad, [c.set_layout, k.set_layout])
     let whole = keep(c.pad, PipelineLayoutCreateInfo { sType: 30, pNext: 0, flags: 0, setLayoutCount: 2, pSetLayouts: both, pushConstantRangeCount: 0, pPushConstantRanges: 0 })
@@ -85,51 +84,58 @@ fn Marking.complete(k: Marking) -> bool { k.mesh.whole != 0 && k.mesh.seen != 0 
 
 /// Makes what is not there at this size; false when there is no room, and then nothing is outlined.
 fn Card.ready_marking(mut c: Card) -> bool needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
-    if c.marking.complete() && c.marking.size[0] == c.w && c.marking.size[1] == c.h { return true }
-    if !c.may(MARKS, c.w, c.h) { return false }
-    let k = c.marking
-    if !k.complete() {
-        c.destroy_marking(k)
-        k = Marking {}
+    if c.marking.complete() && c.t.mask.size[0] == c.t.w && c.t.mask.size[1] == c.t.h { return true }
+    if !c.may(MARKS, c.t.w, c.t.h) { return false }
+    if !c.marking.complete() {
+        c.destroy_marking(c.marking)
+        let k = Marking {}
         c.marking_pipes(mut k)
+        c.marking = k
     }
-    c.drop_mask(k)
-    k.many = Picture { image: 0, memory: 0, view: 0 }
-    k.mask = Picture { image: 0, memory: 0, view: 0 }
-    k.top = 0
-    k.size = [0, 0]
+    c.drop_mask(c.t.mask)
+    let m = Mask { pool: c.t.mask.pool, set: c.t.mask.set }
     // four samples, drawn into (16); then copied from (1) and to (2), sampled (4), drawn into (16)
-    let wide: [u32; 2] = [(c.w + 7) / 8 * 8, (c.h + 7) / 8 * 8]
-    if k.complete() && c.picture(RG8, c.w, c.h, 1, 4, 16, COLOUR) is .Some(many) {
-        k.many = many
+    let wide: [u32; 2] = [(c.t.w + 7) / 8 * 8, (c.t.h + 7) / 8 * 8]
+    if c.marking.complete() && c.mask_set(mut m) && c.picture(RG8, c.t.w, c.t.h, 1, 4, 16, COLOUR) is .Some(many) {
+        m.many = many
         if c.picture(RG8, wide[0], wide[1], MASK_LEVELS, 1, 23, COLOUR) is .Some(mask) {
-            k.mask = mask
-            k.top = c.view(mask.image, RG8, 1, COLOUR)
+            m.mask = mask
+            m.top = c.view(mask.image, RG8, 1, COLOUR)
         }
     }
-    if k.top == 0 {
-        c.drop_mask(k)
-        c.destroy_marking(k)
-        c.marking = Marking {}
-        c.refuse(MARKS, c.w, c.h, "the outline of what is selected")
+    if m.top == 0 {
+        c.drop_mask(m)
+        c.t.mask = Mask { pool: m.pool, set: m.set }
+        c.refuse(MARKS, c.t.w, c.t.h, "the outline of what is selected")
         return false
     }
-    k.size = [c.w, c.h]
+    m.size = [c.t.w, c.t.h]
     reset(c.pad)
-    let image = keep(c.pad, DescriptorImageInfo { sampler: 0, imageView: k.mask.view, imageLayout: GENERAL })
+    let image = keep(c.pad, DescriptorImageInfo { sampler: 0, imageView: m.mask.view, imageLayout: GENERAL })
     let write = keep(c.pad, WriteDescriptorSet {
-        sType: 35, pNext: 0, dstSet: k.set, dstBinding: 0, dstArrayElement: 0, descriptorCount: 1, descriptorType: 2
+        sType: 35, pNext: 0, dstSet: m.set, dstBinding: 0, dstArrayElement: 0, descriptorCount: 1, descriptorType: 2
         pImageInfo: image, pBufferInfo: 0, pTexelBufferView: 0
     })
     Vk.update_sets(c.device, 1, write, 0, 0)
-    c.marking = k
+    c.t.mask = m
     true
 }
 
-fn Card.drop_mask(c: Card, k: Marking) needs { Vk } {
-    if k.top != 0 { Vk.destroy_view(c.device, k.top, 0) }
-    c.drop_picture(k.many)
-    c.drop_picture(k.mask)
+/// The mask's set, made the first time; false when there is no room.
+fn Card.mask_set(c: Card, mut m: Mask) -> bool needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
+    if m.set != 0 { return true }
+    reset(c.pad)
+    let size = keep(c.pad, DescriptorPoolSize { r#type: 2, descriptorCount: 1 })
+    let pool = keep(c.pad, DescriptorPoolCreateInfo { sType: 33, pNext: 0, flags: 0, maxSets: 1, poolSizeCount: 1, pPoolSizes: size })
+    if m.pool == 0 && !c.made(c.vk_pool(pool, mut m.pool), "vkCreateDescriptorPool") { return false }
+    m.set = c.new_set(m.pool, c.marking.set_layout)
+    m.set != 0
+}
+
+fn Card.drop_mask(c: Card, m: Mask) needs { Vk } {
+    if m.top != 0 { Vk.destroy_view(c.device, m.top, 0) }
+    c.drop_picture(m.many)
+    c.drop_picture(m.mask)
 }
 
 fn Card.destroy_marking(c: Card, k: Marking) needs { Vk } {
@@ -137,22 +143,15 @@ fn Card.destroy_marking(c: Card, k: Marking) needs { Vk } {
     c.destroy_marks(k.thing)
     for pipeline in [k.erase, k.band] { if pipeline != 0 { Vk.destroy_pipeline(c.device, pipeline, 0) } }
     if k.layout != 0 { Vk.destroy_pipeline_layout(c.device, k.layout, 0) }
-    if k.pool != 0 { Vk.destroy_descriptor_pool(c.device, k.pool, 0) }
     if k.set_layout != 0 { Vk.destroy_set_layout(c.device, k.set_layout, 0) }
-}
-
-fn Card.drop_marking(mut c: Card) needs { Vk } {
-    c.drop_mask(c.marking)
-    c.destroy_marking(c.marking)
-    c.marking = Marking {}
 }
 
 /// The outlines over `into`, the finished picture of the plane (in the colour target layout): one marked object
 /// after another, so that the outline of one that stands on another marked one shows inside that one's.
 fn Card.draw_outlines(mut c: Card, into: u64) needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
-    if c.marks.is_empty() || !c.ready_marking() { return }
-    for i in 0..c.marks.len() / 2 {
-        c.draw_mask(c.marks[2 * i], c.marks[2 * i + 1])
+    if c.t.marks.is_empty() || !c.ready_marking() { return }
+    for i in 0..c.t.marks.len() / 2 {
+        c.draw_mask(c.t.marks[2 * i], c.t.marks[2 * i + 1])
         c.shrink_mask()
         c.draw_band(into)
     }
@@ -173,14 +172,14 @@ fn Card.begin_mark(c: Card, view: u64, layout: u32, resolve: u64, depth: u64, lo
         })
     }
     let info = keep(c.pad, RenderingInfo {
-        sType: 1000044000, pNext: 0, flags: 0, renderArea: [0, 0, c.w, c.h], layerCount: 1, viewMask: 0
+        sType: 1000044000, pNext: 0, flags: 0, renderArea: [0, 0, c.t.w, c.t.h], layerCount: 1, viewMask: 0
         colorAttachmentCount: 1, pColorAttachments: colour, pDepthAttachment: tested, pStencilAttachment: 0
     })
-    Vk.begin_rendering(c.cb, info)
-    let viewport = keep(c.pad, Viewport { x: 0.0, y: c.h.to_f32(), width: c.w.to_f32(), height: -c.h.to_f32(), minDepth: 0.0, maxDepth: 1.0 })
-    let scissor = keep(c.pad, Scissor { offset: [0, 0], extent: [c.w, c.h] })
-    Vk.set_viewport(c.cb, 0, 1, viewport)
-    Vk.set_scissor(c.cb, 0, 1, scissor)
+    Vk.begin_rendering(c.t.cb, info)
+    let viewport = keep(c.pad, Viewport { x: 0.0, y: c.t.h.to_f32(), width: c.t.w.to_f32(), height: -c.t.h.to_f32(), minDepth: 0.0, maxDepth: 1.0 })
+    let scissor = keep(c.pad, Scissor { offset: [0, 0], extent: [c.t.w, c.t.h] })
+    Vk.set_viewport(c.t.cb, 0, 1, viewport)
+    Vk.set_scissor(c.t.cb, 0, 1, scissor)
 }
 
 /// The mask of one object: the triangles of the mesh's group `group`, and body number `body` less one (0: none of
@@ -190,44 +189,44 @@ fn Card.draw_mask(c: Card, group: u32, body: u32) needs { Vk, Mem, std.Unsafe } 
     reset(c.pad)
     // the depth is read as the plane left it
     c.after_all()
-    c.turn(k.mask.image, COLOUR, UNDEFINED, GENERAL)
+    c.turn(c.t.mask.mask.image, COLOUR, UNDEFINED, GENERAL)
     // the margin beyond the window is drawn by no pass
     let zero = keep(c.pad, [0.0f32, 0.0, 0.0, 0.0])
     let first = keep(c.pad, SubresourceRange { aspectMask: COLOUR, baseMipLevel: 0, levelCount: 1, baseArrayLayer: 0, layerCount: 1 })
-    Vk.clear_image(c.cb, k.mask.image, GENERAL, zero, 1, first)
+    Vk.clear_image(c.t.cb, c.t.mask.mask.image, GENERAL, zero, 1, first)
     c.after_all()
-    c.turn(k.many.image, COLOUR, UNDEFINED, COLOUR_TARGET)
-    c.begin_mark(k.many.view, COLOUR_TARGET, k.top, c.last_depth, CLEAR)
-    let desk = keep(c.pad, [c.set])
-    Vk.bind_sets(c.cb, 0, c.layout, 0, 1, desk, 0, 0)
-    if group != 0 && c.n_index > 0 {
+    c.turn(c.t.mask.many.image, COLOUR, UNDEFINED, COLOUR_TARGET)
+    c.begin_mark(c.t.mask.many.view, COLOUR_TARGET, c.t.mask.top, c.t.last_depth, CLEAR)
+    let desk = keep(c.pad, [c.t.set])
+    Vk.bind_sets(c.t.cb, 0, c.layout, 0, 1, desk, 0, 0)
+    if group != 0 && c.t.n_index > 0 {
         c.bind_mesh()
         for pipeline in [k.mesh.whole, k.mesh.seen] {
-            Vk.bind_pipeline(c.cb, 0, pipeline)
-            Vk.draw_indexed(c.cb, c.n_index, 1, 0, 0, group)
+            Vk.bind_pipeline(c.t.cb, 0, pipeline)
+            Vk.draw_indexed(c.t.cb, c.t.n_index, 1, 0, 0, group)
         }
     }
-    if body != 0 && body <= c.n_things {
+    if body != 0 && body <= c.t.n_things {
         let i = body - 1
         if c.draws_model(i) {
             c.mark_model(i)
         } else {
             for pipeline in [k.thing.whole, k.thing.seen] {
-                Vk.bind_pipeline(c.cb, 0, pipeline)
-                Vk.draw_instances(c.cb, 6, 1, 0, i)
+                Vk.bind_pipeline(c.t.cb, 0, pipeline)
+                Vk.draw_instances(c.t.cb, 6, 1, 0, i)
             }
         }
     }
     // The desk's shapes write no depth, so what of the object lies behind one of them is taken out here. Behind
     // one of its own sort only the nearer ones count: the bodies come the farthest first.
-    let shape = body != 0 && body <= c.n_things && !c.draws_model(body - 1)
-    for j in 0..c.n_things {
+    let shape = body != 0 && body <= c.t.n_things && !c.draws_model(body - 1)
+    for j in 0..c.t.n_things {
         if c.draws_model(j) || j + 1 == body || (shape && j + 1 < body) { continue }
-        Vk.bind_sets(c.cb, 0, c.layout, 0, 1, desk, 0, 0)
-        Vk.bind_pipeline(c.cb, 0, k.erase)
-        Vk.draw_instances(c.cb, 6, 1, 0, j)
+        Vk.bind_sets(c.t.cb, 0, c.layout, 0, 1, desk, 0, 0)
+        Vk.bind_pipeline(c.t.cb, 0, k.erase)
+        Vk.draw_instances(c.t.cb, 6, 1, 0, j)
     }
-    Vk.end_rendering(c.cb)
+    Vk.end_rendering(c.t.cb)
 }
 
 /// Body `i`'s model into the mask: its triangles, the water with them, its fittings and its copies.
@@ -243,12 +242,12 @@ fn Card.mark_model(c: Card, i: u32) needs { Vk, Mem, std.Unsafe } {
         if rich { c.bind_rich(i) }
         let pipeline = if seen { how.seen } else { how.whole }
         if pipeline == 0 { continue }
-        Vk.bind_pipeline(c.cb, 0, pipeline)
-        Vk.draw_indexed(c.cb, count, 1, c.draws_of(i, 2), c.draws_of(i, 4).to_i32(), c.instance_of(i))
+        Vk.bind_pipeline(c.t.cb, 0, pipeline)
+        Vk.draw_indexed(c.t.cb, count, 1, c.draws_of(i, 2), c.draws_of(i, 4).to_i32(), c.instance_of(i))
         c.draw_fittings(i, c.instance_of(i))
         let copies = if seen { m.marked[2].seen } else { m.marked[2].whole }
         if rich && m.herd_n[slot] > 0 && copies != 0 {
-            Vk.bind_pipeline(c.cb, 0, copies)
+            Vk.bind_pipeline(c.t.cb, 0, copies)
             c.tell_whose(i)
             c.bind_places(slot)
             c.draw_herds(slot, c.draws_of(i, 13))
@@ -258,9 +257,8 @@ fn Card.mark_model(c: Card, i: u32) needs { Vk, Mem, std.Unsafe } {
 
 /// Each smaller level of the mask the half of the one before.
 fn Card.shrink_mask(c: Card) needs { Vk, Mem, std.Unsafe } {
-    let k = c.marking
-    let w = (c.w + 7) / 8 * 8
-    let h = (c.h + 7) / 8 * 8
+    let w = (c.t.w + 7) / 8 * 8
+    let h = (c.t.h + 7) / 8 * 8
     for level in 1..MASK_LEVELS {
         reset(c.pad)
         c.after_all()
@@ -269,7 +267,7 @@ fn Card.shrink_mask(c: Card) needs { Vk, Mem, std.Unsafe } {
             dstSubresource: [COLOUR, level, 0, 1], dstOffsets: [0, 0, 0, (w >> level).to_i32(), (h >> level).to_i32(), 1]
         })
         // linear (1)
-        Vk.blit_image(c.cb, k.mask.image, GENERAL, k.mask.image, GENERAL, 1, blit, 1)
+        Vk.blit_image(c.t.cb, c.t.mask.mask.image, GENERAL, c.t.mask.mask.image, GENERAL, 1, blit, 1)
     }
     c.after_all()
 }
@@ -277,9 +275,9 @@ fn Card.shrink_mask(c: Card) needs { Vk, Mem, std.Unsafe } {
 fn Card.draw_band(c: Card, into: u64) needs { Vk, Mem, std.Unsafe } {
     let k = c.marking
     c.begin_mark(into, COLOUR_TARGET, 0, 0, LOAD)
-    let sets = keep(c.pad, [c.set, k.set])
-    Vk.bind_sets(c.cb, 0, k.layout, 0, 2, sets, 0, 0)
-    Vk.bind_pipeline(c.cb, 0, k.band)
-    Vk.draw_instances(c.cb, 3, 1, 0, 0)
-    Vk.end_rendering(c.cb)
+    let sets = keep(c.pad, [c.t.set, c.t.mask.set])
+    Vk.bind_sets(c.t.cb, 0, k.layout, 0, 2, sets, 0, 0)
+    Vk.bind_pipeline(c.t.cb, 0, k.band)
+    Vk.draw_instances(c.t.cb, 3, 1, 0, 0)
+    Vk.end_rendering(c.t.cb)
 }

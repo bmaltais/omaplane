@@ -799,6 +799,7 @@ real window is a step of `tools/front.sh search`.
 | `src/main.blood` | options, the layers and what each needs sent again; offscreen pictures |
 | `src/ref.blood` | `--scene`: the plane written out as drawn, and the films, for `tools/blender` |
 | `src/gpu.blood`, `vk.blood` | the only way to the graphics card: the `Gpu` calls, straight on Vulkan |
+| `src/gpu_target.blood` | what of it is one window's (`Target`): made and dropped while the card goes on |
 | `src/gpu_tests.blood` | the Vulkan structures against the headers |
 | `src/front.blood`, `front_parts.blood` | the front layer: its state, events and building; the search's parts |
 | `src/searching.blood`, `search.blood` | what the search finds and does; the order of its rows |

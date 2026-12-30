@@ -5,9 +5,10 @@
 /// Needs of the driver: Vulkan 1.3 with dynamicRendering, synchronization2 and robustBufferAccess, 8 storage
 /// buffers a shader stage, and for a window VK_KHR_wayland_surface and VK_KHR_swapchain.
 ///
-/// One frame is on its way at a time: whatever writes memory the card reads waits for the last submit first
-/// (`Card.idle`). The buffer stays mapped, so an upload is a copy; a rectangle for the atlas waits in the
-/// staging region and is copied by the next submit.
+/// What is one window's is in its `Target` (gpu_target.blood), the rest in the `Card`. One frame of a target is on
+/// its way at a time: whatever writes memory the card reads waits for the last submit first, of this target
+/// (`Card.idle`) or, for what all of them read, of every target (`Card.idle_all`). The buffers stay mapped, so an
+/// upload is a copy; a rectangle for the atlas waits in the staging region and is copied by the next submit.
 ///
 /// When the card refuses memory: at the start the program ends and says so; afterwards it never does. What makes
 /// something returns none, the caller keeps what it had or goes without and notes it (`refuse`), and it is not
@@ -85,18 +86,18 @@ pub layer Gpu.Vulkan: Gpu needs { Vk, VkDmabuf, Mem, std.sys.Stdio, std.Unsafe }
         let .Some(c) = std.hot.try_box_take<Card>(g) else { return }
         let _ = Mem.from_vertices(c.region(VERTS, 0, verts.len() * 32, true), verts, verts.len() * 32)
         let _ = Mem.from_u32(c.region(INDEX, 0, index.len() * 4, true), index, index.len() * 4)
-        c.n_lift = front
-        c.n_index = index.len().to_u32() - front
+        c.t.n_lift = front
+        c.t.n_index = index.len().to_u32() - front
         if front > 0 { c.ready_over() }
         let _ = std.hot.try_box_put(g, move c)
     }
     fn sun(g: u64, words: [f32], meshes: u32, things: u32) {
         let .Some(c) = std.hot.try_box_take<Card>(g) else { return }
         let _ = Mem.from_f32(c.region(SUN, 0, words.len() * 4, true), words, words.len() * 4)
-        c.meshes = meshes
-        c.things_cast = things
-        c.sun_due = true
-        c.sun_new = true
+        c.t.meshes = meshes
+        c.t.things_cast = things
+        c.t.sun_due = true
+        c.t.sun_new = true
         let _ = std.hot.try_box_put(g, move c)
     }
     fn shade(g: u64, elems: [desk.scene.Elem], surfs: [desk.scene.Surf], cells: [u32], near: [u32], covers: [desk.scene.Cover]) {
@@ -111,9 +112,9 @@ pub layer Gpu.Vulkan: Gpu needs { Vk, VkDmabuf, Mem, std.sys.Stdio, std.Unsafe }
     fn ink(g: u64, inks: [desk.scene.Ink], front: u32, covered: bool) {
         let .Some(c) = std.hot.try_box_take<Card>(g) else { return }
         let _ = Mem.from_inks(c.region(INKS, 0, inks.len() * 128, false), inks, inks.len() * 128)
-        c.n_ink = inks.len().to_u32()
-        c.n_front = std.num.min(front, c.n_ink)
-        c.covered = covered
+        c.t.n_ink = inks.len().to_u32()
+        c.t.n_front = std.num.min(front, c.t.n_ink)
+        c.t.covered = covered
         let _ = std.hot.try_box_put(g, move c)
     }
     fn atlas(g: u64, which: u32, level: u32, x: u32, y: u32, w: u32, h: u32, pixels: [u8]) {
@@ -150,10 +151,10 @@ pub layer Gpu.Vulkan: Gpu needs { Vk, VkDmabuf, Mem, std.sys.Stdio, std.Unsafe }
     }
     fn read(g: u64, mut rgba: [u8]) {
         let .Some(c) = std.hot.try_box_take<Card>(g) else { return }
-        let n = c.w.to_u64() * c.h.to_u64() * 4
-        if c.surface == 0 && rgba.len() >= n {
+        let n = c.t.w.to_u64() * c.t.h.to_u64() * 4
+        if c.t.surface == 0 && rgba.len() >= n {
             c.idle()
-            let _ = Mem.into_bytes(mut rgba, c.readback_at, n)
+            let _ = Mem.into_bytes(mut rgba, c.t.readback_at, n)
         }
         let _ = std.hot.try_box_put(g, move c)
     }
@@ -168,7 +169,7 @@ pub layer Gpu.Vulkan: Gpu needs { Vk, VkDmabuf, Mem, std.sys.Stdio, std.Unsafe }
         reset(c.pad)
         let at = space(c.pad, 16)
         // two 64 bit results (1), waiting for them (2)
-        check(Vk.query_results(c.device, c.queries, 0, 2, 16, at, 8, 3), "vkGetQueryPoolResults")
+        check(Vk.query_results(c.device, c.t.queries, 0, 2, 16, at, 8, 3), "vkGetQueryPoolResults")
         let t0 = read_u64(at)
         let t1 = read_u64(at + 8)
         let ns = (std.num.max(t1, t0) - t0).to_f64() * c.period.to_f64()
@@ -234,7 +235,8 @@ const SURFACE_LOST: i32 = -1000000000
 const ALL_COMMANDS: u64 = 65536
 const MEMORY_READ_WRITE: u64 = 98304
 
-// The regions of the one buffer.
+// The regions of the card's buffers: what every target reads is in the card's own (`shared`), the rest in each
+// target's.
 const GLOBALS: u64 = 0
 const ELEMS: u64 = 1
 const INKS: u64 = 2
@@ -276,7 +278,7 @@ const SAID_NS: u64 = 60000000000
 
 /// An image with its memory and its view.
 @derive(Copy)
-struct Picture { image: u64, memory: u64, view: u64 }
+struct Picture { image: u64 = 0, memory: u64 = 0, view: u64 = 0 }
 
 /// A rectangle of an atlas waiting in the staging region.
 @derive(Copy)
@@ -287,68 +289,31 @@ struct Upload { which: u32, copy: BufferImageCopy }
 struct Pass { view: u64, resolve: u64, canvas: [f32; 4], load: u32, store: u32, depth_load: u32, depth_store: u32, solid: bool, ink: bool, front: bool = false, depth: u64 = 0 }
 
 struct Card {
+    /// What is drawn to now.
+    t: Target = Target {}
     /// scratch for structures, reset by whoever starts to use it
     pad: u64
     instance: u64
     physical: u64
     device: u64
     queue: u64
+    /// what every target's frame reads (`shared`): glyph outlines, the staging region, an empty sun block
     buffer: u64
     memory: u64
     mapped: u64
-    /// each region's place in the buffer and its size
+    /// each region's place in its buffer and its size
     at: Vec<u64>
     cap: Vec<u64>
     atlas: Vec<Picture>
     sampler: u64
     set_layout: u64
-    descriptors: u64
-    set: u64
     layout: u64
     solid: u64
     ink: u64
-    commands: u64
-    cb: u64
-    fence: u64
-    queries: u64
     period: f32
     format: u32
-    /// the window's, to make `surface` from; 0 offscreen
-    display: u64
-    wl_surface: u64
-    surface: u64
-    swapchain: u64
-    images: Vec<u64>
-    views: Vec<u64>
-    /// signalled by an acquired picture; by a finished one, one for each of the swapchain's
-    acquired: u64
-    finished: Vec<u64>
-    /// the swapchain has to be made again before the next picture; `lost`: the surface under it too
-    stale: bool
-    lost: bool
-    w: u32
-    h: u32
-    msaa: Picture
-    /// the solid layer kept as a finished picture, its depth in `depth`, for frames where only ink changed
-    still: Picture
-    depth: Picture
-    off: Picture
-    readback: u64
-    readback_memory: u64
-    readback_at: u64
     uploads: Vec<Upload>
     staged: u64
-    n_index: u32
-    /// and after those, the ones of the window off the plane
-    n_lift: u32 = 0
-    n_ink: u32
-    /// Of them the window off the plane's, at the end, and whether it covers the view.
-    n_front: u32 = 0
-    covered: bool = false
-    solid_changed: bool
-    still_ok: bool
-    /// a submit is under way
-    flight: bool
     timing: bool
     /// The apps' pictures (gpu_apps.blood); none until there is one.
     apps: Option<AppLayer>
@@ -357,36 +322,20 @@ struct Card {
     dmabuf: bool = false
     /// The front layer (gpu_front.blood); none until there is one.
     front: Option<FrontLayer> = .None
-    /// The lamps and things (gpu_things.blood): a lamp is on; how many things are drawn; their pipelines.
-    lamps: bool = false
-    n_things: u32 = 0
+    /// The pipelines that draw while a lamp is on (gpu_things.blood).
     lamp: LampPipes = LampPipes {}
-    /// What things' apps brought of their own (gpu_models.blood), what of it each body draws, and a depth of its
-    /// own for the pass models write theirs in.
+    /// What things' apps brought of their own (gpu_models.blood).
     models: Models = Models {}
-    draws: Vec<u32> = []
-    over: Picture = Picture { image: 0, memory: 0, view: 0 }
-    over_size: [u32; 2] = [0, 0]
     /// Whether pictures can be filtered along a slant.
     aniso: bool = false
     /// The icons on the slabs' bars (gpu_badges.blood).
     badges: Badges = Badges {}
-    /// The sun's picture (sun.blood), a view of its first level to draw into, the pipeline that draws the mesh
-    /// into it; how many objects of the mesh and things it has; to be drawn; drawn since the solid layer was.
-    shade: Picture = Picture { image: 0, memory: 0, view: 0 }
-    shade_top: u64 = 0
+    /// The pipeline that draws the mesh into the sun's picture (sun.blood).
     cast: u64 = 0
-    meshes: u32 = 0
-    things_cast: u32 = 0
-    sun_due: bool = false
-    sun_new: bool = false
-    /// What is outlined (gpu_things.blood `marks`), what draws that (gpu_outline.blood), and the view of the depth
-    /// the plane was drawn with last.
-    marks: Vec<u32> = []
+    /// What draws an outline (gpu_outline.blood).
     marking: Marking = Marking {}
-    /// The movie drawing (gpu_movie.blood); none while the drawing is the everyday one.
-    movie: Option<MovieLayer> = .None
-    last_depth: u64 = 0
+    /// The movie drawing's pipelines (gpu_movie.blood), made when first asked for.
+    movie: MoviePipes = MoviePipes {}
     /// What the card had no room for, not asked for again until `again`: (what, width, height).
     refused: Vec<(u64, u32, u32)> = []
     /// What was said to be refused, and when (std.perf time).
@@ -461,7 +410,7 @@ fn Card.full_at_start<T>(c: Card, move unused: T) -> T needs { Mem, std.sys.Stdi
     let bytes: u64 = 0
     for n in c.cap { bytes += n }
     // three pictures of 4 samples and three of the window's; the rest is text, icons, pipelines and the driver
-    let mb = (bytes + c.w.to_u64() * c.h.to_u64() * 60) / 1000000 + 60
+    let mb = (bytes + c.t.w.to_u64() * c.t.h.to_u64() * 60) / 1000000 + 60
     std.sys.Stdio.eprintln("desk: the graphics card is full: the desk needs about $mb MB of its memory to start and cannot have it. Close what uses it (nvidia-smi shows what) and start the desk again.")
     Mem.exit(3)
     unused
@@ -606,29 +555,32 @@ priv fn open_card(display: u64, wl_surface: u64, w: u32, h: u32) -> u64 needs { 
     let queue: u64 = 0
     Vk.device_queue(device, family, 0, mut queue)
 
-    let none = Picture { image: 0, memory: 0, view: 0 }
     let c = Card {
         aniso, pad, instance, physical, device, queue, buffer: 0, memory: 0, mapped: 0, at: [], cap: [], atlas: []
-        sampler: 0, set_layout: 0, descriptors: 0, set: 0, layout: 0, solid: 0, ink: 0, commands: 0, cb: 0, fence: 0
-        queries: 0, period, format: RGBA8, display, wl_surface, surface, swapchain: 0, images: [], views: [], acquired: 0, finished: []
-        stale: false, lost: false, w, h, msaa: none, still: none, depth: none, off: none
-        readback: 0, readback_memory: 0, readback_at: 0, uploads: [], staged: 0, n_index: 0, n_ink: 0
-        solid_changed: false, still_ok: false, flight: false, timing: false, apps: .None, family, dmabuf: extensions.2
+        sampler: 0, set_layout: 0, layout: 0, solid: 0, ink: 0, period, format: RGBA8, uploads: [], staged: 0
+        timing: false, apps: .None, family, dmabuf: extensions.2
         full_file: Mem.getenv(c"OMAPLANE_CARD_FULL"), let_through: Mem.calloc(1, 8)
     }
-    if windowed { c.pick_format() }
-    c.make_commands(family)
+    if windowed { c.pick_format(surface) }
     c.make_buffer()
     c.make_atlas()
     c.make_bindings()
     c.make_pipelines()
-    if !c.targets(w, h) || (windowed && !c.make_swapchain()) { c.full_at_start(()) }
     // the two layers are made now, so that nothing has to be left out for want of them later
     let front = c.front_layer()
     c.front = .Some(move front)
     let apps = c.app_layer()
     c.apps = .Some(move apps)
     c.make_badges()
+    // the window's target; its size is said first, for what is said when there is no room for it
+    c.t.w = w
+    c.t.h = h
+    if c.make_target(display, wl_surface, surface, w, h) is .Some(t) {
+        c.t = t
+    } else {
+        c.full_at_start(())
+    }
+    c.clear_atlas()
     match std.hot.try_box_new(move c) {
         .Ok(g) => g
         .Err(_) => 0
@@ -646,11 +598,11 @@ priv fn new_surface(pad: u64, instance: u64, display: u64, wl_surface: u64) -> u
 }
 
 /// A unorm target: the shaders write sRGB themselves.
-fn Card.pick_format(mut c: Card) needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
+fn Card.pick_format(mut c: Card, surface: u64) needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
     reset(c.pad)
     let count: u32 = 64
     let list = space(c.pad, 64 * 8)
-    check(Vk.surface_formats(c.physical, c.surface, mut count, list), "vkGetPhysicalDeviceSurfaceFormatsKHR")
+    check(Vk.surface_formats(c.physical, surface, mut count, list), "vkGetPhysicalDeviceSurfaceFormatsKHR")
     // VkSurfaceFormatKHR: format, colour space
     for i in 0..count.to_u64() {
         let format = read_u32(list + i * 8)
@@ -661,20 +613,20 @@ fn Card.pick_format(mut c: Card) needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
     }
 }
 
-fn Card.make_commands(mut c: Card, family: u32) needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
+/// The target's command buffer (from a pool of its own), fence and timestamps; false when there is no room.
+fn Card.ready_commands(mut c: Card) -> bool needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
     reset(c.pad)
     // RESET_COMMAND_BUFFER: the one command buffer is recorded again each time
-    let pool = keep(c.pad, CommandPoolCreateInfo { sType: 39, pNext: 0, flags: 2, queueFamilyIndex: family })
-    check(Vk.create_command_pool(c.device, pool, 0, mut c.commands), "vkCreateCommandPool")
-    let info = keep(c.pad, CommandAllocateInfo { sType: 40, pNext: 0, commandPool: c.commands, level: 0, commandBufferCount: 1 })
-    check(Vk.allocate_commands(c.device, info, mut c.cb), "vkAllocateCommandBuffers")
+    let pool = keep(c.pad, CommandPoolCreateInfo { sType: 39, pNext: 0, flags: 2, queueFamilyIndex: c.family })
+    if !c.made(Vk.create_command_pool(c.device, pool, 0, mut c.t.commands), "vkCreateCommandPool") { return false }
+    let info = keep(c.pad, CommandAllocateInfo { sType: 40, pNext: 0, commandPool: c.t.commands, level: 0, commandBufferCount: 1 })
+    if !c.made(Vk.allocate_commands(c.device, info, mut c.t.cb), "vkAllocateCommandBuffers") { return false }
     let fence = keep(c.pad, FlagsInfo { sType: 8, pNext: 0, flags: 0 })
-    check(Vk.create_fence(c.device, fence, 0, mut c.fence), "vkCreateFence")
-    c.acquired = c.semaphore()
-    if c.acquired == 0 { check(-2, "vkCreateSemaphore") }
+    if !c.made(Vk.create_fence(c.device, fence, 0, mut c.t.fence), "vkCreateFence") { return false }
+    c.t.acquired = c.semaphore()
     // TIMESTAMP, two of them
     let queries = keep(c.pad, QueryPoolCreateInfo { sType: 11, pNext: 0, flags: 0, queryType: 2, queryCount: 2, pipelineStatistics: 0 })
-    check(Vk.create_query_pool(c.device, queries, 0, mut c.queries), "vkCreateQueryPool")
+    c.t.acquired != 0 && c.made(Vk.create_query_pool(c.device, queries, 0, mut c.t.queries), "vkCreateQueryPool")
 }
 
 /// 0 when there is no memory for it.
@@ -729,7 +681,13 @@ fn Card.mapped_buffer(c: Card, size: u64, usage: u32, first: u32, then: u32) -> 
     .Some((buffer, memory, at))
 }
 
-/// One buffer for everything the program sends, each use in a region of its own.
+/// Whether a region is in the card's own buffer: read by every target's frame.
+fn shared(which: u64) -> bool { which == CURVES || which == BANDS || which == STAGING || which == NOSUN }
+
+/// The buffer a region is in.
+fn Card.buffer_of(c: Card, which: u64) -> u64 { if shared(which) { c.buffer } else { c.t.buffer } }
+
+/// Everything the program sends, each use in a region of its own; and the card's own buffer of these.
 fn Card.make_buffer(mut c: Card) needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
     reset(c.pad)
     let mib: u64 = 1048576
@@ -737,22 +695,39 @@ fn Card.make_buffer(mut c: Card) needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
     // lamps, the things, the sun's two blocks, the movie drawing's map
     // staging: the largest single upload, a whole atlas
     let cap: Vec<u64> = [desk.palette.WORDS * 4, 2048 * 48, 32768 * 128, 16 * mib, 16 * mib, 72 * 128, 65536 * 8, 1048576 * 4, 255 * 32, 32 * mib, 32 * mib, 4 * mib, ROOM_BYTES, BODIES_BYTES, SUN_BYTES, SUN_BYTES, MAP_BYTES]
-    let size: u64 = 0
-    for n in cap {
-        c.at.push(size)
+    let size: [u64; 2] = [0, 0]
+    for i in 0..cap.len() {
+        let of: u64 = if shared(i) { 1 } else { 0 }
+        c.at.push(size[of])
         // 256 is the largest alignment a uniform or storage binding may ask for
-        size += (n + 255) / 256 * 256
+        size[of] += (cap[i] + 255) / 256 * 256
     }
     c.cap = move cap
     // copy from (1), uniform (16), storage (32), index (64), vertex (128); on the card and mappable if it can
-    let made = c.mapped_buffer(size, 241, 7, 6) ?? c.full_at_start((0u64, 0u64, 0u64))
+    let made = c.mapped_buffer(size[1], 241, 7, 6) ?? c.full_at_start((0u64, 0u64, 0u64))
     c.buffer = made.0
     c.memory = made.1
     c.mapped = made.2
+    c.empty_sun(c.mapped + c.at[NOSUN])
+}
+
+/// A sun's block of no objects, written at `at`.
+fn Card.empty_sun(c: Card, at: u64) needs { Mem } {
     let none: Vec<f32> = Vec.filled(desk.scene.SUN_WORDS, 0.0)
-    for which in [SUN, NOSUN] {
-        let _ = Mem.from_f32(c.mapped + c.at[which], none, none.len() * 4)
-    }
+    let _ = Mem.from_f32(at, none, none.len() * 4)
+}
+
+/// The target's buffer: false when there is no room.
+fn Card.ready_buffer(mut c: Card) -> bool needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
+    let size: u64 = 0
+    for i in 0..c.cap.len() { if !shared(i) { size = std.num.max(size, c.at[i] + (c.cap[i] + 255) / 256 * 256) } }
+    reset(c.pad)
+    let .Some(made) = c.mapped_buffer(size, 241, 7, 6) else { return false }
+    c.t.buffer = made.0
+    c.t.memory = made.1
+    c.t.mapped = made.2
+    c.empty_sun(c.t.mapped + c.at[SUN])
+    true
 }
 
 /// Where `n` bytes from `offset` of a region are written to, once the card is done with what was there.
@@ -762,9 +737,9 @@ fn Card.region(mut c: Card, which: u64, offset: u64, n: u64, solid: bool) -> u64
         std.sys.Stdio.eprintln("the page does not fit region $which: $n bytes at $offset")
         Mem.exit(3)
     }
-    c.idle()
-    if solid { c.solid_changed = true }
-    c.mapped + c.at[which] + offset
+    if shared(which) { c.idle_all() } else { c.idle() }
+    if solid { c.t.solid_changed = true }
+    (if shared(which) { c.mapped } else { c.t.mapped }) + c.at[which] + offset
 }
 
 /// An image with one layer, its memory and a view of all of it; none when there is no room.
@@ -822,15 +797,12 @@ fn Card.drop_picture(c: Card, p: Picture) needs { Vk } {
     Vk.free_memory(c.device, p.memory, 0)
 }
 
-/// The two atlas textures, empty, and their sampler. They stay in the GENERAL layout: copied into and read.
+/// The two atlas textures and their sampler. They stay in the GENERAL layout: copied into and read.
 fn Card.make_atlas(mut c: Card) needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
     // copied to (2), sampled (4)
     let none = Picture { image: 0, memory: 0, view: 0 }
     c.atlas.push(c.picture(R8, 2048, 2048, 3, 1, 6, COLOUR) ?? c.full_at_start(none))
     c.atlas.push(c.picture(RGBA8, 1024, 1024, 3, 1, 6, COLOUR) ?? c.full_at_start(none))
-    // the sun's picture: a colour target (16), sampled (4), and copied level to level (1, 2)
-    c.shade = c.picture(RG16F, desk.scene.SHADE_W, desk.scene.SHADE_H, SHADE_LEVELS, 1, 23, COLOUR) ?? c.full_at_start(none)
-    c.shade_top = c.view(c.shade.image, RG16F, 1, COLOUR)
     reset(c.pad)
     // linear between texels and between levels, clamped to the edge
     let info = keep(c.pad, SamplerCreateInfo {
@@ -839,20 +811,40 @@ fn Card.make_atlas(mut c: Card) needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
         borderColor: 0, unnormalizedCoordinates: 0
     })
     check(Vk.create_sampler(c.device, info, 0, mut c.sampler), "vkCreateSampler")
+}
+
+/// Empties them, once there is a target whose commands can do it.
+fn Card.clear_atlas(mut c: Card) needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
+    c.idle()
+    reset(c.pad)
     c.start()
-    for i in 0..2u64 {
-        let image = c.atlas[i].image
-        c.turn(image, COLOUR, UNDEFINED, GENERAL)
-        let zero = keep(c.pad, [0.0f32, 0.0, 0.0, 0.0])
-        let levels = keep(c.pad, SubresourceRange { aspectMask: COLOUR, baseMipLevel: 0, levelCount: 3, baseArrayLayer: 0, layerCount: 1 })
-        Vk.clear_image(c.cb, image, GENERAL, zero, 1, levels)
-    }
-    c.turn(c.shade.image, COLOUR, UNDEFINED, GENERAL)
-    let zero = keep(c.pad, [0.0f32, 0.0, 0.0, 0.0])
-    let levels = keep(c.pad, SubresourceRange { aspectMask: COLOUR, baseMipLevel: 0, levelCount: SHADE_LEVELS, baseArrayLayer: 0, layerCount: 1 })
-    Vk.clear_image(c.cb, c.shade.image, GENERAL, zero, 1, levels)
+    for i in 0..2u64 { c.clear_new(c.atlas[i].image, 3) }
     c.after_all()
     if !c.submit(0, 0) { c.full_at_start(()) }
+}
+
+/// Into the command buffer: a new image of `levels` sizes to the GENERAL layout, all zero.
+fn Card.clear_new(c: Card, image: u64, levels: u32) needs { Vk, Mem, std.Unsafe } {
+    c.turn(image, COLOUR, UNDEFINED, GENERAL)
+    let zero = keep(c.pad, [0.0f32, 0.0, 0.0, 0.0])
+    let range = keep(c.pad, SubresourceRange { aspectMask: COLOUR, baseMipLevel: 0, levelCount: levels, baseArrayLayer: 0, layerCount: 1 })
+    Vk.clear_image(c.t.cb, image, GENERAL, zero, 1, range)
+}
+
+/// The target's sun picture, empty: false when there is no room.
+fn Card.ready_sun(mut c: Card) -> bool needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
+    // a colour target (16), sampled (4), and copied level to level (1, 2)
+    let .Some(shade) = c.picture(RG16F, desk.scene.SHADE_W, desk.scene.SHADE_H, SHADE_LEVELS, 1, 23, COLOUR) else { return false }
+    c.t.shade = shade
+    c.t.shade_top = c.view(shade.image, RG16F, 1, COLOUR)
+    if c.t.shade_top == 0 { return false }
+    reset(c.pad)
+    c.start()
+    c.clear_new(shade.image, SHADE_LEVELS)
+    c.after_all()
+    if !c.submit(0, 0) { return false }
+    c.idle()
+    true
 }
 
 /// By binding: a region of the buffer, or the mask (100), the colour atlas (101), the sampler (102, 104), the
@@ -865,7 +857,7 @@ fn binding_kind(i: u64) -> u32 {
     if from == GLOBALS || from == ROOM || from == BODIES || from == SUN || from == MAP { 6 } else if from == 102 || from == 104 { 0 } else if from >= 100 { 2 } else { 7 }
 }
 
-/// A pool for one set of the two layers' bindings.
+/// A pool for one set of the two layers' bindings; 0 when there is no memory for it.
 fn Card.binding_pool(c: Card) -> u64 needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
     let sizes = keep(c.pad, [
         DescriptorPoolSize { r#type: 6, descriptorCount: 5 }, DescriptorPoolSize { r#type: 7, descriptorCount: 8 }
@@ -873,7 +865,7 @@ fn Card.binding_pool(c: Card) -> u64 needs { Vk, Mem, std.sys.Stdio, std.Unsafe 
     ])
     let pool = keep(c.pad, DescriptorPoolCreateInfo { sType: 33, pNext: 0, flags: 0, maxSets: 1, poolSizeCount: 4, pPoolSizes: sizes })
     let out: u64 = 0
-    check(c.vk_pool(pool, mut out), "vkCreateDescriptorPool")
+    if !c.made(c.vk_pool(pool, mut out), "vkCreateDescriptorPool") { return 0 }
     out
 }
 
@@ -891,7 +883,7 @@ fn Card.point_bindings(c: Card, set: u64, parts: [(u64, u64, u64)]) needs { Vk, 
         } else if from == 102 || from == 104 {
             image = keep(c.pad, DescriptorImageInfo { sampler: c.sampler, imageView: 0, imageLayout: UNDEFINED })
         } else {
-            let view = if from == 103 { c.shade.view } else { c.atlas[from - 100].view }
+            let view = if from == 103 { c.t.shade.view } else { c.atlas[from - 100].view }
             image = keep(c.pad, DescriptorImageInfo { sampler: 0, imageView: view, imageLayout: GENERAL })
         }
         let write = keep(c.pad, WriteDescriptorSet {
@@ -904,7 +896,6 @@ fn Card.point_bindings(c: Card, set: u64, parts: [(u64, u64, u64)]) needs { Vk, 
 
 /// The bindings of common.wgsl, ink.wgsl and slug.wgsl, then the lamps' and the things'.
 fn Card.make_bindings(mut c: Card) needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
-    c.idle()
     reset(c.pad)
     let entries = space(c.pad, 19 * std.mem.size_of<SetLayoutBinding>())
     let entry: std.ffi.MutPtr<SetLayoutBinding> = std.ffi.MutPtr.from_raw(entries)
@@ -914,20 +905,26 @@ fn Card.make_bindings(mut c: Card) needs { Vk, Mem, std.sys.Stdio, std.Unsafe } 
     }
     let layout = keep(c.pad, SetLayoutCreateInfo { sType: 32, pNext: 0, flags: 0, bindingCount: 19, pBindings: entries })
     check(Vk.create_set_layout(c.device, layout, 0, mut c.set_layout), "vkCreateDescriptorSetLayout")
-    c.descriptors = c.binding_pool()
-    let layouts = keep(c.pad, [c.set_layout])
-    let allocate = keep(c.pad, SetAllocateInfo { sType: 34, pNext: 0, descriptorPool: c.descriptors, descriptorSetCount: 1, pSetLayouts: layouts })
-    check(Vk.allocate_sets(c.device, allocate, mut c.set), "vkAllocateDescriptorSets")
-    let parts: Vec<(u64, u64, u64)> = []
-    for i in 0..19u64 {
-        let which = BINDINGS[i]
-        parts.push(if which < 100 { (c.buffer, c.at[which], c.cap[which]) } else { (0u64, 0u64, 0u64) })
-    }
-    c.point_bindings(c.set, parts)
     reset(c.pad)
     let layouts = keep(c.pad, [c.set_layout])
     let whole = keep(c.pad, PipelineLayoutCreateInfo { sType: 30, pNext: 0, flags: 0, setLayoutCount: 1, pSetLayouts: layouts, pushConstantRangeCount: 0, pPushConstantRanges: 0 })
     check(Vk.create_pipeline_layout(c.device, whole, 0, mut c.layout), "vkCreatePipelineLayout")
+}
+
+/// The target's set of those: false when there is no room.
+fn Card.ready_bindings(mut c: Card) -> bool needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
+    reset(c.pad)
+    c.t.descriptors = c.binding_pool()
+    if c.t.descriptors == 0 { return false }
+    c.t.set = c.new_set(c.t.descriptors, c.set_layout)
+    if c.t.set == 0 { return false }
+    let parts: Vec<(u64, u64, u64)> = []
+    for i in 0..19u64 {
+        let which = BINDINGS[i]
+        parts.push(if which < 100 { (c.buffer_of(which), c.at[which], c.cap[which]) } else { (0u64, 0u64, 0u64) })
+    }
+    c.point_bindings(c.t.set, parts)
+    true
 }
 
 fn Card.shader(c: Card, code: [u32]) -> u64 needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
@@ -1066,13 +1063,13 @@ fn Card.pipeline(c: Card, how: Shape) -> u64 needs { Vk, Mem, std.sys.Stdio, std
 // The targets: what is drawn into, at the window's size.
 
 fn Card.drop_targets(c: Card) needs { Vk } {
-    c.drop_picture(c.msaa)
-    c.drop_picture(c.still)
-    c.drop_picture(c.depth)
-    c.drop_picture(c.off)
-    if c.readback != 0 {
-        Vk.destroy_buffer(c.device, c.readback, 0)
-        Vk.free_memory(c.device, c.readback_memory, 0)
+    c.drop_picture(c.t.msaa)
+    c.drop_picture(c.t.still)
+    c.drop_picture(c.t.depth)
+    c.drop_picture(c.t.off)
+    if c.t.readback != 0 {
+        Vk.destroy_buffer(c.device, c.t.readback, 0)
+        Vk.free_memory(c.device, c.t.readback_memory, 0)
     }
 }
 
@@ -1087,7 +1084,7 @@ fn Card.targets(mut c: Card, w: u32, h: u32) -> bool needs { Vk, Mem, std.sys.St
     let off: Option<Picture> = .Some(none)
     let readback: Option<(u64, u64, u64)> = .Some((0u64, 0u64, 0u64))
     // offscreen only
-    if c.wl_surface == 0 {
+    if c.t.wl_surface == 0 {
         off = c.picture(c.format, w, h, 1, 1, 17, COLOUR)
         reset(c.pad)
         // copied to (2); cached memory, since the processor reads it
@@ -1095,17 +1092,17 @@ fn Card.targets(mut c: Card, w: u32, h: u32) -> bool needs { Vk, Mem, std.sys.St
     }
     if msaa is .Some(m) && still is .Some(s) && depth is .Some(d) && off is .Some(o) && readback is .Some(r) {
         c.drop_targets()
-        c.msaa = m
-        c.still = s
-        c.depth = d
-        c.off = o
-        c.readback = r.0
-        c.readback_memory = r.1
-        c.readback_at = r.2
-        c.w = w
-        c.h = h
-        c.still_ok = false
-        if c.models.buffer != 0 || c.n_lift > 0 { c.ready_over() }
+        c.t.msaa = m
+        c.t.still = s
+        c.t.depth = d
+        c.t.off = o
+        c.t.readback = r.0
+        c.t.readback_memory = r.1
+        c.t.readback_at = r.2
+        c.t.w = w
+        c.t.h = h
+        c.t.still_ok = false
+        if c.models.buffer != 0 || c.t.n_lift > 0 { c.ready_over() }
         return true
     }
     for made in [msaa, still, depth, off] { if made is .Some(picture) { c.drop_picture(picture) } }
@@ -1118,7 +1115,7 @@ fn Card.targets(mut c: Card, w: u32, h: u32) -> bool needs { Vk, Mem, std.sys.St
 
 /// The window has another size. False, and the old one stays, when there is no room.
 fn Card.resize(mut c: Card, w: u32, h: u32) -> bool needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
-    if w == c.w && h == c.h { return true }
+    if w == c.t.w && h == c.t.h { return true }
     if !c.may(TARGETS, w, h) { return false }
     c.wait_all()
     if !c.targets(w, h) {
@@ -1126,7 +1123,7 @@ fn Card.resize(mut c: Card, w: u32, h: u32) -> bool needs { Vk, Mem, std.sys.Std
         return false
     }
     // the next picture makes the swapchain anew
-    c.stale = c.wl_surface != 0
+    c.t.stale = c.t.wl_surface != 0
     true
 }
 
@@ -1134,66 +1131,69 @@ fn Card.resize(mut c: Card, w: u32, h: u32) -> bool needs { Vk, Mem, std.sys.Std
 fn Card.make_swapchain(mut c: Card) -> bool needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
     reset(c.pad)
     let out = space(c.pad, std.mem.size_of<SurfaceCapabilities>())
-    if !c.made(Vk.surface_capabilities(c.physical, c.surface, out), "vkGetPhysicalDeviceSurfaceCapabilitiesKHR") { return false }
+    if !c.made(Vk.surface_capabilities(c.physical, c.t.surface, out), "vkGetPhysicalDeviceSurfaceCapabilitiesKHR") { return false }
     let p: std.ffi.Ptr<SurfaceCapabilities> = std.ffi.Ptr.from_raw(out)
     let caps = p.read()
     // on Wayland the surface has no size of its own: the swapchain gives it one
     let count = std.num.max(caps.minImageCount, 3u32)
     if caps.maxImageCount != 0 { count = std.num.min(count, caps.maxImageCount) }
-    let old = c.swapchain
+    let old = c.t.swapchain
     // drawn into (16); opaque (1); FIFO (2)
     let info = keep(c.pad, SwapchainCreateInfo {
-        sType: 1000001000, pNext: 0, flags: 0, surface: c.surface, minImageCount: count, imageFormat: c.format, imageColorSpace: 0
-        imageExtent: [c.w, c.h], imageArrayLayers: 1, imageUsage: 16, imageSharingMode: 0, queueFamilyIndexCount: 0
+        sType: 1000001000, pNext: 0, flags: 0, surface: c.t.surface, minImageCount: count, imageFormat: c.format, imageColorSpace: 0
+        imageExtent: [c.t.w, c.t.h], imageArrayLayers: 1, imageUsage: 16, imageSharingMode: 0, queueFamilyIndexCount: 0
         pQueueFamilyIndices: 0, preTransform: caps.currentTransform, compositeAlpha: 1, presentMode: 2, clipped: 1, oldSwapchain: old
     })
     let new: u64 = 0
     let result = c.vk_swapchain(info, mut new)
     // the old one is retired either way
     c.drop_swapchain(old)
-    c.swapchain = 0
+    c.t.swapchain = 0
     if !c.made(result, "vkCreateSwapchainKHR") { return false }
-    c.swapchain = new
+    c.t.swapchain = new
     let n: u32 = 16
     let list = space(c.pad, 16 * 8)
-    if !c.made(Vk.swapchain_images(c.device, c.swapchain, mut n, list), "vkGetSwapchainImagesKHR") { return false }
+    if !c.made(Vk.swapchain_images(c.device, c.t.swapchain, mut n, list), "vkGetSwapchainImagesKHR") { return false }
     for i in 0..n.to_u64() {
         let image = read_u64(list + i * 8)
         let view = c.view(image, c.format, 1, COLOUR)
         if view == 0 { return false }
-        c.images.push(image)
-        c.views.push(view)
-        if i >= c.finished.len() { c.finished.push(0u64) }
+        c.t.images.push(image)
+        c.t.views.push(view)
+        if i >= c.t.finished.len() { c.t.finished.push(0u64) }
         // 0: not made yet, or lost with a picture that was not shown
-        if c.finished[i] == 0 { c.finished[i] = c.semaphore() }
-        if c.finished[i] == 0 { return false }
+        if c.t.finished[i] == 0 { c.t.finished[i] = c.semaphore() }
+        if c.t.finished[i] == 0 { return false }
     }
-    c.stale = false
+    c.t.stale = false
     true
 }
 
 /// The views of the swapchain's pictures, and `swapchain` itself.
 fn Card.drop_swapchain(mut c: Card, swapchain: u64) needs { Vk } {
-    for view in c.views { Vk.destroy_view(c.device, view, 0) }
-    c.views.clear()
-    c.images.clear()
+    for view in c.t.views { Vk.destroy_view(c.device, view, 0) }
+    c.t.views.clear()
+    c.t.images.clear()
     if swapchain != 0 { Vk.destroy_swapchain(c.device, swapchain, 0) }
 }
 
 // Commands.
 
-/// Waits for the last submit: after this the card reads none of our memory.
+/// Waits for this target's last submit: after this the card reads nothing of what is the target's.
 fn Card.idle(mut c: Card) needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
-    if !c.flight { return }
+    if !c.t.flight { return }
     // its own word: the pad may be in use
     let fences = Mem.calloc(1, 8)
-    write_u64(fences, c.fence)
+    write_u64(fences, c.t.fence)
     // no time limit: the driver reports a lost card
     if !c.made(Vk.wait_fences(c.device, 1, fences, 1, std.u64.MAX), "waiting for the card") { c.wait_device() }
     let _ = c.made(Vk.reset_fences(c.device, 1, fences), "vkResetFences")
     Mem.free(fences)
-    c.flight = false
+    c.t.flight = false
 }
+
+/// The same for every target: before what all of them read is written or freed. There is one target so far.
+fn Card.idle_all(mut c: Card) needs { Vk, Mem, std.sys.Stdio, std.Unsafe } { c.idle() }
 
 /// Also waits for what was presented, before the swapchain or the targets go.
 fn Card.wait_all(mut c: Card) needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
@@ -1208,14 +1208,14 @@ fn Card.wait_device(c: Card) needs { Vk, Mem, std.sys.Stdio } {
 fn Card.start(c: Card) needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
     // ONE_TIME_SUBMIT
     let info = keep(c.pad, CommandBeginInfo { sType: 42, pNext: 0, flags: 1, pInheritanceInfo: 0 })
-    check(Vk.begin(c.cb, info), "vkBeginCommandBuffer")
+    check(Vk.begin(c.t.cb, info), "vkBeginCommandBuffer")
 }
 
 /// Ends the command buffer and hands it to the card. `wait` and `signal`: semaphores, or 0. False when there
 /// was no memory for it.
 fn Card.submit(mut c: Card, wait: u64, signal: u64) -> bool needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
-    if !c.made(Vk.end(c.cb), "vkEndCommandBuffer") { return false }
-    let buffers = keep(c.pad, [c.cb])
+    if !c.made(Vk.end(c.t.cb), "vkEndCommandBuffer") { return false }
+    let buffers = keep(c.pad, [c.t.cb])
     let waits = keep(c.pad, [wait])
     // an acquired picture is needed when its colour is written: COLOR_ATTACHMENT_OUTPUT
     let stages = keep(c.pad, [1024u32])
@@ -1224,8 +1224,8 @@ fn Card.submit(mut c: Card, wait: u64, signal: u64) -> bool needs { Vk, Mem, std
         sType: 4, pNext: 0, waitSemaphoreCount: if wait != 0 { 1 } else { 0 }, pWaitSemaphores: waits, pWaitDstStageMask: stages
         commandBufferCount: 1, pCommandBuffers: buffers, signalSemaphoreCount: if signal != 0 { 1 } else { 0 }, pSignalSemaphores: signals
     })
-    if !c.made(Vk.submit(c.queue, 1, info, c.fence), "vkQueueSubmit") { return false }
-    c.flight = true
+    if !c.made(Vk.submit(c.queue, 1, info, c.t.fence), "vkQueueSubmit") { return false }
+    c.t.flight = true
     true
 }
 
@@ -1234,7 +1234,7 @@ fn Card.dependency(c: Card, n_memory: u32, memory: u64, n_image: u32, image: u64
         sType: 1000314003, pNext: 0, dependencyFlags: 0, memoryBarrierCount: n_memory, pMemoryBarriers: memory
         bufferMemoryBarrierCount: 0, pBufferMemoryBarriers: 0, imageMemoryBarrierCount: n_image, pImageMemoryBarriers: image
     })
-    Vk.barrier(c.cb, info)
+    Vk.barrier(c.t.cb, info)
 }
 
 // Barriers wait for everything before them and hold back everything after: with a handful of passes a frame
@@ -1265,7 +1265,7 @@ fn Card.copy_uploads(mut c: Card) needs { Vk, Mem, std.Unsafe } {
     for upload in c.uploads {
         reset(c.pad)
         let part = keep(c.pad, upload.copy)
-        Vk.copy_buffer_to_image(c.cb, c.buffer, c.atlas[upload.which.to_u64()].image, GENERAL, 1, part)
+        Vk.copy_buffer_to_image(c.t.cb, c.buffer, c.atlas[upload.which.to_u64()].image, GENERAL, 1, part)
         // rectangles may lie on one another
         c.after_all()
     }
@@ -1275,7 +1275,7 @@ fn Card.copy_uploads(mut c: Card) needs { Vk, Mem, std.Unsafe } {
 
 /// The waiting rectangles now, when the staging region is full.
 fn Card.flush(mut c: Card) needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
-    c.idle()
+    c.idle_all()
     reset(c.pad)
     c.start()
     c.copy_uploads()
@@ -1292,65 +1292,65 @@ fn Card.pass(c: Card, how: Pass) needs { Vk, Mem, std.Unsafe } {
     })
     // cleared depth is 0: the far end of reversed depth
     let depth = keep(c.pad, AttachmentInfo {
-        sType: 1000044001, pNext: 0, imageView: if how.depth != 0 { how.depth } else { c.depth.view }, imageLayout: DEPTH_TARGET, resolveMode: 0, resolveImageView: 0
+        sType: 1000044001, pNext: 0, imageView: if how.depth != 0 { how.depth } else { c.t.depth.view }, imageLayout: DEPTH_TARGET, resolveMode: 0, resolveImageView: 0
         resolveImageLayout: UNDEFINED, loadOp: how.depth_load, storeOp: how.depth_store, clearValue: [0.0, 0.0, 0.0, 0.0]
     })
     let info = keep(c.pad, RenderingInfo {
-        sType: 1000044000, pNext: 0, flags: 0, renderArea: [0, 0, c.w, c.h], layerCount: 1, viewMask: 0
+        sType: 1000044000, pNext: 0, flags: 0, renderArea: [0, 0, c.t.w, c.t.h], layerCount: 1, viewMask: 0
         colorAttachmentCount: 1, pColorAttachments: colour, pDepthAttachment: depth, pStencilAttachment: 0
     })
-    Vk.begin_rendering(c.cb, info)
+    Vk.begin_rendering(c.t.cb, info)
     // y up, as in the WGSL: the viewport starts at the bottom and has a negative height
-    let viewport = keep(c.pad, Viewport { x: 0.0, y: c.h.to_f32(), width: c.w.to_f32(), height: -c.h.to_f32(), minDepth: 0.0, maxDepth: 1.0 })
-    let scissor = keep(c.pad, Scissor { offset: [0, 0], extent: [c.w, c.h] })
-    Vk.set_viewport(c.cb, 0, 1, viewport)
-    Vk.set_scissor(c.cb, 0, 1, scissor)
-    let sets = keep(c.pad, [c.set])
-    Vk.bind_sets(c.cb, 0, c.layout, 0, 1, sets, 0, 0)
+    let viewport = keep(c.pad, Viewport { x: 0.0, y: c.t.h.to_f32(), width: c.t.w.to_f32(), height: -c.t.h.to_f32(), minDepth: 0.0, maxDepth: 1.0 })
+    let scissor = keep(c.pad, Scissor { offset: [0, 0], extent: [c.t.w, c.t.h] })
+    Vk.set_viewport(c.t.cb, 0, 1, viewport)
+    Vk.set_scissor(c.t.cb, 0, 1, scissor)
+    let sets = keep(c.pad, [c.t.set])
+    Vk.bind_sets(c.t.cb, 0, c.layout, 0, 1, sets, 0, 0)
     if how.solid {
-        Vk.bind_pipeline(c.cb, 0, c.solid_now())
-        c.draw_mesh(0, c.n_index)
+        Vk.bind_pipeline(c.t.cb, 0, c.solid_now())
+        c.draw_mesh(0, c.t.n_index)
     }
     if how.ink {
-        let flat = c.n_ink - c.n_front
-        if !c.covered {
-            Vk.bind_pipeline(c.cb, 0, c.ink_now())
-            Vk.draw_instances(c.cb, 6, flat, 0, 0)
+        let flat = c.t.n_ink - c.t.n_front
+        if !c.t.covered {
+            Vk.bind_pipeline(c.t.cb, 0, c.ink_now())
+            Vk.draw_instances(c.t.cb, 6, flat, 0, 0)
             // and over the ink, the icons on the bars, then the apps, and over those the things
             c.draw_badges()
             c.draw_pictures(false)
             c.draw_things()
         }
         // the window off the plane, over all of it and in no lamp's light
-        if c.n_front > 0 {
+        if c.t.n_front > 0 {
             c.draw_lift_shadow()
-            let desk = keep(c.pad, [c.set])
-            Vk.bind_sets(c.cb, 0, c.layout, 0, 1, desk, 0, 0)
-            Vk.bind_pipeline(c.cb, 0, c.solid)
-            c.draw_mesh(c.n_index, c.n_lift)
-            Vk.bind_pipeline(c.cb, 0, c.ink)
-            Vk.draw_instances(c.cb, 6, c.n_front, 0, flat)
+            let desk = keep(c.pad, [c.t.set])
+            Vk.bind_sets(c.t.cb, 0, c.layout, 0, 1, desk, 0, 0)
+            Vk.bind_pipeline(c.t.cb, 0, c.solid)
+            c.draw_mesh(c.t.n_index, c.t.n_lift)
+            Vk.bind_pipeline(c.t.cb, 0, c.ink)
+            Vk.draw_instances(c.t.cb, 6, c.t.n_front, 0, flat)
             c.draw_front_badge()
         }
         // its picture, and a drag's icon (dragging.blood)
         c.draw_pictures(true)
     }
     if how.front { c.draw_front() }
-    Vk.end_rendering(c.cb)
+    Vk.end_rendering(c.t.cb)
 }
 
 /// `n` of the mesh's indices from `first`, with the pipeline bound.
 fn Card.draw_mesh(c: Card, first: u32, n: u32) needs { Vk, Mem, std.Unsafe } {
     c.bind_mesh()
-    Vk.draw_indexed(c.cb, n, 1, first, 0, 0)
+    Vk.draw_indexed(c.t.cb, n, 1, first, 0, 0)
 }
 
 fn Card.bind_mesh(c: Card) needs { Vk, Mem, std.Unsafe } {
-    let buffers = keep(c.pad, [c.buffer])
+    let buffers = keep(c.pad, [c.t.buffer])
     let offsets = keep(c.pad, [c.at[VERTS]])
-    Vk.bind_vertices(c.cb, 0, 1, buffers, offsets)
+    Vk.bind_vertices(c.t.cb, 0, 1, buffers, offsets)
     // 32 bit indices
-    Vk.bind_index(c.cb, c.buffer, c.at[INDEX], 1)
+    Vk.bind_index(c.t.cb, c.t.buffer, c.at[INDEX], 1)
 }
 
 /// The plane's two layers and the apps, resolved into `into` (in the colour target layout). The apps' own
@@ -1359,48 +1359,48 @@ fn Card.bind_mesh(c: Card) needs { Vk, Mem, std.Unsafe } {
 fn Card.plane(mut c: Card, into: u64, canvas: [f32; 4], keep_samples: bool) needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
     let samples = if keep_samples { STORE } else { DISCARD }
     // the outline asks the depth what is hidden
-    let deep = if c.marks.is_empty() { DISCARD } else { STORE }
-    c.last_depth = c.depth.view
+    let deep = if c.t.marks.is_empty() { DISCARD } else { STORE }
+    c.t.last_depth = c.t.depth.view
     c.lend_imports(true)
     c.draw_map(canvas)
     reset(c.pad)
-    if c.covered {
+    if c.t.covered {
         // nothing of the plane is seen
-        c.still_ok = false
-        c.turn(c.msaa.image, COLOUR, UNDEFINED, COLOUR_TARGET)
-        c.turn(c.depth.image, DEPTH, UNDEFINED, DEPTH_TARGET)
-        c.pass(Pass { view: c.msaa.view, resolve: into, canvas, load: CLEAR, store: samples, depth_load: CLEAR, depth_store: deep, solid: false, ink: true })
-    } else if c.solid_changed && (c.n_things == 0 || c.sun_new) {
+        c.t.still_ok = false
+        c.turn(c.t.msaa.image, COLOUR, UNDEFINED, COLOUR_TARGET)
+        c.turn(c.t.depth.image, DEPTH, UNDEFINED, DEPTH_TARGET)
+        c.pass(Pass { view: c.t.msaa.view, resolve: into, canvas, load: CLEAR, store: samples, depth_load: CLEAR, depth_store: deep, solid: false, ink: true })
+    } else if c.t.solid_changed && (c.t.n_things == 0 || c.t.sun_new) {
         // one pass, both layers, nothing kept: as cheap as it gets when everything changes
-        c.still_ok = false
-        c.turn(c.msaa.image, COLOUR, UNDEFINED, COLOUR_TARGET)
-        c.turn(c.depth.image, DEPTH, UNDEFINED, DEPTH_TARGET)
-        c.pass(Pass { view: c.msaa.view, resolve: into, canvas, load: CLEAR, store: samples, depth_load: CLEAR, depth_store: deep, solid: true, ink: true })
+        c.t.still_ok = false
+        c.turn(c.t.msaa.image, COLOUR, UNDEFINED, COLOUR_TARGET)
+        c.turn(c.t.depth.image, DEPTH, UNDEFINED, DEPTH_TARGET)
+        c.pass(Pass { view: c.t.msaa.view, resolve: into, canvas, load: CLEAR, store: samples, depth_load: CLEAR, depth_store: deep, solid: true, ink: true })
     } else {
         // only the ink changed: the solid layer is drawn once into `still`, then copied under each new ink. So it
         // is while things are on the plane, which move over it
-        if c.solid_changed { c.still_ok = false }
-        if !c.still_ok {
-            c.turn(c.still.image, COLOUR, UNDEFINED, COLOUR_TARGET)
-            c.turn(c.depth.image, DEPTH, UNDEFINED, DEPTH_TARGET)
-            c.pass(Pass { view: c.still.view, resolve: 0, canvas, load: CLEAR, store: STORE, depth_load: CLEAR, depth_store: STORE, solid: true, ink: false })
-            c.turn(c.still.image, COLOUR, COLOUR_TARGET, COPY_FROM)
+        if c.t.solid_changed { c.t.still_ok = false }
+        if !c.t.still_ok {
+            c.turn(c.t.still.image, COLOUR, UNDEFINED, COLOUR_TARGET)
+            c.turn(c.t.depth.image, DEPTH, UNDEFINED, DEPTH_TARGET)
+            c.pass(Pass { view: c.t.still.view, resolve: 0, canvas, load: CLEAR, store: STORE, depth_load: CLEAR, depth_store: STORE, solid: true, ink: false })
+            c.turn(c.t.still.image, COLOUR, COLOUR_TARGET, COPY_FROM)
         }
-        c.turn(c.msaa.image, COLOUR, UNDEFINED, COPY_TO)
-        let whole = keep(c.pad, ImageCopy { srcSubresource: [COLOUR, 0, 0, 1], srcOffset: [0, 0, 0], dstSubresource: [COLOUR, 0, 0, 1], dstOffset: [0, 0, 0], extent: [c.w, c.h, 1] })
-        Vk.copy_image(c.cb, c.still.image, COPY_FROM, c.msaa.image, COPY_TO, 1, whole)
-        c.turn(c.msaa.image, COLOUR, COPY_TO, COLOUR_TARGET)
-        c.turn(c.depth.image, DEPTH, DEPTH_TARGET, DEPTH_TARGET)
+        c.turn(c.t.msaa.image, COLOUR, UNDEFINED, COPY_TO)
+        let whole = keep(c.pad, ImageCopy { srcSubresource: [COLOUR, 0, 0, 1], srcOffset: [0, 0, 0], dstSubresource: [COLOUR, 0, 0, 1], dstOffset: [0, 0, 0], extent: [c.t.w, c.t.h, 1] })
+        Vk.copy_image(c.t.cb, c.t.still.image, COPY_FROM, c.t.msaa.image, COPY_TO, 1, whole)
+        c.turn(c.t.msaa.image, COLOUR, COPY_TO, COLOUR_TARGET)
+        c.turn(c.t.depth.image, DEPTH, DEPTH_TARGET, DEPTH_TARGET)
         // the ink tests against the kept depth and writes none; models do write theirs, into a copy of it
         let copy = c.writes_depth() && c.copy_depth()
-        let depth: u64 = if copy { c.over.view } else { 0 }
-        if copy { c.last_depth = c.over.view }
-        c.pass(Pass { view: c.msaa.view, resolve: into, canvas, load: LOAD, store: samples, depth_load: LOAD, depth_store: if copy { deep } else { STORE_NONE }, solid: false, ink: true, depth })
+        let depth: u64 = if copy { c.t.over.view } else { 0 }
+        if copy { c.t.last_depth = c.t.over.view }
+        c.pass(Pass { view: c.t.msaa.view, resolve: into, canvas, load: LOAD, store: samples, depth_load: LOAD, depth_store: if copy { deep } else { STORE_NONE }, solid: false, ink: true, depth })
         // with no room for a copy the kept picture is drawn anew each time
-        c.still_ok = copy || !c.writes_depth()
+        c.t.still_ok = copy || !c.writes_depth()
     }
-    c.solid_changed = false
-    c.sun_new = false
+    c.t.solid_changed = false
+    c.t.sun_new = false
     c.lend_imports(false)
     c.draw_outlines(into)
 }
@@ -1411,7 +1411,7 @@ fn Card.draw_sun(mut c: Card) needs { Vk, Mem, std.Unsafe } {
     let w = desk.scene.SHADE_W
     let h = desk.scene.SHADE_H
     let colour = keep(c.pad, AttachmentInfo {
-        sType: 1000044001, pNext: 0, imageView: c.shade_top, imageLayout: GENERAL, resolveMode: 0, resolveImageView: 0
+        sType: 1000044001, pNext: 0, imageView: c.t.shade_top, imageLayout: GENERAL, resolveMode: 0, resolveImageView: 0
         resolveImageLayout: UNDEFINED, loadOp: CLEAR, storeOp: STORE, clearValue: [0.0, 0.0, 0.0, 0.0]
     })
     let info = keep(c.pad, RenderingInfo {
@@ -1419,27 +1419,27 @@ fn Card.draw_sun(mut c: Card) needs { Vk, Mem, std.Unsafe } {
         colorAttachmentCount: 1, pColorAttachments: colour, pDepthAttachment: 0, pStencilAttachment: 0
     })
     c.after_all()
-    Vk.begin_rendering(c.cb, info)
+    Vk.begin_rendering(c.t.cb, info)
     let viewport = keep(c.pad, Viewport { x: 0.0, y: 0.0, width: w.to_f32(), height: h.to_f32(), minDepth: 0.0, maxDepth: 1.0 })
     let scissor = keep(c.pad, Scissor { offset: [0, 0], extent: [w, h] })
-    Vk.set_viewport(c.cb, 0, 1, viewport)
-    Vk.set_scissor(c.cb, 0, 1, scissor)
-    let sets = keep(c.pad, [c.set])
-    Vk.bind_sets(c.cb, 0, c.layout, 0, 1, sets, 0, 0)
-    if c.n_index > 0 && c.meshes > 0 {
-        Vk.bind_pipeline(c.cb, 0, c.cast)
-        c.draw_mesh(0, c.n_index)
+    Vk.set_viewport(c.t.cb, 0, 1, viewport)
+    Vk.set_scissor(c.t.cb, 0, 1, scissor)
+    let sets = keep(c.pad, [c.t.set])
+    Vk.bind_sets(c.t.cb, 0, c.layout, 0, 1, sets, 0, 0)
+    if c.t.n_index > 0 && c.t.meshes > 0 {
+        Vk.bind_pipeline(c.t.cb, 0, c.cast)
+        c.draw_mesh(0, c.t.n_index)
     }
     // the instance of a thing's square is its place in the block, after the mesh's objects
-    for i in 0..c.things_cast {
+    for i in 0..c.t.things_cast {
         if c.draws_model(i) {
             c.cast_model(i)
         } else if c.lamp.cast != 0 {
-            Vk.bind_pipeline(c.cb, 0, c.lamp.cast)
-            Vk.draw_instances(c.cb, 6, 1, 0, c.meshes + i)
+            Vk.bind_pipeline(c.t.cb, 0, c.lamp.cast)
+            Vk.draw_instances(c.t.cb, 6, 1, 0, c.t.meshes + i)
         }
     }
-    Vk.end_rendering(c.cb)
+    Vk.end_rendering(c.t.cb)
     for level in 1..SHADE_LEVELS {
         c.after_all()
         let blit = keep(c.pad, ImageBlit {
@@ -1447,10 +1447,10 @@ fn Card.draw_sun(mut c: Card) needs { Vk, Mem, std.Unsafe } {
             dstSubresource: [COLOUR, level, 0, 1], dstOffsets: [0, 0, 0, (w >> level).to_i32(), (h >> level).to_i32(), 1]
         })
         // linear (1)
-        Vk.blit_image(c.cb, c.shade.image, GENERAL, c.shade.image, GENERAL, 1, blit, 1)
+        Vk.blit_image(c.t.cb, c.t.shade.image, GENERAL, c.t.shade.image, GENERAL, 1, blit, 1)
     }
     c.after_all()
-    c.sun_due = false
+    c.t.sun_due = false
 }
 
 /// The picture's commands, into `target` (its view and, to copy or present it, its image).
@@ -1463,11 +1463,11 @@ fn Card.record(mut c: Card, target: u64, view: u64, canvas: [f32; 4]) needs { Vk
     c.copy_icons()
     reset(c.pad)
     if c.timing {
-        Vk.reset_queries(c.cb, c.queries, 0, 2)
+        Vk.reset_queries(c.t.cb, c.t.queries, 0, 2)
         // TOP_OF_PIPE
-        Vk.timestamp(c.cb, 1, c.queries, 0)
+        Vk.timestamp(c.t.cb, 1, c.t.queries, 0)
     }
-    if c.sun_due { c.draw_sun() }
+    if c.t.sun_due { c.draw_sun() }
     c.draw_shades()
     c.turn(target, COLOUR, UNDEFINED, COLOUR_TARGET)
     if c.front_shown() {
@@ -1475,16 +1475,16 @@ fn Card.record(mut c: Card, target: u64, view: u64, canvas: [f32; 4]) needs { Vk
     } else {
         c.plane(view, canvas, false)
     }
-    if c.timing { Vk.timestamp(c.cb, ALL_COMMANDS, c.queries, 1) }
-    if c.surface != 0 {
+    if c.timing { Vk.timestamp(c.t.cb, ALL_COMMANDS, c.t.queries, 1) }
+    if c.t.surface != 0 {
         c.turn(target, COLOUR, COLOUR_TARGET, PRESENT_SOURCE)
     } else if !c.timing {
         c.turn(target, COLOUR, COLOUR_TARGET, COPY_FROM)
         let part = keep(c.pad, BufferImageCopy {
             bufferOffset: 0, bufferRowLength: 0, bufferImageHeight: 0, imageSubresource: [COLOUR, 0, 0, 1]
-            imageOffset: [0, 0, 0], imageExtent: [c.w, c.h, 1]
+            imageOffset: [0, 0, 0], imageExtent: [c.t.w, c.t.h, 1]
         })
-        Vk.copy_image_to_buffer(c.cb, target, COPY_FROM, c.readback, 1, part)
+        Vk.copy_image_to_buffer(c.t.cb, target, COPY_FROM, c.t.readback, 1, part)
         c.after_all()
     }
 }
@@ -1492,31 +1492,31 @@ fn Card.record(mut c: Card, target: u64, view: u64, canvas: [f32; 4]) needs { Vk
 /// A swapchain, and after a lost one a surface, that fit the window again. False when there is no room.
 fn Card.renew(mut c: Card) -> bool needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
     c.wait_all()
-    if c.lost {
-        let swapchain = c.swapchain
+    if c.t.lost {
+        let swapchain = c.t.swapchain
         c.drop_swapchain(swapchain)
-        c.swapchain = 0
-        Vk.destroy_surface(c.instance, c.surface, 0)
-        c.surface = 0
-        c.lost = false
+        c.t.swapchain = 0
+        Vk.destroy_surface(c.instance, c.t.surface, 0)
+        c.t.surface = 0
+        c.t.lost = false
     }
-    if c.surface == 0 {
+    if c.t.surface == 0 {
         reset(c.pad)
-        c.surface = new_surface(c.pad, c.instance, c.display, c.wl_surface)
-        if c.surface == 0 { return false }
+        c.t.surface = new_surface(c.pad, c.instance, c.t.display, c.t.wl_surface)
+        if c.t.surface == 0 { return false }
     }
-    if c.acquired == 0 { c.acquired = c.semaphore() }
-    c.acquired != 0 && c.make_swapchain()
+    if c.t.acquired == 0 { c.t.acquired = c.semaphore() }
+    c.t.acquired != 0 && c.make_swapchain()
 }
 
 /// A picture was recorded and could not be handed over or shown: nothing of it is taken as done, and the
 /// semaphore that is left signalled, `left`, is made anew.
 fn Card.skip_frame(mut c: Card, left: u64) -> u64 needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
     c.wait_all()
-    c.still_ok = false
-    c.solid_changed = true
+    c.t.still_ok = false
+    c.t.solid_changed = true
     c.map_undrawn()
-    c.stale = c.wl_surface != 0
+    c.t.stale = c.t.wl_surface != 0
     Vk.destroy_semaphore(c.device, left, 0)
     c.refuse(PICTURE, 0, 0, "a picture of the desk")
     reset(c.pad)
@@ -1525,9 +1525,9 @@ fn Card.skip_frame(mut c: Card, left: u64) -> u64 needs { Vk, Mem, std.sys.Stdio
 
 /// The surface no longer serves: outgrown or lost.
 fn Card.outdated(mut c: Card, result: i32) -> bool {
-    if result == SURFACE_LOST { c.lost = true }
+    if result == SURFACE_LOST { c.t.lost = true }
     let gone = result == OUT_OF_DATE || result == SURFACE_LOST
-    if gone { c.stale = true }
+    if gone { c.t.stale = true }
     gone
 }
 
@@ -1535,21 +1535,21 @@ fn Card.outdated(mut c: Card, result: i32) -> bool {
 /// and the picture drawn once more; false when nothing could be drawn now.
 fn Card.draw(mut c: Card, canvas: [f32; 4]) -> bool needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
     c.idle()
-    if c.wl_surface == 0 {
-        c.record(c.off.image, c.off.view, canvas)
+    if c.t.wl_surface == 0 {
+        c.record(c.t.off.image, c.t.off.view, canvas)
         return c.submit(0, 0)
     }
     let full = false
     for _ in 0..2u64 {
         // a second try at once: the old swapchain's memory is free by then
-        if c.stale {
-            if !c.may(WINDOW, c.w, c.h) { return false }
+        if c.t.stale {
+            if !c.may(WINDOW, c.t.w, c.t.h) { return false }
             full = !c.renew()
             if full { continue }
         }
         let index: u32 = 0
         // a second: the compositor gives a picture back long before, unless the window is not shown
-        let got = Vk.acquire(c.device, c.swapchain, 1000000000, c.acquired, 0, mut index)
+        let got = Vk.acquire(c.device, c.t.swapchain, 1000000000, c.t.acquired, 0, mut index)
         if c.outdated(got) { continue }
         // TIMEOUT, NOT_READY
         if got == 2 || got == 1 { return false }
@@ -1558,62 +1558,52 @@ fn Card.draw(mut c: Card, canvas: [f32; 4]) -> bool needs { Vk, Mem, std.sys.Std
             return false
         }
         let i = index.to_u64()
-        c.record(c.images[i], c.views[i], canvas)
-        if !c.submit(c.acquired, c.finished[i]) {
-            c.acquired = c.skip_frame(c.acquired)
+        c.record(c.t.images[i], c.t.views[i], canvas)
+        if !c.submit(c.t.acquired, c.t.finished[i]) {
+            c.t.acquired = c.skip_frame(c.t.acquired)
             return false
         }
         reset(c.pad)
-        let waits = keep(c.pad, [c.finished[i]])
-        let chains = keep(c.pad, [c.swapchain])
+        let waits = keep(c.pad, [c.t.finished[i]])
+        let chains = keep(c.pad, [c.t.swapchain])
         let indices = keep(c.pad, [index])
         let info = keep(c.pad, PresentInfo { sType: 1000001001, pNext: 0, waitSemaphoreCount: 1, pWaitSemaphores: waits, swapchainCount: 1, pSwapchains: chains, pImageIndices: indices, pResults: 0 })
         let shown = Vk.present(c.queue, info)
-        if got == SUBOPTIMAL || shown == SUBOPTIMAL { c.stale = true }
+        if got == SUBOPTIMAL || shown == SUBOPTIMAL { c.t.stale = true }
         if c.outdated(shown) { continue }
         if !c.made(shown, "vkQueuePresentKHR") {
-            c.finished[i] = c.skip_frame(c.finished[i])
+            c.t.finished[i] = c.skip_frame(c.t.finished[i])
             return false
         }
         return true
     }
-    if full { c.refuse(WINDOW, c.w, c.h, "the window's pictures") }
+    if full { c.refuse(WINDOW, c.t.w, c.t.h, "the window's pictures") }
     false
 }
 
 /// Everything goes, in the order Vulkan wants; the surface before the window it shows.
 fn Card.destroy(move c: Card) needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
     c.wait_all()
+    let t = std.mem.replace(mut c.t, Target {})
+    c.drop_target(move t)
     c.drop_apps()
     c.drop_badges()
     c.drop_front()
     c.drop_lamps()
     c.drop_models()
-    c.drop_marking()
-    c.drop_movie()
+    c.destroy_marking(c.marking)
+    c.drop_movie_pipes()
     let device = c.device
-    c.drop_targets()
-    let swapchain = c.swapchain
-    c.drop_swapchain(swapchain)
     for picture in c.atlas { c.drop_picture(picture) }
-    Vk.destroy_view(device, c.shade_top, 0)
-    c.drop_picture(c.shade)
     Vk.destroy_pipeline(device, c.cast, 0)
     Vk.destroy_sampler(device, c.sampler, 0)
     Vk.destroy_pipeline(device, c.solid, 0)
     Vk.destroy_pipeline(device, c.ink, 0)
     Vk.destroy_pipeline_layout(device, c.layout, 0)
-    Vk.destroy_descriptor_pool(device, c.descriptors, 0)
     Vk.destroy_set_layout(device, c.set_layout, 0)
     Vk.destroy_buffer(device, c.buffer, 0)
     Vk.free_memory(device, c.memory, 0)
-    Vk.destroy_query_pool(device, c.queries, 0)
-    Vk.destroy_fence(device, c.fence, 0)
-    Vk.destroy_semaphore(device, c.acquired, 0)
-    for semaphore in c.finished { Vk.destroy_semaphore(device, semaphore, 0) }
-    Vk.destroy_command_pool(device, c.commands, 0)
     Vk.destroy_device(device, 0)
-    if c.surface != 0 { Vk.destroy_surface(c.instance, c.surface, 0) }
     Vk.destroy_instance(c.instance, 0)
     Mem.free(c.pad)
 }
