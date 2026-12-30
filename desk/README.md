@@ -191,7 +191,8 @@ it, and what stands on it comes along. It lies down where there is room and else
 dials and keys work there too. Right click on the frame: Zoom to fit, Go to it, Lift or Put down (`Alt+E`), Close.
 The search finds it as Console (also by sound, mixer, volume). `app.start`, `app.go`, `app.close`, `app.move`,
 `app.fit` and `app.lift` take `console`; `Ctrl+Z` takes back a move and a closing. Closed, nothing of it is drawn,
-no connection to the sound system or the bus is held and its room is free.
+nothing is metered, no connection to the bus is held and its room is free (the desk's one connection to the sound
+system stays, for the sound tab of the HUD).
 
 Where it is, whether it is open and what holds it up are there again at the next start ("Kept over a restart");
 with the setting `console.at_start` off it starts closed.
@@ -703,12 +704,14 @@ and lean, and where the horizon is in the window it goes to the farthest ground 
 
 ## The HUD
 
-Small level things held to the view, one list of them (`src/hud_list.blood`): the dock, the map, the **clock** and the **view
+Small level things held to the view, one list of them (`src/hud_list.blood`): the dock, the map, the **clock**, the
+**sound** tab and the **view
 keys** (show everything, straight and level, home, zoom in, zoom out; not shown until you put them there); inside a
 thing, the back button and its app's panes instead ("Stepping into a thing"). Each has
 one of eight places (the corners and the middles of the edges), when it shows (never, while moving, at the edge,
 always), whether it stays over an app that fills the view, and its order among those of one place. These are
-settings (`dock.show`, `dock.place`, `dock.stays`, `dock.order`, and the same for `map`, `viewkeys` and `clock`), in the
+settings (`dock.show`, `dock.place`, `dock.stays`, `dock.order`, and the same for `map`, `viewkeys`, `clock` and
+`audio`, the sound tab), in the
 settings app and the file like any other.
 
 **The clock** says the day and the time (`clock.hours`: 24, as shipped, or 12; names in English), in the machine's
@@ -727,6 +730,28 @@ zone's name, a month with today in the accent, and the settings 24 or 12 hours, 
 wheel, the arrows and Page Up/Down go to other months; a press on its name or Home comes back to today. A click on
 the header, beside it or `Esc` closes it and the app that had the keys has them again. No appointments.
 Opening is the HUD's (`src/unfold.blood`): another component that opens says its size, spots and content.
+
+**The sound tab** (`audio`) is a second tab just right of the clock, a speaker and nothing else: crossed out when
+muted, with one, two or three waves by the volume. The clock stays in the middle of the screen. The wheel over it
+changes the output's volume, 5 % a notch and never over 100 %; a right click mutes or unmutes it (**Shift** and a
+right click is the component's arranging menu, as is Arrange the HUD). A click opens it (`src/sound_tab.blood`,
+`src/sound_draw.blood`), one tab at a time:
+
+- **Output**: the name of the one in use, its mute switch and volume, then every output; a press makes another the
+  default, and what played on the old default moves to it. A program that was put on another device stays there.
+- **Microphone**: the same for the inputs (no monitors of outputs), with a live level while it is open.
+- **Open mixer** goes to the console, starting it if need be.
+
+Five devices show on each side, and the wheel scrolls the rest. Keys: `Up` and `Down` through the devices and the
+mixer's key, `Enter` or `Space` takes one, `Left` `Right` and `M` are the volume and mute of the side the keys are
+on, `Esc` closes. Volume and mute are the console's actions (`sound.volume speakers 40`, `sound.mute microphone`),
+and `Ctrl+Z` takes them back, on whatever is the default then; choosing a device is `sound.output NAME` and
+`sound.input NAME`, not a step of undo, and the search finds the devices by their names.
+
+It is the desk's one sound client, the console's: one connection, held also while the console is closed. The
+microphone is listened to only while the tab is open or the console is in view (where it moves only while another
+program records). Without a sound system, or without an input, the tab says so.
+`tools/sound-tab.sh` checks it in a hidden session against a sound server of its own.
 
 **Arranging**, by hand:
 

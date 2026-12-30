@@ -1,0 +1,312 @@
+/// The sound tab as a component of the HUD: what it says, from the console's columns and the one connection to
+/// the sound system behind them, and what the wheel, a press and a key on it ask of the sound's actions. Nothing
+/// of the sound is kept here; the microphone is listened to only while the tab is open (live.blood).
+namespace desk.app
+
+/// One view's: what it shows besides what the sound system says.
+struct Loud {
+    /// Notches of the wheel not yet one.
+    wheel: f32 = 0.0
+    /// The first device shown of the outputs and of the inputs.
+    from: [u64; 2] = [0, 0]
+    /// What the keys are on: a device or the mixer's key; and whether a key has been used, which shows it.
+    on: desk.scene.LoudSpot = .Mixer
+    keys: bool = false
+    /// The slider a button is down on: 0 the output's, 1 the microphone's.
+    drag: Option<u64> = .None
+    /// What was last drawn, to tell when there is something new.
+    said: str = ""
+}
+
+/// The console's column of the output (0) or the microphone (1).
+fn Page.loud_column(p: Page, side: u64) -> console.mix.Column {
+    p.mixer.columns[p.mixer.index(if side == 0 { console.mix.SPEAKERS } else { console.mix.MICROPHONE }) ?? 0].clone()
+}
+
+fn what_of(side: u64) -> console.sound.What { if side == 0 { .Output } else { .Input } }
+
+fn Page.loud_side(p: Page, side: u64) -> desk.scene.LoudSide {
+    let c = p.loud_column(side)
+    let all = p.mixer.sound.choices(what_of(side))
+    let from = desk.loud.first(all.len(), p.v.hud.loud.from[side], all.len())
+    let name: str = ""
+    let rows: Vec<(str, bool)> = []
+    for i in 0..all.len() {
+        if all[i].used { name = all[i].title.clone() }
+        if i >= from && rows.len() < desk.loud.SHOWN { rows.push((all[i].title.clone(), all[i].used)) }
+    }
+    desk.scene.LoudSide { off: c.off || p.mixer.demo, name, volume: c.volume, muted: c.muted, rows, from, count: all.len() }
+}
+
+fn Page.loud_icon(p: Page) -> u32 {
+    let c = p.loud_column(0)
+    desk.loud.icon(c.off || p.mixer.demo, c.muted, c.volume)
+}
+
+fn Page.loud_shown(p: Page) -> desk.scene.LoudShown {
+    desk.scene.LoudShown { there: p.mixer.fd() >= 0, icon: p.loud_icon(), out: p.loud_side(0), mic: p.loud_side(1), level: p.mixer.sound.input_level() }
+}
+
+/// Its size open, with the devices there are now.
+fn Page.loud_size(p: Page, i: u64) -> [f32; 2] {
+    let s = p.loud_shown()
+    [desk.scene.CLOCK_BODY + p.v.hud.trays[i].shoulder, desk.scene.sound_tall(s.there, s.out.rows.len(), s.mic.rows.len())]
+}
+
+/// Takes in what has changed: the closed one is drawn anew only when its speaker says something else.
+fn Page.loud_mind(mut p: Page, i: u64) {
+    let said = if p.v.hud.trays[i].unfold.there() {
+        let s = p.loud_shown()
+        let out = "${s.there} ${s.icon} ${std.f32.round(s.level * 100.0).to_i32()}"
+        for side in [s.out.clone(), s.mic.clone()] {
+            out.push("|${side.off} ${side.name} ${side.volume} ${side.muted} ${side.from} ${side.count}")
+            for r in side.rows { out.push("/${r.0} ${r.1}") }
+        }
+        out
+    } else {
+        "${p.loud_icon()}"
+    }
+    if said == p.v.hud.loud.said { return }
+    p.v.hud.loud.said = said
+    p.v.hud.trays[i].old = true
+    // devices came or went: it is as high as what it lists
+    if p.v.hud.open == .Some(i) {
+        p.v.hud.trays[i].unfold.size = p.loud_size(i)
+        p.v.hud.trays[i].moved = true
+        p.panel_at(i, p.v.hud.trays[i].unfold.closed)
+    }
+}
+
+/// What the closed tab's size is in the layout: a tab at the top middle, elsewhere a plate.
+fn loud_closed(place: u32) -> [f32; 3] {
+    let wide = if place == desk.hud.TOP { desk.scene.SOUND_FLAT + 2.0 * desk.tab.SHOULDER } else { desk.scene.SOUND_PLATE }
+    [wide, if place == desk.hud.TOP { desk.tab.DEEP } else { desk.scene.BAR }, wide]
+}
+
+fn Page.loud_build(mut p: Page, i: u64) needs { desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, std.Unsafe } {
+    let t = p.v.hud.trays[i]
+    let parts: Vec<desk.scene.Part> = []
+    let targets: u64 = 0
+    let focused: Option<u64> = .None
+    if t.unfold.there() {
+        let full = t.unfold.full(t.place, p.v.w.to_f32(), p.v.h.to_f32())
+        let shown = p.loud_shown()
+        let c = t.unfold.closed
+        parts = desk.scene.sound_open_parts(t.panel, full, t.shoulder, [c.cx(), c.y + 0.5 * desk.tab.DEEP], shown)
+        if t.unfold.far >= 1.0 {
+            let spots = desk.scene.sound_spots(full, t.shoulder, shown)
+            targets = spots.len()
+            if p.v.hud.loud.keys {
+                for k in 0..spots.len() { if spots[k].0 == p.v.hud.loud.on { focused = .Some(k) } }
+            }
+        }
+    } else {
+        parts = desk.scene.sound_parts(t.panel, t.shoulder, p.loud_icon())
+    }
+    let how = p.tray_look()
+    if p.v.hud.trays[i].build(p.look, p.plane.model, mut p.text, how, move parts, targets, 1, .None, focused, .None) { p.atlas_old() }
+}
+
+fn Page.loud_spots(p: Page, i: u64) -> Vec<(desk.scene.LoudSpot, desk.geom.Rect)> {
+    let t = p.v.hud.trays[i]
+    desk.scene.sound_spots(t.unfold.full(t.place, p.v.w.to_f32(), p.v.h.to_f32()), t.shoulder, p.loud_shown())
+}
+
+/// It has just been opened: the keys start on the output in use, and are not shown until one is used.
+fn Page.loud_opened(mut p: Page) {
+    p.v.hud.loud.keys = false
+    p.v.hud.loud.drag = .None
+    p.v.hud.loud.said = ""
+    let all = p.mixer.sound.choices(.Output)
+    let used: u64 = 0
+    for i in 0..all.len() { if all[i].used { used = i } }
+    p.v.hud.loud.on = if all.is_empty() { .Mixer } else { .OutDevice(used) }
+    p.v.hud.loud.from = [desk.loud.first(all.len(), 0, used), 0]
+}
+
+fn Page.loud_volume(mut p: Page, side: u64, to: f32) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    let c = p.loud_column(side)
+    if c.off || std.f32.round(to) == c.volume { return }
+    p.do_(desk.act.call("sound.volume").word("app", c.word).num("value", std.f32.round(std.f32.clamp(to, 0.0, 100.0))))
+}
+
+fn Page.loud_mute(mut p: Page, side: u64) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    let c = p.loud_column(side)
+    if c.off { return }
+    p.do_(desk.act.call("sound.mute").word("app", c.word).flag("on", !c.muted))
+}
+
+/// The wheel: whole notches, up louder.
+fn Page.loud_notches(mut p: Page, notches: f32) -> f32 {
+    p.v.hud.loud.wheel += notches
+    let whole = std.f32.trunc(p.v.hud.loud.wheel)
+    p.v.hud.loud.wheel -= whole
+    whole
+}
+
+/// The wheel over the closed one, or over the open one at `y` of the window: a long list is scrolled where it is,
+/// else the volume of the side under the pointer, the output's over the header.
+fn Page.loud_wheel(mut p: Page, i: u64, notches: f32) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    let by = p.loud_notches(notches)
+    if by == 0.0 { return }
+    let side: u64 = 0
+    if p.v.hud.open == .Some(i) {
+        let y = p.v.at[1]
+        for spot in p.loud_spots(i) {
+            // a side starts a row above its switch
+            if spot.0 == .InMute && y >= spot.1.y - 2.0 { side = 1 }
+        }
+        let over: Option<u64> = match p.spot_under(i, p.v.at[0], y) {
+            .Some(k) => match p.loud_spots(i)[k].0 {
+                .OutDevice(_) => .Some(0u64)
+                .InDevice(_) => .Some(1u64)
+                _ => .None
+            }
+            .None => .None
+        }
+        if over is .Some(list) {
+            let count = p.mixer.sound.choices(what_of(list)).len()
+            if count > desk.loud.SHOWN { p.v.hud.loud.from[list] = desk.loud.scrolled(count, p.v.hud.loud.from[list], -by.to_i64()) }
+            return
+        }
+    }
+    let c = p.loud_column(side)
+    p.loud_volume(side, desk.loud.stepped(c.volume, by))
+}
+
+/// The slider of `side` is where the pointer is at `x`.
+fn Page.loud_slide(mut p: Page, i: u64, side: u64, x: f32) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    let want: desk.scene.LoudSpot = if side == 0 { .OutSlide } else { .InSlide }
+    for spot in p.loud_spots(i) {
+        if spot.0 != want { continue }
+        let (from, long) = desk.scene.travel(spot.1, p.look.parts.knob_w)
+        p.loud_volume(side, 100.0 * (x - from) / long)
+    }
+}
+
+/// A button went down on spot `k`: a slider follows the pointer until it is let go, all of it one step.
+fn Page.loud_down(mut p: Page, i: u64, k: u64, x: f32) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    let spots = p.loud_spots(i)
+    if k >= spots.len() { return }
+    let side: u64 = match spots[k].0 {
+        .OutSlide => 0u64
+        .InSlide => 1u64
+        _ => { return }
+    }
+    p.v.hud.loud.drag = .Some(side)
+    p.hold(LEFT_HELD)
+    p.loud_slide(i, side, x)
+}
+
+/// The number of outputs and of inputs.
+fn Page.loud_counts(p: Page) -> (u64, u64) { (p.mixer.sound.choices(.Output).len(), p.mixer.sound.choices(.Input).len()) }
+
+/// Makes device `at` of `side` the one in use.
+fn Page.loud_choose(mut p: Page, side: u64, at: u64) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    let all = p.mixer.sound.choices(what_of(side))
+    if at >= all.len() { return }
+    p.do_(desk.act.call(if side == 0 { "sound.output" } else { "sound.input" }).word("name", all[at].name.clone()))
+}
+
+fn Page.loud_mixer(mut p: Page) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    p.fold_now()
+    p.do_(desk.act.call("app.start").word("what", "console"))
+}
+
+/// What a press on spot `k` of the open one does.
+fn Page.loud_take(mut p: Page, i: u64, k: u64) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    let spots = p.loud_spots(i)
+    if k >= spots.len() { return }
+    match spots[k].0 {
+        .OutMute => p.loud_mute(0)
+        .InMute => p.loud_mute(1)
+        .OutDevice(at) => {
+            p.v.hud.loud.on = .OutDevice(at)
+            p.loud_choose(0, at)
+        }
+        .InDevice(at) => {
+            p.v.hud.loud.on = .InDevice(at)
+            p.loud_choose(1, at)
+        }
+        .Mixer => p.loud_mixer()
+        .Close => p.fold()
+        // followed as it was held
+        .OutSlide | .InSlide => {}
+    }
+}
+
+/// A key of the open one: Up and Down go through the devices and the mixer's key, Enter takes, Left and Right are
+/// the volume and M the mute of the side the keys are on. True when it was one of these.
+fn Page.loud_key(mut p: Page, i: u64, key: u32) -> bool needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    let (out, mic) = p.loud_counts()
+    // the outputs, the inputs and the mixer's key, counted through
+    let last = out + mic
+    let on: u64 = match p.v.hud.loud.on {
+        .OutDevice(at) => if at < out { at } else { last }
+        .InDevice(at) => if at < mic { out + at } else { last }
+        _ => last
+    }
+    let side: u64 = if on >= out && on < last { 1 } else { 0 }
+    if key == desk.ffi.XK_UP || key == desk.ffi.XK_DOWN {
+        let to: u64 = if key == desk.ffi.XK_UP { std.num.max(on, 1u64) - 1 } else { std.num.min(on + 1, last) }
+        p.v.hud.loud.on = if to < out { .OutDevice(to) } else if to < last { .InDevice(to - out) } else { .Mixer }
+        if to < out { p.v.hud.loud.from[0] = desk.loud.first(out, p.v.hud.loud.from[0], to) }
+        if to >= out && to < last { p.v.hud.loud.from[1] = desk.loud.first(mic, p.v.hud.loud.from[1], to - out) }
+    } else if key == desk.ffi.XK_ENTER || key == desk.ffi.XK_KEYPAD_ENTER || key == 32 {
+        if on < out { p.loud_choose(0, on) } else if on < last { p.loud_choose(1, on - out) } else { p.loud_mixer() }
+    } else if key == desk.ffi.XK_LEFT || key == desk.ffi.XK_RIGHT {
+        let c = p.loud_column(side)
+        p.loud_volume(side, desk.loud.stepped(c.volume, if key == desk.ffi.XK_LEFT { -1.0 } else { 1.0 }))
+    } else if key == 109 || key == 77 {
+        p.loud_mute(side)
+    } else {
+        return false
+    }
+    p.v.hud.loud.keys = true
+    p.v.hud.trays[i].old = true
+    true
+}
+
+/// The action `sound.output` and `sound.input`: the device meant by its server's name or by what a person calls
+/// it, or a part of that.
+fn Page.sound_use(mut p: Page, side: u64, wanted: str) -> desk.act.Answer {
+    if p.mixer.demo || p.mixer.fd() < 0 { return desk.act.no("there is no sound system") }
+    let kind: str = if side == 0 { "output" } else { "input" }
+    let all = p.mixer.sound.choices(what_of(side))
+    let low = std.text.ascii_lower_str(wanted)
+    let found: Option<u64> = .None
+    for i in 0..all.len() { if all[i].name == wanted { found = .Some(i) } }
+    for i in 0..all.len() { if found.is_none() && std.text.ascii_lower_str(all[i].title) == low { found = .Some(i) } }
+    for i in 0..all.len() { if found.is_none() && std.text.ascii_lower_str(all[i].title).contains(low) { found = .Some(i) } }
+    let .Some(i) = found else { return desk.act.no("there is no $kind called '$wanted'") }
+    p.mixer.choose(what_of(side), all[i].id)
+    let answer = desk.act.done()
+    answer.name = all[i].title.clone()
+    answer
+}
+
+/// The sound tab on one line, for the checks.
+fn Page.loud_line(p: Page, i: u64) -> str {
+    let t = p.v.hud.trays[i]
+    if !t.used { return "" }
+    let r = t.panel
+    let c = p.loud_column(0)
+    let line = "shown ${t.shown} t ${t.t} panel ${r.x.to_i32()},${r.y.to_i32()},${r.w.to_i32()},${r.h.to_i32()} tab ${t.shoulder > 0.0} icon ${p.loud_icon()} volume ${c.volume.to_i32()} muted ${c.muted}"
+    if !t.unfold.there() { return line }
+    let out = "$line open ${t.unfold.open} far ${t.unfold.far} level ${std.f32.round(p.mixer.sound.input_level() * 100.0).to_i32()}"
+    let shown = p.loud_shown()
+    for spot in desk.scene.sound_spots(t.unfold.full(t.place, p.v.w.to_f32(), p.v.h.to_f32()), t.shoulder, shown) {
+        let name = match spot.0 {
+            .OutMute => "out.mute"
+            .OutSlide => "out.volume"
+            .OutDevice(at) => "out.$at ${if shown.out.rows[at - shown.out.from].1 { "used " } else { "" }}${shown.out.rows[at - shown.out.from].0}"
+            .InMute => "in.mute"
+            .InSlide => "in.volume"
+            .InDevice(at) => "in.$at ${if shown.mic.rows[at - shown.mic.from].1 { "used " } else { "" }}${shown.mic.rows[at - shown.mic.from].0}"
+            .Mixer => "mixer"
+            .Close => "close"
+        }
+        out.push(" [$name ${spot.1.cx().to_i32()},${spot.1.cy().to_i32()}]")
+    }
+    out
+}

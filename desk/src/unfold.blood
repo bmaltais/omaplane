@@ -1,6 +1,7 @@
 /// A component of the HUD that opens (tab.blood), for any of them: a click opens it; it has the keys and the
 /// pointer while open; a click on its header, anywhere beside it, or Esc closes it, and the app that had the keys
-/// has them again. What it shows and what its spots do are its content's (the clock's: clock_view.blood).
+/// has them again. What it shows and what its spots do are its content's: the clock's (clock_view.blood) or the
+/// sound's (sound_tab.blood). One is open at a time.
 namespace desk.app
 
 /// Keys: Shift_L to Hyper_R, ISO_Level3_Shift, Num_Lock are no word of their own.
@@ -10,6 +11,7 @@ fn a_modifier(key: u32) -> bool { (key >= 65505 && key <= 65518) || key == 65027
 fn Page.open_size(p: Page, i: u64) -> Option<[f32; 2]> {
     match p.of(i) {
         .Clock => .Some([desk.scene.CLOCK_BODY + p.v.hud.trays[i].shoulder, desk.scene.CLOCK_TALL])
+        .Sound => .Some(p.loud_size(i))
         _ => .None
     }
 }
@@ -19,6 +21,11 @@ fn Page.open_spots(p: Page, i: u64) -> Vec<desk.geom.Rect> {
     let t = p.v.hud.trays[i]
     match p.of(i) {
         .Clock => desk.scene.clock_spots(t.unfold.full(t.place, p.v.w.to_f32(), p.v.h.to_f32()), t.shoulder)
+        .Sound => {
+            let out: Vec<desk.geom.Rect> = []
+            for spot in p.loud_spots(i) { out.push(spot.1) }
+            out
+        }
         _ => []
     }
 }
@@ -34,13 +41,19 @@ fn Page.spot_under(p: Page, i: u64, x: f32, y: f32) -> Option<u64> {
 /// Opens component `i`, if it can; it takes the keys.
 fn Page.unfold(mut p: Page, i: u64) needs { host.wire.Wire, host.wire.Server } {
     let .Some(size) = p.open_size(i) else { return }
-    let had = p.keys_app()
+    // another open one closes; the keys are still to go back where they came from
+    let had = if p.v.hud.open is .Some(_) { p.v.hud.back } else { p.keys_app() }
+    p.fold()
     p.take_keys()
     p.v.hud.back = had
     p.v.hud.open = .Some(i)
     p.v.hud.down_on_open = false
-    // the month of today, each time
-    p.v.hud.clock.shift = 0
+    if p.of(i) == .Sound {
+        p.loud_opened()
+    } else {
+        // the month of today, each time
+        p.v.hud.clock.shift = 0
+    }
     p.v.hud.trays[i].unfold.size = size
     p.v.hud.trays[i].unfold.open = true
     p.v.hud.trays[i].old = true
@@ -48,6 +61,7 @@ fn Page.unfold(mut p: Page, i: u64) needs { host.wire.Wire, host.wire.Server } {
 
 /// Closes the open one. The keys go back with `keys_return`.
 fn Page.fold(mut p: Page) {
+    p.v.hud.loud.drag = .None
     let .Some(i) = p.v.hud.open else { return }
     p.v.hud.open = .None
     p.v.hud.trays[i].unfold.open = false
@@ -92,13 +106,18 @@ fn Page.open_event(mut p: Page, ev: desk.ffi.Event) -> bool needs { host.wire.Wi
             p.fold_now()
             return true
         }
-        if p.clock_key(ev.key) { return true }
+        let taken = if p.of(i) == .Sound { p.loud_key(i, ev.key) } else { p.clock_key(ev.key) }
+        if taken { return true }
         // any other leaves, and is what it would have been
         p.fold_now()
         return false
     }
     if kind == desk.ffi.MOTION {
         p.v.at = [ev.x, ev.y]
+        if p.v.hud.loud.drag is .Some(side) && p.of(i) == .Sound {
+            p.loud_slide(i, side, ev.x)
+            return true
+        }
         let on = !p.plane_holds() && p.component_covers(i, ev.x, ev.y)
         if on && !p.v.hud.trays[i].over {
             // the pointer is no longer on the plane or an app
@@ -113,6 +132,8 @@ fn Page.open_event(mut p: Page, ev: desk.ffi.Event) -> bool needs { host.wire.Wi
         p.v.at = [ev.x, ev.y]
         if p.plane_holds() { return false }
         if !p.component_covers(i, ev.x, ev.y) {
+            // on another that opens, the press is that one's: it opens in this one's place
+            if p.hud_at(ev.x, ev.y) is .Some(j) && p.open_size(j).is_some() { return false }
             // as a menu: the press beside it only closes it
             p.fold_now()
             if kind == desk.ffi.DOWN { p.v.front.eats_up = true }
@@ -124,6 +145,7 @@ fn Page.open_event(mut p: Page, ev: desk.ffi.Event) -> bool needs { host.wire.Wi
             if p.spot_under(i, ev.x, ev.y) is .Some(k) {
                 p.v.hud.trays[i].pressed = .Some((k, desk.ffi.LEFT_BUTTON))
                 p.v.hud.trays[i].old = true
+                if p.of(i) == .Sound { p.loud_down(i, k, ev.x) }
             }
         }
         return true
@@ -131,11 +153,12 @@ fn Page.open_event(mut p: Page, ev: desk.ffi.Event) -> bool needs { host.wire.Wi
     if kind == desk.ffi.UP {
         if !p.v.hud.down_on_open { return false }
         p.v.hud.down_on_open = false
+        p.v.hud.loud.drag = .None
         let .Some(down) = p.v.hud.trays[i].pressed else { return true }
         p.v.hud.trays[i].pressed = .None
         p.v.hud.trays[i].old = true
         if p.spot_under(i, ev.x, ev.y) == .Some(down.0) {
-            p.clock_take(down.0)
+            if p.of(i) == .Sound { p.loud_take(i, down.0) } else { p.clock_take(down.0) }
             p.keys_return()
         }
         return true
@@ -143,7 +166,9 @@ fn Page.open_event(mut p: Page, ev: desk.ffi.Event) -> bool needs { host.wire.Wi
     if kind == desk.ffi.RIGHT_UP || kind == desk.ffi.BUTTON_UP { return p.component_covers(i, ev.x, ev.y) }
     if kind == desk.ffi.WHEEL || kind == desk.ffi.HWHEEL {
         if p.plane_holds() || !p.component_covers(i, p.v.at[0], p.v.at[1]) { return false }
-        if kind == desk.ffi.WHEEL { p.clock_wheel(ev.y) }
+        if kind == desk.ffi.WHEEL {
+            if p.of(i) == .Sound { p.loud_wheel(i, ev.y) } else { p.clock_wheel(ev.y) }
+        }
         return true
     }
     if kind == desk.ffi.LEAVE {

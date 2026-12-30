@@ -259,8 +259,9 @@ play 1 none
 until_ "the column goes with its app" 2 columns
 [ "$(slabs)" = "${before#slab.1 *;}" ] || fail "a window moved: $before -> $(slabs)"
 
-# closed by its menu, it holds no connection; opened again (undo), it has one
+# closed by its menu, it meters nothing (the desk's one connection stays, for the HUD's sound tab); opened again
 connected() { pactl list clients | grep -c 'omaplane console' || true; }
+metering() { pactl list source-outputs | grep -c 'application.name = "omaplane console"' || true; }
 read -r x y <<<"$(last console | sed 's/.* frame \(-*[0-9]*\),\(-*[0-9]*\) .*/\1 \2/')"
 [ "$(connected)" = 1 ] || fail "the console's connections: $(connected)"
 point "to $x $y"
@@ -270,7 +271,8 @@ until_ "the console's menu" 1 sh -c "grep '^menu:' '$log' | tail -1 | grep -c 'r
 settle
 row=$(last menu | sed 's/.*\[row Close \([0-9]*,[0-9]*\)\].*/\1/')
 click "$row"
-until_ "closed: no connection" 0 connected
+until_ "closed: nothing is metered" 0 metering
+[ "$(connected)" = 1 ] || fail "closed, the desk's connection: $(connected)"
 key -M ctrl z -m ctrl
 until_ "opened again" 1 connected
 
