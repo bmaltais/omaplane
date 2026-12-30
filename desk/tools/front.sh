@@ -459,4 +459,44 @@ map_checks() {
   map "m puts it away" "shown false t 0.0 "
 }
 
-checks front "$@" -- search menu dock
+# ---- a maximised window stays so: left by the dock it lies at its app's size, and its key brings it back so ----
+part_kept() {
+  local x y w h
+  mkdir -p "$XDG_STATE_HOME/omaplane"
+  printf '%s\n' $'test-alpha.desktop\tapp.start test-alpha.desktop\tAlpha Shell' $'test-bravo.desktop\tapp.start test-bravo.desktop\tBravo Notes' >"$XDG_STATE_HOME/omaplane/dock"
+  run --do 'app.start test-alpha' --do 'app.start test-bravo' --do 'app.move slab.1 560 -360' --do 'app.move slab.2 560 -30' --do 'view.set 760 0'
+  until_ "both run" "slab.2 running"
+  settle
+  w=$(of slab.1 3) h=$(of slab.1 4)
+  read -r x y <<<"$(at $(($(of slab.1 1) + w - 37)) $(($(of slab.1 2) - 20)))"
+  click "$x" "$y"
+  until_ "maximised by its key" " large=slab.1 "
+  edge_key "Bravo Notes"
+  keys slab.2 "the dock went to the other"
+  settle
+  [[ "$(plane)" != *"large="* && "$(of slab.1 3)" = "$w" && "$(of slab.1 4)" -lt "$h" ]] || fail "it does not lie as a miniature of its large size: $(plane)"
+  grim "$out/miniature.png"
+  edge_key "Alpha Shell"
+  until_ "and back maximised" " large=slab.1 "
+  settle
+  # put back by the key of its bar in front, it stays of its own size
+  click 1859 17
+  settle
+  edge_key "Bravo Notes"
+  edge_key "Alpha Shell"
+  keys slab.1 "gone to after it was put back"
+  settle
+  [[ "$(plane)" != *"large="* && "$(of slab.1 3)x$(of slab.1 4)" = "${w}x$h" ]] || fail "put back, it did not stay so: $(plane)"
+  alive
+}
+# a press on a key of the dock, which is away while a window fills the view until the pointer rests at its edge
+edge_key() {
+  point "to 960 600"
+  point "to 960 1079"
+  sleep 0.8
+  settle
+  tap_key "$1"
+  settle
+}
+
+checks front "$@" -- search menu dock kept

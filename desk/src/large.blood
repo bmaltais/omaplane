@@ -45,6 +45,8 @@ struct Flight {
     hold: bool = true
     /// How much of the picture in the new size shows over the kept one, 0 to 1.
     new: f32 = 0.0
+    /// It flies from a miniature or to one: the app's picture is scaled to the window all the way.
+    shrinks: bool = false
 }
 
 /// The seconds the new picture takes to cover the old one, and how near home, of the way, a window on its way
@@ -118,7 +120,7 @@ fn Page.bar_inset(p: Page, i: u64) -> f32 {
 fn Page.lift_now(p: Page) -> desk.scene.Lift {
     let .Some(i) = p.plane.lifted(p.v.of_plane) else { return desk.scene.Lift {} }
     let .Some(f) = p.v.of_plane.flight else { return desk.scene.Lift {} }
-    let at = p.plane.object(p.plane.slabs[i].id).at
+    let at = p.plane.object(p.plane.slabs[i].id).origin()
     let e = f.eased()
     desk.scene.Lift {
         body: f.frame(e).grow(PAST * e).moved(at[0], at[1]), radius: std.f32.min(p.look.panel.corner, 30.0) * (1.0 - e)
@@ -141,8 +143,8 @@ fn Page.flight_matrix(p: Page) -> [f32; 16] {
     let .Some(f) = p.v.of_plane.flight else { return at }
     let o = p.plane.object(p.plane.slabs[i].id)
     let e = f.eased()
-    let x = o.at[0]
-    let y = o.at[1]
+    let x = o.origin()[0]
+    let y = o.origin()[1]
     // straight and one unit a pixel, the window's corner at the screen's, under the bar
     let under: f32 = if f.full { 0.0 } else { desk.scene.BAR }
     let front = desk.geom.View { pan_x: x, pan_y: y - under, eye: p.v.camera.at.eye, ..desk.geom.HOME }
@@ -170,8 +172,8 @@ fn Page.flight_spot(p: Page, at: (f32, f32)) -> Option<desk.scene.Spot> {
     let .Some(f) = p.v.of_plane.flight else { return .None }
     let o = p.plane.object(p.plane.slabs[i].id)
     let e = f.eased()
-    let ax = at.0 - o.at[0]
-    let ay = at.1 - o.at[1]
+    let ax = at.0 - o.origin()[0]
+    let ay = at.1 - o.origin()[1]
     if !f.frame(e).has(ax, ay) { return .None }
     let size = f.size(e)
     if ax >= 0.0 && ay >= 0.0 && ax < size.0 && ay < size.1 { return .Some(.Window) }
@@ -202,24 +204,33 @@ fn Page.enlarge(mut p: Page, app: u64, how: Filled) needs { host.wire.Wire, host
     let s = p.plane.slabs[i].clone()
     let full = how.fullscreen
     let size = p.front_size(full)
+    // from a miniature the app has its large size already: there is no old picture to keep
+    let shrinks = s.maxed is .Some(m) && (m.aw != m.w || m.ah != m.h) && !p.v.of_plane.is_large(id)
     // turned round half way, it keeps where it is, and its place is what it was
-    let flight = Flight { id, w0: s.w, h0: s.h, w1: size.0, h1: size.1, full }
-    if p.v.of_plane.flight is .Some(f) && f.id == id { flight = Flight { t: f.t, w0: f.w0, h0: f.h0, ..flight } } else { p.v.of_plane.held.clear() }
-    p.v.of_plane.large = .Some(Large { id, w: flight.w0, h: flight.h0, tw: size.0, th: size.1, how })
+    let flight = Flight { id, w0: s.w, h0: s.h, w1: size.0, h1: size.1, full, shrinks }
+    if p.v.of_plane.flight is .Some(f) && f.id == id { flight = Flight { t: f.t, w0: f.w0, h0: f.h0, shrinks: f.shrinks, ..flight } } else { p.v.of_plane.held.clear() }
+    if flight.shrinks { flight = Flight { hold: false, new: 1.0, ..flight } }
+    // the size it goes back to when it is restored
+    let home = if s.maxed is .Some(m) { (m.w, m.h) } else { (flight.w0, flight.h0) }
+    p.v.of_plane.large = .Some(Large { id, w: home.0, h: home.1, tw: size.0, th: size.1, how })
     p.v.of_plane.flight = .Some(flight)
     p.plane.slabs[i].right = .None
     p.plane.slabs[i].bottom = .None
     // in front it is a unit a pixel: not to be drawn at the screen's size times the plane's zoom (sharp.blood)
     if s.win != 0 { p.plane.command(.Scale { win: s.win, scale: host.core.SCALE_ONE }) }
     p.plane.tell_large(i, size.0, size.1, how)
+    p.plane.shrink(p.v.of_plane)
     p.slabs_moved()
 }
 
-/// Sends the large app back to its place and size. False when none was large.
+/// Sends the large app back to its place: a maximised one to lie there as a miniature of the size it keeps, another
+/// to its size too. False when none was large.
 fn Page.restore_large(mut p: Page) -> bool needs { host.wire.Wire, host.wire.Server } {
     let .Some(l) = p.v.of_plane.large else { return false }
     p.v.of_plane.large = .None
-    if p.plane.slab_index(l.id) is .Some(i) {
+    if p.plane.maxed(l.id) && p.plane.slab_index(l.id) is .Some(i) {
+        p.leave_maxed(i, l)
+    } else if p.plane.slab_index(l.id) is .Some(i) {
         let win = p.plane.slabs[i].win
         // it stays off the plane until its app has its size again, so that it does not cut into its neighbours
         let resized = p.plane.slabs[i].w != l.w || p.plane.slabs[i].h != l.h || !p.plane.answered(win)
@@ -232,6 +243,24 @@ fn Page.restore_large(mut p: Page) -> bool needs { host.wire.Wire, host.wire.Ser
     true
 }
 
+/// The maximised window of slab `i` leaves the view and keeps its size: only one in full screen is told another.
+fn Page.leave_maxed(mut p: Page, i: u64, l: Large) needs { host.wire.Wire, host.wire.Server } {
+    let slab = p.plane.slabs[i].clone()
+    let .Some(m) = slab.maxed else { return }
+    // what it was told, or what it took of that
+    let size: (i64, i64) = if p.plane.answered(slab.win) { (slab.w, slab.h) } else { (l.tw, l.th) }
+    if l.how.fullscreen {
+        size = p.front_size(false)
+        p.plane.tell_large(i, size.0, size.1, Filled { maximized: true, fullscreen: false })
+    }
+    p.plane.slabs[i].maxed = .Some(Maxed { aw: size.0, ah: size.1, ..m })
+    if p.v.of_plane.leaving == l.id { p.v.of_plane.leaving = 0 }
+    p.plane.shrink(p.v.of_plane)
+    let to: (i64, i64) = (p.plane.slabs[i].w, p.plane.slabs[i].h)
+    if p.v.of_plane.flight is .Some(f) { p.v.of_plane.flight = .Some(Flight { w0: to.0, h0: to.1, hold: false, new: 1.0, shrinks: true, ..f }) }
+    p.v.of_plane.held.clear()
+}
+
 /// Ends what is large or in flight when its app has ended or is gone, and the flight that has come home.
 fn Page.settle_large(mut p: Page) needs { host.wire.Wire, host.wire.Server } {
     if p.v.of_plane.large is .Some(l) {
@@ -239,7 +268,10 @@ fn Page.settle_large(mut p: Page) needs { host.wire.Wire, host.wire.Server } {
             .Some(i) => p.plane.slabs[i].phase is .Ended { .. }
             .None => true
         }
-        if gone { let _ = p.restore_large() }
+        if gone {
+            if p.plane.slab_index(l.id) is .Some(i) { p.plane.slabs[i].maxed = .None }
+            let _ = p.restore_large()
+        }
     }
     let .Some(f) = p.v.of_plane.flight else { return }
     let home = p.v.of_plane.large.is_none() && f.t <= 0.0 && p.v.of_plane.leaving != f.id
@@ -269,7 +301,10 @@ fn Page.app_requests(mut p: Page) needs { host.wire.Wire, host.wire.Server } {
         let want = how.maximized || how.fullscreen
         if p.v.of_plane.is_large(asked.0) {
             let .Some(l) = p.v.of_plane.large else { continue }
+            // its own maximise key is the person's as ours is
+            if want && how.maximized { p.keep_maxed(i) }
             if !want {
+                if l.how.maximized { p.plane.slabs[i].maxed = .None }
                 let _ = p.restore_large()
             } else if l.how.fullscreen != how.fullscreen {
                 // the bar goes or comes
@@ -278,7 +313,17 @@ fn Page.app_requests(mut p: Page) needs { host.wire.Wire, host.wire.Server } {
                 p.v.of_plane.large = .Some(Large { how, ..l })
                 p.plane.tell_large(i, l.tw, l.th, how)
             }
+        } else if p.plane.maxed(asked.0) {
+            // it lies: maximised already, so that only its own restore or full screen changes anything
+            if !want {
+                p.unmaximise(asked.0)
+            } else if how.fullscreen && !p.plane.object(asked.0).parked() {
+                p.enlarge(i, how)
+            } else if p.plane.slabs[i].maxed is .Some(m) {
+                p.plane.tell_large(i, m.aw, m.ah, Filled { maximized: true, fullscreen: false })
+            }
         } else if want && !p.plane.object(asked.0).parked() {
+            if how.maximized && !how.fullscreen { p.keep_maxed(i) }
             p.enlarge(i, how)
         } else {
             // nothing to do, or a minimised one that stays so: it is told it is neither, never that it is large
@@ -330,7 +375,7 @@ fn Page.lift_shadow(mut p: Page, g: u64) needs { desk.ffi.Front } {
     if p.v.of_plane.flight is .Some(f) && !p.v.board && !p.v.of_plane.covered() && p.plane.lifted(p.v.of_plane) is .Some(i) {
         let w = p.v.w.to_f32()
         let h = p.v.h.to_f32()
-        let at_plane = p.plane.object(p.plane.slabs[i].id).at
+        let at_plane = p.plane.object(p.plane.slabs[i].id).origin()
         let e = f.eased()
         let frame = f.frame(e)
         let strength = (if p.night { SHADOW_NIGHT } else { SHADOW_DAY }) * std.f32.min(e * 8.0, 1.0)
@@ -375,7 +420,7 @@ fn Plane.front_quads(pl: Plane, of: OfPlane, bar: desk.scene.BarAt, m: [f32; 16]
     let .Some(f) = of.flight else { return }
     let slab = pl.slabs[i]
     let size = f.size(f.eased())
-    let at = pl.object(slab.id).at
+    let at = pl.object(slab.id).origin()
     let ox = at[0]
     let oy = at[1]
     // off a far face it comes in
@@ -384,8 +429,10 @@ fn Plane.front_quads(pl: Plane, of: OfPlane, bar: desk.scene.BarAt, m: [f32; 16]
     let came = pl.came(of, f)
     // the kept picture under the new one while that comes in
     if came && f.new < 1.0 { window_quads(of.held, room, shown, m, w, h, ox, oy, of.slack(), mut shows, mut verts) }
-    window_quads(slab.layers, room, shown * (if came { f.new } else { 1.0 }), m, w, h, ox, oy, of.slack(), mut shows, mut verts)
-    for l in slab.layers {
+    let k: f32 = if f.shrinks && slab.maxed is .Some(mx) { size.0 / mx.aw.to_f32() } else { 1.0 }
+    let layers: Vec<Layer> = slab.layers.map { l => l.at_scale(k) }
+    window_quads(layers, room, shown * (if came { f.new } else { 1.0 }), m, w, h, ox, oy, of.slack(), mut shows, mut verts)
+    for l in layers {
         if !l.popup || l.w <= 0 || l.h <= 0 { continue }
         let at = desk.geom.rect(l.x.to_f32(), l.y.to_f32(), l.w.to_f32(), l.h.to_f32())
         front_quad(l, at, .None, shown, m, w, h, ox, oy, of.slack(), mut shows, mut verts)
@@ -451,7 +498,7 @@ fn front_quad(l: Layer, at: desk.geom.Rect, one: Option<[f32; 2]>, shown: f32, m
 /// The ink of the window off the plane: its bar's, and what it says without a picture.
 fn Page.flight_ink(mut p: Page, i: u64) needs { desk.ffi.Hb, desk.ffi.Ft, desk.ffi.Fc, std.Unsafe } {
     let .Some(f) = p.v.of_plane.flight else { return }
-    let at = p.plane.object(p.plane.slabs[i].id).at
+    let at = p.plane.object(p.plane.slabs[i].id).origin()
     let size = f.size(f.eased())
     let level = p.v.scene.slab_level(i)
     let window = desk.geom.rect(at[0], at[1], size.0, size.1)
