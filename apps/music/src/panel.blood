@@ -1,0 +1,126 @@
+/// The panel's shapes: a flat slab in the theme's colours with pale recesses, their shading painted into the
+/// vertices (the desk's daylight shows a face that looks up in its own colour). Places in half sizes.
+namespace music.app
+
+/// The level of the slab's face.
+const TOP: f32 = 0.07
+
+struct Mesh { vertices: Vec<f32> = [], indices: Vec<u32> = [] }
+
+/// The theme's colours (the desk's `theme`), and what the daylight makes of them undone.
+struct Paint { dim: f32, face: [f32; 3], well: [f32; 3], shade: [f32; 3], light: [f32; 3], ink: [f32; 3], mute: [f32; 3], line: [f32; 3], accent: [f32; 3] }
+
+fn lin(c: f32) -> f32 { if c <= 0.04045 { c / 12.92 } else { std.f32.pow((c + 0.055) / 1.055, 2.4) } }
+
+fn rgb(hex: u32) -> [f32; 3] {
+    [lin(((hex >> 16) & 255).to_f32() / 255.0), lin(((hex >> 8) & 255).to_f32() / 255.0), lin((hex & 255).to_f32() / 255.0)]
+}
+
+fn paint(state: thing.kind.State) -> Paint {
+    let night = state.night
+    let a: [f32; 3] = [lin(state.accent[0]), lin(state.accent[1]), lin(state.accent[2])]
+    // a model on a dark desk gets this much of the daylight (desk `DUSK`)
+    let dim: f32 = if night { 0.45 } else { 1.0 }
+    if night {
+        Paint { dim, face: rgb(0x282c34), well: rgb(0x1f2329), shade: rgb(0x14171b), light: rgb(0x343a44), ink: rgb(0xeceff4), mute: rgb(0x9aa3b2), line: rgb(0x4a515e), accent: a }
+    } else {
+        Paint { dim, face: rgb(0xeceff3), well: rgb(0xe0e4ea), shade: rgb(0xc3c9d3), light: rgb(0xffffff), ink: rgb(0x1f242b), mute: rgb(0x566070), line: rgb(0xa9b4c4), accent: a }
+    }
+}
+
+fn mix(a: [f32; 3], b: [f32; 3], t: f32) -> [f32; 3] { [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t, a[2] + (b[2] - a[2]) * t] }
+
+fn Mesh.vertex(mut m: Mesh, p: Paint, at: [f32; 3], normal: [f32; 3], colour: [f32; 3]) -> u32 {
+    let n = (m.vertices.len() / thing.kind.VERTEX).to_u32()
+    for x in at { m.vertices.push(x) }
+    for x in normal { m.vertices.push(x) }
+    for x in colour { m.vertices.push(std.f32.min(x / p.dim, 1.0)) }
+    m.vertices.push(thing.kind.material(1.0, 0.0))
+    n
+}
+
+fn Mesh.triangle(mut m: Mesh, a: u32, b: u32, c: u32) {
+    m.indices.push(a)
+    m.indices.push(b)
+    m.indices.push(c)
+}
+
+/// The corners of a rounded box, clockwise, and which way each faces.
+fn rounded(cx: f32, cy: f32, hw: f32, hh: f32, radius: f32) -> Vec<(f32, f32, f32, f32)> {
+    let r = std.f32.min(radius, std.f32.min(hw, hh))
+    let out: Vec<(f32, f32, f32, f32)> = []
+    let centres: [(f32, f32); 4] = [(cx + hw - r, cy - hh + r), (cx + hw - r, cy + hh - r), (cx - hw + r, cy + hh - r), (cx - hw + r, cy - hh + r)]
+    for q in 0..4u64 {
+        for i in 0..7u64 {
+            let a = (q.to_f32() - 1.0 + i.to_f32() / 6.0) * std.f32.PI * 0.5
+            let c = std.f32.cos(a)
+            let s = std.f32.sin(a)
+            out.push((centres[q].0 + r * c, centres[q].1 + r * s, c, s))
+        }
+    }
+    out
+}
+
+/// A flat rounded box of one colour.
+fn Mesh.flat(mut m: Mesh, p: Paint, cx: f32, cy: f32, hw: f32, hh: f32, radius: f32, z: f32, colour: [f32; 3]) {
+    let up: [f32; 3] = [0.0, 0.0, 1.0]
+    let mid = m.vertex(p, [cx, cy, z], up, colour)
+    let ring = [m.vertex(p, [c.0, c.1, z], up, colour) for c in rounded(cx, cy, hw, hh, radius)]
+    for i in 0..ring.len() { m.triangle(mid, ring[i], ring[(i + 1) % ring.len()]) }
+}
+
+/// A rounded box whose colour goes, over a band `wide` inside its edge, from what the edge has to `floor`. `top`:
+/// the edge's colour at the top left; `bottom`: at the bottom right. A recess has shade at the top left, a raised
+/// part light.
+fn Mesh.soft_box(mut m: Mesh, p: Paint, cx: f32, cy: f32, hw: f32, hh: f32, radius: f32, z: f32, wide: f32, floor: [f32; 3], top: [f32; 3], bottom: [f32; 3]) {
+    let up: [f32; 3] = [0.0, 0.0, 1.0]
+    let outer = rounded(cx, cy, hw, hh, radius)
+    let inner = rounded(cx, cy, hw - wide, hh - wide, std.f32.max(radius - wide, 0.005))
+    let a: Vec<u32> = []
+    let b: Vec<u32> = []
+    for c in outer {
+        // how far this point of the edge faces the top left
+        let t = 0.5 + 0.5 * std.f32.clamp((-c.2 - c.3) * 0.75, -1.0, 1.0)
+        a.push(m.vertex(p, [c.0, c.1, z], up, mix(bottom, top, t)))
+    }
+    for c in inner { b.push(m.vertex(p, [c.0, c.1, z], up, floor)) }
+    let n = a.len()
+    for i in 0..n {
+        let j = (i + 1) % n
+        m.triangle(a[i], a[j], b[j])
+        m.triangle(a[i], b[j], b[i])
+    }
+    let mid = m.vertex(p, [cx, cy, z], up, floor)
+    for i in 0..n { m.triangle(mid, b[i], b[(i + 1) % n]) }
+}
+
+fn Mesh.well(mut m: Mesh, p: Paint, cx: f32, cy: f32, hw: f32, hh: f32, radius: f32) {
+    m.soft_box(p, cx, cy, hw, hh, radius, TOP + 0.002, 0.05, p.well, p.shade, p.light)
+}
+
+/// The slab's side: a wall round its edge.
+fn Mesh.wall(mut m: Mesh, p: Paint, hw: f32, hh: f32, radius: f32) {
+    let ring = rounded(0.0, 0.0, hw, hh, radius)
+    let n = ring.len()
+    for i in 0..n {
+        let c = ring[i]
+        let d = ring[(i + 1) % n]
+        let a = m.vertex(p, [c.0, c.1, TOP], [c.2, c.3, 0.0], p.face)
+        let b = m.vertex(p, [d.0, d.1, TOP], [d.2, d.3, 0.0], p.face)
+        let e = m.vertex(p, [d.0, d.1, 0.0], [d.2, d.3, 0.0], p.face)
+        let f = m.vertex(p, [c.0, c.1, 0.0], [c.2, c.3, 0.0], p.face)
+        m.triangle(a, b, e)
+        m.triangle(a, e, f)
+    }
+}
+
+/// A triangle of one colour.
+fn Mesh.tri(mut m: Mesh, p: Paint, a: [f32; 2], b: [f32; 2], c: [f32; 2], z: f32, colour: [f32; 3]) {
+    let up: [f32; 3] = [0.0, 0.0, 1.0]
+    let i = m.vertex(p, [a[0], a[1], z], up, colour)
+    let j = m.vertex(p, [b[0], b[1], z], up, colour)
+    let k = m.vertex(p, [c[0], c[1], z], up, colour)
+    m.triangle(i, j, k)
+}
+
+fn Mesh.done(mut m: Mesh) -> thing.kind.Model { thing.kind.Model { vertices: std.mem.take(mut m.vertices), indices: std.mem.take(mut m.indices) } }

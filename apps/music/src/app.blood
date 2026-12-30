@@ -1,0 +1,372 @@
+/// The music app of the desk's (`thing.kind`): on top what plays, a play key and the volume, then the stations.
+/// Typing narrows the list; the wheel scrolls it, or changes the volume over its slider.
+namespace music.app
+
+/// Half the panel's width and height, and the rows of the list.
+const WIDE: f32 = 1.0
+const HIGH: f32 = 1.34
+const ROWS: u64 = 7
+const FIRST_Y: f32 = -0.17
+const ROW: f32 = 0.19
+/// The play key and the volume's track.
+const KEY_X: f32 = -0.74
+const CONTROL_Y: f32 = -0.48
+const FROM_X: f32 = -0.42
+const TO_X: f32 = 0.62
+
+pub fn kind() -> thing.kind.Kind {
+    let env: Vec<str> = []
+    for name in ENV { env.push(name.clone()) }
+    thing.kind.Kind { about: about(), new, take, look, bring, rows, feed: .Some(thing.kind.Feed { env }) }
+}
+
+fn about() -> thing.kind.About {
+    thing.kind.About {
+        id: "omaplane.music", word: "music", title: "Music"
+        words: "radio player station sound listen play stream jazz"
+        sign: [
+            thing.kind.Stroke { line: true, at: [12, 24, 12, 7] }, thing.kind.Stroke { line: true, at: [12, 7, 25, 4] }
+            thing.kind.Stroke { line: true, at: [25, 4, 25, 21] }, thing.kind.Stroke { line: false, at: [5, 21, 8, 7] }
+            thing.kind.Stroke { line: false, at: [18, 18, 8, 7] }
+        ].to_vec()
+        half: 210.0, least: 150.0, most: 420.0, hover: 8.0, foot: 1.45, reach: 1.02, turns: false
+        settings: [], under: "", face: "", face2: ""
+    }
+}
+
+fn new(number: u32) -> thing.kind.State {
+    let _ = number
+    thing.kind.State { turned: [0.0, 0.0, 0.0, 1.0], spin: [0.0, 0.0, 0.0], from: 0, to: 0, morph: 1.0 }
+}
+
+fn rows(v: [f32], known: thing.kind.Known) -> Vec<thing.kind.Row> {
+    let _ = v
+    let _ = known
+    []
+}
+
+// `State.passing`: 0, a hand holds the volume; 1, the spot pointed at (rows from 1, the key 100); 2, the volume
+// that hand set, which shows until the hand is let go.
+const HELD: u64 = 0
+const POINTED: u64 = 1
+const SET: u64 = 2
+const ON_KEY: f32 = 100.0
+
+fn typed(state: thing.kind.State) -> str {
+    let out: str = ""
+    for c in state.letters {
+        if c == 0 { break }
+        out.push_byte(c & 127)
+    }
+    out
+}
+
+/// The stations that have every word typed, by their places in the list.
+fn shown(h: Heard, state: thing.kind.State) -> Vec<u64> {
+    let want = std.text.ascii_lower_str(typed(state))
+    let words = std.text.split(want, " ")
+    let out: Vec<u64> = []
+    for i in 0..h.items.len() {
+        let text = std.text.ascii_lower_str("${h.items[i].title} ${h.items[i].under} ${h.items[i].quality}")
+        let all = true
+        for w in words { if !w.is_empty() && !text.contains(w) { all = false } }
+        if all { out.push(i) }
+    }
+    out
+}
+
+/// The first row's place among those shown: the page, no further than the list goes.
+fn top(state: thing.kind.State, n: u64) -> u64 { std.num.min(state.page.to_u64(), if n > ROWS { n - ROWS } else { 0 }) }
+
+fn scroll(mut s: thing.kind.State, n: u64, by: f32) {
+    let last = if n > ROWS { n - ROWS } else { 0 }
+    let to = std.f32.clamp(top(s, n).to_f32() + by, 0.0, last.to_f32())
+    s.page = to.to_u64().to_u32()
+}
+
+fn row_of(spot: str) -> Option<u64> {
+    for i in 0..ROWS { if spot == "row$i" { return .Some(i) } }
+    .None
+}
+
+/// The volume asked for at the pointer's ray.
+fn volume_at(t: thing.kind.Touch) -> u32 {
+    if std.f32.abs(t.way[2]) < 0.01 { return 0 }
+    let k = (TOP - t.from[2]) / t.way[2]
+    let x = t.from[0] + t.way[0] * k
+    std.f32.round(std.f32.clamp((x - FROM_X) / (TO_X - FROM_X), 0.0, 1.0) * 100.0).to_u64().to_u32()
+}
+
+/// The volume shown: what a hand holds, else what the player says.
+fn volume_of(h: Heard, state: thing.kind.State) -> f32 { std.f32.clamp(if state.passing[HELD] != 0.0 { state.passing[SET] } else { h.volume }, 0.0, 100.0) }
+
+fn set_volume(mut a: Asked, mut s: thing.kind.State, to: u32) {
+    a.volume = to
+    a.sound += 1
+    s.passing[SET] = to.to_f32()
+}
+
+fn play(mut a: Asked, it: Item) {
+    a.play += 1
+    a.source = it.source.clone()
+    a.id = it.id.clone()
+    a.last = it.id.clone()
+}
+
+/// Whether the player plays or is about to.
+fn on(h: Heard) -> bool { h.play == PLAYING || h.play == CONNECTING }
+
+fn item_of(h: Heard, id: str) -> Option<u64> {
+    for i in 0..h.items.len() { if h.items[i].id == id { return .Some(i) } }
+    .None
+}
+
+/// The play key: stops, else plays the last station, or the first shown.
+fn toggle(mut a: Asked, h: Heard, s: thing.kind.State) {
+    if h.link != THERE { return }
+    if on(h) {
+        a.play += 1
+        a.id = ""
+        return
+    }
+    let wanted: str = if a.last.is_empty() { h.id.clone() } else { a.last.clone() }
+    if item_of(h, wanted) is .Some(i) {
+        play(mut a, h.items[i])
+    } else {
+        let list = shown(h, s)
+        if !list.is_empty() { play(mut a, h.items[list[0]]) }
+    }
+}
+
+fn take(state: thing.kind.State, v: [f32], known: thing.kind.Known, m: thing.kind.Message) -> thing.kind.Reply {
+    let _ = v
+    let s = state
+    match m {
+        .Step { .. } | .Next { .. } | .Shape { .. } => { return thing.kind.Reply { state: s } }
+        _ => {}
+    }
+    let h = heard(known)
+    let a = asked(known.told)
+    let was = words_of(a)
+    let passed = false
+    match m {
+        .Point { touch } => {
+            s.passing[POINTED] = if row_of(touch.spot) is .Some(i) { (i + 1).to_f32() } else if touch.spot == "key" { ON_KEY } else { 0.0 }
+        }
+        .Leave => { s.passing[POINTED] = 0.0 }
+        .Press { touch } => {
+            if touch.spot == "volume" && h.link == THERE {
+                s.passing[HELD] = 1.0
+                set_volume(mut a, mut s, volume_at(touch))
+            }
+        }
+        .Drag { touch } => {
+            if s.passing[HELD] != 0.0 { set_volume(mut a, mut s, volume_at(touch)) } else { passed = true }
+        }
+        .Release { .. } => { s.passing[HELD] = 0.0 }
+        .Click { touch } => {
+            if touch.spot == "key" {
+                toggle(mut a, h, s)
+            } else if row_of(touch.spot) is .Some(i) && h.link == THERE {
+                let list = shown(h, s)
+                let at = top(s, list.len()) + i
+                if at < list.len() && !(on(h) && h.items[list[at]].id == h.id) { play(mut a, h.items[list[at]]) }
+            }
+        }
+        .Wheel { touch, notches } => {
+            if touch.spot == "volume" && h.link == THERE {
+                let now = if a.sound > 0 { a.volume.to_f32() } else { h.volume }
+                set_volume(mut a, mut s, std.f32.clamp(now + notches * 5.0, 0.0, 100.0).to_u64().to_u32())
+            } else {
+                scroll(mut s, shown(h, s).len(), -notches)
+            }
+        }
+        .Key { key } => {
+            let text = typed(s)
+            let n = text.len()
+            if key == thing.kind.KEY_UP { scroll(mut s, shown(h, s).len(), -1.0) }
+            else if key == thing.kind.KEY_DOWN { scroll(mut s, shown(h, s).len(), 1.0) }
+            // Return: the first of those shown
+            else if key == 65293 {
+                let list = shown(h, s)
+                if !list.is_empty() && h.link == THERE { play(mut a, h.items[list[0]]) }
+            }
+            // Backspace and Escape
+            else if key == 65288 && n > 0 { s.letters[n - 1] = 0u8; s.page = 0 }
+            else if key == 65307 && n > 0 { s.letters = [0u8; 16]; s.page = 0 }
+            else if key == thing.kind.KEY_SPACE && n == 0 { toggle(mut a, h, s) }
+            else if key >= 32 && key < 127 && n < 16 { s.letters[n] = key.to_u8(); s.page = 0 }
+            else { passed = true }
+        }
+        _ => {}
+    }
+    let now = words_of(a)
+    let tell: Option<str> = if now != was { .Some(move now) } else { .None }
+    thing.kind.Reply { state: s, passed, tell }
+}
+
+// ---- how it looks ----
+
+/// A version of this text: another for another, never 0.
+fn version(of: str) -> u32 {
+    let h: u64 = 17
+    for i in 0..of.len() { h = (h * 1000003 + of.byte(i).to_u64()) % 4294967291 }
+    (h % 4294967290).to_u32() + 1
+}
+
+fn look(state: thing.kind.State, v: [f32], known: thing.kind.Known) -> thing.kind.Look {
+    let _ = v
+    let h = heard(known)
+    let colours = "${state.night} ${state.accent[0]} ${state.accent[1]} ${state.accent[2]}"
+    let list = shown(h, state)
+    let at = top(state, list.len())
+    let seen: str = "$colours ${h.link} ${h.play} ${h.id} ${h.track} ${h.why} ${list.len()} $at ${typed(state)} ${h.items.len()} ${volume_of(h, state)}"
+    for k in at..std.num.min(at + ROWS, list.len()) {
+        let it = h.items[list[k]]
+        seen.push("|${it.id} ${it.title} ${it.under} ${it.quality}")
+    }
+    let moving = "$seen ${h.left} ${h.right} ${state.passing[POINTED]}"
+    let own = thing.kind.Versions { model: version(colours), fittings: version(moving), words: version(seen), spots: 1 }
+    thing.kind.Look { colour: .Accent, glow: 0.0, reach: 0.0, moves: false, chosen: 0, own }
+}
+
+fn bring(state: thing.kind.State, v: [f32], known: thing.kind.Known, part: thing.kind.Part) -> thing.kind.Brought {
+    let _ = v
+    match part {
+        .Model => .Model(body(paint(state)))
+        .Fittings => .Fittings(fittings(heard(known), state))
+        .Words => .Words(words(heard(known), state))
+        .Spots => .Spots(spots())
+        _ => .Nothing
+    }
+}
+
+fn row_y(i: u64) -> f32 { FIRST_Y + ROW * i.to_f32() }
+
+/// What never changes: the slab and its recesses.
+fn body(p: Paint) -> thing.kind.Model {
+    let m = Mesh {}
+    m.soft_box(p, 0.0, 0.0, WIDE, HIGH, 0.16, TOP, 0.035, p.face, p.light, p.shade)
+    m.wall(p, WIDE, HIGH, 0.16)
+    // what plays
+    m.well(p, 0.0, -0.975, 0.9, 0.285, 0.1)
+    // the volume's groove
+    m.well(p, (FROM_X + TO_X) * 0.5, CONTROL_Y, (TO_X - FROM_X) * 0.5 + 0.06, 0.055, 0.055)
+    // the list
+    m.well(p, 0.0, row_y(0) - ROW * 0.5 + ROW * ROWS.to_f32() * 0.5, 0.9, ROW * ROWS.to_f32() * 0.5 + 0.03, 0.1)
+    m.done()
+}
+
+/// What changes often: the key, the slider, the level and the marks on the rows.
+fn fittings(h: Heard, state: thing.kind.State) -> thing.kind.Model {
+    let p = paint(state)
+    let m = Mesh {}
+    let pointed = state.passing[POINTED]
+    let z = TOP + 0.004
+    // the key: raised, with a square while it plays, else a triangle
+    let face = if pointed == ON_KEY { mix(p.face, p.light, 0.6) } else { p.face }
+    m.soft_box(p, KEY_X, CONTROL_Y, 0.17, 0.17, 0.17, z + 0.02, 0.035, face, p.light, p.shade)
+    let sign = if h.link != THERE { p.line } else { p.accent }
+    if on(h) {
+        m.flat(p, KEY_X, CONTROL_Y, 0.055, 0.055, 0.012, z + 0.022, sign)
+    } else {
+        m.tri(p, [KEY_X - 0.045, CONTROL_Y - 0.07], [KEY_X + 0.075, CONTROL_Y], [KEY_X - 0.045, CONTROL_Y + 0.07], z + 0.022, sign)
+    }
+    // the slider
+    let x = FROM_X + (TO_X - FROM_X) * volume_of(h, state) / 100.0
+    m.flat(p, (FROM_X + x) * 0.5, CONTROL_Y, (x - FROM_X) * 0.5 + 0.025, 0.025, 0.025, z, p.accent)
+    m.soft_box(p, x, CONTROL_Y, 0.075, 0.075, 0.075, z + 0.02, 0.02, p.face, p.light, p.shade)
+    // the level: two thin bars at the foot of what plays
+    if h.play == PLAYING {
+        for side in [(h.left, -0.775f32), (h.right, -0.735f32)] {
+            let far = std.f32.clamp(side.0 / 100.0, 0.0, 1.0) * 1.5
+            m.flat(p, 0.0, side.1, 0.75, 0.012, 0.012, z, p.shade)
+            if far > 0.02 { m.flat(p, -0.75 + far * 0.5, side.1, far * 0.5, 0.012, 0.012, z + 0.001, p.accent) }
+        }
+    }
+    let list = shown(h, state)
+    let at = top(state, list.len())
+    for i in 0..ROWS {
+        if at + i >= list.len() { break }
+        let playing = on(h) && h.items[list[at + i]].id == h.id
+        let failed = h.play == FAILED && h.items[list[at + i]].id == h.id
+        if playing || failed {
+            m.soft_box(p, 0.0, row_y(i), 0.85, ROW * 0.48, 0.06, z + 0.001, 0.02, p.face, p.light, p.shade)
+            m.flat(p, -0.79, row_y(i), 0.018, ROW * 0.3, 0.018, z + 0.003, if failed { p.mute } else { p.accent })
+        } else if pointed == (i + 1).to_f32() {
+            m.flat(p, 0.0, row_y(i), 0.85, ROW * 0.48, 0.06, z + 0.001, mix(p.well, p.light, 0.5))
+        }
+    }
+    m.done()
+}
+
+fn spots() -> Vec<thing.kind.Spot> {
+    let out: Vec<thing.kind.Spot> = [
+        thing.kind.Spot { name: "key", at: [KEY_X, CONTROL_Y, TOP], half: [0.19, 0.19, 0.06] }
+        thing.kind.Spot { name: "volume", at: [(FROM_X + TO_X) * 0.5, CONTROL_Y, TOP], half: [(TO_X - FROM_X) * 0.5 + 0.1, 0.11, 0.06], round: false }
+    ]
+    for i in 0..ROWS { out.push(thing.kind.Spot { name: "row$i", at: [0.0, row_y(i), TOP], half: [0.86, ROW * 0.49, 0.05], round: false }) }
+    out
+}
+
+/// At most `most` letters of `text`, with a mark when some are left off.
+fn cut(text: str, most: u64) -> str {
+    // where the letter before the mark would end
+    let n: u64 = 0
+    let at: u64 = 0
+    for i in 0..text.len() {
+        // a byte that begins a letter
+        let c = text.byte(i)
+        if c >= 128 && c < 192 { continue }
+        n += 1
+        if n == most { at = i }
+    }
+    if n <= most { return text.clone() }
+    let out: str = text[0..at].clone()
+    out.push("…")
+    out
+}
+
+fn word(text: str, x: f32, y: f32, size: f32, colour: [f32; 3], ink: bool) -> thing.kind.Word {
+    thing.kind.Word { text: text.clone(), at: [x, y, TOP + 0.03], size, colour, ink }
+}
+
+/// What stands on top: station, track, and quality with what is being done.
+fn head(h: Heard) -> [str; 3] {
+    if h.link == STARTING { return ["Music", "Starting the player…", ""] }
+    if h.link == NONE { return ["No player", "musicd does not answer", "Set OMAPLANE_MUSICD or put it on PATH"] }
+    if h.link == GONE { return ["The player stopped", "Starting it again…", ""] }
+    let found = item_of(h, h.id)
+    let name: str = if found is .Some(i) { h.items[i].title.clone() } else { h.id.clone() }
+    let quality: str = if found is .Some(i) { h.items[i].quality.clone() } else { "" }
+    if h.play == CONNECTING { return [move name, "Connecting…", move quality] }
+    if h.play == FAILED { return [move name, "Could not play this station", h.why.clone()] }
+    if h.play == PLAYING { return [move name, h.track.clone(), move quality] }
+    ["Music", if h.items.is_empty() { "No stations yet" } else { "Pick a station" }, ""]
+}
+
+fn words(h: Heard, state: thing.kind.State) -> Vec<thing.kind.Word> {
+    let p = paint(state)
+    let black: [f32; 3] = [0.0, 0.0, 0.0]
+    let top_lines = head(h)
+    let out: Vec<thing.kind.Word> = []
+    if !top_lines[0].is_empty() { out.push(word(cut(top_lines[0], 22), 0.0, -1.14, 0.125, black, true)) }
+    if !top_lines[1].is_empty() { out.push(word(cut(top_lines[1], 34), 0.0, -0.99, 0.085, black, true)) }
+    if !top_lines[2].is_empty() { out.push(word(cut(top_lines[2], 52), 0.0, -0.87, 0.062, p.mute, false)) }
+    out.push(word("${std.f32.round(volume_of(h, state)).to_u64()}", 0.83, CONTROL_Y, 0.085, p.mute, false))
+    let list = shown(h, state)
+    let at = top(state, list.len())
+    for i in 0..ROWS {
+        if at + i >= list.len() { break }
+        let it = h.items[list[at + i]]
+        let under: str = if it.quality.is_empty() { it.under.clone() } else { "${it.under} · ${it.quality}" }
+        out.push(word(cut(it.title, 26), 0.0, row_y(i) - if under.is_empty() { 0.0 } else { 0.03 }, 0.085, black, true))
+        if !under.is_empty() { out.push(word(cut(under, 28), 0.0, row_y(i) + 0.055, 0.062, p.mute, false)) }
+    }
+    let filter = typed(state)
+    let foot: str = if !filter.is_empty() { "“$filter”: ${list.len()} of ${h.items.len()}" }
+    else if h.items.is_empty() { "" }
+    else { "${at + 1}–${std.num.min(at + ROWS, list.len())} of ${list.len()} · type to filter" }
+    if !foot.is_empty() { out.push(word(foot, 0.0, 1.22, 0.065, p.mute, false)) }
+    out
+}
