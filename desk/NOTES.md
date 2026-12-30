@@ -825,6 +825,10 @@ The owner's rule: the camera stays, the window comes to it; one movement, the sa
 - While it covers the view the plane is not drawn and other apps are paused (`sight.blood`); `Ctrl` with the wheel
   or a drag goes to the app, as there is no view to move.
 - The shadow on the way is the search panel's, growing from nothing, gone once flat.
+- With a border (2026-12-30) it is the same flight with `Flight.flat` at 0: rim, corners and shadow stay, and the
+  plane is drawn behind (`covered`: the rest rests; `hides_plane`: nothing of it is drawn). `flat` moves to 1 or
+  back when the other shape is asked for. The body is grown a little (`lift_now`): its foot lies below its top, and
+  perspective would show the rim about 2 px inside the border set.
 - Proven by `tools/bar.sh` (`flight` also leaves pictures every 0.05 s there and back). Not in the checks: the
   held picture of a GPU client (vkcube and mpv were looked at once).
 

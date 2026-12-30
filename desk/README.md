@@ -266,14 +266,26 @@ top, no rim, no shadow or light of the plane. The same again is that movement ba
 turns round from there. Its place on the plane stays its own. Other apps are paused while it covers everything, and
 going to one, or a new window, flies it back first.
 
+**Maximised with a border:** the same, but the window stops short of the screen's edges and stays the solid it is:
+its rim, rounded corners, bar and shadow, the desk seen round it. A pixel of the app is still one of the screen. The
+border is measured from the screen's edge to the rim's outer edge, 8 px unless set otherwise ("Maximise border
+width", 2 to 60). "Maximise leaves a border" (Off to start with) says which of the two the maximise key, a double
+click on the bar, an app's own maximize and `app.maximize` mean; with `Shift` the key and the double click mean the
+other one. Asked for the other while it fills the view, the window changes over in one movement; asked for the same
+again, it goes back. The bar's menu and the search offer "Fill the view" (in the search: "Step inside, or fill the
+view") and "Fill, with a border", and `app.maximize` takes `border=true` or `border=false`. What is seen round the
+window is only seen: a press, a drag or the wheel there does nothing, the apps behind stay paused and what moves by
+itself rests. An app's own full screen has no border. Trays, the dock and the tabs work as over a maximised window,
+and undo takes a change of border back like any step.
+
 **A maximised window stays maximised** until you end it: its key or a double click on its bar while it fills the
 view, "Put it back" in its menu, `app.maximize`, or the app's own key for it; minimising keeps it. Left for another
 app, it is not resized: it lies at its place as a denser window of the same shape, its whole picture scaled down,
 fitted inside the outline it has at its normal size and centred, so nothing around it moves. It is used there like
 any window (pointer, wheel, keys, menus) under a bar of the usual size; a press does not fill the view with it, and
 it is not resized by its rim. Its app is asked for no other size or scale, so from nearer it is as sharp as that one
-picture. Going to it fills the view with it again: the dock, the search, the Alt overview, going back, `app.go`, an
-activation you asked for, its maximise key or a double click on its bar. "Put it back" gives it its normal size at
+picture. Going to it fills the view with it again, with its border or without as it was: the dock, the search, the Alt
+overview, going back, `app.go`, an activation you asked for, its maximise key or a double click on its bar. "Put it back" gives it its normal size at
 its place. It is not kept over a restart. Full screen asked by the app (a video, `F11`) is the same
 without the bar. The time is a setting (Maximize time, 0.35 s; reduced motion: at once). The fit key (the app's
 shape between two edges), a middle click on the bar or `app.fit` changes only the view: as close as shows the whole
