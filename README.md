@@ -68,6 +68,7 @@ the Movie drawing, or with three screens, your own view may drop a few pictures 
 |---|---|
 | `desk` | the program: the plane, its look, windows, things, search, menus, undo. Written in [Blood](https://github.com/anomalyco/blood) |
 | `engine` | the drawing: a scene in, a picture out, the shaders; a library of the program ([engine/README.md](engine/README.md)) |
+| `outside` | what speaks to the compositor the program runs in ([outside/README.md](outside/README.md)) |
 | `host` | the Wayland server for the apps on it, a library of the program |
 | `launch` | finds and starts installed apps, and keeps terminals' shells |
 | `apps` | the apps that come with it: the mixing console, the weather, the glowing cube |

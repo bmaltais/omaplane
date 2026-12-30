@@ -799,7 +799,8 @@ real window is a step of `tools/front.sh search`.
 
 ## Layout
 
-The drawing is the engine's, a package of its own: [`../engine/README.md`](../engine/README.md).
+The drawing is the engine's, a package of its own: [`../engine/README.md`](../engine/README.md). What speaks to the
+compositor outside is another: [`../outside/README.md`](../outside/README.md).
 
 | File | What |
 |---|---|
@@ -869,10 +870,8 @@ The drawing is the engine's, a package of its own: [`../engine/README.md`](../en
 | `src/menu_draw.blood`, `menu_fan.blood`, `menu_mesh.blood` | its sun, ring and list; the fan's geometry; the slices |
 | `../engine/src/icon_load.blood`, `front_icons.blood`, `sign.blood` | PNG and SVG files to pictures by size, loaded by a thread; the store of them; icons drawn in ink |
 | `src/pointing.blood` | the pointer's shape, and the one lying on the surface |
-| `src/outer_pointer.blood`, `xcursor.blood` | the shape told to the outer compositor; the cursor theme's files |
+| `../outside/` | everything said to the compositor omaplane runs in: windows, screens, pointer and its pictures, keys, clipboard ([README](../outside/README.md)) |
 | `../host/src/cursor.blood` | what an app asks its pointer to be (`set_cursor`, cursor-shape) |
-| `src/window.blood` | xdg toplevel, pointer, keys, straight on libwayland-client and libxkbcommon |
-| `src/window_tests.blood` | its C structs and protocol lists against the headers and `wayland-scanner` |
 | `tools/pointer.c`, `c/gen` | the checks' virtual pointer (a test tool, still C, with `wayland-scanner` output) |
 
 ## Against Blender
