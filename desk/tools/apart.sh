@@ -4,7 +4,7 @@
 # memory a terminal is typed into, scrolled, resized and closed, no half picture is read, 300 sizes leave nothing;
 # a popup menu; a host short of descriptors; the host is the apps' parent, so that a killed one leaves none, and a
 # start it cannot or does not make is told; 100 starts and ends leave nothing; a host outlives its desk and the
-# next desk takes it over, a terminal, a browser and a player as they were; one of another version of the words is
+# next desk takes it over, a terminal, a browser and a player as they were and every window where it was; one of another version of the words is
 # left alone; a killed host is followed by another, a few times; and the time from a commit to the desk having it,
 # without and with.
 # About two minutes. Run it under tools/validate.sh to have the Vulkan layer watch the desks.
@@ -21,7 +21,7 @@ entries() {
   entry test-more More 'sleep 601'
   entry test-last Last 'sleep 602'
   entry test-fails Fails "sh -c 'exit 3'"
-  entry test-term Terminal 'foot -o csd.preferred=none bash --norc --noprofile'
+  entry test-term Terminal 'foot -o csd.preferred=none -o key-bindings.fullscreen=F11 bash --norc --noprofile'
   entry test-long Long "true $(head -c 70000 /dev/zero | tr '\0' x)"
 }
 others=
@@ -833,6 +833,101 @@ HTML
   ended
 }
 
+# ---- every window comes back where and how it was ----
+# the plane's list, one row a line, in an order of its own
+listed() { plane | sed 's/^plane: //' | tr '|' '\n' | sed 's/^ *//;s/ *$//' | sort; }
+# waits until the list stays as it is
+listed_still() { local was; for _ in $(seq 40); do was=$(listed); sleep 0.7; [ "$(listed)" != "$was" ] || return 0; done; fail "$1: the list never stood still"; }
+same_list() { # what
+  holds "$1: not as it was" eval "[ \"\$(listed)\" = \"\$(cat $dir/before)\" ]"
+  sleep 1
+  [ "$(listed)" = "$(cat "$dir/before")" ] || fail "$1: it moved: $(diff <(listed) "$dir/before" | tr '\n' ';')"
+}
+gone_desk() { # signal
+  kill -s "$1" "$desk"
+  wait "$desk" 2>/dev/null || true
+  holds "$1: the host does not wait for a desk" eval '[ "$(waiting)" = 1 ]'
+}
+# the size of slab $1's window as listed
+size_in() { listed | sed -n "s/^slab\.$1 .* size=\([0-9x]*\) .*/\1/p"; }
+is_size() { [ "$(size_in "$1")" = "$2" ]; }
+one_shell_each() {
+  local s
+  [ "$(shells | wc -l)" = 6 ] || fail "$1: not six kept shells: $(shells | wc -l)"
+  for s in $(shells); do [ "$(tmux -S "$s" list-clients | wc -l)" = 1 ] || fail "$1: a shell with $(tmux -S "$s" list-clients | wc -l) terminals"; done
+}
+part_places() {
+  started=$(date +%s)
+  export XDG_STATE_HOME=$dir/state
+  local starts=() i view='view.set 960 540 0 0 0.5'
+  for i in 1 2 3 4 5 6; do starts+=(--do 'app.start test-term'); done
+  desk_up "${starts[@]}" --do 'app.start test-cube'
+  holds "not seven windows" eval '[ "$(slabs)" = 7 ] && [ "$(shells | wc -l)" = 6 ]'
+  listed_still "the first desk"
+  local host apps old1 old5 old6
+  host=$(own_host)
+  apps=$(children "$host")
+  old5=$(size_in 5) old6=$(size_in 6)
+  # arranged by the next desk, whose windows are there when it starts: one resized and moved, one floating, two
+  # in a group, one parked, one maximised with a border, and then another in its own full screen
+  gone_desk KILL
+  desk_up --do 'app.resize slab.1 500 300' --do 'app.move slab.1 -900 -600' --do 'app.lift slab.2 on' \
+    --do 'group.new slab.3' --do 'group.add 1 slab.4' --do 'app.park slab.7 on' --do 'app.maximize slab.5 on on' \
+    --do 'keys.give slab.6' --do "$view"
+  holds "no keys for slab.6" eval '[[ "$(plane)" == *" keys=slab.6 "* ]]'
+  listed_still "arranged"
+  wtype -s 300 -k F11
+  holds "no full screen: $(size_in 6)" is_size 6 1920x1080
+  listed_still "full screen"
+  listed >"$dir/before"
+  grim "$dir/places-before.png"
+  old1=$(size_in 1)
+  [ "$old1" != "$old5" ] || fail "slab.1 was not resized: $old1"
+  grep -q '^slab\.2 .* floating' "$dir/before" || fail "slab.2 does not float: $(cat "$dir/before")"
+  grep -q '^slab\.7 parked' "$dir/before" || fail "slab.7 is not parked"
+  grep -q 'slab\.3.*slab\.4' <(grep group "$dir/before") || fail "no group of two: $(cat "$dir/before")"
+  local signal
+  for signal in KILL TERM; do
+    gone_desk "$signal"
+    desk_up --do "$view"
+    same_list "$signal"
+    grim "$dir/places-$signal.png"
+    [ "$(children "$host")" = "$apps" ] || fail "$signal: the apps are others"
+    one_shell_each "$signal"
+    say "$signal: $(wc -l <"$dir/before") rows as before"
+  done
+  # keys go where they were: F11 ends the full screen, and the window has its old size
+  wtype -s 300 -k F11
+  holds "back from full screen: $(size_in 6), was $old6" is_size 6 "$old6"
+  # the other fills the view again, with its border, and is put back
+  gone_desk KILL
+  desk_up --do "$view" --do 'app.go slab.5'
+  holds "not filled again" eval '[[ "$(plane)" == *" large=slab.5 "* ]]'
+  listed_still "gone to"
+  local framed
+  framed=$(size_in 5)
+  [ "${framed%x*}" -lt 1920 ] && [ "${framed#*x}" -lt 1042 ] || fail "no border round it: $framed"
+  gone_desk TERM
+  desk_up --do "$view" --do 'app.maximize slab.5 off'
+  holds "put back: $(size_in 5), was $old5" is_size 5 "$old5"
+  # one that came while no desk was there is placed as any new one, and the others stay
+  listed_still "put back"
+  local apps_at
+  apps_at=$(socket_in "$dir/desk.log")
+  listed | grep -v '^page=' >"$dir/before"
+  gone_desk KILL
+  env -u DISPLAY WAYLAND_DISPLAY="$apps_at" setsid -f foot -o csd.preferred=none sleep 600 >>"$dir/app.log" 2>&1
+  sleep 1
+  desk_up --do "$view"
+  holds "the newcomer is not there" eval '[ "$(slabs)" = 8 ]'
+  listed_still "a newcomer"
+  [ -z "$(comm -23 <(sort "$dir/before") <(listed | sort))" ] || fail "a newcomer moved others: $(comm -23 <(sort "$dir/before") <(listed | sort) | tr '\n' ';')"
+  others="$others $(children "$host")"
+  stop
+  say "seven windows through kills and ends of the desk: where and how they were, one terminal a shell"
+  ended
+}
+
 # ---- a host that ends under its desk: another, with the kept shells; after a few, the desk itself ----
 part_lost() {
   started=$(date +%s)
@@ -886,6 +981,6 @@ part_lost() {
 if [ -n "${OMAPLANE_HEADLESS:-}" ]; then checks apart "$@"; fi
 out=${1:-build/apart} status=0
 if [ $# -gt 1 ]; then shift; checks apart "$out" -- "$@"; fi
-(checks apart "$out" -- cube release faults churn foot tear swap subs resize starved popup parent fails starts own other left stays lost) || status=1
+(checks apart "$out" -- cube release faults churn foot tear swap subs resize starved popup parent fails starts own other left stays places lost) || status=1
 (checks apart "$out-time" -- time) || status=1
 exit "$status"

@@ -1870,3 +1870,11 @@ And what moves by itself is drawn 20 times a second, not 60, or as often as its 
 owner, 2026-12-30): 60 while a thing is
 in hand or entered, while its view moves, for 3 s after, and in a recording or a film. Apps keep their own rate: they
 send a picture only when something in them changed, and none while no view shows them.
+
+## Windows that come back where they were (2026-12-30, step 3.4b)
+
+A desk that takes over a host makes each window's slab from the note the last desk left with it (`src/noted.blood`;
+the words are in `../host/NOTES.md`). Those are made first, with their numbers, so that a newcomer is placed after
+them. One that filled a view is there at once, arrived; heights are there at once; a view with no screen's name is at
+once where a first window would have flown it. None of it is an undo step. The keys are with the window that had
+them. Tried: `tools/apart.sh`, part `places`.
