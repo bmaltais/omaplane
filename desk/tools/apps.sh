@@ -345,7 +345,8 @@ part_pictures() {
   holds "closing the window does not end the program" bash -c "! kill -0 $desk"
   sleep 0.2
   ! kill -0 "$pattern" 2>/dev/null || fail "the app outlived the window"
-  [ ! -e "$XDG_RUNTIME_DIR/$socket" ] || fail "the socket stayed"
+  # a host's socket is its own, and it stays when its desk ends (until step 3.3d)
+  [ -n "$hostd" ] || [ ! -e "$XDG_RUNTIME_DIR/$socket" ] || fail "the socket stayed"
 }
 
 part_view() {

@@ -101,9 +101,8 @@ default**, and started by hand: the desk does not start a host, and serves the a
   is built again later from what it is by then, and nothing is tagged for release until all has been said.
 - **Without a desk** every replaced picture goes back at once, keys and buttons held are let go, and the apps get no
   frame callbacks, as out of sight.
-- **Not there yet:** pointer pictures, clipboard, drag, activation, refused buffers, starting apps in the host (those
-  the desk starts still end with it), places kept over a restart, taking over from a stuck desk, and the host ending
-  by itself.
+- **Not there yet:** starting apps in the host (those the desk starts still end with it), places kept over a
+  restart, taking over from a stuck desk, and the host ending by itself. (The hand crosses since 3.3c, below.)
 
 **Tried** (`../desk/tools/apart.sh`, about a minute; RTX 3090, hidden sway, 2026-12-30): vkcube through the host
 turns; its desk killed with SIGKILL, a new one shows the same cube turning, five times; no Xid, no validation message
@@ -310,8 +309,7 @@ with no token, a good one, one of a client without the keys and a used one (`too
   keyboard made every key another.
 - Words are version 2: a desk and a host of 3.3a refuse each other.
 - **Limits:** a desk that reads a picture again by itself (its card was full) does not mark the file busy, so that
-  one picture can be half until the app draws there again. An app that destroys an owed buffer keeps the older
-  picture.
+  one picture can be half until the app draws there again. (An app that destroys an owed buffer is mended in 3.3c.)
 
 **Tried** (`tools/apart.sh`, about 70 s): foot typed into, scrolled by the wheel, resized by a corner, maximised,
 full screen, the same text in a new desk after SIGKILL, closed by its button; a GTK menu; card and shared memory
@@ -330,3 +328,48 @@ waits, none torn or changed under it.
 The key's figure was taken with two lines printed for it (the key in `Apps.command`, the upload in `plane.upload`),
 not kept. Memory with one foot (100x30): desk 310 MB serving itself; desk 305 MB and host 25 MB apart. A 1920x1080
 XRGB copy takes 1.2 ms in the host (9.8 ms with the fourth byte set pixel by pixel).
+
+## The hand through the host (step 3.3c, 2026-12-30)
+
+Words are version 3.
+
+- **Pointer:** `Hand` says the shape or the app's picture, whether it waits for a frame, what is dragged and the
+  layers of its icon. Cursor and icon pictures are in sealed files as windows' are (card icons as buffers; a card
+  cursor is the arrow, as before). The mirror copies the cursor's bytes out when it reads the message.
+- **Copy and paste:** `Clip` is `host.api.Clip` both ways, a `Take`'s pipe beside it. The host never waits: what a
+  full socket does not take stays in the host's news, under the old limits; with no desk a reader's pipe is closed.
+  A new desk is offered what the apps hold; what its desktop holds wins. A desktop that holds nothing does not empty
+  an app's selection, and what the old desk's desktop had selected is dropped with that desk.
+- **Drag:** all in the host; the mirror keeps its button down from window to window. A desk that dies calls the drag
+  off before its buttons are let go. Drags to and from the desktop outside are still done by neither way.
+- **Activation:** the desk makes the token and tells the host (`Token`) before it sleeps; `Window` carries `called`.
+- **A refused card buffer:** `Refused`, and the host ends that app.
+- **A file the card had no room for** is named in `Got` (`keep`): the host does not write it until a later `Got`
+  leaves it out.
+- **A buffer destroyed while its copy is owed** (the protocol allows it) is copied into the host's own memory as it
+  goes (a destroy listener on libwayland's `wl_shm` buffer), and into the file once the desk has read past it.
+- **A replaced card buffer** is not given back while the desk was last told to show it (its window waits for a
+  file). A desk that is gone takes its apps' pending calls to the front and to be moved with it. A host that is
+  gone leaves nothing of its apps' offered outside. A pointer's picture over 1024 a side is the arrow.
+- **Known, not mended:** an app and the desktop outside copying at the same moment can each come to believe the
+  other holds the selection, until the next copy.
+
+**Tried** (2026-12-30): `desk/tools/clip.sh` (drag; a drag called off by Esc and by the desk's death; a successor's
+offers; an app asking for the front with a start's token and without; an app killed while it pastes, while it is
+pasted from and while it drags, the others and the link going on) and `desk/tools/card.sh`, both with and without
+the host (`OMAPLANE_APART=1`, `tools/window.sh`). `desk/tools/apart.sh`: `standin.py keep` and `drop`; a broken
+rule and a buffer the card refuses each end their app while vkcube turns on; synchronised subsurfaces in shared
+memory and on the card; 0 validation messages over all of it (`tools/validate.sh tools/apart.sh`). What the host
+says and a desk takes, at its edges: `src/apart_tests.blood`. 100 copies, each pasted outside: descriptors desk 57
+and 57, host 22 and 22; 100 drags, each dropped and read: the same. Also passed: `apps.sh` and `views.sh` with the
+host; `pointer.sh` with and without; `far.sh` and `host/tools/check.sh`. `targets.sh` has no window and no app, so
+the option changes nothing there.
+
+**Measured** (two warm runs; ms, median / 95th): a key to foot's next picture, 200 keys, desk serves 0.675/0.756 and
+0.671/0.743, through the host 0.774/0.889 and 0.771/0.874: as at 3.3b. Commit to desk (median / 95th / 99th): card
+0.048/0.077/0.102 and 0.045/0.065/0.076, shared memory 0.047/0.102/0.163 and 0.046/0.128/0.222.
+
+**Until step 3.3d** (the desk still starts the apps): they end with their desk, so a successor has only what was
+started on the host's socket by hand; the host's socket stays when its desk is closed (`apps.sh` does not ask
+there); exit notes, start marks and shells are the desk's numbers, not the host's, and `shells.sh` was not tried
+with a host.

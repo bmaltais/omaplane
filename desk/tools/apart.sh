@@ -105,6 +105,32 @@ part_release() {
   ended
 }
 
+# ---- an app that breaks a rule, and one whose buffer the card refuses, end alone ----
+part_faults() {
+  started=$(date +%s)
+  host_up
+  desk_up --host-apart
+  sleep 0.3
+  app vkcube --wsi wayland
+  local cube=$appp
+  one_slab "no cube on the plane"
+  stands "the cube"
+  app python3 -I "$here/../host/tools/rogue_card.py" refuse "$dir/refuse.log"
+  logged "the second app drew nothing" "$dir/refuse.log" '^shown'
+  holds "no second window" eval '[ "$(slabs)" = 2 ]'
+  touch "$dir/refuse.log.go"
+  logged "the card took the buffer, or the app was not ended" "$dir/refuse.log" 'ended, the graphics card cannot take this buffer'
+  logged "the broken rule did not end its app" "$dir/refuse.log" 'ok a broken rule: ended'
+  one_slab "a slab of an ended app stays"
+  stands "the cube alone"
+  turns || fail "the cube stands still"
+  kill -0 "$cube" "$hostp" "$desk" 2>/dev/null || fail "the cube, the host or the desk is gone"
+  ! grep -q 'desk is dropped' "$dir/host.log" || fail "the link was lost: $(grep dropped "$dir/host.log")"
+  ! grep -q 'host said\|host is gone' "$dir/desk.log" || fail "the link was lost"
+  say "a broken rule and a refused buffer each ended their app; the cube turns on"
+  ended
+}
+
 # ---- 300 buffers: no descriptor left in either process ----
 # the fewest descriptors of a few looks
 fewest() { local n least=100000; for _ in 1 2 3 4 5; do n=$(find "/proc/$1/fd" -mindepth 1 | wc -l); [ "$n" -ge "$least" ] || least=$n; sleep 0.05; done; echo "$least"; }
@@ -234,6 +260,19 @@ part_tear() {
   grep -qE '^read [1-9][0-9]+ pictures of 4 colours' "$dir/standin.log" || fail "$(cat "$dir/standin.log")"
   say "$(tail -1 "$dir/standin.log")"
   kill "$flood"
+  # a file the desk says it will read again is left alone
+  app python3 -I "$here/../host/tools/shm.py" flood "$dir/flood-keep.log" 6
+  flood=$appp
+  timeout 20 python3 -I "$here/../host/tools/standin.py" keep "$dir/keep.log" 1 || fail "$(cat "$dir/keep.log")"
+  grep -qx 'kept, then written' "$dir/keep.log" || fail "$(cat "$dir/keep.log")"
+  say "$(tail -1 "$dir/keep.log")"
+  kill "$flood"
+  # a buffer destroyed while its copy is owed: its picture is shown all the same
+  app python3 -I "$here/../host/tools/shm.py" drop "$dir/drop.log" "$dir/dropped.log"
+  local dropper=$appp
+  timeout 20 python3 -I "$here/../host/tools/standin.py" drop "$dir/dropped.log" "$dir/drop.log" || fail "$(cat "$dir/dropped.log")"
+  say "$(tail -1 "$dir/dropped.log")"
+  kill "$dropper"
   # and on the screen
   desk_up --host-apart
   sleep 0.3
@@ -267,6 +306,28 @@ part_swap() {
     n=$((n + 1))
   done
   say "card, shared memory, card, shared memory: each shown"
+  ended
+}
+
+# ---- a synchronised subsurface changes with its parent's commit, not before ----
+part_subs() {
+  started=$(date +%s)
+  host_up
+  desk_up --host-apart
+  sleep 0.3
+  app python3 -I "$here/../host/tools/shm.py" subs "$dir/subs.log"
+  local n=0 colour
+  for colour in 0000FF 0000FF 00FF00 00FF00 FFFF00 FFFF00 0000FF 0000FF 00FF00; do
+    touch "$dir/subs.log.$n"
+    logged "step $n was not taken" "$dir/subs.log" "showed $n"
+    [ "$n" != 0 ] || { one_slab "no window" && stands "the window"; }
+    # an odd step commits to the child alone: time for it to be shown, if it wrongly were
+    [ $((n % 2)) = 0 ] || sleep 0.4
+    holds "step $n: the subsurface is not $colour" eval "grim -g \"\$(spot)\" $dir/subs.png && [ \$(magick $dir/subs.png -format '%[hex:p{80,80}]' info:) = $colour ]"
+    [[ "$(magick "$dir/subs.png" -format '%[hex:p{5,5}]' info:)" == F[C-F]0000 ]] || fail "step $n: the window behind is not red"
+    n=$((n + 1))
+  done
+  say "a synchronised subsurface in shared memory and on the card changed with its parent only"
   ended
 }
 
@@ -376,6 +437,6 @@ part_time() {
 if [ -n "${OMAPLANE_HEADLESS:-}" ]; then checks apart "$@"; fi
 out=${1:-build/apart} status=0
 if [ $# -gt 1 ]; then shift; checks apart "$out" -- "$@"; fi
-(checks apart "$out" -- cube release churn foot tear swap resize starved popup) || status=1
+(checks apart "$out" -- cube release faults churn foot tear swap subs resize starved popup) || status=1
 (checks apart "$out-time" -- time) || status=1
 exit "$status"

@@ -3,6 +3,8 @@
 tool.
   rules   every case below on a connection of its own: the server refuses it or ends only that client, with the
           protocol's code, and takes the next connection
+  refuse  two apps with a window that end: one for a broken rule (once LOG.go is there), one for a buffer the card
+          refuses
   churn   300 pictures, each a new wl_buffer with explicit sync, the old one destroyed: LOG says `warm` after
           the first 100, then it waits for the file LOG.go and says `churned` when all were shown"""
 import os, sys, time
@@ -267,6 +269,27 @@ def rules():
     say("done")
 
 
+def refuse():
+    """Two apps with a window that end badly: one breaks a rule once the file LOG.go is there; then one hands over
+    a tall narrow picture that fills its memory by its numbers, and not as the card lays it out."""
+    app = App()
+    window = card.Window(app.compositor, app.wm)
+    done = window.commit(made(app, app.buffer()))
+    while not any(obj == done for obj, _, _ in events()):
+        time.sleep(0.02)
+    say("shown")
+    while not os.path.exists(sys.argv[2] + ".go"):
+        time.sleep(0.05)
+    try:
+        send(window.surface, 8, 0)  # set_buffer_scale 0
+        events()
+        raise AssertionError("the server let it go on")
+    except wire.Refused as e:
+        say(f"ok a broken rule: ended, {e}")
+    shows("a narrow picture that needs more than its memory", lambda app, b: dict(w=4, stride=16, h=os.lseek(b.fd, 0, 2) // 16), (1, 1))
+    say("done")
+
+
 def churn():
     app = App()
     manager = app.manager()
@@ -326,7 +349,7 @@ def good():
 
 gl = card.Gl()
 try:
-    {"rules": rules, "churn": churn, "greedy": greedy, "good": good}[mode]()
+    {"rules": rules, "refuse": refuse, "churn": churn, "greedy": greedy, "good": good}[mode]()
 except Exception as e:
     say("FAILED:", repr(e))
     sys.exit(1)

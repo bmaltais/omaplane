@@ -5,15 +5,37 @@
 namespace host.far
 
 /// The version of these forms; each side's hello says it.
-pub const APART_VERSION: u32 = 2
+pub const APART_VERSION: u32 = 3
 /// The most of a title or an app id, and of the kinds of picture a card takes.
 const MOST_NAME: u64 = 4096
 const MOST_FORMATS: u64 = 256
+/// A type of an offer, how many an offer has, and the files a `Got` may keep.
+const MOST_KIND: u64 = 255
+const MOST_KINDS: u64 = 128
+const MOST_KEPT: u64 = 4096
+/// The most a side of a pointer's picture: an app may make a larger one, which is not sent (the arrow stands for
+/// it, as for a desk that serves the apps itself).
+pub const MOST_CURSOR: u64 = 1024
 
 /// A surface and what its picture is now in: a card buffer, or a file, of which `x y w h` was drawn since it was
 /// last told (none of them for a card buffer).
 @derive(Copy)
 pub struct Shown { surface: u64, buffer: u64, x: u32 = 0, y: u32 = 0, w: u32 = 0, h: u32 = 0 }
+
+/// What the apps make of the pointer (host.core.Cursor and what is dragged). `cursor` (buffer 0: no picture to
+/// show) is `cw` by `ch` units; `icon`: the layers of what is dragged, each with where its picture is.
+pub struct Hand {
+    kind: u32 = 0
+    shape: u32 = 0
+    hot_x: i64 = 0
+    hot_y: i64 = 0
+    waits: bool = false
+    cursor: Shown = Shown { surface: 0, buffer: 0 }
+    cw: u32 = 0
+    ch: u32 = 0
+    drag: Option<host.api.Drag> = .None
+    icon: Vec<(host.api.Layer, Shown)> = []
+}
 
 pub enum Local {
     /// The host's first: the socket its apps connect to.
@@ -25,10 +47,12 @@ pub enum Local {
     /// A buffer or a file that is gone.
     BufferGone { id: u64 }
     /// A window as it now is (no `pieces`), its app's process, and the buffer of each of its surfaces.
-    Window { pid: i32, w: host.far.Window, shown: Vec<Shown> }
+    /// `called`: the token of the app's last call to be gone to, "" for none that was good.
+    Window { pid: i32, w: host.far.Window, shown: Vec<Shown>, called: str }
     Gone { win: u32 }
     /// The desk reads nothing older than the host's message `n` any more.
-    Got { n: u64 }
+    /// The files in `keep` it has yet to read again: they are not written.
+    Got { n: u64, keep: Vec<u64> }
     Command { c: host.api.Command }
     /// The host has said all there is.
     All
@@ -38,6 +62,30 @@ pub enum Local {
     /// The desk's keyboard layout (xkb's text of a keymap), `size` bytes in the file that comes beside: a packet
     /// cannot hold it.
     Keymap { size: u32 }
+    Hand { h: Hand }
+    /// Copy and paste, both ways; a `Take`'s pipe comes beside, and its `fd` here says nothing.
+    Clip { c: host.api.Clip }
+    /// A token the desk gave a start: good for that app to ask for the front.
+    Token { name: str }
+    /// The desk's card cannot take this buffer: its app ends.
+    Refused { id: u64 }
+    /// The drag's icon was shown.
+    IconShown
+}
+
+fn shown_put(mut out: Vec<u8>, s: Shown) {
+    out.push_u64_le(s.surface)
+    out.push_u64_le(s.buffer)
+    words(mut out, [s.x, s.y, s.w, s.h])
+}
+
+fn Reader.shown(mut r: Reader) -> Shown fails { Bad } {
+    let surface = r.long()?
+    let buffer = r.long()?
+    let x = r.word()?
+    let y = r.word()?
+    let w = r.word()?
+    Shown { surface, buffer, x, y, w, h: r.word()? }
 }
 
 /// The start of `s`, at most `most` bytes, not cut inside a character.
@@ -80,14 +128,11 @@ pub fn packet(m: Local) -> Vec<u8> {
             out.push(4u8)
             out.push_u64_le(id)
         }
-        .Window { pid, w, shown } => {
+        .Window { pid, w, shown, called } => {
             out.push(5u8)
             words(mut out, [signed(pid.to_i64()), shown.len().to_u32()])
-            for s in shown {
-                out.push_u64_le(s.surface)
-                out.push_u64_le(s.buffer)
-                words(mut out, [s.x, s.y, s.w, s.h])
-            }
+            for s in shown { shown_put(mut out, s) }
+            text(mut out, cut(called, MOST_KIND))
             let window = w.clone()
             window.title = cut(window.title, MOST_NAME)
             window.app_id = cut(window.app_id, MOST_NAME)
@@ -100,9 +145,12 @@ pub fn packet(m: Local) -> Vec<u8> {
             out.push(6u8)
             words(mut out, [win])
         }
-        .Got { n } => {
+        .Got { n, keep } => {
             out.push(7u8)
             out.push_u64_le(n)
+            let kept = std.num.min(keep.len(), MOST_KEPT)
+            words(mut out, [kept.to_u32()])
+            for i in 0..kept { out.push_u64_le(keep[i]) }
         }
         .Command { c } => {
             out.push(8u8)
@@ -118,6 +166,43 @@ pub fn packet(m: Local) -> Vec<u8> {
             out.push(11u8)
             words(mut out, [size])
         }
+        .Hand { h } => {
+            out.push(12u8)
+            words(mut out, [h.kind, h.shape, signed(h.hot_x), signed(h.hot_y), flag(h.waits), h.cw, h.ch])
+            shown_put(mut out, h.cursor)
+            if h.drag is .Some(d) { words(mut out, [1u32, flag(d.taken), d.action]) } else { words(mut out, [0u32]) }
+            let n = std.num.min(h.icon.len(), MOST_LAYERS)
+            words(mut out, [n.to_u32()])
+            for i in 0..n {
+                let (l, s) = h.icon[i]
+                words(mut out, [signed(l.x), signed(l.y), l.w.to_u32(), l.h.to_u32()])
+                for v in l.src { words(mut out, [v.to_bits()]) }
+                shown_put(mut out, s)
+            }
+        }
+        .Clip { c } => {
+            out.push(13u8)
+            match c {
+                .Offer { board, types } => {
+                    let n = std.num.min(types.len(), MOST_KINDS)
+                    words(mut out, [0u32, board, n.to_u32()])
+                    for i in 0..n { text(mut out, cut(types[i], MOST_KIND)) }
+                }
+                .Take { board, kind, .. } => {
+                    words(mut out, [1u32, board])
+                    text(mut out, cut(kind, MOST_KIND))
+                }
+            }
+        }
+        .Token { name } => {
+            out.push(14u8)
+            text(mut out, cut(name, MOST_KIND))
+        }
+        .Refused { id } => {
+            out.push(15u8)
+            out.push_u64_le(id)
+        }
+        .IconShown => out.push(16u8)
     }
     out
 }
@@ -159,6 +244,49 @@ fn Reader.buffer(mut r: Reader) -> Local fails { Bad } {
     .Buffer { b: host.api.Buffer { id, fd: -1i32, size, w: w.to_u32(), h: h.to_u32(), fourcc, modifier, offset, stride }, flipped }
 }
 
+fn Reader.kind_name(mut r: Reader) -> str fails { Bad } {
+    let t = r.text()?
+    if t.len() > MOST_KIND { fail Bad { why: "a name too long" } }
+    t
+}
+
+fn Reader.hand(mut r: Reader) -> Hand fails { Bad } {
+    let kind = r.word()?
+    let shape = r.word()?
+    let hot_x = r.signed()?
+    let hot_y = r.signed()?
+    let waits = r.on()?
+    let cw = r.upto(MOST_SIDE)?.to_u32()
+    let ch = r.upto(MOST_SIDE)?.to_u32()
+    let cursor = r.shown()?
+    let drag: Option<host.api.Drag> = .None
+    if r.on()? {
+        let taken = r.on()?
+        drag = .Some(host.api.Drag { taken, action: r.word()? })
+    }
+    let icon: Vec<(host.api.Layer, Shown)> = []
+    for _ in 0..r.upto(MOST_LAYERS)? {
+        let x = r.signed()?
+        let y = r.signed()?
+        let w = r.upto(MOST_SIDE)?
+        let h = r.upto(MOST_SIDE)?
+        let src: [f32; 4] = [0.0; 4]
+        for i in 0..4u64 { src[i] = r.number()? }
+        let shown = r.shown()?
+        icon.push((host.api.Layer { surface: shown.surface, x, y, w, h, popup: false, src }, shown))
+    }
+    Hand { kind, shape, hot_x, hot_y, waits, cursor, cw, ch, drag, icon }
+}
+
+fn Reader.clip(mut r: Reader) -> host.api.Clip fails { Bad } {
+    let take = r.on()?
+    let board = r.upto(1)?.to_u32()
+    if take { return .Take { board, kind: r.kind_name()?, fd: -1i32 } }
+    let types: Vec<str> = []
+    for _ in 0..r.upto(MOST_KINDS)? { types.push(r.kind_name()?) }
+    .Offer { board, types }
+}
+
 fn Reader.local(mut r: Reader) -> Local fails { Bad } {
     let kind = r.byte()?
     let m: Local = if kind == 1 {
@@ -174,21 +302,18 @@ fn Reader.local(mut r: Reader) -> Local fails { Bad } {
     } else if kind == 5 {
         let pid = r.signed()?.to_i32()
         let shown: Vec<Shown> = []
-        for _ in 0..r.upto(MOST_LAYERS)? {
-            let surface = r.long()?
-            let buffer = r.long()?
-            let x = r.word()?
-            let y = r.word()?
-            let w = r.word()?
-            shown.push(Shown { surface, buffer, x, y, w, h: r.word()? })
-        }
+        for _ in 0..r.upto(MOST_LAYERS)? { shown.push(r.shown()?) }
+        let called = r.kind_name()?
         let w = r.window()?
         if !w.pieces.is_empty() { fail Bad { why: "pixels where there are none" } }
-        Local.Window { pid, w, shown }
+        Local.Window { pid, w, shown, called }
     } else if kind == 6 {
         Local.Gone { win: r.word()? }
     } else if kind == 7 {
-        Local.Got { n: r.long()? }
+        let n = r.long()?
+        let keep: Vec<u64> = []
+        for _ in 0..r.upto(MOST_KEPT)? { keep.push(r.long()?) }
+        Local.Got { n, keep }
     } else if kind == 8 {
         Local.Command { c: r.command()? }
     } else if kind == 9 {
@@ -203,6 +328,16 @@ fn Reader.local(mut r: Reader) -> Local fails { Bad } {
         let size = r.upto(MOST_TEXT)?
         if size == 0 { fail Bad { why: "a keymap of nothing" } }
         Local.Keymap { size: size.to_u32() }
+    } else if kind == 12 {
+        Local.Hand { h: r.hand()? }
+    } else if kind == 13 {
+        Local.Clip { c: r.clip()? }
+    } else if kind == 14 {
+        Local.Token { name: r.kind_name()? }
+    } else if kind == 15 {
+        Local.Refused { id: r.long()? }
+    } else if kind == 16 {
+        Local.IconShown
     } else {
         fail Bad { why: "no such message ($kind)" }
     }

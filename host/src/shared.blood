@@ -1,7 +1,8 @@
 /// Apps' shared memory pictures in a host of its own (`desk --host`, `Host.apart`): one memory file a surface,
 /// which the desk maps and reads. The app's own memory never leaves the host, and its buffer goes back as soon
 /// as it is copied. A file is written only when the desk reads it no more (`Host.read`): a commit that comes
-/// before is owed, its buffer held, and a newer one takes its place.
+/// before is owed, its buffer held, and a newer one takes its place. An app may destroy a buffer we hold: what it
+/// has is then kept here until the file can be written.
 namespace host.core
 
 /// Rectangles one owed picture may be of; past that it is copied whole.
@@ -14,7 +15,9 @@ pub struct ShmFile { id: u64 = 0, fd: i32 = -1i32, at: u64 = 0, w: u64 = 0, h: u
 
 /// A committed buffer whose pixels are not in the file yet: the number the app knows it by, its address then,
 /// and what of it to copy. `held`: a synchronised subsurface's, not current before its parent's commit.
-pub struct Owed { wl: u32, res: u64, rects: Vec<Rect>, held: bool }
+/// `kept`: the whole picture of a buffer the app has destroyed since (empty: the buffer is there; `res` and `wl`
+/// are 0 then), `opaque` when its fourth byte says nothing.
+pub struct Owed { wl: u32, res: u64, rects: Vec<Rect>, held: bool, kept: Vec<u8> = [], opaque: bool = false }
 
 /// A surface's file, what is owed to it, and what of it the desk has not been told.
 pub struct Share { file: ShmFile = ShmFile {}, owed: Option<Owed> = .None, unsent: Rect = Rect { x: 0, y: 0, w: 0, h: 0 } }
@@ -51,7 +54,11 @@ fn Host.share_buffer(mut h: Host, id: u64, wait: bool, wl: u32, res: u64, b: hos
     let w = b.w.to_u64()
     let height = b.h.to_u64()
     let own: u64 = 0u64
-    for other in h.surfaces { if other.client == client && other.id != id { own += other.share.file.bytes() + other.picture.pixels.len() + other.held.pixels.len() } }
+    for other in h.surfaces {
+        if other.client != client || other.id == id { continue }
+        own += other.share.file.bytes() + other.picture.pixels.len() + other.held.pixels.len()
+        if other.share.owed is .Some(o) { own += o.kept.len() }
+    }
     if own + w * height * 4 > MAX_BYTES {
         h.fail_client(id, 2u32, "too much surface memory")
         return false
@@ -82,7 +89,24 @@ fn Host.share_buffer(mut h: Host, id: u64, wait: bool, wl: u32, res: u64, b: hos
     h.surfaces[s].share.owed = .Some(Owed { wl, res, rects, held: wait })
     h.show(id, wait, Picture { w, h: height, file: id })
     if !wait { h.share_copy(s) }
+    // one we go on holding: the app may destroy it before it is copied
+    if h.surfaces[s].share.owed.is_some() { host.wire.Wire.watch_buffer(h.boxes, res) }
     true
+}
+
+/// The app destroys the buffer `res`, which is still whole while this runs. One whose picture is owed is copied
+/// into memory of ours now. Nothing is sent: this is heard from inside libwayland.
+pub fn Host.buffer_destroyed(mut h: Host, res: u64) needs { host.wire.Wire } {
+    let b = host.wire.Wire.shm(res)
+    if !takeable(b) { return }
+    for s in 0..h.surfaces.len() {
+        let owes = if h.surfaces[s].share.owed is .Some(o) { o.res == res } else { false }
+        if !owes { continue }
+        let .Some(owed) = std.mem.replace(mut h.surfaces[s].share.owed, .None) else { continue }
+        let kept: Vec<u8> = Vec.filled(b.w.to_u64() * b.h.to_u64() * 4, 0u8)
+        host.wire.Wire.copy(res, mut kept, 0u64, 0u64, b.w.to_u64(), b.h.to_u64())
+        h.surfaces[s].share.owed = .Some(Owed { wl: 0, res: 0, rects: [], held: owed.held, kept: move kept, opaque: b.format == 1 })
+    }
 }
 
 /// Copies what surface `s` is owed into its file and gives the buffer back, unless the desk still reads the file.
@@ -93,17 +117,19 @@ fn Host.share_copy(mut h: Host, s: u64) needs { host.wire.Wire } {
     let w = h.surfaces[s].picture.w
     let height = h.surfaces[s].picture.h
     let client = h.surfaces[s].client
-    let res = host.wire.Wire.resource(client, owed.wl.to_u64())
+    let keeps = !owed.kept.is_empty()
+    let res = if keeps { 0u64 } else { host.wire.Wire.resource(client, owed.wl.to_u64()) }
     let b = host.wire.Wire.shm(res)
+    let there = if keeps { owed.kept.len() == w * height * 4 } else { res == owed.res && takeable(b) && b.w.to_u64() == w && b.h.to_u64() == height }
     // gone, or another by now: the file keeps what it has
-    if res != owed.res || h.surfaces[s].picture.file == 0 || !takeable(b) || b.w.to_u64() != w || b.h.to_u64() != height {
+    if !there || h.surfaces[s].picture.file == 0 {
         h.surfaces[s].share.owed = .Some(owed)
         h.share_give_back(s)
         return
     }
     let file = h.surfaces[s].share.file
     let new = file.w != w || file.h != height
-    if !new && file.named > h.read {
+    if !new && (file.named > h.read || h.kept.contains(file.id)) {
         h.surfaces[s].share.owed = .Some(owed)
         return
     }
@@ -120,7 +146,15 @@ fn Host.share_copy(mut h: Host, s: u64) needs { host.wire.Wire } {
         }
         h.surfaces[s].share.file = ShmFile { id: h.next_id, fd: made.0, at: made.1, w, h: height }
         h.next_id += 1
+        // what was drawn of another file is no part of this one, which may be smaller
+        h.surfaces[s].share.unsent = Rect { x: 0, y: 0, w: 0, h: 0 }
         file = h.surfaces[s].share.file
+    }
+    if keeps {
+        host.wire.Wire.file_put(file.at, owed.kept.view_of(), owed.opaque)
+        h.surfaces[s].share.unsent = union(h.surfaces[s].share.unsent, Rect { x: 0, y: 0, w: w.to_i64(), h: height.to_i64() })
+        h.changes += 1
+        return
     }
     let rects: Vec<Rect> = if new { [Rect { x: 0, y: 0, w: b.w, h: b.h }] } else { owed.rects.clone() }
     for d in rects {
@@ -158,12 +192,16 @@ pub fn Host.share_flush(mut h: Host) needs { host.wire.Wire } {
     }
 }
 
-/// The desk has read up to its message `n`.
-pub fn Host.share_read(mut h: Host, n: u64) { h.read = n }
+/// The desk has read up to its message `n`, but for the files in `keep`, which it will read again.
+pub fn Host.share_read(mut h: Host, n: u64, move keep: Vec<u64>) {
+    h.read = n
+    h.kept = move keep
+}
 
 /// There is no desk any more: none of the files is read.
 pub fn Host.share_unread(mut h: Host) {
     h.read = 0
+    h.kept.clear()
     for s in 0..h.surfaces.len() { h.surfaces[s].share.file.named = 0 }
 }
 

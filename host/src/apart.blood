@@ -17,7 +17,7 @@ const MOST_MIRRORED: u64 = 4096
 
 /// What the desk was last told of a window: the message, the newest frame callback it covered, whether something
 /// was drawn since, and the `Large` it was sent and has answered.
-pub struct Said { win: u32, state: Vec<u8> = [], files: Vec<u64> = [], frame: u64 = 0, drawn: bool = false, large: u32 = 0, answered: u32 = 0 }
+pub struct Said { win: u32, state: Vec<u8> = [], files: Vec<u64> = [], cards: Vec<u64> = [], frame: u64 = 0, drawn: bool = false, large: u32 = 0, answered: u32 = 0 }
 
 /// The desk there is (`fd` -1: none), as the host knows it.
 pub struct Told {
@@ -39,6 +39,9 @@ pub struct Told {
     held: Vec<(u64, Vec<Hold>)> = []
     /// Buttons it holds down.
     down: Vec<u32> = []
+    /// The pointer's news it was last told, and the card buffers in it.
+    hand: Vec<u8> = []
+    icons: Vec<u64> = []
 }
 
 fn Told.send(mut t: Told, bytes: [u8], pass: i32) -> bool needs { host.wire.Server } {
@@ -53,6 +56,9 @@ fn Told.send(mut t: Told, bytes: [u8], pass: i32) -> bool needs { host.wire.Serv
     if did == host.wire.FULL { t.full = true } else { t.lost = true }
     false
 }
+
+/// Whether the desk was last told to show this card buffer.
+fn Told.shows(t: Told, buffer: u64) -> bool { t.icons.contains(buffer) || t.wins.any { s => s.cards.contains(buffer) } }
 
 fn Told.said(mut t: Told, win: u32) -> u64 {
     for i in 0..t.wins.len() { if t.wins[i].win == win { return i } }
@@ -77,7 +83,7 @@ pub fn Host.apart_collect(mut h: Host, mut t: Told) {
 
 /// A message of the desk's, after its hello, with the descriptors that came beside it, which stay the caller's.
 pub fn Host.apart_heard(mut h: Host, mut t: Told, m: host.far.Local, passed: [i32]) needs { host.wire.Wire } fails { host.far.Bad } {
-    let with = if m is .Keymap { .. } { 1u64 } else { 0u64 }
+    let with = if m is .Keymap { .. } || (m is .Clip { c } && c is .Take { .. }) { 1u64 } else { 0u64 }
     if passed.len() != with { fail host.far.Bad { why: "a message with ${passed.len()} descriptors" } }
     match m {
         .Keymap { size } => {
@@ -87,11 +93,24 @@ pub fn Host.apart_heard(mut h: Host, mut t: Told, m: host.far.Local, passed: [i3
             let text = std.text.from_utf8_slice(bytes.view_of()) catch { std.Malformed { .. } => { fail host.far.Bad { why: "a text that is none" } } }
             h.set_keymap(text)
         }
-        .Got { n } => {
+        .Got { n, keep } => {
             if n > t.n { fail host.far.Bad { why: "a message that was never sent is said to be read" } }
             t.got = std.num.max(t.got, n)
-            h.share_read(t.got)
+            h.share_read(t.got, keep.clone())
         }
+        .Clip { c } => {
+            match c {
+                .Offer { board, types } => h.clip(.Offer { board, types: types.clone() })
+                // the caller closes what came beside; this one is closed when it has been asked
+                .Take { board, kind, .. } => {
+                    let fd = host.wire.Wire.dup(passed[0])
+                    if fd >= 0 { h.clip(.Take { board, kind: kind.clone(), fd }) }
+                }
+            }
+        }
+        .Token { name } => h.tokens.keep(name, std.perf.now_ns())
+        .Refused { id } => h.import_failed(id)
+        .IconShown => h.drag_shown()
         .Command { c } => {
             if c is .Large { win, .. } {
                 let k = t.said(win)
@@ -113,6 +132,7 @@ pub fn Host.apart_tell(mut h: Host, mut t: Told) needs { host.wire.Server, host.
     t.full = false
     h.share_flush()
     if !t.greeted {
+        h.clips_dropped()
         h.released()
         let _ = h.gone_buffers()
         return
@@ -127,11 +147,20 @@ pub fn Host.apart_tell(mut h: Host, mut t: Told) needs { host.wire.Server, host.
     }
     t.wins.retain { s => !went.contains(s.win) }
     for win in wins { h.apart_window_tell(mut t, win) }
+    h.apart_clips_tell(mut t)
+    h.apart_hand_tell(mut t)
     // after the windows: a file that was replaced is told gone when the desk has heard of the new one
     h.apart_gone(mut t)
     if !t.all && t.send(host.far.packet(.All).view_of(), -1i32) { t.all = true }
-    // all there is to say has been said: the desk that reads up to here reads nothing that was replaced
-    if !t.full && !t.lost && !h.retired.is_empty() { t.held.push((t.n, std.mem.take(mut h.retired))) }
+    // all there is to say has been said: the desk that reads up to here reads nothing that was replaced. But for a
+    // buffer in what it was last told, of a window that waits for a file: it stays until that window is told anew
+    if !t.full && !t.lost && !h.retired.is_empty() {
+        let done: Vec<Hold> = []
+        let shown: Vec<Hold> = []
+        for hold in std.mem.take(mut h.retired) { if t.shows(hold.buffer) { shown.push(hold) } else { done.push(hold) } }
+        h.retired = move shown
+        if !done.is_empty() { t.held.push((t.n, move done)) }
+    }
     let due: Vec<Hold> = []
     for e in t.held { if e.0 <= t.got { for hold in e.1 { due.push(hold) } } }
     if due.is_empty() { return }
@@ -141,6 +170,110 @@ pub fn Host.apart_tell(mut h: Host, mut t: Told) needs { host.wire.Server, host.
     h.released()
     h.retired = move newer
     h.apart_gone(mut t)
+}
+
+/// A desk that has just said hello is offered what the apps hold.
+pub fn Host.apart_greeted(mut h: Host) needs { host.wire.Wire } {
+    h.clips_dropped()
+    for b in 0..2u64 {
+        if h.clips.boards[b].source == 0 || h.clips.boards[b].types.is_empty() { continue }
+        h.clips.news.push(.Offer { board: b.to_u32(), types: h.clips.boards[b].types.clone() })
+    }
+}
+
+/// What the apps have said for a desk that is not there: a reader gets its pipe closed.
+fn Host.clips_dropped(mut h: Host) needs { host.wire.Wire } {
+    for c in h.clip_news() { if c is .Take { fd, .. } { host.wire.Wire.close(fd) } }
+}
+
+/// What the apps have copied and whose bytes of the desk's they want. What the socket does not take waits where
+/// it was, held to the same limits as for a desk that serves the apps itself.
+fn Host.apart_clips_tell(mut h: Host, mut t: Told) needs { host.wire.Server, host.wire.Wire } {
+    let rest: Vec<host.api.Clip> = []
+    for c in h.clip_news() {
+        let fd: i32 = if c is .Take { fd, .. } { fd } else { -1i32 }
+        if rest.is_empty() && t.send(host.far.packet(.Clip { c: c.clone() }).view_of(), fd) {
+            if fd >= 0 { host.wire.Wire.close(fd) }
+        } else {
+            rest.push(c.clone())
+        }
+    }
+    h.clips.news = move rest
+}
+
+/// What the apps make of the pointer, when it is not what the desk was last told. A picture of theirs is a buffer
+/// or a file as a window's is.
+fn Host.apart_hand_tell(mut h: Host, mut t: Told) needs { host.wire.Server } {
+    let said = host.far.Hand { kind: h.cursor.kind, shape: h.cursor.shape, hot_x: h.cursor.hot_x, hot_y: h.cursor.hot_y, waits: h.cursor_waits(), drag: h.dragging() }
+    let files: Vec<(u64, ShmFile)> = []
+    let buffers: Vec<u64> = []
+    if h.cursor.kind == CURSOR_PICTURE && h.surface_index(h.cursor.surface) is .Some(s) {
+        let size = h.surface_size(s)
+        // a picture the app keeps on the card is not shown: the arrow stands for it, as ever
+        if h.surfaces[s].picture.file != 0 {
+            match h.shared(s) {
+                .File { file } if file.w <= host.far.MOST_CURSOR && file.h <= host.far.MOST_CURSOR => {
+                    said.cursor = host.far.Shown { surface: h.cursor.surface, buffer: file.id, w: file.w.to_u32(), h: file.h.to_u32() }
+                    said.cw = std.num.min(size.0, host.far.MOST_SIDE).to_u32()
+                    said.ch = std.num.min(size.1, host.far.MOST_SIDE).to_u32()
+                    files.push((s, file))
+                }
+                .Waits => return
+                _ => {}
+            }
+        }
+    }
+    for l in h.drag_icon() {
+        let .Some(s) = h.surface_index(l.surface) else { continue }
+        if said.icon.len() >= host.far.MOST_LAYERS { break }
+        let shown = host.far.Shown { surface: l.surface, buffer: 0u64 }
+        if h.surfaces[s].picture.hold is .Some(hold) {
+            shown.buffer = hold.buffer
+            buffers.push(hold.buffer)
+        } else if h.surfaces[s].picture.file != 0 {
+            match h.shared(s) {
+                .File { file } => {
+                    let c = h.surfaces[s].share.unsent
+                    shown = host.far.Shown { surface: l.surface, buffer: file.id, x: c.x.to_u32(), y: c.y.to_u32(), w: c.w.to_u32(), h: c.h.to_u32() }
+                    files.push((s, file))
+                }
+                .Waits => return
+                .None => continue
+            }
+        } else {
+            continue
+        }
+        said.icon.push((host.api.Layer { w: std.num.min(l.w, host.far.MOST_SIDE), h: std.num.min(l.h, host.far.MOST_SIDE), ..l }, shown))
+    }
+    let drawn = files.any { f => h.surfaces[f.0].share.unsent.w > 0 }
+    let state = host.far.packet(.Hand { h: said.clone() })
+    if !drawn && state == t.hand { return }
+    // the first news of a new desk is none
+    if t.hand.is_empty() && said.kind == 0 && said.drag.is_none() {
+        t.hand = move state
+        return
+    }
+    for id in buffers.clone() {
+        if t.buffers.contains(id) { continue }
+        let .Some(b) = h.buffer(id) else { continue }
+        if !t.send(host.far.packet(.Buffer { b, flipped: h.flipped(id) }).view_of(), b.fd) { return }
+        t.buffers.push(id)
+    }
+    for f in files {
+        let file = f.1
+        if t.buffers.contains(file.id) { continue }
+        if !t.send(host.far.packet(.File { id: file.id, w: file.w.to_u32(), h: file.h.to_u32() }).view_of(), file.fd) { return }
+        t.buffers.push(file.id)
+    }
+    if !t.send(state.view_of(), -1i32) { return }
+    t.icons = move buffers
+    for f in files {
+        h.surfaces[f.0].share.file.named = t.n
+        h.surfaces[f.0].share.unsent = Rect { x: 0, y: 0, w: 0, h: 0 }
+    }
+    // without the parts just said, so that they are not said again
+    for i in 0..said.icon.len() { said.icon[i].1 = host.far.Shown { surface: said.icon[i].1.surface, buffer: said.icon[i].1.buffer, x: 0, y: 0, w: 0, h: 0 } }
+    t.hand = host.far.packet(.Hand { h: said })
 }
 
 /// Says which of the desk's buffers are gone.
@@ -161,6 +294,8 @@ fn Host.apart_gone(mut h: Host, mut t: Told) needs { host.wire.Server } {
 fn Host.apart_window_tell(mut h: Host, mut t: Told, win: u32) needs { host.wire.Server } {
     let .Some(k) = h.window(win) else { return }
     let i = t.said(win)
+    // no more than the desk takes, so that one app's windows cannot end the link
+    if t.wins[i].state.is_empty() && (t.wins.count { s => !s.state.is_empty() }) >= MOST_MIRRORED { return }
     let scene = h.scene(win)
     let frame = t.wins[i].frame
     let layers: Vec<host.api.Layer> = []
@@ -193,6 +328,7 @@ fn Host.apart_window_tell(mut h: Host, mut t: Told, win: u32) needs { host.wire.
         if !t.wins[i].state.is_empty() && t.send(host.far.packet(.Gone { win }).view_of(), -1i32) {
             t.wins[i].state.clear()
             t.wins[i].files.clear()
+            t.wins[i].cards.clear()
         }
         return
     }
@@ -206,7 +342,7 @@ fn Host.apart_window_tell(mut h: Host, mut t: Told, win: u32) needs { host.wire.
     // what stays of it: the drawn parts are news once, not something to say again when they are no longer
     let still: Vec<host.far.Shown> = []
     for s in shown { still.push(host.far.Shown { surface: s.surface, buffer: s.buffer }) }
-    let state = host.far.packet(.Window { pid: w.pid, w: told.clone(), shown: still })
+    let state = host.far.packet(.Window { pid: w.pid, w: told.clone(), shown: still.clone(), called: w.called.clone() })
     if !t.wins[i].drawn && frame == t.wins[i].frame && state == t.wins[i].state { return }
     for s in shown {
         if t.buffers.contains(s.buffer) { continue }
@@ -220,7 +356,7 @@ fn Host.apart_window_tell(mut h: Host, mut t: Told, win: u32) needs { host.wire.
         if !t.send(host.far.packet(.File { id: file.id, w: file.w.to_u32(), h: file.h.to_u32() }).view_of(), file.fd) { return }
         t.buffers.push(file.id)
     }
-    if !t.send(host.far.packet(.Window { pid: w.pid, w: told, shown }).view_of(), -1i32) { return }
+    if !t.send(host.far.packet(.Window { pid: w.pid, w: told, shown, called: w.called.clone() }).view_of(), -1i32) { return }
     // the desk reads a file for what was drawn in it, and whole when the window did not have it: until it says it
     // has read this message. A window told for its title alone holds up no app
     let named: Vec<u64> = []
@@ -230,6 +366,9 @@ fn Host.apart_window_tell(mut h: Host, mut t: Told, win: u32) needs { host.wire.
         named.push(f.1.id)
     }
     t.wins[i].files = move named
+    let cards: Vec<u64> = []
+    for s in still { if !t.wins[i].files.contains(s.buffer) { cards.push(s.buffer) } }
+    t.wins[i].cards = move cards
     t.wins[i].state = state
     t.wins[i].frame = frame
     t.wins[i].drawn = false
@@ -237,6 +376,21 @@ fn Host.apart_window_tell(mut h: Host, mut t: Told, win: u32) needs { host.wire.
 
 /// The desk is gone: what it held down is let go, focus and pointer leave, and every replaced picture goes back.
 pub fn Host.apart_lost(mut h: Host, mut t: Told) needs { host.wire.Server, host.wire.Wire } {
+    // before the button is let go, or that would drop what is dragged where it happens to be
+    h.apply_command(.DragCancel)
+    h.clips_dropped()
+    // what the desk's desktop had selected went with it
+    for b in 0..2u64 {
+        if h.clips.boards[b].source == 0 && !h.clips.boards[b].types.is_empty() { h.clip(.Offer { board: b.to_u32(), types: [] }) }
+    }
+    h.clips_dropped()
+    // what the apps asked the old desk for (to the front, to be moved) is not asked again of the next
+    for w in 0..h.windows.len() {
+        h.windows[w].calls = 0
+        h.windows[w].called = ""
+        h.windows[w].moves = 0
+        h.windows[w].move_edges = 0
+    }
     for code in std.mem.take(mut t.down) { h.apply_command(.Button { code, down: false }) }
     for code in h.keys.clone() { h.apply_command(.Key { code, down: false }) }
     h.apply_command(.Motion { win: 0u32, x: 0.0, y: 0.0 })
@@ -268,6 +422,19 @@ pub struct Mirror {
     settled: u64 = 0
     told: u64 = 0
     files: Vec<Seen> = []
+    /// The host has said all it had.
+    all: bool = false
+    /// The desk's desktop has selected something on the board.
+    outer: Vec<bool> = [false, false]
+    /// The pointer's news: what is dragged, its icon, whether the cursor waits, and our surfaces for the host's.
+    drag: Option<host.api.Drag> = .None
+    icon: Vec<host.api.Layer> = []
+    waits: bool = false
+    ids: Vec<(u64, u64)> = []
+    /// Files the drawer has still to read: as they are noted, as last settled, as last said.
+    wanted: Vec<u64> = []
+    keep: Vec<u64> = []
+    kept: Vec<u64> = []
     /// What the socket has not taken yet.
     out: Vec<(Vec<u8>, i32)> = []
 }
@@ -281,7 +448,10 @@ pub fn Host.mirror_of(mut h: Host, fd: i32) {
 pub fn Host.mirror_greet(mut h: Host, move card: host.api.Card) {
     if h.mirror.greeted { return }
     h.mirror.greeted = true
-    h.mirror.out.push((host.far.packet(.DeskHello { card: move card }), -1i32))
+    // before anything that was already said
+    let out: Vec<(Vec<u8>, i32)> = [(host.far.packet(.DeskHello { card: move card }), -1i32)]
+    for m in h.mirror.out { out.push(m.clone()) }
+    h.mirror.out = move out
 }
 
 /// Lays what the host has said into this one. Never waits.
@@ -307,7 +477,7 @@ pub fn Host.mirror_hear(mut h: Host) needs { host.wire.Server, host.wire.Wire } 
 
 /// One message; true when its descriptor was kept.
 fn Host.mirror_take(mut h: Host, m: host.far.Local, fds: [i32]) -> bool needs { host.wire.Wire } fails { host.far.Bad } {
-    let with = if m is .Buffer { .. } || m is .File { .. } { 1u64 } else { 0u64 }
+    let with = if m is .Buffer { .. } || m is .File { .. } || (m is .Clip { c } && c is .Take { .. }) { 1u64 } else { 0u64 }
     if fds.len() != with { fail host.far.Bad { why: "a message with ${fds.len()} descriptors" } }
     let kept = false
     match m {
@@ -334,15 +504,121 @@ fn Host.mirror_take(mut h: Host, m: host.far.Local, fds: [i32]) -> bool needs { 
             h.buffers.retain { b => b.id != id }
             h.dead.push(id)
         }
-        .Window { pid, w, shown } => h.far_window(h.mirror.link, pid, w.clone(), shown.view_of())?
+        .Window { pid, w, shown, called } => {
+            h.far_window(h.mirror.link, pid, w.clone(), shown.view_of())?
+            for f in h.far.wins {
+                if f.link == h.mirror.link && f.theirs == w.win && h.window(f.win) is .Some(k) { h.windows[k].called = called.clone() }
+            }
+        }
         .Gone { win } => h.far_heard(h.mirror.link, 0i32, .Gone { win })?
-        .All => {}
+        .All => h.mirror.all = true
+        .Hand { h: hand } => h.mirror_hand(hand.clone())?
+        .Clip { c } => {
+            match c {
+                .Offer { board, types } => {
+                    // what our desktop holds wins over what the apps held before we came
+                    if h.mirror.all || !h.mirror.outer[board.to_u64()] {
+                        if h.mirror.all { h.mirror.outer[board.to_u64()] = false }
+                        h.clips.news.retain { n => !(n is .Offer { board: b, .. } && b == board) }
+                        h.clips.news.push(.Offer { board, types: types.clone() })
+                    }
+                }
+                .Take { board, kind, .. } => {
+                    if h.clips.news.len() < 64 {
+                        h.clips.news.push(.Take { board, kind: kind.clone(), fd: fds[0] })
+                        kept = true
+                    }
+                }
+            }
+        }
         _ => { fail host.far.Bad { why: "a message the desk does not take" } }
     }
     h.mirror.heard += 1
     // whoever draws looks, and so says how far it has read, also for a message that changes no window
     h.changes += 1
     kept
+}
+
+/// Our surface for the host's `theirs`.
+fn Host.mirror_surface(mut h: Host, theirs: u64, mut ids: Vec<(u64, u64)>) -> u64 {
+    for t in ids { if t.0 == theirs { return t.1 } }
+    let ours: u64 = 0
+    for t in h.mirror.ids { if t.0 == theirs { ours = t.1 } }
+    if ours == 0 {
+        ours = h.next_id
+        h.next_id += 1
+        h.surfaces.push(Surface { id: ours, client: 0u64, pending: Pending {}, picture: Picture {}, held: Picture {}, stack: [], order: [] })
+    }
+    ids.push((theirs, ours))
+    ours
+}
+
+/// The pointer's news: the app's cursor and what is dragged, for `read_cursor` and `drag_icon` of the desk.
+fn Host.mirror_hand(mut h: Host, move n: host.far.Hand) needs { host.wire.Wire } fails { host.far.Bad } {
+    let ids: Vec<(u64, u64)> = []
+    let cursor: u64 = 0
+    if n.kind == CURSOR_PICTURE && n.cursor.buffer != 0 {
+        let .Some(f) = h.seen(n.cursor.buffer) else { fail host.far.Bad { why: "a cursor in a file that was not sent" } }
+        cursor = h.mirror_surface(n.cursor.surface, mut ids)
+        if h.surface_index(cursor) is .Some(s) {
+            // copied out now: the host does not write the file before it is told we have read this message
+            let size = f.w.to_u64() * f.h.to_u64() * 4
+            if f.w.to_u64() > host.far.MOST_CURSOR || f.h.to_u64() > host.far.MOST_CURSOR { fail host.far.Bad { why: "a cursor too large" } }
+            h.surfaces[s].picture = Picture { w: f.w.to_u64(), h: f.h.to_u64(), pixels: host.wire.Wire.file_bytes(f.fd, size) }
+            h.surfaces[s].view.dw = n.cw.to_i64()
+            h.surfaces[s].view.dh = n.ch.to_i64()
+        }
+    }
+    let icon: Vec<host.api.Layer> = []
+    for e in n.icon {
+        let (layer, shown) = e
+        let ours = h.mirror_surface(shown.surface, mut ids)
+        if h.surface_index(ours) is .Some(s) { h.mirror_picture(s, shown)? }
+        icon.push(host.api.Layer { surface: ours, ..layer })
+    }
+    let old = std.mem.replace(mut h.mirror.ids, move ids)
+    let now = h.mirror.ids.clone()
+    h.surfaces.retain { s => !(old.any { t => t.1 == s.id }) || (now.any { t => t.1 == s.id }) }
+    h.mirror.icon = move icon
+    let dragged = h.mirror.drag.is_some()
+    h.mirror.drag = n.drag
+    h.mirror.waits = n.waits
+    // no button of the drag's is held for a window of ours once it is over
+    if n.drag.is_none() && dragged { h.far.held.clear() }
+    h.cursor = Cursor { kind: n.kind, shape: n.shape, surface: cursor, hot_x: n.hot_x, hot_y: n.hot_y, said: h.cursor.said + 1 }
+}
+
+/// Queues a message of the desk's own for the host.
+fn Host.mirror_tell(mut h: Host, m: host.far.Local, fd: i32) needs { host.wire.Wire } {
+    // a host that reads nothing is not saved up for
+    if h.mirror.lost || h.mirror.out.len() >= 256 {
+        if fd >= 0 { host.wire.Wire.close(fd) }
+        return
+    }
+    h.mirror.out.push((host.far.packet(m), fd))
+}
+
+/// What the desk's desktop has selected, or that it wants an app's bytes: the pipe goes to the host.
+fn Host.mirror_clip(mut h: Host, move c: host.api.Clip) needs { host.wire.Wire } {
+    let fd: i32 = -1i32
+    match c {
+        .Offer { board, types } => {
+            if board > 1 { return }
+            // a desktop that holds nothing says so at our start: that is not to empty what an app holds
+            if types.is_empty() && !h.mirror.outer[board.to_u64()] { return }
+            h.mirror.outer[board.to_u64()] = !types.is_empty()
+            if !types.is_empty() { h.clips.news.retain { n => !(n is .Offer { board: b, .. } && b == board) } }
+        }
+        .Take { fd: pipe, .. } => fd = pipe
+    }
+    h.mirror_tell(.Clip { c: move c }, fd)
+}
+
+/// `released`, by a drawer that could not take the pictures in the files `wanted` for lack of room: it reads
+/// them again, so a host in another process is not to write them.
+pub fn Host.released_but(mut h: Host, move wanted: Vec<u64>) needs { host.wire.Wire } {
+    h.mirror.wanted = move wanted
+    h.released()
 }
 
 /// File `id` of the host's.
@@ -387,8 +663,9 @@ fn Host.mirror_command(mut h: Host, c: host.api.Command) {
 /// Sends the host what waits for it: how far we have read, and the commands. Never waits.
 pub fn Host.mirror_say(mut h: Host) needs { host.wire.Server, host.wire.Wire } {
     if h.mirror.lost || !h.mirror.greeted { return }
-    if h.mirror.settled > h.mirror.told {
-        h.mirror.out.push((host.far.packet(.Got { n: h.mirror.settled }), -1i32))
+    if h.mirror.settled > h.mirror.told || h.mirror.keep != h.mirror.kept {
+        h.mirror.kept = h.mirror.keep.clone()
+        h.mirror.out.push((host.far.packet(.Got { n: h.mirror.settled, keep: h.mirror.keep.clone() }), -1i32))
         h.mirror.told = h.mirror.settled
     }
     for _turn in 0..2 {
@@ -432,6 +709,11 @@ fn Host.mirror_lost(mut h: Host, why: str) needs { host.wire.Server, host.wire.W
     h.mirror.files.clear()
     for m in h.mirror.out { if m.1 >= 0 { host.wire.Wire.close(m.1) } }
     h.mirror.out.clear()
+    h.clips_dropped()
+    // what the apps held is gone with them: the desk gives up its own source outside, if it has one
+    for b in 0..2u32 { h.clips.news.push(.Offer { board: b, types: [] }) }
+    h.mirror.icon.clear()
+    h.mirror.drag = .None
     host.wire.Server.link_deaden(h.mirror.fd)
     h.changes += 1
 }
@@ -444,5 +726,6 @@ pub fn Host.mirror_close(mut h: Host) needs { host.wire.Server } {
     h.mirror.files.clear()
     for m in h.mirror.out { if m.1 >= 0 { host.wire.Server.link_close(m.1) } }
     h.mirror.out.clear()
+    for c in h.clip_news() { if c is .Take { fd, .. } { host.wire.Server.link_close(fd) } }
     host.wire.Server.link_close(h.mirror.fd)
 }

@@ -3,8 +3,14 @@
 test tool.
   flood SECONDS  whole pictures of one colour each, the next as soon as a buffer is free: never a frame callback.
                  LOG says `committed N` at the end, and the app stays
+  drop FILE      red, then, once FILE says `window`, green in a buffer that is destroyed at once, and stays: LOG says
+                 `destroyed`
   resize         300 pictures, each of a new size: LOG says `warm` after the first 100, then it waits for the file
                  LOG.go and says `resized` when all were shown, and stays
+  subs           a red window in shared memory with a synchronised subsurface in its middle, step by step, each when
+                 the file LOG.N is there: blue; green committed to the child alone, then the window; yellow from the
+                 card likewise; blue likewise; green in a buffer destroyed before the window's commit. LOG says
+                 `showed N`
   swap           a card picture and a shared memory one by turns, each when the file LOG.N is there: red on the
                  card, green, blue on the card, yellow"""
 import mmap, os, sys, time
@@ -95,6 +101,23 @@ if mode == "flood":
         n += 1
     say("committed", n)
     stay()
+elif mode == "drop":
+    def commit(p):
+        send(window.surface, 1, p.id, 0, 0)
+        send(window.surface, 9, 0, 0, W, H)
+        send(window.surface, 6)
+        hear()
+
+    first, second = Picture(), Picture()
+    first.fill(RED)
+    second.fill(GREEN)
+    commit(first)
+    wait_for(lambda: os.path.exists(sys.argv[3]) and "window" in open(sys.argv[3]).read(), 10)
+    commit(second)
+    second.destroy()
+    hear()
+    say("destroyed")
+    stay()
 elif mode == "resize":
     last = None
     for n in range(300):
@@ -108,6 +131,54 @@ elif mode == "resize":
             say("warm")
             wait_for(lambda: os.path.exists(log + ".go"), 30)
     say("resized")
+    stay()
+elif mode == "subs":
+    subcompositor = bind("wl_subcompositor", 1)
+    child, place = new(), new()
+    send(compositor, 0, child)
+    send(subcompositor, 1, place, child, window.surface)
+    send(place, 1, 150, 100)
+    dmabuf = bind("zwp_linux_dmabuf_v1", 3)
+    offered = card.modifiers(dmabuf)
+    gl = card.Gl()
+    buffer = card.Buffer(gl, 100, 100, offered)
+    buffer.fill(1, 1, 0)
+    yellow = card.wl_buffer(dmabuf, buffer)
+    parent = Picture()
+    parent.fill(RED)
+
+    def on_child(buffer):
+        send(child, 1, buffer, 0, 0)
+        send(child, 9, 0, 0, 100, 100)
+        send(child, 6)
+
+    def on_window():
+        done = new()
+        send(window.surface, 3, done)
+        send(window.surface, 6)
+        wait_for(lambda: done in heard)
+
+    def small(colour):
+        p = Picture(100, 100)
+        p.fill(colour)
+        return p
+
+    def last():
+        p = small(GREEN)
+        on_child(p.id)
+        p.destroy()
+
+    def first():
+        on_child(small(BLUE).id)
+        shown(parent.id)
+
+    steps = (first, lambda: on_child(small(GREEN).id), on_window, lambda: on_child(yellow), on_window,
+             lambda: on_child(small(BLUE).id), on_window, last, on_window)
+    for n, step in enumerate(steps):
+        wait_for(lambda: os.path.exists(f"{log}.{n}"), 30)
+        step()
+        hear()
+        say("showed", n)
     stay()
 elif mode == "swap":
     dmabuf = bind("zwp_linux_dmabuf_v1", 3)
