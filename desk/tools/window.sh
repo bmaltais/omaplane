@@ -62,6 +62,8 @@ host_first() {
   way=()
   logged "the host did not start" "$dir/host.log" 'apps at '
 }
+# where the host of the desk there is takes apps: a host says it on its error output, a desk's own on its desk's
+apps_socket() { cat "$dir/host.log" "$dir/desk.log" 2>/dev/null | sed -n 's/.*apps at //p' | head -1; }
 # the host a desk started for itself; nothing when it has none
 own_host() { pgrep -P "${1:-$desk}" -f -- '--host-own' || true; }
 # every host of this session, whoever started it: by what it was given, so never one of the person's

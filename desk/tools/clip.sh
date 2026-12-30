@@ -343,10 +343,10 @@ part_drag() {
   [ "$d1" -le $((d + 1)) ] && [ "$h1" -le $((h + 1)) ] || fail "descriptors are left open"
   # the apps' host outlives its desk, when there is one
   [ -n "$(its_host)" ] || return 0
-  # a desk that is killed calls off what is dragged; what an app has copied, its successor offers outside. The
-  # apps the desk started end with it: this one is started beside it, on the host's socket
+  # a desk that is killed calls off what is dragged; what an app has copied, its successor offers outside. A
+  # third app, started beside the desk on the host's socket, says what it hears
   app c
-  env -u DISPLAY WAYLAND_DISPLAY="$(sed -n 's/.*apps at //p' "$dir/host.log")" python3 -I "$here/../host/tools/clipper.py" "$dir/c.log" "$dir/c.fifo" >"$dir/c.out" 2>&1 &
+  env -u DISPLAY WAYLAND_DISPLAY="$(apps_socket)" python3 -I "$here/../host/tools/clipper.py" "$dir/c.log" "$dir/c.fifo" >"$dir/c.out" 2>&1 &
   local c=$!
   until_ "a third app" "slab.3 running"
   settle
