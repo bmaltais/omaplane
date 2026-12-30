@@ -2,7 +2,7 @@
 /// $XDG_STATE_HOME/omaplane/open-apps, and opened again by the next start, as after a restart of the computer.
 /// Apps that a waiting host still has are not opened: they are there.
 ///
-/// The file: `apps1 desk PID host PID`, a line a window (a note, noted.blood, with `set` for the start it is of,
+/// The file: `apps1 boot ID desk PID host PID` (the numbers mean nothing after another start of the computer), a line a window (a note, noted.blood, with `set` for the start it is of,
 /// `entry` or `line` for what was started, `dir`, `win` for its app id and `shell` for its kept shell), and
 /// `end N`, the number of those lines. One that is not all of that is not read.
 ///
@@ -45,7 +45,7 @@ struct Open {
 }
 
 /// What the file says.
-struct OpenFile { desk: i32, host: i32, list: Vec<Open> }
+struct OpenFile { boot: str, desk: i32, host: i32, list: Vec<Open> }
 
 /// A window gone and still listed, until `until`.
 struct Left { open: Open, until: u64 }
@@ -95,8 +95,8 @@ fn open_line(o: Open) -> str {
     "${note[0..note.len() - 4]} set ${o.set} entry ${as_word(o.entry)} line ${as_word(o.line)} dir ${as_word(o.dir)} win ${as_word(o.win)} shell ${as_word(o.shell)} end"
 }
 
-fn open_said(list: [Open], desk: i32, host: i32) -> str {
-    let out = "$OPEN_FORM desk $desk host $host\n"
+fn open_said(list: [Open], boot: str, desk: i32, host: i32) -> str {
+    let out = "$OPEN_FORM boot $boot desk $desk host $host\n"
     for o in list { out.push("${open_line(o)}\n") }
     out.push("end ${list.len()}\n")
     out
@@ -128,15 +128,15 @@ fn open_read(text: str) -> Option<OpenFile> {
     let n = lines.len()
     if n < 3 || !lines[n - 1].is_empty() { return .None }
     let head = std.text.split(lines[0], " ")
-    if head.len() != 5 || head[0] != OPEN_FORM || head[1] != "desk" || head[3] != "host" || lines[n - 2] != "end ${n - 3}" { return .None }
-    let desk = std.num.parse_u32(head[2]) catch { std.Malformed { .. } | std.Overflow { .. } => { return .None } }
-    let host = std.num.parse_u32(head[4]) catch { std.Malformed { .. } | std.Overflow { .. } => { return .None } }
+    if head.len() != 7 || head[0] != OPEN_FORM || head[1] != "boot" || head[3] != "desk" || head[5] != "host" || lines[n - 2] != "end ${n - 3}" { return .None }
+    let desk = std.num.parse_u32(head[4]) catch { std.Malformed { .. } | std.Overflow { .. } => { return .None } }
+    let host = std.num.parse_u32(head[6]) catch { std.Malformed { .. } | std.Overflow { .. } => { return .None } }
     let list: Vec<Open> = []
     for i in 1..n - 2 {
         let .Some(o) = open_of(lines[i]) else { return .None }
         list.push(o)
     }
-    .Some(OpenFile { desk: desk.to_i32(), host: host.to_i32(), list })
+    .Some(OpenFile { boot: head[2].clone(), desk: desk.to_i32(), host: host.to_i32(), list })
 }
 
 /// The windows gone and still listed, after those of `was` became `is`: one of `closed` (the person's doing) or
@@ -198,6 +198,12 @@ fn host_runs(pid: i32) -> bool needs { std.sys.Fs } {
     false
 }
 
+/// This start of the computer ("-" where the system does not say).
+fn boot_id() -> str needs { std.sys.Fs } {
+    let id: str = if open_text("/proc/sys/kernel/random/boot_id") is .Some(t) { t.trim().clone() } else { "" }
+    if id.is_empty() { "-" } else { id }
+}
+
 fn open_text(file: str) -> Option<str> needs { std.sys.Fs } {
     let text: str = std.sys.Fs.read_text(file) catch { std.sys.IoError { .. } | std.Malformed { .. } => { return .None } }
     .Some(text)
@@ -215,7 +221,8 @@ fn Page.reopen_start(mut p: Page, scripted: bool) needs { std.sys.Env, std.sys.F
     let text = open_text(file)
     let said: Option<OpenFile> = if text is .Some(t) { open_read(t) } else { .None }
     let me = launch.Posix.getpid()
-    if said is .Some(f) && f.desk != me && launch.comm("${f.desk}") is .Some(theirs) && launch.comm("self") is .Some(ours) && theirs == ours { return }
+    let boot = boot_id()
+    if said is .Some(f) && f.boot == boot && f.desk != me && launch.comm("${f.desk}") is .Some(theirs) && launch.comm("self") is .Some(ours) && theirs == ours { return }
     p.reopen.writes = true
     p.reopen.file = file.clone()
     p.reopen.grace = open_ms("OMAPLANE_REOPEN_GRACE_MS", OPEN_GRACE_MS)
@@ -223,7 +230,7 @@ fn Page.reopen_start(mut p: Page, scripted: bool) needs { std.sys.Env, std.sys.F
     let ended_early = cleared("$file.trying")
     let .Some(f) = said else { return }
     p.reopen.written = text ?? ""
-    if !p.settings.habit.reopen || host_runs(f.host) || f.list.is_empty() { return }
+    if !p.settings.habit.reopen || (f.boot == boot && host_runs(f.host)) || f.list.is_empty() { return }
     if ended_early {
         std.sys.Stdio.eprintln("desk: not reopening apps: omaplane ended just after it last did")
         p.say_words("Not reopening apps: omaplane ended just after it last did")
@@ -312,7 +319,7 @@ fn Page.write_open(mut p: Page) needs { std.sys.Fs, std.os.Libc, launch.Posix } 
     for set in p.reopen.queue { for o in set { all.push(o.clone()) } }
     p.reopen.listed = move is
     let host: i32 = if p.plane.apps is .Some(apps) { apps.owner() } else { 0i32 }
-    let text = open_said(all, launch.Posix.getpid(), host)
+    let text = open_said(all, boot_id(), launch.Posix.getpid(), host)
     if text == p.reopen.written { return }
     p.reopen.written = text.clone()
     let _ = write_whole(p.reopen.file, text)

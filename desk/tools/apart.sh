@@ -1334,8 +1334,14 @@ part_reopen() {
   grim "$dir/reopen-before.png"
 
   power_cut
+  # as after another start of the computer, where the host's number is another program's that looks like one
+  bash -c 'sleep 60; :' stand-in --host &
+  local stand_in=$!
+  sed -i "1s/ boot [^ ]* / boot before /;1s/ host [0-9]*/ host $stand_in/" "$(open_list)"
   desk_up --do "$view"
   three_back "after a power cut"
+  kill "$stand_in"
+  wait "$stand_in" 2>/dev/null || true
   holds "not in its group: $(plane)" grouped "$in_group"
   [[ "$(folders)" == *"a folder"* ]] || fail "not in its folder: $(folders | tr '\n' ' ')"
   grim "$dir/reopen-after.png"
