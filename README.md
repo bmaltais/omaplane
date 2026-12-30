@@ -35,6 +35,20 @@ drawing, where strong colours light what is round them.
 
 It is early: things change and break.
 
+## Several screens
+
+omaplane opens one window. For one on each screen, type "screens" (or "monitors") in the search and set **Screens** to
+All; One closes the others again. It takes effect at once and is kept. `--screens all` or `--screens one` on the
+command line says it for one run only.
+
+- **Shared:** there is one plane. The apps and what stands on it, the groups, the look, day or night, the settings,
+  the HUD's components and their places, the sound, and undo.
+- **Each screen's own:** where it looks (position, zoom, lean, turn), the way back, the search and menus, an app
+  maximised or stepped into, and full screen (`F`). Keys go where the keyboard is. A view moved is undone only on
+  its own screen, and each screen's view is there again after a restart or when the screen is plugged back in.
+- Closing one window closes that screen's view; the screen gets one again when it is plugged back in or the setting
+  is turned to One and then All.
+
 ## What is where
 
 | Folder | |
