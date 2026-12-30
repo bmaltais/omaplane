@@ -72,7 +72,7 @@ The settings have no panel yet; these try them (`src/cli.blood` lists them all),
 
 ```sh
 build/desk --find "softer shadow"                        # ids, best first
-build/desk --change key.rest=10 --state --save "Mine"    # in VALUES/presets, the Rust's folder (--presets DIR)
+build/desk --change key.rest=10 --state --save "Mine"    # in ~/.local/share/omaplane/presets (--presets DIR)
 build/desk --preset Mine --shot desk.png
 ```
 
@@ -554,10 +554,10 @@ onto that ground since moves off.
 **Your settings** are there again at the next start, with no save to press:
 `$XDG_CONFIG_HOME/omaplane/settings.conf` (else under `~/.config`) holds `look = NAME` when the look is not Moulded,
 and an `id = value` line for each thing you changed, by the ids of `build/desk --list`. A text file: edit it, or
-copy it to another computer (a preset of your own is a file of its own, in `values/presets`). It is written at
-once, whole or not at all, and only the lines of what you changed are touched: your comments, ids this build does
-not know and lines it cannot read stay (the last two are said at start). It is read when the desk starts, not
-while it runs.
+copy it to another computer (a preset of your own is a file of its own, in `$XDG_DATA_HOME/omaplane/presets`,
+else under `~/.local/share`). It is written at once, whole or not at all, and only the lines of what you changed
+are touched: your comments, ids this build does not know and lines it cannot read stay (the last two are said at
+start). It is read when the desk starts, not while it runs.
 
 - Choosing a preset puts away your changes to the look (`Ctrl+Z` brings them back); what you change after it is
   kept as the difference from it; "reset to the preset" drops that again.
