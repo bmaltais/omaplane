@@ -742,12 +742,13 @@ changes the output's volume, 5 % a notch and never over 100 %; a right click mut
 right click is the component's arranging menu, as is Arrange the HUD). A click opens it (`src/sound_tab.blood`,
 `src/sound_draw.blood`), one tab at a time:
 
-- **Output**: the name of the one in use, its mute switch and volume, then every output; a press makes another the
+- **Output**: its mute switch and volume, then every output, the one in use marked; a press makes another the
   default, and what played on the old default moves to it. A program that was put on another device stays there.
 - **Microphone**: the same for the inputs (no monitors of outputs), with a live level while it is open.
 - **Open mixer** goes to the console, starting it if need be.
 
-Five devices show on each side, and the wheel scrolls the rest. Keys: `Up` and `Down` through the devices and the
+Five devices show on each side, and the wheel scrolls the rest; of a longer list the one in use is named over the
+slider too, and one that newly is in use is scrolled to. Keys: `Up` and `Down` through the devices and the
 mixer's key, `Enter` or `Space` takes one, `Left` `Right` and `M` are the volume and mute of the side the keys are
 on, `Esc` closes. Volume and mute are the console's actions (`sound.volume speakers 40`, `sound.mute microphone`),
 and `Ctrl+Z` takes them back, on whatever is the default then; choosing a device is `sound.output NAME` and
@@ -755,7 +756,8 @@ and `Ctrl+Z` takes them back, on whatever is the default then; choosing a device
 
 It is the desk's one sound client, the console's: one connection, held also while the console is closed. The
 microphone is listened to only while the tab is open or the console is in view (where it moves only while another
-program records). Without a sound system, or without an input, the tab says so.
+program records). Without a sound system, or without an output or an input, the tab says so, and it finds a sound
+system that comes or restarts.
 `tools/sound-tab.sh` checks it in a hidden session against a sound server of its own.
 
 **Arranging**, by hand:

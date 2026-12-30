@@ -7,8 +7,9 @@ namespace desk.app
 struct Loud {
     /// Notches of the wheel not yet one.
     wheel: f32 = 0.0
-    /// The first device shown of the outputs and of the inputs.
+    /// The first device shown of the outputs and of the inputs, and the one last seen in use of each.
     from: [u64; 2] = [0, 0]
+    used: [str; 2] = ["", ""]
     /// What the keys are on: a device or the mixer's key; and whether a key has been used, which shows it.
     on: desk.scene.LoudSpot = .Mixer
     keys: bool = false
@@ -50,11 +51,31 @@ fn Page.loud_shown(p: Page) -> desk.scene.LoudShown {
 /// Its size open, with the devices there are now.
 fn Page.loud_size(p: Page, i: u64) -> [f32; 2] {
     let s = p.loud_shown()
-    [desk.scene.CLOCK_BODY + p.v.hud.trays[i].shoulder, desk.scene.sound_tall(s.there, s.out.rows.len(), s.mic.rows.len())]
+    [desk.scene.CLOCK_BODY + p.v.hud.trays[i].shoulder, desk.scene.sound_tall(s)]
+}
+
+/// Takes in that devices have come or gone: one newly in use is scrolled to, and the keys are not left on one
+/// that is not there.
+fn Page.loud_follow(mut p: Page) {
+    for side in 0..2u64 {
+        let all = p.mixer.sound.choices(what_of(side))
+        for k in 0..all.len() {
+            if !all[k].used || all[k].name == p.v.hud.loud.used[side] { continue }
+            p.v.hud.loud.used[side] = all[k].name.clone()
+            p.v.hud.loud.from[side] = desk.loud.first(all.len(), p.v.hud.loud.from[side], k)
+        }
+    }
+    let (out, mic) = p.loud_counts()
+    match p.v.hud.loud.on {
+        .OutDevice(at) => if at >= out { p.v.hud.loud.on = if out == 0 { .Mixer } else { .OutDevice(out - 1) } }
+        .InDevice(at) => if at >= mic { p.v.hud.loud.on = if mic == 0 { .Mixer } else { .InDevice(mic - 1) } }
+        _ => {}
+    }
 }
 
 /// Takes in what has changed: the closed one is drawn anew only when its speaker says something else.
 fn Page.loud_mind(mut p: Page, i: u64) {
+    if p.v.hud.open == .Some(i) { p.loud_follow() }
     let said = if p.v.hud.trays[i].unfold.there() {
         let s = p.loud_shown()
         let out = "${s.there} ${s.icon} ${std.f32.round(s.level * 100.0).to_i32()}"
@@ -91,6 +112,10 @@ fn Page.loud_build(mut p: Page, i: u64) needs { desk.ffi.Hb, desk.ffi.Ft, desk.f
     if t.unfold.there() {
         let full = t.unfold.full(t.place, p.v.w.to_f32(), p.v.h.to_f32())
         let shown = p.loud_shown()
+        if t.unfold.far >= 1.0 && t.hover is .Some(k) {
+            let spots = desk.scene.sound_spots(full, t.shoulder, shown)
+            if k < spots.len() { shown.over = .Some(spots[k].0) }
+        }
         let c = t.unfold.closed
         parts = desk.scene.sound_open_parts(t.panel, full, t.shoulder, [c.cx(), c.y + 0.5 * desk.tab.DEEP], shown)
         if t.unfold.far >= 1.0 {
@@ -121,7 +146,9 @@ fn Page.loud_opened(mut p: Page) {
     let used: u64 = 0
     for i in 0..all.len() { if all[i].used { used = i } }
     p.v.hud.loud.on = if all.is_empty() { .Mixer } else { .OutDevice(used) }
-    p.v.hud.loud.from = [desk.loud.first(all.len(), 0, used), 0]
+    p.v.hud.loud.from = [0, 0]
+    p.v.hud.loud.used = ["", ""]
+    p.loud_follow()
 }
 
 fn Page.loud_volume(mut p: Page, side: u64, to: f32) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
@@ -151,20 +178,17 @@ fn Page.loud_wheel(mut p: Page, i: u64, notches: f32) needs { host.wire.Wire, ho
     if by == 0.0 { return }
     let side: u64 = 0
     if p.v.hud.open == .Some(i) {
+        let t = p.v.hud.trays[i]
         let y = p.v.at[1]
+        if p.mixer.fd() >= 0 && y >= desk.scene.sound_mic_top(t.unfold.full(t.place, p.v.w.to_f32(), p.v.h.to_f32()), t.shoulder, p.loud_shown()) { side = 1 }
+        // over a list's rows, its scroll bar with them, the wheel is the list's
         for spot in p.loud_spots(i) {
-            // a side starts a row above its switch
-            if spot.0 == .InMute && y >= spot.1.y - 2.0 { side = 1 }
-        }
-        let over: Option<u64> = match p.spot_under(i, p.v.at[0], y) {
-            .Some(k) => match p.loud_spots(i)[k].0 {
-                .OutDevice(_) => .Some(0u64)
-                .InDevice(_) => .Some(1u64)
-                _ => .None
+            let list: u64 = match spot.0 {
+                .OutDevice(_) => 0u64
+                .InDevice(_) => 1u64
+                _ => { continue }
             }
-            .None => .None
-        }
-        if over is .Some(list) {
+            if y < spot.1.y || y >= spot.1.y + spot.1.h { continue }
             let count = p.mixer.sound.choices(what_of(list)).len()
             if count > desk.loud.SHOWN { p.v.hud.loud.from[list] = desk.loud.scrolled(count, p.v.hud.loud.from[list], -by.to_i64()) }
             return
