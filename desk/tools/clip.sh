@@ -363,4 +363,73 @@ part_front() {
   until_ "an ask with a start's token does not take the keys" " keys=slab.1 "
 }
 
-checks clip "$@" -- apps drag front
+# ---- an app killed while it reads, while it gives, while it drags: the others go on ----
+part_killed() {
+  : >"$dir/empty"
+  local n
+  for n in a b c d; do app "$n"; done
+  run --app "$clipper $dir/a.log $dir/a.fifo" --app "$clipper $dir/b.log $dir/b.fifo" \
+    --app "$clipper $dir/c.log $dir/c.fifo" --app "$clipper $dir/d.log $dir/d.fifo"
+  until_ "four apps" "slab.4 running"
+  settle
+  # the app that writes this log, not the desk, whose words have it too
+  end() {
+    local pid
+    pid=$(pgrep -f -- "^python3 -I [^ ]*clipper.py $dir/$1.log") && kill -9 "$pid" || fail "app $1 was not there"
+  }
+  tell b take 3 1
+  keys_to a 1
+  n=$(lines a)
+  tell a copy clipboard "$TEXT=never"
+  heard "a copy that is not answered" a "$n" "offer clipboard $TEXT"
+  # the one that pastes
+  keys_to c 3
+  n=$(lines a)
+  tell c paste clipboard "$TEXT"
+  heard "c asks" a "$n" "send clipboard $TEXT"
+  end c
+  gone "the reader killed in a paste stays" slab.3
+  # the one that copied, while it is pasted from
+  keys_to b 2
+  n=$(lines b)
+  local m
+  m=$(lines a)
+  tell b paste clipboard "$TEXT"
+  heard "b asks" a "$m" "send clipboard $TEXT"
+  end a
+  heard "the source killed: the paste ends" b "$n" "$(got clipboard "$TEXT" "$dir/empty")"
+  heard "and nothing is offered" b "$n" "offer clipboard none"
+  gone "the source killed in a paste stays" slab.1
+  settle
+  # the one that drags, over the other
+  local x y b
+  keys_to d 4
+  n=$(lines d)
+  b=$(lines b)
+  read -r x y <<<"$(at $(($(of slab.4 1) + 80)) $(($(of slab.4 2) + 50)))"
+  point "to $x $y"
+  point down
+  tell d "drag 3 dragged"
+  heard "the drag takes the pointer" d "$n" "pointer out"
+  point "to $((x + 8)) $y"
+  read -r x y <<<"$(at $(($(of slab.2 1) + 80)) $(($(of slab.2 2) + 50)))"
+  point "to $x $y"
+  point "to $((x + 4)) $((y + 4))"
+  heard "enter" b "$b" "dnd enter"
+  end d
+  heard "the drag is over with its app" b "$b" "dnd leave"
+  point up
+  gone "the app killed in a drag stays" slab.4
+  settle
+  # the one that is left clicks, copies and is heard outside, and the link stood
+  keys_to b 2
+  n=$(lines b)
+  tell b copy clipboard "$TEXT=still-here"
+  heard "b copies" b "$n" "offer clipboard $TEXT"
+  holds "what the last one copies is not outside" is still-here outside wl-paste
+  alive
+  ! grep -q 'host said\|host is gone' "$dir/desk.log" || fail "the link was lost"
+  [ -z "$hostd" ] || { kill -0 "$hostd" 2>/dev/null && ! grep -q 'desk is dropped' "$dir/host.log"; } || fail "the host or its link is gone: $(cat "$dir/host.log")"
+}
+
+checks clip "$@" -- apps drag front killed
