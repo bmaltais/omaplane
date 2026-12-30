@@ -1,5 +1,7 @@
 # omaplane
 
+[![Listed on blood.so](https://blood.so/badges/anomalyco--blood-watch.svg)](https://blood.so/project/bmaltais--omaplane/?utm_source=github&utm_medium=badge)
+
 <p align="center">
   <picture>
     <img alt="Two minutes of omaplane in use: apps opened from the search on an empty desk, the mixing console by day and night, a terminal thrown across the desk, a glowing cube, the looks, the weather from inside and a web page" src="docs/hero.avif" width="100%" />
@@ -7,6 +9,10 @@
 </p>
 
 *The real app, recorded live, not a render. Written in [Blood](https://github.com/anomalyco/blood). [The film with its music](https://github.com/bmaltais/omaplane/releases/download/v0.1.0/omaplane-film.webm) (WebM, 42 MB).*
+
+omaplane is a 3D desktop environment for people who use [Omarchy](https://omarchy.org): a graphical application that
+holds your everyday Linux apps, a dock, a search and small tools on one endless desk you fly over. Written wholly in
+Blood, drawn with Vulkan.
 
 Working name. A real-time UI engine that draws interface elements as lit 3D objects made of a material, on an infinite plane seen through a movable camera. It runs as one window on Hyprland, holds native apps made for the engine, and hosts ordinary Linux apps on slabs.
 
@@ -22,18 +28,40 @@ Made for [Omarchy](https://omarchy.org) (Arch Linux, Hyprland), with a Vulkan 1.
 sudo pacman -U ~/Downloads/omaplane-*-x86_64.pkg.tar.zst
 ```
 
-pacman adds the libraries that are missing, and omaplane is in the app menu (or type `omaplane`). The mixing console, the weather and the glowing cube are part of it; the weather needs the internet and no account. A new version installs the same way; `sudo pacman -R omaplane` removes it.
+pacman adds the libraries that are missing, and omaplane is in the app menu (or type `omaplane`). The mixing console, the weather and the glowing cube are part of it; the weather needs the internet and no account. Music (internet radio) is there too, but its player, `musicd`, is not in the package yet. A new version installs the same way; `sudo pacman -R omaplane` removes it.
 
-**From source** (what the machine needs is in [desk/README.md](desk/README.md)):
-
-```sh
-desk/start.sh        # sets up the compiler the first time, builds, opens the window
-```
+**From source:** see [Build it](#build-it). `desk/start.sh` does it all: it sets up the compiler the first time, builds
+and opens the window.
 
 `/` searches apps and actions, a right click opens a menu, `Q` closes. "Drawing" in the search switches to the movie
 drawing, where strong colours light what is round them.
 
 It is early: things change and break.
+
+## Build it
+
+What the machine needs first is in [desk/README.md](desk/README.md#repeat). Then, from the root of this repository:
+
+```sh
+desk/tools/setup.sh    # the first time: Blood 0.0.28 into ~/.local/share/omaplane-blood
+desk/tools/build.sh    # makes the shaders, then runs `blood build desk.app.main -o build/desk` in desk/
+desk/start.sh --app foot  # builds what changed and opens the desk with a terminal on it
+```
+
+**Where the code starts:** [`desk/src/main.blood`](desk/src/main.blood) (`desk.app.main`) reads the options and opens
+the desk; [`desk/src/live.blood`](desk/src/live.blood) is its loop. The other programs' entry points are in
+[`programs/src`](programs/src), one for each part tried by itself.
+
+**A small example:** [`reel`](reel/src) draws one scene with the engine alone, without a desk or a window. Its
+[`scene.blood`](reel/src/scene.blood) builds the scene, and this saves a picture of it (it needs `ffmpeg`):
+
+```sh
+blood=~/.local/share/omaplane-blood/blood/blood
+$blood build reel.app.main -o desk/build/reel
+desk/build/reel scene.png --at 2     # or scene.mp4 for the whole film
+```
+
+How to draw with the engine in a program of your own is in [engine/README.md](engine/README.md#drawing-with-it).
 
 ## Several screens
 
@@ -71,8 +99,10 @@ the Movie drawing, or with three screens, your own view may drop a few pictures 
 | `outside` | what speaks to the compositor the program runs in ([outside/README.md](outside/README.md)) |
 | `host` | the Wayland server for the apps on it, a library of the program |
 | `launch` | finds and starts installed apps, and keeps terminals' shells |
-| `apps` | the apps that come with it: the mixing console, the weather, the glowing cube |
+| `apps` | the apps that come with it: the mixing console, the weather, music, the glowing cube |
 | `thing` | what such an app and the program say to each other |
+| `programs` | small programs that try one part by itself |
+| `reel` | an example: a film of one scene, with the engine alone |
 | `looks` | the looks and materials, read at run time |
 
 Earlier trials (light, text, navigation, menus, materials, hosting) stay on their `prototype/...` branches. The finished Rust version, once the reference for the look, is in git history and the tag `v0.1.0`.

@@ -1,6 +1,6 @@
-# The mixing desk in Blood
+# The desk
 
-A first try at [Blood](https://github.com/anomalyco/blood) 0.0.28 (findings in `NOTES.md`).
+The program itself, in [Blood](https://github.com/anomalyco/blood) 0.0.28 (findings in `NOTES.md`).
 It draws the Rust version's mixing desk (its columns now the computer's real sound, "The console" below) and the board of every part in every state (`B`, or `--view board`) in the
 four looks, with the WGSL of `../engine/shaders/` (built in) and the set files of `../looks` (read at run time).
 
@@ -578,6 +578,14 @@ A closed app goes in no group. When undo puts a tray back, its members come onto
 onto that ground since moves off.
 
 ## Kept over a restart
+
+***Restart omaplane*** (search, `--do restart`) starts the desk again from the program file as it now is, in the
+same process, with every app and window kept; *Quit* closes the apps as before. When the file at the path the desk
+was started from is another and has been still for a few seconds (looked at once a minute), a notice offers
+*Restart* or *Later*; it says so when the new version cannot keep the apps. The new program is asked for its
+version first (`--words`): one that cannot be run leaves the desk as it is. A notice takes clicks only. Apps left
+in an omaplane of another version are told of at the start, to be closed or left. A restart keeps what a new start
+keeps: not where a single window's view looked, and no window of another computer.
 
 **Your settings** are there again at the next start, with no save to press:
 `$XDG_CONFIG_HOME/omaplane/settings.conf` (else under `~/.config`) holds `look = NAME` when the look is not Moulded,
