@@ -842,12 +842,12 @@ The drawing is the engine's, a package of its own: [`../engine/README.md`](../en
 | `src/brought.blood`, `../engine/src/own.blood`, `../engine/src/brought_send.blood`, `../engine/src/gpu_models.blood`, `../engine/shaders/model.wgsl` | what a thing's app brings: the data, what the ray meets of it, packing it for the card, drawing it |
 | `src/feed.blood`, `../thing/src/feed.blood` | apps' feeds: their processes, and the blocks they write |
 | `src/sample.blood`, `tools/sample.sh` | a made-up app that brings all of it, and its window check |
-| `../engine/src/sun.blood`, `sun_send.blood`, `../engine/shaders/sun.wgsl`, `../engine/shaders/cast.wgsl` | the one shadow from the sun: each object's tile, and what is lit asking it; each object's solid and the sky it hides |
+| `../engine/src/sun.blood`, `card_send.blood`, `../engine/shaders/sun.wgsl`, `../engine/shaders/cast.wgsl` | the one shadow from the sun: each object's tile, and what is lit asking it; each object's solid and the sky it hides |
 | `src/slab.blood`, `spawn.blood` | the slab's solid; starting and ending apps |
 | `src/bar.blood`, `large.blood` | the title bar and what lies under a point of a slab; the app that fills the view |
 | `src/badges.blood`, `../engine/src/gpu_badges.blood` | the apps' icons on the bars: their quads; drawn by the apps' pipelines from the front layer's sheet |
 | `tools/window.sh`, `asker.py` | what the window checks share: parts side by side, pointer, waits; their plain app |
-| `src/colour.blood`, `../engine/src/palette.blood`, `globals.blood` | theme colours and accents (OKLCH); the uniform block's layout, and filling it from a look |
+| `src/colour.blood`, `../engine/src/palette.blood`, `globals.blood`, `../engine/src/light.blood` | theme colours and accents (OKLCH); the uniform block's layout, the look as light and materials, and packing them into it |
 | `src/scene.blood`, `../engine/src/lists.blood` | the solid layer's tools: mesh, elements, hit areas; the lists the card draws, and their tiles |
 | `src/part.blood` | what a part is: its kind, the values (`Model`), the pointer and focus (`Seat`), what pressing, sliding and nudging do |
 | `src/parts.blood` | each kind of part built (`build_part`: solid and hit area) and painted (`paint_part`: ink; `paint_ring`) |
