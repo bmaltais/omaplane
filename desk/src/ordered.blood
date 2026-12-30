@@ -1,0 +1,91 @@
+/// Starts made by the apps' host (`--host-apart`): it is the parent of the apps, so what the launcher would start
+/// is said to it, and what became of each is heard later. Nothing here waits: a start has a number that is no
+/// process's (`launch.UNBORN` and up) until the host names its process, and one it does not answer in time is told
+/// as one that could not be made.
+namespace desk.app
+
+/// How long the host has to say that a start is made: it takes a millisecond, but a busy computer may stall it.
+const ANSWER_NS: u64 = 5000000000
+
+/// Whether `s` is a start of this computer's that the host has not answered.
+fn unanswered(s: Start) -> bool { s.pid >= launch.UNBORN && !s.given_up }
+
+/// Says to the host what the launcher has for it to start. Why the one numbered `mine` could not be said, or "".
+fn Plane.send_starts(mut pl: Plane, mine: i32) -> str needs { std.sys.Fs, launch.Posix } {
+    let refused: str = ""
+    let .Some(apps) = pl.apps else { return refused }
+    if pl.launchers.is_empty() { return refused }
+    for order in std.mem.take(mut pl.launchers[0].orders) {
+        let (number, run) = order
+        let said = host.far.Local.Start { seq: number.to_u32(), program: run.program.clone(), argv: run.argv.clone(), env: run.env.clone(), dir: run.dir.clone(), output: run.output.clone() }
+        if apps.start(said) is .Some(why) {
+            if number == mine { refused = why.clone() }
+            pl.failed_start(number, why)
+        }
+    }
+    refused
+}
+
+/// Before the drawer sleeps: what there is for the host leaves.
+fn Plane.tell_host(mut pl: Plane) needs { std.sys.Fs, launch.Posix, std.sys.Stdio, host.wire.Server, host.wire.Wire } {
+    let .Some(apps) = pl.apps else { return }
+    if apps.owner() == 0 { return }
+    let _ = pl.send_starts(0i32)
+    pl.give_up(apps)
+    apps.flush()
+    for why in std.mem.take(mut pl.complaints) { std.sys.Stdio.eprintln("desk: $why") }
+}
+
+/// The start numbered `number` came to nothing: its slab says why.
+fn Plane.failed_start(mut pl: Plane, number: i32, why: str) needs { std.sys.Fs, launch.Posix } {
+    if !pl.launchers.is_empty() { pl.launchers[0].not_started(number) }
+    let .Some(k) = pl.start_index(number) else { return }
+    if pl.starts[k].given_up { return }
+    pl.starts[k].given_up = true
+    pl.starts[k].ended = .Some((127i32, 0i32))
+    pl.starts[k].why = "could not start ${pl.starts[k].title}: $why"
+    // said by `tell_host`; without the environment or the words of the command, which may hold secrets
+    pl.complaints.push(pl.starts[k].why.clone())
+}
+
+/// The starts the host has left unanswered too long. What it has said meanwhile is read first: the desk may have
+/// been the slow one.
+fn Plane.give_up(mut pl: Plane, apps: host.apps.Apps) needs { std.sys.Fs, launch.Posix, host.wire.Server, host.wire.Wire } {
+    let now = std.perf.now_ns()
+    let late = false
+    for s in pl.starts { if unanswered(s) && now >= s.since + ANSWER_NS { late = true } }
+    if !late { return }
+    apps.serve()
+    pl.hear_starts()
+    let silent: Vec<i32> = []
+    for s in pl.starts { if unanswered(s) && now >= s.since + ANSWER_NS { silent.push(s.pid) } }
+    for number in silent { pl.failed_start(number, "the apps' part did not answer") }
+}
+
+/// Takes in what the host has said of the starts.
+fn Plane.hear_starts(mut pl: Plane) needs { std.sys.Fs, launch.Posix } {
+    let .Some(apps) = pl.apps else { return }
+    if apps.owner() == 0 { return }
+    for m in apps.start_news() {
+        match m {
+            .Started { seq, pid } => {
+                let number = seq.to_i32()
+                if !pl.launchers.is_empty() { pl.launchers[0].started(number, pid) }
+                if pl.start_index(number) is .Some(k) && !pl.starts[k].given_up {
+                    pl.starts[k].pid = pid
+                    for i in 0..pl.slabs.len() { if pl.slabs[i].start == number { pl.slabs[i].start = pid } }
+                    for i in 0..pl.coming.len() { if pl.coming[i].start == number { pl.coming[i].start = pid } }
+                } else {
+                    // closed, or given up, before it was there
+                    apps.end(pid)
+                }
+            }
+            .NotStarted { seq, why } => pl.failed_start(seq.to_i32(), why)
+            .Ended { pid, code, signal } => {
+                if !pl.launchers.is_empty() { pl.launchers[0].gone_away(pid) }
+                if pl.start_index(pid) is .Some(k) { pl.starts[k].ended = .Some((code, signal)) }
+            }
+            _ => {}
+        }
+    }
+}

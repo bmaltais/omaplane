@@ -1,13 +1,13 @@
 /// `desk --host`: the apps' Wayland server in a process of its own, for one desk at a time (apart.blood). It opens
-/// no window and no graphics card (only the card's sync objects) and sleeps until an app, the desk or a picture's
-/// fence has something.
+/// no window and no graphics card (only the card's sync objects) and sleeps until an app, the desk, a picture's
+/// fence or the end of a program it started has something. It ends when its desk says so (`Quit`).
 namespace host.apart
 
 /// The socket a desk finds the host at, in XDG_RUNTIME_DIR.
 pub const SOCKET: str = "omaplane/host"
 
 /// Serves until it is ended. `held`: how many descriptors the apps together may have us hold.
-pub fn run(held: u64) -> u8 needs { std.sys.Env, std.sys.Stdio, host.wire.Server, host.wire.Wire } {
+pub fn run(held: u64) -> u8 needs { std.sys.Env, std.sys.Stdio, host.wire.Server, host.wire.Wire, launch.Posix } {
     let .Some(runtime) = std.sys.Env.var("XDG_RUNTIME_DIR") else {
         std.sys.Stdio.eprintln("omaplane --host: no XDG_RUNTIME_DIR")
         return 1
@@ -36,12 +36,17 @@ pub fn run(held: u64) -> u8 needs { std.sys.Env, std.sys.Stdio, host.wire.Server
     }
     std.sys.Stdio.eprintln("omaplane --host: apps at ${open.1}")
     let t = host.core.Told {}
+    let procs = Procs {}
+    let quit = false
     let carded = false
     // no descriptor for the one that waits to be let in: it is not watched, and tried again after a while
     let starved = false
-    while true {
+    while !quit {
         let reads: Vec<i32> = [apps.fd(), if starved { -1i32 } else { listener }, t.fd]
+        // and when a program of ours ends
+        for c in procs.children { if c.fd >= 0 { reads.push(c.fd) } }
         host.wire.Server.link_wait(reads.view_of(), if t.full { t.fd } else { -1i32 }, if starved { 200i32 } else { -1i32 })
+        procs.collect(mut t)
         apps.serve()
         let card: Option<host.api.Card> = .None
         if apps.take() is .Some(h) {
@@ -59,6 +64,12 @@ pub fn run(held: u64) -> u8 needs { std.sys.Env, std.sys.Stdio, host.wire.Server
                                     card = .Some(theirs.clone())
                                 } else {
                                     fail host.far.Bad { why: "no hello" }
+                                }
+                            } else if (m is .Start { .. } || m is .End { .. } || m is .Quit) && fds.is_empty() {
+                                match m {
+                                    .Start { seq, program, argv, env, dir, output } => procs.start(mut t, seq, launch.Run { program: program.clone(), argv: argv.clone(), env: env.clone(), dir: dir.clone(), output: output.clone() })
+                                    .End { pid } => procs.end(pid)
+                                    _ => quit = true
                                 }
                             } else {
                                 h.apart_heard(mut t, m, fds.view_of())?
@@ -79,6 +90,7 @@ pub fn run(held: u64) -> u8 needs { std.sys.Env, std.sys.Stdio, host.wire.Server
             carded = true
             apps.card(c.clone())
         }
+        if quit { break }
         apps.serve()
         if apps.take() is .Some(h) {
             h.apart_collect(mut t)
@@ -100,9 +112,13 @@ pub fn run(held: u64) -> u8 needs { std.sys.Env, std.sys.Stdio, host.wire.Server
             } else {
                 t = host.core.Told { fd: other }
                 let none: Vec<i32> = []
-                if host.wire.Server.link_send(other, host.far.packet(.HostHello { socket: open.1.clone() }).view_of(), none.view_of()) != host.wire.SENT { t.lost = true }
+                if host.wire.Server.link_send(other, host.far.packet(.HostHello { socket: open.1.clone(), pid: launch.Posix.getpid() }).view_of(), none.view_of()) != host.wire.SENT { t.lost = true }
             }
         }
     }
+    // told to end: the apps lose their server, then whatever goes on is ended; the desk's link closes with us,
+    // which is how it knows that all is done
+    apps.close()
+    procs.end_all()
     0
 }

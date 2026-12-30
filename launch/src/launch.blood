@@ -29,6 +29,9 @@ pub struct Settings {
     prefix: Vec<str> = []
     /// The folder of stand-ins (inside.blood), first in the apps' `PATH`; "" for none.
     stand_ins: str = ""
+    /// The process that starts our programs when that is not us (the desk's host); 0: ourselves. Starts are then
+    /// kept in `Launcher.orders` for whoever tells it.
+    owner: i32 = 0
 }
 
 /// Not passed on: they name our own display, or the start that started us.
@@ -135,6 +138,9 @@ pub struct Launcher {
     keeper: Keeper
     /// Starts so far, for their marks.
     made: u64 = 0
+    /// Starts another process is to make, each with its number here, which is no process's, until it names one.
+    orders: Vec<(i32, Run)> = []
+    asked: i32 = 0
     /// The activation token of the next start, or "".
     token: str = ""
 }
@@ -183,7 +189,55 @@ pub fn Launcher.open(move s: Settings) -> Launcher needs { std.sys.Fs } {
     let icons = Icons.new(s.home, s.data_dirs, s.icon_theme)
     let l = Launcher { s: move s, apps: [], keys: [], skipped: [], stamps: [], history: move history, icons: move icons, children: [], keeper: Keeper {} }
     l.read()
+    // the marks of an earlier desk's starts may still be about
+    if l.s.owner != 0 { l.made = std.perf.now_ns() / 1000000 }
     l
+}
+
+/// Above every process number there is (Linux's most is 4194304): that of a start that has none yet. Signalling
+/// its group finds nothing.
+pub const UNBORN: i32 = 1073741824
+
+/// The process whose number marks our starts and our kept shells: the one that starts them.
+pub fn Launcher.owner(l: Launcher) -> i32 needs { Posix } { if l.s.owner != 0 { l.s.owner } else { Posix.getpid() } }
+
+/// Starts `run` and notes it as the child `id`, or keeps it for the owner to start. The number it is known by,
+/// and a descriptor to wait for its end with (-1: none).
+fn Launcher.child(mut l: Launcher, move run: Run, move id: str) -> (i32, i32) needs { Posix } fails { NotStarted } {
+    let away = l.s.owner != 0
+    let pid: i32 = 0
+    if away {
+        l.asked += 1
+        pid = UNBORN + l.asked
+        l.orders.push((pid, move run))
+    } else {
+        pid = spawn(run)?
+    }
+    let fd: i32 = if away { -1i32 } else { Posix.pidfd(pid, 0u32) }
+    l.children.push(Child { pid, id: move id, fd, running: true, away })
+    (pid, fd)
+}
+
+/// The start numbered `number` is now the process `pid`.
+pub fn Launcher.started(mut l: Launcher, number: i32, pid: i32) {
+    for i in 0..l.children.len() { if l.children[i].pid == number && l.children[i].away { l.children[i].pid = pid } }
+    for i in 0..l.keeper.shells.len() { if l.keeper.shells[i].pid == number { l.keeper.shells[i].pid = pid } }
+}
+
+/// A program the owner started has ended.
+pub fn Launcher.gone_away(mut l: Launcher, pid: i32) {
+    for i in 0..l.children.len() { if l.children[i].pid == pid && l.children[i].away { l.children[i].running = false } }
+}
+
+/// The start numbered `number` came to nothing. A shell it was to show and that lives is left for the next to
+/// bring back.
+pub fn Launcher.not_started(mut l: Launcher, number: i32) needs { Posix, std.sys.Fs } {
+    l.gone_away(number)
+    for i in 0..l.keeper.shells.len() {
+        if l.keeper.shells[i].pid != number { continue }
+        l.leave(i)
+        return
+    }
 }
 
 /// Reads every desktop file again.
@@ -372,9 +426,7 @@ pub fn Launcher.start(mut l: Launcher, i: u64, query: str, now: u64) -> Started 
         program = which(argv[0], l.s.path)
     }
     let (env, mark) = l.marked_environment()
-    let pid = spawn(Run { program, argv: move argv, env: move env, dir: move dir, output: l.s.output.clone() })?
-    let fd = Posix.pidfd(pid, 0u32)
-    l.children.push(Child { pid, id: l.apps[i].id.clone(), fd, running: true })
+    let (pid, fd) = l.child(Run { program, argv: move argv, env: move env, dir: move dir, output: l.s.output.clone() }, l.apps[i].id.clone())?
     l.noted(shell, pid, l.apps[i].id.clone(), l.apps[i].name.clone(), move terminal)
     l.history.record(l.apps[i].id, query_text(query), now)
     let forgotten: str = ""
@@ -417,9 +469,7 @@ pub fn Launcher.run_line(mut l: Launcher, line: str) -> Started needs { Posix, s
     for w in words { all.push(w.clone()) }
     let script = "exec ${std.text.join(all, " ")}"
     let (env, mark) = l.marked_environment()
-    let pid = spawn(Run { program: "/bin/sh", argv: ["/bin/sh", "-c", script], env: move env, dir: l.s.home.clone(), output: l.s.output.clone() })?
-    let fd = Posix.pidfd(pid, 0u32)
-    l.children.push(Child { pid, id: "", fd, running: true })
+    let (pid, fd) = l.child(Run { program: "/bin/sh", argv: ["/bin/sh", "-c", script], env: move env, dir: l.s.home.clone(), output: l.s.output.clone() }, "")?
     l.noted(shell, pid, "", move title, move terminal)
     Started { pid, fd, mark, forgotten: "" }
 }

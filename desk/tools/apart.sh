@@ -2,7 +2,9 @@
 # The apps in a process of their own (`desk --host`, `--host-apart`): a cube turns through it, desks are killed and
 # new ones show it again, replaced pictures go back to their app, nothing is left after 300 buffers; in shared
 # memory a terminal is typed into, scrolled, resized and closed, no half picture is read, 300 sizes leave nothing;
-# a popup menu; a host short of descriptors; and the time from a commit to the desk having it, without and with.
+# a popup menu; a host short of descriptors; the host is the apps' parent, so that a killed one leaves none, and a
+# start it cannot or does not make is told; 100 starts and ends leave nothing; and the time from a commit to the
+# desk having it, without and with.
 # About a minute. Run it under tools/validate.sh to have the Vulkan layer watch the desks.
 #   tools/apart.sh [OUT [PART...]]
 # the parts are run by name, by window.sh's checks, and what `holds` is given to eval is expanded then
@@ -11,7 +13,13 @@ set -euo pipefail
 # shellcheck source=window.sh
 source "$(dirname "$0")/window.sh"
 export PYTHONDONTWRITEBYTECODE=1
-entries() { :; }
+entries() {
+  entry test-cube Cube 'vkcube --wsi wayland'
+  entry test-still Still 'sleep 600'
+  entry test-fails Fails "sh -c 'exit 3'"
+  entry test-term Terminal 'foot -o csd.preferred=none bash --norc --noprofile'
+  entry test-long Long "true $(head -c 70000 /dev/zero | tr '\0' x)"
+}
 others=
 
 host_up() { # starts the host; sets `hostp` and `socket`, where its apps connect
@@ -357,6 +365,102 @@ part_resize() {
 }
 memory() { awk '/^VmRSS/ { print $2 }' "/proc/$1/status"; }
 
+# ---- the host is the apps' parent: a new desk opens nothing anew, a killed host leaves no app ----
+children() { pgrep -P "$1" | sort | tr '\n' ' '; }
+shells() { find "$XDG_RUNTIME_DIR/omaplane/shells" -name '*.sock' 2>/dev/null; }
+part_parent() {
+  started=$(date +%s)
+  host_up
+  export XDG_STATE_HOME=$dir/state
+  desk_up --host-apart --do 'app.start test-cube' --do 'app.start test-term' --do 'app.start test-still'
+  holds "not two windows" eval '[ "$(slabs)" = 2 ]'
+  holds "three apps are not the host's children: $(children "$hostp")" eval '[ "$(children "$hostp" | wc -w)" = 3 ]'
+  local apps shell p
+  apps=$(children "$hostp")
+  others="$others $apps"
+  [ -z "$(pgrep -P "$desk" -x 'vkcube|foot|sleep' || true)" ] || fail "an app is the desk's child"
+  holds "no kept shell" eval '[ "$(shells | wc -l)" = 1 ]'
+  shell=$(tmux -S "$(shells)" display -p '#{pane_pid}')
+  # the desk killed, the next shows the same terminal: its shell's note carries the host's number
+  kill -9 "$desk"
+  wait "$desk" 2>/dev/null || true
+  desk_up --host-apart
+  holds "not two windows again" eval '[ "$(slabs)" = 2 ]'
+  sleep 1
+  [ "$(children "$hostp")" = "$apps" ] || fail "the apps are others: $(children "$hostp"), were $apps"
+  [ "$(tmux -S "$(shells)" list-clients | wc -l)" = 1 ] || fail "the shell is shown twice"
+  kill -9 "$hostp"
+  for p in $apps; do holds "app $p outlives its host" eval "! kill -0 $p 2>/dev/null"; done
+  kill -0 "$shell" 2>/dev/null || fail "the kept shell ended with the host"
+  alive
+  say "apps $apps are the host's children, a new desk opened none anew, and none outlived the host"
+  ended
+}
+
+# ---- a start that cannot be said, made or answered is told ----
+# from the search; the keys are taken back first from whatever app has them
+ask() { wtype -s 100 -M ctrl -k Escape -m ctrl; wtype -s 300 -d 15 /; wtype -s 600 -d 15 "$1" -k Return; }
+part_fails() {
+  started=$(date +%s)
+  host_up
+  export XDG_STATE_HOME=$dir/state
+  desk_up --host-apart --do 'app.start test-long'
+  logged "a command too long for a packet is not refused" "$dir/desk.log" 'too long'
+  sleep 1
+  [ -z "$(children "$hostp")" ] || fail "it was started"
+  ask Still
+  holds "no start after one refused: the link is gone" eval '[ -n "$(children "$hostp")" ]'
+  others="$others $(children "$hostp")"
+  # one that ends without a window: the host collects it and says how
+  ask Fails
+  until_ "an app's end is not told" " ended at="
+  # the host cannot open the file of the apps' output: a folder stands there
+  rm "$dir/state/omaplane/apps.log"
+  mkdir "$dir/state/omaplane/apps.log"
+  ask Cube
+  logged "a start the host could not make is not told" "$dir/desk.log" 'could not start Cube: .*errno 21'
+  # a host that does not answer: told, the desk goes on, and what is started late is ended
+  local before
+  before=$(children "$hostp")
+  kill -STOP "$hostp"
+  ask Terminal
+  logged "no word of a host that does not answer" "$dir/desk.log" 'could not start Terminal: .*did not answer'
+  alive
+  kill -CONT "$hostp"
+  sleep 1
+  holds "a start given up goes on" eval "[ \"\$(children $hostp)\" = '$before' ]"
+  say "too long, not made, not answered: each told, the link stays"
+  ended
+}
+
+# ---- 100 starts and ends: nothing stays in either process ----
+maps() { wc -l <"/proc/$1/maps"; }
+pairs() { local i; many=(); for i in $(seq "$1"); do many+=(--do 'app.start test-still' --do "app.close slab.$i"); done; }
+part_starts() {
+  started=$(date +%s)
+  host_up
+  export XDG_STATE_HOME=$dir/state
+  local many host1 desk1 hm dm
+  pairs 1
+  desk_up --host-apart "${many[@]}"
+  sleep 2
+  holds "the first start goes on" eval '[ -z "$(children "$hostp")" ]'
+  host1=$(fewest "$hostp") desk1=$(fewest "$desk") hm=$(maps "$hostp") dm=$(maps "$desk")
+  kill -9 "$desk"
+  wait "$desk" 2>/dev/null || true
+  sleep 0.5
+  pairs 100
+  desk_up --host-apart "${many[@]}"
+  sleep 3
+  holds "starts go on: $(children "$hostp")" eval '[ -z "$(children "$hostp")" ]'
+  say "after 100 starts and ends: descriptors host $host1 then $(fewest "$hostp"), desk $desk1 then $(fewest "$desk"); mappings host $hm then $(maps "$hostp"), desk $dm then $(maps "$desk")"
+  [[ "$(ps --ppid "$hostp,$desk" -o stat= || true)" != *Z* ]] || fail "a zombie"
+  [ "$(fewest "$hostp")" -le "$host1" ] && [ "$(fewest "$desk")" -le $((desk1 + 2)) ] || fail "descriptors stay"
+  [ "$(maps "$hostp")" -le $((hm + 4)) ] && [ "$(maps "$desk")" -le $((dm + 40)) ] || fail "mappings stay"
+  alive
+  ended
+}
+
 # ---- a host with no descriptor to spare waits, and then serves ----
 part_starved() {
   started=$(date +%s)
@@ -437,6 +541,6 @@ part_time() {
 if [ -n "${OMAPLANE_HEADLESS:-}" ]; then checks apart "$@"; fi
 out=${1:-build/apart} status=0
 if [ $# -gt 1 ]; then shift; checks apart "$out" -- "$@"; fi
-(checks apart "$out" -- cube release faults churn foot tear swap subs resize starved popup) || status=1
+(checks apart "$out" -- cube release faults churn foot tear swap subs resize starved popup parent fails starts) || status=1
 (checks apart "$out-time" -- time) || status=1
 exit "$status"

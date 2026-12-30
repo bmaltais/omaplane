@@ -39,6 +39,10 @@ pub struct Start {
     host: str = ""
     what: str = ""
     why: str = ""
+    /// When it was asked for (std.perf time, ns).
+    since: u64 = 0
+    /// Nothing more is waited for from the host: the start failed, or its slab was closed before it was made.
+    given_up: bool = false
 }
 
 /// What a slab is doing.
@@ -129,6 +133,8 @@ fn own_browsers(env: [(str, str)]) -> Option<str> {
 fn app_launcher(socket: str, apps: host.apps.Apps, keeps: bool, log_name: str) -> launch.Launcher needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, desk.ffi.Proc, launch.Posix } {
     let settings = launch.settings_from(app_environment())
     settings.wayland = socket.clone()
+    // behind `--host-apart` the apps are the host's to start (ordered.blood)
+    settings.owner = apps.owner()
     // Every app may hand us its pictures' descriptors (the host caps each and all), and we keep what we have
     // of our own: room for every slab's app. Two each: the card's driver may keep the one it imports.
     let files = desk.ffi.raise_files(SLABS * host.core.MAX_HELD * 2 + 1024)
@@ -237,8 +243,11 @@ fn Plane.launch_app(mut pl: Plane, what: str, near: [f32; 2]) -> desk.act.Answer
     let pid = made.pid
     let mark: str = made.mark.clone()
     let program: str = made.program.clone()
-    pl.starts.push(Start { pid, id: id.clone(), class, title: title.clone(), mark, token, program, near })
-    pl.groups.push(pid)
+    let unsaid = pl.send_starts(pid)
+    if !unsaid.is_empty() { return desk.act.no("could not start $title: $unsaid") }
+    pl.starts.push(Start { pid, id: id.clone(), class, title: title.clone(), mark, token, program, near, since: std.perf.now_ns() })
+    // the host's to end, not ours
+    if pid < launch.UNBORN { pl.groups.push(pid) }
     let slab = pl.new_slab(0u32, BLANK_W, BLANK_H)
     let named = pl.name_of(pid, id, title)
     slab.name = named.0.clone()
@@ -455,7 +464,7 @@ fn Plane.come_to(pl: Plane, s: Slab, now: u64) -> (Phase, bool) needs { desk.ffi
                 let names: Set<str> = Set.new()
                 for name in desk.find.apart(program) { names.insert(name.clone()) }
                 if pl.has_copy(program) { return (is, true) }
-                if launch.outside_copy(names, launch.Posix.getpid()) { is = .Outside }
+                if launch.outside_copy(names, pl.launchers[0].owner()) { is = .Outside }
             }
         }
     }
@@ -476,6 +485,7 @@ fn Plane.tells(pl: Plane, s: Slab, now: u64) -> bool needs { std.sys.Fs, launch.
 /// gone; `.1`: one has come onto the plane.
 fn Plane.tick(mut pl: Plane, aspect: f32) -> (bool, bool) needs { desk.ffi.Proc, std.sys.Fs, launch.Posix } {
     pl.reap()
+    pl.hear_starts()
     let now = std.perf.now_ns()
     let changed = false
     // starts that a copy of ours took over, without a window of their own
@@ -520,17 +530,23 @@ fn Plane.due(pl: Plane) -> u64 {
     }
     // an ssh whose link is over ends just after it, and nothing else says so
     if after == 0 && pl.far_uncollected() { after = 200000000 }
+    // nothing else says that the host has let a start's time pass
+    for s in pl.starts { if unanswered(s) { after = 200000000 } }
     if after == 0 { 0 } else { std.perf.now_ns() + after }
 }
 
 /// Ends the apps and takes the socket away.
-fn Plane.close(mut pl: Plane) needs { host.wire.Server, desk.ffi.Proc, launch.Posix } {
-    // closing the socket disconnects them; what is left after that is told to end
-    if pl.apps is .Some(apps) { apps.close() }
+fn Plane.close(mut pl: Plane) needs { host.wire.Server, host.wire.Wire, desk.ffi.Proc, launch.Posix } {
+    let away = pl.apps is .Some(apps) && apps.owner() != 0
+    // closing the socket disconnects them; what is left after that is told to end. The host does both, and ends
+    if pl.apps is .Some(apps) {
+        apps.quit()
+        apps.close()
+    }
     pl.apps = .None
     pl.reap()
     let running: Vec<i32> = []
-    for s in pl.starts { if s.ended.is_none() { running.push(s.pid) } }
+    for s in pl.starts { if s.ended.is_none() && !(away && s.host.is_empty()) { running.push(s.pid) } }
     desk.ffi.end_apps(pl.groups, mut running)
     pl.groups.clear()
 }
@@ -544,5 +560,10 @@ fn Plane.drop_blank(mut pl: Plane, id: u32) needs { desk.ffi.Proc } {
     if start == 0 { return }
     for other in pl.slabs { if other.start == start { return } }
     for other in pl.coming { if other.start == start { return } }
+    if pl.apps is .Some(apps) && apps.owner() != 0 && pl.start_index(start) is .Some(k) && pl.starts[k].host.is_empty() {
+        // one that is not made yet is ended when it is (ordered.blood)
+        if unanswered(pl.starts[k]) { pl.starts[k].given_up = true } else if start < launch.UNBORN { apps.end(start) }
+        return
+    }
     let _ = desk.ffi.Proc.kill(-start, 15)
 }

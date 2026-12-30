@@ -41,7 +41,8 @@ part_start() {
   click "$x" "$y"
   press -M ctrl w -m ctrl
   gone "Ctrl+W did not close it" slab.1
-  holds "the closed app's process goes on" bash -c "! pgrep -P $desk sleep >/dev/null"
+  # with a host the apps are its children
+  holds "the closed app's process goes on" bash -c "! pgrep -P ${hostd:-$desk} sleep >/dev/null"
 
   # late: nothing on the plane until the window comes, the pointer says it, and the keys are the app's already
   point "to 300 900"
@@ -331,7 +332,7 @@ part_pictures() {
   [ "$d" = 0 ] || fail "$d pixels of the menu are not the app's"
 
   socket=$(sed -n 's/^socket //p' "$dir/desk.log")
-  pattern=$(pgrep -P "$desk")
+  pattern=$(pgrep -P "${hostd:-$desk}")
   kill -USR1 "$pattern"
   # past the first ones, which fill what is kept
   sleep 2
@@ -345,8 +346,7 @@ part_pictures() {
   holds "closing the window does not end the program" bash -c "! kill -0 $desk"
   sleep 0.2
   ! kill -0 "$pattern" 2>/dev/null || fail "the app outlived the window"
-  # a host's socket is its own, and it stays when its desk ends (until step 3.3d)
-  [ -n "$hostd" ] || [ ! -e "$XDG_RUNTIME_DIR/$socket" ] || fail "the socket stayed"
+  [ ! -e "$XDG_RUNTIME_DIR/$socket" ] || fail "the socket stayed"
 }
 
 part_view() {

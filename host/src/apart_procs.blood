@@ -1,0 +1,55 @@
+/// The programs `desk --host` starts for its desk. It is their parent, so one that is told to die with its parent
+/// (starts.blood's `setpriv`) dies with the host, and it collects them.
+namespace host.apart
+
+/// The programs started and not yet done with: one stays while anything of its process group runs.
+struct Procs { children: Vec<launch.Child> = [] }
+
+fn Procs.start(mut p: Procs, mut t: host.core.Told, seq: u32, move run: launch.Run) needs { launch.Posix } {
+    try {
+        let pid = launch.spawn(run)?
+        p.children.push(launch.Child { pid, id: "", fd: launch.Posix.pidfd(pid, 0u32), running: true })
+        t.news.push(host.far.packet(.Started { seq, pid }))
+    } catch {
+        launch.NotStarted { why } => { t.news.push(host.far.packet(.NotStarted { seq, why: why.clone() })) }
+    }
+}
+
+/// Collects those that have ended, tells the desk if there is one, and forgets the groups that are empty.
+fn Procs.collect(mut p: Procs, mut t: host.core.Told) needs { launch.Posix } {
+    for c in mut p.children {
+        if launch.collect(mut c) is .Some(e) && t.fd >= 0 && t.greeted {
+            t.news.push(host.far.packet(.Ended { pid: e.pid, code: e.code, signal: e.signal }))
+        }
+    }
+    p.children.retain { c => c.running || launch.Posix.kill(-c.pid, 0) == 0 }
+}
+
+/// Whether the group `pid` is one we started and its number still ours. A leader that is not collected keeps its
+/// number; once it is, a process of that number is another one.
+fn Procs.ours(p: Procs, pid: i32) -> bool needs { launch.Posix } {
+    for c in p.children {
+        if c.pid == pid { return c.running || launch.Posix.kill(pid, 0) != 0 }
+    }
+    false
+}
+
+fn Procs.end(p: Procs, pid: i32) needs { launch.Posix, std.sys.Stdio } {
+    if p.ours(pid) {
+        let _ = launch.Posix.kill(-pid, 15)
+    } else {
+        std.sys.Stdio.eprintln("omaplane --host: asked to end a group that is not one of ours; left alone")
+    }
+}
+
+/// Ends every group of ours, asked first.
+fn Procs.end_all(mut p: Procs) needs { launch.Posix } {
+    let groups: Vec<i32> = []
+    let running: Vec<i32> = []
+    for c in p.children {
+        if p.ours(c.pid) { groups.push(c.pid) }
+        if c.running { running.push(c.pid) }
+    }
+    launch.end_groups(groups.view_of(), mut running)
+    p.children.clear()
+}
