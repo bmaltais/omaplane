@@ -12,17 +12,11 @@ const DESK_SOLID: u32 = 6
 const GLASS: u32 = 10
 const SWEEP_FROM: f32 = 2.3561945
 const SWEEP_TO: f32 = 7.0685835
-/// A face things sit on: the level round it, the height things stand on, its colour.
-@derive(Copy)
-/// `obj`: the group of the object the face is of (sun.blood), 0 the canvas's.
-pub struct Face { sheet: u32, level: f32, z: f32, token: u32, obj: u32 = 0, mat: u32 = 0 }
-pub fn Face.on(f: Face) -> engine.lists.On { engine.lists.On { sheet: f.sheet, z: f.z + 0.05, obj: f.obj, mat: f.mat } }
-
 @derive(Copy)
 pub struct Hot { id: u32, sheet: u32, rect: engine.geom.Rect, z: f32, round: bool, rank: u32 }
 
 @derive(Copy)
-pub struct Gauge { inside: Face, cover: u32, glass: engine.geom.Rect }
+pub struct Gauge { inside: engine.scene.Face, cover: u32, glass: engine.geom.Rect }
 
 /// Where a desk stands: the hinge's left end, and its leaning sheet with its own left end on it.
 @derive(Copy)
@@ -33,26 +27,12 @@ pub struct Place { x: f32, y: f32, lean: u32, obj: u32 = 0 }
 pub struct Lean { mid: f32, lift: f32, tip: f32 = 0.0 }
 
 pub struct Scene {
-    mesh: engine.mesh.Mesh
-    sheets: Vec<engine.lists.Sheet>
-    covers: Vec<engine.lists.Cover>
+    /// What the card draws (engine.scene).
+    card: engine.scene.Scene
     hots: Vec<Hot>
-    /// The elements of all sheets, the tiles that name those near each, and the sheets as the shader reads them.
-    elems: Vec<engine.lists.Elem>
-    cells: Vec<u32>
-    near: Vec<u32>
-    surfs: Vec<engine.lists.Surf>
-    boxes: Vec<[f32; 4]>
-    inks: Vec<engine.lists.Ink>
-    words: Vec<engine.lists.Word>
-    /// The words as the tiles were last built with them.
-    shaded: Vec<engine.lists.Word>
-    /// Where the pointer's tint has been laid: sheet and place.
-    tinted: Vec<(u32, engine.geom.Rect)>
-    canvas: engine.lists.On
     /// The faces parts stand on, in the order they are made (0: the canvas), and what each part left for
     /// painting it.
-    faces: Vec<Face>
+    faces: Vec<engine.scene.Face>
     anchors: Vec<Anchor>
     /// Where the caret can stand in the live text field.
     stops: Vec<Stop>
@@ -62,22 +42,10 @@ pub struct Scene {
     juts: [f32; 2] = [0.0, 0.0]
     /// Where its panels are as built (none while it is closed).
     place: Option<Place>
-    /// The view, and the share of outlines in level text (0 at rest), as the layers are built now.
-    view: engine.geom.View
-    mix: f32
-    /// The window, px, as the solid layer was last built for it.
-    w: f32
-    h: f32
     /// Text to try the lettering with, drawn above the desk and as the first strip's name.
     say: str
-    /// Off with --no-text.
-    lettering: bool
     /// No canvas is drawn under the parts: the front layer's page lies over the plane.
     bare: bool = false
-    obj: u32
-    /// Objects with a solid so far, each a group of its own.
-    groups: u32
-    under: u32
     /// The outlines of the apps' slabs as they are drawn (slab.blood), how high each floats (none: all lie), and
     /// the sheet each was last built on.
     slabs: Vec<engine.geom.Rect>
@@ -94,14 +62,6 @@ pub struct Scene {
     keytops: Vec<(u32, engine.geom.Rect, engine.lists.On)> = []
     /// How far the console's parts have given way to its icon and name (`BarAt.away`).
     away: f32 = 0.0
-    /// How high and deep what is built now is of its full size, and how much of the ink drawn now is left out:
-    /// parts that give way sink and fade.
-    relief: f32 = 1.0
-    veil: f32 = 0.0
-    /// The materials that have lettering of their own, a bit each (look.blood).
-    letters: u32 = 0
-    /// The dials painted: the object and the angle of its pointer (palette.blood: `turns`).
-    turns: Vec<(u32, f32)> = []
     on_sheet: Vec<u32> = []
     /// Each object built and the group its triangles carry (outline.blood).
     grouped: Vec<(u32, u32)> = []
@@ -111,76 +71,25 @@ pub struct Scene {
     /// none), how it is seen (large.blood), and how many of the last quads of ink are its.
     lifted: Option<u64>
     lift: Lift = Lift {}
-    over: u32
-    over_m: [f32; 16] = [0.0; 16]
-    front_inks: u32 = 0
-    /// How many of the mesh's last indices are its body's and its keys'.
-    front_index: u32 = 0
-    /// The boxes the objects take, in the order they were built (none for what lies over everything).
-    solids: Vec<engine.sun.Solid> = []
 }
 
 pub fn Scene.new() -> Scene {
     Scene {
-        mesh: engine.mesh.Mesh.new(), sheets: [], covers: [], hots: [], elems: [], cells: [], near: [], surfs: []
-        boxes: [], inks: Vec.with_capacity(1024), words: [], shaded: [], tinted: [], canvas: engine.lists.On { sheet: 0, z: 0.0, obj: 0 }, faces: []
-        anchors: [], stops: [], solids: [], stand: first_stand(first_place()), place: .None, view: engine.geom.HOME, mix: 0.0, w: 0.0, h: 0.0, say: "", lettering: true, obj: 100, under: 0, slabs: [], lifted: .None, over: 0, groups: 0
+        card: engine.scene.Scene.new(), hots: [], faces: [], anchors: [], stops: [], stand: first_stand(first_place()), place: .None, say: "", slabs: [], lifted: .None
     }
-}
-
-fn Scene.group(mut sc: Scene) -> u32 {
-    sc.groups += 1
-    std.num.min(sc.groups, engine.sun.GROUPS) << engine.sun.GROUP_SHIFT
-}
-fn Scene.object(mut sc: Scene) -> u32 {
-    sc.obj += 1
-    sc.obj
-}
-
-/// An element the shader shades by: on which sheet, its kind and object; outline; two heights; the hole cut
-/// for it (grow, level) and how far its own side fades.
-fn Scene.elem(mut sc: Scene, sheet: u32, kind: u32, obj: u32, r: engine.geom.Rect, radius_in: f32, z0: f32, z1: f32, hole: f32, level: f32, fade: f32) {
-    let radius = std.f32.max(std.f32.min(radius_in, r.half_least()), 0.0)
-    sc.sheets[sheet.to_u64()].elems.push(engine.lists.Elem {
-        rect: [r.cx(), r.cy(), r.w * 0.5, r.h * 0.5]
-        rz: [radius, z0, z1, hole]
-        id: [kind, obj, std.f32.max(fade * 16.0, 0.0).to_u32(), std.f32.round(level * 16.0).to_i32().to_u32()]
-    })
-}
-
-/// The thin flat ring that runs on under the face round a cut, so that no crack shows.
-fn Scene.skirt(mut sc: Scene, r: engine.geom.Rect, radius: f32, z: f32, out: f32) {
-    let rings: [engine.mesh.Ring; 2] = [engine.mesh.Ring { s: -out - 1.0, z: -0.06, a: 0.0 }, engine.mesh.Ring { s: -out, z: 0.0, a: 0.0 }]
-    sc.mesh.sweep(r, radius, z, rings)
 }
 
 /// A dent with a flat floor under the face, its floor rounding up into its wall by `foot`. `outlined` draws
 /// the soft line round it. Returns the floor as a face.
-fn Scene.dent(mut sc: Scene, look: desk.look.Look, face: Face, r: engine.geom.Rect, radius_in: f32, floor_in: f32, lip: f32, foot: f32, outlined: bool, token: u32) -> Face {
-    let mat = sc.mesh.made(token)
+fn Scene.dent(mut sc: Scene, look: desk.look.Look, face: engine.scene.Face, r: engine.geom.Rect, radius_in: f32, floor_in: f32, lip: f32, foot: f32, outlined: bool, token: u32) -> engine.scene.Face {
+    let mat = sc.card.mesh.made(token)
     sc.dent_of(look, face, r, radius_in, floor_in, lip, foot, outlined, token, mat)
 }
 
 /// A dent whose floor and wall are of material `mat`.
-fn Scene.dent_of(mut sc: Scene, look: desk.look.Look, face: Face, r: engine.geom.Rect, radius_in: f32, floor_in: f32, lip: f32, foot: f32, outlined: bool, token: u32, mat: u32) -> Face {
-    let floor = std.f32.min(floor_in, 0.0) * sc.relief
-    let radius = std.f32.max(std.f32.min(radius_in, r.half_least()), 0.0)
-    let p = engine.mesh.profile(floor, lip * sc.relief, foot * sc.relief, 0.0, r.half_least(), sc.mesh.steps())
+fn Scene.dent_of(mut sc: Scene, look: desk.look.Look, face: engine.scene.Face, r: engine.geom.Rect, radius_in: f32, floor_in: f32, lip: f32, foot: f32, outlined: bool, token: u32, mat: u32) -> engine.scene.Face {
     let line: f32 = if outlined && look.lines.recess_line > 0.0 { look.lines.outline } else { 0.0 }
-    let hole = p.out() + line
-    sc.mesh.of(face.sheet, face.obj, face.token)
-    sc.mesh.mat = face.mat
-    sc.skirt(r, radius, face.z, hole)
-    if line > 0.0 {
-        sc.mesh.of(face.sheet, face.obj, engine.palette.RIM)
-        sc.mesh.band(r, radius, face.z + 0.01, hole, p.out())
-    }
-    sc.mesh.of(face.sheet, face.obj, token)
-    sc.mesh.mat = mat
-    sc.mesh.body(r, radius, face.z, p)
-    let obj = sc.object() | face.obj
-    sc.elem(face.sheet, 1, obj, r, radius, face.z + floor, face.z, hole - 0.4, face.z, 0.0)
-    Face { sheet: face.sheet, level: face.z + floor, z: face.z + floor, token, obj: face.obj, mat }
+    sc.card.dent(face, r, radius_in, floor_in, lip, foot, line, token, mat)
 }
 
 /// The corner radius of a part's outline: a circle stays one whatever the corners are set to.
@@ -190,72 +99,9 @@ pub fn desk.look.Part.radius_on(part: desk.look.Part, r: engine.geom.Rect) -> f3
 
 /// A moving piece: a body of `part`'s shape and material standing on (or sunk into) `face`, at height `h` over
 /// `from`. Returns its top and the colour it has.
-fn Scene.body(mut sc: Scene, look: desk.look.Look, part: desk.look.Part, h: f32, r: engine.geom.Rect, face: Face, from: f32, token_in: u32) -> (engine.lists.On, u32) {
-    let fillet = part.fillet
-    let token = token_in
-    let mat = part.mat
-    // one material does not blend into another
-    if face.mat != mat { fillet = 0.0 }
-    let radius = part.radius_on(r)
-    // a floor lined with another material than the grooves' is a face like any other
-    let open = std.f32.abs(face.z - face.level) < 0.01 && (face.token != engine.palette.WELL || face.mat != look.made.well)
-    let stand = face.z
-    let own = face
-    if part.gap > 0.0 && open {
-        own = sc.dent(look, face, r.grow(part.gap), radius + part.gap, -part.slot, part.lip, 0.0, false, engine.palette.WELL)
-        stand = own.z
-        fillet = 0.0
-    }
-    let rise = (from + h - stand) * sc.relief
-    if part.gap > 0.0 && open { rise = std.f32.max(rise, 0.3) }
-    if std.f32.abs(rise) < 0.05 {
-        return (engine.lists.On { sheet: face.sheet, z: stand + 0.05, obj: face.obj, mat: own.mat }, token)
-    }
-    let dome = part.dome * sc.relief
-    let p = engine.mesh.profile(rise, fillet * sc.relief, part.edge * sc.relief, dome, r.half_least(), sc.mesh.steps())
-    let obj = sc.object() | face.obj
-    if rise > 0.0 { obj |= RAISED_BIT }
-    // part of the face itself: the face is cut away where it sits
-    let flush = open && part.gap <= 0.0
-    sc.mesh.of(own.sheet, obj, token)
-    sc.mesh.mat = mat
-    if flush { sc.skirt(r, radius, stand, p.out()) }
-    sc.mesh.body(r, radius, stand, p)
-    let hole = if flush { p.out() - 0.4 } else { NO_HOLE }
-    let level = if flush { stand } else { 0.0 }
-    let e = std.f32.min(part.edge * sc.relief, std.f32.abs(rise))
-    if rise > 0.0 {
-        let top = stand + rise - 0.3 * e + 0.5 * std.f32.max(dome, 0.0)
-        sc.elem(face.sheet, 4, obj, r, radius, stand, top, hole, level, std.f32.max(p.inward(), 1.0))
-    } else {
-        let well = sc.object() | face.obj
-        sc.elem(face.sheet, 1, well, r, radius, stand + rise, stand, hole, level, 0.0)
-    }
-    let over = if rise > 0.0 { p.highest() } else { rise + std.f32.max(dome, 0.0) }
-    (engine.lists.On { sheet: face.sheet, z: stand + over + 0.05, obj, mat }, token)
-}
-
-/// A plate from `from` to `from + thick` over the face under it (the board's panel, a floating thing);
-/// returns its top face, which can be cut.
-fn Scene.slab(mut sc: Scene, under: Face, r: engine.geom.Rect, radius_in: f32, from: f32, thick: f32, edge: f32, token: u32, mat: u32) -> Face {
-    let radius = std.f32.max(std.f32.min(radius_in, r.half_least()), 0.0)
-    let p = engine.mesh.profile(thick, 0.0, edge, 0.0, r.half_least(), sc.mesh.steps())
-    // the outline is the outside of the slab
-    let shift = p.side[0].s
-    for g in mut p.side { g.s -= shift }
-    let obj = sc.object() | under.obj
-    let base = under.z + from
-    sc.mesh.of(under.sheet, obj, token)
-    sc.mesh.mat = mat
-    sc.mesh.sweep(r, radius, base, p.side.view_of())
-    let top = base + thick
-    let inner = engine.mesh.contour(r, radius, p.inward())
-    sc.mesh.of(under.sheet, obj, token)
-    sc.mesh.mat = mat
-    sc.mesh.cut()
-    sc.mesh.face(inner.0, inner.1, top)
-    sc.elem(under.sheet, 4, obj, r, radius, base, top - 0.3 * std.f32.min(edge, thick), NO_HOLE, 0.0, std.f32.max(p.inward(), 1.0))
-    Face { sheet: under.sheet, level: top, z: top, token, obj: under.obj, mat }
+fn Scene.body(mut sc: Scene, look: desk.look.Look, part: desk.look.Part, h: f32, r: engine.geom.Rect, face: engine.scene.Face, from: f32, token: u32) -> (engine.lists.On, u32) {
+    let shape = engine.scene.Shape { radius: part.radius_on(r), fillet: part.fillet, edge: part.edge, dome: part.dome, gap: part.gap, slot: part.slot, lip: part.lip, mat: part.mat }
+    (sc.card.body(shape, h, r, face, from, token, look.made.well), token)
 }
 
 fn Scene.hot(mut sc: Scene, id: u32, top: engine.lists.On, rect: engine.geom.Rect, round: bool, rank: u32) {
@@ -271,45 +117,36 @@ pub fn Scene.solid(mut sc: Scene, look: desk.look.Look, parts: [Part], m: Model,
         sc.solid(look, parts, m, seat, mut anim, w, h)
         sc.away = away
     }
-    sc.mesh.clear()
-    sc.mesh.panel = look.made.panel
-    sc.mesh.well = look.made.well
-    sc.letters = look.letters
-    sc.mesh.detail = std.f32.max(sc.view.zoom, 1.0)
-    sc.sheets.clear()
-    sc.covers.clear()
+    sc.card.start(w, h)
+    sc.card.mesh.panel = look.made.panel
+    sc.card.mesh.well = look.made.well
+    sc.card.letters = look.letters
+    sc.card.mesh.detail = std.f32.max(sc.card.view.zoom, 1.0)
     sc.hots.clear()
     sc.faces.clear()
     sc.anchors.clear()
-    sc.solids.clear()
     sc.keytops.clear()
-    sc.obj = 100
-    sc.groups = 0
-    sc.under = 0
-    sc.w = w
-    sc.h = h
-    sc.sheets.push(engine.lists.Sheet { surface: engine.geom.level(), elems: [], body: 0, wedge: false })
     let below = look.panel.rest
-    let canvas = Face { sheet: 0, level: -below, z: -below, token: engine.palette.CANVAS }
-    sc.canvas = canvas.on()
+    let canvas = engine.scene.Face { sheet: 0, level: -below, z: -below, token: engine.palette.CANVAS }
+    sc.card.canvas = canvas.on()
     sc.faces.push(canvas)
     sc.grouped.clear()
     if !sc.bare {
         let seen = sc.seen(600.0, w, h)
-        sc.mesh.of(0, 0, engine.palette.CANVAS)
-        sc.mesh.face(engine.geom.rect(seen[0], seen[1], seen[2] - seen[0], seen[3] - seen[1]), 0.0, -below)
+        sc.card.mesh.of(0, 0, engine.palette.CANVAS)
+        sc.card.mesh.face(engine.geom.rect(seen[0], seen[1], seen[2] - seen[0], seen[3] - seen[1]), 0.0, -below)
     } else {
         // a face under each panel, so that no sample at a seam of its mesh shows what lies under the layer
         for p in parts {
             if p.kind == SLAB {
-                sc.mesh.of(0, 0, engine.palette.RAISED)
-                sc.mesh.face(p.r.grow(-2.0), std.f32.max(look.parts.panel_radius - 2.0, 0.0), -below)
+                sc.card.mesh.of(0, 0, engine.palette.RAISED)
+                sc.card.mesh.face(p.r.grow(-2.0), std.f32.max(look.parts.panel_radius - 2.0, 0.0), -below)
             }
         }
     }
     for i in 0..parts.len() {
-        sc.relief = 1.0 - sc.given_way(parts[i])
-        if sc.relief < FLAT {
+        sc.card.relief = 1.0 - sc.given_way(parts[i])
+        if sc.card.relief < FLAT {
             let on = sc.faces[parts[i].face.to_u64()]
             sc.anchors.push(anchor(on, parts[i].r, 0.0))
             // the faces are numbered as they are made: a tray's floor keeps its number
@@ -318,7 +155,7 @@ pub fn Scene.solid(mut sc: Scene, look: desk.look.Look, parts: [Part], m: Model,
             sc.build_part(look, parts[i], (i + 1).to_u32(), m, seat, mut anim)
         }
     }
-    sc.relief = 1.0
+    sc.card.relief = 1.0
     if sc.away == 0.0 {
         sc.juts = sc.protrusion()
         sc.studs = sc.console_studs()
@@ -338,14 +175,14 @@ fn Scene.given_way(sc: Scene, p: Part) -> f32 {
 /// deepest of what is sunk into its level part out of its underside.
 fn Scene.protrusion(sc: Scene) -> [f32; 2] {
     let most: f32 = 0.0
-    let least = sc.canvas.z
-    for sheet in sc.sheets {
+    let least = sc.card.canvas.z
+    for sheet in sc.card.sheets {
         for e in sheet.elems {
             most = std.f32.max(most, e.rz[2])
             if e.id[0] == 1 && sheet.surface.angle == 0.0 { least = std.f32.min(least, e.rz[1]) }
         }
     }
-    [std.f32.ceil(most), std.f32.ceil(sc.canvas.z - least)]
+    [std.f32.ceil(most), std.f32.ceil(sc.card.canvas.z - least)]
 }
 
 /// The most that stands out of a face in one cell of `STUD_CELL` px: its ground there (left, far, right, near on
@@ -363,17 +200,17 @@ const STUD_BEFORE: f32 = 8.0
 fn Scene.console_studs(sc: Scene) -> Vec<desk.app.Stud> {
     let out: Vec<desk.app.Stud> = []
     let .Some(place) = sc.place else { return out }
-    let base = sc.stand.pose(sc.canvas.z)
+    let base = sc.stand.pose(sc.card.canvas.z)
     let cells: Vec<Raised> = Vec.filled(2 * STUD_CELLS * STUD_CELLS, Raised {})
-    for i in 0..sc.mesh.index.len() / 3 {
-        let first = sc.mesh.verts[sc.mesh.index[3 * i].to_u64()]
+    for i in 0..sc.card.mesh.index.len() / 3 {
+        let first = sc.card.mesh.verts[sc.card.mesh.index[3 * i].to_u64()]
         if (first.obj >> engine.sun.GROUP_SHIFT) != (place.obj >> engine.sun.GROUP_SHIFT) { continue }
         // in the console's own lying place, whichever sheet drew it
         let q: [[f32; 3]; 3] = [[0.0; 3]; 3]
         let middle: f32 = 0.0
         for c in 0..3u64 {
-            let v = sc.mesh.verts[sc.mesh.index[3 * i + c].to_u64()]
-            q[c] = base.local(sc.sheets[((v.tag >> 8) & 255).to_u64()].surface.world(v.pos))
+            let v = sc.card.mesh.verts[sc.card.mesh.index[3 * i + c].to_u64()]
+            q[c] = base.local(sc.card.sheets[((v.tag >> 8) & 255).to_u64()].surface.world(v.pos))
             middle += q[c][1] / 3.0
         }
         // behind the crease it is the leaning face's, and as far out as it is over that
@@ -440,57 +277,42 @@ fn Scene.seen(sc: Scene, margin: f32, w: f32, h: f32) -> [f32; 4] {
 }
 
 /// A shallow recess whose content lies under a clear cover, where its material is glass and glass is on.
-fn Scene.gauge(mut sc: Scene, look: desk.look.Look, face: Face, r: engine.geom.Rect, radius: f32, outlined: bool) -> Gauge {
+fn Scene.gauge(mut sc: Scene, look: desk.look.Look, face: engine.scene.Face, r: engine.geom.Rect, radius: f32, outlined: bool) -> Gauge {
     let floor = look.gauge.floor
     let lip = look.gauge.lip
     // a cover's number is a byte in the shader: past that, a plain recess
-    if !look.glass || !look.gauge.glass || sc.covers.len() >= 255 {
+    if !look.glass || !look.gauge.glass || sc.card.covers.len() >= 255 {
         let inside = sc.dent(look, face, r, radius, floor, lip, 0.0, outlined, engine.palette.WELL)
         return Gauge { inside, cover: 0, glass: r }
     }
-    let out = engine.mesh.profile(std.f32.min(floor, 0.0), lip, 0.0, 0.0, r.half_least(), sc.mesh.steps()).out()
+    let out = engine.mesh.profile(std.f32.min(floor, 0.0), lip, 0.0, 0.0, r.half_least(), sc.card.mesh.steps()).out()
     let glass = r.grow(out)
     let corner = std.f32.max(std.f32.min(radius + out, glass.half_least()), 0.0)
     let band = std.f32.min(look.glass_numbers.band, glass.half_least() * 0.45)
-    sc.covers.push(engine.lists.Cover { rect: [glass.cx(), glass.cy(), glass.w * 0.5, glass.h * 0.5], k: [corner, band, look.glass_numbers.bend, look.glass_numbers.dome] })
-    let cover = sc.covers.len().to_u32()
-    sc.under = cover
-    sc.mesh.under = cover
+    sc.card.covers.push(engine.lists.Cover { rect: [glass.cx(), glass.cy(), glass.w * 0.5, glass.h * 0.5], k: [corner, band, look.glass_numbers.bend, look.glass_numbers.dome] })
+    let cover = sc.card.covers.len().to_u32()
+    sc.card.under = cover
+    sc.card.mesh.under = cover
     let inside = sc.dent(look, face, r, radius, floor, lip, 0.0, outlined, engine.palette.WELL)
-    sc.under = 0
-    sc.mesh.under = 0
+    sc.card.under = 0
+    sc.card.mesh.under = 0
     Gauge { inside, cover, glass }
 }
 
-fn same(a: engine.lists.Elem, b: engine.lists.Elem) -> bool { a.rect == b.rect && a.rz == b.rz && a.id == b.id }
-
-/// Elements of all sheets in one list, and for each sheet a grid of tiles naming the elements near each tile:
-/// those whose shadow, contact or cut can reach it. Two passes, count then fill, no list per tile. A sheet's
-/// elements are those of its parts and then those of its lettering.
+/// The tiles, for what of the plane this window can see.
 pub fn Scene.shade(mut sc: Scene, look: desk.look.Look, w: f32, h: f32) {
-    sc.shaded.clear()
-    for word in sc.words { sc.shaded.push(word) }
     let in_view = sc.seen(700.0, w, h)
-    engine.lists.tiles(sc.sheets.view_of(), sc.shaded.view_of(), look.light.sun, look.light.soft, look.light.contact_reach, engine.geom.view(w, h, sc.view), in_view, sc.over, sc.over_m, mut sc.boxes, mut sc.elems, mut sc.cells, mut sc.near, mut sc.surfs)
-}
-
-/// Whether the text now stands elsewhere than where the tiles have it.
-pub fn Scene.words_moved(sc: Scene) -> bool {
-    if sc.words.len() != sc.shaded.len() { return true }
-    for i in 0..sc.words.len() {
-        if sc.words[i].sheet != sc.shaded[i].sheet || !same(sc.words[i].e, sc.shaded[i].e) { return true }
-    }
-    false
+    sc.card.shade(look.light, in_view, w, h)
 }
 
 /// Where a window position meets the plane `hot` is on.
 fn Scene.met(sc: Scene, hot: Hot, x: f32, y: f32, w: f32, h: f32, v: engine.geom.View) -> Option<(f32, f32, f32)> {
-    engine.geom.meet(sc.sheets[hot.sheet.to_u64()].surface, hot.z, x, y, w, h, v)
+    engine.geom.meet(sc.card.sheets[hot.sheet.to_u64()].surface, hot.z, x, y, w, h, v)
 }
 
 /// Where on the window a point of the plane `hot` is on is seen.
 fn Scene.seen_at(sc: Scene, hot: Hot, at: [f32; 3], w: f32, h: f32, v: engine.geom.View) -> (f32, f32) {
-    engine.geom.project(sc.sheets[hot.sheet.to_u64()].surface.world(at), w, h, v)
+    engine.geom.project(sc.card.sheets[hot.sheet.to_u64()].surface.world(at), w, h, v)
 }
 
 /// The thing under the pointer: what floats higher before what lies under it, then a control before what it lies
@@ -502,10 +324,10 @@ pub fn Scene.hit(sc: Scene, x: f32, y: f32, w: f32, h: f32, v: engine.geom.View)
     let high: f32 = 0.0
     let id: u32 = 0
     for hot in sc.hots {
-        let lift = sc.sheets[hot.sheet.to_u64()].lift
+        let lift = sc.card.sheets[hot.sheet.to_u64()].lift
         if sc.met(hot, x, y, w, h, v) is .Some(p) {
             let on = if hot.round { std.f32.hypot(p.1 - hot.rect.cx(), p.2 - hot.rect.cy()) <= hot.rect.w * 0.5 } else { hot.rect.has(p.1, p.2) }
-            if on && sc.over != 0 && hot.sheet == sc.over { return hot.id }
+            if on && sc.card.over != 0 && hot.sheet == sc.card.over { return hot.id }
             if on && (lift > high || (lift == high && (hot.rank < rank || (hot.rank == rank && p.0 < best)))) {
                 best = p.0
                 rank = hot.rank

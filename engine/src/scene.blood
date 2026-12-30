@@ -1,0 +1,219 @@
+/// A scene: what the card draws. Sheets with the elements the shaders shade by, the mesh, glass covers, ink and
+/// words, the solids the sun sees; and the tiles made from them (words.blood paints on it, send.blood brings it
+/// to the card). Shapes are cut into and raised from faces; faces start at the canvas.
+namespace engine.scene
+
+const NO_HOLE: f32 = -10000.0
+const RAISED_BIT: u32 = 65536
+
+/// A face things sit on: the level round it, the height things stand on, its colour.
+@derive(Copy)
+/// `obj`: the group of the object the face is of (sun.blood), 0 the canvas's.
+pub struct Face { sheet: u32, level: f32, z: f32, token: u32, obj: u32 = 0, mat: u32 = 0 }
+pub fn Face.on(f: Face) -> engine.lists.On { engine.lists.On { sheet: f.sheet, z: f.z + 0.05, obj: f.obj, mat: f.mat } }
+
+/// The shape of a piece: its corner radius, the concave fillet at its foot, the rounding of its edge, the dome
+/// of its middle, the groove round it (`gap` wide, `slot` deep, `lip` its rounding) and its material.
+@derive(Copy)
+pub struct Shape { radius: f32, fillet: f32 = 0.0, edge: f32 = 0.0, dome: f32 = 0.0, gap: f32 = 0.0, slot: f32 = 0.0, lip: f32 = 0.0, mat: u32 = 0 }
+
+pub struct Scene {
+    mesh: engine.mesh.Mesh
+    sheets: Vec<engine.lists.Sheet> = []
+    covers: Vec<engine.lists.Cover> = []
+    /// The elements of all sheets, the tiles that name those near each, and the sheets as the shader reads them.
+    elems: Vec<engine.lists.Elem> = []
+    cells: Vec<u32> = []
+    near: Vec<u32> = []
+    surfs: Vec<engine.lists.Surf> = []
+    boxes: Vec<[f32; 4]> = []
+    inks: Vec<engine.lists.Ink>
+    words: Vec<engine.lists.Word> = []
+    /// The words as the tiles were last built with them.
+    shaded: Vec<engine.lists.Word> = []
+    /// Where a wash of ink has been laid over a face: sheet and place.
+    tinted: Vec<(u32, engine.geom.Rect)> = []
+    canvas: engine.lists.On = engine.lists.On { sheet: 0, z: 0.0, obj: 0 }
+    /// The boxes the objects take, in the order they were built (none for what lies over everything).
+    solids: Vec<engine.sun.Solid> = []
+    /// The view, and the share of outlines in level text (0 at rest), as the layers are built now.
+    view: engine.geom.View = engine.geom.HOME
+    mix: f32 = 0.0
+    /// The window, px, as the shapes were last built for it.
+    w: f32 = 0.0
+    h: f32 = 0.0
+    /// Off: no text is drawn.
+    lettering: bool = true
+    /// The last object's number; objects with a solid so far, each a group of its own; the glass cover what is
+    /// painted now lies under.
+    obj: u32 = 100
+    groups: u32 = 0
+    under: u32 = 0
+    /// How high and deep what is built now is of its full size, and how much of the ink drawn now is left out:
+    /// parts that give way sink and fade.
+    relief: f32 = 1.0
+    veil: f32 = 0.0
+    /// The materials that have lettering of their own, a bit each.
+    letters: u32 = 0
+    /// The dials painted: the object and the angle of its pointer (palette.blood: `turns`).
+    turns: Vec<(u32, f32)> = []
+    /// The sheet that lies over everything (0: none), how it is seen, how many of the last quads of ink are its,
+    /// and how many of the mesh's last indices.
+    over: u32 = 0
+    over_m: [f32; 16] = [0.0; 16]
+    front_inks: u32 = 0
+    front_index: u32 = 0
+}
+
+/// Nothing built yet.
+pub fn Scene.new() -> Scene { Scene { mesh: engine.mesh.Mesh.new(), inks: Vec.with_capacity(1024) } }
+
+/// Empties the shapes, for a window of `w` by `h`: the level sheet 0 alone, no covers, no solids.
+pub fn Scene.start(mut sc: Scene, w: f32, h: f32) {
+    sc.mesh.clear()
+    sc.sheets.clear()
+    sc.sheets.push(engine.lists.Sheet { surface: engine.geom.level(), elems: [], body: 0, wedge: false })
+    sc.covers.clear()
+    sc.solids.clear()
+    sc.obj = 100
+    sc.groups = 0
+    sc.under = 0
+    sc.w = w
+    sc.h = h
+}
+
+pub fn Scene.group(mut sc: Scene) -> u32 {
+    sc.groups += 1
+    std.num.min(sc.groups, engine.sun.GROUPS) << engine.sun.GROUP_SHIFT
+}
+pub fn Scene.object(mut sc: Scene) -> u32 {
+    sc.obj += 1
+    sc.obj
+}
+
+/// An element the shader shades by: on which sheet, its kind and object; outline; two heights; the hole cut
+/// for it (grow, level) and how far its own side fades.
+pub fn Scene.elem(mut sc: Scene, sheet: u32, kind: u32, obj: u32, r: engine.geom.Rect, radius_in: f32, z0: f32, z1: f32, hole: f32, level: f32, fade: f32) {
+    let radius = std.f32.max(std.f32.min(radius_in, r.half_least()), 0.0)
+    sc.sheets[sheet.to_u64()].elems.push(engine.lists.Elem {
+        rect: [r.cx(), r.cy(), r.w * 0.5, r.h * 0.5]
+        rz: [radius, z0, z1, hole]
+        id: [kind, obj, std.f32.max(fade * 16.0, 0.0).to_u32(), std.f32.round(level * 16.0).to_i32().to_u32()]
+    })
+}
+
+/// The thin flat ring that runs on under the face round a cut, so that no crack shows.
+pub fn Scene.skirt(mut sc: Scene, r: engine.geom.Rect, radius: f32, z: f32, out: f32) {
+    let rings: [engine.mesh.Ring; 2] = [engine.mesh.Ring { s: -out - 1.0, z: -0.06, a: 0.0 }, engine.mesh.Ring { s: -out, z: 0.0, a: 0.0 }]
+    sc.mesh.sweep(r, radius, z, rings)
+}
+
+/// A dent with a flat floor under the face, its floor and wall of material `mat`, the floor rounding up into
+/// its wall by `foot`. `line`: the width of the soft line round it (0: none). Returns the floor as a face.
+pub fn Scene.dent(mut sc: Scene, face: Face, r: engine.geom.Rect, radius_in: f32, floor_in: f32, lip: f32, foot: f32, line: f32, token: u32, mat: u32) -> Face {
+    let floor = std.f32.min(floor_in, 0.0) * sc.relief
+    let radius = std.f32.max(std.f32.min(radius_in, r.half_least()), 0.0)
+    let p = engine.mesh.profile(floor, lip * sc.relief, foot * sc.relief, 0.0, r.half_least(), sc.mesh.steps())
+    let hole = p.out() + line
+    sc.mesh.of(face.sheet, face.obj, face.token)
+    sc.mesh.mat = face.mat
+    sc.skirt(r, radius, face.z, hole)
+    if line > 0.0 {
+        sc.mesh.of(face.sheet, face.obj, engine.palette.RIM)
+        sc.mesh.band(r, radius, face.z + 0.01, hole, p.out())
+    }
+    sc.mesh.of(face.sheet, face.obj, token)
+    sc.mesh.mat = mat
+    sc.mesh.body(r, radius, face.z, p)
+    let obj = sc.object() | face.obj
+    sc.elem(face.sheet, 1, obj, r, radius, face.z + floor, face.z, hole - 0.4, face.z, 0.0)
+    Face { sheet: face.sheet, level: face.z + floor, z: face.z + floor, token, obj: face.obj, mat }
+}
+
+/// A piece: a body of shape `part` standing on (or sunk into) `face`, at height `h` over `from`; `well`: the
+/// material of grooves, which its own groove is of. Returns its top.
+pub fn Scene.body(mut sc: Scene, part: Shape, h: f32, r: engine.geom.Rect, face: Face, from: f32, token: u32, well: u32) -> engine.lists.On {
+    let fillet = part.fillet
+    let mat = part.mat
+    // one material does not blend into another
+    if face.mat != mat { fillet = 0.0 }
+    let radius = part.radius
+    // a floor lined with another material than the grooves' is a face like any other
+    let open = std.f32.abs(face.z - face.level) < 0.01 && (face.token != engine.palette.WELL || face.mat != well)
+    let stand = face.z
+    let own = face
+    if part.gap > 0.0 && open {
+        own = sc.dent(face, r.grow(part.gap), radius + part.gap, -part.slot, part.lip, 0.0, 0.0, engine.palette.WELL, sc.mesh.made(engine.palette.WELL))
+        stand = own.z
+        fillet = 0.0
+    }
+    let rise = (from + h - stand) * sc.relief
+    if part.gap > 0.0 && open { rise = std.f32.max(rise, 0.3) }
+    if std.f32.abs(rise) < 0.05 {
+        return engine.lists.On { sheet: face.sheet, z: stand + 0.05, obj: face.obj, mat: own.mat }
+    }
+    let dome = part.dome * sc.relief
+    let p = engine.mesh.profile(rise, fillet * sc.relief, part.edge * sc.relief, dome, r.half_least(), sc.mesh.steps())
+    let obj = sc.object() | face.obj
+    if rise > 0.0 { obj |= RAISED_BIT }
+    // part of the face itself: the face is cut away where it sits
+    let flush = open && part.gap <= 0.0
+    sc.mesh.of(own.sheet, obj, token)
+    sc.mesh.mat = mat
+    if flush { sc.skirt(r, radius, stand, p.out()) }
+    sc.mesh.body(r, radius, stand, p)
+    let hole = if flush { p.out() - 0.4 } else { NO_HOLE }
+    let level = if flush { stand } else { 0.0 }
+    let e = std.f32.min(part.edge * sc.relief, std.f32.abs(rise))
+    if rise > 0.0 {
+        let top = stand + rise - 0.3 * e + 0.5 * std.f32.max(dome, 0.0)
+        sc.elem(face.sheet, 4, obj, r, radius, stand, top, hole, level, std.f32.max(p.inward(), 1.0))
+    } else {
+        let well = sc.object() | face.obj
+        sc.elem(face.sheet, 1, well, r, radius, stand + rise, stand, hole, level, 0.0)
+    }
+    let over = if rise > 0.0 { p.highest() } else { rise + std.f32.max(dome, 0.0) }
+    engine.lists.On { sheet: face.sheet, z: stand + over + 0.05, obj, mat }
+}
+
+/// A plate from `from` to `from + thick` over the face under it; returns its top face, which can be cut.
+pub fn Scene.slab(mut sc: Scene, under: Face, r: engine.geom.Rect, radius_in: f32, from: f32, thick: f32, edge: f32, token: u32, mat: u32) -> Face {
+    let radius = std.f32.max(std.f32.min(radius_in, r.half_least()), 0.0)
+    let p = engine.mesh.profile(thick, 0.0, edge, 0.0, r.half_least(), sc.mesh.steps())
+    // the outline is the outside of the slab
+    let shift = p.side[0].s
+    for g in mut p.side { g.s -= shift }
+    let obj = sc.object() | under.obj
+    let base = under.z + from
+    sc.mesh.of(under.sheet, obj, token)
+    sc.mesh.mat = mat
+    sc.mesh.sweep(r, radius, base, p.side.view_of())
+    let top = base + thick
+    let inner = engine.mesh.contour(r, radius, p.inward())
+    sc.mesh.of(under.sheet, obj, token)
+    sc.mesh.mat = mat
+    sc.mesh.cut()
+    sc.mesh.face(inner.0, inner.1, top)
+    sc.elem(under.sheet, 4, obj, r, radius, base, top - 0.3 * std.f32.min(edge, thick), NO_HOLE, 0.0, std.f32.max(p.inward(), 1.0))
+    Face { sheet: under.sheet, level: top, z: top, token, obj: under.obj, mat }
+}
+
+fn same(a: engine.lists.Elem, b: engine.lists.Elem) -> bool { a.rect == b.rect && a.rz == b.rz && a.id == b.id }
+
+/// The tiles that name the elements near each place (lists.blood: `tiles`), for the sun and softness of
+/// `light` and a window of `w` by `h`; `in_view`: the part of the plane that needs them (left, top, right,
+/// bottom).
+pub fn Scene.shade(mut sc: Scene, light: engine.light.Light, in_view: [f32; 4], w: f32, h: f32) {
+    sc.shaded.clear()
+    for word in sc.words { sc.shaded.push(word) }
+    engine.lists.tiles(sc.sheets.view_of(), sc.shaded.view_of(), light.sun, light.soft, light.contact_reach, engine.geom.view(w, h, sc.view), in_view, sc.over, sc.over_m, mut sc.boxes, mut sc.elems, mut sc.cells, mut sc.near, mut sc.surfs)
+}
+
+/// Whether the text now stands elsewhere than where the tiles have it.
+pub fn Scene.words_moved(sc: Scene) -> bool {
+    if sc.words.len() != sc.shaded.len() { return true }
+    for i in 0..sc.words.len() {
+        if sc.words[i].sheet != sc.shaded[i].sheet || !same(sc.words[i].e, sc.shaded[i].e) { return true }
+    }
+    false
+}
