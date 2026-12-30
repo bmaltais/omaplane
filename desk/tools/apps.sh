@@ -343,6 +343,7 @@ part_pictures() {
   # of these 300 frames would be 75 MB
   [ $((m1 - m0)) -lt 40000 ] || fail "memory grows with app frames: $m0 -> $m1 kB"
   swaymsg -q '[app_id=omaplane]' kill
+  close_them
   holds "closing the window does not end the program" bash -c "! kill -0 $desk"
   sleep 0.2
   ! kill -0 "$pattern" 2>/dev/null || fail "the app outlived the window"

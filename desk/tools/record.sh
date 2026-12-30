@@ -149,6 +149,13 @@ ours_left() {
   done
   return 1
 }
+# the question a quit asks when app windows are open, answered so that they end too: its left key
+close_them() {
+  sleep 0.5
+  local last
+  last=$(grep '^front:' "$log" | tail -1 || true)
+  [[ "$last" != *'shown true'*'asks [Quit omaplane?]'* ]] || wtype -s 100 -k Left -k Return
+}
 # the colours of two pictures at a point, no channel more than 5 apart
 alike() {
   awk -v a="$(colour "$1" "$3" "$4")" -v b="$(colour "$2" "$3" "$4")" \
@@ -294,6 +301,7 @@ point "to 250 850"
 point down
 point up
 wtype -s 200 -d 30 '/quit the desk' -s 300 -k Return
+close_them
 wait_for '^record: Recording ended, omaplane closed' 1 && say "desk quit while recording: $(probe v stream=duration "$third") s"
 end_desk
 awk -v a="$(probe v stream=duration "$third")" 'BEGIN { exit !(a >= 1) }' || fail "after the desk's end the film is short"
@@ -351,6 +359,8 @@ kill -STOP "$pulse"
 sleep 1
 t0=$(now)
 swaymsg -q '[app_id="omaplane"] kill'
+# a host left by a desk before may have apps: then the desk asks
+close_them
 for _ in $(seq 200); do
   kill -0 "$desk" 2>/dev/null || break
   sleep 0.05

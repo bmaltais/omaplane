@@ -233,6 +233,13 @@ differ() { # picture, picture, crop
   [ -z "${3:-}" ] || crop=(-crop "$3" +repage)
   magick \( "$1" "${crop[@]}" \) \( "$2" "${crop[@]}" \) -alpha off -compose difference -composite -separate -evaluate-sequence max -threshold 0 -format '%[fx:round(mean*w*h)]' info:
 }
+# the card a quit asks with when app windows are open, answered so that the apps end too: its left key, or with
+# the apps served by the desk itself Enter, which quits
+close_them() {
+  await "no question before the quit" front 'asks [Quit omaplane?]'
+  [ -n "${OMAPLANE_HERE:-}" ] || wtype -s 100 -k Left
+  wtype -s 100 -k Return
+}
 alive() {
   kill -0 "$desk" 2>/dev/null || fail "the program ended: $(tail -5 "$dir/desk.log")"
 }
