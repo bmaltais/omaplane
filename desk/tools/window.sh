@@ -39,7 +39,8 @@ checks() {
   declare -A job
   for p in "$@"; do
     mkdir -p "$out/$p/home"
-    nice timeout 100 tools/headless.sh "$here/tools/$check.sh" --in "$out" "$p" >"$out/$p.log" 2>&1 &
+    # its time runs from when it has a session: with a published desk in use they wait their turn (headless.sh)
+    nice tools/headless.sh timeout 100 "$here/tools/$check.sh" --in "$out" "$p" >"$out/$p.log" 2>&1 &
     job[$p]=$!
   done
   for p in "$@"; do

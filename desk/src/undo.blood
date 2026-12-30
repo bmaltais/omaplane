@@ -21,13 +21,7 @@ const ASKED_NS: u64 = 1000000000
 @derive(Copy)
 struct Asked { w: i64, h: i64, at: u64 }
 
-/// Where an app or a thing is on its way from and to (`half` and `q` only for a thing).
-@derive(Copy)
-struct Pose { x: f32, y: f32, half: f32, q: [f32; 4] }
 
-@derive(Copy)
-/// `was`: its outline as it set off; its tray follows the size once it is there.
-struct Glide { id: u32, from: Pose, to: Pose, was: engine.geom.Rect, t: f32 }
 
 /// What was done last: typed or clicked into an app, a press on a window's own bar or rim (nothing done in an
 /// app since), or something else on the plane.
@@ -44,12 +38,10 @@ struct Mark { states: Vec<desk.history.State>, settings: u64, apps: u64, last_id
 
 /// The page's side of the history: what is the plane's and the person's. The gesture under way is the view's
 /// (`Viewer.mark`).
+@derive(Copy)
 struct Past {
-    history: desk.history.History = desk.history.History {}
     /// The last thing done, as far as a key that apps and the plane both use asks.
     last: Last = .Plane
-    /// What is still on its way back to where it was.
-    glides: Vec<Glide> = []
 }
 
 /// The size an app's window is taken to have: what was just asked of it, else what it has.
@@ -74,12 +66,12 @@ fn Page.shot(p: Page) -> Vec<desk.history.State> {
         let on = p.plane.maxed(s.id)
         out.push(.Maximised { id: s.id, on, framed: on && s.maxed is .Some(m) && m.framed })
     }
-    for o in p.plane.objects {
+    for o in p.plane.space.objects {
         let at = o.at
         let size: [f32; 2] = [2.0 * o.half, 2.0 * o.half]
         // what a window's app adds: its size, the one asked of it while it has not answered
         if p.plane.slab_index(o.id) is .Some(i) {
-            let corner = p.plane.corner(o.id)
+            let corner = p.plane.space.corner(o.id)
             // the large one's size is the one it goes back to
             let has = if p.plane.slabs[i].maxed is .Some(_) { p.plane.slabs[i].home() } else { size_of(p.plane.slabs[i], now) }
             // resized from the left or the top, the other edge stays, whether the app has answered or not
@@ -92,7 +84,7 @@ fn Page.shot(p: Page) -> Vec<desk.history.State> {
             let r = o.outline()
             size = [r.w, r.h]
         }
-        out.push(.Object { group: p.plane.group_of(o.id), tint: o.tint, named: o.named, id: o.id, at, size, floats: o.floats, lifted: o.lifted, gone: o.gone, used: o.used, parked: o.parked() })
+        out.push(.Object { group: p.plane.space.group_of(o.id), tint: o.tint, named: o.named, id: o.id, at, size, floats: o.floats, lifted: o.lifted, gone: o.gone, used: o.used, parked: o.parked() })
     }
     for t in p.plane.things {
         out.push(.Turned { id: t.id, by_hand: t.state.turns, q: t.state.turned })
@@ -107,7 +99,7 @@ fn Page.shot(p: Page) -> Vec<desk.history.State> {
 
 fn Page.mark(mut p: Page) -> Mark {
     p.land()
-    Mark { states: p.shot(), settings: p.settings.steps, apps: p.plane.slabs.len() + p.plane.things.len(), last_id: p.plane.last_id }
+    Mark { states: p.shot(), settings: p.settings.steps, apps: p.plane.slabs.len() + p.plane.things.len(), last_id: p.plane.space.last_id }
 }
 
 /// A tray made while a gesture is held is new to that gesture's mark too, so that its step takes it away again.
@@ -126,7 +118,7 @@ fn Page.note(mut p: Page, mark: Mark, run: str, glide: f32) -> bool {
     let view = p.v.key
     if inside != 0 && mark.states.any({ s => s is .Inside { of, id: was } && of == view && was == inside }) { changes.retain { c => !(c.before is .View { .. }) } }
     // the view following an app that came or went meanwhile is not something done
-    if mark.apps != p.plane.slabs.len() + p.plane.things.len() || mark.last_id != p.plane.last_id {
+    if mark.apps != p.plane.slabs.len() + p.plane.things.len() || mark.last_id != p.plane.space.last_id {
         changes.retain { c => !(c.before is .View { .. }) }
     }
     let settings: u64 = if p.settings.steps > mark.settings { p.settings.steps - mark.settings } else { 0u64 }
@@ -136,13 +128,13 @@ fn Page.note(mut p: Page, mark: Mark, run: str, glide: f32) -> bool {
     let cancelled = false
     let kept = settings
     // a run of one key on a setting is one step of the editor's too
-    if settings == 1 && p.past.history.joins(run, now, view) && p.past.history.last_settings() == 1 {
+    if settings == 1 && p.plane.space.history.joins(run, now, view) && p.plane.space.history.last_settings() == 1 {
         cancelled = !p.settings.join()
         kept = 0
     }
     // another move ends the editor's run, so that it cannot join a step before this one
     if settings == 0 { p.settings.break_run() }
-    p.past.history.add(desk.history.Step { view, changes, settings: kept, seconds, run: run.clone(), at: now }, cancelled)
+    p.plane.space.history.add(desk.history.Step { view, changes, settings: kept, seconds, run: run.clone(), at: now }, cancelled)
     p.past.on_plane()
     true
 }
@@ -171,7 +163,7 @@ fn run_of(verb: desk.act.Verb, c: desk.act.Call) -> str {
 /// as a whole.
 fn Page.recorded(mut p: Page, verb: desk.act.Verb, c: desk.act.Call) -> desk.act.Answer needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
     // one the desk keeps on hand is closed and opened by a step, as other apps are not
-    let stays = (verb == .AppStart && p.on_hand(c.text("what") ?? "").is_some()) || (verb == .AppClose && p.meant(c) is .Ok(id) && p.plane.object(id).hides)
+    let stays = (verb == .AppStart && p.on_hand(c.text("what") ?? "").is_some()) || (verb == .AppClose && p.meant(c) is .Ok(id) && p.plane.space.object(id).hides)
     if p.v.mark.is_some() || !(records(verb) || stays) { return p.perform(verb, c) }
     let run = run_of(verb, c)
     // a step of the focused dial: of that one
@@ -198,8 +190,8 @@ fn Page.let_go(mut p: Page, by: u32) {
 /// The steps the settings have already (from the command line) are the history's first.
 fn Page.seed_history(mut p: Page) {
     let depth = p.settings.depth()
-    for _ in 0..depth.0 { p.past.history.add(desk.history.Step { settings: 1 }, false) }
-    for _ in 0..depth.1 { p.past.history.keep(false, desk.history.Step { settings: 1 }) }
+    for _ in 0..depth.0 { p.plane.space.history.add(desk.history.Step { settings: 1 }, false) }
+    for _ in 0..depth.1 { p.plane.space.history.keep(false, desk.history.Step { settings: 1 }) }
 }
 
 /// An event of the window, before anything is done with it.
@@ -252,7 +244,7 @@ fn Page.over_ground(p: Page) -> bool {
 /// pointer over bare ground, when the last thing done was done to the plane; Delete as ask.blood says.
 fn Page.plane_takes(p: Page, key: u32, mods: u32) -> bool {
     if key == outside.XK_DELETE { return mods & (outside.SHIFT | outside.CTRL | outside.ALT | outside.SUPER) == 0 && p.delete_goes() != .App }
-    (key == 122 || key == 90) && mods & outside.CTRL != 0 && mods & outside.SUPER == 0 && p.past.last != .App && (p.past.history.can(false, p.v.key) || p.past.history.can(true, p.v.key)) && p.over_ground()
+    (key == 122 || key == 90) && mods & outside.CTRL != 0 && mods & outside.SUPER == 0 && p.past.last != .App && (p.plane.space.history.can(false, p.v.key) || p.plane.space.history.can(true, p.v.key)) && p.over_ground()
 }
 
 /// `undo`, or with `again` `redo`: the last step that has something left to do, shown where it can be seen.
@@ -263,7 +255,7 @@ fn Page.step_back(mut p: Page, again: bool) -> desk.act.Answer needs { host.wire
     p.land()
     let answer = desk.act.no(if again { "there is nothing to do again" } else { "there is nothing to undo" })
     while true {
-        let taken = p.past.history.take(again, p.v.key)
+        let taken = p.plane.space.history.take(again, p.v.key)
         let .Some(step) = move taken else { break }
         let targets = desk.history.targets(step.changes, p.shot(), again)
         let settings: u64 = 0
@@ -277,7 +269,7 @@ fn Page.step_back(mut p: Page, again: bool) -> desk.act.Answer needs { host.wire
         step.settings = settings
         if targets.is_empty() && settings == 0 { continue }
         p.put_back(targets, step.seconds)
-        p.past.history.keep(again, move step)
+        p.plane.space.history.keep(again, move step)
         p.past.on_plane()
         answer = desk.act.done()
         // the one takes back the other
@@ -311,7 +303,7 @@ fn Page.put_back(mut p: Page, targets: [desk.history.State], seconds: f32) needs
             }
         }
     }
-    for id in p.plane.be_as(targets) { p.came_or_went(id) }
+    for id in p.plane.space.be_as(targets) { p.came_or_went(id) }
     // one that is minimised again hears no key
     p.settle_hands()
     // what this step puts back stood clear of one another as it was: none is in another's way
@@ -323,7 +315,7 @@ fn Page.put_back(mut p: Page, targets: [desk.history.State], seconds: f32) needs
     for t in targets {
         match t {
             .Object { id, at, size, gone, .. } => {
-                if object_index(p.plane.objects, id).is_none() { continue }
+                if object_index(p.plane.space.objects, id).is_none() { continue }
                 p.put_object(id, at, size, moving)
                 if !gone && shown == 0 { shown = id }
             }
@@ -341,8 +333,8 @@ fn Page.put_back(mut p: Page, targets: [desk.history.State], seconds: f32) needs
         }
     }
     for id in moving {
-        p.plane.gather_in(id, moving)
-        p.plane.clear_under(id, moving)
+        p.plane.space.gather_in(id, moving)
+        p.plane.space.clear_under(id, moving)
         p.redraw(id)
     }
     if view is .Some(stop) && !stepped {
@@ -367,9 +359,9 @@ fn Page.put_object(mut p: Page, id: u32, at: [f32; 2], size: [f32; 2], moving: V
         }
     }
     p.plane.unpin(id)
-    if p.plane.object(id).mat {
+    if p.plane.space.object(id).mat {
         // a tray and what goes with it are all put back by their own states
-        p.plane.put(p.plane.object(id).covering(engine.geom.rect(at[0], at[1], size[0], size[1])))
+        p.plane.space.put(p.plane.space.object(id).covering(engine.geom.rect(at[0], at[1], size[0], size[1])))
         p.redraw(id)
         return
     }
@@ -390,14 +382,14 @@ fn Page.fill_with(mut p: Page, id: u32) needs { host.wire.Wire, host.wire.Server
 
 /// How object `id` is: its place, and a thing's size and turn.
 fn Page.pose_of(p: Page, id: u32) -> Pose {
-    let o = p.plane.object(id)
+    let o = p.plane.space.object(id)
     let q: [f32; 4] = if p.plane.thing_index(id) is .Some(i) { p.plane.things[i].state.turned } else { [0.0, 0.0, 0.0, 1.0] }
     Pose { x: o.at[0], y: o.at[1], half: o.half, q }
 }
 
 /// Where it is going, if it is on its way, else where it is.
 fn Page.headed(p: Page, id: u32) -> Pose {
-    for g in p.past.glides { if g.id == id { return g.to } }
+    for g in p.plane.space.glides { if g.id == id { return g.to } }
     p.pose_of(id)
 }
 
@@ -435,7 +427,7 @@ fn Page.show_put(mut p: Page, id: u32) needs { host.wire.Wire, host.wire.Server,
     if p.plane.thing_index(id) is .Some(_) { let _ = p.restore_large() } else { p.uncover(id) }
     if p.v.of_plane.is_large(id) { return }
     let going = p.headed(id)
-    let o = p.plane.object(id)
+    let o = p.plane.space.object(id)
     o.at = [going.x, going.y]
     let x = o.outline().cx()
     let y = o.outline().cy()
@@ -451,26 +443,26 @@ fn Page.show_put(mut p: Page, id: u32) needs { host.wire.Wire, host.wire.Server,
 
 /// Sets an object as `at` says.
 fn Page.pose(mut p: Page, id: u32, at: Pose) {
-    if object_index(p.plane.objects, id).is_none() { return }
-    let o = p.plane.object(id).sized(at.half)
+    if object_index(p.plane.space.objects, id).is_none() { return }
+    let o = p.plane.space.object(id).sized(at.half)
     // one that lies is on whole units, so that a pixel of an app stays one of the screen
     o.at = if o.stands { [at.x, at.y] } else { [std.f32.round(at.x), std.f32.round(at.y)] }
-    p.plane.put(o)
+    p.plane.space.put(o)
     if p.plane.thing_index(id) is .Some(i) { p.plane.things[i].state.turned = at.q }
     p.redraw(id)
 }
 
 /// Glides an app or a thing to `to`; with reduced motion it is there at once.
 fn Page.glide(mut p: Page, id: u32, from: Pose, to: Pose) {
-    let was = p.plane.object(id).outline()
-    for g in p.past.glides { if g.id == id { was = g.was } }
-    p.past.glides.retain { g => g.id != id }
+    let was = p.plane.space.object(id).outline()
+    for g in p.plane.space.glides { if g.id == id { was = g.was } }
+    p.plane.space.glides.retain { g => g.id != id }
     if p.v.anim.reduced {
         p.pose(id, to)
         p.landed(id, was)
         return
     }
-    p.past.glides.push(Glide { id, from, to, was, t: 0.0 })
+    p.plane.space.glides.push(Glide { id, from, to, was, t: 0.0 })
     // a first picture, and the layout for a change of size
     p.pose(id, from)
     p.bind_glides()
@@ -479,22 +471,22 @@ fn Page.glide(mut p: Page, id: u32, from: Pose, to: Pose) {
 /// Where the gliding ones are going, for the plane to keep newcomers off.
 fn Page.bind_glides(mut p: Page) {
     let out: Vec<(u32, engine.geom.Rect)> = []
-    for g in p.past.glides {
-        let o = p.plane.object(g.id).sized(g.to.half)
+    for g in p.plane.space.glides {
+        let o = p.plane.space.object(g.id).sized(g.to.half)
         o.at = [g.to.x, g.to.y]
         out.push((g.id, o.outline()))
     }
-    p.plane.bound = move out
+    p.plane.space.bound = move out
 }
 
 fn between(a: f32, b: f32, e: f32) -> f32 { a + (b - a) * e }
 
 /// Moves what glides on by `dt` seconds.
 fn Page.step_glides(mut p: Page, dt: f32) {
-    if p.past.glides.is_empty() { return }
-    for i in 0..p.past.glides.len() {
-        p.past.glides[i].t = std.f32.min(p.past.glides[i].t + dt / GLIDE, 1.0)
-        let g = p.past.glides[i]
+    if p.plane.space.glides.is_empty() { return }
+    for i in 0..p.plane.space.glides.len() {
+        p.plane.space.glides[i].t = std.f32.min(p.plane.space.glides[i].t + dt / GLIDE, 1.0)
+        let g = p.plane.space.glides[i]
         let e = g.t * g.t * (3.0 - 2.0 * g.t)
         // the shorter way round between the two turns
         let dot = g.from.q[0] * g.to.q[0] + g.from.q[1] * g.to.q[1] + g.from.q[2] * g.to.q[2] + g.from.q[3] * g.to.q[3]
@@ -507,34 +499,34 @@ fn Page.step_glides(mut p: Page, dt: f32) {
         p.pose(g.id, at)
         if g.t >= 1.0 { p.landed(g.id, g.was) }
     }
-    p.past.glides.retain { g => g.t < 1.0 }
+    p.plane.space.glides.retain { g => g.t < 1.0 }
     p.bind_glides()
 }
 
 /// What glides is where it goes, now.
 fn Page.land(mut p: Page) {
-    for g in std.mem.take(mut p.past.glides) {
+    for g in std.mem.take(mut p.plane.space.glides) {
         p.pose(g.id, g.to)
         p.landed(g.id, g.was)
     }
-    p.plane.bound.clear()
+    p.plane.space.bound.clear()
 }
 
 /// What has been put back keeps the rule of trays, as one let go of does: a member is on its tray (one that found
 /// its place taken may have gone where that is not), another is on none (one may have grown under it meanwhile).
 fn Page.landed(mut p: Page, id: u32, was: engine.geom.Rect) {
-    p.plane.bound.retain { b => b.0 != id }
-    let g = p.plane.group_of(id)
-    let o = p.plane.object(id)
+    p.plane.space.bound.retain { b => b.0 != id }
+    let g = p.plane.space.group_of(id)
+    let o = p.plane.space.object(id)
     // a closed one is nowhere: there is nothing to hold or set off
     if o.gone { return }
     if g != 0 {
         // of the way there only its new size matters to the tray: where it is now is what was put back
         let now = o.outline()
-        p.plane.follow(id, engine.geom.rect(now.x, now.y, was.w, was.h))
-        if p.plane.off_tray(g, id) { p.plane.keep_in(g, id) }
+        p.plane.space.follow(id, engine.geom.rect(now.x, now.y, was.w, was.h))
+        if p.plane.space.off_tray(g, id) { p.plane.space.keep_in(g, id) }
     } else if !o.floats && !o.stands && !p.v.of_plane.is_large(id) {
-        p.plane.keep_off(id)
+        p.plane.space.keep_off(id)
     } else {
         return
     }

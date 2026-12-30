@@ -890,8 +890,10 @@ compositor outside is another: [`../outside/README.md`](../outside/README.md).
 | `tools/shells.sh`, `end-shells.sh` | their window check, with what is started inside; ending a check's shells |
 | `src/listing.blood`, `note.blood` | what is on the plane, as data; the words on an empty slab |
 | `src/input.blood`, `live.blood` | keys and pointer; the window's loop, which also waits for the apps |
+| `src/space.blood` | the space (`Plane.space`): the objects and all that is true of them whatever apps there are; it uses nothing of the program above it |
 | `src/object.blood`, `on_the_plane.blood` | the rules of what is on the plane, one object for all (heights, room, riders); the stored list, what each object says of itself (its card), and what is done to any of them (take, move, let go, lift, place, close) |
-| `src/keeping.blood` | what is kept of the objects over a restart; reading and writing the settings' file |
+| `src/made.blood` | what each kind of object is made of; what needs both the space and the apps (a window's size, its card) |
+| `src/plane_file.blood`, `keeping.blood` | the plane's file: what the space writes of the objects and reads back; when it is written, what of a line is the apps' or a setting's, and the settings' file |
 | `src/pick.blood`, `hands.blood` | the one ray against every object; what the part it meets does, for the pointer |
 | `src/float.blood`, `lift.blood` | floating apps: the trade of places and the stop at a neighbour; lifting and dropping |
 | `src/console_app.blood` | the console as an app: select, move, float, close, its actions, what is kept of it |

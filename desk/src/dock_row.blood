@@ -54,14 +54,14 @@ fn Page.dock_open(p: Page) -> Vec<desk.dock.Open> {
     let out: Vec<desk.dock.Open> = []
     for a in p.open_apps() {
         let coming = p.plane.coming_index(a.id)
-        let o = p.plane.object(a.id)
+        let o = p.plane.space.object(a.id)
         // a group is no app: the dock has none
         if coming is .None && (o.gone || o.mat) { continue }
         let slab: Option<Slab> = if coming is .Some(k) { .Some(p.plane.coming[k].clone()) } else if p.plane.slab_index(a.id) is .Some(i) { .Some(p.plane.slabs[i].clone()) } else { .None }
-        let card = p.plane.card(a.id)
+        let card = p.plane.space.card(a.id)
         let starting = false
         let asks = false
-        let parked = p.plane.object(a.id).parked()
+        let parked = p.plane.space.object(a.id).parked()
         let program: str = ""
         if slab is .Some(s) {
             starting = s.win == 0 && s.phase == .Starting
@@ -98,8 +98,8 @@ fn Page.dock_gather(mut p: Page) {
     // a kept app that is not open is as installed, or as the object it was (a closed one keeps its card)
     for it in mut items {
         if !it.open.is_empty() { continue }
-        for c in p.plane.cards { if c.app_id == it.key { it.sign = c.sign.clone() } }
-        if p.plane.cards.is_empty() && it.key == console_card().app_id { it.sign = console_card().sign }
+        for c in p.plane.space.cards { if !c.window && c.app_id == it.key { it.sign = c.sign.clone() } }
+        if !p.plane.space.cards.any({ c => !c.window }) && it.key == console_card().app_id { it.sign = console_card().sign }
         if p.plane.launchers.is_empty() { continue }
         if p.plane.launchers[0].place(it.key) is .Some(i) {
             it.name = p.plane.launchers[0].apps[i].name.clone()
@@ -128,7 +128,7 @@ fn Page.dock_find(p: Page, name: str) -> Option<u64> {
 
 /// A key's app, or an installed app that has none.
 fn Page.dock_item(p: Page, name: str) -> Option<desk.dock.Item> {
-    if p.plane.named(name) is .Some(g) && p.plane.is_group(g) { return .Some(p.tray_item(g)) }
+    if p.plane.space.named(name) is .Some(g) && p.plane.space.is_group(g) { return .Some(p.tray_item(g)) }
     if p.dock_find(name) is .Some(i) { return .Some(p.v.dock.items[i].clone()) }
     if p.plane.launchers.is_empty() { return .None }
     let .Some(i) = p.plane.launchers[0].place(name) else { return .None }
@@ -184,7 +184,7 @@ fn Page.row_mind(mut p: Page, at: engine.geom.Rect) {
 
 /// The key `name` (an app, or an object on the plane) stands for.
 fn Page.target_of(p: Page, name: str) -> Option<u64> {
-    let object = p.plane.named(name)
+    let object = p.plane.space.named(name)
     for i in 0..p.v.dock.targets.len() {
         let t = p.v.dock.targets[i].clone()
         if t.item.key == name || t.item.name == name || t.item.key == "$name.desktop" { return .Some(i) }
@@ -231,7 +231,7 @@ fn Page.dock_in_use(p: Page) -> u32 {
 /// Opens one more of key `i`'s app, as the search starts one: its window gets the keys when it comes.
 fn Page.dock_open_one(mut p: Page, it: desk.dock.Item) -> desk.act.Answer needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
     if it.start.is_empty() { return desk.act.no("nothing is known that opens ${it.name}") }
-    let last = p.plane.last_id
+    let last = p.plane.space.last_id
     let checked: Result<(desk.act.Verb, desk.act.Call), str> = match desk.act.parse(p.actions, it.start) {
         .Ok(call) => desk.act.check(p.actions, call)
         .Err(why) => .Err(why)
@@ -239,7 +239,7 @@ fn Page.dock_open_one(mut p: Page, it: desk.dock.Item) -> desk.act.Answer needs 
     match move checked {
         .Ok(got) => {
             let answer = p.perform(got.0, got.1)
-            if answer.done && p.plane.last_id != last && p.plane.coming_index(p.plane.last_id) is .Some(_) { p.want(p.plane.last_id, .Seen) }
+            if answer.done && p.plane.space.last_id != last && p.plane.coming_index(p.plane.space.last_id) is .Some(_) { p.want(p.plane.space.last_id, .Seen) }
             answer
         }
         .Err(why) => desk.act.no(why)
@@ -254,7 +254,7 @@ fn Page.dock_press(mut p: Page, it: desk.dock.Item) -> desk.act.Answer needs { h
     match desk.dock.press(it, p.dock_in_use(), seen) {
         .Start => p.dock_open_one(it)
         .Go(id) => {
-            let answer = p.perform(.AppGo, desk.act.call("app.go").word("app", p.plane.card(id).name))
+            let answer = p.perform(.AppGo, desk.act.call("app.go").word("app", p.plane.space.card(id).name))
             p.v.dock.went = .Some((id, p.v.camera.to))
             answer
         }
@@ -300,7 +300,7 @@ fn Page.dock_action(mut p: Page, verb: desk.act.Verb, c: desk.act.Call) -> desk.
     let name: str = c.text("app") ?? ""
     let .Some(it) = p.dock_item(name) else { return desk.act.no("there is no app '$name' in the dock") }
     // an object's name means that one of its app
-    if p.plane.named(name) is .Some(id) { it = it.only(id) }
+    if p.plane.space.named(name) is .Some(id) { it = it.only(id) }
     match verb {
         .DockPress => p.dock_press(it)
         .DockNew => p.dock_open_one(it)
@@ -347,7 +347,7 @@ fn Page.dock_take_keys(mut p: Page, on: bool) -> desk.act.Answer needs { host.wi
 fn Page.dock_menu(mut p: Page, key: str, choose: bool) needs { host.wire.Wire, host.wire.Server, engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
     p.dock_gather()
     let .Some(it) = p.dock_item(key) else { return }
-    if p.plane.named(key) is .Some(id) { it = it.only(id) }
+    if p.plane.space.named(key) is .Some(id) { it = it.only(id) }
     let x = if p.target_of(key) is .Some(i) { p.v.dock.targets[i].r.cx() } else { p.v.hud.trays[desk.hud.DOCK].panel.cx() }
     p.v.dock.menu_of = key.clone()
     p.tray_menu(move it, key, choose, x, p.v.hud.trays[desk.hud.DOCK].panel, p.v.hud.trays[desk.hud.DOCK].place)
@@ -361,10 +361,10 @@ fn Page.tray_menu(mut p: Page, move it: desk.dock.Item, key: str, choose: bool, 
     let rows: Vec<desk.scene.MenuRow> = []
     for o in it.open {
         let id = o.0
-        let title: str = if o.1.is_empty() { p.plane.card(id).name.clone() } else { o.1.clone() }
+        let title: str = if o.1.is_empty() { p.plane.space.card(id).name.clone() } else { o.1.clone() }
         // among several the minimised one is told, or two of one title could not be told apart
-        if several && p.plane.object(id).parked() { title = "$title · minimised" }
-        let name: str = p.plane.card(id).name.clone()
+        if several && p.plane.space.object(id).parked() { title = "$title · minimised" }
+        let name: str = p.plane.space.card(id).name.clone()
         if choose {
             rows.push(desk.scene.row(0, title, desk.act.call("app.go").word("app", name)))
         } else if p.plane.coming_index(id) is .None {
