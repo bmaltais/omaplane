@@ -1,0 +1,190 @@
+/// Our windows on the outer desktop: a list, each with a number of its own that is never given again. Every
+/// event of a window carries its number, found from the object or the surface the protocol names.
+namespace desk.ffi
+
+/// The window `Win.open` makes, which the calls without a number are of.
+pub const FIRST: u32 = 1
+
+/// One window: a surface and its xdg toplevel.
+@derive(Copy)
+struct OuterWindow {
+    n: u32 = 0
+    surface: u64 = 0
+    xdg: u64 = 0
+    toplevel: u64 = 0
+    /// The frame asked for that has not come (0: none).
+    callback: u64 = 0
+    w: u32 = 0
+    h: u32 = 0
+    configured: bool = false
+    /// The largest scale of the screens it is on.
+    scale: i32 = 1
+}
+
+struct Windows {
+    list: Vec<OuterWindow> = []
+    /// The highest number given.
+    made: u32 = 0
+    /// Which window has the pointer and which the keys (0: none of ours).
+    pointer: u32 = 0
+    keys: u32 = 0
+    /// Which surface is on which screen: a window's number and the screen's `wl_output`.
+    on: Vec<(u32, u64)> = []
+}
+
+/// Takes `window` in and gives it its number.
+priv fn add_to(mut s: Windows, window: OuterWindow) -> u32 {
+    s.made += 1
+    s.list.push(OuterWindow { n: s.made, ..window })
+    s.made
+}
+
+/// Where window `n` is in the list.
+priv fn numbered(s: Windows, n: u32) -> Option<u64> {
+    for i in 0..s.list.len() { if s.list[i].n == n { return .Some(i) } }
+    .None
+}
+
+/// The number of the window that `proxy` belongs to: its surface, xdg surface, toplevel or frame callback
+/// (0: of none).
+priv fn owner_of(s: Windows, proxy: u64) -> u32 {
+    if proxy == 0 { return 0 }
+    for x in s.list {
+        if x.surface == proxy || x.xdg == proxy || x.toplevel == proxy || x.callback == proxy { return x.n }
+    }
+    0
+}
+
+/// wl_pointer.enter: the window of `surface` has the pointer; its number (0: not ours, and nothing changes).
+priv fn pointer_in(mut s: Windows, surface: u64) -> u32 {
+    let n = owner_of(s, surface)
+    if n != 0 { s.pointer = n }
+    n
+}
+
+/// wl_pointer.leave: the number of the window that had the pointer, when `surface` is its (0: not).
+priv fn pointer_out(mut s: Windows, surface: u64) -> u32 {
+    let n = owner_of(s, surface)
+    if n == 0 || n != s.pointer { return 0 }
+    s.pointer = 0
+    n
+}
+
+/// wl_keyboard.enter.
+priv fn keys_in(mut s: Windows, surface: u64) { s.keys = owner_of(s, surface) }
+
+/// wl_keyboard.leave: the number of the window that had the keys, when `surface` is its (0: not).
+priv fn keys_out(mut s: Windows, surface: u64) -> u32 {
+    let n = owner_of(s, surface)
+    if n == 0 || n != s.keys { return 0 }
+    s.keys = 0
+    n
+}
+
+/// wl_surface.enter and leave: window `n` is on `screen` (its `wl_output`), or no longer.
+priv fn seen_on(mut s: Windows, n: u32, screen: u64, there: bool) {
+    s.on.retain { o => o.0 != n || o.1 != screen }
+    if there { s.on.push((n, screen)) }
+}
+
+/// The largest scale of the screens window `n` is on (0: on none).
+priv fn scale_on(s: Windows, n: u32, screens: Screens) -> i32 {
+    let scale: i32 = 0
+    for o in s.on {
+        if o.0 == n && screen_at(screens, o.1) is .Some(k) { scale = std.num.max(scale, screens.list[k].scale) }
+    }
+    scale
+}
+
+/// Takes window `n` out; what it was, when it was there.
+priv fn remove_from(mut s: Windows, n: u32) -> Option<OuterWindow> {
+    let .Some(i) = numbered(s, n) else { return .None }
+    let gone = s.list[i]
+    s.list.retain { x => x.n != n }
+    s.on.retain { o => o.0 != n }
+    if s.pointer == n { s.pointer = 0 }
+    if s.keys == n { s.keys = 0 }
+    .Some(gone)
+}
+
+/// A new window, committed: its `SIZE` event says when it can be drawn to. `full`: full screen on the
+/// `wl_output` `screen` (0: on whichever).
+fn Wayland.add_window(mut w: Wayland, win: u64, width: u32, height: u32, screen: u64, full: bool) -> u32 needs { Wl, WlTables } {
+    let surface = request(w.compositor, 0, WlTables.surface().raw(), [0u64])
+    listen(surface, SURFACE, win)
+    let xdg = request(w.wm_base, 2, w.xdg.surface, [0u64, surface])
+    listen(xdg, XDG_SURFACE, win)
+    let toplevel = request(xdg, 1, w.xdg.toplevel, [0u64])
+    listen(toplevel, TOPLEVEL, win)
+    let _ = request(toplevel, 2, 0, [c"omaplane".as_ptr()])
+    let _ = request(toplevel, 3, 0, [c"omaplane".as_ptr()])
+    // set_fullscreen, before the first commit
+    if full { let _ = request(toplevel, 11, 0, [screen]) }
+    // wl_surface.commit
+    let _ = request(surface, 6, 0, [0u64])
+    add_to(mut w.windows, OuterWindow { surface, xdg, toplevel, w: width, h: height })
+}
+
+/// Closes window `n`. Whatever draws to its surface must be done with it. Events of it still in the queue
+/// keep its number, which no other window gets.
+fn Wayland.close_window(mut w: Wayland, n: u32) needs { Wl } {
+    if w.windows.keys == n && n != 0 {
+        // the keys held are let go
+        w.held = 0
+        w.push_on(n, KEYS_GONE, 0, 0.0, 0.0)
+    }
+    if w.windows.pointer == n && n != 0 { w.outer.serial = 0 }
+    let .Some(gone) = remove_from(mut w.windows, n) else { return }
+    if gone.callback != 0 { Wl.destroy(gone.callback) }
+    // the toplevel, its xdg surface, the surface
+    for object in [gone.toplevel, gone.xdg, gone.surface] {
+        let _ = request(object, 0, 0, [])
+        Wl.destroy(object)
+    }
+}
+
+/// Finds each window's scale again, and tells of those that changed (`SCALE`).
+fn Wayland.rescale(mut w: Wayland) {
+    for i in 0..w.windows.list.len() {
+        let n = w.windows.list[i].n
+        let scale = scale_on(w.windows, n, w.screens)
+        // on no screen, it keeps the last
+        if scale == 0 || scale == w.windows.list[i].scale { continue }
+        w.windows.list[i].scale = scale
+        w.push_on(n, SCALE, scale.to_u32(), 0.0, 0.0)
+    }
+}
+
+/// wl_surface.enter and leave: the screens a window is seen on.
+fn Wayland.surface_event(mut w: Wayland, proxy: u64, opcode: u32, args: std.ffi.Ptr<u64>) needs { std.Unsafe } {
+    let n = owner_of(w.windows, proxy)
+    if n == 0 || opcode > 1 { return }
+    seen_on(mut w.windows, n, word(args, 0), opcode == 0)
+    w.rescale()
+}
+
+/// A plain grey picture for window `n` (`shade` 0: nothing new), and a commit, for the checks of windows,
+/// which have no card.
+fn Wayland.paint_window(mut w: Wayland, n: u32, shade: u8) needs { Wl, Shared, ShmTables } {
+    let .Some(i) = numbered(w.windows, n) else { return }
+    let window = w.windows.list[i]
+    if shade != 0 && w.outer.shm != 0 && window.w > 0 {
+        let stride = window.w.to_u64() * 4
+        let size = stride * window.h.to_u64()
+        let fd = Shared.memfd(c"omaplane-check", 1u32)
+        if fd < 0 { return }
+        let pixels = Vec.filled(size, shade)
+        if Shared.ftruncate(fd, size.to_i64()) == 0 && Shared.write(fd, pixels, size) == size.to_i64() {
+            // XRGB8888 is 1; the buffer is left to the end of the program
+            let pool = request(w.outer.shm, 0, ShmTables.pool().raw(), [0u64, fd.to_u32().to_u64(), size])
+            let buffer = request(pool, 0, ShmTables.buffer().raw(), [0u64, 0u64, window.w.to_u64(), window.h.to_u64(), stride, 1u64])
+            let _ = request(pool, 1, 0, [])
+            Wl.destroy(pool)
+            let _ = request(window.surface, 1, 0, [buffer, 0u64, 0u64])
+            let _ = request(window.surface, 2, 0, [0u64, 0u64, window.w.to_u64(), window.h.to_u64()])
+        }
+        let _ = Wl.flush(w.display)
+        let _ = Shared.close(fd)
+    }
+    let _ = request(window.surface, 6, 0, [])
+}
