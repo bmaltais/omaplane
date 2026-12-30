@@ -309,8 +309,7 @@ with no token, a good one, one of a client without the keys and a used one (`too
   keyboard made every key another.
 - Words are version 2: a desk and a host of 3.3a refuse each other.
 - **Limits:** a desk that reads a picture again by itself (its card was full) does not mark the file busy, so that
-  one picture can be half until the app draws there again. An app that destroys an owed buffer keeps the older
-  picture.
+  one picture can be half until the app draws there again. (An app that destroys an owed buffer is mended in 3.3c.)
 
 **Tried** (`tools/apart.sh`, about 70 s): foot typed into, scrolled by the wheel, resized by a corner, maximised,
 full screen, the same text in a new desk after SIGKILL, closed by its button; a GTK menu; card and shared memory
@@ -347,10 +346,13 @@ Words are version 3.
 - **A refused card buffer:** `Refused`, and the host ends that app.
 - **A file the card had no room for** is named in `Got` (`keep`): the host does not write it until a later `Got`
   leaves it out.
-- **Still a limit:** an app that destroys a buffer whose copy is owed keeps the older picture. The protocol lets it
-  (`wl_surface.attach`: destroying before `release` is allowed while the storage is not re-used), so the newest
-  could be asked for: it needs a destroy listener on the `wl_shm` buffer, which is libwayland's own resource and
-  tells us nothing today.
+- **A buffer destroyed while its copy is owed** (the protocol allows it) is copied into the host's own memory as it
+  goes (a destroy listener on libwayland's `wl_shm` buffer), and into the file once the desk has read past it.
+- **A replaced card buffer** is not given back while the desk was last told to show it (its window waits for a
+  file). A desk that is gone takes its apps' pending calls to the front and to be moved with it. A host that is
+  gone leaves nothing of its apps' offered outside. A pointer's picture over 1024 a side is the arrow.
+- **Known, not mended:** an app and the desktop outside copying at the same moment can each come to believe the
+  other holds the selection, until the next copy.
 
 **Tried:** `desk/tools/clip.sh` (now with drag, a drag called off by Esc and by the desk's death, and a successor's
 offers) and `desk/tools/card.sh`, both with and without the host (`OMAPLANE_APART=1`, `tools/window.sh`);

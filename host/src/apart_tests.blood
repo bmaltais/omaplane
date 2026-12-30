@@ -1,0 +1,203 @@
+/// What a host in a process of its own says and a desk takes: two `Host`s and the socket between them, with no
+/// Wayland app and no card. An app's picture is one kept after its buffer was destroyed, so nothing is asked of
+/// libwayland.
+namespace host.core
+
+fn bare() -> Host {
+    let boxes = host.wire.Boxes { state: 0u64, gone: std.hot.box_new(host.wire.Gone { ids: [] }) }
+    Host.new(boxes, 0u64, "keys")
+}
+
+/// A surface of window `win` (0: of none), with `under` on it.
+fn surface(mut h: Host, id: u64, win: u32, under: u64) {
+    let stack: Vec<u64> = [0u64]
+    if under != 0 { stack.push(under) }
+    h.surfaces.push(Surface { id, client: 1u64, pending: Pending {}, picture: Picture {}, held: Picture {}, stack: stack.clone(), order: move stack })
+    if win != 0 { h.windows.push(Window { win, surface: id, xdg: 0u64, toplevel: 0u64, mapped: true }) }
+    h.next_id = std.num.max(h.next_id, id + 1)
+}
+
+/// The app of surface `id` commits `w` by `height` pixels of shared memory.
+fn drew(mut h: Host, id: u64, w: u64, height: u64) needs { host.wire.Wire } {
+    let .Some(s) = h.surface_index(id) else { return }
+    h.show(id, false, Picture { w, h: height, file: id })
+    h.surfaces[s].share.owed = .Some(Owed { wl: 0, res: 0, rects: [], held: false, kept: Vec.filled(w * height * 4, 7u8) })
+    h.share_copy(s)
+}
+
+/// A host, what it knows of its desk, and the desk's mirror.
+fn linked() -> (Host, Told, Host) needs { host.wire.SockC, std.Unsafe } {
+    let pair = host.wire.sock_pair()
+    let desk = bare()
+    desk.mirror_of(pair.1)
+    let h = bare()
+    h.apart = true
+    (h, Told { fd: pair.0, greeted: true }, desk)
+}
+
+/// The host says what is new and the desk hears it; whether it took all of it.
+fn told(mut h: Host, mut t: Told, mut desk: Host) -> bool needs { host.wire.Server, host.wire.Wire } {
+    h.apart_collect(mut t)
+    h.apart_tell(mut t)
+    desk.mirror_hear()
+    !desk.mirror.lost
+}
+
+/// The desk has read all it was sent.
+fn read(mut h: Host, mut t: Told) {
+    t.got = t.n
+    h.share_read(t.got, [])
+}
+
+test "a picture that became smaller before the desk heard of the larger is told as it is" {
+    provide { std.Unsafe } {
+        provide { host.wire.Native } {
+            // with no desk, then with one
+            let (h, t, desk) = linked()
+            surface(mut h, 10, 1u32, 0)
+            t.greeted = false
+            drew(mut h, 10, 500, 500)
+            drew(mut h, 10, 100, 100)
+            h.apart_tell(mut t)
+            t.greeted = true
+            assert told(mut h, mut t, mut desk)
+            assert desk.scene(1u32).win_w == 100
+            read(mut h, mut t)
+            drew(mut h, 10, 500, 500)
+            drew(mut h, 10, 100, 100)
+            assert told(mut h, mut t, mut desk)
+            assert desk.scene(1u32).win_w == 100
+        }
+    }
+}
+
+test "so is a dragged picture, and a pointer's picture too large for a desk is not sent" {
+    provide { std.Unsafe } {
+        provide { host.wire.Native } {
+            let (h, t, desk) = linked()
+            surface(mut h, 12, 0u32, 0)
+            h.dnd.drag.on = true
+            h.dnd.drag.icon = 12
+            drew(mut h, 12, 64, 64)
+            assert told(mut h, mut t, mut desk)
+            read(mut h, mut t)
+            drew(mut h, 12, 500, 500)
+            drew(mut h, 12, 32, 32)
+            assert told(mut h, mut t, mut desk)
+            assert desk.drag_icon().len() == 1
+            surface(mut h, 13, 0u32, 0)
+            h.cursor = Cursor { kind: CURSOR_PICTURE, surface: 13, said: 1 }
+            drew(mut h, 13, host.far.MOST_CURSOR + 1, 4)
+            assert told(mut h, mut t, mut desk)
+            assert desk.cursor.kind == CURSOR_PICTURE && desk.cursor.surface == 0
+        }
+    }
+}
+
+/// A card buffer of the app's, with no card behind it.
+fn buffer(mut h: Host, id: u64) needs { host.wire.Wire } {
+    let file = host.wire.Wire.file_make(64)
+    h.buffers.push(Buf { id, res: 0, client: 1, w: 4, h: 4, fourcc: 1, modifier: 0, fd: file.0, size: 64, offset: 0, stride: 16, flipped: false })
+}
+
+/// The app commits buffer `id` to surface `s`.
+fn showed(mut h: Host, s: u64, id: u64) {
+    if h.buffer_index(id) is .Some(i) {
+        let picture = h.card_picture(i, Point {})
+        h.show(s, false, picture)
+    }
+}
+
+test "a card buffer the desk still shows is not given back while its window waits for a file" {
+    provide { std.Unsafe } {
+        provide { host.wire.Native } {
+            let (h, t, _desk) = linked()
+            // window 1: the card, with shared memory on it; window 2: the card alone
+            surface(mut h, 10, 1u32, 11)
+            surface(mut h, 11, 0u32, 0)
+            surface(mut h, 20, 2u32, 0)
+            for id in 100u64..104u64 { buffer(mut h, id) }
+            showed(mut h, 10, 100)
+            showed(mut h, 20, 102)
+            drew(mut h, 11, 4, 4)
+            h.apart_tell(mut t)
+            // the file is not read yet: the next picture in it waits, and so does the window
+            drew(mut h, 11, 4, 4)
+            showed(mut h, 10, 101)
+            showed(mut h, 20, 103)
+            h.apart_tell(mut t)
+            t.got = t.n
+            h.apart_tell(mut t)
+            // the desk has read all there was: window 2's old buffer is back, window 1's is still shown
+            t.got = t.n
+            h.apart_tell(mut t)
+            assert h.buffer_index(102).is_none()
+            assert h.buffer_index(100).is_some()
+            // the file is read: the window is told, and then the buffer goes back
+            read(mut h, mut t)
+            h.apart_tell(mut t)
+            t.got = t.n
+            h.apart_tell(mut t)
+            assert h.buffer_index(100).is_none()
+        }
+    }
+}
+
+test "a new desk is not asked again what an app asked the old one" {
+    provide { std.Unsafe } {
+        provide { host.wire.Native } {
+            let (h, t, _desk) = linked()
+            surface(mut h, 10, 1u32, 0)
+            h.windows[0].calls = 2
+            h.windows[0].called = "omaplane-1-2"
+            h.windows[0].moves = 1
+            h.windows[0].move_edges = 8
+            h.apart_lost(mut t)
+            assert h.windows[0].calls == 0 && h.windows[0].called.is_empty() && h.windows[0].moves == 0 && h.windows[0].move_edges == 0
+        }
+    }
+}
+
+test "a host that is gone leaves nothing offered outside" {
+    provide { std.Unsafe } {
+        provide { host.wire.Native } {
+            let (_h, t, desk) = linked()
+            host.wire.Server.link_close(t.fd)
+            desk.mirror_hear()
+            assert desk.mirror.lost
+            let boards: Vec<u32> = []
+            for c in desk.clip_news() { if c is .Offer { board, types } && types.is_empty() { boards.push(board) } }
+            assert boards == [0u32, 1]
+        }
+    }
+}
+
+test "a button held on a window stays held through the pointer's news, until a drag ends" {
+    provide { std.Unsafe } {
+        provide { host.wire.Native } {
+            let desk = bare()
+            desk.far.held.push(272u32)
+            try {
+                desk.mirror_hand(host.far.Hand { kind: CURSOR_SHAPE, shape: 1 })?
+                assert desk.far.held == [272u32]
+                desk.mirror_hand(host.far.Hand { drag: .Some(host.api.Drag { taken: false, action: 1 }) })?
+                assert desk.far.held == [272u32]
+                desk.mirror_hand(host.far.Hand {})?
+                assert desk.far.held.is_empty()
+            } catch { host.far.Bad { .. } => { assert false } }
+        }
+    }
+}
+
+test "a desk is told no more windows than it takes" {
+    provide { std.Unsafe } {
+        provide { host.wire.Native } {
+            let (h, t, _desk) = linked()
+            surface(mut h, 10, 1u32, 0)
+            drew(mut h, 10, 4, 4)
+            for n in 0..MOST_MIRRORED { t.wins.push(Said { win: n.to_u32() + 2, state: [1u8] }) }
+            h.apart_window_tell(mut t, 1u32)
+            assert t.n == 0
+        }
+    }
+}
