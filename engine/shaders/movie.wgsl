@@ -23,6 +23,9 @@ fn top_at(q: vec2f, far: f32) -> vec4f {
 }
 // the map holds the tops: met well below its top, what is met is its side, which is dimmer
 fn side(below: f32) -> f32 { return mix(1.0, 0.6, smoothstep(2.0, 14.0, below)); }
+// How far under the top of what stands there a place is. The map's finest level: a coarser one is a mean of
+// heights, whose outline is saw-toothed
+fn mirror_in(at: vec3f) -> f32 { return top_at(at.xy, 0.0).a - at.z; }
 fn horizon(a: f32, b: f32, e: f32) -> f32 { let c = cos(e); return a * (0.5 * e + 0.25 * sin(2.0 * e)) - 0.5 * b * c * c; }
 
 // c: the face's linear colour as it is lit; albedo: in sRGB; n and p in sheet s
@@ -115,17 +118,27 @@ fn movie_over(c: vec3f, albedo: vec3f, s: u32, p: vec3f, n_in: vec3f) -> vec3f {
     let way = reflect(-v, n);
     if way.z < 0.9 {
         var t = 1.5;
-        for (var i = 0; i < 14; i++) {
-            let at = start + way * t;
-            let h = top_at(at.xy, t * 0.2);
-            let in_it = h.a - at.z;
-            if in_it > 0.3 {
-                let gloss = movie.k.w * (0.3 + 0.6 * pow(1.0 - saturate(dot(n, v)), 3.0)) * saturate(in_it / 3.0) * (1.0 - t / 90.0);
-                let seen = clamp(h.rgb * side(in_it) / max(dot(unsrgb(token(10u).rgb), LUMA), 0.02), vec3f(0.0), vec3f(1.0));
+        var short = 0.0;
+        for (var i = 0; i < 24; i++) {
+            if mirror_in(start + way * t) > 0.3 {
+                // where it goes in, between the last look outside and this one: taken at the look itself, the
+                // shape of what stands there was drawn again for each look, in stripes
+                for (var j = 0; j < 4; j++) {
+                    let mid = 0.5 * (short + t);
+                    if mirror_in(start + way * mid) > 0.3 { t = mid; } else { short = mid; }
+                }
+                // taken a little past there, so that it follows the place without a jump (and at the foot of a
+                // wall no nearer than the first look). Little of it met: the ray only clips an edge
+                let past = max(t * 1.18, 1.5);
+                let at = start + way * past;
+                let in_it = mirror_in(at);
+                let gloss = movie.k.w * (0.3 + 0.6 * pow(1.0 - saturate(dot(n, v)), 3.0)) * saturate(in_it / 3.0) * (1.0 - past / 90.0);
+                let seen = clamp(top_at(at.xy, 0.0).rgb * side(in_it) / max(dot(unsrgb(token(10u).rgb), LUMA), 0.02), vec3f(0.0), vec3f(1.0));
                 out = mix(out, out * seen, saturate(gloss));
                 break;
             }
-            t *= 1.35;
+            short = t;
+            t *= 1.18;
         }
     }
     return mix(max(out, vec3f(0.0)), c, under);
