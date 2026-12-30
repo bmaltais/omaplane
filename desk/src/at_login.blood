@@ -1,0 +1,177 @@
+/// *Start at login*: a user unit of systemd for the graphical session, written and enabled when the setting goes on,
+/// disabled and removed when it goes off. The switch says what is so: the unit enabled, whoever did that.
+/// Under the unit (`--at-login`) no desk is put over one that runs, and the apps' host is put in a scope of its own
+/// (../../host/src/apart_run.blood): a crash or a Quit does not take the apps along, the end of the session does.
+namespace desk.app
+
+const UNIT: str = "omaplane.service"
+/// The first line of a unit we wrote; one of this name without it is the person's.
+const OURS: str = "# Written by omaplane for Start at login; removed when that is turned off."
+/// How often the unit is looked at, ns, and how long systemctl has to answer, in turns of 5 ms.
+const LOOK_AT_LOGIN_NS: u64 = 1000000000
+const SYSTEMCTL_TURNS: u32 = 2000
+const PACKAGED: str = "/usr/lib/omaplane/omaplane"
+const PUBLISHED: str = "/blood/omaplane"
+
+/// What the switch showed last, and when the unit is next looked at.
+@derive(Copy)
+struct AtLogin { shown: bool = false, due: u64 = 0 }
+
+/// A path as the value of a setting of a unit: `%` begins a specifier there.
+fn unit_path(path: str) -> str { path.replace("%", "%%") }
+
+/// The unit that starts `program`, in `dir` when it is not "".
+fn unit_text(program: str, dir: str) -> str {
+    // one word, whatever it holds; `:` keeps `$` as it is
+    let word: str = unit_path(program).replace("\\", "\\\\").replace("\"", "\\\"")
+    let folder: str = if dir.is_empty() { "" } else { "WorkingDirectory=${unit_path(dir)}\n" }
+    "$OURS\n[Unit]\nDescription=omaplane\nPartOf=graphical-session.target\nAfter=graphical-session.target\nStartLimitIntervalSec=60\nStartLimitBurst=3\n\n[Service]\nType=exec\nExecStart=:\"$word\" --at-login\n${folder}Environment=OMAPLANE_SCOPE_HOST=1\nSlice=app-graphical.slice\nRestart=on-failure\nRestartSec=2\nOOMPolicy=continue\n\n[Install]\nWantedBy=graphical-session.target\n"
+}
+
+fn unit_ours(text: str) -> bool { text.starts_with(OURS) }
+
+/// What the unit starts for a desk whose program file is `exe`: the package's launcher, the published copy's
+/// start.sh, else the program itself, which then wants the folder it was started in (true).
+fn starter(exe: str) -> (str, bool) needs { std.sys.Fs } {
+    if exe == PACKAGED && !stamp("/usr/bin/omaplane").is_empty() { return ("/usr/bin/omaplane", false) }
+    if exe.ends_with(PUBLISHED) {
+        let top: str = exe[0..exe.len() - PUBLISHED.len()].clone()
+        if !stamp("$top/start.sh").is_empty() && !stamp("$top/from").is_empty() { return ("$top/start.sh", false) }
+    }
+    (exe.clone(), true)
+}
+
+/// Where the person's units are: $XDG_CONFIG_HOME/systemd/user.
+fn units_dir() -> Option<str> needs { std.sys.Env } {
+    if std.sys.Env.var("XDG_CONFIG_HOME") is .Some(dir) && !dir.is_empty() { return .Some("$dir/systemd/user") }
+    if std.sys.Env.var("HOME") is .Some(home) && !home.is_empty() { return .Some("$home/.config/systemd/user") }
+    .None
+}
+
+/// Whether the unit is enabled for the graphical session: its link there leads to a file.
+fn at_login_enabled() -> bool needs { std.sys.Env, std.sys.Fs } {
+    let .Some(dir) = units_dir() else { return false }
+    !stamp("$dir/graphical-session.target.wants/$UNIT").is_empty()
+}
+
+/// `systemctl --user ARGS`; why it failed, else "".
+fn systemctl(args: [str]) -> str needs { std.sys.Env, std.sys.Fs, desk.ffi.Proc, launch.Posix } {
+    let argv: Vec<str> = ["systemctl", "--user"]
+    for a in args { argv.push(a.clone()) }
+    let env: Vec<str> = []
+    for v in std.sys.Env.vars() { env.push("${v.0}=${v.1}") }
+    let out = "${std.sys.Env.var("XDG_RUNTIME_DIR") ?? "/tmp"}/omaplane-systemctl-${launch.Posix.getpid()}"
+    let _ = cleared(out)
+    let pid = launch.spawn(launch.Run { program: "systemctl", argv, env, dir: "", output: out.clone() }) catch { launch.NotStarted { why } => { return why.clone() } }
+    let status: i32 = 0
+    let ended = for _ in 0..SYSTEMCTL_TURNS {
+        // WNOHANG (1)
+        if desk.ffi.Proc.waitpid(pid, mut status, 1) == pid { break true }
+        let _ = desk.ffi.Proc.usleep(5000u32)
+    } else { false }
+    if !ended {
+        let _ = desk.ffi.Proc.kill(-pid, 9)
+        let _ = desk.ffi.Proc.waitpid(pid, mut status, 0)
+        return "systemctl did not answer"
+    }
+    let said: str = std.sys.Fs.read_text(out) catch { std.sys.IoError { .. } | std.Malformed { .. } => { "systemctl failed, and what it said cannot be read" } }
+    let _ = cleared(out)
+    if status == 0 { return "" }
+    for line in std.text.split(said, "\n") { if !line.is_empty() { return line.clone() } }
+    "systemctl failed"
+}
+
+/// The unit that is there: none, ours, or one that is not to be touched.
+@derive(Copy)
+enum There { Nothing, Ours, Theirs }
+
+fn unit_there(file: str) -> There needs { std.sys.Fs } {
+    if stamp(file).is_empty() { return .Nothing }
+    let text: str = std.sys.Fs.read_text(file) catch { std.sys.IoError { .. } | std.Malformed { .. } => { return .Theirs } }
+    if unit_ours(text) { .Ours } else { .Theirs }
+}
+
+const THEIRS: str = "there is an omaplane.service that omaplane did not write; it is left as it is"
+
+/// Writes and enables the unit for a desk started from `from`; why not, else "". Nothing is started.
+fn at_login_on(from: str) -> str needs { std.sys.Env, std.sys.Fs, std.os.Libc, desk.ffi.Proc, launch.Posix } {
+    let .Some(dir) = units_dir() else { return "there is no home folder" }
+    let file = "$dir/$UNIT"
+    let there = unit_there(file)
+    if there is .Theirs { return THEIRS }
+    let exe: str = std.sys.Fs.resolve(from) catch { std.sys.IoError { .. } => { return "the program's file cannot be found" } }
+    let (program, stays) = starter(exe)
+    let folder: str = if stays { std.sys.Fs.resolve(".") catch { std.sys.IoError { .. } => { return "the folder we are in cannot be found" } } } else { "" }
+    if program.contains("\n") || folder.contains("\n") { return "the program's path has a line break" }
+    let why = write_whole(file, unit_text(program, folder))
+    if !why.is_empty() { return why }
+    let why = systemctl(["enable", UNIT])
+    // one that could not be enabled is not left behind
+    if !why.is_empty() && there is .Nothing {
+        let _ = cleared(file)
+        let _ = systemctl(["daemon-reload"])
+    }
+    why
+}
+
+/// Disables and removes our unit; why not, else "".
+fn at_login_off() -> str needs { std.sys.Env, std.sys.Fs, desk.ffi.Proc, launch.Posix } {
+    let .Some(dir) = units_dir() else { return "there is no home folder" }
+    let file = "$dir/$UNIT"
+    match unit_there(file) {
+        .Theirs => THEIRS
+        .Nothing => ""
+        .Ours => {
+            let why = systemctl(["disable", UNIT])
+            if !why.is_empty() { return why }
+            if !cleared(file) { return "$file cannot be removed" }
+            systemctl(["daemon-reload"])
+        }
+    }
+}
+
+/// Every desk with a window holds this lock, shared, while it runs (a restart takes it anew). `alone`: only when no
+/// other does. False: one is there.
+fn desk_lock(alone: bool) -> bool needs { std.sys.Env, desk.ffi.Proc } {
+    let .Some(runtime) = std.sys.Env.var("XDG_RUNTIME_DIR") else { return true }
+    // O_RDWR | O_CREAT | O_CLOEXEC, mode 0600; never closed
+    let fd = desk.ffi.Proc.open(c_string("$runtime/omaplane-desk.lock"), 524354, 384u32)
+    if fd < 0 { return true }
+    // LOCK_EX | LOCK_NB
+    if alone && desk.ffi.Proc.flock(fd, 6) != 0 { return false }
+    // LOCK_SH
+    let _ = desk.ffi.Proc.flock(fd, 1)
+    true
+}
+
+/// At the start of a desk with a window: false when it was started at login and one runs already. Else the switch
+/// is set to what is so.
+fn Page.at_login_start(mut p: Page, by_unit: bool) -> bool needs { std.sys.Env, std.sys.Fs, desk.ffi.Proc } {
+    if !desk_lock(by_unit) { return false }
+    p.at_login.shown = at_login_enabled()
+    p.settings.at_login_is(p.at_login.shown)
+    true
+}
+
+/// Once a turn of the loop: a switch the person moved is done, and one moved outside is shown.
+fn Page.at_login_mind(mut p: Page) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.os.Libc, desk.ffi.Proc, launch.Posix } {
+    let wanted = p.settings.habit.at_login
+    let now = std.perf.now_ns()
+    if wanted != p.at_login.shown {
+        let why = if wanted { at_login_on(p.restarting.from) } else { at_login_off() }
+        if !why.is_empty() {
+            let what: str = "Cannot turn Start at login ${if wanted { "on" } else { "off" }}: $why"
+            std.sys.Stdio.eprintln("desk: $what")
+            p.say_words(what)
+        }
+    } else if now < p.at_login.due {
+        return
+    }
+    p.at_login.due = now + LOOK_AT_LOGIN_NS
+    p.at_login.shown = at_login_enabled()
+    if p.at_login.shown != p.settings.habit.at_login {
+        p.settings.at_login_is(p.at_login.shown)
+        p.v.front.old = true
+        for v in mut p.views { v.dirty = true }
+    }
+}
