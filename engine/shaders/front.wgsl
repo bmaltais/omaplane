@@ -43,7 +43,15 @@ fn away(p: vec2f, b: vec4f, grow: f32) -> f32 {
     return sd(p, b.xy, b.z + grow);
 }
 
+// A box of one colour, seen through: b.y below 0, and then b is the box's half size (the height negated), its corner
+// radius and how strong, white above 0 and black below (tray.blood: `flats`).
+fn flat_box(f: V) -> vec4f {
+    let d = sd(f.p, vec2f(f.b.x, -f.b.y), f.b.z);
+    return vec4f(vec3f(step(0.0, f.b.w)), abs(f.b.w) * clamp(0.5 - d, 0.0, 1.0));
+}
+
 @fragment fn fs_shadow(f: V) -> @location(0) vec4f {
+    if (f.b.x >= 0.0 && f.b.y < 0.0) { return flat_box(f); }
     var strength = select(f.b.w, fract(f.b.y), f.b.x < 0.0);
     // over 1: the box is a window that is partly clear, 6 px right of the shadow's, and none is laid under it
     var round = 1.0;
