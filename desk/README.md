@@ -250,6 +250,7 @@ A look may say it, under `[desk]` (`../kit/src/hold.blood`); of those shipped Gl
 | `wheel` | 0: the wheel over bare ground does nothing. 1, as shipped, zooms |
 | `tile` | 1: windows dragged to an edge are tiled, unless the person has said Off. 0 as shipped |
 | `tile_gap` | the px round tiled windows, 0 to 64. 0 as shipped, also 0 in Glass, as the Mac ships |
+| `maximised_stays` | 1 (and unsaid): on a flat desktop a maximised window keeps its size and place when another comes over it (see "A maximised window stays maximised"). 0: it steps back to its place, scaled down |
 | `minimise_to_bar` | 1: on a flat desktop a minimised window leaves it for the bar that shows the apps (below, "Minimising"). 0 as shipped: a tile where it stood |
 | `bare_keys` | 0: on a flat desktop bare letters, digits (but `1` to `6`, the look's switches) and Space do nothing on the ground, and menus show no such key; `/`, `Esc` and everything with `Ctrl`, `Alt` or `Super` stay. In a menu, typing then jumps to the row by its name. 1 as shipped |
 | `console` | 0: a desk that remembers nothing yet starts with the console closed; it opens from the search, its key or the sound tab, and what the desk remembers of it wins. 1, as shipped, starts with it |
@@ -402,6 +403,13 @@ Every window of a flat desktop at once, none covering another, as the Mac's Miss
   pushed apart, and all made smaller by one factor where there is no room. Several screens show their own, all at
   once. A window that fills a screen is among the others. Minimised ones stay in the dock. The wallpaper and the dock
   stay; the top bar goes, and the desktop's icons.
+- **In even rows** (`[overview] row = H`, Skylight 288): in place of the above, each window is a card as high as the
+  others and as wide as its own shape, under a head with its sign and name and without its own title bar, the one
+  used last first, the rows centred and at most `H` high. The one pointed at or walked to has a close key at its
+  head's end. They are live pictures over a veil of black (`veil`, a
+  share) on the desktop, so the windows themselves do not move. A window of the desk's own (Settings) has no picture: its
+  card shows its sign. The
+  layout is `even_rows` of `src/spread.blood`.
 - **Choose:** pointing gives a ring and the window's title in its middle; a press goes there. Arrows and `Enter` too.
   A press beside the windows, `Esc` or the same key: all as before. The dock does what it does, and leaves.
 - **Only the drawing moves.** No window is resized or moved, nothing is added to the undo history or kept. A window
@@ -636,8 +644,15 @@ all `app.maximize`, so all three leave the room. A dock at the middle of the lef
 width; another bar there lies along no edge and takes none. Icons that grow take no more.
 
 **A maximised window stays maximised** until you end it: its key or a double click on its bar while it fills the
-view, "Put it back" in its menu, `app.maximize`, or the app's own key for it; minimising keeps it. Left for another
-app, it is not resized: it lies at its place as a denser window of the same shape, its whole picture scaled down,
+view, "Put it back" in its menu, `app.maximize`, or the app's own key for it; minimising keeps it.
+**On a flat desktop it keeps its size and place** when another window comes or is used: a further window of its app, a
+dialog, another app, an empty slab, the Settings window, or one gone to by the dock, taskbar, `Alt+Tab`, the search or
+`app.go`. That window lies over it, with the keys, and nothing of the maximised one moves. A press on it brings it up,
+the others behind it. It has the keys when what was over it closes. It is maximised there as before: its key, a double
+click on its bar and `Super+F` put it back, its title bar dragged takes it off at its normal size. This is the setting
+"Maximised windows stay" (`desk.maximised_stays`, kept by look; a look's `[desk] maximised_stays` says what it starts
+at, on where it says nothing). With it off, and on a 3D or a leaned view, a window that comes is on top all the same
+and the maximised one steps back: left for another app it is not resized: it lies at its place as a denser window of the same shape, its whole picture scaled down,
 fitted inside the outline it has at its normal size and centred, so nothing around it moves. It is used there like
 any window (pointer, wheel, keys, menus) under a bar of the usual size; a press does not fill the view with it, and
 it is not resized by its rim (but see below). Its app is asked for no other size or scale, so from nearer it is as sharp as that one
@@ -1194,6 +1209,11 @@ A dock whose `[bar]` says `full = yes` is a bar over the whole width of the scre
 pieces as in the bar along the top (`words`, `key`, `space`). `../looks/bars/skylight-dock.toml` is one, the bar of the look
 `Skylight`.
 
+- A `key` that says `field = H` is drawn as a search field `H` high across its room, 2 in from each side: a pill
+  (`field_fill`, `field_line`, the darker `field_foot` at its foot, each also `_night`), its sign at the start and
+  `say` after it in the quieter ink. Skylight's `[search]` is one, beside Start: it opens the pane of apps, whose
+  field has the keys. The person chooses field, sign alone or none (`[set.search]`, `dock.search`), so `wide`,
+  `field` and `shown` of that piece are formulas of the setting.
 - Every piece and the apps' row take `at`: `start`, `middle` or `end`, a formula, so a setting of the file may
   say it (`[set.align]` with `choices = Left | Middle`, and `at = align`; the person's `dock.align` wins). The
   middle is the middle of the screen. The apps' row stands among the pieces in the order written.
@@ -1881,7 +1901,7 @@ another, and is there again when you come back.
 
 | Kept by look | Yours, the same in every look |
 | --- | --- |
-| accent; wallpaper and its picture; the dock and the top bar; every part of the HUD (when, where, over apps, order); menus (form, disk, colours, words, outer ring); flat desktop, tiling, room for bars, desktop icons, maximise key, double click on a title bar, minimise into the icon and its effect; maximise time and its border; shadows on apps; the keys line; glass of the AI models tab; the size given to the settings window | day or night; reduced motion; drawing (Everyday or Movie); the pointer lies; resting on things; reopen; shells outlive the desk; go where asked; console at start; screens; start at login; film size; clock hours, seconds, week numbers, week's first day; sounds; every app's own settings |
+| accent; wallpaper and its picture; the dock and the top bar; every part of the HUD (when, where, over apps, order); menus (form, disk, colours, words, outer ring); flat desktop, tiling, room for bars, desktop icons, maximise key, double click on a title bar, minimise into the icon and its effect; maximise time and its border; whether maximised windows stay; shadows on apps; the keys line; glass of the AI models tab; the size given to the settings window | day or night; reduced motion; drawing (Everyday or Movie); the pointer lies; resting on things; reopen; shells outlive the desk; go where asked; console at start; screens; start at login; film size; clock hours, seconds, week numbers, week's first day; sounds; every app's own settings |
 
 The numbers of a look's file that you change are the look's too. A
 look's is a line `look.NAME.SETTING = VALUE`, such as `look.Glass.dock.grow = On`. The name may hold spaces and
