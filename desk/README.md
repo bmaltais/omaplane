@@ -675,6 +675,7 @@ they are a look's alone. Colours are `"#rrggbb"`.
 | `line_day`, `line_night` | none | a hairline under the bar, in place of the accent's line of the window in use; said with `line_day` |
 | `[menu_row] fill` | 0 | 1: the chosen or pointed row is filled with the accent, its words in white or ink, whichever reads |
 | `height`, `inset`, `radius` | 28, 6, 7 | a list's row: how high, how far in from the menu's sides, its corner |
+| `weight`, `keys`, `title` | 500, 1, 1 | how heavy a list's words are; 0: a shortcut without a key round it; 0: a list without its title |
 
 A small key (`[icon_key]`) that stands less than 1 px high (after Depth) has no body on a title bar: its rim would
 be drawn only here and there.
