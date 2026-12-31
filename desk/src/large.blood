@@ -2,8 +2,8 @@
 /// turns square to the viewer and grows to the screen, and flies back the same way when it is put back. The
 /// camera does not move and the slab keeps its place on the plane. In front it is flat: no rim, no light or
 /// shadow of the plane, the bar on top and the app to the screen's edges, a pixel of the app one of the screen.
-/// Or it keeps a border round it (`Filled.framed`): then it stays the solid it is, rim, corners and shadow, the
-/// desk seen round it and not used.
+/// Or it keeps a border round it (`Filled.framed`), or leaves the room bars take at a side (`Page.bar_room`): then
+/// it stays the solid it is, rim, corners and shadow, the desk seen round it and not used.
 /// On the way, and while it is there, it is not a part of the plane: it is drawn after it (gpu.blood), with a
 /// matrix of its own.
 namespace desk.app
@@ -25,6 +25,8 @@ struct Large {
     tw: i64
     th: i64
     how: Filled
+    /// What it left free for bars at each side.
+    taken: desk.hud.Insets = desk.hud.Insets {}
 }
 
 /// The window on its way to the front, in it, or on its way back.
@@ -45,10 +47,10 @@ struct Flight {
     bar_h: f32 = desk.scene.BAR
     /// How thick its frame is drawn, as the look has it.
     frame_w: f32 = desk.scene.RIM
-    /// The border there is to leave round it, px, and whether it is to have it.
-    border: f32 = 0.0
+    /// What it leaves free at each side of the view when it is `framed`, px: the bars' room and the border.
+    insets: desk.hud.Insets = desk.hud.Insets {}
     framed: bool = false
-    /// How far it has gone from the shape with a border (0) to the one that covers the view (1).
+    /// How far it has gone from the shape with those (0) to the one that covers the view (1).
     flat: f32 = 1.0
     /// The window's size in the pictures kept from before the app was told a new one (`OfPlane.held`), which are
     /// shown until a picture in that size is there. `hold`: they are to be taken before the next is drawn.
@@ -115,19 +117,21 @@ fn Flight.eased(f: Flight) -> f32 { eased_step(f.t) }
 /// How much of the rim, the round corners and the plane's light is gone `e` of the way: none of a bordered one.
 fn Flight.flattened(f: Flight, e: f32) -> f32 { e * eased_step(f.flat) }
 
-/// Where the window's corner comes to in front, from the screen's: the border is measured to the rim's edge.
+/// Where the window's corner comes to in front, from the screen's: the insets are measured to the rim's edge.
 fn Flight.corner(f: Flight) -> (f32, f32) {
     let left = 1.0 - eased_step(f.flat)
-    let gap = f.border * left
     let bar: f32 = if f.full { 0.0 } else { f.bar_h }
-    (gap + f.frame_w * left, gap + bar)
+    ((f.insets.left + f.frame_w) * left, f.insets.top * left + bar)
 }
 
 /// The window's size in front: the one told, and on the way from the other shape to it.
 fn Flight.front(f: Flight) -> (f32, f32) {
     let off = eased_step(f.flat) - if f.framed { 0.0 } else { 1.0 }
-    (f.w1.to_f32() + 2.0 * (f.border + f.frame_w) * off, f.h1.to_f32() + (2.0 * f.border + f.frame_w) * off)
+    (f.w1.to_f32() + (f.insets.left + f.insets.right + 2.0 * f.frame_w) * off, f.h1.to_f32() + (f.insets.top + f.insets.bottom + f.frame_w) * off)
 }
+
+/// `f`, which was `was` before: one that is now to cover the view changes shape from the insets it had.
+fn Flight.coming_from(f: Flight, was: Flight) -> Flight { if f.framed { f } else { Flight { insets: was.insets, ..f } } }
 
 /// The window's size `e` of the way.
 fn Flight.size(f: Flight, e: f32) -> (f32, f32) {
@@ -172,10 +176,12 @@ fn Page.lift_now(p: Page) -> desk.scene.Lift {
     let deep = desk.scene.TOP + p.look.panel.rest
     let under = (e - gone) * deep / engine.geom.EYE
     let frame = f.frame(e).grow(PAST * gone)
-    let dx = under * (0.5 * p.v.w.to_f32() - f.border)
-    let dy = under * (0.5 * p.v.h.to_f32() - f.border)
+    let half_w = 0.5 * p.v.w.to_f32()
+    let half_h = 0.5 * p.v.h.to_f32()
+    let dx = under * (half_w - f.insets.left)
+    let dy = under * (half_h - f.insets.top)
     desk.scene.Lift {
-        body: engine.geom.rect(at[0] + frame.x - dx, at[1] + frame.y - dy, frame.w + 2.0 * dx, frame.h + 2.0 * dy), radius: desk.scene.window_corner(p.look) * (1.0 - gone)
+        body: engine.geom.rect(at[0] + frame.x - dx, at[1] + frame.y - dy, frame.w + dx + under * (half_w - f.insets.right), frame.h + dy + under * (half_h - f.insets.bottom)), radius: desk.scene.window_corner(p.look) * (1.0 - gone)
         x: at[0] + f.inset(p.look.chrome.frame), y: at[1], w: f.size(e).0 - 2.0 * f.inset(p.look.chrome.frame)
     }
 }
@@ -183,12 +189,39 @@ fn Page.lift_now(p: Page) -> desk.scene.Lift {
 /// The border as set, whole px.
 fn Page.border(p: Page) -> f32 { std.f32.round(p.settings.habit.border) }
 
-/// How large a window in front is: the view, less the bar, and less the border and rim when it has one.
+/// What the bars take of the screen of view `v`: each that takes room (its file's say, or the person's) and always
+/// shows. One that hides, shows while the view moves or was put away comes over the window instead. There is one
+/// bar with a file so far (design-bars, step 5).
+fn Page.bar_room(p: Page, v: Viewer) -> desk.hud.Insets {
+    let strips: Vec<desk.hud.Strip> = []
+    let style = v.dock.style
+    let shows = !v.hud.off && !p.film_hides(desk.hud.DOCK) && p.hud_value(desk.hud.DOCK, desk.hud.SHOW) == desk.hud.ALWAYS && v.hud.trays[desk.hud.DOCK].pin != .Hidden
+    if shows && p.settings.dock is .Some(_) && p.settings.gives_room(style.room) {
+        // its depth does not wait for the row to be gathered: a window filled at the start has its room at once
+        let row = desk.dock.layout_as(v.w.to_f32() - 2.0 * desk.hud.MARGIN, std.num.max(v.dock.items.len(), 1u64), p.pins.order.kept.len(), style).panel
+        strips.push(desk.hud.Strip { place: p.hud_value(desk.hud.DOCK, desk.hud.PLACE), wide: row.w, tall: row.h, margin: style.margin })
+    }
+    desk.hud.room(strips)
+}
+
+/// What the bars have a window filled as `how` says leave free: nothing for an app's own full screen.
+fn Page.room_left(p: Page, how: Filled) -> desk.hud.Insets { if how.fullscreen { desk.hud.Insets {} } else { p.bar_room(p.v) } }
+
+/// What a window filled as `how` says leaves free at each side of this view, and whether it is then drawn as one with
+/// a border is. One that covers the view has the border in them all the same: that is the shape it changes from and to.
+fn Page.filled_shape(p: Page, how: Filled) -> (desk.hud.Insets, bool) {
+    let taken = p.room_left(how)
+    let framed = how.framed || taken.any()
+    (taken.grown(if how.framed || !framed { p.border() } else { 0.0 }), framed)
+}
+
+/// How large a window in front is: the view, less the bar, and less the insets and rim when it has them.
 fn Page.front_size(p: Page, how: Filled) -> (i64, i64) {
     let bar: i64 = if how.fullscreen { 0 } else { p.plane.bar.to_i64() }
-    let gap: i64 = if how.framed { p.border().to_i64() } else { 0 }
-    let rim: i64 = if how.framed { std.f32.round(p.look.chrome.frame).to_i64() } else { 0 }
-    (std.num.clamp(p.v.w.to_i64() - 2 * (gap + rim), LEAST_W, MOST), std.num.clamp(p.v.h.to_i64() - bar - 2 * gap - rim, LEAST_H, MOST))
+    let (insets, framed) = p.filled_shape(how)
+    let n = if framed { insets } else { desk.hud.Insets {} }
+    let rim: i64 = if framed { std.f32.round(p.look.chrome.frame).to_i64() } else { 0 }
+    (std.num.clamp(p.v.w.to_i64() - (n.left + n.right).to_i64() - 2 * rim, LEAST_W, MOST), std.num.clamp(p.v.h.to_i64() - bar - (n.top + n.bottom).to_i64() - rim, LEAST_H, MOST))
 }
 
 /// From places on the plane round slab `i`, which is off it, to where they are seen now.
@@ -278,9 +311,10 @@ fn Page.enlarge(mut p: Page, app: u64, asked: Filled) needs { host.wire.Wire, ho
     // from a miniature the app has its large size already: there is no old picture to keep
     let shrinks = s.maxed is .Some(m) && (m.aw != m.w || m.ah != m.h) && !p.v.of_plane.is_large(id)
     // turned round half way, it keeps where it is, and its place is what it was
-    let flight = Flight { id, w0: s.w, h0: s.h, w1: size.0, h1: size.1, full, bar_h: p.plane.bar, frame_w: p.look.chrome.frame, shrinks, border: p.border(), framed: how.framed, flat: if how.framed { 0.0 } else { 1.0 } }
+    let (insets, framed) = p.filled_shape(how)
+    let flight = Flight { id, w0: s.w, h0: s.h, w1: size.0, h1: size.1, full, bar_h: p.plane.bar, frame_w: p.look.chrome.frame, shrinks, insets, framed, flat: if framed { 0.0 } else { 1.0 } }
     // changed over to the other shape once there, the old picture is kept as for any new size
-    if p.v.of_plane.flight is .Some(f) && f.id == id { flight = Flight { t: f.t, w0: f.w0, h0: f.h0, shrinks: f.shrinks && f.t < 1.0, flat: f.flat, ..flight } } else { p.v.of_plane.held.clear() }
+    if p.v.of_plane.flight is .Some(f) && f.id == id { flight = Flight { t: f.t, w0: f.w0, h0: f.h0, shrinks: f.shrinks && f.t < 1.0, flat: f.flat, ..flight }.coming_from(f) } else { p.v.of_plane.held.clear() }
     if flight.shrinks { flight = Flight { hold: false, new: 1.0, ..flight } }
     // the size it goes back to when it is restored
     let home = if s.maxed is .Some(m) { (m.w, m.h) } else { (flight.w0, flight.h0) }
@@ -291,7 +325,7 @@ fn Page.enlarge(mut p: Page, app: u64, asked: Filled) needs { host.wire.Wire, ho
     }
     // it comes back as it was last filled
     if !full && p.plane.slabs[i].maxed is .Some(m) { p.plane.slabs[i].maxed = .Some(Maxed { framed: how.framed, ..m }) }
-    p.v.of_plane.large = .Some(Large { id, w: home.0, h: home.1, tw: size.0, th: size.1, how })
+    p.v.of_plane.large = .Some(Large { id, w: home.0, h: home.1, tw: size.0, th: size.1, how, taken: p.room_left(how) })
     p.v.of_plane.flight = .Some(flight)
     p.plane.slabs[i].right = .None
     p.plane.slabs[i].bottom = .None
@@ -378,20 +412,26 @@ fn Page.settle_large(mut p: Page) needs { host.wire.Wire, host.wire.Server } {
     }
 }
 
-/// The window or the border changed size: the large app follows.
+/// The window, the border or the bars' room changed: the large app follows.
 fn Page.resize_large(mut p: Page) needs { host.wire.Wire, host.wire.Server } {
     let .Some(l) = p.v.of_plane.large else { return }
     let .Some(i) = p.plane.slab_index(l.id) else { return }
     let size = p.front_size(l.how)
-    p.v.of_plane.large = .Some(Large { tw: size.0, th: size.1, ..l })
-    if p.v.of_plane.flight is .Some(f) { p.v.of_plane.flight = .Some(Flight { w1: size.0, h1: size.1, bar_h: p.plane.bar, frame_w: p.look.chrome.frame, border: p.border(), ..f }) }
+    let (insets, framed) = p.filled_shape(l.how)
+    p.v.of_plane.large = .Some(Large { tw: size.0, th: size.1, taken: p.room_left(l.how), ..l })
+    if p.v.of_plane.flight is .Some(f) { p.v.of_plane.flight = .Some(Flight { w1: size.0, h1: size.1, bar_h: p.plane.bar, frame_w: p.look.chrome.frame, insets, framed, ..f }.coming_from(f)) }
     p.plane.tell_large(i, size.0, size.1, l.how)
     p.slabs_moved()
 }
 
-/// Follows a border set to another width while a window is filled with it.
+/// Follows a border set to another width, or a bar moved, resized or put away, while a window is filled.
 fn Page.large_mind(mut p: Page) needs { host.wire.Wire, host.wire.Server } {
-    if p.v.of_plane.large is .Some(l) && p.front_size(l.how) != (l.tw, l.th) { p.resize_large() }
+    let .Some(l) = p.v.of_plane.large else { return }
+    p.dock_styled()
+    let (insets, framed) = p.filled_shape(l.how)
+    // a bar taken to another side leaves the size as it was
+    let moved = p.v.of_plane.flight is .Some(f) && (f.framed != framed || (framed && f.insets != insets))
+    if moved || p.front_size(l.how) != (l.tw, l.th) { p.resize_large() }
 }
 
 /// Whether window `i` is filled with a border: as the person had it maximised, else as the setting says.
