@@ -763,6 +763,26 @@ part_turn() {
   choose "skylight" "Look: Skylight"
   settle
   has "from one flat look to the other the view stays" plane "tilt=0.0 turn=0.0 zoom=1.0 "
+  # the look's switches by their keys, on a flat desktop too; an app that has the keys gets them
+  local conf=$XDG_CONFIG_HOME/omaplane/settings.conf line='look.Skylight.switch.shadows = Off'
+  shut
+  bare
+  await "the keys are the desk's again" plane "keys= "
+  press 2
+  holds "2 turns the shadows off" grep -qx "$line" "$conf"
+  press 2
+  holds "and on again, with no line left" eval '! grep -q "switch.shadows" "$conf"'
+  press 5
+  holds "5 makes it a 3D desk" grep -qx 'look.Skylight.app.flat = Off' "$conf"
+  settle
+  grim "$out/switched-3d.png"
+  press 5
+  await "and flat again" plane "tilt=0.0 turn=0.0 zoom=1.0 "
+  holds "with no line left" eval '! grep -q "app.flat" "$conf"'
+  pressed_cell 25 7
+  wtype -s 100 2
+  settle
+  ! grep -q 'switch.shadows' "$conf" || fail "a digit typed in an app turned a switch"
   alive
 }
 
