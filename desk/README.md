@@ -173,6 +173,31 @@ A look may say it, under `[desk]` (`../kit/src/hold.blood`); of those shipped Gl
 |---|---|
 | `held` | 1: a flat desktop, unless the person has said Off. 0 as shipped |
 | `wheel` | 0: the wheel over bare ground does nothing. 1, as shipped, zooms |
+| `icons` | 1: the desktop folder's icons on the ground (below). 0 as shipped |
+| `icon_size`, `icon_text` | a picture's side and a name's letters, px (64, 12) |
+| `icon_width`, `icon_height`, `icon_gap` | a cell of the icons' grid and the gap to the screen's edges, px (100, 110, 12) |
+| `icon_corner` | where the icons start: 0 (as shipped) top right, 1 top left, 2 bottom right, 3 bottom left |
+
+### Icons on the desktop
+
+The files and folders of the desktop folder lie on the bare ground of a flat desktop, under every window and thing.
+The setting "Icons on the desktop" (`/`, then "icons"; or `--change app.desktop_icons=2`): As the look, Off, On.
+
+- The folder is `XDG_DESKTOP_DIR` of `user-dirs.dirs`, else `~/Desktop`. Where it is not there there are no icons, and
+  it is not made; one that names the home folder switches it off. Hidden files are left out.
+- They are on the first screen, from the look's corner down a column and then the next. Each has the icon theme's
+  picture for its kind (a `.desktop` file its own icon and name) and its name on at most two lines, cut in the middle.
+- A press selects, with `Ctrl` or `Shift` adds; a drag over bare ground frames what it selects; a press on bare
+  ground lets go.
+- A double click opens: a `.desktop` file is started as an app of the dock is, anything else by the person's default
+  program (`xdg-open`). No file is run for being executable. A `.desktop` file runs what its `Exec` says, under
+  whatever name and icon it gives itself.
+- The right button has Open and, where there is `xdg-open`, Show in files. Nothing is deleted, renamed or moved.
+- A drag puts icons elsewhere on the grid. The places are kept in the desk's state folder (`desktop`), by name;
+  the person's files are only read.
+- At most 200 are shown, and no more than the screen has cells for; a line says how many are not.
+- The folder is read in a thread of its own, and again when the kernel says it changed (inotify), which it does not
+  for what another machine writes to a network drive. Off, and on a desktop that is not flat, nothing is read.
 
 ## Drawing: Everyday or Movie
 
