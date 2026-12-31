@@ -118,7 +118,7 @@ struct Front {
 fn Front.new() -> Front {
     let scene = desk.scene.Scene.new()
     scene.bare = true
-    let none = desk.scene.search_layout(0.0, 0.0, 0)
+    let none = desk.scene.search_layout(0.0, 0.0, 0, kit.look.Seek {}, false)
     Front { query: desk.scene.Editor.new(), scene, anim: engine.anim.Anim.new(0), layout: none }
 }
 
@@ -170,11 +170,17 @@ fn Front.stale(f: Front) -> bool { f.moved || (f.there() && f.old) }
 /// The view the layer is drawn with: straight down, one unit a pixel, the viewer far off as over the board.
 fn front_view() -> engine.geom.View { engine.geom.View { eye: engine.geom.EYE_BOARD, ..engine.geom.HOME } }
 
-/// Where on its way it is, along the look's curve, and how far that puts it below its place, whole px.
-fn Page.front_place(p: Page) -> (f32, f32) {
+/// Where on its way it is, along the look's curve, and how far that puts it below its place and right of it,
+/// whole px: it rises into place, and a notice of a look that says so comes from the right edge.
+fn Page.front_place(p: Page) -> (f32, f32, f32) {
     let t = p.v.front.t
     let eased = if t >= 1.0 { 1.0 } else if t <= 0.0 { 0.0 } else { engine.anim.bezier(t, p.look.motion.curve) }
-    (eased, std.f32.round((1.0 - eased) * RISE))
+    // a menu that is there at once stays where it is while it fades
+    if p.v.front.menu.up && p.look.chrome.at_once { return (eased, 0.0, 0.0) }
+    let slides = !p.v.front.menu.up && p.v.front.closing.notice != 0 && p.look.chrome.notice.slide
+    if !slides { return (eased, std.f32.round((1.0 - eased) * RISE), 0.0) }
+    let panel = p.v.front.layout.panel
+    (eased, 0.0, std.f32.round((1.0 - eased) * (p.v.w.to_f32() - panel.x)))
 }
 
 // What shows and hides it.
@@ -550,6 +556,10 @@ fn Page.front_step(mut p: Page, dt: f32) {
         if p.v.front.shown && p.v.front.menu.up && p.v.front.menu.glide(dt, seconds) { p.v.front.old = true }
     }
     let goal = p.v.front.goal()
+    if goal > p.v.front.t && p.v.front.menu.up && p.look.chrome.at_once {
+        p.v.front.t = goal
+        p.v.front.moved = true
+    }
     let t = p.v.front.t
     if t == goal { return }
     let motion = p.look.motion
@@ -572,7 +582,8 @@ fn Page.front_step(mut p: Page, dt: f32) {
 fn Page.front_build(mut p: Page) needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
     let w = p.v.w.to_f32()
     let h = p.v.h.to_f32()
-    let of = p.look.panes[if p.v.front.menu.up { kit.glass.MENUS } else if p.v.front.closing.of != 0 { kit.glass.NOTICES } else { kit.glass.SEARCH }]
+    let asked = if p.v.front.closing.notice != 0 { kit.glass.NOTICES } else { kit.glass.DIALOGS }
+    let of = p.look.panes[if p.v.front.menu.up { kit.glass.MENUS } else if p.v.front.closing.of != 0 { asked } else { kit.glass.SEARCH }]
     p.v.front.of = of
     p.v.front.scene.glass = of != 0
     if p.v.front.menu.up {
@@ -583,13 +594,27 @@ fn Page.front_build(mut p: Page) needs { engine.ffi.Hb, engine.ffi.Ft, engine.ff
         return
     }
     let asking = p.v.front.closing.of != 0
+    // a card as the look sets it: its words in lines (where the look gives it a width) and its keys
+    let notice = p.v.front.closing.notice != 0
+    let card = if notice { p.look.chrome.notice } else { p.look.chrome.dialog }
+    let quit = p.v.front.closing.quit != 0
+    let kind: desk.scene.CardKind = if notice { .Notice } else if quit { .Quitting } else { .Closing }
+    let means: Vec<str> = []
+    let stacked = false
+    if asking {
+        let wide = desk.scene.card_wide(card, kind)
+        let worded = desk.scene.card_words(mut p.text, card, p.v.front.closing.means, wide, [p.v.front.closing.no.clone(), p.v.front.closing.yes.clone()], kind)
+        means = worded.0
+        stacked = worded.1
+    }
     let layout = if asking {
         let c = p.v.front.closing.near
-        let panel = if p.v.front.closing.notice != 0 { desk.scene.notice_place(w) } else if p.v.front.closing.quit != 0 { desk.scene.quit_place(w, h) } else { desk.scene.ask_place(c, !p.v.front.closing.means.is_empty(), w, p.above_dock()) }
-        desk.scene.SearchLayout { panel, field: panel, list: panel, seen: 0, count: 0 }
+        let tall = desk.scene.card_tall(card, means.len(), stacked)
+        let panel = if notice { desk.scene.notice_place(card, w, tall) } else if quit { desk.scene.quit_place(card, w, h, tall) } else { desk.scene.ask_place(card, c, tall, w, p.above_dock()) }
+        desk.scene.SearchLayout { panel, field: panel, list: panel, seen: 0, count: 0, radius: card.radius }
     } else {
         // its rows end above the dock
-        desk.scene.search_layout(w, p.above_dock(), p.v.front.entries.len())
+        desk.scene.search_layout(w, p.above_dock(), p.v.front.entries.len(), p.look.chrome.search, !p.v.front.note.is_empty())
     }
     p.v.front.layout = layout
     // a window made smaller may see fewer rows
@@ -600,7 +625,7 @@ fn Page.front_build(mut p: Page) needs { engine.ffi.Hb, engine.ffi.Ft, engine.ff
         let path: str = p.v.front.entries[p.v.front.first + i].icon.clone()
         icons.push(p.icons.get(path, engine.ffi.ICON_PX.to_f32()))
     }
-    p.v.front.parts = if asking { desk.scene.ask_parts(layout.panel, p.v.front.closing.question, p.v.front.closing.means, [p.v.front.closing.no.clone(), p.v.front.closing.yes.clone()]) } else if p.v.front.naming != 0 { desk.scene.name_parts(layout) } else { desk.scene.search_parts(layout, p.v.front.entries, icons, p.v.front.first, p.v.front.chosen, p.v.front.note) }
+    p.v.front.parts = if asking { desk.scene.ask_parts(layout.panel, card, p.v.front.closing.question, means, [p.v.front.closing.no.clone(), p.v.front.closing.yes.clone()], kind, stacked) } else if p.v.front.naming != 0 { desk.scene.name_parts(layout) } else { desk.scene.search_parts(layout, p.v.front.entries, icons, p.v.front.first, p.v.front.chosen, p.v.front.note) }
     let count = p.v.front.parts.len()
     if count != p.v.front.anim_parts {
         let now = p.v.front.anim.now
@@ -720,15 +745,18 @@ fn Page.over_quads(p: Page, mut quads: Vec<engine.ffi.FrontVertex>) -> engine.ff
         }
     } else {
         let panel = p.v.front.layout.panel
-        let below = engine.geom.rect(panel.x, panel.y + place.1, panel.w, panel.h)
-        let corner = if p.v.front.closing.of != 0 { p.look.parts.floating_radius } else { p.look.parts.panel_radius }
+        let below = engine.geom.rect(panel.x + place.2, panel.y + place.1, panel.w, panel.h)
+        let own = p.v.front.layout.radius
+        let corner = if own > 0.0 { own } else if p.v.front.closing.of != 0 { p.look.parts.floating_radius } else { p.look.parts.panel_radius }
         let radius = std.f32.max(std.f32.min(corner, below.half_least()), 0.0)
         shadow_quad(mut quads, w, h, below, radius, .None, strength)
         shadows = 1
     }
     // its panes, which lie under its solids and before its icons
     let under: [u32; 4] = [0, 0, 0, 0]
-    let (glass, covered) = kit.glass.panes(mut quads, numbers, w, h, p.v.front.scene.panes.view_of(), place.1, p.night)
+    let cuts: Vec<kit.glass.Cut> = []
+    for cut in p.v.front.scene.panes { cuts.push(cut.aside(place.2)) }
+    let (glass, covered) = kit.glass.panes(mut quads, numbers, w, h, cuts.view_of(), place.1, p.night)
     if covered is .Some(o) { under = clip_of(w, h, o) }
     for part in p.v.front.parts {
         if part.kind != desk.scene.ROW || part.icon == 0 { continue }
@@ -736,11 +764,12 @@ fn Page.over_quads(p: Page, mut quads: Vec<engine.ffi.FrontVertex>) -> engine.ff
         picture_quad(mut quads, w, h, part.icon, engine.geom.rect(std.f32.round(room.x), room.y + place.1, room.w, room.h))
         icons += 1
     }
-    let clip = clip_of(w, h, p.v.front.layout.panel)
+    let at = p.v.front.layout.panel
+    let panel = engine.geom.rect(at.x + place.2, at.y, at.w, at.h)
+    let clip = clip_of(w, h, panel)
     // its fade stops at the components, which stay
-    let panel = p.v.front.layout.panel
     p.hud_stops(mut clip, panel)
-    engine.ffi.FrontPage { there: true, dy: place.1, seen: place.0, shadows, icons, clip, glass, under, pane: kit.glass.drawn(numbers) }
+    engine.ffi.FrontPage { there: true, dx: place.2, dy: place.1, seen: place.0, shadows, icons, clip, glass, under, pane: kit.glass.drawn(numbers) }
 }
 
 /// The layer on one line, for the checks.
