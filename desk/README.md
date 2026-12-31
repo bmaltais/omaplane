@@ -792,7 +792,7 @@ dock = glass-dock     # the bar's id (its settings are dock.NAME) = the file's n
 
 The file's lines are those of a look (`[section]`, `name = value`, `#`). `[bar]` is the pane. `[set.NAME]` is
 something a person may set. Every other section is a piece, in the order written; `piece =` says what it is
-(`apps` in the dock; `words` and `key` in the bar along the top; `line` and `space` are read and checked but not
+(`apps` in the dock; `words`, `key` and `space` in the bar along the top; `line` is read and checked but not
 drawn). `base = NAME` above the first
 section lays the file over another bar's, and it states only what differs; a file of yours named as a shipped bar
 needs none. `../looks/bars/glass-dock.toml` is an example.
@@ -862,6 +862,7 @@ under it (`room = yes`), an app's own full screen covers it, and it stays when t
 
 A piece: `at` (`start`, `middle`, `end`), `gap` (the room before it, to its left), and `shown = 0` to leave it out.
 
+- `space`: room of `wide` with nothing in it.
 - `words`: `say`, `size`, `weight`, `else` (when `say` comes to nothing). In `say`: `{app.name}` (the app in use),
   `{day}` and `{time}` (as the clock says them: 12 or 24 hours, seconds), `{time:FORM}` (`yyyy MMMM MMM MM M dddd
   ddd dd d HH H hh h mm AP`).
