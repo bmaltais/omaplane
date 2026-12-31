@@ -11,6 +11,11 @@
 
 if not (o and o.rebind and o.bind_commands and hl and hl.unbind and hl.dsp and hl.dsp.pass) then return end
 
+-- omaplane says this as it starts (../../outside/src/hyprland.blood), and reading the configuration again, as an
+-- update of Omarchy does, forgets it: bars started after that would lie over omaplane. (An older Hyprland has no such
+-- option.)
+pcall(hl.config, { layers = { allow_new_top_layers_over_existing_fullscreen = false } })
+
 local window = hl.dsp.window
 -- what omaplane's apps are sent for copy and paste: terminals and other apps alike take these, where the Ctrl+C
 -- Omarchy sends a window that is no terminal would stop the program in a terminal on the plane
