@@ -63,6 +63,8 @@ struct SettingsWin {
     ask: bool = false
     query: desk.scene.Editor = desk.scene.Editor { text: "", caret: 0, anchor: 0 }
     typing: bool = false
+    /// The last press or key was on the page, not on the column of pages: the column has no keys.
+    on_page: bool = false
     /// What its controls stand out of its top by, in the look in use.
     rise: f32 = 0.0
 }
@@ -276,17 +278,23 @@ fn Page.settings_parts(mut p: Page, at: [f32; 2], tall: f32) {
     let ringed: Option<engine.geom.Rect> = .None
     let ringed_cut: [f32; 2] = [0.0, 0.0]
 
+    // by night the Mac's grounds take some of the wallpaper's mean colour
+    let tones = p.wall_tones()
     // a colour of the file's for the window's ground, by day or by night
     let ground = if p.night { z.ground_night } else { z.ground }
     if ground > 0.0 && z.keys_room > 0.0 {
         let under = piece(desk.scene.SET_GROUND, "set:ground", moved(laid.window, at, 0.0), top, "")
-        under.icon = ground.to_u32()
-        under.extra = desk.scene.window_corner(p.look)
+        under.icon = if p.night { kit.behind.tinted((ground - 1.0).to_u32(), tones.mean(), z.ground_night_wall) + 1 } else { ground.to_u32() }
+        under.extra = if p.look.chrome.bare_radius > 0.0 { p.look.chrome.bare_radius } else { desk.scene.window_corner(p.look) }
         under.rank = 1
         made.push(move under)
     }
     let side_colour = if p.night { z.side_night } else { z.side_fill }
     let box_colour = if p.night { z.box_night } else { z.box_fill }
+    if p.night {
+        let mean = tones.mean()
+        if box_colour > 0.0 { box_colour = (kit.behind.tinted((box_colour - 1.0).to_u32(), mean, z.box_night_wall) + 1).to_f32() }
+    }
 
     // the column, scrolled under the search field
     if laid.side.w > 0.0 {
@@ -296,13 +304,29 @@ fn Page.settings_parts(mut p: Page, at: [f32; 2], tall: f32) {
             cast.rank = 1
             made.push(move cast)
         }
+        // frosted: the column takes the colours of the wallpaper behind it, as strips from top to bottom under its
+        // outline (the ends as two round plates, so that its corners stay)
+        let frosted = z.keys_room > 0.0 && z.side_frost > 0.0 && side_colour > 0.0
+        let seen = engine.geom.project([at[0], at[1], 0.0], p.v.w.to_f32(), p.v.h.to_f32(), p.v.camera.at)
+        let across = (seen.0 + laid.side.x + 0.5 * laid.side.w) / p.v.w.to_f32()
+        let high = p.v.h.to_f32()
+        if frosted {
+            let cap = std.f32.min(z.side_radius, 0.5 * laid.side.h)
+            for (r, round) in frost_strips(laid.side, cap) {
+                let strip = piece(desk.scene.SET_GROUND, "set:frost", moved(r, at, 0.0), top, "")
+                strip.icon = kit.behind.tinted((side_colour - 1.0).to_u32(), tones.at(across, (seen.1 + r.cy()) / high), z.side_frost) + 1
+                strip.extra = if round { cap } else { 0.0 }
+                strip.rank = 1
+                made.push(move strip)
+            }
+        }
         if z.keys_room > 0.0 {
             // ink alone, on the window's own face: the title keys are drawn after it, and lie on it
             let panel = piece(desk.scene.SET_PANEL, "set:side", moved(laid.side, at, 0.0), top, "")
             panel.extra = z.side_radius
-            panel.at = [z.side_shade, z.edge_shade]
+            panel.at = [if frosted { 0.0 } else { z.side_shade }, z.edge_shade]
             panel.rank = 1
-            panel.icon = side_colour.to_u32()
+            panel.icon = if frosted { 0u32 } else { side_colour.to_u32() }
             made.push(move panel)
         } else {
             beds += 1
@@ -319,7 +343,8 @@ fn Page.settings_parts(mut p: Page, at: [f32; 2], tall: f32) {
         field.size = z.size
         field.extra = z.search_radius
         field.rank = 0
-        field.icon = (if p.night { z.field_night } else { z.field_fill }).to_u32()
+        field.icon = if z.field_shade > 0.0 { 0u32 } else { (if p.night { z.field_night } else { z.field_fill }).to_u32() }
+        field.bar.x = z.field_shade
         let caret = p.plane.settings_win.query.caret
         let anchor = p.plane.settings_win.query.anchor
         field.at = [caret.to_f32(), anchor.to_f32()]
@@ -357,6 +382,10 @@ fn Page.settings_parts(mut p: Page, at: [f32; 2], tall: f32) {
             part.extra = z.side_pill
             part.size = z.size
             part.fixed = if !searching && i == n { 1.0 } else { 0.0 }
+            // grey while the column has no keys, as the look says
+            let idle = if p.night { z.side_idle_night } else { z.side_idle }
+            let keyed = !p.plane.settings_win.on_page && (p.v.hands.keys == p.plane.settings_win.id || p.pane_over() == p.plane.settings_win.id)
+            if part.fixed != 0.0 && !keyed && idle > 0.0 { part.colour = idle.to_u32() }
             part.rank = 0
             part.cut = cut
             if entry.tint is .Some(tint) { part.icon = tint + 1 }
@@ -407,7 +436,7 @@ fn Page.settings_parts(mut p: Page, at: [f32; 2], tall: f32) {
         let b = laid.boxes[k].clone()
         let box_of = page.boxes[k].clone()
         if b.header.h > 0.0 && seen_of(b.header, view) {
-            let head = words("set:head:$k", moved(engine.geom.rect(b.header.x + z.line_inset, b.header.y + b.header.h - z.row_more - 4.0, b.header.w - 2.0 * z.line_inset, z.row_more), at, up), top, box_of.title, z.size, engine.palette.INK)
+            let head = words("set:head:$k", moved(engine.geom.rect(b.header.x + z.line_inset, b.header.y + b.header.h - z.row_more - z.head_gap, b.header.w - 2.0 * z.line_inset, z.row_more), at, up), top, box_of.title, z.size, engine.palette.INK)
             head.weight = 700
             head.cut = cut
             // of what was found, the page's name goes to the page
@@ -482,7 +511,30 @@ fn Page.settings_parts(mut p: Page, at: [f32; 2], tall: f32) {
                     ringed = .Some(moved(r.rect.grow(-3.0), at, up))
                     ringed_cut = cut
                 }
-                made.push(words("set:label:${row.id}", moved(r.label, at, up), face, row.label, z.size, if row.dim { engine.palette.MUTE } else { engine.palette.INK }))
+                let label = words("set:label:${row.id}", moved(r.label, at, up), face, row.label, z.size, if row.dim { engine.palette.MUTE } else { engine.palette.INK })
+                if i == 0 && !box_of.head.is_empty() {
+                    label.weight = 700
+                    let side = desk.settings_page.HEAD_SIGN
+                    let tile = engine.geom.rect(r.rect.x + z.line_inset, r.rect.y + 0.5 * (z.row - side) + 2.0, side, side)
+                    if page.tint is .Some(tint) {
+                        let back = piece(desk.scene.SET_GROUND, "set:head:tile", moved(tile, at, up), face, "")
+                        back.icon = tint + 1
+                        back.extra = std.f32.round(side * 0.25)
+                        made.push(move back)
+                        if pages.sign(page.sign) is .Some(sign) {
+                            let mark = piece(desk.scene.SET_MARK, "set:head:sign", moved(tile.grow(-4.0), at, up), face, "")
+                            mark.sign = desk.scene.strokes_of(sign)
+                            mark.colour = engine.palette.ON_FILL
+                            made.push(move mark)
+                        }
+                    }
+                    let lines = std.text.split(box_of.head, "|")
+                    for l in 0..lines.len() {
+                        let under = engine.geom.rect(r.label.x, r.rect.y + z.row - 8.0 + l.to_f32() * z.row_more, r.rect.x + r.rect.w - z.line_inset - r.label.x, z.row_more)
+                        made.push(words("set:head:words:$l", moved(under, at, up), face, lines[l].trim(), z.size_small, engine.palette.MUTE))
+                    }
+                }
+                made.push(move label)
                 if !row.under.is_empty() {
                     let under = engine.geom.rect(r.rect.x + z.line_inset, r.rect.y + r.rect.h - z.row_more - 3.0, r.rect.w - 2.0 * z.line_inset, z.row_more)
                     made.push(words("set:under:${row.id}", moved(under, at, up), face, row.under, z.size_small, engine.palette.MUTE))
@@ -510,6 +562,7 @@ fn Page.settings_parts(mut p: Page, at: [f32; 2], tall: f32) {
                     if solid {
                         let sl = desk.scene.part(desk.scene.SLIDER, "set:${row.id}", control, face)
                         if light { sl.colour = engine.palette.INK }
+                        if row.dim { sl.held = desk.scene.HELD_DISABLED }
                         sl.fixed = if row.to > row.from { (row.value - row.from) / (row.to - row.from) * 100.0 } else { 0.0 }
                         made.push(move sl)
                     }
@@ -573,6 +626,7 @@ fn Page.settings_parts(mut p: Page, at: [f32; 2], tall: f32) {
                         key.size = z.size_small + 1.0
                         key.extra = z.side_pill
                         key.fixed = 1.0
+                        key.at[1] = z.key_shade
                         // Join waits for a password that is long enough
                         if row.way == .Secret && c == 1 && row.value == 0.0 { key.at = [1.0, 0.0] }
                         key.rank = 0
@@ -584,6 +638,7 @@ fn Page.settings_parts(mut p: Page, at: [f32; 2], tall: f32) {
                     key.extra = z.side_pill
                     key.rank = 0
                     key.fixed = 1.0
+                    key.at = [0.0, z.key_shade]
                     made.push(move key)
                 } else if row.way == .Status {
                     let said = words("set:status:${row.id}", control, face, row.says, z.size, engine.palette.MUTE)
@@ -614,6 +669,7 @@ fn Page.settings_parts(mut p: Page, at: [f32; 2], tall: f32) {
         let key = piece(desk.scene.SET_KEY, name, moved(laid.keys[i], at, up), top, page.keys[i])
         key.size = z.size
         key.extra = z.side_pill
+        key.at = [0.0, z.key_shade]
         key.rank = 0
         key.cut = cut
         if name == hand {
@@ -644,6 +700,22 @@ fn Page.settings_parts(mut p: Page, at: [f32; 2], tall: f32) {
         part.role = id
         p.v.parts.push(part.clone())
     }
+}
+
+/// How high a strip of a frosted column is.
+const FROST_STEP: f32 = 4.0
+
+/// A column `r` with corners `cap` as pieces from top to bottom, each with whether it is round: a round plate at
+/// either end, and between their middles straight strips.
+fn frost_strips(r: engine.geom.Rect, cap: f32) -> Vec<(engine.geom.Rect, bool)> {
+    let high = std.f32.min(2.0 * cap, r.h)
+    let out: Vec<(engine.geom.Rect, bool)> = [(engine.geom.rect(r.x, r.y, r.w, high), true), (engine.geom.rect(r.x, r.y + r.h - high, r.w, high), true)]
+    let y = r.y + cap
+    while y < r.y + r.h - cap {
+        out.push((engine.geom.rect(r.x, y, r.w, std.f32.min(FROST_STEP, r.y + r.h - cap - y)), false))
+        y += FROST_STEP
+    }
+    out
 }
 
 /// What the keys call a row.
@@ -707,6 +779,7 @@ fn Page.settings_press(mut p: Page, x: f32, y: f32) needs { host.wire.Wire, host
         p.settings_redraw()
     }
     if !name.starts_with("set:") { return }
+    p.settings_on_page(!(name.starts_with("set:page:") || name == OVER_COLUMN))
     let what: str = name[4..name.len()].clone()
     if what.starts_with("nav:") {
         p.settings_back(what == "nav:forward")
@@ -947,8 +1020,17 @@ fn Page.settings_top(mut p: Page) {
     p.plane.settings_win.to = 0.0
 }
 
+/// The page has the keys, or (`on` false) the column of pages: the chosen one's pill says which.
+fn Page.settings_on_page(mut p: Page, on: bool) {
+    if p.plane.settings_win.on_page == on { return }
+    p.plane.settings_win.on_page = on
+    p.settings_redraw()
+}
+
 /// The keys go to `to` (0: the desk): a field of the window's that was typed in no longer is.
 fn Page.settings_keys_to(mut p: Page, to: u32) {
+    // the chosen page's pill says whether the window has the keys
+    if p.plane.settings_win.id != 0 && (to == p.plane.settings_win.id) != (p.v.hands.keys == p.plane.settings_win.id) { p.settings_redraw() }
     if p.plane.settings_win.typing && to != p.plane.settings_win.id {
         p.plane.settings_win.typing = false
         p.settings_redraw()
@@ -1138,6 +1220,7 @@ fn Page.settings_hand_key(mut p: Page, key: u32, mods: u32) -> bool needs { host
 
 /// The keys go to the row `name` of the page, which is scrolled into sight.
 fn Page.settings_hand_on(mut p: Page, name: str) {
+    p.settings_on_page(!name.starts_with("set:page:"))
     p.plane.settings_win.hand = name.clone()
     let win = p.plane.settings_win.clone()
     if p.plane.slab_index(win.id) is .None { return }
