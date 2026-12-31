@@ -836,6 +836,11 @@ they are a look's alone. Colours are `"#rrggbb"`.
 On a pane of glass the line between two groups is a share of the ink (twice `day_fill` or `night_fill`), not a
 colour.
 
+**The console as a pane.** `[console] frost_day` and `frost_night` (0, at most 0.5): how much of the wallpaper
+behind the console shows in its two panels and sides, far out of focus; its controls stay as they are, and its
+words are held against what comes of it. With no wallpaper it is solid. It shows the wallpaper only, not windows
+under it.
+
 **The search, notices and dialogs.** `[search]`, `[notices]` and `[dialogs]` set them out; px unless said.
 
 | `[search]` | default | |
