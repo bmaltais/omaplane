@@ -32,9 +32,9 @@ terminal:
 curl -fsSL https://raw.githubusercontent.com/bmaltais/omaplane/main/install.sh | bash
 ```
 
-It fetches the newest release, checks it, lets pacman install it (you are asked first) and hands
-[Omarchy's keys](#omarchys-keys) to omaplane while it has the focus. Then start **omaplane** from the app menu, or type
-`omaplane`.
+**No `sudo`, no system files:** omaplane is installed for you alone, in your home folder. The line fetches the newest
+release, checks it, puts it there and hands [Omarchy's keys](#omarchys-keys) to omaplane while it has the focus. Then
+start **omaplane** from the app menu, or type `omaplane`.
 
 The same line again **updates** it.
 
@@ -61,12 +61,14 @@ Music (internet radio) is there too, but its player, `musicd`, is not in the pac
 
 ## Install by hand
 
-The same as the script, one step at a time, with nothing hidden.
+The same as the script, one step at a time, with nothing hidden and no `sudo`. Paste the steps in one terminal, one after
+the other.
 
-**1. Download the package and its checksum.** The newest version is on the
-[releases page](https://github.com/bmaltais/omaplane/releases/latest); put its number in the first line.
+**1. Download omaplane and its checksum.** The newest version is on the
+[releases page](https://github.com/bmaltais/omaplane/releases/latest); put its number in the second line.
 
 ```sh
+cd "$(mktemp -d)"
 v=0.3.0
 curl -fLO https://github.com/bmaltais/omaplane/releases/download/v$v/omaplane-$v-1-x86_64.pkg.tar.zst
 curl -fLO https://github.com/bmaltais/omaplane/releases/download/v$v/omaplane-$v-1-x86_64.pkg.tar.zst.sha256
@@ -78,35 +80,48 @@ curl -fLO https://github.com/bmaltais/omaplane/releases/download/v$v/omaplane-$v
 sha256sum -c omaplane-$v-1-x86_64.pkg.tar.zst.sha256
 ```
 
-**3. Look inside before you install.** This lists every file it would put on your computer. They are all under
-`/usr/bin`, `/usr/lib/omaplane` and `/usr/share`, and there is no install script (that would be a `.INSTALL`).
+**3. Look inside.** One program, its looks (settings, pictures, fonts), the keys' file and the licences.
 
 ```sh
 bsdtar -tf omaplane-$v-1-x86_64.pkg.tar.zst
 ```
 
-**4. Install it.** The only step that needs `sudo`.
+**4. Put it in your home folder.** Nothing runs yet; these are plain copies.
 
 ```sh
-sudo pacman -U omaplane-$v-1-x86_64.pkg.tar.zst
+app=~/.local/share/omaplane-app
+mkdir -p $app/program
+bsdtar -xf omaplane-$v-1-x86_64.pkg.tar.zst usr
+cp -R usr/lib/omaplane/looks usr/share/omaplane/hypr usr/share/licenses $app/
+cp --remove-destination usr/lib/omaplane/omaplane $app/program/
 ```
 
-**5. Omarchy's keys, if you want them in omaplane.** Add this line at the end of `~/.config/hypr/bindings.lua`. The file
+**5. Start it.** That is all it needs:
+
+```sh
+cd ~/.local/share/omaplane-app/program && ./omaplane
+```
+
+**6. Omarchy's keys, if you want them in omaplane.** Add this line at the end of `~/.config/hypr/bindings.lua`. The file
 it loads is [short and readable](desk/hypr/omaplane.lua).
 
 ```lua
-pcall(dofile, "/usr/share/omaplane/hypr/omaplane.lua")
+pcall(dofile, os.getenv("HOME") .. "/.local/share/omaplane-app/hypr/omaplane.lua")
 ```
 
 **To update,** do steps 1 to 4 with the new number. **To remove it,** turn *Start at login* off if you had turned it on,
 delete that line from `bindings.lua`, then:
 
 ```sh
-sudo pacman -R omaplane
+rm -r ~/.local/share/omaplane-app
 ```
 
-Your settings and what omaplane remembers are in `~/.config/omaplane`, `~/.local/state/omaplane` and
-`~/.cache/omaplane`. Delete those folders too if you want nothing left.
+Your settings and what omaplane remembers are in `~/.config/omaplane`, `~/.local/state/omaplane`,
+`~/.local/share/omaplane` and `~/.cache/omaplane`. Delete those folders too if you want nothing left.
+
+**Rather have it as a system package?** The download is one: `sudo pacman -U omaplane-$v-1-x86_64.pkg.tar.zst` installs it
+for everybody on the computer, `sudo pacman -R omaplane` removes it. Use one way or the other, not both. The one-line
+install updates and removes the package too, if that is what you have.
 
 ## Omarchy stays as it is
 
@@ -247,8 +262,10 @@ it.** If your computer needs that, wait, or read the code first.
 
 **What it can do**
 
-- It runs as you, never as root. Nothing in the package has special rights. Only installing, updating and removing need
-  `sudo`.
+- It runs as you, never as root, and nothing about it needs `sudo`: not installing, updating, running or removing. (Only
+  the compiler and libraries to build it yourself come through pacman.)
+- It is in your home folder, so another program that runs as you could change it, as it could your shell's settings.
+  Installed as a [system package](#install-by-hand), only root can.
 - Every key you type in an app inside omaplane passes through it, passwords too, as with any desktop. It does not record
   them.
 - It is not a sandbox. An app you open in it can do what the same app can do in Omarchy.
@@ -267,7 +284,7 @@ it.** If your computer needs that, wait, or read the code first.
 The apps you open go online as they always do.
 
 **What it keeps,** on your computer only: your settings, where your windows were, which apps were open (with their
-command lines) and which you start often. They are in the three folders [named above](#install-by-hand).
+command lines) and which you start often. They are in the folders [named above](#install-by-hand).
 
 **How a release is made.** GitHub builds the package from the tagged source, with
 [this recipe](.github/workflows/release.yml), not on somebody's own computer; each run's log is public under
@@ -330,13 +347,13 @@ git -C ~/omaplane pull && ~/omaplane/desk/start.sh
 cd ~/omaplane/desk && ~/.local/share/omaplane-blood/blood/blood test --release
 ```
 
-**Install your build** as a package, in the app menu like a release:
+**Install your build** in your home folder, in the app menu like a release:
 
 ```sh
-cd ~/omaplane && desk/tools/package.sh 0.0.1 && sudo pacman -U desk/build/omaplane-0.0.1-1-x86_64.pkg.tar.zst
+cd ~/omaplane && desk/tools/package.sh 0.0.1 && ./install.sh file desk/build/omaplane-0.0.1-1-x86_64.pkg.tar.zst
 ```
 
-**Remove** the copy, the compiler and what they kept (`sudo pacman -R omaplane` too, if you installed it):
+**Remove** the copy, the compiler and what they kept (`~/omaplane/install.sh remove` first, if you installed your build):
 
 ```sh
 ~/omaplane/install.sh no-keys; rm -rf ~/omaplane ~/.local/share/omaplane-blood ~/.cache/blood
