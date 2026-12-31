@@ -4,6 +4,7 @@
 # runtime folder, no sound device in sight, so nothing of the person's is heard or recorded. Every home is made up.
 #   tools/film3/session.sh OUT_DIR SCENE      writes OUT_DIR/SCENE.mp4 and SCENE.log
 # Needs tools/build.sh --release, musicd, pipewire, ffmpeg and apps/weather/build/check (built here if missing).
+# The flat scenes use the apps of apps.sh, so that no list of what is installed here is in the picture.
 # The session has no network (the radio is served inside it), unless the scene's script says `# network`.
 set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
@@ -50,7 +51,7 @@ fi
 
 dir=$FILM_INSIDE
 # only in the box without a network (no interface but loopback): never the computer's own
-if [ -z "${OMAPLANE_HEADLESS:-}" ] && [ -z "${NET_READY:-}" ] && ! ip -o link show | grep -qv ' lo:'; then
+if [ -z "${OMAPLANE_HEADLESS:-}" ] && [ -z "${NET_READY:-}" ] && ! grep -qv ' lo:' < <(ip -o link show); then
   ip addr add 45.0.0.1/32 dev lo
   exec setpriv --inh-caps=-all --ambient-caps=-all -- env NET_READY=1 "$here/session.sh" "$out" "$scene"
 fi
@@ -71,13 +72,16 @@ fi
 
 # inside the hidden session
 sed "s|@LOOKS@|$desk/../looks|g" "$script" >"$dir/$scene.film"
+# shellcheck source-path=SCRIPTDIR source=apps.sh
+source "$here/apps.sh"
+film_apps "$dir" "$desk"
 printf 'XDG_VIDEOS_DIR="%s/videos"\n' "$dir" >>"$XDG_CONFIG_HOME/user-dirs.dirs"
 mkdir -p "$dir/videos"
 cd "$desk"
 status=0
-env HOME="$dir/home" XDG_CACHE_HOME="$dir/cache" XDG_STATE_HOME="$dir/home/.local/state" XDG_DATA_HOME="$dir/home/.local/share" \
+env HOME="$dir/home" XDG_CACHE_HOME="$dir/cache" XDG_STATE_HOME="$dir/home/.local/state" XDG_DATA_HOME="$dir/home/.local/share" XDG_DATA_DIRS="$dir/share" \
   OMAPLANE_MUSICD="$(command -v musicd || echo "$FILM_MUSICD")" OMAPLANE_WEATHER_NOW="$FILM_NOW" \
-  timeout 110 build/desk --stats --movie "$dir/$scene.film" --live >"$out/$scene.log" 2>&1 || status=$?
+  GSETTINGS_BACKEND=keyfile timeout 110 build/desk --stats --movie "$dir/$scene.film" --live >"$out/$scene.log" 2>&1 || status=$?
 echo "desk ended with $status"
 film=$(find "$dir/videos" -name '*.mp4' | head -1)
 [ -n "$film" ] || { echo "no film: see $out/$scene.log" >&2; exit 1; }
