@@ -1,0 +1,156 @@
+/// Snap layouts: the ways the room of a screen can be cut into zones, a look's `[layouts]`, where a zone lies in a
+/// small picture of its layout and in a room, and the numbers of `[snap]` the pane and the bar of layouts are drawn
+/// by. A look with no layouts has neither.
+namespace kit.look
+
+/// The section of a look's file that lists the layouts, and the one of their numbers.
+pub const LAYOUTS: str = "layouts"
+pub const SNAP: str = "snap"
+/// The most layouts a look may list, and zones in all of them.
+pub const MOST_LAYOUTS: u64 = 8
+pub const MOST_ZONES: u64 = 24
+/// Two shares this close are one.
+const SAME: f32 = 0.001
+
+/// A zone as shares of the room: its corner and its size. `layout`: which layout it is of, counted from 0.
+@derive(Copy, std.Eq)
+pub struct Zone { layout: u32 = 0, x: f32 = 0.0, y: f32 = 0.0, w: f32 = 0.0, h: f32 = 0.0 }
+
+@derive(Copy, std.Eq)
+pub struct Snap {
+    zones: [Zone; 24] = [Zone {}; 24]
+    count: u32 = 0
+    layouts: u32 = 0
+    /// The pane under the maximise key: layouts in a row of it, the px round them, a layout's picture, the step
+    /// between pictures and between zones, and the corners of pane and zone.
+    columns: u32 = 3
+    pad: f32 = 13.0
+    wide: f32 = 98.0
+    high: f32 = 64.0
+    apart: f32 = 12.0
+    zone_apart: f32 = 4.0
+    round: f32 = 8.0
+    zone_round: f32 = 4.0
+    /// The bar of layouts a dragged window brings: how far from the top it hangs, and how near the top the pointer
+    /// comes before it does.
+    bar_top: f32 = 24.0
+    bar_reach: f32 = 96.0
+    /// The pane, its line, a zone and its line: by day and at night.
+    face: [u32; 2] = [0xeeeeee, 0x2c2c2c]
+    line: [u32; 2] = [0xc4c4c4, 0x454545]
+    zone: [u32; 2] = [0xd6d6d6, 0x3d3d3d]
+    zone_line: [u32; 2] = [0x858585, 0x7a7a7a]
+}
+
+/// A share as written: `0.5` or `1/2`, from 0 to 1.
+fn share(word: str) -> Option<f32> {
+    let parts: Vec<str> = []
+    for p in std.text.split(word, "/") { parts.push(p.clone()) }
+    if parts.len() > 2 || parts.is_empty() { return .None }
+    let v = std.num.parse_f32(parts[0]) catch { std.Malformed { .. } => { return .None } }
+    if parts.len() == 2 {
+        let by = std.num.parse_f32(parts[1]) catch { std.Malformed { .. } => { return .None } }
+        if !(by > 0.0) { return .None }
+        v = v / by
+    }
+    if v >= 0.0 && v <= 1.0 { .Some(v) } else { .None }
+}
+
+/// The zones a line says, `x y w h, x y w h`, each a share of the room and inside it.
+pub fn zones_of(value: str) -> Option<Vec<[f32; 4]>> {
+    let out: Vec<[f32; 4]> = []
+    for part in std.text.split(value, ",") {
+        let n: Vec<f32> = []
+        for word in std.text.split(part, " ") {
+            if word.is_empty() { continue }
+            let .Some(v) = share(word) else { return .None }
+            n.push(v)
+        }
+        if n.len() != 4 { return .None }
+        if !(n[2] > 0.0 && n[3] > 0.0 && n[0] + n[2] <= 1.0 + SAME && n[1] + n[3] <= 1.0 + SAME) { return .None }
+        out.push([n[0], n[1], n[2], n[3]])
+    }
+    if out.is_empty() { .None } else { .Some(out) }
+}
+
+/// The layouts `listed`, each its zones, as a look holds them; what is over the most is left out.
+pub fn Snap.of(listed: [Vec<[f32; 4]>]) -> Snap {
+    let s = Snap {}
+    for zones in listed {
+        if s.layouts.to_u64() == MOST_LAYOUTS || s.count.to_u64() + zones.len() > MOST_ZONES { break }
+        for z in zones {
+            s.zones[s.count.to_u64()] = Zone { layout: s.layouts, x: z[0], y: z[1], w: z[2], h: z[3] }
+            s.count += 1
+        }
+        s.layouts += 1
+    }
+    s
+}
+
+/// The zone `zone` of layout `layout`, both counted from 0, by its place among all.
+pub fn Snap.find(s: Snap, layout: u64, zone: u64) -> Option<u64> {
+    let seen: u64 = 0
+    for i in 0..s.count.to_u64() {
+        if s.zones[i].layout.to_u64() != layout { continue }
+        if seen == zone { return .Some(i) }
+        seen += 1
+    }
+    .None
+}
+
+/// How many distinct columns (or, `down`, rows) of layout `layout` begin before the share `at`.
+fn Snap.begun(s: Snap, layout: u32, at: f32, down: bool) -> f32 {
+    let n: u32 = 0
+    for i in 0..s.count.to_u64() {
+        let z = s.zones[i]
+        if z.layout != layout { continue }
+        let from = if down { z.y } else { z.x }
+        if from >= at - SAME { continue }
+        let again = false
+        for k in 0..i {
+            let o = s.zones[k]
+            if o.layout == layout && std.f32.abs((if down { o.y } else { o.x }) - from) < SAME { again = true }
+        }
+        if !again { n += 1 }
+    }
+    n.to_f32()
+}
+
+/// Where zone `i` lies in its layout's picture at `x y`: whole px, `zone_apart` between neighbours.
+pub fn Snap.small(s: Snap, i: u64, x: f32, y: f32) -> engine.geom.Rect {
+    let z = s.zones[i]
+    let across = s.wide - s.zone_apart * std.f32.max(s.begun(z.layout, 2.0, false) - 1.0, 0.0)
+    let down = s.high - s.zone_apart * std.f32.max(s.begun(z.layout, 2.0, true) - 1.0, 0.0)
+    let left = std.f32.round(z.x * across) + s.zone_apart * s.begun(z.layout, z.x, false)
+    let right = std.f32.round((z.x + z.w) * across) + s.zone_apart * (s.begun(z.layout, z.x + z.w, false) - 1.0)
+    let top = std.f32.round(z.y * down) + s.zone_apart * s.begun(z.layout, z.y, true)
+    let foot = std.f32.round((z.y + z.h) * down) + s.zone_apart * (s.begun(z.layout, z.y + z.h, true) - 1.0)
+    engine.geom.rect(x + left, y + top, right - left, foot - top)
+}
+
+/// Where zone `i` lies in `room`, `gap` px off its edges and between zones: whole px, neighbours sharing their edges.
+pub fn Snap.in_room(s: Snap, i: u64, room: engine.geom.Rect, gap: f32) -> engine.geom.Rect {
+    let z = s.zones[i]
+    let half = std.f32.floor(gap * 0.5)
+    let left = std.f32.round(room.x + z.x * room.w) + (if z.x < SAME { gap } else { half })
+    let right = std.f32.round(room.x + (z.x + z.w) * room.w) - (if z.x + z.w > 1.0 - SAME { gap } else { gap - half })
+    let top = std.f32.round(room.y + z.y * room.h) + (if z.y < SAME { gap } else { half })
+    let foot = std.f32.round(room.y + (z.y + z.h) * room.h) - (if z.y + z.h > 1.0 - SAME { gap } else { gap - half })
+    engine.geom.rect(left, top, right - left, foot - top)
+}
+
+/// The size of a pane of the layouts, `columns` of them to a row.
+pub fn Snap.size(s: Snap, columns: u32) -> (f32, f32) {
+    let across = std.num.max(std.num.min(columns, s.layouts), 1)
+    let rows = std.num.max((s.layouts + across - 1) / across, 1)
+    (s.span(across, s.wide), s.span(rows, s.high))
+}
+
+/// The pane's length over `n` pictures of `each` px.
+fn Snap.span(s: Snap, n: u32, each: f32) -> f32 { 2.0 * s.pad + n.to_f32() * each + (n - 1).to_f32() * s.apart }
+
+/// The corner of the picture of layout `layout` in a pane whose corner is `x y`.
+pub fn Snap.cell(s: Snap, layout: u32, columns: u32, x: f32, y: f32) -> (f32, f32) {
+    let across = std.num.max(std.num.min(columns, s.layouts), 1)
+    (x + s.pad + (layout % across).to_f32() * (s.wide + s.apart), y + s.pad + (layout / across).to_f32() * (s.high + s.apart))
+}
