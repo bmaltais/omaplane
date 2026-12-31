@@ -115,6 +115,9 @@ part_keys() {
   new
   start
   asked "a new install"
+  # ended with the card up: not answered
+  start
+  asked "after an end with no answer"
   press -s 100 -k Escape
   gone_card "Esc"
   kept "Esc" "chooser.asked = On;"
