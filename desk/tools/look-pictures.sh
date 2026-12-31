@@ -29,7 +29,7 @@ entries() {
     printf '[scalable/%s]\nSize=64\nMinSize=16\nMaxSize=512\nType=Scalable\n' "$kind" >>"$theme/index.theme"
   done
   cp ../looks/icons/glass/folder.svg ../looks/icons/glass/folder-download.svg "$icons/places/"
-  cp ../looks/icons/glass/bin-empty.svg "$icons/places/user-trash.svg"
+  cp ../looks/icons/glass/bin-empty.png "$icons/places/user-trash.png"
   cp ../looks/icons/glass/page-text.svg "$icons/mimetypes/text-x-generic.svg"
   icon terminal '#30384a' 'M18 22 L30 32 L18 42 M34 43 H46'
   icon notes '#d99a2b' 'M20 20 H44 M20 32 H44 M20 44 H34'
