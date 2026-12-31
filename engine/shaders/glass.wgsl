@@ -29,7 +29,11 @@ struct Pane {
     bend_reach: f32,
     // how wide the bright line is, px
     line_wide: f32,
+    // above 0: the blur's sigma near the edge, px; it grows to `blur` this far in (`edge_reach`, px)
+    blur_edge: f32, edge_reach: f32,
 }
+/// The nearest part of `edge_reach` in which the blur stays that of the edge.
+const EDGE_FLAT = 0.35;
 var<immediate> m: Pane;
 /// The light, on the screen (y down): from the upper left.
 const LIGHT = vec2f(-0.55, -0.835);
@@ -77,6 +81,19 @@ struct V { @builtin(position) clip: vec4f, @location(0) depth: f32, @location(1)
     return vec4f(select(tint_day(), tint_night(), f.rim_night.y > 0.5), saturate(f.depth + 0.5));
 }
 
+// What `deep` is at `at` with the less blur it has `depth` px from the edge: sharpened by its difference from the four
+// round it, one sigma away. How much: what a blur of that sigma leaves of waves 1.7 radians a sigma, where stripes and
+// words behind show the most; an edge goes 2 % past its own ends at 0.75 of the blur.
+fn nearer(deep: vec3f, at: vec2f, depth: f32) -> vec3f {
+    let part = mix(clamp(m.blur_edge / m.blur, 0.6, 1.0), 1.0, smoothstep(EDGE_FLAT * m.edge_reach, m.edge_reach, depth));
+    let more = (exp(1.445 * (1.0 - part * part)) - 1.0) / 0.564;
+    let dim = 4.0 * vec2f(textureDimensions(src));
+    let x = vec2f(m.blur, 0.0);
+    let round = textureSampleLevel(src, lin, (at + x) / dim, 0.0).rgb + textureSampleLevel(src, lin, (at - x) / dim, 0.0).rgb
+        + textureSampleLevel(src, lin, (at + x.yx) / dim, 0.0).rgb + textureSampleLevel(src, lin, (at - x.yx) / dim, 0.0).rgb;
+    return saturate(deep + more * (deep - 0.25 * round));
+}
+
 @fragment fn fs_pane(f: V) -> @location(0) vec4f {
     let inside = saturate(f.depth + 0.5);
     if inside <= 0.0 { discard; }
@@ -91,7 +108,8 @@ struct V { @builtin(position) clip: vec4f, @location(0) depth: f32, @location(1)
     if m.bend_reach > 0.0 { curve = exp(-max(f.depth, 0.0) / m.bend_reach) * (1.0 - smoothstep(0.7 * rim, rim, f.depth)); }
     let at = f.clip.xy - n * m.bend * curve;
     // a texel of `src` (the blurred quarter) is 4 px of the window, one of `soft` (the half) 2
-    let deep = textureSampleLevel(src, lin, at / (4.0 * vec2f(textureDimensions(src))), 0.0).rgb;
+    var deep = textureSampleLevel(src, lin, at / (4.0 * vec2f(textureDimensions(src))), 0.0).rgb;
+    if m.blur_edge > 0.0 && f.depth < m.edge_reach { deep = nearer(deep, at, f.depth); }
     let near = textureSampleLevel(soft, lin, at / (2.0 * vec2f(textureDimensions(soft))), 0.0).rgb;
     var c = mix(deep, near, m.clear_rim * smoothstep(0.0, 0.7, t));
     let grey = dot(c, vec3f(0.2126, 0.7152, 0.0722));
