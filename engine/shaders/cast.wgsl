@@ -8,6 +8,8 @@ struct Cv { @builtin(position) clip: vec4f, @location(0) h: f32 }
     let s = surfs[(tag.y >> 8u) & 255u];
     if group == 0u || s.p.y > 0.5 { return Cv(vec4f(2.0, 2.0, 0.0, 1.0), 0.0); }
     let c = sun.casts[group - 1u];
+    // one with no tile throws none (sun.blood: it has a shadow of its own)
+    if c.tile.z <= 0.0 { return Cv(vec4f(2.0, 2.0, 0.0, 1.0), 0.0); }
     let w = s.origin.xyz + rot(pos, s.origin.w);
     let t = c.tile.xy + (in_sun_plane(w) - c.at.xy) / c.at.z;
     return Cv(vec4f(t / sun.size.xy * 2.0 - 1.0, 0.0, 1.0), w.z - sun.head.y);

@@ -1,6 +1,6 @@
 # The kit
 
-What omaplane's looks are made of, a Blood package of its own: the files of looks, materials and colours, presets, the numbers of a
+What omaplane's looks are made of, a Blood package of its own: the files of looks, materials, colours and bars, presets, the numbers of a
 look resolved from them, and the two shared shapes that are here already, a tab of the window's edge and its pane of
 glass.
 
@@ -10,6 +10,8 @@ at the window's edge) and nothing of the desk or the space; the compiler and `..
 | File | What |
 |---|---|
 | `src/shelf.blood` | the looks there are, as the folders hold them: their order, what each lies over, and what a change of a file means |
+| `src/bars.blood` | a bar's file (a dock, a tab, a taskbar) as plain values: its pane, its pieces, what a person may set |
+| `src/formula.blood` | a number as a bar's file writes it, worked out with the names given |
 | `src/sets.blood` | a look's file into its numbers, the materials its parts name and the lines it says about itself |
 | `src/wallpaper.blood` | what a ground's wallpaper is: a look's line, who wins over it, a wash's file |
 | `src/materials.blood` | material files, the shipped ones and a person's own, and the pane of glass |

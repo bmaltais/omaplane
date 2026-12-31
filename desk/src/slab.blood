@@ -56,7 +56,8 @@ fn Scene.slab_solids(mut sc: Scene, look: kit.look.Look) {
         let radius = std.f32.min(look.panel.corner, 30.0)
         // a window's frame is drawn as thick as the look says: the rim it is taken by stays as wide
         let body = r
-        if (i >= sc.tints.len() || sc.tints[i] == 0) && i < sc.keys.len() && sc.keys[i].fills {
+        let window = (i >= sc.tints.len() || sc.tints[i] == 0) && i < sc.keys.len() && sc.keys[i].fills
+        if window {
             body = drawn_body(r, look.chrome.frame)
             radius = window_corner(look)
         }
@@ -65,12 +66,21 @@ fn Scene.slab_solids(mut sc: Scene, look: kit.look.Look) {
         let top = if tint != 0 { tray_top(cz) } else { TOP }
         let token = if tint != 0 { tint } else { engine.palette.RAISED }
         let high = top - cz
-        let edge = std.f32.clamp(std.f32.min(look.panel.edge, high), if tint != 0 { std.f32.min(1.5, high) } else { 1.5 }, 8.0)
+        // one with a shadow of its own is flat to the light: it neither shades nor glows round itself, and has no
+        // rounded edge to be lit beside its app's picture
+        let flat = window && look.chrome.shaded()
+        let edge = if flat { 0.0 } else { std.f32.clamp(std.f32.min(look.panel.edge, high), if tint != 0 { std.f32.min(1.5, high) } else { 1.5 }, 8.0) }
         let group = sc.card.group()
         sc.on_group.push(group)
-        sc.card.solids.push(posed_solid(sc.slab_pose(i), body, cz, top, top, body.y + body.h, radius, group >> engine.sun.GROUP_SHIFT))
+        // a window with a shadow of its own throws none of the sun's and hides no sky
+        if window && look.chrome.shaded() {
+            sc.card.bare.push(group >> engine.sun.GROUP_SHIFT)
+            sc.window_shadow(look.chrome, sheet, group, body, radius, i < sc.ids.len() && sc.ids[i] == sc.used)
+        } else {
+            sc.card.solids.push(posed_solid(sc.slab_pose(i), body, cz, top, top, body.y + body.h, radius, group >> engine.sun.GROUP_SHIFT))
+        }
         sc.card.mesh.grain = sc.slab_grain(i, r.x, r.y)
-        sc.slab_body(sheet, group, body, radius, top, edge, token)
+        sc.slab_body(sheet, group, body, radius, top, if flat { cz } else { top }, edge, token)
         if i < sc.ids.len() { sc.grouped.push((sc.ids[i], group >> engine.sun.GROUP_SHIFT)) }
         sc.slab_keys(look, i, sheet, group, r.x + RIM, r.y + look.chrome.bar, r.w - 2.0 * RIM)
     }
@@ -80,17 +90,30 @@ fn Scene.slab_solids(mut sc: Scene, look: kit.look.Look) {
         // of no object of the plane's, the ground least of all, whose light it would dim
         let group = engine.sun.GROUPS << engine.sun.GROUP_SHIFT
         sc.card.mesh.grain = sc.slab_grain(i, l.body.x, l.body.y)
-        sc.slab_body(sc.card.over, group, l.body, l.radius, TOP, std.f32.clamp(std.f32.min(look.panel.edge, TOP - cz), 1.5, 8.0), engine.palette.RAISED)
+        sc.slab_body(sc.card.over, group, l.body, l.radius, TOP, TOP, std.f32.clamp(std.f32.min(look.panel.edge, TOP - cz), 1.5, 8.0), engine.palette.RAISED)
         sc.slab_keys(look, i, sc.card.over, group, l.x, l.y, l.w)
     }
     sc.card.front_index = (sc.card.mesh.index.len() - from).to_u32()
 }
 
-/// The corner of a window's body: the look's own for windows, else the panel's, and never so large that the app's
-/// square picture stands out of it.
+/// The corner of a window's body: the look's own for windows, else the panel's.
 pub fn window_corner(look: kit.look.Look) -> f32 {
     let own = look.chrome.radius
-    std.f32.min(if own > 0.0 { own } else { std.f32.min(look.panel.corner, 30.0) }, look.chrome.corner_most())
+    if own > 0.0 { own } else { std.f32.min(look.panel.corner, 30.0) }
+}
+
+/// The corner of the app's picture at the bottom of a window (its top is under the bar).
+pub fn picture_corner(look: kit.look.Look) -> f32 { look.chrome.inner_corner(window_corner(look)) }
+
+/// How far round a window its shadow reaches, px: past three times its softness it is under a level.
+pub fn shadow_reach(chrome: kit.look.Chrome) -> f32 {
+    3.0 * std.f32.max(chrome.shade_soft[0], chrome.shade_soft[1]) + std.f32.max(chrome.shade_down[0], chrome.shade_down[1])
+}
+
+/// The shadow that the window over `body`, its object group `group`, lays on what is lower: an element of the
+/// sheet, whose height and reach are all it says (no hole, so that nothing is cut for it).
+fn Scene.window_shadow(mut sc: Scene, chrome: kit.look.Chrome, sheet: u32, group: u32, body: engine.geom.Rect, radius: f32, used: bool) {
+    sc.card.elem(sheet, engine.lists.WINDOW_SHADOW, group, body, radius, TOP, TOP, NO_HOLE, shadow_reach(chrome), if used { 1.0 / 16.0 } else { 0.0 })
 }
 
 /// What is drawn of a window's outline `r` with a frame of `frame` px at its sides and below.
@@ -107,8 +130,8 @@ fn Scene.slab_grain(sc: Scene, i: u64, x: f32, y: f32) -> [f32; 2] {
     [x - (id * 167 % 997).to_f32() - by[0], y - (id * 419 % 991).to_f32() - by[1]]
 }
 
-/// A slab's body over `r`, from the ground up to `top`.
-fn Scene.slab_body(mut sc: Scene, sheet: u32, group: u32, r: engine.geom.Rect, radius: f32, top: f32, edge: f32, token: u32) {
+/// A slab's body over `r`, from the ground up to `top`; `stands`: how high the light takes it to stand.
+fn Scene.slab_body(mut sc: Scene, sheet: u32, group: u32, r: engine.geom.Rect, radius: f32, top: f32, stands: f32, edge: f32, token: u32) {
     let cz = sc.card.canvas.z
     let p = engine.mesh.profile(top - cz, 0.0, edge, 0.0, r.half_least(), sc.card.mesh.steps())
     let obj = sc.card.object() | RAISED_BIT | group
@@ -116,7 +139,7 @@ fn Scene.slab_body(mut sc: Scene, sheet: u32, group: u32, r: engine.geom.Rect, r
     // open where a pressed key of the bar sinks into it
     sc.card.mesh.cut()
     sc.card.mesh.body(r, radius, cz, p)
-    sc.card.elem(sheet, 4, obj, r, radius, cz, top, NO_HOLE, 0.0, std.f32.max(p.inward(), 1.0))
+    sc.card.elem(sheet, 4, obj, r, radius, cz, stands, NO_HOLE, 0.0, std.f32.max(p.inward(), 1.0))
 }
 
 /// The keys on the bar of slab `i`, whose window is `w` wide with its corner at `x y`.

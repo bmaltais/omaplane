@@ -162,10 +162,12 @@ when the look changes.
   raises it and gives it the keys on the
   screen it is on, whichever screen that was asked on; a filled one goes back to a place on the screen it fills. `Alt` and the key above `Tab` goes to the window used before.
 - A new window opens wholly on the screen in use, stepped from the one used last there. A title bar stays in reach.
-- Switched on, windows on no screen are brought onto one; switched off, those not moved since go back, after a
+- A double click steps into a thing, with its app's HUD, and out again the desktop is as it was.
+- A new thing opens on the screen in use too, on top of the windows there, and stays on a screen.
+- Switched on, windows and things on no screen are brought onto one; switched off, those not moved since go back, after a
   restart too, and the cameras look where they did (these are not kept over a restart).
 
-A look may say it, under `[desk]` (`../kit/src/hold.blood`); none shipped does:
+A look may say it, under `[desk]` (`../kit/src/hold.blood`); of those shipped Glass does:
 
 | value | |
 |---|---|
@@ -647,15 +649,7 @@ file again and the desk shows it at once. A broken file is said with its line, a
   `dock = glass-clear` that of `materials/glass-clear.toml`, `dock = 0` solid (also over a base that says glass).
   For the AI models tab the setting "Glass AI models tab" (As the look, Off, On) wins. See "Materials" for the
   glass files. Glass is the shipped look that states it.
-- **The dock:** `[dock]` may be said of any look, each line or none; what is not said stays as it is without it.
-  `size` is the Mac's scale, 16 to 128: a picture 0.8125 of it across (64 draws 52). `padding` round the keys, `gap`
-  between them, `seam` added at the line between the kept apps and the rest, `margin` off the screen's edge,
-  `radius` of its corners (not said: the panels'), all px. `plate = 0`: the pictures lie on the dock itself, and
-  `tile` (the corner as a share of the side, 0.23) puts a tile under a sign or a letter. `dot` px: a dot under an
-  open app in place of the marks on its key. `label`, `label_gap`: how high the pointed one's name is and how far
-  off; `label_solid = 1`: it is solid on a glass dock, so that its words read.
-  The setting "Dock size" (group "Dock", `dock.size`) is yours in any look: padding, gap, seam and corners follow
-  it in proportion. `--back dock.size` returns to the look's. A row with more apps than fit shrinks them together.
+- **The dock** is not a look's: a look names its bars under `[bars]`, and each is a file of its own (see "Bars").
 - **Without a base:** a file in `looks/sets` without `base` states every number; one that does not is said and left
   out. A file of yours named as a shipped look (`moulded.toml`) changes that look; it needs no `base`.
 - **Gone or broken:** take a look's file away and the look is gone; if it was in use, its base is shown, else the
@@ -666,6 +660,71 @@ file again and the desk shows it at once. A broken file is said with its line, a
 Your own files are taken up while the desk runs. The shipped ones are too when their folder is named
 (`build/desk --values ../looks`, for work on them); else the desk keeps those it started with, since an update puts
 files there that are for the next start. This is done with inotify, no polling: at rest nothing is read or drawn. `tools/looks.sh` checks it.
+
+## Bars
+
+The dock is drawn from the bar file of id `dock` in the look in use. A look with `dock = none`, or no line, has no
+dock (the map, the switcher and the apps' actions go on). Of the other bars nothing is drawn yet: the clock, the
+sound and the AI models tabs are still the program's own.
+
+A bar (a dock, a tab, a taskbar) is a pane held to an edge of the screen with pieces in a row, and it is a file of a
+theme: `looks/bars/NAME.toml`, or your own in `$XDG_CONFIG_HOME/omaplane/bars/`. A look names its bars:
+
+```toml
+[bars]
+dock = glass-dock     # the bar's id (its settings are dock.NAME) = the file's name; `dock = none`: no such bar
+```
+
+The file's lines are those of a look (`[section]`, `name = value`, `#`). `[bar]` is the pane. `[set.NAME]` is
+something a person may set. Every other section is a piece, in the order written; `piece =` says what it is
+(`apps`; `words`, `key`, `line` and `space` are read and checked but not drawn). `base = NAME` above the first
+section lays the file over another bar's, and it states only what differs; a file of yours named as a shipped bar
+needs none. `../looks/bars/glass-dock.toml` is an example.
+
+| Value | Written as |
+|---|---|
+| a number | always a formula: `+ - * / ( )`, `round floor min max`, `if(a, b, c)` (b unless a is 0) |
+| what a formula may name | this bar's settings; `screen.w screen.h look.radius look.corners clock.hours clock.seconds tab column`; `yes no start middle end top_left top top_right left right bottom_left bottom bottom_right` |
+| `place`, `show` | the settings' words: `bottom`, `top left`; `never`, `while moving`, `at the edge`, `always` |
+| `click right middle double wheel hover shift-click ctrl-click` | an action's line, as `--do` takes it; `{app}` is the app |
+| text (`title`, `say`, `sign` ...) | the rest of the line, with `{readings}` |
+
+A setting: `title`, and either `from`, `to`, `start` (plain numbers), or `kind = switch` and `start = yes`, or
+`choices = Left | Centre` and `start = 1` (the first is 0); `short` (where there is little room) and `words` (what
+the search finds it by) may be said. Its name is small letters, digits and `_`, and not `show`, `place`, `stays` or
+`order`, which every bar has.
+
+**What the dock takes from its file** today: of `[bar]`, `title words place show stays order padding margin radius`;
+of its `apps` piece, `icon plate tile dot gap split squeeze label label_gap label_solid click middle right drag`;
+and the setting `size`. The other names are read and kept for later.
+
+**What the hand does** on an app: `click`, `right`, `middle` (without a line, nothing), and `drag = order` (without
+it, keys are not dragged). A file is a stranger's, so it may name only: `apps.press apps.new apps.keep apps.move
+apps.menu dock view.back view.home view.all view.straight view.set view.pan search night sound.volume sound.mute
+sound.output sound.input`. Any other (`quit`, `app.start` ...) breaks the file: it is said with its line. The keys
+of the dock and the menu of an app are the program's.
+
+**A person's settings** are lines of `settings.conf`, `dock.NAME = value`, only those they set: `dock.size = 96`,
+`dock.show = At the edge`, `dock.place = left`, `dock.dots = Off` (Glass). Without a line the file's `start` (or its
+`place`, `show` ...) counts. They hold in every look with a dock, and stay while the look in use has no such
+setting. `--back dock.size` takes the line out.
+
+**To change the dock**, write the lines that differ into a file of your own named as the shipped one:
+`$XDG_CONFIG_HOME/omaplane/bars/glass-dock.toml` for Glass, `bars/dock.toml` for the other shipped looks. It is
+taken up while the desk runs. For example:
+
+```toml
+[bar]
+margin = 20
+[apps]
+dot = 6 * dots
+middle = apps.menu {app}
+[set.size]
+start = 80
+```
+
+A name the program does not know is said and skipped. A wrong value breaks the file: it is said with its line, and
+the last good one stays.
 
 ## Wallpaper
 
@@ -695,7 +754,8 @@ they are a look's alone. Colours are `"#rrggbb"`.
 | --- | --- | --- |
 | `[window] bar` | 38 | the title bar's height, 28 to 48; the app's picture keeps its place and size |
 | `radius` | 0 | a window's corner; 0: the panel's |
-| `frame` | 16 | how thick a window's frame is drawn at its sides and below, 0 to 16. It is taken and resized by 16 px however thin it is drawn; the app's picture keeps its size and place. The corners of the frame are kept small enough for the square picture to stay inside (3.4 times the thickness) |
+| `frame` | 16 | how thick a window's frame is drawn at its sides and below, 0 to 16. It is taken and resized by 16 px however thin it is drawn; the app's picture keeps its size and place. Where the square picture would stand out of the window's corner (the frame thinner than 0.29 of it), its two lower corners are rounded by what the frame leaves of that corner; with 0 the app's picture reaches the window's edge. Menus keep their corners |
+| `ring` | 1 | 0: no outline round the window in use (its title bar tells which one it is); one pointed at from the dock or the map, or held over a group, is still outlined |
 | `[pointer] hands` | 1 | 0: the pointer stays the arrow on bars, keys, the dock and whatever is dragged, where it is a hand else. Text, resizing and an app's own pointer are as ever |
 | `[title_keys] left` | 0 | 1: the keys are on the left, and icon and title stand beside them |
 | `close`, `maximize`, `minimise`, `fit` | 1, 2, 3, 4 | each key's place, counted from the corner on the keys' side; 0: no such key (its action stays in the window's menu and the search) |
@@ -711,6 +771,20 @@ they are a look's alone. Colours are `"#rrggbb"`.
 | `[menu_row] fill` | 0 | 1: the chosen or pointed row is filled with the accent, its words in white or ink, whichever reads |
 | `height`, `inset`, `radius` | 28, 6, 7 | a list's row: how high, how far in from the menu's sides, its corner |
 | `weight`, `keys`, `title` | 500, 1, 1 | how heavy a list's words are; 0: a shortcut without a key round it; 0: a list without its title |
+
+**A window's own shadow.** `[window_shadow]` gives windows a drawn shadow in place of what the sun and the sky
+would do: a box the shape of the window, moved down and blurred, that darkens the colour of what is lower (the
+plane, a group's tray, a window under a floating one) by a share. Such a window casts nothing of the sun's, hides
+no sky or lamp, and is flat: no glow round it and no rounded edge. Windows lying beside one another are at one
+height and do not shade one another. A window filled with a border and one in full screen are as without it.
+
+| value | default | |
+| --- | --- | --- |
+| `day`, `night` | 0 | how dark the shadow of the window in use is, 0 to 1 (0.4: what is under it loses 40 %) |
+| `behind_day`, `behind_night` | 0 | the same for the other windows. All four 0: the sun's shadow, as without the section |
+| `soft`, `behind_soft` | 20, 12 | how soft its edge is, px (the blur's sigma, 1 to 40) |
+| `down`, `behind_down` | 0, 0 | how far down it is moved, px (0 to 40) |
+| `line_day`, `line_night` | 0, 0 | how dark a 1 px line round the window's edge is |
 
 A small key (`[icon_key]`) that stands less than 1 px high (after Depth) has no body on a title bar: its rim would
 be drawn only here and there.
@@ -944,8 +1018,11 @@ desktop entry, app id or name. It is one component of the HUD (below).
   `Enter` press (`Shift`: one more), `Up`, `Menu` or `Shift+F10` its menu, `Esc` back. Any other key leaves.
 - **Hides**, moves and goes as every component does (see "The HUD"): by default it is away while an app fills the
   view and comes when the pointer rests at its edge.
-- The actions are `dock`, `dock.press`, `dock.new`, `dock.keep`, `dock.move`,
-  `dock.menu`; keeping and moving can be undone. The kept apps and their order are one line each in
+- How it looks and what a click does are its bar's file (see "Bars"); "Dock size" (group "Dock", `dock.size`) is
+  yours in any look: padding, gap, seam and corners follow it in proportion. `--back dock.size` returns to the
+  file's. A row with more apps than fit shrinks them together.
+- The actions are `dock`, `apps.press`, `apps.new`, `apps.keep`, `apps.move`,
+  `apps.menu`; keeping and moving can be undone. The kept apps and their order are one line each in
   `$XDG_STATE_HOME/omaplane/dock`.
 
 An app asks with

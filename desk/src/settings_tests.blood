@@ -3,7 +3,7 @@
 namespace desk.editor
 
 fn open_in(dir: str, mut said: Vec<str>) -> Editor needs { std.sys.Fs } {
-    Editor.open(kit.materials.looks_here(), dir, "$dir/own", desk.app.bundled(), mut said)
+    Editor.open(kit.materials.looks_here(), dir, "$dir/own", desk.app.bundled(), desk.act.refused_of_theme, mut said)
 }
 
 fn at(e: Editor, id: str) -> u64 {
@@ -295,7 +295,7 @@ fn saved(e: Editor, text: str, mut filed: Vec<(str, str)>) -> str {
 fn same(a: Stood, b: Stood) -> bool {
     if a.look != b.look { return false }
     for i in 0..a.values.len() {
-        if std.f32.abs(a.values[i] - b.values[i]) > 0.001 { return false }
+        if a.values[i].0 != b.values[i].0 || std.f32.abs(a.values[i].1 - b.values[i].1) > 0.001 { return false }
     }
     true
 }
@@ -438,7 +438,7 @@ test "a setting of an app added at run time is written too" {
         let said: Vec<str> = Vec.new()
         let kinds = desk.app.bundled()
         kinds.push(desk.sample.land())
-        let e = Editor.open(kit.materials.looks_here(), "$tmp/presets", "$tmp/own", kinds, mut said)
+        let e = Editor.open(kit.materials.looks_here(), "$tmp/presets", "$tmp/own", kinds, desk.act.refused_of_theme, mut said)
         let hour = at(e, "sample.hour")
         assert e.lines().is_empty()
         assert e.set_value(hour, 17.0)
@@ -493,9 +493,10 @@ test "a dock size of the person's wins over the look's, stays over a change of l
         assert e.pick_look("Low")
         assert e.value(size) == 96.0 && e.lines() == [("look", "Low"), ("dock.size", "96")]
         assert e.put_back(size)
-        assert e.habit.dock_size == 0.0 && e.value(size) == kit.dock.PLAIN_SIZE
+        assert e.habit.bars.is_empty() && e.value(size) == kit.dock.PLAIN_SIZE
         assert e.pick_look("Glass")
-        assert e.value(size) == 64.0
+        // the rows move with the look: Glass's dock has one more, for its dots
+        assert e.value(at(e, "dock.size")) == 64.0
     }
 }
 
@@ -584,5 +585,56 @@ test "what was saved before the look's files said it loads the same" {
         assert e.store.shelf.keyed() == ["moulded", "keycaps", "low", "recessed"]
         assert e.store.shelf.first() == "Moulded"
         assert e.shelf().len() == 4
+    }
+}
+
+test "an old file's dock lines count, a line for what the dock in use has not got stays, and reset takes it out" {
+    provide { std.sys.Host } {
+        let tmp = scratch()?
+        let said: Vec<str> = Vec.new()
+        let text = "dock.size = 96\ndock.dots = Off\ndock.place = top\n"
+        let e = started("$tmp/presets", text, mut said)
+        // the soft looks' dock has no switch for dots
+        assert said == ["no setting called dock.dots here: the line is left as it is"]
+        assert e.value(at(e, "dock.size")) == 96.0 && e.value(at(e, "dock.place")) == 1.0 && e.table.find("dock.dots") is .None
+        assert e.habit.hud[0][desk.hud.PLACE] == 1.0 && e.dock_person().lookup("dock.size") == .Some(96.0)
+        let filed = e.lines()
+        assert e.pick_look("Glass")
+        assert e.value(at(e, "dock.dots")) == 0.0 && e.dock_person().lookup("dock.dots") == .Some(0.0)
+        assert saved(e, text, mut filed) == "${text}look = Glass\n"
+        // reset takes the person's line out, and the file's start counts; undo brings it back
+        assert e.put_back(at(e, "dock.place"))
+        assert e.value(at(e, "dock.place")) == 6.0 && e.habit.hud[0][desk.hud.PLACE] == 6.0
+        assert e.undo()
+        assert e.value(at(e, "dock.place")) == 1.0 && e.habit.hud[0][desk.hud.PLACE] == 1.0
+        assert e.pick_look("Low")
+        let _ = saved(e, text, mut filed)
+        assert e.reset_all()
+        assert e.lines().is_empty() && saved(e, text, mut filed).is_empty()
+    }
+}
+
+test "a dock's file of the person's: its places count until they set their own, a word it may not say is refused, and none is no dock" {
+    provide { std.sys.Host } {
+        let tmp = scratch()?
+        let own = "$tmp/presets/own"
+        std.sys.Fs.make_dir_all("$own/bars")?
+        std.sys.Fs.make_dir_all("$own/looks")?
+        write_text("$own/bars/dock.toml", "[bar]\nplace = top\nshow = at the edge\n[set.size]\nstart = 50\n")?
+        write_text("$own/bars/glass-dock.toml", "[apps]\nclick = quit\n")?
+        write_text("$own/looks/bare.toml", "base = moulded\n[bars]\ndock = none\n")?
+        write_text("$own/looks/old.toml", "base = moulded\n[dock]\nsize = 80\ngap = 2\n")?
+        let said: Vec<str> = Vec.new()
+        let e = open_in("$tmp/presets", mut said)
+        assert said.len() == 2
+        assert said[0] == "bars/glass-dock.toml:2: click: a theme may not name 'quit': the bar without your file is shown until it is mended"
+        assert said[1].ends_with("looks/old.toml:3: a look has no [dock] any more: the dock is a bar's file now, the one [bars] dock names (your own in bars/): skipped")
+        assert e.value(at(e, "dock.place")) == 1.0 && e.value(at(e, "dock.show")) == 2.0 && e.value(at(e, "dock.size")) == 50.0
+        assert e.habit.hud[0][desk.hud.PLACE] == 1.0 && e.lines().is_empty()
+        assert e.pick_look("Glass")
+        // the shipped file: without the person's broken one
+        assert e.dock is .Some(_) && e.value(at(e, "dock.place")) == 6.0 && e.value(at(e, "dock.size")) == 64.0
+        assert e.pick_look("Bare")
+        assert e.dock is .None && e.table.find("dock.size") is .None && e.value(at(e, "dock.show")) == 3.0
     }
 }

@@ -5,7 +5,7 @@
 const PICTURE = 1.4;
 @vertex fn vs_top_app(v: VIn) -> V {
     let o = lit_corner(v);
-    return V(map_clip(o.world), o.at, o.exact, o.world, o.level, o.kept);
+    return V(map_clip(o.world), o.at, o.exact, o.world, o.level, o.kept, o.cut);
 }
 @fragment fn fs_top_app(f: V) -> @location(0) vec4f {
     let c = textureSample(picture, smooth_one, f.at / vec2f(textureDimensions(picture, 0)));

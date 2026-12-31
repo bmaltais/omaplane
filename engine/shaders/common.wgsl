@@ -32,6 +32,8 @@ struct G {
     washes: array<vec4f, 16>, // 8 areas of 2: x y (shares of the window), size, strength; the colour
     skins: array<vec4f, 32>,  // 16 materials of 2 (skin.wgsl): layer + 1, repeats a px across and down, turn;
                               // relief, calm, whether roughness and metal are pictured
+    drops: array<vec4f, 2>,   // a window's own shadow, in use and not: strength, softness and how far down
+                              // (px), the line round its edge
 }
 // rect: centre, half size. rz: corner radius, z0, z1, how far round it its face is cut away (< -1000: not).
 // id: kind, object, own fade (1/16 px), level of the face it is cut in (1/16 px, signed)
@@ -129,8 +131,9 @@ fn bent(i: u32, q: vec2f) -> vec2f {
 // words: the colour token of the lettering that lies here, how much it counts (0: none does), and whether a
 // wash (the pointer's tint, a glass cover's) may lie over it
 // sky: what other objects leave of it (sun.wgsl: `sky_seen`)
-struct Occ { sun: f32, ao: f32, glow: f32, line: f32, words: vec3f, sky: f32 }
-const OPEN = Occ(1.0, 1.0, 1.0, 0.0, vec3f(0.0), 1.0);
+// drop: what windows' own shadows leave of the colour, 1 all
+struct Occ { sun: f32, ao: f32, glow: f32, line: f32, words: vec3f, sky: f32, drop: f32 }
+const OPEN = Occ(1.0, 1.0, 1.0, 0.0, vec3f(0.0), 1.0, 1.0);
 const LUMA = vec3f(0.2126, 0.7152, 0.0722);
 fn luma(c: vec3f) -> f32 { return dot(unsrgb(c), LUMA); }
 // The luminance that a ground must have for it to be `y` once the pointer's tint lies over it (mixed in
@@ -271,6 +274,26 @@ fn sunk(e: Elem, at: vec2f, d: f32, pz: f32, z0: f32, z1: f32, sl: vec2f, grow: 
     return inside * saturate(dz / 0.03) * (1.0 - cov(sd(at + sl * dz, e.rect.zw / UNIT, e.rz.x / UNIT), 0.02 + dz * grow));
 }
 
+// the error function, to about a thousandth (Winitzki)
+fn erf_near(x: f32) -> f32 {
+    let x2 = x * x;
+    return sign(x) * sqrt(1.0 - exp(-x2 * (4.0 / PI + 0.147 * x2) / (1.0 + 0.147 * x2)));
+}
+// how much of a strip `half` wide to each side of 0, blurred by `soft`, lies over x
+fn blurred(x: f32, half: f32, soft: f32) -> f32 {
+    return 0.5 * (erf_near((x + half) / (1.4142 * soft)) - erf_near((x - half) / (1.4142 * soft)));
+}
+// What window shadow element e takes from what lies under it, `at` px from the window's middle: its box moved
+// down and blurred, as a share of the colour (not of the light: it is a look), and a thin line round the window
+// itself. The corners are the box's: with a shadow this soft a rounded one is not told apart.
+fn dropped(e: Elem, at: vec2f) -> f32 {
+    let by = g.drops[select(1u, 0u, e.id.z > 0u)];
+    let soft = blurred(at.x, e.rect.z, by.y) * blurred(at.y - by.z, e.rect.w, by.y);
+    let d = sd(at, e.rect.zw, e.rz.x);
+    let line = saturate(d + 0.5) * saturate(1.5 - d);
+    return 1.0 - (1.0 - by.x * soft) * (1.0 - by.w * line);
+}
+
 // p_px in sheet s; `styled`: with the glow and edge line
 fn occlude(s: u32, p_px: vec3f, self_obj: u32, styled: bool) -> Occ {
     var o = OPEN;
@@ -295,6 +318,13 @@ fn occlude(s: u32, p_px: vec3f, self_obj: u32, styled: bool) -> Occ {
         for (var k = span.x; k < span.x + span.y; k++) {
             let e = elems[near[k]];
             let kind = e.id.x;
+            if kind == 9u {
+                // on what is lower than the window's top, and not on the window itself
+                if q_px.z < e.rz.z - 0.5 && (e.id.y >> GROUP) != (self_obj >> GROUP) {
+                    o.drop *= 1.0 - dropped(e, q_px.xy - e.rect.xy);
+                }
+                continue;
+            }
             let half = e.rect.zw / UNIT;
             let r = e.rz.x / UNIT; let z0 = e.rz.y / UNIT; let z1 = e.rz.z / UNIT;
             let at = p.xy - e.rect.xy / UNIT;
@@ -412,5 +442,5 @@ fn lit(albedo: vec3f, n: vec3f, p: vec3f, self_obj: u32, s: u32, styled: bool) -
     let a = max(g.mat.x * g.mat.x, 0.02);
     let glint = g.sun_e.rgb * (o.sun * ggx(nr, v, g.sun.xyz, a) - ggx(up, v, g.sun.xyz, a));
     c += max(glint, vec3f(0.0)) * g.mat.y;
-    return readable(style(srgb(clamp(c, vec3f(0.0), vec3f(1.0))), o), albedo, o.words);
+    return readable(style(srgb(clamp(c, vec3f(0.0), vec3f(1.0))), o) * o.drop, albedo, o.words);
 }

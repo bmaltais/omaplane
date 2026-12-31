@@ -534,7 +534,7 @@ fn OfPlane.held_keys(of: OfPlane) -> Vec<u64> {
 
 /// The quads of the window off the plane, seen through `m` (from places of the plane): its edge colour all over,
 /// its pictures from the top left at one unit a pixel, never stretched, and its menus over them.
-fn Plane.front_quads(pl: Plane, of: OfPlane, bar: desk.scene.BarAt, m: [f32; 16], w: f32, h: f32, mut shows: Vec<engine.ffi.Show>, mut verts: Vec<engine.ffi.ShowVertex>) {
+fn Plane.front_quads(pl: Plane, of: OfPlane, bar: desk.scene.BarAt, m: [f32; 16], w: f32, h: f32, corner: f32, mut shows: Vec<engine.ffi.Show>, mut verts: Vec<engine.ffi.ShowVertex>) {
     let .Some(i) = pl.lifted(of) else { return }
     let .Some(f) = of.flight else { return }
     let slab = pl.slabs[i]
@@ -542,38 +542,40 @@ fn Plane.front_quads(pl: Plane, of: OfPlane, bar: desk.scene.BarAt, m: [f32; 16]
     let at = pl.space.object(slab.id).origin()
     let ox = at[0]
     let oy = at[1]
+    // the corners go as it flattens, as its slab's do
+    let cut = corner * (1.0 - f.flattened(f.eased()))
     // off a far face it comes in
     let room = engine.geom.rect(0.0, 0.0, size.0, size.1)
     let shown = 1.0 - bar.away
     let came = pl.came(of, f)
     // the kept picture under the new one while that comes in
-    if came && f.new < 1.0 { window_quads(of.held, room, shown, m, w, h, ox, oy, of.slack(), mut shows, mut verts) }
+    if came && f.new < 1.0 { window_quads(of.held, room, cut, shown, m, w, h, ox, oy, of.slack(), mut shows, mut verts) }
     let k: f32 = if f.shrinks && slab.maxed is .Some(mx) { size.0 / mx.aw.to_f32() } else { 1.0 }
     let layers: Vec<Layer> = slab.layers.map { l => l.at_scale(k) }
-    window_quads(layers, room, shown * (if came { f.new } else { 1.0 }), m, w, h, ox, oy, of.slack(), mut shows, mut verts)
+    window_quads(layers, room, cut, shown * (if came { f.new } else { 1.0 }), m, w, h, ox, oy, of.slack(), mut shows, mut verts)
     for l in layers {
         if !l.popup || l.w <= 0 || l.h <= 0 { continue }
         let at = engine.geom.rect(l.x.to_f32(), l.y.to_f32(), l.w.to_f32(), l.h.to_f32())
-        front_quad(l, at, .None, shown, m, w, h, ox, oy, of.slack(), mut shows, mut verts)
+        front_quad(l, at, .None, .None, shown, m, w, h, ox, oy, of.slack(), mut shows, mut verts)
     }
 }
 
 /// A window's pictures without its menus, `shown` of them: its edge colour over `room`, then each where it is,
-/// cut to the room.
-fn window_quads(layers: Vec<Layer>, room: engine.geom.Rect, shown: f32, m: [f32; 16], w: f32, h: f32, ox: f32, oy: f32, slack: f32, mut shows: Vec<engine.ffi.Show>, mut verts: Vec<engine.ffi.ShowVertex>) {
+/// cut to the room, whose lower corners are `corner`.
+fn window_quads(layers: Vec<Layer>, room: engine.geom.Rect, corner: f32, shown: f32, m: [f32; 16], w: f32, h: f32, ox: f32, oy: f32, slack: f32, mut shows: Vec<engine.ffi.Show>, mut verts: Vec<engine.ffi.ShowVertex>) {
     let edge = false
     for l in layers {
         if l.popup || l.w <= 0 || l.h <= 0 { continue }
         if !edge {
             edge = true
             // the colour at its left edge, three quarters down: the ground of most windows, clear of corners
-            front_quad(l, room, .Some(l.texel(l.x, l.y + l.h * 3 / 4, false)), shown, m, w, h, ox, oy, slack, mut shows, mut verts)
+            front_quad(l, room, .Some(l.texel(l.x, l.y + l.h * 3 / 4, false)), .Some((room, corner)), shown, m, w, h, ox, oy, slack, mut shows, mut verts)
         }
         let x0 = std.f32.max(l.x.to_f32(), 0.0)
         let y0 = std.f32.max(l.y.to_f32(), room.y)
         let x1 = std.f32.min((l.x + l.w).to_f32(), room.w)
         let y1 = std.f32.min((l.y + l.h).to_f32(), room.y + room.h)
-        if x1 > x0 && y1 > y0 { front_quad(l, engine.geom.rect(x0, y0, x1 - x0, y1 - y0), .None, shown, m, w, h, ox, oy, slack, mut shows, mut verts) }
+        if x1 > x0 && y1 > y0 { front_quad(l, engine.geom.rect(x0, y0, x1 - x0, y1 - y0), .None, .Some((room, corner)), shown, m, w, h, ox, oy, slack, mut shows, mut verts) }
     }
 }
 
@@ -588,8 +590,9 @@ fn Layer.texel_at(l: Layer, x: f32, y: f32) -> [f32; 2] {
 fn over_all(c: [f32; 4], first: bool) -> [f32; 4] { [c[0], c[1], if first { c[3] } else { 0.9 * c[3] + 0.1 * c[2] }, c[3]] }
 
 /// The rectangle `at` (from the window's corner) of picture `l`, or all of it in the one texel `one`; read
-/// texel for texel where it lies on the pixels (`on_pixels`).
-fn front_quad(l: Layer, at: engine.geom.Rect, one: Option<[f32; 2]>, shown: f32, m: [f32; 16], w: f32, h: f32, ox: f32, oy: f32, slack: f32, mut shows: Vec<engine.ffi.Show>, mut verts: Vec<engine.ffi.ShowVertex>) {
+/// texel for texel where it lies on the pixels (`on_pixels`). `cut`: the window it is part of and that one's lower
+/// corners; none: a menu or an icon, which keeps its own.
+fn front_quad(l: Layer, at: engine.geom.Rect, one: Option<[f32; 2]>, cut: Option<(engine.geom.Rect, f32)>, shown: f32, m: [f32; 16], w: f32, h: f32, ox: f32, oy: f32, slack: f32, mut shows: Vec<engine.ffi.Show>, mut verts: Vec<engine.ffi.ShowVertex>) {
     let xs: [f32; 4] = [at.x, at.x + at.w, at.x + at.w, at.x]
     let ys: [f32; 4] = [at.y, at.y, at.y + at.h, at.y + at.h]
     let clip: [[f32; 4]; 4] = [[0.0; 4]; 4]
@@ -610,7 +613,10 @@ fn front_quad(l: Layer, at: engine.geom.Rect, one: Option<[f32; 2]>, shown: f32,
     let how: [f32; 2] = [if lies.is_some() || one.is_some() { 1.0 } else { 0.0 }, desk.scene.TOP]
     let first = verts.len().to_u32()
     // a menu lies over the bar's keys too
-    for k in [0u64, 1, 2, 0, 2, 3] { verts.push(engine.ffi.ShowVertex { clip: over_all(clip[k], l.popup), at: tex[k], how }) }
+    for k in [0u64, 1, 2, 0, 2, 3] {
+        let round: [f32; 4] = if cut is .Some(c) { cut_at(xs[k] - c.0.x, ys[k] - c.0.y, c.0.w, c.0.h, c.1) } else { [0.0; 4] }
+        verts.push(engine.ffi.ShowVertex { clip: over_all(clip[k], l.popup), at: tex[k], how, cut: round })
+    }
     shows.push(engine.ffi.Show { key: l.surface, first, over: true, lit: false, front: true, shown })
 }
 
