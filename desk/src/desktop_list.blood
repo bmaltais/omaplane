@@ -7,6 +7,8 @@ namespace desk.app
 const MOST_ICONS: u64 = 200
 /// A desktop entry longer than this is read as any other file.
 const MOST_ENTRY: u64 = 262144
+/// What has the folder read again: the looks' changes and IN_ATTRIB, for a file made executable or not.
+const DESK_CHANGES: u32 = LOOK_CHANGES | 4
 /// IN_CREATE and IN_MOVED_TO: what says that a folder that was not there has come.
 const DESK_COMES: u32 = 384
 
@@ -99,8 +101,8 @@ fn entry_said(path: str, locales: [str]) -> Option<(str, str)> needs { std.sys.F
     .Some((g.local("Name", locales), g.local("Icon", locales)))
 }
 
-/// What is in `folder`, by name, without what is hidden.
-fn desktop_listed(folder: str, locales: [str]) -> Option<DeskListing> needs { std.sys.Fs } {
+/// What is in `folder`, by name, without what is hidden. `installed`: the folders of installed apps.
+fn desktop_listed(folder: str, locales: [str], installed: [str]) -> Option<DeskListing> needs { std.sys.Fs } {
     if folder.is_empty() { return .None }
     // (a name that is no text is left out: it could not be shown, nor handed to a program)
     let found = std.sys.Fs.list_lossless(folder) catch { std.sys.IoError { .. } => { return .None } }
@@ -120,7 +122,8 @@ fn desktop_listed(folder: str, locales: [str]) -> Option<DeskListing> needs { st
         // a link is what it leads to
         let dir = n.2 || try { std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))?.kind == .Dir } catch { std.sys.IoError { .. } => false }
         let item = DeskItem { file: file.clone(), name: shown_name(file), icon: if dir { "folder" } else { kind_icon(file) } }
-        if !dir && file.ends_with(".desktop") && entry_said(path, locales) is .Some(said) {
+        // a desktop entry is one only on its owner's word (`launch.vouched`); else it is a file like another
+        if !dir && file.ends_with(".desktop") && launch.vouched(path, installed) && entry_said(path, locales) is .Some(said) {
             item.entry = true
             if !said.0.is_empty() { item.name = shown_name(said.0) }
             item.icon = if said.1.is_empty() { "application-x-executable" } else { said.1.clone() }
@@ -144,7 +147,7 @@ fn said_in(file: str) -> Option<str> needs { std.sys.Fs } {
 }
 
 /// The reader's thread, until the jobs' channel is closed. A job is the watch to hear of changes by.
-fn read_desktops(jobs: std.sync.Channel<i32>, done: std.sync.Channel<DeskListing>, home: str, config: str, locales: Vec<str>, path: Vec<str>) needs { std.sys.Fs, DeskWatch } {
+fn read_desktops(jobs: std.sync.Channel<i32>, done: std.sync.Channel<DeskListing>, home: str, config: str, locales: Vec<str>, path: Vec<str>, installed: Vec<str>) needs { std.sys.Fs, DeskWatch } {
     while true {
         let watch: i32 = jobs.recv() catch { std.sync.ChannelClosed => { break } }
         let file = "$config/user-dirs.dirs"
@@ -152,8 +155,8 @@ fn read_desktops(jobs: std.sync.Channel<i32>, done: std.sync.Channel<DeskListing
         let _ = watched_path(watch, file, LOOK_CHANGES)
         let folder = desktop_folder(dirs, home)
         // watched before it is read, so that a change made meanwhile is not lost
-        let there = watched_path(watch, folder, LOOK_CHANGES)
-        let found = desktop_listed(folder, locales.view_of()) ?? DeskListing {}
+        let there = watched_path(watch, folder, DESK_CHANGES)
+        let found = desktop_listed(folder, locales.view_of(), installed.view_of()) ?? DeskListing {}
         if there < 0 && !folder.is_empty() {
             let cut: u64 = 0
             for i in 0..folder.len() { if folder.byte(i) == '/' { cut = i } }

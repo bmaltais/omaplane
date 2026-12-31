@@ -392,6 +392,44 @@ fn Page.dock_press(mut p: Page, it: desk.dock.Item) -> desk.act.Answer needs { h
     }
 }
 
+/// What `apps.front` does, a press on a dock's key as on the Mac: every window of the app comes to the front where
+/// it is, the one used last on top and in use. A minimised one stays so while another of them is up; with none up the
+/// one used last comes back, as with `apps.press`. No window moves to another screen.
+fn Page.dock_front(mut p: Page, it: desk.dock.Item) -> desk.act.Answer needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    if it.open.is_empty() { return p.dock_open_one(it) }
+    let up: Vec<(u32, u32)> = []
+    let all: Vec<(u32, u32)> = []
+    for o in it.open {
+        let at = p.plane.space.object(o.0)
+        all.push((at.used, o.0))
+        if !at.parked() { up.push((at.used, o.0)) }
+    }
+    if up.is_empty() { up = move all }
+    up.sort_by_key { e => e.0 }
+    let ids: Vec<u32> = up.map { e => e.1 }
+    let top = ids[ids.len() - 1]
+    p.plane.space.front_all(ids.view_of())
+    // each other screen shows the top one it has of them: over another app's maximised window, or maximised itself
+    let back = p.at
+    let here = p.screen_view(top) ?? back
+    let seen: Vec<u64> = [here]
+    for k in 0..ids.len() {
+        let id = ids[ids.len() - 1 - k]
+        if !p.held() || p.plane.slab_index(id) is .None || p.plane.space.object(id).parked() { continue }
+        let .Some(view) = p.screen_view(id) else { continue }
+        if seen.contains(view) { continue }
+        seen.push(view)
+        p.turn_to(view)
+        p.uncover(id)
+        p.fill_again(id)
+        p.views[view].dirty = true
+        p.turn_to(back)
+    }
+    let answer = p.perform(.AppGo, desk.act.call("app.go").word("app", p.plane.space.card(top).name))
+    p.slabs_moved()
+    answer
+}
+
 /// A change of the order by hand: a step of undo.
 fn Page.dock_changed(mut p: Page, move was: desk.dock.Order) -> desk.act.Answer {
     if desk.dock.written(was.kept) == desk.dock.written(p.pins.order.kept) && was.came == p.pins.order.came { return desk.act.done() }
@@ -426,6 +464,7 @@ fn Page.dock_action(mut p: Page, verb: desk.act.Verb, c: desk.act.Call) -> desk.
     if p.plane.space.named(name) is .Some(id) { it = it.only(id) }
     match verb {
         .DockPress => p.dock_press(it)
+        .DockFront => p.dock_front(it)
         .DockNew => p.dock_open_one(it)
         .DockKeep => {
             let was = p.pins.order.clone()
