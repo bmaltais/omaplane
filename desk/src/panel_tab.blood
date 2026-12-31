@@ -36,7 +36,76 @@ fn Page.sheet_lines(p: Page) -> Vec<desk.panel.Line> {
     out
 }
 
-fn Page.sheet_room(p: Page) -> f32 { std.f32.floor(p.v.h.to_f32() * PANEL_MOST) }
+// ---- as a pane over a bar ----
+
+/// The numbers of `[bar]` of the file that makes it a pane (`[bars] models`).
+@derive(Copy)
+struct SheetStyle {
+    width: f32 = 360.0
+    inset: f32 = 12.0
+    drop: f32 = 12.0
+    radius: f32 = 8.0
+    /// The head with the title, the title's size, and what is under the last line.
+    head: f32 = 49.0
+    size: f32 = 14.0
+    foot: f32 = 10.0
+}
+
+/// Whether the open one is a pane by itself: the look has a file for that and a bar has its key.
+fn Page.sheet_pane(p: Page) -> bool { p.settings.models is .Some && p.bar_has(desk.hud.MODELS) }
+
+fn Page.sheet_style(p: Page) -> SheetStyle {
+    let d = SheetStyle {}
+    let .Some(b) = p.settings.models else { return d }
+    let around = kit.bars.Around.of(p.look, p.v.w.to_f32(), p.v.h.to_f32())
+    SheetStyle {
+        width: pane_number(b, "width", around, (240.0, 640.0), d.width), inset: pane_number(b, "inset", around, (0.0, 512.0), d.inset)
+        drop: pane_number(b, "drop", around, (0.0, 512.0), d.drop), radius: pane_number(b, "radius", around, (0.0, 64.0), d.radius)
+        head: pane_number(b, "head", around, (24.0, 128.0), d.head), size: pane_number(b, "size", around, (6.0, 32.0), d.size)
+        foot: pane_number(b, "foot", around, (0.0, 128.0), d.foot)
+    }
+}
+
+/// How much of the screen its bar takes, at the top or the bottom.
+fn Page.sheet_bar(p: Page) -> f32 { if p.top_has(desk.hud.MODELS) { p.v.hud.bar.tall } else { p.full_tall() } }
+
+/// Where the pane lies: in from the right edge, over the bar of the whole width or under that of the top edge, as
+/// high as what it lists now.
+fn Page.sheet_rect(p: Page, i: u64) -> engine.geom.Rect {
+    let s = p.sheet_style()
+    let tall = desk.scene.panel_tall(p.sheet_shown(i))
+    let x = std.f32.floor(std.f32.clamp(p.v.w.to_f32() - s.inset - s.width, 0.0, std.f32.max(p.v.w.to_f32() - s.width, 0.0)))
+    let y = if p.top_has(desk.hud.MODELS) { p.sheet_bar() + s.drop } else { std.f32.max(p.v.h.to_f32() - p.sheet_bar() - s.drop - tall, 0.0) }
+    engine.geom.rect(x, y, s.width, tall)
+}
+
+/// The pane comes and goes as the bar's other panes do, and keeps its foot where it is as sections fold.
+fn Page.sheet_move(mut p: Page, i: u64) {
+    let u = p.v.hud.trays[i].unfold
+    if !u.there() {
+        p.v.hud.trays[i].grown = .None
+        p.v.hud.trays[i].lift = 0.0
+        p.v.hud.trays[i].floor = 0.0
+        return
+    }
+    let pane = p.sheet_rect(i)
+    if pane.corners() != p.v.hud.trays[i].unfold.closed.corners() {
+        p.v.hud.trays[i].unfold.size = [pane.w, pane.h]
+        p.panel_at(i, pane)
+        p.v.hud.trays[i].moved = true
+    }
+    p.pane_move(i, pane, u, !p.top_has(i))
+}
+
+// ----
+
+/// The most px its lines have: a share of the window, and as a pane no more than there is beside its bar.
+fn Page.sheet_room(p: Page) -> f32 {
+    let most = std.f32.floor(p.v.h.to_f32() * PANEL_MOST)
+    if !p.sheet_pane() { return most }
+    let s = p.sheet_style()
+    desk.panel.beside_bar(most, p.v.h.to_f32(), p.sheet_bar(), s.drop, s.head, s.foot)
+}
 
 fn Page.sheet_open(p: Page, lines: [desk.panel.Line]) -> str { desk.panel.opened(lines, p.v.hud.sheet.open, desk.models.SECTION) }
 
@@ -69,12 +138,20 @@ fn Page.sheet_shown(p: Page, i: u64) -> desk.scene.PanelShown {
     let room = p.sheet_room()
     let scroll = desk.panel.kept(p.v.hud.sheet.scroll.at(far), all, room)
     let on: str = if p.v.hud.sheet.keys { p.v.hud.sheet.on.clone() } else { "" }
-    desk.scene.PanelShown { title: "AI models", lines, places, scroll, all, tall: desk.panel.height(all, room), lit: desk.models.running(p.models.machines), on }
+    let shown = desk.scene.PanelShown { title: "AI models", lines, places, scroll, all, tall: desk.panel.height(all, room), lit: desk.models.running(p.models.machines), on }
+    if p.sheet_pane() {
+        let s = p.sheet_style()
+        shown.pane = .Some(desk.scene.PanelPane { radius: s.radius, size: s.size })
+        shown.head = s.head
+        shown.foot = s.foot
+    }
+    shown
 }
 
 fn Page.sheet_size(p: Page, i: u64) -> [f32; 2] {
     let s = p.sheet_shown(i)
-    [desk.scene.PANEL_BODY + p.v.hud.trays[i].shoulder, desk.scene.panel_tall(s)]
+    let wide = if s.pane is .Some(_) { p.sheet_style().width } else { desk.scene.PANEL_BODY + p.v.hud.trays[i].shoulder }
+    [wide, desk.scene.panel_tall(s)]
 }
 
 /// Sets out from where all is now for section `open` and the scroll `to`, as one movement.
@@ -122,6 +199,7 @@ fn Page.sheet_fold(mut p: Page, i: u64, key: str) {
 fn Page.sheet_mind(mut p: Page, i: u64) {
     let open = p.v.hud.open == .Some(i)
     if open { p.models.seen = true }
+    if p.sheet_pane() { p.sheet_move(i) }
     let said = "${desk.models.running(p.models.machines)}"
     if p.v.hud.trays[i].unfold.there() {
         said.push(" ${p.v.hud.sheet.scroll.to} ${p.v.hud.sheet.open ?? "-"}")
@@ -172,6 +250,7 @@ fn Page.sheet_build(mut p: Page, i: u64) needs { engine.ffi.Hb, engine.ffi.Ft, e
         let (place, shoulder, far, over) = (p.v.hud.trays[i].place, p.v.hud.trays[i].shoulder, p.v.hud.trays[i].unfold.far, p.v.hud.trays[i].over)
         let full = p.v.hud.trays[i].unfold.full(place, p.v.w.to_f32(), p.v.h.to_f32())
         let shown = p.sheet_shown(i)
+        // the closed one has its chip here; a pane by itself has none
         let c = p.v.hud.trays[i].unfold.closed
         // what the pointer is on is found anew: the lines may have moved under it
         if far >= 1.0 {
@@ -191,9 +270,10 @@ fn Page.sheet_build(mut p: Page, i: u64) needs { engine.ffi.Hb, engine.ffi.Ft, e
         let (made, from) = desk.scene.panel_open_parts(panel, full, shoulder, [c.cx(), c.y + 0.5 * kit.tab.DEEP], shown)
         parts = move made
         first = from
-    } else {
+    } else if !p.sheet_pane() {
         parts = desk.scene.panel_parts(p.v.hud.trays[i].panel, p.v.hud.trays[i].shoulder, desk.models.running(p.models.machines))
     }
+    p.v.hud.trays[i].corner = if p.sheet_pane() { p.sheet_style().radius } else { -1.0 }
     let how = p.tray_look()
     if p.v.hud.trays[i].build(p.look, p.plane.model, mut p.text, how, move parts, targets, first, .None, .None, .None) { p.atlas_old() }
 }
