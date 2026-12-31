@@ -684,7 +684,7 @@ needs none. `../looks/bars/glass-dock.toml` is an example.
 | Value | Written as |
 |---|---|
 | a number | always a formula: `+ - * / ( )`, `round floor min max`, `if(a, b, c)` (b unless a is 0) |
-| what a formula may name | this bar's settings; `screen.w screen.h look.radius look.corners clock.hours clock.seconds tab column`; `yes no start middle end top_left top top_right left right bottom_left bottom bottom_right` |
+| what a formula may name | this bar's settings; `screen.w screen.h look.radius look.corners clock.hours clock.seconds tab column`; `yes no start middle end top_left top top_right left right bottom_left bottom bottom_right`; in `grow_to` and `grow_reach` also `icon`, the picture's side at rest |
 | `place`, `show` | the settings' words: `bottom`, `top left`; `never`, `while moving`, `at the edge`, `always` |
 | `click right middle double wheel hover shift-click ctrl-click` | an action's line, as `--do` takes it; `{app}` is the app |
 | text (`title`, `say`, `sign` ...) | the rest of the line, with `{readings}` |
@@ -692,11 +692,11 @@ needs none. `../looks/bars/glass-dock.toml` is an example.
 A setting: `title`, and either `from`, `to`, `start` (plain numbers), or `kind = switch` and `start = yes`, or
 `choices = Left | Centre` and `start = 1` (the first is 0); `short` (where there is little room) and `words` (what
 the search finds it by) may be said. Its name is small letters, digits and `_`, and not `show`, `place`, `stays` or
-`order`, which every bar has.
+`order`, which every bar has, nor `icon`.
 
 **What the dock takes from its file** today: of `[bar]`, `title words place show stays order padding margin radius`;
-of its `apps` piece, `icon plate tile dot gap split squeeze label label_gap label_solid click middle right drag`;
-and the setting `size`. The other names are read and kept for later.
+of its `apps` piece, `icon plate tile dot gap split squeeze label label_gap label_solid grow_to grow_reach click
+middle right drag`; and the setting `size`. The other names are read and kept for later.
 
 **What the hand does** on an app: `click`, `right`, `middle` (without a line, nothing), and `drag = order` (without
 it, keys are not dragged). A file is a stranger's, so it may name only: `apps.press apps.new apps.keep apps.move
@@ -705,7 +705,7 @@ sound.output sound.input`. Any other (`quit`, `app.start` ...) breaks the file: 
 of the dock and the menu of an app are the program's.
 
 **A person's settings** are lines of `settings.conf`, `dock.NAME = value`, only those they set: `dock.size = 96`,
-`dock.show = At the edge`, `dock.place = left`, `dock.dots = Off` (Glass). Without a line the file's `start` (or its
+`dock.show = At the edge`, `dock.place = left`, `dock.dots = Off`, `dock.grow = On`, `dock.large = 96` (Glass). Without a line the file's `start` (or its
 `place`, `show` ...) counts. They hold in every look with a dock, and stay while the look in use has no such
 setting. `--back dock.size` takes the line out.
 
@@ -1014,6 +1014,13 @@ desktop entry, app id or name. It is one component of the HUD (below).
   Remove from dock.
 - **Drag** a key to order the row; drop an open app among the kept ones to keep it.
 - **Pointer over a key:** it rises and its name shows; its objects on the plane are marked as the focus marks them.
+- **Magnification** (the Mac's; off as shipped): in Glass, the settings "Magnification" (`dock.grow`) and "Magnified
+  size" (`dock.large`, on the scale of "Dock size"). The key under the pointer grows the most, its neighbours less,
+  to nothing `grow_reach` keys away (`grow_to`, `grow_reach` of the bar's `apps`). They are pushed aside and the row
+  and its pane widen; the pane keeps its height, and the keys grow over it: upwards, at the top edge downwards. What
+  is under the pointer stays under it, so the pane's ends may pass the edge of the screen until the pointer goes
+  towards them. A file that says no larger picture than at rest grows nothing. Reduced motion: at once. At the left
+  and right the dock is still a row, so it grows as at the bottom.
 - **Keys:** `d` while no app has them, `Super+d` any time. `Left` `Right` `Home` `End` (`Ctrl`: move the key),
   `Enter` press (`Shift`: one more), `Up`, `Menu` or `Shift+F10` its menu, `Esc` back. Any other key leaves.
 - **Hides**, moves and goes as every component does (see "The HUD"): by default it is away while an app fills the
