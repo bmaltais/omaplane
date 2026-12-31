@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Snap layouts on a flat desktop, in a hidden sway: the pane under the maximise key, the bar a drag to the top
-# brings, a half at the edge and back to the former size, undo, the action, and a look without layouts. Where the
-# zones lie is a unit test (kit/src/snap_tests.blood).
+# brings, a half at the edge and back to the former size, undo, the action, a look without layouts, and the offer
+# of the other windows for the zones a snap leaves free. Where the zones lie is a unit test
+# (kit/src/snap_tests.blood).
 #   tools/snap.sh [OUT]
 # shellcheck disable=SC2329  # the parts are run by name, by window.sh's checks
 set -euo pipefail
@@ -13,6 +14,20 @@ sky=(--do 'app.close console' --do 'look Skylight')
 entries() {
   entry test-one One "$term -W 70x20 sh -c 'printf \"\\033]0;first words\\007\"; seq 1 15; exec cat'"
   entry test-two Two "$term -W 70x20 sh -c 'printf \"\\033]0;second words\\007\"; ls /usr/include; exec cat'"
+  entry test-three Three "$term -W 70x20 sh -c 'printf \"\\033]0;third words\\007\"; seq 40 55; exec cat'"
+}
+# the offer of the other windows is up; Esc ends it
+offered() { await "$1: the offer" menu "open true kind assist"; settle; }
+no_offer() { await "$1: no offer" menu "open false"; settle; }
+ended() { offered "$1"; press -k Escape; no_offer "Esc"; }
+# the middle of the card of the window titled $1
+card() { last menu | grep -oE "row $1 [0-9]+,[0-9]+" | grep -oE '[0-9]+,[0-9]+$' | tr , ' '; }
+press_card() {
+  local x y
+  read -r x y <<<"$(card "$1")"
+  point "to $x $y"
+  point down
+  point up
 }
 
 shot() { grim "$out/$1.png"; }
@@ -62,7 +77,7 @@ part_pane() {
   point down
   point up
   stands 2 "960,548 960x484" "a quarter from the pane"
-  settle
+  ended "a quarter"
   shot quarter
   # dragged off, it has its former size
   carry 2 900 500
@@ -97,6 +112,8 @@ part_pane() {
   point down
   point up
   stands 1 "1387,32 533x1000" "the right of the wide middle"
+  # no other window: nothing is offered
+  no_offer "one window alone"
   click 100 700
   await "the desk has the keys" plane "keys= "
   press -M ctrl -k z -m ctrl
@@ -135,7 +152,7 @@ part_bar() {
   shot bar
   point up
   stands 2 "640,32 640x1000" "a third from the bar"
-  settle
+  ended "a third"
   shot third
   carry 2 900 500
   point up
@@ -152,6 +169,7 @@ part_bar() {
   shot edge
   point up
   stands 2 "0,32 960x1000" "a half at the edge"
+  ended "a half"
   carry 2 900 500
   point up
   settle
@@ -180,6 +198,110 @@ part_night() {
   shot night-edge
   point up
   stands 2 "0,32 960x1000" "a half at the edge by night"
+  offered "by night"
+  shot night-assist
+  read -r x y <<<"$(card "first words")"
+  point "to $x $y"
+  settle
+  shot night-assist-pointed
+}
+
+part_assist() {
+  local x y px py third
+  run "${sky[@]}" --do 'app.start test-one' --do 'app.start test-two' --do 'app.start test-three' \
+    --do 'app.move slab.1 300 200' --do 'app.move slab.2 700 450' --do 'app.move slab.3 1100 250'
+  until_ "they run" "slab.3 running"
+  sleep 1.5
+  settle
+  third=$(place slab.3)
+  # a half: the two others are offered in the other one, the pointer on one rings it
+  carry 2 0 500
+  point up
+  stands 2 "0,32 960x1000" "a half at the edge"
+  offered "a half"
+  [[ "$(last menu)" == *"row first words"* && "$(last menu)" == *"row third words"* ]] || fail "not the two others: $(last menu)"
+  [[ "$(last menu)" != *"row second words"* ]] || fail "the snapped one is offered: $(last menu)"
+  shot assist
+  read -r x y <<<"$(card "third words")"
+  point "to $x $y"
+  settle
+  shot assist-pointed
+  # past the menu's own wait on a row pointed at
+  sleep 1
+  settle
+  rests "nothing drawn at rest with the offer up"
+  # a press on a card: that window takes the other half, and the screen is full
+  press_card "first words"
+  stands 1 "960,32 960x1000" "the other half from its card"
+  no_offer "the screen is full"
+  shot both
+  rests "two halves at rest"
+  # a press beside the cards ends it and moves nothing
+  carry 2 900 500
+  point up
+  settle
+  carry 1 1500 500
+  point up
+  settle
+  carry 2 0 500
+  point up
+  offered "a half again"
+  click 1100 900
+  no_offer "a press beside"
+  [ "$(place slab.3)" = "$third" ] || fail "a press beside moved one: $(place slab.3), was $third"
+  # so does a key
+  press -M logo -k z -m logo
+  settle
+  press -k Escape
+  carry 2 900 500
+  point up
+  settle
+  carry 2 0 500
+  point up
+  offered "a half a third time"
+  press -k a
+  no_offer "a key"
+  # quarters: the zones fill one after another, from the pane under the maximise key
+  carry 2 900 500
+  point up
+  settle
+  read -r x y <<<"$(key_of 2)"
+  point "to $x $y"
+  await "the pane opens at the key" menu "Layout 1, zone 1"
+  settle
+  px=$((x - 172)) py=$((y + 16))
+  [ "$px" -lt 1568 ] || px=1568
+  [ "$px" -gt 8 ] || px=8
+  point "to $((px + 13 + 110 + 74)) $((py + 13 + 76 + 49))"
+  settle
+  point down
+  point up
+  stands 2 "960,548 960x484" "a quarter from the pane"
+  offered "three quarters free"
+  shot assist-quarters
+  press_card "first words"
+  stands 1 "0,32 960x484" "the first free quarter"
+  offered "two quarters free"
+  [[ "$(last menu)" != *"row first words"* ]] || fail "the one just put is offered again: $(last menu)"
+  shot assist-quarters-next
+  press_card "third words"
+  stands 3 "960,32 960x484" "the second quarter"
+  no_offer "no window left"
+  rests "three quarters at rest"
+  # a minimised window is not offered
+  open_two "${sky[@]}"
+  # by its title bar's key
+  click "$(($(of slab.1 1) + $(of slab.1 3) - 115))" "$(($(of slab.1 2) - 16))"
+  sleep 1
+  settle
+  carry 2 0 500
+  point up
+  stands 2 "0,32 960x1000" "a half beside a minimised one"
+  settle
+  sleep 1
+  shot minimised
+  # no menu has been up in this desk: there is no line of one at all
+  [[ "$(last menu)" != *"open true"* ]] || fail "a minimised window is offered: $(last menu)"
 }
 
 part_none() {
@@ -194,4 +316,4 @@ part_none() {
   [ "$(of slab.2 3)x$(of slab.2 4)" = "${was#* }" ] || fail "Glass tiled it: $(place slab.2)"
 }
 
-checks snap "$@" -- pane bar night none
+checks snap "$@" -- pane bar night none assist

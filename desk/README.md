@@ -209,6 +209,19 @@ the pictures: `columns` of the pane, `pad`, `wide` by `high` of one, `apart`, `z
 dragged window would go is `[window]`'s: `preview_ink` (1: in the ink, not white), `preview_line_share` (the line's
 own strength) and `preview_in` (px in from the room's edges). `tools/snap.sh` tries it all.
 
+**Snap Assist** (`src/snap_assist.blood`; `[snap] assist = 1`, of those shipped Skylight). After a window goes into a
+zone, by a layout, the bar or an edge, every zone left free gets a pane, and the first one shows the screen's other
+windows as cards, last used first, each its sign, title and live picture. A press on a card puts that window in the
+zone, and the next free one offers the rest. Esc, a press beside the cards or any other key ends it (Esc goes no
+further; other keys go on to where they would). Minimised windows, windows of other screens and those already in a
+zone are not offered. `[snap]` says the rest: `assist_in` (px a pane stands inside its zone), `assist_pad`,
+`assist_round`, `card_title`, `card_high`, `card_gap`, `card_icon`, `card_ring`, `card_ring_out`, and the colours
+`assist_face`, `assist_line`, `card_face`, `card_line`. Cards that do not fit are made smaller.
+
+A window standing where tiling put it keeps its corners and shadow unless the look's `[window]` says
+`zoned_square = 1` (square corners) or `zoned_shadow = 0` (none). Skylight squares it and keeps the shadow, as
+measured. What stands where is not kept over a restart.
+
 A look may say it, under `[desk]` (`../kit/src/hold.blood`); of those shipped Glass does:
 
 | value | |
@@ -652,7 +665,9 @@ forward and leaves the minimised ones. In the app's menu in the dock a minimised
 use has its tick.
 
 The way there takes 470 ms and the way back 560 ms (measured on macOS 26), slower or faster with the movement speed,
-at once with reduced motion. **Minimise windows using** (`app.minimise_effect`): Genie, as shipped, or Scale. The
+at once with reduced motion. A look may say its own times (`[window] stow_ms`, `stow_back_ms`; Skylight 200 and 180
+ms) and that a window goes solid, never as a genie (`stow_plain`, as Skylight does, whatever the setting below says).
+**Minimise windows using** (`app.minimise_effect`): Genie, as shipped, or Scale. The
 genie's shape is a table of where the window's edges were about every 45 ms in a recording of one window over the
 dock below it; the window is cut into 32 rows. With a bar that is not below the window it is Scale.
 
@@ -1242,8 +1257,21 @@ and they are taken up while the desk runs.
 | `[finds]` | the signs the search gives what has no picture of its own: a setting has its page's, the rest `kind = page or sign`, a kind being `setting`, `action` (or an action's name, or its first part), `look`, `wallpaper`, `device`; `tint = "#rrggbb"` for what has no colour of its own. None: no signs |
 | `[row_signs]` | the sign before a row of the desktop's, an icon's and the bar's menus (and a window's, with `[menu_row] sign_windows`): `what = sign of [signs]`, `what` being the row's action, with its value where it has one (`desktop.file:trash`), and `under:` before that of a submenu's first row for its head. Drawn where the look's `[menu_row] sign_words` says where the words then start |
 | `[row_strip]` | actions a file's menu begins with as keys side by side, each its sign over its row's words: `what = place`, `what` as in `[row_signs]`. A row the menu does not have is left out; Left and Right go along the keys, Down and Up leave and reach them. Drawn where the look's `[menu_row] strip_high` says how high they are |
-| `[page.NAME]` | `title`, `sign`, `tint = "#rrggbb"`, `words` (more for the search), `group` (the column goes by it, with a gap between two), `order` (names of its boxes, those first) |
+| `[page.NAME]` | `title`, `sign`, `tint = "#rrggbb"`, `words` (more for the search), `group` (the column goes by it, with a gap between two), `order` (names of its boxes, those first), `under` (the page it is a part of: not in the column, led to by a row `page.NAME` there, its name after that page's; one that no row there leads to is in the column) |
+| `[cards]` | `ID = sign \| words`: with `card` in `[window]`, the sign of that row's card and the second line under its name (`ID` as a row has it, `page.NAME` too) |
 | `[NAME.BOX]` | a box on that page: `title`, `note`, `head`, and every other line a row. With `head` (lines split by `\|`) the first row is the page's own: its sign beside it and these words under it |
+
+**A head and cards** (Skylight's file). `head` over 0: the window has no title bar; a strip that high across it holds
+the back key (`nav` wide), the word "Settings" and the search field, `search_wide` by `search`, `search_top` down, in
+the middle; the look's title keys lie at its right and the column starts under it. The page's name stands in a line
+`title_high` high, its letters `title_weight` heavy. In the column, `side_left` and `side_right` are the rows' room to
+the column's edges, `side_step` from one row to the next, `side_sign_x` and `side_words` where a row's sign and words
+start; `pick_w` by `pick_h` is a short bar of the accent at the chosen row, which then has a plate of `pick_fill`
+(`pick_night`). `card` over 0: each row is a card that high, `row_gap` from the next, its sign `card_sign` wide at
+`card_sign_x`, its name and second line from `card_words`; `line_shade` is its outline. `list_wide`: a drop-down is a
+box that wide with its value and a chevron; `slider_wide`: a slider's width; `switch_word`: the room left of a switch
+for On or Off; `switch_round = 1`: the knob is a disc, and off is an outline. The window first opens smaller where
+`wide` and `tall` would not fit the screen.
 
 **A row** is `ID = label | shown as | word | word`; all but the id may be left out.
 
@@ -1521,7 +1549,7 @@ be drawn only here and there.
 
 How a thing moves is said by the look's file, one section for each movement; general code does it
 (`kit/src/movement.blood`, the windows in `src/moving.blood`, the front layer's pages in `src/front.blood`). They
-are played on a flat desktop only (those of full screen on any), and Glass alone says them. A movement a look does not say is as without it: a
+are played on a flat desktop only (those of full screen on any), and of those shipped Glass and Skylight say them. A movement a look does not say is as without it: a
 window comes and goes at once, a page of the front layer rises and settles in the look's time for a change.
 
 | section | the movement |
