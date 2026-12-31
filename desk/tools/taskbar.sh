@@ -39,14 +39,14 @@ part_bar() {
   await "its pieces" dock "{clock "
   settle
   has "the whole width, 48 high, on the bottom edge" dock "panel 0,1032,1920,48"
-  # Start and the two apps as one group in the screen's middle: 44 each
-  has "Start in the middle, the key of all windows after it" dock "{start 894,1056 44} {task_view 938,1056 44}"
-  has "the apps beside them" dock "[Alpha:1 982,1056] [Bravo:1 1026,1056]"
+  # Start, the search field, all windows and the two apps as one group in the screen's middle: 760 to 1160
+  has "Start in the middle, the field, then the key of all windows" dock "{start 782,1056 44} {search 916,1056 224} {task_view 1050,1056 44}"
+  has "the apps beside them" dock "[Alpha:1 1094,1056] [Bravo:1 1138,1056]"
   shot middle
   # which app is in use has the wide mark: the picture changes with it
   press_on app Alpha
   shot alpha
-  [ "$(differ "$dir/middle.png" "$dir/alpha.png" "176x48+872+1032")" -gt 0 ] || fail "the mark does not follow the app in use"
+  [ "$(differ "$dir/middle.png" "$dir/alpha.png" "100x48+1072+1032")" -gt 0 ] || fail "the mark does not follow the app in use"
   rests "the bar"
 
   # a right click on the bar beside all opens its menu over it, and from there the settings, where the alignment is
@@ -64,8 +64,8 @@ part_bar() {
   # the choice takes effect at once and is kept
   wtype -s 100 -k Left
   await "at the left" dock "{start 22,1056 44}"
-  has "the apps beside it" dock "{task_view 66,1056 44}"
-  has "the apps after it" dock "[Alpha:1 110,1056] [Bravo:1 154,1056]"
+  has "the apps beside it" dock "{search 156,1056 224} {task_view 290,1056 44}"
+  has "the apps after it" dock "[Alpha:1 334,1056] [Bravo:1 378,1056]"
   settle
   grim "$dir/settings-left.png"
   grep -qx 'look.Skylight.dock.align = Left' "$XDG_CONFIG_HOME/omaplane/settings.conf" || fail "not kept: $(cat "$XDG_CONFIG_HOME/omaplane/settings.conf")"
@@ -76,6 +76,34 @@ part_bar() {
   await "still at the left" dock "{start 22,1056 44}"
   press_on app Alpha
   shot night-left
+
+  # the search: a field, a sign alone, or nothing, as its setting says
+  run "${trial[@]}" --do 'setting.set dock.align 1'
+  await "the field" dock "{search 916,1056 224}"
+  press_on piece search
+  await "the field opens the pane of apps" launcher "shown true"
+  settle
+  wtype -s 100 zq
+  settle
+  grim "$dir/searched.png"
+  last launcher >"$dir/searched.txt"
+  grep -q " found " "$dir/searched.txt" || fail "the keys are not in the pane's field: $(cat "$dir/searched.txt")"
+  wtype -s 100 -k Escape
+  settle
+  run "${trial[@]}" --do 'setting.set dock.search 1'
+  await "a sign alone" dock "{search 916,1056 44} {task_view 960,1056 44}"
+  shot search-icon
+  run "${trial[@]}" --do 'setting.set dock.search 2'
+  await "no search" dock "{start 894,1056 44} {task_view 938,1056 44}"
+  no_search=$(last dock | grep -c '{search ' || true)
+  [ "$no_search" = 0 ] || fail "a hidden search has a key: $(last dock)"
+  run --change app.night=1 "${trial[@]}"
+  await "by night" dock "[Bravo:1"
+  settle
+  shot night-middle
+  run "${trial[@]}" --do 'setting.set dock.search 0' --do 'setting.set dock.align 0'
+  await "at the left again" dock "{search 156,1056 224}"
+  press_on app Alpha
 
   # a filled window ends at the bar's top edge (the one in use: its title bar is not under the other)
   local used bx by bw
@@ -272,21 +300,21 @@ part_tips() {
   await "two windows of Alpha" dock "[Alpha:2"
   await "its pieces" dock "{clock "
   aside
-  point "to 982 1056"
-  await "the cards of two windows" tips "cards at 765,862 434x158 windows 2 "
+  point "to 1094 1056"
+  await "the cards of two windows" tips "cards at 877,862 434x158 windows 2 "
   settle
   grim "$dir/cards-two.png"
   rests "the cards at rest"
   # another key with a window: at once, and the key under them
-  point "to 1026 1056"
+  point "to 1138 1056"
   sleep 0.15
-  has "the other key's card at once" tips "cards at 918,862 217x158 windows 1 "
+  has "the other key's card at once" tips "cards at 1030,862 217x158 windows 1 "
   # up to the card: it stays, is lit and has its close key
-  point "to 1026 940"
+  point "to 1138 940"
   sleep 0.6
-  has "the card stays under the pointer" tips "cards at 918,862 217x158"
+  has "the card stays under the pointer" tips "cards at 1030,862 217x158"
   grim "$dir/card-pointed.png"
-  point "to 1118 882"
+  point "to 1230 882"
   sleep 0.2
   grim "$dir/card-close.png"
   # off them: gone after the grace
@@ -297,9 +325,9 @@ part_tips() {
   local bravo
   bravo=$(focused)
   aside
-  point "to 982 1056"
+  point "to 1094 1056"
   await "both cards" tips "windows 2 "
-  point "to 872 940"
+  point "to 984 940"
   point down
   point up
   await "gone with the press" tips "nothing"
@@ -311,20 +339,20 @@ part_tips() {
   settle
   [ "$(focused)" != "$bravo" ] || fail "Bravo is not minimised: $(plane)"
   aside
-  point "to 1026 1056"
-  await "the card of a minimised window" tips "cards at 918,862 217x158 windows 1 "
+  point "to 1138 1056"
+  await "the card of a minimised window" tips "cards at 1030,862 217x158 windows 1 "
   settle
   grim "$dir/card-minimised.png"
-  point "to 1026 940"
+  point "to 1138 940"
   point down
   point up
   settle
   [ "$(focused)" = "$bravo" ] || fail "a press on its card does not bring it back: $(plane)"
   # the close key closes that window, and the other card stays
   aside
-  point "to 982 1056"
+  point "to 1094 1056"
   await "two cards once more" tips "windows 2 "
-  point "to 962 882"
+  point "to 1074 882"
   sleep 0.2
   point down
   point up
@@ -338,9 +366,9 @@ part_tips() {
   await "two windows of Alpha" dock "[Alpha:2"
   await "its pieces" dock "{clock "
   aside
-  point "to 982 1056"
+  point "to 1094 1056"
   await "a list" tips "list at 12,956 1896x64 windows 2 "
-  point "to 982 970"
+  point "to 1094 970"
   sleep 0.3
   grim "$dir/list.png"
   rm "$XDG_CONFIG_HOME/omaplane/bars/skylight-dock.toml"
@@ -358,7 +386,7 @@ part_tips() {
     last tips >"$dir/tip-$n.txt"
     settle
     grim "$dir/tip-$n.png"
-    point "to 982 1056"
+    point "to 1094 1056"
     await "cards" tips "windows 2 "
     settle
     grim "$dir/cards-$n.png"

@@ -250,6 +250,8 @@ fn Page.grab_at(p: Page, id: u32, spot: desk.scene.Spot) -> Grab {
     }
     let edges = edges_of(spot)
     if large { return if p.loosens(id) { .Size { dx: edges.0, dy: edges.1 } } else { .Nothing } }
+    // one lying full has the rim of the one that fills
+    if p.plane.lies_full(id) && !p.loosens(id) { return .Nothing }
     if p.plane.is_settings(id) {
         let ways = p.settings_edges(edges)
         return if ways.0 == 0 && ways.1 == 0 { .Move } else { .Size { dx: ways.0, dy: ways.1 } }
@@ -395,7 +397,7 @@ fn Page.give_keys(mut p: Page, id: u32) needs { host.wire.Wire, host.wire.Server
 
 /// The large app goes back when another one, `id`, is to be used.
 fn Page.uncover(mut p: Page, id: u32) needs { host.wire.Wire, host.wire.Server } {
-    if p.v.of_plane.large is .Some(l) && l.id != id && p.plane.slab_index(id).is_some() { let _ = p.restore_large() }
+    if p.plane.slab_index(id).is_some() && !p.v.of_plane.is_large(id) { p.make_way([id]) }
 }
 
 /// Tells the host which window has the keys, when that is another one than it was last told.
@@ -437,6 +439,7 @@ fn Page.app_motion(mut p: Page, x: f32, y: f32) -> bool needs { host.wire.Wire, 
             // the one off the plane is not dragged
             if std.f32.hypot(x - from[0], y - from[1]) > DRAG_PX && !(p.v.of_plane.flight is .Some(f) && f.id == win) {
                 p.v.hands.click = .None
+                p.pull_off(win, from)
                 p.untile(win, from)
                 p.take_window(win, from)
                 p.drag_held(x, y)
@@ -558,6 +561,7 @@ fn Page.drag_from_app(mut p: Page, id: u32, edges: u32) needs { host.wire.Wire, 
         p.take_size(id, dx, dy, took)
         return
     }
+    p.pull_off(id, took)
     p.untile(id, took)
     p.take_window(id, took)
 }
@@ -1042,12 +1046,19 @@ fn Page.sync_apps(mut p: Page, g: u64) needs { engine.ffi.Shows, engine.ffi.Impo
     let reopening = !p.reopen.queue.is_empty() || !p.reopen.awaited.is_empty()
     // before the windows: one may be of a process just named
     p.plane.hear_starts()
+    let had_slabs: Vec<u32> = []
+    for s in p.plane.slabs { had_slabs.push(s.id) }
     // those of the desk before are made first: what is new is placed after them
     let back = p.plane.come_back()
     let changed = p.plane.sync(p.v.of_plane, g, p.middle(), p.aspect(), had)
     if !back.is_empty() { changed.solid = true }
-    // a new window is not to open unseen under the large one
-    if changed.arrived { let _ = p.restore_large() }
+    // a new window is not to open unseen under the large one; one that came from another is seen to below
+    let new: Vec<u32> = []
+    for s in p.plane.slabs { if !had_slabs.contains(s.id) { new.push(s.id) } }
+    if changed.arrived {
+        // (those brought back keep the order they had)
+        if reopening { let _ = p.restore_large() } else { p.make_way(new.view_of()) }
+    }
     if changed.solid {
         p.slabs_moved()
         p.settle_hands()
@@ -1057,6 +1068,7 @@ fn Page.sync_apps(mut p: Page, g: u64) needs { engine.ffi.Shows, engine.ffi.Impo
     p.settle_back(move back)
     p.settle_large()
     p.back_from_child(had)
+    if had != 0 && p.plane.slab_index(had) is .None && p.v.hands.keys == 0 { p.keys_to_full() }
     p.apps_asked()
     p.greet_children(reopening)
     p.heed_asks()
@@ -1069,11 +1081,17 @@ fn Page.sync_apps(mut p: Page, g: u64) needs { engine.ffi.Shows, engine.ffi.Impo
 fn Page.tick_apps(mut p: Page) needs { host.wire.Wire, host.wire.Server, desk.ffi.Proc, std.sys.Fs, launch.Posix, std.os.Libc } {
     let still = p.view_left_alone()
     let before = p.plane.slabs.len()
+    let had_slabs: Vec<u32> = []
+    for s in p.plane.slabs { had_slabs.push(s.id) }
     let held = p.plane.slab_index(p.v.hands.keys).is_some()
     let said = p.plane.tick(p.aspect())
     if !said.0 { return }
     // like a window, an empty slab is not to open unseen under the large one
-    if said.1 { let _ = p.restore_large() }
+    if said.1 {
+        let new: Vec<u32> = []
+        for s in p.plane.slabs { if !had_slabs.contains(s.id) { new.push(s.id) } }
+        p.make_way(new.view_of())
+    }
     // a start handed to a copy of ours takes its empty slab with it
     if p.plane.slabs.len() != before && held && p.plane.slab_index(p.v.hands.keys).is_none() { p.take_keys() }
     p.slabs_moved()
@@ -1139,7 +1157,7 @@ fn Page.slab_bar(mut p: Page, k: u64, level: engine.lists.On, window: engine.geo
     let keys = if k < p.v.scene.keys.len() { p.v.scene.keys[k] } else { desk.scene.Keys { at: p.bar_at(k) } }
     let bar = desk.scene.Bar {
         name: slab.name.clone(), title: if slab.full { "graphics card full, waiting for room" } else { slab.title.clone() }, pictured: p.icons.get(slab.icon, engine.ffi.ICON_PX.to_f32() * 0.5) != 0, asks: slab.wants
-        keys: slab.id != 0 && (p.v.hands.keys == slab.id || p.pane_over() == slab.id || p.is_quick(slab.id)), large: p.v.of_plane.is_large(slab.id) || (p.plane.is_settings(slab.id) && p.settings_filled()), fills: p.chrome_of(k).0, view: p.v.w.to_f32() / p.v.h.to_f32(), pointed: keys.pointed, held: keys.held, rim: if p.night && !p.in_whole(slab.id) { p.chrome_of(k).1.rim_night } else { 0.0 }, night: p.night, at: keys.at, inset: p.bar_inset(k), until: p.title_until(slab.id) - p.bar_from(k), chrome: p.chrome_of(k).1, bare: slab.phase == .Own && p.plane.settings_win.bare && p.plane.is_settings(slab.id), plain: p.is_quick(slab.id) && p.quick_plate() > 0.0
+        keys: slab.id != 0 && (p.v.hands.keys == slab.id || p.pane_over() == slab.id || p.is_quick(slab.id)), large: p.v.of_plane.is_large(slab.id) || p.plane.lies_full(slab.id) || (p.plane.is_settings(slab.id) && p.settings_filled()), fills: p.chrome_of(k).0, view: p.v.w.to_f32() / p.v.h.to_f32(), pointed: keys.pointed, held: keys.held, rim: if p.night && !p.in_whole(slab.id) { p.chrome_of(k).1.rim_night } else { 0.0 }, night: p.night, at: keys.at, inset: p.bar_inset(k), until: p.title_until(slab.id) - p.bar_from(k), chrome: p.chrome_of(k).1, bare: slab.phase == .Own && p.plane.settings_win.bare && p.plane.is_settings(slab.id), plain: p.is_quick(slab.id) && p.quick_plate() > 0.0
         off: p.key_off(slab.id), unfilled: p.is_info(slab.id) && p.look.chrome.info_maximize == 1, plus: keys.pointed.is_some() && (p.settings_maxes(slab.id) || (p.v.hands.mods & outside.ALT != 0 && slab.phase != .Own && !p.in_whole(slab.id))) && p.settings.full_key(p.look.chrome.full_key)
     }
     p.v.scene.slab_bar(mut p.text, level, window, bar)
