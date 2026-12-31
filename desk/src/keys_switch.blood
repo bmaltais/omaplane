@@ -1,0 +1,171 @@
+/// *Super keys in omaplane*: one line in Omarchy's bindings that loads ../hypr/omaplane.lua, put there when the
+/// setting goes on and taken out when it goes off. It is the line `../../install.sh keys` writes and `no-keys` takes
+/// away (keys_switch_tests.blood holds the two together). The switch says what is so: the line there and the file it
+/// names there, whoever did that. Nothing else in the person's file is touched, and a copy of it is kept first.
+/// Hyprland reads its configuration again by itself.
+namespace desk.app
+
+/// The copy of the bindings as they were before the last change, beside them.
+const BEFORE: str = ".omaplane-bak"
+/// Our line: how it begins, and what of it names the file, whichever copy that is.
+const LOADS: str = "pcall(dofile, "
+const NAMES_KEYS: str = "/hypr/omaplane.lua\")"
+
+/// What the switch showed last, and when the bindings are next looked at.
+@derive(Copy)
+struct KeysSwitch { shown: bool = false, due: u64 = 0 }
+
+/// Our lines in a text: how many, and whether one of them names a file that is there.
+@derive(Copy)
+struct KeysIn { lines: u32 = 0, live: bool = false }
+
+fn keys_line(lua: str) -> str { "$LOADS\"$lua\")" }
+
+fn loads_keys(line: str) -> bool { line.starts_with(LOADS) && line.contains(NAMES_KEYS) }
+
+/// Whether our line names a file, in so many words, that is not there; one that works it out (`os.getenv`) is
+/// taken at its word, as install.sh's doctor does.
+fn names_gone(line: str) -> bool needs { std.sys.Fs } {
+    let head = "$LOADS\""
+    if !line.starts_with(head) { return false }
+    let rest: str = line[head.len()..line.len()].clone()
+    let at: u64 = rest.find(NAMES_KEYS) catch { NotFound => { return false } }
+    stamp("${rest[0..at]}/hypr/omaplane.lua").is_empty()
+}
+
+fn keys_in(text: str) -> KeysIn needs { std.sys.Fs } {
+    let found = KeysIn {}
+    for line in std.text.split(text, "\n") {
+        if !loads_keys(line) { continue }
+        found.lines += 1
+        if !names_gone(line) { found.live = true }
+    }
+    found
+}
+
+/// `text` with our line loading `lua`, in place of one that is there, else at the end; without `lua`, with our
+/// lines taken out. Every other byte stays.
+fn keys_edited(text: str, lua: Option<str>) -> str {
+    let parts = std.text.split(text, "\n")
+    let out: str = ""
+    let put = false
+    for i in 0..parts.len() {
+        let end: str = if i + 1 < parts.len() { "\n" } else { "" }
+        if !loads_keys(parts[i]) {
+            out = "$out${parts[i]}$end"
+        } else if lua is .Some(file) {
+            out = "$out${keys_line(file)}$end"
+            put = true
+        }
+    }
+    if lua is .Some(file) && !put {
+        // a last line without its end gets one first
+        let gap: str = if out.is_empty() || out.ends_with("\n") { "" } else { "\n" }
+        out = "$out$gap${keys_line(file)}\n"
+    }
+    out
+}
+
+/// Omarchy's bindings: under $XDG_CONFIG_HOME, else ~/.config.
+fn bindings_file() -> Option<str> needs { std.sys.Env } {
+    if std.sys.Env.var("XDG_CONFIG_HOME") is .Some(dir) && !dir.is_empty() { return .Some("$dir/hypr/bindings.lua") }
+    if std.sys.Env.var("HOME") is .Some(home) && !home.is_empty() { return .Some("$home/.config/hypr/bindings.lua") }
+    .None
+}
+
+/// Where programs' own files are: $XDG_DATA_HOME, else ~/.local/share.
+fn data_home() -> Option<str> needs { std.sys.Env } {
+    if std.sys.Env.var("XDG_DATA_HOME") is .Some(dir) && !dir.is_empty() { return .Some(dir.clone()) }
+    if std.sys.Env.var("HOME") is .Some(home) && !home.is_empty() { return .Some("$home/.local/share") }
+    .None
+}
+
+/// The folder that holds the folder the program's file is in (build/ or program/, beside hypr/).
+fn two_up(exe: str) -> Option<str> needs { std.sys.Fs } {
+    let program: str = std.sys.Fs.resolve(exe) catch { std.sys.IoError { .. } => { return .None } }
+    let under: str = std.path.parent(program) catch { std.NotFound => { return .None } }
+    let top: str = std.path.parent(under) catch { std.NotFound => { return .None } }
+    .Some(top)
+}
+
+/// The keys' file the line is to name, for a desk whose program file is `exe`: of the copy in the home folder
+/// (under `data`), the package, or the copy of the repository the program was built in; the order of install.sh's
+/// `keys_file`.
+fn keys_file(data: Option<str>, exe: str) -> Option<str> needs { std.sys.Fs } {
+    let at: Vec<str> = []
+    if data is .Some(dir) { at.push("$dir/omaplane-app/hypr/omaplane.lua") }
+    at.push("/usr/share/omaplane/hypr/omaplane.lua")
+    if two_up(exe) is .Some(top) { at.push("$top/hypr/omaplane.lua") }
+    for file in at { if !stamp(file).is_empty() { return .Some(file.clone()) } }
+    .None
+}
+
+/// Whether the keys are omaplane's by what `bindings` says now.
+fn keys_on(bindings: str) -> bool needs { std.sys.Fs } {
+    if stamp(bindings).is_empty() { return false }
+    let text: str = std.sys.Fs.read_text(bindings) catch { std.sys.IoError { .. } | std.Malformed { .. } => { return false } }
+    keys_in(text).live
+}
+
+/// Writes `file` whole or not at all, with the mode `mode`; why not, else "".
+fn write_as(file: str, text: str, mode: u32) -> str needs { std.os.Libc, desk.ffi.Proc } {
+    let why = write_whole(file, text)
+    if why.is_empty() && desk.ffi.Proc.chmod(c_string(file), mode) != 0 { return "$file cannot be given its mode" }
+    why
+}
+
+/// Puts our line into `bindings`, naming `lua`, or takes it out; why not, else "". A symlink there is followed.
+fn keys_set(bindings: str, on: bool, lua: Option<str>) -> str needs { std.sys.Fs, std.os.Libc, desk.ffi.Proc } {
+    if stamp(bindings).is_empty() { return if on { "there is no $bindings" } else { "" } }
+    let file: str = std.sys.Fs.resolve(bindings) catch { std.sys.IoError { .. } => { return "$bindings cannot be found" } }
+    let text: str = std.sys.Fs.read_text(file) catch { std.sys.IoError { .. } | std.Malformed { .. } => { return "$bindings cannot be read" } }
+    let found = keys_in(text)
+    if found.lines > 1 { return "$bindings has omaplane's line ${found.lines} times; the doctor mends that (install.sh doctor)" }
+    if (on && found.live) || (!on && found.lines == 0) { return "" }
+    let named: Option<str> = if on {
+        let .Some(keys) = lua else { return "the keys' file is not beside this program" }
+        if keys.contains("\"") || keys.contains("\\") || keys.contains("\n") { return "the path of the keys' file cannot be written in Lua: $keys" }
+        .Some(keys.clone())
+    } else {
+        .None
+    }
+    let st = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(file)) catch { std.sys.IoError { .. } => { return "$bindings cannot be read" } }
+    let mode: u32 = (st.mode & 4095u16).to_u32()
+    let why = write_as("$bindings$BEFORE", text, mode)
+    if !why.is_empty() { return why }
+    write_as(file, keys_edited(text, named), mode)
+}
+
+/// What the switch is to show.
+fn keys_shown() -> bool needs { std.sys.Env, std.sys.Fs } {
+    let .Some(bindings) = bindings_file() else { return false }
+    keys_on(bindings)
+}
+
+/// At the start of a desk with a window: the switch is set to what is so.
+fn Page.keys_start(mut p: Page) needs { std.sys.Env, std.sys.Fs } {
+    p.keys_switch.shown = keys_shown()
+    p.settings.machine_is("app.super_keys", p.keys_switch.shown)
+}
+
+/// Once a turn of the loop: a switch the person moved is done, and a change made outside is shown.
+fn Page.keys_mind(mut p: Page) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.os.Libc, desk.ffi.Proc } {
+    let wanted = p.settings.habit.super_keys
+    let now = std.perf.now_ns()
+    if wanted != p.keys_switch.shown {
+        let why = match bindings_file() {
+            .Some(bindings) => keys_set(bindings, wanted, keys_file(data_home(), p.restarting.from))
+            .None => "there is no home folder"
+        }
+        if !why.is_empty() {
+            let what: str = "Cannot turn Super keys in omaplane ${if wanted { "on" } else { "off" }}: $why"
+            std.sys.Stdio.eprintln("desk: $what")
+            p.say_words(what)
+        }
+    } else if now < p.keys_switch.due {
+        return
+    }
+    p.keys_switch.due = now + LOOK_AT_LOGIN_NS
+    p.keys_switch.shown = keys_shown()
+    if p.keys_switch.shown != p.settings.habit.super_keys { p.switch_shows("app.super_keys", p.keys_switch.shown) }
+}

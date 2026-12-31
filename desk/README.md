@@ -144,7 +144,11 @@ one (it binds `Super+Space` too):
 pcall(dofile, os.getenv("HOME") .. "/.local/share/omaplane-app/hypr/omaplane.lua")   -- installed; from source: desk/hypr/omaplane.lua in your copy
 ```
 
-`../install.sh keys` adds that line and `../install.sh no-keys` takes it away. A key you bound to a command of your own does Omarchy's thing again unless you say
+**Super keys in omaplane** in Settings (`app.super_keys`, `src/keys_switch.blood`) puts that line there and takes it
+out, as `../install.sh keys` and `no-keys` do. The switch says what is so: the line there and the file it names there,
+whoever did that. A copy of the file from before a change lies beside it, `bindings.lua.omaplane-bak`; with the line
+there more than once it writes nothing and names the doctor. It is no part of a look or of the settings' file, and
+"Reset all settings" leaves it. A key you bound to a command of your own does Omarchy's thing again unless you say
 what it is to do elsewhere, before that line; `false` leaves the key alone, so omaplane does not get it:
 
 ```lua
@@ -1956,7 +1960,8 @@ as `settings.conf.before-looks`. A general line written in later is taken the sa
 - Day or night, motion and the other settings of yours are no part of a look: neither choosing a preset nor
   resetting one touches them. Resetting a look (`look.own_values`) puts its choices back ("Kept by look"). **Reset all settings** (search, the settings window's "All settings" page,
   `--do settings.reset`; `Ctrl+Z` takes it back) puts look and everything else as shipped, starting at login with
-  them. Windows, saved presets and files of your own stay; the sound's volumes are the computer's and stay too.
+  them. Windows, saved presets, files of your own and "Super keys in omaplane" (a line in Omarchy's bindings) stay;
+  the sound's volumes are the computer's and stay too.
 - What the command line asks (`--night`, `--set`, `--change`, `--keys` ...) holds for that run and is not written,
   until you change that setting yourself. `--do` is an action like any other and is kept. A picture (`--shot`)
   reads no file.
