@@ -433,7 +433,7 @@ Push a tag `vX.Y.Z` on `main`: `.github/workflows/release.yml` builds in an Arch
 
 Text is drawn with a port of Eric Lengyel's [Slug](https://github.com/EricLengyel/Slug) shaders (MIT). The weather's land is from EOxCloudless 2016 and ESA WorldCover 2021; terms and credits are in [apps/weather/README.md](apps/weather/README.md).
 
-The Glass look's folders, bin and file pages (`looks/icons/glass`) are omaplane's own drawings, under the licence below.
+The icons of the Glass and Skylight looks (`looks/icons/glass`, `looks/icons/skylight`) are omaplane's own models and drawings, under the licence below; the scripts beside them make them again.
 
 ## Licence
 
