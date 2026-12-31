@@ -322,6 +322,14 @@ desk's ink. The app that has the keys is told by the accent on a line under the 
 and on the letter's tile. Drag the bar to move the app, a side or a corner of the rim to resize
 it (no keys for these two yet).
 
+**With a key held on a side or a corner** (`src/sizing.blood`), as on a Mac; either can be pressed or let go while the
+edge is held, and the window follows at once. With `Alt` the opposite side moves as far the other way, so the window
+grows about its middle. With `Shift` the shape that is seen is kept (window, bar and drawn frame): dragging a side,
+what is added across it is split evenly, above and below or left and right; dragging a corner, the way dragged further
+leads and the opposite corner stays. Both together: about the middle, the shape kept. So changed, a lying window does
+not stop short of its neighbours as a side alone does: a size there is no room for is not taken. A group's tray takes
+neither key. While an edge is held an app is not told of these keys as presses (a lone `Alt` would open its menu).
+
 **Lying apps are solid:** they never lie on each other or on the desk, and a side being resized stops 24 px short of
 a neighbour. A dragged app lifts off the plane and passes over the rest, its shadow on what is under it; let go, it
 comes down until it touches what is there. Let go

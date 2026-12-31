@@ -72,8 +72,11 @@ struct Hands {
     down: Vec<u32> = []
     /// Parts of wheel notches not yet sent, across and down.
     wheel: [f32; 2] = [0.0, 0.0]
-    /// The size last asked of the app whose corner is held.
-    asked: [i64; 2] = [0, 0]
+    /// The size and corner last asked for while an edge is held, and the window's corner when it was taken.
+    asked: [i64; 4] = [0, 0, 0, 0]
+    started: [i64; 2] = [0, 0]
+    /// Ctrl, Alt, Shift and the logo key as last heard: an edge that is held follows them (sizing.blood).
+    mods: u32 = 0
     /// The bar key the pointer is on: slab and key.
     pointed: Option<(u32, u64)> = .None
     /// The last press on a handle, for a double click: object, time (std.perf ns), place on the screen and
@@ -259,8 +262,9 @@ fn Page.take_size(mut p: Page, id: u32, dx: i64, dy: i64, from: [f32; 2]) {
         let corner = p.plane.space.corner(id)
         p.plane.slabs[i].right = if dx < 0 { .Some(corner.0 + w) } else { .None }
         p.plane.slabs[i].bottom = if dy < 0 { .Some(corner.1 + h) } else { .None }
+        p.v.hands.started = [corner.0, corner.1]
+        p.v.hands.asked = [w, h, corner.0, corner.1]
     }
-    p.v.hands.asked = [w, h]
     p.v.hands.hold = .Size { win: id, dx, dy, u: at.0, v: at.1, z, w, h }
 }
 
@@ -736,6 +740,9 @@ fn Page.app_key(mut p: Page, key: u32, code: u32, mods: u32) -> bool needs { hos
     // an app on its way that is to have them takes them as its empty slab would
     let keys = p.keys_app()
     if keys == 0 { return false }
+    // Alt and Shift pressed while an edge is held are the edge's (Shift_L to Alt_R, ISO_Level3_Shift): an app would
+    // take a lone Alt for its menu
+    if p.v.hands.hold is .Size && ((key >= 65505 && key <= 65518) || key == 65027) { return true }
     if mods & outside.REPEAT != 0 {
         return true
     }
@@ -816,15 +823,40 @@ priv fn Page.size_slab(mut p: Page, win: u32, x: f32, y: f32, took: [f32; 3], fr
         return
     }
     let .Some(i) = p.plane.slab_index(win) else { return }
-    let w = std.num.clamp(from[0] + edge_x * dx, LEAST_W, MOST)
-    let h = std.num.clamp(from[1] + edge_y * dy, LEAST_H, MOST)
-    let .Some(size) = p.plane.sized(i, edge_x, edge_y, w, h) else { return }
-    w = size.0
-    h = size.1
-    if w == p.v.hands.asked[0] && h == p.v.hands.asked[1] { return }
+    let start = p.v.hands.started
+    let was: [i64; 4] = [start[0], start[1], from[0], from[1]]
+    let middle = p.v.hands.mods & outside.ALT != 0
+    let shape = p.v.hands.mods & outside.SHIFT != 0
+    let frame = std.f32.round(p.look.chrome.frame).to_i64()
+    let to = sized_by(was, (edge_x, edge_y), (dx, dy), middle, shape, (2 * frame, p.plane.bar.to_i64() + frame))
+    // a side alone stops short of the neighbours
+    if !middle && !shape {
+        let .Some(size) = p.plane.sized(i, edge_x, edge_y, to.w, to.h) else { return }
+        to = Sized { x: if edge_x < 0 { was[0] + was[2] - size.0 } else { was[0] }, y: if edge_y < 0 { was[1] + was[3] - size.1 } else { was[1] }, w: size.0, h: size.1, ..to }
+    }
+    let asked: [i64; 4] = [to.w, to.h, to.x, to.y]
+    if asked == p.v.hands.asked || p.plane.overlaps(win, to.x, to.y, to.w, to.h) { return }
+    // the side that stays (`Slab.right`, `bottom`): the far one when the near one is dragged, and about the middle
+    // the far one as it is to come out. A window moved by that, and now held by its corner again, goes back first.
+    let corner = p.plane.space.corner(win)
+    let back = (if !to.centred[0] && edge_x >= 0 { was[0] } else { corner.0 }, if !to.centred[1] && edge_y >= 0 { was[1] } else { corner.1 })
+    if back.0 != corner.0 || back.1 != corner.1 {
+        p.plane.move_window(win, back.0, back.1)
+        p.redraw(win)
+    }
+    let right: Option<i64> = if to.centred[0] { .Some(to.x + to.w) } else if edge_x < 0 { .Some(was[0] + was[2]) } else { .None }
+    let bottom: Option<i64> = if to.centred[1] { .Some(to.y + to.h) } else if edge_y < 0 { .Some(was[1] + was[3]) } else { .None }
+    p.plane.slabs[i].right = right
+    p.plane.slabs[i].bottom = bottom
     // not onto the desk or another slab: the size last asked stays
-    let call = desk.act.call("app.resize").word("app", space.slab_name(win)).num("width", w.to_f32()).num("height", h.to_f32())
-    if p.act(call.flag("from_left", edge_x < 0).flag("from_top", edge_y < 0)).done { p.v.hands.asked = [w, h] }
+    let call = desk.act.call("app.resize").word("app", space.slab_name(win)).num("width", to.w.to_f32()).num("height", to.h.to_f32())
+    if p.act(call.flag("from_left", right.is_some()).flag("from_top", bottom.is_some())).done { p.v.hands.asked = asked }
+}
+
+/// Alt or Shift went down or up while an edge is held: the window follows at once.
+fn Page.keys_resize(mut p: Page, mods: u32) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    p.v.hands.mods = mods
+    if p.v.hands.hold is .Size { let _ = p.app_motion(p.v.at[0], p.v.at[1]) }
 }
 
 /// The slabs' parts, solids, marks and quads are all old.
