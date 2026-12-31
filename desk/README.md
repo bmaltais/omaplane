@@ -777,9 +777,10 @@ files there that are for the next start. This is done with inotify, no polling: 
 
 ## Bars
 
-The dock is drawn from the bar file of id `dock` in the look in use. A look with `dock = none`, or no line, has no
-dock (the map, the switcher and the apps' actions go on). Of the other bars nothing is drawn yet: the clock, the
-sound and the AI models tabs are still the program's own.
+The dock is drawn from the bar file of id `dock` in the look in use, and a bar along the top edge from the one of
+id `top` (see "A bar along the top edge"). A look with `dock = none`, or no line, has no dock (the map, the switcher
+and the apps' actions go on). No other id is drawn yet, and in a look without a `top` bar the clock, the sound and
+the AI models are the program's own tabs.
 
 A bar (a dock, a tab, a taskbar) is a pane held to an edge of the screen with pieces in a row, and it is a file of a
 theme: `looks/bars/NAME.toml`, or your own in `$XDG_CONFIG_HOME/omaplane/bars/`. A look names its bars:
@@ -791,7 +792,8 @@ dock = glass-dock     # the bar's id (its settings are dock.NAME) = the file's n
 
 The file's lines are those of a look (`[section]`, `name = value`, `#`). `[bar]` is the pane. `[set.NAME]` is
 something a person may set. Every other section is a piece, in the order written; `piece =` says what it is
-(`apps`; `words`, `key`, `line` and `space` are read and checked but not drawn). `base = NAME` above the first
+(`apps` in the dock; `words` and `key` in the bar along the top; `line` and `space` are read and checked but not
+drawn). `base = NAME` above the first
 section lays the file over another bar's, and it states only what differs; a file of yours named as a shipped bar
 needs none. `../looks/bars/glass-dock.toml` is an example.
 
@@ -815,8 +817,9 @@ middle right drag`; and the setting `size`. The other names are read and kept fo
 
 **What the hand does** on an app: `click`, `right`, `middle` (without a line, nothing), and `drag = order` (without
 it, keys are not dragged). A file is a stranger's, so it may name only: `apps.press apps.front apps.new apps.keep apps.move
-apps.menu dock view.back view.home view.all view.straight view.set view.pan search night sound.volume sound.mute
-sound.output sound.input`. Any other (`quit`, `app.start` ...) breaks the file: it is said with its line. The keys
+apps.menu dock view.back view.home view.desktop view.all view.straight view.set view.pan search night sound.volume
+sound.mute sound.output sound.input open settings`. Any other (`quit`, `app.start` ...) breaks the file: it is said
+with its line. The keys
 of the dock and the menu of an app are the program's.
 
 **A person's settings** are lines of `settings.conf`, `dock.NAME = value`, only those they set: `dock.size = 96`,
@@ -840,6 +843,40 @@ start = 80
 
 A name the program does not know is said and skipped. A wrong value breaks the file: it is said with its line, and
 the last good one stays.
+
+### A bar along the top edge
+
+`[bars] top = glass-top` (Glass has it, `../looks/bars/glass-top.toml`): words and signs over the ground, with no
+pane of its own, as the Mac's menu bar. It is on every screen. Filled and tiled windows end under it and none goes
+under it (`room = yes`), an app's own full screen covers it, and it stays when the desktop is shown.
+
+| Of `[bar]` | Says |
+|---|---|
+| `tall`, `room` | its height; whether windows leave it that |
+| `padding`, `padding_end` | from the left edge to the first piece's ink, and from the right |
+| `capsule capsule_pad capsule_light capsule_dark` | the shape behind the key whose menu or pane is open: its height, how far past the ink, how strong under white words and black |
+| `drop` | how far under the bar a menu or a pane hangs |
+| `white_under` | the words are white where the ground behind the bar is darker than this grey (0 to 255), else black; one choice for the whole bar |
+| `shade shade_from shade_to` | under white words the ground is darkened by `shade` (0 to 1, a formula of `behind`, the ground's grey in that column), full down to `shade_from`, gone at `shade_to` |
+| `veil veil_from veil_to` | the same under black words, veiled with white |
+
+A piece: `at` (`start`, `middle`, `end`), `gap` (the room before it, to its left), and `shown = 0` to leave it out.
+
+- `words`: `say`, `size`, `weight`, `else` (when `say` comes to nothing). In `say`: `{app.name}` (the app in use),
+  `{day}` and `{time}` (as the clock says them: 12 or 24 hours, seconds), `{time:FORM}` (`yyyy MMMM MMM MM M dddd
+  ddd dd d HH H hh h mm AP`).
+- `key`: a sign, `strokes = x y x y | x y ...` (lines in a box of 32) or `sign = {sound.sign}` / `{models.sign}`
+  (the computer's speaker; the models' chip, only where there are models), with `wide` (its room), `icon` (the
+  box's side) and `stroke` (the lines' thickness).
+- `click` and `right`: an action's line. `open month`, `open sound` and `open models` hang that pane under the key;
+  the clock's or the sound's tab is not there then. The wheel over the sound's key is the output's volume.
+- `menu = Words > action | - | Words > action`: a menu the key opens (`-` starts a group). `menu = {app.menu}` is
+  the menu of the app in use's window, and `else_menu` what it is with none in use. An app's own menus (File, Edit)
+  cannot be had.
+
+The person's settings are `top.show` (`Never` gives the clock and sound tabs back), `clock.hours` and
+`clock.seconds`; `clock.show = Never` and `audio.show = Never` leave their keys out. Where a tab would lie
+(`clock.place`, `audio.order` ...) does not count while the bar has the key, and the lines are kept.
 
 ## Settings pages
 
@@ -1314,6 +1351,9 @@ always), whether it stays over an app that fills the view, and its order among t
 settings (`dock.show`, `dock.place`, `dock.stays`, `dock.order`, and the same for `map`, `viewkeys`, `clock`,
 `audio`, the sound tab, and `models`), in the
 settings app and the file like any other.
+
+In a look with a bar along the top edge (Glass, see "Bars") the clock, the sound and the AI models are keys on that
+bar, and what a tab opens hangs under its key instead.
 
 **The clock** says the day and the time (`clock.hours`: 24, as shipped, or 12; names in English), in the machine's
 time zone, with `clock.seconds` also the seconds. Shipped shown always at the top middle, also over a maximised app. There it is a **tab**: the screen's
