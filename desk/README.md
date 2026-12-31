@@ -987,8 +987,8 @@ file again and the desk shows it at once. A broken file is said with its line, a
 - **Without a base:** a file in `looks/sets` without `base` states every number; one that does not is said and left
   out. A file of yours named as a shipped look (`moulded.toml`) changes that look; it needs no `base`.
 - **Gone or broken:** take a look's file away and the look is gone; if it was in use, its base is shown, else the
-  first of the shelf, with your changes (which, with presets and undo, lie on top of a look and stay when its file
-  changes; a preset may be based on any look). A look that lies over itself is refused and said once. With no look
+  first of the shelf, as you left it (what you changed of the look that is gone is kept for it). What you change
+  lies on top of a look and stays when its file changes; a preset may be based on any look. A look that lies over itself is refused and said once. With no look
   file that can be read, the program shows a plain grey look of its own and says so.
 
 Your own files are taken up while the desk runs. The shipped ones are too when their folder is named
@@ -1316,14 +1316,18 @@ Pasting into the field is not done yet.
 **Putting back.** Everything here acts on the look in use alone, and on your own settings only where you ask for
 one. A setting is *changed* when it is not as it starts: for one a look holds, the look's own value; for
 a choice (`app.*`, `dock.*` and the like), the shipped one, which for some is "As the look"; for the accent, the look's
-colour; for a bar's, what its file starts at. Right click on a changed row: **Put back to VALUE** (`--do
-"setting.put_back dock.size"`). A page with something changed has **Put this page back** at its end, one step of
-undo for all of it (`--do "settings.put_back desktop"`). The look itself is not put back by a page, nor is starting
-at login: **Reset all settings…**, at the end of "All settings", does both, and asks first (Cancel is chosen).
-`Ctrl+Z` takes each of these back.
-**One whole look back:** `--do look.own_values` ("Restore the look" in the search) puts back every choice and changed
-number of the look in use, as one step; `--do "look.own_values Glass"` the choices of another. Your own settings stay. A look may mark changed rows with a dot (`mark`); Glass does not, as the Mac does
-not.
+colour; for a bar's, what its file starts at. A changed row has a small **turning-back key** at its end (`back` in
+`[window]`; its room is kept in every row, so nothing moves): a press puts that row back, one step of undo. By keys,
+`Backspace` or `Delete` on the row in hand does the same, and a right click offers **Put back to VALUE** (`--do
+"setting.put_back dock.size"`). A page with something changed has **Put this page back** at the end of its title's
+line, which does not scroll: that page's rows, one step for all (`--do "settings.put_back desktop"`).
+**The whole look:** under the row that picks the look, while something of it is changed: how many settings, and
+**Restore Glass**; right after, the row says "Glass is as it came" with **Undo**,
+until something else is changed. The same from the search ("Restore the look", `--do look.own_values`; `--do
+"look.own_values Glass"` for the choices of another). Your own settings stay. The look itself is not put back by a
+page, nor is starting at login: **Reset all settings…**, at the end of "All settings", does both, and asks first
+(Cancel is chosen). `Ctrl+Z` takes each of these back. A look with no `back` may mark changed rows with a dot
+(`mark`): one or the other.
 
 `build/desk --pages` prints what the files come to in the look in use (with `--preset NAME`, in another).
 
@@ -1335,7 +1339,7 @@ and they are taken up while the desk runs.
 
 | Section | Says |
 |---|---|
-| `[window]` | sizes in points, plain numbers (`box_shade` over 0: the column and boxes are thin flat plates, shaded with this share of the ink, the column with `side_shade`; 0: thicker ones with the look's edge): `wide tall side side_inset side_radius side_shade side_row side_pill side_sign side_gap search search_radius margin header box_radius box_shade box_gap row row_more row_gap line_inset size size_small size_title mark keys_room keys_x keys_y nav thumb switch_w switch_h switch_off line_shade edge_shade` (`../looks/settings/plain.toml` says what each is; `switch_w` over 0: a flat capsule switch of that size; `line_shade` over 0: the line between rows in this share of the ink), and colours `"#rrggbb"` for what a shade cannot say, by day and by night: `ground ground_night side_fill side_night box_fill box_night field_fill field_night side_idle side_idle_night` (none: the look's; `side_idle`: the chosen page's pill while the column has no keys, none: the accent's as with them). Also: `head_gap` (4, how far a box's title stands over its box); `side_frost` (0 to 1: how much of the wallpaper behind it, far out of focus, the column takes, where `side_fill` or `side_night` is said; windows under it are not seen through); `ground_night_wall` and `box_night_wall` (0 to 1: how much of the wallpaper's mean colour `ground_night` and `box_night` take); `field_shade` and `key_shade` (0 to 1: the search field and the keys as this share of ink over what they lie on, with no line) and `key_high` (how high a key is; 0: as the search field). The search field is `search` high (28) with a corner of `search_radius` (8; Glass 14, as the Mac's field, which is about 195 x 28 points and all but round at its ends), its text 30 px in |
+| `[window]` | sizes in points, plain numbers (`box_shade` over 0: the column and boxes are thin flat plates, shaded with this share of the ink, the column with `side_shade`; 0: thicker ones with the look's edge): `wide tall side side_inset side_radius side_shade side_row side_pill side_sign side_gap search search_radius margin header box_radius box_shade box_gap row row_more row_gap line_inset size size_small size_title mark back keys_room keys_x keys_y nav thumb switch_w switch_h switch_off line_shade edge_shade` (`../looks/settings/plain.toml` says what each is; `switch_w` over 0: a flat capsule switch of that size; `line_shade` over 0: the line between rows in this share of the ink), and colours `"#rrggbb"` for what a shade cannot say, by day and by night: `ground ground_night side_fill side_night box_fill box_night field_fill field_night side_idle side_idle_night` (none: the look's; `side_idle`: the chosen page's pill while the column has no keys, none: the accent's as with them). Also: `head_gap` (4, how far a box's title stands over its box); `side_frost` (0 to 1: how much of the wallpaper behind it, far out of focus, the column takes, where `side_fill` or `side_night` is said; windows under it are not seen through); `ground_night_wall` and `box_night_wall` (0 to 1: how much of the wallpaper's mean colour `ground_night` and `box_night` take); `field_shade` and `key_shade` (0 to 1: the search field and the keys as this share of ink over what they lie on, with no line) and `key_high` (how high a key is; 0: as the search field). The search field is `search` high (28) with a corner of `search_radius` (8; Glass 14, as the Mac's field, which is about 195 x 28 points and all but round at its ends), its text 30 px in |
 | `[signs]` | `name = x y x y ... \| x y ...`: lines in a box of 32 |
 | `[finds]` | the signs the search gives what has no picture of its own: a setting has its page's, the rest `kind = page or sign`, a kind being `setting`, `action` (or an action's name, or its first part), `look`, `wallpaper`, `device`; `tint = "#rrggbb"` for what has no colour of its own. None: no signs |
 | `[row_signs]` | the sign before a row of the desktop's, an icon's and the bar's menus (and a window's, with `[menu_row] sign_windows`): `what = sign of [signs]`, `what` being the row's action, with its value where it has one (`desktop.file:trash`), and `under:` before that of a submenu's first row for its head. Drawn where the look's `[menu_row] sign_words` says where the words then start |
@@ -1794,7 +1798,8 @@ another, and is there again when you come back.
 | --- | --- |
 | accent; wallpaper and its picture; the dock and the top bar; every part of the HUD (when, where, over apps, order); menus (form, disk, colours, words, outer ring); flat desktop, tiling, room for bars, desktop icons, maximise key, double click on a title bar, minimise into the icon and its effect; maximise time and its border; shadows on apps; the keys line; glass of the AI models tab | day or night; reduced motion; drawing (Everyday or Movie); the pointer lies; resting on things; reopen; shells outlive the desk; go where asked; console at start; screens; start at login; film size; clock hours, seconds, week numbers, week's first day; sounds; every app's own settings |
 
-A look's is a line `look.NAME.SETTING = VALUE`, such as `look.Glass.dock.grow = On`. The name may hold spaces and
+The numbers of a look's file that you change are the look's too. A
+look's is a line `look.NAME.SETTING = VALUE`, such as `look.Glass.dock.grow = On`. The name may hold spaces and
 dots; `=` in a name is written `%3D` and `%` `%25`. A look that is gone keeps
 its lines. A copy of a look of yours takes its choices along; deleting one deletes them (`Ctrl+Z` brings them back).
 
@@ -1803,8 +1808,8 @@ the look the file is in (`look = NAME`), and of no other: every other look start
 cannot use (`dock.align` where its dock has no alignment) stays as a comment. The file as it was is kept beside it
 as `settings.conf.before-looks`. A general line written in later is taken the same way.
 
-- Choosing a preset puts away your changes to the look (`Ctrl+Z` brings them back); what you change after it is
-  kept as the difference from it; "reset to the preset" drops that again.
+- The numbers of a look's file you change (depth, corners, `key.rest` ...) are kept by look as its choices are:
+  `look.NAME.overall.depth = 150`. "Reset to the preset" drops them.
 - Day or night, motion and the other settings of yours are no part of a look: neither choosing a preset nor
   resetting one touches them. Resetting a look (`look.own_values`) puts its choices back ("Kept by look"). **Reset all settings** (search, the settings window's "All settings" page,
   `--do settings.reset`; `Ctrl+Z` takes it back) puts look and everything else as shipped, starting at login with
