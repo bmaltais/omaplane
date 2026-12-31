@@ -289,6 +289,7 @@ until_ "the clock again closes both" 0 has 'open true '
 # more than the room holds: the wheel moves through them, over the month it still turns the month
 many=$(for i in $(seq 14); do row "w$i" "App$((i / 5))" "Made-up title $i" 'A made-up line' $((i * 60)); echo; done | paste -sd,)
 printf '[%s]\n' "$many" >"$files/history.json"
+# (a press on the clock straight after the one that closed it is not taken)
 quiet
 sleep 0.6
 press_taskbar
