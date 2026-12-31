@@ -1790,7 +1790,8 @@ desktop entry, app id or name. It is one component of the HUD (below).
   icon's middle (0: 8 from the tail, and centred). `menu_least`: the least it is wide (0: 190, as any menu).
   `menu_shade`: the icon under its open menu is darkened by so much.
 - **Places at the end** (the Mac's; Glass): past a line, the rows of `ends`, each `words > apps.place
-  downloads|trash`. A click opens the folder or the trash in the file manager (`xdg-open`); the menu has Open
+  downloads|trash`. A click opens the folder or the trash in the file manager (`xdg-open`); a trash no installed app has a
+  view for (`x-scheme-handler/trash`) opens as the plain folder its files lie in. The menu has Open
   alone, and they are not dragged, kept or removed. An opener (`xdg-open`, here or from anywhere
   else) is no app: nothing of it is in the dock while it works, and one that ended well leaves no empty window. The trash shows full while the home trash has anything in it
   (the kernel's watch says so; nothing is drawn meanwhile). Emptying is the file manager's.
