@@ -1257,8 +1257,21 @@ and they are taken up while the desk runs.
 | `[finds]` | the signs the search gives what has no picture of its own: a setting has its page's, the rest `kind = page or sign`, a kind being `setting`, `action` (or an action's name, or its first part), `look`, `wallpaper`, `device`; `tint = "#rrggbb"` for what has no colour of its own. None: no signs |
 | `[row_signs]` | the sign before a row of the desktop's, an icon's and the bar's menus (and a window's, with `[menu_row] sign_windows`): `what = sign of [signs]`, `what` being the row's action, with its value where it has one (`desktop.file:trash`), and `under:` before that of a submenu's first row for its head. Drawn where the look's `[menu_row] sign_words` says where the words then start |
 | `[row_strip]` | actions a file's menu begins with as keys side by side, each its sign over its row's words: `what = place`, `what` as in `[row_signs]`. A row the menu does not have is left out; Left and Right go along the keys, Down and Up leave and reach them. Drawn where the look's `[menu_row] strip_high` says how high they are |
-| `[page.NAME]` | `title`, `sign`, `tint = "#rrggbb"`, `words` (more for the search), `group` (the column goes by it, with a gap between two), `order` (names of its boxes, those first) |
+| `[page.NAME]` | `title`, `sign`, `tint = "#rrggbb"`, `words` (more for the search), `group` (the column goes by it, with a gap between two), `order` (names of its boxes, those first), `under` (the page it is a part of: not in the column, led to by a row `page.NAME` there, its name after that page's; one that no row there leads to is in the column) |
+| `[cards]` | `ID = sign \| words`: with `card` in `[window]`, the sign of that row's card and the second line under its name (`ID` as a row has it, `page.NAME` too) |
 | `[NAME.BOX]` | a box on that page: `title`, `note`, `head`, and every other line a row. With `head` (lines split by `\|`) the first row is the page's own: its sign beside it and these words under it |
+
+**A head and cards** (Skylight's file). `head` over 0: the window has no title bar; a strip that high across it holds
+the back key (`nav` wide), the word "Settings" and the search field, `search_wide` by `search`, `search_top` down, in
+the middle; the look's title keys lie at its right and the column starts under it. The page's name stands in a line
+`title_high` high, its letters `title_weight` heavy. In the column, `side_left` and `side_right` are the rows' room to
+the column's edges, `side_step` from one row to the next, `side_sign_x` and `side_words` where a row's sign and words
+start; `pick_w` by `pick_h` is a short bar of the accent at the chosen row, which then has a plate of `pick_fill`
+(`pick_night`). `card` over 0: each row is a card that high, `row_gap` from the next, its sign `card_sign` wide at
+`card_sign_x`, its name and second line from `card_words`; `line_shade` is its outline. `list_wide`: a drop-down is a
+box that wide with its value and a chevron; `slider_wide`: a slider's width; `switch_word`: the room left of a switch
+for On or Off; `switch_round = 1`: the knob is a disc, and off is an outline. The window first opens smaller where
+`wide` and `tall` would not fit the screen.
 
 **A row** is `ID = label | shown as | word | word`; all but the id may be left out.
 
@@ -1298,8 +1311,10 @@ update goes to the network, so it is asked only for its own page and by **Check*
 search. `Ctrl+Z` takes a change back. **Put this page back** and the reset leave these rows alone: what Omarchy
 starts them at is not known here. No file of Omarchy's or Hyprland's is written, and no shell is used.
 
-**Update now** starts `omarchy-update` in Omarchy's floating terminal, in a systemd scope of its own and on the
-computer's own display, so an update goes on when omaplane is closed or started again.
+**Update now** starts `omarchy-update` in Omarchy's floating terminal, in a window here. The update goes on when
+omaplane is closed, started again or killed, and its window comes back ("Shells that stay"). Without tmux or with
+"Shells outlive the desk" off the terminal opens on the computer's own display instead, in a systemd scope of its own.
+A window an update ran in is not opened again after a restart of the computer.
 
 `src/omarchy_list.blood` is the table and how each answer is read; `src/omarchy_run.blood` runs the commands and
 knows of no window, so another pane can ask a row for its value and set it.
@@ -1698,8 +1713,9 @@ after that has moved, turn it off and on. Check: `tools/login.sh`, with a system
   with the apps that were running; three starts within a minute and it stays down
   (`systemctl --user reset-failed omaplane` lets it start again).
 - **Omarchy's bars** come up after omaplane and stay under it: Hyprland is told so for the running session
-  (`../outside/src/hyprland.blood`, `tools/bars.sh`). `hyprctl reload` forgets it: a shell started again after that
-  shows its bars until omaplane leaves full screen and comes back (`F` twice).
+  (`../outside/src/hyprland.blood`, `tools/bars.sh`). `hyprctl reload` forgets it, and an update of Omarchy
+  does one and starts its shell again; `hypr/omaplane.lua`, where it is loaded, says it anew each time. Without that
+  file the bars show until omaplane leaves full screen and comes back (`F` twice).
 - **From a text console** (Ctrl+Alt+F3, log in): `systemctl --user disable --now omaplane`.
 - **A desk that runs already** is left to run: the unit's start ends at once. Started by hand beside the unit's, a
   second desk opens, as two started by hand do.

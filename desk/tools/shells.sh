@@ -7,6 +7,8 @@
 # Omarchy, ghostty, foot, tmux and Chrome or Chromium. Pictures and logs go to OUT.
 #   tools/shells.sh [OUT]
 # kept:   a shell outlives a desk that is killed, comes back at its place and takes keys; closing its slab ends it.
+# update: Update now of the settings, with made-up commands: the update runs in a window here, goes on when desk and
+#         host are killed, comes back once and is not started again.
 # inside: in ghostty, omarchy-launch-browser opens on a slab; the page plays its film and takes typing.
 set -euo pipefail
 # shellcheck source-path=SCRIPTDIR source=window.sh
@@ -77,6 +79,38 @@ part_kept() {
   holds "the shell goes on after its slab was closed" bash -c "! kill -0 $shell"
   gone "the slab stays" "slab.$n"
   [ -z "$(sockets)" ] || fail "left behind: $(sockets)"
+}
+
+part_update() {
+  local x y name ran=$dir/updates
+  : >"$ran"
+  mkdir -p "$dir/system"
+  # shellcheck disable=SC2016 # the scripts' own
+  printf '#!/bin/sh\nexec setsid foot -o csd.preferred=none --app-id=org.omarchy.terminal sh -c "$*; read -r _"\n' >"$dir/system/omarchy-launch-floating-terminal-with-presentation"
+  printf '#!/bin/sh\necho began >>%s\nsleep 8\necho ended >>%s\n' "$ran" "$ran" >"$dir/system/omarchy-update"
+  for name in omarchy-version omarchy-update-available; do printf '#!/bin/sh\necho 4.1.0-1\n' >"$dir/system/$name"; done
+  chmod +x "$dir/system/"*
+  ln -s "$(command -v tmux)" "$dir/system/tmux"
+  export OMAPLANE_SYSTEM=$dir/system
+  run --do 'app.close console' --do 'look Glass' --do 'settings update'
+  holds "no Update now: $(last system)" eval '[[ "$(last system)" == *set:key:omarchy.update* ]]'
+  settle
+  read -r x y <<<"$(last system | grep -o 'set:key:omarchy.update [0-9]*,[0-9]*' | sed 's/.* //; s/,/ /')"
+  click "$x" "$y"
+  holds "the update did not start" grep -q began "$ran"
+  holds "it has no window here: $(plane)" eval '[[ "$(plane)" == *app_id=org.omarchy.terminal* ]]'
+  [ -z "$(windows_outside)" ] || fail "outside: $(windows_outside)"
+  grim "$dir/update.png"
+  # shellcheck disable=SC2046  # none or one number
+  kill -9 "$desk" $(its_host)
+  wait "$desk" 2>/dev/null || true
+  desk=
+  grep -q ended "$ran" && fail "too late to prove anything"
+  holds "the update ended with the desk" grep -q ended "$ran"
+  run
+  holds "its window did not come back: $(plane)" eval '[[ "$(plane)" == *" running"* ]]'
+  sleep 2
+  [ "$(grep -c began "$ran")" = 1 ] || fail "the update ran again"
 }
 
 # A session as a person's: their own programs, their bus, and a manager of services, all outside the desk.
@@ -175,4 +209,4 @@ part_inside() {
   grim "$dir/inside.png"
 }
 
-checks shells "$@" -- kept inside
+checks shells "$@" -- kept update inside
