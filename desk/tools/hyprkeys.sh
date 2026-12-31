@@ -104,6 +104,14 @@ desk=$!
 until_ "no full screen window: $(tail -3 "$dir/desk.log")" full
 until_ "omaplane is not active" active omaplane
 
+# bars that come later stay under omaplane (bars.sh), also once the configuration was read again: an update does that
+over() { [[ $(hyprctl getoption layers:allow_new_top_layers_over_existing_fullscreen) == *"$1"* ]]; }
+hyprctl eval 'hl.config({ layers = { allow_new_top_layers_over_existing_fullscreen = true } })' >/dev/null
+over true || fail "the option for bars is not told"
+hyprctl reload >/dev/null
+until_ "after a reload new bars come over omaplane" over false
+[[ $(hyprctl configerrors) != *omaplane.lua* ]] || fail "$(hyprctl configerrors)"
+
 key Return
 until_ "Super+Enter did not start a terminal on the plane" plane_has " keys=slab.1 "
 said_ 'inside omarchy-launch-terminal' || fail "the terminal was not omaplane's"

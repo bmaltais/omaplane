@@ -1283,8 +1283,10 @@ update goes to the network, so it is asked only for its own page and by **Check*
 search. `Ctrl+Z` takes a change back. **Put this page back** and the reset leave these rows alone: what Omarchy
 starts them at is not known here. No file of Omarchy's or Hyprland's is written, and no shell is used.
 
-**Update now** starts `omarchy-update` in Omarchy's floating terminal, in a systemd scope of its own and on the
-computer's own display, so an update goes on when omaplane is closed or started again.
+**Update now** starts `omarchy-update` in Omarchy's floating terminal, in a window here. The update goes on when
+omaplane is closed, started again or killed, and its window comes back ("Shells that stay"). Without tmux or with
+"Shells outlive the desk" off the terminal opens on the computer's own display instead, in a systemd scope of its own.
+A window an update ran in is not opened again after a restart of the computer.
 
 `src/omarchy_list.blood` is the table and how each answer is read; `src/omarchy_run.blood` runs the commands and
 knows of no window, so another pane can ask a row for its value and set it.
@@ -1698,8 +1700,9 @@ after that has moved, turn it off and on. Check: `tools/login.sh`, with a system
   with the apps that were running; three starts within a minute and it stays down
   (`systemctl --user reset-failed omaplane` lets it start again).
 - **Omarchy's bars** come up after omaplane and stay under it: Hyprland is told so for the running session
-  (`../outside/src/hyprland.blood`, `tools/bars.sh`). `hyprctl reload` forgets it: a shell started again after that
-  shows its bars until omaplane leaves full screen and comes back (`F` twice).
+  (`../outside/src/hyprland.blood`, `tools/bars.sh`). `hyprctl reload` forgets it, and an update of Omarchy
+  does one and starts its shell again; `hypr/omaplane.lua`, where it is loaded, says it anew each time. Without that
+  file the bars show until omaplane leaves full screen and comes back (`F` twice).
 - **From a text console** (Ctrl+Alt+F3, log in): `systemctl --user disable --now omaplane`.
 - **A desk that runs already** is left to run: the unit's start ends at once. Started by hand beside the unit's, a
   second desk opens, as two started by hand do.

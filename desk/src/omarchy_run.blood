@@ -68,6 +68,9 @@ struct System {
     pressed: u64 = 0
 }
 
+/// What a kept shell runs in (../../launch/src/keep.blood).
+const KEEPER: str = "tmux"
+
 /// The program `name` as the guard has it: in `dir` alone, or with "" on PATH ("": not there).
 fn program_in(dir: str, name: str) -> str needs { desk.ffi.Proc, std.sys.Env } {
     if dir.is_empty() { return path_of(name) }
@@ -100,9 +103,11 @@ fn Page.system_look(mut p: Page) needs { desk.ffi.Proc, std.sys.Env } {
         if there { any = true }
         p.system.cells.push(Cell { there })
     }
-    // what takes the update's terminal out of omaplane's own scope
-    let scope = program_in(dir, "systemd-run")
-    if !scope.is_empty() { p.system.programs.push(("systemd-run", scope)) }
+    // what keeps the update going without omaplane: its shell's keeper, or a scope of its own
+    for name in [KEEPER, "systemd-run"] {
+        let at = program_in(dir, name)
+        if !at.is_empty() { p.system.programs.push((name.clone(), at)) }
+    }
 }
 
 fn Page.system_row_there(p: Page, k: u64) -> bool { k < p.system.cells.len() && p.system.cells[k].there }
@@ -195,7 +200,7 @@ fn Page.system_put(mut p: Page, k: u64, v: f32) {
 }
 
 /// A key of the page was pressed.
-fn Page.system_press(mut p: Page, id: str) needs { desk.ffi.Proc, launch.Posix } {
+fn Page.system_press(mut p: Page, id: str) needs { desk.ffi.Proc, launch.Posix, std.sys.Fs, std.os.Libc } {
     let .Some(k) = desk.omarchy.find(id) else { return }
     if !p.system_row_there(k) { return }
     if id == desk.omarchy.CHECK {
@@ -209,15 +214,25 @@ fn Page.system_press(mut p: Page, id: str) needs { desk.ffi.Proc, launch.Posix }
     p.system_redraw()
 }
 
-/// Starts Omarchy's update in a terminal of its own that outlives omaplane: a session of its own and a scope of
-/// systemd's, so that neither the end of omaplane nor of its unit ends it, and the environment omaplane was started
-/// with, so that it opens on the screen omaplane runs on and not inside it. Its output is not ours to hold.
-fn Page.system_update(mut p: Page, k: u64) needs { desk.ffi.Proc, launch.Posix } {
+/// Starts Omarchy's update in a terminal that outlives omaplane. Inside, as any app, where terminals keep their
+/// shells: the update goes on in its keeper, and the next desk brings its window back. Else outside: a session of
+/// its own and a scope of systemd's, so that neither the end of omaplane nor of its unit ends it, and the
+/// environment omaplane was started with, so that it opens on the screen omaplane runs on. Its output is not ours
+/// to hold.
+fn Page.system_update(mut p: Page, k: u64) needs { desk.ffi.Proc, launch.Posix, std.sys.Fs, std.os.Libc } {
     let now = std.perf.now_ns()
     if p.system.launched.is_some() || (p.system.pressed != 0 && now < p.system.pressed + UPDATE_AGAIN_NS) { return }
     let terminal = p.system_program(desk.omarchy.TERMINAL)
     let updater = p.system_program(desk.omarchy.UPDATER)
     if terminal.is_empty() || updater.is_empty() { return }
+    if p.plane.keeps && !p.system_program(KEEPER).is_empty() {
+        let answer = p.start_app("${shell_quoted(terminal)} ${shell_quoted(updater)}")
+        if answer.done {
+            p.system.pressed = now
+            p.system.cells[k].trouble = ""
+            return
+        }
+    }
     let argv: Vec<str> = []
     let scope = p.system_program("systemd-run")
     if !scope.is_empty() {
