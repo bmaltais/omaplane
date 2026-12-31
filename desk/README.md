@@ -159,7 +159,8 @@ when the look changes.
   Nothing moves a view: wheel, drag, keys, actions and flights do nothing. `Ctrl` with the wheel or a press is the
   app's.
 - Windows lie level, over one another; a press brings one to the front. Going to one (dock, search, an activation)
-  raises it and gives it the keys. `Alt` and the key above `Tab` goes to the window used before.
+  raises it and gives it the keys on the
+  screen it is on, whichever screen that was asked on; a filled one goes back to a place on the screen it fills. `Alt` and the key above `Tab` goes to the window used before.
 - A new window opens wholly on the screen in use, stepped from the one used last there. A title bar stays in reach.
 - Switched on, windows on no screen are brought onto one; switched off, those not moved since go back, after a
   restart too, and the cameras look where they did (these are not kept over a restart).

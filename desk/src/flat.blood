@@ -274,6 +274,61 @@ fn Page.keep_reachable(mut p: Page) {
     }
 }
 
+/// The view whose screen window `id` is on: the one it fills, else the one that has its middle.
+fn Page.screen_view(p: Page, id: u32) -> Option<u64> {
+    if p.v.of_plane.is_large(id) { return .Some(p.at) }
+    if p.holder(id) is .Some(k) { return .Some(k) }
+    let r = p.plane.space.object(id).outline()
+    for i in 0..p.views.len() {
+        let pan = if i == p.at { p.v.camera.to } else { p.views[i].view.camera.to }
+        let w = if i == p.at { p.v.w } else { p.views[i].view.w }
+        let h = if i == p.at { p.v.h } else { p.views[i].view.h }
+        if engine.geom.rect(pan.pan_x, pan.pan_y, w.to_f32(), h.to_f32()).has(r.cx(), r.cy()) { return .Some(i) }
+    }
+    .None
+}
+
+/// Going to `id` on a flat desktop when it is on another view's screen: it stays there, comes to the front and has
+/// the keys. None: it is for this view.
+fn Page.go_there(mut p: Page, id: u32) -> Option<desk.act.Answer> needs { std.sys.Fs, host.wire.Wire, host.wire.Server } {
+    if !p.held() { return .None }
+    let back = p.at
+    let .Some(k) = p.screen_view(id) else { return .None }
+    if k == back { return .None }
+    p.turn_to(k)
+    let answer = p.visit(id, false)
+    p.fill_again(id)
+    p.views[k].dirty = true
+    p.turn_to(back)
+    p.keys_go(p.views[back].n, p.views[k].n, id)
+    .Some(answer)
+}
+
+/// Brings the place a filled window goes back to onto the screen it fills: the other screens show it there, at its
+/// usual size (`Plane.shrink`), so elsewhere it would be seen twice.
+fn Page.large_home(mut p: Page) {
+    let back = p.at
+    for i in 0..p.views.len() {
+        p.turn_to(i)
+        // one still on its way there flies from its place
+        if p.v.board || !p.v.of_plane.covered() { continue }
+        let .Some(l) = p.v.of_plane.large else { continue }
+        let o = p.plane.space.object(l.id)
+        let r = o.outline()
+        let s = engine.geom.rect(p.v.camera.to.pan_x, p.v.camera.to.pan_y, p.v.w.to_f32(), p.v.h.to_f32())
+        let to = onto_screen(s, r, p.plane.space.top)
+        if (r.x >= s.x && r.y >= s.y && r.x + r.w <= s.x + s.w && r.y + r.h <= s.y + s.h) || (to[0] == r.x && to[1] == r.y) { continue }
+        // brought before: where it was first is what counts
+        let was = o
+        for b in p.flat.brought { if b.id == l.id { was = b.back(o) ?? o } }
+        p.plane.shift_to(l.id, to)
+        p.flat.brought.retain { b => b.id != l.id }
+        p.flat.brought.push(Brought { id: l.id, from: was.at, floats: was.floats, to: p.plane.space.object(l.id).at })
+        p.redraw(l.id)
+    }
+    p.turn_to(back)
+}
+
 /// The desktop as the setting has it, flat or not, looked after after each turn of the loop.
 fn Page.flat_mind(mut p: Page, win: u64) needs { outside.Win, host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
     if !p.settings.flat() {
@@ -287,6 +342,7 @@ fn Page.flat_mind(mut p: Page, win: u64) needs { outside.Win, host.wire.Wire, ho
     p.plane.space.top = p.top_bar()
     if !p.plane.space.flat { p.flat_on() }
     p.hold_views(win, all)
+    p.large_home()
     p.keep_reachable()
 }
 
