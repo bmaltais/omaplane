@@ -53,6 +53,8 @@ struct Overview {
     icons: Vec<(u32, engine.geom.Rect)> = []
     old: bool = false
     unsent: bool = false
+    /// The glyphs' picture ran full as this was painted.
+    again: bool = false
     moved: bool = false
     used: bool = false
 }
@@ -71,7 +73,7 @@ fn Overview.stale(o: Overview) -> bool { o.moved || (o.there() && o.old) }
 /// Whether objects are to look as they are at rest, only smaller: drawn back, and on the way from there to a view
 /// near enough to show their parts. Else their bars and faces would give way and return within a fifth of a second.
 fn Page.miniature(p: Page) -> bool {
-    p.v.overview.up || (p.v.overview.leaving && p.v.camera.moving() && desk.scene.bar_at(p.v.camera.to.zoom).away == 0.0)
+    p.v.of_plane.spread || p.v.overview.up || (p.v.overview.leaving && p.v.camera.moving() && desk.scene.bar_at(p.v.camera.to.zoom).away == 0.0)
 }
 
 fn Page.out_seconds(p: Page) -> f32 {
@@ -514,72 +516,93 @@ fn Page.overview_build(mut p: Page) needs { engine.ffi.Hb, engine.ffi.Ft, engine
     }
     p.v.overview.tags = tags
     p.v.overview.icons = icons
-    p.v.overview.parts = desk.scene.tag_parts(named)
     // (a ring needs a part to be painted by; the chosen one's name is one)
     let corner = p.look.chrome.radius * p.v.camera.to.zoom + over.ring_out + over.ring
-    let count = named.len()
-    if count != p.v.overview.anim_tags {
-        let now = p.v.overview.anim.now
-        p.v.overview.anim = engine.anim.Anim.new(2 * count)
-        p.v.overview.anim.now = now
-        p.v.overview.anim_tags = count
-    }
-    p.v.overview.anim.reduced = p.v.anim.reduced
-    let seat = desk.scene.Seat { hover: 0, pressed: 0, focus: 0, role: 0 }
+    let lit = Lit { night: p.night, accent: kit.colour.accent(p.look.paint, p.accent, p.own, p.night), tint: p.settings.habit.tint, reduced: p.v.anim.reduced, w, h }
     let look = p.look
-    let view = front_view()
-    let edit = desk.scene.Editor.new()
-    p.v.overview.scene.card.view = view
-    p.v.overview.scene.card.lettering = p.v.scene.card.lettering
-    p.v.overview.scene.solid(look, p.v.overview.parts, p.plane.model, seat, mut p.v.overview.anim, w, h)
-    p.v.overview.scene.front_ink(mut p.text, look, p.v.overview.parts, p.plane.model, seat, edit)
-    p.v.overview.scene.tag_ink(mut p.text, named)
-    if ringed is .Some(r) { p.v.overview.scene.ringed(r, corner, over.ring) }
-    // the atlas ran full and was emptied while this was built: once more, and the plane's text too
-    if p.text.refilled() {
+    p.v.overview.paint(mut p.text, look, p.plane.model, p.v.scene.card.lettering, lit, move named, ringed, corner)
+    // the atlas ran full while that was built: the plane's text too
+    if p.v.overview.again {
         p.v.ink_old = true
         p.v.front.old = true
-        p.v.overview.scene.front_ink(mut p.text, look, p.v.overview.parts, p.plane.model, seat, edit)
-        p.v.overview.scene.tag_ink(mut p.text, named)
-        if ringed is .Some(r) { p.v.overview.scene.ringed(r, corner, over.ring) }
     }
-    p.v.overview.named = move named
-    p.v.overview.scene.shade(look, w, h)
-    let accent = kit.colour.accent(p.look.paint, p.accent, p.own, p.night)
-    kit.look.globals(mut p.v.overview.globals, look, p.night, accent, w, h, view, p.v.overview.scene.card.sheets.len())
-    kit.look.sections(mut p.v.overview.globals, p.look.paint.theme(p.night), accent, p.settings.habit.tint / 100.0)
-    p.v.overview.old = false
-    p.v.overview.unsent = true
+}
+
+/// How the desk is lit and how large the window is, as a page of names is painted.
+@derive(Copy)
+struct Lit { night: bool, accent: kit.colour.Accent, tint: f32, reduced: bool, w: f32, h: f32 }
+
+/// Paints the names `named`, and the ring where `ringed` says, into this page.
+fn Overview.paint(mut o: Overview, mut text: engine.text.Type, look: kit.look.Look, model: desk.scene.Model, lettering: bool, lit: Lit, move named: Vec<desk.scene.Named>, ringed: Option<engine.geom.Rect>, corner: f32) needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+    let (w, h) = (lit.w, lit.h)
+    let over = look.chrome.over
+    o.parts = desk.scene.tag_parts(named)
+    let count = named.len()
+    if count != o.anim_tags {
+        let now = o.anim.now
+        o.anim = engine.anim.Anim.new(2 * count)
+        o.anim.now = now
+        o.anim_tags = count
+    }
+    o.anim.reduced = lit.reduced
+    let seat = desk.scene.Seat { hover: 0, pressed: 0, focus: 0, role: 0 }
+    let view = front_view()
+    let edit = desk.scene.Editor.new()
+    o.scene.card.view = view
+    o.scene.card.lettering = lettering
+    o.scene.solid(look, o.parts, model, seat, mut o.anim, w, h)
+    o.scene.front_ink(mut text, look, o.parts, model, seat, edit)
+    o.scene.tag_ink(mut text, named)
+    if ringed is .Some(r) { o.scene.ringed(r, corner, over.ring) }
+    // the atlas ran full and was emptied while this was built: once more
+    o.again = text.refilled()
+    if o.again {
+        o.scene.front_ink(mut text, look, o.parts, model, seat, edit)
+        o.scene.tag_ink(mut text, named)
+        if ringed is .Some(r) { o.scene.ringed(r, corner, over.ring) }
+    }
+    o.named = move named
+    o.scene.shade(look, w, h)
+    kit.look.globals(mut o.globals, look, lit.night, lit.accent, w, h, view, o.scene.card.sheets.len())
+    kit.look.sections(mut o.globals, look.paint.theme(lit.night), lit.accent, lit.tint / 100.0)
+    o.old = false
+    o.unsent = true
 }
 
 /// The overview's page, in the dock's place on the card while it is there (the dock is down then): sends it if it
 /// is new, adds its quads to `quads` and says what the picture has of it.
 fn Page.overview_send(mut p: Page, g: u64, page: u32, mut quads: Vec<engine.ffi.FrontVertex>) -> engine.ffi.FrontPage needs { engine.ffi.Front, engine.ffi.Gpu, engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
     if p.v.overview.old { p.overview_build() }
-    if p.v.overview.unsent {
-        p.text.upload(g)
-        engine.ffi.Front.mesh(g, page, p.v.overview.scene.card.mesh.verts, p.v.overview.scene.card.mesh.index)
-        engine.ffi.Front.shade(g, page, p.v.overview.scene.card.elems, p.v.overview.scene.card.surfs, p.v.overview.scene.card.cells, p.v.overview.scene.card.near, p.v.overview.scene.card.covers)
-        engine.ffi.Front.ink(g, page, p.v.overview.scene.card.inks)
-        engine.ffi.Front.globals(g, page, p.v.overview.globals)
-        p.v.overview.unsent = false
-    }
     p.v.overview.moved = false
     if !p.look.chrome.over.dock { p.v.hud.trays[desk.hud.DOCK].moved = false }
-    let t = p.v.overview.t
+    let lit = Lit { night: p.night, accent: kit.colour.accent(p.look.paint, p.accent, p.own, p.night), tint: p.settings.habit.tint, reduced: p.v.anim.reduced, w: p.v.w.to_f32(), h: p.v.h.to_f32() }
+    let look = p.look
+    p.v.overview.send(g, page, mut p.text, look, lit, mut quads)
+}
+
+/// This page's names to the card if they are new, their quads, and what the picture has of them.
+fn Overview.send(mut o: Overview, g: u64, page: u32, mut text: engine.text.Type, look: kit.look.Look, lit: Lit, mut quads: Vec<engine.ffi.FrontVertex>) -> engine.ffi.FrontPage needs { engine.ffi.Front, engine.ffi.Gpu, engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+    if o.unsent {
+        text.upload(g)
+        engine.ffi.Front.mesh(g, page, o.scene.card.mesh.verts, o.scene.card.mesh.index)
+        engine.ffi.Front.shade(g, page, o.scene.card.elems, o.scene.card.surfs, o.scene.card.cells, o.scene.card.near, o.scene.card.covers)
+        engine.ffi.Front.ink(g, page, o.scene.card.inks)
+        engine.ffi.Front.globals(g, page, o.globals)
+        o.unsent = false
+    }
+    let t = o.t
     if t <= 0.0 { return engine.ffi.FrontPage {} }
-    let w = p.v.w.to_f32()
-    let h = p.v.h.to_f32()
-    let strength = if p.night { SHADOW_NIGHT } else { SHADOW_DAY }
+    let (w, h) = (lit.w, lit.h)
+    let strength = if lit.night { SHADOW_NIGHT } else { SHADOW_DAY }
     let shadows: u32 = 0
-    for tag in p.v.overview.named {
-        let round = if tag.pill { tag.r.half_least() } else { std.f32.max(std.f32.min(p.look.key.radius_on(tag.r), tag.r.half_least()), 0.0) }
+    for tag in o.named {
+        let round = if tag.pill { tag.r.half_least() } else { std.f32.max(std.f32.min(look.key.radius_on(tag.r), tag.r.half_least()), 0.0) }
         shadow_quad(mut quads, w, h, tag.r, round, .None, strength)
         shadows += 1
     }
-    for icon in p.v.overview.icons { picture_quad(mut quads, w, h, icon.0, icon.1) }
-    let eased = if t >= 1.0 { 1.0 } else { engine.anim.bezier(t, p.look.motion.curve) }
-    engine.ffi.FrontPage { there: true, seen: eased, shadows, icons: p.v.overview.icons.len().to_u32(), clip: [0, 0, p.v.w, p.v.h] }
+    for icon in o.icons { picture_quad(mut quads, w, h, icon.0, icon.1) }
+    let eased = if t >= 1.0 { 1.0 } else { engine.anim.bezier(t, look.motion.curve) }
+    engine.ffi.FrontPage { there: true, seen: eased, shadows, icons: o.icons.len().to_u32(), clip: [0, 0, w.to_u32(), h.to_u32()] }
 }
 
 /// The overview on one line, for the checks: what is chosen, and each object with the middle of its tag.
