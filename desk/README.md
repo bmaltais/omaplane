@@ -55,6 +55,7 @@ tools/objects.sh                                                   # the glowing
 tools/sample.sh                                                    # what a thing's app brings: a made-up land, its feed, and the weather
 tools/sound.sh                                                     # the console's real sound and the apps' own, against a server of its own
 tools/record.sh                                                    # recording the screen: the film, its sound, and how it ends
+tools/film-live.sh                                                 # a film played live minds the Settings window as the desk does
 tools/console.sh                                                   # the console as an app
 tools/pointer.sh                                   # the pointer's shape, ours and an app's, also lying on the surface (needs foot)
 tools/screens.sh                                   # the window layer with three screens: unplug, plug in, the pointer across
