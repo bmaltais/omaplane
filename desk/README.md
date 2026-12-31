@@ -863,8 +863,9 @@ the search finds it by) may be said. Its name is small letters, digits and `_`, 
 **What the dock takes from its file** today: of `[bar]`, `title words place show stays order padding margin radius
 room` (see "Room for bars");
 of its `apps` piece, `icon plate tile dot gap split squeeze label label_gap label_solid label_tail label_fade count
-grow_to grow_reach bounce bounce_ms bounce_every bounce_most bounce_asks menu options ends menu_tail click middle right
-drag` (`count = no`: no number of open windows on a key or after its name); and the setting `size`. The other names are read and kept for later.
+grow_to grow_reach bounce bounce_ms bounce_every bounce_most bounce_asks menu options ends new_window show_all
+menu_tail click middle right drag` (`new_window`, `show_all`: the words of those two rows of a key's menu, Glass: the
+Mac's "New Window" and "Show All Windows"; `count = no`: no number of open windows on a key or after its name); and the setting `size`. The other names are read and kept for later.
 
 **What the hand does** on an app: `click`, `right`, `middle` (without a line, nothing), and `drag = order` (without
 it, keys are not dragged). A file is a stranger's, so it may name only: `apps.press apps.front apps.new apps.keep apps.move
