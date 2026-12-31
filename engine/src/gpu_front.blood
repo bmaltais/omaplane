@@ -2,7 +2,8 @@
 /// of its own, over a finished picture of the plane, with its shadow and its icons (../shaders/front.wgsl).
 ///
 /// While the layer is shown the plane is drawn into `base` (one sample a pixel) and only when it changed; each
-/// picture is then `base`, the shadow, the layer's solids and ink, its icons, and while it rises or settles
+/// picture is then `base`, the shadow, the layer's solids and ink, its icons, the meshes on the dock's page
+/// (gpu_figures.blood), and while it rises or settles
 /// `base` once more, over all of it, fading out. The layer is made with the card; `base` when first shown, and
 /// without room for it the plane is drawn straight into the picture and the layer over it, with no fade.
 namespace engine.ffi
@@ -36,7 +37,9 @@ pub const SHADOW_KEY: u64 = 18446744073709551615
 /// What a picture has of the front layer. `plane_changed`: the plane is not as it was last drawn under the
 /// layer. `pages`: the HUD's, each with its number, in the order they are drawn. The quads are theirs in that
 /// order, then the other page's, then the lying pointer's.
-pub struct FrontFrame { shown: bool, plane_changed: bool, pages: Vec<(u32, FrontPage)> = [], over: FrontPage, points: u32, windows: Vec<FrontWindow> = [] }
+/// `figures`: the meshes that rest on page `figure_page` (gpu_figures.blood), and how much of their shadow that
+/// page takes (0: none).
+pub struct FrontFrame { shown: bool, plane_changed: bool, pages: Vec<(u32, FrontPage)> = [], over: FrontPage, points: u32, windows: Vec<FrontWindow> = [], figures: Vec<FrontFigure> = [], figure_page: u32 = 0, figure_shadow: f32 = 1.0 }
 
 pub service Front {
     /// The picture of icon slot `slot`: square, of its band's side, `r g b a`, alpha multiplied in.
@@ -46,6 +49,8 @@ pub service Front {
     fn choice(g: u64, at: u32, pixels: [u8])
     /// The lying pointer's picture: `w` by `h` of `b g r a`, alpha multiplied in.
     fn point(g: u64, w: u32, h: u32, pixels: [u8])
+    /// The mesh in `file` (figure.blood) as number `id`, below `MOST_FIGURES`.
+    fn figure(g: u64, id: u32, file: [u8])
     fn globals(g: u64, page: u32, v: [f32])
     fn mesh(g: u64, page: u32, verts: [engine.mesh.Vertex], index: [u32])
     fn shade(g: u64, page: u32, elems: [engine.lists.Elem], surfs: [engine.lists.Surf], cells: [u32], near: [u32], covers: [engine.lists.Cover])
@@ -143,6 +148,11 @@ pub layer Front.Vulkan: Front needs { Vk, Mem, FrontMem, ShowMem, std.sys.Stdio,
         })
         f.staged += n
         c.front = .Some(move f)
+        let _ = std.hot.try_box_put(g, move c)
+    }
+    fn figure(g: u64, id: u32, file: [u8]) {
+        let .Some(c) = std.hot.try_box_take<Card>(g) else { return }
+        c.set_figure(id.to_u64(), file)
         let _ = std.hot.try_box_put(g, move c)
     }
     fn globals(g: u64, page: u32, v: [f32]) {
@@ -547,6 +557,7 @@ fn Card.under_front(mut c: Card, view: u64, canvas: [f32; 4]) needs { Vk, Mem, s
     }
     c.glass_ready(redrawn)
     c.front = .Some(move f)
+    c.cast_figures()
     if kept {
         c.turn(c.t.msaa.image, COLOUR, UNDEFINED, COLOUR_TARGET)
     } else {
@@ -704,6 +715,7 @@ fn Card.draw_page(c: Card, f: FrontLayer, page: u32, how: FrontPage, first: u32,
         Vk.bind_vertices(c.t.cb, 0, 1, buffers, quads)
         Vk.draw_instances(c.t.cb, 6 * how.icons, 1, first + 6 * how.shadows + how.glass, 0)
     }
+    c.draw_figures(page, Viewport { x: how.dx + how.about[0] * (1.0 - s), y: c.t.h.to_f32() * s + how.dy + how.about[1] * (1.0 - s), width: c.t.w.to_f32() * s, height: -c.t.h.to_f32() * s, minDepth: 0.0, maxDepth: 1.0 }, depth)
     if how.keep[2] > 0 {
         let all = keep(c.pad, Scissor { offset: [0, 0], extent: [c.t.w, c.t.h] })
         Vk.set_scissor(c.t.cb, 0, 1, all)
@@ -721,6 +733,7 @@ fn Card.draw_page(c: Card, f: FrontLayer, page: u32, how: FrontPage, first: u32,
 }
 
 fn Card.drop_front(mut c: Card) needs { Vk, Mem, std.Unsafe } {
+    c.drop_figures()
     let taken = std.mem.replace(mut c.front, .None)
     if taken is .Some(f) {
         c.drop_picture(f.icons)

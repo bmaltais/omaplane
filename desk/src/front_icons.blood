@@ -37,6 +37,10 @@ struct Icons {
     failed: u64 = 0
     /// The look's own pictures: an icon's name to the picture's file (kit.shelf). Every other name is the theme's.
     own: Map<str, str> = Map.new()
+    /// The look's meshes (`NAME.mesh` of `[icons]`): an icon's name to its number on the card and its file, and
+    /// the numbers the card has.
+    meshes: Map<str, (u32, str)> = Map.new()
+    kept: Set<u32> = Set.new()
     /// Those files that gave no picture: not yet said, and all there were, so that each is said once.
     lost: Vec<str> = []
     said: Set<str> = Set.new()
@@ -45,7 +49,19 @@ struct Icons {
 /// Takes the pictures of the look that is shown.
 fn Icons.look(mut s: Icons, pictures: Vec<(str, str)>) {
     s.own = Map.new()
-    for p in pictures { s.own.insert(p.0.clone(), p.1.clone()) }
+    // asked for again: their numbers are the new look's
+    for had in s.meshes.values_view() { let _ = s.known.remove(icon_key(had.1, 0)) }
+    s.meshes = Map.new()
+    s.kept = Set.new()
+    let next: u32 = 0
+    for p in pictures {
+        if !p.0.ends_with(kit.shelf.MESH) {
+            s.own.insert(p.0.clone(), p.1.clone())
+        } else if next.to_u64() < desk.scene.figure_room() {
+            s.meshes.insert(p.0[0..p.0.len() - kit.shelf.MESH.len()].clone(), (next, p.1.clone()))
+            next += 1
+        }
+    }
 }
 
 fn icon_key(name: str, side: u32) -> str { "$side:$name" }
@@ -63,6 +79,11 @@ fn find_icon(mut themes: launch.Icons, want: IconJob) -> Loaded needs { std.sys.
         // what is before the first colon says when the file was written, so that a new one is drawn anew
         let at = what.find(":") catch { NotFound => { return Loaded { name: want.name.clone(), side: want.side, pixels: [] } } }
         return Loaded { name: want.name.clone(), side: want.side, pixels: engine.ffi.icon_picture(what[at + 1..what.len()].clone(), want.side) }
+    }
+    // a mesh is its file's bytes
+    if want.name.ends_with(kit.shelf.MESH) {
+        let bytes: Vec<u8> = std.sys.Fs.read(want.name) catch { std.sys.IoError { .. } => [] }
+        return Loaded { name: want.name.clone(), side: want.side, pixels: bytes }
     }
     // one with a folder in it is a file, a look's own picture among them, whose folder may be said from here
     let file = want.name.contains("/") && (want.name.ends_with(".svg") || want.name.ends_with(".png"))
@@ -85,8 +106,20 @@ fn load_icons(jobs: std.sync.Channel<IconJob>, done: std.sync.Channel<Loaded>, h
 
 /// The card's picture of icon `name` seen `need` px across (its slot plus one), or 0 while there is none; asks
 /// for that size the first time. The look's own picture of the name goes before the theme's, unless it gave none.
-fn Icons.get(mut s: Icons, name: str, need: f32) -> u32 {
+/// `solid`: what draws it can rest a mesh there; where the look has one and the card has got it, its mark
+/// (`desk.scene.FIGURE + its number`) stands for the picture.
+fn Icons.get(mut s: Icons, name: str, need: f32, solid: bool = false) -> u32 {
     if name.is_empty() { return 0 }
+    if solid && s.meshes.lookup(name) is .Some(of) {
+        if s.kept.contains(of.0) { return desk.scene.FIGURE + of.0 }
+        // the file is asked for the first time; its picture stands in until the card has it
+        let key = icon_key(of.1, 0)
+        if !s.known.contains(key) {
+            s.known.insert(move key, 0)
+            s.asks.push(IconJob { name: of.1.clone(), side: 0 })
+            s.waiting += 1
+        }
+    }
     let want = engine.ffi.icon_step(need)
     if s.own.lookup(name) is .Some(file) && s.known.lookup(icon_key(file, want)) != .Some(NONE) { return s.of(file, want) }
     // a PDF is told apart only by a look that draws one; a theme has it as any document
@@ -173,6 +206,21 @@ fn Icons.upload(mut s: Icons, g: u64) -> bool needs { engine.ffi.Front } {
     let new = false
     for loaded in std.mem.take(mut s.came) {
         let key = icon_key(loaded.name, loaded.side)
+        if loaded.name.ends_with(kit.shelf.MESH) {
+            // one of a look that has gone is not looked for
+            for of in s.meshes.values_view() {
+                if of.1 != loaded.name { continue }
+                if desk.scene.is_figure(loaded.pixels.view_of()) {
+                    engine.ffi.Front.figure(g, of.0, loaded.pixels.view_of())
+                    s.kept.insert(of.0)
+                    new = true
+                } else if !s.said.contains(loaded.name) {
+                    s.said.insert(loaded.name.clone())
+                    s.lost.push(loaded.name.clone())
+                }
+            }
+            continue
+        }
         if loaded.pixels.is_empty() {
             s.known.insert(move key, NONE)
             s.failed += 1

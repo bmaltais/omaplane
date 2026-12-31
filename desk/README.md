@@ -1005,6 +1005,20 @@ file again and the desk shows it at once. A broken file is said with its line, a
   `text-html`, `image-x-generic`, `audio-x-generic`, `video-x-generic`, `package-x-generic`, `font-x-generic`, and `omaplane-settings`, the settings window's (without it a cog is drawn). Skylight adds
   `omaplane-start`, `omaplane-task-view` and `omaplane-models`, for its taskbar's keys.
   A picture changed on disk is taken up at the next start. Glass's are small 3D models, made by `../looks/icons/glass/render.sh` with Blender.
+- **Things on the dock:** a line `NAME.mesh = FILE` in `[icons]` gives an icon a mesh, and on the dock it is drawn
+  from that in place of its picture: a thing resting on the dock's face, under the desk's sun by day and by night,
+  sharp at every size, that throws the shadow its shape throws on the dock, on the other meshes and on the pictures
+  beside it. Everywhere else, and until the file is read or if it is none, the picture is shown; a picture you
+  name for an icon takes the mesh of the look under with it, and `NAME.mesh = none` gives the picture back. Glass
+  has them for `folder`, `folder-download`, `user-trash` and `user-trash-full`; at most eight a look. A mesh is
+  data alone: `OMSH`, u32 1, u32 the triangles (at most 4000), then three corners each of 16 bytes: i16 x y z 0 (of
+  32767, two sides of the icon), i8 nx ny nz 0, u8 r g b a; x right, y down, z to the viewer, from the icon's
+  middle, the lowest point at z = 0; see-through triangles last, back to front (`../looks/icons/glass/mesh.py`
+  writes it). The card draws their height as the sun sees them into one picture, only when the layer is drawn; at
+  rest nothing is drawn.
+- **Who throws a shadow:** `[shadow]` says of each kind of thing how much of its shadow it throws, 0 (none) to 1:
+  `dock` the dock's pane, `dock_icons` the meshes on it. Not said: 1. It is a share of what the look casts at all
+  (`[overall] shadows`, the "Shadows" switch), so shadows turned off stay off.
 - **The dock** is not a look's: a look names its bars under `[bars]`, and each is a file of its own (see "Bars").
 - **Without a base:** a file in `looks/sets` without `base` states every number; one that does not is said and left
   out. A file of yours named as a shipped look (`moulded.toml`) changes that look; it needs no `base`.

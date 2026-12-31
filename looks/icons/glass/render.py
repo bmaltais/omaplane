@@ -5,7 +5,8 @@
 
 A page is a few sheets of paper with thickness and fibre, the first one's corner curling; a folder is two pieces of
 card with paper between. All stand on one stage: one camera, one set of lamps, and no shadow behind: the desk casts it.
-The canvas is the signs': 64 units square.
+The canvas is the signs': 64 units square. Each folder is made again with few triangles and written as a mesh
+(mesh.py), what is printed on it as shape.
 """
 import math
 import sys
@@ -14,6 +15,10 @@ from pathlib import Path
 import bpy
 from mathutils import Vector
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.dont_write_bytecode = True
+import mesh as meshes
+
 given = sys.argv[sys.argv.index("--") + 1:]
 SIGNS = Path(given[0])
 OUT = Path(given[1]) if len(given) > 1 else Path(__file__).resolve().parent
@@ -21,6 +26,8 @@ SAMPLES = int(given[2]) if len(given) > 2 else 256
 ONLY = given[3:]
 SIDE = 256
 PAGES = ["page"] + sorted(p.stem for p in SIGNS.glob("page-*.png"))
+# the folders are written as meshes too (mesh.py), made again with few triangles
+LOW = False
 
 bpy.ops.wm.read_factory_settings(use_empty=True)
 scene = bpy.context.scene
@@ -84,7 +91,7 @@ def put(name, mesh, material):
 
 def sheet(left, top, wide, tall, near, material, curl=0.0, bend=0.0, thick=0.25):
     """A sheet of paper; `curl`: how far from its top right corner it rolls up, `bend`: how far its middle lifts."""
-    across, down = 132, 168
+    across, down = (6, 8) if LOW else (132, 168)
     points, faces, uv = [], [], []
     slant = Vector((1.0, 0.0, 1.0)).normalized()
     round_ = 2.6
@@ -127,7 +134,7 @@ def card(outline, near, thick, material, lean=0.0, foot=0.0):
     line.fill_mode = "BOTH"
     line.extrude = thick / 2 - 0.28
     line.bevel_depth = 0.28
-    line.bevel_resolution = 5
+    line.bevel_resolution = 1 if LOW else 5
     spline = line.splines.new("POLY")
     spline.points.add(len(outline) - 1)
     for point, (x, y) in zip(spline.points, outline):
@@ -151,8 +158,9 @@ def card(outline, near, thick, material, lean=0.0, foot=0.0):
     return made
 
 
-def corner(x, y, r, start, steps=10):
+def corner(x, y, r, start, steps=0):
     """A quarter of a circle about `x y`, from the angle `start`, clockwise as seen."""
+    steps = steps or (4 if LOW else 10)
     return [(x + r * math.cos(math.radians(start + 90 * n / steps)), y + r * math.sin(math.radians(start + 90 * n / steps))) for n in range(steps + 1)]
 
 
@@ -160,8 +168,9 @@ def box(x, y, w, h, r):
     return corner(x + r, y + r, r, 180) + corner(x + w - r, y + r, r, 270) + corner(x + w - r, y + h - r, r, 0) + corner(x + r, y + h - r, r, 90)
 
 
-def swing(a, b, steps=14):
+def swing(a, b):
     """A soft step from `a` down to `b`, as the side of a tab."""
+    steps = 5 if LOW else 14
     return [(a[0] + (b[0] - a[0]) * n / steps, a[1] + (b[1] - a[1]) * (0.5 - 0.5 * math.cos(math.pi * n / steps))) for n in range(steps + 1)]
 
 
@@ -177,13 +186,41 @@ def page(name):
 
 def folder(name):
     deep = stuff("back", (0.045, 0.24, 0.50), 0.62, 0.35, 1.1)
-    light = stuff("flap", (0.13, 0.46, 0.82), 0.55, 0.35, 1.1, None if name == "folder" else name, press=0.5)
+    light = stuff("flap", (0.13, 0.46, 0.82), 0.55, 0.35, 1.1, None if name == "folder" or LOW else name, press=0.5)
     white = stuff("white", (0.86, 0.87, 0.88), 0.85, 0.25, 1.4)
     back = corner(6.5, 12.0, 4.0, 180) + swing((22.0, 8.0), (30.0, 13.0)) + corner(57.5, 17.0, 4.0, 270) + corner(57.5, 52.0, 4.0, 0) + corner(6.5, 52.0, 4.0, 90)
     card(back, 1.0, 1.4, deep)
     sheet(6.5, 14.6, 50.5, 38.0, 2.4, white, bend=0.3)
     sheet(7.6, 16.0, 49.5, 37.0, 3.1, white, bend=0.5)
-    card(box(2.5, 20.5, 59.0, 35.5, 4.4), 5.4, 1.5, light, lean=5.0, foot=56.0)
+    flap = card(box(2.5, 20.5, 59.0, 35.5, 4.4), 5.4, 1.5, light, lean=5.0, foot=56.0)
+    # what is printed on the flap is shape in a mesh, which has no pictures
+    if LOW and name == "folder-download":
+        arrow(flap, 56.0, 0.8, stuff("arrow", (0.014, 0.14, 0.39), 0.55))
+
+
+def arrow(flap, foot, over, material):
+    """The arrow that drops into a tray (make.py), strokes of 3.2 lying `over` units before the flap's middle."""
+    wide = 1.6
+    points, faces = [], []
+    for line in (((32, 27.5), (32, 40.5)), ((26, 35), (32, 41), (38, 35)), ((21, 42), (21, 47.5), (43, 47.5), (43, 42))):
+        for a, b in zip(line, line[1:]):
+            way = Vector((b[0] - a[0], b[1] - a[1])).normalized()
+            side = Vector((-way.y, way.x))
+            ring = []
+            for end, turn in ((a, math.pi), (b, 0.0)):
+                for n in range(5):
+                    angle = turn - math.pi / 2 + math.pi * n / 4
+                    at_ = Vector(end) + (way * math.cos(angle) + side * math.sin(angle)) * wide
+                    ring.append(len(points))
+                    points.append((at_.x - 32.0, foot - at_.y, over))
+            faces.append(tuple(ring))
+    made = put("arrow", bpy.data.meshes.new("arrow"), material)
+    made.data.from_pydata(points, [], faces)
+    made.data.materials.clear()
+    made.data.materials.append(material)
+    made.matrix_world = flap.matrix_world
+    made.parent = flap
+    made.matrix_world = flap.matrix_world
 
 
 def lamp(where, size, power, colour=(1, 1, 1)):
@@ -231,3 +268,10 @@ for name in ["folder", "folder-download"] + PAGES:
     (page if name.startswith("page") else folder)(name)
     scene.render.filepath = str(OUT / f"{name}.png")
     bpy.ops.render.render(write_still=True)
+    if not name.startswith("page"):
+        LOW = True
+        stage(64.0)
+        folder(name)
+        bpy.context.view_layer.update()
+        meshes.write(OUT / f"{name}.mesh", [o for o in scene.collection.objects if o.type == "MESH"], Vector((0, 0, 0)), 64.0, math.radians(10))
+        LOW = False
