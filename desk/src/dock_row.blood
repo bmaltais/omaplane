@@ -44,6 +44,9 @@ struct Dock {
     style: kit.dock.Style = kit.dock.Style {}
     styled: u64 = 0
     screen: [f32; 2] = [0.0, 0.0]
+    /// The name shown over a key, and one on its way out: a plate that fades where it was.
+    named: Option<desk.scene.NamePlate> = .None
+    gone: Option<Tray> = .None
     /// The icons that hop.
     hops: desk.dock.Hops = desk.dock.Hops {}
 }
@@ -868,7 +871,7 @@ fn Page.dock_build(mut p: Page) needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi
         keys.push(desk.scene.DockKey { hop: [at.x - layout.keys[i].x, at.y - layout.keys[i].y], ..face })
     }
     let shown: Option<u64> = if dragged is .Some(i) { .Some(i) } else { p.dock_shown_key() }
-    let label: Option<(engine.geom.Rect, str)> = .None
+    let label: Option<desk.scene.NamePlate> = .None
     p.v.hud.trays[desk.hud.DOCK].label = .None
     if p.v.dock.menu_of.is_empty() && shown is .Some(i) && i < layout.keys.len() {
         let words: str = if layout.more && i + 1 == layout.keys.len() { "${row.len() - i} more: search" } else { said_of(row[i].clone(), style.count) }
@@ -882,8 +885,13 @@ fn Page.dock_build(mut p: Page) needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi
         }
         p.v.hud.trays[desk.hud.DOCK].plate_gap = style.label_gap + past
         // the name rides with a hopping icon
-        label = p.v.hud.trays[desk.hud.DOCK].plate(mut p.text, p.v.w.to_f32(), p.hopped_key(row[i], layout.keys[i]), move words)
+        let key = p.hopped_key(row[i], layout.keys[i])
+        if p.v.hud.trays[desk.hud.DOCK].plate(mut p.text, p.v.w.to_f32(), key, move words) is .Some(made) {
+            let (_, down) = kit.tab.side(p.v.hud.trays[desk.hud.DOCK].place)
+            label = .Some(desk.scene.NamePlate { at: made.0, words: made.1, tail: desk.scene.name_tail(made.0, key, style.label_tail, down < 0.0) })
+        }
     }
+    p.dock_named(label.clone())
     p.v.hud.trays[desk.hud.DOCK].icons = icons
     let how = p.tray_look()
     let parts = desk.scene.dock_parts(layout, keys, label, style.label_solid)
@@ -893,6 +901,53 @@ fn Page.dock_build(mut p: Page) needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi
     p.v.hud.trays[desk.hud.DOCK].corner = style.radius
     let focused: Option<u64> = if p.v.dock.keys { .Some(p.v.dock.chosen) } else { .None }
     if p.v.hud.trays[desk.hud.DOCK].build(look, p.plane.model, mut p.text, how, move parts, row.len(), 1, dragged, focused, .None) { p.atlas_old() }
+}
+
+// The name's going (the Mac's: there at once, from icon to icon too, and fading once the pointer is off them).
+
+/// Takes the name shown now. One that is gone, with none in its place and no menu to come, fades.
+fn Page.dock_named(mut p: Page, move now: Option<desk.scene.NamePlate>) needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+    let before = std.mem.replace(mut p.v.dock.named, move now)
+    if p.v.dock.named is .Some {
+        p.v.dock.gone = .None
+        return
+    }
+    let style = p.dock_style()
+    let .Some(named) = before else { return }
+    if style.label_fade <= 0.0 || p.dock_hop_speed() <= 0.0 || !p.v.dock.menu_of.is_empty() || !p.v.hud.trays[desk.hud.DOCK].shown { return }
+    let t = Tray.new()
+    t.still = true
+    t.t = 1.0
+    t.used = true
+    t.moved = true
+    t.panel = named.at
+    t.place = p.v.hud.trays[desk.hud.DOCK].place
+    t.corner = if named.tail is .Some { named.at.h * 0.5 } else { style.radius }
+    let parts = desk.scene.plate_parts(named, style.label_solid, 1)
+    // the same glass, so that its shadow is as faint as it was
+    t.of = p.v.hud.trays[desk.hud.DOCK].of
+    if t.build(p.look, p.plane.model, mut p.text, p.tray_look(), move parts, 1, 1, .None, .None, .None) { p.atlas_old() }
+    p.v.dock.gone = .Some(move t)
+}
+
+fn Page.gone_step(mut p: Page, dt: f32) {
+    let .Some(t) = std.mem.replace(mut p.v.dock.gone, .None) else { return }
+    let speed = p.dock_hop_speed()
+    t.step(dt, if speed > 0.0 { p.dock_style().label_fade / 1000.0 / speed } else { 0.0 })
+    if t.there() { p.v.dock.gone = .Some(move t) }
+}
+
+/// Sends the fading name's page if it is new and says what the picture has of it.
+fn Page.gone_send(mut p: Page, g: u64, page: u32, mut quads: Vec<engine.ffi.FrontVertex>) -> engine.ffi.FrontPage needs { engine.ffi.Front, engine.ffi.Gpu, engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+    let .Some(t) = std.mem.replace(mut p.v.dock.gone, .None) else { return engine.ffi.FrontPage {} }
+    engine.ffi.Front.words_page(g)
+    if t.unsent { p.text.upload(g) }
+    // its fade stops at the panels beside it, or it would wash them out too
+    let beside: Vec<engine.geom.Rect> = []
+    for k in 0..p.v.hud.trays.len() { if p.v.hud.trays[k].there() { beside.push(p.v.hud.trays[k].panel) } }
+    let out = t.send(g, page, mut quads, p.tray_look(), p.look.motion.curve, p.look.parts.panel_radius, beside)
+    p.v.dock.gone = .Some(move t)
+    out
 }
 
 /// A key as it is drawn over `r`, its picture's quad added to `icons`.
