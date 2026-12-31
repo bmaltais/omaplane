@@ -33,6 +33,9 @@ if [ -n "${OMAPLANE_APART:-}" ]; then
   way=()
   for _ in $(seq 100); do ! grep -q 'apps at ' "$OMAPLANE_HEADLESS/host.log" || break; sleep 0.1; done
 fi
+# from one window on: a desk is on every screen as shipped
+mkdir -p "$XDG_CONFIG_HOME/omaplane"
+echo 'app.screens = One' >"$XDG_CONFIG_HOME/omaplane/settings.conf"
 build/desk --stats --check-views "${way[@]}" --do "app.start foot -e tee $VIEWS_OUT/typed" >"$log" 2>&1 &
 desk=$!
 mkfifo "$OMAPLANE_HEADLESS/pointer.fifo"
