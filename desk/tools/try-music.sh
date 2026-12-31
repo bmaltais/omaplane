@@ -16,7 +16,7 @@ chmod 700 "$dir"
 mkdir -p "$dir/config/omaplane" "$dir/state" "$dir/data"
 # your look, and nothing else of your settings
 grep -E '^look *=' "$settings" >"$dir/config/omaplane/settings.conf" 2>/dev/null || true
-# shellcheck source=../../host/tools/sweep.sh
+# shellcheck source-path=SCRIPTDIR source=../../host/tools/sweep.sh
 source "$here/../host/tools/sweep.sh"
 tidy() {
   # the desk, its hosts, its feeds and the player: all that was given this folder

@@ -9,7 +9,7 @@
 # group: a tray drags its member along, takes in a window dropped on it and is resized by a side.
 # float: a window dragged to free ground lies; over another it floats and shades it.
 set -euo pipefail
-# shellcheck source=window.sh
+# shellcheck source-path=SCRIPTDIR source=window.sh
 source "$(dirname "$0")/window.sh"
 
 entries() { :; }

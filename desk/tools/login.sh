@@ -7,7 +7,7 @@
 # the parts are run by name, by window.sh's checks
 # shellcheck disable=SC2329,SC2016
 set -euo pipefail
-# shellcheck source=window.sh
+# shellcheck source-path=SCRIPTDIR source=window.sh
 source "$(dirname "$0")/window.sh"
 
 entries() {

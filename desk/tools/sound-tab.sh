@@ -10,11 +10,13 @@
 # shellcheck disable=SC2329
 set -euo pipefail
 cd "$(dirname "$0")/.."
+# shellcheck source-path=SCRIPTDIR source=fresh.sh
+source tools/fresh.sh
 here=$PWD
 
 # ---- outside: a place of its own, with /dev/snd hidden and its own process ids, so nothing outlives it
 if [ -z "${SOUND_INSIDE:-}" ]; then
-  out=$(realpath -m "${1:-build/sound-tab}")
+  out=$(realpath -m "${1:-$(fresh_out sound-tab)}")
   rm -rf "$out"
   mkdir -p "$out"
   [ -x build/desk ] || tools/build.sh

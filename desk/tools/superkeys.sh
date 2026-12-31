@@ -6,7 +6,7 @@
 # and omaplane stays. Stand-ins take the place of Omarchy's launchers. Needs foot. Pictures and logs go to OUT.
 #   tools/superkeys.sh [OUT]
 set -euo pipefail
-# shellcheck source=window.sh
+# shellcheck source-path=SCRIPTDIR source=window.sh
 source "$(dirname "$0")/window.sh"
 
 entries() {

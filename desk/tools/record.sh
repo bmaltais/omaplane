@@ -14,11 +14,13 @@
 # shellcheck disable=SC2329
 set -euo pipefail
 cd "$(dirname "$0")/.."
+# shellcheck source-path=SCRIPTDIR source=fresh.sh
+source tools/fresh.sh
 here=$PWD
 
 # ---- outside: a place of its own, /dev/snd hidden, a very small disk, its own process ids
 if [ -z "${RECORD_INSIDE:-}" ]; then
-  out=$(realpath -m "${1:-build/record}")
+  out=$(realpath -m "${1:-$(fresh_out record)}")
   rm -rf "$out"
   mkdir -p "$out"
   [ -x build/desk ] || tools/build.sh
