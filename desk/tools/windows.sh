@@ -3,7 +3,7 @@
 # left again, a window that comes and one that goes meanwhile, and a filled one among the others. Where the windows
 # go is a unit test (src/spread_tests.blood).
 #   tools/windows.sh [OUT]
-# shellcheck disable=SC2329  # the parts are run by name, by window.sh's checks
+# shellcheck disable=SC2329,SC2016  # the parts are run by name, by window.sh's checks
 set -euo pipefail
 # shellcheck source-path=SCRIPTDIR source=window.sh
 source "$(dirname "$0")/window.sh"
@@ -154,4 +154,54 @@ part_more() {
   windows "a press beside them leaves" "up false"
 }
 
-checks windows "$@" -- view more
+# as the Windows-like look has them: even rows of cards, each as high as the others, over a veil; a press on a
+# card goes to its window, and Esc leaves all as it was
+part_rows() {
+  run --do 'app.close console' --do 'look Skylight' --do 'app.start test-one' --do 'app.start test-two' --do 'app.start test-three'
+  until_ "they run" "slab.3 running"
+  sleep 1.5
+  settle
+  shot rows-before
+  super_e
+  windows "spread" "up true rest true factor 1.0 "
+  settle
+  shot rows
+  local high
+  high=$(last windows | grep -o '\[slab\.[0-9]* [0-9]*,[0-9]*,[0-9]*,[0-9]*' | awk -F, '{print $4}' | sort -u | wc -l)
+  [ "$high" = 1 ] || fail "not one height: $(last windows)"
+  [ "$(differ "$out/rows-before.png" "$out/rows.png" "400x300+0+0")" -gt 0 ] || fail "no veil over the desktop"
+  press -k Escape
+  windows "left" "up false"
+  settle
+  super_e
+  windows "again" "up true rest true"
+  # shellcheck disable=SC2046
+  click $(there slab.1)
+  windows "a press on a card leaves" "up false"
+  await "and goes to its window" plane "focus=slab.1 "
+
+  # one that fills the screen is a card like the others, and a card's close key closes its window in the view
+  local x y
+  run --do 'app.close console' --do 'look Skylight' --do 'app.start test-one' --do 'app.start test-two'
+  until_ "they run" "slab.2 running"
+  sleep 1.5
+  settle
+  read -r x y <<<"$(at "$(of slab.2 1)" "$(of slab.2 2)")"
+  double $((x + $(of slab.2 3) / 2)) $((y - 16))
+  await "filled" plane "large=slab.2 "
+  settle
+  super_e
+  windows "with a filled one" "up true rest true"
+  settle
+  shot rows-filled
+  # shellcheck disable=SC2046
+  point "to $(last windows | grep -o '\[slab\.1 [0-9,]*' | cut -d' ' -f2 | awk -F, '{printf "%d %d", $1 + $3 - 20, $2 - 20}')"
+  settle
+  shot rows-shut
+  point down
+  point up
+  holds "the close key closes its window" eval '[[ "$(last windows)" != *"[slab.1 "* ]]'
+  windows "and the view stays" "up true rest true"
+}
+
+checks windows "$@" -- view more rows

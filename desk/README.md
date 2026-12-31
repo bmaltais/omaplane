@@ -402,6 +402,13 @@ Every window of a flat desktop at once, none covering another, as the Mac's Miss
   pushed apart, and all made smaller by one factor where there is no room. Several screens show their own, all at
   once. A window that fills a screen is among the others. Minimised ones stay in the dock. The wallpaper and the dock
   stay; the top bar goes, and the desktop's icons.
+- **In even rows** (`[overview] row = H`, Skylight 288): in place of the above, each window is a card as high as the
+  others and as wide as its own shape, under a head with its sign and name and without its own title bar, the one
+  used last first, the rows centred and at most `H` high. The one pointed at or walked to has a close key at its
+  head's end. They are live pictures over a veil of black (`veil`, a
+  share) on the desktop, so the windows themselves do not move. A window of the desk's own (Settings) has no picture: its
+  card shows its sign. The
+  layout is `even_rows` of `src/spread.blood`.
 - **Choose:** pointing gives a ring and the window's title in its middle; a press goes there. Arrows and `Enter` too.
   A press beside the windows, `Esc` or the same key: all as before. The dock does what it does, and leaves.
 - **Only the drawing moves.** No window is resized or moved, nothing is added to the undo history or kept. A window

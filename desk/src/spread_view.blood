@@ -29,6 +29,8 @@ struct Spreading {
     chosen: u32 = 0
     /// Who had the keys.
     keys: u32 = 0
+    /// The pointer is on the chosen one's close key.
+    on_shut: bool = false
     /// The release of the press that left is still to come.
     eats_up: bool = false
     /// The window that fills the screen: its place in the view from and to, and the factor (0: none).
@@ -68,7 +70,10 @@ fn Page.spread_seconds(p: Page) -> f32 {
 fn Page.spread_up(p: Page) -> bool { p.v.spread.up || p.views.any({ v => v.view.spread.up }) }
 
 /// Whether object `id` is left out of the view at hand meanwhile: another screen's, a tile, a tray.
-fn Page.spread_hides(p: Page, id: u32) -> bool { p.v.spread.there() && !p.v.spread.has(id) }
+fn Page.spread_hides(p: Page, id: u32) -> bool { p.v.spread.there() && (p.spread_rows() || !p.v.spread.has(id)) }
+
+/// Whether the view is the look's even rows: cards with live pictures over a veil, the windows themselves not drawn.
+fn Page.spread_rows(p: Page) -> bool { p.look.chrome.over.row > 0.0 }
 
 /// What this screen shows of windows and things, where each is seen at full size. Minimised ones stay in their bar.
 fn Page.spread_items(p: Page) -> Vec<desk.overview.Placed> {
@@ -88,6 +93,10 @@ fn Page.spread_items(p: Page) -> Vec<desk.overview.Placed> {
             if p.v.of_plane.is_large(o.id) { r = p.window_px(p.at, i) }
             let of: str = p.plane.space.card(o.id).app_id.clone()
             if !of.is_empty() { app = of }
+        }
+        if p.spread_rows() && p.plane.slab_index(o.id) is .Some(i) {
+            r = engine.geom.rect(r.x, r.y + p.plane.bar, r.w, p.plane.slabs[i].h.to_f32())
+            if p.v.of_plane.is_large(o.id) { r = p.window_px(p.at, i) }
         }
         if r.w < 1.0 || r.h < 1.0 { continue }
         let k: u64 = 0
@@ -109,7 +118,8 @@ fn Page.spread_area(p: Page) -> engine.geom.Rect {
 
 /// Arranges `items`: from the start when `fresh`, else from where each is bound now, so that none jumps.
 fn Page.spread_arrange(mut p: Page, items: [desk.overview.Placed], fresh: bool) {
-    let (factor, at) = desk.overview.spread(items, p.spread_area(), p.look.chrome.over.gap)
+    let over = p.look.chrome.over
+    let (factor, at) = if p.spread_rows() { (1.0f32, p.spread_row_places(items)) } else { desk.overview.spread(items, p.spread_area(), over.gap) }
     let u = engine.anim.bezier(p.v.spread.u, p.look.motion.curve)
     let had: Vec<Slot> = p.v.spread.slots.clone()
     let now = p.v.spread.s0 + (p.v.spread.s - p.v.spread.s0) * u
@@ -126,6 +136,43 @@ fn Page.spread_arrange(mut p: Page, items: [desk.overview.Placed], fresh: bool) 
     p.v.spread.u = if fresh { 1.0 } else { 0.0 }
     p.v.spread.page.old = true
     p.v.view_old = true
+}
+
+/// Where the even rows have `items`, the one used last first.
+fn Page.spread_row_places(p: Page, items: [desk.overview.Placed]) -> Vec<engine.geom.Rect> {
+    let used: Vec<(u32, u32)> = []
+    for w in items { used.push((w.id, p.plane.space.object(w.id).used)) }
+    let order: Vec<u64> = []
+    for id in desk.overview.order(used) { for i in 0..items.len() { if items[i].id == id { order.push(i) } } }
+    let windows: Vec<engine.geom.Rect> = []
+    for i in order { windows.push(items[i].r) }
+    let over = p.look.chrome.over
+    let at = desk.overview.even_rows(windows.view_of(), p.spread_area(), over.gap, over.head, over.row)
+    let out: Vec<engine.geom.Rect> = []
+    for w in items { out.push(w.r) }
+    for k in 0..order.len() { out[order[k]] = at[k] }
+    out
+}
+
+/// The veil over the desktop and the live pictures on it, as far as the way has come.
+fn Page.spread_pictures(p: Page, mut out: Vec<engine.ffi.FrontWindow>, mut quads: Vec<engine.ffi.FrontVertex>) {
+    if !p.v.spread.there() || !p.spread_rows() { return }
+    let e = p.spread_way()
+    let u = engine.anim.bezier(p.v.spread.u, p.look.motion.curve)
+    let veil = engine.geom.rect(0.0, 0.0, p.v.w.to_f32(), p.v.h.to_f32() - p.bar_room(p.v).bottom)
+    let dark: Vec<Bit> = [Bit { r: engine.geom.rect(0.0, 0.0, veil.w, veil.h), square: true }]
+    p.bits_drawn(dark, (veil.w, veil.h), veil, veil, 0.0, false, engine.ffi.UNDER_PAGES, p.look.chrome.over.veil * e, mut out, mut quads)
+    for s in p.v.spread.slots {
+        let r = part_rect(s.home, part_rect(s.was, s.to, u), e)
+        let .Some(k) = p.plane.slab_index(s.id) else { continue }
+        // the window without its title bar: the head over it says what it is
+        if p.plane.slabs[k].layers.is_empty() { continue }
+        let size: (f32, f32) = (p.plane.slabs[k].w.to_f32(), p.plane.slabs[k].h.to_f32())
+        let bar = p.plane.bar
+        let bits: Vec<Bit> = []
+        for b in below(p.window_bits(k, (size.0, size.1 + bar)), bar) { bits.push(Bit { r: b.r.moved(0.0, -bar), ..b }) }
+        p.bits_drawn(bits, size, r, r, 0.0, false, engine.ffi.OVER, 1.0, mut out, mut quads)
+    }
 }
 
 /// Opens or leaves it (`view.windows`); `on` unsaid: the other of the two.
@@ -191,6 +238,26 @@ fn Page.spread_end(mut p: Page, go: u32) needs { host.wire.Wire, host.wire.Serve
     p.turn_to(back)
     if go != 0 { p.do_(desk.act.call("app.go").word("app", p.plane.space.card(go).name)) }
     p.dock_marked()
+}
+
+/// The side of a card's close key.
+const SHUT: f32 = 28.0
+
+/// Whether `x y` is on the close key at the head of window `id`, which cards in rows have.
+fn Page.spread_on_shut(p: Page, id: u32, x: f32, y: f32) -> bool {
+    let head = p.look.chrome.over.head
+    if !p.spread_rows() || head <= 0.0 { return false }
+    for s in p.v.spread.slots {
+        if s.id == id { return desk.scene.shut_spot(engine.geom.rect(s.to.x, s.to.y - head, s.to.w, head), SHUT).has(x, y) }
+    }
+    false
+}
+
+fn Page.spread_over_shut(mut p: Page, on: bool) {
+    if on == p.v.spread.on_shut { return }
+    p.v.spread.on_shut = on
+    p.v.spread.page.old = true
+    p.v.spread.page.moved = true
 }
 
 /// The window of this screen's view under `x y`, as it is seen now.
@@ -284,7 +351,9 @@ fn Page.spread_event(mut p: Page, ev: outside.Event) -> bool needs { host.wire.W
             p.spread_choose(0)
             return false
         }
-        p.spread_choose(p.spread_at(ev.x, ev.y))
+        let under = p.spread_at(ev.x, ev.y)
+        p.spread_choose(under)
+        p.spread_over_shut(p.spread_on_shut(under, ev.x, ev.y))
         return true
     }
     if kind == outside.DOWN || kind == outside.RIGHT_DOWN {
@@ -297,6 +366,12 @@ fn Page.spread_event(mut p: Page, ev: outside.Event) -> bool needs { host.wire.W
         if kind == outside.DOWN {
             let under = p.spread_at(ev.x, ev.y)
             p.v.spread.eats_up = true
+            // the close key closes its window and the view stays
+            if p.spread_on_shut(under, ev.x, ev.y) {
+                p.spread_over_shut(false)
+                p.do_(desk.act.call("app.close").word("app", p.plane.space.card(under).name))
+                return true
+            }
             p.spread_end(under)
         }
         return true
@@ -369,6 +444,11 @@ fn Page.spread_place(mut p: Page) {
     let u = engine.anim.bezier(p.v.spread.u, p.look.motion.curve)
     let z = 1.0 + (p.v.spread.s0 + (p.v.spread.s - p.v.spread.s0) * u - 1.0) * e
     let pan = p.v.spread.pan
+    if p.spread_rows() {
+        p.v.spread.filled = .None
+        p.v.view_old = true
+        return
+    }
     let view = engine.geom.View { pan_x: pan[0], pan_y: pan[1], zoom: z, eye: engine.geom.EYE_FLAT, ..engine.geom.HOME }
     if !same_view(p.v.camera.at, view) {
         p.v.camera.head(view, 0.0)
@@ -402,6 +482,12 @@ fn Page.spread_place(mut p: Page) {
 
 /// `m`, the matrix of the window that fills the screen, drawn where the view has it.
 fn Page.spread_filled(p: Page, m: [f32; 16]) -> [f32; 16] {
+    // under the cards it is not to be seen: put a whole screen and more aside
+    if p.v.spread.there() && p.spread_rows() {
+        let aside = m
+        for c in 0..4u64 { aside[c * 4] = m[c * 4] + 4.0 * m[c * 4 + 3] }
+        return aside
+    }
     let .Some(f) = p.v.spread.filled else { return m }
     let (home, now, _) = f
     let k = now.w / std.f32.max(home.w, 1.0)
@@ -443,8 +529,9 @@ fn Page.spread_build(mut p: Page) needs { engine.ffi.Hb, engine.ffi.Ft, engine.f
             let at = engine.geom.rect(std.f32.round(r.x), std.f32.round(r.y - over.head), std.f32.round(r.w), over.head)
             let slot = if p.plane.slab_index(s.id) is .Some(k) { p.icons.get(p.plane.slabs[k].icon, engine.ffi.ICON_PX.to_f32() * 0.5) } else { 0u32 }
             if slot != 0 { icons.push((slot, desk.scene.assist_sign(a, at))) }
-            let head = desk.scene.Head { line: a.card_line[n], face: a.card[n], round: a.round, sign: a.icon }
-            named.push(desk.scene.Named { r: at, name, figure: card.name.clone(), icon: slot, chosen, full: true, head: .Some(head) })
+            let shut: Option<desk.scene.Shut> = if chosen && p.spread_rows() { .Some(desk.scene.Shut { side: SHUT, fill: if p.v.spread.on_shut { p.look.chrome.colours[0] } else { 0u32 } }) } else { .None }
+            let head = desk.scene.Head { line: a.card_line[n], face: a.card[n], round: a.round, sign: a.icon, shut, bare: if p.spread_rows() && !(p.plane.slab_index(s.id) is .Some(k) && !p.plane.slabs[k].layers.is_empty()) { std.f32.round(r.h) } else { 0.0 } }
+            named.push(desk.scene.Named { r: at, figure: name.clone(), name, icon: slot, chosen, full: true, head: .Some(head) })
             continue
         }
         let wide = std.f32.min(desk.scene.pill_width(mut p.text, name), std.f32.max(r.w, pill))
