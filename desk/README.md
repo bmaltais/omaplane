@@ -287,7 +287,7 @@ was opened from (that of its process with the keys, else used last), else restin
 If that one had the keys, the new one gets them and the view goes to it, and back when it is closed; with another app
 in use it is only placed.
 
-Every slab has a title bar: the app's icon, name, window title, the keys zoom to fit, minimise and maximize (once
+Every slab has a title bar (what a look may change of it is under "Frames, title keys and the chosen row"): the app's icon, name, window title, the keys zoom to fit, minimise and maximize (once
 it has a window) and a close key. The bar is the slab's own material, and the icon is printed on it: it leans, turns, zooms and is covered with
 the bar. Icons are loaded at the size they are seen at (up to 128 px, from the theme's larger file or the SVG),
 here, far out, in the dock and in the search alike. Where the desktop entry names no icon that can be had (and
@@ -651,6 +651,33 @@ The ground can show a wash of colour or a picture of your own in place of its on
 
 A changed look or setting shows at once; a picture or wash file of its own that is edited in place is read again
 with the next change of a look's file. `tools/wallpaper.sh` checks it.
+
+## Frames, title keys and the chosen row
+
+A look file may say these; none is required, and one that says none is drawn as before. Not rows of the settings:
+they are a look's alone. Colours are `"#rrggbb"`.
+
+| value | default | |
+| --- | --- | --- |
+| `[window] bar` | 38 | the title bar's height, 28 to 48; the app's picture keeps its place and size |
+| `radius` | 0 | a window's corner; 0: the panel's |
+| `frame` | 16 | how thick a window's frame is drawn at its sides and below, 0 to 16. It is taken and resized by 16 px however thin it is drawn; the app's picture keeps its size and place. The corners of the frame are kept small enough for the square picture to stay inside (3.4 times the thickness) |
+| `[title_keys] left` | 0 | 1: the keys are on the left, and icon and title stand beside them |
+| `close`, `maximize`, `minimise`, `fit` | 1, 2, 3, 4 | each key's place, counted from the corner on the keys' side; 0: no such key (its action stays in the window's menu and the search) |
+| `size`, `step` | 24, 32 | a key's diameter and the step from one centre to the next |
+| `x`, `y` | 28, 18 | the first centre: in from the frame's corner, and down from its top. The icon and title stand level with it |
+| `close_colour`, `maximize_colour`, `minimise_colour`, `fit_colour` | none | a key with a colour is a flat disc of it; one without is the look's raised small key |
+| `behind_day`, `behind_night`, `sign` | greys, dark | the discs of a window that is not in use; the signs on discs |
+| `hover_signs` | 0 | 1: the signs show only while the pointer is on a key |
+| `[title_bar] icon`, `x` | 16, 0 | the app's icon: its width, and how far in from the window's corner it starts (0: beside the keys); the name follows it |
+| `one_name` | 0 | 1: the window's title alone, else the app's name, in place of both |
+| `ink_day`, `ink_night`, `pale_day`, `pale_night` | the look's ink and muted ink | the name of the window in use and of the others (their icons fade with it); said with `ink_day` |
+| `line_day`, `line_night` | none | a hairline under the bar, in place of the accent's line of the window in use; said with `line_day` |
+| `[menu_row] fill` | 0 | 1: the chosen or pointed row is filled with the accent, its words in white or ink, whichever reads |
+| `height`, `inset`, `radius` | 28, 6, 7 | a list's row: how high, how far in from the menu's sides, its corner |
+
+A small key (`[icon_key]`) that stands less than 1 px high (after Depth) has no body on a title bar: its rim would
+be drawn only here and there.
 
 ## Materials
 
