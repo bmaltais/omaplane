@@ -4,6 +4,7 @@
 # edge; the notices stacked by app, newest first, unfolded, one closed, a stack and all cleared, here only (the
 # files are left as they were); a press on a card starts nothing; a new notice while open; the clock again, Esc and
 # a press beside close it; nothing is drawn at rest; no word of a notice is in the log. Pictures by day and night.
+# Then Skylight: the same as a pane over the month, its key for do not disturb (made-up commands), and the wheel.
 #   tools/notices.sh [OUT]
 # shellcheck disable=SC2329
 set -euo pipefail
@@ -27,7 +28,7 @@ if [ -z "${NOTICES_INSIDE:-}" ]; then
   status=0
   start=$SECONDS
   # the person's own notices are out of reach, whatever HOME says
-  timeout 150 bwrap --dev-bind / / "${hide[@]}" --unshare-net --unshare-pid --proc /proc --die-with-parent \
+  timeout 220 bwrap --dev-bind / / "${hide[@]}" --unshare-net --unshare-pid --proc /proc --die-with-parent \
     env -u DISPLAY -u WAYLAND_DISPLAY -u XAUTHORITY NOTICES_INSIDE="$dir" GIO_USE_VFS=local \
     tools/headless.sh "$here/tools/notices.sh" "$out" || status=$?
   echo "notices: in $((SECONDS - start)) s, pictures in $out"
@@ -211,6 +212,118 @@ shot night
 kill -0 "$desk" || fail "the desk has ended"
 for w in 'Made-up Sender' 'Team room' 'Lunch' 'made-up message'; do
   ! grep -qF -- "$w" "$out/desk.log" "$out/night.log" || fail "a notice's words are in the log"
+done
+# ---- Skylight: the same notices as a pane over the month, which the taskbar's clock opens ----
+kill "$desk" && wait "$desk" 2>/dev/null || true
+# do not disturb is two made-up commands of Omarchy's
+mkdir -p "$dir/system"
+printf '#!/bin/sh\nif [ -e %s/dnd ]; then echo on; else echo off; fi\n' "$dir" >"$dir/system/omarchy-shell"
+printf '#!/bin/sh\nif [ -e %s/dnd ]; then rm %s/dnd; else : >%s/dnd; fi\n' "$dir" "$dir" "$dir" >"$dir/system/omarchy-toggle-notification-silencing"
+chmod +x "$dir/system/"*
+export OMAPLANE_SYSTEM=$dir/system
+line() { grep "^clock: " "$log" | tail -1 || true; }
+on_bar() { grep "^dock: " "$log" | tail -1 | grep -o '{clock [0-9]*,[0-9]*' | grep -o '[0-9]*,[0-9]*' | tr ',' ' ' || true; }
+on_bar_there() { [ -n "$(on_bar)" ] && echo 1 || echo 0; }
+# shellcheck disable=SC2046
+press_taskbar() { click $(on_bar); }
+box() { line | sed -n "s/.* $1 \([0-9]*\),\([0-9]*\),\([0-9]*\),\([0-9]*\) .*/\1 \2 \3 \4/p"; }
+titled() { line | sed -n 's/.* month \[\([^]]*\)\].*/\1/p'; }
+skylight() { # log, more
+  log=$out/$1.log
+  build/desk --stats --check-views --do 'app.close console' --do 'look Skylight' "${@:2}" >"$log" 2>&1 &
+  desk=$!
+  until_ "the clock on the taskbar" 1 on_bar_there
+  sleep 0.5
+  press_taskbar
+  until_ "Skylight's panes open" 1 has 'open true far 1.0 '
+}
+# the two panes: as wide, at the same place across, 12 px between
+stands() {
+  local mx my mw _ nx ny nw nh
+  read -r mx my mw _ <<<"$(box pane)"
+  read -r nx ny nw nh <<<"$(box notices)"
+  [ "${nx:-}" = "${mx:-x}" ] && [ "${nw:-}" = "$mw" ] && [ $((ny + nh + 12)) = "$my" ] || fail "$1: the panes do not line up: $(line)"
+}
+printf '[%s,%s,%s,%s]\n' \
+  "$(row s4 Mail 'Made-up Sender' 'A made-up line about nothing at all, long enough that it runs on to a second line of its card and then some more' 20)" \
+  "$(row s3 Chat 'Team room' '<b>Lunch</b> at noon &amp; bring cups' 300)" \
+  "$(row s2 Mail 'Another Sender' 'Second made-up message' 900)" \
+  "$(row s1 Mail 'A Third' 'Third made-up message' 1500)" >"$files/history.json"
+echo '[]' >"$files/live.json"
+before=$(sha256sum "$files/history.json" | cut -d' ' -f1)
+skylight skylight --do 'night on=false'
+until_ "four notices over the month, the switch read" 1 has 'count 4 stacks 2 first 0 gone 0 icons 1 quiet off '
+stands "with notices"
+quiet
+shot sky-day
+sleep 1
+n=$(lines)
+sleep 2
+[ "$(($(lines) - n))" -le 1 ] || fail "the desk goes on while the panes are open at rest: $(($(lines) - n)) lines"
+read -r x y <<<"$(at card 2)"
+point "to $x $y"
+shot sky-day-pointed
+press close 2
+until_ "one closed" 1 has 'count 3 stacks 2 first 0 gone 1 '
+press card 2
+sleep 0.5
+[ ! -e "$dir/ran" ] || fail "a notice's command was run"
+[ "$(has 'open true ')" = 1 ] || fail "a press on a card closed it"
+press bell
+until_ "do not disturb on" 1 has 'quiet on '
+[ -e "$dir/dnd" ] || fail "the switch was not run"
+quiet
+shot sky-day-quiet
+press bell
+until_ "and off again" 1 has 'quiet off '
+press clear
+until_ "all cleared" 1 has 'count 0 stacks 0 '
+stands "with none"
+read -r _ _ _ h <<<"$(box notices)"
+[ "$h" -lt 120 ] || fail "with none it is $h high"
+quiet
+shot sky-day-empty
+[ "$(sha256sum "$files/history.json" | cut -d' ' -f1)" = "$before" ] || fail "the history file was changed by Skylight's pane"
+press_taskbar
+until_ "the clock again closes both" 0 has 'open true '
+# more than the room holds: the wheel moves through them, over the month it still turns the month
+many=$(for i in $(seq 14); do row "w$i" "App$((i / 5))" "Made-up title $i" 'A made-up line' $((i * 60)); echo; done | paste -sd,)
+printf '[%s]\n' "$many" >"$files/history.json"
+quiet
+sleep 0.6
+press_taskbar
+until_ "many" 1 has 'count 14 stacks 3 first 0 '
+read -r nx ny _ _ <<<"$(box notices)"
+point "to $((nx + 100)) $((ny + 200))"
+point "wheel -1"
+until_ "one gone up" 1 has 'first 1 '
+for _ in $(seq 16); do point "wheel -1"; done
+sleep 0.5
+last_first=$(line | sed -n 's/.* first \([0-9]*\) .*/\1/p')
+[ "$last_first" -gt 1 ] && [ "$last_first" -lt 13 ] || fail "the wheel goes past the last: first $last_first"
+[ "$(has '[card ')" = 1 ] || fail "no card after the wheel: $(line)"
+shot sky-day-many
+for _ in $(seq 16); do point "wheel 1"; done
+until_ "and back to the top" 1 has 'first 0 '
+was=$(titled)
+read -r mx my _ _ <<<"$(box pane)"
+point "to $((mx + 100)) $((my + 200))"
+point "wheel 1"
+sleep 0.5
+[ "$(titled)" != "$was" ] || fail "the wheel over the month does not turn it: $(line)"
+key -k Escape
+until_ "Esc closes both" 0 has 'open true '
+kill "$desk" && wait "$desk" 2>/dev/null || true
+printf '[%s,%s,%s]\n' \
+  "$(row k1 Mail 'Made-up Sender' 'A made-up line about nothing at all, long enough that it runs on to a second line of its card' 40)" \
+  "$(row k2 Mail 'Another Sender' 'Second made-up message' 900)" \
+  "$(row k3 Chat 'Team room' 'Lunch at noon' 1900)" >"$files/history.json"
+skylight skylight-night --do 'night on=true'
+until_ "three by night" 1 has 'count 3 stacks 2 '
+quiet
+shot sky-night
+for w in 'Made-up Sender' 'Team room' 'Lunch' 'made-up message' 'Made-up title'; do
+  ! grep -qF -- "$w" "$out/skylight.log" "$out/skylight-night.log" || fail "a notice's words are in the log"
 done
 grep -E 'panic|error:' "$log" | head -5 || true
 [ "$failed" = 0 ] && say ok
