@@ -18,3 +18,6 @@ done
 paper=$out/paper/paper-60.mp4
 timeout 800 "$here/join.sh" "$out/omaplane-v2.mp4" "$out/music.wav" "$paper,long=6" "$out/skylight.mp4" "$out/glass.mp4" \
   "$out/wallpaper.mp4" "$out/arc.mp4,live" "$paper,from=5.6,long=4.7,hold=9.6+1.8"
+# the README's banner: the same film without its sound (docs/hero.avif)
+timeout 500 ffmpeg -v error -y -i "$out/omaplane-v2.mp4" -an -vf "fps=30,scale=1280:720:flags=lanczos,format=yuv420p" \
+  -c:v libsvtav1 -preset 4 -crf 32 -loop 0 -f avif "$out/hero.avif"

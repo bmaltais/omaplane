@@ -14,7 +14,7 @@ class Stream(socketserver.BaseRequestHandler):
     def handle(self):
         self.request.recv(4096)
         head = "HTTP/1.1 200 OK\r\nContent-Type: audio/flac\r\nConnection: close\r\nicy-name: Paper Plane Radio\r\n"
-        meta = b"StreamTitle='The Paper Kites - Low Tide';"
+        meta = b"StreamTitle='omaplane - Low Tide';"
         meta += b"\0" * (-len(meta) % 16)
         block = bytes([len(meta) // 16]) + meta
         try:
