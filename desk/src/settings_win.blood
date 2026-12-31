@@ -674,7 +674,17 @@ fn Page.settings_parts(mut p: Page, at: [f32; 2], wide: f32, tall: f32) {
                     let under = engine.geom.rect(r.rect.x + z.line_inset, r.rect.y + r.rect.h - z.row_more - 3.0, r.rect.w - 2.0 * z.line_inset, z.row_more)
                     made.push(words("set:under:${row.id}", moved(under, at, up), face, row.under, z.size_small, engine.palette.MUTE))
                 }
-                if z.mark > 0.0 && row.changed {
+                if row.changed && r.turn is .Some(turn) && seen_of(turn, view) && pages.sign("back") is .Some(sign) {
+                    let key = piece(desk.scene.SET_KEY, "set:undo:${row.id}", moved(turn, at, up), face, "")
+                    key.sign = desk.scene.strokes_of(sign)
+                    key.extra = z.side_pill
+                    key.at = [0.0, z.key_shade]
+                    key.fixed = 1.0
+                    key.rank = 0
+                    key.cut = cut
+                    made.push(move key)
+                }
+                if z.mark > 0.0 && z.back <= 0.0 && row.changed {
                     let dot = piece(desk.scene.SET_DOT, "set:mark:${row.id}", moved(engine.geom.rect(r.rect.x + 3.0, r.label.y + (r.label.h - z.mark) * 0.5, z.mark, z.mark), at, up), face, "")
                     dot.colour = engine.palette.ACCENT_TEXT
                     made.push(move dot)
@@ -809,16 +819,18 @@ fn Page.settings_parts(mut p: Page, at: [f32; 2], wide: f32, tall: f32) {
     for i in 0..laid.keys.len() {
         let name: str = if page.keys[i] == desk.settings_page.RESET { "set:reset" } else { "set:back" }
         stops.push(Stop { name: name.clone(), column: false, top: laid.keys[i].y, bottom: laid.keys[i].y + laid.keys[i].h })
-        if !seen_of(laid.keys[i], view) { continue }
-        let key = piece(desk.scene.SET_KEY, name, moved(laid.keys[i], at, up), top, page.keys[i])
+        // the page's own is on the title's line, which stays
+        let stays = name == "set:back"
+        if !stays && !seen_of(laid.keys[i], view) { continue }
+        let key = piece(desk.scene.SET_KEY, name, moved(laid.keys[i], at, if stays { 0.0 } else { up }), top, page.keys[i])
         key.size = z.size
         key.extra = z.side_pill
         key.at = [0.0, z.key_shade]
         key.rank = 0
-        key.cut = cut
+        if !stays { key.cut = cut }
         if name == hand {
             ringed = .Some(key.r.grow(2.0))
-            ringed_cut = cut
+            if !stays { ringed_cut = cut }
         }
         made.push(move key)
     }
@@ -963,7 +975,11 @@ fn Page.settings_press(mut p: Page, x: f32, y: f32) needs { host.wire.Wire, host
         return
     }
     if what.starts_with("key:") {
-        if !p.settings_wireless_key(what[4..what.len()].clone()) { p.system_press(what[4..what.len()].clone()) }
+        p.settings_key_row(what[4..what.len()].clone())
+        return
+    }
+    if what.starts_with("undo:") {
+        p.do_(desk.act.call("setting.put_back").word("id", what[5..what.len()].clone()))
         return
     }
     if what == "back" {
@@ -995,6 +1011,15 @@ fn Page.settings_press(mut p: Page, x: f32, y: f32) needs { host.wire.Wire, host
         p.do_(desk.act.call("setting.set").word("id", parts[0]).num("value", to))
     } else if kind == desk.scene.SETTING && p.v.parts[hit.to_u64() - 1].item == desk.scene.SET_LIST {
         p.plane.settings_win.list = what
+    }
+}
+
+/// The key of a row of its own was pressed.
+fn Page.settings_key_row(mut p: Page, id: str) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    if id == desk.settings_page.RESTORE {
+        p.do_(desk.act.call("look.own_values").flag("back", p.settings.just_restored() && p.settings.own_count() == 0))
+    } else if !p.settings_wireless_key(id) {
+        p.system_press(id)
     }
 }
 
@@ -1337,6 +1362,14 @@ fn Page.settings_hand_key(mut p: Page, key: u32, mods: u32) -> bool needs { host
     for s in stops { if s.column == in_column { same.push(s.name.clone()) } }
     let at: u64 = 0
     for i in 0..same.len() { if same[i] == hand { at = i } }
+    // the row in hand put back, as its turning-back key does
+    if !in_column && (key == outside.XK_BACKSPACE || key == outside.XK_DELETE) {
+        let parts = std.text.split(hand, ":")
+        let id: str = parts[parts.len() - 1].clone()
+        if p.settings_row(id) is .Some(row) && row.changed { p.do_(desk.act.call("setting.put_back").word("id", id)) }
+        p.settings_redraw()
+        return true
+    }
     let up = key == outside.XK_UP
     let down = key == outside.XK_DOWN
     let left = key == outside.XK_LEFT
@@ -1382,7 +1415,8 @@ fn Page.settings_hand_on(mut p: Page, name: str) {
     let tall = p.plane.space.object(win.id).drawn().h - bare - desk.scene.RIM
     let under: f32 = if win.bare { 2.0 * win.keys_at[1] } else { 56.0 }
     for s in win.stops {
-        if s.name != name { continue }
+        // the title's line does not scroll
+        if s.name != name || name == "set:back" { continue }
         let to = std.f32.clamp(win.to, s.bottom + 10.0 - tall, std.f32.max(s.top - under - 36.0, 0.0))
         p.plane.settings_win.to = std.f32.clamp(to, 0.0, win.most)
         p.settings_glides()
@@ -1414,7 +1448,7 @@ fn Page.settings_use(mut p: Page, name: str, way: i32) needs { host.wire.Wire, h
         if prefix == "link:page." {
             p.settings_goto(rest)
         } else if prefix == "key:" {
-            if !p.settings_wireless_key(rest) { p.system_press(rest) }
+            p.settings_key_row(rest)
         } else if prefix == "pick:" {
             p.settings_pick(rest)
         } else {
