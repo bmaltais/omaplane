@@ -287,7 +287,7 @@ was opened from (that of its process with the keys, else used last), else restin
 If that one had the keys, the new one gets them and the view goes to it, and back when it is closed; with another app
 in use it is only placed.
 
-Every slab has a title bar: the app's icon, name, window title, the keys zoom to fit, minimise and maximize (once
+Every slab has a title bar (what a look may change of it is under "Frames, title keys and the chosen row"): the app's icon, name, window title, the keys zoom to fit, minimise and maximize (once
 it has a window) and a close key. The bar is the slab's own material, and the icon is printed on it: it leans, turns, zooms and is covered with
 the bar. Icons are loaded at the size they are seen at (up to 128 px, from the theme's larger file or the SVG),
 here, far out, in the dock and in the search alike. Where the desktop entry names no icon that can be had (and
