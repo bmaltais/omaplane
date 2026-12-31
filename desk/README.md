@@ -940,6 +940,8 @@ A setting: `title`, and either `from`, `to`, `start` (plain numbers), or `kind =
 the search finds it by) may be said. Its name is small letters, digits and `_`, and not `show`, `place`, `stays` or
 `order`, which every bar has, nor `icon`.
 
+A dock that says `full` is a bar over the whole width (below).
+
 **What the dock takes from its file** today: of `[bar]`, `title words place show stays order padding margin radius
 room` (see "Room for bars");
 of its `apps` piece, `icon plate tile dot gap split squeeze label label_gap label_solid label_tail label_fade count
@@ -1028,6 +1030,30 @@ apps no keys of its own.
 The person's settings are `top.show` (`Never` gives the clock and sound tabs back), `clock.hours` and
 `clock.seconds`; `clock.show = Never` and `audio.show = Never` leave their keys out. Where a tab would lie
 (`clock.place`, `audio.order` ...) does not count while the bar has the key, and the lines are kept.
+
+### A bar over the whole width
+
+A dock whose `[bar]` says `full = yes` is a bar over the whole width of the screen's bottom edge, `tall` high
+(16 to 128). Its `apps` piece is still the dock, with what a press, the right button and a drag do; beside it stand
+pieces as in the bar along the top (`words`, `key`, `space`). `../looks/bars/trial-taskbar.toml` is one, in the look
+`Trial-taskbar` (a trial, not on the shelf: `--do 'look Trial-taskbar'`).
+
+- Every piece and the apps' row take `at`: `start`, `middle` or `end`, a formula, so a setting of the file may
+  say it (`[set.align]` with `choices = Left | Middle`, and `at = align`; the person's `dock.align` wins). The
+  middle is the middle of the screen. The apps' row stands among the pieces in the order written.
+- `[bar]`: `room = yes` has filled and tiled windows end at its top edge; `line = yes` draws a line of 1 px along
+  that edge; `drop` is how far over the bar the pane a key opens (`open month`, `open sound`) hangs. It has no
+  `margin` and throws no shadow. It stands at the bottom wherever `dock.place` has put a dock, is not carried, and
+  `dock.show` hides it as a dock.
+- Of `apps`: `button` (a key's side; `gap` is what is between two), `icon`, and the running mark, a short line at
+  the key's foot: `mark_wide`, `mark_wide_active` (under the app in use, in the accent), `mark_high`; `mark_plate`
+  is the corner of a flat plate under the pointed key and the one in use (0: none). A minimised window stays in its
+  app's key.
+- `words` with `under` says a second line, both ending at the same place. A `key` or `words` acts when the button is
+  let go on it, by `click` and `right`; `menu` is not opened there.
+- A right click beside all of them opens the bar's menu (`menu` of `apps`) over it.
+
+`tools/taskbar.sh` tries it.
 
 ### A pane of tiles: the Control Centre
 
