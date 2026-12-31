@@ -245,19 +245,22 @@ fn packed(c: [f32; 3]) -> f32 {
 /// `bar` down) or the colour `colour`; `disc`: round, a title key.
 struct Bit { r: engine.geom.Rect, key: u64 = 0, layer: Option<Layer> = .None, colour: f32 = 0.0, disc: bool = false }
 
-/// The parts of the window of slab `i`, of the size `size`: its body, its title keys, and its app's pictures
-/// without their menus. The bar's words and icon are not in it.
+/// The parts of the window of slab `i`, of the size `size`: its body, the line under its bar where the look draws
+/// one, its title keys, and its app's pictures without their menus. The bar's words and icon are not in it.
 fn Page.window_bits(p: Page, i: u64, size: (f32, f32)) -> Vec<Bit> {
     let chrome = p.chrome_of(i).1
     let bar = p.plane.bar
     let slab = p.plane.slabs[i]
     let out: Vec<Bit> = [Bit { r: engine.geom.rect(0.0, 0.0, size.0, size.1), colour: packed(p.look.paint.theme(p.night).raised) }]
+    if chrome.lined { out.push(Bit { r: engine.geom.rect(0.0, bar - 1.0, size.0, 1.0), colour: (if p.night { chrome.line_night } else { chrome.line_day }).to_f32() }) }
     for k in 0..4u64 {
         if chrome.places[k] == 0 || (chrome.discs >> k.to_u32()) & 1 == 0 { continue }
         let along = chrome.key_x + (chrome.places[k] - 1).to_f32() * chrome.key_step
         let x = if chrome.keys_left { along } else { size.0 - along }
         let half = 0.5 * chrome.key_size
-        out.push(Bit { r: engine.geom.rect(x - half, chrome.key_y - half, 2.0 * half, 2.0 * half), colour: packed(kit.colour.hex(chrome.colours[k])), disc: true })
+        // those of a window not in use are the look's pale ones
+        let colour = if p.v.hands.keys == slab.id { chrome.colours[k] } else if p.night { chrome.behind_night } else { chrome.behind_day }
+        out.push(Bit { r: engine.geom.rect(x - half, chrome.key_y - half, 2.0 * half, 2.0 * half), colour: packed(kit.colour.hex(colour)), disc: true })
     }
     let shrunk = p.plane.shrunk_by(i)
     for own in slab.layers {
@@ -276,13 +279,19 @@ fn Page.window_bits(p: Page, i: u64, size: (f32, f32)) -> Vec<Bit> {
 /// The quads of window `id` at `t` of the way from `window` into `slot`, under the icons of page `under`.
 fn Page.window_drawn(p: Page, id: u32, window: engine.geom.Rect, slot: engine.geom.Rect, t: f32, genie: bool, under: u32, mut out: Vec<engine.ffi.FrontWindow>, mut quads: Vec<engine.ffi.FrontVertex>) {
     let .Some(i) = p.plane.slab_index(id) else { return }
+    let size: (f32, f32) = (p.plane.slabs[i].w.to_f32(), p.plane.slabs[i].h.to_f32() + p.plane.bar)
+    p.bits_drawn(p.window_bits(i, size), size, window, slot, t, genie, under, 1.0, mut out, mut quads)
+}
+
+/// The quads of the parts `bits` of a window `size` big, as `window_drawn` has them, `seen` of them (0 to 1).
+fn Page.bits_drawn(p: Page, bits: Vec<Bit>, size: (f32, f32), window: engine.geom.Rect, slot: engine.geom.Rect, t: f32, genie: bool, under: u32, seen: f32, mut out: Vec<engine.ffi.FrontWindow>, mut quads: Vec<engine.ffi.FrontVertex>) {
     let w = p.v.w.to_f32()
     let h = p.v.h.to_f32()
     let bar = p.plane.bar
-    let size: (f32, f32) = (p.plane.slabs[i].w.to_f32(), p.plane.slabs[i].h.to_f32() + bar)
+    let shown = std.f32.round(std.f32.clamp(seen, 0.0, 1.0) * 255.0).to_u32()
     let corner = std.f32.max(desk.scene.window_corner(p.look), 1.0)
     let bend = genie && t > 0.0 && t < 1.0
-    for bit in p.window_bits(i, size) {
+    for bit in bits {
         let v0 = bit.r.y / size.1
         let v1 = (bit.r.y + bit.r.h) / size.1
         let rows: u64 = if bend { std.num.max(std.f32.ceil((v1 - v0) * STRIPS.to_f32()).to_u64(), 1u64) } else { 1 }
@@ -300,7 +309,7 @@ fn Page.window_drawn(p: Page, id: u32, window: engine.geom.Rect, slot: engine.ge
                 quads.push(engine.ffi.FrontVertex { a: [at[0] / w * 2.0 - 1.0, 1.0 - at[1] / h * 2.0, tex[0], tex[1]], b: cut })
             }
         }
-        out.push(engine.ffi.FrontWindow { key: bit.key, first, count: quads.len().to_u32() - first, under })
+        out.push(engine.ffi.FrontWindow { key: bit.key, first, count: quads.len().to_u32() - first, under, seen: shown })
     }
 }
 
@@ -330,5 +339,6 @@ fn Page.stow_quads(mut p: Page, mut quads: Vec<engine.ffi.FrontVertex>) -> Vec<e
         if !f.back && p.slot_of(f.id, f.window) is .Some(slot) { p.stow.flights[k].slot = slot }
         p.window_drawn(f.id, f.window, p.stow.flights[k].slot, f.t, genie, engine.ffi.OVER_PAGES, mut out, mut quads)
     }
+    p.moving_quads(mut out, mut quads)
     out
 }
