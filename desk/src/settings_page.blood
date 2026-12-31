@@ -14,7 +14,9 @@ pub const ALL: str = "all"
 /// `ends`: the two words under a slider, or none. `from`, `to`, `step`: a slider's. `changed`: it is not as it
 /// starts (`desk.editor.Editor.differs`), and `back` says what it starts at, as the row would. A link
 /// (`way == .Link`) is `page.NAME` and has its page's title.
-pub struct ShownRow { id: str, label: str, way: kit.pages.Way, value: f32 = 0.0, says: str = "", choices: Vec<str> = [], ends: Vec<str> = [], from: f32 = 0.0, to: f32 = 0.0, step: f32 = 0.0, changed: bool = false, back: str = "" }
+/// Of Omarchy's rows (omarchy_list.blood): `dim` one that has not answered, `under` what stands under it, and a
+/// key's words in `says`.
+pub struct ShownRow { id: str, label: str, way: kit.pages.Way, value: f32 = 0.0, says: str = "", choices: Vec<str> = [], ends: Vec<str> = [], from: f32 = 0.0, to: f32 = 0.0, step: f32 = 0.0, changed: bool = false, back: str = "", dim: bool = false, under: str = "" }
 
 /// `page`: of what was found, the page its title names and goes to.
 pub struct ShownBox { title: str, note: str = "", rows: Vec<ShownRow>, page: str = "" }
@@ -32,6 +34,8 @@ pub const RESET: str = "Reset all settings…"
 /// Whether there is something of the id here: a setting of the table in use, the look, or a group.
 pub fn has(e: desk.editor.Editor, id: str) -> bool {
     if id == LOOK { return true }
+    // whether this computer has it is asked after (`shown`)
+    if desk.omarchy.is_ours(id) { return desk.omarchy.find(id).is_some() }
     if id.starts_with(GROUP) {
         let group: str = id[GROUP.len()..id.len()].clone()
         return e.table.groups.any({ g => g.id == group })
@@ -147,10 +151,20 @@ fn taken(p: kit.pages.Pages, e: desk.editor.Editor) -> (Vec<str>, Vec<bool>) {
 
 fn plain_row(id: str) -> kit.pages.Row { kit.pages.Row { id: id.clone() } }
 
+/// One of Omarchy's rows with what the file says of it: the label, and the two ends of a slider. A key's words are
+/// ours.
+fn system_row(row: ShownRow, said_row: kit.pages.Row) -> ShownRow {
+    let out = row.clone()
+    if !said_row.label.is_empty() && out.way != .Key { out.label = said_row.label.clone() }
+    if out.way == .Slider && said_row.words.len() == 2 { out.ends = said_row.words.clone() }
+    out
+}
+
 /// The pages to show, in the column's order: the file's by their `group`, then "All settings" with what no box
 /// names, a box a group of the table. A box with no row and a page with no box are left out. What is wrong with
-/// the file's words goes into `said`. `p`: as `pages` gives it.
-pub fn shown(p: kit.pages.Pages, e: desk.editor.Editor, mut said: Vec<str>) -> Vec<ShownPage> {
+/// the file's words goes into `said`. `p`: as `pages` gives it. `system`: Omarchy's rows that there are here; one a
+/// box names that is not among them is left out.
+pub fn shown(p: kit.pages.Pages, e: desk.editor.Editor, system: [ShownRow], mut said: Vec<str>) -> Vec<ShownPage> {
     let (by, named) = taken(p, e)
     let made: Vec<ShownPage> = []
     let last: u32 = 0
@@ -159,7 +173,9 @@ pub fn shown(p: kit.pages.Pages, e: desk.editor.Editor, mut said: Vec<str>) -> V
         for b in page.boxes {
             let rows: Vec<ShownRow> = []
             for r in b.rows {
-                if r.id == LOOK {
+                if desk.omarchy.is_ours(r.id) {
+                    for one in system { if one.id == r.id { rows.push(system_row(one, r)) } }
+                } else if r.id == LOOK {
                     rows.push(look_row(e, r))
                 } else if r.id.starts_with(kit.pages.LINK) {
                     if p.page(r.id[kit.pages.LINK.len()..r.id.len()].clone()) is .Some(at) {
@@ -237,7 +253,10 @@ pub struct Laid { window: engine.geom.Rect, side: engine.geom.Rect, search: engi
 const KEY_WIDE: f32 = 190.0
 
 /// How many lines of words high a row is.
-fn lines(r: ShownRow) -> u64 { if r.way == .Slider && r.ends.len() == 2 { 2 } else { 1 } }
+fn lines(r: ShownRow) -> u64 {
+    let n: u64 = if r.way == .Slider && r.ends.len() == 2 { 2 } else { 1 }
+    if r.under.is_empty() { n } else { n + 1 }
+}
 
 fn laid_row(z: kit.pages.Sizes, r: ShownRow, at: engine.geom.Rect, switch: (f32, f32)) -> LaidRow {
     let inner = std.f32.max(at.w - 2.0 * z.line_inset, 0.0)
@@ -254,7 +273,10 @@ fn laid_row(z: kit.pages.Sizes, r: ShownRow, at: engine.geom.Rect, switch: (f32,
             (std.f32.max(n * d * 1.4 - d * 0.4, 0.0), d)
         }
         .Link => (z.size, z.size)
-        .List | .Status | .Radio | .Pictures => (inner * 0.45, switch.1)
+        .List | .Radio | .Pictures => (inner * 0.45, switch.1)
+        // a version is long
+        .Status => (inner * 0.6, switch.1)
+        .Key => (std.f32.min(inner * 0.4, KEY_WIDE * 0.6), z.search)
     }
     let control = engine.geom.rect(right - w, middle - h * 0.5, w, h)
     let label = engine.geom.rect(at.x + z.line_inset, at.y, std.f32.max(control.x - at.x - 2.0 * z.line_inset, 0.0), z.row)
@@ -262,7 +284,7 @@ fn laid_row(z: kit.pages.Sizes, r: ShownRow, at: engine.geom.Rect, switch: (f32,
     if r.way == .Dots {
         for i in 0..r.choices.len() { out.choices.push(engine.geom.rect(control.x + i.to_f32() * h * 1.4, control.y, h, h)) }
     }
-    if lines(r) == 2 {
+    if r.way == .Slider && r.ends.len() == 2 {
         let half = control.w * 0.5
         out.ends.push(engine.geom.rect(control.x, control.y + control.h, half, z.row_more))
         out.ends.push(engine.geom.rect(control.x + half, control.y + control.h, half, z.row_more))

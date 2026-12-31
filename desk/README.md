@@ -901,7 +901,7 @@ action `settings [PAGE]` (`--do "settings desktop"`). It is a window of the desk
 moved by its bar, stacked over and under others, has its key in the dock, is closed by its × or `Ctrl+W`, is gone to
 when opened again, and is not opened again at the next start. Switches, sliders, accent dots and lists change the
 desk at once; `Ctrl+Z` takes a change back, a whole drag as one. The wheel goes by whole rows. Not there yet:
-moving about it by keys, Omarchy's own settings; a page's `tint` and `side_shade` are read and not drawn.
+moving about it by keys; a page's `tint` and `side_shade` are read and not drawn.
 
 **Searching in it.** The field at the top of the column takes the typing after a click or `Ctrl+F`. While something
 is typed, the column holds only the pages with a hit and the content shows the rows found, under each page's name;
@@ -947,6 +947,38 @@ What no box names is on a last page, "All settings", so a file can be short and 
 setting: a file sets no value and names no action or command. An id there is none of is said and skipped; a wrong
 value or a broken line breaks the file, which is said with its line, and the last good one stays. A file may be
 64 KiB, with 32 pages, 32 boxes a page and 400 rows.
+
+## Omarchy's settings
+
+The window also holds some of Omarchy's own settings, on pages that stand where the Mac has them:
+
+| Page | Row | Read with | Set with |
+|---|---|---|---|
+| Displays | Night light | `omarchy-toggle-nightlight --status` | `omarchy-toggle-nightlight`, only when it differs |
+| Displays | Text size, 9 to 20 | `omarchy-display-text-size` | `omarchy-display-text-size N`, when the slider is let go |
+| Notifications | Do not disturb | `omarchy-shell notifications isDnd` | `omarchy-toggle-notification-silencing`, only when it differs |
+| Energy | Power mode | `omarchy-powerprofiles-list --active-state` | `omarchy-powerprofiles-set autodetect NAME` |
+| Energy | Stay awake | `omarchy-toggle-idle status` | `omarchy-toggle-idle stay-awake` or `allow-idle` |
+| Default Apps (Glass: Desktop & Dock) | Default web browser | `omarchy-default-browser` | `omarchy-default-browser NAME` |
+| Software Update | versions, what waits, **Update now** | `omarchy-version`, `omarchy-update-available` | `omarchy-update`, in a terminal |
+
+A row is read when its page is opened (and only then: nothing is asked at rest, so a change made elsewhere shows
+the next time), is dim until it has answered, is read back after it is set, and says under itself why it did not
+work, or that the command does not answer (10 s). A row whose command is not there is not shown. What waits for an
+update goes to the network, so it is asked only for its own page and by **Check**, never for what is typed in the
+search. `Ctrl+Z` takes a change back. **Put this page back** and the reset leave these rows alone: what Omarchy
+starts them at is not known here. No file of Omarchy's or Hyprland's is written, and no shell is used.
+
+**Update now** starts `omarchy-update` in Omarchy's floating terminal, in a systemd scope of its own and on the
+computer's own display, so an update goes on when omaplane is closed or started again.
+
+`src/omarchy_list.blood` is the table and how each answer is read; `src/omarchy_run.blood` runs the commands and
+knows of no window, so another pane can ask a row for its value and set it.
+
+`OMAPLANE_SYSTEM=/a/folder` takes the commands from that folder only, `OMAPLANE_SYSTEM=0` has none of these rows.
+The hidden sessions (`tools/headless.sh`) start with `0`, so a test cannot reach the computer's own commands;
+`tools/system-pages.sh` checks the pages against made-up ones, and with `--outlives` that the update's terminal
+outlives the desk.
 
 ## Wallpaper
 
