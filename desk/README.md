@@ -1268,7 +1268,8 @@ after that has moved, turn it off and on. Check: `tools/login.sh`, with a system
 
 ## The right-click menu
 
-Right click (pressed and let go without moving; a right drag still turns the view) on:
+Right click (pressed and let go without moving; a right drag still turns the view. On a flat desktop, where nothing turns,
+the menu is there as the button goes down) on:
 
 - a thing: next shape, pause, colour, shape and glow as submenus, close;
 - an app's title bar or rim, or a tile: fill the view or put it back, go to it, minimise or bring back, close;
