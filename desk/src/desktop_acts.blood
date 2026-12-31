@@ -51,8 +51,10 @@ struct DeskFiles {
     /// For the loop, which has the window: files to put on the clipboard, and a paste asked for.
     offer: Vec<str> = []
     paste: bool = false
-    /// The release of a press that was the box's.
+    /// The release of a press that was the box's or the card's.
     eats_up: bool = false
+    /// The card of Get Info (desktop_info.blood).
+    info: Option<Info> = .None
 }
 
 fn Page.desktop_path(p: Page, file: str) -> str { "${p.desktop.listing.folder}/$file" }
@@ -93,7 +95,7 @@ fn Page.desktop_renamed(mut p: Page, was: str, now: str) needs { std.os.Libc } {
 /// Makes a step of what was done, in the history's line with all the rest.
 fn Page.desktop_record(mut p: Page, made: bool, move items: Vec<DeskDone>) needs { std.sys.Fs } {
     if items.is_empty() { return }
-    for d in mut items { d.ino = which_file(if d.bin is .Some(b) { b.slot.clone() } else { d.to.clone() }) }
+    for d in mut items { if d.ino == 0 { d.ino = which_file(if d.bin is .Some(b) { b.slot.clone() } else { d.to.clone() }) } }
     p.desktop.files.last_step += 1
     let id = p.desktop.files.last_step
     p.desktop.files.steps.push(DeskStep { id, made, items })
@@ -196,7 +198,7 @@ fn Page.desktop_step(mut p: Page, id: u64, again: bool) -> DeskUndone needs { de
 fn Page.desktop_file(mut p: Page, what: str) -> desk.act.Answer needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
     if !p.desktop.on || p.desktop.listing.folder.is_empty() { return desk.act.no("there are no icons on a desktop here") }
     let chosen = p.desktop_chosen()
-    if chosen.is_empty() && what != "new-folder" && what != "paste" { return desk.act.no("no icon is chosen") }
+    if chosen.is_empty() && what != "new-folder" && what != "paste" && what != "info" { return desk.act.no("no icon is chosen") }
     let why: str = ""
     if what == "open" {
         for file in chosen { if p.desktop_item(file) is .Some(i) { p.desktop_open(i) } }
@@ -206,6 +208,10 @@ fn Page.desktop_file(mut p: Page, what: str) -> desk.act.Answer needs { host.wir
         if chosen.len() != 1 { return desk.act.no("one icon at a time is renamed") }
         p.desktop_keys_here()
         why = p.desktop_rename(chosen[0])
+    } else if what == "info" {
+        if chosen.len() > 1 { return desk.act.no("one icon at a time is told of") }
+        p.desktop_keys_here()
+        p.desktop_info_open(if chosen.is_empty() { "" } else { chosen[0].clone() })
     } else if what == "new-folder" {
         why = p.desktop_new_folder()
     } else if what == "duplicate" {
@@ -314,7 +320,7 @@ fn Page.desktop_rename_keep(mut p: Page, stay: bool) needs { desk.ffi.Proc, std.
 
 /// While a name is typed the keys are the box's: Enter keeps, Escape leaves, and a press elsewhere keeps. True:
 /// nothing else is to see the event.
-fn Page.desktop_typing(mut p: Page, ev: outside.Event) -> bool needs { desk.ffi.Proc, std.sys.Fs, std.os.Libc } {
+fn Page.desktop_typing(mut p: Page, ev: outside.Event) -> bool needs { desk.ffi.Proc, launch.Posix, std.sys.Fs, std.os.Libc } {
     let kind = ev.kind
     // a press anywhere but with its menu up takes the keys from the icons, until it proves to be on the desktop
     if (kind == outside.DOWN || kind == outside.RIGHT_DOWN) && !p.menu_open_now() {
@@ -326,6 +332,21 @@ fn Page.desktop_typing(mut p: Page, ev: outside.Event) -> bool needs { desk.ffi.
     if kind == outside.UP && p.desktop.files.eats_up {
         p.desktop.files.eats_up = false
         return true
+    }
+    // the card of Get Info goes with Escape and with a press beside it
+    if p.desktop.files.info is .Some(card) && !p.menu_open_now() {
+        if kind == outside.KEY && ev.key == KEY_ESCAPE && p.v.hands.keys == 0 {
+            p.desktop_info_close()
+            return true
+        }
+        if kind == outside.DOWN || kind == outside.RIGHT_DOWN {
+            if p.desktop_bare(ev.x, ev.y) && card.box_.has(ev.x + p.v.camera.to.pan_x, ev.y + p.v.camera.to.pan_y) {
+                p.desktop.files.active = true
+                if kind == outside.DOWN { p.desktop.files.eats_up = true }
+                return true
+            }
+            p.desktop_info_close()
+        }
     }
     let .Some(r) = p.desktop.files.renaming.clone() else { return false }
     if kind == outside.KEY {
@@ -350,7 +371,7 @@ fn Page.desktop_typing(mut p: Page, ev: outside.Event) -> bool needs { desk.ffi.
     }
     if kind != outside.DOWN && kind != outside.RIGHT_DOWN { return false }
     let at: [f32; 2] = [ev.x + p.v.camera.to.pan_x, ev.y + p.v.camera.to.pan_y]
-    if p.desktop_here() && r.box_.has(at[0], at[1]) && !p.menu_open_now() {
+    if p.desktop_bare(ev.x, ev.y) && r.box_.has(at[0], at[1]) && !p.menu_open_now() {
         p.desktop.files.active = true
         if kind == outside.DOWN {
             let caret: u64 = r.edit.text.len()
@@ -388,6 +409,8 @@ fn Page.desktop_key(mut p: Page, ev: outside.Event) -> bool needs { host.wire.Wi
         what = "rename"
     } else if ctrl && !shift && c == 99 && one > 0 {
         what = "copy"
+    } else if ctrl && !shift && c == 105 && one <= 1 {
+        what = "info"
     } else if ctrl && !shift && c == 100 && one > 0 {
         what = "duplicate"
     } else if ctrl && !shift && c == 118 && p.desktop_can_paste() {
@@ -412,6 +435,7 @@ fn Page.desktop_rows(p: Page, i: u64) -> Vec<desk.scene.MenuRow> {
     let rows: Vec<desk.scene.MenuRow> = [desk.scene.row(0, "Open", move open)]
     if p.desktop.listing.opens { rows.push(desk.scene.row(0, "Show in files", desk.act.call("app.start").word("what", "xdg-open ${shell_quoted(p.desktop.listing.folder)}"))) }
     rows.push(desk.scene.row(1, if n > 1 { "Move $n Items to Trash" } else { "Move to Trash" }, desk_file("trash")))
+    if n <= 1 { rows.push(desk.scene.row(2, "Get Info", desk_file("info"))) }
     if n <= 1 && !p.desktop.listing.items[i].entry { rows.push(desk.scene.row(2, "Rename", desk_file("rename"))) }
     rows.push(desk.scene.row(2, "Duplicate", desk_file("duplicate")))
     rows.push(desk.scene.row(3, if n > 1 { "Copy $n Items" } else { "Copy" }, desk_file("copy")))
@@ -527,7 +551,7 @@ fn Page.desktop_work(mut p: Page) needs { desk.ffi.Proc, launch.Posix, std.sys.F
                 match ended {
                     .Ok(to) => {
                         if folder_of(to) == p.desktop.listing.folder { p.desktop_beside(c.name, last_name(to)) }
-                        p.desktop.files.copied.push(DeskDone { to: to.clone() })
+                        p.desktop.files.copied.push(DeskDone { to: to.clone(), ino: which_file(to) })
                         p.desktop_reread()
                     }
                     .Err(why) => { p.looks_show(["${shown_name(c.name)} was not copied: $why"]) }
@@ -560,4 +584,6 @@ fn Page.desktop_work(mut p: Page) needs { desk.ffi.Proc, launch.Posix, std.sys.F
         p.desktop_redraw()
     }
     if p.desktop.files.renaming is .Some(r) && (!p.desktop.on || p.desktop_item(r.file).is_none()) { p.desktop_rename_cancel() }
+    p.desktop_info_mind()
+    if p.desktop.files.info is .Some(card) && (!p.desktop.on || (!card.file.is_empty() && p.desktop_item(card.file).is_none())) { p.desktop_info_close() }
 }

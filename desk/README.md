@@ -220,8 +220,9 @@ The setting "Icons on the desktop" (`/`, then "icons"; or `--change app.desktop_
   the folders of installed apps. Until then it is an ordinary file: its own file name, a text file's picture, opened
   by the default program and its `Exec` never run. Asked again when it is started, not only when listed. A trusted one
   runs what its `Exec` says, under whatever name and icon it gives itself.
-- The right button has Open, where there is `xdg-open` Show in files, Move to Trash, Rename, Duplicate and Copy;
-  with several chosen the rows act on all of them. The ground's own menu has New Folder and, when files are on the
+- The right button has Open, where there is `xdg-open` Show in files, Move to Trash, Get Info, Rename, Duplicate and
+  Copy; with several chosen the rows that make sense for several act on all of them. The ground's own menu has New Folder,
+  Get Info (of the folder) and, when files are on the
   clipboard, Paste Item. See "What is done to the files" below.
 - A drag puts icons elsewhere on the grid. The places are kept in the desk's state folder (`desktop`), by name.
 - At most 200 are shown, and no more than the screen has cells for; a line says how many are not.
@@ -239,6 +240,7 @@ Nothing is ever written over, and nothing is deleted.
 | New Folder | "untitled folder", "untitled folder 2", its name open for typing | `Ctrl+Shift+N` |
 | Duplicate | "x copy", "x copy 2", beside the loop | `Ctrl+D` |
 | Copy, Paste | `x-special/gnome-copied-files` and `text/uri-list`, as file managers do. A list cut there is pasted as copies | `Ctrl+C`, `Ctrl+V` |
+| Get Info | a card: kind, size (`du`, a link not followed), where, made, changed. `Esc` or a press beside it closes it | `Ctrl+I` |
 | Undo, Redo | with everything else (`Ctrl+Z`): back out of the trash or to the old name; a new folder or a copy goes to the trash | `Ctrl+Z`, `Ctrl+Shift+Z` |
 
 A move is one `renameat2` with `RENAME_NOREPLACE`, so it fails where the name is taken. A copy is made by `cp -a`
