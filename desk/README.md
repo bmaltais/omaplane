@@ -1243,7 +1243,7 @@ be drawn only here and there.
 
 How a thing moves is said by the look's file, one section for each movement; general code does it
 (`kit/src/movement.blood`, the windows in `src/moving.blood`, the front layer's pages in `src/front.blood`). They
-are played on a flat desktop only, and Glass alone says them. A movement a look does not say is as without it: a
+are played on a flat desktop only (those of full screen on any), and Glass alone says them. A movement a look does not say is as without it: a
 window comes and goes at once, a page of the front layer rises and settles in the look's time for a change.
 
 | section | the movement |
