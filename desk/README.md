@@ -980,7 +980,7 @@ file again and the desk shows it at once. A broken file is said with its line, a
   interface is written in; a base's line holds until a file over it says another. Not said: the computer's own
   interface font (fontconfig's `system-ui`). A name that is not installed is said once, and fontconfig's choice for the
   first is used. A weight a font lacks is its nearest. Apps' own words are not touched.
-- **Pictures of its own:** `[icons]` gives an icon's name a file, one line each: `folder = glass/folder.svg`. The
+- **Pictures of its own:** `[icons]` gives an icon's name a file, one line each: `folder = glass/folder.png`. The
   file is an SVG or PNG in `looks/icons/` beside the look's folder (your own look's in
   `$XDG_CONFIG_HOME/omaplane/icons/`); a name that leads out of it is left out and said. A name not listed, an app's
   too, is the computer's icon theme's, and `folder = none` gives back what the base drew. A picture that cannot be
@@ -989,7 +989,7 @@ file again and the desk shows it at once. A broken file is said with its line, a
   `x-office-document`, `x-office-spreadsheet`, `x-office-presentation`, `text-x-generic`, `text-x-script`,
   `text-html`, `image-x-generic`, `audio-x-generic`, `video-x-generic`, `package-x-generic`, `font-x-generic`, and `omaplane-settings`, the settings window's (without it a cog is drawn). Skylight adds
   `omaplane-start`, `omaplane-task-view` and `omaplane-models`, for its taskbar's keys.
-  A picture changed on disk is taken up at the next start. Glass's are made by `../looks/icons/glass/make.py`, its bin by `bin.py` there (a small 3D model, with Blender).
+  A picture changed on disk is taken up at the next start. Glass's are small 3D models, made by `../looks/icons/glass/render.sh` with Blender.
 - **The dock** is not a look's: a look names its bars under `[bars]`, and each is a file of its own (see "Bars").
 - **Without a base:** a file in `looks/sets` without `base` states every number; one that does not is said and left
   out. A file of yours named as a shipped look (`moulded.toml`) changes that look; it needs no `base`.
