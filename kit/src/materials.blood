@@ -117,13 +117,15 @@ pub struct Library {
     all: Vec<Material>
     own: Vec<Material>
     gone: Vec<bool>
-    pane: kit.glass.Recipe
-    own_pane: kit.glass.Recipe
+    /// The glass materials, `glass-pane` first, each as shipped and as the person has it.
+    glasses: Vec<str>
+    pane: Vec<kit.glass.Recipe>
+    own_pane: Vec<kit.glass.Recipe>
 }
 
 /// No file read yet.
 pub fn Library.empty() -> Library {
-    Library { names: ["plastic", "velvet"], all: [plain(), plain()], own: [plain(), plain()], gone: [false, false], pane: kit.glass.plain(), own_pane: kit.glass.plain() }
+    Library { names: ["plastic", "velvet"], all: [plain(), plain()], own: [plain(), plain()], gone: [false, false], glasses: [kit.glass.FILE.clone()], pane: [kit.glass.plain()], own_pane: [kit.glass.plain()] }
 }
 
 /// What a file of the materials' folders says, or else `last`: a broken one is said and changes nothing.
@@ -157,11 +159,19 @@ fn read_pane(file: Option<kit.shelf.File>, last: kit.glass.Recipe, mut wrong: Ve
 
 /// The library of the materials' files among `files`, after `last`. What is wrong with one goes into `wrong`.
 pub fn Library.after(last: Library, files: Vec<kit.shelf.File>, mut wrong: Vec<str>) -> Library {
-    let lib = Library { names: last.names.clone(), all: last.all.clone(), own: last.own.clone(), gone: last.gone.clone(), pane: last.pane, own_pane: last.own_pane }
+    let lib = Library { names: last.names.clone(), all: last.all.clone(), own: last.own.clone(), gone: last.gone.clone(), glasses: last.glasses.clone(), pane: last.pane.clone(), own_pane: last.own_pane.clone() }
     for file in files {
         if file.at != .Materials && file.at != .OwnMaterials { continue }
         if file.pictures && !file.why.is_empty() { wrong.push("${file.short()}: ${file.why}") }
-        if file.stem == kit.glass.FILE || lib.names.contains(file.stem) { continue }
+        if file.stem.starts_with(kit.glass.PREFIX) {
+            if !file.pictures && !lib.glasses.contains(file.stem) && lib.glasses.len() < kit.glass.MOST {
+                lib.glasses.push(file.stem.clone())
+                lib.pane.push(kit.glass.plain())
+                lib.own_pane.push(kit.glass.plain())
+            }
+            continue
+        }
+        if lib.names.contains(file.stem) { continue }
         if lib.names.len() == MOST_MATERIALS {
             wrong.push("material ${file.stem} left out: there is room for $MOST_MATERIALS")
             continue
@@ -183,8 +193,10 @@ pub fn Library.after(last: Library, files: Vec<kit.shelf.File>, mut wrong: Vec<s
         lib.all[i] = read_material(shipped, lib.all[i], mut wrong)
         lib.own[i] = read_material(own, lib.own[i], mut wrong)
     }
-    lib.pane = read_pane(kit.shelf.file(files, .Materials, kit.glass.FILE), lib.pane, mut wrong)
-    lib.own_pane = read_pane(kit.shelf.file(files, .OwnMaterials, kit.glass.FILE), lib.own_pane, mut wrong)
+    for i in 0..lib.glasses.len() {
+        lib.pane[i] = read_pane(kit.shelf.file(files, .Materials, lib.glasses[i]), lib.pane[i], mut wrong)
+        lib.own_pane[i] = read_pane(kit.shelf.file(files, .OwnMaterials, lib.glasses[i]), lib.own_pane[i], mut wrong)
+    }
     lib
 }
 
@@ -226,10 +238,13 @@ pub fn Library.into_set(lib: Library, mut set: kit.sets.Set, mut said: Vec<str>)
             if m.stated & (1u32 << k.to_u32()) != 0 { set.add(name, KEYS[k], m.v[k]) }
         }
     }
-    for k in 0..kit.glass.KEYS.len() {
-        let key: str = kit.glass.KEYS[k]
-        let tuned = set.get("${kit.glass.FILE}.$key") ?? lib.pane.v[k]
-        set.add(kit.glass.FILE, key, if lib.own_pane.states(k) { lib.own_pane.v[k] } else { tuned })
+    for i in 0..lib.glasses.len() {
+        let name: str = lib.glasses[i].clone()
+        for k in 0..kit.glass.KEYS.len() {
+            let key: str = kit.glass.KEYS[k]
+            let tuned = set.get("$name.$key") ?? lib.pane[i].v[k]
+            set.add(name, key, if lib.own_pane[i].states(k) { lib.own_pane[i].v[k] } else { tuned })
+        }
     }
     // in one order in every set: undo puts a set's numbers back by their places
     let sections: Vec<str> = []
@@ -237,6 +252,23 @@ pub fn Library.into_set(lib: Library, mut set: kit.sets.Set, mut said: Vec<str>)
     sections.sort()
     for section in sections {
         let name: str = set.materials.lookup(section.clone()) ?? "plastic"
+        if section.starts_with("${kit.glass.SEE}.") {
+            let kind: str = section[kit.glass.SEE.len() + 1..section.len()].clone()
+            let at: u64 = 1
+            let found = false
+            for i in 0..lib.glasses.len() {
+                if lib.glasses[i] == name {
+                    at = i + 1
+                    found = true
+                }
+            }
+            if !found {
+                let what = "[${kit.glass.SEE}] $kind = $name: no such glass, ${kit.glass.FILE} instead"
+                if !said.contains(what.clone()) { said.push(what) }
+            }
+            set.add(kit.glass.SEE, kind, at.to_f32())
+            continue
+        }
         // glass is no surface but a gauge's cover
         if name == "glass" && section == "gauge" { continue }
         let at: u64 = match lib.place(name) {
@@ -250,6 +282,7 @@ pub fn Library.into_set(lib: Library, mut set: kit.sets.Set, mut said: Vec<str>)
         set.add(section, "material", at.to_f32())
     }
     set.names = lib.names.clone()
+    set.glasses = lib.glasses.clone()
 }
 
 /// Material `i` as the files have it; `tuned` is what a look says of it, which a person's file goes over.
