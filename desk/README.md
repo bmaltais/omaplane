@@ -828,7 +828,13 @@ they are a look's alone. Colours are `"#rrggbb"`.
 | `line_day`, `line_night` | none | a hairline under the bar, in place of the accent's line of the window in use; said with `line_day` |
 | `[menu_row] fill` | 0 | 1: the chosen or pointed row is filled with the accent, its words in white or ink, whichever reads |
 | `height`, `inset`, `radius` | 28, 6, 7 | a list's row: how high, how far in from the menu's sides, its corner |
-| `weight`, `keys`, `title` | 500, 1, 1 | how heavy a list's words are; 0: a shortcut without a key round it; 0: a list without its title |
+| `weight`, `keys`, `title` | 500, 1, 1 | how heavy a list's words are; 0: a shortcut without a key round it, in the muted ink; 0: a list without its title |
+| `words`, `gap` | 26, 9 | where a list's words start, in from its row (a list with a tick keeps 26 for it), and the room between two groups |
+| `menu_radius` | 0 | a list's own corner; 0: the panel's, up to 14 |
+| `open_lit` | 1 | 0: a list the pointer opens has no row lit until the pointer is on one, and none again off the rows; a key still lights the first |
+
+On a pane of glass the line between two groups is a share of the ink (twice `day_fill` or `night_fill`), not a
+colour.
 
 **A window's own shadow.** `[window_shadow]` gives windows a drawn shadow in place of what the sun and the sky
 would do: a box the shape of the window, moved down and blurred, that darkens the colour of what is lower (the
