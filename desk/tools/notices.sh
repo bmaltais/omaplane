@@ -104,13 +104,19 @@ until_ "the clock in the bar" 1 bar_has_key
 sleep 0.5
 [ -z "$(line)" ] || fail "something of it before it was opened: $(line)"
 open_it
-until_ "four notices in two stacks" 1 has 'count 4 stacks 2 unfolded 0 gone 0 off 0 '
+until_ "four notices in two stacks" 1 has 'count 4 stacks 2 unfolded 0 gone 0 first 0 off 0 '
 quiet
 shot day
 sleep 1
 n=$(lines)
 sleep 2
 say "lines said in 2 s at rest, open: $(($(lines) - n))"
+# the wheel sends a stack up and out, and brings it back
+point "to 1700 400"
+point "wheel -1"
+until_ "one stack sent up" 1 has 'first 1 '
+point "wheel 1"
+until_ "and back" 1 has 'first 0 '
 # the stack unfolds, and folds
 press card
 until_ "Mail unfolded" 1 has 'stacks 2 unfolded 1 '
@@ -164,6 +170,22 @@ n=$(lines)
 sleep 2
 say "lines said in 2 s at rest, closed: $(($(lines) - n))"
 [ "$(($(lines) - n))" -le 1 ] || fail "the desk goes on when it is closed"
+# the search has a row for it
+build_key() { grep "^top:" "$log" | tail -1 | sed -n 's/.*\[search \([0-9]*\)+\([0-9]*\).*/\1 \2/p'; }
+read -r x w <<<"$(build_key)"
+click $((x + w / 2)) 15
+found() { grep "^search:" "$log" | tail -1 | grep -c -- "$1" || true; }
+until_ "the search" 1 found ' rows'
+key "notification center"
+until_ "its row is chosen" 1 found 'chosen 0 \[Notification Center\]'
+if [ "$(found 'chosen 0 \[Notification Center\]')" = 1 ]; then
+  key -k Return
+  until_ "opened from the search" 1 has 'open true far 1.0 '
+  key -k Escape
+  closed "Esc after the search"
+else
+  key -k Escape
+fi
 # by night
 printf '[%s,%s,%s]\n' \
   "$(row m1 Mail 'Made-up Sender' 'A made-up line about nothing at all, long enough that it runs on to a second line of its card' 40)" \

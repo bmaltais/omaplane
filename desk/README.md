@@ -1030,6 +1030,24 @@ Wi-Fi and Bluetooth are switched by a press on their disc alone: `Ctrl+Z` takes 
 The Wi-Fi disc asks before it takes the computer's only connection away, in every look. The Mac does not ask; a
 computer may be reached from afar.
 
+### Notification Center
+
+`looks/bars/glass-notices.toml` (`[bars] notices`): a press on the top bar's clock (`click = open notices`), the
+search's row "Notification Center" or the action `notices` brings it in from the right edge, on the screen asked; the
+same again, Esc or a press beside closes it. A look without the file shows the month there.
+
+The notices are Omarchy's: its shell stays the notification service, and only its two files in
+`~/.local/state/omarchy/notifications/` are read, while it is open (history.json keeps 100 closed ones for a day;
+codes are already hidden there). They are stacked by app, newest first; a press on a stack unfolds it; the key on a
+card's corner and the header's keys clear them **here only**, until omaplane is started again, since Omarchy has no
+way to clear its history. A press on a card brings forward the windows of the app it is named after, if that app is
+open; nothing else of a notice is run, shown as markup, written to disk or said in the log. A new one shows at the
+next turn of the desk (at the latest when the minute turns).
+
+`[bar]` holds its sizes, words, colours and the time it takes; `[calendar]`, `[clock]`, `[load]` and `[battery]` are
+the widgets (`piece = round`: small, two beside each other; `wide`: a row, `tall` high), in that order.
+`tools/notices.sh` tries it with a made-up home and made-up notices.
+
 ## Settings pages
 
 **The window.** Open it from the search ("Settings"), from the right button's menu on empty ground, or with the
