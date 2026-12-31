@@ -37,6 +37,7 @@ struct G {
     shade: vec4f,             // the ground under a bar of the top edge: full down to x, gone at y (px; 0: none),
                               // z 0 darkened and 1 veiled with white
     shades: array<vec4f, 8>,  // how much, 32 columns across the window
+    lies: vec4f,              // x 1: the wallpaper lies on the ground; y z: the pan it covered the window under
 }
 // rect: centre, half size. rz: corner radius, z0, z1, how far round it its face is cut away (< -1000: not).
 // id: kind, object, own fade (1/16 px), level of the face it is cut in (1/16 px, signed)

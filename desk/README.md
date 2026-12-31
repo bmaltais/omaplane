@@ -194,7 +194,9 @@ where they are and are used as on a 3D desk: pressed, typed in, scrolled, dragge
 it stays, held on the screen as ever), minimised and closed by their keys; a filled one lies on the desk where it
 fills the screen; things and the console take the hand; the search opens. The bars and dock are away, the desktop's
 icons are not pressed, and nothing is tiled by a drag. Said again, or `Esc` while no app has the keys (also "Look
-straight down" and "Go home"), it is straight above again, exactly as it was. A press does not go back.
+straight down" and "Go home"), it is straight above again, exactly as it was. A press does not go back. As it leans,
+windows grow as thick as the look's `[peek] thick` says (26 px; 0: as they are), throw the sun's shadows in place of
+their own, and the wallpaper lies on the desk; all by the tilt, so that straight above it is the flat desktop again.
 `view.peek by=DEG` leans by so much, and leaned, further. On a desk that is not flat it is `lean`.
 
 **Tiling at the edges** (`src/tiling.blood`), as on a Mac. The setting "Tile at the edges" (`/`, then "tile"; or
@@ -2484,6 +2486,14 @@ recording from here" (`src/record_here.blood`). It goes on when its window chang
   followed there by the pointer. A sound server that ends during a film leaves the sound ending there, and until then the file may lag
   some seconds behind; nothing says so.
 
+## A thing from a file
+
+With `OMAPLANE_PROP=FILE` the desk has one more thing, `thing.start prop`: parts of triangles and words that the
+file moves, turns and recolours along keys over the thing's age (the format is at the head of `src/prop.blood`).
+Its colours are shown as written, with no light of the desk's on them; the desk throws their shadows. For films
+and pictures, so that what only one film needs stays out of the desk. `tools/film2/play.sh OUT` makes one: the
+icon's paper plane flying, and printed words that turn (`tools/film2/paper.py` writes the file and the film's script).
+
 ## A film of the desk
 
 `desk --movie SCRIPT --out FILE.mp4` runs the desk itself (its loop, real apps, real input) on a clock of its
@@ -2493,7 +2503,7 @@ own and writes a film of it: 1920x1080, h264, bt709, crf 14 (the blending and th
 apps are not asked for sharper pictures for it) and `--slow N`. Run it under `tools/headless.sh`, with
 `tools/build.sh --release`.
 
-- **The same desk.** A film starts from the desk as shipped (kept settings are not read), and the person's mouse
+- **The same desk.** A film of a look or setting that says flat is a flat desktop. A film starts from the desk as shipped (kept settings are not read), and the person's mouse
   and keys are not heard. With `lens 0` and `shutter 0`, the view straight and unturned at zoom 1, a film picture
   is the live desk's, pixel for pixel; else edges are finer (each drawing at another point of the pixel). The
   lens and the shutter are nought unless the script sets them. HUD, search, captions and the pointer stay sharp.
@@ -2521,11 +2531,14 @@ said with its number before anything is drawn. The film ends where the last line
 | `lens SIZE [for S]` | the lens's radius, px: 40 gentle, 100 strong, 0 all sharp |
 | `shutter SHARE` | how much of a picture's time the shutter is open, 0 to 1; 0.5 is a film's |
 | `pointer X Y`, `pointer NAME` `[for S]` | to a place of the window (1920x1080) or a thing's or part's middle; shown from its first line |
+| `pointer NAME X Y` `[for S]` | to the pixel X Y of that window's own picture, and stays on it while the view or the window goes |
+| `scroll PX` `[for S]` | scrolls the app under the pointer by so many px, down positive, eased over S, as a finger on a touchpad does |
 | `press`, `release`, `click`, `wheel N` | the left button and the wheel, where the pointer is |
 | `key NAME [for S]` | `Enter`, `Escape`, `a`, `Alt+grave`, `Ctrl+Shift+z`; held for S |
 | `type "TEXT" for S` | to whoever has the keyboard: click an app (or `app.go`) first, else the desk takes the letters |
 | `caption "TEXT" [for S]` | one line on a plate, low in the middle, 34 px, 3.5 s unless said; a later one takes its place |
 | `title "TEXT" [for S]` | the same without a plate, 120 px, in the middle |
+| `wait NAME...` | the film stands, its time too, until apps of these names are on the plane (30 s at most, then it ends) |
 | `hide`, `hide header\|map\|dock` | the desk's header line (there only with `app.keys_line` on), the map and the dock (and the HUD's other parts), or one of the three |
 | `show`, `show header\|map\|dock` | what was hidden, again |
 
