@@ -28,10 +28,13 @@ struct Flat { brought: Vec<Brought> = [], views: Vec<(str, engine.geom.View)> = 
 
 /// Whether the view is held: nothing a person does moves it. Inside a thing it is not: one goes round that, and out
 /// of it the view is back where it is held.
-fn Page.held(p: Page) -> bool { p.plane.space.flat && !p.v.board && p.v.inside.is_none() }
+fn Page.held(p: Page) -> bool { p.level() && p.v.sideways.is_none() }
+
+/// Whether this view shows a flat desktop, held or leaned over to be looked at.
+fn Page.level(p: Page) -> bool { p.plane.space.flat && !p.v.board && p.v.inside.is_none() }
 
 /// Whether bare letters, digits and Space are dead here: a flat desktop whose look says so.
-fn Page.bare_dead(p: Page) -> bool { p.held() && p.settings.desk_value(kit.hold.BARE_KEYS, 1.0) < 0.5 }
+fn Page.bare_dead(p: Page) -> bool { p.level() && p.settings.desk_value(kit.hold.BARE_KEYS, 1.0) < 0.5 }
 
 // The rules, on plain rectangles: `r` is a window with its bar and rim, `top` the height of a screen's top bar.
 
@@ -192,6 +195,11 @@ fn Page.hold_views(mut p: Page, win: u64, all: bool) needs { outside.Win } {
         let corner: [f32; 2] = [0.0, 0.0]
         for s in screens { if all && s.name == name { corner = [s.x.to_f32(), s.y.to_f32()] } }
         let held = engine.geom.View { pan_x: corner[0], pan_y: corner[1], eye: engine.geom.EYE_FLAT, ..engine.geom.HOME }
+        // one leaned over goes back to where it is held now
+        if p.v.sideways.is_some() {
+            p.v.sideways = .Some(held)
+            continue
+        }
         let to = p.v.camera.to
         if same_view(to, held) && to.eye == held.eye { continue }
         p.leave_inside()
@@ -258,6 +266,7 @@ fn Page.flat_off(mut p: Page) {
         p.turn_to(i)
         let to = engine.geom.View { eye: eye_of(p.v.board), ..p.v.camera.to }
         for kept in p.flat.views { if kept.0 == p.views[i].screen { to = kept.1 } }
+        p.v.sideways = .None
         p.v.camera.go(to, 0.0)
         p.v.zoom_want = to.zoom
         p.all_old()
@@ -317,7 +326,7 @@ fn Page.screen_view(p: Page, id: u32) -> Option<u64> {
     if p.holder(id) is .Some(k) { return .Some(k) }
     let r = p.plane.space.object(id).whole().outline()
     for i in 0..p.views.len() {
-        let pan = if i == p.at { p.v.camera.to } else { p.views[i].view.camera.to }
+        let pan = if i == p.at { p.v.screen() } else { p.views[i].view.screen() }
         let w = if i == p.at { p.v.w } else { p.views[i].view.w }
         let h = if i == p.at { p.v.h } else { p.views[i].view.h }
         if engine.geom.rect(pan.pan_x, pan.pan_y, w.to_f32(), h.to_f32()).has(r.cx(), r.cy()) { return .Some(i) }
@@ -328,7 +337,7 @@ fn Page.screen_view(p: Page, id: u32) -> Option<u64> {
 /// Going to `id` on a flat desktop when it is on another view's screen: it stays there, comes to the front and has
 /// the keys. None: it is for this view.
 fn Page.go_there(mut p: Page, id: u32) -> Option<desk.act.Answer> needs { std.sys.Fs, host.wire.Wire, host.wire.Server } {
-    if !p.held() { return .None }
+    if !p.level() { return .None }
     let back = p.at
     let .Some(k) = p.screen_view(id) else { return .None }
     if k == back { return .None }
@@ -352,7 +361,8 @@ fn Page.large_home(mut p: Page) {
         let .Some(l) = p.v.of_plane.large else { continue }
         let o = p.plane.space.object(l.id)
         let r = o.outline()
-        let s = engine.geom.rect(p.v.camera.to.pan_x, p.v.camera.to.pan_y, p.v.w.to_f32(), p.v.h.to_f32())
+        let held = p.v.screen()
+        let s = engine.geom.rect(held.pan_x, held.pan_y, p.v.w.to_f32(), p.v.h.to_f32())
         let to = onto_screen(s, r, p.plane.space.top)
         if (r.x >= s.x && r.y >= s.y && r.x + r.w <= s.x + s.w && r.y + r.h <= s.y + s.h) || (to[0] == r.x && to[1] == r.y) { continue }
         // brought before: where it was first is what counts
@@ -366,27 +376,38 @@ fn Page.large_home(mut p: Page) {
     p.turn_to(back)
 }
 
-/// The desktop as the setting has it, flat or not, looked after after each turn of the loop.
+/// The desktop as the setting has it, flat or not, looked after after each turn of the loop. A change from one to
+/// the other once the desk has been seen is made as one movement (peek.blood).
 fn Page.flat_mind(mut p: Page, win: u64) needs { outside.Win, host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    // not before the window has said its size
+    let sized = !p.views.is_empty() && p.views[0].sized
     if !p.settings.flat() {
-        if p.plane.space.flat { p.flat_off() }
+        if p.plane.space.flat {
+            let before = p.swing_before()
+            p.flat_off()
+            if before is .Some(was) { p.swing_begin(was) }
+        }
+        if sized { p.minded = true }
         return
     }
-    // not before the window has said its size
-    if p.views.is_empty() || !p.views[0].sized { return }
+    if !sized { return }
     let all = p.settings.habit.screens_all
     p.plane.space.screens = p.pieces(win, all)
-    p.plane.space.top = p.top_bar()
+    // a leaned desktop has its bars away: what they keep free stays as it was
+    if !p.plane.space.flat || !(p.screen_away() || p.peeked()) { p.plane.space.top = p.top_bar() }
+    let before: Option<Unturned> = if p.plane.space.flat { .None } else { p.swing_before() }
     if !p.plane.space.flat { p.flat_on() }
     p.hold_views(win, all)
     p.large_home()
     p.keep_reachable()
+    p.minded = true
+    if before is .Some(was) { p.swing_begin(was) }
 }
 
 /// Alt and the key above Tab on a flat desktop: to the window used before this one, the view staying where it is,
 /// in place of the view drawn back (overview_view.blood). True when the event was that key.
 fn Page.flat_key(mut p: Page, ev: outside.Event) -> bool needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
-    if !p.held() || ev.kind != outside.KEY || ev.mods & outside.ALT == 0 || ev.mods & (outside.CTRL | outside.SUPER) != 0 || !is_overview_key(ev.key, ev.code) { return false }
+    if !p.level() || ev.kind != outside.KEY || ev.mods & outside.ALT == 0 || ev.mods & (outside.CTRL | outside.SUPER) != 0 || !is_overview_key(ev.key, ev.code) { return false }
     if ev.mods & outside.REPEAT != 0 { return true }
     let best = 0u32
     let at = 0u32
