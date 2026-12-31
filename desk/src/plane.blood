@@ -173,6 +173,11 @@ struct Plane {
     children: Vec<(u32, u32)> = []
     /// Slabs put back from filling a view whose app has not answered yet (large.blood).
     leaving: Vec<u32> = []
+    /// The pictures of a window that goes are to be held for its fading (moving.blood), and those that are.
+    keeps_gone: bool = false
+    /// Windows on their way to another size: how much wider and higher than itself each one's pictures are drawn.
+    stretched: Vec<(u32, f32, f32)> = []
+    gone_keys: Vec<u64> = []
     /// What the views but the one at hand do with windows (views.blood, `see_away`).
     away: Away = Away {}
     /// Heights are to be there at once, for what came back over a restart (noted.blood).
@@ -187,6 +192,8 @@ struct OfPlane {
     /// The desktop is shown (show_desktop.blood): the windows are out of sight, and the keys this view had are these
     /// (0: none had them).
     cleared: Option<u32> = .None
+    /// The one that fills this view is on its way back from off the screen: until it is there it is on the plane.
+    returning: bool = false
     flight: Option<Flight> = .None
     held: Vec<Layer> = []
     /// Something is stepped into (inside.blood): the desk's windows and trays have given way.
@@ -498,6 +505,7 @@ fn Plane.sync(mut pl: Plane, of: OfPlane, g: u64, near: [f32; 2], aspect: f32, i
     for buffer in refused { h.import_failed(buffer) }
     for key in of.held_keys() { keys.push(key) }
     for key in pl.away.held { keys.push(key) }
+    pl.hold_gone(g, shown, mut keys)
     engine.ffi.Shows.keep_only(g, keys)
     // what was replaced is read by no frame after this: the apps may have it back
     engine.ffi.Imports.settle(g)
@@ -675,8 +683,9 @@ fn Plane.quads(pl: Plane, of: OfPlane, far: Vec<u32>, m: [f32; 16], front: [f32;
         let oy = o.origin()[1] + o.off[1]
         // its pictures may be shown at their own size (sharp.blood)
         let fit = pl.fit(of, i, seen, w)
-        let mx = ox + 0.5 * slab.w.to_f32()
-        let my = oy + 0.5 * slab.h.to_f32()
+        let (gx, gy) = pl.stretch_of(slab.id)
+        let mx = ox + 0.5 * slab.w.to_f32() * gx
+        let my = oy + 0.5 * slab.h.to_f32() * gy
         let k = pl.shrunk_by(i)
         for own in slab.layers {
             let l = own.at_scale(k)
@@ -694,7 +703,7 @@ fn Plane.quads(pl: Plane, of: OfPlane, far: Vec<u32>, m: [f32; 16], front: [f32;
             let sy: [f32; 4] = [0.0; 4]
             let depths: [f32; 4] = [0.0; 4]
             for i in 0..4u64 {
-                let p = seen_at(seen, grown(mx, fit, ox + cx[i].to_f32()), grown(my, fit, oy + cy[i].to_f32()), w, h)
+                let p = seen_at(seen, grown(mx, fit, ox + cx[i].to_f32() * gx), grown(my, fit, oy + cy[i].to_f32() * gy), w, h)
                 sx[i] = p.1
                 sy[i] = p.2
                 depths[i] = p.0[3]
@@ -705,7 +714,7 @@ fn Plane.quads(pl: Plane, of: OfPlane, far: Vec<u32>, m: [f32; 16], front: [f32;
             // a leaning one asks as itself, and looks for shadows everywhere: it is low in one place and high in another
             let (sheet, group) = if i < on.len() { on[i] } else { (0u32, 0u32) }
             let how: [f32; 2] = [if exact { 1.0 } else { 0.0 }, (sheet + if o.tip != 0.0 { 128 * group } else { 0 }).to_f32()]
-            let lit = if o.tip != 0.0 && !casts.is_empty() { [x0, y0, x1, y1] } else { reached(casts, z, [x0, y0, x1, y1], at_corner.0, at_corner.1) }
+            let lit = if (o.tip != 0.0 || gx != 1.0 || gy != 1.0) && !casts.is_empty() { [x0, y0, x1, y1] } else { reached(casts, z, [x0, y0, x1, y1], at_corner.0, at_corner.1) }
             let xs: [i64; 4] = [x0, lit[0], lit[2], x1]
             let ys: [i64; 4] = [y0, lit[1], lit[3], y1]
             for row in 0..3u64 {
@@ -715,7 +724,7 @@ fn Plane.quads(pl: Plane, of: OfPlane, far: Vec<u32>, m: [f32; 16], front: [f32;
                     let py: [i64; 4] = [ys[row], ys[row], ys[row + 1], ys[row + 1]]
                     let first = verts.len().to_u32()
                     for i in [0u64, 1, 2, 0, 2, 3] {
-                        let p = seen_at(seen, grown(mx, fit, ox + px[i].to_f32()), grown(my, fit, oy + py[i].to_f32()), w, h)
+                        let p = seen_at(seen, grown(mx, fit, ox + px[i].to_f32() * gx), grown(my, fit, oy + py[i].to_f32() * gy), w, h)
                         let texel = l.texel(px[i], py[i], !exact)
                         // one mapping for all nine parts, so that they meet
                         let clip = if lies is .Some(lie) { at_pixel(p.0, lie, texel, w, h) } else { p.0 }
