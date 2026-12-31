@@ -1174,6 +1174,7 @@ they are a look's alone. Colours are `"#rrggbb"`: a set takes no alpha, and one 
 | `places_ms` | 0 | above 0: resting on the maximize key this long (up to 3000) opens the places (below) |
 | `places_leave_ms` | 400 | how long the places stay once the pointer has left them |
 | `screen_minimise` | 1 | 0: in full screen the minimise key is greyed and does nothing |
+| `info_maximize` | 0 | Get Info's maximize key, which does nothing: 0 none, 1 greyed, 2 in its colour (for a key that is a disc) |
 | `[title_bar] down_after_ms`, `down_ms`, `down_black` | 0, 0, 0 | the bars brought down in full screen: the rest at the top edge before they come, how long they slide (0: the look's time for a change), 1: the top bar is solid black then |
 | `[title_bar] double_click` | 0 | what a double click on a title bar does: 0 fill the view, 1 minimise, 2 nothing |
 | `[title_bar] icon`, `x` | 16, 0 | the app's icon: its width, and how far in from the window's corner it starts (0: beside the keys); the name follows it |
