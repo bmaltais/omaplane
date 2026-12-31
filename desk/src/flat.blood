@@ -7,7 +7,7 @@ namespace desk.app
 /// What a title bar keeps of itself on a screen, so that it can be taken hold of.
 const GRIP: f32 = 96.0
 
-/// A window brought onto a screen as the desktop was made flat: where it was and whether it floated, and where it
+/// A window or a thing brought onto a screen as the desktop was made flat: where it was and whether it floated, and where it
 /// was put. Until it is moved, what is written down for the next start is where it was (`Page.noted`), so the saved
 /// file has no word for this.
 @derive(Copy)
@@ -63,6 +63,12 @@ fn onto_screen(s: engine.geom.Rect, r: engine.geom.Rect, top: f32) -> [f32; 2] {
     let x = std.f32.max(std.f32.min(r.x, s.x + s.w - r.w), s.x)
     let y = std.f32.max(std.f32.min(r.y, s.y + s.h - r.h), s.y + top)
     [std.f32.round(x), std.f32.round(y)]
+}
+
+/// Whether the middle of `r` is on one of `screens`.
+fn on_a_screen(screens: [engine.geom.Rect], r: engine.geom.Rect) -> bool {
+    for s in screens { if s.has(r.cx(), r.cy()) { return true } }
+    false
 }
 
 /// The screen the point `x y` is on, else the nearest one; `screens` has one at least.
@@ -128,6 +134,21 @@ fn Plane.on_screen(pl: Plane, w: i64, h: i64, near: [f32; 2]) -> (i64, i64) {
     let s = pl.space.screens[screen_at_point(pl.space.screens, near[0], near[1])]
     let at = onto_screen(s, engine.geom.rect(near[0] - size.w * 0.5, near[1] - size.h * 0.5, size.w, size.h), pl.space.top)
     (at[0].to_i64() + desk.scene.RIM.to_i64(), at[1].to_i64() + pl.bar.to_i64())
+}
+
+/// Whether `o` is something other than a window, a tray or a tile: a thing or the console.
+fn Plane.stands_free(pl: Plane, o: space.Object) -> bool { !o.gone && !o.mat && !o.parked() && pl.slab_index(o.id).is_none() }
+
+/// The corner for `o`, a thing or the console, wholly on the screen of `near` and as near to it as others of its kind
+/// leave room. Windows do not count: it stands on them.
+fn Plane.thing_corner(pl: Plane, o: space.Object, near: [f32; 2]) -> [f32; 2] {
+    let r = o.outline()
+    let s = pl.space.screens[screen_at_point(pl.space.screens, near[0], near[1])]
+    let from = onto_screen(s, engine.geom.rect(near[0] - r.w * 0.5, near[1] - r.h * 0.5, r.w, r.h), pl.space.top)
+    let taken: Vec<engine.geom.Rect> = []
+    for other in pl.space.objects { if other.id != o.id && pl.stands_free(other) { taken.push(other.outline()) } }
+    let at = space.place.free(taken, r.w, r.h, 24.0, [from[0] + r.w * 0.5, from[1] + r.h * 0.5], 1.0)
+    onto_screen(s, engine.geom.rect(at.0.to_f32(), at.1.to_f32(), r.w, r.h), pl.space.top)
 }
 
 /// Moves window `id` so that its outline's corner is at `to`, what rides on it along.
@@ -198,15 +219,20 @@ fn Page.flat_on(mut p: Page) needs { host.wire.Wire, host.wire.Server, std.sys.F
         let o = p.plane.space.object(slab.id)
         let r = o.outline()
         if o.gone || o.parked() || p.v.of_plane.is_large(slab.id) { continue }
-        let on = false
-        for s in screens { on = on || s.has(r.cx(), r.cy()) }
-        if on { continue }
+        if on_a_screen(screens, r) { continue }
         let s = screens[screen_at_point(screens, r.cx(), r.cy())]
         let to = cascade(s, r.w, r.h, p.plane.space.top, p.plane.bar, last)
         p.plane.shift_to(slab.id, to)
         p.flat.brought.push(Brought { id: slab.id, from: o.at, floats: o.floats, to: p.plane.space.object(slab.id).at })
         last = .Some(to)
         p.redraw(slab.id)
+    }
+    for o in p.plane.space.objects.clone() {
+        let r = o.outline()
+        if !p.plane.stands_free(o) || on_a_screen(screens, r) { continue }
+        p.plane.shift_to(o.id, p.plane.thing_corner(o, [r.cx(), r.cy()]))
+        p.flat.brought.push(Brought { id: o.id, from: o.at, floats: o.floats, to: p.plane.space.object(o.id).at })
+        p.redraw(o.id)
     }
 }
 
@@ -271,6 +297,12 @@ fn Page.keep_reachable(mut p: Page) {
         let to = if moved.contains(id) { reach(screens, r, bar, top) } else { onto_screen(screens[screen_at_point(screens, r.cx(), r.cy())], r, top) }
         p.plane.shift_to(id, to)
         p.redraw(id)
+    }
+    for o in p.plane.space.objects.clone() {
+        let r = o.outline()
+        if !p.plane.stands_free(o) || on_a_screen(screens, r) { continue }
+        p.plane.shift_to(o.id, onto_screen(screens[screen_at_point(screens, r.cx(), r.cy())], r, top))
+        p.redraw(o.id)
     }
 }
 

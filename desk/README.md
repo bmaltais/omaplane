@@ -162,10 +162,11 @@ when the look changes.
   raises it and gives it the keys on the
   screen it is on, whichever screen that was asked on; a filled one goes back to a place on the screen it fills. `Alt` and the key above `Tab` goes to the window used before.
 - A new window opens wholly on the screen in use, stepped from the one used last there. A title bar stays in reach.
-- Switched on, windows on no screen are brought onto one; switched off, those not moved since go back, after a
+- A new thing opens on the screen in use too, on top of the windows there, and stays on a screen.
+- Switched on, windows and things on no screen are brought onto one; switched off, those not moved since go back, after a
   restart too, and the cameras look where they did (these are not kept over a restart).
 
-A look may say it, under `[desk]` (`../kit/src/hold.blood`); none shipped does:
+A look may say it, under `[desk]` (`../kit/src/hold.blood`); of those shipped Glass does:
 
 | value | |
 |---|---|
