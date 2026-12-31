@@ -338,6 +338,12 @@ part_ways() {
   settle
   normal "dragged off by its bar"
   shot dragged
+  click 1800 700
+  await "the desk has the keys" plane "keys= "
+  press -M ctrl -k z -m ctrl
+  sleep 1
+  settle
+  full 929 "undo of the drag off"
   mail_max Skylight
   # minimised and back by its icon it is maximised still, and a further window then comes over it
   press -M logo -k m -m logo
