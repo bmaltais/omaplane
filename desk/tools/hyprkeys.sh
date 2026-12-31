@@ -38,7 +38,7 @@ trap tidy EXIT
 printf '#!/bin/sh\nstty raw -echo\nexec cat >"%s"\n' "$typed" >"$dir/bin/listen"
 # one that omaplane starts has omaplane's display: it says "inside", and its terminal listens
 for name in omarchy-launch-terminal omarchy-launch-browser omarchy-launch-files omarchy-launch-editor \
-  omarchy-menu omarchy-hyprland-window-minimize mine; do
+  omarchy-menu omarchy-hyprland-window-minimize omarchy-voice mine; do
   cat >"$dir/bin/$name" <<SH
 #!/bin/sh
 case \${WAYLAND_DISPLAY-} in omaplane-*) where=inside ;; *) where=outside ;; esac
@@ -144,6 +144,8 @@ key space
 until_ "Super+Space elsewhere" said_ 'outside omarchy-menu'
 key m
 until_ "Super+M elsewhere" said_ 'outside omarchy-hyprland-window-minimize'
+key d
+until_ "Super+D elsewhere" said_ 'outside omarchy-voice'
 key w
 until_ "Super+W elsewhere did not close the window" eval '! kill -0 "$other" 2>/dev/null'
 kill -0 "$desk" || fail "omaplane ended"
