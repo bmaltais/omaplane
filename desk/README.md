@@ -197,6 +197,8 @@ icons are not pressed, and nothing is tiled by a drag. Said again, or `Esc` whil
 straight down" and "Go home"), it is straight above again, exactly as it was. A press does not go back. As it leans,
 windows grow as thick as the look's `[peek] thick` says (26 px; 0: as they are), throw the sun's shadows in place of
 their own, and the wallpaper lies on the desk; all by the tilt, so that straight above it is the flat desktop again.
+Past the edge of its picture the lying wallpaper is seen mirrored, softer the farther, by at most the look's `[peek] soft`
+px (120; 0: mirrored and sharp).
 `view.peek by=DEG` leans by so much, and leaned, further. On a desk that is not flat it is `lean`.
 
 **Tiling at the edges** (`src/tiling.blood`), as on a Mac. The setting "Tile at the edges" (`/`, then "tile"; or
@@ -831,6 +833,8 @@ draws it and moves it as it does any. Start it from the search (`/`, "glowing cu
   handle: just off its body a drag moves it, the wheel sizes it and a right click opens its menu;
 - wheel over it: size; click: next shape; `p` while pointing at it: pause;
 - `app.go`, `app.move`, `app.resize`, `app.close` work on it by its name (`thing.2`);
+- `thing.face NAME DEGREES` turns it about its upright axis, clockwise seen from above from as it stands (-180 to
+  180), so that it faces that way on the plane; `thing.turn` is the drag of its body instead;
 - settings ("Glowing cube", in the search, with undo): colour, brightness, reach, speed, shape, pause;
 - `lamp.set PART` gives a part of the page a lamp too (brightness 0 takes it away). Four parts have one at most,
   and eight lamps light at once.
@@ -1617,7 +1621,8 @@ The ground can show a wash of colour or a picture of your own in place of its on
   picture of yours, PNG or JPEG, type its path in the search (`~/Pictures/hills.jpg`) and press Enter. By
   hand: `look.Glass.wallpaper.show = Picture` and `look.Glass.wallpaper.file = PATH` in `settings.conf` while the desk is
   not running, or
-  `build/desk --do 'wallpaper.set PATH'`. It fills the screen, centred, never stretched; one that is missing or
+  `build/desk --do 'wallpaper.set PATH'`. It fills the screen, centred, never stretched, and always covers what is in view: where a turned or low view
+  sees no ground (past the horizon, or farther than is drawn), it is behind all. One that is missing or
   broken is said once and the plain ground is shown.
 - **A look brings one:** under `[day]` and `[night]` apart, `wallpaper = none`, `wash`, a picture, or a wash of its
   own (`NAME.toml`), a path being taken from the look's own folder. A wash's file must not lie in `looks/` itself,
@@ -2612,7 +2617,7 @@ said with its number before anything is drawn. The film ends where the last line
 |---|---|
 | any action of `--do` | `look 4`, `app.start foot`, `search`, `night`, `undo` ... |
 | `camera X Y ZOOM TILT TURN [HIGH]` | X Y: the point of the plane at the middle (home is `960 540 1 0 0`). A smooth curve through the keys, not stopping at them; it holds the last one |
-| `camera here`, `camera free` | a key where the desk's view then is; from here the desk's own flights go on. The first key after `free` takes the camera at once: make it `here` |
+| `camera here`, `camera free` | a key where the desk's view then is (on the way to it the key before holds); from `free` on the desk's own flights go on. The first key after `free` takes the camera at once: make it `here` |
 | `cut camera ...` | no way from the key before |
 | `focus X Y [HEIGHT]`, `focus NAME` `[for S]` | what stays sharp; until then the middle of the view |
 | `lens SIZE [for S]` | the lens's radius, px: 40 gentle, 100 strong, 0 all sharp |
@@ -2625,7 +2630,7 @@ said with its number before anything is drawn. The film ends where the last line
 | `type "TEXT" for S` | to whoever has the keyboard: click an app (or `app.go`) first, else the desk takes the letters |
 | `caption "TEXT" [for S]` | one line on a plate, low in the middle, 34 px, 3.5 s unless said; a later one takes its place |
 | `title "TEXT" [for S]` | the same without a plate, 120 px, in the middle |
-| `wait NAME...` | the film stands, its time too, until apps of these names are on the plane (30 s at most, then it ends) |
+| `wait NAME...` | the film stands, its time too, until apps of these names are on the plane (30 s at most, then it ends); with `--live` the script's time stands and the desk goes on |
 | `hide`, `hide header\|map\|dock` | the desk's header line (there only with `app.keys_line` on), the map and the dock (and the HUD's other parts), or one of the three |
 | `show`, `show header\|map\|dock` | what was hidden, again |
 
