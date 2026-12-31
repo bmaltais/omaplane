@@ -511,6 +511,12 @@ fn Page.dock_action(mut p: Page, verb: desk.act.Verb, c: desk.act.Call) -> desk.
             answer
         }
         .DockNew => p.dock_open_one(it)
+        .DockFiles => {
+            let file: str = p.entry_file(it.key)
+            if file.is_empty() { return desk.act.no("nothing is known of where ${it.name} is installed") }
+            let folder: str = std.path.parent(file) catch { std.NotFound => { return desk.act.no("there is no folder of $file") } }
+            p.perform(.AppStart, desk.act.call("app.start").word("what", "xdg-open ${shell_quoted(folder)}"))
+        }
         .DockKeep => {
             let was = p.pins.order.clone()
             p.pins.order.keep(it, c.is_on("on") ?? !it.kept, p.pins.order.kept.len())
@@ -610,14 +616,18 @@ fn Page.tray_menu(mut p: Page, move it: desk.dock.Item, key: str, how: WinRows, 
     let group: u32 = if rows.is_empty() { 0u32 } else { rows[rows.len() - 1].group + 1 }
     if it.open.is_empty() { rows.push(desk.scene.row(group, "Open", desk.act.call("apps.press").word("app", key))) }
     if !it.open.is_empty() && !it.start.is_empty() { rows.push(desk.scene.row(group, "New window", desk.act.call("apps.new").word("app", it.key))) }
+    // the bar's file may name rows of its own here, in place of the one that keeps (the Mac's Options)
+    let options = if choose { [] } else { p.dock_rows("options", .Some(it.clone()), group + 1) }
+    let named = !options.is_empty()
+    for r in options { rows.push(r.clone()) }
     // a tray is no app to keep
-    if !choose && (it.kept || !it.start.is_empty()) {
+    if !named && !choose && (it.kept || !it.start.is_empty()) {
         let words: str = if it.kept { "Remove from dock" } else { "Keep in dock" }
         rows.push(desk.scene.row(group, words, desk.act.call("apps.keep").word("app", it.key).flag("on", !it.kept)))
     }
     if flat && !choose && !it.open.is_empty() {
-        rows.push(desk.scene.row(group + 1, "Show all windows", desk.act.call("apps.front").word("app", it.key)))
-        rows.push(desk.scene.row(group + 1, "Quit", desk.act.call("apps.quit").word("app", it.key)))
+        rows.push(desk.scene.row(group + 2, "Show all windows", desk.act.call("apps.front").word("app", it.key)))
+        rows.push(desk.scene.row(group + 2, "Quit", desk.act.call("apps.quit").word("app", it.key)))
     }
     let (_, down) = kit.tab.side(place)
     p.menu_show("dock", it.name, move rows, x, if down < 0.0 { panel.y + panel.h + 4.0 } else { panel.y - 4.0 })
@@ -983,30 +993,47 @@ fn Page.dock_option(mut p: Page, c: desk.act.Call) -> desk.act.Answer needs { st
     p.set_to("app.minimise_effect", if to == "scale" { 1.0 } else { 0.0 })
 }
 
-/// The rows of the dock's own menu; none: its file names none. In a row's words `{a/b}` is `a` while the choice
-/// is off and `b` while it is on, and `head / name` puts `name` in the list under `head`.
-fn Page.dock_rows(p: Page) -> Vec<desk.scene.MenuRow> {
+/// The file an app is installed by (its desktop entry); "": none is known.
+fn Page.entry_file(p: Page, key: str) -> str {
+    if p.plane.launchers.is_empty() { return "" }
+    let .Some(i) = p.plane.launchers[0].place(key) else { return "" }
+    p.plane.launchers[0].apps[i].file.clone()
+}
+
+/// The rows the bar's file says under `said`: `menu`, the dock's own, and `options`, those of an icon's menu,
+/// where `{app}` is `it`'s. None: its file names none. In a row's words `{a/b}` is `a` while the choice is off and
+/// `b` while it is on, and `head / name` puts `name` in the list under `head`.
+fn Page.dock_rows(p: Page, said: str, it: Option<desk.dock.Item>, group: u32) -> Vec<desk.scene.MenuRow> {
     let rows: Vec<desk.scene.MenuRow> = []
-    let .Some(text) = p.dock_says("menu") else { return rows }
+    let .Some(text) = p.dock_says(said) else { return rows }
     let lines = try { kit.bars.menu(text, "")? } catch { kit.sets.Bad { .. } => [] }
     let table = desk.act.actions()
     for line in lines {
-        let .Ok(call) = desk.act.parse(table.view_of(), line.line) else { continue }
+        let .Ok(parsed) = desk.act.parse(table.view_of(), line.line) else { continue }
+        let call = if it is .Some(of) { desk.act.filled(parsed.clone(), "{app}", of.key) } else { parsed.clone() }
         let on: Option<bool> = .None
+        // of several choices, the one that is so has its mark, and so has a kept app's "keep"
+        let marked = false
         if call.name == "dock.option" {
             on = p.dock_option_on(call.text("what") ?? "", call.text("to") ?? "")
             if on is .None { continue }
+            marked = call.text("to").is_some() && (on ?? false)
+        } else if call.name == "apps.keep" {
+            // one that cannot be opened again is not kept
+            if it is .Some(of) && !of.kept && of.start.is_empty() { continue }
+            marked = it is .Some(of) && of.kept
+        } else if call.name == "apps.files" {
+            if it is .Some(of) && p.entry_file(of.key).is_empty() { continue }
         }
         let words = desk.dock.said_when(line.words, on ?? false)
         let (head, name) = desk.dock.under_head(words)
-        let made = desk.scene.row(line.group, name, call.clone())
-        // of several, the one that is so has its mark
-        made.mark = call.text("to").is_some() && (on ?? false)
+        let made = desk.scene.row(line.group + group, name, call.clone())
+        made.mark = marked
         if head.is_empty() {
             rows.push(move made)
             continue
         }
-        if rows.is_empty() || rows[rows.len() - 1].name != head { rows.push(desk.scene.under(line.group, head, [])) }
+        if rows.is_empty() || rows[rows.len() - 1].name != head { rows.push(desk.scene.under(line.group + group, head, [])) }
         rows[rows.len() - 1].sub.push(move made)
     }
     rows
