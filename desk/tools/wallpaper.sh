@@ -95,7 +95,7 @@ part_live() {
   start_desk
   press / -s 300 "wallpaper zebra" -s 300 -k Return -s 300 -k Escape
   until_same bands "the wallpaper picked by name" named
-  grep -qx 'wallpaper.file = wallpapers/zebra.png' "$own/settings.conf" || fail "the choice is not kept by its name"
+  grep -qx 'look\.[A-Za-z]*\.wallpaper.file = wallpapers/zebra.png' "$own/settings.conf" || fail "the choice is not kept by its name"
 
   # at rest nothing is drawn, with a wallpaper up
   stop

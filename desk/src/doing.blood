@@ -284,7 +284,7 @@ fn Page.for_app(mut p: Page, id: u32, verb: desk.act.Verb, c: desk.act.Call) -> 
             if o.parked() { return desk.act.no("it is parked (app.park)") }
             if o.stands { return p.size_thing(id, c.number("width") ?? 0.0) }
             let .Some(i) = slab else { return desk.act.no(no_window) }
-            p.size_app(i, (c.number("width") ?? 0.0).to_i64(), (c.number("height") ?? 0.0).to_i64(), c.is_on("from_left") ?? false, c.is_on("from_top") ?? false)
+            p.size_app(i, (c.number("width") ?? 0.0).to_i64(), (c.number("height") ?? 0.0).to_i64(), [c.is_on("from_left") ?? false, c.is_on("from_top") ?? false])
         }
         .AppMaximize | .AppArrange => {
             if verb == .AppMaximize && p.plane.thing_index(id) is .Some(_) { return p.enter(id, c.is_on("on")) }
@@ -330,6 +330,16 @@ fn Page.act(mut p: Page, asked: desk.act.Call) -> desk.act.Answer needs { host.w
 /// A checked call.
 fn Page.perform(mut p: Page, verb: desk.act.Verb, c: desk.act.Call) -> desk.act.Answer needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
     if p.for_coming(verb, c) is .Some(answer) { return answer }
+    // a leaned desktop goes back to straight above for what asks for the view as a whole
+    if p.v.sideways.is_some() && (verb == .ViewStraight || verb == .ViewHome || verb == .ViewAll || verb == .ViewBack || (verb == .Lean && c.number("by") is .None)) {
+        if verb == .ViewHome { p.take_keys() }
+        p.view_peek_end()
+        return desk.act.done()
+    }
+    if p.v.sideways.is_some() && (verb == .ViewWindows || verb == .ViewDesktop) {
+        p.view_peek_end()
+        p.swing_end()
+    }
     match verb {
         .AppStart => {
             let what: str = c.text("what") ?? ""
@@ -381,6 +391,7 @@ fn Page.perform(mut p: Page, verb: desk.act.Verb, c: desk.act.Call) -> desk.act.
             p.pan(c.number("right") ?? 0.0, c.number("down") ?? 0.0)
             desk.act.done()
         }
+        .ViewPeek => p.view_peek(c.number("by"))
         .Lean => {
             let to = p.v.camera.to
             if c.number("by") is .Some(by) {
@@ -409,10 +420,19 @@ fn Page.perform(mut p: Page, verb: desk.act.Verb, c: desk.act.Call) -> desk.act.
             desk.act.done()
         }
         .Look => p.take_look(c.text("which") ?? "")
+        .LookSwitch => p.look_switch(c.text("name") ?? "", c.is_on("on"))
         .Settings => p.open_settings(p.page_of(c.text("page") ?? ""))
         .LookReset | .SettingsReset => {
             let changed = if verb == .LookReset { p.settings.home() } else { p.settings.reset_all() }
             if changed {
+                p.follow()
+                undoable()
+            } else {
+                desk.act.done()
+            }
+        }
+        .LookOwn => {
+            if p.settings.own_values(c.text("name") ?? "", c.is_on("back") == .Some(true)) {
                 p.follow()
                 undoable()
             } else {
@@ -554,6 +574,28 @@ fn Page.perform(mut p: Page, verb: desk.act.Verb, c: desk.act.Call) -> desk.act.
         .SoundInput => p.sound_use(1, c.text("name") ?? "")
     }
 }
+
+/// How long the word of a switch stands, ns.
+const SWITCH_SAID_FOR: u64 = 1600000000
+
+/// `look.switch NAME [on|off]`.
+fn Page.look_switch(mut p: Page, word: str, asked: Option<bool>) -> desk.act.Answer needs { std.sys.Fs } {
+    let turned = p.settings.flip(word, asked)
+    if !turned.said.is_empty() { p.say_briefly(turned.said) }
+    if !turned.why.is_empty() { return desk.act.no(turned.why) }
+    if !turned.changed { return desk.act.done() }
+    p.follow()
+    undoable()
+}
+
+/// Says `what` for a moment, in a plate at the foot of the screen (tips.blood draws it).
+fn Page.say_briefly(mut p: Page, what: str) {
+    p.v.tips.said = what.clone()
+    p.v.tips.said_until = std.perf.now_ns() + SWITCH_SAID_FOR
+}
+
+/// When that goes; 0: none is up.
+fn Page.said_due(p: Page) -> u64 { if p.v.tips.said.is_empty() { 0 } else { p.v.tips.said_until } }
 
 fn Page.take_look(mut p: Page, which: str) -> desk.act.Answer needs { std.sys.Fs } {
     p.settings.note = ""
@@ -724,21 +766,3 @@ fn Page.move_app(mut p: Page, id: u32, c: desk.act.Call) -> desk.act.Answer {
     answer
 }
 
-/// Asks the app for another size; the edges not said to stay are the right and bottom ones.
-priv fn Page.size_app(mut p: Page, i: u64, w: i64, h: i64, from_left: bool, from_top: bool) -> desk.act.Answer needs { host.wire.Wire, host.wire.Server } {
-    let s = p.plane.slabs[i].clone()
-    if s.win == 0 { return desk.act.no("it has no window yet") }
-    if p.v.of_plane.is_large(s.id) { return desk.act.no("it fills the view: put it back first (app.maximize)") }
-    if p.plane.maxed(s.id) { return desk.act.no("it is maximised: put it back first (app.maximize)") }
-    let at = p.plane.space.corner(s.id)
-    let right = s.right ?? at.0 + s.w
-    let bottom = s.bottom ?? at.1 + s.h
-    if p.plane.overlaps(s.id, if from_left { right - w } else { at.0 }, if from_top { bottom - h } else { at.1 }, w, h) {
-        return desk.act.no("there is no room for that size: the desk or another app is in the way")
-    }
-    p.plane.slabs[i].right = if from_left { .Some(right) } else { .None }
-    p.plane.slabs[i].bottom = if from_top { .Some(bottom) } else { .None }
-    p.plane.slabs[i].asked = .Some(Asked { w, h, at: p.now() })
-    p.plane.command(.Resize { win: s.win, w: w.to_u64().to_u32(), h: h.to_u64().to_u32() })
-    p.answer(s.id)
-}
