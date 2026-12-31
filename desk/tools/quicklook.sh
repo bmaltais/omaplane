@@ -193,6 +193,7 @@ key space
 says "and closed at once" '^quick: open false going false'
 [ ! -e "$D/ran-it" ] && [ ! -e "ran-it" ] || fail "a file was run"
 kill -0 "$desk" 2>/dev/null || fail "the desk ended"
+for left in "$XDG_RUNTIME_DIR"/omaplane-quick-*; do [ ! -e "$left" ] || fail "a page's folder was left behind"; done
 grep -iE 'panic|error' "$out/desk.log" | head -3
 if [ "$failed" = 0 ]; then echo "quicklook: ok, pictures in $out"; else echo "quicklook: FAILED, pictures and log in $out"; fi
 exit "$failed"

@@ -19,6 +19,14 @@ const QUICK_COUNTED: u64 = 100000
 /// The window opens with what it knows when the reading takes longer than this, ns.
 const QUICK_WAIT_NS: u64 = 150000000
 const PAGE_MAKER: str = "/usr/bin/pdftoppm"
+/// A PDF may be a stranger's, so its page is made in a box (bubblewrap): it sees the system's programs, this one
+/// file and an empty folder for the page, no network and nothing of the person's; with bounds on its memory and
+/// on what it writes. Without the box there is no page.
+const PAGE_BOX: str = "/usr/bin/bwrap"
+const PAGE_BOUNDS: str = "/usr/bin/prlimit"
+const PAGE_MEMORY: u64 = 2147483648
+/// The largest drawing that is read, bytes.
+const QUICK_DRAWING: u64 = 8388608
 const PAGE_NS: u64 = 10000000000
 /// A look's values where it says none (`[desk]`): the movement's ms, the screen's share the window may take (%),
 /// and how wide a text is shown.
@@ -179,7 +187,7 @@ fn quick_look_at(job: QuickJob) -> QuickRead needs { QuickFile, std.sys.Fs, engi
             out.w = made.1
             out.h = made.2
         }
-    } else if low.ends_with(".svg") {
+    } else if low.ends_with(".svg") && st.len <= QUICK_DRAWING {
         // drawn by the desk's reader of icons, which is given no address to fetch anything from
         let side = std.num.min(std.num.min(job.w, job.h), 512u32)
         let drawn = engine.ffi.icon_picture(job.path, side)
@@ -270,9 +278,11 @@ fn Page.quick_stop(mut p: Page) needs { desk.ffi.Proc, launch.Posix, std.sys.Fs 
     p.quick_tidy()
 }
 
-fn Page.quick_tidy(mut p: Page) needs { std.sys.Fs } {
+fn Page.quick_tidy(mut p: Page) needs { desk.ffi.Proc, std.sys.Fs } {
     let at = std.mem.take(mut p.desktop.files.quick.page_at)
-    if !at.is_empty() { let _ = tidied("$at.png") }
+    if at.is_empty() { return }
+    let _ = tidied("$at/page.png")
+    let _ = desk.ffi.Proc.rmdir(c_path(at))
 }
 
 /// The key of Quick Look: closes what is open, else shows the first of the chosen.
@@ -417,19 +427,30 @@ fn Page.quick_upload(mut p: Page, g: u64) needs { engine.ffi.Shows } {
     p.quick_layer()
 }
 
-/// The making of a PDF's first page, into a file of our own in the session's folder.
+/// The program that makes the first page of the PDF at `path` into the folder `out`, in its box.
+fn page_argv(path: str, out: str, side: u32) -> Vec<str> {
+    [PAGE_BOUNDS.clone(), "--as=$PAGE_MEMORY", "--fsize=$QUICK_FILE", "--core=0", PAGE_BOX.clone(),
+        "--unshare-all", "--die-with-parent", "--new-session", "--clearenv", "--cap-drop", "ALL",
+        "--ro-bind", "/usr", "/usr", "--symlink", "usr/lib", "/lib", "--symlink", "usr/lib", "/lib64", "--ro-bind-try", "/etc/fonts", "/etc/fonts",
+        "--ro-bind-try", "/var/cache/fontconfig", "/var/cache/fontconfig",
+        "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp", "--ro-bind", path.clone(), "/in.pdf", "--bind", out.clone(), "/out",
+        "--", PAGE_MAKER.clone(), "-f", "1", "-l", "1", "-singlefile", "-png", "-scale-to", "$side", "/in.pdf", "/out/page"]
+}
+
+/// The making of a PDF's first page, into a folder of our own in the session's.
 fn Page.quick_page(mut p: Page) needs { desk.ffi.Proc, launch.Posix, std.sys.Env, std.sys.Fs } {
     let runtime: str = std.sys.Env.var("XDG_RUNTIME_DIR") ?? ""
-    if !runtime.starts_with("/") || !there(PAGE_MAKER) { return }
+    if !runtime.starts_with("/") || !there(PAGE_MAKER) || !there(PAGE_BOX) || !there(PAGE_BOUNDS) { return }
     let at = "$runtime/omaplane-quick-${std.perf.now_ns()}"
+    if !make_new(at, 448u32) { return }
     let side = std.f32.min(p.quick_most().1, 1400.0).to_u32()
-    let argv: Vec<str> = [PAGE_MAKER.clone(), "-f", "1", "-l", "1", "-singlefile", "-png", "-scale-to", "$side", "--", p.desktop.files.quick.path.clone(), at.clone()]
-    match job_start(PAGE_MAKER.clone(), move argv, [], PAGE_NS, false) {
+    let argv = page_argv(p.desktop.files.quick.path, at, side)
+    match job_start(PAGE_BOUNDS.clone(), move argv, [], PAGE_NS, false) {
         .Ok(job) => {
             p.desktop.files.quick.page = .Some(move job)
             p.desktop.files.quick.page_at = at
         }
-        .Err(_) => {}
+        .Err(_) => { let _ = desk.ffi.Proc.rmdir(c_path(at)) }
     }
 }
 
@@ -508,7 +529,7 @@ fn Page.quick_turn(mut p: Page, jobs: std.sync.Channel<QuickJob>, done: std.sync
                 if ended.end == .Fine {
                     let most = p.quick_most()
                     p.desktop.files.quick.asked = std.perf.now_ns()
-                    let _ = jobs.try_send(QuickJob { serial: p.desktop.files.quick.serial, path: "${p.desktop.files.quick.page_at}.png", w: most.0.to_u32(), h: most.1.to_u32(), back: 255, page: true })
+                    let _ = jobs.try_send(QuickJob { serial: p.desktop.files.quick.serial, path: "${p.desktop.files.quick.page_at}/page.png", w: most.0.to_u32(), h: most.1.to_u32(), back: 255, page: true })
                 } else {
                     p.quick_tidy()
                 }
