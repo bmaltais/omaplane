@@ -30,13 +30,17 @@ const ALL_TEXTS: str = "tip"
 
 /// The names a formula may ask for beside the bar's own settings: what is round it, and the words of choices.
 const AROUND: str = "screen.w screen.h look.radius look.corners clock.hours clock.seconds tab column"
+/// What `menu` says where it is that of the window of the app in use.
+pub const APP_MENU: str = "{app.menu}"
+/// How light the ground is behind a bar, 0 to 255: only its `shade` and `veil` may ask.
+const BEHIND: str = "behind"
 const WORDS: str = "yes no start middle end top_left top top_right left right bottom_left bottom bottom_right"
 
 @derive(Copy, std.Eq)
 pub enum Kind { Bar, Apps, Words, Key, Line, Space }
 
 /// Whether the code draws such a section: the others are read, checked and kept.
-pub fn Kind.drawn(k: Kind) -> bool { k == .Bar || k == .Apps }
+pub fn Kind.drawn(k: Kind) -> bool { k != .Line }
 
 fn kind_of(name: str) -> Option<Kind> {
     if name == "apps" { .Some(.Apps) } else if name == "words" { .Some(.Words) } else if name == "key" { .Some(.Key) } else if name == "line" { .Some(.Line) } else if name == "space" { .Some(.Space) } else { .None }
@@ -45,10 +49,10 @@ fn kind_of(name: str) -> Option<Kind> {
 /// The numbers, texts and names a section of each kind takes beside those of all.
 fn names(k: Kind) -> (str, str, str) {
     match k {
-        .Bar => ("stays order middle full tall wide margin padding radius room", "title words", "glass")
+        .Bar => ("stays order middle full tall wide margin padding radius room padding_end drop capsule capsule_pad capsule_light capsule_dark white_under shade shade_from shade_to veil veil_from veil_to", "title words", "glass")
         .Apps => ("at shown icon plate tile dot badge split label label_gap label_solid grow_to grow_reach bounce minimise", "", "")
-        .Words => ("at shown size weight wide", "say under", "ink")
-        .Key => ("at shown icon plate", "sign strokes say lit", "")
+        .Words => ("at shown size weight wide", "say under else menu else_menu", "ink")
+        .Key => ("at shown icon plate size stroke wide", "sign strokes say lit menu", "")
         .Line => ("at shown wide", "", "")
         .Space => ("at shown wide rest", "", "")
     }
@@ -310,11 +314,17 @@ fn said_as(v: Raw, want: Want, sets: Vec<Setting>) -> Said fails { kit.sets.Bad 
             }
             for name in f.names() {
                 if name == ICON && (v.key == "grow_to" || v.key == "grow_reach") { continue }
+                if name == BEHIND && (v.key == "shade" || v.key == "veil") { continue }
                 if !listed(AROUND, name, " ") && constant(name).is_none() && !sets.any({ s => s.name == name }) { fail bad("${v.at}: ${v.key}: nothing is called '$name'") }
             }
             .Number(f)
         }
-        .Text => .Text(v.value.clone())
+        .Text => {
+            // what is written in a form of its own is held against it now, not when it is drawn
+            if (v.key == "menu" && v.value != APP_MENU) || v.key == "else_menu" { let _ = menu(v.value, v.at)? }
+            if v.key == "strokes" { let _ = kit.pages.strokes(Raw { key: v.key.clone(), value: v.value.clone(), at: v.at.clone() })? }
+            .Text(v.value.clone())
+        }
         .Name => {
             if v.value.is_empty() || std.text.split(v.value, " ").len() != 1 { fail bad("${v.at}: ${v.key} is one name: ${v.value}") }
             .Text(v.value.clone())
@@ -400,14 +410,14 @@ pub fn Bar.read(layers: Vec<Layer>, mut said: Vec<str>) -> Bar fails { kit.sets.
 /// 1 while seconds show; `tab`: 1 while the bar lies as a tab; `column`: 1 at the left or right; `icon`: the
 /// side of an app's picture at rest.
 @derive(Copy)
-pub struct Around { screen_w: f32, screen_h: f32, look_radius: f32, look_corners: f32, clock_hours: f32 = 0.0, clock_seconds: f32 = 0.0, tab: f32 = 0.0, column: f32 = 0.0, icon: f32 = 0.0 }
+pub struct Around { screen_w: f32, screen_h: f32, look_radius: f32, look_corners: f32, clock_hours: f32 = 0.0, clock_seconds: f32 = 0.0, tab: f32 = 0.0, column: f32 = 0.0, icon: f32 = 0.0, behind: f32 = 0.0 }
 
 pub fn Around.of(look: kit.look.Look, screen_w: f32, screen_h: f32) -> Around {
     Around { screen_w, screen_h, look_radius: look.parts.panel_radius, look_corners: look.corners }
 }
 
 fn Around.value(a: Around, name: str) -> Option<f32> {
-    if name == "screen.w" { .Some(a.screen_w) } else if name == "screen.h" { .Some(a.screen_h) } else if name == "look.radius" { .Some(a.look_radius) } else if name == "look.corners" { .Some(a.look_corners) } else if name == "clock.hours" { .Some(a.clock_hours) } else if name == "clock.seconds" { .Some(a.clock_seconds) } else if name == "tab" { .Some(a.tab) } else if name == "column" { .Some(a.column) } else if name == ICON { .Some(a.icon) } else { constant(name) }
+    if name == "screen.w" { .Some(a.screen_w) } else if name == "screen.h" { .Some(a.screen_h) } else if name == "look.radius" { .Some(a.look_radius) } else if name == "look.corners" { .Some(a.look_corners) } else if name == "clock.hours" { .Some(a.clock_hours) } else if name == "clock.seconds" { .Some(a.clock_seconds) } else if name == "tab" { .Some(a.tab) } else if name == "column" { .Some(a.column) } else if name == ICON { .Some(a.icon) } else if name == BEHIND { .Some(a.behind) } else { constant(name) }
 }
 
 pub fn Bar.setting(b: Bar, name: str) -> Option<Setting> {
@@ -440,7 +450,7 @@ pub fn Bar.number(b: Bar, p: Piece, key: str, id: str, person: Map<str, f32>, ar
 }
 
 /// `Bar.number` kept from `least` to `most`, or `other` where the section says none.
-fn Bar.kept(b: Bar, p: Piece, key: str, id: str, person: Map<str, f32>, around: Around, range: (f32, f32), other: f32) -> f32 fails { kit.sets.Bad } {
+pub fn Bar.kept(b: Bar, p: Piece, key: str, id: str, person: Map<str, f32>, around: Around, range: (f32, f32), other: f32) -> f32 fails { kit.sets.Bad } {
     let v = b.number(p, key, id, person, around)?
     if v is .Some(n) { std.f32.clamp(n, range.0, range.1) } else { other }
 }
