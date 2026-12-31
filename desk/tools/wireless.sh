@@ -280,7 +280,7 @@ key 'Wr0ng-se'
 key 'cret'
 quiet
 shot wifi-password
-key -k Return
+press "set:do:1:$(net other 4)/secret"
 until_ "the wrong one is said by its kind" 1 shows "$(net other 4)" 'under <Wrong password>'
 until_ "what the failed join made is deleted" 1 asked 'nmcli --wait 30 connection delete uuid 00000000-0000-0000-0000-000000000004'
 until_ "the list is read again" 1 shows "$(net other 4)" 'says <Flat 4: "up">'
@@ -321,6 +321,17 @@ key 'abc'
 key -k Escape
 until_ "Esc closes it" 0 shows "$(net other 5)/secret" secret
 press "set:net:$(net other 5)"
+until_ "a field" 1 shows "$(net other 5)/secret" secret
+press "set:do:0:$(net other 5)/secret"
+until_ "Cancel closes it" 0 shows "$(net other 5)/secret" secret
+# the search opened over it: the field goes, so that the letters are the search's
+press "set:net:$(net other 5)"
+until_ "a field" 1 shows "$(net other 5)/secret" secret
+click 1723 14
+until_ "gone under the search" 0 shows "$(net other 5)/secret" secret
+key -k Escape
+sleep 0.6
+press "set:net:$(net other 5)"
 until_ "a field again" 1 shows "$(net other 5)/secret" secret
 go bluetooth
 go wifi
@@ -337,7 +348,7 @@ for _ in $(seq 20); do point "wheel -1"; done
 sleep 0.6
 press set:key:wifi.refresh
 until_ "Refresh asks for the list" $((n + 1)) lists
-[ "$(asked 'nmcli -t -f IN-USE,BSSID,SIGNAL,SECURITY,SSID device wifi list --rescan yes')" = 1 ] || fail "no forced scan on Refresh"
+[ "$(grep -c -- '--rescan yes$' "$state/calls")" = 1 ] || fail "no forced scan on Refresh"
 for _ in $(seq 30); do point "wheel 1"; done
 sleep 0.8
 
