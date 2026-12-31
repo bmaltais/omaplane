@@ -359,6 +359,18 @@ had them. The dock, the tabs, things that stand and groups' trays stay; the cons
   16 wide, and a press on the frame or on one of those strips brings them back. Without the movement they go and come
   at once. Off a flat desktop it takes the windows only, at once. Not on the board, nor from inside a thing.
 
+### Switching with a pane of cards
+
+A look with `[switch] cards = 1` (Skylight) switches when `Alt` is let go of, not at the key: while it is held, a
+pane in the middle of the screen shows a live card for each window of the desk, the last used first, with its sign
+and title, the chosen one ringed. The key above `Tab` again goes on, with `Shift` back, the arrows too. Letting go
+goes there (a minimised window comes back), `Esc` or a press beside the pane leaves all as it was, a press on a card
+goes to it. The pane comes after `after` ms (150), so that a tap only switches. The cards are Snap Assist's (`[snap]`:
+`card_*`, `assist_*`) with a picture `high` and `pad` round them; more windows than fit a row shrink to `least` of
+their size and then wrap into rows; `margin` is left to the screen's edges. The places are `kit.look.Switch.lay`
+(`kit/src/snap_tests.blood`), the walk `src/switcher.blood` (`switcher_tests.blood`), the window check
+`tools/taskbar.sh`. A bar's key with `click = view.windows` (Skylight's after Start) opens "All windows" and leaves it.
+
 ### All windows
 
 Every window of a flat desktop at once, none covering another, as the Mac's Mission Control: `view.windows [on|off]`.
@@ -377,7 +389,8 @@ Every window of a flat desktop at once, none covering another, as the Mac's Miss
 
 The look's `[overview]` says: `ms` out and back (none with reduced movement), by the look's curve; `gap` between
 windows and `margin` to the screen's edges (16, 24); `names = 1`, every window named at once; `icons = 1`, the
-desktop's icons stay; `pill`, `ring`, `ring_out` and `dock` as under "Drawn back". The arranging is a pure function
+desktop's icons stay; `head`, a card's head this high over each window with its sign and name, in place of the pill
+(Skylight: 40); `pill`, `ring`, `ring_out` and `dock` as under "Drawn back". The arranging is a pure function
 (`src/spread.blood`, `spread_tests.blood`), the view `src/spread_view.blood`, the window check `tools/windows.sh`.
 
 ## Drawing: Everyday or Movie
@@ -1202,6 +1215,20 @@ months beside it, the days' names and six weeks, today in a round mark (`width`,
 `row`, `mark`, `size`, `padding`, `foot`; `inset`, `drop`, `radius`). The keys, the wheel, the week numbers and the
 first day of the week are the clock's. `tools/taskbar.sh` tries both panes.
 
+**The notices over it.** Where the month's file says `notices` (the head's words; Skylight: "Notifications"), a second
+plate stands `notices_gap` over the month, as wide, and comes and goes with it. They are Notification Center's notices
+with its rules (below): Omarchy's two files, only read and only while the pane is open; cleared here only; nothing of
+a notice is run, and a press on a card brings forward the windows of its app, if it is open. An app's icon and name,
+then a card for each notice (the time it came, title, words), the newest app first. "Clear all" (`clear`) stands in
+the head, and a key on a card's corner while it is pointed at clears that one. With none the pane is the head and
+`none`, as low as that; with some it is as high as the room over the month (`notices_fill = 0`: as high as they are),
+and the wheel over it moves one notice at a time where they are more than fit. A key with the sign `bell` (`bell_on`
+when on) shows and switches Omarchy's do not disturb, the setting of the Control Centre's tile; where the computer
+has none, or the file says no `bell`, there is no key. `notice_name`, `notice_in`, `notice_time`, `line`, `lines`,
+`pad`, `corner`, `icon` are the cards' sizes. Under a bar of the top edge there is no such pane. The taskbar's clock
+says nothing of new notices: nothing remembers what was seen, and the files are not read while it is closed.
+`tools/notices.sh` tries it.
+
 ### The AI models as a pane
 
 A look that names a file for it (`[bars] models`, Skylight: `looks/bars/skylight-models.toml`) has a bar's key for the
@@ -1233,7 +1260,7 @@ next turn of the desk (at the latest when the minute turns).
 
 `[bar]` holds its sizes, words, colours and the time it takes; `[calendar]`, `[clock]`, `[load]` and `[battery]` are
 the widgets (`piece = round`: small, two beside each other; `wide`: a row, `tall` high), in that order.
-`tools/notices.sh` tries it with a made-up home and made-up notices.
+`tools/notices.sh` tries it, and the pane over Skylight's month, with a made-up home and made-up notices.
 
 ## Settings pages
 
@@ -1313,7 +1340,7 @@ for On or Off; `switch_round = 1`: the knob is a disc, and off is an outline. Th
 - `ID` is a setting's id (`dock.size`, `app.night`), `app.look` (the look), `group.NAME` (every setting of that
   group that no row names; of two such rows the nearer group has a setting), `page.NAME` (a link to a page) or a row
   of the desk's own: `mixer.output mixer.volume mixer.mute mixer.input mixer.input_volume mixer.input_mute
-  wallpaper.pictures wifi.current wifi.known wifi.other wifi.refresh bluetooth.devices bluetooth.pair` (the last six:
+  wallpaper.pictures wifi.current wifi.known wifi.other wifi.refresh bluetooth.devices bluetooth.nearby` (the last six:
   "Wi-Fi and Bluetooth", below).
 - Shown as `switch slider list radio dots pictures status`; not said, or a way the kind of setting cannot be shown
   in: by its kind. `radio` and `pictures` are not drawn yet and show as the kind does.
@@ -1366,11 +1393,30 @@ its rows out. Their switches are the Control Centre's (`omarchy.wifi`, `omarchy.
 
 - **Wi-Fi**: the network in use, the saved ones in reach, and the others, each with its strength and a lock if it has
   one. A press joins a saved or an open one. A locked one opens a password field under it. **Forget** asks first.
-- **Bluetooth**: the devices paired, a press connects or disconnects, **Forget** asks first. A new device is paired
-  in Omarchy's own panel (**Open…**).
+- **Bluetooth**: the devices paired (a press connects or disconnects, **Forget** asks first) and, while Bluetooth is
+  on, **Nearby Devices**: the others that say a name, in the order found. A press on **Connect** pairs, trusts and
+  connects.
 
 Networks are listed when the Wi-Fi page opens, after a change made on it, and by **Refresh** (which scans again);
 never by a timer, never for another page. Undo, "put back" and the reset never switch, join, leave or forget.
+
+**Devices near by** are searched for only while the Bluetooth page is seen (`bluetoothctl --timeout 30 scan on`,
+started again when its time is up) and read every 2 s; the window is drawn only when the list differs. The search is
+ended when the page is left, something is typed in the settings' search, the window is closed or minimised, Bluetooth
+is switched off or the desk ends. A desk that is killed leaves it to its own 30 s. A device no longer heard stays in
+the list until the page is left, so that no row moves under the pointer.
+
+**Pairing** is a `bluetoothctl --agent KeyboardDisplay` of the desk's own, told `pair ADDRESS` on its standard input,
+and only by a press on **Connect**. What it asks is put on a card: a number to compare (**Cancel** is chosen), a number
+to type on the device (a keyboard), or a field for the device's code. A request to accept a pairing or a service that
+the person did not ask for is answered no. **Cancel** on the row or the card, or leaving the page, ends the session,
+and BlueZ drops the pairing with it. A number is on the card alone: in no argument, file or line said.
+
+A device's name is any stranger's text and may hold line ends, so it may look like anything a session says. A question
+is taken only from the open last line, a number to type that follows a name ends the pairing, an end told after a name
+is kept for the time limit, "paired" is believed only of an address in `bluetoothctl devices Paired`, and after one
+number was agreed to another is refused. A card takes no key or press for its first 400 ms, and the one with a field
+comes up only while the settings window has the keys.
 
 **Before the computer goes offline** it is asked (Cancel is chosen): switching Wi-Fi off, leaving or forgetting the
 network in use, and joining another, when `nmcli` shows no other connection that reaches the internet (wired, tethered,
@@ -1384,11 +1430,13 @@ undo step or clipboard; nothing can be pasted into the field. A failed join is t
 
 A network's or a device's name is what others send over the air: it is shown cleaned, and never becomes an argument
 (a network goes by its UUID or BSSID, a device by its address). `src/wireless_list.blood` has the commands and reads
-their answers, `src/wireless_run.blood` runs them, `src/settings_wireless.blood` lays out the rows.
+their answers, `src/wireless_run.blood` runs them, `src/wireless_pair.blood` searches and pairs,
+`src/settings_wireless.blood` lays out the rows.
 `tools/wireless.sh` tries both pages against made-up commands.
 
 A saved network is known by the name of its profile, so a profile renamed by hand shows its network among the others.
-The keys **Forget** and **Disconnect** are reached by the pointer only.
+The keys **Forget**, **Disconnect** and **Cancel** are reached by the pointer only (a row near by connects by
+`Enter` too).
 
 ## Wallpaper
 

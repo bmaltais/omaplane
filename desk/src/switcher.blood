@@ -1,0 +1,229 @@
+/// Switching windows with the keyboard in a look with a pane of cards (`[switch]`): while Alt is held, the windows of
+/// the desk are walked, the one used last first, and after a moment a pane in the middle of the screen shows a live
+/// card for each, the chosen one ringed. Letting go of Alt goes there, Esc or a press beside leaves all as it was, a
+/// press on a card goes to it. The pane is a menu of the front layer, drawn as Snap Assist's cards
+/// (snap_assist_draw.blood); the places are `kit.look.Switch.lay`.
+namespace desk.app
+
+const SWITCH_MENU: str = "switch"
+const SWITCH_NS: u64 = 1000000
+
+/// The windows in the order walked, which is chosen, and when the pane comes (std.perf ns; 0: it is up).
+struct Switching { ids: Vec<u32>, chosen: u64, due: u64 }
+
+/// The order of the walk: the windows `(used, id)`, the last used first.
+fn switch_order(move windows: Vec<(u32, u32)>) -> Vec<u32> {
+    windows.sort_by_key { w => w.0 }
+    let out: Vec<u32> = []
+    for i in 0..windows.len() { out.push(windows[windows.len() - 1 - i].1) }
+    out
+}
+
+/// The next of `len` from `at`, or with `back` the one before, round and round.
+fn switch_step(at: u64, len: u64, back: bool) -> u64 {
+    if len == 0 { return 0 }
+    (at + if back { len - 1 } else { 1 }) % len
+}
+
+/// Where the walk begins: at the window used before the one in hand (`current`, 0: none is), with `back` at the last.
+fn switch_start(ids: [u32], current: u32, back: bool) -> u64 {
+    if back || ids.is_empty() { return std.num.max(ids.len(), 1u64) - 1 }
+    if ids[0] == current && ids.len() > 1 { 1 } else { 0 }
+}
+
+/// The windows of the desk there are to switch to, minimised ones among them.
+fn Page.switch_windows(p: Page) -> Vec<u32> {
+    let found: Vec<(u32, u32)> = []
+    for slab in p.plane.slabs {
+        let o = p.plane.space.object(slab.id)
+        if o.gone || over(slab.phase) || p.plane.coming_index(slab.id).is_some() { continue }
+        found.push((o.used, slab.id))
+    }
+    switch_order(move found)
+}
+
+fn Page.switch_begin(mut p: Page, back: bool) {
+    let ids = p.switch_windows()
+    if ids.is_empty() { return }
+    let chosen = switch_start(ids.view_of(), p.v.hands.keys, back)
+    let after = (p.look.chrome.switcher.after * SWITCH_NS.to_f32()).to_u64()
+    p.v.switching = .Some(Switching { ids, chosen, due: std.perf.now_ns() + after })
+}
+
+fn Page.switch_up_now(p: Page) -> bool { p.menu_open_now() && p.v.front.menu.kind == SWITCH_MENU }
+
+/// Shows the pane, or brings it to what is chosen now.
+fn Page.switch_show(mut p: Page) needs { host.wire.Wire, host.wire.Server, engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+    if p.v.switching is .None { return }
+    let walked: Vec<u32> = []
+    let at: u64 = 0
+    if p.v.switching is .Some(w) {
+        walked = w.ids.clone()
+        at = w.chosen
+    }
+    let a = p.look.chrome.snap.assist
+    let shown = desk.scene.AssistShown { ringed: .Some(at) }
+    let shapes: Vec<f32> = []
+    let rows: Vec<desk.scene.MenuRow> = []
+    for id in walked {
+        let .Some(k) = p.plane.slab_index(id) else { continue }
+        let slab = p.plane.slabs[k]
+        shapes.push(slab.w.to_f32() / std.f32.max(slab.h.to_f32() + p.plane.bar, 1.0))
+        shown.ids.push(id)
+        shown.icons.push(p.icons.get(slab.icon, engine.ffi.ICON_PX.to_f32() * 0.5))
+        rows.push(desk.scene.row(0, if slab.title.is_empty() { slab.name.clone() } else { slab.title.clone() }, desk.act.call("app.go").word("app", space.slab_name(id))))
+    }
+    let room = engine.geom.rect(0.0, 0.0, p.v.w.to_f32(), p.above_dock())
+    let (pane, cards) = p.look.chrome.switcher.lay(a, room, shapes.view_of())
+    shown.panes.push(pane)
+    shown.cards = move cards
+    if p.switch_up_now() {
+        p.v.front.menu.rows = move rows
+        p.v.front.old = true
+    } else {
+        // (the cards over a resting pointer would lie over it)
+        p.tips_close()
+        p.menu_show(SWITCH_MENU, "", move rows, pane.x, pane.y)
+        if !p.menu_open_now() { return }
+        p.v.front.menu.sun = false
+        p.v.front.menu.unlit = true
+        p.v.front.menu.bare = true
+    }
+    // (not lit: the line the checks read says which is chosen)
+    p.v.front.menu.turn = at.to_i64()
+    p.v.front.menu.assist = move shown
+}
+
+/// Ends the walk: to window `go`, or with 0 all is as before.
+fn Page.switch_end(mut p: Page, go: u32) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    if p.switch_up_now() { p.menu_close() }
+    p.v.switching = .None
+    if go != 0 && p.plane.slab_index(go) is .Some(_) { p.do_(desk.act.call("app.go").word("app", space.slab_name(go))) }
+}
+
+/// An arrow in the pane: to the nearest card that way, else along the walk.
+fn Page.switch_arrow(mut p: Page, dx: f32, dy: f32) needs { host.wire.Wire, host.wire.Server, engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+    let .Some(walk) = p.v.switching else { return }
+    let len = walk.ids.len()
+    let to = if dx != 0.0 {
+        switch_step(walk.chosen, len, dx < 0.0)
+    } else if p.switch_up_now() && walk.chosen < p.v.front.menu.assist.cards.len() {
+        let c = p.v.front.menu.assist.cards[walk.chosen]
+        desk.overview.toward(p.v.front.menu.assist.cards.view_of(), c.cx(), c.cy(), dx, dy) ?? walk.chosen
+    } else {
+        walk.chosen
+    }
+    p.switch_choose(to)
+}
+
+fn Page.switch_choose(mut p: Page, at: u64) needs { host.wire.Wire, host.wire.Server, engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+    let .Some(walk) = std.mem.replace(mut p.v.switching, .None) else { return }
+    walk.chosen = at
+    let up = walk.due == 0
+    p.v.switching = .Some(move walk)
+    if up { p.switch_show() }
+}
+
+/// The card under `x y`, while the pane is up.
+fn Page.switch_at(p: Page, x: f32, y: f32) -> u32 {
+    if !p.switch_up_now() { return 0 }
+    let shown = p.v.front.menu.assist
+    for i in 0..std.num.min(shown.cards.len(), shown.ids.len()) {
+        if shown.cards[i].has(x, y) { return shown.ids[i] }
+    }
+    0
+}
+
+/// An event of the window while Alt is held over a walk: true when it was the walk's.
+fn Page.switch_event(mut p: Page, ev: outside.Event) -> bool needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc, engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+    let kind = ev.kind
+    let .Some(walk) = p.v.switching else {
+        if kind == outside.UP && p.v.switch_up {
+            p.v.switch_up = false
+            return true
+        }
+        return false
+    }
+    let len = walk.ids.len()
+    let chosen = walk.chosen
+    let go: u32 = if chosen < len { walk.ids[chosen] } else { 0 }
+    if kind == outside.MODS {
+        // said first, so that the app that gets the keys does not take Alt for held
+        p.plane.command(.Mods { depressed: ev.key, latched: ev.code, locked: ev.x.to_u32(), group: ev.y.to_u32() })
+        if ev.mods & outside.ALT == 0 { p.switch_end(go) }
+        return true
+    }
+    if kind == outside.KEY {
+        let key = ev.key
+        if key == outside.XK_ESCAPE {
+            p.switch_end(0)
+        } else if is_overview_key(key, ev.code) {
+            // held down it repeats, which is not asking for the next one
+            if ev.mods & outside.REPEAT == 0 { p.switch_choose(switch_step(chosen, len, ev.mods & outside.SHIFT != 0)) }
+        } else if key == outside.XK_LEFT {
+            p.switch_arrow(-1.0, 0.0)
+        } else if key == outside.XK_RIGHT {
+            p.switch_arrow(1.0, 0.0)
+        } else if key == outside.XK_UP {
+            p.switch_arrow(0.0, -1.0)
+        } else if key == outside.XK_DOWN {
+            p.switch_arrow(0.0, 1.0)
+        } else if key == outside.XK_ENTER || key == outside.XK_KEYPAD_ENTER {
+            p.switch_end(go)
+        }
+        return true
+    }
+    if kind == outside.MOTION {
+        p.v.at = [ev.x, ev.y]
+        return true
+    }
+    if kind == outside.DOWN {
+        let under = p.switch_at(ev.x, ev.y)
+        let beside = !(p.switch_up_now() && p.v.front.menu.assist.panes[0].has(ev.x, ev.y))
+        if under != 0 || beside {
+            p.v.switch_up = true
+            p.switch_end(under)
+        }
+        return true
+    }
+    // focus lost, or another size: as Esc
+    if kind == outside.KEYS_GONE || kind == outside.SIZE {
+        p.switch_end(0)
+        return false
+    }
+    kind == outside.KEY_UP || kind == outside.UP || kind == outside.RIGHT_DOWN || kind == outside.RIGHT_UP || kind == outside.BUTTON_DOWN || kind == outside.BUTTON_UP || kind == outside.WHEEL || kind == outside.HWHEEL
+}
+
+/// When the pane comes (std.perf ns; 0: never).
+fn Page.switch_deadline(p: Page) -> u64 { if p.v.switching is .Some(w) { w.due } else { 0u64 } }
+
+/// Once a turn of the loop: the pane comes when its moment has, and takes in a window that has come or gone.
+fn Page.switch_mind(mut p: Page) needs { host.wire.Wire, host.wire.Server, engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+    let .Some(walk) = p.v.switching else { return }
+    let due = walk.due
+    if due != 0 {
+        if std.perf.now_ns() < due { return }
+        let .Some(w) = std.mem.replace(mut p.v.switching, .None) else { return }
+        w.due = 0
+        p.v.switching = .Some(move w)
+        p.switch_show()
+        return
+    }
+    // something else has taken the pane's place
+    if !p.switch_up_now() {
+        p.v.switching = .None
+        return
+    }
+    let gone = walk.ids.any({ id => p.plane.slab_index(id) is .None || p.plane.space.object(id).gone })
+    if !gone { return }
+    let ids: Vec<u32> = []
+    for id in walk.ids { if p.plane.slab_index(id) is .Some(_) && !p.plane.space.object(id).gone { ids.push(id) } }
+    if ids.is_empty() {
+        p.menu_close()
+        p.v.switching = .None
+        return
+    }
+    let chosen = std.num.min(walk.chosen, ids.len() - 1)
+    p.v.switching = .Some(Switching { ids, chosen, due: 0 })
+    p.switch_show()
+}
