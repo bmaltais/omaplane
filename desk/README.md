@@ -183,7 +183,8 @@ half of the screen, the top edge (the bar at the top with it) all of the screen,
 quarter. A soft pane shows where, before it is let go of. At an edge between two screens it is let go of within 14 px
 of the edge, on the side it is to be tiled; dragged on, it crosses. A tiled window is an ordinary one; dragged away it has its old size again, the pointer as far along its
 bar as it was (not after a restart, and not once it has been moved or resized). Tiled windows stand the look's
-`tile_gap` off the edges and each other, and reach to the bottom of the screen, under a dock that shows there.
+`tile_gap` off the edges and each other, and end where a filled window ends (see "Room for bars"): there is the
+screen's edge to them.
 
 A look may say it, under `[desk]` (`../kit/src/hold.blood`); of those shipped Glass does:
 
@@ -428,6 +429,18 @@ view") and "Fill, with a border", and `app.maximize` takes `border=true` or `bor
 window is only seen: a press, a drag or the wheel there does nothing, the apps behind stay paused and what moves by
 itself rests. An app's own full screen has no border. Trays, the dock and the tabs work as over a maximised window,
 and undo takes a change of border back like any step.
+
+**Room for bars:** a bar whose file says `room = yes` keeps filled and tiled windows out of the strip it takes at its
+edge, its depth as laid out and its margin, as on a Mac; of those shipped Glass's dock does (the soft looks say
+nothing, so nothing changes there). The setting "Filled windows leave room for bars" (`/`, "room"; `--change
+app.room=2`): As the look (each bar's file), Off, On (every bar). A bar takes room only while its "when it shows" is
+always and no key has put it away: one that hides, or shows while the view moves, comes over the window, which keeps
+its size. With room at a side the window has no gap at the others; it is drawn as a bordered one (corners, shadow,
+the plane behind), a border being added to the room. The bar stays up over it. Each screen has its own room, and a
+filled window follows a bar that is moved, resized or hidden; tiled ones stay as they are. An app's own full screen
+takes the whole screen and hides the bars as before; the maximise key, a double click on the bar and `Super+F` are
+all `app.maximize`, so all three leave the room. A bar as a row at the middle of the left or right edge lies along no
+edge and takes none. Icons that grow take no more.
 
 **A maximised window stays maximised** until you end it: its key or a double click on its bar while it fills the
 view, "Put it back" in its menu, `app.maximize`, or the app's own key for it; minimising keeps it. Left for another
@@ -772,7 +785,8 @@ A setting: `title`, and either `from`, `to`, `start` (plain numbers), or `kind =
 the search finds it by) may be said. Its name is small letters, digits and `_`, and not `show`, `place`, `stays` or
 `order`, which every bar has, nor `icon`.
 
-**What the dock takes from its file** today: of `[bar]`, `title words place show stays order padding margin radius`;
+**What the dock takes from its file** today: of `[bar]`, `title words place show stays order padding margin radius
+room` (see "Room for bars");
 of its `apps` piece, `icon plate tile dot gap split squeeze label label_gap label_solid grow_to grow_reach click
 middle right drag`; and the setting `size`. The other names are read and kept for later.
 
