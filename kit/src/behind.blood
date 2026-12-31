@@ -10,8 +10,17 @@ const DOWN: u64 = 90
 /// Places asked in a column, across and down.
 const TAPS: u64 = 4
 
-/// A picture's levels of grey, 0 to 255, small enough to keep, and the picture's own size.
-pub struct Thumb { w: u32 = 0, h: u32 = 0, levels: Vec<u8> = [] }
+/// The cells of the coarse colours, across and down.
+const TONES_ACROSS: u64 = 16
+const TONES_DOWN: u64 = 9
+
+/// A picture's levels of grey, 0 to 255, small enough to keep, its colours coarsely (`TONES_ACROSS` by
+/// `TONES_DOWN`, row by row, parts 0 to 255), and the picture's own size.
+pub struct Thumb { w: u32 = 0, h: u32 = 0, levels: Vec<u8> = [], colours: Vec<[f32; 3]> = [] }
+
+/// The colours of the ground across a window, coarsely: what lies on it far out of focus. Row by row, parts 0 to
+/// 255, over the window's width and height.
+pub struct Tones { cells: Vec<[f32; 3]> }
 
 /// The grey of a colour whose parts are 0 to 255, as the eye weighs them.
 fn grey(r: f32, g: f32, b: f32) -> f32 { 0.2126 * r + 0.7152 * g + 0.0722 * b }
@@ -20,6 +29,9 @@ fn grey(r: f32, g: f32, b: f32) -> f32 { 0.2126 * r + 0.7152 * g + 0.0722 * b }
 pub fn Thumb.of(pixels: [u8], w: u32, h: u32) -> Thumb {
     if w == 0 || h == 0 || pixels.len() < w.to_u64() * h.to_u64() * 4 { return Thumb {} }
     let levels: Vec<u8> = Vec.with_capacity(ACROSS * DOWN)
+    let colours: Vec<[f32; 3]> = Vec.filled(TONES_ACROSS * TONES_DOWN, [0.0f32; 3])
+    // the levels in a coarse cell, and the places asked in each
+    let share = 1.0 / (4 * (ACROSS / TONES_ACROSS) * (DOWN / TONES_DOWN)).to_f32()
     for j in 0..DOWN {
         for i in 0..ACROSS {
             // the middle of the cell and three places round it
@@ -29,11 +41,13 @@ pub fn Thumb.of(pixels: [u8], w: u32, h: u32) -> Thumb {
                 let y = std.num.min((((j.to_f32() + 0.25 + 0.5 * (k / 2).to_f32()) / DOWN.to_f32()) * h.to_f32()).to_u64(), h.to_u64() - 1)
                 let at = (y * w.to_u64() + x) * 4
                 sum += grey(pixels[at].to_f32(), pixels[at + 1].to_f32(), pixels[at + 2].to_f32())
+                let cell = j / (DOWN / TONES_DOWN) * TONES_ACROSS + i / (ACROSS / TONES_ACROSS)
+                for c in 0..3u64 { colours[cell][c] += pixels[at + c].to_f32() * share }
             }
             levels.push(std.f32.round(sum * 0.25).to_u32().to_u8())
         }
     }
-    Thumb { w, h, levels }
+    Thumb { w, h, levels, colours }
 }
 
 /// The grey at `u v` of the picture, each 0 to 1, between the levels kept.
@@ -65,6 +79,86 @@ fn columns(w: f32, tall: f32, ask: (f32, f32) -> f32) -> [f32; 32] {
     out
 }
 
+/// A wash's colour (parts 0 to 1) at `x y` of a window of `w` by `h`, `long` its longer side.
+fn washed_at(areas: [[f32; 8]], plain: [f32; 3], w: f32, h: f32, long: f32, x: f32, y: f32) -> [f32; 3] {
+    let c: [f32; 3] = plain
+    for a in areas {
+        let dx = (x - a[0] * w) / (a[2] * long)
+        let dy = (y - a[1] * h) / (a[2] * long)
+        let part = a[3] * std.f32.exp(-4.0 * (dx * dx + dy * dy))
+        for k in 0..3u64 { c[k] = c[k] + (a[4 + k] - c[k]) * part }
+    }
+    c
+}
+
+/// Tones asked at the middle of each cell of a window of `w` by `h`.
+fn tones(w: f32, h: f32, ask: (f32, f32) -> [f32; 3]) -> Tones {
+    let cells: Vec<[f32; 3]> = []
+    for j in 0..TONES_DOWN {
+        for i in 0..TONES_ACROSS { cells.push(ask(w * (i.to_f32() + 0.5) / TONES_ACROSS.to_f32(), h * (j.to_f32() + 0.5) / TONES_DOWN.to_f32())) }
+    }
+    Tones { cells }
+}
+
+/// The tones of a picture that covers a window of `w` by `h` as `picture` lays it; `plain` (parts 0 to 255) where
+/// there is none.
+pub fn picture_tones(t: Thumb, w: f32, h: f32, plain: [f32; 3]) -> Tones {
+    if t.colours.is_empty() { return Tones { cells: [plain].to_vec() } }
+    let fit = std.f32.max(w / t.w.to_f32(), h / t.h.to_f32())
+    let across = t.w.to_f32() * fit
+    let down = t.h.to_f32() * fit
+    tones(w, h, { (x: f32, y: f32) -> [f32; 3] => between(t.colours, (x - 0.5 * w) / across + 0.5, (y - 0.5 * h) / down + 0.5) })
+}
+
+/// The tones of a wash over the ground's colour `plain` (parts 0 to 1), as `wash` lays it.
+pub fn wash_tones(areas: [[f32; 8]], plain: [f32; 3], w: f32, h: f32) -> Tones {
+    let long = std.f32.max(w, h)
+    tones(w, h, { (x: f32, y: f32) -> [f32; 3] =>
+        let c = washed_at(areas, plain, w, h, long, x, y)
+        [255.0 * c[0], 255.0 * c[1], 255.0 * c[2]]
+    })
+}
+
+/// The tones of one colour (parts 0 to 255).
+pub fn flat_tones(plain: [f32; 3]) -> Tones { Tones { cells: [plain].to_vec() } }
+
+/// The colour at `u v` (each 0 to 1) of a grid of `TONES_ACROSS` by `TONES_DOWN` cells, between their middles.
+fn between(cells: [[f32; 3]], u: f32, v: f32) -> [f32; 3] {
+    let x = std.f32.clamp(u * TONES_ACROSS.to_f32() - 0.5, 0.0, (TONES_ACROSS - 1).to_f32())
+    let y = std.f32.clamp(v * TONES_DOWN.to_f32() - 0.5, 0.0, (TONES_DOWN - 1).to_f32())
+    let i = std.num.min(x.to_u64(), TONES_ACROSS - 2)
+    let j = std.num.min(y.to_u64(), TONES_DOWN - 2)
+    let fx = x - i.to_f32()
+    let fy = y - j.to_f32()
+    let out: [f32; 3] = [0.0; 3]
+    for c in 0..3u64 {
+        let top = cells[j * TONES_ACROSS + i][c] * (1.0 - fx) + cells[j * TONES_ACROSS + i + 1][c] * fx
+        let low = cells[(j + 1) * TONES_ACROSS + i][c] * (1.0 - fx) + cells[(j + 1) * TONES_ACROSS + i + 1][c] * fx
+        out[c] = top * (1.0 - fy) + low * fy
+    }
+    out
+}
+
+/// The colour at `u v` of the window, each 0 to 1.
+pub fn Tones.at(t: Tones, u: f32, v: f32) -> [f32; 3] { if t.cells.len() == 1 { t.cells[0] } else { between(t.cells.view_of(), u, v) } }
+
+/// The mean colour of the ground.
+pub fn Tones.mean(t: Tones) -> [f32; 3] {
+    let out: [f32; 3] = [0.0; 3]
+    for cell in t.cells { for c in 0..3u64 { out[c] += cell[c] / t.cells.len().to_f32() } }
+    out
+}
+
+/// The colour `rgb` (0xrrggbb) with `share` of `over` (parts 0 to 255) in it.
+pub fn tinted(rgb: u32, over: [f32; 3], share: f32) -> u32 {
+    let out: u32 = 0
+    for c in 0..3u32 {
+        let own = ((rgb >> (16 - 8 * c)) & 255).to_f32()
+        out = (out << 8) | std.f32.round(std.f32.clamp(own + (over[c.to_u64()] - own) * share, 0.0, 255.0)).to_u32()
+    }
+    out
+}
+
 /// Behind a picture that covers a window of `w` by `h` in its middle, never stretched (wallpaper.wgsl). `plain`:
 /// the ground's own grey, where there is no picture.
 pub fn picture(t: Thumb, w: f32, h: f32, tall: f32, plain: f32) -> [f32; 32] {
@@ -80,13 +174,7 @@ pub fn picture(t: Thumb, w: f32, h: f32, tall: f32, plain: f32) -> [f32; 32] {
 pub fn wash(areas: [[f32; 8]], plain: [f32; 3], w: f32, h: f32, tall: f32) -> [f32; 32] {
     let long = std.f32.max(w, h)
     columns(w, tall, { (x: f32, y: f32) -> f32 =>
-        let c: [f32; 3] = plain
-        for a in areas {
-            let dx = (x - a[0] * w) / (a[2] * long)
-            let dy = (y - a[1] * h) / (a[2] * long)
-            let part = a[3] * std.f32.exp(-4.0 * (dx * dx + dy * dy))
-            for k in 0..3u64 { c[k] = c[k] + (a[4 + k] - c[k]) * part }
-        }
+        let c = washed_at(areas, plain, w, h, long, x, y)
         255.0 * grey(c[0], c[1], c[2])
     })
 }

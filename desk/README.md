@@ -212,8 +212,8 @@ The setting "Icons on the desktop" (`/`, then "icons"; or `--change app.desktop_
 
 - The folder is `XDG_DESKTOP_DIR` of `user-dirs.dirs`, else `~/Desktop`. Where it is not there there are no icons, and
   it is not made; one that names the home folder switches it off. Hidden files are left out.
-- They are on the first screen, from the look's corner down a column and then the next. Each has the icon theme's
-  picture for its kind (a trusted `.desktop` file its own icon and name, below) and its name on at most two lines, cut in the middle.
+- They are on the first screen, from the look's corner down a column and then the next. Each has the look's or the
+  icon theme's picture for its kind (a trusted `.desktop` file its own icon and name, below) and its name on at most two lines, cut in the middle.
 - A press selects, with `Ctrl` or `Shift` adds; a drag over bare ground frames what it selects; a press on bare
   ground lets go.
 - A double click opens: a `.desktop` file is started as an app of the dock is, anything else by the person's default
@@ -264,6 +264,7 @@ A look may say how their names are drawn, under `[desktop]`; without `name_ink` 
 |---|---|---|
 | `name_ink` | none | a colour: the names in it with a soft shadow and no plate; the chosen one in a dim box, its name on a pill of the accent |
 | `name_weight`, `name_shadow`, `chosen_share` | 500, 0, 0.25 | the names' weight (300 to 700), the shadow's darkness and the chosen box's, 0 to 1 |
+| `chosen_grow`, `name_down`, `name_idle` | -1, 4, none | how far the chosen one's box is larger than its picture (under 0: smaller), how far below the picture the name's first line begins, and the colour of the chosen name's pill while the desk has no keys (none: as with them) |
 | `band` | none | the colour of the frame a drag over bare ground draws |
 | `rename_ring`, `rename_weight`, `rename_wide`, `rename_lines` | 0, 400, 134, 3 | with a ring, the box a name is typed in is square with a see-through ring, wraps at that width, is that many lines high and then scrolls |
 
@@ -860,6 +861,15 @@ file again and the desk shows it at once. A broken file is said with its line, a
   `dock = glass-clear` that of `materials/glass-clear.toml`, `dock = 0` solid (also over a base that says glass).
   For the AI models tab the setting "Glass AI models tab" (As the look, Off, On) wins. See "Materials" for the
   glass files. Glass is the shipped look that states it.
+- **Pictures of its own:** `[icons]` gives an icon's name a file, one line each: `folder = glass/folder.svg`. The
+  file is an SVG or PNG in `looks/icons/` beside the look's folder (your own look's in
+  `$XDG_CONFIG_HOME/omaplane/icons/`); a name that leads out of it is left out and said. A name not listed, an app's
+  too, is the computer's icon theme's, and `folder = none` gives back what the base drew. A picture that cannot be
+  read is said once and the theme's is shown. The desk's names: `folder`, `folder-download`, `user-trash`,
+  `user-trash-full`, `application-x-executable`, `application-pdf` (else as `x-office-document`),
+  `x-office-document`, `x-office-spreadsheet`, `x-office-presentation`, `text-x-generic`, `text-x-script`,
+  `text-html`, `image-x-generic`, `audio-x-generic`, `video-x-generic`, `package-x-generic`, `font-x-generic`.
+  A picture changed on disk is taken up at the next start. Glass's are made by `../looks/icons/glass/make.py`.
 - **The dock** is not a look's: a look names its bars under `[bars]`, and each is a file of its own (see "Bars").
 - **Without a base:** a file in `looks/sets` without `base` states every number; one that does not is said and left
   out. A file of yours named as a shipped look (`moulded.toml`) changes that look; it needs no `base`.
@@ -984,7 +994,7 @@ from the right; the first stays. With a menu open, the pointer on another title 
 | In a row | Means |
 |---|---|
 | `{window}`, `{app}` in the action | the window in use and its app; the row is left out without one |
-| `{Enter/Leave}` in the words | by whether that window is in full screen |
+| `{a/b}` in the words | `a` while what the row switches is off, `b` while it is on: the window's full screen (`app.maximize`), `fullscreen`, `view.windows`, `view.desktop`, `night` or `hud.arrange` |
 | `Head / Name` | `Name` in the submenu `Head` |
 
 A row that is only one of these is the desk's own, words and all: `{history}` (Undo, Redo), `{close}` (the window
@@ -1072,12 +1082,12 @@ and they are taken up while the desk runs.
 
 | Section | Says |
 |---|---|
-| `[window]` | sizes in points, plain numbers (`box_shade` over 0: the column and boxes are thin flat plates, shaded with this share of the ink, the column with `side_shade`; 0: thicker ones with the look's edge): `wide tall side side_inset side_radius side_shade side_row side_pill side_sign side_gap search search_radius margin header box_radius box_shade box_gap row row_more row_gap line_inset size size_small size_title mark keys_room keys_x keys_y nav thumb switch_w switch_h switch_off line_shade edge_shade` (`../looks/settings/plain.toml` says what each is; `switch_w` over 0: a flat capsule switch of that size; `line_shade` over 0: the line between rows in this share of the ink), and colours `"#rrggbb"` for what a shade cannot say, by day and by night: `ground ground_night side_fill side_night box_fill box_night field_fill field_night` (none: the look's). The search field is `search` high (28) with a corner of `search_radius` (8; Glass 14, as the Mac's field, which is about 195 x 28 points and all but round at its ends), its text 30 px in |
+| `[window]` | sizes in points, plain numbers (`box_shade` over 0: the column and boxes are thin flat plates, shaded with this share of the ink, the column with `side_shade`; 0: thicker ones with the look's edge): `wide tall side side_inset side_radius side_shade side_row side_pill side_sign side_gap search search_radius margin header box_radius box_shade box_gap row row_more row_gap line_inset size size_small size_title mark keys_room keys_x keys_y nav thumb switch_w switch_h switch_off line_shade edge_shade` (`../looks/settings/plain.toml` says what each is; `switch_w` over 0: a flat capsule switch of that size; `line_shade` over 0: the line between rows in this share of the ink), and colours `"#rrggbb"` for what a shade cannot say, by day and by night: `ground ground_night side_fill side_night box_fill box_night field_fill field_night side_idle side_idle_night` (none: the look's; `side_idle`: the chosen page's pill while the column has no keys, none: the accent's as with them). Also: `head_gap` (4, how far a box's title stands over its box); `side_frost` (0 to 1: how much of the wallpaper behind it, far out of focus, the column takes, where `side_fill` or `side_night` is said; windows under it are not seen through); `ground_night_wall` and `box_night_wall` (0 to 1: how much of the wallpaper's mean colour `ground_night` and `box_night` take); `field_shade` and `key_shade` (0 to 1: the search field and the keys as this share of ink over what they lie on, with no line) and `key_high` (how high a key is; 0: as the search field). The search field is `search` high (28) with a corner of `search_radius` (8; Glass 14, as the Mac's field, which is about 195 x 28 points and all but round at its ends), its text 30 px in |
 | `[signs]` | `name = x y x y ... \| x y ...`: lines in a box of 32 |
 | `[finds]` | the signs the search gives what has no picture of its own: a setting has its page's, the rest `kind = page or sign`, a kind being `setting`, `action` (or an action's name, or its first part), `look`, `wallpaper`, `device`; `tint = "#rrggbb"` for what has no colour of its own. None: no signs |
 | `[row_signs]` | the sign before a row of the desktop's, an icon's and the bar's menus: `what = sign of [signs]`, `what` being the row's action, with its value where it has one (`desktop.file:trash`), and `under:` before that of a submenu's first row for its head. Drawn where the look's `[menu_row] sign_words` says where the words then start |
-| `[page.NAME]` | `title`, `sign`, `tint = "#rrggbb"`, `words` (more for the search), `group` (the column goes by it, with a gap between two) |
-| `[NAME.BOX]` | a box on that page: `title`, `note`, and every other line a row |
+| `[page.NAME]` | `title`, `sign`, `tint = "#rrggbb"`, `words` (more for the search), `group` (the column goes by it, with a gap between two), `order` (names of its boxes, those first) |
+| `[NAME.BOX]` | a box on that page: `title`, `note`, `head`, and every other line a row. With `head` (lines split by `\|`) the first row is the page's own: its sign beside it and these words under it |
 
 **A row** is `ID = label | shown as | word | word`; all but the id may be left out.
 
@@ -1198,7 +1208,9 @@ they are a look's alone. Colours are `"#rrggbb"`: a set takes no alpha, and one 
 | `ring` | 1 | 0: no outline round a window, neither the one in use (its title bar tells which one it is) nor one of an app pointed at from the dock or the map (it would lie over the window in front). Things that stand, the overview's chosen one and a group a window is held over are still outlined |
 | `grip_out`, `grip_in` | 0, 0 | how far outside and inside the edge that is seen (window, bar and drawn frame) a window is taken to be resized, 0 to 16 and 0 to 8. Both 0: the whole 16 px rim, as ever. Said, only that zone resizes: it reaches over the app's picture, which hears nothing of a press there, and what is left of the rim is not the window's, so a press there goes to what lies under it. The pointer's arrows and the press go by the same zone. Glass: 3 and 3, the Mac's |
 | `grip_corner` | 16 | how far along the edge from a corner that corner reaches, 4 to 32, where the grip is said |
-| `rim_night` | 0 | how light the line round a window's bar is at night, 0 to 1 |
+| `rim_night` | 0 | how light the line round a window is at night, 0 to 1; a window that fills the screen has none |
+| `bare_radius` | 0 | the corner of a window with no title bar of its own (the settings window), 0 to 40; 0: as other windows |
+| `pane_keeps` | 0 | 1: while a panel hangs from a bar (Control Centre, the calendar) the window in use keeps its title keys coloured |
 | `preview`, `preview_line`, `preview_radius` | 0, 3, 30 | where a dragged window would be tiled: a white veil of this share, under the windows, with a white line of this width and this corner. 0 veil: a tinted pane with an outline |
 | `filled_resizes` | 0 | 1: a maximised window is resized by its edges too, and is then maximised no longer |
 | `[pointer] hands` | 1 | 0: the pointer stays the arrow on bars, keys, the dock and whatever is dragged, where it is a hand else. Text, resizing and an app's own pointer are as ever |
@@ -1214,6 +1226,7 @@ they are a look's alone. Colours are `"#rrggbb"`: a set takes no alpha, and one 
 | `places_ms` | 0 | above 0: resting on the maximize key this long (up to 3000) opens the places (below) |
 | `places_leave_ms` | 400 | how long the places stay once the pointer has left them |
 | `screen_minimise` | 1 | 0: in full screen the minimise key is greyed and does nothing |
+| `info_maximize` | 0 | Get Info's maximize key, which does nothing: 0 none, 1 greyed, 2 in its colour (for a key that is a disc) |
 | `[title_bar] down_after_ms`, `down_ms`, `down_black` | 0, 0, 0 | the bars brought down in full screen: the rest at the top edge before they come, how long they slide (0: the look's time for a change), 1: the top bar is solid black then |
 | `[title_bar] double_click` | 0 | what a double click on a title bar does: 0 fill the view, 1 minimise, 2 nothing |
 | `[title_bar] icon`, `x` | 16, 0 | the app's icon: its width, and how far in from the window's corner it starts (0: beside the keys); the name follows it |

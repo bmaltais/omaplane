@@ -292,11 +292,30 @@ fn Keeper.wrap(mut k: Keeper, move words: Vec<str>, raw: bool, shell: str) -> (V
     (out, name, terminal)
 }
 
+/// How long the keeper's client is waited for, in turns of 2 ms: it answers in milliseconds, and one that never does
+/// would hold the desk.
+const ANSWER_TURNS: u64 = 1000
+
+/// Waits for a command of the keeper's and gives its status. One that has not ended by then is ended, and not waited
+/// for further.
+fn answered(pid: i32) -> Option<i32> needs { Posix } {
+    let status: i32 = 0
+    for _ in 0..ANSWER_TURNS {
+        // WNOHANG (1)
+        let got = Posix.wait(pid, mut status, 1i32)
+        if got == pid { return .Some(status) }
+        if got < 0 { return .None }
+        let _ = Posix.usleep(2000u32)
+    }
+    let _ = Posix.kill(-pid, 9)
+    let _ = Posix.wait(pid, mut status, 1i32)
+    .None
+}
+
 /// Runs a command and waits for it; true when it ends well.
 fn ran(move argv: Vec<str>, move env: Vec<str>) -> bool needs { Posix } {
     let pid = spawn(Run { program: argv[0].clone(), argv: move argv, env: move env, dir: "", output: "" }) catch { NotStarted { .. } => { return false } }
-    let status: i32 = 0
-    Posix.wait(pid, mut status, 0i32) == pid && status == 0
+    answered(pid) == .Some(0)
 }
 
 /// A start whose shell is kept is written down at once.
@@ -363,6 +382,21 @@ pub fn Launcher.shell_of(l: Launcher, pid: i32) -> str {
     ""
 }
 
+/// Whether a command said no: not when it never answered, nor when it could not be started.
+fn denied(move argv: Vec<str>, move env: Vec<str>) -> bool needs { Posix } {
+    let pid = spawn(Run { program: argv[0].clone(), argv: move argv, env: move env, dir: "", output: "" }) catch { NotStarted { .. } => { return false } }
+    (answered(pid) ?? 0) != 0
+}
+
+/// Whether the shell kept as `name` is there: only its keeper's own word says that it is not. One that does not answer
+/// in time (a machine under load) has it still: taken for ended, its socket would go, and nothing would reach the
+/// shell again.
+fn Launcher.has_shell(l: Launcher, name: str) -> bool needs { Posix } {
+    let argv = l.keeper.client(name)
+    argv.push("has-session")
+    !denied(move argv, l.environment())
+}
+
 /// The kept shell the terminal `pid` shows: its name, the terminal's desktop id and its command line.
 pub fn Launcher.kept_shell(l: Launcher, pid: i32) -> Option<(str, str, str)> {
     for s in l.keeper.shells {
@@ -374,9 +408,7 @@ pub fn Launcher.kept_shell(l: Launcher, pid: i32) -> Option<(str, str, str)> {
 /// Whether the shell kept as `name` lives.
 pub fn Launcher.shell_lives(l: Launcher, name: str) -> bool needs { Posix, std.sys.Fs } {
     if l.keeper.dir.is_empty() || !taken(l.keeper.socket(name)) { return false }
-    let argv = l.keeper.client(name)
-    argv.push("has-session")
-    ran(move argv, l.environment())
+    l.has_shell(name)
 }
 
 /// The process of the shell kept as `name`, asked of its keeper; 0 when it will not say.
@@ -387,8 +419,7 @@ pub fn Launcher.shell_process(l: Launcher, name: str) -> i32 needs { Posix, std.
     let argv = l.keeper.client(name)
     for w in ["display-message", "-p", "#{pane_pid}"] { argv.push(w.clone()) }
     let pid = spawn(Run { program: argv[0].clone(), argv: move argv, env: l.environment(), dir: "", output: out.clone() }) catch { NotStarted { .. } => { return 0 } }
-    let status: i32 = 0
-    if Posix.wait(pid, mut status, 0i32) != pid || status != 0 { return 0 }
+    if answered(pid) != .Some(0) { return 0 }
     let said: str = std.sys.Fs.read_text(out) catch { std.sys.IoError { .. } | std.Malformed { .. } => { return 0 } }
     let _ = gone(out)
     let n = std.num.parse_u32(said.trim().clone()) catch { std.Malformed { .. } | std.Overflow { .. } => { return 0 } }
@@ -413,9 +444,7 @@ pub fn Launcher.tidy(mut l: Launcher, pid: i32) needs { Posix, std.sys.Fs } {
     for i in 0..l.keeper.shells.len() {
         if l.keeper.shells[i].pid != pid { continue }
         let name: str = l.keeper.shells[i].name.clone()
-        let argv = l.keeper.client(name)
-        argv.push("has-session")
-        if !ran(move argv, l.environment()) { l.forget(i) }
+        if !l.has_shell(name) { l.forget(i) }
         return
     }
 }
@@ -423,9 +452,7 @@ pub fn Launcher.tidy(mut l: Launcher, pid: i32) needs { Posix, std.sys.Fs } {
 /// Shell `i` has no terminal of ours: noted as left, when it lives, so that a later start opens one on it.
 fn Launcher.leave(mut l: Launcher, i: u64) needs { Posix, std.sys.Fs } {
     let name: str = l.keeper.shells[i].name.clone()
-    let argv = l.keeper.client(name)
-    argv.push("has-session")
-    if !ran(move argv, l.environment()) {
+    if !l.has_shell(name) {
         l.forget(i)
         return
     }
@@ -468,9 +495,7 @@ fn Launcher.left(mut l: Launcher) -> Vec<(str, str)> needs { Posix, std.sys.Fs }
         let file = "${l.keeper.dir}/${e.name}"
         let text: str = std.sys.Fs.read_text(file) catch { std.sys.IoError { .. } | std.Malformed { .. } => { continue } }
         if !gone(file) { continue }
-        let argv = l.keeper.client(name)
-        argv.push("has-session")
-        if ran(move argv, l.environment()) {
+        if l.has_shell(name) {
             out.push((name, text))
         } else {
             let _ = gone(l.keeper.socket(name))

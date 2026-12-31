@@ -6,6 +6,7 @@
 set -euo pipefail
 # shellcheck source=window.sh
 source "$(dirname "$0")/window.sh"
+keeper=("${no_keeper[@]}")
 
 term='foot -o csd.preferred=none -o pad=0x0 -W 50x14'
 entries() {
