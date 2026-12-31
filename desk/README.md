@@ -672,6 +672,7 @@ they are a look's alone. Colours are `"#rrggbb"`.
 | `[window] bar` | 38 | the title bar's height, 28 to 48; the app's picture keeps its place and size |
 | `radius` | 0 | a window's corner; 0: the panel's |
 | `frame` | 16 | how thick a window's frame is drawn at its sides and below, 0 to 16. It is taken and resized by 16 px however thin it is drawn; the app's picture keeps its size and place. The corners of the frame are kept small enough for the square picture to stay inside (3.4 times the thickness) |
+| `[pointer] hands` | 1 | 0: the pointer stays the arrow on bars, keys, the dock and whatever is dragged, where it is a hand else. Text, resizing and an app's own pointer are as ever |
 | `[title_keys] left` | 0 | 1: the keys are on the left, and icon and title stand beside them |
 | `close`, `maximize`, `minimise`, `fit` | 1, 2, 3, 4 | each key's place, counted from the corner on the keys' side; 0: no such key (its action stays in the window's menu and the search) |
 | `size`, `step` | 24, 32 | a key's diameter and the step from one centre to the next |
