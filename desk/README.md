@@ -61,6 +61,7 @@ tools/screens.sh                                   # the window layer with three
 tools/views.sh                                     # a window on each of three screens: the setting on and off, a camera each, keys, undo, a screen goes, a restart
 tools/reach.sh                                     # a shadow and a lamp that reach into a view from outside, and a far view that draws nothing
 tools/looks.sh                                     # looks and materials edited, broken and mended while the desk runs
+tools/first-look.sh                                # the card that asks a new install how the desktop should look
 tools/wallpaper.sh                                 # the ground's wallpaper: a look's, a broken one, your own over it
 ```
 
@@ -917,7 +918,9 @@ A look is a file. The program names none: the shelf is what the folders hold. Sh
 | `accent = NAME` | the accent it starts with (one of the eight), until you choose one |
 | `settings = NAME` | the file of its settings pages (see "Settings pages") |
 | `words = WORD WORD` | other names the search finds it by; a look over this one does not take them |
-| `about = A LINE` | what it is, shown under its name in the search; not taken either |
+| `about = A LINE` | what it is, shown under its name in the search and on the card of "The first start"; not taken either |
+| `chooser = N` | it has a tile on that card, at this place; not taken either |
+| `picture = FILE` | the tile's picture, a PNG or JPEG in `looks/pictures/` beside the look's folder; not taken either |
 
 Skylight is a Windows-like one: a flat desktop, icons from the top left, rectangular window keys at the right. Its
 bar is a taskbar over the whole bottom edge ("A bar over the whole width"). It is written in the first of `Segoe UI Variable Text`,
@@ -995,6 +998,36 @@ file again and the desk shows it at once. A broken file is said with its line, a
 Your own files are taken up while the desk runs. The shipped ones are too when their folder is named
 (`build/desk --values ../looks`, for work on them); else the desk keeps those it started with, since an update puts
 files there that are for the next start. This is done with inotify, no polling: at rest nothing is read or drawn. `tools/looks.sh` checks it.
+
+## The first start
+
+A new install, one with no settings file and no remembered desk (`plane`, `open-apps`, `desktop`, `dock` in the state
+folder), opens with one card in the middle: **How should your desktop look?** (`src/choose.blood`). It has a tile for
+each look whose file says `chooser`, with its `picture`, its name and its `about`; the others, your own too, are names
+under "Other looks". A press puts the look on the desk behind at once, so that the thing itself is judged, and
+**Start** keeps it. `Esc` or the card's close key leave the look that is on. A press beside the card does nothing.
+
+| key | |
+| --- | --- |
+| `Left` `Right` | along the tiles, the names, Start and the close key |
+| `Up` `Down` | between the rows |
+| `Tab` `Shift+Tab` | round all of them |
+| `Enter` | puts the ringed look on; on the look that is on already, and on Start, keeps it |
+| `Space` | puts the ringed look on |
+| `Esc` | closes the card |
+
+It is asked once: however the card goes, `chooser.asked = On` is written into the settings file, also when the look
+is the one omaplane came with. The card changes the look and nothing else (a new desk's console is there or closed
+as the chosen look has it). With several screens it is on one, and the look changes on all. It comes again by
+**Choose a look** in the search (`--do look.choose`) and by the key under the look's row in Settings.
+
+**Checks and scripts are not asked:** not when the command line says what is to be done (`--do`, `--app`, `--keys`,
+`--set`, `--preset`, `--change` and the like), nor in a hidden session (`tools/headless.sh`), unless it sets
+`OMAPLANE_FIRST_LOOK=1`. `OMAPLANE_FIRST_LOOK=0` asks nowhere. `tools/first-look.sh` drives it.
+
+**The pictures** are made by `tools/look-pictures.sh OUT`: each look that names one, in a hidden session with the
+same made-up windows, files and icons, 640x400, under 100 KB. Look at them, then copy them to `../looks/pictures`.
+The card shows them at 336x210.
 
 ## Switches
 

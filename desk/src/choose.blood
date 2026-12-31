@@ -1,0 +1,363 @@
+/// The card that asks how the desktop should look (desk/README.md, "The first start"): a tile with a picture for
+/// each look whose file says `chooser`, the rest by name. A press puts that look on the desk behind at once; Start
+/// keeps it, Esc or the close key leave the look that is on. The first start of a new install puts it up, and
+/// "Choose a look" any time after. Once it goes, however it goes, the settings file says so and no start asks
+/// again. No look is named here. What lies on it is choose_parts.blood's; it is a page of the front layer.
+namespace desk.app
+
+/// The card on a view's front layer.
+struct Chooser {
+    /// It is on the layer, coming, there or going.
+    up: bool = false
+    /// Put up by the first start: nothing of this desk is remembered, so what a new desk takes from its look
+    /// (the console there or closed) follows each look that is put on.
+    first: bool = false
+    /// The part the ring is on, by its name.
+    at: str = ""
+    /// The part the left button went down on (0: none; `BESIDE`: none of them).
+    held: u32 = 0
+    /// Where each picture goes, and which one of `Choosing.pictures`.
+    shown: Vec<(u64, engine.geom.Rect)> = []
+}
+
+/// The pictures as the card takes them, by the file they are of, read when the card is first put up; `sent`: how
+/// many the graphics card has.
+struct Choosing { pictures: Vec<(str, Vec<u8>)> = [], sent: u64 = 0 }
+
+const BESIDE: u32 = 4294967295
+/// A picture's corners, px of the picture.
+const CHOOSE_CORNER: f32 = 8.0
+
+/// Whether this start is a new install's, and may ask: no settings file and nothing remembered of a desk. A check
+/// or a scripted run does not ask: a hidden session only with `OMAPLANE_FIRST_LOOK=1`, anywhere not with 0.
+fn first_look_due() -> bool needs { std.sys.Env, std.sys.Fs } {
+    match std.sys.Env.var("OMAPLANE_FIRST_LOOK") {
+        .Some(v) => { if v == "0" { return false } }
+        .None => { if std.sys.Env.var("OMAPLANE_HEADLESS").is_some() { return false } }
+    }
+    let files: Vec<str> = []
+    match settings_path() {
+        .Some(path) => { files.push(path) }
+        // with nowhere to say the answer it would be asked at every start
+        .None => { return false }
+    }
+    for name in ["plane", KEPT_ALONE, OPEN_FILE, "desktop", "dock"] {
+        if state_file(name) is .Some(path) { files.push(path) }
+    }
+    for path in files {
+        let there: bool = std.sys.Fs.exists(path) catch { std.sys.IoError { .. } => { true } }
+        if there { return false }
+    }
+    true
+}
+
+/// The looks that have a tile: each its name, its picture's file and what it says it is.
+fn Page.choose_cards(p: Page) -> Vec<(str, str, str)> {
+    let all = p.settings.store.shelf.choices()
+    let out: Vec<(str, str, str)> = []
+    for i in 0..std.num.min(all.len(), engine.ffi.CHOICES.to_u64()) { out.push(all[i].clone()) }
+    out
+}
+
+/// The other looks there are, a person's own among them, and the one in use if it is neither.
+fn Page.choose_others(p: Page, cards: [(str, str, str)]) -> Vec<str> {
+    let out: Vec<str> = []
+    for look in p.settings.shelf() {
+        if !cards.any({ c => c.0 == look.name }) { out.push(look.name.clone()) }
+    }
+    let carded = false
+    for c in cards { if c.0 == p.settings.look { carded = true } }
+    for name in out { if name == p.settings.look { carded = true } }
+    if !carded { out.push(p.settings.look.clone()) }
+    out
+}
+
+/// The card's parts that take a press, in the order Tab goes through them, by name.
+fn choose_items(cards: u64, others: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..cards { out.push("choose.card.$i") }
+    for i in 0..others { out.push("choose.other.$i") }
+    out.push("choose.start")
+    out.push("choose.close")
+    out
+}
+
+/// Where a key takes the ring from the item `at` of `cards` tiles, three to a row, and `others` names; `on`: the
+/// item of the look in use.
+fn choose_step(at: u64, key: u32, back: bool, cards: u64, others: u64, on: u64) -> u64 {
+    let n = cards + others + 2
+    let start = cards + others
+    let close = start + 1
+    if key == outside.XK_TAB || key == outside.XK_LEFT_TAB || key == outside.XK_LEFT || key == outside.XK_RIGHT {
+        let before = key == outside.XK_LEFT || key == outside.XK_LEFT_TAB || (key == outside.XK_TAB && back)
+        return if before { (at + n - 1) % n } else { (at + 1) % n }
+    }
+    let home = if on < cards { on } else { 0u64 }
+    if key == outside.XK_DOWN {
+        if at == close { return home }
+        if at < cards && at + 3 < cards { return at + 3 }
+        if at < cards && others > 0 { return if on >= cards && on < start { on } else { cards } }
+        return start
+    }
+    if key == outside.XK_UP {
+        if at == start && others > 0 { return if on >= cards && on < start { on } else { cards } }
+        if at >= cards && at <= start && cards > 0 { return home }
+        if at < cards && at >= 3 { return at - 3 }
+        return close
+    }
+    at
+}
+
+/// The item of the look in use.
+fn Page.choose_on(p: Page, cards: [(str, str, str)], others: [str]) -> u64 {
+    for i in 0..cards.len() { if cards[i].0 == p.settings.look { return i } }
+    for i in 0..others.len() { if others[i] == p.settings.look { return cards.len() + i } }
+    0
+}
+
+/// Whether the card is on this view and takes the hand.
+fn Page.choose_up(p: Page) -> bool { p.v.front.shown && p.v.front.choose.up && p.choose_page() }
+
+/// Whether the front layer's page is the card, coming, there or going.
+fn Page.choose_page(p: Page) -> bool { p.v.front.choose.up && !p.v.front.menu.up && p.v.front.closing.of == 0 && !p.v.front.start.up }
+
+/// Puts the card up on the view at hand. `first`: as the first start does.
+fn Page.choose_open(mut p: Page, first: bool) -> desk.act.Answer needs { host.wire.Wire, host.wire.Server, std.sys.Fs } {
+    let cards = p.choose_cards()
+    if cards.is_empty() { return desk.act.no("no look's file says that it has a picture (chooser, picture)") }
+    if p.plane_holds() && !first { return desk.act.no("a button is held: let go of it first") }
+    for c in cards { p.choose_picture(c.1) }
+    if p.v.front.shown && !p.v.front.menu.up && p.v.front.closing.of == 0 { p.search_hide() }
+    let back = p.keys_app()
+    p.leave()
+    p.point_nowhere()
+    p.v.seat.hover = 0
+    p.take_keys()
+    p.v.front.menu = Menu {}
+    p.v.front.closing = Closing {}
+    p.v.front.start = Launcher {}
+    let at = p.choose_on(cards, p.choose_others(cards))
+    p.v.front.choose = Chooser { up: true, first, at: choose_items(cards.len(), p.choose_others(cards).len())[at].clone() }
+    p.v.front.back = back
+    p.v.front.shown = true
+    p.v.front.used = true
+    p.v.front.keys = false
+    p.v.front.old = true
+    p.v.front.hover = 0
+    p.v.front.pressed = 0
+    desk.act.done()
+}
+
+/// Reads the picture of the file `path` once, at the tile's size and with its corners rounded; one that cannot be
+/// read leaves its tile empty.
+fn Page.choose_picture(mut p: Page, path: str) needs { std.sys.Fs } {
+    if path.is_empty() || p.choosing.pictures.len() >= engine.ffi.CHOICES.to_u64() { return }
+    if p.choosing.pictures.any({ c => c.0 == path }) { return }
+    let read = engine.wallpaper.decode(path)
+    if !read.why.is_empty() { return }
+    let made = image.resize(read.picture, engine.ffi.CHOICE_W, engine.ffi.CHOICE_H) catch { image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => { return } }
+    let pixels: Vec<u8> = made.pixels.clone()
+    let w = engine.ffi.CHOICE_W.to_u64()
+    let h = engine.ffi.CHOICE_H.to_u64()
+    for y in 0..h {
+        for x in 0..w {
+            let dx = std.f32.max(CHOOSE_CORNER - std.num.min(x, w - 1 - x).to_f32() - 0.5, 0.0)
+            let dy = std.f32.max(CHOOSE_CORNER - std.num.min(y, h - 1 - y).to_f32() - 0.5, 0.0)
+            let kept = std.f32.clamp(CHOOSE_CORNER + 0.5 - std.f32.sqrt(dx * dx + dy * dy), 0.0, 1.0)
+            let at = (y * w + x) * 4
+            let a = kept * pixels[at + 3].to_f32() / 255.0
+            for c in 0..3u64 { pixels[at + c] = (pixels[at + c].to_f32() * a + 0.5).to_u8() }
+            pixels[at + 3] = (a * 255.0 + 0.5).to_u8()
+        }
+    }
+    p.choosing.pictures.push((path.clone(), move pixels))
+}
+
+/// The pictures the graphics card does not have yet go to it.
+fn Page.choose_send(mut p: Page, g: u64) needs { engine.ffi.Front, std.Unsafe } {
+    while p.choosing.sent < p.choosing.pictures.len() {
+        let i = p.choosing.sent
+        engine.ffi.Front.choice(g, i.to_u32(), p.choosing.pictures[i].1.view_of())
+        p.choosing.sent += 1
+    }
+}
+
+/// The quads of its pictures, `dy` px below their places, `size` times their size about (`ax`, `ay`); how many.
+fn Page.choose_quads(p: Page, mut quads: Vec<engine.ffi.FrontVertex>, dy: f32, size: f32, ax: f32, ay: f32) -> u32 {
+    for pic in p.v.front.choose.shown {
+        let (x, y) = engine.ffi.choice_place(pic.0.to_u32())
+        let r = engine.geom.rect(pic.1.x, pic.1.y + dy, pic.1.w, pic.1.h)
+        quad(mut quads, p.v.w.to_f32(), p.v.h.to_f32(), scaled_by(r, ax, ay, size), [x.to_f32(), y.to_f32(), (x + engine.ffi.CHOICE_W).to_f32(), (y + engine.ffi.CHOICE_H).to_f32()], [0.0, 0.0, 0.0, 0.0])
+    }
+    p.v.front.choose.shown.len().to_u32()
+}
+
+/// Builds the card's page.
+fn Page.choose_build(mut p: Page, w: f32, h: f32) needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+    let cards = p.choose_cards()
+    let others = p.choose_others(cards)
+    let wide: Vec<f32> = []
+    let style = p.text.style(500, false)
+    for name in others { wide.push(std.f32.ceil(p.text.run(style, name).width * 13.0) + 30.0) }
+    let l = desk.scene.choose_layout(w, h, cards.len(), wide, engine.ffi.CHOICE_W.to_f32())
+    let picked: Vec<desk.scene.Picked> = []
+    let shown: Vec<(u64, engine.geom.Rect)> = []
+    for i in 0..cards.len() {
+        picked.push(desk.scene.Picked { name: cards[i].0.clone(), lines: desk.scene.choose_lines(mut p.text, cards[i].2, l.tiles[i].w) })
+        for k in 0..p.choosing.pictures.len() {
+            if p.choosing.pictures[k].0 == cards[i].1 { shown.push((k, l.pictures[i])) }
+        }
+    }
+    let flat = p.look.chrome.dialog.plate
+    let n = if p.night { 1u64 } else { 0u64 }
+    let plate = kit.look.Plate { radius: flat.radius, fill: [flat.fill[n]; 2], line: [flat.line[n]; 2], top: [flat.top[n]; 2], foot: [flat.foot[n]; 2] }
+    let go: str = if p.v.front.choose.first { "Start" } else { "Done" }
+    p.v.front.parts = desk.scene.choose_parts(mut p.text, l, picked, others, p.settings.look, go, plate)
+    p.v.front.layout = desk.scene.SearchLayout { panel: l.panel, field: l.panel, list: l.panel, seen: 0, count: 0, radius: desk.scene.PICK_RADIUS }
+    p.v.front.choose.shown = move shown
+    let focus: u32 = 0
+    for i in 0..p.v.front.parts.len() { if p.v.front.parts[i].name == p.v.front.choose.at { focus = i.to_u32() + 1 } }
+    p.front_paint(w, h, focus, .None)
+}
+
+/// The card goes; how it goes makes no difference to the settings file: it was asked. Who had the keys has them
+/// again.
+fn Page.choose_close(mut p: Page) needs { host.wire.Wire, host.wire.Server } {
+    p.settings.asked = true
+    p.v.front.shown = false
+    p.v.front.old = false
+    p.v.front.moved = true
+    p.v.front.hover = 0
+    p.v.front.pressed = 0
+    p.v.front.choose.held = 0
+    let back = p.v.front.back
+    p.v.front.back = 0
+    if back != 0 && p.plane.slab_index(back).is_some() { p.give_keys(back) }
+}
+
+/// The card gone from the layer by another hand (the search, a menu, a question): that answers it too.
+fn Page.choose_mind(mut p: Page) {
+    if !p.v.front.choose.up || p.choose_up() { return }
+    p.settings.asked = true
+    if p.v.front.shown || p.v.front.t <= 0.0 { p.v.front.choose = Chooser {} }
+}
+
+/// Puts the look `name` on the desk, behind the card.
+fn Page.choose_look(mut p: Page, name: str) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    p.do_(desk.act.call("look").word("which", name))
+    if p.v.front.choose.first {
+        p.set_open(space.CONSOLE_APP, p.settings.desk_value(kit.hold.CONSOLE, 1.0) > 0.5)
+        p.layout()
+    }
+    p.v.front.old = true
+}
+
+/// What a press or Enter on the part `name` does. `keys`: by Enter, which on the look that is already on keeps it,
+/// as Start does.
+fn Page.choose_take(mut p: Page, name: str, keys: bool) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    let cards = p.choose_cards()
+    let others = p.choose_others(cards)
+    let items = choose_items(cards.len(), others.len())
+    for i in 0..items.len() {
+        if items[i] != name { continue }
+        if i >= cards.len() + others.len() {
+            p.choose_close()
+            return
+        }
+        let look: str = if i < cards.len() { cards[i].0.clone() } else { others[i - cards.len()].clone() }
+        if look != p.settings.look { p.choose_look(look) } else if keys { p.choose_close() }
+    }
+}
+
+fn Page.choose_key(mut p: Page, key: u32, mods: u32) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    let again = mods & outside.REPEAT != 0
+    if key == outside.XK_ESCAPE {
+        if !again { p.choose_close() }
+        return
+    }
+    let enter = key == outside.XK_ENTER || key == outside.XK_KEYPAD_ENTER
+    if enter || key == 32 {
+        let at: str = p.v.front.choose.at.clone()
+        if !again { p.choose_take(at, enter) }
+        return
+    }
+    let cards = p.choose_cards()
+    let others = p.choose_others(cards)
+    let items = choose_items(cards.len(), others.len())
+    let at: u64 = 0
+    for i in 0..items.len() { if items[i] == p.v.front.choose.at { at = i } }
+    let to = choose_step(at, key, mods & outside.SHIFT != 0, cards.len(), others.len(), p.choose_on(cards, others))
+    p.v.front.choose.at = items[to].clone()
+    p.v.front.old = true
+}
+
+/// The pointer at (`x`, `y`): the ring goes to what it points at.
+fn Page.choose_point(mut p: Page, x: f32, y: f32) {
+    let on = p.front_pointed(x, y)
+    if on != 0 && !p.v.front.parts[on.to_u64() - 1].name.is_empty() {
+        let name: str = p.v.front.parts[on.to_u64() - 1].name.clone()
+        if p.v.front.choose.at != name {
+            p.v.front.choose.at = name
+            p.v.front.old = true
+        }
+    }
+    let held = p.v.front.choose.held
+    let pressed: u32 = if held != 0 && on == held { held } else { 0 }
+    if on != p.v.front.hover || pressed != p.v.front.pressed {
+        p.v.front.hover = on
+        p.v.front.pressed = pressed
+        p.v.front.old = true
+    }
+}
+
+/// What the card does with an event; true: nothing else is to see it.
+fn Page.choose_event(mut p: Page, ev: outside.Event) -> bool needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    if !p.choose_up() { return false }
+    let kind = ev.kind
+    if kind == outside.KEY {
+        // a modifier alone is neither here nor there (Shift_L to Hyper_R, ISO_Level3_Shift, Num_Lock)
+        if (ev.key >= 65505 && ev.key <= 65518) || ev.key == 65027 || ev.key == 65407 { return true }
+        // the logo key's combinations go where they would have gone
+        if ev.mods & outside.SUPER != 0 {
+            p.choose_close()
+            return false
+        }
+        p.choose_key(ev.key, ev.mods)
+    } else if kind == outside.MOTION {
+        p.v.front.at = [ev.x, ev.y]
+        p.choose_point(ev.x, ev.y)
+    } else if kind == outside.DOWN {
+        let on = p.front_pointed(ev.x, ev.y)
+        p.v.front.choose.held = if on == 0 { BESIDE } else { on }
+        p.choose_point(ev.x, ev.y)
+    } else if kind == outside.UP {
+        let held = p.v.front.choose.held
+        // the release of a press that was not the card's goes where the press went
+        if held == 0 { return false }
+        p.v.front.choose.held = 0
+        p.choose_point(ev.x, ev.y)
+        if held != BESIDE && p.front_pointed(ev.x, ev.y) == held {
+            let name: str = p.v.front.parts[held.to_u64() - 1].name.clone()
+            p.choose_take(name, false)
+        }
+    } else if kind == outside.LEAVE {
+        p.front_hover(0)
+        return false
+    } else if kind != outside.RIGHT_DOWN && kind != outside.RIGHT_UP && kind != outside.BUTTON_DOWN && kind != outside.BUTTON_UP && kind != outside.WHEEL && kind != outside.HWHEEL {
+        return false
+    }
+    true
+}
+
+/// The card on one line, for the checks: where the ring is, the look in use and the middle of each thing pressed.
+fn Page.choose_line(p: Page) -> str {
+    if !p.choose_up() { return "" }
+    let out = " card ring ${p.v.front.choose.at} on ${p.settings.look} first ${p.v.front.choose.first} pictures ${p.v.front.choose.shown.len()}"
+    let dy = p.front_place().1
+    for part in p.v.front.parts {
+        if !part.name.starts_with("choose.") { continue }
+        let says: str = if part.text.is_empty() { "" } else { " ${part.text}" }
+        out.push(" | ${part.name}$says at ${part.r.cx().to_i32()},${(part.r.cy() + dy).to_i32()}")
+    }
+    out
+}
