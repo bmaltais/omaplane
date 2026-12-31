@@ -267,6 +267,8 @@ A look may say how their names are drawn, under `[desktop]`; without `name_ink` 
 | `chosen_grow`, `name_down`, `name_idle` | -1, 4, none | how far the chosen one's box is larger than its picture (under 0: smaller), how far below the picture the name's first line begins, and the colour of the chosen name's pill while the desk has no keys (none: as with them) |
 | `band` | none | the colour of the frame a drag over bare ground draws |
 | `rename_ring`, `rename_weight`, `rename_wide`, `rename_lines` | 0, 400, 134, 3 | with a ring, the box a name is typed in is square with a see-through ring, wraps at that width, is that many lines high and then scrolls |
+| `plate_wide`, `plate_high`, `plate_up` | 0, 0, 0 | over 0: a chosen icon stands on a plate of the names' ink (`chosen_share`) this wide and high, a line more for a name of two, so far over the picture; its name stays on the ground |
+| `band_share`, `band_line` | 0.2, 0 | the box of choice: the share of its colour that fills it, and its line's (0: as ever) |
 
 The ground's menu is the look's to order, under `[desk]`: `ground_new_folder`, `ground_paste`, `ground_info`,
 `ground_wallpaper`, `ground_sort`, `ground_clean_up`, each a number that is the row's place (the tens part the groups;
@@ -1332,12 +1334,16 @@ they are a look's alone. Colours are `"#rrggbb"`: a set takes no alpha, and one 
 | `sign_words`, `sign_x`, `sign` | 0, 0, 14 | a list with signs (`[row_signs]`): where its words start and the sign's middle, from the row's left end, and the sign's box; `sign_words` 0: no signs |
 | `line_inset`, `at_once` | 10, 0 | how far in from the sides the line between two groups ends; 1: a menu is there at once, without rising, and only fades as it goes |
 | `open_lit` | 1 | 0: a list the pointer opens has no row lit until the pointer is on one, and none again off the rows; a key still lights the first |
+| `veil_day`, `veil_night` | 0, 0 | over 0: the chosen or pointed row is flat, filled with this share of the ink, with no accent and no bar |
+| `text`, `cap_text` | 13, 0 | the size of a row's words and of a shortcut's (0: as the words) |
+| `plate_in` | 0 | how far the chosen row's plate stands in from the row above and below |
+| `sub_ms` | 150 | how long the pointer rests on a row before its submenu comes |
 
 A list asked for by the pointer may be placed and told so (also under `[menu_row]`):
 
 | value | default | |
 | --- | --- | --- |
-| `above`, `sub_gap` | 0, 4 | over 0: the list's left edge is at the pointer and its top this far above it; how far off it a submenu stands |
+| `above`, `sub_gap` | 0, 4 | over 0: the list's left edge is at the pointer and its top this far above it; how far off it a submenu stands (under 0: over its edge) |
 | `faint` | 0 | over 0: shortcuts and the words of a row that is off are this share of the ink |
 | `keys_spaced` | 0 | 1: a shortcut's keys are joined by spaces (`Ctrl Z`), else by `+` |
 | `share_day`, `share_night` | 1, 1 | how much of the accent a chosen row is filled with |
@@ -1394,10 +1400,14 @@ quitting).
 | `title_line` | 0 | over 0: a long title is broken into lines this far apart, else it is cut |
 | `key_weight` | 700 | how heavy the keys' words are |
 | `key_fit`, `key_pad` | 0, 16 | 1 (with `share`): keys that do not fit in halves get unequal widths before they lie one over the other; the room beside a key's words |
+| `smoke` | 0 | over 0: this share of black over the whole window behind the card |
+| `middle` | 0 | 1: the question stands in the middle of the window, not by what it asks about |
+| `foot`, `foot_day`, `foot_night` | 0, 0, 0 | over 0: the keys stand in a strip this high at the card's foot, darker than the card by this share of black, with a line over it |
 
 | `[notices]` alone | default | |
 | --- | --- | --- |
 | `top`, `right` | 24, 0 | from the window's top, and from its right edge (0: in the middle) |
+| `above` | 0 | over 0: the notice stands this far above the window's foot (and the bar there), not at its top |
 | `slide` | 0 | 1: it comes from the right edge and goes there, in the look's time for a change; 0: it rises into place |
 
 **A window's own shadow.** `[window_shadow]` gives windows a drawn shadow in place of what the sun and the sky
@@ -1431,7 +1441,7 @@ window comes and goes at once, a page of the front layer rises and settles in th
 | `[move_desktop]`, `[move_desktop_back]` | showing the desktop, the windows slide off past the edges, and come back; `show`: px of each that stay, `frame` and `frame_dark`: the dark frame round the screen |
 | `[move_full]`, `[move_full_back]` | a window goes into full screen, and out of it (only `ms` and the curve) |
 | `[move_search]`, `[move_search_close]` | the search comes and goes |
-| `[move_menu_close]` | a menu goes (it comes at once by `[menu] at_once`) |
+| `[move_menu]`, `[move_menu_close]` | a menu comes (else it rises into place, or is there at once by `[menu_row] at_once`), and goes |
 | `[move_notice]`, `[move_notice_close]` | a notice comes from past the right edge (`[notices] slide`), and goes |
 | `[move_dialog]`, `[move_dialog_close]` | a question comes into its place and goes |
 
