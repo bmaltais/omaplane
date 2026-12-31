@@ -2,7 +2,7 @@
 # A bar over the whole width of the bottom edge, as Skylight has it (looks/bars/skylight-dock.toml), by
 # a real pointer in one hidden session: where it and its pieces lie, in the middle and at the left, kept over a
 # restart; what a press on Start, on an app and on the clock does; an app's menu and the bar's own open over it; a
-# filled window ends on it; it hides by itself; and nothing is drawn at rest. About 40 s.
+# filled window ends on it; it hides by itself; and nothing is drawn at rest. About 80 s.
 #   tools/taskbar.sh [OUT]
 # shellcheck disable=SC2329,SC2016
 set -euo pipefail
@@ -13,6 +13,9 @@ keeper=("${no_keeper[@]}")
 entries() {
   entry test-alpha Alpha 'foot -o csd.preferred=none -a test-alpha -T Alpha sleep 600'
   entry test-bravo Bravo 'foot -o csd.preferred=none -a test-bravo -T Bravo sleep 600'
+  # one has a picture, for the key held down
+  magick -size 48x48 xc:'#20a060' "$out/bravo.png"
+  printf 'Icon=%s\n' "$out/bravo.png" >>"$out/data/applications/test-bravo.desktop"
 }
 
 # x y of the piece $1, and of the app's key $1
@@ -88,6 +91,7 @@ part_bar() {
   settle
   grim "$dir/menu.png"
   last menu >"$dir/menu.txt"
+  grep -q "Pin to taskbar" "$dir/menu.txt" || fail "the menu's words: $(cat "$dir/menu.txt")"
   wtype -s 100 -k Escape
   settle
   # the clock opens the month over the bar
@@ -103,6 +107,34 @@ part_bar() {
   grim "$dir/search.png"
   wtype -s 100 -k Escape
   settle
+
+  # by day and by night: a second window of an app shows a second edge on its plate, a key held down a smaller
+  # picture, and the gap between two keys (980 to 984) is the keys'
+  for n in 0 1; do
+    run --change "app.night=$n" "${trial[@]}" --do 'app.start test-alpha'
+    await "two windows of Alpha" dock "[Alpha:2"
+    await "its pieces" dock "{clock "
+    settle
+    press_on app Alpha
+    shot "group-$n"
+    read -r x y <<<"$(app Bravo)"
+    point "to $x $y"
+    settle
+    grim "$dir/pointed-$n.png"
+    point down
+    settle
+    grim "$dir/pressed-$n.png"
+    point up
+    [ "$(differ "$dir/pointed-$n.png" "$dir/pressed-$n.png" "26x26+$((x - 13))+1043")" -gt 0 ] || fail "the picture of a key held down does not shrink"
+    aside
+    press_on app Bravo
+    shot "bravo-$n"
+    read -r x y <<<"$(app Alpha)"
+    click $((x + 21)) 1056
+    settle
+    shot "gap-$n"
+    [ "$(differ "$dir/bravo-$n.png" "$dir/gap-$n.png" "220x48+$((x - 60))+1032")" -gt 0 ] || fail "a press in the gap reaches no key"
+  done
 
   # it hides by itself and comes at the edge
   run "${trial[@]}" --do 'setting.set dock.show 2' --do 'setting.set dock.align 1'

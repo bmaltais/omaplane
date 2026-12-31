@@ -1066,7 +1066,10 @@ pieces as in the bar along the top (`words`, `key`, `space`). `../looks/bars/sky
 - Of `apps`: `button` (a key's side; `gap` is what is between two), `icon`, and the running mark, a short line at
   the key's foot: `mark_wide`, `mark_wide_active` (under the app in use, in the accent), `mark_high`; `mark_plate`
   is the corner of a flat plate under the pointed key and the one in use (0: none). A minimised window stays in its
-  app's key.
+  app's key. Keys touch: each has half the gap beside it. `group_edge` shows a second edge on the plate of an app
+  with several windows, in place of their number; `press_icon` is the share a held key's picture shrinks to;
+  `mark_wide_asks` is the mark under an app that asks. `mark_colour`, `plate_colour`, `asks_plate`, `asks_mark`
+  (each also `_night`) are colours of the bar's own; `keep` and `unkeep` are the words of the app menu's row.
 - `words` with `under` says a second line, both ending at the same place. A `key` or `words` acts when the button is
   let go on it, by `click` and `right`; `menu` is not opened there.
 - A right click beside all of them opens the bar's menu (`menu` of `apps`) over it.
