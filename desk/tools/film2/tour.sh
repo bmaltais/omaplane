@@ -13,7 +13,7 @@ out=$(cd "$1" && pwd)
 shift
 work=$out/work-tour
 pre=6
-length=${SIZE:-35.5}
+length=${SIZE:-32}
 rm -rf "$work"
 mkdir -p "$work/home" "$work/cache"
 # shellcheck source=apps.sh
