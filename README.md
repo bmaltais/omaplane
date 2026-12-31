@@ -126,8 +126,8 @@ How to draw with the engine in a program of your own is in [engine/README.md](en
 
 ## Several screens
 
-omaplane opens one window. For one on each screen, type "screens" (or "monitors") in the search and set **Screens** to
-All; One closes the others again. It takes effect at once and is kept. `--screens all` or `--screens one` on the
+omaplane opens on every screen. For one alone, type "screens" (or "monitors") in the search and set **Screens** to
+One; All opens the others again. It takes effect at once and is kept. `--screens all` or `--screens one` on the
 command line says it for one run only.
 
 - **Shared:** there is one plane. The apps and what stands on it, the groups, the look, day or night, the settings,
