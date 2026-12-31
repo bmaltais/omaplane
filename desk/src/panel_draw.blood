@@ -31,6 +31,12 @@ pub const PANEL_PLATE: f32 = 46.0
 @derive(Copy)
 pub struct PanelPane { radius: f32, size: f32 }
 
+/// How the lines are drawn, as the look's file says (the `list_` numbers of its pane): the heading's size and
+/// weight, the corner of the cards that group rows (0: none), the rows' words, how thick a meter is, whether a
+/// model is switched by a switch, and whether the foot says which agent is the default.
+@derive(Copy)
+pub struct PanelStyle { title: f32 = 12.0, weight: u32 = 700, group: f32 = 0.0, word: f32 = 13.0, meter: f32 = 10.0, switches: bool = false, head: f32 = 28.0 }
+
 pub struct PanelShown {
     title: str
     lines: Vec<desk.panel.Line>
@@ -45,6 +51,13 @@ pub struct PanelShown {
     head: f32 = 28.0
     foot: f32 = 10.0
     pane: Option<PanelPane> = .None
+    /// The key at the head's right end ("": none).
+    plus: str = ""
+    style: PanelStyle = PanelStyle {}
+    /// The chip stands in the head: a tab's, whose key is on no bar.
+    chip: bool = true
+    /// What the foot says ("": nothing).
+    said: str = ""
 }
 
 pub fn panel_tall(s: PanelShown) -> f32 { s.head + s.tall + s.foot }
@@ -74,16 +87,46 @@ fn panel_key(b: engine.geom.Rect, s: PanelShown, i: u64) -> engine.geom.Rect {
     }
 }
 
+/// The key in the head, at its right end.
+fn panel_plus(b: engine.geom.Rect, s: PanelShown) -> engine.geom.Rect {
+    let w: f32 = if s.plus == "+" { 32.0 } else { PANEL_KEY }
+    engine.geom.rect(b.x + b.w - PANEL_SIDE - w, b.y + std.f32.floor(0.5 * (s.head - 26.0)), w, 26.0)
+}
+
+/// Key `n` of a line of keys: side by side from the lines' indent, each an even share of the four that fit.
+fn panel_side_key(b: engine.geom.Rect, s: PanelShown, i: u64, n: u64) -> engine.geom.Rect {
+    let (r, _, _) = panel_line_at(b, s, i)
+    let of: u64 = if s.lines[i] is .Keys { acts, .. } { acts.len() } else { 1 }
+    let room = r.w - PANEL_IN
+    let w = std.f32.floor((room - 6.0 * (of - 1).to_f32()) / of.to_f32())
+    let wide = std.f32.min(w, if of <= 2 { 100.0 } else { w })
+    engine.geom.rect(r.x + PANEL_IN + n.to_f32() * (wide + 6.0), r.y + 3.0, wide, desk.panel.KEYS - 8.0)
+}
+
+/// The switch of line `i`, a card or a flat line, in place of its key.
+fn panel_switch(b: engine.geom.Rect, s: PanelShown, i: u64) -> engine.geom.Rect {
+    let (r, _, _) = panel_line_at(b, s, i)
+    let y: f32 = if s.lines[i] is .Card { .. } { 0.5 * (PANEL_CARD - 20.0) } else { 3.0 }
+    engine.geom.rect(r.x + r.w - 48.0, r.y + y, 40.0, 20.0)
+}
+
 /// Where what can be pressed on a tab open over `r` lies, in the order of `desk.panel.presses`; the header, which
 /// closes it, is the last. What is not seen is nowhere.
 pub fn panel_spots(r: engine.geom.Rect, shoulder: f32, s: PanelShown) -> Vec<engine.geom.Rect> {
     let b = panel_body(r, shoulder)
     let none = engine.geom.rect(-100.0, -100.0, 0.0, 0.0)
     let out: Vec<engine.geom.Rect> = []
+    let last: u64 = 0
+    let n: u64 = 0
     for press in desk.panel.presses(s.lines) {
         let (line, top, bottom) = panel_line_at(b, s, press.0)
-        if press.1 {
-            let key = panel_key(b, s, press.0)
+        n = if !out.is_empty() && press.0 == last { n + 1 } else { 0 }
+        last = press.0
+        if s.lines[press.0] is .Keys { .. } {
+            let key = panel_side_key(b, s, press.0, n)
+            out.push(if panel_within(key, top, bottom) { key } else { none })
+        } else if press.1 {
+            let key = if s.style.switches { panel_switch(b, s, press.0) } else { panel_key(b, s, press.0) }
             out.push(if panel_within(key, top, bottom) { key } else { none })
         } else {
             let y = std.f32.max(line.y, top)
@@ -91,6 +134,8 @@ pub fn panel_spots(r: engine.geom.Rect, shoulder: f32, s: PanelShown) -> Vec<eng
             out.push(if h > 0.0 { engine.geom.rect(b.x + PANEL_EDGE, y, b.w - 2.0 * PANEL_EDGE, h) } else { none })
         }
     }
+    // before the head, which it lies on
+    if !s.plus.is_empty() { out.push(panel_plus(b, s)) }
     out.push(engine.geom.rect(b.x, b.y, b.w, s.head))
     out
 }
@@ -103,6 +148,44 @@ fn panel_chip(r: engine.geom.Rect, shoulder: f32, lit: bool, at: [f32; 2], face:
 pub fn panel_parts(r: engine.geom.Rect, shoulder: f32, lit: bool) -> Vec<Part> {
     let at: [f32; 2] = [r.cx(), r.cy()]
     if shoulder > 0.0 { [panel_chip(r, shoulder, lit, at, 0)] } else { [part(SLAB, "", r, 0), panel_chip(r, 0.0, lit, at, 1)] }
+}
+
+/// A line that is pointed at as a whole: its tint, or only where it is.
+priv fn panel_tinted(row: engine.geom.Rect, seen: engine.geom.Rect, top: f32, bottom: f32, hot: bool, ring: bool) -> Part {
+    let under = std.f32.min(bottom, seen.y + seen.h - 4.0)
+    if under <= top || row.y >= under || row.y + row.h <= top { return part(SPOT, "", row, 1) }
+    Part { item: 5, held: if hot { HELD_POINTED } else { LIVE }, extra: if ring { 1.0 } else { 0.0 }, cut: [top, under], ..part(PANEL, "", row, 1) }
+}
+
+/// The runs of lines that stand on one card: a subscription with its meters, words and keys, and a run of choices
+/// or of models.
+fn panel_groups(lines: [desk.panel.Line]) -> Vec<(u64, u64)> {
+    let out: Vec<(u64, u64)> = []
+    let i: u64 = 0
+    while i < lines.len() {
+        let sub = lines[i] is .Sub { .. }
+        let choice = lines[i] is .Choice { .. }
+        let row = lines[i] is .Row { .. }
+        if !(sub || choice || row) {
+            i += 1
+            continue
+        }
+        let end = i + 1
+        while end < lines.len() {
+            let on = if sub {
+                lines[end] is .Meter { .. } || lines[end] is .Note { .. } || lines[end] is .Keys { .. }
+            } else if choice {
+                lines[end] is .Choice { .. }
+            } else {
+                lines[end] is .Row { .. }
+            }
+            if !on { break }
+            end += 1
+        }
+        out.push((i, end - 1))
+        i = end
+    }
+    move out
 }
 
 /// A part of a line, cut where the line is, or none of it: `seen` is how far the tab's edge has come.
@@ -146,6 +229,16 @@ pub fn panel_open_parts(now: engine.geom.Rect, full: engine.geom.Rect, shoulder:
         }
         faces.push(face)
     }
+    // the groups lie under all that is in them
+    if s.style.group > 0.0 {
+        for (from, to) in panel_groups(s.lines) {
+            let (head, top, _) = panel_line_at(b, s, from)
+            let (tail, _, bottom) = panel_line_at(b, s, to)
+            let card = engine.geom.rect(b.x + PANEL_EDGE - 2.0, head.y + 1.0, b.w - 2.0 * PANEL_EDGE + 4.0, tail.y + tail.h - head.y - 2.0)
+            let under = std.f32.min(bottom, seen.y + seen.h - 4.0)
+            if under > top && card.y < under && card.y + card.h > top { out.push(Part { item: 8, extra: s.style.group, cut: [top, under], ..part(PANEL, "", card, 1) }) }
+        }
+    }
     let first = out.len()
     // then what is pressed, in the order of the spots, so that the pointer's marks are on their own
     for k in 0..presses.len() {
@@ -158,7 +251,12 @@ pub fn panel_open_parts(now: engine.geom.Rect, full: engine.geom.Rect, shoulder:
             .Card { id, key: word, rest, .. } => {
                 let r = spots[k]
                 if faces[i] != 0 && r.w > 0.0 && passed(seen, r) {
-                    out.push(Part { text: word, held: if rest { HELD_DISABLED } else { LIVE }, ..part(KEY, "models.key", r, faces[i]) })
+                    let held = if rest { HELD_DISABLED } else { LIVE }
+                    out.push(if s.style.switches {
+                        Part { fixed: 1.0, held, ..part(SWITCH, "models.key", r, faces[i]) }
+                    } else {
+                        Part { text: word, held, ..part(KEY, "models.key", r, faces[i]) }
+                    })
                 } else {
                     out.push(part(SPOT, "", r, 1))
                 }
@@ -167,8 +265,14 @@ pub fn panel_open_parts(now: engine.geom.Rect, full: engine.geom.Rect, shoulder:
                 let ring = s.on == id
                 let r = spots[k]
                 if key {
-                    if (hot || ring) && r.w > 0.0 && passed(seen, r) {
-                        out.push(Part { text: word, held: if rest { HELD_DISABLED } else { LIVE }, ..part(KEY, "models.key", r, 1) })
+                    // a switch is always there, a key under the pointer
+                    if (hot || ring || s.style.switches) && r.w > 0.0 && passed(seen, r) {
+                        let held = if rest { HELD_DISABLED } else { LIVE }
+                        out.push(if s.style.switches {
+                            Part { held, ..part(SWITCH, "models.key", r, 1) }
+                        } else {
+                            Part { text: word, held, ..part(KEY, "models.key", r, 1) }
+                        })
                     } else {
                         out.push(part(SPOT, "", r, 1))
                     }
@@ -192,22 +296,59 @@ pub fn panel_open_parts(now: engine.geom.Rect, full: engine.geom.Rect, shoulder:
                     out.push(part(SPOT, "", row, 1))
                 }
             }
+            .Keys { id, words, .. } => {
+                let n: u64 = 0
+                for j in 0..k { if presses[j].0 == i { n += 1 } }
+                let r = spots[k]
+                if r.w > 0.0 && passed(seen, r) && n < words.len() {
+                    let ring = s.on == "$id $n"
+                    out.push(Part { text: words[n].clone(), held: if ring { HELD_POINTED } else { LIVE }, ..part(KEY, "models.key", r, 1) })
+                } else {
+                    out.push(part(SPOT, "", r, 1))
+                }
+            }
+            .Sub { id, .. } => {
+                let ring = s.on == id
+                let row = engine.geom.rect(b.x + PANEL_EDGE, line.y + 1.0, b.w - 2.0 * PANEL_EDGE, line.h - 2.0)
+                out.push(panel_tinted(row, seen, top, bottom, hot || ring, ring))
+            }
+            .Choice { id, .. } => {
+                let ring = s.on == id
+                let row = engine.geom.rect(b.x + PANEL_EDGE, line.y + 1.0, b.w - 2.0 * PANEL_EDGE, line.h - 2.0)
+                out.push(panel_tinted(row, seen, top, bottom, hot || ring, ring))
+            }
             _ => out.push(part(SPOT, "", spots[k], 1))
         }
     }
-    out.push(part(SPOT, "", spots[presses.len()], 1))
+    if !s.plus.is_empty() {
+        let r = spots[presses.len()]
+        if passed(seen, r) {
+            out.push(Part { text: s.plus.clone(), ..part(KEY, "models.key", r, 1) })
+        } else {
+            out.push(part(SPOT, "", r, 1))
+        }
+    }
+    out.push(part(SPOT, "", spots[spots.len() - 1], 1))
     let left = b.x + PANEL_SIDE
     if s.pane is .Some(own) {
         // a pane by itself: its title, and a line under its head
         let title = engine.geom.rect(left, b.y, b.w - 2.0 * PANEL_SIDE, s.head)
-        if passed(seen, title) { out.push(words(title, s.title, own.size, 600, engine.palette.INK)) }
+        if passed(seen, title) { out.push(words(title, s.title, own.size, s.style.weight, engine.palette.INK)) }
+        // the foot, under a line of its own, as quick settings have
+        let under = b.y + s.head + s.tall
+        let rule = engine.geom.rect(b.x, under + 2.0, b.w, 1.0)
+        let said = engine.geom.rect(left, under + 6.0, b.w - 2.0 * PANEL_SIDE, s.foot - 12.0)
+        if !s.said.is_empty() && s.foot >= 24.0 && passed(seen, said) {
+            out.push(Part { item: 1, ..part(BAR_PIECE, "", rule, 1) })
+            out.push(words(said, s.said, s.style.word, 500, engine.palette.MUTE))
+        }
         let line = engine.geom.rect(b.x, b.y + s.head - 1.0, b.w, 1.0)
         if passed(seen, line) { out.push(Part { item: 1, ..part(BAR_PIECE, "", line, 1) }) }
     } else {
-        if !tab { out.push(panel_chip(now, 0.0, s.lit, [seen.cx(), seen.y + 0.5 * s.head], 1)) }
+        if !tab && s.chip { out.push(panel_chip(now, 0.0, s.lit, [seen.cx(), seen.y + 0.5 * s.head], 1)) }
         // the chip stays where the closed one had it: the title stands beside it
-        let title = engine.geom.rect(if at[0] < left + 90.0 { std.f32.max(left, at[0] + 18.0) } else { left }, b.y, 110.0, s.head)
-        if passed(seen, title) { out.push(words(title, s.title, 12.0, 700, engine.palette.MUTE)) }
+        let title = engine.geom.rect(if s.chip && at[0] < left + 90.0 { std.f32.max(left, at[0] + 18.0) } else { left }, b.y, 110.0, s.head)
+        if passed(seen, title) { out.push(words(title, s.title, s.style.title, s.style.weight, if s.style.group > 0.0 { engine.palette.INK } else { engine.palette.MUTE })) }
     }
     for i in 0..s.lines.len() {
         let (line, top, bottom) = panel_line_at(b, s, i)
@@ -218,7 +359,7 @@ pub fn panel_open_parts(now: engine.geom.Rect, full: engine.geom.Rect, shoulder:
         // whether its key stands where its small words do
         let keyed = false
         for k in 0..presses.len() {
-            if presses[k].0 == i && presses[k].1 && out[first + k].kind == KEY { keyed = true }
+            if presses[k].0 == i && presses[k].1 && (out[first + k].kind == KEY || out[first + k].kind == SWITCH) { keyed = true }
         }
         match s.lines[i].clone() {
             .Fold { right, name, full: used, high, .. } => {
@@ -255,19 +396,34 @@ pub fn panel_open_parts(now: engine.geom.Rect, full: engine.geom.Rect, shoulder:
             .Row { name, small, bad, .. } => {
                 let room = wide - PANEL_IN
                 let aside: f32 = if keyed { PANEL_SMALL_KEY + 8.0 } else if small.is_empty() { 0.0 } else if small.len() > 12 { 176.0 } else { 54.0 }
-                panel_add(mut out, words(engine.geom.rect(x + PANEL_IN, y + 3.0, room - aside, 20.0), name, 13.0, 500, engine.palette.INK), seen, top, bottom)
+                panel_add(mut out, words(engine.geom.rect(x + PANEL_IN, y + 3.0, room - aside, 20.0), name, s.style.word, 500, engine.palette.INK), seen, top, bottom)
                 if !keyed && !small.is_empty() { panel_add(mut out, panel_right(engine.geom.rect(x + wide - aside + 4.0, y + 3.0, aside - 4.0, 20.0), small, 12.0, 500, engine.palette.MUTE), seen, top, bottom) }
                 if !bad.is_empty() { panel_add(mut out, words(engine.geom.rect(x + PANEL_IN, y + 21.0, room, 17.0), bad, 12.0, 500, engine.palette.ACCENT_TEXT), seen, top, bottom) }
             }
             .Note { text } => panel_add(mut out, words(engine.geom.rect(x + PANEL_IN, y + 1.0, wide - PANEL_IN, 22.0), text, 12.0, 500, engine.palette.MUTE), seen, top, bottom)
-            .Sub { name, plan } => {
+            .Choice { name, small, .. } => {
+                panel_add(mut out, words(engine.geom.rect(x + PANEL_IN, y + 6.0, wide - PANEL_IN - 116.0, 20.0), name, 13.0, 500, engine.palette.INK), seen, top, bottom)
+                panel_add(mut out, panel_right(engine.geom.rect(x + wide - 112.0, y + 6.0, 112.0, 20.0), small, 12.0, 500, engine.palette.MUTE), seen, top, bottom)
+            }
+            .Keys { .. } => {}
+            .Field { text, hint } => {
+                let into = engine.geom.rect(x + PANEL_IN, y + 4.0, wide - PANEL_IN, desk.panel.FIELD - 10.0)
+                if panel_within(into, top, bottom) && passed(seen, into) { out.push(Part { item: 1, ..part(SLAB, "", into, 1) }) }
+                let shown: str = if text.is_empty() { hint.clone() } else { desk.panel.cut(text, 36) }
+                panel_add(mut out, words(engine.geom.rect(into.x + 10.0, into.y + 5.0, into.w - 20.0, 20.0), shown, 13.0, 500, if text.is_empty() { engine.palette.MUTE } else { engine.palette.INK }), seen, top, bottom)
+            }
+            .Code { code } => panel_add(mut out, words(engine.geom.rect(x + PANEL_IN, y + 6.0, wide - PANEL_IN, 30.0), code, 22.0, 700, engine.palette.INK), seen, top, bottom)
+            .Sub { name, plan, star, .. } => {
+                // the default agent's has a dot before its name, and says it
+                if star { panel_add(mut out, Part { item: 3, ..part(PANEL, "", engine.geom.rect(x + 3.0, y + 10.0, 8.0, 8.0), 1) }, seen, top, bottom) }
                 panel_add(mut out, words(engine.geom.rect(x + PANEL_IN, y + 3.0, wide - PANEL_IN - 100.0, 22.0), name, 13.0, 700, engine.palette.INK), seen, top, bottom)
                 if !plan.is_empty() { panel_add(mut out, panel_right(engine.geom.rect(x + wide - 96.0, y + 3.0, 96.0, 22.0), plan, 12.0, 500, engine.palette.MUTE), seen, top, bottom) }
             }
             .Meter { name, full: used, figure, left: time, high } => {
                 let from = x + PANEL_IN
                 panel_add(mut out, words(engine.geom.rect(from, y, PANEL_NAMES, desk.panel.METER), name, 12.0, 500, engine.palette.MUTE), seen, top, bottom)
-                let groove = engine.geom.rect(from + PANEL_NAMES + 4.0, y + 6.0, wide - PANEL_IN - PANEL_NAMES - PANEL_FIGURES - 12.0, desk.panel.METER - 12.0)
+                let thick = s.style.meter
+                let groove = engine.geom.rect(from + PANEL_NAMES + 4.0, y + 0.5 * (desk.panel.METER - thick), wide - PANEL_IN - PANEL_NAMES - PANEL_FIGURES - 12.0, thick)
                 if used >= 0.0 && panel_within(groove, top, bottom) && passed(seen, groove) {
                     out.push(Part { fixed: used * 100.0, colour: if high { engine.palette.ACCENT_TEXT } else { engine.palette.MUTE }, ..part(PROGRESS, "", groove, 1) })
                 }
@@ -316,6 +472,10 @@ fn Scene.paint_panel(mut sc: Scene, look: kit.look.Look, p: Part, on: engine.lis
         sc.tint(look, on, p.r, 8.0, st)
         if p.extra > 0.0 { sc.focus_ring(look, on, p.r, 8.0, 0.0, engine.palette.ACCENT_TEXT) }
         if p.item == 6 { sc.chevron(on, p.r.x + 12.0, p.r.cy(), p.fixed) }
+    } else if p.item == 8 {
+        // a group's card
+        sc.card.rect(on, p.r, p.extra, engine.palette.LINE)
+        sc.card.rect(on, engine.geom.rect(p.r.x + 1.0, p.r.y + 1.0, p.r.w - 2.0, p.r.h - 2.0), std.f32.max(p.extra - 1.0, 0.0), engine.palette.RAISED)
     } else if p.item == 7 {
         sc.focus_ring(look, on, p.r, look.parts.floating_radius, 0.0, engine.palette.ACCENT_TEXT)
     } else if p.item == 3 {
