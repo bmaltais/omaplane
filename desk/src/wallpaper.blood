@@ -13,6 +13,9 @@ struct Wall {
     /// What was last asked for, and the size a picture was asked for.
     wants: kit.wallpaper.Source = .None
     box: [u32; 2] = [0, 0]
+    night: bool = false
+    /// The path of the picture asked for.
+    file: str = ""
     /// What is shown: 0 the plain ground, 1 the wash, 2 the card's picture.
     kind: u32 = 0
     wash: kit.wallpaper.Wash = kit.wallpaper.Wash.none()
@@ -38,8 +41,10 @@ fn load_walls(jobs: std.sync.Channel<WallJob>, done: std.sync.Channel<Walled>) n
 }
 
 /// Whether there is something to do for what is wanted now, and a window of `box`.
-fn Wall.due(w: Wall, wants: kit.wallpaper.Source, box: [u32; 2]) -> bool {
+fn Wall.due(w: Wall, wants: kit.wallpaper.Source, box: [u32; 2], night: bool) -> bool {
     if w.stale || wants != w.wants { return true }
+    // a picture chosen by name may be another file at night
+    if night != w.night && wants is .Picture(kept) && kit.wallpaper.is_named(kept) { return true }
     // a picture was read for a smaller screen than there is now
     wants is .Picture(_) && (box[0] > w.box[0] || box[1] > w.box[1])
 }
@@ -58,11 +63,13 @@ fn Wall.fails_with(mut w: Wall, g: u64, what: str) -> WallNews needs { engine.ff
 }
 
 /// Takes up what is wanted. A wash is read at once; for a picture the answer says what to have read, and the
-/// ground stays until `came` is given it. `shipped`: the files the word `wash` stands for, the first that is there.
-fn Wall.ask(mut w: Wall, g: u64, move wants: kit.wallpaper.Source, box: [u32; 2], shipped: [str]) -> WallNews needs { std.sys.Fs, engine.ffi.Wallpaper } {
+/// ground stays until `came` is given it. `roots`: the folders that may have a `wash.toml` and wallpapers by name,
+/// the person's own first, the shipped one last.
+fn Wall.ask(mut w: Wall, g: u64, move wants: kit.wallpaper.Source, box: [u32; 2], night: bool, roots: [str]) -> WallNews needs { std.sys.Fs, engine.ffi.Wallpaper } {
     let same = wants == w.wants
     w.wants = wants.clone()
     w.box = box
+    w.night = night
     w.stale = false
     w.loading = false
     match wants {
@@ -75,10 +82,12 @@ fn Wall.ask(mut w: Wall, g: u64, move wants: kit.wallpaper.Source, box: [u32; 2]
         }
         .Wash(named) => {
             let path: str = named.clone()
-            if path == "wash" {
-                for file in shipped {
-                    path = file.clone()
-                    let there = try { std.sys.Fs.exists(file)? } catch { std.sys.IoError { .. } => false }
+            if kit.wallpaper.is_named(path) {
+                path = kit.wallpaper.located(path, kit.wallpaper.folders(roots), night)
+            } else if path == "wash" {
+                for root in roots {
+                    path = "$root/wash.toml"
+                    let there = try { std.sys.Fs.exists(path)? } catch { std.sys.IoError { .. } => false }
                     if there { break }
                 }
             }
@@ -99,16 +108,17 @@ fn Wall.ask(mut w: Wall, g: u64, move wants: kit.wallpaper.Source, box: [u32; 2]
                 kit.sets.Bad { what } => if same && w.kind == 1 { WallNews { say: "wallpaper: $what" } } else { w.fails_with(g, what) }
             }
         }
-        .Picture(path) => {
+        .Picture(kept) => {
             w.loading = true
-            WallNews { read: .Some(WallJob { path: path.clone(), w: box[0], h: box[1] }) }
+            w.file = if kit.wallpaper.is_named(kept) { kit.wallpaper.located(kept, kit.wallpaper.folders(roots), night) } else { kept.clone() }
+            WallNews { read: .Some(WallJob { path: w.file.clone(), w: box[0], h: box[1] }) }
         }
     }
 }
 
 /// A picture the loader has read, if it is still the one wanted.
 fn Wall.came(mut w: Wall, g: u64, move loaded: Walled) -> WallNews needs { engine.ffi.Wallpaper } {
-    if w.wants != .Picture(loaded.job.path.clone()) || w.box != [loaded.job.w, loaded.job.h] { return WallNews {} }
+    if !w.loading || loaded.job.path != w.file || w.box != [loaded.job.w, loaded.job.h] { return WallNews {} }
     w.loading = false
     let p = loaded.picture
     if p.pixels.is_empty() { return w.fails_with(g, "${loaded.job.path}: ${p.why}") }

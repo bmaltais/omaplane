@@ -731,6 +731,13 @@ the last good one stays.
 The ground can show a wash of colour or a picture of your own in place of its one colour. It is fixed to the screen
 (each screen fits it for itself) and does not move with the camera; shadows fall on it and panes of glass blur it.
 
+- **By name:** search "wallpaper" (or a name): each is a row "Wallpaper: NAME", applied at once, the one in use
+  marked, so that one after another can be tried; the ground's right button menu has them under "Wallpaper". They
+  are the pictures (PNG, JPEG) and washes (`.toml`) in `../looks/wallpapers/`, which come with the program, and in
+  `$XDG_CONFIG_HOME/omaplane/wallpapers/`, your own; yours goes in place of a shipped one of the same file name.
+  The name is the file's. `NAME.night.jpg` beside `NAME.jpg` is shown in its place at night. The choice is kept as
+  `wallpaper.file = wallpapers/FILE`, so it holds after an update. Where the shipped pictures come from:
+  `../looks/wallpapers/SOURCES.md`.
 - **Choose:** the setting "Wallpaper" (search it): As the look, None, Wash or Picture, taken up at once. For a
   picture of yours, PNG or JPEG, type its path in the search (`~/Pictures/hills.jpg`) and press Enter. By
   hand: `wallpaper.show = Picture` and `wallpaper.file = PATH` in `settings.conf` while the desk is not running, or
