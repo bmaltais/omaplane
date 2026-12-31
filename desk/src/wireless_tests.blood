@@ -1,0 +1,115 @@
+/// Reading what `nmcli` and `bluetoothctl` say, with names from the air that hold anything; and the password.
+namespace desk.wireless
+
+const A: str = "00\\:00\\:00\\:00\\:00\\:01"
+const B: str = "00\\:00\\:00\\:00\\:00\\:02"
+const C: str = "00\\:00\\:00\\:00\\:00\\:03"
+const ID: str = "00000000-0000-0000-0000-000000000001"
+
+test "a scan: one row a name, the one in use first, then by strength, odd names kept whole" {
+    let said = " :$A:40:WPA2:Cafe\n :$B:80:WPA2:Cafe\n :$C:90::Open one\n*:00\\:00\\:00\\:00\\:00\\:04:30:WPA2:Home\n :00\\:00\\:00\\:00\\:00\\:05:55:WPA2:-rf a\\:b \\\\ \"q\"\n :00\\:00\\:00\\:00\\:00\\:06:99:WPA2:\n :not-an-address:10:WPA2:Bad\ngarbage\n"
+    let got = networks(said)
+    assert got.len() == 4
+    assert got[0].name == "Home" && got[0].used
+    assert got[1].name == "Open one" && !got[1].secured && got[1].signal == 90
+    assert got[2].name == "Cafe" && got[2].signal == 80 && got[2].bssid == "00:00:00:00:00:02"
+    assert got[3].name == "-rf a:b \\ \"q\"" && got[3].secured && !got[3].enterprise
+    assert key_of(got[2].bssid) == "000000000002"
+    assert networks("").is_empty()
+    assert networks(" :$A:50:WPA2 802.1X:Work\n")[0].enterprise
+    assert !networks(" :$A:50:OWE:Free\n")[0].secured
+}
+
+test "a name is shown cleaned and cut" {
+    assert clean("a\u{1b}[31mb\tc\rd\u{202e}e\u{200b}f") == "a[31mbcdef"
+    assert clean("\n \u{7}") == "(no name)"
+    assert clean("abcdefghijabcdefghijabcdefghijabcdefghijklm") == "abcdefghijabcdefghijabcdefghijabcdefghij…"
+    assert clean("Café 東") == "Café 東"
+}
+
+test "saved connections, and only Wi-Fi's" {
+    let got = profiles("Home:$ID:802-11-wireless:wlan0\nWire:$ID:802-3-ethernet:eth0\nA\\:b:$ID:802-11-wireless:\nBad:--help:802-11-wireless:\n")
+    assert got.len() == 2 && got[0].active && !got[1].active && got[1].name == "A:b"
+    assert is_uuid(ID) && !is_uuid("-x") && !is_address("--ask") && is_address("aa:BB:00:11:22:33")
+}
+
+test "a failed join deletes only what it made itself" {
+    let old = "00000000-0000-0000-0000-00000000000a"
+    let new = "00000000-0000-0000-0000-00000000000b"
+    // a saved one that was there before stays, whatever its name
+    assert left_behind("Home:$old:802-11-wireless:\n", [old.clone()], "Home").is_none()
+    assert left_behind("Home:$old:802-11-wireless:\nHome:$new:802-11-wireless:\n", [old.clone()], "Home") == .Some(new.clone())
+    assert left_behind("Home 1:$new:802-11-wireless:\n", [old.clone()], "Home") == .Some(new.clone())
+    // another name that begins the same, and one in use, stay
+    assert left_behind("Home net:$new:802-11-wireless:\nHome 2b:$new:802-11-wireless:\n", [old.clone()], "Home").is_none()
+    assert left_behind("Home:$new:802-11-wireless:wlan0\n", [old.clone()], "Home").is_none()
+}
+
+test "whether leaving the Wi-Fi would leave the computer offline" {
+    assert only_way(reach("wlan0:wifi:connected:full\nlo:loopback:connected (externally):unknown\neth0:ethernet:unavailable:none\ntun0:tun:connected:full\n"))
+    assert !only_way(reach("wlan0:wifi:connected:full\neth0:ethernet:connected:full\n"))
+    assert !only_way(reach("wlan0:wifi:disconnected:none\n"))
+    assert only_way(reach("wlan0:wifi:connected (site only):limited\neth0:ethernet:connecting (getting IP configuration):none\n"))
+    // a cable to another machine leads nowhere
+    assert only_way(reach("wlan0:wifi:connected:full\neth0:ethernet:connected:limited\neth1:ethernet:connected:unknown\n"))
+    // not told, or nothing understood: asked, to be safe
+    assert only_way(reach("")) && only_way(reach("nonsense")) && only_way(.None)
+}
+
+test "paired devices, the connected first, no device and no controller" {
+    let paired = "Device 00:00:00:00:00:01 Keys\nDevice 00:00:00:00:00:02 -x: \u{1b} phones\nDevice junk\n"
+    let got = devices(paired, "Device 00:00:00:00:00:02 -x: phones\n")
+    assert got.len() == 2 && got[0].connected && got[0].shown == "-x:  phones" && got[1].shown == "Keys" && !got[1].connected
+    assert devices("No default controller available\n", "").is_empty()
+    assert devices("", "").is_empty()
+}
+
+fn kind(said: str, late: bool) -> Trouble {
+    let bytes = std.bytes.of_str(said)
+    trouble(bytes.view_of(), late)
+}
+
+test "an error is one of our sentences, by its kind" {
+    let ask = "Passwords or encryption keys are required to access the wireless network 'x'.\nPassword (802-11-wireless-security.psk): "
+    let once = std.bytes.of_str(ask)
+    assert !asked_again(once.view_of())
+    let twice = std.bytes.of_str("$ask\n$ask")
+    assert asked_again(twice.view_of())
+    assert kind("$ask\n$ask", true) == .Password
+    assert kind("Error: Connection activation failed: Secrets were required, but not provided.", false) == .Password
+    assert kind("Error: No network with SSID 'x' found.", false) == .NotFound
+    assert kind("", true) == .NoAnswer
+    assert kind("Error: Timeout expired (30 seconds)", false) == .NoAnswer
+    assert kind("Error: something with hunter22 in it", false) == .Other
+    for t in [Trouble.Password, .NoAnswer, .NotFound, .Other] { assert !sentence(t).contains("hunter22") }
+}
+
+test "the password: one buffer, dots, a line for standard input, written over" {
+    let s = Secret {}
+    for c in "pa ss\u{e9}-1".chars() { assert s.push(c) }
+    assert !s.push(10) && !s.push(0) && !s.push(27) && !s.push(127)
+    assert s.chars() == 8 && s.len == 9 && s.masked() == "••••••••"
+    s.erase()
+    s.erase()
+    assert s.chars() == 6
+    s.erase()
+    assert s.chars() == 5 && s.len == 5
+    // what was erased is not left behind
+    for i in 5..s.bytes.len() { assert s.bytes[i] == 0u8 }
+    let n = s.line()
+    assert n == 6 && s.bytes[5] == 10u8
+    let room = s.bytes.len()
+    s.wipe()
+    assert s.len == 0 && s.bytes.len() == room
+    for b in s.bytes { assert b == 0u8 }
+    for _ in 0..200 { let _ = s.push(97) }
+    assert s.len == ROOM && s.bytes.len() == room
+}
+
+test "no command names a password, and none is run through a shell" {
+    for line in [SCAN, PROFILES, REACH, UP, DOWN, DELETE, OPEN, SECRET, PAIRED, CONNECTED, CONNECT, DISCONNECT, REMOVE, PAIR] {
+        assert line.starts_with("nmcli ") || line.starts_with("bluetoothctl ") || line.starts_with("omarchy-shell ")
+        assert !line.contains(" password") && !line.contains("psk")
+    }
+    assert SECRET.contains(" --ask ")
+}

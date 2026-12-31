@@ -1,0 +1,543 @@
+#!/usr/bin/env bash
+# The Wi-Fi and Bluetooth pages and the Appearance page's pictures by real pointer and keys, in one hidden session,
+# against a made-up computer: commands of its own in a folder (`OMAPLANE_SYSTEM`, first on PATH). The computer's own
+# nmcli, bluetoothctl, system bus and network are out of reach, and that is checked before anything is pressed.
+# Checked: without the folder no page and no command; the lists, names with odd characters; asked before the only
+# connection goes, and not otherwise; a join of an open, a known and a locked network; a wrong password, a slow
+# answer; where the password goes (the program's standard input alone); forget; undo and the switch; the Control
+# Centre's disc; Bluetooth; nothing run at rest.
+#   tools/wireless.sh [OUT]
+# shellcheck disable=SC2329
+set -euo pipefail
+cd "$(dirname "$0")/.."
+here=$PWD
+
+# ---- outside: the real commands and the system bus out of reach
+if [ -z "${WIRELESS_INSIDE:-}" ]; then
+  out=$(realpath -m "${1:-build/wireless}")
+  mkdir -p "$out"
+  [ -x build/desk ] || tools/build.sh
+  clang -O1 -I c/gen tools/pointer.c c/gen/wlr-virtual-pointer-protocol.c -lwayland-client -o "$out/pointer"
+  dir=$(mktemp -d /tmp/desk-wireless.XXXXXX)
+  trap 'rm -rf "$dir"' EXIT
+  hide=(--tmpfs /run/dbus --tmpfs /dev/snd)
+  [ -d /usr/share/omarchy ] && hide+=(--tmpfs /usr/share/omarchy)
+  for at in /usr/bin/omarchy* /usr/local/bin/omarchy* /usr/bin/nmcli /usr/bin/bluetoothctl /usr/bin/hyprctl /usr/bin/iwctl /usr/bin/busctl; do
+    if [ -e "$at" ] && [ ! -L "$at" ]; then hide+=(--ro-bind /dev/null "$at"); fi
+  done
+  IFS=: read -ra folders <<<"$PATH"
+  for at in "${folders[@]}"; do
+    case "$at" in /usr/bin | /usr/sbin | /usr/local/bin | /bin | /sbin) continue ;; esac
+    if compgen -G "$at/omarchy*" >/dev/null; then hide+=(--tmpfs "$(realpath "$at")"); fi
+  done
+  for at in "$HOME/omarchy" "$HOME/.config/omarchy" "$HOME/.config/hypr" "$HOME/.local/state/omarchy"; do
+    [ -d "$at" ] && hide+=(--tmpfs "$at")
+  done
+  start=$SECONDS
+  status=0
+  timeout 260 bwrap --dev-bind / / "${hide[@]}" --unshare-net --unshare-pid --proc /proc --die-with-parent \
+    env -u DISPLAY -u WAYLAND_DISPLAY -u XAUTHORITY -u PULSE_SERVER WIRELESS_INSIDE="$dir" "$here/tools/wireless.sh" "$out" || status=$?
+  echo "wireless: in $((SECONDS - start)) s, pictures in $out"
+  exit "$status"
+fi
+
+dir=$WIRELESS_INSIDE
+out=$1
+
+# ---- inside, first: the stand-ins, the proof, the hidden session
+if [ -z "${OMAPLANE_HEADLESS:-}" ]; then
+  mkdir -p "$dir/bin" "$dir/home" "$dir/state"
+  : >"$dir/state/calls"
+  cat >"$dir/bin/stand-in" <<'STAND'
+#!/usr/bin/env bash
+# nmcli, bluetoothctl and omarchy-shell of a made-up computer. $SYSTEM_STATE holds what it is like.
+state=$SYSTEM_STATE
+me=$(basename "$0")
+printf '%s' "$me" >>"$state/calls"
+printf ' %q' "$@" >>"$state/calls"
+echo >>"$state/calls"
+get() { cat "$state/$1" 2>/dev/null || echo "$2"; }
+put() { echo "$2" >"$state/$1"; }
+addr() { echo "00:00:00:00:00:0$1"; }
+uuid() { echo "00000000-0000-0000-0000-00000000000$1"; }
+# the networks in the air: number, strength, security, name
+air() {
+  printf '1|80|WPA2|Home net\n2|60|WPA2|Cafe\n3|70||Open air\n4|50|WPA2|Flat 4: "up"\n5|40|WPA2 WPA3|-h --ask \033[31mred\n6|30|WPA2 802.1X|Office\n'
+}
+name_of() { air | awk -F'|' -v n="$1" '$1 == n { print $4 }'; }
+# saved: a number a line
+saved() { cat "$state/saved" 2>/dev/null || printf '1\n2\n'; }
+esc() { local s=${1//\\/\\\\}; printf '%s' "${s//:/\\:}"; }
+on() { [ "$(get wifi true)" = true ]; }
+now() { get current 1; }
+save() { { saved; echo "$1"; } | sort -u >"$state/saved.new"; mv "$state/saved.new" "$state/saved"; }
+slow() { sleep "$(get slow 0)"; }
+case "$me $*" in
+  "nmcli radio wifi") if on; then echo enabled; else echo disabled; fi ;;
+  "nmcli radio wifi on") put wifi true ;;
+  "nmcli radio wifi off") put wifi false ;;
+  "nmcli -t -f TYPE,STATE,CONNECTION device")
+    if on && [ "$(now)" != 0 ]; then echo "wifi:connected:$(esc "$(name_of "$(now)")")"; else echo "wifi:disconnected:"; fi ;;
+  "nmcli -t -f DEVICE,TYPE,STATE,IP4-CONNECTIVITY device")
+    if on && [ "$(now)" != 0 ]; then echo "wlan0:wifi:connected:full"; else echo "wlan0:wifi:disconnected:none"; fi
+    case "$(get wire no)" in
+      yes) echo "eth0:ethernet:connected:full" ;;
+      nowhere) echo "eth0:ethernet:connected:limited" ;;
+      *) echo "eth0:ethernet:unavailable:none" ;;
+    esac
+    echo "lo:loopback:connected (externally):unknown" ;;
+  "nmcli -t -f IN-USE,BSSID,SIGNAL,SECURITY,SSID device wifi list --rescan "*)
+    slow
+    sleep "$(get slowscan 0)"
+    air | while IFS='|' read -r n s sec name; do
+      mark=' '
+      [ "$n" = "$(now)" ] && mark='*'
+      printf '%s:%s:%s:%s:%s\n' "$mark" "$(esc "$(addr "$n")")" "$s" "$sec" "$(esc "$name")"
+    done ;;
+  "nmcli -t -f NAME,UUID,TYPE,DEVICE connection show")
+    saved | while read -r n; do
+      dev=
+      [ "$n" = "$(now)" ] && dev=wlan0
+      printf '%s:%s:802-11-wireless:%s\n' "$(esc "$(name_of "$n")")" "$(uuid "$n")" "$dev"
+    done
+    echo "Wired:$(uuid 9):802-3-ethernet:" ;;
+  "nmcli --wait 30 connection up uuid "*) slow; put current "${6: -1}" ;;
+  "nmcli --wait 30 connection down uuid "*) put current 0 ;;
+  "nmcli --wait 30 connection delete uuid "*)
+    n=${6: -1}
+    saved | grep -vx "$n" >"$state/saved.new" || true
+    mv "$state/saved.new" "$state/saved"
+    [ "$(now)" = "$n" ] && put current 0 ;;
+  "nmcli --wait 30 device wifi connect "*) slow; n=${6: -1}; save "$n"; put current "$n" ;;
+  "nmcli --ask --wait 30 device wifi connect "*)
+    n=${7: -1}
+    env >"$state/secret.env"
+    tr '\0' '\n' <"/proc/$$/cmdline" >"$state/secret.args"
+    # as NetworkManager does, the profile is made before the password is tried
+    save "$n"
+    echo "Passwords or encryption keys are required to access the wireless network."
+    printf 'Password (802-11-wireless-security.psk): '
+    IFS= read -r line || line=
+    printf '%s\n' "$line" >>"$state/secret.input"
+    more=$(cat)
+    [ -z "$more" ] || printf 'more: %s\n' "$more" >>"$state/secret.input"
+    slow
+    if [ "$line" = "Zq9-right-pw" ]; then
+      put current "$n"
+    else
+      # refused: it repeats what it was told and asks again, and waits
+      echo "Error: $line was refused"
+      echo "Passwords or encryption keys are required to access the wireless network."
+      printf 'Password (802-11-wireless-security.psk): '
+      exec sleep 60
+    fi ;;
+  "bluetoothctl show") printf 'Controller 00:00:00:00:00:00 (public)\n\tPowered: %s\n' "$([ "$(get bt true)" = true ] && echo yes || echo no)" ;;
+  "bluetoothctl power on") put bt true ;;
+  "bluetoothctl power off") put bt false ;;
+  "bluetoothctl devices Paired")
+    [ "$(get gone1 no)" = yes ] || echo "Device 00:00:00:00:00:01 Made-up phones"
+    [ "$(get gone2 no)" = yes ] || printf 'Device 00:00:00:00:00:02 -x: \033keys\n' ;;
+  "bluetoothctl devices Connected")
+    [ "$(get phones yes)" = yes ] && [ "$(get gone1 no)" != yes ] && echo "Device 00:00:00:00:00:01 Made-up phones"
+    [ "$(get keys no)" = yes ] && printf 'Device 00:00:00:00:00:02 -x: keys\n'
+    true ;;
+  "bluetoothctl connect 00:00:00:00:00:02") if [ "$(get refuses no)" = yes ]; then echo "Failed to connect: org.bluez.Error.Failed"; exit 1; fi; put keys yes ;;
+  "bluetoothctl disconnect 00:00:00:00:00:01") put phones no ;;
+  "bluetoothctl remove 00:00:00:00:00:01") put gone1 yes ;;
+  "omarchy-shell shell summon omarchy.bluetooth") put summoned yes ;;
+  "omarchy-shell notifications isDnd") echo off ;;
+  *) echo "the stand-in knows no $me $*" >&2; exit 1 ;;
+esac
+STAND
+  chmod +x "$dir/bin/stand-in"
+  for name in nmcli bluetoothctl omarchy-shell; do ln -sf stand-in "$dir/bin/$name"; done
+  export HOME=$dir/home PATH="$dir/bin:$PATH" SYSTEM_STATE=$dir/state OMAPLANE_SYSTEM=$dir/bin
+  # proof, before anything is pressed, that only the stand-ins can be reached
+  for name in nmcli bluetoothctl omarchy-shell; do
+    [ "$(command -v "$name")" = "$dir/bin/$name" ] || { echo "wireless: $name is not the stand-in"; exit 1; }
+    for at in $(type -ap "$name" | tail -n +2) "/usr/bin/$name"; do
+      if [ -s "$at" ] && [ -x "$at" ]; then echo "wireless: the real $at can be run"; exit 1; fi
+    done
+  done
+  [ -z "$(ls -A /run/dbus 2>/dev/null)" ] || { echo "wireless: the system bus can be reached"; exit 1; }
+  echo "wireless: proof: nmcli is $(command -v nmcli); /usr/bin/nmcli is $(stat -c '%s bytes, %F' /usr/bin/nmcli) here; /run/dbus is empty; no network"
+  status=0
+  timeout 240 tools/headless.sh "$here/tools/wireless.sh" "$out" || status=$?
+  cp "$dir/state/calls" "$out/calls" 2>/dev/null || true
+  exit "$status"
+fi
+
+# ---- inside the hidden session
+failed=0
+say() { echo "wireless: $*"; }
+fail() { say "FAILED: $*"; failed=1; }
+export XDG_CACHE_HOME=$dir/cache
+state=$dir/state
+log=$out/desk.log
+
+mkfifo "$dir/pointer.fifo"
+"$out/pointer" <"$dir/pointer.fifo" &
+pointer=$!
+exec 3>"$dir/pointer.fifo"
+desk=
+trap 'kill $desk "$pointer" 2>/dev/null || true; wait $desk 2>/dev/null || true' EXIT
+
+start() { # log, more arguments
+  log=$out/$1.log
+  shift
+  if [ -n "$desk" ]; then kill "$desk" 2>/dev/null && wait "$desk" 2>/dev/null || true; fi
+  build/desk --stats --check-views --do 'app.close console' --do 'look Glass' "$@" >"$log" 2>&1 &
+  desk=$!
+}
+point() { echo "$*" >&3; sleep 0.07; }
+click() { point "to $1 $2"; point down; point up; }
+quiet() { point "to 1900 1000"; }
+key() { wtype -s 100 -d 20 "$@"; }
+system() { grep "^system:" "$log" | tail -1; }
+row() { system | grep -o "{[a-z]*\.[^}]*}" | grep -F -- "{$1" || true; }
+shows() { row "$1" | grep -cF -- "$2" || true; }
+at() { system | grep -o "\[$1 [0-9]*,[0-9]*\]" | head -1 | sed 's/.* \([0-9]*\),\([0-9]*\)\]/\1 \2/'; }
+press() {
+  local x y
+  read -r x y <<<"$(at "$1")"
+  [ -n "${y:-}" ] || { fail "nothing called $1: $(system)"; return 0; }
+  click "$x" "$y"
+}
+until_() { # what, wanted, command...
+  local got=
+  for _ in $(seq 80); do
+    got=$("${@:3}")
+    [ "$got" = "$2" ] && return 0
+    sleep 0.1
+  done
+  fail "$1: '$got', not '$2': $(system)"
+}
+asked() { grep -c -- "^$1" "$state/calls" || true; }
+value_of() { cat "$state/$1" 2>/dev/null || echo none; }
+put() { echo "$2" >"$state/$1"; }
+shot() { sleep 0.6; grim "$out/$1.png"; }
+question() { grep "^front:" "$log" | tail -1 | grep -o 'asks \[[^]]*\]' || true; }
+asks() { until_ "asked: $1" "asks [$1]" question; }
+unasked() { until_ "the question is gone" "" question; }
+# the question fades out before the next press
+cancel() { sleep 0.3; key -k Return; unasked; sleep 0.5; }
+agree() { sleep 0.3; key -k Right -k Return; unasked; sleep 0.5; }
+page_of() { system | awk '{ print $2 }'; }
+go() { press "set:page:$1"; until_ "the page $1" "$1" page_of; }
+lists() { asked 'nmcli -t -f IN-USE'; }
+net() { echo "wifi.$1=00000000000$2"; }
+
+# ---- without a folder of commands there is no page and nothing is run
+log=$out/none.log
+OMAPLANE_SYSTEM=0 build/desk --stats --do 'app.close console' --do 'look Glass' --do 'settings wifi' >"$log" 2>&1 &
+desk=$!
+none_said() { grep -c "there is no settings page called 'wifi'" "$log" || true; }
+until_ "no Wi-Fi page without the folder" 1 none_said
+kill "$desk" && wait "$desk" 2>/dev/null || true
+desk=
+[ ! -s "$state/calls" ] || fail "a command ran without the folder: $(cat "$state/calls")"
+
+# ---- the lists
+put slow 2
+start wifi --do 'settings wifi'
+until_ "the network in use" 1 shows "$(net current 1)" 'says <Home net> under <Connected>'
+put slow 0
+until_ "a known one" 1 shows "$(net known 2)" 'lock says <Cafe>'
+until_ "an open one, without a lock" 1 shows "$(net other 3)" 'net value 3 says <Open air>'
+until_ "a name with a colon and quotes" 1 shows "$(net other 4)" 'says <Flat 4: "up">'
+until_ "a name that looks like an option, cleaned" 1 shows "$(net other 5)" 'says <-h --ask [31mred>'
+[ "$(lists)" = 1 ] || fail "asked for the list $(lists) times"
+quiet
+shot wifi
+calls=$(wc -l <"$state/calls")
+sleep 4
+[ "$(wc -l <"$state/calls")" = "$calls" ] || fail "commands at rest: $(tail -3 "$state/calls")"
+
+# ---- the only connection: asked first
+press "set:net:$(net other 3)"
+asks "This computer would be offline"
+quiet
+shot wifi-offline
+cancel
+[ "$(asked 'nmcli --wait 30 device')" = 0 ] || fail "joined though cancelled"
+press "set:net:$(net other 3)"
+asks "This computer would be offline"
+agree
+until_ "the open one joined, by its address" 1 asked 'nmcli --wait 30 device wifi connect 00:00:00:00:00:03'
+until_ "shown in use" 1 shows "$(net current 3)" 'under <Connected>'
+
+# with a wire there is another way out: no question, and a known one goes by its UUID
+put wire yes
+put slow 3
+press "set:net:$(net known 2)"
+until_ "it says it joins" 1 shows "$(net known 2)" 'under <Joining…>'
+[ -z "$(question)" ] || fail "asked though there is a wire"
+put slow 0
+until_ "the known one in use" 1 shows "$(net current 2)" 'under <Connected>'
+[ "$(asked 'nmcli --wait 30 connection up uuid 00000000-0000-0000-0000-000000000002')" = 1 ] || fail "up: $(grep ' up ' "$state/calls")"
+
+# while the networks are older than the saved connections, the row of the one just left has no keys: they would be
+# the new one's
+[ -n "$(at "set:do:1:$(net current 2)")" ] || fail "no Forget on the one in use"
+put slowscan 3
+press "set:net:$(net known 1)"
+until_ "Home joined" 1 asked 'nmcli --wait 30 connection up uuid 00000000-0000-0000-0000-000000000001'
+no_keys() { [ -n "$(row "$(net current 2)")" ] && [ -z "$(at "set:do:1:$(net current 2)")" ] && echo yes || echo no; }
+until_ "no keys on the one just left" yes no_keys
+put slowscan 0
+until_ "Home in use" 1 shows "$(net current 1)" 'under <Connected>'
+press "set:net:$(net known 2)"
+until_ "Cafe again" 1 shows "$(net current 2)" 'under <Connected>'
+
+# ---- the password
+press "set:net:$(net other 4)"
+until_ "the field under its network" 1 shows "$(net other 4)/secret" secret
+key 'Wr0ng-se'
+key 'cret'
+quiet
+shot wifi-password
+press "set:do:1:$(net other 4)/secret"
+until_ "the wrong one is said by its kind" 1 shows "$(net other 4)" 'under <Wrong password>'
+until_ "what the failed join made is deleted" 1 asked 'nmcli --wait 30 connection delete uuid 00000000-0000-0000-0000-000000000004'
+until_ "the list is read again" 1 shows "$(net other 4)" 'says <Flat 4: "up">'
+[ "$(tail -1 "$state/secret.input")" = "Wr0ng-secret" ] || fail "given: $(cat "$state/secret.input")"
+quiet
+shot wifi-wrong
+# Ctrl+V, Ctrl+C and Ctrl+Z do nothing in the field; what is erased is not sent; a short one is not sent
+key 'Zq9'
+key -M ctrl -k v -k c -k z -k a -m ctrl
+key -k Return
+sleep 0.5
+[ "$(asked 'nmcli --ask')" = 1 ] || fail "a short password was sent"
+key -- '-right-pwX'
+key -k BackSpace
+put slow 3
+key -k Return
+until_ "a slow answer: it says it joins" 1 shows "$(net other 4)" 'under <Joining…>'
+quiet
+shot wifi-joining
+put slow 0
+until_ "joined with the password" 1 shows "$(net current 4)" 'under <Connected>'
+[ "$(tail -1 "$state/secret.input")" = "Zq9-right-pw" ] || fail "given: $(cat "$state/secret.input")"
+[ -z "$(row "$(net current 4)/secret")" ] || fail "the field stayed"
+# where it went: standard input, and nowhere else
+grep -q '^--ask$' "$state/secret.args" || fail "no --ask: $(cat "$state/secret.args")"
+for word in Zq9 Wr0ng; do
+  grep -q -- "$word" "$state/secret.args" "$state/secret.env" "$state/calls" && fail "the password is in the arguments or environment ($word)"
+  grep -aq -- "$word" "/proc/$desk/environ" "/proc/$desk/cmdline" && fail "the password is in the desk's environment ($word)"
+  found=$(grep -ral -- "$word" "$out" "$OMAPLANE_HEADLESS" "$XDG_CACHE_HOME" 2>/dev/null || true)
+  [ -z "$found" ] || fail "the password ($word) is written in: $found"
+done
+say "the password: arguments $(tr '\n' ' ' <"$state/secret.args")| input $(wc -l <"$state/secret.input") lines, one a join"
+
+# one saved meanwhile by another program is not this join's to delete
+press "set:net:$(net other 5)"
+until_ "a field" 1 shows "$(net other 5)/secret" secret
+echo 5 >>"$state/saved"
+key 'Wr0ng-secret'
+key -k Return
+until_ "it is known now" 1 shows "$(net known 5)" 'lock says'
+[ "$(asked 'nmcli --wait 30 connection delete uuid 00000000-0000-0000-0000-000000000005')" = 0 ] || fail "deleted a saved connection that was not its own"
+key -k Escape
+grep -vx 5 "$state/saved" >"$state/saved.new"
+mv "$state/saved.new" "$state/saved"
+go bluetooth
+go wifi
+until_ "among the others again" 1 shows "$(net other 5)" 'lock says'
+
+# the wire goes while the password is typed: asked, and what was typed is not sent
+n=$(asked 'nmcli --ask')
+press "set:net:$(net other 5)"
+until_ "a field" 1 shows "$(net other 5)/secret" secret
+put wire no
+key 'Wr0ng-secret'
+key -k Return
+asks "This computer would be offline"
+cancel
+[ "$(asked 'nmcli --ask')" = "$n" ] || fail "sent though the wire had gone"
+[ -z "$(row "$(net other 5)/secret")" ] || fail "the field stayed under the question"
+# agreed to before the field opened: not asked again
+press "set:net:$(net other 5)"
+asks "This computer would be offline"
+agree
+until_ "a field" 1 shows "$(net other 5)/secret" secret
+key 'Wr0ng-secret'
+key -k Return
+until_ "sent" $((n + 1)) asked 'nmcli --ask'
+[ -z "$(question)" ] || fail "asked twice"
+until_ "refused" 1 shows "$(net other 5)" 'under <Wrong password>'
+until_ "its own is deleted" 1 asked 'nmcli --wait 30 connection delete uuid 00000000-0000-0000-0000-000000000005'
+until_ "the list is read again" 1 shows "$(net other 5)" 'lock says'
+key -k Escape
+put wire yes
+
+# Esc closes the field; leaving the page closes it too
+press "set:net:$(net other 5)"
+until_ "a field" 1 shows "$(net other 5)/secret" secret
+key 'abc'
+key -k Escape
+until_ "Esc closes it" 0 shows "$(net other 5)/secret" secret
+press "set:net:$(net other 5)"
+until_ "a field" 1 shows "$(net other 5)/secret" secret
+press "set:do:0:$(net other 5)/secret"
+until_ "Cancel closes it" 0 shows "$(net other 5)/secret" secret
+# the search opened over it: the field goes, so that the letters are the search's
+press "set:net:$(net other 5)"
+until_ "a field" 1 shows "$(net other 5)/secret" secret
+click 1723 14
+until_ "gone under the search" 0 shows "$(net other 5)/secret" secret
+key -k Escape
+sleep 0.6
+press "set:net:$(net other 5)"
+until_ "a field again" 1 shows "$(net other 5)/secret" secret
+go bluetooth
+go wifi
+until_ "the list again" 1 shows "$(net current 4)" 'under <Connected>'
+[ -z "$(row "$(net other 5)/secret")" ] || fail "the field outlived its page"
+press "set:net:$(net other 6)"
+until_ "one that needs more than a password says so" 1 shows "$(net other 6)" 'under <It needs more than a password'
+
+# Refresh asks once more, and forces a scan
+n=$(lists)
+read -r x y <<<"$(at set:omarchy.wifi)"
+point "to $x $((y + 200))"
+for _ in $(seq 20); do point "wheel -1"; done
+sleep 0.6
+press set:key:wifi.refresh
+until_ "Refresh asks for the list" $((n + 1)) lists
+[ "$(grep -c -- '--rescan yes$' "$state/calls")" = 1 ] || fail "no forced scan on Refresh"
+for _ in $(seq 30); do point "wheel 1"; done
+sleep 0.8
+
+# ---- forget, behind a question
+press "set:do:0:$(net known 1)"
+asks "Forget Home net?"
+quiet
+shot wifi-forget
+cancel
+[ "$(asked 'nmcli --wait 30 connection delete uuid 00000000-0000-0000-0000-000000000001')" = 0 ] || fail "forgotten though cancelled"
+press "set:do:0:$(net known 1)"
+asks "Forget Home net?"
+agree
+until_ "forgotten" 1 asked 'nmcli --wait 30 connection delete uuid 00000000-0000-0000-0000-000000000001'
+until_ "now among the others" 1 shows "$(net other 1)" 'says <Home net>'
+
+# leaving the only connection asks; no name was ever an argument
+# (a cable that leads to another machine only is no other connection)
+put wire nowhere
+press "set:do:0:$(net current 4)"
+asks "This computer would be offline"
+cancel
+[ "$(asked 'nmcli --wait 30 connection down')" = 0 ] || fail "left though cancelled"
+put wire no
+grep -E 'Home|Cafe|Open air|Flat|31m|Office' "$state/calls" && fail "a network's name was an argument"
+
+# ---- the switch: asked first, and no undo switches it
+press set:omarchy.wifi
+asks "This computer would be offline"
+cancel
+[ "$(asked 'nmcli radio wifi off')" = 0 ] || fail "switched off though cancelled"
+press set:omarchy.wifi
+asks "This computer would be offline"
+agree
+until_ "off" false value_of wifi
+until_ "the lists are gone" 0 shows "$(net current 4)" 'says'
+n=$(lists)
+key -M ctrl -k z -m ctrl
+key -M ctrl -M shift -k z -m shift -m ctrl
+sleep 1
+[ "$(asked 'nmcli radio wifi on')" = 0 ] || fail "undo switched Wi-Fi"
+quiet
+shot wifi-off
+press set:omarchy.wifi
+until_ "on again, without a question" true value_of wifi
+until_ "and the list asked for" $((n + 1)) lists
+# with a wire, off without a question
+put wire yes
+until_ "the list" 1 shows "$(net current 4)" 'under <Connected>'
+press set:omarchy.wifi
+until_ "off at once" false value_of wifi
+put wifi true
+put wire no
+
+# ---- Bluetooth
+go bluetooth
+d1=bluetooth.devices=000000000001 d2=bluetooth.devices=000000000002
+until_ "connected first" 1 shows "$d1" 'says <Made-up phones> under <Connected>'
+until_ "a name with odd characters" 1 shows "$d2" 'says <-x: keys> under <Not connected>'
+quiet
+shot bluetooth
+put refuses yes
+press "set:do:0:$d2"
+until_ "a failure in our words" 1 shows "$d2" 'under <It did not connect>'
+put refuses no
+press "set:net:$d2"
+until_ "connected by a press on the row" 1 shows "$d2" 'under <Connected>'
+press "set:do:0:$d1"
+until_ "disconnected" 1 shows "$d1" 'under <Not connected>'
+press "set:do:1:$d1"
+asks "Forget Made-up phones?"
+cancel
+press "set:do:1:$d1"
+asks "Forget Made-up phones?"
+agree
+until_ "forgotten" 0 shows "$d1" 'says'
+press set:key:bluetooth.pair
+until_ "Omarchy's own panel for pairing" yes value_of summoned
+calls=$(wc -l <"$state/calls")
+sleep 4
+[ "$(wc -l <"$state/calls")" = "$calls" ] || fail "commands at rest: $(tail -3 "$state/calls")"
+
+# ---- Appearance: two pictures, by press and by day and night
+go appearance
+quiet
+shot appearance-day
+press set:app.night=1
+night_value() { row app.night | grep -o 'value [0-9]*' || true; }
+chosen() { grep -c . <<<"$(system | grep -o '\[set:app.night=1 [0-9]*,[0-9]*\]')"; }
+sleep 0.8
+quiet
+shot appearance-night
+press set:app.night=0
+sleep 0.8
+
+# ---- the Control Centre's disc asks too
+put wifi true
+put current 1
+start control
+tiles() { grep "^control:" "$log" | tail -1; }
+has() { tiles | grep -cF -- "$1" || true; }
+spot() { tiles | grep -o "\[$1 [0-9]*,[0-9]*\]" | head -1 | sed 's/.* \([0-9]*\),\([0-9]*\)\]/\1 \2/'; }
+open_it() {
+  local x="" w=""
+  for _ in $(seq 60); do
+    read -r x w <<<"$(grep "^top:" "$log" | tail -1 | sed -n 's/.*\[control \([0-9]*\)+\([0-9]*\).*/\1 \2/p')"
+    [ -n "${w:-}" ] && break
+    sleep 0.1
+  done
+  click $((x + w / 2)) 15
+  until_ "open" 1 has 'open true far 1.0 '
+}
+disc() {
+  local x y
+  read -r x y <<<"$(spot disc.wifi)"
+  click "$x" "$y"
+}
+open_it
+until_ "the tile" 1 has '{wifi on'
+disc
+asks "This computer would be offline"
+quiet
+shot control-offline
+cancel
+[ "$(value_of wifi)" = true ] || fail "the disc switched off though cancelled"
+open_it
+disc
+asks "This computer would be offline"
+agree
+until_ "off by the disc, once agreed" false value_of wifi
+
+! grep -h 'VUID-\|SYNC-\|Validation \(Error\|Warning\)' "$out"/*.log || fail "messages of the card"
+! grep -m 3 -h 'views differ' "$out"/*.log || fail "a view shows a stale picture"
+[ "$failed" = 0 ] && say ok
+exit "$failed"
