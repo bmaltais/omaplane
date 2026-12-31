@@ -393,6 +393,8 @@ fn occlude(s: u32, p_px: vec3f, self_obj: u32, styled: bool) -> Occ {
         o.sun *= sun_through(world, self_obj);
         o.sky = sky_seen(world, self_obj);
     }
+    // where a look casts less of its shadows
+    o.sun = mix(o.sun, 1.0, g.sun_e.w);
     seen_obj = self_obj;
     seen_sun = o.sun;
     return o;
