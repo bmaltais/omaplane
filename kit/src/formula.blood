@@ -1,0 +1,182 @@
+/// A number as a file of a theme writes it: `+ - * / ( )`, unary minus, `round floor min max if(a, b, c)` (b
+/// unless a is 0, else c), numbers and dotted names. Read once into a small tree and worked out with the names the
+/// caller gives, in f32 and left to right, so that `16 * (size / 64)` rounds as the code it takes the place of
+/// does. A file is a stranger's: what it may ask of us has limits.
+namespace kit.formula
+
+/// The longest a formula may be, bytes, and the deepest its brackets, calls and minus signs may go. The first
+/// also bounds how deep the tree can be.
+pub const LONGEST: u64 = 512
+pub const DEEPEST: u64 = 32
+
+@derive(Copy, std.Eq)
+enum Op { Number, Name, Negate, Add, Subtract, Multiply, Divide, Round, Floor, Min, Max, If }
+
+/// `kids`: the places of what it works on, in `Formula.nodes`.
+struct Node { op: Op, v: f32 = 0.0, name: str = "", kids: [u64; 3] = [0, 0, 0] }
+
+/// The tree: every node lies behind those it works on, so the last is the root.
+pub struct Formula { nodes: Vec<Node> }
+
+/// A name a formula has, and how far the reading is.
+struct Reading { words: Vec<str>, at: u64 = 0, depth: u64 = 0, nodes: Vec<Node> = [] }
+
+fn bad(what: str) -> kit.sets.Bad { kit.sets.Bad { what: what.clone() } }
+
+fn digit(c: u8) -> bool { c >= '0' && c <= '9' }
+fn letter(c: u8) -> bool { (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || c == '_' }
+
+/// Cuts the text into numbers, names and signs.
+fn words(text: str) -> Vec<str> fails { kit.sets.Bad } {
+    let out: Vec<str> = []
+    let at: u64 = 0
+    while at < text.len() {
+        let c = text.byte(at)
+        let end = at + 1
+        if digit(c) || c == '.' {
+            while end < text.len() && (digit(text.byte(end)) || text.byte(end) == '.') { end += 1 }
+        } else if letter(c) {
+            while end < text.len() && (letter(text.byte(end)) || digit(text.byte(end)) || text.byte(end) == '.') { end += 1 }
+        } else if c != '+' && c != '-' && c != '*' && c != '/' && c != '(' && c != ')' && c != ',' && c != ' ' && c != '\t' {
+            fail bad("a formula is numbers, names, + - * / ( ) and round floor min max if")
+        }
+        if c != ' ' && c != '\t' {
+            let word: str = text[at..end].clone()
+            out.push(word)
+        }
+        at = end
+    }
+    out
+}
+
+fn Reading.next(r: Reading) -> str {
+    if r.at >= r.words.len() { return "" }
+    let word: str = r.words[r.at].clone()
+    word
+}
+
+fn Reading.take(mut r: Reading, word: str) -> bool {
+    if r.next() != word { return false }
+    r.at += 1
+    true
+}
+
+fn Reading.need(mut r: Reading, word: str) fails { kit.sets.Bad } {
+    if !r.take(word) { fail bad("the formula lacks a '$word'") }
+}
+
+fn Reading.push(mut r: Reading, move n: Node) -> u64 {
+    r.nodes.push(n)
+    r.nodes.len() - 1
+}
+
+fn Reading.deeper(mut r: Reading) fails { kit.sets.Bad } {
+    r.depth += 1
+    if r.depth > DEEPEST { fail bad("the formula goes more than $DEEPEST deep") }
+}
+
+fn Reading.sum(mut r: Reading) -> u64 fails { kit.sets.Bad } {
+    let left = r.product()?
+    while true {
+        let op: Op = if r.take("+") { .Add } else if r.take("-") { .Subtract } else { break }
+        let right = r.product()?
+        left = r.push(Node { op, kids: [left, right, 0] })
+    }
+    left
+}
+
+fn Reading.product(mut r: Reading) -> u64 fails { kit.sets.Bad } {
+    let left = r.one()?
+    while true {
+        let op: Op = if r.take("*") { .Multiply } else if r.take("/") { .Divide } else { break }
+        let right = r.one()?
+        left = r.push(Node { op, kids: [left, right, 0] })
+    }
+    left
+}
+
+/// A number, a name, a bracket, a call, or one of these with a minus before it.
+fn Reading.one(mut r: Reading) -> u64 fails { kit.sets.Bad } {
+    let word = r.next()
+    if word.is_empty() { fail bad("the formula ends too soon") }
+    r.at += 1
+    if word == "-" {
+        r.deeper()?
+        let of = r.one()?
+        r.depth -= 1
+        return r.push(Node { op: .Negate, kids: [of, 0, 0] })
+    }
+    if word == "(" {
+        r.deeper()?
+        let inside = r.sum()?
+        r.depth -= 1
+        r.need(")")?
+        return inside
+    }
+    let first = word.byte(0)
+    if digit(first) || first == '.' {
+        let v = std.num.parse_f32(word) catch { std.Malformed { .. } => { fail bad("'$word' is no number") } }
+        return r.push(Node { op: .Number, v })
+    }
+    if !letter(first) { fail bad("'$word' is out of place in the formula") }
+    if !r.take("(") { return r.push(Node { op: .Name, name: word }) }
+    let (op, takes) = if word == "round" { (Op.Round, 1u64) } else if word == "floor" { (Op.Floor, 1u64) } else if word == "min" { (Op.Min, 2u64) } else if word == "max" { (Op.Max, 2u64) } else if word == "if" { (Op.If, 3u64) } else { fail bad("there is no '$word(...)': round floor min max if") }
+    r.deeper()?
+    let kids: [u64; 3] = [0, 0, 0]
+    for i in 0..takes {
+        if i > 0 { r.need(",")? }
+        kids[i] = r.sum()?
+    }
+    r.depth -= 1
+    r.need(")")?
+    r.push(Node { op, kids })
+}
+
+pub fn Formula.parse(text: str) -> Formula fails { kit.sets.Bad } {
+    if text.len() > LONGEST { fail bad("a formula may be $LONGEST bytes long") }
+    let r = Reading { words: words(text)? }
+    let _ = r.sum()?
+    if r.at != r.words.len() { fail bad("'${r.next()}' is one too many in the formula") }
+    Formula { nodes: r.nodes.clone() }
+}
+
+/// The formula that is the number `v`.
+pub fn Formula.number(v: f32) -> Formula { Formula { nodes: [Node { op: .Number, v }] } }
+
+/// The names it asks for.
+pub fn Formula.names(f: Formula) -> Vec<str> {
+    let out: Vec<str> = []
+    for n in f.nodes { if n.op == .Name && !out.contains(n.name) { out.push(n.name.clone()) } }
+    out
+}
+
+fn Formula.at(f: Formula, i: u64, name: (str) -> Option<f32>) -> f32 fails { kit.sets.Bad } {
+    let op = f.nodes[i].op
+    let kids = f.nodes[i].kids
+    match op {
+        .Number => f.nodes[i].v
+        .Name => {
+            let of: str = f.nodes[i].name.clone()
+            let .Some(v) = name(of) else { fail bad("nothing is called '$of'") }
+            v
+        }
+        .Negate => -f.at(kids[0], name)?
+        .Round => std.f32.round(f.at(kids[0], name)?)
+        .Floor => std.f32.floor(f.at(kids[0], name)?)
+        // only the side that is asked for: `if(n, 64 / n, 0)` divides by nothing
+        .If => f.at(if f.at(kids[0], name)? != 0.0 { kids[1] } else { kids[2] }, name)?
+        .Add | .Subtract | .Multiply | .Divide | .Min | .Max => {
+            let a = f.at(kids[0], name)?
+            let b = f.at(kids[1], name)?
+            if op == .Divide && b == 0.0 { fail bad("the formula divides by 0") }
+            if op == .Add { a + b } else if op == .Subtract { a - b } else if op == .Multiply { a * b } else if op == .Divide { a / b } else if op == .Min { std.f32.min(a, b) } else { std.f32.max(a, b) }
+        }
+    }
+}
+
+/// The number it comes to with what `name` says of its names.
+pub fn Formula.value(f: Formula, name: (str) -> Option<f32>) -> f32 fails { kit.sets.Bad } {
+    let v = f.at(f.nodes.len() - 1, name)?
+    if !std.f32.is_finite(v) { fail bad("the formula comes to no number") }
+    v
+}
