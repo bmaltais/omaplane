@@ -17,7 +17,7 @@
 #           placed while another app is in use; resting on it where the desk is crowded.
 # view:     the desk itself: the window is the offscreen picture; lean, turn, zoom, pan and back; hits while turned.
 set -euo pipefail
-# shellcheck source=window.sh
+# shellcheck source-path=SCRIPTDIR source=window.sh
 source "$(dirname "$0")/window.sh"
 
 term='foot -o csd.preferred=none -o pad=0x0 -o resize-by-cells=no -o font=monospace:size=12 -W 60x20 bash --norc'

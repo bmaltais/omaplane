@@ -9,7 +9,7 @@
 # kept:   a shell outlives a desk that is killed, comes back at its place and takes keys; closing its slab ends it.
 # inside: in ghostty, omarchy-launch-browser opens on a slab; the page plays its film and takes typing.
 set -euo pipefail
-# shellcheck source=window.sh
+# shellcheck source-path=SCRIPTDIR source=window.sh
 source "$(dirname "$0")/window.sh"
 : "${OMARCHY_PATH:?this check runs the scripts of Omarchy}"
 

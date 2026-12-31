@@ -2,6 +2,10 @@
 /// its key of the top bar (bars_view.blood). Which tiles, in what order, with what signs and colours, is the file's;
 /// what a tile shows and does is one of the words here. A tile whose program or device is not there is left out and
 /// the others close up (kit.tiles). Omarchy's rows are read only while it is open (omarchy_run.blood).
+///
+/// The file also says the pane's shape: tiles of glass each, or one plate (`radius`); a tile's name in it or `under`
+/// it; sliders in the grid or a row each (`slider_tall`); keys in a `foot`. Its key on the bar over the whole width
+/// has it hang over that bar, else it is under the bar of the top edge.
 namespace desk.app
 
 /// What a tile's name, sign or value stands on, px: the header of a list opened in the pane, a row of it, and
@@ -9,6 +13,9 @@ namespace desk.app
 const CONTROL_HEAD: f32 = 40.0
 const CONTROL_ROW: f32 = 30.0
 const CONTROL_FOOT: f32 = 8.0
+/// A key in the pane's foot, and from one to the next.
+const FOOT_KEY: f32 = 32.0
+const FOOT_STEP: f32 = 40.0
 
 /// The colours of the page in the palette's first places (`[bar]` of the file), and the first of those a tile's
 /// own `sign_on` takes.
@@ -20,7 +27,9 @@ const C_SIGN: u32 = 4
 const C_SIGN_ON: u32 = 5
 const C_TRACK: u32 = 6
 const C_FILL: u32 = 7
-const C_OWN: u32 = 8
+const C_EDGE: u32 = 8
+const C_FOOT: u32 = 9
+const C_OWN: u32 = 10
 const C_END: u32 = 18
 
 /// A tile as last gathered.
@@ -46,6 +55,8 @@ struct Tile {
     sign_more: Vec<thing.kind.Stroke> = []
     /// Which of the palette's places its own `sign_on` has.
     colour: u32 = 5
+    /// What a key of the foot does.
+    click: str = ""
 }
 
 /// The numbers of `[bar]`.
@@ -64,6 +75,19 @@ struct PaneStyle {
     line: f32 = 2.0
     word: f32 = 13.0
     word_weight: u32 = 600
+    /// A tile's height (a cell's), and the room under it for its name (0: the name is in it).
+    tall: f32 = 64.0
+    under: f32 = 0.0
+    /// A tile's corner; less than 0: half its height.
+    corner: f32 = -1.0
+    /// The corner of the one plate all lies on; 0: each tile is a piece of its own.
+    radius: f32 = 0.0
+    padding: f32 = 0.0
+    /// The height of a slider's own row (0: it lies in the grid), and of the foot.
+    slider_tall: f32 = 0.0
+    foot: f32 = 0.0
+    /// A slider's knob (0: none).
+    knob: f32 = 0.0
 }
 
 /// What can be pressed; `Choice`: a row of the list opened in the pane.
@@ -86,7 +110,9 @@ struct Control {
     said: str = ""
 }
 
-fn control_cells(kind: kit.bars.Kind, columns: u32) -> (u32, u32) {
+/// `named_under`: a tile with its name under it is one cell, of any of these kinds.
+fn control_cells(kind: kit.bars.Kind, columns: u32, named_under: bool) -> (u32, u32) {
+    if named_under && (kind == .Round || kind == .Wide || kind == .List) { return (1, 1) }
     match kind {
         .Round => (1, 1)
         .Slider => (columns, 1)
@@ -104,6 +130,12 @@ fn control_number(b: kit.bars.Bar, piece: kit.bars.Piece, key: str, around: kit.
 
 fn pane_number(b: kit.bars.Bar, key: str, around: kit.bars.Around, range: (f32, f32), other: f32) -> f32 {
     control_number(b, b.pane, key, around, range, other)
+}
+
+/// The name a value of `[bar]` is read by: `KEY_night` at night, where the file says it.
+fn pane_key(b: kit.bars.Bar, key: str, night: bool) -> str {
+    let after: str = "${key}_night"
+    if night && b.pane.value(after) is .Some(_) { after } else { key.clone() }
 }
 
 fn Page.control_strokes(p: Page, piece: kit.bars.Piece, key: str) -> Vec<thing.kind.Stroke> {
@@ -210,24 +242,32 @@ fn Page.control_gather(mut p: Page) {
         line: pane_number(b, "line", around, (0.5, 8.0), d.line)
         word: pane_number(b, "word", around, (6.0, 32.0), d.word)
         word_weight: std.num.clamp(pane_number(b, "word_weight", around, (100.0, 900.0), 600.0).to_u32(), 100u32, 900u32)
+        tall: pane_number(b, "tall", around, (16.0, 256.0), pane_number(b, "cell", around, (24.0, 256.0), d.cell))
+        under: pane_number(b, "under", around, px, d.under), corner: pane_number(b, "corner", around, (-1.0, 128.0), d.corner)
+        radius: pane_number(b, "radius", around, (0.0, 64.0), d.radius), padding: pane_number(b, "padding", around, (0.0, 64.0), d.padding)
+        slider_tall: pane_number(b, "slider_tall", around, px, d.slider_tall), foot: pane_number(b, "foot", around, px, d.foot)
+        knob: pane_number(b, "knob", around, (0.0, 64.0), d.knob)
     }
-    // a colour is "#rrggbb", read as its number; three of them say how much of what is under they cover
-    let plain: [u32; 8] = [0xffffff, 0xffffff, 0xffffff, 0xffffff, 0xffffff, 0x007aff, 0xffffff, 0xffffff]
-    let names = std.text.split(kit.bars.COLOURS, " ")
+    // a colour is "#rrggbb", read as its number; some say how much of what is under they cover. At night its
+    // `_night` one, where there is one. One the file does not say is the theme's (`control_build`): less than 0 here
     let colours: Vec<[f32; 4]> = []
-    for i in 0..plain.len() {
-        let rgb = kit.colour.hex(pane_number(b, names[i], around, (0.0, WHITE), plain[i].to_f32()).to_u32())
-        let share: f32 = if names[i] == "second" || names[i] == "disc_off" || names[i] == "track" {
-            pane_number(b, "${names[i]}_share", around, (0.0, 1.0), 0.3)
-        } else {
-            1.0
+    for name in std.text.split("${kit.bars.COLOURS} ${kit.bars.PANE_COLOURS}", " ") {
+        let key = pane_key(b, name, p.night)
+        let rgb: [f32; 3] = [-1.0, 0.0, 0.0]
+        if b.pane.value(key) is .Some(_) {
+            let c = kit.colour.hex(pane_number(b, key, around, (0.0, WHITE), WHITE).to_u32())
+            rgb = [c[0], c[1], c[2]]
         }
-        colours.push([rgb[0], rgb[1], rgb[2], share])
+        colours.push([rgb[0], rgb[1], rgb[2], pane_number(b, pane_key(b, "${name}_share", p.night), around, (0.0, 1.0), -1.0)])
     }
     let tiles: Vec<Tile> = []
     for piece in b.pieces {
         if piece_number(b, piece, "shown", around, 1.0) == 0.0 { continue }
         let kind = piece.kind
+        if kind == .Key {
+            tiles.push(Tile { kind, shows: piece.name.clone(), name: "", click: piece.text("click") ?? "", sign: p.control_strokes(piece, "strokes") })
+            continue
+        }
         if kind != .Round && kind != .Wide && kind != .Slider && kind != .List && kind != .Media { continue }
         let t = Tile {
             kind, shows: piece.text("shows") ?? "", name: piece.text("name") ?? "", page: piece.text("page") ?? ""
@@ -262,43 +302,74 @@ fn Page.control_choices(p: Page) -> Vec<(str, bool)> {
     out
 }
 
-/// Where the tiles lie, from the pane's corner, and the pane's size.
+/// Where the tiles lie, from the pane's corner, and the pane's size: the grid, then the sliders that have rows of
+/// their own, then the foot with its keys from the right.
 fn Page.control_grid(p: Page) -> (Vec<engine.geom.Rect>, [f32; 2]) {
     let s = p.v.hud.control.style
+    let tiles = p.v.hud.control.tiles
     let sizes: Vec<(u32, u32)> = []
-    for t in p.v.hud.control.tiles { sizes.push(control_cells(t.kind, s.columns)) }
-    let at = kit.tiles.flow(s.columns, sizes.view_of())
-    let step = s.cell + s.gap
+    let gridded: Vec<u64> = []
     let out: Vec<engine.geom.Rect> = []
-    for i in 0..at.len() {
-        out.push(engine.geom.rect(at[i].0.to_f32() * step, at[i].1.to_f32() * step, sizes[i].0.to_f32() * step - s.gap, sizes[i].1.to_f32() * step - s.gap))
+    for i in 0..tiles.len() {
+        out.push(engine.geom.rect(0.0, 0.0, 0.0, 0.0))
+        if tiles[i].kind == .Key || (tiles[i].kind == .Slider && s.slider_tall > 0.0) { continue }
+        sizes.push(control_cells(tiles[i].kind, s.columns, s.under > 0.0))
+        gridded.push(i)
     }
-    let wide = s.columns.to_f32() * step - s.gap
+    let at = kit.tiles.flow(s.columns, sizes.view_of())
+    let between = if s.under > 0.0 { s.under } else { s.gap }
+    let step: [f32; 2] = [s.cell + s.gap, s.tall + between]
+    for n in 0..at.len() {
+        out[gridded[n]] = engine.geom.rect(s.padding + at[n].0.to_f32() * step[0], s.padding + at[n].1.to_f32() * step[1], sizes[n].0.to_f32() * step[0] - s.gap, sizes[n].1.to_f32() * step[1] - between)
+    }
+    let wide = s.columns.to_f32() * step[0] - s.gap + 2.0 * s.padding
     let rows = kit.tiles.rows(at.view_of(), sizes.view_of())
+    // the last row's names have their room, the last row's gap none
+    let y = s.padding + std.f32.max(rows.to_f32() * step[1] - if s.under > 0.0 { 0.0 } else { s.gap }, 0.0)
+    for i in 0..tiles.len() {
+        if tiles[i].kind == .Slider && s.slider_tall > 0.0 {
+            out[i] = engine.geom.rect(s.padding, y, wide - 2.0 * s.padding, s.slider_tall)
+            y += s.slider_tall
+        }
+    }
+    let x = wide - std.f32.max(s.padding - 8.0, 0.0) - FOOT_KEY
+    for i in 0..tiles.len() {
+        if tiles[i].kind == .Key {
+            out[i] = engine.geom.rect(x, y + std.f32.floor(0.5 * (s.foot - FOOT_KEY)), FOOT_KEY, FOOT_KEY)
+            x -= FOOT_STEP
+        }
+    }
     let tall = if p.v.hud.control.list.is_empty() {
-        std.f32.max(rows.to_f32() * step - s.gap, 0.0)
+        y + if s.foot > 0.0 { s.foot } else { s.padding }
     } else {
         CONTROL_HEAD + CONTROL_ROW * p.control_choices().len().to_f32() + CONTROL_FOOT
     }
     (out, [wide, tall])
 }
 
-/// Where the pane lies: in from the right edge, under the bar.
+/// Whether the pane hangs over the bar over the whole width: its key is there and not on the bar of the top edge.
+fn Page.control_over(p: Page) -> bool { !p.top_has(desk.hud.CONTROL) && p.bar_has(desk.hud.CONTROL) }
+
+/// Where the pane lies: in from the right edge, under the bar of the top edge or over that of the whole width.
 fn Page.control_rect(p: Page) -> engine.geom.Rect {
     let (_, size) = p.control_grid()
     let s = p.v.hud.control.style
     let x = std.f32.floor(std.f32.max(p.v.w.to_f32() - s.inset - size[0], 0.0))
-    engine.geom.rect(x, p.v.hud.bar.tall + s.drop, size[0], size[1])
+    let y = if p.control_over() { std.f32.max(p.v.h.to_f32() - p.full_tall() - s.drop - size[1], 0.0) } else { p.v.hud.bar.tall + s.drop }
+    engine.geom.rect(x, y, size[0], size[1])
 }
 
 /// The disc of the wide tile at `r`.
 fn control_disc(s: PaneStyle, r: engine.geom.Rect) -> engine.geom.Rect { engine.geom.round(r.x + 0.5 * s.cell, r.cy(), 0.5 * s.disc) }
 
-/// The track of the slider's tile at `r`, and its disc to more where it has one.
-fn control_track(r: engine.geom.Rect, more: bool) -> engine.geom.Rect {
+/// The track of the slider's tile or row at `r`, and its disc to more where it has one.
+fn control_track(s: PaneStyle, r: engine.geom.Rect, more: bool) -> engine.geom.Rect {
+    if s.slider_tall > 0.0 { return engine.geom.rect(r.x + 34.0, r.cy() - 2.0, std.f32.max(r.w - if more { 72.0 } else { 42.0 }, 1.0), 4.0) }
     engine.geom.rect(r.x + 37.0, r.y + 40.0, std.f32.max(r.w - if more { 116.0 } else { 75.0 }, 1.0), 4.0)
 }
-fn control_more(r: engine.geom.Rect) -> engine.geom.Rect { engine.geom.round(r.x + r.w - 27.5, r.y + 42.0, 13.0) }
+fn control_more(s: PaneStyle, r: engine.geom.Rect) -> engine.geom.Rect {
+    if s.slider_tall > 0.0 { engine.geom.round(r.x + r.w - 10.0, r.cy(), 13.0) } else { engine.geom.round(r.x + r.w - 27.5, r.y + 42.0, 13.0) }
+}
 
 /// Where the three keys of the media square stand: previous, play, next.
 fn control_media_key(r: engine.geom.Rect, k: u32) -> engine.geom.Rect { engine.geom.rect(r.x + 10.0 + 40.5 * k.to_f32(), r.y + 92.0, 39.0, 36.0) }
@@ -319,8 +390,8 @@ fn Page.control_spots(p: Page) -> Vec<(ControlSpot, engine.geom.Rect)> {
         let t = p.v.hud.control.tiles[k]
         let r = engine.geom.rect(rects[k].x + pane.x, rects[k].y + pane.y, rects[k].w, rects[k].h)
         if t.kind == .Slider {
-            if t.more { out.push((.More(k), control_more(r))) }
-            let track = control_track(r, t.more)
+            if t.more { out.push((.More(k), control_more(p.v.hud.control.style, r))) }
+            let track = control_track(p.v.hud.control.style, r, t.more)
             out.push((.Slide(k), engine.geom.rect(track.x - 8.0, track.y - 12.0, track.w + 16.0, 28.0)))
         } else if t.kind == .Media {
             for n in 0..3u32 { out.push((.Key(k, n), control_media_key(r, n))) }
@@ -357,6 +428,7 @@ fn Page.control_mind(mut p: Page, i: u64) {
     p.v.hud.control.up = u.there()
     if !u.there() {
         p.v.hud.trays[i].grown = .None
+        p.v.hud.trays[i].lift = 0.0
         p.v.hud.control.list = ""
         return
     }
@@ -370,16 +442,25 @@ fn Page.control_mind(mut p: Page, i: u64) {
         p.v.hud.trays[i].moved = true
         p.panel_at(i, pane)
     }
-    let m = p.look.chrome.moves[if open { kit.look.PANE_IN } else { kit.look.PANE_OUT }]
-    let grown: Option<[f32; 4]> = if !m.plays(p.look.motion.speed, p.v.anim.reduced) {
-        .None
-    } else {
-        let seen = if open { m.coming(u.far) } else { m.going(1.0 - u.far) }
-        let left = if open { 1.0 - m.way(u.far) } else { m.way(1.0 - u.far) }
-        .Some([std.f32.clamp(seen, 0.0, 1.0), m.size_at(left), pane.cx(), pane.y])
+    p.pane_move(i, pane, u, p.control_over())
+}
+
+/// A pane that comes and goes by the look's `[move_pane]` and `[move_pane_close]`: it fades, grows from its top and
+/// comes `dy` up from below, as each says; `over`: it stands over the bar of the whole width and is not drawn on it.
+fn Page.pane_move(mut p: Page, i: u64, pane: engine.geom.Rect, u: kit.tab.Unfold, over: bool) {
+    let m = p.look.chrome.moves[if u.open { kit.look.PANE_IN } else { kit.look.PANE_OUT }]
+    let grown: Option<[f32; 4]> = .None
+    let lift: f32 = 0.0
+    if m.plays(p.look.motion.speed, p.v.anim.reduced) {
+        let seen = if u.open { m.coming(u.far) } else { m.going(1.0 - u.far) }
+        let left = if u.open { 1.0 - m.way(u.far) } else { m.way(1.0 - u.far) }
+        grown = .Some([std.f32.clamp(seen, 0.0, 1.0), m.size_at(left), pane.cx(), pane.y])
+        lift = std.f32.round(m.dy * left)
     }
-    if grown != p.v.hud.trays[i].grown {
+    p.v.hud.trays[i].floor = if over && lift != 0.0 { p.v.h.to_f32() - p.full_tall() } else { 0.0 }
+    if grown != p.v.hud.trays[i].grown || lift != p.v.hud.trays[i].lift {
         p.v.hud.trays[i].grown = grown
+        p.v.hud.trays[i].lift = lift
         p.v.hud.trays[i].moved = true
     }
 }
@@ -443,6 +524,17 @@ fn control_words(x: f32, y: f32, wide: f32, text: str, size: f32, weight: u32, c
     desk.scene.Part { text: text.clone(), size, weight, colour, at: [x, std.f32.round(y + size * 0.36)], item: if right { 2 } else { 1 }, extra: r.w, ..desk.scene.part(desk.scene.TEXT, "", r, 0) }
 }
 
+/// The line round a box.
+fn control_line_round(r: engine.geom.Rect, radius: f32) -> desk.scene.Part {
+    desk.scene.Part { item: desk.scene.CONTROL_RING, fixed: radius, extra: 1.0, colour: C_EDGE, ..desk.scene.part(desk.scene.CONTROL, "", r, 0) }
+}
+
+/// Words with their middle at `x y`, cut at `wide`.
+fn control_name(x: f32, y: f32, wide: f32, text: str, size: f32, weight: u32, colour: u32) -> desk.scene.Part {
+    let r = engine.geom.rect(x - 0.5 * wide, y - size, std.f32.max(wide, 1.0), 2.0 * size)
+    desk.scene.Part { text: text.clone(), size, weight, colour, at: [x, y], extra: r.w, ..desk.scene.part(desk.scene.TEXT, "", r, 0) }
+}
+
 fn control_point(x: f32, y: f32, wide: f32, tall: f32, back: bool, colour: u32) -> desk.scene.Part {
     let r = engine.geom.rect(x - 0.5 * wide, y - 0.5 * tall, wide, tall)
     desk.scene.Part { item: desk.scene.CONTROL_POINT, fixed: if back { 1.0 } else { 0.0 }, colour, ..desk.scene.part(desk.scene.CONTROL, "", r, 0) }
@@ -454,21 +546,44 @@ fn Page.control_tile(p: Page, k: u64, r: engine.geom.Rect, mut out: Vec<desk.sce
     let t = p.v.hud.control.tiles[k].clone()
     let sign: Vec<thing.kind.Stroke> = if t.on && !t.sign_on.is_empty() { t.sign_on.clone() } else { t.sign.clone() }
     let under: u32 = if t.dim { C_SECOND } else { C_SIGN }
-    if t.kind == .Round {
+    if t.kind == .Key {
+        out.push(control_sign((r.cx(), r.cy()), s.sign_size, s.line, move sign, C_SIGN))
+    } else if s.under > 0.0 && (t.kind == .Round || t.kind == .Wide || t.kind == .List) {
+        let corner = if s.corner >= 0.0 { s.corner } else { 0.5 * r.h }
+        out.push(control_box(r, corner, if t.on { C_DISC_ON } else { C_DISC }))
+        if !t.on { out.push(control_line_round(r, corner)) }
+        out.push(control_sign((r.cx(), r.cy()), s.sign_size, s.line, move sign, if t.on { t.colour } else { under }))
+        out.push(control_name(r.cx(), r.y + r.h + 16.0, r.w + s.gap, t.name, s.word, s.word_weight, C_INK))
+    } else if t.kind == .Slider && s.slider_tall > 0.0 {
+        let track = control_track(s, r, t.more)
+        out.push(control_sign((r.x + 8.0, r.cy()), 16.0, s.line, if t.on || t.value <= 0.0 { t.sign.clone() } else { t.sign_on.clone() }, C_SIGN))
+        out.push(control_box(track, 2.0, C_TRACK))
+        let done = std.f32.round(track.w * t.value)
+        let filled: u32 = if t.on { C_SECOND } else { C_FILL }
+        if done > 0.0 { out.push(control_box(engine.geom.rect(track.x, track.y, done, track.h), 2.0, filled)) }
+        if s.knob > 0.0 {
+            let knob = engine.geom.round(track.x + done, r.cy(), 0.5 * s.knob)
+            out.push(control_box(knob, 0.5 * knob.h, C_FOOT))
+            out.push(control_line_round(knob, 0.5 * knob.h))
+            let dot = engine.geom.round(knob.cx(), knob.cy(), std.f32.round(0.3 * s.knob))
+            out.push(control_box(dot, 0.5 * dot.h, filled))
+        }
+        if t.more { out.push(control_sign((control_more(s, r).cx(), r.cy()), 17.0, s.line, t.sign_more.clone(), C_SIGN)) }
+    } else if t.kind == .Round {
         if t.on { out.push(control_box(r, 0.5 * r.h, C_DISC_ON)) }
         out.push(control_sign((r.cx(), r.cy()), s.sign_big, s.line, move sign, if t.on { t.colour } else { under }))
     } else if t.kind == .Slider {
         let name_wide: f32 = 60.0
         out.push(control_words(r.x + 16.0, r.y + 18.0, name_wide, t.name, s.word, s.word_weight, C_INK, false))
         out.push(control_words(r.x + 16.0 + name_wide, r.y + 18.0, r.w - 32.0 - name_wide, t.state, s.word, 400, C_SECOND, true))
-        let track = control_track(r, t.more)
+        let track = control_track(s, r, t.more)
         out.push(control_box(track, 2.0, C_TRACK))
         let done = std.f32.round(track.w * t.value)
         if done > 0.0 { out.push(control_box(engine.geom.rect(track.x, track.y, done, track.h), 2.0, if t.on { C_SECOND } else { C_FILL })) }
         out.push(control_sign((r.x + 22.0, track.cy()), 17.0, 1.6, t.sign.clone(), C_SECOND))
         out.push(control_sign((track.x + track.w + 17.0, track.cy()), 19.0, 1.6, t.sign_on.clone(), C_SECOND))
         if t.more {
-            let disc = control_more(r)
+            let disc = control_more(s, r)
             out.push(control_box(disc, 0.5 * disc.h, C_DISC))
             out.push(control_sign((disc.cx(), disc.cy()), 17.0, 1.6, t.sign_more.clone(), C_SIGN))
         }
@@ -510,8 +625,10 @@ fn Page.control_parts(p: Page, i: u64) -> (Vec<desk.scene.Part>, Vec<kit.glass.C
     let cuts: Vec<kit.glass.Cut> = []
     let spots = p.control_spots()
     let over: Option<u64> = p.v.hud.trays[i].hover
+    let one = s.radius > 0.0
+    if one { out.push(desk.scene.Part { extra: s.radius, ..desk.scene.part(desk.scene.SLAB, "", pane, 0) }) }
     if !p.v.hud.control.list.is_empty() {
-        cuts.push(.Plate(pane, s.media_radius))
+        if !one { cuts.push(.Plate(pane, s.media_radius)) }
         let list: str = p.v.hud.control.list.clone()
         out.push(control_words(pane.x + 16.0, pane.y + 0.5 * CONTROL_HEAD + 2.0, pane.w - 32.0, if list == "power" { "Power Mode" } else { "Output" }, s.word, 700, C_INK, false))
         let choices = p.control_choices()
@@ -526,30 +643,58 @@ fn Page.control_parts(p: Page, i: u64) -> (Vec<desk.scene.Part>, Vec<kit.glass.C
         }
     } else {
         let (rects, _) = p.control_grid()
+        if one && s.foot > 0.0 {
+            // the foot's floor, round at the bottom as the pane is and square at the top, and the line over it
+            let foot = engine.geom.rect(pane.x + 1.0, pane.y + pane.h - s.foot, pane.w - 2.0, s.foot - 1.0)
+            out.push(control_box(foot, s.radius - 1.0, C_FOOT))
+            out.push(control_box(engine.geom.rect(foot.x, foot.y, foot.w, s.radius), 0.0, C_FOOT))
+            out.push(control_box(engine.geom.rect(pane.x, foot.y, pane.w, 1.0), 0.0, C_EDGE))
+        }
+        let lined = false
         for k in 0..rects.len() {
             let r = engine.geom.rect(rects[k].x + pane.x, rects[k].y + pane.y, rects[k].w, rects[k].h)
             let kind = p.v.hud.control.tiles[k].kind
-            cuts.push(.Plate(r, if kind == .Slider { s.slider_radius } else if kind == .Media { s.media_radius } else { 0.5 * r.h }))
+            if !one { cuts.push(.Plate(r, if kind == .Slider { s.slider_radius } else if kind == .Media { s.media_radius } else { 0.5 * r.h })) }
+            // a line over the first of the sliders' rows
+            if one && kind == .Slider && s.slider_tall > 0.0 && !lined {
+                out.push(control_box(engine.geom.rect(pane.x, r.y, pane.w, 1.0), 0.0, C_EDGE))
+                lined = true
+            }
             p.control_tile(k, r, mut out)
         }
     }
     let focused = p.control_focused()
     if p.v.hud.control.keys && p.v.hud.control.focus < focused.len() {
         let r = spots[focused[p.v.hud.control.focus]].1
-        out.push(desk.scene.Part { item: desk.scene.CONTROL_RING, fixed: 0.5 * r.h + 3.0, extra: 2.0, colour: C_INK, ..desk.scene.part(desk.scene.CONTROL, "", r.grow(3.0), 0) })
+        let corner = if s.corner >= 0.0 { std.f32.min(s.corner, 0.5 * r.h) } else { 0.5 * r.h }
+        out.push(desk.scene.Part { item: desk.scene.CONTROL_RING, fixed: corner + 3.0, extra: 2.0, colour: C_INK, ..desk.scene.part(desk.scene.CONTROL, "", r.grow(3.0), 0) })
     }
+    // on the one plate, not on the ground under it
+    if one { for k in 1..out.len() { out[k].face = 1 } }
     (out, cuts)
 }
 
 fn Page.control_build(mut p: Page, i: u64) needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
     let (parts, cuts) = if p.v.hud.trays[i].unfold.there() { p.control_parts(i) } else { (Vec<desk.scene.Part>.new(), Vec<kit.glass.Cut>.new()) }
     p.v.hud.trays[i].cuts = move cuts
-    p.v.hud.trays[i].corner = p.v.hud.control.style.media_radius
+    let s = p.v.hud.control.style
+    p.v.hud.trays[i].corner = if s.radius > 0.0 { s.radius } else { s.media_radius }
     let how = p.tray_look()
     if p.v.hud.trays[i].build(p.look, p.plane.model, mut p.text, how, move parts, 0, 1, .None, .None, .None) { p.atlas_old() }
-    // its own colours over the theme's, which its page draws with
-    for k in 0..p.v.hud.control.colours.len() {
-        let c = p.v.hud.control.colours[k]
+    // its own colours over the theme's, which its page draws with; for one the file does not say, the theme's of
+    // that kind, taken before any is written over
+    let theme: [u32; 10] = [engine.palette.INK, engine.palette.MUTE, engine.palette.RAISED, engine.palette.FILL, engine.palette.INK, engine.palette.ON_FILL, engine.palette.MUTE, engine.palette.FILL, engine.palette.LINE, engine.palette.RAISED]
+    let mine = p.v.hud.control.colours.clone()
+    for k in 0..std.num.min(mine.len(), 10u64) {
+        let at = (engine.palette.PALETTE + theme[k].to_u64()) * 4
+        if mine[k][0] < 0.0 {
+            let g = p.v.hud.trays[i].globals
+            mine[k] = [g[at], g[at + 1], g[at + 2], if mine[k][3] < 0.0 { g[at + 3] } else { mine[k][3] }]
+        }
+        if mine[k][3] < 0.0 { mine[k][3] = 1.0 }
+    }
+    for k in 0..mine.len() {
+        let c = mine[k]
         engine.palette.set4(mut p.v.hud.trays[i].globals, engine.palette.PALETTE + k, [c[0], c[1], c[2]], c[3])
         // words in the second colour lie on the panel's floor, which writes them in the shade's
         if k == C_SECOND.to_u64() { engine.palette.set4(mut p.v.hud.trays[i].globals, engine.palette.PALETTE + engine.palette.SHADE_MUTE.to_u64(), [c[0], c[1], c[2]], c[3]) }
@@ -634,7 +779,13 @@ fn Page.control_take(mut p: Page, i: u64, n: u64) needs { host.wire.Wire, host.w
     let spots = p.control_spots()
     if n >= spots.len() { return }
     match spots[n].0 {
-        .Tile(k) => if !p.v.hud.control.tiles[k].disc_only { p.control_act(i, k) }
+        .Tile(k) => if p.v.hud.control.tiles[k].kind == .Key {
+            let line: str = p.v.hud.control.tiles[k].click.clone()
+            p.fold_now()
+            p.bar_do(line)
+        } else if !p.v.hud.control.tiles[k].disc_only {
+            p.control_act(i, k)
+        }
         .Disc(k) => p.control_act(i, k)
         .More(_) => p.control_open_list(i, "output")
         .Slide(_) => {}

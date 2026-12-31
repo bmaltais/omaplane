@@ -3,14 +3,16 @@
 # blocks"): the time of a picture on the processor and on the card, memory, the start, the binary and a clean
 # build. Everyday and Movie, one view and three, at 1920x1080 in hidden sessions (tools/measure.py says the scene
 # and the movement), each twice; and of a window dragged and of typing into one, 1 view and 3. About two and a
-# half minutes. A table to the screen and to build/measure/table.md.
+# half minutes. A table to the screen and to table.md in a fresh folder outside desk (fresh.sh), its path said.
 # The card is the machine's own: whatever else uses it is in the numbers.
 #   tools/measure.sh
 set -euo pipefail
 cd "$(dirname "$0")/.."
+# shellcheck source-path=SCRIPTDIR source=fresh.sh
+source tools/fresh.sh
 blood=${OMAPLANE_BLOOD:-$HOME/.local/share/omaplane-blood}/blood/blood
 tools/build.sh >/dev/null
-out=$PWD/build/measure
+out=$(fresh_out measure)
 rm -rf "$out"
 mkdir -p "$out/home/.local/state/omarchy/settings" "$out/cache/omaplane/weather" "$out/wx"
 # a clean build: the shaders, and Blood with nothing kept

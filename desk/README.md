@@ -1090,7 +1090,10 @@ pieces as in the bar along the top (`words`, `key`, `space`). `../looks/bars/sky
 - Of `apps`: `button` (a key's side; `gap` is what is between two), `icon`, and the running mark, a short line at
   the key's foot: `mark_wide`, `mark_wide_active` (under the app in use, in the accent), `mark_high`; `mark_plate`
   is the corner of a flat plate under the pointed key and the one in use (0: none). A minimised window stays in its
-  app's key.
+  app's key. Keys touch: each has half the gap beside it. `group_edge` shows a second edge on the plate of an app
+  with several windows, in place of their number; `press_icon` is the share a held key's picture shrinks to;
+  `mark_wide_asks` is the mark under an app that asks. `mark_colour`, `plate_colour`, `asks_plate`, `asks_mark`
+  (each also `_night`) are colours of the bar's own; `keep` and `unkeep` are the words of the app menu's row.
 - `words` with `under` says a second line, both ending at the same place. A `key` or `words` acts when the button is
   let go on it, by `click` and `right`; `menu` is not opened there.
 - A right click beside all of them opens the bar's menu (`menu` of `apps`) over it.
@@ -1142,6 +1145,27 @@ go through the tiles. `tools/control.sh` tries it against made-up commands.
 Wi-Fi and Bluetooth are switched by a press on their disc alone: `Ctrl+Z` takes back the other tiles, never those two.
 The Wi-Fi disc asks before it takes the computer's only connection away, in every look. The Mac does not ask; a
 computer may be reached from afar.
+
+A file may give the pane another shape (`looks/bars/skylight-quick.toml`, Skylight's quick settings):
+
+- `radius`: all lies on one plate with this corner, `padding` in from its edges. `foot` is a strip at its foot; a
+  `piece = key` stands in it (`strokes`, `click`).
+- `tall` a tile's height where it is not `cell`, `under` the room under it for its name (a `round`, `wide` or `list`
+  tile is then one cell and switches by a press anywhere on it), `corner` the tile's corner.
+- `slider_tall`: each slider has a row of this height, without name and state; `knob` is its knob.
+- Colours: `edge` (the line round a tile) and `foot_face` beside the others. Any colour and share may have a
+  `_night` of its own, and a colour the file does not say is the theme's.
+
+Where the key that opens it is on the bar over the whole width, the pane hangs over that bar (`inset`, `drop`), and
+`[move_pane]`'s `dy` brings it up from behind the bar.
+
+### The month as a pane
+
+A look that names a file for it (`[bars] month`, Skylight: `looks/bars/skylight-month.toml`) has the clock's key on a
+bar open the month as a pane instead of the clock's tab: a head (`say`), the month's name with the two ways to the
+months beside it, the days' names and six weeks, today in a round mark (`width`, `head`, `title_tall`, `names_tall`,
+`row`, `mark`, `size`, `padding`, `foot`; `inset`, `drop`, `radius`). The keys, the wheel, the week numbers and the
+first day of the week are the clock's. `tools/taskbar.sh` tries both panes.
 
 ### Notification Center
 

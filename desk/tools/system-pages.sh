@@ -10,6 +10,8 @@
 # shellcheck disable=SC2329
 set -euo pipefail
 cd "$(dirname "$0")/.."
+# shellcheck source-path=SCRIPTDIR source=fresh.sh
+source tools/fresh.sh
 here=$PWD
 
 outlives=0
@@ -84,7 +86,7 @@ STAND
 
 # ---- outside: the real commands out of reach
 if [ -z "${SYSTEM_INSIDE:-}" ]; then
-  out=$(realpath -m "${1:-build/system-pages}")
+  out=$(realpath -m "${1:-$(fresh_out system-pages)}")
   mkdir -p "$out"
   [ -x build/desk ] || tools/build.sh
   clang -O1 -I c/gen tools/pointer.c c/gen/wlr-virtual-pointer-protocol.c -lwayland-client -o "$out/pointer"
