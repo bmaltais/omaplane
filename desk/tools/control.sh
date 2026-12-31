@@ -87,7 +87,7 @@ case "$me $*" in
   "omarchy-powerprofiles-list --active-state")
     on=$(get power balanced)
     for p in power-saver balanced performance; do printf '%s\t%s\n' "$p" "$([ "$p" = "$on" ] && echo 1 || echo 0)"; done ;;
-  "omarchy-powerprofiles-set autodetect "*) put power "$3" ;;
+  "omarchy-powerprofiles-set autodetect "*) put power "$2" ;;
   "nmcli radio wifi") if [ "$(get wifi true)" = true ]; then echo enabled; else echo disabled; fi ;;
   "nmcli radio wifi on") put wifi true ;;
   "nmcli radio wifi off") put wifi false ;;
@@ -189,7 +189,7 @@ open_it() {
   until_ "its key in the bar" 1 bar_has_key
   read -r x w <<<"$(key_at)"
   click $((x + w / 2)) 15
-  until_ "open" 1 has 'open true far 1 '
+  until_ "open" 1 has 'open true far 1.0 '
 }
 bar_has_key() { grep "^top:" "$log" | tail -1 | grep -c '\[control ' || true; }
 closed() { until_ "${1:-closed}" 0 has 'open true '; }
@@ -217,6 +217,7 @@ open_it
 until_ "Wi-Fi and its network" 1 has '{wifi on 0 <Made-up net>}'
 until_ "Bluetooth and its device" 1 has '{bluetooth on 0 <Made-up phones>}'
 until_ "power" 1 has '<Balanced>'
+until_ "the media keys" 1 has '{media off dim 0 <Not Playing>}'
 quiet
 shot open-day
 sleep 1

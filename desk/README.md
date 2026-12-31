@@ -889,6 +889,26 @@ The person's settings are `top.show` (`Never` gives the clock and sound tabs bac
 `clock.seconds`; `clock.show = Never` and `audio.show = Never` leave their keys out. Where a tab would lie
 (`clock.place`, `audio.order` ...) does not count while the bar has the key, and the lines are kept.
 
+### A pane of tiles: the Control Centre
+
+A look that names one (`[bars] control`, Glass: `looks/bars/glass-control.toml`) has a pane of tiles, opened by a key of
+its top bar (`click = open control`). The file is a bar's: `[bar]` is the pane, with the grid (`cell`, `gap`, `columns`,
+`inset` from the right edge, `drop` under the bar), the sizes and the colours; every other section is a tile, in the
+order they take the first free place.
+
+- `piece = round` (one cell), `wide` (two, a disc with a name and its state), `list` (the same, opening its choices in
+  the pane), `slider` (a row), `media` (two by two, previous, play and next).
+- `shows` is a word of ours, never a command: `wifi`, `bluetooth`, `dnd`, `nightlight`, `awake`, `night`, `mic`,
+  `volume`, `power`, `output`, `media`.
+- `strokes` (and `strokes_on`, a slider's `strokes_high` and `strokes_more`) are its sign, `name` its words, `sign_on`
+  its colour when on, `page` the settings page a right click opens, `press = disc` switches by the disc alone,
+  `more = output` gives a slider the list of outputs.
+
+A tile whose program or device is not there is left out and the rest close up. Omarchy's rows, and `nmcli` and
+`bluetoothctl` for Wi-Fi and Bluetooth (on or off and what is connected, nothing scanned for), run only while the pane
+is open and under the same guard as on the settings pages. Esc closes it (out of a list first); the arrows and Space
+go through the tiles. `tools/control.sh` tries it against made-up commands.
+
 ## Settings pages
 
 **The window.** Open it from the search ("Settings"), from the right button's menu on empty ground, or with the
