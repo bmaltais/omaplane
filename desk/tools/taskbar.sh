@@ -90,6 +90,10 @@ part_bar() {
   grep -q " found " "$dir/searched.txt" || fail "the keys are not in the pane's field: $(cat "$dir/searched.txt")"
   wtype -s 100 -k Escape
   settle
+  # the choice is on the Taskbar's page of Settings, for the hand
+  run "${trial[@]}" --do 'settings dock.align'
+  settle
+  shot settings-taskbar
   run "${trial[@]}" --do 'setting.set dock.search 1'
   await "a sign alone" dock "{search 916,1056 44} {task_view 960,1056 44}"
   shot search-icon

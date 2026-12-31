@@ -1,0 +1,295 @@
+/// The search of the pane of apps (start_view.blood) with something typed, where its file says `found = yes`: the
+/// best match large over groups (apps, settings, actions) at the left, under tabs; at the right the chosen one's
+/// picture, name, kind and what can be done with it. The arrows go down the rows, `Right` at the end of the letters
+/// into the actions and `Left` or `Esc` back; `Enter` does the chosen one.
+namespace desk.app
+
+/// The tabs, and the group each shows alone (none: all).
+const F_TABS: [str; 3] = ["All", "Apps", "Settings"]
+const F_GROUPS: [str; 3] = ["Apps", "Settings", "Actions"]
+
+/// Which of `F_GROUPS` a result is in.
+fn found_group(what: desk.find.What) -> u64 {
+    match what {
+        .Open(_) | .App(_) => 0
+        .Action(_) => 2
+        .Setting(_) | .Look(_) | .Wall(_) | .Device(_) | .Picture => 1
+    }
+}
+
+fn found_kind(what: desk.find.What) -> str {
+    match what {
+        .Open(_) | .App(_) => "App"
+        .Setting(_) => "Setting"
+        .Action(_) => "Action"
+        .Look(_) => "Look"
+        .Wall(_) | .Picture => "Wallpaper"
+        .Device(_) => "Sound device"
+    }
+}
+
+fn Page.launcher_detail(p: Page) -> bool { p.launcher_value("found", (0.0, 1.0), 0.0) > 0.5 }
+
+/// `order` of `found` as the pane lists it: the best first, then group by group, each group where its first
+/// stands; only the tab's group; and, where the look says `inner = no`, no setting of one part of the look (those
+/// said "Alerts: Corner", under "Parts").
+fn Page.launcher_grouped(p: Page, found: [desk.find.Found], order: [u64]) -> Vec<u64> {
+    let inner = p.launcher_value("inner", (0.0, 1.0), 1.0) > 0.5
+    let tab = p.v.front.start.tab
+    let kept: Vec<u64> = []
+    for at in order {
+        let what = found[at].what
+        if tab > 0 && found_group(what) != tab - 1 { continue }
+        if !inner && what is .Setting(i) && i < p.settings.table.rows.len() {
+            let group: str = p.settings.table.rows[i].group.clone()
+            if p.settings.table.group(group).parent == "parts" { continue }
+        }
+        kept.push(at)
+    }
+    if kept.is_empty() { return kept }
+    let groups: Vec<u64> = []
+    for at in kept {
+        let g = found_group(found[at].what)
+        if !groups.any({ x => x == g }) { groups.push(g) }
+    }
+    let out: Vec<u64> = [kept[0]]
+    for g in groups {
+        for k in 1..kept.len() { if found_group(found[kept[k]].what) == g { out.push(kept[k]) } }
+    }
+    out
+}
+
+/// Where the rows seen from `first` lie, in the column `column`, each with the heading over it ("" for none).
+fn Page.launcher_found_rows(p: Page, first: u64, column: engine.geom.Rect, best: f32, row: f32, heading: f32) -> Vec<(u64, engine.geom.Rect, str)> {
+    let out: Vec<(u64, engine.geom.Rect, str)> = []
+    let y = column.y
+    let last: Option<u64> = .None
+    for i in first..std.num.min(p.v.front.entries.len(), p.v.front.rows.len()) {
+        let group = found_group(p.v.front.rows[i])
+        let head: str = if i == 0 { "Best match" } else if last != .Some(group) { F_GROUPS[group].clone() } else { "" }
+        // the best match stands in no group
+        if i > 0 { last = .Some(group) }
+        let tall = if i == 0 { best } else { row }
+        let need = tall + if head.is_empty() { 0.0 } else { heading }
+        if y + need > column.y + column.h { break }
+        if !head.is_empty() { y += heading }
+        out.push((i, engine.geom.rect(column.x, y, column.w, tall), head))
+        y += tall
+    }
+    out
+}
+
+/// A result's picture at `room`: an app's own, else its sign (the pane's gear for one without), never a letter.
+fn Page.launcher_result_picture(mut p: Page, e: desk.scene.Entry, what: desk.find.What, room: engine.geom.Rect, mut out: Vec<desk.scene.Part>, mut pictures: Vec<(u32, engine.geom.Rect)>) {
+    if found_group(what) == 0 || !e.icon.is_empty() {
+        p.launcher_picture(e.icon, e.name, room, mut out, mut pictures)
+        return
+    }
+    let sign: Vec<thing.kind.Stroke> = e.sign.clone()
+    if sign.is_empty() {
+        let keys = p.launcher_keys(p.v.front.layout.panel, p.launcher_sizes())
+        if !keys.is_empty() { sign = keys[0].sign.clone() }
+    }
+    out.push(pane_sign(room.cx(), room.cy(), std.f32.round(room.w * 0.8), 1.4, move sign))
+}
+
+/// What can be done with the result `at`.
+fn Page.launcher_acts(p: Page, at: u64) -> Vec<PaneRow> {
+    let out: Vec<PaneRow> = []
+    if at >= p.v.front.rows.len() || at >= p.v.front.entries.len() { return out }
+    let title: str = if p.settings.launcher is .Some(b) { b.pane.text("title") ?? "" } else { "" }
+    let what = p.v.front.rows[at]
+    let entry: Option<u64> = .None
+    match what {
+        .App(i) => {
+            out.push(PaneRow { words: "Open", does: .Take(at, false) })
+            entry = .Some(i)
+        }
+        .Open(slab) => {
+            out.push(PaneRow { words: "Open", does: .Take(at, false) })
+            for a in p.open_apps() { if a.id == slab { entry = a.entry } }
+        }
+        .Setting(i) => if i < p.settings.table.rows.len() {
+            let kind = p.settings.table.rows[i].kind
+            if kind == .Switch {
+                out.push(PaneRow { words: if p.v.front.entries[at].hint == "On" { "Turn off" } else { "Turn on" }, does: .Take(at, false) })
+            } else if kind != .Percent && kind != .Degrees && kind != .Number {
+                out.push(PaneRow { words: "Change", does: .Take(at, false) })
+            }
+            out.push(PaneRow { words: "Open in Settings", does: .Take(at, true) })
+        }
+        _ => {
+            let hint: str = p.v.front.entries[at].hint.clone()
+            out.push(PaneRow { words: if hint.is_empty() { "Open" } else { hint }, does: .Take(at, false) })
+        }
+    }
+    if entry is .Some(i) && !p.plane.launchers.is_empty() && i < p.plane.launchers[0].apps.len() && p.plane.launchers[0].apps[i].app_name.is_empty() {
+        let id: str = p.plane.launchers[0].apps[i].id.clone()
+        for j in 0..p.plane.launchers[0].apps.len() {
+            if p.plane.launchers[0].apps[j].id.starts_with("$id:") { out.push(PaneRow { words: p.plane.launchers[0].apps[j].name.clone(), does: .Start(j) }) }
+        }
+        p.launcher_pin_rows(id, title, mut out)
+    }
+    out
+}
+
+/// The tabs, the rows and the details, under `top`.
+fn Page.launcher_found_build(mut p: Page, panel: engine.geom.Rect, top: f32, mut out: Vec<desk.scene.Part>) {
+    let px: (f32, f32) = (0.0, 1024.0)
+    let side = p.launcher_value("side", px, 32.0)
+    let tabs = p.launcher_value("tabs", px, 44.0)
+    let wide = std.f32.min(p.launcher_value("found_list", px, 320.0), std.f32.floor(panel.w * 0.5))
+    let best = p.launcher_value("best", px, 60.0)
+    let row = p.launcher_value("found_row", (20.0, 128.0), 40.0)
+    let heading = p.launcher_value("found_heading", px, 28.0)
+    let picture = p.launcher_value("picture", (16.0, 128.0), 64.0)
+    let action = p.launcher_value("action", (20.0, 96.0), 34.0)
+    let bottom = panel.y + panel.h
+    let left = panel.x + side - 8.0
+    let pictures: Vec<(u32, engine.geom.Rect)> = []
+
+    let x = left
+    for k in 0..3 {
+        let r = engine.geom.rect(x, top + 8.0, if k == 2 { 80.0 } else { 56.0 }, std.f32.max(tabs - 12.0, 20.0))
+        let on = p.v.front.start.tab == k
+        if p.v.front.start.hover == .Some(PaneSpot.Tab(k)) { out.push(pane_box(r, 4.0, L_PLATE)) }
+        out.push(pane_words(r.cx(), r.cy(), r.w, F_TABS[k], 13.0, if on { 600 } else { 400 }, if on { engine.palette.INK } else { engine.palette.MUTE }, 1.0))
+        if on { out.push(pane_box(engine.geom.rect(r.cx() - 8.0, r.y + r.h, 16.0, 3.0), 1.5, engine.palette.ACCENT_TEXT)) }
+        p.v.front.start.tabs.push(r)
+        x += r.w + 4.0
+    }
+
+    let column = engine.geom.rect(left, top + tabs, wide, std.f32.max(bottom - 8.0 - top - tabs, 0.0))
+    let count = std.num.min(p.v.front.entries.len(), p.v.front.rows.len())
+    if count == 0 {
+        out.push(pane_words(panel.cx(), top + tabs + 40.0, panel.w - 64.0, "Nothing found", 13.0, 400, engine.palette.MUTE, 1.0))
+        p.v.front.start.heads = []
+        p.v.front.start.icons = []
+        return
+    }
+    let chosen = std.num.min(p.v.front.chosen, count - 1)
+    p.v.front.first = std.num.min(p.v.front.first, count - 1)
+    // a newly chosen one is brought into sight; the wheel may take it out again
+    if p.v.front.start.followed != .Some(chosen) {
+        p.v.front.start.followed = .Some(chosen)
+        p.v.front.start.act = .None
+        if chosen < p.v.front.first { p.v.front.first = chosen }
+        while p.v.front.first < chosen && !p.launcher_found_rows(p.v.front.first, column, best, row, heading).any({ r => r.0 == chosen }) { p.v.front.first += 1 }
+    }
+    let rows = p.launcher_found_rows(p.v.front.first, column, best, row, heading)
+    let heads: Vec<str> = []
+    for (at, r, head) in rows {
+        if !head.is_empty() {
+            out.push(pane_words(r.x + 8.0, r.y - heading * 0.5, r.w - 16.0, head, 12.0, 600, engine.palette.INK, 0.0))
+            heads.push(head.clone())
+        }
+        let e: desk.scene.Entry = p.v.front.entries[at].clone()
+        let what = p.v.front.rows[at]
+        let plate = engine.geom.rect(r.x, r.y + 1.0, r.w, r.h - 2.0)
+        if at == chosen || p.v.front.start.hover == .Some(PaneSpot.Found(at)) {
+            out.push(pane_box(plate, 4.0, L_PLATE))
+            out.push(pane_ring(plate, 4.0, L_EDGE))
+        }
+        if at == chosen { out.push(pane_box(engine.geom.rect(r.x, r.cy() - 8.0, 3.0, 16.0), 1.5, engine.palette.ACCENT_TEXT)) }
+        let side_of: f32 = if at == 0 { 32.0 } else { 20.0 }
+        let room = engine.geom.rect(r.x + 14.0, std.f32.round(r.cy() - 0.5 * side_of), side_of, side_of)
+        p.launcher_result_picture(e, what, room, mut out, mut pictures)
+        let from = room.x + room.w + 12.0
+        // what an open app or a setting is at, said at the end of its row
+        let said: str = if what is .Open(_) { e.second.clone() } else if e.valued { e.hint.clone() } else { "" }
+        let end = std.f32.max(r.x + r.w - from - if said.is_empty() { 8.0 } else { 76.0 }, 1.0)
+        if at == 0 {
+            out.push(pane_words(from, r.cy() - 8.0, end, e.name, 14.0, 600, engine.palette.INK, 0.0))
+            out.push(pane_words(from, r.cy() + 10.0, end, found_kind(what), 12.0, 400, engine.palette.MUTE, 0.0))
+        } else {
+            out.push(pane_words(from, r.cy(), end, e.name, 13.0, 400, engine.palette.INK, 0.0))
+        }
+        if !said.is_empty() { out.push(pane_words(r.x + r.w - 8.0, r.cy(), 64.0, said, 12.0, 400, engine.palette.MUTE, 2.0)) }
+        p.v.front.start.rows.push((at, r))
+    }
+    p.v.front.start.heads = heads
+    p.v.front.layout.seen = std.num.max(rows.len(), 1u64)
+    p.v.front.layout.list = column
+    if count > rows.len() {
+        let thumb = std.f32.max(std.f32.floor(column.h * rows.len().to_f32() / count.to_f32()), 24.0)
+        let y = column.y + std.f32.floor((column.h - thumb) * p.v.front.first.to_f32() / (count - rows.len()).to_f32())
+        out.push(pane_box(engine.geom.rect(column.x + column.w + 3.0, std.f32.min(y, column.y + column.h - thumb), 3.0, thumb), 1.5, L_EDGE))
+    }
+
+    // the details of the chosen one
+    let from = column.x + column.w + 12.0
+    let card = engine.geom.rect(from, top + 8.0 + tabs - 8.0, std.f32.max(panel.x + panel.w - side + 8.0 - from, 1.0), std.f32.max(bottom - 16.0 - top - tabs, 0.0))
+    out.push(pane_box(card, 8.0, L_PLATE))
+    out.push(pane_ring(card, 8.0, L_EDGE))
+    let e: desk.scene.Entry = p.v.front.entries[chosen].clone()
+    let what = p.v.front.rows[chosen]
+    let room = engine.geom.rect(std.f32.round(card.cx() - 0.5 * picture), card.y + 32.0, picture, picture)
+    p.launcher_result_picture(e, what, room, mut out, mut pictures)
+    let y = room.y + room.h + 24.0
+    out.push(pane_words(card.cx(), y, card.w - 32.0, e.name, 18.0, 600, engine.palette.INK, 1.0))
+    out.push(pane_words(card.cx(), y + 24.0, card.w - 32.0, found_kind(what), 12.0, 400, engine.palette.MUTE, 1.0))
+    if !e.second.is_empty() { out.push(pane_words(card.cx(), y + 44.0, card.w - 32.0, e.second, 12.0, 400, engine.palette.MUTE, 1.0)) }
+    let y = y + 64.0
+    out.push(pane_box(engine.geom.rect(card.x, y, card.w, 1.0), 0.0, L_EDGE))
+    let acts = p.launcher_acts(chosen)
+    if p.v.front.start.act is .Some(a) && a >= acts.len() { p.v.front.start.act = .None }
+    for k in 0..acts.len() {
+        let r = engine.geom.rect(card.x + 8.0, y + 8.0 + k.to_f32() * action, card.w - 16.0, action - 2.0)
+        if r.y + r.h > card.y + card.h { break }
+        let on = p.v.front.start.act == .Some(k)
+        if on || p.v.front.start.hover == .Some(PaneSpot.Act(k)) { out.push(pane_box(r, 4.0, L_BAND)) }
+        if on { out.push(pane_ring(r, 4.0, engine.palette.INK)) }
+        out.push(pane_words(r.x + 16.0, r.cy(), r.w - 24.0, acts[k].words, 13.0, 400, engine.palette.INK, 0.0))
+        p.v.front.start.acts.push((acts[k].clone(), r))
+    }
+    if !p.v.front.note.is_empty() { out.push(pane_words(card.cx(), card.y + card.h - 20.0, card.w - 32.0, p.v.front.note, 12.0, 400, engine.palette.MUTE, 1.0)) }
+    p.v.front.start.icons = pictures
+}
+
+/// A key of the search with its details; none: it is the field's and the rows' (front.blood).
+fn Page.launcher_found_key(mut p: Page, key: u32, mods: u32) -> Option<bool> needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc, std.sys.Stdio } {
+    let n = p.v.front.start.acts.len()
+    if p.v.front.start.act is .Some(a) && n > 0 {
+        p.v.front.old = true
+        if key == outside.XK_ESCAPE || key == outside.XK_LEFT {
+            p.v.front.start.act = .None
+        } else if key == outside.XK_DOWN {
+            p.v.front.start.act = .Some((a + 1) % n)
+        } else if key == outside.XK_UP {
+            p.v.front.start.act = .Some((a + n - 1) % n)
+        } else if key == outside.XK_ENTER || key == outside.XK_KEYPAD_ENTER {
+            if mods & outside.REPEAT == 0 && a < n { p.launcher_run(p.v.front.start.acts[a].0.does.clone()) }
+        } else {
+            p.v.front.start.act = .None
+            return .None
+        }
+        return .Some(true)
+    }
+    let at = p.v.front.chosen
+    let q = p.v.front.query.selection()
+    // on a setting that is moved along, the arrows stay its own
+    let steps = at < p.v.front.entries.len() && p.v.front.entries[at].steps
+    if key == outside.XK_RIGHT && n > 0 && !steps && q.0 == q.1 && p.v.front.query.caret == p.v.front.query.text.len() {
+        p.v.front.start.act = .Some(0)
+        p.v.front.old = true
+        return .Some(true)
+    }
+    .None
+}
+
+/// The tabs, headings, rows, the chosen one's kind and actions, for the checks.
+fn Page.launcher_found_line(p: Page) -> str {
+    let out = " tab ${F_TABS[std.num.min(p.v.front.start.tab, 2u64)]} heads(${std.text.join(p.v.front.start.heads, "|")})"
+    for k in 0..p.v.front.start.tabs.len() {
+        let r = p.v.front.start.tabs[k]
+        out.push(" [tab ${F_TABS[k]} ${r.cx().to_i32()},${r.cy().to_i32()}]")
+    }
+    let chosen = p.v.front.chosen
+    if chosen < p.v.front.entries.len() && chosen < p.v.front.rows.len() { out.push(" detail(${p.v.front.entries[chosen].name}: ${found_kind(p.v.front.rows[chosen])})") }
+    for row in p.v.front.start.rows {
+        if row.0 < p.v.front.entries.len() { out.push(" [row ${p.v.front.entries[row.0].name} ${row.1.cx().to_i32()},${row.1.cy().to_i32()}]") }
+    }
+    for a in p.v.front.start.acts { out.push(" [act ${a.0.words} ${a.1.cx().to_i32()},${a.1.cy().to_i32()}]") }
+    if p.v.front.start.act is .Some(a) && a < p.v.front.start.acts.len() { out.push(" on-act ${p.v.front.start.acts[a].0.words}") }
+    out
+}
