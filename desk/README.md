@@ -903,7 +903,7 @@ no title bar: the column reaches the window's top with the title keys in it, and
 
 **By keys.** `Tab` goes from the search field to the column to the page and round; the arrows move through pages or
 rows and, `Left` and `Right`, move a slider or a list; `Space` and `Enter` use the row in hand, which has a ring.
-`Esc` lets go of it.
+`Esc` lets go of it. From the big search, `Shift+Enter` on a setting opens its page with the ring on its row.
 
 **Sound** is chosen on its page: the outputs and inputs there are, their volume and mute, the same state the sound
 tab shows (no second reader). **Wallpaper** has small pictures of what can be chosen (the look's own, the shipped
