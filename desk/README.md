@@ -359,6 +359,18 @@ had them. The dock, the tabs, things that stand and groups' trays stay; the cons
   16 wide, and a press on the frame or on one of those strips brings them back. Without the movement they go and come
   at once. Off a flat desktop it takes the windows only, at once. Not on the board, nor from inside a thing.
 
+### Switching with a pane of cards
+
+A look with `[switch] cards = 1` (Skylight) switches when `Alt` is let go of, not at the key: while it is held, a
+pane in the middle of the screen shows a live card for each window of the desk, the last used first, with its sign
+and title, the chosen one ringed. The key above `Tab` again goes on, with `Shift` back, the arrows too. Letting go
+goes there (a minimised window comes back), `Esc` or a press beside the pane leaves all as it was, a press on a card
+goes to it. The pane comes after `after` ms (150), so that a tap only switches. The cards are Snap Assist's (`[snap]`:
+`card_*`, `assist_*`) with a picture `high` and `pad` round them; more windows than fit a row shrink to `least` of
+their size and then wrap into rows; `margin` is left to the screen's edges. The places are `kit.look.Switch.lay`
+(`kit/src/snap_tests.blood`), the walk `src/switcher.blood` (`switcher_tests.blood`), the window check
+`tools/taskbar.sh`. A bar's key with `click = view.windows` (Skylight's after Start) opens "All windows" and leaves it.
+
 ### All windows
 
 Every window of a flat desktop at once, none covering another, as the Mac's Mission Control: `view.windows [on|off]`.
@@ -377,7 +389,8 @@ Every window of a flat desktop at once, none covering another, as the Mac's Miss
 
 The look's `[overview]` says: `ms` out and back (none with reduced movement), by the look's curve; `gap` between
 windows and `margin` to the screen's edges (16, 24); `names = 1`, every window named at once; `icons = 1`, the
-desktop's icons stay; `pill`, `ring`, `ring_out` and `dock` as under "Drawn back". The arranging is a pure function
+desktop's icons stay; `head`, a card's head this high over each window with its sign and name, in place of the pill
+(Skylight: 40); `pill`, `ring`, `ring_out` and `dock` as under "Drawn back". The arranging is a pure function
 (`src/spread.blood`, `spread_tests.blood`), the view `src/spread_view.blood`, the window check `tools/windows.sh`.
 
 ## Drawing: Everyday or Movie
