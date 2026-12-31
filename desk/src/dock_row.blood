@@ -28,6 +28,10 @@ struct Dock {
     /// The name (of a key or an object) a menu is open for, and one to be opened (the second: to choose among its
     /// windows).
     menu_of: str = ""
+    /// On a flat desktop: when a key held down opens its menu (std.perf ns, 0: none), and where the right button
+    /// went down on a key, for the menu to take what it is let go over.
+    hold_due: u64 = 0
+    hold_at: Option<[f32; 2]> = .None
     wants: Option<(str, bool)> = .None
     layout: desk.dock.Layout
     /// The same before anything has grown, and where the HUD last had the row.
@@ -452,6 +456,13 @@ fn Page.dock_action(mut p: Page, verb: desk.act.Verb, c: desk.act.Call) -> desk.
     match verb {
         .DockPress => p.dock_press(it)
         .DockFront => p.dock_front(it)
+        // each window is asked to close, and asks what it asks
+        .DockQuit => {
+            let names: Vec<str> = it.open.map { o => p.plane.space.card(o.0).name.clone() }
+            let answer = desk.act.done()
+            for name in names { answer = p.perform(.AppClose, desk.act.call("app.close").word("app", name)) }
+            answer
+        }
         .DockNew => p.dock_open_one(it)
         .DockKeep => {
             let was = p.pins.order.clone()
@@ -500,6 +511,7 @@ fn Page.dock_menu(mut p: Page, key: str, choose: bool) needs { host.wire.Wire, h
     let x = if p.target_of(key) is .Some(i) { p.v.dock.targets[i].r.cx() } else { p.v.hud.trays[desk.hud.DOCK].panel.cx() }
     p.v.dock.menu_of = key.clone()
     p.tray_menu(move it, key, choose, x, p.dock_extent(), p.v.hud.trays[desk.hud.DOCK].place)
+    if std.mem.replace(mut p.v.dock.hold_at, .None) is .Some(at) { p.menu_hold(at[0], at[1]) }
     p.dock_marked()
 }
 
@@ -513,6 +525,8 @@ fn Page.tray_menu(mut p: Page, move it: desk.dock.Item, key: str, choose: bool, 
     // among several, the ending they all have says nothing
     let ending = desk.dock.shared_ending(titles)
     let in_use = if p.v.dock.keys { p.v.dock.back } else { p.dock_in_use() }
+    // on a flat desktop the windows are listed by their titles, as on the Mac, without menus of their own
+    let flat = p.held()
     for i in 0..it.open.len() {
         let id = it.open[i].0
         let title: str = titles[i][0..titles[i].len() - ending].clone()
@@ -522,16 +536,17 @@ fn Page.tray_menu(mut p: Page, move it: desk.dock.Item, key: str, choose: bool, 
         let lone = !several && stowed && it.window == 0
         let name: str = p.plane.space.card(id).name.clone()
         let window: Option<desk.scene.MenuRow> = .None
-        if choose || lone {
+        if choose || lone || flat {
+            if !choose { for r in p.handed_over(id).1 { rows.push(r.clone()) } }
             let r = desk.scene.row(0, title, desk.act.call("app.go").word("app", name))
-            if p.plane.coming_index(id) is .None { r.closes = name.clone() }
+            if !flat && p.plane.coming_index(id) is .None { r.closes = name.clone() }
             window = .Some(move r)
         } else if p.plane.coming_index(id) is .None {
             let own = p.plane.menu(p.v.of_plane, id, p.handed_over(id))
             if several { window = .Some(desk.scene.under(0, title, own.2)) } else { rows = own.2 }
         }
         if window is .Some(r) {
-            r.mark = several && id == in_use && !stowed
+            r.mark = (several || flat) && id == in_use && !stowed
             r.diamond = stowed
             r.quiet = parked
             if parked { r.note = "minimised" }
@@ -545,6 +560,10 @@ fn Page.tray_menu(mut p: Page, move it: desk.dock.Item, key: str, choose: bool, 
     if !choose && (it.kept || !it.start.is_empty()) {
         let words: str = if it.kept { "Remove from dock" } else { "Keep in dock" }
         rows.push(desk.scene.row(group, words, desk.act.call("apps.keep").word("app", it.key).flag("on", !it.kept)))
+    }
+    if flat && !choose && !it.open.is_empty() {
+        rows.push(desk.scene.row(group + 1, "Show all windows", desk.act.call("apps.front").word("app", it.key)))
+        rows.push(desk.scene.row(group + 1, "Quit", desk.act.call("apps.quit").word("app", it.key)))
     }
     let (_, down) = kit.tab.side(place)
     p.menu_show("dock", it.name, move rows, x, if down < 0.0 { panel.y + panel.h + 4.0 } else { panel.y - 4.0 })
@@ -573,6 +592,7 @@ fn Page.dock_point(mut p: Page, key: Option<u64>) {
 fn Page.dock_motion(mut p: Page, x: f32, y: f32) -> bool needs { host.wire.Wire, host.wire.Server, std.os.Libc, launch.Posix, desk.ffi.Proc } {
     if p.v.dock.drag is .Some(d) {
         let going = d.going || std.f32.hypot(x - d.from[0], y - d.from[1]) > DRAG_START
+        if going { p.v.dock.hold_due = 0 }
         p.v.dock.drag = .Some(DockDrag { key: d.key.clone(), from: d.from, x, going })
         p.dock_follow(x)
         if going {
@@ -601,7 +621,7 @@ fn Page.dock_motion(mut p: Page, x: f32, y: f32) -> bool needs { host.wire.Wire,
     false
 }
 
-fn Page.dock_down(mut p: Page, button: u32) -> bool {
+fn Page.dock_down(mut p: Page, button: u32) -> bool needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
     let at = p.v.at
     if p.plane_holds() || !p.dock_covers(at[0], at[1]) {
         // a press beside it has the keys from now on, and one is no longer "at" what the dock went to
@@ -618,13 +638,39 @@ fn Page.dock_down(mut p: Page, button: u32) -> bool {
             p.v.dock.drag = .Some(DockDrag { key: p.v.dock.targets[i].item.key.clone(), from: at, x: at[0], going: false })
         }
         p.v.hud.trays[desk.hud.DOCK].old = true
+        if p.held() && !p.v.dock.targets[i].more {
+            if button == outside.LEFT_BUTTON {
+                p.v.dock.hold_due = std.perf.now_ns() + HOLD_NS
+            } else if button == outside.RIGHT_BUTTON {
+                // there on the press, as any menu
+                p.v.hud.trays[desk.hud.DOCK].pressed = .None
+                p.v.dock.hold_at = .Some(at)
+                p.dock_does("right", p.v.dock.targets[i].item.key.clone())
+            }
+        }
     }
     true
+}
+
+/// How long a key of the dock is held down before its menu comes, ns.
+const HOLD_NS: u64 = 500000000
+
+/// A key held down long enough and not dragged away: its menu.
+fn Page.dock_due(mut p: Page) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    if p.v.dock.hold_due == 0 || std.perf.now_ns() < p.v.dock.hold_due { return }
+    p.v.dock.hold_due = 0
+    let .Some(down) = p.v.hud.trays[desk.hud.DOCK].pressed else { return }
+    if down.1 != outside.LEFT_BUTTON || down.0 >= p.v.dock.targets.len() || (p.v.dock.drag is .Some(d) && d.going) { return }
+    p.v.dock.drag = .None
+    p.v.hud.trays[desk.hud.DOCK].pressed = .None
+    p.v.hud.trays[desk.hud.DOCK].old = true
+    p.dock_does("right", p.v.dock.targets[down.0].item.key.clone())
 }
 
 fn Page.dock_up(mut p: Page, button: u32) -> bool needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
     let .Some(down) = p.v.hud.trays[desk.hud.DOCK].pressed else { return false }
     if down.1 != button { return false }
+    p.v.dock.hold_due = 0
     p.v.hud.trays[desk.hud.DOCK].pressed = .None
     p.v.hud.trays[desk.hud.DOCK].old = true
     let drag = std.mem.replace(mut p.v.dock.drag, .None)
@@ -739,8 +785,8 @@ fn Page.dock_row(p: Page) -> (Vec<desk.dock.Item>, Option<u64>) {
 }
 
 /// What a target's plate says.
-fn said_of(it: desk.dock.Item) -> str {
-    if it.starting { "${it.name} · starting…" } else if it.parked { "${it.name} · minimised" } else if it.open.len() > 1 { "${it.name} · ${it.open.len()} open" } else { it.name.clone() }
+fn said_of(it: desk.dock.Item, count: bool) -> str {
+    if !count { it.name.clone() } else if it.starting { "${it.name} · starting…" } else if it.parked { "${it.name} · minimised" } else if it.open.len() > 1 { "${it.name} · ${it.open.len()} open" } else { it.name.clone() }
 }
 
 fn Page.dock_build(mut p: Page) needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
@@ -772,7 +818,7 @@ fn Page.dock_build(mut p: Page) needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi
     let label: Option<(engine.geom.Rect, str)> = .None
     p.v.hud.trays[desk.hud.DOCK].label = .None
     if p.v.dock.menu_of.is_empty() && shown is .Some(i) && i < layout.keys.len() {
-        let words: str = if layout.more && i + 1 == layout.keys.len() { "${row.len() - i} more: search" } else { said_of(row[i].clone()) }
+        let words: str = if layout.more && i + 1 == layout.keys.len() { "${row.len() - i} more: search" } else { said_of(row[i].clone(), style.count) }
         p.v.hud.trays[desk.hud.DOCK].plate_tall = style.label
         // clear of a key that has grown past the panel
         let past: f32 = 0.0
@@ -813,7 +859,7 @@ fn Page.dock_key_face(mut p: Page, it: desk.dock.Item, more: bool, in_use: u32, 
     if icon != 0 { icons.push((icon, engine.geom.rect(std.f32.round(r.cx() - side * 0.5), std.f32.round(r.cy() - side * 0.5), side, side))) }
     let used = false
     for o in it.open { if o.0 == in_use { used = true } }
-    desk.scene.DockKey { name: it.name.clone(), icon, sign: it.sign.clone(), open: if it.window != 0 { 0 } else { it.open.len() }, starting: it.starting, in_use: used, asks: it.asks, parked: it.parked }
+    desk.scene.DockKey { name: it.name.clone(), icon, sign: it.sign.clone(), open: if it.window != 0 { 0 } else if p.dock_style().count { it.open.len() } else { std.num.min(it.open.len(), 1u64) }, starting: it.starting, in_use: used, asks: it.asks, parked: it.parked }
 }
 
 // Kept over a restart.
