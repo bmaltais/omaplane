@@ -14,7 +14,8 @@ pub const STANDS: u32 = 2
 pub const PARKED: u32 = 3
 
 /// The parts: the tray, the keys (`dock.key.N`), the line, and the name plate where there is one.
-pub fn dock_parts(l: desk.dock.Layout, keys: [DockKey], label: Option<(engine.geom.Rect, str)>) -> Vec<Part> {
+/// `solid`: the name plate is no pane of the tray's glass, so that its words read.
+pub fn dock_parts(l: desk.dock.Layout, keys: [DockKey], label: Option<(engine.geom.Rect, str)>, solid: bool = false) -> Vec<Part> {
     let out: Vec<Part> = []
     out.push(part(SLAB, "", l.panel, 0))
     for i in 0..l.keys.len() {
@@ -30,18 +31,18 @@ pub fn dock_parts(l: desk.dock.Layout, keys: [DockKey], label: Option<(engine.ge
         })
     }
     if l.seam is .Some(line) { out.push(part(SEAM, "", line, 1)) }
-    name_plate(mut out, label)
+    name_plate(mut out, label, solid)
     out
 }
 
 /// The pointed one's name on a plate of its own.
-fn name_plate(mut out: Vec<Part>, label: Option<(engine.geom.Rect, str)>) {
+fn name_plate(mut out: Vec<Part>, label: Option<(engine.geom.Rect, str)>, solid: bool = false) {
     let .Some(named) = label else { return }
     let at = named.0
     // the plate makes the next face: after the panel's, and the ground's where there is one
     let face: u32 = 2
     for p in out { if p.kind == TRAY { face = 3 } }
-    out.push(part(SLAB, "", at, 0))
+    out.push(Part { other: if solid { "solid" } else { "" }, ..part(SLAB, "", at, 0) })
     out.push(Part { text: named.1.clone(), size: 13.0, at: [at.cx(), at.cy()], ..part(TEXT, "", engine.geom.rect(0.0, 0.0, 0.0, 0.0), face) })
 }
 
@@ -63,14 +64,23 @@ fn launch_height(sec: kit.look.Part, how: u32, st: u32) -> f32 {
 /// One whose app asks for attention has a plate of the accent (its `colour`) under its icon: it stays still.
 fn Scene.paint_launch(mut sc: Scene, mut ty: engine.text.Type, look: kit.look.Look, p: Part, a: Anchor, st: u32, face: engine.scene.Face) needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
     let r = p.r
-    let stands = p.item != LIES || st != engine.anim.REST
+    let row = sc.row
+    let stands = row.plate && (p.item != LIES || st != engine.anim.REST)
     if stands {
         sc.flat(look.key, a, r, face.token)
         sc.tint(look, a.top, r.grow(-2.0), std.f32.max(look.key.radius_on(r) - 2.0, 0.0), st)
     }
     let on = if stands { a.top } else { face.on() }
+    // the picture's side, and how much larger a letter or sign is than on a key of the usual size
+    let side = row.picture(r.w)
+    let large = side / engine.ffi.ICON_PX.to_f32()
     let asks = p.colour != AUTO
-    if asks { sc.card.rect(on, r.grow(-3.0), std.f32.max(look.key.radius_on(r) - 3.0, 0.0), p.colour) }
+    if asks && row.plate { sc.card.rect(on, r.grow(-3.0), std.f32.max(look.key.radius_on(r) - 3.0, 0.0), p.colour) }
+    // without a plate the accent shows round the picture
+    if asks && !row.plate { sc.card.rect(on, r.grow(3.0), row.tile * r.w + 3.0, p.colour) }
+    // what has no picture stands on a tile like the others' pictures
+    let tiled = !row.plate && row.tile > 0.0 && p.icon == 0 && p.lines.is_empty() && p.hint.is_empty()
+    if tiled && !asks { sc.card.rect(on, r, row.tile * r.w, engine.palette.RAISED) }
     let ink: u32 = if asks { engine.palette.ON_FILL } else if st == engine.anim.ON { engine.palette.ACCENT_TEXT } else { engine.palette.INK }
     if !p.lines.is_empty() {
         // a tall key: its picture, its words under it, then the quieter lines
@@ -81,11 +91,17 @@ fn Scene.paint_launch(mut sc: Scene, mut ty: engine.text.Type, look: kit.look.Lo
         // words, after its picture where it has one
         let picture: f32 = if sc.drawn(on, engine.geom.rect(r.x + 10.0, r.cy() - 9.0, 18.0, 18.0), p.sign, ink) { 24.0 } else { 0.0 }
         let _ = sc.card.label(mut ty, on, p.hint, 15.0, 700, false, r.cx() + picture * 0.5, r.cy(), ink)
-    } else if p.icon == 0 && !sc.drawn(on, engine.geom.round(r.cx(), r.cy(), 0.5 * engine.ffi.ICON_PX.to_f32() - 3.0), p.sign, ink) {
+    } else if p.icon == 0 && !sc.drawn(on, engine.geom.round(r.cx(), r.cy(), if tiled { side * 0.32 } else { side * 0.5 - 3.0 }), p.sign, ink) {
         let letter = if p.text == "…" { "…" } else { initial(p.text) }
-        let _ = sc.card.label(mut ty, on, letter, 18.0, 700, false, r.cx(), r.cy(), ink)
+        let _ = sc.card.label(mut ty, on, letter, std.f32.round(18.0 * large), 700, false, r.cx(), r.cy(), ink)
     }
-    if st == engine.anim.ON || p.fixed != 0.0 {
+    if row.dot > 0.0 {
+        // one dot under an app that is open or on its way, in the room under the keys
+        if p.item != LIES && p.text != "…" {
+            let at = engine.geom.round(r.cx(), r.y + r.h + std.f32.round(row.padding * 0.625), row.dot * 0.5)
+            sc.card.rect(face.on(), at, row.dot * 0.5, if p.item == COMING { engine.palette.MUTE } else { engine.palette.INK })
+        }
+    } else if st == engine.anim.ON || p.fixed != 0.0 {
         sc.card.rect(on, engine.geom.rect(r.cx() - 7.0, r.y + r.h - 5.0, 14.0, 3.0), 1.5, engine.palette.ACCENT_TEXT)
     } else if p.item == COMING {
         sc.card.rect(on, engine.geom.rect(r.cx() - 7.0, r.y + r.h - 5.0, 14.0, 3.0), 1.5, engine.palette.MUTE)
@@ -94,8 +110,9 @@ fn Scene.paint_launch(mut sc: Scene, mut ty: engine.text.Type, look: kit.look.Lo
         sc.card.rect(on, engine.geom.round(r.cx(), r.y + r.h - 4.0, 2.0), 2.0, engine.palette.MUTE)
     }
     if !p.other.is_empty() {
-        // on the corner, clear of the icon
-        let chip = engine.geom.round(r.x + r.w - 3.0, r.y + 2.0, 7.5)
+        // on the corner, clear of the icon: pictures are drawn over this, so without a plate it stands further out
+        let out: f32 = if row.plate { 0.0 } else { std.f32.round(std.f32.min(row.padding * 0.25, 4.0)) }
+        let chip = engine.geom.round(r.x + r.w - 3.0 + out, r.y + 2.0 - out, 7.5)
         // a key pressed in lies under its tray's face, which would take the half that is past its edge
         let over = if st == engine.anim.ON { face.on() } else { on }
         sc.card.rect(over, chip, 7.5, engine.palette.FILL)

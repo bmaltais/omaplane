@@ -579,7 +579,7 @@ A look is a file. The program names none: the shelf is what the folders hold. Sh
 | `accent = NAME` | the accent it starts with (one of the eight), until you choose one |
 
 The first four looks of the shelf are on the keys 1 to 4. The first that is offered is the one the desk starts on
-and goes back to. A person's choice (accent, day or night, glass, wallpaper) wins over the look's.
+and goes back to. A person's choice (accent, day or night, glass, wallpaper, dock size) wins over the look's.
 
 **A theme of your own with its own colours**, in `$XDG_CONFIG_HOME/omaplane` (under `~/.config` if unset):
 
@@ -618,10 +618,20 @@ file again and the desk shows it at once. A broken file is said with its line, a
   `colours/NAME.toml` goes over both. Words stay readable whatever is written: ink, muted words, news and accents
   are held to 4.5 to 1 on their grounds (controls that are off to 2), mended where they fail, and that is said.
 - **See-through panes:** `[see-through]` says which panes of the HUD are glass, one line a kind: `tabs`, `dock`,
-  `search`, `menus`, `notices`, `map`, `models` (the AI models tab). `dock = 1` is the glass of `glass-pane`,
+  `search`, `menus`, `notices`, `map`, `models` (the AI models tab), `rows` (rows of keys and apps' panes; not
+  said: as `dock`). `dock = 1` is the glass of `glass-pane`,
   `dock = glass-clear` that of `materials/glass-clear.toml`, `dock = 0` solid (also over a base that says glass).
   For the AI models tab the setting "Glass AI models tab" (As the look, Off, On) wins. See "Materials" for the
   glass files. Glass is the shipped look that states it.
+- **The dock:** `[dock]` may be said of any look, each line or none; what is not said stays as it is without it.
+  `size` is the Mac's scale, 16 to 128: a picture 0.8125 of it across (64 draws 52). `padding` round the keys, `gap`
+  between them, `seam` added at the line between the kept apps and the rest, `margin` off the screen's edge,
+  `radius` of its corners (not said: the panels'), all px. `plate = 0`: the pictures lie on the dock itself, and
+  `tile` (the corner as a share of the side, 0.23) puts a tile under a sign or a letter. `dot` px: a dot under an
+  open app in place of the marks on its key. `label`, `label_gap`: how high the pointed one's name is and how far
+  off; `label_solid = 1`: it is solid on a glass dock, so that its words read.
+  The setting "Dock size" (group "Dock", `dock.size`) is yours in any look: padding, gap, seam and corners follow
+  it in proportion. `--back dock.size` returns to the look's. A row with more apps than fit shrinks them together.
 - **Without a base:** a file in `looks/sets` without `base` states every number; one that does not is said and left
   out. A file of yours named as a shipped look (`moulded.toml`) changes that look; it needs no `base`.
 - **Gone or broken:** take a look's file away and the look is gone; if it was in use, its base is shown, else the
@@ -726,7 +736,7 @@ pointer is in the ink too. A gauge's `glass` is its cover, not a surface. Not by
 
 **Glass for panes** (`[see-through]` of a look) is a material file of its own kind, `materials/glass-pane.toml` or
 `materials/glass-NAME.toml`, six at the most: blur, tint by day and night (its share over a calm ground and over
-one unlike it: a dock is clear, a menu nearly milk), saturation, rim, bend (`bend` px at the edge; with `bend_reach` above 0 it dies away inward, a third every `bend_reach` px), bright line, glow, shade, the word
+one unlike it: a dock is clear, a menu nearly milk), saturation, rim, bend (`bend` px at the edge; with `bend_reach` above 0 it dies away inward, a third every `bend_reach` px), bright line and its width (`line_wide`, px), glow, shade, the word
 inks, `day_fill` and `night_fill` (the share of ink of a key, row or hollow on the pane, since no glass or raised
 plastic lies on glass) and `shadow` (the pane's shadow, a multiple of the look's), each explained in
 `glass-pane.toml`. Your own file of a name goes over the shipped one, and so does a section of that name in a look
