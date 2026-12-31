@@ -1,0 +1,292 @@
+/// The person's choices of how a look looks and is laid out, and the numbers of its file that they changed, are
+/// kept by look, so that what is chosen in one changes nothing in another; which settings those are, each row says
+/// (`Setting.whose`). `Habit` and `Editor.work` hold them for the look in use; the other looks' lie in
+/// `Editor.looks`, as the file says them. In the file each is a line
+/// `look.NAME.SETTING = VALUE`. Here too: a file of before, with one line for all looks, taken over by the look it
+/// was in.
+namespace desk.editor
+
+/// A choice made in a look that is not in use: the look's name, the setting's id, the value as the file says it.
+@derive(Eq)
+struct Choice { look: str, id: str, value: str }
+
+/// What a reset of the look in use dropped, and the count of steps of undo right after it.
+struct Dropped { look: str, step: u64, lines: Vec<(str, str)> }
+
+/// Whether `id` is kept by look: a row of the table says it, a bar's settings are by their names (the bar of the
+/// look in use may not have them), and the picture's path is no row.
+fn Editor.of_look(e: Editor, id: str) -> bool {
+    if id == "wallpaper.file" || of_dock(id) { return true }
+    e.table.find(id) is .Some(i) && e.look_row(i)
+}
+
+/// Whether the row `i` is kept by look: a choice, or a number of the look's file.
+fn Editor.look_row(e: Editor, i: u64) -> bool { e.table.rows[i].whose == .Look }
+
+/// The line's key for the setting `id` of the look `name`. A name may hold spaces and dots; `=` would end the key,
+/// and is written `%3D` (and `%` as `%25`).
+fn key_of(name: str, id: str) -> str { "look.${name.replace("%", "%25").replace("=", "%3D")}.$id" }
+
+/// The look's name and the setting's id of such a key. A name may have dots and so may an id (`weather.now.show`):
+/// the id is the longest end of the key that names a setting, a bar's two parts, else the last two parts (of an
+/// app that is not here, which is said and left).
+fn Editor.split_key(e: Editor, key: str) -> Option<(str, str)> {
+    if !key.starts_with("look.") { return .None }
+    let rest: str = key[5..key.len()].clone()
+    let parts = rest.split(".")
+    let n = parts.len()
+    if n < 3 { return .None }
+    let at: u64 = n - 2
+    for k in 1..n - 1 {
+        let id: str = std.text.join(parts[k..n].to_vec(), ".")
+        if id == "wallpaper.file" || e.table.find(id) is .Some(_) || (of_dock(id) && n - k == 2) {
+            at = k
+            break
+        }
+    }
+    let id: str = std.text.join(parts[at..n].to_vec(), ".")
+    let name: str = rest[0..rest.len() - id.len() - 1].clone()
+    .Some((name.replace("%3D", "=").replace("%25", "%"), id))
+}
+
+fn sorted(move all: Vec<Choice>) -> Vec<Choice> {
+    let out = all
+    out.sort_by { a, b => if a.look != b.look { a.look.cmp(b.look) } else { a.id.cmp(b.id) } }
+    out
+}
+
+/// What the person chose in the look in use, as lines. A setting the command line holds says what was kept.
+fn Editor.chosen(e: Editor) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    if !e.habit.wall_file.is_empty() { out.push(("wallpaper.file", e.habit.wall_file.clone())) }
+    for i in 0..e.table.rows.len() {
+        if !e.look_row(i) { continue }
+        let id: str = e.table.rows[i].id.clone()
+        let v = e.now(i)
+        for h in e.held {
+            if h.id == id && v == h.forced { v = h.saved }
+        }
+        // of a bar's, a line is there for what the person set, whatever the file starts at
+        if e.table.rows[i].of_bar {
+            if v != UNSET {
+                out.push((id, e.table.rows[i].written(v)))
+            } else if e.habit.said(id) is .Some(text) && e.table.rows[i].read(text) is .None {
+                out.push((id, text))
+            }
+        } else {
+            // a choice starts as shipped, a number as the look's file has it
+            let given = e.shipped.get(id) ?? (e.kept.get(id) ?? v)
+            if std.f32.abs(v - given) > 0.0001 { out.push((id, e.table.rows[i].written(v))) }
+        }
+    }
+    // the person's lines for what the dock in use has not got stay theirs
+    for b in e.habit.bars { if e.table.find(b.0) is .None { out.push((b.0.clone(), b.1.clone())) } }
+    out
+}
+
+/// What is kept aside for the look `name`.
+fn Editor.aside(e: Editor, name: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for c in e.looks { if c.look == name { out.push((c.id.clone(), c.value.clone())) } }
+    out
+}
+
+/// Keeps `lines` aside as the choices of the look `name`, in place of what was (no lines: it has none).
+fn Editor.put_aside(mut e: Editor, name: str, lines: Vec<(str, str)>) {
+    let all: Vec<Choice> = []
+    for c in e.looks { if c.look != name { all.push(c.clone()) } }
+    for l in lines { all.push(Choice { look: name.clone(), id: l.0.clone(), value: l.1.clone() }) }
+    e.looks = sorted(move all)
+}
+
+/// Makes `lines` the choices in use: every choice of the look's is as shipped ("As the look") but for them. The
+/// numbers (`work`) are to be as the look's file has them when this is asked.
+fn Editor.lay(mut e: Editor, lines: Vec<(str, str)>) {
+    for i in 0..e.table.rows.len() {
+        if !e.look_row(i) || e.table.rows[i].of_bar { continue }
+        let id: str = e.table.rows[i].id.clone()
+        if e.shipped.get(id) is .Some(v) { let _ = e.habit.put(id, v) }
+    }
+    e.habit.bars = []
+    e.habit.wall_file = ""
+    for l in lines {
+        if l.0 == "wallpaper.file" {
+            e.habit.wall_file = l.1.clone()
+        } else if of_dock(l.0) {
+            e.habit.say(l.0, .Some(l.1.clone()))
+        } else if e.table.find(l.0) is .Some(i) && e.table.rows[i].read(l.1) is .Some(v) {
+            e.write(i, e.table.rows[i].snap(v))
+        }
+    }
+}
+
+/// The look in use was `from` and is `to`, whose file's numbers are `kept`: what was chosen and changed in the
+/// one is put aside and the other's taken up. With one name, the numbers are as the file has them again. Before
+/// the bars of `to` are taken (`bars_mind`).
+fn Editor.turn_looks(mut e: Editor, from: str, to: str, move kept: kit.sets.Set) {
+    // read before the numbers give way: they are measured against `from`'s file
+    let lines = if from == to { [] } else { e.chosen() }
+    e.kept = kept
+    e.hold_materials()
+    e.work = e.kept.clone()
+    if from == to { return }
+    e.put_aside(from, lines)
+    let next = e.aside(to)
+    e.put_aside(to, [])
+    e.lay(next)
+}
+
+/// Every look's choices as the file's lines, the look in use among them.
+fn Editor.choice_lines(e: Editor) -> Vec<(str, str)> {
+    let all: Vec<Choice> = []
+    for c in e.looks { if c.look != e.look { all.push(c.clone()) } }
+    for l in e.chosen() { all.push(Choice { look: e.look.clone(), id: l.0.clone(), value: l.1.clone() }) }
+    let out: Vec<(str, str)> = []
+    for c in sorted(move all) { out.push((key_of(c.look, c.id), c.value.clone())) }
+    out
+}
+
+/// What a look's setting `i` is by the choices `all` for the look `name`: what a command line's look is compared
+/// with (`hold_run`).
+fn Editor.filed_value(e: Editor, all: Vec<Choice>, name: str, i: u64) -> f32 {
+    let id: str = e.table.rows[i].id.clone()
+    for c in all {
+        if c.look == name && c.id == id && e.table.rows[i].read(c.value) is .Some(v) { return e.table.rows[i].snap(v) }
+    }
+    if e.table.rows[i].of_bar { UNSET } else { e.shipped.get(id) ?? (e.kept.get(id) ?? 0.0) }
+}
+
+/// The look `name` ("": the one in use) as it came, as one step: its choices and changed numbers are gone. The
+/// person's settings and other looks' are left alone. `back`: what that took of the one in use is there again.
+pub fn Editor.own_values(mut e: Editor, name: str, back: bool) -> bool needs { std.sys.Fs } {
+    if back { return e.restore_undo() }
+    if name.is_empty() || name == e.look { return e.reset() }
+    let .Some(p) = e.preset(name) else {
+        e.note = "there is no look called $name"
+        return false
+    }
+    let changed = e.edit { (mut e: Editor) -> () => e.put_aside(p.name, []) }
+    e.note = "${p.name} is as it came: Ctrl+Z brings yours back"
+    changed
+}
+
+/// How many settings of the look in use are not as it came: what a reset of it would drop.
+pub fn Editor.own_count(e: Editor) -> u64 {
+    let lines = e.chosen()
+    // a picture of the person's and that the wallpaper is a picture are one setting
+    let both = lines.any({ l => l.0 == "wallpaper.show" }) && lines.any({ l => l.0 == "wallpaper.file" })
+    lines.len() - if both { 1u64 } else { 0u64 }
+}
+
+/// Whether the look was put back as it came and nothing has been changed since: it can then be taken back.
+pub fn Editor.just_restored(e: Editor) -> bool { e.restored is .Some(r) && r.look == e.look && r.step == e.steps }
+
+/// What the reset of the look in use dropped is there again, as one step.
+fn Editor.restore_undo(mut e: Editor) -> bool needs { std.sys.Fs } {
+    if !e.just_restored() { return false }
+    let .Some(r) = e.restored.clone() else { return false }
+    e.edit { (mut e: Editor) -> () =>
+        e.lay(r.lines)
+        e.bars_mind()
+    }
+}
+
+/// Reads a line of one look's choice. What cannot be taken is said, and stays in the file.
+fn Editor.read_choice(mut e: Editor, key: str, value: str, mut said: Vec<str>) {
+    let .Some(k) = e.split_key(key) else {
+        said.push("no setting called $key here: the line is left as it is")
+        return
+    }
+    let (name, id) = (k.0.clone(), k.1.clone())
+    if !e.of_look(id) {
+        said.push("no setting of a look called $id here: the line '$key' is left as it is")
+        return
+    }
+    let row = e.table.find(id)
+    let kept: str = value.clone()
+    // a bar's are kept as written: only the look's own bar can say what they mean
+    if !of_dock(id) && row is .Some(i) {
+        let .Some(v) = e.table.rows[i].read(value) else {
+            said.push("skipped the line '$key = $value': $id has no such value")
+            return
+        }
+        let near = e.table.rows[i].snap(v)
+        if name == e.look {
+            e.write(i, near)
+            return
+        }
+        // a line that says what is shipped chooses nothing, and stays as written
+        if e.shipped.get(id) is .Some(given) && std.f32.abs(near - given) <= 0.0001 { return }
+        kept = e.table.rows[i].written(near)
+    }
+    if name != e.look {
+        let lines = e.aside(name)
+        lines.retain { (l: (str, str)) -> bool => l.0 != id }
+        lines.push((id.clone(), kept))
+        e.put_aside(name, lines)
+    } else if id == "wallpaper.file" {
+        e.habit.wall_file = kept
+    } else if row is .Some(i) {
+        match e.table.rows[i].read(kept) {
+            .Some(v) => e.write(i, e.table.rows[i].snap(v))
+            .None => said.push("skipped the line '$key = $value': $id has no such value")
+        }
+    } else {
+        // a dock that has no such setting now may have it another day
+        e.habit.say(id, .Some(kept))
+        said.push("no setting called $id here: the line is left as it is")
+    }
+}
+
+/// A line that was for all looks and is now one look's: the key, when it is one that can be read.
+fn Editor.general(e: Editor, raw: str) -> Option<(str, str)> {
+    let .Some(l) = line_of(raw) else { return .None }
+    if !e.of_look(l.0) { return .None }
+    if e.table.find(l.0) is .Some(i) && e.table.rows[i].read(l.1) is .None { return .None }
+    .Some(l)
+}
+
+/// The text of a file with general lines of a look's settings, as they were written before these were kept by
+/// look: each becomes a line of the look the file is in, and of no other; every other look starts from its own
+/// file. What that look cannot use, or has a line of its own for, is kept as a comment. `.None` when there is
+/// nothing to change, or the file's look is not there. To be asked once the file's look is taken: its bars say
+/// what it can use.
+pub fn Editor.taken_over(e: Editor, text: str) -> Option<str> {
+    let lines: Vec<str> = []
+    for raw in text.lines() { lines.push(raw.clone()) }
+    let named: str = e.look.clone()
+    let own: Vec<str> = []
+    // the last line of a key is the one that counts
+    let last: Vec<(str, u64)> = []
+    for n in 0..lines.len() {
+        if line_of(lines[n]) is .Some(l) {
+            if l.0 == "look" { named = l.1.clone() }
+            if l.0.starts_with("look.") { own.push(l.0.clone()) }
+        }
+        if e.general(lines[n]) is .Some(g) {
+            last.retain { (x: (str, u64)) -> bool => x.0 != g.0 }
+            last.push((g.0.clone(), n))
+        }
+    }
+    if last.is_empty() || named != e.look { return .None }
+    let out: str = ""
+    for n in 0..lines.len() {
+        let .Some(g) = e.general(lines[n]) else {
+            out.push(lines[n])
+            out.push("\n")
+            continue
+        }
+        if !last.any({ x => x.1 == n }) { continue }
+        let (id, value) = (g.0.clone(), g.1.clone())
+        let new: str = if id != "wallpaper.file" && e.table.find(id) is .None {
+            "# ${e.look} has no such setting: $id = $value"
+        } else if own.contains(key_of(e.look, id)) {
+            "# ${e.look} has its own: $id = $value"
+        } else {
+            "${key_of(e.look, id)} = $value"
+        }
+        out.push(new)
+        out.push("\n")
+    }
+    .Some(out)
+}

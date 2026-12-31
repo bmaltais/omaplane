@@ -68,7 +68,7 @@ part_bar() {
   has "the apps after it" dock "[Alpha:1 110,1056] [Bravo:1 154,1056]"
   settle
   grim "$dir/settings-left.png"
-  grep -qx 'dock.align = Left' "$XDG_CONFIG_HOME/omaplane/settings.conf" || fail "not kept: $(cat "$XDG_CONFIG_HOME/omaplane/settings.conf")"
+  grep -qx 'look.Skylight.dock.align = Left' "$XDG_CONFIG_HOME/omaplane/settings.conf" || fail "not kept: $(cat "$XDG_CONFIG_HOME/omaplane/settings.conf")"
 
   # again, at night: the alignment is still the person's
   run --change app.night=1 "${trial[@]}"

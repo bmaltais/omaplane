@@ -74,6 +74,8 @@ pub struct Habit {
     wall_file: str = ""
     /// A flat desktop: 0 as the look (kit.hold), 1 off, 2 on.
     flat: f32 = 0.0
+    /// The look's switches (switched.blood), in the order of `kit.switches.NAMES`: 0 as the look, 1 off, 2 on.
+    switches: [f32; 4] = [0.0; 4]
     /// Tiling at the edges of a flat desktop: 0 as the look, 1 off, 2 on.
     tile: f32 = 0.0
     /// Whether filled and tiled windows leave room for bars: 0 as each bar's file says (kit.bars), 1 off, 2 on.
@@ -178,6 +180,7 @@ fn Habit.get(h: Habit, id: str) -> Option<f32> {
     if id == "models.glass" { return .Some(h.glass_tab) }
     if id == "wallpaper.show" { return .Some(h.wall_show) }
     if id == "app.flat" { return .Some(h.flat) }
+    for k in 0..4u64 { if id.starts_with("switch.") && id[7..id.len()] == kit.switches.NAMES[k] { return .Some(h.switches[k]) } }
     if id == "app.tile" { return .Some(h.tile) }
     if id == "app.room" { return .Some(h.room) }
     if id == "app.maximise_key" { return .Some(h.max_key) }
@@ -206,6 +209,12 @@ fn Habit.put_more(mut h: Habit, id: str, v: f32) -> bool {
             return true
         }
     }
+    for k in 0..4u64 {
+        if id.starts_with("switch.") && id[7..id.len()] == kit.switches.NAMES[k] {
+            h.switches[k] = v
+            return true
+        }
+    }
     if desk.hud.value_of(h.hud_ids.view_of(), id) is .Some(at) { h.hud[at.0][at.1] = v } else if id == "app.drawing" { h.movie = v > 0.5 } else if id == "attention.go" { h.attention_go = v > 0.5 } else if id == "clock.hours" { h.clock_twelve = v > 0.5 } else if id == "clock.seconds" { h.clock_seconds = v > 0.5 } else if id == "clock.weeks" { h.clock_weeks = v > 0.5 } else if id == "clock.week_starts" { h.clock_sunday = v > 0.5 } else if id == "app.keys_line" { h.keys_line = v > 0.5 } else if id == "sounds.on_desk" { h.sounds_on_desk = v > 0.5 } else if id == "sounds.volume" { h.sounds_volume = v } else if id == "app.screens" { h.screens_all = v > 0.5 } else if id == "app.record_size" { h.record_size = v } else if id == "app.reopen" { h.reopen = v > 0.5 } else if id == "app.bordered" { h.bordered = v > 0.5 } else if id == "app.border" { h.border = v } else if id == "models.glass" { h.glass_tab = v } else if id == "wallpaper.show" { h.wall_show = v } else if id == "app.flat" { h.flat = v } else if id == "app.tile" { h.tile = v } else if id == "app.desktop_icons" { h.desk_icons = v } else if id == "app.minimise_icon" { h.into_icon = v > 0.5 } else if id == "app.minimise_effect" { h.effect = v } else if id == "app.room" { h.room = v } else if id == "app.maximise_key" { h.max_key = v } else if id == "app.double_click" { h.double = v } else { return false }
     true
 }
@@ -220,6 +229,7 @@ struct Snap {
     habit: Habit
     held: Vec<Hold>
     held_look: Option<(str, str)>
+    looks: Vec<Choice>
 }
 
 /// Steps of undo kept.
@@ -273,6 +283,12 @@ pub struct Editor {
     /// What the command line holds for this run (settings_file.blood).
     held: Vec<Hold> = []
     held_look: Option<(str, str)> = .None
+    /// The choices of the looks that are not in use (by_look.blood).
+    looks: Vec<Choice> = []
+    /// What the last reset of the look in use dropped (by_look.blood).
+    restored: Option<Dropped> = .None
+    /// The settings' file as it is to be written, when the one read was of before (`read_lines`).
+    brought: Option<str> = .None
 }
 
 /// The editor over the looks of `values` and the presets folder `dir`, started on the first look of the shelf.
@@ -411,7 +427,9 @@ pub fn Editor.glass_tab(e: Editor) -> u32 { e.glass_models(0) }
 
 /// The same where a look that says nothing of them means `other`: their pane over a bar is as the bar's panes are.
 pub fn Editor.glass_models(e: Editor, other: u32) -> u32 {
-    let said = (e.work.get("${kit.glass.SEE}.models") ?? other.to_f32()).to_u32()
+    if e.all_solid() { return 0 }
+    let id = "${kit.glass.SEE}.models"
+    let said = (e.turned_number(id) ?? e.work.get(id) ?? other.to_f32()).to_u32()
     if e.habit.glass_tab > 1.5 { std.num.max(said, 1) } else if e.habit.glass_tab > 0.5 { 0 } else { said }
 }
 
@@ -441,13 +459,12 @@ pub fn Editor.shelf(e: Editor) -> Vec<kit.presets.Preset> {
     out
 }
 
-/// The preset in use and its numbers follow `name`; the changes are dropped.
+/// The preset in use and its numbers follow `name`, with what was chosen and changed in it (by_look.blood).
+/// Taking the one in use again drops the changed numbers.
 fn Editor.take(mut e: Editor, name: str) {
     if e.preset(name) is .Some(p) {
+        e.turn_looks(e.look, p.name, e.store.numbers(p))
         e.look = p.name.clone()
-        e.kept = e.store.numbers(p)
-        e.hold_materials()
-        e.work = e.kept.clone()
         e.bars_mind()
     }
 }
@@ -459,11 +476,12 @@ fn Editor.hold_materials(mut e: Editor) {
 }
 
 pub fn Editor.pick_look(mut e: Editor, name: str) -> bool needs { std.sys.Fs } {
-    let lost = e.changes() > 0
-    let from = e.look.clone()
-    let changed = e.edit { (mut e: Editor) -> () => e.take(name) }
-    if changed && lost { e.note = "changes to $from put away: Ctrl+Z brings them back" }
-    changed
+    // the look in use chosen again is left as it is
+    if e.preset(name) is .Some(p) && p.name == e.look {
+        e.note = ""
+        return false
+    }
+    e.edit { (mut e: Editor) -> () => e.take(name) }
 }
 
 /// The nth look of the shelf that has a key (offered there or not), then the user's presets: the keys 1 to 5.
@@ -497,6 +515,8 @@ pub fn Editor.save_as(mut e: Editor, name: str) -> bool needs { std.sys.Fs } {
         let base = e.current().base
         let p = e.store.preset(free, base, e.work, file)
         e.user.push(p)
+        let mine = e.chosen()
+        e.put_aside(free, mine)
         e.take(free)
     }
     if changed && !e.unsaved() { e.note = "saved as $free" }
@@ -530,6 +550,7 @@ pub fn Editor.rename(mut e: Editor, name: str) -> bool needs { std.sys.Fs } {
         for old in mut e.user {
             if old.file == p.file { old.name = free.clone() }
         }
+        e.put_aside(free, [])
         e.look = free.clone()
     }
 }
@@ -541,14 +562,17 @@ pub fn Editor.duplicate(mut e: Editor) -> bool needs { std.sys.Fs } {
     let file = e.store.free_file(name, e.user)
     let changed = e.edit { (mut e: Editor) -> () =>
         e.user.push(kit.presets.Preset { name: name.clone(), base: p.base.clone(), diff: p.diff.clone(), file: file.clone() })
+        // the look it is like keeps its choices, and the copy has them too
+        let mine = e.chosen()
+        e.put_aside(p.name, mine)
+        e.put_aside(name, [])
         e.look = name.clone()
     }
     if changed && !e.unsaved() { e.note = "copied to $name" }
     changed
 }
 
-/// Removes the preset in use. The page stays as it looks: what the preset held are now changes to its
-/// built-in.
+/// Removes the preset in use, with what was chosen and changed in it; its built-in is shown as it was left.
 pub fn Editor.delete(mut e: Editor) -> bool needs { std.sys.Fs } {
     let p = e.current()
     if p.built_in() {
@@ -557,9 +581,9 @@ pub fn Editor.delete(mut e: Editor) -> bool needs { std.sys.Fs } {
     }
     let changed = e.edit { (mut e: Editor) -> () =>
         e.user.retain { (u: kit.presets.Preset) -> bool => u.file != p.file }
-        let work = e.work.clone()
         e.take(kit.shelf.title(p.base))
-        e.work = work
+        // its choices go with it: the look under it has its own
+        e.put_aside(p.name, [])
     }
     if changed && !e.unsaved() { e.note = "${p.name} deleted: Ctrl+Z brings it back" }
     changed
@@ -616,6 +640,9 @@ pub fn Editor.files_changed(mut e: Editor, move files: Vec<kit.shelf.File>, mut 
             // as at a start, the file is left as it is until the preset is changed
             for old in mut e.store.synced { if old.file == e.user[i].file { old.name = free.clone() } }
             e.user[i].name = free.clone()
+            let kept = e.aside(was)
+            e.put_aside(was, [])
+            e.put_aside(free, kept)
             if e.look == was { e.look = free }
         }
     }
@@ -623,13 +650,16 @@ pub fn Editor.files_changed(mut e: Editor, move files: Vec<kit.shelf.File>, mut 
     for i in 0..e.redos.len() { e.redos[i].work = with_changes(e.numbers_of(e.redos[i].look, e.redos[i].user), redone[i]) }
     if e.store.shelf.find(e.look) is .Some(i) && e.store.shelf.looks[i].gone {
         let base = e.store.shelf.instead(i)
-        said.push("the look ${e.look} is gone: $base is shown, with your changes")
+        said.push("the look ${e.look} is gone: $base is shown")
+        let under = e.numbers_of(base, e.user)
+        e.turn_looks(e.look, base, under)
         e.look = base
+    } else {
+        e.kept = e.numbers_of(e.look, e.user)
+        e.hold_materials()
+        e.work = e.kept.clone()
+        for c in mine { e.work.put(c.0, c.1) }
     }
-    e.kept = e.numbers_of(e.look, e.user)
-    e.hold_materials()
-    e.work = e.kept.clone()
-    for c in mine { e.work.put(c.0, c.1) }
     e.bars_mind()
     e.nudged = .None
     true
@@ -638,7 +668,7 @@ pub fn Editor.files_changed(mut e: Editor, move files: Vec<kit.shelf.File>, mut 
 // ---- changes: every one goes through `edit` ----
 
 fn Editor.snap(e: Editor) -> Snap {
-    Snap { look: e.look.clone(), work: e.work.values(), user: e.user.clone(), habit: e.habit.clone(), held: e.held.clone(), held_look: e.held_look.clone() }
+    Snap { look: e.look.clone(), work: e.work.values(), user: e.user.clone(), habit: e.habit.clone(), held: e.held.clone(), held_look: e.held_look.clone(), looks: e.looks.clone() }
 }
 
 fn Editor.restore(mut e: Editor, s: Snap) needs { std.sys.Fs } {
@@ -646,6 +676,13 @@ fn Editor.restore(mut e: Editor, s: Snap) needs { std.sys.Fs } {
     e.take(s.look)
     e.work.restore(s.work)
     e.habit = s.habit.clone()
+    e.looks = s.looks.clone()
+    // a look that is gone since: its choices go back aside, the one shown keeps its own
+    if e.look != s.look {
+        e.kept = e.numbers_of(s.look, s.user)
+        let shown = e.numbers_of(e.look, e.user)
+        e.turn_looks(s.look, e.look, shown)
+    }
     e.bars_mind()
     e.held = s.held.clone()
     e.held_look = s.held_look.clone()
@@ -697,7 +734,7 @@ pub fn Editor.begin(mut e: Editor) {
 
 pub fn Editor.end(mut e: Editor) {
     if e.gesture is .Some(before) && before != e.snap() {
-        e.remember(Snap { look: before.look.clone(), work: before.work.clone(), user: before.user.clone(), habit: before.habit.clone(), held: before.held.clone(), held_look: before.held_look.clone() })
+        e.remember(Snap { look: before.look.clone(), work: before.work.clone(), user: before.user.clone(), habit: before.habit.clone(), held: before.held.clone(), held_look: before.held_look.clone(), looks: before.looks.clone() })
     }
     e.gesture = .None
 }
@@ -912,11 +949,17 @@ pub fn Editor.put_back_group(mut e: Editor, group: str) -> bool needs { std.sys.
     }
 }
 
-/// The preset as it is: every change dropped.
+/// The preset as it came: every change of it and every choice made in it dropped. The person's settings stay.
 pub fn Editor.reset(mut e: Editor) -> bool needs { std.sys.Fs } {
     let name = e.look.clone()
-    let changed = e.edit { (mut e: Editor) -> () => e.take(name) }
-    e.note = "$name as it is"
+    let lines = e.chosen()
+    let changed = e.edit { (mut e: Editor) -> () =>
+        e.take(name)
+        e.lay([])
+        e.bars_mind()
+    }
+    e.note = "$name is as it came: Ctrl+Z brings yours back"
+    if changed { e.restored = .Some(Dropped { look: name.clone(), step: e.steps, lines }) }
     changed
 }
 
@@ -941,5 +984,5 @@ pub fn Editor.font(e: Editor) -> str { if e.compare { e.kept.font.clone() } else
 
 /// The numbers the desk is drawn from, as shown.
 pub fn Editor.drawn(e: Editor) -> kit.look.Look fails { kit.sets.Bad } {
-    kit.look.Look.of(if e.compare { e.kept.clone() } else { e.work.clone() })?
+    kit.look.Look.of(e.switched(if e.compare { e.kept } else { e.work }))?
 }

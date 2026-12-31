@@ -80,7 +80,8 @@ fn sun_through(w: vec3f, mine: u32) -> f32 {
         let m = shade_at(c, t, edge_of(c, h - z));
         through *= 1.0 - saturate(m.x) * smoothstep(0.0, 2.0, h - z - 0.5);
     }
-    return through;
+    // where a look casts less of its shadows (the things and models ask here too)
+    return mix(through, 1.0, g.sun_e.w);
 }
 
 // ---- the sky that objects hide from what is beside and under them ----

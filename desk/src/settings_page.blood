@@ -38,6 +38,7 @@ pub struct ShownPage { name: str, title: str, sign: str = "", tint: Option<u32> 
 
 /// The keys at a page's end, as written on them: the page's changed settings back, and every setting of all.
 pub const PUT_BACK: str = "Put this page back"
+pub const RESTORE: str = "look.restore"
 pub const RESET: str = "Reset all settings…"
 
 // ---- which rows there are ----
@@ -58,7 +59,9 @@ pub fn has(e: desk.editor.Editor, id: str) -> bool {
 /// The pages of the look in use without the rows there is nothing for here, which go into `said` with their line.
 /// The same is said again at each call: say a line once.
 pub fn pages(e: desk.editor.Editor, mut said: Vec<str>) -> kit.pages.Pages {
-    e.store.shelf.pages_of(e.kept).known({ (id: str) -> bool => has(e, id) }, mut said)
+    let out = e.store.shelf.pages_of(e.kept).known({ (id: str) -> bool => has(e, id) }, mut said)
+    e.squared(mut out.sizes)
+    out
 }
 
 // ---- filling ----
@@ -138,6 +141,20 @@ fn look_row(e: desk.editor.Editor, said_row: kit.pages.Row) -> ShownRow {
     ShownRow { id: LOOK, label, way, value: at.to_f32(), says: e.look.clone(), choices: names }
 }
 
+/// The row that puts the whole look back: there while something of it was changed, and right after, to take that
+/// back.
+fn restore_row(e: desk.editor.Editor) -> Option<ShownRow> {
+    let n = e.own_count()
+    let (label, says): (str, str) = if n > 0 {
+        (if n == 1 { "1 setting changed" } else { "$n settings changed" }, "Restore ${e.look}")
+    } else if e.just_restored() {
+        ("${e.look} is as it came", "Undo")
+    } else {
+        return .None
+    }
+    .Some(ShownRow { id: RESTORE.clone(), label, way: .Key, says })
+}
+
 /// The group row that takes each setting of the table: that of the nearest of its groups the file names, ""
 /// none. What a row names by its id is taken by no group.
 fn taken(p: kit.pages.Pages, e: desk.editor.Editor) -> (Vec<str>, Vec<bool>) {
@@ -198,6 +215,8 @@ pub fn shown(p: kit.pages.Pages, e: desk.editor.Editor, system: [ShownRow], mut 
                     }
                 } else if r.id == LOOK {
                     rows.push(look_row(e, r))
+                    rows.push(quick_row(e))
+                    if restore_row(e) is .Some(back) { rows.push(back) }
                 } else if r.id.starts_with(kit.pages.LINK) {
                     if p.page(r.id[kit.pages.LINK.len()..r.id.len()].clone()) is .Some(at) {
                         let label: str = if r.label.is_empty() { p.pages[at].title.clone() } else { r.label.clone() }
@@ -308,7 +327,7 @@ pub struct Item { rect: engine.geom.Rect, sign: engine.geom.Rect, words: engine.
 
 /// `control`: the whole of what is set, at the row's right. `choices`: each dot of a row of dots. `ends`: the two
 /// words under a slider.
-pub struct LaidRow { rect: engine.geom.Rect, label: engine.geom.Rect, control: engine.geom.Rect, choices: Vec<engine.geom.Rect> = [], ends: Vec<engine.geom.Rect> = [] }
+pub struct LaidRow { rect: engine.geom.Rect, label: engine.geom.Rect, control: engine.geom.Rect, choices: Vec<engine.geom.Rect> = [], ends: Vec<engine.geom.Rect> = [], turn: Option<engine.geom.Rect> = .None }
 
 /// `header` and `note`: as high as nothing when the box has none. `rect`: the box itself, behind its rows.
 pub struct LaidBox { header: engine.geom.Rect, rect: engine.geom.Rect, rows: Vec<LaidRow>, note: engine.geom.Rect }
@@ -342,6 +361,9 @@ const HEAD_END: f32 = 150.0
 
 /// How wide a key at a page's end is, at most.
 const KEY_WIDE: f32 = 190.0
+/// Between a row's control and its turning-back key, and between that key and the row's end.
+const TURN_GAP: f32 = 4.0
+const TURN_END: f32 = 8.0
 
 /// The sign of the look's `[signs]` that a slider's end word names (`sign:NAME`), or nothing: it is a word.
 pub fn sign_named(word: str) -> str { if word.starts_with("sign:") { word[5..word.len()].clone() } else { "" } }
@@ -382,6 +404,7 @@ fn laid_row(z: kit.pages.Sizes, r: ShownRow, at: engine.geom.Rect, switch: (f32,
     // of the row's first line
     let middle = at.y + z.row * 0.5
     if r.way == .Themes { return laid_themes(z, r, at) }
+    if r.way == .Toggles { return laid_quick(z, r, at) }
     if r.way == .Net || r.way == .Secret { return laid_net(z, r, at) }
     let (w, h): (f32, f32) = match r.way {
         .Switch => (switch.0, switch.1)
@@ -397,8 +420,9 @@ fn laid_row(z: kit.pages.Sizes, r: ShownRow, at: engine.geom.Rect, switch: (f32,
         // a version is long
         .Status => (inner * 0.6, switch.1)
         .Pick => (z.size, z.size)
-        .Themes | .Net | .Secret => (0.0, 0.0)
-        .Key => (std.f32.min(inner * 0.4, KEY_WIDE * 0.6), key_high(z))
+        .Themes | .Net | .Secret | .Toggles => (0.0, 0.0)
+        // a look's name in it
+        .Key => (if r.id == RESTORE { std.f32.min(inner * 0.45, KEY_WIDE * 0.85) } else { std.f32.min(inner * 0.4, KEY_WIDE * 0.6) }, key_high(z))
     }
     let control = engine.geom.rect(right - w, middle - h * 0.5, w, h)
     if r.way == .Pictures {
@@ -545,7 +569,14 @@ pub fn laid_out(z: kit.pages.Sizes, pages: Vec<ShownPage>, page: ShownPage, swit
         let taken = z.nav + z.line_inset
         title = engine.geom.rect(x + taken, title.y, std.f32.max(w - taken, 0.0), title.h)
     }
+    // "Put this page back" stands at the end of the title's line, which does not scroll: it is seen
+    let top_key = engine.geom.rect(x, title.y, 0.0, 0.0)
     let y = title.y + title.h
+    if page.keys.contains(PUT_BACK.clone()) {
+        let wide = std.f32.min(w * 0.45, KEY_WIDE * 0.9)
+        top_key = engine.geom.rect(x + w - wide, std.f32.round(title.cy() - key_high(z) * 0.5), wide, key_high(z))
+        title.w = std.f32.max(title.w - wide - z.line_inset, 0.0)
+    }
     let boxes: Vec<LaidBox> = []
     for k in 0..page.boxes.len() {
         let b = page.boxes[k].clone()
@@ -555,10 +586,18 @@ pub fn laid_out(z: kit.pages.Sizes, pages: Vec<ShownPage>, page: ShownPage, swit
         let rows: Vec<LaidRow> = []
         for i in 0..b.rows.len() {
             if i > 0 { y += z.row_gap }
-            let high: f32 = if b.rows[i].way == .Pictures { pictures_high(z, b.rows[i].choices.len(), w) } else if b.rows[i].way == .Themes { themes_high(z) } else { z.row + z.row_more * (lines(b.rows[i]) - 1).to_f32() }
+            let high: f32 = if b.rows[i].way == .Pictures { pictures_high(z, b.rows[i].choices.len(), w) } else if b.rows[i].way == .Themes { themes_high(z) } else if b.rows[i].way == .Toggles { quick_high(z, switch) } else { z.row + z.row_more * (lines(b.rows[i]) - 1).to_f32() }
             if carded(z, b.rows[i]) { high = z.card }
             let at = engine.geom.rect(x, y, w, high)
-            let laid = if carded(z, b.rows[i]) { card_row(z, b.rows[i], at, switch) } else { laid_row(z, b.rows[i], at, switch) }
+            // the key's room is kept in every row, so that nothing moves when it appears
+            let room = if z.back > 0.0 && b.rows[i].way != .Pictures { z.back + TURN_GAP } else { 0.0 }
+            let less = engine.geom.rect(x, y, std.f32.max(w - room, 0.0), high)
+            let laid = if carded(z, b.rows[i]) { card_row(z, b.rows[i], less, switch) } else { laid_row(z, b.rows[i], less, switch) }
+            laid.rect.w = at.w
+            if z.back > 0.0 {
+                let middle = y + if carded(z, b.rows[i]) { high * 0.5 } else { z.row * 0.5 }
+                laid.turn = .Some(engine.geom.rect(x + w - TURN_END - z.back, std.f32.round(middle - z.back * 0.5), z.back, z.back))
+            }
             if i == 0 && !b.head.is_empty() { laid = headed(z, move laid, b.head) }
             y += laid.rect.h
             rows.push(move laid)
@@ -570,7 +609,11 @@ pub fn laid_out(z: kit.pages.Sizes, pages: Vec<ShownPage>, page: ShownPage, swit
     }
 
     let keys: Vec<engine.geom.Rect> = []
-    for _ in page.keys {
+    for name in page.keys {
+        if name == PUT_BACK {
+            keys.push(top_key)
+            continue
+        }
         y += z.box_gap
         let wide = std.f32.min(w, KEY_WIDE)
         keys.push(engine.geom.rect(x + w - wide, y, wide, key_high(z)))

@@ -99,7 +99,7 @@ In the window:
   zooms about the pointer.
 - **Apps:** `Ctrl+W` closes the focused app. `Delete` asks whether to close the selected object (see "Close,
   asked first").
-- **Settings:** `1` to `4` look, `N` night, `A` accent, `M` the map, `G` glass, `V` velvet. The look's name and these
+- **Settings:** `1` to `6` the [switches](#switches), `N` night, `A` accent, `M` the map, `G` glass, `V` velvet. The look's name and these
   keys are written along the top of the desk only if asked for (`app.keys_line`, "Show the keys along the top").
 - **Undo:** `Ctrl+Z` (or `Z`) back, `Ctrl+Shift+Z` (or `Ctrl+Y`) forward again; see "Undo".
 - **Search:** `/` or `Super+Space` (see "The search").
@@ -248,7 +248,7 @@ A look may say it, under `[desk]` (`../kit/src/hold.blood`); of those shipped Gl
 | `tile` | 1: windows dragged to an edge are tiled, unless the person has said Off. 0 as shipped |
 | `tile_gap` | the px round tiled windows, 0 to 64. 0 as shipped, also 0 in Glass, as the Mac ships |
 | `minimise_to_bar` | 1: on a flat desktop a minimised window leaves it for the bar that shows the apps (below, "Minimising"). 0 as shipped: a tile where it stood |
-| `bare_keys` | 0: on a flat desktop bare letters, digits and Space do nothing on the ground, and menus show no such key; `/`, `Esc` and everything with `Ctrl`, `Alt` or `Super` stay. In a menu, typing then jumps to the row by its name. 1 as shipped |
+| `bare_keys` | 0: on a flat desktop bare letters, digits (but `1` to `6`, the look's switches) and Space do nothing on the ground, and menus show no such key; `/`, `Esc` and everything with `Ctrl`, `Alt` or `Super` stay. In a menu, typing then jumps to the row by its name. 1 as shipped |
 | `console` | 0: a desk that remembers nothing yet starts with the console closed; it opens from the search, its key or the sound tab, and what the desk remembers of it wins. 1, as shipped, starts with it |
 | `icons` | 1: the desktop folder's icons on the ground (below). 0 as shipped |
 | `icon_size`, `icon_text` | a picture's side and a name's letters, px (64, 12) |
@@ -924,8 +924,10 @@ bar is a taskbar over the whole bottom edge ("A bar over the whole width"). It i
 `Segoe UI` and `Selawik` that is to be had; Selawik is always (`looks/fonts/selawik`, SIL OFL, unchanged): the desk
 reads the fonts beside its looks for itself, and installs none.
 
-The first four looks of the shelf are on the keys 1 to 4. The first that is offered is the one the desk starts on
-and goes back to. A person's choice (accent, day or night, glass, wallpaper, dock size) wins over the look's.
+No key picks a look: the search, Settings, the right-click menu and the first start do (`--do 'look 2'` picks the
+shelf's second). The first that is offered is the one the desk starts on
+and goes back to. A person's choice (accent, glass, wallpaper, dock size) wins over the look's, in the look it was
+made in ("Kept by look"); day or night is the person's and holds in all.
 
 **A theme of your own with its own colours**, in `$XDG_CONFIG_HOME/omaplane` (under `~/.config` if unset):
 
@@ -986,13 +988,39 @@ file again and the desk shows it at once. A broken file is said with its line, a
 - **Without a base:** a file in `looks/sets` without `base` states every number; one that does not is said and left
   out. A file of yours named as a shipped look (`moulded.toml`) changes that look; it needs no `base`.
 - **Gone or broken:** take a look's file away and the look is gone; if it was in use, its base is shown, else the
-  first of the shelf, with your changes (which, with presets and undo, lie on top of a look and stay when its file
-  changes; a preset may be based on any look). A look that lies over itself is refused and said once. With no look
+  first of the shelf, as you left it (what you changed of the look that is gone is kept for it). What you change
+  lies on top of a look and stays when its file changes; a preset may be based on any look. A look that lies over itself is refused and said once. With no look
   file that can be read, the program shows a plain grey look of its own and says so.
 
 Your own files are taken up while the desk runs. The shipped ones are too when their folder is named
 (`build/desk --values ../looks`, for work on them); else the desk keeps those it started with, since an update puts
 files there that are for the next start. This is done with inotify, no polling: at rest nothing is read or drawn. `tools/looks.sh` checks it.
+
+## Switches
+
+Keys `1` to `6` turn one part of the desk off or on; the same key takes it back. Each works beside the others.
+
+| key | switch | off | |
+| --- | --- | --- | --- |
+| 1 | See-through | panes, bars and menus are solid | the look's |
+| 2 | Shadows | none are cast, a thin line in their place | the look's |
+| 3 | Raised | keys, cards and controls are flat | the look's |
+| 4 | Round corners | square | the look's |
+| 5 | Flat desktop | the 3D desk (the setting `app.flat`) | the look's |
+| 6 | Movement | windows and panes are there at once ("Reduced motion") | yours, in every look |
+
+They are also a row under the look in Settings, in the search by their words, and `--do 'look.switch shadows off'`
+(without `on` or `off`: the other way). The keys work on a flat desktop too, where the other bare keys are dead, while
+no app has the keys.
+
+The first four are finish only, never layout: they lie over the look's numbers, which are not written over, are kept
+by look (`look.Glass.switch.shadows = Off`), and "Restore the look" puts them back. A look's file says in
+`[switch.see_through]`, `[switch.shadows]`, `[switch.raised]` and `[switch.corners]` how it comes (`comes = 1`: on)
+and, as `section.key = value` lines, what the numbers become when it is turned the other way; a see-through pane may
+name its glass (`see-through.dock = glass-dock`). `overall.shadows` (percent of every shadow that is cast) and
+`overall.square = 1` (every corner square) are there for them. A look that states a switch states all of it, in
+place of its base's lines. One that says nothing gets a general rule: no shadows, `overall.depth = 0`, square
+corners, solid panes. A switch that would do nothing in a look is not offered there, and its key says so.
 
 ## Bars
 
@@ -1046,7 +1074,7 @@ breaks the file: it is said with its line. The keys of the dock and the rest of 
 
 **A person's settings** are lines of `settings.conf`, `dock.NAME = value`, only those they set: `dock.size = 96`,
 `dock.show = At the edge`, `dock.place = left`, `dock.dots = Off`, `dock.grow = On`, `dock.large = 96` (Glass). Without a line the file's `start` (or its
-`place`, `show` ...) counts. They hold in every look with a dock, and stay while the look in use has no such
+`place`, `show` ...) counts. Each is kept for the look it was set in ("Kept by look"), and stays while that look's dock has no such
 setting. `--back dock.size` (or "Put back" in the settings window) takes the line out.
 
 **To change the dock**, write the lines that differ into a file of your own named as the shipped one:
@@ -1312,14 +1340,21 @@ title and `words`: a page found by those alone is one row that goes to it. `Esc`
 typed while the field does not have the keys do nothing: they are not the desk's (`n` does not make it night).
 Pasting into the field is not done yet.
 
-**Putting back.** A setting is *changed* when it is not as it starts: for one a look holds, the look's own value; for
-yours (`app.*`, `dock.*` and the like), the shipped one, which for some is "As the look"; for the accent, the look's
-colour; for a bar's, what its file starts at. Right click on a changed row: **Put back to VALUE** (`--do
-"setting.put_back dock.size"`). A page with something changed has **Put this page back** at its end, one step of
-undo for all of it (`--do "settings.put_back desktop"`). The look itself is not put back by a page, nor is starting
-at login: **Reset all settings…**, at the end of "All settings", does both, and asks first (Cancel is chosen).
-`Ctrl+Z` takes each of these back. A look may mark changed rows with a dot (`mark`); Glass does not, as the Mac does
-not.
+**Putting back.** Everything here acts on the look in use alone, and on your own settings only where you ask for
+one. A setting is *changed* when it is not as it starts: for one a look holds, the look's own value; for
+a choice (`app.*`, `dock.*` and the like), the shipped one, which for some is "As the look"; for the accent, the look's
+colour; for a bar's, what its file starts at. A changed row has a small **turning-back key** at its end (`back` in
+`[window]`; its room is kept in every row, so nothing moves): a press puts that row back, one step of undo. By keys,
+`Backspace` or `Delete` on the row in hand does the same, and a right click offers **Put back to VALUE** (`--do
+"setting.put_back dock.size"`). A page with something changed has **Put this page back** at the end of its title's
+line, which does not scroll: that page's rows, one step for all (`--do "settings.put_back desktop"`).
+**The whole look:** under the row that picks the look, while something of it is changed: how many settings, and
+**Restore Glass**; right after, the row says "Glass is as it came" with **Undo**,
+until something else is changed. The same from the search ("Restore the look", `--do look.own_values`; `--do
+"look.own_values Glass"` for the choices of another). Your own settings stay. The look itself is not put back by a
+page, nor is starting at login: **Reset all settings…**, at the end of "All settings", does both, and asks first
+(Cancel is chosen). `Ctrl+Z` takes each of these back. A look with no `back` may mark changed rows with a dot
+(`mark`): one or the other.
 
 `build/desk --pages` prints what the files come to in the look in use (with `--preset NAME`, in another).
 
@@ -1331,7 +1366,7 @@ and they are taken up while the desk runs.
 
 | Section | Says |
 |---|---|
-| `[window]` | sizes in points, plain numbers (`box_shade` over 0: the column and boxes are thin flat plates, shaded with this share of the ink, the column with `side_shade`; 0: thicker ones with the look's edge): `wide tall side side_inset side_radius side_shade side_row side_pill side_sign side_gap search search_radius margin header box_radius box_shade box_gap row row_more row_gap line_inset size size_small size_title mark keys_room keys_x keys_y nav thumb switch_w switch_h switch_off line_shade edge_shade` (`../looks/settings/plain.toml` says what each is; `switch_w` over 0: a flat capsule switch of that size; `line_shade` over 0: the line between rows in this share of the ink), and colours `"#rrggbb"` for what a shade cannot say, by day and by night: `ground ground_night side_fill side_night box_fill box_night field_fill field_night side_idle side_idle_night` (none: the look's; `side_idle`: the chosen page's pill while the column has no keys, none: the accent's as with them). Also: `head_gap` (4, how far a box's title stands over its box); `side_frost` (0 to 1: how much of the wallpaper behind it, far out of focus, the column takes, where `side_fill` or `side_night` is said; windows under it are not seen through); `ground_night_wall` and `box_night_wall` (0 to 1: how much of the wallpaper's mean colour `ground_night` and `box_night` take); `field_shade` and `key_shade` (0 to 1: the search field and the keys as this share of ink over what they lie on, with no line) and `key_high` (how high a key is; 0: as the search field). The search field is `search` high (28) with a corner of `search_radius` (8; Glass 14, as the Mac's field, which is about 195 x 28 points and all but round at its ends), its text 30 px in |
+| `[window]` | sizes in points, plain numbers (`box_shade` over 0: the column and boxes are thin flat plates, shaded with this share of the ink, the column with `side_shade`; 0: thicker ones with the look's edge): `wide tall side side_inset side_radius side_shade side_row side_pill side_sign side_gap search search_radius margin header box_radius box_shade box_gap row row_more row_gap line_inset size size_small size_title mark back keys_room keys_x keys_y nav thumb switch_w switch_h switch_off line_shade edge_shade` (`../looks/settings/plain.toml` says what each is; `switch_w` over 0: a flat capsule switch of that size; `line_shade` over 0: the line between rows in this share of the ink), and colours `"#rrggbb"` for what a shade cannot say, by day and by night: `ground ground_night side_fill side_night box_fill box_night field_fill field_night side_idle side_idle_night` (none: the look's; `side_idle`: the chosen page's pill while the column has no keys, none: the accent's as with them). Also: `head_gap` (4, how far a box's title stands over its box); `side_frost` (0 to 1: how much of the wallpaper behind it, far out of focus, the column takes, where `side_fill` or `side_night` is said; windows under it are not seen through); `ground_night_wall` and `box_night_wall` (0 to 1: how much of the wallpaper's mean colour `ground_night` and `box_night` take); `field_shade` and `key_shade` (0 to 1: the search field and the keys as this share of ink over what they lie on, with no line) and `key_high` (how high a key is; 0: as the search field). The search field is `search` high (28) with a corner of `search_radius` (8; Glass 14, as the Mac's field, which is about 195 x 28 points and all but round at its ends), its text 30 px in |
 | `[signs]` | `name = x y x y ... \| x y ...`: lines in a box of 32 |
 | `[finds]` | the signs the search gives what has no picture of its own: a setting has its page's, the rest `kind = page or sign`, a kind being `setting`, `action` (or an action's name, or its first part), `look`, `wallpaper`, `device`; `tint = "#rrggbb"` for what has no colour of its own. None: no signs |
 | `[row_signs]` | the sign before a row of the desktop's, an icon's and the bar's menus (and a window's, with `[menu_row] sign_windows`): `what = sign of [signs]`, `what` being the row's action, with its value where it has one (`desktop.file:trash`), and `under:` before that of a submenu's first row for its head. Drawn where the look's `[menu_row] sign_words` says where the words then start |
@@ -1469,7 +1504,8 @@ The ground can show a wash of colour or a picture of your own in place of its on
   `../looks/wallpapers/SOURCES.md`.
 - **Choose:** the setting "Wallpaper" (search it): As the look, None, Wash or Picture, taken up at once. For a
   picture of yours, PNG or JPEG, type its path in the search (`~/Pictures/hills.jpg`) and press Enter. By
-  hand: `wallpaper.show = Picture` and `wallpaper.file = PATH` in `settings.conf` while the desk is not running, or
+  hand: `look.Glass.wallpaper.show = Picture` and `look.Glass.wallpaper.file = PATH` in `settings.conf` while the desk is
+  not running, or
   `build/desk --do 'wallpaper.set PATH'`. It fills the screen, centred, never stretched; one that is missing or
   broken is said once and the plain ground is shown.
 - **A look brings one:** under `[day]` and `[night]` apart, `wallpaper = none`, `wash`, a picture, or a wash of its
@@ -1781,10 +1817,28 @@ else under `~/.local/share`). It is written at once, whole or not at all, and on
 are touched: your comments, ids this build does not know and lines it cannot read stay (the last two are said at
 start). It is read when the desk starts, not while it runs (looks and materials are: see "Looks").
 
-- Choosing a preset puts away your changes to the look (`Ctrl+Z` brings them back); what you change after it is
-  kept as the difference from it; "reset to the preset" drops that again.
-- Day or night, accent, motion, menus, the dock and the like are yours and no part of a look: neither choosing a
-  preset nor resetting to it touches them. **Reset all settings** (search, the settings window's "All settings" page,
+**Kept by look.** Every setting is either the look's (how it looks and is laid out) or yours; which, each says
+where it is declared (`Whose` in `src/settings.blood`). What you choose of a look's in one look changes nothing in
+another, and is there again when you come back.
+
+| Kept by look | Yours, the same in every look |
+| --- | --- |
+| accent; wallpaper and its picture; the dock and the top bar; every part of the HUD (when, where, over apps, order); menus (form, disk, colours, words, outer ring); flat desktop, tiling, room for bars, desktop icons, maximise key, double click on a title bar, minimise into the icon and its effect; maximise time and its border; shadows on apps; the keys line; glass of the AI models tab | day or night; reduced motion; drawing (Everyday or Movie); the pointer lies; resting on things; reopen; shells outlive the desk; go where asked; console at start; screens; start at login; film size; clock hours, seconds, week numbers, week's first day; sounds; every app's own settings |
+
+The numbers of a look's file that you change are the look's too. A
+look's is a line `look.NAME.SETTING = VALUE`, such as `look.Glass.dock.grow = On`. The name may hold spaces and
+dots; `=` in a name is written `%3D` and `%` `%25`. A look that is gone keeps
+its lines. A copy of a look of yours takes its choices along; deleting one deletes them (`Ctrl+Z` brings them back).
+
+**A file of before** had one line for all looks. At the first start its lines of a look's settings become those of
+the look the file is in (`look = NAME`), and of no other: every other look starts from its own file. What that look
+cannot use (`dock.align` where its dock has no alignment) stays as a comment. The file as it was is kept beside it
+as `settings.conf.before-looks`. A general line written in later is taken the same way.
+
+- The numbers of a look's file you change (depth, corners, `key.rest` ...) are kept by look as its choices are:
+  `look.NAME.overall.depth = 150`. "Reset to the preset" drops them.
+- Day or night, motion and the other settings of yours are no part of a look: neither choosing a preset nor
+  resetting one touches them. Resetting a look (`look.own_values`) puts its choices back ("Kept by look"). **Reset all settings** (search, the settings window's "All settings" page,
   `--do settings.reset`; `Ctrl+Z` takes it back) puts look and everything else as shipped, starting at login with
   them. Windows, saved presets and files of your own stay; the sound's volumes are the computer's and stay too.
 - What the command line asks (`--night`, `--set`, `--change`, `--keys` ...) holds for that run and is not written,
