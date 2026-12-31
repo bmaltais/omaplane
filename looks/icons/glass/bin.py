@@ -13,6 +13,10 @@ from pathlib import Path
 import bpy
 from mathutils import Vector, noise
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.dont_write_bytecode = True
+import mesh as meshes
+
 given = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
 OUT = Path(given[0]) if given else Path(__file__).resolve().parent
 SAMPLES = int(given[1]) if len(given) > 1 else 256
@@ -48,26 +52,26 @@ def shape(name, points, faces, material, smooth=True):
     return made
 
 
-def turned(name, line, material, ribs=0.0):
-    """The profile `line` of (radius, height) turned round the upright axis; `ribs`: how deep they are."""
+def turned(name, line, material, ribs=0.0, around=AROUND):
+    """The profile `line` of (radius, height) turned round the upright axis in `around` steps; `ribs`: how deep."""
     points, faces = [], []
     for radius, height in line:
         # no ribs at the foot and under the lip
         near = min(1.0, max(0.0, (height - 0.16) / 0.1), max(0.0, (TALL - 0.22 - height) / 0.1))
-        for k in range(AROUND):
-            turn = 2 * math.pi * k / AROUND
+        for k in range(around):
+            turn = 2 * math.pi * k / around
             r = radius + ribs * near * math.cos(RIBS * turn)
             points.append((r * math.cos(turn), r * math.sin(turn), height))
     for row in range(len(line) - 1):
-        for k in range(AROUND):
-            n = (k + 1) % AROUND
-            faces.append((row * AROUND + k, row * AROUND + n, (row + 1) * AROUND + n, (row + 1) * AROUND + k))
+        for k in range(around):
+            n = (k + 1) % around
+            faces.append((row * around + k, row * around + n, (row + 1) * around + n, (row + 1) * around + k))
     return shape(name, points, faces, material)
 
 
-def ball(where, size, seed, material):
+def ball(where, size, seed, material, fine=4):
     """A crumpled sheet: a ball whose skin is folded sharply."""
-    bpy.ops.mesh.primitive_ico_sphere_add(subdivisions=4, radius=1, location=where)
+    bpy.ops.mesh.primitive_ico_sphere_add(subdivisions=fine, radius=1, location=where)
     made = bpy.context.object
     shift = Vector((seed * 7.3, seed * 3.1, seed * 5.7))
     for point in made.data.vertices:
@@ -84,20 +88,29 @@ lip = stuff("lip", (0.93, 0.95, 0.98), 0.22)
 foot = stuff("foot", (0.80, 0.85, 0.91), 0.4, 0.2, 0.92)
 paper = stuff("paper", (0.80, 0.80, 0.79), 0.9)
 
-steps = 40
-wall = [(FOOT + (MOUTH - FOOT) * n / steps, TALL * n / steps) for n in range(steps + 1)]
-turned("wall", wall, frost, 0.016)
-turned("foot", [(0.0, 0.03), (FOOT - 0.06, 0.03), (FOOT, 0.05), (FOOT + 0.01, 0.1)], foot)
-roll = [(MOUTH + 0.045 * math.cos(a), TALL + 0.05 * math.sin(a)) for a in [2 * math.pi * n / 24 for n in range(25)]]
-turned("lip", roll, lip)
 
-random.seed(4)
-rubbish = []
-for layer, (height, ring, count) in enumerate([(0.50, 0.30, 4), (1.06, 0.36, 4), (1.62, 0.41, 4), (2.08, 0.43, 4), (2.30, 0.05, 1)]):
-    for n in range(count):
-        turn = 2 * math.pi * (n + 0.5 * layer) / count + random.uniform(-0.2, 0.2)
-        at = (ring * math.cos(turn), ring * math.sin(turn), height + random.uniform(-0.05, 0.08))
-        rubbish.append(ball(at, random.uniform(0.43, 0.49), len(rubbish) + 1, paper))
+
+def pail(low):
+    """The bin and the paper in it: its walls, foot and lip, then the balls. `low`: few triangles, for the mesh."""
+    steps, around = (4, 120) if low else (40, AROUND)
+    heights = [0.0, 0.2, TALL - 0.24, TALL] if low else [TALL * n / steps for n in range(steps + 1)]
+    wall = [(FOOT + (MOUTH - FOOT) * h / TALL, h) for h in heights]
+    made = [turned("wall", wall, frost, 0.016, around)]
+    made.append(turned("foot", [(0.0, 0.03), (FOOT - 0.06, 0.03), (FOOT, 0.05), (FOOT + 0.01, 0.1)], foot, 0.0, 40 if low else AROUND))
+    ring = 6 if low else 24
+    roll = [(MOUTH + 0.045 * math.cos(a), TALL + 0.05 * math.sin(a)) for a in [2 * math.pi * n / ring for n in range(ring + 1)]]
+    made.append(turned("lip", roll, lip, 0.0, 40 if low else AROUND))
+    random.seed(4)
+    rubbish = []
+    for layer, (height, ring, count) in enumerate([(0.50, 0.30, 4), (1.06, 0.36, 4), (1.62, 0.41, 4), (2.08, 0.43, 4), (2.30, 0.05, 1)]):
+        for n in range(count):
+            turn = 2 * math.pi * (n + 0.5 * layer) / count + random.uniform(-0.2, 0.2)
+            at = (ring * math.cos(turn), ring * math.sin(turn), height + random.uniform(-0.05, 0.08))
+            rubbish.append(ball(at, random.uniform(0.43, 0.49), len(rubbish) + 1, paper, 2 if low else 4))
+    return made, rubbish
+
+
+whole, rubbish = pail(False)
 
 
 def lamp(name, where, size, power, aim=(0, 0, 1.2)):
@@ -141,3 +154,10 @@ for name, full in (("bin-empty", False), ("bin-full", True)):
         one.hide_render = not full
     scene.render.filepath = str(OUT / f"{name}.png")
     bpy.ops.render.render(write_still=True)
+
+for one in list(whole) + rubbish:
+    bpy.data.objects.remove(one)
+whole, rubbish = pail(True)
+bpy.context.view_layer.update()
+for name, full in (("bin-empty", False), ("bin-full", True)):
+    meshes.write(OUT / f"{name}.mesh", whole + (rubbish if full else []), Vector((0, 0, 1.27)), 3.02, tilt)

@@ -999,16 +999,36 @@ file again and the desk shows it at once. A broken file is said with its line, a
   interface is written in; a base's line holds until a file over it says another. Not said: the computer's own
   interface font (fontconfig's `system-ui`). A name that is not installed is said once, and fontconfig's choice for the
   first is used. A weight a font lacks is its nearest. Apps' own words are not touched.
-- **Pictures of its own:** `[icons]` gives an icon's name a file, one line each: `folder = glass/folder.svg`. The
+- **Pictures of its own:** `[icons]` gives an icon's name a file, one line each: `folder = glass/folder.png`. The
   file is an SVG or PNG in `looks/icons/` beside the look's folder (your own look's in
   `$XDG_CONFIG_HOME/omaplane/icons/`); a name that leads out of it is left out and said. A name not listed, an app's
   too, is the computer's icon theme's, and `folder = none` gives back what the base drew. A picture that cannot be
   read is said once and the theme's is shown. The desk's names: `folder`, `folder-download`, `user-trash`,
   `user-trash-full`, `application-x-executable`, `application-pdf` (else as `x-office-document`),
   `x-office-document`, `x-office-spreadsheet`, `x-office-presentation`, `text-x-generic`, `text-x-script`,
-  `text-html`, `image-x-generic`, `audio-x-generic`, `video-x-generic`, `package-x-generic`, `font-x-generic`, and `omaplane-settings`, the settings window's (without it a cog is drawn). Skylight adds
-  `omaplane-start`, `omaplane-task-view` and `omaplane-models`, for its taskbar's keys.
-  A picture changed on disk is taken up at the next start. Glass's are made by `../looks/icons/glass/make.py`, its bin by `bin.py` there (a small 3D model, with Blender).
+  `text-html`, `image-x-generic`, `audio-x-generic`, `video-x-generic`, `package-x-generic`, `font-x-generic`,
+  `omaplane-settings`, the settings window's (without it a cog is drawn), `omaplane-console`, the console's (without it
+  its faders are drawn), and `omaplane`, the desk's own. Skylight adds `omaplane-start`, `omaplane-task-view` and
+  `omaplane-models`, for its taskbar's keys.
+  A picture changed on disk is taken up at the next start. Glass's and Skylight's are omaplane's own small 3D models,
+  made with Blender by `../looks/icons/glass/render.sh` and `../looks/icons/skylight/render.sh`: Glass's are things
+  of paper, plastic and metal, Skylight's rounded layers of clean colour seen straight on.
+- **Things on the dock:** a line `NAME.mesh = FILE` in `[icons]` gives an icon a shape, and on the dock it is a thing
+  resting on the dock's face: what you see is its picture, to the pixel, and under it lies the shade its shape
+  throws under the desk's sun, by day and by night. Everywhere else, and until the file is read or if it is none,
+  the picture lies flat; a picture you name for an icon takes the mesh of the look under with it, and
+  `NAME.mesh = none` takes the shade away. Glass has them for `folder`, `folder-download`, `user-trash`,
+  `user-trash-full`, `omaplane-settings`, `omaplane-console` and `omaplane`; at most eight a look. Skylight has none. The shade falls on the dock and what is behind it, not on other icons. A
+  mesh is data alone: `OMSH`, u32 1, u32 the triangles (at most 4000), then three corners each of 8 bytes, i16
+  x y z s of 32767: x y z are two sides of the icon, x right and y down from the picture's middle, z how far the
+  thing stands off the face (never below 0); s is how solid it is (`../looks/icons/glass/mesh.py` writes it, z as
+  the thing stands upright, without the camera's lean). The card draws their height as the sun sees them into one
+  picture, only when the layer is drawn; at rest nothing is drawn.
+- **Who throws a shadow:** `[shadow]` says of each kind of thing how much of its shadow it throws, 0 (none) to 1:
+  `dock` the dock's pane, `dock_icons` the meshes on it (not said: 1). It is a share of what the look casts at all
+  (`[overall] shadows`, the "Shadows" switch), so shadows turned off stay off. `stands` (not said: 0.15, in icon
+  sides) keeps the dock's things low: one whose shape is deeper is pressed to that for its shade, so that a round
+  bin throws as short a shadow as a flat folder.
 - **The dock** is not a look's: a look names its bars under `[bars]`, and each is a file of its own (see "Bars").
 - **Without a base:** a file in `looks/sets` without `base` states every number; one that does not is said and left
   out. A file of yours named as a shipped look (`moulded.toml`) changes that look; it needs no `base`.
