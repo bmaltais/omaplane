@@ -1,0 +1,600 @@
+/// The agents of the "AI models" pane (agents.blood) with their processes: adding a sign-in, the default agent and
+/// the accounts, all by Omarchy's commands. A press only notes what is wanted; the loop does it (`agents_mind`) and
+/// never waits. A sign-in runs by itself and is followed line by line; what is pasted for it, a code or a key, goes
+/// to its standard input and nowhere else, and is written over once it is sent or the sign-in is stopped.
+namespace desk.app
+
+/// The longest a sign-in may take, ns.
+const AGENTS_SIGN_NS: u64 = 1200000000000
+/// The most bytes a pasted key or code may have, and a name a person types.
+const AGENTS_SECRET: u64 = 4096
+const AGENTS_NAME: u64 = 28
+/// What of the sign-in's words fits a line of the pane.
+const AGENTS_LINE: u64 = 46
+
+/// What the pane shows in place of its sections.
+@derive(Copy, Eq)
+enum AgentsView { Sections, Pick, Named, Renamed, Signing }
+
+/// What the sign-in waits for.
+@derive(Copy, Eq)
+enum AgentsWants { Nothing, Paste, Key }
+
+struct Agents {
+    /// The add command ("": there is none, and nothing of this is offered).
+    adder: str = ""
+    checks: Vec<desk.agents.Check> = []
+    /// The default agent, as `omarchy-default-agent` says it.
+    default: str = ""
+    view: AgentsView = .Sections
+    /// The agent being added, or whose account is renamed, and that account.
+    provider: str = ""
+    account: str = ""
+    /// The name typed for an account.
+    typed: str = ""
+    secret: desk.wireless.Secret = desk.wireless.Secret { room: 4096 }
+    /// The line whose keys are shown under it ("": none).
+    unfolded: str = ""
+    /// The sign-in: its process, our end of its standard input (-1: none), how much of what it said is read.
+    job: Option<Job> = .None
+    input: i32 = -1
+    read: u64 = 0
+    wants: AgentsWants = .Nothing
+    status: str = ""
+    code: str = ""
+    url: str = ""
+    result: str = ""
+    failed: bool = false
+    /// It signs in to another account than the browser's own.
+    private: bool = false
+    /// Presses the loop has to carry out, and the sign-out that is being asked about.
+    wanted: Vec<str> = []
+    forget: str = ""
+    /// The pane has just opened: with nobody signed in it opens on the choice.
+    fresh: bool = false
+    /// The sign-in's link is to be put on the clipboard.
+    copy: bool = false
+}
+
+/// Whether the field that is typed in is up.
+fn Agents.typing(a: Agents) -> bool {
+    a.view == .Named || a.view == .Renamed || (a.view == .Signing && !a.failed && a.wants != .Nothing)
+}
+
+fn Agents.signing(a: Agents) -> bool { a.job is .Some(_) }
+
+/// Whether there is a subscription to show.
+fn Page.agents_nobody(p: Page) -> bool { p.models.usage.lines.is_empty() }
+
+/// What the pane shows while adding, signing in or naming; empty: its sections.
+fn Page.agents_lines(p: Page) -> Vec<desk.panel.Line> {
+    let out: Vec<desk.panel.Line> = []
+    match p.agents.view {
+        .Sections => {}
+        .Pick => return desk.agents.choices(p.agents.checks.view_of())
+        .Named => {
+            out.push(.Head { title: "Name this ${desk.agents.name(p.agents.provider)} account" })
+            out.push(.Field { text: p.agents.typed.clone(), hint: "Work" })
+            out.push(.Keys { id: "named", words: ["Sign in", "Cancel"], acts: ["named", "back"] })
+        }
+        .Renamed => {
+            out.push(.Head { title: "Rename this ${desk.agents.name(p.agents.provider)} account" })
+            out.push(.Field { text: p.agents.typed.clone(), hint: "New name" })
+            out.push(.Keys { id: "renamed", words: ["Rename", "Cancel"], acts: ["renamed", "back"] })
+        }
+        .Signing => {
+            out.push(.Head { title: desk.agents.name(p.agents.provider) })
+            let said: str = if p.agents.failed { p.agents.result.clone() } else if p.agents.status.is_empty() { "Starting…" } else { p.agents.status.clone() }
+            for l in desk.agents.wrapped(said, AGENTS_LINE, 4) { out.push(.Note { text: l.clone() }) }
+            if p.agents.failed {
+                out.push(.Keys { id: "over", words: ["Back"], acts: ["back"] })
+                return move out
+            }
+            if !p.agents.code.is_empty() {
+                out.push(.Note { text: "Confirm this code in the browser" })
+                out.push(.Code { code: p.agents.code.clone() })
+            }
+            if p.agents.wants != .Nothing {
+                let hint: str = if p.agents.wants == .Key { "API key" } else { "Code from the sign-in page" }
+                out.push(.Field { text: p.agents.secret.masked(), hint })
+            }
+            if p.agents.private && !p.agents.url.is_empty() {
+                out.push(.Note { text: "Open the link in a private window" })
+            }
+            let words: Vec<str> = []
+            let acts: Vec<str> = []
+            if p.agents.wants != .Nothing {
+                words.push("Send")
+                acts.push("send")
+            }
+            if !p.agents.url.is_empty() {
+                words.push(if p.agents.private { "Copy link" } else { "Open page" })
+                acts.push("link")
+            }
+            // Claude's page may show a code and its prompt has no end of line to be read by
+            if p.agents.provider == "claude" && p.agents.wants == .Nothing && !p.agents.url.is_empty() {
+                words.push("Paste a code")
+                acts.push("paste")
+            }
+            words.push("Stop")
+            acts.push("back")
+            out.push(.Keys { id: "signing", words: move words, acts: move acts })
+        }
+    }
+    move out
+}
+
+/// The subscriptions' lines with the default marked and, under the line that is unfolded, what can be done with it.
+fn Page.agents_marked(p: Page, lines: [desk.panel.Line]) -> Vec<desk.panel.Line> {
+    let out: Vec<desk.panel.Line> = []
+    // the unfolded line's keys, which go under all that is its own
+    let under: Vec<desk.panel.Line> = []
+    for l in lines {
+        let .Sub { id, name, plan, .. } = l.clone() else {
+            out.push(l.clone())
+            continue
+        }
+        for k in under { out.push(k.clone()) }
+        under = []
+        let words = std.text.split(id, " ")
+        if words.len() != 3 {
+            out.push(l.clone())
+            continue
+        }
+        let (provider, account) = (words[1].clone(), words[2].clone())
+        let h = desk.agents.harness(provider)
+        let used = p.agents_in_use(provider, account)
+        let star = !h.is_empty() && p.agents.default == h && used
+        out.push(.Sub { id: id.clone(), name: name.clone(), plan: plan.clone(), star })
+        if p.agents.unfolded != id || p.agents.adder.is_empty() { continue }
+        let it: str = "$provider $account"
+        let keys: Vec<str> = []
+        let acts: Vec<str> = []
+        if !h.is_empty() {
+            keys.push("Open")
+            acts.push("open $it")
+            if !star {
+                keys.push("Default")
+                acts.push("star $it")
+            }
+        }
+        if desk.agents.accounts(provider) {
+            if !used {
+                keys.push("Use")
+                acts.push("use $it")
+            }
+            if !account.is_empty() {
+                keys.push("Rename")
+                acts.push("rename $it")
+            }
+            keys.push("Add")
+            acts.push("add $provider")
+        }
+        keys.push("Forget")
+        acts.push("forget $it")
+        // four fit side by side
+        let k: u64 = 0
+        while k < keys.len() {
+            let w: Vec<str> = []
+            let a: Vec<str> = []
+            for n in k..std.num.min(k + 4, keys.len()) {
+                w.push(keys[n].clone())
+                a.push(acts[n].clone())
+            }
+            under.push(.Keys { id: "$id:$k", words: move w, acts: move a })
+            k += 4
+        }
+    }
+    for k in under { out.push(k.clone()) }
+    move out
+}
+
+/// Whether sessions use this account: the only one of its agent, or the one Omarchy marks.
+fn Page.agents_in_use(p: Page, provider: str, account: str) -> bool {
+    if account.is_empty() { return true }
+    for u in p.models.usage.accounts { if u.0 == provider && u.1 == account { return u.2 } }
+    true
+}
+
+/// The key in the pane's head: what it says ("": there is none).
+fn Page.agents_head_key(p: Page) -> str {
+    if p.agents.adder.is_empty() { "" } else if p.agents.view == .Sections { "+" } else { "Back" }
+}
+
+/// A press, noted for the loop, which has all that carrying it out takes.
+fn Page.agents_press(mut p: Page, act: str) {
+    p.agents.wanted.push(act.clone())
+}
+
+fn Page.agents_env() -> Vec<str> needs { std.sys.Env } {
+    let env: Vec<str> = []
+    for v in std.sys.Env.vars() { env.push("${v.0}=${v.1}") }
+    env
+}
+
+/// Starts the add command for the agent at hand, with `argv` after `--events`.
+fn Page.agents_sign(mut p: Page, move rest: Vec<str>, private: bool) needs { desk.ffi.Proc, launch.Posix, std.sys.Env } {
+    p.agents_stop()
+    let argv: Vec<str> = [p.agents.adder.clone(), "--events"]
+    for a in rest { argv.push(a.clone()) }
+    p.agents.view = .Signing
+    p.agents.private = private
+    p.agents.failed = false
+    p.agents.read = 0
+    p.agents.status = ""
+    p.agents.result = ""
+    p.agents.code = ""
+    p.agents.url = ""
+    p.agents.wants = .Nothing
+    // a writer whose reader is gone must not end the desk
+    let _ = desk.ffi.Proc.signal(13, 1u64)
+    let program: str = p.agents.adder.clone()
+    match job_talk(program, move argv, Page.agents_env(), AGENTS_SIGN_NS) {
+        .Ok(made) => {
+            let (job, input) = made
+            p.agents.job = .Some(move job)
+            p.agents.input = input
+        }
+        .Err(why) => {
+            p.agents.failed = true
+            p.agents.result = why.clone()
+        }
+    }
+}
+
+/// Lets go of the sign-in: it is asked to end, which has it undo what it half made, and what was typed for it is
+/// written over.
+fn Page.agents_stop(mut p: Page) needs { desk.ffi.Proc, launch.Posix } {
+    p.agents.secret.wipe()
+    if p.agents.input >= 0 { let _ = launch.Posix.close(p.agents.input) }
+    p.agents.input = -1
+    let .Some(job) = p.agents.job else { return }
+    // SIGTERM, to its whole group
+    let _ = desk.ffi.Proc.kill(-job.pid, 15)
+    p.plane.uncollected.push(job.pid)
+    job.close()
+    p.agents.job = .None
+}
+
+/// Sends what is in the field to the sign-in, and writes it over.
+fn Page.agents_send(mut p: Page) needs { desk.ffi.Proc } {
+    if p.agents.input < 0 || p.agents.wants == .Nothing || p.agents.secret.chars() == 0 { return }
+    let n = p.agents.secret.line()
+    let wrote = desk.ffi.Proc.write(p.agents.input, p.agents.secret.bytes.view_of(), n)
+    p.agents.secret.wipe()
+    p.agents.wants = .Nothing
+    p.agents.status = if wrote == n.to_i64() { "Checking…" } else { "It could not be told" }
+}
+
+/// Takes in the lines the sign-in has said since the last turn.
+fn Page.agents_hear(mut p: Page, said: [u8]) needs { desk.ffi.Proc, launch.Posix, std.sys.Env } {
+    while true {
+        let end = p.agents.read
+        while end < said.len() && said[end] != 10u8 { end += 1 }
+        if end >= said.len() { return }
+        let line = std.text.from_utf8_lossy(said[p.agents.read..end])
+        p.agents.read = end + 1
+        match desk.agents.event(line) {
+            .Status { text } => p.agents.status = text.clone()
+            .Install { text } => p.agents.status = text.clone()
+            .Paste { hint } => {
+                p.agents.wants = .Paste
+                p.agents.status = hint.clone()
+            }
+            .Key { hint } => {
+                p.agents.wants = .Key
+                p.agents.status = hint.clone()
+            }
+            .PasteAsked => p.agents.wants = .Paste
+            .Code { code } => p.agents.code = code.clone()
+            .Url { url } => {
+                if !p.agents.url.is_empty() { continue }
+                p.agents.url = url.clone()
+                // these two print their page and leave the opening to us
+                if p.agents.provider == "muse" || p.agents.provider == "opencode" { p.agents_link() }
+            }
+            .Error { text } => {
+                p.agents.failed = true
+                p.agents.result = text.clone()
+                p.agents.secret.wipe()
+            }
+            .Done => p.agents.view = .Sections
+            .Other => {}
+        }
+    }
+}
+
+/// Opens the sign-in's page: https only, by `xdg-open` as the desk opens anything, in no shell.
+fn Page.agents_link(mut p: Page) needs { desk.ffi.Proc, launch.Posix, std.sys.Env } {
+    let url: str = p.agents.url.clone()
+    if !url.starts_with("https://") { return }
+    let opener = path_of("xdg-open")
+    if opener.is_empty() { return }
+    if job_start(opener, ["xdg-open", url], Page.agents_env(), 0, false) is .Ok(job) { p.plane.uncollected.push(job.pid) }
+}
+
+/// Runs one of Omarchy's commands that change what the person has; the records and the default are read after it.
+fn Page.agents_command(mut p: Page, move argv: Vec<str>) needs { desk.ffi.Proc, launch.Posix, std.sys.Env, std.sys.Stdio } {
+    let _ = p.models_start(.Act, "", "", move argv)
+}
+
+fn Page.agents_read(mut p: Page) needs { desk.ffi.Proc, launch.Posix, std.sys.Env, std.sys.Stdio } {
+    if p.agents.adder.is_empty() { return }
+    if !path_of("omarchy-default-agent").is_empty() && !p.models_busy(.Default, "") { let _ = p.models_start(.Default, "", "", ["omarchy-default-agent"]) }
+    if !p.models_busy(.Check, "") { let _ = p.models_start(.Check, "", "", [p.agents.adder.clone(), "--check"]) }
+}
+
+/// Opens its agent in a terminal window of the desk's.
+fn Page.agents_open(mut p: Page, provider: str, account: str) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc, std.sys.Env } {
+    let what = desk.agents.opening(provider, account, p.agents_in_use(provider, account))
+    if what.is_empty() { return }
+    let line: str = if path_of("xdg-terminal-exec").is_empty() { "foot -e" } else { "xdg-terminal-exec" }
+    for w in what {
+        line.push(" ")
+        line.push(w)
+    }
+    p.fold()
+    let _ = p.perform(.AppStart, desk.act.call("app.start").word("what", line))
+}
+
+/// Starts choosing: what there is to add is asked anew.
+fn Page.agents_pick(mut p: Page) needs { desk.ffi.Proc, launch.Posix, std.sys.Env, std.sys.Stdio } {
+    p.agents.view = .Pick
+    p.agents.unfolded = ""
+    p.agents_read()
+}
+
+fn Page.agents_further(p: Page, id: str) -> Option<bool> {
+    for c in p.agents.checks { if c.id == id { return .Some(c.further) } }
+    .None
+}
+
+/// Carries out a press: a verb, the agent and the account.
+fn Page.agents_do(mut p: Page, act: str) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc, std.sys.Env, std.sys.Stdio } {
+    if act.starts_with("unfold ") {
+        let id: str = act[7..act.len()].clone()
+        p.agents.unfolded = if p.agents.unfolded == id { "" } else { id }
+        return
+    }
+    let words = std.text.split(act, " ")
+    let verb: str = words[0].clone()
+    let provider: str = if words.len() > 1 { words[1].clone() } else { "" }
+    let account: str = if words.len() > 2 { words[2].clone() } else { "" }
+    if (!provider.is_empty() && !desk.agents.safe(provider)) || (!account.is_empty() && !desk.agents.safe(account)) { return }
+    if verb == "plus" {
+        p.agents_pick()
+    } else if verb == "back" {
+        p.agents_stop()
+        // from a choice's next step back to the choice, else to the sections
+        p.agents.view = if p.agents.view == .Named { .Pick } else { .Sections }
+    } else if verb == "add" {
+        // one not checked yet is left alone: whether it is a further sign-in is Omarchy's to say
+        let .Some(further) = p.agents_further(provider) else {
+            p.agents_read()
+            return
+        }
+        p.agents.provider = provider.clone()
+        p.agents.typed = ""
+        if further && desk.agents.accounts(provider) {
+            p.agents.view = .Named
+        } else {
+            p.agents_sign([provider], false)
+        }
+    } else if verb == "named" {
+        let name = desk.agents.label(p.agents.typed)
+        if p.agents.view != .Named || name.is_empty() { return }
+        let id: str = p.agents.provider.clone()
+        let private = id != "agy"
+        p.agents_sign([id, name], private)
+    } else if verb == "reauth" {
+        let primary = account.is_empty() || p.agents_primary(provider, account)
+        p.agents.provider = provider.clone()
+        let which: str = if primary { ":primary" } else { account.clone() }
+        let private = provider != "agy" && !primary
+        p.agents_sign(["--reauth", which, provider], private)
+    } else if verb == "send" {
+        p.agents_send()
+    } else if verb == "paste" {
+        p.agents.wants = .Paste
+    } else if verb == "link" {
+        // a private sign-in's page must not open beside the account the browser has
+        if p.agents.private { p.agents.copy = true } else { p.agents_link() }
+    } else if verb == "open" {
+        p.agents_open(provider, account)
+    } else if verb == "star" {
+        let h = desk.agents.harness(provider)
+        if h.is_empty() { return }
+        // the account first, so that what is read after it says both
+        if !p.agents_in_use(provider, account) { p.agents_command(["omarchy-agent-account-use", provider, account]) }
+        p.agents.unfolded = ""
+        p.agents_command(["omarchy-default-agent", "--select", h])
+    } else if verb == "use" {
+        if account.is_empty() { return }
+        p.agents.unfolded = ""
+        p.agents_command(["omarchy-agent-account-use", provider, account])
+    } else if verb == "rename" {
+        p.agents.provider = provider.clone()
+        p.agents.account = account.clone()
+        p.agents.typed = ""
+        p.agents.view = .Renamed
+    } else if verb == "renamed" {
+        let name = desk.agents.label(p.agents.typed)
+        if p.agents.view != .Renamed || name.is_empty() { return }
+        p.agents.view = .Sections
+        p.agents_command(["omarchy-agent-account-rename", p.agents.provider.clone(), p.agents.account.clone(), name])
+    } else if verb == "forget" {
+        p.agents_ask(provider, account)
+    }
+}
+
+fn Page.agents_primary(p: Page, provider: str, account: str) -> bool {
+    for u in p.models.usage.accounts { if u.0 == provider && u.1 == account { return u.3 } }
+    false
+}
+
+/// Asks before a sign-in is forgotten, in the look's question; Keep is the chosen key.
+fn Page.agents_ask(mut p: Page, provider: str, account: str) needs { host.wire.Wire, host.wire.Server } {
+    p.agents.forget = "$provider $account"
+    let near = p.agents_near()
+    p.leave()
+    p.point_nowhere()
+    p.v.seat.hover = 0
+    p.v.front.menu = Menu {}
+    let question: str = "Forget this ${desk.agents.name(provider)} sign-in?"
+    p.put_question(Closing { of: WIRELESS_QUESTION, near, question, means: "You would sign in again to add it back.", keep: true, no: "Keep", yes: "Forget", signout: true })
+}
+
+fn Page.agents_near(p: Page) -> engine.geom.Rect {
+    for i in 0..p.v.hud.trays.len() { if p.of(i) == .Models { return p.v.hud.trays[i].panel } }
+    engine.geom.rect(p.v.w.to_f32() * 0.5 - 1.0, p.v.h.to_f32() * 0.4, 2.0, 2.0)
+}
+
+/// The sign-out that was agreed to.
+fn Page.agents_forget(mut p: Page) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc, std.sys.Env, std.sys.Stdio } {
+    let words = std.text.split(p.agents.forget, " ")
+    p.agents.forget = ""
+    p.agents.unfolded = ""
+    if words.len() < 1 { return }
+    let provider: str = words[0].clone()
+    let account: str = if words.len() > 1 { words[1].clone() } else { "" }
+    // it signs out only inside a session of its own, in a terminal
+    if provider == "copilot" {
+        let line: str = if path_of("xdg-terminal-exec").is_empty() { "foot -e" } else { "xdg-terminal-exec" }
+        line.push(" omarchy-agent-account-remove --yes --agent copilot")
+        let _ = p.perform(.AppStart, desk.act.call("app.start").word("what", line))
+        return
+    }
+    let argv: Vec<str> = ["omarchy-agent-account-remove", "--yes", "--agent", provider.clone()]
+    if desk.agents.accounts(provider) { argv.push(if account.is_empty() { "primary" } else { account.clone() }) }
+    p.agents_command(move argv)
+}
+
+/// A turn of the loop: the presses, the sign-in's words and its end, and the question's answer.
+fn Page.agents_mind(mut p: Page, win: u64) needs { outside.Win, host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc, std.sys.Env, std.sys.Stdio, std.sys.Clock } {
+    if p.agents.adder.is_empty() { return }
+    let wanted: Vec<str> = std.mem.replace(mut p.agents.wanted, [])
+    for act in wanted {
+        let view = p.agents.view
+        p.agents_do(act)
+        // another page of the pane starts at its top
+        if p.agents.view != view { p.v.hud.sheet.scroll = desk.panel.Glide {} }
+        p.agents_redraw()
+    }
+    if p.agents.copy {
+        p.agents.copy = false
+        let url: str = p.agents.url.clone()
+        if url.starts_with("https://") {
+            p.field_copy(win, url)
+            p.agents.status = "Link copied"
+            p.agents_redraw()
+        }
+    }
+    if !p.agents.forget.is_empty() && p.v.front.closing.signout {
+        if p.v.front.closing.agreed {
+            p.v.front.closing.agreed = false
+            p.agents_forget()
+        } else if !p.v.front.shown {
+            p.agents.forget = ""
+        }
+    }
+    // what was typed for a sign-in does not stay when the pane is left
+    let shown = if p.v.hud.open is .Some(i) { p.of(i) == .Models } else { false }
+    if !shown && p.agents.secret.chars() > 0 { p.agents.secret.wipe() }
+    // with nobody signed in, the pane opens on the choice
+    if p.agents.fresh && (p.models.usage.read || p.models.usage.dir.is_empty()) {
+        p.agents.fresh = false
+        if p.agents_nobody() && p.agents.view == .Sections { p.agents_pick() }
+    }
+    // taken out while it is heard: what it says stays with it, and it is put back unless it has ended
+    if p.agents.job is .None { return }
+    let .Some(job) = std.mem.replace(mut p.agents.job, .None) else { return }
+    let over = job.over(std.perf.now_ns(), mut p.plane.uncollected)
+    let heard: Vec<u8> = []
+    heard.push_bytes(job.heard.view_of())
+    let gone = over is .Some(_)
+    if !gone { p.agents.job = .Some(move job) }
+    let before = p.agents.read
+    let was = p.agents.view
+    p.agents_hear(heard.view_of())
+    if gone {
+        p.agents.secret.wipe()
+        if p.agents.input >= 0 { let _ = launch.Posix.close(p.agents.input) }
+        p.agents.input = -1
+        if p.agents.view == .Signing && !p.agents.failed {
+            p.agents.failed = true
+            p.agents.result = "The sign-in did not finish"
+        }
+    }
+    if gone || (was == .Signing && p.agents.view == .Sections) {
+        p.agents_read()
+        p.usage_read()
+    }
+    if gone || before != p.agents.read { p.agents_redraw() }
+}
+
+fn Page.agents_redraw(mut p: Page) {
+    for i in 0..p.v.hud.trays.len() {
+        if p.of(i) != .Models { continue }
+        p.v.hud.trays[i].old = true
+    }
+}
+
+/// What the field takes while it is up: every key without the logo key is its, so that nothing typed goes anywhere
+/// else. Ctrl+V and Shift+Insert paste.
+fn Page.agents_event(mut p: Page, win: u64, ev: outside.Event) -> bool needs { outside.Win, host.wire.Wire, host.wire.Server, desk.ffi.Proc, launch.Posix } {
+    if ev.kind != outside.KEY || ev.mods & outside.SUPER != 0 || !p.agents.typing() { return false }
+    let .Some(i) = p.v.hud.open else { return false }
+    if p.of(i) != .Models || (p.v.front.shown && p.v.front.closing.notice == 0) { return false }
+    if a_modifier(ev.key) { return true }
+    let c = if ev.key >= 65 && ev.key <= 90 { ev.key + 32 } else { ev.key }
+    let paste = (ev.mods & outside.CTRL != 0 && c == 118) || (ev.key == outside.XK_INSERT && ev.mods & outside.SHIFT != 0)
+    if ev.key == outside.XK_ESCAPE {
+        p.agents_press("back")
+    } else if ev.key == outside.XK_ENTER || ev.key == outside.XK_KEYPAD_ENTER {
+        p.agents_press(if p.agents.view == .Named { "named" } else if p.agents.view == .Renamed { "renamed" } else { "send" })
+    } else if paste {
+        p.agents_paste(win)
+    } else if ev.key == outside.XK_BACKSPACE {
+        if p.agents.view == .Signing {
+            p.agents.secret.erase()
+        } else if !p.agents.typed.is_empty() {
+            let cut = p.agents.typed.len() - 1
+            while cut > 0 && p.agents.typed.byte(cut).to_u32() >= 128 && p.agents.typed.byte(cut).to_u32() < 192 { cut -= 1 }
+            p.agents.typed = p.agents.typed[0..cut].clone()
+        }
+    } else if mods_type(ev.mods) && ev.ch != 0 {
+        p.agents_typed(ev.ch)
+    }
+    p.agents_redraw()
+    true
+}
+
+fn Page.agents_typed(mut p: Page, ch: u32) {
+    if p.agents.view == .Signing {
+        let _ = p.agents.secret.push(ch)
+        return
+    }
+    if ch < 32 || ch == 127 || p.agents.typed.len() >= AGENTS_NAME { return }
+    let longer: str = p.agents.typed.clone()
+    std.text.push_char(mut longer, std.text.Char(ch))
+    p.agents.typed = longer
+}
+
+/// What was pasted into the field: its first line, without the blanks round it.
+fn Page.agents_pasted(mut p: Page, line: str) {
+    if !p.agents.typing() { return }
+    let t: str = std.text.trim(line).clone()
+    let i: u64 = 0
+    while i < t.len() {
+        // what a key or a code holds is plain; a name may be any words
+        let b = t.byte(i).to_u32()
+        if b >= 32 && b < 127 { p.agents_typed(b) }
+        i += 1
+    }
+    p.agents_redraw()
+}
+
+/// As the desk ends, and as the pane is left with nothing being signed in.
+fn Page.agents_end(mut p: Page) needs { desk.ffi.Proc, launch.Posix } {
+    p.agents_stop()
+}

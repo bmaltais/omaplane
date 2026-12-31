@@ -24,10 +24,11 @@ struct Sheet {
 
 /// What runs, the subscriptions, then the machines; without the commands for models, the subscriptions alone.
 fn Page.sheet_lines(p: Page) -> Vec<desk.panel.Line> {
+    if p.agents.view != .Sections { return p.agents_lines() }
     let out: Vec<desk.panel.Line> = []
     let tools = p.models.local || !p.models.far.is_empty()
     if tools { for l in desk.models.live(p.models.machines) { out.push(l.clone()) } }
-    for l in p.models.usage.lines { out.push(l.clone()) }
+    for l in p.agents_marked(p.models.usage.lines) { out.push(l.clone()) }
     if tools {
         for l in desk.models.lines(p.models.machines) { out.push(l.clone()) }
     } else if out.is_empty() {
@@ -75,14 +76,33 @@ fn Page.sheet_shown(p: Page, i: u64) -> desk.scene.PanelShown {
     let room = p.sheet_room()
     let scroll = desk.panel.kept(p.v.hud.sheet.scroll.at(far), all, room)
     let on: str = if p.v.hud.sheet.keys { p.v.hud.sheet.on.clone() } else { "" }
-    let shown = desk.scene.PanelShown { title: "AI models", lines, places, scroll, all, tall: desk.panel.height(all, room), lit: desk.models.running(p.models.machines), on }
+    let title: str = if p.agents.view == .Sections { "AI models" } else if p.agents.view == .Signing { "Sign in" } else if p.agents.view == .Renamed { "Rename" } else { "Add an agent" }
+    let shown = desk.scene.PanelShown { title, plus: p.agents_head_key(), lines, places, scroll, all, tall: desk.panel.height(all, room), lit: desk.models.running(p.models.machines), on }
+    shown.style = p.sheet_list_style()
+    shown.head = shown.style.head
+    shown.chip = !p.bar_has(desk.hud.MODELS)
     if p.sheet_pane() {
         let s = p.sheet_style()
+        let h = p.agents.default
+        if !h.is_empty() && p.agents.view == .Sections { shown.said = "Default agent: ${desk.agents.name(h)}" }
         shown.pane = .Some(desk.scene.PanelPane { radius: s.radius, size: s.size })
         shown.head = s.head
         shown.foot = s.foot
     }
     shown
+}
+
+/// The `list_` numbers of the look's file for this pane, else of its control pane's.
+fn Page.sheet_list_style(p: Page) -> desk.scene.PanelStyle {
+    let d = desk.scene.PanelStyle {}
+    let file = if p.settings.models is .Some(_) { p.settings.models } else { p.settings.control }
+    let .Some(b) = file else { return d }
+    let around = kit.bars.Around.of(p.look, p.v.w.to_f32(), p.v.h.to_f32())
+    desk.scene.PanelStyle {
+        title: pane_number(b, "list_title", around, (6.0, 32.0), d.title), weight: pane_number(b, "list_weight", around, (100.0, 900.0), d.weight.to_f32()).to_u32()
+        group: pane_number(b, "list_group", around, (0.0, 32.0), d.group), word: pane_number(b, "list_word", around, (8.0, 20.0), d.word)
+        meter: pane_number(b, "list_meter", around, (2.0, 16.0), d.meter), head: pane_number(b, "list_head", around, (24.0, 64.0), d.head), switches: pane_number(b, "list_switches", around, (0.0, 1.0), 0.0) > 0.5
+    }
 }
 
 fn Page.sheet_size(p: Page, i: u64) -> [f32; 2] {
@@ -147,11 +167,16 @@ fn Page.sheet_mind(mut p: Page, i: u64) {
                 .Card { name, under, rest, .. } => said.push("|$name $under $rest")
                 .Row { name, small, bad, key, .. } => said.push("|$name $small $bad $key")
                 .Note { text } => said.push("|$text")
-                .Sub { name, plan } => said.push("|$name $plan")
+                .Sub { name, plan, star, .. } => said.push("|$name $plan $star")
+                .Choice { name, small, .. } => said.push("|$name $small")
+                .Keys { words, .. } => for w in words { said.push("|$w") }
+                .Field { text, hint } => said.push("|$text $hint")
+                .Code { code } => said.push("|$code")
                 .Meter { name, full, figure, left, .. } => said.push("|$name $full $figure $left")
             }
         }
     }
+    said.push("|${p.agents_head_key()}")
     if said == p.v.hud.sheet.said { return }
     p.v.hud.sheet.said = said
     p.v.hud.trays[i].old = true
@@ -239,6 +264,8 @@ fn Page.sheet_press(mut p: Page, i: u64, lines: [desk.panel.Line], at: u64) {
         .Fold { key, .. } => p.sheet_fold(i, key)
         .Card { rest, act, .. } => if !rest { p.models_press(act) }
         .Row { key, rest, act, .. } => if !rest && !key.is_empty() { p.models_press(act) }
+        .Sub { id, .. } => if !id.is_empty() { p.agents_press("unfold $id") }
+        .Choice { act, .. } => p.agents_press(act)
         _ => {}
     }
 }
@@ -247,6 +274,12 @@ fn Page.sheet_press(mut p: Page, i: u64, lines: [desk.panel.Line], at: u64) {
 fn Page.sheet_take(mut p: Page, i: u64, k: u64) {
     let lines = p.sheet_lines()
     let presses = desk.panel.presses(lines)
+    let plus = p.agents_head_key()
+    if k == presses.len() && !plus.is_empty() {
+        p.v.hud.trays[i].old = true
+        p.agents_press(if p.agents.view == .Sections { "plus" } else { "back" })
+        return
+    }
     // the header closes it
     if k >= presses.len() {
         p.fold()
@@ -255,8 +288,15 @@ fn Page.sheet_take(mut p: Page, i: u64, k: u64) {
     let (at, key) = presses[k]
     p.v.hud.sheet.keys = false
     p.v.hud.trays[i].old = true
+    if lines[at] is .Keys { acts, .. } {
+        // which of the line's keys: its spots come one after another
+        let n: u64 = 0
+        for j in 0..k { if presses[j].0 == at { n += 1 } }
+        if n < acts.len() { p.agents_press(acts[n]) }
+        return
+    }
     // a flat line starts by its key alone
-    if key || lines[at] is .Fold { .. } { p.sheet_press(i, lines, at) }
+    if key || lines[at] is .Fold { .. } || lines[at] is .Sub { .. } || lines[at] is .Choice { .. } { p.sheet_press(i, lines, at) }
 }
 
 /// Up and Down go through headings, cards and lines, Enter takes, Left and Right shut and open. True when it was
@@ -268,13 +308,18 @@ fn Page.sheet_key(mut p: Page, i: u64, key: u32) -> bool {
     let up = key == outside.XK_UP
     let down = key == outside.XK_DOWN
     let take = key == outside.XK_ENTER || key == outside.XK_KEYPAD_ENTER || key == 32
-    if !(left || right || up || down || take) { return false }
+    let add = key == 43 && !p.agents.adder.is_empty()
+    if !(left || right || up || down || take || add) { return false }
     let lines = p.sheet_lines()
     let open = p.sheet_open(lines)
     let stops = desk.panel.stops(lines, open)
     let used = p.v.hud.sheet.keys
     p.v.hud.sheet.keys = true
     p.v.hud.trays[i].old = true
+    if key == 43 && p.agents_head_key() == "+" {
+        p.agents_press("plus")
+        return true
+    }
     if stops.is_empty() { return true }
     let at: u64 = 0
     for k in 0..stops.len() { if stops[k].1 == p.v.hud.sheet.on { at = k } }
@@ -283,7 +328,15 @@ fn Page.sheet_key(mut p: Page, i: u64, key: u32) -> bool {
     if used && down && at + 1 < stops.len() { at += 1 }
     let line = stops[at].0
     p.v.hud.sheet.on = stops[at].1.clone()
-    if used && take { p.sheet_press(i, lines, line) }
+    if used && take {
+        if lines[line] is .Keys { acts, .. } {
+            let n: u64 = 0
+            for k in 0..at { if stops[k].0 == line { n += 1 } }
+            if n < acts.len() { p.agents_press(acts[n]) }
+        } else {
+            p.sheet_press(i, lines, line)
+        }
+    }
     if used && (left || right) {
         if lines[line] is .Fold { .. } {
             if right != (stops[at].1 == open) { p.sheet_fold(i, stops[at].1) }
@@ -328,6 +381,7 @@ fn Page.sheet_line(p: Page, i: u64) -> str {
     out.push(" scroll ${std.f32.round(shown.scroll).to_i64()} of ${shown.all.to_i64()}")
     let presses = desk.panel.presses(shown.lines)
     let spots = desk.scene.panel_spots(full, t.shoulder, shown)
+    if !shown.plus.is_empty() && !spots.is_empty() { out.push(" {key ${shown.plus} ${spots[presses.len()].cx().to_i32()},${spots[presses.len()].cy().to_i32()}}") }
     let top = shown.scroll
     for n in 0..shown.lines.len() {
         // only what is all there is told of
@@ -346,7 +400,18 @@ fn Page.sheet_line(p: Page, i: u64) -> str {
             .Card { name, under, key, rest, .. } => out.push(" [$name; $under; $key${if rest { " rests" } else { "" }}$ring$at]")
             .Row { name, small, bad, key, .. } => out.push(" [$name; $small${if bad.is_empty() { "" } else { "; " }}$bad; $key$ring$at]")
             .Note { text } => out.push(" {$text}")
-            .Sub { name, plan } => out.push(" <$name; $plan>")
+            .Sub { name, plan, star, .. } => out.push(" <$name; $plan${if star { " default" } else { "" }}$ring$at>")
+            .Choice { name, small, .. } => out.push(" [$name; $small$ring$at]")
+            .Keys { words, .. } => {
+                let k: u64 = 0
+                for j in 0..presses.len() {
+                    if presses[j].0 != n { continue }
+                    out.push(" [${words[k]}; key ${spots[j].cx().to_i32()},${spots[j].cy().to_i32()}]")
+                    k += 1
+                }
+            }
+            .Field { text, hint } => out.push(" {field $hint: $text}")
+            .Code { code } => out.push(" {code $code}")
             .Meter { name, figure, left, high, .. } => out.push(" ($name; $figure; $left${if high { " high" } else { "" }})")
         }
     }
@@ -359,6 +424,8 @@ fn sheet_named(l: desk.panel.Line) -> str {
         .Fold { key, .. } => key.clone()
         .Card { id, .. } => id.clone()
         .Row { id, .. } => id.clone()
+        .Sub { id, .. } => id.clone()
+        .Choice { id, .. } => id.clone()
         _ => ""
     }
 }

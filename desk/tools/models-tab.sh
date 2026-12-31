@@ -17,6 +17,9 @@ cd "$(dirname "$0")/.."
 source tools/fresh.sh
 here=$PWD
 
+agents=(omarchy-agent-account-add omarchy-default-agent omarchy-agent-account-use omarchy-agent-account-rename
+  omarchy-agent-account-remove omarchy-agent xdg-terminal-exec xdg-open)
+
 # ---- outside: the real commands out of reach
 if [ -z "${MODELS_INSIDE:-}" ]; then
   out=$(realpath -m "${1:-$(fresh_out models-tab)}")
@@ -27,8 +30,8 @@ if [ -z "${MODELS_INSIDE:-}" ]; then
   dir=$(mktemp -d /tmp/desk-models.XXXXXX)
   trap 'rm -rf "$dir"' EXIT
   hide=()
-  names=(omarchy-local-ai omarchy omarchy-models startdgx)
-  for at in /usr/bin/omarchy-agent-usage-* /usr/local/bin/omarchy-agent-usage-*; do
+  names=(omarchy-local-ai omarchy omarchy-models startdgx omarchy-default-agent)
+  for at in /usr/bin/omarchy-agent* /usr/local/bin/omarchy-agent*; do
     if [ -e "$at" ]; then names+=("$(basename "$at")"); fi
   done
   for name in "${names[@]}"; do
@@ -37,6 +40,7 @@ if [ -z "${MODELS_INSIDE:-}" ]; then
     done
   done
   [ -d /usr/share/omarchy-local-ai ] && hide+=(--tmpfs /usr/share/omarchy-local-ai)
+  [ -d /usr/share/omarchy/bin ] && hide+=(--tmpfs /usr/share/omarchy/bin)
   state=${XDG_STATE_HOME:-$HOME/.local/state}
   for at in "$HOME/omarchy" "$HOME/.config/omarchy" "$HOME/.config/startdgx" "$HOME/.ssh" "$HOME/.claude" "$HOME/.codex" \
     "$state/omarchy" "$HOME/.local/state/omarchy"; do
@@ -44,7 +48,7 @@ if [ -z "${MODELS_INSIDE:-}" ]; then
   done
   start=$SECONDS
   status=0
-  timeout 240 bwrap --dev-bind / / "${hide[@]}" --unshare-net --unshare-pid --proc /proc --die-with-parent \
+  timeout 500 bwrap --dev-bind / / "${hide[@]}" --unshare-net --unshare-pid --proc /proc --die-with-parent \
     env -u DISPLAY -u WAYLAND_DISPLAY -u XAUTHORITY MODELS_INSIDE="$dir" "$here/tools/models-tab.sh" "$out" || status=$?
   echo "models tab: in $((SECONDS - start)) s, pictures in $out"
   exit "$status"
@@ -68,7 +72,7 @@ if [ -z "${OMAPLANE_HEADLESS:-}" ]; then
 EOF
   cat >"$records/codex.json" <<EOF
 {"id": "codex", "name": "Twin", "updatedAt": "$(at -3600)", "limits": [], "accounts": [
-  {"id": "main", "label": "Main", "email": "nobody@example.com", "plan": "plus", "limits": [{"label": "Weekly", "percent": 0.41, "resetsAt": "$(at 90000)"}]},
+  {"id": "main", "label": "Main", "active": true, "primary": true, "email": "nobody@example.com", "plan": "plus", "limits": [{"label": "Weekly", "percent": 0.41, "resetsAt": "$(at 90000)"}]},
   {"id": "work", "label": "Work", "email": "nobody@example.org", "plan": "team", "usageStatusText": "Sign-in expired", "stale": true,
    "limits": [{"label": "Weekly", "percent": 0.07, "resetsAt": ""}]}]}
 EOF
@@ -146,19 +150,21 @@ esac
 STAND
   chmod +x "$dir/bin/stand-in"
   for name in omarchy-local-ai omarchy startdgx; do ln -s stand-in "$dir/bin/$name"; done
+  for name in "${agents[@]}"; do cp "$here/tools/agents-standins.sh" "$dir/bin/$name"; done
+  echo claude >"$dir/state/default"
   echo active >"$dir/state/far-seer"
   unset OMARCHY_PATH
   export HOME=$dir/home XDG_STATE_HOME=$dir/xdg PATH="$dir/bin:$PATH" MODELS_STATE=$dir/state
   case "$HOME:$XDG_STATE_HOME" in "$dir"/*:"$dir"/*) ;; *) echo "models tab: the home or state folder is not a scratch one"; exit 1 ;; esac
   # proof that only the stand-ins can be reached
-  for name in omarchy-local-ai omarchy startdgx omarchy-agent-usage-update; do
+  for name in omarchy-local-ai omarchy startdgx omarchy-agent-usage-update "${agents[@]:0:6}"; do
     [ "$(command -v "$name")" = "$dir/bin/$name" ] || { echo "models tab: $name is not the stand-in"; exit 1; }
     for at in $(type -ap "$name" | tail -n +2); do
       if [ -s "$at" ] && [ -x "$at" ]; then echo "models tab: the real $at can be run"; exit 1; fi
     done
   done
   status=0
-  OMAPLANE_MODELS=1 timeout 230 tools/headless.sh "$here/tools/models-tab.sh" "$out" || status=$?
+  OMAPLANE_MODELS=1 timeout 490 tools/headless.sh "$here/tools/models-tab.sh" "$out" || status=$?
   cp "$dir/calls" "$out/calls"
   exit "$status"
 fi
@@ -264,11 +270,12 @@ shot first-open
 
 fold Subscriptions
 [ "$(opened)" = 'Subscriptions,' ] || fail "one open at a time: $(opened)"
-[ "$(has '<Plain Agent; Max 20x> (Session; 31 %; 2 h')" = 1 ] || fail "a plan and its windows: $(tab)"
+[ "$(has '<Plain Agent; Max 20x default ')" = 1 ] || fail "the default agent is not marked: $(tab)"
+[ "$(has '(Session; 31 %; 2 h')" = 1 ] || fail "a plan and its windows: $(tab)"
 [ "$(has '(Weekly; 85 %; 3 d 4 h high)')" = 1 ] || fail "not marked: $(tab)"
-[ "$(has '<Twin · Main; Plus> (Weekly; 41 %; 1 d')" = 1 ] && [ "$(has '<Twin · Work; Team> (Weekly; 7 %; ) {Sign in again}')" = 1 ] || fail "accounts: $(tab)"
+[ "$(has '(Weekly; 41 %; 1 d')" = 1 ] && [ "$(has '(Weekly; 7 %; ) {Figures')" = 0 ] && [ "$(has '[Sign in again; key ')" = 1 ] || fail "accounts: $(tab)"
 [ "$(has '(Monthly; 62 %; 12 d')" = 1 ] && [ "$(has '{Figures from 3 h ago}')" = 1 ] || fail "stale: $(tab)"
-[ "$(has "<Prepaid Router; Prepaid> (Balance; ; \$12.40 left)")" = 1 ] || fail "the balance: $(tab)"
+[ "$(has "(Balance; ; \$12.40 left)")" = 1 ] || fail "the balance: $(tab)"
 [ "$(has 'Never Signed In')" = 0 ] && [ "$(has '@')" = 0 ] || fail "shows what it should not: $(tab)"
 [ "$(grep -c -- --force "$dir/calls" || true)" = 0 ] || fail "updated by force"
 point "to 700 600"
@@ -477,7 +484,7 @@ desk=$!
 until_ "a tab for the subscriptions alone" 1 has 'shown true t 1.0 '
 click "$x" 12
 until_ "which shows them, open" 1 has '{Subscriptions; 85 % high; open'
-until_ "and their plans" 1 has '<Plain Agent; Max 20x>'
+until_ "and their plans" 1 has '<Plain Agent; Max 20x'
 [ "$(has '{This computer')" = 0 ] && [ "$(has 'No machine')" = 0 ] || fail "machines without tools: $(tab)"
 point "to 700 600"
 shot usage-alone
@@ -528,6 +535,158 @@ for n in off on; do
   sleep 3
   [ $(($(grep -c '^frame ' "$log") - frames)) -le 2 ] || fail "drawn with the pane closed"
 done
+
+# adding, the default agent and the accounts (agents_run.blood), in Skylight and in Glass, by day and by night
+# the middle of the key or line whose words are these
+spot() { tab | grep -oE "$1[^]>}]*[]>}]" | head -1 | grep -oE '[0-9]+,[0-9]+' | tail -1 | tr ',' ' '; }
+tap() {
+  local x y
+  read -r x y <<<"$(spot "$1")"
+  [ -n "${y:-}" ] || { fail "nothing to press for $1: $(tab)"; return 0; }
+  click "$x" "$y"
+  sleep 0.2
+  still
+  point "to 700 600"
+}
+topped() { grep "^top:" "$log" | tail -1 | grep -cF '[models ' || true; }
+secret=sk-made-up-0123456789
+for look in Skylight Glass; do
+  for n in off on; do
+    kill "$desk" && wait "$desk" 2>/dev/null || true
+    log=$out/desk-agents-$look-$n.log
+    echo claude >"$dir/state/default"
+    : >"$dir/calls"
+    build/desk --stats --check-views --do 'app.close console' --do "look $look" --do "night $n" >"$log" 2>&1 &
+    desk=$!
+    if [ "$look" = Skylight ]; then
+      until_ "Skylight's key on the bar" 1 has_key
+      read -r bx by <<<"$(piece models)"
+    else
+      until_ "Glass's key on the top bar" 1 topped
+      bx=$(($(grep "^top:" "$log" | tail -1 | grep -o '\[models [0-9]*' | grep -o '[0-9]*$') + 7)) by=15
+    fi
+    click "$bx" "$by"
+    until_ "$look: it opens" 1 has 'open true far 1.0 '
+    until_ "$look: with the key that adds" 1 has '{key + '
+    until_ "$look: and the subscriptions" 1 has '{Subscriptions; '
+    still
+    [ "$(stands Subscriptions)" = open ] || fold Subscriptions
+    point "to 700 600"
+    shot "$look-$n-1-subscriptions"
+    tap '<Twin · Work; Team'
+    until_ "$look: a line's keys" 1 has '[Forget; key '
+    shot "$look-$n-2-keys"
+    tap '\[Default; key'
+    until_ "$look: the default is chosen" 1 asked 'omarchy-default-agent --select codex'
+    [ "$(asked 'omarchy-agent-account-use codex work')" = 1 ] || fail "the account was not taken into use"
+    tap '<Twin · Main; Plus'
+    read -r ax ay <<<"$(spot '\[Open; key')"
+    # no `tap`: the pane closes for the window
+    click "$ax" "$ay"
+    until_ "$look: it opens in a terminal" 1 asked 'omarchy-agent --inline --agent codex --cli'
+    until_ "$look: the pane is gone for the window" 0 has 'open true'
+    sleep 1
+    point "to $bx $by"
+    click "$bx" "$by"
+    until_ "$look: open again" 1 has 'open true far 1.0 '
+    still
+    tap '<Twin · Main; Plus'
+    tap '\[Forget; key'
+    sleep 0.6
+    shot "$look-$n-3-forget"
+    [ "$(asked omarchy-agent-account-remove)" = 0 ] || fail "forgotten before it was agreed to"
+    key -k Return
+    sleep 0.5
+    [ "$(asked omarchy-agent-account-remove)" = 0 ] || fail "Enter on the question's chosen key forgot it"
+    has 'open true' >/dev/null
+    [ "$(has 'open true far 1.0 ')" = 1 ] || { click "$bx" "$by"; until_ "$look: open after the question" 1 has 'open true far 1.0 '; }
+    still
+    tap '\{key \+'
+    until_ "$look: the choice" 1 has '[Grok; Sign in '
+    [ "$(has '[Claude; Add account ')" = 1 ] || fail "not told that it is a further account: $(tab)"
+    shot "$look-$n-4-add"
+    tap '\[Grok; Sign in'
+    until_ "$look: a code to confirm" 1 has '{code ABCD-1234}'
+    [ "$(has '[Open page; key ')" = 1 ] && [ "$(has '[Stop; key ')" = 1 ] || fail "keys of the sign-in: $(tab)"
+    [ "$(asked xdg-open)" = 0 ] || fail "a page was opened without a press"
+    shot "$look-$n-5-code"
+    tap '\[Open page; key'
+    until_ "$look: the page" 1 asked 'xdg-open https://example.com/sign-in'
+    tap '\[Stop; key'
+    until_ "$look: the sign-in is stopped" 1 asked '^stopped grok'
+    until_ "$look: and back at the sections" 1 has '{key + '
+    [ "$(has '{Subscriptions; ')" = 1 ] || tap '\{key Back'
+    until_ "$look: sections again" 1 has '{Subscriptions; '
+    tap '\{key \+'
+    # the last of the choices is out of sight: the wheel reaches it
+    point "to $((x)) 300"
+    read -r ax ay <<<"$(spot '\[Claude; Add')"
+    point "to $ax $ay"
+    for _ in $(seq 12); do point "wheel -1"; done
+    still
+    tap '\[OpenRouter; Paste'
+    until_ "$look: a field for the key" 1 has '{field API key: }'
+    # typed in Skylight, pasted in Glass, as a key usually comes
+    if [ "$look" = Skylight ]; then
+      wtype -d 10 "$secret"
+    else
+      wl-copy --foreground -- "$secret" &
+      copier=$!
+      sleep 0.5
+      wtype -M ctrl -k v -m ctrl
+    fi
+    until_ "$look: dots" 1 has "{field API key: •••••••••••••••••••••}"
+    point "to 700 600"
+    shot "$look-$n-6-key"
+    key -k Return
+    until_ "$look: the key has arrived" 1 asked "given ${#secret} characters"
+    until_ "$look: signed in, back at the sections" 1 has '{Subscriptions; '
+    if [ "$look" = Glass ]; then kill "$copier" 2>/dev/null || true; fi
+    ! grep -rlF -- "$secret" "$log" "$dir/calls" "$dir/state" "$XDG_STATE_HOME" "$XDG_CONFIG_HOME" 2>/dev/null | grep . || fail "the key was written somewhere"
+    # once: a further account with its name, a new name, and a lapsed sign-in renewed, whose link is only copied
+    if [ "$look-$n" = Skylight-off ]; then
+      until_ "back at the sections" 1 has '{key + '
+      tap '<Twin · Main; Plus'
+      tap '\[Rename; key'
+      until_ "a field for the name" 1 has '{field New name: }'
+      wtype -d 10 Spare
+      key -k Return
+      until_ "renamed" 1 asked 'omarchy-agent-account-rename codex main Spare'
+      tap '<Twin · Main; Plus'
+      [ "$(has '[Add; key ')" = 1 ] || tap '<Twin · Main; Plus'
+      tap '\[Add; key'
+      until_ "a name for the further account" 1 has '{field Work: }'
+      wtype -d 10 Side
+      shot "$look-$n-7-name"
+      key -k Return
+      until_ "it signs in by that name" 1 asked 'omarchy-agent-account-add --events codex Side'
+      key -k Escape
+      until_ "Escape stops it" 1 asked '^stopped codex Side'
+      until_ "and goes back" 1 has '{Subscriptions; '
+      tap '\[Sign in again; key'
+      until_ "a lapsed one signs in again" 1 asked 'omarchy-agent-account-add --events --reauth work codex'
+      until_ "its page is not opened beside the other account" 1 has '[Copy link; key '
+      shot "$look-$n-8-again"
+      tap '\[Stop; key'
+      [ "$(asked xdg-open)" = 1 ] || fail "a private page was opened"
+    fi
+    cp "$dir/calls" "$out/calls-$look-$n"
+  done
+done
+
+# nobody signed in: it opens on the choice
+kill "$desk" && wait "$desk" 2>/dev/null || true
+log=$out/desk-nobody.log
+rm "$XDG_STATE_HOME"/omarchy/agents/usage/*.json
+build/desk --stats --check-views --do 'app.close console' --do 'look Skylight' --do 'night off' >"$log" 2>&1 &
+desk=$!
+until_ "nobody signed in: the key on the bar" 1 has_key
+read -r bx by <<<"$(piece models)"
+click "$bx" "$by"
+until_ "it opens on the choice" 1 has '[Grok; Sign in '
+point "to 700 600"
+shot nobody
+! grep -l '@example' "$out"/desk*.log || fail "an address is shown"
 
 # hidden by its setting: no tab, and nothing asked
 kill "$desk" && wait "$desk" 2>/dev/null || true
