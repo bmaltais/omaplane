@@ -659,7 +659,9 @@ they are a look's alone. Colours are `"#rrggbb"`.
 
 | value | default | |
 | --- | --- | --- |
-| `[window] frame` | 16 | how thick a window's frame is drawn at its sides and below, 0 to 16. It is taken and resized by 16 px however thin it is drawn; the app's picture keeps its size and place. The corners of the frame are kept small enough for the square picture to stay inside (3.4 times the thickness) |
+| `[window] bar` | 38 | the title bar's height, 28 to 48; the app's picture keeps its place and size |
+| `radius` | 0 | a window's corner; 0: the panel's |
+| `frame` | 16 | how thick a window's frame is drawn at its sides and below, 0 to 16. It is taken and resized by 16 px however thin it is drawn; the app's picture keeps its size and place. The corners of the frame are kept small enough for the square picture to stay inside (3.4 times the thickness) |
 | `[title_keys] left` | 0 | 1: the keys are on the left, and icon and title stand beside them |
 | `close`, `maximize`, `minimise`, `fit` | 1, 2, 3, 4 | each key's place, counted from the corner on the keys' side; 0: no such key (its action stays in the window's menu and the search) |
 | `size`, `step` | 24, 32 | a key's diameter and the step from one centre to the next |
@@ -667,6 +669,10 @@ they are a look's alone. Colours are `"#rrggbb"`.
 | `close_colour`, `maximize_colour`, `minimise_colour`, `fit_colour` | none | a key with a colour is a flat disc of it; one without is the look's raised small key |
 | `behind_day`, `behind_night`, `sign` | greys, dark | the discs of a window that is not in use; the signs on discs |
 | `hover_signs` | 0 | 1: the signs show only while the pointer is on a key |
+| `[title_bar] icon`, `x` | 16, 0 | the app's icon: its width, and how far in from the window's corner it starts (0: beside the keys); the name follows it |
+| `one_name` | 0 | 1: the window's title alone, else the app's name, in place of both |
+| `ink_day`, `ink_night`, `pale_day`, `pale_night` | the look's ink and muted ink | the name of the window in use and of the others (their icons fade with it); said with `ink_day` |
+| `line_day`, `line_night` | none | a hairline under the bar, in place of the accent's line of the window in use; said with `line_day` |
 | `[menu_row] fill` | 0 | 1: the chosen or pointed row is filled with the accent, its words in white or ink, whichever reads |
 | `height`, `inset`, `radius` | 28, 6, 7 | a list's row: how high, how far in from the menu's sides, its corner |
 
