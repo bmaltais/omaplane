@@ -953,8 +953,20 @@ Wi-Fi and Bluetooth are switched by a press on their disc alone: `Ctrl+Z` takes 
 action `settings [PAGE]` (`--do "settings desktop"`). It is a window of the desk's own (no app behind it): it is
 moved by its bar, stacked over and under others, has its key in the dock, is closed by its × or `Ctrl+W`, is gone to
 when opened again, and is not opened again at the next start. Switches, sliders, accent dots and lists change the
-desk at once; `Ctrl+Z` takes a change back, a whole drag as one. The wheel goes by whole rows. Not there yet:
-moving about it by keys; a page's `tint` is read and not drawn.
+desk at once; `Ctrl+Z` takes a change back, a whole drag as one. The column of pages and the page glide each by
+themselves under the wheel; the chosen page is brought into sight, the search field stays, and a thin bar shows
+where a column overflows or a page is moving. A page's sign is white on a tile of its `tint`. Two keys before a
+page's name go back and forward through the pages seen (`Alt+Left`, `Alt+Right`). With `keys_room` (Glass) there is
+no title bar: the column reaches the window's top with the title keys in it, and the window is moved by its top.
+
+**By keys.** `Tab` goes from the search field to the column to the page and round; the arrows move through pages or
+rows and, `Left` and `Right`, move a slider or a list; `Space` and `Enter` use the row in hand, which has a ring.
+`Esc` lets go of it. From the big search, `Shift+Enter` on a setting opens its page with the ring on its row (`--do "settings dock.grow"`).
+
+**Sound** is chosen on its page: the outputs and inputs there are, their volume and mute, the same state the sound
+tab shows (no second reader). **Wallpaper** has small pictures of what can be chosen (the look's own, the shipped
+ones, your own picture), day and night pairs as one; a press sets it (`wallpaper.set`, `wallpaper.show`). The small
+pictures are made once, off the loop.
 
 **Searching in it.** The field at the top of the column takes the typing after a click or `Ctrl+F`. While something
 is typed, the column holds only the pages with a hit and the content shows the rows found, under each page's name;
@@ -983,7 +995,7 @@ and they are taken up while the desk runs.
 
 | Section | Says |
 |---|---|
-| `[window]` | sizes in points, plain numbers (`box_shade` over 0: the column and boxes are thin flat plates, shaded with this share of the ink, the column with `side_shade`; 0: thicker ones with the look's edge): `wide tall side side_inset side_radius side_shade side_row side_pill side_sign side_gap search search_radius margin header box_radius box_shade box_gap row row_more row_gap line_inset size size_small size_title mark` (`../looks/settings/plain.toml` says what each is). The search field is `search` high (28) with a corner of `search_radius` (8; Glass 14, as the Mac's field, which is about 195 x 28 points and all but round at its ends), its text 30 px in |
+| `[window]` | sizes in points, plain numbers (`box_shade` over 0: the column and boxes are thin flat plates, shaded with this share of the ink, the column with `side_shade`; 0: thicker ones with the look's edge): `wide tall side side_inset side_radius side_shade side_row side_pill side_sign side_gap search search_radius margin header box_radius box_shade box_gap row row_more row_gap line_inset size size_small size_title mark keys_room keys_x keys_y nav thumb switch_w switch_h switch_off line_shade edge_shade` (`../looks/settings/plain.toml` says what each is; `switch_w` over 0: a flat capsule switch of that size; `line_shade` over 0: the line between rows in this share of the ink), and colours `"#rrggbb"` for what a shade cannot say, by day and by night: `ground ground_night side_fill side_night box_fill box_night field_fill field_night` (none: the look's). The search field is `search` high (28) with a corner of `search_radius` (8; Glass 14, as the Mac's field, which is about 195 x 28 points and all but round at its ends), its text 30 px in |
 | `[signs]` | `name = x y x y ... \| x y ...`: lines in a box of 32 |
 | `[page.NAME]` | `title`, `sign`, `tint = "#rrggbb"`, `words` (more for the search), `group` (the column goes by it, with a gap between two) |
 | `[NAME.BOX]` | a box on that page: `title`, `note`, and every other line a row |
@@ -991,7 +1003,9 @@ and they are taken up while the desk runs.
 **A row** is `ID = label | shown as | word | word`; all but the id may be left out.
 
 - `ID` is a setting's id (`dock.size`, `app.night`), `app.look` (the look), `group.NAME` (every setting of that
-  group that no row names; of two such rows the nearer group has a setting) or `page.NAME` (a link to a page).
+  group that no row names; of two such rows the nearer group has a setting), `page.NAME` (a link to a page) or a row
+  of the desk's own: `mixer.output mixer.volume mixer.mute mixer.input mixer.input_volume mixer.input_mute
+  wallpaper.pictures`.
 - Shown as `switch slider list radio dots pictures status`; not said, or a way the kind of setting cannot be shown
   in: by its kind. `radio` and `pictures` are not drawn yet and show as the kind does.
 - The words are a choice's values in order, or a slider's two ends.

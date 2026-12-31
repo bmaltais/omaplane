@@ -13,7 +13,7 @@ struct Ink {
 }
 // kinds: 0 bitmap read texel for texel, 1 bitmap sampled, 2 curves, 3 both, 4 colour bitmap, 5 rect, 6 ring,
 // 7 arc (em: from, to, radius), 8 line (em: ends), 9 triangle (em, band: corners), 10 the glass cover itself,
-// 11 a rect lit as letters are (the measure).
+// 11 a rect lit as letters are (the measure), 12 a rect of the colour in em.xyz.
 // Any other kind with a cover lies under it and is seen bent.
 // The colour token's fraction is how much of the ink is left out, for what fades.
 @group(0) @binding(2) var<storage, read> inks: array<Ink>;
@@ -176,7 +176,8 @@ fn turned(t: vec4f, p: vec2f) -> vec2f {
         let half = (k.quad.zw - k.quad.xy) * 0.5;
         let centre = k.quad.xy + half;
         var d = 0.0;
-        if kind <= 6u || kind == 11u {
+        if kind == 12u { rgb = k.em.xyz; }
+        if kind <= 6u || kind == 11u || kind == 12u {
             d = sd(p - centre, half, k.misc.w);
             if kind == 6u { let h = 0.5 * k.em.x; d = abs(d + h) - h; } // a ring inside the edge, em.x wide
         } else if kind == 7u {

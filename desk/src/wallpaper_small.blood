@@ -1,0 +1,71 @@
+/// A small picture of a wallpaper for the settings window: made by the icons' loader on its own thread
+/// (front_icons.blood), once, from the file or from a wash's numbers.
+namespace desk.app
+
+/// The start of the name the loader knows a small wallpaper by: then `d` or `n`, day or night, and the file.
+const WALL_PICTURE: str = "wall:"
+/// The corner of a small picture, in the sheet's texels.
+const WALL_ROUND: f32 = 8.0
+
+/// The square picture of side `side` the sheet takes for the wallpaper `what` (`d` or `n` and the file): its
+/// middle, 16 wide for 10 high, filled, its corners round; the rest clear. Empty when there is none.
+fn small_wall(what: str, side: u32) -> Vec<u8> needs { std.sys.Fs } {
+    if what.len() < 2 { return [] }
+    let night = what.starts_with("n")
+    let path: str = what[1..what.len()].clone()
+    let high = std.f32.round(side.to_f32() * 0.625).to_u32()
+    let colours: Vec<u8> = []
+    let (pw, ph): (u32, u32) = (side, high)
+    if path.ends_with(".toml") {
+        let text = std.sys.Fs.read(path) catch { std.sys.IoError { .. } => { return [] } }
+        let wash = kit.wallpaper.Wash.parse(std.text.from_utf8_lossy(text), path) catch { kit.sets.Bad { .. } => { return [] } }
+        colours = washed(if night { wash.night.view_of() } else { wash.day.view_of() }, night, pw, ph)
+    } else {
+        let picture = engine.wallpaper.load(path, pw, ph)
+        if picture.w == 0 || picture.h == 0 { return [] }
+        // a picture smaller than asked is stretched
+        for y in 0..ph {
+            for x in 0..pw {
+                let from = ((y * picture.h / ph * picture.w + x * picture.w / pw) * 4).to_u64()
+                for c in 0..4u64 { colours.push(picture.pixels[from + c]) }
+            }
+        }
+    }
+    let out: Vec<u8> = Vec.filled((side * side * 4).to_u64(), 0u8)
+    let lead = (side - high) / 2
+    for y in 0..ph {
+        for x in 0..pw {
+            // how much of the texel lies inside the round corner
+            let dx = std.f32.max(std.f32.max(WALL_ROUND - x.to_f32() - 0.5, x.to_f32() + 0.5 - (pw.to_f32() - WALL_ROUND)), 0.0)
+            let dy = std.f32.max(std.f32.max(WALL_ROUND - y.to_f32() - 0.5, y.to_f32() + 0.5 - (ph.to_f32() - WALL_ROUND)), 0.0)
+            let inside = std.f32.clamp(WALL_ROUND + 0.5 - std.f32.hypot(dx, dy), 0.0, 1.0)
+            let from = ((y * pw + x) * 4).to_u64()
+            let to = (((y + lead) * side + x) * 4).to_u64()
+            // premultiplied, as the icons are
+            for c in 0..3u64 { out[to + c] = std.f32.round(colours[from + c].to_f32() * inside).to_u32().to_u8() }
+            out[to + 3] = std.f32.round(255.0 * inside).to_u32().to_u8()
+        }
+    }
+    out
+}
+
+/// A wash's colours over a picture `w` by `h`, as the ground computes them (engine/shaders/wallpaper.wgsl).
+fn washed(areas: [[f32; 8]], night: bool, w: u32, h: u32) -> Vec<u8> {
+    let plain: f32 = if night { 0.12 } else { 0.93 }
+    let long = std.num.max(w, h).to_f32()
+    let out: Vec<u8> = []
+    for y in 0..h {
+        for x in 0..w {
+            let c: [f32; 3] = [plain, plain, plain]
+            for a in areas {
+                let ox = (x.to_f32() - a[0] * w.to_f32()) / (a[2] * long)
+                let oy = (y.to_f32() - a[1] * h.to_f32()) / (a[2] * long)
+                let share = a[3] * std.f32.exp(-4.0 * (ox * ox + oy * oy))
+                for k in 0..3u64 { c[k] += (a[4 + k] - c[k]) * share }
+            }
+            for k in 0..3u64 { out.push(std.f32.round(std.f32.clamp(c[k], 0.0, 1.0) * 255.0).to_u32().to_u8()) }
+            out.push(255)
+        }
+    }
+    out
+}
