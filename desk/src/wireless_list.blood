@@ -301,7 +301,9 @@ pub fn plain(said: [u8]) -> str {
             // ESC [ ... and a letter
             if i + 1 < said.len() && said[i + 1].to_u32() == 91 {
                 i += 2
-                while i < said.len() && !(said[i].to_u32() >= 64 && said[i].to_u32() <= 126) { i += 1 }
+                while i < said.len() && said[i].to_u32() >= 32 && !(said[i].to_u32() >= 64 && said[i].to_u32() <= 126) { i += 1 }
+                // one never finished, which a name may hold, takes no end of a line with it
+                if i < said.len() && said[i].to_u32() < 32 { continue }
             }
         } else if c == 10 || c == 13 {
             out.push(10u8)
@@ -366,19 +368,34 @@ pub fn ended(said: [u8]) -> u64 {
     out
 }
 
+/// Whether a device's name stands in `line`, so that the next lines may be the name's own. The client's prompt has
+/// the name of a connected device: one that is neither the client's nor of `own`, the device being paired, counts.
+fn names(line: str, own: str) -> bool {
+    if line.starts_with("[NEW]") || line.starts_with("[DEL]") || line.contains("Name:") || line.contains("Alias:") { return true }
+    if !line.starts_with("[") || line.starts_with("[agent] ") || line.starts_with("[CHG]") { return false }
+    for known in ["bluetooth", "bluetoothctl", own.clone()] {
+        if !known.is_empty() && (line.starts_with("[$known]#") || line.starts_with("[$known]>")) { return false }
+    }
+    true
+}
+
+/// Whether a line of `said` that has ended or not holds a device's name.
+pub fn named(said: [u8], own: str) -> bool { std.text.split(plain(said), "\n").any({ l => names(std.text.trim(l), own) }) }
+
 /// What a session tells in `said`, in the order told. A question with no end of line yet is told, and told again
-/// with what comes after it until the line ends.
-pub fn heard(said: [u8]) -> Vec<Heard> {
+/// with what comes after it until the line ends. `own`: the name of the device being paired. `after`: a name was
+/// said just before, in what is no longer in `said`.
+pub fn heard(said: [u8], own: str = "", after: bool = false) -> Vec<Heard> {
     let lines = std.text.split(plain(said), "\n")
     let out: Vec<Heard> = []
     let named = false
     for i in 0..lines.len() {
         let line: str = std.text.trim(lines[i]).clone()
-        if line.starts_with("[NEW]") || line.starts_with("[DEL]") || line.contains("Name:") || line.contains("Alias:") { named = true }
+        if names(line, own) { named = true }
         if told(line, i + 1 < lines.len()) is .Some(h) {
             let one = h
             // a number to type that follows a name may be the name's: nobody is to type it
-            if named && one.told == .Show {
+            if (named || after) && one.told == .Show {
                 one = Heard { told: .Failed }
             } else if named && (one.told == .Failed || one.told == .Gone || one.told == .Cancelled) {
                 one.doubted = true
@@ -394,6 +411,18 @@ pub fn lists(said: str, mac: str) -> bool { listed(said).any({ d => d.0 == mac }
 
 /// Whether a question is to be refused because a number was already agreed to: a pairing compares one.
 pub fn late(agreed: bool, kind: Told) -> bool { agreed && kind == .Confirm }
+
+/// Whether a number to type told at `now` may be of a name said at `then` (0: none was): a name's lines can come in
+/// two readings.
+pub fn after_name(then: u64, now: u64) -> bool { then > 0 && now < then + 150000000 }
+
+/// Whether a refused question seen again is the same one drawn anew (it was gone since `gone`, 0: never) and not
+/// asked a second time.
+pub fn redrawn(gone: u64, now: u64) -> bool { gone == 0 || now < gone + 300000000 }
+
+/// How long an end that a name may have made is waited on for a sign of life, ns.
+const DOUBT_NS: u64 = 6000000000
+pub fn believed(since: u64, now: u64) -> bool { since > 0 && now >= since + DOUBT_NS }
 
 /// A card takes nothing for this long, ns: what was being typed or clicked was not meant for it.
 const SETTLE_NS: u64 = 400000000

@@ -27,6 +27,9 @@ struct Pairing {
     agreed: bool = false
     waiting: bool = false
     doubted: str = ""
+    doubted_at: u64 = 0
+    /// When a device's name was last said.
+    named_at: u64 = 0
     /// The session's standard input (-1: closed).
     to: i32
     /// What the device asks now, and its number.
@@ -38,6 +41,8 @@ struct Pairing {
     view: u32 = 0
     /// What was refused last, so that the same question shown again is answered once.
     unasked: str = ""
+    /// Since when it is not asked any more; 0: it is.
+    unasked_gone: u64 = 0
 }
 
 /// How a pairing came out in a turn.
@@ -217,7 +222,9 @@ fn Page.wireless_pair_mind(mut p: Page) -> bool needs { desk.ffi.Proc, launch.Po
     let .Some(x) = std.mem.replace(mut p.wireless.pairing, Option<Pairing>.None) else { return false }
     let one = x
     let ended = one.job.over(std.perf.now_ns(), mut p.plane.uncollected)
-    let all = desk.wireless.heard(one.job.heard.view_of())
+    let now = std.perf.now_ns()
+    let all = desk.wireless.heard(one.job.heard.view_of(), one.name, desk.wireless.after_name(one.named_at, now))
+    if desk.wireless.named(one.job.heard.view_of(), one.name) { one.named_at = now }
     // the lines that have ended go, written over: they may hold the number
     let cut = desk.wireless.ended(one.job.heard.view_of())
     if cut > 0 {
@@ -232,15 +239,16 @@ fn Page.wireless_pair_mind(mut p: Page) -> bool needs { desk.ffi.Proc, launch.Po
     // a refused question that is no longer at the end is past: asked again, it is refused again
     let asking = false
     for h in all { if h.told == .Unasked { asking = true } }
-    if !asking { one.unasked = "" }
+    if !asking && one.unasked_gone == 0 { one.unasked_gone = now }
     for h in all {
         let told = h.told
         let text: str = h.text.clone()
         match told {
             // never agreed to: nobody here asked for it
             .Unasked => {
-                if one.unasked != text { session_tell(one.to, "no") }
+                if one.unasked != text || !desk.wireless.redrawn(one.unasked_gone, now) { session_tell(one.to, "no") }
                 one.unasked = text
+                one.unasked_gone = 0
             }
             .Confirm | .Show | .Pin | .Passkey => {
                 // the same question shown again, answered or not
@@ -252,6 +260,7 @@ fn Page.wireless_pair_mind(mut p: Page) -> bool needs { desk.ffi.Proc, launch.Po
                     one.asks = .Some(told)
                     one.code = text
                     one.wanted = !refused
+                    one.doubted_at = 0
                     changed = true
                 }
             }
@@ -268,6 +277,7 @@ fn Page.wireless_pair_mind(mut p: Page) -> bool needs { desk.ffi.Proc, launch.Po
                 // one a name may have made ends nothing
                 if h.doubted {
                     one.doubted = says
+                    if one.doubted_at == 0 { one.doubted_at = now }
                 } else if end == .Going {
                     end = .Failed
                     why = says
@@ -294,6 +304,11 @@ fn Page.wireless_pair_mind(mut p: Page) -> bool needs { desk.ffi.Proc, launch.Po
             // a card that only shows has no key but Cancel
             end = .Given
         }
+    }
+    // nothing followed the end that was in doubt: it was one
+    if end == .Going && !one.up && desk.wireless.believed(one.doubted_at, now) {
+        end = .Failed
+        why = one.doubted.clone()
     }
     if end == .Going && ended is .Some(how) {
         end = .Failed
