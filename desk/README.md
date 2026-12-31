@@ -652,6 +652,27 @@ The ground can show a wash of colour or a picture of your own in place of its on
 A changed look or setting shows at once; a picture or wash file of its own that is edited in place is read again
 with the next change of a look's file. `tools/wallpaper.sh` checks it.
 
+## Frames, title keys and the chosen row
+
+A look file may say these; none is required, and one that says none is drawn as before. Not rows of the settings:
+they are a look's alone. Colours are `"#rrggbb"`.
+
+| value | default | |
+| --- | --- | --- |
+| `[window] frame` | 16 | how thick a window's frame is drawn at its sides and below, 0 to 16. It is taken and resized by 16 px however thin it is drawn; the app's picture keeps its size and place. The corners of the frame are kept small enough for the square picture to stay inside (3.4 times the thickness) |
+| `[title_keys] left` | 0 | 1: the keys are on the left, and icon and title stand beside them |
+| `close`, `maximize`, `minimise`, `fit` | 1, 2, 3, 4 | each key's place, counted from the corner on the keys' side; 0: no such key (its action stays in the window's menu and the search) |
+| `size`, `step` | 24, 32 | a key's diameter and the step from one centre to the next |
+| `x`, `y` | 28, 18 | the first centre: in from the frame's corner, and down from its top. The icon and title stand level with it |
+| `close_colour`, `maximize_colour`, `minimise_colour`, `fit_colour` | none | a key with a colour is a flat disc of it; one without is the look's raised small key |
+| `behind_day`, `behind_night`, `sign` | greys, dark | the discs of a window that is not in use; the signs on discs |
+| `hover_signs` | 0 | 1: the signs show only while the pointer is on a key |
+| `[menu_row] fill` | 0 | 1: the chosen or pointed row is filled with the accent, its words in white or ink, whichever reads |
+| `height`, `inset`, `radius` | 28, 6, 7 | a list's row: how high, how far in from the menu's sides, its corner |
+
+A small key (`[icon_key]`) that stands less than 1 px high (after Depth) has no body on a title bar: its rim would
+be drawn only here and there.
+
 ## Materials
 
 Every part is **made of** something, named in the look (`[dial] material = plastic`) and changeable as any setting
