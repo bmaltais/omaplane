@@ -19,13 +19,23 @@ pub const CONNECTED: str = "bluetoothctl devices Connected"
 pub const CONNECT: str = "bluetoothctl connect"
 pub const DISCONNECT: str = "bluetoothctl disconnect"
 pub const REMOVE: str = "bluetoothctl remove"
-/// Omarchy's own Bluetooth panel, where a new device is paired.
-pub const PAIR: str = "omarchy-shell shell summon omarchy.bluetooth"
+pub const TRUST: str = "bluetoothctl trust"
+/// Every device BlueZ knows, the paired ones too.
+pub const EVERY: str = "bluetoothctl devices"
+/// Looks for devices and ends by itself, so that none is left looking when the desk is gone.
+pub const SEARCH: str = "bluetoothctl --timeout 30 scan on"
+/// The session a device is paired in: it reads its commands and answers from its standard input, and ends when
+/// that is closed, as when the desk is gone.
+pub const SESSION: str = "bluetoothctl --agent KeyboardDisplay"
 
 /// How long a command may take, ns: a quick read, a scan, a change.
 pub const READ_NS: u64 = 10000000000
 pub const SCAN_NS: u64 = 30000000000
 pub const CHANGE_NS: u64 = 40000000000
+/// A search past its own time, a pairing (BlueZ gives a question 60 s), and how often the found ones are read.
+pub const SEARCH_NS: u64 = 35000000000
+pub const PAIR_NS: u64 = 90000000000
+pub const LOOK_NS: u64 = 2000000000
 
 /// `name`: the SSID as it came; `shown`: cleaned. `used`: it is the one connected to.
 pub struct Network { name: str, shown: str, bssid: str, signal: u32 = 0, secured: bool = false, enterprise: bool = false, used: bool = false }
@@ -233,6 +243,153 @@ pub fn devices(paired: str, connected: str) -> Vec<Device> {
         }
     }
     out
+}
+
+// ---- devices near by ----
+
+/// Whether a device has said no name: BlueZ then calls it by its address, with dashes.
+fn unnamed(mac: str, name: str) -> bool {
+    let plain: str = std.text.ascii_lower_str(std.text.trim(name).replace("-", ":"))
+    plain.is_empty() || plain == std.text.ascii_lower_str(mac) || clean(name) == "(no name)"
+}
+
+/// The named devices of what `EVERY` says.
+pub fn found(said: str) -> Vec<Device> {
+    let out: Vec<Device> = []
+    for one in listed(said) {
+        if out.len() >= 60 { break }
+        if !unnamed(one.0, one.1) { out.push(Device { mac: one.0.clone(), shown: clean(one.1) }) }
+    }
+    out
+}
+
+/// What was found before and what is found now, so that no row moves: those of `before` stay in their places,
+/// under the name they have now, and new ones come after them. One no longer heard stays.
+pub fn joined(before: Vec<Device>, now: Vec<Device>) -> Vec<Device> {
+    let out: Vec<Device> = []
+    for old in before {
+        let one = old.clone()
+        for n in now { if n.mac == old.mac { one = n.clone() } }
+        out.push(move one)
+    }
+    for n in now {
+        if out.len() >= 30 { break }
+        if !out.any({ d => d.mac == n.mac }) { out.push(n.clone()) }
+    }
+    out
+}
+
+// ---- what a pairing session says ----
+
+/// `Confirm`: does the device show this number; `Show`: it is to be typed on the device; `Pin`, `Passkey`: one is
+/// to be typed here; `Unasked`: the device asks something nobody here asked for.
+@derive(Copy, std.Eq)
+pub enum Told { Confirm, Show, Pin, Passkey, Unasked, Paired, Failed, Gone, Cancelled }
+
+/// `text`: the number of `Confirm` and `Show`, the error's name of `Failed`, the question of `Unasked`.
+pub struct Heard { told: Told, text: str = "" }
+
+/// What a session said, as plain text: no escape sequences, and no control characters but the ends of lines.
+pub fn plain(said: [u8]) -> str {
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < said.len() {
+        let c = said[i].to_u32()
+        if c == 27 {
+            // ESC [ ... and a letter
+            if i + 1 < said.len() && said[i + 1].to_u32() == 91 {
+                i += 2
+                while i < said.len() && !(said[i].to_u32() >= 64 && said[i].to_u32() <= 126) { i += 1 }
+            }
+        } else if c == 10 || c == 13 {
+            out.push(10u8)
+        } else if c >= 32 {
+            out.push(said[i])
+        }
+        i += 1
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// The first `count` digits of `text`; none when it does not begin with them.
+fn number(text: str, count: u64) -> Option<str> {
+    if text.len() < count { return .None }
+    let head: str = text[0..count].clone()
+    if digits(head) { .Some(head) } else { .None }
+}
+
+/// What the line `line` tells. `whole`: it has ended. A question stands with no end of line after it.
+fn told(line: str, whole: bool) -> Option<Heard> {
+    // a device's name stands in these, and may hold anything
+    if line.starts_with("[NEW]") || line.starts_with("[CHG]") || line.starts_with("[DEL]") { return .None }
+    let at: u64 = line.find("[agent] ") ?? line.len()
+    if at < line.len() {
+        let rest: str = line[at + 8..line.len()].clone()
+        if rest.starts_with("Confirm passkey ") && rest.len() >= 22 && rest[22..rest.len()].starts_with(" (yes/no)") {
+            if number(rest[16..rest.len()].clone(), 6) is .Some(n) { return .Some(Heard { told: .Confirm, text: n }) }
+        }
+        if rest.starts_with("Enter PIN code:") { return .Some(Heard { told: .Pin }) }
+        if rest.starts_with("Enter passkey (number in 0-999999):") { return .Some(Heard { told: .Passkey }) }
+        if (rest.starts_with("Accept pairing (yes/no)") || rest.starts_with("Authorize service ")) && rest.contains("(yes/no)") {
+            return .Some(Heard { told: .Unasked, text: std.text.trim(rest).clone() })
+        }
+        if whole && rest.starts_with("Passkey: ") {
+            if number(rest[9..rest.len()].clone(), 6) is .Some(n) { return .Some(Heard { told: .Show, text: n }) }
+        }
+        if whole && rest.starts_with("PIN code: ") {
+            let pin: str = std.text.trim(rest[10..rest.len()].clone()).clone()
+            if valid_code(.Pin, pin) { return .Some(Heard { told: .Show, text: pin }) }
+        }
+        return .None
+    }
+    if !whole { return .None }
+    if line.starts_with("Pairing successful") { return .Some(Heard { told: .Paired }) }
+    if line.starts_with("Device ") && line.contains(" is already paired") { return .Some(Heard { told: .Paired }) }
+    if line.starts_with("Device ") && line.ends_with(" not available") { return .Some(Heard { told: .Gone }) }
+    if line.starts_with("Failed to pair") {
+        let name: str = if line.len() > 16 { std.text.trim(line[16..line.len()].clone()).clone() } else { "" }
+        return .Some(Heard { told: .Failed, text: name })
+    }
+    if line.starts_with("Request canceled") { return .Some(Heard { told: .Cancelled }) }
+    .None
+}
+
+/// All a session has told, in the order told; `said` is the whole of what it has said so far.
+pub fn heard(said: [u8]) -> Vec<Heard> {
+    let lines = std.text.split(plain(said), "\n")
+    let out: Vec<Heard> = []
+    for i in 0..lines.len() {
+        let line: str = std.text.trim(lines[i]).clone()
+        if told(line, i + 1 < lines.len()) is .Some(h) { out.push(move h) }
+    }
+    out
+}
+
+/// Whether `code` may go to a session: a passkey is up to six digits, a PIN up to 16 letters and digits. So nothing
+/// typed can be a command of its own.
+pub fn valid_code(kind: Told, code: str) -> bool {
+    if code.is_empty() || code.len() > if kind == .Passkey { 6u64 } else { 16u64 } { return false }
+    for i in 0..code.len() {
+        let c = code.byte(i).to_u32()
+        let digit = c >= 48 && c <= 57
+        let letter = (c >= 65 && c <= 90) || (c >= 97 && c <= 122)
+        if !digit && !(kind == .Pin && letter) { return false }
+    }
+    true
+}
+
+/// Six digits in two threes, as they are read out; another code as it is.
+pub fn spaced(code: str) -> str {
+    if code.len() == 6 && digits(code) { "${code[0..3]} ${code[3..6]}" } else { code.clone() }
+}
+
+/// Why a pairing failed, in our words; `error`: BlueZ's name of it.
+pub fn refusal(error: str) -> str {
+    if error.ends_with("AuthenticationFailed") { return "The code was not accepted" }
+    if error.ends_with("AuthenticationCanceled") { return "Pairing was cancelled" }
+    if error.ends_with("AuthenticationRejected") { return "The device refused to pair" }
+    if error.ends_with("AuthenticationTimeout") || error.ends_with("ConnectionAttemptFailed") { return "No answer: is it still waiting to be paired?" }
+    "It could not be paired"
 }
 
 // ---- what went wrong ----

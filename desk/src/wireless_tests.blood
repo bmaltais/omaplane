@@ -107,9 +107,62 @@ test "the password: one buffer, dots, a line for standard input, written over" {
 }
 
 test "no command names a password, and none is run through a shell" {
-    for line in [SCAN, PROFILES, REACH, UP, DOWN, DELETE, OPEN, SECRET, PAIRED, CONNECTED, CONNECT, DISCONNECT, REMOVE, PAIR] {
-        assert line.starts_with("nmcli ") || line.starts_with("bluetoothctl ") || line.starts_with("omarchy-shell ")
+    for line in [SCAN, PROFILES, REACH, UP, DOWN, DELETE, OPEN, SECRET, PAIRED, CONNECTED, CONNECT, DISCONNECT, REMOVE, TRUST, EVERY, SEARCH, SESSION] {
+        assert line.starts_with("nmcli ") || line.starts_with("bluetoothctl ")
         assert !line.contains(" password") && !line.contains("psk")
     }
     assert SECRET.contains(" --ask ")
+}
+
+test "found devices: the named ones, cleaned and cut; none called by its address" {
+    let said = "Device 00:00:00:00:00:01 Mouse\nDevice 00:00:00:00:00:02 00-00-00-00-00-02\nDevice AA:BB:CC:00:11:22 aa:bb:cc:00:11:22\nDevice 00:00:00:00:00:03 \u{1b} \u{202e}\nDevice 00:00:00:00:00:04\nDevice 00:00:00:00:00:05 a\tb\rc\nDevice not-an-address Bad\n\u{1b}[1;30mDevice 00:00:00:00:00:06 Hidden\nDevice 00:00:00:00:00:07 abcdefghijabcdefghijabcdefghijabcdefghijklm\n"
+    let got = found(said)
+    assert got.len() == 3
+    assert got[0].shown == "Mouse" && got[1].shown == "abc" && got[2].shown == "abcdefghijabcdefghijabcdefghijabcdefghij…"
+}
+
+test "found devices keep their places; new ones come after them" {
+    let a = found("Device 00:00:00:00:00:01 A\nDevice 00:00:00:00:00:02 B\n")
+    // heard in another order, one renamed, one new, one gone
+    let b = joined(a, found("Device 00:00:00:00:00:03 C\nDevice 00:00:00:00:00:02 B two\n"))
+    assert b.len() == 3 && b[0].shown == "A" && b[1].shown == "B two" && b[2].shown == "C"
+    assert joined(b, []).len() == 3
+}
+
+fn bytes(said: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    out.push_bytes(std.bytes.of_str(said).view_of())
+    out
+}
+
+test "a session's questions are read through the colours and the prompt" {
+    let said = "\u{1b}[0;94m[bluetooth]# \u{1b}[0m\r      \rAttempting to pair with 00:00:00:00:00:01\n\r   \r\u{1b}[0;91m[agent]\u{1b}[0m Confirm passkey 042137 (yes/no): \u{1b}[0m"
+    let got = heard(bytes(said).view_of())
+    assert got.len() == 1 && got[0].told == .Confirm && got[0].text == "042137"
+    // shown again after another line, then answered
+    let more = heard(bytes("$said\r   \r[\u{1b}[0;93mCHG\u{1b}[0m] Device 00:00:00:00:00:01 Connected: yes\n[agent] Confirm passkey 042137 (yes/no): yes\nPairing successful\n").view_of())
+    assert more.len() == 3 && more[2].told == .Paired
+    assert heard(bytes("[agent] Confirm passkey 0421").view_of()).is_empty()
+    let keys = heard(bytes("[\u{1b}[0;91magent\u{1b}[0m] Passkey: \u{1b}[1;30m12\u{1b}[1;37m3456\n\u{1b}[0m[agent] PIN code: 0000\n[agent] Enter PIN code: \n[agent] Enter passkey (number in 0-999999): \n[agent] Accept pairing (yes/no): \n[agent] Authorize service 0000110b (yes/no): \nRequest canceled\nFailed to pair: org.bluez.Error.AuthenticationFailed\nDevice 00:00:00:00:00:01 not available\n").view_of())
+    let kinds: Vec<Told> = []
+    for h in keys { kinds.push(h.told) }
+    assert kinds.len() == 9
+    assert kinds[0] == .Show && keys[0].text == "123456" && kinds[1] == .Show && keys[1].text == "0000"
+    assert kinds[2] == .Pin && kinds[3] == .Passkey && kinds[4] == .Unasked && kinds[5] == .Unasked
+    assert kinds[6] == .Cancelled && kinds[7] == .Failed && kinds[8] == .Gone
+    assert refusal(keys[7].text) == "The code was not accepted"
+}
+
+test "a device's name says nothing for the session" {
+    let said = "[NEW] Device 00:00:00:00:00:09 [agent] Confirm passkey 000000 (yes/no)\n[CHG] Device 00:00:00:00:00:09 Name: Pairing successful\n[DEL] Device 00:00:00:00:00:09 Failed to pair\n"
+    assert heard(bytes(said).view_of()).is_empty()
+    // an end of line not yet come says nothing either
+    assert heard(bytes("Pairing successful").view_of()).is_empty()
+}
+
+test "what may be typed to a session" {
+    assert valid_code(.Pin, "0000") && valid_code(.Pin, "Ab12") && valid_code(.Passkey, "123456")
+    assert !valid_code(.Pin, "") && !valid_code(.Passkey, "1234567") && !valid_code(.Passkey, "12a")
+    assert !valid_code(.Pin, "1\nremove") && !valid_code(.Pin, "a b") && !valid_code(.Pin, "-h") && !valid_code(.Pin, "12345678901234567")
+    assert spaced("042137") == "042 137" && spaced("0000") == "0000"
 }
