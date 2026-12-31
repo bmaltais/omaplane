@@ -667,7 +667,8 @@ use has its tick.
 The way there takes 470 ms and the way back 560 ms (measured on macOS 26), slower or faster with the movement speed,
 at once with reduced motion. A look may say its own times (`[window] stow_ms`, `stow_back_ms`; Skylight 200 and 180
 ms) and that a window goes solid, never as a genie (`stow_plain`, as Skylight does, whatever the setting below says).
-**Minimise windows using** (`app.minimise_effect`): Genie, as shipped, or Scale. The
+**Minimise windows using** (`app.minimise_effect`): As the look, as shipped, Genie or Scale. As the look is Genie but where the look
+shrinks plainly (`[window] stow_plain = 1`, Skylight). The
 genie's shape is a table of where the window's edges were about every 45 ms in a recording of one window over the
 dock below it; the window is cut into 32 rows. With a bar that is not below the window it is Scale.
 
