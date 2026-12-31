@@ -896,7 +896,7 @@ action `settings [PAGE]` (`--do "settings desktop"`). It is a window of the desk
 moved by its bar, stacked over and under others, has its key in the dock, is closed by its × or `Ctrl+W`, is gone to
 when opened again, and is not opened again at the next start. Switches, sliders, accent dots and lists change the
 desk at once; `Ctrl+Z` takes a change back, a whole drag as one. The wheel goes by whole rows. Not there yet:
-moving about it by keys, Omarchy's own settings; a page's `tint` and `side_shade` are read and not drawn.
+moving about it by keys, Omarchy's own settings; a page's `tint` is read and not drawn.
 
 **Searching in it.** The field at the top of the column takes the typing after a click or `Ctrl+F`. While something
 is typed, the column holds only the pages with a hit and the content shows the rows found, under each page's name;
@@ -925,7 +925,7 @@ and they are taken up while the desk runs.
 
 | Section | Says |
 |---|---|
-| `[window]` | sizes in points, plain numbers (`box_shade` over 0: the column and boxes are thin flat plates, 0: thicker ones with the look's edge): `wide tall side side_inset side_radius side_shade side_row side_pill side_sign side_gap search search_radius margin header box_radius box_shade box_gap row row_more row_gap line_inset size size_small size_title mark` (`../looks/settings/plain.toml` says what each is). The search field is `search` high (28) with a corner of `search_radius` (8; Glass 14, as the Mac's field, which is about 195 x 28 points and all but round at its ends), its text 30 px in |
+| `[window]` | sizes in points, plain numbers (`box_shade` over 0: the column and boxes are thin flat plates, shaded with this share of the ink, the column with `side_shade`; 0: thicker ones with the look's edge): `wide tall side side_inset side_radius side_shade side_row side_pill side_sign side_gap search search_radius margin header box_radius box_shade box_gap row row_more row_gap line_inset size size_small size_title mark` (`../looks/settings/plain.toml` says what each is). The search field is `search` high (28) with a corner of `search_radius` (8; Glass 14, as the Mac's field, which is about 195 x 28 points and all but round at its ends), its text 30 px in |
 | `[signs]` | `name = x y x y ... \| x y ...`: lines in a box of 32 |
 | `[page.NAME]` | `title`, `sign`, `tint = "#rrggbb"`, `words` (more for the search), `group` (the column goes by it, with a gap between two) |
 | `[NAME.BOX]` | a box on that page: `title`, `note`, and every other line a row |
