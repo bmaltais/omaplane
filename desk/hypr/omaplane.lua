@@ -3,7 +3,7 @@
 -- key is handed to it (../src/super_keys.blood), else it does what Omarchy's does.
 --
 -- Load it with one line at the end of ~/.config/hypr/bindings.lua, and delete the line to undo it:
---   pcall(dofile, "/usr/share/omaplane/hypr/omaplane.lua")   (or this file, where you have it)
+--   pcall(dofile, os.getenv("HOME") .. "/.local/share/omaplane-app/hypr/omaplane.lua")   (or this file, where you have it)
 --
 -- A key you bound to something of your own keeps that only if you say so before the line, with a command, a
 -- function or a dispatcher; false leaves the key alone altogether (omaplane then does not get it):

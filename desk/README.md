@@ -141,10 +141,10 @@ one line at the end of `~/.config/hypr/bindings.lua`, in place of the block `oma
 one (it binds `Super+Space` too):
 
 ```lua
-pcall(dofile, "/usr/share/omaplane/hypr/omaplane.lua")   -- installed; from source: desk/hypr/omaplane.lua in your copy
+pcall(dofile, os.getenv("HOME") .. "/.local/share/omaplane-app/hypr/omaplane.lua")   -- installed; from source: desk/hypr/omaplane.lua in your copy
 ```
 
-To undo it, delete the line. A key you bound to a command of your own does Omarchy's thing again unless you say
+`../install.sh keys` adds that line and `../install.sh no-keys` takes it away. A key you bound to a command of your own does Omarchy's thing again unless you say
 what it is to do elsewhere, before that line; `false` leaves the key alone, so omaplane does not get it:
 
 ```lua
@@ -740,7 +740,7 @@ this plane: keys, pointer, resizing and menus as for any other; its bar says the
 a desktop id or a command line of that computer. HOST is what `ssh` calls it (a name, or `user@name`), and
 `ssh HOST` must work without asking for anything (a key, an agent). There must be an omaplane there of the same
 version of the link: a published one (`tools/publish.sh`'s folder, `~/.local/share/omaplane-latest`), else the
-installed package's `omaplane`; no screen or session is needed there.
+installed one (`~/.local/share/omaplane-app`, or the package's `omaplane`); no screen or session is needed there.
 
 ssh runs `omaplane --far` there: no window and no card, only our host and the app. The two talk over ssh's input
 and output (`../host/src/far_words.blood`): pictures as the box that differs from what the desk has, made small without
@@ -1278,11 +1278,24 @@ bar: the action `open launcher`, which that bar's Start key does. A look without
   costs nothing.
 - The file is a bar's: `[bar]` is the pane (`wide`, `tall`, `margin`, the heights of `head`, `foot`, `field`,
   `heading`, the sizes, the colours by day and night). `piece = grid` (`list = pinned`) and `piece = index`
-  (`list = all`, by letter) are its sections, `piece = key` a key of the foot (`at = start` or `end`) with `click` or
+  (`list = all`) are its sections, `piece = key` a key of the foot (`at = start` or `end`) with `click` or
   a `menu`. `{restart}` and `{quit}` in a menu are the desk's own two ways out; a look's file can name no other
   command.
-- The field has the keyboard at once. With something typed, the body shows the search's rows. The arrows and Enter
-  work in both; Esc, the Start key or a press beside closes it.
+- All apps are shown as the View key beside "All" says, one of three, the person's choice kept by look
+  (`launcher.view` in the state folder; `view` of the file until then). **Category** (Skylight): a tile for each
+  category with up to four of its apps' pictures (more: three, and the next four small); a press opens it, the back
+  key or `Esc` returns. The categories come from the desktop entries' `Categories` (`category_of` in
+  `src/start_lay.blood`); one with fewer than `least` apps is gathered in "Other", which stands last, after the
+  others by their size. **Grid**: every app in cells, by name. **List**: by letter.
+- While it is up the bar's key that opened it keeps its plate. Its field shows no caret over the placeholder.
+- With something typed (`found = yes`, `src/start_found.blood`) the foot goes and the body shows tabs (All, Apps,
+  Settings); at the left the best match large over the groups Apps, Settings and Actions; at the right the chosen
+  one's picture, name and kind over what can be done with it (Open, the app's own actions, pin to Start and to the
+  taskbar; a switch's Turn on or off, Open in Settings). A result that is no app has a sign, never a letter tile;
+  `inner = no` leaves out the settings of single parts of the look ("Alerts: Corner"). `Right` at the end of the
+  letters goes into the actions, `Left` or `Esc` back. With `found = no` the body shows the search's plain rows.
+- The field has the keyboard at once. The arrows and Enter work with nothing typed and with
+  something; Esc, the Start key or a press beside closes it.
 - A right click on an app opens a small menu: open, pin to the pane, pin to the taskbar. The pinned apps begin as
   the dock's kept ones; once changed or dragged into another order they are the person's own list
   (`launcher` beside the dock's, in the state folder).
@@ -2218,7 +2231,7 @@ machines `startdgx` knows, and the paid subscriptions, as one piece that folds (
   Only as a tab of the top edge; placed elsewhere it is the plate it was.
 
 A dot on the chip and on a card says that something runs. It is a face over Omarchy's own commands and no more
-(`omarchy-local-ai status`, `omarchy models start|stop`, `startdgx hosts|status|start|stop`), each in a process of
+(`omarchy-local-ai status`, `omarchy models start|stop`, `startdgx hosts|status|start|stop`, and the agents' commands below), each in a process of
 its own that the desk never waits for. There is a tab only where they are found (`src/models_run.blood`), or
 Omarchy's usage records (below). Open, every machine is asked every 5 seconds; closed, this computer at the start
 and every 5 minutes, and no other; hidden by `models.show`, nothing. A read is given up after 20 s ("Does not
@@ -2227,15 +2240,36 @@ start models. A start or stop under way goes on when you quit, but where Start a
 its command with it. `OMAPLANE_MODELS=0` leaves it all out, as the hidden sessions do; `tools/models-tab.sh` checks
 the tab against made-up commands, the real ones hidden and without a network.
 
-The section **Subscriptions** shows the paid ones as Omarchy's agents panel does, and only shows them: each
+The section **Subscriptions** shows the paid ones as Omarchy's agents panel does: each
 one's name and plan, and for each limit window a meter, how much is used and how long until it resets. From 80 %
 used the meter and the figure take the look's accent. A prepaid balance has its own line, several accounts each
 their lines (by the account's name, never its address), kept figures say how old they are, and a lapsed sign-in
-says **Sign in again**; signing in and switching stay in Omarchy. The figures are Omarchy's records
+has a **Sign in again** key. The figures are Omarchy's records
 (`~/.local/state/omarchy/agents/usage`, or under `XDG_STATE_HOME`; `src/usage.blood`), read every 5 seconds while
 the tab is open. When it opens and the newest is older than 5 minutes, `omarchy-agent-usage-update` runs once, given
 up after 2 minutes. Without that folder there is no such section; with it and no tools for local models, the tab
 shows the subscriptions alone.
+
+**Agents**, where `omarchy-agent-account-add` is found (`src/agents.blood`, `src/agents_run.blood`):
+
+- **`+`** in the head (or the `+` key) lists what can be added, subscriptions and pay as you go, as
+  `omarchy-agent-account-add --check` says them, each as a first sign-in or a further account. With nobody signed
+  in, the pane opens on this list.
+- A choice runs `omarchy-agent-account-add --events` by itself and the pane follows it: its words, a code to
+  confirm, a field for a pasted code or API key (Ctrl+V), **Open page** (https only, by `xdg-open`) and **Stop**.
+  For a sign-in to another account than the browser's own the key is **Copy link**, to open in a private window.
+  `Esc` stops and goes back; a sign-in that has not ended 3 s after it was asked to is killed. What is pasted goes to the command's standard input and nowhere else; the field shows
+  dots and is written over once sent, stopped or left.
+- A press on a subscription's line shows its keys: **Open** (`omarchy-agent` in a terminal window), **Default**
+  (`omarchy-default-agent --select`, the account taken into use too), **Use**, **Rename**, **Add** (a further
+  account, named first) and **Forget**, which asks before `omarchy-agent-account-remove`. The default agent's line
+  has a dot; the pane's foot names it. A command that fails says why at the top of the pane.
+- Which command codes on which subscription, and the agents' names, are omaplane's own (after Omarchy's panel);
+  addresses are never shown.
+
+The look of the lines is the look's file: `list_title`, `list_weight`, `list_head`, `list_group` (the cards that
+group rows), `list_word`, `list_meter` and `list_switches` in `bars/skylight-models.toml`; a look without such a
+file takes them from its Control Centre's (`bars/glass-control.toml`).
 
 **Arranging**, by hand:
 

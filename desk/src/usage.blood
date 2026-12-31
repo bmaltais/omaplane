@@ -23,6 +23,10 @@ pub struct Balance { left: f64, funded: f64, currency: str }
 pub struct Sub {
     name: str
     plan: str
+    /// The record it is of, and of which of its accounts ("": it has one); whether that one is in use.
+    provider: str = ""
+    account: str = ""
+    active: bool = true
     windows: Vec<Window> = []
     balance: Option<Balance> = .None
     /// The figures are kept from a check at `fetched` (s; 0: unknown).
@@ -145,7 +149,7 @@ pub fn read(text: str, file: str, now: i64) -> Option<Record> {
     if accounts.len() < 2 {
         let s = Sub {
             name: desk.panel.cut(name, NAME_CHARS), plan: plan_said(desk.models.text_of(doc, "tierLabel")), windows: windows(doc, now), balance: balance(doc)
-            stale: flag(doc, "limitsStale"), fetched: seconds(doc, "limitsFetchedAt"), lapsed: lapsed(doc)
+            stale: flag(doc, "limitsStale"), fetched: seconds(doc, "limitsFetchedAt"), lapsed: lapsed(doc), provider: file.clone()
         }
         if something(s) { out.subs.push(move s) }
         return .Some(move out)
@@ -158,11 +162,24 @@ pub fn read(text: str, file: str, now: i64) -> Option<Record> {
         let s = Sub {
             name: desk.panel.cut("$name · $called", NAME_CHARS), plan: plan_said(desk.models.text_of(a, "plan")), windows: windows(a, now)
             stale: flag(a, "stale"), fetched: seconds(a, "fetchedAt"), lapsed: lapsed(a)
+            provider: file.clone(), account: desk.models.text_of(a, "id"), active: flag(a, "active")
         }
         // an account that is there was signed in once, so a lapsed one says so
         if something(s) || s.lapsed { out.subs.push(move s) }
     }
     .Some(move out)
+}
+
+/// The accounts of a record that has several: each one's id, whether it is in use and whether it is the first.
+pub fn accounts(text: str) -> Vec<(str, bool, bool)> {
+    let out: Vec<(str, bool, bool)> = []
+    let .Some(bytes) = desk.models.document(text) else { return move out }
+    let doc = std.json.Cursor.new(bytes.view_of())
+    for a in items(doc, "accounts", MOST_ACCOUNTS) {
+        let id = desk.models.text_of(a, "id")
+        if desk.agents.safe(id) { out.push((id, flag(a, "active"), flag(a, "primary"))) }
+    }
+    move out
 }
 
 /// A time to go, at least a minute: "3 d 4 h", "2 h 10 min", "5 min".
@@ -191,7 +208,7 @@ fn meter(name: str, full: f64, figure: str, left: str) -> desk.panel.Line {
 }
 
 fn note(s: Sub, now: i64) -> str {
-    if s.lapsed { return "Sign in again" }
+    if s.lapsed { return if desk.agents.renews(s.provider) { "" } else { "Sign in again" } }
     if !s.stale { return "" }
     if s.fetched <= 0 || s.fetched > now - 60 { return "Not up to date" }
     "Figures from ${until(now - s.fetched)} ago"
@@ -214,7 +231,9 @@ pub fn lines(records: [Record], now: i64) -> Vec<desk.panel.Line> {
     let out: Vec<desk.panel.Line> = []
     for r in 0..records.len() {
         for i in 0..records[r].subs.len() {
-            out.push(.Sub { name: records[r].subs[i].name.clone(), plan: records[r].subs[i].plan.clone() })
+            // a line's name for the keys and for what is done with it: the record and the account
+            let it: str = "${records[r].subs[i].provider} ${records[r].subs[i].account}"
+            out.push(.Sub { id: "sub $it", name: records[r].subs[i].name.clone(), plan: records[r].subs[i].plan.clone(), star: false })
             for w in records[r].subs[i].windows {
                 let left: str = if w.resets is .Some(at) { until(at - now) } else { "" }
                 out.push(meter(w.name, w.full, "${std.f64.round(w.full * 100.0).to_i64()} %", left))
@@ -230,6 +249,9 @@ pub fn lines(records: [Record], now: i64) -> Vec<desk.panel.Line> {
             }
             let says = note(records[r].subs[i], now)
             if !says.is_empty() { out.push(.Note { text: says }) }
+            if records[r].subs[i].lapsed && desk.agents.renews(records[r].subs[i].provider) {
+                out.push(.Keys { id: "again $it", words: ["Sign in again"], acts: ["reauth $it"] })
+            }
         }
     }
     if out.is_empty() { return move out }

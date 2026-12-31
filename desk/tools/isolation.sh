@@ -37,8 +37,8 @@ picture() {
 # the look `$1` started, against the desk from the file `$3` with the look then picked, both with what else is asked
 # done first. A minute that turns between the two pictures moves the clock: both are taken again, once
 as_started() { # look, what, file, more
-  local look=$1 name=$1-$2 try
-  for try in 1 2; do
+  local look=$1 name=$1-$2
+  for _ in 1 2; do
     picture "look = $look\n" "$name-fresh" "${@:4}"
     picture "$3" "$name" "${@:4}" --do "look $look"
     cmp -s "$dir/$name-fresh.png" "$dir/$name.png" && return 0
@@ -95,7 +95,12 @@ old_file() {
   ! grep -qE '^(dock\.|app\.accent|app\.flat)' "$conf" || fail "a general line stays: $(cat "$conf")"
   # what was chosen is seen in its look as before, and in no other
   picture 'look = Glass\nlook.Glass.dock.size = 96\nlook.Glass.app.accent = emerald\nlook.Glass.app.flat = Off\n' new
-  cmp -s "$dir/old.png" "$dir/new.png" || fail "the look of a file of before is not as it was"
+  # a minute that turned between them moved the clock: both again, once
+  if ! cmp -s "$dir/old.png" "$dir/new.png"; then
+    picture "$old" old
+    picture 'look = Glass\nlook.Glass.dock.size = 96\nlook.Glass.app.accent = emerald\nlook.Glass.app.flat = Off\n' new
+    cmp -s "$dir/old.png" "$dir/new.png" || fail "the look of a file of before is not as it was"
+  fi
   as_started Skylight after-old "$old"
   as_started Moulded after-old "$old"
 }
