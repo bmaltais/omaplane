@@ -125,6 +125,7 @@ fn Page.settings_omarchy(p: Page) -> Vec<desk.settings_page.ShownRow> {
 fn Page.settings_watch(mut p: Page) needs { std.sys.Fs } {
     if !p.plane.is_settings(p.plane.settings_win.id) {
         p.system_hides("settings")
+        p.wireless_shows(PagesShown {})
         return
     }
     p.settings_walls_read()
@@ -147,8 +148,16 @@ fn Page.settings_line(p: Page) -> str {
         }
         if p.v.scene.middle((i + 1).to_u32(), w, h, p.v.camera.at) is .Some(at) { out.push(" [$name ${at.0.to_i32()},${at.1.to_i32()}]") }
     }
-    for r in p.settings_omarchy() {
-        if shown.contains(r.id) {
+    let rows = p.settings_omarchy()
+    for r in p.settings_networks() { rows.push(r.clone()) }
+    for r in p.settings_devices() { rows.push(r.clone()) }
+    for r in rows {
+        // a password's row says nothing, not even how long it is
+        if r.way == .Secret {
+            out.push(" {${r.id} secret}")
+        } else if r.way == .Net {
+            out.push(" {${r.id} net value ${kit.range.number(r.value)}${if r.lock { " lock" } else { "" }} says <${r.label}> under <${r.under}>}")
+        } else if shown.contains(r.id) {
             out.push(" {${r.id} ${r.way.word()} value ${kit.range.number(r.value)} says <${r.says}> under <${r.under}>${if r.dim { " dim" } else { "" }}}")
         }
     }
@@ -163,6 +172,8 @@ fn Page.settings_shown(p: Page) -> (kit.pages.Pages, Vec<desk.settings_page.Show
     let system = p.settings_omarchy()
     for row in p.settings_sound() { system.push(row.clone()) }
     for row in p.settings_walls() { system.push(row.clone()) }
+    for row in p.settings_networks() { system.push(row.clone()) }
+    for row in p.settings_devices() { system.push(row.clone()) }
     let shown = desk.settings_page.shown(pages, p.settings, system.view_of(), mut said)
     (pages, shown)
 }
@@ -245,6 +256,11 @@ fn Page.settings_parts(mut p: Page, at: [f32; 2], tall: f32) {
     let ours: Vec<u64> = []
     for b in page.boxes { for r in b.rows { if desk.omarchy.find(r.id) is .Some(k) { ours.push(k) } } }
     p.system_shows("settings", at_page, move ours)
+    // the networks and the devices are asked for when their page is shown; a search is none
+    if !searching {
+        let wifi = page.boxes.any({ b => b.rows.any({ r => r.id.starts_with("wifi.") }) })
+        p.wireless_shows(PagesShown { wifi, bluetooth: page.boxes.any({ b => b.rows.any({ r => r.id.starts_with("bluetooth.") }) }) })
+    }
     p.plane.settings_win.heard = if page.boxes.any({ b => b.rows.any({ r => r.id.starts_with("mixer.") }) }) { p.settings_heard() } else { "" }
     let laid = desk.settings_page.laid_out(z, column, page, (if z.switch_w > 0.0 { z.switch_w } else { p.look.parts.switch_w }, if z.switch_h > 0.0 { z.switch_h } else { p.look.parts.switch_h }))
     let made: Vec<desk.scene.Part> = []
@@ -404,7 +420,7 @@ fn Page.settings_parts(mut p: Page, at: [f32; 2], tall: f32) {
                     let one = b.rows[i].choices[c]
                     stops.push(Stop { name: "set:wall:$c", column: false, top: one.y, bottom: one.y + one.h + z.row_more })
                 }
-            } else {
+            } else if row.way != .Secret {
                 stops.push(Stop { name: stop_name(row), column: false, top: r.y, bottom: r.y + r.h })
             }
         }
@@ -444,10 +460,11 @@ fn Page.settings_parts(mut p: Page, at: [f32; 2], tall: f32) {
                 }
                 // under the controls in pointing: a right click anywhere on a changed row puts it back, a click
                 // anywhere on a link's row goes where it says, and one on a device takes it
-                if row.changed || row.way == .Link || row.way == .Pick {
-                    let name: str = if row.way == .Link { "set:link:${row.id}" } else if row.way == .Pick { "set:pick:${row.id}" } else { "set:row:${row.id}" }
+                if row.changed || row.way == .Link || row.way == .Pick || row.way == .Net {
+                    let name: str = if row.way == .Link { "set:link:${row.id}" } else if row.way == .Pick { "set:pick:${row.id}" } else if row.way == .Net { "set:net:${row.id}" } else { "set:row:${row.id}" }
                     let all = piece(desk.scene.SET_HIT, name, moved(r.rect, at, up), face, "")
-                    all.rank = if row.way == .Pick { 0u32 } else { 1u32 }
+                    all.rank = if row.way == .Pick || row.way == .Net { 0u32 } else { 1u32 }
+                    all.cut = cut
                     made.push(move all)
                 }
                 if i > 0 {
@@ -503,6 +520,46 @@ fn Page.settings_parts(mut p: Page, at: [f32; 2], tall: f32) {
                         dot.fixed = if c.to_f32() == row.value { 1.0 } else { 0.0 }
                         dot.rank = 0
                         made.push(move dot)
+                    }
+                } else if row.way == .Themes {
+                    for c in 0..r.choices.len() {
+                        let cell = r.choices[c]
+                        let mini = piece(desk.scene.SET_MINI, "set:${row.id}=$c", moved(cell, at, up), face, row.choices[c])
+                        mini.fixed = if c.to_f32() == row.value { 1.0 } else { 0.0 }
+                        mini.bar = moved(engine.geom.rect(cell.x - 6.0, cell.y + cell.h + 5.0, cell.w + 12.0, z.row_more), at, up)
+                        mini.size = z.size_small
+                        // the second choice is the night's
+                        let dark = c == 1
+                        let paper = if dark { z.ground_night } else { z.ground }
+                        let column = if dark { z.side_night } else { z.side_fill }
+                        mini.colour = paper.to_u32()
+                        mini.at = [column, if dark { 1.0 } else { 0.0 }]
+                        mini.rank = 0
+                        made.push(move mini)
+                    }
+                } else if row.way == .Net || row.way == .Secret {
+                    if row.way == .Net {
+                        let signs = piece(desk.scene.SET_NET, "set:signs:${row.id}", control, face, "")
+                        signs.at = [row.value, if row.lock { 1.0 } else { 0.0 }]
+                        made.push(move signs)
+                    } else {
+                        let field = piece(desk.scene.SET_SECRET, "set:secret", control, face, row.says)
+                        field.other = "Password"
+                        field.size = z.size
+                        field.extra = std.f32.min(z.side_pill, control.h * 0.5)
+                        field.fixed = if row.dim { 0.0 } else { 1.0 }
+                        field.rank = 0
+                        made.push(move field)
+                    }
+                    for c in 0..r.choices.len() {
+                        let key = piece(desk.scene.SET_KEY, "set:do:$c:${row.id}", moved(r.choices[c], at, up), face, row.choices[c])
+                        key.size = z.size_small + 1.0
+                        key.extra = z.side_pill
+                        key.fixed = 1.0
+                        // Join waits for a password that is long enough
+                        if row.way == .Secret && c == 1 && row.value == 0.0 { key.at = [1.0, 0.0] }
+                        key.rank = 0
+                        made.push(move key)
                     }
                 } else if row.way == .Key {
                     let key = piece(desk.scene.SET_KEY, "set:key:${row.id}", control, face, row.says)
@@ -574,7 +631,7 @@ fn Page.settings_parts(mut p: Page, at: [f32; 2], tall: f32) {
 
 /// What the keys call a row.
 fn stop_name(row: desk.settings_page.ShownRow) -> str {
-    if row.way == .Link { "set:link:${row.id}" } else if row.way == .Pick { "set:pick:${row.id}" } else if row.way == .Key { "set:key:${row.id}" } else if row.way == .Dots { "set:dots:${row.id}" } else { "set:${row.id}" }
+    if row.way == .Net { "set:net:${row.id}" } else if row.way == .Link { "set:link:${row.id}" } else if row.way == .Pick { "set:pick:${row.id}" } else if row.way == .Key { "set:key:${row.id}" } else if row.way == .Dots { "set:dots:${row.id}" } else { "set:${row.id}" }
 }
 
 /// Whether `r` lies wholly between the two heights.
@@ -652,6 +709,14 @@ fn Page.settings_press(mut p: Page, x: f32, y: f32) needs { host.wire.Wire, host
         p.settings_back(what == "nav:forward")
         return
     }
+    if what.starts_with("net:") {
+        p.settings_net(what[4..what.len()].clone(), -1)
+        return
+    }
+    if what.starts_with("do:") && what.len() > 5 {
+        p.settings_net(what[5..what.len()].clone(), if what.byte(3) == '1' { 1i32 } else { 0i32 })
+        return
+    }
     if what.starts_with("pick:") {
         p.settings_pick(what[5..what.len()].clone())
         return
@@ -678,7 +743,7 @@ fn Page.settings_press(mut p: Page, x: f32, y: f32) needs { host.wire.Wire, host
         return
     }
     if what.starts_with("key:") {
-        p.system_press(what[4..what.len()].clone())
+        if !p.settings_wireless_key(what[4..what.len()].clone()) { p.system_press(what[4..what.len()].clone()) }
         return
     }
     if what == "back" {
@@ -703,7 +768,7 @@ fn Page.settings_press(mut p: Page, x: f32, y: f32) needs { host.wire.Wire, host
         // a sound's drag is one step, as the sound tab's
         if what.starts_with("mixer.") { p.hold(LEFT_HELD) }
         p.settings_slide(x, y)
-    } else if kind == desk.scene.SETTING && p.v.parts[hit.to_u64() - 1].item == desk.scene.SET_DOT {
+    } else if kind == desk.scene.SETTING && (p.v.parts[hit.to_u64() - 1].item == desk.scene.SET_DOT || p.v.parts[hit.to_u64() - 1].item == desk.scene.SET_MINI) {
         let parts = std.text.split(what, "=")
         if parts.len() != 2 { return }
         let to = std.num.parse_f32(parts[1]) catch { std.Malformed { .. } => { return } }
@@ -1098,6 +1163,10 @@ fn Page.settings_use(mut p: Page, name: str, way: i32) needs { host.wire.Wire, h
         }
         return
     }
+    if what.starts_with("net:") {
+        if way == 0 { p.settings_net(what[4..what.len()].clone(), -1) }
+        return
+    }
     for prefix in ["link:page.", "key:", "pick:", "wall:"] {
         if !what.starts_with(prefix) { continue }
         if way != 0 { return }
@@ -1105,7 +1174,7 @@ fn Page.settings_use(mut p: Page, name: str, way: i32) needs { host.wire.Wire, h
         if prefix == "link:page." {
             p.settings_goto(rest)
         } else if prefix == "key:" {
-            p.system_press(rest)
+            if !p.settings_wireless_key(rest) { p.system_press(rest) }
         } else if prefix == "pick:" {
             p.settings_pick(rest)
         } else {
@@ -1130,7 +1199,7 @@ fn Page.settings_use(mut p: Page, name: str, way: i32) needs { host.wire.Wire, h
         } else {
             p.do_(desk.act.call("setting.set").word("id", id).num("value", to))
         }
-    } else if way != 0 && (row.way == .List || row.way == .Dots) {
+    } else if way != 0 && (row.way == .List || row.way == .Dots || row.way == .Themes) {
         if row.choices.is_empty() { return }
         let n = row.choices.len().to_i64()
         let k = ((row.value.to_i64() + way.to_i64() + n) % n).to_u64()

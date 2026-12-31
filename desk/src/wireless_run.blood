@@ -1,0 +1,571 @@
+/// Wi-Fi and Bluetooth at work (wireless_list.blood): the lists of the settings window's two pages, and what a
+/// person does with a row of them. One command at a time, each with a time limit; arguments as a list, no shell;
+/// the programs are where `Page.system_program` found them, so the guard of omarchy_run.blood holds here too.
+///
+/// The networks are asked for when their page comes to be shown, after the radio is switched on, after a change,
+/// and by the page's Refresh: never by a timer, never for another page, never at rest.
+///
+/// What would take the computer's only connection away is asked about first. Nothing here is a step of undo, and
+/// nothing here is an action: no theme, bar or key file can name any of it.
+///
+/// A password is typed into `secret.blood`'s buffer, goes to `nmcli` by its standard input and is written over.
+/// It is in no argument, environment, file, part, line said or error: a part has dots, an error a sentence of ours.
+namespace desk.app
+
+/// What a person asked for.
+@derive(Copy, std.Eq)
+enum WifiDeed { Off, Up, Open, Ask, Secret, Leave, Forget, Connect, Disconnect, Remove }
+
+/// `id`: the UUID, BSSID or device's address it is done with. `name`: the network's or device's, to show.
+struct WifiAct { deed: WifiDeed, id: str = "", name: str = "", row: str = "" }
+
+/// What the command under way is for.
+@derive(Copy, std.Eq)
+enum WifiJob { Profiles, Scan, Rescan, Paired, Connected, Reach, Change, Cleanup, Pair }
+
+/// The password field as it stands: for which network.
+struct Field { bssid: str, ssid: str, shown: str, row: str, wpa_least: u64 = 8, sent: bool = false }
+
+/// Which of the two pages the window shows.
+@derive(Copy)
+struct PagesShown { wifi: bool = false, bluetooth: bool = false }
+
+struct Wireless {
+    /// The pages shown now.
+    wifi: bool = false
+    bluetooth: bool = false
+    networks: Vec<desk.wireless.Network> = []
+    profiles: Vec<desk.wireless.Profile> = []
+    devices: Vec<desk.wireless.Device> = []
+    /// What the paired devices' command said, until the connected ones are read too.
+    paired: str = ""
+    /// The list is to be asked for once the radio is known to be on; one has been read.
+    want: bool = false
+    scanned: bool = false
+    heard_devices: bool = false
+    job: Option<Job> = .None
+    doing: WifiJob = .Profiles
+    queue: Vec<WifiJob> = []
+    /// What waits for the computer's connections to be read, what the question on screen is about, what is to be
+    /// done once the queue comes to it.
+    pending: Option<WifiAct> = .None
+    question: Option<WifiAct> = .None
+    /// A question to be put up at the next turn, and whether saying yes to it takes the computer offline.
+    asked: Option<(WifiAct, bool)> = .None
+    change: Option<WifiAct> = .None
+    field: Option<Field> = .None
+    secret: desk.wireless.Secret = desk.wireless.Secret {}
+    /// The saved connections before a join with a password: one that failed leaves none behind.
+    before: Vec<str> = []
+    joined: str = ""
+    /// The row that something is said under, and what.
+    under: str = ""
+    said: str = ""
+    /// The row a command is at work on.
+    busy: str = ""
+}
+
+/// The radio's switch as it stands (none: not read, or no `nmcli`).
+fn Page.wireless_radio(p: Page) -> Option<f32> {
+    let .Some(k) = desk.omarchy.find(desk.omarchy.WIFI) else { return .None }
+    if !p.system_row_there(k) { return .None }
+    p.system.cells[k].value()
+}
+
+fn Page.wireless_bluetooth_on(p: Page) -> bool {
+    let .Some(k) = desk.omarchy.find(desk.omarchy.BLUETOOTH) else { return false }
+    p.system_row_there(k) && p.system.cells[k].value() == .Some(1.0)
+}
+
+/// The window shows the page of networks, of devices, both or neither. What comes to be shown is asked for anew.
+fn Page.wireless_shows(mut p: Page, shown: PagesShown) {
+    let (wifi, bluetooth): (bool, bool) = (shown.wifi, shown.bluetooth)
+    if wifi != p.wireless.wifi {
+        p.wireless.wifi = wifi
+        p.wireless.want = wifi
+        p.wireless.scanned = false
+        p.wireless.networks.clear()
+        p.wireless.said = ""
+        p.wireless.under = ""
+        p.wireless_field_close()
+    }
+    if bluetooth != p.wireless.bluetooth {
+        p.wireless.bluetooth = bluetooth
+        p.wireless.heard_devices = false
+        p.wireless.devices.clear()
+        p.wireless.said = ""
+        p.wireless.under = ""
+        if bluetooth { p.wireless_queue(.Paired) }
+    }
+}
+
+fn Page.wireless_queue(mut p: Page, what: WifiJob) {
+    if !p.wireless.queue.contains(what) { p.wireless.queue.push(what) }
+}
+
+/// The page's Refresh.
+fn Page.wireless_refresh(mut p: Page) {
+    if !p.wireless.wifi { return }
+    p.wireless.said = ""
+    p.wireless.under = ""
+    p.wireless_queue(.Profiles)
+    p.wireless_queue(.Rescan)
+    p.system_redraw()
+}
+
+/// The password field goes, and what was typed with it. A join that waits for its turn goes too.
+fn Page.wireless_field_close(mut p: Page) {
+    p.wireless.secret.wipe()
+    if p.wireless.field.is_none() { return }
+    p.wireless.field = .None
+    if p.wireless.change is .Some(a) && a.deed == .Secret {
+        p.wireless.change = .None
+        p.wireless.busy = ""
+    }
+    p.system_redraw()
+}
+
+fn Page.wireless_network(p: Page, key: str) -> Option<desk.wireless.Network> {
+    for n in p.wireless.networks { if desk.wireless.key_of(n.bssid) == key { return .Some(n.clone()) } }
+    .None
+}
+
+/// The saved connection of the network `n`: the one in use for the one in use, else one of its name.
+fn Page.wireless_profile(p: Page, n: desk.wireless.Network) -> Option<desk.wireless.Profile> {
+    if n.used { for f in p.wireless.profiles { if f.active { return .Some(f.clone()) } } }
+    for f in p.wireless.profiles { if f.name == n.name { return .Some(f.clone()) } }
+    .None
+}
+
+/// The row `row` (`LIST=KEY`) of a list was pressed, or the key `key` on it (-1: the row itself).
+fn Page.wireless_press(mut p: Page, row: str, key: i32) needs { desk.ffi.Proc, launch.Posix, host.wire.Wire, host.wire.Server } {
+    if p.wireless.change.is_some() || p.wireless.pending.is_some() { return }
+    let parts = std.text.split(row, "=")
+    if parts.len() != 2 { return }
+    let list: str = parts[0].clone()
+    let id: str = std.text.split(parts[1].clone(), "/")[0].clone()
+    p.wireless.said = ""
+    p.wireless.under = ""
+    if list == "bluetooth.devices" {
+        for d in p.wireless.devices.clone() {
+            if desk.wireless.key_of(d.mac) != id { continue }
+            // the row's keys: connect or disconnect, then forget
+            let deed: WifiDeed = if key == 1 { .Remove } else if d.connected { .Disconnect } else { .Connect }
+            let act = WifiAct { deed, id: d.mac.clone(), name: d.shown.clone(), row: row.clone() }
+            if deed == .Remove { p.wireless_ask(act, false) } else { p.wireless_do(act) }
+            return
+        }
+        return
+    }
+    let .Some(n) = p.wireless_network(id) else { return }
+    let known = p.wireless_profile(n)
+    let act = WifiAct { deed: .Up, id: "", name: n.shown.clone(), row: row.clone() }
+    if key >= 0 {
+        // the keys of the one in use are disconnect and forget; of a known one, forget
+        let .Some(f) = known else { return }
+        act.id = f.uuid.clone()
+        act.deed = if n.used && key == 0 { .Leave } else { .Forget }
+    } else if n.used {
+        return
+    } else if known is .Some(f) {
+        act.id = f.uuid.clone()
+    } else if n.enterprise {
+        p.wireless.under = row.clone()
+        p.wireless.said = "It needs more than a password: set it up with NetworkManager's own tools"
+        p.system_redraw()
+        return
+    } else {
+        act.id = n.bssid.clone()
+        act.deed = if n.secured { .Ask } else { .Open }
+    }
+    p.wireless_guard(act)
+}
+
+/// Before what may leave the computer offline, its connections are read.
+fn Page.wireless_guard(mut p: Page, move act: WifiAct) {
+    p.wireless.pending = .Some(move act)
+    p.wireless.queue.retain { x => x != .Reach }
+    p.wireless.queue.push(.Reach)
+    p.system_redraw()
+}
+
+/// Wi-Fi is to be switched off (`Page.system_set`): asked about if it is the only connection. True: taken up.
+fn Page.wireless_off(mut p: Page) -> bool {
+    if p.system_program("nmcli").is_empty() { return false }
+    p.wireless_guard(WifiAct { deed: .Off })
+    true
+}
+
+/// Puts the question up: at the Control Centre when that is open, else at the settings window.
+fn Page.wireless_ask(mut p: Page, move act: WifiAct, offline: bool) needs { host.wire.Wire, host.wire.Server } {
+    if p.v.board { return }
+    let near = engine.geom.rect(p.v.w.to_f32() * 0.5 - 1.0, p.v.h.to_f32() * 0.4, 2.0, 2.0)
+    if p.v.hud.control.up {
+        near = p.control_rect()
+    } else if p.plane.is_settings(p.plane.settings_win.id) {
+        near = p.seen_box(p.plane.settings_win.id)
+    }
+    let lose: str = "Wi-Fi is its only connection. If you reach it from afar, you will lose it."
+    let (question, means, yes): (str, str, str) = match act.deed {
+        .Off => ("This computer would be offline", lose, "Turn Off")
+        .Leave => ("This computer would be offline", lose, "Disconnect")
+        .Forget => ("Forget ${act.name}?", if offline { "This computer would be offline. $lose" } else { "Joining it again needs its password." }, "Forget")
+        .Remove => ("Forget ${act.name}?", "Using it again means pairing it again.", "Forget")
+        _ => ("This computer would be offline", "Joining ${act.name} leaves the network in use, its only connection. If joining fails, you may lose it.", "Join")
+    }
+    p.wireless.question = .Some(move act)
+    p.leave()
+    p.point_nowhere()
+    p.v.seat.hover = 0
+    p.v.front.menu = Menu {}
+    p.put_question(Closing { of: WIRELESS_QUESTION, near, question, means, keep: true, no: "Cancel", yes, wireless: true })
+}
+
+/// Does it, the question being behind.
+fn Page.wireless_do(mut p: Page, move act: WifiAct) {
+    if act.deed == .Off {
+        if desk.omarchy.find(desk.omarchy.WIFI) is .Some(k) { p.system_wish(k, 0.0) }
+        return
+    }
+    if act.deed == .Ask {
+        let .Some(n) = p.wireless_network(desk.wireless.key_of(act.id)) else { return }
+        p.wireless.secret.wipe()
+        // a WPA key is 8 characters at least
+        p.wireless.field = .Some(Field { bssid: n.bssid.clone(), ssid: n.name.clone(), shown: n.shown.clone(), row: act.row.clone(), wpa_least: 8 })
+        p.system_redraw()
+        return
+    }
+    p.wireless.busy = act.row.clone()
+    p.wireless.change = .Some(move act)
+    p.wireless_queue(.Change)
+    p.system_redraw()
+}
+
+/// Whether what is typed can be sent.
+fn Page.wireless_can_join(p: Page) -> bool {
+    if p.wireless.field is .Some(f) { !f.sent && p.wireless.secret.chars() >= f.wpa_least } else { false }
+}
+
+/// Join, with what is typed.
+fn Page.wireless_join(mut p: Page) {
+    if !p.wireless_can_join() || p.wireless.change.is_some() { return }
+    let .Some(f) = p.wireless.field.clone() else { return }
+    let sent = f.clone()
+    sent.sent = true
+    p.wireless.field = .Some(move sent)
+    p.wireless.said = ""
+    p.wireless.under = ""
+    p.wireless_do(WifiAct { deed: .Secret, id: f.bssid.clone(), name: f.shown.clone(), row: f.row.clone() })
+}
+
+/// The keys while the password field is up: every one is the field's, so that nothing typed goes anywhere else.
+/// The logo key's are the desktop's, and close it.
+fn Page.wireless_event(mut p: Page, ev: outside.Event) -> bool {
+    if p.wireless.field.is_none() || ev.kind != outside.KEY { return false }
+    if !p.wireless_field_has_keys() {
+        p.wireless_field_close()
+        return false
+    }
+    if ev.mods & outside.SUPER != 0 {
+        p.wireless_field_close()
+        return false
+    }
+    let sent = if p.wireless.field is .Some(f) { f.sent } else { false }
+    if ev.key == outside.XK_ESCAPE {
+        p.wireless_field_close()
+    } else if sent {
+        return true
+    } else if ev.key == outside.XK_ENTER || ev.key == outside.XK_KEYPAD_ENTER {
+        p.wireless_join()
+    } else if ev.key == outside.XK_BACKSPACE {
+        p.wireless.secret.erase()
+    } else if mods_type(ev.mods) {
+        let _ = p.wireless.secret.push(ev.ch)
+    }
+    p.system_redraw()
+    true
+}
+
+/// No key with Ctrl or Alt types; no clipboard key does anything here.
+fn mods_type(mods: u32) -> bool { mods & (outside.CTRL | outside.ALT) == 0 }
+
+/// The window has the keys and shows the field's page.
+fn Page.wireless_field_has_keys(p: Page) -> bool {
+    let id = p.plane.settings_win.id
+    p.wireless.wifi && p.plane.is_settings(id) && p.keys_app() == id && !p.plane.space.object(id).folded() && !p.plane.space.object(id).parked()
+}
+
+/// Starts `line`, with `more` after it. `fed`: the password goes to its standard input. False: it is not there.
+fn Page.wireless_start(mut p: Page, what: WifiJob, line: str, more: str, longest: u64, fed: bool) -> bool needs { desk.ffi.Proc, launch.Posix } {
+    let argv = desk.omarchy.argv(line)
+    if argv.is_empty() { return false }
+    let program = p.system_program(argv[0])
+    if program.is_empty() {
+        if fed { p.wireless.secret.wipe() }
+        return false
+    }
+    if !more.is_empty() { argv.push(more.clone()) }
+    // its answers in one language, to be told apart
+    let env: Vec<str> = []
+    for v in p.restarting.env { if !v.starts_with("LC_ALL=") && !v.starts_with("LANGUAGE=") { env.push(v.clone()) } }
+    env.push("LC_ALL=C.UTF-8")
+    let started = if fed {
+        let n = p.wireless.secret.line()
+        let job = job_fed(program, move argv, move env, longest, p.wireless.secret.bytes.view_of()[0..n], n)
+        p.wireless.secret.wipe()
+        job
+    } else {
+        job_start(program, move argv, move env, longest, true)
+    }
+    match started {
+        .Ok(job) => {
+            p.wireless.job = .Some(move job)
+            p.wireless.doing = what
+            true
+        }
+        .Err(_) => false
+    }
+}
+
+/// The next of the queue.
+fn Page.wireless_next(mut p: Page) needs { desk.ffi.Proc, launch.Posix } {
+    if p.wireless.queue.is_empty() || p.wireless.job.is_some() { return }
+    let what = p.wireless.queue[0]
+    p.wireless.queue.retain { x => x != what }
+    let ok = match what {
+        .Profiles => p.wireless_start(what, desk.wireless.PROFILES, "", desk.wireless.READ_NS, false)
+        .Scan => p.wireless_start(what, desk.wireless.SCAN, "auto", desk.wireless.SCAN_NS, false)
+        .Rescan => p.wireless_start(what, desk.wireless.SCAN, "yes", desk.wireless.SCAN_NS, false)
+        .Paired => p.wireless_start(what, desk.wireless.PAIRED, "", desk.wireless.READ_NS, false)
+        .Connected => p.wireless_start(what, desk.wireless.CONNECTED, "", desk.wireless.READ_NS, false)
+        .Reach => p.wireless_start(what, desk.wireless.REACH, "", desk.wireless.READ_NS, false)
+        .Change => p.wireless_change()
+        .Cleanup => p.wireless_start(what, desk.wireless.PROFILES, "", desk.wireless.READ_NS, false)
+        .Pair => p.wireless_start(what, desk.wireless.PAIR, "", desk.wireless.READ_NS, false)
+    }
+    // not to be read: what waits for it is asked about, to be safe
+    if !ok && what == .Reach { p.wireless_reached(.None) }
+    if !ok && what == .Change {
+        p.wireless.change = .None
+        p.wireless.busy = ""
+        p.wireless_field_close()
+    }
+}
+
+fn Page.wireless_change(mut p: Page) -> bool needs { desk.ffi.Proc, launch.Posix } {
+    let .Some(a) = p.wireless.change.clone() else { return false }
+    let line: str = match a.deed {
+        .Up => desk.wireless.UP
+        .Open => desk.wireless.OPEN
+        .Secret => desk.wireless.SECRET
+        .Leave => desk.wireless.DOWN
+        .Forget => desk.wireless.DELETE
+        .Connect => desk.wireless.CONNECT
+        .Disconnect => desk.wireless.DISCONNECT
+        .Remove => desk.wireless.REMOVE
+        .Off | .Ask => ""
+    }
+    // only what has the shape of an id is an argument
+    let sound = match a.deed {
+        .Up | .Leave | .Forget => desk.wireless.is_uuid(a.id)
+        _ => desk.wireless.is_address(a.id)
+    }
+    if !sound || line.is_empty() { return false }
+    if a.deed == .Secret {
+        if p.wireless.field is .None { return false }
+        p.wireless.before.clear()
+        for f in p.wireless.profiles { p.wireless.before.push(f.uuid.clone()) }
+        if p.wireless.field is .Some(f) { p.wireless.joined = f.ssid.clone() }
+    }
+    p.wireless_start(.Change, line, a.id, desk.wireless.CHANGE_NS, a.deed == .Secret)
+}
+
+/// The connections have been read: what waited is done, or asked about first.
+fn Page.wireless_reached(mut p: Page, reach: Option<desk.wireless.Reach>) {
+    let waiting = std.mem.replace(mut p.wireless.pending, Option<WifiAct>.None)
+    let .Some(a) = waiting else { return }
+    let only = desk.wireless.only_way(reach)
+    // forgetting is always asked about, as is any leaving of the only connection
+    let leaving = a.deed != .Forget || p.wireless.profiles.any({ f => f.active && f.uuid == a.id })
+    if a.deed == .Forget || only {
+        p.wireless.asked = .Some((a.clone(), only && leaving))
+    } else {
+        p.wireless_do(a.clone())
+    }
+}
+
+/// A change has ended.
+fn Page.wireless_changed(mut p: Page, how: JobEnd, heard: [u8]) {
+    let ok = how == .Fine
+    let late = how == .Late
+    let done = std.mem.replace(mut p.wireless.change, Option<WifiAct>.None)
+    p.wireless.busy = ""
+    let .Some(a) = done else { return }
+    let bluetooth = a.deed == .Connect || a.deed == .Disconnect || a.deed == .Remove
+    if !ok {
+        p.wireless.under = a.row.clone()
+        p.wireless.said = match a.deed {
+            .Connect => if late { "No answer" } else { "It did not connect" }
+            .Disconnect => "It did not disconnect"
+            .Remove | .Forget => "It could not be forgotten"
+            .Leave => "It could not be disconnected"
+            .Up => if desk.wireless.trouble(heard, late) == .Password { "Its saved password was not accepted: forget it and join again" } else { desk.wireless.sentence(desk.wireless.trouble(heard, late)) }
+            _ => desk.wireless.sentence(desk.wireless.trouble(heard, late))
+        }
+    }
+    if a.deed == .Secret {
+        if ok {
+            p.wireless_field_close()
+        } else {
+            if p.wireless.field is .Some(f) {
+                let again = f.clone()
+                again.sent = false
+                p.wireless.field = .Some(move again)
+            }
+            // NetworkManager keeps what a failed join made: it goes
+            p.wireless_queue(.Cleanup)
+        }
+    }
+    if bluetooth {
+        p.wireless_queue(.Paired)
+        // the Control Centre's line of what is connected is read anew when it is opened
+    } else if p.wireless.wifi {
+        p.wireless_queue(.Profiles)
+        p.wireless_queue(.Scan)
+    }
+}
+
+/// After a join that failed: the saved connection it left, if it made one, is deleted.
+fn Page.wireless_cleanup(mut p: Page, said: str) needs { desk.ffi.Proc, launch.Posix } {
+    let name: str = std.mem.take(mut p.wireless.joined)
+    if name.is_empty() { return }
+    for f in desk.wireless.profiles(said) {
+        if p.wireless.before.contains(f.uuid) || f.active || !f.name.starts_with(name) { continue }
+        let _ = p.wireless_start(.Pair, desk.wireless.DELETE, f.uuid, desk.wireless.CHANGE_NS, false)
+        return
+    }
+}
+
+fn Page.wireless_done(mut p: Page, what: WifiJob, how: JobEnd) needs { desk.ffi.Proc, launch.Posix } {
+    let ok = how == .Fine
+    let late = how == .Late
+    let .Some(j) = std.mem.replace(mut p.wireless.job, Option<Job>.None) else { return }
+    let one = j
+    let heard = std.mem.take(mut one.heard)
+    if what == .Change {
+        p.wireless_changed(how, heard.view_of())
+        // what it said may repeat what it was told
+        for i in 0..heard.len() { heard[i] = 0u8 }
+        return
+    }
+    let said: str = std.text.from_utf8_lossy(heard.view_of())
+    match what {
+        .Profiles => if ok { p.wireless.profiles = desk.wireless.profiles(said) }
+        .Scan | .Rescan => {
+            p.wireless.scanned = true
+            if ok {
+                p.wireless.networks = desk.wireless.networks(said)
+            } else {
+                p.wireless.under = "wifi.refresh"
+                p.wireless.said = if late { "No answer" } else { "The networks could not be read" }
+            }
+        }
+        .Paired => {
+            p.wireless.paired = if ok { said.clone() } else { "" }
+            p.wireless_queue(.Connected)
+        }
+        .Connected => {
+            p.wireless.heard_devices = true
+            p.wireless.devices = desk.wireless.devices(p.wireless.paired, if ok { said } else { "" })
+        }
+        .Reach => p.wireless_reached(if ok { desk.wireless.reach(said) } else { .None })
+        .Cleanup => if ok { p.wireless_cleanup(said) }
+        .Change | .Pair => {}
+    }
+}
+
+/// Takes in what the command has said and starts what is due. Never waits.
+fn Page.wireless_mind(mut p: Page) needs { desk.ffi.Proc, launch.Posix, host.wire.Wire, host.wire.Server } {
+    let changed = false
+    // the list is asked for once the radio is known to be on; switched off, it goes
+    if p.wireless.wifi {
+        if p.wireless_radio() is .Some(on) {
+            if on != 0.0 && p.wireless.want {
+                p.wireless.want = false
+                p.wireless_queue(.Profiles)
+                p.wireless_queue(.Scan)
+                changed = true
+            } else if on == 0.0 && !p.wireless.want {
+                p.wireless.want = true
+                p.wireless.scanned = false
+                p.wireless.networks.clear()
+                p.wireless_field_close()
+                changed = true
+            }
+        }
+    }
+    if p.wireless.field.is_some() && !p.wireless_field_has_keys() { p.wireless_field_close() }
+    // the question is gone: done if it was agreed to (`Page.closing_answer`), else dropped
+    if p.wireless.question.is_some() && !(p.closing_up() && p.v.front.closing.wireless) {
+        let asked = std.mem.replace(mut p.wireless.question, Option<WifiAct>.None)
+        if asked is .Some(a) && p.v.front.closing.wireless && p.v.front.closing.agreed { p.wireless_do(a.clone()) }
+        changed = true
+    }
+    if p.wireless.job is .Some(_) {
+        let job = std.mem.replace(mut p.wireless.job, Option<Job>.None)
+        if job is .Some(j) {
+            let one = j
+            let now = std.perf.now_ns()
+            let ended = one.over(now)
+            let secret = p.wireless.doing == .Change && (if p.wireless.change is .Some(a) { a.deed == .Secret } else { false })
+            // a second asking for the password: the first was wrong, and nothing more is to be said to it
+            let wrong = ended.is_none() && secret && desk.wireless.asked_again(one.heard.view_of())
+            if wrong { one.kill() }
+            if ended is .Some(how) {
+                let what = p.wireless.doing
+                p.wireless.job = .Some(move one)
+                p.wireless_done(what, how.0)
+                changed = true
+            } else if wrong {
+                let what = p.wireless.doing
+                p.wireless.job = .Some(move one)
+                p.wireless_done(what, .Failed)
+                changed = true
+            } else {
+                p.wireless.job = .Some(move one)
+            }
+        }
+    }
+    if p.wireless.job is .None && !p.wireless.queue.is_empty() {
+        p.wireless_next()
+        changed = true
+    }
+    if std.mem.replace(mut p.wireless.asked, Option<(WifiAct, bool)>.None) is .Some(q) {
+        p.wireless_ask(q.0.clone(), q.1)
+        changed = true
+    }
+    if changed { p.system_redraw() }
+}
+
+/// What the loop wakes for.
+fn Page.wireless_files(p: Page, mut files: Vec<i32>) {
+    if p.wireless.job is .Some(j) { j.files(mut files) }
+}
+
+/// When the loop has to come round though nothing is heard (0: never).
+fn Page.wireless_due(p: Page) -> u64 {
+    if p.wireless.job is .Some(j) { return j.due() }
+    if !p.wireless.queue.is_empty() || p.wireless.asked.is_some() { return 1 }
+    if p.wireless.wifi && p.wireless.want && p.wireless_radio() == .Some(1.0) { return 1 }
+    0
+}
+
+/// As the desk ends: a read ends with it, a change is left to go on; what was typed is written over.
+fn Page.wireless_end(mut p: Page) needs { desk.ffi.Proc, launch.Posix } {
+    p.wireless.secret.wipe()
+    if p.wireless.doing == .Change { return }
+    if std.mem.replace(mut p.wireless.job, Option<Job>.None) is .Some(j) {
+        let one = j
+        one.kill()
+    }
+}
