@@ -429,6 +429,21 @@ top, no rim, no shadow or light of the plane. The same again is that movement ba
 turns round from there. Its place on the plane stays its own. Other apps are paused while it covers everything, and
 going to one, or a new window, flies it back first.
 
+**Full screen from the maximize key** (a look with `[title_keys] full_screen`, of those shipped Glass, or the
+setting "Green key goes to"): the window alone has its screen, over every bar, without its title bar; the other
+screens go on as they are. The pointer at the top edge brings the top bar down and the title bar under it, over the
+app's picture; they go up again when it has left them. The maximize key there, its "Leave Full Screen", `Super+F` or
+`app.maximize` puts the window back as it was, filled if it was filled. `Esc` stays the app's. The app is told it is
+maximized, not full screen, so it keeps its tools; its own full screen (`F11`, a video) comes and goes inside this one.
+Minimising and closing end it. A restart from within brings it back in full screen; after a reboot it comes back
+filled. With `Alt` held the key shows a plus and fills the view. A double click on the title bar stays its own
+setting ("Double-click a window's title bar to": as the look, fill, minimise, nothing).
+
+**The places** (`[title_keys] places_ms`, Glass 500): resting on the maximize key opens a small pane of pictures
+under it: a half of the screen (left, right, top, bottom); fill, or the window and the ones next in front on its
+screen side by side (two, one and two quarters, four); and full screen. It closes when the pointer has left it for
+0.4 s, on `Esc` and on a press elsewhere. `app.arrange how=left-right` does the same from `--do`.
+
 **Maximised with a border:** the same, but the window stops short of the screen's edges and stays the solid it is:
 its rim, rounded corners, bar and shadow, the desk seen round it. A pixel of the app is still one of the screen. The
 border is measured from the screen's edge to the rim's outer edge, 8 px unless set otherwise ("Maximise border
@@ -1046,6 +1061,9 @@ they are a look's alone. Colours are `"#rrggbb"`.
 | `behind_day`, `behind_night`, `sign` | greys, dark | the discs of a window that is not in use; the signs on discs |
 | `sign_width`, `sign_span`, `sign_share` | 1.4, 9, 1 | the signs' stroke (0.8 to 3), their size (5 to 11) and the share of the `sign` colour over the disc's |
 | `hover_signs` | 0 | 1: the signs show only while the pointer is on a key |
+| `full_screen` | 0 | 1: a press on the maximize key goes to full screen, with `Alt` it fills (below) |
+| `places_ms` | 0 | above 0: resting on the maximize key this long (up to 3000) opens the places (below) |
+| `[title_bar] double_click` | 0 | what a double click on a title bar does: 0 fill the view, 1 minimise, 2 nothing |
 | `[title_bar] icon`, `x` | 16, 0 | the app's icon: its width, and how far in from the window's corner it starts (0: beside the keys); the name follows it |
 | `one_name` | 0 | 1: the window's title alone, else the app's name, in place of both |
 | `ink_day`, `ink_night`, `pale_day`, `pale_night` | the look's ink and muted ink | the name of the window in use and of the others (their icons fade with it); said with `ink_day` |
