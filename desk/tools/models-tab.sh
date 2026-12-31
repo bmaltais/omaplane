@@ -7,7 +7,8 @@
 # open, what runs on top, the sections folding by click and by keys with one open at a time, the movement of one as
 # it opens, a start that goes from Starting to Running, a stop, a stop on another host, a start that fails, the
 # keys, the subscriptions' lines and their update, Esc, that nothing is asked and no picture drawn once all is
-# still, a long list that keeps its height and the setting that hides it. Pictures by day and by night.
+# still, a long list that keeps its height, the setting that hides it, and in Skylight the chip on the taskbar and
+# the pane it opens over it. Pictures by day and by night.
 #   tools/models-tab.sh [OUT]
 # shellcheck disable=SC2329
 set -euo pipefail
@@ -227,6 +228,12 @@ opened() { # the one that is open, of those named
 tall() { tab | sed -n 's/.* panel [0-9]*,[0-9]*,[0-9]*,\([0-9]*\).*/\1/p'; }
 scrolled() { tab | sed -n 's/.* scroll \([0-9]*\) of .*/\1/p'; }
 asked() { grep -c "$1" "$dir/calls" || true; }
+# the taskbar's line, x y of its piece $1, and whether the chip is there
+docked() { grep "^dock:" "$log" | tail -1; }
+piece() { docked | grep -o "{$1 [0-9]*,[0-9]*" | grep -o '[0-9]*,[0-9]*' | tr ',' ' '; }
+has_key() { docked | grep -cF '{models ' || true; }
+# the pane's left edge, width and foot
+lies() { tab | sed -n 's/.* panel \([0-9]*\),\([0-9]*\),\([0-9]*\),\([0-9]*\) .*/\1 \2 \3 \4/p' | awk '{ print $1 "," $3 "," $2 + $4 }'; }
 # the desk's processor time so far, in hundredths of a second
 ticks() { awk '{ print $14 + $15 }' "/proc/$desk/stat"; }
 shot() { sleep 0.5; grim "$out/$1.png"; }
@@ -476,6 +483,51 @@ point "to 700 600"
 shot usage-alone
 ln -s stand-in "$dir/bin/omarchy-local-ai"
 ln -s stand-in "$dir/bin/startdgx"
+
+# Skylight: the chip is on the taskbar, left of network and sound, and what it opens is a pane over the bar
+for n in off on; do
+  kill "$desk" && wait "$desk" 2>/dev/null || true
+  log=$out/desk-skylight-$n.log
+  build/desk --stats --check-views --do 'app.close console' --do 'look Skylight' --do "night $n" >"$log" 2>&1 &
+  desk=$!
+  until_ "Skylight's key on the bar" 1 has_key
+  [ "$(piece models | cut -d' ' -f1)" -lt "$(piece quick | cut -d' ' -f1)" ] || fail "the chip is not left of network and sound: $(docked)"
+  [ "$(has 'shown true')" = 0 ] || fail "a tab beside a bar that has the key: $(tab)"
+  point "to 700 600"
+  shot "skylight-closed-$n"
+  read -r bx by <<<"$(piece models)"
+  click "$bx" "$by"
+  until_ "its key opens the pane" 1 has 'open true far 1.0 '
+  until_ "with what runs" 1 has '[Tiny Voice; '
+  still
+  # 360 wide, 12 from the right edge and over the bar of 48
+  until_ "where it lies" 1548,360,1020 lies
+  point "to 700 600"
+  shot "skylight-open-$n"
+  was=$(tall)
+  fold Subscriptions
+  [ "$(opened)" = 'Subscriptions,' ] || fail "Skylight, one open at a time: $(opened)"
+  [ "$(tall)" -gt "$was" ] || fail "the pane does not grow with its lines: $was, then $(tall)"
+  [ "$(lies)" = 1548,360,1020 ] || fail "its foot moved as a section opened: $(tab)"
+  point "to 700 600"
+  shot "skylight-subscriptions-$n"
+  key -k Escape
+  until_ "Esc closes the pane" 0 has ' open true '
+  until_ "and it goes" 0 has 'shown true'
+  click "$bx" "$by"
+  until_ "its key opens it again" 1 has 'open true far 1.0 '
+  click "$bx" "$by"
+  until_ "and closes it" 0 has 'shown true'
+  click "$bx" "$by"
+  until_ "open once more" 1 has 'open true far 1.0 '
+  click 700 600
+  until_ "a press beside closes it" 0 has 'shown true'
+  # closed it draws nothing but for what a minute that passes changes
+  sleep 1
+  frames=$(grep -c '^frame ' "$log")
+  sleep 3
+  [ $(($(grep -c '^frame ' "$log") - frames)) -le 2 ] || fail "drawn with the pane closed"
+done
 
 # hidden by its setting: no tab, and nothing asked
 kill "$desk" && wait "$desk" 2>/dev/null || true
