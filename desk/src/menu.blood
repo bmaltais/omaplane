@@ -63,6 +63,11 @@ struct Menu {
     /// The places of a window (places.blood), and when they go for the pointer having left them (0: they stay).
     places: bool = false
     leaves: u64 = 0
+    /// Where the right button went down that opened it and is still held: letting go over a row takes it.
+    held: Option<[f32; 2]> = .None
+    /// What was typed to jump to a row by its name, and when the last of it was.
+    typed: str = ""
+    typed_at: u64 = 0
     /// As last drawn: where everything is.
     drawn: desk.scene.MenuDrawn = desk.scene.MenuDrawn {}
 }
@@ -154,6 +159,7 @@ fn Page.menu_close(mut p: Page) {
     p.v.front.moved = true
     p.v.front.menu.wait = .None
     p.v.front.menu.pressed = .None
+    p.v.front.menu.held = .None
 }
 
 /// What the looks of the ground's menu are: name, key, the one in use.
@@ -207,7 +213,7 @@ fn Plane.menu(pl: Plane, of: OfPlane, id: u32, own: (str, Vec<desk.scene.MenuRow
     let card = pl.space.card(id)
     let now = desk.scene.AppNow { steps: pl.thing_index(id).is_some(), filled: of.is_large(id) || (pl.thing_index(id) is .Some(i) && pl.things[i].state.inside), floats: pl.space.object(id).floats, maxed: pl.maxed(id), fills: pl.slab_index(id).is_some(), hovers: pl.space.object(id).stands, parked: pl.space.object(id).parked(), framed: of.large is .Some(l) && l.id == id && l.how.framed }
     let title: str = if card.title.is_empty() { card.name.clone() } else { card.title.clone() }
-    (own.0.clone(), title, desk.scene.app_rows(card.name, now, own.1.clone()))
+    (own.0.clone(), title, desk.scene.app_rows(card.name, desk.scene.AppNow { flat: pl.space.flat, ..now }, own.1.clone()))
 }
 
 /// What the wallpapers of the ground's menu are: name, what is kept of it, the one in use.
@@ -237,7 +243,7 @@ fn Page.menu_of(mut p: Page, x: f32, y: f32) -> (str, str, Vec<desk.scene.MenuRo
     let view = p.v.camera.to
     let ground = desk.scene.Ground {
         night: p.night, away: view.tilt != 0.0 || view.turn != 0.0, can_undo: p.plane.space.history.can(false, p.v.key), can_redo: p.plane.space.history.can(true, p.v.key)
-        fullscreen: p.v.fullscreen, inside: p.v.inside.is_some(), looks: p.looks_offered(), walls: p.walls_offered()
+        fullscreen: p.v.fullscreen, flat: p.held(), inside: p.v.inside.is_some(), looks: p.looks_offered(), walls: p.walls_offered()
     }
     ("ground", "Everything", desk.scene.ground_rows(ground))
 }
@@ -248,11 +254,65 @@ fn Page.menu_open(mut p: Page, x: f32, y: f32) needs { std.sys.Fs, host.wire.Wir
     p.menu_show(of.0, of.1, of.2, x, y)
 }
 
+/// The right button went down on a flat desktop, where it turns nothing: the menu is there at once.
+fn Page.menu_press(mut p: Page, x: f32, y: f32) needs { std.sys.Fs, host.wire.Wire, host.wire.Server, engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+    p.menu_open(x, y)
+    p.menu_hold(x, y)
+}
+
+/// The menu just opened by the right button going down at `x y`: what it lets go over is taken.
+fn Page.menu_hold(mut p: Page, x: f32, y: f32) {
+    if p.menu_open_now() { p.v.front.menu.held = .Some([x, y]) }
+}
+
+/// The right button that opened the menu came up: after a drag it takes the row it is on, or closes the menu off
+/// all rows; a click leaves the menu open.
+fn Page.menu_let_go(mut p: Page, from: [f32; 2], x: f32, y: f32) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    p.v.front.menu.held = .None
+    if !far(from, x, y, SPOT) { return }
+    let .Some(s) = p.menu_hit(x, y) else {
+        p.menu_close()
+        return
+    }
+    if s.0 == desk.scene.AT_ROW { p.menu_take(false, s.1) } else if s.0 == desk.scene.AT_SUB { p.menu_take(true, s.1) }
+}
+
+/// Typing jumps to the first row whose name starts with what was typed, the letters of a second together.
+fn Page.menu_jump(mut p: Page, key: u32) {
+    let now = p.now()
+    if now - p.v.front.menu.typed_at > 1000000000u64 { p.v.front.menu.typed = "" }
+    p.v.front.menu.typed_at = now
+    p.v.front.menu.typed = "${p.v.front.menu.typed}${desk.scene.character(key)}"
+    let typed = std.text.ascii_lower_str(p.v.front.menu.typed)
+    let inside = p.v.front.menu.inside()
+    let of = p.v.front.menu.sub.of
+    let n = if inside { p.v.front.menu.rows[of].sub.len() } else { p.v.front.menu.rows.len() }
+    for i in 0..n {
+        let row = if inside { p.v.front.menu.rows[of].sub[i].clone() } else { p.v.front.menu.rows[i].clone() }
+        if !row.on || !std.text.ascii_lower_str(row.name).starts_with(typed) { continue }
+        if inside {
+            p.v.front.menu.sub.turn = i.to_i64()
+        } else {
+            p.v.front.menu.unlit = false
+            p.v.front.menu.turn = i.to_i64()
+            p.v.front.menu.hide()
+        }
+        return
+    }
+}
+
 /// Opens a menu of these rows, asked for at `x y`; over the dock while that is up.
 fn Page.menu_show(mut p: Page, kind: str, title: str, move rows: Vec<desk.scene.MenuRow>, x: f32, y: f32) needs { host.wire.Wire, host.wire.Server, engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
     // one with nothing to say (the dock's key of an app still on its way) is not shown
     if rows.is_empty() { return }
     if p.v.front.shown && !p.v.front.menu.up { p.search_hide() }
+    // a key that does nothing on the ground is not shown, and does nothing in the menu either
+    if p.bare_dead() {
+        for r in mut rows {
+            if desk.scene.bare_cap(r.cap) { r.cap = "" }
+            for s in mut r.sub { if desk.scene.bare_cap(s.cap) { s.cap = "" } }
+        }
+    }
     let w = p.v.w.to_f32()
     let h = p.above_dock()
     let habit = p.settings.habit
@@ -398,9 +458,12 @@ fn Page.menu_key(mut p: Page, key: u32, mods: u32) -> bool needs { host.wire.Wir
         p.v.front.menu.step(1, p.now())
     } else if key == XK_MENU || (key == XK_F10 && mods & outside.SHIFT != 0) {
         p.menu_close()
-    } else if !p.menu_shortcut(key, mods) && mods & outside.CTRL != 0 {
-        p.menu_close()
-        return false
+    } else if !p.menu_shortcut(key, mods) {
+        if mods & outside.CTRL != 0 {
+            p.menu_close()
+            return false
+        }
+        if p.bare_dead() && !p.v.front.menu.sun && mods & outside.ALT == 0 && key > 32 && key < 127 { p.menu_jump(key) }
     }
     true
 }
@@ -560,6 +623,9 @@ fn Page.menu_event(mut p: Page, ev: outside.Event) -> bool needs { host.wire.Wir
     } else if kind == outside.RIGHT_DOWN {
         p.menu_close()
         p.v.front.eats_right_up = true
+    } else if kind == outside.RIGHT_UP && p.v.front.menu.held is .Some(from) {
+        p.menu_let_go(from, ev.x, ev.y)
+        p.v.front.old = p.v.front.shown
     } else if kind == outside.WHEEL {
         if p.v.front.menu.scroll(mut p.v.front.wheel, ev.y, p.now()) { p.v.front.old = true }
     } else if kind != outside.HWHEEL {

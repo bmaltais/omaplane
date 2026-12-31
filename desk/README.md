@@ -180,7 +180,8 @@ when the look changes.
 `--change app.tile=2`): As the look, Off, On; of those shipped Glass has it on. On a flat desktop, a window dragged by
 its bar (or a maximised one dragged away) until the pointer touches the left or right edge of a screen takes that
 half of the screen, the top edge (the bar at the top with it) all of the screen, and within 64 px of a corner that
-quarter. A soft pane shows where, before it is let go of. At an edge between two screens it is let go of within 14 px
+quarter. A soft pane shows where, before it is let go of (Glass: a white veil and line under the windows,
+`[window] preview`). At an edge between two screens it is let go of within 14 px
 of the edge, on the side it is to be tiled; dragged on, it crosses. A tiled window is an ordinary one; dragged away it has its old size again, the pointer as far along its
 bar as it was (not after a restart, and not once it has been moved or resized). Tiled windows stand the look's
 `tile_gap` off the edges and each other, and end where a filled window ends (see "Room for bars"): there is the
@@ -195,6 +196,7 @@ A look may say it, under `[desk]` (`../kit/src/hold.blood`); of those shipped Gl
 | `tile` | 1: windows dragged to an edge are tiled, unless the person has said Off. 0 as shipped |
 | `tile_gap` | the px round tiled windows, 0 to 64. 0 as shipped, also 0 in Glass, as the Mac ships |
 | `minimise_to_bar` | 1: on a flat desktop a minimised window leaves it for the bar that shows the apps (below, "Minimising"). 0 as shipped: a tile where it stood |
+| `bare_keys` | 0: on a flat desktop bare letters, digits and Space do nothing on the ground, and menus show no such key; `/`, `Esc` and everything with `Ctrl`, `Alt` or `Super` stay. In a menu, typing then jumps to the row by its name. 1 as shipped |
 | `console` | 0: a desk that remembers nothing yet starts with the console closed; it opens from the search, its key or the sound tab, and what the desk remembers of it wins. 1, as shipped, starts with it |
 | `icons` | 1: the desktop folder's icons on the ground (below). 0 as shipped |
 | `icon_size`, `icon_text` | a picture's side and a name's letters, px (64, 12) |
@@ -224,6 +226,14 @@ The setting "Icons on the desktop" (`/`, then "icons"; or `--change app.desktop_
 - At most 200 are shown, and no more than the screen has cells for; a line says how many are not.
 - The folder is read in a thread of its own, and again when the kernel says it changed (inotify), which it does not
   for what another machine writes to a network drive. Off, and on a desktop that is not flat, nothing is read.
+
+A look may say how their names are drawn, under `[desktop]`; without `name_ink` they stand on plates.
+
+| value | default | |
+|---|---|---|
+| `name_ink` | none | a colour: the names in it with a soft shadow and no plate; the chosen one in a dim box, its name on a pill of the accent |
+| `name_weight`, `name_shadow`, `chosen_share` | 500, 0, 0.25 | the names' weight (300 to 700), the shadow's darkness and the chosen box's, 0 to 1 |
+| `band` | none | the colour of the frame a drag over bare ground draws |
 
 ### Show the desktop
 
@@ -827,8 +837,8 @@ the search finds it by) may be said. Its name is small letters, digits and `_`, 
 
 **What the dock takes from its file** today: of `[bar]`, `title words place show stays order padding margin radius
 room` (see "Room for bars");
-of its `apps` piece, `icon plate tile dot gap split squeeze label label_gap label_solid grow_to grow_reach click
-middle right drag`; and the setting `size`. The other names are read and kept for later.
+of its `apps` piece, `icon plate tile dot gap split squeeze label label_gap label_solid count grow_to grow_reach click
+middle right drag` (`count = no`: no number of open windows on a key or after its name); and the setting `size`. The other names are read and kept for later.
 
 **What the hand does** on an app: `click`, `right`, `middle` (without a line, nothing), and `drag = order` (without
 it, keys are not dragged). A file is a stranger's, so it may name only: `apps.press apps.front apps.new apps.keep apps.move
@@ -901,7 +911,7 @@ action `settings [PAGE]` (`--do "settings desktop"`). It is a window of the desk
 moved by its bar, stacked over and under others, has its key in the dock, is closed by its × or `Ctrl+W`, is gone to
 when opened again, and is not opened again at the next start. Switches, sliders, accent dots and lists change the
 desk at once; `Ctrl+Z` takes a change back, a whole drag as one. The wheel goes by whole rows. Not there yet:
-moving about it by keys; a page's `tint` and `side_shade` are read and not drawn.
+moving about it by keys; a page's `tint` is read and not drawn.
 
 **Searching in it.** The field at the top of the column takes the typing after a click or `Ctrl+F`. While something
 is typed, the column holds only the pages with a hit and the content shows the rows found, under each page's name;
@@ -930,7 +940,7 @@ and they are taken up while the desk runs.
 
 | Section | Says |
 |---|---|
-| `[window]` | sizes in points, plain numbers (`box_shade` over 0: the column and boxes are thin flat plates, 0: thicker ones with the look's edge): `wide tall side side_inset side_radius side_shade side_row side_pill side_sign side_gap search search_radius margin header box_radius box_shade box_gap row row_more row_gap line_inset size size_small size_title mark` (`../looks/settings/plain.toml` says what each is). The search field is `search` high (28) with a corner of `search_radius` (8; Glass 14, as the Mac's field, which is about 195 x 28 points and all but round at its ends), its text 30 px in |
+| `[window]` | sizes in points, plain numbers (`box_shade` over 0: the column and boxes are thin flat plates, shaded with this share of the ink, the column with `side_shade`; 0: thicker ones with the look's edge): `wide tall side side_inset side_radius side_shade side_row side_pill side_sign side_gap search search_radius margin header box_radius box_shade box_gap row row_more row_gap line_inset size size_small size_title mark` (`../looks/settings/plain.toml` says what each is). The search field is `search` high (28) with a corner of `search_radius` (8; Glass 14, as the Mac's field, which is about 195 x 28 points and all but round at its ends), its text 30 px in |
 | `[signs]` | `name = x y x y ... \| x y ...`: lines in a box of 32 |
 | `[page.NAME]` | `title`, `sign`, `tint = "#rrggbb"`, `words` (more for the search), `group` (the column goes by it, with a gap between two) |
 | `[NAME.BOX]` | a box on that page: `title`, `note`, and every other line a row |
@@ -1019,6 +1029,8 @@ they are a look's alone. Colours are `"#rrggbb"`.
 | `ring` | 1 | 0: no outline round a window, neither the one in use (its title bar tells which one it is) nor one of an app pointed at from the dock or the map (it would lie over the window in front). Things that stand, the overview's chosen one and a group a window is held over are still outlined |
 | `grip_out`, `grip_in` | 0, 0 | how far outside and inside the edge that is seen (window, bar and drawn frame) a window is taken to be resized, 0 to 16 and 0 to 8. Both 0: the whole 16 px rim, as ever. Said, only that zone resizes: it reaches over the app's picture, which hears nothing of a press there, and what is left of the rim is not the window's, so a press there goes to what lies under it. The pointer's arrows and the press go by the same zone. Glass: 3 and 3, the Mac's |
 | `grip_corner` | 16 | how far along the edge from a corner that corner reaches, 4 to 32, where the grip is said |
+| `rim_night` | 0 | how light the line round a window's bar is at night, 0 to 1 |
+| `preview`, `preview_line`, `preview_radius` | 0, 3, 30 | where a dragged window would be tiled: a white veil of this share, under the windows, with a white line of this width and this corner. 0 veil: a tinted pane with an outline |
 | `filled_resizes` | 0 | 1: a maximised window is resized by its edges too, and is then maximised no longer |
 | `[pointer] hands` | 1 | 0: the pointer stays the arrow on bars, keys, the dock and whatever is dragged, where it is a hand else. Text, resizing and an app's own pointer are as ever |
 | `[title_keys] left` | 0 | 1: the keys are on the left, and icon and title stand beside them |
@@ -1027,6 +1039,7 @@ they are a look's alone. Colours are `"#rrggbb"`.
 | `x`, `y` | 28, 18 | the first centre: in from the frame's corner, and down from its top. The icon and title stand level with it |
 | `close_colour`, `maximize_colour`, `minimise_colour`, `fit_colour` | none | a key with a colour is a flat disc of it; one without is the look's raised small key |
 | `behind_day`, `behind_night`, `sign` | greys, dark | the discs of a window that is not in use; the signs on discs |
+| `sign_width`, `sign_span`, `sign_share` | 1.4, 9, 1 | the signs' stroke (0.8 to 3), their size (5 to 11) and the share of the `sign` colour over the disc's |
 | `hover_signs` | 0 | 1: the signs show only while the pointer is on a key |
 | `full_screen` | 0 | 1: a press on the maximize key goes to full screen, with `Alt` it fills (below) |
 | `places_ms` | 0 | above 0: resting on the maximize key this long (up to 3000) opens the places (below) |
@@ -1042,6 +1055,17 @@ they are a look's alone. Colours are `"#rrggbb"`.
 | `menu_radius` | 0 | a list's own corner; 0: the panel's, up to 14 |
 | `line_inset`, `at_once` | 10, 0 | how far in from the sides the line between two groups ends; 1: a menu is there at once, without rising, and only fades as it goes |
 | `open_lit` | 1 | 0: a list the pointer opens has no row lit until the pointer is on one, and none again off the rows; a key still lights the first |
+
+A list asked for by the pointer may be placed and told so (also under `[menu_row]`):
+
+| value | default | |
+| --- | --- | --- |
+| `above`, `sub_gap` | 0, 4 | over 0: the list's left edge is at the pointer and its top this far above it; how far off it a submenu stands |
+| `faint` | 0 | over 0: shortcuts and the words of a row that is off are this share of the ink |
+| `share_day`, `share_night` | 1, 1 | how much of the accent a chosen row is filled with |
+
+On a flat desktop the right button opens a menu as it goes down; let go after a drag it takes the row it is on, or
+closes the menu off all rows; after a click the menu stays.
 
 On a pane of glass the line between two groups is a share of the ink (twice `day_fill` or `night_fill`), not a
 colour.
@@ -1065,6 +1089,8 @@ under it.
 | `pill` | 0 | the chosen row: 0 washed, with a bar and its name in the accent; 1 a washed pill; 2 a pill of the accent |
 | `row_radius` | 0 | the chosen row's corner; 0: as the look's rows |
 | `keys` | 1 | 0: no line of keys under the rows (a note and "Nothing found" still show) |
+| `second_share` | 0 | over 0: the second lines are this share of the ink, else the soft ink |
+| `hint_chosen` | 0 | 1: only the chosen row says what `Enter` does; a setting's value shows on every row |
 
 A card is a title, its words and two keys: `[notices]` what omaplane tells by itself, `[dialogs]` what it asks
 (closing an object, quitting).
@@ -1079,6 +1105,7 @@ A card is a title, its words and two keys: `[notices]` what omaplane tells by it
 | `space`, `key_high`, `bottom` | 24, 32, 20 | above the keys, their height, under them |
 | `key_wide`, `key_gap`, `side` | 0, 16, 24 | a key's width (0: 82, 110 on a wider card, 154 before a quit), between the two, and from the card's sides |
 | `share` | 0 | 1: the two keys share the width, and lie one over the other where their words need it |
+| `ring` | 1 | 0: no focus ring on the filled key, the one `Enter` takes |
 
 | `[notices]` alone | default | |
 | --- | --- | --- |
@@ -1291,12 +1318,15 @@ after that has moved, turn it off and on. Check: `tools/login.sh`, with a system
 
 ## The right-click menu
 
-Right click (pressed and let go without moving; a right drag still turns the view) on:
+Right click (pressed and let go without moving; a right drag still turns the view. On a flat desktop, where nothing turns,
+the menu is there as the button goes down) on:
 
 - a thing: next shape, pause, colour, shape and glow as submenus, close;
 - an app's title bar or rim, or a tile: fill the view or put it back, go to it, minimise or bring back, close;
 - a control of the desk: mute, press, choose, switch, reset to its start;
-- empty ground: look, night or day, undo, redo, search apps, home view, lean, full screen.
+- empty ground: look, night or day, undo, redo, search apps, home view, lean, full screen. On a flat desktop:
+  wallpaper, look, night or day; undo, redo; search apps, the HUD; full screen; settings. A window's menu there
+  leaves out what moves the view or lifts, and New group.
 
 A right click inside an app's window is the app's. The `Menu` key or `Shift+F10` opens one while no app has the
 keys. A menu is a **list**, its submenus beside their rows: `↑` `↓`, the wheel or the pointer choose, `Enter`
@@ -1363,6 +1393,9 @@ desktop entry, app id or name. It is one component of the HUD (below).
   the view flies to the one used last. `Enter` on a key and the map still do `apps.press`.
 - **Middle press:** one more. **Right press:** the object's own menu rows, then New window and Keep in dock or
   Remove from dock.
+- **The menu on a flat desktop** comes as the right button goes down, or after half a second on a held left button.
+  It lists the app's windows by their titles, then New window, Keep or Remove, and Show all windows and Quit
+  (`apps.quit`: each window is asked to close, and asks what it asks).
 - **Drag** a key to order the row; drop an open app among the kept ones to keep it.
 - **Pointer over a key:** it rises and its name shows; its objects on the plane are marked as the focus marks them
   (not its windows in a look with `[window] ring = 0`, as Glass).
@@ -1380,7 +1413,7 @@ desktop entry, app id or name. It is one component of the HUD (below).
 - How it looks and what a click does are its bar's file (see "Bars"); "Dock size" (group "Dock", `dock.size`) is
   yours in any look: padding, gap, seam and corners follow it in proportion. `--back dock.size` returns to the
   file's. A row with more apps than fit shrinks them together.
-- The actions are `dock`, `apps.press`, `apps.front`, `apps.new`, `apps.keep`, `apps.move`,
+- The actions are `dock`, `apps.press`, `apps.front`, `apps.quit`, `apps.new`, `apps.keep`, `apps.move`,
   `apps.menu`; keeping and moving can be undone. The kept apps and their order are one line each in
   `$XDG_STATE_HOME/omaplane/dock`.
 
