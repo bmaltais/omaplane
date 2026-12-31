@@ -1167,6 +1167,21 @@ months beside it, the days' names and six weeks, today in a round mark (`width`,
 `row`, `mark`, `size`, `padding`, `foot`; `inset`, `drop`, `radius`). The keys, the wheel, the week numbers and the
 first day of the week are the clock's. `tools/taskbar.sh` tries both panes.
 
+### The AI models as a pane
+
+A look that names a file for it (`[bars] models`, Skylight: `looks/bars/skylight-models.toml`) has a bar's key for the
+AI models (`click = open models`) open them as a pane of its own, not as what hangs from a tab: a head with the title
+and a line under it, then all the AI models tab lists, in the look's rows, keys, meters and scrolling. It stands in
+from the right edge, over the bar of the whole width or under that of the top edge, comes and goes as the bar's other
+panes do (`[move_pane]`), and closes by `Esc`, a press beside or its key. As sections fold it keeps its foot and grows
+upwards, and on a low screen it is no higher than what the bar leaves. `[bar]`: `width`, `inset`, `drop`, `radius`,
+`head`, `size` (the title's), `foot`. It is of the glass of the bar's panes, unless the look's `[see-through]` or the
+setting "Glass AI models tab" says otherwise. Without the file the key's pane is the tab's (Glass).
+
+The key is `sign = {models.sign}`: the chip, with a dot when something runs. With `strokes` of its own the piece draws
+those instead of the chip, and the dot at their corner. There is no key where there are no models.
+`tools/models-tab.sh` tries it in Skylight.
+
 ### Notification Center
 
 `looks/bars/glass-notices.toml` (`[bars] notices`): a press on the top bar's clock (`click = open notices`), the
@@ -1871,7 +1886,8 @@ settings (`dock.show`, `dock.place`, `dock.stays`, `dock.order`, and the same fo
 settings app and the file like any other.
 
 In a look with a bar along the top edge (Glass, see "Bars") the clock, the sound and the AI models are keys on that
-bar, and what a tab opens hangs under its key instead.
+bar, and what a tab opens hangs under its key instead. So it is with a bar over the whole width that has them
+(Skylight: "A pane of tiles", "The month as a pane", "The AI models as a pane").
 
 **The clock** says the day and the time (`clock.hours`: 24, as shipped, or 12; names in English), in the machine's
 time zone, with `clock.seconds` also the seconds. Shipped shown always at the top middle, also over a maximised app. There it is a **tab**: the screen's
