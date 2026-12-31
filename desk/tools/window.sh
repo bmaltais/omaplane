@@ -36,6 +36,8 @@ checks() {
   local given=()
   while [ "$1" != -- ]; do given+=("$1") && shift; done
   shift
+  # parts named after the folder: only those
+  [ ${#given[@]} -lt 2 ] || set -- "${given[@]:1}"
   out=$(realpath -m "${given[0]:-$(fresh_out "$check")}")
   rm -rf "$out"
   mkdir -p "$out/data/applications"

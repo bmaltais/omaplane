@@ -223,21 +223,28 @@ Glass and Skylight are not exact copies, and both are still being worked on.
 While omaplane has the focus, the keys below act on what is in it; everywhere else they do what they always did. The
 install line turns this on.
 
-**Turn off:**
+**To turn it off, or on again,** inside omaplane:
+
+1. Press `/` and type `super`.
+2. Choose **Super keys in omaplane** with Enter. That is the switch: On or Off.
+
+It is in the settings too, next to **Start at login**.
+
+Or from a terminal, without opening omaplane. Off:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/bmaltais/omaplane/main/install.sh | bash -s no-keys
 ```
 
-**Turn on again:**
+On:
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/bmaltais/omaplane/main/install.sh | bash -s keys
 ```
 
-Both work at once, with no restart. They add or take away one line at the end of `~/.config/hypr/bindings.lua` and touch
-nothing else. Without it Hyprland takes these keys first: `Super+Enter` opens a terminal over omaplane instead of in it,
-and `Super+W` closes omaplane.
+All work at once, with no restart. They add or take away one line in `~/.config/hypr/bindings.lua` and touch nothing
+else; the switch first keeps a copy of the file beside it, as `bindings.lua.omaplane-bak`. Without that line Hyprland
+takes these keys first: `Super+Enter` opens a terminal over omaplane instead of in it, and `Super+W` closes omaplane.
 
 | Keys | In omaplane |
 |---|---|
@@ -330,7 +337,7 @@ git clone --depth 1 https://github.com/bmaltais/omaplane.git ~/omaplane && ~/oma
 The first time this also fetches the Blood compiler, checked, into `~/.local/share/omaplane-blood`. After that,
 `~/omaplane/desk/start.sh` alone builds what changed and opens the desk.
 
-**3. Omarchy's keys**, if you want them in omaplane
+**3. Omarchy's keys**, if you want them in omaplane: the switch **Super keys in omaplane** in its settings, or
 
 ```sh
 ~/omaplane/install.sh keys
