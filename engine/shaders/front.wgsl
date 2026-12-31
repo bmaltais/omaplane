@@ -58,7 +58,7 @@ fn erf2(x: vec2f) -> vec2f {
     return sign(x) * (1.0 - 1.0 / (d * d));
 }
 
-// A pane's own shade (front.blood: `cast_quad`): b.w is 4 and more, b.xy the box's half size, b.z the softness:
+// A pane's own shade (front.blood: `shadow_quad`): b.w is 4 and more, b.xy the box's half size, b.z the softness:
 // the box blurred by a Gaussian of that.
 fn cast_shade(f: V) -> vec4f {
     let k = 1.0 / (f.b.z * 1.4142136);
