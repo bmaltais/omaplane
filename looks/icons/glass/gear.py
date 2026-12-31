@@ -11,22 +11,16 @@ import sys
 from pathlib import Path
 
 import bpy
-from mathutils import Vector
 
-sys.path[:0] = [str(Path(__file__).resolve().parent), str(Path(__file__).resolve().parent.parent)]
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.dont_write_bytecode = True
-import card
-import mesh as meshes
+import studio
+from studio import cut
 
-given = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
-OUT = Path(given[0]) if given else Path(__file__).resolve().parent
-SAMPLES = int(given[1]) if len(given) > 1 else 192
-SIDE = 256
 TEETH = 10
 TILT, YAW = math.radians(14), math.radians(-13)
 
-bpy.ops.wm.read_factory_settings(use_empty=True)
-scene = bpy.context.scene
+OUT = studio.begin(((1, 1, 1), 1.0))
 
 
 def metal(name, colour, rough, brushed=0.0, grain=0.0):
@@ -59,38 +53,7 @@ def metal(name, colour, rough, brushed=0.0, grain=0.0):
 
 
 def arc(r, begin, end, steps):
-    return [(r * math.cos(begin + (end - begin) * n / steps), r * math.sin(begin + (end - begin) * n / steps)) for n in range(steps + 1)]
-
-
-def cut(outlines, back, front, bevel, material, low):
-    """A plate between the depths `back` and `front` (towards the eye), cut along the first of `outlines` with the
-    others as openings, every edge broken by `bevel`."""
-    line = bpy.data.curves.new("plate", "CURVE")
-    line.dimensions = "2D"
-    line.fill_mode = "BOTH"
-    line.extrude = (front - back) / 2 - bevel
-    line.bevel_depth = bevel
-    line.bevel_resolution = 0 if low else 3
-    line.offset = -bevel
-    for outline in outlines:
-        spline = line.splines.new("POLY")
-        spline.points.add(len(outline) - 1)
-        for point, (x, y) in zip(spline.points, outline):
-            point.co = (x, y, 0, 1)
-        spline.use_cyclic_u = True
-    made = bpy.data.objects.new("plate", line)
-    scene.collection.objects.link(made)
-    bpy.context.view_layer.objects.active = made
-    made.select_set(True)
-    bpy.ops.object.convert(target="MESH")
-    made = bpy.context.object
-    made.select_set(False)
-    made.data.materials.clear()
-    made.data.materials.append(material)
-    for point in made.data.vertices:
-        point.co.z += (front + back) / 2
-    made.rotation_euler = (math.radians(90), 0, YAW)
-    return made
+    return studio.arc(0, 0, r, begin, end, steps)
 
 
 def teeth(steps):
@@ -124,30 +87,22 @@ def gear(low):
     steel = metal("steel", (0.50, 0.52, 0.56), 0.28, 0.75, 0.025)
     bright = metal("bright", (0.82, 0.83, 0.86), 0.18, 0.5)
     dark = metal("dark", (0.07, 0.10, 0.15), 0.26, 0.7)
-    round_ = 20 if low else 120
-    body = cut([teeth(1 if low else 6), *openings(1 if low else 6)], -6.0, 2.0, 1.1, steel, low)
-    ring = cut([arc(22.0, 0, 2 * math.pi, round_)[:-1], arc(18.9, 0, 2 * math.pi, round_)[::-1][:-1]], 1.0, 3.5, 0.7, bright, low)
-    hub = cut([arc(10.0, 0, 2 * math.pi, round_)[:-1], arc(4.3, 0, 2 * math.pi, 6 if low else 6)[::-1][:-1]], 0.0, 5.6, 0.9, dark, low)
-    collar = cut([arc(6.8, 0, 2 * math.pi, round_)[:-1], arc(4.3, 0, 2 * math.pi, 6)[::-1][:-1]], 4.0, 6.6, 0.5, bright, low)
+    round_, soft = (20, 0) if low else (120, 3)
+    whole = lambda r: arc(r, 0, 2 * math.pi, round_)[:-1]
+    bore = arc(4.3, 0, 2 * math.pi, 6)[::-1][:-1]
+    body = cut([teeth(1 if low else 6), *openings(1 if low else 6)], -6.0, 2.0, 1.1, steel, soft, YAW)
+    ring = cut([whole(22.0), whole(18.9)[::-1]], 1.0, 3.5, 0.7, bright, soft, YAW)
+    hub = cut([whole(10.0), bore], 0.0, 5.6, 0.9, dark, soft, YAW)
+    collar = cut([whole(6.8), bore], 4.0, 6.6, 0.5, bright, soft, YAW)
     return [body, ring, hub, collar]
 
 
-def lamp(where, size, power, colour=(1, 1, 1)):
-    light = bpy.data.lights.new("lamp", "AREA")
-    light.size, light.energy, light.color = size, power, colour
-    made = bpy.data.objects.new("lamp", light)
-    made.location = where
-    made.rotation_euler = (-Vector(where)).to_track_quat("-Z", "Y").to_euler()
-    scene.collection.objects.link(made)
-
-
-lamp((-50, -60, 60), 30, 60000)
-lamp((70, -40, -5), 24, 22000, (0.86, 0.92, 1.0))
-lamp((10, -30, 75), 60, 20000)
-lamp((-60, -10, -40), 30, 9000, (1.0, 0.94, 0.86))
+studio.lamp((-50, -60, 60), 30, 60000)
+studio.lamp((70, -40, -5), 24, 22000, (0.86, 0.92, 1.0))
+studio.lamp((10, -30, 75), 60, 20000)
+studio.lamp((-60, -10, -40), 30, 9000, (1.0, 0.94, 0.86))
 # what the steel mirrors: a bright sky, a darker floor, a band of light along the horizon
-world = bpy.data.worlds.new("world")
-world.use_nodes = True
+world = bpy.context.scene.world
 nodes, links = world.node_tree.nodes, world.node_tree.links
 where = nodes.new("ShaderNodeTexCoord")
 apart = nodes.new("ShaderNodeSeparateXYZ")
@@ -164,33 +119,5 @@ for at, colour in ((0.40, (0.16, 0.16, 0.18, 1)), (0.52, (1.0, 1.0, 1.0, 1)), (0
 links.new(half.outputs["Result"], ramp.inputs["Fac"])
 links.new(ramp.outputs["Color"], nodes["Background"].inputs[0])
 nodes["Background"].inputs[1].default_value = 0.95
-scene.world = world
 
-eye = bpy.data.cameras.new("eye")
-eye.type, eye.ortho_scale = "ORTHO", 62.0
-eye.clip_end = 1000
-seen = bpy.data.objects.new("eye", eye)
-seen.location = (0, -200 * math.cos(TILT), 200 * math.sin(TILT))
-seen.rotation_euler = (math.radians(90) - TILT, 0, 0)
-scene.collection.objects.link(seen)
-scene.camera = seen
-
-scene.render.engine = "CYCLES"
-scene.cycles.samples = SAMPLES
-scene.cycles.use_denoising = True
-card.use(scene)
-scene.render.film_transparent = True
-scene.render.resolution_x = scene.render.resolution_y = SIDE
-scene.view_settings.view_transform = "Standard"
-scene.render.image_settings.file_format = "PNG"
-scene.render.image_settings.color_mode = "RGBA"
-scene.render.image_settings.compression = 100
-
-whole = gear(False)
-scene.render.filepath = str(OUT / "settings.png")
-bpy.ops.render.render(write_still=True)
-for one in whole:
-    bpy.data.objects.remove(one)
-whole = gear(True)
-bpy.context.view_layer.update()
-meshes.write(OUT / "settings.mesh", whole, Vector((0, 0, 0)), 62.0, TILT)
+studio.shoot(OUT, "settings", gear, 62.0, TILT)

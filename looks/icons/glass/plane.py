@@ -13,25 +13,14 @@ from pathlib import Path
 import bpy
 from mathutils import Vector
 
-sys.path[:0] = [str(Path(__file__).resolve().parent), str(Path(__file__).resolve().parent.parent)]
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 sys.dont_write_bytecode = True
-import card
-import mesh as meshes
+import studio
+from studio import linear
 
-given = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
-OUT = Path(given[0]) if given else Path(__file__).resolve().parent
-SAMPLES = int(given[1]) if len(given) > 1 else 192
-SIDE = 256
 TILT = math.radians(12)
 
-bpy.ops.wm.read_factory_settings(use_empty=True)
-scene = bpy.context.scene
-
-
-def linear(colour):
-    """The light's own numbers for the screen's colour `#rrggbb`."""
-    parts = [int(colour[i:i + 2], 16) / 255 for i in (1, 3, 5)]
-    return tuple(c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4 for c in parts)
+OUT = studio.begin(((0.86, 0.91, 1.0), 0.45))
 
 
 def stuff(name, colour, rough, fibre=0.0, grain=2.4, coat=0.0):
@@ -64,33 +53,8 @@ def at(x, y, near):
 
 def tile(low):
     """The rounded square of 112 by 112 of the drawing, thick, its edges rounded."""
-    steps = 3 if low else 16
-    x, y, w, r = 8.0, 7.0, 112.0, 28.0
-    outline = []
-    for cx, cy, start in ((x + r, y + r, 180), (x + w - r, y + r, 270), (x + w - r, y + w - r, 0), (x + r, y + w - r, 90)):
-        outline += [(cx + r * math.cos(math.radians(start + 90 * n / steps)), cy + r * math.sin(math.radians(start + 90 * n / steps))) for n in range(steps + 1)]
-    line = bpy.data.curves.new("tile", "CURVE")
-    line.dimensions, line.fill_mode = "2D", "BOTH"
-    bevel = 2.2
-    line.extrude, line.bevel_depth, line.offset = 3.5 - bevel, bevel, -bevel
-    line.bevel_resolution = 1 if low else 8
-    spline = line.splines.new("POLY")
-    spline.points.add(len(outline) - 1)
-    for point, (px, py) in zip(spline.points, outline):
-        point.co = (px / 2 - 32.0, 32.0 - py / 2, 0, 1)
-    spline.use_cyclic_u = True
-    made = bpy.data.objects.new("tile", line)
-    scene.collection.objects.link(made)
-    bpy.context.view_layer.objects.active = made
-    made.select_set(True)
-    bpy.ops.object.convert(target="MESH")
-    made = bpy.context.object
-    made.select_set(False)
-    made.data.materials.clear()
-    made.data.materials.append(stuff("pearl", "#e9ecf2", 0.38, coat=0.3))
-    made.rotation_euler = (math.radians(90), 0, 0)
-    made.location = (0, -3.5, 0)
-    return made
+    outline = studio.rrect(4.0 - 32.0, 32.0 - 59.5, 56.0, 56.0, 14.0, 3 if low else 16)
+    return studio.cut([outline], -3.5, 3.5, 2.2, stuff("pearl", "#e9ecf2", 0.38, coat=0.3), 1 if low else 8)
 
 
 def wing(name, corners, material, low):
@@ -116,7 +80,7 @@ def wing(name, corners, material, low):
         face.use_smooth = True
     mesh.materials.append(material)
     made = bpy.data.objects.new(name, mesh)
-    scene.collection.objects.link(made)
+    bpy.context.scene.collection.objects.link(made)
     solid = made.modifiers.new("thick", "SOLIDIFY")
     solid.thickness, solid.offset = 0.45, 0
     return made
@@ -136,48 +100,6 @@ def plane(low):
             wing("fin", (crease, nose, fold), under, low)]
 
 
-def lamp(where, size, power, colour=(1, 1, 1)):
-    light = bpy.data.lights.new("lamp", "AREA")
-    light.size, light.energy, light.color = size, power, colour
-    made = bpy.data.objects.new("lamp", light)
-    made.location = where
-    made.rotation_euler = (-Vector(where)).to_track_quat("-Z", "Y").to_euler()
-    scene.collection.objects.link(made)
-
-
-lamp((-46, -70, 66), 18, 96000)
-lamp((70, -80, 0), 60, 16000, (0.90, 0.95, 1.0))
-world = bpy.data.worlds.new("world")
-world.use_nodes = True
-world.node_tree.nodes["Background"].inputs[0].default_value = (0.86, 0.91, 1.0, 1)
-world.node_tree.nodes["Background"].inputs[1].default_value = 0.45
-scene.world = world
-
-eye = bpy.data.cameras.new("eye")
-eye.type, eye.ortho_scale = "ORTHO", 61.0
-eye.clip_end = 1000
-seen = bpy.data.objects.new("eye", eye)
-seen.location = (0, -200 * math.cos(TILT), 200 * math.sin(TILT))
-seen.rotation_euler = (math.radians(90) - TILT, 0, 0)
-scene.collection.objects.link(seen)
-scene.camera = seen
-
-scene.render.engine = "CYCLES"
-scene.cycles.samples = SAMPLES
-scene.cycles.use_denoising = True
-card.use(scene)
-scene.render.film_transparent = True
-scene.render.resolution_x = scene.render.resolution_y = SIDE
-scene.view_settings.view_transform = "Standard"
-scene.render.image_settings.file_format = "PNG"
-scene.render.image_settings.color_mode = "RGBA"
-scene.render.image_settings.compression = 100
-
-whole = [tile(False), *plane(False)]
-scene.render.filepath = str(OUT / "omaplane.png")
-bpy.ops.render.render(write_still=True)
-for one in whole:
-    bpy.data.objects.remove(one)
-whole = [tile(True), *plane(True)]
-bpy.context.view_layer.update()
-meshes.write(OUT / "omaplane.mesh", whole, Vector((0, 0, 0)), 61.0, TILT)
+studio.lamp((-46, -70, 66), 18, 96000)
+studio.lamp((70, -80, 0), 60, 16000, (0.90, 0.95, 1.0))
+studio.shoot(OUT, "omaplane", lambda low: [tile(low), *plane(low)], 61.0, TILT)

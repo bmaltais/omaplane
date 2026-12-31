@@ -289,10 +289,19 @@ def models():
     layer([rrect(42.5, 19.0, 7.0, 26.0, 1.4)], 6.6, 2.0, white, 0.5)
 
 
+def console():
+    layer([rrect(5, 5, 54, 54, 12)], 0.0, 4.0, paint("#5b6b86", "#2f3a50", 5, 59, rough=0.35), 1.6)
+    knob = paint("#ffffff", "#dbe4f2", 14, 52, rough=0.3)
+    for x, at in ((17.0, 41.0), (32.0, 22.0), (47.0, 33.0)):
+        layer([rrect(x - 2.2, 13, 4.4, 38, 2.2)], 4.0, 0.8, paint("#1c2435", "#1c2435", 13, 51), 0.3)
+        layer([rrect(x - 2.2, at, 4.4, 51 - at, 2.2)], 4.6, 0.8, paint("#52b2f8", "#1a7fd8", 13, 51), 0.3)
+        layer([rrect(x - 6.5, at - 5.0, 13.0, 10.0, 3.6)], 6.0, 4.0, knob, 1.5)
+
+
 ICONS = {"folder": folder, "folder-download": lambda: folder(True)}
 ICONS |= {("page" if k == "page" else f"page-{k}"): (lambda k=k: page(k)) for k in ["page", "text", *KINDS]}
 ICONS |= {"bin-empty": lambda: pail(False), "bin-full": lambda: pail(True), "settings": gear, "task-view": task_view,
-          "start": plane, "models": models}
+          "start": plane, "models": models, "console": console}
 
 
 def stage(tilt):
