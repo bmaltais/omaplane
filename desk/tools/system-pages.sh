@@ -251,7 +251,7 @@ if [ "$outlives" = 1 ]; then
   until_ "it says where it went" 1 shows omarchy.update 'Opened in a terminal'
   [ -s "$state/updated" ] && fail "the stand-in for the update did not take its time"
   say "omaplane's process $desk, its scope: $(cat "/proc/$desk/cgroup")"
-  say "killing omaplane and its process group"
+  say "killing omaplane, then stopping its scope"
   kill -9 "$desk" 2>/dev/null || true
   wait "$desk" 2>/dev/null || true
   desk=
@@ -300,6 +300,18 @@ until_ "with the updater" 1 asked 'omarchy-update '
 until_ "it says where it went" 1 shows omarchy.update 'Opened in a terminal'
 quiet
 shot update-started
+# a terminal that cannot be opened says so; one closed again leaves nothing under the row
+sleep 5
+echo "fail no terminal" >"$state/mode.omarchy-launch-floating-terminal-with-presentation"
+press set:key:omarchy.update
+until_ "no terminal is said" 1 shows omarchy.update 'under <The terminal did not open (it ended with code 1)>'
+rm "$state/mode.omarchy-launch-floating-terminal-with-presentation"
+echo 4 >"$state/update-takes"
+press set:key:omarchy.update
+until_ "started again" 2 asked 'omarchy-update '
+press set:key:omarchy.update
+until_ "the closed terminal leaves nothing" 1 shows omarchy.update 'under <>'
+[ "$(asked omarchy-launch)" = 3 ] || fail "a second update over an open terminal: $(asked omarchy-launch) starts"
 
 # ---- displays: a slow command, a toggle, the slider, undo
 echo "slow 3" >"$state/mode.omarchy-toggle-nightlight"
