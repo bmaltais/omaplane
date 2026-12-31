@@ -119,6 +119,7 @@ fn key_hit(chrome: kit.look.Chrome) -> f32 { std.f32.max(chrome.key_size, std.f3
 
 /// How far from the window's side the first `n` keys reach.
 fn keys_reach(n: u64, chrome: kit.look.Chrome) -> f32 {
+    if chrome.rects() { return n.to_f32() * chrome.key_wide - chrome.frame }
     chrome.key_x - chrome.frame + (n - 1).to_f32() * chrome.key_step + 0.5 * key_hit(chrome)
 }
 
@@ -148,6 +149,10 @@ fn keys_on(w: f32, fills: bool, chrome: kit.look.Chrome) -> u64 {
 
 /// Where the middle of the first place `at` of a window `w` wide is, from its corner.
 fn place_x(at: u64, w: f32, chrome: kit.look.Chrome) -> f32 {
+    if chrome.rects() {
+        let in_ = (at.to_f32() + 0.5) * chrome.key_wide - chrome.frame
+        return if chrome.keys_left { in_ } else { w - in_ }
+    }
     let in_ = chrome.key_x - chrome.frame + at.to_f32() * chrome.key_step
     if chrome.keys_left { in_ } else { w - in_ }
 }
@@ -157,7 +162,10 @@ pub fn bar_key_rect(i: u64, w: f32, fills: bool, chrome: kit.look.Chrome) -> Opt
     let (keys, _) = listed(fills, chrome)
     let side = key_hit(chrome)
     for at in 0..keys_on(w, fills, chrome) {
-        if keys[at] == i { return .Some(engine.geom.rect(place_x(at, w, chrome) - 0.5 * side, chrome.key_y - chrome.bar - 0.5 * side, side, side)) }
+        if keys[at] != i { continue }
+        // a rectangle lies in the window's corner, from its top
+        if chrome.rects() { return .Some(engine.geom.rect(place_x(at, w, chrome) - 0.5 * chrome.key_wide, -chrome.bar, chrome.key_wide, std.f32.min(chrome.key_high, chrome.bar))) }
+        return .Some(engine.geom.rect(place_x(at, w, chrome) - 0.5 * side, chrome.key_y - chrome.bar - 0.5 * side, side, side))
     }
     .None
 }
@@ -251,6 +259,7 @@ pub struct Bar {
     /// From the window's left side, where the words stop for what lies over the bar (the clock's tab).
     until: f32 = std.f32.MAX
     chrome: kit.look.Chrome = kit.look.Chrome {}
+    night: bool = false
     /// No title bar is drawn, only its keys.
     bare: bool = false
     /// Quick Look's window as the Mac's: no line under the bar, and its close key a grey disc that shows its cross.
@@ -268,7 +277,7 @@ fn words_span(w: f32, fills: bool, chrome: kit.look.Chrome) -> (f32, f32) {
 }
 
 /// How far up from the window's corner the middle of the bar's row is: the keys'.
-fn row_middle(chrome: kit.look.Chrome) -> f32 { chrome.key_y - chrome.bar }
+fn row_middle(chrome: kit.look.Chrome) -> f32 { if chrome.rects() { -0.5 * chrome.bar } else { chrome.key_y - chrome.bar } }
 
 /// The tile an app is told by, from the window's corner; none when the bar is too narrow for it.
 fn tile_rect(w: f32, fills: bool, chrome: kit.look.Chrome) -> Option<engine.geom.Rect> {
@@ -466,7 +475,9 @@ fn Scene.near_bar(mut sc: Scene, mut ty: engine.text.Type, on: engine.lists.On, 
         sc.card.rect(on, engine.geom.round(x + end + ASKS, window.y + middle, ASKS_DOT), ASKS_DOT, engine.palette.FILL)
     }
     end = std.f32.min(end, bar.until - bar.inset)
-    let baseline = window.y + middle + ty.cap * WORDS * 0.5
+    let size = chrome.title_size
+    let weight = chrome.title_weight.to_u32()
+    let baseline = window.y + middle + ty.cap * size * 0.5
     if !bar.bare && !bar.pictured && tile_rect(w, bar.fills, chrome) is .Some(t) {
         let tile: u32 = if bar.keys { engine.palette.FILL } else { engine.palette.WELL }
         let letter: u32 = if bar.keys { engine.palette.ON_FILL } else { ink }
@@ -474,15 +485,16 @@ fn Scene.near_bar(mut sc: Scene, mut ty: engine.text.Type, on: engine.lists.On, 
     }
     // one name: what the window is called says more than the app's
     let called: str = if chrome.one_name && !bar.title.trim().is_empty() { bar.title.clone() } else { bar.name.clone() }
-    let name = cut(mut ty, called, 700, if bar.bare { 0.0 } else { end - name_at })
+    // (`cut` measures at `WORDS`: the room is given in that measure)
+    let name = cut(mut ty, called, weight, if bar.bare { 0.0 } else { (end - name_at) * WORDS / size })
     if !name.is_empty() {
-        sc.bar_text(mut ty, on, name, WORDS, 700, x + name_at, baseline, 1.0, ink)
-        let style = ty.style(700, false)
-        let from = name_at + ty.run(style, name).width * WORDS + 10.0
+        sc.bar_text(mut ty, on, name, size, weight, x + name_at, baseline, 1.0, ink)
+        let style = ty.style(weight, false)
+        let from = name_at + ty.run(style, name).width * size + 10.0
         // a title that only says the name again is not said
         if !chrome.one_name && end - from >= 30.0 && std.text.ascii_lower_str(bar.title) != std.text.ascii_lower_str(bar.name) {
-            let title = cut(mut ty, bar.title, 400, end - from)
-            if !title.is_empty() { sc.bar_text(mut ty, on, title, WORDS, 400, x + from, baseline, 1.0, engine.palette.MUTE) }
+            let title = cut(mut ty, bar.title, 400, (end - from) * WORDS / size)
+            if !title.is_empty() { sc.bar_text(mut ty, on, title, size, 400, x + from, baseline, 1.0, engine.palette.MUTE) }
         }
     }
     for i in 0..4u64 {
@@ -491,6 +503,18 @@ fn Scene.near_bar(mut sc: Scene, mut ty: engine.text.Type, on: engine.lists.On, 
         let r = place.moved(x, window.y)
         // a look may show its signs only while the pointer is on the keys
         let signed = !chrome.hover_signs || bar.pointed.is_some()
+        if chrome.rects() {
+            let off = (bar.off && sign == PARK_SIGN) || (bar.unfilled && sign == FILL_SIGN)
+            let pointed = bar.pointed == .Some(i) && !off
+            if pointed {
+                // the key in the window's corner is rounded there as the window is
+                let at_end = if chrome.keys_left { r.x <= window.x - chrome.frame + 0.5 } else { r.x + r.w >= window.x + window.w + chrome.frame - 0.5 }
+                sc.rect_fill(on, r, chrome, i, bar.held, bar.night, if at_end { chrome.radius } else { 0.0 })
+            }
+            let colour: u32 = if pointed && chrome.coloured(i) { engine.palette.KEY_SIGN } else if off || !(bar.keys || pointed) { engine.palette.TITLE_PALE } else { engine.palette.TITLE }
+            if signed { sc.rect_sign(on, sign, r, chrome, bar.large, colour) }
+            continue
+        }
         if chrome.disc(i) {
             let d = engine.geom.round(r.cx(), r.cy(), 0.5 * chrome.key_size)
             if bar.plain && sign == CLOSE_SIGN {
@@ -530,6 +554,61 @@ fn Scene.near_bar(mut sc: Scene, mut ty: engine.text.Type, on: engine.lists.On, 
         } else {
             sc.sign(top, sign, r.cx(), r.cy(), bar.large, ink, engine.palette.RAISED)
         }
+    }
+}
+
+/// What fills the rectangular key `i` under the pointer or held: its colour, else a share of the ink. `corner`:
+/// how round its outer top corner is.
+priv fn Scene.rect_fill(mut sc: Scene, on: engine.lists.On, r: engine.geom.Rect, chrome: kit.look.Chrome, i: u64, held: bool, night: bool, corner: f32) {
+    let at: u64 = if night { 1 } else { 0 }
+    if !chrome.coloured(i) {
+        let veil = sc.card.veil
+        sc.card.veil = 1.0 - (1.0 - veil) * (if held { chrome.press_share[at] } else { chrome.hover_share[at] })
+        sc.card.rect(on, r, 0.0, engine.palette.INK)
+        sc.card.veil = veil
+        return
+    }
+    let rgb = if held { chrome.press_colours[i] } else { chrome.colours[i] }
+    let c = std.f32.min(corner, std.f32.min(r.w, r.h) * 0.5)
+    sc.card.swatch(on, r, c, rgb)
+    if c <= 0.0 { return }
+    // square again at the three corners that are not the window's
+    let x = if chrome.keys_left { r.x + c } else { r.x }
+    sc.card.swatch(on, engine.geom.rect(x, r.y, r.w - c, r.h), 0.0, rgb)
+    sc.card.swatch(on, engine.geom.rect(r.x, r.y + c, r.w, r.h - c), 0.0, rgb)
+}
+
+/// The sign in the middle of a rectangular key, a square of `sign_span` px in strokes of `sign_width`: a cross, a
+/// square (two, one behind the other, to put back), a low line, a plus.
+fn Scene.rect_sign(mut sc: Scene, on: engine.lists.On, sign: u32, r: engine.geom.Rect, chrome: kit.look.Chrome, large: bool, colour: u32) {
+    let s = chrome.sign_span
+    let wide = chrome.sign_width
+    let h = 0.5 * s
+    let cx = std.f32.round(r.cx())
+    let cy = std.f32.round(r.cy())
+    let x = cx - h
+    let y = cy - h
+    if sign == CLOSE_SIGN {
+        let a = h - 0.25 * wide
+        sc.card.line(on, cx - a, cy - a, cx + a, cy + a, wide, colour)
+        sc.card.line(on, cx - a, cy + a, cx + a, cy - a, wide, colour)
+    } else if sign == PARK_SIGN {
+        sc.card.rect(on, engine.geom.rect(x, cy, s, wide), 0.0, colour)
+    } else if sign == PLUS_SIGN {
+        sc.card.rect(on, engine.geom.rect(x, cy, s, wide), 0.0, colour)
+        sc.card.rect(on, engine.geom.rect(cx, y, wide, s), 0.0, colour)
+    } else if sign == FILL_SIGN && large {
+        // a square, and behind it the top and the right side of another
+        let by = std.f32.round(0.2 * s)
+        sc.card.ring(on, engine.geom.rect(x, y + by, s - by, s - by), chrome.sign_round, wide, colour)
+        let bend = std.f32.max(chrome.sign_round, 1.0) + 0.5
+        let top = y + 0.5 * wide
+        let right = x + s - 0.5 * wide
+        sc.card.line(on, x + by + 0.5, top, right - bend, top, wide, colour)
+        sc.card.arc(on, right - bend, top + bend, bend, wide, 1.5 * std.f32.PI, 2.0 * std.f32.PI, colour)
+        sc.card.line(on, right, top + bend, right, y + s - by - 0.5, wide, colour)
+    } else if sign == FILL_SIGN {
+        sc.card.ring(on, engine.geom.rect(x, y, s, s), chrome.sign_round, wide, colour)
     }
 }
 
@@ -585,14 +664,14 @@ pub struct Keys { at: BarAt = BarAt {}, fills: bool = false, own: bool = false, 
 
 /// The ground a bar's keys stand on, for a window `w` wide, from its corner.
 pub fn keys_ground(w: f32, chrome: kit.look.Chrome) -> engine.geom.Rect {
-    let wide = std.f32.min(4.0 * KEY_STEP, w)
+    let wide = std.f32.min(4.0 * (if chrome.rects() { chrome.key_wide } else { KEY_STEP }), w)
     engine.geom.rect(if chrome.keys_left { 0.0 } else { w - wide }, -chrome.bar, wide, chrome.bar)
 }
 
 /// How far the keys stand out of the bar, at most, while no one presses one.
 pub fn key_rise(look: kit.look.Look) -> f32 {
     let sec = look.parts.icon_key
-    if flat_keys(look) { return 0.0 }
+    if flat_keys(look) || look.chrome.rects() { return 0.0 }
     std.f32.max(std.f32.max(sec.rest, sec.pointed), 0.0)
 }
 
@@ -608,7 +687,8 @@ fn flat_keys(look: kit.look.Look) -> bool {
 pub fn Scene.bar_keys(mut sc: Scene, look: kit.look.Look, keys: Keys, face: engine.scene.Face, x: f32, y: f32, w: f32) {
     // they sink into the bar as it gives way
     sc.card.relief = 1.0 - keys.at.away
-    if sc.card.relief < FLAT || flat_keys(look) {
+    // rectangles are drawn with the words: they have no body
+    if sc.card.relief < FLAT || flat_keys(look) || look.chrome.rects() {
         sc.card.relief = 1.0
         return
     }

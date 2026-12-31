@@ -836,7 +836,7 @@ one said changes nothing; a new one redraws only if a thing of the app is seen.
 ## Looks
 
 A look is a file. The program names none: the shelf is what the folders hold. Shipped are `../looks/sets`
-(Moulded, Keycaps, Low, Recessed, Glass). Lines at the top of a look's file, above its first section:
+(Moulded, Keycaps, Low, Recessed, Glass, Skylight). Lines at the top of a look's file, above its first section:
 
 | line | |
 | --- | --- |
@@ -846,6 +846,11 @@ A look is a file. The program names none: the shelf is what the folders hold. Sh
 | `colours = NAME` | the colours file it takes, `looks/colours/NAME.toml` |
 | `accent = NAME` | the accent it starts with (one of the eight), until you choose one |
 | `settings = NAME` | the file of its settings pages (see "Settings pages") |
+
+Skylight is a Windows-like one: a flat desktop, icons from the top left, rectangular window keys at the right. It
+takes Glass's dock until it has a bar of its own. It is written in the first of `Segoe UI Variable Text`,
+`Segoe UI` and `Selawik` that is to be had; Selawik is always (`looks/fonts/selawik`, SIL OFL, unchanged): the desk
+reads the fonts beside its looks for itself, and installs none.
 
 The first four looks of the shelf are on the keys 1 to 4. The first that is offered is the one the desk starts on
 and goes back to. A person's choice (accent, day or night, glass, wallpaper, dock size) wins over the look's.
@@ -1266,15 +1271,21 @@ they are a look's alone. Colours are `"#rrggbb"`: a set takes no alpha, and one 
 | `pane_keeps` | 0 | 1: while a panel hangs from a bar (Control Centre, the calendar) the window in use keeps its title keys coloured |
 | `preview`, `preview_line`, `preview_radius` | 0, 3, 30 | where a dragged window would be tiled: a white veil of this share, under the windows, with a white line of this width and this corner. 0 veil: a tinted pane with an outline |
 | `filled_resizes` | 0 | 1: a maximised window is resized by its edges too, and is then maximised no longer |
+| `filled_square` | 0 | 1: a window that fills the view has no corner, line, shadow or edge, also where it leaves the bars their room |
+| `[title_bar] size`, `weight` | 13, 700 | the words of a title bar: their size (10 to 16) and weight |
 | `[pointer] hands` | 1 | 0: the pointer stays the arrow on bars, keys, the dock and whatever is dragged, where it is a hand else. Text, resizing and an app's own pointer are as ever |
 | `[title_keys] left` | 0 | 1: the keys are on the left, and icon and title stand beside them |
 | `close`, `maximize`, `minimise`, `fit` | 1, 2, 3, 4 | each key's place, counted from the corner on the keys' side; 0: no such key (its action stays in the window's menu and the search) |
 | `size`, `step` | 24, 32 | a key's diameter and the step from one centre to the next |
 | `x`, `y` | 28, 18 | the first centre: in from the frame's corner, and down from its top. The icon and title stand level with it |
-| `close_colour`, `maximize_colour`, `minimise_colour`, `fit_colour` | none | a key with a colour is a flat disc of it; one without is the look's raised small key |
+| `close_colour`, `maximize_colour`, `minimise_colour`, `fit_colour` | none | a key with a colour is a flat disc of it; one without is the look's raised small key (rectangles: below) |
 | `behind_day`, `behind_night`, `sign` | greys, dark | the discs of a window that is not in use; the signs on discs |
 | `sign_width`, `sign_span`, `sign_share` | 1.4, 9, 1 | the signs' stroke (0.8 to 3), their size (5 to 11) and the share of the `sign` colour over the disc's |
 | `hover_signs` | 0 | 1: the signs show only while the pointer is on a key |
+| `wide`, `high` | 0, 32 | `wide` over 0: the keys are flat rectangles this wide and `high`, side by side in the window's corner and from its top, in the order above; `size`, `step`, `x` and `y` are not used, `sign_span` and `sign_width` are the sign's size and line in px, `behind_day`, `behind_night` and `sign_share` are not used. The second of the maximize key's two squares shows while the window fills the view |
+| `close_colour` and the like, `close_press` and the like | none | on a rectangle: what it is filled with under the pointer, its sign then in `sign`; held, `close_press` (none said: the same) |
+| `hover_day`, `hover_night`, `press_day`, `press_night` | 0.04, 0.06, 0.027, 0.04 | a rectangle without a colour: the share of the ink that fills it under the pointer and held (up to 0.3) |
+| `sign_round` | 0 | the corner of the square sign, up to 3 |
 | `full_screen` | 0 | 1: a press on the maximize key goes to full screen, with `Alt` it fills (below) |
 | `places_ms` | 0 | above 0: resting on the maximize key this long (up to 3000) opens the places (below) |
 | `places_leave_ms` | 400 | how long the places stay once the pointer has left them |
