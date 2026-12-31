@@ -167,12 +167,23 @@ when the look changes.
 - Switched on, windows and things on no screen are brought onto one; switched off, those not moved since go back, after a
   restart too, and the cameras look where they did (these are not kept over a restart).
 
+**Tiling at the edges** (`src/tiling.blood`), as on a Mac. The setting "Tile at the edges" (`/`, then "tile"; or
+`--change app.tile=2`): As the look, Off, On; of those shipped Glass has it on. On a flat desktop, a window dragged by
+its bar (or a maximised one dragged away) until the pointer touches the left or right edge of the desk takes that
+half of the screen, the top edge (the bar at the top with it) all of the screen, and within 64 px of a corner that
+quarter. A soft pane shows where, before it is let go of. Only the outer edges count: over an edge between two screens
+windows cross. A tiled window is an ordinary one; dragged away it has its old size again, the pointer as far along its
+bar as it was (not after a restart, and not once it has been moved or resized). Tiled windows stand the look's
+`tile_gap` off the edges and each other, and reach to the bottom of the screen, under a dock that shows there.
+
 A look may say it, under `[desk]` (`../kit/src/hold.blood`); of those shipped Glass does:
 
 | value | |
 |---|---|
 | `held` | 1: a flat desktop, unless the person has said Off. 0 as shipped |
 | `wheel` | 0: the wheel over bare ground does nothing. 1, as shipped, zooms |
+| `tile` | 1: windows dragged to an edge are tiled, unless the person has said Off. 0 as shipped |
+| `tile_gap` | the px round tiled windows, 0 to 64. 0 as shipped, 8 in Glass |
 
 ## Drawing: Everyday or Movie
 
