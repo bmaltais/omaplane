@@ -1,0 +1,140 @@
+/// Make Alias, Compress, New Folder with Selection, their undo, and what Open With offers: on scratch folders only,
+/// that nothing is ever written over or lost.
+namespace desk.app
+
+test "a made name keeps its ending, takes the next number and stays a name" {
+    assert numbered_name("x.zip", false, 0) == "x.zip" && numbered_name("x.zip", false, 1) == "x 2.zip"
+    assert numbered_name(GATHERED, true, 2) == "New Folder With Items 3"
+    assert alias_name("a.txt", 0) == "a.txt alias" && alias_name("a.txt", 1) == "a.txt alias 2"
+    let long: str = ""
+    for _ in 0..255 { long.push("a") }
+    assert alias_name(long, 3).len() == 255 && numbered_name(long, false, 3).len() == 255
+}
+
+test "an alias is a new link, and never takes a name that is there" {
+    provide { std.sys.Host, desk.ffi.Proc } {
+        try {
+            let dir = std.r#test.TempDir.with_prefix("desk-alias")?
+            defer std.r#test.TempDir.close_quiet(move dir)
+            let root = std.r#test.TempDir.path(dir)
+            put_in("$root/a", "A")?
+            put_in("$root/a alias", "kept")?
+            assert alias_make(root, "a") is .Ok(to) && to == "$root/a alias 2"
+            assert std.sys.Fs.read_link("$root/a alias 2")? == "$root/a" && in_file("$root/a alias") == "kept" && in_file("$root/a") == "A"
+            assert alias_make(root, "gone") is .Err(_) && !there("$root/gone alias")
+        } catch {
+            std.sys.IoError { .. } => { assert false }
+        }
+    }
+}
+
+fn zipped(folder: str, files: [str]) -> Result<str, str> needs { desk.ffi.Proc, launch.Posix, std.sys.Fs, std.sys.Clock } {
+    let c: Copying = match zip_start(folder, files) {
+        .Ok(c) => c.clone()
+        .Err(why) => { return .Err(why.clone()) }
+    }
+    for _ in 0..1000 {
+        if c.mind(std.perf.now_ns()) is .Some(ended) { return ended.clone() }
+        std.sys.Clock.sleep(std.time.millis(5))
+    }
+    .Err("it did not end")
+}
+
+test "a zip takes a free name, keeps links as links, and one that fails leaves nothing behind" {
+    provide { std.sys.Host, desk.ffi.Proc, launch.Posix } {
+        if !there(PACKER) { return }
+        try {
+            let dir = std.r#test.TempDir.with_prefix("desk-zip")?
+            defer std.r#test.TempDir.close_quiet(move dir)
+            let root = std.r#test.TempDir.path(dir)
+            put_in("$root/@x", "A")?
+            put_in("$root/@x.zip", "kept")?
+            put_in("$root/-y é", "B")?
+            std.sys.Fs.symlink("$root/nowhere", "$root/l")?
+            let one = zipped(root, ["@x"])
+            assert one is .Ok(to) && to == "$root/@x 2.zip"
+            assert in_file("$root/@x.zip") == "kept" && in_file("$root/@x") == "A"
+            let more = zipped(root, ["@x", "-y é", "l"])
+            assert more is .Ok(all) && all == "$root/Archive.zip"
+            // one that is not there: no zip, and nothing of ours stays
+            assert zipped(root, ["-y é", "gone"]) is .Err(_)
+            assert zipped(root, []) is .Err(_)
+            assert std.sys.Fs.list_lossless(root)?.entries.len() == 6
+        } catch {
+            std.sys.IoError { .. } => { assert false }
+        }
+    }
+}
+
+test "files gathered into a folder are all moved or all put back, and taking it back keeps what came since" {
+    provide { std.sys.Host, desk.ffi.Proc } {
+        try {
+            let dir = std.r#test.TempDir.with_prefix("desk-gather")?
+            defer std.r#test.TempDir.close_quiet(move dir)
+            let root = std.r#test.TempDir.path(dir)
+            let desk_ = "$root/desk"
+            let trash = "$root/data/Trash"
+            std.sys.Fs.make_dir_all("$desk_/d")?
+            put_in("$desk_/a", "A")?
+            put_in("$desk_/c", "C")?
+            // the second is gone: the first is back, and no folder stays
+            assert gather(desk_, ["a", "b", "c"]) is .Err(un) && un.left.is_empty()
+            assert in_file("$desk_/a") == "A" && in_file("$desk_/c") == "C" && !there("$desk_/$GATHERED")
+            // a folder of that name is not used
+            std.sys.Fs.make_dir_all("$desk_/$GATHERED")?
+            let done = gather(desk_, ["a", "c", "d"])
+            assert done is .Ok(_)
+            if done is .Ok(items) {
+                let into = "$desk_/$GATHERED 2"
+                assert items[0].holder && items[0].to == into && items.len() == 4
+                assert in_file("$into/a") == "A" && !there("$desk_/a")
+                // something came into it, and a new file took an old name: both stay as they are
+                put_in("$into/new", "N")?
+                put_in("$desk_/a", "other")?
+                let back = steps_over(items.clone(), false, false, trash, 0)
+                assert in_file("$desk_/a") == "other" && in_file("$into/a") == "A" && in_file("$desk_/c") == "C" && is_folder("$desk_/d")
+                assert in_file("$into/new") == "N" && there(into) && !back.why.is_empty()
+                // the name freed, it is taken back; the folder stays for what is new in it
+                std.sys.Fs.remove("$desk_/a")?
+                let rest = steps_over(back.kept.clone(), false, false, trash, 0)
+                assert in_file("$desk_/a") == "A" && in_file("$into/new") == "N"
+                assert !rest.lost.is_empty() || !rest.why.is_empty()
+            }
+            // taken back whole, the empty folder goes to the trash, and doing it again brings it back
+            let second = gather(desk_, ["a", "c"])
+            if second is .Ok(items) {
+                let into: str = items[0].to.clone()
+                let back = steps_over(items.clone(), false, false, trash, 0)
+                assert back.why.is_empty() && back.lost.is_empty() && !there(into) && in_file("$desk_/a") == "A" && there("$trash/files")
+                let again = steps_over(back.kept.clone(), false, true, trash, 0)
+                assert again.why.is_empty() && again.lost.is_empty() && in_file("$into/a") == "A" && in_file("$into/c") == "C"
+            } else {
+                assert false
+            }
+        } catch {
+            std.sys.IoError { .. } => { assert false }
+        }
+    }
+}
+
+test "what opens a file: the default first, then what is added and what the entries name, without what is removed" {
+    let globs = "# x\n50:text/plain:*.txt\n50:application/x-compressed-tar:*.tar.gz\n50:application/gzip:*.gz\n60:text/x-readme:readme*\n50:image/png:*.png\n"
+    assert mime_of("A.TXT", globs) == "text/plain" && mime_of("a.tar.gz", globs) == "application/x-compressed-tar" && mime_of("none", globs) == ""
+    let apps: [(str, Vec<str>)] = [("a", ["text/plain"]), ("b", ["text/plain"]), ("c", ["image/png"]), ("d", [])]
+    let mine = "[Default Applications]\ntext/plain=gone;b\n[Added Associations]\ntext/plain=d;\n[Removed Associations]\ntext/plain=a;\n"
+    assert openers_of("text/plain", apps, [mine.clone()]) == ["b", "d"]
+    assert openers_of("text/plain", apps, []) == ["a", "b"] && openers_of("text/x-c", apps, []) == ["a", "b"]
+    assert openers_of("", apps, [mine]).is_empty()
+}
+
+test "icons are put in order by name, kind, date or size, equals by name" {
+    let keys: [SortKey] = [SortKey { name: "b", kind: "Text", modified: 1, bytes: 5u64 }, SortKey { name: "a", kind: "Text", modified: 2, bytes: 5u64 }, SortKey { name: "c", kind: "Image", modified: 0, bytes: 9u64 }]
+    assert sorted_by("sort-name", keys) == [1u64, 0u64, 2u64] && sorted_by("sort-kind", keys) == [2u64, 1u64, 0u64]
+    assert sorted_by("sort-date", keys) == [1u64, 0u64, 2u64] && sorted_by("sort-size", keys) == [2u64, 1u64, 0u64]
+}
+
+test "Get Info says where a file is and shows only text" {
+    assert where_said("/home/a/Desk", 40) == ["home ▸ a ▸ Desk"] && where_said("/", 40) == ["/"]
+    assert where_said("/aaaa/bbbb/cccc", 12) == ["aaaa ▸ bbbb ▸", "cccc"]
+    assert peeked("one\n\ttwo\n") == ["one", "    two"] && peeked("a\0b").is_empty()
+}

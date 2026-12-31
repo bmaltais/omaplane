@@ -59,6 +59,10 @@ struct Desktop {
     /// The home's trash folder ("": none), and what is done to the files (desktop_acts.blood).
     trash: str = ""
     zone: i64 = 0
+    /// The time now, s after 1970, as last looked at: what Get Info says "Today" by.
+    today: i64 = 0
+    /// The person's config folder, for the lists of which app opens what.
+    config: str = ""
     /// The person's home folder, which a place is told against.
     home: str = ""
     files: DeskFiles = DeskFiles {}
@@ -129,7 +133,7 @@ fn Page.desktop_places_read(mut p: Page) needs { std.sys.Env, std.sys.Fs } {
 
 /// Once a turn of the loop: hears the kernel and the reader, and keeps the cells in step. With the icons off,
 /// nothing is read.
-fn Page.desktop_mind(mut p: Page, jobs: std.sync.Channel<i32>, done: std.sync.Channel<DeskListing>) needs { desk.ffi.Proc, launch.Posix, std.sys.Fs, std.sys.Env, std.sys.Clock, std.os.Libc } {
+fn Page.desktop_mind(mut p: Page, jobs: std.sync.Channel<i32>, done: std.sync.Channel<DeskListing>) needs { desk.ffi.Proc, launch.Posix, std.sys.Fs, std.sys.Env, std.sys.Clock, std.os.Libc, host.wire.Wire, host.wire.Server } {
     let on = p.settings.desk_icons() && p.plane.space.flat
     if on != p.desktop.on {
         p.desktop.on = on
@@ -141,7 +145,10 @@ fn Page.desktop_mind(mut p: Page, jobs: std.sync.Channel<i32>, done: std.sync.Ch
             p.desktop_places_read()
             p.desktop.trash = trash_here()
             p.desktop.zone = zone_now()
+            p.desktop.today = std.i64.div_floor(std.sys.Clock.wall().ns, 1000000000)
             p.desktop.home = std.sys.Env.var("HOME") ?? ""
+            let config: str = std.sys.Env.var("XDG_CONFIG_HOME") ?? ""
+            p.desktop.config = if config.starts_with("/") { config } else { "${p.desktop.home}/.config" }
             // what changed while they were off is read now
             p.desktop.due = 1
         }
@@ -151,6 +158,7 @@ fn Page.desktop_mind(mut p: Page, jobs: std.sync.Channel<i32>, done: std.sync.Ch
         match done.try_recv() {
             .Ok(found) => {
                 p.desktop.asked = 0
+                p.desktop.files.again = true
                 if found.over >= 0 {
                     p.desktop.over = found.over
                     p.desktop.missing = found.missing.clone()
@@ -334,7 +342,6 @@ fn Page.desktop_paint(mut p: Page) needs { engine.ffi.Hb, engine.ffi.Ft, engine.
     let size = p.desktop_text()
     p.v.scene.desktop_ink(mut p.text, p.look.chrome, shown.view_of(), frame, size)
     p.desktop_box()
-    p.desktop_info_paint()
 }
 
 /// The box the name is typed in, under its picture, as wide as the name (on the screen; a longer one slides so
@@ -343,6 +350,10 @@ fn Page.desktop_box(mut p: Page) needs { engine.ffi.Hb, engine.ffi.Ft, engine.ff
     let .Some(r) = p.desktop.files.renaming.clone() else { return }
     let .Some(i) = p.desktop_item(r.file) else { return }
     let .Some(cell) = p.desktop_cell(i) else { return }
+    if p.look.chrome.names.ring > 0.0 {
+        p.desktop_typed(r.clone(), cell)
+        return
+    }
     let picture = p.desktop_picture(cell)
     let size = p.desktop_text()
     let style = p.text.style(if p.look.chrome.names.inked { p.look.chrome.names.weight } else { 500 }, false)
@@ -369,6 +380,85 @@ fn Page.desktop_box(mut p: Page) needs { engine.ffi.Hb, engine.ffi.Ft, engine.ff
     let left = if all + 10.0 <= w { box_.x + (w - all) * 0.5 } else { box_.x + 5.0 - std.f32.clamp(caret - (w - 10.0) * 0.5, 0.0, all - (w - 10.0)) }
     for s in mut stops { s.0 += left }
     p.v.scene.desktop_field(mut p.text, p.look.chrome, box_, text, left, left + caret, left + anchor, size)
+    r.box_ = box_
+    let placed: Vec<(f32, f32, u64)> = []
+    for s in stops { placed.push((s.0, box_.cy(), s.1)) }
+    r.stops = move placed
+    p.desktop.files.renaming = .Some(move r)
+}
+
+/// The box as a look with a ring has it: wrapped, a few lines high, and slid so that the caret's line is seen.
+fn Page.desktop_typed(mut p: Page, move r: Renaming, cell: engine.geom.Rect) needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+    let names = p.look.chrome.names
+    let picture = p.desktop_picture(cell)
+    let size = p.desktop_text()
+    let line = std.f32.round(size * 1.25)
+    let style = p.text.style(names.typed, false)
+    let text: str = r.edit.text.clone()
+    let chars: Vec<str> = []
+    let starts: Vec<u64> = []
+    let wide: Vec<f32> = []
+    let from: u64 = 0
+    for n in 1..text.len() + 1 {
+        if n < text.len() && !text.is_char_boundary(n) { continue }
+        chars.push(text[from..n].clone())
+        starts.push(from)
+        wide.push(p.text.run(style, text[from..n].clone()).width * size)
+        from = n
+    }
+    starts.push(text.len())
+    let room = names.wide - 6.0
+    let lines = wrapped(chars.view_of(), wide.view_of(), room)
+    let all: f32 = 0.0
+    for w in wide { all += w }
+    let w = if lines.len() == 1 { std.f32.ceil(std.f32.max(all + 4.0, 9.0)) } else { names.wide }
+    // the line the caret stands in
+    let held: u64 = 0
+    for k in 0..lines.len() { if starts[lines[k]] <= r.edit.caret { held = k } }
+    let most = names.lines.to_u64()
+    let seen = std.num.min(lines.len(), most)
+    let top = if held + 1 > most { held + 1 - most } else { 0u64 }
+    let x = std.f32.round(std.f32.clamp(picture.cx() - w * 0.5, p.desktop.screen.x + names.ring, p.desktop.screen.x + p.desktop.screen.w - names.ring - w))
+    let y = std.f32.round(picture.y + picture.h - 1.0 + names.ring)
+    let box_ = engine.geom.rect(x, y, w, seen.to_f32() * line)
+    let shown: Vec<(str, f32, f32)> = []
+    let chosen: Vec<engine.geom.Rect> = []
+    let caret: Option<(f32, f32)> = .None
+    let stops: Vec<(f32, f32, u64)> = []
+    let (lo, hi): (u64, u64) = (std.num.min(r.edit.caret, r.edit.anchor), std.num.max(r.edit.caret, r.edit.anchor))
+    for k in top..top + seen {
+        let a = lines[k]
+        let b = if k + 1 < lines.len() { lines[k + 1] } else { chars.len() }
+        let across: f32 = 0.0
+        for j in a..b { across += wide[j] }
+        let left = x + std.f32.max((w - across) * 0.5, 2.0)
+        let cy = y + ((k - top).to_f32() + 0.5) * line
+        let at = left
+        let said: str = ""
+        let first = at
+        for j in a..b {
+            stops.push((at, cy, starts[j]))
+            if starts[j] == r.edit.caret { caret = .Some((at, cy)) }
+            if starts[j] == lo { first = at }
+            said.push(chars[j])
+            at += wide[j]
+        }
+        // the end of the last line is a place too; one of a broken line is the start of the next
+        if k + 1 == lines.len() {
+            stops.push((at, cy, text.len()))
+            if r.edit.caret == text.len() { caret = .Some((at, cy)) }
+        }
+        if starts[a] < hi && starts[b] > lo {
+            let l = if starts[a] >= lo { left } else { first }
+            let e = left
+            for j in a..b { if starts[j] < hi { e += wide[j] } }
+            chosen.push(engine.geom.rect(l, cy - line * 0.5, e - l, line))
+        }
+        shown.push((said, left, cy))
+    }
+    // how far through them the lines seen are, for the bar inside the box
+    let bar: Option<(f32, f32)> = if lines.len() > seen { .Some((top.to_f32() / lines.len().to_f32(), seen.to_f32() / lines.len().to_f32())) } else { .None }
+    p.v.scene.desktop_typed(mut p.text, names, box_, shown.view_of(), chosen.view_of(), caret, bar, line, size)
     r.box_ = box_
     r.stops = move stops
     p.desktop.files.renaming = .Some(move r)
@@ -413,7 +503,7 @@ fn Page.desktop_open(mut p: Page, i: u64) needs { host.wire.Wire, host.wire.Serv
     if !answer.done { p.looks_show([answer.why.clone()]) }
 }
 
-fn Page.desktop_menu(mut p: Page, i: u64, x: f32, y: f32) needs { host.wire.Wire, host.wire.Server, engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+fn Page.desktop_menu(mut p: Page, i: u64, x: f32, y: f32) needs { std.sys.Fs, host.wire.Wire, host.wire.Server, engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
     let rows = p.desktop_rows(i)
     let name: str = p.desktop.listing.items[i].name.clone()
     let title = p.desktop_name(name, 200.0)
@@ -550,7 +640,9 @@ fn Page.desktop_event(mut p: Page, ev: outside.Event) -> bool needs { host.wire.
         p.desktop.selected = [h.on.clone()]
         if h.slow && p.desktop_item(h.on).is_some() && !p.desktop.listing.items[p.desktop_item(h.on) ?? 0u64].entry {
             p.desktop.files.slow = h.on.clone()
-            p.desktop.files.slow_due = std.perf.now_ns() + DOUBLE_NS
+            // its own time, not the double click's
+            let wait = p.settings.desk_value(kit.hold.RENAME_MS, 0.0)
+            p.desktop.files.slow_due = std.perf.now_ns() + (if wait > 0.0 { wait.to_u64() * 1000000 } else { DOUBLE_NS })
         }
     }
     p.desktop_redraw()
