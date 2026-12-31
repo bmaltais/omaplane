@@ -9,11 +9,11 @@
 
 <p align="center">
   <picture>
-    <img alt="Two minutes of omaplane in use: apps opened from the search on an empty desk, the mixing console by day and night, a terminal thrown across the desk, a glowing cube, the looks, the weather from inside and a web page" src="docs/hero.avif" width="100%" />
+    <img alt="A minute and a half of omaplane: the paper plane lifts off a flat page, the Skylight look with a window held while the desk leans, the change to the Glass look, other wallpapers, then the 3D desk with its music, mixing console and storm" src="docs/hero.avif" width="100%" />
   </picture>
 </p>
 
-*The real app, recorded live, not a render. Written in [Blood](https://github.com/anomalyco/blood). [The film with its music](https://github.com/bmaltais/omaplane/releases/download/v0.1.0/omaplane-film.webm) (WebM, 42 MB).*
+*The real desk, recorded live; the opening and the end are drawn by omaplane too. Written in [Blood](https://github.com/anomalyco/blood).*
 
 omaplane is a 3D desktop environment for people who use [Omarchy](https://omarchy.org): a graphical application that
 holds your everyday Linux apps, a dock, a search and small tools on one endless desk you fly over. Written wholly in
