@@ -124,6 +124,15 @@ fn keys_reach(n: u64, chrome: kit.look.Chrome) -> f32 {
 /// The room `n` keys take of the bar, with what is left beside them.
 fn taken(n: u64, chrome: kit.look.Chrome) -> f32 { if n == 0 { 4.0 } else { keys_reach(n, chrome) + 12.0 } }
 
+/// What the app's icon takes of the bar before the third key comes; nothing where the look has no icon.
+fn icon_room(chrome: kit.look.Chrome) -> f32 { if chrome.icon > 0.0 { ICON_SIDE + 4.0 } else { 0.0 } }
+
+/// The least width of a window at which its bar has all of the look's keys.
+pub fn keys_least(chrome: kit.look.Chrome) -> f32 {
+    let n = listed(true, chrome).1
+    if n == 0 { 0.0 } else if n <= 2 { keys_reach(n, chrome) } else if n == 3 { taken(3, chrome) + icon_room(chrome) } else { taken(4, chrome) + NAME_AT + NAME_LEAST }
+}
+
 /// How many of the keys a bar `w` wide has, from their corner, by their worth: the first, the second, then the
 /// app's icon, then the third, then the name's room, then the fourth.
 fn keys_on(w: f32, fills: bool, chrome: kit.look.Chrome) -> u64 {
@@ -131,7 +140,7 @@ fn keys_on(w: f32, fills: bool, chrome: kit.look.Chrome) -> u64 {
     let n: u64 = 0
     if all >= 1 && w >= keys_reach(1, chrome) { n = 1 }
     if n == 1 && all >= 2 && w >= keys_reach(2, chrome) { n = 2 }
-    if n == 2 && all >= 3 && w - taken(3, chrome) >= ICON_SIDE + 4.0 { n = 3 }
+    if n == 2 && all >= 3 && w - taken(3, chrome) >= icon_room(chrome) { n = 3 }
     if n == 3 && all >= 4 && w - taken(4, chrome) >= NAME_AT + NAME_LEAST { n = 4 }
     n
 }
@@ -218,6 +227,8 @@ pub struct Bar {
     keys: bool
     /// Its app asks for attention (attention.blood).
     asks: bool = false
+    /// The light on the window's edge round the bar (0: none).
+    rim: f32 = 0.0
     /// It fills the view: the second key puts it back.
     large: bool
     /// It has a window that can fill the view: the second and third keys are there.
@@ -252,7 +263,7 @@ fn row_middle(chrome: kit.look.Chrome) -> f32 { chrome.key_y - chrome.bar }
 fn tile_rect(w: f32, fills: bool, chrome: kit.look.Chrome) -> Option<engine.geom.Rect> {
     let (from, end) = words_span(w, fills, chrome)
     let side = chrome.icon + 2.0
-    if end - from < side { return .None }
+    if chrome.icon <= 0.0 || end - from < side { return .None }
     .Some(engine.geom.rect(from, row_middle(chrome) - side * 0.5, side, side))
 }
 
@@ -408,11 +419,29 @@ fn Scene.near_bar(mut sc: Scene, mut ty: engine.text.Type, on: engine.lists.On, 
     } else if bar.keys {
         sc.card.rect(on, engine.geom.rect(window.x, window.y - LINE - 1.0, window.w, LINE), LINE * 0.5, engine.palette.FILL)
     }
+    if bar.rim > 0.0 {
+        let left = window.x - chrome.frame + 0.5
+        let right = window.x + window.w + chrome.frame - 0.5
+        let top = window.y - chrome.bar + 0.5
+        let c = std.f32.max(chrome.radius - 0.5, 0.0)
+        let veil = sc.card.veil
+        sc.card.veil = 1.0 - (1.0 - veil) * bar.rim
+        let ink = engine.palette.INK
+        // the sides as far as the bar goes, then the top a second time over
+        sc.card.line(on, left, top + c, left, window.y - 2.0, 1.0, ink)
+        sc.card.line(on, right, top + c, right, window.y - 2.0, 1.0, ink)
+        for _ in 0..2u32 {
+            sc.card.line(on, left + c + 1.0, top, right - c - 1.0, top, 1.0, ink)
+            sc.card.arc(on, left + c, top + c, c, 1.0, std.f32.PI, 1.5 * std.f32.PI, ink)
+            sc.card.arc(on, right - c, top + c, c, 1.0, 1.5 * std.f32.PI, 2.0 * std.f32.PI, ink)
+        }
+        sc.card.veil = veil
+    }
     let x = window.x + bar.inset
     let w = window.w - 2.0 * bar.inset
     // the words lie beside the keys, and end before the mark of one that asks
     let (begin, end) = words_span(w, bar.fills, chrome)
-    let name_at = begin + chrome.icon + 8.0
+    let name_at = begin + if chrome.icon > 0.0 { chrome.icon + 8.0 } else { 0.0 }
     let middle = row_middle(chrome)
     if bar.asks && end - name_at >= 2.0 * ASKS {
         end -= 2.0 * ASKS
@@ -449,7 +478,7 @@ fn Scene.near_bar(mut sc: Scene, mut ty: engine.text.Type, on: engine.lists.On, 
             let coloured = bar.keys || bar.pointed.is_some()
             sc.card.rect(on, d, 0.5 * chrome.key_size, if coloured { engine.palette.KEY + i.to_u32() } else { engine.palette.KEY_BEHIND })
             if bar.pointed == .Some(i) && bar.held { sc.card.rect(on, d, 0.5 * chrome.key_size, engine.palette.TINT) }
-            if signed { sc.disc_sign(on, sign, r.cx(), r.cy(), chrome.key_size / 14.0, bar.large) }
+            if signed { sc.disc_sign(on, sign, r.cx(), r.cy(), chrome, bar.large) }
             continue
         }
         // the key that fills the view stays down while it does
@@ -470,34 +499,42 @@ fn Scene.near_bar(mut sc: Scene, mut ty: engine.text.Type, on: engine.lists.On, 
     }
 }
 
-/// The sign on a key's disc round `cx cy`, `k` that of a disc of 14: a cross, a minus, two small triangles
-/// pointing apart (together while the window fills the view), a ring.
-fn Scene.disc_sign(mut sc: Scene, on: engine.lists.On, sign: u32, cx: f32, cy: f32, k: f32, large: bool) {
+/// The sign on a key's disc round `cx cy`: a cross, a minus, two triangles pointing apart (together while the
+/// window fills the view), a ring. Its sizes are the look's for a disc of 14.
+fn Scene.disc_sign(mut sc: Scene, on: engine.lists.On, sign: u32, cx: f32, cy: f32, chrome: kit.look.Chrome, large: bool) {
     let ink = engine.palette.KEY_SIGN
+    let k = chrome.key_size / 14.0
+    let width = chrome.sign_width * k
+    let span = chrome.sign_span * k
+    // a share of the sign's colour over the disc's
+    let veil = sc.card.veil
+    sc.card.veil = 1.0 - (1.0 - veil) * chrome.sign_share
     if sign == CLOSE_SIGN {
-        let a = 2.75 * k
-        sc.card.line(on, cx - a, cy - a, cx + a, cy + a, 1.4 * k, ink)
-        sc.card.line(on, cx - a, cy + a, cx + a, cy - a, 1.4 * k, ink)
+        let a = (span * 0.875 - width) * 0.5
+        sc.card.line(on, cx - a, cy - a, cx + a, cy + a, width, ink)
+        // the other in two halves that stop at the first, so that where they cross is not twice as dark
+        let near = width * 0.7
+        sc.card.line(on, cx - a, cy + a, cx - near, cy + near, width, ink)
+        sc.card.line(on, cx + near, cy - near, cx + a, cy - a, width, ink)
     } else if sign == PARK_SIGN {
-        sc.card.line(on, cx - 3.75 * k, cy, cx + 3.75 * k, cy, 1.5 * k, ink)
+        let half = (span - width) * 0.5
+        sc.card.line(on, cx - half, cy, cx + half, cy, width, ink)
     } else if sign == FILL_SIGN {
-        // each triangle filled by strokes along its long side, out to its corner
-        let far: f32 = if large { 0.7 } else { 3.5 }
-        let leg: f32 = 4.4
+        // two triangles of a square as wide as three quarters of the span, a slanted gap between them
+        let half = span * 0.375
+        let far: f32 = if large { 0.14 * half } else { half }
+        let leg = 1.5 * half
         for way in [-1.0f32, 1.0] {
             // the right corner: outwards when they point apart, at the middle when together
-            let tx = cx + way * far * k
-            let ty = cy + way * far * k
+            let tx = cx + way * far
+            let ty = cy + way * far
             let into = if large { way } else { -way }
-            for step in 0..6 {
-                let l = (leg - step.to_f32() * 0.75) * k
-                if l <= 0.2 * k { continue }
-                sc.card.line(on, tx + into * l, ty, tx, ty + into * l, 0.9 * k, ink)
-            }
+            sc.card.triangle(on, tx, ty, tx + into * leg, ty, tx, ty + into * leg, ink)
         }
     } else {
         sc.card.ring(on, engine.geom.rect(cx - 3.0 * k, cy - 3.0 * k, 6.0 * k, 6.0 * k), 1.0 * k, 1.2 * k, ink)
     }
+    sc.card.veil = veil
 }
 
 /// What the solid layer needs of a slab's bar to make its keys. `own`: a window of the desk's own, framed and shaded

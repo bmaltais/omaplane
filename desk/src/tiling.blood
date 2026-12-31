@@ -157,8 +157,85 @@ fn Page.tile_ink(mut p: Page) {
     if !moved.contains(id) { return }
     let level = p.v.scene.slab_level(i)
     let radius = desk.scene.window_corner(p.look)
+    let chrome = p.look.chrome
+    if chrome.preview > 0.0 {
+        // under the windows: their pictures lie over the ink by themselves, and their bars are left out of the pane
+        let under: Vec<engine.geom.Rect> = []
+        for part in p.v.parts {
+            if part.kind != desk.scene.APP || p.plane.space.object(part.item).folded() { continue }
+            let held = p.plane.space.object(part.item).drawn()
+            let seen = desk.scene.window_in(held, p.plane.bar).grow(std.f32.round(chrome.frame))
+            under.push(engine.geom.rect(std.f32.round(seen.x), std.f32.round(held.y), std.f32.round(seen.w), std.f32.round(seen.y + seen.h - held.y)))
+        }
+        p.v.scene.pane_round(level, r.grow(-1.5), under.view_of(), chrome.preview, chrome.preview_line, chrome.preview_radius)
+        return
+    }
     // twice: a look's tint is made for a key under the pointer, too faint for a pane this large
     p.v.scene.card.rect(level, r, radius, engine.palette.TINT)
     p.v.scene.card.rect(level, r, radius, engine.palette.TINT)
     p.v.scene.card.ring(level, r.grow(-1.0), radius, 2.0, engine.palette.OUTLINE)
+}
+
+/// What of `a` is outside `hole`.
+fn outside_of(a: engine.geom.Rect, hole: engine.geom.Rect) -> Vec<engine.geom.Rect> {
+    let top = std.f32.max(a.y, hole.y)
+    let foot = std.f32.min(a.y + a.h, hole.y + hole.h)
+    let left = std.f32.max(a.x, hole.x)
+    let right = std.f32.min(a.x + a.w, hole.x + hole.w)
+    if top >= foot || left >= right { return [a] }
+    let out: Vec<engine.geom.Rect> = []
+    for part in [
+        engine.geom.rect(a.x, a.y, a.w, top - a.y)
+        engine.geom.rect(a.x, foot, a.w, a.y + a.h - foot)
+        engine.geom.rect(a.x, top, left - a.x, foot - top)
+        engine.geom.rect(right, top, a.x + a.w - right, foot - top)
+    ] {
+        if part.w > 0.0 && part.h > 0.0 { out.push(part) }
+    }
+    out
+}
+
+/// What of `a` is outside every one of `holes`.
+fn outside_all(a: engine.geom.Rect, holes: [engine.geom.Rect]) -> Vec<engine.geom.Rect> {
+    let parts: Vec<engine.geom.Rect> = [a]
+    for hole in holes {
+        let next: Vec<engine.geom.Rect> = []
+        for part in parts { for piece in outside_of(part, hole) { next.push(piece) } }
+        parts = move next
+    }
+    parts
+}
+
+/// A white rounded pane with a veil of `share` and a line round it, with `holes` left out: in parts, which the ink has
+/// no other way to do. A corner a hole reaches is left open.
+fn desk.scene.Scene.pane_round(mut sc: desk.scene.Scene, on: engine.lists.On, at: engine.geom.Rect, holes: [engine.geom.Rect], share: f32, line: f32, radius: f32) {
+    let x = std.f32.round(at.x)
+    let y = std.f32.round(at.y)
+    let w = std.f32.round(at.w)
+    let h = std.f32.round(at.h)
+    let c = std.f32.round(std.f32.min(radius, std.f32.min(w, h) * 0.5))
+    let white = engine.palette.ON_FILL
+    let fills: [engine.geom.Rect] = [engine.geom.rect(x + c, y, w - 2.0 * c, h), engine.geom.rect(x, y + c, c, h - 2.0 * c), engine.geom.rect(x + w - c, y + c, c, h - 2.0 * c)]
+    let edges: [engine.geom.Rect] = [engine.geom.rect(x + c, y, w - 2.0 * c, line), engine.geom.rect(x + c, y + h - line, w - 2.0 * c, line), engine.geom.rect(x, y + c, line, h - 2.0 * c), engine.geom.rect(x + w - line, y + c, line, h - 2.0 * c)]
+    // each corner: its square, its middle, and where its quarter begins, in quarter turns
+    let corners: [(f32, f32, f32, f32, f32)] = [(x, y, x + c, y + c, 2.0), (x + w - c, y, x + w - c, y + c, 3.0), (x + w - c, y + h - c, x + w - c, y + h - c, 0.0), (x, y + h - c, x + c, y + h - c, 1.0)]
+    let quarter = 0.5 * std.f32.PI
+    sc.card.veil = 1.0 - share
+    for part in fills { for piece in outside_all(part, holes) { sc.card.rect(on, piece, 0.0, white) } }
+    // the corners in rows of one: an arc as wide as its radius has round ends, which would show twice
+    for k in corners {
+        for i in 0..c.to_u64() {
+            let row = k.1 + i.to_f32()
+            let off = row + 0.5 - k.3
+            let reach = std.f32.round(std.f32.sqrt(std.f32.max(c * c - off * off, 0.0)))
+            let strip = engine.geom.rect(if k.0 < k.2 { k.2 - reach } else { k.2 }, row, reach, 1.0)
+            for piece in outside_all(strip, holes) { sc.card.rect(on, piece, 0.0, white) }
+        }
+    }
+    sc.card.veil = 0.0
+    for edge in edges { for piece in outside_all(edge, holes) { sc.card.rect(on, piece, 0.0, white) } }
+    for k in corners {
+        if holes.any({ hole => hole.y < k.1 + c && hole.y + hole.h > k.1 && hole.x < k.0 + c && hole.x + hole.w > k.0 }) { continue }
+        sc.card.arc(on, k.2, k.3, c - line * 0.5, line, k.4 * quarter, (k.4 + 1.0) * quarter, white)
+    }
 }
