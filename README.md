@@ -291,7 +291,14 @@ command lines) and which you start often. They are in the folders [named above](
 [Actions](https://github.com/bmaltais/omaplane/actions). Two limits to know:
 
 - The checksum shows that the download came whole. It is stored beside the package, so it does **not** prove who made it.
-- The package is **not signed** yet.
+- The package has no signature that pacman checks.
+
+Releases after v0.3.0 also come with GitHub's signed proof that they were built from this source by that recipe. With
+`gh` signed in to any GitHub account, this checks a package you downloaded (v0.3.0 has none, so it fails there):
+
+```sh
+gh attestation verify omaplane-*.pkg.tar.zst --repo bmaltais/omaplane --signer-workflow bmaltais/omaplane/.github/workflows/release.yml
+```
 
 **How much to trust, from most convenient to most careful**
 
