@@ -197,6 +197,8 @@ icons are not pressed, and nothing is tiled by a drag. Said again, or `Esc` whil
 straight down" and "Go home"), it is straight above again, exactly as it was. A press does not go back. As it leans,
 windows grow as thick as the look's `[peek] thick` says (26 px; 0: as they are), throw the sun's shadows in place of
 their own, and the wallpaper lies on the desk; all by the tilt, so that straight above it is the flat desktop again.
+Past the edge of its picture the lying wallpaper is seen mirrored, softer the farther, by at most the look's `[peek] soft`
+px (120; 0: mirrored and sharp).
 `view.peek by=DEG` leans by so much, and leaned, further. On a desk that is not flat it is `lean`.
 
 **Tiling at the edges** (`src/tiling.blood`), as on a Mac. The setting "Tile at the edges" (`/`, then "tile"; or
@@ -1599,7 +1601,8 @@ The ground can show a wash of colour or a picture of your own in place of its on
   picture of yours, PNG or JPEG, type its path in the search (`~/Pictures/hills.jpg`) and press Enter. By
   hand: `look.Glass.wallpaper.show = Picture` and `look.Glass.wallpaper.file = PATH` in `settings.conf` while the desk is
   not running, or
-  `build/desk --do 'wallpaper.set PATH'`. It fills the screen, centred, never stretched; one that is missing or
+  `build/desk --do 'wallpaper.set PATH'`. It fills the screen, centred, never stretched, and always covers what is in view: where a turned or low view
+  sees no ground (past the horizon, or farther than is drawn), it is behind all. One that is missing or
   broken is said once and the plain ground is shown.
 - **A look brings one:** under `[day]` and `[night]` apart, `wallpaper = none`, `wash`, a picture, or a wash of its
   own (`NAME.toml`), a path being taken from the look's own folder. A wash's file must not lie in `looks/` itself,

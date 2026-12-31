@@ -1,7 +1,9 @@
 // What the ground shows in place of its one colour (src/gpu_wallpaper.blood; palette.blood: `wallpaper`): a
 // wash of a few soft areas, computed here, or a picture. It lies on the window, not on the plane: every place
-// of the ground takes the colour of where it is seen, and is lit and shadowed as the ground is. But a flat
-// desktop leaned over (`g.lies`) has it on the ground, where it was seen from straight above.
+// of the ground takes the colour of where it is seen, and is lit and shadowed as the ground is; where the view
+// sees no ground (past the horizon, or farther than is drawn) it is behind all, so that it always covers what
+// is in view. But a flat desktop leaned over (`g.lies`) has it on the ground, where it was seen from straight
+// above.
 @group(0) @binding(20) var wall_picture: texture_2d<f32>;
 
 // this face is the wallpaper: no material of it shows (surface.wgsl: `made`)
@@ -12,7 +14,12 @@ fn wallpaper_at(plain: vec3f, p: vec3f, s: u32) -> vec3f {
     // where it is seen, px of the window from the top left (the movie drawing's map asks from above)
     let at = surfs[s].m * vec4f(p, 1.0);
     var q = (vec2f(0.5, -0.5) * (at.xy / at.w) + 0.5) * g.viewport.xy;
-    if g.lies.x > 0.5 && s == 0u { q = p.xy - g.lies.yz; }
+    if g.lies.x > 0.5 && s == 0u { return lying_at(plain, p.xy - g.lies.yz); }
+    return wallpaper_of(plain, q);
+}
+
+// The wallpaper's colour at q px of the window, as it lies on the window.
+fn wallpaper_of(plain: vec3f, q: vec2f) -> vec3f {
     if g.wall.x > 1.5 {
         // covering the window, in the middle of it, never stretched
         let size = vec2f(textureDimensions(wall_picture));
@@ -30,11 +37,49 @@ fn wallpaper_at(plain: vec3f, p: vec3f, s: u32) -> vec3f {
     return c;
 }
 
+// A picture lying on the ground ends where it covered the window: past that it is seen mirrored, and softer the
+// farther (by at most `g.lies.w` px, the look's `[peek] soft`), so that no edge is smeared out and none is seen.
+fn lying_at(plain: vec3f, q: vec2f) -> vec3f {
+    if g.wall.x < 1.5 { return wallpaper_of(plain, q); }
+    let size = vec2f(textureDimensions(wall_picture));
+    let span = size * max(g.viewport.x / size.x, g.viewport.y / size.y);
+    let uv = (q - 0.5 * g.viewport.xy) / span + 0.5;
+    let far = length(max(abs(uv - 0.5) - 0.5, vec2f(0.0)) * span);
+    let soft = min(0.5 * far, g.lies.w);
+    let taps = select(1u, 48u, soft > 0.5);
+    var c = vec3f(0.0);
+    for (var i = 0u; i < taps; i++) {
+        let turn = f32(i) * 2.39996;
+        let t = uv + soft * sqrt((f32(i) + 0.5) / f32(taps)) * vec2f(cos(turn), sin(turn)) / span;
+        let tap = textureSampleLevel(wall_picture, shade_lin, 1.0 - abs(fract(t * 0.5) * 2.0 - 1.0), 0.0);
+        c += mix(plain, tap.rgb, tap.a);
+    }
+    return c / f32(taps);
+}
+
+// One triangle over the whole picture at the far end of the depths, drawn before the solids: the wallpaper where
+// nothing else is. None with no wallpaper.
+struct Behind { @builtin(position) clip: vec4f, @location(0) q: vec2f }
+@vertex fn vs_behind(@builtin(vertex_index) i: u32) -> Behind {
+    let p = vec2f(f32((i << 1u) & 2u), f32(i & 2u)) * 2.0 - 1.0;
+    let q = (vec2f(0.5, -0.5) * p + 0.5) * g.viewport.xy;
+    return Behind(select(vec4f(0.0), vec4f(p, 0.0, 1.0), g.wall.x > 0.5), q);
+}
+@fragment fn fs_behind(f: Behind) -> @location(0) vec4f {
+    var c = wallpaper_of(token(9u).rgb, f.q);
+    if g.shade.y > 0.0 { c = shaded_at(c, f.q); }
+    return vec4f(c + dither(f.clip.xy), 1.0);
+}
+
 // The ground's colour at place p of sheet s under the shade of a bar of the window's top edge (palette.blood:
 // `shade`): how much by the column it is seen in, and less the further down.
 fn shaded(colour: vec3f, p: vec3f, s: u32) -> vec3f {
     let at = surfs[s].m * vec4f(p, 1.0);
-    let q = (vec2f(0.5, -0.5) * (at.xy / at.w) + 0.5) * g.viewport.xy;
+    return shaded_at(colour, (vec2f(0.5, -0.5) * (at.xy / at.w) + 0.5) * g.viewport.xy);
+}
+
+// The same at q px of the window.
+fn shaded_at(colour: vec3f, q: vec2f) -> vec3f {
     if q.y >= g.shade.y { return colour; }
     let column = clamp(q.x / g.viewport.x * 32.0 - 0.5, 0.0, 31.0);
     let i = u32(column);
