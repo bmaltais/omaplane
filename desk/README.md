@@ -369,10 +369,14 @@ view, "Put it back" in its menu, `app.maximize`, or the app's own key for it; mi
 app, it is not resized: it lies at its place as a denser window of the same shape, its whole picture scaled down,
 fitted inside the outline it has at its normal size and centred, so nothing around it moves. It is used there like
 any window (pointer, wheel, keys, menus) under a bar of the usual size; a press does not fill the view with it, and
-it is not resized by its rim. Its app is asked for no other size or scale, so from nearer it is as sharp as that one
+it is not resized by its rim (but see below). Its app is asked for no other size or scale, so from nearer it is as sharp as that one
 picture. Going to it fills the view with it again, with its border or without as it was: the dock, the search, the Alt
 overview, going back, `app.go`, an activation you asked for, its maximise key or a double click on its bar. "Put it back" gives it its normal size at
-its place. It is not kept over a restart. Full screen asked by the app (a video, `F11`) is the same
+its place. It is kept over a restart.
+**A look may resize it by its edges** (`[window] filled_resizes`, of those shipped Glass), as the Mac does: a drag on
+a side or a corner, of the one that fills a flat desktop or of one that lies, makes it an ordinary window of the size
+and place it is seen at, and goes on resizing it; `Ctrl+Z` takes the whole drag back. A press that does not move
+changes nothing. One that fills a view that leans (not a flat desktop) is left as it is. Full screen asked by the app (a video, `F11`) is the same
 without the bar. The time is a setting (Maximize time, 0.35 s; reduced motion: at once). The fit key (the app's
 shape between two edges), a middle click on the bar or `app.fit` changes only the view: as close as shows the whole
 app, its size and shape kept; the same again goes back. An app can ask for
@@ -766,6 +770,7 @@ they are a look's alone. Colours are `"#rrggbb"`.
 | `ring` | 1 | 0: no outline round the window in use (its title bar tells which one it is); one pointed at from the dock or the map, or held over a group, is still outlined |
 | `grip_out`, `grip_in` | 0, 0 | how far outside and inside the edge that is seen (window, bar and drawn frame) a window is taken to be resized, 0 to 16 and 0 to 8. Both 0: the whole 16 px rim, as ever. Said, only that zone resizes: it reaches over the app's picture, which hears nothing of a press there, and what is left of the rim is not the window's, so a press there goes to what lies under it. The pointer's arrows and the press go by the same zone. Glass: 3 and 3, the Mac's |
 | `grip_corner` | 16 | how far along the edge from a corner that corner reaches, 4 to 32, where the grip is said |
+| `filled_resizes` | 0 | 1: a maximised window is resized by its edges too, and is then maximised no longer |
 | `[pointer] hands` | 1 | 0: the pointer stays the arrow on bars, keys, the dock and whatever is dragged, where it is a hand else. Text, resizing and an app's own pointer are as ever |
 | `[title_keys] left` | 0 | 1: the keys are on the left, and icon and title stand beside them |
 | `close`, `maximize`, `minimise`, `fit` | 1, 2, 3, 4 | each key's place, counted from the corner on the keys' side; 0: no such key (its action stays in the window's menu and the search) |

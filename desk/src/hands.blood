@@ -242,9 +242,9 @@ fn Page.grab_at(p: Page, id: u32, spot: desk.scene.Spot) -> Grab {
         _ => {}
     }
     let edges = edges_of(spot)
-    if large { return .Nothing }
-    // a maximised one is not resized: it moves by its rim
-    if p.plane.slabs[i].win == 0 || p.plane.maxed(id) { .Move } else { .Size { dx: edges.0, dy: edges.1 } }
+    if large { return if p.loosens(id) { .Size { dx: edges.0, dy: edges.1 } } else { .Nothing } }
+    // a maximised one moves by its rim, unless the look has it resized by it (maxed.blood)
+    if p.plane.slabs[i].win == 0 || (p.plane.maxed(id) && !p.loosens(id)) { .Move } else { .Size { dx: edges.0, dy: edges.1 } }
 }
 
 /// The sides a spot of the rim drags: -1 the left or top one, 1 the right or bottom one, 0 neither.
@@ -284,6 +284,7 @@ fn Page.take_size(mut p: Page, id: u32, dx: i64, dy: i64, from: [f32; 2]) {
     let o = p.plane.space.object(id)
     let z = o.to_z
     let .Some(at) = p.on_level(from[0], from[1], z) else { return }
+    p.v.hands.pressed_at = from
     // a tray's size is its own, a window's is its app's
     let r = o.outline()
     let w = r.w.to_i64()
@@ -291,6 +292,9 @@ fn Page.take_size(mut p: Page, id: u32, dx: i64, dy: i64, from: [f32; 2]) {
     if p.plane.slab_index(id) is .Some(i) {
         w = p.plane.slabs[i].w
         h = p.plane.slabs[i].h
+    }
+    // a maximised one is left as it is until the pointer moves (loosen_held)
+    if p.plane.slab_index(id) is .Some(i) && !p.plane.maxed(id) && !p.v.of_plane.is_large(id) {
         // the edges not taken stay where they are
         let corner = p.plane.space.corner(id)
         p.plane.slabs[i].right = if dx < 0 { .Some(corner.0 + w) } else { .None }
@@ -420,7 +424,10 @@ fn Page.app_motion(mut p: Page, x: f32, y: f32) -> bool needs { host.wire.Wire, 
             }
         }
         .Move { .. } => p.drag_held(x, y)
-        .Size { win, dx, dy, u, v, z, w, h } => p.size_slab(win, x, y, [u, v, z], [w, h], dx, dy)
+        .Size { .. } => {
+            p.loosen_held(x, y)
+            if p.v.hands.hold is .Size { win, dx, dy, u, v, z, w, h } { p.size_slab(win, x, y, [u, v, z], [w, h], dx, dy) }
+        }
         // a key let go of elsewhere does nothing
         .Key { .. } => p.point_key(x, y)
         .Spent => {}
@@ -526,7 +533,7 @@ fn Page.drag_from_app(mut p: Page, id: u32, edges: u32) needs { host.wire.Wire, 
     for code in std.mem.take(mut p.v.hands.buttons) { p.plane.command(.Button { code, down: false }) }
     p.point_nowhere()
     let took = p.v.hands.pressed_at
-    if edges != 0 && !p.plane.maxed(id) {
+    if edges != 0 && (!p.plane.maxed(id) || p.loosens(id)) {
         let dx: i64 = if edges & 4 != 0 { -1 } else if edges & 8 != 0 { 1 } else { 0 }
         let dy: i64 = if edges & 1 != 0 { -1 } else if edges & 2 != 0 { 1 } else { 0 }
         p.take_size(id, dx, dy, took)
@@ -856,6 +863,8 @@ priv fn Page.size_slab(mut p: Page, win: u32, x: f32, y: f32, took: [f32; 3], fr
         return
     }
     let .Some(i) = p.plane.slab_index(win) else { return }
+    // still maximised: nothing has been dragged yet
+    if p.plane.maxed(win) || p.v.of_plane.is_large(win) { return }
     let start = p.v.hands.started
     let was: [i64; 4] = [start[0], start[1], from[0], from[1]]
     let middle = p.v.hands.mods & outside.ALT != 0
