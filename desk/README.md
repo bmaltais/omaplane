@@ -131,6 +131,7 @@ with none, the keys for it do nothing.
 | `Super+F` | the app in use maximised, or back |
 | `Super+D` | the desktop shown, or the windows back ("Show the desktop") |
 | `Super+M` | minimise the app in use; with a tile in use, or nothing, bring it (the last one) back |
+| `Super+Z` | the snap layouts of the app in use, under its maximise key (a look with `[layouts]`) |
 | `Super+arrows` | use the nearest app that way; the view goes there if it is out of sight |
 | `Super+C`, `Super+V` | copy and paste, by `Ctrl+Insert` and `Shift+Insert` (no `Ctrl+C` to a terminal) |
 
@@ -188,6 +189,25 @@ of the edge, on the side it is to be tiled; dragged on, it crosses. A tiled wind
 bar as it was (not after a restart, and not once it has been moved or resized). Tiled windows stand the look's
 `tile_gap` off the edges and each other, and end where a filled window ends (see "Room for bars"): there is the
 screen's edge to them.
+
+**Snap layouts** (`src/snap.blood`; of the looks shipped Skylight has them). A look may list ways to share out a
+screen, and then two things show them as small pictures, each zone a place a window goes to and fills, as at an edge:
+
+- resting on the maximise key (`[title_keys] places_ms`) opens a pane of them under it, in place of the places below;
+  `Super+Z` and `app.arrange how=layouts` open it for the app in use;
+- a window dragged within `bar_reach` px of the top, about the middle, brings a bar of them in one row, over
+  everything. Let go on a zone, the window goes there; between two zones it stays where it was let go. The edges and
+  corners, the top edge too, do as ever.
+
+The zone pointed at takes the accent. `app.arrange how=zone layout=2 zone=1` does it from `--do`. A window dragged
+off its zone has its former size, and undo takes a snap back like any move. They need a flat desktop with tiling on.
+
+`[layouts]` has a line a layout, `name = x y w h, x y w h`: each zone's corner and size as shares (`0.5` or `1/2`) of
+the room the bars leave; at most 8 layouts and 24 zones. A look that lists some replaces its base's. `[snap]` says
+the pictures: `columns` of the pane, `pad`, `wide` by `high` of one, `apart`, `zone_apart`, `round`, `zone_round`,
+`bar_top`, `bar_reach`, and the colours `face`, `line`, `zone`, `zone_line`, each `_day` and `_night`. Where a
+dragged window would go is `[window]`'s: `preview_ink` (1: in the ink, not white), `preview_line_share` (the line's
+own strength) and `preview_in` (px in from the room's edges). `tools/snap.sh` tries it all.
 
 A look may say it, under `[desk]` (`../kit/src/hold.blood`); of those shipped Glass does:
 
@@ -269,6 +289,8 @@ A look may say how their names are drawn, under `[desktop]`; without `name_ink` 
 | `rename_ring`, `rename_weight`, `rename_wide`, `rename_lines` | 0, 400, 134, 3 | with a ring, the box a name is typed in is square with a see-through ring, wraps at that width, is that many lines high and then scrolls |
 | `plate_wide`, `plate_high`, `plate_up` | 0, 0, 0 | over 0: a chosen icon stands on a plate of the names' ink (`chosen_share`) this wide and high, a line more for a name of two, so far over the picture; its name stays on the ground |
 | `band_share`, `band_line` | 0.2, 0 | the box of choice: the share of its colour that fills it, and its line's (0: as ever) |
+| `hover_share` | 0 | over 0: the icon under the pointer stands on the chosen one's plate, this share of the names' ink; the pointer is followed only then, and the ink redrawn only when the icon under it changes |
+| `field_line`, `field_day`, `field_night`, `field_corner`, `field_high`, `field_pad` | none, white, `#2b2b2b`, 4, 0, 10 | with a line said (and no `rename_ring`), the box a name is typed in is a plain one: that line, its fill by day and at night, its corner, its height (0: a line of words) and its room beside the name; the chosen words lie on the solid colour of `band` |
 
 The ground's menu is the look's to order, under `[desk]`: `ground_new_folder`, `ground_paste`, `ground_info`,
 `ground_wallpaper`, `ground_sort`, `ground_clean_up`, each a number that is the row's place (the tens part the groups;
@@ -1218,7 +1240,8 @@ and they are taken up while the desk runs.
 | `[window]` | sizes in points, plain numbers (`box_shade` over 0: the column and boxes are thin flat plates, shaded with this share of the ink, the column with `side_shade`; 0: thicker ones with the look's edge): `wide tall side side_inset side_radius side_shade side_row side_pill side_sign side_gap search search_radius margin header box_radius box_shade box_gap row row_more row_gap line_inset size size_small size_title mark keys_room keys_x keys_y nav thumb switch_w switch_h switch_off line_shade edge_shade` (`../looks/settings/plain.toml` says what each is; `switch_w` over 0: a flat capsule switch of that size; `line_shade` over 0: the line between rows in this share of the ink), and colours `"#rrggbb"` for what a shade cannot say, by day and by night: `ground ground_night side_fill side_night box_fill box_night field_fill field_night side_idle side_idle_night` (none: the look's; `side_idle`: the chosen page's pill while the column has no keys, none: the accent's as with them). Also: `head_gap` (4, how far a box's title stands over its box); `side_frost` (0 to 1: how much of the wallpaper behind it, far out of focus, the column takes, where `side_fill` or `side_night` is said; windows under it are not seen through); `ground_night_wall` and `box_night_wall` (0 to 1: how much of the wallpaper's mean colour `ground_night` and `box_night` take); `field_shade` and `key_shade` (0 to 1: the search field and the keys as this share of ink over what they lie on, with no line) and `key_high` (how high a key is; 0: as the search field). The search field is `search` high (28) with a corner of `search_radius` (8; Glass 14, as the Mac's field, which is about 195 x 28 points and all but round at its ends), its text 30 px in |
 | `[signs]` | `name = x y x y ... \| x y ...`: lines in a box of 32 |
 | `[finds]` | the signs the search gives what has no picture of its own: a setting has its page's, the rest `kind = page or sign`, a kind being `setting`, `action` (or an action's name, or its first part), `look`, `wallpaper`, `device`; `tint = "#rrggbb"` for what has no colour of its own. None: no signs |
-| `[row_signs]` | the sign before a row of the desktop's, an icon's and the bar's menus: `what = sign of [signs]`, `what` being the row's action, with its value where it has one (`desktop.file:trash`), and `under:` before that of a submenu's first row for its head. Drawn where the look's `[menu_row] sign_words` says where the words then start |
+| `[row_signs]` | the sign before a row of the desktop's, an icon's and the bar's menus (and a window's, with `[menu_row] sign_windows`): `what = sign of [signs]`, `what` being the row's action, with its value where it has one (`desktop.file:trash`), and `under:` before that of a submenu's first row for its head. Drawn where the look's `[menu_row] sign_words` says where the words then start |
+| `[row_strip]` | actions a file's menu begins with as keys side by side, each its sign over its row's words: `what = place`, `what` as in `[row_signs]`. A row the menu does not have is left out; Left and Right go along the keys, Down and Up leave and reach them. Drawn where the look's `[menu_row] strip_high` says how high they are |
 | `[page.NAME]` | `title`, `sign`, `tint = "#rrggbb"`, `words` (more for the search), `group` (the column goes by it, with a gap between two), `order` (names of its boxes, those first) |
 | `[NAME.BOX]` | a box on that page: `title`, `note`, `head`, and every other line a row. With `head` (lines split by `\|`) the first row is the page's own: its sign beside it and these words under it |
 
@@ -1378,6 +1401,9 @@ they are a look's alone. Colours are `"#rrggbb"`: a set takes no alpha, and one 
 | `words`, `gap` | 26, 9 | where a list's words start, in from its row (a list with a tick keeps 26 for it), and the room between two groups |
 | `menu_radius` | 0 | a list's own corner; 0: the panel's, up to 14 |
 | `sign_words`, `sign_x`, `sign` | 0, 0, 14 | a list with signs (`[row_signs]`): where its words start and the sign's middle, from the row's left end, and the sign's box; `sign_words` 0: no signs |
+| `sign_windows` | 0 | a window's menu has its signs too |
+| `strip_high`, `strip_key`, `strip_sign`, `strip_word`, `strip_text`, `strip_line` | 0, 64, 20, 42, 12, 32 | the row of keys of `[row_strip]` (0 high: none): its height, from one key to the next (wider where the word asks), the sign's and the word's middle from its top, the word's size, the lines between the keys |
+| `cap_day`, `cap_night`, `shadow` | 0, 0, 1 | a shortcut's words in this share of the ink (0: the soft ink), and the menu's shadow as a share of the layer's |
 | `line_inset`, `at_once` | 10, 0 | how far in from the sides the line between two groups ends; 1: a menu is there at once, without rising, and only fades as it goes |
 | `open_lit` | 1 | 0: a list the pointer opens has no row lit until the pointer is on one, and none again off the rows; a key still lights the first |
 | `veil_day`, `veil_night` | 0, 0 | over 0: the chosen or pointed row is flat, filled with this share of the ink, with no accent and no bar |
@@ -1445,6 +1471,7 @@ quitting).
 | `words_x` | 0 | where the words start from the card's left; 0: `inset` |
 | `title_line` | 0 | over 0: a long title is broken into lines this far apart, else it is cut |
 | `key_weight` | 700 | how heavy the keys' words are |
+| `key_corner`, `key_day`, `key_line_day`, `key_top_day`, `key_foot_day`, and the same `_night` | 0 | over 0 for the corner: the two keys are flat plates in these colours (fill, the line round it, the line's top and foot: where unsaid, the line, and the fill), the filled one the accent alone |
 | `key_fit`, `key_pad` | 0, 16 | 1 (with `share`): keys that do not fit in halves get unequal widths before they lie one over the other; the room beside a key's words |
 | `smoke` | 0 | over 0: this share of black over the whole window behind the card |
 | `middle` | 0 | 1: the question stands in the middle of the window, not by what it asks about |

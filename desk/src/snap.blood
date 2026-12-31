@@ -1,0 +1,113 @@
+/// Snap layouts on a flat desktop, where a look lists them (`[layouts]`): the pane of them that resting on the
+/// maximise key opens (or `app.arrange how=layouts`), the bar of them that a window dragged towards the top brings,
+/// and the zone chosen in either, where the window is tiled as at an edge (tiling.blood).
+namespace desk.app
+
+/// How far off the bar the pointer goes before the bar goes.
+const BAR_SLACK: f32 = 24.0
+
+/// The bar of layouts a dragged window has brought up: where it is on the plane, and the zone pointed at.
+@derive(Copy, std.Eq)
+struct SnapBar { id: u32, at: engine.geom.Rect, lit: Option<u64> }
+
+/// Whether windows can be snapped into layouts here: the look lists some, on a flat desktop with tiling on.
+fn Page.snaps(p: Page) -> bool { p.look.chrome.snap.layouts > 0 && p.held() && p.settings.tiles() }
+
+/// The room the bars leave of screen `screen`, on the plane: what the zones share out.
+fn Page.snap_room(p: Page, screen: u64) -> engine.geom.Rect {
+    let s = p.plane.space.screens[screen]
+    let taken = p.room_on(s)
+    let inside = taken.inside(s)
+    let top = std.f32.max(p.plane.space.top - taken.top, 0.0)
+    engine.geom.rect(inside.x, inside.y + top, inside.w, inside.h - top)
+}
+
+/// Where zone `zone` of the look's layouts lies on screen `screen`.
+fn Page.snap_zone(p: Page, screen: u64, zone: u64) -> engine.geom.Rect {
+    p.look.chrome.snap.in_room(zone, p.snap_room(screen), p.settings.tile_gap())
+}
+
+/// The window `id` in the hand, the pointer at `x y` on the plane: the bar of layouts comes, stays or goes. `.Some`:
+/// the pointer is the bar's, and that is where the window would go (none: between two zones).
+fn Page.snap_aim(mut p: Page, id: u32, x: f32, y: f32) -> Option<Option<engine.geom.Rect>> {
+    let s = p.look.chrome.snap
+    let shown = p.tiling.bar
+    p.tiling.bar = .None
+    if !p.snaps() { return .None }
+    for screen in 0..p.plane.space.screens.len() {
+        if !p.plane.space.screens[screen].has(x, y) { continue }
+        let room = p.snap_room(screen)
+        let (wide, high) = s.size(s.layouts)
+        let bar = engine.geom.rect(std.f32.round(room.cx() - 0.5 * wide), room.y + s.bar_top, wide, high)
+        let stays = shown is .Some(b) && b.at.x == bar.x && b.at.y == bar.y && bar.grow(BAR_SLACK).has(x, y)
+        if !stays && !(y < room.y + s.bar_reach && x >= bar.x && x < bar.x + bar.w) { return .None }
+        let lit: Option<u64> = .None
+        for i in 0..s.count.to_u64() {
+            let (cx, cy) = s.cell(s.zones[i].layout, s.layouts, bar.x, bar.y)
+            if s.small(i, cx, cy).has(x, y) { lit = .Some(i) }
+        }
+        p.tiling.bar = .Some(SnapBar { id, at: bar, lit })
+        if lit is .Some(i) { return .Some(.Some(p.snap_zone(screen, i))) }
+        return if bar.has(x, y) { .Some(.None) } else { .None }
+    }
+    .None
+}
+
+/// The bar of layouts, over everything: the window in the hand would hide it.
+fn Page.snap_bar_ink(mut p: Page) {
+    let .Some(b) = p.tiling.bar else { return }
+    if !p.in_a_hand(b.id) { return }
+    let .Some(i) = p.plane.slab_index(b.id) else { return }
+    let level = p.v.scene.slab_level(i)
+    let s = p.look.chrome.snap
+    p.v.scene.snap_pane(level, s, b.at, s.layouts, b.lit, p.night)
+}
+
+/// The zones as the pane under the maximise key has them: a row each, in the look's order.
+fn Page.snap_rows(p: Page, id: u32) -> Vec<desk.scene.MenuRow> {
+    let name = space.slab_name(id)
+    let s = p.look.chrome.snap
+    let out: Vec<desk.scene.MenuRow> = []
+    let layout: u32 = 0
+    let zone: u32 = 0
+    for i in 0..s.count.to_u64() {
+        if s.zones[i].layout != layout {
+            layout = s.zones[i].layout
+            zone = 0
+        }
+        zone += 1
+        let call = desk.act.call("app.arrange").word("app", name).word("how", "zone").num("layout", (layout + 1).to_f32()).num("zone", zone.to_f32())
+        let row = desk.scene.row(0, "Layout ${layout + 1}, zone $zone", call)
+        row.picture = desk.scene.SNAP_ZONE
+        out.push(row)
+    }
+    out
+}
+
+/// `app.arrange` with `layouts`: the pane is asked for, and opens as for a pointer that has rested on the key.
+fn Page.snap_ask(mut p: Page, id: u32) -> desk.act.Answer {
+    if !p.snaps() { return desk.act.no("this look has no layouts to show here") }
+    p.v.hands.rest = .Some((id, p.now()))
+    p.answer(id)
+}
+
+/// The pane of layouts opens under the maximise key of window `id`; not where windows are not snapped.
+fn Page.snap_show(mut p: Page, id: u32) -> bool needs { host.wire.Wire, host.wire.Server, engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+    if !p.snaps() { return false }
+    let .Some(at) = p.max_key_at(id) else { return false }
+    p.menu_show(PLACES, "", p.snap_rows(id), at[0], at[1])
+    p.places_menu()
+    true
+}
+
+/// `app.arrange` with `zone`: window `id` goes to the zone `zone` of the look's layout `layout`, counted from 1.
+fn Page.snap_app(mut p: Page, id: u32, layout: f32, zone: f32) -> desk.act.Answer needs { host.wire.Wire, host.wire.Server } {
+    if !p.snaps() { return desk.act.no("this look has no layouts to snap into here") }
+    let found: Option<u64> = if layout >= 1.0 && zone >= 1.0 { p.look.chrome.snap.find(layout.to_u64() - 1, zone.to_u64() - 1) } else { .None }
+    let .Some(z) = found else { return desk.act.no("the look has no such layout or zone") }
+    let .Some(screen) = p.ready_to_tile(id) else { return desk.act.no("it has no window") }
+    p.tile_to(id, p.snap_zone(screen, z))
+    p.give_keys(id)
+    p.slabs_moved()
+    p.answer(id)
+}
