@@ -160,9 +160,94 @@ fn Page.bar_app(p: Page) -> Option<desk.dock.Item> {
 fn Page.bar_app_name(p: Page) -> str {
     let id = p.v.hud.bar.app
     if id == 0 || p.plane.slab_index(id) is .None { return "" }
+    // a window of the desk's own that tells of the desktop's files is the desktop's, as Get Info is the Finder's
+    if p.plane.slab_index(id) is .Some(i) && p.plane.slabs[i].phase == .Own && !p.plane.is_settings(id) { return "" }
     if p.bar_app() is .Some(it) { return it.name.clone() }
     let card = p.plane.space.card(id)
     if card.title.is_empty() { card.name.clone() } else { card.title.clone() }
+}
+
+// ---- its menus ----
+
+/// The window in use and whether it is an app's, else one of the desk's own; (0, false): none.
+fn Page.bar_window(p: Page) -> (u32, bool) {
+    let id = p.v.hud.bar.app
+    if id == 0 { return (0, false) }
+    let .Some(i) = p.plane.slab_index(id) else { return (0, false) }
+    (id, p.plane.slabs[i].phase != .Own)
+}
+
+/// Whether what a row asks of the window `id` (0: none) can do something now.
+fn Page.bar_can(p: Page, c: desk.act.Call, id: u32) -> bool {
+    if c.name == "view.windows" { return p.held() && !p.plane.slabs.is_empty() }
+    if c.name == "view.desktop" { return p.held() }
+    if c.name != "app.maximize" && c.name != "app.arrange" && c.name != "app.park" { return true }
+    let .Some(i) = p.plane.slab_index(id) else { return false }
+    if c.name == "app.park" { return !p.plane.space.object(id).parked() }
+    // a window of the desk's own keeps its size and its place
+    let s = p.plane.slabs[i]
+    if s.phase == .Own || s.win == 0 { return false }
+    if c.name == "app.arrange" { return p.held() && (p.settings.tiles() || c.text("how") == .Some("centre")) }
+    // filled without a border already: nothing more to fill
+    !(c.is_on("on") == .Some(true) && c.is_on("screen") != .Some(true) && p.plane.maxed(id) && s.maxed is .Some(m) && !m.framed)
+}
+
+/// The rows of a menu of the bar's file that can be said now: the file's own, each with what it asks, and the
+/// desk's parts where the file places them.
+fn Page.bar_rows(p: Page, text: str) -> Vec<desk.scene.MenuRow> {
+    let rows: Vec<desk.scene.MenuRow> = []
+    let lines = try { kit.bars.menu(text, "")? } catch { kit.sets.Bad { .. } => [] }
+    let (id, apps) = p.bar_window()
+    let name: str = if id == 0 { "" } else { p.plane.space.card(id).name.clone() }
+    let it = p.bar_app()
+    for line in lines {
+        let part: str = line.words.clone()
+        if !line.line.is_empty() {
+            if (line.line.contains("{window}") && id == 0) || (line.line.contains("{app}") && !(apps && it is .Some(of) && !of.start.is_empty())) { continue }
+            let .Ok(parsed) = desk.act.parse(p.actions, line.line) else { continue }
+            let call = desk.act.filled(parsed, "{window}", name)
+            if it is .Some(of) { call = desk.act.filled(call, "{app}", of.key) }
+            if !p.bar_can(call, id) { continue }
+            // words that follow the state: {Enter/Leave}
+            let words = desk.dock.said_when(part, call.name == "app.maximize" && p.in_whole(id))
+            listed_under(mut rows, words, desk.scene.row(line.group, "", call))
+        } else if part == kit.bars.HISTORY {
+            let undo = desk.scene.keyed(line.group, "Undo", "Ctrl+Z", desk.act.call("undo"))
+            undo.on = p.plane.space.history.can(false, p.v.key)
+            rows.push(move undo)
+            let redo = desk.scene.keyed(line.group, "Redo", "Ctrl+Shift+Z", desk.act.call("redo"))
+            redo.on = p.plane.space.history.can(true, p.v.key)
+            rows.push(move redo)
+        } else if part == "{close}" {
+            if id != 0 { rows.push(desk.scene.row(line.group, "Close Window", desk.act.call("app.close").word("app", name))) }
+        } else if part == "{windows}" {
+            if it is .Some(of) && apps {
+                let titles = p.window_titles(of)
+                for i in 0..of.open.len() {
+                    let one = of.open[i].0
+                    let made = desk.scene.row(line.group, titles[i], desk.act.call("app.go").word("app", p.plane.space.card(one).name))
+                    made.mark = one == id
+                    made.diamond = p.plane.space.object(one).stowed
+                    rows.push(move made)
+                }
+            }
+        } else {
+            let icons = p.desktop_ground()
+            if part == "{copy}" {
+                if icons.0 && !p.desktop_chosen().is_empty() { rows.push(desk.scene.row(line.group, "Copy", desk.act.call("desktop.file").word("what", "copy"))) }
+            } else {
+                // the desktop's rows are the ground's menu's own
+                let asked: Vec<(str, u32)> = [(part[1..part.len() - 1].clone(), 10u32)]
+                let of = desk.scene.Ground { night: false, away: false, can_undo: false, can_redo: false, fullscreen: false, looks: [], flat: true, folder: icons.0, paste: icons.1.clone(), asked: move asked }
+                for r in desk.scene.ground_rows(of) {
+                    let made = r.clone()
+                    made.group = line.group
+                    rows.push(move made)
+                }
+            }
+        }
+    }
+    rows
 }
 
 /// The app in use is the one with the keys; while a menu or a pane has them it stays the one that had them.
@@ -211,6 +296,12 @@ fn Page.bar_piece(p: Page, b: kit.bars.Bar, piece: kit.bars.Piece, around: kit.b
     }
     let app = p.bar_app_name()
     if key.menu == kit.bars.APP_MENU && app.is_empty() { key.menu = piece.text("else_menu") ?? "" }
+    // a title's menu is one for an app's window, another for the desktop; without rows it has no title
+    if piece.kind == .Words && piece.text("menu") != .Some(kit.bars.APP_MENU.clone()) && (piece.value("menu") is .Some || piece.value("else_menu") is .Some) {
+        let apps = p.bar_window().1
+        if !apps { key.menu = piece.text("else_menu") ?? (if p.bar_window().0 != 0 { key.menu.clone() } else { "" }) }
+        if key.menu.is_empty() || !p.bar_rows(key.menu).any({ r => r.on }) { return .None }
+    }
     let say: str = piece.text("say") ?? ""
     let sign: str = piece.text("sign") ?? ""
     if piece.kind == .Words {
@@ -377,13 +468,22 @@ fn Page.bar_build(mut p: Page, i: u64) needs { engine.ffi.Hb, engine.ffi.Ft, eng
         }
         slots.push(kit.bars.Slot { at: key.at, wide, gap: key.gap })
     }
-    let spots = kit.bars.row(w, p.v.hud.bar.tall, p.v.hud.bar.padding, p.v.hud.bar.padding_end, p.v.hud.bar.capsule_pad, slots.view_of())
+    // short of room, the titles go from the right; the first, the app's name, stays
+    let spare: Vec<bool> = []
+    let named = false
+    for key in p.v.hud.bar.keys {
+        let title = key.at == 0 && !key.words.is_empty() && !key.menu.is_empty()
+        spare.push(title && named)
+        if title { named = true }
+    }
+    let spots = kit.bars.fitted(w, p.v.hud.bar.tall, p.v.hud.bar.padding, p.v.hud.bar.padding_end, p.v.hud.bar.capsule_pad, slots.view_of(), spare.view_of())
     p.v.hud.bar.spots = spots.clone()
     let bar = p.v.hud.bar.clone()
     let parts: Vec<desk.scene.Part> = []
     for k in 0..p.v.hud.bar.keys.len() {
         let key = p.v.hud.bar.keys[k]
         let ink = spots[k].ink
+        if ink.h <= 0.0 { continue }
         let cx = ink.x + 0.5 * ink.w
         // words stand by their capitals; signs half a px above the middle, as the Mac's do
         let cy = 0.5 * bar.tall
@@ -456,23 +556,12 @@ fn Page.bar_menu(mut p: Page, k: u64) needs { host.wire.Wire, host.wire.Server, 
         p.dock_gather()
         let .Some(it) = p.bar_app() else { return }
         let id: str = it.key.clone()
-        p.tray_menu(move it, id, .Rows, ink.x, under, desk.hud.TOP)
+        p.tray_menu(move it, id, if p.held() { .Titles } else { .Rows }, ink.x, under, desk.hud.TOP)
     } else {
-        let table = desk.act.actions()
-        let rows: Vec<desk.scene.MenuRow> = []
-        let lines = try { kit.bars.menu(key.menu, "")? } catch { kit.sets.Bad { .. } => [] }
-        for line in lines {
-            if line.words == kit.bars.HISTORY {
-                let undo = desk.scene.keyed(line.group, "Undo", "Ctrl+Z", desk.act.call("undo"))
-                undo.on = p.plane.space.history.can(false, p.v.key)
-                rows.push(move undo)
-                let redo = desk.scene.keyed(line.group, "Redo", "Ctrl+Shift+Z", desk.act.call("redo"))
-                redo.on = p.plane.space.history.can(true, p.v.key)
-                rows.push(move redo)
-            } else if desk.act.parse(table.view_of(), line.line) is .Ok(call) {
-                rows.push(desk.scene.row(line.group, line.words, call.clone()))
-            }
-        }
+        p.dock_gather()
+        let rows = p.bar_rows(key.menu)
+        // under a title, what can do nothing is left out
+        if !key.words.is_empty() { rows.retain { r => r.on } }
         let title: str = if key.words.is_empty() { "" } else { key.words.clone() }
         p.menu_show("bar", title, move rows, ink.x, under.h)
     }
@@ -558,6 +647,9 @@ fn Page.bar_event(mut p: Page, ev: outside.Event) -> bool needs { host.wire.Wire
 /// true when it did. It goes before the menus, which take every press outside them for a way out.
 fn Page.bar_tracks(mut p: Page, ev: outside.Event) -> bool needs { host.wire.Wire, host.wire.Server, engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
     let .Some(open) = p.v.hud.bar.menu else { return false }
+    if ev.kind == outside.KEY && p.menu_open_now() && p.v.front.menu.hang && ev.mods & (outside.SUPER | outside.CTRL | outside.ALT) == 0 {
+        return p.bar_along(open, ev.key)
+    }
     if (ev.kind != outside.MOTION && ev.kind != outside.DOWN) || !p.menu_open_now() || ev.y >= p.v.hud.bar.tall { return false }
     let .Some(k) = p.bar_hit(ev.x, ev.y) else { return false }
     if k == open || p.v.hud.bar.keys[k].menu.is_empty() { return false }
@@ -566,6 +658,26 @@ fn Page.bar_tracks(mut p: Page, ev: outside.Event) -> bool needs { host.wire.Wir
     p.v.at = [ev.x, ev.y]
     // its release is nobody's
     if ev.kind == outside.DOWN { p.v.hud.bar.down = true }
+    true
+}
+
+/// Left and Right go to the menu of the title beside, unless they are the menu's own: into a submenu or out of it.
+fn Page.bar_along(mut p: Page, open: u64, key: u32) -> bool needs { host.wire.Wire, host.wire.Server, engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+    let right = key == outside.XK_RIGHT
+    if !right && key != outside.XK_LEFT { return false }
+    let m = p.v.front.menu
+    if (!right && m.inside()) || (right && !m.inside() && !m.unlit && m.opens(m.lit())) { return false }
+    let n = p.v.hud.bar.keys.len()
+    let k = open
+    for _ in 1..n {
+        k = (k + if right { 1u64 } else { n - 1 }) % n
+        if p.v.hud.bar.keys[k].menu.is_empty() || k >= p.v.hud.bar.spots.len() || p.v.hud.bar.spots[k].ink.h <= 0.0 { continue }
+        p.menu_close()
+        p.bar_menu(k)
+        // a key asked: the first row is lit
+        p.v.front.menu.unlit = false
+        break
+    }
     true
 }
 
