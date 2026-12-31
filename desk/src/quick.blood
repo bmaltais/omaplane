@@ -37,6 +37,17 @@ const QUICK_WIDE: f32 = 640.0
 const QUICK_LEAST_W: f32 = 420.0
 const QUICK_LEAST_H: f32 = 240.0
 const QUICK_LINE: f32 = 17.0
+/// And these (`[desk] quick_*`): the screen's height the window may take (%), a text's height (0: as its lines),
+/// its lines and size, the room round a picture, and the window of a folder or a file not shown: size, icon, its
+/// left edge, where the words begin, the name's size.
+const QUICK_TEXT_HIGH: f32 = 0.0
+const QUICK_TEXT_SIZE: f32 = 12.0
+const QUICK_INSET: f32 = 0.0
+const QUICK_CARD: (f32, f32) = (520.0, 260.0)
+const QUICK_ICON: f32 = 128.0
+const QUICK_ICON_X: f32 = 36.0
+const QUICK_WORDS_X: f32 = 188.0
+const QUICK_NAME: f32 = 20.0
 
 const Q_WAIT: u32 = 0
 const Q_PICTURE: u32 = 1
@@ -247,14 +258,24 @@ fn Page.quick_most(p: Page) -> (f32, f32) {
     let share = p.settings.desk_value(kit.hold.QUICK_SHARE, QUICK_SHARE) / 100.0
     let screen: f32 = if p.plane.space.screens.is_empty() { p.v.w.to_f32() } else { p.plane.space.screens[0].w }
     let high = std.f32.max(p.above_dock() - p.plane.space.top - p.look.chrome.bar, 300.0)
-    (std.f32.floor(screen * share), std.f32.floor(high * share))
+    let tall = p.quick_value(kit.hold.QUICK_TALL, share * 100.0) / 100.0
+    (std.f32.floor(screen * share), std.f32.floor(high * tall))
+}
+
+fn Page.quick_value(p: Page, key: str, other: f32) -> f32 { p.settings.desk_value(key, other) }
+
+/// The room a picture has in the largest window, inside its edge.
+fn Page.quick_room(p: Page) -> (f32, f32) {
+    let most = p.quick_most()
+    let around = 2.0 * p.quick_value(kit.hold.QUICK_INSET, QUICK_INSET)
+    (std.f32.max(most.0 - around, 64.0), std.f32.max(most.1 - around, 64.0))
 }
 
 /// Shows the desktop's `file`, in the window there is or a new one. Why it cannot, else "".
 fn Page.quick_show(mut p: Page, file: str) -> str needs { desk.ffi.Proc, std.sys.Fs, launch.Posix } {
     let .Some(i) = p.desktop_item(file) else { return "it is no longer there" }
     let path = p.desktop_path(file)
-    let most = p.quick_most()
+    let most = p.quick_room()
     let serial = p.desktop.files.quick.serial + 1
     let openers: Vec<(str, str)> = if p.desktop.listing.items[i].entry || is_folder(path) { [] } else { p.desktop_openers(file) }
     let opener: Option<(str, str)> = if openers.is_empty() { .None } else { .Some((openers[0].0.clone(), openers[0].1.clone())) }
@@ -334,16 +355,22 @@ fn Page.quick_drop(mut p: Page) needs { desk.ffi.Proc, std.sys.Fs, host.wire.Wir
 fn Page.quick_size(p: Page) -> (f32, f32) {
     let most = p.quick_most()
     let kind = p.desktop.files.quick.got.kind
+    let least_w = p.quick_value(kit.hold.QUICK_LEAST_W, QUICK_LEAST_W)
+    let least_h = p.quick_value(kit.hold.QUICK_LEAST_H, QUICK_LEAST_H)
+    let wide = std.f32.max(most.0, least_w)
+    let tall = std.f32.max(most.1, least_h)
     if kind == Q_PICTURE {
-        let w = p.desktop.files.quick.got.w.to_f32()
-        let h = p.desktop.files.quick.got.h.to_f32()
-        return (std.f32.clamp(w, QUICK_LEAST_W, std.f32.max(most.0, QUICK_LEAST_W)), std.f32.clamp(h, QUICK_LEAST_H, std.f32.max(most.1, QUICK_LEAST_H)))
+        let around = 2.0 * p.quick_value(kit.hold.QUICK_INSET, QUICK_INSET)
+        let w = p.desktop.files.quick.got.w.to_f32() + around
+        let h = p.desktop.files.quick.got.h.to_f32() + around
+        return (std.f32.clamp(w, least_w, wide), std.f32.clamp(h, least_h, tall))
     }
     if kind == Q_TEXT {
-        let high = p.desktop.files.quick.got.lines.len().to_f32() * QUICK_LINE + 40.0
-        return (std.f32.min(p.settings.desk_value(kit.hold.QUICK_WIDE, QUICK_WIDE), most.0), std.f32.clamp(high, QUICK_LEAST_H, std.f32.max(most.1, QUICK_LEAST_H)))
+        let set = p.quick_value(kit.hold.QUICK_TEXT_HIGH, QUICK_TEXT_HIGH)
+        let high = if set > 0.0 { set } else { p.desktop.files.quick.got.lines.len().to_f32() * p.quick_value(kit.hold.QUICK_LINE, QUICK_LINE) + 40.0 }
+        return (std.f32.min(p.quick_value(kit.hold.QUICK_WIDE, QUICK_WIDE), most.0), std.f32.clamp(high, least_h, tall))
     }
-    (520.0, 260.0)
+    (p.quick_value(kit.hold.QUICK_CARD_WIDE, QUICK_CARD.0), p.quick_value(kit.hold.QUICK_CARD_HIGH, QUICK_CARD.1))
 }
 
 /// Opens the window if there is none, gives it the size of what it shows, and puts it in the middle of the first
@@ -527,7 +554,7 @@ fn Page.quick_turn(mut p: Page, jobs: std.sync.Channel<QuickJob>, done: std.sync
         match job.mind(std.perf.now_ns(), mut p.plane.uncollected) {
             .Some(ended) => {
                 if ended.end == .Fine {
-                    let most = p.quick_most()
+                    let most = p.quick_room()
                     p.desktop.files.quick.asked = std.perf.now_ns()
                     let _ = jobs.try_send(QuickJob { serial: p.desktop.files.quick.serial, path: "${p.desktop.files.quick.page_at}/page.png", w: most.0.to_u32(), h: most.1.to_u32(), back: 255, page: true })
                 } else {
@@ -558,41 +585,42 @@ fn Page.quick_parts(mut p: Page, id: u32, at: [f32; 2]) {
     if p.desktop.files.quick.opener is .Some(app) {
         let label = "Open with ${app.1}"
         let wide = std.f32.min(32.0 + label.len().to_f32() * 6.5, w * 0.45)
-        let key = info_part(desk.scene.SET_KEY, "ql:open", engine.geom.rect(w - wide - 6.0, 4.0 - bar, wide, bar - 8.0), "", 0u32)
+        let key = info_part(desk.scene.SET_KEY, "ql:open", engine.geom.rect(w - wide - 8.0, 4.0 - bar, wide, bar - 8.0), "", 0u32)
         key.fixed = 1.0
-        key.extra = 6.0
+        key.extra = 0.5 * (bar - 8.0)
         key.at = [0.0, 0.08]
         out.push(move key)
-        out.push(info_words("ql:opens", w - wide, -bar * 0.5, wide - 12.0, label, 12.0, 500u32, false, 1.0))
+        out.push(info_words("ql:opens", w - wide - 2.0, -bar * 0.5, wide - 12.0, label, 13.0, 400u32, false, 1.0))
     }
     if kind == Q_TEXT {
         let cut = p.desktop.files.quick.got.cut
         let foot: f32 = if cut { 24.0 } else { 0.0 }
-        let seen = std.f32.floor((h - 16.0 - foot) / QUICK_LINE).to_u64()
+        let line_high = p.quick_value(kit.hold.QUICK_LINE, QUICK_LINE)
+        let size = p.quick_value(kit.hold.QUICK_TEXT_SIZE, QUICK_TEXT_SIZE)
+        let seen = std.f32.floor((h - 16.0 - foot) / line_high).to_u64()
         for n in 0..seen {
             let k = p.desktop.files.quick.first + n
             if k >= p.desktop.files.quick.got.lines.len() { break }
             let line: str = p.desktop.files.quick.got.lines[k].clone()
-            if !line.is_empty() { out.push(info_words("ql:line", 16.0, 8.0 + (n.to_f32() + 0.5) * QUICK_LINE, w - 32.0, line, 12.0, 400u32, false, 0.0)) }
+            if !line.is_empty() { out.push(info_words("ql:line", 12.0, 4.0 + (n.to_f32() + 0.5) * line_high, w - 24.0, line, size, 400u32, false, 0.0)) }
         }
         if cut {
             out.push(info_part(desk.scene.SET_HAIR, "ql:rule", engine.geom.rect(0.0, h - 24.0, w, 1.0), "", 1u32))
             out.push(info_words("ql:more", 16.0, h - 12.0, w - 32.0, "Only the first part of this file is shown", 11.0, 400u32, true, 1.0))
         }
     } else if kind != Q_PICTURE || p.desktop.files.quick.key == 0 {
-        out.push(info_picture(36.0, std.f32.round((h - 128.0) * 0.5), 128.0, p.desktop.files.quick.icon))
-        let x: f32 = 188.0
+        let side = p.quick_value(kit.hold.QUICK_CARD_ICON, QUICK_ICON)
+        out.push(info_picture(p.quick_value(kit.hold.QUICK_CARD_ICON_X, QUICK_ICON_X), std.f32.round((h - side) * 0.5), side, p.desktop.files.quick.icon))
+        let x = p.quick_value(kit.hold.QUICK_CARD_TEXT, QUICK_WORDS_X)
         let y = std.f32.round(h * 0.5)
         let wide = w - x - 16.0
-        out.push(info_words("ql:name", x, y - 34.0, wide, shown_name(file), 20.0, 700u32, false, 0.0))
-        let said: str = if kind == Q_FOLDER { "Folder" } else if p.desktop_item(file) is .Some(i) && p.desktop.listing.items[i].entry { "Launcher" } else { kind_named(file) }
+        out.push(info_words("ql:name", x, y - 40.0, wide, shown_name(file), p.quick_value(kit.hold.QUICK_CARD_NAME, QUICK_NAME), 700u32, false, 0.0))
         let count = p.desktop.files.quick.got.count
         let bytes = p.desktop.files.quick.got.bytes
         let sized: str = if kind == Q_WAIT { "Reading…" } else if kind == Q_FOLDER { if count == 1 { "1 item" } else { "$count items" } } else if bytes < 0 { "" } else { size_said(bytes.to_u64()) }
-        out.push(info_words("ql:kind", x, y - 6.0, wide, said, 13.0, 400u32, true, 0.0))
-        out.push(info_words("ql:size", x, y + 14.0, wide, sized, 13.0, 400u32, true, 0.0))
+        out.push(info_words("ql:size", x, y - 8.0, wide, sized, 13.0, 400u32, true, 0.0))
         let modified = p.desktop.files.quick.got.modified
-        if modified > 0 { out.push(info_words("ql:when", x, y + 34.0, wide, "Modified: ${when_said(modified, p.desktop.zone, p.desktop.today, p.settings.habit.clock_twelve)}", 13.0, 400u32, true, 0.0)) }
+        if modified > 0 { out.push(info_words("ql:when", x, y + 17.0, wide, "Last modified ${when_said(modified, p.desktop.zone, p.desktop.today, p.settings.habit.clock_twelve)}", 13.0, 400u32, true, 0.0)) }
     }
     for part in mut out {
         part.r = engine.geom.rect(at[0] + part.r.x, at[1] + part.r.y, part.r.w, part.r.h)
