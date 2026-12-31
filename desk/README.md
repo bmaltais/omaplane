@@ -1014,6 +1014,36 @@ height and do not shade one another. A window filled with a border and one in fu
 A small key (`[icon_key]`) that stands less than 1 px high (after Depth) has no body on a title bar: its rim would
 be drawn only here and there.
 
+## Movements
+
+How a thing moves is said by the look's file, one section for each movement; general code does it
+(`kit/src/movement.blood`, the windows in `src/moving.blood`, the front layer's pages in `src/front.blood`). They
+are played on a flat desktop only, and Glass alone says them. A movement a look does not say is as without it: a
+window comes and goes at once, a page of the front layer rises and settles in the look's time for a change.
+
+| section | the movement |
+| --- | --- |
+| `[move_open]`, `[move_close]` | a window comes (from `scale`, `clear`), and fades where it was as it is gone |
+| `[move_tile]` | a window tiled or let out of its tile goes there; the app's picture is stretched to it until the app has drawn its new size, 0.6 s at most |
+| `[move_desktop]` | showing the desktop, the windows slide off past the edges, and come back |
+| `[move_search]`, `[move_search_close]` | the search comes and goes |
+| `[move_menu_close]` | a menu goes (it comes at once by `[menu] at_once`) |
+| `[move_notice]`, `[move_notice_close]` | a notice comes from past the right edge (`[notices] slide`), and goes |
+| `[move_dialog]`, `[move_dialog_close]` | a question comes into its place and goes |
+
+| value | default | |
+| --- | --- | --- |
+| `ms` | 0 | how long, at movement speed 100 %; 0: the look does not say this movement |
+| `x1`, `y1`, `x2`, `y2` | the program's | the curve, as CSS `cubic-bezier`; `y` past 1 overshoots |
+| `scale` | 1 | its size at the far end, about its middle |
+| `clear` | 0 | how clear it is at the far end, 0 to 1 |
+| `fade` | 0 | ms in which the clearness is over, straight; 0: along the curve |
+| `dx`, `dy` | 0 | how far from its place the far end is, px (the front layer's pages) |
+
+The far end is where a thing comes from, or goes to. The person's movement speed scales the times; Reduce motion,
+or a speed of 0, gives the end at once. The state changes and the keys move at once: only what is drawn takes the
+time. A movement begun during another starts from where things are.
+
 ## Materials
 
 Every part is **made of** something, named in the look (`[dial] material = plastic`) and changeable as any setting
