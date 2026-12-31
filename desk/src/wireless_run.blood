@@ -1,5 +1,5 @@
 /// Wi-Fi and Bluetooth at work (wireless_list.blood): the lists of the settings window's two pages, and what a
-/// person does with a row of them. One command at a time, each with a time limit; arguments as a list, no shell;
+/// person does with a row of them (the search for devices near by and pairing: wireless_pair.blood). One command at a time, each with a time limit; arguments as a list, no shell;
 /// the programs are where `Page.system_program` found them, so the guard of omarchy_run.blood holds here too.
 ///
 /// The networks are asked for when their page comes to be shown, after the radio is switched on, after a change,
@@ -14,7 +14,7 @@ namespace desk.app
 
 /// What a person asked for.
 @derive(Copy, std.Eq)
-enum WifiDeed { Off, Up, Open, Ask, Secret, Leave, Forget, Connect, Disconnect, Remove }
+enum WifiDeed { Off, Up, Open, Ask, Secret, Leave, Forget, Connect, Disconnect, Remove, Trust, First }
 
 /// `id`: the UUID, BSSID or device's address it is done with. `name`: the network's or device's, to show.
 /// `agreed`: the question of being offline was answered with yes.
@@ -22,7 +22,7 @@ struct WifiAct { deed: WifiDeed, id: str = "", name: str = "", row: str = "", ag
 
 /// What the command under way is for.
 @derive(Copy, std.Eq)
-enum WifiJob { Profiles, Scan, Rescan, Paired, Connected, Reach, Before, Change, Cleanup, Pair }
+enum WifiJob { Profiles, Scan, Rescan, Paired, Connected, Nearby, Verify, Reach, Before, Change, Cleanup, Tidy }
 
 /// The password field as it stands: for which network.
 struct Field { bssid: str, ssid: str, shown: str, row: str, wpa_least: u64 = 8, sent: bool = false, agreed: bool = false }
@@ -70,6 +70,13 @@ struct Wireless {
     said: str = ""
     /// The row a command is at work on.
     busy: str = ""
+    /// The devices a search has found, in the order found; the search; it could not search; the paired ones are
+    /// to be read again; the device being paired.
+    nearby: Vec<desk.wireless.Device> = []
+    search: Option<Seek> = .None
+    search_failed: bool = false
+    stale: bool = false
+    pairing: Option<Pairing> = .None
 }
 
 /// The radio's switch as it stands (none: not read, or no `nmcli`).
@@ -100,6 +107,9 @@ fn Page.wireless_shows(mut p: Page, shown: PagesShown) {
         p.wireless.bluetooth = bluetooth
         p.wireless.heard_devices = false
         p.wireless.devices.clear()
+        p.wireless.nearby.clear()
+        p.wireless.search_failed = false
+        p.wireless.stale = false
         p.wireless.said = ""
         p.wireless.under = ""
         if bluetooth { p.wireless_queue(.Paired) }
@@ -149,6 +159,13 @@ fn Page.wireless_profile(p: Page, n: desk.wireless.Network) -> Option<desk.wirel
 
 /// The row `row` (`LIST=KEY`) of a list was pressed, or the key `key` on it (-1: the row itself).
 fn Page.wireless_press(mut p: Page, row: str, key: i32) needs { desk.ffi.Proc, launch.Posix } {
+    // while a device is paired, only its Cancel does anything
+    if p.wireless.pairing is .Some(x) {
+        // not the second press of a double click on Connect
+        if x.row == row && key == 0 && desk.wireless.settled(x.since, std.perf.now_ns()) { p.wireless_pair_cancel() }
+        p.system_redraw()
+        return
+    }
     if p.wireless.change.is_some() || p.wireless.pending.is_some() { return }
     let parts = std.text.split(row, "=")
     if parts.len() != 2 { return }
@@ -156,6 +173,13 @@ fn Page.wireless_press(mut p: Page, row: str, key: i32) needs { desk.ffi.Proc, l
     let id: str = std.text.split(parts[1].clone(), "/")[0].clone()
     p.wireless.said = ""
     p.wireless.under = ""
+    if list == "bluetooth.nearby" {
+        for d in p.wireless.nearby.clone() {
+            if desk.wireless.key_of(d.mac) == id { p.wireless_pair(d.mac, d.shown, row) }
+        }
+        p.system_redraw()
+        return
+    }
     if list == "bluetooth.devices" {
         for d in p.wireless.devices.clone() {
             if desk.wireless.key_of(d.mac) != id { continue }
@@ -309,9 +333,12 @@ fn Page.wireless_event(mut p: Page, ev: outside.Event) -> bool {
 fn mods_type(mods: u32) -> bool { mods & (outside.CTRL | outside.ALT) == 0 }
 
 /// The window has the keys and shows the field's page, and nothing that takes keys lies over it.
-fn Page.wireless_field_has_keys(p: Page) -> bool {
+fn Page.wireless_field_has_keys(p: Page) -> bool { p.wireless.wifi && p.wireless_window_has_keys() }
+
+/// The settings window has the keys, and nothing that takes keys lies over it.
+fn Page.wireless_window_has_keys(p: Page) -> bool {
     let id = p.plane.settings_win.id
-    !p.v.front.shown && !p.v.hud.control.up && p.wireless.wifi && p.plane.is_settings(id) && p.keys_app() == id && !p.plane.space.object(id).folded() && !p.plane.space.object(id).parked()
+    !p.v.front.shown && !p.v.hud.control.up && p.plane.is_settings(id) && p.keys_app() == id && !p.plane.space.object(id).folded() && !p.plane.space.object(id).parked()
 }
 
 /// Starts `line`, with `more` after it. `fed`: the password goes to its standard input. False: it is not there.
@@ -356,16 +383,19 @@ fn Page.wireless_next(mut p: Page) needs { desk.ffi.Proc, launch.Posix } {
         .Scan => p.wireless_start(what, desk.wireless.SCAN, "auto", desk.wireless.SCAN_NS, false)
         .Rescan => p.wireless_start(what, desk.wireless.SCAN, "yes", desk.wireless.SCAN_NS, false)
         .Paired => p.wireless_start(what, desk.wireless.PAIRED, "", desk.wireless.READ_NS, false)
+        .Verify => p.wireless_start(what, desk.wireless.PAIRED, "", desk.wireless.READ_NS, false)
         .Connected => p.wireless_start(what, desk.wireless.CONNECTED, "", desk.wireless.READ_NS, false)
+        .Nearby => p.wireless_start(what, desk.wireless.EVERY, "", desk.wireless.READ_NS, false)
         .Reach => p.wireless_start(what, desk.wireless.REACH, "", desk.wireless.READ_NS, false)
         .Before => p.wireless_start(what, desk.wireless.PROFILES, "", desk.wireless.READ_NS, false)
         .Change => p.wireless_change()
         .Cleanup => p.wireless_start(what, desk.wireless.PROFILES, "", desk.wireless.READ_NS, false)
-        .Pair => p.wireless_start(what, desk.wireless.PAIR, "", desk.wireless.READ_NS, false)
+        // never queued: the delete of `wireless_cleanup` goes by this name
+        .Tidy => false
     }
     // not to be read: what waits for it is asked about, to be safe
     if !ok && what == .Reach { p.wireless_reached(.None) }
-    if !ok && what == .Change {
+    if !ok && (what == .Change || what == .Verify) {
         p.wireless.change = .None
         p.wireless.busy = ""
         p.wireless_field_close()
@@ -383,6 +413,8 @@ fn Page.wireless_change(mut p: Page) -> bool needs { desk.ffi.Proc, launch.Posix
         .Connect => desk.wireless.CONNECT
         .Disconnect => desk.wireless.DISCONNECT
         .Remove => desk.wireless.REMOVE
+        .Trust => desk.wireless.TRUST
+        .First => desk.wireless.CONNECT
         .Off | .Ask => ""
     }
     // only what has the shape of an id is an argument
@@ -424,11 +456,19 @@ fn Page.wireless_changed(mut p: Page, how: JobEnd, heard: [u8]) {
     let done = std.mem.replace(mut p.wireless.change, Option<WifiAct>.None)
     p.wireless.busy = ""
     let .Some(a) = done else { return }
-    let bluetooth = a.deed == .Connect || a.deed == .Disconnect || a.deed == .Remove
+    // a device just paired: trusted, then connected, whether or not the trust was taken
+    if a.deed == .Trust {
+        p.wireless.busy = a.row.clone()
+        p.wireless.change = .Some(WifiAct { deed: .First, id: a.id.clone(), name: a.name.clone(), row: a.row.clone() })
+        p.wireless_queue(.Change)
+        return
+    }
+    let bluetooth = a.deed == .Connect || a.deed == .First || a.deed == .Disconnect || a.deed == .Remove
     if !ok {
         p.wireless.under = a.row.clone()
         p.wireless.said = match a.deed {
             .Connect => if late { "No answer" } else { "It did not connect" }
+            .First => "It is paired, but did not connect"
             .Disconnect => "It did not disconnect"
             .Remove | .Forget => "It could not be forgotten"
             .Leave => "It could not be disconnected"
@@ -458,12 +498,29 @@ fn Page.wireless_changed(mut p: Page, how: JobEnd, heard: [u8]) {
     }
 }
 
+/// The paired ones, read after a session said it paired. Only one that is among them is trusted and connected.
+fn Page.wireless_verified(mut p: Page, ok: bool, said: str) {
+    let .Some(a) = std.mem.replace(mut p.wireless.change, Option<WifiAct>.None) else { return }
+    p.wireless.busy = ""
+    if !ok || !desk.wireless.lists(said, a.id) {
+        p.wireless.under = a.row.clone()
+        p.wireless.said = "It could not be paired"
+        return
+    }
+    // it stands among the paired ones at once
+    if !p.wireless.devices.any({ d => d.mac == a.id }) { p.wireless.devices.push(desk.wireless.Device { mac: a.id.clone(), shown: a.name.clone() }) }
+    let row = "bluetooth.devices=${desk.wireless.key_of(a.id)}"
+    p.wireless.busy = row.clone()
+    p.wireless.change = .Some(WifiAct { deed: .Trust, id: a.id.clone(), name: a.name.clone(), row })
+    p.wireless_queue(.Change)
+}
+
 /// After a join that failed: the saved connection it left, if it made one, is deleted.
 fn Page.wireless_cleanup(mut p: Page, said: str) needs { desk.ffi.Proc, launch.Posix } {
     let name: str = std.mem.take(mut p.wireless.joined)
     if name.is_empty() { return }
     if desk.wireless.left_behind(said, p.wireless.before, name) is .Some(uuid) {
-        let _ = p.wireless_start(.Pair, desk.wireless.DELETE, uuid, desk.wireless.CHANGE_NS, false)
+        let _ = p.wireless_start(.Tidy, desk.wireless.DELETE, uuid, desk.wireless.CHANGE_NS, false)
     }
 }
 
@@ -509,9 +566,25 @@ fn Page.wireless_done(mut p: Page, what: WifiJob, how: JobEnd) needs { desk.ffi.
             p.wireless.heard_devices = true
             p.wireless.devices = desk.wireless.devices(p.wireless.paired, if ok { said } else { "" })
         }
+        // drawn only when it differs, so that a search at rest draws nothing
+        .Nearby => if ok && p.wireless.heard_devices && p.wireless_seeking() {
+            // a paired one is none of them, so that one forgotten is back only when it is found again
+            let paired = p.wireless.devices.clone()
+            let before = p.wireless.nearby.clone()
+            before.retain { d => !paired.any({ o => o.mac == d.mac }) }
+            let fresh = desk.wireless.found(said)
+            fresh.retain { d => !paired.any({ o => o.mac == d.mac }) }
+            let now = desk.wireless.joined(before, fresh)
+            let same = now.len() == p.wireless.nearby.len() && !now.any({ n => !p.wireless.nearby.any({ o => o.mac == n.mac && o.shown == n.shown }) })
+            if !same {
+                p.wireless.nearby = move now
+                p.system_redraw()
+            }
+        }
+        .Verify => p.wireless_verified(ok, said)
         .Reach => p.wireless_reached(if ok { desk.wireless.reach(said) } else { .None })
         .Cleanup => if ok { p.wireless_cleanup(said) }
-        .Change | .Pair => {}
+        .Change | .Tidy => {}
     }
 }
 
@@ -537,9 +610,9 @@ fn Page.wireless_mind(mut p: Page) needs { desk.ffi.Proc, launch.Posix, host.wir
     }
     if p.wireless.field.is_some() && !p.wireless_field_has_keys() { p.wireless_field_close() }
     // the question is gone from its view: done if it was agreed to (`Page.closing_answer`), else dropped
-    if p.wireless.question.is_some() && p.v.key == p.wireless.question_at && !(p.closing_up() && p.v.front.closing.wireless) {
+    if p.wireless.question.is_some() && p.v.key == p.wireless.question_at && !(p.closing_up() && p.v.front.closing.of == WIRELESS_QUESTION) {
         let asked = std.mem.replace(mut p.wireless.question, Option<WifiAct>.None)
-        if asked is .Some(a) && p.v.front.closing.wireless && p.v.front.closing.agreed {
+        if asked is .Some(a) && p.v.front.closing.of == WIRELESS_QUESTION && p.v.front.closing.agreed {
             p.v.front.closing.agreed = false
             let yes = a.clone()
             yes.agreed = true
@@ -561,7 +634,7 @@ fn Page.wireless_mind(mut p: Page) needs { desk.ffi.Proc, launch.Posix, host.wir
                 let what = p.wireless.doing
                 p.wireless.job = .Some(move one)
                 p.wireless_done(what, how.0)
-                changed = true
+                if what != .Nearby { changed = true }
             } else if wrong {
                 let what = p.wireless.doing
                 p.wireless.job = .Some(move one)
@@ -572,9 +645,11 @@ fn Page.wireless_mind(mut p: Page) needs { desk.ffi.Proc, launch.Posix, host.wir
             }
         }
     }
+    if p.wireless_pair_mind() { changed = true }
+    if p.wireless_search_mind() { changed = true }
     if p.wireless.job is .None && !p.wireless.queue.is_empty() {
+        if p.wireless.queue[0] != .Nearby { changed = true }
         p.wireless_next()
-        changed = true
     }
     if std.mem.replace(mut p.wireless.asked, Option<(WifiAct, bool)>.None) is .Some(q) {
         p.wireless_ask(q.0.clone(), q.1)
@@ -586,19 +661,36 @@ fn Page.wireless_mind(mut p: Page) needs { desk.ffi.Proc, launch.Posix, host.wir
 /// What the loop wakes for.
 fn Page.wireless_files(p: Page, mut files: Vec<i32>) {
     if p.wireless.job is .Some(j) { j.files(mut files) }
+    if p.wireless.search is .Some(s) { s.job.files(mut files) }
+    if p.wireless.pairing is .Some(x) { x.job.files(mut files) }
 }
 
 /// When the loop has to come round though nothing is heard (0: never).
 fn Page.wireless_due(p: Page) -> u64 {
-    if p.wireless.job is .Some(j) { return j.due() }
+    let due: u64 = 0
+    if p.wireless.pairing is .Some(x) { due = x.job.due() }
+    if p.wireless_seeking() {
+        if p.wireless.search is .Some(s) {
+            due = sooner(due, sooner(s.job.due(), s.look))
+        } else if !p.wireless.search_failed {
+            return 1
+        }
+    } else if p.wireless.search.is_some() || p.wireless.pairing.is_some() || !p.wireless.nearby.is_empty() {
+        return 1
+    }
+    // a command under way: what waits behind it needs no turn of its own
+    if p.wireless.job is .Some(j) { return sooner(due, j.due()) }
     if !p.wireless.queue.is_empty() || p.wireless.asked.is_some() { return 1 }
     if p.wireless.wifi && p.wireless.want && p.wireless_radio() == .Some(1.0) { return 1 }
-    0
+    due
 }
 
-/// As the desk ends: a read ends with it, a change is left to go on; what was typed is written over.
+/// As the desk ends: a read, a search and a pairing end with it, a change is left to go on; what was typed is
+/// written over.
 fn Page.wireless_end(mut p: Page) needs { desk.ffi.Proc, launch.Posix } {
     p.wireless.secret.wipe()
+    p.wireless_search_stop()
+    p.wireless_pair_cancel()
     if p.wireless.doing == .Change { return }
     if std.mem.replace(mut p.wireless.job, Option<Job>.None) is .Some(j) {
         let one = j
