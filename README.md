@@ -50,13 +50,63 @@ curl -fsSL https://raw.githubusercontent.com/bmaltais/omaplane/main/install.sh |
 curl -fsSL https://raw.githubusercontent.com/bmaltais/omaplane/main/install.sh | bash -s doctor
 ```
 
-Removing gives Omarchy's keys back and ends *Start at login*; your settings stay, and it says where they are. You can
-[read the script](install.sh) first, or do it by hand: the package is on the
-[releases page](https://github.com/bmaltais/omaplane/releases/latest), for `sudo pacman -U`. To compile it yourself,
-see [Build it](#build-it).
+Removing gives Omarchy's keys back and ends *Start at login*; your settings stay, and it says where they are.
+
+**Rather not pipe a script into your shell?** Good habit. [Install by hand](#install-by-hand) has every step the script
+takes, [Build it](#build-it) compiles it from source, and [Security and trust](#security-and-trust) says what you are
+trusting.
 
 The mixing console, the weather and the glowing cube are part of it; the weather needs the internet and no account.
 Music (internet radio) is there too, but its player, `musicd`, is not in the package yet.
+
+## Install by hand
+
+The same as the script, one step at a time, with nothing hidden.
+
+**1. Download the package and its checksum.** The newest version is on the
+[releases page](https://github.com/bmaltais/omaplane/releases/latest); put its number in the first line.
+
+```sh
+v=0.3.0
+curl -fLO https://github.com/bmaltais/omaplane/releases/download/v$v/omaplane-$v-1-x86_64.pkg.tar.zst
+curl -fLO https://github.com/bmaltais/omaplane/releases/download/v$v/omaplane-$v-1-x86_64.pkg.tar.zst.sha256
+```
+
+**2. Check that it came whole.** It must say `OK`.
+
+```sh
+sha256sum -c omaplane-$v-1-x86_64.pkg.tar.zst.sha256
+```
+
+**3. Look inside before you install.** This lists every file it would put on your computer. They are all under
+`/usr/bin`, `/usr/lib/omaplane` and `/usr/share`, and there is no install script (that would be a `.INSTALL`).
+
+```sh
+bsdtar -tf omaplane-$v-1-x86_64.pkg.tar.zst
+```
+
+**4. Install it.** The only step that needs `sudo`.
+
+```sh
+sudo pacman -U omaplane-$v-1-x86_64.pkg.tar.zst
+```
+
+**5. Omarchy's keys, if you want them in omaplane.** Add this line at the end of `~/.config/hypr/bindings.lua`. The file
+it loads is [short and readable](desk/hypr/omaplane.lua).
+
+```lua
+pcall(dofile, "/usr/share/omaplane/hypr/omaplane.lua")
+```
+
+**To update,** do steps 1 to 4 with the new number. **To remove it,** turn *Start at login* off if you had turned it on,
+delete that line from `bindings.lua`, then:
+
+```sh
+sudo pacman -R omaplane
+```
+
+Your settings and what omaplane remembers are in `~/.config/omaplane`, `~/.local/state/omaplane` and
+`~/.cache/omaplane`. Delete those folders too if you want nothing left.
 
 ## Omarchy stays as it is
 
@@ -186,6 +236,56 @@ and `Super+W` closes omaplane.
 If you gave one of these keys another job yourself, say so first, or it gets Omarchy's back
 ([how](desk/README.md#omarchys-window-and-app-keys)). Workspaces, volume, lock, screenshots and Omarchy's menus stay
 Omarchy's.
+
+## Security and trust
+
+omaplane shows your apps and passes your keys to them, so it is fair to ask what it can do and who made it.
+
+**Who made it.** It is a young, one-person project. Much of the code is written with an AI, Claude, and the commits say
+so. There are automated tests, and riskier changes get a separate review, also by an AI. **No outside expert has audited
+it.** If your computer needs that, wait, or read the code first.
+
+**What it can do**
+
+- It runs as you, never as root. Nothing in the package has special rights. Only installing, updating and removing need
+  `sudo`.
+- Every key you type in an app inside omaplane passes through it, passwords too, as with any desktop. It does not record
+  them.
+- It is not a sandbox. An app you open in it can do what the same app can do in Omarchy.
+- Apps in it cannot read each other's keys or take pictures of each other's windows through omaplane. They **can** read
+  the clipboard at any time, because clipboard tools like `wl-paste` need that.
+
+**What goes online.** There is no account, no telemetry and no automatic update.
+
+| What | When | Where |
+|---|---|---|
+| the weather | while the weather app runs | your place, rounded to about 1 km, goes to `open-meteo.com`; land pictures come from `maps.eox.at` and `terrascope.be`. If Omarchy does not know your place, `geo.omarchy.org` guesses it from your internet address |
+| music | when you play a station | that station, through `musicd` |
+| apps of another computer | when you set one up | that computer, through your own `ssh` |
+| updates, AI models and their usage | when you open those pages | Omarchy's own commands, which go online themselves |
+
+The apps you open go online as they always do.
+
+**What it keeps,** on your computer only: your settings, where your windows were, which apps were open (with their
+command lines) and which you start often. They are in the three folders [named above](#install-by-hand).
+
+**How a release is made.** GitHub builds the package from the tagged source, with
+[this recipe](.github/workflows/release.yml), not on somebody's own computer; each run's log is public under
+[Actions](https://github.com/bmaltais/omaplane/actions). Two limits to know:
+
+- The checksum shows that the download came whole. It is stored beside the package, so it does **not** prove who made it.
+- The package is **not signed** yet.
+
+**How much to trust, from most convenient to most careful**
+
+| Way | You trust |
+|---|---|
+| the one-line install | this repository as it is today, and GitHub |
+| [by hand](#install-by-hand) | one release, which you can look into first |
+| [build it](#build-it) from source you have read | the source, and the [Blood compiler](https://github.com/anomalyco/blood), which is fetched ready-made |
+
+**Found a security problem?** Please open an [issue](https://github.com/bmaltais/omaplane/issues) that says only that you
+found one, without the details, and we will agree on a private way to share them.
 
 ## Build it
 

@@ -1262,11 +1262,24 @@ bar: the action `open launcher`, which that bar's Start key does. A look without
   costs nothing.
 - The file is a bar's: `[bar]` is the pane (`wide`, `tall`, `margin`, the heights of `head`, `foot`, `field`,
   `heading`, the sizes, the colours by day and night). `piece = grid` (`list = pinned`) and `piece = index`
-  (`list = all`, by letter) are its sections, `piece = key` a key of the foot (`at = start` or `end`) with `click` or
+  (`list = all`) are its sections, `piece = key` a key of the foot (`at = start` or `end`) with `click` or
   a `menu`. `{restart}` and `{quit}` in a menu are the desk's own two ways out; a look's file can name no other
   command.
-- The field has the keyboard at once. With something typed, the body shows the search's rows. The arrows and Enter
-  work in both; Esc, the Start key or a press beside closes it.
+- All apps are shown as the View key beside "All" says, one of three, the person's choice kept by look
+  (`launcher.view` in the state folder; `view` of the file until then). **Category** (Skylight): a tile for each
+  category with up to four of its apps' pictures (more: three, and the next four small); a press opens it, the back
+  key or `Esc` returns. The categories come from the desktop entries' `Categories` (`category_of` in
+  `src/start_lay.blood`); one with fewer than `least` apps is gathered in "Other", which stands last, after the
+  others by their size. **Grid**: every app in cells, by name. **List**: by letter.
+- While it is up the bar's key that opened it keeps its plate. Its field shows no caret over the placeholder.
+- With something typed (`found = yes`, `src/start_found.blood`) the foot goes and the body shows tabs (All, Apps,
+  Settings); at the left the best match large over the groups Apps, Settings and Actions; at the right the chosen
+  one's picture, name and kind over what can be done with it (Open, the app's own actions, pin to Start and to the
+  taskbar; a switch's Turn on or off, Open in Settings). A result that is no app has a sign, never a letter tile;
+  `inner = no` leaves out the settings of single parts of the look ("Alerts: Corner"). `Right` at the end of the
+  letters goes into the actions, `Left` or `Esc` back. With `found = no` the body shows the search's plain rows.
+- The field has the keyboard at once. The arrows and Enter work with nothing typed and with
+  something; Esc, the Start key or a press beside closes it.
 - A right click on an app opens a small menu: open, pin to the pane, pin to the taskbar. The pinned apps begin as
   the dock's kept ones; once changed or dragged into another order they are the person's own list
   (`launcher` beside the dock's, in the state folder).

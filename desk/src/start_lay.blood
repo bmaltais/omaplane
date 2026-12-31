@@ -25,6 +25,12 @@ pub struct Sizes {
     row: f32 = 40.0
     row_icon: f32 = 24.0
     letter: f32 = 32.0
+    /// A category's tile: its side, what is between two, and the room under it for its name.
+    tile: f32 = 155.0
+    gap: f32 = 28.0
+    label: f32 = 49.0
+    /// The key that says how all apps are shown.
+    view_key: f32 = 150.0
 }
 
 /// The pane on a screen `w` by `h` whose bar begins at `floor` (`h`: no bar), standing at the start, in the middle
@@ -49,9 +55,78 @@ pub enum Item {
     Letter(u64)
     /// An app of the list of all, by its place in that list.
     App(u64)
+    /// An app of the list of all as a cell of a grid: in the grid of all, or in an opened category.
+    Square(u64)
+    /// A category's tile, and an opened category's name, both by its place among the categories.
+    Tile(u64)
+    Title(u64)
+    /// The way back from an opened category, and the key that says how all apps are shown.
+    Back
+    View
 }
 
-pub fn Item.picked(i: Item) -> bool { i is .Pin(_) || i is .App(_) }
+pub fn Item.picked(i: Item) -> bool { i is .Pin(_) || i is .App(_) || i is .Square(_) || i is .Tile(_) || i is .Back || i is .View }
+
+/// How all apps are shown: not at all, by letter, in a grid, in categories, or one category opened.
+@derive(Copy, std.Eq)
+pub enum All {
+    None
+    List
+    Grid
+    Tiles
+    Open(u64)
+}
+
+/// The categories, by the names they are said under; the last holds what fits none and the ones too small.
+pub fn category_name(k: u64) -> str {
+    let names: [str; 9] = ["Utilities & Tools", "Productivity", "Internet", "Creativity", "Entertainment", "Developer Tools", "Education", "Accessibility", "Other"]
+    names[std.num.min(k, 8u64)].clone()
+}
+
+const OTHER: u64 = 8
+
+/// The category of an app, by its desktop entry's `Categories` (the specification's main categories, and
+/// Accessibility): the first of these rules that one of them matches.
+pub fn category_of(categories: [str]) -> u64 {
+    let rules: [(str, u64); 15] = [
+        ("Accessibility", 7u64), ("Game", 4u64), ("Development", 5u64), ("AudioVideoEditing", 3u64), ("Graphics", 3u64)
+        ("AudioVideo", 4u64), ("Audio", 4u64), ("Video", 4u64), ("Office", 1u64), ("Education", 6u64), ("Science", 6u64)
+        ("Network", 2u64), ("Settings", 0u64), ("System", 0u64), ("Utility", 0u64)
+    ]
+    for rule in rules { for c in categories { if c == rule.0 { return rule.1 } } }
+    OTHER
+}
+
+/// A category with its apps, by their places in the list of all.
+pub struct Group { kind: u64, apps: Vec<u64> }
+
+/// The categories of `kinds` (each app's, in the order of the list): the fuller first, those with fewer than
+/// `least` apps gathered in the last, "Other".
+pub fn groups(kinds: [u64], least: u64) -> Vec<Group> {
+    let count: Vec<u64> = []
+    for _ in 0..OTHER + 1 { count.push(0) }
+    for k in kinds { count[std.num.min(k, OTHER)] += 1 }
+    let out: Vec<Group> = []
+    for g in 0..OTHER + 1 {
+        if g != OTHER && count[g] < std.num.max(least, 1u64) { continue }
+        let apps: Vec<u64> = []
+        for i in 0..kinds.len() {
+            let own = std.num.min(kinds[i], OTHER)
+            if own == g || (g == OTHER && count[own] < std.num.max(least, 1u64)) { apps.push(i) }
+        }
+        if !apps.is_empty() { out.push(Group { kind: g, apps }) }
+    }
+    out.sort_by { a, b =>
+        let x: u64 = if a.kind == OTHER { 1 } else { 0 }
+        let y: u64 = if b.kind == OTHER { 1 } else { 0 }
+        let other = x.cmp(y)
+        if !(other is .Equal) { other } else {
+            let fuller = b.apps.len().cmp(a.apps.len())
+            if !(fuller is .Equal) { fuller } else { a.kind.cmp(b.kind) }
+        }
+    }
+    out
+}
 
 /// A cell, from the body's top left corner before any scrolling.
 @derive(Copy)
@@ -91,42 +166,80 @@ pub fn columns(wide: f32, s: Sizes) -> u64 {
     std.f32.max(std.f32.floor((wide - 2.0 * s.side) / std.f32.max(s.cell, 1.0)), 1.0).to_u64()
 }
 
-/// The body of a pane `wide`: `pins`: how many are pinned, none: it has no grid; `index`: whether it has the list;
-/// `names`: all apps, in the order of the list (`sorted`).
-pub fn body(wide: f32, s: Sizes, pins: Option<u64>, index: bool, names: [str]) -> Body {
+/// The tiles in a row of a pane `wide`.
+pub fn tiles_across(wide: f32, s: Sizes) -> u64 {
+    std.f32.max(std.f32.floor((wide - 4.0 * s.side + s.gap) / std.f32.max(s.tile + s.gap, 1.0)), 1.0).to_u64()
+}
+
+/// Cells of a grid for `count` items from `y` down, each `item` of its place; the height they take.
+fn grid(mut out: Body, wide: f32, s: Sizes, y: f32, items: [Item]) -> f32 {
+    let inner = std.f32.max(wide - 2.0 * s.side, 1.0)
+    let cols = columns(wide, s)
+    let left = s.side + std.f32.floor(std.f32.max(inner - cols.to_f32() * s.cell, 0.0) * 0.5)
+    for i in 0..items.len() {
+        let at = engine.geom.rect(left + (i % cols).to_f32() * s.cell, y + (i / cols).to_f32() * s.cell_tall, s.cell, s.cell_tall)
+        out.cells.push(Cell { item: items[i], r: at })
+    }
+    ((items.len() + cols - 1) / cols).to_f32() * s.cell_tall
+}
+
+/// The body of a pane `wide`: `pins`: how many are pinned, none: it has no grid; `all`: how all apps are shown;
+/// `names`: all apps, in the order of the list (`sorted`); `kinds`: their categories. An opened category stands
+/// alone.
+pub fn body(wide: f32, s: Sizes, pins: Option<u64>, all: All, names: [str], kinds: [Group]) -> Body {
     let out = Body {}
     let inner = std.f32.max(wide - 2.0 * s.side, 1.0)
     let y = s.over
+    if all is .Open(g) && g < kinds.len() {
+        out.cells.push(Cell { item: .Back, r: engine.geom.rect(s.side + 24.0, y, s.heading, s.heading) })
+        out.cells.push(Cell { item: .Title(g), r: engine.geom.rect(s.side + 24.0 + s.heading + 8.0, y, std.f32.max(inner - s.heading - 56.0, 1.0), s.heading) })
+        y += s.heading + s.under
+        let items: Vec<Item> = kinds[g].apps.map { i => Item.Square(i) }
+        y += grid(mut out, wide, s, y, items.view_of())
+        out.tall = y + 8.0
+        return out
+    }
     if pins is .Some(n) {
         out.cells.push(Cell { item: .Heading(0), r: engine.geom.rect(s.side, y, inner, s.heading) })
         y += s.heading + s.under
-        let cols = columns(wide, s)
-        let left = s.side + std.f32.floor(std.f32.max(inner - cols.to_f32() * s.cell, 0.0) * 0.5)
         if n == 0 {
             out.cells.push(Cell { item: .Empty, r: engine.geom.rect(s.side, y, inner, s.cell_tall) })
             y += s.cell_tall
         }
-        for i in 0..n {
-            let at = engine.geom.rect(left + (i % cols).to_f32() * s.cell, y + (i / cols).to_f32() * s.cell_tall, s.cell, s.cell_tall)
-            out.cells.push(Cell { item: .Pin(i), r: at })
-        }
-        if n > 0 { y += ((n + cols - 1) / cols).to_f32() * s.cell_tall }
+        let items: Vec<Item> = []
+        for i in 0..n { items.push(Item.Pin(i)) }
+        y += grid(mut out, wide, s, y, items.view_of())
         y += s.between
     }
-    if index {
+    if !(all is .None) {
         out.cells.push(Cell { item: .Heading(1), r: engine.geom.rect(s.side, y, inner, s.heading) })
+        out.cells.push(Cell { item: .View, r: engine.geom.rect(s.side + std.f32.max(inner - 32.0 - s.view_key, 0.0), y, s.view_key, s.heading) })
         y += s.heading + s.under
-        let last: str = ""
-        for i in 0..names.len() {
-            let l = letter_of(names[i])
-            if l != last {
-                out.cells.push(Cell { item: .Letter(out.letters.len()), r: engine.geom.rect(s.side, y, inner, s.letter) })
-                out.letters.push(l.clone())
-                last = l
-                y += s.letter
+        if all is .Grid {
+            let items: Vec<Item> = []
+            for i in 0..names.len() { items.push(Item.Square(i)) }
+            y += grid(mut out, wide, s, y, items.view_of())
+        } else if all is .Tiles {
+            let cols = tiles_across(wide, s)
+            let used = cols.to_f32() * (s.tile + s.gap) - s.gap
+            let left = s.side + std.f32.floor(std.f32.max(inner - used, 0.0) * 0.5)
+            for i in 0..kinds.len() {
+                out.cells.push(Cell { item: .Tile(i), r: engine.geom.rect(left + (i % cols).to_f32() * (s.tile + s.gap), y + (i / cols).to_f32() * (s.tile + s.label), s.tile, s.tile) })
             }
-            out.cells.push(Cell { item: .App(i), r: engine.geom.rect(s.side, y, inner, s.row) })
-            y += s.row
+            y += ((kinds.len() + cols - 1) / cols).to_f32() * (s.tile + s.label)
+        } else {
+            let last: str = ""
+            for i in 0..names.len() {
+                let l = letter_of(names[i])
+                if l != last {
+                    out.cells.push(Cell { item: .Letter(out.letters.len()), r: engine.geom.rect(s.side, y, inner, s.letter) })
+                    out.letters.push(l.clone())
+                    last = l
+                    y += s.letter
+                }
+                out.cells.push(Cell { item: .App(i), r: engine.geom.rect(s.side, y, inner, s.row) })
+                y += s.row
+            }
         }
     }
     out.tall = y + 8.0
