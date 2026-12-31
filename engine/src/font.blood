@@ -1,5 +1,6 @@
 /// Faces and shaping: fontconfig chooses files, HarfBuzz turns a string into glyphs, and each string is shaped
-/// once. A character the interface's font lacks takes a face that has it.
+/// once. The interface's font is the one the look wishes (`Type.wish`), else the computer's own. A character
+/// it lacks takes a face that has it.
 ///
 /// Not yet: mixed directions in one string (FriBidi; a string of one direction comes out right), colour glyphs
 /// (emoji), fake italic and bold, cutting with an ellipsis, wrapping.
@@ -39,6 +40,15 @@ pub struct Type {
     /// Height of capitals and of x above the baseline, ems, of the interface's font.
     cap: f32
     xheight: f32
+    /// The look's font line as last given ("": none) and as last taken up, whether it is still to be taken up, and
+    /// the family fontconfig is asked for.
+    asked: str
+    wished: str
+    stale: bool
+    family: str
+    /// Wishes that are not installed: all that were found so, and those still to be said.
+    told: Vec<str>
+    unsaid: Vec<str>
     atlas: Atlas
     curves: Curves
 }
@@ -50,6 +60,26 @@ const WGHT: u32 = 2003265652
 const TNUM: u32 = 1953396077
 const CAP_HEIGHT: u32 = 1668311156
 const X_HEIGHT: u32 = 2020108148
+/// fontconfig's name for the computer's interface font: what a look that names none is written in.
+const COMPUTERS: str = "system-ui"
+/// Names that stand for whatever the computer has set, so are never missing.
+const GENERIC: [str; 4] = [COMPUTERS, "sans-serif", "serif", "monospace"]
+
+/// The families a look's line names, in its order of wish: `Segoe UI, Selawik`, quoted or not.
+fn families(line: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for part in std.text.split(line, ",") {
+        let name: str = part.trim()
+        if name.len() >= 2 && name.starts_with("\"") && name.ends_with("\"") { name = name[1..name.len() - 1].clone().trim() }
+        if !name.is_empty() { out.push(name) }
+    }
+    out
+}
+
+/// Whether two names are of one family, as fontconfig takes it: case and spaces apart.
+fn same_family(a: str, b: str) -> bool {
+    std.text.ascii_lower_str(std.text.join(std.text.split(a, " "), "")) == std.text.ascii_lower_str(std.text.join(std.text.split(b, " "), ""))
+}
 
 pub fn Type.new() -> Type needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
     let library: u64 = 0
@@ -57,8 +87,14 @@ pub fn Type.new() -> Type needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, s
     assert err == 0
     let t = Type {
         library, buffer: engine.ffi.Hb.buffer_create(), faces: [], styles: [], glyphs: Vec.with_capacity(4096), fallbacks: Map.new()
-        cap: 0.0, xheight: 0.0, atlas: Atlas.new(), curves: Curves.new()
+        cap: 0.0, xheight: 0.0, atlas: Atlas.new(), curves: Curves.new(), asked: "", wished: "", stale: false, family: COMPUTERS, told: [], unsaid: []
     }
+    t.measure()
+    t
+}
+
+/// The capitals' and x heights of the family in use.
+fn Type.measure(mut t: Type) needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
     let main = t.open(400, 0)
     let hb = t.faces[main.to_u64()].hb
     let upem = t.faces[main.to_u64()].upem
@@ -66,9 +102,85 @@ pub fn Type.new() -> Type needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, s
     let x: i32 = 0
     engine.ffi.Hb.metric(hb, CAP_HEIGHT, mut cap)
     engine.ffi.Hb.metric(hb, X_HEIGHT, mut x)
-    t.cap = cap.to_f32() / upem
-    t.xheight = x.to_f32() / upem
-    t
+    // (text is placed and hinted by these: a font must not leave them at nothing)
+    t.cap = if cap > 0 { cap.to_f32() / upem } else { 0.7 }
+    t.xheight = if x > 0 { x.to_f32() / upem } else { 0.5 }
+}
+
+/// The look's font line; true if it is another than before. It is taken up where the next text is asked for
+/// (`Type.style`), so whatever is built from now on is in it; glyphs and widths kept from before are the caller's to
+/// make anew.
+pub fn Type.ask(mut t: Type, line: str) -> bool {
+    if line == t.asked { return false }
+    t.asked = line.clone()
+    t.stale = true
+    true
+}
+
+/// What is to be said of wishes that are not installed; each is given once.
+pub fn Type.faults(mut t: Type) -> Vec<str> { std.mem.take(mut t.unsaid) }
+
+/// Takes up the line asked for. With another family what was shaped is forgotten; the faces, outlines and pictures
+/// of a family stay, so going back to it costs nothing and switching does not grow.
+fn Type.take(mut t: Type) needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+    if !t.stale { return }
+    t.stale = false
+    if t.asked == t.wished { return }
+    let line: str = t.asked.clone()
+    t.wished = line.clone()
+    let names = families(line)
+    let family: str = if names.is_empty() { COMPUTERS } else { names[0].clone() }
+    let found = names.is_empty()
+    for name in names {
+        if found { break }
+        if GENERIC.any({ g => same_family(g, name) }) || families_of(name).any({ f => same_family(f, name) }) {
+            family = name.clone()
+            found = true
+        }
+    }
+    if !found {
+        let given = families_of(family)
+        let instead: str = if given.is_empty() { "another" } else { given[0].clone() }
+        let what = "font = $line: not installed, $instead is used"
+        if !t.told.contains(what.clone()) {
+            t.told.push(what.clone())
+            t.unsaid.push(what)
+        }
+    }
+    if family == t.family { return }
+    t.family = family
+    t.styles.clear()
+    t.glyphs.clear()
+    t.fallbacks.clear()
+    t.measure()
+}
+
+/// The names of the family fontconfig gives when asked for `name`.
+fn families_of(name: str) -> Vec<str> needs { engine.ffi.Fc, std.Unsafe } {
+    let want = engine.ffi.Fc.pattern()
+    add_family(want, name)
+    engine.ffi.Fc.substitute(0, want, 0)
+    engine.ffi.Fc.defaults(want)
+    let result: i32 = 0
+    let found = engine.ffi.Fc.matched(0, want, mut result)
+    assert found != 0
+    let out: Vec<str> = []
+    loop (n: i32 = 0) {
+        let at: u64 = 0
+        if engine.ffi.Fc.get_string(found, c"family", n, mut at) != 0 { break }
+        let bytes = c_string(at)
+        out.push(std.text.from_utf8_lossy(bytes.view_of()))
+        continue(n + 1)
+    }
+    engine.ffi.Fc.destroy(found)
+    engine.ffi.Fc.destroy(want)
+    out
+}
+
+fn add_family(pattern: u64, name: str) needs { engine.ffi.Fc } {
+    let bytes = std.bytes.of_str(name)
+    bytes.push(0u8)
+    let _ = engine.ffi.Fc.add_string(pattern, c"family", bytes)
 }
 
 fn c_string(at: u64) -> Vec<u8> needs { std.Unsafe } {
@@ -86,7 +198,7 @@ fn c_string(at: u64) -> Vec<u8> needs { std.Unsafe } {
 /// it lacks.
 fn Type.open(mut t: Type, weight: u32, character: u32) -> u32 needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
     let want = engine.ffi.Fc.pattern()
-    engine.ffi.Fc.add_string(want, c"family", c"Adwaita Sans")
+    add_family(want, t.family)
     engine.ffi.Fc.add_int(want, c"weight", engine.ffi.Fc.weight(weight.to_i32()))
     if character != 0 {
         let set = engine.ffi.Fc.charset()
@@ -144,6 +256,7 @@ fn Type.open(mut t: Type, weight: u32, character: u32) -> u32 needs { engine.ffi
 
 /// The number of the style of `weight`, with figures of one width or not.
 pub fn Type.style(mut t: Type, weight: u32, figures: bool) -> u64 needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+    t.take()
     for i in 0..t.styles.len() {
         if t.styles[i].weight == weight && t.styles[i].figures == figures { return i }
     }
@@ -219,4 +332,9 @@ fn Type.shape(mut t: Type, style: u64, face: u32, text: str, from: u64, to: u64,
         pen += p.x_advance.to_f32() / upem
     }
     pen
+}
+
+test "a look's font line is its families in order, quoted or not; two spellings of a family are one" {
+    assert families(" \"Segoe UI\" , Selawik,,") == ["Segoe UI", "Selawik"] && families("  ").is_empty()
+    assert same_family("Adwaita Sans", "adwaitasans") && !same_family("Adwaita Sans", "Adwaita Mono")
 }
