@@ -13,6 +13,8 @@ const HUB_LINE: f32 = 17.0
 const HUB_WIDE: f32 = 82.0
 const HUB_ONE: f32 = 92.0
 const OVER_GAP: f32 = 8.0
+/// The least a list is wide, where nothing says another.
+const LIST_LEAST: f32 = 190.0
 /// The list's row and head.
 const LIST_ROW: f32 = 28.0
 const LIST_HEAD: f32 = 34.0
@@ -95,6 +97,11 @@ pub struct MenuShown {
     tail: f32 = 0.0
     /// The pointer is on the close key of the row it points at.
     on_close: bool = false
+    /// A list over a dock's key, where its file says (0 each: as any menu): the least it is wide, how far over the
+    /// component it ends and how far left of the key's middle it begins.
+    least: f32 = 0.0
+    rise: f32 = 0.0
+    lead: f32 = 0.0
     /// It is the places of a window, under its maximise key (places_draw.blood).
     places: bool = false
 }
@@ -243,14 +250,19 @@ fn row_at(rows: [MenuRow], i: u64, high: f32, gap: f32) -> f32 {
 
 /// Where the words of these rows start.
 fn words_at(rows: [MenuRow], chrome: kit.look.Chrome) -> f32 {
-    for i in 0..rows.len() { if rows[i].mark || rows[i].diamond { return std.f32.max(chrome.row_words, TICK_ROOM) } }
-    chrome.row_words
+    let at = chrome.row_words
+    for i in 0..rows.len() {
+        if rows[i].mark || rows[i].diamond { at = std.f32.max(at, TICK_ROOM) }
+        // signs keep a column of their own, which every row's words start behind
+        if chrome.row_sign_words > 0.0 && !rows[i].sign.is_empty() { at = std.f32.max(at, chrome.row_sign_words) }
+    }
+    at
 }
 
 /// The room over a list's first row: its title's, where the look gives it one.
 fn head_room(chrome: kit.look.Chrome) -> f32 { if chrome.row_title { LIST_HEAD } else { chrome.row_inset } }
 
-fn list_size(mut ty: engine.text.Type, title: str, rows: [MenuRow], chrome: kit.look.Chrome) -> (f32, f32) needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+fn list_size(mut ty: engine.text.Type, title: str, rows: [MenuRow], chrome: kit.look.Chrome, least: f32) -> (f32, f32) needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
     let high = chrome.row_height
     let names: f32 = 0.0
     for i in 0..rows.len() {
@@ -258,7 +270,7 @@ fn list_size(mut ty: engine.text.Type, title: str, rows: [MenuRow], chrome: kit.
         names = std.f32.max(names, width(mut ty, rows[i].name, MENU_TEXT, 700) + std.f32.max(key, 10.0) + end_of(mut ty, rows[i]))
     }
     // 74 is the room round names that start at the tick's room
-    let w = std.f32.ceil(std.f32.min(std.f32.max(std.f32.max(names + 74.0 - TICK_ROOM + words_at(rows, chrome), if chrome.row_title { width(mut ty, title, MENU_TEXT, 700) + 40.0 } else { 0.0 }), 190.0), LIST_WIDE))
+    let w = std.f32.ceil(std.f32.min(std.f32.max(std.f32.max(names + 74.0 - TICK_ROOM + words_at(rows, chrome), if chrome.row_title { width(mut ty, title, MENU_TEXT, 700) + 40.0 } else { 0.0 }), if least > 0.0 { least } else { LIST_LEAST }), LIST_WIDE))
     (w, head_room(chrome) + row_at(rows, rows.len() - 1, high, chrome.row_gap) + high + if chrome.row_title { 8.0 } else { chrome.row_inset })
 }
 
@@ -333,6 +345,15 @@ fn Scene.column(mut sc: Scene, mut ty: engine.text.Type, look: kit.look.Look, r:
         let veil = sc.card.veil
         let dimmed = 1.0 - (1.0 - veil) * chrome.faint
         let colour = if !rows[i].on { if faint { engine.palette.INK } else { engine.palette.DISABLED } } else if filled { on_accent().1 } else if here && !chrome.row_fill { engine.palette.ACCENT_TEXT } else if rows[i].quiet { engine.palette.MUTE } else { engine.palette.INK }
+        if chrome.row_sign_words > 0.0 && !rows[i].sign.is_empty() {
+            // lines through points of a box of 32, as a sign of the look's files is written
+            let k = chrome.row_sign / 32.0
+            let left = line.x + chrome.row_sign_x - 16.0 * k
+            let top = cy - 16.0 * k
+            for stroke in rows[i].sign {
+                for n in 1..stroke.len() { sc.card.line(on, left + stroke[n - 1].0 * k, top + stroke[n - 1].1 * k, left + stroke[n].0 * k, top + stroke[n].1 * k, 3.0 * k, colour) }
+            }
+        }
         if rows[i].mark { sc.tick(on, line.x + 14.0, cy, if filled { on_accent().1 } else { engine.palette.ACCENT_TEXT }) }
         if rows[i].diamond { sc.diamond(on, line.x + 14.0, cy, if filled { on_accent().1 } else { engine.palette.ACCENT_TEXT }) }
         let weight: u32 = if here && !chrome.row_fill { 700 } else { chrome.row_weight.to_u32() }
@@ -405,10 +426,11 @@ fn hung_place(at: [f32; 2], size: (f32, f32), w: f32, h: f32) -> engine.geom.Rec
 
 /// Where a list goes that is opened from a key of the component `panel`: centred on `x`, above it, or under it
 /// where there is no room above.
-pub fn over_place(x: f32, panel: engine.geom.Rect, size: (f32, f32), w: f32, h: f32) -> engine.geom.Rect {
-    let above = panel.y - OVER_GAP - size.1
-    let y = if above >= MENU_EDGE { above } else { panel.y + panel.h + OVER_GAP }
-    engine.geom.rect(std.f32.round(kept_in(x - size.0 * 0.5, size.0, w)), std.f32.round(kept_in(y, size.1, h)), size.0, size.1)
+/// `gap`: between the two; `lead`: how far left of `x` it begins, 0: half its width.
+pub fn over_place(x: f32, panel: engine.geom.Rect, size: (f32, f32), w: f32, h: f32, gap: f32 = 8.0, lead: f32 = 0.0) -> engine.geom.Rect {
+    let above = panel.y - gap - size.1
+    let y = if above >= MENU_EDGE { above } else { panel.y + panel.h + gap }
+    engine.geom.rect(std.f32.round(kept_in(x - if lead > 0.0 { lead } else { size.0 * 0.5 }, size.0, w)), std.f32.round(kept_in(y, size.1, h)), size.0, size.1)
 }
 
 /// Where a list goes that is opened from a key of the column `panel`: beside it on `side`, centred on `y`.
@@ -550,13 +572,15 @@ fn Scene.places(mut sc: Scene, mut ty: engine.text.Type, look: kit.look.Look, ro
 /// The plain list just beside the pointer, a submenu beside its row.
 fn Scene.lists(mut sc: Scene, mut ty: engine.text.Type, look: kit.look.Look, rows: [MenuRow], v: MenuShown, w: f32, h: f32, mut out: MenuDrawn) needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
     let high = look.chrome.row_height
-    let size = list_size(mut ty, v.title, rows, look.chrome)
-    let r = if v.hang { hung_place(v.at, size, w, h) } else if v.side != 0.0 && v.over is .Some(panel) { side_place(v.at[1], panel, v.side, v.tail, size, w, h) } else if v.over is .Some(panel) { over_place(v.at[0], engine.geom.rect(panel.x, panel.y - v.tail, panel.w, panel.h + 2.0 * v.tail), size, w, h) } else { list_place(v.at, size, w, h, high, head_room(look.chrome), look.chrome.above) }
+    let size = list_size(mut ty, v.title, rows, look.chrome, v.least)
+    // the file says it from the component itself, the tail within
+    let gap = if v.rise > 0.0 { std.f32.max(v.rise - v.tail, 0.0) } else { OVER_GAP }
+    let r = if v.hang { hung_place(v.at, size, w, h) } else if v.side != 0.0 && v.over is .Some(panel) { side_place(v.at[1], panel, v.side, v.tail, size, w, h) } else if v.over is .Some(panel) { over_place(v.at[0], engine.geom.rect(panel.x, panel.y - v.tail, panel.w, panel.h + 2.0 * v.tail), size, w, h, gap, v.lead) } else { list_place(v.at, size, w, h, high, head_room(look.chrome), look.chrome.above) }
     let lit: Option<u64> = if v.sub is .Some(s) { .Some(s.of) } else if v.unlit { .None } else { .Some(v.lit) }
     sc.column(mut ty, look, r, v.title, rows, lit, AT_ROW, v, mut out)
     let .Some(s) = v.sub else { return }
     let name: str = rows[s.of].name.clone()
-    let second = beside_place(r, list_size(mut ty, name, rows[s.of].sub, look.chrome), row_at(rows, s.of, high, look.chrome.row_gap), w, h, look.chrome.sub_gap)
+    let second = beside_place(r, list_size(mut ty, name, rows[s.of].sub, look.chrome, v.least), row_at(rows, s.of, high, look.chrome.row_gap), w, h, look.chrome.sub_gap)
     sc.column(mut ty, look, second, name, rows[s.of].sub, if s.entered { .Some(s.lit) } else { .None }, AT_SUB, v, mut out)
 }
 
