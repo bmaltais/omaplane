@@ -1,6 +1,11 @@
-# omaplane
+<h1 align="center">
+  <img src="desk/tools/package/omaplane.svg" alt="" width="128" height="128" /><br />
+  omaplane
+</h1>
 
-[![Listed on blood.so](https://blood.so/badges/anomalyco--blood-watch.svg)](https://blood.so/project/bmaltais--omaplane/?utm_source=github&utm_medium=badge)
+<p align="center">
+  <a href="https://blood.so/project/bmaltais--omaplane/?utm_source=github&amp;utm_medium=badge"><img src="https://blood.so/badges/anomalyco--blood-watch.svg" alt="Listed on blood.so" /></a>
+</p>
 
 <p align="center">
   <picture>
