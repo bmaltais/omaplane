@@ -1019,7 +1019,8 @@ and they are taken up while the desk runs.
   "Wi-Fi and Bluetooth", below).
 - Shown as `switch slider list radio dots pictures status`; not said, or a way the kind of setting cannot be shown
   in: by its kind. `radio` and `pictures` are not drawn yet and show as the kind does.
-- The words are a choice's values in order, or a slider's two ends.
+- The words are a choice's values in order, or a slider's two ends. An end written `sign:NAME` is that sign of `[signs]`: with
+  both ends so, they stand at the two ends of the slider's own line (the output volume's two speakers).
 
 What no box names is on a last page, "All settings", so a file can be short and cannot hide a setting. A row shows a
 setting: a file sets no value and names no action or command. An id there is none of is said and skipped; a wrong
