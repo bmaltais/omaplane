@@ -44,6 +44,8 @@ mkdir -p "$XDG_CONFIG_HOME"
 printf 'XDG_DESKTOP_DIR="%s/desktop"\n' "$dir" >"$XDG_CONFIG_HOME/user-dirs.dirs"
 # no desk here opens the apps of the one before: the check of that asks for it
 export OMAPLANE_REOPEN="${OMAPLANE_REOPEN:-0}"
+# nor does one read or set the computer's own settings: the check of those brings made-up commands and their folder
+export OMAPLANE_SYSTEM="${OMAPLANE_SYSTEM:-0}"
 # no desk here asks the person's AI model tools: the check of that tab brings its own
 export OMAPLANE_MODELS="${OMAPLANE_MODELS:-0}"
 WLR_BACKENDS=headless WLR_LIBINPUT_NO_DEVICES=1 sway --unsupported-gpu -c "$dir/sway.config" >"$dir/sway.log" 2>&1 &
