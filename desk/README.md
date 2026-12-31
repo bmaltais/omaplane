@@ -994,8 +994,9 @@ file again and the desk shows it at once. A broken file is said with its line, a
   read is said once and the theme's is shown. The desk's names: `folder`, `folder-download`, `user-trash`,
   `user-trash-full`, `application-x-executable`, `application-pdf` (else as `x-office-document`),
   `x-office-document`, `x-office-spreadsheet`, `x-office-presentation`, `text-x-generic`, `text-x-script`,
-  `text-html`, `image-x-generic`, `audio-x-generic`, `video-x-generic`, `package-x-generic`, `font-x-generic`.
-  A picture changed on disk is taken up at the next start. Glass's are made by `../looks/icons/glass/make.py`.
+  `text-html`, `image-x-generic`, `audio-x-generic`, `video-x-generic`, `package-x-generic`, `font-x-generic`, and `omaplane-settings`, the settings window's (without it a cog is drawn). Skylight adds
+  `omaplane-start`, `omaplane-task-view` and `omaplane-models`, for its taskbar's keys.
+  A picture changed on disk is taken up at the next start. Glass's are made by `../looks/icons/glass/make.py`, its bin by `bin.py` there (a small 3D model, with Blender).
 - **The dock** is not a look's: a look names its bars under `[bars]`, and each is a file of its own (see "Bars").
 - **Without a base:** a file in `looks/sets` without `base` states every number; one that does not is said and left
   out. A file of yours named as a shipped look (`moulded.toml`) changes that look; it needs no `base`.
@@ -1162,7 +1163,8 @@ A piece: `at` (`start`, `middle`, `end`), `gap` (the room before it, to its left
   ddd dd d HH H hh h mm AP`).
 - `key`: a sign, `strokes = x y x y | x y ...` (lines in a box of 32) or `sign = {sound.sign}` / `{models.sign}`
   (the computer's speaker; the models' chip, only where there are models), with `wide` (its room), `icon` (the
-  box's side) and `stroke` (the lines' thickness).
+  box's side) and `stroke` (the lines' thickness). `picture = NAME`: an icon's name (`[icons]`), drawn in place of the
+  strokes in a bar over the whole width; the strokes stand until it is loaded.
 - `click` and `right`: an action's line. `open month`, `open sound` and `open models` hang that pane under the key;
   the clock's or the sound's tab is not there then. The wheel over the sound's key is the output's volume.
 - `menu = Words > action | - | Words > action`: a menu the key opens (`-` starts a group). `menu = {app.menu}` is
