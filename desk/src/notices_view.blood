@@ -1,0 +1,619 @@
+/// Notification Center: a component of the HUD like the Control Centre, a look's file (`[bars] notices`), opened by a
+/// press on the top bar's clock. It comes in from the right edge with the notices that came (notices.blood, read
+/// from Omarchy's two files and only read) stacked by app, and widgets below. The files are looked at only while it
+/// is open. What is cleared here is hidden here, until omaplane is started again: Omarchy has no way to clear its
+/// history, and it stays the service.
+namespace desk.app
+
+/// The palette's first places.
+const N_INK: u32 = 0
+const N_SECOND: u32 = 1
+const N_CHIP: u32 = 2
+const N_HEADING: u32 = 3
+const N_ACCENT: u32 = 4
+const N_WHITE: u32 = 5
+const N_TRACK: u32 = 6
+/// A shade under the names that stand over the wallpaper.
+const N_SHADE: u32 = 7
+
+/// What a spot does.
+const DO_CLEAR: u32 = 0
+const DO_CLOSE_STACK: u32 = 1
+const DO_LESS: u32 = 2
+const DO_CLOSE: u32 = 3
+const DO_CARD: u32 = 4
+
+/// Today's mark, of a file that says none.
+const NOTICE_RED: u32 = 0xff453a
+
+struct NoticeSpot { what: u32, app: str = "", key: str = "" }
+
+struct NoticeStyle {
+    width: f32 = 344.0, right: f32 = 16.0, top: f32 = 46.0, gap: f32 = 7.0, radius: f32 = 19.3
+    icon: f32 = 32.0, words_x: f32 = 58.0, pad: f32 = 12.5, size: f32 = 13.0, line: f32 = 18.0, lines: u64 = 3
+    behind: f32 = 8.0, behind_in: f32 = 11.0, open_ms: f32 = 350.0, close_ms: f32 = 180.0
+    cell: f32 = 164.0, cell_gap: f32 = 16.0, widget_radius: f32 = 23.0
+}
+
+struct Widget { shows: str, wide: bool, tall: f32 }
+
+struct Notices {
+    style: NoticeStyle = NoticeStyle {}
+    widgets: Vec<Widget> = []
+    colours: Vec<[f32; 4]> = []
+    none: str = ""
+    less: str = ""
+    clear: str = ""
+    /// The notices as last read, the keys cleared here, and the apps whose stacks are unfolded.
+    list: Vec<desk.notices.Notice> = []
+    gone: Vec<str> = []
+    open: Vec<str> = []
+    /// How many stacks the wheel has sent up and out.
+    first: u64 = 0
+    wheel: f32 = 0.0
+    /// The files' times when last read (""; read them again) and when they were last looked at (ns).
+    read: str = ""
+    looked: i64 = 0
+    /// Computer's load and memory, and the battery (-1: none).
+    load: f32 = 0.0
+    cpus: f32 = 0.0
+    memory: f32 = 0.0
+    memory_all: f32 = 0.0
+    battery: i32 = -1
+    /// As last built: what can be pressed, and how high it all came to.
+    spots: Vec<NoticeSpot> = []
+    rects: Vec<engine.geom.Rect> = []
+    tall: f32 = 100.0
+    said: str = ""
+}
+
+fn notice_state_folder() -> str needs { std.sys.Env } { "${std.sys.Env.var_non_empty("HOME") ?? ""}/.local/state/omarchy/notifications" }
+
+/// A file of the shell's, when it is a file of a size the shell would write: a pipe under its name would hold the
+/// desk. One that cannot be had is no words.
+fn notice_file(path: str) -> str needs { std.sys.Fs } {
+    let found: Option<str> = try {
+        let st = std.sys.Fs.stat(path)?
+        if st.kind == .File && st.len <= desk.notices.MOST_BYTES { Option.Some(std.sys.Fs.read_text(path)?) } else { .None }
+    } catch {
+        std.sys.IoError { .. } => .None
+        std.Malformed { .. } => .None
+    }
+    found ?? ""
+}
+
+fn notice_written(path: str) -> i64 needs { std.sys.Fs } {
+    try { std.sys.Fs.stat(path)?.modified.ns } catch { std.sys.IoError { .. } => 0i64 }
+}
+
+fn proc_text(path: str) -> str needs { std.sys.Fs } {
+    let found: Option<str> = try { Option.Some(std.sys.Fs.read_text(path)?) } catch {
+        std.sys.IoError { .. } => .None
+        std.Malformed { .. } => .None
+    }
+    found ?? ""
+}
+
+fn first_number(text: str) -> f32 {
+    for word in std.text.split(text, " ") {
+        if word.is_empty() { continue }
+        return std.num.parse_f32(word) catch { std.Malformed { .. } => 0.0f32 }
+    }
+    0.0
+}
+
+fn Page.notice_read(mut p: Page) needs { std.sys.Env, std.sys.Fs } {
+    let folder = notice_state_folder()
+    let history = "$folder/history.json"
+    let live = "$folder/live.json"
+    let now = "${notice_written(history)} ${notice_written(live)}"
+    if now == p.v.hud.notices.read { return }
+    p.v.hud.notices.read = move now
+    let list = desk.notices.read(notice_file(history), notice_file(live), p.v.hud.notices.gone.view_of())
+    p.v.hud.notices.list = move list
+    p.v.hud.notices.said = ""
+}
+
+/// The computer's load, memory in use (GB) and battery: small files of the kernel's, read while it is open.
+fn Page.notice_machine(mut p: Page) needs { std.sys.Fs } {
+    p.v.hud.notices.load = first_number(proc_text("/proc/loadavg"))
+    let total: f32 = 0.0
+    let free: f32 = 0.0
+    for line in std.text.split(proc_text("/proc/meminfo"), "\n") {
+        if line.starts_with("MemTotal:") { total = first_number(line[9..line.len()].clone()) }
+        if line.starts_with("MemAvailable:") { free = first_number(line[13..line.len()].clone()) }
+    }
+    p.v.hud.notices.memory_all = total / 1048576.0
+    p.v.hud.notices.memory = std.f32.max(total - free, 0.0) / 1048576.0
+    let cpus: u32 = 0
+    for line in std.text.split(proc_text("/proc/stat"), "\n") {
+        if line.starts_with("cpu") && !line.starts_with("cpu ") { cpus += 1 }
+    }
+    p.v.hud.notices.cpus = std.num.max(cpus, 1u32).to_f32()
+    p.v.hud.notices.battery = -1
+    for n in 0..3u32 {
+        let text = std.text.trim(proc_text("/sys/class/power_supply/BAT$n/capacity"))
+        if text.is_empty() { continue }
+        p.v.hud.notices.battery = first_number(text).to_i32()
+        break
+    }
+}
+
+/// The look's file, as it is now.
+fn Page.notice_gather(mut p: Page) {
+    let .Some(b) = p.settings.notices else { return }
+    let around = kit.bars.Around.of(p.look, p.v.w.to_f32(), p.v.h.to_f32())
+    let d = NoticeStyle {}
+    let px: (f32, f32) = (0.0, 1024.0)
+    let style = NoticeStyle {
+        width: pane_number(b, "width", around, (200.0, 1024.0), d.width), right: pane_number(b, "inset", around, px, d.right)
+        top: pane_number(b, "top", around, px, d.top), gap: pane_number(b, "gap", around, (0.0, 64.0), d.gap)
+        radius: pane_number(b, "radius", around, px, d.radius), icon: pane_number(b, "icon", around, (0.0, 96.0), d.icon)
+        words_x: pane_number(b, "words_x", around, px, d.words_x), pad: pane_number(b, "pad", around, (0.0, 64.0), d.pad)
+        size: pane_number(b, "size", around, (6.0, 32.0), d.size), line: pane_number(b, "line", around, (8.0, 64.0), d.line)
+        lines: pane_number(b, "lines", around, (1.0, 8.0), 3.0).to_u64()
+        behind: pane_number(b, "behind", around, (0.0, 64.0), d.behind), behind_in: pane_number(b, "behind_in", around, (0.0, 64.0), d.behind_in)
+        open_ms: pane_number(b, "open_ms", around, (0.0, 2000.0), d.open_ms), close_ms: pane_number(b, "close_ms", around, (0.0, 2000.0), d.close_ms)
+        cell: pane_number(b, "cell", around, (64.0, 512.0), d.cell), cell_gap: pane_number(b, "cell_gap", around, (0.0, 64.0), d.cell_gap)
+        widget_radius: pane_number(b, "widget_radius", around, px, d.widget_radius)
+    }
+    let night = p.night
+    let ink = kit.colour.hex(pane_number(b, if night { "ink_night" } else { "ink" }, around, (0.0, WHITE), if night { WHITE } else { 0.0 }).to_u32())
+    let second = pane_number(b, "second_share", around, (0.0, 1.0), 0.62)
+    let heading = kit.colour.hex(pane_number(b, "heading", around, (0.0, WHITE), WHITE).to_u32())
+    let accent = kit.colour.hex(pane_number(b, "accent", around, (0.0, WHITE), NOTICE_RED.to_f32()).to_u32())
+    let colours: Vec<[f32; 4]> = []
+    colours.push([ink[0], ink[1], ink[2], 1.0])
+    colours.push([ink[0], ink[1], ink[2], second])
+    colours.push([ink[0], ink[1], ink[2], 0.09])
+    colours.push([heading[0], heading[1], heading[2], 1.0])
+    colours.push([accent[0], accent[1], accent[2], 1.0])
+    colours.push([1.0, 1.0, 1.0, 1.0])
+    colours.push([ink[0], ink[1], ink[2], 0.16])
+    colours.push([0.0, 0.0, 0.0, 0.3])
+    let widgets: Vec<Widget> = []
+    for piece in b.pieces {
+        if piece_number(b, piece, "shown", around, 1.0) == 0.0 { continue }
+        if piece.kind != .Round && piece.kind != .Wide { continue }
+        let shows: str = piece.text("shows") ?? ""
+        let tall = control_number(b, piece, "tall", around, (24.0, 512.0), style.cell)
+        widgets.push(Widget { shows, wide: piece.kind == .Wide, tall })
+    }
+    p.v.hud.notices.style = style
+    p.v.hud.notices.colours = colours
+    p.v.hud.notices.widgets = move widgets
+    p.v.hud.notices.none = b.pane.text("none") ?? "No notifications"
+    p.v.hud.notices.less = b.pane.text("less") ?? "Show less"
+    p.v.hud.notices.clear = b.pane.text("clear") ?? "Clear all"
+}
+
+/// The column it takes: to the screen's right edge, as high as what is in it.
+fn Page.notice_rect(p: Page) -> engine.geom.Rect {
+    let s = p.v.hud.notices.style
+    let x = std.f32.floor(std.f32.max(p.v.w.to_f32() - s.right - s.width - 12.0, 0.0))
+    let y = std.f32.max(s.top - 12.0, 0.0)
+    engine.geom.rect(x, y, p.v.w.to_f32() - x, std.f32.min(p.v.hud.notices.tall + 12.0, p.v.h.to_f32() - y))
+}
+
+/// How far it still is to the right of where it rests: fast, then slowing, as measured.
+fn Page.notice_off(p: Page, u: kit.tab.Unfold) -> f32 {
+    if p.v.anim.reduced { return 0.0 }
+    let way = p.v.hud.notices.style.width + p.v.hud.notices.style.right + 12.0
+    let left = 1.0 - std.f32.clamp(u.far, 0.0, 1.0)
+    // coming: a cubic ease out. Going it gathers speed: far runs down, so the square of the way gone does that
+    std.f32.round(way * if u.open { left * left * left } else { left * left })
+}
+
+fn Page.notice_seconds(p: Page, open: bool) -> f32 {
+    let s = p.v.hud.notices.style
+    if p.v.anim.reduced { 0.0 } else { (if open { s.open_ms } else { s.close_ms }) / 1000.0 / std.f32.max(p.look.motion.speed, 0.1) }
+}
+
+/// The main loop's: while it is open, the files are looked at, at most twice a second and only when the loop turns
+/// for something else, and each notice's time said. Closed, nothing is looked at and nothing of it is kept.
+fn Page.notice_poll(mut p: Page) needs { std.sys.Env, std.sys.Fs, std.sys.Clock } {
+    if !p.v.hud.trays[desk.hud.NOTICES].unfold.there() {
+        if !p.v.hud.notices.list.is_empty() || !p.v.hud.notices.spots.is_empty() {
+            p.v.hud.notices.list.clear()
+            p.v.hud.notices.spots.clear()
+            p.v.hud.notices.rects.clear()
+            p.v.hud.notices.read = ""
+        }
+        return
+    }
+    let now = std.sys.Clock.wall()
+    if !p.v.hud.notices.read.is_empty() && now.ns - p.v.hud.notices.looked <= 500000000 { return }
+    p.v.hud.notices.looked = now.ns
+    p.notice_read()
+    if p.v.hud.notices.cpus == 0.0 { p.notice_machine() }
+    let secs = now.ns / 1000000000
+    let form = desk.clock.Form { twelve: p.settings.habit.clock_twelve }
+    for k in 0..p.v.hud.notices.list.len() {
+        let then = p.v.hud.notices.list[k].ts
+        let clock: str = ""
+        let today = true
+        if secs - then >= 3600 {
+            // no zone to be had: the hours said, not another zone's time
+            let at = try { Option.Some(std.time.local(std.time.Timestamp { ns: then * 1000000000 })?) } catch { std.sys.IoError { .. } => .None }
+            if at is .Some(t) {
+                today = std.time.days_from_civil(t.date) == p.v.hud.clock.today
+                let (_, time) = desk.clock.said(t, form)
+                clock = time
+            }
+        }
+        let when = desk.notices.ago(then, secs, today, clock)
+        if when != p.v.hud.notices.list[k].when {
+            p.v.hud.notices.list[k].when = move when
+            p.v.hud.notices.said = ""
+        }
+    }
+}
+
+fn Page.notice_mind(mut p: Page, i: u64) {
+    let u = p.v.hud.trays[i].unfold
+    if !u.there() { return }
+    let pane = p.notice_rect()
+    let said: str = "${pane.x} ${pane.y} ${pane.w} ${pane.h} ${u.far} ${u.open} ${p.night} ${p.v.hud.notices.list.len()} ${p.v.hud.notices.cpus}"
+    if said != p.v.hud.notices.said {
+        p.v.hud.notices.said = move said
+        p.v.hud.trays[i].old = true
+        p.v.hud.trays[i].unfold.size = [pane.w, pane.h]
+        p.v.hud.trays[i].unfold.closed = pane
+        p.v.hud.trays[i].moved = true
+        p.panel_at(i, pane)
+    }
+}
+
+// ---- the picture ----
+
+/// What the picture needs from around it.
+struct NoticeIn {
+    /// The column, how far right of its place it still is, where it has to end and the spot pointed at.
+    pane: engine.geom.Rect, off: f32, bottom: f32, over: Option<engine.geom.Rect> = .None
+    /// Today (days after 1970), weeks from Sunday, and the clock's words.
+    today: i64 = 0, sunday: bool = false, time: str = "", day: str = "", zone: str = ""
+}
+
+struct NoticeDraw {
+    parts: Vec<desk.scene.Part> = []
+    cuts: Vec<kit.glass.Cut> = []
+    spots: Vec<NoticeSpot> = []
+    rects: Vec<engine.geom.Rect> = []
+    /// Where it all ends.
+    end: f32 = 0.0
+}
+
+fn NoticeDraw.spot(mut d: NoticeDraw, what: u32, app: str, key: str, r: engine.geom.Rect) {
+    d.spots.push(NoticeSpot { what, app: app.clone(), key: key.clone() })
+    d.rects.push(r)
+}
+
+/// Whether the pointer is over `r`, by the spot it was over at the last picture.
+fn notice_over(over: Option<engine.geom.Rect>, r: engine.geom.Rect) -> bool { over is .Some(o) && r.has(o.cx(), o.cy()) }
+
+fn notice_cross(at: (f32, f32), size: f32, colour: u32) -> desk.scene.Part {
+    let sign: Vec<thing.kind.Stroke> = [thing.kind.Stroke { line: true, at: [9, 9, 23, 23] }, thing.kind.Stroke { line: true, at: [23, 9, 9, 23] }]
+    control_sign(at, size, 1.6, move sign, colour)
+}
+
+/// A name over the wallpaper, with a shade under it so that a pale one does not take it.
+fn notice_name(mut d: NoticeDraw, x: f32, y: f32, wide: f32, text: str, size: f32) {
+    d.parts.push(control_words(x, y + 1.0, wide, text, size, 700, N_SHADE, false))
+    d.parts.push(control_words(x, y, wide, text, size, 700, N_HEADING, false))
+}
+
+/// Words centred on `cx`.
+fn notice_middle(mut ty: engine.text.Type, cx: f32, y: f32, text: str, size: f32, weight: u32, colour: u32) -> desk.scene.Part needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+    let wide = ty.run(ty.style(weight, false), text).width * size
+    control_words(std.f32.round(cx - 0.5 * wide), y, wide + 2.0, text, size, weight, colour, false)
+}
+
+/// A small round key or a pill on its own glass; no words: a cross.
+fn notice_chip(mut d: NoticeDraw, mut ty: engine.text.Type, r: engine.geom.Rect, words: str) needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+    d.cuts.push(.Plate(r, 0.5 * r.h))
+    if words.is_empty() {
+        d.parts.push(notice_cross((r.cx(), r.cy()), 14.0, N_INK))
+    } else {
+        d.parts.push(notice_middle(mut ty, r.cx(), r.cy(), words, 12.0, 500, N_INK))
+    }
+}
+
+/// One card at `y`: its height. `behind` says how many cards of its stack show behind it.
+fn notice_card(s: NoticeStyle, mut ty: engine.text.Type, mut d: NoticeDraw, over: Option<engine.geom.Rect>, x: f32, y: f32, n: desk.notices.Notice, when: str, behind: u64) -> f32 needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+    let title: str = if n.summary.is_empty() { n.app.clone() } else { n.summary.clone() }
+    let room = s.width - s.words_x - 10.0
+    let lines: Vec<str> = if n.body.is_empty() { [] } else { desk.scene.wrapped(mut ty, n.body, s.size, 400, room) }
+    let shown = std.num.min(lines.len(), s.lines)
+    let words = (1u64 + shown).to_f32() * s.line
+    let h = std.f32.max(words + 2.0 * s.pad, s.icon + 2.0 * s.pad)
+    let r = engine.geom.rect(x, y, s.width, h)
+    // the cards behind first, the furthest first: the front one lies on them
+    let back = std.num.min(behind, 2u64)
+    for k in 0..back {
+        let deep = (back - k).to_f32()
+        let inset = s.behind_in * deep
+        d.cuts.push(.Plate(engine.geom.rect(x + inset, y + h + s.behind * deep - 30.0, s.width - 2.0 * inset, 30.0), s.radius))
+    }
+    d.cuts.push(.Plate(r, s.radius))
+    let top = y + 0.5 * (h - words)
+    let tile = engine.geom.rect(x + 13.0, std.f32.round(r.cy() - 0.5 * s.icon), s.icon, s.icon)
+    d.parts.push(control_box(tile, 0.24 * s.icon, N_CHIP))
+    d.parts.push(notice_middle(mut ty, tile.cx(), tile.cy(), desk.scene.initial(n.app), 17.0, 600, N_INK))
+    let wx = x + s.words_x
+    let when_wide = ty.run(ty.style(400, false), when).width * 11.0
+    d.parts.push(control_words(r.x + r.w - 15.0 - when_wide - 1.0, top + 0.5 * s.line, when_wide + 1.0, when, 11.0, 400, N_SECOND, true))
+    let title_room = room - when_wide - 8.0
+    d.parts.push(control_words(wx, top + 0.5 * s.line, title_room, desk.scene.cut_to(mut ty, title, s.size, 700, title_room), s.size, 700, N_INK, false))
+    for k in 0..shown {
+        let whole: str = if k + 1 == shown && lines.len() > shown { "${lines[k]} ${lines[k + 1]}" } else { lines[k].clone() }
+        d.parts.push(control_words(wx, top + (1.5 + k.to_f32()) * s.line, room, desk.scene.cut_to(mut ty, whole, s.size, 400, room), s.size, 400, N_INK, false))
+    }
+    // the round key on its corner, only when pointed at; its spot lies before the card's
+    let close = engine.geom.rect(x - 7.0, y - 6.0, 22.0, 22.0)
+    let pointed = notice_over(over, r) || notice_over(over, close)
+    d.spot(DO_CLOSE, n.app, n.key, close)
+    d.spot(DO_CARD, n.app, n.key, r)
+    if pointed { notice_chip(mut d, mut ty, close, "") }
+    h
+}
+
+fn notice_bar(mut d: NoticeDraw, x: f32, y: f32, wide: f32, share: f32) {
+    d.parts.push(control_box(engine.geom.rect(x, y, wide, 6.0), 3.0, N_TRACK))
+    d.parts.push(control_box(engine.geom.rect(x, y, std.f32.max(wide * std.f32.clamp(share, 0.0, 1.0), 6.0), 6.0), 3.0, N_INK))
+}
+
+fn notice_widget(n: Notices, at: NoticeIn, mut ty: engine.text.Type, mut d: NoticeDraw, shows: str, r: engine.geom.Rect) needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+    let radius = std.f32.min(n.style.widget_radius, 0.5 * r.h)
+    d.cuts.push(.Plate(r, radius))
+    if shows == "calendar" {
+        let today = std.time.civil_from_days(at.today)
+        let month = desk.clock.month(today, 0, at.sunday)
+        let name: str = std.time.month_long(month.month)
+        let cell = std.f32.floor((r.w - 20.0) / 7.0)
+        let left = r.x + 0.5 * (r.w - 7.0 * cell)
+        d.parts.push(control_words(left + 4.0, r.y + 18.0, r.w - 24.0, std.text.ascii_upper_str(name), 11.0, 700, N_ACCENT, false))
+        let row = std.f32.floor((r.h - 50.0) / 6.0)
+        let letters: [str; 7] = ["M", "T", "W", "T", "F", "S", "S"]
+        for k in 0..7u64 {
+            let which = if at.sunday { (k + 6) % 7 } else { k }
+            d.parts.push(notice_middle(mut ty, left + (k.to_f32() + 0.5) * cell, r.y + 37.0, letters[which], 10.0, 600, N_SECOND))
+        }
+        for k in 0..month.days.len() {
+            let day = month.days[k]
+            if day.month != month.month { continue }
+            let cx = left + ((k % 7).to_f32() + 0.5) * cell
+            let cy = r.y + 37.0 + row * ((k / 7) + 1).to_f32()
+            let is_today = day.day == today.day
+            if is_today { d.parts.push(control_box(engine.geom.round(cx, cy, 9.0), 9.0, N_ACCENT)) }
+            let column = if at.sunday { (k + 6) % 7 } else { k % 7 }
+            d.parts.push(notice_middle(mut ty, cx, cy, "${day.day.to_u32()}", 11.0, 600, if is_today { N_WHITE } else if column >= 5 { N_SECOND } else { N_INK }))
+        }
+    } else if shows == "clock" {
+        let time: str = at.time.clone()
+        let size: f32 = if time.len() > 5 { 30.0 } else { 44.0 }
+        d.parts.push(notice_middle(mut ty, r.cx(), r.cy() - 16.0, time, size, 300, N_INK))
+        d.parts.push(notice_middle(mut ty, r.cx(), r.cy() + 24.0, at.day, 13.0, 600, N_INK))
+        let zone: str = desk.scene.cut_to(mut ty, at.zone, 11.0, 400, r.w - 20.0)
+        d.parts.push(notice_middle(mut ty, r.cx(), r.cy() + 46.0, zone, 11.0, 400, N_SECOND))
+    } else if shows == "battery" {
+        let level = n.battery
+        d.parts.push(control_words(r.x + 18.0, r.y + 20.0, r.w - 36.0, "Battery  $level%", 13.0, 600, N_INK, false))
+        notice_bar(mut d, r.x + 18.0, r.y + r.h - 20.0, r.w - 36.0, level.to_f32() / 100.0)
+    } else if shows == "load" {
+        let share = n.load / std.f32.max(n.cpus, 1.0)
+        let used = n.memory
+        let all = n.memory_all
+        d.parts.push(control_words(r.x + 18.0, r.y + 18.0, r.w - 36.0, "Processor load  ${std.f32.round(share * 100.0).to_i32()}%", 13.0, 600, N_INK, false))
+        notice_bar(mut d, r.x + 18.0, r.y + 33.0, r.w - 36.0, share)
+        d.parts.push(control_words(r.x + 18.0, r.y + 58.0, r.w - 36.0, "Memory  ${std.f32.round(used).to_i32()} of ${std.f32.round(all).to_i32()} GB", 13.0, 600, N_INK, false))
+        notice_bar(mut d, r.x + 18.0, r.y + 73.0, r.w - 36.0, used / std.f32.max(all, 1.0))
+    }
+}
+
+/// All of it, as far to the right of its place as it still is.
+fn notice_layout(n: Notices, at: NoticeIn, mut ty: engine.text.Type) -> NoticeDraw needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+    let s = n.style
+    let d = NoticeDraw {}
+    let x = at.pane.x + 12.0 + at.off
+    let y = std.f32.max(s.top, 0.0)
+    let bottom = at.bottom
+    let over = at.over
+    let stacks = desk.notices.stacks(n.list)
+    // those the wheel sent away may have been cleared since
+    let first = std.num.min(n.first, std.num.max(stacks.len(), 1u64) - 1)
+    let head = engine.geom.rect(x + s.width - 22.0, y + 9.0, 22.0, 22.0)
+    if stacks.is_empty() {
+        // its words stand where the Mac's do
+        let r = engine.geom.rect(x, y + 14.0, s.width, 48.0)
+        d.cuts.push(.Plate(r, s.radius))
+        d.parts.push(notice_middle(mut ty, r.cx(), r.cy(), n.none, 15.0, 700, N_INK))
+        y += 62.0 + s.gap
+    } else if first == 0 {
+        notice_name(mut d, x + 2.0, y + 20.0, s.width - 110.0, "Notification Center", 17.0)
+        let wide = engine.geom.rect(x + s.width - 78.0, y + 9.0, 78.0, 22.0)
+        let pointed = notice_over(over, head) || notice_over(over, wide)
+        let key = if pointed { wide } else { head }
+        d.spot(DO_CLEAR, "", "", key)
+        notice_chip(mut d, mut ty, key, if pointed { n.clear.clone() } else { "" })
+        y += 32.0 + s.gap
+    }
+    let block: u64 = 0
+    for stack in stacks {
+        if block < first {
+            block += 1
+            continue
+        }
+        if y + 70.0 > bottom { break }
+        if stack.items.len() > 1 && n.open.any({ a => a == stack.app }) {
+            // an app's name under the title has more room, as on the Mac
+            if first == 0 && block == 0 { y += 16.0 }
+            notice_name(mut d, x + 2.0, y + 12.0, s.width - 130.0, stack.app, 15.0)
+            let less = engine.geom.rect(x + s.width - 102.0, y + 1.0, 74.0, 23.0)
+            let close = engine.geom.rect(x + s.width - 22.0, y + 1.0, 22.0, 23.0)
+            d.spot(DO_LESS, stack.app, "", less)
+            notice_chip(mut d, mut ty, less, n.less)
+            d.spot(DO_CLOSE_STACK, stack.app, "", close)
+            notice_chip(mut d, mut ty, close, "")
+            y += 25.0 + s.gap
+            for item in stack.items {
+                if y + 61.0 > bottom { break }
+                y += notice_card(s, mut ty, mut d, over, x, y, item, item.when, 0) + s.gap
+            }
+            y += s.gap
+        } else {
+            let behind = stack.items.len() - 1
+            let h = notice_card(s, mut ty, mut d, over, x, y, stack.items[0], stack.items[0].when, behind)
+            y += h + s.behind * std.num.min(behind, 2u64).to_f32() + s.gap
+        }
+        block += 1
+    }
+    // the widgets: small ones two beside each other
+    y += s.cell_gap - s.gap
+    let column: u32 = 0
+    for w in n.widgets {
+        if w.shows == "battery" && n.battery < 0 { continue }
+        let tall = if w.wide { w.tall } else { s.cell }
+        if w.wide && column != 0 {
+            y += s.cell + s.cell_gap
+            column = 0
+        }
+        if y + tall > bottom { break }
+        let r = if w.wide { engine.geom.rect(x, y, s.width, tall) } else { engine.geom.rect(x + column.to_f32() * (s.cell + s.cell_gap), y, s.cell, tall) }
+        notice_widget(n, at, mut ty, mut d, w.shows, r)
+        if w.wide {
+            y += tall + s.cell_gap
+        } else {
+            column += 1
+            if column == 2 {
+                y += tall + s.cell_gap
+                column = 0
+            }
+        }
+    }
+    if column != 0 { y += s.cell + s.cell_gap }
+    d.end = y
+    d
+}
+
+fn Page.notice_build(mut p: Page, i: u64) needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+    let parts: Vec<desk.scene.Part> = []
+    let cuts: Vec<kit.glass.Cut> = []
+    if p.v.hud.trays[i].unfold.there() {
+        let hover = p.v.hud.trays[i].hover
+        let at = NoticeIn {
+            pane: p.notice_rect(), off: p.notice_off(p.v.hud.trays[i].unfold), bottom: p.v.h.to_f32() - 8.0
+            over: if hover is .Some(h) && h < p.v.hud.notices.rects.len() { .Some(p.v.hud.notices.rects[h]) } else { .None }
+            today: p.v.hud.clock.today, sunday: p.settings.habit.clock_sunday, time: p.v.hud.clock.time.clone(), day: p.v.hud.clock.day.clone(), zone: p.v.hud.clock.zone.clone()
+        }
+        let d = notice_layout(p.v.hud.notices, at, mut p.text)
+        p.v.hud.notices.tall = std.f32.max(d.end - p.v.hud.notices.style.top, 100.0)
+        parts = d.parts.clone()
+        cuts = d.cuts.clone()
+        p.v.hud.notices.spots = d.spots.clone()
+        p.v.hud.notices.rects = d.rects.clone()
+    }
+    p.v.hud.trays[i].cuts = move cuts
+    p.v.hud.trays[i].corner = p.v.hud.notices.style.radius
+    let how = p.tray_look()
+    if p.v.hud.trays[i].build(p.look, p.plane.model, mut p.text, how, move parts, 0, 1, .None, .None, .None) { p.atlas_old() }
+    for k in 0..p.v.hud.notices.colours.len() {
+        let c = p.v.hud.notices.colours[k]
+        engine.palette.set4(mut p.v.hud.trays[i].globals, engine.palette.PALETTE + k, [c[0], c[1], c[2]], c[3])
+        if k == N_SECOND.to_u64() { engine.palette.set4(mut p.v.hud.trays[i].globals, engine.palette.PALETTE + engine.palette.SHADE_MUTE.to_u64(), [c[0], c[1], c[2]], c[3]) }
+    }
+}
+
+// ---- the hand ----
+
+fn Page.notice_opened(mut p: Page) {
+    p.v.hud.notices.open.clear()
+    p.v.hud.notices.first = 0
+    p.v.hud.notices.read = ""
+    p.v.hud.notices.said = ""
+    p.v.hud.notices.cpus = 0.0
+    p.notice_gather()
+}
+
+fn Page.notice_hide(mut p: Page, move keys: Vec<str>) {
+    // the newest kept cleared first, so that the oldest are the ones forgotten
+    let gone: Vec<str> = keys.clone()
+    for k in p.v.hud.notices.gone { if !gone.any({ g => g == k }) { gone.push(k.clone()) } }
+    p.v.hud.notices.gone = move gone
+    // no more than the files could hold at once need be remembered
+    if p.v.hud.notices.gone.len() > 512 { p.v.hud.notices.gone.truncate(512) }
+    p.v.hud.notices.list.retain({ n => !keys.any({ k => k == n.key }) })
+    p.v.hud.notices.said = ""
+}
+
+/// A press on spot `k`. Nothing of a notice's words is run: a press on a card brings the windows of the app it is
+/// named after forward, when that app is open here.
+fn Page.notice_take(mut p: Page, i: u64, k: u64) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    if k >= p.v.hud.notices.spots.len() { return }
+    let what = p.v.hud.notices.spots[k].what
+    let app: str = p.v.hud.notices.spots[k].app.clone()
+    let key: str = p.v.hud.notices.spots[k].key.clone()
+    p.v.hud.trays[i].hover = .None
+    p.v.hud.trays[i].old = true
+    p.v.hud.notices.said = ""
+    let keys: Vec<str> = []
+    let count: u64 = 0
+    for n in p.v.hud.notices.list { if n.app == app { count += 1 } }
+    let folded = count > 1 && !p.v.hud.notices.open.any({ a => a == app })
+    if what == DO_CLEAR || what == DO_CLOSE_STACK {
+        for n in p.v.hud.notices.list { if what == DO_CLEAR || n.app == app { keys.push(n.key.clone()) } }
+        p.notice_hide(move keys)
+        p.v.hud.notices.first = 0
+    } else if what == DO_CLOSE {
+        // the front card of a folded stack stands for all of it, as on the Mac
+        if folded {
+            for n in p.v.hud.notices.list { if n.app == app { keys.push(n.key.clone()) } }
+        } else {
+            keys.push(key)
+        }
+        p.notice_hide(move keys)
+    } else if what == DO_LESS {
+        p.v.hud.notices.open.retain({ a => a != app })
+    } else if folded {
+        p.v.hud.notices.open.push(app)
+    } else {
+        p.notice_go(app)
+    }
+}
+
+/// To the app's windows, if it has any here: nothing is started.
+fn Page.notice_go(mut p: Page, app: str) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    let want = std.text.ascii_lower_str(app)
+    let ids: Vec<u32> = []
+    for it in p.v.dock.items {
+        if it.open.is_empty() { continue }
+        if std.text.ascii_lower_str(it.name) != want && std.text.ascii_lower_str(it.key) != want { continue }
+        ids = it.open.map { o => o.0 }
+        break
+    }
+    if ids.is_empty() { return }
+    p.fold_now()
+    let _ = p.windows_front(ids.view_of())
+}
+
+/// The wheel over it: one stack at a time goes up and out, or comes back.
+fn Page.notice_wheel(mut p: Page, i: u64, notches: f32) {
+    p.v.hud.notices.wheel += notches
+    let whole = std.f32.trunc(p.v.hud.notices.wheel)
+    p.v.hud.notices.wheel -= whole
+    if whole == 0.0 { return }
+    let stacks = desk.notices.stacks(p.v.hud.notices.list).len()
+    let next = std.num.clamp(p.v.hud.notices.first.to_i64() - whole.to_i64(), 0i64, std.num.max(stacks.to_i64(), 1i64) - 1)
+    p.v.hud.notices.first = next.to_u64()
+    p.v.hud.notices.said = ""
+    p.v.hud.trays[i].old = true
+}
+
+/// For the checks: where it is and how many it shows. Never a notice's words.
+fn Page.notice_line(p: Page, i: u64) -> str {
+    let t = p.v.hud.trays[i]
+    if !t.used { return "" }
+    let out: str = "notices open ${t.unfold.open} far ${t.unfold.far} count ${p.v.hud.notices.list.len()} stacks ${desk.notices.stacks(p.v.hud.notices.list).len()} unfolded ${p.v.hud.notices.open.len()} gone ${p.v.hud.notices.gone.len()} first ${p.v.hud.notices.first} off ${p.notice_off(t.unfold).to_i32()} panel ${t.panel.x.to_i32()},${t.panel.y.to_i32()},${t.panel.w.to_i32()},${t.panel.h.to_i32()}"
+    let names: [str; 5] = ["clear", "closestack", "less", "close", "card"]
+    for k in 0..std.num.min(p.v.hud.notices.spots.len(), p.v.hud.notices.rects.len()) { out.push(" [${names[p.v.hud.notices.spots[k].what.to_u64()]} ${p.v.hud.notices.rects[k].cx().to_i32()},${p.v.hud.notices.rects[k].cy().to_i32()}]") }
+    out
+}

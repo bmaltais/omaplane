@@ -91,12 +91,16 @@ fn Page.bar_reserved(p: Page, v: Viewer) -> f32 {
 }
 
 /// Whether the bar has the key of component `i`: its tab gives way.
-fn Page.bar_has(p: Page, i: u64) -> bool { p.bar_on(p.v) && p.v.hud.bar.keys.any({ k => k.pane == .Some(i) }) }
+/// Whether a key that opens `pane` is that of component `i`. The clock's month keeps its place under the key that
+/// opens Notification Center, so that the clock has no tab beside a bar that says the time.
+fn hangs_under(pane: Option<u64>, i: u64) -> bool { pane == .Some(i) || (i == desk.hud.CLOCK && pane == .Some(desk.hud.NOTICES)) }
+
+fn Page.bar_has(p: Page, i: u64) -> bool { p.bar_on(p.v) && p.v.hud.bar.keys.any({ k => hangs_under(k.pane, i) }) }
 
 /// The place its pane is opened as: left edges in line at the start, right edges at the end.
 fn Page.bar_side(p: Page, i: u64) -> u32 {
     for k in p.v.hud.bar.keys {
-        if k.pane == .Some(i) { return if k.at == 0 { desk.hud.TOP_LEFT } else if k.at == 1 { desk.hud.TOP } else { desk.hud.TOP_RIGHT } }
+        if hangs_under(k.pane, i) { return if k.at == 0 { desk.hud.TOP_LEFT } else if k.at == 1 { desk.hud.TOP } else { desk.hud.TOP_RIGHT } }
     }
     desk.hud.TOP_RIGHT
 }
@@ -105,11 +109,12 @@ fn Page.bar_side(p: Page, i: u64) -> u32 {
 fn Page.bar_anchor(p: Page, i: u64) -> engine.geom.Rect {
     // the tiles lie by their file, not under their key
     if i == desk.hud.CONTROL { return p.control_rect() }
+    if i == desk.hud.NOTICES { return p.notice_rect() }
     let bar = p.v.hud.bar
     let left: f32 = p.v.w.to_f32()
     let right: f32 = 0.0
     for k in 0..std.num.min(bar.keys.len(), bar.spots.len()) {
-        if bar.keys[k].pane != .Some(i) { continue }
+        if !hangs_under(bar.keys[k].pane, i) { continue }
         left = std.f32.min(left, bar.spots[k].ink.x)
         right = std.f32.max(right, bar.spots[k].ink.x + bar.spots[k].ink.w)
     }
@@ -146,7 +151,7 @@ fn bar_opens(line: str) -> Option<u64> {
     let words = std.text.split(line, " ")
     if words.len() < 2 || words[0] != "open" { return .None }
     let pane: str = words[1].replace("pane=", "")
-    if pane == "month" { .Some(desk.hud.CLOCK) } else if pane == "sound" { .Some(desk.hud.SOUND) } else if pane == "models" { .Some(desk.hud.MODELS) } else if pane == "control" { .Some(desk.hud.CONTROL) } else { .None }
+    if pane == "month" { .Some(desk.hud.CLOCK) } else if pane == "sound" { .Some(desk.hud.SOUND) } else if pane == "models" { .Some(desk.hud.MODELS) } else if pane == "control" { .Some(desk.hud.CONTROL) } else if pane == "notices" { .Some(desk.hud.NOTICES) } else { .None }
 }
 
 /// The app in use as the apps' row has it, if it has it.
@@ -290,7 +295,7 @@ fn Page.bar_piece(p: Page, b: kit.bars.Bar, piece: kit.bars.Piece, around: kit.b
     let click: str = piece.text("click") ?? ""
     let pane = bar_opens(click)
     // what the person never shows has no key, nor do models there are none of
-    if pane is .Some(i) && (p.hud_value(i, desk.hud.SHOW) == desk.hud.NEVER || (i == desk.hud.MODELS && !p.models.there()) || (i == desk.hud.CONTROL && p.settings.control is .None)) { return .None }
+    if pane is .Some(i) && (p.hud_value(i, desk.hud.SHOW) == desk.hud.NEVER || (i == desk.hud.MODELS && !p.models.there()) || (i == desk.hud.CONTROL && p.settings.control is .None) || (i == desk.hud.NOTICES && p.settings.notices is .None)) { return .None }
     let key = BarKey {
         name: piece.name.clone(), at, gap, size: std.f32.clamp(piece_number(b, piece, "size", around, 13.0), 1.0, BAR_WORDS_MOST)
         weight: std.num.clamp(piece_number(b, piece, "weight", around, 400.0).to_u32(), 100u32, 900u32), icon: std.f32.min(piece_number(b, piece, "icon", around, 16.0), BAR_SIGN_MOST), stroke: std.f32.min(piece_number(b, piece, "stroke", around, 1.5), 8.0)
@@ -690,13 +695,16 @@ fn Page.bar_along(mut p: Page, open: u64, key: u32) -> bool needs { host.wire.Wi
 
 /// The action `open`: the pane hangs under the bar's key for it, else it opens out of its tab.
 fn Page.open_pane(mut p: Page, pane: str) -> desk.act.Answer needs { host.wire.Wire, host.wire.Server } {
-    let .Some(i) = bar_opens("open $pane") else { return desk.act.no("there is no pane '$pane'") }
+    let .Some(named) = bar_opens("open $pane") else { return desk.act.no("there is no pane '$pane'") }
+    // a look without a Notification Center shows the month there
+    let i = if named == desk.hud.NOTICES && p.settings.notices is .None { desk.hud.CLOCK } else { named }
     if p.v.hud.open == .Some(i) {
         p.fold_now()
         return desk.act.done()
     }
     // how large it lies is by what is on the computer now
     if i == desk.hud.CONTROL { p.control_gather() }
+    if i == desk.hud.NOTICES { p.notice_gather() }
     if p.bar_has(i) {
         let anchor = p.bar_anchor(i)
         p.v.hud.trays[i].place = p.bar_side(i)
