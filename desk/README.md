@@ -87,6 +87,8 @@ build/desk --change key.rest=10 --state --save "Mine"    # in ~/.local/share/oma
 build/desk --preset Mine --shot desk.png
 ```
 
+`--do 'settings Desktop & Dock'` opens a page by its title as well as by its name or a setting's id.
+
 In the window:
 
 - **Parts:** drag a dial or a slider or turn the wheel on it, click the rest; `Tab`, `Shift+Tab`, arrows (`Shift`: 5
@@ -837,15 +839,15 @@ the search finds it by) may be said. Its name is small letters, digits and `_`, 
 
 **What the dock takes from its file** today: of `[bar]`, `title words place show stays order padding margin radius
 room` (see "Room for bars");
-of its `apps` piece, `icon plate tile dot gap split squeeze label label_gap label_solid count grow_to grow_reach click
-middle right drag` (`count = no`: no number of open windows on a key or after its name); and the setting `size`. The other names are read and kept for later.
+of its `apps` piece, `icon plate tile dot gap split squeeze label label_gap label_solid label_tail label_fade count
+grow_to grow_reach bounce bounce_ms bounce_every bounce_most bounce_asks menu options menu_tail click middle right
+drag` (`count = no`: no number of open windows on a key or after its name); and the setting `size`. The other names are read and kept for later.
 
 **What the hand does** on an app: `click`, `right`, `middle` (without a line, nothing), and `drag = order` (without
 it, keys are not dragged). A file is a stranger's, so it may name only: `apps.press apps.front apps.new apps.keep apps.move
-apps.menu dock view.back view.home view.desktop view.all view.straight view.set view.pan search night sound.volume
-sound.mute sound.output sound.input open settings`. Any other (`quit`, `app.start` ...) breaks the file: it is said
-with its line. The keys
-of the dock and the menu of an app are the program's.
+apps.menu apps.files dock dock.option view.back view.home view.desktop view.all view.straight view.set view.pan
+search night sound.volume sound.mute sound.output sound.input open settings`. Any other (`quit`, `app.start` ...)
+breaks the file: it is said with its line. The keys of the dock and the rest of an app's menu are the program's.
 
 **A person's settings** are lines of `settings.conf`, `dock.NAME = value`, only those they set: `dock.size = 96`,
 `dock.show = At the edge`, `dock.place = left`, `dock.dots = Off`, `dock.grow = On`, `dock.large = 96` (Glass). Without a line the file's `start` (or its
@@ -1432,6 +1434,20 @@ desktop entry, app id or name. It is one component of the HUD (below).
 - **The menu on a flat desktop** comes as the right button goes down, or after half a second on a held left button.
   It lists the app's windows by their titles, then New window, Keep or Remove, and Show all windows and Quit
   (`apps.quit`: each window is asked to close, and asks what it asks).
+- **Hop** (the Mac's; Glass): an app on its way to a first window has its icon hop until the window is there
+  (`bounce` px high, `bounce_ms` a hop, one every `bounce_every`, at most `bounce_most` for one that never comes
+  up), and one that asks for attention hops `bounce_asks` times; its dot or accent stays. The hop it is in is
+  always finished. None with reduced motion or movement at 0, and none in a look that names no `bounce`.
+- **The name** over a key (Glass) has a tail to it (`label_tail`), is there at once from key to key, and fades
+  over `label_fade` ms once the pointer is off them.
+- **The dock's own menu:** a right click beside the keys or on a line. Where the file names rows (`menu` of the
+  `apps` piece; Glass: hiding, magnification, position, minimise, Dock Settings) they are shown, else the menu
+  every bar has (move, when it shows, remove, add). A row is `words > action`; `{a/b}` in the words is `a` while
+  the choice is off and `b` while it is on; `head / name` puts `name` in a list under `head`. `dock.option
+  hiding|magnification` turns the other way, `dock.option position|minimise TO` sets and marks it.
+- **Options in a key's menu:** the rows of `options`, where the file has them, in place of Keep and Remove; in
+  them `{app}` is the app (Glass: Keep in Dock, ticked when kept, and Show in Files, `apps.files`, the folder of its
+  desktop entry). `menu_tail`: the menu has a tail that high down to the dock, of the menu's glass.
 - **Drag** a key to order the row; drop an open app among the kept ones to keep it.
 - **Pointer over a key:** it rises and its name shows; its objects on the plane are marked as the focus marks them
   (not its windows in a look with `[window] ring = 0`, as Glass).
@@ -1450,7 +1466,7 @@ desktop entry, app id or name. It is one component of the HUD (below).
   yours in any look: padding, gap, seam and corners follow it in proportion. `--back dock.size` returns to the
   file's. A row with more apps than fit shrinks them together.
 - The actions are `dock`, `apps.press`, `apps.front`, `apps.quit`, `apps.new`, `apps.keep`, `apps.move`,
-  `apps.menu`; keeping and moving can be undone. The kept apps and their order are one line each in
+  `apps.menu`, `apps.files`, `dock.option`; keeping and moving can be undone. The kept apps and their order are one line each in
   `$XDG_STATE_HOME/omaplane/dock`.
 
 An app asks with
