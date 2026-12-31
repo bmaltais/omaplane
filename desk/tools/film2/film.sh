@@ -53,7 +53,11 @@ finish() {
 }
 mkdir -p "$out"
 cut opening "$paper" 0 6.0
-cut tour "$tour" 0 32
+# the tour, less the second in which the Settings window opens (the desk moves the windows aside and back, which
+# reads as a fault at 24 pictures a second): the Start pane dissolves into the window
+cut tour1 "$tour" 0 14.35
+cut tour2 "$tour" 15.4 18.1
+join "$work/tour.mp4" 0.4 tour1 tour2
 cut used "$used" 0 15.6
 # the end card stands 2.4 s longer than in the paper clip
 cut end "$paper" 5.6 5.4 9.6 2.4
@@ -62,30 +66,33 @@ cat >"$work/long.events" <<'E'
 2.3 whoosh
 5.6 whoosh
 8.7 click
-10.0 whoosh
 12.2 click
 13.6 click
-16.6 whoosh
-20.5 click
-25.2 click
-27.2 click
-29.6 chime
-31.4 click
-42.65 click
-45.1 click
-47.1 click
-47.3 key
-47.5 key
-47.7 key
-47.9 key
-49.0 soft
-53.9 land
+15.0 whoosh
+17.7 click
+19.9 click
+22.05 soft
+23.75 soft
+25.75 click
+28.15 whoosh
+29.95 soft
+31.45 soft
+31.75 chime
+42.7 click
+45.15 click
+47.15 click
+47.35 key
+47.55 key
+47.75 key
+47.95 key
+49.05 soft
+53.95 land
 E
 finish "$work/long.mp4" "$work/long.events" "$out/omaplane-film.mp4" -crf 18
 
 cut s1 "$paper" 0 4.4
 cut s2 "$tour" 2.2 4.6
-cut s3 "$tour" 10.4 2.6
+cut s3 "$tour" 8.8 2.6
 cut s4 "$tour" 17.6 4.8
 cut s5 "$tour" 24.0 4.4
 cut s6 "$used" 9.2 4.0
@@ -94,10 +101,10 @@ join "$work/short.mp4" 0.35 s1 s2 s3 s4 s5 s6 s7
 cat >"$work/short.events" <<'E'
 2.3 whoosh
 4.95 click
-8.9 whoosh
-10.9 click
-14.6 click
+9.0 whoosh
+11.1 soft
+14.9 click
 15.6 whoosh
-23.8 land
+24.0 land
 E
 finish "$work/short.mp4" "$work/short.events" "$out/omaplane-film-short.mp4" -crf 20 -maxrate 3800k -bufsize 7600k
