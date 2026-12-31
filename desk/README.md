@@ -147,9 +147,8 @@ what it is to do elsewhere, before that line; `false` leaves the key alone, so o
 omaplane_elsewhere = { ["SUPER + SHIFT + F"] = "my-file-manager", ["SUPER + M"] = false }
 ```
 
-`Super+D` is the one Omarchy binds nothing to. It is left alone unless you say what yours does elsewhere: while nothing
-is bound to it, omaplane hears it anyway; if you have bound it (to show Hyprland's desktop, say, which hides omaplane
-as a whole), put your command there, before the line, and omaplane gets it while it has the focus:
+`Super+D` is Omarchy's voice tool elsewhere. If yours shows Hyprland's desktop, which would hide omaplane as a whole,
+say so there, and omaplane shows its own while it has the focus:
 
 ```lua
 omaplane_elsewhere = { ["SUPER + D"] = "my-show-desktop" }
