@@ -224,9 +224,7 @@ part_session() {
   say "three crashes within a minute: it stays down, the apps wait"
 
   sc reset-failed omaplane.service
-  # and a screen that comes after the desk, as a dock's does
-  mkdir -p "$XDG_CONFIG_HOME/omaplane"
-  echo 'app.screens = All' >>"$XDG_CONFIG_HOME/omaplane/settings.conf"
+  # and a screen that comes after the desk, as a dock's does: it is on every screen as shipped
   sc start omaplane.service
   unit_is "after reset" active
   holds "the host is not taken up" eval '[ "$(waiting)" = 0 ]'
