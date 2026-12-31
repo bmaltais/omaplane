@@ -18,6 +18,28 @@ pub const VERSION: str = "omarchy.version"
 pub const UPDATES: str = "omarchy.updates"
 pub const CHECK: str = "omarchy.check"
 pub const UPDATE: str = "omarchy.update"
+pub const WIFI: str = "omarchy.wifi"
+pub const WIFI_NETWORK: str = "omarchy.wifi_network"
+pub const BLUETOOTH: str = "omarchy.bluetooth"
+pub const BLUETOOTH_DEVICE: str = "omarchy.bluetooth_device"
+
+/// A row only a Control Centre's tile shows: it is on no page of the settings, and no undo switches it.
+pub fn pane_only(id: str) -> bool { [WIFI, WIFI_NETWORK, BLUETOOTH, BLUETOOTH_DEVICE].any({ one => one == id }) }
+
+/// The value of a row whose device this computer has not.
+pub const NO_DEVICE: f32 = -1.0
+
+/// The rows a tile of a Control Centre that shows `what` reads: the one it sets first, then the one that names
+/// what is connected. None: it shows no row.
+pub fn rows_shown(what: str) -> Vec<str> {
+    if what == "wifi" { return [WIFI, WIFI_NETWORK] }
+    if what == "bluetooth" { return [BLUETOOTH, BLUETOOTH_DEVICE] }
+    if what == "dnd" { return [DND] }
+    if what == "nightlight" { return [NIGHTLIGHT] }
+    if what == "awake" { return [STAY_AWAKE] }
+    if what == "power" { return [POWER] }
+    []
+}
 
 /// What `UPDATE` starts, the second in a terminal of the first's.
 pub const TERMINAL: str = "omarchy-launch-floating-terminal-with-presentation"
@@ -29,7 +51,7 @@ pub enum Kind { Switch, Choice, Number, Words, Key }
 
 /// How the answer of `read` is read. `Own`: the desk knows it without a command.
 @derive(Copy, std.Eq)
-pub enum How { Enabled, OnOff, Profiles, TextSize, Browser, Line, Updates, Own, Nothing }
+pub enum How { Enabled, OnOff, Profiles, TextSize, Browser, Line, Updates, Own, Nothing, Radio, Network, Powered, Devices }
 
 /// How long a command may take, ns.
 const READ_NS: u64 = 10000000000
@@ -56,7 +78,7 @@ pub struct Row {
     rare: bool = false
 }
 
-pub const ROWS: [Row; 11] = [
+pub const ROWS: [Row; 15] = [
     Row { id: "omarchy.nightlight", name: "Night light", words: "night shift blue light warm screen colour temperature", kind: .Switch, how: .Enabled, read: "omarchy-toggle-nightlight --status", set: "omarchy-toggle-nightlight", turns: true }
     Row { id: "omarchy.dnd", name: "Do not disturb", words: "focus notifications quiet silence dnd", kind: .Switch, how: .OnOff, read: "omarchy-shell notifications isDnd", set: "omarchy-toggle-notification-silencing", turns: true }
     Row { id: "omarchy.stay_awake", name: "Stay awake", words: "idle sleep lock screensaver caffeine energy", kind: .Switch, how: .Enabled, read: "omarchy-toggle-idle status", set: "omarchy-toggle-idle stay-awake", off: "omarchy-toggle-idle allow-idle" }
@@ -68,6 +90,11 @@ pub const ROWS: [Row; 11] = [
     Row { id: "omarchy.check", name: "Check for updates", words: "software update", kind: .Key, how: .Nothing, key: "Check" }
     Row { id: "omarchy.update", name: "Update Omarchy and the system", words: "software update upgrade install now", kind: .Key, how: .Nothing, key: "Update now" }
     Row { id: "omaplane.version", name: "omaplane", words: "version software update newer", kind: .Words, how: .Own }
+    // not Omarchy's commands but the system's own, under the same rules; no list of networks, nothing is scanned for
+    Row { id: "omarchy.wifi", name: "Wi-Fi", words: "wifi wireless network internet", kind: .Switch, how: .Radio, read: "nmcli radio wifi", set: "nmcli radio wifi on", off: "nmcli radio wifi off" }
+    Row { id: "omarchy.wifi_network", name: "Network", words: "wifi wireless connected", kind: .Words, how: .Network, read: "nmcli -t -f TYPE,STATE,CONNECTION device" }
+    Row { id: "omarchy.bluetooth", name: "Bluetooth", words: "bluetooth wireless", kind: .Switch, how: .Powered, read: "bluetoothctl show", set: "bluetoothctl power on", off: "bluetoothctl power off" }
+    Row { id: "omarchy.bluetooth_device", name: "Connected device", words: "bluetooth headphones connected", kind: .Words, how: .Devices, read: "bluetoothctl devices Connected" }
 ]
 
 /// The least and most of the text's size, px, as Omarchy takes it.
@@ -235,10 +262,63 @@ fn updates(said: str, code: i32) -> Result<Answer, str> {
     .Ok(Answer { value: 1.0, says })
 }
 
+/// What `nmcli -t` wrote of a field: a colon and a backslash stand after a backslash.
+fn unescaped(text: str) -> str {
+    let out: Vec<u8> = []
+    let i: u64 = 0
+    while i < text.len() {
+        if text.byte(i) == '\\' && i + 1 < text.len() { i += 1 }
+        out.push(text.byte(i))
+        i += 1
+    }
+    std.text.from_utf8_lossy(out)
+}
+
+/// `TYPE:STATE:CONNECTION` a line: the Wi-Fi network in use ("": none), or that there is no Wi-Fi device.
+fn network(said: str) -> Answer {
+    let out = Answer { value: NO_DEVICE }
+    for line in lines_of(said) {
+        if !line.starts_with("wifi:") { continue }
+        out.value = 0.0
+        let rest: str = line[5..line.len()].clone()
+        if !rest.starts_with("connected:") { continue }
+        out.says = unescaped(rest[10..rest.len()].clone())
+        return out
+    }
+    out
+}
+
+/// `bluetoothctl show`: whether the controller is powered, or that there is none.
+fn powered(said: str) -> Option<f32> {
+    for line in lines_of(said) {
+        if line == "Powered: yes" { return .Some(1.0) }
+        if line == "Powered: no" { return .Some(0.0) }
+        if line == "No default controller available" { return .Some(NO_DEVICE) }
+    }
+    .None
+}
+
+/// `Device ADDRESS NAME` a line: the one connected, or how many.
+fn devices(said: str) -> str {
+    let names: Vec<str> = []
+    for line in lines_of(said) {
+        if !line.starts_with("Device ") { continue }
+        let words = std.text.split(line, " ")
+        if words.len() < 3 { continue }
+        let at = words[0].len() + words[1].len() + 2
+        names.push(line[at..line.len()].clone())
+    }
+    if names.len() > 1 { "${names.len()} devices" } else if names.len() == 1 { names[0].clone() } else { "" }
+}
+
 /// Reads what a command said and ended with. `installed`: the browsers there are, as their words.
 pub fn read(how: How, said: str, code: i32, installed: [str]) -> Result<Answer, str> {
     if how == .Updates { return updates(said, code) }
+    // without a controller it says so, and may end with a failure
+    if how == .Powered && powered(said) == .Some(NO_DEVICE) { return .Ok(Answer { value: NO_DEVICE }) }
     if code != 0 { return .Err(why(said, code)) }
+    // nothing connected is nothing said
+    if how == .Devices { return .Ok(Answer { value: 0.0, says: devices(said) }) }
     let all = lines_of(said)
     if all.is_empty() { return .Err("it said nothing") }
     match how {
@@ -263,7 +343,13 @@ pub fn read(how: How, said: str, code: i32, installed: [str]) -> Result<Answer, 
             .Ok(move out)
         }
         .Line => .Ok(Answer { value: 0.0, says: all[0].clone() })
-        .Updates | .Own | .Nothing => .Err(UNREAD)
+        .Radio => if all[0] == "enabled" { .Ok(Answer { value: 1.0 }) } else if all[0] == "disabled" { .Ok(Answer { value: 0.0 }) } else { .Err(UNREAD) }
+        .Network => .Ok(network(said))
+        .Powered => match powered(said) {
+            .Some(v) => .Ok(Answer { value: v })
+            .None => .Err(UNREAD)
+        }
+        .Devices | .Updates | .Own | .Nothing => .Err(UNREAD)
     }
 }
 
