@@ -829,7 +829,7 @@ one said changes nothing; a new one redraws only if a thing of the app is seen.
 ## Looks
 
 A look is a file. The program names none: the shelf is what the folders hold. Shipped are `../looks/sets`
-(Moulded, Keycaps, Low, Recessed, Glass, Slate). Lines at the top of a look's file, above its first section:
+(Moulded, Keycaps, Low, Recessed, Glass, Skylight). Lines at the top of a look's file, above its first section:
 
 | line | |
 | --- | --- |
@@ -840,9 +840,10 @@ A look is a file. The program names none: the shelf is what the folders hold. Sh
 | `accent = NAME` | the accent it starts with (one of the eight), until you choose one |
 | `settings = NAME` | the file of its settings pages (see "Settings pages") |
 
-Slate is a Windows-like one: a flat desktop, icons from the top left, rectangular window keys at the right. It
+Skylight is a Windows-like one: a flat desktop, icons from the top left, rectangular window keys at the right. It
 takes Glass's dock until it has a bar of its own. It is written in the first of `Segoe UI Variable Text`,
-`Segoe UI` and `Selawik` that is installed; the package brings Selawik (`tools/package/selawik`, SIL OFL).
+`Segoe UI` and `Selawik` that is to be had; Selawik is always (`looks/fonts/selawik`, SIL OFL, unchanged): the desk
+reads the fonts beside its looks for itself, and installs none.
 
 The first four looks of the shelf are on the keys 1 to 4. The first that is offered is the one the desk starts on
 and goes back to. A person's choice (accent, day or night, glass, wallpaper, dock size) wins over the look's.
