@@ -14,7 +14,6 @@ const L_EDGE: u32 = 50
 /// The field's part of the page, by its number from 1.
 const L_FIELD: u32 = 5
 /// A row of its small menu, and how wide that is.
-const L_ROW: f32 = 32.0
 const L_MENU_WIDE: f32 = 220.0
 /// A key of its foot, its side.
 const L_KEY: f32 = 40.0
@@ -35,7 +34,7 @@ enum PaneDo { Start(u64), Pin(str), Unpin(str), Taskbar(str, bool), Restart, Qui
 struct PaneRow { words: str, does: PaneDo }
 
 /// The small menu over the pane; `r` from the pane's corner.
-struct PaneMenu { r: engine.geom.Rect, rows: Vec<PaneRow>, lit: Option<u64> = .None }
+struct PaneMenu { r: engine.geom.Rect, rows: Vec<PaneRow>, row: f32, pad: f32, lit: Option<u64> = .None }
 
 /// What the pointer is on: a cell of the body, a key of the foot, a row of the menu, a row found by the search.
 @derive(Copy, std.Eq)
@@ -484,12 +483,18 @@ fn Page.launcher_build(mut p: Page, w: f32, h: f32) {
 
     if p.v.front.start.menu.clone() is .Some(m) {
         let r = engine.geom.rect(panel.x + m.r.x, panel.y + m.r.y, m.r.w, m.r.h)
-        out.push(pane_box(r, 8.0, L_PLATE))
-        out.push(pane_ring(r, 8.0, L_EDGE))
+        // the look's own menu numbers (`[menu_row]`), so it reads as the desk's menus do
+        let c = p.look.chrome
+        let round = if c.menu_radius > 0.0 { c.menu_radius } else { 8.0 }
+        let veil = c.row_veil[if p.night { 1u64 } else { 0u64 }]
+        out.push(pane_box(r, round, L_PLATE))
+        out.push(pane_ring(r, round, L_EDGE))
         for i in 0..m.rows.len() {
-            let row = engine.geom.rect(r.x + 5.0, r.y + 4.0 + i.to_f32() * L_ROW + 2.0, r.w - 10.0, L_ROW - 4.0)
-            if m.lit == .Some(i) || p.v.front.start.hover == .Some(PaneSpot.Line(i)) { out.push(pane_box(row, 4.0, L_BAND)) }
-            out.push(pane_words(row.x + 10.0, row.cy(), row.w - 20.0, m.rows[i].words, 13.0, 400, engine.palette.INK, 0.0))
+            let row = engine.geom.rect(r.x + m.pad, r.y + m.pad + i.to_f32() * m.row + c.plate_in, r.w - 2.0 * m.pad, m.row - 2.0 * c.plate_in)
+            if m.lit == .Some(i) || p.v.front.start.hover == .Some(PaneSpot.Line(i)) {
+                out.push(if veil > 0.0 { desk.scene.Part { extra: veil, ..pane_box(row, c.row_radius, engine.palette.INK) } } else { pane_box(row, c.row_radius, L_BAND) })
+            }
+            out.push(pane_words(row.x + 10.0, row.cy(), row.w - 20.0, m.rows[i].words, c.row_text, c.row_weight.to_u32(), engine.palette.INK, 0.0))
         }
     }
     p.v.front.parts = out
@@ -519,7 +524,7 @@ fn Page.launcher_spot(p: Page, x: f32, y: f32) -> Option<PaneSpot> {
     if p.v.front.start.menu.clone() is .Some(m) {
         let r = engine.geom.rect(panel.x + m.r.x, panel.y + m.r.y, m.r.w, m.r.h)
         if !r.has(x, y) { return .None }
-        let i = std.f32.max((y - r.y - 4.0) / L_ROW, 0.0).to_u64()
+        let i = std.f32.max((y - r.y - m.pad) / m.row, 0.0).to_u64()
         return if i < m.rows.len() { .Some(PaneSpot.Line(i)) } else { .None }
     }
     for k in 0..p.v.front.start.keys.len() { if p.v.front.start.keys[k].r.has(x, y) { return .Some(PaneSpot.Key(k)) } }
@@ -550,10 +555,11 @@ fn Page.launcher_at(p: Page, i: u64) -> Option<PaneApp> {
 /// The small menu with its corner by `x y` (window px), kept inside the pane.
 fn Page.launcher_menu(mut p: Page, move rows: Vec<PaneRow>, x: f32, y: f32) {
     let panel = p.v.front.layout.panel
-    let tall = rows.len().to_f32() * L_ROW + 8.0
+    let (row, pad) = (p.look.chrome.row_height, p.look.chrome.row_inset)
+    let tall = rows.len().to_f32() * row + 2.0 * pad
     let left = std.f32.clamp(x - panel.x, 4.0, std.f32.max(panel.w - L_MENU_WIDE - 4.0, 4.0))
     let top = if y - panel.y + tall > panel.h - 4.0 { y - panel.y - tall } else { y - panel.y }
-    p.v.front.start.menu = .Some(PaneMenu { r: engine.geom.rect(std.f32.round(left), std.f32.round(std.f32.max(top, 4.0)), L_MENU_WIDE, tall), rows: move rows })
+    p.v.front.start.menu = .Some(PaneMenu { r: engine.geom.rect(std.f32.round(left), std.f32.round(std.f32.max(top, 4.0)), L_MENU_WIDE, tall), rows: move rows, row, pad })
     p.v.front.start.hover = .None
     p.v.front.old = true
 }
@@ -841,7 +847,7 @@ fn Page.launcher_line(p: Page) -> str {
         out.push(" {key$k ${r.cx().to_i32()},${r.cy().to_i32()}}")
     }
     if p.v.front.start.menu.clone() is .Some(m) {
-        for i in 0..m.rows.len() { out.push(" <${m.rows[i].words} ${(f.x + m.r.x + 40.0).to_i32()},${(f.y + m.r.y + 4.0 + (i.to_f32() + 0.5) * L_ROW).to_i32()}>") }
+        for i in 0..m.rows.len() { out.push(" <${m.rows[i].words} ${(f.x + m.r.x + 40.0).to_i32()},${(f.y + m.r.y + m.pad + (i.to_f32() + 0.5) * m.row).to_i32()}>") }
     }
     out
 }
