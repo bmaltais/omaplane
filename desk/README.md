@@ -1458,7 +1458,10 @@ pointer is in the ink too. A gauge's `glass` is its cover, not a surface. Not by
 one unlike it: a dock is clear, a menu nearly milk), saturation, rim, bend (`bend` px at the edge; with `bend_reach` above 0 it dies away inward, a third every `bend_reach` px), bright line and its width (`line_wide`, px), a blur that is less near the edge (`blur_edge` px there, growing to `blur` `edge_reach` px in; 0: the same all over), glow, shade, the word
 inks, `day_fill` and `night_fill` (the share of ink of a key, row or hollow on the pane, since no glass or raised
 plastic lies on glass) and `shadow` (the pane's shadow, a multiple of the look's), each explained in
-`glass-pane.toml`. Your own file of a name goes over the shipped one, and so does a section of that name in a look
+`glass-pane.toml`. A glass may also give the panels of components (Control Centre, Notification Center and the
+like; not menus or banners) a shade of their own in place of that shadow: `cast_ink` (the share of black; 0: none),
+`cast_soft` (how softly it fades, a Gaussian in px), `cast_out` (how far past what it lies under half of it is) and
+`cast_plates = 1` (under each card or tile, those that line up as one, instead of under the whole panel). Your own file of a name goes over the shipped one, and so does a section of that name in a look
 (`[glass-menu]`). The corners of a pane are the look's `[panel]` and `[floating]` `radius`. All panes of a screen
 share one blurred picture of what is behind them, made again only when that changes: it is as blurred and bent as
 the strongest glass among them asks. It is not the gauges' `glass` cover above, whose numbers are a look's
