@@ -100,6 +100,8 @@ pair_with() {
       bonded ;;
     # a number to compare, shown twice as the prompt is after other lines
     *:12)
+      # as a session does while a search runs beside it: every device's every change
+      for i in $(seq 4000); do printf '[\033[0;93mCHG\033[0m] Device %s RSSI: -%s\n' "$mac" "$i"; done
       printf 'Request confirmation\n'
       printf '\r\033[0;91m[agent]\033[0m Confirm passkey 042137 (yes/no): \n[\033[0;93mCHG\033[0m] Device %s Connected: yes\n' "$mac"
       ask "Confirm passkey 042137 (yes/no):"
