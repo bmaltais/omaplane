@@ -524,7 +524,8 @@ map_checks() {
   grep -q 'viewkeys.place = Bottom left' "$conf" || fail "the file says: $(cat "$conf")"
   point "to 40 1079"
   await "the view keys at their new corner, at its edge" viewkeys "shown true t 1.0 panel 12,"
-  [[ "$(last map)" != *"shown true"* ]] || fail "the map at rest: $(last map)"
+  # a desk on every screen goes to where each looked, and that shows the map for a moment
+  holds "the map goes once the view rests" eval '[[ "$(last map)" == *"shown false t 0.0 "* ]]'
   point "to 960 400"
   [[ "$(last dock)" == *"[Console:1* "*"[Alpha Shell:0* "* ]] || fail "not remembered: $(last dock)"
   settle
