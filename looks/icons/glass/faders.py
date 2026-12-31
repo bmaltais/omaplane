@@ -37,7 +37,7 @@ def stuff(name, colour, rough, metal=0.0, glow=0.0):
 
 def faders(low):
     steps, soft = (2, 0) if low else (14, 6)
-    panel = stuff("graphite", "#3b414c", 0.42, 0.55)
+    panel = stuff("graphite", "#59616f", 0.40, 0.55)
     slot = stuff("slot", "#05070a", 0.6)
     mark = stuff("mark", "#aab2c0", 0.4)
     knob = stuff("aluminium", "#e4e7ec", 0.24, 0.9)
