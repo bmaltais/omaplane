@@ -3,7 +3,8 @@
 # a real pointer in one hidden session: where it and its pieces lie, in the middle and at the left, kept over a
 # restart; what a press on Start, on an app and on the clock does; the month and the quick settings over it, and the
 # ways they close; an app's menu and the bar's own open over it; a
-# filled window ends on it; it hides by itself; and nothing is drawn at rest. About 80 s.
+# filled window ends on it; it hides by itself; the cards and names over a resting pointer; and nothing is drawn at
+# rest. About 110 s.
 #   tools/taskbar.sh [OUT]
 # shellcheck disable=SC2329,SC2016
 set -euo pipefail
@@ -188,4 +189,111 @@ part_bar() {
   alive
 }
 
-checks taskbar "$@" -- bar
+# the object with the keys
+focused() { plane | sed 's/.* focus=\([a-z]*\.[0-9]*\) .*/\1/'; }
+
+# What shows over a key the pointer rests on: a card a window, live, and else the key's name.
+part_tips() {
+  local x y
+  local trial=(--do 'app.close console' --do 'look Skylight' --do 'app.start test-alpha' --do 'app.start test-bravo' --do 'app.start test-alpha')
+  run "${trial[@]}"
+  await "two windows of Alpha" dock "[Alpha:2"
+  await "its pieces" dock "{clock "
+  aside
+  point "to 960 1056"
+  await "the cards of two windows" tips "cards at 743,862 434x158 windows 2 "
+  settle
+  grim "$dir/cards-two.png"
+  rests "the cards at rest"
+  # another key with a window: at once, and the key under them
+  point "to 1004 1056"
+  sleep 0.15
+  has "the other key's card at once" tips "cards at 896,862 217x158 windows 1 "
+  # up to the card: it stays, is lit and has its close key
+  point "to 1004 940"
+  sleep 0.6
+  has "the card stays under the pointer" tips "cards at 896,862 217x158"
+  grim "$dir/card-pointed.png"
+  point "to 1096 882"
+  sleep 0.2
+  grim "$dir/card-close.png"
+  # off them: gone after the grace
+  point "to 400 400"
+  await "gone" tips "nothing"
+  # a press on a card goes to its window
+  press_on app Bravo
+  local bravo
+  bravo=$(focused)
+  aside
+  point "to 960 1056"
+  await "both cards" tips "windows 2 "
+  point "to 850 940"
+  point down
+  point up
+  await "gone with the press" tips "nothing"
+  settle
+  [ "$(focused)" != "$bravo" ] || fail "a press on a card does not go to its window: $(plane)"
+  # a minimised one too
+  press_on app Bravo
+  wtype -s 100 -M logo -k m -m logo
+  settle
+  [ "$(focused)" != "$bravo" ] || fail "Bravo is not minimised: $(plane)"
+  aside
+  point "to 1004 1056"
+  await "the card of a minimised window" tips "cards at 896,862 217x158 windows 1 "
+  settle
+  grim "$dir/card-minimised.png"
+  point "to 1004 940"
+  point down
+  point up
+  settle
+  [ "$(focused)" = "$bravo" ] || fail "a press on its card does not bring it back: $(plane)"
+  # the close key closes that window, and the other card stays
+  aside
+  point "to 960 1056"
+  await "two cards once more" tips "windows 2 "
+  point "to 940 882"
+  sleep 0.2
+  point down
+  point up
+  await "one window of Alpha closed" dock "[Alpha:1"
+  alive
+
+  # more windows than cards fit: a list of titles, here by a bar file of one's own that asks for huge cards
+  mkdir -p "$XDG_CONFIG_HOME/omaplane/bars"
+  printf '[bar]\npreview_wide = 2000\npreview_picture_wide = 1983\npreview_least = 1000\n' >"$XDG_CONFIG_HOME/omaplane/bars/skylight-dock.toml"
+  run "${trial[@]}"
+  await "two windows of Alpha" dock "[Alpha:2"
+  await "its pieces" dock "{clock "
+  aside
+  point "to 960 1056"
+  await "a list" tips "list at 12,956 1896x64 windows 2 "
+  point "to 960 970"
+  sleep 0.3
+  grim "$dir/list.png"
+  rm "$XDG_CONFIG_HOME/omaplane/bars/skylight-dock.toml"
+  # names: of the keys without windows, after a wait
+  for n in 0 1; do
+    run --change "app.night=$n" "${trial[@]}"
+    await "two windows of Alpha" dock "[Alpha:2"
+    await "its pieces" dock "{clock "
+    aside
+    read -r x y <<<"$(piece start)"
+    point "to $x $y"
+    sleep 0.5
+    has "not at once" tips "nothing"
+    await "Start's name" tips "name at"
+    last tips >"$dir/tip-$n.txt"
+    settle
+    grim "$dir/tip-$n.png"
+    point "to 960 1056"
+    await "cards" tips "windows 2 "
+    settle
+    grim "$dir/cards-$n.png"
+    point "to 400 400"
+    await "gone" tips "nothing"
+  done
+  alive
+}
+
+checks taskbar "$@" -- bar tips

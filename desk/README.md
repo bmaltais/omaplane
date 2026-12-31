@@ -667,7 +667,8 @@ use has its tick.
 The way there takes 470 ms and the way back 560 ms (measured on macOS 26), slower or faster with the movement speed,
 at once with reduced motion. A look may say its own times (`[window] stow_ms`, `stow_back_ms`; Skylight 200 and 180
 ms) and that a window goes solid, never as a genie (`stow_plain`, as Skylight does, whatever the setting below says).
-**Minimise windows using** (`app.minimise_effect`): Genie, as shipped, or Scale. The
+**Minimise windows using** (`app.minimise_effect`): As the look, as shipped, Genie or Scale. As the look is Genie but where the look
+shrinks plainly (`[window] stow_plain = 1`, Skylight). The
 genie's shape is a table of where the window's edges were about every 45 ms in a recording of one window over the
 dock below it; the window is cut into 32 rows. With a bar that is not below the window it is Scale.
 
@@ -1114,6 +1115,23 @@ pieces as in the bar along the top (`words`, `key`, `space`). `../looks/bars/sky
 - `words` with `under` says a second line, both ending at the same place. A `key` or `words` acts when the button is
   let go on it, by `click` and `right`; `menu` is not opened there.
 - A right click beside all of them opens the bar's menu (`menu` of `apps`) over it.
+
+**What shows over a key the pointer rests on** (`src/tips.blood`; its rules on plain data, `src/tips_lay.blood`), each
+off where `[bar]` says no wait:
+
+- `preview_after` (ms): a key of an app with open windows shows a card a window over the bar, its sign and title over
+  its live picture, centred on the key and kept on the screen. On another such key the cards change at once; off keys
+  and cards they stay `preview_grace` ms, so that the pointer can reach them. Windows too many for the screen get
+  smaller cards, and narrower than `preview_least` they are a list of titles. The card pointed at is lit and has a
+  key that closes its window (the app's own question comes as usual); a press on it goes to the window, a minimised
+  one too. No key is taken from the app that has the keys; a press on the bar or beside, or a key typed, takes them away.
+- `tip_after` (ms): any other key says its name on a plate (a piece's `tip`, which may have the {readings} of `say`;
+  an app's name), in place of the dock's `label`. A key the dock's keyboard is on shows it, or its cards, at once.
+- `preview_fade`, `tip_fade` (ms; none with reduced movement), and the sizes and colours (`_night`) of the cards
+  (`preview_wide`, `preview_tall`, `preview_picture_wide`, `preview_picture_tall`, `preview_over`, `preview_icon`,
+  `preview_size`, `preview_round`, `preview_close`, `preview_row`, `preview_fill`, `preview_line`, `preview_lit`,
+  `preview_close_fill`) and of the plate (`tip_tall`, `tip_pad`, `tip_over`, `tip_size`, `tip_round`, `tip_fill`,
+  `tip_line`).
 
 `tools/taskbar.sh` tries it.
 
