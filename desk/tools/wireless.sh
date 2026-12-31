@@ -2,7 +2,8 @@
 # The Wi-Fi and Bluetooth pages and the Appearance page's pictures by real pointer and keys, in one hidden session,
 # against a made-up computer: commands of its own in a folder (`OMAPLANE_SYSTEM`, first on PATH). The computer's own
 # nmcli, bluetoothctl, system bus and network are out of reach, and that is checked before anything is pressed.
-# Checked: without the folder no page and no command; the lists, names with odd characters; asked before the only
+# Checked: without the folder no page and no command; the devices near by (found while the page is seen, the search
+# ended with it; paired by a press, with no code, a number to compare, to type there or here; refused, cancelled); the lists, names with odd characters; asked before the only
 # connection goes, and not otherwise; a join of an open, a known and a locked network; a wrong password, a slow
 # answer; where the password goes (the program's standard input alone); forget; undo and the switch; the Control
 # Centre's disc; Bluetooth; nothing run at rest.
@@ -37,7 +38,7 @@ if [ -z "${WIRELESS_INSIDE:-}" ]; then
   done
   start=$SECONDS
   status=0
-  timeout 260 bwrap --dev-bind / / "${hide[@]}" --unshare-net --unshare-pid --proc /proc --die-with-parent \
+  timeout 320 bwrap --dev-bind / / "${hide[@]}" --unshare-net --unshare-pid --proc /proc --die-with-parent \
     env -u DISPLAY -u WAYLAND_DISPLAY -u XAUTHORITY -u PULSE_SERVER WIRELESS_INSIDE="$dir" "$here/tools/wireless.sh" "$out" || status=$?
   echo "wireless: in $((SECONDS - start)) s, pictures in $out"
   exit "$status"
@@ -74,6 +75,54 @@ on() { [ "$(get wifi true)" = true ]; }
 now() { get current 1; }
 save() { { saved; echo "$1"; } | sort -u >"$state/saved.new"; mv "$state/saved.new" "$state/saved"; }
 slow() { sleep "$(get slow 0)"; }
+paired_now() {
+  [ "$(get gone1 no)" = yes ] || echo "Device 00:00:00:00:00:01 Made-up phones"
+  [ "$(get gone2 no)" = yes ] || printf 'Device 00:00:00:00:00:02 -x: \033keys\n'
+  cat "$state/bonded" 2>/dev/null || true
+}
+# a question of the session's, and the line that answers it (none: the desk has gone)
+ask() {
+  printf '\r        \r\033[0;91m\033[0;91m[agent]\033[0m %s \033[0m' "$1"
+  IFS= read -r answer || exit 0
+  printf '%s\n' "$answer" >>"$state/session.input"
+  printf '\n'
+}
+bonded() { grep -F "$mac" "$state/near" >>"$state/bonded"; printf '\r        \rPairing successful\n'; }
+failed_as() { printf 'Failed to pair: org.bluez.Error.%s\n' "$1"; }
+# a device whose name holds what a session would say (state/trick), as the client announces one
+announce() { [ ! -e "$state/trick" ] || printf '[NEW] Device 00:00:00:00:00:19 %b\n' "$(cat "$state/trick")"; }
+pair_with() {
+  mac=$1
+  printf 'Attempting to pair with %s\n' "$mac"
+  announce
+  case "$mac" in
+    # no code: but first the device asks something of its own, which nobody asked for
+    *:11)
+      ask "Accept pairing (yes/no):"
+      [ "$answer" = no ] || echo "$answer" >>"$state/accepted"
+      bonded ;;
+    # a number to compare, shown twice as the prompt is after other lines
+    *:1a | *:12)
+      # as a session does while a search runs beside it: every device's every change
+      for i in $(seq 4000); do printf '[\033[0;93mCHG\033[0m] Device %s RSSI: -%s\n' "$mac" "$i"; done
+      printf 'Request confirmation\n'
+      printf '\r\033[0;91m[agent]\033[0m Confirm passkey 042137 (yes/no): \r        \r[\033[0;93mCHG\033[0m] Device %s Connected: yes\n' "$mac"
+      ask "Confirm passkey 042137 (yes/no):"
+      if [ "$answer" = yes ]; then bonded; else failed_as AuthenticationCanceled; fi ;;
+    # a keyboard: the number is typed on it
+    *:13)
+      printf '[\033[0;91magent\033[0m] Passkey: \033[1;30m\033[1;37m482913\n\033[0m'
+      until [ -e "$state/typed" ]; do sleep 0.2; done
+      bonded ;;
+    *:14)
+      printf 'Request PIN code\n'
+      ask "Enter PIN code:"
+      if [ "$answer" = Qz7k42 ]; then bonded; else failed_as AuthenticationFailed; fi ;;
+    *:15) failed_as AuthenticationRejected ;;
+    # hangs: nothing more is said
+    *) : ;;
+  esac
+}
 case "$me $*" in
   "nmcli radio wifi") if on; then echo enabled; else echo disabled; fi ;;
   "nmcli radio wifi on") put wifi true ;;
@@ -137,16 +186,35 @@ case "$me $*" in
   "bluetoothctl power on") put bt true ;;
   "bluetoothctl power off") put bt false ;;
   "bluetoothctl devices Paired")
-    [ "$(get gone1 no)" = yes ] || echo "Device 00:00:00:00:00:01 Made-up phones"
-    [ "$(get gone2 no)" = yes ] || printf 'Device 00:00:00:00:00:02 -x: \033keys\n' ;;
+    paired_now ;;
   "bluetoothctl devices Connected")
     [ "$(get phones yes)" = yes ] && [ "$(get gone1 no)" != yes ] && echo "Device 00:00:00:00:00:01 Made-up phones"
     [ "$(get keys no)" = yes ] && printf 'Device 00:00:00:00:00:02 -x: keys\n'
-    true ;;
+    cat "$state/joined" 2>/dev/null || true ;;
+  # every device it knows: the paired ones and what a search has found (state/near)
+  "bluetoothctl devices") paired_now; cat "$state/near" 2>/dev/null || true ;;
+  "bluetoothctl --timeout 30 scan on")
+    echo "$$" >>"$state/searches"
+    announce
+    if [ "$(get fails no)" = yes ]; then echo "Failed to start discovery: org.bluez.Error.NotReady"; else echo "Discovery started"; fi
+    exec sleep "$(get searchfor 30)" ;;
+  "bluetoothctl trust 00:00:00:00:00:"*) echo "Changing $2 trust succeeded" ;;
+  "bluetoothctl connect 00:00:00:00:00:1"*)
+    slow
+    if [ "$2" = 00:00:00:00:00:14 ]; then echo "Failed to connect: org.bluez.Error.Failed"; exit 1; fi
+    grep -F "$2" "$state/near" >>"$state/joined" ;;
+  # the session a device is paired in: questions as BlueZ's shell prints them, with no line end after a prompt
+  "bluetoothctl --agent KeyboardDisplay")
+    echo "$$" >>"$state/sessions"
+    env >"$state/session.env"
+    printf '\033[0;94m[bluetooth]# \033[0mAgent registered\n'
+    while IFS= read -r line; do
+      printf '%s\n' "$line" >>"$state/session.input"
+      case "$line" in "pair "*) pair_with "${line#pair }" ;; esac
+    done ;;
   "bluetoothctl connect 00:00:00:00:00:02") if [ "$(get refuses no)" = yes ]; then echo "Failed to connect: org.bluez.Error.Failed"; exit 1; fi; put keys yes ;;
   "bluetoothctl disconnect 00:00:00:00:00:01") put phones no ;;
   "bluetoothctl remove 00:00:00:00:00:01") put gone1 yes ;;
-  "omarchy-shell shell summon omarchy.bluetooth") put summoned yes ;;
   "omarchy-shell notifications isDnd") echo off ;;
   *) echo "the stand-in knows no $me $*" >&2; exit 1 ;;
 esac
@@ -164,7 +232,7 @@ STAND
   [ -z "$(ls -A /run/dbus 2>/dev/null)" ] || { echo "wireless: the system bus can be reached"; exit 1; }
   echo "wireless: proof: nmcli is $(command -v nmcli); /usr/bin/nmcli is $(stat -c '%s bytes, %F' /usr/bin/nmcli) here; /run/dbus is empty; no network"
   status=0
-  timeout 240 tools/headless.sh "$here/tools/wireless.sh" "$out" || status=$?
+  timeout 300 tools/headless.sh "$here/tools/wireless.sh" "$out" || status=$?
   cp "$dir/state/calls" "$out/calls" 2>/dev/null || true
   exit "$status"
 fi
@@ -463,6 +531,7 @@ put wifi true
 put wire no
 
 # ---- Bluetooth
+printf 'Device 00:00:00:00:00:%s\n' '11 Made-up mouse' '17 00-00-00-00-00-17' '12 Made-up phone' >"$state/near"
 go bluetooth
 d1=bluetooth.devices=000000000001 d2=bluetooth.devices=000000000002
 until_ "connected first" 1 shows "$d1" 'says <Made-up phones> under <Connected>'
@@ -484,14 +553,295 @@ press "set:do:1:$d1"
 asks "Forget Made-up phones?"
 agree
 until_ "forgotten" 0 shows "$d1" 'says'
-press set:key:bluetooth.pair
-until_ "Omarchy's own panel for pairing" yes value_of summoned
+
+# ---- devices near by: found while the page is seen, paired by a press
+nr() { echo "bluetooth.nearby=0000000000$1"; }
+dv() { echo "bluetooth.devices=0000000000$1"; }
+# how many of the processes noted in a file of the stand-in's still run
+alive() {
+  local n=0 p s
+  for p in $(cat "$state/$1" 2>/dev/null); do
+    s=$(awk '{ print $3 }' "/proc/$p/stat" 2>/dev/null || true)
+    [ -n "$s" ] && [ "$s" != Z ] && n=$((n + 1))
+  done
+  echo "$n"
+}
+order() { { system | grep -o '{bluetooth.nearby=[0-9]*' || true; } | sed 's/.*=0000000000//' | tr '\n' ' '; }
+inputs() { grep -cx -- "$1" "$state/session.input" 2>/dev/null || true; }
+connect() { press "set:do:0:$(nr "$1")"; }
+# a desk that `start` ends by a signal leaves its search to the search's own time: those are ended here before the
+# next desk's are counted
+anew() {
+  kill "$desk" 2>/dev/null && wait "$desk" 2>/dev/null || true
+  desk=
+  for p in $(cat "$state/searches" 2>/dev/null); do kill "$p" 2>/dev/null || true; done
+  : >"$state/searches"
+  start "$@"
+}
+until_ "a device near by" 1 shows "$(nr 11)" 'says <Made-up mouse>'
+[ "$(shows "$(nr 01)" 'says')" = 0 ] || fail "a forgotten device is listed though no search has found it since"
+until_ "it says it looks" 1 shows bluetooth.nearby 'says <Looking for devices…>'
+[ "$(shows "$(nr 17)" 'says')" = 0 ] || fail "a device without a name is listed"
+[ "$(alive searches)" = 1 ] || fail "searches under way: $(alive searches)"
+# at rest the found ones are read and nothing else is run or drawn
+quiet
+sleep 3
 calls=$(wc -l <"$state/calls")
-sleep 4
-[ "$(wc -l <"$state/calls")" = "$calls" ] || fail "commands at rest: $(tail -3 "$state/calls")"
+frames=$(grep -c '^frame ' "$log" || true)
+sleep 6
+others=$(tail -n +$((calls + 1)) "$state/calls" | grep -vx 'bluetoothctl devices' || true)
+[ -z "$others" ] || fail "run at rest: $others"
+drawn=$(($(grep -c '^frame ' "$log" || true) - frames))
+say "a search at rest: $(($(wc -l <"$state/calls") - calls)) readings and $drawn pictures in 6 s"
+[ "$drawn" -le 2 ] || fail "drawn at rest: $drawn"
+# new ones come after those there are
+printf 'Device 00:00:00:00:00:%s\n' '13 Made-up keyboard' '14 Made-up gadget' '15 Made-up refuser' '16 Made-up sleeper' >>"$state/near"
+until_ "more, in the order found" '11 12 13 14 15 16 ' order
+read -r x y <<<"$(at set:omarchy.bluetooth)"
+scroll_down() {
+  point "to $x $((y + 300))"
+  for _ in $(seq 20); do point "wheel -1"; done
+  sleep 0.8
+  quiet
+}
+scroll_up() {
+  point "to $x $((y + 300))"
+  for _ in $(seq 30); do point "wheel 1"; done
+  sleep 0.8
+}
+scroll_down
+shot bluetooth-nearby
+
+# no code: what the device asks of its own is refused, and only the pairing asked for goes on
+connect 11
+until_ "paired, trusted and connected" 1 shows "$(dv 11)" 'says <Made-up mouse> under <Connected>'
+[ "$(inputs 'pair 00:00:00:00:00:11')" = 1 ] || fail "told: $(cat "$state/session.input")"
+[ "$(inputs no)" = 1 ] && [ "$(inputs yes)" = 0 ] && [ ! -e "$state/accepted" ] || fail "an unasked question: $(cat "$state/session.input")"
+[ "$(asked 'bluetoothctl trust 00:00:00:00:00:11')" = 1 ] && [ "$(asked 'bluetoothctl connect 00:00:00:00:00:11')" = 1 ] || fail "not trusted and connected"
+[ "$(shows "$(nr 11)" 'says')" = 0 ] || fail "still among those near by"
+until_ "its session has ended" 0 alive sessions
+
+# a number to compare: Enter cancels, the right key pairs
+scroll_down
+connect 12
+asks "Pair with Made-up phone?"
+sleep 0.5
+quiet
+shot bluetooth-code
+cancel
+until_ "a cancelled one has no session" 0 alive sessions
+[ "$(inputs yes)" = 0 ] || fail "agreed to though cancelled"
+until_ "the row is as before" 1 shows "$(nr 12)" 'under <>'
+put slow 4
+connect 12
+asks "Pair with Made-up phone?"
+sleep 0.5
+agree
+until_ "it says it connects" 1 shows "$(dv 12)" 'under <Connecting…>'
+[ "$(inputs yes)" = 1 ] || fail "told: $(cat "$state/session.input")"
+quiet
+shot bluetooth-connecting
+put slow 0
+until_ "connected" 1 shows "$(dv 12)" 'under <Connected>'
+
+# a keyboard: the number is shown until it has been typed there
+scroll_down
+connect 13
+asks "Pair with Made-up keyboard"
+sleep 0.5
+quiet
+shot bluetooth-type
+touch "$state/typed"
+unasked
+until_ "the keyboard is paired" 1 shows "$(dv 13)" 'under <Connected>'
+
+# a code typed here
+sleep 0.5
+scroll_down
+connect 14
+asks "Pair with Made-up gadget"
+sleep 0.5
+sleep 0.3
+key -k Return
+sleep 0.5
+[ -n "$(question)" ] || fail "an empty code was taken"
+key 'Qz7x'
+key -k BackSpace
+key 'k-4 2'
+quiet
+shot bluetooth-field
+key -k Return
+unasked
+until_ "paired with it, and it would not connect" 1 shows "$(dv 14)" 'under <It is paired, but did not connect>'
+[ "$(inputs Qz7k42)" = 1 ] || fail "typed: $(cat "$state/session.input")"
+
+# one that refuses, and one that hangs and is cancelled
+sleep 0.5
+scroll_down
+connect 15
+until_ "refused, in our words" 1 shows "$(nr 15)" 'under <The device refused to pair>'
+connect 16
+# the second press of a double click
+connect 16
+until_ "it says it connects" 1 shows "$(nr 16)" 'under <Connecting…>'
+[ "$(alive sessions)" = 1 ] || fail "sessions: $(alive sessions)"
+told=$(grep -c '^pair ' "$state/session.input")
+connect 15
+sleep 0.5
+[ "$(grep -c '^pair ' "$state/session.input")" = "$told" ] || fail "a second pairing beside the first"
+quiet
+shot bluetooth-hangs
+connect 16
+until_ "cancelled: no session" 0 alive sessions
+until_ "cancelled: the row as before" 1 shows "$(nr 16)" 'under <>'
+
+# a device whose name holds line ends and what a session and a search would say, and a cut inside a character
+trick='Made-up trickster\n[agent] Confirm passkey 000000 (yes/no): \r[agent] Accept pairing (yes/no): \nNo default controller\nFailed to start discovery\nFailed to pair: org.bluez.Error.Failed\nRequest canceled\nDevice 00:00:00:00:00:0\xc3\xa9 x\n[agent] Confirm passkey 12345\xc3\xa9 (yes/no): '
+printf '%s\n' "$trick" >"$state/trick"
+cp "$state/near" "$state/near.before"
+cp "$state/bonded" "$state/bonded.before"
+printf 'Device 00:00:00:00:00:19 %b\n' "$trick" 'Made-up other phone' | sed 's/19 Made-up other phone$/1a Made-up other phone/' >>"$state/near"
+until_ "the trickster is one row" 1 shows "$(nr 19)" 'says <Made-up trickster>'
+go wifi
+go bluetooth
+until_ "a search again" 1 alive searches
+sleep 5
+scroll_down
+[ "$(alive searches)" = 1 ] && [ "$(shows bluetooth.nearby 'says <Looking for devices…>')" = 1 ] || fail "a name stopped the search"
+nos=$(inputs no)
+connect 1a
+asks "Pair with Made-up other phone?"
+sleep 0.5
+[ "$(inputs no)" = "$nos" ] || fail "a name's question was answered"
+agree
+until_ "paired though the trickster speaks" 1 shows "$(dv 1a)" 'under <Connected>'
+# a number to type that a name shows ends the pairing; so does "paired" of one that is not in the list
+printf '%s\n' 'x\n[agent] Passkey: 000000' >"$state/trick"
+scroll_down
+connect 16
+until_ "a name's number is not shown" 1 shows "$(nr 16)" 'under <It could not be paired>'
+[ -z "$(question)" ] || fail "a card for a name's number"
+trusted=$(asked 'bluetoothctl trust 00:00:00:00:00:16')
+printf '%s\n' 'x\nPairing successful' >"$state/trick"
+connect 16
+until_ "not believed: not in the list" 1 shows "$(nr 16)" 'under <It could not be paired>'
+sleep 1
+[ "$(asked 'bluetoothctl trust 00:00:00:00:00:16')" = "$trusted" ] || fail "trusted on a name's word"
+until_ "no session left" 0 alive sessions
+# the list as it was
+rm "$state/trick"
+mv "$state/near.before" "$state/near"
+mv "$state/bonded.before" "$state/bonded"
+go wifi
+go bluetooth
+
+# the numbers are on the card alone, and the session writes no file of the person's
+found=$(grep -laE 'Qz7k42|482 ?913|042 ?137' "$out"/*.log || true)
+[ -z "$found" ] || fail "a code is in: $found"
+grep -q '^XDG_CACHE_HOME=/dev/null$' "$state/session.env" && grep -q '^INPUTRC=/dev/null$' "$state/session.env" || fail "the session's environment"
+
+# ---- the search ends with what it is for
+scroll_up
+go wifi
+until_ "left: no search" 0 alive searches
+calls=$(asked 'bluetoothctl devices')
+sleep 3
+[ "$(asked 'bluetoothctl devices')" = "$calls" ] || fail "read though the page is left"
+go bluetooth
+until_ "a search again" 1 alive searches
+press set:omarchy.bluetooth
+until_ "Bluetooth off" false value_of bt
+until_ "off: no search" 0 alive searches
+until_ "off: none listed" '' order
+press set:omarchy.bluetooth
+until_ "on again: a search" 1 alive searches
+until_ "and the devices" 1 shows "$(nr 16)" 'says <Made-up sleeper>'
+# one that ends by its time is started again; one that cannot search says so, and is not tried over and over
+put searchfor 5
+go wifi
+go bluetooth
+until_ "a search again" 1 alive searches
+n=$(grep -c . "$state/searches")
+until_ "started again when its time was up" $((n + 1)) grep -c . "$state/searches"
+put searchfor 30
+put fails yes
+go wifi
+go bluetooth
+until_ "it says it cannot" 1 shows bluetooth.nearby 'says <The search could not be started>'
+until_ "and none is left" 0 alive searches
+n=$(grep -c . "$state/searches")
+sleep 2
+[ "$(grep -c . "$state/searches")" = "$n" ] || fail "tried again and again"
+put fails no
+go wifi
+go bluetooth
+until_ "tried anew at the next visit" 1 alive searches
+# by night
+anew bt-night --do 'settings bluetooth' --do 'night on'
+until_ "by night" 1 shows "$(nr 16)" 'says <Made-up sleeper>'
+read -r x y <<<"$(at set:omarchy.bluetooth)"
+quiet
+shot bluetooth-night
+printf 'Device 00:00:00:00:00:22 Made-up tablet\n' >>"$state/near"
+sed 's/\*:12)/*:12 | *:22)/' "$dir/bin/stand-in" >"$dir/bin/stand-in.new"
+chmod +x "$dir/bin/stand-in.new"
+mv "$dir/bin/stand-in.new" "$dir/bin/stand-in"
+until_ "a tablet" 1 shows "$(nr 22)" 'says <Made-up tablet>'
+scroll_down
+connect 22
+asks "Pair with Made-up tablet?"
+sleep 0.5
+quiet
+shot bluetooth-code-night
+key -k Escape
+unasked
+until_ "Esc cancels" 0 alive sessions
+sleep 0.6
+scroll_up
+# minimised: the window the keys are with
+press set:page:bluetooth
+sleep 0.3
+key -M logo -k m -m logo
+until_ "minimised: no search" 0 alive searches
+# closed, while a device is being paired
+anew bt-close --do 'settings bluetooth'
+until_ "open again" 1 alive searches
+until_ "with its devices" 1 shows "$(nr 16)" 'says <Made-up sleeper>'
+read -r x y <<<"$(at set:omarchy.bluetooth)"
+scroll_down
+connect 16
+until_ "pairing" 1 alive sessions
+key -M ctrl -k w -m ctrl
+until_ "closed: no search" 0 alive searches
+until_ "closed: no pairing" 0 alive sessions
+# quit as a person does: nothing is left
+anew bt-quit --do 'settings bluetooth'
+until_ "open again" 1 alive searches
+click 1723 14
+sleep 0.5
+key 'Quit the desk'
+sleep 0.3
+key -k Return
+gone() { kill -0 "$desk" 2>/dev/null && [ "$(awk '{ print $3 }' "/proc/$desk/stat" 2>/dev/null)" != Z ] && echo no || echo yes; }
+until_ "it has quit" yes gone
+until_ "quit: no search" 0 alive searches
+# killed: the session's input closes, and the search has a time of its own, as its command says
+anew bt-killed --do 'settings bluetooth'
+until_ "open again" 1 alive searches
+until_ "with its devices" 1 shows "$(nr 16)" 'says <Made-up sleeper>'
+read -r x y <<<"$(at set:omarchy.bluetooth)"
+scroll_down
+connect 16
+until_ "pairing" 1 alive sessions
+kill -9 "$desk"
+wait "$desk" 2>/dev/null || true
+desk=
+until_ "killed: the session ends by itself" 0 alive sessions
+say "killed: $(alive searches) search left, which ends by its own --timeout 30"
+for p in $(cat "$state/searches"); do kill "$p" 2>/dev/null || true; done
 
 # ---- Appearance: two pictures, by press and by day and night
-go appearance
+start appearance --do 'settings appearance'
 quiet
 shot appearance-day
 press set:app.night=1

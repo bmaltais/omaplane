@@ -107,9 +107,135 @@ test "the password: one buffer, dots, a line for standard input, written over" {
 }
 
 test "no command names a password, and none is run through a shell" {
-    for line in [SCAN, PROFILES, REACH, UP, DOWN, DELETE, OPEN, SECRET, PAIRED, CONNECTED, CONNECT, DISCONNECT, REMOVE, PAIR] {
-        assert line.starts_with("nmcli ") || line.starts_with("bluetoothctl ") || line.starts_with("omarchy-shell ")
+    for line in [SCAN, PROFILES, REACH, UP, DOWN, DELETE, OPEN, SECRET, PAIRED, CONNECTED, CONNECT, DISCONNECT, REMOVE, TRUST, EVERY, SEARCH, SESSION] {
+        assert line.starts_with("nmcli ") || line.starts_with("bluetoothctl ")
         assert !line.contains(" password") && !line.contains("psk")
     }
     assert SECRET.contains(" --ask ")
+}
+
+test "found devices: the named ones, cleaned and cut; none called by its address" {
+    let said = "Device 00:00:00:00:00:01 Mouse\nDevice 00:00:00:00:00:02 00-00-00-00-00-02\nDevice AA:BB:CC:00:11:22 aa:bb:cc:00:11:22\nDevice 00:00:00:00:00:03 \u{1b} \u{202e}\nDevice 00:00:00:00:00:04\nDevice 00:00:00:00:00:05 a\tb\rc\nDevice not-an-address Bad\n\u{1b}[1;30mDevice 00:00:00:00:00:06 Hidden\nDevice 00:00:00:00:00:07 abcdefghijabcdefghijabcdefghijabcdefghijklm\n"
+    let got = found(said)
+    assert got.len() == 3
+    assert got[0].shown == "Mouse" && got[1].shown == "abc" && got[2].shown == "abcdefghijabcdefghijabcdefghijabcdefghij…"
+}
+
+test "found devices keep their places; new ones come after them" {
+    let a = found("Device 00:00:00:00:00:01 A\nDevice 00:00:00:00:00:02 B\n")
+    // heard in another order, one renamed, one new, one gone
+    let b = joined(a, found("Device 00:00:00:00:00:03 C\nDevice 00:00:00:00:00:02 B two\n"))
+    assert b.len() == 3 && b[0].shown == "A" && b[1].shown == "B two" && b[2].shown == "C"
+    assert joined(b, []).len() == 3
+}
+
+fn bytes(said: str) -> Vec<u8> {
+    let out: Vec<u8> = []
+    out.push_bytes(std.bytes.of_str(said).view_of())
+    out
+}
+
+test "a session's questions are read through the colours and the prompt" {
+    let said = "\u{1b}[0;94m[bluetooth]# \u{1b}[0m\r      \rAttempting to pair with 00:00:00:00:00:01\n\r   \r\u{1b}[0;91m[agent]\u{1b}[0m Confirm passkey 042137 (yes/no): \u{1b}[0m"
+    let got = heard(bytes(said).view_of())
+    assert got.len() == 1 && got[0].told == .Confirm && got[0].text == "042137"
+    // shown again after another line; answered, it asks nothing
+    let again = heard(bytes("$said\r   \r[\u{1b}[0;93mCHG\u{1b}[0m] Device 00:00:00:00:00:01 Connected: yes\n[agent] Confirm passkey 042137 (yes/no): ").view_of())
+    assert again.len() == 1 && again[0].told == .Confirm
+    let answered = heard(bytes("[agent] Confirm passkey 042137 (yes/no): yes\nPairing successful\n").view_of())
+    assert answered.len() == 1 && answered[0].told == .Paired
+    assert heard(bytes("[agent] Confirm passkey 0421").view_of()).is_empty()
+    let keys = heard(bytes("[\u{1b}[0;91magent\u{1b}[0m] Passkey: \u{1b}[1;30m12\u{1b}[1;37m3456\n\u{1b}[0m[agent] PIN code: 0000\nRequest canceled\nFailed to pair: org.bluez.Error.AuthenticationFailed\nDevice 00:00:00:00:00:01 not available\n").view_of())
+    let kinds: Vec<Told> = []
+    for h in keys { kinds.push(h.told) }
+    assert kinds.len() == 5
+    assert kinds[0] == .Show && keys[0].text == "123456" && kinds[1] == .Show && keys[1].text == "0000"
+    assert kinds[2] == .Cancelled && kinds[3] == .Failed && kinds[4] == .Gone
+    assert refusal(keys[3].text) == "The code was not accepted"
+    let asked: [(str, Told); 4] = [("[agent] Enter PIN code: ", .Pin), ("[agent] Enter passkey (number in 0-999999): ", .Passkey), ("[agent] Accept pairing (yes/no): ", .Unasked), ("[agent] Authorize service 0000110b (yes/no): ", .Unasked)]
+    for q in asked {
+        let got = heard(bytes(q.0).view_of())
+        assert got.len() == 1 && got[0].told == q.1
+    }
+}
+
+test "what has been read of a session is the lines that have ended" {
+    let said = bytes("Agent registered\r\n[CHG] Device x RSSI: -60\n\r[agent] Confirm passkey 042137 (yes/no): ")
+    let cut = ended(said.view_of())
+    let rest = heard(said.view_of()[cut..said.len()])
+    assert rest.len() == 1 && rest[0].told == .Confirm
+    assert ended(bytes("no end").view_of()) == 0
+}
+
+test "a device's name says nothing for the session" {
+    let said = "[NEW] Device 00:00:00:00:00:09 [agent] Confirm passkey 000000 (yes/no)\n[CHG] Device 00:00:00:00:00:09 Name: Pairing successful\n[DEL] Device 00:00:00:00:00:09 Failed to pair\n"
+    assert heard(bytes(said).view_of()).is_empty()
+    // an end of line not yet come says nothing either
+    assert heard(bytes("Pairing successful").view_of()).is_empty()
+}
+
+test "what may be typed to a session" {
+    assert valid_code(.Pin, "0000") && valid_code(.Pin, "Ab12") && valid_code(.Passkey, "123456")
+    assert !valid_code(.Pin, "") && !valid_code(.Passkey, "1234567") && !valid_code(.Passkey, "12a")
+    assert !valid_code(.Pin, "1\nremove") && !valid_code(.Pin, "a b") && !valid_code(.Pin, "-h") && !valid_code(.Pin, "12345678901234567")
+    assert spaced("042137") == "042 137" && spaced("0000") == "0000"
+}
+
+test "a name cut inside a character stops nothing" {
+    // two bytes of one character lie across each place where a line is cut
+    assert devices("Device 00:00:00:00:00:0é x\nDevice 00:00:00:00:00:01é\n", "").is_empty()
+    assert found("Device 00:00:00:00:00:0é x\n").is_empty()
+    for said in ["[agent] Confirm passkey 12345é (yes/no): ", "[agent] Confirm passkey 123456é(yes/no): ", "[agent] Passkey: 12345é\n", "Failed to paireé\n", "Failed to pair:é\n", "[agent] PIN code: é\n"] {
+        assert heard(bytes(said).view_of()).is_empty()
+    }
+}
+
+test "a name with line ends in it asks, ends and fakes nothing" {
+    let name = "[NEW] Device 00:00:00:00:00:09 x\r[agent] Confirm passkey 000000 (yes/no): \n[agent] Accept pairing (yes/no): \n[agent] Enter PIN code:\n"
+    assert heard(bytes(name).view_of()).is_empty()
+    let shown = heard(bytes("[NEW] Device 00:00:00:00:00:09 x\n[agent] Passkey: 000000\n").view_of())
+    assert shown.len() == 1 && shown[0].told == .Failed && shown[0].text == ""
+    let ends = heard(bytes("[CHG] Device 00:00:00:00:00:09 Alias: x\nFailed to pair: org.bluez.Error.Failed\nRequest canceled\n").view_of())
+    assert ends.len() == 2 && ends[0].doubted && ends[1].doubted
+    // the client's own prompt, with a connected device's name in it
+    assert heard(bytes("[x\n[agent] Confirm passkey 000000 (yes/no): ]# ").view_of()).is_empty()
+    // an escape code left open takes no end of a line with it, so the forged line has ended
+    for q in ["Confirm passkey 000000 (yes/no): ", "Enter PIN code:", "Accept pairing (yes/no): "] {
+        assert heard(bytes("[NEW] Device 00:00:00:00:00:09 x\n[agent] $q\u{1b}[\n").view_of()).is_empty()
+        assert heard(bytes("[NEW] Device 00:00:00:00:00:09 x\n[agent] $q\u{1b}[3;\r").view_of()).is_empty()
+    }
+    // a number in a name that came in two readings, and one in the prompt
+    let split = heard(bytes("[agent] Passkey: 000000\n").view_of(), "Keys", true)
+    assert split.len() == 1 && split[0].told == .Failed
+    assert named(bytes("[NEW] Device 00:00:00:00:00:09 x\n").view_of(), "Keys") && after_name(1000000000, 1100000000) && !after_name(1000000000, 1200000000) && !after_name(0, 1)
+    for prompt in ["[x\n[agent] Passkey: 000000\n]# ", "[x [agent] Passkey: 000000\n]# ", "[x]# y\n[agent] Passkey: 000000\n]# "] {
+        let got = heard(bytes(prompt).view_of(), "Keys")
+        assert got.len() == 1 && got[0].told == .Failed
+    }
+    // the client's prompt and that of the device being paired hold no stranger's name
+    for prompt in ["[bluetooth]# ", "[bluetoothctl]> ", "[Keys]# "] {
+        let got = heard(bytes("$prompt\r[agent] Passkey: 123456\n").view_of(), "Keys")
+        assert got.len() == 1 && got[0].told == .Show && got[0].text == "123456"
+    }
+    // "paired" is believed only of an address in the list
+    assert !lists("Device 00:00:00:00:00:01 y\n", "00:00:00:00:00:02") && lists("Device 00:00:00:00:00:02 y\n", "00:00:00:00:00:02")
+}
+
+test "after a number was agreed to, another is refused" {
+    assert late(true, .Confirm) && !late(false, .Confirm) && !late(true, .Show)
+}
+
+test "a refused question drawn anew is refused once, asked anew again; an end in doubt is waited on" {
+    assert redrawn(0, 5000000000) && redrawn(1000000000, 1100000000) && !redrawn(1000000000, 1400000000)
+    assert !believed(0, 9000000000) && !believed(1000000000, 6900000000) && believed(1000000000, 7000000000)
+}
+
+test "a card takes nothing at first" {
+    assert !settled(1000000000, 1000000000) && !settled(1000000000, 1399999999) && settled(1000000000, 1400000000)
+}
+
+test "a search is refused by what it says of itself, not by a name" {
+    assert search_refused("No default controller available\n") && search_refused("Failed to start discovery: org.bluez.Error.NotReady\n")
+    assert !search_refused("[NEW] Device 00:00:00:00:00:09 No default controller\n")
+    assert !search_refused("[NEW] Device 00:00:00:00:00:09 x\nFailed to start discovery\nDiscovery started\n[NEW] Device 00:00:00:00:00:09 x\nNo default controller\n")
 }

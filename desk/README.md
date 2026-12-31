@@ -1313,7 +1313,7 @@ for On or Off; `switch_round = 1`: the knob is a disc, and off is an outline. Th
 - `ID` is a setting's id (`dock.size`, `app.night`), `app.look` (the look), `group.NAME` (every setting of that
   group that no row names; of two such rows the nearer group has a setting), `page.NAME` (a link to a page) or a row
   of the desk's own: `mixer.output mixer.volume mixer.mute mixer.input mixer.input_volume mixer.input_mute
-  wallpaper.pictures wifi.current wifi.known wifi.other wifi.refresh bluetooth.devices bluetooth.pair` (the last six:
+  wallpaper.pictures wifi.current wifi.known wifi.other wifi.refresh bluetooth.devices bluetooth.nearby` (the last six:
   "Wi-Fi and Bluetooth", below).
 - Shown as `switch slider list radio dots pictures status`; not said, or a way the kind of setting cannot be shown
   in: by its kind. `radio` and `pictures` are not drawn yet and show as the kind does.
@@ -1366,11 +1366,30 @@ its rows out. Their switches are the Control Centre's (`omarchy.wifi`, `omarchy.
 
 - **Wi-Fi**: the network in use, the saved ones in reach, and the others, each with its strength and a lock if it has
   one. A press joins a saved or an open one. A locked one opens a password field under it. **Forget** asks first.
-- **Bluetooth**: the devices paired, a press connects or disconnects, **Forget** asks first. A new device is paired
-  in Omarchy's own panel (**Open…**).
+- **Bluetooth**: the devices paired (a press connects or disconnects, **Forget** asks first) and, while Bluetooth is
+  on, **Nearby Devices**: the others that say a name, in the order found. A press on **Connect** pairs, trusts and
+  connects.
 
 Networks are listed when the Wi-Fi page opens, after a change made on it, and by **Refresh** (which scans again);
 never by a timer, never for another page. Undo, "put back" and the reset never switch, join, leave or forget.
+
+**Devices near by** are searched for only while the Bluetooth page is seen (`bluetoothctl --timeout 30 scan on`,
+started again when its time is up) and read every 2 s; the window is drawn only when the list differs. The search is
+ended when the page is left, something is typed in the settings' search, the window is closed or minimised, Bluetooth
+is switched off or the desk ends. A desk that is killed leaves it to its own 30 s. A device no longer heard stays in
+the list until the page is left, so that no row moves under the pointer.
+
+**Pairing** is a `bluetoothctl --agent KeyboardDisplay` of the desk's own, told `pair ADDRESS` on its standard input,
+and only by a press on **Connect**. What it asks is put on a card: a number to compare (**Cancel** is chosen), a number
+to type on the device (a keyboard), or a field for the device's code. A request to accept a pairing or a service that
+the person did not ask for is answered no. **Cancel** on the row or the card, or leaving the page, ends the session,
+and BlueZ drops the pairing with it. A number is on the card alone: in no argument, file or line said.
+
+A device's name is any stranger's text and may hold line ends, so it may look like anything a session says. A question
+is taken only from the open last line, a number to type that follows a name ends the pairing, an end told after a name
+is kept for the time limit, "paired" is believed only of an address in `bluetoothctl devices Paired`, and after one
+number was agreed to another is refused. A card takes no key or press for its first 400 ms, and the one with a field
+comes up only while the settings window has the keys.
 
 **Before the computer goes offline** it is asked (Cancel is chosen): switching Wi-Fi off, leaving or forgetting the
 network in use, and joining another, when `nmcli` shows no other connection that reaches the internet (wired, tethered,
@@ -1384,11 +1403,13 @@ undo step or clipboard; nothing can be pasted into the field. A failed join is t
 
 A network's or a device's name is what others send over the air: it is shown cleaned, and never becomes an argument
 (a network goes by its UUID or BSSID, a device by its address). `src/wireless_list.blood` has the commands and reads
-their answers, `src/wireless_run.blood` runs them, `src/settings_wireless.blood` lays out the rows.
+their answers, `src/wireless_run.blood` runs them, `src/wireless_pair.blood` searches and pairs,
+`src/settings_wireless.blood` lays out the rows.
 `tools/wireless.sh` tries both pages against made-up commands.
 
 A saved network is known by the name of its profile, so a profile renamed by hand shows its network among the others.
-The keys **Forget** and **Disconnect** are reached by the pointer only.
+The keys **Forget**, **Disconnect** and **Cancel** are reached by the pointer only (a row near by connects by
+`Enter` too).
 
 ## Wallpaper
 
