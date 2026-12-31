@@ -3,6 +3,7 @@
 # through (omarchy.org, then omaplane's page on blood.so), a terminal is typed in and dragged, a dial turned, and
 # it lies flat again. 24 pictures a second, the blur of half a picture's shutter. Needs tools/build.sh --release,
 # google-chrome-stable, foot, ffmpeg and the network; the browser has a new, empty profile under OUT_DIR.
+# Look at what it made: a site that did not come whole shows, and then it is run again.
 #   tools/film2/used.sh OUT_DIR                the film, OUT_DIR/used-24.mp4
 #   tools/film2/used.sh OUT_DIR stills S...    pictures at those seconds of it
 set -euo pipefail
@@ -21,7 +22,7 @@ printf "PROMPT_COMMAND=\nPS1='\\[\\e[38;5;208m\\]garden \$\\[\\e[0m\\] '\n" >"$w
 browser="google-chrome-stable --window-size=1180,820 --user-data-dir=$work/chrome --no-first-run"
 browser="$browser --no-default-browser-check --password-store=basic --ozone-platform=wayland"
 browser="$browser --disable-search-engine-choice-screen --disable-extensions --disable-default-apps"
-browser="$browser --hide-crash-restore-bubble --force-prefers-reduced-motion"
+browser="$browser --hide-crash-restore-bubble --force-prefers-reduced-motion --disable-quic"
 {
   cat <<SETUP
 0 look Glass
@@ -35,6 +36,14 @@ browser="$browser --hide-crash-restore-bubble --force-prefers-reduced-motion"
 1.4 app.move foot 1290 80
 1.5 app.move console 1290 520
 2.0 app.move google-chrome 50 70
+# each page is loaded once more before the take: now and then a site's style sheet does not come the first time
+4.0 pointer google-chrome 390 20 for 0
+4.1 click
+4.5 key Ctrl+r
+5.5 pointer google-chrome 150 20 for 0
+5.6 click
+6.0 key Ctrl+r
+6.5 pointer 1010 900 for 0
 SETUP
   awk -v pre=$pre '/^#/ || !NF { next } { t = $1; sub(/^[^ ]+/, ""); printf "%.2f%s\n", t + pre, $0 }' "$here/used.film"
 } >"$work/used.script"
