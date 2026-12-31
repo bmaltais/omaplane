@@ -270,7 +270,7 @@ A look may say how their names are drawn, under `[desktop]`; without `name_ink` 
 The ground's menu is the look's to order, under `[desk]`: `ground_new_folder`, `ground_paste`, `ground_info`,
 `ground_wallpaper`, `ground_sort`, `ground_clean_up`, each a number that is the row's place (the tens part the groups;
 0 or unsaid: left out). What such a menu leaves out must be in a bar's menu, as Glass has it at the sign. In a bar's
-menu `{history}` stands for Undo and Redo, which a theme cannot name. A look's `[search] esc_clears = 1` makes `Esc`
+menu some rows are the desk's own ("Menus"), for what a theme cannot name. A look's `[search] esc_clears = 1` makes `Esc`
 empty the field first.
 
 ### Show the desktop
@@ -970,8 +970,27 @@ A piece: `at` (`start`, `middle`, `end`), `gap` (the room before it, to its left
 - `click` and `right`: an action's line. `open month`, `open sound` and `open models` hang that pane under the key;
   the clock's or the sound's tab is not there then. The wheel over the sound's key is the output's volume.
 - `menu = Words > action | - | Words > action`: a menu the key opens (`-` starts a group). `menu = {app.menu}` is
-  the menu of the app in use's window, and `else_menu` what it is with none in use. An app's own menus (File, Edit)
-  cannot be had.
+  the menu of the app in use's window, and `else_menu` what it is with none in use. An app's own menus cannot be
+  had: the row of menus is the desk's own actions (below).
+
+#### Menus
+
+A `words` piece with `say` and a `menu` or `else_menu` is a title of the bar's row of menus, as `file` to `help` in
+`glass-top.toml`. `menu` is used while an app's window is in use, `else_menu` on the desktop and the desk's own
+windows. A row that can do nothing now is left out, and a title without rows is not shown. Short of room, titles go
+from the right; the first stays. With a menu open, the pointer on another title opens that one, and so do `Left` and
+`Right` (in a submenu `Left` goes back first).
+
+| In a row | Means |
+|---|---|
+| `{window}`, `{app}` in the action | the window in use and its app; the row is left out without one |
+| `{Enter/Leave}` in the words | by whether that window is in full screen |
+| `Head / Name` | `Name` in the submenu `Head` |
+
+A row that is only one of these is the desk's own, words and all: `{history}` (Undo, Redo), `{close}` (the window
+in use), `{windows}` (its app's windows, the one in use ticked), `{new_folder}`, `{info}`, `{paste}`, `{copy}`,
+`{sort}`, `{clean_up}` (the desktop folder). There is no row that copies or pastes inside an app: the desk sends
+apps no keys of its own.
 
 The person's settings are `top.show` (`Never` gives the clock and sound tabs back), `clock.hours` and
 `clock.seconds`; `clock.show = Never` and `audio.show = Never` leave their keys out. Where a tab would lie
