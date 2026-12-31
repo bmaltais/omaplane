@@ -7,7 +7,7 @@
 # next desk takes it over, a desk restarts from within and tells of a new program file, a terminal, a browser and a player as they were and every window where it was; one of another version of the words is
 # left alone; a quit asks what becomes of the open apps; a killed host is followed by another, a few times; and the time from a commit to the desk having it,
 # without and with.
-# About two minutes. Run it under tools/validate.sh to have the Vulkan layer watch the desks.
+# Above three minutes for all parts. Run it under tools/validate.sh to have the Vulkan layer watch the desks.
 #   tools/apart.sh [OUT [PART...]]
 # the parts are run by name, by window.sh's checks, and what `holds` is given to eval is expanded then
 # shellcheck disable=SC2329,SC2016
