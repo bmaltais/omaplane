@@ -101,7 +101,8 @@ In the window:
   keys are written along the top of the desk only if asked for (`app.keys_line`, "Show the keys along the top").
 - **Undo:** `Ctrl+Z` (or `Z`) back, `Ctrl+Shift+Z` (or `Ctrl+Y`) forward again; see "Undo".
 - **Search:** `/` or `Super+Space` (see "The search").
-- **Dock:** `d`, or `Super+d` also while an app has the keys (see "The dock").
+- **Dock:** `d` (see "The dock").
+- **Show the desktop:** `Super+d`, also while an app has the keys (see "Show the desktop").
 - **Switch:** hold `Alt` and press the key above `Tab`, also while an app has the keys (see "Drawn back").
 - **Window:** `B` board or desk (the other page starts straight), `F` full screen, `Q` close.
 - **Omarchy's keys:** `Super+Enter` and the like, while omaplane has the focus (see "Omarchy's window and app
@@ -126,6 +127,7 @@ with none, the keys for it do nothing.
 | `Super+Shift+N` | the editor |
 | `Super+W`, `Super+Q` | close the app in use |
 | `Super+F` | the app in use maximised, or back |
+| `Super+D` | the desktop shown, or the windows back ("Show the desktop") |
 | `Super+M` | minimise the app in use; with a tile in use, or nothing, bring it (the last one) back |
 | `Super+arrows` | use the nearest app that way; the view goes there if it is out of sight |
 | `Super+C`, `Super+V` | copy and paste, by `Ctrl+Insert` and `Shift+Insert` (no `Ctrl+C` to a terminal) |
@@ -143,6 +145,14 @@ what it is to do elsewhere, before that line; `false` leaves the key alone, so o
 
 ```lua
 omaplane_elsewhere = { ["SUPER + SHIFT + F"] = "my-file-manager", ["SUPER + M"] = false }
+```
+
+`Super+D` is the one Omarchy binds nothing to. It is left alone unless you say what yours does elsewhere: while nothing
+is bound to it, omaplane hears it anyway; if you have bound it (to show Hyprland's desktop, say, which hides omaplane
+as a whole), put your command there, before the line, and omaplane gets it while it has the focus:
+
+```lua
+omaplane_elsewhere = { ["SUPER + D"] = "my-show-desktop" }
 ```
 
 Inside omaplane the browser and editor are the ones Omarchy starts (`omarchy-launch-browser` and so on). One that
@@ -184,6 +194,50 @@ A look may say it, under `[desk]` (`../kit/src/hold.blood`); of those shipped Gl
 | `wheel` | 0: the wheel over bare ground does nothing. 1, as shipped, zooms |
 | `tile` | 1: windows dragged to an edge are tiled, unless the person has said Off. 0 as shipped |
 | `tile_gap` | the px round tiled windows, 0 to 64. 0 as shipped, also 0 in Glass, as the Mac ships |
+| `console` | 0: a desk that remembers nothing yet starts with the console closed; it opens from the search, its key or the sound tab, and what the desk remembers of it wins. 1, as shipped, starts with it |
+| `icons` | 1: the desktop folder's icons on the ground (below). 0 as shipped |
+| `icon_size`, `icon_text` | a picture's side and a name's letters, px (64, 12) |
+| `icon_width`, `icon_height`, `icon_gap` | a cell of the icons' grid and the gap to the screen's edges, px (100, 110, 12) |
+| `icon_corner` | where the icons start: 0 (as shipped) top right, 1 top left, 2 bottom right, 3 bottom left |
+
+### Icons on the desktop
+
+The files and folders of the desktop folder lie on the bare ground of a flat desktop, under every window and thing.
+The setting "Icons on the desktop" (`/`, then "icons"; or `--change app.desktop_icons=2`): As the look, Off, On.
+
+- The folder is `XDG_DESKTOP_DIR` of `user-dirs.dirs`, else `~/Desktop`. Where it is not there there are no icons, and
+  it is not made; one that names the home folder switches it off. Hidden files are left out.
+- They are on the first screen, from the look's corner down a column and then the next. Each has the icon theme's
+  picture for its kind (a trusted `.desktop` file its own icon and name, below) and its name on at most two lines, cut in the middle.
+- A press selects, with `Ctrl` or `Shift` adds; a drag over bare ground frames what it selects; a press on bare
+  ground lets go.
+- A double click opens: a `.desktop` file is started as an app of the dock is, anything else by the person's default
+  program (`xdg-open`). No file is run for being executable.
+- A `.desktop` file is a stranger's until its owner has made it executable (`chmod +x`), or it is a link into one of
+  the folders of installed apps. Until then it is an ordinary file: its own file name, a text file's picture, opened
+  by the default program and its `Exec` never run. Asked again when it is started, not only when listed. A trusted one
+  runs what its `Exec` says, under whatever name and icon it gives itself.
+- The right button has Open and, where there is `xdg-open`, Show in files. Nothing is deleted, renamed or moved.
+- A drag puts icons elsewhere on the grid. The places are kept in the desk's state folder (`desktop`), by name;
+  the person's files are only read.
+- At most 200 are shown, and no more than the screen has cells for; a line says how many are not.
+- The folder is read in a thread of its own, and again when the kernel says it changed (inotify), which it does not
+  for what another machine writes to a network drive. Off, and on a desktop that is not flat, nothing is read.
+
+### Show the desktop
+
+`Super+D`, "Show the desktop" in the search, or `view.desktop [on|off]`: every window goes out of sight, on every
+screen, so that the wallpaper and the desktop's icons are seen and used; again, and they are back as they were, each
+in its place and size and order, a maximised one maximised, a minimised one minimised, the keys with the window that
+had them. The dock, the tabs, things that stand and groups' trays stay; the console goes with the windows.
+
+- Going to a window (the dock, the search, `Super+arrows`), or an app that starts or opens a window, ends it: all
+  come back, that one in front. An app that only marks that it asks for you does not.
+- What you change meanwhile (icons moved) stays.
+- A window out of sight is not drawn, takes no pointer and no keys, and no key closes it. Nothing of this state is
+  kept: a desk that ends like that has lost nothing.
+- It comes and goes at once, with no slide or fade. Off a flat desktop it takes the windows only, the same way. Not on
+  the board, nor from inside a thing.
 
 ## Drawing: Everyday or Movie
 
@@ -282,8 +336,9 @@ The search finds it as Console (also by sound, mixer, volume). `app.start`, `app
 nothing is metered, no connection to the bus is held and its room is free (the desk's one connection to the sound
 system stays, for the sound tab of the HUD).
 
-Where it is, whether it is open and what holds it up are there again at the next start ("Kept over a restart");
-with the setting `console.at_start` off it starts closed.
+Where it is, whether it is open and what holds it up are there again at the next start ("Kept over a restart"). A desk
+that remembers nothing yet starts with it open, or closed where the look says `[desk] console = 0` (Glass);
+with the setting `console.at_start` off it starts closed in any look.
 
 The three keys work the media player used last (MPRIS on the session bus): the one that plays, else the one that
 played last. The play key shows pause while something plays, and a key the player cannot do, or all three without a
@@ -708,7 +763,7 @@ needs none. `../looks/bars/glass-dock.toml` is an example.
 | Value | Written as |
 |---|---|
 | a number | always a formula: `+ - * / ( )`, `round floor min max`, `if(a, b, c)` (b unless a is 0) |
-| what a formula may name | this bar's settings; `screen.w screen.h look.radius look.corners clock.hours clock.seconds tab column`; `yes no start middle end top_left top top_right left right bottom_left bottom bottom_right` |
+| what a formula may name | this bar's settings; `screen.w screen.h look.radius look.corners clock.hours clock.seconds tab column`; `yes no start middle end top_left top top_right left right bottom_left bottom bottom_right`; in `grow_to` and `grow_reach` also `icon`, the picture's side at rest |
 | `place`, `show` | the settings' words: `bottom`, `top left`; `never`, `while moving`, `at the edge`, `always` |
 | `click right middle double wheel hover shift-click ctrl-click` | an action's line, as `--do` takes it; `{app}` is the app |
 | text (`title`, `say`, `sign` ...) | the rest of the line, with `{readings}` |
@@ -716,20 +771,20 @@ needs none. `../looks/bars/glass-dock.toml` is an example.
 A setting: `title`, and either `from`, `to`, `start` (plain numbers), or `kind = switch` and `start = yes`, or
 `choices = Left | Centre` and `start = 1` (the first is 0); `short` (where there is little room) and `words` (what
 the search finds it by) may be said. Its name is small letters, digits and `_`, and not `show`, `place`, `stays` or
-`order`, which every bar has.
+`order`, which every bar has, nor `icon`.
 
 **What the dock takes from its file** today: of `[bar]`, `title words place show stays order padding margin radius`;
-of its `apps` piece, `icon plate tile dot gap split squeeze label label_gap label_solid click middle right drag`;
-and the setting `size`. The other names are read and kept for later.
+of its `apps` piece, `icon plate tile dot gap split squeeze label label_gap label_solid grow_to grow_reach click
+middle right drag`; and the setting `size`. The other names are read and kept for later.
 
 **What the hand does** on an app: `click`, `right`, `middle` (without a line, nothing), and `drag = order` (without
-it, keys are not dragged). A file is a stranger's, so it may name only: `apps.press apps.new apps.keep apps.move
+it, keys are not dragged). A file is a stranger's, so it may name only: `apps.press apps.front apps.new apps.keep apps.move
 apps.menu dock view.back view.home view.all view.straight view.set view.pan search night sound.volume sound.mute
 sound.output sound.input`. Any other (`quit`, `app.start` ...) breaks the file: it is said with its line. The keys
 of the dock and the menu of an app are the program's.
 
 **A person's settings** are lines of `settings.conf`, `dock.NAME = value`, only those they set: `dock.size = 96`,
-`dock.show = At the edge`, `dock.place = left`, `dock.dots = Off` (Glass). Without a line the file's `start` (or its
+`dock.show = At the edge`, `dock.place = left`, `dock.dots = Off`, `dock.grow = On`, `dock.large = 96` (Glass). Without a line the file's `start` (or its
 `place`, `show` ...) counts. They hold in every look with a dock, and stay while the look in use has no such
 setting. `--back dock.size` takes the line out.
 
@@ -793,6 +848,13 @@ value or a broken line breaks the file, which is said with its line, and the las
 The ground can show a wash of colour or a picture of your own in place of its one colour. It is fixed to the screen
 (each screen fits it for itself) and does not move with the camera; shadows fall on it and panes of glass blur it.
 
+- **By name:** search "wallpaper" (or a name): each is a row "Wallpaper: NAME", applied at once, the one in use
+  marked, so that one after another can be tried; the ground's right button menu has them under "Wallpaper". They
+  are the pictures (PNG, JPEG) and washes (`.toml`) in `../looks/wallpapers/`, which come with the program, and in
+  `$XDG_CONFIG_HOME/omaplane/wallpapers/`, your own; yours goes in place of a shipped one of the same file name.
+  The name is the file's. `NAME.night.jpg` beside `NAME.jpg` is shown in its place at night. The choice is kept as
+  `wallpaper.file = wallpapers/FILE`, so it holds after an update. Where the shipped pictures come from:
+  `../looks/wallpapers/SOURCES.md`.
 - **Choose:** the setting "Wallpaper" (search it): As the look, None, Wash or Picture, taken up at once. For a
   picture of yours, PNG or JPEG, type its path in the search (`~/Pictures/hills.jpg`) and press Enter. By
   hand: `wallpaper.show = Picture` and `wallpaper.file = PATH` in `settings.conf` while the desk is not running, or
@@ -817,7 +879,7 @@ they are a look's alone. Colours are `"#rrggbb"`.
 | `[window] bar` | 38 | the title bar's height, 28 to 48; the app's picture keeps its place and size |
 | `radius` | 0 | a window's corner; 0: the panel's |
 | `frame` | 16 | how thick a window's frame is drawn at its sides and below, 0 to 16. It is taken and resized by 16 px however thin it is drawn (unless the look says the grip, `grip_out` below); the app's picture keeps its size and place. Where the square picture would stand out of the window's corner (the frame thinner than 0.29 of it), its two lower corners are rounded by what the frame leaves of that corner; with 0 the app's picture reaches the window's edge. Menus keep their corners |
-| `ring` | 1 | 0: no outline round the window in use (its title bar tells which one it is); one pointed at from the dock or the map, or held over a group, is still outlined |
+| `ring` | 1 | 0: no outline round a window, neither the one in use (its title bar tells which one it is) nor one of an app pointed at from the dock or the map (it would lie over the window in front). Things that stand, the overview's chosen one and a group a window is held over are still outlined |
 | `grip_out`, `grip_in` | 0, 0 | how far outside and inside the edge that is seen (window, bar and drawn frame) a window is taken to be resized, 0 to 16 and 0 to 8. Both 0: the whole 16 px rim, as ever. Said, only that zone resizes: it reaches over the app's picture, which hears nothing of a press there, and what is left of the rim is not the window's, so a press there goes to what lies under it. The pointer's arrows and the press go by the same zone. Glass: 3 and 3, the Mac's |
 | `grip_corner` | 16 | how far along the edge from a corner that corner reaches, 4 to 32, where the grip is said |
 | `filled_resizes` | 0 | 1: a maximised window is resized by its edges too, and is then maximised no longer |
@@ -1121,18 +1183,32 @@ desktop entry, app id or name. It is one component of the HUD (below).
   one fills the view again. Already in use and all in view: back to where you were. Several windows: a list over the key, a row a window by its title (without the ending they all share, as the app's
   name), the one in use ticked, a minimised one said; the close key at the end of the row pointed at closes that
   window and the list stays; then "New window". The key pressed again shuts it.
+- **Press in Glass, as on the Mac** (`apps.front`, its bar's `click`): every window of the app comes to the front
+  where it is, the one used last on top and with the keys. In front already, nothing changes: no going back and no
+  list. No window moves to another screen; a screen that another app's maximised window fills shows the app's window
+  over it, and a maximised one of the app's that is its top one on a screen fills it again. A minimised one stays so
+  while another of them is up; with none up, the one used last comes back. Not open: starts it. Off a flat desktop
+  the view flies to the one used last. `Enter` on a key and the map still do `apps.press`.
 - **Middle press:** one more. **Right press:** the object's own menu rows, then New window and Keep in dock or
   Remove from dock.
 - **Drag** a key to order the row; drop an open app among the kept ones to keep it.
-- **Pointer over a key:** it rises and its name shows; its objects on the plane are marked as the focus marks them.
-- **Keys:** `d` while no app has them, `Super+d` any time. `Left` `Right` `Home` `End` (`Ctrl`: move the key),
+- **Pointer over a key:** it rises and its name shows; its objects on the plane are marked as the focus marks them
+  (not its windows in a look with `[window] ring = 0`, as Glass).
+- **Magnification** (the Mac's; off as shipped): in Glass, the settings "Magnification" (`dock.grow`) and "Magnified
+  size" (`dock.large`, on the scale of "Dock size"). The key under the pointer grows the most, its neighbours less,
+  to nothing `grow_reach` keys away (`grow_to`, `grow_reach` of the bar's `apps`). They are pushed aside and the row
+  and its pane widen; the pane keeps its height, and the keys grow over it: upwards, at the top edge downwards. What
+  is under the pointer stays under it, so the pane's ends may pass the edge of the screen until the pointer goes
+  towards them. A file that says no larger picture than at rest grows nothing. Reduced motion: at once. At the left
+  and right the dock is still a row, so it grows as at the bottom.
+- **Keys:** `d` while no app has them (else the search, "Go to the dock"). `Left` `Right` `Home` `End` (`Ctrl`: move the key),
   `Enter` press (`Shift`: one more), `Up`, `Menu` or `Shift+F10` its menu, `Esc` back. Any other key leaves.
 - **Hides**, moves and goes as every component does (see "The HUD"): by default it is away while an app fills the
   view and comes when the pointer rests at its edge.
 - How it looks and what a click does are its bar's file (see "Bars"); "Dock size" (group "Dock", `dock.size`) is
   yours in any look: padding, gap, seam and corners follow it in proportion. `--back dock.size` returns to the
   file's. A row with more apps than fit shrinks them together.
-- The actions are `dock`, `apps.press`, `apps.new`, `apps.keep`, `apps.move`,
+- The actions are `dock`, `apps.press`, `apps.front`, `apps.new`, `apps.keep`, `apps.move`,
   `apps.menu`; keeping and moving can be undone. The kept apps and their order are one line each in
   `$XDG_STATE_HOME/omaplane/dock`.
 

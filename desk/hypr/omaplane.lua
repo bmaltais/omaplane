@@ -35,6 +35,10 @@ local rows = {
   { "SUPER + RIGHT", "Focus on right window", hl.dsp.focus({ direction = "r" }), lua = 'hl.dsp.focus({ direction = "r" })' },
   { "SUPER + UP", "Focus on above window", hl.dsp.focus({ direction = "u" }), lua = 'hl.dsp.focus({ direction = "u" })' },
   { "SUPER + DOWN", "Focus on below window", hl.dsp.focus({ direction = "d" }), lua = 'hl.dsp.focus({ direction = "d" })' },
+  -- Omarchy binds nothing here, so there is nothing to do elsewhere and the key is left as it is: omaplane gets it
+  -- anyway while nobody has bound it. A person who has says what theirs does (`omaplane_elsewhere`), and only then
+  -- is it bound again.
+  { "SUPER + D", "Show desktop" },
   { "SUPER + C", "Universal copy", o.universal_copy, inside = send("CTRL") },
   { "SUPER + V", "Universal paste", o.universal_paste, inside = send("SHIFT") },
 }

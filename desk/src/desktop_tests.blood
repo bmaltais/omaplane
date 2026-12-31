@@ -1,0 +1,118 @@
+namespace desk.app
+
+test "the desktop folder is what user-dirs.dirs names, else Desktop, and none when it names the home" {
+    assert desktop_folder("", "/home/x") == "/home/x/Desktop"
+    assert desktop_folder("# a comment\nXDG_MUSIC_DIR=\"$$HOME/Music\"\nXDG_DESKTOP_DIR=\"$$HOME/Bureau\"\n", "/home/x") == "/home/x/Bureau"
+    assert desktop_folder("XDG_DESKTOP_DIR=\"/data/desk top/\"\n", "/home/x") == "/data/desk top"
+    assert desktop_folder("XDG_DESKTOP_DIR=\"$$HOME/\"\n", "/home/x").is_empty()
+    assert desktop_folder("XDG_DESKTOP_DIR=\"relative\"\n", "/home/x") == "/home/x/Desktop"
+    assert desktop_folder("", "").is_empty()
+}
+
+test "a name is shown on one line without what turns it round, and is one word of a shell's line" {
+    assert shown_name("a\nb\tc") == "a b c"
+    assert shown_name("x${desk.scene.character(8238)}gpj.exe") == "xgpj.exe"
+    assert shell_quoted("it's $$(x)\n;") == "'it'\\''s $$(x)\n;'"
+    assert kind_icon("A.PNG") == "image-x-generic" && kind_icon("notes") == "text-x-generic" && kind_icon("a.tar.gz") == "package-x-generic"
+}
+
+test "places are kept by name, whatever is in it" {
+    let all: Vec<Place> = [Place { file: "a b%20\nc", col: 0, row: 3 }, Place { file: "d", col: 2, row: 1 }]
+    let text = places_written(all.view_of())
+    assert places_read("$text\nnonsense\n1 x y\n") == all
+}
+
+extern service Marking {
+    fn chmod(@ptr file: [u8], mode: u32) -> i32 = "chmod"
+}
+
+fn executable_by_owner(file: str) needs { Marking } {
+    let path = std.bytes.of_str(file)
+    path.push(0u8)
+    assert Marking.chmod(path, 493u32) == 0
+}
+
+test "a folder's files by name, without the hidden, a trusted desktop entry by its own name and icon" {
+    provide { std.sys.Host, Marking } {
+        try {
+            let dir = std.r#test.TempDir.with_prefix("desk-icons")?
+            defer std.r#test.TempDir.close_quiet(move dir)
+            let root = std.r#test.TempDir.path(dir)
+            std.sys.Fs.write("$root/b.txt", [])?
+            std.sys.Fs.write("$root/.hidden", [])?
+            std.sys.Fs.make_dir_all("$root/A folder.desktop")?
+            std.sys.Fs.write("$root/c.desktop", std.bytes.of_str("[Desktop Entry]\nType=Application\nName=Calc\nIcon=calc\nExec=true\n"))?
+            executable_by_owner("$root/c.desktop")
+            let found = desktop_listed(root, [], []) ?? DeskListing {}
+            assert found.items.len() == 3 && found.more == 0
+            assert found.items[0] == DeskItem { file: "A folder.desktop", name: "A folder.desktop", icon: "folder" }
+            assert found.items[1].file == "b.txt" && found.items[1].icon == "text-x-generic"
+            assert found.items[2] == DeskItem { file: "c.desktop", name: "Calc", icon: "calc", entry: true }
+            // the same words in a file nobody has made executable are a file's, by its own name
+            std.sys.Fs.write("$root/d.desktop", std.bytes.of_str("[Desktop Entry]\nType=Application\nName=Photos\nIcon=photos\nExec=true\n"))?
+            let strange = desktop_listed(root, [], []) ?? DeskListing {}
+            assert strange.items[3] == DeskItem { file: "d.desktop", name: "d.desktop", icon: "text-x-generic" }
+            std.sys.Fs.remove("$root/d.desktop")?
+            for i in 0..MOST_ICONS { std.sys.Fs.write("$root/z$i", [])? }
+            let full = desktop_listed(root, [], []) ?? DeskListing {}
+            assert full.items.len() == MOST_ICONS && full.more == 3
+            assert desktop_listed("$root/none", [], []).is_none()
+        } catch {
+            std.sys.IoError { .. } => { assert false }
+        }
+    }
+}
+
+test "cells run from the corner down a column, kept ones first, and the displaced go to the nearest free" {
+    let g = grid_of(engine.geom.rect(0.0, 0.0, 300.0, 220.0), 100.0, 110.0, 0)
+    assert g.cols == 3 && g.rows == 2
+    assert g.cell(0, 0) == engine.geom.rect(200.0, 0.0, 100.0, 110.0)
+    assert g.cell(1, 1) == engine.geom.rect(100.0, 110.0, 100.0, 110.0)
+    assert grid_of(g.area, 100.0, 110.0, 3).cell(0, 0) == engine.geom.rect(0.0, 110.0, 100.0, 110.0)
+    let wanted: Vec<Option<(u64, u64)>> = [.None, .Some((0u64, 0u64)), .None, .Some((9u64, 0u64))]
+    let laid = g.lay(wanted.view_of())
+    assert laid[1] == .Some((0u64, 0u64)) && laid[0] == .Some((0u64, 1u64)) && laid[2] == .Some((1u64, 0u64))
+    // column 9 is off this screen: the nearest to the last column is taken
+    assert laid[3] == .Some((2u64, 0u64))
+    let many: Vec<Option<(u64, u64)>> = Vec.filled(8, .None)
+    let full = g.lay(many.view_of())
+    assert full[5].is_some() && full[6].is_none()
+}
+
+fn cut_in_two(name: str, room: f32) -> (str, str) {
+    let chars: Vec<str> = []
+    for i in 0..name.len() { chars.push(name[i..i + 1].clone()) }
+    let wide: Vec<f32> = Vec.filled(chars.len(), 1.0)
+    two_lines(chars.view_of(), wide.view_of(), room, 1.0)
+}
+
+test "a name takes two lines at most, broken between words, else cut in the middle" {
+    let a = cut_in_two("short", 10.0)
+    assert a.0 == "short" && a.1.is_empty()
+    let b = cut_in_two("holiday photos", 10.0)
+    assert b.0 == "holiday" && b.1 == "photos"
+    let c = cut_in_two("abcdefghijklmnopqrstuvwxyz.txt", 8.0)
+    assert c.0 == "abcdefgh" && c.1 == "…xyz.txt"
+    let d = cut_in_two("abcdefghijkl", 8.0)
+    assert d.0 == "abcdefgh" && d.1 == "ijkl"
+    let f = cut_in_two("holiday photo.jpg", 14.0)
+    assert f.0 == "holiday" && f.1 == "photo.jpg"
+    let g = cut_in_two("a rather long letter about it.txt", 10.0)
+    assert g.0 == "a rather" && g.1 == "…ut it.txt"
+    // room for nothing still takes a character a line
+    let e = cut_in_two("abc", 0.0)
+    assert e.0 == "a"
+}
+
+/// One word of the kernel's about the watch `wd` and the name `name`.
+fn heard_of(wd: u8, name: str) -> Vec<u8> {
+    let out: Vec<u8> = [wd, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 16, 0, 0, 0]
+    for i in 0..16u64 { out.push(if i < name.len() { name.byte(i) } else { 0u8 }) }
+    out
+}
+
+test "only the watched name wakes for the folder over a missing one" {
+    assert desk_concerned(heard_of(2, "Desktop").view_of(), 2, "Desktop")
+    assert !desk_concerned(heard_of(2, "notes").view_of(), 2, "Desktop")
+    assert desk_concerned(heard_of(1, "notes").view_of(), 2, "Desktop")
+}
