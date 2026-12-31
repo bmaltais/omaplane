@@ -34,6 +34,10 @@ struct Renaming { file: str, edit: desk.scene.Editor, box_: engine.geom.Rect = e
 struct CopyAsked { from: str, name: str }
 
 struct DeskFiles {
+    /// Presses and keys so far, and how many there had been when files were last asked to be made: what is made is
+    /// chosen only when nothing was done meanwhile, so that no choice of the person's is changed under their hand.
+    acted: u64 = 0
+    asked_at: u64 = 0
     /// The last press was on the desktop: its keys are the icons'. `was`: before the press under way.
     active: bool = false
     was: bool = false
@@ -198,6 +202,7 @@ fn Page.desktop_step(mut p: Page, id: u64, again: bool) -> DeskUndone needs { de
 fn Page.desktop_file(mut p: Page, what: str) -> desk.act.Answer needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
     if !p.desktop.on || p.desktop.listing.folder.is_empty() { return desk.act.no("there are no icons on a desktop here") }
     let chosen = p.desktop_chosen()
+    if what == "new-folder" || what == "duplicate" || what == "paste" { p.desktop.files.asked_at = p.desktop.files.acted }
     if chosen.is_empty() && what != "new-folder" && what != "paste" && what != "info" { return desk.act.no("no icon is chosen") }
     let why: str = ""
     if what == "open" {
@@ -235,7 +240,7 @@ fn Page.desktop_file(mut p: Page, what: str) -> desk.act.Answer needs { host.wir
 /// The keys are the desktop's, as after a press on it.
 fn Page.desktop_keys_here(mut p: Page) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
     p.desktop.files.active = true
-    if p.v.hands.keys != 0 { p.do_(desk.act.call("keys.take")) }
+    if p.keys_app() != 0 { p.do_(desk.act.call("keys.take")) }
 }
 
 fn Page.desktop_trash(mut p: Page, files: [str]) -> str needs { desk.ffi.Proc, std.sys.Fs } {
@@ -322,6 +327,7 @@ fn Page.desktop_rename_keep(mut p: Page, stay: bool) needs { desk.ffi.Proc, std.
 /// nothing else is to see the event.
 fn Page.desktop_typing(mut p: Page, ev: outside.Event) -> bool needs { desk.ffi.Proc, launch.Posix, std.sys.Fs, std.os.Libc } {
     let kind = ev.kind
+    if kind == outside.DOWN || kind == outside.RIGHT_DOWN || (kind == outside.KEY && ev.mods & outside.REPEAT == 0) { p.desktop.files.acted += 1 }
     // a press anywhere but with its menu up takes the keys from the icons, until it proves to be on the desktop
     if (kind == outside.DOWN || kind == outside.RIGHT_DOWN) && !p.menu_open_now() {
         p.desktop.files.was = p.desktop.files.active
@@ -335,7 +341,7 @@ fn Page.desktop_typing(mut p: Page, ev: outside.Event) -> bool needs { desk.ffi.
     }
     // the card of Get Info goes with Escape and with a press beside it
     if p.desktop.files.info is .Some(card) && !p.menu_open_now() {
-        if kind == outside.KEY && ev.key == KEY_ESCAPE && p.v.hands.keys == 0 {
+        if kind == outside.KEY && ev.key == KEY_ESCAPE && p.keys_app() == 0 {
             p.desktop_info_close()
             return true
         }
@@ -351,7 +357,8 @@ fn Page.desktop_typing(mut p: Page, ev: outside.Event) -> bool needs { desk.ffi.
     let .Some(r) = p.desktop.files.renaming.clone() else { return false }
     if kind == outside.KEY {
         if ev.mods & outside.SUPER != 0 { return false }
-        if p.v.hud.control.up || (p.v.front.shown && p.v.front.closing.notice == 0) {
+        // an app has the keys, or is on its way and is to have them
+        if p.keys_app() != 0 || p.v.hud.control.up || (p.v.front.shown && p.v.front.closing.notice == 0) {
             p.desktop_rename_cancel()
             return false
         }
@@ -395,7 +402,7 @@ fn Page.desktop_typing(mut p: Page, ev: outside.Event) -> bool needs { desk.ffi.
 
 /// The keys of the chosen icons, when nothing else has taken them.
 fn Page.desktop_key(mut p: Page, ev: outside.Event) -> bool needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
-    if ev.kind != outside.KEY || !p.desktop.on || !p.desktop.files.active || p.v.hands.keys != 0 { return false }
+    if ev.kind != outside.KEY || !p.desktop.on || !p.desktop.files.active || p.keys_app() != 0 { return false }
     if ev.mods & (outside.SUPER | outside.ALT) != 0 || !p.desktop_here() || p.v.hud.control.up || (p.v.front.shown && p.v.front.closing.notice == 0) { return false }
     let ctrl = ev.mods & outside.CTRL != 0
     let shift = ev.mods & outside.SHIFT != 0
@@ -534,6 +541,10 @@ fn Page.desktop_beside(mut p: Page, of: str, file: str) {
     if grid.free(taken.view_of(), from.cx(), from.cy()) is .Some(to) { p.desktop_put(file, to.0, to.1) }
 }
 
+/// Whether what was just made may be chosen in place of what is: the person has done nothing since asking for it,
+/// and no menu is open over the icons it was opened for.
+fn Page.desktop_choice_free(p: Page) -> bool { p.desktop.files.acted == p.desktop.files.asked_at && !p.menu_open_now() }
+
 /// The copies go on one at a time, beside the loop; a slow click opens its name; a new folder's is opened once it
 /// is listed; and a name being typed is left when its file or the desktop is gone.
 fn Page.desktop_work(mut p: Page) needs { desk.ffi.Proc, launch.Posix, std.sys.Fs, std.os.Libc } {
@@ -561,13 +572,15 @@ fn Page.desktop_work(mut p: Page) needs { desk.ffi.Proc, launch.Posix, std.sys.F
     }
     if p.desktop.files.copying.is_none() && p.desktop.files.queue.is_empty() && !p.desktop.files.copied.is_empty() {
         let made = std.mem.take(mut p.desktop.files.copied)
-        p.desktop.selected.clear()
-        for d in made { p.desktop.selected.push(last_name(d.to)) }
+        if p.desktop_choice_free() {
+            p.desktop.selected.clear()
+            for d in made { p.desktop.selected.push(last_name(d.to)) }
+        }
         p.desktop_record(true, move made)
         let _ = p.desktop_keep()
         p.desktop_redraw()
     }
-    if p.v.hands.keys != 0 {
+    if p.keys_app() != 0 {
         p.desktop.files.active = false
         p.desktop.files.slow_due = 0
         p.desktop_rename_cancel()
@@ -579,8 +592,10 @@ fn Page.desktop_work(mut p: Page) needs { desk.ffi.Proc, launch.Posix, std.sys.F
     }
     if !p.desktop.files.fresh.is_empty() && p.desktop_item(p.desktop.files.fresh).is_some() {
         let file = std.mem.take(mut p.desktop.files.fresh)
-        p.desktop.selected = [file.clone()]
-        if p.desktop.files.active { let _ = p.desktop_rename(file) }
+        if p.desktop_choice_free() {
+            p.desktop.selected = [file.clone()]
+            if p.desktop.files.active { let _ = p.desktop_rename(file) }
+        }
         p.desktop_redraw()
     }
     if p.desktop.files.renaming is .Some(r) && (!p.desktop.on || p.desktop_item(r.file).is_none()) { p.desktop_rename_cancel() }
