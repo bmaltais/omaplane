@@ -414,6 +414,10 @@ fn Page.take_keys(mut p: Page) needs { host.wire.Wire, host.wire.Server } {
 /// The pointer moved. True when it is the apps' and the desk should not act on it.
 fn Page.app_motion(mut p: Page, x: f32, y: f32) -> bool needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
     p.v.at = [x, y]
+    if !p.plane.settings_win.slide.is_empty() {
+        p.settings_slide(x, y)
+        return true
+    }
     match p.v.hands.hold {
         // a drag's pointer is on whatever is under it (dragging.blood)
         .App { win } => {
@@ -630,7 +634,13 @@ fn Page.app_press(mut p: Page, x: f32, y: f32, code: u32, mods: u32) -> bool nee
         .Slab { win, spot: .Window } => {
             p.pick(win)
             p.point(win, x, y)
-            if p.plane.win_of(win) != 0 {
+            if p.plane.is_settings(win) {
+                p.past.last = .Bar(win)
+                // no menu of a control's: a desk control's rows are not these
+                if !left_button { return true }
+                p.settings_press(x, y)
+                p.v.hands.hold = .Spent
+            } else if p.plane.win_of(win) != 0 {
                 p.v.hands.pressed_at = [x, y]
                 p.hand_button(code)
                 p.past.last = .App
@@ -714,7 +724,10 @@ fn Page.app_release(mut p: Page, x: f32, y: f32, code: u32) -> bool needs { host
             if p.is_far(win) && !p.v.of_plane.is_large(win) { p.do_(desk.act.call("app.go").word("app", p.plane.space.card(win).name).flag("in_place", !p.plane.space.object(win).parked())) }
         }
         .Size { .. } | .Spent => {
-            if code == outside.LEFT_BUTTON { p.v.hands.hold = .Nothing }
+            if code == outside.LEFT_BUTTON {
+                p.v.hands.hold = .Nothing
+                p.plane.settings_win.slide = ""
+            }
         }
         .Key { win, key } => {
             if code != outside.LEFT_BUTTON { return true }
@@ -755,6 +768,10 @@ fn Page.app_wheel(mut p: Page, across: f32, down: f32, mods: u32) -> bool needs 
             let y = p.v.at[1]
             match p.under(x, y) {
                 .Slab { win, spot: .Window } => {
+                    if p.plane.is_settings(win) {
+                        p.settings_wheel(down)
+                        return true
+                    }
                     // a slab still without its window has nothing to scroll
                     if p.plane.win_of(win) == 0 { return false }
                     p.point(win, x, y)
@@ -814,6 +831,11 @@ fn Page.app_key(mut p: Page, key: u32, code: u32, mods: u32) -> bool needs { hos
     if p.plane_takes(key, mods) { return false }
     if p.plane.win_of(keys) == 0 {
         if ctrl && (key == 119 || key == 87) { p.do_(desk.act.call("app.close").word("app", space.slab_name(keys))) }
+        // the desk's own window: its undo is the desk's
+        if ctrl && p.plane.is_settings(keys) && (key == 122 || key == 90 || key == 121 || key == 89) {
+            let again = key == 121 || key == 89 || mods & outside.SHIFT != 0
+            p.do_(desk.act.call(if again { "redo" } else { "undo" }))
+        }
         return true
     }
     if !p.v.hands.down.contains(code) {
@@ -1064,7 +1086,7 @@ fn Page.slab_bar(mut p: Page, k: u64, level: engine.lists.On, window: engine.geo
         keys: p.v.hands.keys == slab.id, large: p.v.of_plane.is_large(slab.id), fills: slab.win != 0, view: p.v.w.to_f32() / p.v.h.to_f32(), pointed: keys.pointed, held: keys.held, at: keys.at, inset: p.bar_inset(k), until: p.title_until(slab.id) - p.bar_from(k), chrome: p.look.chrome
     }
     p.v.scene.slab_bar(mut p.text, level, window, bar)
-    if slab.win == 0 && keys.at.away < 1.0 {
+    if slab.win == 0 && slab.phase != .Own && keys.at.away < 1.0 {
         let how: str = if slab.phase == .Starting { "" } else { "Close it with its × key, or Ctrl+W" }
         p.v.scene.card.veil = keys.at.away
         p.v.scene.slab_words(mut p.text, level, window, slab.name, p.plane.said_of(slab), how)
