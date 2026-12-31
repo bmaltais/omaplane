@@ -1,0 +1,149 @@
+/// The settings window's page: the shipped files (../looks/settings) against the table, and where things lie.
+namespace desk.settings_page
+
+fn open_in(dir: str, mut said: Vec<str>) -> desk.editor.Editor needs { std.sys.Fs } {
+    desk.editor.Editor.open(kit.materials.looks_here(), dir, "", desk.app.bundled(), desk.act.refused_of_theme, mut said)
+}
+
+fn scratch() -> str needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    std.r#test.TempDir.with_prefix("desk-settings-page")?.keep()
+}
+
+fn row_of(pages: Vec<ShownPage>, page: str, id: str) -> Option<ShownRow> {
+    for p in pages {
+        if p.name != page { continue }
+        for b in p.boxes { for r in b.rows { if r.id == id { return .Some(r.clone()) } } }
+    }
+    .None
+}
+
+test "the shipped pages read with nothing to say in every look, and every setting is on some page" {
+    provide { std.sys.Host } {
+        let tmp = scratch()?
+        let said: Vec<str> = []
+        let e = open_in("$tmp/presets", mut said)
+        assert said.is_empty()
+        for name in e.store.shelf.names() {
+            let _ = e.pick_look(name)
+            let got = shown(pages(e, mut said), e, mut said)
+            assert said.is_empty()
+            let seen: Map<str, bool> = Map.new()
+            for p in got { for b in p.boxes { for r in b.rows { seen.insert(r.id.clone(), true) } } }
+            for s in e.table.rows { assert seen.contains(s.id.clone()) }
+            assert seen.contains(LOOK)
+        }
+    }
+}
+
+test "glass's pages come first, its words and ways are taken, and a group's rows go to the nearest group named" {
+    provide { std.sys.Host } {
+        let tmp = scratch()?
+        let said: Vec<str> = []
+        let e = open_in("$tmp/presets", mut said)
+        assert e.pick_look("Glass")
+        let got = shown(pages(e, mut said), e, mut said)
+        assert got[0].name == "appearance" && got[1].name == "desktop" && got[2].name == "colour" && got[got.len() - 1].name == ALL
+        // not drawn yet: a list, with the file's words
+        let .Some(night) = row_of(got, "appearance", "app.night") else {
+            assert false
+            return
+        }
+        assert night.way == .List && night.choices == ["Light", "Dark"] && night.says == "Light" && !night.changed
+        let .Some(accent) = row_of(got, "appearance", "app.accent") else {
+            assert false
+            return
+        }
+        assert accent.way == .Dots && accent.choices.len() == 8 && accent.label == "Accent colour"
+        let .Some(size) = row_of(got, "desktop", "dock.size") else {
+            assert false
+            return
+        }
+        assert size.way == .Slider && size.ends == ["Small", "Large"] && size.from == 16.0 && size.to == 128.0 && size.says == kit.range.number(size.value)
+        // dock.stays is named by no row: group.dock has it, group.hud (over it) not
+        assert row_of(got, "desktop", "dock.stays") is .Some && row_of(got, "hud", "dock.stays") is .None && row_of(got, "hud", "map.show") is .Some
+        assert row_of(got, ALL, "key.rest") is .Some && row_of(got, ALL, "app.accent") is .None
+        let .Some(i) = e.table.find("dock.size") else {
+            assert false
+            return
+        }
+        assert e.set_value(i, 96.0)
+        let .Some(n) = e.table.find("app.night") else {
+            assert false
+            return
+        }
+        assert e.set_value(n, 1.0)
+        let after = shown(pages(e, mut said), e, mut said)
+        assert row_of(after, "desktop", "dock.size") is .Some(r) && r.changed && r.says == "96"
+        assert row_of(after, "appearance", "app.night") is .Some(r) && r.changed && r.says == "Dark"
+        assert said.is_empty()
+    }
+}
+
+test "words that are too many or too few are said and the setting's own stay" {
+    provide { std.sys.Host } {
+        let tmp = scratch()?
+        let said: Vec<str> = []
+        let e = open_in("$tmp/presets", mut said)
+        let text = "[page.a]\n[a.b]\napp.night = | list | Only\noverall.speed = | switch | One\nno.such =\n"
+        let layers: Vec<kit.bars.Layer> = []
+        let p = try {
+            layers.push(kit.pages.layer(text, "t.toml")?)
+            kit.pages.Pages.read(layers, mut said)?
+        } catch { kit.sets.Bad { .. } => kit.pages.Pages {} }
+        let got = shown(p.known({ (id: str) -> bool => has(e, id) }, mut said), e, mut said)
+        assert row_of(got, "a", "app.night") is .Some(r) && r.choices == ["Day", "Night"]
+        assert row_of(got, "a", "overall.speed") is .Some(r) && r.way == .Slider && r.ends.is_empty() && r.label == "Movement speed"
+        assert said == [
+            "t.toml:5: there is nothing called no.such here: skipped"
+            "t.toml:3: app.night takes 2 words, one a choice", "t.toml:4: a slider takes two words, its ends"
+        ]
+    }
+}
+
+fn sample() -> Vec<ShownPage> {
+    let slider = ShownRow { id: "a.a", label: "A", way: .Slider, ends: ["Low", "High"] }
+    let dots = ShownRow { id: "a.b", label: "B", way: .Dots, choices: ["x", "y", "z"] }
+    let switch = ShownRow { id: "a.c", label: "C", way: .Switch }
+    [
+        ShownPage { name: "a", title: "A", group: 1, boxes: [ShownBox { title: "", rows: [slider, dots] }, ShownBox { title: "Two", note: "n", rows: [switch] }] }
+        ShownPage { name: "b", title: "B", group: 1 }
+        ShownPage { name: "c", title: "C", group: 2 }
+    ]
+}
+
+test "the column: search, then a row a page, with a gap where the group changes" {
+    let z = kit.pages.Sizes {}
+    let laid = layout(z, sample(), 0, (44.0, 24.0))
+    assert laid.window.w == 720.0 && laid.side.x == 8.0 && laid.side.w == 214.0 && laid.side.h == 606.0
+    assert laid.search.x == 18.0 && laid.search.y == 18.0 && laid.search.w == 194.0 && laid.search.h == 28.0
+    assert laid.items.len() == 3
+    assert laid.items[0].rect.y == 56.0 && laid.items[1].rect.y == 88.0 && laid.items[2].rect.y == 133.0
+    assert laid.items[0].sign.x == 24.0 && laid.items[0].sign.w == 20.0 && laid.items[0].words.x == 50.0
+}
+
+test "the page: boxes under the title, rows of their heights, controls at the right" {
+    let z = kit.pages.Sizes {}
+    let laid = layout(z, sample(), 0, (44.0, 24.0))
+    assert laid.title.x == 242.0 && laid.title.w == 458.0 && laid.title.y == 8.0 && laid.title.h == 48.0
+    let one = laid.boxes[0].clone()
+    assert one.header.h == 0.0 && one.rect.y == 56.0 && one.rect.h == 97.0 && one.note.h == 0.0
+    // a slider with two ends is a line higher
+    assert one.rows[0].rect.h == 57.0 && one.rows[1].rect.y == 113.0 && one.rows[1].rect.h == 40.0
+    let slider = one.rows[0].clone()
+    assert slider.control.x + slider.control.w == 690.0 && slider.control.w == 219.0 && slider.ends.len() == 2
+    assert slider.ends[0].x == slider.control.x && slider.ends[1].x + slider.ends[1].w == 690.0 && slider.ends[0].y == slider.control.y + slider.control.h
+    assert slider.label.x == 252.0 && slider.label.x + slider.label.w <= slider.control.x
+    let dots = one.rows[1].clone()
+    assert dots.choices.len() == 3 && dots.choices[0].x == dots.control.x && dots.choices[2].x + dots.choices[2].w == 690.0
+    let two = laid.boxes[1].clone()
+    assert two.header.y == 153.0 && two.header.h == 36.0 && two.rect.y == 189.0 && two.rows[0].control.w == 44.0 && two.rows[0].control.h == 24.0
+    assert two.note.y == 229.0 && two.note.h == 17.0 && laid.high == 266.0
+}
+
+test "without a column the boxes take its room, and a chosen page past the last is the first" {
+    let z = kit.pages.Sizes { side: 0.0, row_gap: 4.0 }
+    let laid = layout(z, sample(), 9, (44.0, 24.0))
+    assert laid.side.w == 0.0 && laid.items.is_empty() && laid.search.w == 0.0
+    assert laid.title.x == 20.0 && laid.title.w == 680.0 && laid.boxes.len() == 2 && laid.boxes[0].rows[1].rect.y == 117.0
+    assert layout(z, [], 0, (44.0, 24.0)).boxes.is_empty()
+}

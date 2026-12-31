@@ -1,0 +1,149 @@
+/// Tiling a flat desktop as the Mac does it: a window dragged until the pointer touches the left or right edge of the
+/// desk fills that half, the top edge the screen, near a corner a quarter; a soft pane shows where before it is let
+/// go of, and dragged away again it has its old size back. Only the outer edges of the screens: between two of them
+/// windows cross. The rules are on plain rectangles, the screens' pieces of the plane.
+namespace desk.app
+
+/// How near an edge the pointer counts as touching it, and how near a corner it takes a quarter.
+const TOUCH: f32 = 2.0
+const QUARTER: f32 = 64.0
+
+/// A part of screen `screen`: across -1 its left half, 1 its right one, 0 all of it; down the same of top and bottom.
+@derive(Copy, std.Eq)
+struct TileAt { screen: u64, across: i64, down: i64 }
+
+/// A window that was tiled: the corner and size it was given, and the size it had.
+@derive(Copy)
+struct Tiled { id: u32, put: [i64; 4], was: [i64; 2] }
+
+/// Where the window in the hand would go, on the plane, and what has been tiled.
+struct Tiling { aim: Option<(u32, engine.geom.Rect)> = .None, done: Vec<Tiled> = [] }
+
+fn some_screen(screens: [engine.geom.Rect], x: f32, y: f32) -> bool {
+    for s in screens { if s.has(x, y) { return true } }
+    false
+}
+
+/// What a window dragged with the pointer at `x y` would be tiled to; `top`: the height of the bar at the top of a
+/// screen, the whole of which counts as its top edge. None away from the desk's outer edges.
+fn tile_zone(screens: [engine.geom.Rect], x: f32, y: f32, top: f32) -> Option<TileAt> {
+    for i in 0..screens.len() {
+        let s = screens[i]
+        if !s.has(x, y) { continue }
+        let left = x < s.x + TOUCH && !some_screen(screens, s.x - 1.0, y)
+        let right = x >= s.x + s.w - TOUCH && !some_screen(screens, s.x + s.w + 1.0, y)
+        if left || right {
+            let down: i64 = if y < s.y + top + QUARTER { -1 } else if y >= s.y + s.h - QUARTER { 1 } else { 0 }
+            return .Some(TileAt { screen: i, across: if left { -1 } else { 1 }, down })
+        }
+        if y < s.y + std.f32.max(top, TOUCH) && !some_screen(screens, x, s.y - 1.0) {
+            let across: i64 = if x < s.x + QUARTER { -1 } else if x >= s.x + s.w - QUARTER { 1 } else { 0 }
+            return .Some(TileAt { screen: i, across, down: if across == 0 { 0 } else { -1 } })
+        }
+        return .None
+    }
+    .None
+}
+
+/// Where that part of screen `s` lies under its bar, `gap` px off the edges and between two windows.
+fn tile_rect(s: engine.geom.Rect, zone: TileAt, top: f32, gap: f32) -> engine.geom.Rect {
+    let half_w = std.f32.floor((s.w - 3.0 * gap) * 0.5)
+    let half_h = std.f32.floor((s.h - top - 3.0 * gap) * 0.5)
+    let x = if zone.across > 0 { s.x + s.w - gap - half_w } else { s.x + gap }
+    let y = if zone.down > 0 { s.y + s.h - gap - half_h } else { s.y + top + gap }
+    engine.geom.rect(x, y, if zone.across == 0 { s.w - 2.0 * gap } else { half_w }, if zone.down == 0 { s.h - top - 2.0 * gap } else { half_h })
+}
+
+/// Whether a window of this corner and size is still as tiling left it. An app may take a little less than it is
+/// given (a terminal keeps to whole cells).
+fn still_tiled(t: Tiled, corner: (i64, i64), size: (i64, i64)) -> bool {
+    corner.0 == t.put[0] && corner.1 == t.put[1] && std.num.max(t.put[2] - size.0, size.0 - t.put[2]) < 48 && std.num.max(t.put[3] - size.1, size.1 - t.put[3]) < 48
+}
+
+/// Asks the app of slab `i` for another size.
+fn Page.ask_size(mut p: Page, i: u64, w: i64, h: i64) needs { host.wire.Wire, host.wire.Server } {
+    let win = p.plane.slabs[i].win
+    p.plane.slabs[i].asked = .Some(Asked { w, h, at: p.now() })
+    p.plane.command(.Resize { win, w: w.to_u64().to_u32(), h: h.to_u64().to_u32() })
+}
+
+/// The window in the hand, the pointer at `x y` on the screen: where it would go is shown.
+fn Page.tile_aim(mut p: Page, id: u32, x: f32, y: f32) {
+    let aim: Option<(u32, engine.geom.Rect)> = .None
+    if p.held() && p.settings.tiles() && p.plane.slab_index(id) is .Some(i) && p.plane.slabs[i].win != 0 {
+        let screens: [engine.geom.Rect] = p.plane.space.screens
+        let top = p.plane.space.top
+        if p.on_level(x, y, p.plane.space.object(id).to_z) is .Some(at) && tile_zone(screens, at.0, at.1, top) is .Some(z) {
+            aim = .Some((id, tile_rect(screens[z.screen], z, top, p.settings.tile_gap())))
+        }
+    }
+    let same = match (aim, p.tiling.aim) {
+        (.Some(a), .Some(b)) => a.0 == b.0 && a.1.x == b.1.x && a.1.y == b.1.y && a.1.w == b.1.w && a.1.h == b.1.h
+        (.None, .None) => true
+        _ => false
+    }
+    if same { return }
+    p.tiling.aim = aim
+    p.all_old()
+}
+
+/// The window `id` was let go of: where a pane showed, it goes there.
+fn Page.tile_drop(mut p: Page, id: u32) needs { host.wire.Wire, host.wire.Server } {
+    let .Some((of, r)) = std.mem.take(mut p.tiling.aim) else { return }
+    p.all_old()
+    if of != id { return }
+    if p.plane.maxed(id) { p.loosen(id) }
+    let .Some(i) = p.plane.slab_index(id) else { return }
+    let frame = std.f32.round(p.look.chrome.frame).to_i64()
+    let bar = p.plane.bar.to_i64()
+    // what is seen fills the part: the window with its bar and drawn frame
+    let put: [i64; 4] = [r.x.to_i64() + frame, r.y.to_i64() + bar, std.num.max(r.w.to_i64() - 2 * frame, LEAST_W), std.num.max(r.h.to_i64() - bar - frame, LEAST_H)]
+    let now = size_of(p.plane.slabs[i], p.now())
+    let was: [i64; 2] = [now.0, now.1]
+    // tiled again from where tiling left it, the size to go back to stays
+    for t in p.tiling.done { if t.id == id && std.num.max(t.put[2] - now.0, now.0 - t.put[2]) < 48 { was = t.was } }
+    p.plane.unpin(id)
+    p.plane.move_window(id, put[0], put[1])
+    p.ask_size(i, put[2], put[3])
+    p.tiling.done.retain { t => t.id != id }
+    p.tiling.done.push(Tiled { id, put, was })
+    p.redraw(id)
+}
+
+/// A tiled window is about to be dragged by the point `from` of the screen: it has its old size again, the pointer
+/// as far along its bar as it was.
+fn Page.untile(mut p: Page, id: u32, from: [f32; 2]) needs { host.wire.Wire, host.wire.Server } {
+    let found: Option<Tiled> = .None
+    for t in p.tiling.done { if t.id == id { found = .Some(t) } }
+    let .Some(t) = found else { return }
+    let .Some(i) = p.plane.slab_index(id) else { return }
+    if !p.held() || p.plane.maxed(id) { return }
+    p.tiling.done.retain { x => x.id != id }
+    let corner = p.plane.space.corner(id)
+    let size = size_of(p.plane.slabs[i], p.now())
+    if !still_tiled(t, corner, size) { return }
+    let .Some(at) = p.on_level(from[0], from[1], p.plane.space.object(id).to_z) else { return }
+    let along = (at.0 - corner.0.to_f32()) / std.num.max(size.0, 1).to_f32()
+    let x = std.f32.round(at.0 - along * t.was[0].to_f32()).to_i64()
+    p.plane.unpin(id)
+    p.plane.move_window(id, x, corner.1)
+    p.ask_size(i, t.was[0], t.was[1])
+    p.redraw(id)
+}
+
+/// The pane that shows where the window in a hand would go: on that window's sheet, so it lies over the others.
+fn Page.tile_ink(mut p: Page) {
+    let .Some((id, r)) = p.tiling.aim else { return }
+    let held: u32 = 0
+    let moved: Vec<u32> = []
+    held_by(p.v.hands, mut held, mut moved)
+    for i in 0..p.views.len() { if i != p.at { held_by(p.views[i].view.hands, mut held, mut moved) } }
+    let .Some(i) = p.plane.slab_index(id) else { return }
+    if !moved.contains(id) { return }
+    let level = p.v.scene.slab_level(i)
+    let radius = desk.scene.window_corner(p.look)
+    // twice: a look's tint is made for a key under the pointer, too faint for a pane this large
+    p.v.scene.card.rect(level, r, radius, engine.palette.TINT)
+    p.v.scene.card.rect(level, r, radius, engine.palette.TINT)
+    p.v.scene.card.ring(level, r.grow(-1.0), radius, 2.0, engine.palette.OUTLINE)
+}

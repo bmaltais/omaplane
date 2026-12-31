@@ -167,12 +167,23 @@ when the look changes.
 - Switched on, windows and things on no screen are brought onto one; switched off, those not moved since go back, after a
   restart too, and the cameras look where they did (these are not kept over a restart).
 
+**Tiling at the edges** (`src/tiling.blood`), as on a Mac. The setting "Tile at the edges" (`/`, then "tile"; or
+`--change app.tile=2`): As the look, Off, On; of those shipped Glass has it on. On a flat desktop, a window dragged by
+its bar (or a maximised one dragged away) until the pointer touches the left or right edge of the desk takes that
+half of the screen, the top edge (the bar at the top with it) all of the screen, and within 64 px of a corner that
+quarter. A soft pane shows where, before it is let go of. Only the outer edges count: over an edge between two screens
+windows cross. A tiled window is an ordinary one; dragged away it has its old size again, the pointer as far along its
+bar as it was (not after a restart, and not once it has been moved or resized). Tiled windows stand the look's
+`tile_gap` off the edges and each other, and reach to the bottom of the screen, under a dock that shows there.
+
 A look may say it, under `[desk]` (`../kit/src/hold.blood`); of those shipped Glass does:
 
 | value | |
 |---|---|
 | `held` | 1: a flat desktop, unless the person has said Off. 0 as shipped |
 | `wheel` | 0: the wheel over bare ground does nothing. 1, as shipped, zooms |
+| `tile` | 1: windows dragged to an edge are tiled, unless the person has said Off. 0 as shipped |
+| `tile_gap` | the px round tiled windows, 0 to 64. 0 as shipped, also 0 in Glass, as the Mac ships |
 
 ## Drawing: Everyday or Movie
 
@@ -322,6 +333,14 @@ desk's ink. The app that has the keys is told by the accent on a line under the 
 and on the letter's tile. Drag the bar to move the app, a side or a corner of the rim to resize
 it (no keys for these two yet).
 
+**With a key held on a side or a corner** (`src/sizing.blood`), as on a Mac; either can be pressed or let go while the
+edge is held, and the window follows at once. With `Alt` the opposite side moves as far the other way, so the window
+grows about its middle. With `Shift` the shape that is seen is kept (window, bar and drawn frame): dragging a side,
+what is added across it is split evenly, above and below or left and right; dragging a corner, the way dragged further
+leads and the opposite corner stays. Both together: about the middle, the shape kept. So changed, a lying window does
+not stop short of its neighbours as a side alone does: a size there is no room for is not taken. A group's tray takes
+neither key. While an edge is held an app is not told of these keys as presses (a lone `Alt` would open its menu).
+
 **Lying apps are solid:** they never lie on each other or on the desk, and a side being resized stops 24 px short of
 a neighbour. A dragged app lifts off the plane and passes over the rest, its shadow on what is under it; let go, it
 comes down until it touches what is there. Let go
@@ -361,10 +380,14 @@ view, "Put it back" in its menu, `app.maximize`, or the app's own key for it; mi
 app, it is not resized: it lies at its place as a denser window of the same shape, its whole picture scaled down,
 fitted inside the outline it has at its normal size and centred, so nothing around it moves. It is used there like
 any window (pointer, wheel, keys, menus) under a bar of the usual size; a press does not fill the view with it, and
-it is not resized by its rim. Its app is asked for no other size or scale, so from nearer it is as sharp as that one
+it is not resized by its rim (but see below). Its app is asked for no other size or scale, so from nearer it is as sharp as that one
 picture. Going to it fills the view with it again, with its border or without as it was: the dock, the search, the Alt
 overview, going back, `app.go`, an activation you asked for, its maximise key or a double click on its bar. "Put it back" gives it its normal size at
-its place. It is not kept over a restart. Full screen asked by the app (a video, `F11`) is the same
+its place. It is kept over a restart.
+**A look may resize it by its edges** (`[window] filled_resizes`, of those shipped Glass), as the Mac does: a drag on
+a side or a corner, of the one that fills a flat desktop or of one that lies, makes it an ordinary window of the size
+and place it is seen at, and goes on resizing it; `Ctrl+Z` takes the whole drag back. A press that does not move
+changes nothing. One that fills a view that leans (not a flat desktop) is left as it is. Full screen asked by the app (a video, `F11`) is the same
 without the bar. The time is a setting (Maximize time, 0.35 s; reduced motion: at once). The fit key (the app's
 shape between two edges), a middle click on the bar or `app.fit` changes only the view: as close as shows the whole
 app, its size and shape kept; the same again goes back. An app can ask for
@@ -603,6 +626,7 @@ A look is a file. The program names none: the shelf is what the folders hold. Sh
 | `offered = no` | not on the shelf; it keeps its key and can be asked for by name |
 | `colours = NAME` | the colours file it takes, `looks/colours/NAME.toml` |
 | `accent = NAME` | the accent it starts with (one of the eight), until you choose one |
+| `settings = NAME` | the file of its settings pages (see "Settings pages"; not shown by the desk yet) |
 
 The first four looks of the shelf are on the keys 1 to 4. The first that is offered is the one the desk starts on
 and goes back to. A person's choice (accent, day or night, glass, wallpaper, dock size) wins over the look's.
@@ -726,6 +750,37 @@ start = 80
 A name the program does not know is said and skipped. A wrong value breaks the file: it is said with its line, and
 the last good one stays.
 
+## Settings pages
+
+**Not shown by the desk yet**: there is no settings window so far. The files are read, and `build/desk --pages`
+prints what they come to in the look in use (with `--preset NAME`, in another).
+
+A settings window shows the one table of settings (`--list`) as the look would have it: which pages there are, the
+boxes on them and the rows in a box. The look names a file above its first section, `settings = glass`; without the
+line it is `plain`. The files are `looks/settings/NAME.toml`, or your own in `$XDG_CONFIG_HOME/omaplane/settings/`,
+with the lines of a bar's file: `base = NAME` lays one over another, one of yours named as a shipped file needs none,
+and they are taken up while the desk runs.
+
+| Section | Says |
+|---|---|
+| `[window]` | sizes in points, plain numbers: `wide tall side side_inset side_radius side_shade side_row side_pill side_sign side_gap search margin header box_radius box_shade box_gap row row_more row_gap line_inset size size_small size_title mark` (`../looks/settings/plain.toml` says what each is) |
+| `[signs]` | `name = x y x y ... \| x y ...`: lines in a box of 32 |
+| `[page.NAME]` | `title`, `sign`, `tint = "#rrggbb"`, `words` (more for the search), `group` (the column goes by it, with a gap between two) |
+| `[NAME.BOX]` | a box on that page: `title`, `note`, and every other line a row |
+
+**A row** is `ID = label | shown as | word | word`; all but the id may be left out.
+
+- `ID` is a setting's id (`dock.size`, `app.night`), `app.look` (the look), `group.NAME` (every setting of that
+  group that no row names; of two such rows the nearer group has a setting) or `page.NAME` (a link to a page).
+- Shown as `switch slider list radio dots pictures status`; not said, or a way the kind of setting cannot be shown
+  in: by its kind. `radio` and `pictures` are not drawn yet and show as the kind does.
+- The words are a choice's values in order, or a slider's two ends.
+
+What no box names is on a last page, "All settings", so a file can be short and cannot hide a setting. A row shows a
+setting: a file sets no value and names no action or command. An id there is none of is said and skipped; a wrong
+value or a broken line breaks the file, which is said with its line, and the last good one stays. A file may be
+64 KiB, with 32 pages, 32 boxes a page and 400 rows.
+
 ## Wallpaper
 
 The ground can show a wash of colour or a picture of your own in place of its one colour. It is fixed to the screen
@@ -754,8 +809,11 @@ they are a look's alone. Colours are `"#rrggbb"`.
 | --- | --- | --- |
 | `[window] bar` | 38 | the title bar's height, 28 to 48; the app's picture keeps its place and size |
 | `radius` | 0 | a window's corner; 0: the panel's |
-| `frame` | 16 | how thick a window's frame is drawn at its sides and below, 0 to 16. It is taken and resized by 16 px however thin it is drawn; the app's picture keeps its size and place. Where the square picture would stand out of the window's corner (the frame thinner than 0.29 of it), its two lower corners are rounded by what the frame leaves of that corner; with 0 the app's picture reaches the window's edge. Menus keep their corners |
+| `frame` | 16 | how thick a window's frame is drawn at its sides and below, 0 to 16. It is taken and resized by 16 px however thin it is drawn (unless the look says the grip, `grip_out` below); the app's picture keeps its size and place. Where the square picture would stand out of the window's corner (the frame thinner than 0.29 of it), its two lower corners are rounded by what the frame leaves of that corner; with 0 the app's picture reaches the window's edge. Menus keep their corners |
 | `ring` | 1 | 0: no outline round the window in use (its title bar tells which one it is); one pointed at from the dock or the map, or held over a group, is still outlined |
+| `grip_out`, `grip_in` | 0, 0 | how far outside and inside the edge that is seen (window, bar and drawn frame) a window is taken to be resized, 0 to 16 and 0 to 8. Both 0: the whole 16 px rim, as ever. Said, only that zone resizes: it reaches over the app's picture, which hears nothing of a press there, and what is left of the rim is not the window's, so a press there goes to what lies under it. The pointer's arrows and the press go by the same zone. Glass: 3 and 3, the Mac's |
+| `grip_corner` | 16 | how far along the edge from a corner that corner reaches, 4 to 32, where the grip is said |
+| `filled_resizes` | 0 | 1: a maximised window is resized by its edges too, and is then maximised no longer |
 | `[pointer] hands` | 1 | 0: the pointer stays the arrow on bars, keys, the dock and whatever is dragged, where it is a hand else. Text, resizing and an app's own pointer are as ever |
 | `[title_keys] left` | 0 | 1: the keys are on the left, and icon and title stand beside them |
 | `close`, `maximize`, `minimise`, `fit` | 1, 2, 3, 4 | each key's place, counted from the corner on the keys' side; 0: no such key (its action stays in the window's menu and the search) |
@@ -1231,6 +1289,8 @@ colours, and the tab with its glass pane, are a fourth: [`../kit/README.md`](../
 | `src/group_hands.blood` | groups in the program: the name field, keys, menus, going to one, the tray's face |
 | `src/plane.blood` | the apps and their slabs: places, pictures to the card, what the camera sees of them |
 | `src/hands.blood` | this view's pointer and keys on the apps: focus, clicks, move, resize |
+| `src/sizing.blood` | an edge dragged with `Alt` or `Shift` held: what size and place it asks |
+| `src/tiling.blood` | a window dragged to an edge of a flat desktop: where it goes, the pane, the old size back |
 | `src/dragging.blood` | a drag between two apps: where it points, its picture, the pointer's shape |
 | `src/sight.blood` | which apps the camera can see, and so which are asked to draw |
 | `src/sharp.blood` | the scale each app is asked to draw at, and when; where a picture lies texel for pixel |
