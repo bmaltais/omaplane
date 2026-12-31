@@ -220,12 +220,35 @@ The setting "Icons on the desktop" (`/`, then "icons"; or `--change app.desktop_
   the folders of installed apps. Until then it is an ordinary file: its own file name, a text file's picture, opened
   by the default program and its `Exec` never run. Asked again when it is started, not only when listed. A trusted one
   runs what its `Exec` says, under whatever name and icon it gives itself.
-- The right button has Open and, where there is `xdg-open`, Show in files. Nothing is deleted, renamed or moved.
-- A drag puts icons elsewhere on the grid. The places are kept in the desk's state folder (`desktop`), by name;
-  the person's files are only read.
+- The right button has Open, where there is `xdg-open` Show in files, Move to Trash, Get Info, Rename, Duplicate and
+  Copy; with several chosen the rows that make sense for several act on all of them. The ground's own menu has New Folder,
+  Get Info (of the folder) and, when files are on the
+  clipboard, Paste Item. See "What is done to the files" below.
+- A drag puts icons elsewhere on the grid. The places are kept in the desk's state folder (`desktop`), by name.
 - At most 200 are shown, and no more than the screen has cells for; a line says how many are not.
 - The folder is read in a thread of its own, and again when the kernel says it changed (inotify), which it does not
   for what another machine writes to a network drive. Off, and on a desktop that is not flat, nothing is read.
+
+#### What is done to the files
+
+Nothing is ever written over, and nothing is deleted.
+
+| what | how | keys, while the desktop has them |
+|---|---|---|
+| Move to Trash | the home's freedesktop trash (`$XDG_DATA_HOME/Trash`). A file on another drive cannot go there: nothing happens and a notice says why | `Delete`, `Ctrl+Delete` |
+| Rename | in place, the name before its ending chosen; `Enter` or a press elsewhere keeps, `Esc` leaves. Also a click on the name of the chosen icon. Refused: an empty name, `/`, `.`, `..`, a leading dot, more than 255 bytes, a name in use. A trusted `.desktop` file is not renamed: it shows the name it gives itself | `Enter` |
+| New Folder | "untitled folder", "untitled folder 2", its name open for typing | `Ctrl+Shift+N` |
+| Duplicate | "x copy", "x copy 2", beside the loop | `Ctrl+D` |
+| Copy, Paste | `x-special/gnome-copied-files` and `text/uri-list`, as file managers do. A list cut there is pasted as copies | `Ctrl+C`, `Ctrl+V` |
+| Get Info | a card: kind, size (`du`, a link not followed), where, made, changed. `Esc` or a press beside it closes it | `Ctrl+I` |
+| Undo, Redo | with everything else (`Ctrl+Z`): back out of the trash or to the old name; a new folder or a copy goes to the trash | `Ctrl+Z`, `Ctrl+Shift+Z` |
+
+A move is one `renameat2` with `RENAME_NOREPLACE`, so it fails where the name is taken. A copy is made by `cp -a`
+in a hidden folder (`.omaplane-copy-*`) and takes its name only when all of it is there; one that fails is cleared
+away. A desk that ends during a copy leaves that hidden folder behind. Links are moved and copied as links. What
+cannot be taken back because a name is in use waits; anything else is forgotten with a notice, and a file that has
+since taken the name of the one that was renamed or made is left alone. A theme's file cannot name these actions
+(`desktop.file`).
 
 A look may say how their names are drawn, under `[desktop]`; without `name_ink` they stand on plates.
 
