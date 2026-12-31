@@ -149,7 +149,40 @@ const THING_LINGER: u64 = 3000000000
 const RETRY_PERIOD: u64 = 2000000000
 
 /// The loop, with the thread that loads the front layer's icons beside it.
-fn live_front(mut p: Page, o: Opts, move films: Vec<Movie>) needs { DeskWatch, QuickFile, engine.ffi.Wallpaper, engine.ffi.Skins, engine.film.Pipes, engine.record.Tape, engine.record.Programs, engine.ffi.Takes, desk.ffi.H264, std.sys.Unix, std.sys.Net, engine.ffi.Things, outside.Pointer, std.tasks.Tasks, std.sys.Env, engine.ffi.Front, engine.ffi.Svg, engine.ffi.Shows, engine.ffi.Imports, desk.ffi.Proc, host.wire.Wire, host.wire.Server, engine.ffi.Gpu, outside.Win, engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.os.Libc, launch.Posix, console.player.Sockets, Zone } {
+/// The threads that only read (pictures, skins, icons, the desktop folder, Quick Look's three), and how long the
+/// desk's end waits for them, ms.
+const READERS: u32 = 7
+const READERS_MS: u32 = 500
+
+extern service Leave {
+    /// The process ends here, whatever its threads are at.
+    fn now(code: i32) = "_exit"
+}
+
+/// Whether all the readers have said on `over` that they ended, waiting a little for those still at it.
+fn readers_over(over: std.sync.Channel<u32>) -> bool needs { std.sys.Clock } {
+    let ended: u32 = 0
+    for _ in 0..READERS_MS / 5 {
+        while true {
+            match over.try_recv() {
+                .Ok(_) => { ended += 1 }
+                .Err(_) => { break }
+            }
+        }
+        if ended >= READERS { return true }
+        std.sys.Clock.sleep(std.time.millis(5))
+    }
+    false
+}
+
+/// Where the desk was asked to restart, the new one takes this one's place (and this does not return).
+fn Page.restart_now(mut p: Page) needs { desk.ffi.Proc, launch.Posix, std.sys.Stdio } {
+    if p.restarting.go == 0 { return }
+    p.restarting.replace(if p.restarting.go == 1 { p.plane.hosted.pid } else { 0 })
+    std.sys.Stdio.eprintln("desk: could not restart")
+}
+
+fn live_front(mut p: Page, o: Opts, move films: Vec<Movie>) needs { DeskWatch, QuickFile, Leave, engine.ffi.Wallpaper, engine.ffi.Skins, engine.film.Pipes, engine.record.Tape, engine.record.Programs, engine.ffi.Takes, desk.ffi.H264, std.sys.Unix, std.sys.Net, engine.ffi.Things, outside.Pointer, std.tasks.Tasks, std.sys.Env, engine.ffi.Front, engine.ffi.Svg, engine.ffi.Shows, engine.ffi.Imports, desk.ffi.Proc, host.wire.Wire, host.wire.Server, engine.ffi.Gpu, outside.Win, engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.os.Libc, launch.Posix, console.player.Sockets, Zone } {
     let jobs: std.sync.Channel<IconJob> = std.sync.Channel.new(0)
     let done: std.sync.Channel<Loaded> = std.sync.Channel.new(0)
     let voices: std.sync.Channel<Vec<Voiced>> = std.sync.Channel.new(0)
@@ -163,20 +196,44 @@ fn live_front(mut p: Page, o: Opts, move films: Vec<Movie>) needs { DeskWatch, Q
     let listed: std.sync.Channel<DeskListing> = std.sync.Channel.new(0)
     let peeks: std.sync.Channel<QuickJob> = std.sync.Channel.new(0)
     let looks_at: std.sync.Channel<QuickRead> = std.sync.Channel.new(0)
+    let over: std.sync.Channel<u32> = std.sync.Channel.new(0)
+    // for the check of the desk's end only (tools/quicklook.sh): Quick Look's reader stays at a file of this name
+    let held: str = std.sys.Env.var("OMAPLANE_CHECK_HELD") ?? ""
     scope {
-        let pictures = fork { load_walls(walls, walled) }
-        let weaver = fork { load_skins(skins, skinned) }
+        let pictures = fork {
+            load_walls(walls, walled)
+            let _ = over.try_send(1)
+        }
+        let weaver = fork {
+            load_skins(skins, skinned)
+            let _ = over.try_send(1)
+        }
         let env: Vec<str> = []
         for v in std.sys.Env.vars() { env.push("${v.0}=${v.1}") }
         let writer = fork { engine.record.writer(orders, notes, env) }
         let found = launch.settings_from(std.sys.Env.vars())
-        let loader = fork { load_icons(jobs, done, found.home.clone(), found.data_dirs.clone(), found.icon_theme.clone()) }
+        let loader = fork {
+            load_icons(jobs, done, found.home.clone(), found.data_dirs.clone(), found.icon_theme.clone())
+            let _ = over.try_send(1)
+        }
         let config: str = std.sys.Env.var("XDG_CONFIG_HOME") ?? ""
         if config.is_empty() { config = "${found.home}/.config" }
-        let lister = fork { read_desktops(looked, listed, found.home.clone(), config, found.locales.clone(), found.path.clone(), launch.app_dirs(found.data_dirs.view_of())) }
-        let peek_a = fork { read_quick(peeks, looks_at) }
-        let peek_b = fork { read_quick(peeks, looks_at) }
-        let peek_c = fork { read_quick(peeks, looks_at) }
+        let lister = fork {
+            read_desktops(looked, listed, found.home.clone(), config, found.locales.clone(), found.path.clone(), launch.app_dirs(found.data_dirs.view_of()))
+            let _ = over.try_send(1)
+        }
+        let peek_a = fork {
+            read_quick(peeks, looks_at, held.clone())
+            let _ = over.try_send(1)
+        }
+        let peek_b = fork {
+            read_quick(peeks, looks_at, held.clone())
+            let _ = over.try_send(1)
+        }
+        let peek_c = fork {
+            read_quick(peeks, looks_at, held.clone())
+            let _ = over.try_send(1)
+        }
         let server = console.sound.server()
         let player = fork { play_sounds(voices, server) }
         try { live(mut p, o, move films, jobs, done, voices, orders, notes, walls, walled, skins, skinned, looked, listed, peeks, looks_at)? } catch { std.sys.IoError { .. } => { std.sys.Stdio.eprintln("desk: the window's loop ended on an input or output error") } }
@@ -187,7 +244,16 @@ fn live_front(mut p: Page, o: Opts, move films: Vec<Movie>) needs { DeskWatch, Q
         std.sync.Channel.close(skins)
         std.sync.Channel.close(looked)
         std.sync.Channel.close(peeks)
+        // what writes is waited for, however long it takes
         writer.join_ok()
+        player.join_ok()
+        // all that is kept has been written by now. A thread that only reads may hang on a drive that does not
+        // answer, and the end of this scope would wait for it: the desk ends, or restarts, without it.
+        if !readers_over(over) {
+            std.sys.Stdio.eprintln("desk: a file is still being read; it is not waited for")
+            p.restart_now()
+            Leave.now(0)
+        }
         pictures.join_ok()
         weaver.join_ok()
         loader.join_ok()
@@ -195,7 +261,6 @@ fn live_front(mut p: Page, o: Opts, move films: Vec<Movie>) needs { DeskWatch, Q
         peek_a.join_ok()
         peek_b.join_ok()
         peek_c.join_ok()
-        player.join_ok()
     }
     std.sync.Channel.release(move jobs)
     std.sync.Channel.release(move done)
@@ -210,12 +275,13 @@ fn live_front(mut p: Page, o: Opts, move films: Vec<Movie>) needs { DeskWatch, Q
     std.sync.Channel.release(move listed)
     std.sync.Channel.release(move peeks)
     std.sync.Channel.release(move looks_at)
+    std.sync.Channel.release(move over)
 }
 
 /// While a script is played live the loop comes round this soon for what is due, ms.
 const LIVE_WAIT: i32 = 4
 
-fn live(mut p: Page, o: Opts, move films: Vec<Movie>, jobs: std.sync.Channel<IconJob>, done: std.sync.Channel<Loaded>, voices: std.sync.Channel<Vec<Voiced>>, orders: std.sync.Channel<engine.record.Order>, notes: std.sync.Channel<engine.record.Note>, walls: std.sync.Channel<WallJob>, walled: std.sync.Channel<Walled>, skins: std.sync.Channel<SkinJob>, skinned: std.sync.Channel<Skinned>, looked: std.sync.Channel<i32>, listed: std.sync.Channel<DeskListing>, peeks: std.sync.Channel<QuickJob>, looks_at: std.sync.Channel<QuickRead>) needs { DeskWatch, QuickFile, engine.ffi.Wallpaper, engine.ffi.Skins, engine.film.Pipes, engine.ffi.Takes, desk.ffi.H264, std.sys.Unix, std.sys.Net, engine.ffi.Things, outside.Pointer, std.sys.Env, engine.ffi.Front, engine.ffi.Shows, engine.ffi.Imports, desk.ffi.Proc, host.wire.Wire, host.wire.Server, engine.ffi.Gpu, outside.Win, engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.os.Libc, launch.Posix, console.player.Sockets, Zone } fails { std.sys.IoError } {
+fn live(mut p: Page, o: Opts, move films: Vec<Movie>, jobs: std.sync.Channel<IconJob>, done: std.sync.Channel<Loaded>, voices: std.sync.Channel<Vec<Voiced>>, orders: std.sync.Channel<engine.record.Order>, notes: std.sync.Channel<engine.record.Note>, walls: std.sync.Channel<WallJob>, walled: std.sync.Channel<Walled>, skins: std.sync.Channel<SkinJob>, skinned: std.sync.Channel<Skinned>, looked: std.sync.Channel<i32>, listed: std.sync.Channel<DeskListing>, peeks: std.sync.Channel<QuickJob>, looks_at: std.sync.Channel<QuickRead>) needs { DeskWatch, QuickFile, Leave, engine.ffi.Wallpaper, engine.ffi.Skins, engine.film.Pipes, engine.ffi.Takes, desk.ffi.H264, std.sys.Unix, std.sys.Net, engine.ffi.Things, outside.Pointer, std.sys.Env, engine.ffi.Front, engine.ffi.Shows, engine.ffi.Imports, desk.ffi.Proc, host.wire.Wire, host.wire.Server, engine.ffi.Gpu, outside.Win, engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe, std.sys.Stdio, std.sys.Fs, std.sys.Clock, std.os.Libc, launch.Posix, console.player.Sockets, Zone } fails { std.sys.IoError } {
     let win = outside.Win.open(p.v.w, p.v.h)
     if win == 0 {
         std.sys.Stdio.eprintln("no Wayland compositor")

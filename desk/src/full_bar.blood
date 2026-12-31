@@ -1,0 +1,158 @@
+/// A bar over the whole width of the bottom edge: the dock's component (dock_row.blood) where its file says `full`
+/// and `tall`. Its apps are the dock's keys, in a row that is one piece among the others; the others are those of
+/// the bar of the top edge (bars_view.blood). Which piece stands where, at the start, in the middle or at the end,
+/// is the file's and the person's (`at`). Nothing of any look is here.
+namespace desk.app
+
+/// How high the bar over the whole width is; 0: there is none here.
+fn Page.full_tall(p: Page) -> f32 { if p.dock_on() { p.v.dock.style.tall } else { 0.0 } }
+
+/// How much of view `v` it takes for good, over which what else is at the bottom stands: 0 when it comes only at
+/// the edge or was put away.
+fn Page.full_depth(p: Page, v: Viewer) -> f32 {
+    if v.hud.off || v.board || p.settings.dock is .None || p.film_hides(desk.hud.DOCK) || p.hud_value(desk.hud.DOCK, desk.hud.SHOW) != desk.hud.ALWAYS || v.hud.trays[desk.hud.DOCK].pin == .Hidden { return 0.0 }
+    v.dock.style.tall
+}
+
+/// What a pane one of its keys opens hangs from: over those keys, with no height of its own.
+fn Page.over_anchor(p: Page, i: u64) -> engine.geom.Rect {
+    let w = p.v.w.to_f32()
+    let left = w
+    let right: f32 = 0.0
+    let around = kit.bars.Around.of(p.look, w, p.v.h.to_f32())
+    let drop: f32 = 0.0
+    if p.settings.dock is .Some(b) { drop = bar_number(b, "drop", around, (0.0, 512.0), 0.0) }
+    for k in 0..std.num.min(p.v.dock.pieces.len(), p.v.dock.piece_spots.len()) {
+        if !hangs_under(p.v.dock.pieces[k].pane, i) { continue }
+        left = std.f32.min(left, p.v.dock.piece_spots[k].ink.x)
+        right = std.f32.max(right, p.v.dock.piece_spots[k].ink.x + p.v.dock.piece_spots[k].ink.w)
+    }
+    if right <= left {
+        left = w - 40.0
+        right = left + 20.0
+    }
+    engine.geom.rect(left, p.v.h.to_f32() - p.v.dock.style.tall - drop, right - left, 0.0)
+}
+
+/// Takes in what its pieces say now: its page is old only when that is something else.
+fn Page.full_gather(mut p: Page) {
+    if p.full_tall() <= 0.0 {
+        if !p.v.dock.pieces.is_empty() {
+            p.v.dock.pieces.clear()
+            p.v.dock.piece_spots.clear()
+            p.v.dock.piece_slots.clear()
+            p.v.dock.apps_piece = .None
+            p.v.hud.clock.wanted = false
+            p.v.hud.trays[desk.hud.DOCK].old = true
+        }
+        return
+    }
+    let .Some(b) = p.settings.dock else { return }
+    let around = kit.bars.Around.of(p.look, p.v.w.to_f32(), p.v.h.to_f32())
+    let keys: Vec<BarKey> = []
+    let apps: Option<u64> = .None
+    let timed = false
+    for piece in b.pieces {
+        if piece.kind == .Apps && apps is .None {
+            apps = .Some(keys.len())
+            // its `gap` is that between two keys, not before the row
+            keys.push(BarKey { name: piece.name.clone(), at: std.num.min(set_number(b, piece, "at", desk.editor.DOCK, p.settings.dock_person(), around, 0.0).to_u32(), 2u32), gap: 0.0 })
+        }
+        if piece.kind != .Words && piece.kind != .Key && piece.kind != .Space { continue }
+        let say: str = piece.text("say") ?? ""
+        let under: str = piece.text("under") ?? ""
+        if say.contains("{time") || say.contains("{day}") || under.contains("{time") || under.contains("{day}") { timed = true }
+        if p.bar_piece(b, piece, around, desk.editor.DOCK, p.settings.dock_person()) is .Some(k) { keys.push(k) }
+    }
+    if keys != p.v.dock.pieces || apps != p.v.dock.apps_piece {
+        // measured again when the page is built
+        p.v.dock.piece_slots.clear()
+        p.v.dock.pieces = move keys
+        p.v.dock.apps_piece = apps
+        p.v.hud.trays[desk.hud.DOCK].old = true
+        p.v.hud.trays[desk.hud.DOCK].moved = true
+    }
+    // the clock then wakes at each turn of the minute
+    if timed && p.v.hud.trays[desk.hud.DOCK].shown { p.v.hud.clock.wanted = true }
+}
+
+/// Measures the pieces' words when the pieces or the look have changed since, and lays the bar by them.
+fn Page.full_measure(mut p: Page) needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+    if p.v.dock.piece_slots.len() == p.v.dock.pieces.len() && p.v.dock.measured == p.restyled { return }
+    let pieces = p.v.dock.pieces.clone()
+    p.v.dock.piece_slots = p.bar_slots(pieces.view_of())
+    p.v.dock.measured = p.restyled
+    let room = p.v.dock.room
+    p.row_mind(room)
+}
+
+/// The bar in `at` with `count` apps, the first `kept` of them kept: the apps' keys as the dock has them, and where
+/// each piece lies. Apps too many for what the others leave get smaller, as in a dock.
+fn Page.full_layout(p: Page, at: engine.geom.Rect, count: u64, kept: u64) -> (desk.dock.Layout, Vec<kit.bars.Spot>) {
+    let style = p.dock_style()
+    let slots = p.v.dock.piece_slots.clone()
+    // not measured yet: words have no width until the page is built (`full_measure`)
+    if slots.len() != p.v.dock.pieces.len() {
+        slots.clear()
+        for k in p.v.dock.pieces { slots.push(kit.bars.Slot { at: k.at, wide: k.wide, gap: k.gap }) }
+    }
+    let apps = p.v.dock.apps_piece
+    let side_of: u32 = if apps is .Some(a) { slots[a].at } else { 0u32 }
+    let taken: [f32; 3] = [0.0, 0.0, 0.0]
+    for k in 0..slots.len() {
+        if apps == .Some(k) { continue }
+        let n = std.num.min(slots[k].at, 2u32).to_u64()
+        taken[n] += slots[k].wide + slots[k].gap
+    }
+    // a row in the middle stays in the screen's middle: the wider end is left free on both sides
+    let free = if side_of == 1 { at.w - 2.0 * std.f32.max(taken[0], taken[2]) - taken[1] } else { at.w - taken[0] - taken[1] - taken[2] }
+    // half of what is between two keys is round the row, so that a key's place is its own width and the gap
+    let row_style = kit.dock.Style { padding: std.f32.floor(style.gap * 0.5), seam: 0.0, ..style }
+    let row = desk.dock.layout_split(std.f32.max(free - 2.0 * style.padding, 0.0), count, kept, 0, row_style)
+    if apps is .Some(a) { slots[a].wide = if row.keys.is_empty() { 0.0 } else { row.panel.w } }
+    let spots = kit.bars.row(at.w, at.h, style.padding, style.padding, 0.0, slots.view_of())
+    for s in mut spots {
+        s.ink = engine.geom.rect(at.x + s.ink.x, at.y + s.ink.y, s.ink.w, s.ink.h)
+        s.hit = engine.geom.rect(at.x + s.hit.x, at.y + s.hit.y, s.hit.w, s.hit.h)
+    }
+    let x = if apps is .Some(a) { spots[a].ink.x } else { at.x }
+    let side = if row.keys.is_empty() { style.key() } else { row.keys[0].w }
+    let layout = row.at(x, at.y + std.f32.floor((at.h - side) * 0.5) - row_style.padding)
+    layout.panel = at
+    layout.seam = .None
+    (layout, spots)
+}
+
+/// The pieces of the bar as parts of the dock's page, on its pane, and the line along its top.
+fn Page.full_parts(mut p: Page, panel: engine.geom.Rect, spots: [kit.bars.Spot]) -> Vec<desk.scene.Part> needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+    let pieces = p.v.dock.pieces.clone()
+    let out = p.bar_parts(pieces.view_of(), spots, panel.cy(), 1)
+    if p.dock_style().line { out.push(desk.scene.Part { item: 1, ..desk.scene.part(desk.scene.BAR_PIECE, "", engine.geom.rect(panel.x, panel.y, panel.w, 1.0), 1) }) }
+    out
+}
+
+/// The piece at `x y` of the window; the apps' row is no piece to be pressed, its keys are.
+fn Page.full_hit(p: Page, x: f32, y: f32) -> Option<u64> {
+    if p.full_tall() <= 0.0 || !p.dock_covers(x, y) { return .None }
+    let dy = p.dock_dy()
+    for k in 0..std.num.min(p.v.dock.pieces.len(), p.v.dock.piece_spots.len()) {
+        if p.v.dock.apps_piece != .Some(k) && p.v.dock.piece_spots[k].hit.has(x, y - dy) { return .Some(k) }
+    }
+    .None
+}
+
+/// A button down on the bar beside the apps' keys: on a piece it is that piece's once let go there; beside them all
+/// it closes what is open.
+fn Page.full_down(mut p: Page, button: u32) needs { host.wire.Wire, host.wire.Server } {
+    if p.full_hit(p.v.at[0], p.v.at[1]) is .Some(k) { p.v.dock.piece_down = .Some((k, button)) } else if p.v.hud.open is .Some(_) { p.fold_now() }
+}
+
+/// A button let go on the piece it went down on.
+fn Page.full_press(mut p: Page, k: u64, button: u32) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    let key = p.v.dock.pieces[k].clone()
+    if button == outside.LEFT_BUTTON {
+        p.key_press(key)
+    } else if button == outside.RIGHT_BUTTON {
+        p.bar_do(key.right)
+    }
+}

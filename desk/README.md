@@ -290,13 +290,20 @@ the app that opens it, as Open With does. While a name is being typed, `Space` i
 | anything else, sound and film too | its icon, name, kind, size and date |
 
 The file is only read, by three threads of its own, so that one on a drive that hangs holds neither the desk nor the
-other two. A pipe or a device is not opened. Nothing in a file is run or followed. Checked by `tools/quicklook.sh`.
+other two; nor does it hold up the desk's end or a restart, which wait half a second for the threads that only read,
+once all that is kept is written, and then go without them. A pipe or a device is not opened. Nothing in a file is run or followed. Checked by `tools/quicklook.sh`.
 
 A look's `[desk]` sizes it: `quick_ms`; `quick_share` and `quick_tall` (the most of the screen's width and of the
 height the bars leave, %); `quick_least_w`, `quick_least_h`, `quick_inset` (round a picture); `quick_wide`,
 `quick_text_high` (0: as its lines), `quick_text_size`, `quick_line` (a text); `quick_card_wide`, `_high`, `_icon`,
 `_icon_x`, `_text`, `_name` (a folder, a file not shown). It grows out of its icon slowing down, and goes back with a
 soft start and end.
+
+A look can also make it the Mac's, as Glass does: `quick_plate` (the window is one grey plate, this share of the grey
+over the wallpaper's colour, with a small grey close key, and no name in the bar over a folder's or unknown file's
+card) with `quick_plate_day` and `quick_plate_night` (the grey's level); `quick_corner`; `quick_fixed = 1` (a text
+in fixed-width letters, long lines wrapped, in a field); `quick_page_wide = 1` (a landscape PDF page as wide as the
+window may be, not only as long as it may be high).
 
 ### Show the desktop
 
@@ -840,8 +847,8 @@ A look is a file. The program names none: the shelf is what the folders hold. Sh
 | `accent = NAME` | the accent it starts with (one of the eight), until you choose one |
 | `settings = NAME` | the file of its settings pages (see "Settings pages") |
 
-Skylight is a Windows-like one: a flat desktop, icons from the top left, rectangular window keys at the right. It
-takes Glass's dock until it has a bar of its own. It is written in the first of `Segoe UI Variable Text`,
+Skylight is a Windows-like one: a flat desktop, icons from the top left, rectangular window keys at the right. Its
+bar is a taskbar over the whole bottom edge ("A bar over the whole width"). It is written in the first of `Segoe UI Variable Text`,
 `Segoe UI` and `Selawik` that is to be had; Selawik is always (`looks/fonts/selawik`, SIL OFL, unchanged): the desk
 reads the fonts beside its looks for itself, and installs none.
 
@@ -950,6 +957,8 @@ A setting: `title`, and either `from`, `to`, `start` (plain numbers), or `kind =
 the search finds it by) may be said. Its name is small letters, digits and `_`, and not `show`, `place`, `stays` or
 `order`, which every bar has, nor `icon`.
 
+A dock that says `full` is a bar over the whole width (below).
+
 **What the dock takes from its file** today: of `[bar]`, `title words place show stays order padding margin radius
 room` (see "Room for bars");
 of its `apps` piece, `icon plate tile dot gap split squeeze label label_gap label_solid label_tail label_fade count
@@ -969,7 +978,8 @@ breaks the file: it is said with its line. The keys of the dock and the rest of 
 setting. `--back dock.size` (or "Put back" in the settings window) takes the line out.
 
 **To change the dock**, write the lines that differ into a file of your own named as the shipped one:
-`$XDG_CONFIG_HOME/omaplane/bars/glass-dock.toml` for Glass, `bars/dock.toml` for the other shipped looks. It is
+`$XDG_CONFIG_HOME/omaplane/bars/glass-dock.toml` for Glass, `bars/skylight-dock.toml` for Skylight,
+`bars/dock.toml` for the other shipped looks. It is
 taken up while the desk runs. For example:
 
 ```toml
@@ -1038,6 +1048,30 @@ apps no keys of its own.
 The person's settings are `top.show` (`Never` gives the clock and sound tabs back), `clock.hours` and
 `clock.seconds`; `clock.show = Never` and `audio.show = Never` leave their keys out. Where a tab would lie
 (`clock.place`, `audio.order` ...) does not count while the bar has the key, and the lines are kept.
+
+### A bar over the whole width
+
+A dock whose `[bar]` says `full = yes` is a bar over the whole width of the screen's bottom edge, `tall` high
+(16 to 128). Its `apps` piece is still the dock, with what a press, the right button and a drag do; beside it stand
+pieces as in the bar along the top (`words`, `key`, `space`). `../looks/bars/skylight-dock.toml` is one, the bar of the look
+`Skylight`.
+
+- Every piece and the apps' row take `at`: `start`, `middle` or `end`, a formula, so a setting of the file may
+  say it (`[set.align]` with `choices = Left | Middle`, and `at = align`; the person's `dock.align` wins). The
+  middle is the middle of the screen. The apps' row stands among the pieces in the order written.
+- `[bar]`: `room = yes` has filled and tiled windows end at its top edge; `line = yes` draws a line of 1 px along
+  that edge; `drop` is how far over the bar the pane a key opens (`open month`, `open sound`) hangs. It has no
+  `margin` and throws no shadow. It stands at the bottom wherever `dock.place` has put a dock, is not carried, and
+  `dock.show` hides it as a dock.
+- Of `apps`: `button` (a key's side; `gap` is what is between two), `icon`, and the running mark, a short line at
+  the key's foot: `mark_wide`, `mark_wide_active` (under the app in use, in the accent), `mark_high`; `mark_plate`
+  is the corner of a flat plate under the pointed key and the one in use (0: none). A minimised window stays in its
+  app's key.
+- `words` with `under` says a second line, both ending at the same place. A `key` or `words` acts when the button is
+  let go on it, by `click` and `right`; `menu` is not opened there.
+- A right click beside all of them opens the bar's menu (`menu` of `apps`) over it.
+
+`tools/taskbar.sh` tries it.
 
 ### A pane of tiles: the Control Centre
 
@@ -1463,7 +1497,10 @@ pointer is in the ink too. A gauge's `glass` is its cover, not a surface. Not by
 one unlike it: a dock is clear, a menu nearly milk), saturation, rim, bend (`bend` px at the edge; with `bend_reach` above 0 it dies away inward, a third every `bend_reach` px), bright line and its width (`line_wide`, px), a blur that is less near the edge (`blur_edge` px there, growing to `blur` `edge_reach` px in; 0: the same all over), glow, shade, the word
 inks, `day_fill` and `night_fill` (the share of ink of a key, row or hollow on the pane, since no glass or raised
 plastic lies on glass) and `shadow` (the pane's shadow, a multiple of the look's), each explained in
-`glass-pane.toml`. Your own file of a name goes over the shipped one, and so does a section of that name in a look
+`glass-pane.toml`. A glass may also give the panels of components (Control Centre, Notification Center and the
+like; not menus or banners) a shade of their own in place of that shadow: `cast_ink` (the share of black; 0: none),
+`cast_soft` (how softly it fades, a Gaussian in px), `cast_out` (how far past what it lies under half of it is) and
+`cast_plates = 1` (under each card or tile, those that line up as one, instead of under the whole panel). Your own file of a name goes over the shipped one, and so does a section of that name in a look
 (`[glass-menu]`). The corners of a pane are the look's `[panel]` and `[floating]` `radius`. All panes of a screen
 share one blurred picture of what is behind them, made again only when that changes: it is as blurred and bent as
 the strongest glass among them asks. It is not the gauges' `glass` cover above, whose numbers are a look's

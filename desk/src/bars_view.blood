@@ -16,6 +16,8 @@ struct BarKey {
     at: u32
     /// "": it shows a sign.
     words: str = ""
+    /// A second line under them, both ending at the same place.
+    under: str = ""
     size: f32 = 13.0
     weight: u32 = 400
     gap: f32 = 0.0
@@ -95,10 +97,17 @@ fn Page.bar_reserved(p: Page, v: Viewer) -> f32 {
 /// opens Notification Center, so that the clock has no tab beside a bar that says the time.
 fn hangs_under(pane: Option<u64>, i: u64) -> bool { pane == .Some(i) || (i == desk.hud.CLOCK && pane == .Some(desk.hud.NOTICES)) }
 
-fn Page.bar_has(p: Page, i: u64) -> bool { p.bar_on(p.v) && p.v.hud.bar.keys.any({ k => hangs_under(k.pane, i) }) }
+fn Page.bar_has(p: Page, i: u64) -> bool { p.top_has(i) || p.v.dock.pieces.any({ k => hangs_under(k.pane, i) }) }
+
+fn Page.top_has(p: Page, i: u64) -> bool { p.bar_on(p.v) && p.v.hud.bar.keys.any({ k => hangs_under(k.pane, i) }) }
 
 /// The place its pane is opened as: left edges in line at the start, right edges at the end.
 fn Page.bar_side(p: Page, i: u64) -> u32 {
+    if !p.top_has(i) {
+        for k in p.v.dock.pieces {
+            if hangs_under(k.pane, i) { return if k.at == 0 { desk.hud.BOTTOM_LEFT } else if k.at == 1 { desk.hud.BOTTOM } else { desk.hud.BOTTOM_RIGHT } }
+        }
+    }
     for k in p.v.hud.bar.keys {
         if hangs_under(k.pane, i) { return if k.at == 0 { desk.hud.TOP_LEFT } else if k.at == 1 { desk.hud.TOP } else { desk.hud.TOP_RIGHT } }
     }
@@ -110,6 +119,7 @@ fn Page.bar_anchor(p: Page, i: u64) -> engine.geom.Rect {
     // the tiles lie by their file, not under their key
     if i == desk.hud.CONTROL { return p.control_rect() }
     if i == desk.hud.NOTICES { return p.notice_rect() }
+    if !p.top_has(i) && p.bar_has(i) { return p.over_anchor(i) }
     let bar = p.v.hud.bar
     let left: f32 = p.v.w.to_f32()
     let right: f32 = 0.0
@@ -131,12 +141,22 @@ fn Page.bar_lays_out(p: Page, list: [desk.hud.Component]) -> Vec<Option<engine.g
     let w = p.v.w.to_f32()
     let h = p.v.h.to_f32()
     let top = p.bar_depth(p.v)
-    let at = desk.hud.layout(w, h - top, list)
+    // a bar over the whole width is laid by itself: the others have what it leaves
+    let full = p.full_tall()
+    let rest: Vec<desk.hud.Component> = []
+    for i in 0..list.len() {
+        let one = list[i].clone()
+        if full > 0.0 && i == desk.hud.DOCK { one.when = desk.hud.NEVER }
+        rest.push(move one)
+    }
+    let at = desk.hud.layout(w, h - top - p.full_depth(p.v), rest.view_of())
     for i in 0..at.len() {
         if top > 0.0 && at[i] is .Some(r) { at[i] = .Some(engine.geom.rect(r.x, r.y + top, r.w, r.h)) }
         if list[i].when == desk.hud.NEVER { continue }
         if i == desk.hud.TOP_BAR {
             at[i] = .Some(engine.geom.rect(0.0, 0.0, w, p.v.hud.bar.tall))
+        } else if full > 0.0 && i == desk.hud.DOCK {
+            at[i] = .Some(engine.geom.rect(0.0, h - full, w, full))
         } else if p.bar_has(i) {
             at[i] = .Some(p.bar_anchor(i))
         }
@@ -275,6 +295,11 @@ fn piece_number(b: kit.bars.Bar, piece: kit.bars.Piece, key: str, around: kit.ba
     try { b.kept(piece, key, desk.editor.TOP, Map.new(), around, (0.0, 1000.0), other)? } catch { kit.sets.Bad { .. } => other }
 }
 
+/// `piece_number` of a bar whose file may name what the person set of it (`theirs`, under its id `of`).
+fn set_number(b: kit.bars.Bar, piece: kit.bars.Piece, key: str, of: str, theirs: Map<str, f32>, around: kit.bars.Around, other: f32) -> f32 {
+    try { b.kept(piece, key, of, theirs, around, (0.0, 1000.0), other)? } catch { kit.sets.Bad { .. } => other }
+}
+
 fn unit(v: f32) -> u8 { std.f32.round(v).to_u32().to_u8() }
 
 /// A sign's lines through their points, as strokes.
@@ -286,11 +311,33 @@ fn bar_strokes(lines: [Vec<(f32, f32)>]) -> Vec<thing.kind.Stroke> {
     out
 }
 
-/// A piece of the file as it is now; none: it is not shown.
-fn Page.bar_piece(p: Page, b: kit.bars.Bar, piece: kit.bars.Piece, around: kit.bars.Around) -> Option<BarKey> {
-    if piece_number(b, piece, "shown", around, 1.0) == 0.0 { return .None }
-    let at = std.num.min(piece_number(b, piece, "at", around, 0.0).to_u32(), 2u32)
-    let gap = piece_number(b, piece, "gap", around, 0.0)
+/// What `say` comes to with its {readings}: the app in use, the day and the time as the clock says them, and a time
+/// by letters.
+fn Page.bar_said(p: Page, say: str) -> str {
+    let app = p.bar_app_name()
+    let day: str = p.v.hud.clock.day.clone()
+    let time: str = p.v.hud.clock.time.clone()
+    let local = p.v.hud.clock.local
+    kit.bars.said(say, { name =>
+        if name == "app.name" {
+            app.clone()
+        } else if name == "day" {
+            day.clone()
+        } else if name == "time" {
+            time.clone()
+        } else if name.starts_with("time:") && local is .Some(t) {
+            kit.bars.dated(t, name[5..name.len()])
+        } else {
+            ""
+        }
+    })
+}
+
+/// A piece of the file of the bar `of` (its id, and what the person set of it) as it is now; none: it is not shown.
+fn Page.bar_piece(p: Page, b: kit.bars.Bar, piece: kit.bars.Piece, around: kit.bars.Around, of: str, theirs: Map<str, f32>) -> Option<BarKey> {
+    if set_number(b, piece, "shown", of, theirs, around, 1.0) == 0.0 { return .None }
+    let at = std.num.min(set_number(b, piece, "at", of, theirs, around, 0.0).to_u32(), 2u32)
+    let gap = set_number(b, piece, "gap", of, theirs, around, 0.0)
     if piece.kind == .Space { return .Some(BarKey { name: piece.name.clone(), at, gap, wide: piece_number(b, piece, "wide", around, 0.0) }) }
     let click: str = piece.text("click") ?? ""
     let pane = bar_opens(click)
@@ -312,22 +359,8 @@ fn Page.bar_piece(p: Page, b: kit.bars.Bar, piece: kit.bars.Piece, around: kit.b
     let say: str = piece.text("say") ?? ""
     let sign: str = piece.text("sign") ?? ""
     if piece.kind == .Words {
-        let day: str = p.v.hud.clock.day.clone()
-        let time: str = p.v.hud.clock.time.clone()
-        let local = p.v.hud.clock.local
-        key.words = kit.bars.said(say, { name =>
-            if name == "app.name" {
-                app.clone()
-            } else if name == "day" {
-                day.clone()
-            } else if name == "time" {
-                time.clone()
-            } else if name.starts_with("time:") && local is .Some(t) {
-                kit.bars.dated(t, name[5..name.len()])
-            } else {
-                ""
-            }
-        })
+        key.words = p.bar_said(say)
+        key.under = p.bar_said(piece.text("under") ?? "")
         if key.words.trim().is_empty() { key.words = piece.text("else") ?? "" }
         if key.words.is_empty() { return .None }
     } else {
@@ -367,7 +400,7 @@ fn Page.bar_gather(mut p: Page) {
         if piece.kind != .Words && piece.kind != .Key && piece.kind != .Space { continue }
         let say: str = piece.text("say") ?? ""
         if say.contains("{time") || say.contains("{day}") { timed = true }
-        if p.bar_piece(b, piece, around) is .Some(k) { keys.push(k) }
+        if p.bar_piece(b, piece, around, desk.editor.TOP, Map.new()) is .Some(k) { keys.push(k) }
     }
     let menu: Option<u64> = if p.menu_open_now() { was.menu } else { .None }
     let chosen: Option<u64> = menu
@@ -464,17 +497,8 @@ fn TopBar.write(bar: TopBar, on: bool, mut globals: Vec<f32>) {
 
 fn Page.bar_build(mut p: Page, i: u64) needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
     let w = p.v.w.to_f32()
-    let slots: Vec<kit.bars.Slot> = []
-    for k in 0..p.v.hud.bar.keys.len() {
-        let key = p.v.hud.bar.keys[k].clone()
-        let wide = if key.words.is_empty() {
-            key.wide
-        } else {
-            let style = p.text.style(key.weight, false)
-            std.f32.round(p.text.run(style, key.words).width * key.size)
-        }
-        slots.push(kit.bars.Slot { at: key.at, wide, gap: key.gap })
-    }
+    let keys = p.v.hud.bar.keys.clone()
+    let slots = p.bar_slots(keys.view_of())
     // short of room, the titles go from the right; the first, the app's name, stays
     let spare: Vec<bool> = []
     let named = false
@@ -486,26 +510,8 @@ fn Page.bar_build(mut p: Page, i: u64) needs { engine.ffi.Hb, engine.ffi.Ft, eng
     let spots = kit.bars.fitted(w, p.v.hud.bar.tall, p.v.hud.bar.padding, p.v.hud.bar.padding_end, p.v.hud.bar.capsule_pad, slots.view_of(), spare.view_of())
     p.v.hud.bar.spots = spots.clone()
     let bar = p.v.hud.bar.clone()
-    let parts: Vec<desk.scene.Part> = []
-    for k in 0..p.v.hud.bar.keys.len() {
-        let key = p.v.hud.bar.keys[k]
-        let ink = spots[k].ink
-        if ink.h <= 0.0 { continue }
-        let cx = ink.x + 0.5 * ink.w
-        // words stand by their capitals; signs half a px above the middle, as the Mac's do
-        let cy = 0.5 * bar.tall
-        let high = cy - 0.5
-        if !key.words.is_empty() {
-            parts.push(desk.scene.Part { text: key.words.clone(), size: key.size, weight: key.weight, at: [ink.x, cy], ..desk.scene.part(desk.scene.BAR_PIECE, "", ink, 0) })
-        } else if key.speaker != 0 {
-            parts.push(desk.scene.Part { at: [cx, high], fixed: (key.speaker - 1).to_f32(), ..desk.scene.part(desk.scene.LOUD, "", ink, 0) })
-        } else if key.chip != 0 {
-            parts.push(desk.scene.Part { at: [cx, high], fixed: (key.chip - 1).to_f32(), ..desk.scene.part(desk.scene.PANEL, "", ink, 0) })
-        } else if !key.sign.is_empty() {
-            let box = engine.geom.rect(cx - 0.5 * key.icon, high - 0.5 * key.icon, key.icon, key.icon)
-            parts.push(desk.scene.Part { sign: key.sign.clone(), extra: key.stroke, ..desk.scene.part(desk.scene.BAR_PIECE, "", box, 0) })
-        }
-    }
+    // words stand by their capitals; signs half a px above the middle, as the Mac's do
+    let parts = p.bar_parts(keys.view_of(), spots.view_of(), 0.5 * bar.tall, 0)
     let flats: Vec<(engine.geom.Rect, f32, f32)> = []
     // brought down in full screen, a look may have it solid black, with white words, by day too
     let black = p.look.chrome.down_black && (p.v.of_plane.peeking || p.v.of_plane.peek > 0.0)
@@ -533,6 +539,53 @@ fn bar_chosen(keys: [BarKey], spots: [kit.bars.Spot], k: u64) -> engine.geom.Rec
         right = std.f32.max(right, spots[i].ink.x + spots[i].ink.w)
     }
     engine.geom.rect(left, spots[k].ink.y, right - left, spots[k].ink.h)
+}
+
+/// How wide each of `keys` is along its bar: words are measured.
+fn Page.bar_slots(mut p: Page, keys: [BarKey]) -> Vec<kit.bars.Slot> needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+    let slots: Vec<kit.bars.Slot> = []
+    for key in keys {
+        let wide = if key.words.is_empty() { key.wide } else { std.f32.max(p.words_wide(key.words, key.size, key.weight), p.words_wide(key.under, key.size, key.weight)) }
+        slots.push(kit.bars.Slot { at: key.at, wide, gap: key.gap })
+    }
+    slots
+}
+
+fn Page.words_wide(mut p: Page, words: str, size: f32, weight: u32) -> f32 needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+    let style = p.text.style(weight, false)
+    std.f32.round(p.text.run(style, words).width * size)
+}
+
+/// What draws `keys` where `spots` has them, along the middle `cy` of their bar, on the face `face`.
+fn Page.bar_parts(mut p: Page, keys: [BarKey], spots: [kit.bars.Spot], cy: f32, face: u32) -> Vec<desk.scene.Part> needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+    let parts: Vec<desk.scene.Part> = []
+    for k in 0..std.num.min(keys.len(), spots.len()) {
+        let key = keys[k].clone()
+        let ink = spots[k].ink
+        if ink.h <= 0.0 { continue }
+        let cx = ink.x + 0.5 * ink.w
+        let high = cy - 0.5
+        if !key.words.is_empty() && !key.under.is_empty() {
+            // two lines, 16 from one to the next, ending at the same place
+            for line in [(key.words.clone(), -8.0f32), (key.under.clone(), 8.0f32)] {
+                let text: str = line.0.clone()
+                let x = ink.x + ink.w - p.words_wide(text, key.size, key.weight)
+                let r = engine.geom.rect(x, cy + line.1 - 8.0, ink.x + ink.w - x, 16.0)
+                parts.push(desk.scene.Part { text, size: key.size, weight: key.weight, at: [x, cy + line.1], ..desk.scene.part(desk.scene.BAR_PIECE, "", r, face) })
+            }
+        } else if !key.words.is_empty() {
+            let r = engine.geom.rect(ink.x, cy - ink.h * 0.5, ink.w, ink.h)
+            parts.push(desk.scene.Part { text: key.words.clone(), size: key.size, weight: key.weight, at: [ink.x, cy], ..desk.scene.part(desk.scene.BAR_PIECE, "", r, face) })
+        } else if key.speaker != 0 {
+            parts.push(desk.scene.Part { at: [cx, high], fixed: (key.speaker - 1).to_f32(), ..desk.scene.part(desk.scene.LOUD, "", ink, face) })
+        } else if key.chip != 0 {
+            parts.push(desk.scene.Part { at: [cx, high], fixed: (key.chip - 1).to_f32(), ..desk.scene.part(desk.scene.PANEL, "", ink, face) })
+        } else if !key.sign.is_empty() {
+            let box = engine.geom.rect(cx - 0.5 * key.icon, high - 0.5 * key.icon, key.icon, key.icon)
+            parts.push(desk.scene.Part { sign: key.sign.clone(), extra: key.stroke, ..desk.scene.part(desk.scene.BAR_PIECE, "", box, face) })
+        }
+    }
+    parts
 }
 
 // ---- the hand ----
@@ -589,16 +642,23 @@ fn Page.bar_menu(mut p: Page, k: u64) needs { host.wire.Wire, host.wire.Server, 
 
 fn Page.bar_press(mut p: Page, k: u64) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc, engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
     let key = p.v.hud.bar.keys[k].clone()
+    let shut = key.pane is .Some(i) && p.v.hud.open == .Some(i)
+    if !shut && !key.menu.is_empty() {
+        if p.v.hud.open is .Some(_) && key.pane is .None { p.fold_now() }
+        p.bar_menu(k)
+    } else {
+        p.key_press(key)
+    }
+}
+
+/// A press on a piece of either bar: the pane it opens comes or goes, else what its line says is done.
+fn Page.key_press(mut p: Page, key: BarKey) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
     if key.pane is .Some(i) && p.v.hud.open == .Some(i) {
         p.fold_now()
         return
     }
     if p.v.hud.open is .Some(_) && key.pane is .None { p.fold_now() }
-    if !key.menu.is_empty() {
-        p.bar_menu(k)
-    } else {
-        p.bar_do(key.click)
-    }
+    p.bar_do(key.click)
 }
 
 /// An event of the window over the bar: true when it was the bar's. Nothing under it gets one.
