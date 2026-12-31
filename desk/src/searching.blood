@@ -220,6 +220,8 @@ fn Page.search_rows(mut p: Page, keep: Option<desk.find.What>) {
         desk.find.order(found, empty, p.v.front.back, p.plane.launchers[0].history, picked, p.plane.now())
     }
 
+    // (only rows found by letters are of settings and actions)
+    let signs = p.search_signs(empty)
     let entries: Vec<desk.scene.Entry> = []
     let rows: Vec<desk.find.What> = []
     let chosen: u64 = 0
@@ -227,7 +229,9 @@ fn Page.search_rows(mut p: Page, keep: Option<desk.find.What>) {
         let what = found[at].what
         let name: str = found[at].name.clone()
         if keep == .Some(what) { chosen = rows.len() }
-        entries.push(p.entry_row(what, name, open))
+        let row = p.entry_row(what, name, open)
+        p.sign_row(mut row, what, signs)
+        entries.push(move row)
         rows.push(what)
     }
     p.v.front.rows = rows
@@ -239,6 +243,67 @@ fn Page.search_rows(mut p: Page, keep: Option<desk.find.What>) {
         p.v.front.renew_results(move entries, chosen)
     }
     p.v.front.found_in = std.perf.now_ns() - t0
+}
+
+/// The look's settings pages, where its search takes signs from them (`[finds]`): the pages with their signs, and
+/// which page shows each of the desk's settings.
+struct Signs { pages: kit.pages.Pages = kit.pages.Pages {}, shown: Vec<desk.settings_page.ShownPage> = [] }
+
+fn Page.search_signs(p: Page, empty: bool) -> Signs {
+    if empty { return Signs {} }
+    let said: Vec<str> = []
+    let pages = desk.settings_page.pages(p.settings, mut said)
+    if pages.finds.is_empty() { return Signs {} }
+    let shown = desk.settings_page.shown(pages, p.settings, [], mut said)
+    Signs { pages, shown }
+}
+
+/// A row without a picture of its own that is a setting or an action gets the sign and colour of its settings
+/// page, else what the look's `[finds]` names for its kind: a page, or a sign.
+fn Page.sign_row(p: Page, mut row: desk.scene.Entry, what: desk.find.What, signs: Signs) {
+    if signs.pages.finds.is_empty() || !row.icon.is_empty() { return }
+    let page: str = ""
+    let sign: str = ""
+    let tint: Option<u32> = .None
+    match what {
+        .Open(_) | .App(_) => { return }
+        .Setting(i) => {
+            if i >= p.settings.table.rows.len() { return }
+            let id: str = p.settings.table.rows[i].id.clone()
+            // the first page that shows it; "All settings" is the last
+            for s in signs.shown {
+                for b in s.boxes {
+                    for r in b.rows {
+                        if sign.is_empty() && r.id == id && s.name != desk.settings_page.ALL {
+                            sign = s.sign.clone()
+                            tint = s.tint
+                        }
+                    }
+                }
+            }
+            if sign.is_empty() { page = signs.pages.find_for("setting") }
+        }
+        .Action(i) => {
+            // an app's own strokes stay
+            if !row.sign.is_empty() { return }
+            let name: str = p.actions[i].name.clone()
+            page = signs.pages.find_for(name)
+            if page.is_empty() { page = signs.pages.find_for(std.text.split(name, ".")[0].clone()) }
+            if page.is_empty() { page = signs.pages.find_for("action") }
+        }
+        .Look(_) => { page = signs.pages.find_for("look") }
+        .Wall(_) | .Picture => { page = signs.pages.find_for("wallpaper") }
+        .Device(_) => { page = signs.pages.find_for("device") }
+    }
+    if signs.pages.page(page) is .Some(at) {
+        sign = signs.pages.pages[at].sign.clone()
+        tint = signs.pages.pages[at].tint
+    } else if !page.is_empty() {
+        sign = page
+    }
+    let .Some(drawing) = signs.pages.sign(sign) else { return }
+    row.sign = desk.scene.strokes_of(drawing)
+    row.tint = (tint ?? signs.pages.find_tint) + 1
 }
 
 /// The outputs, then the inputs, as the search offers them: whether it is an input, its row's words, its server's
@@ -532,7 +597,8 @@ fn Page.front_done(mut p: Page) needs { host.wire.Wire, host.wire.Server, std.sy
         p.search_fill()
     } else if typed.is_some() {
         p.v.front.searched = std.perf.now_ns()
-        p.search_rows(.None)
+        let taken = std.mem.replace(mut p.v.front.taken, .None)
+        p.search_rows(taken)
     } else if p.v.front.seen_count != p.plane.space.objects.len() + p.plane.coming.len() || p.v.front.seen_last != p.plane.space.last_id {
         // an app came or went meanwhile
         let keep: Option<desk.find.What> = if p.v.front.chosen < p.v.front.rows.len() { .Some(p.v.front.rows[p.v.front.chosen]) } else { .None }
