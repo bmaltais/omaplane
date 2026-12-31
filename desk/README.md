@@ -169,10 +169,10 @@ when the look changes.
 
 **Tiling at the edges** (`src/tiling.blood`), as on a Mac. The setting "Tile at the edges" (`/`, then "tile"; or
 `--change app.tile=2`): As the look, Off, On; of those shipped Glass has it on. On a flat desktop, a window dragged by
-its bar (or a maximised one dragged away) until the pointer touches the left or right edge of the desk takes that
+its bar (or a maximised one dragged away) until the pointer touches the left or right edge of a screen takes that
 half of the screen, the top edge (the bar at the top with it) all of the screen, and within 64 px of a corner that
-quarter. A soft pane shows where, before it is let go of. Only the outer edges count: over an edge between two screens
-windows cross. A tiled window is an ordinary one; dragged away it has its old size again, the pointer as far along its
+quarter. A soft pane shows where, before it is let go of. At an edge between two screens it is let go of within 14 px
+of the edge, on the side it is to be tiled; dragged on, it crosses. A tiled window is an ordinary one; dragged away it has its old size again, the pointer as far along its
 bar as it was (not after a restart, and not once it has been moved or resized). Tiled windows stand the look's
 `tile_gap` off the edges and each other, and reach to the bottom of the screen, under a dock that shows there.
 
