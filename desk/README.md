@@ -950,7 +950,8 @@ A piece: `at` (`start`, `middle`, `end`), `gap` (the room before it, to its left
   the clock's or the sound's tab is not there then. The wheel over the sound's key is the output's volume.
 - `menu = Words > action | - | Words > action`: a menu the key opens (`-` starts a group). `menu = {app.menu}` is
   the menu of the app in use's window, and `else_menu` what it is with none in use. An app's own menus (File, Edit)
-  cannot be had.
+  cannot be had. `{a/b}` in a row's words is `a` while what the row switches (`fullscreen`, `view.desktop`, `night`,
+  `hud.arrange`) is off and `b` while it is on.
 
 The person's settings are `top.show` (`Never` gives the clock and sound tabs back), `clock.hours` and
 `clock.seconds`; `clock.show = Never` and `audio.show = Never` leave their keys out. Where a tab would lie
