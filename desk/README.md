@@ -1440,7 +1440,7 @@ and they are taken up while the desk runs.
 | `[row_signs]` | the sign before a row of the desktop's, an icon's and the bar's menus (and a window's, with `[menu_row] sign_windows`): `what = sign of [signs]`, `what` being the row's action, with its value where it has one (`desktop.file:trash`), and `under:` before that of a submenu's first row for its head. Drawn where the look's `[menu_row] sign_words` says where the words then start |
 | `[row_strip]` | actions a file's menu begins with as keys side by side, each its sign over its row's words: `what = place`, `what` as in `[row_signs]`. A row the menu does not have is left out; Left and Right go along the keys, Down and Up leave and reach them. Drawn where the look's `[menu_row] strip_high` says how high they are |
 | `[page.NAME]` | `title`, `sign`, `tint = "#rrggbb"`, `words` (more for the search), `group` (the column goes by it, with a gap between two), `order` (names of its boxes, those first), `under` (the page it is a part of: not in the column, led to by a row `page.NAME` there, its name after that page's; one that no row there leads to is in the column) |
-| `[cards]` | `ID = sign \| words`: with `card` in `[window]`, the sign of that row's card and the second line under its name (`ID` as a row has it, `page.NAME` too) |
+| `[cards]` | `ID = sign \| words`: the second line under that row's name (`ID` as a row has it, `page.NAME` too), and with `card` in `[window]` the sign of its card (it may be empty: none) |
 | `[NAME.BOX]` | a box on that page: `title`, `note`, `head`, and every other line a row. With `head` (lines split by `\|`) the first row is the page's own: its sign beside it and these words under it |
 
 **A head and cards** (Skylight's file). `head` over 0: the window has no title bar; a strip that high across it holds
@@ -1485,6 +1485,7 @@ The window also holds some of Omarchy's own settings, on pages that stand where 
 | Energy | Stay awake | `omarchy-toggle-idle status` | `omarchy-toggle-idle stay-awake` or `allow-idle` |
 | Default Apps (Glass: Desktop & Dock) | Default web browser | `omarchy-default-browser` | `omarchy-default-browser NAME` |
 | Software Update | versions, what waits, **Update now** | `omarchy-version`, `omarchy-update-available` | `omarchy-update`, in a terminal |
+| Software Update | Update channel: Stable, Release candidate, Edge, Dev | `omarchy-channel-current` | `omarchy-channel-set NAME`, in a terminal, after a question |
 
 A row is read when its page is opened (and only then: nothing is asked at rest, so a change made elsewhere shows
 the next time), is dim until it has answered, is read back after it is set, and says under itself why it did not
@@ -1498,13 +1499,22 @@ omaplane is closed, started again or killed, and its window comes back ("Shells 
 "Shells outlive the desk" off the terminal opens on the computer's own display instead, in a systemd scope of its own.
 A window an update ran in is not opened again after a restart of the computer.
 
+**Update channel:** a row says which channel `omarchy-channel-current` names (or "Unknown"), and one row for each of
+the four, the one in use ticked, has a line on what it is. Picking another asks first, in the look's question dialog,
+with Cancel chosen; Dev and leaving Dev say what more they do. **Switch** runs `omarchy-channel-set NAME` in the same
+kind of terminal as the update, where your password and Omarchy's own question about Dev are answered; one at a time.
+Its window too is not opened again after a restart. When the window is closed the channel is read anew: where it is
+not the one asked for, the row says so. Dev is told from the environment the session started with, so a switch to or
+from it shows only after a restart of the computer. The rows need `omarchy-channel-current`, the four also
+`omarchy-channel-set` and the terminal.
+
 `src/omarchy_list.blood` is the table and how each answer is read; `src/omarchy_run.blood` runs the commands and
 knows of no window, so another pane can ask a row for its value and set it.
 
 `OMAPLANE_SYSTEM=/a/folder` takes the commands from that folder only, `OMAPLANE_SYSTEM=0` has none of these rows.
 The hidden sessions (`tools/headless.sh`) start with `0`, so a test cannot reach the computer's own commands;
-`tools/system-pages.sh` checks the pages against made-up ones, and with `--outlives` that the update's terminal
-outlives the desk.
+`tools/system-pages.sh` checks the pages against made-up ones (the channel's switch too, in a made-up terminal and in
+a real window of a hidden session), and with `--outlives` that the update's terminal outlives the desk.
 
 ## Wi-Fi and Bluetooth
 
