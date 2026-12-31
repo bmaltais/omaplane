@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # A bar over the whole width of the bottom edge, as Skylight has it (looks/bars/skylight-dock.toml), by
 # a real pointer in one hidden session: where it and its pieces lie, in the middle and at the left, kept over a
-# restart; what a press on Start, on an app and on the clock does; an app's menu and the bar's own open over it; a
+# restart; what a press on Start, on an app and on the clock does; the month and the quick settings over it, and the
+# ways they close; an app's menu and the bar's own open over it; a
 # filled window ends on it; it hides by itself; and nothing is drawn at rest. About 80 s.
 #   tools/taskbar.sh [OUT]
 # shellcheck disable=SC2329,SC2016
@@ -25,6 +26,9 @@ app() { last dock | grep -o "\[$1:[0-9]*\*\? [0-9]*,[0-9]*\]" | grep -o '[0-9]*,
 press_on() { click $($1 "$2"); settle; }
 aside() { point "to 1200 400"; settle; }
 shot() { aside; grim "$dir/$1.png"; }
+# the month's spot $1, and its title
+spot() { last clock | grep -o "\[$1 [0-9]*,[0-9]*\]" | grep -o '[0-9]*,[0-9]*' | tr ',' ' '; }
+titled() { last clock | sed -n 's/.* month \[\([^]]*\)\].*/\1/p'; }
 
 part_bar() {
   local x y build_at
@@ -94,13 +98,49 @@ part_bar() {
   grep -q "Pin to taskbar" "$dir/menu.txt" || fail "the menu's words: $(cat "$dir/menu.txt")"
   wtype -s 100 -k Escape
   settle
-  # the clock opens the month over the bar
+  # the clock opens the month over the bar: a pane 336 wide, 12 from the right edge and over the bar
   press_on piece clock
-  await "the month" clock "shown true"
+  await "the month" clock "open true far 1.0 "
+  has "where the month lies" clock "pane 1572,610,336,410 "
+  settle
   grim "$dir/month.png"
   last clock >"$dir/month.txt"
+  rests "the open month"
+  local was
+  was=$(titled)
+  press_on spot after
+  [ "$(titled)" != "$was" ] || fail "the month does not turn: $(last clock)"
+  press_on spot today
+  [ "$(titled)" = "$was" ] || fail "its title does not go back to today's month: $(last clock)"
+  click 400 400
+  await "a press beside closes the month" clock "shown false"
+  settle
   press_on piece clock
-  await "the month goes" clock "shown false"
+  await "the month again" clock "open true far 1.0 "
+  wtype -s 100 -k Escape
+  await "Esc closes the month" clock "shown false"
+  settle
+  press_on piece clock
+  await "and again" clock "open true far 1.0 "
+  press_on piece clock
+  await "its key closes it" clock "shown false"
+  settle
+  # network and sound, one key: the quick settings, over the bar. No command of the computer runs here, so only
+  # what needs none is in it (tools/control.sh has the rest)
+  press_on piece quick
+  await "the quick settings" control "open true far 1.0 "
+  has "where they lie" control "panel 1548,852,360,168 "
+  settle
+  grim "$dir/quick.png"
+  rests "the open quick settings"
+  click 400 400
+  await "a press beside closes them" control "shown false"
+  settle
+  press_on piece quick
+  await "them again" control "open true far 1.0 "
+  wtype -s 100 -k Escape
+  await "Esc closes them" control "shown false"
+  settle
   # Start opens the search
   press_on piece start
   await "the search" search "rows"
