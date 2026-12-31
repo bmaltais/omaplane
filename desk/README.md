@@ -270,7 +270,7 @@ A look may say how their names are drawn, under `[desktop]`; without `name_ink` 
 The ground's menu is the look's to order, under `[desk]`: `ground_new_folder`, `ground_paste`, `ground_info`,
 `ground_wallpaper`, `ground_sort`, `ground_clean_up`, each a number that is the row's place (the tens part the groups;
 0 or unsaid: left out). What such a menu leaves out must be in a bar's menu, as Glass has it at the sign. In a bar's
-menu `{history}` stands for Undo and Redo, which a theme cannot name. A look's `[search] esc_clears = 1` makes `Esc`
+menu some rows are the desk's own ("Menus"), for what a theme cannot name. A look's `[search] esc_clears = 1` makes `Esc`
 empty the field first.
 
 ### Show the desktop
@@ -970,8 +970,27 @@ A piece: `at` (`start`, `middle`, `end`), `gap` (the room before it, to its left
 - `click` and `right`: an action's line. `open month`, `open sound` and `open models` hang that pane under the key;
   the clock's or the sound's tab is not there then. The wheel over the sound's key is the output's volume.
 - `menu = Words > action | - | Words > action`: a menu the key opens (`-` starts a group). `menu = {app.menu}` is
-  the menu of the app in use's window, and `else_menu` what it is with none in use. An app's own menus (File, Edit)
-  cannot be had.
+  the menu of the app in use's window, and `else_menu` what it is with none in use. An app's own menus cannot be
+  had: the row of menus is the desk's own actions (below).
+
+#### Menus
+
+A `words` piece with `say` and a `menu` or `else_menu` is a title of the bar's row of menus, as `file` to `help` in
+`glass-top.toml`. `menu` is used while an app's window is in use, `else_menu` on the desktop and the desk's own
+windows. A row that can do nothing now is left out, and a title without rows is not shown. Short of room, titles go
+from the right; the first stays. With a menu open, the pointer on another title opens that one, and so do `Left` and
+`Right` (in a submenu `Left` goes back first).
+
+| In a row | Means |
+|---|---|
+| `{window}`, `{app}` in the action | the window in use and its app; the row is left out without one |
+| `{Enter/Leave}` in the words | by whether that window is in full screen |
+| `Head / Name` | `Name` in the submenu `Head` |
+
+A row that is only one of these is the desk's own, words and all: `{history}` (Undo, Redo), `{close}` (the window
+in use), `{windows}` (its app's windows, the one in use ticked), `{new_folder}`, `{info}`, `{paste}`, `{copy}`,
+`{sort}`, `{clean_up}` (the desktop folder). There is no row that copies or pastes inside an app: the desk sends
+apps no keys of its own.
 
 The person's settings are `top.show` (`Never` gives the clock and sound tabs back), `clock.hours` and
 `clock.seconds`; `clock.show = Never` and `audio.show = Never` leave their keys out. Where a tab would lie
@@ -1056,6 +1075,7 @@ and they are taken up while the desk runs.
 | `[window]` | sizes in points, plain numbers (`box_shade` over 0: the column and boxes are thin flat plates, shaded with this share of the ink, the column with `side_shade`; 0: thicker ones with the look's edge): `wide tall side side_inset side_radius side_shade side_row side_pill side_sign side_gap search search_radius margin header box_radius box_shade box_gap row row_more row_gap line_inset size size_small size_title mark keys_room keys_x keys_y nav thumb switch_w switch_h switch_off line_shade edge_shade` (`../looks/settings/plain.toml` says what each is; `switch_w` over 0: a flat capsule switch of that size; `line_shade` over 0: the line between rows in this share of the ink), and colours `"#rrggbb"` for what a shade cannot say, by day and by night: `ground ground_night side_fill side_night box_fill box_night field_fill field_night` (none: the look's). The search field is `search` high (28) with a corner of `search_radius` (8; Glass 14, as the Mac's field, which is about 195 x 28 points and all but round at its ends), its text 30 px in |
 | `[signs]` | `name = x y x y ... \| x y ...`: lines in a box of 32 |
 | `[finds]` | the signs the search gives what has no picture of its own: a setting has its page's, the rest `kind = page or sign`, a kind being `setting`, `action` (or an action's name, or its first part), `look`, `wallpaper`, `device`; `tint = "#rrggbb"` for what has no colour of its own. None: no signs |
+| `[row_signs]` | the sign before a row of the desktop's, an icon's and the bar's menus: `what = sign of [signs]`, `what` being the row's action, with its value where it has one (`desktop.file:trash`), and `under:` before that of a submenu's first row for its head. Drawn where the look's `[menu_row] sign_words` says where the words then start |
 | `[page.NAME]` | `title`, `sign`, `tint = "#rrggbb"`, `words` (more for the search), `group` (the column goes by it, with a gap between two) |
 | `[NAME.BOX]` | a box on that page: `title`, `note`, and every other line a row |
 
@@ -1205,6 +1225,7 @@ they are a look's alone. Colours are `"#rrggbb"`: a set takes no alpha, and one 
 | `weight`, `keys`, `title` | 500, 1, 1 | how heavy a list's words are; 0: a shortcut without a key round it, in the muted ink; 0: a list without its title |
 | `words`, `gap` | 26, 9 | where a list's words start, in from its row (a list with a tick keeps 26 for it), and the room between two groups |
 | `menu_radius` | 0 | a list's own corner; 0: the panel's, up to 14 |
+| `sign_words`, `sign_x`, `sign` | 0, 0, 14 | a list with signs (`[row_signs]`): where its words start and the sign's middle, from the row's left end, and the sign's box; `sign_words` 0: no signs |
 | `line_inset`, `at_once` | 10, 0 | how far in from the sides the line between two groups ends; 1: a menu is there at once, without rising, and only fades as it goes |
 | `open_lit` | 1 | 0: a list the pointer opens has no row lit until the pointer is on one, and none again off the rows; a key still lights the first |
 
@@ -1575,7 +1596,9 @@ desktop entry, app id or name. It is one component of the HUD (below).
   hiding|magnification` turns the other way, `dock.option position|minimise TO` sets and marks it.
 - **Options in a key's menu:** the rows of `options`, where the file has them, in place of Keep and Remove; in
   them `{app}` is the app (Glass: Keep in Dock, ticked when kept, and Show in Files, `apps.files`, the folder of its
-  desktop entry). `menu_tail`: the menu has a tail that high down to the dock, of the menu's glass.
+  desktop entry). `menu_tail`: the menu has a tail that high down to the dock, of the menu's glass. `menu_over`, `menu_lead`: it ends that far over the dock and begins that far left of the
+  icon's middle (0: 8 from the tail, and centred). `menu_least`: the least it is wide (0: 190, as any menu).
+  `menu_shade`: the icon under its open menu is darkened by so much.
 - **Places at the end** (the Mac's; Glass): past a line, the rows of `ends`, each `words > apps.place
   downloads|trash`. A click opens the folder or the trash in the file manager (`xdg-open`); the menu has Open
   alone, and they are not dragged, kept or removed. An opener (`xdg-open`, here or from anywhere
