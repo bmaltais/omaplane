@@ -846,7 +846,7 @@ under it.
 
 | `[search]` | default | |
 | --- | --- | --- |
-| `top` | 0.14 | where its top is, a share of the window's height |
+| `top` | 0.14 | where its top is, a share of the window's height above the dock |
 | `field`, `text` | 44, 15 | the field's height and the size of its words |
 | `plain` | 0 | 1: the field is words on the pane over a hairline, reaching the pane's top, not a hollow |
 | `radius` | 0 | the pane's corner; 0: the panel's |
