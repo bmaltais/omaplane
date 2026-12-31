@@ -48,6 +48,8 @@ struct Notices {
     list: Vec<desk.notices.Notice> = []
     gone: Vec<str> = []
     open: Vec<str> = []
+    /// Of the apps in the list that are installed ones: the name and that app's icon (its desktop file's).
+    faces: Vec<(str, str)> = []
     /// How many stacks the wheel has sent up and out.
     first: u64 = 0
     wheel: f32 = 0.0
@@ -110,8 +112,24 @@ fn Page.notice_read(mut p: Page) needs { std.sys.Env, std.sys.Fs } {
     if now == p.v.hud.notices.read { return }
     p.v.hud.notices.read = move now
     let list = desk.notices.read(notice_file(history), notice_file(live), p.v.hud.notices.gone.view_of())
+    p.v.hud.notices.faces = p.notice_faces(list.view_of())
     p.v.hud.notices.list = move list
     p.v.hud.notices.said = ""
+}
+
+/// The icon of each notice's app among the installed ones, those the search offers.
+fn Page.notice_faces(p: Page, list: [desk.notices.Notice]) -> Vec<(str, str)> {
+    let faces: Vec<(str, str)> = []
+    if p.plane.launchers.is_empty() { return faces }
+    for n in list {
+        if faces.any({ f => f.0 == n.app }) { continue }
+        for a in p.plane.launchers[0].apps {
+            if a.loose || a.icon.is_empty() || !desk.notices.names_app(n.app, a.id, [a.name.clone(), a.plain_name.clone()]) { continue }
+            faces.push((n.app.clone(), a.icon.clone()))
+            break
+        }
+    }
+    faces
 }
 
 /// The computer's load, memory in use (GB) and battery: small files of the kernel's, read while it is open.
@@ -272,6 +290,8 @@ struct NoticeIn {
     pane: engine.geom.Rect, off: f32, bottom: f32, over: Option<engine.geom.Rect> = .None
     /// Today (days after 1970), weeks from Sunday, and the clock's words.
     today: i64 = 0, sunday: bool = false, time: str = "", day: str = "", zone: str = ""
+    /// The apps' pictures that are on the card: the name and the slot.
+    faces: Vec<(str, u32)> = []
 }
 
 struct NoticeDraw {
@@ -279,6 +299,8 @@ struct NoticeDraw {
     cuts: Vec<kit.glass.Cut> = []
     spots: Vec<NoticeSpot> = []
     rects: Vec<engine.geom.Rect> = []
+    /// The cards' icons, each where.
+    icons: Vec<(u32, engine.geom.Rect)> = []
     /// Where it all ends.
     end: f32 = 0.0
 }
@@ -319,7 +341,7 @@ fn notice_chip(mut d: NoticeDraw, mut ty: engine.text.Type, r: engine.geom.Rect,
 }
 
 /// One card at `y`: its height. `behind` says how many cards of its stack show behind it.
-fn notice_card(s: NoticeStyle, mut ty: engine.text.Type, mut d: NoticeDraw, over: Option<engine.geom.Rect>, x: f32, y: f32, n: desk.notices.Notice, when: str, behind: u64) -> f32 needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+fn notice_card(s: NoticeStyle, mut ty: engine.text.Type, mut d: NoticeDraw, over: Option<engine.geom.Rect>, x: f32, y: f32, n: desk.notices.Notice, when: str, face: u32, behind: u64) -> f32 needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
     let title: str = if n.summary.is_empty() { n.app.clone() } else { n.summary.clone() }
     let room = s.width - s.words_x - 10.0
     let lines: Vec<str> = if n.body.is_empty() { [] } else { desk.scene.wrapped(mut ty, n.body, s.size, 400, room) }
@@ -337,8 +359,12 @@ fn notice_card(s: NoticeStyle, mut ty: engine.text.Type, mut d: NoticeDraw, over
     d.cuts.push(.Plate(r, s.radius))
     let top = y + 0.5 * (h - words)
     let tile = engine.geom.rect(x + 13.0, std.f32.round(r.cy() - 0.5 * s.icon), s.icon, s.icon)
-    d.parts.push(control_box(tile, 0.24 * s.icon, N_CHIP))
-    d.parts.push(notice_middle(mut ty, tile.cx(), tile.cy(), desk.scene.initial(n.app), 17.0, 600, N_INK))
+    if face != 0 {
+        d.icons.push((face, tile))
+    } else {
+        d.parts.push(control_box(tile, 0.24 * s.icon, N_CHIP))
+        d.parts.push(notice_middle(mut ty, tile.cx(), tile.cy(), desk.scene.initial(n.app), 17.0, 600, N_INK))
+    }
     let wx = x + s.words_x
     let when_wide = ty.run(ty.style(400, false), when).width * 11.0
     d.parts.push(control_words(r.x + r.w - 15.0 - when_wide - 1.0, top + 0.5 * s.line, when_wide + 1.0, when, 11.0, 400, N_SECOND, true))
@@ -410,6 +436,11 @@ fn notice_widget(n: Notices, at: NoticeIn, mut ty: engine.text.Type, mut d: Noti
     }
 }
 
+fn notice_face(faces: [(str, u32)], app: str) -> u32 {
+    for f in faces { if f.0 == app { return f.1 } }
+    0
+}
+
 /// All of it, as far to the right of its place as it still is.
 fn notice_layout(n: Notices, at: NoticeIn, mut ty: engine.text.Type) -> NoticeDraw needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
     let s = n.style
@@ -457,12 +488,12 @@ fn notice_layout(n: Notices, at: NoticeIn, mut ty: engine.text.Type) -> NoticeDr
             y += 25.0 + s.gap
             for item in stack.items {
                 if y + 61.0 > bottom { break }
-                y += notice_card(s, mut ty, mut d, over, x, y, item, item.when, 0) + s.gap
+                y += notice_card(s, mut ty, mut d, over, x, y, item, item.when, notice_face(at.faces.view_of(), item.app), 0) + s.gap
             }
             y += s.gap
         } else {
             let behind = stack.items.len() - 1
-            let h = notice_card(s, mut ty, mut d, over, x, y, stack.items[0], stack.items[0].when, behind)
+            let h = notice_card(s, mut ty, mut d, over, x, y, stack.items[0], stack.items[0].when, notice_face(at.faces.view_of(), stack.app), behind)
             y += h + s.behind * std.num.min(behind, 2u64).to_f32() + s.gap
         }
         block += 1
@@ -498,21 +529,31 @@ fn notice_layout(n: Notices, at: NoticeIn, mut ty: engine.text.Type) -> NoticeDr
 fn Page.notice_build(mut p: Page, i: u64) needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
     let parts: Vec<desk.scene.Part> = []
     let cuts: Vec<kit.glass.Cut> = []
+    let icons: Vec<(u32, engine.geom.Rect)> = []
     if p.v.hud.trays[i].unfold.there() {
         let hover = p.v.hud.trays[i].hover
+        // asked for by the size seen; the letter stands until it is there
+        let faces: Vec<(str, u32)> = []
+        for k in 0..p.v.hud.notices.faces.len() {
+            let name: str = p.v.hud.notices.faces[k].1.clone()
+            let slot = p.icons.get(name, p.v.hud.notices.style.icon)
+            faces.push((p.v.hud.notices.faces[k].0.clone(), slot))
+        }
         let at = NoticeIn {
             pane: p.notice_rect(), off: p.notice_off(p.v.hud.trays[i].unfold), bottom: p.v.h.to_f32() - 8.0
             over: if hover is .Some(h) && h < p.v.hud.notices.rects.len() { .Some(p.v.hud.notices.rects[h]) } else { .None }
-            today: p.v.hud.clock.today, sunday: p.settings.habit.clock_sunday, time: p.v.hud.clock.time.clone(), day: p.v.hud.clock.day.clone(), zone: p.v.hud.clock.zone.clone()
+            today: p.v.hud.clock.today, sunday: p.settings.habit.clock_sunday, time: p.v.hud.clock.time.clone(), day: p.v.hud.clock.day.clone(), zone: p.v.hud.clock.zone.clone(), faces
         }
         let d = notice_layout(p.v.hud.notices, at, mut p.text)
         p.v.hud.notices.tall = std.f32.max(d.end - p.v.hud.notices.style.top, 100.0)
         parts = d.parts.clone()
         cuts = d.cuts.clone()
+        icons = d.icons.clone()
         p.v.hud.notices.spots = d.spots.clone()
         p.v.hud.notices.rects = d.rects.clone()
     }
     p.v.hud.trays[i].cuts = move cuts
+    p.v.hud.trays[i].icons = move icons
     p.v.hud.trays[i].corner = p.v.hud.notices.style.radius
     let how = p.tray_look()
     if p.v.hud.trays[i].build(p.look, p.plane.model, mut p.text, how, move parts, 0, 1, .None, .None, .None) { p.atlas_old() }
@@ -612,7 +653,7 @@ fn Page.notice_wheel(mut p: Page, i: u64, notches: f32) {
 fn Page.notice_line(p: Page, i: u64) -> str {
     let t = p.v.hud.trays[i]
     if !t.used { return "" }
-    let out: str = "notices open ${t.unfold.open} far ${t.unfold.far} count ${p.v.hud.notices.list.len()} stacks ${desk.notices.stacks(p.v.hud.notices.list).len()} unfolded ${p.v.hud.notices.open.len()} gone ${p.v.hud.notices.gone.len()} first ${p.v.hud.notices.first} off ${p.notice_off(t.unfold).to_i32()} panel ${t.panel.x.to_i32()},${t.panel.y.to_i32()},${t.panel.w.to_i32()},${t.panel.h.to_i32()}"
+    let out: str = "notices open ${t.unfold.open} far ${t.unfold.far} count ${p.v.hud.notices.list.len()} stacks ${desk.notices.stacks(p.v.hud.notices.list).len()} unfolded ${p.v.hud.notices.open.len()} gone ${p.v.hud.notices.gone.len()} icons ${t.icons.len()} first ${p.v.hud.notices.first} off ${p.notice_off(t.unfold).to_i32()} panel ${t.panel.x.to_i32()},${t.panel.y.to_i32()},${t.panel.w.to_i32()},${t.panel.h.to_i32()}"
     let names: [str; 5] = ["clear", "closestack", "less", "close", "card"]
     for k in 0..std.num.min(p.v.hud.notices.spots.len(), p.v.hud.notices.rects.len()) { out.push(" [${names[p.v.hud.notices.spots[k].what.to_u64()]} ${p.v.hud.notices.rects[k].cx().to_i32()},${p.v.hud.notices.rects[k].cy().to_i32()}]") }
     out
