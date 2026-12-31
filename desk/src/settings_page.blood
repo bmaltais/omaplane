@@ -39,6 +39,8 @@ pub struct ShownPage { name: str, title: str, sign: str = "", tint: Option<u32> 
 /// The keys at a page's end, as written on them: the page's changed settings back, and every setting of all.
 pub const PUT_BACK: str = "Put this page back"
 pub const RESTORE: str = "look.restore"
+/// The key that shows the looks as pictures (choose.blood), under the row that picks the look.
+pub const CHOOSE: str = "look.choose"
 pub const RESET: str = "Reset all settings…"
 
 // ---- which rows there are ----
@@ -217,6 +219,7 @@ pub fn shown(p: kit.pages.Pages, e: desk.editor.Editor, system: [ShownRow], mut 
                     rows.push(look_row(e, r))
                     rows.push(quick_row(e))
                     if restore_row(e) is .Some(back) { rows.push(back) }
+                    if !e.store.shelf.choices().is_empty() { rows.push(ShownRow { id: CHOOSE.clone(), label: "The looks as pictures", way: .Key, says: "Choose a look" }) }
                 } else if r.id.starts_with(kit.pages.LINK) {
                     if p.page(r.id[kit.pages.LINK.len()..r.id.len()].clone()) is .Some(at) {
                         let label: str = if r.label.is_empty() { p.pages[at].title.clone() } else { r.label.clone() }
@@ -334,8 +337,8 @@ pub struct LaidBox { header: engine.geom.Rect, rect: engine.geom.Rect, rows: Vec
 
 /// `side`: the column's panel; no wider than nothing when there is none, and then there is no search field and no
 /// item. `title`: the chosen page's; `keys`: those under its last box. `high`: how high the content is, to scroll
-/// by; what lies past `window` is not cut here.
-pub struct Laid { window: engine.geom.Rect, side: engine.geom.Rect, search: engine.geom.Rect, items: Vec<Item>, title: engine.geom.Rect, boxes: Vec<LaidBox>, keys: Vec<engine.geom.Rect>, high: f32, back: engine.geom.Rect, forward: engine.geom.Rect }
+/// by; what lies past `window` is not cut here. `from`: where the page scrolls under, below the title.
+pub struct Laid { window: engine.geom.Rect, side: engine.geom.Rect, search: engine.geom.Rect, items: Vec<Item>, title: engine.geom.Rect, boxes: Vec<LaidBox>, keys: Vec<engine.geom.Rect>, high: f32, from: f32, back: engine.geom.Rect, forward: engine.geom.Rect }
 
 /// The sign beside a head row's words, its side and the room after it.
 pub const HEAD_SIGN: f32 = 26.0
@@ -361,6 +364,8 @@ const HEAD_END: f32 = 150.0
 
 /// How wide a key at a page's end is, at most.
 const KEY_WIDE: f32 = 190.0
+/// A letter of a page's name, for this share of its size across.
+const NAME_WIDE: f32 = 0.55
 /// Between a row's control and its turning-back key, and between that key and the row's end.
 const TURN_GAP: f32 = 4.0
 const TURN_END: f32 = 8.0
@@ -522,7 +527,12 @@ pub fn layout(z: kit.pages.Sizes, pages: Vec<ShownPage>, at: u64, switch: (f32, 
 pub fn laid_out(z: kit.pages.Sizes, pages: Vec<ShownPage>, page: ShownPage, switch: (f32, f32)) -> Laid {
     let window = engine.geom.rect(0.0, 0.0, z.wide, z.tall)
     let inset = if z.head > 0.0 { 0.0 } else { z.side_inset }
-    let side = if z.side > 0.0 { engine.geom.rect(inset, inset, z.side, std.f32.max(z.tall - 2.0 * inset, 0.0)) } else { engine.geom.rect(0.0, 0.0, 0.0, 0.0) }
+    let column = z.side
+    if z.side_least > 0.0 { column = std.f32.min(z.side, std.f32.max(z.wide - inset - 2.0 * z.margin - z.page_least, z.side_least)) }
+    // still too narrow: the signs alone, where the search field is not the column's
+    let rail = z.side_rail > 0.0 && z.head > 0.0 && z.wide - column - 2.0 * z.margin < z.page_least
+    if rail { column = z.side_rail }
+    let side = if z.side > 0.0 { engine.geom.rect(inset, inset, column, std.f32.max(z.tall - 2.0 * inset, 0.0)) } else { engine.geom.rect(0.0, 0.0, 0.0, 0.0) }
     let search = engine.geom.rect(0.0, 0.0, 0.0, 0.0)
     let items: Vec<Item> = []
     if z.side > 0.0 {
@@ -548,12 +558,17 @@ pub fn laid_out(z: kit.pages.Sizes, pages: Vec<ShownPage>, page: ShownPage, swit
             let row = engine.geom.rect(x, y, w, z.side_row)
             let sign = engine.geom.rect(x + sx, y + pad, z.side_sign, z.side_sign)
             let words = engine.geom.rect(x + wx, y, std.f32.max(w - wx - pad, 0.0), z.side_row)
+            if rail { words.w = 0.0 }
             items.push(Item { rect: row, sign, words })
             y += std.f32.max(z.side_step, z.side_row)
         }
     }
     let x = if z.side > 0.0 { side.x + side.w + z.margin } else { z.margin }
     let w = std.f32.max(z.wide - x - z.margin, 0.0)
+    if z.page_most > 0.0 && w > z.page_most {
+        x += std.f32.floor((w - z.page_most) * 0.5)
+        w = z.page_most
+    }
     // level with the search field, or with the title keys where the column has them
     let title = if z.head > 0.0 { engine.geom.rect(x, z.head, w, z.title_high) } else if z.keys_room > 0.0 { engine.geom.rect(x, 0.0, w, 2.0 * z.keys_y) } else { engine.geom.rect(x, inset, w, z.search + 2.0 * z.line_inset) }
     let none = engine.geom.rect(0.0, 0.0, 0.0, 0.0)
@@ -574,9 +589,18 @@ pub fn laid_out(z: kit.pages.Sizes, pages: Vec<ShownPage>, page: ShownPage, swit
     let y = title.y + title.h
     if page.keys.contains(PUT_BACK.clone()) {
         let wide = std.f32.min(w * 0.45, KEY_WIDE * 0.9)
-        top_key = engine.geom.rect(x + w - wide, std.f32.round(title.cy() - key_high(z) * 0.5), wide, key_high(z))
-        title.w = std.f32.max(title.w - wide - z.line_inset, 0.0)
+        // about as wide as the letters of the name, with the name of the page it is a part of
+        let name = (page.title.len() + if page.under.is_empty() { 0u64 } else { page.under.len() + 3 }).to_f32() * z.size_title * NAME_WIDE
+        if name > title.w - wide - z.line_inset {
+            // no room beside the name: the key has a line of its own under it
+            top_key = engine.geom.rect(x + w - wide, y, wide, key_high(z))
+            y += key_high(z) + z.line_inset
+        } else {
+            top_key = engine.geom.rect(x + w - wide, std.f32.round(title.cy() - key_high(z) * 0.5), wide, key_high(z))
+            title.w = std.f32.max(title.w - wide - z.line_inset, 0.0)
+        }
     }
+    let from = y
     let boxes: Vec<LaidBox> = []
     for k in 0..page.boxes.len() {
         let b = page.boxes[k].clone()
@@ -619,5 +643,5 @@ pub fn laid_out(z: kit.pages.Sizes, pages: Vec<ShownPage>, page: ShownPage, swit
         keys.push(engine.geom.rect(x + w - wide, y, wide, key_high(z)))
         y += key_high(z)
     }
-    Laid { window, side, search, items, title, boxes, keys, high: y + z.margin, back, forward }
+    Laid { window, side, search, items, title, boxes, keys, high: y + z.margin, from, back, forward }
 }

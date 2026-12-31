@@ -61,6 +61,7 @@ tools/screens.sh                                   # the window layer with three
 tools/views.sh                                     # a window on each of three screens: the setting on and off, a camera each, keys, undo, a screen goes, a restart
 tools/reach.sh                                     # a shadow and a lamp that reach into a view from outside, and a far view that draws nothing
 tools/looks.sh                                     # looks and materials edited, broken and mended while the desk runs
+tools/first-look.sh                                # the card that asks a new install how the desktop should look
 tools/wallpaper.sh                                 # the ground's wallpaper: a look's, a broken one, your own over it
 ```
 
@@ -919,7 +920,9 @@ A look is a file. The program names none: the shelf is what the folders hold. Sh
 | `accent = NAME` | the accent it starts with (one of the eight), until you choose one |
 | `settings = NAME` | the file of its settings pages (see "Settings pages") |
 | `words = WORD WORD` | other names the search finds it by; a look over this one does not take them |
-| `about = A LINE` | what it is, shown under its name in the search; not taken either |
+| `about = A LINE` | what it is, shown under its name in the search and on the card of "The first start"; not taken either |
+| `chooser = N` | it has a tile on that card, at this place; not taken either |
+| `picture = FILE` | the tile's picture, a PNG or JPEG in `looks/pictures/` beside the look's folder; not taken either |
 
 Skylight is a Windows-like one: a flat desktop, icons from the top left, rectangular window keys at the right. Its
 bar is a taskbar over the whole bottom edge ("A bar over the whole width"). It is written in the first of `Segoe UI Variable Text`,
@@ -997,6 +1000,36 @@ file again and the desk shows it at once. A broken file is said with its line, a
 Your own files are taken up while the desk runs. The shipped ones are too when their folder is named
 (`build/desk --values ../looks`, for work on them); else the desk keeps those it started with, since an update puts
 files there that are for the next start. This is done with inotify, no polling: at rest nothing is read or drawn. `tools/looks.sh` checks it.
+
+## The first start
+
+A new install, one with no settings file and no remembered desk (`plane`, `open-apps`, `desktop`, `dock` in the state
+folder), opens with one card in the middle: **How should your desktop look?** (`src/choose.blood`). It has a tile for
+each look whose file says `chooser`, with its `picture`, its name and its `about`; the others, your own too, are names
+under "Other looks". A press puts the look on the desk behind at once, so that the thing itself is judged, and
+**Start** keeps it. `Esc` or the card's close key leave the look that is on. A press beside the card does nothing.
+
+| key | |
+| --- | --- |
+| `Left` `Right` | along the tiles, the names, Start and the close key |
+| `Up` `Down` | between the rows |
+| `Tab` `Shift+Tab` | round all of them |
+| `Enter` | puts the ringed look on; on the look that is on already, and on Start, keeps it |
+| `Space` | puts the ringed look on |
+| `Esc` | closes the card |
+
+It is asked once: however the card goes, `chooser.asked = On` is written into the settings file, also when the look
+is the one omaplane came with. The card changes the look and nothing else (a new desk's console is there or closed
+as the chosen look has it). With several screens it is on one, and the look changes on all. It comes again by
+**Choose a look** in the search (`--do look.choose`) and by the key under the look's row in Settings.
+
+**Checks and scripts are not asked:** not when the command line says what is to be done (`--do`, `--app`, `--keys`,
+`--set`, `--preset`, `--change` and the like), nor in a hidden session (`tools/headless.sh`), unless it sets
+`OMAPLANE_FIRST_LOOK=1`. `OMAPLANE_FIRST_LOOK=0` asks nowhere. `tools/first-look.sh` drives it.
+
+**The pictures** are made by `tools/look-pictures.sh OUT`: each look that names one, in a hidden session with the
+same made-up windows, files and icons, 640x400, under 100 KB. Look at them, then copy them to `../looks/pictures`.
+The card shows them at 336x210.
 
 ## Switches
 
@@ -1321,6 +1354,16 @@ where a column overflows or a page is moving. A page's sign is white on a tile o
 page's name go back and forward through the pages seen (`Alt+Left`, `Alt+Right`). With `keys_room` (Glass) there is
 no title bar: the column reaches the window's top with the title keys in it, and the window is moved by its top.
 
+**Its size** is the look's to allow (`[window] resize`): `both` (Skylight, and the looks in three dimensions) or
+`height` (Glass, whose width is fixed, as the Mac's), or `none`. It is resized by its edges as an app's window is,
+between `wide_least` x `tall_least` and `wide_most` x `tall_most` (0: no limit), and has the maximise key, which
+fills the room between the bars (with `height`, the height alone) and puts it back; with `both` it is snapped as
+apps are: to the edges, by the layouts at the key and by `app.arrange`. A size given by hand is kept by look (the
+line `look.NAME.window.settings = WIDExHIGH`), is cut to a smaller screen without being forgotten, is one step of
+Ctrl+Z, and is dropped by "Restore NAME". Narrow, the column of pages gives way to `side_least` so that the page
+keeps `page_least`; under a head, narrower still, it has its signs alone (`side_rail`); wide, the boxes go to
+`page_most` and stay in the middle.
+
 **By keys.** `Tab` goes from the search field to the column to the page and round; the arrows move through pages or
 rows and, `Left` and `Right`, move a slider or a list; `Space` and `Enter` use the row in hand, which has a ring.
 `Esc` lets go of it. From the big search, `Shift+Enter` on a setting opens its page with the ring on its row (`--do "settings dock.grow"`).
@@ -1368,7 +1411,7 @@ and they are taken up while the desk runs.
 
 | Section | Says |
 |---|---|
-| `[window]` | sizes in points, plain numbers (`box_shade` over 0: the column and boxes are thin flat plates, shaded with this share of the ink, the column with `side_shade`; 0: thicker ones with the look's edge): `wide tall side side_inset side_radius side_shade side_row side_pill side_sign side_gap search search_radius margin header box_radius box_shade box_gap row row_more row_gap line_inset size size_small size_title mark back keys_room keys_x keys_y nav thumb switch_w switch_h switch_off line_shade edge_shade` (`../looks/settings/plain.toml` says what each is; `switch_w` over 0: a flat capsule switch of that size; `line_shade` over 0: the line between rows in this share of the ink), and colours `"#rrggbb"` for what a shade cannot say, by day and by night: `ground ground_night side_fill side_night box_fill box_night field_fill field_night side_idle side_idle_night` (none: the look's; `side_idle`: the chosen page's pill while the column has no keys, none: the accent's as with them). Also: `head_gap` (4, how far a box's title stands over its box); `side_frost` (0 to 1: how much of the wallpaper behind it, far out of focus, the column takes, where `side_fill` or `side_night` is said; windows under it are not seen through); `ground_night_wall` and `box_night_wall` (0 to 1: how much of the wallpaper's mean colour `ground_night` and `box_night` take); `field_shade` and `key_shade` (0 to 1: the search field and the keys as this share of ink over what they lie on, with no line) and `key_high` (how high a key is; 0: as the search field). The search field is `search` high (28) with a corner of `search_radius` (8; Glass 14, as the Mac's field, which is about 195 x 28 points and all but round at its ends), its text 30 px in |
+| `[window]` | sizes in points, plain numbers, and `resize = both`, `height` or `none` (`resize wide_least tall_least wide_most tall_most side_least side_rail page_least page_most`: "Its size", above; `box_shade` over 0: the column and boxes are thin flat plates, shaded with this share of the ink, the column with `side_shade`; 0: thicker ones with the look's edge): `wide tall side side_inset side_radius side_shade side_row side_pill side_sign side_gap search search_radius margin header box_radius box_shade box_gap row row_more row_gap line_inset size size_small size_title mark back keys_room keys_x keys_y nav thumb switch_w switch_h switch_off line_shade edge_shade` (`../looks/settings/plain.toml` says what each is; `switch_w` over 0: a flat capsule switch of that size; `line_shade` over 0: the line between rows in this share of the ink), and colours `"#rrggbb"` for what a shade cannot say, by day and by night: `ground ground_night side_fill side_night box_fill box_night field_fill field_night side_idle side_idle_night` (none: the look's; `side_idle`: the chosen page's pill while the column has no keys, none: the accent's as with them). Also: `head_gap` (4, how far a box's title stands over its box); `side_frost` (0 to 1: how much of the wallpaper behind it, far out of focus, the column takes, where `side_fill` or `side_night` is said; windows under it are not seen through); `ground_night_wall` and `box_night_wall` (0 to 1: how much of the wallpaper's mean colour `ground_night` and `box_night` take); `field_shade` and `key_shade` (0 to 1: the search field and the keys as this share of ink over what they lie on, with no line) and `key_high` (how high a key is; 0: as the search field). The search field is `search` high (28) with a corner of `search_radius` (8; Glass 14, as the Mac's field, which is about 195 x 28 points and all but round at its ends), its text 30 px in |
 | `[signs]` | `name = x y x y ... \| x y ...`: lines in a box of 32 |
 | `[finds]` | the signs the search gives what has no picture of its own: a setting has its page's, the rest `kind = page or sign`, a kind being `setting`, `action` (or an action's name, or its first part), `look`, `wallpaper`, `device`; `tint = "#rrggbb"` for what has no colour of its own. None: no signs |
 | `[row_signs]` | the sign before a row of the desktop's, an icon's and the bar's menus (and a window's, with `[menu_row] sign_windows`): `what = sign of [signs]`, `what` being the row's action, with its value where it has one (`desktop.file:trash`), and `under:` before that of a submenu's first row for its head. Drawn where the look's `[menu_row] sign_words` says where the words then start |
@@ -1825,7 +1868,7 @@ another, and is there again when you come back.
 
 | Kept by look | Yours, the same in every look |
 | --- | --- |
-| accent; wallpaper and its picture; the dock and the top bar; every part of the HUD (when, where, over apps, order); menus (form, disk, colours, words, outer ring); flat desktop, tiling, room for bars, desktop icons, maximise key, double click on a title bar, minimise into the icon and its effect; maximise time and its border; shadows on apps; the keys line; glass of the AI models tab | day or night; reduced motion; drawing (Everyday or Movie); the pointer lies; resting on things; reopen; shells outlive the desk; go where asked; console at start; screens; start at login; film size; clock hours, seconds, week numbers, week's first day; sounds; every app's own settings |
+| accent; wallpaper and its picture; the dock and the top bar; every part of the HUD (when, where, over apps, order); menus (form, disk, colours, words, outer ring); flat desktop, tiling, room for bars, desktop icons, maximise key, double click on a title bar, minimise into the icon and its effect; maximise time and its border; shadows on apps; the keys line; glass of the AI models tab; the size given to the settings window | day or night; reduced motion; drawing (Everyday or Movie); the pointer lies; resting on things; reopen; shells outlive the desk; go where asked; console at start; screens; start at login; film size; clock hours, seconds, week numbers, week's first day; sounds; every app's own settings |
 
 The numbers of a look's file that you change are the look's too. A
 look's is a line `look.NAME.SETTING = VALUE`, such as `look.Glass.dock.grow = On`. The name may hold spaces and

@@ -51,6 +51,8 @@ struct Front {
     /// What the picture has of this page while another has it (`hud_send`).
     lent: Option<engine.ffi.FrontPage> = .None
     t: f32 = 0.0
+    /// The card that asks how the desktop should look (choose.blood).
+    choose: Chooser = Chooser {}
     /// It was last on its way here, not away; and what kind of page was last shown (`page_anew`).
     coming: bool = false
     kind: u32 = 0
@@ -186,6 +188,8 @@ fn Page.page_move(p: Page, coming: bool) -> Option<u64> {
     if p.launcher_up() { return .None }
     let of = if p.v.front.menu.up {
         if coming { kit.look.MENU_IN } else { kit.look.MENU_OUT }
+    } else if p.choose_page() {
+        if coming { kit.look.DIALOG_IN } else { kit.look.DIALOG_OUT }
     } else if p.v.front.closing.of == 0 {
         if coming { kit.look.SEARCH_IN } else { kit.look.SEARCH_OUT }
     } else if p.v.front.closing.notice != 0 {
@@ -201,7 +205,7 @@ fn Page.page_move(p: Page, coming: bool) -> Option<u64> {
 /// far the page before it was there.
 fn Page.page_anew(mut p: Page) {
     if !p.v.front.shown { return }
-    let kind: u32 = if p.v.front.menu.up { 1 } else if p.launcher_up() { 4 } else if p.v.front.closing.of == 0 { 0 } else if p.v.front.closing.notice != 0 { 2 } else { 3 }
+    let kind: u32 = if p.v.front.menu.up { 1 } else if p.choose_page() { 5 } else if p.launcher_up() { 4 } else if p.v.front.closing.of == 0 { 0 } else if p.v.front.closing.notice != 0 { 2 } else { 3 }
     if kind == p.v.front.kind { return }
     p.v.front.kind = kind
     if p.page_move(true) is .None && kind != 4 { return }
@@ -273,7 +277,13 @@ fn Page.front_place(p: Page) -> (f32, f32, f32) {
 // What shows and hides it.
 
 fn Page.search_show(mut p: Page) needs { host.wire.Wire, host.wire.Server } {
-    if p.v.front.shown && !p.v.front.menu.up && p.v.front.closing.of == 0 && !p.v.front.start.up { return }
+    // the search in the card's place answers the card (choose.blood)
+    if p.v.front.choose.up {
+        p.settings.asked = true
+        p.v.front.choose = Chooser {}
+    } else if p.v.front.shown && !p.v.front.menu.up && p.v.front.closing.of == 0 && !p.v.front.start.up {
+        return
+    }
     p.v.front.start = Launcher {}
     p.v.front.menu = Menu {}
     p.v.front.closing = Closing {}
@@ -699,6 +709,7 @@ fn Page.front_event(mut p: Page, ev: outside.Event) -> bool needs { host.wire.Wi
 /// Moves what moves on by `dt` seconds.
 fn Page.front_step(mut p: Page, dt: f32) {
     p.closing_mind()
+    p.choose_mind()
     if p.v.front.moving() {
         // the step that ends a movement too (tray.blood)
         if p.v.front.anim.moving() { p.v.front.old = true }
@@ -732,6 +743,7 @@ fn Page.front_step(mut p: Page, dt: f32) {
         p.v.front.menu = Menu {}
         p.v.front.closing = Closing {}
         p.v.front.start = Launcher {}
+        p.v.front.choose = Chooser {}
     }
 }
 
@@ -740,7 +752,7 @@ fn Page.front_build(mut p: Page) needs { engine.ffi.Hb, engine.ffi.Ft, engine.ff
     let w = p.v.w.to_f32()
     let h = p.v.h.to_f32()
     let asked = if p.v.front.closing.notice != 0 { kit.glass.NOTICES } else { kit.glass.DIALOGS }
-    let of = p.look.panes[if p.v.front.menu.up { kit.glass.MENUS } else if p.v.front.closing.of != 0 { asked } else if p.v.front.start.up { p.launcher_glass() } else { kit.glass.SEARCH }]
+    let of = p.look.panes[if p.v.front.menu.up { kit.glass.MENUS } else if p.choose_page() { kit.glass.DIALOGS } else if p.v.front.closing.of != 0 { asked } else if p.v.front.start.up { p.launcher_glass() } else { kit.glass.SEARCH }]
     p.v.front.of = of
     p.v.front.scene.glass = of != 0
     if p.v.front.menu.up {
@@ -748,6 +760,10 @@ fn Page.front_build(mut p: Page) needs { engine.ffi.Hb, engine.ffi.Ft, engine.ff
         p.v.front.parts.clear()
         p.v.front.layout = desk.scene.SearchLayout { panel, field: panel, list: panel, seen: 0, count: 0 }
         p.front_numbers(w, h)
+        return
+    }
+    if p.choose_page() {
+        p.choose_build(w, h)
         return
     }
     if p.launcher_up() {
@@ -897,6 +913,7 @@ fn shadow_quad(mut out: Vec<engine.ffi.FrontVertex>, w: f32, h: f32, r: engine.g
 
 /// The layer's pages and their places go to the card. `plane_changed`: the plane is being sent anew too.
 fn Page.front_send(mut p: Page, g: u64, plane_changed: bool) needs { engine.ffi.Front, engine.ffi.Gpu, engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+    p.choose_send(g)
     let lies = p.v.pointing.lies
     if !p.v.front.used && !p.hud_used() && !p.v.overview.used && !p.v.spread.page.used && !lies && !p.v.pointing.sent && p.stow.flights.is_empty() && p.moving.ghosts.is_empty() && p.moving.peeks.is_empty() {
         p.v.front.moved = false
@@ -974,6 +991,7 @@ fn Page.over_quads(p: Page, mut quads: Vec<engine.ffi.FrontVertex>) -> engine.ff
         picture_quad(mut quads, w, h, part.icon, scaled_by(engine.geom.rect(std.f32.round(room.x) + place.2, room.y + place.1, room.w, room.h), ax, ay, size))
         icons += 1
     }
+    if p.choose_page() { icons += p.choose_quads(mut quads, place.1, size, ax, ay) }
     let offer = p.v.front.menu.assist
     for i in 0..offer.icons.len() {
         if !p.v.front.menu.up || offer.icons[i] == 0 { continue }
@@ -1010,5 +1028,5 @@ fn Page.front_line(p: Page) -> str {
     let f = p.v.front.layout.panel
     let hover = if p.v.front.hover == 0 || p.v.front.hover.to_u64() > p.v.front.parts.len() { "none" } else { p.v.front.parts[p.v.front.hover.to_u64() - 1].name.clone() }
     let asks = if p.closing_up() { " asks [${p.v.front.closing.question}] keep ${p.v.front.closing.keep}" } else { "" }
-    "shown ${p.v.front.shown} t ${p.v.front.t} keys ${p.v.front.keys} chosen ${p.v.front.chosen} first ${p.v.front.first} hover $hover panel ${f.x.to_i32()},${f.y.to_i32()},${f.w.to_i32()},${f.h.to_i32()} seen ${p.v.front.layout.seen} icons ${p.icons.on_card} failed ${p.icons.failed} builds ${p.v.front.built} query [${p.v.front.query.text}]$asks"
+    "shown ${p.v.front.shown} t ${p.v.front.t} keys ${p.v.front.keys} chosen ${p.v.front.chosen} first ${p.v.front.first} hover $hover panel ${f.x.to_i32()},${f.y.to_i32()},${f.w.to_i32()},${f.h.to_i32()} seen ${p.v.front.layout.seen} icons ${p.icons.on_card} failed ${p.icons.failed} builds ${p.v.front.built} query [${p.v.front.query.text}]$asks${p.choose_line()}"
 }
