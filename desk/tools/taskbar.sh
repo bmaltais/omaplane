@@ -97,10 +97,10 @@ part_bar() {
   last clock >"$dir/month.txt"
   press_on piece clock
   await "the month goes" clock "shown false"
-  # Start opens the search
+  # Start opens the pane of apps (tools/start.sh tries what is in it)
   press_on piece start
-  await "the search" search "rows"
-  grim "$dir/search.png"
+  await "the pane of apps" launcher "shown true"
+  grim "$dir/start.png"
   wtype -s 100 -k Escape
   settle
 
