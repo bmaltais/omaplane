@@ -91,6 +91,8 @@ pub struct MenuShown {
     over: Option<engine.geom.Rect> = .None
     /// The pointer is on the close key of the row it points at.
     on_close: bool = false
+    /// It is the places of a window, under its maximise key (places_draw.blood).
+    places: bool = false
 }
 
 fn width(mut ty: engine.text.Type, text: str, size: f32, weight: u32) -> f32 needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
@@ -376,6 +378,123 @@ fn sun_centre(at: [f32; 2], room: [f32; 4], w: f32, h: f32) -> [f32; 2] {
     [x, y]
 }
 
+/// A row's picture (`MenuRow.picture`; 0: none).
+pub const LEFT_HALF: u32 = 1
+pub const RIGHT_HALF: u32 = 2
+pub const TOP_HALF: u32 = 3
+pub const BOTTOM_HALF: u32 = 4
+pub const ALL_OF_IT: u32 = 5
+pub const TWO: u32 = 6
+pub const THREE: u32 = 7
+pub const FOUR: u32 = 8
+pub const WHOLE_SCREEN: u32 = 9
+
+// ---- the places of a window ----
+// Under its maximise key: two rows of small pictures of the layouts, each drawn here from its pieces in the look's
+// colours, and one row of words, the rows laid out by their pictures.
+
+/// The pane, and how far the key's middle is from its left and top.
+const WIDE: f32 = 240.0
+const HIGH: f32 = 192.0
+const KEY_IN: f32 = 27.0
+const UNDER: f32 = 20.0
+/// The beak that points at the key: how far it stands out, and half its width row by row from the tip.
+const BEAK: [f32; 10] = [2.5, 5.0, 6.5, 7.5, 8.5, 9.5, 10.5, 11.5, 13.0, 15.0]
+/// The pictures: the first one's middle, their step, a picture's size, and each row's height; the heads' and the
+/// lines' heights, and the words' row.
+const FIRST: f32 = 38.0
+const STEP: f32 = 54.5
+const LAYOUT: [f32; 2] = [25.0, 20.0]
+const ROWS: [f32; 2] = [51.0, 130.0]
+const HEADS: [(str, f32); 2] = [("Move & Resize", 23.0), ("Fill & Arrange", 102.0)]
+const LINES: [f32; 2] = [78.0, 157.0]
+const WORDS_AT: f32 = 175.0
+
+/// The dark pieces of a picture and the pale ones, in it: x, y, w, h.
+fn pieces(picture: u32) -> (Vec<[f32; 4]>, Vec<[f32; 4]>) {
+    if picture == LEFT_HALF { return ([[3.5, 3.5, 9.0, 13.0]], []) }
+    if picture == RIGHT_HALF { return ([[12.5, 3.5, 9.0, 13.0]], []) }
+    if picture == TOP_HALF { return ([[3.5, 3.5, 18.0, 6.0]], []) }
+    if picture == BOTTOM_HALF { return ([[3.5, 10.5, 18.0, 6.0]], []) }
+    if picture == ALL_OF_IT { return ([[3.5, 3.5, 18.0, 13.0]], []) }
+    if picture == TWO { return ([[3.5, 3.5, 8.0, 13.0]], [[13.0, 3.5, 8.5, 13.0]]) }
+    if picture == THREE { return ([[3.5, 3.5, 8.0, 13.0]], [[13.0, 3.5, 8.5, 5.75], [13.0, 10.75, 8.5, 5.75]]) }
+    if picture == FOUR { return ([[3.5, 3.5, 8.25, 5.75], [13.25, 3.5, 8.25, 5.75], [3.5, 10.75, 8.25, 5.75], [13.25, 10.75, 8.25, 5.75]], []) }
+    ([], [])
+}
+
+/// One picture with its middle at `cx cy`. `faded`: one that shows other windows too; `on`: it can be taken.
+fn Scene.layout_picture(mut sc: Scene, on: engine.lists.On, picture: u32, cx: f32, cy: f32, can: bool, pale: (u32, f32)) {
+    let x = std.f32.round(cx - 0.5 * LAYOUT[0])
+    let y = std.f32.round(cy - 0.5 * LAYOUT[1])
+    let faded = picture == TWO || picture == THREE
+    let ink = if !can { engine.palette.DISABLED } else { engine.palette.INK }
+    let line = if !can { engine.palette.DISABLED } else if faded { pale.0 } else { engine.palette.INK }
+    let veil = sc.card.veil
+    if can && faded { sc.card.veil = pale.1 }
+    sc.card.ring(on, engine.geom.rect(x, y, LAYOUT[0], LAYOUT[1]), 4.5, 2.0, line)
+    sc.card.veil = veil
+    let (dark, pales) = pieces(picture)
+    for p in dark { sc.card.rect(on, engine.geom.rect(x + p[0], y + p[1], p[2], p[3]), 1.5, ink) }
+    sc.card.veil = pale.1
+    for p in pales { sc.card.rect(on, engine.geom.rect(x + p[0], y + p[1], p[2], p[3]), 1.5, pale.0) }
+    sc.card.veil = veil
+}
+
+/// The pane under the key at `v.at`, over it where there is no room under, with its pictures.
+fn Scene.places(mut sc: Scene, mut ty: engine.text.Type, look: kit.look.Look, rows: [MenuRow], v: MenuShown, w: f32, h: f32, mut out: MenuDrawn) needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+    let above = v.at[1] + UNDER + HIGH > h - MENU_EDGE && v.at[1] - UNDER - HIGH >= MENU_EDGE
+    let top = std.f32.round(if above { v.at[1] - UNDER - HIGH } else { kept_in(v.at[1] + UNDER, HIGH, h) })
+    let r = engine.geom.rect(std.f32.round(kept_in(v.at[0] - KEY_IN, WIDE, w)), top, WIDE, HIGH)
+    let radius = if look.chrome.menu_radius > 0.0 { look.chrome.menu_radius + 1.0 } else { std.f32.min(look.parts.panel_radius, 14.0) }
+    let under = sc.canvas_face()
+    let mark = sc.mark()
+    let face = sc.card.slab(under, r, radius, 0.0, -under.z, look.panel.edge, engine.palette.RAISED, look.made.panel)
+    if sc.glass {
+        sc.unmesh(mark)
+        sc.panes.push(.Plate(r, radius))
+    }
+    let on = face.on()
+    out.shades.push(Shade { r, radius, slice: .None })
+    // the beak, row by row, from the tip by the key to the pane
+    let cx = std.f32.max(std.f32.min(v.at[0], r.x + r.w - radius - 15.0), r.x + radius + 4.0)
+    for k in 0..10u64 {
+        let y = if above { r.y + r.h + 9.0 - k.to_f32() } else { r.y - 10.0 + k.to_f32() }
+        sc.card.rect(on, engine.geom.rect(cx - BEAK[k], y, 2.0 * BEAK[k], 1.0), 0.0, engine.palette.RAISED)
+    }
+    // quiet words and windows: the look's faint share of the ink, so that they read on whatever shows through
+    let veil = sc.card.veil
+    let pale: (u32, f32) = if look.chrome.faint > 0.0 { (engine.palette.INK, 1.0 - (1.0 - veil) * look.chrome.faint) } else { (engine.palette.DISABLED, veil) }
+    sc.card.veil = pale.1
+    for head in HEADS { let _ = sc.card.text(mut ty, on, head.0, 11.0, 700, r.x + 16.0, r.y + head.1, pale.0) }
+    sc.card.veil = veil
+    for line in LINES { sc.hairline(on, engine.geom.rect(r.x + 16.0, r.y + line, r.w - 32.0, 1.0)) }
+    // how many pictures each group has had
+    let had: [u32; 2] = [0, 0]
+    for i in 0..rows.len() {
+        let lit = (v.pointed is .Some(p) && p.0 == AT_ROW && p.1 == i) || (!v.unlit && v.lit == i)
+        let can = rows[i].on
+        if rows[i].picture == WHOLE_SCREEN {
+            let line = engine.geom.rect(r.x + 6.0, r.y + WORDS_AT - 12.0, r.w - 12.0, 24.0)
+            if lit && can { sc.card.rect(on, line, 7.0, engine.palette.TINT) }
+            let ink = if can { engine.palette.INK } else { engine.palette.DISABLED }
+            let cy = r.y + WORDS_AT
+            sc.card.ring(on, engine.geom.rect(r.x + 17.0, cy - 5.0, 13.0, 10.0), 2.5, 1.3, ink)
+            sc.card.rect(on, engine.geom.rect(r.x + 23.0, cy - 4.0, 1.3, 8.0), 0.0, ink)
+            let _ = sc.card.text(mut ty, on, rows[i].name, 13.0, look.chrome.row_weight.to_u32(), r.x + 37.0, cy + 4.5, ink)
+            out.spots.push(MenuSpot { what: AT_ROW, row: i, x: line.cx(), y: line.cy(), hw: line.w * 0.5, hh: 12.0 })
+            continue
+        }
+        let group = std.num.min(rows[i].group.to_u64(), 1)
+        let x = r.x + FIRST + STEP * had[group].to_f32()
+        had[group] += 1
+        let y = r.y + ROWS[group]
+        if lit && can { sc.card.rect(on, engine.geom.rect(x - 20.0, y - 17.0, 40.0, 34.0), 7.0, engine.palette.TINT) }
+        sc.layout_picture(on, rows[i].picture, x, y, can, pale)
+        out.spots.push(MenuSpot { what: AT_ROW, row: i, x, y, hw: 0.5 * STEP, hh: 18.0 })
+    }
+}
+
 /// The plain list just beside the pointer, a submenu beside its row.
 fn Scene.lists(mut sc: Scene, mut ty: engine.text.Type, look: kit.look.Look, rows: [MenuRow], v: MenuShown, w: f32, h: f32, mut out: MenuDrawn) needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
     let high = look.chrome.row_height
@@ -656,7 +775,9 @@ pub fn Scene.menu(mut sc: Scene, mut ty: engine.text.Type, look: kit.look.Look, 
     sc.card.tinted.clear()
     sc.card.under = 0
     let out = MenuDrawn {}
-    if v.sun {
+    if v.places {
+        sc.places(mut ty, look, rows, v, w, h, mut out)
+    } else if v.sun {
         // placed above the floor; the page itself is the window's
         sc.suns(mut ty, look, rows, v, lift, overlap, w, low(v, h), mut out)
     } else {
