@@ -112,6 +112,19 @@ fn bent(window: engine.geom.Rect, slot: engine.geom.Rect, u: f32, v: f32, t: f32
     [lerp(window.x + u * window.w, slot.x + u * slot.w, s), lerp(window.y + v * window.h, slot.y + v * slot.h, s)]
 }
 
+/// The same for a bar that stands at a side of the screen, `side` -1 left, 1 right (0: it lies): the way there is
+/// the one down, turned a quarter.
+fn bent_to(window: engine.geom.Rect, slot: engine.geom.Rect, u: f32, v: f32, t: f32, genie: bool, side: f32) -> [f32; 2] {
+    if side == 0.0 { return bent(window, slot, u, v, t, genie) }
+    // one at the left is one at the right seen in a mirror
+    let w = if side > 0.0 { window } else { mirrored(window) }
+    let s = if side > 0.0 { slot } else { mirrored(slot) }
+    let at = bent(desk.dock.across(w), desk.dock.across(s), v, if side > 0.0 { u } else { 1.0 - u }, t, genie)
+    [if side > 0.0 { at[1] } else { -at[1] }, at[0]]
+}
+
+fn mirrored(r: engine.geom.Rect) -> engine.geom.Rect { engine.geom.rect(-r.x - r.w, r.y, r.w, r.h) }
+
 /// The picture of a `w` by `h` window in the square `side` wide round `x y`.
 fn pictured_in(x: f32, y: f32, side: f32, w: f32, h: f32) -> engine.geom.Rect {
     let k = side / std.f32.max(std.f32.max(w, h), 1.0)
@@ -243,7 +256,7 @@ fn packed(c: [f32; 3]) -> f32 {
 
 /// A part of a window `whole` big: `r` in its px, showing the picture `key` (`layer`'s texels, the content starting
 /// `bar` down) or the colour `colour`; `disc`: round, a title key.
-struct Bit { r: engine.geom.Rect, key: u64 = 0, layer: Option<Layer> = .None, colour: f32 = 0.0, disc: bool = false }
+struct Bit { r: engine.geom.Rect, key: u64 = 0, layer: Option<Layer> = .None, colour: f32 = 0.0, disc: bool = false, square: bool = false }
 
 /// The parts of the window of slab `i`, of the size `size`: its body, the line under its bar where the look draws
 /// one, its title keys, and its app's pictures without their menus. The bar's words and icon are not in it.
@@ -291,21 +304,25 @@ fn Page.bits_drawn(p: Page, bits: Vec<Bit>, size: (f32, f32), window: engine.geo
     let shown = std.f32.round(std.f32.clamp(seen, 0.0, 1.0) * 255.0).to_u32()
     let corner = std.f32.max(desk.scene.window_corner(p.look), 1.0)
     let bend = genie && t > 0.0 && t < 1.0
+    let (sx, _) = kit.tab.side(p.hud_value(desk.hud.DOCK, desk.hud.PLACE))
+    let side: f32 = if p.dock_upright() { sx } else { 0.0 }
     for bit in bits {
-        let v0 = bit.r.y / size.1
-        let v1 = (bit.r.y + bit.r.h) / size.1
+        let v0 = if side != 0.0 { bit.r.x / size.0 } else { bit.r.y / size.1 }
+        let v1 = if side != 0.0 { (bit.r.x + bit.r.w) / size.0 } else { (bit.r.y + bit.r.h) / size.1 }
         let rows: u64 = if bend { std.num.max(std.f32.ceil((v1 - v0) * STRIPS.to_f32()).to_u64(), 1u64) } else { 1 }
         let first = quads.len().to_u32()
         for row in 0..rows {
             let top = row.to_f32() / rows.to_f32()
             let bottom = (row + 1).to_f32() / rows.to_f32()
             // `a` across and `b` down the part
-            for c in [(0.0f32, top), (1.0, top), (1.0, bottom), (0.0, top), (1.0, bottom), (0.0, bottom)] {
+            for k in [(0.0f32, top), (1.0, top), (1.0, bottom), (0.0, top), (1.0, bottom), (0.0, bottom)] {
+                let c: (f32, f32) = if side != 0.0 { (k.1, k.0) } else { k }
                 let x = bit.r.x + c.0 * bit.r.w
                 let y = bit.r.y + c.1 * bit.r.h
-                let at = bent(window, slot, x / size.0, y / size.1, t, genie)
+                let at = bent_to(window, slot, x / size.0, y / size.1, t, genie, side)
                 let tex: [f32; 2] = if bit.layer is .Some(l) { l.texel_at(x, y - bar) } else { [-1.0, bit.colour] }
-                let cut: [f32; 4] = if bit.disc { [c.0, c.1, 2.0, 2.0] } else { [x / size.0, y / size.1, size.0 / corner, size.1 / corner] }
+                // a square one has corners too small to be seen
+                let cut: [f32; 4] = if bit.disc { [c.0, c.1, 2.0, 2.0] } else if bit.square { [c.0, c.1, 4000.0, 4000.0] } else { [x / size.0, y / size.1, size.0 / corner, size.1 / corner] }
                 quads.push(engine.ffi.FrontVertex { a: [at[0] / w * 2.0 - 1.0, 1.0 - at[1] / h * 2.0, tex[0], tex[1]], b: cut })
             }
         }
@@ -319,7 +336,7 @@ fn Page.stow_quads(mut p: Page, mut quads: Vec<engine.ffi.FrontVertex>) -> Vec<e
     let out: Vec<engine.ffi.FrontWindow> = []
     if p.v.board { return out }
     let tray = p.v.hud.trays[desk.hud.DOCK]
-    if tray.t > 0.0 && !p.v.overview.there() {
+    if tray.t > 0.0 && (!p.v.overview.there() || p.look.chrome.over.dock) {
         for t in p.v.dock.targets {
             let id = t.item.window
             if id == 0 || p.plane.is_settings(id) || p.stow.flights.any({ f => f.id == id }) { continue }
