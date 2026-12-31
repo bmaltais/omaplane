@@ -156,6 +156,8 @@ Push a tag `vX.Y.Z` on `main`: `.github/workflows/release.yml` builds in an Arch
 
 Text is drawn with a port of Eric Lengyel's [Slug](https://github.com/EricLengyel/Slug) shaders (MIT). The weather's land is from EOxCloudless 2016 and ESA WorldCover 2021; terms and credits are in [apps/weather/README.md](apps/weather/README.md).
 
+The Glass look's folders, bin and file pages (`looks/icons/glass`) are omaplane's own drawings, under the licence below.
+
 ## Licence
 
 [MIT](LICENSE). The Slug port keeps its own notice, in `engine/shaders/slug.wgsl`.

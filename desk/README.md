@@ -212,8 +212,8 @@ The setting "Icons on the desktop" (`/`, then "icons"; or `--change app.desktop_
 
 - The folder is `XDG_DESKTOP_DIR` of `user-dirs.dirs`, else `~/Desktop`. Where it is not there there are no icons, and
   it is not made; one that names the home folder switches it off. Hidden files are left out.
-- They are on the first screen, from the look's corner down a column and then the next. Each has the icon theme's
-  picture for its kind (a trusted `.desktop` file its own icon and name, below) and its name on at most two lines, cut in the middle.
+- They are on the first screen, from the look's corner down a column and then the next. Each has the look's or the
+  icon theme's picture for its kind (a trusted `.desktop` file its own icon and name, below) and its name on at most two lines, cut in the middle.
 - A press selects, with `Ctrl` or `Shift` adds; a drag over bare ground frames what it selects; a press on bare
   ground lets go.
 - A double click opens: a `.desktop` file is started as an app of the dock is, anything else by the person's default
@@ -860,6 +860,15 @@ file again and the desk shows it at once. A broken file is said with its line, a
   `dock = glass-clear` that of `materials/glass-clear.toml`, `dock = 0` solid (also over a base that says glass).
   For the AI models tab the setting "Glass AI models tab" (As the look, Off, On) wins. See "Materials" for the
   glass files. Glass is the shipped look that states it.
+- **Pictures of its own:** `[icons]` gives an icon's name a file, one line each: `folder = glass/folder.svg`. The
+  file is an SVG or PNG in `looks/icons/` beside the look's folder (your own look's in
+  `$XDG_CONFIG_HOME/omaplane/icons/`); a name that leads out of it is left out and said. A name not listed, an app's
+  too, is the computer's icon theme's, and `folder = none` gives back what the base drew. A picture that cannot be
+  read is said once and the theme's is shown. The desk's names: `folder`, `folder-download`, `user-trash`,
+  `user-trash-full`, `application-x-executable`, `application-pdf` (else as `x-office-document`),
+  `x-office-document`, `x-office-spreadsheet`, `x-office-presentation`, `text-x-generic`, `text-x-script`,
+  `text-html`, `image-x-generic`, `audio-x-generic`, `video-x-generic`, `package-x-generic`, `font-x-generic`.
+  A picture changed on disk is taken up at the next start. Glass's are made by `../looks/icons/glass/make.py`.
 - **The dock** is not a look's: a look names its bars under `[bars]`, and each is a file of its own (see "Bars").
 - **Without a base:** a file in `looks/sets` without `base` states every number; one that does not is said and left
   out. A file of yours named as a shipped look (`moulded.toml`) changes that look; it needs no `base`.
