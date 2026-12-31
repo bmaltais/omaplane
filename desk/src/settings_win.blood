@@ -29,8 +29,17 @@ struct SettingsWin {
     lights: bool = false
     lit: str = ""
     page: str = ""
-    /// The look its size was made by.
+    /// The look its size was made by, and the kept size it was last given.
     of_look: str = ""
+    of_size: str = ""
+    /// What the look allows of its size; the person has resized it and that is still to be kept; and where it was
+    /// and how it lies since its maximise key filled the room with it (settings_size.blood).
+    bounds: SettingsBounds = SettingsBounds {}
+    /// Whether it has a maximise key, and fills the room by it: what its bar is drawn by.
+    maxes: bool = false
+    full: bool = false
+    sized: bool = false
+    filled: Option<SettingsFill> = .None
     /// How far the page and the column are scrolled, px, where they are gliding to and the most they go.
     scroll: f32 = 0.0
     to: f32 = 0.0
@@ -138,6 +147,7 @@ fn Page.settings_watch(mut p: Page) needs { std.sys.Fs } {
         return
     }
     p.settings_refit()
+    p.settings_size_watch()
     p.settings_walls_read()
     if !p.plane.settings_win.heard.is_empty() && p.plane.settings_win.heard != p.settings_heard() { p.settings_redraw() }
 }
@@ -147,6 +157,11 @@ fn Page.settings_watch(mut p: Page) needs { std.sys.Fs } {
 fn Page.settings_line(p: Page) -> str {
     if !p.plane.is_settings(p.plane.settings_win.id) { return "" }
     let out: str = "${p.plane.settings_win.page} scroll ${p.plane.settings_win.to.to_u32()} of ${p.plane.settings_win.most.to_u32()} column ${p.plane.settings_win.side_to.to_u32()} of ${p.plane.settings_win.side_most.to_u32()} hand ${p.plane.settings_win.hand}"
+    if p.plane.slab_index(p.plane.settings_win.id) is .Some(i) {
+        // its slab's size, and where its content's corner is from the view's, on the plane
+        let c = p.plane.space.corner(p.plane.settings_win.id)
+        out = "$out size ${p.plane.slabs[i].w}x${p.plane.slabs[i].h} at ${c.0 - p.v.camera.at.pan_x.to_i64()},${c.1 - p.v.camera.at.pan_y.to_i64()}${if p.settings_filled() { " filled" } else { "" }}"
+    }
     let (w, h): (f32, f32) = (p.v.w.to_f32(), p.v.h.to_f32())
     let shown: Vec<str> = []
     for i in 0..p.v.parts.len() {
@@ -193,26 +208,15 @@ fn page_at(shown: [desk.settings_page.ShownPage], name: str) -> u64 {
     0
 }
 
-/// The window's size by the look's `[window]`, and where its keys are; smaller on a screen it would not fit.
-fn Page.settings_size(mut p: Page, z: kit.pages.Sizes) -> (i64, i64) {
-    p.plane.settings_win.bare = z.keys_room > 0.0 || z.head > 0.0
-    // under a head the keys reach down to it
-    p.plane.settings_win.keys_at = [z.keys_x, if z.head > 0.0 { z.head * 0.5 } else { z.keys_y }]
-    let bar = p.look.chrome.bar
-    // without a title bar the window is that much lower, and as high in all
-    let tall: f32 = if p.plane.settings_win.bare { z.tall - bar } else { z.tall }
-    // clear of the bars (with a title bar or without, the window is as high as its slab and a bar)
-    let room = p.bar_room(p.v)
-    let wide = std.f32.min(z.wide, p.v.w.to_f32() - (room.left + room.right) - 2.0 * SCREEN_GAP)
-    tall = std.f32.min(tall, p.v.h.to_f32() - (room.top + room.bottom) - bar - 2.0 * SCREEN_GAP)
-    (std.f32.max(wide, 240.0).to_i64(), std.f32.max(tall, 64.0).to_i64())
-}
-
 /// The open window takes the size and the pages of a look just taken, its middle staying where it was.
 fn Page.settings_refit(mut p: Page) {
     if p.plane.settings_win.of_look == p.named { return }
     p.plane.settings_win.of_look = p.named.clone()
+    p.plane.settings_win.of_size = p.settings.habit.settings_size.clone()
+    p.plane.settings_win.sized = false
+    p.plane.settings_win.filled = .None
     let id = p.plane.settings_win.id
+    p.tiling.done.retain { t => t.id != id }
     let .Some(k) = p.plane.slab_index(id) else { return }
     let (pages, shown) = p.settings_shown()
     // a page the look has not: the one a look is picked on, which is where the person is
@@ -279,6 +283,9 @@ fn Page.open_settings(mut p: Page, page: str) -> desk.act.Answer needs { std.sys
         p.plane.slabs[k].name = SETTINGS_TITLE
         p.plane.settings_win.id = p.plane.slabs[k].id
         p.plane.settings_win.of_look = p.named.clone()
+        p.plane.settings_win.of_size = p.settings.habit.settings_size.clone()
+        p.plane.settings_win.sized = false
+        p.plane.settings_win.filled = .None
         p.plane.card_slabs()
         p.plane.settings_win.rise = controls_rise(p.look)
         p.plane.stud_bars(desk.scene.key_rise(p.look), p.look.chrome)
@@ -299,8 +306,7 @@ fn Page.settings_parts(mut p: Page, at: [f32; 2], wide: f32, tall: f32) {
     if shown.is_empty() { return }
     let z = pages.sizes
     z.tall = tall
-    // under a head the page goes by the window's width
-    if z.head > 0.0 { z.wide = wide }
+    z.wide = wide
     let n = page_at(shown, p.plane.settings_win.page)
     p.plane.settings_win.page = shown[n].name.clone()
     let query: str = p.plane.settings_win.query.text.clone()
@@ -452,7 +458,7 @@ fn Page.settings_parts(mut p: Page, at: [f32; 2], wide: f32, tall: f32) {
             let name = "set:page:${entry.name}"
             stops.push(Stop { name: name.clone(), column: true, top: item.rect.y, bottom: item.rect.y + item.rect.h })
             if item.rect.y + item.rect.h - up <= from || item.rect.y - up >= until { continue }
-            let part = piece(desk.scene.SET_PAGE, name, moved(item.rect, at, up), on, entry.title)
+            let part = piece(desk.scene.SET_PAGE, name, moved(item.rect, at, up), on, if item.words.w > 0.0 { entry.title } else { "" })
             part.at = [at[0] + item.words.x, 0.0]
             part.bar = moved(item.sign, at, up)
             part.extra = z.side_pill
@@ -520,7 +526,7 @@ fn Page.settings_parts(mut p: Page, at: [f32; 2], wide: f32, tall: f32) {
         made.push(move link)
     }
     made.push(move title)
-    let from = laid.title.y + laid.title.h
+    let from = laid.from
     let most = std.f32.max(laid.high - z.tall, 0.0)
     p.plane.settings_win.most = most
     p.plane.settings_win.row = z.row

@@ -63,13 +63,15 @@ part_all() {
     echo 'beans, then basil' >"$dir/desktop/Plan.txt"
     printf 'XDG_DESKTOP_DIR="%s/desktop"\n' "$dir" >"$HOME/.config/user-dirs.dirs"
     # a flat desktop's screen starts at the plane's corner; a 3D desk looks at the middle of its board
+    # there one window is in use; on a 3D desk the camera would go to it
+    local front=(--do 'keys.give slab.2')
     at1='140 90' at2='390 230'
-    grep -qx 'desk.held=1' < <(build/desk --values ../looks --preset "$name" --numbers) || at1='620 350' at2='970 500'
+    grep -qx 'desk.held=1' < <(build/desk --values ../looks --preset "$name" --numbers) || { at1='620 350' at2='970 500' front=(); }
     XDG_STATE_HOME=$dir/state XDG_DATA_DIRS=$dir/system build/desk --values ../looks --preset "$name" \
       --tilt 42 --turn -18 --look 960,545,1.18 --change app.shells=0 --do 'app.close console' --check-views --stats \
       --do "app.start foot -a notes -T Notes -W 30x17 -o colors-dark.background=fbf6ea -o colors-dark.foreground=3a352c -o colors-dark.bright0=3a352c sh $dir/notes.sh" \
       --do "app.start foot -a terminal -T Terminal -W 44x13 sh $dir/terminal.sh" \
-      --do "app.move slab.1 $at1" --do "app.move slab.2 $at2" \
+      --do "app.move slab.1 $at1" --do "app.move slab.2 $at2" "${front[@]}" \
       >"$dir/desk.log" 2>&1 &
     desk=$!
     await "$name starts" state "look $name "
