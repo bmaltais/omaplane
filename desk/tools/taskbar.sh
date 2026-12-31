@@ -40,13 +40,13 @@ part_bar() {
   settle
   has "the whole width, 48 high, on the bottom edge" dock "panel 0,1032,1920,48"
   # Start and the two apps as one group in the screen's middle: 44 each
-  has "Start in the middle" dock "{start 916,1056 44}"
-  has "the apps beside it" dock "[Alpha:1 960,1056] [Bravo:1 1004,1056]"
+  has "Start in the middle, the key of all windows after it" dock "{start 894,1056 44} {task_view 938,1056 44}"
+  has "the apps beside them" dock "[Alpha:1 982,1056] [Bravo:1 1026,1056]"
   shot middle
   # which app is in use has the wide mark: the picture changes with it
   press_on app Alpha
   shot alpha
-  [ "$(differ "$dir/middle.png" "$dir/alpha.png" "132x48+894+1032")" -gt 0 ] || fail "the mark does not follow the app in use"
+  [ "$(differ "$dir/middle.png" "$dir/alpha.png" "176x48+872+1032")" -gt 0 ] || fail "the mark does not follow the app in use"
   rests "the bar"
 
   # a right click on the bar beside all opens its menu over it, and from there the settings, where the alignment is
@@ -64,7 +64,8 @@ part_bar() {
   # the choice takes effect at once and is kept
   wtype -s 100 -k Left
   await "at the left" dock "{start 22,1056 44}"
-  has "the apps beside it" dock "[Alpha:1 66,1056] [Bravo:1 110,1056]"
+  has "the apps beside it" dock "{task_view 66,1056 44}"
+  has "the apps after it" dock "[Alpha:1 110,1056] [Bravo:1 154,1056]"
   settle
   grim "$dir/settings-left.png"
   grep -qx 'dock.align = Left' "$XDG_CONFIG_HOME/omaplane/settings.conf" || fail "not kept: $(cat "$XDG_CONFIG_HOME/omaplane/settings.conf")"
@@ -190,6 +191,77 @@ part_bar() {
 }
 
 # the object with the keys
+# Alt and the key above Tab with the pane of cards, and the key of all windows
+held() { wtype -s 100 -M alt -k grave "$@" -m alt & }
+# the title of the window in use, and the other app's
+title() { plane | grep -o "| $(focused) running[^|]*" | sed 's/.*title=\([A-Za-z]*\).*/\1/'; }
+other() { if [ "$1" = Alpha ]; then echo Bravo; else echo Alpha; fi; }
+part_switch() {
+  local x y was cur wide
+  run --do 'app.close console' --do 'look Skylight' --do 'app.start test-alpha' --do 'app.start test-bravo'
+  await "the bar and both apps" dock "[Bravo:1"
+  await "its pieces" dock "{task_view "
+  settle
+  was=$(focused)
+  wtype -s 100 -M alt -k grave -m alt
+  settle
+  [ "$(focused)" != "$was" ] || fail "a tap does not go to the one used before: $(plane)"
+  ! grep -q '^menu:.*kind switch' "$dir/desk.log" || fail "a tap flashed the pane up"
+  cur=$(title)
+  held -s 2500 -k grave -s 1200 -k Left -s 1200
+  await "held: the pane" menu "kind switch"
+  has "the one used before is chosen" menu "lit $(other "$cur")"
+  settle
+  x=$(frames)
+  sleep 0.6
+  [ "$(frames)" = "$x" ] || fail "the pane draws while all is still: $x frames, then $(frames)"
+  grim "$dir/pane.png"
+  await "again: the next" menu "lit $cur"
+  await "an arrow back" menu "lit $(other "$cur")"
+  await "let go: gone" menu "open false"
+  settle
+  was=$(focused)
+  held -s 1200 -k Escape -s 300
+  wait $!
+  settle
+  [ "$(focused)" = "$was" ] || fail "Esc changed the window in use: $was, is $(focused)"
+  has "Esc: gone" menu "open false"
+  cur=$(title)
+  held -s 4000
+  await "held again" menu "open true kind switch"
+  settle
+  read -r x y <<<"$(last menu | grep -o "\[row $(other "$cur") [0-9]*,[0-9]*" | grep -o '[0-9]*,[0-9]*' | tr , ' ')"
+  was=$(focused)
+  click "${x:-0}" "${y:-0}"
+  await "a press on a card" menu "open false"
+  settle
+  [ "$(focused)" != "$was" ] || fail "a press on a card does not go there: $(plane)"
+  wait $!
+  # a minimised one is in the walk and comes back (minimised by the key in its title bar)
+  was=$(focused)
+  read -r x y wide <<<"$(plane | grep -o "| $was running[^|]*" | sed 's/.* at=\([0-9]*\),\([0-9]*\) size=\([0-9]*\)x.*/\1 \2 \3/')"
+  click $((x + wide - 115)) $((y - 16))
+  settle
+  [ "$(focused)" != "$was" ] || fail "not minimised: $(plane)"
+  wtype -s 100 -M alt -k grave -m alt
+  await "a minimised one comes back" plane "keys=$was "
+  settle
+
+  press_on piece task_view
+  await "the key opens all windows" windows "up true rest true"
+  settle
+  has "the taskbar stays" dock "panel 0,1032,1920,48"
+  grim "$dir/windows.png"
+  read -r x y <<<"$(last windows | grep -o '\[[^]]* [0-9]*,[0-9]*,[0-9]*,[0-9]*\]' | head -1 | grep -o '[0-9]*,[0-9]*,[0-9]*,[0-9]*' | awk -F, '{print int($1+$3/2), int($2+$4/2)}')"
+  point "to $x $y"
+  settle
+  grim "$dir/ringed.png"
+  press_on piece task_view
+  await "the key leaves it" windows "up false"
+  settle
+  has "and does not open it again" windows "up false"
+}
+
 focused() { plane | sed 's/.* focus=\([a-z]*\.[0-9]*\) .*/\1/'; }
 
 # What shows over a key the pointer rests on: a card a window, live, and else the key's name.
@@ -200,21 +272,21 @@ part_tips() {
   await "two windows of Alpha" dock "[Alpha:2"
   await "its pieces" dock "{clock "
   aside
-  point "to 960 1056"
-  await "the cards of two windows" tips "cards at 743,862 434x158 windows 2 "
+  point "to 982 1056"
+  await "the cards of two windows" tips "cards at 765,862 434x158 windows 2 "
   settle
   grim "$dir/cards-two.png"
   rests "the cards at rest"
   # another key with a window: at once, and the key under them
-  point "to 1004 1056"
+  point "to 1026 1056"
   sleep 0.15
-  has "the other key's card at once" tips "cards at 896,862 217x158 windows 1 "
+  has "the other key's card at once" tips "cards at 918,862 217x158 windows 1 "
   # up to the card: it stays, is lit and has its close key
-  point "to 1004 940"
+  point "to 1026 940"
   sleep 0.6
-  has "the card stays under the pointer" tips "cards at 896,862 217x158"
+  has "the card stays under the pointer" tips "cards at 918,862 217x158"
   grim "$dir/card-pointed.png"
-  point "to 1096 882"
+  point "to 1118 882"
   sleep 0.2
   grim "$dir/card-close.png"
   # off them: gone after the grace
@@ -225,9 +297,9 @@ part_tips() {
   local bravo
   bravo=$(focused)
   aside
-  point "to 960 1056"
+  point "to 982 1056"
   await "both cards" tips "windows 2 "
-  point "to 850 940"
+  point "to 872 940"
   point down
   point up
   await "gone with the press" tips "nothing"
@@ -239,20 +311,20 @@ part_tips() {
   settle
   [ "$(focused)" != "$bravo" ] || fail "Bravo is not minimised: $(plane)"
   aside
-  point "to 1004 1056"
-  await "the card of a minimised window" tips "cards at 896,862 217x158 windows 1 "
+  point "to 1026 1056"
+  await "the card of a minimised window" tips "cards at 918,862 217x158 windows 1 "
   settle
   grim "$dir/card-minimised.png"
-  point "to 1004 940"
+  point "to 1026 940"
   point down
   point up
   settle
   [ "$(focused)" = "$bravo" ] || fail "a press on its card does not bring it back: $(plane)"
   # the close key closes that window, and the other card stays
   aside
-  point "to 960 1056"
+  point "to 982 1056"
   await "two cards once more" tips "windows 2 "
-  point "to 940 882"
+  point "to 962 882"
   sleep 0.2
   point down
   point up
@@ -266,9 +338,9 @@ part_tips() {
   await "two windows of Alpha" dock "[Alpha:2"
   await "its pieces" dock "{clock "
   aside
-  point "to 960 1056"
+  point "to 982 1056"
   await "a list" tips "list at 12,956 1896x64 windows 2 "
-  point "to 960 970"
+  point "to 982 970"
   sleep 0.3
   grim "$dir/list.png"
   rm "$XDG_CONFIG_HOME/omaplane/bars/skylight-dock.toml"
@@ -286,7 +358,7 @@ part_tips() {
     last tips >"$dir/tip-$n.txt"
     settle
     grim "$dir/tip-$n.png"
-    point "to 960 1056"
+    point "to 982 1056"
     await "cards" tips "windows 2 "
     settle
     grim "$dir/cards-$n.png"
@@ -296,4 +368,4 @@ part_tips() {
   alive
 }
 
-checks taskbar "$@" -- bar tips
+checks taskbar "$@" -- bar tips switch
