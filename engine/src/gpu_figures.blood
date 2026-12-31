@@ -1,24 +1,22 @@
-/// The things that rest on a page of the front layer, the dock's (../shaders/figure.wgsl): the looks' meshes
-/// (figure.blood), kept on the card, and the picture of their height as the sun sees them, from which they throw
-/// their shadows on the page under them and on each other. Drawn only when the front layer is.
+/// The shade of the things that rest on a page of the front layer, the dock's (../shaders/figure.wgsl): the looks'
+/// meshes (figure.blood), kept on the card, and the picture of their height as the sun sees them, from which they
+/// throw their shadows on the page under their pictures. Drawn only when the front layer is.
 namespace engine.ffi
 
 /// How many meshes the card keeps at once.
 pub const MOST_FIGURES: u64 = 8
 /// The sun's picture, texels a side; the least px of the window a texel of it takes.
 const MAP_SIDE: u32 = 1024
-const LEAST_TEXEL: f32 = 0.35
+const LEAST_TEXEL: f32 = 1.0
 
-/// One mesh drawn: which, the middle of its icon (window px, in the page's place), the icon's side, and how far
-/// it is darkened (0 to 1).
+/// One thing: which mesh, the middle of its icon (window px, in the page's place) and the icon's side.
 @derive(Copy)
-pub struct FrontFigure { mesh: u32, x: f32, y: f32, side: f32, dark: f32 = 0.0 }
+pub struct FrontFigure { mesh: u32, x: f32, y: f32, side: f32 }
 
 struct FigureKit {
     set_layout: u64
     layout: u64
     cast: u64
-    mesh: u64
     floor: u64
     pool: u64
     set: u64
@@ -48,19 +46,15 @@ fn Card.ready_figures(mut c: Card) needs { Vk, Mem, std.sys.Stdio, std.Unsafe } 
     let layout: u64 = 0
     check(Vk.create_pipeline_layout(c.device, whole, 0, mut layout), "vkCreatePipelineLayout")
     let module = c.shader(FIGURE_SPV)
-    // i16 x4 (92), i8 x4 (38), u8 x4 (37)
-    let attributes: [VertexAttribute; 3] = [
-        VertexAttribute { location: 0, binding: 0, format: 92, offset: 0 }
-        VertexAttribute { location: 1, binding: 0, format: 38, offset: 8 }
-        VertexAttribute { location: 2, binding: 0, format: 37, offset: 12 }
-    ]
+    // i16 x4 (92)
+    let corner = VertexAttribute { location: 0, binding: 0, format: 92, offset: 0 }
+    let attributes: [VertexAttribute; 3] = [corner, corner, corner]
     let stride = engine.figure.STRIDE.to_u32()
-    let cast = c.pipeline(Shape { module, vs: c"vs_cast".as_ptr(), fs: c"fs_cast".as_ptr(), layout, n: 3, attributes, blend: 0, write_depth: true, compare: 6, cover: false, stride, depth_only: DEPTH32 })
-    // its colours are multiplied already (1); the dock's shadow goes over by its alpha (6)
-    let mesh = c.pipeline(Shape { module, vs: c"vs_mesh".as_ptr(), fs: c"fs_mesh".as_ptr(), layout, n: 3, attributes, blend: 1, write_depth: true, compare: 6, cover: false, stride })
+    let cast = c.pipeline(Shape { module, vs: c"vs_cast".as_ptr(), fs: c"fs_cast".as_ptr(), layout, n: 1, attributes, blend: 0, write_depth: true, compare: 6, cover: false, stride, depth_only: DEPTH32 })
+    // the dock's shadow goes over by its alpha (6)
     let floor = c.pipeline(Shape { module, vs: c"vs_floor".as_ptr(), fs: c"fs_floor".as_ptr(), layout, n: 0, attributes, blend: 6, write_depth: false, compare: 7, cover: false })
     Vk.destroy_shader(c.device, module, 0)
-    if cast == 0 || mesh == 0 || floor == 0 { c.full_at_start(()) }
+    if cast == 0 || floor == 0 { c.full_at_start(()) }
     // drawn into as depth (32), read (4)
     let map = c.picture(DEPTH32, MAP_SIDE, MAP_SIDE, 1, 1, 36, DEPTH) ?? c.full_at_start(Picture { image: 0, memory: 0, view: 0 })
     reset(c.pad)
@@ -73,7 +67,7 @@ fn Card.ready_figures(mut c: Card) needs { Vk, Mem, std.sys.Stdio, std.Unsafe } 
     c.point_image(set, 0, map.view)
     reset(c.pad)
     let buffer = c.mapped_buffer(MOST_FIGURES * figure_room(), 128, 7, 6) ?? c.full_at_start((0u64, 0u64, 0u64))
-    c.figures = .Some(FigureKit { set_layout, layout, cast, mesh, floor, pool, set, map, verts: buffer.0, memory: buffer.1, mapped: buffer.2 })
+    c.figures = .Some(FigureKit { set_layout, layout, cast, floor, pool, set, map, verts: buffer.0, memory: buffer.1, mapped: buffer.2 })
 }
 
 /// Keeps the mesh in `file` as number `id`; one that is no mesh draws nothing.
@@ -91,12 +85,19 @@ fn Card.set_figure(mut c: Card, id: u64, file: [u8]) needs { Vk, Mem, std.sys.St
     c.figures = .Some(move k)
 }
 
-/// The part of the window the meshes and their shadows may take (x0, y0, x1, y1), whichever way the sun stands:
+/// How much of its mesh's depth a thing keeps for its shade: none stands off the dock further than `stands` icon
+/// sides, a deeper one is pressed to that.
+fn figure_press(k: FigureKit, mesh: u32, stands: f32) -> f32 {
+    let high = k.high[std.num.min(mesh.to_u64(), MOST_FIGURES - 1)]
+    std.f32.min(stands / std.f32.max(high, 0.001), 1.0)
+}
+
+/// The part of the window the things and their shadows may take (x0, y0, x1, y1), whichever way the sun stands:
 /// each reaches as far to every side as it is high, and half as far again for a low sun.
-fn figure_box(k: FigureKit, figures: [FrontFigure]) -> [f32; 4] {
+fn figure_box(k: FigureKit, figures: [FrontFigure], stands: f32) -> [f32; 4] {
     let out: [f32; 4] = [std.f32.MAX, std.f32.MAX, -std.f32.MAX, -std.f32.MAX]
     for f in figures {
-        let reach = f.side * (0.6 + 1.6 * k.high[std.num.min(f.mesh.to_u64(), MOST_FIGURES - 1)]) + 8.0
+        let reach = f.side * (0.6 + 1.6 * std.f32.min(k.high[std.num.min(f.mesh.to_u64(), MOST_FIGURES - 1)], stands)) + 8.0
         out[0] = std.f32.min(out[0], f.x - reach)
         out[1] = std.f32.min(out[1], f.y - reach)
         out[2] = std.f32.max(out[2], f.x + reach)
@@ -121,7 +122,7 @@ fn Card.bind_figures(c: Card, k: FigureKit, page: u32) needs { Vk, Mem, std.Unsa
     Vk.bind_sets(c.t.cb, 0, k.layout, 0, 2, sets, 0, 0)
 }
 
-/// Each mesh of the picture, with the pipeline bound.
+/// Each thing's mesh, with the pipeline bound.
 fn Card.draw_each_figure(c: Card, k: FigureKit, map: [f32; 3]) needs { Vk, Mem, std.Unsafe } {
     let buffers = keep(c.pad, [k.verts])
     for f in c.t.front.how.figures {
@@ -129,16 +130,16 @@ fn Card.draw_each_figure(c: Card, k: FigureKit, map: [f32; 3]) needs { Vk, Mem, 
         if id >= MOST_FIGURES || k.corners[id] == 0 { continue }
         let offsets = keep(c.pad, [id * figure_room()])
         Vk.bind_vertices(c.t.cb, 0, 1, buffers, offsets)
-        c.push_figure(k, [f.x, f.y, f.side, f.dark], [map[0], map[1], map[2], 0.0])
+        c.push_figure(k, [f.x, f.y, f.side, figure_press(k, f.mesh, c.t.front.how.figure_stands)], [map[0], map[1], map[2], 0.0])
         Vk.draw_instances(c.t.cb, k.corners[id], 1, 0, 0)
     }
 }
 
-/// The sun's picture of the meshes, before the pass that draws them.
+/// The sun's picture of the meshes, before the pass that draws their shade.
 fn Card.cast_figures(c: Card) needs { Vk, Mem, std.Unsafe } {
     let .Some(k) = c.figures else { return }
-    if c.t.front.how.figures.is_empty() { return }
-    let map = figure_map(figure_box(k, c.t.front.how.figures.view_of()))
+    if c.t.front.how.figures.is_empty() || c.t.front.how.figure_shadow <= 0.0 { return }
+    let map = figure_map(figure_box(k, c.t.front.how.figures.view_of(), c.t.front.how.figure_stands))
     reset(c.pad)
     c.turn(k.map.image, DEPTH, UNDEFINED, DEPTH_TARGET)
     // cleared to 0, the dock's own height
@@ -163,32 +164,22 @@ fn Card.cast_figures(c: Card) needs { Vk, Mem, std.Unsafe } {
     c.turn(k.map.image, DEPTH, DEPTH_TARGET, GENERAL)
 }
 
-/// Inside the layer's pass, over page `page`: its shadow under the meshes, then the meshes. `viewport`: the one
-/// its solids are drawn with, without the depth.
-fn Card.draw_figures(c: Card, page: u32, how: Viewport, depth: [f32; 2]) needs { Vk, Mem, std.Unsafe } {
+/// Inside the layer's pass, on page `page` and before its pictures: the shade of the things resting there. The
+/// viewport is the one the page's solids are drawn with.
+fn Card.draw_figures(c: Card, page: u32) needs { Vk, Mem, std.Unsafe } {
     let .Some(k) = c.figures else { return }
-    if page != c.t.front.how.figure_page || c.t.front.how.figures.is_empty() { return }
-    let around = figure_box(k, c.t.front.how.figures.view_of())
+    if page != c.t.front.how.figure_page || c.t.front.how.figures.is_empty() || c.t.front.how.figure_shadow <= 0.0 { return }
+    let around = figure_box(k, c.t.front.how.figures.view_of(), c.t.front.how.figure_stands)
     let map = figure_map(around)
-    // in front of everything else of the page: the top of its slice of the depth
-    let near = keep(c.pad, Viewport { x: how.x, y: how.y, width: how.width, height: how.height, minDepth: depth[0] + 0.9 * (depth[1] - depth[0]), maxDepth: depth[1] })
-    Vk.set_viewport(c.t.cb, 0, 1, near)
     c.bind_figures(k, page)
-    if c.t.front.how.figure_shadow > 0.0 {
-        Vk.bind_pipeline(c.t.cb, 0, k.floor)
-        c.push_figure(k, around, [map[0], map[1], map[2], c.t.front.how.figure_shadow])
-        Vk.draw_instances(c.t.cb, 6, 1, 0, 0)
-    }
-    Vk.bind_pipeline(c.t.cb, 0, k.mesh)
-    c.draw_each_figure(k, map)
-    let whole = keep(c.pad, Viewport { x: 0.0, y: c.t.h.to_f32(), width: c.t.w.to_f32(), height: -c.t.h.to_f32(), minDepth: 0.0, maxDepth: 1.0 })
-    Vk.set_viewport(c.t.cb, 0, 1, whole)
+    Vk.bind_pipeline(c.t.cb, 0, k.floor)
+    c.push_figure(k, around, [map[0], map[1], map[2], c.t.front.how.figure_shadow])
+    Vk.draw_instances(c.t.cb, 6, 1, 0, 0)
 }
 
 fn Card.drop_figures(mut c: Card) needs { Vk, Mem, std.Unsafe } {
     let .Some(k) = std.mem.replace(mut c.figures, .None) else { return }
     Vk.destroy_pipeline(c.device, k.cast, 0)
-    Vk.destroy_pipeline(c.device, k.mesh, 0)
     Vk.destroy_pipeline(c.device, k.floor, 0)
     Vk.destroy_pipeline_layout(c.device, k.layout, 0)
     Vk.destroy_descriptor_pool(c.device, k.pool, 0)

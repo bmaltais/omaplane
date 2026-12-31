@@ -2,7 +2,7 @@
 # The WGSL of shaders/ as SPIR-V inside the program: src/spv.blood (generated, not
 # in git). `solid` is common + surface, `ink` is common + slug + ink, each with both its entry points; `app`
 # (shaders/app.wgsl, ours alone, with common) draws the pictures of apps, `front` (shaders/front.wgsl)
-# what the front layer needs besides the two layers, `glass` (shaders/glass.wgsl) its see-through panes, `figure` (shaders/figure.wgsl) the meshes on the dock; `mark` (shaders/mark.wgsl) the outline of what is marked; `*_lamp`, `thing` and `model` are what a lamp, a thing on
+# what the front layer needs besides the two layers, `glass` (shaders/glass.wgsl) its see-through panes, `figure` (shaders/figure.wgsl) the shade of the meshes on the dock; `mark` (shaders/mark.wgsl) the outline of what is marked; `*_lamp`, `thing` and `model` are what a lamp, a thing on
 # the plane and what its app brings need.
 set -euo pipefail
 cd "$(dirname "$0")/.."
