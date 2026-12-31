@@ -403,6 +403,17 @@ fn Scene.scale(mut sc: Scene, look: kit.look.Look, inside: engine.scene.Face, ti
     if tall > 0.0 { sc.card.rect(fill_on(look, inside), engine.geom.rect(bar.x, bar.y + bar.h - tall, bar.w, tall), radius, fill) }
 }
 
+/// A magnifying glass `across` px wide, its middle at `x y`.
+fn Scene.magnifier(mut sc: Scene, top: engine.lists.On, x: f32, y: f32, across: f32, colour: u32) {
+    let thick = std.f32.max(across * 0.1, 1.5)
+    let radius = across * 0.35
+    let cx = x - across * 0.5 + radius + thick * 0.5
+    let cy = y - across * 0.5 + radius + thick * 0.5
+    sc.card.arc(top, cx, cy, radius, thick, 0.0, std.f32.TAU, colour)
+    let from = radius * 0.72
+    sc.card.line(top, cx + from, cy + from, x + across * 0.5 - thick * 0.5, y + across * 0.5 - thick * 0.5, thick * 1.15, colour)
+}
+
 /// A key's picture: a magnifying glass, or what moves a recording.
 fn Scene.glyph(mut sc: Scene, glyph: u32, playing: bool, top: engine.lists.On, x: f32, y: f32, colour: u32) {
     if glyph == SEARCH {
@@ -456,7 +467,8 @@ fn Scene.paint_key(mut sc: Scene, mut ty: engine.text.Type, look: kit.look.Look,
         sc.glyph(p.glyph, on, a.top, r.cx(), r.cy(), colour)
     } else {
         let text: str = if on && !p.other.is_empty() { p.other.clone() } else { p.text.clone() }
-        let weight: u32 = if p.kind == BADGE { 600 } else if p.kind == PRIMARY || on || p.weight == 700 { 700 } else { 500 }
+        // a card says how heavy its keys' words are
+        let weight: u32 = if p.kind == BADGE { 600 } else if p.weight == 500 { 500 } else if p.kind == PRIMARY || on || p.weight == 700 { 700 } else { 500 }
         let _ = sc.card.label(mut ty, a.top, text, 13.0, weight, false, r.cx(), r.cy(), colour)
     }
 }
@@ -539,23 +551,45 @@ fn Scene.hairline(mut sc: Scene, on: engine.lists.On, r: engine.geom.Rect) {
     sc.card.rect(on, r, 0.0, engine.palette.TINT)
 }
 
-/// A card's words as the look sets them: in lines where it gives the card a width, and whether its keys, which
-/// share that width, have to lie one over the other for their words.
-pub fn card_words(mut ty: engine.text.Type, c: kit.look.Card, said: str, wide: f32, keys: [str; 2], kind: CardKind) -> (Vec<str>, bool) needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+/// A card's words as the look sets them: the title and what it means in lines where it gives the card a width,
+/// and its keys' widths, which share that width; `stacked`: they have to lie one over the other for their words.
+pub fn card_words(mut ty: engine.text.Type, c: kit.look.Card, question: str, said: str, wide: f32, keys: [str; 2], kind: CardKind) -> Asked needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+    let room = wide - words_left(c) - c.inset
+    let title: Vec<str> = []
+    if c.width > 0.0 && c.title_line > 0.0 {
+        title = wrapped(mut ty, question, c.title, 700, room)
+    } else {
+        title.push(question.clone())
+    }
     let means: Vec<str> = []
     if c.width > 0.0 {
-        means = wrapped(mut ty, said, c.text, 400, wide - 2.0 * c.inset)
+        means = wrapped(mut ty, said, c.text, 400, room)
     } else if !said.is_empty() {
         means.push(said.clone())
     }
-    let stacked = false
+    let each = card_key(c, wide, kind)
+    let out = Asked { title, means, wide: [each, each] }
     if c.share {
-        let room = card_key(c, wide, kind) - 16.0
-        for says in keys {
-            if ty.run(ty.style(700, false), says).width * 13.0 > room { stacked = true }
+        let need: [f32; 2] = [0.0, 0.0]
+        let style = ty.style(c.key_weight.to_u32(), false)
+        for i in 0..2u64 { need[i] = std.f32.ceil(ty.run(style, keys[i]).width * 13.0) + c.key_pad }
+        if need[0] > each || need[1] > each {
+            let both = 2.0 * each
+            if c.key_fit && need[0] + need[1] <= both {
+                let big: u64 = if need[0] > need[1] { 0 } else { 1 }
+                out.wide[big] = need[big]
+                out.wide[1 - big] = both - need[big]
+            } else {
+                out.stacked = true
+            }
         }
     }
-    (means, stacked)
+    out
+}
+
+/// Where the picture at a search field's end lies: `size` px, its right end `right` px in from the field's.
+pub fn end_rect(field: engine.geom.Rect, size: f32, right: f32) -> engine.geom.Rect {
+    engine.geom.rect(std.f32.round(field.x + field.w - right - size), std.f32.floor(field.cy() - size * 0.5), size, size)
 }
 
 /// The room of a result's icon.
@@ -582,7 +616,9 @@ fn Scene.paint_result(mut sc: Scene, mut ty: engine.text.Type, look: kit.look.Lo
     }
     let soft: u32 = if filled { on_accent().1 } else { engine.palette.MUTE }
     let room = icon_rect(r)
-    if p.icon == 0 {
+    if p.icon == 0 && p.tint > 0 {
+        sc.tile(a.top, room, p.tint, p.sign)
+    } else if p.icon == 0 {
         sc.card.rect(a.top, room, 8.0, engine.palette.FILL)
         if !sc.drawn(a.top, room.grow(-4.0), p.sign, engine.palette.ON_FILL) {
             let _ = sc.card.label(mut ty, a.top, initial(p.text), 16.0, 700, false, room.cx(), room.cy(), engine.palette.ON_FILL)
@@ -774,6 +810,12 @@ pub fn Scene.paint_part(mut sc: Scene, mut ty: engine.text.Type, look: kit.look.
     } else if kind == SLAB {
         // at no depth a floating thing is told from what is under it by its outline
         if p.item != 0 && look.low { sc.card.ring(a.under.on(), r, a.radius, look.lines.outline, engine.palette.OUTLINE) }
+    } else if kind == TEXT && p.name == "card.icon" {
+        // what has no picture yet, or none at all, stands as its sign on a tile
+        if p.icon == 0 {
+            sc.card.rect(face.on(), r, std.f32.round(r.w * 0.22), engine.palette.FILL)
+            let _ = sc.drawn(face.on(), r.grow(-std.f32.round(r.w * 0.12)), p.sign, engine.palette.ON_FILL)
+        }
     } else if kind == TEXT {
         let colour = if p.colour == AUTO { engine.palette.INK } else { p.colour }
         // `extra`, when given, is the room it has
