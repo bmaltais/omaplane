@@ -854,6 +854,7 @@ under it.
 | `pitch` | 48 | a row, with what is between it and the next (2) |
 | `words`, `name`, `second` | 54, 14, 12 | where a row's name starts in from the row's left (the icon is 32 at 10), its size and the second line's |
 | `pill` | 0 | the chosen row: 0 washed, with a bar and its name in the accent; 1 a washed pill; 2 a pill of the accent |
+| `row_radius` | 0 | the chosen row's corner; 0: as the look's rows |
 | `keys` | 1 | 0: no line of keys under the rows (a note and "Nothing found" still show) |
 
 A card is a title, its words and two keys: `[notices]` what omaplane tells by itself, `[dialogs]` what it asks
