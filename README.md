@@ -53,7 +53,14 @@ It is early: things change and break.
 
 ## Looks
 
-omaplane starts as a 3D desk. One step turns it into a flat desktop like macOS or Windows, and one step brings it back:
+The first start asks how your desktop should look:
+
+| **Moulded** | **Glass** | **Skylight** |
+|---|---|---|
+| ![A 3D desk seen at an angle: two thick windows and a dock](looks/pictures/moulded.png) | ![A flat desktop with a top bar, two windows, icons on the right and a dock](looks/pictures/glass.png) | ![A flat desktop with two windows, icons on the left and a taskbar](looks/pictures/skylight.png) |
+| a 3D desk you can move around | flat, like macOS | flat, like Windows |
+
+You can change it any time, in one step:
 
 | You want | Press `/`, type | Pick with Enter |
 |---|---|---|
@@ -63,14 +70,20 @@ omaplane starts as a 3D desk. One step turns it into a flat desktop like macOS o
 
 The desk changes at once, your apps stay open, and the choice is kept. `Esc` closes the search. With the mouse: on
 the 3D desk, right click an empty place, then **Look**; in Glass, **Look** is in Settings under *Appearance*, in Skylight
-under *Personalisation*.
+under *Personalisation*. **Choose a look** in the search shows the pictures again.
 
 A look changes everything: materials, windows, dock or taskbar, menus, the settings window, and whether the desk is
 flat. If it stays flat in a 3D look, or 3D in a flat one, type `flat` in the search and set **Flat desktop** to *As the
 look*.
 
-**Glass and Skylight came after v0.2.0.** Until the next release they are only in a copy built
-[from source](#build-it); the package of v0.2.0 has the 3D looks alone. Both are still being worked on.
+What you change in one look stays in that look, and **Restore** in Settings brings a look back as it came. With no app
+in use, the keys `1` to `6` turn a part of the look on and off: see-through, shadows, raised, round corners, flat
+desktop, movement.
+
+Even a flat look is the 3D desk seen from straight above: **Look at the desk from the side** in the search leans it over,
+and you can go on working in it.
+
+Glass and Skylight are not exact copies, and both are still being worked on.
 
 ## Omarchy's keys
 
