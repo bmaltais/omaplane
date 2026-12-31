@@ -90,10 +90,24 @@ fn Page.dock_on(p: Page) -> bool { p.settings.dock is .Some(_) && !p.v.hud.off &
 /// The panel the row takes in a width `w`, and how far off the screen's edge it lies.
 fn Page.dock_room(p: Page, w: f32) -> (engine.geom.Rect, f32) {
     let style = p.dock_style()
-    (desk.dock.layout_as(w, p.v.dock.items.len(), p.pins.order.kept.len(), style).panel, style.margin)
+    (desk.dock.layout_split(w, p.v.dock.items.len(), p.pins.order.kept.len(), pictured(p.v.dock.items), style).panel, style.margin)
 }
 
 // What is in it.
+
+/// The bar's keys for the minimised windows, after its apps.
+fn Page.dock_pictures(p: Page, mut items: Vec<desk.dock.Item>) {
+    if p.settings.habit.into_icon { return }
+    let names: Vec<str> = p.stow.ids.map { id => space.slab_name(id) }
+    for it in desk.dock.minimised(p.v.dock.open, p.stow.ids, names) { items.push(it.clone()) }
+}
+
+/// How many of the keys are minimised windows' pictures.
+fn pictured(items: [desk.dock.Item]) -> u64 {
+    let out: u64 = 0
+    for it in items { if it.window != 0 { out += 1 } }
+    out
+}
 
 /// Every object on the plane, and on its way there, as the dock sees it.
 fn Page.dock_open(p: Page) -> Vec<desk.dock.Open> {
@@ -107,7 +121,7 @@ fn Page.dock_open(p: Page) -> Vec<desk.dock.Open> {
         let card = p.plane.space.card(a.id)
         let starting = false
         let asks = false
-        let parked = p.plane.space.object(a.id).parked()
+        let parked = p.plane.space.object(a.id).parked() && !p.plane.space.object(a.id).stowed
         let program: str = ""
         if slab is .Some(s) {
             starting = s.win == 0 && s.phase == .Starting
@@ -130,7 +144,8 @@ fn Page.dock_open(p: Page) -> Vec<desk.dock.Open> {
         // else the app id, else what was run, else its name
         let key: str = if !a.app_id.is_empty() { a.app_id.clone() } else if !program.is_empty() { program.clone() } else { card.name.clone() }
         let own = !card.start.is_empty()
-        let name: str = if own { card.title.clone() } else { key.clone() }
+        // a window of the desk's own is called by its name
+        let name: str = if own { card.title.clone() } else if slab is .Some(s) && s.phase == .Own { s.name.clone() } else { key.clone() }
         let start: str = if own { card.start.clone() } else if !program.is_empty() { "app.start $program" } else if !a.app_id.is_empty() { "app.start ${a.app_id}" } else { "" }
         out.push(desk.dock.Open { id: a.id, key, name, icon: card.icon.clone(), sign: card.sign.clone(), start, title: a.title.clone(), starting, asks, parked })
     }
@@ -156,6 +171,7 @@ fn Page.dock_gather(mut p: Page) {
     p.v.dock.open = p.dock_open()
     let items = p.pins.order.items(p.v.dock.open)
     p.dock_dress(mut items)
+    p.dock_pictures(mut items)
     if items != p.v.dock.items {
         p.v.dock.items = move items
         p.v.dock.chosen = std.num.min(p.v.dock.chosen, std.num.max(p.v.dock.items.len(), 1u64) - 1)
@@ -286,7 +302,7 @@ fn Page.dock_stands(mut p: Page) {
 /// or in its middle.
 fn Page.row_mind(mut p: Page, at: engine.geom.Rect) {
     let kept: u64 = p.pins.order.kept.len()
-    let row = desk.dock.layout_as(at.w, p.v.dock.items.len(), kept, p.dock_style())
+    let row = desk.dock.layout_split(at.w, p.v.dock.items.len(), kept, pictured(p.v.dock.items), p.dock_style())
     let (sx, sy) = kit.tab.side(p.v.hud.trays[desk.hud.DOCK].place)
     let rest = row.clone().at(std.f32.floor(at.x + (at.w - row.panel.w) * 0.5 * (1.0 + sx)), if sy < 0.0 { at.y } else { at.y + at.h - row.panel.h })
     p.v.dock.room = at
@@ -432,6 +448,7 @@ fn Page.dock_action(mut p: Page, verb: desk.act.Verb, c: desk.act.Call) -> desk.
     let .Some(it) = p.dock_item(name) else { return desk.act.no("there is no app '$name' in the dock") }
     // an object's name means that one of its app
     if p.plane.space.named(name) is .Some(id) { it = it.only(id) }
+    if it.window != 0 && (verb == .DockKeep || verb == .DockMove) { return desk.act.no("that is a minimised window, not an app of the dock") }
     match verb {
         .DockPress => p.dock_press(it)
         .DockFront => p.dock_front(it)
@@ -499,10 +516,13 @@ fn Page.tray_menu(mut p: Page, move it: desk.dock.Item, key: str, choose: bool, 
     for i in 0..it.open.len() {
         let id = it.open[i].0
         let title: str = titles[i][0..titles[i].len() - ending].clone()
-        let parked = several && p.plane.space.object(id).parked()
+        let stowed = p.plane.space.object(id).stowed
+        let parked = several && p.plane.space.object(id).parked() && !stowed
+        // the one window of an app, gone to the bar, is listed by its title all the same
+        let lone = !several && stowed && it.window == 0
         let name: str = p.plane.space.card(id).name.clone()
         let window: Option<desk.scene.MenuRow> = .None
-        if choose {
+        if choose || lone {
             let r = desk.scene.row(0, title, desk.act.call("app.go").word("app", name))
             if p.plane.coming_index(id) is .None { r.closes = name.clone() }
             window = .Some(move r)
@@ -511,7 +531,8 @@ fn Page.tray_menu(mut p: Page, move it: desk.dock.Item, key: str, choose: bool, 
             if several { window = .Some(desk.scene.under(0, title, own.2)) } else { rows = own.2 }
         }
         if window is .Some(r) {
-            r.mark = several && id == in_use
+            r.mark = several && id == in_use && !stowed
+            r.diamond = stowed
             r.quiet = parked
             if parked { r.note = "minimised" }
             rows.push(r.clone())
@@ -593,7 +614,7 @@ fn Page.dock_down(mut p: Page, button: u32) -> bool {
     }
     if p.dock_hit(at[0], at[1]) is .Some(i) {
         p.v.hud.trays[desk.hud.DOCK].pressed = .Some((i, button))
-        if button == outside.LEFT_BUTTON && !p.v.dock.targets[i].more && p.dock_says("drag") == .Some("order") {
+        if button == outside.LEFT_BUTTON && !p.v.dock.targets[i].more && p.v.dock.targets[i].item.window == 0 && p.dock_says("drag") == .Some("order") {
             p.v.dock.drag = .Some(DockDrag { key: p.v.dock.targets[i].item.key.clone(), from: at, x: at[0], going: false })
         }
         p.v.hud.trays[desk.hud.DOCK].old = true
@@ -711,6 +732,7 @@ fn Page.dock_row(p: Page) -> (Vec<desk.dock.Item>, Option<u64>) {
         order.put(it, p.v.dock.layout.place(d.x))
         let row = order.items(p.v.dock.open)
         p.dock_dress(mut row)
+        p.dock_pictures(mut row)
         for i in 0..row.len() { if row[i].key == d.key { return (row, .Some(i)) } }
     }
     (p.v.dock.items.clone(), .None)
@@ -732,7 +754,7 @@ fn Page.dock_build(mut p: Page) needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi
         p.row_mind(room)
     }
     let panel = p.v.dock.rest.panel
-    let layout = p.dock_grown(desk.dock.layout_as(panel.w, row.len(), kept, style).at(panel.x, panel.y))
+    let layout = p.dock_grown(desk.dock.layout_split(panel.w, row.len(), kept, pictured(row), style).at(panel.x, panel.y))
     let in_use = p.dock_in_use()
     let keys: Vec<desk.scene.DockKey> = []
     let icons: Vec<(u32, engine.geom.Rect)> = []
@@ -776,11 +798,22 @@ fn Page.dock_build(mut p: Page) needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi
 /// A key as it is drawn over `r`, its picture's quad added to `icons`.
 fn Page.dock_key_face(mut p: Page, it: desk.dock.Item, more: bool, in_use: u32, r: engine.geom.Rect, mut icons: Vec<(u32, engine.geom.Rect)>) -> desk.scene.DockKey {
     let side = p.dock_style().picture(r.w)
+    // a window's picture, which the card draws (stow.blood): its app's icon small on the lower right corner
+    // (the desk's own window has no app's picture: its icon is its picture, below)
+    let own = p.plane.slab_index(it.window) is .Some(k) && p.plane.slabs[k].phase == .Own
+    if !more && it.window != 0 && !own {
+        // the icon comes with the picture, when the window has landed
+        if p.stow.flights.any({ f => f.id == it.window }) { return desk.scene.DockKey { name: it.name.clone(), icon: 0, open: 0, starting: false, in_use: false, picture: true } }
+        let small = std.f32.round(side * 0.45)
+        let badge = p.icons.get(it.icon, small)
+        if badge != 0 { icons.push((badge, engine.geom.rect(std.f32.round(r.cx() + side * 0.5 - small), std.f32.round(r.cy() + side * 0.5 - small), small, small))) }
+        return desk.scene.DockKey { name: it.name.clone(), icon: 0, open: 0, starting: false, in_use: false, picture: true }
+    }
     let icon: u32 = if more { 0u32 } else { p.icons.get(it.icon, side) }
     if icon != 0 { icons.push((icon, engine.geom.rect(std.f32.round(r.cx() - side * 0.5), std.f32.round(r.cy() - side * 0.5), side, side))) }
     let used = false
     for o in it.open { if o.0 == in_use { used = true } }
-    desk.scene.DockKey { name: it.name.clone(), icon, sign: it.sign.clone(), open: it.open.len(), starting: it.starting, in_use: used, asks: it.asks, parked: it.parked }
+    desk.scene.DockKey { name: it.name.clone(), icon, sign: it.sign.clone(), open: if it.window != 0 { 0 } else { it.open.len() }, starting: it.starting, in_use: used, asks: it.asks, parked: it.parked }
 }
 
 // Kept over a restart.

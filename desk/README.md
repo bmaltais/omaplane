@@ -194,6 +194,7 @@ A look may say it, under `[desk]` (`../kit/src/hold.blood`); of those shipped Gl
 | `wheel` | 0: the wheel over bare ground does nothing. 1, as shipped, zooms |
 | `tile` | 1: windows dragged to an edge are tiled, unless the person has said Off. 0 as shipped |
 | `tile_gap` | the px round tiled windows, 0 to 64. 0 as shipped, also 0 in Glass, as the Mac ships |
+| `minimise_to_bar` | 1: on a flat desktop a minimised window leaves it for the bar that shows the apps (below, "Minimising"). 0 as shipped: a tile where it stood |
 | `console` | 0: a desk that remembers nothing yet starts with the console closed; it opens from the search, its key or the sound tab, and what the desk remembers of it wins. 1, as shipped, starts with it |
 | `icons` | 1: the desktop folder's icons on the ground (below). 0 as shipped |
 | `icon_size`, `icon_text` | a picture's side and a name's letters, px (64, 12) |
@@ -493,6 +494,28 @@ among several say which one is minimised. An app that asks for full screen meanw
 asks for attention with a good token comes back. The tile is dragged like anything
 else, has the menu, is at least 24 px to hit down to the least zoom, and is kept over a restart. Its dock key
 stands half way between flat and raised, with a dot.
+
+**Into the bar.** A look with `[desk] minimise_to_bar = 1` (of those shipped Glass) has a window leave the
+desktop when it is minimised, on a flat desktop, as macOS 26 does (`src/stow.blood`). It is nowhere on the desktop: it
+covers nothing, takes no click and its room is free. In the dock it shows past a line, the one minimised last at the
+right end: a still picture of the window, its own shape in the square an icon fills, with the app's icon 0.45 of that
+side on its lower right corner, and the window's title as its label. A click brings it back where it was, its size,
+on top. With **Minimise windows into the app's icon** (`app.minimise_icon`, off as shipped) there is no picture: a
+click on the app's icon brings one back when all its windows are minimised, and otherwise brings the open ones
+forward and leaves the minimised ones. In the app's menu in the dock a minimised window has a diamond where the one in
+use has its tick.
+
+The way there takes 470 ms and the way back 560 ms (measured on macOS 26), slower or faster with the movement speed,
+at once with reduced motion. **Minimise windows using** (`app.minimise_effect`): Genie, as shipped, or Scale. The
+genie's shape is a table of where the window's edges were about every 45 ms in a recording of one window over the
+dock below it; the window is cut into 32 rows. With a bar that is not below the window it is Scale.
+
+Where there is no bar to go to, the window is a tile as above, so none can be lost: a view that is not held, a bar
+with no apps in it, the dock set to Never or switched off on that window's screen. A hidden dock that shows at its edge
+still takes it. The console and 3D things are tiles in any look. The settings window goes to the bar as its icon.
+
+What differs from the Mac: the flying window and its picture have the body, the title keys and the app's picture, but
+no title words, no icon in the title bar and no shadow; an app's menus and pop-ups are not in them.
 
 A window's title bar, its icon, words and keys are parts of a solid thing: they have one size on the plane and are
 seen larger or smaller with it. From farther out, go nearer to hit a key, double click the bar, or use the menu. Seen
@@ -1212,7 +1235,8 @@ desktop entry, app id or name. It is one component of the HUD (below).
 - **Press:** not open: starts it, as the search does. Open: the view flies to it and it gets the keys; a maximised
   one fills the view again. Already in use and all in view: back to where you were. Several windows: a list over the key, a row a window by its title (without the ending they all share, as the app's
   name), the one in use ticked, a minimised one said; the close key at the end of the row pointed at closes that
-  window and the list stays; then "New window". The key pressed again shuts it.
+  window and the list stays; then "New window". The key pressed again shuts it. A window that is in the dock
+  ("Minimising") has a diamond before its title, and an app whose one window is there lists it too.
 - **Press in Glass, as on the Mac** (`apps.front`, its bar's `click`): every window of the app comes to the front
   where it is, the one used last on top and with the keys. In front already, nothing changes: no going back and no
   list. No window moves to another screen; a screen that another app's maximised window fills shows the app's window
