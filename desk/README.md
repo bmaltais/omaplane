@@ -685,8 +685,9 @@ left out); a name that is not there, and a material whose file was removed, is d
 A pictured material takes its colour from the pictures (the `day_*` and `night_*` numbers do not apply), and its
 roughness and metal where there are pictures of those; every other number applies. Words on it take the ink that
 reads on its mean colour. Each repeat is kept at 1024 x 1024 texels, 11 MB of the card a material the look in use
-names. The pictures lie on the plane, not on the window: a window that is moved slides over its grain. Your own
-colours file (`looks/colours/NAME.toml`, `colours = NAME` in the look) makes keys and hollows go with it.
+names. The pictures go with what wears them: a window, a tray or the console carries its grain when it is moved,
+and the ground's alone lie on the plane. A window resized by its left or top side keeps them where they are. Your
+own colours file (`looks/colours/NAME.toml`, `colours = NAME` in the look) makes keys and hollows go with it.
 
 On a material with a colour of its own, lettering, marks and the focus ring take whichever ink has 4.5:1 on it.
 The console, the menus, window frames with their bars and whatever else stands raised are of `panel.material`, the

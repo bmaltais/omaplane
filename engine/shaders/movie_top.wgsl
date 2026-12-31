@@ -2,7 +2,7 @@
 // pass as ever, and the mesh drawn into the map.
 @vertex fn vs_top_mesh(v: VIn) -> V {
     let me = surfs[(v.tag.y >> 8u) & 255u];
-    var out = V(map_clip(me.origin.xyz + rot(v.pos, me.origin.w)), v.pos, v.normal, v.tag);
+    var out = V(map_clip(me.origin.xyz + rot(v.pos, me.origin.w)), v.pos, v.normal, v.tag, v.grain);
     // what lies over everything is not on the plane: off the picture
     if me.p.y > 0.5 { out.clip = vec4f(2.0, 2.0, 0.0, 1.0); }
     return out;

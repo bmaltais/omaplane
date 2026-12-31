@@ -177,16 +177,17 @@ fn made(m: u32, albedo: vec3f, n: vec3f, p: vec3f, self_obj: u32, s: u32, px: f3
     }
     return readable(style(srgb(clamp(c, vec3f(0.0), vec3f(1.0))), o), ground, o.words);
 }
-struct VIn { @location(0) pos: vec3f, @location(1) normal: vec3f, @location(2) tag: vec2u }
+struct VIn { @location(0) pos: vec3f, @location(1) normal: vec3f, @location(2) tag: vec2u, @location(3) grain: vec2f }
 struct V {
     @builtin(position) clip: vec4f,
     @location(0) p: vec3f, @location(1) n: vec3f,
     @location(2) @interpolate(flat) tag: vec2u, // object, colour token (+64: cut away where things sit) + sheet * 256
     // + glass cover over it * 65536 + material number * 2^24
+    @location(3) @interpolate(flat) grain: vec2f, // where the pictures of its material start
 }
 @vertex fn vs_surface(v: VIn) -> V {
     let s = (v.tag.y >> 8u) & 255u;
-    return V(lift(surfs[s].m * vec4f(v.pos, 1.0), s), v.pos, v.normal, v.tag);
+    return V(lift(surfs[s].m * vec4f(v.pos, 1.0), s), v.pos, v.normal, v.tag, v.grain);
 }
 @fragment fn fs_surface(f: V) -> @location(0) vec4f {
     let s = (f.tag.y >> 8u) & 255u;
@@ -215,7 +216,7 @@ struct V {
     var n = normalize(f.n);
     if !pictured {
         // gradients of the face itself: what glass bends is not what the picture is filtered by
-        wear(m, p.xy, dpdx(f.p.xy), dpdy(f.p.xy));
+        wear(m, p.xy - f.grain, dpdx(f.p.xy), dpdy(f.p.xy));
     }
     if worn.on {
         albedo = srgb(clamp(unsrgb(albedo) * worn.colour, vec3f(0.0), vec3f(1.0)));

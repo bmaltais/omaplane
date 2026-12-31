@@ -101,7 +101,7 @@ pub layer Gpu.Vulkan: Gpu needs { Vk, VkDmabuf, Mem, std.sys.Stdio, std.Unsafe }
     }
     fn mesh(g: u64, verts: [engine.mesh.Vertex], index: [u32], front: u32) {
         let .Some(c) = std.hot.try_box_take<Card>(g) else { return }
-        let _ = Mem.from_vertices(c.region(VERTS, 0, verts.len() * 32, true), verts, verts.len() * 32)
+        let _ = Mem.from_vertices(c.region(VERTS, 0, verts.len() * engine.mesh.VERTEX_BYTES.to_u64(), true), verts, verts.len() * engine.mesh.VERTEX_BYTES.to_u64())
         let _ = Mem.from_u32(c.region(INDEX, 0, index.len() * 4, true), index, index.len() * 4)
         c.t.n_lift = front
         c.t.n_index = index.len().to_u32() - front
@@ -771,7 +771,7 @@ fn Card.make_buffer(mut c: Card) needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
     // globals, elements, inks, curves, bands, surfaces, cells, near list, covers, vertices, indices, staging, the
     // lamps, the things, the sun's two blocks, the movie drawing's map, what each camera sees of the things
     // staging: the largest single upload, a whole atlas
-    let cap: Vec<u64> = [engine.palette.WORDS * 4, 2048 * 48, 32768 * 128, 16 * mib, 16 * mib, 72 * 128, 65536 * 8, 1048576 * 4, 255 * 32, 32 * mib, 32 * mib, 4 * mib, ROOM_BYTES, BODIES_BYTES, SUN_BYTES, SUN_BYTES, MAP_BYTES, SEEN_BYTES]
+    let cap: Vec<u64> = [engine.palette.WORDS * 4, 2048 * 48, 32768 * 128, 16 * mib, 16 * mib, 72 * 128, 65536 * 8, 1048576 * 4, 255 * 32, 40 * mib, 32 * mib, 4 * mib, ROOM_BYTES, BODIES_BYTES, SUN_BYTES, SUN_BYTES, MAP_BYTES, SEEN_BYTES]
     let size: [u64; 2] = [0, 0]
     for i in 0..cap.len() {
         let of: u64 = if shared(i) { 1 } else { 0 }
@@ -1044,7 +1044,8 @@ struct Shape {
     single: bool = false
 }
 
-/// A vertex of the solid layer: position and normal (R32G32B32_SFLOAT), object and tag (R32G32_UINT).
+/// A vertex of the solid layer: position and normal (R32G32B32_SFLOAT), object and tag (R32G32_UINT), and for
+/// the surfaces alone `grain_attribute`.
 fn solid_attributes() -> [VertexAttribute; 3] {
     [
         VertexAttribute { location: 0, binding: 0, format: 106, offset: 0 }
@@ -1053,6 +1054,9 @@ fn solid_attributes() -> [VertexAttribute; 3] {
     ]
 }
 
+/// Where its material's pictures start (R32G32_SFLOAT).
+fn grain_attribute() -> Option<VertexAttribute> { .Some(VertexAttribute { location: 3, binding: 0, format: 103, offset: 32 }) }
+
 /// The two layers' pipelines from their shaders: (solid, ink); 0 for one there is no memory for.
 fn Card.layer_pipelines(c: Card, solid_code: [u32], ink_code: [u32]) -> (u64, u64) needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
     reset(c.pad)
@@ -1060,7 +1064,7 @@ fn Card.layer_pipelines(c: Card, solid_code: [u32], ink_code: [u32]) -> (u64, u6
     let ink = c.shader(ink_code)
     let attributes = solid_attributes()
     // the solid things write depth and cover by their alpha (alpha to coverage)
-    let solids = c.pipeline(Shape { module: solid, vs: c"vs_surface".as_ptr(), fs: c"fs_surface".as_ptr(), layout: c.layout, n: 3, attributes, blend: 0, write_depth: true, compare: 6, cover: true })
+    let solids = c.pipeline(Shape { module: solid, vs: c"vs_surface".as_ptr(), fs: c"fs_surface".as_ptr(), layout: c.layout, n: 4, attributes, blend: 0, write_depth: true, compare: 6, cover: true, stride: engine.mesh.VERTEX_BYTES, more: grain_attribute() })
     // the ink tests depth, writes none, and blends (source alpha)
     let inks = c.pipeline(Shape { module: ink, vs: c"vs_ink".as_ptr(), fs: c"fs_ink".as_ptr(), layout: c.layout, n: 0, attributes, blend: 6, write_depth: false, compare: 6, cover: false })
     Vk.destroy_shader(c.device, solid, 0)
@@ -1070,7 +1074,7 @@ fn Card.layer_pipelines(c: Card, solid_code: [u32], ink_code: [u32]) -> (u64, u6
 
 fn Card.make_pipelines(mut c: Card) needs { Vk, Mem, std.sys.Stdio, std.Unsafe } {
     let module = c.shader(CAST_SPV)
-    c.cast = c.pipeline(Shape { module, vs: c"vs_cast".as_ptr(), fs: c"fs_cast".as_ptr(), layout: c.layout, n: 3, attributes: solid_attributes(), blend: 0, write_depth: false, compare: 6, cover: false, most: RG16F })
+    c.cast = c.pipeline(Shape { module, vs: c"vs_cast".as_ptr(), fs: c"fs_cast".as_ptr(), layout: c.layout, n: 3, attributes: solid_attributes(), blend: 0, write_depth: false, compare: 6, cover: false, most: RG16F, stride: engine.mesh.VERTEX_BYTES })
     Vk.destroy_shader(c.device, module, 0)
     if c.cast == 0 { c.full_at_start(()) }
     let layers = c.layer_pipelines(SOLID_SPV, INK_SPV)
