@@ -222,7 +222,7 @@ The setting "Icons on the desktop" (`/`, then "icons"; or `--change app.desktop_
   the folders of installed apps. Until then it is an ordinary file: its own file name, a text file's picture, opened
   by the default program and its `Exec` never run. Asked again when it is started, not only when listed. A trusted one
   runs what its `Exec` says, under whatever name and icon it gives itself.
-- The right button on an icon has Open, Open With, Move to Trash, Get Info, Rename, Compress, Duplicate, Make Alias
+- The right button on an icon has Open, Open With, Move to Trash, Get Info, Rename, Compress, Duplicate, Make Alias, Quick Look
   and Copy; with several chosen, "New Folder with Selection" first, and the rows that make sense for several act on all
   of them. The ground's own menu has New Folder, Paste (when files are on the clipboard), Get Info (of the folder),
   Change Wallpaper, Sort By and Clean Up where the look lists them (below); a look that lists none has the desk's own
@@ -273,6 +273,25 @@ The ground's menu is the look's to order, under `[desk]`: `ground_new_folder`, `
 0 or unsaid: left out). What such a menu leaves out must be in a bar's menu, as Glass has it at the sign. In a bar's
 menu some rows are the desk's own ("Menus"), for what a theme cannot name. A look's `[search] esc_clears = 1` makes `Esc`
 empty the field first.
+
+### Quick Look
+
+`Space` on a chosen icon, "Quick Look" in its menu, or File in the top bar shows the file in a window of the desk's
+own. It grows out of the icon and goes back into it (with reduced motion: at once). `Space`, `Esc` or the close key
+close it; the arrows, or a press on another icon, show that one instead. "Open with <app>" at the top right starts
+the app that opens it, as Open With does. While a name is being typed, `Space` is a letter.
+
+| The file | What is shown |
+|---|---|
+| PNG, JPEG, SVG | the picture, made smaller to fit, never larger (an SVG: at most 512 px square, by the reader of icons, which fetches nothing) |
+| text and code | its lines, which the wheel scrolls; of a large file the first 64 KB or 2000 lines, and it says so |
+| folder | its icon, how many things are in it, when it was changed |
+| PDF | the first page, made by poppler's `pdftoppm` in a box (`bwrap`): it sees that file and the system's programs only, has no network, 10 s and 2 GB; without them as any other file |
+| anything else, sound and film too | its icon, name, kind, size and date |
+
+The file is only read, by three threads of its own, so that one on a drive that hangs holds neither the desk nor the
+other two. A pipe or a device is not opened. Nothing in a file is run or followed. `[desk] quick_ms`, `quick_share`
+(how much of the screen the window may take, %), `quick_wide` (how wide a text is). Checked by `tools/quicklook.sh`.
 
 ### Show the desktop
 
@@ -1002,7 +1021,7 @@ from the right; the first stays. With a menu open, the pointer on another title 
 | `Head / Name` | `Name` in the submenu `Head` |
 
 A row that is only one of these is the desk's own, words and all: `{history}` (Undo, Redo), `{close}` (the window
-in use), `{windows}` (its app's windows, the one in use ticked), `{new_folder}`, `{info}`, `{paste}`, `{copy}`,
+in use), `{windows}` (its app's windows, the one in use ticked), `{new_folder}`, `{info}`, `{paste}`, `{copy}`, `{quick_look}`,
 `{sort}`, `{clean_up}` (the desktop folder). There is no row that copies or pastes inside an app: the desk sends
 apps no keys of its own.
 
