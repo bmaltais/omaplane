@@ -56,8 +56,9 @@ omaplane starts as a 3D desk. One step turns it into a flat desktop like macOS o
 | a desktop like Windows: taskbar, start menu, snapped windows | `windows` | **Look: Skylight** |
 | the 3D desk again | `look` | **Look: Moulded** (the first one), **Low** or **Recessed** |
 
-The desk changes at once, your apps stay open, and the choice is kept. `Esc` closes the search. With the mouse: right
-click an empty place on the desk, then **Look**.
+The desk changes at once, your apps stay open, and the choice is kept. `Esc` closes the search. With the mouse: on
+the 3D desk, right click an empty place, then **Look**; in Glass, **Look** is in Settings under *Appearance*, in Skylight
+under *Personalisation*.
 
 A look changes everything: materials, windows, dock or taskbar, menus, the settings window, and whether the desk is
 flat. If it stays flat in a 3D look, or 3D in a flat one, type `flat` in the search and set **Flat desktop** to *As the
