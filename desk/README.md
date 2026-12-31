@@ -99,7 +99,7 @@ In the window:
   zooms about the pointer.
 - **Apps:** `Ctrl+W` closes the focused app. `Delete` asks whether to close the selected object (see "Close,
   asked first").
-- **Settings:** `1` to `4` look, `N` night, `A` accent, `M` the map, `G` glass, `V` velvet. The look's name and these
+- **Settings:** `1` to `6` the [switches](#switches), `N` night, `A` accent, `M` the map, `G` glass, `V` velvet. The look's name and these
   keys are written along the top of the desk only if asked for (`app.keys_line`, "Show the keys along the top").
 - **Undo:** `Ctrl+Z` (or `Z`) back, `Ctrl+Shift+Z` (or `Ctrl+Y`) forward again; see "Undo".
 - **Search:** `/` or `Super+Space` (see "The search").
@@ -924,7 +924,8 @@ bar is a taskbar over the whole bottom edge ("A bar over the whole width"). It i
 `Segoe UI` and `Selawik` that is to be had; Selawik is always (`looks/fonts/selawik`, SIL OFL, unchanged): the desk
 reads the fonts beside its looks for itself, and installs none.
 
-The first four looks of the shelf are on the keys 1 to 4. The first that is offered is the one the desk starts on
+No key picks a look: the search, Settings, the right-click menu and the first start do (`--do 'look 2'` picks the
+shelf's second). The first that is offered is the one the desk starts on
 and goes back to. A person's choice (accent, glass, wallpaper, dock size) wins over the look's, in the look it was
 made in ("Kept by look"); day or night is the person's and holds in all.
 
@@ -994,6 +995,32 @@ file again and the desk shows it at once. A broken file is said with its line, a
 Your own files are taken up while the desk runs. The shipped ones are too when their folder is named
 (`build/desk --values ../looks`, for work on them); else the desk keeps those it started with, since an update puts
 files there that are for the next start. This is done with inotify, no polling: at rest nothing is read or drawn. `tools/looks.sh` checks it.
+
+## Switches
+
+Keys `1` to `6` turn one part of the desk off or on; the same key takes it back. Each works beside the others.
+
+| key | switch | off | |
+| --- | --- | --- | --- |
+| 1 | See-through | panes, bars and menus are solid | the look's |
+| 2 | Shadows | none are cast, a thin line in their place | the look's |
+| 3 | Raised | keys, cards and controls are flat | the look's |
+| 4 | Round corners | square | the look's |
+| 5 | Flat desktop | the 3D desk (the setting `app.flat`) | the look's |
+| 6 | Movement | windows and panes are there at once ("Reduced motion") | yours, in every look |
+
+They are also a row under the look in Settings, in the search by their words, and `--do 'look.switch shadows off'`
+(without `on` or `off`: the other way). Where bare keys are dead (the flat desktop of Glass and Skylight) `1` to `6`
+are too: use the row or the search.
+
+The first four are finish only, never layout: they lie over the look's numbers, which are not written over, are kept
+by look (`look.Glass.switch.shadows = Off`), and "Restore the look" puts them back. A look's file says in
+`[switch.see_through]`, `[switch.shadows]`, `[switch.raised]` and `[switch.corners]` how it comes (`comes = 1`: on)
+and, as `section.key = value` lines, what the numbers become when it is turned the other way; a see-through pane may
+name its glass (`see-through.dock = glass-dock`). `overall.shadows` (percent of every shadow that is cast) and
+`overall.square = 1` (every corner square) are there for them. A look that states a switch states all of it, in
+place of its base's lines. One that says nothing gets a general rule: no shadows, `overall.depth = 0`, square
+corners, solid panes. A switch that would do nothing in a look is not offered there, and its key says so.
 
 ## Bars
 
