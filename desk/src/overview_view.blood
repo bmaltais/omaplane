@@ -74,7 +74,13 @@ fn Page.miniature(p: Page) -> bool {
     p.v.overview.up || (p.v.overview.leaving && p.v.camera.moving() && desk.scene.bar_at(p.v.camera.to.zoom).away == 0.0)
 }
 
-fn Page.out_seconds(p: Page) -> f32 { if p.v.anim.reduced { 0.0 } else { OUT } }
+fn Page.out_seconds(p: Page) -> f32 {
+    let ms = p.look.chrome.over.ms
+    if p.v.anim.reduced { 0.0 } else if ms > 0.0 && p.look.motion.speed > 0.0 { ms / 1000.0 / p.look.motion.speed } else { OUT }
+}
+
+/// Whether the dock stays, and the overview's names are on the card's page of menus and not on the dock's.
+fn Page.dock_stays(p: Page) -> bool { p.look.chrome.over.dock }
 
 /// The object the person has in hand (0: the desk).
 fn Page.in_hand(p: Page) -> u32 {
@@ -148,9 +154,12 @@ fn Page.overview_target(mut p: Page) -> engine.geom.View {
     }
     let w = p.v.w.to_f32()
     let h = p.v.h.to_f32()
-    let fit = desk.overview.fit(all, w, h, engine.geom.EYE)
+    // a dock that stays covers nothing
+    let room = if p.dock_stays() { p.bar_room(p.v) } else { desk.hud.Insets {} }
+    let fit = desk.overview.fit(all, w - room.left - room.right, h - room.bottom, engine.geom.EYE)
     if all.is_empty() { return p.v.camera.to }
-    engine.geom.View { pan_x: fit.x - std.f32.floor(w * 0.5), pan_y: fit.y - std.f32.floor(h * 0.5), zoom: fit.zoom, ..home(false) }
+    let aside = 0.5 * (room.left - room.right) / fit.zoom
+    engine.geom.View { pan_x: fit.x - std.f32.floor(w * 0.5) - aside, pan_y: fit.y - std.f32.floor(h * 0.5) + 0.5 * room.bottom / fit.zoom, zoom: fit.zoom, ..home(false) }
 }
 
 // The key.
@@ -440,12 +449,20 @@ fn Page.overview_step(mut p: Page, dt: f32) {
     let goal = p.v.overview.goal()
     let t = p.v.overview.t
     if t == goal { return }
-    let seconds = if p.v.anim.reduced { 0.0 } else { p.look.motion.seconds(engine.anim.REST, engine.anim.ON) }
+    let seconds = if p.v.anim.reduced { 0.0 } else if p.look.chrome.over.ms > 0.0 { p.out_seconds() } else { p.look.motion.seconds(engine.anim.REST, engine.anim.ON) }
     p.v.overview.t = if seconds <= 0.0 { goal } else if goal > t { std.f32.min(t + dt / seconds, goal) } else { std.f32.max(t - dt / seconds, goal) }
     p.v.overview.moved = true
 }
 
 // Building and sending.
+
+/// What of `s` is seen: a window's solid reaches a rim past it at its sides and foot, drawn only as wide as the
+/// look's frame.
+fn Page.seen_in(p: Page, s: Shown) -> engine.geom.Rect {
+    let rim = (desk.scene.RIM - p.look.chrome.frame) * p.v.camera.to.zoom
+    if p.plane.slab_index(s.id) is .None { return s.at }
+    engine.geom.rect(s.at.x + rim, s.at.y, s.at.w - 2.0 * rim, s.at.h - rim)
+}
 
 fn Page.overview_build(mut p: Page) needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
     let w = p.v.w.to_f32()
@@ -466,20 +483,40 @@ fn Page.overview_build(mut p: Page) needs { engine.ffi.Hb, engine.ffi.Ft, engine
     for group in [true, false] {
         for i in 0..under.len() { if under[i] == group && p.v.overview.shown[i].id != chosen { first.push(i) } }
     }
-    let tags = desk.overview.tags(at, under, widths, first, w, h)
+    let over = p.look.chrome.over
+    // a look may name only the one pointed at, in its middle
+    let tags: Vec<Option<desk.overview.Tag>> = []
+    if over.pill > 0.0 {
+        for i in 0..p.v.overview.shown.len() {
+            let s = p.v.overview.shown[i].clone()
+            let wide = desk.scene.pill_width(mut p.text, s.name)
+            let seen = p.seen_in(s)
+            let r = engine.geom.rect(std.f32.round(seen.cx() - 0.5 * wide), std.f32.round(seen.cy() - 0.5 * over.pill), wide, over.pill)
+            tags.push(if s.id == chosen { .Some(desk.overview.Tag { r, full: true }) } else { .None })
+        }
+    } else {
+        tags = desk.overview.tags(at, under, widths, first, w, h)
+    }
+    // and rings it
+    let ringed: Option<engine.geom.Rect> = .None
+    if over.ring > 0.0 {
+        for s in p.v.overview.shown { if s.id == chosen { ringed = .Some(p.seen_in(s).grow(over.ring_out + over.ring)) } }
+    }
     let named: Vec<desk.scene.Named> = []
     let icons: Vec<(u32, engine.geom.Rect)> = []
     for i in 0..tags.len() {
         let .Some(tag) = tags[i] else { continue }
         let s = p.v.overview.shown[i].clone()
-        let icon = p.icons.get(s.icon, engine.ffi.ICON_PX.to_f32())
+        let icon = if over.pill > 0.0 { 0u32 } else { p.icons.get(s.icon, engine.ffi.ICON_PX.to_f32()) }
         if icon != 0 { icons.push((icon, desk.scene.tag_icon(tag.r))) }
         let figure: str = if s.group != 0 { "${s.group}" } else { "" }
-        named.push(desk.scene.Named { r: tag.r, name: s.name.clone(), figure, icon, sign: s.sign.clone(), chosen: s.id == chosen, full: tag.full })
+        named.push(desk.scene.Named { r: tag.r, name: s.name.clone(), figure, icon, sign: s.sign.clone(), chosen: s.id == chosen, full: tag.full, pill: over.pill > 0.0 })
     }
     p.v.overview.tags = tags
     p.v.overview.icons = icons
     p.v.overview.parts = desk.scene.tag_parts(named)
+    // (a ring needs a part to be painted by; the chosen one's name is one)
+    let corner = p.look.chrome.radius * p.v.camera.to.zoom + over.ring_out + over.ring
     let count = named.len()
     if count != p.v.overview.anim_tags {
         let now = p.v.overview.anim.now
@@ -497,12 +534,14 @@ fn Page.overview_build(mut p: Page) needs { engine.ffi.Hb, engine.ffi.Ft, engine
     p.v.overview.scene.solid(look, p.v.overview.parts, p.plane.model, seat, mut p.v.overview.anim, w, h)
     p.v.overview.scene.front_ink(mut p.text, look, p.v.overview.parts, p.plane.model, seat, edit)
     p.v.overview.scene.tag_ink(mut p.text, named)
+    if ringed is .Some(r) { p.v.overview.scene.ringed(r, corner, over.ring) }
     // the atlas ran full and was emptied while this was built: once more, and the plane's text too
     if p.text.refilled() {
         p.v.ink_old = true
         p.v.front.old = true
         p.v.overview.scene.front_ink(mut p.text, look, p.v.overview.parts, p.plane.model, seat, edit)
         p.v.overview.scene.tag_ink(mut p.text, named)
+        if ringed is .Some(r) { p.v.overview.scene.ringed(r, corner, over.ring) }
     }
     p.v.overview.named = move named
     p.v.overview.scene.shade(look, w, h)
@@ -515,18 +554,18 @@ fn Page.overview_build(mut p: Page) needs { engine.ffi.Hb, engine.ffi.Ft, engine
 
 /// The overview's page, in the dock's place on the card while it is there (the dock is down then): sends it if it
 /// is new, adds its quads to `quads` and says what the picture has of it.
-fn Page.overview_send(mut p: Page, g: u64, mut quads: Vec<engine.ffi.FrontVertex>) -> engine.ffi.FrontPage needs { engine.ffi.Front, engine.ffi.Gpu, engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+fn Page.overview_send(mut p: Page, g: u64, page: u32, mut quads: Vec<engine.ffi.FrontVertex>) -> engine.ffi.FrontPage needs { engine.ffi.Front, engine.ffi.Gpu, engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
     if p.v.overview.old { p.overview_build() }
     if p.v.overview.unsent {
         p.text.upload(g)
-        engine.ffi.Front.mesh(g, engine.ffi.HUD + desk.hud.DOCK.to_u32(), p.v.overview.scene.card.mesh.verts, p.v.overview.scene.card.mesh.index)
-        engine.ffi.Front.shade(g, engine.ffi.HUD + desk.hud.DOCK.to_u32(), p.v.overview.scene.card.elems, p.v.overview.scene.card.surfs, p.v.overview.scene.card.cells, p.v.overview.scene.card.near, p.v.overview.scene.card.covers)
-        engine.ffi.Front.ink(g, engine.ffi.HUD + desk.hud.DOCK.to_u32(), p.v.overview.scene.card.inks)
-        engine.ffi.Front.globals(g, engine.ffi.HUD + desk.hud.DOCK.to_u32(), p.v.overview.globals)
+        engine.ffi.Front.mesh(g, page, p.v.overview.scene.card.mesh.verts, p.v.overview.scene.card.mesh.index)
+        engine.ffi.Front.shade(g, page, p.v.overview.scene.card.elems, p.v.overview.scene.card.surfs, p.v.overview.scene.card.cells, p.v.overview.scene.card.near, p.v.overview.scene.card.covers)
+        engine.ffi.Front.ink(g, page, p.v.overview.scene.card.inks)
+        engine.ffi.Front.globals(g, page, p.v.overview.globals)
         p.v.overview.unsent = false
     }
     p.v.overview.moved = false
-    p.v.hud.trays[desk.hud.DOCK].moved = false
+    if !p.dock_stays() { p.v.hud.trays[desk.hud.DOCK].moved = false }
     let t = p.v.overview.t
     if t <= 0.0 { return engine.ffi.FrontPage {} }
     let w = p.v.w.to_f32()
@@ -534,7 +573,8 @@ fn Page.overview_send(mut p: Page, g: u64, mut quads: Vec<engine.ffi.FrontVertex
     let strength = if p.night { SHADOW_NIGHT } else { SHADOW_DAY }
     let shadows: u32 = 0
     for tag in p.v.overview.named {
-        shadow_quad(mut quads, w, h, tag.r, std.f32.max(std.f32.min(p.look.key.radius_on(tag.r), tag.r.half_least()), 0.0), .None, strength)
+        let round = if tag.pill { tag.r.half_least() } else { std.f32.max(std.f32.min(p.look.key.radius_on(tag.r), tag.r.half_least()), 0.0) }
+        shadow_quad(mut quads, w, h, tag.r, round, .None, strength)
         shadows += 1
     }
     for icon in p.v.overview.icons { picture_quad(mut quads, w, h, icon.0, icon.1) }
