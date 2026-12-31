@@ -179,6 +179,23 @@ when the look changes.
 - Switched on, windows and things on no screen are brought onto one; switched off, those not moved since go back, after a
   restart too, and the cameras look where they did (these are not kept over a restart).
 
+**The turn** (`src/peek.blood`). Changing to a flat desktop from a 3D one (by its look or the setting) is one
+movement: the camera rises to straight above, windows and things that have to come onto a screen slide there, and the
+bars and dock come in as it arrives. Back, it returns to where it looked, and they slide back. Its time and curve are
+the look's `[move_flat]` (the four looks the others lie over say 700 ms); Reduce motion, a speed of 0 or a look that
+does not say it give the change at once. The look's materials change at once as it starts. From one flat look to
+another the view stays. A press or a key while it is under way ends it at once. What a desk starts as is not turned to.
+
+**Looking from the side** (`view.peek`, "Look at the desk from the side" in the search). The desk leans as "Lean the
+view" does, and may be turned and moved with the right drag, `Ctrl` and left drag, the wheel on the ground, a drag
+of the bare ground and the keys `I` `K` `E` `R` `O` `L` (the other bare keys stay as the look has them). Windows stay
+where they are and are used as on a 3D desk: pressed, typed in, scrolled, dragged by their bars (where one is let go
+it stays, held on the screen as ever), minimised and closed by their keys; a filled one lies on the desk where it
+fills the screen; things and the console take the hand; the search opens. The bars and dock are away, the desktop's
+icons are not pressed, and nothing is tiled by a drag. Said again, or `Esc` while no app has the keys (also "Look
+straight down" and "Go home"), it is straight above again, exactly as it was. A press does not go back.
+`view.peek by=DEG` leans by so much, and leaned, further. On a desk that is not flat it is `lean`.
+
 **Tiling at the edges** (`src/tiling.blood`), as on a Mac. The setting "Tile at the edges" (`/`, then "tile"; or
 `--change app.tile=2`): As the look, Off, On; of those shipped Glass has it on. On a flat desktop, a window dragged by
 its bar (or a maximised one dragged away) until the pointer touches the left or right edge of a screen takes that
@@ -1617,7 +1634,7 @@ be drawn only here and there.
 
 How a thing moves is said by the look's file, one section for each movement; general code does it
 (`kit/src/movement.blood`, the windows in `src/moving.blood`, the front layer's pages in `src/front.blood`). They
-are played on a flat desktop only (those of full screen on any), and of those shipped Glass and Skylight say them. A movement a look does not say is as without it: a
+are played on a flat desktop only (those of full screen and the turn to it and back on any), and of those shipped Glass and Skylight say them. A movement a look does not say is as without it: a
 window comes and goes at once, a page of the front layer rises and settles in the look's time for a change.
 
 | section | the movement |
@@ -1627,6 +1644,7 @@ window comes and goes at once, a page of the front layer rises and settles in th
 | `[move_desktop]`, `[move_desktop_back]` | showing the desktop, the windows slide off past the edges, and come back; `show`: px of each that stay, `frame` and `frame_dark`: the dark frame round the screen |
 | `[move_full]`, `[move_full_back]` | a window goes into full screen, and out of it (only `ms` and the curve) |
 | `[move_search]`, `[move_search_close]` | the search comes and goes |
+| `[move_flat]` | the desk turns flat or back, and a flat one is leaned over (only `ms` and the curve; see "A flat desktop") |
 | `[move_menu]`, `[move_menu_close]` | a menu comes (else it rises into place, or is there at once by `[menu_row] at_once`), and goes |
 | `[move_notice]`, `[move_notice_close]` | a notice comes from past the right edge (`[notices] slide`), and goes |
 | `[move_dialog]`, `[move_dialog_close]` | a question comes into its place and goes |

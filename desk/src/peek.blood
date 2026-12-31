@@ -1,0 +1,166 @@
+/// A flat desktop seen for what it is: the change between a plane and a flat desktop as one movement (the look's
+/// `[move_flat]`), and a flat desktop leaned over and looked at from the side (`view.peek`).
+namespace desk.app
+
+/// The share of the movement's time after which what belongs to the screen (bars, dock) comes in.
+const ARRIVES: f32 = 0.6
+
+/// A movement under way: the share of its time gone, how long it takes and along what curve, and the objects given
+/// another place as it began, each with how far from that place it set out. `back`: it is the way back from being
+/// leaned over.
+struct Swing { t: f32 = 0.0, seconds: f32, curve: [f32; 4], slides: Vec<(u32, [f32; 2])> = [], back: bool = false }
+
+/// What was before the desk turned: each view's camera, and where each object was drawn.
+struct Unturned { cameras: Vec<engine.geom.View>, stood: Vec<(u32, [f32; 2])> }
+
+/// The look's movement for the turn; none: it is at once.
+fn Page.turning(p: Page) -> Option<kit.look.Move> {
+    let m = p.look.chrome.moves[kit.look.FLAT]
+    if m.plays(p.look.motion.speed, p.v.anim.reduced) { .Some(m) } else { .None }
+}
+
+/// Where the camera of this view looks as a flat desktop: where it is held, also while it is leaned over.
+fn Viewer.screen(v: Viewer) -> engine.geom.View { v.sideways ?? v.camera.to }
+
+fn Page.peeked(p: Page) -> bool {
+    for i in 0..p.views.len() { if (if i == p.at { p.v.sideways } else { p.views[i].view.sideways }).is_some() { return true } }
+    false
+}
+
+/// Whether what belongs to the screen is out of the way: a leaned flat desktop, and a turn not yet arrived.
+fn Page.screen_away(p: Page) -> bool { p.v.sideways.is_some() || (p.swing is .Some(s) && s.t < ARRIVES) }
+
+/// Whether a filled window lies on the desk as a window does, and does not face the viewer: a flat desktop leaned
+/// over, and on its way back.
+fn Page.lies_filled(p: Page) -> bool { p.v.sideways.is_some() || (p.swing is .Some(s) && s.back) }
+
+/// What is noted before the desk turns, when it is to be seen turning: not at the start, not under a drag.
+fn Page.swing_before(mut p: Page) -> Option<Unturned> {
+    if !p.minded || !(p.v.drag is .Free) || p.turning().is_none() { return .None }
+    let cameras: Vec<engine.geom.View> = []
+    for i in 0..p.views.len() { cameras.push(if i == p.at { p.v.camera.at } else { p.views[i].view.camera.at }) }
+    let stood: Vec<(u32, [f32; 2])> = []
+    for o in p.plane.space.objects { if !o.gone { stood.push((o.id, [o.at[0] + o.off[0], o.at[1] + o.off[1]])) } }
+    .Some(Unturned { cameras, stood })
+}
+
+/// The desk has turned: what has another place or is looked at from elsewhere now makes its way there.
+fn Page.swing_begin(mut p: Page, before: Unturned) {
+    let .Some(m) = p.turning() else { return }
+    let seconds = m.seconds(p.look.motion.speed, p.v.anim.reduced)
+    // one still under way goes on from where things are
+    if std.mem.replace(mut p.swing, .None) is .Some(old) { p.slide_by(old.slides, 0.0) }
+    let slides: Vec<(u32, [f32; 2])> = []
+    for was in before.stood {
+        let .Some(k) = space.object_index(p.plane.space.objects, was.0) else { continue }
+        let at = p.plane.space.objects[k].at
+        if at != was.1 { slides.push((was.0, [was.1[0] - at[0], was.1[1] - at[1]])) }
+    }
+    let back = p.at
+    for i in 0..p.views.len() {
+        p.turn_to(i)
+        if !p.v.board && p.v.inside.is_none() && !p.v.spread.there() {
+            p.v.camera.glide(before.cameras[i], seconds, m.curve)
+            p.v.view_old = true
+            // what belongs to the screen comes in as the desk arrives
+            for k in 0..p.v.hud.trays.len() {
+                let _ = p.v.hud.trays[k].show(false)
+                p.v.hud.trays[k].t = 0.0
+            }
+        }
+        p.views[i].dirty = true
+    }
+    p.turn_to(back)
+    p.swing = .Some(Swing { seconds, curve: m.curve, slides })
+}
+
+/// Moves the turn on by `dt` seconds; it ends at once where something else takes the view or an object in hand.
+fn Page.swing_step(mut p: Page, dt: f32) {
+    if p.swing is .None { return }
+    if p.v.board || p.v.inside.is_some() || p.v.spread.there() || !(p.v.drag is .Free) || p.v.anim.reduced {
+        p.swing_end()
+        return
+    }
+    let .Some(s) = std.mem.replace(mut p.swing, .None) else { return }
+    s.t = if s.seconds <= 0.0 { 1.0 } else { std.f32.min(s.t + dt / s.seconds, 1.0) }
+    let done = s.t >= 1.0
+    p.swing = .Some(move s)
+    if done { p.swing_end() }
+}
+
+/// Draws what is on its way where it has got to: called each time the heights have been worked out, which puts every
+/// object back where it is.
+fn Page.swing_place(mut p: Page) {
+    let .Some(s) = std.mem.replace(mut p.swing, .None) else { return }
+    let left = 1.0 - engine.anim.bezier(s.t, s.curve)
+    p.slide_by(s.slides, left)
+    p.swing = .Some(move s)
+}
+
+fn Page.slide_by(mut p: Page, slides: Vec<(u32, [f32; 2])>, left: f32) {
+    for slide in slides {
+        let .Some(k) = space.object_index(p.plane.space.objects, slide.0) else { continue }
+        p.plane.space.objects[k].off = [slide.1[0] * left, slide.1[1] * left]
+        p.moved_anew()
+    }
+}
+
+/// Everything is where it is going, at once.
+fn Page.swing_end(mut p: Page) {
+    let .Some(s) = std.mem.replace(mut p.swing, .None) else { return }
+    p.slide_by(s.slides, 0.0)
+    let back = p.at
+    for i in 0..p.views.len() {
+        p.turn_to(i)
+        p.v.camera.step(s.seconds)
+        if p.plane.space.flat { p.v.hud.trays[desk.hud.MAP].watch = desk.map.watch(p.map_pose()) }
+        p.v.view_old = true
+        p.views[i].dirty = true
+    }
+    p.turn_to(back)
+}
+
+/// The camera makes its way from where it is seen now to where it is headed, as the look says, or is there at once.
+fn Page.swing_view(mut p: Page, from: engine.geom.View, to: engine.geom.View) {
+    p.v.camera.head(to, 0.0)
+    if p.turning() is .Some(m) { p.v.camera.glide(from, m.seconds(p.look.motion.speed, p.v.anim.reduced), m.curve) }
+    p.v.zoom_want = to.zoom
+    p.v.view_old = true
+}
+
+/// `view.peek`: a flat desktop is leaned over (`by` degrees, else as the lean key does), looked at from the side and
+/// used there as a 3D desk is; said again without a number it goes back. Leaned over, `by` leans it further. A desk
+/// that is not flat is leaned as by `lean`.
+fn Page.view_peek(mut p: Page, by: Option<f32>) -> desk.act.Answer needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    if !p.plane.space.flat {
+        let call = desk.act.call("lean")
+        return p.act(if by is .Some(degrees) { call.num("by", degrees) } else { call })
+    }
+    if p.v.board || p.v.inside.is_some() || p.v.spread.there() { return desk.act.no("the flat desktop is not in view") }
+    p.swing_end()
+    if p.v.sideways.is_some() {
+        if by is .Some(degrees) { p.go(engine.geom.View { tilt: p.v.camera.to.tilt + degrees, ..p.v.camera.to }, 0.2) } else { p.view_peek_end() }
+        return desk.act.done()
+    }
+    let held = p.v.camera.to
+    let from = p.v.camera.at
+    p.v.sideways = .Some(held)
+    let tilt = std.f32.clamp(by ?? LEAN, -engine.geom.LEAN_MOST, engine.geom.LEAN_MOST)
+    p.swing_view(from, engine.geom.View { tilt, zoom: LEAN_ZOOM, eye: engine.geom.EYE, ..held })
+    desk.act.done()
+}
+
+/// Back to straight above, exactly the view that was.
+fn Page.view_peek_end(mut p: Page) {
+    let .Some(held) = std.mem.replace(mut p.v.sideways, .None) else { return }
+    p.swing_end()
+    p.leave_inside()
+    let from = p.v.camera.at
+    p.swing_view(from, held)
+    p.v.framed = true
+    p.v.aim = .Nothing
+    if p.turning() is .Some(m) {
+        // the bars come back as the view arrives
+        p.swing = .Some(Swing { seconds: m.seconds(p.look.motion.speed, p.v.anim.reduced), curve: m.curve, back: true })
+    }
+}
