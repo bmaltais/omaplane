@@ -12,6 +12,11 @@ desk=
 pointer=
 hostd=
 way=()
+# A check that measures the desk at rest sets `keeper=("${no_keeper[@]}")`: a kept shell's tmux draws the screen
+# again 5 s after it starts, a picture at rest that is not the desk's.
+keeper=()
+# shellcheck disable=SC2034
+no_keeper=(--change app.shells=0)
 
 say() { echo "$check: $*"; }
 fail() { say "FAILED ($part): $*"; failed=1; }
@@ -254,7 +259,7 @@ run() {
   stop
   : >"$dir/desk.log"
   host_first
-  build/desk --demo-sound --stats --check-views --app-wait 2 "${way[@]}" "$@" >"$dir/desk.log" 2>&1 &
+  build/desk --demo-sound --stats --check-views --app-wait 2 "${way[@]}" "${keeper[@]}" "$@" >"$dir/desk.log" 2>&1 &
   desk=$!
 }
 # field 1..4 (x, y, width, height) of slab $1

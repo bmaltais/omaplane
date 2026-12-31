@@ -7,10 +7,12 @@
 # broken, mended, removed. A window on pictured ground is moved and resized: its frame keeps its own grain. What a
 # change means is unit tests (kit/src/shelf_tests, theme_tests, pictured_tests).
 #   tools/looks.sh [OUT]
-# shellcheck disable=SC2329  # the part is run by name, by window.sh's checks
+# the part is run by name, by window.sh's checks, and what `holds` is given to eval is expanded then
+# shellcheck disable=SC2329,SC2016
 set -euo pipefail
 # shellcheck source=window.sh
 source "$(dirname "$0")/window.sh"
+keeper=("${no_keeper[@]}")
 
 entries() {
   entry test-term Terminal 'foot -o csd.preferred=none -o pad=0x0 -o resize-by-cells=no -W 60x20 sleep 600'
