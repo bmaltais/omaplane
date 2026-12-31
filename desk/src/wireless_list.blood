@@ -222,7 +222,8 @@ pub fn reach(said: str) -> Option<Reach> {
 fn listed(said: str) -> Vec<(str, str)> {
     let out: Vec<(str, str)> = []
     for line in std.text.split(said, "\n") {
-        if !line.starts_with("Device ") || line.len() < 24 { continue }
+        // the name is any device's: no cut before the byte there is known to end a character
+        if !line.starts_with("Device ") || line.len() < 24 || (line.len() > 24 && line.byte(24) != ' ') { continue }
         let mac: str = line[7..24].clone()
         if !is_address(mac) { continue }
         let name: str = if line.len() > 25 { line[25..line.len()].clone() } else { "" }
@@ -286,8 +287,9 @@ pub fn joined(before: Vec<Device>, now: Vec<Device>) -> Vec<Device> {
 @derive(Copy, std.Eq)
 pub enum Told { Confirm, Show, Pin, Passkey, Unasked, Paired, Failed, Gone, Cancelled }
 
-/// `text`: the number of `Confirm` and `Show`, the error's name of `Failed`, the question of `Unasked`.
-pub struct Heard { told: Told, text: str = "" }
+/// `text`: the number of `Confirm` and `Show`, the error's name of `Failed`, the question of `Unasked`. `doubted`:
+/// an end told after a device's name in the same read, which may be of the name's own making.
+pub struct Heard { told: Told, text: str = "", doubted: bool = false }
 
 /// What a session said, as plain text: no escape sequences, and no control characters but the ends of lines.
 pub fn plain(said: [u8]) -> str {
@@ -314,23 +316,25 @@ pub fn plain(said: [u8]) -> str {
 /// The first `count` digits of `text`; none when it does not begin with them.
 fn number(text: str, count: u64) -> Option<str> {
     if text.len() < count { return .None }
-    let head: str = text[0..count].clone()
-    if digits(head) { .Some(head) } else { .None }
+    for i in 0..count { if text.byte(i) < '0' || text.byte(i) > '9' { return .None } }
+    .Some(text[0..count].clone())
 }
 
-/// What the line `line` tells. `whole`: it has ended. A question stands with no end of line after it.
+/// What the line `line` tells. `whole`: it has ended. A question stands with no end of line after it: a name, which
+/// may hold line ends, is printed with one after it, so a line that has ended asks nothing.
 fn told(line: str, whole: bool) -> Option<Heard> {
     // a device's name stands in these, and may hold anything
     if line.starts_with("[NEW]") || line.starts_with("[CHG]") || line.starts_with("[DEL]") { return .None }
     let at: u64 = line.find("[agent] ") ?? line.len()
     if at < line.len() {
         let rest: str = line[at + 8..line.len()].clone()
-        if rest.starts_with("Confirm passkey ") && rest.len() >= 22 && rest[22..rest.len()].starts_with(" (yes/no)") {
+        // to their very end: the client's own prompt holds a connected device's name, and ends otherwise
+        if !whole && rest.starts_with("Confirm passkey ") && rest.len() == 32 && rest.byte(22) == ' ' && rest.ends_with(" (yes/no):") {
             if number(rest[16..rest.len()].clone(), 6) is .Some(n) { return .Some(Heard { told: .Confirm, text: n }) }
         }
-        if rest.starts_with("Enter PIN code:") { return .Some(Heard { told: .Pin }) }
-        if rest.starts_with("Enter passkey (number in 0-999999):") { return .Some(Heard { told: .Passkey }) }
-        if (rest.starts_with("Accept pairing (yes/no)") || rest.starts_with("Authorize service ")) && rest.contains("(yes/no)") {
+        if !whole && rest == "Enter PIN code:" { return .Some(Heard { told: .Pin }) }
+        if !whole && rest == "Enter passkey (number in 0-999999):" { return .Some(Heard { told: .Passkey }) }
+        if !whole && (rest.starts_with("Accept pairing ") || rest.starts_with("Authorize service ")) && rest.ends_with("(yes/no):") {
             return .Some(Heard { told: .Unasked, text: std.text.trim(rest).clone() })
         }
         if whole && rest.starts_with("Passkey: ") {
@@ -346,8 +350,8 @@ fn told(line: str, whole: bool) -> Option<Heard> {
     if line.starts_with("Pairing successful") { return .Some(Heard { told: .Paired }) }
     if line.starts_with("Device ") && line.contains(" is already paired") { return .Some(Heard { told: .Paired }) }
     if line.starts_with("Device ") && line.ends_with(" not available") { return .Some(Heard { told: .Gone }) }
-    if line.starts_with("Failed to pair") {
-        let name: str = if line.len() > 16 { std.text.trim(line[16..line.len()].clone()).clone() } else { "" }
+    if line.starts_with("Failed to pair: ") {
+        let name: str = std.text.trim(line[16..line.len()].clone()).clone()
         return .Some(Heard { told: .Failed, text: name })
     }
     if line.starts_with("Request canceled") { return .Some(Heard { told: .Cancelled }) }
@@ -367,11 +371,43 @@ pub fn ended(said: [u8]) -> u64 {
 pub fn heard(said: [u8]) -> Vec<Heard> {
     let lines = std.text.split(plain(said), "\n")
     let out: Vec<Heard> = []
+    let named = false
     for i in 0..lines.len() {
         let line: str = std.text.trim(lines[i]).clone()
-        if told(line, i + 1 < lines.len()) is .Some(h) { out.push(move h) }
+        if line.starts_with("[NEW]") || line.starts_with("[DEL]") || line.contains("Name:") || line.contains("Alias:") { named = true }
+        if told(line, i + 1 < lines.len()) is .Some(h) {
+            let one = h
+            // a number to type that follows a name may be the name's: nobody is to type it
+            if named && one.told == .Show {
+                one = Heard { told: .Failed }
+            } else if named && (one.told == .Failed || one.told == .Gone || one.told == .Cancelled) {
+                one.doubted = true
+            }
+            out.push(move one)
+        }
     }
     out
+}
+
+/// Whether `said`, a list of devices, holds the one at `mac`.
+pub fn lists(said: str, mac: str) -> bool { listed(said).any({ d => d.0 == mac }) }
+
+/// Whether a question is to be refused because a number was already agreed to: a pairing compares one.
+pub fn late(agreed: bool, kind: Told) -> bool { agreed && kind == .Confirm }
+
+/// A card takes nothing for this long, ns: what was being typed or clicked was not meant for it.
+const SETTLE_NS: u64 = 400000000
+pub fn settled(since: u64, now: u64) -> bool { now >= since + SETTLE_NS }
+
+/// Whether a search says it could not search: at the start of a line, and only if it never says it began. A name
+/// may hold such a line.
+pub fn search_refused(said: str) -> bool {
+    let refused = false
+    for line in std.text.split(said, "\n") {
+        if line.starts_with("Discovery started") { return false }
+        if line.starts_with("Failed to start discovery") || line.starts_with("No default controller") { refused = true }
+    }
+    refused
 }
 
 /// Whether `code` may go to a session: a passkey is up to six digits, a PIN up to 16 letters and digits. So nothing

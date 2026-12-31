@@ -11,7 +11,7 @@ const PAIR_QUESTION: u32 = 4294967293
 const SEARCH_LEAST_NS: u64 = 3000000000
 
 /// The search under way: its command, when it began, when the devices it has found are next read.
-struct Seek { job: Job, since: u64, look: u64 }
+struct Seek { job: Job, since: u64, look: u64, judged: bool = false }
 
 /// The device being paired.
 struct Pairing {
@@ -19,6 +19,14 @@ struct Pairing {
     name: str
     row: str
     job: Job
+    /// When Connect was pressed, and when the card last went up.
+    since: u64
+    raised: u64 = 0
+    /// A number was agreed to; the card waits for the window to have the keys; why it failed, if that is to be
+    /// believed (said when no answer comes).
+    agreed: bool = false
+    waiting: bool = false
+    doubted: str = ""
     /// The session's standard input (-1: closed).
     to: i32
     /// What the device asks now, and its number.
@@ -103,15 +111,16 @@ fn Page.wireless_search_mind(mut p: Page) -> bool needs { desk.ffi.Proc, launch.
     let .Some(s) = std.mem.replace(mut p.wireless.search, Option<Seek>.None) else { return false }
     let one = s
     let ended = one.job.over(now, mut p.plane.uncollected)
-    // it says at once that it cannot, and then waits out its time all the same
-    let said: str = desk.wireless.plain(one.job.heard.view_of())
-    if said.contains("Failed to start discovery") || said.contains("No default controller") {
+    // it says at once that it cannot, and then waits out its time all the same; judged once it has had the time to
+    // say that it began
+    if ended.is_some() && now < one.since + SEARCH_LEAST_NS {
         p.wireless.search_failed = true
-    } else if ended.is_some() && now < one.since + SEARCH_LEAST_NS {
-        p.wireless.search_failed = true
+    } else if !one.judged && now >= one.since + SEARCH_LEAST_NS {
+        one.judged = true
+        if desk.wireless.search_refused(desk.wireless.plain(one.job.heard.view_of())) { p.wireless.search_failed = true }
     }
     // the rest is of no use: the devices are read from the list
-    if one.job.heard.len() > 64 {
+    if one.judged && one.job.heard.len() > 64 {
         let keep: Vec<u8> = []
         keep.push_bytes(one.job.heard.view_of()[one.job.heard.len() - 64..one.job.heard.len()])
         one.job.heard = move keep
@@ -151,7 +160,7 @@ fn Page.wireless_pair(mut p: Page, mac: str, name: str, row: str) needs { desk.f
         return
     }
     session_tell(ends[1], "pair $mac")
-    p.wireless.pairing = .Some(Pairing { mac: mac.clone(), name: name.clone(), row: row.clone(), job: move started, to: ends[1] })
+    p.wireless.pairing = .Some(Pairing { mac: mac.clone(), name: name.clone(), row: row.clone(), job: move started, since: std.perf.now_ns(), to: ends[1] })
 }
 
 /// A line to a session. Only an address checked for its shape, `yes`, `no` or a checked code is ever in it.
@@ -165,19 +174,34 @@ fn session_tell(to: i32, line: str) needs { desk.ffi.Proc } {
 /// Whether the pairing's card is on the view at hand.
 fn Page.wireless_card_up(p: Page) -> bool { p.closing_up() && p.v.front.closing.of == PAIR_QUESTION }
 
-/// The card goes without an answer.
-fn Page.wireless_card_drop(mut p: Page) {
-    if p.wireless_card_up() { p.closing_close() }
-    if p.v.front.closing.of == PAIR_QUESTION {
-        p.v.front.closing.agreed = false
-        p.v.front.closing.code = ""
+/// The card on the view `view` goes without an answer, whichever view is at hand.
+fn Page.wireless_card_drop(mut p: Page, view: u32) {
+    if p.v.key == view {
+        if p.wireless_card_up() { p.closing_close() }
+        if p.v.front.closing.of == PAIR_QUESTION {
+            p.v.front.closing.agreed = false
+            p.v.front.closing.code = ""
+        }
+        return
+    }
+    for i in 0..p.views.len() {
+        if i == p.at || p.views[i].view.key != view || p.views[i].view.front.closing.of != PAIR_QUESTION { continue }
+        p.views[i].view.front.shown = false
+        p.views[i].view.front.old = false
+        p.views[i].view.front.moved = true
+        p.views[i].view.front.hover = 0
+        p.views[i].view.front.pressed = 0
+        p.views[i].view.front.closing.held = 0
+        p.views[i].view.front.closing.agreed = false
+        p.views[i].view.front.closing.code = ""
+        p.views[i].dirty = true
     }
 }
 
 /// The session ends, and with it what it had not finished: BlueZ drops a pairing whose asker has gone.
 fn Page.wireless_pair_end(mut p: Page, move x: Pairing) needs { desk.ffi.Proc, launch.Posix } {
     let one = x
-    if one.up { p.wireless_card_drop() }
+    if one.up { p.wireless_card_drop(one.view) }
     if one.to >= 0 { let _ = launch.Posix.close(one.to) }
     one.job.kill(mut p.plane.uncollected)
     // what it said may hold the number
@@ -205,6 +229,10 @@ fn Page.wireless_pair_mind(mut p: Page) -> bool needs { desk.ffi.Proc, launch.Po
     let changed = false
     let end: PairEnd = .Going
     let why: str = ""
+    // a refused question that is no longer at the end is past: asked again, it is refused again
+    let asking = false
+    for h in all { if h.told == .Unasked { asking = true } }
+    if !asking { one.unasked = "" }
     for h in all {
         let told = h.told
         let text: str = h.text.clone()
@@ -215,32 +243,35 @@ fn Page.wireless_pair_mind(mut p: Page) -> bool needs { desk.ffi.Proc, launch.Po
                 one.unasked = text
             }
             .Confirm | .Show | .Pin | .Passkey => {
-                one.unasked = ""
                 // the same question shown again, answered or not
                 if !(one.asks == .Some(told) && one.code == text) {
-                    if one.up { p.wireless_card_drop() }
+                    let refused = desk.wireless.late(one.agreed, told)
+                    if refused { session_tell(one.to, "no") }
+                    if one.up { p.wireless_card_drop(one.view) }
                     one.up = false
                     one.asks = .Some(told)
                     one.code = text
-                    one.wanted = true
+                    one.wanted = !refused
                     changed = true
                 }
             }
-            .Cancelled => {
-                if one.up { p.wireless_card_drop() }
+            .Cancelled => if !h.doubted {
+                if one.up { p.wireless_card_drop(one.view) }
                 one.up = false
                 one.wanted = false
                 one.asks = .None
                 changed = true
             }
             .Paired => if end == .Going { end = .Paired }
-            .Failed => if end == .Going {
-                end = .Failed
-                why = desk.wireless.refusal(text)
-            }
-            .Gone => if end == .Going {
-                end = .Failed
-                why = "Not found any more: is it still waiting to be paired?"
+            .Failed | .Gone => {
+                let says: str = if told == .Gone { "Not found any more: is it still waiting to be paired?" } else { desk.wireless.refusal(text) }
+                // one a name may have made ends nothing
+                if h.doubted {
+                    one.doubted = says
+                } else if end == .Going {
+                    end = .Failed
+                    why = says
+                }
             }
         }
     }
@@ -256,6 +287,7 @@ fn Page.wireless_pair_mind(mut p: Page) -> bool needs { desk.ffi.Proc, launch.Po
             end = .Given
         } else if one.asks == .Some(.Confirm) {
             session_tell(one.to, "yes")
+            one.agreed = true
         } else if one.asks is .Some(kind) && (kind == .Pin || kind == .Passkey) && desk.wireless.valid_code(kind, typed) {
             session_tell(one.to, typed)
         } else {
@@ -265,13 +297,20 @@ fn Page.wireless_pair_mind(mut p: Page) -> bool needs { desk.ffi.Proc, launch.Po
     }
     if end == .Going && ended is .Some(how) {
         end = .Failed
-        why = if how.0 == .Late { "No answer" } else { "It could not be paired" }
+        why = if !one.doubted.is_empty() { one.doubted.clone() } else if how.0 == .Late { "No answer" } else { "It could not be paired" }
     }
     if end == .Going {
-        if one.wanted && !p.v.board && !p.closing_up() && one.asks is .Some(kind) {
+        // a field takes what is typed, so it comes only while the window has the keys
+        let waits = one.wanted && (one.asks == .Some(.Pin) || one.asks == .Some(.Passkey)) && !p.wireless_window_has_keys()
+        if waits != one.waiting {
+            one.waiting = waits
+            changed = true
+        }
+        if one.wanted && !waits && !p.v.board && !p.closing_up() && one.asks is .Some(kind) {
             one.wanted = false
             one.up = true
             one.view = p.v.key
+            one.raised = std.perf.now_ns()
             p.wireless_pair_ask(one.name.clone(), kind, one.code.clone())
             changed = true
         }
@@ -286,12 +325,10 @@ fn Page.wireless_pair_mind(mut p: Page) -> bool needs { desk.ffi.Proc, launch.Po
         p.wireless.under = row
         p.wireless.said = why
     } else if end == .Paired {
-        // it stands among the paired ones at once, and is trusted and connected
-        if !p.wireless.devices.any({ d => d.mac == mac }) { p.wireless.devices.push(desk.wireless.Device { mac: mac.clone(), shown: name.clone() }) }
-        let paired = "bluetooth.devices=${desk.wireless.key_of(mac)}"
-        p.wireless.busy = paired.clone()
-        p.wireless.change = .Some(WifiAct { deed: .Trust, id: mac, name, row: paired })
-        p.wireless_queue(.Change)
+        // a name can hold the words that say so: the list of the paired ones is asked (`wireless_done`)
+        p.wireless.busy = row.clone()
+        p.wireless.change = .Some(WifiAct { deed: .Trust, id: mac, name, row })
+        p.wireless_queue(.Verify)
     }
     true
 }
@@ -315,8 +352,13 @@ fn Page.wireless_pair_ask(mut p: Page, name: str, kind: desk.wireless.Told, code
     p.put_question(Closing { of: PAIR_QUESTION, near, question, means, keep: !typing, no, yes, wireless: true, code: if typing { "" } else { desk.wireless.spaced(code) }, typing })
 }
 
-/// A key while the card has a field: what a code may hold goes into it. Every other key is the card's.
+/// What the pairing's card takes before a question does: for its first moment every key and press, to no effect;
+/// after that, what a code may hold goes into its field. Every other key is the card's.
 fn Page.wireless_types(mut p: Page, ev: outside.Event) -> bool {
+    if p.wireless.pairing is .Some(x) && p.wireless_card_up() && !desk.wireless.settled(x.raised, std.perf.now_ns()) {
+        let press = ev.kind == outside.DOWN || ev.kind == outside.RIGHT_DOWN || ev.kind == outside.BUTTON_DOWN
+        if press || (ev.kind == outside.KEY && ev.mods & outside.SUPER == 0) { return true }
+    }
     if ev.kind != outside.KEY || ev.mods & outside.SUPER != 0 || !p.wireless_card_up() || !p.v.front.closing.typing { return false }
     let kind: desk.wireless.Told = match p.wireless.pairing {
         .Some(x) => x.asks ?? .Pin

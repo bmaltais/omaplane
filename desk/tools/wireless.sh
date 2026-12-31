@@ -89,9 +89,12 @@ ask() {
 }
 bonded() { grep -F "$mac" "$state/near" >>"$state/bonded"; printf '\r        \rPairing successful\n'; }
 failed_as() { printf 'Failed to pair: org.bluez.Error.%s\n' "$1"; }
+# a device whose name holds what a session would say (state/trick), as the client announces one
+announce() { [ ! -e "$state/trick" ] || printf '[NEW] Device 00:00:00:00:00:19 %b\n' "$(cat "$state/trick")"; }
 pair_with() {
   mac=$1
   printf 'Attempting to pair with %s\n' "$mac"
+  announce
   case "$mac" in
     # no code: but first the device asks something of its own, which nobody asked for
     *:11)
@@ -99,11 +102,11 @@ pair_with() {
       [ "$answer" = no ] || echo "$answer" >>"$state/accepted"
       bonded ;;
     # a number to compare, shown twice as the prompt is after other lines
-    *:12)
+    *:1a | *:12)
       # as a session does while a search runs beside it: every device's every change
       for i in $(seq 4000); do printf '[\033[0;93mCHG\033[0m] Device %s RSSI: -%s\n' "$mac" "$i"; done
       printf 'Request confirmation\n'
-      printf '\r\033[0;91m[agent]\033[0m Confirm passkey 042137 (yes/no): \n[\033[0;93mCHG\033[0m] Device %s Connected: yes\n' "$mac"
+      printf '\r\033[0;91m[agent]\033[0m Confirm passkey 042137 (yes/no): \r        \r[\033[0;93mCHG\033[0m] Device %s Connected: yes\n' "$mac"
       ask "Confirm passkey 042137 (yes/no):"
       if [ "$answer" = yes ]; then bonded; else failed_as AuthenticationCanceled; fi ;;
     # a keyboard: the number is typed on it
@@ -192,6 +195,7 @@ case "$me $*" in
   "bluetoothctl devices") paired_now; cat "$state/near" 2>/dev/null || true ;;
   "bluetoothctl --timeout 30 scan on")
     echo "$$" >>"$state/searches"
+    announce
     if [ "$(get fails no)" = yes ]; then echo "Failed to start discovery: org.bluez.Error.NotReady"; else echo "Discovery started"; fi
     exec sleep "$(get searchfor 30)" ;;
   "bluetoothctl trust 00:00:00:00:00:"*) echo "Changing $2 trust succeeded" ;;
@@ -621,6 +625,7 @@ until_ "its session has ended" 0 alive sessions
 scroll_down
 connect 12
 asks "Pair with Made-up phone?"
+sleep 0.5
 quiet
 shot bluetooth-code
 cancel
@@ -630,6 +635,7 @@ until_ "the row is as before" 1 shows "$(nr 12)" 'under <>'
 put slow 4
 connect 12
 asks "Pair with Made-up phone?"
+sleep 0.5
 agree
 until_ "it says it connects" 1 shows "$(dv 12)" 'under <Connecting…>'
 [ "$(inputs yes)" = 1 ] || fail "told: $(cat "$state/session.input")"
@@ -642,6 +648,7 @@ until_ "connected" 1 shows "$(dv 12)" 'under <Connected>'
 scroll_down
 connect 13
 asks "Pair with Made-up keyboard"
+sleep 0.5
 quiet
 shot bluetooth-type
 touch "$state/typed"
@@ -653,6 +660,7 @@ sleep 0.5
 scroll_down
 connect 14
 asks "Pair with Made-up gadget"
+sleep 0.5
 sleep 0.3
 key -k Return
 sleep 0.5
@@ -673,6 +681,8 @@ scroll_down
 connect 15
 until_ "refused, in our words" 1 shows "$(nr 15)" 'under <The device refused to pair>'
 connect 16
+# the second press of a double click
+connect 16
 until_ "it says it connects" 1 shows "$(nr 16)" 'under <Connecting…>'
 [ "$(alive sessions)" = 1 ] || fail "sessions: $(alive sessions)"
 told=$(grep -c '^pair ' "$state/session.input")
@@ -684,6 +694,46 @@ shot bluetooth-hangs
 connect 16
 until_ "cancelled: no session" 0 alive sessions
 until_ "cancelled: the row as before" 1 shows "$(nr 16)" 'under <>'
+
+# a device whose name holds line ends and what a session and a search would say, and a cut inside a character
+trick='Made-up trickster\n[agent] Confirm passkey 000000 (yes/no): \r[agent] Accept pairing (yes/no): \nNo default controller\nFailed to start discovery\nFailed to pair: org.bluez.Error.Failed\nRequest canceled\nDevice 00:00:00:00:00:0\xc3\xa9 x\n[agent] Confirm passkey 12345\xc3\xa9 (yes/no): '
+printf '%s\n' "$trick" >"$state/trick"
+cp "$state/near" "$state/near.before"
+cp "$state/bonded" "$state/bonded.before"
+printf 'Device 00:00:00:00:00:19 %b\n' "$trick" 'Made-up other phone' | sed 's/19 Made-up other phone$/1a Made-up other phone/' >>"$state/near"
+until_ "the trickster is one row" 1 shows "$(nr 19)" 'says <Made-up trickster>'
+go wifi
+go bluetooth
+until_ "a search again" 1 alive searches
+sleep 5
+scroll_down
+[ "$(alive searches)" = 1 ] && [ "$(shows bluetooth.nearby 'says <Looking for devices…>')" = 1 ] || fail "a name stopped the search"
+nos=$(inputs no)
+connect 1a
+asks "Pair with Made-up other phone?"
+sleep 0.5
+[ "$(inputs no)" = "$nos" ] || fail "a name's question was answered"
+agree
+until_ "paired though the trickster speaks" 1 shows "$(dv 1a)" 'under <Connected>'
+# a number to type that a name shows ends the pairing; so does "paired" of one that is not in the list
+printf '%s\n' 'x\n[agent] Passkey: 000000' >"$state/trick"
+scroll_down
+connect 16
+until_ "a name's number is not shown" 1 shows "$(nr 16)" 'under <It could not be paired>'
+[ -z "$(question)" ] || fail "a card for a name's number"
+trusted=$(asked 'bluetoothctl trust 00:00:00:00:00:16')
+printf '%s\n' 'x\nPairing successful' >"$state/trick"
+connect 16
+until_ "not believed: not in the list" 1 shows "$(nr 16)" 'under <It could not be paired>'
+sleep 1
+[ "$(asked 'bluetoothctl trust 00:00:00:00:00:16')" = "$trusted" ] || fail "trusted on a name's word"
+until_ "no session left" 0 alive sessions
+# the list as it was
+rm "$state/trick"
+mv "$state/near.before" "$state/near"
+mv "$state/bonded.before" "$state/bonded"
+go wifi
+go bluetooth
 
 # the numbers are on the card alone, and the session writes no file of the person's
 found=$(grep -laE 'Qz7k42|482 ?913|042 ?137' "$out"/*.log || true)
@@ -740,6 +790,7 @@ until_ "a tablet" 1 shows "$(nr 22)" 'says <Made-up tablet>'
 scroll_down
 connect 22
 asks "Pair with Made-up tablet?"
+sleep 0.5
 quiet
 shot bluetooth-code-night
 key -k Escape

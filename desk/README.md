@@ -1350,6 +1350,12 @@ to type on the device (a keyboard), or a field for the device's code. A request 
 the person did not ask for is answered no. **Cancel** on the row or the card, or leaving the page, ends the session,
 and BlueZ drops the pairing with it. A number is on the card alone: in no argument, file or line said.
 
+A device's name is any stranger's text and may hold line ends, so it may look like anything a session says. A question
+is taken only from the open last line, a number to type that follows a name ends the pairing, an end told after a name
+is kept for the time limit, "paired" is believed only of an address in `bluetoothctl devices Paired`, and after one
+number was agreed to another is refused. A card takes no key or press for its first 400 ms, and the one with a field
+comes up only while the settings window has the keys.
+
 **Before the computer goes offline** it is asked (Cancel is chosen): switching Wi-Fi off, leaving or forgetting the
 network in use, and joining another, when `nmcli` shows no other connection that reaches the internet (wired, tethered,
 mobile; a cable to another machine only is none). An answer that cannot be read counts as "no other". A join with a

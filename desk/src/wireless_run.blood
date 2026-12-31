@@ -22,7 +22,7 @@ struct WifiAct { deed: WifiDeed, id: str = "", name: str = "", row: str = "", ag
 
 /// What the command under way is for.
 @derive(Copy, std.Eq)
-enum WifiJob { Profiles, Scan, Rescan, Paired, Connected, Nearby, Reach, Before, Change, Cleanup, Tidy }
+enum WifiJob { Profiles, Scan, Rescan, Paired, Connected, Nearby, Verify, Reach, Before, Change, Cleanup, Tidy }
 
 /// The password field as it stands: for which network.
 struct Field { bssid: str, ssid: str, shown: str, row: str, wpa_least: u64 = 8, sent: bool = false, agreed: bool = false }
@@ -161,7 +161,8 @@ fn Page.wireless_profile(p: Page, n: desk.wireless.Network) -> Option<desk.wirel
 fn Page.wireless_press(mut p: Page, row: str, key: i32) needs { desk.ffi.Proc, launch.Posix } {
     // while a device is paired, only its Cancel does anything
     if p.wireless.pairing is .Some(x) {
-        if x.row == row && key == 0 { p.wireless_pair_cancel() }
+        // not the second press of a double click on Connect
+        if x.row == row && key == 0 && desk.wireless.settled(x.since, std.perf.now_ns()) { p.wireless_pair_cancel() }
         p.system_redraw()
         return
     }
@@ -332,9 +333,12 @@ fn Page.wireless_event(mut p: Page, ev: outside.Event) -> bool {
 fn mods_type(mods: u32) -> bool { mods & (outside.CTRL | outside.ALT) == 0 }
 
 /// The window has the keys and shows the field's page, and nothing that takes keys lies over it.
-fn Page.wireless_field_has_keys(p: Page) -> bool {
+fn Page.wireless_field_has_keys(p: Page) -> bool { p.wireless.wifi && p.wireless_window_has_keys() }
+
+/// The settings window has the keys, and nothing that takes keys lies over it.
+fn Page.wireless_window_has_keys(p: Page) -> bool {
     let id = p.plane.settings_win.id
-    !p.v.front.shown && !p.v.hud.control.up && p.wireless.wifi && p.plane.is_settings(id) && p.keys_app() == id && !p.plane.space.object(id).folded() && !p.plane.space.object(id).parked()
+    !p.v.front.shown && !p.v.hud.control.up && p.plane.is_settings(id) && p.keys_app() == id && !p.plane.space.object(id).folded() && !p.plane.space.object(id).parked()
 }
 
 /// Starts `line`, with `more` after it. `fed`: the password goes to its standard input. False: it is not there.
@@ -379,6 +383,7 @@ fn Page.wireless_next(mut p: Page) needs { desk.ffi.Proc, launch.Posix } {
         .Scan => p.wireless_start(what, desk.wireless.SCAN, "auto", desk.wireless.SCAN_NS, false)
         .Rescan => p.wireless_start(what, desk.wireless.SCAN, "yes", desk.wireless.SCAN_NS, false)
         .Paired => p.wireless_start(what, desk.wireless.PAIRED, "", desk.wireless.READ_NS, false)
+        .Verify => p.wireless_start(what, desk.wireless.PAIRED, "", desk.wireless.READ_NS, false)
         .Connected => p.wireless_start(what, desk.wireless.CONNECTED, "", desk.wireless.READ_NS, false)
         .Nearby => p.wireless_start(what, desk.wireless.EVERY, "", desk.wireless.READ_NS, false)
         .Reach => p.wireless_start(what, desk.wireless.REACH, "", desk.wireless.READ_NS, false)
@@ -390,7 +395,7 @@ fn Page.wireless_next(mut p: Page) needs { desk.ffi.Proc, launch.Posix } {
     }
     // not to be read: what waits for it is asked about, to be safe
     if !ok && what == .Reach { p.wireless_reached(.None) }
-    if !ok && what == .Change {
+    if !ok && (what == .Change || what == .Verify) {
         p.wireless.change = .None
         p.wireless.busy = ""
         p.wireless_field_close()
@@ -493,6 +498,23 @@ fn Page.wireless_changed(mut p: Page, how: JobEnd, heard: [u8]) {
     }
 }
 
+/// The paired ones, read after a session said it paired. Only one that is among them is trusted and connected.
+fn Page.wireless_verified(mut p: Page, ok: bool, said: str) {
+    let .Some(a) = std.mem.replace(mut p.wireless.change, Option<WifiAct>.None) else { return }
+    p.wireless.busy = ""
+    if !ok || !desk.wireless.lists(said, a.id) {
+        p.wireless.under = a.row.clone()
+        p.wireless.said = "It could not be paired"
+        return
+    }
+    // it stands among the paired ones at once
+    if !p.wireless.devices.any({ d => d.mac == a.id }) { p.wireless.devices.push(desk.wireless.Device { mac: a.id.clone(), shown: a.name.clone() }) }
+    let row = "bluetooth.devices=${desk.wireless.key_of(a.id)}"
+    p.wireless.busy = row.clone()
+    p.wireless.change = .Some(WifiAct { deed: .Trust, id: a.id.clone(), name: a.name.clone(), row })
+    p.wireless_queue(.Change)
+}
+
 /// After a join that failed: the saved connection it left, if it made one, is deleted.
 fn Page.wireless_cleanup(mut p: Page, said: str) needs { desk.ffi.Proc, launch.Posix } {
     let name: str = std.mem.take(mut p.wireless.joined)
@@ -559,6 +581,7 @@ fn Page.wireless_done(mut p: Page, what: WifiJob, how: JobEnd) needs { desk.ffi.
                 p.system_redraw()
             }
         }
+        .Verify => p.wireless_verified(ok, said)
         .Reach => p.wireless_reached(if ok { desk.wireless.reach(said) } else { .None })
         .Cleanup => if ok { p.wireless_cleanup(said) }
         .Change | .Tidy => {}
