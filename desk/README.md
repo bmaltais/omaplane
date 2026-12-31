@@ -835,7 +835,7 @@ A look is a file. The program names none: the shelf is what the folders hold. Sh
 | `accent = NAME` | the accent it starts with (one of the eight), until you choose one |
 | `settings = NAME` | the file of its settings pages (see "Settings pages") |
 
-Slate is a Windows-11-like one: a flat desktop, icons from the top left, rectangular window keys at the right. It
+Slate is a Windows-like one: a flat desktop, icons from the top left, rectangular window keys at the right. It
 takes Glass's dock until it has a bar of its own. It is written in the first of `Segoe UI Variable Text`,
 `Segoe UI` and `Selawik` that is installed; the package brings Selawik (`tools/package/selawik`, SIL OFL).
 
