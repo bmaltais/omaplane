@@ -22,6 +22,44 @@ pub const WIFI: str = "omarchy.wifi"
 pub const WIFI_NETWORK: str = "omarchy.wifi_network"
 pub const BLUETOOTH: str = "omarchy.bluetooth"
 pub const BLUETOOTH_DEVICE: str = "omarchy.bluetooth_device"
+pub const CHANNEL: str = "omarchy.channel"
+
+/// Omarchy's update channels, in the order shown: what its commands call each, and what it is called here.
+pub const CHANNELS: [(str, str); 4] = [("stable", "Stable"), ("rc", "Release candidate"), ("edge", "Edge"), ("dev", "Dev")]
+/// What switches the channel, in a terminal as `UPDATER` is.
+pub const CHANNEL_SET: str = "omarchy-channel-set"
+
+/// The channel a row offers to switch to (none: the row offers none).
+pub fn channel_of(id: str) -> Option<str> {
+    if !id.starts_with("omarchy.channel.") { return .None }
+    let word: str = id["omarchy.channel.".len()..id.len()].clone()
+    for c in CHANNELS { if c.0 == word { return .Some(word.clone()) } }
+    .None
+}
+
+/// A channel as it is called on screen.
+pub fn channel_name(word: str) -> str {
+    for c in CHANNELS { if c.0 == word { return c.1.clone() } }
+    "Unknown"
+}
+
+/// What is asked before the switch from `from` ("unknown" where Omarchy does not say) to `to`, and what it will do.
+pub fn channel_question(to: str, from: str) -> (str, str) {
+    let question: str = "Switch to the ${channel_name(to)} channel?"
+    let runs: str = "A terminal opens and runs $CHANNEL_SET. It asks for your password there, then installs that channel's Omarchy and updates the computer."
+    if to == "dev" { return (question, "Dev links Omarchy to a checkout of its source in ~/omarchy, for people who work on Omarchy itself. $runs It asks once more about Dev.") }
+    if from == "dev" { return (question, "This unlinks your Omarchy checkout: the packaged Omarchy takes its place, after a restart. $runs") }
+    (question, runs)
+}
+
+/// What stands under the channel's row once the terminal of a switch from `from` to `to` is closed and Omarchy says
+/// it is on `now` ("": nothing to add). A checkout is linked or not by what a session started with, so what was
+/// done to or from Dev shows only after a restart.
+pub fn channel_after(to: str, from: str, now: str) -> str {
+    if now == to { return "" }
+    if to == "dev" || from == "dev" { return "If the switch to ${channel_name(to)} went through, it shows after a restart" }
+    "Omarchy does not say ${channel_name(to)}: not switched, or not finished"
+}
 
 /// A row only a Control Centre's tile shows: it is on no page of the settings.
 pub fn pane_only(id: str) -> bool { id == WIFI_NETWORK || id == BLUETOOTH_DEVICE }
@@ -54,7 +92,7 @@ pub enum Kind { Switch, Choice, Number, Words, Key }
 
 /// How the answer of `read` is read. `Own`: the desk knows it without a command.
 @derive(Copy, std.Eq)
-pub enum How { Enabled, OnOff, Profiles, TextSize, Browser, Line, Updates, Own, Nothing, Radio, Network, Powered, Devices }
+pub enum How { Enabled, OnOff, Profiles, TextSize, Browser, Line, Updates, Own, Nothing, Radio, Network, Powered, Devices, Channel }
 
 /// How long a command may take, ns.
 const READ_NS: u64 = 10000000000
@@ -81,7 +119,7 @@ pub struct Row {
     rare: bool = false
 }
 
-pub const ROWS: [Row; 15] = [
+pub const ROWS: [Row; 20] = [
     Row { id: "omarchy.nightlight", name: "Night light", words: "night shift blue light warm screen colour temperature", kind: .Switch, how: .Enabled, read: "omarchy-toggle-nightlight --status", set: "omarchy-toggle-nightlight", turns: true }
     Row { id: "omarchy.dnd", name: "Do not disturb", words: "focus notifications quiet silence dnd", kind: .Switch, how: .OnOff, read: "omarchy-shell notifications isDnd", set: "omarchy-toggle-notification-silencing", turns: true }
     Row { id: "omarchy.stay_awake", name: "Stay awake", words: "idle sleep lock screensaver caffeine energy", kind: .Switch, how: .Enabled, read: "omarchy-toggle-idle status", set: "omarchy-toggle-idle stay-awake", off: "omarchy-toggle-idle allow-idle" }
@@ -93,6 +131,11 @@ pub const ROWS: [Row; 15] = [
     Row { id: "omarchy.check", name: "Check for updates", words: "software update", kind: .Key, how: .Nothing, key: "Check" }
     Row { id: "omarchy.update", name: "Update Omarchy and the system", words: "software update upgrade install now", kind: .Key, how: .Nothing, key: "Update now" }
     Row { id: "omaplane.version", name: "omaplane", words: "version software update newer", kind: .Words, how: .Own }
+    Row { id: "omarchy.channel", name: "Update channel", words: "software update channel release stable candidate rc edge dev branch", kind: .Words, how: .Channel, read: "omarchy-channel-current" }
+    Row { id: "omarchy.channel.stable", name: "Stable", words: "software update channel release stable candidate rc edge dev branch", kind: .Key, how: .Nothing }
+    Row { id: "omarchy.channel.rc", name: "Release candidate", words: "software update channel release stable candidate rc edge dev branch", kind: .Key, how: .Nothing }
+    Row { id: "omarchy.channel.edge", name: "Edge", words: "software update channel release stable candidate rc edge dev branch", kind: .Key, how: .Nothing }
+    Row { id: "omarchy.channel.dev", name: "Dev", words: "software update channel release stable candidate rc edge dev branch", kind: .Key, how: .Nothing }
     // not Omarchy's commands but the system's own, under the same rules; no list of networks, nothing is scanned for
     Row { id: "omarchy.wifi", name: "Wi-Fi", words: "wifi wireless network internet", kind: .Switch, how: .Radio, read: "nmcli radio wifi", set: "nmcli radio wifi on", off: "nmcli radio wifi off" }
     Row { id: "omarchy.wifi_network", name: "Network", words: "wifi wireless connected", kind: .Words, how: .Network, read: "nmcli -t -f TYPE,STATE,CONNECTION device" }
@@ -140,6 +183,7 @@ pub fn argv(line: str) -> Vec<str> {
 pub fn programs(r: Row) -> Vec<str> {
     if r.id == UPDATE { return [TERMINAL, UPDATER] }
     if r.id == CHECK { return ["omarchy-update-available"] }
+    if channel_of(r.id).is_some() { return [TERMINAL, CHANNEL_SET, "omarchy-channel-current"] }
     let out: Vec<str> = []
     for line in [r.read.clone(), r.set.clone(), r.off.clone()] {
         let words = argv(line)
@@ -346,6 +390,12 @@ pub fn read(how: How, said: str, code: i32, installed: [str]) -> Result<Answer, 
             .Ok(move out)
         }
         .Line => .Ok(Answer { value: 0.0, says: all[0].clone() })
+        // the value is its place in CHANNELS, -1 where Omarchy cannot tell
+        .Channel => {
+            let out = Answer { says: channel_name(all[0]) }
+            for i in 0..CHANNELS.len() { if CHANNELS[i].0 == all[0] { out.value = i.to_f32() } }
+            if out.value < 0.0 && all[0] != "unknown" { .Err(UNREAD) } else { .Ok(move out) }
+        }
         .Radio => if all[0] == "enabled" { .Ok(Answer { value: 1.0 }) } else if all[0] == "disabled" { .Ok(Answer { value: 0.0 }) } else { .Err(UNREAD) }
         .Network => .Ok(network(said))
         .Powered => match powered(said) {
