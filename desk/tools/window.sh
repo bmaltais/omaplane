@@ -6,6 +6,8 @@
 # its own. With OMAPLANE_HERE=1 it serves them itself (`--host-here`), and with OMAPLANE_APART=1 one started by
 # hand (`desk --host`) waits for it.
 cd "$(dirname "${BASH_SOURCE[0]}")/.." || exit 1
+# shellcheck source=fresh.sh
+source tools/fresh.sh
 here=$PWD
 failed=0
 desk=
@@ -34,7 +36,7 @@ checks() {
   local given=()
   while [ "$1" != -- ]; do given+=("$1") && shift; done
   shift
-  out=$(realpath -m "${given[0]:-build/$check}")
+  out=$(realpath -m "${given[0]:-$(fresh_out "$check")}")
   rm -rf "$out"
   mkdir -p "$out/data/applications"
   [ -x build/desk ] || tools/build.sh

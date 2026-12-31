@@ -6,8 +6,10 @@
 # shellcheck disable=SC2329  # `stop` is run by the trap
 set -u
 cd "$(dirname "$0")/.." || exit 1
+# shellcheck source=fresh.sh
+source tools/fresh.sh
 if [ -z "${OMAPLANE_HEADLESS:-}" ]; then
-  out=$(realpath -m "${1:-build/quicklook}")
+  out=$(realpath -m "${1:-$(fresh_out quicklook)}")
   rm -rf "$out"
   mkdir -p "$out"
   [ -x build/desk ] || tools/build.sh

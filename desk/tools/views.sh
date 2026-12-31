@@ -3,20 +3,23 @@
 # the search, then a view on each screen with its own camera, an app seen
 # in all of them that is typed into from the one with the keyboard, a window moved and maximised in one and seen
 # so in the others, undo from each, a window dragged over the screens' edges, nothing drawn while nothing changes, the setting turned to one and back, a window closed by the compositor, a screen that goes and comes back to the camera it had, and
-# a restart, the setting kept, with all three cameras as they were. Pictures of the screens go to build/views/.
+# a restart, the setting kept, with all three cameras as they were. Pictures of the screens go to a fresh folder
+# outside desk (fresh.sh).
 # About a minute. Each desk starts a host for its apps; with OMAPLANE_HERE=1 it serves them itself, and with
 # OMAPLANE_APART=1 those of a host started by hand.
 #   tools/views.sh [LOG]
 set -euo pipefail
 cd "$(dirname "$0")/.."
+# shellcheck source=fresh.sh
+source tools/fresh.sh
 if [ -z "${OMAPLANE_HEADLESS:-}" ]; then
   [ -x build/desk ] || tools/build.sh
-  mkdir -p build/views
-  rm -f build/views/*.png build/views/typed
-  clang -O1 -I c/gen tools/pointer.c c/gen/wlr-virtual-pointer-protocol.c -lwayland-client -o build/views/pointer
+  VIEWS_OUT=$(fresh_out views)
+  export VIEWS_OUT
+  clang -O1 -I c/gen tools/pointer.c c/gen/wlr-virtual-pointer-protocol.c -lwayland-client -o "$VIEWS_OUT/pointer"
   exec timeout 120 tools/headless.sh tools/views.sh "$@"
 fi
-log=${1:-build/views/log}
+log=${1:-$VIEWS_OUT/log}
 SWAYSOCK=$(find "$OMAPLANE_HEADLESS" -maxdepth 1 -type s -name 'sway-ipc.*' | head -1)
 export SWAYSOCK
 swaymsg -q create_output
@@ -30,10 +33,10 @@ if [ -n "${OMAPLANE_APART:-}" ]; then
   way=()
   for _ in $(seq 100); do ! grep -q 'apps at ' "$OMAPLANE_HEADLESS/host.log" || break; sleep 0.1; done
 fi
-build/desk --stats --check-views "${way[@]}" --do "app.start foot -e tee $PWD/build/views/typed" >"$log" 2>&1 &
+build/desk --stats --check-views "${way[@]}" --do "app.start foot -e tee $VIEWS_OUT/typed" >"$log" 2>&1 &
 desk=$!
 mkfifo "$OMAPLANE_HEADLESS/pointer.fifo"
-build/views/pointer <"$OMAPLANE_HEADLESS/pointer.fifo" &
+"$VIEWS_OUT/pointer" <"$OMAPLANE_HEADLESS/pointer.fifo" &
 pointer=$!
 exec 3>"$OMAPLANE_HEADLESS/pointer.fifo"
 trap 'kill "$desk" "$pointer" $hostd 2>/dev/null || true' EXIT
@@ -74,7 +77,7 @@ to() { point "to $(((1920 * ($1 - 1) + $2) / 3)) $3"; }
 # the bar of the app's window as view $2 on screen $1 sees it
 bar() { local x y; read -r x y <<<"$(seen_in "$2")"; to "$1" $((x + 90)) $((y - 16)); }
 double() { point down; point up; point down; point up; sleep 0.8; }
-shots() { for n in 1 2 3; do timeout 10 grim -o "HEADLESS-$n" "build/views/$1-$n.png" 2>/dev/null || true; done; }
+shots() { for n in 1 2 3; do timeout 10 grim -o "HEADLESS-$n" "$VIEWS_OUT/$1-$n.png" 2>/dev/null || true; done; }
 type_into() { # screen, view, word
   local x y
   swaymsg -q focus output "HEADLESS-$1"
@@ -85,7 +88,7 @@ type_into() { # screen, view, word
   sleep 0.3
   wtype -d 15 "$3" -k Return
   sleep 0.5
-  grep -qx "$3" build/views/typed || fail "typed on screen $1, the app did not get $3"
+  grep -qx "$3" "$VIEWS_OUT/typed" || fail "typed on screen $1, the app did not get $3"
 }
 # `screens` turned to its other value in the search of screen $1
 toggle() {

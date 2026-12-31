@@ -12,11 +12,13 @@
 # shellcheck disable=SC2329
 set -euo pipefail
 cd "$(dirname "$0")/.."
+# shellcheck source=fresh.sh
+source tools/fresh.sh
 here=$PWD
 
 # ---- outside: the real commands out of reach
 if [ -z "${MODELS_INSIDE:-}" ]; then
-  out=$(realpath -m "${1:-build/models-tab}")
+  out=$(realpath -m "${1:-$(fresh_out models-tab)}")
   rm -rf "$out"
   mkdir -p "$out"
   [ -x build/desk ] || tools/build.sh

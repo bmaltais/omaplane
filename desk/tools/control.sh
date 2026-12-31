@@ -8,11 +8,13 @@
 # shellcheck disable=SC2329
 set -euo pipefail
 cd "$(dirname "$0")/.."
+# shellcheck source=fresh.sh
+source tools/fresh.sh
 here=$PWD
 
 # ---- outside: the real commands, buses and sound devices out of reach
 if [ -z "${CONTROL_INSIDE:-}" ]; then
-  out=$(realpath -m "${1:-build/control}")
+  out=$(realpath -m "${1:-$(fresh_out control)}")
   mkdir -p "$out"
   [ -x build/desk ] || tools/build.sh
   clang -O1 -I c/gen tools/pointer.c c/gen/wlr-virtual-pointer-protocol.c -lwayland-client -o "$out/pointer"

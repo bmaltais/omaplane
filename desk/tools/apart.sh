@@ -1415,7 +1415,7 @@ part_reopen() {
 
 # the measure alone, so that the other parts do not run into its figures
 if [ -n "${OMAPLANE_HEADLESS:-}" ]; then checks apart "$@"; fi
-out=${1:-build/apart} status=0
+out=${1:-$(fresh_out apart)} status=0
 if [ $# -gt 1 ]; then shift; checks apart "$out" -- "$@"; fi
 (checks apart "$out" -- cube release faults churn foot tear swap subs resize starved popup parent fails starts own other left stays places restart quit lost reopen) || status=1
 (checks apart "$out-time" -- time) || status=1

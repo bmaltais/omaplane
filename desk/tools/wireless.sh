@@ -10,11 +10,13 @@
 # shellcheck disable=SC2329
 set -euo pipefail
 cd "$(dirname "$0")/.."
+# shellcheck source=fresh.sh
+source tools/fresh.sh
 here=$PWD
 
 # ---- outside: the real commands and the system bus out of reach
 if [ -z "${WIRELESS_INSIDE:-}" ]; then
-  out=$(realpath -m "${1:-build/wireless}")
+  out=$(realpath -m "${1:-$(fresh_out wireless)}")
   mkdir -p "$out"
   [ -x build/desk ] || tools/build.sh
   clang -O1 -I c/gen tools/pointer.c c/gen/wlr-virtual-pointer-protocol.c -lwayland-client -o "$out/pointer"
