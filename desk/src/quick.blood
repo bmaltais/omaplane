@@ -1,0 +1,657 @@
+/// Quick Look: Space on a chosen icon of the desktop shows its file in a window of the desk's own
+/// (`Phase.Own`, aside, as Get Info's), which grows out of the icon and goes back into it; Space or Esc closes it,
+/// and the arrows go on to the next icon. The file is read by threads of its own (`read_quick`), only ever read,
+/// bounded, and nothing in it is obeyed. A PDF's first page is made by poppler's `pdftoppm` (on Omarchy with its
+/// document viewer), as a list of arguments, with a time limit.
+namespace desk.app
+
+const QUICK_APP: str = "omaplane.quick"
+/// The picture's place on the card: a key of the apps' layer above every surface's.
+const QUICK_KEY: u64 = 2199023255552
+/// What is read at most of a text and of a picture, bytes; a picture's pixels; a text's lines and their length.
+const QUICK_TEXT: u64 = 65536
+const QUICK_FILE: u64 = 67108864
+const QUICK_PIXELS: u64 = 40000000
+const QUICK_LINES: u64 = 2000
+const QUICK_LONG: u64 = 200
+/// The most of a folder that is counted.
+const QUICK_COUNTED: u64 = 100000
+/// The window opens with what it knows when the reading takes longer than this, ns.
+const QUICK_WAIT_NS: u64 = 150000000
+const PAGE_MAKER: str = "/usr/bin/pdftoppm"
+const PAGE_NS: u64 = 10000000000
+/// A look's values where it says none (`[desk]`): the movement's ms, the screen's share the window may take (%),
+/// and how wide a text is shown.
+const QUICK_MS: f32 = 250.0
+const QUICK_SHARE: f32 = 75.0
+const QUICK_WIDE: f32 = 640.0
+/// The least content, px, and the height of a line of text.
+const QUICK_LEAST_W: f32 = 420.0
+const QUICK_LEAST_H: f32 = 240.0
+const QUICK_LINE: f32 = 17.0
+
+const Q_WAIT: u32 = 0
+const Q_PICTURE: u32 = 1
+const Q_TEXT: u32 = 2
+const Q_FOLDER: u32 = 3
+const Q_OTHER: u32 = 4
+
+const KEY_SPACE: u32 = 32
+const KEY_LEFT: u32 = 65361
+const KEY_UP: u32 = 65362
+const KEY_RIGHT: u32 = 65363
+const KEY_DOWN: u32 = 65364
+
+/// What a reader is asked: the file at `path`, to be shown in `w` by `h` px at most, a see-through picture over
+/// the grey `back`. `page`: the picture is the one made of a PDF's first page.
+struct QuickJob { serial: u64, path: str, w: u32, h: u32, back: u32, page: bool = false }
+
+/// Its answer. `pixels`: `b g r a`, `w` by `h`. `cut`: there is more of the text. `bytes`: the size (-1: none).
+struct QuickRead { serial: u64, kind: u32, lines: Vec<str> = [], cut: bool = false, pixels: Vec<u8> = [], w: u32 = 0, h: u32 = 0, bytes: i64 = -1, modified: i64 = 0, count: u64 = 0, file: bool = false, page: bool = false }
+
+/// The window and what it shows. `id` 0: none. `asked`: when the reading was asked for (0: answered).
+struct Quick {
+    id: u32 = 0
+    open: bool = false
+    file: str = ""
+    path: str = ""
+    icon: str = ""
+    serial: u64 = 0
+    asked: u64 = 0
+    written: i64 = 0
+    got: QuickRead = QuickRead { serial: 0, kind: 0 }
+    /// The first line of a text that is seen.
+    first: u64 = 0
+    opener: Option<(str, str)> = .None
+    /// The picture on its way to the card, and the key of the one there (0: none).
+    send: Vec<u8> = []
+    key: u64 = 0
+    /// The window is on its way back into its icon (0: none).
+    going: u32 = 0
+    jobs: Vec<QuickJob> = []
+    page: Option<Job> = .None
+    page_at: str = ""
+    /// The folder has been read again since the file was.
+    reread: bool = false
+}
+
+// Reading, in threads of their own.
+
+/// What a reader's thread opens and reads a file by: safe from any thread.
+shareable extern service QuickFile {
+    fn open(@ptr path: [u8], flags: i32, ...mode: u32) -> i32 = "open"
+    fn read(fd: i32, @ptr mut to: [u8], n: u64) -> i64 = "read"
+    fn close(fd: i32) -> i32 = "close"
+}
+
+fn is_file_at(path: str) -> bool needs { std.sys.Fs } {
+    try { std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))?.kind == .File } catch { std.sys.IoError { .. } => false }
+}
+
+/// Up to `most` bytes of the file at `path`, if it is a file. It is opened without waiting and looked at again
+/// once open, so that a pipe or a device that has taken its name is not read from.
+fn quick_bytes(path: str, most: u64) -> Option<Vec<u8>> needs { QuickFile, std.sys.Fs } {
+    if !is_file_at(path) { return .None }
+    // O_NONBLOCK, O_NOCTTY, O_CLOEXEC
+    let fd = QuickFile.open(c_path(path), 526592, 0u32)
+    if fd < 0 { return .None }
+    let out: Vec<u8> = []
+    let whole = is_file_at("/proc/self/fd/$fd")
+    if whole {
+        let part: Vec<u8> = Vec.filled(65536, 0u8)
+        while out.len() < most {
+            let n = QuickFile.read(fd, mut part, std.num.min(most - out.len(), 65536u64))
+            if n <= 0 { break }
+            for i in 0..n.to_u64() { out.push(part[i]) }
+        }
+    }
+    let _ = QuickFile.close(fd)
+    if whole { .Some(move out) } else { .None }
+}
+
+/// The lines of the text these bytes are; none for what is no text (it holds a nought, or is not UTF-8).
+fn quick_lines(bytes: [u8], cut: bool) -> Option<Vec<str>> {
+    for b in bytes { if b == 0 { return .None } }
+    // a cut may have gone through a letter
+    for back in 0..4u64 {
+        if back > bytes.len() || (back > 0 && !cut) { break }
+        let said: str = std.text.from_utf8(bytes[0..bytes.len() - back].to_vec()) ?? ""
+        if !said.is_empty() || bytes.len() == back { return .Some(text_lines(said, QUICK_LINES, QUICK_LONG)) }
+    }
+    .None
+}
+
+/// A decoded picture, no larger than `w` by `h`, as the card takes it: `b g r a`, over the grey `back`.
+fn quick_fitted(source: image.Image, w: u32, h: u32, back: u32) -> Option<(Vec<u8>, u32, u32)> {
+    if source.w == 0 || source.h == 0 || w == 0 || h == 0 { return .None }
+    let to_w = source.w
+    let to_h = source.h
+    if to_w > w {
+        to_h = std.num.max((to_h.to_u64() * w.to_u64() / to_w.to_u64()).to_u32(), 1u32)
+        to_w = w
+    }
+    if to_h > h {
+        to_w = std.num.max((to_w.to_u64() * h.to_u64() / to_h.to_u64()).to_u32(), 1u32)
+        to_h = h
+    }
+    let small: image.Image = if to_w == source.w && to_h == source.h {
+        source
+    } else {
+        let made = image.resize(source, to_w, to_h) catch { image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => { return .None } }
+        made
+    }
+    let n = to_w.to_u64() * to_h.to_u64()
+    let out: Vec<u8> = Vec.filled(n * 4, 255u8)
+    for i in 0..n {
+        let a = small.pixels[i * 4 + 3].to_u32()
+        for c in 0..3u64 { out[i * 4 + c] = ((small.pixels[i * 4 + 2 - c].to_u32() * a + back * (255 - a) + 127) / 255).to_u8() }
+    }
+    .Some((move out, to_w, to_h))
+}
+
+fn quick_picture(bytes: [u8], w: u32, h: u32, back: u32) -> Option<(Vec<u8>, u32, u32)> {
+    let caps = image.Caps { max_pixels: QUICK_PIXELS }
+    let decoded = image.decode(bytes, caps) catch { image.Error.Malformed | image.Error.Unsupported | image.Error.PixelLimit { .. } => { return .None } }
+    let way = engine.wallpaper.turned(bytes)
+    quick_fitted(engine.wallpaper.upright(move decoded, way), w, h, back)
+}
+
+/// What the file of this job is, and what of it is shown.
+fn quick_look_at(job: QuickJob) -> QuickRead needs { QuickFile, std.sys.Fs, engine.ffi.Svg } {
+    let out = QuickRead { serial: job.serial, kind: Q_OTHER, page: job.page }
+    let st = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(job.path)) catch { std.sys.IoError { .. } => { return out } }
+    out.modified = std.i64.div_floor(st.modified.ns, 1000000000)
+    if st.kind == .Dir {
+        out.kind = Q_FOLDER
+        let found = std.sys.Fs.list_lossless(job.path) catch { std.sys.IoError { .. } => { return out } }
+        for e in found.entries { if !e.name.starts_with(".") && out.count < QUICK_COUNTED { out.count += 1 } }
+        return out
+    }
+    if st.kind != .File { return out }
+    out.file = true
+    out.bytes = st.len.to_i64()
+    let low: str = std.text.ascii_lower_str(job.path)
+    let icon = kind_icon(low)
+    if low.ends_with(".png") || low.ends_with(".jpg") || low.ends_with(".jpeg") {
+        if st.len <= QUICK_FILE && quick_bytes(job.path, QUICK_FILE) is .Some(bytes) && quick_picture(bytes.view_of(), job.w, job.h, job.back) is .Some(made) {
+            out.kind = Q_PICTURE
+            out.pixels = made.0.clone()
+            out.w = made.1
+            out.h = made.2
+        }
+    } else if low.ends_with(".svg") {
+        // drawn by the desk's reader of icons, which is given no address to fetch anything from
+        let side = std.num.min(std.num.min(job.w, job.h), 512u32)
+        let drawn = engine.ffi.icon_picture(job.path, side)
+        if !drawn.is_empty() {
+            // (its colours are multiplied by its alpha already)
+            let pixels: Vec<u8> = Vec.filled(drawn.len(), 255u8)
+            for i in 0..drawn.len() / 4 {
+                let a = drawn[i * 4 + 3].to_u32()
+                for c in 0..3u64 { pixels[i * 4 + c] = std.num.min(drawn[i * 4 + 2 - c].to_u32() + job.back * (255 - a) / 255, 255u32).to_u8() }
+            }
+            out.kind = Q_PICTURE
+            out.pixels = move pixels
+            out.w = side
+            out.h = side
+        }
+    } else if icon == "text-x-generic" || icon == "text-x-script" || icon == "text-html" {
+        if quick_bytes(job.path, QUICK_TEXT) is .Some(bytes) {
+            let cut = st.len > QUICK_TEXT
+            if quick_lines(bytes.view_of(), cut) is .Some(lines) {
+                out.cut = cut || lines.len() >= QUICK_LINES
+                out.kind = Q_TEXT
+                out.lines = lines.clone()
+            }
+        }
+    }
+    out
+}
+
+/// A reader's thread, until the jobs' channel is closed. There are three, so that one that hangs on a drive leaves
+/// the others.
+fn read_quick(jobs: std.sync.Channel<QuickJob>, done: std.sync.Channel<QuickRead>) needs { QuickFile, std.sys.Fs, engine.ffi.Svg } {
+    while true {
+        let job: QuickJob = jobs.recv() catch { std.sync.ChannelClosed => { break } }
+        let _ = done.try_send(quick_look_at(job))
+    }
+}
+
+// The window.
+
+fn Page.is_quick(p: Page, id: u32) -> bool { id != 0 && p.desktop.files.quick.id == id && p.plane.slab_index(id) is .Some(_) }
+
+/// Not to be drawn where it lies: it is on its way back into its icon.
+fn Page.quick_gone(p: Page, id: u32) -> bool { id != 0 && p.desktop.files.quick.going == id }
+
+fn Page.quick_seconds(p: Page) -> f32 { if p.v.anim.reduced || p.look.motion.speed <= 0.0 { 0.0 } else { p.settings.desk_value(kit.hold.QUICK_MS, QUICK_MS) / 1000.0 } }
+
+/// The icon of `file` as the view at hand has it, in its px.
+fn Page.quick_from(p: Page, file: str) -> Option<engine.geom.Rect> {
+    if !p.desktop_here() { return .None }
+    let .Some(i) = p.desktop_item(file) else { return .None }
+    let .Some(cell) = p.desktop_cell(i) else { return .None }
+    .Some(p.desktop_picture(cell).moved(-p.v.camera.to.pan_x, -p.v.camera.to.pan_y))
+}
+
+/// The most the content may be, px.
+fn Page.quick_most(p: Page) -> (f32, f32) {
+    let share = p.settings.desk_value(kit.hold.QUICK_SHARE, QUICK_SHARE) / 100.0
+    let screen: f32 = if p.plane.space.screens.is_empty() { p.v.w.to_f32() } else { p.plane.space.screens[0].w }
+    let high = std.f32.max(p.above_dock() - p.plane.space.top - p.look.chrome.bar, 300.0)
+    (std.f32.floor(screen * share), std.f32.floor(high * share))
+}
+
+/// Shows the desktop's `file`, in the window there is or a new one. Why it cannot, else "".
+fn Page.quick_show(mut p: Page, file: str) -> str needs { desk.ffi.Proc, std.sys.Fs, launch.Posix } {
+    let .Some(i) = p.desktop_item(file) else { return "it is no longer there" }
+    let path = p.desktop_path(file)
+    let most = p.quick_most()
+    let serial = p.desktop.files.quick.serial + 1
+    let openers: Vec<(str, str)> = if p.desktop.listing.items[i].entry || is_folder(path) { [] } else { p.desktop_openers(file) }
+    let opener: Option<(str, str)> = if openers.is_empty() { .None } else { .Some((openers[0].0.clone(), openers[0].1.clone())) }
+    p.quick_stop()
+    p.desktop.files.quick.serial = serial
+    p.desktop.files.quick.open = true
+    p.desktop.files.quick.file = file.clone()
+    p.desktop.files.quick.path = path.clone()
+    p.desktop.files.quick.icon = p.desktop.listing.items[i].icon.clone()
+    p.desktop.files.quick.opener = move opener
+    p.desktop.files.quick.written = which_written(path)
+    p.desktop.files.quick.asked = std.perf.now_ns()
+    let back: u32 = if p.night { 40u32 } else { 246 }
+    p.desktop.files.quick.jobs.push(QuickJob { serial, path, w: most.0.to_u32(), h: most.1.to_u32(), back })
+    ""
+}
+
+/// The making of a page is given up, and its file removed.
+fn Page.quick_stop(mut p: Page) needs { desk.ffi.Proc, launch.Posix, std.sys.Fs } {
+    if std.mem.take(mut p.desktop.files.quick.page) is .Some(job) { job.kill(mut p.plane.uncollected) }
+    p.quick_tidy()
+}
+
+fn Page.quick_tidy(mut p: Page) needs { std.sys.Fs } {
+    let at = std.mem.take(mut p.desktop.files.quick.page_at)
+    if !at.is_empty() { let _ = tidied("$at.png") }
+}
+
+/// The key of Quick Look: closes what is open, else shows the first of the chosen.
+fn Page.quick_toggle(mut p: Page) -> str needs { desk.ffi.Proc, std.sys.Fs, host.wire.Wire, host.wire.Server, std.os.Libc, launch.Posix } {
+    if p.desktop.files.quick.open {
+        p.quick_close()
+        return ""
+    }
+    let chosen = p.desktop_chosen()
+    if chosen.is_empty() { return "no icon is chosen" }
+    p.desktop.files.active = true
+    p.quick_show(chosen[0])
+}
+
+/// The window goes back into its icon, or at once where nothing is to move.
+fn Page.quick_close(mut p: Page) needs { desk.ffi.Proc, std.sys.Fs, host.wire.Wire, host.wire.Server, launch.Posix } {
+    if !p.desktop.files.quick.open { return }
+    p.desktop.files.quick.open = false
+    p.desktop.files.quick.asked = 0
+    p.desktop.files.quick.serial += 1
+    p.quick_stop()
+    let id = p.desktop.files.quick.id
+    let seconds = p.quick_seconds()
+    if p.plane.slab_index(id) is .Some(i) && seconds > 0.0 && p.quick_from(p.desktop.files.quick.file) is .Some(icon) {
+        let window = p.window_px(p.at, i)
+        p.stow.flights.retain { f => f.id != id }
+        p.stow.flights.push(BarFlight { id, view: p.at, t: 0.0, back: false, window, slot: icon, seconds })
+        p.desktop.files.quick.going = id
+        if p.v.hands.keys == id { p.take_keys() }
+        p.stow_changed()
+        p.slabs_moved()
+    } else {
+        p.quick_drop()
+    }
+}
+
+/// The window itself goes.
+fn Page.quick_drop(mut p: Page) needs { desk.ffi.Proc, std.sys.Fs, host.wire.Wire, host.wire.Server, launch.Posix } {
+    let id = p.desktop.files.quick.id
+    p.desktop.files.quick.id = 0
+    p.desktop.files.quick.going = 0
+    p.desktop.files.quick.key = 0
+    p.plane.quick_keys.clear()
+    p.stow.flights.retain { f => f.id != id }
+    if p.plane.slab_index(id) is .Some(s) { let _ = p.close_app(s) }
+}
+
+/// How large the content is for what is shown.
+fn Page.quick_size(p: Page) -> (f32, f32) {
+    let most = p.quick_most()
+    let kind = p.desktop.files.quick.got.kind
+    if kind == Q_PICTURE {
+        let w = p.desktop.files.quick.got.w.to_f32()
+        let h = p.desktop.files.quick.got.h.to_f32()
+        return (std.f32.clamp(w, QUICK_LEAST_W, std.f32.max(most.0, QUICK_LEAST_W)), std.f32.clamp(h, QUICK_LEAST_H, std.f32.max(most.1, QUICK_LEAST_H)))
+    }
+    if kind == Q_TEXT {
+        let high = p.desktop.files.quick.got.lines.len().to_f32() * QUICK_LINE + 40.0
+        return (std.f32.min(p.settings.desk_value(kit.hold.QUICK_WIDE, QUICK_WIDE), most.0), std.f32.clamp(high, QUICK_LEAST_H, std.f32.max(most.1, QUICK_LEAST_H)))
+    }
+    (520.0, 260.0)
+}
+
+/// Opens the window if there is none, gives it the size of what it shows, and puts it in the middle of the first
+/// screen, on top. A new one grows out of its icon. The keys stay where they are.
+fn Page.quick_fit(mut p: Page) needs { desk.ffi.Proc, std.sys.Fs, host.wire.Wire, host.wire.Server, launch.Posix } {
+    if p.plane.space.screens.is_empty() { return }
+    // one on its way out is done with
+    if p.desktop.files.quick.going != 0 { p.quick_drop() }
+    let size = p.quick_size()
+    let new = p.plane.slab_index(p.desktop.files.quick.id) is .None
+    let w = size.0.to_i64()
+    let h = size.1.to_i64()
+    if new {
+        if p.plane.slabs.len() + p.plane.coming.len() >= SLABS {
+            p.desktop.files.quick.open = false
+            p.looks_show(["there are $SLABS apps on the plane; close one first"])
+            return
+        }
+        let k = p.plane.add_slab(0u32, w, h, p.middle(), p.aspect())
+        p.plane.slabs[k].phase = .Own
+        p.plane.slabs[k].app_id = QUICK_APP
+        p.plane.slabs[k].aside = true
+        p.desktop.files.quick.id = p.plane.slabs[k].id
+        p.plane.card_slabs()
+    }
+    let id = p.desktop.files.quick.id
+    let .Some(s) = p.plane.slab_index(id) else { return }
+    let title = shown_name(p.desktop.files.quick.file)
+    p.plane.slabs[s].title = title.clone()
+    p.plane.slabs[s].name = title.clone()
+    p.plane.slabs[s].w = w
+    p.plane.slabs[s].h = h
+    p.plane.shape(id, w, h)
+    p.quick_layer()
+    p.plane.card_slabs()
+    p.plane.stud_bars(desk.scene.key_rise(p.look), p.look.chrome)
+    let screen = p.plane.space.screens[0]
+    let top = screen.y + p.plane.space.top
+    let room = std.f32.max(p.above_dock() - p.plane.space.top - size.1 - p.look.chrome.bar, 0.0)
+    let _ = p.plane.space.place(id, [std.f32.round(screen.x + (screen.w - size.0) * 0.5), std.f32.round(top + room * 0.5 + p.look.chrome.bar)])
+    p.plane.space.raise(id)
+    p.slabs_moved()
+    p.settings_redraw()
+    let seconds = p.quick_seconds()
+    if new && seconds > 0.0 && p.quick_from(p.desktop.files.quick.file) is .Some(icon) && p.plane.slab_index(id) is .Some(i) {
+        let window = p.window_px(p.at, i)
+        p.stow.flights.retain { f => f.id != id }
+        p.stow.flights.push(BarFlight { id, view: p.at, t: 1.0, back: true, window, slot: icon, seconds })
+        p.stow_changed()
+    }
+}
+
+/// The picture, once on the card, is the window's as an app's would be.
+fn Page.quick_layer(mut p: Page) {
+    let .Some(s) = p.plane.slab_index(p.desktop.files.quick.id) else { return }
+    let key = p.desktop.files.quick.key
+    if key == 0 || p.desktop.files.quick.got.kind != Q_PICTURE {
+        p.plane.slabs[s].layers = []
+    } else {
+        let pw = p.desktop.files.quick.got.w
+        let ph = p.desktop.files.quick.got.h
+        let w = pw.to_i64()
+        let h = ph.to_i64()
+        let x = std.num.max((p.plane.slabs[s].w - w) / 2, 0i64)
+        let y = std.num.max((p.plane.slabs[s].h - h) / 2, 0i64)
+        p.plane.slabs[s].layers = [Layer { surface: key, x, y, w, h, popup: false, pw, ph, src: [0.0, 0.0, pw.to_f32(), ph.to_f32()] }]
+    }
+    p.v.apps_old = true
+}
+
+/// Sends the picture that waits to the card.
+fn Page.quick_upload(mut p: Page, g: u64) needs { engine.ffi.Shows } {
+    if p.desktop.files.quick.send.is_empty() { return }
+    let px = std.mem.take(mut p.desktop.files.quick.send)
+    let key = QUICK_KEY + p.desktop.files.quick.serial
+    let w = p.desktop.files.quick.got.w
+    let h = p.desktop.files.quick.got.h
+    if engine.ffi.Shows.picture(g, key, w, h, px.view_of(), 0, 0, w, h) != .Yes { return }
+    p.desktop.files.quick.key = key
+    p.plane.quick_keys = [key]
+    p.quick_layer()
+}
+
+/// The making of a PDF's first page, into a file of our own in the session's folder.
+fn Page.quick_page(mut p: Page) needs { desk.ffi.Proc, launch.Posix, std.sys.Env, std.sys.Fs } {
+    let runtime: str = std.sys.Env.var("XDG_RUNTIME_DIR") ?? ""
+    if !runtime.starts_with("/") || !there(PAGE_MAKER) { return }
+    let at = "$runtime/omaplane-quick-${std.perf.now_ns()}"
+    let side = std.f32.min(p.quick_most().1, 1400.0).to_u32()
+    let argv: Vec<str> = [PAGE_MAKER.clone(), "-f", "1", "-l", "1", "-singlefile", "-png", "-scale-to", "$side", "--", p.desktop.files.quick.path.clone(), at.clone()]
+    match job_start(PAGE_MAKER.clone(), move argv, [], PAGE_NS, false) {
+        .Ok(job) => {
+            p.desktop.files.quick.page = .Some(move job)
+            p.desktop.files.quick.page_at = at
+        }
+        .Err(_) => {}
+    }
+}
+
+/// An answer of a reader's: the window shows it, unless its file is no longer the one wanted.
+fn Page.quick_told(mut p: Page, move got: QuickRead) needs { desk.ffi.Proc, launch.Posix, std.sys.Fs, std.sys.Env, host.wire.Wire, host.wire.Server } {
+    if !p.desktop.files.quick.open || got.serial != p.desktop.files.quick.serial { return }
+    if got.page {
+        p.desktop.files.quick.asked = 0
+        p.quick_tidy()
+        if got.kind != Q_PICTURE { return }
+        // the size and the time are the document's, not the page's
+        got.bytes = p.desktop.files.quick.got.bytes
+        got.modified = p.desktop.files.quick.got.modified
+    }
+    let pdf = got.file && !got.page && std.text.ascii_lower_str(p.desktop.files.quick.file).ends_with(".pdf")
+    p.desktop.files.quick.asked = 0
+    p.desktop.files.quick.first = 0
+    p.desktop.files.quick.key = 0
+    p.plane.quick_keys.clear()
+    p.desktop.files.quick.send = std.mem.take(mut got.pixels)
+    p.desktop.files.quick.got = move got
+    p.quick_fit()
+    if pdf { p.quick_page() }
+}
+
+/// Once a turn of the loop, as the view that shows the icons has it (the window grows out of one and goes back).
+fn Page.quick_mind(mut p: Page, jobs: std.sync.Channel<QuickJob>, done: std.sync.Channel<QuickRead>) needs { desk.ffi.Proc, launch.Posix, std.sys.Fs, std.sys.Env, std.os.Libc, host.wire.Wire, host.wire.Server } {
+    let back = p.at
+    for i in 0..p.views.len() {
+        p.turn_to(i)
+        if p.desktop_here() { break }
+    }
+    p.quick_turn(jobs, done)
+    p.turn_to(back)
+}
+
+/// Asks and takes in the reading, follows the choice, and closes what has nothing to show.
+fn Page.quick_turn(mut p: Page, jobs: std.sync.Channel<QuickJob>, done: std.sync.Channel<QuickRead>) needs { desk.ffi.Proc, launch.Posix, std.sys.Fs, std.sys.Env, std.os.Libc, host.wire.Wire, host.wire.Server } {
+    // the window has been closed by another way
+    if p.desktop.files.quick.id != 0 && p.plane.slab_index(p.desktop.files.quick.id) is .None {
+        p.desktop.files.quick.id = 0
+        p.desktop.files.quick.going = 0
+        p.desktop.files.quick.open = false
+        p.plane.quick_keys.clear()
+    }
+    let going = p.desktop.files.quick.going
+    if going != 0 && !p.stow.flights.any({ f => f.id == going }) { p.quick_drop() }
+    if p.desktop.files.quick.open {
+        let file: str = p.desktop.files.quick.file.clone()
+        let chosen = p.desktop_chosen()
+        if !p.desktop.on || p.desktop_item(file) is .None {
+            p.quick_close()
+        } else if !chosen.is_empty() && !chosen.contains(file) {
+            let _ = p.quick_show(chosen[0])
+        } else if std.mem.take(mut p.desktop.files.quick.reread) && which_written(p.desktop.files.quick.path) != p.desktop.files.quick.written {
+            let _ = p.quick_show(file)
+        }
+    }
+    for job in std.mem.take(mut p.desktop.files.quick.jobs) { let _ = jobs.try_send(job.clone()) }
+    while true {
+        match done.try_recv() {
+            .Ok(got) => { p.quick_told(move got) }
+            .Err(_) => { break }
+        }
+    }
+    // a slow reading: the window is there with what is known
+    let asked = p.desktop.files.quick.asked
+    if p.desktop.files.quick.open && asked != 0 && std.perf.now_ns() - asked > QUICK_WAIT_NS && p.desktop.files.quick.got.serial != p.desktop.files.quick.serial {
+        p.desktop.files.quick.got = QuickRead { serial: p.desktop.files.quick.serial, kind: Q_WAIT }
+        p.desktop.files.quick.key = 0
+        p.quick_fit()
+    }
+    if std.mem.take(mut p.desktop.files.quick.page) is .Some(job) {
+        match job.mind(std.perf.now_ns(), mut p.plane.uncollected) {
+            .Some(ended) => {
+                if ended.end == .Fine {
+                    let most = p.quick_most()
+                    p.desktop.files.quick.asked = std.perf.now_ns()
+                    let _ = jobs.try_send(QuickJob { serial: p.desktop.files.quick.serial, path: "${p.desktop.files.quick.page_at}.png", w: most.0.to_u32(), h: most.1.to_u32(), back: 255, page: true })
+                } else {
+                    p.quick_tidy()
+                }
+            }
+            .None => { p.desktop.files.quick.page = .Some(move job) }
+        }
+    }
+}
+
+/// How long the loop may wait, `ms` being what else allows.
+fn Page.quick_wait(p: Page, ms: i32) -> i32 {
+    if p.desktop.files.quick.asked == 0 && p.desktop.files.quick.page.is_none() && p.desktop.files.quick.going == 0 { return ms }
+    if ms < 0 { 15 } else { std.num.min(ms, 15) }
+}
+
+/// The window's parts appended to the page's: `at` is its content's corner on the plane.
+fn Page.quick_parts(mut p: Page, id: u32, at: [f32; 2]) {
+    if !p.is_quick(id) || p.desktop.files.quick.going == id { return }
+    let .Some(s) = p.plane.slab_index(id) else { return }
+    let w = p.plane.slabs[s].w.to_f32()
+    let h = p.plane.slabs[s].h.to_f32()
+    let bar = p.look.chrome.bar
+    let out: Vec<desk.scene.Part> = []
+    let file: str = p.desktop.files.quick.file.clone()
+    let kind = p.desktop.files.quick.got.kind
+    if p.desktop.files.quick.opener is .Some(app) {
+        let label = "Open with ${app.1}"
+        let wide = std.f32.min(32.0 + label.len().to_f32() * 6.5, w * 0.45)
+        let key = info_part(desk.scene.SET_KEY, "ql:open", engine.geom.rect(w - wide - 6.0, 4.0 - bar, wide, bar - 8.0), "", 0u32)
+        key.fixed = 1.0
+        key.extra = 6.0
+        key.at = [0.0, 0.08]
+        out.push(move key)
+        out.push(info_words("ql:opens", w - wide, -bar * 0.5, wide - 12.0, label, 12.0, 500u32, false, 1.0))
+    }
+    if kind == Q_TEXT {
+        let cut = p.desktop.files.quick.got.cut
+        let foot: f32 = if cut { 24.0 } else { 0.0 }
+        let seen = std.f32.floor((h - 16.0 - foot) / QUICK_LINE).to_u64()
+        for n in 0..seen {
+            let k = p.desktop.files.quick.first + n
+            if k >= p.desktop.files.quick.got.lines.len() { break }
+            let line: str = p.desktop.files.quick.got.lines[k].clone()
+            if !line.is_empty() { out.push(info_words("ql:line", 16.0, 8.0 + (n.to_f32() + 0.5) * QUICK_LINE, w - 32.0, line, 12.0, 400u32, false, 0.0)) }
+        }
+        if cut {
+            out.push(info_part(desk.scene.SET_HAIR, "ql:rule", engine.geom.rect(0.0, h - 24.0, w, 1.0), "", 1u32))
+            out.push(info_words("ql:more", 16.0, h - 12.0, w - 32.0, "Only the first part of this file is shown", 11.0, 400u32, true, 1.0))
+        }
+    } else if kind != Q_PICTURE || p.desktop.files.quick.key == 0 {
+        out.push(info_picture(36.0, std.f32.round((h - 128.0) * 0.5), 128.0, p.desktop.files.quick.icon))
+        let x: f32 = 188.0
+        let y = std.f32.round(h * 0.5)
+        let wide = w - x - 16.0
+        out.push(info_words("ql:name", x, y - 34.0, wide, shown_name(file), 20.0, 700u32, false, 0.0))
+        let said: str = if kind == Q_FOLDER { "Folder" } else if p.desktop_item(file) is .Some(i) && p.desktop.listing.items[i].entry { "Launcher" } else { kind_named(file) }
+        let count = p.desktop.files.quick.got.count
+        let bytes = p.desktop.files.quick.got.bytes
+        let sized: str = if kind == Q_WAIT { "Reading…" } else if kind == Q_FOLDER { if count == 1 { "1 item" } else { "$count items" } } else if bytes < 0 { "" } else { size_said(bytes.to_u64()) }
+        out.push(info_words("ql:kind", x, y - 6.0, wide, said, 13.0, 400u32, true, 0.0))
+        out.push(info_words("ql:size", x, y + 14.0, wide, sized, 13.0, 400u32, true, 0.0))
+        let modified = p.desktop.files.quick.got.modified
+        if modified > 0 { out.push(info_words("ql:when", x, y + 34.0, wide, "Modified: ${when_said(modified, p.desktop.zone, p.desktop.today, p.settings.habit.clock_twelve)}", 13.0, 400u32, true, 0.0)) }
+    }
+    for part in mut out {
+        part.r = engine.geom.rect(at[0] + part.r.x, at[1] + part.r.y, part.r.w, part.r.h)
+        part.role = id
+        p.v.parts.push(part.clone())
+    }
+}
+
+/// A button on the window: true when it was on what the window has of its own. The icons keep the keys.
+fn Page.quick_press(mut p: Page, name: str) -> bool needs { desk.ffi.Proc, std.sys.Fs, std.os.Libc, host.wire.Wire, host.wire.Server, launch.Posix } {
+    p.desktop.files.active = true
+    if !name.starts_with("ql:open") { return false }
+    if p.desktop.files.quick.opener is .Some(app) {
+        let why = p.desktop_open_with(p.desktop.files.quick.file.clone(), app.0)
+        if why.is_empty() { p.quick_close() } else { p.looks_show([why.clone()]) }
+    }
+    true
+}
+
+/// A turn of the wheel over a text.
+fn Page.quick_wheel(mut p: Page, down: bool) {
+    let n = p.desktop.files.quick.got.lines.len()
+    let first = p.desktop.files.quick.first
+    p.desktop.files.quick.first = if down { std.num.min(first + 3, if n > 3 { n - 3 } else { 0u64 }) } else if first > 3 { first - 3 } else { 0u64 }
+    p.settings_redraw()
+}
+
+/// The keys of Quick Look, while the icons or its window have them: Space, Esc, and the arrows to the next icon.
+fn Page.quick_key(mut p: Page, ev: outside.Event) -> bool needs { desk.ffi.Proc, std.sys.Fs, std.os.Libc, host.wire.Wire, host.wire.Server, launch.Posix } {
+    if ev.kind != outside.KEY || !p.desktop.on || ev.mods & (outside.SUPER | outside.ALT | outside.CTRL) != 0 { return false }
+    let open = p.desktop.files.quick.open
+    let its = open && p.keys_app() != 0 && p.keys_app() == p.desktop.files.quick.id
+    if !its && !(p.desktop.files.active && p.keys_app() == 0) { return false }
+    if !p.desktop_here() || p.v.hud.control.up || (p.v.front.shown && p.v.front.closing.notice == 0) || p.menu_open_now() { return false }
+    let once = ev.mods & outside.REPEAT == 0
+    if ev.key == KEY_SPACE {
+        if !open && p.desktop.selected.is_empty() { return false }
+        if once { let _ = p.quick_toggle() }
+        return true
+    }
+    if !open { return false }
+    if ev.key == KEY_ESCAPE {
+        if once { p.quick_close() }
+        return true
+    }
+    if ev.key < KEY_LEFT || ev.key > KEY_DOWN { return false }
+    p.quick_step(ev.key)
+    true
+}
+
+/// Chooses the icon that lies next that way, and shows it.
+fn Page.quick_step(mut p: Page, key: u32) needs { desk.ffi.Proc, std.sys.Fs, launch.Posix } {
+    let .Some(at) = p.desktop_item(p.desktop.files.quick.file) else { return }
+    let .Some(from) = p.desktop_cell(at) else { return }
+    let best: Option<u64> = .None
+    let least = std.f32.MAX
+    for i in 0..p.desktop.listing.items.len() {
+        let .Some(cell) = p.desktop_cell(i) else { continue }
+        let dx = cell.cx() - from.cx()
+        let dy = cell.cy() - from.cy()
+        let along = if key == KEY_LEFT { -dx } else if key == KEY_RIGHT { dx } else if key == KEY_UP { -dy } else { dy }
+        let across = std.f32.abs(if key == KEY_LEFT || key == KEY_RIGHT { dy } else { dx })
+        if along < 1.0 { continue }
+        if along + 4.0 * across < least {
+            least = along + 4.0 * across
+            best = .Some(i)
+        }
+    }
+    let .Some(i) = best else { return }
+    let file: str = p.desktop.listing.items[i].file.clone()
+    p.desktop.selected = [file.clone()]
+    p.desktop_redraw()
+    let _ = p.quick_show(file)
+}
+
+/// The window on one line, for the checks.
+fn Page.quick_said(p: Page) -> str {
+    if !p.desktop.files.quick.open { return "open false going ${p.desktop.files.quick.going != 0}" }
+    let kind = p.desktop.files.quick.got.kind
+    let said: str = if kind == Q_PICTURE { "picture ${p.desktop.files.quick.got.w}x${p.desktop.files.quick.got.h} card ${p.desktop.files.quick.key != 0}" } else if kind == Q_TEXT { "text ${p.desktop.files.quick.got.lines.len()} cut ${p.desktop.files.quick.got.cut} first ${p.desktop.files.quick.first}" } else if kind == Q_FOLDER { "folder ${p.desktop.files.quick.got.count}" } else if kind == Q_OTHER { "other ${p.desktop.files.quick.got.bytes}" } else { "reading" }
+    let size: str = if p.plane.slab_index(p.desktop.files.quick.id) is .Some(s) { "${p.plane.slabs[s].w}x${p.plane.slabs[s].h} at ${p.plane.space.corner(p.desktop.files.quick.id).0},${p.plane.space.corner(p.desktop.files.quick.id).1}" } else { "no window" }
+    "open true [${shown_name(p.desktop.files.quick.file)}] $said window $size"
+}
