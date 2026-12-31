@@ -16,14 +16,16 @@ const COPY_MOST: u64 = 60000
 const PASTE_MOST: u64 = 1048576
 
 /// One file of a step: where it was and where it went ("" to: to the trash; "" from: it was made), where it lies
-/// while it is in the trash, and whether it has been taken back.
-struct DeskDone { from: str = "", to: str = "", bin: Option<Binned> = .None, undone: bool = false }
+/// while it is in the trash, which file it is (its number on the disk; 0: not known), and whether it has been taken
+/// back.
+struct DeskDone { from: str = "", to: str = "", bin: Option<Binned> = .None, ino: u64 = 0, undone: bool = false }
 
 /// What one action did, as the history knows it: by its number. `made`: new files (a folder, copies).
 struct DeskStep { id: u64, made: bool, items: Vec<DeskDone> }
 
-/// How it went to take a step back or do it again: done, nothing left of it, or it has to wait, and why.
-enum DeskUndone { Done, Gone, Stays(str) }
+/// How it went to take a step back or do it again: done; nothing known of it; nothing left of it, and why (it is
+/// forgotten, and no other step is taken in its place); or it has to wait, and why.
+enum DeskUndone { Done, Gone, Lost(str), Stays(str) }
 
 /// A name being typed: the file's, the text, and as last drawn the box and where each character starts.
 struct Renaming { file: str, edit: desk.scene.Editor, box_: engine.geom.Rect = engine.geom.Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 }, stops: Vec<(f32, u64)> = [] }
@@ -89,8 +91,9 @@ fn Page.desktop_renamed(mut p: Page, was: str, now: str) needs { std.os.Libc } {
 // Taking back.
 
 /// Makes a step of what was done, in the history's line with all the rest.
-fn Page.desktop_record(mut p: Page, made: bool, move items: Vec<DeskDone>) {
+fn Page.desktop_record(mut p: Page, made: bool, move items: Vec<DeskDone>) needs { std.sys.Fs } {
     if items.is_empty() { return }
+    for d in mut items { d.ino = which_file(if d.bin is .Some(b) { b.slot.clone() } else { d.to.clone() }) }
     p.desktop.files.last_step += 1
     let id = p.desktop.files.last_step
     p.desktop.files.steps.push(DeskStep { id, made, items })
@@ -101,10 +104,21 @@ fn Page.desktop_record(mut p: Page, made: bool, move items: Vec<DeskDone>) {
     p.past.on_plane()
 }
 
+/// The number on the disk of what has this name, a link's own (0: nothing).
+fn which_file(path: str) -> u64 needs { std.sys.Fs } {
+    try { std.sys.Fs.stat(path)?.inode } catch { std.sys.IoError { .. } => 0u64 }
+}
+
 /// Takes `d` back, or with `again` does it again. "" when done, else why not, with nothing changed.
 priv fn done_over(mut d: DeskDone, made: bool, again: bool, trash: str, zone: i64) -> str needs { desk.ffi.Proc, std.sys.Fs } {
     // into the trash: a trashed one trashed again, or a made one taken back
     let into = if made { !again } else { again && d.to.is_empty() }
+    // another file under the name of the one we did something to is left alone
+    if d.bin.is_none() {
+        let here: str = if made || (again && !d.to.is_empty()) { if made { d.to.clone() } else { d.from.clone() } } else if d.to.is_empty() { d.from.clone() } else { d.to.clone() }
+        let now = which_file(here)
+        if now != 0 && d.ino != 0 && now != d.ino { return "another file has its name now" }
+    }
     if into {
         match trash_in(if made { d.to.clone() } else { d.from.clone() }, trash, zone) {
             .Ok(bin) => {
@@ -155,11 +169,13 @@ fn Page.desktop_step(mut p: Page, id: u64, again: bool) -> DeskUndone needs { de
             if said.is_empty() {
                 d.undone = !again
                 if !made && !d.to.is_empty() { renamed.push(if again { (last_name(d.from), last_name(d.to)) } else { (last_name(d.to), last_name(d.from)) }) }
-            } else if said == "it is no longer there" || said == "it is no longer in the trash" {
+            } else if said == TAKEN {
+                // the name can be freed, and it is tried again
+                why = "not ${if again { "done again" } else { "taken back" }}: $said"
+            } else {
+                // what will not come right by waiting is forgotten, so that it holds up nothing before it
                 lost = "not ${if again { "done again" } else { "taken back" }}: $said"
                 continue
-            } else {
-                why = "not ${if again { "done again" } else { "taken back" }}: $said"
             }
         }
         kept.push(move d)
@@ -169,8 +185,9 @@ fn Page.desktop_step(mut p: Page, id: u64, again: bool) -> DeskUndone needs { de
     let gone = kept.is_empty()
     p.desktop.files.steps[k].items = move kept
     if !why.is_empty() { return .Stays(why) }
+    if gone { return .Lost(lost) }
     if !lost.is_empty() { p.looks_show([lost.clone()]) }
-    if gone { .Gone } else { .Done }
+    .Done
 }
 
 // The actions.
