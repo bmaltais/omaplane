@@ -148,6 +148,29 @@ omaplane_elsewhere = { ["SUPER + SHIFT + F"] = "my-file-manager", ["SUPER + M"] 
 Inside omaplane the browser and editor are the ones Omarchy starts (`omarchy-launch-browser` and so on). One that
 hands new windows to a copy of itself that already runs opens its window there, outside.
 
+## A flat desktop
+
+The setting "Flat desktop" (`/`, then "flat"; or `--change app.flat=2`): As the look, Off, On. On, it is the same
+plane, apps and places with the view held, as an ordinary desktop (`src/flat.blood`). A person's Off or On is kept
+when the look changes.
+
+- Each view looks straight down at one unit a pixel. With a view on every screen (`--screens all`) each shows its own
+  piece of the plane, placed as the screens are, so that a window dragged over an edge goes on to the next screen.
+  Nothing moves a view: wheel, drag, keys, actions and flights do nothing. `Ctrl` with the wheel or a press is the
+  app's.
+- Windows lie level, over one another; a press brings one to the front. Going to one (dock, search, an activation)
+  raises it and gives it the keys. `Alt` and the key above `Tab` goes to the window used before.
+- A new window opens wholly on the screen in use, stepped from the one used last there. A title bar stays in reach.
+- Switched on, windows on no screen are brought onto one; switched off, those not moved since go back (their old
+  places are kept in memory only: not over a restart), and the cameras look where they did.
+
+A look may say it, under `[desk]` (`../kit/src/hold.blood`); none shipped does:
+
+| value | |
+|---|---|
+| `held` | 1: a flat desktop, unless the person has said Off. 0 as shipped |
+| `wheel` | 0: the wheel over bare ground does nothing. 1, as shipped, zooms |
+
 ## Drawing: Everyday or Movie
 
 A setting (`/`, "Drawing"; or `--change app.drawing=1`), Everyday as shipped. Movie adds light that bounces between
