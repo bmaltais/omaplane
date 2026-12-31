@@ -2387,6 +2387,14 @@ recording from here" (`src/record_here.blood`). It goes on when its window chang
   followed there by the pointer. A sound server that ends during a film leaves the sound ending there, and until then the file may lag
   some seconds behind; nothing says so.
 
+## A thing from a file
+
+With `OMAPLANE_PROP=FILE` the desk has one more thing, `thing.start prop`: parts of triangles and words that the
+file moves, turns and recolours along keys over the thing's age (the format is at the head of `src/prop.blood`).
+Its colours are shown as written, with no light of the desk's on them; the desk throws their shadows. For films
+and pictures, so that what only one film needs stays out of the desk. `tools/film2/play.sh OUT` makes one: the
+icon's paper plane flying, and words on tiles (`tools/film2/paper.py` writes the file and the film's script).
+
 ## A film of the desk
 
 `desk --movie SCRIPT --out FILE.mp4` runs the desk itself (its loop, real apps, real input) on a clock of its
