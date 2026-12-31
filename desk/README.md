@@ -1473,7 +1473,8 @@ desktop entry, app id or name. It is one component of the HUD (below).
   desktop entry). `menu_tail`: the menu has a tail that high down to the dock, of the menu's glass.
 - **Places at the end** (the Mac's; Glass): past a line, the rows of `ends`, each `words > apps.place
   downloads|trash`. A click opens the folder or the trash in the file manager (`xdg-open`); the menu has Open
-  alone, and they are not dragged, kept or removed. The trash shows full while the home trash has anything in it
+  alone, and they are not dragged, kept or removed. An opener (`xdg-open`, here or from anywhere
+  else) is no app: nothing of it is in the dock while it works, and one that ended well leaves no empty window. The trash shows full while the home trash has anything in it
   (the kernel's watch says so; nothing is drawn meanwhile). Emptying is the file manager's.
 - **Drag** a key to order the row; drop an open app among the kept ones to keep it.
 - **Pointer over a key:** it rises and its name shows; its objects on the plane are marked as the focus marks them
