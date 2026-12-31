@@ -1,0 +1,145 @@
+/// Compress, Make Alias and New Folder with Selection, on paths alone, by the rules of desktop_files.blood: only
+/// moves that never write over, links as links, no shell, and nothing cleared but folders made here.
+namespace desk.app
+
+/// The program that packs. Without it there is no row.
+const PACKER: str = "/usr/bin/bsdtar"
+/// The name of a folder made round the chosen ones, as the Mac's.
+const GATHERED: str = "New Folder With Items"
+
+/// The `n`th name to try for one made under `name`: itself, "stem 2.ending", ... A long stem is cut.
+fn numbered_name(name: str, folder: bool, n: u64) -> str {
+    let at = ending_at(name, folder)
+    let ending: str = name[at..name.len()].clone()
+    let added: str = if n == 0 { "" } else { " ${n + 1}" }
+    let room = NAME_MOST - std.num.min(ending.len() + added.len(), NAME_MOST)
+    let cut = std.num.min(at, room)
+    while cut > 0 && cut < at && !name.is_char_boundary(cut) { cut -= 1 }
+    "${name[0..cut]}$added$ending"
+}
+
+/// The `n`th name of an alias of `name`: "x alias", "x alias 2", ...
+fn alias_name(name: str, n: u64) -> str {
+    let added: str = if n == 0 { " alias" } else { " alias ${n + 1}" }
+    let cut = std.num.min(name.len(), NAME_MOST - added.len())
+    while cut > 0 && cut < name.len() && !name.is_char_boundary(cut) { cut -= 1 }
+    "${name[0..cut]}$added"
+}
+
+/// Makes a link to `file` of `folder` beside it, under a name that nothing has: where it is, or why there is none.
+fn alias_make(folder: str, file: str) -> Result<str, str> needs { std.sys.Fs } {
+    let of = "$folder/$file"
+    if !there(of) { return .Err("it is no longer there") }
+    for n in 0..1000u64 {
+        let to = "$folder/${alias_name(file, n)}"
+        if there(to) { continue }
+        // a link is never made over what is there
+        try { std.sys.Fs.symlink(of, to)? } catch { std.sys.IoError { .. } => {
+            if there(to) { continue }
+            return .Err("no link can be made here")
+        } }
+        return .Ok(to)
+    }
+    .Err("there are too many of that name")
+}
+
+/// Starts packing `files` of `folder` into a zip beside them, made in a hidden folder of our own and given its name
+/// only when it is whole: "x.zip" for one, "Archive.zip" for more. Links are packed as links.
+fn zip_start(folder: str, files: [str]) -> Result<Copying, str> needs { desk.ffi.Proc, launch.Posix, std.sys.Fs } {
+    if files.is_empty() { return .Err("nothing is chosen") }
+    for file in files { if !there("$folder/$file") { return .Err("${shown_name(file)} is no longer there") } }
+    let name: str = if files.len() == 1 {
+        let cut = std.num.min(files[0].len(), NAME_MOST - 8)
+        while cut > 0 && cut < files[0].len() && !files[0].is_char_boundary(cut) { cut -= 1 }
+        "${files[0][0..cut]}.zip"
+    } else {
+        "Archive.zip"
+    }
+    let scratch = "$folder/.omaplane-copy-${std.perf.now_ns()}"
+    if !make_new(scratch, 448u32) { return .Err("the folder cannot be written") }
+    let part = "$scratch/part"
+    // each as "./name", so that no name is read as an option or as another archive ("@x"); stored without it
+    let argv: Vec<str> = [PACKER.clone(), "--format=zip", "-cf", part.clone(), "-C", folder.clone(), "-s", "|^\\./||SH", "--"]
+    for file in files { argv.push("./$file") }
+    match job_start(PACKER.clone(), move argv, ["LC_ALL=C.UTF-8"], 0u64, false) {
+        .Ok(job) => .Ok(Copying { job: move job, scratch, part, folder: folder.clone(), name, dir: false, numbered: true })
+        .Err(why) => {
+            // empty as yet
+            let _ = desk.ffi.Proc.rmdir(c_path(scratch))
+            .Err(why.clone())
+        }
+    }
+}
+
+/// What was done, when a gathering could not be whole: why, and what stayed in the new folder though it was to be
+/// put back (its step keeps it, so that it can still be taken back).
+struct Ungathered { why: str, left: Vec<DeskDone> = [] }
+
+/// Makes a folder in `folder` and moves `files` into it: all of them, or each is put back where it was and the
+/// folder is gone again. The first of what is answered is the new folder.
+fn gather(folder: str, files: [str]) -> Result<Vec<DeskDone>, Ungathered> needs { desk.ffi.Proc, std.sys.Fs } {
+    if files.is_empty() { return .Err(Ungathered { why: "nothing is chosen" }) }
+    let into = ""
+    for n in 0..1000u64 {
+        let path = "$folder/${numbered_name(GATHERED, true, n)}"
+        if make_new(path, 511u32) {
+            into = path
+            break
+        }
+        if !there(path) { return .Err(Ungathered { why: "no folder can be made here" }) }
+    }
+    if into.is_empty() { return .Err(Ungathered { why: "there are too many folders of that name" }) }
+    let done: Vec<DeskDone> = [DeskDone { to: into.clone(), holder: true, ino: which_file(into) }]
+    for file in files {
+        let from = "$folder/$file"
+        let to = "$into/$file"
+        let why = move_new(from, to)
+        if why.is_empty() {
+            done.push(DeskDone { from, to: to.clone(), ino: which_file(to) })
+            continue
+        }
+        // back again, the last first
+        let left: Vec<DeskDone> = []
+        while done.len() > 1 {
+            let d = done.remove(done.len() - 1) catch { std.NotFound { .. } => { break } }
+            if !move_new(d.to, d.from).is_empty() { left.push(move d) }
+        }
+        let said = "${shown_name(file)} could not be moved: $why"
+        if left.is_empty() {
+            // ours and empty
+            let _ = desk.ffi.Proc.rmdir(c_path(into))
+            return .Err(Ungathered { why: said })
+        }
+        left.push(done[0].clone())
+        left.reverse()
+        return .Err(Ungathered { why: "$said; some stay in ${shown_name(last_name(into))}", left })
+    }
+    .Ok(done)
+}
+
+/// Whether nothing is in the folder, not even something whose name is no text.
+fn empty_folder(path: str) -> bool needs { std.sys.Fs } {
+    let found = std.sys.Fs.list_lossless(path) catch { std.sys.IoError { .. } => { return false } }
+    found.entries.is_empty() && found.invalid.is_empty()
+}
+
+// Sorting and cleaning up: only the places of the icons, never the files.
+
+/// What a sort looks at of one file.
+struct SortKey { name: str, kind: str, modified: i64, bytes: u64 }
+
+/// The files' places in `keys` in the order `how` asks: by name, by kind then name, the newest first, or the
+/// largest first; equals by name.
+fn sorted_by(how: str, keys: [SortKey]) -> Vec<u64> {
+    let out: Vec<u64> = []
+    for i in 0..keys.len() { out.push(i) }
+    out.sort_by { a, b => {
+        let x = keys[a].clone()
+        let y = keys[b].clone()
+        if how == "sort-kind" && x.kind != y.kind { return x.kind.cmp(y.kind) }
+        if how == "sort-date" && x.modified != y.modified { return y.modified.cmp(x.modified) }
+        if how == "sort-size" && x.bytes != y.bytes { return y.bytes.cmp(x.bytes) }
+        x.name.cmp(y.name)
+    } }
+    out
+}

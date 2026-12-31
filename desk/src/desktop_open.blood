@@ -1,0 +1,125 @@
+/// Open With: which installed apps take a file, by its kind (the system's globs for the name) and the lists the
+/// desktop entries and `mimeapps.list` keep. Nothing is guessed from what is in a file, and an app is started with
+/// the file as an argument by its entry's own `Exec` line, never through a shell.
+namespace desk.app
+
+/// The most apps a menu offers.
+const OPENERS_MOST: u64 = 12
+
+/// The kind of a file called `name`, by the lines of a `globs2` ("" for none): the pattern of the highest weight,
+/// among those the longest. Patterns are a whole name or `*` and an ending.
+fn mime_of(name: str, globs: str) -> str {
+    let low: str = std.text.ascii_lower_str(name)
+    let best: str = ""
+    let weight: u64 = 0
+    let long: u64 = 0
+    for line in globs.lines() {
+        if line.starts_with("#") { continue }
+        let part = std.text.split(line, ":")
+        if part.len() < 3 { continue }
+        let glob: str = std.text.ascii_lower_str(part[2])
+        let fits = if glob.starts_with("*.") { low.len() > glob.len() - 1 && low.ends_with(glob[1..glob.len()].clone()) } else { low == glob }
+        if !fits { continue }
+        let w = std.num.parse_u64(part[0]) catch { std.Malformed { .. } | std.Overflow => { continue } }
+        if w > weight || (w == weight && glob.len() > long) {
+            best = part[1].clone()
+            weight = w
+            long = glob.len()
+        }
+    }
+    best
+}
+
+/// The apps a `mimeapps.list` names for `kind` in the section called `section`, in its order.
+fn mime_listed(text: str, section: str, kind: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let here = false
+    for line in text.lines() {
+        let line: str = line.trim().clone()
+        if line.starts_with("[") {
+            here = line == "[$section]"
+            continue
+        }
+        if !here || !line.starts_with("$kind=") { continue }
+        for id in std.text.split(line[kind.len() + 1..line.len()].clone(), ";") { if !id.is_empty() { out.push(id.clone()) } }
+    }
+    out
+}
+
+/// The IDs that open `kind`, the default first. `apps`: those installed that take a file, each with the kinds its
+/// entry names. `lists`: the texts of `mimeapps.list`, the one that counts most first.
+fn openers_of(kind: str, apps: [(str, Vec<str>)], lists: [str]) -> Vec<str> {
+    if kind.is_empty() { return [] }
+    let installed: Vec<str> = []
+    for a in apps { installed.push(a.0.clone()) }
+    let out: Vec<str> = []
+    let removed: Vec<str> = []
+    // what is set as the default comes first
+    for text in lists {
+        for id in mime_listed(text, "Default Applications", kind) {
+            if out.is_empty() && installed.contains(id) { out.push(id.clone()) }
+        }
+    }
+    for text in lists {
+        for id in mime_listed(text, "Added Associations", kind) {
+            if installed.contains(id) && !out.contains(id) && !removed.contains(id) { out.push(id.clone()) }
+        }
+        for id in mime_listed(text, "Removed Associations", kind) { removed.push(id.clone()) }
+    }
+    // a text of any kind is a plain text too
+    for wanted in [kind.clone(), if kind.starts_with("text/") { "text/plain" } else { kind.clone() }] {
+        for a in apps {
+            if a.1.contains(wanted) && !out.contains(a.0) && !removed.contains(a.0) { out.push(a.0.clone()) }
+        }
+    }
+    out
+}
+
+/// What is known of kinds and apps: the lines that tell a file's kind, the texts of `mimeapps.list`, and the
+/// installed apps that take a file. Read once for a menu, however many files are chosen.
+struct Openers { globs: str = "", lists: Vec<str> = [], apps: Vec<(str, Vec<str>)> = [] }
+
+fn Page.desktop_known_openers(p: Page) -> Openers needs { std.sys.Fs } {
+    if p.plane.launchers.is_empty() { return Openers {} }
+    let data: Vec<str> = p.plane.launchers[0].s.data_dirs.clone()
+    let globs: str = ""
+    for dir in data {
+        globs.push(said_in("$dir/mime/globs2") ?? "")
+        globs.push("\n")
+    }
+    let lists: Vec<str> = []
+    let config: str = p.desktop.config.clone()
+    lists.push(said_in("$config/mimeapps.list") ?? "")
+    lists.push(said_in("/etc/xdg/mimeapps.list") ?? "")
+    for dir in data { lists.push(said_in("$dir/applications/mimeapps.list") ?? "") }
+    let apps: Vec<(str, Vec<str>)> = []
+    for a in p.plane.launchers[0].apps { if !a.loose && a.exec.takes() { apps.push((a.id.clone(), a.mimes.clone())) } }
+    Openers { globs, lists, apps }
+}
+
+/// The apps that open the desktop's `file`, as (ID, name), the default first.
+fn Page.desktop_openers(p: Page, file: str) -> Vec<(str, str)> needs { std.sys.Fs } { p.desktop_opened_by(p.desktop_known_openers(), file) }
+
+fn Page.desktop_opened_by(p: Page, known: Openers, file: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    let kind = mime_of(file, known.globs)
+    if kind.is_empty() { return out }
+    for id in openers_of(kind, known.apps.view_of(), known.lists.view_of()) {
+        if out.len() >= OPENERS_MOST { break }
+        if p.plane.launchers[0].place(id) is .Some(i) { out.push((id.clone(), shown_name(p.plane.launchers[0].apps[i].name))) }
+    }
+    out
+}
+
+/// Starts the app `id` with the desktop's `file`. Why it could not, else "".
+fn Page.desktop_open_with(mut p: Page, file: str, id: str) -> str needs { std.sys.Fs, std.os.Libc, launch.Posix } {
+    if p.desktop_item(file) is .None { return "it is no longer there" }
+    // only an app that takes that kind: the ID is not a command line
+    if !p.desktop_openers(file).any({ o => o.0 == id }) { return "that app does not open this kind of file" }
+    let path = p.desktop_path(file)
+    if !there(path) { return "it is no longer there" }
+    let answer = p.plane.launch_with(id, [path], p.middle())
+    if !answer.done { return answer.why.clone() }
+    p.v.ink_old = true
+    ""
+}

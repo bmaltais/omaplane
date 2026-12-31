@@ -140,7 +140,8 @@ STAND
   point "to 300 400"
   point rdown
   point rup
-  await "the ground's menu" menu '[row Look '
+  # Glass lists the Mac's own rows on the ground: the look is chosen at the sign
+  await "the ground's menu" menu '[row Change Wallpaper'
   settle
   shot pane-menu
   saved "$own/materials/glass-menu.toml" 'day_r = 1.0\nday_g = 0.4\nday_b = 0.4\n'
