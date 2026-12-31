@@ -1077,6 +1077,28 @@ pieces as in the bar along the top (`words`, `key`, `space`). `../looks/bars/sky
 
 `tools/taskbar.sh` tries it.
 
+### A pane of apps
+
+A look that names one (`[bars] launcher`, Skylight: `../looks/bars/skylight-start.toml`) has a pane of apps over its
+bar: the action `open launcher`, which that bar's Start key does. A look without the file opens the search instead.
+
+- It stands at the left edge when the apps' row is at the start of the bar, else in the middle of the screen, `drop`
+  over the bar; on a smaller screen it is shorter (`share` of the screen over the bar) and scrolls. It rises from
+  behind the bar in `open_ms` and goes in `close_ms`, on the look's curves; at once with reduced movement. Closed, it
+  costs nothing.
+- The file is a bar's: `[bar]` is the pane (`wide`, `tall`, `margin`, the heights of `head`, `foot`, `field`,
+  `heading`, the sizes, the colours by day and night). `piece = grid` (`list = pinned`) and `piece = index`
+  (`list = all`, by letter) are its sections, `piece = key` a key of the foot (`at = start` or `end`) with `click` or
+  a `menu`. `{restart}` and `{quit}` in a menu are the desk's own two ways out; a look's file can name no other
+  command.
+- The field has the keyboard at once. With something typed, the body shows the search's rows. The arrows and Enter
+  work in both; Esc, the Start key or a press beside closes it.
+- A right click on an app opens a small menu: open, pin to the pane, pin to the taskbar. The pinned apps begin as
+  the dock's kept ones; once changed or dragged into another order they are the person's own list
+  (`launcher` beside the dock's, in the state folder).
+
+`tools/start.sh` tries it with made-up apps.
+
 ### A pane of tiles: the Control Centre
 
 A look that names one (`[bars] control`, Glass: `looks/bars/glass-control.toml`) has a pane of tiles, opened by a key of

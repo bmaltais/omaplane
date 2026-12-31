@@ -96,6 +96,8 @@ struct Front {
     built: u64 = 0
     /// The right-click menu (menu.blood): the page is its, not the search's; it stays while it fades.
     menu: Menu = Menu {}
+    /// The pane of apps (start_view.blood): the page is its, not the search's.
+    start: Launcher = Launcher {}
     /// The question before closing (ask.blood): the page is its, as a menu's.
     closing: Closing = Closing {}
     /// The row last taken, by what the menu was of.
@@ -180,6 +182,8 @@ fn front_view() -> engine.geom.View { engine.geom.View { eye: engine.geom.EYE_BO
 /// The movement the page makes, coming or going, where the look says one for what it shows (`[move_search]` and
 /// the rest; kit/src/movement.blood).
 fn Page.page_move(p: Page, coming: bool) -> Option<u64> {
+    // the pane of apps moves as its own file says (start_view.blood)
+    if p.launcher_up() { return .None }
     let of = if p.v.front.menu.up {
         if coming { kit.look.MENU_IN } else { kit.look.MENU_OUT }
     } else if p.v.front.closing.of == 0 {
@@ -197,10 +201,10 @@ fn Page.page_move(p: Page, coming: bool) -> Option<u64> {
 /// far the page before it was there.
 fn Page.page_anew(mut p: Page) {
     if !p.v.front.shown { return }
-    let kind: u32 = if p.v.front.menu.up { 1 } else if p.v.front.closing.of == 0 { 0 } else if p.v.front.closing.notice != 0 { 2 } else { 3 }
+    let kind: u32 = if p.v.front.menu.up { 1 } else if p.launcher_up() { 4 } else if p.v.front.closing.of == 0 { 0 } else if p.v.front.closing.notice != 0 { 2 } else { 3 }
     if kind == p.v.front.kind { return }
     p.v.front.kind = kind
-    if p.page_move(true) is .None { return }
+    if p.page_move(true) is .None && kind != 4 { return }
     p.v.front.t = 0.0
     p.v.front.coming = true
 }
@@ -248,6 +252,7 @@ fn Page.page_size(p: Page) -> f32 {
 /// right edge.
 fn Page.front_place(p: Page) -> (f32, f32, f32) {
     let t = p.v.front.t
+    if p.launcher_up() { return (1.0, p.launcher_drop(), 0.0) }
     if p.page_move(p.v.front.shown) is .Some(of) {
         let m = p.look.chrome.moves[of]
         let left = p.page_left(of)
@@ -268,7 +273,8 @@ fn Page.front_place(p: Page) -> (f32, f32, f32) {
 // What shows and hides it.
 
 fn Page.search_show(mut p: Page) needs { host.wire.Wire, host.wire.Server } {
-    if p.v.front.shown && !p.v.front.menu.up && p.v.front.closing.of == 0 { return }
+    if p.v.front.shown && !p.v.front.menu.up && p.v.front.closing.of == 0 && !p.v.front.start.up { return }
+    p.v.front.start = Launcher {}
     p.v.front.menu = Menu {}
     p.v.front.closing = Closing {}
     p.v.front.shown = true
@@ -387,8 +393,8 @@ fn Page.front_motion(mut p: Page, x: f32, y: f32) -> bool needs { host.wire.Wire
     let dy = p.front_place().1
     match p.v.front.drag {
         .Select => {
-            // the field is the page's second part
-            if p.v.front.scene.local(2, x, y - dy, p.v.w.to_f32(), p.v.h.to_f32(), front_view()) is .Some(at) {
+            // the field is the page's second part, the pane of apps' has it further on
+            if p.v.front.scene.local(if p.launcher_up() { L_FIELD } else { 2u32 }, x, y - dy, p.v.w.to_f32(), p.v.h.to_f32(), front_view()) is .Some(at) {
                 p.v.front.query.go(p.v.front.scene.caret_at(at.0), true)
                 p.v.front.old = true
             }
@@ -712,7 +718,7 @@ fn Page.front_step(mut p: Page, dt: f32) {
     let motion = p.look.motion
     let seconds: f32 = match p.page_move(goal > t) {
         .Some(of) => p.look.chrome.moves[of].seconds(motion.speed, p.v.anim.reduced)
-        .None => if p.v.anim.reduced { 0.0 } else { motion.seconds(engine.anim.REST, engine.anim.ON) }
+        .None => if p.launcher_up() { p.launcher_seconds(goal > t) } else if p.v.anim.reduced { 0.0 } else { motion.seconds(engine.anim.REST, engine.anim.ON) }
     }
     p.v.front.t = if seconds <= 0.0 {
         goal
@@ -725,6 +731,7 @@ fn Page.front_step(mut p: Page, dt: f32) {
     if p.v.front.t == 0.0 && !p.v.front.shown {
         p.v.front.menu = Menu {}
         p.v.front.closing = Closing {}
+        p.v.front.start = Launcher {}
     }
 }
 
@@ -733,7 +740,7 @@ fn Page.front_build(mut p: Page) needs { engine.ffi.Hb, engine.ffi.Ft, engine.ff
     let w = p.v.w.to_f32()
     let h = p.v.h.to_f32()
     let asked = if p.v.front.closing.notice != 0 { kit.glass.NOTICES } else { kit.glass.DIALOGS }
-    let of = p.look.panes[if p.v.front.menu.up { kit.glass.MENUS } else if p.v.front.closing.of != 0 { asked } else { kit.glass.SEARCH }]
+    let of = p.look.panes[if p.v.front.menu.up { kit.glass.MENUS } else if p.v.front.closing.of != 0 { asked } else if p.v.front.start.up { p.launcher_glass() } else { kit.glass.SEARCH }]
     p.v.front.of = of
     p.v.front.scene.glass = of != 0
     if p.v.front.menu.up {
@@ -741,6 +748,12 @@ fn Page.front_build(mut p: Page) needs { engine.ffi.Hb, engine.ffi.Ft, engine.ff
         p.v.front.parts.clear()
         p.v.front.layout = desk.scene.SearchLayout { panel, field: panel, list: panel, seen: 0, count: 0 }
         p.front_numbers(w, h)
+        return
+    }
+    if p.launcher_up() {
+        p.launcher_build(w, h)
+        p.front_paint(w, h, if p.v.front.keys { L_FIELD } else { 0u32 }, .None)
+        p.launcher_palette()
         return
     }
     let asking = p.v.front.closing.of != 0
@@ -777,6 +790,17 @@ fn Page.front_build(mut p: Page) needs { engine.ffi.Hb, engine.ffi.Ft, engine.ff
     }
     let end = if asking || p.v.front.naming != 0 { desk.scene.FieldEnd {} } else { p.field_end() }
     p.v.front.parts = if asking { desk.scene.ask_parts(layout.panel, card, asked, [p.v.front.closing.no.clone(), p.v.front.closing.yes.clone()], kind, p.night) } else if p.v.front.naming != 0 { desk.scene.name_parts(layout) } else { desk.scene.search_parts(layout, p.v.front.entries, icons, p.v.front.first, p.v.front.chosen, p.v.front.note, end) }
+    let focus: u32 = if p.v.front.keys { 2 } else { 0 }
+    if asking {
+        // its keys are the last two parts, Keep and then Close
+        focus = if p.v.front.closing.notice != 0 { 0u32 } else { p.v.front.parts.len().to_u32() - if p.v.front.closing.keep { 1u32 } else { 0u32 } }
+    }
+    p.front_paint(w, h, focus, if asking { .Some((card, layout.panel)) } else { .None })
+}
+
+/// The parts of the page just made: their solids, ink, shade and the shaders' numbers, the keys on part `focus`;
+/// `under`: the look of a card and where it is, for what lies round it.
+fn Page.front_paint(mut p: Page, w: f32, h: f32, focus: u32, under: Option<(kit.look.Card, engine.geom.Rect)>) needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
     let count = p.v.front.parts.len()
     if count != p.v.front.anim_parts {
         let now = p.v.front.anim.now
@@ -785,24 +809,19 @@ fn Page.front_build(mut p: Page) needs { engine.ffi.Hb, engine.ffi.Ft, engine.ff
         p.v.front.anim_parts = count
     }
     p.v.front.anim.reduced = p.v.anim.reduced
-    let focus: u32 = if p.v.front.keys { 2 } else { 0 }
-    if asking {
-        // its keys are the last two parts, Keep and then Close
-        focus = if p.v.front.closing.notice != 0 { 0u32 } else { p.v.front.parts.len().to_u32() - if p.v.front.closing.keep { 1u32 } else { 0u32 } }
-    }
     let seat = desk.scene.Seat { hover: p.v.front.hover, pressed: p.v.front.pressed, focus, role: 0 }
     let look = p.look
     let view = front_view()
     p.v.front.scene.card.view = view
     p.v.front.scene.card.lettering = p.v.scene.card.lettering
     p.v.front.scene.solid(look, p.v.front.parts, p.plane.model, seat, mut p.v.front.anim, w, h)
-    let under: Option<desk.scene.CardUnder> = if asking { .Some(desk.scene.CardUnder { card, r: layout.panel, night: p.night, w, h }) } else { .None }
-    p.v.front.scene.front_ink(mut p.text, look, p.v.front.parts, p.plane.model, seat, p.v.front.query, under)
+    let ground: Option<desk.scene.CardUnder> = if under is .Some(c) { .Some(desk.scene.CardUnder { card: c.0, r: c.1, night: p.night, w, h }) } else { .None }
+    p.v.front.scene.front_ink(mut p.text, look, p.v.front.parts, p.plane.model, seat, p.v.front.query, ground)
     // the atlas ran full and was emptied while this was built: once more, and the plane's text too
     if p.text.refilled() {
         p.v.ink_old = true
         p.pictures_old()
-        p.v.front.scene.front_ink(mut p.text, look, p.v.front.parts, p.plane.model, seat, p.v.front.query, under)
+        p.v.front.scene.front_ink(mut p.text, look, p.v.front.parts, p.plane.model, seat, p.v.front.query, ground)
     }
     p.v.front.scene.shade(look, w, h)
     p.front_numbers(w, h)
@@ -836,6 +855,20 @@ fn picture_quad(mut out: Vec<engine.ffi.FrontVertex>, w: f32, h: f32, icon: u32,
     let u = x.to_f32()
     let v = y.to_f32()
     quad(mut out, w, h, r, [u, v, u + side.to_f32(), v + side.to_f32()], [dark, 0.0, 0.0, 0.0])
+}
+
+/// `picture_quad` of what of `r` lies in `seen`.
+fn picture_quad_in(mut out: Vec<engine.ffi.FrontVertex>, w: f32, h: f32, icon: u32, r: engine.geom.Rect, seen: engine.geom.Rect) {
+    let x0 = std.f32.max(r.x, seen.x)
+    let y0 = std.f32.max(r.y, seen.y)
+    let x1 = std.f32.min(r.x + r.w, seen.x + seen.w)
+    let y1 = std.f32.min(r.y + r.h, seen.y + seen.h)
+    if x1 <= x0 || y1 <= y0 { return }
+    let (x, y, side) = engine.ffi.icon_place(icon - 1)
+    let kx = side.to_f32() / r.w
+    let ky = side.to_f32() / r.h
+    let at: [f32; 4] = [x.to_f32() + (x0 - r.x) * kx, y.to_f32() + (y0 - r.y) * ky, x.to_f32() + (x1 - r.x) * kx, y.to_f32() + (y1 - r.y) * ky]
+    quad(mut out, w, h, engine.geom.rect(x0, y0, x1 - x0, y1 - y0), at, [0.0, 0.0, 0.0, 0.0])
 }
 
 /// The quad of one soft shadow under `r`: a rounded box, or a slice of a ring (front.wgsl tells them apart by
@@ -939,6 +972,12 @@ fn Page.over_quads(p: Page, mut quads: Vec<engine.ffi.FrontVertex>) -> engine.ff
         picture_quad(mut quads, w, h, part.icon, scaled_by(engine.geom.rect(std.f32.round(room.x) + place.2, room.y + place.1, room.w, room.h), ax, ay, size))
         icons += 1
     }
+    if p.launcher_up() {
+        for icon in p.launcher_pictures() {
+            picture_quad_in(mut quads, w, h, icon.0, engine.geom.rect(icon.1.x, icon.1.y + place.1, icon.1.w, icon.1.h), engine.geom.rect(icon.2.x, icon.2.y + place.1, icon.2.w, icon.2.h))
+            icons += 1
+        }
+    }
     let at = p.v.front.layout.panel
     let panel = scaled_by(engine.geom.rect(at.x + place.2, at.y, at.w, at.h), ax, ay, size)
     // a fade takes the shadow with it
@@ -946,7 +985,9 @@ fn Page.over_quads(p: Page, mut quads: Vec<engine.ffi.FrontVertex>) -> engine.ff
     let clip = clip_of(w, h, panel)
     // its fade stops at the components, which stay
     p.hud_stops(mut clip, panel)
-    engine.ffi.FrontPage { there: true, dx: place.2, dy: place.1, seen: place.0, shadows, icons, clip, glass, under, pane: kit.glass.drawn(numbers), scale: size, about: [mx, my] }
+    // the pane of apps rises from behind the bar: nothing of it or of its shade is seen below the bar's top
+    let held: [u32; 4] = if p.launcher_up() { [0, 0, p.v.w, std.f32.clamp(p.v.front.start.floor, 0.0, h).to_u32()] } else { [0, 0, 0, 0] }
+    engine.ffi.FrontPage { there: true, dx: place.2, dy: place.1, seen: place.0, shadows, icons, clip, glass, under, pane: kit.glass.drawn(numbers), scale: size, about: [mx, my], keep: held }
 }
 
 /// `r` at `s` times its size about (`x`, `y`).
