@@ -49,6 +49,10 @@ printf '[%s,%s,%s,%s]\n' \
   "$(row n1 Mail 'A Third' 'Third made-up message' 7500)" >"$files/history.json"
 echo '[]' >"$files/live.json"
 before=$(sha256sum "$files/history.json" | cut -d' ' -f1)
+# one of the senders is an installed app, with a picture of its own
+mkdir -p "$XDG_DATA_HOME/applications"
+printf '<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64"><rect width="64" height="64" rx="14" fill="#2f7de1"/></svg>\n' >"$dir/mail.svg"
+printf '[Desktop Entry]\nType=Application\nName=Mail\nExec=true\nIcon=%s/mail.svg\n' "$dir" >"$XDG_DATA_HOME/applications/made-up-mail.desktop"
 
 failed=0
 say() { echo "notices: $*"; }
@@ -104,7 +108,7 @@ until_ "the clock in the bar" 1 bar_has_key
 sleep 0.5
 [ -z "$(line)" ] || fail "something of it before it was opened: $(line)"
 open_it
-until_ "four notices in two stacks" 1 has 'count 4 stacks 2 unfolded 0 gone 0 first 0 off 0 '
+until_ "four notices in two stacks" 1 has 'count 4 stacks 2 unfolded 0 gone 0 icons 1 first 0 off 0 '
 quiet
 shot day
 sleep 1

@@ -15,13 +15,15 @@ lib=$OMAPLANE_STAGE/usr/lib/omaplane
 notices=$OMAPLANE_STAGE/usr/share/licenses/omaplane
 mkdir -p "$lib/looks" "$notices/blood" "$PKGDEST" "$BUILDDIR" "$tmp/recipe"
 install -m755 build/desk "$lib/omaplane"
-cp -R ../looks/sets ../looks/materials ../looks/colours ../looks/bars ../looks/settings ../looks/wallpapers ../looks/icons ../looks/wash*.toml "$lib/looks/"
+cp -R ../looks/sets ../looks/materials ../looks/colours ../looks/bars ../looks/settings ../looks/wallpapers ../looks/icons ../looks/fonts ../looks/wash*.toml "$lib/looks/"
 # loaded by the person's own key bindings, if they want it
 install -Dm644 hypr/omaplane.lua -t "$OMAPLANE_STAGE/usr/share/omaplane/hypr"
 install -Dm755 tools/package/omaplane "$OMAPLANE_STAGE/usr/bin/omaplane"
 install -Dm644 tools/package/omaplane.desktop -t "$OMAPLANE_STAGE/usr/share/applications"
 install -Dm644 tools/package/omaplane.svg -t "$OMAPLANE_STAGE/usr/share/icons/hicolor/scalable/apps"
 install -m644 ../LICENSE "$notices/"
+# Selawik (SIL OFL, unchanged, from github.com/microsoft/Selawik 1.01), which a look is written in
+install -Dm644 ../looks/fonts/selawik/LICENSE.txt "$notices/selawik/LICENSE.txt"
 install -m644 "$root"/blood/{LICENSE,THIRD-PARTY-NOTICES.md,UNICODE-LICENSE.txt} "$notices/blood/"
 # the text shaders' notice, which their licence asks to go along
 sed -n '1,/^$/p' ../engine/shaders/slug.wgsl | sed 's|^// \{0,1\}||' >"$notices/slug.txt"
