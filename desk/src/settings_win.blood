@@ -26,6 +26,8 @@ const SCREEN_GAP: f32 = 16.0
 struct SettingsWin {
     id: u32 = 0
     page: str = ""
+    /// The look its size was made by.
+    of_look: str = ""
     /// How far the page and the column are scrolled, px, where they are gliding to and the most they go.
     scroll: f32 = 0.0
     to: f32 = 0.0
@@ -132,6 +134,7 @@ fn Page.settings_watch(mut p: Page) needs { std.sys.Fs } {
         p.wireless_shows(PagesShown {})
         return
     }
+    p.settings_refit()
     p.settings_walls_read()
     if !p.plane.settings_win.heard.is_empty() && p.plane.settings_win.heard != p.settings_heard() { p.settings_redraw() }
 }
@@ -187,6 +190,61 @@ fn page_at(shown: [desk.settings_page.ShownPage], name: str) -> u64 {
     0
 }
 
+/// The window's size by the look's `[window]`, and where its keys are; smaller on a screen it would not fit.
+fn Page.settings_size(mut p: Page, z: kit.pages.Sizes) -> (i64, i64) {
+    p.plane.settings_win.bare = z.keys_room > 0.0 || z.head > 0.0
+    // under a head the keys reach down to it
+    p.plane.settings_win.keys_at = [z.keys_x, if z.head > 0.0 { z.head * 0.5 } else { z.keys_y }]
+    let bar = p.look.chrome.bar
+    // without a title bar the window is that much lower, and as high in all
+    let tall: f32 = if p.plane.settings_win.bare { z.tall - bar } else { z.tall }
+    // clear of the bars (with a title bar or without, the window is as high as its slab and a bar)
+    let room = p.bar_room(p.v)
+    let wide = std.f32.min(z.wide, p.v.w.to_f32() - (room.left + room.right) - 2.0 * SCREEN_GAP)
+    tall = std.f32.min(tall, p.v.h.to_f32() - (room.top + room.bottom) - bar - 2.0 * SCREEN_GAP)
+    (std.f32.max(wide, 240.0).to_i64(), std.f32.max(tall, 64.0).to_i64())
+}
+
+/// The open window takes the size and the pages of a look just taken, its middle staying where it was.
+fn Page.settings_refit(mut p: Page) {
+    if p.plane.settings_win.of_look == p.named { return }
+    p.plane.settings_win.of_look = p.named.clone()
+    let id = p.plane.settings_win.id
+    let .Some(k) = p.plane.slab_index(id) else { return }
+    let (pages, shown) = p.settings_shown()
+    // a page the look has not: the one a look is picked on, which is where the person is
+    if !shown.any({ s => s.name == p.plane.settings_win.page }) {
+        let to = ""
+        for s in shown { for b in s.boxes { if to.is_empty() && b.rows.any({ r => r.id == desk.settings_page.LOOK }) { to = s.name.clone() } } }
+        p.settings_show(to)
+    }
+    p.plane.settings_win.past.retain { n => shown.any({ s => s.name == n }) }
+    p.plane.settings_win.ahead.retain { n => shown.any({ s => s.name == n }) }
+    let (w, h) = p.settings_size(pages.sizes)
+    if p.plane.slabs[k].w != w || p.plane.slabs[k].h != h {
+        let was = p.plane.space.object(id).outline()
+        p.plane.slabs[k].w = w
+        p.plane.slabs[k].h = h
+        p.plane.shape(id, w, h)
+        let o = p.plane.space.object(id)
+        if !o.parked() {
+            let r = o.outline()
+            let to: [f32; 2] = [was.cx() - r.w * 0.5, was.cy() - r.h * 0.5]
+            if p.plane.space.flat && !p.plane.space.screens.is_empty() {
+                let s = p.plane.space.screens[screen_at_point(p.plane.space.screens, was.cx(), was.cy())]
+                to = onto_screen(s, engine.geom.rect(to[0], to[1], r.w, r.h), p.plane.space.top)
+            }
+            p.plane.shift_to(id, to)
+        }
+        p.plane.settings_win.scroll = 0.0
+        p.plane.settings_win.to = 0.0
+    }
+    p.plane.settings_win.rise = controls_rise(p.look)
+    p.plane.stud_bars(desk.scene.key_rise(p.look), p.look.chrome)
+    p.slabs_moved()
+    p.settings_redraw()
+}
+
 /// Opens the window on `page` ("": as it was), or goes to the one there is.
 fn Page.open_settings(mut p: Page, page: str) -> desk.act.Answer needs { std.sys.Fs, host.wire.Wire, host.wire.Server } {
     let (pages, shown) = p.settings_shown()
@@ -206,28 +264,18 @@ fn Page.open_settings(mut p: Page, page: str) -> desk.act.Answer needs { std.sys
     }
     if !p.plane.is_settings(p.plane.settings_win.id) {
         if page.is_empty() { p.settings_show(p.plane.settings_win.page.clone()) }
-        let z = pages.sizes
-        p.plane.settings_win.bare = z.keys_room > 0.0 || z.head > 0.0
-        // under a head the keys reach down to it
-        p.plane.settings_win.keys_at = [z.keys_x, if z.head > 0.0 { z.head * 0.5 } else { z.keys_y }]
+        let (w, h) = p.settings_size(pages.sizes)
         p.plane.settings_win.past.clear()
         p.plane.settings_win.ahead.clear()
         p.plane.settings_win.hand = ""
         p.plane.settings_win.walls_at = ""
-        // without a title bar the window is that much lower, and as high in all
-        let tall: f32 = if p.plane.settings_win.bare { z.tall - p.look.chrome.bar } else { z.tall }
-        // smaller on a screen it would not fit, clear of the bars
-        let room = p.bar_room(p.v)
-        // (with a title bar or without, the window is as high as its slab and a bar)
-        let bar = p.look.chrome.bar
-        let wide = std.f32.min(z.wide, p.v.w.to_f32() - (room.left + room.right) - 2.0 * SCREEN_GAP)
-        tall = std.f32.min(tall, p.v.h.to_f32() - (room.top + room.bottom) - bar - 2.0 * SCREEN_GAP)
-        let k = p.plane.add_slab(0u32, std.f32.max(wide, 240.0).to_i64(), std.f32.max(tall, 64.0).to_i64(), p.middle(), p.aspect())
+        let k = p.plane.add_slab(0u32, w, h, p.middle(), p.aspect())
         p.plane.slabs[k].phase = .Own
         p.plane.slabs[k].app_id = SETTINGS_APP
         p.plane.slabs[k].title = SETTINGS_TITLE
         p.plane.slabs[k].name = SETTINGS_TITLE
         p.plane.settings_win.id = p.plane.slabs[k].id
+        p.plane.settings_win.of_look = p.named.clone()
         p.plane.card_slabs()
         p.plane.settings_win.rise = controls_rise(p.look)
         p.plane.stud_bars(desk.scene.key_rise(p.look), p.look.chrome)
