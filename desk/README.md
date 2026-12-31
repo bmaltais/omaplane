@@ -1124,6 +1124,27 @@ Wi-Fi and Bluetooth are switched by a press on their disc alone: `Ctrl+Z` takes 
 The Wi-Fi disc asks before it takes the computer's only connection away, in every look. The Mac does not ask; a
 computer may be reached from afar.
 
+A file may give the pane another shape (`looks/bars/skylight-quick.toml`, Skylight's quick settings):
+
+- `radius`: all lies on one plate with this corner, `padding` in from its edges. `foot` is a strip at its foot; a
+  `piece = key` stands in it (`strokes`, `click`).
+- `tall` a tile's height where it is not `cell`, `under` the room under it for its name (a `round`, `wide` or `list`
+  tile is then one cell and switches by a press anywhere on it), `corner` the tile's corner.
+- `slider_tall`: each slider has a row of this height, without name and state; `knob` is its knob.
+- Colours: `edge` (the line round a tile) and `foot_face` beside the others. Any colour and share may have a
+  `_night` of its own, and a colour the file does not say is the theme's.
+
+Where the key that opens it is on the bar over the whole width, the pane hangs over that bar (`inset`, `drop`), and
+`[move_pane]`'s `dy` brings it up from behind the bar.
+
+### The month as a pane
+
+A look that names a file for it (`[bars] month`, Skylight: `looks/bars/skylight-month.toml`) has the clock's key on a
+bar open the month as a pane instead of the clock's tab: a head (`say`), the month's name with the two ways to the
+months beside it, the days' names and six weeks, today in a round mark (`width`, `head`, `title_tall`, `names_tall`,
+`row`, `mark`, `size`, `padding`, `foot`; `inset`, `drop`, `radius`). The keys, the wheel, the week numbers and the
+first day of the week are the clock's. `tools/taskbar.sh` tries both panes.
+
 ### Notification Center
 
 `looks/bars/glass-notices.toml` (`[bars] notices`): a press on the top bar's clock (`click = open notices`), the
