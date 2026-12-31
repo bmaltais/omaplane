@@ -114,6 +114,8 @@ struct Front {
     /// The slabs there were when the rows were made: how many, and the number of the last made.
     seen_count: u64 = 0
     seen_last: u32 = 0
+    /// The row whose name was just taken into the field stays the chosen one.
+    taken: Option<desk.find.What> = .None
     /// When the rows were last made for another text (std.perf, ns), until a picture showed them; and the time
     /// the making took.
     searched: u64 = 0
@@ -282,6 +284,7 @@ fn Page.search_show(mut p: Page) needs { host.wire.Wire, host.wire.Server } {
     p.v.front.query = desk.scene.Editor.new()
     p.v.front.query.most = desk.scene.PATH_MOST
     p.v.front.asked_query = false
+    p.v.front.taken = .None
     p.v.front.chosen = 0
     p.v.front.first = 0
     p.v.front.opened = true
@@ -542,6 +545,10 @@ fn Page.front_key(mut p: Page, key: u32, mods: u32, character: u32) -> bool need
         // the whole field; Ctrl+W does not close an app behind the search
         p.v.front.query.select_all()
         p.typed_in(outside.XK_BACKSPACE, 0, 0)
+    } else if key == outside.XK_TAB && !shift && p.complete_take() {
+        // the Mac's key for what the field shows: without it Tab goes down the rows
+    } else if key == outside.XK_RIGHT && !shift && !ctrl && !again && !steps && p.complete_take() {
+        // and Right, at the end of the letters
     } else if key == outside.XK_TAB || key == outside.XK_LEFT_TAB {
         // down and up with the left hand
         let back = shift || key == outside.XK_LEFT_TAB
@@ -564,6 +571,61 @@ fn Page.front_key(mut p: Page, key: u32, mods: u32, character: u32) -> bool need
         if !p.typed_in(key, mods, character) { return !ctrl }
     }
     true
+}
+
+/// The rest of the chosen row's name, which the field shows, is taken into it; false when none is shown.
+fn Page.complete_take(mut p: Page) -> bool {
+    let at = p.v.front.chosen
+    if !p.look.chrome.search.complete || at >= p.v.front.rows.len() || at >= p.v.front.entries.len() { return false }
+    let before: str = p.v.front.query.text.clone()
+    let sel = p.v.front.query.selection()
+    if p.v.front.query.caret != before.len() || sel.0 != sel.1 { return false }
+    let name: str = p.v.front.entries[at].name.clone()
+    if desk.scene.completion(before, name, "").0.is_empty() { return false }
+    p.v.front.query.select_all()
+    p.v.front.query.insert(name)
+    p.v.front.taken = .Some(p.v.front.rows[at])
+    p.front_edited(before)
+    true
+}
+
+/// What the field shows of the chosen row, where the look completes it.
+fn Page.field_end(mut p: Page) -> desk.scene.FieldEnd {
+    let set = p.look.chrome.search
+    let at = p.v.front.chosen
+    if at >= p.v.front.entries.len() || p.v.front.query.text.is_empty() { return desk.scene.FieldEnd {} }
+    let e: desk.scene.Entry = p.v.front.entries[at].clone()
+    let out = desk.scene.FieldEnd {}
+    if set.complete {
+        // a setting's hint is its value, not what Enter does
+        let (rest, tail) = desk.scene.completion(p.v.front.query.text, e.name, if e.valued { "" } else { e.hint.clone() })
+        out.rest = rest
+        out.tail = tail
+    }
+    if set.end_size > 0.0 {
+        out.icon = p.icons.get(e.icon, set.end_size)
+        out.sign = e.sign.clone()
+        out.tint = e.tint
+    }
+    out
+}
+
+/// The picture of what asks, `size` px: the app's in question, else omaplane's own; until it is there, or where
+/// there is none, the strokes stand for it.
+fn Page.asked_picture(mut p: Page, mut a: desk.scene.Asked, size: f32) {
+    let c = p.v.front.closing
+    let of = c.of
+    // only the question about an object is the object's: the rest are omaplane's (their `of` is no object's)
+    let about = c.notice == 0 && c.quit == 0 && !c.reset && !c.wireless
+    let name: str = ""
+    if about && space.object_index(p.plane.space.objects, of).is_some() {
+        let card = p.plane.space.card(of)
+        name = if p.plane.slab_index(of) is .Some(i) { p.plane.slabs[i].icon.clone() } else { card.icon.clone() }
+        a.sign = card.sign
+    }
+    if name.is_empty() && a.sign.is_empty() { name = desk.scene.OWN_ICON.clone() }
+    a.icon = p.icons.get(name, size)
+    if a.sign.is_empty() { for s in desk.scene.OMAPLANE { a.sign.push(s) } }
 }
 
 /// A key while the field takes a name: Enter keeps it, Esc leaves the old one, the rest is text.
@@ -688,17 +750,15 @@ fn Page.front_build(mut p: Page) needs { engine.ffi.Hb, engine.ffi.Ft, engine.ff
     let card = if notice { p.look.chrome.notice } else { p.look.chrome.dialog }
     let quit = p.v.front.closing.quit != 0
     let kind: desk.scene.CardKind = if notice { .Notice } else if quit { .Quitting } else { .Closing }
-    let means: Vec<str> = []
-    let stacked = false
+    let asked = desk.scene.Asked {}
     if asking {
         let wide = desk.scene.card_wide(card, kind)
-        let worded = desk.scene.card_words(mut p.text, card, p.v.front.closing.means, wide, [p.v.front.closing.no.clone(), p.v.front.closing.yes.clone()], kind)
-        means = worded.0
-        stacked = worded.1
+        asked = desk.scene.card_words(mut p.text, card, p.v.front.closing.question, p.v.front.closing.means, wide, [p.v.front.closing.no.clone(), p.v.front.closing.yes.clone()], kind)
+        if card.icon > 0.0 { p.asked_picture(mut asked, card.icon) }
     }
     let layout = if asking {
         let c = p.v.front.closing.near
-        let tall = desk.scene.card_tall(card, means.len(), stacked)
+        let tall = desk.scene.asked_tall(card, asked)
         let panel = if notice { desk.scene.notice_place(card, w, tall) } else if quit { desk.scene.quit_place(card, w, h, tall) } else { desk.scene.ask_place(card, c, tall, w, p.above_dock()) }
         desk.scene.SearchLayout { panel, field: panel, list: panel, seen: 0, count: 0, radius: card.radius }
     } else {
@@ -714,7 +774,8 @@ fn Page.front_build(mut p: Page) needs { engine.ffi.Hb, engine.ffi.Ft, engine.ff
         let path: str = p.v.front.entries[p.v.front.first + i].icon.clone()
         icons.push(p.icons.get(path, engine.ffi.ICON_PX.to_f32()))
     }
-    p.v.front.parts = if asking { desk.scene.ask_parts(layout.panel, card, p.v.front.closing.question, means, [p.v.front.closing.no.clone(), p.v.front.closing.yes.clone()], kind, stacked) } else if p.v.front.naming != 0 { desk.scene.name_parts(layout) } else { desk.scene.search_parts(layout, p.v.front.entries, icons, p.v.front.first, p.v.front.chosen, p.v.front.note) }
+    let end = if asking || p.v.front.naming != 0 { desk.scene.FieldEnd {} } else { p.field_end() }
+    p.v.front.parts = if asking { desk.scene.ask_parts(layout.panel, card, asked, [p.v.front.closing.no.clone(), p.v.front.closing.yes.clone()], kind) } else if p.v.front.naming != 0 { desk.scene.name_parts(layout) } else { desk.scene.search_parts(layout, p.v.front.entries, icons, p.v.front.first, p.v.front.chosen, p.v.front.note, end) }
     let count = p.v.front.parts.len()
     if count != p.v.front.anim_parts {
         let now = p.v.front.anim.now
@@ -864,8 +925,11 @@ fn Page.over_quads(p: Page, mut quads: Vec<engine.ffi.FrontVertex>) -> engine.ff
     let (glass, covered) = kit.glass.panes(mut quads, numbers, w, h, cuts.view_of(), place.1, p.night)
     if covered is .Some(o) { under = clip_of(w, h, o) }
     for part in p.v.front.parts {
-        if part.kind != desk.scene.ROW || part.icon == 0 { continue }
-        let room = desk.scene.icon_rect(part.r)
+        let ends = part.kind == desk.scene.FIELD && part.name == "front.field"
+        let asks = part.name == "card.icon"
+        if !(part.kind == desk.scene.ROW || ends || asks) || part.icon == 0 { continue }
+        let set = p.look.chrome.search
+        let room = if asks { part.r } else if ends { desk.scene.end_rect(part.r, set.end_size, set.end_x - set.inset) } else { desk.scene.icon_rect(part.r) }
         picture_quad(mut quads, w, h, part.icon, scaled_by(engine.geom.rect(std.f32.round(room.x) + place.2, room.y + place.1, room.w, room.h), ax, ay, size))
         icons += 1
     }
