@@ -79,7 +79,7 @@ Options, for the window and offscreen: `--view desk|board`, `--set 1-4` (the loo
 (the console's four made-up columns, for pictures and checks that are held against them); as the Rust version had:
 `--tilt DEG`, `--look X,Y,ZOOM`, `--turn DEG`, `--hover ID`, `--press ID`, `--focus ID`; and `--where ID`.
 
-The settings have no panel yet; these try them (`src/cli.blood` lists them all), taken in the order written:
+The settings are shown in a window ("Settings pages"); from the command line these try them (`src/cli.blood` lists them all), taken in the order written:
 
 ```sh
 build/desk --find "softer shadow"                        # ids, best first
@@ -626,7 +626,7 @@ A look is a file. The program names none: the shelf is what the folders hold. Sh
 | `offered = no` | not on the shelf; it keeps its key and can be asked for by name |
 | `colours = NAME` | the colours file it takes, `looks/colours/NAME.toml` |
 | `accent = NAME` | the accent it starts with (one of the eight), until you choose one |
-| `settings = NAME` | the file of its settings pages (see "Settings pages"; not shown by the desk yet) |
+| `settings = NAME` | the file of its settings pages (see "Settings pages") |
 
 The first four looks of the shelf are on the keys 1 to 4. The first that is offered is the one the desk starts on
 and goes back to. A person's choice (accent, day or night, glass, wallpaper, dock size) wins over the look's.
@@ -752,10 +752,17 @@ the last good one stays.
 
 ## Settings pages
 
-**Not shown by the desk yet**: there is no settings window so far. The files are read, and `build/desk --pages`
-prints what they come to in the look in use (with `--preset NAME`, in another).
+**The window.** Open it from the search ("Settings"), from the right button's menu on empty ground, or with the
+action `settings [PAGE]` (`--do "settings desktop"`). It is a window of the desk's own (no app behind it): it is
+moved by its bar, stacked over and under others, has its key in the dock, is closed by its × or `Ctrl+W`, is gone to
+when opened again, and is not opened again at the next start. Switches, sliders, accent dots and lists change the
+desk at once; `Ctrl+Z` takes a change back, a whole drag as one. The wheel goes by whole rows. Not there yet:
+searching in it, moving about it by keys, "put back", Omarchy's own settings; a page's `tint` and `side_shade` are
+read and not drawn.
 
-A settings window shows the one table of settings (`--list`) as the look would have it: which pages there are, the
+`build/desk --pages` prints what the files come to in the look in use (with `--preset NAME`, in another).
+
+It shows the one table of settings (`--list`) as the look would have it: which pages there are, the
 boxes on them and the rows in a box. The look names a file above its first section, `settings = glass`; without the
 line it is `plain`. The files are `looks/settings/NAME.toml`, or your own in `$XDG_CONFIG_HOME/omaplane/settings/`,
 with the lines of a bar's file: `base = NAME` lays one over another, one of yours named as a shipped file needs none,
@@ -763,7 +770,7 @@ and they are taken up while the desk runs.
 
 | Section | Says |
 |---|---|
-| `[window]` | sizes in points, plain numbers: `wide tall side side_inset side_radius side_shade side_row side_pill side_sign side_gap search margin header box_radius box_shade box_gap row row_more row_gap line_inset size size_small size_title mark` (`../looks/settings/plain.toml` says what each is) |
+| `[window]` | sizes in points, plain numbers (`box_shade` over 0: the column and boxes are thin flat plates, 0: thicker ones with the look's edge): `wide tall side side_inset side_radius side_shade side_row side_pill side_sign side_gap search margin header box_radius box_shade box_gap row row_more row_gap line_inset size size_small size_title mark` (`../looks/settings/plain.toml` says what each is) |
 | `[signs]` | `name = x y x y ... \| x y ...`: lines in a box of 32 |
 | `[page.NAME]` | `title`, `sign`, `tint = "#rrggbb"`, `words` (more for the search), `group` (the column goes by it, with a gap between two) |
 | `[NAME.BOX]` | a box on that page: `title`, `note`, and every other line a row |

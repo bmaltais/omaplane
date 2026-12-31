@@ -1,0 +1,323 @@
+/// The settings window: a slab of the desk's own, with no app and no window behind it (`Phase.Own`), showing the
+/// pages of the look's file (settings_page.blood) as parts on its top. It is moved, stacked, closed and gone to
+/// as any window; what it sets goes through the actions, so undo, saving and the look are as from anywhere else.
+namespace desk.app
+
+pub const SETTINGS_APP: str = "omaplane.settings"
+const SETTINGS_TITLE: str = "Settings"
+/// How thick the plates under the column and the boxes are beyond the depth of a groove, px: in a look that fills
+/// its boxes flat (`box_shade`), and in one that makes them of its own material. A groove's floor is to lie above
+/// the window's top, which is not cut.
+const FLAT_BED: f32 = 0.4
+const SOLID_BED: f32 = 1.5
+
+/// What the window shows, one for all views. `slide`: the setting whose slider is held. `list`: the row whose
+/// menu is to be opened, at the pointer, once the press is over (the menu needs the lettering).
+struct SettingsWin {
+    id: u32 = 0
+    page: str = ""
+    scroll: u64 = 0
+    slide: str = ""
+    list: str = ""
+    /// What its controls stand out of its top by, in the look in use.
+    rise: f32 = 0.0
+}
+
+/// Whether `id` is the settings window.
+fn Plane.is_settings(pl: Plane, id: u32) -> bool { id != 0 && pl.settings_win.id == id && pl.slab_index(id) is .Some(_) }
+
+/// The pages as they are to be shown now.
+fn Page.settings_shown(p: Page) -> (kit.pages.Pages, Vec<desk.settings_page.ShownPage>) {
+    // what is wrong in a file is said by `desk --pages`; here it would be said at every step of a slider
+    let said: Vec<str> = []
+    let pages = desk.settings_page.pages(p.settings, mut said)
+    let shown = desk.settings_page.shown(pages, p.settings, mut said)
+    (pages, shown)
+}
+
+fn page_at(shown: [desk.settings_page.ShownPage], name: str) -> u64 {
+    for i in 0..shown.len() { if shown[i].name == name { return i } }
+    0
+}
+
+/// Opens the window on `page` ("": as it was), or goes to the one there is.
+fn Page.open_settings(mut p: Page, page: str) -> desk.act.Answer needs { std.sys.Fs, host.wire.Wire, host.wire.Server } {
+    let (pages, shown) = p.settings_shown()
+    if !page.is_empty() {
+        if !shown.any({ s => s.name == page }) { return desk.act.no("there is no settings page called '$page'") }
+        p.plane.settings_win.page = page.clone()
+        p.plane.settings_win.scroll = 0
+    }
+    if !p.plane.is_settings(p.plane.settings_win.id) {
+        let k = p.plane.add_slab(0u32, pages.sizes.wide.to_i64(), pages.sizes.tall.to_i64(), p.middle(), p.aspect())
+        p.plane.slabs[k].phase = .Own
+        p.plane.slabs[k].app_id = SETTINGS_APP
+        p.plane.slabs[k].title = SETTINGS_TITLE
+        p.plane.slabs[k].name = SETTINGS_TITLE
+        p.plane.settings_win.id = p.plane.slabs[k].id
+        p.plane.card_slabs()
+        p.plane.settings_win.rise = controls_rise(p.look)
+        p.plane.stud_bars(desk.scene.key_rise(p.look), p.look.chrome)
+        p.slabs_moved()
+    }
+    p.v.parts_old = true
+    let _ = p.go_to(p.plane.settings_win.id)
+    p.answer(p.plane.settings_win.id)
+}
+
+/// The window's parts, appended to the page's: `at` is the window's corner on the plane. Beds come before what
+/// lies in them, as each makes the face the next ones name (`desk.scene.ON_WINDOW`).
+fn Page.settings_parts(mut p: Page, at: [f32; 2]) {
+    let (pages, shown) = p.settings_shown()
+    if shown.is_empty() { return }
+    let z = pages.sizes
+    let n = page_at(shown, p.plane.settings_win.page)
+    p.plane.settings_win.page = shown[n].name.clone()
+    let laid = desk.settings_page.layout(z, shown, n, (p.look.parts.switch_w, p.look.parts.switch_h))
+    let made: Vec<desk.scene.Part> = []
+    let flat = z.box_shade > 0.0
+    let thick = groove_depth(p.look) + if flat { FLAT_BED } else { SOLID_BED }
+    let edge: f32 = if flat { 0.0 } else { std.f32.min(p.look.panel.edge, SOLID_BED) }
+    let top = desk.scene.ON_WINDOW
+    // by night the raised face is dark, and a knob under a coloured track is to stay light, as the Mac's does
+    let light = p.night && p.look.parts.accent_switch < 0.5
+    let beds: u32 = 0
+
+    // the column
+    if laid.side.w > 0.0 {
+        beds += 1
+        made.push(bed("set:side", moved(laid.side, at, 0.0), top, thick, edge, z.side_radius))
+        for i in 0..laid.items.len() {
+            let item = laid.items[i]
+            let page = shown[i].clone()
+            let part = piece(desk.scene.SET_PAGE, "set:page:${page.name}", moved(item.rect, at, 0.0), top + beds, page.title)
+            part.at = [at[0] + item.words.x, 0.0]
+            part.bar = moved(item.sign, at, 0.0)
+            part.extra = z.side_pill
+            part.size = z.size
+            part.fixed = if i == n { 1.0 } else { 0.0 }
+            part.rank = 0
+            if pages.sign(page.sign) is .Some(sign) { part.sign = strokes_of(sign) }
+            made.push(move part)
+        }
+    }
+
+    // the page, scrolled by whole rows
+    let title = words("set:title", moved(laid.title, at, 0.0), top, shown[n].title, z.size_title, engine.palette.INK)
+    title.weight = 700
+    made.push(move title)
+    let from = laid.title.y + laid.title.h
+    let rows: Vec<engine.geom.Rect> = []
+    for b in laid.boxes { for r in b.rows { rows.push(r.rect) } }
+    // no further than shows the last row
+    let most: u64 = 0
+    while !rows.is_empty() && most + 1 < rows.len() && rows[rows.len() - 1].y + rows[rows.len() - 1].h - (rows[most].y - rows[0].y) > z.tall { most += 1 }
+    p.plane.settings_win.scroll = std.num.min(p.plane.settings_win.scroll, most)
+    let skip = p.plane.settings_win.scroll
+    let up: f32 = if skip > 0 { rows[skip].y - from } else { 0.0 }
+
+    let view: (f32, f32) = (from + up, z.tall + up)
+    for k in 0..laid.boxes.len() {
+        let b = laid.boxes[k].clone()
+        let box_of = shown[n].boxes[k].clone()
+        if b.header.h > 0.0 && wholly_in(b.header, view) {
+            let head = words("set:head:$k", moved(engine.geom.rect(b.header.x + z.line_inset, b.header.y + b.header.h - z.row_more - 4.0, b.header.w - 2.0 * z.line_inset, z.row_more), at, up), top, box_of.title, z.size, engine.palette.INK)
+            head.weight = 700
+            made.push(move head)
+        }
+        let first: Option<engine.geom.Rect> = .None
+        let last = b.rect
+        for r in b.rows {
+            if !wholly_in(r.rect, view) { continue }
+            if first is .None { first = .Some(r.rect) }
+            last = r.rect
+        }
+        let .Some(start) = first else { continue }
+        beds += 1
+        let face = top + beds
+        made.push(bed("set:box:$k", moved(engine.geom.rect(b.rect.x, start.y, b.rect.w, last.y + last.h - start.y), at, up), top, thick, edge, z.box_radius))
+        for i in 0..b.rows.len() {
+            let r = b.rows[i].clone()
+            if !wholly_in(r.rect, view) { continue }
+            let row = box_of.rows[i].clone()
+            if r.rect.y > start.y {
+                made.push(piece(desk.scene.SET_HAIR, "set:line:${row.id}", moved(engine.geom.rect(r.rect.x + z.line_inset, r.rect.y, r.rect.w - 2.0 * z.line_inset, 1.0), at, up), face, ""))
+            }
+            let label = words("set:label:${row.id}", moved(r.label, at, up), face, row.label, z.size, engine.palette.INK)
+            made.push(move label)
+            if z.mark > 0.0 && row.changed {
+                let dot = piece(desk.scene.SET_DOT, "set:mark:${row.id}", moved(engine.geom.rect(r.rect.x + 3.0, r.label.y + (r.label.h - z.mark) * 0.5, z.mark, z.mark), at, up), face, "")
+                dot.colour = engine.palette.ACCENT_TEXT
+                made.push(move dot)
+            }
+            let control = moved(r.control, at, up)
+            if row.way == .Switch {
+                let sw = desk.scene.part(desk.scene.SWITCH, "set:${row.id}", control, face)
+                sw.fixed = row.value
+                if light { sw.colour = engine.palette.INK }
+                made.push(move sw)
+            } else if row.way == .Slider {
+                let sl = desk.scene.part(desk.scene.SLIDER, "set:${row.id}", control, face)
+                if light { sl.colour = engine.palette.INK }
+                sl.fixed = if row.to > row.from { (row.value - row.from) / (row.to - row.from) * 100.0 } else { 0.0 }
+                made.push(move sl)
+                for e in 0..r.ends.len() {
+                    let end = words("set:end:${row.id}:$e", moved(r.ends[e], at, up), face, row.ends[e], z.size_small, engine.palette.MUTE)
+                    end.at = [0.0, if e == 0 { 0.0 } else { 2.0 }]
+                    made.push(move end)
+                }
+            } else if row.way == .Dots {
+                for c in 0..r.choices.len() {
+                    let dot = piece(desk.scene.SET_DOT, "set:${row.id}=$c", moved(r.choices[c], at, up), face, "")
+                    // past the look's own places is a colour of the person's, which the one in use paints
+                    dot.colour = if c.to_u32() < kit.colour.ACCENTS { engine.palette.ACCENT_DOT + c.to_u32() } else { engine.palette.FILL }
+                    dot.fixed = if c.to_f32() == row.value { 1.0 } else { 0.0 }
+                    dot.rank = 0
+                    made.push(move dot)
+                }
+            } else if row.way == .Status {
+                let said = words("set:status:${row.id}", control, face, row.says, z.size, engine.palette.MUTE)
+                said.at = [0.0, 2.0]
+                made.push(move said)
+            } else {
+                let name: str = if row.way == .Link { "set:link:${row.id}" } else { "set:${row.id}" }
+                let list = piece(desk.scene.SET_LIST, name, control, face, if row.way == .Link { "" } else { row.says })
+                list.size = z.size
+                list.rank = 0
+                made.push(move list)
+            }
+        }
+        if b.note.h > 0.0 && wholly_in(b.note, view) { made.push(words("set:note:$k", moved(b.note, at, up), top, box_of.note, z.size_small, engine.palette.MUTE)) }
+    }
+    let id = p.plane.settings_win.id
+    for part in mut made {
+        // the window they stand on
+        part.role = id
+        p.v.parts.push(part.clone())
+    }
+}
+
+/// Whether `r` lies wholly between the two heights: what does not is not shown, so nothing is cut.
+fn wholly_in(r: engine.geom.Rect, view: (f32, f32)) -> bool { r.y >= view.0 - 0.5 && r.y + r.h <= view.1 }
+
+/// `r`, from the window's corner, as it lies on the plane, `up` px higher.
+fn moved(r: engine.geom.Rect, at: [f32; 2], up: f32) -> engine.geom.Rect { engine.geom.rect(at[0] + r.x, at[1] + r.y - up, r.w, r.h) }
+
+fn piece(item: u32, name: str, r: engine.geom.Rect, face: u32, text: str) -> desk.scene.Part {
+    let part = desk.scene.part(desk.scene.SETTING, name, r, face)
+    part.item = item
+    part.text = text.clone()
+    part
+}
+
+fn words(name: str, r: engine.geom.Rect, face: u32, text: str, size: f32, colour: u32) -> desk.scene.Part {
+    let part = piece(desk.scene.SET_WORDS, name, r, face, text)
+    part.size = size
+    part.colour = colour
+    part
+}
+
+fn bed(name: str, r: engine.geom.Rect, face: u32, thick: f32, edge: f32, corner: f32) -> desk.scene.Part {
+    let part = piece(desk.scene.SET_BED, name, r, face, "")
+    part.fixed = thick
+    part.bar = engine.geom.rect(edge, 0.0, 0.0, 0.0)
+    part.extra = corner
+    part
+}
+
+/// A sign's lines as the strokes a part carries.
+fn strokes_of(sign: kit.pages.Sign) -> Vec<thing.kind.Stroke> {
+    let out: Vec<thing.kind.Stroke> = []
+    for line in sign.strokes {
+        for i in 1..line.len() {
+            let at: [u8; 4] = [quarter(line[i - 1].0), quarter(line[i - 1].1), quarter(line[i].0), quarter(line[i].1)]
+            out.push(thing.kind.Stroke { line: true, at })
+        }
+    }
+    out
+}
+
+fn quarter(v: f32) -> u8 { std.f32.round(v * desk.scene.QUARTERS).to_u32().to_u8() }
+
+/// The row of setting `id` as shown now.
+fn Page.settings_row(p: Page, id: str) -> Option<desk.settings_page.ShownRow> {
+    let (_, shown) = p.settings_shown()
+    for page in shown { for b in page.boxes { for r in b.rows { if r.id == id { return .Some(r.clone()) } } } }
+    .None
+}
+
+/// A left press at `x y` on the window: what it is on does its work.
+fn Page.settings_press(mut p: Page, x: f32, y: f32) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    let hit = p.hit(x, y)
+    let name: str = p.name_of(hit)
+    if !name.starts_with("set:") { return }
+    let what: str = name[4..name.len()].clone()
+    for prefix in ["page:", "link:page."] {
+        if what.starts_with(prefix) {
+            p.plane.settings_win.page = what[prefix.len()..what.len()].clone()
+            p.plane.settings_win.scroll = 0
+            p.v.parts_old = true
+            return
+        }
+    }
+    let kind = p.v.parts[hit.to_u64() - 1].kind
+    if kind == desk.scene.SWITCH {
+        let on = p.v.parts[hit.to_u64() - 1].fixed != 0.0
+        p.do_(desk.act.call("setting.set").word("id", what).num("value", if on { 0.0 } else { 1.0 }))
+    } else if kind == desk.scene.SLIDER {
+        p.plane.settings_win.slide = what
+        p.settings_slide(x, y)
+    } else if kind == desk.scene.SETTING && p.v.parts[hit.to_u64() - 1].item == desk.scene.SET_DOT {
+        let parts = std.text.split(what, "=")
+        if parts.len() != 2 { return }
+        let to = std.num.parse_f32(parts[1]) catch { std.Malformed { .. } => { return } }
+        p.do_(desk.act.call("setting.set").word("id", parts[0]).num("value", to))
+    } else if kind == desk.scene.SETTING && p.v.parts[hit.to_u64() - 1].item == desk.scene.SET_LIST {
+        p.plane.settings_win.list = what
+    }
+}
+
+/// The held slider follows the pointer.
+fn Page.settings_slide(mut p: Page, x: f32, y: f32) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    let id: str = p.plane.settings_win.slide.clone()
+    let at = p.id_of("set:$id")
+    if at == 0 { return }
+    let .Some(share) = p.along(at, x, y, 0.0) else { return }
+    let .Some(row) = p.settings_row(id) else { return }
+    let to = row.from + share * (row.to - row.from)
+    let .Some(i) = p.settings.table.find(id) else { return }
+    if p.settings.table.rows[i].snap(to) != row.value { p.do_(desk.act.call("setting.set").word("id", id).num("value", to)) }
+}
+
+/// The menu of the list that was pressed, its current value ticked.
+fn Page.settings_list(mut p: Page) needs { host.wire.Wire, host.wire.Server, engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+    let id: str = std.mem.take(mut p.plane.settings_win.list)
+    if id.is_empty() { return }
+    let .Some(row) = p.settings_row(id) else { return }
+    let rows: Vec<desk.scene.MenuRow> = []
+    for k in 0..row.choices.len() {
+        let call = if id == desk.settings_page.LOOK { desk.act.call("look").word("which", row.choices[k]) } else { desk.act.call("setting.set").word("id", id).num("value", k.to_f32()) }
+        let r = desk.scene.row(0, row.choices[k], move call)
+        r.mark = k.to_f32() == row.value
+        rows.push(move r)
+    }
+    p.menu_show("settings", row.label, move rows, p.v.at[0], p.v.at[1])
+}
+
+/// The wheel over the window: a row a notch.
+fn Page.settings_wheel(mut p: Page, down: f32) {
+    p.v.wheel_part += down
+    let steps = std.f32.trunc(p.v.wheel_part)
+    p.v.wheel_part -= steps
+    if steps == 0.0 { return }
+    let at = p.plane.settings_win.scroll.to_f32() + steps
+    // the far end is held where the rows are laid out (`settings_parts`)
+    p.plane.settings_win.scroll = std.f32.max(at, 0.0).to_u64()
+    p.v.parts_old = true
+}
+
+/// What the window's controls stand out of its top by, px: what lies over the window rests on that.
+pub fn controls_rise(look: kit.look.Look) -> f32 { groove_depth(look) + SOLID_BED + std.f32.max(std.f32.max(look.parts.thumb.rest, look.parts.knob.rest), 0.0) }
+
+/// How far a switch's or slider's groove goes into what it is in, px.
+fn groove_depth(look: kit.look.Look) -> f32 { std.f32.max(-look.parts.well_floor, 0.0) }
