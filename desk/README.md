@@ -1029,7 +1029,8 @@ as the chosen look has it). With several screens it is on one, and the look chan
 
 **The pictures** are made by `tools/look-pictures.sh OUT`: each look that names one, in a hidden session with the
 same made-up windows, files and icons, 640x400, under 100 KB. Look at them, then copy them to `../looks/pictures`.
-The card shows them at 336x210.
+The card shows them at 336x210. With `LOOK_PART=scenes LOOK_OUTPUT=1600x900` it makes the main README's larger ones
+(`../docs/looks`).
 
 ## Switches
 
