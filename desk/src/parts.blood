@@ -221,6 +221,9 @@ pub fn Scene.build_part(mut sc: Scene, look: kit.look.Look, p: Part, id: u32, m:
         let radius = std.f32.min(look.track, tall * 0.5)
         let inside = sc.dent(look, face, r, radius, look.parts.well_floor, look.parts.well_lip, 0.0, true, engine.palette.WELL)
         a = anchor(inside, r, radius)
+    } else if kind == FIELD && p.item == 1 {
+        a = anchor(face, p.r, 0.0)
+        if live { sc.hot(id, engine.lists.On { sheet: face.sheet, z: face.z, obj: 0 }, p.r, false, p.rank) }
     } else if kind == FIELD {
         let inside = sc.dent(look, face, p.r, look.parts.field, look.parts.well_floor, look.parts.well_lip, 0.0, true, engine.palette.WELL)
         a = anchor(inside, p.r, look.parts.field)
@@ -311,23 +314,25 @@ pub fn Scene.build_part(mut sc: Scene, look: kit.look.Look, p: Part, id: u32, m:
 /// The board's panel (item 0) or a floating thing over it (1 tooltip, 2 menu, 3 dialog).
 fn Scene.plate(mut sc: Scene, look: kit.look.Look, p: Part, id: u32, under: engine.scene.Face) -> Anchor {
     let mark = sc.mark()
+    // a slab may say its own corner (`extra`): the search, a notice, a dialog
+    let corner = if p.extra > 0.0 { p.extra } else if p.item == 0 { look.parts.panel_radius } else { look.parts.floating_radius }
     let top = if p.item == 0 {
-        sc.card.slab(under, p.r, look.parts.panel_radius, 0.0, -under.z, look.panel.edge, engine.palette.RAISED, look.made.panel)
+        sc.card.slab(under, p.r, corner, 0.0, -under.z, look.panel.edge, engine.palette.RAISED, look.made.panel)
     } else {
         let lift = if p.item == 1 { look.parts.tooltip } else if p.item == 2 { look.parts.menu } else { look.parts.dialog }
         // at least a hair above the panel, so that it hides what is written under it
-        sc.card.slab(under, p.r, look.parts.floating_radius, std.f32.max(lift, 0.3), std.f32.max(look.parts.thickness, 0.05), look.parts.floating_edge, engine.palette.RAISED, look.made.floating)
+        sc.card.slab(under, p.r, corner, std.f32.max(lift, 0.3), std.f32.max(look.parts.thickness, 0.05), look.parts.floating_edge, engine.palette.RAISED, look.made.floating)
     }
     if sc.glass && p.other != "solid" {
         sc.unmesh(mark)
-        let radius = if p.item == 0 { look.parts.panel_radius } else { look.parts.floating_radius }
+        let radius = corner
         // what lies on the ground is the page's pane, what lies on a pane is a fill
         if p.face == 0 { sc.panes.push(.Plate(p.r, radius)) } else { sc.fills.push(Fill { on: top.on(), r: p.r, radius: std.f32.min(radius, p.r.half_least()), token: engine.palette.TINT }) }
     }
     sc.faces.push(top)
     let below: f32 = if p.item == 0 { 0.01 } else { 0.0 }
     sc.hot(id, engine.lists.On { sheet: top.sheet, z: top.z - below, obj: 0 }, p.r, false, p.rank)
-    anchor(top, p.r, if p.item == 0 { look.parts.panel_radius } else { look.parts.floating_radius })
+    anchor(top, p.r, corner)
 }
 
 /// The tint under the pointer, so that pointed is not shown by depth alone. At low depth a press, which is
@@ -486,10 +491,58 @@ fn cut_to(mut ty: engine.text.Type, text: str, size: f32, weight: u32, room: f32
     ""
 }
 
+/// `text` in lines of at most `room` px, broken between words; a word of its own that is wider is left to be
+/// cut where it is drawn.
+fn wrapped(mut ty: engine.text.Type, text: str, size: f32, weight: u32, room: f32) -> Vec<str> needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+    let out: Vec<str> = []
+    let line: str = ""
+    for word in std.text.split(text, " ") {
+        let longer: str = if line.is_empty() { word.clone() } else { "$line $word" }
+        if !line.is_empty() && ty.run(ty.style(weight, false), longer).width * size > room {
+            out.push(line)
+            line = word.clone()
+        } else {
+            line = longer
+        }
+    }
+    if !line.is_empty() { out.push(line) }
+    out
+}
+
 /// The letter a result without an icon shows: its first, a small Latin one made large.
 fn initial(text: str) -> str {
     for c in text.chars() { return character(if c >= 97 && c <= 122 { c - 32 } else { c }) }
     ""
+}
+
+/// A line across a pane: on glass a share of the ink, twice the fill's, since a colour of its own is lost on what
+/// shows through.
+fn Scene.hairline(mut sc: Scene, on: engine.lists.On, r: engine.geom.Rect) {
+    if !sc.glass {
+        sc.card.rect(on, r, 0.0, engine.palette.OUTLINE)
+        return
+    }
+    sc.card.rect(on, r, 0.0, engine.palette.TINT)
+    sc.card.rect(on, r, 0.0, engine.palette.TINT)
+}
+
+/// A card's words as the look sets them: in lines where it gives the card a width, and whether its keys, which
+/// share that width, have to lie one over the other for their words.
+pub fn card_words(mut ty: engine.text.Type, c: kit.look.Card, said: str, wide: f32, keys: [str; 2], kind: CardKind) -> (Vec<str>, bool) needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+    let means: Vec<str> = []
+    if c.width > 0.0 {
+        means = wrapped(mut ty, said, c.text, 400, wide - 2.0 * c.inset)
+    } else if !said.is_empty() {
+        means.push(said.clone())
+    }
+    let stacked = false
+    if c.share {
+        let room = card_key(c, wide, kind) - 16.0
+        for says in keys {
+            if ty.run(ty.style(700, false), says).width * 13.0 > room { stacked = true }
+        }
+    }
+    (means, stacked)
 }
 
 /// The room of a result's icon.
@@ -503,8 +556,18 @@ pub fn icon_rect(row: engine.geom.Rect) -> engine.geom.Rect {
 fn Scene.paint_result(mut sc: Scene, mut ty: engine.text.Type, look: kit.look.Look, p: Part, a: Anchor, st: u32, on: bool, face: engine.scene.Face) needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
     let r = p.r
     sc.flat(look.parts.row, a, r, face.token)
-    if on || st == engine.anim.POINTED { sc.card.rect(a.top, r, a.radius, engine.palette.TINT) }
-    if on { sc.card.rect(a.top, engine.geom.rect(r.x + 3.0, r.y + 10.0, 3.0, r.h - 20.0), 1.5, engine.palette.ACCENT_TEXT) }
+    let set = look.chrome.search
+    // a pill of the accent, with the words that read on it
+    let filled = on && set.pill > 1.5
+    let round = if set.row_radius > 0.0 { set.row_radius } else { a.radius }
+    if filled {
+        sc.card.rect(a.top, r, round, on_accent().0)
+    } else {
+        if on || st == engine.anim.POINTED { sc.card.rect(a.top, r, round, engine.palette.TINT) }
+        if on && set.pill > 0.5 { sc.card.rect(a.top, r, round, engine.palette.TINT) }
+        if on && set.pill < 0.5 { sc.card.rect(a.top, engine.geom.rect(r.x + 3.0, r.y + 10.0, 3.0, r.h - 20.0), 1.5, engine.palette.ACCENT_TEXT) }
+    }
+    let soft: u32 = if filled { on_accent().1 } else { engine.palette.MUTE }
     let room = icon_rect(r)
     if p.icon == 0 {
         sc.card.rect(a.top, room, 8.0, engine.palette.FILL)
@@ -512,24 +575,26 @@ fn Scene.paint_result(mut sc: Scene, mut ty: engine.text.Type, look: kit.look.Lo
             let _ = sc.card.label(mut ty, a.top, initial(p.text), 16.0, 700, false, room.cx(), room.cy(), engine.palette.ON_FILL)
         }
     }
-    let left = room.x + room.w + 12.0
+    let left = r.x + set.words
     let right = r.x + r.w - 10.0
     if !p.hint.is_empty() {
         let style = ty.style(500, false)
         let wide = std.f32.round(ty.run(style, p.hint).width * 12.0) + 14.0
         let cap = engine.geom.rect(right - wide, std.f32.floor(r.cy() - 10.0), wide, 20.0)
-        sc.card.ring(a.top, cap, 5.0, 1.0, engine.palette.OUTLINE)
-        let _ = sc.card.label(mut ty, a.top, p.hint, 12.0, 500, false, cap.cx(), cap.cy(), engine.palette.MUTE)
+        sc.card.ring(a.top, cap, 5.0, 1.0, if filled { soft } else { engine.palette.OUTLINE })
+        let _ = sc.card.label(mut ty, a.top, p.hint, 12.0, 500, false, cap.cx(), cap.cy(), soft)
         right = cap.x - 10.0
     }
-    let name_weight: u32 = if on { 700 } else { 500 }
+    // a pill tells which row is chosen: its words keep their weight and ink
+    let name_weight: u32 = if set.pill > 0.5 { 400 } else if on { 700 } else { 500 }
+    let ink: u32 = if filled { on_accent().1 } else if on && set.pill < 0.5 { engine.palette.ACCENT_TEXT } else { engine.palette.INK }
     let y = std.f32.floor(r.cy())
     let single = p.other.is_empty()
-    let name = cut_to(mut ty, p.text, 14.0, name_weight, right - left)
-    let _ = sc.card.text(mut ty, a.top, name, 14.0, name_weight, left, if single { y + 5.0 } else { y - 3.0 }, if on { engine.palette.ACCENT_TEXT } else { engine.palette.INK })
+    let name = cut_to(mut ty, p.text, set.name, name_weight, right - left)
+    let _ = sc.card.text(mut ty, a.top, name, set.name, name_weight, left, if single { y + 5.0 } else { y - 3.0 }, ink)
     if !single {
-        let second = cut_to(mut ty, p.other, 12.0, 400, right - left)
-        let _ = sc.card.text(mut ty, a.top, second, 12.0, 400, left, y + 14.0, engine.palette.MUTE)
+        let second = cut_to(mut ty, p.other, set.second, 400, right - left)
+        let _ = sc.card.text(mut ty, a.top, second, set.second, 400, left, y + set.second + 2.0, soft)
     }
 }
 
@@ -689,8 +754,8 @@ pub fn Scene.paint_part(mut sc: Scene, mut ty: engine.text.Type, look: kit.look.
 /// Part `id`'s focus ring. The rings are painted after all the parts, over what a neighbour paints flat.
 pub fn Scene.paint_ring(mut sc: Scene, look: kit.look.Look, p: Part, id: u32, m: Model, s: Seat) {
     let kind = p.kind
-    // what is an object of the plane is marked by its outline (outline.blood)
-    if kind == APP || kind == CONSOLE { return }
+    // what is an object of the plane is marked by its outline (outline.blood), and a bare field by its caret
+    if kind == APP || kind == CONSOLE || (kind == FIELD && p.item == 1) { return }
     let a = sc.anchors[id.to_u64() - 1]
     let on = p.on(p.value(m))
     // the focused column is a held sample; the one real ring is on the live part that has the focus

@@ -668,8 +668,8 @@ file again and the desk shows it at once. A broken file is said with its line, a
   `colours/NAME.toml` goes over both. Words stay readable whatever is written: ink, muted words, news and accents
   are held to 4.5 to 1 on their grounds (controls that are off to 2), mended where they fail, and that is said.
 - **See-through panes:** `[see-through]` says which panes of the HUD are glass, one line a kind: `tabs`, `dock`,
-  `search`, `menus`, `notices`, `map`, `models` (the AI models tab), `rows` (rows of keys and apps' panes; not
-  said: as `dock`). `dock = 1` is the glass of `glass-pane`,
+  `search`, `menus`, `notices`, `dialogs` (the desk's own questions; not said: as `notices`), `map`, `models` (the
+  AI models tab), `rows` (rows of keys and apps' panes; not said: as `dock`). `dock = 1` is the glass of `glass-pane`,
   `dock = glass-clear` that of `materials/glass-clear.toml`, `dock = 0` solid (also over a base that says glass).
   For the AI models tab the setting "Glass AI models tab" (As the look, Off, On) wins. See "Materials" for the
   glass files. Glass is the shipped look that states it.
@@ -828,7 +828,53 @@ they are a look's alone. Colours are `"#rrggbb"`.
 | `line_day`, `line_night` | none | a hairline under the bar, in place of the accent's line of the window in use; said with `line_day` |
 | `[menu_row] fill` | 0 | 1: the chosen or pointed row is filled with the accent, its words in white or ink, whichever reads |
 | `height`, `inset`, `radius` | 28, 6, 7 | a list's row: how high, how far in from the menu's sides, its corner |
-| `weight`, `keys`, `title` | 500, 1, 1 | how heavy a list's words are; 0: a shortcut without a key round it; 0: a list without its title |
+| `weight`, `keys`, `title` | 500, 1, 1 | how heavy a list's words are; 0: a shortcut without a key round it, in the muted ink; 0: a list without its title |
+| `words`, `gap` | 26, 9 | where a list's words start, in from its row (a list with a tick keeps 26 for it), and the room between two groups |
+| `menu_radius` | 0 | a list's own corner; 0: the panel's, up to 14 |
+| `line_inset`, `at_once` | 10, 0 | how far in from the sides the line between two groups ends; 1: a menu is there at once, without rising, and only fades as it goes |
+| `open_lit` | 1 | 0: a list the pointer opens has no row lit until the pointer is on one, and none again off the rows; a key still lights the first |
+
+On a pane of glass the line between two groups is a share of the ink (twice `day_fill` or `night_fill`), not a
+colour.
+
+**The console as a pane.** `[console] frost_day` and `frost_night` (0, at most 0.5): how much of the wallpaper
+behind the console shows in its two panels and sides, far out of focus; its controls stay as they are, and its
+words are held against what comes of it. With no wallpaper it is solid. It shows the wallpaper only, not windows
+under it.
+
+**The search, notices and dialogs.** `[search]`, `[notices]` and `[dialogs]` set them out; px unless said.
+
+| `[search]` | default | |
+| --- | --- | --- |
+| `top` | 0.14 | where its top is, a share of the window's height above the dock |
+| `field`, `text` | 44, 15 | the field's height and the size of its words |
+| `plain` | 0 | 1: the field is words on the pane over a hairline, reaching the pane's top, not a hollow |
+| `radius` | 0 | the pane's corner; 0: the panel's |
+| `inset` | 14 | between the pane's sides and the rows |
+| `pitch` | 48 | a row, with what is between it and the next (2) |
+| `words`, `name`, `second` | 54, 14, 12 | where a row's name starts in from the row's left (the icon is 32 at 10), its size and the second line's |
+| `pill` | 0 | the chosen row: 0 washed, with a bar and its name in the accent; 1 a washed pill; 2 a pill of the accent |
+| `row_radius` | 0 | the chosen row's corner; 0: as the look's rows |
+| `keys` | 1 | 0: no line of keys under the rows (a note and "Nothing found" still show) |
+
+A card is a title, its words and two keys: `[notices]` what omaplane tells by itself, `[dialogs]` what it asks
+(closing an object, quitting).
+
+| in both | default | |
+| --- | --- | --- |
+| `width` | 0 | 0: notices 420, the question at an object 340, before a quit 400. A look that states one has the words broken into lines |
+| `radius` | 0 | the corner; 0: the floating things' |
+| `inset`, `title`, `title_y`, `text`, `text_y` | 22, 17, 36, 13, 62 | the words' distance from the sides, the title's size and baseline from the top, the words' size and first baseline |
+| `line` | 0 | from one line of those words to the next; 0: by their size |
+| `muted` | 1 | 0: the words under the title in ink |
+| `space`, `key_high`, `bottom` | 24, 32, 20 | above the keys, their height, under them |
+| `key_wide`, `key_gap`, `side` | 0, 16, 24 | a key's width (0: 82, 110 on a wider card, 154 before a quit), between the two, and from the card's sides |
+| `share` | 0 | 1: the two keys share the width, and lie one over the other where their words need it |
+
+| `[notices]` alone | default | |
+| --- | --- | --- |
+| `top`, `right` | 24, 0 | from the window's top, and from its right edge (0: in the middle) |
+| `slide` | 0 | 1: it comes from the right edge and goes there, in the look's time for a change; 0: it rises into place |
 
 **A window's own shadow.** `[window_shadow]` gives windows a drawn shadow in place of what the sun and the sky
 would do: a box the shape of the window, moved down and blurred, that darkens the colour of what is lower (the

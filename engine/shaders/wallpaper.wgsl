@@ -27,3 +27,21 @@ fn wallpaper_at(plain: vec3f, p: vec3f, s: u32) -> vec3f {
     }
     return c;
 }
+
+// What a pane shows of the ground at place p of sheet s: the wallpaper, a picture's far out of focus (as many
+// taps on a spiral as hide its grain at the small share a pane lets through), a wash as it is.
+fn frosted_at(plain: vec3f, p: vec3f, s: u32) -> vec3f {
+    if g.wall.x < 1.5 { return wallpaper_at(plain, p, s); }
+    let at = surfs[s].m * vec4f(p, 1.0);
+    let q = (vec2f(0.5, -0.5) * (at.xy / at.w) + 0.5) * g.viewport.xy;
+    let size = vec2f(textureDimensions(wall_picture));
+    let fit = max(g.viewport.x / size.x, g.viewport.y / size.y);
+    var c = vec3f(0.0);
+    for (var i = 0u; i < 48u; i++) {
+        let far = 120.0 * sqrt((f32(i) + 0.5) / 48.0);
+        let turn = f32(i) * 2.39996;
+        let tap = textureSampleLevel(wall_picture, shade_lin, (q + far * vec2f(cos(turn), sin(turn)) - 0.5 * g.viewport.xy) / (size * fit) + 0.5, 0.0);
+        c += mix(plain, tap.rgb, tap.a);
+    }
+    return c / 48.0;
+}

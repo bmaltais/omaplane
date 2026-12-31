@@ -213,6 +213,8 @@ struct V {
     // the ground (object 0, the canvas's colour) with a wallpaper
     pictured = g.wall.x > 0.5 && f.tag.x == 0u && (f.tag.y & 63u) == 9u;
     if pictured { albedo = wallpaper_at(albedo, p, s); }
+    // a pane lets a share of it through; words on it are held against what comes of that
+    if (f.tag.y & 128u) != 0u && g.wall.x > 0.5 && g.wall.z > 0.0 { albedo = mix(albedo, frosted_at(albedo, p, s), g.wall.z); }
     var n = normalize(f.n);
     if !pictured {
         // gradients of the face itself: what glass bends is not what the picture is filtered by
