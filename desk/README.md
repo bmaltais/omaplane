@@ -222,12 +222,35 @@ The setting "Icons on the desktop" (`/`, then "icons"; or `--change app.desktop_
   the folders of installed apps. Until then it is an ordinary file: its own file name, a text file's picture, opened
   by the default program and its `Exec` never run. Asked again when it is started, not only when listed. A trusted one
   runs what its `Exec` says, under whatever name and icon it gives itself.
-- The right button has Open and, where there is `xdg-open`, Show in files. Nothing is deleted, renamed or moved.
-- A drag puts icons elsewhere on the grid. The places are kept in the desk's state folder (`desktop`), by name;
-  the person's files are only read.
+- The right button has Open, where there is `xdg-open` Show in files, Move to Trash, Get Info, Rename, Duplicate and
+  Copy; with several chosen the rows that make sense for several act on all of them. The ground's own menu has New Folder,
+  Get Info (of the folder) and, when files are on the
+  clipboard, Paste Item. See "What is done to the files" below.
+- A drag puts icons elsewhere on the grid. The places are kept in the desk's state folder (`desktop`), by name.
 - At most 200 are shown, and no more than the screen has cells for; a line says how many are not.
 - The folder is read in a thread of its own, and again when the kernel says it changed (inotify), which it does not
   for what another machine writes to a network drive. Off, and on a desktop that is not flat, nothing is read.
+
+#### What is done to the files
+
+Nothing is ever written over, and nothing is deleted.
+
+| what | how | keys, while the desktop has them |
+|---|---|---|
+| Move to Trash | the home's freedesktop trash (`$XDG_DATA_HOME/Trash`). A file on another drive cannot go there: nothing happens and a notice says why | `Delete`, `Ctrl+Delete` |
+| Rename | in place, the name before its ending chosen; `Enter` or a press elsewhere keeps, `Esc` leaves. Also a click on the name of the chosen icon. Refused: an empty name, `/`, `.`, `..`, a leading dot, more than 255 bytes, a name in use. A trusted `.desktop` file is not renamed: it shows the name it gives itself | `Enter` |
+| New Folder | "untitled folder", "untitled folder 2", its name open for typing | `Ctrl+Shift+N` |
+| Duplicate | "x copy", "x copy 2", beside the loop | `Ctrl+D` |
+| Copy, Paste | `x-special/gnome-copied-files` and `text/uri-list`, as file managers do. A list cut there is pasted as copies | `Ctrl+C`, `Ctrl+V` |
+| Get Info | a card: kind, size (`du`, a link not followed), where, made, changed. `Esc` or a press beside it closes it | `Ctrl+I` |
+| Undo, Redo | with everything else (`Ctrl+Z`): back out of the trash or to the old name; a new folder or a copy goes to the trash | `Ctrl+Z`, `Ctrl+Shift+Z` |
+
+A move is one `renameat2` with `RENAME_NOREPLACE`, so it fails where the name is taken. A copy is made by `cp -a`
+in a hidden folder (`.omaplane-copy-*`) and takes its name only when all of it is there; one that fails is cleared
+away. A desk that ends during a copy leaves that hidden folder behind. Links are moved and copied as links. What
+cannot be taken back because a name is in use waits; anything else is forgotten with a notice, and a file that has
+since taken the name of the one that was renamed or made is left alone. A theme's file cannot name these actions
+(`desktop.file`).
 
 A look may say how their names are drawn, under `[desktop]`; without `name_ink` they stand on plates.
 
@@ -840,12 +863,12 @@ the search finds it by) may be said. Its name is small letters, digits and `_`, 
 **What the dock takes from its file** today: of `[bar]`, `title words place show stays order padding margin radius
 room` (see "Room for bars");
 of its `apps` piece, `icon plate tile dot gap split squeeze label label_gap label_solid label_tail label_fade count
-grow_to grow_reach bounce bounce_ms bounce_every bounce_most bounce_asks menu options menu_tail click middle right
+grow_to grow_reach bounce bounce_ms bounce_every bounce_most bounce_asks menu options ends menu_tail click middle right
 drag` (`count = no`: no number of open windows on a key or after its name); and the setting `size`. The other names are read and kept for later.
 
 **What the hand does** on an app: `click`, `right`, `middle` (without a line, nothing), and `drag = order` (without
 it, keys are not dragged). A file is a stranger's, so it may name only: `apps.press apps.front apps.new apps.keep apps.move
-apps.menu apps.files dock dock.option view.back view.home view.desktop view.all view.straight view.set view.pan
+apps.menu apps.files apps.place dock dock.option view.back view.home view.desktop view.all view.straight view.set view.pan
 search night sound.volume sound.mute sound.output sound.input open settings`. Any other (`quit`, `app.start` ...)
 breaks the file: it is said with its line. The keys of the dock and the rest of an app's menu are the program's.
 
@@ -1448,6 +1471,10 @@ desktop entry, app id or name. It is one component of the HUD (below).
 - **Options in a key's menu:** the rows of `options`, where the file has them, in place of Keep and Remove; in
   them `{app}` is the app (Glass: Keep in Dock, ticked when kept, and Show in Files, `apps.files`, the folder of its
   desktop entry). `menu_tail`: the menu has a tail that high down to the dock, of the menu's glass.
+- **Places at the end** (the Mac's; Glass): past a line, the rows of `ends`, each `words > apps.place
+  downloads|trash`. A click opens the folder or the trash in the file manager (`xdg-open`); the menu has Open
+  alone, and they are not dragged, kept or removed. The trash shows full while the home trash has anything in it
+  (the kernel's watch says so; nothing is drawn meanwhile). Emptying is the file manager's.
 - **Drag** a key to order the row; drop an open app among the kept ones to keep it.
 - **Pointer over a key:** it rises and its name shows; its objects on the plane are marked as the focus marks them
   (not its windows in a look with `[window] ring = 0`, as Glass).
@@ -1466,7 +1493,7 @@ desktop entry, app id or name. It is one component of the HUD (below).
   yours in any look: padding, gap, seam and corners follow it in proportion. `--back dock.size` returns to the
   file's. A row with more apps than fit shrinks them together.
 - The actions are `dock`, `apps.press`, `apps.front`, `apps.quit`, `apps.new`, `apps.keep`, `apps.move`,
-  `apps.menu`, `apps.files`, `dock.option`; keeping and moving can be undone. The kept apps and their order are one line each in
+  `apps.menu`, `apps.files`, `apps.place`, `dock.option`; keeping and moving can be undone. The kept apps and their order are one line each in
   `$XDG_STATE_HOME/omaplane/dock`.
 
 An app asks with

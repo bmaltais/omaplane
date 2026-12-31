@@ -44,6 +44,10 @@ struct Dock {
     style: kit.dock.Style = kit.dock.Style {}
     styled: u64 = 0
     screen: [f32; 2] = [0.0, 0.0]
+    /// The kernel's watch on the trash (below 0: none), whether it has been set, and whether the trash has anything.
+    trash_fd: i32 = -1
+    watched: bool = false
+    full: bool = false
     /// The name shown over a key, as last built.
     named: Option<desk.scene.NamePlate> = .None
     /// The icons that hop.
@@ -113,7 +117,8 @@ fn Page.dock_pictures(p: Page, mut items: Vec<desk.dock.Item>) {
 /// How many of the keys are minimised windows' pictures.
 fn pictured(items: [desk.dock.Item]) -> u64 {
     let out: u64 = 0
-    for it in items { if it.window != 0 { out += 1 } }
+    // the places at the end stand past the same line
+    for it in items { if it.window != 0 || !it.place.is_empty() { out += 1 } }
     out
 }
 
@@ -181,6 +186,7 @@ fn Page.dock_gather(mut p: Page) {
     let items = p.pins.order.items(p.v.dock.open)
     p.dock_dress(mut items)
     p.dock_pictures(mut items)
+    p.dock_places(mut items)
     if items != p.v.dock.items {
         p.v.dock.items = move items
         p.v.dock.chosen = std.num.min(p.v.dock.chosen, std.num.max(p.v.dock.items.len(), 1u64) - 1)
@@ -227,6 +233,61 @@ fn Page.hopped_key(p: Page, it: desk.dock.Item, r: engine.geom.Rect) -> engine.g
     let up = p.v.dock.hops.lift(it.key, p.dock_style(), p.now(), p.dock_hop_speed())
     let (sx, sy) = kit.tab.side(p.v.hud.trays[desk.hud.DOCK].place)
     if sy != 0.0 { engine.geom.rect(r.x, r.y - sy * up, r.w, r.h) } else { engine.geom.rect(r.x - sx * up, r.y, r.w, r.h) }
+}
+
+// The places at the row's end (the Mac's downloads and trash), as the bar's file names them (`ends`).
+
+/// Where the home trash lies, with what is in it; "": there is none.
+fn trash_files() -> str needs { std.sys.Env } {
+    let trash: str = trash_here()
+    if trash.is_empty() { "" } else { "$trash/files" }
+}
+
+/// Whether anything is in the trash.
+fn trash_full() -> bool needs { std.sys.Env, std.sys.Fs } {
+    let files: str = trash_files()
+    if files.is_empty() { return false }
+    let found = std.sys.Fs.list_lossless(files) catch { std.sys.IoError { .. } => { return false } }
+    !found.entries.is_empty()
+}
+
+fn Page.dock_places(p: Page, mut items: Vec<desk.dock.Item>) {
+    let .Some(text) = p.dock_says("ends") else { return }
+    let lines = try { kit.bars.menu(text, "")? } catch { kit.sets.Bad { .. } => [] }
+    let table = desk.act.actions()
+    for line in lines {
+        let .Ok(call) = desk.act.parse(table.view_of(), line.line) else { continue }
+        if call.name != "apps.place" { continue }
+        let which: str = call.text("which") ?? ""
+        // the icon theme's own names
+        let icon: str = if which == "downloads" { "folder-download" } else if p.v.dock.full { "user-trash-full" } else { "user-trash" }
+        items.push(desk.dock.Item { key: "place $which", name: line.words.clone(), icon, start: line.line.clone(), kept: false, starting: false, open: [], place: which.clone() })
+    }
+}
+
+/// The action `apps.place`.
+fn Page.open_place(mut p: Page, which: str) -> desk.act.Answer needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    // (the shell that runs it knows where the person's downloads are)
+    let what: str = if which == "trash" { "xdg-open trash:///" } else { "xdg-open \"$$(xdg-user-dir DOWNLOAD)\"" }
+    p.perform(.AppStart, desk.act.call("app.start").word("what", what))
+}
+
+/// Once a turn of the loop, while the row has a trash: hears the kernel say that it filled or emptied, and looks
+/// then. The watch is asked for each time: the same one comes back, and a folder made since is found.
+fn Page.trash_mind(mut p: Page) needs { DeskWatch, desk.ffi.Proc, std.sys.Env, std.sys.Fs } {
+    if !p.v.dock.items.any({ it => it.place == "trash" }) { return }
+    if p.v.dock.trash_fd < 0 { p.v.dock.trash_fd = desk.ffi.Proc.inotify_init(LOOK_WATCH_FLAGS) }
+    let files: str = trash_files()
+    if p.v.dock.trash_fd < 0 || files.is_empty() { return }
+    let came = DeskWatch.add(p.v.dock.trash_fd, c_path(files).view_of(), DESK_CHANGES | DESK_COMES) >= 0 && !p.v.dock.watched
+    if came { p.v.dock.watched = true }
+    let heard: Vec<u8> = Vec.filled(4096, 0u8)
+    while desk.ffi.Proc.read(p.v.dock.trash_fd, mut heard, 4096) > 0 { came = true }
+    if !came { return }
+    let full = trash_full()
+    if full == p.v.dock.full { return }
+    p.v.dock.full = full
+    p.dock_gather()
 }
 
 /// The key `name` stands for: its own key or name, or that of an object on the plane.
@@ -499,6 +560,7 @@ fn Page.dock_action(mut p: Page, verb: desk.act.Verb, c: desk.act.Call) -> desk.
     // an object's name means that one of its app
     if p.plane.space.named(name) is .Some(id) { it = it.only(id) }
     if it.window != 0 && (verb == .DockKeep || verb == .DockMove) { return desk.act.no("that is a minimised window, not an app of the dock") }
+    if !it.place.is_empty() && (verb == .DockKeep || verb == .DockMove) { return desk.act.no("that is a place at the dock's end, not an app") }
     match verb {
         .DockPress => p.dock_press(it)
         .DockFront => p.dock_front(it)
@@ -616,11 +678,11 @@ fn Page.tray_menu(mut p: Page, move it: desk.dock.Item, key: str, how: WinRows, 
     if it.open.is_empty() { rows.push(desk.scene.row(group, "Open", desk.act.call("apps.press").word("app", key))) }
     if !it.open.is_empty() && !it.start.is_empty() { rows.push(desk.scene.row(group, "New window", desk.act.call("apps.new").word("app", it.key))) }
     // the bar's file may name rows of its own here, in place of the one that keeps (the Mac's Options)
-    let options = if choose { [] } else { p.dock_rows("options", .Some(it.clone()), group + 1) }
+    let options = if choose || !it.place.is_empty() { [] } else { p.dock_rows("options", .Some(it.clone()), group + 1) }
     let named = !options.is_empty()
     for r in options { rows.push(r.clone()) }
     // a tray is no app to keep
-    if !named && !choose && (it.kept || !it.start.is_empty()) {
+    if !named && !choose && it.place.is_empty() && (it.kept || !it.start.is_empty()) {
         let words: str = if it.kept { "Remove from dock" } else { "Keep in dock" }
         rows.push(desk.scene.row(group, words, desk.act.call("apps.keep").word("app", it.key).flag("on", !it.kept)))
     }
@@ -700,7 +762,7 @@ fn Page.dock_down(mut p: Page, button: u32) -> bool needs { host.wire.Wire, host
     }
     if p.dock_hit(at[0], at[1]) is .Some(i) {
         p.v.hud.trays[desk.hud.DOCK].pressed = .Some((i, button))
-        if button == outside.LEFT_BUTTON && !p.v.dock.targets[i].more && p.v.dock.targets[i].item.window == 0 && p.dock_says("drag") == .Some("order") {
+        if button == outside.LEFT_BUTTON && !p.v.dock.targets[i].more && p.v.dock.targets[i].item.window == 0 && p.v.dock.targets[i].item.place.is_empty() && p.dock_says("drag") == .Some("order") {
             p.v.dock.drag = .Some(DockDrag { key: p.v.dock.targets[i].item.key.clone(), from: at, x: at[0], going: false })
         }
         p.v.hud.trays[desk.hud.DOCK].old = true

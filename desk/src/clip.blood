@@ -27,6 +27,9 @@ struct FieldClip {
     fd: i32 = -1
     heard: Vec<u8> = []
     uris: bool = false
+    /// The files the desk holds a copy of (desktop_acts.blood), and a paste that takes all of a list for them.
+    files: Vec<str> = []
+    whole: bool = false
     ticket: u64 = 0
     until: u64 = 0
 }
@@ -36,8 +39,8 @@ fn Page.clip_in(mut p: Page, win: u64) needs { outside.Win, host.wire.Wire, host
     // taken also with no apps to tell, or it would pile up
     let news = outside.Win.clips(win)
     for c in move news {
-        if c is .Take { board, fd, .. } && board == 0 && p.clip.by == .Desk {
-            give(fd, p.clip.text)
+        if c is .Take { board, kind, fd } && board == 0 && p.clip.by == .Desk {
+            give(fd, p.clip.holds(kind))
             continue
         }
         if c is .Offer { board, types } {
@@ -52,11 +55,12 @@ fn Page.clip_in(mut p: Page, win: u64) needs { outside.Win, host.wire.Wire, host
 fn Page.clip_out(mut p: Page, win: u64) needs { outside.Win, host.wire.Wire, host.wire.Server, desk.ffi.Proc, launch.Posix } {
     // what outside has said by now first: a host's desk drops what the apps held when outside holds something
     p.clip_in(win)
+    p.desktop_clip(win)
     let .Some(apps) = p.plane.apps else { return }
     let news = apps.clips()
     for c in move news {
-        if c is .Take { board, fd, .. } && board == 0 && p.clip.by == .Desk {
-            give(fd, p.clip.text)
+        if c is .Take { board, kind, fd } && board == 0 && p.clip.by == .Desk {
+            give(fd, p.clip.holds(kind))
             continue
         }
         if c is .Offer { board, types } {
@@ -74,7 +78,11 @@ fn Page.clip_held(mut p: Page, by: ClipBy, move types: Vec<str>, move text: str)
     p.clip.by = by
     p.clip.types = move types
     p.clip.text = move text
+    p.clip.files = []
 }
+
+/// What the desk writes to one who takes `kind`.
+fn FieldClip.holds(c: FieldClip, kind: str) -> str { if c.files.is_empty() { c.text.clone() } else { files_offered(c.files.view_of(), kind) } }
 
 /// The bytes of a field's copy, into a reader's pipe: never waited on (F_SETFL, O_NONBLOCK; a field's most fits
 /// in an empty pipe), and a reader that is gone is none (SIGPIPE ignored).
@@ -172,11 +180,23 @@ fn Page.paste_read(mut p: Page) needs { desk.ffi.Proc, launch.Posix } {
     if p.clip.fd < 0 { return }
     let chunk: Vec<u8> = Vec.filled(4096, 0u8)
     let over = false
-    while !over && p.clip.heard.len() < PASTE_BYTES {
+    let most = if p.clip.whole { PASTE_MOST } else { PASTE_BYTES }
+    while !over && p.clip.heard.len() < most {
         let got = desk.ffi.Proc.read(p.clip.fd, mut chunk, 4096u64)
         // nothing more for now
         if got < 0 { break }
         if got == 0 { over = true } else { p.clip.heard.push_bytes(chunk[0..got.to_u64()]) }
+    }
+    if p.clip.whole {
+        // a list of files is taken only once all of it has come: a part of a line would name another
+        if over {
+            let all = std.text.from_utf8_lossy(p.clip.heard.view_of())
+            p.paste_drop()
+            p.desktop_pasted(all)
+        } else if p.clip.heard.len() >= PASTE_MOST {
+            p.paste_drop()
+        }
+        return
     }
     if p.clip.heard.len() >= PASTE_BYTES { over = true }
     let text = std.text.from_utf8_lossy(p.clip.heard.view_of())
@@ -196,6 +216,7 @@ fn Page.paste_drop(mut p: Page) needs { launch.Posix } {
     p.clip.fd = -1
     p.clip.heard = []
     p.clip.uris = false
+    p.clip.whole = false
 }
 
 /// What was pasted, into the field that asked, if it still has the keys.
