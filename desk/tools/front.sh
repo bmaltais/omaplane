@@ -524,7 +524,8 @@ map_checks() {
   grep -q 'viewkeys.place = Bottom left' "$conf" || fail "the file says: $(cat "$conf")"
   point "to 40 1079"
   await "the view keys at their new corner, at its edge" viewkeys "shown true t 1.0 panel 12,"
-  [[ "$(last map)" != *"shown true"* ]] || fail "the map at rest: $(last map)"
+  # a desk on every screen goes to where each looked, and that shows the map for a moment
+  holds "the map goes once the view rests" eval '[[ "$(last map)" == *"shown false t 0.0 "* ]]'
   point "to 960 400"
   [[ "$(last dock)" == *"[Console:1* "*"[Alpha Shell:0* "* ]] || fail "not remembered: $(last dock)"
   settle
@@ -628,4 +629,141 @@ part_clock() {
   rests "with the clock closed again"
 }
 
-checks front "$@" -- search menu list dock own kept clock
+# the search, with Enter pressed only on the row named: an action of the desk or a look, never an app
+choose() { # words, the row
+  super_space
+  settle
+  wtype -s 100 "$1"
+  settle
+  [[ "$(last search)" == *"chosen 0 [$2]"* ]] || { fail "the search for '$1': $(last search | cut -c1-200)"; press -k Escape; return 0; }
+  wtype -s 100 -k Return
+}
+# the search left open over a look picked in it: Esc clears its words, and again closes it
+shut() {
+  press -k Escape
+  [[ "$(last front)" != *"shown true"* ]] || press -k Escape
+}
+# a press on the middle of cell (column, row) of Alpha's 50x14 terminal, where the view sees it: it says that cell
+pressed_cell() { # column, row
+  local x y
+  : >"$HOME/alpha.log"
+  read -r x y <<<"$(seen 1 $((($1 - 1) * 6 + 3)) $((($2 - 1) * 15 + 7)))"
+  click "$x" "$y"
+  logged "the press is not on cell $1,$2" "$HOME/alpha.log" "\[<0;$1;$2M"
+}
+bare() { click 150 900; settle; }
+flat_picture() { point "to 1800 900"; settle; grim "$out/$1.png"; }
+
+# A flat desktop leaned over (view.peek) and used so: its terminal pressed, typed in and dragged, and back to the
+# pixel; filled as well. The rules of the camera's way are a unit test (../engine/src/geom_tests.blood).
+part_peek() {
+  : >"$HOME/alpha.log"
+  run --app-wait 5 --do 'app.close console' --do 'look Glass' --do 'app.start test-alpha' --do 'app.move slab.1 560 300'
+  until_ "it runs" "slab.1 running"
+  sleep 1
+  settle
+  local x y was at
+  choose "look at the desk" "Look at the desk from the side"
+  await "leaned" plane "tilt=32.0 "
+  settle
+  grim "$out/leaned.png"
+  pressed_cell 2 2
+  pressed_cell 49 13
+  wtype -s 100 xyz
+  logged "what is typed" "$HOME/alpha.log" xyz
+  bare
+  has "a press on the bare ground does not go back" plane "tilt=32.0 "
+  was=$(place slab.1)
+  read -r x y <<<"$(seen 1 150 -16)"
+  drag "$x" "$y" $((x + 200)) $((y + 150))
+  settle
+  [ "$(place slab.1)" != "$was" ] || fail "not dragged by its bar: $(plane)"
+  has "leaned still" plane "tilt=32.0 "
+  pressed_cell 25 7
+  grim "$out/dragged.png"
+  at=$(place slab.1)
+  bare
+  press -k Escape
+  await "Esc goes back" plane "tilt=0.0 turn=0.0 zoom=1.0 "
+  [ "$(place slab.1)" = "$at" ] || fail "it did not stay where it was put: $(plane)"
+  # and by the action again: the picture is the one before (but for the clock in the bar)
+  flat_picture before
+  choose "look at the desk" "Look at the desk from the side"
+  await "leaned again" plane "tilt=32.0 "
+  settle
+  choose "look at the desk" "Look at the desk from the side"
+  await "said again, back" plane "tilt=0.0 turn=0.0 zoom=1.0 "
+  flat_picture after
+  [ "$(differ "$out/before.png" "$out/after.png" 1920x1000+0+40)" = 0 ] || fail "not the picture it was"
+
+  # a filled one lies on the desk as the others do, and takes a press where it is seen
+  pressed_cell 5 5
+  settle
+  press -M logo -k f -m logo
+  await "filled" plane "large=slab.1 "
+  sleep 1
+  choose "look at the desk" "Look at the desk from the side"
+  await "leaned, filled" plane "tilt=32.0 "
+  settle
+  # asked for a sharper picture while leaned, the terminal has another grid: its first cell, and one of the middle
+  grim "$out/filled.png"
+  : >"$HOME/alpha.log"
+  read -r x y <<<"$(seen 1 3 7)"
+  click "$x" "$y"
+  logged "the press is not on its first cell" "$HOME/alpha.log" '\[<0;1;1M'
+  read -r x y <<<"$(seen 1 960 464)"
+  click "$x" "$y"
+  logged "the press is not in its middle" "$HOME/alpha.log" '\[<0;1[4-6][0-9];31M'
+  choose "look at the desk" "Look at the desk from the side"
+  await "and back" plane "tilt=0.0 turn=0.0 zoom=1.0 "
+  settle
+  press -M logo -k f -m logo
+  await "its own size again" plane "keys=slab.1 "
+  settle
+
+  alive
+}
+
+# From a flat desktop to a 3D one, leaned there, flat again and back: a movement each time, the camera where it was.
+# The search stays open over a look picked in it, and is closed once the desk has arrived.
+part_turn() {
+  run --app-wait 5 --do 'app.close console' --do 'look Glass' --do 'app.start test-alpha' --do 'app.move slab.1 560 300'
+  until_ "it runs" "slab.1 running"
+  sleep 1
+  settle
+  local was
+  choose "moulded" "Look: Moulded"
+  settle
+  shut
+  point "to 100 900"
+  point down
+  point up
+  await "the keys are the desk's" plane "keys= "
+  settle
+  press -k space
+  await "a 3D desk, leaned" plane "tilt=32.0 "
+  settle
+  was=$(frames)
+  choose "glass" "Look: Glass"
+  await "flat" plane "tilt=0.0 turn=0.0 zoom=1.0 "
+  settle
+  [ $(($(frames) - was)) -gt 20 ] || fail "no movement to flat: $(($(frames) - was)) frames"
+  shut
+  choose "moulded" "Look: Moulded"
+  await "back where it looked" plane "tilt=32.0 "
+  settle
+  shut
+  # a key and a drag while it is on its way end it, and break nothing
+  choose "glass" "Look: Glass"
+  sleep 0.2
+  wtype -s 100 -k Escape
+  drag 150 700 260 760
+  await "flat all the same" plane "tilt=0.0 turn=0.0 zoom=1.0 "
+  settle
+  choose "skylight" "Look: Skylight"
+  settle
+  has "from one flat look to the other the view stays" plane "tilt=0.0 turn=0.0 zoom=1.0 "
+  alive
+}
+
+checks front "$@" -- search menu list dock own kept clock peek turn
