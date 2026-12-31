@@ -9,8 +9,6 @@ const PLACES: str = "places"
 /// The pointer this near the top edge brings the bars down in full screen, and this far under them lets them go.
 const TOP_EDGE: f32 = 2.0
 const PEEK_SLACK: f32 = 16.0
-/// The pointer may be off the places this long before they go, ns.
-const AWAY_NS: u64 = 400000000
 
 /// The arrangements of `app.arrange`: the part each window takes, across and down (tiling.blood), this one first.
 fn parts_of(how: str) -> Vec<(i64, i64)> {
@@ -23,6 +21,9 @@ fn parts_of(how: str) -> Vec<(i64, i64)> {
     if how == "quarters" { return [(-1, -1), (1, -1), (-1, 1), (1, 1)] }
     []
 }
+
+/// Whether the minimise key of window `id` is off: in full screen, where the look says so. Its menu still has it.
+fn Page.key_off(p: Page, id: u32) -> bool { !p.look.chrome.screen_minimise && p.in_whole(id) }
 
 /// Whether window `id` is in the person's full screen in this view.
 fn Page.in_whole(p: Page, id: u32) -> bool { p.v.of_plane.large is .Some(l) && l.id == id && l.how.whole }
@@ -177,13 +178,17 @@ fn Page.key_rest(mut p: Page, on: Option<u32>) {
 
 /// When the places next open or go by themselves (std.perf ns; 0: never).
 fn Page.places_deadline(p: Page) -> u64 {
-    let open: u64 = if p.v.hands.rest is .Some(r) { r.1 } else { 0u64 }
+    let open: u64 = sooner(if p.v.hands.rest is .Some(r) { r.1 } else { 0u64 }, p.v.of_plane.peek_due)
     if p.menu_open_now() && p.v.front.menu.leaves != 0 { return sooner(open, p.v.front.menu.leaves) }
     open
 }
 
 fn Page.places_due(mut p: Page) needs { host.wire.Wire, host.wire.Server, engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
     if p.menu_open_now() && p.v.front.menu.leaves != 0 && p.now() >= p.v.front.menu.leaves { p.menu_close() }
+    if p.v.of_plane.peek_due != 0 && p.now() >= p.v.of_plane.peek_due {
+        p.v.of_plane.peek_due = 0
+        if p.peekable() { p.peek_set(true) }
+    }
     let .Some(r) = p.v.hands.rest else { return }
     if p.now() < r.1 { return }
     p.v.hands.rest = .None
@@ -216,7 +221,7 @@ fn Page.places_event(mut p: Page, ev: outside.Event) -> bool {
         if near.has(ev.x, ev.y) {
             p.v.front.menu.leaves = 0
         } else if p.v.front.menu.leaves == 0 {
-            p.v.front.menu.leaves = p.now() + AWAY_NS
+            p.v.front.menu.leaves = p.now() + p.look.chrome.places_leave_ms.to_u64() * 1000000
         }
     } else if ev.kind == outside.DOWN && on_key {
         p.menu_close()
@@ -241,15 +246,43 @@ fn Page.peek_reach(p: Page) -> f32 { (if p.bar_on(p.v) { p.bar_depth(p.v) } else
 fn Page.peek_mind(mut p: Page, y: f32) {
     let stays = p.v.of_plane.peeking && (y < p.peek_reach() + PEEK_SLACK || p.menu_open_now() || p.v.hud.open.is_some())
     let want = p.peekable() && (y < TOP_EDGE || stays)
+    if !want { p.v.of_plane.peek_due = 0 }
     if want == p.v.of_plane.peeking { return }
-    p.v.of_plane.peeking = want
+    // the look may have the pointer rest there first
+    if want && p.look.chrome.down_after_ms > 0.0 {
+        if p.v.of_plane.peek_due == 0 { p.v.of_plane.peek_due = p.now() + p.look.chrome.down_after_ms.to_u64() * 1000000 }
+        return
+    }
+    p.peek_set(want)
+}
+
+fn Page.peek_set(mut p: Page, on: bool) {
+    p.v.of_plane.peeking = on
     p.v.ink_old = true
+    p.v.hud.trays[desk.hud.TOP_BAR].old = true
+}
+
+/// The bar of the top edge goes as one with the title bar under it, where the look says how long that takes: it
+/// is there whole and as far up as that one.
+fn Page.peek_bar(mut p: Page) {
+    if p.look.chrome.down_ms <= 0.0 { return }
+    let here = p.v.of_plane.peek > 0.0
+    p.v.hud.trays[desk.hud.TOP_BAR].lift = if here { p.v.of_plane.peek - p.peek_reach() } else { 0.0 }
+    if here {
+        p.v.hud.trays[desk.hud.TOP_BAR].t = if p.v.hud.trays[desk.hud.TOP_BAR].shown { 1.0 } else { 0.0 }
+    } else {
+        let _ = p.v.hud.trays[desk.hud.TOP_BAR].show(false)
+        p.v.hud.trays[desk.hud.TOP_BAR].t = 0.0
+    }
+    p.v.hud.trays[desk.hud.TOP_BAR].moved = true
 }
 
 fn Page.peek_end(mut p: Page) {
     p.v.of_plane.peeking = false
+    p.v.of_plane.peek_due = 0
     if p.v.of_plane.peek != 0.0 {
         p.v.of_plane.peek = 0.0
+        p.peek_bar()
         p.v.apps_old = true
         p.v.ink_old = true
     }
@@ -261,10 +294,12 @@ fn Page.peek_moving(p: Page) -> bool { p.v.of_plane.peek != p.peek_goal() }
 
 fn Page.peek_step(mut p: Page, dt: f32) {
     if !p.peek_moving() { return }
-    let seconds = if p.v.anim.reduced { 0.0 } else { p.look.motion.seconds(engine.anim.REST, engine.anim.ON) }
+    let own = p.look.chrome.down_ms
+    let seconds = if p.v.anim.reduced { 0.0 } else if own > 0.0 && p.look.motion.speed > 0.0 { own / 1000.0 / p.look.motion.speed } else { p.look.motion.seconds(engine.anim.REST, engine.anim.ON) }
     let reach = p.peek_reach()
     let goal = p.peek_goal()
     p.v.of_plane.peek = if seconds <= 0.0 { goal } else { stepped_to(p.v.of_plane.peek, goal, dt * reach, seconds) }
+    p.peek_bar()
     p.v.apps_old = true
     p.v.ink_old = true
     p.v.view_old = true

@@ -66,6 +66,16 @@ struct Flight {
     new: f32 = 0.0
     /// It flies from a miniature or to one: the app's picture is scaled to the window all the way.
     shrinks: bool = false
+    /// To full screen or from it: the look may say how that moves, in (`[move_full]`) and out (`[move_full_back]`).
+    screen: bool = false
+    inward: kit.look.Move = kit.look.Move {}
+    outward: kit.look.Move = kit.look.Move {}
+    /// On its way out.
+    back: bool = false
+    /// From the shape it had when it went between filled and full screen (0) to the one it now has (1); `from`: the
+    /// former's corner and size.
+    blend: f32 = 1.0
+    from: [f32; 4] = [0.0, 0.0, 0.0, 0.0]
 }
 
 /// The seconds the new picture takes to cover the old one, and how near home, of the way, a window on its way
@@ -119,22 +129,64 @@ fn Plane.answered(pl: Plane, win: u32) -> bool {
 
 fn eased_step(t: f32) -> f32 { t * t * (3.0 - 2.0 * t) }
 
-/// How far along its way it is, eased; the same both ways.
-fn Flight.eased(f: Flight) -> f32 { eased_step(f.t) }
+/// Whether it moves by the look's own curves.
+fn Flight.curved(f: Flight) -> bool { f.screen && f.inward.said() }
+
+/// How far along its way it is, eased; the same both ways, unless the look says them apart.
+fn Flight.eased(f: Flight) -> f32 {
+    if !f.curved() { return eased_step(f.t) }
+    if f.back { 1.0 - f.outward.way(1.0 - f.t) } else { f.inward.way(f.t) }
+}
+
+/// The same flight turned round (`back`) where it is: its time is the one at which the other way is as far.
+fn Flight.turned_round(f: Flight, back: bool) -> Flight {
+    if back == f.back { return f }
+    let out = Flight { back, ..f }
+    if !f.curved() || f.t <= 0.0 || f.t >= 1.0 { return out }
+    let e = f.eased()
+    let lo: f32 = 0.0
+    let hi: f32 = 1.0
+    for _ in 0..16 {
+        let mid = 0.5 * (lo + hi)
+        let there = Flight { t: mid, ..out }
+        if there.eased() < e { lo = mid } else { hi = mid }
+    }
+    Flight { t: lo, ..out }
+}
+
+/// How far from its former shape to its new one.
+fn Flight.blended(f: Flight) -> f32 {
+    if !f.curved() { return eased_step(f.blend) }
+    if f.back { f.outward.way(f.blend) } else { f.inward.way(f.blend) }
+}
 
 /// How much of the rim, the round corners and the plane's light is gone `e` of the way: none of a bordered one.
 fn Flight.flattened(f: Flight, e: f32) -> f32 { e * eased_step(f.flat) }
 
 /// Where the window's corner comes to in front, from the screen's: the insets are measured to the rim's edge.
 fn Flight.corner(f: Flight) -> (f32, f32) {
-    let left = 1.0 - eased_step(f.flat)
+    if f.blend >= 1.0 { return f.corner_at(f.flat) }
+    let to = f.corner_at(f.flat_goal())
+    let k = f.blended()
+    (f.from[0] + (to.0 - f.from[0]) * k, f.from[1] + (to.1 - f.from[1]) * k)
+}
+
+fn Flight.corner_at(f: Flight, flat: f32) -> (f32, f32) {
+    let left = 1.0 - eased_step(flat)
     let bar: f32 = if f.full { 0.0 } else { f.bar_h }
     ((f.insets.left + f.frame_w) * left, f.insets.top * left + bar)
 }
 
 /// The window's size in front: the one told, and on the way from the other shape to it.
 fn Flight.front(f: Flight) -> (f32, f32) {
-    let off = eased_step(f.flat) - if f.framed { 0.0 } else { 1.0 }
+    if f.blend >= 1.0 { return f.front_at(f.flat) }
+    let to = f.front_at(f.flat_goal())
+    let k = f.blended()
+    (f.from[2] + (to.0 - f.from[2]) * k, f.from[3] + (to.1 - f.from[3]) * k)
+}
+
+fn Flight.front_at(f: Flight, flat: f32) -> (f32, f32) {
+    let off = eased_step(flat) - if f.framed { 0.0 } else { 1.0 }
     (f.w1.to_f32() + (f.insets.left + f.insets.right + 2.0 * f.frame_w) * off, f.h1.to_f32() + (f.insets.top + f.insets.bottom + f.frame_w) * off)
 }
 
@@ -333,7 +385,24 @@ fn Page.enlarge(mut p: Page, app: u64, asked: Filled) needs { host.wire.Wire, ho
     let (insets, framed) = p.filled_shape(how)
     let flight = Flight { id, w0: s.w, h0: s.h, w1: size.0, h1: size.1, full, bar_h: p.plane.bar, frame_w: p.look.chrome.frame, shrinks, insets, framed, flat: if framed { 0.0 } else { 1.0 } }
     // changed over to the other shape once there, the old picture is kept as for any new size
-    if p.v.of_plane.flight is .Some(f) && f.id == id { flight = Flight { t: f.t, w0: f.w0, h0: f.h0, shrinks: f.shrinks && f.t < 1.0, flat: f.flat, ..flight }.coming_from(f) } else { p.v.of_plane.held.clear() }
+    let screen_in = p.look.chrome.moves[kit.look.FULL_IN]
+    let screen_out = p.look.chrome.moves[kit.look.FULL_OUT]
+    flight.screen = full
+    flight.inward = screen_in
+    flight.outward = if screen_out.said() { screen_out } else { screen_in }
+    if p.v.of_plane.flight is .Some(f) && f.id == id {
+        flight = Flight { t: f.t, w0: f.w0, h0: f.h0, shrinks: f.shrinks && f.t < 1.0, flat: f.flat, screen: full || f.screen, back: f.back, blend: f.blend, from: f.from, ..flight }.coming_from(f)
+        // one that is there goes between filled and full screen from the shape it has, not at once
+        if full != f.full && f.t >= 1.0 {
+            let corner = f.corner()
+            let shape = f.front()
+            flight.from = [corner.0, corner.1, shape.0, shape.1]
+            flight.blend = 0.0
+            flight.back = !full
+        }
+    } else {
+        p.v.of_plane.held.clear()
+    }
     if flight.shrinks { flight = Flight { hold: false, new: 1.0, ..flight } }
     // the size it goes back to when it is restored
     let home = if s.maxed is .Some(m) { (m.w, m.h) } else { (flight.w0, flight.h0) }
@@ -529,7 +598,7 @@ fn Page.app_requests(mut p: Page) needs { host.wire.Wire, host.wire.Server } {
 fn Page.flight_moving(p: Page) -> bool {
     let .Some(f) = p.v.of_plane.flight else { return false }
     let goal: f32 = if p.v.of_plane.is_large(f.id) { 1.0 } else { 0.0 }
-    f.t != goal || f.flat != f.flat_goal() || (f.new < 1.0 && p.plane.came(p.v.of_plane, f))
+    f.t != goal || f.flat != f.flat_goal() || f.blend < 1.0 || (f.new < 1.0 && p.plane.came(p.v.of_plane, f))
 }
 
 fn Flight.flat_goal(f: Flight) -> f32 { if f.framed { 0.0 } else { 1.0 } }
@@ -550,15 +619,19 @@ fn Page.flight_step(mut p: Page, dt: f32) needs { host.wire.Wire, host.wire.Serv
     if !p.flight_moving() { return }
     let .Some(f) = p.v.of_plane.flight else { return }
     let goal: f32 = if p.v.of_plane.is_large(f.id) { 1.0 } else { 0.0 }
+    // (between filled and full screen it stays where it goes, and `back` says which of the two that is)
+    if f.t != goal { f = f.turned_round(goal <= 0.0) }
     let shows = f.new
     // on the way home the large picture stays until the window is nearly its small self: the way up, backwards
-    if p.plane.came(p.v.of_plane, f) && (goal > 0.0 || f.t <= NEARLY_HOME) { shows = if p.v.anim.reduced { 1.0 } else { std.f32.min(shows + dt / FADE, 1.0) } }
-    let seconds = if p.v.anim.reduced { 0.0 } else { p.settings.habit.flight }
+    let far: f32 = if f.curved() { f.eased() } else { f.t }
+    if p.plane.came(p.v.of_plane, f) && (goal > 0.0 || far <= NEARLY_HOME) { shows = if p.v.anim.reduced { 1.0 } else { std.f32.min(shows + dt / FADE, 1.0) } }
+    let seconds = if p.v.anim.reduced { 0.0 } else if f.curved() { (if f.back { f.outward } else { f.inward }).seconds(p.look.motion.speed, false) } else { p.settings.habit.flight }
     let t = stepped_to(f.t, goal, dt, seconds)
     let flat = stepped_to(f.flat, f.flat_goal(), dt, seconds)
-    if t != f.t || flat != f.flat { p.v.view_old = true }
+    let blend = stepped_to(f.blend, 1.0, dt, seconds)
+    if t != f.t || flat != f.flat || blend != f.blend { p.v.view_old = true }
     p.v.apps_old = true
-    p.v.of_plane.flight = .Some(Flight { t, flat, new: shows, ..f })
+    p.v.of_plane.flight = .Some(Flight { t, flat, blend, new: shows, ..f })
     // once it is there the others see it lie as its new size has it
     p.settle_large()
 }
