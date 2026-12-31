@@ -1192,6 +1192,11 @@ A dock whose `[bar]` says `full = yes` is a bar over the whole width of the scre
 pieces as in the bar along the top (`words`, `key`, `space`). `../looks/bars/skylight-dock.toml` is one, the bar of the look
 `Skylight`.
 
+- A `key` that says `field = H` is drawn as a search field `H` high across its room, 2 in from each side: a pill
+  (`field_fill`, `field_line`, the darker `field_foot` at its foot, each also `_night`), its sign at the start and
+  `say` after it in the quieter ink. Skylight's `[search]` is one, beside Start: it opens the pane of apps, whose
+  field has the keys. The person chooses field, sign alone or none (`[set.search]`, `dock.search`), so `wide`,
+  `field` and `shown` of that piece are formulas of the setting.
 - Every piece and the apps' row take `at`: `start`, `middle` or `end`, a formula, so a setting of the file may
   say it (`[set.align]` with `choices = Left | Middle`, and `at = align`; the person's `dock.align` wins). The
   middle is the middle of the screen. The apps' row stands among the pieces in the order written.
