@@ -183,7 +183,7 @@ A look may say it, under `[desk]` (`../kit/src/hold.blood`); of those shipped Gl
 | `held` | 1: a flat desktop, unless the person has said Off. 0 as shipped |
 | `wheel` | 0: the wheel over bare ground does nothing. 1, as shipped, zooms |
 | `tile` | 1: windows dragged to an edge are tiled, unless the person has said Off. 0 as shipped |
-| `tile_gap` | the px round tiled windows, 0 to 64. 0 as shipped, 8 in Glass |
+| `tile_gap` | the px round tiled windows, 0 to 64. 0 as shipped, also 0 in Glass, as the Mac ships |
 
 ## Drawing: Everyday or Movie
 
