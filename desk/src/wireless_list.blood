@@ -1,0 +1,285 @@
+/// Wi-Fi's networks and Bluetooth's devices as plain data: the commands there are and how their answers are
+/// read. A constant table in our code, as omarchy_list.blood's: a theme can name none of it. A network's or a
+/// device's name comes from the air and may hold anything; it is shown cleaned and is never an argument: what a
+/// command is told is a UUID, a BSSID or a device's address, each checked for its shape.
+namespace desk.wireless
+
+/// Each line a program and its arguments, a space between; one more argument of ours may follow.
+pub const SCAN: str = "nmcli -t -f IN-USE,BSSID,SIGNAL,SECURITY,SSID device wifi list --rescan"
+pub const PROFILES: str = "nmcli -t -f NAME,UUID,TYPE,DEVICE connection show"
+pub const REACH: str = "nmcli -t -f DEVICE,TYPE,STATE,IP4-CONNECTIVITY device"
+pub const UP: str = "nmcli --wait 30 connection up uuid"
+pub const DOWN: str = "nmcli --wait 30 connection down uuid"
+pub const DELETE: str = "nmcli --wait 30 connection delete uuid"
+pub const OPEN: str = "nmcli --wait 30 device wifi connect"
+/// With `--ask` the password is asked for and read from standard input: it is never an argument.
+pub const SECRET: str = "nmcli --ask --wait 30 device wifi connect"
+pub const PAIRED: str = "bluetoothctl devices Paired"
+pub const CONNECTED: str = "bluetoothctl devices Connected"
+pub const CONNECT: str = "bluetoothctl connect"
+pub const DISCONNECT: str = "bluetoothctl disconnect"
+pub const REMOVE: str = "bluetoothctl remove"
+/// Omarchy's own Bluetooth panel, where a new device is paired.
+pub const PAIR: str = "omarchy-shell shell summon omarchy.bluetooth"
+
+/// How long a command may take, ns: a quick read, a scan, a change.
+pub const READ_NS: u64 = 10000000000
+pub const SCAN_NS: u64 = 30000000000
+pub const CHANGE_NS: u64 = 40000000000
+
+/// `name`: the SSID as it came; `shown`: cleaned. `used`: it is the one connected to.
+pub struct Network { name: str, shown: str, bssid: str, signal: u32 = 0, secured: bool = false, enterprise: bool = false, used: bool = false }
+
+/// A saved Wi-Fi connection of NetworkManager's. `active`: it is in use.
+pub struct Profile { name: str, uuid: str, active: bool = false }
+
+/// A paired Bluetooth device.
+pub struct Device { mac: str, shown: str, connected: bool = false }
+
+/// The computer's ways out: a Wi-Fi connection, and one that is not Wi-Fi.
+@derive(Copy, std.Eq)
+pub struct Reach { wifi: bool, other: bool }
+
+/// Whether leaving the Wi-Fi network would leave the computer offline; not told: it would.
+pub fn only_way(reach: Option<Reach>) -> bool {
+    match reach {
+        .Some(r) => r.wifi && !r.other
+        .None => true
+    }
+}
+
+/// A name as it is shown: no control characters, none that turns writing round or hides, and not too long.
+pub fn clean(name: str) -> str {
+    let out: Vec<u8> = []
+    let count: u64 = 0
+    for c in name.chars() {
+        if c < 32 || (c >= 127 && c < 160) || (c >= 0x200b && c <= 0x200f) || (c >= 0x2028 && c <= 0x202e) || (c >= 0x2060 && c <= 0x2069) || c == 0xfeff || c == 0xad || c == 0x61c { continue }
+        if count == 40 {
+            out.push_bytes(std.bytes.of_str("…").view_of())
+            break
+        }
+        count += 1
+        put_utf8(mut out, c)
+    }
+    let text: str = std.text.trim(std.text.from_utf8_lossy(out.view_of())).clone()
+    if text.is_empty() { "(no name)" } else { text }
+}
+
+fn put_utf8(mut out: Vec<u8>, c: u32) {
+    if c < 128 {
+        out.push(c.to_u8())
+    } else if c < 2048 {
+        out.push((192 | (c >> 6)).to_u8())
+        out.push((128 | (c & 63)).to_u8())
+    } else if c < 65536 {
+        out.push((224 | (c >> 12)).to_u8())
+        out.push((128 | ((c >> 6) & 63)).to_u8())
+        out.push((128 | (c & 63)).to_u8())
+    } else {
+        out.push((240 | (c >> 18)).to_u8())
+        out.push((128 | ((c >> 12) & 63)).to_u8())
+        out.push((128 | ((c >> 6) & 63)).to_u8())
+        out.push((128 | (c & 63)).to_u8())
+    }
+}
+
+/// The fields of a line of `nmcli -t`: a colon parts them, and one in a field stands after a backslash.
+pub fn fields(line: str) -> Vec<str> {
+    let out: Vec<str> = []
+    let field: Vec<u8> = []
+    let i: u64 = 0
+    while i < line.len() {
+        if line.byte(i) == '\\' && i + 1 < line.len() {
+            i += 1
+            field.push(line.byte(i))
+        } else if line.byte(i) == ':' {
+            out.push(std.text.from_utf8_lossy(field.view_of()))
+            field.clear()
+        } else {
+            field.push(line.byte(i))
+        }
+        i += 1
+    }
+    out.push(std.text.from_utf8_lossy(field.view_of()))
+    out
+}
+
+fn hex(c: u32) -> bool { (c >= 48 && c <= 57) || (c >= 65 && c <= 70) || (c >= 97 && c <= 102) }
+
+/// Whether `text` has `shape`: an `x` stands for a hex digit, anything else for itself.
+fn shaped(text: str, shape: str) -> bool {
+    if text.len() != shape.len() { return false }
+    for i in 0..text.len() {
+        if shape.byte(i) == 'x' {
+            if !hex(text.byte(i).to_u32()) { return false }
+        } else if text.byte(i) != shape.byte(i) {
+            return false
+        }
+    }
+    true
+}
+
+/// A BSSID or a Bluetooth address.
+pub fn is_address(text: str) -> bool { shaped(text, "xx:xx:xx:xx:xx:xx") }
+pub fn is_uuid(text: str) -> bool { shaped(text, "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx") }
+
+/// An address without its colons, as a row is called by it.
+pub fn key_of(address: str) -> str {
+    let out: str = ""
+    for part in std.text.split(address, ":") { out.push(part) }
+    out
+}
+
+/// The networks of a scan, one a name (the one in use, else the strongest), the one in use first and then by
+/// strength. A network that says no name is left out.
+pub fn networks(said: str) -> Vec<Network> {
+    let found: Vec<Network> = []
+    for line in std.text.split(said, "\n") {
+        let f = fields(line)
+        if f.len() != 5 || f[4].is_empty() || !is_address(f[1]) { continue }
+        let signal = std.num.parse_u32(f[2]) catch { std.Malformed { .. } | std.Overflow => { continue } }
+        let security: str = f[3].clone()
+        let secured = !security.is_empty() && security != "--" && security != "OWE"
+        let one = Network { name: f[4].clone(), shown: clean(f[4]), bssid: f[1].clone(), signal: std.num.min(signal, 100u32), secured, enterprise: security.contains("802.1X"), used: f[0] == "*" }
+        let at: u64 = found.len()
+        for i in 0..found.len() { if found[i].name == one.name { at = i } }
+        if at == found.len() {
+            if found.len() < 60 { found.push(move one) }
+        } else if one.used || (!found[at].used && one.signal > found[at].signal) {
+            found[at] = move one
+        }
+    }
+    let out: Vec<Network> = []
+    for n in found {
+        let at: u64 = 0
+        while at < out.len() && (out[at].used || (!n.used && out[at].signal >= n.signal)) { at += 1 }
+        let next: Vec<Network> = []
+        for i in 0..at { next.push(out[i].clone()) }
+        next.push(n.clone())
+        for i in at..out.len() { next.push(out[i].clone()) }
+        out = next
+    }
+    out
+}
+
+/// The saved Wi-Fi connections.
+pub fn profiles(said: str) -> Vec<Profile> {
+    let out: Vec<Profile> = []
+    for line in std.text.split(said, "\n") {
+        let f = fields(line)
+        if f.len() != 4 || f[2] != "802-11-wireless" || !is_uuid(f[1]) { continue }
+        out.push(Profile { name: f[0].clone(), uuid: f[1].clone(), active: !f[3].is_empty() })
+    }
+    out
+}
+
+/// The saved connection a failed join of `ssid` left behind: one that is new since `before`, not in use, and named
+/// as `nmcli` names what it makes (the network's name, or that with a number after it).
+pub fn left_behind(said: str, before: Vec<str>, ssid: str) -> Option<str> {
+    for f in profiles(said) {
+        if before.contains(f.uuid) || f.active { continue }
+        if f.name == ssid { return .Some(f.uuid.clone()) }
+        let numbered: str = "$ssid "
+        if f.name.starts_with(numbered) && digits(f.name[numbered.len()..f.name.len()].clone()) { return .Some(f.uuid.clone()) }
+    }
+    .None
+}
+
+fn digits(text: str) -> bool {
+    for i in 0..text.len() { if text.byte(i) < '0' || text.byte(i) > '9' { return false } }
+    !text.is_empty()
+}
+
+/// What `REACH` says; none when it names no device at all.
+pub fn reach(said: str) -> Option<Reach> {
+    let out = Reach { wifi: false, other: false }
+    let any = false
+    for line in std.text.split(said, "\n") {
+        let f = fields(line)
+        if f.len() < 4 { continue }
+        any = true
+        if f[1] == "wifi" {
+            if f[2].starts_with("connected") || f[2].starts_with("connecting") { out.wifi = true }
+        } else if (f[1] == "ethernet" || f[1] == "gsm" || f[1] == "cdma" || f[1] == "bt" || f[1] == "infiniband") && f[2] == "connected" && f[3] == "full" {
+            // a cable that leads to another machine only is no way out
+            out.other = true
+        }
+    }
+    if any { .Some(out) } else { .None }
+}
+
+/// `Device ADDRESS NAME` a line: the address and the name.
+fn listed(said: str) -> Vec<(str, str)> {
+    let out: Vec<(str, str)> = []
+    for line in std.text.split(said, "\n") {
+        if !line.starts_with("Device ") || line.len() < 24 { continue }
+        let mac: str = line[7..24].clone()
+        if !is_address(mac) { continue }
+        let name: str = if line.len() > 25 { line[25..line.len()].clone() } else { "" }
+        out.push((mac, name))
+    }
+    out
+}
+
+/// The paired devices, those connected first.
+pub fn devices(paired: str, connected: str) -> Vec<Device> {
+    let on = listed(connected)
+    let out: Vec<Device> = []
+    for first in [true, false] {
+        for one in listed(paired) {
+            let is_on = on.any({ c => c.0 == one.0 })
+            if is_on != first || out.len() >= 60 { continue }
+            out.push(Device { mac: one.0.clone(), shown: clean(one.1), connected: is_on })
+        }
+    }
+    out
+}
+
+// ---- what went wrong ----
+
+/// Why a join failed: only this is shown of what NetworkManager said, which may repeat what it was told.
+@derive(Copy, std.Eq)
+pub enum Trouble { Password, NoAnswer, NotFound, Other }
+
+/// How often `what` is in `heard`.
+fn times(heard: [u8], what: str) -> u64 {
+    let n = what.len()
+    let found: u64 = 0
+    let i: u64 = 0
+    while n > 0 && i + n <= heard.len() {
+        let same = for k in 0..n {
+            if heard[i + k] != what.byte(k).to_u32().to_u8() { break false }
+        } else {
+            true
+        }
+        if same {
+            found += 1
+            i += n
+        } else {
+            i += 1
+        }
+    }
+    found
+}
+
+/// Whether the password has been asked for a second time: the first was not accepted.
+pub fn asked_again(heard: [u8]) -> bool { times(heard, "(802-11-wireless-security.") > 1 || times(heard, "Passwords or encryption keys are required") > 1 }
+
+/// `late`: it was ended for taking too long.
+pub fn trouble(heard: [u8], late: bool) -> Trouble {
+    if asked_again(heard) || times(heard, "Secrets were required") > 0 || times(heard, "802-11-wireless-security.psk: property is invalid") > 0 { return .Password }
+    if times(heard, "No network with SSID") > 0 || times(heard, "No access point with BSSID") > 0 || times(heard, "unknown connection") > 0 || times(heard, "not available") > 0 { return .NotFound }
+    if late || times(heard, "Timeout ") > 0 || times(heard, "timed out") > 0 { return .NoAnswer }
+    // the secret was asked for and nmcli then gave up
+    if times(heard, "(802-11-wireless-security.") > 0 { return .Password }
+    .Other
+}
+
+pub fn sentence(t: Trouble) -> str {
+    match t {
+        .Password => "Wrong password"
+        .NoAnswer => "No answer"
+        .NotFound => "The network was not found"
+        .Other => "It could not be joined"
+    }
+}

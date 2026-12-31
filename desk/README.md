@@ -964,6 +964,8 @@ is open and under the same guard as on the settings pages. Esc closes it (out of
 go through the tiles. `tools/control.sh` tries it against made-up commands.
 
 Wi-Fi and Bluetooth are switched by a press on their disc alone: `Ctrl+Z` takes back the other tiles, never those two.
+The Wi-Fi disc asks before it takes the computer's only connection away, in every look. The Mac does not ask; a
+computer may be reached from afar.
 
 ## Settings pages
 
@@ -985,6 +987,10 @@ rows and, `Left` and `Right`, move a slider or a list; `Space` and `Enter` use t
 tab shows (no second reader). **Wallpaper** has small pictures of what can be chosen (the look's own, the shipped
 ones, your own picture), day and night pairs as one; a press sets it (`wallpaper.set`, `wallpaper.show`). The small
 pictures are made once, off the loop.
+
+**Appearance** shows Light and Dark (`app.night`) as two small pictures of the desk, drawn from the look's own
+colours by day and by night, the chosen one ringed; `mini` in `[window]` is their height. There is no Auto: the desk
+has no day and night by the time.
 
 **Searching in it.** The field at the top of the column takes the typing after a click or `Ctrl+F`. While something
 is typed, the column holds only the pages with a hit and the content shows the rows found, under each page's name;
@@ -1023,10 +1029,12 @@ and they are taken up while the desk runs.
 - `ID` is a setting's id (`dock.size`, `app.night`), `app.look` (the look), `group.NAME` (every setting of that
   group that no row names; of two such rows the nearer group has a setting), `page.NAME` (a link to a page) or a row
   of the desk's own: `mixer.output mixer.volume mixer.mute mixer.input mixer.input_volume mixer.input_mute
-  wallpaper.pictures`.
+  wallpaper.pictures wifi.current wifi.known wifi.other wifi.refresh bluetooth.devices bluetooth.pair` (the last six:
+  "Wi-Fi and Bluetooth", below).
 - Shown as `switch slider list radio dots pictures status`; not said, or a way the kind of setting cannot be shown
   in: by its kind. `radio` and `pictures` are not drawn yet and show as the kind does.
-- The words are a choice's values in order, or a slider's two ends.
+- The words are a choice's values in order, or a slider's two ends. An end written `sign:NAME` is that sign of `[signs]`: with
+  both ends so, they stand at the two ends of the slider's own line (the output volume's two speakers).
 
 What no box names is on a last page, "All settings", so a file can be short and cannot hide a setting. A row shows a
 setting: a file sets no value and names no action or command. An id there is none of is said and skipped; a wrong
@@ -1064,6 +1072,37 @@ knows of no window, so another pane can ask a row for its value and set it.
 The hidden sessions (`tools/headless.sh`) start with `0`, so a test cannot reach the computer's own commands;
 `tools/system-pages.sh` checks the pages against made-up ones, and with `--outlives` that the update's terminal
 outlives the desk.
+
+## Wi-Fi and Bluetooth
+
+Two pages like the Mac's. They are there under the same guard as Omarchy's rows: a command that is not there leaves
+its rows out. Their switches are the Control Centre's (`omarchy.wifi`, `omarchy.bluetooth`).
+
+- **Wi-Fi**: the network in use, the saved ones in reach, and the others, each with its strength and a lock if it has
+  one. A press joins a saved or an open one. A locked one opens a password field under it. **Forget** asks first.
+- **Bluetooth**: the devices paired, a press connects or disconnects, **Forget** asks first. A new device is paired
+  in Omarchy's own panel (**Open…**).
+
+Networks are listed when the Wi-Fi page opens, after a change made on it, and by **Refresh** (which scans again);
+never by a timer, never for another page. Undo, "put back" and the reset never switch, join, leave or forget.
+
+**Before the computer goes offline** it is asked (Cancel is chosen): switching Wi-Fi off, leaving or forgetting the
+network in use, and joining another, when `nmcli` shows no other connection that reaches the internet (wired, tethered,
+mobile; a cable to another machine only is none). An answer that cannot be read counts as "no other". A join with a
+password looks once more when it is sent, for the cable may have gone since.
+
+**The password** is typed into a masked field, held in one buffer of 128 bytes that is zeroed when the field closes,
+joins or fails, and is handed to `nmcli --ask` on its standard input. It is in no argument, environment, file, log,
+undo step or clipboard; nothing can be pasted into the field. A failed join is told in our own words, and the profile
+`nmcli` made for it is deleted: only one that was not there right before the join.
+
+A network's or a device's name is what others send over the air: it is shown cleaned, and never becomes an argument
+(a network goes by its UUID or BSSID, a device by its address). `src/wireless_list.blood` has the commands and reads
+their answers, `src/wireless_run.blood` runs them, `src/settings_wireless.blood` lays out the rows.
+`tools/wireless.sh` tries both pages against made-up commands.
+
+A saved network is known by the name of its profile, so a profile renamed by hand shows its network among the others.
+The keys **Forget** and **Disconnect** are reached by the pointer only.
 
 ## Wallpaper
 
