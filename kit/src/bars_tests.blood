@@ -1,0 +1,191 @@
+namespace kit.bars
+
+fn read(texts: [str], mut said: Vec<str>) -> Option<Bar> {
+    try {
+        let under: Vec<Layer> = []
+        for i in 0..texts.len() { under.push(Layer.parse(texts[i], "bars/$i.toml")?) }
+        Option.Some(Bar.read(under, mut said)?)
+    } catch {
+        kit.sets.Bad { what } => {
+            said.push(what.clone())
+            .None
+        }
+    }
+}
+
+/// The one thing wrong with a file that is `[bar]` and `text`.
+fn fault(text: str) -> str {
+    let said: Vec<str> = []
+    let bar = read(["[bar]\n$text"], mut said)
+    if bar is .Some || said.len() != 1 { return "not broken: ${std.text.join(said, "; ")}" }
+    let what: str = said[0].clone()
+    what
+}
+
+fn around() -> Around { Around { screen_w: 1920.0, screen_h: 1080.0, look_radius: 26.0, look_corners: 1.0 } }
+
+/// The number of `key` of a section, with what the person set.
+fn number(b: Bar, section: str, key: str, person: Map<str, f32>) -> f32 {
+    let p: Piece = if section == "bar" { b.pane.clone() } else {
+        let at: u64 = 0
+        for i in 0..b.pieces.len() { if b.pieces[i].name == section { at = i } }
+        b.pieces[at].clone()
+    }
+    try { b.number(p, key, "it", person, around())? ?? -1.0 } catch { kit.sets.Bad { .. } => -999.0 }
+}
+
+const PLAIN: str = "[bar]\nplace = Top Left\nshow = at the edge\nmargin = if(dots, size / 2, screen.w)\n[z]\npiece = words\nsay = {day} {time:d/M}\nat = end\n[a]\npiece = key\nsign = {sound.sign}\nclick = open sound\nat = align\n[set.size]\nfrom = 16\nto = 128\nstart = 64\n[set.dots]\nkind = switch\nstart = yes\n[set.align]\ntitle = Alignment\nchoices = Left | Centre\nstart = 1\n"
+
+test "pieces are kept in the order written, those not drawn too, and values come out by their kind" {
+    let said: Vec<str> = []
+    let .Some(b) = read([PLAIN], mut said) else {
+        assert false
+        return
+    }
+    assert said.is_empty()
+    assert b.pieces.len() == 2 && b.pieces[0].name == "z" && b.pieces[0].kind == .Words && !b.pieces[0].kind.drawn() && b.pieces[1].kind == .Key
+    assert b.pieces[0].text("say") == .Some("{day} {time:d/M}") && b.pieces[1].text("click") == .Some("open sound") && does("click") && !does("say")
+    let none: Map<str, f32> = Map.new()
+    assert number(b, "bar", "place", none) == 0.0 && number(b, "bar", "show", none) == 2.0
+    assert number(b, "z", "at", none) == 2.0 && number(b, "a", "at", none) == 1.0
+    assert number(b, "bar", "margin", none) == 32.0 && number(b, "bar", "gap", none) == -1.0
+    let person: Map<str, f32> = Map.new()
+    person.insert("it.size", 500.0)
+    person.insert("other.dots", 0.0)
+    assert number(b, "bar", "margin", person) == 64.0
+    person.insert("it.dots", 0.0)
+    assert number(b, "bar", "margin", person) == 1920.0
+    let .Some(align) = b.setting("align") else {
+        assert false
+        return
+    }
+    assert align.how == .Choice && align.choices == ["Left", "Centre"] && align.title == "Alignment"
+    assert align.value(.None) == 1.0 && align.value(.Some(7.0)) == 1.0 && align.value(.Some(-1.0)) == 0.0
+}
+
+test "a file over another says only what differs, and new pieces come after" {
+    let said: Vec<str> = []
+    let over = "base = 0\n[bar]\nmargin = 7\n[a]\nsign = x\n[b]\npiece = space\nrest = yes\n"
+    let .Some(b) = read([PLAIN, over], mut said) else {
+        assert false
+        return
+    }
+    assert said.is_empty() && b.pieces.len() == 3 && b.pieces[2].kind == .Space
+    let none: Map<str, f32> = Map.new()
+    assert number(b, "bar", "margin", none) == 7.0 && number(b, "bar", "place", none) == 0.0
+    assert b.pieces[1].text("sign") == .Some("x") && b.pieces[1].text("click") == .Some("open sound")
+}
+
+test "a name that means nothing here is skipped and said with its line" {
+    let said: Vec<str> = []
+    let text = "[bar]\nshine = 4\n[a]\npiece = slider\n[b]\nsay = x\n[c]\npiece = line\nsay = x\n[set.s]\nkind = switch\nfancy = 1\n"
+    let .Some(b) = read([text], mut said) else {
+        assert false
+        return
+    }
+    assert b.pieces.len() == 1 && b.pane.values.is_empty()
+    assert said == [
+        "bars/0.toml:12: a setting has no fancy: skipped", "bars/0.toml:2: a bar has no [bar] shine: skipped"
+        "bars/0.toml:4: there is no piece called slider: skipped", "bars/0.toml:5: [b] says no piece = what it is: skipped"
+        "bars/0.toml:9: a bar has no [c] say: skipped"
+    ]
+}
+
+test "a wrong value breaks the file, said with its line" {
+    assert fault("margin = wide") == "bars/0.toml:2: margin: nothing is called 'wide'"
+    assert fault("margin = (2") == "bars/0.toml:2: margin: the formula lacks a ')'"
+    assert fault("place = middle").starts_with("bars/0.toml:2: place is one of top left|")
+    assert fault("shape = round") == "bars/0.toml:2: shape is one of plate|tab|edge: round"
+    assert fault("glass = two words") == "bars/0.toml:2: glass is one name: two words"
+    assert fault("[a]\npiece = apps\nlist = kept shut") == "bars/0.toml:4: list takes some of kept|open|recent: kept shut"
+    assert fault("nonsense") == "bars/0.toml:2: not a section or a value: nonsense"
+    assert fault("[set.size]\nfrom = 16\nto = 128\nstart = 2 * 8") == "bars/0.toml:5: start takes a plain number: 2 * 8"
+    assert fault("[set.size]\nfrom = 16\nto = 128\nstart = 8") == "bars/0.toml:5: start lies from 16.0 to 128.0: 8"
+    assert fault("[set.size]\nfrom = 16\nstart = 64") == "bars/0.toml:2: [set.size] says no to"
+    assert fault("[set.s]\nkind = switch\nstart = 1") == "bars/0.toml:4: a switch starts at yes or no: 1"
+    assert fault("[set.tab]\nkind = switch").starts_with("bars/0.toml:2: [set.tab]: a setting's name")
+    let said: Vec<str> = []
+    assert read(["[a]\npiece = apps\n"], mut said) is .None && said == ["bars/0.toml:1: there is no [bar] section"]
+    let long: str = "#"
+    for _ in 0..MOST_BYTES { long.push("x") }
+    let more: Vec<str> = []
+    assert read([long], mut more) is .None && more[0].ends_with("bytes long")
+}
+
+test "a number that cannot be worked out is said with its line, when it is asked for" {
+    let said: Vec<str> = []
+    let .Some(b) = read(["[bar]\nmargin = 1 / (screen.w - 1920)\n"], mut said) else {
+        assert false
+        return
+    }
+    let what: str = try {
+        let _ = b.dock_style("it", Map.new(), around())?
+        ""
+    } catch { kit.sets.Bad { what } => what }
+    assert what == "bars/0.toml:2: margin: the formula divides by 0"
+}
+
+/// The shipped look `name` with its corners at `corners` percent, and its dock's file.
+fn shipped(shelf: kit.shelf.Shelf, name: str, corners: f32) -> Option<(kit.look.Look, Bar)> {
+    let .Some(i) = shelf.find(name) else { return .None }
+    let set = shelf.looks[i].set.clone()
+    set.put("overall.corners", corners)
+    let bars = shelf.bars_of(set)
+    if bars.len() != 1 || bars[0].0 != "dock" { return .None }
+    try { Option.Some((kit.look.Look.of(set)?, bars[0].1.clone())) } catch { kit.sets.Bad { .. } => .None }
+}
+
+test "the shipped bars give the dock of today in every shipped look, at any size" {
+    provide { std.sys.Host } {
+        let said: Vec<str> = []
+        let shelf = kit.shelf.Shelf.open(kit.shelf.Folders { values: kit.materials.looks_here(), own: "" }, Vec.new(), mut said)
+        assert said.is_empty()
+        let looks: [str; 5] = ["Moulded", "Keycaps", "Low", "Recessed", "Glass"]
+        let corners: [f32; 2] = [100.0, 150.0]
+        let sizes: [f32; 6] = [0.0, 16.0, 39.0, 64.0, 96.0, 128.0]
+        for name in looks {
+            for c in corners {
+                let .Some(found) = shipped(shelf, name, c) else {
+                    assert false
+                    return
+                }
+                let look = found.0
+                for size in sizes {
+                    let person: Map<str, f32> = Map.new()
+                    if size > 0.0 { person.insert("dock.size", size) }
+                    let style = try { found.1.dock_style("dock", person, Around.of(look, 1920.0, 1080.0))? } catch {
+                        kit.sets.Bad { what } => {
+                            assert false
+                            return
+                        }
+                    }
+                    let today = look.dock.sized(size, look.parts.panel_radius)
+                    assert style == today
+                }
+            }
+        }
+        // the switch for the dots, and a picture that is not the size's own
+        let .Some(glass) = shipped(shelf, "Glass", 100.0) else {
+            assert false
+            return
+        }
+        let off: Map<str, f32> = Map.new()
+        off.insert("dock.dots", 0.0)
+        let style = try { glass.1.dock_style("dock", off, Around.of(glass.0, 1920.0, 1080.0))? } catch { kit.sets.Bad { .. } => { kit.dock.Style {} } }
+        assert style.dot == 0.0 && style.size == 64.0
+        let said_icon: Vec<str> = []
+        let .Some(soft) = read(["[bar]\n[a]\npiece = apps\nicon = 40\nplate = yes\nsqueeze = close\n"], mut said_icon) else {
+            assert false
+            return
+        }
+        let drawn = try { soft.dock_style("dock", Map.new(), Around.of(glass.0, 1920.0, 1080.0))? } catch { kit.sets.Bad { .. } => { kit.dock.Style {} } }
+        assert drawn.size == 0.0 && drawn.key() == 52.0 && drawn.picture(52.0) == 40.0
+        // a file's huge numbers do not reach the desk
+        let .Some(huge) = read(["[bar]\npadding = 1000000\n[a]\npiece = apps\nicon = 1000000\n[set.size]\nfrom = 0\nto = 1000000\nstart = 1000000\n"], mut said_icon) else {
+            assert false
+            return
+        }
+        let held = try { huge.dock_style("dock", Map.new(), Around.of(glass.0, 1920.0, 1080.0))? } catch { kit.sets.Bad { .. } => { kit.dock.Style {} } }
+        assert held.size == 128.0 && held.padding == 512.0 && held.key() <= 140.0
+    }
+}

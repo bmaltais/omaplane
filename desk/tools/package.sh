@@ -15,7 +15,7 @@ lib=$OMAPLANE_STAGE/usr/lib/omaplane
 notices=$OMAPLANE_STAGE/usr/share/licenses/omaplane
 mkdir -p "$lib/looks" "$notices/blood" "$PKGDEST" "$BUILDDIR" "$tmp/recipe"
 install -m755 build/desk "$lib/omaplane"
-cp -R ../looks/sets ../looks/materials ../looks/colours ../looks/wash*.toml "$lib/looks/"
+cp -R ../looks/sets ../looks/materials ../looks/colours ../looks/bars ../looks/wash*.toml "$lib/looks/"
 # loaded by the person's own key bindings, if they want it
 install -Dm644 hypr/omaplane.lua -t "$OMAPLANE_STAGE/usr/share/omaplane/hypr"
 install -Dm755 tools/package/omaplane "$OMAPLANE_STAGE/usr/bin/omaplane"

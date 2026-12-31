@@ -1,0 +1,456 @@
+/// A bar (a dock, a tab, a taskbar) as a file of a theme: a pane held to an edge of the screen with pieces in a
+/// row, as plain values. The file is of the lines of a look's (sets.lines): `[bar]` is the pane, `[set.NAME]`
+/// something a person may set, every other section a piece, in the order written; `base = NAME` above the first
+/// lays it over another bar's file. A number is always a formula (formula.blood), worked out when it is asked
+/// for. The file is a stranger's: what it may say is in the tables here and its size has limits. A name there is
+/// none of is said and skipped (a newer file in an older build); a wrong value makes the file broken.
+namespace kit.bars
+
+/// The section of a look's file that names its bars, and what it says for none of that id.
+pub const SECTION: str = "bars"
+pub const NONE: str = "none"
+
+/// The longest a bar's file may be, bytes, and the most pieces, settings and bars under one another.
+pub const MOST_BYTES: u64 = 65536
+pub const MOST_PIECES: u64 = 64
+pub const MOST_SETS: u64 = 32
+pub const MOST_BASES: u64 = 8
+
+/// The words of `place` and `show`, as the settings have them: the value is the word's place among them.
+const PLACES: str = "top left|top|top right|left|right|bottom left|bottom|bottom right"
+const SHOWS: str = "never|while moving|at the edge|always"
+
+/// The names every section takes: what the hand does (an action's line each), and these.
+const ACTIONS: str = "click right middle double wheel hover shift-click ctrl-click"
+const ALL_NUMBERS: str = "gap"
+const ALL_TEXTS: str = "tip"
+
+/// The names a formula may ask for beside the bar's own settings: what is round it, and the words of choices.
+const AROUND: str = "screen.w screen.h look.radius look.corners clock.hours clock.seconds tab column"
+const WORDS: str = "yes no start middle end top_left top top_right left right bottom_left bottom bottom_right"
+
+@derive(Copy, std.Eq)
+pub enum Kind { Bar, Apps, Words, Key, Line, Space }
+
+/// Whether the code draws such a section: the others are read, checked and kept.
+pub fn Kind.drawn(k: Kind) -> bool { k == .Bar || k == .Apps }
+
+fn kind_of(name: str) -> Option<Kind> {
+    if name == "apps" { .Some(.Apps) } else if name == "words" { .Some(.Words) } else if name == "key" { .Some(.Key) } else if name == "line" { .Some(.Line) } else if name == "space" { .Some(.Space) } else { .None }
+}
+
+/// The numbers, texts and names a section of each kind takes beside those of all.
+fn names(k: Kind) -> (str, str, str) {
+    match k {
+        .Bar => ("stays order middle full tall wide margin padding radius room", "title words", "glass")
+        .Apps => ("at shown icon plate tile dot badge split label label_gap label_solid grow_to grow_reach bounce minimise", "", "")
+        .Words => ("at shown size weight wide", "say under", "ink")
+        .Key => ("at shown icon plate", "sign strokes say lit", "")
+        .Line => ("at shown wide", "", "")
+        .Space => ("at shown wide rest", "", "")
+    }
+}
+
+/// What a value of one name has to be.
+enum Want {
+    Formula
+    /// Any line: words with {readings} in them, or an action's.
+    Text
+    /// One word.
+    Name
+    /// One of these words.
+    One(str)
+    /// Some of these words.
+    Several(str)
+    /// One of these words, kept as its place among them.
+    Numbered(str)
+}
+
+fn listed(list: str, name: str, between: str) -> bool {
+    for one in std.text.split(list, between) { if one == name { return true } }
+    false
+}
+
+/// What `key` of a section of this kind has to be; none: the kind has no such name.
+fn want(k: Kind, key: str) -> Option<Want> {
+    if does(key) { return .Some(.Text) }
+    if k == .Bar {
+        if key == "place" { return .Some(.Numbered(PLACES)) }
+        if key == "show" { return .Some(.Numbered(SHOWS)) }
+        if key == "shape" { return .Some(.One("plate|tab|edge")) }
+        if key == "pane" { return .Some(.One("over")) }
+    }
+    if k == .Apps {
+        if key == "list" { return .Some(.Several("kept|open|recent")) }
+        if key == "squeeze" { return .Some(.One("even|close")) }
+        if key == "drag" { return .Some(.One("order")) }
+    }
+    let (numbers, texts, words) = names(k)
+    if listed(numbers, key, " ") || listed(ALL_NUMBERS, key, " ") { return .Some(.Formula) }
+    if listed(texts, key, " ") || listed(ALL_TEXTS, key, " ") { return .Some(.Text) }
+    if listed(words, key, " ") { return .Some(.Name) }
+    .None
+}
+
+/// Whether `key` is something the hand does: its value is an action's line, kept as written.
+pub fn does(key: str) -> bool { listed(ACTIONS, key, " ") }
+
+/// The number a word of a choice stands for in a formula.
+fn constant(name: str) -> Option<f32> {
+    if name == "yes" || name == "middle" { return .Some(1.0) }
+    if name == "no" || name == "start" { return .Some(0.0) }
+    if name == "end" { return .Some(2.0) }
+    let places = std.text.split(PLACES, "|")
+    for i in 0..places.len() {
+        if std.text.replace(places[i], " ", "_") == name { return .Some(i.to_f32()) }
+    }
+    .None
+}
+
+/// A value as read: a number to work out, or a line.
+pub enum Said { Number(kit.formula.Formula), Text(str) }
+
+/// `at`: the file and line that say it.
+pub struct Value { key: str, said: Said, at: str }
+
+/// The pane (`[bar]`) or a piece. `name`: its section's.
+pub struct Piece { name: str, kind: Kind, values: Vec<Value> }
+
+pub fn Piece.value(p: Piece, key: str) -> Option<Value> {
+    for v in p.values { if v.key == key { return .Some(v.clone()) } }
+    .None
+}
+
+/// The line `key` says.
+pub fn Piece.text(p: Piece, key: str) -> Option<str> {
+    let .Some(v) = p.value(key) else { return .None }
+    if v.said is .Text(t) { return .Some(t.clone()) }
+    .None
+}
+
+/// How a setting is set: a number in a range, on or off, or one of some words.
+@derive(Copy, std.Eq)
+pub enum How { Range, Switch, Choice }
+
+/// Something a person may set (`[set.NAME]`). `start`, and a person's value: of a switch 1 or 0, of a choice
+/// the word's place in `choices`.
+pub struct Setting { name: str, title: str, how: How, from: f32 = 0.0, to: f32 = 1.0, start: f32 = 0.0, choices: Vec<str> = [] }
+
+/// The person's value kept inside what the setting takes, else the file's.
+pub fn Setting.value(s: Setting, person: Option<f32>) -> f32 {
+    let .Some(v) = person else { return s.start }
+    if !std.f32.is_finite(v) { return s.start }
+    if s.how == .Switch { return if v != 0.0 { 1.0 } else { 0.0 } }
+    std.f32.clamp(if s.how == .Choice { std.f32.round(v) } else { v }, s.from, s.to)
+}
+
+pub struct Bar { pane: Piece, pieces: Vec<Piece>, sets: Vec<Setting> }
+
+// ---- reading ----
+
+struct Raw { key: str, value: str, at: str }
+/// `at`: where its header first stands.
+struct Section { name: str, at: str, values: Vec<Raw> }
+
+/// One file, cut into its sections; what its values say is checked when the files that lie over each other are
+/// put together (`Bar.read`), for a file over another need not say what kind its pieces are.
+pub struct Layer { base: str, sections: Vec<Section>, skipped: Vec<str> }
+
+fn bad(what: str) -> kit.sets.Bad { kit.sets.Bad { what: what.clone() } }
+
+fn place(made: Vec<Section>, name: str) -> Option<u64> {
+    for i in 0..made.len() { if made[i].name == name { return .Some(i) } }
+    .None
+}
+
+/// The place of the section `name`, made if it is not there.
+fn section(mut made: Vec<Section>, name: str, at: str) -> u64 {
+    if place(made, name) is .Some(i) { return i }
+    made.push(Section { name: name.clone(), at: at.clone(), values: [] })
+    made.len() - 1
+}
+
+fn holds(s: Section, key: str) -> Option<u64> {
+    for i in 0..s.values.len() { if s.values[i].key == key { return .Some(i) } }
+    .None
+}
+
+/// The file `text`, named `file` to the person. Of a name written twice the first counts, as in a look.
+pub fn Layer.parse(text: str, file: str) -> Layer fails { kit.sets.Bad } {
+    if text.len() > MOST_BYTES { fail bad("$file: a bar's file may be $MOST_BYTES bytes long") }
+    let out = Layer { base: "", sections: [], skipped: [] }
+    for line in kit.sets.lines(text) {
+        let at = "$file:${line.n}"
+        if line.header {
+            if line.section is .Some(name) { let _ = section(mut out.sections, name, at) }
+            if out.sections.len() > MOST_PIECES + MOST_SETS + 1 { fail bad("$at: too many sections") }
+            continue
+        }
+        let .Some(pair) = line.pair else { fail bad("$at: not a section or a value: ${line.text}") }
+        let key: str = pair.0.clone()
+        let value: str = pair.1.clone()
+        let .Some(name) = line.section else {
+            if key == "base" { out.base = value } else { out.skipped.push("$at: a bar has no $key above its sections: skipped") }
+            continue
+        }
+        let i = section(mut out.sections, name, at)
+        if holds(out.sections[i], key) is .None { out.sections[i].values.push(Raw { key, value, at }) }
+    }
+    out
+}
+
+/// The files of `layers`, the lowest first, as one.
+fn merged(layers: Vec<Layer>) -> Vec<Section> {
+    let out: Vec<Section> = []
+    for l in layers {
+        for s in l.sections {
+            let i = section(mut out, s.name, s.at)
+            for v in s.values {
+                let raw = Raw { key: v.key.clone(), value: v.value.clone(), at: v.at.clone() }
+                if holds(out[i], v.key) is .Some(k) { out[i].values[k] = raw } else { out[i].values.push(raw) }
+            }
+        }
+    }
+    out
+}
+
+fn plain_number(v: Raw) -> f32 fails { kit.sets.Bad } {
+    let n = std.num.parse_f32(v.value) catch { std.Malformed { .. } => { fail bad("${v.at}: ${v.key} takes a plain number: ${v.value}") } }
+    if !std.f32.is_finite(n) { fail bad("${v.at}: ${v.key} takes a plain number: ${v.value}") }
+    n
+}
+
+/// Whether a formula can name `name`, and it means nothing else.
+fn free(name: str) -> bool {
+    if name.is_empty() || constant(name).is_some() || listed(AROUND, name, " ") { return false }
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        if !((c >= 'a' && c <= 'z') || c == '_' || (i > 0 && c >= '0' && c <= '9')) { return false }
+    }
+    true
+}
+
+fn setting(name: str, s: Section, mut said: Vec<str>) -> Setting fails { kit.sets.Bad } {
+    let out = Setting { name: name.clone(), title: name.clone(), how: .Range }
+    let from: Option<Raw> = .None
+    let to: Option<Raw> = .None
+    let start: Option<Raw> = .None
+    for v in s.values {
+        let raw = Raw { key: v.key.clone(), value: v.value.clone(), at: v.at.clone() }
+        if v.key == "title" {
+            out.title = v.value.clone()
+        } else if v.key == "kind" {
+            if v.value != "switch" { fail bad("${v.at}: kind is switch, or not said: ${v.value}") }
+            out.how = .Switch
+        } else if v.key == "choices" {
+            out.how = .Choice
+            for word in std.text.split(v.value, "|") { out.choices.push(word.trim()) }
+            if out.choices.len() < 2 || out.choices.any({ c => c.is_empty() }) { fail bad("${v.at}: choices are two words or more with | between: ${v.value}") }
+        } else if v.key == "from" {
+            from = .Some(raw)
+        } else if v.key == "to" {
+            to = .Some(raw)
+        } else if v.key == "start" {
+            start = .Some(raw)
+        } else {
+            said.push("${v.at}: a setting has no ${v.key}: skipped")
+        }
+    }
+    let at: str = s.at.clone()
+    if out.how == .Switch {
+        if start is .Some(v) {
+            if v.value != "yes" && v.value != "no" { fail bad("${v.at}: a switch starts at yes or no: ${v.value}") }
+            out.start = if v.value == "yes" { 1.0 } else { 0.0 }
+        }
+    } else if out.how == .Choice {
+        out.to = (out.choices.len() - 1).to_f32()
+        if start is .Some(v) {
+            out.start = plain_number(v)?
+            if out.start != std.f32.floor(out.start) || out.start < 0.0 || out.start > out.to { fail bad("${v.at}: start is the place of a choice, the first is 0: ${v.value}") }
+        }
+    } else {
+        let .Some(low) = from else { fail bad("$at: [${s.name}] says no from") }
+        let .Some(high) = to else { fail bad("$at: [${s.name}] says no to") }
+        let .Some(v) = start else { fail bad("$at: [${s.name}] says no start") }
+        out.from = plain_number(low)?
+        out.to = plain_number(high)?
+        out.start = plain_number(v)?
+        if !(out.from <= out.start && out.start <= out.to) { fail bad("${v.at}: start lies from ${out.from} to ${out.to}: ${v.value}") }
+    }
+    out
+}
+
+/// The value as the name wants it. `sets`: the settings a formula may name.
+fn said_as(v: Raw, want: Want, sets: Vec<Setting>) -> Said fails { kit.sets.Bad } {
+    match want {
+        .Formula => {
+            let f = try { kit.formula.Formula.parse(v.value)? } catch {
+                kit.sets.Bad { what } => { fail bad("${v.at}: ${v.key}: $what") }
+            }
+            for name in f.names() {
+                if !listed(AROUND, name, " ") && constant(name).is_none() && !sets.any({ s => s.name == name }) { fail bad("${v.at}: ${v.key}: nothing is called '$name'") }
+            }
+            .Number(f)
+        }
+        .Text => .Text(v.value.clone())
+        .Name => {
+            if v.value.is_empty() || std.text.split(v.value, " ").len() != 1 { fail bad("${v.at}: ${v.key} is one name: ${v.value}") }
+            .Text(v.value.clone())
+        }
+        .One(words) => {
+            if !listed(words, v.value, "|") { fail bad("${v.at}: ${v.key} is one of $words: ${v.value}") }
+            .Text(v.value.clone())
+        }
+        .Several(words) => {
+            for word in std.text.split(v.value, " ") {
+                if !word.is_empty() && !listed(words, word, "|") { fail bad("${v.at}: ${v.key} takes some of $words: ${v.value}") }
+            }
+            .Text(v.value.clone())
+        }
+        .Numbered(words) => {
+            let all = std.text.split(words, "|")
+            let small: str = v.value.lower()
+            for i in 0..all.len() {
+                if all[i] == small { return .Number(kit.formula.Formula.number(i.to_f32())) }
+            }
+            fail bad("${v.at}: ${v.key} is one of $words: ${v.value}")
+        }
+    }
+}
+
+fn piece(s: Section, kind: Kind, sets: Vec<Setting>, mut said: Vec<str>) -> Piece fails { kit.sets.Bad } {
+    let out = Piece { name: s.name.clone(), kind, values: [] }
+    for v in s.values {
+        // said already, by what made this a piece
+        if kind != .Bar && v.key == "piece" { continue }
+        let .Some(wanted) = want(kind, v.key) else {
+            said.push("${v.at}: a bar has no [${s.name}] ${v.key}: skipped")
+            continue
+        }
+        let raw = Raw { key: v.key.clone(), value: v.value.clone(), at: v.at.clone() }
+        out.values.push(Value { key: v.key.clone(), said: said_as(raw, wanted, sets)?, at: v.at.clone() })
+    }
+    out
+}
+
+/// The bar that the files of `layers` make, the lowest first. What is skipped goes into `said`.
+pub fn Bar.read(layers: Vec<Layer>, mut said: Vec<str>) -> Bar fails { kit.sets.Bad } {
+    for l in layers { for what in l.skipped { said.push(what.clone()) } }
+    let all = merged(layers)
+    let sets: Vec<Setting> = []
+    for s in all {
+        if !s.name.starts_with("set.") { continue }
+        let name: str = s.name[4..s.name.len()].clone()
+        if !free(name) { fail bad("${s.at}: [${s.name}]: a setting's name is small letters, digits and _, and not a word a formula has already") }
+        if sets.len() == MOST_SETS { fail bad("${s.at}: a bar may have $MOST_SETS settings") }
+        sets.push(setting(name, s, mut said)?)
+    }
+    let pane: Option<Piece> = .None
+    let pieces: Vec<Piece> = []
+    for s in all {
+        if s.name.starts_with("set.") { continue }
+        if s.name == "bar" {
+            pane = .Some(piece(s, .Bar, sets, mut said)?)
+            continue
+        }
+        let at: str = s.at.clone()
+        let .Some(i) = holds(s, "piece") else {
+            said.push("$at: [${s.name}] says no piece = what it is: skipped")
+            continue
+        }
+        let .Some(kind) = kind_of(s.values[i].value) else {
+            said.push("${s.values[i].at}: there is no piece called ${s.values[i].value}: skipped")
+            continue
+        }
+        if pieces.len() == MOST_PIECES { fail bad("$at: a bar may have $MOST_PIECES pieces") }
+        pieces.push(piece(s, kind, sets, mut said)?)
+    }
+    let .Some(of) = pane else {
+        let which: str = if all.is_empty() { "a bar's file" } else { all[0].at.clone() }
+        fail bad("$which: there is no [bar] section")
+    }
+    Bar { pane: of.clone(), pieces, sets }
+}
+
+// ---- working out ----
+
+/// What is round a bar when its numbers are worked out. `clock_hours`: 1 on a 12-hour clock; `clock_seconds`:
+/// 1 while seconds show; `tab`: 1 while the bar lies as a tab; `column`: 1 at the left or right.
+@derive(Copy)
+pub struct Around { screen_w: f32, screen_h: f32, look_radius: f32, look_corners: f32, clock_hours: f32 = 0.0, clock_seconds: f32 = 0.0, tab: f32 = 0.0, column: f32 = 0.0 }
+
+pub fn Around.of(look: kit.look.Look, screen_w: f32, screen_h: f32) -> Around {
+    Around { screen_w, screen_h, look_radius: look.parts.panel_radius, look_corners: look.corners }
+}
+
+fn Around.value(a: Around, name: str) -> Option<f32> {
+    if name == "screen.w" { .Some(a.screen_w) } else if name == "screen.h" { .Some(a.screen_h) } else if name == "look.radius" { .Some(a.look_radius) } else if name == "look.corners" { .Some(a.look_corners) } else if name == "clock.hours" { .Some(a.clock_hours) } else if name == "clock.seconds" { .Some(a.clock_seconds) } else if name == "tab" { .Some(a.tab) } else if name == "column" { .Some(a.column) } else { constant(name) }
+}
+
+pub fn Bar.setting(b: Bar, name: str) -> Option<Setting> {
+    for s in b.sets { if s.name == name { return .Some(s.clone()) } }
+    .None
+}
+
+/// The first piece of a kind, in the order written.
+pub fn Bar.first(b: Bar, kind: Kind) -> Option<Piece> {
+    for p in b.pieces { if p.kind == kind { return .Some(p.clone()) } }
+    .None
+}
+
+/// The number `key` of the section `p` comes to; none: it says none. `id`: the bar's, under which `person` has
+/// what they set, as `ID.NAME`.
+pub fn Bar.number(b: Bar, p: Piece, key: str, id: str, person: Map<str, f32>, around: Around) -> Option<f32> fails { kit.sets.Bad } {
+    let .Some(v) = p.value(key) else { return .None }
+    let .Number(f) = v.said else { return .None }
+    let out = try {
+        f.value({ (name: str) -> Option<f32> =>
+            match b.setting(name) {
+                .Some(s) => .Some(s.value(person.lookup("$id.$name")))
+                .None => around.value(name)
+            }
+        })?
+    } catch {
+        kit.sets.Bad { what } => { fail bad("${v.at}: $key: $what") }
+    }
+    .Some(out)
+}
+
+/// `Bar.number` kept from `least` to `most`, or `other` where the section says none.
+fn Bar.kept(b: Bar, p: Piece, key: str, id: str, person: Map<str, f32>, around: Around, range: (f32, f32), other: f32) -> f32 fails { kit.sets.Bad } {
+    let v = b.number(p, key, id, person, around)?
+    if v is .Some(n) { std.f32.clamp(n, range.0, range.1) } else { other }
+}
+
+/// The dock of today's code as this bar's file has it: its pane and its first `apps`. The size is that of the
+/// setting `size`. That code takes "no size" for a row that closes up before it shrinks, so `squeeze = close`
+/// says no size until the person sets one. The size and the picture stay in the ranges a look's `[dock]` has:
+/// the desk makes a row smaller a px at a time, so a file's huge number must not reach it.
+pub fn Bar.dock_style(b: Bar, id: str, person: Map<str, f32>, around: Around) -> kit.dock.Style fails { kit.sets.Bad } {
+    let plain = kit.dock.Style {}
+    let apps: Piece = b.first(.Apps) ?? Piece { name: "apps", kind: .Apps, values: [] }
+    let px: (f32, f32) = (0.0, 512.0)
+    let out = kit.dock.Style {
+        padding: b.kept(b.pane, "padding", id, person, around, px, plain.padding)?
+        margin: b.kept(b.pane, "margin", id, person, around, px, plain.margin)?
+        radius: b.kept(b.pane, "radius", id, person, around, px, around.look_radius)?
+        gap: b.kept(apps, "gap", id, person, around, px, plain.gap)?
+        seam: b.kept(apps, "split", id, person, around, px, plain.seam)?
+        plate: b.kept(apps, "plate", id, person, around, (0.0, 1.0), 1.0)? > 0.5
+        tile: b.kept(apps, "tile", id, person, around, (0.0, 0.5), plain.tile)?
+        dot: b.kept(apps, "dot", id, person, around, (0.0, 12.0), plain.dot)?
+        label: b.kept(apps, "label", id, person, around, (16.0, 512.0), plain.label)?
+        label_gap: b.kept(apps, "label_gap", id, person, around, px, plain.label_gap)?
+        label_solid: b.kept(apps, "label_solid", id, person, around, (0.0, 1.0), 0.0)? > 0.5
+    }
+    let size = b.setting("size")
+    let theirs: Option<f32> = person.lookup("$id.size")
+    let drawn: f32 = if size is .Some(s) { s.value(theirs) } else { kit.dock.PLAIN_SIZE }
+    let close = apps.text("squeeze") == .Some("close")
+    drawn = kit.dock.bounded("size", drawn)
+    out.size = if close && !(size is .Some && theirs is .Some) { 0.0 } else { drawn }
+    // only an `icon` that is not the size's own is kept beside it
+    let icon = b.kept(apps, "icon", id, person, around, (0.0, 128.0), 0.0)?
+    if icon > 0.0 && std.f32.round(icon) != (kit.dock.Style { size: drawn }).art() { out.icon = icon }
+    out
+}

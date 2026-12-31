@@ -643,6 +643,39 @@ Your own files are taken up while the desk runs. The shipped ones are too when t
 (`build/desk --values ../looks`, for work on them); else the desk keeps those it started with, since an update puts
 files there that are for the next start. This is done with inotify, no polling: at rest nothing is read or drawn. `tools/looks.sh` checks it.
 
+## Bars
+
+**The desk does not use these files yet:** it draws the dock from a look's `[dock]` (above). They are read, checked
+and taken up as they change, so a broken one is already said.
+
+A bar (a dock, a tab, a taskbar) is a pane held to an edge of the screen with pieces in a row, and it is a file of a
+theme: `looks/bars/NAME.toml`, or your own in `$XDG_CONFIG_HOME/omaplane/bars/`. A look names its bars:
+
+```toml
+[bars]
+dock = glass-dock     # the bar's id (its settings are dock.NAME) = the file's name; `dock = none`: no such bar
+```
+
+The file's lines are those of a look (`[section]`, `name = value`, `#`). `[bar]` is the pane. `[set.NAME]` is
+something a person may set. Every other section is a piece, in the order written; `piece =` says what it is
+(`apps`; `words`, `key`, `line` and `space` are read and checked but not drawn). `base = NAME` above the first
+section lays the file over another bar's, and it states only what differs; a file of yours named as a shipped bar
+needs none. `../looks/bars/glass-dock.toml` is an example.
+
+| Value | Written as |
+|---|---|
+| a number | always a formula: `+ - * / ( )`, `round floor min max`, `if(a, b, c)` (b unless a is 0) |
+| what a formula may name | this bar's settings; `screen.w screen.h look.radius look.corners clock.hours clock.seconds tab column`; `yes no start middle end top_left top top_right left right bottom_left bottom bottom_right` |
+| `place`, `show` | the settings' words: `bottom`, `top left`; `never`, `while moving`, `at the edge`, `always` |
+| `click right middle double wheel hover shift-click ctrl-click` | an action's line, as `--do` takes it |
+| text (`title`, `say`, `sign` ...) | the rest of the line, with `{readings}` |
+
+A setting: `title`, and either `from`, `to`, `start` (plain numbers), or `kind = switch` and `start = yes`, or
+`choices = Left | Centre` and `start = 1` (the first is 0). Its name is small letters, digits and `_`.
+
+A name the program does not know is said and skipped. A wrong value breaks the file: it is said with its line, and
+the last good one stays.
+
 ## Wallpaper
 
 The ground can show a wash of colour or a picture of your own in place of its one colour. It is fixed to the screen

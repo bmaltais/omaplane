@@ -7,6 +7,8 @@
 - **Dock**: the row of apps fixed to the bottom of the screen, not part of the plane; choosing one goes to that app.
 - **HUD**: what is held to the window over the plane, not part of it: a list of components (the dock, the map, the clock), each
   with a place (one of eight), when it shows and a size.
+- **Bar**: a pane held to an edge of the screen with **pieces** in a row (the apps, words, a key): a dock, a tab, a
+  taskbar. It is a file of a theme (`looks/bars/`), which a look names; its id (`dock`) keys a person's settings.
 - **Map**: the small model of the plane in the HUD; its frame is the view, and dragging it moves the view.
 - **Stepping into** a thing: the camera goes to it until it fills the window and the desk gives way; what is
   held to the window then is its app's **panes**, components of the HUD.
