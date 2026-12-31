@@ -196,8 +196,6 @@ press() {
   local x y
   read -r x y <<<"$(at "$1")"
   [ -n "${y:-}" ] || { fail "nothing called $1: $(system)"; return 0; }
-  # moved first: a press where the pointer already stands, after a question, is not heard as one
-  point "to 1900 1000"
   click "$x" "$y"
 }
 until_() { # what, wanted, command...
@@ -462,7 +460,6 @@ open_it() {
 disc() {
   local x y
   read -r x y <<<"$(spot disc.wifi)"
-  point "to 1900 1000"
   click "$x" "$y"
 }
 open_it
