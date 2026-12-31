@@ -798,7 +798,10 @@ beside it to close.
   and `Redo` too (one that cannot be done says why, and the search stays).
 
 With nothing typed you get your open apps, last used first, without the one you are in on top: so `Super+Space`,
-`Enter` goes to the other app, and again comes back. Then come the apps you start most. Typing finds the start of a
+`Enter` goes to the other app, and again comes back. Then come the apps you start most. A look may open with the field
+alone (`[search] bare`; Glass does): `Down` or `Tab` then brings that list, so there it is `Super+Space`, `Down`,
+`Enter`. A sum typed (`12*7`, `(2+3)×4`, `17%5` for what is left over, `2^10`) has its result on top, and `Enter`
+copies it. Typing finds the start of a
 word before the middle of one, forgives one slip, and remembers what you picked for the same letters (kept in
 `~/.local/state/omaplane/launch-history`).
 
@@ -806,7 +809,9 @@ A look may complete the first hit in the field (`[search] complete`; Glass does)
 the letters typed, with what `Enter` does, or " — Name" where the name does not start with them, and its picture at
 the field's end. It is only shown: `Tab`, or the right arrow with the caret at the end, puts the name in the field;
 without it `Tab` moves down as ever. Settings and actions have the sign and colour of their settings page where the
-settings file names `[finds]`.
+settings file names `[finds]`. That file's `[search_words]` may say what the search calls things: `field` (the placeholder),
+`open` (what `Enter` does with an app), `copy` (with a sum's result) and `none` (nothing found). Glass's field says
+"Search", its apps "Open", and it lists an app as picture and name alone.
 
 With one hand on the mouse: `Tab` and `Shift+Tab` move down and up, `Space` takes the chosen row while nothing is
 typed, a click takes a row, the wheel scrolls. `Ctrl+W` or `Ctrl+Backspace` empties the field.
@@ -1737,6 +1742,12 @@ under it.
 | `complete`, `complete_share` | 0, 1 | 1: the first hit completes in the field, the rest of its name in this share of the ink |
 | `complete_tail`, `complete_high`, `complete_radius` | the text's size, 0, 10 | the size of what follows the name, and the pill behind it (0 high: none) |
 | `end_size`, `end_x` | 0, 19 | over 0: the chosen row's picture at the field's end, this wide and this far from the pane's right |
+| `bare` | 0 | 1: with nothing typed the field stands alone; `Down` or `Tab` brings the rows |
+| `rows`, `row_gap` | 8, 2 | rows seen at most (3 to 8), and what is between two, of the pitch |
+| `app_second`, `app_hint` | 1, 1 | 0: an installed app's row says nothing under its name; an app's row says nothing at its right |
+| `value_chosen` | 0 | 1: a setting's value shows on the chosen row only |
+| `none_high`, `none_text` | 0, 12 | over 0: the room under the field when nothing is found, and the size of the words there |
+| `place_share` | 0 | over 0: the placeholder is this share of the ink, else the soft ink |
 
 A card is a title, its words and two keys, with a picture where the look states `icon`: that of the app in question,
 else omaplane's own. `[notices]` is what omaplane tells by itself, `[dialogs]` what it asks (closing an object,

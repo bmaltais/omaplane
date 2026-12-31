@@ -503,6 +503,23 @@ part_field() {
 }
 
 # ---- an app that asks for the front gets it with a start's token, and is only marked without ----
+# the search of a look that opens it as the field alone, and a sum's result on the clipboard
+part_sum() {
+  app a
+  run --app "$clipper $dir/a.log $dir/a.fifo" --do 'look Glass'
+  until_ "an app" "slab.1 running"
+  settle
+  press -M logo -k space -m logo
+  await "the search is not up" front "shown true t 1.0 "
+  [[ "$(last front)" == *" seen 0 "* ]] || fail "rows before anything is typed: $(last front)"
+  press -k Down
+  [[ "$(last front)" != *" seen 0 "* ]] || fail "Down does not bring the rows: $(last front)"
+  press '12*7'
+  await "the sum is not in the field" front "query [12*7]"
+  press -k Return
+  await "the search did not go" front "shown false t 0.0 "
+  holds "the sum's result is not copied" is 84 outside wl-paste
+}
 part_front() {
   app a
   app b
@@ -591,4 +608,4 @@ part_killed() {
   [ -z "$hostd" ] || { kill -0 "$hostd" 2>/dev/null && ! grep -q 'desk is dropped' "$dir/host.log"; } || fail "the host or its link is gone: $(cat "$dir/host.log")"
 }
 
-checks clip "$@" -- apps across drag drags field front killed
+checks clip "$@" -- apps across drag drags field sum front killed
