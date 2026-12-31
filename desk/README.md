@@ -861,6 +861,10 @@ file again and the desk shows it at once. A broken file is said with its line, a
   `dock = glass-clear` that of `materials/glass-clear.toml`, `dock = 0` solid (also over a base that says glass).
   For the AI models tab the setting "Glass AI models tab" (As the look, Off, On) wins. See "Materials" for the
   glass files. Glass is the shipped look that states it.
+- **The font:** `[font]` with `family = NAME` (`family = Segoe UI, Selawik`: the first that is installed) is what the
+  interface is written in; a base's line holds until a file over it says another. Not said: the computer's own
+  interface font (fontconfig's `system-ui`). A name that is not installed is said once, and fontconfig's choice for the
+  first is used. A weight a font lacks is its nearest. Apps' own words are not touched.
 - **Pictures of its own:** `[icons]` gives an icon's name a file, one line each: `folder = glass/folder.svg`. The
   file is an SVG or PNG in `looks/icons/` beside the look's folder (your own look's in
   `$XDG_CONFIG_HOME/omaplane/icons/`); a name that leads out of it is left out and said. A name not listed, an app's
