@@ -39,6 +39,13 @@ struct Cell {
     by_hand: u32 = 0
 }
 
+/// A terminal Omarchy's presentation was started in: a window of the desk's (its slab), or else the launcher of one
+/// on the computer's own display.
+struct Terminal { window: u32 = 0, job: Option<Job> = .None }
+
+/// A switch of the channel while its terminal is open, and once it is closed until the channel has been read.
+struct Switch { to: str, from: str, terminal: Terminal, at: u64, over: bool = false }
+
 /// Who shows rows: its name, the page of it that does ("": no page of theirs, as a search's finds), the rows, and
 /// those asked for since that page was shown.
 struct Pane {
@@ -66,6 +73,9 @@ struct System {
     /// The terminal the update was started in, until its launcher has ended, and when it was asked for.
     launched: Option<Job> = .None
     pressed: u64 = 0
+    /// The channel asked about and the view the question is on, and the switch that was agreed to.
+    question: Option<(str, u32)> = .None
+    switching: Option<Switch> = .None
 }
 
 /// What a kept shell runs in (../../launch/src/keep.blood).
@@ -214,23 +224,20 @@ fn Page.system_press(mut p: Page, id: str) needs { desk.ffi.Proc, launch.Posix, 
     p.system_redraw()
 }
 
-/// Starts Omarchy's update in a terminal that outlives omaplane. Inside, as any app, where terminals keep their
-/// shells: the update goes on in its keeper, and the next desk brings its window back. Else outside: a session of
-/// its own and a scope of systemd's, so that neither the end of omaplane nor of its unit ends it, and the
-/// environment omaplane was started with, so that it opens on the screen omaplane runs on. Its output is not ours
-/// to hold.
-fn Page.system_update(mut p: Page, k: u64) needs { desk.ffi.Proc, launch.Posix, std.sys.Fs, std.os.Libc } {
-    let now = std.perf.now_ns()
-    if p.system.launched.is_some() || (p.system.pressed != 0 && now < p.system.pressed + UPDATE_AGAIN_NS) { return }
+/// Runs `command`, a program and its arguments, in Omarchy's floating terminal, which outlives omaplane. Inside, as
+/// any app, where terminals keep their shells: it goes on in its keeper, and the next desk brings its window back.
+/// Else outside: a session of its own and a scope of systemd's, so that neither the end of omaplane nor of its unit
+/// ends it, and the environment omaplane was started with, so that it opens on the screen omaplane runs on. Its
+/// output is not ours to hold.
+fn Page.system_terminal(mut p: Page, command: Vec<str>) -> Result<Terminal, str> needs { desk.ffi.Proc, launch.Posix, std.sys.Fs, std.os.Libc } {
     let terminal = p.system_program(desk.omarchy.TERMINAL)
-    let updater = p.system_program(desk.omarchy.UPDATER)
-    if terminal.is_empty() || updater.is_empty() { return }
     if p.plane.keeps && !p.system_program(KEEPER).is_empty() {
-        let answer = p.start_app("${shell_quoted(terminal)} ${shell_quoted(updater)}")
+        let line: str = shell_quoted(terminal)
+        for word in command { line = "$line ${shell_quoted(word)}" }
+        let coming = p.plane.coming.len()
+        let answer = p.start_app(line)
         if answer.done {
-            p.system.pressed = now
-            p.system.cells[k].trouble = ""
-            return
+            return .Ok(Terminal { window: if p.plane.coming.len() > coming { p.plane.coming[coming].id } else { 0u32 } })
         }
     }
     let argv: Vec<str> = []
@@ -239,18 +246,143 @@ fn Page.system_update(mut p: Page, k: u64) needs { desk.ffi.Proc, launch.Posix, 
         for word in [scope.clone(), "--user", "--scope", "--quiet", "--collect", "--expand-environment=no", "--slice=app-graphical.slice", "--property=OOMPolicy=continue", "--"] { argv.push(word.clone()) }
     }
     argv.push(terminal)
-    argv.push(updater)
+    for word in command { argv.push(word.clone()) }
     let env: Vec<str> = []
     for v in p.restarting.env { env.push(v.clone()) }
     let program: str = argv[0].clone()
     match job_start(program, move argv, move env, 0, false) {
-        .Ok(job) => {
-            p.system.launched = .Some(move job)
+        .Ok(job) => .Ok(Terminal { job: .Some(move job) })
+        .Err(why) => .Err(why)
+    }
+}
+
+/// Starts Omarchy's update in such a terminal.
+fn Page.system_update(mut p: Page, k: u64) needs { desk.ffi.Proc, launch.Posix, std.sys.Fs, std.os.Libc } {
+    let now = std.perf.now_ns()
+    if p.system.launched.is_some() || (p.system.pressed != 0 && now < p.system.pressed + UPDATE_AGAIN_NS) { return }
+    let updater = p.system_program(desk.omarchy.UPDATER)
+    if p.system_program(desk.omarchy.TERMINAL).is_empty() || updater.is_empty() { return }
+    match p.system_terminal([updater]) {
+        .Ok(opened) => {
+            let t = opened
             p.system.pressed = now
-            p.system.cells[k].trouble = "Opened in a terminal of its own: it goes on if omaplane is closed"
+            p.system.cells[k].trouble = if t.job.is_some() { "Opened in a terminal of its own: it goes on if omaplane is closed" } else { "" }
+            p.system.launched = std.mem.replace(mut t.job, Option<Job>.None)
         }
         .Err(why) => { p.system.cells[k].trouble = why }
     }
+}
+
+/// What stands under the channel's row while the terminal of a switch is open.
+fn switching_to(s: Switch) -> str {
+    let own = if s.terminal.job.is_some() { " of its own" } else { "" }
+    "Switching to ${desk.omarchy.channel_name(s.to)} in a terminal$own: answer what it asks there"
+}
+
+/// Asks, at the settings window `id`, before the channel is switched to `to`; the one in use is not asked for.
+/// Cancel is the chosen key. `system_answered` does what was agreed to.
+fn Page.system_ask_switch(mut p: Page, id: u32, to: str) needs { host.wire.Wire, host.wire.Server } {
+    if p.v.board || p.system_channel() == to { return }
+    let (question, means) = desk.omarchy.channel_question(to, p.system_channel())
+    p.leave()
+    p.point_nowhere()
+    p.v.seat.hover = 0
+    p.v.front.menu = Menu {}
+    p.system.question = .Some((to.clone(), p.v.key))
+    p.put_question(Closing { of: id, near: p.seen_box(id), question, means, keep: true, no: "Cancel", yes: "Switch", channel: to.clone() })
+}
+
+/// The channel Omarchy last said it is on, as `desk.omarchy.CHANNELS` calls it, or "unknown".
+fn Page.system_channel(p: Page) -> str {
+    let .Some(k) = desk.omarchy.find(desk.omarchy.CHANNEL) else { return "unknown" }
+    if !p.system_row_there(k) { return "unknown" }
+    let .Some(a) = p.system.cells[k].known.clone() else { return "unknown" }
+    for i in 0..desk.omarchy.CHANNELS.len() { if a.value == i.to_f32() { return desk.omarchy.CHANNELS[i].0.clone() } }
+    "unknown"
+}
+
+/// The question of a switch is gone from its view: done if it was agreed to (`Page.closing_answer`), else dropped.
+fn Page.system_answered(mut p: Page) -> bool needs { desk.ffi.Proc, launch.Posix, std.sys.Fs, std.os.Libc } {
+    let .Some((to, view)) = p.system.question.clone() else { return false }
+    if p.v.key != view || (p.closing_up() && p.v.front.closing.channel == to) { return false }
+    p.system.question = .None
+    if p.v.front.closing.channel == to && p.v.front.closing.agreed {
+        p.v.front.closing.agreed = false
+        p.system_switch(to)
+    }
+    true
+}
+
+/// Starts `omarchy-channel-set` in a terminal, one at a time.
+fn Page.system_switch(mut p: Page, to: str) needs { desk.ffi.Proc, launch.Posix, std.sys.Fs, std.os.Libc } {
+    let .Some(k) = desk.omarchy.find(desk.omarchy.CHANNEL) else { return }
+    let set = p.system_program(desk.omarchy.CHANNEL_SET)
+    if !p.system_row_there(k) || set.is_empty() || p.system_program(desk.omarchy.TERMINAL).is_empty() { return }
+    if p.system.switching is .Some(s) && !s.over {
+        p.system.cells[k].trouble = "A terminal to switch to ${desk.omarchy.channel_name(s.to)} is still open: close it first"
+        return
+    }
+    let from = p.system_channel()
+    match p.system_terminal([set, to.clone()]) {
+        .Ok(terminal) => {
+            let s = Switch { to: to.clone(), from, terminal: move terminal, at: std.perf.now_ns() }
+            p.system.cells[k].trouble = switching_to(s)
+            p.system.switching = .Some(move s)
+        }
+        .Err(why) => { p.system.cells[k].trouble = why }
+    }
+}
+
+/// Whether the window of the desk's that a terminal was started in is closed, or ended without showing.
+fn Page.terminal_gone(p: Page, id: u32) -> bool {
+    if p.plane.slab_index(id) is .Some(i) { return over(p.plane.slabs[i].phase) }
+    if p.plane.coming_index(id) is .Some(i) { return over(p.plane.coming[i].phase) }
+    true
+}
+
+/// Sees whether the terminal of a switch is closed: the channel is then read anew.
+fn Page.system_switching(mut p: Page, now: u64) -> bool needs { desk.ffi.Proc, launch.Posix } {
+    let .Some(k) = desk.omarchy.find(desk.omarchy.CHANNEL) else { return false }
+    let held = std.mem.replace(mut p.system.switching, Option<Switch>.None)
+    let .Some(taken) = held else { return false }
+    let s = taken
+    if s.over {
+        p.system.switching = .Some(move s)
+        return false
+    }
+    let job = std.mem.replace(mut s.terminal.job, Option<Job>.None)
+    if job is .Some(j) {
+        let one = j
+        if one.mind(now, mut p.plane.uncollected) is .Some(ended) {
+            if now < s.at + OPENING_NS && ended.end != .Fine {
+                p.system.cells[k].trouble = "The terminal did not open (it ended with code ${ended.code})"
+                return true
+            }
+            s.over = true
+        } else {
+            s.terminal.job = .Some(move one)
+        }
+    } else if p.terminal_gone(s.terminal.window) {
+        s.over = true
+    }
+    let over = s.over
+    if over { p.system.cells[k].again = true }
+    p.system.switching = .Some(move s)
+    over
+}
+
+/// The channel has been read: while a switch is on, or right after one, its row says so.
+fn Page.system_switch_said(mut p: Page, k: u64) {
+    let now = p.system_channel()
+    let .Some(taken) = std.mem.replace(mut p.system.switching, Option<Switch>.None) else { return }
+    let s = taken
+    // a read asked for before the terminal was closed is not the last word
+    if !s.over || p.system.cells[k].again {
+        if !s.over { p.system.cells[k].trouble = switching_to(s) }
+        p.system.switching = .Some(move s)
+        return
+    }
+    p.system.cells[k].trouble = desk.omarchy.channel_after(s.to, s.from, now)
 }
 
 /// The command that reads row `k`, or sets it to `to`.
@@ -311,6 +443,7 @@ fn Page.system_done(mut p: Page, k: u64, ended: Ended) needs { desk.ffi.Proc, la
             let sent = std.mem.replace(mut p.system.cells[k].sent, Option<f32>.None)
             p.system.cells[k].known = .Some(a.clone())
             p.system.cells[k].trouble = if !failed.is_empty() { failed } else if sent is .Some(v) && v != found { "It has not changed" } else { "" }
+            if r.how == .Channel { p.system_switch_said(k) }
             // turned only if it is not so already, so that "on" twice stays on
             if r.turns && p.system.cells[k].wish is .Some(v) {
                 p.system.cells[k].wish = .None
@@ -334,10 +467,11 @@ fn Page.system_own(p: Page) -> desk.omarchy.Answer needs { std.sys.Fs } {
 }
 
 /// Takes in what the commands have said and starts what is due. Never waits.
-fn Page.system_mind(mut p: Page) needs { desk.ffi.Proc, launch.Posix, std.sys.Env, std.sys.Fs } {
+fn Page.system_mind(mut p: Page) needs { desk.ffi.Proc, launch.Posix, std.sys.Env, std.sys.Fs, std.os.Libc } {
     p.system_look()
     if p.system.cells.is_empty() { return }
-    let changed = false
+    let changed = p.system_answered()
+    if p.system_switching(std.perf.now_ns()) { changed = true }
     for i in 0..p.system.panes.len() {
         for k in p.system.panes[i].rows.clone() {
             if p.system.panes[i].asked.contains(k) { continue }
@@ -411,6 +545,7 @@ fn Page.system_mind(mut p: Page) needs { desk.ffi.Proc, launch.Posix, std.sys.En
 fn Page.system_files(p: Page, mut files: Vec<i32>) {
     for c in p.system.cells { if c.job is .Some(j) { j.files(mut files) } }
     if p.system.launched is .Some(j) { j.files(mut files) }
+    if p.system.switching is .Some(s) && s.terminal.job is .Some(j) { j.files(mut files) }
 }
 
 /// When the loop has to come round though nothing is heard (0: never).
@@ -430,6 +565,7 @@ fn Page.system_due(p: Page) -> u64 {
         }
     }
     if p.system.launched is .Some(j) { next = sooner(next, j.due()) }
+    if p.system.switching is .Some(s) && s.terminal.job is .Some(j) { next = sooner(next, j.due()) }
     next
 }
 

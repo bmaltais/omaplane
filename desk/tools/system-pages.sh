@@ -3,7 +3,9 @@
 # session, against made-up commands in a folder of their own (`OMAPLANE_SYSTEM`, first on PATH). The computer's own
 # commands are out of reach: hidden from the session, which has no network. Checked: a session without the folder
 # has no such rows; each row set and read back; a slow, a failing, a garbled, a silent and a missing command; a
-# change made outside; Ctrl+Z; the search; the update asked and started only when told; nothing run or drawn at rest.
+# change made outside; Ctrl+Z; the search; the update asked and started only when told; the update channel asked
+# about, switched in a terminal (one of the computer's, and a real window of the desk's), declined and failing; nothing
+# run or drawn at rest.
 # With --outlives: that the terminal the update is started in outlives omaplane and its scope (needs the person's
 # systemd; only transient scopes of its own are made, and a stand-in writes a line in place of the update).
 #   tools/system-pages.sh [--outlives] [OUT]
@@ -65,13 +67,25 @@ case "$me" in
   omarchy-default-browser) if [ $# = 0 ]; then get browser firefox; else put browser "$1"; fi ;;
   omarchy-version) echo "4.1.0-1" ;;
   omarchy-update-available) echo "omarchy 4.1.0-1 -> 4.2.0-1" ;;
+  omarchy-channel-current) get channel stable ;;
+  omarchy-channel-set)
+    # `set-says no`: the person said no in the terminal, or it failed
+    sleep "$(get set-takes 0)"
+    if [ "$(get set-says yes)" = yes ]; then put channel "$1"; else echo Cancelled.; fi ;;
   omarchy-launch-floating-terminal-with-presentation)
-    # a terminal of the made-up world: in the foreground, with what it was told to run
+    # a terminal of the made-up world: a window where one is wanted, else in the foreground
+    [ -e "$state/window" ] && exec foot -a org.omarchy.terminal sh -c '"$@"; sleep 3' sh "$@"
     exec "$@" ;;
   omarchy-update)
     sleep "$(get update-takes 0)"
     { echo "updated session $(ps -o sid= $$ | tr -d ' ') display ${WAYLAND_DISPLAY:-none} cgroup $(cat /proc/self/cgroup)"; } >>"$state/updated" ;;
   firefox | zen-browser) ;;
+  tmux)
+    # where shells are kept: what a new one is to run, run here
+    while [ $# -gt 0 ] && [ "$1" != -- ]; do shift; done
+    [ $# -gt 0 ] || exit 1
+    shift
+    exec "$@" ;;
   *) echo "the stand-in knows no $me $*" >&2; exit 1 ;;
 esac
 STAND
@@ -79,7 +93,8 @@ STAND
   local name
   for name in omarchy-toggle-nightlight omarchy-shell omarchy-toggle-notification-silencing omarchy-toggle-idle \
     omarchy-powerprofiles-list omarchy-powerprofiles-set omarchy-display-text-size omarchy-default-browser omarchy-version \
-    omarchy-update-available omarchy-launch-floating-terminal-with-presentation omarchy-update firefox zen-browser; do
+    omarchy-update-available omarchy-channel-current omarchy-channel-set omarchy-launch-floating-terminal-with-presentation \
+    omarchy-update firefox zen-browser; do
     ln -sf stand-in "$1/$name"
   done
 }
@@ -136,7 +151,7 @@ if [ -z "${SYSTEM_INSIDE:-}" ]; then
     exit "$status"
   fi
   start=$SECONDS
-  timeout 280 bwrap --dev-bind / / "${hide[@]}" --unshare-net --unshare-pid --proc /proc --die-with-parent \
+  timeout 380 bwrap --dev-bind / / "${hide[@]}" --unshare-net --unshare-pid --proc /proc --die-with-parent \
     env -u DISPLAY -u WAYLAND_DISPLAY -u XAUTHORITY SYSTEM_INSIDE="$dir" "$here/tools/system-pages.sh" "$out" || status=$?
   echo "system pages: in $((SECONDS - start)) s, pictures in $out"
   exit "$status"
@@ -174,7 +189,7 @@ EOF
   status=0
   again=("$here/tools/system-pages.sh")
   [ "$outlives" = 1 ] && again+=(--outlives)
-  timeout 270 tools/headless.sh "${again[@]}" "$out" || status=$?
+  timeout 370 tools/headless.sh "${again[@]}" "$out" || status=$?
   cp "$dir/state/calls" "$out/calls" 2>/dev/null || true
   exit "$status"
 fi
@@ -315,8 +330,114 @@ press set:key:omarchy.update
 until_ "the closed terminal leaves nothing" 1 shows omarchy.update 'under <>'
 [ "$(asked omarchy-launch)" = 3 ] || fail "a second update over an open terminal: $(asked omarchy-launch) starts"
 
+# ---- the update channel: said, asked about, switched only when agreed to
+asks() { grep "^front:" "$log" | tail -1 | grep -o "asks \[[^]]*\] keep [a-z]*" || true; }
+to_end() { # the page scrolled to its end
+  local x y
+  read -r x y <<<"$(at set:key:omarchy.update)"
+  point "to ${x:-960} ${y:-500}"
+  for _ in $(seq 12); do point "wheel -1"; done
+  sleep 0.6
+}
+ticked() { local c out=""; for c in stable rc edge dev; do [ "$(shows "omarchy.channel.$c" 'pick value 1 ')" = 1 ] && out="$out$c"; done; echo "$out"; }
+switched() { asked 'omarchy-channel-set '; }
+channel() { shows omarchy.channel "says <$1> under <$2>"; }
+question() { # the channel picked, its question up
+  press "set:pick:omarchy.channel.$1"
+  until_ "asked before the switch to $1" "asks [Switch to the $2 channel?] keep true" asks
+}
+agree() { key -k Right -k Return; }
+to_end
+until_ "the channel in use" 1 channel Stable ''
+until_ "ticked" stable ticked
+quiet
+shot channel
+press set:pick:omarchy.channel.stable
+sleep 0.5
+[ -z "$(asks)" ] || fail "the channel in use was asked about: $(asks)"
+question edge Edge
+shot channel-question
+key -k Escape
+until_ "Esc keeps" "" asks
+question edge Edge
+key -k Return
+until_ "Cancel is the chosen key" "" asks
+[ "$(switched)" = 0 ] || fail "switched without being told: $(grep channel-set "$state/calls")"
+echo 4 >"$state/set-takes"
+question edge Edge
+agree
+until_ "one switch" 1 switched
+[ "$(asked 'omarchy-channel-set edge')" = 1 ] || fail "not edge: $(grep channel-set "$state/calls")"
+until_ "it says what runs" 1 channel Stable 'Switching to Edge in a terminal of its own: answer what it asks there'
+question rc 'Release candidate'
+agree
+until_ "one at a time" 1 channel Stable 'A terminal to switch to Edge is still open: close it first'
+[ "$(switched)" = 1 ] || fail "a second switch over an open terminal"
+until_ "read anew once the terminal is closed" 1 channel Edge ''
+until_ "ticked anew" edge ticked
+echo 1 >"$state/set-takes"
+# said no in the terminal, or it failed
+echo no >"$state/set-says"
+question rc 'Release candidate'
+agree
+until_ "nothing is claimed" 1 channel Edge 'Omarchy does not say Release candidate: not switched, or not finished'
+until_ "still ticked" edge ticked
+quiet
+shot channel-not-switched
+question dev Dev
+shot channel-dev-question
+agree
+until_ "of Dev it cannot tell" 1 channel Edge 'If the switch to Dev went through, it shows after a restart'
+echo "fail no terminal" >"$state/mode.omarchy-launch-floating-terminal-with-presentation"
+question stable Stable
+agree
+until_ "no terminal is said" 1 channel Edge 'The terminal did not open (it ended with code 1)'
+rm "$state/mode.omarchy-launch-floating-terminal-with-presentation" "$state/set-says"
+# what Omarchy says when it cannot tell, and when it cannot be asked
+echo unknown >"$state/channel"
+go energy
+go update
+until_ "unknown is shown" 1 channel Unknown ''
+until_ "with no tick" "" ticked
+quiet
+shot channel-unknown
+echo "fail OMARCHY_PATH: unbound variable" >"$state/mode.omarchy-channel-current"
+go energy
+go update
+until_ "a failing read says why" 1 shows omarchy.channel 'under <OMARCHY_PATH: unbound variable>'
+rm "$state/mode.omarchy-channel-current"
+echo stable >"$state/channel"
+press set:search
+key 'release candidate'
+until_ "the search finds the channel" 1 channel Stable ''
+until_ "and its choices" stable ticked
+quiet
+shot channel-search
+key -k Escape
+key -k Escape
+
+# the desk's own window, where shells are kept: the channel is read when that window is closed
+ln -sf stand-in "$dir/bin/tmux"
+: >"$state/window"
+start window update
+until_ "the update page" 1 shows omarchy.version 'says <4.1.0-1>'
+to_end
+until_ "the channel" 1 channel Stable ''
+question edge Edge
+agree
+until_ "it runs in a window here" 1 channel Stable 'Switching to Edge in a terminal: answer what it asks there'
+until_ "read when the window is closed" 1 channel Edge ''
+echo no >"$state/set-says"
+question stable Stable
+agree
+until_ "and after a no" 1 channel Edge 'Omarchy does not say Stable: not switched, or not finished'
+rm "$dir/bin/tmux" "$state/window" "$state/set-says" "$state/set-takes"
+echo stable >"$state/channel"
+
 # ---- displays: a slow command, a toggle, the slider, undo
 echo "slow 3" >"$state/mode.omarchy-toggle-nightlight"
+start rest update
+until_ "the update page again" 1 shows omarchy.version 'says <4.1.0-1>'
 go displays
 until_ "night light dim until the first answer" 1 shows omarchy.nightlight ' dim'
 quiet
@@ -472,6 +593,17 @@ go update
 until_ "and its update page" 1 shows omarchy.updates 'says <4.2.0-1 waits>'
 quiet
 shot moulded-update
+start skylight update --do 'look Skylight'
+until_ "Skylight's update page" 1 shows omarchy.version 'says <4.1.0-1>'
+to_end
+until_ "the channel in Skylight" 1 channel Stable ''
+until_ "ticked there" stable ticked
+quiet
+shot skylight-channel
+question dev Dev
+shot skylight-channel-question
+key -k Escape
+until_ "kept" "" asks
 
 # a command that is not there takes its row away
 rm "$dir/bin/omarchy-toggle-nightlight" "$dir/bin/omarchy-launch-floating-terminal-with-presentation"
@@ -483,6 +615,14 @@ shot missing
 go update
 until_ "no way to start the update" 1 shows omarchy.version 'says <4.1.0-1>'
 [ -z "$(row omarchy.update)" ] || fail "an update key without a terminal"
+to_end
+until_ "the channel is still said" 1 shows omarchy.channel 'says <Stable>'
+[ -z "$(row omarchy.channel.edge)" ] || fail "a way to switch without a terminal"
+rm "$dir/bin/omarchy-channel-current"
+start nochannel update
+until_ "the page without the channel's command" 1 shows omarchy.version 'says <4.1.0-1>'
+sleep 0.5
+[[ $(system) != *omarchy.channel* ]] || fail "a channel row without its command: $(system)"
 
 ! grep -h 'VUID-\|SYNC-\|Validation \(Error\|Warning\)' "$out"/*.log || fail "messages of the card"
 ! grep -m 3 -h 'views differ' "$out"/*.log || fail "a view shows a stale picture"
