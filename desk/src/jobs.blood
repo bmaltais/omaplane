@@ -83,15 +83,16 @@ fn Job.hear(mut j: Job) needs { desk.ffi.Proc, launch.Posix } {
     }
 }
 
-/// Once it has ended, or has been ended for being late: how, with all it said. Never waits. After an answer the job
-/// is over and is to be dropped.
-fn Job.mind(mut j: Job, now: u64) -> Option<Ended> needs { desk.ffi.Proc, launch.Posix } {
-    let .Some(how) = j.over(now) else { return .None }
+/// Once it has ended, or has been ended for being late: how, with all it said. Never waits: one ended here and not
+/// gone at once (in a read that cannot be broken off, as of a network drive that is dead) is put in `left`, to be
+/// collected on a later turn (`feed_mind`). After an answer the job is over and is to be dropped.
+fn Job.mind(mut j: Job, now: u64, mut left: Vec<i32>) -> Option<Ended> needs { desk.ffi.Proc, launch.Posix } {
+    let .Some(how) = j.over(now, mut left) else { return .None }
     .Some(Ended { end: how.0, code: how.1, said: std.text.from_utf8_lossy(j.heard) })
 }
 
 /// `mind` without a copy of what it said, which stays in `heard`: how it ended and with what code.
-fn Job.over(mut j: Job, now: u64) -> Option<(JobEnd, i32)> needs { desk.ffi.Proc, launch.Posix } {
+fn Job.over(mut j: Job, now: u64, mut left: Vec<i32>) -> Option<(JobEnd, i32)> needs { desk.ffi.Proc, launch.Posix } {
     // the end first, then the pipe: all it wrote before it ended is there. What it left running may hold the pipe
     // open for ever, so the pipe's end says nothing.
     let status: i32 = 0
@@ -101,12 +102,13 @@ fn Job.over(mut j: Job, now: u64) -> Option<(JobEnd, i32)> needs { desk.ffi.Proc
     // one that somebody else has collected has not said how it ended: that is no success
     if which < 0 { status = 127 }
     let late = !gone && j.longest != 0 && now >= j.since + j.longest
-    if late {
-        let _ = desk.ffi.Proc.kill(-j.pid, 9)
-        let _ = desk.ffi.Proc.waitpid(j.pid, mut status, 0)
-    }
     j.hear()
     if !gone && !late { return .None }
+    if late {
+        j.kill(mut left)
+        // as of one a signal ended
+        status = 9
+    }
     j.close()
     let code: i32 = if status & 127 == 0 { (status >> 8) & 255 } else { -1 }
     let end: JobEnd = if late { .Late } else if status == 0 { .Fine } else { .Failed }
@@ -120,11 +122,10 @@ fn Job.close(mut j: Job) needs { launch.Posix } {
     j.end = -1
 }
 
-/// Ends it with what it started, and collects it.
-fn Job.kill(mut j: Job) needs { desk.ffi.Proc, launch.Posix } {
+/// Ends it with what it started. It is not waited for: its number is put in `left`, to be collected once it is gone.
+fn Job.kill(mut j: Job, mut left: Vec<i32>) needs { desk.ffi.Proc, launch.Posix } {
     let _ = desk.ffi.Proc.kill(-j.pid, 9)
-    let status: i32 = 0
-    let _ = desk.ffi.Proc.waitpid(j.pid, mut status, 0)
+    left.push(j.pid)
     j.close()
 }
 
