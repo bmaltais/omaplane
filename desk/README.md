@@ -141,7 +141,7 @@ one line at the end of `~/.config/hypr/bindings.lua`, in place of the block `oma
 one (it binds `Super+Space` too):
 
 ```lua
-pcall(dofile, "/usr/share/omaplane/hypr/omaplane.lua")   -- installed; from source: desk/hypr/omaplane.lua in your copy
+pcall(dofile, os.getenv("HOME") .. "/.local/share/omaplane-app/hypr/omaplane.lua")   -- installed; from source: desk/hypr/omaplane.lua in your copy
 ```
 
 `../install.sh keys` adds that line and `../install.sh no-keys` takes it away. A key you bound to a command of your own does Omarchy's thing again unless you say
@@ -740,7 +740,7 @@ this plane: keys, pointer, resizing and menus as for any other; its bar says the
 a desktop id or a command line of that computer. HOST is what `ssh` calls it (a name, or `user@name`), and
 `ssh HOST` must work without asking for anything (a key, an agent). There must be an omaplane there of the same
 version of the link: a published one (`tools/publish.sh`'s folder, `~/.local/share/omaplane-latest`), else the
-installed package's `omaplane`; no screen or session is needed there.
+installed one (`~/.local/share/omaplane-app`, or the package's `omaplane`); no screen or session is needed there.
 
 ssh runs `omaplane --far` there: no window and no card, only our host and the app. The two talk over ssh's input
 and output (`../host/src/far_words.blood`): pictures as the box that differs from what the desk has, made small without
