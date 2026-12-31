@@ -7,6 +7,8 @@ namespace desk.app
 /// before it comes.
 const TRAY_RISE: f32 = 16.0
 const TRAY_REST_NS: u64 = 200000000
+/// How long what grows under the pointer takes to grow all the way, and to shrink again.
+const SWELL_SECONDS: f32 = 0.15
 
 struct Tray {
     /// The pane's material as the page was built with it.
@@ -39,6 +41,14 @@ struct Tray {
     /// Plates of it beside `panel`, each with its shadow (the places of the HUD while arranging), and the keys of a
     /// row of keys.
     also: Vec<engine.geom.Rect> = []
+    /// Something of its content grows under the pointer (the dock's keys): how far it has, 0 to 1, and how far
+    /// it is to, as the content says.
+    swell: f32 = 0.0
+    swell_to: f32 = 0.0
+    /// What has grown past `panel` with no plate of its own: the pointer is on it there too, and the page reaches
+    /// as far. And the panel as it is before growing, which is how it is carried.
+    stands: Option<engine.geom.Rect> = .None
+    rest_panel: Option<engine.geom.Rect> = .None
     spots: Vec<engine.geom.Rect> = []
     /// The pointer has asked for it at its edge, and since when it rests there (std.perf ns; 0: it does not).
     asked: bool = false
@@ -71,8 +81,9 @@ fn Tray.new() -> Tray {
 
 fn Tray.there(t: Tray) -> bool { t.shown || t.t > 0.0 }
 fn Tray.goal(t: Tray) -> f32 { if t.shown { t.full } else { 0.0 } }
-fn Tray.moving(t: Tray) -> bool { t.t != t.goal() || (t.there() && (t.anim.moving() || t.unfold.moving())) }
-fn Tray.stale(t: Tray) -> bool { t.moved || (t.there() && t.old) }
+fn Tray.moving(t: Tray) -> bool { t.t != t.goal() || t.swell != t.swell_to || (t.there() && (t.anim.moving() || t.unfold.moving())) }
+// growing asks for its picture itself: the pointer may have left by way of something that keeps its movements
+fn Tray.stale(t: Tray) -> bool { t.moved || t.swell != t.swell_to || (t.there() && t.old) }
 
 /// Where on its way it is (0 to 1), and how far that puts it off its place towards its edge, whole px.
 fn Tray.offset(t: Tray, curve: [f32; 4]) -> (f32, f32) {
@@ -85,8 +96,11 @@ fn Tray.offset(t: Tray, curve: [f32; 4]) -> (f32, f32) {
 
 /// Whether a window position is on it, `dy` being how far off its place it is.
 fn Tray.covers(t: Tray, x: f32, y: f32, dy: f32) -> bool {
-    t.shown && t.t > 0.0 && if t.shoulder > 0.0 { kit.tab.on_tab(t.panel, t.shoulder, x, y - dy) } else { t.panel.has(x, y - dy) }
+    t.shown && t.t > 0.0 && (t.stood(x, y - dy) || if t.shoulder > 0.0 { kit.tab.on_tab(t.panel, t.shoulder, x, y - dy) } else { t.panel.has(x, y - dy) })
 }
+
+/// Whether `x y` is on what has grown past the panel.
+fn Tray.stood(t: Tray, x: f32, y: f32) -> bool { t.stands is .Some(r) && r.has(x, y) && !t.panel.has(x, y) }
 
 /// Comes or goes; true when that is new.
 fn Tray.show(mut t: Tray, shown: bool) -> bool {
@@ -135,6 +149,12 @@ fn Tray.step(mut t: Tray, dt: f32, seconds: f32) {
         // the step that ends a movement too, or it stays drawn just short of its end
         if t.anim.moving() { t.old = true }
         t.anim.now += dt
+    }
+    if t.swell != t.swell_to {
+        let by = dt / SWELL_SECONDS
+        t.swell = if seconds <= 0.0 { t.swell_to } else if t.swell_to > t.swell { std.f32.min(t.swell + by, t.swell_to) } else { std.f32.max(t.swell - by, t.swell_to) }
+        t.old = true
+        t.moved = true
     }
     let goal = t.goal()
     if t.t == goal { return }
@@ -245,6 +265,7 @@ fn Tray.send(mut t: Tray, g: u64, page: u32, mut quads: Vec<engine.ffi.FrontVert
         picture_quad(mut quads, w, h, icon.0, engine.geom.rect(r.x, r.y + dy, r.w, r.h))
     }
     let icons = t.icons.len().to_u32()
+    if t.stands is .Some(r) { all = union(all, r) }
     let clip = clip_of(w, h, all)
     for o in beside { clip = stopped_at(clip, all, o) }
     engine.ffi.FrontPage { there: true, dy, seen, shadows, icons, clip, glass, under, pane: kit.glass.drawn(t.pane_numbers) }

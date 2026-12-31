@@ -166,8 +166,9 @@ pub const GAP: f32 = 8.0
 pub const PAD: f32 = 10.0
 
 /// Where the tray and its keys lie, from the tray's corner until it is put somewhere (`at`), px. `shown`: how many keys have a place; when the row has more, the
-/// last place stands for the rest (`more`).
-pub struct Layout { panel: engine.geom.Rect, keys: Vec<engine.geom.Rect>, seam: Option<engine.geom.Rect>, more: bool = false }
+/// last place stands for the rest (`more`). `foot`: where the keys' bottom is at rest, said when they have grown
+/// downwards, for what hangs under them (0: each key's own bottom).
+pub struct Layout { panel: engine.geom.Rect, keys: Vec<engine.geom.Rect>, seam: Option<engine.geom.Rect>, more: bool = false, foot: f32 = 0.0 }
 
 /// For a row no wider than `w`, as a look with nothing of its own to say of the dock has it.
 pub fn layout(w: f32, count: u64, kept: u64) -> Layout { layout_as(w, count, kept, kit.dock.Style {}) }
@@ -228,6 +229,62 @@ pub fn Layout.at(of: Layout, x: f32, y: f32) -> Layout {
     l.panel = moved(l.panel, dx, dy)
     for k in mut l.keys { k = moved(k, dx, dy) }
     if l.seam is .Some(s) { l.seam = .Some(moved(s, dx, dy)) }
+    l
+}
+
+/// How much of the most a key `d` keys off the pointer grows, 0 to 1: a raised cosine, level at both ends, and
+/// nothing from `reach` keys on.
+pub fn swell(d: f32, reach: f32) -> f32 {
+    let far = std.f32.abs(d)
+    if !(far < reach) { return 0.0 }
+    0.5 + 0.5 * std.f32.cos(std.f32.PI * far / reach)
+}
+
+/// The row with the pointer at `x` along it: each key larger by at most `more` px, by how near it lies to `x`
+/// (nothing `reach` keys away), its neighbours pushed aside and the panel wider by as much. The panel keeps its
+/// height; keys grow past it, down (`down`) or up. What lay under the pointer stays there: a place on a key the
+/// same share into the grown key, a place between two as far past the key before it, so nothing jumps on the way
+/// from one to the next. All of it is taken from where the keys lie at rest, so growing feeds nothing back.
+pub fn Layout.grown(of: Layout, x: f32, more: f32, reach: f32, down: bool) -> Layout {
+    let l = of.clone()
+    let n = of.keys.len()
+    if n == 0 || !(more > 0.0) || !(reach > 0.0) { return l }
+    let side = of.keys[0].w
+    // from one key to the next, where no line lies between them
+    let step: f32 = 0.0
+    for i in 1..n {
+        let d = of.keys[i].x - of.keys[i - 1].x
+        if step == 0.0 || d < step { step = d }
+    }
+    if step <= 0.0 { step = side }
+    // each key's growth, and what those before it have added to the row, whole px
+    let extra: Vec<f32> = []
+    let before: Vec<f32> = []
+    let all: f32 = 0.0
+    for k in of.keys {
+        let e = std.f32.round(more * swell((x - k.cx()) / step, reach))
+        extra.push(e)
+        before.push(all)
+        all += e
+    }
+    let p = std.f32.clamp(x, of.keys[0].x, of.keys[n - 1].x + side)
+    let at: u64 = 0
+    for i in 1..n { if p >= of.keys[i].x { at = i } }
+    let into = p - of.keys[at].x
+    let to = of.keys[at].x + before[at] + if into <= side { into * (side + extra[at]) / side } else { into + extra[at] }
+    let shift = std.f32.round(p - to)
+    for i in 0..n {
+        let k = of.keys[i]
+        let w = side + extra[i]
+        l.keys[i] = engine.geom.rect(k.x + before[i] + shift, if down { k.y } else { k.y + k.h - w }, w, w)
+    }
+    l.panel = engine.geom.rect(of.panel.x + shift, of.panel.y, of.panel.w + all, of.panel.h)
+    if l.seam is .Some(s) {
+        let passed: f32 = 0.0
+        for i in 0..n { if of.keys[i].x < s.x { passed += extra[i] } }
+        l.seam = .Some(moved(s, passed + shift, 0.0))
+    }
+    if down { l.foot = of.keys[0].y + of.keys[0].h }
     l
 }
 
