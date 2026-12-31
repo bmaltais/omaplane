@@ -674,7 +674,7 @@ for look in Skylight Glass; do
   done
 done
 
-# nobody signed in: it opens on the choice
+# nobody signed in: it opens on the models
 kill "$desk" && wait "$desk" 2>/dev/null || true
 log=$out/desk-nobody.log
 rm "$XDG_STATE_HOME"/omarchy/agents/usage/*.json
@@ -683,9 +683,31 @@ desk=$!
 until_ "nobody signed in: the key on the bar" 1 has_key
 read -r bx by <<<"$(piece models)"
 click "$bx" "$by"
+until_ "it opens on the models" 1 has '{Running}'
+[ "$(has '[Grok; Sign in ')" = 0 ] || fail "the choice hides the models"
+key -k Escape
+until_ "Esc closes it" 1 has 'shown false '
+
+# and no models either: it opens on the choice, and Esc closes that
+kill "$desk" && wait "$desk" 2>/dev/null || true
+log=$out/desk-alone.log
+mkdir "$dir/away" && mv "$dir"/bin/{omarchy-local-ai,startdgx} "$dir/away/"
+few=$dir/bin:/usr/bin
+# the real ones are never to be reached
+for name in omarchy-local-ai startdgx; do
+  if PATH=$few command -v "$name" >/dev/null; then fail "a real $name is in reach"; exit 1; fi
+done
+PATH=$few build/desk --stats --check-views --do 'app.close console' --do 'look Skylight' --do 'night off' >"$log" 2>&1 &
+desk=$!
+until_ "nothing to show: the key on the bar" 1 has_key
+read -r bx by <<<"$(piece models)"
+click "$bx" "$by"
 until_ "it opens on the choice" 1 has '[Grok; Sign in '
 point "to 700 600"
 shot nobody
+key -k Escape
+until_ "Esc closes the choice" 1 has 'shown false '
+mv "$dir"/away/* "$dir/bin/"
 ! grep -l '@example' "$out"/desk*.log || fail "an address is shown"
 
 # hidden by its setting: no tab, and nothing asked
