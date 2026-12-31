@@ -421,7 +421,7 @@ Chosen:
 - **Rise and settle** move the layer by the viewport (no rebuild) and fade it by laying `base` over it again.
 - **A face under each panel.** A sample at a corner of a sunken row slipped between two triangles and showed
   the plane: 2 pixels changed as the desk leaned.
-- **Icons** keep their colours: a sheet of their own (4 MiB, 1024 of 32 px), PNG by the image package, SVG by
+- **Icons** keep their colours: a sheet of their own (7.2 MiB: 360 of 32 px, 60 of 64, 35 of 128 and 3 of 256), PNG by the image package, SVG by
   librsvg and cairo, loaded by one thread. Omarchy's theme recolours its own icons, so many look warm.
 - Text is drawn from bitmaps: the layer's view is the board's (the far eye), at zoom 1.
 

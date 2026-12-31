@@ -52,6 +52,15 @@ struct Dock {
     named: Option<desk.scene.NamePlate> = .None
     /// The icons that hop.
     hops: desk.dock.Hops = desk.dock.Hops {}
+    /// Of a bar over the whole width (full_bar.blood): its pieces, where each lies, which of them is the apps' row,
+    /// and the one a button is down on.
+    pieces: Vec<BarKey> = []
+    piece_spots: Vec<kit.bars.Spot> = []
+    apps_piece: Option<u64> = .None
+    /// How wide each piece is, as measured when the pieces or the look last changed.
+    piece_slots: Vec<kit.bars.Slot> = []
+    measured: u64 = 0
+    piece_down: Option<(u64, u32)> = .None
 }
 
 /// The apps kept in the dock and their order: one for all views (`Page.pins`).
@@ -108,6 +117,8 @@ fn Page.dock_upright(p: Page) -> bool {
 /// The panel the dock takes where it has `w` across or `h` down, and how far off the screen's edge it lies.
 fn Page.dock_room(p: Page, w: f32, h: f32) -> (engine.geom.Rect, f32) {
     let style = p.dock_style()
+    // a bar over the whole width goes by the screen, not by what is left for it
+    if style.tall > 0.0 { return (engine.geom.rect(0.0, 0.0, p.v.w.to_f32(), style.tall), 0.0) }
     let up = p.dock_upright()
     let long = if up { h } else { w }
     let row = desk.dock.layout_split(long, p.v.dock.items.len(), p.pins.order.kept.len(), pictured(p.v.dock.items), style).panel
@@ -130,7 +141,8 @@ fn Page.dock_along(p: Page, at: [f32; 2]) -> f32 { if p.dock_upright() { at[1] }
 
 /// The bar's keys for the minimised windows, after its apps.
 fn Page.dock_pictures(p: Page, mut items: Vec<desk.dock.Item>) {
-    if p.settings.habit.into_icon { return }
+    // a bar over the whole width keeps a minimised window in its app's key
+    if p.settings.habit.into_icon || p.dock_style().tall > 0.0 { return }
     let names: Vec<str> = p.stow.ids.map { id => space.slab_name(id) }
     for it in desk.dock.minimised(p.v.dock.open, p.stow.ids, names) { items.push(it.clone()) }
 }
@@ -443,6 +455,14 @@ fn Page.dock_stands(mut p: Page) {
 /// or in its middle.
 fn Page.row_mind(mut p: Page, at: engine.geom.Rect) {
     let kept: u64 = p.pins.order.kept.len()
+    if p.dock_style().tall > 0.0 {
+        let (row, spots) = p.full_layout(at, p.v.dock.items.len(), kept)
+        p.v.dock.room = at
+        p.v.dock.rest = row.clone()
+        p.v.dock.piece_spots = spots
+        p.row_set(row)
+        return
+    }
     let up = p.dock_upright()
     let panel = desk.dock.layout_split(if up { at.h } else { at.w }, p.v.dock.items.len(), kept, pictured(p.v.dock.items), p.dock_style()).panel
     let (sx, sy) = kit.tab.side(p.v.hud.trays[desk.hud.DOCK].place)
@@ -455,6 +475,11 @@ fn Page.row_mind(mut p: Page, at: engine.geom.Rect) {
     p.v.dock.room = at
     p.v.dock.rest = p.dock_turned(row.clone())
     let layout = p.dock_turned(p.dock_grown(move row))
+    p.row_set(layout)
+}
+
+/// The row as laid: its keys are what can be pressed, its panel is the dock's.
+fn Page.row_set(mut p: Page, move layout: desk.dock.Layout) {
     let targets: Vec<Target> = []
     for i in 0..layout.keys.len() {
         if i >= p.v.dock.items.len() { break }
@@ -818,6 +843,11 @@ fn Page.dock_motion(mut p: Page, x: f32, y: f32) -> bool needs { host.wire.Wire,
 
 fn Page.dock_down(mut p: Page, button: u32) -> bool needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
     let at = p.v.at
+    // on a piece of a bar over the whole width, or beside them all: what is open there closes
+    if !p.plane_holds() && p.full_tall() > 0.0 && p.dock_covers(at[0], at[1]) && p.dock_hit(at[0], at[1]) is .None {
+        p.full_down(button)
+        return true
+    }
     if p.plane_holds() || !p.dock_covers(at[0], at[1]) {
         // a press beside it has the keys from now on, and one is no longer "at" what the dock went to
         p.v.dock.went = .None
@@ -863,6 +893,11 @@ fn Page.dock_due(mut p: Page) needs { host.wire.Wire, host.wire.Server, std.sys.
 }
 
 fn Page.dock_up(mut p: Page, button: u32) -> bool needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    if p.v.dock.piece_down is .Some(piece) && piece.1 == button {
+        p.v.dock.piece_down = .None
+        if p.full_hit(p.v.at[0], p.v.at[1]) == .Some(piece.0) { p.full_press(piece.0, button) }
+        return true
+    }
     let .Some(down) = p.v.hud.trays[desk.hud.DOCK].pressed else { return false }
     if down.1 != button { return false }
     p.v.dock.hold_due = 0
@@ -1000,7 +1035,16 @@ fn Page.dock_build(mut p: Page) needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi
         let room = p.v.dock.room
         p.row_mind(room)
     }
-    let layout = p.dock_turned(p.dock_grown(p.dock_row_in(p.v.dock.rest.panel, row.len(), kept, pictured(row))))
+    let full = style.tall > 0.0
+    if full { p.full_measure() }
+    let spots: Vec<kit.bars.Spot> = []
+    let layout = if full {
+        let (made, at) = p.full_layout(p.v.dock.room, row.len(), kept)
+        spots = at
+        made
+    } else {
+        p.dock_turned(p.dock_grown(p.dock_row_in(p.v.dock.rest.panel, row.len(), kept, pictured(row))))
+    }
     let up = p.dock_upright()
     let (sx, down) = kit.tab.side(p.v.hud.trays[desk.hud.DOCK].place)
     let in_use = p.dock_in_use()
@@ -1051,7 +1095,15 @@ fn Page.dock_build(mut p: Page) needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi
     let under: Option<u64> = if p.v.dock.menu_of.is_empty() || shade <= 0.0 { .None } else { p.target_of(p.v.dock.menu_of) }
     p.v.hud.trays[desk.hud.DOCK].shaded = if under is .Some(i) && i < p.v.dock.layout.keys.len() { .Some((p.v.dock.layout.keys[i], shade)) } else { .None }
     let how = p.tray_look()
+    let panel = layout.panel
     let parts = desk.scene.dock_parts(layout, keys, label, style.label_solid)
+    if full {
+        // the pane reaches past the screen's sides and foot, so that its glass has no rim there
+        parts[0] = desk.scene.Part { r: engine.geom.rect(panel.x - 32.0, panel.y, panel.w + 64.0, panel.h + 32.0), ..parts[0].clone() }
+        for one in p.full_parts(panel, spots.view_of()) { parts.push(one.clone()) }
+    }
+    // a bar along the whole edge throws no shadow
+    p.v.hud.trays[desk.hud.DOCK].unshadowed = full
     let look = p.look.clone()
     look.parts.panel_radius = style.radius
     p.v.hud.trays[desk.hud.DOCK].scene.row = style
@@ -1201,6 +1253,12 @@ fn Page.dock_line(p: Page) -> str {
     let out = "shown ${p.v.hud.trays[desk.hud.DOCK].shown} t ${p.v.hud.trays[desk.hud.DOCK].t} keys ${p.v.dock.keys} chosen ${p.v.dock.chosen} panel ${r.x.to_i32()},${r.y.to_i32()},${r.w.to_i32()},${r.h.to_i32()}"
     for t in p.v.dock.targets {
         out.push(" [${t.item.name}:${t.item.open.len()}${if t.item.kept { "*" } else { "" }} ${t.r.cx().to_i32()},${(t.r.cy() + dy).to_i32()}]")
+    }
+    // the pieces of a bar over the whole width: each with its middle and its width
+    for k in 0..std.num.min(p.v.dock.pieces.len(), p.v.dock.piece_spots.len()) {
+        if p.v.dock.apps_piece == .Some(k) { continue }
+        let ink = p.v.dock.piece_spots[k].ink
+        out.push(" {${p.v.dock.pieces[k].name} ${ink.cx().to_i32()},${(ink.cy() + dy).to_i32()} ${ink.w.to_i32()}}")
     }
     out
 }
