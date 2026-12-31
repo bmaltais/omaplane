@@ -3,6 +3,9 @@
 /// never by a timer, and what is shown after a set is what was read back. One command a row at a time; meanwhile
 /// only the last wish is kept. No file of Omarchy's or Hyprland's is written here, and no shell is used.
 ///
+/// Nothing here knows of a pane. One that shows rows says so (`system_shows`, `system_hides`), asks what each is
+/// (`system_told`) and sets or presses it (`system_set`, `system_press`): the settings window is one such.
+///
 /// The guard: `OMAPLANE_SYSTEM` names the one folder the commands are looked for in (the checks' made-up ones), or
 /// anything else for none. A hidden session (tools/headless.sh) without such a folder has none, so that no check
 /// can change the computer it runs on.
@@ -31,9 +34,21 @@ struct Cell {
     again: bool = false
     /// How often a person has set it: what else changes it is no step of undo.
     by_hand: u32 = 0
-    /// The slider as it is held: sent when let go.
-    held: Option<f32> = .None
 }
+
+/// Who shows rows: its name, the page of it that does ("": no page of theirs, as a search's finds), the rows, and
+/// those asked for since that page was shown.
+struct Pane {
+    who: str
+    page: str
+    rows: Vec<u64> = []
+    asked: Vec<u64> = []
+}
+
+/// What a row shows now. `value`: of a switch 0 or 1, of a choice its place in `offered`, else the number; none
+/// until it has answered. `says`: in words, where it is only read. `under`: why it failed, or what was done.
+/// `busy`: a command of it runs or is to.
+struct Told { value: Option<f32>, says: str = "", offered: Vec<str> = [], under: str = "", busy: bool = false }
 
 /// The page's side of Omarchy's rows.
 struct System {
@@ -43,10 +58,8 @@ struct System {
     cells: Vec<Cell> = []
     /// The browsers that are installed.
     browsers: Vec<str> = []
-    /// The settings window's page as last laid out, its rows of ours, and those asked for since it was opened.
-    page: str = ""
-    showing: Vec<u64> = []
-    asked: Vec<u64> = []
+    /// Who shows rows now.
+    panes: Vec<Pane> = []
     /// The terminal the update was started in, until its launcher has ended, and when it was asked for.
     launched: Option<Job> = .None
     pressed: u64 = 0
@@ -91,59 +104,49 @@ fn Page.system_look(mut p: Page) needs { desk.ffi.Proc, std.sys.Env } {
 
 fn Page.system_row_there(p: Page, k: u64) -> bool { k < p.system.cells.len() && p.system.cells[k].there }
 
-/// The value a row has on screen: the slider's as held, else what was wished, else what was read.
+/// The value a row has now: what was wished, else what was read.
 fn Cell.value(c: Cell) -> Option<f32> {
-    if c.held is .Some(v) { return .Some(v) }
     if c.wish is .Some(v) { return .Some(v) }
     if c.sent is .Some(v) { return .Some(v) }
     if c.known is .Some(a) { .Some(a.value) } else { .None }
 }
 
-/// The rows there are, filled, for the settings window's page (settings_page.blood). One with no value yet is dim
-/// and only says so.
-fn Page.system_rows(p: Page) -> Vec<desk.settings_page.ShownRow> {
-    let out: Vec<desk.settings_page.ShownRow> = []
-    for k in 0..p.system.cells.len() {
-        if !p.system.cells[k].there { continue }
-        let r = desk.omarchy.ROWS[k]
-        let row = desk.settings_page.ShownRow { id: r.id, label: r.name, way: .Status, under: p.system.cells[k].trouble.clone() }
-        if r.kind == .Key {
-            row.way = .Key
-            row.says = r.key
-            out.push(move row)
-            continue
-        }
-        let busy = p.system.cells[k].job.is_some() || p.system.cells[k].again
-        let value = p.system.cells[k].value()
-        let .Some(answer) = p.system.cells[k].known.clone() else {
-            row.dim = true
-            row.says = if r.how == .Updates && busy { "Checking…" } else if busy { "…" } else { "—" }
-            out.push(move row)
-            continue
-        }
-        row.value = value ?? -1.0
-        row.says = answer.says.clone()
-        if r.how == .Updates && busy { row.says = "Checking…" }
-        if r.kind == .Switch {
-            row.way = .Switch
-        } else if r.kind == .Number {
-            row.way = .Slider
-            row.from = desk.omarchy.TEXT_MIN
-            row.to = desk.omarchy.TEXT_MAX
-            row.step = 1.0
-            row.says = "${row.value.to_u32()}"
-        } else if r.kind == .Choice && !answer.offered.is_empty() {
-            row.way = .List
-            for word in answer.offered { row.choices.push(desk.omarchy.called(word)) }
-            if row.value >= 0.0 && row.value.to_u64() < row.choices.len() { row.says = row.choices[row.value.to_u64()].clone() }
-        }
-        out.push(move row)
+/// What row `k` of `desk.omarchy.ROWS` shows (none: there is no such row here).
+fn Page.system_told(p: Page, k: u64) -> Option<Told> {
+    if !p.system_row_there(k) { return .None }
+    let busy = p.system.cells[k].job.is_some() || p.system.cells[k].again
+    let out = Told { value: p.system.cells[k].value(), under: p.system.cells[k].trouble.clone(), busy }
+    if p.system.cells[k].known is .Some(a) {
+        out.says = a.says.clone()
+        for word in a.offered { out.offered.push(word.clone()) }
     }
-    out
+    .Some(move out)
 }
 
+/// The pane `who` shows `rows` on its page `page`: they are read when it comes to show that page, and not again
+/// while it does. A row that goes to the network is read only for a page with a name.
+fn Page.system_shows(mut p: Page, who: str, page: str, move rows: Vec<u64>) {
+    for i in 0..p.system.panes.len() {
+        if p.system.panes[i].who != who { continue }
+        if p.system.panes[i].page != page {
+            p.system.panes[i].page = page.clone()
+            p.system.panes[i].asked = []
+        }
+        p.system.panes[i].rows = move rows
+        return
+    }
+    p.system.panes.push(Pane { who: who.clone(), page: page.clone(), rows: move rows })
+}
+
+/// The pane `who` is closed: what it showed is read anew when it shows it again.
+fn Page.system_hides(mut p: Page, who: str) { p.system.panes.retain { x => x.who != who } }
+
+/// What the panes show is new.
 fn Page.system_redraw(mut p: Page) {
-    p.settings_redraw()
+    p.v.parts_old = true
+    p.v.solid_old = true
+    p.v.ink_old = true
+    p.v.front.old = true
     p.all_changed = true
 }
 
@@ -294,7 +297,8 @@ fn Page.system_done(mut p: Page, k: u64, ended: Ended) needs { desk.ffi.Proc, la
         .Err(why) => {
             p.system.cells[k].trouble = if failed.is_empty() { why.clone() } else { failed }
             p.system.cells[k].sent = .None
-            p.system.cells[k].wish = .None
+            // only one that turns over hangs on the read, and another read on its way may yet answer
+            if r.turns && !p.system.cells[k].again { p.system.cells[k].wish = .None }
         }
     }
 }
@@ -310,25 +314,21 @@ fn Page.system_own(p: Page) -> desk.omarchy.Answer needs { std.sys.Fs } {
 fn Page.system_mind(mut p: Page) needs { desk.ffi.Proc, launch.Posix, std.sys.Env, std.sys.Fs } {
     p.system_look()
     if p.system.cells.is_empty() { return }
-    // closed, its page is read anew when it is opened again
-    if !p.plane.is_settings(p.plane.settings_win.id) {
-        p.system.page = ""
-        p.system.showing = []
-        p.system.asked = []
-    }
     let changed = false
-    for k in p.system.showing {
-        if p.system.asked.contains(k) { continue }
-        p.system.asked.push(k)
-        let r = desk.omarchy.ROWS[k]
-        // the update check goes to the network: only for its own page, never for what is typed in the search
-        if r.rare && p.system.page.is_empty() { continue }
-        if r.how == .Own {
-            p.system.cells[k].known = .Some(p.system_own())
-            changed = true
-        } else if !r.read.is_empty() {
-            p.system.cells[k].again = true
-            changed = true
+    for i in 0..p.system.panes.len() {
+        for k in p.system.panes[i].rows.clone() {
+            if p.system.panes[i].asked.contains(k) { continue }
+            p.system.panes[i].asked.push(k)
+            let r = desk.omarchy.ROWS[k]
+            // the update check goes to the network: only for its own page, never for what is typed in the search
+            if r.rare && p.system.panes[i].page.is_empty() { continue }
+            if r.how == .Own {
+                p.system.cells[k].known = .Some(p.system_own())
+                changed = true
+            } else if !r.read.is_empty() && p.system.cells[k].there {
+                p.system.cells[k].again = true
+                changed = true
+            }
         }
     }
     let now = std.perf.now_ns()
@@ -386,7 +386,9 @@ fn Page.system_files(p: Page, mut files: Vec<i32>) {
 /// When the loop has to come round though nothing is heard (0: never).
 fn Page.system_due(p: Page) -> u64 {
     if !p.system.looked { return 1 }
-    for k in p.system.showing { if !p.system.asked.contains(k) { return 1 } }
+    for pane in p.system.panes {
+        for k in pane.rows { if !pane.asked.contains(k) { return 1 } }
+    }
     let next: u64 = 0
     for c in p.system.cells {
         if c.job is .Some(j) {
