@@ -568,7 +568,7 @@ one said changes nothing; a new one redraws only if a thing of the app is seen.
 ## Looks
 
 A look is a file. The program names none: the shelf is what the folders hold. Shipped are `../looks/sets`
-(Moulded, Keycaps, Low, Recessed). Lines at the top of a look's file, above its first section:
+(Moulded, Keycaps, Low, Recessed, Glass). Lines at the top of a look's file, above its first section:
 
 | line | |
 | --- | --- |
@@ -617,8 +617,11 @@ file again and the desk shows it at once. A broken file is said with its line, a
   a theme gives them). A look may also state any of these in sections of its own, over its colours file; your own
   `colours/NAME.toml` goes over both. Words stay readable whatever is written: ink, muted words, news and accents
   are held to 4.5 to 1 on their grounds (controls that are off to 2), mended where they fail, and that is said.
-- **See-through panes:** `[see-through]` and `models = 1` makes the AI models tab glass. The setting "Glass AI
-  models tab" (As the look, Off, On) wins. No shipped look states it.
+- **See-through panes:** `[see-through]` says which panes of the HUD are glass, one line a kind: `tabs`, `dock`,
+  `search`, `menus`, `notices`, `map`, `models` (the AI models tab). `dock = 1` is the glass of `glass-pane`,
+  `dock = glass-clear` that of `materials/glass-clear.toml`, `dock = 0` solid (also over a base that says glass).
+  For the AI models tab the setting "Glass AI models tab" (As the look, Off, On) wins. See "Materials" for the
+  glass files. Glass is the shipped look that states it.
 - **Without a base:** a file in `looks/sets` without `base` states every number; one that does not is said and left
   out. A file of yours named as a shipped look (`moulded.toml`) changes that look; it needs no `base`.
 - **Gone or broken:** take a look's file away and the look is gone; if it was in use, its base is shown, else the
@@ -642,7 +645,7 @@ The ground can show a wash of colour or a picture of your own in place of its on
   broken is said once and the plain ground is shown.
 - **A look brings one:** under `[day]` and `[night]` apart, `wallpaper = none`, `wash`, a picture, or a wash of its
   own (`NAME.toml`), a path being taken from the look's own folder. A wash's file must not lie in `looks/` itself,
-  where every `.toml` is a look. Your setting wins over the look. No shipped look states one.
+  where every `.toml` is a look. Your setting wins over the look. Of the shipped looks Glass brings one, `../looks/wash-glass.toml`.
 - **The wash** is up to eight soft areas by day and by night, numbers in `../looks/wash.toml`; your own
   `$XDG_CONFIG_HOME/omaplane/wash.toml` goes in its place.
 
@@ -692,10 +695,16 @@ ground (when no wallpaper lies on it) of `ground.material`, grooves and fields o
 velvet out of it). On a metal, lettering keeps the theme's ink, the metal is held back from that ink, and a dial's
 pointer is in the ink too. A gauge's `glass` is its cover, not a surface. Not by material yet: fills and dividers.
 
-**The pane of see-through glass** (the AI models tab, when the look or `models.glass` says so) is a material file of its own kind,
-`materials/glass-pane.toml`: blur, tint by day and night, saturation, rim, bend, bright line, glow, shade and the
-word inks, each explained in the shipped file. Your own file of that name goes over it, and so does a `[glass-pane]`
-section of a look. It is not the gauges' `glass` cover above, whose numbers are a look's `[glass]` section.
+**Glass for panes** (`[see-through]` of a look) is a material file of its own kind, `materials/glass-pane.toml` or
+`materials/glass-NAME.toml`, six at the most: blur, tint by day and night (its share over a calm ground and over
+one unlike it: a dock is clear, a menu nearly milk), saturation, rim, bend, bright line, glow, shade, the word
+inks, `day_fill` and `night_fill` (the share of ink of a key, row or hollow on the pane, since no glass or raised
+plastic lies on glass) and `shadow` (the pane's shadow, a multiple of the look's), each explained in
+`glass-pane.toml`. Your own file of a name goes over the shipped one, and so does a section of that name in a look
+(`[glass-menu]`). The corners of a pane are the look's `[panel]` and `[floating]` `radius`. All panes of a screen
+share one blurred picture of what is behind them, made again only when that changes: it is as blurred and bent as
+the strongest glass among them asks. It is not the gauges' `glass` cover above, whose numbers are a look's
+`[glass]` section.
 
 ## Groups
 
@@ -986,7 +995,7 @@ machines `startdgx` knows, and the paid subscriptions, as one piece that folds (
 - **Keys:** `Up` and `Down` through cards, headings and the lines of the open section, `Enter` or `Space` presses or
   folds, `Right` opens and `Left` shuts a section, `Esc` closes the tab.
 - **Glass (a trial):** the setting "Glass AI models tab" (As the look, Off, On; `/`, or `--change models.glass=2`; undo
-  takes it back), or a look that says `[see-through]` `models = 1`, makes the tab see-through, closed and open: what lies under it blurred, lightly tinted and a little more saturated,
+  takes it back), or a look that says `[see-through]` `models`, makes the tab see-through, closed and open: what lies under it blurred, lightly tinted and a little more saturated,
   bent in at a curved rim with a bright line where the light falls. The small words take more ink to stay readable.
   Only as a tab of the top edge; placed elsewhere it is the plate it was.
 

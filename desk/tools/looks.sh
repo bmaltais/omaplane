@@ -2,7 +2,7 @@
 # Looks and materials taken up while the desk runs, in one hidden sway, on copies of the shipped files and a
 # person's folder of its own: a look of one's own is edited, a material is replaced by a rename as an editor
 # saves, a look is broken and mended, the pane of glass is changed under the AI models tab (against stand-in
-# commands), a look is removed, and all rests afterwards. Then: a look with colours of its own, a shipped look's
+# commands), a look of glass panes is changed under an open menu, a look is removed, and all rests afterwards. Then: a look with colours of its own, a shipped look's
 # file taken away, and no look file at all. Beside it, a material's folder of made pictures: shown, changed,
 # broken, mended, removed. What a change means is unit tests (kit/src/shelf_tests, theme_tests, pictured_tests).
 #   tools/looks.sh [OUT]
@@ -128,6 +128,33 @@ STAND
   holds "the shipped pane is back" eval 'sleep 0.4; shot shipped; cmp -s "$dir/glass.png" "$dir/shipped.png"'
   wtype -s 100 -k Escape
   await "the tab closes" models 'open false '
+  settle
+
+  # a look whose panes are glass: drawn so, another glass and no glass taken up while it runs
+  saved "$own/looks/mine.toml" 'base = glass\n'
+  sleep 0.6
+  settle
+  point "to 300 400"
+  point rdown
+  point rup
+  await "the ground's menu" menu '[row Look '
+  settle
+  shot pane-menu
+  saved "$own/materials/glass-menu.toml" 'day_r = 1.0\nday_g = 0.4\nday_b = 0.4\n'
+  holds "a pane's glass is taken up" eval 'sleep 0.4; shot pane-other; ! cmp -s "$dir/pane-menu.png" "$dir/pane-other.png"'
+  settle
+  rm "$own/materials/glass-menu.toml"
+  holds "the shipped glass is back" eval 'sleep 0.4; shot pane-back; cmp -s "$dir/pane-menu.png" "$dir/pane-back.png"'
+  saved "$own/looks/mine.toml" 'base = glass\n[see-through]\nmenus = 0\n'
+  holds "a solid menu is taken up" eval 'sleep 0.4; shot pane-solid; ! cmp -s "$dir/pane-menu.png" "$dir/pane-solid.png"'
+  wtype -s 100 -k Escape
+  wtype -s 100 -k Escape
+  await "the menu closes" menu 'open false'
+  point "to 1500 700"
+  settle
+  rests "at rest with tabs and a dock of glass"
+  saved "$own/looks/mine.toml" 'base = moulded\n[day]\nambient = 0.9\n'
+  sleep 0.6
   settle
 
   # removed: its base is shown
