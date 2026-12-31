@@ -50,8 +50,26 @@ fn flat_box(f: V) -> vec4f {
     return vec4f(vec3f(step(0.0, f.b.w)), abs(f.b.w) * clamp(0.5 - d, 0.0, 1.0));
 }
 
+// The error function, to about a thousandth.
+fn erf2(x: vec2f) -> vec2f {
+    let a = abs(x);
+    var d = 1.0 + a * (0.278393 + a * (0.230389 + a * (0.000972 + a * 0.078108)));
+    d *= d;
+    return sign(x) * (1.0 - 1.0 / (d * d));
+}
+
+// A pane's own shade (front.blood: `shadow_quad`): b.w is 4 and more, b.xy the box's half size, b.z the softness:
+// the box blurred by a Gaussian of that.
+fn cast_shade(f: V) -> vec4f {
+    let k = 1.0 / (f.b.z * 1.4142136);
+    let along = 0.5 * (erf2((f.p + f.b.xy) * k) - erf2((f.p - f.b.xy) * k));
+    let a = (f.b.w - 4.0) * along.x * along.y;
+    return vec4f(vec3f(0.0), max(a + dither(f.clip.xy) * step(0.002, a), 0.0));
+}
+
 @fragment fn fs_shadow(f: V) -> @location(0) vec4f {
     if (f.b.x >= 0.0 && f.b.y < 0.0) { return flat_box(f); }
+    if (f.b.x >= 0.0 && f.b.w >= 4.0) { return cast_shade(f); }
     var strength = select(f.b.w, fract(f.b.y), f.b.x < 0.0);
     // over 1: the box is a window that is partly clear, 6 px right of the shadow's, and none is laid under it
     var round = 1.0;

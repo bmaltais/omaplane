@@ -290,13 +290,20 @@ the app that opens it, as Open With does. While a name is being typed, `Space` i
 | anything else, sound and film too | its icon, name, kind, size and date |
 
 The file is only read, by three threads of its own, so that one on a drive that hangs holds neither the desk nor the
-other two. A pipe or a device is not opened. Nothing in a file is run or followed. Checked by `tools/quicklook.sh`.
+other two; nor does it hold up the desk's end or a restart, which wait half a second for the threads that only read,
+once all that is kept is written, and then go without them. A pipe or a device is not opened. Nothing in a file is run or followed. Checked by `tools/quicklook.sh`.
 
 A look's `[desk]` sizes it: `quick_ms`; `quick_share` and `quick_tall` (the most of the screen's width and of the
 height the bars leave, %); `quick_least_w`, `quick_least_h`, `quick_inset` (round a picture); `quick_wide`,
 `quick_text_high` (0: as its lines), `quick_text_size`, `quick_line` (a text); `quick_card_wide`, `_high`, `_icon`,
 `_icon_x`, `_text`, `_name` (a folder, a file not shown). It grows out of its icon slowing down, and goes back with a
 soft start and end.
+
+A look can also make it the Mac's, as Glass does: `quick_plate` (the window is one grey plate, this share of the grey
+over the wallpaper's colour, with a small grey close key, and no name in the bar over a folder's or unknown file's
+card) with `quick_plate_day` and `quick_plate_night` (the grey's level); `quick_corner`; `quick_fixed = 1` (a text
+in fixed-width letters, long lines wrapped, in a field); `quick_page_wide = 1` (a landscape PDF page as wide as the
+window may be, not only as long as it may be high).
 
 ### Show the desktop
 
@@ -1490,7 +1497,10 @@ pointer is in the ink too. A gauge's `glass` is its cover, not a surface. Not by
 one unlike it: a dock is clear, a menu nearly milk), saturation, rim, bend (`bend` px at the edge; with `bend_reach` above 0 it dies away inward, a third every `bend_reach` px), bright line and its width (`line_wide`, px), a blur that is less near the edge (`blur_edge` px there, growing to `blur` `edge_reach` px in; 0: the same all over), glow, shade, the word
 inks, `day_fill` and `night_fill` (the share of ink of a key, row or hollow on the pane, since no glass or raised
 plastic lies on glass) and `shadow` (the pane's shadow, a multiple of the look's), each explained in
-`glass-pane.toml`. Your own file of a name goes over the shipped one, and so does a section of that name in a look
+`glass-pane.toml`. A glass may also give the panels of components (Control Centre, Notification Center and the
+like; not menus or banners) a shade of their own in place of that shadow: `cast_ink` (the share of black; 0: none),
+`cast_soft` (how softly it fades, a Gaussian in px), `cast_out` (how far past what it lies under half of it is) and
+`cast_plates = 1` (under each card or tile, those that line up as one, instead of under the whole panel). Your own file of a name goes over the shipped one, and so does a section of that name in a look
 (`[glass-menu]`). The corners of a pane are the look's `[panel]` and `[floating]` `radius`. All panes of a screen
 share one blurred picture of what is behind them, made again only when that changes: it is as blurred and bent as
 the strongest glass among them asks. It is not the gauges' `glass` cover above, whose numbers are a look's
