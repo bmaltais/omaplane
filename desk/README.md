@@ -831,6 +831,8 @@ draws it and moves it as it does any. Start it from the search (`/`, "glowing cu
   handle: just off its body a drag moves it, the wheel sizes it and a right click opens its menu;
 - wheel over it: size; click: next shape; `p` while pointing at it: pause;
 - `app.go`, `app.move`, `app.resize`, `app.close` work on it by its name (`thing.2`);
+- `thing.face NAME DEGREES` turns it about its upright axis, clockwise seen from above from as it stands (-180 to
+  180), so that it faces that way on the plane; `thing.turn` is the drag of its body instead;
 - settings ("Glowing cube", in the search, with undo): colour, brightness, reach, speed, shape, pause;
 - `lamp.set PART` gives a part of the page a lamp too (brightness 0 takes it away). Four parts have one at most,
   and eight lamps light at once.
@@ -2592,7 +2594,7 @@ said with its number before anything is drawn. The film ends where the last line
 |---|---|
 | any action of `--do` | `look 4`, `app.start foot`, `search`, `night`, `undo` ... |
 | `camera X Y ZOOM TILT TURN [HIGH]` | X Y: the point of the plane at the middle (home is `960 540 1 0 0`). A smooth curve through the keys, not stopping at them; it holds the last one |
-| `camera here`, `camera free` | a key where the desk's view then is; from here the desk's own flights go on. The first key after `free` takes the camera at once: make it `here` |
+| `camera here`, `camera free` | a key where the desk's view then is (on the way to it the key before holds); from `free` on the desk's own flights go on. The first key after `free` takes the camera at once: make it `here` |
 | `cut camera ...` | no way from the key before |
 | `focus X Y [HEIGHT]`, `focus NAME` `[for S]` | what stays sharp; until then the middle of the view |
 | `lens SIZE [for S]` | the lens's radius, px: 40 gentle, 100 strong, 0 all sharp |
@@ -2605,7 +2607,7 @@ said with its number before anything is drawn. The film ends where the last line
 | `type "TEXT" for S` | to whoever has the keyboard: click an app (or `app.go`) first, else the desk takes the letters |
 | `caption "TEXT" [for S]` | one line on a plate, low in the middle, 34 px, 3.5 s unless said; a later one takes its place |
 | `title "TEXT" [for S]` | the same without a plate, 120 px, in the middle |
-| `wait NAME...` | the film stands, its time too, until apps of these names are on the plane (30 s at most, then it ends) |
+| `wait NAME...` | the film stands, its time too, until apps of these names are on the plane (30 s at most, then it ends); with `--live` the script's time stands and the desk goes on |
 | `hide`, `hide header\|map\|dock` | the desk's header line (there only with `app.keys_line` on), the map and the dock (and the HUD's other parts), or one of the three |
 | `show`, `show header\|map\|dock` | what was hidden, again |
 
