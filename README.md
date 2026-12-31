@@ -19,24 +19,82 @@ omaplane is a 3D desktop environment for people who use [Omarchy](https://omarch
 holds your everyday Linux apps, a dock, a search and small tools on one endless desk you fly over. Written wholly in
 Blood, drawn with Vulkan.
 
-Working name. A real-time UI engine that draws interface elements as lit 3D objects made of a material, on an infinite plane seen through a movable camera. It runs as one window on Hyprland, holds native apps made for the engine, and hosts ordinary Linux apps on slabs.
+Under it is a real-time UI engine that draws interface elements as lit 3D objects made of a material, on an infinite plane seen through a movable camera. It runs as one window on Hyprland, holds native apps made for the engine, and hosts ordinary Linux apps on slabs.
 
 **Status: a working prototype, in daily trial.** It draws the plane, hosts Wayland apps (terminals, browsers, video) and things such as the glowing cube, finds and starts apps, and undoes what was done. The plan is the issue labelled `wayfinder:map`; its sub-issues are the open decisions. Terms are in [GLOSSARY.md](GLOSSARY.md).
 
-## Run it
+## Install
 
-Made for [Omarchy](https://omarchy.org) (Arch Linux, Hyprland), with a Vulkan 1.3 card. Other systems are not supported.
-
-**Install:** download `omaplane-VERSION-1-x86_64.pkg.tar.zst` from the [latest release](https://github.com/bmaltais/omaplane/releases/latest), then
+For [Omarchy](https://omarchy.org) (Arch Linux, Hyprland) and a graphics card with Vulkan 1.3. Paste one line in a
+terminal:
 
 ```sh
-sudo pacman -U ~/Downloads/omaplane-*-x86_64.pkg.tar.zst
+curl -fsSL https://raw.githubusercontent.com/bmaltais/omaplane/main/install.sh | bash
 ```
 
-pacman adds the libraries that are missing, and omaplane is in the app menu (or type `omaplane`). The mixing console, the weather and the glowing cube are part of it; the weather needs the internet and no account. Music (internet radio) is there too, but its player, `musicd`, is not in the package yet. A new version installs the same way; `sudo pacman -R omaplane` removes it.
+It fetches the newest release, checks it, lets pacman install it (you are asked first) and hands
+[Omarchy's keys](#omarchys-keys) to omaplane while it has the focus. Then start **omaplane** from the app menu, or type
+`omaplane`.
 
-**From source:** see [Build it](#build-it). `desk/start.sh` does it all: it sets up the compiler the first time, builds
-and opens the window.
+The same line again **updates** it.
+
+**Uninstall:**
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/bmaltais/omaplane/main/install.sh | bash -s remove
+```
+
+**Something wrong?** This finds the usual troubles and mends what it can:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/bmaltais/omaplane/main/install.sh | bash -s doctor
+```
+
+Removing gives Omarchy's keys back and ends *Start at login*; your settings stay, and it says where they are. You can
+[read the script](install.sh) first, or do it by hand: the package is on the
+[releases page](https://github.com/bmaltais/omaplane/releases/latest), for `sudo pacman -U`. To compile it yourself,
+see [Build it](#build-it).
+
+The mixing console, the weather and the glowing cube are part of it; the weather needs the internet and no account.
+Music (internet radio) is there too, but its player, `musicd`, is not in the package yet.
+
+## Omarchy stays as it is
+
+omaplane is an app, not a replacement: **it starts only when you start it**, and Omarchy is there underneath, unchanged.
+
+| You want to | Do |
+|---|---|
+| **go back to Omarchy** | press `Q` with no app in use, or `/`, type `quit`, Enter. Your apps can stay open for the next time |
+| **look at Omarchy and keep omaplane open** | go to another workspace, `Super+2`; `Super+1` (or the one it is on) comes back |
+
+### Open it by itself when you log in
+
+**Off as installed.** To turn it on, or off again, inside omaplane:
+
+1. Press `/` and type `login`.
+2. Choose **Start at login** with Enter. That is the switch: On or Off.
+
+It is in the settings too. In Skylight (like Windows): **Settings**, **Apps**, **Start at login**.
+
+![Skylight's settings on the page Apps: the first row, Start at login, is outlined and its switch is off](docs/looks/skylight-login.webp)
+
+In Glass (like macOS): **Settings**, **Movement**, **Start at login**.
+
+![Glass's settings on the page Movement: the row Start at login is outlined and its switch is off](docs/looks/glass-login.webp)
+
+With it on, omaplane covers Omarchy when you log in; quit it and Omarchy is there until the next login. To turn it off
+without opening omaplane:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/bmaltais/omaplane/main/install.sh | bash -s no-login
+```
+
+### If it stops answering
+
+`Super+2` still takes you to another workspace; `pkill -x omaplane` in a terminal there
+ends it, with the apps that are in it.
+
+## First steps
 
 `/` searches apps and actions, a right click opens a menu, `Q` quits. "Drawing" in the search switches to the movie
 drawing, where strong colours light what is round them.
@@ -97,17 +155,24 @@ Glass and Skylight are not exact copies, and both are still being worked on.
 
 ## Omarchy's keys
 
-omaplane needs no setup, but Hyprland takes Omarchy's `Super` keys before omaplane sees them. So, as installed,
-`Super+Enter` opens a terminal over omaplane instead of in it, `Super+W` closes omaplane and `Super+F` takes it out of
-full screen. To have these keys act on omaplane's plane while it has the focus, and do what they always did
-everywhere else, add one line at the end of `~/.config/hypr/bindings.lua`:
+While omaplane has the focus, the keys below act on what is in it; everywhere else they do what they always did. The
+install line turns this on.
 
-```lua
-pcall(dofile, "/usr/share/omaplane/hypr/omaplane.lua")
+**Turn off:**
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/bmaltais/omaplane/main/install.sh | bash -s no-keys
 ```
 
-The file comes with releases after v0.1.1; from source, it is `desk/hypr/omaplane.lua` in your copy of this
-repository. Delete the line to undo it.
+**Turn on again:**
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/bmaltais/omaplane/main/install.sh | bash -s keys
+```
+
+Both work at once, with no restart. They add or take away one line at the end of `~/.config/hypr/bindings.lua` and touch
+nothing else. Without it Hyprland takes these keys first: `Super+Enter` opens a terminal over omaplane instead of in it,
+and `Super+W` closes omaplane.
 
 | Keys | In omaplane |
 |---|---|
@@ -124,13 +189,60 @@ Omarchy's.
 
 ## Build it
 
-What the machine needs first is in [desk/README.md](desk/README.md#repeat). Then, from the root of this repository:
+Compile omaplane yourself in three steps. No step but the first needs `sudo`.
+
+**1. What it needs from Arch**
 
 ```sh
-desk/tools/setup.sh    # the first time: Blood 0.0.28 into ~/.local/share/omaplane-blood
-desk/tools/build.sh    # makes the shaders, then runs `blood build desk.app.main -o build/desk` in desk/
-desk/start.sh --app foot  # builds what changed and opens the desk with a terminal on it
+sudo pacman -S --needed git base-devel clang rust libarchive wayland wayland-protocols libxkbcommon libdrm vulkan-headers vulkan-icd-loader harfbuzz freetype2 fontconfig librsvg cairo glib2 adwaita-fonts
 ```
+
+**2. Fetch it, build it and open it**
+
+```sh
+git clone --depth 1 https://github.com/bmaltais/omaplane.git ~/omaplane && ~/omaplane/desk/start.sh
+```
+
+The first time this also fetches the Blood compiler, checked, into `~/.local/share/omaplane-blood`. After that,
+`~/omaplane/desk/start.sh` alone builds what changed and opens the desk.
+
+**3. Omarchy's keys**, if you want them in omaplane
+
+```sh
+~/omaplane/install.sh keys
+```
+
+**Update and open:**
+
+```sh
+git -C ~/omaplane pull && ~/omaplane/desk/start.sh
+```
+
+**Only build,** open nothing (the program is `~/omaplane/desk/build/desk`):
+
+```sh
+~/omaplane/desk/tools/build.sh
+```
+
+**Run the tests:**
+
+```sh
+cd ~/omaplane/desk && ~/.local/share/omaplane-blood/blood/blood test --release
+```
+
+**Install your build** as a package, in the app menu like a release:
+
+```sh
+cd ~/omaplane && desk/tools/package.sh 0.0.1 && sudo pacman -U desk/build/omaplane-0.0.1-1-x86_64.pkg.tar.zst
+```
+
+**Remove** the copy, the compiler and what they kept (`sudo pacman -R omaplane` too, if you installed it):
+
+```sh
+~/omaplane/install.sh no-keys; rm -rf ~/omaplane ~/.local/share/omaplane-blood ~/.cache/blood
+```
+
+What the window checks need besides is in [desk/README.md](desk/README.md#repeat).
 
 **Where the code starts:** [`desk/src/main.blood`](desk/src/main.blood) (`desk.app.main`) reads the options and opens
 the desk; [`desk/src/live.blood`](desk/src/live.blood) is its loop. The other programs' entry points are in
@@ -161,9 +273,8 @@ command line says it for one run only.
 - Closing one window closes that screen's view; the screen gets one again when it is plugged back in or the setting
   is turned to One and then All.
 
-To have omaplane open when you log in, and come back with its apps after a crash, type "login" in the search and turn
-on **Start at login**. **Quit** leaves you in Omarchy underneath until the next login
-([more](desk/README.md#start-at-login)).
+With **Start at login** on ([how](#open-it-by-itself-when-you-log-in)), omaplane also comes back with its apps after a crash;
+**Quit** leaves you in Omarchy underneath until the next login ([more](desk/README.md#start-at-login)).
 
 ## Recording the screen
 
