@@ -13,7 +13,9 @@ const QUICK_TEXT: u64 = 65536
 const QUICK_FILE: u64 = 67108864
 const QUICK_PIXELS: u64 = 40000000
 const QUICK_LINES: u64 = 2000
-const QUICK_LONG: u64 = 200
+/// A line is read up to here, for a look that wraps it, and shown up to `QUICK_SEEN` by one that does not.
+const QUICK_LONG: u64 = 4000
+const QUICK_SEEN: u64 = 200
 /// The most of a folder that is counted.
 const QUICK_COUNTED: u64 = 100000
 /// The window opens with what it knows when the reading takes longer than this, ns.
@@ -48,6 +50,17 @@ const QUICK_ICON: f32 = 128.0
 const QUICK_ICON_X: f32 = 36.0
 const QUICK_WORDS_X: f32 = 188.0
 const QUICK_NAME: f32 = 20.0
+/// The Mac's plate by day and at night, where a look asks for one and says no level.
+const QUICK_PLATE_DAY: f32 = 248.0
+const QUICK_PLATE_NIGHT: f32 = 22.0
+/// The field a fixed-width text lies in: how far under the title bar it starts, its ground by day and at night,
+/// the room from its sides to the letters, and a fixed-width letter's width in its size (the usual 0.6, a hair
+/// more so that a line is not too long).
+const FIELD_TOP: f32 = 6.0
+const FIELD_DAY: u32 = 0xffffff
+const FIELD_NIGHT: u32 = 0x1e1e1e
+const FIELD_ROOM: f32 = 8.0
+const ADVANCE: f32 = 0.605
 
 const Q_WAIT: u32 = 0
 const Q_PICTURE: u32 = 1
@@ -79,7 +92,8 @@ struct Quick {
     asked: u64 = 0
     written: i64 = 0
     got: QuickRead = QuickRead { serial: 0, kind: 0 }
-    /// The first line of a text that is seen.
+    /// A text's lines as they are shown (`Page.quick_rows`), and the first of them that is seen.
+    rows: Vec<str> = []
     first: u64 = 0
     opener: Option<(str, str)> = .None
     /// The picture on its way to the card, and the key of the one there (0: none).
@@ -264,6 +278,92 @@ fn Page.quick_most(p: Page) -> (f32, f32) {
 
 fn Page.quick_value(p: Page, key: str, other: f32) -> f32 { p.settings.desk_value(key, other) }
 
+/// The share of the look's grey in its plate over the wallpaper's colour; 0: the window is as any other.
+fn Page.quick_plate(p: Page) -> f32 { p.quick_value(kit.hold.QUICK_PLATE, 0.0) }
+
+fn Page.quick_fixed(p: Page) -> bool { p.quick_value(kit.hold.QUICK_FIXED, 0.0) > 0.0 }
+
+/// The corner and the close key of the window, where the look says (the Mac's: a key of 12, 18 in and 19 down,
+/// and the name after it).
+fn Page.quick_chrome(p: Page, mut chrome: kit.look.Chrome) {
+    let corner = p.quick_value(kit.hold.QUICK_CORNER, 0.0)
+    if corner > 0.0 { chrome.radius = corner }
+    if p.quick_plate() <= 0.0 { return }
+    chrome.key_size = 12.0
+    chrome.key_x = 18.0
+    chrome.key_y = 19.0
+    chrome.title_x = 33.0
+}
+
+/// Whether the window says its file's name in the bar: a plate with the file's card on it says it there.
+fn Page.quick_named(p: Page) -> bool {
+    let kind = p.desktop.files.quick.got.kind
+    p.quick_plate() <= 0.0 || kind == Q_PICTURE || kind == Q_TEXT
+}
+
+/// The columns of a text `wide` px in the field.
+fn quick_columns(wide: f32, inset: f32, size: f32) -> u64 {
+    std.f32.max(std.f32.floor((wide - 2.0 * (inset + FIELD_ROOM)) / (size * ADVANCE)), 8.0).to_u64()
+}
+
+/// The columns a letter takes in fixed-width: two for the wide ones of East Asia and the emoji.
+fn letter_columns(c: u32) -> u64 {
+    if c < 4352 { return 1 }
+    let wide = c <= 4447 || (c >= 11904 && c <= 42191) || (c >= 44032 && c <= 55203) || (c >= 63744 && c <= 64255) || (c >= 65072 && c <= 65103) || (c >= 65280 && c <= 65376) || (c >= 65504 && c <= 65510) || (c >= 127744 && c <= 129791) || (c >= 131072 && c <= 262141)
+    if wide { 2 } else { 1 }
+}
+
+/// `line` broken to `cols` columns: after a space where there is one, else through the word.
+fn fixed_rows(line: str, cols: u64) -> Vec<str> {
+    let out: Vec<str> = []
+    // where the row begins and where it may be broken, in bytes, and the columns from each to here
+    let from: u64 = 0
+    let at: u64 = 0
+    let used: u64 = 0
+    let gap: u64 = 0
+    let after: u64 = 0
+    for c in line.chars() {
+        let n = letter_columns(c)
+        if used + n > cols && at > from && c != 32 {
+            let cut = if gap > from { gap } else { at }
+            out.push(line[from..cut].clone().trim_end())
+            used = if gap > from { after } else { 0u64 }
+            from = cut
+        }
+        at += if c < 128 { 1 } else if c < 2048 { 2 } else if c < 65536 { 3 } else { 4 }
+        used += n
+        if c == 32 {
+            gap = at
+            after = 0
+        } else {
+            after += n
+        }
+    }
+    out.push(line[from..line.len()].clone().trim_end())
+    out
+}
+
+/// No more of a line than `most` bytes.
+fn clipped(line: str, most: u64) -> str {
+    let end = std.num.min(line.len(), most)
+    while end > 0 && !line.is_char_boundary(end) { end -= 1 }
+    line[0..end].clone()
+}
+
+/// The text's lines as the window shows them: wrapped to its field's width, else cut short.
+fn Page.quick_rows(mut p: Page) {
+    let rows: Vec<str> = []
+    if p.desktop.files.quick.got.kind == Q_TEXT {
+        if p.quick_fixed() {
+            let cols = quick_columns(p.quick_size().0, p.quick_value(kit.hold.QUICK_INSET, QUICK_INSET), p.quick_value(kit.hold.QUICK_TEXT_SIZE, QUICK_TEXT_SIZE))
+            for line in p.desktop.files.quick.got.lines { for row in fixed_rows(line, cols) { rows.push(row.clone()) } }
+        } else {
+            for line in p.desktop.files.quick.got.lines { rows.push(clipped(line, QUICK_SEEN)) }
+        }
+    }
+    p.desktop.files.quick.rows = move rows
+}
+
 /// The room a picture has in the largest window, inside its edge.
 fn Page.quick_room(p: Page) -> (f32, f32) {
     let most = p.quick_most()
@@ -398,7 +498,7 @@ fn Page.quick_fit(mut p: Page) needs { desk.ffi.Proc, std.sys.Fs, host.wire.Wire
     }
     let id = p.desktop.files.quick.id
     let .Some(s) = p.plane.slab_index(id) else { return }
-    let title = shown_name(p.desktop.files.quick.file)
+    let title: str = if p.quick_named() { shown_name(p.desktop.files.quick.file) } else { "" }
     p.plane.slabs[s].title = title.clone()
     p.plane.slabs[s].name = title.clone()
     p.plane.slabs[s].w = w
@@ -470,7 +570,10 @@ fn Page.quick_page(mut p: Page) needs { desk.ffi.Proc, launch.Posix, std.sys.Env
     if !runtime.starts_with("/") || !there(PAGE_MAKER) || !there(PAGE_BOX) || !there(PAGE_BOUNDS) { return }
     let at = "$runtime/omaplane-quick-${std.perf.now_ns()}"
     if !make_new(at, 448u32) { return }
-    let side = std.f32.min(p.quick_most().1, 1400.0).to_u32()
+    // the page's longer side: a landscape page may be as wide as the window
+    let most = p.quick_most()
+    let longer = if p.quick_value(kit.hold.QUICK_PAGE_WIDE, 0.0) > 0.0 { std.f32.max(most.0, most.1) } else { most.1 }
+    let side = std.f32.min(longer, 1400.0).to_u32()
     let argv = page_argv(p.desktop.files.quick.path, at, side)
     match job_start(PAGE_BOUNDS.clone(), move argv, [], PAGE_NS, false) {
         .Ok(job) => {
@@ -499,6 +602,7 @@ fn Page.quick_told(mut p: Page, move got: QuickRead) needs { desk.ffi.Proc, laun
     p.plane.quick_keys.clear()
     p.desktop.files.quick.send = std.mem.take(mut got.pixels)
     p.desktop.files.quick.got = move got
+    p.quick_rows()
     p.quick_fit()
     if pdf { p.quick_page() }
 }
@@ -582,7 +686,21 @@ fn Page.quick_parts(mut p: Page, id: u32, at: [f32; 2]) {
     let out: Vec<desk.scene.Part> = []
     let file: str = p.desktop.files.quick.file.clone()
     let kind = p.desktop.files.quick.got.kind
-    if p.desktop.files.quick.opener is .Some(app) {
+    let plate = p.quick_plate()
+    if plate > 0.0 {
+        // the plate is a little clear: the wallpaper's colour where the window lies comes through
+        let level = p.quick_value(if p.night { kit.hold.QUICK_PLATE_NIGHT } else { kit.hold.QUICK_PLATE_DAY }, if p.night { QUICK_PLATE_NIGHT } else { QUICK_PLATE_DAY })
+        let grey = std.f32.round(level).to_u32() * 65793
+        let seen = engine.geom.project([at[0], at[1], 0.0], p.v.w.to_f32(), p.v.h.to_f32(), p.v.camera.at)
+        let behind = p.wall_tones().at((seen.0 + 0.5 * w) / p.v.w.to_f32(), (seen.1 + 0.5 * h) / p.v.h.to_f32())
+        let ground = info_part(desk.scene.SET_GROUND, "ql:plate", engine.geom.rect(0.0, -bar, w, h + bar), "", 1u32)
+        ground.icon = kit.behind.tinted(grey, behind, 1.0 - plate) + 1
+        ground.extra = p.chrome_of(s).1.radius
+        out.push(move ground)
+    }
+    let card = kind != Q_PICTURE && kind != Q_TEXT
+    // (the plate with a file's card on it has no key to open it with)
+    if p.desktop.files.quick.opener is .Some(app) && !(card && plate > 0.0) {
         let label = "Open with ${app.1}"
         let wide = std.f32.min(32.0 + label.len().to_f32() * 6.5, w * 0.45)
         let key = info_part(desk.scene.SET_KEY, "ql:open", engine.geom.rect(w - wide - 8.0, 4.0 - bar, wide, bar - 8.0), "", 0u32)
@@ -597,16 +715,31 @@ fn Page.quick_parts(mut p: Page, id: u32, at: [f32; 2]) {
         let foot: f32 = if cut { 24.0 } else { 0.0 }
         let line_high = p.quick_value(kit.hold.QUICK_LINE, QUICK_LINE)
         let size = p.quick_value(kit.hold.QUICK_TEXT_SIZE, QUICK_TEXT_SIZE)
-        let seen = std.f32.floor((h - 16.0 - foot) / line_high).to_u64()
+        let fixed = p.quick_fixed()
+        let inset = p.quick_value(kit.hold.QUICK_INSET, QUICK_INSET)
+        // the field's sides, top and bottom in the content; without a field the letters lie on the window
+        let (side, top, bottom) = if fixed { (inset, FIELD_TOP, h - inset) } else { (0.0f32, 4.0f32, h) }
+        let left = if fixed { side + FIELD_ROOM } else { 12.0 }
+        if fixed {
+            let field = info_part(desk.scene.SET_GROUND, "ql:field", engine.geom.rect(side, top, w - 2.0 * side, bottom - top), "", 1u32)
+            field.icon = (if p.night { FIELD_NIGHT } else { FIELD_DAY }) + 1
+            field.extra = std.f32.max(p.chrome_of(s).1.radius - inset, 0.0)
+            out.push(move field)
+        }
+        let room = if fixed { bottom - top - 6.0 - foot } else { h - 16.0 - foot }
+        let seen = std.f32.floor(room / line_high).to_u64()
         for n in 0..seen {
             let k = p.desktop.files.quick.first + n
-            if k >= p.desktop.files.quick.got.lines.len() { break }
-            let line: str = p.desktop.files.quick.got.lines[k].clone()
-            if !line.is_empty() { out.push(info_words("ql:line", 12.0, 4.0 + (n.to_f32() + 0.5) * line_high, w - 24.0, line, size, 400u32, false, 0.0)) }
+            if k >= p.desktop.files.quick.rows.len() { break }
+            let line: str = p.desktop.files.quick.rows[k].clone()
+            if line.is_empty() { continue }
+            let words = info_words("ql:line", left, top + (if fixed { 3.0 } else { 0.0 }) + (n.to_f32() + 0.5) * line_high, w - 2.0 * left, line, size, 400u32, false, 0.0)
+            if fixed { words.item = desk.scene.SET_CODE }
+            out.push(move words)
         }
         if cut {
-            out.push(info_part(desk.scene.SET_HAIR, "ql:rule", engine.geom.rect(0.0, h - 24.0, w, 1.0), "", 1u32))
-            out.push(info_words("ql:more", 16.0, h - 12.0, w - 32.0, "Only the first part of this file is shown", 11.0, 400u32, true, 1.0))
+            out.push(info_part(desk.scene.SET_HAIR, "ql:rule", engine.geom.rect(side, bottom - 24.0, w - 2.0 * side, 1.0), "", 1u32))
+            out.push(info_words("ql:more", 16.0, bottom - 12.0, w - 32.0, "Only the first part of this file is shown", 11.0, 400u32, true, 1.0))
         }
     } else if kind != Q_PICTURE || p.desktop.files.quick.key == 0 {
         let side = p.quick_value(kit.hold.QUICK_CARD_ICON, QUICK_ICON)
@@ -642,7 +775,7 @@ fn Page.quick_press(mut p: Page, name: str) -> bool needs { desk.ffi.Proc, std.s
 
 /// A turn of the wheel over a text.
 fn Page.quick_wheel(mut p: Page, down: bool) {
-    let n = p.desktop.files.quick.got.lines.len()
+    let n = p.desktop.files.quick.rows.len()
     let first = p.desktop.files.quick.first
     p.desktop.files.quick.first = if down { std.num.min(first + 3, if n > 3 { n - 3 } else { 0u64 }) } else if first > 3 { first - 3 } else { 0u64 }
     p.settings_redraw()
@@ -703,4 +836,12 @@ fn Page.quick_said(p: Page) -> str {
     let said: str = if kind == Q_PICTURE { "picture ${p.desktop.files.quick.got.w}x${p.desktop.files.quick.got.h} card ${p.desktop.files.quick.key != 0}" } else if kind == Q_TEXT { "text ${p.desktop.files.quick.got.lines.len()} cut ${p.desktop.files.quick.got.cut} first ${p.desktop.files.quick.first}" } else if kind == Q_FOLDER { "folder ${p.desktop.files.quick.got.count}" } else if kind == Q_OTHER { "other ${p.desktop.files.quick.got.bytes}" } else { "reading" }
     let size: str = if p.plane.slab_index(p.desktop.files.quick.id) is .Some(s) { "${p.plane.slabs[s].w}x${p.plane.slabs[s].h} at ${p.plane.space.corner(p.desktop.files.quick.id).0},${p.plane.space.corner(p.desktop.files.quick.id).1}" } else { "no window" }
     "open true [${shown_name(p.desktop.files.quick.file)}] $said window $size"
+}
+
+test "a fixed-width line is broken after a space where there is one, through a word else, wide letters taking two" {
+    assert fixed_rows("one two three", 8) == ["one two", "three"]
+    assert fixed_rows("abcdefghij", 4) == ["abcd", "efgh", "ij"]
+    assert fixed_rows("", 8) == [""] && fixed_rows("fits", 8) == ["fits"]
+    assert fixed_rows("ab 漢字漢字", 6) == ["ab", "漢字漢", "字"]
+    assert quick_columns(816.0, 4.0, 11.0) == 119
 }

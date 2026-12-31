@@ -298,6 +298,12 @@ height the bars leave, %); `quick_least_w`, `quick_least_h`, `quick_inset` (roun
 `_icon_x`, `_text`, `_name` (a folder, a file not shown). It grows out of its icon slowing down, and goes back with a
 soft start and end.
 
+A look can also make it the Mac's, as Glass does: `quick_plate` (the window is one grey plate, this share of the grey
+over the wallpaper's colour, with a small grey close key, and no name in the bar over a folder's or unknown file's
+card) with `quick_plate_day` and `quick_plate_night` (the grey's level); `quick_corner`; `quick_fixed = 1` (a text
+in fixed-width letters, long lines wrapped, in a field); `quick_page_wide = 1` (a landscape PDF page as wide as the
+window may be, not only as long as it may be high).
+
 ### Show the desktop
 
 `Super+D`, "Show the desktop" in the search, or `view.desktop [on|off]`: every window goes out of sight, on every
