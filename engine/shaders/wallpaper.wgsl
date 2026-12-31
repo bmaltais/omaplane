@@ -1,6 +1,7 @@
 // What the ground shows in place of its one colour (src/gpu_wallpaper.blood; palette.blood: `wallpaper`): a
 // wash of a few soft areas, computed here, or a picture. It lies on the window, not on the plane: every place
-// of the ground takes the colour of where it is seen, and is lit and shadowed as the ground is.
+// of the ground takes the colour of where it is seen, and is lit and shadowed as the ground is. But a flat
+// desktop leaned over (`g.lies`) has it on the ground, where it was seen from straight above.
 @group(0) @binding(20) var wall_picture: texture_2d<f32>;
 
 // this face is the wallpaper: no material of it shows (surface.wgsl: `made`)
@@ -10,7 +11,8 @@ var<private> pictured: bool = false;
 fn wallpaper_at(plain: vec3f, p: vec3f, s: u32) -> vec3f {
     // where it is seen, px of the window from the top left (the movie drawing's map asks from above)
     let at = surfs[s].m * vec4f(p, 1.0);
-    let q = (vec2f(0.5, -0.5) * (at.xy / at.w) + 0.5) * g.viewport.xy;
+    var q = (vec2f(0.5, -0.5) * (at.xy / at.w) + 0.5) * g.viewport.xy;
+    if g.lies.x > 0.5 && s == 0u { q = p.xy - g.lies.yz; }
     if g.wall.x > 1.5 {
         // covering the window, in the middle of it, never stretched
         let size = vec2f(textureDimensions(wall_picture));

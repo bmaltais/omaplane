@@ -1,0 +1,205 @@
+/// A thing made from a file: parts of triangles and words, each moving and changing its colour along keys of
+/// its own over the thing's age. Listed only when `OMAPLANE_PROP` names the file (main.blood): for films and
+/// pictures (desk/README.md, "A thing from a file").
+///
+/// The file is a line of numbers and then the words' texts, one a line. The numbers: `half parts`, then for each
+/// part `verts tris words keys`, the vertices `x y z r g b r2 g2 b2` (px, z over what the thing stands on; two sRGB colours, 0 to 255), the
+/// triangles `a b c`, the words `x y z rx ry rz ux uy uz size r g b weight` (place, the way they are read, the
+/// way to the top of their letters, px to the em; a part drawn flatter than it is wide draws them flatter) and the keys `s m00 m01 m02 tx m10 m11 m12 ty m20 m21 m22 tz
+/// mix`: at `s` seconds the part is moved by that matrix and its colour is `mix` of the way from the first to
+/// the second. Between two keys each number goes evenly; a matrix of noughts is a part that is not there, and
+/// nothing goes to or from it.
+namespace desk.prop
+
+/// The numbers of a key, of a vertex and of a word.
+const KEY: u64 = 14
+const VERT: u64 = 9
+const WORD: u64 = 14
+
+pub fn kind() -> thing.kind.Kind {
+    let feed = thing.kind.Feed { env: ["OMAPLANE_PROP"].to_vec() }
+    thing.kind.Kind { about: about(), new, take, look, bring, rows, feed: .Some(move feed) }
+}
+
+fn about() -> thing.kind.About {
+    thing.kind.About {
+        id: "desk.prop", word: "prop", title: "Prop", words: "film model", sign: []
+        half: 960.0, least: 960.0, most: 960.0, hover: 0.0, foot: 0.01, reach: 0.01, turns: false
+        // the desk wants an app to have one
+        settings: [thing.kind.Setting { key: "still", name: "Stand still", short: "Still", words: "prop film", unit: .Number, lo: 0.0, hi: 1.0, step: 1.0, made: 0.0 }]
+        under: "light", face: "still", face2: ""
+    }
+}
+
+/// Its feed: reads the file once, hands it over and stays.
+pub fn feed() needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } {
+    let path = std.sys.Env.var("OMAPLANE_PROP") ?? ""
+    let text = read(path)
+    let numbers: Vec<f32> = []
+    let cut: u64 = text.find("\n") ?? text.len()
+    for w in std.text.split(text[0..cut].clone(), " ") {
+        if w.is_empty() { continue }
+        numbers.push(std.num.parse_f32(w) catch { std.Malformed { .. } => { 0.0f32 } })
+    }
+    let rest: str = if cut < text.len() { text[cut + 1..text.len()].clone() } else { "" }
+    if numbers.len() < 2 || !thing.kind.write(numbers.view_of(), rest) {
+        std.sys.Stdio.eprintln("prop: nothing to show in '$path'")
+        return
+    }
+    while true { std.sys.Clock.sleep(std.time.millis(1000)) }
+}
+
+fn read(path: str) -> str needs { std.sys.Fs, std.sys.Stdio } {
+    try { std.sys.Fs.read_text(path)? } catch {
+        _ => {
+            std.sys.Stdio.eprintln("prop: cannot read '$path'")
+            ""
+        }
+    }
+}
+
+fn new(number: u32) -> thing.kind.State {
+    let _ = number
+    thing.kind.State { turned: [0.0, 0.0, 0.0, 1.0], spin: [0.0, 0.0, 0.0], from: 0, to: 0, morph: 1.0 }
+}
+
+fn take(state: thing.kind.State, v: [f32], known: thing.kind.Known, m: thing.kind.Message) -> thing.kind.Reply {
+    let _ = v
+    let _ = known
+    let t = state
+    let passed = true
+    if m is .Step { dt, .. } { t.age += dt }
+    thing.kind.Reply { state: t, passed }
+}
+
+fn look(state: thing.kind.State, v: [f32], known: thing.kind.Known) -> thing.kind.Look {
+    let _ = v
+    // another number with every step, so that the parts are asked for again
+    let at = 1 + known.version + 64 * (state.age * 2000.0).to_u64().to_u32()
+    let own = thing.kind.Versions { model: at, words: at }
+    thing.kind.Look { colour: .Accent, glow: 0.0, reach: 0.0, moves: true, pace: 60.0, chosen: 0, own }
+}
+
+fn rows(v: [f32], known: thing.kind.Known) -> Vec<thing.kind.Row> {
+    let _ = v
+    let _ = known
+    []
+}
+
+/// A part's place in the numbers: where its vertices, triangles, words and keys begin, and how many.
+@derive(Copy)
+struct Piece { verts: u64, nv: u64, tris: u64, nt: u64, words: u64, nw: u64, keys: u64, nk: u64 }
+
+fn pieces(n: [f32]) -> Vec<Piece> {
+    let out: Vec<Piece> = []
+    if n.len() < 2 { return out }
+    let at: u64 = 2
+    for i in 0..n[1].to_u64() {
+        if at + 4 > n.len() { break }
+        let nv = n[at].to_u64()
+        let nt = n[at + 1].to_u64()
+        let nw = n[at + 2].to_u64()
+        let nk = n[at + 3].to_u64()
+        let verts = at + 4
+        let tris = verts + nv * VERT
+        let words = tris + nt * 3
+        let keys = words + nw * WORD
+        at = keys + nk * KEY
+        if at > n.len() || nk == 0 { break }
+        out.push(Piece { verts, nv, tris, nt, words, nw, keys, nk })
+    }
+    out
+}
+
+/// Whether the key at `at` draws its part to nothing: a matrix of noughts.
+fn hidden(n: [f32], at: u64) -> bool {
+    for i in 0..12u64 { if n[at + 1 + i] != 0.0 { return false } }
+    true
+}
+
+/// The part's matrix and mix at `s` seconds.
+fn pose(n: [f32], p: Piece, s: f32) -> [f32; 13] {
+    let a: u64 = 0
+    while a + 1 < p.nk && n[p.keys + (a + 1) * KEY] <= s { a += 1 }
+    let b: u64 = std.num.min(a + 1, p.nk - 1)
+    let from = p.keys + a * KEY
+    let to = p.keys + b * KEY
+    let span = n[to] - n[from]
+    let e: f32 = if span > 0.0 { std.f32.clamp((s - n[from]) / span, 0.0, 1.0) } else { 0.0 }
+    // to or from nothing is no way to go: the key before holds until the next
+    if hidden(n, from) || hidden(n, to) { e = if e < 1.0 { 0.0 } else { 1.0 } }
+    let out: [f32; 13] = [0.0; 13]
+    for i in 0..13u64 { out[i] = n[from + 1 + i] + (n[to + 1 + i] - n[from + 1 + i]) * e }
+    out
+}
+
+fn linear(byte: f32) -> f32 {
+    let c = std.f32.clamp(byte / 255.0, 0.0, 1.0)
+    if c <= 0.04045 { c / 12.92 } else { std.f32.pow((c + 0.055) / 1.055, 2.4) }
+}
+
+fn moved(m: [f32; 13], v: [f32; 3], w: f32) -> [f32; 3] {
+    [m[0] * v[0] + m[1] * v[1] + m[2] * v[2] + w * m[3], m[4] * v[0] + m[5] * v[1] + m[6] * v[2] + w * m[7], m[8] * v[0] + m[9] * v[1] + m[10] * v[2] + w * m[11]]
+}
+
+fn length(v: [f32; 3]) -> f32 { std.f32.sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2]) }
+
+fn bring(state: thing.kind.State, v: [f32], known: thing.kind.Known, part: thing.kind.Part) -> thing.kind.Brought {
+    let _ = v
+    let n = known.numbers.view_of()
+    let list = pieces(n)
+    if list.is_empty() { return .Nothing }
+    let half = n[0]
+    match part {
+        .Model => {
+            let vertices: Vec<f32> = []
+            let indices: Vec<u32> = []
+            let first: u32 = 0
+            for p in list {
+                let m = pose(n, p, state.age)
+                for i in 0..p.nv {
+                    let at = p.verts + i * VERT
+                    let q = moved(m, [n[at], n[at + 1], n[at + 2]], 1.0)
+                    for c in 0..3u64 { vertices.push(q[c] / half) }
+                    vertices.push(0.0)
+                    vertices.push(0.0)
+                    vertices.push(1.0)
+                    for c in 0..3u64 { vertices.push(linear(n[at + 3 + c] + (n[at + 6 + c] - n[at + 3 + c]) * m[12])) }
+                    // it shows its own colour, so what the file says is what is seen
+                    vertices.push(thing.kind.material(1.0, 1.0))
+                }
+                for i in 0..p.nt * 3 { indices.push(first + n[p.tris + i].to_u64().to_u32()) }
+                first += p.nv.to_u32()
+            }
+            .Model(thing.kind.Model { vertices, indices })
+        }
+        .Words => {
+            let texts: Vec<str> = []
+            for line in std.text.split(known.text, "\n") { texts.push(line.clone()) }
+            let words: Vec<thing.kind.Word> = []
+            let k: u64 = 0
+            for p in list {
+                let m = pose(n, p, state.age)
+                for i in 0..p.nw {
+                    let at = p.words + i * WORD
+                    let text: str = if k < texts.len() { texts[k].clone() } else { "" }
+                    k += 1
+                    let right = moved(m, [n[at + 3], n[at + 4], n[at + 5]], 0.0)
+                    let up = moved(m, [n[at + 6], n[at + 7], n[at + 8]], 0.0)
+                    // a part drawn to nothing has no words
+                    let r = length(right)
+                    let u = length(up)
+                    if text.is_empty() || r < 0.05 || u < 0.05 { continue }
+                    let q = moved(m, [n[at], n[at + 1], n[at + 2]], 1.0)
+                    words.push(thing.kind.Word {
+                        text, at: [q[0] / half, q[1] / half, q[2] / half], size: n[at + 9] * r / half
+                        right: [right[0] / r, right[1] / r, right[2] / r], up: [up[0] / r, up[1] / r, up[2] / r]
+                        colour: [linear(n[at + 10]), linear(n[at + 11]), linear(n[at + 12])], weight: n[at + 13].to_u64().to_u32()
+                    })
+                }
+            }
+            .Words(words)
+        }
+        _ => .Nothing
+    }
+}
