@@ -1777,7 +1777,7 @@ another, and is there again when you come back.
 | accent; wallpaper and its picture; the dock and the top bar; every part of the HUD (when, where, over apps, order); menus (form, disk, colours, words, outer ring); flat desktop, tiling, room for bars, desktop icons, maximise key, double click on a title bar, minimise into the icon and its effect; maximise time and its border; shadows on apps; the keys line; glass of the AI models tab | day or night; reduced motion; drawing (Everyday or Movie); the pointer lies; resting on things; reopen; shells outlive the desk; go where asked; console at start; screens; start at login; film size; clock hours, seconds, week numbers, week's first day; sounds; every app's own settings |
 
 A look's is a line `look.NAME.SETTING = VALUE`, such as `look.Glass.dock.grow = On`. The name may hold spaces and
-dots (the setting is the last two parts); `=` in a name is written `%3D` and `%` `%25`. A look that is gone keeps
+dots; `=` in a name is written `%3D` and `%` `%25`. A look that is gone keeps
 its lines. A copy of a look of yours takes its choices along; deleting one deletes them (`Ctrl+Z` brings them back).
 
 **A file of before** had one line for all looks. At the first start its lines of a look's settings become those of
