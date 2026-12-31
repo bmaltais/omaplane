@@ -603,6 +603,7 @@ A look is a file. The program names none: the shelf is what the folders hold. Sh
 | `offered = no` | not on the shelf; it keeps its key and can be asked for by name |
 | `colours = NAME` | the colours file it takes, `looks/colours/NAME.toml` |
 | `accent = NAME` | the accent it starts with (one of the eight), until you choose one |
+| `settings = NAME` | the file of its settings pages (see "Settings pages"; not shown by the desk yet) |
 
 The first four looks of the shelf are on the keys 1 to 4. The first that is offered is the one the desk starts on
 and goes back to. A person's choice (accent, day or night, glass, wallpaper, dock size) wins over the look's.
@@ -725,6 +726,37 @@ start = 80
 
 A name the program does not know is said and skipped. A wrong value breaks the file: it is said with its line, and
 the last good one stays.
+
+## Settings pages
+
+**Not shown by the desk yet**: there is no settings window so far. The files are read, and `build/desk --pages`
+prints what they come to in the look in use (with `--preset NAME`, in another).
+
+A settings window shows the one table of settings (`--list`) as the look would have it: which pages there are, the
+boxes on them and the rows in a box. The look names a file above its first section, `settings = glass`; without the
+line it is `plain`. The files are `looks/settings/NAME.toml`, or your own in `$XDG_CONFIG_HOME/omaplane/settings/`,
+with the lines of a bar's file: `base = NAME` lays one over another, one of yours named as a shipped file needs none,
+and they are taken up while the desk runs.
+
+| Section | Says |
+|---|---|
+| `[window]` | sizes in points, plain numbers: `wide tall side side_inset side_radius side_shade side_row side_pill side_sign side_gap search margin header box_radius box_shade box_gap row row_more row_gap line_inset size size_small size_title mark` (`../looks/settings/plain.toml` says what each is) |
+| `[signs]` | `name = x y x y ... \| x y ...`: lines in a box of 32 |
+| `[page.NAME]` | `title`, `sign`, `tint = "#rrggbb"`, `words` (more for the search), `group` (the column goes by it, with a gap between two) |
+| `[NAME.BOX]` | a box on that page: `title`, `note`, and every other line a row |
+
+**A row** is `ID = label | shown as | word | word`; all but the id may be left out.
+
+- `ID` is a setting's id (`dock.size`, `app.night`), `app.look` (the look), `group.NAME` (every setting of that
+  group that no row names; of two such rows the nearer group has a setting) or `page.NAME` (a link to a page).
+- Shown as `switch slider list radio dots pictures status`; not said, or a way the kind of setting cannot be shown
+  in: by its kind. `radio` and `pictures` are not drawn yet and show as the kind does.
+- The words are a choice's values in order, or a slider's two ends.
+
+What no box names is on a last page, "All settings", so a file can be short and cannot hide a setting. A row shows a
+setting: a file sets no value and names no action or command. An id there is none of is said and skipped; a wrong
+value or a broken line breaks the file, which is said with its line, and the last good one stays. A file may be
+64 KiB, with 32 pages, 32 boxes a page and 400 rows.
 
 ## Wallpaper
 

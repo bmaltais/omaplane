@@ -1,0 +1,116 @@
+namespace kit.pages
+
+fn read(texts: [str], mut said: Vec<str>) -> Option<Pages> {
+    try {
+        let under: Vec<kit.bars.Layer> = []
+        for i in 0..texts.len() { under.push(layer(texts[i], "settings/$i.toml")?) }
+        Option.Some(Pages.read(under, mut said)?)
+    } catch {
+        kit.sets.Bad { what } => {
+            said.push(what.clone())
+            .None
+        }
+    }
+}
+
+/// The one thing wrong with a file of `text`.
+fn fault(text: str) -> str {
+    let said: Vec<str> = []
+    let pages = read([text.clone()], mut said)
+    if pages is .Some || said.len() != 1 { return "not broken: ${std.text.join(said, "; ")}" }
+    let what: str = said[0].clone()
+    what
+}
+
+const PLAIN_FILE: str = "[window]\nmark = 7\nrow = 44\n[signs]\ndot = 1 1 2 2 | 3 3 4 4 5 5\n[page.a]\ntitle = Ay\nsign = dot\ntint = \"#1f1f24\"\ngroup = 2\nwords = more words\n[a.one]\ntitle = One\nx.y = Ex | slider | Low | High\nx.z =\n"
+
+test "a file is read into its sizes, signs, pages, boxes and rows in the order written" {
+    let said: Vec<str> = []
+    let .Some(p) = read([PLAIN_FILE], mut said) else {
+        assert false
+        return
+    }
+    assert said.is_empty()
+    assert p.sizes.mark == 7.0 && p.sizes.row == 44.0 && p.sizes.wide == 720.0
+    assert p.signs.len() == 1 && p.signs[0].strokes.len() == 2 && p.signs[0].strokes[1].len() == 3
+    let a = p.pages[0].clone()
+    assert a.name == "a" && a.title == "Ay" && a.sign == "dot" && a.tint == .Some(2039588u32) && a.group == 2u32 && a.words == "more words"
+    assert a.boxes.len() == 1 && a.boxes[0].title == "One" && a.boxes[0].rows.len() == 2
+    let y = a.boxes[0].rows[0].clone()
+    assert y.id == "x.y" && y.label == "Ex" && y.way == .Some(.Slider) && y.words == ["Low", "High"] && y.at == "settings/0.toml:14"
+    let z = a.boxes[0].rows[1].clone()
+    assert z.id == "x.z" && z.label == "" && z.way is .None && z.words.is_empty()
+}
+
+test "a file over another says only what differs, and new pages, boxes and rows come after" {
+    let said: Vec<str> = []
+    let over = "base = 0\n[window]\nrow = 50\n[page.b]\ntitle = Bee\n[b.two]\nx.q =\n[a.one]\nx.y = Why\nx.w =\n"
+    let .Some(p) = read([PLAIN_FILE, over], mut said) else {
+        assert false
+        return
+    }
+    assert said.is_empty() && p.sizes.row == 50.0 && p.sizes.mark == 7.0
+    assert p.pages.len() == 2 && p.pages[1].name == "b" && p.pages[1].boxes.len() == 1
+    let rows = p.pages[0].boxes[0].rows.clone()
+    assert rows.len() == 3 && rows[0].label == "Why" && rows[0].way is .None && rows[2].id == "x.w"
+}
+
+test "what means nothing here is said with its line and skipped" {
+    let said: Vec<str> = []
+    let text = "shine = 1\n[window]\nglow = 1\n[page.a]\ncolour = red\nsign = none\n[a.one]\nx.y = | wheel\n[b.two]\nx =\n[extra]\n"
+    let .Some(p) = read([text], mut said) else {
+        assert false
+        return
+    }
+    assert p.pages.len() == 1 && p.pages[0].boxes.len() == 1 && p.pages[0].boxes[0].rows[0].way is .None
+    assert said == [
+        "settings/0.toml:1: a settings file has no shine above its sections: skipped"
+        "settings/0.toml:3: a settings file has no [window] glow: skipped"
+        "settings/0.toml:5: a page has no colour: skipped"
+        "settings/0.toml:6: there is no sign called none in [signs]"
+        "settings/0.toml:8: there is no way of showing called wheel: the setting's own is used"
+        "settings/0.toml:9: [b.two] is on no page: there is no [page.b]: skipped"
+        "settings/0.toml:11: [extra] is on no page: there is no [page.extra]: skipped"
+    ]
+}
+
+test "a row with no setting behind it is said and left out; a link is looked up among the pages" {
+    let said: Vec<str> = []
+    let .Some(p) = read(["[page.a]\n[a.one]\nx.y =\nno.such =\npage.a =\npage.z =\n"], mut said) else {
+        assert false
+        return
+    }
+    let kept = p.known({ (id: str) -> bool => id == "x.y" }, mut said)
+    let rows = kept.pages[0].boxes[0].rows.clone()
+    assert rows.len() == 2 && rows[0].id == "x.y" && rows[1].id == "page.a"
+    assert said == ["settings/0.toml:4: there is nothing called no.such here: skipped", "settings/0.toml:6: there is nothing called page.z here: skipped"]
+    assert p.pages[0].boxes[0].rows.len() == 4
+}
+
+test "a wrong value or too much of anything breaks the file, said with its line" {
+    assert fault("[window]\nrow = tall") == "settings/0.toml:2: row takes a plain number: tall"
+    assert fault("[window]\nrow = 0") == "settings/0.toml:2: row goes from 16.0 to 256.0: 0"
+    assert fault("[window]\nwide = 1e9").starts_with("settings/0.toml:2: wide goes from")
+    assert fault("[signs]\ns = 1 1").starts_with("settings/0.toml:2: a sign is strokes")
+    assert fault("[signs]\ns = 1 1 2 2 3").starts_with("settings/0.toml:2: a sign is strokes")
+    assert fault("[signs]\ns = 1 1 40 2").starts_with("settings/0.toml:2: a sign is strokes")
+    assert fault("[signs]\ns = 1 1 nan 2").starts_with("settings/0.toml:2: a sign is strokes")
+    assert fault("[page.a]\ntint = blue") == "settings/0.toml:2: tint is a colour, \"#rrggbb\": blue"
+    assert fault("[page.a]\ngroup = 1.5").starts_with("settings/0.toml:2: group is a whole number")
+    assert fault("nonsense") == "settings/0.toml:1: not a section or a value: nonsense"
+    let points: str = "[signs]\ns ="
+    for _ in 0..=MOST_POINTS { points.push(" 1 1") }
+    assert fault(points).starts_with("settings/0.toml:2: a sign may have")
+    let pages: str = ""
+    for i in 0..=MOST_PAGES { pages.push("[page.p$i]\n") }
+    assert fault(pages).ends_with("there may be 32 pages")
+    let boxes: str = "[page.a]\n"
+    for i in 0..=MOST_BOXES { boxes.push("[a.b$i]\n") }
+    assert fault(boxes).ends_with("a page may have 32 boxes")
+    let rows: str = "[page.a]\n[a.b]\n"
+    for i in 0..=MOST_ROWS { rows.push("x.y$i =\n") }
+    assert fault(rows).ends_with("there may be 400 rows")
+    let long: str = "#"
+    for _ in 0..kit.bars.MOST_BYTES { long.push("x") }
+    assert fault(long).ends_with("bytes long")
+}
