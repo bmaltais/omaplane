@@ -131,6 +131,7 @@ with none, the keys for it do nothing.
 | `Super+F` | the app in use maximised, or back |
 | `Super+D` | the desktop shown, or the windows back ("Show the desktop") |
 | `Super+M` | minimise the app in use; with a tile in use, or nothing, bring it (the last one) back |
+| `Super+Z` | the snap layouts of the app in use, under its maximise key (a look with `[layouts]`) |
 | `Super+arrows` | use the nearest app that way; the view goes there if it is out of sight |
 | `Super+C`, `Super+V` | copy and paste, by `Ctrl+Insert` and `Shift+Insert` (no `Ctrl+C` to a terminal) |
 
@@ -188,6 +189,25 @@ of the edge, on the side it is to be tiled; dragged on, it crosses. A tiled wind
 bar as it was (not after a restart, and not once it has been moved or resized). Tiled windows stand the look's
 `tile_gap` off the edges and each other, and end where a filled window ends (see "Room for bars"): there is the
 screen's edge to them.
+
+**Snap layouts** (`src/snap.blood`; of the looks shipped Skylight has them). A look may list ways to share out a
+screen, and then two things show them as small pictures, each zone a place a window goes to and fills, as at an edge:
+
+- resting on the maximise key (`[title_keys] places_ms`) opens a pane of them under it, in place of the places below;
+  `Super+Z` and `app.arrange how=layouts` open it for the app in use;
+- a window dragged within `bar_reach` px of the top, about the middle, brings a bar of them in one row, over
+  everything. Let go on a zone, the window goes there; between two zones it stays where it was let go. The edges and
+  corners, the top edge too, do as ever.
+
+The zone pointed at takes the accent. `app.arrange how=zone layout=2 zone=1` does it from `--do`. A window dragged
+off its zone has its former size, and undo takes a snap back like any move. They need a flat desktop with tiling on.
+
+`[layouts]` has a line a layout, `name = x y w h, x y w h`: each zone's corner and size as shares (`0.5` or `1/2`) of
+the room the bars leave; at most 8 layouts and 24 zones. A look that lists some replaces its base's. `[snap]` says
+the pictures: `columns` of the pane, `pad`, `wide` by `high` of one, `apart`, `zone_apart`, `round`, `zone_round`,
+`bar_top`, `bar_reach`, and the colours `face`, `line`, `zone`, `zone_line`, each `_day` and `_night`. Where a
+dragged window would go is `[window]`'s: `preview_ink` (1: in the ink, not white), `preview_line_share` (the line's
+own strength) and `preview_in` (px in from the room's edges). `tools/snap.sh` tries it all.
 
 A look may say it, under `[desk]` (`../kit/src/hold.blood`); of those shipped Glass does:
 
