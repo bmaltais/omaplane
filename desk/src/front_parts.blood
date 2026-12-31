@@ -11,35 +11,39 @@ namespace desk.scene
 pub struct Entry { name: str, second: str, hint: str, icon: str, sign: Vec<thing.kind.Stroke> = [], foot: str = "", steps: bool = false }
 
 const PANEL_W: f32 = 640.0
-const EDGE: f32 = 14.0
-const FIELD_H: f32 = 44.0
 const GAP: f32 = 10.0
-const PITCH: f32 = 48.0
 const BAR_W: f32 = 6.0
 const FOOT: f32 = 30.0
 /// Results seen at once, at most.
 pub const MOST_SEEN: u64 = 8
 
-/// Where the search's things lie, window px. `seen`: how many rows are shown of `count`.
+/// Where the search's things lie, window px. `seen`: how many rows are shown of `count`; `pitch`: a row and
+/// what is between it and the next; `radius`: the pane's own corner, 0 for the look's; `foot`: the room under
+/// the rows; `plain`: the field is words on the pane.
 @derive(Copy)
-pub struct SearchLayout { panel: engine.geom.Rect, field: engine.geom.Rect, list: engine.geom.Rect, seen: u64, count: u64 }
+pub struct SearchLayout { panel: engine.geom.Rect, field: engine.geom.Rect, list: engine.geom.Rect, seen: u64, count: u64, pitch: f32 = 48.0, radius: f32 = 0.0, foot: f32 = 30.0, plain: bool = false, text: f32 = 15.0 }
 
-pub fn search_layout(w: f32, h: f32, count: u64) -> SearchLayout {
+/// The search's layout as a look sets it (`[search]`), for `count` results; `said`: there is a note to show
+/// under the rows.
+pub fn search_layout(w: f32, h: f32, count: u64, set: kit.look.Seek, said: bool) -> SearchLayout {
     let wide = std.f32.min(PANEL_W, std.f32.max(w - 32.0, 200.0))
-    let top = std.f32.floor(h * 0.14)
-    let fits = std.f32.floor((h - top - EDGE - FIELD_H - GAP - FOOT - 40.0) / PITCH)
+    let top = std.f32.floor(h * set.top)
+    // a bare field reaches the pane's top; a hollow one lies in from it as from the sides
+    let over: f32 = if set.plain { 0.0 } else { set.inset }
+    let foot: f32 = if set.keys || said || count == 0 { FOOT } else { set.inset }
+    let fits = std.f32.floor((h - top - over - set.field - GAP - foot - 40.0) / set.pitch)
     let seen = std.num.min(std.num.min(std.f32.max(fits, 1.0).to_u64(), MOST_SEEN), count)
-    let list_h = seen.to_f32() * PITCH
-    let panel = engine.geom.rect(std.f32.floor((w - wide) * 0.5), top, wide, EDGE + FIELD_H + GAP + list_h + FOOT)
-    let field = engine.geom.rect(panel.x + EDGE, panel.y + EDGE, wide - 2.0 * EDGE, FIELD_H)
+    let list_h = seen.to_f32() * set.pitch
+    let panel = engine.geom.rect(std.f32.floor((w - wide) * 0.5), top, wide, over + set.field + GAP + list_h + foot)
+    let field = engine.geom.rect(panel.x + set.inset, panel.y + over, wide - 2.0 * set.inset, set.field)
     let bar = if count > seen { BAR_W + 8.0 } else { 0.0 }
     let list = engine.geom.rect(field.x, field.y + field.h + GAP, field.w - bar, list_h)
-    SearchLayout { panel, field, list, seen, count }
+    SearchLayout { panel, field, list, seen, count, pitch: set.pitch, radius: set.radius, foot, plain: set.plain, text: set.text }
 }
 
 /// The rectangle of the `i`th row seen.
 pub fn SearchLayout.row(l: SearchLayout, i: u64) -> engine.geom.Rect {
-    engine.geom.rect(l.list.x, l.list.y + i.to_f32() * PITCH, l.list.w, PITCH - 2.0)
+    engine.geom.rect(l.list.x, l.list.y + i.to_f32() * l.pitch, l.list.w, l.pitch - 2.0)
 }
 
 /// The scrollbar's groove (nothing when all rows are seen).
@@ -52,9 +56,11 @@ pub fn SearchLayout.bar(l: SearchLayout) -> engine.geom.Rect {
 /// the line of keys. `icons[i]`: the card's picture of the `i`th row seen. Rows are named by their result.
 pub fn search_parts(l: SearchLayout, entries: [Entry], icons: [u32], first: u64, chosen: u64, note: str) -> Vec<Part> {
     let out: Vec<Part> = []
-    out.push(part(SLAB, "", l.panel, 0))
+    out.push(Part { extra: l.radius, ..part(SLAB, "", l.panel, 0) })
     let field = part(FIELD, "front.field", l.field, 1)
-    out.push(Part { other: "Search apps, settings, actions", at: [42.0, 0.0], size: 15.0, glyph: SEARCH, ..field })
+    let bare: u32 = if l.plain { 1 } else { 0 }
+    let at: f32 = if l.plain { 48.0 } else { 42.0 }
+    out.push(Part { other: "Search apps, settings, actions", at: [at, 0.0], size: l.text, glyph: SEARCH, item: bare, ..field })
     for i in 0..l.seen {
         let at = first + i
         if at >= entries.len() { break }
@@ -69,6 +75,7 @@ pub fn search_parts(l: SearchLayout, entries: [Entry], icons: [u32], first: u64,
         let share = l.seen.to_f32() / l.count.to_f32()
         out.push(Part { fixed: first.to_f32() / (l.count - l.seen).to_f32(), extra: share, ..bar })
     }
+    if l.foot < FOOT { return out }
     let y = std.f32.floor(l.panel.y + l.panel.h - FOOT * 0.5)
     let keys: str = if !note.is_empty() {
         note.clone()
@@ -88,60 +95,95 @@ pub fn name_parts(l: SearchLayout) -> Vec<Part> {
     let field = part(FIELD, "front.field", l.field, 1)
     let y = std.f32.floor(l.panel.y + l.panel.h - FOOT * 0.5)
     [
-        part(SLAB, "", l.panel, 0)
+        Part { extra: l.radius, ..part(SLAB, "", l.panel, 0) }
         Part { other: "Name of the group", at: [14.0, 0.0], size: 15.0, ..field }
         Part { text: "Enter keep      Esc leave as it was", size: 12.0, at: [l.panel.cx(), y], colour: engine.palette.MUTE, ..part(TEXT, "", engine.geom.rect(0.0, 0.0, 0.0, 0.0), 1) }
     ]
 }
 
 const ASK_W: f32 = 340.0
-/// The question's dialog, with and without its line.
-const ASK_TALL: f32 = 138.0
-const ASK_SHORT: f32 = 112.0
 /// Between the dialog and what it asks about.
 const ASK_GAP: f32 = 10.0
 const NOTICE_W: f32 = 420.0
+/// A further line of a card's words, this much lower: `text` times this.
+const LINE_HIGH: f32 = 1.25
 /// The question before a quit, and its keys, which say more.
 const QUIT_W: f32 = 400.0
 const QUIT_KEY_W: f32 = 154.0
 
-/// The question before a quit is about no object: in the middle of the window `w` wide and `h` high.
-pub fn quit_place(w: f32, h: f32) -> engine.geom.Rect {
-    engine.geom.rect(std.f32.round(kept_in((w - QUIT_W) * 0.5, QUIT_W, w)), std.f32.round(kept_in((h - ASK_TALL) * 0.5, ASK_TALL, h)), QUIT_W, ASK_TALL)
+/// What a card asks: a notice, the question at an object, the one before a quit.
+@derive(Copy, std.Eq)
+pub enum CardKind { Notice, Closing, Quitting }
+
+/// How wide a card of a look is.
+pub fn card_wide(c: kit.look.Card, kind: CardKind) -> f32 {
+    if c.width > 0.0 { return c.width }
+    match kind {
+        .Notice => NOTICE_W
+        .Closing => ASK_W
+        .Quitting => QUIT_W
+    }
 }
 
-/// A notice is at the top of the window, in the middle.
-pub fn notice_place(w: f32) -> engine.geom.Rect {
-    engine.geom.rect(std.f32.round(kept_in((w - NOTICE_W) * 0.5, NOTICE_W, w)), 24.0, NOTICE_W, ASK_TALL)
+/// From one line of a card's words to the next.
+fn line_step(c: kit.look.Card) -> f32 { std.f32.round(c.text * LINE_HIGH) }
+
+/// A card's height with `lines` lines of words; `stacked`: its keys lie one over the other.
+pub fn card_tall(c: kit.look.Card, lines: u64, stacked: bool) -> f32 {
+    let words = if lines == 0 { c.title_y } else { c.text_y + (lines - 1).to_f32() * line_step(c) }
+    words + c.space + c.key_high + c.bottom + if stacked { c.key_high + c.key_gap } else { 0.0 }
+}
+
+/// The question before a quit is about no object: in the middle of the window `w` wide and `h` high.
+pub fn quit_place(c: kit.look.Card, w: f32, h: f32, tall: f32) -> engine.geom.Rect {
+    let wide = card_wide(c, .Quitting)
+    engine.geom.rect(std.f32.round(kept_in((w - wide) * 0.5, wide, w)), std.f32.round(kept_in((h - tall) * 0.5, tall, h)), wide, tall)
+}
+
+/// A notice is at the top of the window: in the middle, or by the right edge.
+pub fn notice_place(c: kit.look.Card, w: f32, tall: f32) -> engine.geom.Rect {
+    let wide = card_wide(c, .Notice)
+    let x = if c.right > 0.0 { w - wide - c.right } else { kept_in((w - wide) * 0.5, wide, w) }
+    engine.geom.rect(std.f32.round(x), c.top, wide, tall)
 }
 
 /// Where the dialog goes, by the box `near` of what it asks about: under it, else over it, else on its middle;
 /// inside the window `w` wide and above `floor`.
-pub fn ask_place(near: engine.geom.Rect, line: bool, w: f32, floor: f32) -> engine.geom.Rect {
-    let tall = if line { ASK_TALL } else { ASK_SHORT }
+pub fn ask_place(c: kit.look.Card, near: engine.geom.Rect, tall: f32, w: f32, floor: f32) -> engine.geom.Rect {
+    let wide = card_wide(c, .Closing)
     let under = near.y + near.h + ASK_GAP
     let over = near.y - ASK_GAP - tall
     let y = if under + tall <= floor - MENU_EDGE { under } else if over >= MENU_EDGE { over } else { near.cy() - tall * 0.5 }
-    engine.geom.rect(std.f32.round(kept_in(near.cx() - ASK_W * 0.5, ASK_W, w)), std.f32.round(kept_in(y, tall, floor)), ASK_W, tall)
+    engine.geom.rect(std.f32.round(kept_in(near.cx() - wide * 0.5, wide, w)), std.f32.round(kept_in(y, tall, floor)), wide, tall)
 }
 
-/// The question before closing, as the board's dialog: what is asked, what it means where that is not plain,
-/// and its two keys.
-pub fn ask_parts(r: engine.geom.Rect, question: str, means: str, keys: [str; 2]) -> Vec<Part> {
-    let none = engine.geom.rect(0.0, 0.0, 0.0, 0.0)
-    let room = r.w - 44.0
-    let out: Vec<Part> = []
-    out.push(Part { item: 3, ..part(SLAB, "", r, 0) })
-    out.push(Part { text: question.clone(), weight: 700, size: 17.0, at: [r.x + 22.0, r.y + 36.0], colour: engine.palette.INK, item: 1, extra: room, ..part(TEXT, "", none, 1) })
-    if !means.is_empty() {
-        out.push(Part { text: means.clone(), size: 13.0, at: [r.x + 22.0, r.y + 62.0], colour: engine.palette.MUTE, item: 1, extra: room, ..part(TEXT, "", none, 1) })
-    }
+/// How wide each of a card's two keys is, side by side.
+pub fn card_key(c: kit.look.Card, wide: f32, kind: CardKind) -> f32 {
+    if c.key_wide > 0.0 { return c.key_wide }
+    if c.share { return std.f32.floor((wide - 2.0 * c.side - c.key_gap) * 0.5) }
     // a notice is wider, and so are its keys
-    let kw: f32 = if r.w == QUIT_W { QUIT_KEY_W } else if r.w > ASK_W { 110.0 } else { 82.0 }
+    if kind == .Quitting { QUIT_KEY_W } else if wide > ASK_W { 110.0 } else { 82.0 }
+}
+
+/// A question before closing, before a quit, or a notice: what is asked, what it means where that is not plain,
+/// line by line, and its two keys, side by side or (`stacked`) the second over the first.
+pub fn ask_parts(r: engine.geom.Rect, c: kit.look.Card, question: str, means: [str], keys: [str; 2], kind: CardKind, stacked: bool) -> Vec<Part> {
+    let none = engine.geom.rect(0.0, 0.0, 0.0, 0.0)
+    let room = r.w - 2.0 * c.inset
+    let out: Vec<Part> = []
+    out.push(Part { item: 3, extra: c.radius, ..part(SLAB, "", r, 0) })
+    out.push(Part { text: question.clone(), weight: 700, size: c.title, at: [r.x + c.inset, r.y + c.title_y], colour: engine.palette.INK, item: 1, extra: room, ..part(TEXT, "", none, 1) })
+    for i in 0..means.len() {
+        let y = r.y + c.text_y + i.to_f32() * line_step(c)
+        out.push(Part { text: means[i].clone(), size: c.text, at: [r.x + c.inset, y], colour: if c.muted { engine.palette.MUTE } else { engine.palette.INK }, item: 1, extra: room, ..part(TEXT, "", none, 1) })
+    }
+    let kw: f32 = if stacked { r.w - 2.0 * c.side } else { card_key(c, r.w, kind) }
     for i in 0..2u32 {
         let says: str = keys[i.to_u64()].clone()
         if says.is_empty() { continue }
-        let key = engine.geom.rect(r.x + r.w - 40.0 - 2.0 * kw + (kw + 16.0) * i.to_f32(), r.y + r.h - 52.0, kw, 32.0)
+        let x = if stacked { r.x + c.side } else { r.x + r.w - c.side - 2.0 * kw - c.key_gap + (kw + c.key_gap) * i.to_f32() }
+        let up: f32 = if stacked && i == 1 { c.key_high + c.key_gap } else { 0.0 }
+        let key = engine.geom.rect(x, r.y + r.h - c.bottom - c.key_high - up, kw, c.key_high)
         let p = part(if i == 0 { KEY } else { PRIMARY }, if i == 0 { "ask.keep" } else { "ask.close" }, key, 1)
         out.push(Part { text: says, weight: 700, ..p })
     }

@@ -668,8 +668,8 @@ file again and the desk shows it at once. A broken file is said with its line, a
   `colours/NAME.toml` goes over both. Words stay readable whatever is written: ink, muted words, news and accents
   are held to 4.5 to 1 on their grounds (controls that are off to 2), mended where they fail, and that is said.
 - **See-through panes:** `[see-through]` says which panes of the HUD are glass, one line a kind: `tabs`, `dock`,
-  `search`, `menus`, `notices`, `map`, `models` (the AI models tab), `rows` (rows of keys and apps' panes; not
-  said: as `dock`). `dock = 1` is the glass of `glass-pane`,
+  `search`, `menus`, `notices`, `dialogs` (the desk's own questions; not said: as `notices`), `map`, `models` (the
+  AI models tab), `rows` (rows of keys and apps' panes; not said: as `dock`). `dock = 1` is the glass of `glass-pane`,
   `dock = glass-clear` that of `materials/glass-clear.toml`, `dock = 0` solid (also over a base that says glass).
   For the AI models tab the setting "Glass AI models tab" (As the look, Off, On) wins. See "Materials" for the
   glass files. Glass is the shipped look that states it.
@@ -835,6 +835,38 @@ they are a look's alone. Colours are `"#rrggbb"`.
 
 On a pane of glass the line between two groups is a share of the ink (twice `day_fill` or `night_fill`), not a
 colour.
+
+**The search, notices and dialogs.** `[search]`, `[notices]` and `[dialogs]` set them out; px unless said.
+
+| `[search]` | default | |
+| --- | --- | --- |
+| `top` | 0.14 | where its top is, a share of the window's height |
+| `field`, `text` | 44, 15 | the field's height and the size of its words |
+| `plain` | 0 | 1: the field is words on the pane over a hairline, reaching the pane's top, not a hollow |
+| `radius` | 0 | the pane's corner; 0: the panel's |
+| `inset` | 14 | between the pane's sides and the rows |
+| `pitch` | 48 | a row, with what is between it and the next (2) |
+| `words`, `name`, `second` | 54, 14, 12 | where a row's name starts in from the row's left (the icon is 32 at 10), its size and the second line's |
+| `pill` | 0 | the chosen row: 0 washed, with a bar and its name in the accent; 1 a washed pill; 2 a pill of the accent |
+| `keys` | 1 | 0: no line of keys under the rows (a note and "Nothing found" still show) |
+
+A card is a title, its words and two keys: `[notices]` what omaplane tells by itself, `[dialogs]` what it asks
+(closing an object, quitting).
+
+| in both | default | |
+| --- | --- | --- |
+| `width` | 0 | 0: notices 420, the question at an object 340, before a quit 400. A look that states one has the words broken into lines |
+| `radius` | 0 | the corner; 0: the floating things' |
+| `inset`, `title`, `title_y`, `text`, `text_y` | 22, 17, 36, 13, 62 | the words' distance from the sides, the title's size and baseline from the top, the words' size and first baseline |
+| `muted` | 1 | 0: the words under the title in ink |
+| `space`, `key_high`, `bottom` | 24, 32, 20 | above the keys, their height, under them |
+| `key_wide`, `key_gap`, `side` | 0, 16, 24 | a key's width (0: 82, 110 on a wider card, 154 before a quit), between the two, and from the card's sides |
+| `share` | 0 | 1: the two keys share the width, and lie one over the other where their words need it |
+
+| `[notices]` alone | default | |
+| --- | --- | --- |
+| `top`, `right` | 24, 0 | from the window's top, and from its right edge (0: in the middle) |
+| `slide` | 0 | 1: it comes from the right edge and goes there, in the look's time for a change; 0: it rises into place |
 
 **A window's own shadow.** `[window_shadow]` gives windows a drawn shadow in place of what the sun and the sky
 would do: a box the shape of the window, moved down and blurred, that darkens the colour of what is lower (the
