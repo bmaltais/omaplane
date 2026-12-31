@@ -1,0 +1,156 @@
+/// The notices that came, as Notification Center shows them, on plain data: read from the two files Omarchy's shell
+/// keeps (history.json: closed ones, live.json: those on screen), stacked by app, their words made plain. Omarchy
+/// stays the notification service; these files are only read. Nothing here is written to disk or to a log, and what
+/// a notice carries to be run (its command, buttons, link) is not even read.
+namespace desk.notices
+
+/// The most of a file that is read: the shell keeps 100 rows of at most 4096 characters.
+pub const MOST_BYTES: u64 = 4194304
+const MOST_ROWS: u64 = 200
+const SUMMARY_MOST: u64 = 120
+const BODY_MOST: u64 = 400
+
+@derive(std.Json)
+struct Row { key: str = "", app: str = "", summary: str = "", body: str = "", source: str = "", plainBody: bool = false, ts: f64 = 0.0 }
+
+/// One notice: `app` is the name it is stacked under, `ts` when it came (seconds after 1970).
+pub struct Notice { key: str, app: str, summary: str, body: str, ts: i64, when: str = "" }
+
+/// Characters that would turn words round or hide them, and controls: a sender's words stay what they look like.
+fn hidden(c: u32) -> bool { c < 32 || (c >= 127 && c < 160) || (c >= 0x200B && c <= 0x200F) || (c >= 0x2028 && c <= 0x202E) || (c >= 0x2060 && c <= 0x2069) || c == 0xFEFF }
+
+/// `text` on one line, at most `most` bytes, runs of blank as one space.
+fn one_line(text: str, most: u64) -> str {
+    let out: Vec<u8> = []
+    let blank = false
+    let cut = false
+    let at: u64 = 0
+    while at < text.len() {
+        let end = at + 1
+        while end < text.len() && !text.is_char_boundary(end) { end += 1 }
+        let one: str = text[at..end].clone()
+        let c = first_code(one)
+        at = end
+        if c == 32 || hidden(c) {
+            // a turn or a joiner is taken out; a line's end or a tab parts two words
+            if c == 32 || c < 32 || c == 0x2028 || c == 0x2029 { blank = !out.is_empty() }
+            continue
+        }
+        if out.len() + one.len() + 1 > most {
+            cut = true
+            break
+        }
+        if blank { out.push(32u8) }
+        blank = false
+        for b in 0..one.len() { out.push(one.byte(b)) }
+    }
+    if cut { for b in 0.."…".len() { out.push("…".byte(b)) } }
+    std.text.from_utf8(out) ?? ""
+}
+
+/// The code point of the one character in `one`, from its UTF-8.
+fn first_code(one: str) -> u32 {
+    let first = one.byte(0).to_u32()
+    let more = one.len() - 1
+    let c = if more == 0 { first } else { first & (0x3Fu32 >> more.to_u32()) }
+    for i in 1..one.len() { c = (c << 6) | (one.byte(i).to_u32() & 0x3Fu32) }
+    c
+}
+
+/// A sender's words without markup: a tag is taken out and the five named marks are written, once.
+pub fn unmarked(text: str) -> str {
+    let out: Vec<u8> = []
+    let at: u64 = 0
+    while at < text.len() {
+        let b = text.byte(at)
+        if b == 60u8 && at + 1 < text.len() && starts_tag(text.byte(at + 1)) {
+            let end = at + 1
+            while end < text.len() && text.byte(end) != 62u8 { end += 1 }
+            if end < text.len() {
+                // <br> parts two lines
+                out.push(32u8)
+                at = end + 1
+                continue
+            }
+        }
+        if b == 38u8 {
+            let names: [str; 6] = ["&lt;", "&gt;", "&quot;", "&apos;", "&#39;", "&amp;"]
+            let marks: [u8; 6] = [60, 62, 34, 39, 39, 38]
+            let found: u64 = 0
+            while found < names.len() && !(at + names[found].len() <= text.len() && same_at(text, at, names[found])) { found += 1 }
+            if found < names.len() {
+                out.push(marks[found])
+                at += names[found].len()
+                continue
+            }
+        }
+        out.push(b)
+        at += 1
+    }
+    std.text.from_utf8(out) ?? ""
+}
+
+fn starts_tag(b: u8) -> bool { b == 47u8 || (b >= 65u8 && b <= 90u8) || (b >= 97u8 && b <= 122u8) }
+
+fn same_at(text: str, at: u64, what: str) -> bool {
+    for i in 0..what.len() { if text.byte(at + i) != what.byte(i) { return false } }
+    true
+}
+
+/// The name a notice stands under: the site a browser's came from, else its app.
+fn stacked_as(r: Row) -> str {
+    let name = one_line(if r.source.is_empty() { r.app.clone() } else { r.source.clone() }, 48)
+    if name == "omarchy-action" { "Omarchy" } else if name == "notify-send" || name.is_empty() { "Notification" } else { name }
+}
+
+/// The rows of one of the files; anything else than the shell's array is no rows.
+fn rows(text: str) -> Vec<Row> {
+    if text.len() > MOST_BYTES || text.is_empty() { return [] }
+    try { std.json.decode<Vec<Row>>(text)? } catch { std.json.Bad { .. } => [] }
+}
+
+/// The notices of the two files, newest first, each key once (the one on screen wins), without those `gone`.
+pub fn read(history: str, live: str, gone: [str]) -> Vec<Notice> {
+    let out: Vec<Notice> = []
+    let files: [str; 2] = [live.clone(), history.clone()]
+    for text in files {
+        for r in rows(text) {
+            if out.len() >= MOST_ROWS || r.key.is_empty() || gone.any({ k => k == r.key }) || out.any({ n => n.key == r.key }) { continue }
+            let body = one_line(if r.plainBody { r.body.clone() } else { unmarked(r.body) }, BODY_MOST)
+            let summary = one_line(r.summary, SUMMARY_MOST)
+            if summary.is_empty() && body.is_empty() { continue }
+            let notice = Notice { key: r.key.clone(), app: stacked_as(r), summary, body, ts: if std.f64.is_finite(r.ts) && r.ts > 0.0 && r.ts < 1000000000000.0 { r.ts.to_i64() } else { 0 } }
+            let at: u64 = 0
+            while at < out.len() && out[at].ts >= notice.ts { at += 1 }
+            // `at` is within the list: it cannot fail
+            let _ = try {
+                out.insert(at, move notice)?
+                true
+            } catch { std.NotFound { .. } => false }
+        }
+    }
+    out
+}
+
+/// One app's notices, newest first.
+pub struct Stack { app: str, items: Vec<Notice> }
+
+/// `notices` (newest first) by app, the app with the newest one first.
+pub fn stacks(notices: Vec<Notice>) -> Vec<Stack> {
+    let out: Vec<Stack> = []
+    for n in notices {
+        let notice = Notice { key: n.key.clone(), app: n.app.clone(), summary: n.summary.clone(), body: n.body.clone(), ts: n.ts, when: n.when.clone() }
+        let at: u64 = 0
+        while at < out.len() && out[at].app != n.app { at += 1 }
+        if at == out.len() { out.push(Stack { app: n.app.clone(), items: [] }) }
+        out[at].items.push(move notice)
+    }
+    out
+}
+
+/// How long ago a notice came, as the Mac says it: `then` and `now` are seconds after 1970, `clock` the time it came
+/// as this computer writes it and `today` whether that was today.
+pub fn ago(then: i64, now: i64, today: bool, clock: str) -> str {
+    let s = now - then
+    if s < 60 { "now" } else if s < 3600 { "${s / 60}m ago" } else if today { "${s / 3600}h ago" } else { "Yesterday, $clock" }
+}
