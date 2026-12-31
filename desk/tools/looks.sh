@@ -4,14 +4,17 @@
 # saves, a look is broken and mended, the pane of glass is changed under the AI models tab (against stand-in
 # commands), a look of glass panes is changed under an open menu, a look is removed, and all rests afterwards. Then: a look with colours of its own, a shipped look's
 # file taken away, and no look file at all. Beside it, a material's folder of made pictures: shown, changed,
-# broken, mended, removed. What a change means is unit tests (kit/src/shelf_tests, theme_tests, pictured_tests).
+# broken, mended, removed. A window on pictured ground is moved and resized: its frame keeps its own grain. What a
+# change means is unit tests (kit/src/shelf_tests, theme_tests, pictured_tests).
 #   tools/looks.sh [OUT]
 # shellcheck disable=SC2329  # the part is run by name, by window.sh's checks
 set -euo pipefail
 # shellcheck source=window.sh
 source "$(dirname "$0")/window.sh"
 
-entries() { :; }
+entries() {
+  entry test-term Terminal 'foot -o csd.preferred=none -o pad=0x0 -o resize-by-cells=no -W 60x20 sleep 600'
+}
 
 # the middle of the screen: without the clock above and the words below
 shot() { sleep 0.4; grim -g "0,80 1920x820" "$dir/$1.png"; }
@@ -194,9 +197,10 @@ STAND
 # the ground at the left alone, which the material covers too: what is said of a broken one comes in the middle
 side() { sleep 0.4; grim -g "0,80 600x700" "$dir/$1.png"; }
 
-# a material's folder of small pictures, made here: stripes, their normals and their roughness
-material() { # folder
-  python3 -I - "$1" <<'PNG'
+# a material's folder of small pictures, made here: stripes, their normals and their roughness. With a second
+# word the colour is mottled, so that no two places of it look alike
+material() { # folder [mottled]
+  python3 -I - "$@" <<'PNG'
 import struct, sys, zlib
 w, h = 64, 64
 def png(path, pixel):
@@ -207,6 +211,9 @@ def png(path, pixel):
 png(sys.argv[1] + "/planks_diff_1k.png", lambda x, y: (190, 120, 60) if x // 8 % 2 else (90, 50, 20))
 png(sys.argv[1] + "/planks_nor_gl_1k.png", lambda x, y: (200, 128, 220) if x // 8 % 2 else (56, 128, 220))
 png(sys.argv[1] + "/planks_rough_1k.png", lambda x, y: (90, 90, 90))
+if len(sys.argv) > 2:
+    spot = lambda x, y: 40 + ((x // 4) * 97 + (y // 4) * 57 + (x // 4) * (y // 4) * 31) % 13 * 16
+    png(sys.argv[1] + "/planks_diff_1k.png", lambda x, y: (spot(x, y), spot(x, y) * 2 // 3, spot(x, y) // 3))
 PNG
 }
 
@@ -258,6 +265,105 @@ part_pictured() {
   holds "removed" eval 'side gone; cmp -s "$dir/plain.png" "$dir/gone.png"'
   settle
   rests "at rest with a look that named pictures"
+}
+
+# a piece of a picture, at a place on the plane, straight at zoom 1
+piece() { # picture, x y of the plane, size, to
+  local sx sy
+  read -r sx sy <<<"$(at "$2" "$3")"
+  magick "$dir/$1.png" -crop "$4+$sx+$sy" +repage "$dir/$5.png"
+}
+# the two look alike: not to the last shade, as the dither goes by the screen's pixels and what stands near shades
+alike() { # piece, piece
+  [ "$(magick "$dir/$1.png" "$dir/$2.png" -alpha off -compose difference -composite -separate -evaluate-sequence max -threshold 9% -format '%[fx:round(mean*w*h)]' info:)" -le 20 ]
+}
+# how far two pieces show the same pattern, whatever light falls on each: 1 wholly, about 0 not at all
+likeness() { # piece, piece
+  python3 -I -c 'import sys, statistics as s
+a, b = (open(p, "rb").read() for p in sys.argv[1:])
+print(s.correlation(a, b))' <(magick "$dir/$1.png" -colorspace gray -depth 8 gray:-) <(magick "$dir/$2.png" -colorspace gray -depth 8 gray:-)
+}
+# a picture with window number N, as tipped and raised as it is, laid back to where x y w h were seen flat
+laid_back() { # picture, to, N, x y w h
+  local u v from to map=
+  for u in 0 "$6"; do
+    for v in 0 "$7"; do
+      from=$(seen "$3" "$u" "$v")
+      to=$(at $(($4 + u)) $(($5 + v)))
+      map="$map ${from// /,} ${to// /,}"
+    done
+  done
+  magick "$dir/$1.png" -virtual-pixel black -distort Perspective "$map" "$dir/$2.png"
+}
+# the frame's lower and right sides of the window at x y w h, and a piece of bare ground
+frame_of() { # picture x y w h
+  piece "$1" $(($2 + 20)) $(($3 + $5 + 3)) "$(($4 - 40))x7" "$1-under"
+  piece "$1" $(($2 + $4 + 3)) $(($3 + 20)) "7x$(($5 - 40))" "$1-right"
+  magick "$dir/$1.png" -crop 300x200+1550+820 +repage "$dir/$1-ground.png"
+}
+
+part_dragged() {
+  local own=$XDG_CONFIG_HOME/omaplane looks=$dir/looks x y w h nx ny nw sx sy
+  cp -R ../looks "$looks"
+  mkdir -p "$own/looks" "$own/materials/planks"
+  export XDG_STATE_HOME=$dir/state
+  material "$own/materials/planks" mottled
+  printf 'size = 600\n' >"$own/materials/planks.toml"
+  printf 'base = moulded\n[panel]\nmaterial = planks\n[ground]\nmaterial = planks\n' >"$own/looks/wood.toml"
+  printf 'look = Wood\n' >"$own/settings.conf"
+  run --values "$looks" --do 'app.start test-term' --do 'app.move slab.1 250 150'
+  until_ "a terminal" "slab.1 running"
+  point "to 1800 1000"
+  settle
+  x=$(of slab.1 1) y=$(of slab.1 2) w=$(of slab.1 3) h=$(of slab.1 4)
+  # taken by its bar once, so that it is marked before as it is after
+  read -r sx sy <<<"$(at $((x + 100)) $((y - 20)))"
+  click "$sx" "$sy"
+  point "to 1800 1000"
+  settle
+  grim "$dir/before.png"
+  frame_of before "$x" "$y" "$w" "$h"
+
+  # moved by its bar, and seen while still held
+  point "to $sx $sy"
+  point down
+  point "to $((sx - 60)) $((sy + 80))"
+  point "to $((sx - 111)) $((sy + 171))"
+  holds "it moves" eval '[ "$(of slab.1 1)" != "$x" ]'
+  settle
+  grim "$dir/during.png"
+  nx=$(of slab.1 1) ny=$(of slab.1 2)
+  # in the hand it is raised and tipped
+  laid_back during held "$(win_of slab.1)" "$x" "$y" "$w" "$h"
+  point up
+  point "to 1800 1000"
+  settle
+  grim "$dir/after.png"
+  [ "$nx $ny" = "$(of slab.1 1) $(of slab.1 2)" ] || fail "it moved at the release: $(place slab.1)"
+  frame_of held "$x" "$y" "$w" "$h"
+  frame_of after "$nx" "$ny" "$w" "$h"
+  local side like
+  magick "$dir/during.png" -crop 300x200+1550+820 +repage "$dir/during-ground.png"
+  for side in under right; do
+    like=$(likeness "before-$side" "held-$side")
+    say "in the hand the frame's $side side is $like like it was"
+    awk -v a="$like" 'BEGIN { exit !(a > 0.85) }' || fail "during a drag the frame's $side side shows other grain: $like"
+    alike "before-$side" "after-$side" || fail "after a drag the frame's $side side shows other grain"
+  done
+  alike before-ground during-ground || fail "during a drag the ground's grain moved"
+  alike before-ground after-ground || fail "after a drag the ground's grain moved"
+
+  # widened by its left side: the grain stays with the right one, which has not moved
+  read -r sx sy <<<"$(at $((nx - 8)) $((ny + h / 2)))"
+  drag "$sx" "$sy" $((sx - 120)) "$sy"
+  point "to 1800 1000"
+  holds "it widens" eval '[ "$(of slab.1 3)" -gt "$w" ]'
+  settle
+  grim "$dir/widened.png"
+  nw=$(of slab.1 3)
+  [ $(($(of slab.1 1) + nw)) = $((nx + w)) ] || fail "the right side moved: $(place slab.1)"
+  frame_of widened "$(of slab.1 1)" "$ny" "$nw" "$h"
+  alike after-right widened-right || fail "widened by its left side the grain slid"
 }
 
 # a start on the files as they are, with these settings
@@ -318,4 +424,4 @@ files_case() { # the shipped folder's copy, the person's
   settle
 }
 
-checks looks "$@" -- live pictured
+checks looks "$@" -- live pictured dragged

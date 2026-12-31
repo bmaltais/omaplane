@@ -1,5 +1,6 @@
 // The pictures of a material (src/skin.blood reads them, src/gpu_skin.blood holds them; palette.blood: `skin`).
-// A material with pictures repeats them over the plane at its own size, whatever face they lie on. Colour is
+// A material with pictures repeats them at its own size, whatever face they lie on, from a corner of the thing
+// that wears them (mesh.blood: `grain`), so that they go where it goes; the ground's are the plane's. Colour is
 // taken as a share of the picture's mean, so that the material's colour stays the one the look has for it (by
 // day and by night, and what lettering on it is chosen by).
 @group(0) @binding(21) var skin_colour: texture_2d_array<f32>; // linear; a: occlusion
