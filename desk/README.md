@@ -908,7 +908,8 @@ bar is a taskbar over the whole bottom edge ("A bar over the whole width"). It i
 reads the fonts beside its looks for itself, and installs none.
 
 The first four looks of the shelf are on the keys 1 to 4. The first that is offered is the one the desk starts on
-and goes back to. A person's choice (accent, day or night, glass, wallpaper, dock size) wins over the look's.
+and goes back to. A person's choice (accent, glass, wallpaper, dock size) wins over the look's, in the look it was
+made in ("Kept by look"); day or night is the person's and holds in all.
 
 **A theme of your own with its own colours**, in `$XDG_CONFIG_HOME/omaplane` (under `~/.config` if unset):
 
@@ -1029,7 +1030,7 @@ breaks the file: it is said with its line. The keys of the dock and the rest of 
 
 **A person's settings** are lines of `settings.conf`, `dock.NAME = value`, only those they set: `dock.size = 96`,
 `dock.show = At the edge`, `dock.place = left`, `dock.dots = Off`, `dock.grow = On`, `dock.large = 96` (Glass). Without a line the file's `start` (or its
-`place`, `show` ...) counts. They hold in every look with a dock, and stay while the look in use has no such
+`place`, `show` ...) counts. Each is kept for the look it was set in ("Kept by look"), and stays while that look's dock has no such
 setting. `--back dock.size` (or "Put back" in the settings window) takes the line out.
 
 **To change the dock**, write the lines that differ into a file of your own named as the shipped one:
@@ -1295,13 +1296,16 @@ title and `words`: a page found by those alone is one row that goes to it. `Esc`
 typed while the field does not have the keys do nothing: they are not the desk's (`n` does not make it night).
 Pasting into the field is not done yet.
 
-**Putting back.** A setting is *changed* when it is not as it starts: for one a look holds, the look's own value; for
-yours (`app.*`, `dock.*` and the like), the shipped one, which for some is "As the look"; for the accent, the look's
+**Putting back.** Everything here acts on the look in use alone, and on your own settings only where you ask for
+one. A setting is *changed* when it is not as it starts: for one a look holds, the look's own value; for
+a choice (`app.*`, `dock.*` and the like), the shipped one, which for some is "As the look"; for the accent, the look's
 colour; for a bar's, what its file starts at. Right click on a changed row: **Put back to VALUE** (`--do
 "setting.put_back dock.size"`). A page with something changed has **Put this page back** at its end, one step of
 undo for all of it (`--do "settings.put_back desktop"`). The look itself is not put back by a page, nor is starting
 at login: **Reset all settings…**, at the end of "All settings", does both, and asks first (Cancel is chosen).
-`Ctrl+Z` takes each of these back. A look may mark changed rows with a dot (`mark`); Glass does not, as the Mac does
+`Ctrl+Z` takes each of these back.
+**One whole look back:** `--do look.own_values` ("Restore the look" in the search) puts back every choice and changed
+number of the look in use, as one step; `--do "look.own_values Glass"` the choices of another. Your own settings stay. A look may mark changed rows with a dot (`mark`); Glass does not, as the Mac does
 not.
 
 `build/desk --pages` prints what the files come to in the look in use (with `--preset NAME`, in another).
@@ -1452,7 +1456,8 @@ The ground can show a wash of colour or a picture of your own in place of its on
   `../looks/wallpapers/SOURCES.md`.
 - **Choose:** the setting "Wallpaper" (search it): As the look, None, Wash or Picture, taken up at once. For a
   picture of yours, PNG or JPEG, type its path in the search (`~/Pictures/hills.jpg`) and press Enter. By
-  hand: `wallpaper.show = Picture` and `wallpaper.file = PATH` in `settings.conf` while the desk is not running, or
+  hand: `look.Glass.wallpaper.show = Picture` and `look.Glass.wallpaper.file = PATH` in `settings.conf` while the desk is
+  not running, or
   `build/desk --do 'wallpaper.set PATH'`. It fills the screen, centred, never stretched; one that is missing or
   broken is said once and the plain ground is shown.
 - **A look brings one:** under `[day]` and `[night]` apart, `wallpaper = none`, `wash`, a picture, or a wash of its
@@ -1763,10 +1768,27 @@ else under `~/.local/share`). It is written at once, whole or not at all, and on
 are touched: your comments, ids this build does not know and lines it cannot read stay (the last two are said at
 start). It is read when the desk starts, not while it runs (looks and materials are: see "Looks").
 
+**Kept by look.** Every setting is either the look's (how it looks and is laid out) or yours; which, each says
+where it is declared (`Whose` in `src/settings.blood`). What you choose of a look's in one look changes nothing in
+another, and is there again when you come back.
+
+| Kept by look | Yours, the same in every look |
+| --- | --- |
+| accent; wallpaper and its picture; the dock and the top bar; every part of the HUD (when, where, over apps, order); menus (form, disk, colours, words, outer ring); flat desktop, tiling, room for bars, desktop icons, maximise key, double click on a title bar, minimise into the icon and its effect; maximise time and its border; shadows on apps; the keys line; glass of the AI models tab | day or night; reduced motion; drawing (Everyday or Movie); the pointer lies; resting on things; reopen; shells outlive the desk; go where asked; console at start; screens; start at login; film size; clock hours, seconds, week numbers, week's first day; sounds; every app's own settings |
+
+A look's is a line `look.NAME.SETTING = VALUE`, such as `look.Glass.dock.grow = On`. The name may hold spaces and
+dots (the setting is the last two parts); `=` in a name is written `%3D` and `%` `%25`. A look that is gone keeps
+its lines. A copy of a look of yours takes its choices along; deleting one deletes them (`Ctrl+Z` brings them back).
+
+**A file of before** had one line for all looks. At the first start its lines of a look's settings become those of
+the look the file is in (`look = NAME`), and of no other: every other look starts from its own file. What that look
+cannot use (`dock.align` where its dock has no alignment) stays as a comment. The file as it was is kept beside it
+as `settings.conf.before-looks`. A general line written in later is taken the same way.
+
 - Choosing a preset puts away your changes to the look (`Ctrl+Z` brings them back); what you change after it is
   kept as the difference from it; "reset to the preset" drops that again.
-- Day or night, accent, motion, menus, the dock and the like are yours and no part of a look: neither choosing a
-  preset nor resetting to it touches them. **Reset all settings** (search, the settings window's "All settings" page,
+- Day or night, motion and the other settings of yours are no part of a look: neither choosing a preset nor
+  resetting one touches them. Resetting a look (`look.own_values`) puts its choices back ("Kept by look"). **Reset all settings** (search, the settings window's "All settings" page,
   `--do settings.reset`; `Ctrl+Z` takes it back) puts look and everything else as shipped, starting at login with
   them. Windows, saved presets and files of your own stay; the sound's volumes are the computer's and stay too.
 - What the command line asks (`--night`, `--set`, `--change`, `--keys` ...) holds for that run and is not written,
