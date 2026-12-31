@@ -70,13 +70,14 @@ if [ -z "${OMAPLANE_HEADLESS:-}" ]; then
 fi
 
 # inside the hidden session
+sed "s|@LOOKS@|$desk/../looks|g" "$script" >"$dir/$scene.film"
 printf 'XDG_VIDEOS_DIR="%s/videos"\n' "$dir" >>"$XDG_CONFIG_HOME/user-dirs.dirs"
 mkdir -p "$dir/videos"
 cd "$desk"
 status=0
 env HOME="$dir/home" XDG_CACHE_HOME="$dir/cache" XDG_STATE_HOME="$dir/home/.local/state" XDG_DATA_HOME="$dir/home/.local/share" \
   OMAPLANE_MUSICD="$(command -v musicd || echo "$FILM_MUSICD")" OMAPLANE_WEATHER_NOW="$FILM_NOW" \
-  timeout 110 build/desk --stats --movie "$script" --live >"$out/$scene.log" 2>&1 || status=$?
+  timeout 110 build/desk --stats --movie "$dir/$scene.film" --live >"$out/$scene.log" 2>&1 || status=$?
 echo "desk ended with $status"
 film=$(find "$dir/videos" -name '*.mp4' | head -1)
 [ -n "$film" ] || { echo "no film: see $out/$scene.log" >&2; exit 1; }
