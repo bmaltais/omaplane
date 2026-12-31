@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # No look marks another (src/by_look.blood), by pictures in one hidden session: a look reached from another is,
 # pixel for pixel, as started in it; what is chosen in one does not show in another; and a settings file of before
-# is taken over by its look alone, with a copy kept. About a minute.
+# is taken over by its look alone, with a copy kept. About a minute and a half.
 #   tools/isolation.sh [OUT]
 # shellcheck disable=SC2329,SC2016
 set -euo pipefail
