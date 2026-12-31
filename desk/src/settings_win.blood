@@ -21,6 +21,8 @@ struct SettingsWin {
     page: str = ""
     scroll: u64 = 0
     slide: str = ""
+    /// The value under the hand of a slider of Omarchy's, sent when let go.
+    held: Option<f32> = .None
     list: str = ""
     back: str = ""
     ask: bool = false
@@ -33,12 +35,82 @@ struct SettingsWin {
 /// Whether `id` is the settings window.
 fn Plane.is_settings(pl: Plane, id: u32) -> bool { id != 0 && pl.settings_win.id == id && pl.slab_index(id) is .Some(_) }
 
+/// Omarchy's rows there are (omarchy_run.blood), as the window's page shows them. One with no value yet is dim
+/// and only says so.
+fn Page.settings_omarchy(p: Page) -> Vec<desk.settings_page.ShownRow> {
+    let out: Vec<desk.settings_page.ShownRow> = []
+    for k in 0..desk.omarchy.ROWS.len() {
+        let .Some(told) = p.system_told(k) else { continue }
+        let r = desk.omarchy.ROWS[k]
+        let row = desk.settings_page.ShownRow { id: r.id.clone(), label: r.name.clone(), way: .Status, under: told.under.clone(), says: told.says.clone() }
+        if r.kind == .Key {
+            row.way = .Key
+            row.says = r.key.clone()
+            out.push(move row)
+            continue
+        }
+        if r.how == .Updates && told.busy { row.says = "Checking…" }
+        let .Some(value) = told.value else {
+            row.dim = true
+            if row.says.is_empty() { row.says = if told.busy { "…" } else { "—" } }
+            out.push(move row)
+            continue
+        }
+        row.value = value
+        if r.kind == .Switch {
+            row.way = .Switch
+        } else if r.kind == .Number {
+            if p.plane.settings_win.slide == r.id && p.plane.settings_win.held is .Some(h) { row.value = h }
+            row.way = .Slider
+            row.from = desk.omarchy.TEXT_MIN
+            row.to = desk.omarchy.TEXT_MAX
+            row.step = 1.0
+            row.says = "${row.value.to_u32()}"
+        } else if r.kind == .Choice && !told.offered.is_empty() {
+            row.way = .List
+            for word in told.offered { row.choices.push(desk.omarchy.called(word)) }
+            if value >= 0.0 && value.to_u64() < row.choices.len() { row.says = row.choices[value.to_u64()].clone() }
+        }
+        out.push(move row)
+    }
+    out
+}
+
+/// Closed, the window shows none of them.
+fn Page.settings_watch(mut p: Page) {
+    if !p.plane.is_settings(p.plane.settings_win.id) { p.system_hides("settings") }
+}
+
+/// The window's page for the checks (--stats): its name, where its column's pages and its rows' controls are, and
+/// what Omarchy's rows on it show. "" while it is closed.
+fn Page.settings_line(p: Page) -> str {
+    if !p.plane.is_settings(p.plane.settings_win.id) { return "" }
+    let out: str = "${p.plane.settings_win.page} scroll ${p.plane.settings_win.scroll}"
+    let (w, h): (f32, f32) = (p.v.w.to_f32(), p.v.h.to_f32())
+    let shown: Vec<str> = []
+    for i in 0..p.v.parts.len() {
+        let name: str = p.v.parts[i].name.clone()
+        if !name.starts_with("set:") { continue }
+        if name.starts_with("set:label:") {
+            shown.push(name[10..name.len()].clone())
+            continue
+        }
+        if p.v.scene.middle((i + 1).to_u32(), w, h, p.v.camera.at) is .Some(at) { out.push(" [$name ${at.0.to_i32()},${at.1.to_i32()}]") }
+    }
+    for r in p.settings_omarchy() {
+        if shown.contains(r.id) {
+            out.push(" {${r.id} ${r.way.word()} value ${kit.range.number(r.value)} says <${r.says}> under <${r.under}>${if r.dim { " dim" } else { "" }}}")
+        }
+    }
+    out
+}
+
 /// The pages as they are to be shown now.
 fn Page.settings_shown(p: Page) -> (kit.pages.Pages, Vec<desk.settings_page.ShownPage>) {
     // what is wrong in a file is said by `desk --pages`; here it would be said at every step of a slider
     let said: Vec<str> = []
     let pages = desk.settings_page.pages(p.settings, mut said)
-    let shown = desk.settings_page.shown(pages, p.settings, mut said)
+    let shown = desk.settings_page.shown(pages, p.settings, p.settings_omarchy().view_of(), mut said)
     (pages, shown)
 }
 
@@ -92,6 +164,11 @@ fn Page.settings_parts(mut p: Page, at: [f32; 2]) {
     } else {
         column = shown.clone()
     }
+    // Omarchy's rows on the page are read once it is shown (omarchy_run.blood); a search is no page of theirs
+    let at_page: str = if searching { "" } else { page.name.clone() }
+    let ours: Vec<u64> = []
+    for b in page.boxes { for r in b.rows { if desk.omarchy.find(r.id) is .Some(k) { ours.push(k) } } }
+    p.system_shows("settings", at_page, move ours)
     let laid = desk.settings_page.laid_out(z, column, page, (p.look.parts.switch_w, p.look.parts.switch_h))
     let made: Vec<desk.scene.Part> = []
     let flat = z.box_shade > 0.0
@@ -187,8 +264,12 @@ fn Page.settings_parts(mut p: Page, at: [f32; 2]) {
             if r.rect.y > start.y {
                 made.push(piece(desk.scene.SET_HAIR, "set:line:${row.id}", moved(engine.geom.rect(r.rect.x + z.line_inset, r.rect.y, r.rect.w - 2.0 * z.line_inset, 1.0), at, up), face, ""))
             }
-            let label = words("set:label:${row.id}", moved(r.label, at, up), face, row.label, z.size, engine.palette.INK)
+            let label = words("set:label:${row.id}", moved(r.label, at, up), face, row.label, z.size, if row.dim { engine.palette.MUTE } else { engine.palette.INK })
             made.push(move label)
+            if !row.under.is_empty() {
+                let under = engine.geom.rect(r.rect.x + z.line_inset, r.rect.y + r.rect.h - z.row_more - 3.0, r.rect.w - 2.0 * z.line_inset, z.row_more)
+                made.push(words("set:under:${row.id}", moved(under, at, up), face, row.under, z.size_small, engine.palette.MUTE))
+            }
             if z.mark > 0.0 && row.changed {
                 let dot = piece(desk.scene.SET_DOT, "set:mark:${row.id}", moved(engine.geom.rect(r.rect.x + 3.0, r.label.y + (r.label.h - z.mark) * 0.5, z.mark, z.mark), at, up), face, "")
                 dot.colour = engine.palette.ACCENT_TEXT
@@ -219,6 +300,13 @@ fn Page.settings_parts(mut p: Page, at: [f32; 2]) {
                     dot.rank = 0
                     made.push(move dot)
                 }
+            } else if row.way == .Key {
+                let key = piece(desk.scene.SET_KEY, "set:key:${row.id}", control, face, row.says)
+                key.size = z.size
+                key.extra = z.side_pill
+                key.rank = 0
+                key.fixed = 1.0
+                made.push(move key)
             } else if row.way == .Status {
                 let said = words("set:status:${row.id}", control, face, row.says, z.size, engine.palette.MUTE)
                 said.at = [0.0, 2.0]
@@ -327,6 +415,10 @@ fn Page.settings_press(mut p: Page, x: f32, y: f32) needs { host.wire.Wire, host
         p.settings_redraw()
         return
     }
+    if what.starts_with("key:") {
+        p.system_press(what[4..what.len()].clone())
+        return
+    }
     if what == "back" {
         p.do_(desk.act.call("settings.put_back").word("page", p.plane.settings_win.page))
         return
@@ -360,8 +452,27 @@ fn Page.settings_slide(mut p: Page, x: f32, y: f32) needs { host.wire.Wire, host
     let .Some(share) = p.along(at, x, y, 0.0) else { return }
     let .Some(row) = p.settings_row(id) else { return }
     let to = row.from + share * (row.to - row.from)
+    // one of Omarchy's follows the hand on screen, and is sent when let go (`settings_let_go`)
+    if desk.omarchy.find(id) is .Some(_) {
+        let at_step = std.f32.round(to)
+        if p.plane.settings_win.held != .Some(at_step) {
+            p.plane.settings_win.held = .Some(at_step)
+            p.settings_redraw()
+        }
+        return
+    }
     let .Some(i) = p.settings.table.find(id) else { return }
     if p.settings.table.rows[i].snap(to) != row.value { p.do_(desk.act.call("setting.set").word("id", id).num("value", to)) }
+}
+
+/// The held slider is let go of.
+fn Page.settings_let_go(mut p: Page) {
+    let id: str = std.mem.take(mut p.plane.settings_win.slide)
+    let held = std.mem.replace(mut p.plane.settings_win.held, Option<f32>.None)
+    if held is .Some(v) {
+        let _ = p.system_set(id, v)
+        p.settings_redraw()
+    }
 }
 
 /// A right press at `x y` on the window: on a row whose setting is not as it starts, "Put back" is to be offered.

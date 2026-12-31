@@ -1,0 +1,115 @@
+/// A command of the desk's own running beside the loop: what it says comes on a pipe that is never waited on, and it
+/// is ended when it takes too long. The loop waits on `Job.files` and comes round by `Job.due`; `Job.mind` never
+/// waits. The AI models tab (models_run.blood) and Omarchy's settings (omarchy_run.blood) run theirs so.
+namespace desk.app
+
+/// How soon one whose end cannot be waited on is looked at again, ns.
+const JOB_COLLECT_NS: u64 = 50000000
+/// No command says more than this; what comes after is read and dropped.
+const JOB_MOST: u64 = 2000000
+
+struct Job {
+    pid: i32
+    /// Our end of its pipe (-1: closed, or there is none).
+    fd: i32
+    /// Readable once it has ended (-1: not to be had).
+    end: i32
+    since: u64
+    /// When it is ended for taking too long, ns after `since` (0: never).
+    longest: u64
+    heard: Vec<u8> = []
+}
+
+/// How a command ended: `Late` when it was ended for taking too long.
+@derive(Copy, Eq)
+enum JobEnd { Fine, Failed, Late }
+
+/// `code`: what it ended with (-1: a signal ended it).
+struct Ended { end: JobEnd, code: i32, said: str }
+
+/// Starts `program` with `argv` and the environment `env`. `heard`: its output and errors come to us, else they go
+/// nowhere, so that what it leaves running holds nothing of ours. `why`: it could not be, in words.
+fn job_start(program: str, move argv: Vec<str>, move env: Vec<str>, longest: u64, heard: bool) -> Result<Job, str> needs { desk.ffi.Proc, launch.Posix } {
+    let ends: Vec<i32> = [-1i32, -1]
+    if heard {
+        // O_CLOEXEC
+        if desk.ffi.Proc.pipe2(mut ends, 524288) != 0 { return .Err("no pipe for it") }
+        // our end alone does not wait (F_SETFL, O_NONBLOCK)
+        let _ = desk.ffi.Proc.fcntl(ends[0], 4, 2048u64)
+    }
+    let pid: i32 = 0
+    let why: str = ""
+    try {
+        pid = launch.spawn(launch.Run { program: program.clone(), argv: move argv, env: move env, dir: "", output: "", out: ends[1], errs: true })?
+    } catch { launch.NotStarted { why: said } => { why = said.clone() } }
+    if heard {
+        let _ = launch.Posix.close(ends[1])
+        if pid == 0 { let _ = launch.Posix.close(ends[0]) }
+    }
+    if pid == 0 { return .Err(why) }
+    .Ok(Job { pid, fd: ends[0], end: launch.Posix.pidfd(pid, 0u32), since: std.perf.now_ns(), longest })
+}
+
+/// Takes in what is in the pipe now.
+fn Job.hear(mut j: Job) needs { desk.ffi.Proc, launch.Posix } {
+    if j.fd < 0 { return }
+    let chunk: Vec<u8> = Vec.filled(8192, 0u8)
+    for _ in 0..64 {
+        let got = desk.ffi.Proc.read(j.fd, mut chunk, 8192u64)
+        if got < 0 { break }
+        if got == 0 {
+            let _ = launch.Posix.close(j.fd)
+            j.fd = -1
+            break
+        }
+        if j.heard.len() <= JOB_MOST { j.heard.push_bytes(chunk[0..got.to_u64()]) }
+    }
+}
+
+/// Once it has ended, or has been ended for being late: how, with all it said. Never waits. After an answer the job
+/// is over and is to be dropped.
+fn Job.mind(mut j: Job, now: u64) -> Option<Ended> needs { desk.ffi.Proc, launch.Posix } {
+    // the end first, then the pipe: all it wrote before it ended is there. What it left running may hold the pipe
+    // open for ever, so the pipe's end says nothing.
+    let status: i32 = 0
+    // WNOHANG
+    let gone = desk.ffi.Proc.waitpid(j.pid, mut status, 1) != 0
+    let late = !gone && j.longest != 0 && now >= j.since + j.longest
+    if late {
+        let _ = desk.ffi.Proc.kill(-j.pid, 9)
+        let _ = desk.ffi.Proc.waitpid(j.pid, mut status, 0)
+    }
+    j.hear()
+    if !gone && !late { return .None }
+    j.close()
+    let code: i32 = if status & 127 == 0 { (status >> 8) & 255 } else { -1 }
+    let end: JobEnd = if late { .Late } else if status == 0 { .Fine } else { .Failed }
+    .Some(Ended { end, code, said: std.text.from_utf8_lossy(j.heard) })
+}
+
+fn Job.close(mut j: Job) needs { launch.Posix } {
+    if j.fd >= 0 { let _ = launch.Posix.close(j.fd) }
+    if j.end >= 0 { let _ = launch.Posix.close(j.end) }
+    j.fd = -1
+    j.end = -1
+}
+
+/// Ends it with what it started, and collects it.
+fn Job.kill(mut j: Job) needs { desk.ffi.Proc, launch.Posix } {
+    let _ = desk.ffi.Proc.kill(-j.pid, 9)
+    let status: i32 = 0
+    let _ = desk.ffi.Proc.waitpid(j.pid, mut status, 0)
+    j.close()
+}
+
+/// What the loop wakes for.
+fn Job.files(j: Job, mut files: Vec<i32>) {
+    if j.fd >= 0 { files.push(j.fd) }
+    if j.end >= 0 { files.push(j.end) }
+}
+
+/// When the loop has to come round for it though nothing is heard (0: never).
+fn Job.due(j: Job) -> u64 {
+    if j.end < 0 { return std.perf.now_ns() + JOB_COLLECT_NS }
+    if j.longest == 0 { 0 } else { j.since + j.longest }
+}
