@@ -25,6 +25,8 @@ pub enum What {
     Picture
     /// A wallpaper offered by name, by its place in the list.
     Wall(u64)
+    /// What the sum typed comes to.
+    Sum
 }
 
 pub struct Found {
@@ -65,6 +67,7 @@ fn kind_of(what: What) -> u32 {
         .Device(_) => 5u32
         .Picture => 6u32
         .Wall(_) => 7u32
+        .Sum => 8u32
     }
 }
 
@@ -183,3 +186,152 @@ pub fn single_names() -> Set<str> {
     }
     out
 }
+
+/// What the sum typed comes to, as words; none when the letters are no sum. A sum has at least two numbers and
+/// something to do with them: `+ - * / ^`, `x`, `×`, `÷`, `%` (what is left over), and brackets.
+pub fn sum(text: str) -> Option<str> {
+    let plain = text.replace("×", "*").replace("÷", "/").replace("x", "*").replace(" ", "")
+    // a "=" after it, as one writes it
+    let long = if plain.ends_with("=") { plain.len() - 1 } else { plain.len() }
+    let signs: Vec<u32> = []
+    for i in 0..long { signs.push(plain.byte(i).to_u32()) }
+    if signs.len() > SUM_MOST { return .None }
+    let r = Reading { signs }
+    let value = r.terms()?
+    if r.at != r.signs.len() || r.done == 0 || !(value > -SUM_WIDEST && value < SUM_WIDEST) { return .None }
+    .Some(said(value))
+}
+
+/// The signs a sum is made of.
+const STAR: u32 = '*'
+const SLASH: u32 = '/'
+const OVER: u32 = '%'
+const PLUS: u32 = '+'
+const MINUS: u32 = '-'
+const CARET: u32 = '^'
+const EQUALS: u32 = '='
+const OPENED: u32 = '('
+const CLOSED: u32 = ')'
+const POINT: u32 = '.'
+const COMMA: u32 = ','
+const ZERO: u32 = '0'
+const NINE: u32 = '9'
+
+/// The most letters a sum has, and the largest result said in full.
+const SUM_MOST: u64 = 64
+const SUM_WIDEST: f64 = 1000000000000.0
+
+/// A sum being read: its letters without the spaces, how far it is read, and how much has been done.
+struct Reading { signs: Vec<u32>, at: u64 = 0, done: u64 = 0, deep: u64 = 0 }
+
+fn Reading.peek(r: Reading) -> u32 { if r.at < r.signs.len() { r.signs[r.at] } else { 0u32 } }
+
+fn Reading.terms(mut r: Reading) -> Option<f64> {
+    let v = r.factors()?
+    while r.peek() == PLUS || r.peek() == MINUS {
+        let add = r.peek() == PLUS
+        r.at += 1
+        let w = r.factors()?
+        v = if add { v + w } else { v - w }
+        r.done += 1
+    }
+    .Some(v)
+}
+
+fn Reading.factors(mut r: Reading) -> Option<f64> {
+    let v = r.powers()?
+    while r.peek() == STAR || r.peek() == SLASH || r.peek() == OVER {
+        let what = r.peek()
+        r.at += 1
+        let w = r.powers()?
+        if what != STAR && w == 0.0 { return .None }
+        v = if what == STAR { v * w } else if what == SLASH { v / w } else { v - w * (v / w).trunc() }
+        r.done += 1
+    }
+    .Some(v)
+}
+
+/// `^` with a whole number over it.
+fn Reading.powers(mut r: Reading) -> Option<f64> {
+    let v = r.one()?
+    if r.peek() != CARET { return .Some(v) }
+    r.at += 1
+    let n = r.one()?
+    if n != n.trunc() || n < -64.0 || n > 64.0 { return .None }
+    let out: f64 = 1.0
+    let times: f64 = if n < 0.0 { -n } else { n }
+    let i: f64 = 0.0
+    while i < times {
+        out *= v
+        i += 1.0
+    }
+    if n < 0.0 && out == 0.0 { return .None }
+    r.done += 1
+    .Some(if n < 0.0 { 1.0 / out } else { out })
+}
+
+/// A number, one with a sign before it, or a sum in brackets.
+fn Reading.one(mut r: Reading) -> Option<f64> {
+    r.deep += 1
+    if r.deep > SUM_MOST { return .None }
+    let c = r.peek()
+    if c == MINUS || c == PLUS {
+        r.at += 1
+        // a power goes before the sign: -2^2 is -4
+        let v = r.powers()?
+        return .Some(if c == MINUS { -v } else { v })
+    }
+    if c == OPENED {
+        r.at += 1
+        let v = r.terms()?
+        if r.peek() != CLOSED { return .None }
+        r.at += 1
+        return .Some(v)
+    }
+    let v: f64 = 0.0
+    let digits: u64 = 0
+    let scale: f64 = 0.0
+    while true {
+        let d = r.peek()
+        if d >= ZERO && d <= NINE {
+            v = v * 10.0 + (d - ZERO).to_f64()
+            scale *= 10.0
+            digits += 1
+        } else if (d == POINT || d == COMMA) && scale == 0.0 {
+            scale = 1.0
+        } else {
+            break
+        }
+        r.at += 1
+    }
+    if digits == 0 { return .None }
+    .Some(if scale > 0.0 { v / scale } else { v })
+}
+
+/// A number as one writes it: whole ones without a point, the rest with up to eight places and no noughts at
+/// the end.
+fn said(v: f64) -> str {
+    let below = v < 0.0
+    let size: f64 = if below { -v } else { v }
+    let whole: f64 = size.trunc()
+    let part: f64 = ((size - whole) * PLACES + 0.5).trunc()
+    if part >= PLACES {
+        whole += 1.0
+        part = 0.0
+    }
+    let out: str = if below && (whole > 0.0 || part > 0.0) { "-" } else { "" }
+    out.push("${whole.to_u64()}")
+    if part > 0.0 {
+        let n = part.to_u64()
+        let tail: str = ""
+        let at: u64 = 10000000
+        while at > 0 && n % (at * 10) != 0 {
+            tail.push("${(n / at) % 10}")
+            at /= 10
+        }
+        out.push(".$tail")
+    }
+    out
+}
+
+const PLACES: f64 = 100000000.0

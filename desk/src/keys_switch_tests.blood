@@ -1,0 +1,135 @@
+/// *Super keys in omaplane*: what it writes into Omarchy's bindings, and that install.sh writes and takes out the
+/// same. Every file here is in a folder made for the test.
+namespace desk.app
+
+/// A folder with an omaplane installed in it, as in a home folder; its keys' file.
+fn made_home() -> (str, str) needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let root: str = std.r#test.TempDir.with_prefix("desk-keys")?.keep()
+    let keys = "$root/.local/share/omaplane-app/hypr/omaplane.lua"
+    std.sys.Fs.make_dir_all("$root/.local/share/omaplane-app/hypr")?
+    std.sys.Fs.write(keys, std.bytes.of_str("-- keys\n"))?
+    (root, keys)
+}
+
+fn bindings_of(root: str, name: str, text: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("$root/$name/hypr")?
+    let file = "$root/$name/hypr/bindings.lua"
+    std.sys.Fs.write(file, std.bytes.of_str(text))?
+    file
+}
+
+fn bytes_at(file: str) -> str needs { std.sys.Fs } {
+    std.sys.Fs.read_text(file) catch { std.sys.IoError { .. } | std.Malformed { .. } => { "<none>" } }
+}
+
+fn mode_of(file: str) -> u16 needs { std.sys.Fs } {
+    let st = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(file)) catch { std.sys.IoError { .. } => { return 0u16 } }
+    st.mode & 4095u16
+}
+
+/// `install.sh WHAT` with `root` as the home folder and `root/name` as the configuration's; whether it ended well.
+fn install_sh(root: str, name: str, what: str) -> bool needs { std.sys.Fs, desk.ffi.Proc, launch.Posix } {
+    let script: str = std.sys.Fs.resolve("../install.sh") catch { std.sys.IoError { .. } => { return false } }
+    let env: Vec<str> = ["HOME=$root", "XDG_CONFIG_HOME=$root/$name", "PATH=/usr/bin:/bin"]
+    let run = launch.Run { program: "bash", argv: ["bash", script.clone(), what.clone()], env, dir: "", output: "$root/said" }
+    let pid = launch.spawn(run) catch { launch.NotStarted { .. } => { return false } }
+    let status: i32 = 0
+    for _ in 0..2000u32 {
+        // WNOHANG (1)
+        if desk.ffi.Proc.waitpid(pid, mut status, 1) == pid { return status == 0 }
+        let _ = desk.ffi.Proc.usleep(5000u32)
+    }
+    let _ = desk.ffi.Proc.kill(-pid, 9)
+    false
+}
+
+test "the switch writes what install.sh writes, and each takes out the other's line" {
+    provide { std.sys.Host, std.os.Libc, desk.ffi.Proc, launch.Posix } {
+        let (root, keys) = made_home()?
+        assert keys_file(.Some("$root/.local/share"), "$root/nowhere") == .Some(keys.clone())
+        let texts = ["", "a = 1\n", "a = 1", "omaplane_elsewhere = {}\n\n-- omaplane: start\n-- omaplane: end\no.bind(x)\n\n"]
+        for text in texts {
+            let theirs = bindings_of(root, "script", text)?
+            let ours = bindings_of(root, "switch", text)?
+            // on, and on again
+            for _ in 0..2u32 {
+                assert install_sh(root, "script", "keys")
+                assert keys_set(ours, true, .Some(keys.clone())) == ""
+                assert bytes_at(ours) == bytes_at(theirs)
+                assert keys_on(ours) && keys_on(theirs)
+                assert bytes_at(ours).contains("\npcall(dofile, \"$keys\")\n") || text.is_empty()
+            }
+            // each takes out what the other wrote
+            assert install_sh(root, "switch", "no-keys")
+            assert keys_set(theirs, false, .None) == ""
+            assert bytes_at(ours) == bytes_at(theirs) && !keys_on(ours)
+            assert bytes_at(ours) == (if text == "a = 1" { "a = 1\n" } else { text.clone() })
+        }
+    }
+}
+
+test "the switch follows the file, whoever changed it" {
+    provide { std.sys.Host, std.os.Libc, desk.ffi.Proc } {
+        let (root, keys) = made_home()?
+        let file = bindings_of(root, "c", "a = 1\n")?
+        assert !keys_on(file)
+        // by hand, as the README has it: taken at its word
+        let _ = bindings_of(root, "c", "pcall(dofile, os.getenv(\"HOME\") .. \"/.local/share/omaplane-app/hypr/omaplane.lua\")\n")?
+        assert keys_on(file)
+        let _ = bindings_of(root, "c", "-- pcall(dofile, \"$keys\")\n")?
+        assert !keys_on(file)
+        // a line whose file is gone hands nothing over: off, and on puts the right one in its place
+        let _ = bindings_of(root, "c", "a = 1\npcall(dofile, \"$root/gone/hypr/omaplane.lua\")\nb = 2\n")?
+        assert !keys_on(file)
+        assert keys_set(file, true, .Some(keys.clone())) == ""
+        assert bytes_at(file) == "a = 1\npcall(dofile, \"$keys\")\nb = 2\n" && keys_on(file)
+    }
+}
+
+test "without bindings, a keys' file, or a path Lua can hold, nothing is written and it says why" {
+    provide { std.sys.Host, std.os.Libc, desk.ffi.Proc } {
+        let (root, keys) = made_home()?
+        let none = "$root/c/hypr/bindings.lua"
+        assert keys_set(none, true, .Some(keys.clone())) == "there is no $none"
+        assert keys_set(none, false, .None) == ""
+        assert !std.sys.Fs.exists(none)? && !keys_on(none)
+        let file = bindings_of(root, "c", "a = 1\n")?
+        assert !keys_set(file, true, .None).is_empty()
+        assert !keys_set(file, true, .Some("/a\"b/hypr/omaplane.lua")).is_empty()
+        assert bytes_at(file) == "a = 1\n" && !std.sys.Fs.exists("$file$BEFORE")?
+    }
+}
+
+test "the line there twice: nothing is written, and the doctor is named" {
+    provide { std.sys.Host, std.os.Libc, desk.ffi.Proc } {
+        let (root, keys) = made_home()?
+        let line = keys_line(keys)
+        let file = bindings_of(root, "c", "$line\n$line\n")?
+        for on in [true, false] {
+            assert keys_set(file, on, .Some(keys.clone())).contains("doctor")
+            assert bytes_at(file) == "$line\n$line\n"
+        }
+        assert keys_on(file) && !std.sys.Fs.exists("$file$BEFORE")?
+    }
+}
+
+test "a symlink is followed, the mode kept, and what was there is kept beside it" {
+    provide { std.sys.Host, std.os.Libc, desk.ffi.Proc } {
+        let (root, keys) = made_home()?
+        let real = bindings_of(root, "dots", "a = 1\n")?
+        assert desk.ffi.Proc.chmod(c_string(real), 384u32) == 0
+        std.sys.Fs.make_dir_all("$root/c/hypr")?
+        let link = "$root/c/hypr/bindings.lua"
+        std.sys.Fs.symlink(real, link)?
+        assert keys_set(link, true, .Some(keys.clone())) == ""
+        assert std.sys.Fs.read_link(link)? == real
+        assert bytes_at(real) == "a = 1\n${keys_line(keys)}\n" && mode_of(real) == 384u16
+        assert bytes_at("$link$BEFORE") == "a = 1\n" && mode_of("$link$BEFORE") == 384u16
+        assert keys_set(link, false, .None) == ""
+        assert bytes_at(real) == "a = 1\n" && mode_of(real) == 384u16
+        assert bytes_at("$link$BEFORE") == "a = 1\n${keys_line(keys)}\n"
+        // nothing else is left in either folder
+        assert std.sys.Fs.list("$root/dots/hypr")?.len() == 1
+        assert std.sys.Fs.list("$root/c/hypr")?.len() == 2
+    }
+}

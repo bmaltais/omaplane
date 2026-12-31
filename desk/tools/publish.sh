@@ -7,9 +7,10 @@ cd "$(dirname "$0")/.."
 to=${OMAPLANE_LATEST:-$HOME/.local/share/omaplane-latest}
 [ -z "$(git status --porcelain -- .. )" ] || { echo "publish: there are uncommitted changes"; exit 1; }
 tools/build.sh
-mkdir -p "$to/blood" "$to/looks"
+mkdir -p "$to/blood" "$to/looks" "$to/hypr"
 rsync -a tools/laptop/ "$to/"
 rsync -a --delete ../looks/sets ../looks/materials ../looks/colours ../looks/bars ../looks/settings ../looks/wallpapers ../looks/icons ../looks/fonts ../looks/wash*.toml "$to/looks/"
+rsync -a --delete hypr/ "$to/hypr/"
 rsync -a build/desk "$to/blood/omaplane"
 echo "$(hostname):$to" >"$to/from"
 # last: it is what the others compare
