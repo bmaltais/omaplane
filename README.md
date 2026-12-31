@@ -301,8 +301,8 @@ command lines) and which you start often. They are in the folders [named above](
 | [by hand](#install-by-hand) | one release, which you can look into first |
 | [build it](#build-it) from source you have read | the source, and the [Blood compiler](https://github.com/anomalyco/blood), which is fetched ready-made |
 
-**Found a security problem?** Please open an [issue](https://github.com/bmaltais/omaplane/issues) that says only that you
-found one, without the details, and we will agree on a private way to share them.
+**Found a security problem?** Please [report it privately](https://github.com/bmaltais/omaplane/security/advisories/new)
+rather than in a public issue. Only the maintainer sees it, and you need nothing but a GitHub account.
 
 ## Build it
 

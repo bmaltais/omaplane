@@ -19,6 +19,8 @@ enum ClipBy { Outside, Apps, Desk }
 /// The clipboard as the fields see it: who holds it, in what types, and the text when the desk does; and the one
 /// paste waited for.
 struct FieldClip {
+    /// What is waited for is the agents pane\'s (agents_run.blood).
+    agents: bool = false
     by: ClipBy = .Outside
     types: Vec<str> = []
     text: str = ""
@@ -155,6 +157,11 @@ fn Page.field_paste(mut p: Page, win: u64, search: bool) needs { outside.Win, ho
         p.paste_put(text)
         return
     }
+    p.field_paste_from(win, search)
+}
+
+/// Has the clipboard's holder write what it has into a pipe of ours.
+fn Page.field_paste_from(mut p: Page, win: u64, search: bool) needs { outside.Win, host.wire.Wire, host.wire.Server, desk.ffi.Proc, launch.Posix } {
     let .Some(kind) = desk.scene.paste_type(p.clip.types.view_of(), search && p.v.front.naming == 0) else { return }
     if p.clip.by == .Apps && p.plane.apps.is_none() { return }
     let ends: Vec<i32> = [-1i32, -1]
@@ -172,6 +179,20 @@ fn Page.field_paste(mut p: Page, win: u64, search: bool) needs { outside.Win, ho
         apps.clip(.Take { board: 0, kind, fd: ends[1] })
         apps.flush()
     }
+}
+
+/// A paste into the agents pane's field: the same way, to it.
+fn Page.agents_paste(mut p: Page, win: u64) needs { outside.Win, host.wire.Wire, host.wire.Server, desk.ffi.Proc, launch.Posix } {
+    p.paste_drop()
+    p.clip_out(win)
+    // of the desk's own copy it is had at once, else when it has come
+    p.clip.agents = true
+    if p.clip.by == .Desk {
+        p.agents_pasted(p.clip.text)
+        p.clip.agents = false
+        return
+    }
+    p.field_paste_from(win, false)
 }
 
 /// Reads what has come of a paste, without waiting. It ends with its first line, with its holder, with as much as
@@ -214,7 +235,10 @@ fn Page.paste_read(mut p: Page) needs { desk.ffi.Proc, launch.Posix } {
 fn Page.paste_drop(mut p: Page) needs { launch.Posix } {
     if p.clip.fd >= 0 { let _ = launch.Posix.close(p.clip.fd) }
     p.clip.fd = -1
+    // a key may have been pasted: its bytes are written over before they are let go
+    for i in 0..p.clip.heard.len() { p.clip.heard[i] = 0u8 }
     p.clip.heard = []
+    p.clip.agents = false
     p.clip.uris = false
     p.clip.whole = false
 }
@@ -222,6 +246,10 @@ fn Page.paste_drop(mut p: Page) needs { launch.Posix } {
 /// What was pasted, into the field that asked, if it still has the keys.
 fn Page.paste_put(mut p: Page, text: str) {
     let .Some(line) = desk.scene.first_line(text, p.clip.uris) else { return }
+    if p.clip.agents {
+        p.agents_pasted(line)
+        return
+    }
     let .Some(search) = p.field_with_keys() else { return }
     if search && p.v.front.query.waiting == p.clip.ticket {
         p.v.front.query.waiting = 0
