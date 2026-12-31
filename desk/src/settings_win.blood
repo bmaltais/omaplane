@@ -1,6 +1,7 @@
 /// The settings window: a slab of the desk's own, with no app and no window behind it (`Phase.Own`), showing the
 /// pages of the look's file (settings_page.blood) as parts on its top. It is moved, stacked, closed and gone to
-/// as any window; what it sets goes through the actions, so undo, saving and the look are as from anywhere else.
+/// as any window; what it sets or puts back goes through the actions, so undo, saving and the look are as from
+/// anywhere else. Its search field takes the keys the window has; no other letter does anything there.
 namespace desk.app
 
 pub const SETTINGS_APP: str = "omaplane.settings"
@@ -12,13 +13,19 @@ const FLAT_BED: f32 = 0.4
 const SOLID_BED: f32 = 1.5
 
 /// What the window shows, one for all views. `slide`: the setting whose slider is held. `list`: the row whose
-/// menu is to be opened, at the pointer, once the press is over (the menu needs the lettering).
+/// menu is to be opened, at the pointer, once the press is over (the menu needs the lettering); `back`: the row
+/// whose "Put back" menu is; `ask`: whether everything is to be asked about. `query`: what is typed in the search
+/// field, which takes the keys while `typing`.
 struct SettingsWin {
     id: u32 = 0
     page: str = ""
     scroll: u64 = 0
     slide: str = ""
     list: str = ""
+    back: str = ""
+    ask: bool = false
+    query: desk.scene.Editor = desk.scene.Editor { text: "", caret: 0, anchor: 0 }
+    typing: bool = false
     /// What its controls stand out of its top by, in the look in use.
     rise: f32 = 0.0
 }
@@ -45,10 +52,10 @@ fn Page.open_settings(mut p: Page, page: str) -> desk.act.Answer needs { std.sys
     let (pages, shown) = p.settings_shown()
     if !page.is_empty() {
         if !shown.any({ s => s.name == page }) { return desk.act.no("there is no settings page called '$page'") }
-        p.plane.settings_win.page = page.clone()
-        p.plane.settings_win.scroll = 0
+        p.settings_goto(page)
     }
     if !p.plane.is_settings(p.plane.settings_win.id) {
+        if page.is_empty() { p.settings_goto(p.plane.settings_win.page.clone()) }
         let k = p.plane.add_slab(0u32, pages.sizes.wide.to_i64(), pages.sizes.tall.to_i64(), p.middle(), p.aspect())
         p.plane.slabs[k].phase = .Own
         p.plane.slabs[k].app_id = SETTINGS_APP
@@ -60,7 +67,7 @@ fn Page.open_settings(mut p: Page, page: str) -> desk.act.Answer needs { std.sys
         p.plane.stud_bars(desk.scene.key_rise(p.look), p.look.chrome)
         p.slabs_moved()
     }
-    p.v.parts_old = true
+    p.settings_redraw()
     let _ = p.go_to(p.plane.settings_win.id)
     p.answer(p.plane.settings_win.id)
 }
@@ -73,7 +80,19 @@ fn Page.settings_parts(mut p: Page, at: [f32; 2]) {
     let z = pages.sizes
     let n = page_at(shown, p.plane.settings_win.page)
     p.plane.settings_win.page = shown[n].name.clone()
-    let laid = desk.settings_page.layout(z, shown, n, (p.look.parts.switch_w, p.look.parts.switch_h))
+    let query: str = p.plane.settings_win.query.text.clone()
+    let searching = !launch.query_words(query).is_empty()
+    // while something is typed the column has the pages with a hit and the page what was found
+    let column: Vec<desk.settings_page.ShownPage> = []
+    let page = shown[n].clone()
+    if searching {
+        let found = desk.settings_page.found(shown, p.settings.table, query)
+        column = found.0.clone()
+        page = found.1.clone()
+    } else {
+        column = shown.clone()
+    }
+    let laid = desk.settings_page.laid_out(z, column, page, (p.look.parts.switch_w, p.look.parts.switch_h))
     let made: Vec<desk.scene.Part> = []
     let flat = z.box_shade > 0.0
     let thick = groove_depth(p.look) + if flat { FLAT_BED } else { SOLID_BED }
@@ -87,28 +106,39 @@ fn Page.settings_parts(mut p: Page, at: [f32; 2]) {
     if laid.side.w > 0.0 {
         beds += 1
         made.push(bed("set:side", moved(laid.side, at, 0.0), top, thick, edge, z.side_radius))
+        let field = piece(desk.scene.SET_SEARCH, "set:search", moved(laid.search, at, 0.0), top + beds, query)
+        field.other = "Search"
+        field.size = z.size
+        field.extra = z.search_radius
+        field.rank = 0
+        let caret = p.plane.settings_win.query.caret
+        let anchor = p.plane.settings_win.query.anchor
+        field.at = [caret.to_f32(), anchor.to_f32()]
+        field.fixed = if p.plane.settings_win.typing { 1.0 } else { 0.0 }
+        made.push(move field)
         for i in 0..laid.items.len() {
             let item = laid.items[i]
-            let page = shown[i].clone()
-            let part = piece(desk.scene.SET_PAGE, "set:page:${page.name}", moved(item.rect, at, 0.0), top + beds, page.title)
+            let entry = column[i].clone()
+            let part = piece(desk.scene.SET_PAGE, "set:page:${entry.name}", moved(item.rect, at, 0.0), top + beds, entry.title)
             part.at = [at[0] + item.words.x, 0.0]
             part.bar = moved(item.sign, at, 0.0)
             part.extra = z.side_pill
             part.size = z.size
-            part.fixed = if i == n { 1.0 } else { 0.0 }
+            part.fixed = if !searching && i == n { 1.0 } else { 0.0 }
             part.rank = 0
-            if pages.sign(page.sign) is .Some(sign) { part.sign = strokes_of(sign) }
+            if pages.sign(entry.sign) is .Some(sign) { part.sign = strokes_of(sign) }
             made.push(move part)
         }
     }
 
     // the page, scrolled by whole rows
-    let title = words("set:title", moved(laid.title, at, 0.0), top, shown[n].title, z.size_title, engine.palette.INK)
+    let title = words("set:title", moved(laid.title, at, 0.0), top, page.title, z.size_title, engine.palette.INK)
     title.weight = 700
     made.push(move title)
     let from = laid.title.y + laid.title.h
     let rows: Vec<engine.geom.Rect> = []
     for b in laid.boxes { for r in b.rows { rows.push(r.rect) } }
+    for key in laid.keys { rows.push(key) }
     // no further than shows the last row
     let most: u64 = 0
     while !rows.is_empty() && most + 1 < rows.len() && rows[rows.len() - 1].y + rows[rows.len() - 1].h - (rows[most].y - rows[0].y) > z.tall { most += 1 }
@@ -119,10 +149,16 @@ fn Page.settings_parts(mut p: Page, at: [f32; 2]) {
     let view: (f32, f32) = (from + up, z.tall + up)
     for k in 0..laid.boxes.len() {
         let b = laid.boxes[k].clone()
-        let box_of = shown[n].boxes[k].clone()
+        let box_of = page.boxes[k].clone()
         if b.header.h > 0.0 && wholly_in(b.header, view) {
             let head = words("set:head:$k", moved(engine.geom.rect(b.header.x + z.line_inset, b.header.y + b.header.h - z.row_more - 4.0, b.header.w - 2.0 * z.line_inset, z.row_more), at, up), top, box_of.title, z.size, engine.palette.INK)
             head.weight = 700
+            // of what was found, the page's name goes to the page
+            if !box_of.page.is_empty() {
+                head.name = "set:link:page.${box_of.page}"
+                head.colour = engine.palette.ACCENT_TEXT
+                head.rank = 0
+            }
             made.push(move head)
         }
         let first: Option<engine.geom.Rect> = .None
@@ -140,6 +176,14 @@ fn Page.settings_parts(mut p: Page, at: [f32; 2]) {
             let r = b.rows[i].clone()
             if !wholly_in(r.rect, view) { continue }
             let row = box_of.rows[i].clone()
+            // under the controls in pointing: a right click anywhere on a changed row puts it back, and a click anywhere
+            // on a link's row goes where it says
+            if row.changed || row.way == .Link {
+                let name: str = if row.way == .Link { "set:link:${row.id}" } else { "set:row:${row.id}" }
+                let all = piece(desk.scene.SET_HIT, name, moved(r.rect, at, up), face, "")
+                all.rank = 1
+                made.push(move all)
+            }
             if r.rect.y > start.y {
                 made.push(piece(desk.scene.SET_HAIR, "set:line:${row.id}", moved(engine.geom.rect(r.rect.x + z.line_inset, r.rect.y, r.rect.w - 2.0 * z.line_inset, 1.0), at, up), face, ""))
             }
@@ -188,6 +232,15 @@ fn Page.settings_parts(mut p: Page, at: [f32; 2]) {
             }
         }
         if b.note.h > 0.0 && wholly_in(b.note, view) { made.push(words("set:note:$k", moved(b.note, at, up), top, box_of.note, z.size_small, engine.palette.MUTE)) }
+    }
+    for i in 0..laid.keys.len() {
+        if !wholly_in(laid.keys[i], view) { continue }
+        let name: str = if page.keys[i] == desk.settings_page.RESET { "set:reset" } else { "set:back" }
+        let key = piece(desk.scene.SET_KEY, name, moved(laid.keys[i], at, up), top, page.keys[i])
+        key.size = z.size
+        key.extra = z.side_pill
+        key.rank = 0
+        made.push(move key)
     }
     let id = p.plane.settings_win.id
     for part in mut made {
@@ -250,15 +303,37 @@ fn Page.settings_row(p: Page, id: str) -> Option<desk.settings_page.ShownRow> {
 fn Page.settings_press(mut p: Page, x: f32, y: f32) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
     let hit = p.hit(x, y)
     let name: str = p.name_of(hit)
+    // a press anywhere but on the field ends the typing; what was found stays
+    if p.plane.settings_win.typing && name != "set:search" {
+        p.plane.settings_win.typing = false
+        p.settings_redraw()
+    }
     if !name.starts_with("set:") { return }
     let what: str = name[4..name.len()].clone()
     for prefix in ["page:", "link:page."] {
         if what.starts_with(prefix) {
-            p.plane.settings_win.page = what[prefix.len()..what.len()].clone()
-            p.plane.settings_win.scroll = 0
-            p.v.parts_old = true
+            p.settings_goto(what[prefix.len()..what.len()].clone())
             return
         }
+    }
+    if what == "search" {
+        // its right end, as wide as it is high, holds the key that empties it
+        let field = p.v.parts[hit.to_u64() - 1].r
+        let share = p.along(hit, x, y, 0.0) ?? 0.0
+        if !p.plane.settings_win.query.text.is_empty() && share * field.w > field.w - field.h {
+            p.settings_find("")
+        }
+        p.plane.settings_win.typing = true
+        p.settings_redraw()
+        return
+    }
+    if what == "back" {
+        p.do_(desk.act.call("settings.put_back").word("page", p.plane.settings_win.page))
+        return
+    }
+    if what == "reset" {
+        p.plane.settings_win.ask = true
+        return
     }
     let kind = p.v.parts[hit.to_u64() - 1].kind
     if kind == desk.scene.SWITCH {
@@ -289,6 +364,37 @@ fn Page.settings_slide(mut p: Page, x: f32, y: f32) needs { host.wire.Wire, host
     if p.settings.table.rows[i].snap(to) != row.value { p.do_(desk.act.call("setting.set").word("id", id).num("value", to)) }
 }
 
+/// A right press at `x y` on the window: on a row whose setting is not as it starts, "Put back" is to be offered.
+fn Page.settings_right(mut p: Page, x: f32, y: f32) {
+    let name: str = p.name_of(p.hit(x, y))
+    if !name.starts_with("set:") { return }
+    // `ID`, `ID=choice`, `piece:ID` or `end:ID:n`
+    let parts = std.text.split(name[4..name.len()].clone(), ":")
+    let id: str = std.text.split(parts[if parts.len() > 1 { 1u64 } else { 0u64 }].clone(), "=")[0].clone()
+    if p.settings_row(id) is .Some(row) && row.changed { p.plane.settings_win.back = id }
+}
+
+/// What a press on the window opens, once it is over: the menu of a list, a row's "Put back", or the question
+/// before every setting is reset. Each takes the button's release: held on, the press would swallow the next one.
+fn Page.settings_opened(mut p: Page) needs { host.wire.Wire, host.wire.Server, engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+    if p.plane.settings_win.ask {
+        p.plane.settings_win.ask = false
+        p.v.hands.hold = .Nothing
+        p.ask_reset(p.plane.settings_win.id)
+        return
+    }
+    let back: str = std.mem.take(mut p.plane.settings_win.back)
+    if !back.is_empty() {
+        if p.settings_row(back) is .Some(row) {
+            let put = desk.scene.row(0, "Put back to ${row.back}", desk.act.call("setting.put_back").word("id", back))
+            p.menu_show("settings", row.label, [move put], p.v.at[0], p.v.at[1])
+            p.v.hands.hold = .Nothing
+        }
+        return
+    }
+    p.settings_list()
+}
+
 /// The menu of the list that was pressed, its current value ticked.
 fn Page.settings_list(mut p: Page) needs { host.wire.Wire, host.wire.Server, engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
     let id: str = std.mem.take(mut p.plane.settings_win.list)
@@ -302,8 +408,95 @@ fn Page.settings_list(mut p: Page) needs { host.wire.Wire, host.wire.Server, eng
         rows.push(move r)
     }
     p.menu_show("settings", row.label, move rows, p.v.at[0], p.v.at[1])
-    // the menu takes the button's release, so the press is over here: held on, it would swallow the next one
     p.v.hands.hold = .Nothing
+}
+
+/// Puts back the setting `id`, or with none every setting of the settings page `page` that is not as it starts, as
+/// one step.
+fn Page.settings_put_back(mut p: Page, id: str, page: str) -> desk.act.Answer needs { std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    let ids: Vec<str> = []
+    if id.is_empty() {
+        let (_, shown) = p.settings_shown()
+        let known = false
+        for one in shown {
+            if one.name != page { continue }
+            known = true
+            ids = desk.settings_page.changed_in(one)
+        }
+        if !known { return desk.act.no("there is no settings page called '$page'") }
+    } else {
+        ids.push(id.clone())
+    }
+    let all: Vec<u64> = []
+    for one in ids {
+        let .Some(i) = p.settings.table.find(one) else { return desk.act.no("there is no setting called '$one'") }
+        all.push(i)
+    }
+    p.settings.note = ""
+    if !p.settings.put_back_all(all.view_of()) { return if p.settings.note.is_empty() { desk.act.done() } else { desk.act.no(p.settings.note) } }
+    p.follow()
+    undoable()
+}
+
+/// What the window shows is new: its parts are laid out again and painted. Old parts alone mark no view.
+fn Page.settings_redraw(mut p: Page) {
+    p.v.parts_old = true
+    p.v.solid_old = true
+    p.v.ink_old = true
+}
+
+/// The window shows the page `page`, and searches for nothing.
+fn Page.settings_goto(mut p: Page, page: str) {
+    p.plane.settings_win.page = page.clone()
+    p.plane.settings_win.typing = false
+    p.settings_find("")
+}
+
+/// The search field holds `text`, and the page is shown from its top.
+fn Page.settings_find(mut p: Page, text: str) {
+    p.plane.settings_win.query = desk.scene.Editor { text: text.clone(), caret: text.len(), anchor: text.len() }
+    p.plane.settings_win.scroll = 0
+    p.settings_redraw()
+}
+
+/// The keys go to `to` (0: the desk): a field of the window's that was typed in no longer is.
+fn Page.settings_keys_to(mut p: Page, to: u32) {
+    if p.plane.settings_win.typing && to != p.plane.settings_win.id {
+        p.plane.settings_win.typing = false
+        p.settings_redraw()
+    }
+}
+
+/// A key while the window has the keys: Ctrl+F and what the search field takes of it. False: not the field's, and
+/// the desk's own window has it (`Page.app_key`: Ctrl+Z, Ctrl+W; letters do nothing there).
+fn Page.settings_key(mut p: Page, key: u32, mods: u32, character: u32) -> bool {
+    let id = p.plane.settings_win.id
+    if p.keys_app() != id || !p.plane.is_settings(id) || p.v.hands.hold is .Move || mods & (outside.SUPER | outside.ALT) != 0 { return false }
+    let ctrl = mods & outside.CTRL != 0
+    let escape = key == outside.XK_ESCAPE && !ctrl
+    if ctrl && (key == 102 || key == 70) {
+        p.plane.settings_win.typing = true
+        p.plane.settings_win.query.select_all()
+    } else if escape && !p.plane.settings_win.query.text.is_empty() {
+        p.settings_find("")
+    } else if !p.plane.settings_win.typing {
+        return false
+    } else if escape {
+        p.plane.settings_win.typing = false
+    } else if ctrl && key != 97 && key != 65 {
+        return false
+    } else if key == outside.XK_ENTER || key == outside.XK_KEYPAD_ENTER {
+        // to the first page with a hit
+        let (_, shown) = p.settings_shown()
+        let (hits, _) = desk.settings_page.found(shown, p.settings.table, p.plane.settings_win.query.text)
+        if !hits.is_empty() && !p.plane.settings_win.query.text.is_empty() { p.settings_goto(hits[0].name.clone()) }
+    } else {
+        let before: str = p.plane.settings_win.query.text.clone()
+        if !p.plane.settings_win.query.key(key, mods, character) { return false }
+        if p.plane.settings_win.query.text != before { p.plane.settings_win.scroll = 0 }
+    }
+    p.settings_redraw()
+    true
 }
 
 /// The wheel over the window: a row a notch.
@@ -315,7 +508,7 @@ fn Page.settings_wheel(mut p: Page, down: f32) {
     let at = p.plane.settings_win.scroll.to_f32() + steps
     // the far end is held where the rows are laid out (`settings_parts`)
     p.plane.settings_win.scroll = std.f32.max(at, 0.0).to_u64()
-    p.v.parts_old = true
+    p.settings_redraw()
 }
 
 /// What the window's controls stand out of its top by, px: what lies over the window rests on that.

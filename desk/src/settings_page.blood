@@ -11,14 +11,21 @@ pub const GROUP: str = "group."
 pub const ALL: str = "all"
 
 /// A row as shown. `value`: as the table has it (of a choice its place in `choices`). `says`: the value in words.
-/// `ends`: the two words under a slider, or none. `from`, `to`, `step`: a slider's. `changed`: it is not as the
-/// look or the program has it. A link (`way == .Link`) is `page.NAME` and has its page's title.
-pub struct ShownRow { id: str, label: str, way: kit.pages.Way, value: f32 = 0.0, says: str = "", choices: Vec<str> = [], ends: Vec<str> = [], from: f32 = 0.0, to: f32 = 0.0, step: f32 = 0.0, changed: bool = false }
+/// `ends`: the two words under a slider, or none. `from`, `to`, `step`: a slider's. `changed`: it is not as it
+/// starts (`desk.editor.Editor.differs`), and `back` says what it starts at, as the row would. A link
+/// (`way == .Link`) is `page.NAME` and has its page's title.
+pub struct ShownRow { id: str, label: str, way: kit.pages.Way, value: f32 = 0.0, says: str = "", choices: Vec<str> = [], ends: Vec<str> = [], from: f32 = 0.0, to: f32 = 0.0, step: f32 = 0.0, changed: bool = false, back: str = "" }
 
-pub struct ShownBox { title: str, note: str = "", rows: Vec<ShownRow> }
+/// `page`: of what was found, the page its title names and goes to.
+pub struct ShownBox { title: str, note: str = "", rows: Vec<ShownRow>, page: str = "" }
 
 /// `name`: by which the window keeps the page it shows. `tint` and `sign`: its tile's, "" and none: not said.
-pub struct ShownPage { name: str, title: str, sign: str = "", tint: Option<u32> = .None, words: str = "", group: u32 = 0, boxes: Vec<ShownBox> = [] }
+/// `keys`: what stands under its last box (`PUT_BACK`, `RESET`).
+pub struct ShownPage { name: str, title: str, sign: str = "", tint: Option<u32> = .None, words: str = "", group: u32 = 0, boxes: Vec<ShownBox> = [], keys: Vec<str> = [] }
+
+/// The keys at a page's end, as written on them: the page's changed settings back, and every setting of all.
+pub const PUT_BACK: str = "Put this page back"
+pub const RESET: str = "Reset all settings…"
 
 // ---- which rows there are ----
 
@@ -64,23 +71,13 @@ fn can(kind: desk.settings.Kind, way: kit.pages.Way) -> bool {
 /// Whether this build draws the way; a row that asks for another is shown as its kind is.
 pub fn drawn(way: kit.pages.Way) -> bool { way != .Radio && way != .Pictures }
 
-/// Whether setting `i` differs from what the look or the program has: of a habit what is shipped, of a bar's what
-/// its file starts at.
-fn differs(e: desk.editor.Editor, i: u64) -> bool {
-    let id: str = e.table.rows[i].id.clone()
-    if id == "app.accent" { return e.habit.accent is .Some(a) && a != (e.work.get("accents.first") ?? 0.0).to_u64() }
-    if e.table.rows[i].of_bar { return std.f32.abs(e.value(i) - e.table.rows[i].start) > 0.0001 }
-    if e.is_habit(i) { return e.shipped.get(id) is .Some(v) && std.f32.abs(e.value(i) - v) > 0.0001 }
-    e.changed(i)
-}
-
 /// The row of setting `i` as `said_row` has it in the file; what the file's words cannot be is said.
 fn setting_row(e: desk.editor.Editor, i: u64, said_row: kit.pages.Row, mut said: Vec<str>) -> ShownRow {
     let s = e.table.rows[i].clone()
     let way = own_way(s.kind)
     if said_row.way is .Some(w) && can(s.kind, w) && drawn(w) { way = w }
     let label: str = if said_row.label.is_empty() { s.name.clone() } else { said_row.label.clone() }
-    let out = ShownRow { id: s.id.clone(), label, way, value: e.seen(i), choices: s.names.clone(), changed: differs(e, i) }
+    let out = ShownRow { id: s.id.clone(), label, way, value: e.seen(i), choices: s.names.clone(), changed: e.differs(i) }
     let words = said_row.words.len()
     if s.names.is_empty() {
         out.from = s.range.lo
@@ -92,6 +89,7 @@ fn setting_row(e: desk.editor.Editor, i: u64, said_row: kit.pages.Row, mut said:
             said.push("${said_row.at}: a slider takes two words, its ends")
         }
         out.says = s.shown(out.value)
+        if out.changed && e.start_value(i) is .Some(v) { out.back = s.shown(v) }
         return out
     }
     if words == s.names.len() {
@@ -100,6 +98,11 @@ fn setting_row(e: desk.editor.Editor, i: u64, said_row: kit.pages.Row, mut said:
         said.push("${said_row.at}: ${s.id} takes ${s.names.len()} words, one a choice")
     }
     out.says = out.choices[std.num.min(out.value.to_u64(), out.choices.len() - 1)].clone()
+    if out.changed && e.start_value(i) is .Some(v) {
+        // the linings are numbered by what is in use (`Editor.seen`)
+        let at = if s.id == "tray.material" { kit.materials.lining(v.to_u32(), (e.number("use.velvet") ?? 1.0) > 0.5).to_u64() } else { v.to_u64() }
+        out.back = out.choices[std.num.min(at, out.choices.len() - 1)].clone()
+    }
     out
 }
 
@@ -194,7 +197,22 @@ pub fn shown(p: kit.pages.Pages, e: desk.editor.Editor, mut said: Vec<str>) -> V
         if !rows.is_empty() { rest.boxes.push(ShownBox { title: e.table.path_name(g.id), rows }) }
     }
     if !rest.boxes.is_empty() { made.push(rest) }
+    for page in mut made {
+        if !changed_in(page).is_empty() { page.keys.push(PUT_BACK.clone()) }
+        if page.name == ALL { page.keys.push(RESET.clone()) }
+    }
     made
+}
+
+/// The settings of a page that are not as they start: what putting it back puts back.
+pub fn changed_in(page: ShownPage) -> Vec<str> {
+    let out: Vec<str> = []
+    for b in page.boxes {
+        for r in b.rows {
+            if r.changed { out.push(r.id.clone()) }
+        }
+    }
+    out
 }
 
 // ---- where things lie ----
@@ -211,9 +229,12 @@ pub struct LaidRow { rect: engine.geom.Rect, label: engine.geom.Rect, control: e
 pub struct LaidBox { header: engine.geom.Rect, rect: engine.geom.Rect, rows: Vec<LaidRow>, note: engine.geom.Rect }
 
 /// `side`: the column's panel; no wider than nothing when there is none, and then there is no search field and no
-/// item. `title`: the chosen page's. `high`: how high the content is, to scroll by; what lies past `window` is
-/// not cut here.
-pub struct Laid { window: engine.geom.Rect, side: engine.geom.Rect, search: engine.geom.Rect, items: Vec<Item>, title: engine.geom.Rect, boxes: Vec<LaidBox>, high: f32 }
+/// item. `title`: the chosen page's; `keys`: those under its last box. `high`: how high the content is, to scroll
+/// by; what lies past `window` is not cut here.
+pub struct Laid { window: engine.geom.Rect, side: engine.geom.Rect, search: engine.geom.Rect, items: Vec<Item>, title: engine.geom.Rect, boxes: Vec<LaidBox>, keys: Vec<engine.geom.Rect>, high: f32 }
+
+/// How wide a key at a page's end is, at most.
+const KEY_WIDE: f32 = 190.0
 
 /// How many lines of words high a row is.
 fn lines(r: ShownRow) -> u64 { if r.way == .Slider && r.ends.len() == 2 { 2 } else { 1 } }
@@ -252,6 +273,12 @@ fn laid_row(z: kit.pages.Sizes, r: ShownRow, at: engine.geom.Rect, switch: (f32,
 /// Where the window's things lie with the page at `at` (past the last: the first) chosen. `switch`: the width and
 /// height of the look's switch, which is as high as a slider or a list.
 pub fn layout(z: kit.pages.Sizes, pages: Vec<ShownPage>, at: u64, switch: (f32, f32)) -> Laid {
+    let chosen = if pages.is_empty() { ShownPage { name: "", title: "" } } else { pages[if at < pages.len() { at } else { 0 }].clone() }
+    laid_out(z, pages, chosen, switch)
+}
+
+/// The same with the column's pages apart from the page shown, which of a search is what was found.
+pub fn laid_out(z: kit.pages.Sizes, pages: Vec<ShownPage>, page: ShownPage, switch: (f32, f32)) -> Laid {
     let window = engine.geom.rect(0.0, 0.0, z.wide, z.tall)
     let inset = z.side_inset
     let side = if z.side > 0.0 { engine.geom.rect(inset, inset, z.side, std.f32.max(z.tall - 2.0 * inset, 0.0)) } else { engine.geom.rect(0.0, 0.0, 0.0, 0.0) }
@@ -279,25 +306,30 @@ pub fn layout(z: kit.pages.Sizes, pages: Vec<ShownPage>, at: u64, switch: (f32, 
     let title = engine.geom.rect(x, inset, w, z.search + 2.0 * z.line_inset)
     let y = title.y + title.h
     let boxes: Vec<LaidBox> = []
-    if !pages.is_empty() {
-        let page = pages[if at < pages.len() { at } else { 0 }].clone()
-        for k in 0..page.boxes.len() {
-            let b = page.boxes[k].clone()
-            let header = engine.geom.rect(x, y, w, if b.title.is_empty() { 0.0 } else { z.header })
-            y += if b.title.is_empty() && k > 0 { z.box_gap } else { header.h }
-            let top = y
-            let rows: Vec<LaidRow> = []
-            for i in 0..b.rows.len() {
-                if i > 0 { y += z.row_gap }
-                let high = z.row + z.row_more * (lines(b.rows[i]) - 1).to_f32()
-                rows.push(laid_row(z, b.rows[i], engine.geom.rect(x, y, w, high), switch))
-                y += high
-            }
-            let body = engine.geom.rect(x, top, w, y - top)
-            let note = engine.geom.rect(x + z.line_inset, y, std.f32.max(w - 2.0 * z.line_inset, 0.0), if b.note.is_empty() { 0.0 } else { z.row_more })
-            y += note.h
-            boxes.push(LaidBox { header, rect: body, rows, note })
+    for k in 0..page.boxes.len() {
+        let b = page.boxes[k].clone()
+        let header = engine.geom.rect(x, y, w, if b.title.is_empty() { 0.0 } else { z.header })
+        y += if b.title.is_empty() && k > 0 { z.box_gap } else { header.h }
+        let top = y
+        let rows: Vec<LaidRow> = []
+        for i in 0..b.rows.len() {
+            if i > 0 { y += z.row_gap }
+            let high = z.row + z.row_more * (lines(b.rows[i]) - 1).to_f32()
+            rows.push(laid_row(z, b.rows[i], engine.geom.rect(x, y, w, high), switch))
+            y += high
         }
+        let body = engine.geom.rect(x, top, w, y - top)
+        let note = engine.geom.rect(x + z.line_inset, y, std.f32.max(w - 2.0 * z.line_inset, 0.0), if b.note.is_empty() { 0.0 } else { z.row_more })
+        y += note.h
+        boxes.push(LaidBox { header, rect: body, rows, note })
     }
-    Laid { window, side, search, items, title, boxes, high: y + z.margin }
+
+    let keys: Vec<engine.geom.Rect> = []
+    for _ in page.keys {
+        y += z.box_gap
+        let wide = std.f32.min(w, KEY_WIDE)
+        keys.push(engine.geom.rect(x + w - wide, y, wide, z.search))
+        y += z.search
+    }
+    Laid { window, side, search, items, title, boxes, keys, high: y + z.margin }
 }

@@ -147,3 +147,111 @@ test "without a column the boxes take its room, and a chosen page past the last 
     assert laid.title.x == 20.0 && laid.title.w == 680.0 && laid.boxes.len() == 2 && laid.boxes[0].rows[1].rect.y == 117.0
     assert layout(z, [], 0, (44.0, 24.0)).boxes.is_empty()
 }
+
+fn at(e: desk.editor.Editor, id: str) -> u64 { e.table.find(id) ?? 0 }
+
+test "each kind of setting starts at its own value, and says it in the row's words" {
+    provide { std.sys.Host } {
+        let tmp = scratch()?
+        let said: Vec<str> = []
+        let e = open_in("$tmp/presets", mut said)
+        assert e.pick_look("Glass")
+        let look_speed = e.value(at(e, "overall.speed"))
+        let dock = e.value(at(e, "dock.size"))
+        let start = shown(pages(e, mut said), e, mut said)
+        for page in start { assert changed_in(page).is_empty() && !page.keys.contains(PUT_BACK) }
+        assert start[start.len() - 1].keys == [RESET]
+        // of a look, of a bar, a habit as the look, a shipped habit and the accent
+        assert e.set_value(at(e, "overall.speed"), look_speed + 20.0)
+        assert e.set_value(at(e, "dock.size"), dock + 16.0)
+        assert e.set_value(at(e, "app.flat"), 2.0)
+        assert e.set_value(at(e, "app.night"), 1.0)
+        assert e.set_value(at(e, "app.room"), 1.0)
+        assert e.set_value(at(e, "app.accent"), (e.accent() + 1).to_f32())
+        assert e.start_value(at(e, "overall.speed")) == .Some(look_speed)
+        assert e.start_value(at(e, "dock.size")) == .Some(dock)
+        assert e.start_value(at(e, "app.flat")) == .Some(0.0)
+        assert e.start_value(at(e, "app.room")) == .Some(0.0)
+        assert e.start_value(at(e, "app.at_login")).is_none()
+        let got = shown(pages(e, mut said), e, mut said)
+        assert row_of(got, "desktop", "app.flat") is .Some(r) && r.changed && r.back == "As the look"
+        assert row_of(got, "desktop", "app.room") is .Some(r) && r.changed && r.back == "As the look"
+        assert row_of(got, "appearance", "app.night") is .Some(r) && r.back == "Light"
+        assert row_of(got, "desktop", "dock.size") is .Some(r) && r.back == kit.range.number(dock)
+        assert row_of(got, "appearance", "app.accent") is .Some(r) && r.back == r.choices[(e.start_value(at(e, "app.accent")) ?? 0.0).to_u64()]
+        assert row_of(got, "desktop", "dock.grow") is .Some(r) && !r.changed && r.back.is_empty()
+        // one back, and the accent is the look's again, not a choice of the same colour
+        assert e.put_back(at(e, "app.accent"))
+        assert e.habit.accent.is_none() && !e.differs(at(e, "app.accent"))
+        assert e.put_back(at(e, "app.flat")) && e.value(at(e, "app.flat")) == 0.0
+    }
+}
+
+test "putting a page back puts back its changed settings alone, as one step" {
+    provide { std.sys.Host } {
+        let tmp = scratch()?
+        let said: Vec<str> = []
+        let e = open_in("$tmp/presets", mut said)
+        assert e.pick_look("Glass")
+        assert e.set_value(at(e, "dock.grow"), 1.0)
+        assert e.set_value(at(e, "app.flat"), 2.0)
+        assert e.set_value(at(e, "app.night"), 1.0)
+        let got = shown(pages(e, mut said), e, mut said)
+        let ids: Vec<str> = []
+        for page in got {
+            if page.name == "desktop" {
+                assert page.keys == [PUT_BACK]
+                ids = changed_in(page)
+            }
+        }
+        assert ids == ["dock.grow", "app.flat"]
+        let all: Vec<u64> = []
+        for id in ids { all.push(at(e, id)) }
+        assert e.put_back_all(all.view_of())
+        // night is on another page
+        assert !e.differs(at(e, "dock.grow")) && !e.differs(at(e, "app.flat")) && e.differs(at(e, "app.night"))
+        assert e.undo()
+        assert e.value(at(e, "dock.grow")) == 1.0 && e.value(at(e, "app.flat")) == 2.0
+    }
+}
+
+test "searching finds what the big search finds, under each page, and a page by its name alone as a link" {
+    provide { std.sys.Host } {
+        let tmp = scratch()?
+        let said: Vec<str> = []
+        let e = open_in("$tmp/presets", mut said)
+        assert e.pick_look("Glass")
+        let all = shown(pages(e, mut said), e, mut said)
+        let (hits, page) = found(all, e.table, "magnif")
+        assert hits.len() == 1 && hits[0].name == "desktop" && page.title == "Search results"
+        assert page.boxes[0].title == "Desktop & Dock" && page.boxes[0].page == "desktop" && page.keys.is_empty()
+        assert page.boxes[0].rows.map { r => r.id.clone() } == ["dock.grow", "dock.large"]
+        // a slip of one letter
+        let (_, slipped) = found(all, e.table, "magnfi")
+        assert slipped.boxes[0].rows.map { r => r.id.clone() } == ["dock.grow", "dock.large"]
+        // every setting the big search finds by these letters has its row
+        let seen: Map<str, bool> = Map.new()
+        for b in found(all, e.table, "glow").1.boxes { for r in b.rows { seen.insert(r.id.clone(), true) } }
+        for i in 0..e.table.rows.len() {
+            let key = launch.plain_key([e.table.rows[i].name.clone()], e.table.path_name(e.table.rows[i].group), e.table.rows[i].words)
+            if desk.find.class_of(launch.query_words("glow"), key, .Setting(i)) > 0 { assert seen.contains(e.table.rows[i].id.clone()) }
+        }
+        // the HUD's page says "dock" among its words
+        let (_, dock) = found(all, e.table, "dock")
+        assert dock.boxes[dock.boxes.len() - 1].rows[0].id == "page.hud" && dock.boxes[dock.boxes.len() - 1].rows[0].way == .Link
+        let (none, nothing) = found(all, e.table, "qqqq")
+        assert none.is_empty() && nothing.boxes.is_empty() && nothing.title == "Nothing found"
+    }
+}
+
+test "the keys at a page's end lie under its last box, at the right" {
+    let z = kit.pages.Sizes {}
+    let pages = sample()
+    let page = pages[0].clone()
+    let without = layout(z, pages, 0, (44.0, 24.0))
+    page.keys = [PUT_BACK, RESET]
+    let laid = laid_out(z, pages, page, (44.0, 24.0))
+    assert without.keys.is_empty() && laid.keys.len() == 2
+    assert laid.keys[0].y == without.high - z.margin + z.box_gap && laid.keys[0].x + laid.keys[0].w == z.wide - z.margin
+    assert laid.keys[1].y == laid.keys[0].y + z.search + z.box_gap && laid.high == laid.keys[1].y + z.search + z.margin
+}
