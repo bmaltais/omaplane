@@ -799,7 +799,7 @@ of the dock and the menu of an app are the program's.
 **A person's settings** are lines of `settings.conf`, `dock.NAME = value`, only those they set: `dock.size = 96`,
 `dock.show = At the edge`, `dock.place = left`, `dock.dots = Off`, `dock.grow = On`, `dock.large = 96` (Glass). Without a line the file's `start` (or its
 `place`, `show` ...) counts. They hold in every look with a dock, and stay while the look in use has no such
-setting. `--back dock.size` takes the line out.
+setting. `--back dock.size` (or "Put back" in the settings window) takes the line out.
 
 **To change the dock**, write the lines that differ into a file of your own named as the shipped one:
 `$XDG_CONFIG_HOME/omaplane/bars/glass-dock.toml` for Glass, `bars/dock.toml` for the other shipped looks. It is
@@ -825,8 +825,24 @@ action `settings [PAGE]` (`--do "settings desktop"`). It is a window of the desk
 moved by its bar, stacked over and under others, has its key in the dock, is closed by its × or `Ctrl+W`, is gone to
 when opened again, and is not opened again at the next start. Switches, sliders, accent dots and lists change the
 desk at once; `Ctrl+Z` takes a change back, a whole drag as one. The wheel goes by whole rows. Not there yet:
-searching in it, moving about it by keys, "put back", Omarchy's own settings; a page's `tint` and `side_shade` are
-read and not drawn.
+moving about it by keys, Omarchy's own settings; a page's `tint` and `side_shade` are read and not drawn.
+
+**Searching in it.** The field at the top of the column takes the typing after a click or `Ctrl+F`. While something
+is typed, the column holds only the pages with a hit and the content shows the rows found, under each page's name;
+they work as on their page. A click on a page's name, there or in the column, goes to the page, and `Enter` to the
+first one. It finds what the big search finds (a slip of one letter too), by a row's label as well, and a page by its
+title and `words`: a page found by those alone is one row that goes to it. `Esc` or the × empties the field. Letters
+typed while the field does not have the keys do nothing: they are not the desk's (`n` does not make it night).
+Pasting into the field is not done yet.
+
+**Putting back.** A setting is *changed* when it is not as it starts: for one a look holds, the look's own value; for
+yours (`app.*`, `dock.*` and the like), the shipped one, which for some is "As the look"; for the accent, the look's
+colour; for a bar's, what its file starts at. Right click on a changed row: **Put back to VALUE** (`--do
+"setting.put_back dock.size"`). A page with something changed has **Put this page back** at its end, one step of
+undo for all of it (`--do "settings.put_back desktop"`). The look itself is not put back by a page, nor is starting
+at login: **Reset all settings…**, at the end of "All settings", does both, and asks first (Cancel is chosen).
+`Ctrl+Z` takes each of these back. A look may mark changed rows with a dot (`mark`); Glass does not, as the Mac does
+not.
 
 `build/desk --pages` prints what the files come to in the look in use (with `--preset NAME`, in another).
 
@@ -838,7 +854,7 @@ and they are taken up while the desk runs.
 
 | Section | Says |
 |---|---|
-| `[window]` | sizes in points, plain numbers (`box_shade` over 0: the column and boxes are thin flat plates, 0: thicker ones with the look's edge): `wide tall side side_inset side_radius side_shade side_row side_pill side_sign side_gap search margin header box_radius box_shade box_gap row row_more row_gap line_inset size size_small size_title mark` (`../looks/settings/plain.toml` says what each is) |
+| `[window]` | sizes in points, plain numbers (`box_shade` over 0: the column and boxes are thin flat plates, 0: thicker ones with the look's edge): `wide tall side side_inset side_radius side_shade side_row side_pill side_sign side_gap search search_radius margin header box_radius box_shade box_gap row row_more row_gap line_inset size size_small size_title mark` (`../looks/settings/plain.toml` says what each is). The search field is `search` high (28) with a corner of `search_radius` (8; Glass 14, as the Mac's field, which is about 195 x 28 points and all but round at its ends), its text 30 px in |
 | `[signs]` | `name = x y x y ... \| x y ...`: lines in a box of 32 |
 | `[page.NAME]` | `title`, `sign`, `tint = "#rrggbb"`, `words` (more for the search), `group` (the column goes by it, with a gap between two) |
 | `[NAME.BOX]` | a box on that page: `title`, `note`, and every other line a row |
@@ -1094,8 +1110,9 @@ start). It is read when the desk starts, not while it runs (looks and materials 
 - Choosing a preset puts away your changes to the look (`Ctrl+Z` brings them back); what you change after it is
   kept as the difference from it; "reset to the preset" drops that again.
 - Day or night, accent, motion, menus, the dock and the like are yours and no part of a look: neither choosing a
-  preset nor resetting to it touches them. **Reset all settings** (search, `--do settings.reset`; `Ctrl+Z` takes it
-  back) puts look and everything else as shipped.
+  preset nor resetting to it touches them. **Reset all settings** (search, the settings window's "All settings" page,
+  `--do settings.reset`; `Ctrl+Z` takes it back) puts look and everything else as shipped, starting at login with
+  them. Windows, saved presets and files of your own stay; the sound's volumes are the computer's and stay too.
 - What the command line asks (`--night`, `--set`, `--change`, `--keys` ...) holds for that run and is not written,
   until you change that setting yourself. `--do` is an action like any other and is kept. A picture (`--shot`)
   reads no file.
