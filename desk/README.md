@@ -924,6 +924,8 @@ A tile whose program or device is not there is left out and the rest close up. O
 is open and under the same guard as on the settings pages. Esc closes it (out of a list first); the arrows and Space
 go through the tiles. `tools/control.sh` tries it against made-up commands.
 
+Wi-Fi and Bluetooth are switched by a press on their disc alone: `Ctrl+Z` takes back the other tiles, never those two.
+
 ## Settings pages
 
 **The window.** Open it from the search ("Settings"), from the right button's menu on empty ground, or with the

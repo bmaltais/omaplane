@@ -244,6 +244,18 @@ press press.dnd
 until_ "Focus on" 1 has '{dnd on'
 press press.nightlight
 until_ "night light on" 1 has '{nightlight on'
+# undo takes back the night light, and does not switch Wi-Fi, though that was pressed after it
+press disc.wifi
+until_ "Wi-Fi off once more" 1 has '{wifi off 0 <Off>}'
+n=$(asked 'nmcli radio wifi on')
+key -M ctrl -k z -m ctrl
+until_ "undo: the night light off" 1 has '{nightlight off'
+sleep 0.5
+[ "$(asked 'nmcli radio wifi on')" = "$n" ] || fail "undo switched Wi-Fi"
+press disc.wifi
+until_ "Wi-Fi on once more" 1 has '{wifi on 0 <Made-up net>}'
+press press.nightlight
+until_ "night light on again" 1 has '{nightlight on'
 press press.awake
 until_ "stay awake on" 1 has '{awake on'
 press press.mic
