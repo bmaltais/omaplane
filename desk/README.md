@@ -209,6 +209,19 @@ the pictures: `columns` of the pane, `pad`, `wide` by `high` of one, `apart`, `z
 dragged window would go is `[window]`'s: `preview_ink` (1: in the ink, not white), `preview_line_share` (the line's
 own strength) and `preview_in` (px in from the room's edges). `tools/snap.sh` tries it all.
 
+**Snap Assist** (`src/snap_assist.blood`; `[snap] assist = 1`, of those shipped Skylight). After a window goes into a
+zone, by a layout, the bar or an edge, every zone left free gets a pane, and the first one shows the screen's other
+windows as cards, last used first, each its sign, title and live picture. A press on a card puts that window in the
+zone, and the next free one offers the rest. Esc, a press beside the cards or any other key ends it (Esc goes no
+further; other keys go on to where they would). Minimised windows, windows of other screens and those already in a
+zone are not offered. `[snap]` says the rest: `assist_in` (px a pane stands inside its zone), `assist_pad`,
+`assist_round`, `card_title`, `card_high`, `card_gap`, `card_icon`, `card_ring`, `card_ring_out`, and the colours
+`assist_face`, `assist_line`, `card_face`, `card_line`. Cards that do not fit are made smaller.
+
+A window standing where tiling put it keeps its corners and shadow unless the look's `[window]` says
+`zoned_square = 1` (square corners) or `zoned_shadow = 0` (none). Skylight squares it and keeps the shadow, as
+measured. What stands where is not kept over a restart.
+
 A look may say it, under `[desk]` (`../kit/src/hold.blood`); of those shipped Glass does:
 
 | value | |
@@ -652,7 +665,9 @@ forward and leaves the minimised ones. In the app's menu in the dock a minimised
 use has its tick.
 
 The way there takes 470 ms and the way back 560 ms (measured on macOS 26), slower or faster with the movement speed,
-at once with reduced motion. **Minimise windows using** (`app.minimise_effect`): Genie, as shipped, or Scale. The
+at once with reduced motion. A look may say its own times (`[window] stow_ms`, `stow_back_ms`; Skylight 200 and 180
+ms) and that a window goes solid, never as a genie (`stow_plain`, as Skylight does, whatever the setting below says).
+**Minimise windows using** (`app.minimise_effect`): Genie, as shipped, or Scale. The
 genie's shape is a table of where the window's edges were about every 45 ms in a recording of one window over the
 dock below it; the window is cut into 32 rows. With a bar that is not below the window it is Scale.
 
@@ -1519,7 +1534,7 @@ be drawn only here and there.
 
 How a thing moves is said by the look's file, one section for each movement; general code does it
 (`kit/src/movement.blood`, the windows in `src/moving.blood`, the front layer's pages in `src/front.blood`). They
-are played on a flat desktop only (those of full screen on any), and Glass alone says them. A movement a look does not say is as without it: a
+are played on a flat desktop only (those of full screen on any), and of those shipped Glass and Skylight say them. A movement a look does not say is as without it: a
 window comes and goes at once, a page of the front layer rises and settles in the look's time for a change.
 
 | section | the movement |

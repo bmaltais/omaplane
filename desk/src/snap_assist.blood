@@ -1,0 +1,163 @@
+/// Snap Assist, where a look has it (`[snap] assist`): a window was put into a zone, or at an edge, and the zones it
+/// leaves free offer the other windows of that screen as live cards, until the zones are full. It is a menu of the
+/// front layer (snap_assist_draw.blood paints it): a press on a card puts that window into the next zone; a press
+/// beside, Esc or any other key ends it.
+namespace desk.app
+
+const ASSIST: str = "assist"
+/// Two rects this close are one place.
+const SAME_PX: f32 = 2.0
+
+fn same_part(a: engine.geom.Rect, b: engine.geom.Rect) -> bool {
+    std.f32.abs(a.x - b.x) <= SAME_PX && std.f32.abs(a.y - b.y) <= SAME_PX && std.f32.abs(a.w - b.w) <= SAME_PX && std.f32.abs(a.h - b.h) <= SAME_PX
+}
+
+/// The part of the plane a tiled window was put to fill.
+fn Page.part_of(p: Page, t: Tiled) -> engine.geom.Rect {
+    let frame = std.f32.round(p.look.chrome.frame).to_i64()
+    let bar = p.plane.bar.to_i64()
+    engine.geom.rect((t.put[0] - frame).to_f32(), (t.put[1] - bar).to_f32(), (t.put[2] + 2 * frame).to_f32(), (t.put[3] + bar + frame).to_f32())
+}
+
+/// Whether a window stands in the part `r` of the plane.
+fn Page.taken(p: Page, r: engine.geom.Rect) -> bool {
+    p.tiling.done.any({ t => same_part(p.part_of(t), r) && p.stands(t) && !p.stowed_away(t.id) })
+}
+
+/// The zone of the look's that the part `r` of screen `screen` is: of a layout whose zones are alike (halves,
+/// thirds, quarters) before one of another.
+fn Page.zone_at(p: Page, screen: u64, r: engine.geom.Rect) -> Option<u64> {
+    let s = p.look.chrome.snap
+    let found: Option<u64> = .None
+    for i in 0..s.count.to_u64() {
+        if !same_part(p.snap_zone(screen, i), r) { continue }
+        let alike = true
+        for k in 0..s.count.to_u64() {
+            if s.zones[k].layout == s.zones[i].layout && std.f32.abs(s.zones[k].w * s.zones[k].h - s.zones[i].w * s.zones[i].h) > 0.01 { alike = false }
+        }
+        if alike { return .Some(i) }
+        if found is .None { found = .Some(i) }
+    }
+    found
+}
+
+/// The windows of screen `screen` that could go into a zone, the one used last first: not minimised, not a window
+/// of the desk's own, and not one of those in a zone of layout `layout`.
+fn Page.assist_windows(p: Page, screen: u64, layout: u32) -> Vec<u32> {
+    let s = p.look.chrome.snap
+    let area = p.plane.space.screens[screen]
+    let placed: Vec<u32> = []
+    for t in p.tiling.done {
+        for i in 0..s.count.to_u64() {
+            if s.zones[i].layout == layout && same_part(p.part_of(t), p.snap_zone(screen, i)) && p.stands(t) { placed.push(t.id) }
+        }
+    }
+    let found: Vec<(u64, u32)> = []
+    for k in 0..p.plane.slabs.len() {
+        let w = p.plane.slabs[k]
+        let o = p.plane.space.object(w.id)
+        if w.win == 0 || w.phase == .Own || over(w.phase) || o.gone || o.parked() || p.stowed_away(w.id) || placed.contains(w.id) { continue }
+        let c = p.plane.space.corner(w.id)
+        let z = size_of(w, p.now())
+        if area.has((c.0 + z.0 / 2).to_f32(), (c.1 + z.1 / 2).to_f32()) { found.push((o.used.to_u64(), w.id)) }
+    }
+    found.sort_by_key { e => e.0 }
+    let out: Vec<u32> = []
+    for i in 0..found.len() { out.push(found[found.len() - 1 - i].1) }
+    out
+}
+
+/// A window was just put somewhere in this view: the zones left free offer the others.
+fn Page.assist_due(mut p: Page) needs { host.wire.Wire, host.wire.Server, engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+    let .Some((view, id, zone)) = p.tiling.due else { return }
+    if view != p.at { return }
+    p.tiling.due = .None
+    p.assist_offer(id, zone)
+}
+
+fn Page.assist_offer(mut p: Page, id: u32, zone: Option<u64>) needs { host.wire.Wire, host.wire.Server, engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+    let s = p.look.chrome.snap
+    if !(s.assist.on && p.snaps()) { return }
+    let found: Option<Tiled> = .None
+    for t in p.tiling.done { if t.id == id { found = .Some(t) } }
+    let .Some(t) = found else { return }
+    let part = p.part_of(t)
+    // the screen it is on, which this view has to be showing
+    let pan: (f32, f32) = (p.v.camera.to.pan_x, p.v.camera.to.pan_y)
+    let screen: Option<u64> = .None
+    for k in 0..p.plane.space.screens.len() {
+        let r = p.plane.space.screens[k]
+        if r.has(part.cx(), part.cy()) && r.x == pan.0 && r.y == pan.1 { screen = .Some(k) }
+    }
+    let .Some(on) = screen else { return }
+    let .Some(at) = (if zone is .Some(z) { Option.Some(z) } else { p.zone_at(on, part) }) else { return }
+    let layout = s.zones[at].layout
+    let free: Vec<u64> = []
+    let number: u32 = 0
+    let first: u32 = 0
+    for i in 0..s.count.to_u64() {
+        if s.zones[i].layout != layout { continue }
+        number += 1
+        if p.taken(p.snap_zone(on, i)) { continue }
+        if free.is_empty() { first = number }
+        free.push(i)
+    }
+    if free.is_empty() { return }
+    let windows = p.assist_windows(on, layout)
+    if windows.is_empty() { return }
+    let shown = desk.scene.AssistShown {}
+    for z in free { shown.panes.push(p.snap_zone(on, z).grow(-s.assist.inset).moved(-pan.0, -pan.1)) }
+    let shapes: Vec<f32> = []
+    let rows: Vec<desk.scene.MenuRow> = []
+    for w in windows {
+        let .Some(k) = p.plane.slab_index(w) else { continue }
+        let slab = p.plane.slabs[k]
+        shapes.push(slab.w.to_f32() / std.f32.max(slab.h.to_f32() + p.plane.bar, 1.0))
+        shown.ids.push(w)
+        shown.icons.push(p.icons.get(slab.icon, engine.ffi.ICON_PX.to_f32() * 0.5))
+        let call = desk.act.call("app.arrange").word("app", space.slab_name(w)).word("how", "zone").num("layout", (layout + 1).to_f32()).num("zone", first.to_f32())
+        rows.push(desk.scene.row(0, if slab.title.is_empty() { slab.name.clone() } else { slab.title.clone() }, call))
+    }
+    shown.cards = s.assist.cards(shown.panes[0], shapes.view_of())
+    p.menu_show(ASSIST, "", move rows, shown.panes[0].x, shown.panes[0].y)
+    if !p.menu_open_now() { return }
+    // no sun and no row lit before the pointer is on one, as the places
+    p.v.front.menu.sun = false
+    p.v.front.menu.unlit = true
+    p.v.front.menu.bare = true
+    p.v.front.menu.assist = move shown
+}
+
+fn Page.assisting(p: Page) -> bool { p.menu_open_now() && !p.v.front.menu.assist.panes.is_empty() }
+
+/// What of an event is the offer's own, before the menu has it: any key ends it (only Esc is its own), and a press
+/// let go of on a card says where that window flies from. A press beside is the menu's to end it. True: taken.
+fn Page.assist_event(mut p: Page, ev: outside.Event) -> bool {
+    if !p.assisting() { return false }
+    if ev.kind == outside.KEY && !((ev.key >= 65505 && ev.key <= 65518) || ev.key == 65027 || ev.key == 65407) {
+        p.menu_close()
+        return ev.key == outside.XK_ESCAPE
+    }
+    if ev.kind == outside.UP && p.menu_hit(ev.x, ev.y) is .Some(at) && p.v.front.menu.pressed == .Some(at) && at.1 < p.v.front.menu.assist.ids.len() {
+        let card = p.look.chrome.snap.assist.picture(p.v.front.menu.assist.cards[at.1])
+        p.tiling.from = .Some((p.v.front.menu.assist.ids[at.1], card.moved(p.v.camera.to.pan_x, p.v.camera.to.pan_y)))
+    }
+    false
+}
+
+/// The live pictures of the offered windows, over the cards' solids and under their signs.
+fn Page.assist_pictures(p: Page, mut out: Vec<engine.ffi.FrontWindow>, mut quads: Vec<engine.ffi.FrontVertex>) {
+    if p.v.front.t <= 0.0 || !p.v.front.menu.up { return }
+    let a = p.look.chrome.snap.assist
+    let place = p.front_place()
+    let shown = p.v.front.menu.assist
+    for i in 0..shown.ids.len() {
+        let .Some(k) = p.plane.slab_index(shown.ids[i]) else { continue }
+        let size: (f32, f32) = (p.plane.slabs[k].w.to_f32(), p.plane.slabs[k].h.to_f32() + p.plane.bar)
+        let room = a.picture(shown.cards[i]).moved(0.0, place.1)
+        // the window whole, as large as the card's picture takes, in the middle of it
+        let by = std.f32.min(room.w / std.f32.max(size.0, 1.0), room.h / std.f32.max(size.1, 1.0))
+        let r = engine.geom.rect(std.f32.round(room.cx() - 0.5 * size.0 * by), std.f32.round(room.cy() - 0.5 * size.1 * by), std.f32.round(size.0 * by), std.f32.round(size.1 * by))
+        p.bits_drawn(p.window_bits(k, size), size, r, r, 0.0, false, engine.ffi.OVER, place.0, mut out, mut quads)
+    }
+}
