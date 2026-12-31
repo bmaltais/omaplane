@@ -69,8 +69,7 @@ A look changes everything: materials, windows, dock or taskbar, menus, the setti
 flat. If it stays flat in a 3D look, or 3D in a flat one, type `flat` in the search and set **Flat desktop** to *As the
 look*.
 
-**Glass and Skylight came after v0.2.0.** Until the next release they are only in a copy built
-[from source](#build-it); the package of v0.2.0 has the 3D looks alone. Both are still being worked on.
+Glass and Skylight are not exact copies, and both are still being worked on.
 
 ## Omarchy's keys
 
