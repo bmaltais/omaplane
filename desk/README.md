@@ -777,7 +777,7 @@ they are a look's alone. Colours are `"#rrggbb"`.
 | --- | --- | --- |
 | `[window] bar` | 38 | the title bar's height, 28 to 48; the app's picture keeps its place and size |
 | `radius` | 0 | a window's corner; 0: the panel's |
-| `frame` | 16 | how thick a window's frame is drawn at its sides and below, 0 to 16. It is taken and resized by 16 px however thin it is drawn; the app's picture keeps its size and place. Where the square picture would stand out of the window's corner (the frame thinner than 0.29 of it), its two lower corners are rounded by what the frame leaves of that corner; with 0 the app's picture reaches the window's edge. Menus keep their corners |
+| `frame` | 16 | how thick a window's frame is drawn at its sides and below, 0 to 16. It is taken and resized by 16 px however thin it is drawn (unless the look says the grip, `grip_out` below); the app's picture keeps its size and place. Where the square picture would stand out of the window's corner (the frame thinner than 0.29 of it), its two lower corners are rounded by what the frame leaves of that corner; with 0 the app's picture reaches the window's edge. Menus keep their corners |
 | `ring` | 1 | 0: no outline round the window in use (its title bar tells which one it is); one pointed at from the dock or the map, or held over a group, is still outlined |
 | `grip_out`, `grip_in` | 0, 0 | how far outside and inside the edge that is seen (window, bar and drawn frame) a window is taken to be resized, 0 to 16 and 0 to 8. Both 0: the whole 16 px rim, as ever. Said, only that zone resizes: it reaches over the app's picture, which hears nothing of a press there, and what is left of the rim is not the window's, so a press there goes to what lies under it. The pointer's arrows and the press go by the same zone. Glass: 3 and 3, the Mac's |
 | `grip_corner` | 16 | how far along the edge from a corner that corner reaches, 4 to 32, where the grip is said |
@@ -1257,6 +1257,8 @@ colours, and the tab with its glass pane, are a fourth: [`../kit/README.md`](../
 | `src/group_hands.blood` | groups in the program: the name field, keys, menus, going to one, the tray's face |
 | `src/plane.blood` | the apps and their slabs: places, pictures to the card, what the camera sees of them |
 | `src/hands.blood` | this view's pointer and keys on the apps: focus, clicks, move, resize |
+| `src/sizing.blood` | an edge dragged with `Alt` or `Shift` held: what size and place it asks |
+| `src/tiling.blood` | a window dragged to an edge of a flat desktop: where it goes, the pane, the old size back |
 | `src/dragging.blood` | a drag between two apps: where it points, its picture, the pointer's shape |
 | `src/sight.blood` | which apps the camera can see, and so which are asked to draw |
 | `src/sharp.blood` | the scale each app is asked to draw at, and when; where a picture lies texel for pixel |
