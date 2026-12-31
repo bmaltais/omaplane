@@ -21,7 +21,7 @@ printf 'Harvest, week 40\n\n  plums      14 kg\n  pears       9 kg\n  walnuts   
 printf "PROMPT_COMMAND=\nPS1='\\[\\e[38;5;208m\\]garden \$\\[\\e[0m\\] '\n" >"$work/home/rc"
 # The camera stands at half the zoom, so that the console, whose size is its own, is half as large in the picture;
 # the browser is drawn at twice the scale and is as large as before, the terminal larger.
-browser="google-chrome-stable --force-device-scale-factor=2 --window-size=1180,820 --user-data-dir=$work/chrome --no-first-run"
+browser="google-chrome-stable --force-device-scale-factor=2 --window-size=1080,780 --user-data-dir=$work/chrome --no-first-run"
 browser="$browser --no-default-browser-check --password-store=basic --ozone-platform=wayland"
 browser="$browser --disable-search-engine-choice-screen --disable-extensions --disable-default-apps"
 browser="$browser --hide-crash-restore-bubble --force-prefers-reduced-motion --disable-quic"
@@ -38,11 +38,11 @@ browser="$browser --hide-crash-restore-bubble --force-prefers-reduced-motion --d
 # a 3D desk in Glass: a flat one keeps every window within the screen at zoom 1
 0.05 look.switch flat off
 1.2 cut camera 960 540 0.5 0 0
-1.4 app.resize google-chrome 2360 1640
+1.4 app.resize google-chrome 2160 1560
 1.45 app.resize foot 1260 940
-1.6 app.move foot 1620 -360
-1.7 app.move console 1880 800
-2.0 app.move google-chrome -860 -370
+1.6 app.move foot 1500 -320
+1.7 app.move console 1780 760
+2.0 app.move google-chrome -780 -340
 # each page is loaded once more before the take: now and then a site's style sheet does not come the first time
 4.0 pointer google-chrome 780 40 for 0
 4.1 click
