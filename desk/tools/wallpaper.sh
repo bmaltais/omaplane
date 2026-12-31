@@ -87,6 +87,16 @@ part_live() {
   press / -s 300 "$own/looks/bands.png" -s 300 -k Return
   until_same bands "the picture whose path is typed" typed
 
+  # one of the person's folder picked by its name in the search, and its twin at night
+  stop
+  mkdir -p "$own/wallpapers"
+  cp "$own/looks/bands.png" "$own/wallpapers/zebra.png"
+  printf 'look = Mine\nwallpaper.show = None\n' >"$own/settings.conf"
+  start_desk
+  press / -s 300 "wallpaper zebra" -s 300 -k Return -s 300 -k Escape
+  until_same bands "the wallpaper picked by name" named
+  grep -qx 'wallpaper.file = wallpapers/zebra.png' "$own/settings.conf" || fail "the choice is not kept by its name"
+
   # at rest nothing is drawn, with a wallpaper up
   stop
   printf 'look = Mine\nwallpaper.show = Wash\n' >"$own/settings.conf"

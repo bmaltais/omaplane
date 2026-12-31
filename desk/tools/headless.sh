@@ -39,6 +39,9 @@ export XDG_RUNTIME_DIR="$dir" DBUS_SESSION_BUS_ADDRESS=disabled:
 source "$(dirname "$0")/../../host/tools/sweep.sh"
 # what is remembered of started apps stays in here, and the person's settings and presets are neither read nor written
 export XDG_STATE_HOME="$dir/state" XDG_CONFIG_HOME="$dir/config" XDG_DATA_HOME="$dir/data"
+# nor is their desktop folder read for its icons: HOME may still be theirs
+mkdir -p "$XDG_CONFIG_HOME"
+printf 'XDG_DESKTOP_DIR="%s/desktop"\n' "$dir" >"$XDG_CONFIG_HOME/user-dirs.dirs"
 # no desk here opens the apps of the one before: the check of that asks for it
 export OMAPLANE_REOPEN="${OMAPLANE_REOPEN:-0}"
 # no desk here asks the person's AI model tools: the check of that tab brings its own

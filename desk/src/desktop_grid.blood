@@ -1,0 +1,116 @@
+/// Where the desktop's icons lie, on plain rectangles: cells of one size on a screen's ground, counted in columns
+/// and rows from the look's corner (0 top right, 1 top left, 2 bottom right, 3 bottom left), filled along a column
+/// and then the next. And a name cut to the two lines under its picture.
+namespace desk.app
+
+/// The cells of `w` by `h` there are on `area`.
+@derive(Copy, std.Eq)
+struct Grid { area: engine.geom.Rect, w: f32, h: f32, cols: u64, rows: u64, corner: u32 }
+
+fn grid_of(area: engine.geom.Rect, w: f32, h: f32, corner: u32) -> Grid {
+    let cols = std.f32.max(std.f32.floor(area.w / w), 1.0).to_u64()
+    let rows = std.f32.max(std.f32.floor(area.h / h), 1.0).to_u64()
+    Grid { area, w, h, cols, rows, corner }
+}
+
+fn Grid.cell(g: Grid, col: u64, row: u64) -> engine.geom.Rect {
+    let across = col.to_f32() * g.w
+    let down = row.to_f32() * g.h
+    let x = if g.corner % 2 == 0 { g.area.x + g.area.w - g.w - across } else { g.area.x + across }
+    let y = if g.corner < 2 { g.area.y + down } else { g.area.y + g.area.h - g.h - down }
+    engine.geom.rect(x, y, g.w, g.h)
+}
+
+/// The free cell nearest to the point `x y`, `taken` having a mark a cell, column by column. None when all are.
+fn Grid.free(g: Grid, taken: [bool], x: f32, y: f32) -> Option<(u64, u64)> {
+    let out: Option<(u64, u64)> = .None
+    let best = std.f32.MAX
+    for col in 0..g.cols {
+        for row in 0..g.rows {
+            if taken[col * g.rows + row] { continue }
+            let c = g.cell(col, row)
+            let far = std.f32.hypot(c.cx() - x, c.cy() - y)
+            if far < best {
+                best = far
+                out = .Some((col, row))
+            }
+        }
+    }
+    out
+}
+
+/// A cell for each of `wanted`: the one it asks for, or the nearest free one where that is taken or the screen no
+/// longer has it; one that asks for none, the first free. None where there is no room.
+fn Grid.lay(g: Grid, wanted: [Option<(u64, u64)>]) -> Vec<Option<(u64, u64)>> {
+    let taken: Vec<bool> = Vec.filled(g.cols * g.rows, false)
+    let out: Vec<Option<(u64, u64)>> = Vec.filled(wanted.len(), .None)
+    // those that can have their own come first
+    for i in 0..wanted.len() {
+        if wanted[i] is .Some(at) && at.0 < g.cols && at.1 < g.rows && !taken[at.0 * g.rows + at.1] {
+            taken[at.0 * g.rows + at.1] = true
+            out[i] = .Some(at)
+        }
+    }
+    let next: u64 = 0
+    for i in 0..wanted.len() {
+        if out[i].is_some() { continue }
+        if wanted[i] is .Some(at) {
+            let c = g.cell(std.num.min(at.0, g.cols - 1), std.num.min(at.1, g.rows - 1))
+            out[i] = g.free(taken.view_of(), c.cx(), c.cy())
+        } else {
+            while next < taken.len() && taken[next] { next += 1 }
+            if next < taken.len() { out[i] = .Some((next / g.rows, next % g.rows)) }
+        }
+        if out[i] is .Some(at) { taken[at.0 * g.rows + at.1] = true }
+    }
+    out
+}
+
+/// Where a name may be broken: after a space, a dash or an underscore (not a dot: what a file is stays with it).
+fn breaks(c: str) -> bool { c == " " || c == "-" || c == "_" }
+
+fn joined(chars: [str], from: u64, to: u64) -> str {
+    let out: str = ""
+    for i in from..to { out.push(chars[i]) }
+    out.trim().clone()
+}
+
+/// A name on at most two lines of `room`: what is too long for both keeps its start on the first and, after an
+/// ellipsis `dots` wide, its end on the second. `wide`: how wide each of `chars` is.
+fn two_lines(chars: [str], wide: [f32], room: f32, dots: f32) -> (str, str) {
+    let n = chars.len()
+    let first: u64 = 0
+    let used: f32 = 0.0
+    while first < n && (first == 0 || used + wide[first] <= room) {
+        used += wide[first]
+        first += 1
+    }
+    if first == n { return (joined(chars, 0, n), "") }
+    // the end that fits on the second line
+    let tail = n
+    let taken: f32 = 0.0
+    while tail > first && taken + wide[tail - 1] <= room {
+        taken += wide[tail - 1]
+        tail -= 1
+    }
+    if tail == first {
+        // all of it fits on two: broken between words where the rest still does
+        let at = first
+        let more = taken
+        while at > 1 && !breaks(chars[at - 1]) && more + wide[at - 1] <= room {
+            more += wide[at - 1]
+            at -= 1
+        }
+        if !breaks(chars[at - 1]) { at = first }
+        return (joined(chars, 0, at), joined(chars, at, n))
+    }
+    while tail < n && taken + dots > room {
+        taken -= wide[tail]
+        tail += 1
+    }
+    // the first line stops between words, where that does not cost it half of what it could show
+    let word = first
+    while word > first / 2 + 1 && !breaks(chars[word - 1]) { word -= 1 }
+    if breaks(chars[word - 1]) { first = word }
+    (joined(chars, 0, first), "…${joined(chars, tail, n)}")
+}
