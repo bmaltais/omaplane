@@ -193,6 +193,15 @@ pub struct Chrome {
     /// them. And how long the pointer rests on that key before the places open under it, ms (0: they never do).
     full_key: bool = false
     places_ms: f32 = 0.0
+    /// How long the places stay once the pointer is off them, ms.
+    places_leave_ms: f32 = 400.0
+    /// Whether a window in full screen has its minimise key; without, it is greyed and does nothing.
+    screen_minimise: bool = true
+    /// The bars brought down in full screen: how long the pointer is at the top edge first and how long they slide,
+    /// ms (0: at once, over the look's own time), and whether the bar of the top edge is solid black then.
+    down_after_ms: f32 = 0.0
+    down_ms: f32 = 0.0
+    down_black: bool = false
     /// What a double click on a window's bar does: 0 fills (and puts back), 1 minimises, 2 nothing.
     double: u32 = 0
     /// How far outside and inside the edge that is seen a window is taken to be resized, and how far along the edge
@@ -203,12 +212,13 @@ pub struct Chrome {
     filled_resizes: bool = false
     /// How much of the wallpaper shows, frosted, through the console, by day and at night.
     console_frost: [f32; 2] = [0.0; 2]
+    over: Choose = Choose {}
     search: Seek = Seek {}
     names: Names = Names {}
     notice: Card = Card {}
     dialog: Card = Card {}
     /// The movements, by `MOVES` (movement.blood).
-    moves: [Move; 13] = [Move {}; 13]
+    moves: [Move; 16] = [Move {}; 16]
 }
 
 const CONSOLE: str = "console"
@@ -259,6 +269,22 @@ const ROW: str = "menu_row"
 const BAR_WORDS: str = "title_bar"
 const POINTER: str = "pointer"
 
+/// `[overview]`: how the windows are chosen when the view draws back.
+@derive(Copy, std.Eq)
+pub struct Choose {
+    /// The way out and back, ms (0: the desk's own).
+    ms: f32 = 0.0
+    /// Names only on the one pointed at, on a pill this high in its middle (0: a name under every object).
+    pill: f32 = 0.0
+    /// The ring round the pointed one, in the accent: its width (0: the desk's mark) and how far out it is.
+    ring: f32 = 0.0
+    ring_out: f32 = 0.0
+    /// The dock stays.
+    dock: bool = false
+}
+
+const OVERVIEW: str = "overview"
+
 /// The least and most of `section.key` if it is one of these; none when it is not.
 fn bounds(section: str, key: str) -> Option<(f32, f32)> {
     let colour: (f32, f32) = (0.0, 16777215.0)
@@ -289,10 +315,17 @@ fn bounds(section: str, key: str) -> Option<(f32, f32)> {
         if key == "icon" { return .Some((0.0, 20.0)) }
         if key == "double_click" { return .Some((0.0, 2.0)) }
         if key == "x" { return .Some((0.0, 140.0)) }
-        if key == "one_name" { return .Some((0.0, 1.0)) }
+        if key == "one_name" || key == "down_black" { return .Some((0.0, 1.0)) }
+        if key == "down_after_ms" || key == "down_ms" { return .Some((0.0, 1000.0)) }
         for k in ["ink_day", "ink_night", "pale_day", "pale_night", "line_day", "line_night"] {
             if key == k { return .Some(colour) }
         }
+    }
+    if section == OVERVIEW {
+        if key == "ms" { return .Some((0.0, 1000.0)) }
+        if key == "pill" { return .Some((0.0, 60.0)) }
+        if key == "ring" || key == "ring_out" { return .Some((0.0, 12.0)) }
+        if key == "dock" { return .Some((0.0, 1.0)) }
     }
     if section == KEYS {
         for k in TITLE_KEYS {
@@ -302,7 +335,8 @@ fn bounds(section: str, key: str) -> Option<(f32, f32)> {
         if key == "left" || key == "hover_signs" { return .Some((0.0, 1.0)) }
         if key == "size" { return .Some((10.0, 24.0)) }
         if key == "full_screen" { return .Some((0.0, 1.0)) }
-        if key == "places_ms" { return .Some((0.0, 3000.0)) }
+        if key == "places_ms" || key == "places_leave_ms" { return .Some((0.0, 3000.0)) }
+        if key == "screen_minimise" { return .Some((0.0, 1.0)) }
         if key == "step" { return .Some((14.0, 32.0)) }
         if key == "x" { return .Some((8.0, 48.0)) }
         if key == "y" { return .Some((10.0, 30.0)) }
@@ -398,6 +432,11 @@ pub fn Chrome.of(set: kit.sets.Set) -> Chrome {
     c.hover_signs = stated(set, KEYS, "hover_signs", 0.0) > 0.5
     c.full_key = stated(set, KEYS, "full_screen", 0.0) > 0.5
     c.places_ms = stated(set, KEYS, "places_ms", 0.0)
+    c.places_leave_ms = stated(set, KEYS, "places_leave_ms", c.places_leave_ms)
+    c.screen_minimise = stated(set, KEYS, "screen_minimise", 1.0) > 0.5
+    c.down_after_ms = stated(set, BAR_WORDS, "down_after_ms", 0.0)
+    c.down_ms = stated(set, BAR_WORDS, "down_ms", 0.0)
+    c.down_black = stated(set, BAR_WORDS, "down_black", 0.0) > 0.5
     c.double = stated(set, BAR_WORDS, "double_click", 0.0).to_u32()
     for i in 0..4u64 {
         let name: str = TITLE_KEYS[i].clone()
@@ -433,11 +472,12 @@ pub fn Chrome.of(set: kit.sets.Set) -> Chrome {
     c.row_share = [stated(set, ROW, "share_day", 1.0), stated(set, ROW, "share_night", 1.0)]
     c.hands = stated(set, POINTER, "hands", 1.0) > 0.5
     c.console_frost = [stated(set, CONSOLE, "frost_day", 0.0), stated(set, CONSOLE, "frost_night", 0.0)]
+    c.over = Choose { ms: stated(set, OVERVIEW, "ms", 0.0), pill: stated(set, OVERVIEW, "pill", 0.0), ring: stated(set, OVERVIEW, "ring", 0.0), ring_out: stated(set, OVERVIEW, "ring_out", 0.0), dock: stated(set, OVERVIEW, "dock", 0.0) > 0.5 }
     c.search = seek_of(set)
     c.names = names_of(set)
     c.notice = card_of(set, NOTICES)
     c.dialog = card_of(set, DIALOGS)
-    for i in 0..13u64 { c.moves[i] = move_of(set, MOVES[i].clone()) }
+    for i in 0..16u64 { c.moves[i] = move_of(set, MOVES[i].clone()) }
     c
 }
 
