@@ -2229,12 +2229,12 @@ shows the subscriptions alone.
 - A choice runs `omarchy-agent-account-add --events` by itself and the pane follows it: its words, a code to
   confirm, a field for a pasted code or API key (Ctrl+V), **Open page** (https only, by `xdg-open`) and **Stop**.
   For a sign-in to another account than the browser's own the key is **Copy link**, to open in a private window.
-  `Esc` stops and goes back. What is pasted goes to the command's standard input and nowhere else; the field shows
+  `Esc` stops and goes back; a sign-in that has not ended 3 s after it was asked to is killed. What is pasted goes to the command's standard input and nowhere else; the field shows
   dots and is written over once sent, stopped or left.
 - A press on a subscription's line shows its keys: **Open** (`omarchy-agent` in a terminal window), **Default**
   (`omarchy-default-agent --select`, the account taken into use too), **Use**, **Rename**, **Add** (a further
   account, named first) and **Forget**, which asks before `omarchy-agent-account-remove`. The default agent's line
-  has a dot; the pane's foot names it.
+  has a dot; the pane's foot names it. A command that fails says why at the top of the pane.
 - Which command codes on which subscription, and the agents' names, are omaplane's own (after Omarchy's panel);
   addresses are never shown.
 

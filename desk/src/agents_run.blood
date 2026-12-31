@@ -6,6 +6,10 @@ namespace desk.app
 
 /// The longest a sign-in may take, ns.
 const AGENTS_SIGN_NS: u64 = 1200000000000
+/// How long a sign-in that was asked to end has to do so before it is killed, ns.
+const AGENTS_END_NS: u64 = 3000000000
+/// How long after a key typed by hand for a sign-in the next one is still taken for its rest, ns.
+const AGENTS_TRAIL_NS: u64 = 1000000000
 /// The most bytes a pasted key or code may have, and a name a person types.
 const AGENTS_SECRET: u64 = 4096
 const AGENTS_NAME: u64 = 28
@@ -32,7 +36,13 @@ struct Agents {
     account: str = ""
     /// The name typed for an account.
     typed: str = ""
-    secret: desk.wireless.Secret = desk.wireless.Secret { room: 4096 }
+    secret: desk.wireless.Secret = desk.wireless.Secret { room: AGENTS_SECRET }
+    /// Till when plain keys are swallowed though the field is gone (std.perf ns).
+    trailing: u64 = 0
+    /// Why the last account command failed ("": it did not).
+    note: str = ""
+    /// Sign-ins asked to end and not yet gone: the process, our end of its output and when it is killed.
+    ending: Vec<(i32, i32, u64)> = []
     /// The line whose keys are shown under it ("": none).
     unfolded: str = ""
     /// The sign-in: its process, our end of its standard input (-1: none), how much of what it said is read.
@@ -50,6 +60,8 @@ struct Agents {
     /// Presses the loop has to carry out, and the sign-out that is being asked about.
     wanted: Vec<str> = []
     forget: str = ""
+    /// The view that asks about it.
+    forget_at: u32 = 0
     /// The pane has just opened: with nobody signed in it opens on the choice.
     fresh: bool = false
     /// The sign-in's link is to be put on the clipboard.
@@ -170,8 +182,10 @@ fn Page.agents_marked(p: Page, lines: [desk.panel.Line]) -> Vec<desk.panel.Line>
             keys.push("Add")
             acts.push("add $provider")
         }
-        keys.push("Forget")
-        acts.push("forget $it")
+        if desk.agents.forgets(provider) {
+            keys.push("Forget")
+            acts.push("forget $it")
+        }
         // four fit side by side
         let k: u64 = 0
         while k < keys.len() {
@@ -234,6 +248,8 @@ fn Page.agents_sign(mut p: Page, move rest: Vec<str>, private: bool) needs { des
             let (job, input) = made
             p.agents.job = .Some(move job)
             p.agents.input = input
+            // our end does not wait (F_SETFL, O_NONBLOCK): a sign-in that does not read must not hold the desk
+            let _ = desk.ffi.Proc.fcntl(input, 4, 2048u64)
         }
         .Err(why) => {
             p.agents.failed = true
@@ -243,17 +259,40 @@ fn Page.agents_sign(mut p: Page, move rest: Vec<str>, private: bool) needs { des
 }
 
 /// Lets go of the sign-in: it is asked to end, which has it undo what it half made, and what was typed for it is
-/// written over.
+/// written over, a paste still on its way too. One that does not go is killed a little later (`agents_ended`).
 fn Page.agents_stop(mut p: Page) needs { desk.ffi.Proc, launch.Posix } {
     p.agents.secret.wipe()
+    if p.clip.agents { p.paste_drop() }
+    if std.mem.replace(mut p.agents.job, .None) is .Some(job) {
+        let one = job
+        // SIGTERM, to its whole group
+        let _ = desk.ffi.Proc.kill(-one.pid, 15)
+        // its output stays open till it is gone, so that what it says as it cleans up does not end it
+        p.agents.ending.push((one.pid, one.fd, std.perf.now_ns() + AGENTS_END_NS))
+        one.fd = -1
+        one.close()
+    }
     if p.agents.input >= 0 { let _ = launch.Posix.close(p.agents.input) }
     p.agents.input = -1
-    let .Some(job) = p.agents.job else { return }
-    // SIGTERM, to its whole group
-    let _ = desk.ffi.Proc.kill(-job.pid, 15)
-    p.plane.uncollected.push(job.pid)
-    job.close()
-    p.agents.job = .None
+}
+
+/// Collects the sign-ins that were asked to end, and kills those whose time is up. Only this collects them, so none
+/// that is signalled has been collected already.
+fn Page.agents_ended(mut p: Page) needs { desk.ffi.Proc, launch.Posix } {
+    let all: Vec<(i32, i32, u64)> = std.mem.replace(mut p.agents.ending, [])
+    let now = std.perf.now_ns()
+    for e in all {
+        let what = desk.agents.ending(desk.ffi.running(e.0), now, e.2)
+        if what == .Wait {
+            p.agents.ending.push((e.0, e.1, e.2))
+            continue
+        }
+        if what == .Kill {
+            let _ = desk.ffi.Proc.kill(-e.0, 9)
+            p.plane.uncollected.push(e.0)
+        }
+        if e.1 >= 0 { let _ = launch.Posix.close(e.1) }
+    }
 }
 
 /// Sends what is in the field to the sign-in, and writes it over.
@@ -361,6 +400,7 @@ fn Page.agents_do(mut p: Page, act: str) needs { host.wire.Wire, host.wire.Serve
     let provider: str = if words.len() > 1 { words[1].clone() } else { "" }
     let account: str = if words.len() > 2 { words[2].clone() } else { "" }
     if (!provider.is_empty() && !desk.agents.safe(provider)) || (!account.is_empty() && !desk.agents.safe(account)) { return }
+    p.agents.note = ""
     if verb == "plus" {
         p.agents_pick()
     } else if verb == "back" {
@@ -404,10 +444,9 @@ fn Page.agents_do(mut p: Page, act: str) needs { host.wire.Wire, host.wire.Serve
     } else if verb == "star" {
         let h = desk.agents.harness(provider)
         if h.is_empty() { return }
-        // the account first, so that what is read after it says both
-        if !p.agents_in_use(provider, account) { p.agents_command(["omarchy-agent-account-use", provider, account]) }
+        let used = p.agents_in_use(provider, account)
         p.agents.unfolded = ""
-        p.agents_command(["omarchy-default-agent", "--select", h])
+        p.agents_command(desk.agents.starring(provider, account, used, h))
     } else if verb == "use" {
         if account.is_empty() { return }
         p.agents.unfolded = ""
@@ -422,7 +461,7 @@ fn Page.agents_do(mut p: Page, act: str) needs { host.wire.Wire, host.wire.Serve
         if p.agents.view != .Renamed || name.is_empty() { return }
         p.agents.view = .Sections
         p.agents_command(["omarchy-agent-account-rename", p.agents.provider.clone(), p.agents.account.clone(), name])
-    } else if verb == "forget" {
+    } else if verb == "forget" && desk.agents.forgets(provider) {
         p.agents_ask(provider, account)
     }
 }
@@ -435,12 +474,15 @@ fn Page.agents_primary(p: Page, provider: str, account: str) -> bool {
 /// Asks before a sign-in is forgotten, in the look's question; Keep is the chosen key.
 fn Page.agents_ask(mut p: Page, provider: str, account: str) needs { host.wire.Wire, host.wire.Server } {
     p.agents.forget = "$provider $account"
+    p.agents.forget_at = p.v.key
+    let who = desk.agents.named(p.models.usage.lines.view_of(), p.agents.forget)
+    if who.is_empty() { who = desk.agents.name(provider) }
     let near = p.agents_near()
     p.leave()
     p.point_nowhere()
     p.v.seat.hover = 0
     p.v.front.menu = Menu {}
-    let question: str = "Forget this ${desk.agents.name(provider)} sign-in?"
+    let question: str = "Forget this $who sign-in?"
     p.put_question(Closing { of: WIRELESS_QUESTION, near, question, means: "You would sign in again to add it back.", keep: true, no: "Keep", yes: "Forget", signout: true })
 }
 
@@ -472,6 +514,7 @@ fn Page.agents_forget(mut p: Page) needs { host.wire.Wire, host.wire.Server, std
 /// A turn of the loop: the presses, the sign-in's words and its end, and the question's answer.
 fn Page.agents_mind(mut p: Page, win: u64) needs { outside.Win, host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc, std.sys.Env, std.sys.Stdio, std.sys.Clock } {
     if p.agents.adder.is_empty() { return }
+    p.agents_ended()
     let wanted: Vec<str> = std.mem.replace(mut p.agents.wanted, [])
     for act in wanted {
         let view = p.agents.view
@@ -489,26 +532,41 @@ fn Page.agents_mind(mut p: Page, win: u64) needs { outside.Win, host.wire.Wire, 
             p.agents_redraw()
         }
     }
-    if !p.agents.forget.is_empty() && p.v.front.closing.signout {
-        if p.v.front.closing.agreed {
-            p.v.front.closing.agreed = false
-            p.agents_forget()
-        } else if !p.v.front.shown {
-            p.agents.forget = ""
+    if p.v.front.closing.signout {
+        // a yes is taken now or not at all: one kept would forget whatever is asked about later
+        let agreed = p.v.front.closing.agreed
+        p.v.front.closing.agreed = false
+        if !p.agents.forget.is_empty() {
+            let said = desk.agents.answer(p.agents.forget_at, desk.agents.Front { view: p.v.key, agreed, shown: p.v.front.shown })
+            if said == .Yes { p.agents_forget() }
+            if said == .No { p.agents.forget = "" }
         }
     }
     // what was typed for a sign-in does not stay when the pane is left
     let shown = if p.v.hud.open is .Some(i) { p.of(i) == .Models } else { false }
     if !shown && p.agents.secret.chars() > 0 { p.agents.secret.wipe() }
+    if !shown && p.clip.agents { p.paste_drop() }
     // with nobody signed in, the pane opens on the choice
     if p.agents.fresh && (p.models.usage.read || p.models.usage.dir.is_empty()) {
         p.agents.fresh = false
         if p.agents_nobody() && p.agents.view == .Sections { p.agents_pick() }
     }
+    let now = std.perf.now_ns()
+    // past its time it is ended as Stop ends it, so that it can clean up: `Job.over` would kill it at once
+    if p.agents.job is .Some(job) {
+        if now >= job.since + job.longest {
+            p.agents_stop()
+            p.agents.failed = true
+            p.agents.result = "The sign-in took too long"
+            p.agents_read()
+            p.usage_read()
+            p.agents_redraw()
+        }
+    }
     // taken out while it is heard: what it says stays with it, and it is put back unless it has ended
     if p.agents.job is .None { return }
     let .Some(job) = std.mem.replace(mut p.agents.job, .None) else { return }
-    let over = job.over(std.perf.now_ns(), mut p.plane.uncollected)
+    let over = job.over(now, mut p.plane.uncollected)
     let heard: Vec<u8> = []
     heard.push_bytes(job.heard.view_of())
     let gone = over is .Some(_)
@@ -540,23 +598,38 @@ fn Page.agents_redraw(mut p: Page) {
 }
 
 /// What the field takes while it is up: every key without the logo key is its, so that nothing typed goes anywhere
-/// else. Ctrl+V and Shift+Insert paste.
+/// else. Ctrl+V and Shift+Insert paste. A held Enter or Space does nothing in this pane, and what is typed on just
+/// after the field has gone is swallowed, until a pause or a click.
 fn Page.agents_event(mut p: Page, win: u64, ev: outside.Event) -> bool needs { outside.Win, host.wire.Wire, host.wire.Server, desk.ffi.Proc, launch.Posix } {
-    if ev.kind != outside.KEY || ev.mods & outside.SUPER != 0 || !p.agents.typing() { return false }
+    if ev.kind == outside.DOWN || ev.kind == outside.RIGHT_DOWN { p.agents.trailing = 0 }
+    if ev.kind != outside.KEY || ev.mods & outside.SUPER != 0 { return false }
     let .Some(i) = p.v.hud.open else { return false }
     if p.of(i) != .Models || (p.v.front.shown && p.v.front.closing.notice == 0) { return false }
+    let enter = ev.key == outside.XK_ENTER || ev.key == outside.XK_KEYPAD_ENTER
+    let typing = p.agents.typing()
+    if ev.mods & outside.REPEAT != 0 && (enter || (ev.key == 32 && !typing)) { return true }
+    if !typing {
+        let plain = enter || ev.key == outside.XK_BACKSPACE || (mods_type(ev.mods) && ev.ch != 0 && ev.key != outside.XK_ESCAPE)
+        if !plain || std.perf.now_ns() >= p.agents.trailing { return false }
+        p.agents.trailing = std.perf.now_ns() + AGENTS_TRAIL_NS
+        return true
+    }
     if a_modifier(ev.key) { return true }
     let c = if ev.key >= 65 && ev.key <= 90 { ev.key + 32 } else { ev.key }
     let paste = (ev.mods & outside.CTRL != 0 && c == 118) || (ev.key == outside.XK_INSERT && ev.mods & outside.SHIFT != 0)
     if ev.key == outside.XK_ESCAPE {
         p.agents_press("back")
-    } else if ev.key == outside.XK_ENTER || ev.key == outside.XK_KEYPAD_ENTER {
+    } else if enter {
         p.agents_press(if p.agents.view == .Named { "named" } else if p.agents.view == .Renamed { "renamed" } else { "send" })
+        // another Enter only shows where the keys are: it must not press what comes up under them, such as Stop
+        p.v.hud.sheet.keys = false
+        p.v.hud.sheet.on = ""
     } else if paste {
         p.agents_paste(win)
     } else if ev.key == outside.XK_BACKSPACE {
         if p.agents.view == .Signing {
             p.agents.secret.erase()
+            p.agents.trailing = std.perf.now_ns() + AGENTS_TRAIL_NS
         } else if !p.agents.typed.is_empty() {
             let cut = p.agents.typed.len() - 1
             while cut > 0 && p.agents.typed.byte(cut).to_u32() >= 128 && p.agents.typed.byte(cut).to_u32() < 192 { cut -= 1 }
@@ -564,6 +637,7 @@ fn Page.agents_event(mut p: Page, win: u64, ev: outside.Event) -> bool needs { o
         }
     } else if mods_type(ev.mods) && ev.ch != 0 {
         p.agents_typed(ev.ch)
+        if p.agents.view == .Signing { p.agents.trailing = std.perf.now_ns() + AGENTS_TRAIL_NS }
     }
     p.agents_redraw()
     true
@@ -594,7 +668,8 @@ fn Page.agents_pasted(mut p: Page, line: str) {
     p.agents_redraw()
 }
 
-/// As the desk ends, and as the pane is left with nothing being signed in.
+/// As the desk ends.
 fn Page.agents_end(mut p: Page) needs { desk.ffi.Proc, launch.Posix } {
     p.agents_stop()
+    for e in p.agents.ending { p.plane.uncollected.push(e.0) }
 }
