@@ -1215,6 +1215,20 @@ months beside it, the days' names and six weeks, today in a round mark (`width`,
 `row`, `mark`, `size`, `padding`, `foot`; `inset`, `drop`, `radius`). The keys, the wheel, the week numbers and the
 first day of the week are the clock's. `tools/taskbar.sh` tries both panes.
 
+**The notices over it.** Where the month's file says `notices` (the head's words; Skylight: "Notifications"), a second
+plate stands `notices_gap` over the month, as wide, and comes and goes with it. They are Notification Center's notices
+with its rules (below): Omarchy's two files, only read and only while the pane is open; cleared here only; nothing of
+a notice is run, and a press on a card brings forward the windows of its app, if it is open. An app's icon and name,
+then a card for each notice (the time it came, title, words), the newest app first. "Clear all" (`clear`) stands in
+the head, and a key on a card's corner while it is pointed at clears that one. With none the pane is the head and
+`none`, as low as that; with some it is as high as the room over the month (`notices_fill = 0`: as high as they are),
+and the wheel over it moves one notice at a time where they are more than fit. A key with the sign `bell` (`bell_on`
+when on) shows and switches Omarchy's do not disturb, the setting of the Control Centre's tile; where the computer
+has none, or the file says no `bell`, there is no key. `notice_name`, `notice_in`, `notice_time`, `line`, `lines`,
+`pad`, `corner`, `icon` are the cards' sizes. Under a bar of the top edge there is no such pane. The taskbar's clock
+says nothing of new notices: nothing remembers what was seen, and the files are not read while it is closed.
+`tools/notices.sh` tries it.
+
 ### The AI models as a pane
 
 A look that names a file for it (`[bars] models`, Skylight: `looks/bars/skylight-models.toml`) has a bar's key for the
@@ -1246,7 +1260,7 @@ next turn of the desk (at the latest when the minute turns).
 
 `[bar]` holds its sizes, words, colours and the time it takes; `[calendar]`, `[clock]`, `[load]` and `[battery]` are
 the widgets (`piece = round`: small, two beside each other; `wide`: a row, `tall` high), in that order.
-`tools/notices.sh` tries it with a made-up home and made-up notices.
+`tools/notices.sh` tries it, and the pane over Skylight's month, with a made-up home and made-up notices.
 
 ## Settings pages
 
