@@ -13,8 +13,6 @@ const MODELS_CLOSED_NS: u64 = 300000000000
 const MODELS_READ_NS: u64 = 20000000000
 const MODELS_STOP_NS: u64 = 200000000000
 const MODELS_START_NS: u64 = 1500000000000
-/// How soon one that closed its pipe and has not ended is looked at again, ns.
-const MODELS_COLLECT_NS: u64 = 50000000
 /// When the command that writes the usage records is given up, ns, and how many records are read.
 const MODELS_USAGE_NS: u64 = 120000000000
 const MODELS_RECORDS: u64 = 64
@@ -27,11 +25,7 @@ struct ModelsJob {
     what: ModelsRead
     host: str
     recipe: str
-    pid: i32
-    /// Our end of its pipe (-1: closed).
-    fd: i32
-    since: u64
-    heard: Vec<u8> = []
+    run: Job
 }
 
 /// The subscriptions' records: the folder ("": there is none), whether it has been read, what it said when it was
@@ -140,23 +134,16 @@ fn Page.models_start(mut p: Page, what: ModelsRead, host: str, recipe: str, move
     for a in argv { full.push(a.clone()) }
     let env: Vec<str> = []
     for v in std.sys.Env.vars() { env.push("${v.0}=${v.1}") }
-    let ends: Vec<i32> = [-1i32, -1]
-    let pid: i32 = 0
-    // O_CLOEXEC
-    if desk.ffi.Proc.pipe2(mut ends, 524288) == 0 {
-        // our end alone does not wait (F_SETFL, O_NONBLOCK)
-        let _ = desk.ffi.Proc.fcntl(ends[0], 4, 2048u64)
-        try {
-            pid = launch.spawn(launch.Run { program: "/bin/sh", argv: move full, env: move env, dir: "", output: "", out: ends[1] })?
-        } catch {
-            launch.NotStarted { why } => { std.sys.Stdio.eprintln("desk: models: $why") }
+    match job_start("/bin/sh", move full, move env, models_longest(what), true) {
+        .Ok(run) => {
+            p.models.jobs.push(ModelsJob { what, host: host.clone(), recipe: recipe.clone(), run: move run })
+            true
         }
-        let _ = launch.Posix.close(ends[1])
-        if pid == 0 { let _ = launch.Posix.close(ends[0]) }
+        .Err(why) => {
+            std.sys.Stdio.eprintln("desk: models: $why")
+            false
+        }
     }
-    if pid == 0 { return false }
-    p.models.jobs.push(ModelsJob { what, host: host.clone(), recipe: recipe.clone(), pid, fd: ends[0], since: std.perf.now_ns() })
-    true
 }
 
 fn Page.models_busy(p: Page, what: ModelsRead, host: str) -> bool {
@@ -206,12 +193,8 @@ fn Page.models_machine(p: Page, host: str) -> Option<u64> {
     .None
 }
 
-/// How a command ended: `Late` when it was ended for taking too long.
-@derive(Copy, Eq)
-enum ModelsEnd { Fine, Failed, Late }
-
 /// A command has ended, or was ended.
-fn Page.models_done(mut p: Page, what: ModelsRead, host: str, recipe: str, since: u64, said: str, end: ModelsEnd) needs { desk.ffi.Proc, launch.Posix, std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock } {
+fn Page.models_done(mut p: Page, what: ModelsRead, host: str, recipe: str, since: u64, said: str, end: JobEnd) needs { desk.ffi.Proc, launch.Posix, std.sys.Env, std.sys.Stdio, std.sys.Fs, std.sys.Clock } {
     if what == .Usage {
         if end != .Fine { std.sys.Stdio.eprintln("desk: models: omarchy-agent-usage-update: ${if end == .Late { "it took too long" } else { desk.models.last_line(said) }}") }
         p.usage_read()
@@ -271,39 +254,12 @@ fn Page.models_mind(mut p: Page) needs { desk.ffi.Proc, launch.Posix, std.sys.En
     if !hidden && opened { p.usage_renew() }
     let i: u64 = 0
     while i < p.models.jobs.len() {
-        if p.models.jobs[i].fd >= 0 {
-            let chunk: Vec<u8> = Vec.filled(8192, 0u8)
-            for _ in 0..64 {
-                let got = desk.ffi.Proc.read(p.models.jobs[i].fd, mut chunk, 8192u64)
-                if got < 0 { break }
-                if got == 0 {
-                    let _ = launch.Posix.close(p.models.jobs[i].fd)
-                    p.models.jobs[i].fd = -1
-                    break
-                }
-                if p.models.jobs[i].heard.len() <= desk.models.MOST { p.models.jobs[i].heard.push_bytes(chunk[0..got.to_u64()]) }
-            }
-        }
-        let what = p.models.jobs[i].what
-        let longest = models_longest(what)
-        let late = now >= p.models.jobs[i].since + longest
-        if late {
-            let _ = desk.ffi.Proc.kill(-p.models.jobs[i].pid, 9)
-        } else if p.models.jobs[i].fd >= 0 {
-            i += 1
-            continue
-        }
-        let status: i32 = 0
-        // WNOHANG (1), unless it was just killed
-        if desk.ffi.Proc.waitpid(p.models.jobs[i].pid, mut status, if late { 0 } else { 1 }) == 0 {
+        let .Some(ended) = p.models.jobs[i].run.mind(now) else {
             i += 1
             continue
         }
         let job = try { p.models.jobs.remove(i)? } catch { std.NotFound { .. } => { break } }
-        if job.fd >= 0 { let _ = launch.Posix.close(job.fd) }
-        let said = std.text.from_utf8_lossy(job.heard)
-        let end: ModelsEnd = if late { .Late } else if status == 0 { .Fine } else { .Failed }
-        p.models_done(job.what, job.host, job.recipe, job.since, said, end)
+        p.models_done(job.what, job.host, job.recipe, job.run.since, ended.said, ended.end)
     }
 }
 
@@ -315,8 +271,7 @@ fn Page.models_due(p: Page) -> u64 {
     // a time gone by that nothing answers would spin the loop: hidden, no round is due
     let next: u64 = if p.models_hidden() { 0 } else { p.models.asked + if p.models.open { MODELS_OPEN_NS } else { MODELS_CLOSED_NS } }
     for j in p.models.jobs {
-        let longest = models_longest(j.what)
-        let due = if j.fd < 0 { std.perf.now_ns() + MODELS_COLLECT_NS } else { j.since + longest }
+        let due = j.run.due()
         next = if next == 0 { due } else { std.num.min(next, due) }
     }
     next
@@ -347,13 +302,9 @@ fn Page.models_run(mut p: Page, start: bool, host: str, recipe: str) needs { des
 
 /// As the desk ends: the reads end with it; a start or stop is left to go on by itself. Where the desk is the unit
 /// of Start at login, systemd ends what is left of it with the unit.
-fn Page.models_end(mut p: Page) needs { desk.ffi.Proc } {
-    for j in p.models.jobs {
-        if j.what == .Hosts || j.what == .Status {
-            let _ = desk.ffi.Proc.kill(-j.pid, 9)
-            let status: i32 = 0
-            let _ = desk.ffi.Proc.waitpid(j.pid, mut status, 0)
-        }
+fn Page.models_end(mut p: Page) needs { desk.ffi.Proc, launch.Posix } {
+    for j in mut p.models.jobs {
+        if j.what == .Hosts || j.what == .Status { j.run.kill() }
     }
     p.models.jobs = []
 }
