@@ -1,0 +1,694 @@
+/// The Control Centre: a component of the HUD whose tiles are a look's file (`[bars] control`, kit.bars), opened by
+/// its key of the top bar (bars_view.blood). Which tiles, in what order, with what signs and colours, is the file's;
+/// what a tile shows and does is one of the words here. A tile whose program or device is not there is left out and
+/// the others close up (kit.tiles). Omarchy's rows are read only while it is open (omarchy_run.blood).
+namespace desk.app
+
+/// What a tile's name, sign or value stands on, px: the header of a list opened in the pane, a row of it, and
+/// the room under the last.
+const CONTROL_HEAD: f32 = 40.0
+const CONTROL_ROW: f32 = 30.0
+const CONTROL_FOOT: f32 = 8.0
+
+/// The colours of the page in the palette's first places (`[bar]` of the file), and the first of those a tile's
+/// own `sign_on` takes.
+const C_INK: u32 = 0
+const C_SECOND: u32 = 1
+const C_DISC: u32 = 2
+const C_DISC_ON: u32 = 3
+const C_SIGN: u32 = 4
+const C_SIGN_ON: u32 = 5
+const C_TRACK: u32 = 6
+const C_FILL: u32 = 7
+const C_OWN: u32 = 8
+const C_END: u32 = 18
+
+/// A tile as last gathered.
+struct Tile {
+    kind: kit.bars.Kind
+    shows: str
+    name: str
+    /// Under the name ("": the name stands alone).
+    state: str = ""
+    on: bool = false
+    /// It has not answered: it is there and does nothing.
+    dim: bool = false
+    /// A slider's, 0 to 1.
+    value: f32 = 0.0
+    /// Its settings page ("": none).
+    page: str = ""
+    /// Only its disc switches it.
+    disc_only: bool = false
+    more: bool = false
+    /// Its sign off and on (a slider's: low and high), and that of its disc to more.
+    sign: Vec<thing.kind.Stroke> = []
+    sign_on: Vec<thing.kind.Stroke> = []
+    sign_more: Vec<thing.kind.Stroke> = []
+    /// Which of the palette's places its own `sign_on` has.
+    colour: u32 = 5
+}
+
+/// The numbers of `[bar]`.
+@derive(Copy)
+struct PaneStyle {
+    cell: f32 = 64.0
+    gap: f32 = 12.0
+    columns: u32 = 4
+    inset: f32 = 14.0
+    drop: f32 = 12.0
+    slider_radius: f32 = 23.0
+    media_radius: f32 = 30.0
+    disc: f32 = 36.0
+    sign_size: f32 = 22.0
+    sign_big: f32 = 26.0
+    line: f32 = 2.0
+    word: f32 = 13.0
+    word_weight: u32 = 600
+}
+
+/// What can be pressed; `Choice`: a row of the list opened in the pane.
+@derive(Copy, std.Eq)
+enum ControlSpot { Disc(u64), Tile(u64), Slide(u64), More(u64), Key(u64, u32), Back, Choice(u64) }
+
+/// The open pane: the tiles, the list opened in it ("": the tiles), where the keys are, and whether a slider is
+/// held.
+struct Control {
+    tiles: Vec<Tile> = []
+    style: PaneStyle = PaneStyle {}
+    colours: Vec<[f32; 4]> = []
+    list: str = ""
+    focus: u64 = 0
+    keys: bool = false
+    drag: bool = false
+    /// What was last gathered, to tell when there is something new.
+    said: str = ""
+}
+
+fn control_cells(kind: kit.bars.Kind, columns: u32) -> (u32, u32) {
+    match kind {
+        .Round => (1, 1)
+        .Slider => (columns, 1)
+        .Media => (2, 2)
+        _ => (2, 1)
+    }
+}
+
+fn pane_number(b: kit.bars.Bar, key: str, around: kit.bars.Around, range: (f32, f32), other: f32) -> f32 {
+    try { b.kept(b.pane, key, desk.editor.CONTROL, Map.new(), around, range, other)? } catch { kit.sets.Bad { .. } => other }
+}
+
+fn Page.control_strokes(p: Page, piece: kit.bars.Piece, key: str) -> Vec<thing.kind.Stroke> {
+    let .Some(v) = piece.value(key) else { return [] }
+    let lines = try { kit.pages.strokes(kit.bars.Raw { key: key.clone(), value: piece.text(key) ?? "", at: v.at.clone() })? } catch { kit.sets.Bad { .. } => [] }
+    bar_strokes(lines.view_of())
+}
+
+/// The row of Omarchy's table called `id`, as it stands (none: not on this computer).
+fn Page.control_row(p: Page, id: str) -> Option<Told> {
+    let .Some(k) = desk.omarchy.find(id) else { return .None }
+    p.system_told(k)
+}
+
+/// The rows of Omarchy's table the tiles of the file show.
+fn Page.control_rows(p: Page) -> Vec<u64> {
+    let out: Vec<u64> = []
+    let .Some(b) = p.settings.control else { return out }
+    for piece in b.pieces {
+        let shows: str = piece.text("shows") ?? ""
+        for id in desk.omarchy.rows_shown(shows) {
+            if desk.omarchy.find(id) is .Some(k) { out.push(k) }
+        }
+    }
+    out
+}
+
+/// What a tile of `shows` is now into `t`; false: what it shows is not on this computer.
+fn Page.control_value(p: Page, mut t: Tile) -> bool {
+    let shows: str = t.shows.clone()
+    if shows == "night" {
+        t.on = p.night
+        return true
+    }
+    if shows == "mic" || shows == "volume" {
+        let c = p.loud_column(if shows == "mic" { 1u64 } else { 0u64 })
+        if c.off { return false }
+        t.on = c.muted
+        t.value = std.f32.clamp(c.volume / 100.0, 0.0, 1.0)
+        if shows == "volume" { t.state = p.loud_side(0).name }
+        return true
+    }
+    if shows == "output" {
+        if p.mixer.fd() < 0 { return false }
+        t.state = p.loud_side(0).name
+        return true
+    }
+    if shows == "media" {
+        if p.mixer.player_fd() < 0 { return false }
+        let keys = p.mixer.keys()
+        t.on = keys.playing
+        t.dim = !keys.play
+        t.state = if keys.playing { "Playing" } else { "Not Playing" }
+        return true
+    }
+    let ids = desk.omarchy.rows_shown(shows)
+    if ids.is_empty() { return false }
+    let .Some(row) = p.control_row(ids[0]) else { return false }
+    // a second row says what is connected, or that there is no such device
+    let named: Option<Told> = if ids.len() > 1 { p.control_row(ids[1]) } else { .None }
+    if ids.len() > 1 && named is .None { return false }
+    if row.value == .Some(desk.omarchy.NO_DEVICE) || (named is .Some(n) && n.value == .Some(desk.omarchy.NO_DEVICE)) { return false }
+    let .Some(v) = row.value else {
+        t.dim = true
+        t.state = row.under.clone()
+        return true
+    }
+    if shows == "power" {
+        if v >= 0.0 && v.to_u64() < row.offered.len() { t.state = desk.omarchy.called(row.offered[v.to_u64()]) }
+    } else {
+        t.on = v > 0.5
+        if shows == "dnd" {
+            t.state = if t.on { "On" } else { "" }
+        } else if shows == "wifi" || shows == "bluetooth" {
+            let what: str = if named is .Some(n) { n.says.clone() } else { "" }
+            t.state = if !t.on { "Off" } else if !what.is_empty() { what } else if shows == "wifi" { "Not connected" } else { "On" }
+        }
+    }
+    if !row.under.is_empty() { t.state = row.under.clone() }
+    true
+}
+
+/// Takes the file and what the computer says into the tiles, the style and the colours.
+fn Page.control_gather(mut p: Page) {
+    let .Some(b) = p.settings.control else {
+        p.v.hud.control.tiles.clear()
+        return
+    }
+    let around = kit.bars.Around.of(p.look, p.v.w.to_f32(), p.v.h.to_f32())
+    let d = PaneStyle {}
+    let px: (f32, f32) = (0.0, 512.0)
+    let style = PaneStyle {
+        cell: pane_number(b, "cell", around, (24.0, 256.0), d.cell)
+        gap: pane_number(b, "gap", around, (0.0, 64.0), d.gap)
+        columns: std.num.clamp(pane_number(b, "columns", around, px, 4.0).to_u32(), 2u32, kit.tiles.MOST_COLUMNS)
+        inset: pane_number(b, "inset", around, px, d.inset)
+        drop: pane_number(b, "drop", around, px, d.drop)
+        slider_radius: pane_number(b, "slider_radius", around, px, d.slider_radius)
+        media_radius: pane_number(b, "media_radius", around, px, d.media_radius)
+        disc: pane_number(b, "disc", around, (0.0, 128.0), d.disc)
+        sign_size: pane_number(b, "sign_size", around, (0.0, 96.0), d.sign_size)
+        sign_big: pane_number(b, "sign_big", around, (0.0, 96.0), d.sign_big)
+        line: pane_number(b, "line", around, (0.5, 8.0), d.line)
+        word: pane_number(b, "word", around, (6.0, 32.0), d.word)
+        word_weight: std.num.clamp(pane_number(b, "word_weight", around, (100.0, 900.0), 600.0).to_u32(), 100u32, 900u32)
+    }
+    // a colour is "#rrggbb", read as its number; three of them say how much of what is under they cover
+    let plain: [u32; 8] = [0xffffff, 0xffffff, 0xffffff, 0xffffff, 0xffffff, 0x007aff, 0xffffff, 0xffffff]
+    let names = std.text.split(kit.bars.COLOURS, " ")
+    let colours: Vec<[f32; 4]> = []
+    for i in 0..plain.len() {
+        let rgb = kit.colour.hex(pane_number(b, names[i], around, (0.0, 16777215.0), plain[i].to_f32()).to_u32())
+        let share: f32 = if names[i] == "second" || names[i] == "disc_off" || names[i] == "track" {
+            pane_number(b, "${names[i]}_share", around, (0.0, 1.0), 0.3)
+        } else {
+            1.0
+        }
+        colours.push([rgb[0], rgb[1], rgb[2], share])
+    }
+    let tiles: Vec<Tile> = []
+    for piece in b.pieces {
+        if piece_number(b, piece, "shown", around, 1.0) == 0.0 { continue }
+        let kind = piece.kind
+        if kind != .Round && kind != .Wide && kind != .Slider && kind != .List && kind != .Media { continue }
+        let t = Tile {
+            kind, shows: piece.text("shows") ?? "", name: piece.text("name") ?? "", page: piece.text("page") ?? ""
+            disc_only: (piece.text("press") ?? "") == "disc", more: (piece.text("more") ?? "") == "output"
+            sign: p.control_strokes(piece, "strokes"), sign_on: p.control_strokes(piece, if kind == .Slider { "strokes_high" } else { "strokes_on" })
+            sign_more: p.control_strokes(piece, "strokes_more"), colour: C_SIGN_ON
+        }
+        if t.shows.is_empty() || !p.control_value(mut t) { continue }
+        if piece.value("sign_on") is .Some(_) && colours.len().to_u32() < C_END {
+            let own = kit.colour.hex(piece_number(b, piece, "sign_on", around, 0.0).to_u32())
+            t.colour = colours.len().to_u32()
+            colours.push([own[0], own[1], own[2], 1.0])
+        }
+        tiles.push(move t)
+    }
+    p.v.hud.control.style = style
+    p.v.hud.control.colours = colours
+    p.v.hud.control.tiles = move tiles
+}
+
+/// The rows of the list opened in the pane, each with whether it is the one in use.
+fn Page.control_choices(p: Page) -> Vec<(str, bool)> {
+    let out: Vec<(str, bool)> = []
+    let list: str = p.v.hud.control.list.clone()
+    if list == "power" {
+        if p.control_row(desk.omarchy.POWER) is .Some(row) {
+            for i in 0..row.offered.len() { out.push((desk.omarchy.called(row.offered[i]), row.value == .Some(i.to_f32()))) }
+        }
+    } else if list == "output" {
+        for c in p.mixer.sound.choices(.Output) { out.push((c.title.clone(), c.used)) }
+    }
+    out
+}
+
+/// Where the tiles lie, from the pane's corner, and the pane's size.
+fn Page.control_grid(p: Page) -> (Vec<engine.geom.Rect>, [f32; 2]) {
+    let s = p.v.hud.control.style
+    let sizes: Vec<(u32, u32)> = []
+    for t in p.v.hud.control.tiles { sizes.push(control_cells(t.kind, s.columns)) }
+    let at = kit.tiles.flow(s.columns, sizes.view_of())
+    let step = s.cell + s.gap
+    let out: Vec<engine.geom.Rect> = []
+    for i in 0..at.len() {
+        out.push(engine.geom.rect(at[i].0.to_f32() * step, at[i].1.to_f32() * step, sizes[i].0.to_f32() * step - s.gap, sizes[i].1.to_f32() * step - s.gap))
+    }
+    let wide = s.columns.to_f32() * step - s.gap
+    let rows = kit.tiles.rows(at.view_of(), sizes.view_of())
+    let tall = if p.v.hud.control.list.is_empty() {
+        std.f32.max(rows.to_f32() * step - s.gap, 0.0)
+    } else {
+        CONTROL_HEAD + CONTROL_ROW * p.control_choices().len().to_f32() + CONTROL_FOOT
+    }
+    (out, [wide, tall])
+}
+
+/// Where the pane lies: in from the right edge, under the bar.
+fn Page.control_rect(p: Page) -> engine.geom.Rect {
+    let (_, size) = p.control_grid()
+    let s = p.v.hud.control.style
+    let x = std.f32.floor(std.f32.max(p.v.w.to_f32() - s.inset - size[0], 0.0))
+    engine.geom.rect(x, p.v.hud.bar.tall + s.drop, size[0], size[1])
+}
+
+/// The disc of the wide tile at `r`.
+fn control_disc(s: PaneStyle, r: engine.geom.Rect) -> engine.geom.Rect { engine.geom.round(r.x + 0.5 * s.cell, r.cy(), 0.5 * s.disc) }
+
+/// The track of the slider's tile at `r`, and its disc to more where it has one.
+fn control_track(r: engine.geom.Rect, more: bool) -> engine.geom.Rect {
+    engine.geom.rect(r.x + 37.0, r.y + 40.0, std.f32.max(r.w - if more { 116.0 } else { 75.0 }, 1.0), 4.0)
+}
+fn control_more(r: engine.geom.Rect) -> engine.geom.Rect { engine.geom.round(r.x + r.w - 27.5, r.y + 42.0, 13.0) }
+
+/// Where the three keys of the media square stand: previous, play, next.
+fn control_media_key(r: engine.geom.Rect, k: u32) -> engine.geom.Rect { engine.geom.rect(r.x + 10.0 + 40.5 * k.to_f32(), r.y + 92.0, 39.0, 36.0) }
+
+/// What can be pressed on the pane, window px: of two on one another the upper comes first.
+fn Page.control_spots(p: Page) -> Vec<(ControlSpot, engine.geom.Rect)> {
+    let pane = p.control_rect()
+    let out: Vec<(ControlSpot, engine.geom.Rect)> = []
+    if !p.v.hud.control.list.is_empty() {
+        out.push((.Back, engine.geom.rect(pane.x, pane.y, pane.w, CONTROL_HEAD)))
+        for i in 0..p.control_choices().len() {
+            out.push((.Choice(i), engine.geom.rect(pane.x + 8.0, pane.y + CONTROL_HEAD + CONTROL_ROW * i.to_f32(), pane.w - 16.0, CONTROL_ROW)))
+        }
+        return out
+    }
+    let (rects, _) = p.control_grid()
+    for k in 0..rects.len() {
+        let t = p.v.hud.control.tiles[k]
+        let r = engine.geom.rect(rects[k].x + pane.x, rects[k].y + pane.y, rects[k].w, rects[k].h)
+        if t.kind == .Slider {
+            if t.more { out.push((.More(k), control_more(r))) }
+            let track = control_track(r, t.more)
+            out.push((.Slide(k), engine.geom.rect(track.x - 8.0, track.y - 12.0, track.w + 16.0, 28.0)))
+        } else if t.kind == .Media {
+            for n in 0..3u32 { out.push((.Key(k, n), control_media_key(r, n))) }
+        } else {
+            if t.disc_only { out.push((.Disc(k), control_disc(p.v.hud.control.style, r))) }
+            out.push((.Tile(k), r))
+        }
+    }
+    out
+}
+
+/// Those the keys go through: of a tile switched by its disc only, the disc.
+fn Page.control_focused(p: Page) -> Vec<u64> {
+    let spots = p.control_spots()
+    let out: Vec<u64> = []
+    for i in 0..spots.len() {
+        if spots[i].0 is .Tile(k) && p.v.hud.control.tiles[k].disc_only { continue }
+        out.push(i)
+    }
+    out
+}
+
+// ---- what it keeps up ----
+
+/// Open, its rows are read and its picture follows what they say and where its opening has it.
+fn Page.control_mind(mut p: Page, i: u64) {
+    let open = p.v.hud.open == .Some(i)
+    if open {
+        p.system_shows("control", "control", p.control_rows())
+    } else {
+        p.system_hides("control")
+    }
+    let u = p.v.hud.trays[i].unfold
+    if !u.there() {
+        p.v.hud.trays[i].grown = .None
+        p.v.hud.control.list = ""
+        return
+    }
+    if open { p.control_gather() }
+    let pane = p.control_rect()
+    let said: str = "${p.control_said()} ${pane.x} ${pane.y} ${pane.w} ${pane.h} ${p.night}"
+    if said != p.v.hud.control.said {
+        p.v.hud.control.said = said
+        p.v.hud.trays[i].old = true
+        p.v.hud.trays[i].unfold.size = [pane.w, pane.h]
+        p.v.hud.trays[i].moved = true
+        p.panel_at(i, pane)
+    }
+    let m = p.look.chrome.moves[if open { kit.look.PANE_IN } else { kit.look.PANE_OUT }]
+    let grown: Option<[f32; 4]> = if !m.plays(p.look.motion.speed, p.v.anim.reduced) {
+        .None
+    } else {
+        let seen = if open { m.coming(u.far) } else { m.going(1.0 - u.far) }
+        let left = if open { 1.0 - m.way(u.far) } else { m.way(1.0 - u.far) }
+        .Some([std.f32.clamp(seen, 0.0, 1.0), m.size_at(left), pane.cx(), pane.y])
+    }
+    if grown != p.v.hud.trays[i].grown {
+        p.v.hud.trays[i].grown = grown
+        p.v.hud.trays[i].moved = true
+    }
+}
+
+/// How long its coming or going takes, s.
+fn Page.control_seconds(p: Page, open: bool) -> f32 {
+    p.look.chrome.moves[if open { kit.look.PANE_IN } else { kit.look.PANE_OUT }].seconds(p.look.motion.speed, p.v.anim.reduced)
+}
+
+/// What it shows, as one line: the checks read it, and a change of it is a new picture.
+fn Page.control_said(p: Page) -> str {
+    let c = p.v.hud.control
+    let out: str = "list <${c.list}> keys ${c.keys} ${c.focus}"
+    for t in c.tiles { out.push(" {${t.shows} ${if t.on { "on" } else { "off" }}${if t.dim { " dim" } else { "" }} ${std.f32.round(t.value * 100.0).to_i32()} <${t.state}>}") }
+    for r in p.control_choices() { out.push(" (${r.0}${if r.1 { " used" } else { "" }})") }
+    out
+}
+
+/// The pane on one line, for the checks.
+fn Page.control_line(p: Page, i: u64) -> str {
+    let t = p.v.hud.trays[i]
+    if !t.used { return "" }
+    let r = t.panel
+    let line = "shown ${t.shown} t ${t.t} panel ${r.x.to_i32()},${r.y.to_i32()},${r.w.to_i32()},${r.h.to_i32()}"
+    if !t.unfold.there() { return line }
+    let out = "$line open ${t.unfold.open} far ${t.unfold.far} ${p.control_said()}"
+    let (rects, _) = p.control_grid()
+    for k in 0..rects.len() {
+        let at = rects[k]
+        out.push(" [tile.${p.v.hud.control.tiles[k].shows} ${(at.x + r.x).to_i32()},${(at.y + r.y).to_i32()},${at.w.to_i32()},${at.h.to_i32()}]")
+    }
+    for spot in p.control_spots() {
+        let name = match spot.0 {
+            .Disc(k) => "disc.${p.v.hud.control.tiles[k].shows}"
+            .Tile(k) => "press.${p.v.hud.control.tiles[k].shows}"
+            .Slide(k) => "slide.${p.v.hud.control.tiles[k].shows}"
+            .More(k) => "more.${p.v.hud.control.tiles[k].shows}"
+            .Key(_, n) => "media.$n"
+            .Back => "back"
+            .Choice(n) => "choice.$n"
+        }
+        out.push(" [$name ${spot.1.cx().to_i32()},${spot.1.cy().to_i32()}]")
+    }
+    out
+}
+
+// ---- drawing ----
+
+fn control_box(r: engine.geom.Rect, radius: f32, colour: u32) -> desk.scene.Part {
+    desk.scene.Part { item: desk.scene.CONTROL_BOX, fixed: radius, colour, ..desk.scene.part(desk.scene.CONTROL, "", r, 0) }
+}
+
+fn control_sign(at: (f32, f32), size: f32, line: f32, move sign: Vec<thing.kind.Stroke>, colour: u32) -> desk.scene.Part {
+    let r = engine.geom.rect(at.0 - 0.5 * size, at.1 - 0.5 * size, size, size)
+    desk.scene.Part { item: desk.scene.CONTROL_SIGN, sign, extra: line, colour, ..desk.scene.part(desk.scene.CONTROL, "", r, 0) }
+}
+
+/// Words with their middle at `y`, from `x`, cut at `wide`; `right`: against the end of that room.
+fn control_words(x: f32, y: f32, wide: f32, text: str, size: f32, weight: u32, colour: u32, right: bool) -> desk.scene.Part {
+    let r = engine.geom.rect(x, y - size, std.f32.max(wide, 1.0), 2.0 * size)
+    desk.scene.Part { text: text.clone(), size, weight, colour, at: [x, std.f32.round(y + size * 0.36)], item: if right { 2 } else { 1 }, extra: r.w, ..desk.scene.part(desk.scene.TEXT, "", r, 0) }
+}
+
+fn control_point(x: f32, y: f32, wide: f32, tall: f32, back: bool, colour: u32) -> desk.scene.Part {
+    let r = engine.geom.rect(x - 0.5 * wide, y - 0.5 * tall, wide, tall)
+    desk.scene.Part { item: desk.scene.CONTROL_POINT, fixed: if back { 1.0 } else { 0.0 }, colour, ..desk.scene.part(desk.scene.CONTROL, "", r, 0) }
+}
+
+/// One tile's parts at `r`.
+fn Page.control_tile(p: Page, k: u64, r: engine.geom.Rect, mut out: Vec<desk.scene.Part>) {
+    let s = p.v.hud.control.style
+    let t = p.v.hud.control.tiles[k].clone()
+    let sign: Vec<thing.kind.Stroke> = if t.on && !t.sign_on.is_empty() { t.sign_on.clone() } else { t.sign.clone() }
+    let under: u32 = if t.dim { C_SECOND } else { C_SIGN }
+    if t.kind == .Round {
+        if t.on { out.push(control_box(r, 0.5 * r.h, C_DISC_ON)) }
+        out.push(control_sign((r.cx(), r.cy()), s.sign_big, s.line, move sign, if t.on { t.colour } else { under }))
+    } else if t.kind == .Slider {
+        let name_wide: f32 = 60.0
+        out.push(control_words(r.x + 16.0, r.y + 18.0, name_wide, t.name, s.word, s.word_weight, C_INK, false))
+        out.push(control_words(r.x + 16.0 + name_wide, r.y + 18.0, r.w - 32.0 - name_wide, t.state, s.word, 400, C_SECOND, true))
+        let track = control_track(r, t.more)
+        out.push(control_box(track, 2.0, C_TRACK))
+        let done = std.f32.round(track.w * t.value)
+        if done > 0.0 { out.push(control_box(engine.geom.rect(track.x, track.y, done, track.h), 2.0, if t.on { C_SECOND } else { C_FILL })) }
+        out.push(control_sign((r.x + 22.0, track.cy()), 17.0, 1.6, t.sign.clone(), C_SECOND))
+        out.push(control_sign((track.x + track.w + 17.0, track.cy()), 19.0, 1.6, t.sign_on.clone(), C_SECOND))
+        if t.more {
+            let disc = control_more(r)
+            out.push(control_box(disc, 0.5 * disc.h, C_DISC))
+            out.push(control_sign((disc.cx(), disc.cy()), 17.0, 1.6, t.sign_more.clone(), C_SIGN))
+        }
+    } else if t.kind == .Media {
+        out.push(control_box(engine.geom.rect(r.x + 13.0, r.y + 13.0, 40.0, 40.0), 8.0, C_DISC))
+        out.push(control_words(r.x + 16.0, r.y + 76.0, r.w - 28.0, t.state, s.word, s.word_weight, C_INK, false))
+        let colour: u32 = if t.dim { C_DISC } else { C_SIGN }
+        let y = control_media_key(r, 0).cy()
+        for n in 0..3u32 {
+            let x = control_media_key(r, n).cx()
+            if n == 1 && t.on {
+                for side in [-5.0f32, 2.0] { out.push(control_box(engine.geom.rect(x + side, y - 8.0, 4.0, 16.0), 1.0, colour)) }
+            } else if n == 1 {
+                out.push(control_point(x + 1.0, y, 15.0, 18.0, false, colour))
+            } else {
+                for side in [-5.5f32, 5.5] { out.push(control_point(x + side, y, 11.0, 13.0, n == 0, colour)) }
+            }
+        }
+    } else {
+        let disc = control_disc(s, r)
+        out.push(control_box(disc, 0.5 * disc.h, if t.on { C_DISC_ON } else { C_DISC }))
+        out.push(control_sign((disc.cx(), disc.cy()), s.sign_size, s.line, move sign, if t.on { t.colour } else { under }))
+        let x = r.x + s.cell - 8.0
+        let wide = r.x + r.w - 10.0 - x
+        if t.state.is_empty() {
+            out.push(control_words(x, r.cy(), wide, t.name, s.word, s.word_weight, C_INK, false))
+        } else {
+            out.push(control_words(x, r.cy() - 8.5, wide, t.name, s.word, s.word_weight, C_INK, false))
+            out.push(control_words(x, r.cy() + 8.5, wide, t.state, s.word, 400, C_SECOND, false))
+        }
+    }
+}
+
+/// The parts of the open pane, and the outlines of its tiles' glass.
+fn Page.control_parts(p: Page, i: u64) -> (Vec<desk.scene.Part>, Vec<kit.glass.Cut>) {
+    let pane = p.control_rect()
+    let s = p.v.hud.control.style
+    let out: Vec<desk.scene.Part> = []
+    let cuts: Vec<kit.glass.Cut> = []
+    let spots = p.control_spots()
+    let over: Option<u64> = p.v.hud.trays[i].hover
+    if !p.v.hud.control.list.is_empty() {
+        cuts.push(.Plate(pane, s.media_radius))
+        let list: str = p.v.hud.control.list.clone()
+        out.push(control_words(pane.x + 16.0, pane.y + 0.5 * CONTROL_HEAD + 2.0, pane.w - 32.0, if list == "power" { "Power Mode" } else { "Output" }, s.word, 700, C_INK, false))
+        let choices = p.control_choices()
+        for n in 0..choices.len() {
+            let row = engine.geom.rect(pane.x + 8.0, pane.y + CONTROL_HEAD + CONTROL_ROW * n.to_f32(), pane.w - 16.0, CONTROL_ROW)
+            if over is .Some(h) && h < spots.len() && spots[h].0 == .Choice(n) { out.push(control_box(row, 9.0, C_DISC)) }
+            if choices[n].1 {
+                let tick: Vec<thing.kind.Stroke> = [thing.kind.Stroke { line: true, at: [6, 17, 13, 24] }, thing.kind.Stroke { line: true, at: [13, 24, 26, 8] }]
+                out.push(control_sign((row.x + 16.0, row.cy()), 16.0, 2.0, move tick, C_INK))
+            }
+            out.push(control_words(row.x + 34.0, row.cy(), row.w - 42.0, choices[n].0, s.word, 400, C_INK, false))
+        }
+    } else {
+        let (rects, _) = p.control_grid()
+        for k in 0..rects.len() {
+            let r = engine.geom.rect(rects[k].x + pane.x, rects[k].y + pane.y, rects[k].w, rects[k].h)
+            let kind = p.v.hud.control.tiles[k].kind
+            cuts.push(.Plate(r, if kind == .Slider { s.slider_radius } else if kind == .Media { s.media_radius } else { 0.5 * r.h }))
+            p.control_tile(k, r, mut out)
+        }
+    }
+    let focused = p.control_focused()
+    if p.v.hud.control.keys && p.v.hud.control.focus < focused.len() {
+        let r = spots[focused[p.v.hud.control.focus]].1
+        out.push(desk.scene.Part { item: desk.scene.CONTROL_RING, fixed: 0.5 * r.h, extra: 2.0, colour: C_INK, ..desk.scene.part(desk.scene.CONTROL, "", r.grow(1.0), 0) })
+    }
+    (out, cuts)
+}
+
+fn Page.control_build(mut p: Page, i: u64) needs { engine.ffi.Hb, engine.ffi.Ft, engine.ffi.Fc, std.Unsafe } {
+    let (parts, cuts) = if p.v.hud.trays[i].unfold.there() { p.control_parts(i) } else { (Vec<desk.scene.Part>.new(), Vec<kit.glass.Cut>.new()) }
+    p.v.hud.trays[i].cuts = move cuts
+    p.v.hud.trays[i].corner = p.v.hud.control.style.media_radius
+    let how = p.tray_look()
+    if p.v.hud.trays[i].build(p.look, p.plane.model, mut p.text, how, move parts, 0, 1, .None, .None, .None) { p.atlas_old() }
+    // its own colours over the theme's, which its page draws with
+    for k in 0..p.v.hud.control.colours.len() {
+        let c = p.v.hud.control.colours[k]
+        engine.palette.set4(mut p.v.hud.trays[i].globals, engine.palette.PALETTE + k, [c[0], c[1], c[2]], c[3])
+    }
+}
+
+// ---- the hand ----
+
+fn Page.control_opened(mut p: Page) {
+    p.v.hud.control.list = ""
+    p.v.hud.control.keys = false
+    p.v.hud.control.focus = 0
+    p.v.hud.control.drag = false
+    p.v.hud.control.said = ""
+    p.control_gather()
+}
+
+/// The list `which` is opened in the pane ("": back to the tiles).
+fn Page.control_open_list(mut p: Page, i: u64, which: str) {
+    p.v.hud.control.list = which.clone()
+    p.v.hud.control.focus = 0
+    p.v.hud.trays[i].hover = .None
+    p.v.hud.trays[i].old = true
+}
+
+/// Back from a list to the tiles: false when none was open.
+fn Page.control_back(mut p: Page, i: u64) -> bool {
+    if p.v.hud.control.list.is_empty() { return false }
+    p.control_open_list(i, "")
+    true
+}
+
+/// Switches, or opens the list of, the tile at `k`.
+fn Page.control_act(mut p: Page, i: u64, k: u64) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    if k >= p.v.hud.control.tiles.len() { return }
+    let shows: str = p.v.hud.control.tiles[k].shows.clone()
+    let on = p.v.hud.control.tiles[k].on
+    if p.v.hud.control.tiles[k].dim { return }
+    if shows == "night" {
+        p.do_(desk.act.call("night"))
+    } else if shows == "mic" {
+        p.loud_mute(1)
+    } else if shows == "power" || shows == "output" {
+        p.control_open_list(i, shows)
+    } else if desk.omarchy.rows_shown(shows).len() > 0 {
+        let id: str = desk.omarchy.rows_shown(shows)[0].clone()
+        p.do_(desk.act.call("setting.set").word("id", id).num("value", if on { 0.0 } else { 1.0 }))
+    }
+}
+
+/// The slider of the tile `k` is where the pointer is at `x`.
+fn Page.control_slide(mut p: Page, k: u64, x: f32) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    for spot in p.control_spots() {
+        if spot.0 != .Slide(k) { continue }
+        p.loud_volume(0, 100.0 * (x - spot.1.x - 8.0) / std.f32.max(spot.1.w - 16.0, 1.0))
+    }
+}
+
+/// A button went down on spot `n`: a slider follows the pointer until it is let go.
+fn Page.control_down(mut p: Page, n: u64, x: f32) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    let spots = p.control_spots()
+    if n >= spots.len() { return }
+    if spots[n].0 is .Slide(k) {
+        p.v.hud.control.drag = true
+        p.hold(LEFT_HELD)
+        p.control_slide(k, x)
+    }
+}
+
+/// The pointer moved with a slider held.
+fn Page.control_drag(mut p: Page, x: f32) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    for spot in p.control_spots() {
+        if spot.0 is .Slide(k) {
+            p.control_slide(k, x)
+            return
+        }
+    }
+}
+
+/// What a press on spot `n` does.
+fn Page.control_take(mut p: Page, i: u64, n: u64) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    let spots = p.control_spots()
+    if n >= spots.len() { return }
+    match spots[n].0 {
+        .Tile(k) => if !p.v.hud.control.tiles[k].disc_only { p.control_act(i, k) }
+        .Disc(k) => p.control_act(i, k)
+        .More(_) => p.control_open_list(i, "output")
+        .Slide(_) => {}
+        .Key(_, key) => {
+            let keys: [console.player.Key; 3] = [.Previous, .Play, .Next]
+            let _ = p.mixer.take(.Press { key: keys[std.num.min(key, 2u32).to_u64()] })
+        }
+        .Back => p.control_open_list(i, "")
+        .Choice(at) => {
+            if p.v.hud.control.list == "power" {
+                p.do_(desk.act.call("setting.set").word("id", desk.omarchy.POWER).num("value", at.to_f32()))
+            } else {
+                p.loud_choose(0, at)
+            }
+            p.control_open_list(i, "")
+        }
+    }
+}
+
+/// The right button at `x y` of the open one: the settings page of the tile there, if it has one.
+fn Page.control_page(mut p: Page, x: f32, y: f32) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    if !p.v.hud.control.list.is_empty() { return }
+    let pane = p.control_rect()
+    let (rects, _) = p.control_grid()
+    for k in 0..rects.len() {
+        if !rects[k].has(x - pane.x, y - pane.y) { continue }
+        let page: str = p.v.hud.control.tiles[k].page.clone()
+        if page.is_empty() { return }
+        p.fold_now()
+        p.do_(desk.act.call("settings").word("page", page))
+        return
+    }
+}
+
+/// The wheel over a slider's tile is the volume.
+fn Page.control_wheel(mut p: Page, i: u64, notches: f32) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    if !p.v.hud.control.list.is_empty() { return }
+    let pane = p.control_rect()
+    let (rects, _) = p.control_grid()
+    for k in 0..rects.len() {
+        if p.v.hud.control.tiles[k].kind != .Slider || !rects[k].has(p.v.at[0] - pane.x, p.v.at[1] - pane.y) { continue }
+        let by = p.loud_notches(notches)
+        if by != 0.0 { p.loud_volume(0, desk.loud.stepped(p.loud_column(0).volume, by)) }
+    }
+}
+
+/// A key of the open one: the arrows go from one thing to the next, Space and Enter press it, and on a slider Left
+/// and Right are the volume. True when it was one of these.
+fn Page.control_key(mut p: Page, i: u64, key: u32) -> bool needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    let focused = p.control_focused()
+    if focused.is_empty() { return false }
+    let last = focused.len() - 1
+    let at = std.num.min(p.v.hud.control.focus, last)
+    let spots = p.control_spots()
+    let sideways = key == outside.XK_LEFT || key == outside.XK_RIGHT
+    let forward = key == outside.XK_DOWN || key == outside.XK_RIGHT
+    if key == outside.XK_ENTER || key == outside.XK_KEYPAD_ENTER || key == 32 {
+        p.control_take(i, focused[at])
+    } else if sideways && p.v.hud.control.keys && spots[focused[at]].0 is .Slide(_) {
+        p.loud_volume(0, desk.loud.stepped(p.loud_column(0).volume, if key == outside.XK_LEFT { -1.0 } else { 1.0 }))
+    } else if sideways || key == outside.XK_UP || key == outside.XK_DOWN {
+        // the first only shows where the keys are
+        if p.v.hud.control.keys { p.v.hud.control.focus = if forward { std.num.min(at + 1, last) } else { std.num.max(at, 1u64) - 1 } }
+    } else {
+        return false
+    }
+    p.v.hud.control.keys = true
+    p.v.hud.trays[i].old = true
+    true
+}
