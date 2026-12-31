@@ -25,6 +25,8 @@ struct Pane {
     // the bright line's strength where the light falls, on the far side and all round; the glow inside the rim,
     // the shade inside the line away from the light, and how much of line and glow is left at night
     line_lit: f32, line_far: f32, line_all: f32, glow: f32, shade: f32, night_shine: f32,
+    // above 0 the bend dies away from the edge as exp(-depth / reach), px, and ends at the rim's width
+    bend_reach: f32,
 }
 var<immediate> m: Pane;
 /// The light, on the screen (y down): from the upper left.
@@ -81,8 +83,11 @@ struct V { @builtin(position) clip: vec4f, @location(0) depth: f32, @location(1)
     let n = f.out_way / max(length(f.out_way), 1e-3);
     // 0 in the flat middle, 1 at the very edge
     let t = 1.0 - saturate(f.depth / rim);
-    // the edge is a quarter round: it looks further in, the more the steeper it gets
-    let at = f.clip.xy - n * m.bend * t * t;
+    // how much of the bend is here: of a quarter round, the more the steeper it gets, or of a lens whose pull
+    // dies away inward
+    var curve = t * t;
+    if m.bend_reach > 0.0 { curve = exp(-max(f.depth, 0.0) / m.bend_reach) * (1.0 - smoothstep(0.7 * rim, rim, f.depth)); }
+    let at = f.clip.xy - n * m.bend * curve;
     // a texel of `src` (the blurred quarter) is 4 px of the window, one of `soft` (the half) 2
     let deep = textureSampleLevel(src, lin, at / (4.0 * vec2f(textureDimensions(src))), 0.0).rgb;
     let near = textureSampleLevel(soft, lin, at / (2.0 * vec2f(textureDimensions(soft))), 0.0).rgb;

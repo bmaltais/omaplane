@@ -49,7 +49,10 @@ pub struct Scene {
     /// A tab built is see-through glass (glass.blood), and where it lies, with its shoulders across: its face
     /// gets no solid.
     glass: bool = false
-    pane: Option<(engine.geom.Rect, f32)> = .None
+    /// The see-through panes of a page on glass, which the front layer draws under it.
+    panes: Vec<kit.glass.Cut> = []
+    /// And the light fills of what lies on them: found as the solids are built, laid under the lettering.
+    fills: Vec<Fill> = []
     /// The outlines of the apps' slabs as they are drawn (slab.blood), how high each floats (none: all lie), and
     /// the sheet each was last built on.
     slabs: Vec<engine.geom.Rect>
@@ -91,7 +94,14 @@ pub fn Scene.new() -> Scene {
 /// the soft line round it. Returns the floor as a face.
 fn Scene.dent(mut sc: Scene, look: kit.look.Look, face: engine.scene.Face, r: engine.geom.Rect, radius_in: f32, floor_in: f32, lip: f32, foot: f32, outlined: bool, token: u32) -> engine.scene.Face {
     let mat = sc.card.mesh.made(token)
-    sc.dent_of(look, face, r, radius_in, floor_in, lip, foot, outlined, token, mat)
+    let mark = sc.mark()
+    let floor = sc.dent_of(look, face, r, radius_in, floor_in, lip, foot, outlined, token, mat)
+    // on glass a hollow is a light fill
+    if sc.glass {
+        sc.unmesh(mark)
+        sc.fills.push(Fill { on: floor.on(), r, radius: std.f32.min(radius_in, r.half_least()), token: if token == engine.palette.WELL { engine.palette.TINT } else { token } })
+    }
+    floor
 }
 
 /// A dent whose floor and wall are of material `mat`.
@@ -104,7 +114,41 @@ fn Scene.dent_of(mut sc: Scene, look: kit.look.Look, face: engine.scene.Face, r:
 /// `from`. Returns its top and the colour it has.
 fn Scene.body(mut sc: Scene, look: kit.look.Look, part: kit.look.Part, h: f32, r: engine.geom.Rect, face: engine.scene.Face, from: f32, token: u32) -> (engine.lists.On, u32) {
     let shape = engine.scene.Shape { radius: part.radius_on(r), fillet: part.fillet, edge: part.edge, dome: part.dome, gap: part.gap, slot: part.slot, lip: part.lip, mat: part.mat }
-    (sc.card.body(shape, h, r, face, from, token, look.made.well), token)
+    let mark = sc.mark()
+    let on = sc.card.body(shape, h, r, face, from, token, look.made.well)
+    // no glass on glass, nor plastic: on a pane a piece is a light fill, and what sits in a hollow of it (a
+    // thumb, the chosen segment) is solid
+    if sc.glass {
+        sc.unmesh(mark)
+        // flush with the pane and of its colour: bare, as a row at rest or an app not open
+        let still = std.f32.abs(h) < 0.05 && token == engine.palette.RAISED
+        if !still {
+            let fill = if token == engine.palette.RAISED && face.token != engine.palette.WELL { engine.palette.TINT } else { token }
+            // a thumb in a hollow has an edge, or it would be lost on the light fill
+            sc.fills.push(Fill { on, r, radius: part.radius_on(r), token: fill, edge: if face.token == engine.palette.WELL { look.lines.outline } else { 0.0 } })
+        }
+    }
+    (on, token)
+}
+
+/// What lies on a pane is drawn flat: a rectangle in ink.
+@derive(Copy)
+struct Fill { on: engine.lists.On, r: engine.geom.Rect, radius: f32, token: u32, edge: f32 = 0.0 }
+
+fn Scene.lay_fills(mut sc: Scene) {
+    for f in sc.fills {
+        sc.card.rect(f.on, f.r, f.radius, f.token)
+        if f.edge > 0.0 { sc.card.ring(f.on, f.r, f.radius, f.edge, engine.palette.OUTLINE) }
+    }
+}
+
+/// How far the mesh has come.
+fn Scene.mark(sc: Scene) -> (u64, u64) { (sc.card.mesh.verts.len(), sc.card.mesh.index.len()) }
+
+/// Takes back what was built of the mesh since `mark`: the faces and places it made stay.
+fn Scene.unmesh(mut sc: Scene, mark: (u64, u64)) {
+    sc.card.mesh.verts.truncate(mark.0)
+    sc.card.mesh.index.truncate(mark.1)
 }
 
 fn Scene.hot(mut sc: Scene, id: u32, top: engine.lists.On, rect: engine.geom.Rect, round: bool, rank: u32) {
@@ -146,6 +190,8 @@ pub fn Scene.solid(mut sc: Scene, look: kit.look.Look, parts: [Part], m: Model, 
         sc.card.mesh.detail = std.f32.max(sc.card.view.zoom, 1.0)
         sc.hots.clear()
         sc.faces.clear()
+        sc.panes.clear()
+        sc.fills.clear()
         sc.anchors.clear()
         sc.keytops.clear()
         sc.grouped.clear()
@@ -154,7 +200,7 @@ pub fn Scene.solid(mut sc: Scene, look: kit.look.Look, parts: [Part], m: Model, 
         if sc.bare {
             // a face under each panel, so that no sample at a seam of its mesh shows what lies under the layer
             for p in parts {
-                if p.kind == SLAB {
+                if p.kind == SLAB && !sc.glass {
                     sc.card.mesh.of(0, 0, engine.palette.RAISED)
                     sc.card.mesh.face(p.r.grow(-2.0), std.f32.max(look.parts.panel_radius - 2.0, 0.0), -below)
                 }

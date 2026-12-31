@@ -20,7 +20,7 @@ at the window's edge) and nothing of the desk or the space; the compiler and `..
 | `src/plain.blood` | the program's own look, for when no file can be read |
 | `src/presets.blood` | presets' files: a look's name and the numbers that differ |
 | `src/range.blood` | the range of each number of a set, and how a number is written |
-| `src/tab.blood`, `glass.blood` | a tab's outline and how it opens; its pane as see-through glass |
+| `src/tab.blood`, `glass.blood` | a tab's outline and how it opens; the panes of see-through glass |
 
 ## A theme of your own
 
