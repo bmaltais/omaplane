@@ -10,7 +10,7 @@
 # the part is run by name, by window.sh's checks, and what `holds` is given to eval is expanded then
 # shellcheck disable=SC2329,SC2016
 set -euo pipefail
-# shellcheck source=window.sh
+# shellcheck source-path=SCRIPTDIR source=window.sh
 source "$(dirname "$0")/window.sh"
 keeper=("${no_keeper[@]}")
 

@@ -5,15 +5,18 @@
 #   tools/screens.sh [LOG]
 set -euo pipefail
 cd "$(dirname "$0")/.."
+# shellcheck source-path=SCRIPTDIR source=fresh.sh
+source tools/fresh.sh
 if [ -z "${OMAPLANE_HEADLESS:-}" ]; then
   [ -x build/desk ] || tools/build.sh
-  mkdir -p build/screens
-  clang -O1 -I c/gen tools/pointer.c c/gen/wlr-virtual-pointer-protocol.c -lwayland-client -o build/screens/pointer
+  SCREENS_OUT=$(fresh_out screens)
+  export SCREENS_OUT
+  clang -O1 -I c/gen tools/pointer.c c/gen/wlr-virtual-pointer-protocol.c -lwayland-client -o "$SCREENS_OUT/pointer"
   timeout 60 tools/headless.sh tools/screens.sh "$@"
-  OMAPLANE_DEMO_CARD=1 timeout 60 tools/headless.sh tools/screens.sh "${1:-build/screens/log}.card"
+  OMAPLANE_DEMO_CARD=1 timeout 60 tools/headless.sh tools/screens.sh "${1:-$SCREENS_OUT/log}.card"
   exit
 fi
-log=${1:-build/screens/log}
+log=${1:-$SCREENS_OUT/log}
 SWAYSOCK=$(find "$OMAPLANE_HEADLESS" -maxdepth 1 -type s -name 'sway-ipc.*' | head -1)
 export SWAYSOCK
 swaymsg -q create_output
@@ -32,7 +35,7 @@ swaymsg -q output HEADLESS-3 pos 3840 0 || true
 sleep 1
 echo "--- the pointer" >>"$log"
 # its 1920 wide range covers all three screens: a third of the place in the whole
-printf 'to 320 540\nsleep 300\ndown\nsleep 300\nto 960 540\nsleep 300\nto 960 180\nsleep 300\nup\nsleep 300\nto 1600 540\n' | build/screens/pointer
+printf 'to 320 540\nsleep 300\ndown\nsleep 300\nto 960 540\nsleep 300\nto 960 180\nsleep 300\nup\nsleep 300\nto 1600 540\n' | "$SCREENS_OUT/pointer"
 echo "--- the pointer done" >>"$log"
 wait "$desk"
 trap - EXIT

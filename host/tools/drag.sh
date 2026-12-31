@@ -5,7 +5,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 bin=$(realpath "${1:-build/host}")
-# shellcheck source=env.sh
+# shellcheck source-path=SCRIPTDIR source=env.sh
 source tools/env.sh
 
 fail() { echo "FAIL: $*"; tail -n 20 "$work/a.log" "$work/b.log"; cat "${work:?}/host.err"; exit 1; }
