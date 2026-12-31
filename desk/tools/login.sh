@@ -3,6 +3,7 @@
 # that name that is not ours. `session`: a systemd of the check's own (its own runtime, config and unit folders, a
 # cgroup under this shell's), never the person's: the desk's switch writes and enables the unit, the target starts
 # it, and it is crashed, restarted, quit, met by a desk started by hand, and logged out. Under a minute.
+# `keys`: the other switch of the machine's state, *Super keys in omaplane* (src/keys_switch.blood), on made-up bindings.
 #   tools/login.sh [OUT]
 # the parts are run by name, by window.sh's checks
 # shellcheck disable=SC2329,SC2016
@@ -67,6 +68,42 @@ part_switch() {
   logged "enabled outside, not shown" "$dir/desk.log" 'Cannot turn Start at login off: .*did not write'
   hand_gone
   say "a refusal is said and leaves nothing; a unit that is not ours is left alone; one enabled outside shows on"
+}
+
+# Super keys in omaplane: the switch writes and takes its line, follows the file, and says why it cannot
+part_keys() {
+  local bindings=$XDG_CONFIG_HOME/hypr/bindings.lua was=$dir/bindings.was line
+  place_desk
+  mkdir -p "$dir/hypr" "$XDG_CONFIG_HOME/hypr"
+  cp hypr/omaplane.lua "$dir/hypr/"
+  line="pcall(dofile, \"$dir/hypr/omaplane.lua\")"
+  printf -- '-- mine\no.bind("SUPER + X", "Mine", "mine")\n' >"$bindings"
+  cp "$bindings" "$was"
+  (cd "$bin" && exec ./omaplane --demo-sound --stats) >"$dir/desk.log" 2>&1 &
+  desk=$!
+  logged "the desk did not start" "$dir/desk.log" '^socket '
+  sleep 1
+  ask 'super keys'
+  holds "not on" eval 'grep -qxF -- "$line" "$bindings"'
+  [ "$(head -n 2 "$bindings")" = "$(cat "$was")" ] || fail "more than our line changed: $(cat "$bindings")"
+  cmp -s "$bindings.omaplane-bak" "$was" || fail "no copy of the file as it was"
+  # the search stays with the switch chosen: Enter moves it again
+  wtype -s 300 -k Return
+  holds "not off again" cmp -s "$bindings" "$was"
+  # put there outside: the switch shows on, so the next press takes it away
+  echo "$line" >>"$bindings"
+  sleep 2.5
+  wtype -s 300 -k Return
+  holds "a line put there outside was not followed" cmp -s "$bindings" "$was"
+  rm "$bindings"
+  wtype -s 300 -k Return
+  logged "no word of the missing file" "$dir/desk.log" 'Cannot turn Super keys in omaplane on: there is no '
+  [ ! -e "$bindings" ] || fail "a file was made"
+  sleep 1.5
+  [ "$(grep -c 'Cannot turn' "$dir/desk.log")" = 1 ] || fail "tried again and again"
+  ! grep -q super_keys "$XDG_CONFIG_HOME/omaplane/settings.conf" 2>/dev/null || fail "the switch is in the settings' file"
+  hand_gone
+  say "the Super keys' switch writes and takes its line only, follows the file, and says why it cannot"
 }
 
 # every process of the check's own systemd
@@ -246,4 +283,4 @@ part_session() {
   end_manager
 }
 
-checks login "$@" -- switch session
+checks login "$@" -- switch keys session
