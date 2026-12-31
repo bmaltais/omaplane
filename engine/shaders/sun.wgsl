@@ -15,7 +15,19 @@ struct Cast { at: vec4f, tile: vec4f, k: vec4f }
 // its top, the height the top rises to at y0, its corner radius. k: its group, 1: the ball inside it instead (2:
 // the box round a model, lamp.wgsl), the
 // y from which the top rises, and by how much underside and top rise a px towards y0 (they are given at y1).
+// 3: a model's box in its pose (`Posed`): rect: its middle and half its x, z: half its y and z and its turn's x and
+// y, k: its group, 3, and its turn's z and w.
 struct Solid { rect: vec4f, z: vec4f, k: vec4f }
+struct Posed { mid: vec3f, half: vec3f, turn: vec4f }
+fn posed(s: Solid) -> Posed { return Posed(s.rect.xyz, vec3f(s.rect.w, s.z.xy), vec4f(s.z.zw, s.k.zw)); }
+// v turned by the quaternion q; by its conjugate it is turned back
+fn spin(q: vec4f, v: vec3f) -> vec3f { return v + 2.0 * cross(q.xyz, cross(q.xyz, v) + q.w * v); }
+fn into(p: Posed, w: vec3f) -> vec3f { return spin(vec4f(-p.turn.xyz, p.turn.w), w - p.mid); }
+// how far the point at is from a box round nothing, under 0 in it
+fn off_box(at: vec3f, half: vec3f) -> f32 {
+    let d = abs(at) - half;
+    return length(max(d, vec3f(0.0))) + min(max(d.x, max(d.y, d.z)), 0.0);
+}
 const SOLIDS = 96;
 // head: how many objects, the canvas's height, how far the sun's ray goes sideways per px of height.
 // size: of the picture, in texels; then how many solids
@@ -99,8 +111,56 @@ fn edge_part(a: vec3f, b: vec3f) -> vec3f {
 fn face_part(a: vec3f, b: vec3f, c: vec3f, d: vec3f) -> vec3f {
     return edge_part(a, b) + edge_part(b, c) + edge_part(c, d) + edge_part(d, a);
 }
+// The same of the four-sided face with the corners c, from the point they are told from; what is under its horizon
+// is cut off. n: the way the face looks, which says which way round the corners go.
+fn face_over(c: array<vec3f, 4>, n: vec3f) -> vec3f {
+    const LEVEL = 1e-3;
+    var at = c;
+    var sum = vec3f(0.0);
+    var first = vec3f(0.0); var last = vec3f(0.0);
+    var some = false;
+    for (var i = 0; i < 4; i++) {
+        let a = at[i];
+        let b = at[(i + 1) % 4];
+        // the piece of this side that is over the horizon
+        if a.z <= LEVEL && b.z <= LEVEL { continue; }
+        var from_ = a; var to = b;
+        if a.z < LEVEL { from_ = mix(a, b, (LEVEL - a.z) / (b.z - a.z)); }
+        if b.z < LEVEL { to = mix(a, b, (LEVEL - a.z) / (b.z - a.z)); }
+        from_ = normalize(from_); to = normalize(to);
+        if some { sum += edge_part(last, from_); } else { first = from_; some = true; }
+        sum += edge_part(from_, to);
+        last = to;
+    }
+    if !some { return vec3f(0.0); }
+    sum += edge_part(last, first);
+    return select(sum, -sum, dot(sum, n) > 0.0);
+}
+// What a model's box hides, in the pose it has: the faces of it that look to w.
+fn posed_hides(p: Posed, w: vec3f) -> vec3f {
+    let x = spin(p.turn, vec3f(p.half.x, 0.0, 0.0));
+    let y = spin(p.turn, vec3f(0.0, p.half.y, 0.0));
+    let z = spin(p.turn, vec3f(0.0, 0.0, p.half.z));
+    let high = p.mid.z + abs(x.z) + abs(y.z) + abs(z.z) - w.z;
+    let at = into(p, w);
+    let away = off_box(at, p.half);
+    if high < 0.5 || away > SKY_REACH * high { return vec3f(0.0); }
+    let to = p.mid - w;
+    var sum = vec3f(0.0);
+    for (var k = 0; k < 3; k++) {
+        if abs(at[k]) <= p.half[k] { continue; }
+        var n = x; var u = y; var v = z;
+        if k == 1 { n = y; u = z; v = x; }
+        if k == 2 { n = z; u = x; v = y; }
+        if at[k] < 0.0 { n = -n; }
+        let m = to + n;
+        sum += face_over(array(m - u - v, m + u - v, m + u + v, m - u + v), n);
+    }
+    return sum * (1.0 - smoothstep(0.7 * SKY_REACH * high, SKY_REACH * high, away));
+}
 // The vector form factor of solid s from the point w: its z is the share of a level face's sky it hides.
 fn hides_sky(s: Solid, w: vec3f) -> vec3f {
+    if s.k.y > 2.5 { return posed_hides(posed(s), w); }
     let centre = (s.rect.xy + s.rect.zw) * 0.5;
     var half = (s.rect.zw - s.rect.xy) * 0.5;
     var at = w.xy - centre;

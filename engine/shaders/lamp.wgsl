@@ -30,9 +30,36 @@ fn behind_ball(s: Solid, q: vec3f, l: vec3f) -> f32 {
     let t = saturate(dot(c - q, d) / max(dot(d, d), 1e-3));
     return cov((length(q + d * t - c) - r) / (0.5 + LAMP_SIZE * t), 1.0);
 }
+// The box a model fills in its pose, as the ray from q to l passes it: where it comes nearest, in penumbra widths. A
+// lamp in it is its own.
+fn behind_posed(p: Posed, q: vec3f, l: vec3f) -> f32 {
+    const GOLD = 0.618034;
+    let a = into(p, q);
+    let b = into(p, l);
+    if off_box(b, p.half) < 0.0 { return 0.0; }
+    // too far off for its ray and all its penumbra
+    let d = b - a;
+    let near = clamp(-dot(a, d) / max(dot(d, d), 1e-3), 0.0, 1.0);
+    if length(a + d * near) > length(p.half) + LAMP_SIZE + 1.0 { return 0.0; }
+    var lo = 0.0; var hi = 1.0;
+    var u = 1.0 - GOLD; var v = GOLD;
+    var at_u = off_box(a + d * u, p.half) / (0.5 + LAMP_SIZE * u);
+    var at_v = off_box(a + d * v, p.half) / (0.5 + LAMP_SIZE * v);
+    for (var i = 0; i < 12; i++) {
+        if at_u < at_v {
+            hi = v; v = u; at_v = at_u;
+            u = hi - GOLD * (hi - lo); at_u = off_box(a + d * u, p.half) / (0.5 + LAMP_SIZE * u);
+        } else {
+            lo = u; u = v; at_u = at_v;
+            v = lo + GOLD * (hi - lo); at_v = off_box(a + d * v, p.half) / (0.5 + LAMP_SIZE * v);
+        }
+    }
+    return cov(min(min(at_u, at_v), off_box(a, p.half) / 0.5), 1.0);
+}
 // How much of the lamp at l the solid s hides from q. A box is flat up to its near top, and above that a second
 // convex solid rises to its far one; the soft shadow of the two is the greater of theirs.
 fn hidden(s: Solid, q: vec3f, l: vec3f) -> f32 {
+    if s.k.y > 2.5 { return behind_posed(posed(s), q, l); }
     // the box round a model hides no lamp that is in it: its own are
     if s.k.y > 1.5 && all(l.xy >= s.rect.xy) && all(l.xy <= s.rect.zw) && l.z <= s.z.y { return 0.0; }
     if s.k.y > 0.5 && s.k.y < 1.5 { return behind_ball(s, q, l); }

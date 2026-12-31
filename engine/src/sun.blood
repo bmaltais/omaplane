@@ -37,8 +37,18 @@ pub struct Cast { lo: [f32; 2], hi: [f32; 2], top: f32, group: u32, soft: f32, t
 /// `radius` round; from y = `knee` towards y0 the top rises to `far` (a leaning panel's; a flat one: its near
 /// edge and `top`). `tip`: underside and top rise by so much a px towards y0, `under` and `top` being those at y1.
 /// `round`: the ball inside it instead. `hull`: only the room round something, which hides no lamp that is in it.
+/// `posed`: the box a model fills as it stands, leans or lies; the rest then is the box of the world round that.
 @derive(Copy, std.Eq)
-pub struct Solid { rect: [f32; 4], under: f32, top: f32, far: f32, knee: f32, radius: f32, group: u32, round: bool, tip: f32 = 0.0, hull: bool = false }
+pub struct Solid { rect: [f32; 4], under: f32, top: f32, far: f32, knee: f32, radius: f32, group: u32, round: bool, tip: f32 = 0.0, hull: bool = false, posed: Option<Posed> = .None }
+
+/// A box in the pose it has: its middle, half its sides, and its turn as a quaternion (x y z w).
+@derive(Copy, std.Eq)
+pub struct Posed { mid: [f32; 3], half: [f32; 3], turn: [f32; 4] }
+
+/// The room a model takes. `box`: the box of the world round it, x y z of the least, then of the greatest. `posed`:
+/// the box it fills as it is turned; none for one that is round, which is the same from every side.
+@derive(Copy)
+pub struct Around { box: [f32; 6], posed: Option<Posed> = .None }
 
 fn no_cast(group: u32) -> Cast { Cast { lo: [std.f32.MAX, std.f32.MAX], hi: [-std.f32.MAX, -std.f32.MAX], top: 0.0, group, soft: 1.0, thing: -1.0 } }
 
@@ -75,14 +85,15 @@ pub fn casters(verts: [engine.mesh.Vertex], sheets: [engine.lists.Sheet], groups
 }
 
 /// The things among the words for the card (thing_light.blood: 8 with how many they are fifth, then 28 each:
-/// three rows, where with half the size, its shape and more). `boxes`: for each, the box of the world round its
-/// model (x y z of the least, then of the greatest); none for a shape of the desk's.
-pub fn thing_casts(words: [f32], boxes: [Option<[f32; 6]>], slant: [f32; 2], base: f32) -> Vec<Cast> {
+/// three rows, where with half the size, its shape and more). `boxes`: for each, the room its model
+/// takes; none for a shape of the desk's.
+pub fn thing_casts(words: [f32], boxes: [Option<Around>], slant: [f32; 2], base: f32) -> Vec<Cast> {
     let out: Vec<Cast> = []
     let n = if words.len() < 8 { 0 } else { words[4].to_u64() }
     for i in 0..n {
         let at = 8 + 28 * i + 12
-        if boxes[i] is .Some(b) {
+        if boxes[i] is .Some(a) {
+            let b = a.box
             let c = no_cast(GROUPS + 1 + i.to_u32())
             for k in 0..8u64 {
                 let z = b[if k & 4 == 0 { 2u64 } else { 5u64 }] - base
@@ -117,15 +128,16 @@ fn corner(w: f32, h: f32, wide: f32) -> f32 {
 }
 
 /// The things among the words for the card as solids: the ball that hides as much of the sky or of a lamp, or
-/// round a model the box that holds it, its corners as round as its reach says (`corner`).
-pub fn thing_solids(words: [f32], boxes: [Option<[f32; 6]>]) -> Vec<Solid> {
+/// round a model the box that holds it, in its pose unless it is round, its corners as round as its reach says (`corner`).
+pub fn thing_solids(words: [f32], boxes: [Option<Around>]) -> Vec<Solid> {
     let out: Vec<Solid> = []
     let n = if words.len() < 8 { 0 } else { words[4].to_u64() }
     for i in 0..n {
         let at = 8 + 28 * i + 12
-        if boxes[i] is .Some(b) {
+        if boxes[i] is .Some(a) {
+            let b = a.box
             let radius = corner(b[3] - b[0], b[4] - b[1], words[at + 15])
-            out.push(Solid { rect: [b[0], b[1], b[3], b[4]], under: b[2], top: b[5], far: b[5], knee: b[4], radius, group: GROUPS + 1 + i.to_u32(), round: false, hull: true })
+            out.push(Solid { rect: [b[0], b[1], b[3], b[4]], under: b[2], top: b[5], far: b[5], knee: b[4], radius, group: GROUPS + 1 + i.to_u32(), round: false, hull: true, posed: a.posed })
             continue
         }
         let from = BALL[std.num.min(words[at + 4].to_u64(), 2)]
@@ -153,7 +165,7 @@ pub struct Picture { casts: Vec<Cast>, solids: Vec<Solid>, things: u32, words: V
 
 /// The picture of the mesh's objects (`mesh`, `built`) and the things among the card's words (`bodies`, `boxes`,
 /// as `thing_casts` takes them), with the way to the sun in the plane and a canvas at `base`.
-pub fn picture(mesh: [Cast], built: [Solid], bodies: [f32], boxes: [Option<[f32; 6]>], sun: [f32; 3], penumbra: f32, base: f32) -> Picture {
+pub fn picture(mesh: [Cast], built: [Solid], bodies: [f32], boxes: [Option<Around>], sun: [f32; 3], penumbra: f32, base: f32) -> Picture {
     let casts: Vec<Cast> = []
     for c in mesh { casts.push(c) }
     let things = thing_casts(bodies, boxes, slant(sun), base)
@@ -243,6 +255,11 @@ pub fn sun_words(casts: [Cast], solids: [Solid], sun: [f32; 3], penumbra: f32, b
     for _ in out.len()..8 + CASTERS * 12 { out.push(0.0) }
     for i in 0..m {
         let o = solids[i]
+        if o.posed is .Some(p) {
+            let (m, h, q) = (p.mid, p.half, p.turn)
+            for v in [m[0], m[1], m[2], h[0], h[1], h[2], q[0], q[1], o.group.to_f32(), 3.0, q[2], q[3]] { out.push(v) }
+            continue
+        }
         for v in [o.rect[0], o.rect[1], o.rect[2], o.rect[3], o.under, o.top, o.far, o.radius, o.group.to_f32(), if o.round { 1.0 } else if o.hull { 2.0 } else { 0.0 }, o.knee, o.tip] { out.push(v) }
     }
     for _ in out.len()..SUN_WORDS { out.push(0.0) }
