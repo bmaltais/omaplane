@@ -831,6 +831,7 @@ they are a look's alone. Colours are `"#rrggbb"`.
 | `weight`, `keys`, `title` | 500, 1, 1 | how heavy a list's words are; 0: a shortcut without a key round it, in the muted ink; 0: a list without its title |
 | `words`, `gap` | 26, 9 | where a list's words start, in from its row (a list with a tick keeps 26 for it), and the room between two groups |
 | `menu_radius` | 0 | a list's own corner; 0: the panel's, up to 14 |
+| `line_inset`, `at_once` | 10, 0 | how far in from the sides the line between two groups ends; 1: a menu is there at once, without rising, and only fades as it goes |
 | `open_lit` | 1 | 0: a list the pointer opens has no row lit until the pointer is on one, and none again off the rows; a key still lights the first |
 
 On a pane of glass the line between two groups is a share of the ink (twice `day_fill` or `night_fill`), not a
@@ -863,6 +864,7 @@ A card is a title, its words and two keys: `[notices]` what omaplane tells by it
 | `width` | 0 | 0: notices 420, the question at an object 340, before a quit 400. A look that states one has the words broken into lines |
 | `radius` | 0 | the corner; 0: the floating things' |
 | `inset`, `title`, `title_y`, `text`, `text_y` | 22, 17, 36, 13, 62 | the words' distance from the sides, the title's size and baseline from the top, the words' size and first baseline |
+| `line` | 0 | from one line of those words to the next; 0: by their size |
 | `muted` | 1 | 0: the words under the title in ink |
 | `space`, `key_high`, `bottom` | 24, 32, 20 | above the keys, their height, under them |
 | `key_wide`, `key_gap`, `side` | 0, 16, 24 | a key's width (0: 82, 110 on a wider card, 154 before a quit), between the two, and from the card's sides |
