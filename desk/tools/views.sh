@@ -217,6 +217,7 @@ toggle 2
 [ "$(camera '')" = "$mine" ] && [ "$(sed -n 's/^apps:.* | [^ ]* \([0-9]*x[0-9]*\) at \([^ ]*\) menus .*/\1 at \2/p' "$log" | tail -1)" = "$app" ] ||
   fail "turned to one: $(camera ''), was $mine, $app"
 [ "$(desk_windows)" = 1 ] || fail "turned to one: $(desk_windows) windows"
+grep -qx 'app.screens = One' "$XDG_CONFIG_HOME/omaplane/settings.conf" || fail "the setting is not kept"
 still "turned to one"
 # and to all again: a view on each other screen, each with the camera it had
 toggle 2
@@ -227,7 +228,7 @@ for n in $new; do
 done
 [ "$(camera "${w[1]}")" = "$mine" ] && [ "$(size_in "${w[0]}") at $(at_in "${w[0]}")" = "$app" ] ||
   fail "turned to all: $(camera "${w[1]}"), was $mine; app $(size_in "${w[0]}") at $(at_in "${w[0]}"), was $app"
-grep -qx 'app.screens = All' "$XDG_CONFIG_HOME/omaplane/settings.conf" || fail "the setting is not kept"
+! grep -q '^app.screens' "$XDG_CONFIG_HOME/omaplane/settings.conf" || fail "All is as shipped, and is kept as a change"
 [ "$(desk_windows)" = 3 ] || fail "turned to all: $(desk_windows) windows"
 kept=$(turn "${w[1]}")
 swaymsg -q output HEADLESS-2 disable
