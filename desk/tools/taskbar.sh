@@ -141,10 +141,10 @@ part_bar() {
   wtype -s 100 -k Escape
   await "Esc closes them" control "shown false"
   settle
-  # Start opens the search
+  # Start opens the pane of apps (tools/start.sh tries what is in it)
   press_on piece start
-  await "the search" search "rows"
-  grim "$dir/search.png"
+  await "the pane of apps" launcher "shown true"
+  grim "$dir/start.png"
   wtype -s 100 -k Escape
   settle
 
