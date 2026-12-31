@@ -1,0 +1,309 @@
+/// A flat desktop (the setting `app.flat`, or a look's `[desk] held`): the same plane, apps and places, with the view
+/// held. Each screen looks straight down at its own piece of the plane, the pieces placed as the screens are, so
+/// that what is dragged over an edge goes on; windows lie level, the one used last on top, and none can get where it
+/// cannot be taken hold of. `Space.flat` is the one word for whether the view is held.
+namespace desk.app
+
+/// What a title bar keeps of itself on a screen, so that it can be taken hold of.
+const GRIP: f32 = 96.0
+
+/// A window brought onto a screen as the desktop was made flat: where it was and whether it floated, and where it
+/// was put. Until it is moved, what is written down for the next start is where it was (`Page.noted`), so the saved
+/// file has no word for this.
+@derive(Copy)
+struct Brought { id: u32, from: [f32; 2], floats: bool, to: [f32; 2] }
+
+/// The object as it was before it was brought, if it still lies where it was put; None when it has been moved
+/// since, and stays.
+fn Brought.back(b: Brought, o: space.Object) -> Option<space.Object> {
+    if o.at[0] != b.to[0] || o.at[1] != b.to[1] { return .None }
+    let out = o
+    out.at = b.from
+    out.floats = b.floats
+    .Some(out)
+}
+
+/// What is put back when the desktop is no longer flat: windows, and each screen's camera.
+struct Flat { brought: Vec<Brought> = [], views: Vec<(str, engine.geom.View)> = [] }
+
+/// Whether the view is held: nothing a person does moves it.
+fn Page.held(p: Page) -> bool { p.plane.space.flat && !p.v.board }
+
+// The rules, on plain rectangles: `r` is a window with its bar and rim, `top` the height of a screen's top bar.
+
+/// Whether a title bar `bar` high can be taken hold of on one of `screens`.
+fn in_reach(screens: [engine.geom.Rect], r: engine.geom.Rect, bar: f32, top: f32) -> bool {
+    for s in screens {
+        let across = std.f32.min(r.x + r.w, s.x + s.w) - std.f32.max(r.x, s.x)
+        if across >= std.f32.min(GRIP, r.w) && r.y >= s.y + top && r.y + bar <= s.y + s.h { return true }
+    }
+    false
+}
+
+/// The corner nearest to that of `r` at which its title bar is in reach; `screens` has one at least.
+fn reach(screens: [engine.geom.Rect], r: engine.geom.Rect, bar: f32, top: f32) -> [f32; 2] {
+    let out: [f32; 2] = [r.x, r.y]
+    if in_reach(screens, r, bar, top) { return out }
+    let best = std.f32.MAX
+    let grip = std.f32.min(GRIP, r.w)
+    for s in screens {
+        let x = std.f32.clamp(r.x, s.x + grip - r.w, s.x + s.w - grip)
+        let y = std.f32.clamp(r.y, s.y + top, s.y + s.h - bar)
+        let far = std.f32.hypot(x - r.x, y - r.y)
+        if far < best {
+            best = far
+            out = [x, y]
+        }
+    }
+    out
+}
+
+/// The corner nearest to that of `r` at which it lies wholly on screen `s`; of one too large, the left and top.
+fn onto_screen(s: engine.geom.Rect, r: engine.geom.Rect, top: f32) -> [f32; 2] {
+    let x = std.f32.max(std.f32.min(r.x, s.x + s.w - r.w), s.x)
+    let y = std.f32.max(std.f32.min(r.y, s.y + s.h - r.h), s.y + top)
+    [std.f32.round(x), std.f32.round(y)]
+}
+
+/// The screen the point `x y` is on, else the nearest one; `screens` has one at least.
+fn screen_at_point(screens: [engine.geom.Rect], x: f32, y: f32) -> u64 {
+    let out: u64 = 0
+    let best = std.f32.MAX
+    for i in 0..screens.len() {
+        let s = screens[i]
+        let dx = std.f32.max(std.f32.max(s.x - x, x - s.x - s.w), 0.0)
+        let dy = std.f32.max(std.f32.max(s.y - y, y - s.y - s.h), 0.0)
+        let far = std.f32.hypot(dx, dy)
+        if far < best {
+            best = far
+            out = i
+        }
+    }
+    out
+}
+
+/// Where a `w` by `h` window opens on screen `s`: a `step` down and right of the `last` one's corner, at the top left
+/// again where that would not leave it whole, and the first one in the middle, a little high.
+fn cascade(s: engine.geom.Rect, w: f32, h: f32, top: f32, step: f32, last: Option<[f32; 2]>) -> [f32; 2] {
+    let want: [f32; 2] = [s.x + (s.w - w) * 0.5, s.y + top + (s.h - top - h) / 3.0]
+    if last is .Some(at) {
+        want = [at[0] + step, at[1] + step]
+        if want[0] + w > s.x + s.w || want[1] + h > s.y + s.h { want = [s.x + step, s.y + top] }
+    }
+    onto_screen(s, engine.geom.rect(want[0], want[1], w, h), top)
+}
+
+// The same on the plane.
+
+/// The corner (of its picture) at which the new window of slab `id` opens: on the screen of `near`, stepped from
+/// the one used last there, and on further where a window has that very corner.
+fn Plane.opening(pl: Plane, id: u32, w: i64, h: i64, near: [f32; 2]) -> (i64, i64) {
+    let size = outline(0, 0, w, h, pl.bar)
+    let s = pl.space.screens[screen_at_point(pl.space.screens, near[0], near[1])]
+    let last: Option<[f32; 2]> = .None
+    let latest = 0u32
+    let corners: Vec<[f32; 2]> = []
+    for other in pl.slabs {
+        let o = pl.space.object(other.id)
+        let r = o.outline()
+        if other.id == id || o.gone || !s.has(r.x, r.y) { continue }
+        corners.push([r.x, r.y])
+        if o.used >= latest {
+            latest = o.used
+            last = .Some([r.x, r.y])
+        }
+    }
+    let at = cascade(s, size.w, size.h, pl.space.top, pl.bar, last)
+    for _ in 0..corners.len() {
+        if !corners.contains(at) { break }
+        at = cascade(s, size.w, size.h, pl.space.top, pl.bar, .Some(at))
+    }
+    (at[0].to_i64() + desk.scene.RIM.to_i64(), at[1].to_i64() + pl.bar.to_i64())
+}
+
+/// The corner nearest to `near` for a window of this size, wholly on a screen: what a flat desktop has in place of
+/// making room.
+fn Plane.on_screen(pl: Plane, w: i64, h: i64, near: [f32; 2]) -> (i64, i64) {
+    let size = outline(0, 0, w, h, pl.bar)
+    let s = pl.space.screens[screen_at_point(pl.space.screens, near[0], near[1])]
+    let at = onto_screen(s, engine.geom.rect(near[0] - size.w * 0.5, near[1] - size.h * 0.5, size.w, size.h), pl.space.top)
+    (at[0].to_i64() + desk.scene.RIM.to_i64(), at[1].to_i64() + pl.bar.to_i64())
+}
+
+/// Moves window `id` so that its outline's corner is at `to`, what rides on it along.
+fn Plane.shift_to(mut pl: Plane, id: u32, to: [f32; 2]) {
+    let o = pl.space.object(id)
+    let r = o.outline()
+    pl.space.move_to(id, [o.at[0] + std.f32.round(to[0] - r.x), o.at[1] + std.f32.round(to[1] - r.y)], space.riders_of(pl.space.objects, id, pl.space.floor))
+}
+
+/// The screens' pieces of the plane: with a view on every screen each one's own, else the window's from the desk's
+/// corner.
+fn Page.pieces(p: Page, win: u64, all: bool) -> Vec<engine.geom.Rect> needs { outside.Win } {
+    let out: Vec<engine.geom.Rect> = []
+    if all {
+        for s in outside.Win.screens(win) { out.push(engine.geom.rect(s.x.to_f32(), s.y.to_f32(), s.w.to_f32(), s.h.to_f32())) }
+    }
+    if out.is_empty() { out.push(engine.geom.rect(0.0, 0.0, p.v.w.to_f32(), p.v.h.to_f32())) }
+    out
+}
+
+/// The height of the bar at the top of the screen: that of the tabs that hang there.
+fn Page.top_bar(p: Page) -> f32 {
+    for t in p.v.hud.trays { if t.shown && t.shoulder > 0.0 && t.panel.y < 1.0 { return kit.tab.DEEP } }
+    0.0
+}
+
+/// Holds each view straight over its screen's piece.
+fn Page.hold_views(mut p: Page, win: u64, all: bool) needs { outside.Win } {
+    let back = p.at
+    let screens = outside.Win.screens(win)
+    for i in 0..p.views.len() {
+        p.turn_to(i)
+        if p.v.board { continue }
+        let name = outside.Win.screen_of(win, p.views[i].n)
+        if name.is_empty() { name = p.views[i].screen.clone() }
+        let corner: [f32; 2] = [0.0, 0.0]
+        for s in screens { if all && s.name == name { corner = [s.x.to_f32(), s.y.to_f32()] } }
+        let held = engine.geom.View { pan_x: corner[0], pan_y: corner[1], eye: engine.geom.EYE_FLAT, ..engine.geom.HOME }
+        let to = p.v.camera.to
+        if same_view(to, held) && to.eye == held.eye { continue }
+        p.leave_inside()
+        p.v.camera.go(held, 0.0)
+        p.v.zoom_want = 1.0
+        p.v.framed = true
+        p.v.aim = .Nothing
+        p.all_old()
+        p.views[i].dirty = true
+    }
+    p.turn_to(back)
+}
+
+/// The desktop becomes flat: the cameras are kept, and windows on no screen are brought onto one.
+fn Page.flat_on(mut p: Page) needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    let back = p.at
+    p.flat.views.clear()
+    p.flat.brought.clear()
+    for i in 0..p.views.len() {
+        p.turn_to(i)
+        p.overview_end(0)
+        p.leave_inside()
+        p.flat.views.push((p.views[i].screen.clone(), p.v.camera.to))
+    }
+    p.turn_to(back)
+    p.plane.space.flat = true
+    let screens: [engine.geom.Rect] = p.plane.space.screens
+    let last: Option<[f32; 2]> = .None
+    for slab in p.plane.slabs.clone() {
+        let o = p.plane.space.object(slab.id)
+        let r = o.outline()
+        if o.gone || o.parked() || p.v.of_plane.is_large(slab.id) { continue }
+        let on = false
+        for s in screens { on = on || s.has(r.cx(), r.cy()) }
+        if on { continue }
+        let s = screens[screen_at_point(screens, r.cx(), r.cy())]
+        let to = cascade(s, r.w, r.h, p.plane.space.top, p.plane.bar, last)
+        p.plane.shift_to(slab.id, to)
+        p.flat.brought.push(Brought { id: slab.id, from: o.at, floats: o.floats, to: p.plane.space.object(slab.id).at })
+        last = .Some(to)
+        p.redraw(slab.id)
+    }
+}
+
+/// The desktop is a plane again: what was brought and has not been moved since goes back, windows that lie on one
+/// another float, as the plane has it, and each camera looks where it did.
+fn Page.flat_off(mut p: Page) {
+    p.plane.space.flat = false
+    p.plane.space.screens = []
+    for b in std.mem.take(mut p.flat.brought) {
+        if space.object_index(p.plane.space.objects, b.id) is .None { continue }
+        let .Some(was) = b.back(p.plane.space.object(b.id)) else { continue }
+        p.plane.space.put(was)
+        p.redraw(b.id)
+    }
+    p.plane.lay_apart()
+    let back = p.at
+    for i in 0..p.views.len() {
+        p.turn_to(i)
+        let to = engine.geom.View { eye: eye_of(p.v.board), ..p.v.camera.to }
+        for kept in p.flat.views { if kept.0 == p.views[i].screen { to = kept.1 } }
+        p.v.camera.go(to, 0.0)
+        p.v.zoom_want = to.zoom
+        p.all_old()
+        p.views[i].dirty = true
+    }
+    p.turn_to(back)
+}
+
+/// Makes the windows a legal plane again: of those that share ground, all but the one used first float.
+fn Plane.lay_apart(mut pl: Plane) {
+    let order: Vec<(u32, u32)> = []
+    for slab in pl.slabs {
+        let o = pl.space.object(slab.id)
+        if o.gone || o.parked() || o.lifted { continue }
+        order.push((o.used, slab.id))
+        o.floats = true
+        pl.space.put(o)
+    }
+    order.sort_by_key { e => e.0 }
+    for e in order {
+        let o = pl.space.object(e.1)
+        o.floats = !space.has_room(pl.space.objects, o)
+        pl.space.put(o)
+    }
+}
+
+/// Keeps every title bar in reach: the one in the hand stops there, another is brought wholly onto a screen.
+fn Page.keep_reachable(mut p: Page) {
+    let held: u32 = 0
+    let moved: Vec<u32> = []
+    held_by(p.v.hands, mut held, mut moved)
+    for i in 0..p.views.len() { if i != p.at { held_by(p.views[i].view.hands, mut held, mut moved) } }
+    let screens: [engine.geom.Rect] = p.plane.space.screens
+    let top = p.plane.space.top
+    let bar = p.plane.bar
+    for i in 0..p.plane.slabs.len() {
+        let id = p.plane.slabs[i].id
+        let o = p.plane.space.object(id)
+        if o.gone || o.parked() || p.plane.maxed(id) || p.v.of_plane.is_large(id) || p.plane.away.filled.contains(id) { continue }
+        let r = o.outline()
+        if in_reach(screens, r, bar, top) { continue }
+        let to = if moved.contains(id) { reach(screens, r, bar, top) } else { onto_screen(screens[screen_at_point(screens, r.cx(), r.cy())], r, top) }
+        p.plane.shift_to(id, to)
+        p.redraw(id)
+    }
+}
+
+/// The desktop as the setting has it, flat or not, looked after after each turn of the loop.
+fn Page.flat_mind(mut p: Page, win: u64) needs { outside.Win, host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    if !p.settings.flat() {
+        if p.plane.space.flat { p.flat_off() }
+        return
+    }
+    // not before the window has said its size
+    if p.views.is_empty() || !p.views[0].sized { return }
+    let all = p.settings.habit.screens_all
+    p.plane.space.screens = p.pieces(win, all)
+    p.plane.space.top = p.top_bar()
+    if !p.plane.space.flat { p.flat_on() }
+    p.hold_views(win, all)
+    p.keep_reachable()
+}
+
+/// Alt and the key above Tab on a flat desktop: to the window used before this one, the view staying where it is,
+/// in place of the view drawn back (overview_view.blood). True when the event was that key.
+fn Page.flat_key(mut p: Page, ev: outside.Event) -> bool needs { host.wire.Wire, host.wire.Server, std.sys.Fs, std.os.Libc, launch.Posix, desk.ffi.Proc } {
+    if !p.held() || ev.kind != outside.KEY || ev.mods & outside.ALT == 0 || ev.mods & (outside.CTRL | outside.SUPER) != 0 || !is_overview_key(ev.key, ev.code) { return false }
+    if ev.mods & outside.REPEAT != 0 { return true }
+    let best = 0u32
+    let at = 0u32
+    for slab in p.plane.slabs {
+        let o = p.plane.space.object(slab.id)
+        if slab.id != p.v.hands.keys && !o.gone && !o.parked() && o.used >= at {
+            best = slab.id
+            at = o.used
+        }
+    }
+    if best != 0 { p.do_(desk.act.call("app.go").word("app", space.slab_name(best))) }
+    true
+}
