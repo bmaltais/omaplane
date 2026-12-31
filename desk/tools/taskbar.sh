@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# A bar over the whole width of the bottom edge, as the trial look's file has it (looks/bars/trial-taskbar.toml), by
+# A bar over the whole width of the bottom edge, as Skylight has it (looks/bars/skylight-dock.toml), by
 # a real pointer in one hidden session: where it and its pieces lie, in the middle and at the left, kept over a
 # restart; what a press on Start, on an app and on the clock does; an app's menu and the bar's own open over it; a
 # filled window ends on it; it hides by itself; and nothing is drawn at rest. About 40 s.
@@ -25,7 +25,7 @@ shot() { aside; grim "$dir/$1.png"; }
 
 part_bar() {
   local x y build_at
-  local trial=(--do 'app.close console' --do 'look Trial-taskbar' --do 'app.start test-alpha' --do 'app.start test-bravo')
+  local trial=(--do 'app.close console' --do 'look Skylight' --do 'app.start test-alpha' --do 'app.start test-bravo')
   run "${trial[@]}"
   await "the bar and both apps" dock "[Bravo:1"
   await "its pieces" dock "{clock "

@@ -840,8 +840,8 @@ A look is a file. The program names none: the shelf is what the folders hold. Sh
 | `accent = NAME` | the accent it starts with (one of the eight), until you choose one |
 | `settings = NAME` | the file of its settings pages (see "Settings pages") |
 
-Skylight is a Windows-like one: a flat desktop, icons from the top left, rectangular window keys at the right. It
-takes Glass's dock until it has a bar of its own. It is written in the first of `Segoe UI Variable Text`,
+Skylight is a Windows-like one: a flat desktop, icons from the top left, rectangular window keys at the right. Its
+bar is a taskbar over the whole bottom edge ("A bar over the whole width"). It is written in the first of `Segoe UI Variable Text`,
 `Segoe UI` and `Selawik` that is to be had; Selawik is always (`looks/fonts/selawik`, SIL OFL, unchanged): the desk
 reads the fonts beside its looks for itself, and installs none.
 
@@ -971,7 +971,8 @@ breaks the file: it is said with its line. The keys of the dock and the rest of 
 setting. `--back dock.size` (or "Put back" in the settings window) takes the line out.
 
 **To change the dock**, write the lines that differ into a file of your own named as the shipped one:
-`$XDG_CONFIG_HOME/omaplane/bars/glass-dock.toml` for Glass, `bars/dock.toml` for the other shipped looks. It is
+`$XDG_CONFIG_HOME/omaplane/bars/glass-dock.toml` for Glass, `bars/skylight-dock.toml` for Skylight,
+`bars/dock.toml` for the other shipped looks. It is
 taken up while the desk runs. For example:
 
 ```toml
@@ -1045,8 +1046,8 @@ The person's settings are `top.show` (`Never` gives the clock and sound tabs bac
 
 A dock whose `[bar]` says `full = yes` is a bar over the whole width of the screen's bottom edge, `tall` high
 (16 to 128). Its `apps` piece is still the dock, with what a press, the right button and a drag do; beside it stand
-pieces as in the bar along the top (`words`, `key`, `space`). `../looks/bars/trial-taskbar.toml` is one, in the look
-`Trial-taskbar` (a trial, not on the shelf: `--do 'look Trial-taskbar'`).
+pieces as in the bar along the top (`words`, `key`, `space`). `../looks/bars/skylight-dock.toml` is one, the bar of the look
+`Skylight`.
 
 - Every piece and the apps' row take `at`: `start`, `middle` or `end`, a formula, so a setting of the file may
   say it (`[set.align]` with `choices = Left | Middle`, and `at = align`; the person's `dock.align` wins). The
